@@ -120,6 +120,114 @@ const DERIVED_ACTION_SUFFIX: &str = ":BROKER_QTY";
 /// Most superseded conditionals remembered per symbol.
 const MAX_SUPERSEDED: usize = 8;
 
+/// How a lot's backup follows its TP1 guard (FLOW-1018 §1-7, lead T2.2 item 4,
+/// 2026-10-18): the guarded shares' stop is the higher of the guard's line and
+/// the lot's own stop (the lot's stop protects every share,
+/// `stock_position` `on_tp1_guard_set`), the rest's is the lot's stop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackupLines {
+    /// One conditional for the whole quantity at the lot's lowest stop — its
+    /// structural stop, whatever the guard (lead 2026-10-18: the backup is the
+    /// loss limit, the guard is profit protection), the lot down to its
+    /// guarded shares included. What the venue places
+    /// ([`PLACED_BACKUP_LINES`]).
+    Single,
+    /// One conditional per line, were Toss to take several on one symbol: the
+    /// guarded shares at their stop, the rest at the lot's.
+    PerLine,
+}
+
+/// The lines the venue places: [`BackupLines::Single`] (lead decision
+/// 2026-10-18). "Lowest stop" is within one lot: the structural stop, never
+/// the guard's line — the backup is the loss limit, the guard is profit
+/// protection; across the lots of a symbol the highest-trigger rule stays
+/// (`wanted`), so no lot loses past its own stop. Single fully protects the
+/// loss limit.
+///
+/// [`BackupLines::PerLine`] stays planned, not placed — **measure at ON**: it
+/// is placed only once a Toss ON measurement shows more than one conditional
+/// order standing per symbol. `[U]` Toss's openapi (1.2.24,
+/// `docs/research/2026-10-14-toss-openapi`) states no per-symbol limit either
+/// way, and the backup ledger holds one conditional per symbol
+/// (`toss_backup_stops` key `(account_id, symbol)`, the orphan / duplicate /
+/// adoption rules of this module); placing it needs that key widened to the
+/// line (an `execution.sqlite` generation) and those rules per line.
+pub const PLACED_BACKUP_LINES: BackupLines = BackupLines::Single;
+
+/// One leg of a lot's backup: `qty` shares whose stop is `stop`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BackupLeg {
+    /// The shares, at the lot's scale.
+    pub qty: Qty,
+    /// Their stop, on the lot's price basis (the trigger is
+    /// [`TossLiveVenue::backup_trigger`] of it).
+    pub stop: Price,
+}
+
+/// The legs of `lot`'s backup under `lines`, the highest stop first (T2.2
+/// item 4). A lot with no guard — or one whose guard does not state its shares
+/// or line at the lot's scales — is one leg at its stop; legs at one stop are
+/// one leg. Empty for a lot with no shares.
+pub fn backup_legs(lot: &LiveLotProtection, lines: BackupLines) -> Vec<BackupLeg> {
+    if lot.qty.raw() <= 0 {
+        return Vec::new();
+    }
+    let structural = BackupLeg {
+        qty: lot.qty,
+        stop: lot.stop,
+    };
+    let Some(guard) = lot.tp1_guard.filter(|guard| {
+        guard.qty.scale() == lot.qty.scale()
+            && guard.line.scale() == lot.stop.scale()
+            && guard.qty.raw() > 0
+    }) else {
+        return vec![structural];
+    };
+    let guarded = guard.qty.raw().min(lot.qty.raw());
+    let guarded_stop = if guard.line.raw() > lot.stop.raw() {
+        guard.line
+    } else {
+        lot.stop
+    };
+    match lines {
+        // The loss limit: the structural stop for every share.
+        BackupLines::Single => vec![structural],
+        // Both parts at one price: one leg.
+        BackupLines::PerLine if guarded_stop == lot.stop => vec![structural],
+        // All it holds is guarded: one leg at the guarded shares' stop.
+        BackupLines::PerLine if guarded >= lot.qty.raw() => vec![BackupLeg {
+            qty: lot.qty,
+            stop: guarded_stop,
+        }],
+        BackupLines::PerLine => {
+            let (Ok(guarded_qty), Ok(rest_qty)) = (
+                Qty::new(guarded, lot.qty.scale()),
+                Qty::new(lot.qty.raw() - guarded, lot.qty.scale()),
+            ) else {
+                return vec![structural];
+            };
+            vec![
+                BackupLeg {
+                    qty: guarded_qty,
+                    stop: guarded_stop,
+                },
+                BackupLeg {
+                    qty: rest_qty,
+                    stop: lot.stop,
+                },
+            ]
+        }
+    }
+}
+
+/// The stop the placed backup takes for `lot` ([`PLACED_BACKUP_LINES`]): its
+/// one leg's — the lot's structural stop.
+fn placed_stop(lot: &LiveLotProtection) -> Price {
+    backup_legs(lot, PLACED_BACKUP_LINES)
+        .first()
+        .map_or(lot.stop, |leg| leg.stop)
+}
+
 /// A symbol whose backup stop is held off ([`BACKUP_STOP_REBASE_UNKNOWN`]).
 #[derive(Clone, Debug)]
 pub(super) struct RebaseBlock {
@@ -145,15 +253,26 @@ enum Rebase {
     Block { action: Option<String>, why: String },
 }
 
+/// Whether the applied action `action` is the ledger action `identity` —
+/// applied from the ledger, or derived from the broker's holding.
+fn names(action: &str, identity: &str) -> bool {
+    action == identity
+        || action
+            .strip_suffix(DERIVED_ACTION_SUFFIX)
+            .is_some_and(|derived| derived == identity)
+}
+
 /// Whether `basis` carries the ledger action `identity` (applied from the
 /// ledger, or derived from the broker's holding).
 fn carries(basis: &BTreeMap<String, LotRebase>, identity: &str) -> bool {
-    basis.keys().any(|action| {
-        action == identity
-            || action
-                .strip_suffix(DERIVED_ACTION_SUFFIX)
-                .is_some_and(|derived| derived == identity)
-    })
+    basis.keys().any(|action| names(action, identity))
+}
+
+/// Whether `lot` itself carries the ledger action `identity` (T2.2 item 1).
+fn lot_carries(lot: &LiveLotProtection, identity: &str) -> bool {
+    lot.rebases
+        .iter()
+        .any(|rebase| names(&rebase.action_id, identity))
 }
 
 /// The price factors of `basis`, by action.
@@ -426,7 +545,9 @@ impl TossLiveVenue {
             let mut trigger: Option<Price> = None;
             let mut failed = None;
             for lot in &lots {
-                match self.backup_trigger(lot.stop) {
+                // T2.2 item 4: the stop the placed backup takes — the lot's
+                // structural stop, whatever its TP1 guard (the loss limit).
+                match self.backup_trigger(placed_stop(lot)) {
                     Ok(price) => {
                         trigger = Some(match trigger {
                             Some(held)
@@ -616,6 +737,11 @@ impl TossLiveVenue {
     ) -> Vec<BackupOutcome> {
         self.clock_ns = self.clock_ns.max(now_ns);
         self.last_lots = lots.to_vec();
+        // T2.2 item 1: when this process first saw each lot open — before
+        // anything else, a venue not yet seated or reconciled included.
+        for lot in lots.iter().filter(|lot| lot.qty.raw() > 0) {
+            self.lot_seen.entry(lot.lot_key.clone()).or_insert(now_ns);
+        }
         let mut outcomes = Vec::new();
         if self.io.order_capable().is_err() {
             return outcomes;
@@ -650,8 +776,18 @@ impl TossLiveVenue {
             .cloned()
             .collect();
         for symbol in judged {
-            let want = wanted.get(&symbol).and_then(Option::as_ref);
-            self.note_uncovered(&symbol, want, now_ns);
+            let entry = wanted.get(&symbol);
+            self.note_uncovered(&symbol, entry.and_then(Option::as_ref), now_ns);
+            // T2.2 item 3: covered again, or no lot left — observed, never on
+            // time alone; lots that cannot be sized say nothing of it.
+            let covered = match entry {
+                None => true,
+                Some(None) => false,
+                Some(Some(want)) => !want.uncovered(),
+            };
+            if covered {
+                self.resolve(&format!("backup-uncovered:{symbol}"), BACKUP_STOP_UNCOVERED);
+            }
         }
         let mut symbols: Vec<String> = self
             .backups
@@ -666,9 +802,21 @@ impl TossLiveVenue {
                 .get(symbol)
                 .is_some_and(|want| want.as_ref().is_some_and(|want| want.holds_sell))
         });
-        // A block, or a written basis, outlives no lot of its symbol.
-        self.rebase_blocked
-            .retain(|symbol, _| wanted.contains_key(symbol));
+        // A block, or a written basis, outlives no lot of its symbol — nor
+        // does the block's escalation (T2.2 item 3).
+        let unheld: Vec<String> = self
+            .rebase_blocked
+            .keys()
+            .filter(|symbol| !wanted.contains_key(symbol.as_str()))
+            .cloned()
+            .collect();
+        for symbol in unheld {
+            self.rebase_blocked.remove(&symbol);
+            self.resolve(
+                &format!("backup-rebase:{symbol}"),
+                BACKUP_STOP_REBASE_UNKNOWN,
+            );
+        }
         let held_symbols: BTreeSet<String> = self.backups.keys().cloned().collect();
         self.backup_basis
             .retain(|symbol, _| held_symbols.contains(symbol));
@@ -803,6 +951,9 @@ impl TossLiveVenue {
                         self.escalate(&format!("backup:{symbol}"), &reason);
                         continue;
                     }
+                    // T2.2 item 3: a fresh list shows none of our kind standing
+                    // — what an orphan's escalation waited for.
+                    self.resolve(&format!("backup:{symbol}"), BACKUP_STOP_ORPHAN);
                     writes += 1;
                     self.create_backup(&symbol, &want, ledger, now_ns, &mut outcomes);
                     // 8th audit part B: the basis its trigger is on.
@@ -861,11 +1012,18 @@ impl TossLiveVenue {
                         .or_insert(now_ns);
                 }
             }
-            Err(why) => self.notice(format!(
-                "{BACKUP_STOP_REBASE_UNCHECKED}: the ledger of share actions did not read for \
-                 {instrument} ({why}) - its backup stop is judged from the lots' own rebases \
-                 alone"
-            )),
+            Err(why) => {
+                // One line per instrument, however the error's text moves
+                // (T2.2 item 4).
+                self.notice(
+                    &format!("{BACKUP_STOP_REBASE_UNCHECKED}:{instrument}"),
+                    format!(
+                        "{BACKUP_STOP_REBASE_UNCHECKED}: the ledger of share actions did not read \
+                         for {instrument} ({why}) - its backup stop is judged from the lots' own \
+                         rebases alone"
+                    ),
+                );
+            }
         }
         self.ledger_actions.insert(instrument.to_string(), actions);
     }
@@ -923,9 +1081,10 @@ impl TossLiveVenue {
     ///   row was last written is in the step for certain (the runtime re-bases
     ///   at that midnight, never before); one that began before is ambiguous
     ///   (written before or after the venue learned of it), and the trigger is
-    ///   then re-placed from the lots' own stops if it stands above theirs —
-    ///   no escalation: the lots' stops are on their basis, so their trigger
-    ///   is right;
+    ///   then re-placed from the lots' own stops if it stands above every
+    ///   lot's stop (`max_stop`; T2.2 item 5 — at or under them the raise-only
+    ///   judgment keeps it) — no escalation: the lots' stops are on their
+    ///   basis, so their trigger is right;
     /// * otherwise **replace**: the trigger divided by the step, rounded down
     ///   and onto the tick grid (never above the stop it backs — the reducer
     ///   rounds the stop up), then raise-only against the lots' own trigger on
@@ -935,6 +1094,7 @@ impl TossLiveVenue {
         row: &BackupStop,
         basis: &BTreeMap<String, LotRebase>,
         want: Option<&Wanted>,
+        max_stop: Option<Price>,
         now_ns: i64,
     ) -> Rebase {
         if let Some(Ok(actions)) = self.ledger_actions.get(&row.instrument) {
@@ -948,12 +1108,7 @@ impl TossLiveVenue {
                     // next protection read: a grace from when the venue first
                     // saw it begun, the backup kept as it is meanwhile (no
                     // session trades across an ex-date's midnight).
-                    let seen = self
-                        .ledger_seen
-                        .get(&action.identity)
-                        .copied()
-                        .unwrap_or(now_ns);
-                    if now_ns.saturating_sub(seen) <= REBASE_APPLY_GRACE_NS {
+                    if self.in_apply_grace(&action.identity, now_ns) {
                         return Rebase::Defer;
                     }
                     return Rebase::Block {
@@ -1032,18 +1187,28 @@ impl TossLiveVenue {
         };
         let actions = basis.keys().cloned().collect::<Vec<_>>().join(", ");
         if ambiguous {
-            // Judged against the lots' own trigger only once the lots can be
-            // sized (a boot before the holdings answer is not a reason to
-            // cancel a backup that may be right).
+            // Judged against the lots only once they can be sized (a boot
+            // before the holdings answer is not a reason to cancel a backup
+            // that may be right).
             let Some(fresh) = fresh else {
                 return Rebase::Defer;
             };
-            if above(rebased) {
+            // T2.2 item 5: a backup trigger never stands above the stop it
+            // backs (`backup_trigger`), so one above every lot's stop is on
+            // another basis for certain and is placed again from the lots'
+            // stops. One at or under them is left to the raise-only judgment:
+            // compared with the lots' own trigger instead, a row the raise kept
+            // above it would be lowered and placed again — a cancel/create gap
+            // — after every restart.
+            let over_stop = max_stop
+                .is_none_or(|stop| stop.scale() != rebased.scale() || rebased.raw() > stop.raw());
+            if over_stop {
                 return Rebase::Replace {
                     trigger: fresh,
                     why: format!(
                         "seated from the ledger, its trigger {} may stand on the basis before \
-                         {actions} and is above the lots' own - placed again from the lots' stops",
+                         {actions} and is above every lot's stop - placed again from the lots' \
+                         stops",
                         TossDec::of_fixed(row.trigger).to_text()
                     ),
                 };
@@ -1069,12 +1234,102 @@ impl TossLiveVenue {
         }
     }
 
+    /// Whether the ledger action `identity` is still inside
+    /// [`REBASE_APPLY_GRACE_NS`] of when this venue first saw it begun: the
+    /// runtime re-bases at its next tick once the ledger states the action,
+    /// and the lots reach the venue at the next protection read.
+    fn in_apply_grace(&self, identity: &str, now_ns: i64) -> bool {
+        let seen = self.ledger_seen.get(identity).copied().unwrap_or(now_ns);
+        now_ns.saturating_sub(seen) <= REBASE_APPLY_GRACE_NS
+    }
+
+    /// Whether `lot` is an open lot of `symbol`.
+    fn of_symbol(&self, lot: &LiveLotProtection, symbol: &str) -> bool {
+        lot.qty.raw() > 0
+            && self
+                .symbol_of_instrument(lot.instrument.as_str())
+                .is_some_and(|held| held.eq_ignore_ascii_case(symbol))
+    }
+
+    /// The highest stop the placed backup takes from `symbol`'s lots
+    /// ([`placed_stop`]: each lot's structural stop) — what no backup trigger
+    /// stands above — or `None` when they state none at one scale.
+    fn max_stop(&self, lots: &[LiveLotProtection], symbol: &str) -> Option<Price> {
+        let mut highest: Option<Price> = None;
+        for lot in lots.iter().filter(|lot| self.of_symbol(lot, symbol)) {
+            let stop = placed_stop(lot);
+            highest = match highest {
+                None => Some(stop),
+                Some(held) if held.scale() != stop.scale() => return None,
+                Some(held) if stop.raw() > held.raw() => Some(stop),
+                Some(held) => Some(held),
+            };
+        }
+        highest
+    }
+
+    /// T2.2 item 1 (the 8th audit part B MED, before any placement — none
+    /// standing included): the lots' own stops are on the old basis when a lot
+    /// of `symbol` this venue saw open before a ledger share action of its
+    /// instrument began does not carry it — the runtime re-bases every lot
+    /// whose first fill precedes the boundary (`composition::manage`
+    /// `corporate_step`), and such a lot existed then. A backup placed from
+    /// those stops after a cleared row (`BACKUP_STOP_VANISHED`), after a
+    /// return from no shares, or at a first placement deferred past the
+    /// boundary would stand on the old basis. Inside the action's
+    /// [`REBASE_APPLY_GRACE_NS`]: [`Rebase::Defer`]; past it: [`Rebase::Block`]
+    /// on the action (lifted once a lot carries it). `None`: no lot is owed
+    /// an action it lacks.
+    ///
+    /// A lot first seen at or after the boundary is not judged here: it may
+    /// have opened since (it never takes the action), or this process may have
+    /// started since — the restart gap `judge_rebase` closes only for a row
+    /// the ledger seats.
+    fn stale_lots(&self, symbol: &str, lots: &[LiveLotProtection], now_ns: i64) -> Option<Rebase> {
+        let mut deferred = false;
+        for lot in lots.iter().filter(|lot| self.of_symbol(lot, symbol)) {
+            let Some(seen) = self.lot_seen.get(&lot.lot_key).copied() else {
+                continue;
+            };
+            let Some(Ok(actions)) = self.ledger_actions.get(lot.instrument.as_str()) else {
+                continue;
+            };
+            for action in actions {
+                if action.boundary_ns > now_ns
+                    || seen >= action.boundary_ns
+                    || lot_carries(lot, &action.identity)
+                {
+                    continue;
+                }
+                if self.in_apply_grace(&action.identity, now_ns) {
+                    deferred = true;
+                    continue;
+                }
+                return Some(Rebase::Block {
+                    action: Some(action.identity.clone()),
+                    why: format!(
+                        "the ledger states the share action {} begun at {} ns and the lot {} of \
+                         {symbol}, open here since {seen} ns - before it - does not carry it {} s \
+                         after this venue saw it - its stop is on the old basis",
+                        action.identity,
+                        action.boundary_ns,
+                        lot.lot_key,
+                        REBASE_APPLY_GRACE_NS / 1_000_000_000
+                    ),
+                });
+            }
+        }
+        deferred.then_some(Rebase::Defer)
+    }
+
     /// The capital actions of `symbol` put its standing backup stop on the
     /// lots' basis before anything else is decided for it (8th audit part
-    /// B): `Some(writes)` when they decided this sync's step for the symbol —
-    /// a replace, a block, or a symbol held off — `None` when the usual
-    /// judgment goes on (the backup stands on the lots' basis, or none stands
-    /// and what is placed next is placed from the lots' own stops).
+    /// B), and hold off any placement from lots whose stops are on the old
+    /// basis (T2.2 item 1, [`TossLiveVenue::stale_lots`]): `Some(writes)`
+    /// when they decided this sync's step for the symbol — a replace, a
+    /// block, or a symbol held off — `None` when the usual judgment goes on
+    /// (the backup stands on the lots' basis, or none stands and what is
+    /// placed next is placed from the lots' own stops, on their basis).
     fn sync_rebase(
         &mut self,
         symbol: &str,
@@ -1096,15 +1351,34 @@ impl TossLiveVenue {
                 .as_deref()
                 .is_none_or(|identity| carries(&basis, identity));
             if !lifted {
-                return Some(0);
+                return Some(self.hold_off(symbol, true, ledger, now_ns, outcomes));
             }
             self.rebase_blocked.remove(symbol);
+            // T2.2 item 3: its escalation goes with it — the judgment below
+            // raises it again while a cause holds.
+            self.resolve(
+                &format!("backup-rebase:{symbol}"),
+                BACKUP_STOP_REBASE_UNKNOWN,
+            );
         }
-        let row = self.backups.get(symbol).cloned()?;
-        if row.state != BackupState::Watching {
+        let row = self.backups.get(symbol).cloned();
+        if row
+            .as_ref()
+            .is_some_and(|row| row.state != BackupState::Watching)
+        {
             return None;
         }
-        match self.judge_rebase(&row, &basis, want, now_ns) {
+        match self.stale_lots(symbol, lots, now_ns) {
+            // Nothing written while the lots' basis is in question.
+            Some(Rebase::Defer) => return Some(0),
+            Some(Rebase::Block { action, why }) => {
+                return Some(self.block_backup(symbol, action, &why, ledger, now_ns, outcomes));
+            }
+            Some(Rebase::Keep | Rebase::Replace { .. }) | None => {}
+        }
+        let row = row?;
+        let max_stop = self.max_stop(lots, symbol);
+        match self.judge_rebase(&row, &basis, want, max_stop, now_ns) {
             Rebase::Keep => {
                 self.backup_basis
                     .insert(symbol.to_string(), factors(&basis));
@@ -1112,6 +1386,9 @@ impl TossLiveVenue {
             }
             // Nothing written while its basis is in question.
             Rebase::Defer => Some(0),
+            // A replace whose write did not take (its cancel refused, lost or
+            // not sent) is asked again at the retry pace, never every sync.
+            Rebase::Replace { .. } if self.tried_recently(symbol, now_ns) => Some(0),
             Rebase::Replace { trigger, why } => Some(
                 self.replace_backup(row, want, trigger, &basis, &why, ledger, now_ns, outcomes),
             ),
@@ -1141,9 +1418,10 @@ impl TossLiveVenue {
         outcomes: &mut Vec<BackupOutcome>,
     ) -> usize {
         let symbol = row.symbol.clone();
-        self.notice(format!(
-            "{BACKUP_STOP_REBASED}: the backup stop of {symbol} is replaced - {why}"
-        ));
+        self.notice(
+            &format!("{BACKUP_STOP_REBASED}:{symbol}"),
+            format!("{BACKUP_STOP_REBASED}: the backup stop of {symbol} is replaced - {why}"),
+        );
         self.cancel_backup(row, ledger, now_ns, outcomes);
         if self.backups.contains_key(&symbol) {
             return 1;
@@ -1179,15 +1457,47 @@ impl TossLiveVenue {
             &format!("backup-rebase:{symbol}"),
             &format!(
                 "{BACKUP_STOP_REBASE_UNKNOWN}: {why} - the backup stop of {symbol} is cancelled \
-                 and none is placed until its trigger can be put on the lots' basis; the \
-                 runtime's own stop still protects the lots"
+                 (or not placed) and none is placed until its trigger can be put on the lots' \
+                 basis; the runtime's own stop still protects the lots"
             ),
         );
-        self.rebase_blocked
-            .insert(symbol.to_string(), RebaseBlock { action });
+        // A block stated again (lots that still disagree) asks its cancel
+        // again at the retry pace; a new one at once.
+        let held = self
+            .rebase_blocked
+            .insert(symbol.to_string(), RebaseBlock { action })
+            .is_some();
         self.backup_basis.remove(symbol);
+        self.hold_off(symbol, held, ledger, now_ns, outcomes)
+    }
+
+    /// Whether a backup write of `symbol` did not take within the last
+    /// [`BACKUP_RETRY_NS`].
+    fn tried_recently(&self, symbol: &str, now_ns: i64) -> bool {
+        self.backup_tried
+            .get(symbol)
+            .is_some_and(|at| now_ns.saturating_sub(*at) < BACKUP_RETRY_NS)
+    }
+
+    /// What a held-off symbol's backup row asks at each sync of the block
+    /// (T2.2 item 6): one standing is cancelled — again, at most every
+    /// [`BACKUP_RETRY_NS`] when `paced`, if an earlier cancel was refused,
+    /// lost or not sent — and one whose answer was lost is settled from the
+    /// list, so a backup on a basis the lots cannot vouch for never stays
+    /// standing because one cancel did not take. Returns the writes made.
+    fn hold_off(
+        &mut self,
+        symbol: &str,
+        paced: bool,
+        ledger: &mut dyn BackupLedger,
+        now_ns: i64,
+        outcomes: &mut Vec<BackupOutcome>,
+    ) -> usize {
         match self.backups.get(symbol).cloned() {
             Some(row) if row.state == BackupState::Watching => {
+                if paced && self.tried_recently(symbol, now_ns) {
+                    return 0;
+                }
                 self.cancel_backup(row, ledger, now_ns, outcomes);
                 1
             }
@@ -1275,7 +1585,11 @@ impl TossLiveVenue {
             if ledgered || lot_symbols.contains(&item.symbol.to_ascii_uppercase()) {
                 continue;
             }
-            self.foreign(&item.symbol, &item.conditional_id, "no ledger row and no live lot");
+            self.foreign(
+                &item.symbol,
+                &item.conditional_id,
+                "no ledger row and no live lot",
+            );
         }
     }
 
@@ -1286,10 +1600,14 @@ impl TossLiveVenue {
             "{BACKUP_STOP_FOREIGN}: conditional {conditional_id} on {symbol} is of our kind but \
              not this venue's ({why}) - never modified or cancelled here; an operator decides"
         );
-        if self.notices.contains(&line) {
+        // One notice per conditional (T2.2 item 4): stated again, it is told
+        // nothing new.
+        if !self.notice(
+            &format!("{BACKUP_STOP_FOREIGN}:{symbol}:{conditional_id}"),
+            line,
+        ) {
             return;
         }
-        self.notice(line);
         self.note_backup(BackupOutcome::Foreign {
             symbol: symbol.to_string(),
             conditional_id: conditional_id.to_string(),
@@ -1417,8 +1735,10 @@ impl TossLiveVenue {
                  operator decides",
                 extra.conditional_id
             );
-            if !self.notices.contains(&line) {
-                self.notice(line);
+            if self.notice(
+                &format!("{BACKUP_STOP_FOREIGN}:{symbol}:{}", extra.conditional_id),
+                line,
+            ) {
                 self.note_backup(BackupOutcome::Foreign {
                     symbol: symbol.to_string(),
                     conditional_id: extra.conditional_id.clone(),
@@ -1444,6 +1764,11 @@ impl TossLiveVenue {
                     superseded.retain(|was| was.conditional_id != extra.conditional_id);
                 }
                 self.backup_duplicate_tried.remove(&extra.conditional_id);
+                // T2.2 item 3: the duplicate an earlier cancel left is gone.
+                self.resolve(
+                    &format!("backup:{symbol}:{}", extra.conditional_id),
+                    BACKUP_STOP_DUPLICATE,
+                );
                 BackupOutcome::DuplicateCancelled {
                     symbol: symbol.to_string(),
                     conditional_id: extra.conditional_id.clone(),
@@ -1587,6 +1912,9 @@ impl TossLiveVenue {
                 let written = self.ledger_put(ledger, row);
                 self.ledger_fault(written);
                 self.backup_tried.remove(&symbol);
+                // T2.2 item 3: Toss took the symbol's conditional — not over
+                // its per-order maximum.
+                self.resolve(&format!("backup:{symbol}"), MAX_ORDER_AMOUNT_EXCEEDED);
                 BackupOutcome::Placed { symbol, trigger }
             }
             TossSend::Unknown { stage } => {
@@ -1663,6 +1991,8 @@ impl TossLiveVenue {
                 let written = self.ledger_put(ledger, pending);
                 self.ledger_fault(written);
                 self.backup_tried.remove(&symbol);
+                // T2.2 item 3: as at a create.
+                self.resolve(&format!("backup:{symbol}"), MAX_ORDER_AMOUNT_EXCEEDED);
                 if renewed {
                     BackupOutcome::Renewed {
                         symbol,
@@ -1804,7 +2134,12 @@ impl TossLiveVenue {
                 .io
                 .create_conditional(&request, self.config.submit_wait, key_window);
             match answer {
-                TossSend::Accepted(_) => self.settle_create(row, answer, ledger, now_ns, outcomes),
+                TossSend::Accepted(_) => {
+                    self.settle_create(row, answer, ledger, now_ns, outcomes);
+                    // T2.2 item 3: the lost create's first result — the row's
+                    // own conditional, settled.
+                    self.resolve(&format!("backup:{symbol}"), BACKUP_STOP_UNKNOWN);
+                }
                 TossSend::Refused { status, .. } if first_result_refusal(status) => {
                     self.settle_create(row, answer, ledger, now_ns, outcomes);
                 }
@@ -1932,6 +2267,8 @@ impl TossLiveVenue {
                 let written = self.ledger_put(ledger, adopted);
                 self.ledger_fault(written);
                 self.backup_tried.remove(&symbol);
+                // T2.2 item 3: the list settled the row on its own conditional.
+                self.resolve(&format!("backup:{symbol}"), BACKUP_STOP_UNKNOWN);
                 BackupOutcome::Adopted {
                     symbol,
                     conditional_id,
@@ -1987,6 +2324,9 @@ impl TossLiveVenue {
         self.backup_tried.remove(&symbol);
         self.backup_vanished.remove(&symbol);
         self.backup_reads.remove(&item.conditional_id);
+        // T2.2 item 3: our own conditional, by its id, stands — the row is
+        // settled.
+        self.resolve(&format!("backup:{symbol}"), BACKUP_STOP_UNKNOWN);
         BackupOutcome::Adopted {
             symbol,
             conditional_id: item.conditional_id.clone(),

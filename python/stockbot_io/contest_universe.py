@@ -5,7 +5,12 @@
 여기는 목록을 읽어 돌려줄 뿐 주문 판정을 하지 않는다 — 막는 일은 소비자(주문 경로) 몫이다.
 
 저장 = lake ``canonical/relations`` 의 ``source=krx_index/period=2026`` 파티션(``relations.v1`` · Rust ``stock_lake`` 가 쓰고
-읽는 Parquet). 수집 = ``python -m stockbot_io.jobs.collect_contest_universe``(원천: :mod:`stockbot_io.providers.kr.krx_index_constituents`).
+읽는 Parquet — 모의 러너는 ``rust/stock-host/src/execution/kis_venue.rs`` ``load_contest_universe`` 로 같은 파티션을 읽는다).
+2026-10-04 KRX 지수 홈페이지(``index.krx.co.kr``) 구성종목 탭에서 한 번 받았다. 그 수집기(``krx_index_constituents`` ·
+``jobs.collect_contest_universe``)는 2026-10-18 지웠다(리드 — 약관: robots ``Disallow: /`` · KRX 법적고지의 사전 동의 없는
+복제·배포 금지, ``docs/research/2026-10-18-source-terms-addendum.md`` A5 · K4). 저장된 목록은 그대로 둔다 — 대회 규정이
+기준일을 고정하므로 다시 받을 일이 없고, 이 모듈은 읽기만 한다. 날마다 바뀌는 지수 구성종목(분석 커버리지 등)은 KIS 종목 마스터
+지수 표지 스냅샷 :mod:`stockbot_io.kr_index_membership` 이 맡는다(대회 목록과 섞지 않는다).
 한 행 = 한 (지수, 기준일, 종목) 간선 — ``source_relation_kind = INDEX_CONSTITUENT`` · ``period = 2026-09-21`` · ``attrs_json`` 의
 ``code`` · ``name`` · ``index`` · ``base_date`` · ``source_url`` · ``response_sha256`` · 행 열 ``ingested_at_ns`` = 수신 순간 ·
 ``dst_instrument_id`` = symbol master 영구 id(판정 못 하면 null).
@@ -21,6 +26,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import date
@@ -29,9 +35,16 @@ from typing import Any
 
 import stockcore
 
-from .providers.kr.krx_index_constituents import CODE_RE, INDEXES, SOURCE_ID, SOURCE_RELATION_KIND
+from .normalize.relations import node
 
 DATASET = "relations"
+#: 저장된 목록의 원천 id(수집 당시 KRX 지수 홈페이지 수집기의 것 — 파티션 · 간선이 이 이름으로 남아 있다).
+SOURCE_ID = "krx_index"
+SOURCE_RELATION_KIND = "INDEX_CONSTITUENT"
+#: KRX 단축코드 — 6자 대문자 영숫자(ASCII, ``0220W0`` 처럼 영문을 섞는다).
+CODE_RE = re.compile(r"[0-9A-Z]{6}")
+#: 지수 → 간선 출발 노드(``krx_index:<지수>``).
+INDEX_NODES: dict[str, str] = {label: node(SOURCE_ID, label) for label in ("KOSPI200", "KOSDAQ150")}
 
 
 class ContestUniverseError(RuntimeError):
@@ -104,7 +117,7 @@ def members_from_rows(
     rows: list[Mapping[str, Any]], contest: ContestDefinition
 ) -> tuple[ContestMember, ...]:
     """파티션 행 → 대회 구성원(지수·코드 순). 계약과 다르면 :class:`ContestUniverseError`."""
-    nodes = {INDEXES[label].node: label for label in contest.expected}
+    nodes = {INDEX_NODES[label]: label for label in contest.expected}
     latest: dict[str, Mapping[str, Any]] = {}
     for row in rows:
         if (
@@ -187,7 +200,7 @@ def load_contest_universe(
     current = stockcore.lake_current_generation(root, DATASET, partition)
     if current is None:
         raise ContestUniverseError(
-            f"{definition.contest_id}: {DATASET}/{partition} 가 아직 커밋되지 않았다 — collect_contest_universe 먼저"
+            f"{definition.contest_id}: {DATASET}/{partition} 가 커밋되지 않았다 — 저장된 대회 목록이 없다(수집기는 2026-10-18 제거)"
         )
     read = stockcore.lake_read_rows(root, DATASET, partition, verify=verify)
     if read["quarantined"]:
@@ -204,9 +217,13 @@ def load_contest_universe(
 
 
 __all__ = [
+    "CODE_RE",
     "CONTESTS",
     "DATASET",
     "HANTOO_MTB_2026",
+    "INDEX_NODES",
+    "SOURCE_ID",
+    "SOURCE_RELATION_KIND",
     "ContestDefinition",
     "ContestMember",
     "ContestUniverse",

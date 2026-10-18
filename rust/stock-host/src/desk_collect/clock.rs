@@ -33,7 +33,7 @@ pub enum Gate {
     KrClosed,
     /// Open on UTC weekdays (`fx_live`: FX trades every weekday).
     UtcWeekday,
-    /// Always open (`tokenized_markets`, `external_position_consensus`).
+    /// Always open (`external_position_consensus`).
     Always,
 }
 

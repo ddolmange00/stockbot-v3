@@ -16,10 +16,10 @@
 //!
 //! # Status (2026-10-14, unbuilt)
 //!
-//! Ported — all six network axes: `us_realtime` ([`us_realtime`]), `kr_index_live`
-//! ([`kr_index`]), `kr_night_live` ([`night`]), `fx_live` ([`fx`]), `tokenized_markets`
-//! ([`tokenized`]), `external_position_consensus` ([`whale`]); and the store writer
-//! ([`store`]), the TTL gate ([`clock`]) and the CLI ([`cli`]). Until every axis is green
+//! Ported — all five network axes: `us_realtime` ([`us_realtime`]), `kr_index_live`
+//! ([`kr_index`]), `kr_night_live` ([`night`]), `fx_live` ([`fx`]),
+//! `external_position_consensus` ([`whale`]); and the store writer ([`store`]), the TTL gate
+//! ([`clock`]) and the CLI ([`cli`]). Until every axis is green
 //! against the Python output on Windows, the Python job keeps fetching them and **must not** be
 //! switched to `--no-network`; this command is not scheduled. Handoff:
 //! `docs/research/handoff-20261014/02.md`.
@@ -35,6 +35,11 @@
 //! USD/KRW and VIX come from KIS `FHKST03030200` ([`fx`]); the Python job's `us_futures` axis
 //! (ES=F / NQ=F) has no allowed free source and is not collected, nor the Samsung London GDR.
 //!
+//! No Bybit read (2026-10-18): Bybit's terms of service §6.3(k) bar any robot, spider or other
+//! automatic process that retrieves or scrapes the platform's contents. The Python job's
+//! `tokenized_markets` axis (xStocks spot and equity perpetuals, Bybit its only source) is not
+//! collected and leaves the desk; a stored observation of that name is no longer read.
+//!
 //! # The split with the Python job
 //!
 //! The Python job keeps step 1 (the market-data axes) and the two observation rows only a Python
@@ -45,7 +50,7 @@
 //!
 //! # Sources
 //!
-//! Keyless public JSON ([`PublicJson`]: Binance, Bybit, Hyperliquid, the feeds) and the KIS
+//! Keyless public JSON ([`PublicJson`]: Binance, Hyperliquid, the feeds) and the KIS
 //! quotation TRs through the account-less quote client ([`stock_stream::rest::KisRest`], the app
 //! key's one shared token). Without quote credentials the KIS axes say so, as the Python ones
 //! did when `build_quote_client` refused.
@@ -67,7 +72,6 @@ pub mod pytext;
 pub mod store;
 #[cfg(test)]
 pub(crate) mod testing;
-pub mod tokenized;
 pub mod us_market_brief;
 pub mod us_realtime;
 pub mod whale;
@@ -243,8 +247,9 @@ impl<H, A> DeskContext<H, A> {
 }
 
 /// The network axes, in the Python job's order (`build.py` `NETWORK_AXES`, without its
-/// `us_futures`: module doc, "Status"): name, base TTL and the session that shortens it.
-pub const NETWORK_AXES: [(&str, AxisRule); 6] = [
+/// `us_futures` and `tokenized_markets`: module doc, "Status"): name, base TTL and the session
+/// that shortens it.
+pub const NETWORK_AXES: [(&str, AxisRule); 5] = [
     (
         "us_realtime",
         AxisRule {
@@ -271,13 +276,6 @@ pub const NETWORK_AXES: [(&str, AxisRule); 6] = [
         AxisRule {
             base_ttl_secs: fx::FX_TTL_SECS,
             gate: Gate::UtcWeekday,
-        },
-    ),
-    (
-        "tokenized_markets",
-        AxisRule {
-            base_ttl_secs: 300.0,
-            gate: Gate::Always,
         },
     ),
     (
@@ -334,8 +332,8 @@ pub async fn collect_observations<H: PublicJson, A: QuoteApi>(
             },
         ));
     };
-    // build.py's order (without us_futures): us_realtime, kr_index_live, kr_night_live,
-    // fx_live, tokenized_markets, external_position_consensus.
+    // build.py's order (without us_futures and tokenized_markets): us_realtime, kr_index_live,
+    // kr_night_live, fx_live, external_position_consensus.
     if due.contains("us_realtime") {
         push("us_realtime", us_realtime::us_realtime_live(ctx).await);
     }
@@ -363,12 +361,6 @@ pub async fn collect_observations<H: PublicJson, A: QuoteApi>(
     }
     if due.contains("fx_live") {
         push("fx_live", fx::fx_live(ctx).await);
-    }
-    if due.contains("tokenized_markets") {
-        push(
-            "tokenized_markets",
-            tokenized::tokenized_markets_live(ctx).await,
-        );
     }
     if due.contains("external_position_consensus") {
         // The registered stocks: the frozen `watchlist` section's KR rows + the US watchlist.

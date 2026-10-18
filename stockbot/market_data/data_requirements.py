@@ -50,16 +50,14 @@ STAGES: tuple[str, ...] = (STAGE_SCAN, STAGE_SCORE, STAGE_SCENARIO, STAGE_ENTRY,
 SOURCE_KIS = "KIS"
 SOURCE_KRX = "KRX"
 SOURCE_ECOS = "ECOS"
-SOURCE_CNN = "CNN"
 SOURCE_CFTC = "CFTC"
 SOURCE_DART = "DART"
 SOURCE_KOFIA = "KOFIA"
-SOURCE_MASSIVE = "Massive"
 SOURCE_DERIVED = "derived"
 SOURCE_RUNNER = "runner"
 SOURCES: frozenset[str] = frozenset({
-    SOURCE_KIS, SOURCE_KRX, SOURCE_ECOS, SOURCE_CNN, SOURCE_CFTC, SOURCE_DART,
-    SOURCE_KOFIA, SOURCE_MASSIVE, SOURCE_DERIVED, SOURCE_RUNNER,
+    SOURCE_KIS, SOURCE_KRX, SOURCE_ECOS, SOURCE_CFTC, SOURCE_DART,
+    SOURCE_KOFIA, SOURCE_DERIVED, SOURCE_RUNNER,
 })
 
 # ── 신선도 규칙 ──────────────────────────────────────────────────────────────────────────
@@ -274,10 +272,6 @@ _US: tuple[DataAxis, ...] = (
         "연쇄 끝(us-daily-final.cmd — 바뀐 세션은 다음 patch 판본으로 재기록)",
     ),
     DataAxis(
-        "scan.us_fear_greed", STAGE_SCAN, _MARKET_CONTEXT, "STOCK Data market_context US cnn",
-        (_DESK, _BRIEF), FRESH_SESSION, SOURCE_CNN, "US", Evidence(EV_MARKET_FEATURE, ("us_mkt_fear_greed_cnn",)),
-    ),
-    DataAxis(
         "scan.us_kis_observe", STAGE_SCAN, _MARKET_CONTEXT, "STOCK Data market_context US kis_obs",
         (_DESK,), FRESH_SESSION, SOURCE_KIS, "US", Evidence(EV_MARKET_FEATURE, ("us_idx_",)),
         note="관측 전용(DAT-24, 매매 가중 0)",
@@ -298,11 +292,6 @@ _US: tuple[DataAxis, ...] = (
         "scan.us_rights", STAGE_SCAN, "scripts/ops/data_jobs/kr_events.py", "STOCK Data kr_events kis_us_rights",
         ("stockbot_io.jobs.commit_corporate_actions:main",), FRESH_PERIODIC, SOURCE_KIS, "US",
         Evidence(EV_EVENTS_COMMIT, ("kis_us_rights",)),
-    ),
-    DataAxis(
-        "scan.us_corporate_actions", STAGE_SCAN, "scripts/ops/data_jobs/kr_events.py",
-        "STOCK Data kr_events massive_ca", ("stockbot_io.jobs.commit_corporate_actions:main",),
-        FRESH_PERIODIC, SOURCE_MASSIVE, "US", Evidence(EV_EVENTS_COMMIT, ("massive_ca",)),
     ),
     DataAxis(
         "scenario.us_runner_discovery", STAGE_SCENARIO, _RUNNER, _RUNNER_TASK,

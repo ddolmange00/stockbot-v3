@@ -25,7 +25,11 @@
 //!
 //! Exit codes: `0` done, `1` a verification mismatch the operator must look at,
 //! `2` a usage error or a failure that stopped the run, `6` the standing
-//! `symbols us-daily` run held a day at a gate (nothing written for it).
+//! `symbols us-daily` run held a day at a gate (nothing written for it) — also when
+//! the days after the held one are reported skipped behind it. A day the standing
+//! run skipped (`SKIPPED_UNJUDGEABLE`: its directory copy replaced, or not kept while
+//! a held day's copy was protected) is not an exit code of its own: its report and a
+//! warning name it.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -59,9 +63,11 @@ stock-migrate — data/observe JSON retirement tools (S8 E-4b)
 
   stock-migrate symbols us-daily --archive <dir> --lake-root <dir> --out <dir> [--day YYYY-MM-DD]
                           [--inactive <parquet>] [--evidence <csv>] [--daily-dir <dir>]
+                          [--analysis-lake <dir>] [--kis-dictionary <symbol_dictionary.json>]
                           [--apply --approval-file <file>]
   stock-migrate symbols us-daily --standing --archive <dir> --lake-root <dir> --daily-dir <dir>
                           --universe-dir <dir> [--lists-dir <dir>]
+                          [--analysis-lake <dir>] [--kis-dictionary <symbol_dictionary.json>]
                           (--standing-approval <file> | --max-events N --max-closes N)
 
 Dry run is the default. --apply writes; `retention --apply` and
@@ -70,7 +76,12 @@ approval file containing exactly `APPROVED-BY-OWNER <YYYY-MM-DD>`, dated today o
 `symbols us-daily --standing` judges every archived day after the last one taken in; with
 --standing-approval (APPROVED-BY-OWNER-STANDING, scope symbols-us-daily, expires, caps) a day whose
 gates all pass is committed, a held day stops the run with exit 6; without it the first pending day
-is judged under the given caps and nothing is written. Retention additionally runs a read-only
+is judged under the given caps and nothing is written. A day whose exchange directory copy a later
+day's archive replaced is reported SKIPPED_UNJUDGEABLE (DIRECTORY_COPY_REPLACED) and passed over;
+later reports name it in skipped_days. A held day writes <archive>/nasdaqtrader.hold.json first, so
+archive_us_identity keeps its copy (the days after it are reported SKIPPED_UNJUDGEABLE,
+DIRECTORY_COPY_HELD) until the day is taken in — by a later standing run or a one-shot --apply,
+which removes the marker. Retention additionally runs a read-only
 preflight over the whole plan first and journals every candidate so an
 interrupted run can be finished with --resume.
 
@@ -531,6 +542,8 @@ fn run_us_daily(args: &Args) -> Result<ExitCode, MigrateError> {
         "universe-dir",
         "max-events",
         "max-closes",
+        "analysis-lake",
+        "kis-dictionary",
     ])?;
     if args.switch("standing")? {
         return run_us_daily_standing(args);
@@ -547,6 +560,8 @@ fn run_us_daily(args: &Args) -> Result<ExitCode, MigrateError> {
         day,
         inactive: args.value("inactive")?.map(PathBuf::from),
         evidence: args.value("evidence")?.map(PathBuf::from),
+        analysis_lake: args.value("analysis-lake")?.map(PathBuf::from),
+        kis_dictionary: args.value("kis-dictionary")?.map(PathBuf::from),
         lake_root: args.path("lake-root")?,
         apply: apply_requested(args)?,
         daily_dir: args.value("daily-dir")?.map(PathBuf::from),
@@ -572,7 +587,9 @@ fn run_us_daily(args: &Args) -> Result<ExitCode, MigrateError> {
 }
 
 /// `symbols us-daily --standing` — every archived day after the last one taken in, under the
-/// owner's standing approval (or a dry run under explicit caps). Exit 6 = a day held at a gate.
+/// owner's standing approval (or a dry run under explicit caps). Exit 6 = a day held at a gate; a
+/// skipped day (`SKIPPED_UNJUDGEABLE`) is warned and passed over; a hold followed by the skipped
+/// days behind it is still exit 6.
 fn run_us_daily_standing(args: &Args) -> Result<ExitCode, MigrateError> {
     for refused in [
         "day",
@@ -592,6 +609,8 @@ fn run_us_daily_standing(args: &Args) -> Result<ExitCode, MigrateError> {
     let options = stock_migrate::us_daily::StandingOptions {
         archive: args.path("archive")?,
         lists_dir: args.value("lists-dir")?.map(PathBuf::from),
+        analysis_lake: args.value("analysis-lake")?.map(PathBuf::from),
+        kis_dictionary: args.value("kis-dictionary")?.map(PathBuf::from),
         lake_root: args.path("lake-root")?,
         daily_dir: args.path("daily-dir")?,
         universe_dir: args.path("universe-dir")?,
@@ -621,6 +640,15 @@ fn run_us_daily_standing(args: &Args) -> Result<ExitCode, MigrateError> {
     };
     let reports = stock_migrate::us_daily::run_standing(&options, approval.as_ref(), caps)?;
     for report in &reports {
+        if report.result == stock_migrate::us_daily::SKIPPED_UNJUDGEABLE {
+            tracing::warn!(
+                day = %report.date,
+                cause = report.cause.unwrap_or("?"),
+                detail = report.cause_detail.as_deref().unwrap_or(""),
+                "symbols us-daily --standing: day skipped, it can no longer be judged"
+            );
+            continue;
+        }
         let failed: Vec<String> = report
             .gates
             .iter()
@@ -640,13 +668,13 @@ fn run_us_daily_standing(args: &Args) -> Result<ExitCode, MigrateError> {
     if reports.is_empty() {
         tracing::info!("symbols us-daily --standing: no archived day after the last one taken in");
     }
-    if reports.last().is_some_and(|r| r.result == "GATE_HOLD") {
+    if reports.iter().any(|r| r.result == "GATE_HOLD") {
         return Ok(ExitCode::from(6));
     }
     Ok(ExitCode::SUCCESS)
 }
 
-/// `symbols us-history` — the US ledger's past from Massive reference files
+/// `symbols us-history` — the US ledger's past from stored Massive reference files
 /// (`stock_migrate::us_history`, DAT-30 P3). Dry run by default; `--apply`
 /// mints and commits, so it needs the owner approval file.
 fn run_us_history(args: &Args) -> Result<ExitCode, MigrateError> {

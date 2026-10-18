@@ -1,4 +1,4 @@
-"""One-shot market-context ingest: KIS quote TRs, KRX, ECOS or CNN → lake `features` (`plan/DAT.md` DAT-22).
+"""One-shot market-context ingest: KIS quote TRs, KRX or ECOS → lake `features` (`plan/DAT.md` DAT-22).
 
     python -m stockbot_io.jobs.ingest_market_context --provider kis --set intraday \\
         --derive kr_fear_greed --lake-root data/lake/features --token-cache-dir data/state \\
@@ -6,7 +6,6 @@
     python -m stockbot_io.jobs.ingest_market_context --provider kis --set daily \\
         --history-sessions 700 --derive kr_fear_greed --lake-root data/lake/features \\
         --token-cache-dir data/state --commit
-    python -m stockbot_io.jobs.ingest_market_context --provider cnn --lake-root data/lake/features --commit
     python -m stockbot_io.jobs.ingest_market_context --provider krx [--history-sessions 725] \\
         [--bars-root data/lake/canonical] [--derive kr_fear_greed] --lake-root data/lake/features --commit
     python -m stockbot_io.jobs.ingest_market_context --provider ecos [--history-sessions 725] \\
@@ -17,6 +16,12 @@
         --token-cache-dir data/state --commit
     python -m stockbot_io.jobs.ingest_market_context --provider kis_obs --set overseas_index \\
         [--codes .DJI,COMP,SPX] --lake-root data/lake/features --token-cache-dir data/state --commit
+
+The CNN Fear & Greed provider (``--provider cnn``, ``us_mkt_fear_greed_cnn*``) was removed on 2026-10-18:
+CNN's terms (https://www.cnn.com/terms §3) allow downloads "for your personal use only" with "no copying"
+of downloaded material, so they do not explicitly permit our automated use (lead decision, source-terms
+addendum C5). The rows already in the lake stay (owner decision); ``--provider cnn`` is now an argparse
+refusal (exit 2).
 
 Default is dry-run (manifest to stdout, nothing written). Exit 0 = success/dry-run (also when a set
 produced no rows for a stated reason, e.g. a holiday or a closed window); 2 = provider or
@@ -112,7 +117,6 @@ from ..providers.kr.krx_market_context import (
     KrxMarketContextProvider,
     board_quotes,
 )
-from ..providers.us.cnn_fear_greed import CnnFearGreedProvider
 
 DATASET = "features"
 EXIT_OK, EXIT_PROVIDER, EXIT_LAKE = 0, 2, 3
@@ -142,7 +146,6 @@ KIS_OBSERVE_MIN_INTERVAL_S = 0.15
 PROVIDER_NAMES = {
     "kis": "kis_quote",
     "kis_obs": kis_observe.PROVIDER_ID,
-    "cnn": "cnn_fear_greed",
     "krx": "krx_openapi",
     "ecos": "bok_ecos",
 }
@@ -153,7 +156,7 @@ def build_parser() -> argparse.ArgumentParser:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument(
-        "--provider", required=True, choices=["kis", "kis_obs", "cnn", "krx", "ecos"]
+        "--provider", required=True, choices=["kis", "kis_obs", "krx", "ecos"]
     )
     parser.add_argument(
         "--set",
@@ -371,9 +374,6 @@ def main(
             file=sys.stderr,
         )
         return EXIT_PROVIDER
-    if args.provider == "cnn" and (args.sets or args.derives):
-        print("[ingest_market_context] --set·--derive 는 kis·krx·ecos 전용이다", file=sys.stderr)
-        return EXIT_PROVIDER
     if args.provider in ("krx", "ecos") and args.sets:
         print("[ingest_market_context] --set 은 kis 전용이다", file=sys.stderr)
         return EXIT_PROVIDER
@@ -406,16 +406,14 @@ def main(
         market = kis_observe.SET_MARKET[args.sets[0]]
         date_iso = kis_observe.local_date_iso(market, started)
     else:
-        market = "US" if args.provider == "cnn" else "KR"
-        zone = KST if market == "KR" else UTC
-        date_iso = datetime.fromtimestamp(started / 1_000_000_000, zone).date().isoformat()
+        market = "KR"
+        date_iso = datetime.fromtimestamp(started / 1_000_000_000, KST).date().isoformat()
     sets = {"krx": ["options+stocks"], "ecos": ["rates"]}.get(args.provider, args.sets or [])
-    timeframe = "+".join([*sets, *(args.derives or [])]) or "cnn"
+    timeframe = "+".join([*sets, *(args.derives or [])])
     provider_name = PROVIDER_NAMES[args.provider]
     version = {
         "kis": KisMarketContextProvider.version,
         "kis_obs": kis_observe.KisObserveProvider.version,
-        "cnn": CnnFearGreedProvider.version,
         "krx": KrxMarketContextProvider.version,
         "ecos": EcosRatesProvider.version,
     }[args.provider]
@@ -577,7 +575,7 @@ def main(
                     report.skipped.append(
                         f"KRX 일별 {got}/{want}거래일만 받음 — 평일 {tries}번 시도"
                     )
-            elif args.provider == "ecos":
+            else:  # ecos
                 env = os.environ if environ is None else environ
                 ecos = EcosRatesProvider(
                     env.get(key_env, ""),
@@ -593,11 +591,6 @@ def main(
                 if not part.rows:
                     start, end = ecos.span(RawRequest(market, date_iso))
                     raise ProviderError(f"ECOS 금리 0행({start}~{end}) — 원천·키 확인")
-            else:
-                provider = CnnFearGreedProvider(http_client, now_ns=now_ns)
-                raw = provider.fetch(RawRequest(market, date_iso))
-                report = provider.normalize_report(raw)
-                collected(raw, report.rows)
             groups: dict[str, list[dict[str, Any]]] = {}
             for row in report.rows:
                 partition = stockcore.market_features_partition(market, row["ts_ns"])

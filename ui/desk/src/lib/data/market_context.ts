@@ -1,8 +1,9 @@
 /**
  * ui.market_context.v1 (plan/DAT.md DAT-22) — lake 의 시장 범위 feature(`MKT:KR` · `MKT:US`).
  * 시장마다: feature 별 최신값(값 · 원 시각 `ts` · 수신 시각 `available_at` · 품질 · 서버 나이 판정 `stale` · 장 마감 판정
- * `market_closed`)과 일봉 게이지 시계열(VKOSPI · KOSPI · KOSDAQ · KOSPI 공포·탐욕 일별 · CNN 공포·탐욕) + 서버 표시 통계
- * (직전 대비 `change` · 창 안 백분위 `percentile`). 화면은 값을 옮기기만 한다 — 나이·마감·백분위·변화는 서버가 계산한다
+ * `market_closed`)과 일봉 게이지 시계열(VKOSPI · KOSPI · KOSDAQ · KOSPI 공포·탐욕 일별) + 서버 표시 통계
+ * (직전 대비 `change` · 창 안 백분위 `percentile`). 미장 CNN 공포·탐욕(`us_mkt_fear_greed_cnn*`)은 2026-10-18 에 수집을 뺐다(CNN
+ * 약관이 자동 이용을 허락하지 않음 — 약관 부록 C5) — 서버가 남은 행을 latest·시계열에서 빼고 `latest_omitted` 로만 센다. 화면은 값을 옮기기만 한다 — 나이·마감·백분위·변화는 서버가 계산한다
  * (plan/UI.md "UI 는 표현만").
  */
 import { parseState, type SectionState } from './briefing';
@@ -26,12 +27,12 @@ export interface FeatureValue {
   value_raw: number | null;
   value_scale: number | null;
   sample_n: number | null;
-  /** 값이 가리키는 순간(일봉 = 그 거래일 개장 라벨, 장중 = 수신 시각, CNN = CNN 시각). */
+  /** 값이 가리키는 순간(일봉 = 그 거래일 개장 라벨, 장중 = 수신 시각). */
   ts: string;
   available_at: string;
   quality: string;
   /** 서버 나이 판정(`stale_rule`) — 국장은 거래일 기준(장중 값 = 장 안에서 15분 · 일봉 = 직전 거래일 종가까지 · 장전 예상 = 그날
-   * 개장까지), 미장 CNN 36시간. */
+   * 개장까지), 미장 36시간. */
   stale: boolean;
   /** 장중에만 움직이는 국장 값이 지금 장이 닫혀 있어 마지막 장의 마감값으로 서 있다(서버 판정 — 지연이 아니다). */
   market_closed: boolean;
@@ -55,7 +56,8 @@ export interface MarketContextMarket {
   state: SectionState;
   partitions_read: number;
   latest: Readonly<Record<string, FeatureValue>>;
-  /** 화면 소비자가 없어 `latest` 에서 뺀 지표 묶음(서버 `latest_omitted` — 예: CFTC `cot_*`) · 건수 · 사유. health 계산에는 들어 있다. 이전 서버 = 빈 목록. */
+  /** `latest` 에서 뺀 지표 묶음(서버 `latest_omitted` — 화면 소비자가 없는 CFTC `cot_*` · 수집을 멈춘 Cboe `cboe_*` · CNN
+   * `us_mkt_fear_greed_cnn*`) · 건수 · 사유. health 계산에 드는지는 사유가 말한다(`cot_` 는 듦, 퇴역 묶음은 안 듦). 이전 서버 = 빈 목록. */
   latest_omitted: readonly { prefix: string; count: number; reason: string }[];
   series: Readonly<Record<string, FeatureSeries>>;
 }
@@ -158,7 +160,7 @@ export function numberOf(v: FeatureValue): number | null {
 /** 공포·탐욕 게이지·팝오버에 보일 값과 그 갈래. `prefix` = 지표 행 id 앞부분(`<prefix>_<지표>`). */
 export interface FearGreedPick {
   value: FeatureValue;
-  /** live = 장중 실시간(국장) · CNN 현재값(미장), daily = 국장 거래일 종가 산출. */
+  /** live = 장중 실시간, daily = 거래일 종가 산출(국장 KOSPI — 미장 게이지는 없다). */
   basis: 'live' | 'daily';
   prefix: string;
 }
@@ -175,14 +177,10 @@ function closeMs(daily: FeatureValue): number {
 /**
  * 국장 = 실시간(`kr_mkt_fear_greed_kospi`)과 일별 종가(`kr_mkt_fear_greed_kospi_daily`) 중 더 늦은 값 — 실시간은 그 거래일 마감
  * 순간(`closeMs`) 이후면 이기고, 장중에 멈춘 실시간은 같은 거래일 종가가 들어오면 진다. 실시간 수집이 아직 없으면 마지막 거래일
- * 종가. 미장 = CNN 현재값. 값을 고르기만 하고 바꾸지 않는다.
+ * 종가. 값을 고르기만 하고 바꾸지 않는다. 국장만이다 — 미장 CNN 값은 2026-10-18 에 뺐고(원천 없음) 미장 줄에는 게이지가 없다.
  */
-export function fearGreedOf(data: MarketContextData, market: ContextMarket): FearGreedPick | null {
-  if (market === 'US') {
-    const cnn = data.markets.US.latest.us_mkt_fear_greed_cnn;
-    return cnn ? { value: cnn, basis: 'live', prefix: 'us_mkt_fear_greed_cnn' } : null;
-  }
-  const latest = data.markets.KR.latest;
+export function fearGreedOf(data: MarketContextData, market: 'KR'): FearGreedPick | null {
+  const latest = data.markets[market].latest;
   const live = latest.kr_mkt_fear_greed_kospi;
   const daily = latest.kr_mkt_fear_greed_kospi_daily;
   if (live && (!daily || Date.parse(live.ts) >= closeMs(daily))) {
@@ -192,7 +190,7 @@ export function fearGreedOf(data: MarketContextData, market: ContextMarket): Fea
 }
 
 /** 고른 값의 지표 하나. 국장 일별은 같은 거래일(같은 ts) 행만 — 그날 산출되지 않은 지표에 다른 날 값을 붙이지 않는다. */
-export function fearGreedPart(data: MarketContextData, market: ContextMarket, pick: FearGreedPick, name: string): FeatureValue | null {
+export function fearGreedPart(data: MarketContextData, market: 'KR', pick: FearGreedPick, name: string): FeatureValue | null {
   const part = data.markets[market].latest[`${pick.prefix}_${name}`];
   if (!part) return null;
   return pick.basis === 'daily' && part.ts !== pick.value.ts ? null : part;

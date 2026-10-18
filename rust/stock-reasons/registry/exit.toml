@@ -27,7 +27,7 @@ legacy = true
 [[reason]]
 code = "ADVERSE_REDUCE"
 ko = "축소 범주 악재 공시 — 로트 1/3 재량 매도(공시 하나에 한 번)"
-detail = "FLOW-1018 §1-5: 진입 뒤 쓸 수 있게 된 감자·불성실공시·유증·CB/BW 공시 — 존속 위협 범주는 ADVERSE_DISCLOSURE 전량"
+detail = "FLOW-1018 §1-5: 진입 뒤 쓸 수 있게 된 감자·불성실공시·유증·CB/BW 공시 — 존속 위협 범주는 악재 공시 전량 보호 매도"
 kind = "decision"
 severity = "warn"
 measure = ["exit_attribution"]

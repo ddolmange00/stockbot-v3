@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use legacy_repo::{FixedProcess, LegacyRepo};
 use rusqlite::{Connection, params};
 use serde_json::{Map, Value, json};
+use stock_host::legacy_import::desk_projection::macro_release::YAHOO_RETIRED_NOTE;
 use stock_host::legacy_import::desk_projection::{DEFAULT_SOURCE, FROZEN, RETIRED_PRODUCER};
 use stock_host::legacy_import::desk_sections::REL_PATH;
 use stock_host::legacy_import::py::parse_iso_text;
@@ -43,6 +44,14 @@ const SECTOR_FLOW: &str = "sector_flow";
 /// The USD/KRW axis (memo 2026-10-12 §1.3) — newer than the frozen Python reference, like
 /// `sector_flow` the Rust projection's own.
 const FX_LIVE: &str = "fx_live";
+/// Retired with the Bybit reads (2026-10-18, Bybit's terms of service §6.3(k) bar automated
+/// retrieval): the frozen Python reference still carries the section and its `section_health`
+/// entry; the Rust projection has neither.
+const TOKENIZED_MARKETS: &str = "tokenized_markets";
+/// Why `kr_macro_calendar` shows no Bank of Korea MPC meeting (9e0bd2692, 2026-10-18: the
+/// hand-declared BOK table) — newer than the frozen Python reference, which has no BOK cache and
+/// no such field: like `fx_live`, the Rust projection's own.
+const BOK_MPC_BLANK_REASON: &str = "bok_mpc_blank_reason";
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/desk_projection")
@@ -245,6 +254,12 @@ fn normalized(name: &str, section: &Value) -> Value {
     {
         map.remove(SECTOR_FLOW);
         map.remove(FX_LIVE);
+        map.remove(TOKENIZED_MARKETS);
+    }
+    if name == "kr_macro_calendar"
+        && let Some(map) = section.as_object_mut()
+    {
+        map.remove(BOK_MPC_BLANK_REASON);
     }
     // By design the Rust index states every frozen section `RETIRED_PRODUCER` (its producer is
     // retired), where the Python job restated the seed's health.
@@ -396,10 +411,13 @@ fn every_projected_section_equals_the_python_projection() {
                 .keys()
                 .filter(|name| *name != SECTOR_FLOW && *name != FX_LIVE)
                 .collect::<Vec<_>>(),
-            python.keys().collect::<Vec<_>>(),
+            python
+                .keys()
+                .filter(|name| *name != TOKENIZED_MARKETS)
+                .collect::<Vec<_>>(),
             "{case_name}: section names"
         );
-        for (name, want) in python {
+        for (name, want) in python.iter().filter(|(name, _)| *name != TOKENIZED_MARKETS) {
             let got = normalized(name, &projected[name]);
             let want = normalized(name, want);
             if let Some(difference) = first_difference(name, &got, &want) {
@@ -420,6 +438,8 @@ fn every_projected_section_equals_the_python_projection() {
 ///
 /// `sector_flow` is no longer a frozen section: the export carries the section the projection
 /// built (`sector_flow`, from the live snapshot) in place of the store's stale frozen row.
+/// `tokenized_markets` (retired) is left out of the export and its `section_health`, as the
+/// store path has neither.
 fn python_export(
     expected: &Value,
     case: &str,
@@ -446,16 +466,25 @@ fn python_export(
     }
     document.insert(FX_LIVE.into(), fx_live);
     for (name, section) in expected["cases"][case]["sections"].as_object().unwrap() {
+        if name == TOKENIZED_MARKETS {
+            continue;
+        }
         let mut section = section.clone();
         // The index as the Rust store path states it (frozen = `RETIRED_PRODUCER`, by design).
         if name == "section_health"
             && let Some(map) = section.as_object_mut()
         {
+            map.remove(TOKENIZED_MARKETS);
             for frozen in FROZEN {
                 if let Some(health) = map.get_mut(frozen) {
                     *health = json!(RETIRED_PRODUCER);
                 }
             }
+        }
+        // No survey-consensus source is collected since 2026-10-18 (5b8ddf31a): the projection's
+        // missing-consensus sentence names that, the frozen reference the bare one (`normalized`).
+        if name == "macro_release_analysis" {
+            replace_text(&mut section, "설문 예상치 없음", CONSENSUS_SOURCE_RETIRED);
         }
         if !matches!(name.as_str(), "producer_roots" | "section_health")
             && let Some(map) = section.as_object_mut()
@@ -543,12 +572,25 @@ fn the_projection_gives_the_python_export_digest_and_read_models() {
     let file_models = models_of(&from_file, now);
     // The digest keeps whole the sections whose projection carries the producer name as their
     // default source; the two producers differ by design — compare with it neutralised.
+    // The note the projection sets beside a stored Yahoo-measured reaction (556de1ad3) and the
+    // BOK MPC blank (9e0bd2692) have no counterpart in the frozen Python reference: dropped on
+    // both sides, as the section parity test (`normalized`) does.
     let neutral = |text: &str| {
         text.replace(DEFAULT_SOURCE, "<default>")
             .replace(PYTHON_SOURCE, "<default>")
+            .lines()
+            .filter(|line| {
+                !line.contains(YAHOO_RETIRED_NOTE) && !line.contains(BOK_MPC_BLANK_REASON)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
     };
     assert_eq!(neutral(&store_digest), neutral(&file_digest), "digest");
-    for ((name, left), (_, right)) in store_models.into_iter().zip(file_models) {
+    for ((name, mut left), (_, mut right)) in store_models.into_iter().zip(file_models) {
+        for key in ["source_note", BOK_MPC_BLANK_REASON] {
+            drop_key(&mut left, key);
+            drop_key(&mut right, key);
+        }
         let (left, right) = (neutral(&left.to_string()), neutral(&right.to_string()));
         assert_eq!(left, right, "read model {name}");
     }

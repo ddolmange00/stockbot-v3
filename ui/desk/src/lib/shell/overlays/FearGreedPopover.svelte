@@ -3,12 +3,13 @@
    * 공포·탐욕 상세 팝오버 — 시장판 게이지를 누른 마우스 옆(2026-09-24 대표님 "저 차트랑 구성 7지표는 공탐 위젯 눌렀을때 마우스
    * 옆에 뜨게", "국장도 공탐지수 위젯 누르면 미장처럼 상세 뜨게 해"). 값은 ui.market_context.v1 그대로(나이·마감·변화·백분위 =
    * 서버 판정).
-   * - 미장 = CNN Fear & Greed: 지수 · CNN 시각 · 추이 · 구성 7지표(CNN 방법론의 이름).
+   * - 미장(CNN Fear & Greed)은 2026-10-18 에 뺐다 — CNN 약관(§3 개인 용도만 · 복제 금지)이 자동 이용을 허락하지 않음(약관 부록 C5),
+   *   원천이 없는 항목은 화면에서 내린다. lake 에 남은 행은 그대로(owner 결정).
    * - 국장 = KOSPI 공포·탐욕(서버 산출 `stockbot_io.derive.kr_fear_greed` — 장중 수집마다 실시간 지수, 거래일마다 일별): 지수 ·
    *   산출 지표 수 · 일별 추이 · 7지표(풋/콜 = KRX 옵션 일별 · 정크본드 = KIS 회사채 금리차). 값이 없는 지표는 0 이나 50 으로
    *   채우지 않고 "—" — 값이 없는 사유는 서버가 주지 않으므로 화면이 지어내지 않는다.
    * 지표 이름과 무엇을 재는지만 싣고 해석 문장은 싣지 않는다.
-   * 2026-09-27 대표님: 이름 = 국장 공탐지수 · 미장 공탐지수, 원천(CNN · 서버 산출)은 이 팝오버에만 적는다. 값이 없는 구성 지표는
+   * 2026-09-27 대표님: 이름 = 국장 공탐지수, 원천(서버 산출)은 이 팝오버에만 적는다. 값이 없는 구성 지표는
    * 0 막대가 아니라 막대 없이 빈 원 표지 + 사유(market_context.ts componentCell).
    */
   import { errorText, reasonText } from '../../blank';
@@ -23,7 +24,7 @@
   import type { OverlayEntry } from '../overlay.svelte';
   import { tip } from '../tooltip.svelte';
 
-  let { entry, market }: { entry: OverlayEntry; market: 'KR' | 'US' } = $props();
+  let { entry, market }: { entry: OverlayEntry; market: 'KR' } = $props();
 
   /** [feature id 꼬리, 이름, 무엇을 재는지]. */
   type Component = readonly [key: string, name: string, what: string];
@@ -33,27 +34,12 @@
     /** 원천 한 줄(이 팝오버에만 — 보드 칸 이름에는 싣지 않는다). */
     source: string;
     series: string;
-    /** 시계열 한 점의 단위(국장 = 거래일 종가, 미장 = CNN 점). */
+    /** 시계열 한 점의 단위(거래일 종가). */
     unit: string;
     components: readonly Component[];
   }
 
-  const SPECS: Readonly<Record<'KR' | 'US', Spec>> = {
-    US: {
-      title: '미장 공탐지수',
-      source: '출처 CNN Fear & Greed(수집 job → lake)',
-      series: 'us_mkt_fear_greed_cnn',
-      unit: '개',
-      components: [
-        ['momentum', '모멘텀', 'S&P 500 과 125일 평균의 거리'],
-        ['strength', '주가 강도', '52주 신고가·신저가 종목 수'],
-        ['breadth', '시장 폭', '상승·하락 종목 거래량'],
-        ['put_call', '풋/콜', '풋·콜 옵션 거래 비율'],
-        ['volatility', '변동성', 'VIX 와 50일 평균'],
-        ['junk_bond', '정크본드 수요', '투자등급·정크본드 금리차'],
-        ['safe_haven', '안전자산 수요', '주식·채권 20일 수익률 차'],
-      ],
-    },
+  const SPECS: Readonly<Record<'KR', Spec>> = {
     KR: {
       title: '국장 공탐지수',
       source: 'KOSPI 공포·탐욕 — 서버 산출(KIS·KRX·한국은행 ECOS 원천)',
@@ -98,12 +84,12 @@
       <span class="at tnum">{when(pick)}</span>
       {#if index.stale}<StaleChip asOf={index.ts} asOfShown={false} />{/if}
     </div>
-    <p class="basis">{spec.source}{market === 'KR' && index.sample_n !== null ? ` · 산출 지표 ${index.sample_n}개 평균` : ''}</p>
+    <p class="basis">{spec.source}{index.sample_n !== null ? ` · 산출 지표 ${index.sample_n}개 평균` : ''}</p>
     {#if series}
       <p class="stats tnum">
-        {#if market === 'KR'}<span class="sl">일별 종가</span>{/if}
+        <span class="sl">일별 종가</span>
         <span class:u={(series.change ?? 0) > 0} class:d={(series.change ?? 0) < 0}>
-          {market === 'KR' ? '직전 거래일 대비' : '직전 대비'} {series.change === null ? '—' : signed(series.change)}
+          직전 거래일 대비 {series.change === null ? '—' : signed(series.change)}
         </span>
         <span use:tip={`서버 계산 — 창 ${series.window_points}${spec.unit} 중 마지막 값 이하 비율`}>
           {series.window_points}{spec.unit} 중 백분위 {series.percentile === null ? '—' : series.percentile.toFixed(1)}

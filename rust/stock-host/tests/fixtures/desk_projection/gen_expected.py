@@ -53,6 +53,11 @@ Hand edits since the freeze (each a contract change, not Python output):
   ``candidate_scan`` / ``intake_funnel`` source date (nor their stale entries), and
   ``market_flows.freshness`` is judged from the board flows' own ``computed_at_utc``
   (``full_b``: ``fresh``, 3.3 h after it — was the scan's 10-day ``stale``). Nothing else moved.
+* 2026-10-18 (tri2, the same change's consequences the edit above left out): ``full_b``'s
+  ``market_flows.health`` and ``section_health.market_flows`` follow that ``fresh`` freshness
+  (``LIVE``, as in ``full_a``), and ``producer_roots.observe_population`` is ``0`` in ``full_a``
+  and ``full_b`` — it counted the frozen scan's ``candidates`` rows, which left the frozen set
+  (``desk_sections`` populations: watchlist, candidates). Nothing else moved.
 """
 from __future__ import annotations
 

@@ -649,6 +649,16 @@
             "terminal_reason": null
           }
         },
+        "tp1_guard": null,
+        "tp1_guard_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "TP1 절반 손절(guard) 없음 — TP1 전이거나 TP1 기계가 이 로트를 지키지 않음(Waived · Deferred)"
+        },
+        "tp_lines": null,
+        "tp_lines_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "TP1 · TP2 선 그리기 전 — 체결 뒤 첫 판정 봉 전이거나 플레이북 로트가 아님"
+        },
         "updated_at": "2023-11-14T22:13:20.000000Z",
         "valuation": {
           "blank_reason": null,

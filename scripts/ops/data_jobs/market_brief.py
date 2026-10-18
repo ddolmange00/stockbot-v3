@@ -9,7 +9,7 @@
 
 하는 일: ``stockbot.analysis.session_brief.produce`` 를 한 번 부른다. 그 시장·단계가 읽는 사실(국장 = KOSPI·
 KOSDAQ·VKOSPI·시장 폭·업종 강도·업종 수급·국장 뉴스·공시·일정·국장 러너, 밤사이 미장은 입력 구획 · 미장 = 지수 ETF·
-시장 폭·업종·CNN 공포탐욕·미장 일정·실적·뉴스·SEC 제출·미장 러너, 국장 마감은 입력 구획 · 통합 = 두 시장의 연결)을 뽑고,
+시장 폭·업종·미장 일정·실적·뉴스·SEC 제출·미장 러너, 국장 마감은 입력 구획 · 통합 = 두 시장의 연결)을 뽑고,
 로컬 LLM(Ollama, 스키마 강제)이 인용 fact_id 와 함께 해설한다. 결과 = ``data/state/session_briefs/<MARKET>/
 <세션일>/<PHASE>/<순번>_<id>.json``(추가만, 원자 쓰기).
 

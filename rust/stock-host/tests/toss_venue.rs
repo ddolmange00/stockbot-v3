@@ -1580,6 +1580,7 @@ fn lot(key: &str, shares: i64, stop: i64) -> LiveLotProtection {
         qty: Qty::new(shares, 0).unwrap(),
         stop: Price::new(stop, 0).unwrap(),
         rebases: Vec::new(),
+        tp1_guard: None,
     }
 }
 
@@ -2215,6 +2216,29 @@ fn lots_the_broker_does_not_show_are_kept_and_told_never_silent() {
         "an operator is told"
     );
     assert!(io.with(|s| s.conditional_cancels.is_empty() && s.conditional_modifies.is_empty()));
+    // T2.2 item 3: the broker shows the shares again — covered, observed: the
+    // escalation is withdrawn and holds `LIVE_ENABLE` back no more.
+    broker_state(
+        &io,
+        10,
+        vec![conditional_of_ours("cond-1", 10, 970)],
+        later + 1,
+    );
+    venue.sync_backup_stops(&lots, &mut ledger, later + 2);
+    let status = venue.status(&[], later + 2);
+    assert!(
+        !status
+            .manual_intervention
+            .iter()
+            .any(|line| line.contains("BACKUP_STOP_UNCOVERED")),
+        "{:?}",
+        status.manual_intervention
+    );
+    assert!(
+        !status.on_blockers.contains(&"LIVE_RECONCILE_OPEN"),
+        "{:?}",
+        status.on_blockers
+    );
 }
 
 /// A human take-profit as de's H2 books it (`HUMAN_TP`): a resting `LIMIT`
@@ -2273,6 +2297,9 @@ fn a_working_human_take_profit_is_left_out_of_the_backup_stop_until_its_cancel_i
     let order = order_of(&human_take_profit("lot-1", 40, 40), TimeInForce::Day);
     io.with(|s| s.create_answers = vec![TossSend::Accepted("ord-tp".to_string())]);
     let at = world.tick().unix_ns;
+    // A create needs a conditional list read within the last minute (never
+    // beside one that may stand, backup.rs): the broker answers as of `at`.
+    broker_state(&io, 100, Vec::new(), at);
     assert!(matches!(
         venue.submit(&order, at),
         BrokerSubmitOutcome::Accepted { .. }
@@ -2340,6 +2367,8 @@ fn a_partly_filled_take_profit_commits_its_open_remainder() {
     let order = order_of(&human_take_profit("lot-1", 40, 41), TimeInForce::Day);
     io.with(|s| s.create_answers = vec![TossSend::Accepted("ord-tp".to_string())]);
     let at = world.tick().unix_ns;
+    // A create needs a conditional list read within the last minute.
+    broker_state(&io, 100, Vec::new(), at);
     assert!(matches!(
         venue.submit(&order, at),
         BrokerSubmitOutcome::Accepted { .. }
@@ -3822,8 +3851,13 @@ fn a_lost_answer_adopts_only_the_exact_conditional_never_the_owners() {
     venue.sync_backup_stops(&[], &mut ledger, settled + 5);
     assert_eq!(io.with(|s| s.conditional_creates.len()), 1);
     assert!(
-        io.with(|s| !s.conditional_cancels.contains(&"cond-owner".to_string())
-            && !s.conditional_modifies.iter().any(|(id, _)| id == "cond-owner")),
+        io.with(
+            |s| !s.conditional_cancels.contains(&"cond-owner".to_string())
+                && !s
+                    .conditional_modifies
+                    .iter()
+                    .any(|(id, _)| id == "cond-owner")
+        ),
         "an order this venue did not place is never touched"
     );
 
@@ -4280,5 +4314,950 @@ fn lots_disagreeing_on_an_actions_factor_cancel_and_escalate_the_backup() {
             .manual_intervention
             .iter()
             .any(|line| line.contains(BACKUP_STOP_REBASE_UNKNOWN))
+    );
+}
+
+// ── capital actions and the backup stop: T2.2 (review 10-18 of ec25865d7) ───
+
+/// The operator lines of `venue` at `at` that start with `code`.
+fn notices_of(venue: &TossLiveVenue, at: i64, code: &str) -> Vec<String> {
+    venue
+        .status(&[], at)
+        .operator_notices
+        .into_iter()
+        .filter(|line| line.starts_with(code))
+        .collect()
+}
+
+/// Whether an escalation of `code` stands on `venue` at `at`.
+fn escalated(venue: &TossLiveVenue, at: i64, code: &str) -> bool {
+    venue
+        .status(&[], at)
+        .manual_intervention
+        .iter()
+        .any(|line| line.contains(code))
+}
+
+/// T2.2 item 1: with no backup row standing — here after the one placed
+/// before the ex-date vanished past its midnight (fired, expired or cancelled
+/// in the app; its own read says gone) — a lot this venue saw open before the
+/// ledger's split began, that does not carry it, has its stop on the old
+/// basis: nothing is placed from it inside the grace (the old code placed
+/// 9,700 again at once), past it the symbol is held off and escalated, and
+/// once the lot carries the split one is placed on the new basis and the
+/// escalation is withdrawn (item 3) — the vanished one's stays an operator's.
+#[test]
+fn a_backup_placed_with_no_row_standing_waits_for_the_lots_to_carry_a_begun_action() {
+    use stock_host::execution::toss_venue::BACKUP_STOP_VANISHED;
+    use stock_host::execution::toss_venue::backup::{
+        BACKUP_STOP_REBASE_UNKNOWN, REBASE_APPLY_GRACE_NS,
+    };
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    placed_before_the_ex_date(&io, &mut venue, &mut ledger);
+    let stale = [lot("pos-1", 100, 10_000)];
+    let seen = ex_midnight() + 1_000_000_000;
+    ledger_states_ca1(&mut venue, seen);
+    broker_state(&io, 100, Vec::new(), seen);
+    venue.sync_backup_stops(&stale, &mut ledger, seen + 1);
+    read_not_found(&io, "cond-1", seen + 2);
+    let outcomes = venue.sync_backup_stops(&stale, &mut ledger, seen + 3);
+    assert!(
+        outcomes
+            .iter()
+            .any(|outcome| matches!(outcome, BackupOutcome::Cleared { .. })),
+        "{outcomes:?}"
+    );
+    assert!(venue.status(&[], seen + 3).backup_stops.is_empty());
+    // No row: inside the grace nothing is placed from the old-basis stop.
+    broker_state(&io, 100, Vec::new(), seen + 4);
+    venue.sync_backup_stops(&stale, &mut ledger, seen + 5);
+    assert_eq!(
+        io.with(|s| s.conditional_creates.len()),
+        1,
+        "none at 9,700 again"
+    );
+    assert!(!escalated(&venue, seen + 5, BACKUP_STOP_REBASE_UNKNOWN));
+    // Past it: held off and escalated, still nothing placed.
+    let past = seen + REBASE_APPLY_GRACE_NS + 1;
+    ledger_states_ca1(&mut venue, past);
+    broker_state(&io, 100, Vec::new(), past);
+    venue.sync_backup_stops(&stale, &mut ledger, past + 1);
+    assert_eq!(io.with(|s| s.conditional_creates.len()), 1, "none placed");
+    let told = venue.status(&[], past + 1).manual_intervention;
+    assert!(
+        told.iter()
+            .any(|line| line.contains(BACKUP_STOP_REBASE_UNKNOWN)
+                && line.contains("CA-1")
+                && line.contains("pos-1")),
+        "{told:?}"
+    );
+    // The runtime applies it: placed on the new basis, the hold withdrawn.
+    broker_state(&io, 200, Vec::new(), past + 2);
+    ledger_states_ca1(&mut venue, past + 3);
+    let rebased = [lot_on(
+        "pos-1",
+        200,
+        5_000,
+        vec![rebase("CA-1", EX_DATE, 2, 1)],
+    )];
+    let outcomes = venue.sync_backup_stops(&rebased, &mut ledger, past + 3);
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Placed { .. }]),
+        "{outcomes:?}"
+    );
+    let placed = io.with(|s| s.conditional_creates[1].clone());
+    assert_eq!(placed.trigger.raw(), 4_850);
+    assert_eq!(placed.quantity.raw(), 200);
+    assert!(!escalated(&venue, past + 3, BACKUP_STOP_REBASE_UNKNOWN));
+    assert!(escalated(&venue, past + 3, BACKUP_STOP_VANISHED));
+}
+
+/// T2.2 item 1, the return from no shares to back (and a first placement
+/// deferred past the boundary): our own working `SELL` commits every share of
+/// the lot, so no backup is placed; it is cancelled after a share action of
+/// the ledger began, and the lot — seen open here before the boundary — does
+/// not carry it: nothing is placed from its old-basis stop inside the grace,
+/// and past it the symbol is held off and escalated.
+#[test]
+fn a_lot_back_from_a_sell_after_a_begun_action_is_not_backed_from_its_old_stop() {
+    use stock_host::execution::toss_venue::backup::{
+        BACKUP_STOP_REBASE_UNKNOWN, REBASE_APPLY_GRACE_NS,
+    };
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    venue.seat_backups(Vec::new(), 1);
+    let at = world.tick().unix_ns;
+    broker_state(&io, 100, Vec::new(), at);
+    let lots = [lot("pos-1", 100, 1_000)];
+    let order = order_of(&human_take_profit("lot-1", 100, 40), TimeInForce::Day);
+    io.with(|s| s.create_answers = vec![TossSend::Accepted("ord-tp".to_string())]);
+    assert!(matches!(
+        venue.submit(&order, at),
+        BrokerSubmitOutcome::Accepted { .. }
+    ));
+    venue.sync_backup_stops(&lots, &mut ledger, at + 1);
+    assert!(
+        io.with(|s| s.conditional_creates.is_empty()),
+        "every share committed"
+    );
+    // A share action begins; then the SELL is cancelled.
+    let boundary = at + 10;
+    let seen = at + 11;
+    let begun = |venue: &mut TossLiveVenue, now: i64| {
+        venue.note_ledger_actions(
+            instrument().as_str(),
+            Ok(vec![LedgerAction {
+                identity: "CA-9".to_string(),
+                boundary_ns: boundary,
+            }]),
+            now,
+        );
+    };
+    begun(&mut venue, seen);
+    io.with(|s| {
+        s.rows
+            .push(take_profit_row(TossOrderStatus::Canceled, 100, 0, seen))
+    });
+    venue.poll(&[], seen);
+    broker_state(&io, 100, Vec::new(), seen + 1);
+    venue.sync_backup_stops(&lots, &mut ledger, seen + 2);
+    assert!(
+        io.with(|s| s.conditional_creates.is_empty()),
+        "none from the old-basis stop inside the grace"
+    );
+    let past = seen + REBASE_APPLY_GRACE_NS + 1;
+    begun(&mut venue, past);
+    broker_state(&io, 100, Vec::new(), past);
+    venue.sync_backup_stops(&lots, &mut ledger, past + 1);
+    assert!(io.with(|s| s.conditional_creates.is_empty()), "held off");
+    let told = venue.status(&[], past + 1).manual_intervention;
+    assert!(
+        told.iter()
+            .any(|line| line.contains(BACKUP_STOP_REBASE_UNKNOWN)
+                && line.contains("CA-9")
+                && line.contains("pos-1")),
+        "{told:?}"
+    );
+}
+
+/// T2.2 item 1, the other side: a lot first seen after a ledger action began
+/// (opened since — the runtime never re-bases it for the action — or seen
+/// first by a process started since) is not held to it: its backup is placed
+/// from its own stop, past the grace too, and nobody is told.
+#[test]
+fn a_lot_first_seen_after_a_ledger_action_began_is_backed_from_its_own_stop() {
+    use stock_host::execution::toss_venue::backup::REBASE_APPLY_GRACE_NS;
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    let after = ex_midnight() + 1_000_000_000;
+    venue.seat_backups(Vec::new(), after);
+    ledger_states_ca1(&mut venue, after);
+    let past = after + REBASE_APPLY_GRACE_NS + 1;
+    broker_state(&io, 100, Vec::new(), past);
+    let outcomes = venue.sync_backup_stops(&[lot("pos-1", 100, 10_000)], &mut ledger, past + 1);
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Placed { .. }]),
+        "{outcomes:?}"
+    );
+    assert_eq!(io.with(|s| s.conditional_creates[0].trigger.raw()), 9_700);
+    assert!(venue.status(&[], past + 1).manual_intervention.is_empty());
+}
+
+/// T2.2 item 6: a reverse split (1:5 — the lot's 100 shares → 20, its prices
+/// × 5) re-bases the backup up by the same factor: 9,700 → 48,500 on the KR
+/// tick grid, never above the new 50,000 stop.
+#[test]
+fn a_reverse_split_replaces_the_backup_stop_on_the_new_basis() {
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    placed_before_the_ex_date(&io, &mut venue, &mut ledger);
+    let at = ex_midnight() + 1_000_000_000;
+    broker_state(&io, 20, vec![conditional_of_ours("cond-1", 100, 9_700)], at);
+    ledger_states_ca1(&mut venue, at);
+    let lots = [lot_on(
+        "pos-1",
+        20,
+        50_000,
+        vec![rebase("CA-1", EX_DATE, 1, 5)],
+    )];
+    venue.sync_backup_stops(&lots, &mut ledger, at + 1);
+    assert_eq!(io.with(|s| s.conditional_cancels.clone()), ["cond-1"]);
+    let placed = io.with(|s| s.conditional_creates[1].clone());
+    assert_eq!(placed.trigger.raw(), 48_500, "9,700 × 5");
+    assert_eq!(placed.quantity.raw(), 20);
+    assert!(placed.trigger.raw() <= 50_000, "never above the new stop");
+}
+
+/// T2.2 item 6: a 6:5 bonus issue the ledger states no factor for, which the
+/// runtime derived from the broker's holding (`CA-1:BROKER_QTY`: 100 → 120
+/// shares, the stop 10,000 → 8,340): the derived action is the ledger's — it
+/// holds nothing off, past the grace too — and the backup is re-based by 5/6:
+/// 9,700 → 8,083 → 8,080 on the tick grid, raise-only against the lot's own
+/// 8,080.
+#[test]
+fn a_broker_derived_six_for_five_rebases_the_backup_by_its_factor() {
+    use stock_host::execution::toss_venue::backup::{BACKUP_STOP_REBASED, REBASE_APPLY_GRACE_NS};
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    placed_before_the_ex_date(&io, &mut venue, &mut ledger);
+    let at = ex_midnight() + 1_000_000_000;
+    ledger_states_ca1(&mut venue, at);
+    let past = at + REBASE_APPLY_GRACE_NS + 1;
+    broker_state(
+        &io,
+        120,
+        vec![conditional_of_ours("cond-1", 100, 9_700)],
+        past - 1,
+    );
+    let lots = [lot_on(
+        "pos-1",
+        120,
+        8_340,
+        vec![rebase("CA-1:BROKER_QTY", EX_DATE, 6, 5)],
+    )];
+    venue.sync_backup_stops(&lots, &mut ledger, past);
+    assert_eq!(io.with(|s| s.conditional_cancels.clone()), ["cond-1"]);
+    let placed = io.with(|s| s.conditional_creates[1].clone());
+    assert_eq!(placed.trigger.raw(), 8_080);
+    assert_eq!(placed.quantity.raw(), 120);
+    assert!(venue.status(&[], past).manual_intervention.is_empty());
+    let rebased = notices_of(&venue, past, BACKUP_STOP_REBASED);
+    assert!(
+        rebased.len() == 1 && rebased[0].contains("price step 6:5"),
+        "{rebased:?}"
+    );
+}
+
+/// T2.2 item 6: a row seated after the ex-date began (ambiguous) is judged
+/// only once the lots can be sized — no holdings answer yet defers it:
+/// nothing written, nobody told. Once the broker answers, its 9,700 above
+/// every lot's stop (5,000) is placed again from the lots' stops.
+#[test]
+fn an_ambiguous_seated_backup_waits_for_the_lots_to_be_sized() {
+    let lots = [lot_on(
+        "pos-1",
+        200,
+        5_000,
+        vec![rebase("CA-1", EX_DATE, 2, 1)],
+    )];
+    let after = ex_midnight() + 1_000_000_000;
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    venue.seat_backups(vec![seated_row(9_700, 100, ex_midnight() + 1)], after);
+    io.with(|s| {
+        s.conditional_list = Some(Stamped {
+            value: vec![conditional_of_ours("cond-9", 100, 9_700)],
+            at_ns: after + 1,
+        });
+    });
+    venue.sync_backup_stops(&lots, &mut ledger, after + 2);
+    assert!(io.with(|s| s.conditional_cancels.is_empty()
+        && s.conditional_creates.is_empty()
+        && s.conditional_modifies.is_empty()));
+    assert!(ledger.writes.is_empty(), "{:?}", ledger.writes);
+    assert!(venue.status(&[], after + 2).manual_intervention.is_empty());
+    broker_state(
+        &io,
+        200,
+        vec![conditional_of_ours("cond-9", 100, 9_700)],
+        after + 3,
+    );
+    venue.sync_backup_stops(&lots, &mut ledger, after + 4);
+    assert_eq!(io.with(|s| s.conditional_cancels.clone()), ["cond-9"]);
+    assert_eq!(io.with(|s| s.conditional_creates[0].trigger.raw()), 4_850);
+}
+
+/// T2.2 item 5: an ambiguous seated row at or under every lot's stop is on the
+/// lots' basis as far as anything shows — above the lots' own trigger only by
+/// the raise (here 4,900 against 4,850 under a 5,000 stop) — and is left
+/// alone: no cancel and create after every restart.
+#[test]
+fn an_ambiguous_seated_backup_under_the_stop_is_not_placed_again() {
+    let lots = [lot_on(
+        "pos-1",
+        200,
+        5_000,
+        vec![rebase("CA-1", EX_DATE, 2, 1)],
+    )];
+    let after = ex_midnight() + 1_000_000_000;
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    venue.seat_backups(vec![seated_row(4_900, 200, ex_midnight() + 1)], after);
+    broker_state(
+        &io,
+        200,
+        vec![conditional_of_ours("cond-9", 200, 4_900)],
+        after + 1,
+    );
+    venue.sync_backup_stops(&lots, &mut ledger, after + 2);
+    assert!(io.with(|s| s.conditional_cancels.is_empty()
+        && s.conditional_creates.is_empty()
+        && s.conditional_modifies.is_empty()));
+}
+
+/// T2.2 items 6 and 4: a ledger of share actions that does not read cancels
+/// nothing — no evidence of an action — and says so in one notice per
+/// instrument, however its error's text moves (the latest kept); the lots' own
+/// rebases are still judged.
+#[test]
+fn an_unread_ledger_cancels_nothing_and_is_told_once_per_instrument() {
+    use stock_host::execution::toss_venue::backup::BACKUP_STOP_REBASE_UNCHECKED;
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    placed_before_the_ex_date(&io, &mut venue, &mut ledger);
+    let at = ex_midnight() + 1_000_000_000;
+    broker_state(
+        &io,
+        100,
+        vec![conditional_of_ours("cond-1", 100, 9_700)],
+        at,
+    );
+    venue.note_ledger_actions(
+        instrument().as_str(),
+        Err("generation 7 of the lake did not open".to_string()),
+        at,
+    );
+    venue.sync_backup_stops(&[lot("pos-1", 100, 10_000)], &mut ledger, at + 1);
+    assert!(io.with(|s| s.conditional_cancels.is_empty()));
+    assert!(venue.status(&[], at + 1).manual_intervention.is_empty());
+    venue.note_ledger_actions(
+        instrument().as_str(),
+        Err("generation 8 of the lake did not open".to_string()),
+        at + 2,
+    );
+    let unchecked = notices_of(&venue, at + 2, BACKUP_STOP_REBASE_UNCHECKED);
+    assert!(
+        unchecked.len() == 1 && unchecked[0].contains("generation 8"),
+        "{unchecked:?}"
+    );
+    // The lots' own rebase still re-bases it.
+    broker_state(
+        &io,
+        200,
+        vec![conditional_of_ours("cond-1", 100, 9_700)],
+        at + 3,
+    );
+    let split = [lot_on(
+        "pos-1",
+        200,
+        5_000,
+        vec![rebase("CA-1", EX_DATE, 2, 1)],
+    )];
+    venue.sync_backup_stops(&split, &mut ledger, at + 4);
+    assert_eq!(io.with(|s| s.conditional_cancels.clone()), ["cond-1"]);
+    assert_eq!(io.with(|s| s.conditional_creates[1].trigger.raw()), 4_850);
+}
+
+/// T2.2 item 6: a re-based trigger that is no price (a factor so large the
+/// trigger rounds to nothing) cancels and escalates the backup. The block
+/// names no action, so the next sync judges again — no row stands, and the
+/// lots' own stop is on their basis — and places one from it, the escalation
+/// withdrawn (item 3).
+#[test]
+fn a_rebased_trigger_that_is_no_price_blocks_and_the_next_sync_releases_it() {
+    use stock_host::execution::toss_venue::backup::BACKUP_STOP_REBASE_UNKNOWN;
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    placed_before_the_ex_date(&io, &mut venue, &mut ledger);
+    let at = ex_midnight() + 1_000_000_000;
+    broker_state(
+        &io,
+        100,
+        vec![conditional_of_ours("cond-1", 100, 9_700)],
+        at,
+    );
+    let lots = [lot_on(
+        "pos-1",
+        100,
+        1_000,
+        vec![rebase("CA-1", EX_DATE, 100_000, 1)],
+    )];
+    venue.sync_backup_stops(&lots, &mut ledger, at + 1);
+    assert_eq!(io.with(|s| s.conditional_cancels.clone()), ["cond-1"]);
+    assert_eq!(io.with(|s| s.conditional_creates.len()), 1, "none placed");
+    assert!(escalated(&venue, at + 1, BACKUP_STOP_REBASE_UNKNOWN));
+    broker_state(&io, 100, Vec::new(), at + 2);
+    let outcomes = venue.sync_backup_stops(&lots, &mut ledger, at + 3);
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Placed { .. }]),
+        "{outcomes:?}"
+    );
+    assert_eq!(io.with(|s| s.conditional_creates[1].trigger.raw()), 970);
+    assert!(!escalated(&venue, at + 3, BACKUP_STOP_REBASE_UNKNOWN));
+}
+
+/// T2.2 item 6: a replace whose cancel Toss refuses places nothing — never two
+/// conditionals at once — and keeps the old row as it stood; inside the retry
+/// pace the next sync asks nothing, and past it the replace is made.
+#[test]
+fn a_replace_whose_cancel_is_refused_places_nothing_and_is_asked_again_at_the_pace() {
+    use stock_host::execution::toss_venue::BACKUP_RETRY_NS;
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    placed_before_the_ex_date(&io, &mut venue, &mut ledger);
+    let at = ex_midnight() + 1_000_000_000;
+    broker_state(
+        &io,
+        200,
+        vec![conditional_of_ours("cond-1", 100, 9_700)],
+        at,
+    );
+    ledger_states_ca1(&mut venue, at);
+    let lots = [lot_on(
+        "pos-1",
+        200,
+        5_000,
+        vec![rebase("CA-1", EX_DATE, 2, 1)],
+    )];
+    io.with(|s| {
+        s.conditional_cancel_answer = Some(TossSend::Refused {
+            status: 500,
+            code: "internal-error".to_string(),
+            message: String::new(),
+        })
+    });
+    venue.sync_backup_stops(&lots, &mut ledger, at + 1);
+    assert_eq!(io.with(|s| s.conditional_cancels.clone()), ["cond-1"]);
+    assert_eq!(
+        io.with(|s| s.conditional_creates.len()),
+        1,
+        "nothing beside it"
+    );
+    let standing = venue.status(&[], at + 1).backup_stops;
+    assert!(
+        matches!(&standing[..], [row]
+            if row.state == BackupState::Watching && row.trigger.raw() == 9_700),
+        "{standing:?}"
+    );
+    // Inside the pace: not asked again.
+    venue.sync_backup_stops(&lots, &mut ledger, at + 2);
+    assert_eq!(io.with(|s| s.conditional_cancels.len()), 1);
+    // Past it, taken: replaced on the new basis.
+    io.with(|s| s.conditional_cancel_answer = None);
+    let later = at + BACKUP_RETRY_NS + 1;
+    broker_state(
+        &io,
+        200,
+        vec![conditional_of_ours("cond-1", 100, 9_700)],
+        later,
+    );
+    venue.sync_backup_stops(&lots, &mut ledger, later + 1);
+    assert_eq!(
+        io.with(|s| s.conditional_cancels.clone()),
+        ["cond-1", "cond-1"]
+    );
+    assert_eq!(io.with(|s| s.conditional_creates[1].trigger.raw()), 4_850);
+}
+
+/// T2.2 item 6: a held-off symbol whose cancel Toss refused keeps asking it at
+/// the retry pace — a backup on the old basis never stays standing because one
+/// cancel did not take — and nothing is placed while the block holds.
+#[test]
+fn a_held_off_backup_whose_cancel_is_refused_is_cancelled_again_at_the_pace() {
+    use stock_host::execution::toss_venue::BACKUP_RETRY_NS;
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    placed_before_the_ex_date(&io, &mut venue, &mut ledger);
+    let at = ex_midnight() + 1_000_000_000;
+    broker_state(
+        &io,
+        300,
+        vec![conditional_of_ours("cond-1", 100, 9_700)],
+        at,
+    );
+    let lots = [
+        lot_on("pos-1", 200, 5_000, vec![rebase("CA-1", EX_DATE, 2, 1)]),
+        lot_on("pos-2", 100, 3_400, vec![rebase("CA-1", EX_DATE, 3, 1)]),
+    ];
+    io.with(|s| {
+        s.conditional_cancel_answer = Some(TossSend::Refused {
+            status: 500,
+            code: "internal-error".to_string(),
+            message: String::new(),
+        })
+    });
+    venue.sync_backup_stops(&lots, &mut ledger, at + 1);
+    assert_eq!(io.with(|s| s.conditional_cancels.len()), 1);
+    venue.sync_backup_stops(&lots, &mut ledger, at + 2);
+    assert_eq!(io.with(|s| s.conditional_cancels.len()), 1, "paced");
+    io.with(|s| s.conditional_cancel_answer = None);
+    let later = at + BACKUP_RETRY_NS + 1;
+    broker_state(
+        &io,
+        300,
+        vec![conditional_of_ours("cond-1", 100, 9_700)],
+        later,
+    );
+    venue.sync_backup_stops(&lots, &mut ledger, later + 1);
+    assert_eq!(
+        io.with(|s| s.conditional_cancels.clone()),
+        ["cond-1", "cond-1"]
+    );
+    assert!(venue.status(&[], later + 1).backup_stops.is_empty());
+    assert_eq!(io.with(|s| s.conditional_creates.len()), 1, "none placed");
+}
+
+/// T2.2 item 6: a replace while the lots cannot be sized (the holdings answer
+/// gone) cancels the old-basis backup and places none — a wrong backup is
+/// worse than none; the next sync that can size the lots places it from their
+/// stops.
+#[test]
+fn a_replace_while_the_lots_cannot_be_sized_cancels_only() {
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    placed_before_the_ex_date(&io, &mut venue, &mut ledger);
+    let at = ex_midnight() + 1_000_000_000;
+    broker_state(
+        &io,
+        200,
+        vec![conditional_of_ours("cond-1", 100, 9_700)],
+        at,
+    );
+    io.with(|s| s.account.holdings = None);
+    ledger_states_ca1(&mut venue, at);
+    let lots = [lot_on(
+        "pos-1",
+        200,
+        5_000,
+        vec![rebase("CA-1", EX_DATE, 2, 1)],
+    )];
+    venue.sync_backup_stops(&lots, &mut ledger, at + 1);
+    assert_eq!(io.with(|s| s.conditional_cancels.clone()), ["cond-1"]);
+    assert_eq!(io.with(|s| s.conditional_creates.len()), 1, "none placed");
+    assert!(venue.status(&[], at + 1).backup_stops.is_empty());
+    broker_state(&io, 200, Vec::new(), at + 2);
+    venue.sync_backup_stops(&lots, &mut ledger, at + 3);
+    let placed = io.with(|s| s.conditional_creates[1].clone());
+    assert_eq!(placed.trigger.raw(), 4_850);
+    assert_eq!(placed.quantity.raw(), 200);
+}
+
+/// T2.2 item 6, the driver's wiring (`driver::sync_live_backups`, the step
+/// `ExecdDriver::tick` takes for a live venue's lots): the lake ledger's begun
+/// share actions are read through execd's `HostService` and stated to the
+/// venue in the same step, ahead of the backup sync. A host with no lake named
+/// states nothing; one whose `corporate_actions` partition does not read
+/// (`CURRENT` is no generation) is told (`BACKUP_STOP_REBASE_UNCHECKED`).
+#[test]
+fn the_driver_states_the_ledgers_share_actions_to_the_venue_with_the_backup_sync() {
+    use stock_host::execution::driver::sync_live_backups;
+    use stock_host::execution::toss_venue::backup::BACKUP_STOP_REBASE_UNCHECKED;
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let lots = [lot("pos-1", 100, 10_000)];
+    let now = world.tick();
+    sync_live_backups(&mut venue, world.execd(), ACCOUNT_KR, &lots, now);
+    assert!(notices_of(&venue, now.unix_ns, BACKUP_STOP_REBASE_UNCHECKED).is_empty());
+    let lake = world.dir.0.join("lake");
+    let partition = lake
+        .join("corporate_actions")
+        .join("market=KR")
+        .join("period=2023");
+    std::fs::create_dir_all(&partition).unwrap();
+    std::fs::write(partition.join("CURRENT"), b"not a generation").unwrap();
+    world
+        .execd()
+        .enable_share_actions(lake, std::collections::BTreeMap::new());
+    let now = world.tick();
+    sync_live_backups(&mut venue, world.execd(), ACCOUNT_KR, &lots, now);
+    let unchecked = notices_of(&venue, now.unix_ns, BACKUP_STOP_REBASE_UNCHECKED);
+    assert!(
+        unchecked.len() == 1 && unchecked[0].contains(instrument().as_str()),
+        "{unchecked:?}"
+    );
+}
+
+// ── the backup stop and the TP1 guard: T2.2 item 4 (lead 10-18) ─────────────
+
+/// A lot of `shares` stopped at `stop` whose TP1 guard holds `guarded` of them
+/// at `line`.
+fn guarded_lot(shares: i64, stop: i64, guarded: i64, line: i64) -> LiveLotProtection {
+    LiveLotProtection {
+        tp1_guard: Some(stock_host::execution::toss_venue::LotGuard {
+            qty: Qty::new(guarded, 0).unwrap(),
+            line: Price::new(line, 0).unwrap(),
+        }),
+        ..lot("pos-1", shares, stop)
+    }
+}
+
+/// T2.2 item 4, both modes of the lead's rule (decision 10-18): one
+/// conditional for the whole quantity at the lot's lowest stop — its
+/// structural stop, the loss limit, never the guard's line, the lot down to
+/// its guarded shares included — or, were Toss to take several on one symbol
+/// (measure at ON), one per line: the guarded shares at the guard's line, the
+/// rest at the structural stop. A line at or under the lot's stop leaves the
+/// lot's stop every share's. The venue places one (`PLACED_BACKUP_LINES`).
+#[test]
+fn the_backup_legs_follow_the_tp1_guard_as_one_conditional_or_one_per_line() {
+    use stock_host::execution::toss_venue::backup::{
+        BackupLeg, BackupLines, PLACED_BACKUP_LINES, backup_legs,
+    };
+    let leg = |qty: i64, stop: i64| BackupLeg {
+        qty: Qty::new(qty, 0).unwrap(),
+        stop: Price::new(stop, 0).unwrap(),
+    };
+    assert_eq!(PLACED_BACKUP_LINES, BackupLines::Single);
+    let both = [BackupLines::Single, BackupLines::PerLine];
+    for lines in both {
+        assert_eq!(
+            backup_legs(&lot("pos-1", 100, 10_000), lines),
+            [leg(100, 10_000)],
+            "no guard: {lines:?}"
+        );
+    }
+    let half = guarded_lot(100, 10_000, 50, 12_000);
+    assert_eq!(
+        backup_legs(&half, BackupLines::Single),
+        [leg(100, 10_000)],
+        "the whole quantity at the lowest stop"
+    );
+    assert_eq!(
+        backup_legs(&half, BackupLines::PerLine),
+        [leg(50, 12_000), leg(50, 10_000)],
+        "the guarded shares at the line, the rest at the stop"
+    );
+    let down = guarded_lot(50, 10_000, 50, 12_000);
+    assert_eq!(
+        backup_legs(&down, BackupLines::Single),
+        [leg(50, 10_000)],
+        "down to the guard, still the loss limit"
+    );
+    assert_eq!(
+        backup_legs(&down, BackupLines::PerLine),
+        [leg(50, 12_000)],
+        "down to the guard, its line"
+    );
+    for lines in both {
+        assert_eq!(
+            backup_legs(&guarded_lot(100, 12_500, 50, 12_000), lines),
+            [leg(100, 12_500)],
+            "a line under the stop: {lines:?}"
+        );
+    }
+}
+
+/// T2.2 item 4 at the venue (one conditional per symbol, the lead's 10-18
+/// decision): a lot half guarded above its stop is backed whole at its
+/// structural stop (9,700 under 10,000), never at the guard's line; once the
+/// structural shares are sold and the lot is down to the guarded 50, the
+/// backup follows the shares to 50 and stays at the structural stop's
+/// trigger — the loss limit, not the profit protection.
+#[test]
+fn the_backup_stop_stays_at_the_structural_stop_whatever_the_tp1_guard() {
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    venue.seat_backups(Vec::new(), WALL_NS);
+    broker_state(&io, 100, Vec::new(), WALL_NS + 1);
+    let outcomes = venue.sync_backup_stops(
+        &[guarded_lot(100, 10_000, 50, 12_000)],
+        &mut ledger,
+        WALL_NS + 2,
+    );
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Placed { .. }]),
+        "{outcomes:?}"
+    );
+    let placed = io.with(|s| s.conditional_creates[0].clone());
+    assert_eq!(placed.trigger.raw(), 9_700);
+    assert_eq!(placed.quantity.raw(), 100);
+    broker_state(
+        &io,
+        50,
+        vec![conditional_of_ours("cond-1", 100, 9_700)],
+        WALL_NS + 3,
+    );
+    let outcomes = venue.sync_backup_stops(
+        &[guarded_lot(50, 10_000, 50, 12_000)],
+        &mut ledger,
+        WALL_NS + 4,
+    );
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Moved { .. }]),
+        "{outcomes:?}"
+    );
+    let moved = io.with(|s| s.conditional_modifies[0].1.clone());
+    assert_eq!(moved.trigger.raw(), 9_700, "the structural stop's trigger");
+    assert_eq!(moved.quantity.raw(), 50);
+}
+
+// ── T2.4: a live execd reset, OFF, and the protective sell (lead 10-18) ────
+
+/// The account's OFF evidence (declared, its ON off) as the venue reads it.
+fn off_evidence() -> stock_execution::ApprovalEvidence {
+    stock_execution::ApprovalEvidence::new(true, false, None).for_account(ACCOUNT_KR)
+}
+
+/// The protective SELL of `shares` of the world's instrument (purpose
+/// `PROTECTIVE_EXIT`), not yet sent.
+fn protective_sell(shares: i64) -> stock_execution::OrderIntent {
+    order_of(
+        &limit_plan(
+            "t24-protect",
+            "lot-1",
+            Side::Sell,
+            shares,
+            Purpose::ProtectiveExit,
+            0,
+            1,
+        ),
+        TimeInForce::Day,
+    )
+}
+
+/// T2.4: after a reset of `state\live-execd` (execd's own live orders never
+/// filled on the pair) a protective SELL while the account is OFF takes the
+/// holding from the venue's fresh broker answer bounded by the runtime's
+/// protection lots — `min(broker 100, lots 80)` = 80 as the carve-out's open
+/// quantity; a stale answer, or lots not read yet, is the named refusal
+/// `LIVE_HOLDING_UNPROVEN`. Risk-reducing only: a BUY, the ON holding, a
+/// pair whose own fills speak, or an order already sent go on the evidence
+/// unchanged.
+#[test]
+fn after_a_live_execd_reset_a_protective_sell_proves_its_holding_from_a_fresh_broker_answer() {
+    use stock_host::execution::driver::{LIVE_HOLDING_UNPROVEN, live_holding_evidence};
+    const VALID: i64 = 30_000_000_000;
+    let io = ScriptIo::new();
+    let venue = venue(&io, 10_000_000);
+    let now = WALL_NS + 1_000_000_000;
+    broker_state(&io, 100, Vec::new(), now - 1);
+    let lots = [lot("pos-1", 50, 1_000), lot("pos-2", 30, 1_000)];
+    let sell = protective_sell(80);
+    let evidence = |protection: Option<&[LiveLotProtection]>,
+                    order: &stock_execution::OrderIntent,
+                    purpose: Purpose,
+                    unsent: bool,
+                    own_filled: bool,
+                    approval: stock_execution::ApprovalEvidence,
+                    at: i64| {
+        live_holding_evidence(
+            &venue, protection, order, purpose, unsent, own_filled, approval, at, VALID,
+        )
+    };
+    // A fresh broker answer: the carve-out's open quantity is min(100, 80).
+    let proved = evidence(
+        Some(&lots),
+        &sell,
+        Purpose::ProtectiveExit,
+        true,
+        false,
+        off_evidence(),
+        now,
+    )
+    .expect("a fresh holding");
+    assert_eq!(proved.live_open_qty(), Some(qty(80)));
+    assert!(proved.live_holding());
+    // Stale: refused by name, nothing proved.
+    let stale = evidence(
+        Some(&lots),
+        &sell,
+        Purpose::ProtectiveExit,
+        true,
+        false,
+        off_evidence(),
+        now + VALID + 1,
+    )
+    .expect_err("stale");
+    assert_eq!(stale.reason, LIVE_HOLDING_UNPROVEN);
+    assert!(stale.escalate, "an operator is told");
+    // Lots not read yet: refused too.
+    let unread = evidence(
+        None,
+        &sell,
+        Purpose::ProtectiveExit,
+        true,
+        false,
+        off_evidence(),
+        now,
+    )
+    .expect_err("no lots");
+    assert_eq!(unread.reason, LIVE_HOLDING_UNPROVEN);
+    // Untouched: own fills speak, the order already went, the ON holds, a BUY.
+    for (order, purpose, unsent, own_filled, approval) in [
+        (&sell, Purpose::ProtectiveExit, true, true, off_evidence()),
+        (&sell, Purpose::ProtectiveExit, false, false, off_evidence()),
+        (
+            &sell,
+            Purpose::ProtectiveExit,
+            true,
+            false,
+            stock_execution::ApprovalEvidence::new(true, true, Some("owner"))
+                .for_account(ACCOUNT_KR),
+        ),
+    ] {
+        let kept = evidence(
+            Some(&lots),
+            order,
+            purpose,
+            unsent,
+            own_filled,
+            approval,
+            now,
+        )
+        .expect("unchanged");
+        assert_eq!(kept.live_open_qty(), None, "no evidence added");
+    }
+    let buy = order_of(
+        &limit_plan("t24-buy", "lot-1", Side::Buy, 10, Purpose::Add, 0, 2),
+        TimeInForce::Day,
+    );
+    let kept = evidence(
+        Some(&lots),
+        &buy,
+        Purpose::Add,
+        true,
+        false,
+        off_evidence(),
+        now,
+    )
+    .expect("new risk is not this path's");
+    assert_eq!(kept.live_open_qty(), None, "never new risk");
+}
+
+/// T2.4: the backup-stop ledger (`toss_backup_stops`) outlives a restart of
+/// the live execd — the scripted reset of `state\live-execd`
+/// (`deploy-20261006.ps1 -Rollback`) refuses while a row stands, so no backup
+/// row is ever discarded — and the rows seat the restarted venue, which
+/// adopts its own conditional instead of calling it an orphan.
+#[test]
+fn a_live_execd_restart_keeps_the_backup_rows_and_seats_them() {
+    let mut world = World::new();
+    let now = world.tick();
+    let row = seated_row(970, 10, now.unix_ns);
+    world
+        .execd()
+        .put_backup_stop(ACCOUNT_KR, &row, now)
+        .expect("the ledger takes the row");
+    world.restart_execd();
+    let rows = world.execd().backup_stops(ACCOUNT_KR).expect("reads");
+    let [kept] = rows.as_slice() else {
+        panic!("kept across the restart: {rows:?}")
+    };
+    assert_eq!(
+        (
+            &kept.symbol,
+            &kept.conditional_id,
+            kept.state,
+            kept.qty,
+            kept.trigger
+        ),
+        (
+            &row.symbol,
+            &row.conditional_id,
+            row.state,
+            row.qty,
+            row.trigger
+        )
+    );
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    let at = world.tick().unix_ns;
+    venue.seat_backups(rows, at);
+    broker_state(
+        &io,
+        10,
+        vec![conditional_of_ours("cond-9", 10, 970)],
+        at + 1,
+    );
+    venue.sync_backup_stops(&[lot("pos-1", 10, 1_000)], &mut ledger, at + 2);
+    assert!(
+        io.with(|s| s.conditional_creates.is_empty() && s.conditional_cancels.is_empty()),
+        "its own conditional, kept"
+    );
+    assert!(venue.status(&[], at + 2).manual_intervention.is_empty());
+}
+
+/// T2.4, the orphan path (lead 10-18: no new operator command): a venue whose
+/// ledger lost its rows finds our conditional standing on a symbol a live lot
+/// holds — `BACKUP_STOP_ORPHAN`, nothing created beside it. The operator
+/// cancels it in the Toss app; the next fresh list shows none, the
+/// escalation is withdrawn and a backup is placed from the lot's stop.
+#[test]
+fn an_orphan_cancelled_in_the_app_is_cleared_and_a_backup_placed_again() {
+    use stock_host::execution::toss_venue::backup::BACKUP_STOP_ORPHAN;
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    let lots = [lot("pos-1", 10, 1_000)];
+    venue.seat_backups(Vec::new(), WALL_NS);
+    broker_state(
+        &io,
+        10,
+        vec![conditional_of_ours("cond-old", 10, 970)],
+        WALL_NS + 1,
+    );
+    venue.sync_backup_stops(&lots, &mut ledger, WALL_NS + 2);
+    assert!(io.with(|s| s.conditional_creates.is_empty()));
+    assert!(escalated(&venue, WALL_NS + 2, BACKUP_STOP_ORPHAN));
+    // The operator cancels it in the app.
+    broker_state(&io, 10, Vec::new(), WALL_NS + 3);
+    let outcomes = venue.sync_backup_stops(&lots, &mut ledger, WALL_NS + 4);
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Placed { .. }]),
+        "{outcomes:?}"
+    );
+    assert!(!escalated(&venue, WALL_NS + 4, BACKUP_STOP_ORPHAN));
+    let status = venue.status(&[], WALL_NS + 4);
+    assert!(
+        !status.on_blockers.contains(&"LIVE_RECONCILE_OPEN"),
+        "{:?}",
+        status.on_blockers
     );
 }

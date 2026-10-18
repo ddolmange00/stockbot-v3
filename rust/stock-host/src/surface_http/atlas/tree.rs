@@ -2,12 +2,13 @@
 //! its relative strength (`plan/UI.md` §21.1).
 //!
 //! * **Sectors** are the twelve the taxonomy declares. A US instrument's sector
-//!   is its screener sector label looked up in the taxonomy; a KR
+//!   is its US source's sector label ([`super::us_reference`] — the runner's
+//!   US sector source) looked up in the taxonomy; a KR
 //!   instrument's sector is its field's declared sector.
 //! * **Fields** are the narrowest class a producer gave: KR = the KIS axis
 //!   code gathered into a declared field (`KR:ELEC` = KOSPI `0013` + KOSDAQ
 //!   `1028`), an undeclared code becoming its own field `KR:KIS:<code>` with no
-//!   sector and the reason; US = `US:<screener sector>|<industry>`. An
+//!   sector and the reason; US = `US:<source sector>|<industry>`. An
 //!   instrument the producer did not classify is in no field (`unassigned`).
 //! * **Relative strength** over the completed `D1` closes of the lake
 //!   ([`super::lake::usable_closes`] — knowable at the computing instant,
@@ -18,13 +19,13 @@
 //!   across currencies.
 //! * **`SECTOR_RS.MAP`** — the same closes through
 //!   [`compute_sector_rs_map`] on the legacy axis (KR KIS axis code, US
-//!   screener sector) over [`SECTOR_RS_HORIZON`] sessions, published for the
+//!   source sector) over [`SECTOR_RS_HORIZON`] sessions, published for the
 //!   runner to bind later (it does not today).
 //! * **The desk's, not the runner's** ([`RS_DESK`], every model carrying
 //!   these numbers states it): the runner's §3-3 sector axis reads its own
 //!   cross-section (`composition/derive_grade.rs`: back-adjusted closes over
 //!   21 sessions, the sectors of the KIS sector snapshot in KR and of the
-//!   NASDAQ screener in the US). The runner publishes that section
+//!   US sector source, `US_SECTOR_SOURCE`, in the US). The runner publishes that section
 //!   (`runtime.sqlite` generation 17, `runner_sector_rs`), and the models
 //!   project it beside these numbers as it is — [`rs_runner_json`] per
 //!   market, [`rs_member_json`] per instrument — with its basis session and
@@ -44,7 +45,8 @@ use stock_strategy::runner_facts::{MemberReading, SectionStatus, SectorMemberRow
 
 use super::lake::{Series, date_text, usable_closes};
 use super::taxonomy::{Benchmarks, Taxonomy};
-use super::{BotFacts, MarketGraph, cap_reason, sort_members};
+use super::{BotFacts, MarketGraph, cap_reason, sort_members, us_reference};
+use crate::composition::derive_reference::ReferenceSource;
 use crate::legacy_import::py::rfc3339_micros;
 use crate::surface_http::blank;
 use crate::surface_http::runtime::session_date;
@@ -275,8 +277,8 @@ fn pct(value: Option<f64>) -> Value {
 pub enum FieldSource {
     /// KIS axis codes.
     Kis(Vec<String>),
-    /// NASDAQ screener sector and industry (`None` = blank industry).
-    Nasdaq(String, Option<String>),
+    /// The US source's sector and industry (`None` = blank industry; [`super::us_reference`]).
+    Us(String, Option<String>),
 }
 
 /// A group's relative strength over one window.
@@ -539,6 +541,10 @@ impl Tree {
             }
         }
         {
+            let us_sector = inputs.us.us_sources().sector;
+            // The declaration names the screener's industries only (SEC's sicDescription is shown
+            // as SEC wrote it, by design — `us_reference` module doc).
+            let named_industries = us_sector == ReferenceSource::NasdaqScreener;
             let mut index: BTreeMap<String, usize> = BTreeMap::new();
             for (i, node) in inputs.us.nodes.iter().enumerate() {
                 let group = &inputs.us.sectors[node.sector];
@@ -553,13 +559,16 @@ impl Tree {
                     let sector = tax.and_then(|t| t.us_sector(&label));
                     let sector_blank = sector.is_none().then(|| match &tax_blank {
                         Some(b) => format!("선언 매핑 없음 — {b}"),
-                        None => format!("스크리너 섹터 {label} 가 선언 섹터에 없음"),
+                        None => format!(
+                            "{} 섹터 {label} 가 선언 섹터에 없음",
+                            us_reference::short(us_sector)
+                        ),
                     });
                     // The declared Korean name of the screener industry (G10); the id keeps the
                     // screener label. A label the declaration lacks shows as the screener wrote
                     // it and is listed as a defect, so the declaration gets the new label.
                     let name = match (&industry, tax) {
-                        (Some(label), Some(t)) if !t.us_industries.is_empty() => match t.us_industry_name(label) {
+                        (Some(label), Some(t)) if named_industries && !t.us_industries.is_empty() => match t.us_industry_name(label) {
                             Some(ko) => ko.to_string(),
                             None => {
                                 defects.push(json!({"source": "atlas_taxonomy", "key": label, "reason": "선언 매핑 us_industries 에 이 미장 세부 업종의 한국어 이름 없음 — 스크리너 이름 그대로 보임"}));
@@ -577,7 +586,7 @@ impl Tree {
                         name_status: "OK",
                         sector,
                         sector_blank,
-                        source: FieldSource::Nasdaq(label.clone(), industry.clone()),
+                        source: FieldSource::Us(label.clone(), industry.clone()),
                         members: Vec::new(),
                         rs: Default::default(),
                         mcap_known: 0,
@@ -748,7 +757,7 @@ fn market_rs(
     let weight_source = if market == "KR" {
         "kis_value_master"
     } else {
-        "nasdaq_screener"
+        graph.us_sources().cap.id()
     };
     let mut weight_basis = json!({
         "source": weight_source,
@@ -999,7 +1008,7 @@ fn market_rs(
     }
 }
 
-/// `SECTOR_RS.MAP` on the legacy axis (KR KIS axis code, US screener sector)
+/// `SECTOR_RS.MAP` on the legacy axis (KR KIS axis code, US source sector)
 /// over [`SECTOR_RS_HORIZON`] sessions with the kernel's default parameters.
 fn sector_rs_capability(
     graph: &MarketGraph,
@@ -1011,7 +1020,7 @@ fn sector_rs_capability(
     let axis_label = if graph.market == "KR" {
         "KIS 지수업종 축(중분류, 없으면 대분류 — 레거시 kis_sector_master._sector_axis)"
     } else {
-        "NASDAQ 스크리너 섹터"
+        us_reference::sector_axis(graph.us_sources().sector)
     };
     let mut out = json!({
         "capability": "SECTOR_RS.MAP",

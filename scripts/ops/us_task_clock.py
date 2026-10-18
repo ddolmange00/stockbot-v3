@@ -22,12 +22,12 @@ Which tasks are anchored (2026-10-07):
   US D1 generation, `composition/runner.rs` daily probe 60 s — so it follows the final pass), and the session-relative
   jobs (company_analysis premarket / midday / **after close** — at a fixed 05:40 KST it would run before the 06:00 KST
   EST close — and completeness before the open).
-* **Kept on KST** — the after-close morning batch (KST 07:00-10:05: rank, rights, D1 atlas, Massive, reference ETFs,
+* **Kept on KST** — the after-close morning batch (KST 07:00-10:05: rank, rights, D1 atlas, reference ETFs,
   corporate actions, short volume, breadth, KIS observations, COT, analysis universe, edge, tag edge, M1): after
   the close in both seasons (EDT 05:00 · EST 06:00 KST), while +1 h in winter would push the KIS-quote jobs among
   them (shared with the runner) past 09:00 KST into the KR session. Their ET distance from the close shrinks by an
   hour in winter; the atlas pass is provisional either way (the final pass corrects it). Also kept: jobs timed by
-  their source's publication, not the session (SEC/FINRA/CFTC files, CNN, Tiingo/Alpha Vantage quotas, the monthly
+  their source's publication, not the session (SEC/FINRA/CFTC files, Tiingo/Alpha Vantage quotas, the monthly
   universe, the Sunday setup events), and the market briefs (one KST time for both seasons, `market_brief.py`).
 
 Exit: 0 = plan/applied · 2 = a task did not match its anchors (nothing written for it) · 3 = PowerShell failed.

@@ -2,9 +2,11 @@
 //!
 //! The US ledger began at the 2026-10-02/03 bootstrap: one window per listing
 //! opening at the snapshot instant, nothing before. This derives the windows
-//! *before* that instant from Massive reference data fetched by
-//! `stockbot_io.jobs.fetch_us_identity` (monthly date-scoped lists, the
-//! current and delisted lists, ticker-change events) and adds them **in front
+//! *before* that instant from the stored Massive reference files
+//! `stockbot_io.jobs.fetch_us_identity` wrote (monthly date-scoped lists, the
+//! current and delisted lists, ticker-change events — Massive collection
+//! stopped 2026-10-18 (lead), the files stay and nothing fetches them again)
+//! and adds them **in front
 //! of** the bootstrap windows — every new window that belongs to a bootstrapped
 //! instrument ends exactly where its bootstrap window starts, so no committed
 //! row changes.
@@ -1158,7 +1160,8 @@ fn event(
 /// What to read and whether to write.
 #[derive(Clone, Debug)]
 pub struct Options {
-    /// `fetch_us_identity --out` (snapshots/, lists/, events/).
+    /// The stored `fetch_us_identity --out` folder (snapshots/, lists/, events/;
+    /// no longer fetched since 2026-10-18).
     pub source: PathBuf,
     /// Lake root holding the committed ledger (read; written on `apply`).
     pub lake_root: PathBuf,

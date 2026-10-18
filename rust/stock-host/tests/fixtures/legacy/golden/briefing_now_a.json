@@ -131,7 +131,6 @@
         ]
       },
       "night_products": {
-        "gdr": [],
         "source": "binance+hyperliquid+yahoo+kis",
         "state": {
           "as_of": "2026-09-23T02:58:10.000000Z",
@@ -196,61 +195,6 @@
         "external_products_summary": "토큰화 삼성전자 perp 가 현물 대비 소폭 프리미엄.",
         "generated_at": "2026-09-22T23:30:00.000000Z",
         "model": "gemma3:12b"
-      },
-      "tokenized_markets": {
-        "backed_spot": [
-          {
-            "disclaimer": "담보 토큰",
-            "display_name": "Apple xStock",
-            "fetched_at_utc": "2026-09-23T02:58:30.000000Z",
-            "last_price": 230.8,
-            "product_kind": "BACKED_EQUITY_TOKEN_SPOT",
-            "source_type": "BYBIT_XSTOCK_SPOT",
-            "status": "OBSERVED",
-            "symbol": "AAPLXUSDT",
-            "underlying_market": "US"
-          }
-        ],
-        "counts": {
-          "BYBIT_TRADFI_PERP": 2,
-          "BYBIT_XSTOCK_SPOT": 1
-        },
-        "kr_underlying": [
-          {
-            "change_24h_pct": 0.8,
-            "disclaimer": "주주권 없음",
-            "display_name": "Samsung perp",
-            "fetched_at_utc": "2026-09-23T02:58:30.000000Z",
-            "last_price": 52.1,
-            "mark_price": 52.0,
-            "product_kind": "EQUITY_PERPETUAL",
-            "quote_coin": "USDT",
-            "shareholder_rights": false,
-            "source_type": "BYBIT_TRADFI_PERP",
-            "status": "OBSERVED",
-            "symbol": "SAMSUNGUSDT",
-            "underlying_equivalent_price": 70600.0,
-            "underlying_market": "KR"
-          }
-        ],
-        "source": "Bybit public market API",
-        "state": {
-          "as_of": "2026-09-23T02:58:30.000000Z",
-          "as_of_basis": "SECTION",
-          "as_of_date": null,
-          "as_of_date_blank_reason": {
-            "code": "NOT_APPLICABLE",
-            "text": "구획 시각이 일시(as_of)로 실림 — 날짜 칸은 날짜만 쓰는 구획용"
-          },
-          "blank_reason": null,
-          "error_code": null,
-          "error_code_blank_reason": {
-            "code": "NOT_APPLICABLE",
-            "text": "구획 오류 없음 — 오류 코드 없음"
-          },
-          "health": "LIVE",
-          "status": "OBSERVED"
-        }
       }
     },
     "gap_forecast": {

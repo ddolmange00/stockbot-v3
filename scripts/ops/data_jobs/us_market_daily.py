@@ -46,6 +46,12 @@ from _common import (
 JOB = "us_market_daily"
 
 
+def _us_reference_default() -> str:
+    from stockbot.markets.us.sources.us_open_reference import US_REFERENCE
+
+    return US_REFERENCE
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=f"data_jobs/{JOB}.py", description=__doc__.split("\n")[0])
     add_common_arguments(parser)
@@ -53,6 +59,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--features-root", default="data/lake/features", help="lake features root")
     parser.add_argument("--catch-up", type=int, default=None, help="recent completed sessions re-checked")
     parser.add_argument("--dry-run", action="store_true", help="derive and merge, commit nothing")
+    parser.add_argument(
+        "--us-reference", choices=("nasdaq", "open"), default=_us_reference_default(),
+        help="sector cache: nasdaq = fetch the NASDAQ screener (terms C6 forbid it) · open = read the day's "
+        "us_open_reference.json the analysis_universe job writes, no call (T4.12). Default = "
+        "us_open_reference.US_REFERENCE (the switch commit flips it)",
+    )
     return parser
 
 
@@ -78,7 +90,14 @@ def main(argv: list[str] | None = None, *, now=None, load_sectors=None) -> int:
         # The screener cache is keyed by the US trading date (the retired scan's rule).
         stamp = market_trading_date("US", moment).replace("-", "")
         sectors = load_sectors
-        if sectors is None:
+        if sectors is None and args.us_reference == "open":
+
+            def sectors():
+                from stockbot.markets.us.sources.us_open_reference import load_open_us_sectors
+
+                return load_open_us_sectors(universe_dir, today_yyyymmdd=stamp)
+
+        elif sectors is None:
 
             def sectors():
                 from stockbot.markets.us.sources.us_sector_provider import load_us_sectors

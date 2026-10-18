@@ -337,7 +337,7 @@ def refresh_sources(
     canonical = Path(args.canonical_root) if args.canonical_root else Path(observe_dir).parent / "lake" / "canonical"
     try:
         if market == "KR":
-            members, label = universe.kr_index_constituents(canonical)
+            members, label = universe.kr_index_constituents(canonical, now=now)
         else:
             master = read_json_or_none(Path(state_dir) / "us_universe_master.json")
             members = universe.us_common_symbols(master if isinstance(master, dict) else None)

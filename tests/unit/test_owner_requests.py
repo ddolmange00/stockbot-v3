@@ -1,13 +1,14 @@
-"""owner 요청 채널 — 원장 계약 · 3 생산자 · API · 데스크 렌더 회귀 락.
+"""owner 요청 채널 — 원장 계약 · 생산자 · API · 데스크 렌더 회귀 락.
 
-봇이 못 하고 **사람만 할 수 있는 일**(MDC 로그인 세션 CSV 재수집·발행처 약관 확인)을 owner 에게
+봇이 못 하고 **사람만 할 수 있는 일**(MDC 로그인 세션 CSV 재수집)을 owner 에게
 전달하는 경로다. 잠그는 계약:
 
   ① 같은 사정의 재발화는 항목을 늘리지 않는다(결정론 id · ``last_seen_utc`` 만 갱신 · ``since_utc`` 보존)
   ② 해소는 **각인**이지 삭제가 아니고, 생산자가 **판정하지 못한** 축은 조용히 해소되지 않는다
   ③ 보존 상한은 resolved 만 자른다(열린 요청은 상한과 무관하게 전건 보존)
   ④ 알림은 ACTION/URGENT 신규 1회(재발화 재전송 0 · 전송 실패는 다음 회차 재시도)
-  ⑤ 3 생산자 각각의 발화/해소 케이스 — 판정 소스는 provider 신선도 계약·수집 게이트·마지막 회차 스탬프
+  ⑤ 생산자의 발화/해소 케이스 — 판정 소스는 provider 신선도 계약. AAII · SPDR 약관 생산자는 수집기와
+     함께 빠졌고(리드 2026-10-18, 약관 부록 C9 · C10) 그 kind 는 '판정됨 · 발화 없음'으로 해소된다
   ⑥ 워커 슬롯은 **주입된 루트 안에서만** 쓴다(저장소 ``data/`` 무접촉)
   ⑦ API 는 부재/손상/정상을 서로 다른 status 로 낸다(빈 카드 위장 금지)
   ⑧ 데스크가 그 키를 실제로 읽는다(node 런타임 + 키 rename 뮤테이션으로 값이 사라지는 것까지)
@@ -24,7 +25,6 @@ import pytest
 
 from stockbot.shared.paths import krx_short_balance_ledger_dir, owner_requests_path
 from stockbot.shared.utils.atomic_json import write_json
-from stockbot.shared.utils.env_loader import Settings
 from stockbot.surface.owner_requests import (
     MAX_RETAINED,
     SEVERITY_ACTION,
@@ -183,7 +183,7 @@ def test_projection_separates_absent_broken_and_ordered_open_rows(tmp_path) -> N
 
 
 # --------------------------------------------------------------------------- #
-# ③ 생산자 3종 (워커 슬롯)
+# ③ 생산자 (워커 슬롯)
 # --------------------------------------------------------------------------- #
 def _worker_module():
     spec = importlib.util.spec_from_file_location("owner_request_slot_test", _WORKER)
@@ -193,12 +193,11 @@ def _worker_module():
     return module
 
 
-def _wire(worker, monkeypatch, tmp_path, settings: dict[str, str] | None = None):
+def _wire(worker, monkeypatch, tmp_path):
     state, observe = tmp_path / "state", tmp_path / "observe"
     for path in (state, observe):
         path.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(worker, "worker_dirs", lambda: (state, observe, tmp_path / "ledger"))
-    monkeypatch.setattr(worker, "_surface_settings", lambda: Settings(dict(settings or {}), "test"))
     return state, observe
 
 
@@ -238,47 +237,6 @@ def test_short_balance_producer_fires_on_a_stale_ledger_and_clears_on_a_fresh_on
     assert worker._owner_request_short_balance(_NOW) is None
 
 
-def test_aaii_producer_fires_while_the_gate_is_closed_or_the_last_pass_failed(
-    monkeypatch, tmp_path,
-) -> None:
-    worker = _worker_module()
-    _state, observe = _wire(worker, monkeypatch, tmp_path)
-
-    closed = worker._owner_request_aaii_terms(_NOW)
-    assert closed is not None and closed.severity == SEVERITY_ACTION
-    assert closed.evidence["enabled"] is False
-    assert closed.evidence["license_status"] == "TOS_UNVERIFIED_BOT_WALL"
-
-    monkeypatch.setattr(
-        worker, "_surface_settings", lambda: Settings({"AAII_SENTIMENT_ENABLED": "true"}, "test"),
-    )
-    assert worker._owner_request_aaii_terms(_NOW) is None    # 켜졌고 아직 회차 없음 = 할 일 없음
-
-    write_json(observe / "aaii_sentiment_refresh.json", {
-        "status": "PARTIAL", "refresh_date": "2026-09-04", "blank_reason": "봇 벽 403",
-    })
-    blocked = worker._owner_request_aaii_terms(_NOW)
-    assert blocked is not None and "PARTIAL" in blocked.reason and "봇 벽 403" in blocked.reason
-
-    write_json(observe / "aaii_sentiment_refresh.json", {"status": "OK", "refresh_date": "2026-09-04"})
-    assert worker._owner_request_aaii_terms(_NOW) is None
-
-
-def test_spdr_producer_is_info_only_and_clears_once_the_gate_is_open(monkeypatch, tmp_path) -> None:
-    worker = _worker_module()
-    _wire(worker, monkeypatch, tmp_path)
-
-    request = worker._owner_request_spdr_terms(_NOW)
-    assert request is not None and request.severity == SEVERITY_INFO
-    assert request.evidence["license_status"] == "PUBLISHER_TERMS_UNVERIFIED"
-
-    monkeypatch.setattr(
-        worker, "_surface_settings",
-        lambda: Settings({"SPDR_SECTOR_HOLDINGS_ENABLED": "true"}, "test"),
-    )
-    assert worker._owner_request_spdr_terms(_NOW) is None
-
-
 def test_the_worker_slot_writes_only_under_the_injected_observe_root(monkeypatch, tmp_path) -> None:
     worker = _worker_module()
     _state, observe = _wire(worker, monkeypatch, tmp_path)
@@ -288,10 +246,30 @@ def test_the_worker_slot_writes_only_under_the_injected_observe_root(monkeypatch
     assert worker._refresh_owner_requests(now=_NOW, force=True) is True
     payload = json.loads(owner_requests_path(observe).read_text(encoding="utf-8"))
     kinds = sorted(row["kind"] for row in payload["requests"])
-    assert kinds == ["AAII_SENTIMENT_TERMS", "KRX_MDC_SHORT_BALANCE_RECOLLECT",
-                     "SPDR_SECTOR_HOLDINGS_TERMS"]
+    assert kinds == ["KRX_MDC_SHORT_BALANCE_RECOLLECT"]
     after = repo_ledger.read_bytes() if repo_ledger.exists() else None
     assert after == before                                  # 저장소 data/ 무접촉
+
+
+def test_an_open_request_of_a_retired_kind_resolves_on_the_next_pass(monkeypatch, tmp_path) -> None:
+    """리드 2026-10-18: AAII · SPDR 약관 생산자는 수집기와 함께 빠졌다. 그 kind 의 열린 옛 요청은
+    미판정 축으로 남지 않고 다음 회차에 해소로 각인된다(행은 지우지 않는다)."""
+    worker = _worker_module()
+    _state, observe = _wire(worker, monkeypatch, tmp_path)
+    record_owner_requests(
+        [_request(kind, severity=severity) for kind, severity in (
+            ("AAII_SENTIMENT_TERMS", SEVERITY_ACTION), ("SPDR_SECTOR_HOLDINGS_TERMS", SEVERITY_INFO),
+        )],
+        evaluated_kinds=("AAII_SENTIMENT_TERMS", "SPDR_SECTOR_HOLDINGS_TERMS"),
+        observe_dir=observe, now="2026-09-01T00:00:00+00:00",
+    )
+
+    assert worker._refresh_owner_requests(now=_NOW, force=True) is True
+    rows = {row["request_id"]: row for row in _rows(observe)}
+    for kind in ("AAII_SENTIMENT_TERMS", "SPDR_SECTOR_HOLDINGS_TERMS"):
+        assert rows[kind]["resolved_utc"] == _NOW.isoformat()
+        assert rows[kind]["since_utc"] == "2026-09-01T00:00:00+00:00"
+    assert rows["KRX_MDC_SHORT_BALANCE_RECOLLECT"]["resolved_utc"] is None
 
 
 def test_a_producer_that_raises_leaves_its_open_request_untouched(monkeypatch, tmp_path) -> None:
@@ -413,3 +391,38 @@ def test_the_slot_has_no_send_capability_unless_main_assembled_one() -> None:
     assert worker._owner_request_notifier is None
     assert "notify=_owner_request_notifier," in source
     assert "worker.build_owner_request_notifier()" in _JOB.read_text(encoding="utf-8")
+
+
+def _hold_marker(state: Path, doc: object) -> Path:
+    path = state / "us_identity" / "archive" / "nasdaqtrader.hold.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(doc if isinstance(doc, str) else json.dumps(doc), encoding="utf-8")
+    return path
+
+
+def test_a_held_symbol_master_day_raises_until_its_marker_goes(monkeypatch, tmp_path) -> None:
+    """리드 2026-10-18: 상시 실행의 보류 표지가 있는 동안 ACTION 요청(날짜마다 한 행), 표지가 없어지면 해소."""
+    worker = _worker_module()
+    state, observe = _wire(worker, monkeypatch, tmp_path)
+    assert worker._owner_request_symbol_master_hold(_NOW) is None
+    marker = _hold_marker(state, {
+        "schema": "nasdaqtrader_hold.v1", "date_et": "2026-10-07",
+        "failed_gates": "gate 5 runner universe: IBM RENAMED (CikPair)", "report": "daily/2026-10-07.json",
+        "resolve": "stock-migrate symbols us-daily --day 2026-10-07 --evidence <filings.csv> --apply",
+    })
+    request = worker._owner_request_symbol_master_hold(_NOW)
+    assert request is not None
+    assert (request.request_id, request.severity) == ("SYMBOL_MASTER_GATE_HOLD:2026-10-07", SEVERITY_ACTION)
+    assert "gate 5" in request.reason
+    assert any("--evidence <filings.csv>" in step for step in request.how_to)
+    assert worker._refresh_owner_requests(now=_NOW, force=True) is True
+    rows = {row["request_id"]: row for row in _rows(observe)}
+    assert rows["SYMBOL_MASTER_GATE_HOLD:2026-10-07"]["resolved_utc"] is None
+    marker.unlink()
+    later = datetime(2026, 9, 4, 13, 0, tzinfo=UTC)
+    assert worker._refresh_owner_requests(now=later, force=True) is True
+    rows = {row["request_id"]: row for row in _rows(observe)}
+    assert rows["SYMBOL_MASTER_GATE_HOLD:2026-10-07"]["resolved_utc"] == later.isoformat()
+    _hold_marker(state, "{")
+    unreadable = worker._owner_request_symbol_master_hold(_NOW)
+    assert unreadable is not None and unreadable.request_id == "SYMBOL_MASTER_GATE_HOLD:unreadable"

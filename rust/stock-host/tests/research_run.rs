@@ -872,12 +872,25 @@ fn analysis_lake(m: Mkt, dir: &Path) -> PathBuf {
                 rows.push(row(id, "krx_openapi_daily", None, Some(cap)));
             }
             MarketId::Us => {
-                rows.push(row(
-                    id,
-                    "nasdaq_screener",
-                    Some(sector_of(index)),
-                    Some(cap),
-                ));
+                use stock_host::composition::derive_reference::{US_CAP_SOURCE, US_SECTOR_SOURCE};
+                // The US sector and cap sources (T4.12): one row when they are one source, else
+                // one each.
+                if US_SECTOR_SOURCE == US_CAP_SOURCE {
+                    rows.push(row(
+                        id,
+                        US_SECTOR_SOURCE.id(),
+                        Some(sector_of(index)),
+                        Some(cap),
+                    ));
+                } else {
+                    rows.push(row(
+                        id.clone(),
+                        US_SECTOR_SOURCE.id(),
+                        Some(sector_of(index)),
+                        None,
+                    ));
+                    rows.push(row(id, US_CAP_SOURCE.id(), None, Some(cap)));
+                }
             }
         }
     }

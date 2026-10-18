@@ -2,14 +2,14 @@
 //! (`<observe>/owner_requests.json`, schema `owner_requests.v1`) in Rust — #15 of the Python memory
 //! inventory (정민님 2026-10-13 "파이썬 섞여서 메모리 잡아먹는 거 안 나오게 러스트로"). The Python job
 //! (`scripts/ops/data_jobs/owner_requests.py`: the retired worker's `_refresh_owner_requests`, its
-//! three producers in `_worker_slots.py`, `stockbot/surface/owner_requests.py`
+//! producers in `_worker_slots.py`, `stockbot/surface/owner_requests.py`
 //! `record_owner_requests`) imported the whole stack every five minutes (31 MB measured) to read
 //! three files. The reader is unchanged: `legacy_import::rules::owner_requests` (`/api/v1/safety`
 //! `owner_requests`), which takes a row's id, title, severity and `since_utc` only.
 //!
 //! ```text
 //! stock-surface owner-requests --observe-dir <data/observe> --state-dir <data/state>
-//!     [--gate-env-file <producer env file>] [--notify-env-file <digest env file>]
+//!     [--notify-env-file <digest env file>]
 //! ```
 //!
 //! # The ledger (as `record_owner_requests`)
@@ -35,12 +35,24 @@
 //!   as the desk store's `kr_calendar` observation — the table Python's `kr_is_open_day` reads;
 //!   without that table, or for a day it does not know, the fallback is 5 calendar days, as in
 //!   Python.
-//! * [`AAII_TERMS`] ([`aaii_terms`]) and [`SPDR_TERMS`] ([`spdr_terms`]): the collection gate
-//!   (`AAII_SENTIMENT_ENABLED`, `SPDR_SECTOR_HOLDINGS_ENABLED` of the producer env file,
-//!   `--gate-env-file`: exactly those two names are read, every other line dropped before its
-//!   value is parsed — [`EnvFile::read_only`]) and the refresh stamp the collector leaves in the
-//!   observe directory. Without the file the gates read closed, as Python's producer view of a
-//!   missing file; a value that is not a boolean fails that producer (`Settings.get_bool`).
+//! * [`SYMBOL_MASTER_GATE_HOLD`] ([`symbol_master_hold`], lead 2026-10-18): the US symbol master's
+//!   daily standing run (`stock-migrate symbols us-daily --standing`) held a day at a gate — its
+//!   hold marker `<state>/us_identity/archive/nasdaqtrader.hold.json` (`nasdaqtrader_hold.v1`,
+//!   written before the day's `GATE_HOLD` report, removed when the day is taken in) is there. While
+//!   it is, `archive_us_identity` keeps the held day's directory copy and every new day is skipped
+//!   unjudged, so the owner resolves the day with a one-shot `--evidence --apply` before the next
+//!   archive (21:40 KST). One row per held date (`kind:<date>`), ACTION; it resolves when the
+//!   marker goes. A marker that does not read as that schema raises `kind:unreadable` (the archive
+//!   keeps the copy on that side too).
+//! * [`RETIRED_KINDS`]: the AAII survey's and the SPDR sector holdings' terms requests went with
+//!   their collectors and the two collection gates (`AAII_SENTIMENT_ENABLED`,
+//!   `SPDR_SECTOR_HOLDINGS_ENABLED`; `--gate-env-file` with them) — lead 2026-10-18: a commercial
+//!   source whose terms do not explicitly permit our automated use is removed
+//!   (`docs/research/2026-10-18-source-terms-addendum.md` C9: AAII's terms have no automation or
+//!   storage clause and its Disclaimer could not be read; C10: ssga.com). A retired kind counts as
+//!   evaluated every run with nothing raised, so an open row of it resolves (`resolved_utc`) instead
+//!   of staying open as an unjudged axis; the row is kept, and the files those collectors stored
+//!   stay (owner decision).
 //!
 //! # Notice (lead 2026-10-14)
 //!
@@ -99,25 +111,19 @@ const NOTICE_FIELDS: [&str; 3] = ["notify_attempts", "notify_attempted_utc", "no
 
 /// Re-collect the KRX MDC short-balance CSV (a login session only a person has).
 pub const MDC_SHORT_BALANCE: &str = "KRX_MDC_SHORT_BALANCE_RECOLLECT";
-/// Confirm the AAII survey's terms (a bot wall).
-pub const AAII_TERMS: &str = "AAII_SENTIMENT_TERMS";
-/// Confirm the SPDR sector holdings' publisher terms.
-pub const SPDR_TERMS: &str = "SPDR_SECTOR_HOLDINGS_TERMS";
-/// The AAII collection gate (the producer env file).
-pub const AAII_ENABLED_KEY: &str = "AAII_SENTIMENT_ENABLED";
-/// The SPDR collection gate (the producer env file).
-pub const SPDR_ENABLED_KEY: &str = "SPDR_SECTOR_HOLDINGS_ENABLED";
-/// The only names read from `--gate-env-file`.
-pub const GATE_KEYS: [&str; 2] = [AAII_ENABLED_KEY, SPDR_ENABLED_KEY];
+/// A US symbol-master day held at a gate whose directory copy is protected (module doc, "Producers").
+pub const SYMBOL_MASTER_GATE_HOLD: &str = "SYMBOL_MASTER_GATE_HOLD";
+/// The standing run's hold marker below the state directory: `archive_us_identity --out` =
+/// `<state>/us_identity/archive`, `stock_migrate::us_daily::HOLD_MARKER` there.
+const HOLD_MARKER: [&str; 3] = ["us_identity", "archive", "nasdaqtrader.hold.json"];
+/// `stock_migrate::us_daily::HOLD_SCHEMA`.
+const HOLD_SCHEMA: &str = "nasdaqtrader_hold.v1";
+/// Kinds whose producer was retired (module doc, "Producers"): evaluated every run, nothing raised
+/// — the AAII and SPDR terms requests (lead 2026-10-18).
+pub const RETIRED_KINDS: [&str; 2] = ["AAII_SENTIMENT_TERMS", "SPDR_SECTOR_HOLDINGS_TERMS"];
 /// The only names read from `--notify-env-file`.
 pub const TELEGRAM_KEYS: [&str; 2] = ["TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"];
 
-/// Where the gates live, as the steps name it (the value is never read for a step).
-const TRADER_ENV_LABEL: &str = "env/trade.env";
-/// `stockbot.markets.us.sources.aaii_sentiment.LICENSE_STATUS`.
-const AAII_LICENSE_STATUS: &str = "TOS_UNVERIFIED_BOT_WALL";
-/// `stockbot.markets.us.sources.spdr_sector_holdings.LICENSE_STATUS`.
-const SPDR_LICENSE_STATUS: &str = "PUBLISHER_TERMS_UNVERIFIED";
 /// `krx_short_balance_ledger_dir` below the state directory.
 const SHORT_BALANCE_DIR: [&str; 2] = ["krx_supply_short", "short_balance"];
 const SHORT_BALANCE_PREFIX: &str = "KR_short_balance_";
@@ -128,7 +134,7 @@ const MAX_FRESH_CALENDAR_DAYS: i64 = 5;
 /// `UNSUPPORTED_REASON`.
 const UNSUPPORTED_REASON: &str = "공매도 순보유잔고 원장 없음 — KRX MDC 세션 수동 수집(CSV → data/inbox/krx_mdc/short_balance/) 필요";
 /// `_session_gap`'s note when the calendar does not know a day.
-const CALENDAR_NOTE: &str = "XKRX 캘린더 미상 구간 — 캘린더일 폴백";
+const CALENDAR_NOTE: &str = "XKRX 캘린더가 덮지 않는 구간 — 캘린더일 폴백";
 /// `TelegramNotifier.from_settings(..., timeout=4.0)` of the worker's notifier.
 const TELEGRAM_TIMEOUT: Duration = Duration::from_secs(4);
 const TELEGRAM_PLACEHOLDER: &str = "your-";
@@ -504,70 +510,6 @@ impl Notify for Telegram {
 
 // ── producers ───────────────────────────────────────────────────────────────────────────────────
 
-/// The collection gates (`--gate-env-file`, [`GATE_KEYS`] only).
-#[derive(Debug, Default)]
-pub struct Gates {
-    env: Option<EnvFile>,
-    refused: Option<String>,
-}
-
-impl Gates {
-    /// No file: every gate closed (Python's producer view of a missing env file).
-    pub fn closed() -> Gates {
-        Gates::default()
-    }
-
-    /// The gates of `path`; a missing file is [`Gates::closed`], an unreadable one fails both
-    /// gate producers with the error's code.
-    pub fn read(path: &Path) -> Gates {
-        if !path.is_file() {
-            return Gates::closed();
-        }
-        match EnvFile::read_only(path, &GATE_KEYS) {
-            Ok(env) => Gates {
-                env: Some(env),
-                refused: None,
-            },
-            Err(error) => Gates {
-                env: None,
-                refused: Some(format!("gate env file unreadable ({})", error.code())),
-            },
-        }
-    }
-
-    /// `Settings.get_bool(name, False)`: absent or blank = false; a value that is no boolean is
-    /// refused (fail closed, the value not shown).
-    fn enabled(&self, name: &str) -> Result<bool, String> {
-        if let Some(why) = &self.refused {
-            return Err(why.clone());
-        }
-        let Some(raw) = self.env.as_ref().and_then(|env| env.get(name)) else {
-            return Ok(false);
-        };
-        match raw.trim().to_uppercase().as_str() {
-            "" | "0" | "FALSE" | "NO" | "OFF" => Ok(false),
-            "1" | "TRUE" | "YES" | "ON" => Ok(true),
-            _ => Err(format!("{name} must be a boolean (true/false)")),
-        }
-    }
-}
-
-/// `read_json_or_none(path) or {}`: absence is empty; a damaged file or one that is not an
-/// object fails the producer (a broken stamp is not an empty one).
-fn read_stamp(path: &Path) -> Result<Map<String, Value>, String> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
-        Err(error) => return Err(format!("{} unreadable ({})", path.display(), error.kind())),
-    };
-    match serde_json::from_slice::<Value>(&bytes) {
-        Ok(Value::Object(map)) => Ok(map),
-        Ok(Value::Null) => Ok(Map::new()),
-        Ok(_) => Err(format!("{} is not a JSON object", path.display())),
-        Err(error) => Err(format!("{} is not JSON ({error})", path.display())),
-    }
-}
-
 /// Today in Korea (KST, no daylight saving).
 fn kst_date(now: DateTime<Utc>) -> NaiveDate {
     now.checked_add_signed(TimeDelta::hours(9))
@@ -744,118 +686,104 @@ pub fn short_balance(
     }))
 }
 
-/// `_owner_request_aaii_terms`: the AAII terms request, `None` while collection is on and its last
-/// run was OK (or there was none yet).
+/// The request of a held US symbol-master day, `None` without a hold marker (module doc,
+/// "Producers").
 ///
 /// # Errors
 ///
-/// The gate is not a boolean or its file unreadable; the stamp is damaged.
-pub fn aaii_terms(observe_dir: &Path, gates: &Gates) -> Result<Option<OwnerRequest>, String> {
-    let enabled = gates.enabled(AAII_ENABLED_KEY)?;
-    let stamp = read_stamp(&observe_dir.join("aaii_sentiment_refresh.json"))?;
-    let status = stamp
-        .get("status")
-        .filter(|value| truthy(value))
-        .map(py_str);
-    if enabled && status.as_deref().is_none_or(|status| status == "OK") {
-        return Ok(None);
-    }
-    let reason = if enabled {
-        format!(
-            "수집이 켜져 있는데 마지막 회차가 {} 입니다 — {}.",
-            status.as_deref().unwrap_or("None"),
-            stamp
-                .get("blank_reason")
-                .filter(|value| truthy(value))
-                .map_or_else(|| "봇 벽(Imperva 403)으로 보이는 실패".to_owned(), py_str)
-        )
-    } else {
-        format!(
-            "발행처 약관을 확인하지 못해(fail-closed · {AAII_LICENSE_STATUS}) 수집이 꺼져 있습니다 — 개인투자자 심리 설문 축이 비어 있습니다."
-        )
+/// None so far — an unreadable marker is a request of its own, never a producer failure.
+pub fn symbol_master_hold(state_dir: &Path) -> Result<Option<OwnerRequest>, String> {
+    let path = HOLD_MARKER
+        .iter()
+        .fold(state_dir.to_path_buf(), |path, part| path.join(part));
+    let shown = path.display().to_string();
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Ok(Some(unreadable_hold(&shown, &error.kind().to_string()))),
     };
+    let doc = serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .filter(|doc| doc.get("schema") == Some(&json!(HOLD_SCHEMA)));
+    let text = |key: &str| {
+        doc.as_ref()
+            .and_then(|doc| doc.get(key))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+    let day = text("date_et");
+    if NaiveDate::parse_from_str(&day, "%Y-%m-%d").is_err() {
+        return Ok(Some(unreadable_hold(
+            &shown,
+            "not nasdaqtrader_hold.v1 with a date_et",
+        )));
+    }
+    let failed = text("failed_gates");
+    let report = text("report");
+    let resolve = text("resolve");
     let mut evidence = Map::new();
-    evidence.insert("enabled".to_owned(), json!(enabled));
-    evidence.insert("license_status".to_owned(), json!(AAII_LICENSE_STATUS));
-    evidence.insert("last_status".to_owned(), json!(status));
-    evidence.insert(
-        "last_refresh_date".to_owned(),
-        stamp.get("refresh_date").cloned().unwrap_or(Value::Null),
-    );
-    evidence.insert(
-        "last_blank_reason".to_owned(),
-        stamp.get("blank_reason").cloned().unwrap_or(Value::Null),
-    );
+    evidence.insert("held_day".to_owned(), json!(day));
+    evidence.insert("failed_gates".to_owned(), json!(failed));
+    evidence.insert("report".to_owned(), json!(report));
+    evidence.insert("written_at_utc".to_owned(), json!(text("written_at_utc")));
+    evidence.insert("marker".to_owned(), json!(shown));
     Ok(Some(OwnerRequest {
-        kind: AAII_TERMS.to_owned(),
-        key: String::new(),
-        title: "AAII 심리 설문 — 이용약관 확인(봇 벽)".to_owned(),
-        reason,
+        kind: SYMBOL_MASTER_GATE_HOLD.to_owned(),
+        key: day.clone(),
+        title: format!(
+            "미장 종목 마스터 {day} 일일 갱신 보류 — 근거 확인 후 일회 반영(다음 보관 21:40 KST 전)"
+        ),
+        reason: format!(
+            "{day} 이(가) 관문에서 보류됐습니다({failed}). 그날 거래소 목록 사본은 보관이 지키고 있고, 풀릴 때까지 새 날은 판정 없이 건너뜁니다(DIRECTORY_COPY_HELD) — 보관 한 번마다 하루씩 늘어납니다."
+        ),
         how_to: vec![
-            "사람 브라우저로 www.aaii.com 이용약관을 연다(봇 조회는 Imperva 인터스티셜 403 이라 우리 코드가 원문을 읽지 못한다).".to_owned(),
             format!(
-                "개인 열람·비재배포가 허용되면 {TRADER_ENV_LABEL} 의 {AAII_ENABLED_KEY} 를 true 로 두고, 아니면 false 로 두어 이 축을 비운 채 둔다."
+                "{day} 보류를 확인한다: 데스크 시스템 > 데이터 > 종목 마스터 일일 갱신, 보고서 {report} 의 보류 관문·변경 목록."
             ),
-            "켜 두었는데도 계속 실패하면 그것이 곧 봇 벽이다 — 이 축에는 수동 임포터가 없으므로(현재 사실) 끄고 비워 두는 것이 정직한 상태다.".to_owned(),
+            "보류된 닫힘·개명마다 공시 근거(SEC Form 25 / 15-12 · 8-K)를 CSV 한 줄씩 적는다: kind,ticker,new_ticker,venue,date,accession(첫 줄 = 머리글).".to_owned(),
+            format!(
+                "오늘 날짜의 APPROVED-BY-OWNER 승인 파일을 두고 일회 반영을 실행한다: {resolve}"
+            ),
+            "기한: 다음 보관(예약 21:40 KST) 전 — 지나도 사본은 지켜지지만 그날도 판정 없이 건너뛴다.".to_owned(),
+            "반영되면 보류 표지가 지워지고 보관이 다시 사본을 바꾼다 — 이 요청이 사라지는 것이 완료 신호다.".to_owned(),
         ],
         severity: SEVERITY_ACTION,
-        source: "stockbot.markets.us.sources.aaii_sentiment".to_owned(),
+        source: "stock-migrate symbols us-daily --standing".to_owned(),
         evidence,
     }))
 }
 
-/// `_owner_request_spdr_terms`: the SPDR terms note (INFO — an observation-only axis, weight 0),
-/// `None` while the gate is open.
-///
-/// # Errors
-///
-/// The gate is not a boolean or its file unreadable; the stamp is damaged.
-pub fn spdr_terms(observe_dir: &Path, gates: &Gates) -> Result<Option<OwnerRequest>, String> {
-    if gates.enabled(SPDR_ENABLED_KEY)? {
-        return Ok(None);
-    }
-    let stamp = read_stamp(&observe_dir.join("us_sector_etf_holdings_refresh.json"))?;
+/// The request of a hold marker that does not read as [`HOLD_SCHEMA`].
+fn unreadable_hold(path: &str, why: &str) -> OwnerRequest {
     let mut evidence = Map::new();
-    evidence.insert("enabled".to_owned(), json!(false));
-    evidence.insert("license_status".to_owned(), json!(SPDR_LICENSE_STATUS));
-    evidence.insert(
-        "last_status".to_owned(),
-        stamp.get("status").cloned().unwrap_or(Value::Null),
-    );
-    evidence.insert(
-        "last_refresh_date".to_owned(),
-        stamp.get("refresh_date").cloned().unwrap_or(Value::Null),
-    );
-    Ok(Some(OwnerRequest {
-        kind: SPDR_TERMS.to_owned(),
-        key: String::new(),
-        title: "SPDR 섹터 ETF 보유종목 — 발행처 약관 확인".to_owned(),
+    evidence.insert("marker".to_owned(), json!(path));
+    evidence.insert("error".to_owned(), json!(why));
+    OwnerRequest {
+        kind: SYMBOL_MASTER_GATE_HOLD.to_owned(),
+        key: "unreadable".to_owned(),
+        title: "미장 종목 마스터 보류 표지를 읽지 못함 — 보관이 사본을 계속 지키는 중".to_owned(),
         reason: format!(
-            "발행처 이용약관 원문을 확인하지 못해(fail-closed · {SPDR_LICENSE_STATUS}) 관측이 꺼져 있습니다 — 섹터 소속 2차 대조가 비어 있습니다(매매 판단에는 쓰지 않는 축입니다)."
+            "{path}: {why} — 보관은 안전하게 사본을 지키고 새 날은 판정 없이 건너뜁니다. 다음 상시 실행(21:55 KST)이 보류 없이 끝나면 표지를 지웁니다."
         ),
-        how_to: vec![
-            "사람 브라우저로 ssga.com 의 이용약관을 확인한다(법무 문서 경로가 robots 금지라 자동 조회 대상이 아니다).".to_owned(),
-            format!(
-                "개인 열람·비재배포가 허용되면 {TRADER_ENV_LABEL} 의 {SPDR_ENABLED_KEY} 를 true 로 둔다."
-            ),
-            "켜지 않아도 매매 판단은 그대로다 — 이 축은 관측·불일치 계량 전용(가중 0)이고 섹터 소속 정본은 계속 NASDAQ 스크리너다.".to_owned(),
-        ],
-        severity: SEVERITY_INFO,
-        source: "stockbot.markets.us.sources.spdr_sector_holdings".to_owned(),
+        how_to: steps(&[
+            "표지 파일을 확인한다(nasdaqtrader_hold.v1 — schema · date_et).",
+            "보류된 날이 없다면 다음 상시 실행(21:55 KST)이 지운다 — 그 뒤에도 남으면 lead 에게 알린다.",
+        ]),
+        severity: SEVERITY_ACTION,
+        source: "stock-migrate symbols us-daily --standing".to_owned(),
         evidence,
-    }))
+    }
 }
 
 // ── one run ─────────────────────────────────────────────────────────────────────────────────────
 
 /// The inputs of one settlement.
 pub struct Settle<'a, N: Notify> {
-    /// The ledger's directory (and the stamps', and the desk store's).
+    /// The ledger's directory (and the desk store's).
     pub observe_dir: &'a Path,
     /// The short-balance ledger's root.
     pub state_dir: &'a Path,
-    /// The collection gates.
-    pub gates: &'a Gates,
     /// The notice channel; `None` = none (nothing is marked).
     pub notifier: Option<&'a N>,
     /// The run's instant.
@@ -901,11 +829,14 @@ pub async fn settle_once<N: Notify>(input: Settle<'_, N>) -> Result<Value, Strin
                     .map(|table| table as &dyn TradingDayVerdict),
             ),
         ),
-        (AAII_TERMS, aaii_terms(input.observe_dir, input.gates)),
-        (SPDR_TERMS, spdr_terms(input.observe_dir, input.gates)),
+        (SYMBOL_MASTER_GATE_HOLD, symbol_master_hold(input.state_dir)),
     ];
     let mut active = Vec::new();
-    let mut evaluated = BTreeSet::new();
+    // A retired kind is judged with nothing raised: its open rows resolve (module doc).
+    let mut evaluated: BTreeSet<String> = RETIRED_KINDS
+        .iter()
+        .map(|kind| (*kind).to_owned())
+        .collect();
     let mut failures = Vec::new();
     for (kind, result) in produced {
         let checked = result.and_then(|request| {
@@ -997,12 +928,10 @@ pub async fn settle_once<N: Notify>(input: Settle<'_, N>) -> Result<Value, Strin
 /// The arguments of one run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OwnerRequestsArgs {
-    /// `--observe-dir`: the ledger, the stamps, the desk store.
+    /// `--observe-dir`: the ledger, the desk store.
     pub observe_dir: PathBuf,
     /// `--state-dir`: the short-balance ledger and the job lock.
     pub state_dir: PathBuf,
-    /// `--gate-env-file`: the producer env file (the two gates); `None` = gates closed.
-    pub gate_env_file: Option<PathBuf>,
     /// `--notify-env-file`: the digest env file (Telegram); `None` = no notice.
     pub notify_env_file: Option<PathBuf>,
 }
@@ -1014,7 +943,7 @@ impl OwnerRequestsArgs {
     ///
     /// An unknown flag, a missing value, a missing directory.
     pub fn parse(args: impl IntoIterator<Item = String>) -> Result<OwnerRequestsArgs, String> {
-        let (mut observe, mut state, mut gate, mut notify) = (None, None, None, None);
+        let (mut observe, mut state, mut notify) = (None, None, None);
         let mut iter = args.into_iter();
         while let Some(flag) = iter.next() {
             let mut value = |name: &str| {
@@ -1025,7 +954,6 @@ impl OwnerRequestsArgs {
             match flag.as_str() {
                 "--observe-dir" => observe = Some(value("--observe-dir")?),
                 "--state-dir" => state = Some(value("--state-dir")?),
-                "--gate-env-file" => gate = Some(value("--gate-env-file")?),
                 "--notify-env-file" => notify = Some(value("--notify-env-file")?),
                 other => return Err(format!("unknown flag {other:?}")),
             }
@@ -1033,7 +961,6 @@ impl OwnerRequestsArgs {
         Ok(OwnerRequestsArgs {
             observe_dir: observe.ok_or("--observe-dir is required")?,
             state_dir: state.ok_or("--state-dir is required")?,
-            gate_env_file: gate,
             notify_env_file: notify,
         })
     }
@@ -1090,10 +1017,6 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let gates = args
-        .gate_env_file
-        .as_deref()
-        .map_or_else(Gates::closed, Gates::read);
     let notifier = match &args.notify_env_file {
         None => Err("텔레그램 채널 미설정".to_owned()),
         Some(path) => PublicHttp::new("stock-surface owner-requests")
@@ -1106,7 +1029,6 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     let result = runtime.block_on(settle_once(Settle {
         observe_dir: &args.observe_dir,
         state_dir: &args.state_dir,
-        gates: &gates,
         notifier: notifier.as_ref().ok(),
         now: Utc::now(),
     }));
@@ -1313,47 +1235,101 @@ mod tests {
         let _ = std::fs::remove_dir_all(state);
     }
 
-    /// The gates read only their two names; a value that is no boolean fails the producer; an open
-    /// AAII gate with an OK stamp raises nothing, a failed stamp raises its reason.
-    #[test]
-    fn gates_and_stamps() {
-        let dir = scratch_dir("owner-gates");
-        std::fs::create_dir_all(&dir).expect("dir");
-        let env = dir.join("producer.env");
-        std::fs::write(
-            &env,
-            "KIS_APP_KEY=trading-key-value\nAAII_SENTIMENT_ENABLED=yes\nSPDR_SECTOR_HOLDINGS_ENABLED=maybe\nTELEGRAM_BOT_TOKEN=bot-token-value\n",
-        )
-        .expect("env");
-        let gates = Gates::read(&env);
-        assert!(!format!("{gates:?}").contains("trading-key-value"));
-        assert!(!format!("{gates:?}").contains("bot-token-value"));
-        assert_eq!(
-            aaii_terms(&dir, &gates).expect("judged"),
-            None,
-            "on, no run yet"
+    /// Lead 2026-10-18: an open row of a retired kind (the AAII / SPDR terms requests, their
+    /// producers gone with the collectors) resolves on the next run and is kept.
+    #[tokio::test]
+    async fn an_open_row_of_a_retired_kind_resolves() {
+        let observe = scratch_dir("owner-retired-o");
+        let state = scratch_dir("owner-retired-s");
+        std::fs::create_dir_all(&observe).expect("dir");
+        let ledger = observe.join(LEDGER_FILE);
+        let mut rows = Vec::new();
+        settle(
+            &mut rows,
+            &[
+                request(RETIRED_KINDS[0], SEVERITY_ACTION, "r"),
+                request(RETIRED_KINDS[1], SEVERITY_INFO, "r"),
+            ],
+            &kinds(&RETIRED_KINDS),
+            "2026-10-01T00:00:00Z",
         );
-        assert!(spdr_terms(&dir, &gates).is_err(), "maybe is no boolean");
+        write_ledger(&ledger, &rows, "t").expect("written");
+        let run = run_at(&observe, &state, None, "2026-10-18T00:00:00Z").await;
+        assert_eq!(run["resolved"].as_array().map(Vec::len), Some(2));
+        let LedgerRead::Rows(rows) = read_ledger(&ledger) else {
+            panic!("rows")
+        };
+        for kind in RETIRED_KINDS {
+            let row = row_of(&rows, kind);
+            assert!(is_set(row.get("resolved_utc")), "{kind} resolved");
+            assert_eq!(row["since_utc"], json!("2026-10-01T00:00:00Z"));
+        }
+        let _ = std::fs::remove_dir_all(observe);
+        let _ = std::fs::remove_dir_all(state);
+    }
+
+    /// Lead 2026-10-18: a held US symbol-master day's marker raises one ACTION row per date with the
+    /// one-shot command; the row resolves when the marker goes; an unreadable marker raises too.
+    #[tokio::test]
+    async fn a_held_symbol_master_day_raises_until_its_marker_goes() {
+        let observe = scratch_dir("owner-hold-o");
+        let state = scratch_dir("owner-hold-s");
+        std::fs::create_dir_all(&observe).expect("dir");
+        let archive = state.join("us_identity").join("archive");
+        std::fs::create_dir_all(&archive).expect("dir");
+        let marker = archive.join("nasdaqtrader.hold.json");
         std::fs::write(
-            dir.join("aaii_sentiment_refresh.json"),
-            r#"{"status": "FAILED", "refresh_date": "2026-10-13", "blank_reason": "HTTP 403"}"#,
+            &marker,
+            json!({
+                "schema": "nasdaqtrader_hold.v1", "date_et": "2026-10-07",
+                "failed_gates": "gate 5 runner universe: IBM RENAMED (CikPair)",
+                "written_at_utc": "2026-10-08T01:55:00Z", "report": "daily/2026-10-07.json",
+                "resolve": "stock-migrate symbols us-daily --day 2026-10-07 --evidence <filings.csv> --apply"
+            })
+            .to_string(),
         )
-        .expect("stamp");
-        let failed = aaii_terms(&dir, &gates).expect("judged").expect("raised");
+        .expect("marker");
+        let raised = symbol_master_hold(&state).expect("judged").expect("raised");
         assert_eq!(
-            failed.reason,
-            "수집이 켜져 있는데 마지막 회차가 FAILED 입니다 — HTTP 403."
+            (raised.request_id(), raised.severity),
+            (
+                "SYMBOL_MASTER_GATE_HOLD:2026-10-07".to_owned(),
+                SEVERITY_ACTION
+            )
         );
-        assert_eq!(failed.evidence["last_refresh_date"], json!("2026-10-13"));
-        let closed = Gates::read(&dir.join("absent.env"));
-        let spdr = spdr_terms(&dir, &closed).expect("judged").expect("raised");
-        assert_eq!(spdr.severity, SEVERITY_INFO);
-        std::fs::write(dir.join("aaii_sentiment_refresh.json"), "{broken").expect("stamp");
+        assert!(raised.reason.contains("gate 5"), "{}", raised.reason);
         assert!(
-            aaii_terms(&dir, &gates).is_err(),
-            "a damaged stamp is not an empty one"
+            raised
+                .how_to
+                .iter()
+                .any(|step| step.contains("--evidence <filings.csv>")),
+            "{:?}",
+            raised.how_to
         );
-        let _ = std::fs::remove_dir_all(dir);
+        let first = run_at(&observe, &state, None, "2026-10-08T02:00:00Z").await;
+        assert!(
+            first["opened"]
+                .as_array()
+                .is_some_and(|ids| ids.contains(&json!("SYMBOL_MASTER_GATE_HOLD:2026-10-07"))),
+            "{first}"
+        );
+        std::fs::remove_file(&marker).expect("released");
+        assert_eq!(symbol_master_hold(&state).expect("judged"), None);
+        let second = run_at(&observe, &state, None, "2026-10-08T15:00:00Z").await;
+        assert!(
+            second["resolved"]
+                .as_array()
+                .is_some_and(|ids| ids.contains(&json!("SYMBOL_MASTER_GATE_HOLD:2026-10-07"))),
+            "{second}"
+        );
+        std::fs::write(&marker, "{").expect("damaged");
+        let unreadable = symbol_master_hold(&state).expect("judged").expect("raised");
+        assert_eq!(
+            unreadable.request_id(),
+            "SYMBOL_MASTER_GATE_HOLD:unreadable"
+        );
+        let _ = std::fs::remove_dir_all(observe);
+        let _ = std::fs::remove_dir_all(state);
     }
 
     /// A channel that records what the ledger said at each send and answers from a script.
@@ -1368,7 +1344,7 @@ mod tests {
             let marked = match read_ledger(&self.ledger) {
                 LedgerRead::Rows(rows) => rows
                     .iter()
-                    .find(|row| row.get("kind") == Some(&json!(AAII_TERMS)))
+                    .find(|row| row.get("kind") == Some(&json!(MDC_SHORT_BALANCE)))
                     .and_then(|row| row.get("notify_attempts").and_then(Value::as_u64)),
                 _ => None,
             };
@@ -1386,17 +1362,10 @@ mod tests {
         }
     }
 
-    async fn run_at(
-        observe: &Path,
-        state: &Path,
-        gates: &Gates,
-        notifier: Option<&Recorder>,
-        now: &str,
-    ) -> Value {
+    async fn run_at(observe: &Path, state: &Path, notifier: Option<&Recorder>, now: &str) -> Value {
         settle_once(Settle {
             observe_dir: observe,
             state_dir: state,
-            gates,
             notifier,
             now: at(now),
         })
@@ -1412,18 +1381,21 @@ mod tests {
         let observe = scratch_dir("owner-notice-o");
         let state = scratch_dir("owner-notice-s");
         std::fs::create_dir_all(&observe).expect("dir");
-        let gates = Gates::closed(); // AAII ACTION + SPDR INFO raised
         let ledger = observe.join(LEDGER_FILE);
+        // An open INFO row of a kind nobody evaluates: kept open, never sent.
+        write_ledger(
+            &ledger,
+            &[request("INFO_NOTE", SEVERITY_INFO, "r").row("t0")],
+            "t0",
+        )
+        .expect("written");
         let recorder = Recorder {
             ledger: ledger.clone(),
-            // popped from the end: the first answer last
-            answers: Mutex::new(vec![
-                Err("ConnectError".to_owned()),
-                Err("HTTPStatusError status 502".to_owned()),
-            ]),
+            // the first send fails, its one retry succeeds
+            answers: Mutex::new(vec![Err("HTTPStatusError status 502".to_owned())]),
             seen: Mutex::new(Vec::new()),
         };
-        let quiet = run_at(&observe, &state, &gates, None, "2026-10-14T00:00:00Z").await;
+        let quiet = run_at(&observe, &state, None, "2026-10-14T00:00:00Z").await;
         assert_eq!(quiet["notified"], json!([]));
         let LedgerRead::Rows(rows) = read_ledger(&ledger) else {
             panic!("rows")
@@ -1433,55 +1405,30 @@ mod tests {
             "no channel, no mark"
         );
 
-        let first = run_at(
-            &observe,
-            &state,
-            &gates,
-            Some(&recorder),
-            "2026-10-14T00:05:00Z",
-        )
-        .await;
+        let first = run_at(&observe, &state, Some(&recorder), "2026-10-14T00:05:00Z").await;
         assert_eq!(
             first["notify_failed"].as_array().map(Vec::len),
-            Some(2),
-            "short balance + AAII"
+            Some(1),
+            "short balance"
         );
-        let second = run_at(
-            &observe,
-            &state,
-            &gates,
-            Some(&recorder),
-            "2026-10-14T00:10:00Z",
-        )
-        .await;
+        let second = run_at(&observe, &state, Some(&recorder), "2026-10-14T00:10:00Z").await;
         assert_eq!(
             second["notified"].as_array().map(Vec::len),
-            Some(2),
-            "one retry each"
+            Some(1),
+            "one retry"
         );
-        let third = run_at(
-            &observe,
-            &state,
-            &gates,
-            Some(&recorder),
-            "2026-10-14T00:15:00Z",
-        )
-        .await;
+        let third = run_at(&observe, &state, Some(&recorder), "2026-10-14T00:15:00Z").await;
         assert_eq!(third["notified"], json!([]), "notified once — never again");
         let seen = recorder.seen.lock().expect("seen").clone();
-        assert_eq!(seen.len(), 4);
-        let aaii: Vec<Option<u64>> = seen
-            .iter()
-            .filter(|(text, _)| text.contains("AAII"))
-            .map(|(_, marked)| *marked)
-            .collect();
+        assert_eq!(seen.len(), 2);
+        let marks: Vec<Option<u64>> = seen.iter().map(|(_, marked)| *marked).collect();
         assert_eq!(
-            aaii,
+            marks,
             [Some(1), Some(2)],
             "each attempt was in the ledger before its send"
         );
         assert!(
-            seen.iter().all(|(text, _)| !text.contains("SPDR")),
+            seen.iter().all(|(text, _)| !text.contains("INFO_NOTE")),
             "INFO is never sent"
         );
         assert!(seen[0].0.starts_with("[owner 요청 · ACTION] "));
@@ -1496,16 +1443,9 @@ mod tests {
             row.insert("notify_error".to_owned(), Value::Null);
         }
         write_ledger(&ledger, &rows, "t").expect("written");
-        let after_crash = run_at(
-            &observe,
-            &state,
-            &gates,
-            Some(&recorder),
-            "2026-10-14T00:20:00Z",
-        )
-        .await;
+        let after_crash = run_at(&observe, &state, Some(&recorder), "2026-10-14T00:20:00Z").await;
         assert_eq!(after_crash["notified"], json!([]));
-        assert_eq!(recorder.seen.lock().expect("seen").len(), 4);
+        assert_eq!(recorder.seen.lock().expect("seen").len(), 2);
         let _ = std::fs::remove_dir_all(observe);
         let _ = std::fs::remove_dir_all(state);
     }
@@ -1554,7 +1494,6 @@ mod tests {
         ])
         .expect("parsed");
         assert_eq!(ok.notify_env_file, Some(PathBuf::from("d")));
-        assert_eq!(ok.gate_env_file, None);
         assert!(parse(&["--state-dir", "s"]).is_err());
         assert!(parse(&["--observe-dir", "o", "--state-dir", "s", "--no-notify"]).is_err());
     }

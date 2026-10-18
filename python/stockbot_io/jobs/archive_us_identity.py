@@ -16,6 +16,17 @@
   (``kept: "LATEST_ONLY"``) 남는다 — 그것은 우리 관측 사실이지 그들 내용이 아니다. 2026-10-18 이전의 날짜 폴더에 이미
   있는 두 파일 사본은 지우지도 고치지도 않는다(옛 사본 삭제는 대표님 결정). P4 는 날짜 D 의 디렉터리를 D 폴더의 파일
   (옛 보관본) 또는 ``date_et`` 가 D 인 최근 사본에서만 읽는다 — 그다음 날 보관이 사본을 바꾸면 D 의 디렉터리는 더 없다.
+* **보류된 날의 사본은 지킨다**(리드 2026-10-18 결정 (b)): P4 상시 실행이 어떤 날을 관문에서 보류하면 그 보고서보다
+  먼저 보류 표지 ``<out>/nasdaqtrader.hold.json``(``nasdaqtrader_hold.v1``: ``date_et`` = 보류된 날, ``failed_gates``)을
+  쓴다. 표지가 있는 동안 이 job 은 최근 사본을 바꾸지 않는다 — 보류된 날을 다시 판정·해소할 수 있게 그날 사본을 남긴다.
+  그동안의 새 날짜 폴더는 그대로 쓰되 두 파일 항목은 ``kept: "HELD"``(``held_day``·``held_gates``)로 적는다: 그 바이트는
+  메모리에서 종목 수·sha256 만 재고 버린다(약관이 허락하는 "one temporary copy in a single computer's memory"). 그런
+  날은 디렉터리가 없어 P4 가 ``SKIPPED_UNJUDGEABLE``(``DIRECTORY_COPY_HELD``)로 건너뛴다. 보류된 날이 반영되면(상시
+  실행이 통과시키거나 일회 ``--apply``) P4 가 표지를 지우고 다음 실행부터 다시 사본을 바꾼다. 표지 **없음** = 보류 없음
+  (그래야 사본이 다시 바뀐다). 표지가 **있는데 읽히지 않으면**(``schema``·``date_et`` 날짜가 아니거나 열 수 없음) 안전한
+  쪽 = 사본을 지킨다(하루 더 건너뛰는 비용 < 보류된 날의 사본을 영영 잃는 비용) — 항목에 ``hold_error`` 를 적고 종료 4,
+  다음 P4 상시 실행이 보류 없이 끝나면 그 표지를 지운다. 이 job 은 표지의 ``schema``·``date_et`` 만 해석하고
+  ``failed_gates`` 는 글자 그대로 옮긴다.
 * SEC ``company_tickers.json`` — 티커 → CIK. 같은 CIK 에 새 티커가 나타난 날 = 개명 짝짓기(PSKY→SKYD).
   SEC 공정 이용: 연락처 있는 ``User-Agent`` — ``SEC_USER_AGENT`` **이름** 하나만 — 프로세스 환경 먼저, ``--env-file`` 에 그 이름이 있으면
   그것이 덮는다(AGENTS §4, ``ingest_ownership`` 과 같은 규칙). 둘 다 비면 종료 1.
@@ -28,12 +39,14 @@
 (``us_identity_archive.v2``: 원천마다 받은 시각·바이트 수·sha256·URL). 그 날짜 폴더에 manifest 가 이미 있으면 아무것도
 하지 않는다(종료 0, 최근 사본도 그대로) — 한 날의 보관본은 한 번만 생기고 바뀌지 않는다. 최근 사본을 먼저 바꾸고 날짜
 폴더를 나중에 쓴다(날짜 폴더 쓰기가 실패해도 다음 실행이 같은 날을 다시 받아 둘 다 쓴다). 한 원천이 실패하면 아무것도
-쓰지 않고 종료 2(다음 실행이 다시 받는다). 종료코드: 0 · 1 사용법·자격 · 2 원천 · 3 쓰기.
+쓰지 않고 종료 2(다음 실행이 다시 받는다). 종료코드: 0(보류 표지로 사본을 지킨 날 포함) · 1 사용법·자격 · 2 원천 ·
+3 쓰기 · 4 날짜 폴더는 썼으나 읽히지 않는 보류 표지 때문에 사본을 지켰다 · 5 다른 실행 중.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import gzip
 import hashlib
 import json
@@ -66,6 +79,12 @@ DIRECTORY_FILES = ("nasdaqlisted.txt", "otherlisted.txt")
 LATEST = "nasdaqtrader"
 LATEST_SCHEMA = "nasdaqtrader_latest.v1"
 DAY_SCHEMA = "us_identity_archive.v2"
+#: The standing P4 run's hold marker beside the kept copy (``stock_migrate::us_daily::HOLD_MARKER``).
+HOLD_MARKER = "nasdaqtrader.hold.json"
+HOLD_SCHEMA = "nasdaqtrader_hold.v1"
+#: ``kept`` of a directory entry whose files were not kept because a held day's copy is protected.
+KEPT_HELD = "HELD"
+EXIT_HOLD_UNREADABLE = 4
 
 
 def _check(name: str, body: bytes) -> None:
@@ -110,14 +129,42 @@ def _swap_in(tmp: Path, latest: Path, old: Path) -> None:
         shutil.rmtree(old)
 
 
-def _replace_latest(out: Path, day: str, files: dict[str, tuple[bytes, str, int, int]]) -> None:
-    """Writes the day's nasdaqtrader files as the one kept copy, replacing the previous one."""
-    latest, tmp, old = out / LATEST, out / f"{LATEST}.tmp", out / f"{LATEST}.old"
+def _recover_latest(out: Path) -> None:
+    """A run that died mid-swap: the copy aside (``.old``) comes back when it is the only one."""
+    latest, old = out / LATEST, out / f"{LATEST}.old"
     if old.exists():
         if latest.exists():
             shutil.rmtree(old)  # a run died after the new copy went in: the old one is extra
         else:
             os.replace(old, latest)  # a run died with the old copy aside: it is the only copy
+
+
+def _hold(out: Path) -> dict | None:
+    """The hold marker: ``None`` = no marker (no hold); else the entry fields of a day whose directory files are not
+    kept — ``held_day``/``held_gates``, or ``hold_error`` when the marker cannot be read (the copy is kept then too)."""
+    path = out / HOLD_MARKER
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return {"held_day": None, "hold_error": f"{type(exc).__name__}"}
+    try:
+        doc = json.loads(raw)
+    except ValueError as exc:
+        return {"held_day": None, "hold_error": f"{type(exc).__name__}"}
+    held = doc.get("date_et") if isinstance(doc, dict) and doc.get("schema") == HOLD_SCHEMA else None
+    try:
+        datetime.strptime(held, "%Y-%m-%d")
+    except (TypeError, ValueError):
+        return {"held_day": None, "hold_error": f"not {HOLD_SCHEMA} with a date_et"}
+    return {"held_day": held, "held_gates": str(doc.get("failed_gates") or "")}
+
+
+def _replace_latest(out: Path, day: str, files: dict[str, tuple[bytes, str, int, int]]) -> None:
+    """Writes the day's nasdaqtrader files as the one kept copy, replacing the previous one."""
+    latest, tmp, old = out / LATEST, out / f"{LATEST}.tmp", out / f"{LATEST}.old"
+    _recover_latest(out)
     if tmp.exists():
         shutil.rmtree(tmp)
     try:
@@ -202,12 +249,28 @@ def _archive(args, ua, http, now, log) -> int:
             missing.append(f"{name}: {type(exc).__name__}")
             continue
         got[name] = (body, f"file:{path.as_posix()}", time.time_ns())
-    # The kept copy first: a day folder must never name (LATEST_ONLY) a copy that is not the day's.
+    out = Path(args.out)
+    hold = _hold(out)
     try:
-        _replace_latest(Path(args.out), day, {n: (*got[n], symbols[n]) for n in DIRECTORY_FILES})
+        if hold is not None:
+            # A held day's copy stays (module doc): only a died swap's copy is put back.
+            _recover_latest(out)
+        else:
+            # The kept copy first: a day folder must never name (LATEST_ONLY) a copy that is not the day's.
+            _replace_latest(out, day, {n: (*got[n], symbols[n]) for n in DIRECTORY_FILES})
     except OSError as exc:
         log(f"최근 nasdaqtrader 사본 쓰기 실패 {exc} — 날짜 폴더 안 씀 exit=3")
         return 3
+    if hold is not None:
+        kept_of = None
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            kept_of = json.loads((out / LATEST / "manifest.json").read_text(encoding="utf-8")).get("date_et")
+        if hold.get("hold_error"):
+            log(f"보류 표지를 읽지 못함({hold['hold_error']}) — 안전하게 {kept_of} 사본을 지키고 {day} 디렉터리는 보관하지 않음")
+        else:
+            log(f"{hold['held_day']} 보류 중 — 그날 사본({kept_of})을 지키고 {day} 디렉터리는 보관하지 않음(P4: DIRECTORY_COPY_HELD)")
+            if kept_of != hold["held_day"]:
+                log(f"주의: 지키는 사본은 {kept_of} 것 — 보류된 날 {hold['held_day']} 과 다르다")
     tmp = folder.with_name(folder.name + ".tmp")
     try:
         tmp.mkdir(parents=True, exist_ok=True)
@@ -218,7 +281,8 @@ def _archive(args, ua, http, now, log) -> int:
                 "sha256": hashlib.sha256(body).hexdigest(),
             }
             if name in DIRECTORY_FILES:
-                entry |= {"symbols": symbols[name], "kept": "LATEST_ONLY"}
+                entry |= {"symbols": symbols[name]}
+                entry |= {"kept": KEPT_HELD, **hold} if hold is not None else {"kept": "LATEST_ONLY"}
             else:
                 (tmp / f"{name}.gz").write_bytes(gzip.compress(body, mtime=0))
             manifest["sources"].append(entry)
@@ -227,6 +291,10 @@ def _archive(args, ua, http, now, log) -> int:
     except OSError as exc:
         log(f"쓰기 실패 {exc} exit=3")
         return 3
+    if hold is not None:
+        code = EXIT_HOLD_UNREADABLE if hold.get("hold_error") else 0
+        log(f"{day} 보관 {[(s['name'], s['bytes']) for s in manifest['sources']]} → {folder} (사본 보호 중) exit={code}")
+        return code
     log(f"{day} 보관 {[(s['name'], s['bytes']) for s in manifest['sources']]} → {folder} (+ {LATEST}/ 최근 사본) exit=0")
     return 0
 

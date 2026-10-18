@@ -321,7 +321,7 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
         "price_basis": chart_data["price_basis"],
         "cuts": chart_data["cuts"],
         // STR-31 §6: the setups the last bar's verdict holds, on the same item schema as the chart.
-        "overlays": {"setups": chart::setups::mini_overlay(store.instrument(), store.runtime_config(), inst, MINI_BARS)},
+        "overlays": {"setups": chart::setups::mini_overlay(store.instrument(), store.runtime_config(), inst, MINI_BARS, now_us.saturating_mul(1_000))},
     });
     blank::reason_nulls(&mut mini, |key| mini_reason(&chart_data, key));
 

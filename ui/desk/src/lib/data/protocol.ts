@@ -68,7 +68,7 @@ export const TOPICS = {
   /** §15 검수 반영: top5 와 full 은 topic 을 나눈다(`candidates_top5` · `candidates_full`) — 보드는 top5 만. */
   candidates: { path: '/api/v1/candidates?view=top5', schema: SCHEMA.candidates, ws: 'candidates_top5' },
   sessionReports: { path: '/api/v1/briefing/reports', schema: SCHEMA.sessionReportIndex, ws: 'session_reports' },
-  /** DAT-22 시장 맥락 — lake 의 시장 범위 feature(시장 폭 · VKOSPI · 장전 예상 · CNN 공포·탐욕). */
+  /** DAT-22 시장 맥락 — lake 의 시장 범위 feature(시장 폭 · VKOSPI · 장전 예상 · KOSPI 공포·탐욕). */
   marketContext: { path: '/api/v1/market-context', schema: SCHEMA.marketContext, ws: 'market_context' },
   /** §16 러너 원천(`source.kind = RUNTIME`) — 시장마다 한 주제(자본은 시장별로만). */
   runtimeAutoKr: { path: '/api/v1/runtime/auto?market=KR', schema: SCHEMA.runtimeAuto, ws: 'runtime_auto_kr' },

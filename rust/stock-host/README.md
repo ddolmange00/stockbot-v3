@@ -416,9 +416,10 @@ composes from the codes and numbers beside it (D4): a public-figure reaction's
 producer disclaimers, status reasons, measurement-basis labels, source text
 and AI output marked as such. `ui.briefing.v1`: header (`briefing_session`), gap forecast,
 session summary (`interpretation`, marked AI), report status
-(`market_briefs`, no bodies), research-only externals (tokenized products KR
-underlying + backed spot, position consensus without `top_positions`/
-`recent_trades`, context signals: the six scores farthest from 50).
+(`market_briefs`, no bodies), research-only externals (night tokenized perps,
+position consensus without `top_positions`/`recent_trades`, context signals:
+the six scores farthest from 50; no tokenized-markets block since the Bybit
+reads went, 2026-10-18).
 `ui.sector_flow.v1`: KR sector RS, US sectors live and daily kept apart, board
 flows (`as_of_session`), sector flows, the producer's price/flow analysis;
 `us_flows: null` with `us_flows_blank_reason`; every sector, board and

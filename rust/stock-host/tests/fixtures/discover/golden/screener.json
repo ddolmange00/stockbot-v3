@@ -141,8 +141,6 @@
           }
         },
         "hidden_gem_blank_reason": null,
-        "receipts": null,
-        "receipts_blank_reason": "검색식 영수증은 구 Python 국장 표시 스캔의 산출물 · 구 Python 국장 표시 스캔 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님",
         "tag_edge": {
           "blank_reason": null,
           "fdr_level": 0.1,
@@ -266,8 +264,6 @@
         "factor_screen_blank_reason": null,
         "hidden_gem": null,
         "hidden_gem_blank_reason": "꿀종목 입력 스냅샷 없음 — 생산자 ingest_acc_inputs --market US 가 아직 쓰지 않음",
-        "receipts": null,
-        "receipts_blank_reason": "미장 스캔에는 검색식 영수증 생산자 없음 — 미장은 팩터 스크린 절",
         "tag_edge": null,
         "tag_edge_blank_reason": "태그 edge 측정 없음 — tag_edge 작업(stock-analysis tag-edge)이 이 시장을 아직 계산하지 않음"
       }

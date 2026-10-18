@@ -1421,7 +1421,8 @@ const LAKE_CONTEST: stock_host::execution::kis_venue::ContestDefinition =
         indexes: &[("KOSPI200", 2), ("KOSDAQ150", 1)],
     };
 
-/// One constituent edge as the collector writes it (`krx_index_constituents.py`).
+/// One constituent edge of the stored contest list, as the removed KRX collector wrote it
+/// (`krx_index_constituents.py`, deleted 2026-10-18 for terms — the stored list stays).
 struct Constituent {
     index: &'static str,
     code: &'static str,

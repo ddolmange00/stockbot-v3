@@ -52,7 +52,7 @@ pub fn desk_pattern(
         )
     })?;
     let reads = InstrumentReads::new(root);
-    let scan = analysis::chart::setups::last_bar_scan(&reads, &inst);
+    let scan = analysis::chart::setups::last_bar_scan(&reads, &inst, now_ns);
     let levels: Result<Option<stock_strategy::runner_facts::RunnerConfluenceDoc>, String> =
         match config.state_dirs.first() {
             None => Err("러너 배포(--runtime-state) 미지정".to_owned()),

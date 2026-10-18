@@ -54,7 +54,7 @@ pub fn read(root: &Path, inst: &Instrument, now_ns: i64) -> (Value, Value, Sourc
     };
     let canonical = root.join("data").join(LAKE_CANONICAL);
     let unreadable = |error: String| {
-        let why = "심볼 마스터를 읽지 못해 종목 종류를 알 수 없음".to_string();
+        let why = "심볼 마스터를 읽지 못해 종목 종류를 정하지 못함".to_string();
         (
             Value::Null,
             blank::error(why.clone(), SOURCE, &error, None),
@@ -64,7 +64,7 @@ pub fn read(root: &Path, inst: &Instrument, now_ns: i64) -> (Value, Value, Sourc
     match stock_symbol::arrow_io::committed_periods(&canonical, market) {
         Ok(periods) if periods.is_empty() => {
             let why = format!(
-                "심볼 마스터({}) 미커밋 — 종목 종류를 알 수 없음",
+                "심볼 마스터({}) 미커밋 — 종목 종류를 정하지 못함",
                 inst.market
             );
             return (
@@ -131,7 +131,7 @@ pub fn read(root: &Path, inst: &Instrument, now_ns: i64) -> (Value, Value, Sourc
             Value::Null,
             blank::unjudgeable(
                 format!(
-                    "심볼 마스터가 {} 를 지금 시각에 해석하지 못함 — 종목 종류를 알 수 없음",
+                    "심볼 마스터가 {} 를 지금 시각에 해석하지 못함 — 종목 종류를 정하지 못함",
                     inst.symbol
                 ),
                 "symbol_master listing",

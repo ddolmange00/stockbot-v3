@@ -92,7 +92,7 @@ now_a · now_b)을 §14 봉투에 싸서 쓴다(`source.kind = "FIXTURE"`). 운�
 - 시장 수준 lake 값(`ui.market_context.v1`, lake `features` 시장 범위, `plan/DAT.md` DAT-22)은 따로 구획 없이 A 시장판에 싣는다
   (`data/market_context.ts` 가드 + `fearGreedOf` · `lakeIndexOf` · `krBreadth` · `krPreopen` — 값·나이·장 마감 판정·대비율·
   백분위는 서버 값 그대로, 낡은 값은 흐리게 + 지연, 장이 닫혀 마지막 장의 값이면 "마감"). 게이지를 누르면 누른 마우스 옆 공포·탐욕
-  팝오버(`shell/overlays/FearGreedPopover.svelte` — 국장 KOSPI · 미장 CNN: 점수 · 기준 시각 · 일별 추이 `widgets/Sparkline.svelte` +
+  팝오버(`shell/overlays/FearGreedPopover.svelte` — 국장 KOSPI: 점수 · 기준 시각 · 일별 추이 `widgets/Sparkline.svelte` +
   직전 대비 · 백분위 · 구성 7지표 — 값이 없는 지표는 "—"(사유를 화면이 짓지 않는다), 키보드로 열면 게이지 옆), VKOSPI 칸을 누르면 `shell/overlays/LakeIndexPopover.svelte`(지금 값 ·
   전일 대비율 · 일별 추이 · 백분위).
 - 구획: A 시장(`zones/TempZone.svelte`, 누르면 P-08) — `ui.index_strip.v1` 을 한 줄 호가판으로: 국장 묶음 | 미장 묶음(묶음 폭 = 칸 수
@@ -100,7 +100,7 @@ now_a · now_b)을 §14 봉투에 싸서 쓴다(`source.kind = "FIXTURE"`). 운�
   NASDAQ 100 ← NQ. 국장 KOSPI·KOSDAQ 칸 아래 = 시장 폭(막대 + 상승·하락 수, 나머지 수는 툴팁)과 장전 예상 등락률(서버가 낡았다고 보기
   전만), 게이지 앞 = VKOSPI 칸(장중 실시간 또는 거래일 종가 + KIS 전일 대비율). 시장 줄 끝 = 반원 게이지(`widgets/FearGreedGauge.svelte` — 국장 = KOSPI 공포·탐욕(서버 산출 — 장중 실시간
   `kr_mkt_fear_greed_kospi`, 없거나 멈춘 뒤면 더 늦은 거래일 종가 `…_daily`, `data/market_context.ts` `fearGreedOf`) + 그 아래 한 줄
-  "야간 심리"(생산자 `KR_FEAR_GREED` 야간 합성, 누르면 P-08), 미장 = CNN 공포·탐욕(`us_mkt_fear_greed_cnn`)). 국장 묶음 아래 수급 표(`zones/FlowZone.svelte` `embedded` — 미장은 원천이 없어 칸을 두지 않는다 — 3행 × 5열: 보드 · 외국인 강도(20일 z) ·
+  "야간 심리"(생산자 `KR_FEAR_GREED` 야간 합성, 누르면 P-08); 미장 줄에는 게이지가 없다 — CNN 공포·탐욕(`us_mkt_fear_greed_cnn`)은 2026-10-18 에 수집을 뺐다(CNN 약관이 자동 이용을 허락하지 않음, 약관 부록 C5 · lake 에 남은 행은 그대로, owner 결정), 원천이 없는 항목은 화면에서 내린다). 국장 묶음 아래 수급 표(`zones/FlowZone.svelte` `embedded` — 미장은 원천이 없어 칸을 두지 않는다 — 3행 × 5열: 보드 · 외국인 강도(20일 z) ·
   기관 강도(20일 z) · 외국인 누적 5일 · 20일. 누적은 보드의 서버 `unit` · `unit_verified` 로만 표기(§15 flows) — 검증된 KRW = 억 ·
   검증된 SHARES = 주(정확한 값·근거 `unit_basis` 는 툴팁) · 검증 전 = 숫자 + "단위 미확인"(사유 `unit_verified_reason` 은 툴팁 —
   키보드 포커스로도) · unit null = 숫자 + "단위 미상"과 사유 원문. 필드 이름의 `_krw` 로 환산하지 않는다) ·

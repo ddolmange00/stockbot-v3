@@ -177,6 +177,32 @@ def _refresh_kr_legacy(
         log(f"국장 업종·밸류 캐시 as-of {taxonomy.asof} · 종목 {len(taxonomy.rows)}")
 
 
+def _refresh_us_kis(deps: Deps, data_root: Path, now: datetime, log: Callable[[str], None]) -> None:
+    """``--us-master kis`` (T4.12): the search/universe master and the ETP master from the KIS overseas
+    masters this run already downloaded (``us_open_reference.build_open_master``) — no nasdaqtrader call.
+    Liveness reads the lake's KIS daily bars and SEC's ``company_tickers`` (``us_cik_map.json``)."""
+    from stockbot.markets.us.sources import us_open_reference as uo
+    from stockbot.shared.utils.atomic_json import write_json
+
+    state = data_root / "state"
+    listings = uo.kis_listings_from_names(deps.us_names(frozenset({"2", "3"})))
+    cik_doc = rd.read_json(state / "us_cik_map.json")
+    cik_map = {str(k).upper(): v for k, v in ((cik_doc or {}).get("map") or {}).items() if isinstance(v, int)}
+    if not cik_map:
+        raise ValueError("us_cik_map.json 없음 — SEC 티커 없이는 상장 확인(unverified) 규칙을 적용할 수 없다")
+    now_ns = int(now.timestamp() * 1_000_000_000)
+    live = uo.liveness(uo.kis_closes(data_root / "lake" / "canonical", now_ns), cik_map)
+    funds = uo.fund_signals(data_root / "lake" / "analysis", now_ns)  # D1: closed-end funds and BDCs out
+    source_date = rd.local_date("US", now).replace("-", "")
+    built = uo.build_open_master(listings, source_date=source_date, fetched_at=now, cik_map=cik_map, live=live,
+                                 funds=funds)
+    write_json(state / "us_universe_master.json", built.document)
+    log(f"미장 검색 마스터(KIS) {len(built.document['symbols'])} 종목 · {built.document['counts']}")
+    etp = uo.build_open_etp_master(listings, source_date=source_date, fetched_at=now)
+    write_json(state / "us_etp_master.json", etp)
+    log(f"US 상장지수상품 마스터(KIS) {len(etp['symbols'])} 종목")
+
+
 def _refresh_us_legacy(
     deps: Deps, data_root: Path, now: datetime, log: Callable[[str], None]
 ) -> None:
@@ -280,6 +306,12 @@ def coverage(
     }
 
 
+def _us_master_default() -> str:
+    from stockbot.markets.us.sources.us_open_reference import us_master_default
+
+    return us_master_default()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="종목명 사전 생산자(국장·미장)")
     parser.add_argument("--markets", default="KR,US")
@@ -287,6 +319,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--env-file", default=None, help="KIS_QUOTE_* 이름만 읽는다(업종명 스윕용)")
     parser.add_argument(
         "--no-legacy-caches", action="store_true", help="검색·업종·밸류·상장지수상품 마스터 갱신 생략"
+    )
+    parser.add_argument(
+        "--us-master", choices=("nasdaqtrader", "kis"), default=_us_master_default(),
+        help="미장 검색·상장지수상품 마스터의 원천(T4.12): nasdaqtrader 디렉터리 | KIS 해외 마스터. 기본 = "
+        "us_open_reference.us_master_default()(US_REFERENCE 를 따른다 — 전환 커밋이 바꾼다)",
     )
     return parser
 
@@ -330,14 +367,19 @@ def main(argv: list[str] | None = None, *, deps: Deps | None = None) -> int:
                     "count": 0, "kinds": {}, "rows": {}, "blank_reason": reason,
                 }
         if not args.no_legacy_caches:
+            us_kis = market == "US" and args.us_master == "kis"
             try:
                 if market == "KR":
                     _refresh_kr_legacy(deps, data_root, now, log)
+                elif us_kis:
+                    _refresh_us_kis(deps, data_root, now, log)
                 else:
                     _refresh_us_legacy(deps, data_root, now, log)
             except Exception as exc:
                 partial = True
                 log(f"{market} 검색·업종 마스터 갱신 실패({type(exc).__name__}: {str(exc)[:160]})")
+            if us_kis:
+                continue  # the KIS path wrote the ETP master with the stock master
             try:
                 _refresh_etp_master(market, deps, data_root, now, log)
             except Exception as exc:

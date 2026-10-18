@@ -10,6 +10,7 @@
   import type { CompletenessAxis, SectionRow } from '../../data/stage6';
   import { ACCOUNT_MARKETS, packageReadinessOf } from '../../data/stage6';
   import { ago, kstStamp } from '../../format';
+  import { say } from '../../glossary';
   import { now } from '../../now.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
@@ -30,7 +31,7 @@
   }
 
   /** 종목 마스터 일일 갱신(DAT-30) — 결과·종류·근거 코드의 화면 말. 판정은 작업의 결과와 관문뿐(화면은 만들지 않음). */
-  const SM_RESULT: Record<string, string> = { DRY_RUN: '시험 실행(반영 안 함)', APPLIED: '반영', NO_CHANGE: '변경 없음', GATE_HOLD: '관문 보류' };
+  const SM_RESULT: Record<string, string> = { DRY_RUN: '시험 실행(반영 안 함)', APPLIED: '반영', NO_CHANGE: '변경 없음', GATE_HOLD: '관문 보류', SKIPPED_UNJUDGEABLE: '판정 불가 — 건너뜀' };
   const SM_EVENTS_TIP = '원장 사건 = 원장에 쓰인 사건 수 — 신규 상장 1건 = 상장 창 + 종류 표시 2개 · 상장 폐지 1건 = 1개 · 티커 변경·거래소 이동 1건 = 2개';
   const SM_KIND: Record<string, string> = { DELISTED: '상장 폐지', LISTED: '신규 상장', RENAMED: '티커 변경', VENUE_MOVED: '거래소 이동' };
   const SM_BASIS: Record<string, string> = {
@@ -355,12 +356,16 @@
             {@const failed = r.gates.filter((g) => !g.ok)}
             <p class="sm-line">
               <span class="tnum">{r.date}</span>
-              <b class:warn={r.result === 'GATE_HOLD'}>{SM_RESULT[r.result]}</b>
+              <b class:warn={r.result === 'GATE_HOLD' || r.result === 'SKIPPED_UNJUDGEABLE'}>{SM_RESULT[r.result]}</b>
               <span class="tnum">{r.generation !== null ? `세대 ${r.generation_before ?? '—'} → ${r.generation}` : '세대 그대로'}</span>
               <span class="tnum">변경 {r.items.length}건{#if Object.keys(SM_KIND).some((k) => r.counts[k])} ({Object.entries(SM_KIND).filter(([k]) => r.counts[k]).map(([k, w]) => `${w} ${r.counts[k]}`).join(' · ')}){/if}{#if r.counts.events !== undefined} · <span use:tip={SM_EVENTS_TIP}>원장 사건 {r.counts.events}개</span>{/if}</span>
             </p>
             {#if failed.length}
               <ul class="rows">{#each failed as g (g.id)}<li class="warn">관문 {g.id} {g.name} — {g.detail ?? '세부 없음'}</li>{/each}</ul>
+            {/if}
+            {#if r.cause}<p class="warn">{say('symbolMasterCause', r.cause, r.cause)}{#if r.cause_detail} — {r.cause_detail}{/if}</p>{/if}
+            {#if r.skipped_days.length}
+              <ul class="rows">{#each r.skipped_days as s (s.date)}<li class="warn tnum">{s.date} 건너뜀 — {say('symbolMasterCause', s.cause, s.cause)}{#if s.detail} · {s.detail}{/if}</li>{/each}</ul>
             {/if}
             <p class="dim tnum">
               보류 중인 부재 {r.pending_absence.length}건 · 명단 밖 유지 {r.still_listed ?? '—'}종목{#if r.still_listed_delta !== null} ({r.still_listed_delta > 0 ? '+' : ''}{r.still_listed_delta}){/if}{#if r.disagreements} · 출처 불일치 {r.disagreements}{/if}{#if r.unresolved} · 미해결 {r.unresolved}{/if}

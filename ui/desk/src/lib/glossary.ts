@@ -181,6 +181,7 @@ export type Domain =
   | 'judgeAtom'
   | 'judgeTruth'
   | 'judgeRungKind'
+  | 'symbolMasterCause'
   | 'rungStatus'
   | 'tpBasis'
   // §22 운영 명령(단계 8)
@@ -619,11 +620,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   source: {
     kis: 'KIS(한국투자증권)',
     yahoo: 'Yahoo Finance',
-    BYBIT_XSTOCK_SPOT: '바이비트 xStock 현물',
-    BYBIT_TRADFI_PERP: '바이비트 전통자산 무기한',
     EQUITY_PERPETUAL_PROXY: '주식 무기한 대리',
-    EQUITY_PERPETUAL: '주식 무기한',
-    BACKED_EQUITY_TOKEN_SPOT: '주식 담보 토큰 현물',
     DEPOSITARY_RECEIPT: '예탁증서',
     HL_HIP3_PERP: '하이퍼리퀴드 무기한',
   },
@@ -2311,6 +2308,11 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     PYRAMID: '불타기',
     MAIN: '본진입',
   },
+  /** 종목 마스터 일일 갱신(us-daily) 이 하루를 건너뛴 원인 코드(보고서 v3 `cause`). */
+  symbolMasterCause: {
+    DIRECTORY_COPY_REPLACED: '그날 거래소 목록 사본이 다음 날 보관으로 바뀜 — 그날은 판정할 수 없음(nasdaqtrader 약관: 사본 1부만 보관)',
+    DIRECTORY_COPY_HELD: '보류된 날의 거래소 목록 사본을 지키느라 그날 목록은 보관하지 않음 — 그날은 판정할 수 없음(보류가 풀리면 다시 보관)',
+  },
   /** TP1 · TP2 선의 근거(stock_strategy playbook::tp1 Basis::spelling — 보유 행 tp_lines.tp1_basis · tp2_basis). */
   tpBasis: {
     STRONG_BAND: '가까운 강한 저항 띠',
@@ -2743,7 +2745,6 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     source_health: '원천 건강',
     stock_ownership_radar: '지분 변동',
     system: '시스템',
-    tokenized_markets: '토큰화 시장',
     trading_scenario_views: '매매 시나리오 보기',
     us_market: '미장 시장',
     watchlist: '관심종목',
@@ -3192,6 +3193,13 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     CORE_CPI: '근원 소비자물가 — 식품·에너지를 뺀 소비자 물가의 변화',
     GDP: '국내총생산 — 경제 전체가 만든 부가가치(성장률)',
     PCE: '개인소비지출 물가 — 가계 소비 전반의 가격 변화',
+    // Census 경제지표 발표일정(2026-10-18 — ForexFactory 퇴출 뒤 공식 일정)
+    RETAIL_SALES: '소매판매(속보) — 소매·음식점 매출로 본 소비 경기',
+    DURABLE_GOODS: '내구재 주문(속보) — 기업 설비·내구 소비재 주문의 흐름',
+    HOUSING_STARTS: '주택 착공·허가 — 신규 주택 건설의 흐름',
+    NEW_HOME_SALES: '신규 주택 판매 — 새로 지은 단독주택의 판매',
+    TRADE_BALANCE: '상품·서비스 무역수지 — 수출입 차이',
+    BOK_MPC: '한국은행 금융통화위원회 통화정책방향 결정회의 — 기준금리 결정(일정은 공지 날짜만)',
     SPPI_Y_Y: '기업 서비스 가격지수 전년 대비 — 기업끼리 사고파는 서비스(운송·광고·리스 등) 가격의 변화',
     SPANISH_FLASH_CPI_Y_Y: '스페인 소비자물가 속보치 전년 대비',
     ITALIAN_10_Y_BOND_AUCTION: '이탈리아 10년 국채 입찰 — 낙찰 금리와 응찰 수요',

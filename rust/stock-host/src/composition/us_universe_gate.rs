@@ -55,7 +55,7 @@ use stock_strategy::us_universe::{
 
 use super::BarStore;
 use super::daily_values::{Comparison, DailyValue, DailyValueBook, bar_value, filled};
-use super::derive_reference::{ReferenceBook, ReferenceSource};
+use super::derive_reference::{ReferenceBook, US_CAP_SOURCE};
 
 /// One instrument's window as the floors read it, with what the book did
 /// beside it.
@@ -135,21 +135,16 @@ pub fn window_from_store(
 }
 
 /// `instrument`'s market cap, USD, as of `session`, knowable at `cutoff_ns`,
-/// with the date the source stated it for: the NASDAQ screener's snapshot
-/// (`derive_reference.rs`, the US source).
+/// with the date the source stated it for: [`US_CAP_SOURCE`]'s
+/// (`derive_reference.rs`; the NASDAQ screener's until the T4.12 switch).
 pub fn us_cap(
     refs: &ReferenceBook,
     instrument: &str,
     session: NaiveDate,
     cutoff_ns: i64,
 ) -> Option<(f64, NaiveDate)> {
-    refs.latest_on_or_before(
-        ReferenceSource::NasdaqScreener,
-        instrument,
-        session,
-        cutoff_ns,
-    )
-    .and_then(|fact| fact.market_cap.map(|cap| (cap, fact.as_of)))
+    refs.latest_on_or_before(US_CAP_SOURCE, instrument, session, cutoff_ns)
+        .and_then(|fact| fact.market_cap.map(|cap| (cap, fact.as_of)))
 }
 
 /// The floors' reading of `instrument` for a detection on the daily bar of

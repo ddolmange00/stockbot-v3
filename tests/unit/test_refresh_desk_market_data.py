@@ -17,11 +17,6 @@ def _subject():
 
 def _stub_new_axes(monkeypatch, subject) -> None:
     monkeypatch.setattr(
-        subject,
-        "refresh_macro_predictions",
-        lambda *_a, **_k: {"status": "DISABLED", "row_count": 0},
-    )
-    monkeypatch.setattr(
         subject, "refresh_macro_reactions", lambda *_a, **_k: {"status": "OK", "row_count": 0}
     )
     monkeypatch.setattr(subject, "refresh_watchlist_news", lambda *_a, **_k: None)
@@ -88,9 +83,9 @@ def test_refresh_market_data_calls_all_shared_inputs_with_one_cutoff(
     ]
     assert context_calls == [now]
     assert receipt.attempted == (
-        "official_macro", "macro_predictions", "macro_reactions",
+        "official_macro", "macro_reactions",
         "watchlist_news",
-        "holding_events", "kr_macro_calendar", "kr_market_context",
+        "holding_events", "kr_macro_calendar", "bok_mpc_schedule", "kr_market_context",
         "stock_ownership",
         "public_figure_reactions",
     )
@@ -242,9 +237,9 @@ def test_new_public_axes_are_isolated_and_health_snapshot_is_redacted(
 
     assert called == ["ownership"]
     assert receipt.attempted == (
-        "official_macro", "macro_predictions", "macro_reactions",
+        "official_macro", "macro_reactions",
         "watchlist_news",
-        "holding_events", "kr_macro_calendar", "kr_market_context",
+        "holding_events", "kr_macro_calendar", "bok_mpc_schedule", "kr_market_context",
         "stock_ownership",
         "public_figure_reactions",
     )
@@ -254,162 +249,6 @@ def test_new_public_axes_are_isolated_and_health_snapshot_is_redacted(
     assert "do-not-export" not in encoded
     assert health["sources"]["official_macro"]["status"] == "ERROR"
     assert health["sources"]["official_macro"]["last_success_at"] is None
-
-
-def test_macro_predictions_are_fail_closed_before_registry_or_fetch(monkeypatch, tmp_path) -> None:
-    subject = _subject()
-    calls: list[str] = []
-    monkeypatch.setattr(
-        subject,
-        "collect_polymarket_macro_probabilities",
-        lambda *_a, **_k: calls.append("fetch") or pytest.fail("must not fetch"),
-    )
-
-    disabled = subject.refresh_macro_predictions(
-        Settings({}, "test"), tmp_path, now=datetime(2026, 8, 27, tzinfo=UTC)
-    )
-    unlicensed = subject.refresh_macro_predictions(
-        Settings({"POLYMARKET_MACRO_ENABLED": "true"}, "test"),
-        tmp_path,
-        now=datetime(2026, 8, 27, tzinfo=UTC),
-    )
-
-    assert disabled == {"status": "DISABLED_BY_CONFIG", "row_count": 0}
-    assert unlicensed == {
-        "status": "DISABLED_LICENSE_NOT_ACKNOWLEDGED",
-        "row_count": 0,
-    }
-    assert calls == []
-
-
-def test_macro_predictions_fold_only_exact_upcoming_registry_mappings(
-    monkeypatch, tmp_path,
-) -> None:
-    from stockbot.market_data.macro_release_store import MacroReleaseStore
-
-    subject = _subject()
-    now = datetime(2026, 8, 27, tzinfo=UTC)
-    event_id = "US:BLS:CPI:2026-09-11"
-    store = MacroReleaseStore(tmp_path / "macro_releases.sqlite3")
-    store.capture([{
-        "event_id": event_id,
-        "kind": "CPI",
-        "scheduled_at_utc": "2026-09-11T12:30:00Z",
-        "actual": None,
-    }], [{
-        "event_id": event_id,
-        "captured_at_utc": "2026-08-27T00:00:00Z",
-        "source_type": "FACT",
-        "raw_sha256": "a" * 64,
-    }])
-    registry_dir = tmp_path / "config"
-    registry_dir.mkdir()
-    mapping = {
-        "mapping_id": "CPI-SEP-YES",
-        "macro_event_id": event_id,
-        "condition_id": "0x" + "a" * 64,
-        "exchange": "NEG_RISK_CTF",
-        "outcome_token_id": "123",
-        "market_slug": "will-cpi-be-above-3-in-september-2026",
-        "expected_question": "Will CPI be above 3% in September 2026?",
-        "outcome_label": "Yes",
-        "market_closes_at_utc": "2026-09-11T12:30:00Z",
-    }
-    unmatched = {
-        **mapping,
-        "mapping_id": "OLD",
-        "macro_event_id": "US:BLS:CPI:2025-01-01",
-        "condition_id": "0x" + "b" * 64,
-        "outcome_token_id": "124",
-        "market_slug": "will-cpi-be-above-3-in-january-2025",
-        "expected_question": "Will CPI be above 3% in January 2025?",
-        "market_closes_at_utc": "2025-01-01T12:30:00Z",
-    }
-    (registry_dir / "polymarket_macro_markets.json").write_text(
-        json.dumps({"schema": "polymarket_macro_markets.v2", "markets": [mapping, unmatched]}),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(subject, "_PROJECT_ROOT", tmp_path)
-    handed: list[tuple] = []
-
-    def fake_collect(mappings, *, now, config, checkpoint):
-        handed.append((mappings, now, config.license_acknowledged, checkpoint))
-        market = {
-            "provider": "POLYMARKET",
-            "provider_route": "POLYGON_ONCHAIN",
-            "mapping_id": "CPI-SEP-YES",
-            "market_id": None,
-            "condition_id": mapping["condition_id"],
-            "outcome_token_id": "123",
-            "market_slug": mapping["market_slug"],
-            "question": mapping["expected_question"],
-            "outcome_label": "Yes",
-            "probability": 0.63,
-            "probability_basis": "LAST_CONFIRMED_ONCHAIN_FILL",
-            "observed_at_utc": "2026-08-27T00:00:00Z",
-            "provider_updated_at_utc": None,
-            "market_closes_at_utc": "2026-09-11T12:30:00Z",
-            "volume_usd": None,
-            "liquidity_usd": None,
-            "source_url": f"https://polymarket.com/event/{mapping['market_slug']}",
-            "evidence_url": "https://polygonscan.com/tx/0x" + "c" * 64 + "#eventlog",
-            "mapping_basis": "EXACT_ONCHAIN_TOKEN_REGISTRY",
-            "identity_verification": "FINALIZED_TRANSACTION_CONDITION_AND_TOKEN_ID",
-            "decision_use": "CONTEXT_ONLY",
-        }
-        return SimpleNamespace(
-            rows=({
-                "event_id": event_id,
-                "prediction_markets": [market],
-                "prediction_market_captured_at_utc": "2026-08-27T00:00:00Z",
-            },),
-            receipts=({
-                "event_id": event_id,
-                "captured_at_utc": "2026-08-27T00:00:00Z",
-                "source_type": "PREDICTION_MARKET",
-                "raw_sha256": "b" * 64,
-            },),
-            errors=(),
-            checkpoint={
-                "schema": "polymarket_onchain_cursor.v1",
-                "chain_id": 137,
-                "registry_sha256": "c" * 64,
-                "last_scanned_finalized_block": 92750000,
-                "latest_by_mapping": {},
-            },
-            finalized_block=92750000,
-            scanned_through_block=92750000,
-            has_more=False,
-        )
-
-    monkeypatch.setattr(subject, "collect_polymarket_macro_probabilities", fake_collect)
-    result = subject.refresh_macro_predictions(
-        Settings({
-            "POLYMARKET_MACRO_ENABLED": "true",
-            "POLYMARKET_DATA_LICENSE_ACK": subject.POLYMARKET_LICENSE_ACK,
-        }, "test"),
-        tmp_path,
-        now=now,
-    )
-
-    assert result == {
-        "status": "OK",
-        "row_count": 1,
-        "event_count": 1,
-        "configured_count": 2,
-        "unmatched_mapping_count": 1,
-        "mapping_error_count": 0,
-        "finalized_block": 92750000,
-        "scanned_through_block": 92750000,
-        "has_more": False,
-        "probability_basis": "LAST_CONFIRMED_ONCHAIN_FILL",
-    }
-    assert handed[0][0] == (mapping,)
-    assert handed[0][1] == now and handed[0][2] is True and handed[0][3] is None
-    cursor = json.loads((tmp_path / "polymarket_onchain_cursor.json").read_text())
-    assert cursor["last_scanned_finalized_block"] == 92750000
-    folded = store.latest(now.isoformat(), "2026-09-12T00:00:00+00:00")[0]
-    assert folded["prediction_markets"][0]["probability"] == 0.63
 
 
 def test_macro_reactions_axis_folds_observations_into_the_pit_store(
@@ -543,9 +382,9 @@ def test_two_coordinators_do_not_duplicate_source_refreshes(monkeypatch, tmp_pat
     second = subject.refresh_desk_market_data(settings, **kwargs)
 
     assert first.attempted == (
-        "official_macro", "macro_predictions", "macro_reactions",
+        "official_macro", "macro_reactions",
         "watchlist_news",
-        "holding_events", "kr_macro_calendar", "kr_market_context",
+        "holding_events", "kr_macro_calendar", "bok_mpc_schedule", "kr_market_context",
         "stock_ownership",
         "public_figure_reactions",
     )

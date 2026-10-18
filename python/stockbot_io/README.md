@@ -29,7 +29,6 @@ providers/kr/krx_market_context.py  KRX Open API 시장 맥락(옵션 일별 →
 providers/kis_observe.py     KIS 관측 전용 시장 범위 계열(DAT-24, 매매 가중 0) — 프로그램매매 종합 일별 · 증시자금 · 지수선물 · 환율(KR) · 해외지수(US), 수치 칸 원문 이름 그대로
 providers/kis_symbol_observe.py  KIS 관측 전용 종목 범위 계열(DAT-24, 매매 가중 0) — 추정실적 스냅샷 · 종목 프로그램매매 일별 · 일별 체결량 · 해외 순위 5종 · 해외 업종 소속, 수치 칸 원문 이름 그대로
 jobs/ingest_symbol_features.py  종목 범위 feature one-shot CLI(→ lake/features …/scope=INSTRUMENT/set=<묶음>)
-providers/us/cnn_fear_greed.py      CNN Fear & Greed 지수 · 구성 7지표 feature
 providers/us/kis_daily.py    KIS 해외주식 기간별시세 일봉(HHDFS76240000, US D1 · 원가 · 유니버스가 준 거래소)
 universe/                    커밋된 스캔 유니버스(stockbot_universe.v1) — us_legacy_chart_series.v1.json(US 135) · benchmarks.v1.json(시장 방향 기준지수 KR KOSPI · US SPY)
 providers/kis_benchmark_daily.py  기준지수 일봉 이력(KIS 업종 FHPUP02120000 0001 · 해외 HHDFS76240000 SPY@AMS, 100행 페이지)
@@ -41,7 +40,7 @@ jobs/ingest_bars.py          one-shot CLI
 derive/kr_fear_greed.py      KOSPI 공포·탐욕 산출(lake 일봉 이력 + 이번 실행의 장중 값 → 실시간 · 일별 지수와 지표 점수)
 derive/kr_breadth.py         국장 시장 폭(보드별 A/D · 20/50/200일선 위 비율 · 52주 신고가·신저가 · 시총 HHI + KR 전체 1세션 스냅샷) — lake KR D1(종목별 기업행위 view) + 분석 lake 참조(보드·시총) → `features` `MKT:KR` `kr_breadth_<kospi|kosdaq|all>_<field>_close`(`stockcore.bars_kr_breadth`). 2026-10-04 에 per-date JSON 원장 `market_ohlcv_history` 를 읽던 데스크 재계산을 대체 — 산출 = `scripts/ops/data_jobs/market_context.py --phase krx`(수집 뒤) · `--phase kr_breadth`
 derive/us_breadth.py         미장 시장 폭(A/D · 20/50/200일선 위 비율 · 52주 신고가·신저가) — lake US D1 → `features` `MKT:US` `us_breadth_*`(Rust `stock_data::breadth` 를 `stockcore.bars_breadth_internals` 로, 월 파티션도 Rust 가 읽는다). 2026-10-04 에 `us_breadth_daily.json` 을 대체
-jobs/ingest_market_context.py  시장 맥락 one-shot CLI(KIS·CNN → lake features, `--derive` 산출 포함, 병합 = 첫 수신 유지)
+jobs/ingest_market_context.py  시장 맥락 one-shot CLI(KIS·KRX·ECOS → lake features, `--derive` 산출 포함, 병합 = 첫 수신 유지). CNN Fear & Greed(`providers/us/cnn_fear_greed.py`)는 2026-10-18 삭제 — CNN 약관(https://www.cnn.com/terms §3 — 내려받은 자료는 개인 용도로만, 복제 금지)이 우리 자동 이용을 명시적으로 허락하지 않아 리드 2026-10-18 결정으로 수집을 뺐다(docs/research/2026-10-18-source-terms-addendum.md C5), lake 에 남은 `us_mkt_fear_greed_cnn*` 행은 그대로(owner 결정)
 manifest.py                  ingest_job.v1 job manifest (atomic write) + 커밋 뒤 gc(job 공통)
 providers/kr/dart_major_reports.py  OpenDART DS005 주요사항보고서 36종 → events.v1(DAT-24, 관측 전용 · STR-26 입력)
 providers/kr/kis_ksd_schedule.py    KIS 예탁원정보 일정 12종(HHKDB669100C0~669111C0) → events.v1(DAT-24, 관측 전용)
@@ -68,12 +67,15 @@ providers/kr/datagokr.py     data.go.kr 게이트웨이 응답(JSON·XML·오류
 providers/kr/kofia_stats.py  금융투자협회 종합통계(15094809) 신용공여·증시자금 → MKT:KR features
 providers/kr/ksd_lending.py  예탁결제원 증권대차(15157426) 순위·종목별 이력 → kr_slb_rank·kr_slb features
 normalize/relations.py       relations.v1 행 부품 + 병합(재관측 · 내용이 바뀌면 다음 revision)
+providers/kr/kis_master_index.py  KIS 공개 종목 마스터(키 없음)의 지수 편입 표지(KOSPI200섹터업종 · KOSDAQ150지수여부) → KOSPI200 · KOSDAQ150 구성종목 스냅샷 → relations.v1
+jobs/collect_kr_index_membership.py  위 스냅샷 하루 한 번 → relations source=kis_master_index/period=<해>(행 period = KST 날짜, 같은 날 같은 바이트 = no-op)
+kr_index_membership.py       판정 시각 기준 최신 구성종목 스냅샷 읽기(없으면 NO_SNAPSHOT — 대회 목록으로 대신하지 않는다)
+contest_universe.py          모의투자 대회 목록(2026-09-21 고정) 읽기 — 저장본만; KRX 지수 홈페이지 수집기는 2026-10-18 약관으로 제거
 jobs/ingest_open_data.py     오픈 원천 one-shot CLI(--source, events·features·fundamentals·relations)
 jobs/_open_commit.py         오픈 원천 job 의 파티션 커밋(읽기 → 병합 → CAS → gc, 행의 _rev = 파티션 계보)
-providers/us/massive_corporate_actions.py  Massive(구 Polygon) /stocks/v1/splits · /dividends 전 종목 날짜 범위 → events.v1(DAT-13, 분당 5회)
 normalize/corporate_actions.py  events.v1 → corporate_actions.v1 1층(RAW_EVENT) 행 + 커밋 전 병합 · DART 분할 공시 ↔ 예탁원 액면교체 교차
 jobs/commit_corporate_actions.py  events → corporate_actions 증분 커밋 one-shot(시장 하나, 원천 호출 없음)
-jobs/backfill_corporate_actions.py  기업행위 과거 이력 백필(DART 8종 + 거래소공시 분할 · 예탁원 5종 · Massive) — 기간 창 단위 재개, 호출 예산 원장
+jobs/backfill_corporate_actions.py  기업행위 과거 이력 백필(DART 8종 + 거래소공시 분할 · 예탁원 5종 · Tiingo) — 기간 창 단위 재개, 호출 예산 원장
 backfill_ledger.py           ca_backfill_ledger.v1 — UTC 일별 호출 예약(reserve-then-call) · 단위별 진행
 ```
 
@@ -206,7 +208,6 @@ manifest = `<lake-root>/../jobs/<job_id>.json`(`ingest_job.v1`). **커밋이 없
 
 ```bash
 KIS_QUOTE_APP_KEY=… KIS_QUOTE_APP_SECRET=… KIS_QUOTE_ENV=prod KIS_QUOTE_BASE_URL=https://openapi.koreainvestment.com:9443   .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_market_context --provider kis --set intraday [--set daily] [--set preopen]   [--history-sessions 100] [--derive kr_fear_greed]   --lake-root data/lake/features --token-cache-dir data/state [--dry-run | --commit] [gc 인자]
-.venv/Scripts/python.exe -m stockbot_io.jobs.ingest_market_context --provider cnn --lake-root data/lake/features --commit
 KRX_OPENAPI_KEY=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_market_context --provider krx [--history-sessions 725] [--derive kr_fear_greed] --lake-root data/lake/features --commit
 BOK_API_KEY=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_market_context --provider ecos [--history-sessions 800] [--derive kr_fear_greed] --lake-root data/lake/features --commit
 KIS_QUOTE_…=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_market_context --provider kis_obs --set program_daily --set market_funds --set fx_daily [--set futures_daily --futures-code <코드>] [--history-sessions 5] [--max-calls 300] --lake-root data/lake/features --token-cache-dir data/state --commit
@@ -259,7 +260,6 @@ KIS_QUOTE_…=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_symbol_fea
 ```bash
 .venv/Scripts/python.exe -m stockbot_io.jobs.commit_corporate_actions --market KR|US --lake-root data/lake/canonical [--dry-run | --commit]
 DART_API_KEY=… .venv/Scripts/python.exe -m stockbot_io.jobs.backfill_corporate_actions --source dart_ds005 --from 2023-08-01   --lake-root data/lake/canonical --symbol-master data/lake/canonical --ledger data/state/ca_backfill/dart_ds005.json [--commit]
-POLYGON_API_KEY=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_kr_events --provider massive_ca [--back-days 7 --ahead-days 90]   --lake-root data/lake/canonical --symbol-master data/lake/canonical [--commit]
 ```
 
 | 항목 | 규칙 |
@@ -267,9 +267,9 @@ POLYGON_API_KEY=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_kr_event
 | 1층 행 | 원천 이벤트 판본 하나 = 원장 행 하나(`action_id = <source>:<source_event_id>:e<이벤트 revision>`). 원천 정정 = 새 행(원 행 유지 — 2층이 같은 원천 안 최신을 고름). 정규화기 판이 바뀌어 다르게 읽으면 그 행의 다음 revision(`supersedes`) — 그 행 자신의 계약 파티션(효력일의 해, 직전 행과 다를 수 있다: lake 가 대상 행을 모든 파티션 이력에서 증명). 지우지 않는다 |
 | 증분 | 시장의 기업행위 원천 계열(``dart_ds005``·``kis_ksd``·``kis_us_rights``·``massive_ca``) events 파티션 전부 → 정규화 → 커밋된 원장과 병합 → 바뀐 해 파티션만 다음 generation. 같은 입력 재실행 = 새 generation 없음. 13F 등 다른 원천 파티션은 열지 않는다(DAT-24c) |
 | PIT | 공개 시각 = 원천 이벤트의 것(DART 접수일 · 예탁원/Massive 분할 = 받은 순간 · Massive 배당 = 선언일). 과거 백필로 받은 예탁원·Massive 분할 행은 **지금** 알게 된 것으로 남는다(IDEAL_PIT 과거 뷰는 쓰지 않음) |
-| 백필 단위 | DART 90일 창(기업행위 8종 세부 + 거래소공시 `주식분할결정`·`주식병합결정`) · 예탁원 92일 창(5종) · Massive 분할 1단위 + 배당 92일 창. `DONE` 단위는 다시 부르지 않음 · 호출 실패가 있는 단위는 커밋하지 않고 `FAILED`(`--accept-partial` 예외) |
-| 예산 원장 | 호출 **전에** UTC 날짜별 사용량을 예약·기록(`data/state/ca_backfill/<source>.json`). 일 상한(DART 18,000 · KSD 2,000 · Massive 7,000)에 닿으면 멈추고 다음 실행이 이어 감 |
-| Massive | `Authorization: Bearer`(키가 URL·next_url·로그에 없음) · 분당 5회 · 429 한 번 61초 뒤 재시도 · 무료 이력 2년(`--from` 하한) · 누적 파생값(`historical_adjustment_factor`·`split_adjusted_cash_amount`)은 payload 에서 뺌. 티커 판정 = 사건 날짜, master 가 그 날짜를 모르면(US 이력 = bootstrap 부터) 받은 순간 + DEGRADED · `resolved_at=RECEIPT` |
+| 백필 단위 | DART 90일 창(기업행위 8종 세부 + 거래소공시 `주식분할결정`·`주식병합결정`) · 예탁원 92일 창(5종) · Tiingo 종목 하나 = 단위 하나. `DONE` 단위는 다시 부르지 않음 · 호출 실패가 있는 단위는 커밋하지 않고 `FAILED`(`--accept-partial` 예외) |
+| 예산 원장 | 호출 **전에** UTC 날짜별 사용량을 예약·기록(`data/state/ca_backfill/<source>.json`). 일 상한(DART 18,000 · KSD 2,000 · Tiingo 950)에 닿으면 멈추고 다음 실행이 이어 감 |
+| Massive | 수집 정지(리드 2026-10-18: 명시 허락이 없는 불분명한 상업 원천) — 수집기·백필 원천·클라이언트를 지웠다. 저장된 ``events/market=US/source=massive_ca`` 행은 그대로 남고 위 증분 커밋이 계속 읽는다(정규화 `_massive`, 지우는 것은 대표님 결정). 앞으로의 US 분할 = KIS 수정주가 대조(T4.11) → 검토 CSV → `commit_fact_check_actions` |
 | 예탁원 칸 | 이름 = KIS 공식 `chk_ksdinfo_*` COLUMN_MAPPING. 값·단위는 2026-10-03 실 lake 1,070행을 DART 세부와 짝지어 확정(DAT-13c, `normalize.corporate_actions` 모듈 설명): 상장일 `YYYY/MM/DD`(액면교체·자본감소 효력일) · 무상 = 발행사 단위 주식수(비율) · 유상 = 확정발행가 `fix_price`(원, 0 = 미확정) · 감자율은 반올림된 주주 몫이라 비율로 쓰지 않음 · 회사분할·분할합병 = SPINOFF(비율 없음). 품질은 원천 이벤트의 것. 확정발행가·변경상장일은 기준일 **뒤에** 채워지므로 매일 수집은 기준일 -90일부터 다시 받는다(`scripts/ops/data_jobs/kr_events.py` `KSD_BACK_DAYS`) |
 
 ## KR 이벤트 — DS005 주요사항보고서 · 예탁원 일정 (DAT-24, 관측 전용)

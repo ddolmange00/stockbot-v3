@@ -3257,6 +3257,8 @@ fn resolved(
 fn a_tick_resolves_a_persons_order_handoffs_with_the_order_it_issues() {
     let mut world = World::new();
     world.initialize(&kr());
+    // Fresh broker truth, so the issued buy is admitted and each refusal below is the handoff's.
+    world.reconcile(ACCOUNT_KR, 0, Vec::new());
     person_handoff(&world, "cmd-entry", "Entry");
     person_handoff(&world, "cmd-refused", "Add");
     person_handoff(&world, "cmd-protect", "Protect");

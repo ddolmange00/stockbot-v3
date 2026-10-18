@@ -186,6 +186,18 @@
           "stop": "262000",
           "strategy": "S04",
           "symbol": "005930",
+          "tp1_guard": null,
+          "tp1_guard_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "TP1 절반 손절(guard) 없음 — TP1 전이거나 TP1 기계가 이 로트를 지키지 않음(Waived · Deferred)"
+          },
+          "tp_lines": null,
+          "tp_lines_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "runtime.sqlite position_state sidecar_json",
+            "quality": "형식 오류",
+            "text": "러너 관리 기록(sidecar)을 ManageMemory 로 읽지 못함 — TP 선을 읽지 못함: SIDECAR_UNREADABLE: invalid type: integer `0`, expected string or map"
+          },
           "updated_at": "2023-11-14T22:13:20.000000Z",
           "valuation": {
             "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
@@ -211,8 +223,10 @@
           },
           "x": null,
           "x_blank_reason": {
-            "code": "NOT_APPLICABLE",
-            "text": "이 로트는 진입 때 구조 무효선 X 를 얼리지 않음"
+            "code": "UNJUDGEABLE",
+            "input": "runtime.sqlite position_state sidecar_json",
+            "quality": "형식 오류",
+            "text": "러너 관리 기록(sidecar)을 ManageMemory 로 읽지 못함 — 구조 무효선 X 를 읽지 못함: SIDECAR_UNREADABLE: invalid type: integer `0`, expected string or map"
           },
           "zone": null,
           "zone_blank_reason": {
@@ -247,140 +261,97 @@
         "health": "STALE",
         "note": null,
         "note_blank_reason": {
-          "ref": "r2"
+          "code": "NOT_APPLICABLE",
+          "text": "값 있는 축 — 근거 구획에 생산자 결손 메모(blank_reason) 없음"
         },
         "value": {
           "bar_revision": "bars_5a04d109dcd099adf40ac184",
           "expected_session": null,
           "expected_session_blank_reason": {
-            "ref": "r3"
+            "ref": "r2"
           },
           "face_value": null,
           "face_value_blank_reason": {
-            "ref": "r4"
+            "ref": "r3"
           },
           "foreign_net_buy_krw": null,
           "foreign_net_buy_krw_blank_reason": {
-            "ref": "r3"
+            "ref": "r2"
           },
           "institution_net_buy_krw": null,
           "institution_net_buy_krw_blank_reason": {
-            "ref": "r3"
+            "ref": "r2"
           },
           "intraday_bar_revision": null,
           "intraday_bar_revision_blank_reason": {
-            "ref": "r4"
+            "ref": "r3"
           },
           "intraday_bar_revisions": {},
           "intraday_interval": null,
           "intraday_interval_blank_reason": {
-            "ref": "r4"
+            "ref": "r3"
           },
           "listed_shares": null,
           "listed_shares_blank_reason": {
-            "ref": "r4"
+            "ref": "r3"
           },
           "paid_in_capital_raw": null,
           "paid_in_capital_raw_blank_reason": {
-            "ref": "r4"
+            "ref": "r3"
           },
           "price": 276500.0,
           "price_as_of": "2026-09-22T22:00:42.926563Z",
           "price_currency": null,
           "price_currency_blank_reason": {
-            "ref": "r4"
+            "ref": "r3"
           },
           "price_session": null,
           "price_session_blank_reason": {
-            "ref": "r3"
+            "ref": "r2"
           },
           "price_source": null,
           "price_source_blank_reason": {
-            "ref": "r3"
+            "ref": "r2"
           },
           "price_status": null,
           "price_status_blank_reason": {
-            "ref": "r3"
+            "ref": "r2"
           },
           "provider_asof": null,
           "provider_asof_blank_reason": {
-            "ref": "r3"
+            "ref": "r2"
           },
           "reference_pbr": null,
           "reference_pbr_blank_reason": {
-            "ref": "r4"
+            "ref": "r3"
           },
           "regular_close": null,
           "regular_close_blank_reason": {
-            "ref": "r3"
+            "ref": "r2"
           },
           "shares_basis": null,
           "shares_basis_blank_reason": {
-            "ref": "r4"
+            "ref": "r3"
           }
         }
       },
       "valuation": {
         "as_of": "2026-09-22T23:17:48.285539Z",
-        "blank_reason": null,
+        "blank_reason": "1단 전 종목 분석에 이 종목이 없어 밸류에이션 수치 없음 — 밸류에이션은 1단만 내고 심층 문서의 값은 쓰지 않음(1단이 없는 까닭은 analysis.stage1)",
         "evidence_section": "fundamentals",
         "health": "LIVE",
         "note": null,
         "note_blank_reason": {
-          "ref": "r2"
+          "code": "NOT_APPLICABLE",
+          "text": "값 없는 축 — 생산자 사유는 이 블록의 blank_reason 칸"
         },
-        "value": {
-          "as_of": "2026-09-22T22:00:42.926563Z",
-          "bps": null,
-          "bps_blank_reason": {
-            "ref": "r4"
-          },
-          "bps_source": null,
-          "bps_source_blank_reason": {
-            "ref": "r5"
-          },
-          "eps": 6605.0,
-          "fundamentals_revision": "dart:20260310002820:11011:CONSOLIDATED",
-          "interest_coverage": 92.8215166159283,
-          "kis_reference_pbr": null,
-          "kis_reference_pbr_blank_reason": {
-            "ref": "r4"
-          },
-          "net_debt": -101759768000000.0,
-          "pbr": null,
-          "pbr_blank_reason": {
-            "ref": "r4"
-          },
-          "pbr_reference_deviation_pct": null,
-          "pbr_reference_deviation_pct_blank_reason": {
-            "ref": "r4"
-          },
-          "pbr_reference_mismatch": null,
-          "pbr_reference_mismatch_blank_reason": {
-            "ref": "r4"
-          },
-          "pbr_source": null,
-          "pbr_source_blank_reason": {
-            "ref": "r5"
-          },
-          "per": 41.86222558667676,
-          "price": 276500.0,
-          "price_revision": "bars_5a04d109dcd099adf40ac184",
-          "shares_basis": null,
-          "shares_basis_blank_reason": {
-            "ref": "r4"
-          },
-          "shares_outstanding": null,
-          "shares_outstanding_blank_reason": {
-            "ref": "r4"
-          }
-        }
+        "value": null
       }
     },
     "lead_disclosure": {
       "ai_note": null,
       "ai_note_blank_reason": {
-        "ref": "r6"
+        "ref": "r4"
       },
       "at": null,
       "at_blank_reason": {
@@ -469,18 +440,26 @@
         "status": null,
         "what": "주식등의대량보유상황보고서(일반)"
       },
+      "kernel": {
+        "category": "ownership_change",
+        "effects": [
+          "NONE"
+        ],
+        "reversed": false,
+        "severity": -30
+      },
       "market": "KR",
       "provider_text": null,
       "provider_text_blank_reason": {
-        "ref": "r6"
+        "ref": "r4"
       },
       "reaction": null,
       "reaction_blank_reason": {
-        "ref": "r6"
+        "ref": "r4"
       },
       "seen_at": null,
       "seen_at_blank_reason": {
-        "ref": "r6"
+        "ref": "r4"
       },
       "source": {
         "name": "DART",
@@ -519,7 +498,7 @@
           "last_unjudged": "BARS_SHORT_FOR_SETUP:4/60",
           "lookback": 1,
           "overlay_rule": "chart-setups.2026-10-13.2",
-          "rule_version": "scan-setups.2026-10-13.7"
+          "rule_version": "scan-setups.2026-10-18.8"
         }
       },
       "price_basis": {
@@ -602,33 +581,25 @@
     "reason_dict": {
       "r1": {
         "code": "ERROR",
-        "message": "invalid type: integer `0`, expected string or map",
+        "message": "SIDECAR_UNREADABLE: invalid type: integer `0`, expected string or map",
         "source": "runtime.sqlite position_state sidecar_json",
         "text": "러너 관리 기록(sidecar)을 ManageMemory 로 읽지 못함 — 현재 시나리오 개정과 존 기계를 읽지 못함"
       },
       "r2": {
         "code": "NOT_APPLICABLE",
-        "text": "값 있는 축 — 근거 구획에 생산자 결손 메모(blank_reason) 없음"
-      },
-      "r3": {
-        "code": "NOT_APPLICABLE",
         "text": "국장 생산자가 시세 스냅샷에 싣지 않는 칸 — 외국인·기관 순매수는 일별 수급(investor_latest · investor_flow), 세션 시세 출처는 미장 전용, 시세 시점은 price_as_of"
       },
-      "r4": {
+      "r3": {
         "code": "UNJUDGEABLE",
         "input": "KIS 시세(현재가·분봉)",
         "quality": "호출 안 함",
         "text": "후보 pin 재분석 경로는 고정 차트·가격만 쓰고 KIS 시세(현재가·분봉)를 부르지 않음 — 그 시세 칸과 그 값으로 내는 지표(PBR·BPS·주식수·교차검증) 없음"
       },
-      "r5": {
-        "code": "NOT_APPLICABLE",
-        "text": "값이 없는 지표 — 출처 라벨도 없음"
-      },
-      "r6": {
+      "r4": {
         "code": "NOT_APPLICABLE",
         "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
       },
-      "r7": {
+      "r5": {
         "code": "NOT_READY",
         "text": "KR 밸류 마스터 없음(kis_value_master.json) — KR 시총 전부 비어 있음"
       }
@@ -678,7 +649,7 @@
               "code": "000660",
               "mcap": null,
               "mcap_blank_reason": {
-                "ref": "r7"
+                "ref": "r5"
               },
               "name": "SK하이닉스"
             },
@@ -686,7 +657,7 @@
               "code": "005935",
               "mcap": null,
               "mcap_blank_reason": {
-                "ref": "r7"
+                "ref": "r5"
               },
               "name": "삼성전자우"
             }

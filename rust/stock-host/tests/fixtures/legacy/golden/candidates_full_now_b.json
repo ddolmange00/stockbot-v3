@@ -1,28 +1,12 @@
 {
   "data": {
     "markets": {
-      "KR": {
-        "blank_reason": "국장 표시 스캔(구 Python) 퇴역(STR-25, 2026-10-03 동결본) — 그 순위·점수·등급은 러너 판단이 아님. 국장 후보는 러너 발굴(러너 블록)",
-        "funnel": null,
-        "rows": [],
-        "scan": null
-      },
-      "US": {
-        "blank_reason": "미장 표시 스캔 퇴역(STR-25 S4, 2026-10-03) — 미장 후보는 러너 발굴(시장 후보 페이지의 러너 블록)",
-        "funnel": null,
-        "rows": [],
-        "scan": null
-      }
+      "KR": {},
+      "US": {}
     },
     "view": "full"
   },
   "files": [
-    {
-      "blank_reason": "마지막 반영 2026-09-23 12:00:00 KST — 그 뒤 값은 아직 들어오지 않음(실시간 아님). (아직 켜지지 않은 항목 1개)",
-      "name": "surface_snapshot",
-      "path": "data/observe/surface_snapshot.json",
-      "status": "STALE"
-    },
     {
       "blank_reason": null,
       "name": "kis_sector_master",

@@ -4,6 +4,7 @@
     C:\\stock\\venv-desk\\Scripts\\python.exe scripts\\ops\\data_jobs\\analysis_universe.py --market KR|US
         [--data-root data] [--env-file env\\trade.env] [--compute-bin C:\\stock\\bin\\stock-analysis.exe]
         [--no-compute] [--no-network] [--dart-max-calls 1500] [--sec-limit 600] [--sec-symbols A,B]
+        [--us-reference nasdaq|open]   (US 업종·시총: NASDAQ 스크리너(기본) | SEC SIC·SEC 주식수 × KIS 종가, T4.12)
 
 왜(대표님 2026-09-27): 종목분석 정본이 KR 682 · US 136 뿐이었다. 심층 분석(`company_analysis`)은 종목당 외부 호출
 수십 번이라 9,000 종목에 돌릴 수 없고(OpenDART 일 20,000건 · Finnhub 분당 60건), 1단은 종목 수에 비례해 호출이
@@ -93,6 +94,12 @@ class DartLimitReached(RuntimeError):
     """OpenDART 가 사용 한도(status 020)를 알렸다 — 오늘은 더 부르지 않는다."""
 
 
+def _us_reference_default() -> str:
+    from stockbot.markets.us.sources.us_open_reference import US_REFERENCE
+
+    return US_REFERENCE
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=f"data_jobs/{JOB}.py", description=__doc__.split("\n")[0])
     parser.add_argument("--market", required=True, choices=("KR", "US"))
@@ -105,6 +112,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sec-limit", type=int, default=600, help="이번 실행 SEC companyfacts 호출 상한")
     parser.add_argument("--sec-symbols", default="", help="SEC 를 먼저 받을 종목(쉼표) — 격리 검증용")
     parser.add_argument("--months", type=int, default=26, help="계산이 읽는 D1 개월 수")
+    parser.add_argument(
+        "--us-reference", choices=("nasdaq", "open"), default=_us_reference_default(),
+        help="US 업종·시총 원천(T4.12): nasdaq = NASDAQ 스크리너(약관 C6 금지) · open = SEC SIC·SEC 주식수 × KIS 종가 "
+        "(us_open_reference, 스크리너 호출 0). 기본 = us_open_reference.US_REFERENCE(전환 커밋이 바꾼다 — "
+        "scripts/ops/us_reference_parity.py --gate 통과 뒤)",
+    )
     return parser
 
 
@@ -477,6 +490,60 @@ def edgar_changed_ciks(since: date, until: date, fetch: Callable[[str], bytes], 
     return ciks
 
 
+#: The tree whose ``config/`` holds the SIC → sector table and the atlas taxonomy (T4.12).
+_TREE = Path(__file__).resolve().parents[3]
+
+
+def open_reference_rows(
+    data_root: Path,
+    master_rows: Sequence[Mapping[str, Any]],
+    universe: Sequence[str],
+    cik_map: Mapping[str, int],
+    compact_docs: Sequence[Mapping[str, Any]],
+    book_rows: Sequence[Mapping[str, Any]],
+    *,
+    now: datetime,
+    today_et: date,
+    ingested_at_ns: int,
+) -> tuple[list[dict[str, Any]], dict[str, float], dict[str, int]]:
+    """``--us-reference open`` (T4.12): the ``sec_sic_sector`` and ``sec_shares_kis_close`` reference rows
+    (``stockbot.markets.us.sources.us_open_reference``) — SEC SIC of the filer's latest ``sec_filers.v1``
+    read, and the ``sec_facts.v1`` cover count (else a weighted average its NI ÷ EPS confirms) × the KIS
+    close of the latest market session in the canonical lake. Returns the rows, the known caps and the
+    counts by cause (``open_sector_unknown_sec_filer_not_read`` …) — a value no source states is not a row."""
+    from stockbot.markets.us.sources import us_open_reference as uo
+
+    analysis = data_root / "lake" / "analysis"
+    now_ns = int(now.timestamp()) * 1_000_000_000 + now.microsecond * 1_000
+    table = uo.load_sic_table(_TREE / uo.SIC_TABLE_FILE, _TREE / uo.TAXONOMY_FILE)
+    cik_of = uo.cik_lookup(cik_map, universe)
+    sectors = uo.sector_readings(universe, cik_of, uo.latest_filer_reads(analysis, now_ns), table)
+    counts = uo.sec_facts_counts(analysis, now_ns)
+    wavg = uo.wavg_from_rows(book_rows, now_ns)
+    for symbol, facts in uo.wavg_from_compact_docs(compact_docs, now_ns).items():
+        wavg.setdefault(symbol, []).extend(facts)
+    counts.wavg = wavg
+    closes = uo.kis_closes(data_root / "lake" / "canonical", now_ns)
+    session = uo.latest_session(closes)
+    names = {str(r.get("symbol") or "").upper(): str(r.get("name_en") or r.get("name") or "") for r in master_rows}
+    caps = uo.cap_readings(universe, session, closes, counts, cik_of=cik_of, names=names) if session else {}
+    rows = uo.sector_reference_rows(sectors, as_of_date=today_et.isoformat(), ingested_at_ns=ingested_at_ns)
+    rows += uo.cap_reference_rows(caps, ingested_at_ns=ingested_at_ns)
+    # The screener cache's readers (investor_flow, us_market_daily) read the day's values here.
+    uo.write_open_cache(data_root / "us" / "observe" / "universe", sectors, caps,
+                        fetched_date=today_et.strftime("%Y%m%d"), session=session, written_at=now)
+    tally: Counter[str] = Counter()
+    for reading in sectors.values():
+        tally["open_sector_known" if reading.sector else f"open_sector_unknown_{(reading.cause or '?').split(':')[0].lower()}"] += 1
+    for reading in caps.values():
+        known = reading.market_cap_usd is not None
+        tally["open_cap_known" if known else f"open_cap_unknown_{(reading.cause or '?').split(':')[0].lower()}"] += 1
+    if not session:
+        tally["open_cap_no_session"] = len(universe)
+    known_caps = {s: r.market_cap_usd for s, r in caps.items() if r.market_cap_usd is not None}
+    return rows, known_caps, dict(tally)
+
+
 def us_collect(
     data_root: Path,
     conn: Any,
@@ -509,19 +576,25 @@ def us_collect(
     source_date = str((master or {}).get("source_date") or today_et.strftime("%Y%m%d"))
     universe = [str(r["symbol"]).upper() for r in rows]
     references: list[dict[str, Any]] = []
+    # The master names its own source: the KIS-built one (T4.12) is staged under its id, never the directory's.
+    master_source = ui.SRC_US_KIS_MASTER if (master or {}).get("source") == ui.SRC_US_KIS_MASTER else ui.SRC_US_MASTER
     for r in rows:
         references.append(ui.reference_row(
-            symbol=str(r["symbol"]).upper(), market="US", as_of_date=source_date, source_id=ui.SRC_US_MASTER,
+            symbol=str(r["symbol"]).upper(), market="US", as_of_date=source_date, source_id=master_source,
             values={"name": r.get("name"), "name_local": r.get("name_ko"), "board": r.get("exchange")},
             ingested_at_ns=ingested, available_at_ns=_utc_ns((master or {}).get("fetched_at_utc")),
         ))
-    try:
-        sectors = load_us_sectors(cache_dir=us_observe / "universe", today_yyyymmdd=today_et.strftime("%Y%m%d"))
-        screener = read_json_or_none(us_observe / "universe" / "nasdaq_screener.json")
-        screener_date = str((screener or {}).get("fetched_date") or today_et.strftime("%Y%m%d"))
-    except Exception as exc:
-        log(f"스크리너 없음({type(exc).__name__}) — 업종·시총 없이 진행")
-        sectors, screener_date = None, ""
+    open_reference = getattr(args, "us_reference", "nasdaq") == "open"
+    if open_reference:
+        sectors, screener_date = None, ""  # no screener call (T4.12): the open rows come after the SEC inventory
+    else:
+        try:
+            sectors = load_us_sectors(cache_dir=us_observe / "universe", today_yyyymmdd=today_et.strftime("%Y%m%d"))
+            screener = read_json_or_none(us_observe / "universe" / "nasdaq_screener.json")
+            screener_date = str((screener or {}).get("fetched_date") or today_et.strftime("%Y%m%d"))
+        except Exception as exc:
+            log(f"스크리너 없음({type(exc).__name__}) — 업종·시총 없이 진행")
+            sectors, screener_date = None, ""
     if sectors is not None:
         for symbol in universe:
             row = sectors.rows.get(symbol)
@@ -550,10 +623,13 @@ def us_collect(
                 ))
     compact_dir = us_observe / "sec_facts"
     compact = 0
+    compact_docs: list[dict[str, Any]] = []
     for symbol in universe:
         doc = read_json_or_none(compact_dir / f"{symbol}.json")
         if not isinstance(doc, dict) or doc.get("schema") != "us_sec_facts.v1":
             continue
+        if open_reference:
+            compact_docs.append(doc)
         refresh = str(doc.get("refresh_date") or "")
         references.append(ui.reference_row(
             symbol=symbol, market="US", as_of_date=refresh or source_date, source_id=ui.SRC_SEC_COMPACT,
@@ -565,6 +641,21 @@ def us_collect(
         compact += 1
     counts.update(universe=len(universe), screener=len(sectors.rows) if sectors else 0, cik=len(cik_map), sec_compact=compact)
     log(f"US 재고: 명부 {len(universe)}({source_date}) · 스크리너 {counts['screener']} · CIK {len(cik_map)} · SEC compact {compact}")
+    open_caps: dict[str, float] = {}
+    if open_reference:
+        # Before the SEC loop: its caps order the companyfacts calls; a count this run refetches is
+        # staged by the next run (the readings use the inventory the loop starts from).
+        try:
+            open_rows, open_caps, open_counts = open_reference_rows(
+                data_root, rows, universe, cik_map, compact_docs, ui.sec_book_reference_rows(conn, ingested_at_ns=ingested),
+                now=now, today_et=today_et, ingested_at_ns=ingested,
+            )
+        except Exception as exc:  # a missing dependency (pyarrow) or an unreadable table/lake: no rows, a cause
+            log(f"open reference 실패({type(exc).__name__}: {str(exc)[:200]}) — 업종·시총 행 없음")
+            open_rows, open_counts = [], {"open_reference_failed": 1}
+        references.extend(open_rows)
+        counts.update(open_counts)
+        log("open reference: " + " · ".join(f"{k}={v}" for k, v in open_counts.items()))
 
     # 심층 분석 정본의 SEC 재무 기간(재고) — SEC 를 아직 받지 않은 종목의 기간으로 쓴다.
     fetched = {row[0] for row in conn.execute("SELECT symbol FROM sec_status WHERE status = 'OK'")}
@@ -617,7 +708,10 @@ def us_collect(
         yesterday = today_et - timedelta(days=1)
         if through is not None and (yesterday - through).days <= EDGAR_INDEX_MAX_DAYS:
             changed = edgar_changed_ciks(through + timedelta(days=1), yesterday, fetch_sec_document, log)
-        caps = {s: (sectors.rows[s].market_cap_usd or 0.0) if sectors and s in sectors.rows else 0.0 for s in universe}
+        if open_reference:
+            caps = {s: open_caps.get(s, 0.0) for s in universe}
+        else:
+            caps = {s: (sectors.rows[s].market_cap_usd or 0.0) if sectors and s in sectors.rows else 0.0 for s in universe}
         forced = [s.strip().upper() for s in args.sec_symbols.split(",") if s.strip()]
         never = [s for s in universe if s not in status and cik_of(s) is not None]
         news = [s for s in universe if s in status and changed is not None and cik_of(s) in changed]
@@ -762,7 +856,7 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, client: 
         conn.close()
         log(f"{args.market} 스테이징: " + " · ".join(f"{k}={v}" for k, v in counts.items()))
         # Some instruments failed their contract: the rest is staged and computed, the exit says partial.
-        partial = EXIT_PROVIDER if counts.get("sec_contract_failed", 0) else EXIT_OK
+        partial = EXIT_PROVIDER if counts.get("sec_contract_failed", 0) or counts.get("open_reference_failed", 0) else EXIT_OK
         if args.no_compute:
             return partial
         computed = run_compute(args.compute_bin, args.market, data_root, args.months, log)

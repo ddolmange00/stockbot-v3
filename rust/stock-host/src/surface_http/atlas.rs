@@ -20,14 +20,15 @@
 //!
 //! **Connections are memberships a producer published, never a score.** Two
 //! instruments are connected when they share a group the producer assigned —
-//! the KIS index-industry axis (KR), the NASDAQ screener sector and industry
-//! (US), the sector-fund holdings (US SPDR · KR TIGER 200 sectors, observation only, decision weight
+//! the KIS index-industry axis (KR), the US sector source's sector and industry
+//! (US — the runner's [`us_reference`]: the NASDAQ screener until the T4.12 switch, then SEC
+//! SIC), the sector-fund holdings (US SPDR · KR TIGER 200 sectors, observation only, decision weight
 //! 0) — or when the linked-asset producer published an active link between
 //! them. Which of those are connections, and why, is stated once per model in
 //! `link_kinds`; the desk only matches those columns. There is no relation
 //! strength, correlation or transmission anywhere: those producers do not
 //! exist, and the models say so in `gaps`. A group the producer did not assign
-//! (`UNASSIGNED` — no KIS classification, no screener sector) is placed on the
+//! (`UNASSIGNED` — no KIS classification, no US source sector) is placed on the
 //! map but connects nothing (`connects: false`): not having a sector is not a
 //! relation.
 //!
@@ -52,6 +53,7 @@ pub mod supply;
 pub mod taxonomy;
 pub mod themes;
 pub mod tree;
+pub mod us_reference;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -63,10 +65,11 @@ use self::lake::LakeCoverage;
 use self::layout::Layout;
 use self::library::{Knowledge, Library};
 use self::sources::{
-    Holdings, KrMaster, Links, Screener, SectorNames, Stamp, UsUniverse, ValueMaster, Watched,
+    Holdings, KrMaster, Links, SectorNames, Stamp, UsUniverse, ValueMaster, Watched,
 };
 use self::taxonomy::{Benchmarks, Taxonomy};
 use self::tree::Tree;
+use self::us_reference::{UsReference, UsSources};
 use super::blank;
 use super::briefing::NameIndex;
 use super::envelope::SourceFile;
@@ -174,7 +177,7 @@ fn cap_sum_reason(count: usize) -> Value {
 }
 
 /// Why a group's `as_of` is blank: only a sector fund's holdings carry their own date — a KIS or
-/// screener group is as of its source file (`sources_as_of`); a fund without one names it.
+/// US-source group is as of its source (`sources_as_of`); a fund without one names it.
 fn group_as_of_reason(kind: GroupKind) -> Value {
     match kind {
         GroupKind::Fund => blank::unjudgeable(
@@ -191,9 +194,9 @@ fn group_as_of_reason(kind: GroupKind) -> Value {
 /// Which group a membership is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GroupKind {
-    /// KIS index industry (KR) · NASDAQ sector (US).
+    /// KIS index industry (KR) · the US sector source's sector (US, [`us_reference`]).
     Sector,
-    /// NASDAQ industry (US).
+    /// The US sector source's industry (US).
     Industry,
     /// Sector fund (US SPDR Select Sector · KR TIGER 200 sector ETF).
     Fund,
@@ -286,9 +289,16 @@ pub struct MarketGraph {
     pub files: Vec<SourceFile>,
     /// Rows the member sources refused.
     pub defects: Vec<Value>,
+    /// The US sector and cap sources the graph was built from (`None` = KR, or not built yet).
+    pub us_sources: Option<UsSources>,
 }
 
 impl MarketGraph {
+    /// The US sources this graph names ([`us_reference`]; the runner's before a build).
+    pub fn us_sources(&self) -> UsSources {
+        self.us_sources.unwrap_or(UsSources::RUNNER)
+    }
+
     fn group(&self, kind: GroupKind, index: usize) -> &Group {
         match kind {
             GroupKind::Sector => &self.sectors[index],
@@ -624,21 +634,22 @@ fn links_kind(links: &Watched<Links>) -> Value {
     )
 }
 
-/// The US graph from the universe master, the screener and the SPDR holdings. Group names are
-/// the declared Korean names (`taxonomy` sectors and `us_industries`, G10) where declared; the
-/// group `code` stays the screener label every link and the tree key on.
+/// The US graph from the universe master, the runner's US sector and cap sources
+/// ([`us_reference`]) and the SPDR holdings. Group names are the declared Korean names
+/// (`taxonomy` sectors and `us_industries`, G10) where declared; the group `code` stays the
+/// source's label every link and the tree key on.
 fn us_graph(
     universe: &Watched<UsUniverse>,
-    screener: &Watched<Screener>,
+    reference: &UsReference,
     holdings: &Watched<Holdings>,
     links: &Watched<Links>,
     taxonomy: Option<&Taxonomy>,
 ) -> MarketGraph {
     let universe_missing =
         "미장 유니버스 마스터 없음(us_universe_master.json — 분석 워커 기동 후 생성)";
-    let screener_missing = "NASDAQ 스크리너 캐시 없음(nasdaq_screener.json — 미장 스캔이 만듦) — 미장 섹터·시총 비어 있음";
-    let holdings_missing = "SPDR 섹터 ETF 보유 관측 없음(us_sector_etf_holdings.json — 수집 슬롯 미가동 또는 약관 확인 전 OFF)";
-    let rows = screener.outcome.loaded().map(|s| &s.rows);
+    let (sector_read, cap_read) = (reference.sector(), reference.cap());
+    let sector_label_of = us_reference::label(sector_read.source);
+    let holdings_missing = "SPDR 섹터 ETF 보유 관측 없음(us_sector_etf_holdings.json — 수집기는 2026-10-18 폐지(발행처 약관 미확인) · 남은 파일만 읽음)";
     let held = holdings.outcome.loaded();
     let mut nodes = Vec::new();
     let mut sectors: Vec<Group> = Vec::new();
@@ -648,7 +659,7 @@ fn us_graph(
     let mut industry_index: BTreeMap<String, usize> = BTreeMap::new();
     if let Some(universe) = universe.outcome.loaded() {
         for member in &universe.members {
-            let row = rows.and_then(|r| r.get(&member.code));
+            let row = sector_read.sectors.get(&member.code);
             let sector_label = row.and_then(|r| r.sector.clone());
             let key = sector_label
                 .clone()
@@ -672,9 +683,9 @@ fn us_graph(
                     members: Vec::new(),
                     as_of: None,
                     name_blank: sector_label.is_none().then(|| {
-                        blank::not_applicable(
-                            "NASDAQ 스크리너 섹터가 없는 종목을 모은 묶음(UNASSIGNED) — 묶음 이름 없음",
-                        )
+                        blank::not_applicable(format!(
+                            "{sector_label_of} 섹터가 없는 종목을 모은 묶음(UNASSIGNED) — 묶음 이름 없음"
+                        ))
                     }),
                 });
                 sectors.len() - 1
@@ -708,25 +719,12 @@ fn us_graph(
             if let Some(f) = fund {
                 funds[f].members.push(index);
             }
-            let cap = row.and_then(|r| r.market_cap_usd);
-            let cap_blank = match (cap, row) {
+            let cap_row = cap_read.caps.get(&member.code);
+            let cap = cap_row.copied().flatten();
+            let cap_blank = match (cap, cap_row) {
                 (Some(_), _) => None,
-                (None, Some(_)) => Some(blank::unjudgeable(
-                    format!(
-                        "NASDAQ 스크리너 행의 {} 시가총액(marketCap)이 비었거나 0 이하",
-                        member.code
-                    ),
-                    "NASDAQ 스크리너 marketCap",
-                    "값 없음",
-                )),
-                (None, None) => Some(source_blank(
-                    screener,
-                    screener_missing,
-                    format!(
-                        "NASDAQ 스크리너(nasdaq_screener.json)에 {} 행이 없음",
-                        member.code
-                    ),
-                )),
+                (None, Some(_)) => Some(cap_read.cap_empty(&member.code)),
+                (None, None) => Some(cap_read.cell_blank(cap_read.row_missing(&member.code))),
             };
             nodes.push(Node {
                 code: member.code.clone(),
@@ -740,41 +738,42 @@ fn us_graph(
             });
         }
     }
-    let screener_ok = screener.outcome.loaded().is_some();
-    let sources_as_of = vec![
+    let sector_ok = sector_read.ok();
+    // The universe, each US source once (sector first), the holdings.
+    let mut sources_as_of = vec![stamp_json(
+        "us_universe_master",
+        universe.outcome.loaded().map(|m| &m.stamp),
+        universe.blank(universe_missing),
+    )];
+    sources_as_of.extend(reference.readings.iter().map(|reading| {
         stamp_json(
-            "us_universe_master",
-            universe.outcome.loaded().map(|m| &m.stamp),
-            universe.blank(universe_missing),
-        ),
-        stamp_json(
-            "nasdaq_screener",
-            screener.outcome.loaded().map(|m| &m.stamp),
-            screener.blank(screener_missing),
-        ),
-        stamp_json(
-            "us_sector_etf_holdings",
-            held.map(|m| &m.stamp),
-            holdings.blank(holdings_missing),
-        ),
-    ];
+            reading.source.id(),
+            reading.stamp.as_ref(),
+            reading.blank.clone(),
+        )
+    }));
+    sources_as_of.push(stamp_json(
+        "us_sector_etf_holdings",
+        held.map(|m| &m.stamp),
+        holdings.blank(holdings_missing),
+    ));
     let ambiguous = held.map_or(0, |h| h.ambiguous.len());
     let link_kinds = vec![
         link_kind(
             "SECTOR",
             Some("sector"),
             "같은 섹터",
-            if screener_ok { "OK" } else { "NOT_READY" },
-            "NASDAQ 스크리너 섹터(12분류, 미장 섹터 정본) — 섹터가 없는 종목은 잇지 않음",
-            screener.blank(screener_missing),
+            if sector_ok { "OK" } else { "NOT_READY" },
+            us_reference::sector_basis(sector_read.source),
+            sector_read.blank.clone(),
         ),
         link_kind(
             "INDUSTRY",
             Some("industry"),
             "같은 세부 업종",
-            if screener_ok { "OK" } else { "NOT_READY" },
-            "NASDAQ 스크리너 세부 업종",
-            screener.blank(screener_missing),
+            if sector_ok { "OK" } else { "NOT_READY" },
+            us_reference::industry_basis(sector_read.source),
+            sector_read.blank.clone(),
         ),
         link_kind(
             "SECTOR_ETF",
@@ -789,9 +788,17 @@ fn us_graph(
         ),
         links_kind(links),
     ];
-    let industries_blank = (!screener_ok).then(|| screener_missing.to_string());
+    let industries_blank = (!sector_ok).then(|| sector_read.blank.clone().unwrap_or_default());
     let funds_blank = holdings.blank(holdings_missing);
-    finish(
+    let mut files = vec![universe.file(universe_missing)];
+    files.extend(
+        reference
+            .readings
+            .iter()
+            .map(|reading| reading.file.clone()),
+    );
+    files.extend([holdings.file(holdings_missing), links.file(LINKS_MISSING)]);
+    let mut graph = finish(
         "US",
         nodes,
         sectors,
@@ -803,14 +810,11 @@ fn us_graph(
         funds_blank,
         link_kinds,
         sources_as_of,
-        vec![
-            universe.file(universe_missing),
-            screener.file(screener_missing),
-            holdings.file(holdings_missing),
-            links.file(LINKS_MISSING),
-        ],
+        files,
         Vec::new(),
-    )
+    );
+    graph.us_sources = Some(reference.sources);
+    graph
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -868,6 +872,7 @@ fn finish(
         sources_as_of,
         files,
         defects,
+        us_sources: None,
     }
 }
 
@@ -1222,7 +1227,7 @@ pub struct Atlas {
     values: Watched<ValueMaster>,
     kr_holdings: Watched<Holdings>,
     us_universe: Watched<UsUniverse>,
-    screener: Watched<Screener>,
+    us_reference: us_reference::UsReferenceReader,
     holdings: Watched<Holdings>,
     links: Watched<Links>,
     taxonomy: Watched<Taxonomy>,
@@ -1275,10 +1280,7 @@ impl Atlas {
                 "data/state/kr_sector_etf_holdings.json",
             ),
             us_universe: Watched::new("us_universe_master", "data/state/us_universe_master.json"),
-            screener: Watched::new(
-                "nasdaq_screener",
-                "data/us/observe/universe/nasdaq_screener.json",
-            ),
+            us_reference: us_reference::UsReferenceReader::new(root),
             holdings: Watched::new(
                 "us_sector_etf_holdings",
                 "data/us/state/us_sector_etf_holdings.json",
@@ -1326,8 +1328,11 @@ impl Atlas {
             | self.kr_holdings.poll(&root, sources::parse_kr_holdings);
         let declared_changed = self.taxonomy.poll(&root, taxonomy::parse_taxonomy)
             | self.benchmarks.poll(&root, taxonomy::parse_benchmarks);
+        // The US sector and cap: the runner's sources (T4.12 switch constants).
         let us_changed = self.us_universe.poll(&root, sources::parse_us_universe)
-            | self.screener.poll(&root, sources::parse_screener)
+            | self
+                .us_reference
+                .poll(&root, now_us, us_reference::UsSources::RUNNER)
             | self.holdings.poll(&root, sources::parse_holdings);
         let links_changed = self.links.poll(&root, sources::parse_links);
         let lake_changed = self.lake.refresh(now_us);
@@ -1380,7 +1385,7 @@ impl Atlas {
         let us = if first || us_changed || links_changed || declared_changed {
             Arc::new(us_graph(
                 &self.us_universe,
-                &self.screener,
+                &self.us_reference.current(),
                 &self.holdings,
                 &self.links,
                 self.taxonomy.outcome.loaded(),
@@ -1827,13 +1832,26 @@ fn edge_kinds(index: &AtlasIndex) -> Value {
             ("NO_PRODUCER".to_string(), Some(blank))
         }
     };
+    let us_sector = index.us.us_sources().sector;
+    let in_sector_source = format!(
+        "atlas_taxonomy(국장 분야 → 섹터) · {}(미장)",
+        us_reference::sector_axis(us_sector)
+    );
+    let in_sector_basis = format!(
+        "선언 매핑 파일과 {} 섹터 라벨",
+        us_reference::short(us_sector)
+    );
+    let in_field_source = format!(
+        "KIS 지수업종(국장) · {} (섹터, 세부 업종)(미장)",
+        us_reference::label(us_sector)
+    );
     let rows = [
         (
             "IN_SECTOR",
             "SECTOR",
             "섹터에 속함",
-            "atlas_taxonomy(국장 분야 → 섹터) · NASDAQ 스크리너 섹터(미장)",
-            "선언 매핑 파일과 스크리너 섹터 라벨",
+            in_sector_source.as_str(),
+            in_sector_basis.as_str(),
             per_market(&|_| {
                 if declared {
                     ("OK".to_string(), None)
@@ -1846,7 +1864,7 @@ fn edge_kinds(index: &AtlasIndex) -> Value {
             "IN_FIELD",
             "FIELD",
             "분야에 속함",
-            "KIS 지수업종(국장) · NASDAQ 스크리너 (섹터, 세부 업종)(미장)",
+            in_field_source.as_str(),
             "생산자가 준 가장 좁은 분류",
             per_market(&|g| {
                 if fields_of(g) > 0 {
@@ -2070,31 +2088,39 @@ fn sectors_model(index: &AtlasIndex) -> ModelOutput {
                 .collect()
         })
         .unwrap_or_default();
+    // The US fields' source: the US sector source ([`us_reference`]).
+    let us_sector = index.us.us_sources().sector;
+    let (us_label, us_column) = (
+        us_reference::label(us_sector),
+        us_reference::industry_column(us_sector),
+    );
     let fields: Vec<Value> = t
         .fields
         .iter()
         .enumerate()
         .map(|(f, field)| {
             let graph = graph_of(index, field.market);
-            let (codes, us_sector, industry, kind) = match &field.source {
+            let (codes, us_sector_label, industry, kind) = match &field.source {
                 tree::FieldSource::Kis(codes) => (json!(codes), Value::Null, Value::Null, "KIS"),
-                tree::FieldSource::Nasdaq(sector, industry) => {
-                    (Value::Null, json!(sector), json!(industry), "NASDAQ")
+                tree::FieldSource::Us(sector, industry) => {
+                    (Value::Null, json!(sector), json!(industry), us_reference::kind_code(us_sector))
                 }
             };
-            // A field is one producer's class: KIS codes (KR) or a screener sector and
+            // A field is one producer's class: KIS codes (KR) or the US source's sector and
             // industry (US) — never both.
-            let mut source = json!({"kind": kind, "codes": codes, "us_sector": us_sector, "industry": industry});
-            blank::reason_nulls(&mut source, |key: &str| match (kind, key) {
-                ("KIS", "us_sector" | "industry") => blank::not_applicable(
-                    "국장 분야는 KIS 업종 코드로 정함 — 미장 스크리너 섹터·세부 업종 없음",
-                ),
-                ("NASDAQ", "codes") => blank::not_applicable(
-                    "미장 분야는 NASDAQ 스크리너 섹터·세부 업종으로 정함 — KIS 업종 코드 없음",
-                ),
-                ("NASDAQ", "industry") => blank::unjudgeable(
-                    "NASDAQ 스크리너 행에 세부 업종(industry)이 비어 있음 — 섹터만으로 묶은 분야",
-                    "NASDAQ 스크리너 industry",
+            let mut source = json!({"kind": kind, "codes": codes, "us_sector": us_sector_label, "industry": industry});
+            let kis = kind == "KIS";
+            blank::reason_nulls(&mut source, |key: &str| match (kis, key) {
+                (true, "us_sector" | "industry") => blank::not_applicable(format!(
+                    "국장 분야는 KIS 업종 코드로 정함 — 미장 {} 섹터·세부 업종 없음",
+                    us_reference::short(us_sector)
+                )),
+                (false, "codes") => blank::not_applicable(format!(
+                    "미장 분야는 {us_label} 섹터·세부 업종으로 정함 — KIS 업종 코드 없음"
+                )),
+                (false, "industry") => blank::unjudgeable(
+                    format!("{us_label} 행에 세부 업종({us_column})이 비어 있음 — 섹터만으로 묶은 분야"),
+                    &format!("{us_label} {us_column}"),
                     "값 없음",
                 ),
                 _ => missing_value(key, "분야 원천"),
@@ -2391,7 +2417,7 @@ fn relation_extras(
         let mut row = json!({
             "kind": "FIELD", "id": fl.id, "name": fl.name,
             "sector": fl.sector.and_then(|s| tax.map(|x| x.sectors[s].id.clone())),
-            "source": if market == "KR" { "KIS 지수업종" } else { "NASDAQ 스크리너" },
+            "source": if market == "KR" { "KIS 지수업종" } else { us_reference::label(graph.us_sources().sector) },
             "as_of": null,
         });
         blank::reason_nulls(&mut row, |key: &str| match key {
@@ -2443,7 +2469,7 @@ fn relation_extras(
         let mut row = json!({
             "kind": "US_INDUSTRY", "id": industry.id, "name": industry.name,
             "sector": null,
-            "source": "NASDAQ 스크리너 세부 업종(섹터를 가로지르는 같은 라벨)",
+            "source": format!("{} 세부 업종(섹터를 가로지르는 같은 라벨)", us_reference::label(graph.us_sources().sector)),
             "as_of": null,
         });
         blank::reason_nulls(&mut row, |key: &str| match key {

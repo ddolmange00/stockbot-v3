@@ -71,6 +71,10 @@ pub(crate) struct EdgeInput {
     /// 2026-10-12 — the KR regular session from 2026-09-14): inner `None` = unknown, the setups
     /// not judged; `None` = not stated by this route (it draws no setups).
     pub kernel_volume: Option<Vec<Option<i64>>>,
+    /// F4's adverse-filing feed of the instrument (`setups::F4Feed`, FLOW-1018 §1-5 — the lake's
+    /// `setup-facts` reading); `None` = no feed or not stated by this route: F4 absent
+    /// `EVENTS_UNSTATED`.
+    pub f4: Option<super::setups::F4Feed>,
 }
 
 /// The price basis of a daily chart's bars for the instrument's own statistics (module doc).
@@ -756,6 +760,7 @@ mod tests {
             days,
             market_stats: Ok(None),
             kernel_volume: None,
+            f4: None,
         };
         let v = edge_overlay(&bars, 0, Some(&set), &input);
         assert_eq!(v["role"], "OBSERVE_ONLY");

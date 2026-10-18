@@ -19,8 +19,9 @@ export type OverlayContent =
   | { type: 'event'; source: 'events' | 'calendar'; id: string }
   /** P-07 섹터 퀵 모달(§6 — 가운데 720px) — 섹터 id 는 ui.sector_flow.v1 이 준다. 모달이라 주소(`?d=`)에 남기지 않는다. */
   | { type: 'sector'; market: string; sector: string }
-  /** 공포·탐욕 상세 팝오버 — 시장판 게이지(국장 KOSPI · 미장 CNN)를 누른 마우스 옆(ui.market_context.v1 추이 · 구성 7지표). */
-  | { type: 'fearGreed'; market: 'KR' | 'US' }
+  /** 공포·탐욕 상세 팝오버 — 시장판 국장 게이지(KOSPI)를 누른 마우스 옆(ui.market_context.v1 추이 · 구성 7지표). 미장 CNN 게이지는
+   * 2026-10-18 에 내렸다(CNN 약관이 자동 이용을 허락하지 않음 — 약관 부록 C5). */
+  | { type: 'fearGreed'; market: 'KR' }
   /** 오늘 보드 E 일정 달력의 날짜 팝오버 — 그 날 일정(ui.calendar.v1 행) · [자세히 보기] → 캘린더·매크로(2026-09-27 대표님). */
   | { type: 'calendarDay'; date: string; market: BriefMarket }
   /** 국장 지수 상세 팝오버(lake) — 시장판 VKOSPI 칸(ui.market_context.v1 지금 값 · 전일 대비율 · 일별 추이). */

@@ -14498,6 +14498,14 @@
           "status": "OK"
         },
         {
+          "cause": {
+            "code": "NPORT_NOT_COLLECTED",
+            "detail": "N-PORT 펀드 보유(nport_contributions.v1) 수집 전 — stock-filings sec-nport"
+          },
+          "id": "nport",
+          "status": "MISSING"
+        },
+        {
           "cause": null,
           "id": "ownership",
           "status": "OK"

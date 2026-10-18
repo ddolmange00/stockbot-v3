@@ -362,9 +362,9 @@ def test_backfill_usage_errors(tmp_path) -> None:
     many = ",".join(f"S{i}" for i in range(501))
     assert run_backfill(tmp_path, handler, "--symbols", many) == backfill.EXIT_USAGE
     assert backfill.main(
-        ["--source", "massive_ca", "--lake-root", str(lake(tmp_path)), "--ledger", str(tmp_path / "m.json"),
-         "--symbols", "AAPL"],
-        environ={"POLYGON_API_KEY": "p"},
+        ["--source", "dart_ds005", "--from", "2024-01-01", "--lake-root", str(lake(tmp_path)),
+         "--ledger", str(tmp_path / "m.json"), "--symbols", "AAPL"],
+        environ={"DART_API_KEY": "d"},
     ) == backfill.EXIT_USAGE  # fmt: skip
     assert handler.calls == []
 
