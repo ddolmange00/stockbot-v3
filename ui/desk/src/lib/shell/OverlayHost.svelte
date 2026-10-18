@@ -52,6 +52,12 @@
     return import('./overlays/InstrumentEventModal.svelte');
   }
   const instrumentEventModule = () => (instrumentEventModal ??= loadInstrumentEventModal());
+  // 보유 관리 창(정민님 10-19 변경 2) — 자동매매 보유 표에서 처음 열 때 받는다.
+  let holdingModal: ReturnType<typeof loadHoldingModal> | null = null;
+  function loadHoldingModal() {
+    return import('./overlays/HoldingModal.svelte');
+  }
+  const holdingModule = () => (holdingModal ??= loadHoldingModal());
   // §21 P-13 리포트·지식 드로어 — 지도·자료실에서 처음 열 때 받는다.
   let atlasDrawer: ReturnType<typeof loadAtlasDrawer> | null = null;
   function loadAtlasDrawer() {
@@ -170,6 +176,13 @@
       <m.default {entry} market={c.market} symbol={c.symbol} id={c.id} />
     {:catch e}
       {@render loadFailed(entry.id, 'P-06 종목 공시·뉴스 모달', e)}
+    {/await}
+  {:else if entry.content.type === 'holding'}
+    {@const c = entry.content}
+    {#await holdingModule() then m}
+      <m.default {entry} market={c.market} id={c.id} symbol={c.symbol} name={c.name} />
+    {:catch e}
+      {@render loadFailed(entry.id, '보유 관리 창', e)}
     {/await}
   {/if}
 {/each}

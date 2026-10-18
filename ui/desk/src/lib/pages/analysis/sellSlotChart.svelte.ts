@@ -33,7 +33,25 @@ export class SellSlotTracker {
     }, everyMs);
   }
 
-  #load(market: string, symbol: string): void {
+  /**
+   * 이 시장의 보유 종목 전부(기호 없는 읽기 — 자동매매 보유 표의 손절선까지 · 지금 상태, 정민님 10-19 변경 2). `held` = 열린 로트가
+   * 있음(없으면 묻지 않고 비운다).
+   */
+  setMarket(market: string | null, held: boolean, everyMs: number): void {
+    const key = market && held ? `${market}/*` : null;
+    if (key === this.#key) return;
+    this.#key = key;
+    this.stop();
+    this.env = null;
+    this.error = null;
+    if (!market || key === null) return;
+    this.#load(market, null);
+    this.#timer = setInterval(() => {
+      if (document.visibilityState === 'visible') this.#load(market, null);
+    }, everyMs);
+  }
+
+  #load(market: string, symbol: string | null): void {
     const mine = ++this.#seq;
     void requestJson(sellSlotPath(market, symbol), { method: 'GET' }, parseSellSlots).then((got) => {
       if (mine !== this.#seq) return;

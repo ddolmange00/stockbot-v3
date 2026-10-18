@@ -7,7 +7,6 @@
    * 사유를 보인다(0·빈 목록으로 바꾸지 않음). Z1 운영 명령 단추 = §22 CommandBar(허용·사유는 서버 값, 누르면 P-11).
    */
   import { orderCapabilityNote } from '../../shell/orderCapability';
-  import { STOP_LINES } from './stopLadder';
   import CommandBar from '../../shell/CommandBar.svelte';
   import { commandDesk } from '../../data/commands.svelte';
   import { demandTopics, desk, exposeLive } from '../../data/client.svelte';
@@ -30,11 +29,12 @@
   import Section from './Section.svelte';
   import ScenarioBoard from './ScenarioBoard.svelte';
   import Segmented from '../../widgets/Segmented.svelte';
-  import ThesisView from './ThesisView.svelte';
   import { gateCell } from './gates';
+  import { holdingState, nearestStop, slotOf } from './holdingState';
+  import { SellSlotTracker, chartSlots } from '../analysis/sellSlotChart.svelte';
   import { GatesNow } from './gatesNow.svelte';
   import { rText } from '../../data/valuation';
-  import { MARKET_WORD, absentShort, controlLine, decimalDirection, decimalText, distanceCell, gapOf, heldCount, ladder, markCell, moneyText, sourceLine, stations, untilText, notHeld, notHeldNote, tpCell, zoneCell, type Tone } from './view';
+  import { MARKET_WORD, absentShort, controlLine, decimalDirection, decimalText, distanceCell, gapOf, heldCount, markCell, moneyText, sourceLine, stations, untilText, notHeld, notHeldNote, type Tone } from './view';
 
   let { market }: { market: RuntimeMarket } = $props();
 
@@ -52,6 +52,23 @@
     const rows = [...(data.positions ?? []), ...(data.waiting ?? []), ...(data.observing ?? [])];
     return exposeLive('LIST', rows.flatMap((r) => (r.symbol ? [{ market, symbol: r.symbol }] : [])));
   });
+
+  // Z5 보유 표의 가까운 손절까지 · 지금 상태(정민님 10-19 변경 2) — 이 시장 보유 종목 전부의 매도 자리(`ui.sell_slot.v1` 기호 없는 읽기),
+  // 열린 로트가 있을 때만 · 보이는 동안 15초마다. 거리 · 가까움은 서버 값.
+  const sellSlots = new SellSlotTracker();
+  const anyLot = $derived((topic.env?.data.positions?.length ?? 0) > 0);
+  $effect(() => sellSlots.setMarket(market, anyLot, 15_000));
+  $effect(() => () => sellSlots.stop());
+  const heldSlots = $derived(chartSlots(sellSlots.env));
+  const slotsWhy = $derived(
+    sellSlots.error
+      ? `매도 자리를 읽지 못함 — ${sellSlots.error.message}`
+      : sellSlots.env && sellSlots.env.data.runtime_source.status !== 'READY'
+        ? (sellSlots.env.data.runtime_source.blank_reason ?? '러너 원천 준비 안 됨')
+        : sellSlots.env
+          ? null
+          : '매도 자리 받는 중',
+  );
 
   // Z4 대기 목록의 "막힌 이유 지금" — 러너 게이트 미리보기(정합 5, `ui.runtime_gates.v1`), 1분 박자로 다시 읽는다.
   const gates = new GatesNow();
@@ -316,41 +333,42 @@
               {#if d.positions.length === 0}
                 <p class="blank">열린 포지션 없음</p>
               {:else}
-                <div class="tbl-wrap">
-                  <table class="tbl">
-                    <thead><tr><th>종목</th><th>슬리브</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">평가 손익</th><th class="num">R</th><th class="num">관리 기준가</th>{#if (d.positions ?? []).some((q) => q.x !== null)}<th class="num" use:tip={STOP_LINES.X.note}>무효선 X(종가 기준)</th>{/if}<th class="num" use:tip={STOP_LINES.H.note}>하드 손절 H(최초→현재)</th><th class="num">1R</th><th>단계</th><th>관리 기록</th><th>가격 사다리</th></tr></thead>
-                    <tbody>
-                      {#each d.positions as p (p.position_id)}
-                        {@const open = (e: Event) => overlays.open('drawer', { type: 'runtimePosition', id: p.position_id }, { returnFocus: e.currentTarget as HTMLElement })}
-                        {@const cur = markCell(p.valuation?.mark ?? null, now.ms)}
-                        {@const zc = zoneCell(p)}
-                        {@const tc = tpCell(p)}
-                        <tr class="row">
-                          <td><button type="button" class="link nm" onclick={open}>{candidateName(p)}</button>{#if p.symbol}<span class="code mono">{p.symbol}</span>{/if}</td>
-                          <td><Term domain="sleeve" code={p.sleeve} /></td>
-                          <td class="num tnum">{decimalText(p.qty)}{#if notHeld(p)}<span class="sub" use:tip={notHeldNote(p).tip}>{notHeldNote(p).short}</span>{/if}</td>
-                          <td class="num tnum" use:tip={notHeld(p) ? '체결 전 — 이 값은 진입 지정가(실제 평단 아님)' : null}>{decimalText(p.avg_price)}{#if notHeld(p)}<span class="sub">진입 지정가</span>{/if}</td>
-                          <td class="num tnum" class:stale={cur.stale} use:tip={cur.tip}>{cur.text}</td>
-                          <td class="num tnum dir-{decimalDirection(p.valuation?.unrealized_net ?? null)}" use:tip={p.valuation ? (p.valuation.blank_reason ?? `원가 대비 ${p.valuation.unrealized_gross ?? '—'} · 가정 청산 수수료 ${p.valuation.close_fee ?? '—'} 뺌`) : null}>{p.valuation?.unrealized_net ? decimalText(p.valuation.unrealized_net) : '—'}</td>
-                          <td class="num tnum" use:tip={p.valuation?.r_blank_reason ?? null}>{rText(p.valuation?.r_multiple_bp ?? null) ?? '—'}</td>
-                          <td class="num tnum" use:tip={'포지션 관리가 마지막으로 반영한 기준가(관리 입력 — 위 현재가와 다를 수 있음)'}>{p.mark ? decimalText(p.mark) : '—'}</td>
-                          {#if (d.positions ?? []).some((q) => q.x !== null)}<td class="num tnum" use:tip={p.x === null ? p.x_blank_reason : null}>{p.x !== null ? decimalText(p.x) : '—'}</td>{/if}
-                          <td class="num tnum">{p.initial_stop ? decimalText(p.initial_stop) : '—'} → {p.stop ? decimalText(p.stop) : '—'}{#if zc}<span class="sub" use:tip={zc.tip}>{zc.text}</span>{/if}{#if tc}<span class="sub" use:tip={tc.tip}>{tc.text}</span>{/if}</td>
-                          <td class="num tnum">{decimalText(p.initial_risk_1r)}</td>
-                          <td><Term domain="positionPhase" code={p.phase} /></td>
-                          <td><ThesisView thesis={p.thesis} compact /></td>
-                          <td class="ladder-cell">
-                            <span class="ladder" aria-label="가격 사다리">
-                              {#each ladder(p) as m (m.key)}
-                                <span class="mk mk-{m.key}" style:left="{m.pos * 100}%" use:tip={`${m.label} ${decimalText(m.value)}`}></span>
-                              {/each}
-                            </span>
-                          </td>
-                        </tr>
-                      {/each}
-                    </tbody>
-                  </table>
-                </div>
+                <!-- 정민님 10-19 변경 2: 가로 스크롤 없는 한 줄 — 자세한 관리(손절선 둘 · 걸린 매도 · 익절선 · 관리 칸 · 판단 층 · 관리 기록 · 슬리브 · 무효선 · 1R · 단계)는 행을 누르면 보유 관리 창. -->
+                <table class="tbl hold">
+                  <thead><tr><th>종목</th><th>셋업</th><th>프로필 · 등급</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재</th><th class="num">손익 %</th><th class="num">가까운 손절까지</th><th>지금 상태</th></tr></thead>
+                  <tbody>
+                    {#each d.positions as p (p.position_id)}
+                      {@const open = (e: Event) => overlays.open('modal', { type: 'holding', market, id: p.position_id, symbol: p.symbol, name: p.name }, { returnFocus: e.currentTarget as HTMLElement })}
+                      {@const cur = markCell(p.valuation?.mark ?? null, now.ms)}
+                      {@const prof = p.management?.profile ?? null}
+                      {@const slot = slotOf(heldSlots, p)}
+                      {@const nearest = nearestStop(slot, p.position_id, slotsWhy)}
+                      {@const st = holdingState(p, slot, nearest, slotsWhy)}
+                      {@const bp = p.valuation?.unrealized_net_bp_of_cost ?? null}
+                      <tr class="row click" onclick={open}>
+                        <td><button type="button" class="link nm" onclick={(e) => { e.stopPropagation(); open(e); }}>{candidateName(p)}</button>{#if p.symbol}<span class="code mono">{p.symbol}</span>{/if}</td>
+                        <td>{#if prof}{say('setupFamily', prof.family, prof.family)}{:else}<span class="dim" use:tip={p.management_blank_reason ?? '서버가 관리 칸을 싣지 않음(이전 판 서버)'}>—</span>{/if}</td>
+                        <td>
+                          {#if prof}
+                            {prof.undecided ? '미정' : say('tradeProfile', prof.profile, prof.profile)} · <span use:tip={prof.grade ? null : prof.grade_cause ? say('storyCause', prof.grade_cause, prof.grade_cause) : null}>{prof.grade ? `등급 ${prof.grade}` : '등급 없음'}</span>
+                          {:else}<span class="dim" use:tip={p.management_blank_reason ?? '서버가 관리 칸을 싣지 않음(이전 판 서버)'}>—</span>{/if}
+                        </td>
+                        <td class="num tnum">{decimalText(p.qty)}{#if notHeld(p)}<span class="sub" use:tip={notHeldNote(p).tip}>{notHeldNote(p).short}</span>{/if}</td>
+                        <td class="num tnum" use:tip={notHeld(p) ? '체결 전 — 이 값은 진입 지정가(실제 평단 아님)' : null}>{decimalText(p.avg_price)}</td>
+                        <td class="num tnum" class:stale={cur.stale} use:tip={cur.tip}>{cur.text}</td>
+                        <td class="num tnum dir-{bp === null ? 'flat' : bp > 0 ? 'up' : bp < 0 ? 'down' : 'flat'}" use:tip={p.valuation ? (p.valuation.blank_reason ?? `수수료 뺀 평가 손익 ${p.valuation.unrealized_net ?? '—'} · ${rText(p.valuation.r_multiple_bp ?? null) ?? 'R —'}`) : null}>{bp === null ? '—' : `${bp > 0 ? '+' : bp < 0 ? '−' : ''}${(Math.abs(bp) / 100).toFixed(2)} %`}</td>
+                        <td class="num tnum" use:tip={nearest.why ?? (nearest.stop ? `${nearest.stop.price} · ${nearest.stop.qty}주 — 서버가 견준 매수 1호가에서` : null)}>
+                          {#if nearest.stop && nearest.stop.distance_bp !== null}
+                            <span class:warn={nearest.stop.near === true}>{nearest.stop.distance_bp < 0 ? '선 아래 ' : '−'}{(Math.abs(nearest.stop.distance_bp) / 100).toFixed(1)} %</span> <span class="sub">{say('sellSlotStopKind', nearest.stop.kind, nearest.stop.kind)} {decimalText(nearest.stop.qty)}주</span>
+                          {:else}
+                            <span class="dim">거리 없음</span>
+                          {/if}
+                        </td>
+                        <td use:tip={st.tip}>{st.text}</td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
               {/if}
               <div class="gaps">
                 {#each [['unrealized_pnl', '손익(원·R)'], ['current_price', '현재가']] as [field, label] (field)}
@@ -889,43 +907,23 @@
     color: var(--ink3);
   }
 
-  .ladder-cell {
-    min-width: 96px;
+  /* Z5 보유 표(정민님 10-19 변경 2) — 내용 폭까지만(가로 스크롤 없음), 행 전체가 누름 영역(이름 단추가 키보드 길). */
+  .tbl.hold {
+    width: max-content;
+    max-width: 100%;
   }
 
-  .ladder {
-    position: relative;
-    display: block;
-    height: 14px;
-    margin-top: 4px;
-    border-bottom: 1px solid var(--line2);
+  .row.click {
+    cursor: pointer;
   }
 
-  .mk {
-    position: absolute;
-    bottom: -4px;
-    width: 7px;
-    height: 7px;
-    margin-left: -3px;
-    border-radius: 50%;
-    background: var(--ink2);
+  .warn {
+    color: var(--warn);
+    font-weight: 600;
   }
 
-  .mk-initial_stop {
-    background: transparent;
-    border: 1px solid var(--ink3);
-  }
-
-  .mk-stop {
-    background: var(--crit);
-  }
-
-  .mk-avg {
-    background: var(--ink);
-  }
-
-  .mk-mark {
-    background: var(--pt);
+  .tbl.hold .dim {
+    color: var(--ink3);
   }
 
   .observing {

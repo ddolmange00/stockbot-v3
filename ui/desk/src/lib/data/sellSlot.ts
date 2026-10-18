@@ -7,7 +7,7 @@
  * 예: 설계 그림의 PROTECT_LIMIT — 는 계약 위반으로 거부), "손절선 가까움"은 익절선 사유 `DESK_TP_NEAR_STOP` 와 서버가 적은
  * `stops[].near_stop` · `bid` 그대로다(화면이 호가와 견주지 않는다). 규칙 문장은 서버 `rule` 그대로.
  */
-import { fail, has, list, num, numOrNull, obj, oneOf, opt, parseEnvelope, str, strOrNull, type Envelope, type Obj } from './guard';
+import { boolOrNull, fail, has, list, num, numOrNull, obj, oneOf, opt, parseEnvelope, str, strOrNull, type Envelope, type Obj } from './guard';
 import { decimal, decimalOrNull } from './runtime';
 
 export const SELL_SLOT_SCHEMA = 'ui.sell_slot.v1';
@@ -92,6 +92,12 @@ export interface SlotStop {
   /** 손절선 가까움 가격(손절선 + NEAR_STOP_DISARM) — 진입 ATR 이 없으면 null 과 그 사유. */
   near_stop: string | null;
   near_stop_blank_reason: string | null;
+  /** 서버가 견준 매수 1호가에서 이 손절선까지 — 호가의 bp(`(호가 − 손절선) × 10,000 ÷ 호가`, 버림 · 음수 = 호가가 선 아래). 호가가 없으면 null 과 그 사유. */
+  distance_bp: number | null;
+  distance_bp_blank_reason: string | null;
+  /** 호가가 손절선 가까움 가격 이하인가(서버 비교). */
+  near: boolean | null;
+  near_blank_reason: string | null;
 }
 
 export interface SellSlot {
@@ -260,6 +266,15 @@ function parseSlot(value: unknown, path: string): SellSlot {
         qty: decimal(has(so, 'qty', p), `${p}.qty`),
         near_stop: decimalOrNull(has(so, 'near_stop', p), `${p}.near_stop`),
         near_stop_blank_reason: why(so, 'near_stop', p),
+        // 정민님 10-19 변경 2 — 그 전 서버는 칸이 없어 null(사유도 없음).
+        distance_bp: (() => {
+          const v = numOrNull(opt(so, 'distance_bp'), `${p}.distance_bp`);
+          if (v !== null && !Number.isInteger(v)) fail(`${p}.distance_bp`, '정수 bp 또는 null', v);
+          return v;
+        })(),
+        distance_bp_blank_reason: why(so, 'distance_bp', p),
+        near: boolOrNull(opt(so, 'near'), `${p}.near`),
+        near_blank_reason: why(so, 'near', p),
       };
     }),
     bid:

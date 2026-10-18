@@ -33,6 +33,8 @@ export type OverlayContent =
   /** §16 러너 원천 드로어 — P-02 후보·시나리오 · P-03 포지션 · P-04 레인 · P-05 미진입 사유(요청 때 읽음). */
   | { type: 'runtimeCandidate'; id: string }
   | { type: 'runtimePosition'; id: string }
+  /** 보유 관리 창(정민님 10-19 변경 2) — 자동매매 보유 표의 한 줄. 모달이라 주소(`?d=`)에 남기지 않는다(기록 전부 = runtimePosition 드로어). */
+  | { type: 'holding'; market: 'KR' | 'US'; id: string; symbol: string | null; name: string | null }
   | { type: 'runtimeLane'; market: 'KR' | 'US'; lane: string }
   | { type: 'runtimeNoTrade'; market: 'KR' | 'US'; reason: string | null }
   /** P-09 비교 모달(§6 — 가운데 720px) — 시장 후보의 비교 바구니(최대 3). 모달이라 주소(`?d=`)에 남기지 않는다. */

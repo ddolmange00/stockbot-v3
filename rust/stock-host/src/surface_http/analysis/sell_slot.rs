@@ -14,7 +14,7 @@
 //! | `state` | `NONE` (no sell of ours) · `TP_LIMIT` (a take-profit rests) · `HUMAN_LIMIT` (a person's limit rests — the system never moves it; a protective sell cancels it first) · `EXITING` (a system sell works) · `SWITCHING` (a cancel of the sell is in flight) — never a state the runtime does not hold |
 //! | `take_profits[]` | each line a touch sells at (`judge::take_profit`): a person's line (`ManageMemory::human_tp`, `HUMAN_TP`) — the line, the shares a touch sells, the band (`basis` `ENTRY_ATR` · `TOUCH_FALLBACK`, `rest_from` = line − `TP_ARM`, `near_stop` = the nearer stop line + `NEAR_STOP_DISARM`, the `[U]` multipliers) and `status` `RESTING` · `WATCHING` with its `reason {code, args}`. TP2 is no row: since FLOW-1018 §1-7 '구현 10-18 — 프로필' (정민님 2026-10-18) it is drawn and recorded only, one of the strong bands the band judgment watches, never a touch order |
 //! | `auto_take_profit` | where the system's own take-profit comes from (FLOW-1018 §1-7 '프로필', exit table `x11` · `x12` · `x13`): the strong-band judgment on the profile's completed bars — a confirmed rejection at a profit sells the whole lot (`x11`, tried again until it goes: `x11r`), a swing lot's first unclear verdict half (`x12`), a day lot's surge a third once its break-even stands (`x13`) — each a `MARKET` sell of the system decided on a bar, never a line resting in the slot; a person's lot is sold by none of them |
-//! | `stops[]` | `STRUCTURE` (the lot's stop, the shares the guard does not hold) and `TP1_HALF` (the guard's line and shares), each with its `near_stop` price — the line the desk's near-stop alert compares the bid with |
+//! | `stops[]` | `STRUCTURE` (the lot's stop, the shares the guard does not hold) and `TP1_HALF` (the guard's line and shares), each with its `near_stop` price, the bid's `distance_bp` to the line (`(bid − stop) × 10,000 ÷ bid`, truncated) and `near` (the bid at or under `near_stop`) — what the desk's near-stop alert and the 자동매매 holdings table read (정민님 10-19 변경 2) |
 //! | `bid` | the collector's best bid with its instant, held to the deployment's quote tolerance as the runner's gates hold theirs — the band is compared with it here (`estimate: true`: the runner compares its own bid at its own clock call) |
 //!
 //! # A person's whole-lot sale: `REDUCE` 100 % against `EXIT` (lead T2.6 follow-up item 5)
@@ -395,24 +395,69 @@ fn auto_take_profit() -> Value {
     })
 }
 
-/// The stop lines of `lot` (module doc, `stops[]`).
-fn stops(lot: &Position, atr: Option<Price>) -> Vec<Value> {
+/// `a` and `b` on one scale (the finer of the two), or `None` when one cannot be re-expressed.
+fn same_scale(a: Price, b: Price) -> Option<(i128, i128)> {
+    let scale = a.scale().max(b.scale());
+    Some((
+        i128::from(a.normalize_to(scale).ok()?.raw()),
+        i128::from(b.normalize_to(scale).ok()?.raw()),
+    ))
+}
+
+/// How far the bid stands above a stop line, in basis points of the bid — `(bid − stop) × 10,000
+/// ÷ bid`, truncated toward zero (negative = the bid is under the line). `None` without a
+/// positive bid.
+fn distance_bp(bid: Price, stop: Price) -> Option<i64> {
+    let (b, s) = same_scale(bid, stop)?;
+    if b <= 0 {
+        return None;
+    }
+    i64::try_from((b - s) * 10_000 / b).ok()
+}
+
+/// The stop lines of `lot` (module doc, `stops[]`), each with the bid's distance to it
+/// (`distance_bp`) and whether the bid is at or under its near-stop price (`near` — the comparison
+/// the desk's near-stop alert and the holdings table read, 정민님 10-19 변경 2).
+fn stops(lot: &Position, atr: Option<Price>, bid: &Result<(Price, i64), Value>) -> Vec<Value> {
     let state = &lot.state;
     let guard = state.tp1_guard();
     let guarded = guard.map_or(0, |guard| guard.qty().raw());
+    let quote = bid.as_ref().ok().map(|(price, _)| *price);
+    let bid_why = bid.as_ref().err().cloned();
     let mut out = Vec::new();
     let mut row = |kind: &str, price: Price, qty: i64| {
+        let near_stop = near_stop_price(price, atr);
+        let near = match (quote, near_stop) {
+            (Some(quote), Some(line)) => same_scale(quote, line).map(|(q, l)| q <= l),
+            _ => None,
+        };
         let mut cell = json!({
             "kind": kind,
             "position_id": lot.position_id,
             "price": fixed(price),
             "qty": qty.to_string(),
-            "near_stop": near_stop_price(price, atr).map(fixed),
+            "near_stop": near_stop.map(fixed),
+            "distance_bp": quote.and_then(|quote| distance_bp(quote, price)),
+            "near": near,
         });
-        blank::reason_nulls(&mut cell, |_| {
+        let no_atr = || {
             blank::not_applicable(
                 "진입 때 일봉 ATR 없음 — 손절선 가까움 구간 없음(보호 매도의 취소 우선이 매도 자리를 비움)",
             )
+        };
+        let no_bid = || {
+            bid_why.clone().unwrap_or_else(|| {
+                blank::unjudgeable(
+                    "매수 1호가가 0 이하 — 손절선까지 거리를 말하지 못함",
+                    "live_view.v2.sqlite bid",
+                    "값 아님",
+                )
+            })
+        };
+        blank::reason_nulls(&mut cell, |key| match key {
+            "near_stop" => no_atr(),
+            "near" if near_stop.is_none() => no_atr(),
+            _ => no_bid(),
         });
         out.push(cell);
     };
@@ -504,12 +549,12 @@ fn slot(
                     key: lot.position_id.clone(),
                     reason: format!("sidecar_json 을 ManageMemory 로 읽지 못함 — {error}"),
                 });
-                lot_stops.extend(stops(lot, None));
+                lot_stops.extend(stops(lot, None, bid));
                 continue;
             }
             None => continue,
         };
-        lot_stops.extend(stops(lot, memory.atr_at_entry()));
+        lot_stops.extend(stops(lot, memory.atr_at_entry(), bid));
         for tp in watched(lot, memory) {
             // Its own order: a sell of its lot issued under its cause.
             let mine = |row: &HumanOrderRow| {
@@ -721,6 +766,20 @@ mod tests {
 
     fn px(raw: i64) -> Price {
         Price::new(raw, 0).unwrap()
+    }
+
+    /// The bid's distance to a stop line (정민님 10-19 변경 2): bp of the bid, truncated toward
+    /// zero, negative under the line, on one scale whatever the two were written at.
+    #[test]
+    fn the_distance_to_a_stop_is_bp_of_the_bid() {
+        assert_eq!(distance_bp(px(72_500), px(69_100)), Some(468));
+        assert_eq!(distance_bp(px(69_000), px(69_100)), Some(-14));
+        assert_eq!(distance_bp(px(69_100), px(69_100)), Some(0));
+        assert_eq!(
+            distance_bp(Price::new(1_015, 1).unwrap(), px(100)),
+            Some(147)
+        );
+        assert_eq!(distance_bp(px(0), px(100)), None);
     }
 
     /// A take-profit's status (lead T2.5): its own order works = `RESTING`; another sell of ours on
