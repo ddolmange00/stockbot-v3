@@ -143,7 +143,11 @@ function parseRisk(value: unknown, path: string): RiskBlock | null {
   const stop = has(o, 'stop', path);
   const fee = has(o, 'fee_in_loss', path);
   if (typeof fee !== 'boolean') fail(`${path}.fee_in_loss`, '불리언', fee);
+  const scope = opt(o, 'scope');
   return {
+    scope: scope === null ? null : oneOf(scope, `${path}.scope`, RISK_SCOPES),
+    lot: parseRiskLot(opt(o, 'lot'), `${path}.lot`),
+    lot_blank_reason: why(o, 'lot', path),
     stop:
       stop === null
         ? null
@@ -222,6 +226,44 @@ export interface DefaultPrice {
   text: string;
 }
 
+/** `risk.scope` 값. */
+export const RISK_SCOPES = ['ORDER', 'LOT_AFTER_ADD'] as const;
+
+/** `risk.lot` — 서버 값 그대로(빈 칸마다 그 사유). */
+export interface RiskLot {
+  position_id: string;
+  held_qty: string;
+  held_cost: string;
+  held_avg_price: string;
+  held_entry_fee: string | null;
+  held_entry_fee_blank_reason: string | null;
+  add_qty: string | null;
+  add_qty_blank_reason: string | null;
+  add_entry_fee: string | null;
+  add_entry_fee_blank_reason: string | null;
+  qty_after: string | null;
+  qty_after_blank_reason: string | null;
+}
+
+function parseRiskLot(value: unknown, path: string): RiskLot | null {
+  if (value === null) return null;
+  const o = obj(value, path);
+  return {
+    position_id: str(has(o, 'position_id', path), `${path}.position_id`),
+    held_qty: decimal(has(o, 'held_qty', path), `${path}.held_qty`),
+    held_cost: decimal(has(o, 'held_cost', path), `${path}.held_cost`),
+    held_avg_price: decimal(has(o, 'held_avg_price', path), `${path}.held_avg_price`),
+    held_entry_fee: decimalOrNull(has(o, 'held_entry_fee', path), `${path}.held_entry_fee`),
+    held_entry_fee_blank_reason: why(o, 'held_entry_fee', path),
+    add_qty: decimalOrNull(has(o, 'add_qty', path), `${path}.add_qty`),
+    add_qty_blank_reason: why(o, 'add_qty', path),
+    add_entry_fee: decimalOrNull(has(o, 'add_entry_fee', path), `${path}.add_entry_fee`),
+    add_entry_fee_blank_reason: why(o, 'add_entry_fee', path),
+    qty_after: decimalOrNull(has(o, 'qty_after', path), `${path}.qty_after`),
+    qty_after_blank_reason: why(o, 'qty_after', path),
+  };
+}
+
 /** 서버 사유 객체(사유 칸 이름이 아니라 그대로 오는 것 — 예: `risk.stale_cause`) → 문장. */
 function causeText(value: unknown, path: string): { cause: string | null; text: string } | null {
   if (value === null || value === undefined) return null;
@@ -234,6 +276,11 @@ function causeText(value: unknown, path: string): { cause: string | null; text: 
  * 매수의 로트 손절), 수량과 그 출처, 손실(매수 · 매도 수수료 · 세금 포함)과 NAV · 1R 대비. NAV 가 게시 규칙보다 오래면 `stale` 과 그 까닭.
  */
 export interface RiskBlock {
+  /** 손실이 세는 것(정민님 10-18 ③) — `ORDER` 신규 = 이 주문, `LOT_AFTER_ADD` 추가 = 추가 뒤 로트 전체. 옛 서버면 null. */
+  scope: (typeof RISK_SCOPES)[number] | null;
+  /** 추가 매수의 로트(보유 · 추가 · 추가 뒤 수량, 보유분 원가 · 평단 · 남은 진입 수수료) — 신규 진입 = null + 사유. */
+  lot: RiskLot | null;
+  lot_blank_reason: string | null;
   stop: { price: string; source: string; position_id: string | null } | null;
   stop_blank_reason: string | null;
   qty: string | null;
