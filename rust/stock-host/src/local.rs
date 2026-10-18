@@ -1244,6 +1244,8 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     let mut live_log = LiveVenueLog::new();
     let mut live_file: Option<LiveStatusFile> = None;
     let mut live_protection: Option<LiveProtectionReader> = None;
+    // T2.3: the disabled paper accounts' runtime lots (`ShadowExecd::note_disabled_paper_lots`).
+    let mut paper_lots: Option<LiveProtectionReader> = None;
     let mut shadow_execd = match shadow {
         Some(config) if kind == ServiceKind::Execd && options.execd_role == ExecdRole::Live => {
             let config_sha256 = config.sha256().to_owned();
@@ -1609,6 +1611,16 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                 eprintln!("{line}");
             }
             paper_file = Some(file);
+            // T2.3: a disabled paper venue's account — the runtime's open lots of
+            // it, read every few seconds from its rows as the live role's are,
+            // state what no protective sell of this execd can reach.
+            let unprotected = execd.disabled_paper_accounts();
+            if !unprotected.is_empty() {
+                paper_lots = Some(LiveProtectionReader::new(
+                    runtime_state.join(crate::packages::RUNTIME_DATABASE),
+                    unprotected,
+                ));
+            }
             Some(execd)
         }
         _ => None,
@@ -2145,6 +2157,15 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                 }
                 for (account, lots) in lots {
                     execd.set_live_protection(&account, lots);
+                }
+            }
+            if let Some(reader) = paper_lots.as_mut() {
+                let (lots, line) = reader.step(now);
+                if let Some(line) = line {
+                    eprintln!("{line}");
+                }
+                for (account, lots) in lots {
+                    execd.note_disabled_paper_lots(&account, &lots);
                 }
             }
             let rolled = match execd.roll(&host, now) {

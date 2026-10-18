@@ -1673,6 +1673,26 @@ args = { detail = "text?" }
 name_exempt = "실거래 집행 쪽 철자(안전 감사 8차 B wk/6e-livex) — 형제 VENUE_* · BACKUP_STOP_* · LIVE_* 와 같은 이름 규칙"
 
 [[reason]]
+code = "PAPER_HOLDINGS_UNPROTECTED"
+ko = "모의 거래처가 열리지 않았는데 그 계좌에 보유가 남아 있음 — 보호 매도가 닿지 않음, 운영자 확인"
+detail = "집행이 모의 거래처를 열지 못한 계좌에 러너의 열린 로트나 집행 장부의 보유가 남아 있다. 러너의 보호 매도는 대기 뒤 계속 다시 나가지만 거래처가 닫힌 사유로 하나씩 거부된다(조용히 사라지지 않음). 거래처를 다시 열거나 손으로 정리할 때까지 이 보유는 보호되지 않는다"
+kind = "fault"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "모의 집행 쪽 철자(T2.3 wk/6e-livex) — 형제 PAPER_SUBMIT_OFF_WITH_HOLDINGS · PAPER_IDENTITY_MISMATCH 와 같은 이름 규칙"
+
+[[reason]]
+code = "LIVE_HOLDING_UNPROVEN"
+ko = "실거래 계좌가 꺼진 동안의 보호 매도가 보유를 증명하지 못해 보내지 않음 — 운영자 확인"
+detail = "집행 자신의 실거래 주문이 이 종목에서 체결된 기록이 없다(실거래 집행 상태를 초기화한 뒤 등). 이때는 증권사 보유 응답이 유효 시간 안에 있고 러너의 보호 로트가 읽혔을 때만 둘 중 작은 수량까지 보낸다. 응답이 없거나 오래됐거나 보유가 없으면 이 사유로 거부하고, 러너가 대기 뒤 다시 보낸다. 신규 위험에는 쓰지 않고, 킬과 끄기는 그대로다"
+kind = "refuse"
+severity = "critical"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(T2.4 wk/6e-livex) — 형제 VENUE_* · BACKUP_STOP_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
 code = "LIVE_CREDENTIAL_BINDING_LOST"
 ko = "켜기 승인이 어느 인증 정보에 묶였는지 기록이 없어 꺼진 것으로 읽음 — 끄고 다시 켜야 함"
 detail = "이 실거래 집행이 인증 정보를 열기 전에 준 켜기라 묶인 인증 정보가 남지 않았다 — 끄기 · 켜기로 다시 승인하기 전까지 꺼진 것으로 읽는다"

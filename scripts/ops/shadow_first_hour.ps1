@@ -289,16 +289,20 @@ $paperKey = if (Test-Path -LiteralPath $ShadowConfig) { @(Select-String -Literal
 $venue = Events 'PAPER_VENUE_STATUS' | Select-Object -Last 1
 $acctFile = Join-Path $State 'paper_account_status.json'
 $acct = Read-Json $acctFile
-$m4 = 'deploy-init WARNING [[paper]] {0} · shadow_config "paper" {1} · venue {2} · 계좌 상태 파일 {3}' -f $warn, $paperKey,
+# T2.3: a DISABLED venue whose account still holds a lot lists it in manual_intervention
+# (PAPER_HOLDINGS_UNPROTECTED): no protective sell can reach it - DISABLED PAPER_ENV_MISSING passes only when that list is empty.
+$unprotected = @(if ($venue) { @($venue.manual_intervention) | Where-Object { $_ } })
+$m4 = 'deploy-init WARNING [[paper]] {0} · shadow_config "paper" {1} · venue {2} · 계좌 상태 파일 {3} · 보호 없는 보유 {4}' -f $warn, $paperKey,
     $(if ($venue) { "{0} {1} degraded=[{2}]" -f $venue.state, $venue.reason_code, ($venue.degraded -join '; ') } else { '-' }),
-    $(if ($acct) { 'schema ' + $acct.schema } elseif (Test-Path -LiteralPath $acctFile) { '읽기 실패' } else { '없음' })
+    $(if ($acct) { 'schema ' + $acct.schema } elseif (Test-Path -LiteralPath $acctFile) { '읽기 실패' } else { '없음' }),
+    $(if ($unprotected.Count -gt 0) { '{0}건 [{1}]' -f $unprotected.Count, ($unprotected -join '; ') } else { '0' })
 $v4 = if ($warn -ne 2 -or $paperKey -lt 1) { $FAIL }
       elseif (-not $started) { $DOWN }
       elseif (-not $venue) { $UNKNOWN }
-      elseif ($venue.state -eq 'DISABLED' -and $venue.reason_code -eq 'PAPER_ENV_MISSING') { $PASS }
+      elseif ($venue.state -eq 'DISABLED' -and $venue.reason_code -eq 'PAPER_ENV_MISSING' -and $unprotected.Count -eq 0) { $PASS }
       elseif ($venue.state -eq 'ENABLED' -and -not (@($venue.degraded) -match 'NOT_READY')) { $PASS }
       else { $FAIL }
-Add-Row '4' '모의 venue' $v4 $m4 'WARNING 2 · "paper" ≥1 · 키 없으면 DISABLED PAPER_ENV_MISSING(설계) · 키 있으면 ENABLED, degraded 에 NOT_READY 없음 · 계좌 파일은 첫 틱 뒤'
+Add-Row '4' '모의 venue' $v4 $m4 'WARNING 2 · "paper" ≥1 · 키 없으면 DISABLED PAPER_ENV_MISSING(설계) - 단 보호 없는 보유(PAPER_HOLDINGS_UNPROTECTED)가 0건일 때만 · 키 있으면 ENABLED, degraded 에 NOT_READY 없음 · 계좌 파일은 첫 틱 뒤'
 
 # ── 5. 프로세스 ──────────────────────────────────────────────────────────────
 
