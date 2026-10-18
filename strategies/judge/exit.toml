@@ -15,7 +15,7 @@
 
 [table]
 machine = "exit"
-version = "exit.2026-10-18.3"
+version = "exit.2026-10-18.4"
 params = ["anticipatory_rvol_min"]
 events = ["bar", "mark", "ext", "clock", "close_window", "disclosure", "human", "d1_settled", "candidate_closed"]
 
@@ -178,6 +178,10 @@ code = "EXIT_BY_AVG_TAKE_PROFIT"
 # takes a third once its break-even stands (x13; "본절 + 일부"). Discretionary: the gate's
 # discretionary and reduce classes, never the protective chain - the stop (x3, x3g) is ranked
 # first and none of these holds it. A person's lot sells none of them (the host latches none).
+# G2 safety recheck (lead 10-18): none goes while this session's prices are suspected of a
+# capital action the lot has not taken (`ca_suspect_active`, as x6), nor in the session a person
+# cancelled one of the system's take-profit sales (`person_take_profit_held`; the next session
+# judges again) - the stop and the protective rows are untouched.
 
 [[row]]
 id = "x11"
@@ -186,7 +190,7 @@ id = "x11"
 # rejection does not take that way out over it.
 state = ["Holding"]
 event = "bar"
-when = "band_reject_due AND NOT human_manual_lot AND lot_holds_shares AND NOT lot_exiting_or_terminal"
+when = "band_reject_due AND NOT human_manual_lot AND lot_holds_shares AND NOT lot_exiting_or_terminal AND NOT ca_suspect_active AND NOT person_take_profit_held"
 next = "BandRejected"
 do = ["sell.discretionary(TAKE_PROFIT)"]
 code = "EXIT_BAND_REJECT_TAKE_PROFIT"
@@ -195,7 +199,7 @@ code = "EXIT_BAND_REJECT_TAKE_PROFIT"
 id = "x11r"
 state = ["BandRejected"]
 event = ["mark", "bar"]
-when = "NOT lot_exiting_or_terminal"
+when = "NOT lot_exiting_or_terminal AND NOT ca_suspect_active AND NOT person_take_profit_held"
 do = ["sell.discretionary(TAKE_PROFIT)"]
 code = "EXIT_BAND_REJECT_TAKE_PROFIT"
 
@@ -203,7 +207,7 @@ code = "EXIT_BAND_REJECT_TAKE_PROFIT"
 id = "x12"
 independent = true
 event = "bar"
-when = "band_half_due AND NOT human_manual_lot AND lot_qty_ge_2 AND lot_holds_shares AND NOT lot_exiting_or_terminal"
+when = "band_half_due AND NOT human_manual_lot AND lot_qty_ge_2 AND lot_holds_shares AND NOT lot_exiting_or_terminal AND NOT ca_suspect_active AND NOT person_take_profit_held"
 do = ["sell.part(HALF, TAKE_PROFIT)"]
 code = "EXIT_BAND_UNCLEAR_HALF"
 
@@ -211,7 +215,7 @@ code = "EXIT_BAND_UNCLEAR_HALF"
 id = "x13"
 independent = true
 event = "bar"
-when = "day_surge_part_due AND NOT human_manual_lot AND lot_holds_shares AND NOT lot_exiting_or_terminal"
+when = "day_surge_part_due AND NOT human_manual_lot AND lot_holds_shares AND NOT lot_exiting_or_terminal AND NOT ca_suspect_active AND NOT person_take_profit_held"
 do = ["sell.part(THIRD, TAKE_PROFIT)"]
 code = "EXIT_DAY_SURGE_PART"
 

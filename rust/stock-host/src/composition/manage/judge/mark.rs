@@ -390,15 +390,19 @@ fn tp1_tick(
     // G2 safety audit 2 LOW ⑥: the TP1 line's sale ended and the lot still holds shares (no
     // line sale working, not leaving): asked again — Deferred, so this print raises the line
     // or sells again.
-    if before == Tp1State::Lined && line_sale_ended(lot) {
+    // A person's cancel of that sale holds it for the session (lead decision 10-18).
+    if before == Tp1State::Lined
+        && line_sale_ended(lot)
+        && !super::super::profile::person_hold_today(lot, now)
+    {
         if let Some(tp) = lot.memory.tp.as_mut() {
             tp.line_sale = false;
         }
         set_tp1_state(lot, Tp1State::Deferred);
         work.output(ManageOutput::Recorded {
             position_id: lot.position_id.clone(),
-            cause: Cause::Tp1(Tp1Mark::Deferred),
-            code: Tp1Mark::Deferred.code().to_owned(),
+            cause: Cause::Tp1(Tp1Mark::LineSellRetry),
+            code: Tp1Mark::LineSellRetry.code().to_owned(),
             detail: Some(format!(
                 "the TP1 line's sale ended with {} shares held: asked again",
                 lot.state.qty().raw()
@@ -602,6 +606,11 @@ fn tp1_tick(
                 // the whole lot sold as its own take-profit (`PM_TP1_LINE_SELL`); a sale the gate
                 // holds is asked again on the next print (Deferred → d1line).
                 if price.price.scale() == to.scale() && price.price.raw() <= to.raw() {
+                    // Lead decision 10-18: a person cancelled the system's take-profit sale this
+                    // session — none is sent again before the next (the stop stands).
+                    if super::super::profile::person_hold_today(lot, now) {
+                        continue;
+                    }
                     // LOW ⑥: under the average the sale is no profit (as M12's rejection).
                     let reason = if price.price.scale() == lot.state.avg_price().scale()
                         && price.price.raw() < lot.state.avg_price().raw()
@@ -629,22 +638,26 @@ fn tp1_tick(
                         issuer: Issuer::Machine,
                     };
                     let sent = effect::sell(work, lot, judgment, &sell, &under)?;
-                    record(
-                        work,
-                        lot,
-                        Tp1Mark::LineSell,
-                        format!(
-                            "TP1 {tp1}: the price {} is at or under the line {} — the whole lot sold \
-                             as the take-profit{}",
-                            price.price.raw(),
-                            to.raw(),
-                            if sent {
-                                ""
-                            } else {
-                                " (held: asked again on the next print)"
-                            }
-                        ),
-                    );
+                    // LOW (safety recheck): recorded when the state moves — the sale sent, or
+                    // the first hold — never on every print a gate keeps holding it.
+                    if sent || before != Tp1State::Deferred {
+                        record(
+                            work,
+                            lot,
+                            Tp1Mark::LineSell,
+                            format!(
+                                "TP1 {tp1}: the price {} is at or under the line {} — the whole lot sold \
+                                 as the take-profit{}",
+                                price.price.raw(),
+                                to.raw(),
+                                if sent {
+                                    ""
+                                } else {
+                                    " (held: asked again on the next print)"
+                                }
+                            ),
+                        );
+                    }
                     if sent && let Some(tp) = lot.memory.tp.as_mut() {
                         tp.line_sale = true;
                     }
@@ -743,12 +756,7 @@ fn tp1_tick(
     Ok(())
 }
 
-/// FLOW-1018 §1-7 (G2 audit MED-2, lead requirement 2): a print at or over TP1 the `pm.tp1`
-/// machine does not judge — the lot frozen, in unknown recovery, or an exit chose the print —
-/// still counts as the touch: a lot whose lines are drawn and whose guard is not set yet (`Set`)
-/// is deferred with why (`PM_TP1_GUARD_DEFERRED`), its guard set on the first print nothing blocks
-/// it, wherever the price is then. An unactionable print touches nothing.
-/// G2 safety audit 2 LOW ⑥: a day lot's TP1 line sale went out ([`TpMemory`]'s `line_sale`)
+/// G2 safety audit 2 LOW ⑥: a day lot's TP1 line sale went out (the TP memory's `line_sale`)
 /// and ended with the lot still holding shares — no line sale working, the lot open.
 fn line_sale_ended(lot: &ManagedLot) -> bool {
     use stock_strategy::playbook::tp1::Tp1Mark;
@@ -762,6 +770,11 @@ fn line_sale_ended(lot: &ManagedLot) -> bool {
             .any(|ticket| ticket.cause == Cause::Tp1(Tp1Mark::LineSell) && ticket.order.working())
 }
 
+/// FLOW-1018 §1-7 (G2 audit MED-2, lead requirement 2): a print at or over TP1 the `pm.tp1`
+/// machine does not judge — the lot frozen, in unknown recovery, or an exit chose the print —
+/// still counts as the touch: a lot whose lines are drawn and whose guard is not set yet (`Set`)
+/// is deferred with why (`PM_TP1_GUARD_DEFERRED`), its guard set on the first print nothing blocks
+/// it, wherever the price is then. An unactionable print touches nothing.
 fn defer_tp1_touch(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,

@@ -8901,6 +8901,197 @@ fn an_undecided_lot_decided_day_withdraws_its_ladder_legs() {
     );
 }
 
+impl Harness {
+    /// `lot`'s memory as its older document ([`older_sidecar`]) edited by `edit`, the runtime
+    /// restored from it — a state this fixture's bars do not reach, planted.
+    fn plant_memory(&mut self, lot: &Lot, edit: impl Fn(&mut serde_json::Value)) {
+        let snapshot = self.manage.snapshot().expect("snapshot");
+        let issued_seq = snapshot.issued_seq;
+        let mut lots = snapshot.lots;
+        for row in &mut lots {
+            if row.position_id == lot.position_id {
+                let mut older = older_sidecar(row.sidecar.clone());
+                edit(&mut older);
+                row.sidecar = older;
+            }
+        }
+        self.manage = ManageRuntime::restore(
+            self.packages.iter().copied(),
+            ManageSnapshot { issued_seq, lots },
+        )
+        .expect("the planted document restores");
+    }
+}
+
+/// G2 safety recheck MED (lead 10-18): a rebuy watch is moved by a capital action once — open →
+/// the 2:1 split → closed → the next capital-action tick. The open lot's memory moves the watch
+/// (planted: this fixture's lot judges no band — its exit 1,620 → 810, its floor 1,470 → 735),
+/// noting the split and counting the support's closes from the ex-date's midnight; the lot sold
+/// out on its new stop, the closed lot's carry reads the same split again and moves nothing (no
+/// `PM_REBUY_WATCH_REBASED`; a second halving would leave 405).
+#[test]
+fn a_rebuy_watch_moved_while_its_lot_was_open_is_not_moved_again_once_closed() {
+    let (mut h, lot) = parity();
+    let px = |raw: i64| serde_json::to_value(price(raw)).expect("price");
+    let left = kst(ex_day().pred_opt().expect("date"), "15:00:00");
+    h.plant_memory(&lot, |older| {
+        older["rebuy"] = serde_json::json!({
+            "exit_price": px(1_620),
+            "exit_day": 20_260_922,
+            "until_day": 20_260_930,
+            "support_lo": px(1_480),
+            "support_hi": px(1_500),
+            "support_source": "SUPPORT_BAND",
+            "floor": px(1_470),
+            "grade": "A",
+            "band_lo": px(1_600),
+            "band_hi": px(1_640),
+            "armed_at_ns": left,
+        });
+    });
+    let watch = |h: &Harness| h.lot(&lot).memory().profile_facts()["rebuy"].clone();
+    let raw = |value: &serde_json::Value| value["raw"].as_i64();
+    assert_eq!(raw(&watch(&h)["exit_price"]), Some(1_620), "planted");
+
+    h.corporate(
+        kst(ex_day(), "08:00:00"),
+        known(vec![split_action(0, 2, 1)]),
+        None,
+        applied(),
+    );
+    assert_eq!(h.state(&lot).qty(), shares(200));
+    let moved = watch(&h);
+    assert_eq!(raw(&moved["exit_price"]), Some(810), "{moved}");
+    assert_eq!(raw(&moved["floor"]), Some(735), "{moved}");
+    assert_eq!(
+        moved["actions"],
+        serde_json::json!([{ "id": CA_IDENTITY, "revision": 0, "num": 2, "den": 1 }]),
+        "{moved}"
+    );
+    assert_eq!(
+        moved["basis_from_ns"].as_i64(),
+        Some(ex_midnight()),
+        "{moved}"
+    );
+
+    let open = h.at(2, "09:05:00");
+    let (_, plan) = only_plan(&h.mark(INSTRUMENT, open, 695));
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 200, None));
+    let exit = intent_of(&plan);
+    h.submit(&exit, open + NS);
+    h.fill(&exit, "fill-out", 200, 695, open + NS);
+    assert_eq!(h.state(&lot).phase(), PositionPhase::Closed);
+
+    let next = h.corporate(
+        open + MINUTE,
+        known(vec![split_action(0, 2, 1)]),
+        None,
+        applied(),
+    );
+    assert!(
+        next.batch.outputs.iter().all(|output| !matches!(
+            output,
+            ManageOutput::Recorded { code, .. }
+                if code == "PM_REBUY_WATCH_REBASED" || code == "PM_REBUY_WATCH_ENDED"
+        )),
+        "{:?}",
+        next.batch.outputs
+    );
+    assert_eq!(watch(&h), moved, "the same watch: no second halving");
+}
+
+/// A zone lot (100 at 1,500, `H` 1,400) whose band rejection is due (planted as the profile
+/// machine leaves it, `band.reject_due`: this fixture's bars confirm none) and whose take-profit
+/// sale of the whole lot (x11, bar 2) a person cancelled at 09:50 of day 0 (`cmd-cancel-tp`),
+/// the venue acknowledging it: the harness, the lot and the cancel's batch.
+fn cancelled_take_profit() -> (Harness, Lot, ManageBatch) {
+    let band = resistance(Some(WEAK_ZONE_MILLI));
+    let (mut h, lot) = zone_lot(&[]);
+    h.bar_with(zone_bar(1, [1_512, 1_530, 1_510, 1_525], band));
+    h.plant_memory(&lot, |older| {
+        if older["band"].is_null() {
+            older["band"] = serde_json::json!({});
+        }
+        older["band"]["reject_due"] = serde_json::json!(true);
+    });
+    let sale = h.bar_with(zone_bar(2, [1_525, 1_532, 1_515, 1_520], band));
+    let (cause, plan) = only_plan(&sale);
+    assert_eq!(cause, Cause::BandRejectTakeProfit, "{:?}", sale.outputs);
+    let intent = intent_of(&plan);
+    let t = h.at(0, "09:50:00");
+    h.submit(&intent, t);
+    let (batch, asked) = h.human_cancel("cmd-cancel-tp", &intent, false, t + NS);
+    assert_eq!(asked, HumanCancelOutcome::Asked);
+    let facts = [
+        h.fact(&intent, OrderEvent::CancelRequested, t + 2 * NS),
+        h.fact(
+            &intent,
+            OrderEvent::CancelAck {
+                cancelled_qty: shares(100),
+            },
+            t + 2 * NS,
+        ),
+    ];
+    h.exec(&facts);
+    assert_eq!(h.state(&lot).qty(), shares(100));
+    (h, lot, batch)
+}
+
+/// The `PM_PERSON_CANCELLED_TAKE_PROFIT` records of `batch`.
+fn person_holds(batch: &ManageBatch) -> usize {
+    batch
+        .outputs
+        .iter()
+        .filter(|output| {
+            matches!(
+                output,
+                ManageOutput::Recorded { code, .. } if code == "PM_PERSON_CANCELLED_TAKE_PROFIT"
+            )
+        })
+        .count()
+}
+
+/// Lead decision 10-18 (G2 safety recheck): a person's `ORDER_CANCEL` of the system's take-profit
+/// sale ([`cancelled_take_profit`]: a band rejection's whole lot, x11) holds the system's
+/// take-profit sales for the rest of the session — recorded once
+/// (`PM_PERSON_CANCELLED_TAKE_PROFIT`, kept on the profile as `person_hold`), the sale not asked
+/// again on the next bar or mark (x11r) — while the stop sells the whole lot as protection (x3).
+/// The next session asks the sale again (x11r).
+#[test]
+fn a_persons_cancel_of_a_take_profit_holds_those_sales_for_the_session_and_never_the_stop() {
+    let band = resistance(Some(WEAK_ZONE_MILLI));
+    let (mut h, lot, cancel) = cancelled_take_profit();
+    assert_eq!(person_holds(&cancel), 1, "{:?}", cancel.outputs);
+    let facts = h.lot(&lot).memory().profile_facts();
+    let hold = &facts["profile"]["person_hold"];
+    assert_eq!(hold["cause"], "EXIT_BAND_REJECT_TAKE_PROFIT", "{hold}");
+    assert_eq!(hold["command_id"], "cmd-cancel-tp", "{hold}");
+    assert_eq!(hold["session"].as_i64(), Some(20_260_921), "{hold}");
+
+    let bar = h.bar_with(zone_bar(3, [1_520, 1_528, 1_512, 1_518], band));
+    assert!(plans(&bar).is_empty(), "held: {:?}", bar.outputs);
+    let (later, breach_at) = (h.at(0, "10:05:00"), h.at(0, "10:10:00"));
+    let mark = h.mark(INSTRUMENT, later, 1_515);
+    assert!(plans(&mark).is_empty(), "held: {:?}", mark.outputs);
+    assert_eq!(person_holds(&bar) + person_holds(&mark), 0, "recorded once");
+    let breach = h.mark(INSTRUMENT, breach_at, 1_390);
+    assert_eq!(
+        sell(&only_plan(&breach).1),
+        (Purpose::ProtectiveExit, 100, None),
+        "the stop stands"
+    );
+
+    let (mut h, _, _) = cancelled_take_profit();
+    let tomorrow = h.at(1, "09:30:00");
+    let next = h.mark(INSTRUMENT, tomorrow, 1_520);
+    let (cause, _) = only_plan(&next);
+    assert_eq!(
+        cause,
+        Cause::BandRejectTakeProfit,
+        "the next session asks again"
+    );
+}
+
 /// TRADING-PIPELINE §12-1 breakout (lead 6e A2): bar 2's M15 close 1,585 over the watched band's
 /// 1,580 with the session RVOL (2.5 ≥ 1.5) re-opens the scenario under the band — `X'` =
 /// max(1,450, ⌊1,560 × (1 − 50 bp)⌋) = 1,552, `H'` = `X'` − 50 = 1,502 (`PM_ZONE_BREAKOUT`). The

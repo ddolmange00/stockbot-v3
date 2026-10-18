@@ -459,6 +459,10 @@ impl Family for LotCtx<'_> {
             "ladder_lot" => truth(|c, _| Ok(c.lot.memory.ladder.is_some())),
             "x_model" => truth(|c, _| Ok(c.package.invalidation.is_some())),
             "ca_suspect_active" => truth(|c, _| Ok(c.lot.memory.ca_suspect_since.is_some())),
+            // Lead decision 10-18: a person cancelled a system take-profit sale this session.
+            "person_take_profit_held" => {
+                truth(|c, _| Ok(super::super::profile::person_hold_today(c.lot, c.now)))
+            }
             "held_entry_withdrawal" => {
                 truth(|c, _| {
                     let profile = c

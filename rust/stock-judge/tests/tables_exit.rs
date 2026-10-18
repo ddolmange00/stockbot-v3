@@ -537,3 +537,73 @@ fn the_profile_sells_follow_the_traced_subjects() {
     assert!(at("exit.x11") < at("exit.x12") && at("exit.x12") < at("exit.x13"));
     assert!(at("exit.x13") < at("exit.x1r"), "{sells:?}");
 }
+
+/// G2 safety recheck (lead 10-18): the profile's take-profit sales wait while this session's prices
+/// are suspected of a capital action the lot has not taken (`ca_suspect_active`, as x6), and in the
+/// session a person cancelled one of them (`person_take_profit_held`) — x11, x11r, x12, x13 none;
+/// the protective stop (x3) goes all the same.
+#[test]
+fn the_profile_sells_wait_for_a_suspected_action_and_a_persons_cancel() {
+    let catalogue = catalogue();
+    let exit = Table::<Exit>::load(EXIT, &catalogue, &Spelled).expect("exit");
+    let subject = |state: ExitState, event: &str| -> Subject<Exit> {
+        Subject {
+            state,
+            event: Some(event.to_owned()),
+        }
+    };
+    let subjects = vec![
+        subject(ExitState::Holding, "bar"),
+        subject(ExitState::BandRejected, "mark"),
+        subject(ExitState::Holding, "bar"),
+        subject(ExitState::Holding, "bar"),
+        subject(ExitState::Holding, "mark"),
+    ];
+    let columns = ColumnInput::new(
+        5,
+        [
+            ("band_reject_due", pattern("T-FF-")),
+            ("band_half_due", pattern("F-TF-")),
+            ("day_surge_part_due", pattern("F-FT-")),
+            ("ca_suspect_active", pattern("TFTFT")),
+            ("person_take_profit_held", pattern("FTFTT")),
+            ("human_manual_lot", pattern("FFFFF")),
+            ("lot_qty_ge_2", pattern("TTTTT")),
+            ("lot_holds_shares", pattern("TTTTT")),
+            ("lot_exiting_or_terminal", pattern("FFFFF")),
+            ("accumulate_lot", pattern("FFFFF")),
+            ("price_suspected", pattern("FFFFF")),
+            ("deadline_passed", pattern("FFFFF")),
+            ("bar_judgeable", pattern("TTTTT")),
+            ("playbook_lot", pattern("TTTTT")),
+            ("stop", Column::Number(vec![num(90); 5])),
+            // The last subject's print at 80, under its stop 90.
+            (
+                "mark_raw",
+                Column::Number(vec![num(120), num(120), num(120), num(120), num(80)]),
+            ),
+        ],
+    )
+    .expect("columns");
+    let input = MatrixInput {
+        columns,
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &exit.predicates()).expect("atoms");
+    let out = decide_batch(&exit, &subjects, &atoms).expect("decided");
+    let sells = |i: usize| -> Vec<String> {
+        let mut rows = independent_rows(&out[i]);
+        rows.push(chain_row(&out[i]));
+        rows.into_iter()
+            .filter(|row| matches!(row.as_str(), "x11" | "x11r" | "x12" | "x13"))
+            .collect()
+    };
+    for i in 0..4 {
+        assert!(sells(i).is_empty(), "subject {i}: {:?}", sells(i));
+    }
+    assert_eq!(
+        independent_rows(&out[4]),
+        ["x3"],
+        "the stop goes all the same"
+    );
+}

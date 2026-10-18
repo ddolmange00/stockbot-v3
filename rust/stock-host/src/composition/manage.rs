@@ -5125,7 +5125,12 @@ impl ManageRuntime {
         let mut outcome = None;
         let batch = self.run(seq, Some(at.decision_at_ns()), |work| {
             let mut lot = work.take(&position_id)?;
-            let result = human_cancel(work, &mut lot, command_id, intent_id, modify);
+            let result = human_cancel(
+                work,
+                &mut lot,
+                (command_id, intent_id, modify),
+                at.decision_at_ns(),
+            );
             work.put(lot);
             outcome = Some(result?);
             Ok(())
@@ -11038,7 +11043,9 @@ impl ManageRuntime {
             .values()
             .filter(|lot| {
                 lot.state.phase().is_terminal()
-                    && lot.memory.rebuy.is_some()
+                    && lot.memory.rebuy.as_ref().is_some_and(|watch| {
+                        profile::watch_open_on(watch, lot.market(), at.decision_at_ns())
+                    })
                     && facts.contains_key(&(
                         lot.account.account_id().to_owned(),
                         lot.instrument().to_owned(),
@@ -11308,6 +11315,13 @@ fn apply_share_action(
         let line_before = trial.memory.human_tp.as_ref().map(|tp| tp.line);
         let (memory, dropped) = trial.memory.rebased(step, scale)?;
         trial.memory = memory;
+        // G2 safety recheck MED (lead 10-18): the rebuy watch notes the action it was moved
+        // by, so the closed lot's carry never applies it again (`profile::carry_watch`).
+        if let Some(watch) = trial.memory.rebuy.as_mut() {
+            let boundary =
+                crate::execution::share_actions::midnight_of(lot.market(), ex).map(|(_, at)| at);
+            profile::note_watch_action(watch, (action_id, revision), factor, boundary);
+        }
         // A person's take-profit line is their command's value: the person is told where it
         // moved (or that it could not be moved and is gone).
         if let Some(before) = line_before {
@@ -13013,9 +13027,8 @@ fn human_tp_line(
 fn human_cancel(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
-    command_id: &str,
-    intent_id: &str,
-    modify: bool,
+    (command_id, intent_id, modify): (&str, &str, bool),
+    now: i64,
 ) -> Result<HumanCancelOutcome, ManageError> {
     {
         let Some(track) = track_mut(lot, intent_id) else {
@@ -13068,6 +13081,12 @@ fn human_cancel(
         refused: false,
         system: None,
     });
+    // Lead decision 10-18 (G2 safety recheck): a person's cancel of a system take-profit sale
+    // holds those sales for the session (`profile::note_person_cancel`) — a correction
+    // (`ORDER_MODIFY`) replaces the order, so it holds nothing.
+    if !modify && let Some(cause) = lot.memory.exits.get(intent_id).map(|ticket| ticket.cause) {
+        profile::note_person_cancel(work, lot, (cause, command_id), now);
+    }
     Ok(HumanCancelOutcome::Asked)
 }
 

@@ -1492,6 +1492,13 @@ owner = "de"
 note = "the exit machine holds a decided EXIT_BY_AVG (XBrokenLoss / XBrokenProfit): it owns the way out"
 
 [[predicate]]
+name = "person_take_profit_held"
+unknown = "skip"
+under_not = "judgment state the host always has (the lot's profile memory): never unknown"
+owner = "de"
+note = "lead decision 10-18: a person cancelled one of the system's take-profit sales (the TP1 line's, a band rejection's, the unclear half, the surge's third) in this market-local session - those sales wait until the next"
+
+[[predicate]]
 name = "ca_suspect_active"
 unknown = "skip"
 under_not = "judgment state the host always has (the lot's memory): never unknown"
