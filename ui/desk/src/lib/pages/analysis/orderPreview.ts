@@ -1,14 +1,24 @@
 /**
- * 주문 미리보기(STAGE-BOUNDARIES §9-6 O2) — `ui.order_preview.v1`(`/api/v1/instrument/order-preview`). 호가 단위 · 가격 제한폭 ·
- * 한 번 체결의 수수료 · 증권사 주문가능 현금은 서버가 러너 · 사전 검사와 같은 계산으로 낸 값이다(화면은 그대로 적는다).
- * 토스 실거래 계좌는 `broker_limits` — 토스가 직접 말한 판매가능 수량 · 상하한가 · 수수료율(브로커 뷰가 마지막에 읽은 값).
- * 시장가 매수는 `market_ceiling` — 최대 체결가가 있는 지정가로 나가는 그 상한의 추정(§9-3 H2 ②, 러너와 같은 함수 · 같은 패키지).
+ * 주문 미리보기(STAGE-BOUNDARIES §9-6 O2 · DESK-1018 §3.1 · §4.1 C1) — `ui.order_preview.v2`(`/api/v1/instrument/order-preview`).
+ * v2(T2.6, 정민님 2026-10-18 결정 8) = 지정가만: 응답의 `order_type` 은 늘 `LIMIT`, v1 의 `market_ceiling` 은 없어지고 매수는
+ * `chase_limit`(예전 시장가 매수가 나가던 최대 체결가 — 창이 지정가로 고를 수 있는 값)으로 바뀌었다. 이 가드는 v1 을 받지 않는다.
+ *
+ * 호가 단위 · 가격 제한폭 · 한 번 체결의 수수료 · 증권사 주문가능 현금 · 토스 한도 · 추격 상한 · 수량(`sizing`)은 서버가 러너 ·
+ * 사전 검사 · 주문 문(door)과 같은 함수로 낸 값이다. 화면은 수량 · 수수료 · 필요 현금 · 호가 거리 · 확인 문턱을 계산하지 않고
+ * 그대로 적는다(주 수는 서버가 정수로 내림, 확인 문턱 3 % · 10틱은 서버 상수 [U]).
  */
-import { boolOrNull, has, list, num, obj, oneOf, opt, parseEnvelope, str, strOrNull, type Envelope } from '../../data/guard';
+import { boolOrNull, fail, has, list, num, numOrNull, obj, oneOf, oneOfOrNull, opt, parseEnvelope, str, strOrNull, type Envelope, type Obj } from '../../data/guard';
 import { decimal, decimalOrNull } from '../../data/runtime';
 import { parseBrokerCash, type BrokerCash } from '../auto/paper';
 
-export const ORDER_PREVIEW_SCHEMA = 'ui.order_preview.v1';
+export const ORDER_PREVIEW_SCHEMA = 'ui.order_preview.v2';
+
+/** 수량을 묻는 기준(`qty_basis`) — 서버가 받는 셋. `RISK_R` 은 위험 단위(1R)가 서버에 생길 때까지 서버가 거부한다(보내지 않음). */
+export const QTY_BASES = ['SHARES', 'AMOUNT', 'CASH_PCT'] as const;
+export type QtyBasis = (typeof QTY_BASES)[number];
+
+/** 슬라이더 눈금(bp) — 서버 `sizing.steps` 가 없을 때(가용을 못 읽음) 눈금 자리만 그리는 값. 서버 `STEPS_BP` 와 같은 넷. */
+export const STEP_MARKS_BP = [1000, 2500, 5000, 10000] as const;
 
 export interface PreviewTick {
   size: string;
@@ -54,32 +64,106 @@ export interface PlaybookZone {
   x: string;
   zone: { lo: string; hi: string; holds_price: boolean };
   observed_at: string | null;
-  /** 진입가(지정가 · 시장가 매수의 최대 체결가 추정)와 그 종류 — 아직 없으면 null. */
-  entry: { price: string; kind: 'LIMIT' | 'MARKET_CEILING' } | null;
+  /** 진입가(지정가)와 그 종류 — 아직 없으면 null. */
+  entry: { price: string; kind: 'LIMIT' } | null;
   /** X 가 진입가 아래인가 — 아니면 러너가 거부한다. 진입가가 없으면 null. */
   below_entry: boolean | null;
 }
 
 /**
- * 시장가 매수의 최대 체결가 추정 — 매도 1호가 × (1 + 사람 주문 패키지의 추격 상한), 호가 단위로 내림. 러너는 주문을 내는 판단 회차의
- * 매도 1호가로 다시 정하므로 추정이다(확정 값은 영수증).
+ * 추격 상한 가격(매수만, v1 `market_ceiling` 의 뒤) — 매도 1호가 × (1 + 사람 주문 패키지 추격 상한), 호가 단위로 내림, 국장은 오늘
+ * 상한가에서 멈춤. 창이 지정가로 고를 수 있는 값이지 주문 방식이 아니다 — 보낸 지정가는 그대로 나간다(러너가 다시 정하지 않음).
  */
-export interface MarketCeiling {
-  ceiling: string;
-  /** 러너가 묶는 오늘 상한가(국장, 가격 제한폭을 알 때) — 없으면 null(미장 · 제한폭 미정: 묶지 않음). */
+export interface ChaseLimit {
+  price: string;
+  /** 멈추는 오늘 상한가(국장, 제한폭을 알 때) — 없으면 null(미장 · 제한폭 미정). */
   upper_limit: string | null;
-  /** 최대 체결가가 상한가에서 멈췄나(de 682a4d5fa). */
   at_upper: boolean;
+  cap_ppm: number;
   /** 추격 상한(%, 패키지 값). */
   cap_pct: number;
+  package: string;
   estimate: boolean;
-  basis: { ask: string; observed_at: string | null; source: string };
+  basis: { kind: 'BEST_ASK'; ask: string; observed_at: string | null; source: string };
+}
+
+/** 지금 쓸 수 있는 양(`sizing.capacity`) — 매수 = 주문 가능 현금, 매도 = 매도 가능 수량. */
+export interface SizingCapacity {
+  amount: string;
+  unit: 'KRW' | 'USD' | 'SHARES';
+  /** 어디서 읽었나(서버 코드 — `SHADOW_LEDGER_CASH` · `EXECD_BROKER_CASH` · `BOOK_HOLDING_LESS_WORKING_SELLS` · `BOOK_AND_TOSS_SELLABLE`). */
+  source: string;
+  as_of: string | null;
+}
+
+/** 슬라이더 눈금 하나 — 그 몫으로 서버가 정한 주 수와 필요 현금(매도는 null + 사유). */
+export interface SizingStep {
+  pct_bp: number;
+  qty: string | null;
+  qty_blank_reason: string | null;
+  cash_needed: string | null;
+  cash_needed_blank_reason: string | null;
+}
+
+/** 주문이 만나는 상한(깎은 값이 아니라 걸리는 상한 — 수량은 깎지 않고 사전 검사가 거부 · 확인). */
+export interface SizingLimit {
+  /** 서버 코드(`INSUFFICIENT_BUYING_POWER` · `VENUE_ORDER_NOTIONAL_CAP` …). */
+  code: string;
+  qty_cap: string;
+}
+
+/** 지정가가 바로 체결되는 쪽 최우선 호가(매수 = 매도 1호가, 매도 = 매수 1호가)에서 벗어난 정도 — 서버 판정. */
+export interface Deviation {
+  /** 부호 있는 bp(0 쪽으로 버림) — 양수 = 바로 체결 쪽(매수가 매도 1호가 위 · 매도가 매수 1호가 아래), 음수 = 기다리는 쪽. */
+  bp: number;
+  ticks: number;
+  /** 틱 수를 세다 멈춘 값(그 이상). */
+  ticks_capped: boolean;
+  /** 창이 확인 단계를 하나 더 받는가 — 서버가 문턱(confirm_at)으로 판정. 화면은 문턱과 다시 견주지 않는다. */
+  needs_confirm: boolean;
+  basis: 'BEST_ASK' | 'BEST_BID';
+  quote: string;
+  observed_at: string | null;
+  /** 서버 문턱(표시용, [U]). */
+  confirm_at: { bp: number; ticks: number };
+}
+
+/** 수량(`sizing`, C1 — 서버가 주 수를 정한다). 값마다 없으면 그 사유. */
+export interface Sizing {
+  basis: QtyBasis | null;
+  basis_blank_reason: string | null;
+  pct_bp: number | null;
+  amount: string | null;
+  capacity: SizingCapacity | null;
+  capacity_blank_reason: string | null;
+  /** 정수 주(문자열). */
+  qty: string | null;
+  qty_blank_reason: string | null;
+  notional: string | null;
+  notional_blank_reason: string | null;
+  fee: string | null;
+  fee_blank_reason: string | null;
+  cash_needed: string | null;
+  cash_needed_blank_reason: string | null;
+  pct_bp_effective: number | null;
+  pct_bp_effective_blank_reason: string | null;
+  steps: SizingStep[] | null;
+  steps_blank_reason: string | null;
+  /** 1주 금액(매수 = 가격 + 수수료). */
+  min_amount: string | null;
+  min_amount_blank_reason: string | null;
+  limits_applied: SizingLimit[];
+  limits_scope: string;
+  deviation: Deviation | null;
+  deviation_blank_reason: string | null;
+  sized_at: string | null;
 }
 
 export interface OrderPreview {
   account_id: string;
   lane: 'SHADOW' | 'PAPER' | 'LIVE';
-  inputs: { side: 'BUY' | 'SELL'; price: string | null; qty: string | null };
+  order_type: 'LIMIT';
+  inputs: { side: 'BUY' | 'SELL'; price: string | null; qty: string | null; qty_basis: QtyBasis | null; position_id: string | null };
   tick: PreviewTick | null;
   tick_blank_reason: string | null;
   band: PreviewBand | null;
@@ -90,15 +174,19 @@ export interface OrderPreview {
   broker_cash_blank_reason: string | null;
   broker_limits: BrokerLimits | null;
   broker_limits_blank_reason: string | null;
-  /** 시장가 매수만 — 아니면 null 과 그 사유. 칸이 없는 옛 응답도 null. */
-  market_ceiling: MarketCeiling | null;
-  market_ceiling_blank_reason: string | null;
-  /** 플레이북 매수만 — 아니면 null 과 그 사유(러너의 거부 말 포함). 칸이 없는 옛 응답도 null. */
+  /** 매수만 — 아니면 null 과 그 사유. */
+  chase_limit: ChaseLimit | null;
+  chase_limit_blank_reason: string | null;
+  sizing: Sizing;
+  /** 플레이북 매수만 — 아니면 null 과 그 사유(러너의 거부 말 포함). */
   playbook_zone: PlaybookZone | null;
   playbook_zone_blank_reason: string | null;
   buying_power_rule: string;
   gaps: { field: string; reason: string }[];
 }
+
+/** 사유 칸 — 값이 null 일 때만 서버가 싣는다(`reason_nulls`), 있으면 그 문장. */
+const why = (o: Obj, key: string, path: string): string | null => strOrNull(opt(o, `${key}_blank_reason`), `${path}.${key}_blank_reason`);
 
 function parseData(value: unknown, path: string): OrderPreview {
   const o = obj(value, path);
@@ -106,13 +194,17 @@ function parseData(value: unknown, path: string): OrderPreview {
   const band = has(o, 'band', path);
   const fee = has(o, 'fee', path);
   const inputs = obj(has(o, 'inputs', path), `${path}.inputs`);
+  const ip = `${path}.inputs`;
   return {
     account_id: str(has(o, 'account_id', path), `${path}.account_id`),
     lane: oneOf(has(o, 'lane', path), `${path}.lane`, ['SHADOW', 'PAPER', 'LIVE'] as const),
+    order_type: oneOf(has(o, 'order_type', path), `${path}.order_type`, ['LIMIT'] as const),
     inputs: {
-      side: oneOf(has(inputs, 'side', `${path}.inputs`), `${path}.inputs.side`, ['BUY', 'SELL'] as const),
-      price: decimalOrNull(has(inputs, 'price', `${path}.inputs`), `${path}.inputs.price`),
-      qty: decimalOrNull(has(inputs, 'qty', `${path}.inputs`), `${path}.inputs.qty`),
+      side: oneOf(has(inputs, 'side', ip), `${ip}.side`, ['BUY', 'SELL'] as const),
+      price: decimalOrNull(has(inputs, 'price', ip), `${ip}.price`),
+      qty: decimalOrNull(has(inputs, 'qty', ip), `${ip}.qty`),
+      qty_basis: oneOfOrNull(has(inputs, 'qty_basis', ip), `${ip}.qty_basis`, QTY_BASES),
+      position_id: strOrNull(has(inputs, 'position_id', ip), `${ip}.position_id`),
     },
     tick:
       tick === null
@@ -127,7 +219,7 @@ function parseData(value: unknown, path: string): OrderPreview {
               up: decimal(has(t, 'up', `${path}.tick`), `${path}.tick.up`),
             };
           })(),
-    tick_blank_reason: strOrNull(opt(o, 'tick_blank_reason'), `${path}.tick_blank_reason`),
+    tick_blank_reason: why(o, 'tick', path),
     band:
       band === null
         ? null
@@ -143,7 +235,7 @@ function parseData(value: unknown, path: string): OrderPreview {
               ex_day_actions: num(has(b, 'ex_day_actions', bp), `${bp}.ex_day_actions`),
             };
           })(),
-    band_blank_reason: strOrNull(opt(o, 'band_blank_reason'), `${path}.band_blank_reason`),
+    band_blank_reason: why(o, 'band', path),
     fee:
       fee === null
         ? null
@@ -151,20 +243,101 @@ function parseData(value: unknown, path: string): OrderPreview {
             const f = obj(fee, `${path}.fee`);
             return { amount: decimal(has(f, 'amount', `${path}.fee`), `${path}.fee.amount`), currency: str(has(f, 'currency', `${path}.fee`), `${path}.fee.currency`) };
           })(),
-    fee_blank_reason: strOrNull(opt(o, 'fee_blank_reason'), `${path}.fee_blank_reason`),
+    fee_blank_reason: why(o, 'fee', path),
     broker_cash: parseBrokerCash(has(o, 'broker_cash', path), `${path}.broker_cash`),
-    broker_cash_blank_reason: strOrNull(opt(o, 'broker_cash_blank_reason'), `${path}.broker_cash_blank_reason`),
-    broker_limits: parseBrokerLimits(opt(o, 'broker_limits'), `${path}.broker_limits`),
-    broker_limits_blank_reason: strOrNull(opt(o, 'broker_limits_blank_reason'), `${path}.broker_limits_blank_reason`),
-    market_ceiling: parseCeiling(opt(o, 'market_ceiling'), `${path}.market_ceiling`),
-    market_ceiling_blank_reason: strOrNull(opt(o, 'market_ceiling_blank_reason'), `${path}.market_ceiling_blank_reason`),
-    playbook_zone: parsePlaybookZone(opt(o, 'playbook_zone') ?? null, `${path}.playbook_zone`),
-    playbook_zone_blank_reason: strOrNull(opt(o, 'playbook_zone_blank_reason') ?? null, `${path}.playbook_zone_blank_reason`),
+    broker_cash_blank_reason: why(o, 'broker_cash', path),
+    broker_limits: parseBrokerLimits(has(o, 'broker_limits', path), `${path}.broker_limits`),
+    broker_limits_blank_reason: why(o, 'broker_limits', path),
+    chase_limit: parseChase(has(o, 'chase_limit', path), `${path}.chase_limit`),
+    chase_limit_blank_reason: why(o, 'chase_limit', path),
+    sizing: parseSizing(has(o, 'sizing', path), `${path}.sizing`),
+    playbook_zone: parsePlaybookZone(has(o, 'playbook_zone', path), `${path}.playbook_zone`),
+    playbook_zone_blank_reason: why(o, 'playbook_zone', path),
     buying_power_rule: str(has(o, 'buying_power_rule', path), `${path}.buying_power_rule`),
     gaps: list(has(o, 'gaps', path), `${path}.gaps`, (g, p) => {
       const go = obj(g, p);
       return { field: str(has(go, 'field', p), `${p}.field`), reason: str(has(go, 'reason', p), `${p}.reason`) };
     }),
+  };
+}
+
+function parseSizing(value: unknown, path: string): Sizing {
+  const o = obj(value, path);
+  const capacity = has(o, 'capacity', path);
+  const steps = has(o, 'steps', path);
+  const deviation = has(o, 'deviation', path);
+  return {
+    basis: oneOfOrNull(has(o, 'basis', path), `${path}.basis`, QTY_BASES),
+    basis_blank_reason: why(o, 'basis', path),
+    pct_bp: numOrNull(has(o, 'pct_bp', path), `${path}.pct_bp`),
+    amount: decimalOrNull(has(o, 'amount', path), `${path}.amount`),
+    capacity:
+      capacity === null
+        ? null
+        : (() => {
+            const c = obj(capacity, `${path}.capacity`);
+            const cp = `${path}.capacity`;
+            return {
+              amount: decimal(has(c, 'amount', cp), `${cp}.amount`),
+              unit: oneOf(has(c, 'unit', cp), `${cp}.unit`, ['KRW', 'USD', 'SHARES'] as const),
+              source: str(has(c, 'source', cp), `${cp}.source`),
+              as_of: strOrNull(has(c, 'as_of', cp), `${cp}.as_of`),
+            };
+          })(),
+    capacity_blank_reason: why(o, 'capacity', path),
+    qty: decimalOrNull(has(o, 'qty', path), `${path}.qty`),
+    qty_blank_reason: why(o, 'qty', path),
+    notional: decimalOrNull(has(o, 'notional', path), `${path}.notional`),
+    notional_blank_reason: why(o, 'notional', path),
+    fee: decimalOrNull(has(o, 'fee', path), `${path}.fee`),
+    fee_blank_reason: why(o, 'fee', path),
+    cash_needed: decimalOrNull(has(o, 'cash_needed', path), `${path}.cash_needed`),
+    cash_needed_blank_reason: why(o, 'cash_needed', path),
+    pct_bp_effective: numOrNull(has(o, 'pct_bp_effective', path), `${path}.pct_bp_effective`),
+    pct_bp_effective_blank_reason: why(o, 'pct_bp_effective', path),
+    steps:
+      steps === null
+        ? null
+        : list(steps, `${path}.steps`, (s, p) => {
+            const so = obj(s, p);
+            return {
+              pct_bp: num(has(so, 'pct_bp', p), `${p}.pct_bp`),
+              qty: decimalOrNull(has(so, 'qty', p), `${p}.qty`),
+              qty_blank_reason: why(so, 'qty', p),
+              cash_needed: decimalOrNull(has(so, 'cash_needed', p), `${p}.cash_needed`),
+              cash_needed_blank_reason: why(so, 'cash_needed', p),
+            };
+          }),
+    steps_blank_reason: why(o, 'steps', path),
+    min_amount: decimalOrNull(has(o, 'min_amount', path), `${path}.min_amount`),
+    min_amount_blank_reason: why(o, 'min_amount', path),
+    limits_applied: list(has(o, 'limits_applied', path), `${path}.limits_applied`, (l, p) => {
+      const lo = obj(l, p);
+      return { code: str(has(lo, 'code', p), `${p}.code`), qty_cap: decimal(has(lo, 'qty_cap', p), `${p}.qty_cap`) };
+    }),
+    limits_scope: str(has(o, 'limits_scope', path), `${path}.limits_scope`),
+    deviation: deviation === null ? null : parseDeviation(deviation, `${path}.deviation`),
+    deviation_blank_reason: why(o, 'deviation', path),
+    sized_at: strOrNull(has(o, 'sized_at', path), `${path}.sized_at`),
+  };
+}
+
+function parseDeviation(value: unknown, path: string): Deviation {
+  const o = obj(value, path);
+  const at = obj(has(o, 'confirm_at', path), `${path}.confirm_at`);
+  const capped = boolOrNull(has(o, 'ticks_capped', path), `${path}.ticks_capped`);
+  // 확인 여부가 null 인 호가 거리는 계약 위반 — 화면이 확인을 짐작하지 않는다.
+  const confirm = has(o, 'needs_confirm', path);
+  if (typeof confirm !== 'boolean') fail(`${path}.needs_confirm`, '불리언', confirm);
+  return {
+    bp: num(has(o, 'bp', path), `${path}.bp`),
+    ticks: num(has(o, 'ticks', path), `${path}.ticks`),
+    ticks_capped: capped === true,
+    needs_confirm: confirm,
+    basis: oneOf(has(o, 'basis', path), `${path}.basis`, ['BEST_ASK', 'BEST_BID'] as const),
+    quote: decimal(has(o, 'quote', path), `${path}.quote`),
+    observed_at: strOrNull(has(o, 'observed_at', path), `${path}.observed_at`),
+    confirm_at: { bp: num(has(at, 'bp', `${path}.confirm_at`), `${path}.confirm_at.bp`), ticks: num(has(at, 'ticks', `${path}.confirm_at`), `${path}.confirm_at.ticks`) },
   };
 }
 
@@ -187,26 +360,29 @@ function parsePlaybookZone(value: unknown, path: string): PlaybookZone | null {
             const e = obj(entry, `${path}.entry`);
             return {
               price: decimal(has(e, 'price', `${path}.entry`), `${path}.entry.price`),
-              kind: oneOf(has(e, 'kind', `${path}.entry`), `${path}.entry.kind`, ['LIMIT', 'MARKET_CEILING'] as const),
+              kind: oneOf(has(e, 'kind', `${path}.entry`), `${path}.entry.kind`, ['LIMIT'] as const),
             };
           })(),
     below_entry: boolOrNull(has(o, 'below_entry', path), `${path}.below_entry`),
   };
 }
 
-function parseCeiling(value: unknown, path: string): MarketCeiling | null {
+function parseChase(value: unknown, path: string): ChaseLimit | null {
   if (value === null) return null;
   const o = obj(value, path);
   const b = obj(has(o, 'basis', path), `${path}.basis`);
   const bp = `${path}.basis`;
   const estimate = boolOrNull(has(o, 'estimate', path), `${path}.estimate`);
   return {
-    ceiling: decimal(has(o, 'ceiling', path), `${path}.ceiling`),
-    upper_limit: decimalOrNull(opt(o, 'upper_limit') ?? null, `${path}.upper_limit`),
-    at_upper: opt(o, 'at_upper') === true,
+    price: decimal(has(o, 'price', path), `${path}.price`),
+    upper_limit: decimalOrNull(has(o, 'upper_limit', path), `${path}.upper_limit`),
+    at_upper: boolOrNull(has(o, 'at_upper', path), `${path}.at_upper`) === true,
+    cap_ppm: num(has(o, 'cap_ppm', path), `${path}.cap_ppm`),
     cap_pct: num(has(o, 'cap_pct', path), `${path}.cap_pct`),
+    package: str(has(o, 'package', path), `${path}.package`),
     estimate: estimate !== false,
     basis: {
+      kind: oneOf(has(b, 'kind', bp), `${bp}.kind`, ['BEST_ASK'] as const),
       ask: decimal(has(b, 'ask', bp), `${bp}.ask`),
       observed_at: strOrNull(has(b, 'observed_at', bp), `${bp}.observed_at`),
       source: str(has(b, 'source', bp), `${bp}.source`),
@@ -249,30 +425,74 @@ export function rateText(rate: string): string {
   return `${pct}%`;
 }
 
+/** bp → 백분율 글(`325` → `3.25%`, `-40` → `−0.4%`) — 서버 bp 의 단위만 바꾼다. */
+export function bpText(bp: number): string {
+  const pct = (Math.abs(bp) / 100).toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
+  return `${bp < 0 ? '−' : ''}${pct}%`;
+}
+
+/** 10진 문자열의 소수 끝 0 을 지운다(`412.5800` → `412.58`, `72100` 그대로) — 서버 `fixed()` 는 시장 자릿수를 다 채운다. */
+export function trimDecimal(value: string): string {
+  if (!value.includes('.')) return value;
+  return value.replace(/0+$/, '').replace(/\.$/, '');
+}
+
+/**
+ * 호가 거리 한 줄 — 서버 `deviation` 을 말로만 옮긴다(부호 → 위/아래, bp → %, 틱 수). 양수 bp = 바로 체결 쪽(매수는 매도 1호가 위,
+ * 매도는 매수 1호가 아래).
+ */
+export function deviationText(d: Deviation): string {
+  const quote = d.basis === 'BEST_ASK' ? '매도 1호가' : '매수 1호가';
+  const ticks = d.ticks_capped ? `${d.ticks}틱 이상` : `${d.ticks}틱`;
+  if (d.bp === 0 && d.ticks === 0) return `${quote} ${trimDecimal(d.quote)} 그대로`;
+  // 가격이 호가보다 위인가: 매수는 양수 bp, 매도는 음수 bp.
+  const above = d.basis === 'BEST_ASK' ? d.bp > 0 : d.bp < 0;
+  return `${quote} ${trimDecimal(d.quote)}보다 ${bpText(Math.abs(d.bp))} · ${ticks} ${above ? '위' : '아래'}`;
+}
+
 export type OrderPreviewEnvelope = Envelope<typeof ORDER_PREVIEW_SCHEMA, OrderPreview>;
 
 export function parseOrderPreview(raw: unknown): OrderPreviewEnvelope {
   return parseEnvelope(raw, ORDER_PREVIEW_SCHEMA, parseData);
 }
 
-/** 미리보기 주소 — 가격 · 수량은 있을 때만(서버가 없는 칸에 그 사유를 적는다). */
-export function orderPreviewPath(q: {
+/** 미리보기 질의 — 값은 있을 때만 싣는다(서버가 없는 칸에 그 사유를 적는다). */
+export interface OrderPreviewQuery {
   market: string;
   symbol: string;
   account: string;
   side: 'BUY' | 'SELL';
   price: string | null;
-  qty: string | null;
-  order_type?: 'MARKET' | 'LIMIT';
+  /** 수량 기준 — SHARES 는 `qty`, AMOUNT 는 `amount`, CASH_PCT 는 `pct_bp`(이 셋 밖은 보내지 않는다 — RISK_R 은 서버가 거부). */
+  basis?: QtyBasis | null;
+  qty?: string | null;
+  /** CASH_PCT: 가용의 몫, bp 1–10000. */
+  pct_bp?: number | null;
+  /** AMOUNT: 계좌 통화 금액(10진 문자열). */
+  amount?: string | null;
+  /** 매도: 파는 로트(`<계좌>:<로트>`) — 서버가 그 로트의 매도 가능 수량을 가용으로 쓴다. 매수에는 싣지 않는다(서버 거부). */
+  position_id?: string | null;
   /** 플레이북 매수(PB_PULL · PB_BRK)와 그 손절선 — 서버가 존과 무효선 X 를 미리 본다. */
   playbook?: string | null;
   stop_line?: string | null;
-}): string {
+}
+
+/** 미리보기 주소 — 지정가만이라 `order_type` 은 싣지 않는다(서버 기본 = LIMIT). */
+export function orderPreviewPath(q: OrderPreviewQuery): string {
   const p = new URLSearchParams({ market: q.market, symbol: q.symbol, account: q.account, side: q.side });
-  if (q.order_type) p.set('order_type', q.order_type);
   if (q.playbook && q.playbook !== 'none') p.set('playbook', q.playbook);
   if (q.stop_line) p.set('stop_line', q.stop_line);
   if (q.price) p.set('price', q.price);
-  if (q.qty) p.set('qty', q.qty);
+  const basis = q.basis ?? (q.qty ? 'SHARES' : null);
+  if (basis === 'SHARES' && q.qty) p.set('qty', q.qty);
+  if (basis === 'AMOUNT' && q.amount) {
+    p.set('qty_basis', 'AMOUNT');
+    p.set('amount', q.amount);
+  }
+  if (basis === 'CASH_PCT' && q.pct_bp !== null && q.pct_bp !== undefined && q.pct_bp >= 1) {
+    p.set('qty_basis', 'CASH_PCT');
+    p.set('pct_bp', String(Math.min(10000, Math.round(q.pct_bp))));
+  }
+  if (q.side === 'SELL' && q.position_id) p.set('position_id', q.position_id);
   return `/api/v1/instrument/order-preview?${p}`;
 }

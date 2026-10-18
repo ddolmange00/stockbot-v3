@@ -1,35 +1,206 @@
 import { describe, expect, it } from 'vitest';
-import { orderPreviewPath, parseOrderPreview, rateText } from './orderPreview';
+import { bpText, deviationText, orderPreviewPath, parseOrderPreview, rateText, trimDecimal } from './orderPreview';
 
-// 서버 `analysis/order_preview.rs` 의 모양 — 빈 칸 사유는 {code,text} 로 오고 가드가 문장으로 바꾼다.
+// 서버 `analysis/order_preview.rs` `read()` 의 v2 모양 — 빈 칸 사유는 {code,cause,text} 로 오고 가드가 문장으로 바꾼다.
+// 값이 null 인 칸에만 `<칸>_blank_reason` 이 붙는다(`blank::reason_nulls`).
+const sizing = {
+  basis: 'CASH_PCT',
+  pct_bp: 5000,
+  amount: null,
+  amount_blank_reason: { code: 'NOT_APPLICABLE', text: 'qty_basis AMOUNT 일 때만' },
+  capacity: { amount: '1000000', unit: 'KRW', source: 'SHADOW_LEDGER_CASH', as_of: '2026-10-18T00:30:00.000000Z' },
+  capacity_blank_reason: null,
+  qty: '7',
+  notional: '490000',
+  fee: '74',
+  cash_needed: '490074',
+  pct_bp_effective: 4900,
+  steps: [
+    { pct_bp: 1000, qty: '1', cash_needed: '70011' },
+    { pct_bp: 2500, qty: '3', cash_needed: '210032' },
+    { pct_bp: 5000, qty: '7', cash_needed: '490074' },
+    { pct_bp: 10000, qty: '14', cash_needed: '980147' },
+  ],
+  min_amount: '70011',
+  limits_applied: [{ code: 'INSUFFICIENT_BUYING_POWER', qty_cap: '14' }],
+  limits_scope: '사전 검사 11: 장부 현금 − 예약(수수료 포함) · ₩1억 이상은 창의 두 번째 확인(confirm_high_value)',
+  deviation: {
+    bp: 0,
+    ticks: 0,
+    ticks_capped: false,
+    needs_confirm: false,
+    basis: 'BEST_ASK',
+    quote: '70000',
+    observed_at: '2026-10-18T00:31:00.000000Z',
+    confirm_at: { bp: 300, ticks: 10 },
+  },
+  deviation_blank_reason: null,
+  sized_at: '2026-10-18T00:31:02.000000Z',
+};
+
 const data = {
   market: 'KR',
   symbol: '005930',
   account_id: 'KR-PAPER-1',
   lane: 'PAPER',
-  inputs: { side: 'BUY', price: '71250', qty: '10' },
-  tick: { size: '100', aligned: false, down: '71200', up: '71300' },
+  order_type: 'LIMIT',
+  inputs: {
+    side: 'BUY',
+    price: '70000',
+    qty: null,
+    qty_blank_reason: { code: 'NOT_APPLICABLE', text: '요청에 qty 없음' },
+    qty_basis: 'CASH_PCT',
+    position_id: null,
+    position_id_blank_reason: { code: 'NOT_APPLICABLE', text: '요청에 position_id 없음' },
+    playbook: null,
+    playbook_blank_reason: { code: 'NOT_APPLICABLE', text: '요청에 playbook 없음' },
+    stop_line: null,
+    stop_line_blank_reason: { code: 'NOT_APPLICABLE', text: '요청에 stop_line 없음' },
+  },
+  tick: { size: '100', aligned: true, down: '70000', up: '70000' },
   tick_blank_reason: null,
   band: null,
   band_blank_reason: { code: 'UNJUDGEABLE', cause: 'NO_REFERENCE_CLOSE', text: '직전 개장일 완료 일봉 없음' },
-  fee: { amount: '106.875', currency: 'KRW', one_fill: true },
+  fee: { amount: '74', currency: 'KRW', one_fill: true },
   fee_blank_reason: null,
   broker_cash: null,
   broker_cash_blank_reason: { code: 'UNJUDGEABLE', text: '집행 상태 파일 없음 — 집행 미기동' },
-  buying_power_rule: '매수 금액 ≤ 장부 현금 − 예약 — 사전 검사 11',
+  broker_limits: null,
+  broker_limits_blank_reason: { code: 'NOT_APPLICABLE', text: '토스 실거래 계좌만' },
+  chase_limit: {
+    price: '72100',
+    upper_limit: null,
+    at_upper: false,
+    cap_ppm: 30000,
+    cap_pct: 3,
+    package: 'HUMAN_MANUAL',
+    estimate: true,
+    basis: { kind: 'BEST_ASK', ask: '70000', observed_at: '2026-10-18T00:31:00.000000Z', source: '수집기 실시간 호가의 매도 1호가 × (1 + 추격 상한)' },
+  },
+  chase_limit_blank_reason: null,
+  sizing,
+  playbook_zone: null,
+  playbook_zone_blank_reason: { code: 'NOT_APPLICABLE', text: '관리 방식이 플레이북(눌림 · 돌파)이 아님 — 무효선 X 없음' },
+  buying_power_rule: '매수 금액(수량 × 지정가 + 수수료) ≤ 장부 현금 − 예약 — 사전 검사 11',
   gaps: [],
 };
 
-const envelope = (d: unknown) => ({
-  schema: 'ui.order_preview.v1',
+const envelope = (d: unknown, schema = 'ui.order_preview.v2') => ({
+  schema,
   snapshot_id: '0123456789abcdef',
-  generated_at: '2026-10-14T09:00:00Z',
+  generated_at: '2026-10-18T00:31:02Z',
   source: { kind: 'COMPOSITE', files: [] },
   data: d,
 });
 
-describe('주문 미리보기(ui.order_preview.v1)', () => {
-  it('플레이북 매수의 존 · 무효선 X(§9-3 X3) — 진입가보다 아래인지는 서버 값 그대로, 없으면 null 과 그 사유', () => {
+describe('주문 미리보기(ui.order_preview.v2 — 지정가만)', () => {
+  it('v1 응답은 받지 않는다(옛 서버 · 시장가 칸이 있는 계약)', () => {
+    expect(() => parseOrderPreview(envelope(data, 'ui.order_preview.v1'))).toThrow();
+  });
+
+  it('응답의 주문 방식은 LIMIT 상수 — 다른 값이면 계약 위반', () => {
+    expect(parseOrderPreview(envelope(data)).data.order_type).toBe('LIMIT');
+    expect(() => parseOrderPreview(envelope({ ...data, order_type: 'MARKET' }))).toThrow();
+  });
+
+  it('현금 비율 매수의 수량 · 금액 · 눈금 · 상한 · 호가 거리는 서버 값 그대로', () => {
+    const s = parseOrderPreview(envelope(data)).data.sizing;
+    expect(s.basis).toBe('CASH_PCT');
+    expect(s.pct_bp).toBe(5000);
+    expect(s.amount).toBeNull();
+    expect(s.capacity).toEqual({ amount: '1000000', unit: 'KRW', source: 'SHADOW_LEDGER_CASH', as_of: '2026-10-18T00:30:00.000000Z' });
+    expect([s.qty, s.notional, s.fee, s.cash_needed, s.pct_bp_effective]).toEqual(['7', '490000', '74', '490074', 4900]);
+    expect(s.steps?.map((x) => [x.pct_bp, x.qty, x.cash_needed])).toEqual([
+      [1000, '1', '70011'],
+      [2500, '3', '210032'],
+      [5000, '7', '490074'],
+      [10000, '14', '980147'],
+    ]);
+    expect(s.min_amount).toBe('70011');
+    expect(s.limits_applied).toEqual([{ code: 'INSUFFICIENT_BUYING_POWER', qty_cap: '14' }]);
+    expect(s.limits_scope).toContain('사전 검사 11');
+    expect(s.deviation?.needs_confirm).toBe(false);
+    expect(s.deviation?.confirm_at).toEqual({ bp: 300, ticks: 10 });
+    expect(s.sized_at).toBe('2026-10-18T00:31:02.000000Z');
+  });
+
+  it('1주도 안 되는 기준 · 가용을 못 읽음은 null 과 서버 사유(0 으로 바꾸지 않음)', () => {
+    const zero = {
+      ...sizing,
+      pct_bp: 1000,
+      qty: null,
+      qty_blank_reason: { code: 'NOT_APPLICABLE', cause: 'QTY_ZERO_AT_BASIS', text: '이 기준으로는 1주도 안 됨 — 1주 금액 70011' },
+      notional: null,
+      notional_blank_reason: { code: 'NOT_APPLICABLE', cause: 'QTY_ZERO_AT_BASIS', text: '이 기준으로는 1주도 안 됨 — 1주 금액 70011' },
+      fee: null,
+      cash_needed: null,
+      pct_bp_effective: null,
+    };
+    const got = parseOrderPreview(envelope({ ...data, sizing: zero })).data.sizing;
+    expect(got.qty).toBeNull();
+    expect(got.qty_blank_reason).toContain('1주도 안 됨');
+    expect(got.fee_blank_reason).toBeNull();
+    const unread = {
+      ...sizing,
+      capacity: null,
+      capacity_blank_reason: { code: 'STALE', cause: 'CASH_STALE', text: '집행이 게시한 현금의 사용 기한이 지남' },
+      steps: null,
+      steps_blank_reason: { code: 'STALE', cause: 'CASH_STALE', text: '집행이 게시한 현금의 사용 기한이 지남' },
+      qty: null,
+      qty_blank_reason: { code: 'STALE', cause: 'CASH_STALE', text: '집행이 게시한 현금의 사용 기한이 지남' },
+    };
+    const u = parseOrderPreview(envelope({ ...data, sizing: unread })).data.sizing;
+    expect(u.capacity).toBeNull();
+    expect(u.capacity_blank_reason).toContain('사용 기한');
+    expect(u.steps).toBeNull();
+    expect(u.steps_blank_reason).toContain('사용 기한');
+  });
+
+  it('매도 — 가용 = 매도 가능 수량(SHARES), 눈금의 필요 현금은 null 과 그 사유', () => {
+    const sell = {
+      ...data,
+      inputs: { ...data.inputs, side: 'SELL', position_id: 'KR-PAPER-1:lot-1' },
+      chase_limit: null,
+      chase_limit_blank_reason: { code: 'NOT_APPLICABLE', text: '추격 상한 가격은 매수에만 — 매도는 적은 지정가 그대로' },
+      sizing: {
+        ...sizing,
+        capacity: { amount: '12', unit: 'SHARES', source: 'BOOK_HOLDING_LESS_WORKING_SELLS', as_of: null },
+        qty: '6',
+        cash_needed: null,
+        cash_needed_blank_reason: { code: 'NOT_APPLICABLE', text: '매도는 필요 현금 없음' },
+        steps: [{ pct_bp: 1000, qty: '1', cash_needed: null, cash_needed_blank_reason: { code: 'NOT_APPLICABLE', text: '매도는 필요 현금 없음' } }],
+        limits_applied: [],
+        deviation: { ...sizing.deviation, bp: -40, ticks: 3, basis: 'BEST_BID', quote: '70300' },
+      },
+    };
+    const got = parseOrderPreview(envelope(sell)).data;
+    expect(got.inputs.position_id).toBe('KR-PAPER-1:lot-1');
+    expect(got.chase_limit).toBeNull();
+    expect(got.chase_limit_blank_reason).toContain('매수에만');
+    expect(got.sizing.capacity?.unit).toBe('SHARES');
+    expect(got.sizing.cash_needed_blank_reason).toBe('매도는 필요 현금 없음');
+    expect(got.sizing.steps?.[0].cash_needed_blank_reason).toBe('매도는 필요 현금 없음');
+    expect(got.sizing.deviation?.basis).toBe('BEST_BID');
+  });
+
+  it('추격 상한(매수) — 상한가에서 멈춤 · 추격 % · 기준 매도 1호가', () => {
+    const got = parseOrderPreview(envelope(data)).data.chase_limit;
+    expect(got).toMatchObject({ price: '72100', upper_limit: null, at_upper: false, cap_pct: 3, package: 'HUMAN_MANUAL', estimate: true });
+    expect(got?.basis.ask).toBe('70000');
+    const clamped = parseOrderPreview(envelope({ ...data, chase_limit: { ...data.chase_limit, price: '71500', upper_limit: '71500', at_upper: true } })).data;
+    expect(clamped.chase_limit).toMatchObject({ price: '71500', upper_limit: '71500', at_upper: true });
+  });
+
+  it('호가 거리의 확인 여부는 반드시 불리언 — 비면 계약 위반(화면이 짐작하지 않음)', () => {
+    const bad = { ...data, sizing: { ...sizing, deviation: { ...sizing.deviation, needs_confirm: null } } };
+    expect(() => parseOrderPreview(envelope(bad))).toThrow();
+    const blank = { ...data, sizing: { ...sizing, deviation: null, deviation_blank_reason: { code: 'UNJUDGEABLE', cause: 'QUOTE_ABSENT', text: '매도 1호가 없음 — 수집기 실시간 호가에 이 종목이 없음' } } };
+    const got = parseOrderPreview(envelope(blank)).data.sizing;
+    expect(got.deviation).toBeNull();
+    expect(got.deviation_blank_reason).toContain('매도 1호가 없음');
+  });
+
+  it('플레이북 매수의 존 · 무효선 X(§9-3 X3) — 진입가 종류는 지정가만', () => {
     const zone = {
       playbook: 'PB_PULL',
       x: '66000',
@@ -40,70 +211,12 @@ describe('주문 미리보기(ui.order_preview.v1)', () => {
       below_entry: true,
     };
     const got = parseOrderPreview(envelope({ ...data, playbook_zone: zone, playbook_zone_blank_reason: null })).data;
-    expect(got.playbook_zone).toEqual({
-      playbook: 'PB_PULL',
-      x: '66000',
-      zone: { lo: '66040', hi: '67100', holds_price: true },
-      observed_at: '2026-10-14T06:30:00.000000Z',
-      entry: { price: '70000', kind: 'LIMIT' },
-      below_entry: true,
-    });
-    const none = parseOrderPreview(
-      envelope({ ...data, playbook_zone: null, playbook_zone_blank_reason: { code: 'UNJUDGEABLE', cause: 'HUMAN_PLAYBOOK_ZONES_UNREAD', text: '이 플레이북으로는 러너가 주문하지 않음' } }),
-    ).data;
-    expect(none.playbook_zone).toBeNull();
-    expect(none.playbook_zone_blank_reason).toContain('러너가 주문하지 않음');
-    expect(parseOrderPreview(envelope(data)).data.playbook_zone).toBeNull();
-    const path = orderPreviewPath({ market: 'KR', symbol: '005930', account: 'A', side: 'BUY', price: '70000', qty: '1', playbook: 'PB_PULL', stop_line: '65000' });
-    expect(path).toContain('playbook=PB_PULL');
-    expect(path).toContain('stop_line=65000');
-    expect(orderPreviewPath({ market: 'KR', symbol: '005930', account: 'A', side: 'BUY', price: null, qty: null, playbook: 'none' })).not.toContain('playbook');
+    expect(got.playbook_zone?.entry).toEqual({ price: '70000', kind: 'LIMIT' });
+    expect(() => parseOrderPreview(envelope({ ...data, playbook_zone: { ...zone, entry: { price: '70000', kind: 'MARKET_CEILING' } } }))).toThrow();
+    expect(parseOrderPreview(envelope(data)).data.playbook_zone_blank_reason).toContain('플레이북');
   });
 
-  it('시장가 매수의 최대 체결가 추정(§9-3 H2 ②) — 상한 · 추격 % · 기준 호가, 시장가 매수가 아니면 null 과 그 사유', () => {
-    const market = {
-      ...data,
-      inputs: { ...data.inputs, order_type: 'MARKET' },
-      market_ceiling: {
-        ceiling: '72100',
-        cap_ppm: 30000,
-        cap_pct: 3,
-        package: 'HUMAN_MANUAL',
-        estimate: true,
-        basis: { kind: 'BEST_ASK', ask: '70000', observed_at: '2026-10-15T01:00:00.000000Z', source: '수집기 실시간 호가의 매도 1호가' },
-      },
-      market_ceiling_blank_reason: null,
-    };
-    const got = parseOrderPreview(envelope(market)).data;
-    expect(got.market_ceiling).toEqual({
-      ceiling: '72100',
-      upper_limit: null,
-      at_upper: false,
-      cap_pct: 3,
-      estimate: true,
-      basis: { ask: '70000', observed_at: '2026-10-15T01:00:00.000000Z', source: '수집기 실시간 호가의 매도 1호가' },
-    });
-    const limit = parseOrderPreview(
-      envelope({ ...data, market_ceiling: null, market_ceiling_blank_reason: { code: 'NOT_APPLICABLE', text: '최대 체결가는 시장가 매수에만' } }),
-    ).data;
-    expect(limit.market_ceiling).toBeNull();
-    expect(limit.market_ceiling_blank_reason).toContain('시장가 매수에만');
-    // 682a4d5fa: 상한가에서 멈춘 최대 체결가.
-    const clamped = parseOrderPreview(envelope({ ...market, market_ceiling: { ...market.market_ceiling, ceiling: '71500', upper_limit: '71500', at_upper: true } })).data;
-    expect(clamped.market_ceiling).toMatchObject({ ceiling: '71500', upper_limit: '71500', at_upper: true });
-    expect(parseOrderPreview(envelope(data)).data.market_ceiling).toBeNull();
-    expect(orderPreviewPath({ market: 'KR', symbol: '005930', account: 'A', side: 'BUY', price: null, qty: null, order_type: 'MARKET' })).toContain('order_type=MARKET');
-  });
-
-  it('서버 칸을 그대로 옮기고 빈 칸은 그 사유 문장', () => {
-    const got = parseOrderPreview(envelope(data)).data;
-    expect(got.tick).toEqual({ size: '100', aligned: false, down: '71200', up: '71300' });
-    expect(got.band).toBeNull();
-    expect(got.band_blank_reason).toBe('직전 개장일 완료 일봉 없음');
-    expect(got.fee?.amount).toBe('106.875');
-    expect(got.broker_cash_blank_reason).toContain('집행 미기동');
-  });
-  it('토스 실거래 계좌의 증권사 한도 — 값은 그대로, 빈 칸은 그 사유 문장, 칸이 없는 옛 응답은 null', () => {
+  it('토스 실거래 계좌의 증권사 한도 — 값은 그대로, 빈 칸은 그 사유 문장', () => {
     const live = {
       ...data,
       lane: 'LIVE',
@@ -122,17 +235,68 @@ describe('주문 미리보기(ui.order_preview.v1)', () => {
     };
     const got = parseOrderPreview(envelope(live)).data;
     expect(got.broker_limits?.sellable_quantity).toBe('7');
-    expect(got.broker_limits?.price_limit).toBeNull();
     expect(got.broker_limits?.price_limit_blank_reason).toContain('HTTP 404');
     expect(rateText(got.broker_limits!.commission_rate!)).toBe('0.015%');
-    expect(parseOrderPreview(envelope(data)).data.broker_limits).toBeNull();
   });
-  it('모르는 갈래는 거부', () => {
+
+  it('서버 칸을 그대로 옮기고 빈 칸은 그 사유 문장', () => {
+    const got = parseOrderPreview(envelope(data)).data;
+    expect(got.tick).toEqual({ size: '100', aligned: true, down: '70000', up: '70000' });
+    expect(got.band).toBeNull();
+    expect(got.band_blank_reason).toBe('직전 개장일 완료 일봉 없음');
+    expect(got.fee?.amount).toBe('74');
+    expect(got.broker_cash_blank_reason).toContain('집행 미기동');
     expect(() => parseOrderPreview(envelope({ ...data, lane: 'OTHER' }))).toThrow();
   });
-  it('주소 — 가격 · 수량은 있을 때만', () => {
-    expect(orderPreviewPath({ market: 'KR', symbol: '005930', account: 'KR-1', side: 'BUY', price: null, qty: '3' })).toBe(
-      '/api/v1/instrument/order-preview?market=KR&symbol=005930&account=KR-1&side=BUY&qty=3',
+
+  it('호가 거리 · bp · 끝 0 — 서버 값의 표기만 바꾼다', () => {
+    expect(bpText(325)).toBe('3.25%');
+    expect(bpText(-40)).toBe('−0.4%');
+    expect(bpText(300)).toBe('3%');
+    expect(trimDecimal('412.5800')).toBe('412.58');
+    expect(trimDecimal('72100')).toBe('72100');
+    expect(trimDecimal('1.0000')).toBe('1');
+    const base = { ticks_capped: false, needs_confirm: true, observed_at: null, confirm_at: { bp: 300, ticks: 10 } };
+    expect(deviationText({ ...base, bp: 350, ticks: 25, basis: 'BEST_ASK', quote: '70000' })).toBe('매도 1호가 70000보다 3.5% · 25틱 위');
+    expect(deviationText({ ...base, bp: -350, ticks: 25, basis: 'BEST_ASK', quote: '70000' })).toBe('매도 1호가 70000보다 3.5% · 25틱 아래');
+    // 매도는 양수 bp = 매수 1호가 아래(바로 체결 쪽).
+    expect(deviationText({ ...base, bp: 120, ticks: 12, basis: 'BEST_BID', quote: '412.5000' })).toBe('매수 1호가 412.5보다 1.2% · 12틱 아래');
+    expect(deviationText({ ...base, bp: 0, ticks: 0, needs_confirm: false, basis: 'BEST_BID', quote: '70000' })).toBe('매수 1호가 70000 그대로');
+    expect(deviationText({ ...base, bp: 9000, ticks: 100000, ticks_capped: true, basis: 'BEST_ASK', quote: '1000' })).toContain('100000틱 이상');
+  });
+});
+
+describe('미리보기 주소(지정가만 — order_type 을 싣지 않음)', () => {
+  const base = { market: 'KR', symbol: '005930', account: 'KR-1', side: 'BUY' as const, price: null };
+  it('주 수 — 가격 · 수량은 있을 때만', () => {
+    expect(orderPreviewPath({ ...base, qty: '3' })).toBe('/api/v1/instrument/order-preview?market=KR&symbol=005930&account=KR-1&side=BUY&qty=3');
+    expect(orderPreviewPath({ ...base, basis: 'SHARES', qty: '3', price: '70000' })).toBe(
+      '/api/v1/instrument/order-preview?market=KR&symbol=005930&account=KR-1&side=BUY&price=70000&qty=3',
     );
+    expect(orderPreviewPath({ ...base, qty: null })).not.toContain('qty');
+    expect(orderPreviewPath({ ...base, qty: '3' })).not.toContain('order_type');
+  });
+  it('현금 비율 — qty_basis=CASH_PCT 와 pct_bp 만(qty 를 싣지 않음), 0 은 수량 없음', () => {
+    const got = orderPreviewPath({ ...base, price: '70000', basis: 'CASH_PCT', pct_bp: 2500, qty: '9' });
+    expect(got).toContain('qty_basis=CASH_PCT');
+    expect(got).toContain('pct_bp=2500');
+    expect(got).not.toMatch(/[?&]qty=/);
+    expect(orderPreviewPath({ ...base, basis: 'CASH_PCT', pct_bp: 0 })).not.toContain('qty_basis');
+  });
+  it('금액 — qty_basis=AMOUNT 와 amount 만', () => {
+    const got = orderPreviewPath({ ...base, price: '70000', basis: 'AMOUNT', amount: '1000000' });
+    expect(got).toContain('qty_basis=AMOUNT');
+    expect(got).toContain('amount=1000000');
+    expect(got).not.toContain('pct_bp');
+  });
+  it('매도의 로트(position_id) — 매수에는 싣지 않음', () => {
+    expect(orderPreviewPath({ ...base, side: 'SELL', basis: 'CASH_PCT', pct_bp: 10000, position_id: 'KR-1:lot-9' })).toContain('position_id=KR-1%3Alot-9');
+    expect(orderPreviewPath({ ...base, position_id: 'KR-1:lot-9' })).not.toContain('position_id');
+  });
+  it('플레이북 매수와 손절선', () => {
+    const path = orderPreviewPath({ ...base, price: '70000', qty: '1', playbook: 'PB_PULL', stop_line: '65000' });
+    expect(path).toContain('playbook=PB_PULL');
+    expect(path).toContain('stop_line=65000');
+    expect(orderPreviewPath({ ...base, playbook: 'none' })).not.toContain('playbook');
   });
 });

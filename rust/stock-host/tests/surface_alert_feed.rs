@@ -21,6 +21,11 @@
 //! US has no execution path in `support/world.rs` (its plan helper is KR-only), so US ① is not in
 //! this world; US carries ②③④ and the US earnings gap.
 //!
+//! * the desk's mute ledger (`alert_mute::record`): 000660's ④ muted — the group stays, marked;
+//!   a second repository root with a ledger file that is no database: nothing muted, one line;
+//! * no bid for the near-stop alert: the minimal deployment declares no quote tolerance and no
+//!   collector cache is written, so `sell_slots` states the cause and no line is near.
+//!
 //! Goldens: `tests/fixtures/runtime/golden/alert_feed_{kr,us}.json` (the desk's fixture reads
 //! them) — `STOCK_HOST_UPDATE_GOLDEN=1` rewrites them; review the diff by eye.
 
@@ -42,6 +47,7 @@ use stock_execution::{LotId, OrderEvent};
 use stock_host::execution::{
     CandidateCommit, CrashPoint, PositionCommit, RunLink, RunOpening, TickCommit,
 };
+use stock_host::surface_http::alert_mute::{self, Action};
 use stock_host::surface_http::blank;
 use stock_host::surface_http::briefing::NameIndex;
 use stock_host::surface_http::runtime::alert_feed;
@@ -446,6 +452,18 @@ fn fixture() -> Fixture {
     std::fs::create_dir_all(root.join("data/state")).unwrap();
     filings(&root);
     earnings(&root);
+    // C11: the desk's own mute ledger through its own writer — the open candidate 000660's ④.
+    alert_mute::record(
+        &root,
+        "KR",
+        "000660",
+        4,
+        Action::On,
+        "S-1-5-21-0-0-0-1001",
+        Some("테스트 끄기"),
+        BASE_NS - HOUR,
+    )
+    .unwrap();
     let config = RuntimeConfig {
         state_dirs: vec![world.dir.0.clone()],
         shadow_configs: vec![shadow_config(&world.dir.0)],
@@ -554,16 +572,44 @@ fn golden_alert_feed_both_markets() {
     }
     assert_eq!(kr["data"]["counts"]["HOLDING_PROTECTION"]["rows"], 3);
     let kr_gaps = gap_codes(&kr);
-    for code in [
-        "NEAR_STOP_T2_5",
-        "MUTE_C11_T2_6",
-        "NEWS_BURST_RULE",
-        "PRICE_LEVEL_C10",
-        "CANDIDATE_LISTS_T1_3",
-    ] {
+    // The near-stop alert (T2.5) and the mute (C11) are in: no gap line for either.
+    assert!(
+        !kr_gaps
+            .iter()
+            .any(|c| c == "NEAR_STOP_T2_5" || c == "MUTE_C11_T2_6"),
+        "{kr_gaps:?}"
+    );
+    for code in ["NEWS_BURST_RULE", "PRICE_LEVEL_C10", "CANDIDATE_LISTS_T1_3"] {
         assert!(kr_gaps.iter().any(|c| c == code), "{kr_gaps:?}");
     }
     assert!(!kr_gaps.iter().any(|c| c == "US_EARNINGS_SOURCE"));
+    // The muted ④ group is served, marked and counted — never dropped; ①② are never muted.
+    let filing = kr["data"]["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["kind"] == "FILING")
+        .unwrap();
+    assert_eq!(filing["muted"], true, "{filing}");
+    assert_eq!(kr["data"]["counts"]["INTEREST"]["muted"], 1);
+    assert_eq!(kr["data"]["counts"]["HOLDING_PROTECTION"]["muted"], 0);
+    // The harness places no bid (the minimal deployment has no quote tolerance and no collector
+    // cache): the near-stop line says why, nothing is near.
+    let source = |feed: &Value, name: &str| {
+        feed["data"]["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == name)
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    assert_ne!(source(&kr, "sell_slots")["status"], "OK", "{kr}");
+    assert!(
+        !kr_groups.iter().any(|(_, k, _)| k == "NEAR_STOP"),
+        "{kr_groups:?}"
+    );
+    assert_eq!(source(&kr, "alert_mutes")["status"], "OK");
 
     let us = golden("alert_feed_us", &fx, "US");
     let us_groups = groups(&us);
@@ -591,4 +637,27 @@ fn golden_alert_feed_both_markets() {
     .unwrap()
     .0;
     assert_eq!(groups(&json!({"data": again})), kr_groups);
+
+    // A mute ledger that does not read hides nothing: every group shows, one line says why.
+    let broken = fx.world.dir.0.join("repo-broken-mutes");
+    std::fs::create_dir_all(broken.join("data/state")).unwrap();
+    std::fs::write(broken.join(alert_mute::DB_FILE), b"not a database").unwrap();
+    let unread = alert_feed::feed(
+        &fx.config,
+        &NameIndex::default(),
+        &broken,
+        Some("KR"),
+        NOW_US,
+    )
+    .unwrap()
+    .0;
+    let unread = json!({"data": unread});
+    assert_eq!(source(&unread, "alert_mutes")["status"], "UNREADABLE");
+    assert!(
+        unread["data"]["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|g| g["muted"] == false)
+    );
 }

@@ -86,7 +86,8 @@ export interface PlanLadder {
   rows: PlanRow[];
   starter: PlanStarter | null;
   refusal: { code: string; text: string } | null;
-  if_active: { version: string | null; tranche_policy: string | null; rows: PlanRow[]; starter: PlanStarter | null; refusal: { code: string; text: string } | null; text: string | null } | null;
+  /** 1트랜치 판본의 '활성 시' 열 — `policy_name` = 그 사다리 정책의 사람 말(열 제목), `tranche_policy` = 정책 id(툴팁·사전용, 글자로 쓰지 않음). */
+  if_active: { version: string | null; policy_name: string | null; tranche_policy: string | null; rows: PlanRow[]; starter: PlanStarter | null; refusal: { code: string; text: string } | null; text: string | null } | null;
   /** 계획 모델(`X_MODEL` · `STARTER_LADDER` · `ONE_TRANCHE`) — 시나리오가 고정된 판본의 것. */
   model: string | null;
   /** §4-1 계획의 계획 평단·1주당 위험(기준 계좌로 잰 값) — 무효화 모델 판본만. */
@@ -442,6 +443,7 @@ function ladder(value: unknown, path: string): PlanLadder | null {
     if_active: ia
       ? {
           version: s(ia, 'version', ip),
+          policy_name: s(ia, 'policy_name', ip),
           tranche_policy: s(ia, 'tranche_policy', ip),
           rows: rows(opt(ia, 'rows'), `${ip}.rows`),
           starter: starter(opt(ia, 'starter'), `${ip}.starter`),

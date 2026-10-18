@@ -436,11 +436,39 @@ fn kr_live_breakout_one_tranche_with_the_ladder_if_active() {
     assert_eq!(ladder["rows"].as_array().unwrap().len(), 1);
     assert_eq!(ladder["rows"][0]["leg"], "MAIN");
     assert_eq!(ladder["rows"][0]["share"], "1R 전부");
-    // The "if active" column names the tranche policy, never a (retired) package version.
+    // The "if active" column names the tranche policy, never a (retired) package version: by
+    // its plain name for the title and the sentences, the id in its own field only (G1).
     assert_eq!(ladder["if_active"]["version"], Value::Null);
+    assert_eq!(ladder["if_active"]["policy_name"], STARTER_LADDER_WORDS);
     assert_eq!(
         ladder["if_active"]["tranche_policy"],
         STARTER_LADDER_POLICIES[0]
+    );
+    for text in [
+        ladder["text"].as_str().unwrap(),
+        ladder["starter_blank_reason"]["text"].as_str().unwrap(),
+        ladder["if_active"]["version_blank_reason"]["text"]
+            .as_str()
+            .unwrap(),
+    ] {
+        assert!(!text.contains(STARTER_LADDER_POLICIES[0]), "{text}");
+        assert!(text.contains(STARTER_LADDER_WORDS), "{text}");
+    }
+    for line in data["summary"].as_array().unwrap() {
+        let text = line["text"].as_str().unwrap();
+        assert!(!text.contains(STARTER_LADDER_POLICIES[0]), "{text}");
+    }
+    // The package's 1R rate (flat): the runner's function, its basis stated.
+    let rate = &data["package"]["risk_rate"];
+    assert_eq!(rate["policy_id"], "NAV_RISK_0P5PCT_V1");
+    assert_eq!(rate["rate_ppm"], 5_000);
+    assert_eq!(rate["rate_bp"], 50);
+    assert_eq!(rate["flat_bp"], 50);
+    assert_eq!(rate["setup_risk_base_ppm"], Value::Null);
+    assert_eq!(rate["basis"], RISK_RATE_BASIS);
+    assert_eq!(
+        crate::surface_http::blank::reasonless_nulls(rate),
+        Vec::<String>::new()
     );
     assert!(
         ladder["text"].as_str().unwrap().contains("1트랜치"),
@@ -1179,7 +1207,9 @@ fn the_width_rule_and_the_plan_models_are_the_runners() {
             confirm_buffer_bps: 50,
         }
     );
-    assert_eq!(risk_budget_bp(&ir(S04_130)), Some(50));
+    let flat = risk_rate(&ir(S04_130), None, MarketId::Kr).unwrap();
+    assert_eq!((flat.ppm, flat.tiers, flat.scope), (5_000, false, None));
+    assert_eq!(flat.policy_id, "NAV_RISK_0P5PCT_V1");
     assert_eq!(ppm_ratio(500_000), "0.5");
     assert_eq!(ppm_ratio(1_250_000), "1.25");
     assert_eq!(ppm_pct(80_000), "8%");

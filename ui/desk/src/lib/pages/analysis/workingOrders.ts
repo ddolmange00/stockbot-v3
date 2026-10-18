@@ -6,6 +6,7 @@
  * 지정가 주문만 · 바뀐 것이 있음)은 러너 규칙을 보내기 전에 말해 주는 것일 뿐 — 러너와 서버 입구가 다시 거른다.
  */
 import type { OrderFields } from '../../data/commands';
+import { SEND_CONFIRM_DEVIATION } from './orderTicket';
 import type { BookRow } from '../../data/runtime';
 
 export interface WorkingOrder {
@@ -100,6 +101,9 @@ export function modifyFieldsOf(
   limitText: string,
   band: { upper: string; lower: string } | null = null,
 ): { ok: true; fields: OrderFields; cut: boolean } | { ok: false; why: string } {
+  // 지정가만(T2.6): 정정 = 원주문 취소 뒤 같은 방식의 새 주문 — 장부의 옛 시장가 주문(T2.6 전)을 정정하면 시장가가 새로 나가므로
+  // 어떤 칸도 정정하지 않는다(취소한 뒤 주문 창에서 지정가로). 장부가 시장가라고 적은 것은 그대로 보인다.
+  if (o.order_kind !== 'LIMIT') return { ok: false, why: MARKET_MODIFY_WHY };
   const qty = qtyText.trim();
   const limit = limitText.trim();
   const fields: OrderFields = {};
@@ -113,7 +117,6 @@ export function modifyFieldsOf(
     fields.qty = qty;
   }
   if (limit !== '' && !(o.limit_price !== null && /^\d+(\.\d+)?$/.test(limit) && same(limit, o.limit_price))) {
-    if (o.order_kind !== 'LIMIT') return { ok: false, why: '시장가 주문은 가격을 정정하지 않음' };
     if (!/^\d+(\.\d+)?$/.test(limit) || Number(limit) <= 0) return { ok: false, why: '새 지정가 — 0보다 큰 수' };
     // 오늘 가격 제한폭 밖이면 새 주문이 거부돼 원주문만 사라진다 — 보내기 전에.
     if (band && Number(limit) > Number(band.upper)) return { ok: false, why: `새 지정가가 오늘 상한가(${band.upper}) 위 — 새 주문이 거부돼 원주문만 사라진다` };
@@ -125,4 +128,23 @@ export function modifyFieldsOf(
   }
   const cut = fields.qty !== undefined && o.qty !== null && Number(fields.qty) < Number(o.qty);
   return { ok: true, fields, cut };
+}
+
+/** 옛 시장가 주문(T2.6 전, 장부 그대로)을 정정하려 할 때의 한 줄. */
+export const MARKET_MODIFY_WHY = '시장가 주문(지정가만 받기 전에 낸 것)은 정정하지 않음 — 정정은 같은 방식의 새 주문이라 시장가가 다시 나간다: 취소한 뒤 주문 창에서 지정가로';
+
+/**
+ * 정정 명령의 칸 — 바뀐 칸(`modifyFieldsOf`)에 금액 재확인과 호가 거리 확인을 더한다. 호가 거리 확인(`confirm_deviation: true`)은 사람이
+ * 체크했을 때만, 그리고 주문 창과 같은 스위치 하나(`SEND_CONFIRM_DEVIATION`)가 켜졌을 때만 싣는다.
+ */
+export function modifyPayload(
+  fields: OrderFields,
+  confirm: { highValue: boolean; deviation: boolean },
+  sendConfirmDeviation: boolean = SEND_CONFIRM_DEVIATION,
+): OrderFields {
+  return {
+    ...fields,
+    ...(confirm.highValue ? { confirm_high_value: true as const } : {}),
+    ...(sendConfirmDeviation && confirm.deviation ? { confirm_deviation: true as const } : {}),
+  };
 }
