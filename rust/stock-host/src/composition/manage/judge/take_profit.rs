@@ -142,6 +142,17 @@ fn atr_share(atr: Price, ppm: i64, up: bool) -> Option<i128> {
     })
 }
 
+/// The near-stop price of the stop line `stop` (module doc, "The rest band"): `stop +
+/// ⌈NEAR_STOP_DISARM_ATR_PPM × atr / 10⁶⌉` on the lot's D1 ATR14 at entry `atr`; `None` without
+/// an entry ATR on the stop's grid (the touch fallback disarms nothing). The desk's near-stop
+/// alert reads this through `sell_slot`.
+pub fn near_stop_price(stop: Price, atr: Option<Price>) -> Option<Price> {
+    let atr = atr.filter(|atr| atr.scale() == stop.scale() && atr.raw() > 0)?;
+    let disarm = atr_share(atr, NEAR_STOP_DISARM_ATR_PPM, true)?;
+    let raw = i64::try_from(i128::from(stop.raw()) + disarm).ok()?;
+    Price::new(raw, stop.scale()).ok()
+}
+
 /// The rest band of a take-profit at `line` whose shares' nearer stop line is `stop`, on the lot's
 /// D1 ATR14 at entry `atr` (module doc, "The rest band"): the band on the entry ATR when it is on
 /// the line's grid and positive, else band 0 — the touch rule, no near-stop disarm. Never `None`:
@@ -164,11 +175,7 @@ pub fn tp_window(line: Price, stop: Option<Price>, atr: Option<Price>) -> TpWind
     };
     let near_stop = stop
         .filter(|stop| stop.scale() == line.scale())
-        .and_then(|stop| {
-            let disarm = atr_share(atr, NEAR_STOP_DISARM_ATR_PPM, true)?;
-            let raw = i64::try_from(i128::from(stop.raw()) + disarm).ok()?;
-            Price::new(raw, stop.scale()).ok()
-        });
+        .and_then(|stop| near_stop_price(stop, Some(atr)));
     TpWindow {
         rest_from,
         near_stop,

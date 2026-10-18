@@ -682,7 +682,8 @@ pub use sidecar::{
 pub use view::{FREEZE_CLEAR, FREEZE_FROZEN, FREEZE_MACHINE, LotFreeze, LotTraces, Trace};
 // T2.5: a take-profit's rest band, one declaration the desk's `sell_slot` reads too.
 pub use judge::{
-    BandBasis, NEAR_STOP_DISARM_ATR_PPM, TP_ARM_ATR_PPM, TpWindow, nearer_stop, tp_window,
+    BandBasis, NEAR_STOP_DISARM_ATR_PPM, TP_ARM_ATR_PPM, TpWindow, near_stop_price, nearer_stop,
+    tp_window,
 };
 
 // ── constants ────────────────────────────────────────────────────────────────
