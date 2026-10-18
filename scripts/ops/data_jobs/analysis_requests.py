@@ -399,8 +399,9 @@ def us_analyzer(
                                       observe_dir=observe_dir, receipt=receipt),
             label=f"[{JOB}] US:{symbol} company-us", timeout=batch.US_ASSEMBLE_TIMEOUT_SECONDS, log=log,
         )
-        rows, why = batch.read_us_receipt(receipt)
-        identity, reason = (None, f"{why} (exit {assembled})") if why else batch.us_outcome(rows.get(symbol))
+        # A receipt cut off before this name's row is `시간 초과/중단(<exit>)`: the request FAILED
+        # with that reason, and the desk may ask again.
+        identity, reason, _cut_off = batch.us_answer(batch.read_us_receipt(receipt), symbol, assembled)
         if identity is None:
             raise AnalysisNotStored(f"미장 분석 문서를 저장하지 못함 — company-us {reason}"[:300])
         return identity["analysis_id"]

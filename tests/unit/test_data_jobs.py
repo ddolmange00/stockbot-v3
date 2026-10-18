@@ -1280,6 +1280,16 @@ def test_company_analysis_refreshes_the_current_population_within_the_daily_budg
     assert "candidates_file" not in text
 
 
+def _receipt(rows: list[dict], *, done: bool = True, failed: int = 0) -> str:
+    """A ``company-us --json`` receipt as ``company_us/receipt.rs`` writes it: JSON lines — a start
+    line, one row a ticker, a ``done`` line only when the batch ran through."""
+    lines = [{"kind": "start", "schema": "company_us_receipt.v2", "cutoff_ns": 1, "mode": "commit"}]
+    lines += [{**row, "kind": "document"} for row in rows]
+    if done:
+        lines.append({"kind": "done", "documents": len(rows), "failed": failed})
+    return "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines)
+
+
 def _us_steps(batches: list[list[str]], fetched: list[tuple[list[str], int]] | None = None):
     """Stand-ins for the US batch's two steps: the pre-fetch records its names, the assembler its
     names and writes a receipt that stores every document (``company-us --json`` rows)."""
@@ -1295,7 +1305,7 @@ def _us_steps(batches: list[list[str]], fetched: list[tuple[list[str], int]] | N
         rows = [{"symbol": s, "analysis_id": f"analysis_{s.lower()}", "evidence_set_id": f"evidence_{s.lower()}",
                  "analysis_revision": "company_analysis:stock_analysis.company_us.v1",
                  "pit_cutoff": "2026-09-28T14:00:01+00:00", "written": "added"} for s in symbols]  # fmt: skip
-        receipt.write_text(json.dumps({"mode": "commit", "documents": rows, "failed": 0}), encoding="utf-8")
+        receipt.write_text(_receipt(rows), encoding="utf-8")
         return 0
 
     return prefetch, assemble
@@ -1403,9 +1413,8 @@ def test_company_analysis_us_batch_closes_each_job_from_the_assembler_receipt(tm
     seen: dict[str, object] = {}
     stale = state / "company_analysis" / "us_batch.receipt.json"
     stale.parent.mkdir(parents=True)
-    stale.write_text(json.dumps({"documents": [{"symbol": "META", "written": "added", "analysis_id": "old",
-                                                "analysis_revision": "r", "evidence_set_id": "e"}]}),
-                     encoding="utf-8")  # fmt: skip
+    stale.write_text(_receipt([{"symbol": "META", "written": "added", "analysis_id": "old",
+                                "analysis_revision": "r", "evidence_set_id": "e"}]), encoding="utf-8")  # fmt: skip
 
     def prefetch(symbols_file: Path, names: int) -> int:
         seen["fetch"] = (symbols_file.read_text(encoding="utf-8"), names)
@@ -1426,7 +1435,7 @@ def test_company_analysis_us_batch_closes_each_job_from_the_assembler_receipt(tm
              "written": "not stored: not assembled us_research.capital_quality"},
             {"symbol": "TSLA", "error": "invalid lake data: sec_facts"},
         ]  # META: no row  # fmt: skip
-        receipt.write_text(json.dumps({"mode": "commit", "documents": rows, "failed": 1}), encoding="utf-8")
+        receipt.write_text(_receipt(rows, failed=1), encoding="utf-8")
         return 3
 
     lines: list[str] = []
@@ -1453,7 +1462,46 @@ def test_company_analysis_us_batch_closes_each_job_from_the_assembler_receipt(tm
     assert all(store.load(ids[s]).status is AnalyzeSymbolJobStatus.FAILED for s in details)
 
 
-def test_company_analysis_us_batch_without_a_receipt_fails_every_job_with_the_exit(tmp_path):
+def test_company_analysis_us_batch_cut_off_keeps_the_rows_written_and_fails_the_rest_as_interrupted(tmp_path):
+    """Lead 2026-10-18: the assembler writes its receipt row by row. A receipt without its ``done``
+    line (the 1800 s bound, a crash): every row written stands (stored → SUCCEEDED, an answer →
+    FAILED with it), each name without a row → FAILED ``시간 초과/중단(<exit>)`` = interrupted; a
+    line cut by the kill is skipped and said."""
+    from stockbot.analysis.analyze_symbol_jobs import AnalyzeSymbolJobStatus, AnalyzeSymbolJobStore
+
+    module = _load("company_analysis")
+    state = tmp_path / "state"
+    now = datetime(2026, 10, 18, 13, 0, tzinfo=UTC)
+    ids = _us_jobs(module, state, now, ("AAPL", "TSLA", "MSFT", "NVDA"))
+    store = AnalyzeSymbolJobStore(state)
+
+    def assemble(_symbols_file: Path, receipt: Path) -> int:
+        rows = [{"symbol": "AAPL", "analysis_id": "analysis_a", "analysis_revision": "r",
+                 "evidence_set_id": "e", "written": "added"},
+                {"symbol": "TSLA", "error": "invalid lake data: sec_facts"}]  # fmt: skip
+        cut_line = '{"kind": "document", "symbol": "MS'
+        receipt.write_text(_receipt(rows, done=False) + cut_line, encoding="utf-8")
+        return -1  # run_step's time-out
+
+    lines: list[str] = []
+    batch = module.run_us_batch(
+        list(ids.values()), store=store, state_dir=state, observe_dir=tmp_path / "observe",
+        prefetch=lambda _f, _n: 0, assemble=assemble, log=lines.append, clock=lambda: now,
+    )
+    assert batch == module.UsBatch(succeeded=1, failed=3, prefetch_exit=0, assemble_exit=-1, interrupted=2)
+    assert store.load(ids["AAPL"]).status is AnalyzeSymbolJobStatus.SUCCEEDED
+    assert store.load(ids["TSLA"]).detail == "ANALYSIS_FAILED: company-us invalid lake data: sec_facts"
+    for symbol in ("MSFT", "NVDA"):
+        job = store.load(ids[symbol])
+        assert job.status is AnalyzeSymbolJobStatus.FAILED
+        assert job.detail == "ANALYSIS_FAILED: company-us 시간 초과/중단(-1)"
+        assert module.is_interrupted(job)
+    assert not module.is_interrupted(store.load(ids["TSLA"]))  # an answer, not an interruption
+    assert any("1 receipt lines unreadable" in line for line in lines)
+    assert any("no done line (exit -1): 2 of 4 names answered" in line for line in lines)
+
+
+def test_company_analysis_us_batch_without_a_receipt_is_interrupted(tmp_path):
     from stockbot.analysis.analyze_symbol_jobs import AnalyzeSymbolJobStatus, AnalyzeSymbolJobStore
 
     module = _load("company_analysis")
@@ -1466,20 +1514,116 @@ def test_company_analysis_us_batch_without_a_receipt_fails_every_job_with_the_ex
         list(ids.values()), store=store, state_dir=state, observe_dir=tmp_path / "observe",
         prefetch=lambda _f, _n: 2, assemble=lambda _f, _r: 1, log=lines.append, clock=lambda: now,
     )
-    assert batch == module.UsBatch(succeeded=0, failed=2, prefetch_exit=2, assemble_exit=1)
+    assert batch == module.UsBatch(succeeded=0, failed=2, prefetch_exit=2, assemble_exit=1, interrupted=2)
     assert batch.prefetch_failed  # the pre-fetch did not run: said, and the job exit is 2
     assert any("pre-fetch did not run through (exit 2)" in line for line in lines)
     for request_id in ids.values():
         job = store.load(request_id)
         assert job.status is AnalyzeSymbolJobStatus.FAILED
-        assert job.detail == "ANALYSIS_FAILED: company-us wrote no receipt (exit 1)"
-    # Terminal jobs are not started again: nothing to assemble, no step runs.
+        assert job.detail == "ANALYSIS_FAILED: company-us 시간 초과/중단(1)"
+
+    # Terminal jobs are not started again: nothing to assemble, no step runs (the retry is a new
+    # attempt id the planner makes — the test after this one).
     def never(*_args):
         raise AssertionError("a step ran for terminal jobs")
 
     again = module.run_us_batch(list(ids.values()), store=store, state_dir=state, observe_dir=tmp_path / "observe",
                                 prefetch=never, assemble=never, log=lines.append, clock=lambda: now)  # fmt: skip
     assert again == module.UsBatch(succeeded=0, failed=2, prefetch_exit=None, assemble_exit=None)
+
+
+def test_company_analysis_us_interrupted_names_are_asked_for_again_the_same_day(tmp_path):
+    """The planner's side: an interrupted attempt is not the day's answer — the next attempt id
+    (``-a2``, ``-a3`` before the date, so the day's budget counts it), at most three a day; today's
+    interrupted names (any actor) come first; an answer (SUCCEEDED, or FAILED with a reason) ends
+    the day for that name."""
+    from stockbot.analysis.analyze_symbol_jobs import AnalyzeSymbolJobStore, submit_analyze_symbol
+
+    module = _load("company_analysis")
+    state = tmp_path / "state"
+    now = datetime(2026, 10, 18, 13, 0, tzinfo=UTC)  # New York 09:00, trading date 2026-10-18
+    day = "2026-10-18"
+    store = AnalyzeSymbolJobStore(state)
+    assert module.request_id_for("US", "BRK.B", day, 2) == "data-analyze-us-BRK_B-a2-20261018"
+
+    def close(request_id: str, *, detail: str | None = None, at: datetime = now) -> None:
+        store.start(request_id, started_at=at.isoformat())
+        if detail is None:
+            store.succeed(request_id, completed_at=at.isoformat(), analysis_id="a", analysis_revision="r",
+                          evidence_set_id="e", surface_snapshot="s")  # fmt: skip
+        else:
+            store.fail(request_id, completed_at=at.isoformat(), detail=detail)
+
+    def submit(symbol: str, request_id: str, actor: str = "data_jobs") -> str:
+        return submit_analyze_symbol(state, symbol=symbol, fallback_name=symbol, actor=actor, market="US",
+                                     request_id=request_id, requested_at=now.isoformat()).request_id  # fmt: skip
+
+    cut = "ANALYSIS_FAILED: company-us 시간 초과/중단(-1)"
+    # MSFT: interrupted once → its next attempt is -a2, not created yet.
+    close(submit("MSFT", module.request_id_for("US", "MSFT", day)), detail=cut)
+    assert module.todays_request(store, "US", "MSFT", day) == ("data-analyze-us-MSFT-a2-20261018", None)
+    # NVDA: interrupted three times → the third attempt is final for today.
+    for attempt in (1, 2, 3):
+        close(submit("NVDA", module.request_id_for("US", "NVDA", day, attempt)), detail=cut)
+    final_id, final = module.todays_request(store, "US", "NVDA", day)
+    assert final_id == "data-analyze-us-NVDA-a3-20261018" and final is not None and module.is_interrupted(final)
+    # TSLA: an answer (FAILED with its reason) ends the day; AAPL: stored.
+    close(submit("TSLA", module.request_id_for("US", "TSLA", day)), detail="ANALYSIS_FAILED: company-us x")
+    close(submit("AAPL", module.request_id_for("US", "AAPL", day)))
+    assert module.todays_request(store, "US", "TSLA", day)[0] == "data-analyze-us-TSLA-20261018"
+    assert module.todays_request(store, "US", "AAPL", day)[0] == "data-analyze-us-AAPL-20261018"
+    # A desk job interrupted today, and one interrupted yesterday (not today's).
+    close(submit("AMD", "desk-amd-1", actor="desk"), detail=cut, at=now + timedelta(minutes=1))
+    close(submit("INTC", "desk-intc-1", actor="desk"), detail=cut, at=now - timedelta(days=1))
+    jobs = store.load_all().jobs
+    assert module.interrupted_today(jobs, "US", day) == ["MSFT", "NVDA", "AMD"]
+    assert module.interrupted_today(jobs, "KR", day) == []
+    # Every attempt is a run of the day in the budget count (MSFT 1 + NVDA 3 + TSLA 1 + AAPL 1).
+    assert module.refresh_runs_today(state, "US", day) == 6
+
+
+def test_company_analysis_us_run_after_a_cut_off_asks_for_the_unanswered_names_first(in_process):
+    """main(): the run cut off stores what it answered; the next run the same day asks for the
+    names without a row first, under their -a2 attempt, and stores them."""
+    from stockbot.analysis.analyze_symbol_jobs import AnalyzeSymbolJobStatus, AnalyzeSymbolJobStore
+    from stockbot.shared.paths import watchlist_path
+    from stockbot.shared.watchlist import WatchlistCurationStore, add_registration
+
+    module = _load("company_analysis")
+    state = in_process / "state"
+    records: dict = {}
+    for symbol in ("AAPL", "MSFT", "NVDA"):
+        records = add_registration(records, symbol, "manual", "test", on_date="2026-09-25")
+    WatchlistCurationStore(watchlist_path(state)).save(records)
+    env = _env_file(in_process / "trade.env", {
+        "DATA_STATE_DIR": str(state), "DATA_OBSERVE_DIR": str(in_process / "observe"),
+        "US_DATA_STATE_DIR": str(state), "US_DATA_OBSERVE_DIR": str(in_process / "us_observe"),
+    })
+    batches: list[list[str]] = []
+
+    def cut_after_first(symbols_file: Path, receipt: Path) -> int:
+        symbols = symbols_file.read_text(encoding="utf-8").split()
+        batches.append(symbols)
+        row = {"symbol": symbols[0], "analysis_id": "analysis_1", "analysis_revision": "r",
+               "evidence_set_id": "e", "written": "added"}  # fmt: skip
+        receipt.write_text(_receipt([row], done=False), encoding="utf-8")
+        return -1
+
+    argv = ["--market", "US", "--cwd", str(in_process), "--env-file", str(env), "--limit", "3"]
+    now = datetime(2026, 9, 28, 14, 0, tzinfo=UTC)
+    assert module.main(argv, now=now, prefetch=lambda _f, _n: 0, assemble=cut_after_first) == _common.EXIT_PROVIDER
+    first, *unanswered = batches[0]
+    store = AnalyzeSymbolJobStore(state)
+    assert store.load(module.request_id_for("US", first, "2026-09-28")).status is AnalyzeSymbolJobStatus.SUCCEEDED
+    later_batches: list[list[str]] = []
+    prefetch, assemble = _us_steps(later_batches)
+    assert module.main(argv, now=now + timedelta(hours=1), prefetch=prefetch, assemble=assemble) == 0
+    assert len(later_batches) == 1 and sorted(later_batches[0]) == sorted(unanswered)
+    for symbol in unanswered:
+        job = store.load(module.request_id_for("US", symbol, "2026-09-28", 2))
+        assert job is not None and job.status is AnalyzeSymbolJobStatus.SUCCEEDED
+    log = next((state / "logs" / "company_analysis").glob("*.log")).read_text(encoding="utf-8")
+    assert "retried=2 interrupted=0" in log and "interrupted=2" in log
 
 
 def test_company_analysis_us_steps_run_the_ownership_prefetch_then_the_assembler(tmp_path, monkeypatch):
@@ -1812,7 +1956,8 @@ def test_analysis_requests_record_the_failure_reason_once(in_process):
 def test_analysis_requests_us_runs_the_prefetch_then_the_assembler_for_one_name(tmp_path, monkeypatch):
     """T4.1-B: a US request = the batch job's two steps for that name — ``ownership.py --symbol <S>
     --fetch-only``, then ``stock-analysis company-us --symbol <S>``; the receipt row's analysis id is the
-    answer, any other row is the request's reason; no assembler installed = Unavailable."""
+    answer, any other row is the request's reason, a receipt cut off before the row is
+    ``시간 초과/중단(<exit>)``; no assembler installed = Unavailable."""
     from stockbot.shared.utils.env_loader import Settings
 
     module = _load("analysis_requests")
@@ -1824,7 +1969,10 @@ def test_analysis_requests_us_runs_the_prefetch_then_the_assembler_for_one_name(
         if command[1] == "company-us":
             symbol = command[command.index("--symbol") + 1]
             receipt = Path(command[command.index("--json") + 1])
-            receipt.write_text(json.dumps({"documents": [rows[symbol]]}), encoding="utf-8")
+            if symbol not in rows:  # killed before the row (as run_step's time-out)
+                receipt.write_text(_receipt([], done=False), encoding="utf-8")
+                raise subprocess.TimeoutExpired(command, 1)
+            receipt.write_text(_receipt([rows[symbol]]), encoding="utf-8")
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
@@ -1845,6 +1993,9 @@ def test_analysis_requests_us_runs_the_prefetch_then_the_assembler_for_one_name(
     assert refused.value.desk_reason == (
         "미장 분석 문서를 저장하지 못함 — company-us refused: company-us INTC: the store refused the document (x)"
     )
+    with pytest.raises(module.AnalysisNotStored) as cut:
+        analyze("US", "AMD", _NOW)
+    assert cut.value.desk_reason == "미장 분석 문서를 저장하지 못함 — company-us 시간 초과/중단(-1)"
     build = module.live_analyzer_for(Settings({}, source="test"), None, lines.append,
                                      compute_bin=tmp_path / "absent.exe", env_file="env/x.env")  # fmt: skip
     with pytest.raises(module.Unavailable, match="조립기"):

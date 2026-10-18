@@ -37,6 +37,7 @@ pub mod identity;
 pub mod news;
 pub mod ownership;
 pub mod price;
+pub mod receipt;
 pub mod research;
 pub mod sec_list;
 pub mod sector_official;
