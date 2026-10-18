@@ -1247,9 +1247,9 @@ fn a_candidate_pinned_to_another_version_keeps_its_own_plan() {
     // The gap names the other pin in words; the versions themselves sit only in
     // the package fields (bb58c71dd, the e2e5b7c4e sentence rule).
     assert!(
-        data["gaps"].as_array().unwrap().iter().any(|g| g["field"]
-            == "coordinates"
-            && !g["reason"].as_str().unwrap().contains("1.1.0")),
+        data["gaps"].as_array().unwrap().iter().any(
+            |g| g["field"] == "coordinates" && !g["reason"].as_str().unwrap().contains("1.1.0")
+        ),
         "{:#}",
         data["gaps"]
     );
