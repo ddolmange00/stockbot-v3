@@ -522,6 +522,30 @@ fn the_document_stage_feeds_the_component_and_names_what_it_lacks() {
         "{:?}",
         built.blank_reason
     );
+    // A past cutoff is judged by what was known then: the read four days before it (not the later,
+    // shallow one made after it), its age measured against that cutoff — not stale, whatever the
+    // wall clock says.
+    let earlier = FilerRow {
+        read_at_ns: at("2026-04-01T00:00:00Z"),
+        ..filer.clone()
+    };
+    let later = FilerRow {
+        read_at_ns: at("2026-05-01T23:00:00Z"),
+        covered_from: None,
+        history_complete: false,
+        ..filer.clone()
+    };
+    let mut reader = PrimaryReader::new(&lake.0);
+    let past = assemble(
+        cik,
+        at("2026-04-05T00:00:00Z"),
+        "2026-04-05T00:00:00+00:00",
+        &rows,
+        &[earlier, later],
+        |cik, f| read_primary(&mut reader, cik, f),
+    );
+    assert_eq!(past.health, "LIVE", "{:?}", past.blank_reason);
+    assert_eq!(past.coverage, Some(0.25));
     // No list read by the cutoff: unknown, not empty — nothing is asked for.
     let mut asked = 0;
     let unknown = assemble(cik, cutoff, pit, &rows, &[], |_, _| {
