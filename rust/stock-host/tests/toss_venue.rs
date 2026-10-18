@@ -5036,3 +5036,228 @@ fn the_backup_stop_stays_at_the_structural_stop_whatever_the_tp1_guard() {
     assert_eq!(moved.trigger.raw(), 9_700, "the structural stop's trigger");
     assert_eq!(moved.quantity.raw(), 50);
 }
+
+// ── T2.4: a live execd reset, OFF, and the protective sell (lead 10-18) ────
+
+/// The account's OFF evidence (declared, its ON off) as the venue reads it.
+fn off_evidence() -> stock_execution::ApprovalEvidence {
+    stock_execution::ApprovalEvidence::new(true, false, None).for_account(ACCOUNT_KR)
+}
+
+/// The protective SELL of `shares` of the world's instrument (purpose
+/// `PROTECTIVE_EXIT`), not yet sent.
+fn protective_sell(shares: i64) -> stock_execution::OrderIntent {
+    order_of(
+        &limit_plan(
+            "t24-protect",
+            "lot-1",
+            Side::Sell,
+            shares,
+            Purpose::ProtectiveExit,
+            0,
+            1,
+        ),
+        TimeInForce::Day,
+    )
+}
+
+/// T2.4: after a reset of `state\live-execd` (execd's own live orders never
+/// filled on the pair) a protective SELL while the account is OFF takes the
+/// holding from the venue's fresh broker answer bounded by the runtime's
+/// protection lots — `min(broker 100, lots 80)` = 80 as the carve-out's open
+/// quantity; a stale answer, or lots not read yet, is the named refusal
+/// `LIVE_HOLDING_UNPROVEN`. Risk-reducing only: a BUY, the ON holding, a
+/// pair whose own fills speak, or an order already sent go on the evidence
+/// unchanged.
+#[test]
+fn after_a_live_execd_reset_a_protective_sell_proves_its_holding_from_a_fresh_broker_answer() {
+    use stock_host::execution::driver::{LIVE_HOLDING_UNPROVEN, live_holding_evidence};
+    const VALID: i64 = 30_000_000_000;
+    let io = ScriptIo::new();
+    let venue = venue(&io, 10_000_000);
+    let now = WALL_NS + 1_000_000_000;
+    broker_state(&io, 100, Vec::new(), now - 1);
+    let lots = [lot("pos-1", 50, 1_000), lot("pos-2", 30, 1_000)];
+    let sell = protective_sell(80);
+    let evidence = |protection: Option<&[LiveLotProtection]>,
+                    order: &stock_execution::OrderIntent,
+                    purpose: Purpose,
+                    unsent: bool,
+                    own_filled: bool,
+                    approval: stock_execution::ApprovalEvidence,
+                    at: i64| {
+        live_holding_evidence(
+            &venue, protection, order, purpose, unsent, own_filled, approval, at, VALID,
+        )
+    };
+    // A fresh broker answer: the carve-out's open quantity is min(100, 80).
+    let proved = evidence(
+        Some(&lots),
+        &sell,
+        Purpose::ProtectiveExit,
+        true,
+        false,
+        off_evidence(),
+        now,
+    )
+    .expect("a fresh holding");
+    assert_eq!(proved.live_open_qty(), Some(qty(80)));
+    assert!(proved.live_holding());
+    // Stale: refused by name, nothing proved.
+    let stale = evidence(
+        Some(&lots),
+        &sell,
+        Purpose::ProtectiveExit,
+        true,
+        false,
+        off_evidence(),
+        now + VALID + 1,
+    )
+    .expect_err("stale");
+    assert_eq!(stale.reason, LIVE_HOLDING_UNPROVEN);
+    assert!(stale.escalate, "an operator is told");
+    // Lots not read yet: refused too.
+    let unread = evidence(
+        None,
+        &sell,
+        Purpose::ProtectiveExit,
+        true,
+        false,
+        off_evidence(),
+        now,
+    )
+    .expect_err("no lots");
+    assert_eq!(unread.reason, LIVE_HOLDING_UNPROVEN);
+    // Untouched: own fills speak, the order already went, the ON holds, a BUY.
+    for (order, purpose, unsent, own_filled, approval) in [
+        (&sell, Purpose::ProtectiveExit, true, true, off_evidence()),
+        (&sell, Purpose::ProtectiveExit, false, false, off_evidence()),
+        (
+            &sell,
+            Purpose::ProtectiveExit,
+            true,
+            false,
+            stock_execution::ApprovalEvidence::new(true, true, Some("owner"))
+                .for_account(ACCOUNT_KR),
+        ),
+    ] {
+        let kept = evidence(
+            Some(&lots),
+            order,
+            purpose,
+            unsent,
+            own_filled,
+            approval,
+            now,
+        )
+        .expect("unchanged");
+        assert_eq!(kept.live_open_qty(), None, "no evidence added");
+    }
+    let buy = order_of(
+        &limit_plan("t24-buy", "lot-1", Side::Buy, 10, Purpose::Add, 0, 2),
+        TimeInForce::Day,
+    );
+    let kept = evidence(
+        Some(&lots),
+        &buy,
+        Purpose::Add,
+        true,
+        false,
+        off_evidence(),
+        now,
+    )
+    .expect("new risk is not this path's");
+    assert_eq!(kept.live_open_qty(), None, "never new risk");
+}
+
+/// T2.4: the backup-stop ledger (`toss_backup_stops`) outlives a restart of
+/// the live execd — the scripted reset of `state\live-execd`
+/// (`deploy-20261006.ps1 -Rollback`) refuses while a row stands, so no backup
+/// row is ever discarded — and the rows seat the restarted venue, which
+/// adopts its own conditional instead of calling it an orphan.
+#[test]
+fn a_live_execd_restart_keeps_the_backup_rows_and_seats_them() {
+    let mut world = World::new();
+    let now = world.tick();
+    let row = seated_row(970, 10, now.unix_ns);
+    world
+        .execd()
+        .put_backup_stop(ACCOUNT_KR, &row, now)
+        .expect("the ledger takes the row");
+    world.restart_execd();
+    let rows = world.execd().backup_stops(ACCOUNT_KR).expect("reads");
+    let [kept] = rows.as_slice() else {
+        panic!("kept across the restart: {rows:?}")
+    };
+    assert_eq!(
+        (
+            &kept.symbol,
+            &kept.conditional_id,
+            kept.state,
+            kept.qty,
+            kept.trigger
+        ),
+        (
+            &row.symbol,
+            &row.conditional_id,
+            row.state,
+            row.qty,
+            row.trigger
+        )
+    );
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    let at = world.tick().unix_ns;
+    venue.seat_backups(rows, at);
+    broker_state(
+        &io,
+        10,
+        vec![conditional_of_ours("cond-9", 10, 970)],
+        at + 1,
+    );
+    venue.sync_backup_stops(&[lot("pos-1", 10, 1_000)], &mut ledger, at + 2);
+    assert!(
+        io.with(|s| s.conditional_creates.is_empty() && s.conditional_cancels.is_empty()),
+        "its own conditional, kept"
+    );
+    assert!(venue.status(&[], at + 2).manual_intervention.is_empty());
+}
+
+/// T2.4, the orphan path (lead 10-18: no new operator command): a venue whose
+/// ledger lost its rows finds our conditional standing on a symbol a live lot
+/// holds — `BACKUP_STOP_ORPHAN`, nothing created beside it. The operator
+/// cancels it in the Toss app; the next fresh list shows none, the
+/// escalation is withdrawn and a backup is placed from the lot's stop.
+#[test]
+fn an_orphan_cancelled_in_the_app_is_cleared_and_a_backup_placed_again() {
+    use stock_host::execution::toss_venue::backup::BACKUP_STOP_ORPHAN;
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    let lots = [lot("pos-1", 10, 1_000)];
+    venue.seat_backups(Vec::new(), WALL_NS);
+    broker_state(
+        &io,
+        10,
+        vec![conditional_of_ours("cond-old", 10, 970)],
+        WALL_NS + 1,
+    );
+    venue.sync_backup_stops(&lots, &mut ledger, WALL_NS + 2);
+    assert!(io.with(|s| s.conditional_creates.is_empty()));
+    assert!(escalated(&venue, WALL_NS + 2, BACKUP_STOP_ORPHAN));
+    // The operator cancels it in the app.
+    broker_state(&io, 10, Vec::new(), WALL_NS + 3);
+    let outcomes = venue.sync_backup_stops(&lots, &mut ledger, WALL_NS + 4);
+    assert!(
+        matches!(&outcomes[..], [BackupOutcome::Placed { .. }]),
+        "{outcomes:?}"
+    );
+    assert!(!escalated(&venue, WALL_NS + 4, BACKUP_STOP_ORPHAN));
+    let status = venue.status(&[], WALL_NS + 4);
+    assert!(
+        !status.on_blockers.contains(&"LIVE_RECONCILE_OPEN"),
+        "{:?}",
+        status.on_blockers
+    );
+}
