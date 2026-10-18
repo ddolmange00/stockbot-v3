@@ -437,6 +437,12 @@ export interface PositionRow {
   tp_lines: TpLines | null;
   tp_lines_blank_reason: string | null;
   /**
+   * 관리 프로필 · 강한 저항대 판단 · 단타 급등 · 장중 과열 봉 · 재매수 대기(FLOW-1018 §1-7 '프로필', 러너 `ManageMemory::profile_facts`,
+   * 표시 전용 — 판단은 이 칸을 읽지 않는다). 옛 서버(칸 없음) = null · 사유 null, 기록을 못 읽음 = null + 사유.
+   */
+  management: Management | null;
+  management_blank_reason: string | null;
+  /**
    * T1.7 자본 행위 재기준 알림(manage_hold_record, 최신 먼저) — 사람의 익절선이 새 기준가로 옮겨졌거나 지워짐(`HUMAN_TP_REBASED`) ·
    * 값을 못 매겨 지운 관리 기억(`PM_REBASE_MEMORY_DROPPED`). 요청형 모델(P-03 · 포트폴리오)만 — 그 밖 · 옛 서버 = null.
    */
@@ -900,6 +906,198 @@ export interface TpLines {
   why: Readonly<Record<string, string>>;
 }
 
+/** 관리 프로필(러너 `ProfileMemory`) — 단타 · 스윙, 미정(등급 없이 시작, 스윙 규칙으로 관리 — 첫 등급이 한 번 정함). */
+export interface MgmtProfile {
+  profile: 'DAY' | 'SWING';
+  /** 셋업 계열(BREAKOUT · PULLBACK · ACCUMULATION · ADVERSE_ABSORB). */
+  family: string;
+  grade: string | null;
+  /** 등급 없음의 원인(STORY_COVERAGE_LOW · STORY_NOT_SUPPLIED · STORY_RUN_STALE · STORY_NO_KNOWN_ITEM · HUMAN_LOT …). */
+  grade_cause: string | null;
+  story_ppm: number | null;
+  story_session: string | null;
+  /** FIRST_BAR · LATE · HUMAN_LOT. */
+  source: string;
+  set_at: string | null;
+  promoted_at: string | null;
+  undecided: boolean;
+  decided_at: string | null;
+  /** 첫 등급이 단타로 정해 안 나간 사다리 다리를 거둘 차례. */
+  legs_due: boolean;
+}
+
+export const BAND_VERDICTS = ['BREAKOUT', 'REJECTION', 'UNCLEAR', 'AWAY', 'UNJUDGED', 'PENDING'] as const;
+export const BAND_BASES = ['CVD', 'VOLUME', 'TOD_RVOL'] as const;
+
+/** 강한 저항대에 견준 마지막 봉(러너 `BandJudged`) — 판정과 그 확인. */
+export interface BandJudged {
+  verdict: (typeof BAND_VERDICTS)[number];
+  tf: string;
+  basis: (typeof BAND_BASES)[number] | null;
+  /** CVD(와 시간대 거래량)가 정하지 못한 까닭 — 러너 코드 그대로(쉼표로 이음, 말은 용어집 bandWhy). */
+  why: string | null;
+  bar_end: string | null;
+  close: string;
+  lo: string;
+  hi: string;
+  volume: number;
+  volume_mean: number | null;
+  cvd_delta: number | null;
+}
+
+export interface MgmtBand {
+  /** 판단 중인 띠(에피소드가 열려 있을 때). */
+  watch: { lo: string; hi: string; strength_milli: number; id: string | null; tf: string; touched_end: string | null; unclear: boolean; judged: number } | null;
+  last: BandJudged | null;
+  /** 돌파한 띠의 하단(다시 저항으로 판단하지 않음). */
+  passed: string[];
+  passed_ids: string[];
+  /** 스윙 돌파 — 손절을 올린 선. */
+  breakout_floor: string | null;
+  reject_due: boolean;
+  half_due: boolean;
+  half_taken: boolean;
+}
+
+export interface Management {
+  profile: MgmtProfile | null;
+  profile_blank_reason: string | null;
+  band: MgmtBand | null;
+  band_blank_reason: string | null;
+  day_surge: { at: string | null; close: string; prior_close: string; base: string | null; atr: string; part_taken: boolean } | null;
+  day_surge_blank_reason: string | null;
+  day_climax: { bar_end: string | null; low: string; atr: string; volume: number; expected: number; basis: string; at: string | null } | null;
+  day_climax_blank_reason: string | null;
+  rebuy: {
+    exit_price: string;
+    exit_day: string;
+    until_day: string;
+    support_lo: string | null;
+    support_hi: string | null;
+    /** SUPPORT_BAND · PROTECTED_ZONE. */
+    support_source: string | null;
+    floor: string | null;
+    grade: string;
+    band_lo: string;
+    band_hi: string;
+    armed_at: string | null;
+  } | null;
+  rebuy_blank_reason: string | null;
+}
+
+/** 러너가 기록하는 경우에만 있는 칸(없으면 빠짐) — 있으면 그 꼴. */
+function flag(o: Obj, k: string, p: string): boolean {
+  const v = opt(o, k);
+  if (v === null) return false;
+  if (typeof v !== 'boolean') fail(`${p}.${k}`, 'boolean', v);
+  return v;
+}
+
+export function parseManagement(value: unknown, path: string): Management | null {
+  if (value === undefined || value === null) return null;
+  const o = obj(value, path);
+  const why = (k: string) => strOrNull(opt(o, `${k}_blank_reason`), `${path}.${k}_blank_reason`);
+  const part = <T,>(k: string, parse: (x: Obj, p: string) => T): T | null => {
+    const v = opt(o, k);
+    return v === null ? null : parse(obj(v, `${path}.${k}`), `${path}.${k}`);
+  };
+  return {
+    profile: part('profile', (x, p) => ({
+      profile: oneOf(has(x, 'profile', p), `${p}.profile`, ['DAY', 'SWING'] as const),
+      family: str(has(x, 'family', p), `${p}.family`),
+      grade: strOrNull(opt(x, 'grade'), `${p}.grade`),
+      grade_cause: strOrNull(opt(x, 'grade_cause'), `${p}.grade_cause`),
+      story_ppm: numOrNull(opt(x, 'story_ppm'), `${p}.story_ppm`),
+      story_session: strOrNull(opt(x, 'story_session'), `${p}.story_session`),
+      source: str(has(x, 'source', p), `${p}.source`),
+      set_at: timeOrNull(opt(x, 'set_at'), `${p}.set_at`),
+      promoted_at: timeOrNull(opt(x, 'promoted_at'), `${p}.promoted_at`),
+      undecided: flag(x, 'undecided', p),
+      decided_at: timeOrNull(opt(x, 'decided_at'), `${p}.decided_at`),
+      legs_due: flag(x, 'legs_due', p),
+    })),
+    profile_blank_reason: why('profile'),
+    band: part('band', (x, p) => ({
+      watch: (() => {
+        const v = opt(x, 'watch');
+        if (v === null) return null;
+        const w = obj(v, `${p}.watch`);
+        const wp = `${p}.watch`;
+        return {
+          lo: decimal(has(w, 'lo', wp), `${wp}.lo`),
+          hi: decimal(has(w, 'hi', wp), `${wp}.hi`),
+          strength_milli: num(has(w, 'strength_milli', wp), `${wp}.strength_milli`),
+          id: strOrNull(opt(w, 'id'), `${wp}.id`),
+          tf: str(has(w, 'tf', wp), `${wp}.tf`),
+          touched_end: timeOrNull(opt(w, 'touched_end'), `${wp}.touched_end`),
+          unclear: flag(w, 'unclear', wp),
+          judged: numOrNull(opt(w, 'judged'), `${wp}.judged`) ?? 0,
+        };
+      })(),
+      last: (() => {
+        const v = opt(x, 'last');
+        if (v === null) return null;
+        const l = obj(v, `${p}.last`);
+        const lp = `${p}.last`;
+        const basis = opt(l, 'basis');
+        return {
+          verdict: oneOf(has(l, 'verdict', lp), `${lp}.verdict`, BAND_VERDICTS),
+          tf: str(has(l, 'tf', lp), `${lp}.tf`),
+          basis: basis === null ? null : oneOf(basis, `${lp}.basis`, BAND_BASES),
+          why: strOrNull(opt(l, 'why'), `${lp}.why`),
+          bar_end: timeOrNull(opt(l, 'bar_end'), `${lp}.bar_end`),
+          close: decimal(has(l, 'close', lp), `${lp}.close`),
+          lo: decimal(has(l, 'lo', lp), `${lp}.lo`),
+          hi: decimal(has(l, 'hi', lp), `${lp}.hi`),
+          volume: num(has(l, 'volume', lp), `${lp}.volume`),
+          volume_mean: numOrNull(opt(l, 'volume_mean'), `${lp}.volume_mean`),
+          cvd_delta: numOrNull(opt(l, 'cvd_delta'), `${lp}.cvd_delta`),
+        };
+      })(),
+      passed: opt(x, 'passed') === null ? [] : list(opt(x, 'passed'), `${p}.passed`, (v, vp) => decimal(v, vp)),
+      passed_ids: opt(x, 'passed_ids') === null ? [] : list(opt(x, 'passed_ids'), `${p}.passed_ids`, (v, vp) => str(v, vp)),
+      breakout_floor: decimalOrNull(opt(x, 'breakout_floor'), `${p}.breakout_floor`),
+      reject_due: flag(x, 'reject_due', p),
+      half_due: flag(x, 'half_due', p),
+      half_taken: flag(x, 'half_taken', p),
+    })),
+    band_blank_reason: why('band'),
+    day_surge: part('day_surge', (x, p) => ({
+      at: timeOrNull(opt(x, 'at'), `${p}.at`),
+      close: decimal(has(x, 'close', p), `${p}.close`),
+      prior_close: decimal(has(x, 'prior_close', p), `${p}.prior_close`),
+      base: decimalOrNull(opt(x, 'base'), `${p}.base`),
+      atr: decimal(has(x, 'atr', p), `${p}.atr`),
+      part_taken: flag(x, 'part_taken', p),
+    })),
+    day_surge_blank_reason: why('day_surge'),
+    day_climax: part('day_climax', (x, p) => ({
+      bar_end: timeOrNull(opt(x, 'bar_end'), `${p}.bar_end`),
+      low: decimal(has(x, 'low', p), `${p}.low`),
+      atr: decimal(has(x, 'atr', p), `${p}.atr`),
+      volume: num(has(x, 'volume', p), `${p}.volume`),
+      expected: num(has(x, 'expected', p), `${p}.expected`),
+      basis: str(has(x, 'basis', p), `${p}.basis`),
+      at: timeOrNull(opt(x, 'at'), `${p}.at`),
+    })),
+    day_climax_blank_reason: why('day_climax'),
+    rebuy: part('rebuy', (x, p) => ({
+      exit_price: decimal(has(x, 'exit_price', p), `${p}.exit_price`),
+      exit_day: str(has(x, 'exit_day', p), `${p}.exit_day`),
+      until_day: str(has(x, 'until_day', p), `${p}.until_day`),
+      support_lo: decimalOrNull(opt(x, 'support_lo'), `${p}.support_lo`),
+      support_hi: decimalOrNull(opt(x, 'support_hi'), `${p}.support_hi`),
+      support_source: strOrNull(opt(x, 'support_source'), `${p}.support_source`),
+      floor: decimalOrNull(opt(x, 'floor'), `${p}.floor`),
+      grade: str(has(x, 'grade', p), `${p}.grade`),
+      band_lo: decimal(has(x, 'band_lo', p), `${p}.band_lo`),
+      band_hi: decimal(has(x, 'band_hi', p), `${p}.band_hi`),
+      armed_at: timeOrNull(opt(x, 'armed_at'), `${p}.armed_at`),
+    })),
+    rebuy_blank_reason: why('rebuy'),
+  };
+}
+
 export function parseTp1Guard(value: unknown, path: string): Tp1Guard | null {
   if (value === undefined || value === null) return null;
   const o = obj(value, path);
@@ -954,6 +1152,8 @@ export function parsePositionRow(value: unknown, path: string): PositionRow {
     tp1_guard_blank_reason: strOrNull(opt(o, 'tp1_guard_blank_reason') ?? null, `${path}.tp1_guard_blank_reason`),
     tp_lines: parseTpLines(opt(o, 'tp_lines'), `${path}.tp_lines`),
     tp_lines_blank_reason: strOrNull(opt(o, 'tp_lines_blank_reason') ?? null, `${path}.tp_lines_blank_reason`),
+    management: parseManagement(opt(o, 'management'), `${path}.management`),
+    management_blank_reason: strOrNull(opt(o, 'management_blank_reason'), `${path}.management_blank_reason`),
     rebase_notes: (() => {
       const v = opt(o, 'rebase_notes');
       return v === undefined || v === null ? null : list(v, `${path}.rebase_notes`, parseRebaseNote);

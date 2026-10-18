@@ -1040,9 +1040,93 @@ pub fn position_row(position: &Position, read: &InstrumentMap, names: &NameIndex
     });
     if let Value::Object(map) = &mut row {
         scenario_now(map, position, held);
+        match &memory {
+            Ok(memory) => {
+                map.insert("management".into(), management_cell(memory));
+            }
+            Err(error) => {
+                map.insert("management".into(), Value::Null);
+                map.insert(
+                    "management_blank_reason".into(),
+                    blank::unjudgeable(
+                        format!("러너 관리 기록을 읽지 못함 — 관리 프로필 · 저항대 판단을 보일 수 없음: {error}"),
+                        "runtime.sqlite position_state sidecar_json",
+                        "기록 해석 실패",
+                    ),
+                );
+            }
+        }
     }
     reason_position(&mut row, position, memory.as_ref().err());
     row
+}
+
+/// FLOW-1018 §1-7 '구현 10-18 — 프로필' (T1): the lot's management profile (단타 · 스윙 · 미정), its
+/// strong-band judgment (the band watched, the latest bar judged with its verdict and
+/// confirmation), the day surge, the day climax and the rebuy watch — as the runner keeps them,
+/// read through its own accessor (`ManageMemory::profile_facts`, display only: no decision reads
+/// this cell). Shown as the desk shows every runner value: prices as decimal strings, instants
+/// RFC 3339 (`<key>_ns` → `<key>`), sessions `YYYY-MM-DD`; a part the lot does not have is null
+/// with its reason (a part the runner records only in some cases is left out, as the runner leaves
+/// it out).
+fn management_cell(memory: &ManageMemory) -> Value {
+    management_of(memory.profile_facts())
+}
+
+/// [`management_cell`] of the accessor's document `facts`.
+fn management_of(facts: Value) -> Value {
+    fn shown(value: Value) -> Value {
+        match value {
+            Value::Object(map) => {
+                // A `Fixed` (`{raw, scale}`) is a decimal string.
+                if map.len() == 2
+                    && let (Some(raw), Some(scale)) = (
+                        map.get("raw").and_then(Value::as_i64),
+                        map.get("scale").and_then(Value::as_i64),
+                    )
+                {
+                    return Value::String(read::decimal(raw, scale));
+                }
+                let mut out = Map::new();
+                for (key, child) in map {
+                    if let Some(stem) = key.strip_suffix("_ns") {
+                        out.insert(stem.to_string(), at_value(child.as_i64()));
+                    } else if matches!(key.as_str(), "exit_day" | "until_day" | "story_session") {
+                        let day = child.as_i64().map_or(Value::Null, |d| {
+                            Value::String(format!(
+                                "{:04}-{:02}-{:02}",
+                                d / 10_000,
+                                d / 100 % 100,
+                                d % 100
+                            ))
+                        });
+                        out.insert(key, day);
+                    } else {
+                        out.insert(key, shown(child));
+                    }
+                }
+                Value::Object(out)
+            }
+            Value::Array(items) => Value::Array(items.into_iter().map(shown).collect()),
+            other => other,
+        }
+    }
+    let mut cell = shown(facts);
+    blank::reason_nulls(&mut cell, |key| {
+        blank::not_applicable(match key {
+            "profile" => {
+                "관리 프로필 없음 — 첫 판단 봉 전이거나 플레이북 로트가 아님(사람 로트 · 이전 판의 로트)"
+            }
+            "band" => "강한 저항대 판단 기록 없음 — 아직 닿은 강한 띠가 없음",
+            "day_surge" => {
+                "급등 기록 없음 — 단타 로트만, 장중 종가가 전일 종가 + 일봉 ATR 두 배를 넘은 적 없음"
+            }
+            "day_climax" => "장중 과열 봉 기록 없음 — 단타 로트만",
+            "rebuy" => "재매수 대기 없음 — 스윙 로트가 강한 띠 거부로 익절한 뒤에만(등급 S · A)",
+            _ => "러너가 이 칸을 기록하지 않음",
+        })
+    });
+    cell
 }
 
 /// The runner's management memory as stored (`sidecar`, the desk's raw view), each blank with
@@ -4245,6 +4329,44 @@ pub fn no_trade(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The management cell: `Fixed` as decimals, `_ns` as instants, sessions as dates, nested
+    /// arrays read too, and a part the lot has not got null with its reason.
+    #[test]
+    fn management_cell_reads_as_the_desk_reads() {
+        let price = |raw: i64| json!({"raw": raw, "scale": 2});
+        let cell = management_of(json!({
+            "profile": {"profile": "DAY", "family": "BREAKOUT", "grade": "B", "story_session": 20261016,
+                        "source": "FIRST_BAR", "set_at_ns": 1_760_000_000_000_000_000_i64},
+            "band": {"watch": {"lo": price(71_250), "hi": price(72_000), "strength_milli": 850,
+                               "tf": "M15", "touched_end_ns": 1_760_000_000_000_000_000_i64, "judged": 2},
+                     "last": {"verdict": "UNCLEAR", "tf": "M15", "basis": "TOD_RVOL",
+                              "bar_end_ns": 1_760_000_900_000_000_000_i64, "close": price(71_900),
+                              "lo": price(71_250), "hi": price(72_000), "volume": 1200, "volume_mean": 900},
+                     "passed": [price(70_000)]},
+            "day_surge": null,
+            "day_climax": null,
+            "rebuy": {"exit_price": price(80_000), "exit_day": 20261016, "until_day": 20261023,
+                      "grade": "A", "band_lo": price(79_000), "band_hi": price(80_500),
+                      "armed_at_ns": 1_760_000_000_000_000_000_i64},
+        }));
+        assert_eq!(cell["profile"]["story_session"], "2026-10-16");
+        assert!(cell["profile"]["set_at"].is_string(), "{cell}");
+        assert!(cell["profile"].get("set_at_ns").is_none());
+        assert_eq!(cell["band"]["watch"]["lo"], "712.50");
+        assert_eq!(cell["band"]["last"]["close"], "719.00");
+        assert_eq!(cell["band"]["last"]["basis"], "TOD_RVOL");
+        assert_eq!(cell["band"]["passed"][0], "700.00");
+        assert_eq!(cell["rebuy"]["until_day"], "2026-10-23");
+        assert_eq!(cell["day_surge_blank_reason"]["code"], "NOT_APPLICABLE");
+        assert!(
+            cell["day_climax_blank_reason"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("단타")
+        );
+        assert!(blank::reasonless_nulls(&cell).is_empty(), "{cell}");
+    }
 
     /// The registry's closed no-trade list (`stock_reasons::NoTradeCode`, the desk dictionary's
     /// source) and the runtime's `NoTradeReason` are one contract: same strings, same order.

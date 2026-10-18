@@ -41,7 +41,8 @@
   import ThesisView from '../../pages/auto/ThesisView.svelte';
   import GateNow from '../../pages/auto/GateNow.svelte';
   import DecisionPath from '../../pages/auto/DecisionPath.svelte';
-  import StopLadder from '../../pages/auto/StopLadder.svelte';
+  import StopLadder from '../../pages/auto/StopLadder.svelte';
+  import { managementLines } from '../../pages/analysis/management';
   import { overlays, type OverlayContent, type OverlayEntry } from '../overlay.svelte';
   import { tip } from '../tooltip.svelte';
 
@@ -275,6 +276,14 @@
       {#if raise}<div><dt>최근 손절 상향</dt><dd use:tip={raise.tip}>{raise.text}</dd></div>{/if}
       <!-- FLOW-1018 §1-7: 절반 몫의 손절선(guard)과 TP1 · TP2 — 서버 값 그대로, 없으면 서버 사유. -->
       <div><dt>TP1 guard · TP 선</dt><dd class="tnum">{#if tc}<span use:tip={tc.tip}>{tc.text}</span>{:else}<span class="dim">{p.tp_lines_blank_reason ?? p.tp1_guard_blank_reason ?? '—'}</span>{/if}</dd></div>
+      <!-- FLOW-1018 §1-7 '프로필'(T1): 관리 프로필 · 강한 저항대 판단 · 급등 · 과열 봉 · 재매수 대기 — 러너 기록 그대로(표시 전용). -->
+      {#if p.management}
+        {#each managementLines(p.management) as l (l.label)}
+          <div><dt>{l.label}</dt><dd class="tnum" class:dim={l.blank}><span use:tip={l.tip}>{l.text}</span></dd></div>
+        {/each}
+      {:else if p.management_blank_reason}
+        <div><dt>관리 프로필 · 저항대</dt><dd class="dim">{p.management_blank_reason}</dd></div>
+      {/if}
       {#if p.zone}
         {@const z = p.zone}
         <div><dt>존 기계(개정 {z.rev})</dt><dd class="tnum">X {z.x !== null ? decimalText(z.x) : '—'} · 계획 H {z.h !== null ? decimalText(z.h) : '—'}</dd></div>
