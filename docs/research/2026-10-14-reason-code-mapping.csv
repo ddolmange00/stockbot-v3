@@ -264,8 +264,8 @@ CARDINALITY_VIOLATION,stock-strategy/src/error.rs:397,code,ops:CARDINALITY_VIOLA
 CARRY_EXHAUSTED,stock-execution/src/fill_model/mod.rs:202,code,exec:CARRY_EXHAUSTED,
 CASH_ONLY,stock-host/src/surface_http/account_toss.rs:1256,out_of_scope,,토스 계좌 · 곡선 · 시간대 기준 라벨(어떻게 셌나)
 CASH_PLUS_HOLDINGS,stock-host/src/surface_http/account_toss.rs:1069,out_of_scope,,토스 계좌 · 곡선 · 시간대 기준 라벨(어떻게 셌나)
-CASH_SHORT,stock-host/src/composition/manage.rs:848,code,gate:CASH_SHORT,
-CASH_SHORT,stock-host/src/composition/manage.rs:979,code,gate:CASH_SHORT,
+CASH_SHORT,stock-host/src/composition/manage.rs:848,code,exec:CASH_SHORT|gate:CASH_SHORT,
+CASH_SHORT,stock-host/src/composition/manage.rs:979,code,exec:CASH_SHORT|gate:CASH_SHORT,
 CATALYST_DAY_UNKNOWN,stock-host/src/composition/score_geometry.rs:249,code,feature:CATALYST_DAY_UNKNOWN,
 CATALYST_NOT_MET,stock-strategy/src/accumulate/thesis.rs:115,code,candidate:CATALYST_NOT_MET,
 CAUSE_NOT_PASSED,stock-host/src/composition/plan.rs:4252,code,feature:CAUSE_NOT_PASSED,
@@ -1115,7 +1115,7 @@ LOGO_TASK_FAILED,stock-host/src/surface_http/server.rs:793,code,desk:LOGO_TASK_F
 LOSS_NARROWING,stockbot/analysis/us_market_brief.py:85,out_of_scope,,분석 · 거시 · 반응 · 실적 상태 낱말 — 상태
 LOSS_WIDENING,stockbot/analysis/us_market_brief.py:85,out_of_scope,,분석 · 거시 · 반응 · 실적 상태 낱말 — 상태
 LOST_ACK,stock-position/src/event.rs:427,out_of_scope,,포지션 사건 종류 이름
-LOT_CLOSED,stock-host/src/surface_http/runtime.rs:105,code,candidate:LOT_CLOSED,
+LOT_CLOSED,stock-host/src/surface_http/runtime.rs:105,code,candidate:LOT_CLOSED|exec:LOT_CLOSED,
 LOT_CONTRADICTION,stock-host/src/composition/manage.rs:977,code,gate:LOT_CONTRADICTION,
 LOT_LEDGER_REDUCE_NET_OF_FEES,stock-host/src/surface_http/runtime/truth.rs:328,out_of_scope,,기준 · 출처 · 범위 라벨(어떻게 셌나)
 LOT_REFUSED,stock-host/src/composition/runner.rs:10549,code,ops:LOT_REFUSED,
@@ -1374,7 +1374,7 @@ NOT_RUN,stock-runtime/src/release.rs:1299,out_of_scope,,출시 점검 상태 · 
 NOT_RUN,stock-runtime/src/release.rs:1321,out_of_scope,,출시 점검 상태 · 점검 항목 · 요구 등급 이름
 NOT_RUN,stockbot/analysis/semantic/figures.py:224,out_of_scope,,출시 점검 상태 · 점검 항목 · 요구 등급 이름
 NOT_RUNNING,stock-host/src/surface_http/command.rs:970,code,desk:NOT_RUNNING,
-NOT_SENT,stock-host/src/service/durable/chain.rs:1392,out_of_scope,,로그 사건 이름 · 주문 표지 상태
+NOT_SENT,stock-host/src/service/durable/chain.rs:1392,code,broker:NOT_SENT,
 NOT_SIGNIFICANT,stock-host/src/surface_http/analysis/observed_tags.rs:253,code,desk:NOT_SIGNIFICANT,
 NOT_STANDING,stock-host/src/report/bundle/sections.rs:2219,code,report:NOT_STANDING,
 NOT_STATED,stock-host/src/report/bundle/sections.rs:2162,code,report:NOT_STATED,
@@ -1665,7 +1665,7 @@ PAYROLL_UP_UNEMPLOYMENT_UP,stockbot/analysis/macro_labor_context.py:93,code,desk
 PEER_FIELD_MISSING,stock-host/src/report/bundle/sections.rs:802,code,report:PEER_FIELD_MISSING,
 PEER_FINANCIALS_MISSING,stock-host/src/report/bundle/sources.rs:619,code,report:PEER_FINANCIALS_MISSING,
 PEER_REFERENCE_UNREADABLE,stock-host/src/report/bundle/sources.rs:582,code,report:PEER_REFERENCE_UNREADABLE,
-PEER_REFUSED,stock-host/src/surface_http/command.rs:757,code,desk:PEER_REFUSED,
+PEER_REFUSED,stock-host/src/surface_http/command.rs:757,code,desk:PEER_REFUSED|ops:PEER_REFUSED,
 PEER_SECTOR_UNKNOWN,stock-host/src/report/bundle/sources.rs:220,code,report:PEER_SECTOR_UNKNOWN,
 PEER_UNIVERSE_MISSING,stock-host/src/report/bundle/sources.rs:218,code,report:PEER_UNIVERSE_MISSING,
 PENDING,stock-analysis/src/tag_edge.rs:487,out_of_scope,,태그 엣지 결과 · 표본 상태(적중 · 미적중 · 대기 · 미태그) — 상태
@@ -2106,7 +2106,7 @@ SETUPS_UNJUDGED,stock-analysis/src/capture.rs:795,code,feature:SETUPS_UNJUDGED,
 SETUP_ENTRY_REFUSED,stock-host/src/composition/scan.rs:2870,code,scan:SETUP_ENTRY_REFUSED,
 SETUP_HOLD_REFUSED,stock-host/src/composition/scan.rs:3322,code,scan:SETUP_HOLD_REFUSED,
 SETUP_NOT_LIVE,stock-strategy/src/lifecycle/factory.rs:586,code,scenario:SETUP_NOT_LIVE,
-SETUP_PAIR_UNKNOWN,stock-host/src/composition/scan.rs:2805,code,scan:SETUP_PAIR_UNKNOWN,
+SETUP_PAIR_UNKNOWN,stock-host/src/composition/scan.rs:2805,code,scan:SETUP_PAIR_UNKNOWN|scenario:SETUP_PAIR_UNKNOWN,
 SETUP_SCAN,stock-analysis/src/capture.rs:1118,out_of_scope,,원인 출처 라벨(원인이 어디서 왔는가) — 상태
 SETUP_SCENARIO_FACTORY_V2,stock-strategy/src/registry/policy.rs:453,out_of_scope,,정책 · 공장 · 셋업 판 식별자
 SETUP_SCENARIO_INCOMPLETE,stock-host/src/composition/scan.rs:2842,code,scan:SETUP_SCENARIO_INCOMPLETE,
@@ -2246,13 +2246,13 @@ TARGET_WEIGHT_WITH_R_UNIT_FIELD,stock-strategy/src/error.rs:419,code,ops:TARGET_
 TERMINAL_CONTRADICTION,stock-execution/src/reconcile.rs:228,code,reconcile:TERMINAL_CONTRADICTION,
 THEME_SOURCE_MISSING,stock-data/src/screen/inputs.rs:62,code,feature:THEME_SOURCE_MISSING,
 THESIS_BREAK,stock-strategy/src/policy_params.rs:740,out_of_scope,,패키지 청산 우선순위 단 이름(작성 어휘)
-THESIS_INVALIDATED,stock-host/src/composition/manage.rs:1115,code,entry:THESIS_INVALIDATED|exit:THESIS_INVALIDATED|no_trade:THESIS_INVALIDATED,
-THESIS_INVALIDATED,stock-host/src/surface_http/runtime.rs:102,code,entry:THESIS_INVALIDATED|exit:THESIS_INVALIDATED|no_trade:THESIS_INVALIDATED,
-THESIS_INVALIDATED,stock-host/src/surface_http/runtime.rs:117,code,entry:THESIS_INVALIDATED|exit:THESIS_INVALIDATED|no_trade:THESIS_INVALIDATED,
-THESIS_INVALIDATED,stock-host/src/surface_http/runtime/attribution/kernel.rs:383,code,entry:THESIS_INVALIDATED|exit:THESIS_INVALIDATED|no_trade:THESIS_INVALIDATED,
-THESIS_INVALIDATED,stock-host/src/surface_http/runtime/attribution/kernel.rs:1642,code,entry:THESIS_INVALIDATED|exit:THESIS_INVALIDATED|no_trade:THESIS_INVALIDATED,
-THESIS_INVALIDATED,stock-runtime/src/no_trade.rs:194,code,entry:THESIS_INVALIDATED|exit:THESIS_INVALIDATED|no_trade:THESIS_INVALIDATED,
-THESIS_INVALIDATED,stock-runtime/src/no_trade.rs:226,code,entry:THESIS_INVALIDATED|exit:THESIS_INVALIDATED|no_trade:THESIS_INVALIDATED,
+THESIS_INVALIDATED,stock-host/src/composition/manage.rs:1115,code,candidate:THESIS_INVALIDATED|entry:THESIS_INVALIDATED|exit:THESIS_INVALIDATED|no_trade:THESIS_INVALIDATED,
+THESIS_INVALIDATED,stock-host/src/surface_http/runtime.rs:102,code,candidate:THESIS_INVALIDATED|entry:THESIS_INVALIDATED|exit:THESIS_INVALIDATED|no_trade:THESIS_INVALIDATED,
+THESIS_INVALIDATED,stock-host/src/surface_http/runtime.rs:117,code,candidate:THESIS_INVALIDATED|entry:THESIS_INVALIDATED|exit:THESIS_INVALIDATED|no_trade:THESIS_INVALIDATED,
+THESIS_INVALIDATED,stock-host/src/surface_http/runtime/attribution/kernel.rs:383,code,candidate:THESIS_INVALIDATED|entry:THESIS_INVALIDATED|exit:THESIS_INVALIDATED|no_trade:THESIS_INVALIDATED,
+THESIS_INVALIDATED,stock-host/src/surface_http/runtime/attribution/kernel.rs:1642,code,candidate:THESIS_INVALIDATED|entry:THESIS_INVALIDATED|exit:THESIS_INVALIDATED|no_trade:THESIS_INVALIDATED,
+THESIS_INVALIDATED,stock-runtime/src/no_trade.rs:194,code,candidate:THESIS_INVALIDATED|entry:THESIS_INVALIDATED|exit:THESIS_INVALIDATED|no_trade:THESIS_INVALIDATED,
+THESIS_INVALIDATED,stock-runtime/src/no_trade.rs:226,code,candidate:THESIS_INVALIDATED|entry:THESIS_INVALIDATED|exit:THESIS_INVALIDATED|no_trade:THESIS_INVALIDATED,
 THESIS_INVALIDATED_BELOW_ANCHOR,stock-host/src/surface_http/symbol_plan.rs:4901,code,desk:THESIS_INVALIDATED_BELOW_ANCHOR,
 THIN_FLOAT_GAP_RISK,stockbot/analysis/horizon_scoring.py:441,code,desk:THIN_FLOAT_GAP_RISK,
 TIERS_CODE_UNKNOWN,stock-host/src/composition/score_geometry.rs:213,code,feature:TIERS_CODE_UNKNOWN,

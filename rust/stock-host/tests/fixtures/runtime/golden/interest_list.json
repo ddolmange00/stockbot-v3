@@ -5,6 +5,11 @@
       "code": "NOT_APPLICABLE",
       "text": "요청 결과가 아닌 조회"
     },
+    "collector_copy": null,
+    "collector_copy_blank_reason": {
+      "code": "NOT_READY",
+      "text": "이 서버가 아직 수집기 사본을 쓰지 않음 — 시작 때와 관심 목록 명령 뒤에 씀"
+    },
     "counts": {
       "KR": 2,
       "US": 1
