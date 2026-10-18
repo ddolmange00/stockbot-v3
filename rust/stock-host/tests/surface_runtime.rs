@@ -3032,6 +3032,18 @@ fn the_sell_slot_states_the_lots_stop_and_its_empty_slot() {
         slot["bid"].is_null() && slot["bid_blank_reason"].is_object(),
         "{slot}"
     );
+    // 정민님 10-19 변경 2: the bid's distance to the line and the near-stop flag — no bid here, so
+    // the distance carries the bid's own cause; no entry ATR, so `near` the ATR's.
+    assert_eq!(slot["stops"][0]["distance_bp"], Value::Null);
+    assert_eq!(
+        slot["stops"][0]["distance_bp_blank_reason"],
+        slot["bid_blank_reason"]
+    );
+    assert_eq!(slot["stops"][0]["near"], Value::Null);
+    assert_eq!(
+        slot["stops"][0]["near_blank_reason"]["code"],
+        "NOT_APPLICABLE"
+    );
     assert_eq!(blank::reasonless_nulls(&data), Vec::<String>::new());
     let (market, _) = sell_slot::read(&fx.config, &ask(&[("market", "KR")]), NOW_US).unwrap();
     assert_eq!(

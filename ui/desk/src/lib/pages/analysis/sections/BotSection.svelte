@@ -24,8 +24,7 @@
   import ContractGap from '../../../widgets/state/ContractGap.svelte';
   import ErrorState from '../../../widgets/state/ErrorState.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
-  import JudgeTable from '../blocks/JudgeTable.svelte';
-  import ManagementLines from '../ManagementLines.svelte';
+  import JudgeTable from '../blocks/JudgeTable.svelte';
   import RuleOutlook from '../blocks/RuleOutlook.svelte';
   import PlanBlock from '../PlanBlock.svelte';
   import RunnerGateLine from '../RunnerGateLine.svelte';
@@ -69,6 +68,10 @@
   function openCandidate(id: string, e: Event) {
     overlays.open('drawer', { type: 'runtimeCandidate', id }, { returnFocus: e.currentTarget as HTMLElement });
   }
+
+  function openPosition(id: string, e: Event) {
+    overlays.open('drawer', { type: 'runtimePosition', id }, { returnFocus: e.currentTarget as HTMLElement });
+  }
 </script>
 
 <div class="bot">
@@ -95,10 +98,12 @@
         {#each b.gaps.filter((g) => g.field === 'evaluation_request' || g.field === 'scenario_revisions') as g (g.field)}
           <ContractGap field={g.field === 'evaluation_request' ? '평가 요청 상태' : '시나리오 개정 이력'} reason={g.reason} compact />
         {/each}
-        <!-- 정민님 10-18 익절·관리 = 셋업 × 종목 등급 두 프로필 · 강한 저항대 판단 — 러너 관리 칸(position_row management, 표시 전용). -->
-        <h3>관리 프로필 · 강한 저항대 <span class="dim">보유 로트마다 — 러너 기록 그대로</span></h3>
+        <!-- 관리 칸(관리 프로필 · 강한 저항대 판단 — 정민님 10-18)은 오른쪽 레일의 '관리' 한 곳(10-19 변경 3: 한 사실은 한 곳) — 여기는 한 줄과 같은 서랍. -->
         {#each b.positions as lot (lot.position_id)}
-          <ManagementLines {lot} label={b.positions.length > 1 ? `계좌 ${lot.account_id} · 로트 ${lot.lot_id}` : null} />
+          <p class="mline">
+            관리 — 오른쪽 '관리' 칸{#if b.positions.length > 1} <span class="dim">(계좌 {lot.account_id} · 로트 {lot.lot_id})</span>{/if}
+            <button type="button" class="lot" onclick={(e) => openPosition(lot.position_id, e)}>로트 자세히 →</button>
+          </p>
         {:else}
           <p class="dim">보유 로트 없음 — 관리 프로필 · 저항대 판단은 보유 중에만</p>
         {/each}
@@ -238,6 +243,25 @@
     font-weight: 400;
     color: var(--ink3);
     overflow-wrap: anywhere;
+  }
+
+  .mline {
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
+  .lot {
+    margin-left: 8px;
+    min-height: 32px;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .lot:focus-visible {
+    outline: 2px solid var(--pt);
+    outline-offset: 1px;
   }
 
   .fold > summary {
