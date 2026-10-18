@@ -1,16 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { parseReceiptData } from '../../data/commands';
 import {
-  addRuleWhy,
   amountOk,
-  bandWhy,
-  entryRuleWhy,
   fieldsOf,
   linesOf,
   modifyNeedsAmountConfirm,
   needsAmountConfirm,
   priceString,
-  reduceWhy,
   rBpOf,
   R_TEXT_WHY,
   restingSellNote,
@@ -163,13 +159,6 @@ describe('전부 매도 = 청산, 줄이기 = 일부(리드 10-18 · sell_slot 4
     const exit = fieldsOf({ ...reduce, sellAll: true, basis: 'CASH_PCT', pctBp: 10000 }, 'SHADOW', null, false);
     expect(exit).toEqual({ ok: true, kind: 'EXIT', fields: { order_type: 'LIMIT', tif: 'DAY', limit_price: '71200' } });
   });
-  it('주 수로 로트 전부 이상이면 전부 매도로 안내, 일부는 그대로', () => {
-    expect(reduceWhy({ ...reduce, qty: '30' }, '30')).toBe(SELL_ALL_HINT);
-    expect(reduceWhy({ ...reduce, qty: '29' }, '30')).toBeNull();
-    expect(reduceWhy({ ...reduce, qty: '30', sellAll: true }, '30')).toBeNull();
-    expect(reduceWhy({ ...reduce, basis: 'AMOUNT', amount: '99999999' }, '30')).toBeNull();
-    expect(reduceWhy({ ...buy, qty: '30' }, '30')).toBeNull();
-  });
 });
 
 describe('R 기준 수량(RISK_R — 주문 문은 받지 않아 미리보기의 주 수를 SHARES 로)', () => {
@@ -255,24 +244,9 @@ describe('추가 매수(ADD, §9-3)', () => {
     expect(fieldsOf({ ...add, qty: '0' }, 'SHADOW', null, false).ok).toBe(false);
     expect(linesOf(add).map((l) => l.key)).toEqual(['limit']);
   });
-  it('평단 아래도 되고, 무효화선(지금 손절) 이하만 그 까닭 한 줄(정민님 교정 10-15)', () => {
-    const lot = { stop: '68000' };
-    expect(addRuleWhy(add, lot)).toBeNull();
-    expect(addRuleWhy({ ...add, limit: '69000' }, lot)).toBeNull();
-    expect(addRuleWhy({ ...add, limit: '68000' }, lot)).toContain('무효화선 68000');
-    expect(addRuleWhy({ ...add, limit: '60000' }, { stop: null })).toBeNull();
-    expect(addRuleWhy(buy, lot)).toBeNull();
-  });
 });
 
 describe('가격 제한폭 · 정정 금액 재확인(리드 10-15)', () => {
-  const band = { upper: '91000', lower: '49000' };
-  it('지정가가 오늘 제한폭 밖이면 보내기 전에 그 까닭', () => {
-    expect(bandWhy('91100', band)).toContain('상한가(91000) 위');
-    expect(bandWhy('48900', band)).toContain('하한가(49000) 아래');
-    expect(bandWhy('70000', band)).toBeNull();
-    expect(bandWhy('99999', null)).toBeNull();
-  });
   it('정정은 새 금액으로 다시 확인 — 실거래 1억 원 이상 · 미장 · 값 없음', () => {
     const order = { qty: '1000', limit_price: '70000' };
     expect(modifyNeedsAmountConfirm('PAPER', 'KR', order, { qty: '5000' })).toBe(false);
@@ -292,13 +266,3 @@ describe('걸린 지정가 매도와 백업 손절(안전 감사 5)', () => {
   });
 });
 
-describe('같은 종목 두 번째 진입의 무효화선(리드 10-15)', () => {
-  it('보유 로트의 지금 손절(여럿이면 가장 높은 것) 이하면 그 까닭, 보유 없으면 러너 몫', () => {
-    const lots = [{ stop: '68000' }, { stop: '69500' }, { stop: null }];
-    expect(entryRuleWhy({ ...buy, limit: '69500' }, lots)).toContain('무효화선 69500');
-    expect(entryRuleWhy({ ...buy, limit: '69600' }, lots)).toBeNull();
-    expect(entryRuleWhy({ ...buy, limit: '60000' }, [])).toBeNull();
-    expect(entryRuleWhy({ ...buy, add: true, limit: '60000' }, lots)).toBeNull();
-    expect(entryRuleWhy({ ...buy, side: 'SELL', limit: '60000' }, lots)).toBeNull();
-  });
-});

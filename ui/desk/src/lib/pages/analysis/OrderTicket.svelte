@@ -70,13 +70,9 @@
     TIF_WORD,
     VENUE_WORD,
     RESTING_SELL_NOTE,
-    addRuleWhy,
     amountOk as amountFormatOk,
-    reduceWhy,
     rBpOf,
     R_TEXT_WHY,
-    bandWhy,
-    entryRuleWhy,
     restingSellNote,
     fieldsOf,
     needsAmountConfirm,
@@ -498,15 +494,8 @@
     if (acct.lane === 'LIVE' && !liveOn) return { ok: false, why: '실거래 꺼짐 — 자동매매 페이지에서 이 계좌를 켜야 보낸다' };
     if ((sell || adding) && !lot) return { ok: false, why: '이 계좌에 이 종목의 보유 로트가 없음' };
     if (orderDraft.side === 'BUY' && !adding && acct.revision === null) return { ok: false, why: `현재 revision 값 없음 — ${reasonText(acct.revision_blank_reason)}` };
-    const partWhy = sell ? reduceWhy(draft, lot?.qty ?? null) : null;
-    if (partWhy) return { ok: false, why: partWhy };
-    const addWhy = addRuleWhy(draft, lot);
-    if (addWhy) return { ok: false, why: addWhy };
-    // 같은 종목 두 번째 진입도 보유 로트의 무효화선 위에서만(리드 10-15).
-    const entryWhy = entryRuleWhy(draft, lots);
-    if (entryWhy) return { ok: false, why: entryWhy };
-    const outside = bandWhy(orderDraft.limit, pv?.band ?? null);
-    if (outside) return { ok: false, why: outside };
+    // 주문 문 판정은 서버 미리보기의 `door`(러너 문 규칙 그대로, G2-T3 L5) — 화면은 규칙을 다시 판정하지 않는다.
+    if (fresh && pv?.door?.verdict === 'REFUSED') return { ok: false, why: pv.door.text };
     // 서버가 지금 칸으로 호가 거리 · 수량을 본 뒤에 보낸다(못 받으면 그 사유와 확인 하나로).
     if (!fresh && !failNow) return { ok: false, why: '미리보기를 받는 중 — 서버가 호가 거리 · 수량을 본 뒤 보낸다' };
     if (szNow && orderDraft.basis !== 'SHARES' && !(sell && orderDraft.sellAll) && szNow.qty === null) return { ok: false, why: reasonText(szNow.qty_blank_reason) };
@@ -918,6 +907,14 @@
             {/if}
             {#if adding}<p class="sub">손절 = 이 로트의 지금 손절(서버가 러너 장부에서 읽음)</p>{:else if !orderDraft.stop.trim()}<p class="sub">손절선 칸을 적으면 R 로 수량을 정한다</p>{/if}
           </div>
+        {/if}
+        {#if !sell && pv}
+          <!-- 주문 문 판정(서버 door — 러너 문 규칙의 미리 판정, G2-T3 L5). 거부면 그 문장, 판정 못 하면 그 사유. -->
+          {#if pv.door?.verdict === 'REFUSED'}
+            <p class="why" class:stale={!fresh} title={pv.door.detail ?? null}>{pv.door.text}</p>
+          {:else if !pv.door && pv.door_blank_reason}
+            <p class="sub" class:stale={!fresh}>문 규칙 미리 판정 — {reasonText(pv.door_blank_reason)}</p>
+          {/if}
         {/if}
         {#if !sell && pv}
           {@const rk = pv.risk}
