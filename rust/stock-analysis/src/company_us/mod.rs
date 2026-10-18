@@ -36,8 +36,6 @@ pub mod news;
 pub mod ownership;
 pub mod price;
 pub mod research;
-pub mod schedule13;
-pub mod sec_documents;
 pub mod sec_list;
 pub mod sector_official;
 pub mod segment_facts;
@@ -665,8 +663,29 @@ pub fn assemble_with(
 ) -> Result<Assembled> {
     let (identity_evidence, identity_payload) = identity::load(lakes, request);
     let funds = fundamentals::load(lakes, request);
+    // The ticker's filer (the reference's CIK as of the cutoff) and its SEC record, read once for
+    // every SEC section (filings, files, 13D/G).
+    let (cik, cik_fail): (Option<i64>, Option<Fail>) =
+        match crate::statements::us::ciks(lakes.analysis, request.cutoff_ns) {
+            Ok(ciks) => (ciks.get(&request.symbol).copied(), None),
+            Err(error) => (None, Some(error.into())),
+        };
+    let sec: std::result::Result<sec_list::FilerView, Fail> = match (&cik_fail, cik) {
+        (Some(fail), _) => Err(fail.clone()),
+        (None, None) => Err(Fail::Unavailable(format!(
+            "SEC 티커→CIK 맵에 {} 없음.",
+            request.symbol
+        ))),
+        (None, Some(cik)) => {
+            sec_list::read(lakes.analysis, cik, request.cutoff_ns).map_err(Fail::from)
+        }
+    };
+    let holder_cusips = sec
+        .as_ref()
+        .map(|view| crate::sec_schedule13::subject_cusips(&view.holders()))
+        .unwrap_or_default();
     let (inst_evidence, inst_payload) = settle(
-        ownership::institutional(lakes, request),
+        ownership::institutional(lakes, request, &holder_cusips),
         "institutional_ownership",
         "sec_form13f_bulk",
     );
@@ -675,12 +694,6 @@ pub fn assemble_with(
     let (flow_evidence, flow_payload) =
         settle(short::flow(lakes, request), "short_flow", "finra_regsho");
     let prices = price::load(lakes, request, book);
-    // The ticker's filer (the reference's CIK as of the cutoff), read once for every SEC section.
-    let (cik, cik_fail): (Option<i64>, Option<Fail>) =
-        match crate::statements::us::ciks(lakes.analysis, request.cutoff_ns) {
-            Ok(ciks) => (ciks.get(&request.symbol).copied(), None),
-            Err(error) => (None, Some(error.into())),
-        };
     // The 10-K Item 1 of the filer, else the Finnhub profile.
     let business = match &cik_fail {
         None => business::load(lakes, request, cik),
@@ -715,6 +728,7 @@ pub fn assemble_with(
         identity: &identity_payload,
         cik,
         periods: &funds.periods,
+        sec: &sec,
     };
     let (research_evidence, research_payload) = settle(
         research::load(lakes, request, &inputs, earnings_history),
@@ -723,19 +737,17 @@ pub fn assemble_with(
     );
     // Form 4 (sec_filings + the kept XML), 13D/G, the capital observations of sec_facts.
     let (governance_evidence, governance_payload) = settle(
-        match &cik_fail {
-            None => governance::load(lakes, request, cik),
-            Some(fail) => Err(fail.clone()),
-        },
+        sec.as_ref()
+            .map_err(Clone::clone)
+            .and_then(|view| governance::load(lakes, request, view).map_err(Fail::from)),
         "governance",
         governance::SOURCE,
     );
-    // The filer's 8-K / 10-Q / 10-K / 20-F / 6-K / DEF 14A of sec_filings + their documents.
+    // The filer's 8-K / 10-Q / 10-K / 20-F / 6-K / DEF 14A of sec_filings + their files.
     let (disclosures_evidence, disclosures_payload) = settle(
-        match &cik_fail {
-            None => disclosures::load(lakes, request, cik, &identity_payload),
-            Some(fail) => Err(fail.clone()),
-        },
+        sec.as_ref()
+            .map_err(Clone::clone)
+            .and_then(|view| disclosures::load(request, view, &identity_payload)),
         "disclosures",
         disclosures::SOURCE,
     );

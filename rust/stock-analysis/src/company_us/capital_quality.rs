@@ -235,7 +235,7 @@ pub fn component(lakes: super::Lakes<'_>, request: &Request, inputs: &Inputs<'_>
         );
     }
     let rows = match companyfacts::read(lakes.analysis, &request.symbol) {
-        Ok(rows) => rows,
+        Ok(rows) => rows.unwrap_or_default(),
         Err(_) => {
             return Component::unavailable(
                 KEY,
@@ -244,7 +244,7 @@ pub fn component(lakes: super::Lakes<'_>, request: &Request, inputs: &Inputs<'_>
             );
         }
     };
-    let Some(facts) = companyfacts::Facts::of_rows(&rows, &request.symbol, request.utc_day())
+    let Some(facts) = companyfacts::Facts::of_rows(&rows, &request.symbol, request.cutoff_ns)
     else {
         return Component::unavailable(
             KEY,
@@ -326,7 +326,7 @@ mod tests {
         let facts = Facts::of_rows(
             &rows,
             "AAPL",
-            crate::time::parse_date("2026-01-30").expect("a day"),
+            crate::company_us::companyfacts::tests::at("2026-01-30"),
         )
         .expect("facts");
         let request = Request::new("AAPL", 1_792_048_863_123_456_000);

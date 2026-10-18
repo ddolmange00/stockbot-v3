@@ -1,11 +1,14 @@
 //! `disclosures` — the Python's `disclosure_loader` (PUB:1232-1259; `SecCompanyFilingClient.
-//! fetch_disclosures` → `build_sec_disclosures`, `sec_company_filing.py`) over the filer's list
-//! ([`super::sec_list`], `sec_filings.v1`) and the filing documents ([`super::sec_documents`]):
+//! fetch_disclosures` → `build_sec_disclosures`, `sec_company_filing.py`) over the filer's view
+//! ([`super::sec_list::FilerView`]: `sec_filings.v1` and the files of `sec_documents.v1`):
 //!
-//! * The filings: 8-K, 10-Q, 10-K, 20-F, 6-K (+ `/A`) and DEF 14A accepted by the cutoff, the newest
-//!   [`LIMIT`]; the newest [`DOCUMENT_BUDGET`] read with their documents (an 8-K / 6-K's EX-99
-//!   exhibits behind `<h6>[EXHIBIT <name>]</h6>`, each cut to 200,000 characters), the rest
-//!   `NOT_REQUESTED`.
+//! * The filings: [`DISCLOSURE_FORMS`] (8-K, 10-Q, 10-K, 20-F, 6-K, their `/A`, DEF 14A) accepted
+//!   by the cutoff, the latest [`DISCLOSURE_LIST`]; the latest [`DISCLOSURE_DOCUMENTS`] read with
+//!   their files ([`crate::sec_documents::FilingDocuments::combined`]: the primary and an 8-K / 6-K's
+//!   EX-99 behind `<h6>[EXHIBIT <name>]</h6>`), the rest `NOT_REQUESTED`. A file the dataset lacks
+//!   is named with the fetcher's cause ([`missing_note`]): a primary not fetched yet is the row's
+//!   `METADATA_ONLY`, a primary whose read failed (`SEC_DOCUMENT_HTTP_<n>`, too large, transport)
+//!   `FETCH_FAILED`.
 //! * Per filing (`build_sec_disclosures`): each stated 8-K item's section ([`extract_8k_item_sections`])
 //!   read for findings (5), the whole document read (8), the item-less `Item n.n` heading lines
 //!   dropped, the metadata finding of each item ([`SEC_8K_ITEMS`], the 32-item registry), duplicates
@@ -14,11 +17,10 @@
 //!   The extraction is [`crate::filing_findings`] (market-neutral), the assessment
 //!   [`crate::score_formulas::filing_assessment`].
 //! * The evidence: `sec_disclosures_manifest_` + sha256 of the symbol and every row's revision; its
-//!   blank reason the Python's count of filings read, failed, out of budget and list-only; the list's
-//!   read state. Until the documents are collected the section is [`super::pending`] — its rows
-//!   stand on the list's items alone (`METADATA_ONLY`).
+//!   blank reason the Python's count of filings read, failed, out of budget and list-only, then the
+//!   files missing with their causes and the list's read state.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -29,26 +31,16 @@ use crate::filing_findings::{
     importance_rank, tail, word_chars,
 };
 use crate::py_compat::{PyDict, PyValue, py_strip};
+use crate::sec_documents::{CAUSE_NOT_FETCHED, FilingDocuments, Missing, Role};
+pub use crate::sec_documents::{DISCLOSURE_DOCUMENTS, DISCLOSURE_FORMS, DISCLOSURE_LIST};
+use crate::sec_filings::WindowRead;
 use crate::us_official_records::casefold;
 
-use super::sec_documents::{self, Document};
-use super::sec_list::{self, Filing, ListState};
-use super::{Evidence, Fail, Loaded, Outcome, Request, pending, revision};
+use super::sec_list::{self, FilerView, Filing, list_note, list_stale};
+use super::{Evidence, Loaded, Request, revision};
 
 /// The evidence source.
 pub const SOURCE: &str = "sec_submissions+filing_documents";
-/// `_DISCLOSURE_FORMS`.
-pub const FORMS: [&str; 11] = [
-    "8-K", "8-K/A", "10-Q", "10-Q/A", "10-K", "10-K/A", "20-F", "20-F/A", "6-K", "6-K/A", "DEF 14A",
-];
-/// Filings listed (`limit=20`).
-pub const LIMIT: usize = 20;
-/// Filings read with their documents (`max_document_fetches=12`).
-pub const DOCUMENT_BUDGET: usize = 12;
-/// EX-99 exhibits read per event filing (`max_attachments_per_filing=2`).
-pub const EXHIBITS: usize = 2;
-/// An exhibit's characters at most.
-pub const EXHIBIT_CHARS: usize = 200_000;
 
 /// One `Sec8KItemSpec`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -539,36 +531,43 @@ pub enum Read {
     Status(&'static str),
 }
 
-/// The read of one filing's stored `document` (`fetch_disclosures`' combination).
-pub fn read_of(filing: &Filing, document: Option<&Document>) -> Read {
-    match document {
-        Some(Document::Kept { primary, exhibits }) => {
-            let mut parts: Vec<String> = vec![primary.clone()];
-            if filing.form.starts_with("8-K") || filing.form.starts_with("6-K") {
-                for (name, text) in exhibits.iter().take(EXHIBITS) {
-                    if py_strip(text).is_empty() {
-                        continue;
-                    }
-                    let cut: String = text.chars().take(EXHIBIT_CHARS).collect();
-                    parts.push(format!("<h6>[EXHIBIT {name}]</h6>\n{cut}"));
-                }
-            }
-            let combined = parts
-                .iter()
-                .filter(|p| !p.is_empty())
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("\n");
-            let combined = py_strip(&combined);
-            if combined.is_empty() {
-                Read::Status("FETCH_FAILED")
-            } else {
-                Read::Parsed(combined.to_string())
-            }
-        }
-        Some(Document::Failed) => Read::Status("FETCH_FAILED"),
-        Some(Document::NotFetched) | None => Read::Status("METADATA_ONLY"),
+/// The read of one filing's files (`fetch_disclosures`): T4.1-A's combined text
+/// ([`FilingDocuments::combined`]); without one, `METADATA_ONLY` when the primary is not fetched
+/// yet, else `FETCH_FAILED` (its read failed, or it holds no text).
+pub fn read_of(documents: &FilingDocuments) -> Read {
+    if let Some(text) = documents.combined() {
+        return Read::Parsed(text);
     }
+    let not_fetched = documents
+        .missing
+        .iter()
+        .any(|m| m.role == Role::Primary && m.cause == CAUSE_NOT_FETCHED);
+    Read::Status(if not_fetched {
+        "METADATA_ONLY"
+    } else {
+        "FETCH_FAILED"
+    })
+}
+
+/// The files the read filings lack, by cause (`SEC_DOCUMENT_NOT_FETCHED 2건(…)`), `None` when none.
+pub fn missing_note(missing: &[(&str, &Missing)]) -> Option<String> {
+    if missing.is_empty() {
+        return None;
+    }
+    let mut by: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for (accession, file) in missing {
+        by.entry(file.cause.as_str())
+            .or_default()
+            .push(format!("{accession}/{}", file.document));
+    }
+    let parts: Vec<String> = by
+        .iter()
+        .map(|(cause, files)| format!("{cause} {}건({})", files.len(), files.join(", ")))
+        .collect();
+    Some(format!(
+        "원문 파일 없음: {} (sec_documents.v1 — stock-filings sec-documents)",
+        parts.join(" · ")
+    ))
 }
 
 /// `build_sec_disclosures(filings, documents=…, document_statuses=…, sector=…, industry=…,
@@ -580,7 +579,7 @@ pub fn build(
     let lenses = filing_analysis_lenses(company);
     let mut out = Vec::new();
     for (filing, read) in filings {
-        if !FORMS.contains(&filing.form.as_str()) {
+        if !DISCLOSURE_FORMS.contains(&filing.form.as_str()) {
             continue;
         }
         let document = match read {
@@ -738,14 +737,14 @@ pub fn blank_of(statuses: &[&str]) -> Option<String> {
     Some(format!("{}.", parts.join(" · ")))
 }
 
-/// The section of `request` from the filings and their reads (module doc); `collected` = the
-/// documents dataset exists.
+/// The section of `request` from the filings and their reads (module doc); `missing` the files the
+/// read filings lack (accession, file), `list` whether the filer's list is held over the window.
 pub fn section(
     request: &Request,
     filings: &[(&Filing, Read)],
     company: &Company<'_>,
-    list_state: &ListState,
-    collected: bool,
+    missing: &[(&str, &Missing)],
+    list: &WindowRead,
 ) -> Loaded {
     let rows = build(filings, company);
     let members: Vec<String> = rows.iter().map(|r| r.1.clone()).collect();
@@ -755,18 +754,16 @@ pub fn section(
         &format!("{}|{}", request.symbol, members.join("|")),
     );
     let mut parts: Vec<String> = Vec::new();
-    if !collected {
-        parts.push(pending(&sec_documents::not_collected_note("공시")));
-    }
     parts.extend(blank_of(&statuses));
-    parts.extend(list_state.note());
+    parts.extend(missing_note(missing));
+    parts.extend(list_note(list));
     let evidence = Evidence::usable(
         "disclosures",
         SOURCE,
         rev,
         members,
         &request.pit_cutoff,
-        matches!(list_state, ListState::Stale { .. }),
+        list_stale(list),
         Some(1.0),
         (!parts.is_empty()).then(|| parts.join(" · ")),
     );
@@ -776,46 +773,46 @@ pub fn section(
     }
 }
 
-/// The section of `request` for the filer `cik` and the document's `identity` (module doc).
+/// The section of `request` from the filer's `view` and the document's `identity` (module doc).
+///
+/// # Errors
+///
+/// The filer's list was never read and lists nothing (UNSUPPORTED with its cause).
 pub fn load(
-    lakes: super::Lakes<'_>,
     request: &Request,
-    cik: Option<i64>,
+    view: &FilerView,
     identity: &PyValue,
-) -> Outcome {
-    let Some(cik) = cik else {
-        return Err(Fail::Unavailable(format!(
-            "SEC 티커→CIK 맵에 {} 없음.",
-            request.symbol
-        )));
-    };
-    let listing = sec_list::read(lakes.analysis, cik, request.cutoff_ns)?;
-    let state = listing.state();
-    if state == ListState::NotRead {
-        return Err(Fail::Unavailable(state.note().unwrap_or_default()));
+) -> std::result::Result<Loaded, super::Fail> {
+    let chosen = view.latest(&DISCLOSURE_FORMS, DISCLOSURE_LIST);
+    let list = view.list(&chosen, DISCLOSURE_LIST);
+    if list == WindowRead::NotRead && chosen.is_empty() {
+        return Err(super::Fail::Unavailable(
+            list_note(&list).unwrap_or_default(),
+        ));
     }
-    let filings = listing.of_forms(&FORMS, LIMIT);
-    let wanted: Vec<&str> = filings
+    let documents: Vec<FilingDocuments> = chosen
         .iter()
-        .take(DOCUMENT_BUDGET)
-        .map(|f| f.accession.as_str())
+        .take(DISCLOSURE_DOCUMENTS)
+        .map(|row| view.documents_of(row))
         .collect();
-    let documents = sec_documents::read(lakes, cik, &wanted, request.cutoff_ns);
-    let reads: Vec<(&Filing, Read)> = filings
+    // The latest `DISCLOSURE_DOCUMENTS` read with their files, the rest `NOT_REQUESTED`.
+    let mut filings: Vec<(Filing, Read)> = Vec::new();
+    for (i, row) in chosen.iter().enumerate() {
+        let Some(filing) = sec_list::filing_of(view.cik, row) else {
+            continue;
+        };
+        let read = documents
+            .get(i)
+            .map_or(Read::Status("NOT_REQUESTED"), read_of);
+        filings.push((filing, read));
+    }
+    let reads: Vec<(&Filing, Read)> = filings.iter().map(|(f, r)| (f, r.clone())).collect();
+    let missing: Vec<(&str, &Missing)> = documents
         .iter()
-        .enumerate()
-        .map(|(i, filing)| {
-            let read = if i >= DOCUMENT_BUDGET {
-                Read::Status("NOT_REQUESTED")
-            } else {
-                read_of(
-                    filing,
-                    documents
-                        .as_ref()
-                        .and_then(|docs| docs.get(&filing.accession)),
-                )
-            };
-            (*filing, read)
+        .flat_map(|d| {
+            d.missing
+                .iter()
+                .map(move |m| (d.filing.accession.as_str(), m))
         })
         .collect();
     let field = |name: &str| {
@@ -832,13 +829,7 @@ pub fn load(
             .and_then(|d| d.get("market_cap_usd"))
             .and_then(PyValue::as_number),
     };
-    Ok(section(
-        request,
-        &reads,
-        &company,
-        &state,
-        documents.is_some(),
-    ))
+    Ok(section(request, &reads, &company, &missing, &list))
 }
 
 #[cfg(test)]
@@ -907,20 +898,62 @@ mod tests {
         assert!(!sections.contains_key("9.01"));
     }
 
+    /// A filing's files as T4.1-A's reader gives them: no primary held, the fetcher's `cause`.
+    fn unread(accession: &str, cause: &str) -> FilingDocuments {
+        FilingDocuments {
+            filing: crate::sec_filings::FilingRow {
+                cik: 1,
+                accession: accession.into(),
+                form: "8-K".into(),
+                filing_date: crate::time::parse_date("2026-10-01").expect("a day"),
+                report_date: None,
+                accepted_at_ns: Some(1),
+                primary_document: Some("d.htm".into()),
+                primary_doc_description: None,
+                items: None,
+                size: None,
+                is_xbrl: None,
+                is_inline_xbrl: None,
+                first_seen_ns: 1,
+                last_seen_ns: 1,
+                collected_at_ns: 1,
+            },
+            primary_name: "d.htm".into(),
+            primary: None,
+            index: None,
+            exhibits: Vec::new(),
+            missing: vec![Missing {
+                document: "d.htm".into(),
+                role: Role::Primary,
+                cause: cause.into(),
+            }],
+        }
+    }
+
     /// A metadata-only 8-K: its items' findings, title, risk, lenses and block; the evidence counts
-    /// the list-only rows and is pending until the documents land.
+    /// the list-only rows and names the missing file's cause.
     #[test]
     fn a_metadata_only_8k_is_the_pythons_row() {
         let request = Request::new("ACME", 1_792_048_863_123_456_000);
         let f = filing("0000000001-26-000123", "8-K", &["3.01", "9.01"]);
-        let read = read_of(&f, None);
+        let documents = unread("0000000001-26-000123", CAUSE_NOT_FETCHED);
+        let read = read_of(&documents);
         assert_eq!(read, Read::Status("METADATA_ONLY"));
+        assert_eq!(
+            read_of(&unread("x", "SEC_DOCUMENT_HTTP_404")),
+            Read::Status("FETCH_FAILED")
+        );
+        let missing: Vec<(&str, &Missing)> = documents
+            .missing
+            .iter()
+            .map(|m| ("0000000001-26-000123", m))
+            .collect();
         let loaded = section(
             &request,
             &[(&f, read)],
             &Company::default(),
-            &ListState::Fresh,
-            false,
+            &missing,
+            &WindowRead::Read { read_at_ns: 1 },
         );
         let rows = loaded.payload.as_list().expect("rows");
         let row = rows[0].as_dict().expect("row");
@@ -950,9 +983,13 @@ mod tests {
             python_row("meta")
         );
         let blank = loaded.evidence.blank_reason.expect("blank");
-        assert!(super::super::is_pending(&blank));
+        assert!(!super::super::is_pending(&blank));
         assert!(
             blank.contains("SEC 공시 1건 중 본문 읽음 0건 · 본문 없이 목록만 1건."),
+            "{blank}"
+        );
+        assert!(
+            blank.contains("SEC_DOCUMENT_NOT_FETCHED 1건(0000000001-26-000123/d.htm)"),
             "{blank}"
         );
         assert_eq!(
@@ -969,14 +1006,7 @@ mod tests {
         let f = filing("0000000001-26-000124", "8-K", &["3.01"]);
         let doc = "<p>Item 3.01 Notice of Delisting</p>\
                    <p>On September 30, 2026, the Company received a notification letter from Nasdaq stating that it no longer complies with the minimum bid price requirement.</p>";
-        let read = read_of(
-            &f,
-            Some(&Document::Kept {
-                primary: doc.into(),
-                exhibits: Vec::new(),
-            }),
-        );
-        let rows = build(&[(&f, read)], &Company::default());
+        let rows = build(&[(&f, Read::Parsed(doc.into()))], &Company::default());
         let (row, revision, status) = &rows[0];
         assert_eq!(*status, "PARSED");
         assert!(revision.starts_with("sec:filing:0000000001-26-000124:"));

@@ -1,34 +1,37 @@
 //! `governance` — the Python's `governance_loader` (PUB:1032-1138) from the analysis lake instead of
-//! the submissions answer and the filing documents of every analysis:
+//! the submissions answer and the filing documents of every analysis, over the filer's view read once
+//! ([`super::sec_list::FilerView`]):
 //!
 //! * `insider_trades` — SEC Form 4 / 4/A ([`insider_rows`], `parse_form4_filings` +
 //!   `parse_form4_xml`): of the filer's filings accepted by the cutoff and filed by its New York day
-//!   ([`super::sec_list`], `sec_filings.v1`), the newest [`MAX_FORM4`] by filing day; each one's XML
-//!   verbatim from the provider cache `stock-filings sec-form4` keeps (`form4_<cik>_<accession>`,
-//!   read with [`crate::ownership::form4::parse`]); of each, the **first** reporting owner (its
-//!   name, `officerTitle`, 10 % flag) and the non-derivative open-market `P` / `S` transactions with
-//!   an `A` / `D` code, a non-negative quantity and a transaction day. `ownership.v1` joins every
+//!   (`sec_filings.v1`), the newest [`MAX_FORM4`] by filing day; each one's XML verbatim from the
+//!   provider cache `stock-filings sec-form4` keeps (`form4_<cik>_<accession>`, read with
+//!   [`crate::ownership::form4::parse`]); of each, the **first** reporting owner (its name,
+//!   `officerTitle`, 10 % flag) and the non-derivative open-market `P` / `S` transactions with an
+//!   `A` / `D` code, a non-negative quantity and a transaction day. `ownership.v1` joins every
 //!   owner's name and roles into one line and drops the direct / indirect code — the Python's row
 //!   needs both, so the XML the dataset is built from is read (T4.1-B fidelity choice). A filing the
 //!   cache does not hold is counted and stated ([`FORM4_NOT_KEPT`]), never read as "no trade".
-//! * `major_holders` — Schedule 13D/G ([`super::schedule13`]): the dataset is the SEC collection of
-//!   T4.1-A; until it lands the axis is [`super::pending`] ([`super::schedule13::NOT_COLLECTED`]).
-//! * `repurchase_periods`, `dilution_proxies` — [`super::companyfacts::capital_observations`]; the
-//!   tags `sec_facts.v1` does not keep yet make the section [`super::pending`].
+//! * `major_holders` — the structured Schedule 13D/G of `sec_schedule13.v1` chained by T4.1-A's
+//!   [`crate::sec_schedule13::chain`] (the Python `fetch_major_holders`); a filing of the window the
+//!   dataset has no row for, or whose XML gave no holding, is stated with the fetcher's cause.
+//! * `repurchase_periods`, `dilution_proxies` — [`super::companyfacts::capital_observations`]; a tag
+//!   `sec_facts.v1` does not keep makes the section [`super::pending`].
 //! * The revision, the axis reasons (`(axis, reason)` in the Python's order), the window (the year to
-//!   the cutoff's New York day) and the sources are the Python's; the evidence also states the
-//!   list's read state and the Form 4 filings not kept, its coverage the share of Form 4 XML held.
+//!   the cutoff's New York day) and the sources are the Python's; the evidence also states the lists'
+//!   read states and the filings not kept, its coverage the share of Form 4 XML held.
 
 use serde_json::Value;
 
 use crate::ownership::form4;
 use crate::py_compat::{PyDict, PyValue};
+use crate::sec_filings::WindowRead;
+use crate::sec_schedule13::{Chained, Holder};
 use crate::time::date_label;
 
 use super::companyfacts::{self, CAPITAL_TAGS, Facts};
-use super::schedule13::{self, Holding};
-use super::sec_list::{self, Filing, ListState, Listing};
-use super::{Evidence, Fail, Loaded, Outcome, Request, pending, revision};
+use super::sec_list::{self, FilerView, Filing, list_note, list_stale};
+use super::{Evidence, Loaded, Request, pending, revision};
 
 /// The evidence source.
 pub const SOURCE: &str = "sec_governance";
@@ -38,6 +41,8 @@ pub const FORM4_FORMS: [&str; 2] = ["4", "4/A"];
 pub const MAX_FORM4: usize = 20;
 /// The cause of a Form 4 filing whose XML the cache does not hold.
 pub const FORM4_NOT_KEPT: &str = "SEC_FORM4_NOT_KEPT";
+/// The cause of a 13D/G filing of the window `sec_schedule13.v1` has no row for.
+pub const SCHEDULE13_NOT_READ: &str = "SEC_SCHEDULE13_NOT_READ";
 /// `treasury_events`' reason (the Python's).
 pub const TREASURY_REASON: &str =
     "자사주 매입 실적은 SEC 분기 집계로 따로 표시 · 이사회 매입 승인 공시는 아직 수집하지 않음.";
@@ -55,17 +60,30 @@ pub enum Xml {
     NotKept,
 }
 
+/// The 13D/G the section reads.
+#[derive(Clone, Debug)]
+pub struct Holders {
+    /// The chain over the window ([`crate::sec_schedule13::chain`]).
+    pub chained: Chained,
+    /// The window's filings (the latest 40 accepted by the cutoff).
+    pub window: usize,
+    /// Whether the list is held over the window.
+    pub list: WindowRead,
+    /// The fetcher's causes of the window's filings with no row (`accession: cause`).
+    pub causes: Vec<String>,
+}
+
 /// What the section reads (module doc).
 #[derive(Clone, Debug)]
 pub struct Sources {
     /// The filer.
     pub cik: i64,
-    /// How complete the filer's list is.
-    pub list_state: ListState,
+    /// Whether the list is held over the Form 4 window.
+    pub form4_list: WindowRead,
     /// The Form 4 filings ([`form4_filings`]) and their XML.
     pub form4: Vec<(Filing, Xml)>,
-    /// The 13D/G holdings of the company, chained ([`schedule13::chain`]); `None` = not collected.
-    pub schedule13: Option<Vec<Holding>>,
+    /// The 13D/G.
+    pub holders: Holders,
     /// The filer's companyfacts as of the cutoff; `None` = `sec_facts.v1` holds no row of it.
     pub facts: Option<Facts>,
 }
@@ -145,19 +163,94 @@ pub fn insider_rows(filing: &Filing, xml: &str) -> Result<Vec<PyValue>, String> 
     Ok(out)
 }
 
-/// The Form 4 filings of `listing` the Python read (module doc): accepted by the cutoff (the
-/// listing's), filed by the New York day `et_day`, the newest [`MAX_FORM4`] by filing day.
-pub fn form4_filings(listing: &Listing, et_day: i32) -> Vec<Filing> {
-    let mut out: Vec<Filing> = listing
-        .filings
-        .iter()
-        .filter(|f| FORM4_FORMS.contains(&f.form.as_str()) && f.filing_day <= et_day)
-        .cloned()
+/// `MajorHolderChange.to_dict()` of a chained holder (`Schedule13Holding.to_major_holder`).
+pub fn holder_py(holder: &Holder) -> PyValue {
+    let h = &holder.holding;
+    let text = |v: &Option<String>| v.as_deref().map_or(PyValue::Null, PyValue::from);
+    let mut d = PyDict::new();
+    d.set("filed_date", date_label(holder.filing_date));
+    d.set("receipt_no", holder.accession.as_str());
+    d.set("reporter", holder.reporter.as_str());
+    d.set("report_type", holder.form.as_str());
+    d.set("shares", PyValue::from(h.shares));
+    d.set("shares_change", PyValue::Null);
+    d.set("holding_pct", PyValue::from(h.holding_pct));
+    d.set("holding_pct_change", PyValue::Null);
+    d.set("contract_shares", PyValue::Null);
+    d.set("contract_pct", PyValue::Null);
+    d.set("reason", PyValue::Null);
+    d.set(
+        "event_date",
+        h.event_date
+            .map_or(PyValue::Null, |day| PyValue::from(date_label(day))),
+    );
+    d.set(
+        "issuer_cik",
+        h.issuer_cik.map_or(PyValue::Null, PyValue::Int),
+    );
+    d.set("cusip", text(&h.cusip));
+    d.set("security_title", text(&h.security_title));
+    d.set("previous_accession", text(&h.previous_accession));
+    d.set("rule", text(&h.rule));
+    d.set("sole_voting_power", PyValue::from(h.sole_voting_power));
+    d.set("shared_voting_power", PyValue::from(h.shared_voting_power));
+    d.set(
+        "sole_dispositive_power",
+        PyValue::from(h.sole_dispositive_power),
+    );
+    d.set(
+        "shared_dispositive_power",
+        PyValue::from(h.shared_dispositive_power),
+    );
+    PyValue::Dict(d)
+}
+
+/// The Form 4 filings of `view` the Python read (module doc): accepted by the cutoff with a primary
+/// document, filed by the New York day `et_day`, the newest [`MAX_FORM4`] by filing day; and
+/// whether the list is held over them.
+pub fn form4_filings(view: &FilerView, et_day: i32) -> (Vec<Filing>, WindowRead) {
+    let rows: Vec<_> = view
+        .latest(&FORM4_FORMS, usize::MAX)
+        .into_iter()
+        .filter(|r| r.filing_date <= et_day)
         .collect();
-    // `sorted(key=filed_date, reverse=True)`, stable over the newest-acceptance order.
-    out.sort_by(|a, b| b.filing_day.cmp(&a.filing_day));
-    out.truncate(MAX_FORM4);
-    out
+    let mut chosen = rows.clone();
+    // `sorted(key=filed_date, reverse=True)`, stable over the latest-acceptance order.
+    chosen.sort_by(|a, b| b.filing_date.cmp(&a.filing_date));
+    chosen.truncate(MAX_FORM4);
+    let list = view.list(&chosen, MAX_FORM4);
+    let out = chosen
+        .iter()
+        .filter_map(|r| sec_list::filing_of(view.cik, r))
+        .collect();
+    (out, list)
+}
+
+/// The 13D/G of `view` (module doc).
+pub fn holders_of(view: &FilerView) -> Holders {
+    let read = view.holders();
+    let (chained, window, list) = (read.chained, read.window.len(), read.list);
+    let causes: Vec<String> = chained
+        .not_read
+        .iter()
+        .map(|accession| {
+            let causes = view.record_causes(accession);
+            format!(
+                "{accession}: {}",
+                if causes.is_empty() {
+                    crate::sec_documents::CAUSE_NOT_FETCHED.to_string()
+                } else {
+                    causes.join(", ")
+                }
+            )
+        })
+        .collect();
+    Holders {
+        chained,
+        window,
+        list,
+        causes,
+    }
 }
 
 fn field(row: &PyValue, name: &str) -> PyValue {
@@ -193,12 +286,8 @@ pub fn section(request: &Request, sources: &Sources) -> Loaded {
     trades.sort_by(|a, b| key(b).cmp(&key(a)));
     let read = sources.form4.len() - not_kept - unreadable;
     // 13D/G and the capital observations.
-    let holders: Vec<PyValue> = sources
-        .schedule13
-        .iter()
-        .flatten()
-        .map(Holding::to_py)
-        .collect();
+    let chained = &sources.holders.chained;
+    let holders: Vec<PyValue> = chained.holders.iter().map(holder_py).collect();
     let (repurchases, proxies) = sources
         .facts
         .as_ref()
@@ -246,10 +335,8 @@ pub fn section(request: &Request, sources: &Sources) -> Loaded {
         ("dilution_events".into(), DILUTION_REASON.into()),
     ];
     if trades.is_empty() {
-        let why = if let Some(note) = sources
-            .list_state
-            .note()
-            .filter(|_| sources.list_state == ListState::NotRead)
+        let why = if let Some(note) =
+            list_note(&sources.form4_list).filter(|_| sources.form4_list == WindowRead::NotRead)
         {
             note
         } else if sources.form4.is_empty() || (read > 0 && not_kept + unreadable == 0) {
@@ -274,45 +361,68 @@ pub fn section(request: &Request, sources: &Sources) -> Loaded {
         reasons.insert(0, ("insider_trades".into(), why));
     }
     if holders.is_empty() {
-        let why = match &sources.schedule13 {
-            Some(_) => NO_HOLDERS.to_string(),
-            None => pending(&format!(
-                "{}: Schedule 13D/G 구조화 XML 데이터셋 수집 전(FINAL-FORM T4.1-A)",
-                schedule13::NOT_COLLECTED
-            )),
+        let unseen = chained.not_read.len() + chained.unreadable.len();
+        let why = if sources.holders.list == WindowRead::NotRead {
+            list_note(&sources.holders.list).unwrap_or_else(|| NO_HOLDERS.to_string())
+        } else if unseen > 0 && unseen == sources.holders.window {
+            format!(
+                "{SCHEDULE13_NOT_READ}: 최근 Schedule 13D/G {}건의 구조화 XML 이 아직 판독되지 않음 \
+                 (sec_schedule13.v1 — stock-filings sec-documents) — 보유 유무를 판정하지 않음",
+                sources.holders.window
+            )
+        } else {
+            NO_HOLDERS.to_string()
         };
         reasons.insert(
             usize::from(trades.is_empty()),
             ("major_holders".into(), why),
         );
     }
-    let mut sources_named: Vec<&str> = vec!["sec_form4"];
-    if sources.schedule13.is_some() {
-        sources_named.push("sec_schedule13");
-    }
+    let mut sources_named: Vec<&str> = vec!["sec_form4", "sec_schedule13"];
     if !repurchases.is_empty() || !proxies.is_empty() {
         sources_named.push("sec_companyfacts_capital");
     }
     // The evidence: still-collected parts first ([`pending`]), the Python's reasons, then the gaps.
-    let mut waiting: Vec<String> = Vec::new();
-    if sources.schedule13.is_none() {
-        waiting.push(format!("major_holders {}", schedule13::NOT_COLLECTED));
-    }
-    if let Some(note) = companyfacts::not_kept_note(&CAPITAL_TAGS) {
-        waiting.push(format!("repurchase_periods·dilution_proxies {note}"));
-    }
+    let waiting: Vec<String> = companyfacts::not_kept_note(&CAPITAL_TAGS)
+        .map(|note| format!("repurchase_periods·dilution_proxies {note}"))
+        .into_iter()
+        .collect();
     let mut notes: Vec<String> = reasons
         .iter()
         .map(|(axis, reason)| format!("{axis}: {reason}"))
         .collect();
-    if let Some(note) = sources.list_state.note() {
-        notes.push(note);
+    if let Some(note) = list_note(&sources.form4_list) {
+        notes.push(format!("insider_trades 목록: {note}"));
+    }
+    if let Some(note) = list_note(&sources.holders.list) {
+        notes.push(format!("major_holders 목록: {note}"));
     }
     if !trades.is_empty() && not_kept + unreadable > 0 {
         notes.push(format!(
             "insider_trades 원문: 최근 Form 4 {}건 중 {} {not_kept}건 원문 미보관 · 해석 실패 {unreadable}건",
             sources.form4.len(),
             FORM4_NOT_KEPT
+        ));
+    }
+    if !sources.holders.causes.is_empty() || !chained.unreadable.is_empty() {
+        let unreadable: Vec<String> = chained
+            .unreadable
+            .iter()
+            .map(|(accession, status)| format!("{accession}: {status}"))
+            .collect();
+        notes.push(format!(
+            "major_holders 원문: 13D/G 창 {}건 중 미판독 {}건 · 보유 없음 판독 {}건 ({})",
+            sources.holders.window,
+            sources.holders.causes.len(),
+            unreadable.len(),
+            sources
+                .holders
+                .causes
+                .iter()
+                .chain(&unreadable)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("; ")
         ));
     }
     if sources.facts.is_none() {
@@ -336,11 +446,10 @@ pub fn section(request: &Request, sources: &Sources) -> Loaded {
         rev.clone(),
         vec![rev.clone()],
         &request.pit_cutoff,
-        matches!(sources.list_state, ListState::Stale { .. }),
+        list_stale(&sources.form4_list) || list_stale(&sources.holders.list),
         Some(coverage),
         Some(blank),
     );
-    let window_start = date_label(et_day - 365);
     let mut d = PyDict::new();
     d.set("as_of", request.pit_cutoff.as_str());
     d.set("source_revision", rev.as_str());
@@ -350,7 +459,7 @@ pub fn section(request: &Request, sources: &Sources) -> Loaded {
     d.set("dilution_events", PyValue::List(Vec::new()));
     d.set("repurchase_periods", PyValue::List(repurchases));
     d.set("dilution_proxies", PyValue::List(proxies));
-    d.set("window_start", window_start);
+    d.set("window_start", date_label(et_day - 365));
     d.set("window_end", date_label(et_day));
     d.set("sources", PyValue::str_list(&sources_named));
     d.set(
@@ -368,26 +477,19 @@ pub fn section(request: &Request, sources: &Sources) -> Loaded {
     }
 }
 
-/// The 13D/G holdings of `cik` as of the cutoff — the dataset of T4.1-A; `None` until it lands
-/// (the section states the axis pending).
-pub fn schedule13_holdings(
-    _lakes: super::Lakes<'_>,
-    _listing: &Listing,
-    _cik: i64,
-) -> Option<Vec<Holding>> {
-    None
-}
-
-/// The section of `request` for the filer `cik` (module doc).
-pub fn load(lakes: super::Lakes<'_>, request: &Request, cik: Option<i64>) -> Outcome {
-    let Some(cik) = cik else {
-        return Err(Fail::Unavailable(format!(
-            "SEC 티커→CIK 맵에 {} 없음.",
-            request.symbol
-        )));
-    };
-    let listing = sec_list::read(lakes.analysis, cik, request.cutoff_ns)?;
-    let filings = form4_filings(&listing, request.et_day());
+/// The section of `request` from the filer's `view` (module doc): its Form 4 XML (the provider
+/// cache), its 13D/G, its companyfacts.
+///
+/// # Errors
+///
+/// A partition that cannot be read.
+pub fn load(
+    lakes: super::Lakes<'_>,
+    request: &Request,
+    view: &FilerView,
+) -> crate::error::Result<Loaded> {
+    let cik = view.cik;
+    let (filings, form4_list) = form4_filings(view, request.et_day());
     let keys: Vec<String> = filings
         .iter()
         .map(|f| format!("form4_{cik}_{}", f.accession))
@@ -409,19 +511,15 @@ pub fn load(lakes: super::Lakes<'_>, request: &Request, cik: Option<i64>) -> Out
             (filing, xml)
         })
         .collect();
-    let facts = Facts::of_rows(
-        &companyfacts::read(lakes.analysis, &request.symbol)?,
-        &request.symbol,
-        request.utc_day(),
-    );
-    let schedule13 = schedule13_holdings(lakes, &listing, cik);
+    let facts = companyfacts::read(lakes.analysis, &request.symbol)?
+        .and_then(|rows| Facts::of_rows(&rows, &request.symbol, request.cutoff_ns));
     Ok(section(
         request,
         &Sources {
             cik,
-            list_state: listing.state(),
+            form4_list,
             form4,
-            schedule13,
+            holders: holders_of(view),
             facts,
         },
     ))
@@ -461,7 +559,8 @@ mod tests {
 <transactionAmounts><transactionShares><value>200</value></transactionShares><transactionAcquiredDisposedCode><value>A</value></transactionAcquiredDisposedCode></transactionAmounts></nonDerivativeTransaction>
 </nonDerivativeTable></ownershipDocument>"#;
 
-    /// The first owner's name, title and 10 % flag; only the open-market sale; the Python's dict.
+    /// The first owner's name, title and 10 % flag; only the open-market sale; the Python's dict
+    /// (`parse_form4_xml` on the same XML gives this exact row).
     #[test]
     fn a_form_4_gives_the_pythons_insider_rows() {
         let rows = insider_rows(&filing("0000320193-26-000010", "2026-01-30"), XML).expect("rows");
@@ -472,26 +571,45 @@ mod tests {
         );
     }
 
-    /// Axis reasons in the Python's order; a Form 4 the cache does not hold is no "no trade"; the
-    /// 13D/G axis and the section pending until their sources land.
+    fn no_holders(window: usize, not_read: &[&str]) -> Holders {
+        Holders {
+            chained: Chained {
+                not_read: not_read.iter().map(|s| (*s).to_string()).collect(),
+                ..Chained::default()
+            },
+            window,
+            list: WindowRead::Read { read_at_ns: 1 },
+            causes: not_read
+                .iter()
+                .map(|s| format!("{s}: SEC_DOCUMENT_NOT_FETCHED"))
+                .collect(),
+        }
+    }
+
+    /// Axis reasons in the Python's order; a Form 4 the cache does not hold is no "no trade"; a
+    /// 13D/G window not read yet is no "no holder".
     #[test]
     fn the_axes_say_why_they_are_empty() {
         let request = Request::new("AAPL", 1_792_048_863_123_456_000);
         let sources = Sources {
             cik: 320_193,
-            list_state: ListState::Fresh,
+            form4_list: WindowRead::Read { read_at_ns: 1 },
             form4: vec![(filing("a1", "2026-10-01"), Xml::NotKept)],
-            schedule13: None,
+            holders: no_holders(1, &["h1"]),
             facts: None,
         };
         let loaded = section(&request, &sources);
         let reasons = field(&loaded.payload, "blank_reasons");
-        let axes: Vec<String> = reasons
+        let pairs: Vec<(String, String)> = reasons
             .as_list()
             .expect("list")
             .iter()
-            .map(|pair| pair.as_list().expect("pair")[0].py_str())
+            .map(|pair| {
+                let pair = pair.as_list().expect("pair");
+                (pair[0].py_str(), pair[1].py_str())
+            })
             .collect();
+        let axes: Vec<&str> = pairs.iter().map(|(a, _)| a.as_str()).collect();
         assert_eq!(
             axes,
             [
@@ -501,37 +619,32 @@ mod tests {
                 "dilution_events"
             ]
         );
-        let insider = reasons.as_list().expect("list")[0].as_list().expect("pair")[1].py_str();
-        assert!(insider.starts_with(FORM4_NOT_KEPT), "{insider}");
-        let holders = reasons.as_list().expect("list")[1].as_list().expect("pair")[1].py_str();
-        assert!(super::super::is_pending(&holders));
+        assert!(pairs[0].1.starts_with(FORM4_NOT_KEPT), "{}", pairs[0].1);
         assert!(
-            loaded
-                .evidence
-                .blank_reason
-                .as_deref()
-                .is_some_and(super::super::is_pending)
+            pairs[1].1.starts_with(SCHEDULE13_NOT_READ),
+            "{}",
+            pairs[1].1
         );
+        let blank = loaded.evidence.blank_reason.clone().expect("blank");
+        assert!(blank.contains("h1: SEC_DOCUMENT_NOT_FETCHED"), "{blank}");
         assert_eq!(loaded.evidence.coverage, Some(0.0));
         assert_eq!(
             field(&loaded.payload, "window_start").py_str(),
             "2025-10-15"
         );
-        assert_eq!(
-            field(&loaded.payload, "sources"),
-            PyValue::str_list(&["sec_form4"])
-        );
-        let collected = Sources {
-            schedule13: Some(Vec::new()),
+        let read = Sources {
             form4: vec![(filing("a1", "2026-10-01"), Xml::Kept(XML.into()))],
+            holders: no_holders(1, &[]),
             ..sources
         };
-        let loaded = section(&request, &collected);
+        let loaded = section(&request, &read);
         let reasons = field(&loaded.payload, "blank_reasons");
-        let first = reasons.as_list().expect("list")[0].as_list().expect("pair")[0].py_str();
+        let first = reasons.as_list().expect("list")[0].as_list().expect("pair");
         assert_eq!(
-            first, "major_holders",
+            first[0].py_str(),
+            "major_holders",
             "trades found: insider_trades has no reason"
         );
+        assert_eq!(first[1].py_str(), NO_HOLDERS);
     }
 }

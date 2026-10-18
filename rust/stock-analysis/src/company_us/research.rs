@@ -472,6 +472,8 @@ pub struct Inputs<'a> {
     pub cik: Option<i64>,
     /// `financial_periods` (the fundamentals section's selection, annual then quarterly).
     pub periods: &'a [PyValue],
+    /// The filer's SEC record read once ([`super::sec_list::read`]), or why there is none.
+    pub sec: &'a std::result::Result<super::sec_list::FilerView, Fail>,
 }
 
 /// The section of `request` (module doc).
@@ -489,7 +491,7 @@ pub fn load(
             "fund_holdings" => fund_holdings(lakes, request),
             "sector_official" => super::sector_official::component(lakes, request, inputs.identity),
             "capital_quality" => super::capital_quality::component(lakes, request, inputs),
-            "equity_supply" => super::equity_supply::component(lakes, request, inputs.cik),
+            "equity_supply" => super::equity_supply::component_of(request, inputs.sec),
             "segment_facts" => super::segment_facts::load(lakes, request),
             "earnings_history" => earnings_history
                 .take()

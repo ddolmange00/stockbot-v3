@@ -17,16 +17,16 @@ use stock_analysis::consensus::{ConsensusRow, Kind};
 use stock_data::screen::pyf::Ohlcv;
 use stock_analysis::company_us::companyfacts::{CAPITAL_TAGS, Facts, not_kept};
 use stock_analysis::company_us::research::{self, Component, nport_component_of};
-use stock_analysis::company_us::sec_documents::Document;
-use stock_analysis::company_us::sec_list::{Filing, ListState};
+use stock_analysis::company_us::sec_list::Filing;
 use stock_analysis::company_us::short::{ShortInterestInputs, flow_from, interest_from};
 use stock_analysis::company_us::{
     Draft, Evidence, NO_CREDIT_BALANCE, NO_INVESTOR_FLOW, NO_SUPPLY, NOT_ASSEMBLED, Request,
-    capital_quality, disclosures, equity_supply, finish, governance, identity, schedule13,
-    sector_official,
+    capital_quality, disclosures, equity_supply, finish, governance, identity, sector_official,
 };
 use stock_analysis::filing_findings::Company;
 use stock_analysis::sec_facts::FactRow;
+use stock_analysis::sec_filings::WindowRead;
+use stock_analysis::sec_schedule13;
 use stock_analysis::compute::piotroski_inputs;
 use stock_analysis::py_compat::PyValue;
 use stock_analysis::sec_13f::{FilingRow, HoldingRow, build};
@@ -484,7 +484,7 @@ fn draft(request: &Request) -> Draft {
     );
     assert_eq!(history.health, "LIVE");
     // capital_quality, equity_supply, sector_official (segment_facts: T4.1-C)
-    let facts = Facts::of_rows(&facts_rows(), "AAPL", request.utc_day()).expect("facts");
+    let facts = Facts::of_rows(&facts_rows(), "AAPL", request.cutoff_ns).expect("facts");
     let capital = capital_quality::from_facts(request, &facts, &periods);
     let shelf = sec_filing(
         "0001193125-26-200001",
@@ -494,16 +494,12 @@ fn draft(request: &Request) -> Draft {
         &[],
         "d424b5.htm",
     );
-    let supply_docs = std::collections::HashMap::from([(
-        shelf.accession.clone(),
-        Document::Kept {
-            primary: "<html><body><p>Apple Inc. may offer and sell shares of its common stock from time to time \
-                      through an at-the-market offering program.</p></body></html>"
-                .into(),
-            exhibits: Vec::new(),
-        },
-    )]);
-    let supply = equity_supply::from_filings(request, 320_193, &[&shelf], Some(&supply_docs), None);
+    let fresh = WindowRead::Read {
+        read_at_ns: request.cutoff_ns - 86_400_000_000_000,
+    };
+    let shelf_text = "<html><body><p>Apple Inc. may offer and sell shares of its common stock from time to \
+                      time through an at-the-market offering program.</p></body></html>";
+    let supply = equity_supply::from_filings(request, 320_193, &[(&shelf, Ok(shelf_text))], &fresh);
     let official = sector_official::from_rows(
         request,
         Some("Technology"),
@@ -532,20 +528,32 @@ fn draft(request: &Request) -> Draft {
         &[],
         "wk-form4_1759530000.xml",
     );
-    let holder = schedule13::parse(
-        SCHEDULE_13G_XML,
-        "0000102909-26-000477",
-        "2026-02-12",
-        "SCHEDULE 13G",
-    )
-    .expect("13G");
+    // The 13G as T4.1-A parses it (`sec_schedule13::parse`) and chains it.
+    let (status, holding) = sec_schedule13::parse(SCHEDULE_13G_XML);
+    assert_eq!(status, sec_schedule13::Status::Parsed);
+    let holder = sec_schedule13::Holder {
+        accession: "0000102909-26-000477".into(),
+        form: "SCHEDULE 13G".into(),
+        filing_date: day("2026-02-12"),
+        available_at_ns: 1_770_930_000_000_000_000,
+        reporter: holding.reporter.clone().expect("reporter"),
+        holding,
+    };
     let governance = governance::section(
         request,
         &governance::Sources {
             cik: 320_193,
-            list_state: ListState::Fresh,
+            form4_list: fresh.clone(),
             form4: vec![(form4, governance::Xml::Kept(FORM4_XML.into()))],
-            schedule13: Some(schedule13::chain(320_193, vec![holder])),
+            holders: governance::Holders {
+                chained: sec_schedule13::Chained {
+                    holders: vec![holder],
+                    ..sec_schedule13::Chained::default()
+                },
+                window: 1,
+                list: fresh.clone(),
+                causes: Vec::new(),
+            },
             facts: Some(facts),
         },
     );
@@ -566,23 +574,18 @@ fn draft(request: &Request) -> Draft {
         &[],
         "aapl-20260328.htm",
     );
-    let release = Document::Kept {
-        primary: "<html><body><p>Item 2.02 Results of Operations and Financial Condition</p>\
-                  <p>On October 30, 2025, Apple Inc. issued a press release regarding its financial results for its \
-                  fourth fiscal quarter ended September 27, 2025.</p>\
-                  <p>Item 9.01 Financial Statements and Exhibits</p><p>Exhibit 99.1 Press release issued by Apple Inc. \
-                  on October 30, 2025.</p></body></html>"
-            .into(),
-        exhibits: vec![(
-            "a8-kex991q4202509272025.htm".into(),
-            "<html><body><p>Apple reported quarterly revenue of $102.5 billion. The Company's cash and cash \
-             equivalents and marketable securities provide ample liquidity.</p><table><tr><td>Net sales</td>\
-             <td>$102,466</td></tr></table></body></html>"
-                .into(),
-        )],
-    };
+    // The 8-K's text as `FilingDocuments::combined` joins it: the primary, then its EX-99.
+    let release = "<html><body><p>Item 2.02 Results of Operations and Financial Condition</p>\
+                   <p>On October 30, 2025, Apple Inc. issued a press release regarding its financial results for its \
+                   fourth fiscal quarter ended September 27, 2025.</p>\
+                   <p>Item 9.01 Financial Statements and Exhibits</p><p>Exhibit 99.1 Press release issued by Apple Inc. \
+                   on October 30, 2025.</p></body></html>\n\
+                   <h6>[EXHIBIT a8-kex991q4202509272025.htm]</h6>\n\
+                   <html><body><p>Apple reported quarterly revenue of $102.5 billion. The Company's cash and cash \
+                   equivalents and marketable securities provide ample liquidity.</p><table><tr><td>Net sales</td>\
+                   <td>$102,466</td></tr></table></body></html>";
     let reads = vec![
-        (&eight_k, disclosures::read_of(&eight_k, Some(&release))),
+        (&eight_k, disclosures::Read::Parsed(release.into())),
         (&ten_q, disclosures::Read::Status("NOT_REQUESTED")),
     ];
     let company = Company {
@@ -590,7 +593,7 @@ fn draft(request: &Request) -> Draft {
         industry: Some("Computer Manufacturing"),
         market_cap_usd: Some(3_512_000_000_000.0),
     };
-    let disclosed = disclosures::section(request, &reads, &company, &ListState::Fresh, true);
+    let disclosed = disclosures::section(request, &reads, &company, &[], &fresh);
     Draft {
         sections: vec![
             identity_evidence,

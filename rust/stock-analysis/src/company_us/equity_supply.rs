@@ -1,33 +1,28 @@
 //! `us_research.equity_supply` — `build_equity_supply_component` (`sec_research.py`) over the
-//! filer's list ([`super::sec_list`], `sec_filings.v1`) and the filing documents
-//! ([`super::sec_documents`]):
+//! filer's view ([`super::sec_list::FilerView`]: `sec_filings.v1` and the primary documents of
+//! `sec_documents.v1`):
 //!
-//! * The filings: S-1, S-1/A, S-3, S-3/A, 424B3, 424B5, 144, 144/A accepted by the cutoff, the newest
-//!   [`LIMIT`] by acceptance.
+//! * The filings: [`SUPPLY_FORMS`] (S-1, S-1/A, S-3, S-3/A, 424B3, 424B5, 144, 144/A) accepted by
+//!   the cutoff, the latest [`SUPPLY_DOCUMENTS`] by acceptance.
 //! * Each one a record: the form and the acceptance; a Form 144 `FORM_144_PROPOSED_SALE` with its
 //!   XML fields ([`xml_fields`]: units to sell, units outstanding, aggregate market value, the
 //!   approximate sale day, the plan adoption day, the seller, the exchange), else
 //!   `SEC_OFFERING_FILING`; `ATM_OFFERING` where the document says "at-the-market" / "at the market
 //!   offering"; the 10b5-1 mark where a field names a plan adoption or the text says "10b5-1".
 //! * Revision `sec_supply_` + sha256 of the CIK and the record ids; coverage 1.0.
-//! * Until the filing documents are collected the component is [`super::pending`]: the records
-//!   stand on the list alone and say nothing of the documents.
+//! * A filing whose primary document the dataset lacks keeps its list record (as the Python kept one
+//!   whose fetch failed) and the component names the file and the fetcher's cause.
 
 use crate::py_compat::{PyValue, is_py_space, py_float, py_strip};
+pub use crate::sec_documents::{SUPPLY_DOCUMENTS, SUPPLY_FORMS};
+use crate::sec_filings::WindowRead;
 
 use super::research::{Component, labels, metric, record};
-use super::sec_documents::{self, Document};
-use super::sec_list::{self, Filing, Listing};
-use super::{Request, pending, revision};
+use super::sec_list::{self, FilerView, Filing, list_note};
+use super::{Request, revision};
 
 /// The component's key.
 pub const KEY: &str = "equity_supply";
-/// `_SUPPLY_FORMS`.
-pub const FORMS: [&str; 8] = [
-    "S-1", "S-1/A", "S-3", "S-3/A", "424B3", "424B5", "144", "144/A",
-];
-/// Filings read (`limit=18`).
-pub const LIMIT: usize = 18;
 /// The record's note (the Python's).
 pub const NOTE: &str = "제출·매각예정 고지이며 실제 발행·실제 매도 완료를 뜻하지 않습니다.";
 /// The Form 144 fields read: (field, key, label, unit).
@@ -218,45 +213,43 @@ pub fn record_of(filing: &Filing, document: Option<&str>) -> (String, PyValue) {
     (id, value)
 }
 
-/// The component of `request` for `cik` from its supply `filings` and their documents (`None` =
-/// not collected; module doc).
+/// The component of `request` for `cik` from its supply `filings`, each with its primary
+/// document's text or, without one, the fetcher's cause (module doc); `list` whether the list is
+/// held over them.
 pub fn from_filings(
     request: &Request,
     cik: i64,
-    filings: &[&Filing],
-    documents: Option<&std::collections::HashMap<String, Document>>,
-    list_note: Option<String>,
+    filings: &[(&Filing, Result<&str, String>)],
+    list: &WindowRead,
 ) -> Component {
     let mut records = Vec::new();
     let mut ids = Vec::new();
-    let mut unread = 0_usize;
-    for filing in filings {
-        let text = documents
-            .and_then(|docs| docs.get(&filing.accession))
-            .and_then(|doc| match doc {
-                Document::Kept { primary, .. } => Some(primary.as_str()),
-                _ => None,
-            });
-        if text.is_none() {
-            unread += 1;
+    let mut unread: Vec<String> = Vec::new();
+    for (filing, text) in filings {
+        if let Err(cause) = text {
+            unread.push(format!(
+                "{}/{} {cause}",
+                filing.accession, filing.primary_document
+            ));
         }
-        let (id, value) = record_of(filing, text);
+        let (id, value) = record_of(filing, text.as_ref().ok().copied());
         records.push(value);
         ids.push(id);
     }
     let mut parts: Vec<String> = Vec::new();
-    if documents.is_none() {
-        parts.push(pending(&sec_documents::not_collected_note("공급 제출")));
-    } else if unread > 0 {
+    if !unread.is_empty() {
         parts.push(format!(
-            "원문 미보관 {unread}/{}건 — 그 제출은 양식·접수만 (ATM·144·10b5-1 미판독)",
-            filings.len()
+            "원문 없음 {}/{}건 — 그 제출은 양식·접수만, ATM·144·10b5-1 미판독 ({}; sec_documents.v1 — \
+             stock-filings sec-documents)",
+            unread.len(),
+            filings.len(),
+            unread.join(", ")
         ));
     }
     if records.is_empty() {
         parts.push("PIT 이전 관련 SEC 제출이 없습니다.".to_string());
     }
-    parts.extend(list_note);
+    parts.extend(list_note(list));
     let digest: Vec<String> = std::iter::once(cik.to_string())
         .chain(ids.iter().cloned())
         .collect();
@@ -276,33 +269,53 @@ pub fn from_filings(
     }
 }
 
-/// The component of `request` for the filer `cik` (module doc).
-pub fn component(lakes: super::Lakes<'_>, request: &Request, cik: Option<i64>) -> Component {
-    let Some(cik) = cik else {
-        return Component::unavailable(
-            KEY,
-            &format!("SEC 티커→CIK 맵에 {} 없음.", request.symbol),
-            false,
-        );
-    };
-    let listing: Listing = match sec_list::read(lakes.analysis, cik, request.cutoff_ns) {
-        Ok(listing) => listing,
-        Err(_) => {
-            return Component::unavailable(
-                KEY,
-                "equity_supply provider failed (LakeReadError)",
-                true,
-            );
+/// The component of `request` from the filer's view, or why there is none (no filer, the lake).
+pub fn component_of(
+    request: &Request,
+    sec: &std::result::Result<FilerView, super::Fail>,
+) -> Component {
+    match sec {
+        Ok(view) => component(request, view),
+        Err(super::Fail::Broken(kind)) => {
+            Component::unavailable(KEY, &format!("{KEY} provider failed ({kind})"), true)
         }
-    };
-    let state = listing.state();
-    if state == sec_list::ListState::NotRead {
-        return Component::unavailable(KEY, &state.note().unwrap_or_default(), false);
+        Err(super::Fail::Unavailable(why) | super::Fail::Empty(why)) => {
+            Component::unavailable(KEY, why, false)
+        }
     }
-    let filings = listing.of_forms(&FORMS, LIMIT);
-    let accessions: Vec<&str> = filings.iter().map(|f| f.accession.as_str()).collect();
-    let documents = sec_documents::read(lakes, cik, &accessions, request.cutoff_ns);
-    from_filings(request, cik, &filings, documents.as_ref(), state.note())
+}
+
+/// The component of `request` from the filer's `view` (module doc).
+pub fn component(request: &Request, view: &FilerView) -> Component {
+    let chosen = view.latest(&SUPPLY_FORMS, SUPPLY_DOCUMENTS);
+    let list = view.list(&chosen, SUPPLY_DOCUMENTS);
+    if list == WindowRead::NotRead && chosen.is_empty() {
+        return Component::unavailable(KEY, &list_note(&list).unwrap_or_default(), false);
+    }
+    let mut held: Vec<(Filing, Result<String, String>)> = Vec::new();
+    for row in &chosen {
+        let Some(filing) = sec_list::filing_of(view.cik, row) else {
+            continue;
+        };
+        let documents = view.documents_of(row);
+        let text = match &documents.primary {
+            Some(primary) => Ok(primary.content.clone()),
+            None => Err(documents
+                .missing
+                .iter()
+                .find(|m| m.role == crate::sec_documents::Role::Primary)
+                .map_or_else(
+                    || crate::sec_documents::CAUSE_NOT_FETCHED.to_string(),
+                    |m| m.cause.clone(),
+                )),
+        };
+        held.push((filing, text));
+    }
+    let filings: Vec<(&Filing, Result<&str, String>)> = held
+        .iter()
+        .map(|(f, text)| (f, text.as_deref().map_err(Clone::clone)))
+        .collect();
+    from_filings(request, view.cik, &filings, &list)
 }
 
 #[cfg(test)]
@@ -370,11 +383,23 @@ mod tests {
         assert!(crate::company_us::compact_sorted(&atm).contains(r#""kind":"ATM_OFFERING""#));
         let request = Request::new("ACME", 1_792_048_863_123_456_000);
         let f = filing("S-3");
-        let c = from_filings(&request, 1, &[&f], None, None);
+        let c = from_filings(
+            &request,
+            1,
+            &[(&f, Err("SEC_DOCUMENT_NOT_FETCHED".to_string()))],
+            &WindowRead::Read { read_at_ns: 1 },
+        );
+        assert_eq!(
+            c.record_ids.len(),
+            1,
+            "a filing without its document keeps its record"
+        );
         assert!(
+            c.blank_reason.as_deref().is_some_and(
+                |b| b.contains("0001234567-26-000001/primary_doc.xml SEC_DOCUMENT_NOT_FETCHED")
+            ),
+            "{:?}",
             c.blank_reason
-                .as_deref()
-                .is_some_and(super::super::is_pending)
         );
         assert_eq!(
             c.revision,

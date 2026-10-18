@@ -106,9 +106,10 @@ fn day(date32: i32) -> Option<NaiveDate> {
 }
 
 impl Facts {
-    /// The facts of `instrument` among `rows` filed before `cutoff_day` (the cutoff's UTC day,
-    /// Date32); `None` when the lake has no row of the instrument (never fetched).
-    pub fn of_rows(rows: &[FactRow], instrument: &str, cutoff_day: i32) -> Option<Facts> {
+    /// The facts of `instrument` among `rows` filed before the cutoff's UTC day
+    /// ([`crate::sec_facts::filed_before`]); `None` when the lake has no row of the instrument
+    /// (never fetched).
+    pub fn of_rows(rows: &[FactRow], instrument: &str, cutoff_ns: i64) -> Option<Facts> {
         let mine: Vec<&FactRow> = rows
             .iter()
             .filter(|r| r.instrument_id == instrument)
@@ -116,7 +117,7 @@ impl Facts {
         let cik = mine.first()?.cik;
         let mut best: BTreeMap<(String, String, Option<i32>, i32), &FactRow> = BTreeMap::new();
         for row in mine {
-            if row.taxonomy != "us-gaap" || row.filed >= cutoff_day {
+            if row.taxonomy != "us-gaap" || !crate::sec_facts::filed_before(row, cutoff_ns) {
                 continue;
             }
             let key = (row.tag.clone(), row.unit.clone(), row.start, row.end);
@@ -365,14 +366,11 @@ pub fn capital_observations(facts: &Facts) -> (Vec<PyValue>, Vec<PyValue>) {
 /// # Errors
 ///
 /// The bucket cannot be read.
-pub fn read(analysis: &std::path::Path, instrument: &str) -> crate::error::Result<Vec<FactRow>> {
-    Ok(
-        crate::sec_facts::read(analysis, crate::statements::bucket_of(instrument))?
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|r| r.instrument_id == instrument)
-            .collect(),
-    )
+pub fn read(
+    analysis: &std::path::Path,
+    instrument: &str,
+) -> crate::error::Result<Option<Vec<FactRow>>> {
+    crate::sec_facts::read_instrument(analysis, instrument)
 }
 
 #[cfg(test)]
@@ -381,6 +379,11 @@ pub(crate) mod tests {
 
     fn d(text: &str) -> i32 {
         crate::time::parse_date(text).expect("a date")
+    }
+
+    /// 00:00 UTC of a day, ns (a cutoff on that day).
+    pub(crate) fn at(text: &str) -> i64 {
+        i64::from(d(text)) * 86_400_000_000_000
     }
 
     /// A `sec_facts.v1` row of AAPL.
@@ -463,7 +466,7 @@ pub(crate) mod tests {
                 "a2",
             ),
         ];
-        let facts = Facts::of_rows(&rows, "AAPL", d("2026-01-30")).expect("facts");
+        let facts = Facts::of_rows(&rows, "AAPL", at("2026-01-30")).expect("facts");
         let ni = facts.rows("NetIncomeLoss", "USD");
         assert_eq!(ni.len(), 2, "the 2026-01-30 filings are not known yet");
         // Sorted by end, then start: the year (start 2024-09-29) before its last quarter.
@@ -472,13 +475,13 @@ pub(crate) mod tests {
         assert_eq!(facts.period_end(2025, None), Some(d("2025-09-27")));
         assert_eq!(facts.period_end(2025, Some(4)), Some(d("2025-09-27")));
         assert_eq!(facts.period_end(2024, None), Some(d("2024-09-28")));
-        let later = Facts::of_rows(&rows, "AAPL", d("2026-01-31")).expect("facts");
+        let later = Facts::of_rows(&rows, "AAPL", at("2026-01-31")).expect("facts");
         assert_eq!(
             later.rows("NetIncomeLoss", "USD")[0].value,
             90.0,
             "the later filing wins"
         );
-        assert!(Facts::of_rows(&rows, "MSFT", d("2026-01-31")).is_none());
+        assert!(Facts::of_rows(&rows, "MSFT", at("2026-01-31")).is_none());
         let refs: Vec<&Fact> = later.concat(&["NetIncomeLoss"], "USD");
         assert_eq!(
             period_fact(&refs, d("2025-09-27"), true).map(|f| f.value),
@@ -568,7 +571,7 @@ pub(crate) mod tests {
                 "a0",
             ),
         ];
-        let facts = Facts::of_rows(&rows, "AAPL", d("2026-01-30")).expect("facts");
+        let facts = Facts::of_rows(&rows, "AAPL", at("2026-01-30")).expect("facts");
         let (repurchases, proxies) = capital_observations(&facts);
         assert_eq!(repurchases.len(), 1, "a negative amount is no repurchase");
         let text = crate::company_us::compact_sorted(&repurchases[0]);
