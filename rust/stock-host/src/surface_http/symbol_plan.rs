@@ -186,7 +186,7 @@ use crate::composition::discovery::weeks_before;
 use crate::composition::manage::US_CLOSE_JUDGEMENT_LEAD_MINUTES;
 use crate::composition::plan::{
     ChaseArchetype, MAX_STOP_WIDTH_BP, NOTIONAL_CAP_PPM, RISK_BUDGETS, SETUP_TYPE_RISK_TIERS_V1,
-    STARTER_LADDER_POLICIES, chase_archetype, plans_starter,
+    STARTER_LADDER_POLICIES, SetupType, chase_archetype, plans_starter,
 };
 use crate::legacy_import::SourceStatus;
 use rusqlite::OptionalExtension;
@@ -735,8 +735,9 @@ pub fn plan_model(ir: &NormalizedStrategyIr) -> PlanModel {
 /// card's grade step and the sector role (b0, T1.4) — never an entry's actual risk.
 pub const RISK_RATE_BASIS: &str = "PACKAGE_BASE_GRADE_B";
 
-/// A package's 1R rate as the runner's own labels read it (`plan::risk_rate_ppm`, the one
-/// function — the desk keeps no copy of the rate table).
+/// A package's 1R rate as the runner's own labels read it (`plan::risk_rate`, whose `.ppm` is
+/// `plan::risk_rate_ppm` — the one function; the desk keeps no copy of the rate table and judges
+/// no setup type).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RiskRate {
     /// The package's `risk_budget_policy_ref`.
@@ -748,6 +749,19 @@ pub struct RiskRate {
     pub ppm: i64,
     /// The candidate scope the setup type was read on; `None` = the rate does not depend on one.
     pub scope: Option<String>,
+    /// The setup type whose base the rate is (`plan::risk_rate`, `SetupType::of_pair` — the
+    /// planner's one judgement); `None` for a flat rate.
+    pub setup_type: Option<SetupType>,
+}
+
+/// A setup type as the desk states it: `(code, plain name)` — `T_I` · `T_II` · `T_III` and the
+/// FLOW-1018 §1-4 words (the capital link's label is `SetupType::label`).
+pub const fn setup_type_words(setup_type: SetupType) -> (&'static str, &'static str) {
+    match setup_type {
+        SetupType::Immediate => ("T_I", "T-I 즉시 반응형"),
+        SetupType::LimitSingle => ("T_II", "T-II 지정가 단일 진입"),
+        SetupType::Accumulation => ("T_III", "T-III 매집형 분할 사다리"),
+    }
 }
 
 /// Why a package has no 1R rate here.
@@ -782,8 +796,9 @@ pub const fn risk_policy_words(tiers: bool) -> &'static str {
     }
 }
 
-/// The 1R rate of `ir` for a candidate of `scope` in `market` — `plan::risk_rate_ppm`, the
-/// function the runner's labels call (`composition/runner.rs` notional cap). A setup package
+/// The 1R rate of `ir` for a candidate of `scope` in `market` — `plan::risk_rate` (its `.ppm` is
+/// `plan::risk_rate_ppm`, the function the runner's labels call, `composition/runner.rs` notional
+/// cap), with the setup type it is the base of. A setup package
 /// under the tier policy is read only on a scope its discovery rule owns; any other package's
 /// rate does not depend on the scope.
 ///
@@ -821,17 +836,18 @@ pub fn risk_rate(
     {
         return Err(RiskRateGap::PairUnknown(policy_id.to_string()));
     }
-    let ppm = crate::composition::plan::risk_rate_ppm(ir, scope.unwrap_or(""), market)
+    let found = crate::composition::plan::risk_rate(ir, scope.unwrap_or(""), market)
         .ok_or_else(|| RiskRateGap::Unsupported(policy_id.to_string()))?;
     Ok(RiskRate {
         policy_id: policy_id.to_string(),
         tiers,
-        ppm,
+        ppm: found.ppm,
         scope: if tiers && setup_rule.is_some() {
             scope.map(str::to_string)
         } else {
             None
         },
+        setup_type: found.setup_type,
     })
 }
 
@@ -882,6 +898,7 @@ pub fn risk_rate_json(rate: &Result<RiskRate, RiskRateGap>) -> Value {
     };
     let tiers = kind == Some("SETUP_TYPE_TIERS");
     let ppm = ok.map(|found| found.ppm);
+    let setup_type = ok.and_then(|found| found.setup_type);
     // Every base the runner knows is whole bp at grade B (50 · 150 · 125 · 100): exact.
     let whole_bp = ppm.filter(|ppm| ppm % 100 == 0).map(|ppm| ppm / 100);
     let mut out = json!({
@@ -892,7 +909,9 @@ pub fn risk_rate_json(rate: &Result<RiskRate, RiskRateGap>) -> Value {
         "rate_bp": whole_bp,
         "flat_bp": whole_bp.filter(|_| !tiers),
         "setup_risk_base_ppm": ppm.filter(|_| tiers),
-        "setup_risk_type": null,
+        "setup_risk_type": setup_type.map(|t| setup_type_words(t).0),
+        "setup_risk_type_name": setup_type.map(|t| setup_type_words(t).1),
+        "setup_risk_type_label": setup_type.map(SetupType::label),
         "structural_scope": ok.and_then(|found| found.scope.clone()),
         "basis": RISK_RATE_BASIS,
         "basis_label": if tiers { "기준(등급 B · 역할 전)" } else { "기준(등급 B)" },
@@ -902,7 +921,7 @@ pub fn risk_rate_json(rate: &Result<RiskRate, RiskRateGap>) -> Value {
             "패키지의 평평한 비율 — 실제 진입의 1R 은 계획기가 카드 등급 한 단계를 더해 정하고 체결된 진입의 자본 링크에 적음 — 이 값은 진입의 실제 위험이 아님"
         },
         "known_policies": known_risk_policies(),
-        "source": "plan::risk_rate_ppm(러너 라벨과 같은 함수)",
+        "source": "plan::risk_rate(러너 라벨과 같은 함수 — 비율과 셋업 유형)",
     });
     let known = known_risk_policies().join(" · ");
     blank::reason_nulls(&mut out, |key: &str| match (key, rate) {
@@ -936,12 +955,18 @@ pub fn risk_rate_json(rate: &Result<RiskRate, RiskRateGap>) -> Value {
         ("setup_risk_base_ppm", Ok(_)) => {
             blank::not_applicable("평평한 1R 정책 — 셋업 유형 기준 없음(자본 링크에도 적지 않음)")
         }
-        ("setup_risk_type", Ok(found)) if found.tiers => blank::unjudgeable(
-            "셋업 유형(T-I · T-II · T-III)은 계획기가 체결된 진입의 자본 링크(setup_risk_type_<t>)에만 적음 — 러너 함수는 비율만 돌려주고 데스크는 유형을 다시 판정하지 않음",
-            "plan::risk_rate_ppm",
-            "유형 미노출",
-        ),
-        ("setup_risk_type", Ok(_)) => blank::not_applicable("평평한 1R 정책 — 셋업 유형 없음"),
+        ("setup_risk_type" | "setup_risk_type_name" | "setup_risk_type_label", Ok(found))
+            if found.tiers =>
+        {
+            blank::unjudgeable(
+                "러너 함수가 셋업 유형별 1R 정책의 비율에 유형을 싣지 않음",
+                "plan::risk_rate setup_type",
+                "유형 없음",
+            )
+        }
+        ("setup_risk_type" | "setup_risk_type_name" | "setup_risk_type_label", Ok(_)) => {
+            blank::not_applicable("평평 정책 — 유형 없음")
+        }
         ("structural_scope", Ok(_)) => {
             blank::not_applicable("이 패키지의 비율은 셋업 쌍에 기대지 않음")
         }

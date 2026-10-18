@@ -266,12 +266,16 @@ fn stored_rows(conn: &Connection) -> rusqlite::Result<Vec<StoredRow>> {
     rows.collect()
 }
 
+/// A mute key: `(market, symbol, tier)`.
+type MuteKey = (String, String, i64);
+/// The newest row of a key when it mutes: `(actor, at_ns, note)`; `None` when it unmutes.
+type NewestRow = Option<(String, i64, Option<String>)>;
+
 /// The active set of `rows` (oldest first): the newest row of each key when it is `ON`. A key with
 /// a row that does not read is never muted; a row whose key does not read is only a defect.
 pub fn fold(rows: &[StoredRow]) -> (Vec<Mute>, Vec<RowDefect>) {
-    let mut newest: BTreeMap<(String, String, i64), Option<(String, i64, Option<String>)>> =
-        BTreeMap::new();
-    let mut poisoned: BTreeSet<(String, String, i64)> = BTreeSet::new();
+    let mut newest: BTreeMap<MuteKey, NewestRow> = BTreeMap::new();
+    let mut poisoned: BTreeSet<MuteKey> = BTreeSet::new();
     let mut defects = Vec::new();
     for stored in rows {
         match (&stored.key, &stored.row) {
