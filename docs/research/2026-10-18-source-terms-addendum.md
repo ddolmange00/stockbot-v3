@@ -1165,3 +1165,26 @@ copies (https://cryptomarkets.tools/tools/binance-api , https://github.com/Super
 commercial-data-feed ban, consistent with clause 27. Reading (lead 2026-10-18): **provisional ALLOWED for personal,
 non-commercial use, no redistribution** (Alpha Vantage's footing) - the repo reads `fapi.binance.com/fapi/v1/premiumIndex` for a
 personal desk and republishes nothing. **원문 미확인(별도 API 약관) — 제27조 원문 기준 잠정 허용, 재확인 필요** (development list).
+
+## Follow-up 2026-10-18 (f1): official schedule sources to replace ForexFactory
+
+**U.S. Census Bureau economic indicator calendar - ALLOWED.** https://www.census.gov/economic-indicators/calendar-listview.html
+(read 2026-10-18; 2026 and 2027 calendars, per indicator: release date, ET time, period covered, e.g. "Advance Monthly Sales for
+Retail and Food Services January 15, 2027 8:30 AM December 2026"). A U.S. federal agency's work: 17 U.S.C. §105 (no copyright in
+works of the U.S. Government). robots.txt (https://www.census.gov/robots.txt) disallows only /search-results.html, /cgi-bin/,
+/libs/, /tmp/, /etc/ and one data-linkage path - the calendar path is open (Googlebot crawl-delay 15 s; one daily read).
+No Census-specific terms page with a reuse restriction was found (the open-data page speaks only of restricted microdata).
+
+**Bank of Korea (금융통화위원회 일정) - automated use needs BOK approval.** 저작권보호방침
+(https://www.bok.or.kr/portal/main/contents.do?menuNo=200228, read 2026-10-18): the site's information is BOK's copyright;
+"1. 한국은행이 「공공데이터법」 제19조에 따라 공표하여 홈페이지에 게시한 제공대상 공공데이터는 별도의 절차 없이 자유롭게 이용할 수
+있습니다. 2. … 제공대상 공공데이터 목록에 포함되지 않은 경우에는 해당 정보를 직접 링크 또는 심층 링크 하는 방식으로 이용할 수
+있습니다. 3. … 그 밖의 방법으로 이용하기 위해서는 … 사전에 협의하여 승인을 받아야 합니다." robots.txt allows only /portal/,
+/history70/, /imer/, /imerEng/, /museum/, /eng/. The meeting schedule was not found on a public-data list (data.go.kr search
+found none). Options: (a) the owner asks BOK (bokpr@bok.or.kr, 02-759-5393) for approval; (b) the meeting dates - a fixed annual
+list of eight, published at the start of the year - entered by hand into a declared table (a date is a fact, not a copied work),
+each row citing the BOK announcement; (c) ECOS open API (key, its own terms - not read). Recommendation: (b) now, (a) if a feed
+is wanted.
+
+**국가데이터처 (mods.go.kr) 보도계획 - unchanged UNCLEAR (A15).** KOGL type not shown on the page; the collector stays default
+OFF until the owner confirms the type.
