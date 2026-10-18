@@ -436,12 +436,11 @@ fn no_runner_scenario_says_why_from_the_runners_facts() {
     let out = plan(S04_ID, &ir, &ended);
     assert_eq!(out["status"], "NO_PLAN");
     assert_eq!(out["status_reason"]["code"], RUNNER_CLOSED);
-    assert!(
-        out["status_reason"]["reason"]
-            .as_str()
-            .unwrap()
-            .contains("STRUCTURE_LOST")
-    );
+    // G1 (e2e5b7c4e): the terminal reason in the registry's words (candidate STRUCTURE_LOST
+    // = "구조 이탈"), never the code.
+    let reason = out["status_reason"]["reason"].as_str().unwrap();
+    assert!(reason.contains("구조 이탈"), "{reason}");
+    assert!(!reason.contains("STRUCTURE_LOST"), "{reason}");
     let answer = route(&set, Some(&ended));
     assert_eq!(answer["verdict"]["code"], RUNNER_CLOSED);
 
