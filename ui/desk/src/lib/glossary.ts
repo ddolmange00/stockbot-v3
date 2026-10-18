@@ -347,7 +347,12 @@ export type Domain =
   | 'flowSide'
   | 'flowSideSource'
   | 'flowPrintRule'
-  | 'flowBlock';
+  | 'flowBlock'
+  // 결합 점수 C 의 스토리 S(T1.3a, FLOW-1018 §1-3 · `stock_strategy::playbook::story`) — 항목 · 맥락 · 상태 · 모르는 원인
+  | 'storyItem'
+  | 'storyContext'
+  | 'storyState'
+  | 'storyCause';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -3815,6 +3820,79 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     depth: '호가 잔량',
     short_volume: '공매도량',
     'investor.program.amount': '프로그램 금액',
+  },
+  /** 스토리 항목(서버 `score_card.story.per_item[].id`, `story.rs` 항목 표). */
+  storyItem: {
+    earn_growth: '실적 성장(영업이익 전년 대비)',
+    earn_surprise: '실적 서프라이즈',
+    catalyst_filing: '호재 공시(최근 5세션)',
+    news_surge: '뉴스 급증',
+    theme_lead: '주도 테마 편입',
+    smart_money_ud_ratio: '큰손 흐름 · 상승일 ÷ 하락일 거래량',
+    smart_money_net_buy: '큰손 흐름 · 외국인 · 기관 순매수(미장 13F 보유 변화)',
+    quality: '현금 품질 · 이익 수익률',
+    insider_treasury: '자사주 매입 · 내부자 순매수',
+    adverse_clear: '90일 악재 공시 없음',
+  },
+  /** 스토리 맥락(서버 `story.context`) — 플레이북 갈래별 항목 가중과 w. */
+  storyContext: {
+    BREAKOUT: '돌파 · 모멘텀',
+    PULLBACK: '추세 눌림',
+    REVERSAL: '반전 · 가치',
+    EVENT: '이벤트',
+  },
+  /** 상태로 아는 스토리 항목의 상태(서버 `story.per_item[].state`). */
+  storyState: {
+    TURNAROUND: '적자에서 흑자로 전환',
+    REVENUE_DOWN: '매출 감소 — 성장 점수 0.5 상한',
+    NOT_IN_THEME: '어느 테마에도 없음',
+  },
+  /** 스토리 항목을 모르는 원인(서버 `story.per_item[].cause` — `story_inputs::STORY_CAUSES` · 러너 입력 · 점수기). */
+  storyCause: {
+    NO_STATEMENT: '재무제표 없음',
+    PERIOD_BASE_MISSING: '전년 같은 기간 재무 없음',
+    INPUT_MISSING: '계산에 필요한 값 없음',
+    CURRENCY_CHANGE: '두 기간의 통화가 다름',
+    BASE_NOT_POSITIVE: '전년 값이 0 이하라 전년 대비가 정의되지 않음',
+    NO_CONSENSUS_SOURCE: '컨센서스 원천 없음',
+    NO_SURPRISE_ROW: '서프라이즈 행 없음',
+    SURPRISE_STALE: '실적 발표가 기한보다 오래됨',
+    ESTIMATE_ZERO: '추정치가 0',
+    SOURCE_NOT_ACTIVE: '원천 수집이 꺼져 있음',
+    WINDOW_SHORT: '원천이 기간 안에서 시작 — 기간 부족',
+    NOT_IN_COVERAGE: '원천의 대상 종목 밖',
+    READ_STALE: '원천 읽기가 오래됨',
+    READ_GAP: '원천 읽기에 빈 날이 있음',
+    NEWS_COUNT_HISTORY_SHORT: '뉴스 일 건수 이력이 63일 미만',
+    BASE_ZERO: '기준 기간 건수가 0',
+    NOT_IN_THEME: '어느 테마에도 없음',
+    BASKET_RETURN_UNKNOWN: '테마 바스켓 수익률을 계산하지 못함',
+    FLOW_NOT_INGESTED: '수급 원천이 적재되지 않음',
+    FLOW_SESSION_NOT_COVERED: '수급 자료가 그 세션을 덮지 않음',
+    ADV_UNKNOWN: '평균 거래대금 없음',
+    D1_HISTORY_SHORT: '일봉 이력 부족',
+    SERIES_CUT: '시계열이 끊김',
+    NO_BAR: '봉 없음',
+    NO_DOWN_VOLUME: '하락일 거래량이 없어 비율이 정의되지 않음',
+    NO_MARKET_WIDE_SOURCE: '시장 전체를 덮는 원천 없음',
+    SESSIONS_SHORT: '세션 수 부족',
+    ESTIMATE_HISTORY_SHORT: '추정치 이력이 실적 발표 뒤에 시작',
+    OUT_OF_SCOPE: '수집 대상 종목 밖',
+    SEC_FILER_NOT_READ: '공시 제출자를 아직 읽지 않음(SEC)',
+    SEC_LIST_WINDOW_SHORT: '공시 목록 기간 부족(SEC)',
+    SEC_FILER_READ_STALE: '공시 제출자 읽기가 오래됨(SEC)',
+    INSIDER_KIND_UNSPLIT: '내부자 변동이 매수 · 매도로 나뉘지 않음',
+    STORY_NOT_SUPPLIED: '러너가 이 종목의 스토리 입력을 받지 않음',
+    STORY_RUN_STALE: '스토리 계산 회차가 오래됨',
+    CALENDAR_NOT_SUPPLIED: '시장 달력이 주어지지 않음',
+    FEATURES_NO_LAKE: '특성 저장소 없음',
+    SYMBOL_UNRESOLVED: '종목 코드를 풀지 못함',
+    STORY_NOT_KNOWABLE: '그 시각에 알 수 있는 스토리 회차 없음',
+    STORY_SESSION_UNREADABLE: '스토리 회차의 세션을 읽지 못함',
+    ROW_ABSENT: '그 항목 행 없음',
+    NO_PRODUCER: '아직 계산하는 생산자 없음',
+    NON_FINITE: '값이 유한한 수가 아님',
+    DUPLICATE: '같은 항목이 두 번 옴',
   },
 };
 

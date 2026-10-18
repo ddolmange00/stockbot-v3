@@ -475,7 +475,19 @@ const PM_REASON: &str = "pm_reason_";
 /// else of their first stamp. A row is `KNOWN` (`score_f_<id>`), `STATED` (`f` with
 /// `score_state_<id>__<code>`), or not known by its stamped cause
 /// (`score_missing_<id>__<CAUSE>` = the cause's number): `NO_PRODUCER` → `NOT_SUPPLIED`,
-/// `NON_FINITE`, `DUPLICATE`, any other cause → `UNKNOWN` with it. Otherwise `null` and why: a
+/// `NON_FINITE`, `DUPLICATE`, any other cause → `UNKNOWN` with it; a row the story counts while it
+/// is in force (`score_counted_in_story_<id>__<item>`, rule .9) is `COUNTED_IN_STORY` with
+/// `counted_in` = the story item.
+///
+/// **The combined score (T1.3a, rule `.9`, FLOW-1018 §1-3).** `score` is the card's `score_ppm` —
+/// `C = w·S + (1 − w)·P` when the story is in force, else `P` — and `score_basis` says which:
+/// `COMBINED` when the link stamps a story (`story_context_<code>`), `score_label`
+/// "C(스토리 w · 플레이북)"; `PLAYBOOK_ONLY` for a link from before the story ("P(플레이북)").
+/// `playbook_score` = `P` (`playbook_score_ppm`); `story` = `{context, rule, score (S,
+/// story_score_ppm), coverage (story_coverage_ppm), coverage_low (story_coverage_low: C = P),
+/// in_force, w (story_w_ppm), per_item[{id, f, status, state, cause, cause_number}]}` from the
+/// `story_*` labels (`story_f_<item>`, `story_state_<item>__<code>`,
+/// `story_missing_<item>__<CAUSE>`) — the stamps as stated, nothing combined here. Otherwise `null` and why: a
 /// newer capital decision unreadable, none with a card in the tree, or none in the newest
 /// [`read::TREE_CAP`] links.
 pub fn insert_score_card(map: &mut Map<String, Value>, rows: &[TapeRow], cut: bool) {
@@ -541,6 +553,8 @@ enum Stamp<'a> {
     Raw(f64),
     State(&'a str),
     Cause(&'a str, i128),
+    /// The story item that counts the row while the story is in force (rule .9).
+    Counted(&'a str),
 }
 
 /// One indicator row of a card as its stamps state it ([`insert_score_card`]).
@@ -551,6 +565,8 @@ struct CardRow<'a> {
     raw: Option<f64>,
     state: Option<&'a str>,
     cause: Option<(&'a str, i128)>,
+    /// The story item that counts the row (`score_counted_in_story_<id>__<item>`).
+    counted_in: Option<&'a str>,
 }
 
 /// The card a `CAPITAL_DECISION` link stamps, `None` when it stamps no grade (no card).
@@ -617,6 +633,8 @@ fn score_card_of(row: &TapeRow, item_id: &str, numbers: &[NumericObservation]) -
             (id, Stamp::State(code))
         } else if let Some((id, code)) = split("score_missing_") {
             (id, Stamp::Cause(code, n.raw()))
+        } else if let Some((id, item)) = split("score_counted_in_story_") {
+            (id, Stamp::Counted(item))
         } else {
             continue;
         };
@@ -631,6 +649,7 @@ fn score_card_of(row: &TapeRow, item_id: &str, numbers: &[NumericObservation]) -
             Stamp::Raw(v) => row.raw = Some(v),
             Stamp::State(code) => row.state = Some(code),
             Stamp::Cause(code, number) => row.cause = Some((code, number)),
+            Stamp::Counted(item) => row.counted_in = Some(item),
         }
     }
     let per_indicator: Vec<Value> = order
@@ -640,6 +659,8 @@ fn score_card_of(row: &TapeRow, item_id: &str, numbers: &[NumericObservation]) -
     let capped = numbers
         .iter()
         .any(|n| flag(n) && n.label() == "score_coverage_low");
+    let story = story_of(numbers);
+    let combined = story.is_some();
     let mut card = json!({
         "rule": rule,
         "playbook": playbook,
@@ -648,6 +669,10 @@ fn score_card_of(row: &TapeRow, item_id: &str, numbers: &[NumericObservation]) -
         "regime": regime,
         "per_indicator": per_indicator,
         "score": value_of("score_ppm").map(ratio),
+        "score_basis": if combined { "COMBINED" } else { "PLAYBOOK_ONLY" },
+        "score_label": if combined { "C(스토리 w · 플레이북)" } else { "P(플레이북)" },
+        "playbook_score": value_of("playbook_score_ppm").map(ratio),
+        "story": story,
         "coverage": value_of("score_coverage_ppm").map(ratio),
         "grade": grade,
         "capped_by_coverage": capped,
@@ -673,7 +698,16 @@ fn score_card_of(row: &TapeRow, item_id: &str, numbers: &[NumericObservation]) -
             ),
         },
         "score" => blank::not_applicable("아는 지표가 없어 점수 없음 — 등급 D"),
-        "cap_reason" => blank::not_applicable("범위 0.5 이상 — 등급을 고정하지 않음"),
+        "playbook_score" if combined => {
+            blank::not_applicable("아는 플레이북 지표가 없어 P 없음 — C 도 없음(등급 D)")
+        }
+        "playbook_score" => blank::not_applicable(
+            "스토리 점수 전(규칙 .9 전)의 결정 — 점수가 플레이북 점수 P 그대로",
+        ),
+        "story" => blank::not_applicable(
+            "이 결정을 쓴 러너는 스토리 점수를 각인하지 않음 — 결합 점수(규칙 .9) 전, 점수 = P",
+        ),
+        "cap_reason" => blank::not_applicable("플레이북 범위 0.5 이상 — 낮은 범위 기록 없음"),
         "decided_at" => blank::unjudgeable(
             "자본 결정 링크의 항목 id 에서 결정 시각(ns)을 읽지 못함",
             "runtime.sqlite decision_tape_link item id",
@@ -688,10 +722,138 @@ fn score_card_of(row: &TapeRow, item_id: &str, numbers: &[NumericObservation]) -
     Some(card)
 }
 
+/// One story item as its stamps state it ([`story_of`]).
+#[derive(Default)]
+struct StoryRow<'a> {
+    f: Option<f64>,
+    state: Option<&'a str>,
+    cause: Option<(&'a str, i128)>,
+}
+
+/// The card's story (`story_*` labels, `composition/plan.rs` `story_record`): `None` when the link
+/// stamps no context — a card from before the combined score.
+fn story_of(numbers: &[NumericObservation]) -> Option<Value> {
+    let flag = |n: &NumericObservation| n.raw() == 1 && n.scale() == 0;
+    let context = numbers.iter().find_map(|n| {
+        flag(n)
+            .then(|| n.label().strip_prefix("story_context_"))
+            .flatten()
+            .filter(|code| !code.is_empty())
+            .map(str::to_ascii_uppercase)
+    })?;
+    let value_of = |label: &str| numbers.iter().find(|n| n.label() == label).map(ratio);
+    let rule = numbers.iter().find_map(|n| {
+        let tail = flag(n)
+            .then(|| n.label().strip_prefix("story_rule_"))
+            .flatten()?;
+        let (date, rev) = tail.split_once('_')?;
+        (date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) && !rev.is_empty())
+            .then(|| format!("story.{}-{}-{}.{rev}", &date[..4], &date[4..6], &date[6..]))
+    });
+    let low = numbers
+        .iter()
+        .any(|n| flag(n) && n.label() == "story_coverage_low");
+    let mut order: Vec<&str> = Vec::new();
+    let mut items: BTreeMap<&str, StoryRow<'_>> = BTreeMap::new();
+    for n in numbers {
+        let label = n.label();
+        let split = |prefix: &str| {
+            label
+                .strip_prefix(prefix)
+                .and_then(|rest| rest.split_once("__"))
+        };
+        let (id, stamp) = if let Some(id) = label.strip_prefix("story_f_") {
+            (id, Stamp::F(ratio(n)))
+        } else if let Some((id, code)) = split("story_state_") {
+            (id, Stamp::State(code))
+        } else if let Some((id, cause)) = split("story_missing_") {
+            (id, Stamp::Cause(cause, n.raw()))
+        } else {
+            continue;
+        };
+        if !items.contains_key(id) {
+            order.push(id);
+        }
+        let item = items.entry(id).or_default();
+        match stamp {
+            Stamp::F(f) => item.f = Some(f),
+            Stamp::State(code) => item.state = Some(code),
+            Stamp::Cause(cause, number) => item.cause = Some((cause, number)),
+            Stamp::Weight(_) | Stamp::Raw(_) | Stamp::Counted(_) => {}
+        }
+    }
+    let per_item: Vec<Value> = order
+        .iter()
+        .map(|id| story_item_json(id, &items[id]))
+        .collect();
+    let mut story = json!({
+        "context": context,
+        "rule": rule,
+        "score": value_of("story_score_ppm"),
+        "coverage": value_of("story_coverage_ppm"),
+        "coverage_low": low,
+        "in_force": !low,
+        "w": value_of("story_w_ppm"),
+        "per_item": per_item,
+    });
+    blank::reason_nulls(&mut story, |key| match key {
+        "score" => blank::not_applicable("아는 스토리 항목이 없어 S 없음 — C = P"),
+        "rule" => blank::unjudgeable(
+            "러너가 결정 링크에 스토리 규칙 판을 각인하지 않음",
+            "runtime.sqlite decision_tape_link item_json",
+            "각인 없음",
+        ),
+        other => blank::unjudgeable(
+            format!("러너가 이 결정의 스토리에 {other} 를 각인하지 않음"),
+            "runtime.sqlite decision_tape_link item_json",
+            "각인 없음",
+        ),
+    });
+    Some(story)
+}
+
+/// One `story.per_item` row ([`story_of`]): its `f`, its status with the stamped state or cause.
+fn story_item_json(id: &str, item: &StoryRow<'_>) -> Value {
+    let status = match (item.f, item.state, item.cause) {
+        (Some(_), Some(_), _) => "STATED",
+        (Some(_), None, _) => "KNOWN",
+        (None, _, Some(("NO_PRODUCER", _))) => "NOT_SUPPLIED",
+        (None, _, Some(("NON_FINITE", _))) => "NON_FINITE",
+        (None, _, Some(("DUPLICATE", _))) => "DUPLICATE",
+        (None, _, _) => "UNKNOWN",
+    };
+    let mut json = json!({
+        "id": id,
+        "f": item.f,
+        "status": status,
+        "state": item.state,
+        "cause": item.cause.map(|(cause, _)| cause),
+        "cause_number": item.cause.map(|(_, number)| number.to_string()),
+        "weight": null,
+    });
+    blank::reason_nulls(&mut json, |key| match key {
+        "f" => blank::not_applicable(format!("아는 항목이 아님({status}) — 정규화 값 없음")),
+        "state" => blank::not_applicable("상태로 아는 항목이 아님 — 상태 코드 없음"),
+        "weight" => blank::not_applicable(
+            "러너는 결정 링크에 스토리 항목 가중치를 각인하지 않음 — 스토리 가중은 w 하나(맥락)",
+        ),
+        "cause" | "cause_number" if item.f.is_some() => {
+            blank::not_applicable("아는 항목 — 모르는 사유 없음")
+        }
+        _ => blank::unjudgeable(
+            "러너가 이 스토리 항목의 사유를 각인하지 않음",
+            "runtime.sqlite decision_tape_link item_json",
+            "각인 없음",
+        ),
+    });
+    json
+}
+
 /// One `per_indicator` row ([`score_card_of`]): its group (the score tables' — one per id), the
 /// stamped weight, `f` and raw value, and its status with the stamped state or cause.
 fn indicator_json(id: &str, row: &CardRow<'_>) -> Value {
     let status = match (row.f, row.state, row.cause) {
+        _ if row.f.is_none() && row.counted_in.is_some() => "COUNTED_IN_STORY",
         (Some(_), Some(_), _) => "STATED",
         (Some(_), None, _) => "KNOWN",
         (None, _, Some(("NO_PRODUCER", _))) => "NOT_SUPPLIED",
@@ -709,8 +871,14 @@ fn indicator_json(id: &str, row: &CardRow<'_>) -> Value {
         "state": row.state,
         "cause": row.cause.map(|(cause, _)| cause),
         "cause_number": row.cause.map(|(_, number)| number.to_string()),
+        "counted_in": row.counted_in,
     });
+    let counted = status == "COUNTED_IN_STORY";
     blank::reason_nulls(&mut json, |key| match key {
+        "f" | "cause" | "cause_number" if counted => blank::not_applicable(
+            "스토리 점수가 이 신호를 세는 동안 P 에서 뺌 — 한 신호는 한 곳에서만(규칙 .9)",
+        ),
+        "counted_in" => blank::not_applicable("스토리가 세는 행이 아님"),
         "group" => blank::unjudgeable(
             "어느 점수 표에도 없는 지표 id — 지표 묶음 없음",
             "stock_strategy::playbook::score",
@@ -1350,6 +1518,120 @@ mod tests {
         assert_eq!(got["score_card_blank_reason"]["code"], "NOT_APPLICABLE");
         let got = read(&[plain], true);
         assert_eq!(got["score_card_blank_reason"]["code"], "UNJUDGEABLE");
+    }
+
+    /// T1.3a (rule .9): a card with a story is `COMBINED` — `score` is C as stamped, `P` and `S`
+    /// beside it from their own labels, the story's context, rule, coverage, `w` and items as
+    /// stamped (a known item, one known as a state, one missing with its cause, one with no
+    /// producer); the playbook row the story counts is `COUNTED_IN_STORY`; a low story coverage
+    /// says `C = P`; a card without the story labels is `PLAYBOOK_ONLY`. Nothing is computed.
+    #[test]
+    fn a_combined_card_states_c_with_its_s_and_p() {
+        use stock_runtime::tape::StepKind::CapitalDecision;
+        let capital = |id: &str, seq: u64, numbers: Vec<NumericObservation>| {
+            let mut link = row("KR-ACCT-1", CapitalDecision, id, seq);
+            link.item = StepItem::new(
+                CapitalDecision,
+                id,
+                "c".repeat(64),
+                stock_domain::time::OrderingKey {
+                    engine_delivery_seq: seq,
+                    priority_class: 2,
+                    source_seq: seq,
+                    stable_id: id.to_string(),
+                },
+                numbers,
+            )
+            .map_err(|error| error.to_string());
+            link
+        };
+        let read = |rows: &[TapeRow]| {
+            let mut map = Map::new();
+            insert_score_card(&mut map, rows, false);
+            Value::Object(map)
+        };
+        let stamps = |low: bool| {
+            let mut numbers = vec![
+                number("score_grade_b", 1, 0),
+                number("score_playbook_pb_pull", 1, 0),
+                number("score_w_rvol_tod", 500_000, 6),
+                number("score_w_no_news_window", 500_000, 6),
+                number("risk_tier_ppm", 1_000_000, 6),
+                number("score_ppm", 620_000, 6),
+                number("score_coverage_ppm", 500_000, 6),
+                number("score_f_rvol_tod", 600_000, 6),
+                number("score_counted_in_story_no_news_window__adverse_clear", 1, 0),
+                number("story_context_pullback", 1, 0),
+                number("story_rule_20261018_1", 1, 0),
+                number("playbook_score_ppm", 600_000, 6),
+                number("story_score_ppm", 666_666, 6),
+                number("story_coverage_ppm", 650_000, 6),
+                number("story_w_ppm", 300_000, 6),
+                number("story_f_earn_growth", 800_000, 6),
+                number("story_f_adverse_clear", 1_000_000, 6),
+                number("story_f_theme_lead", 0, 6),
+                number("story_state_theme_lead__NOT_IN_THEME", 1, 0),
+                number("story_missing_earn_surprise__NO_CONSENSUS_SOURCE", 1, 0),
+                number("story_missing_quality__NO_PRODUCER", 1, 0),
+            ];
+            if low {
+                numbers.push(number("story_coverage_low", 1, 0));
+            }
+            numbers
+        };
+        let got = read(&[capital("capital:c-2@60", 6, stamps(false))]);
+        let c = &got["score_card"];
+        assert_eq!(c["score_basis"], "COMBINED", "{got}");
+        assert_eq!(c["score_label"], "C(스토리 w · 플레이북)");
+        assert_eq!(c["score"], 0.62);
+        assert_eq!(c["playbook_score"], 0.6);
+        let s = &c["story"];
+        assert_eq!(s["context"], "PULLBACK");
+        assert_eq!(s["rule"], "story.2026-10-18.1");
+        assert_eq!(s["score"], 0.666_666);
+        assert_eq!(s["coverage"], 0.65);
+        assert_eq!(s["w"], 0.3);
+        assert_eq!(
+            (&s["coverage_low"], &s["in_force"]),
+            (&json!(false), &json!(true))
+        );
+        let items = s["per_item"].as_array().unwrap();
+        let item = |id: &str| items.iter().find(|i| i["id"] == id).unwrap().clone();
+        assert_eq!(item("earn_growth")["status"], "KNOWN");
+        assert_eq!(item("theme_lead")["status"], "STATED");
+        assert_eq!(item("theme_lead")["state"], "NOT_IN_THEME");
+        assert_eq!(item("earn_surprise")["status"], "UNKNOWN");
+        assert_eq!(item("earn_surprise")["cause"], "NO_CONSENSUS_SOURCE");
+        assert_eq!(item("quality")["status"], "NOT_SUPPLIED");
+        let rows = c["per_indicator"].as_array().unwrap();
+        assert_eq!(rows[1]["id"], "no_news_window");
+        assert_eq!(rows[1]["status"], "COUNTED_IN_STORY");
+        assert_eq!(rows[1]["counted_in"], "adverse_clear");
+        assert!(blank::reasonless_nulls(&got).is_empty(), "{got}");
+
+        let got = read(&[capital("capital:c-2@61", 7, stamps(true))]);
+        let s = &got["score_card"]["story"];
+        assert_eq!(
+            (&s["coverage_low"], &s["in_force"]),
+            (&json!(true), &json!(false))
+        );
+
+        let old = capital(
+            "capital:c-2@50",
+            5,
+            vec![
+                number("score_grade_c", 1, 0),
+                number("score_ppm", 400_000, 6),
+            ],
+        );
+        let got = read(&[old]);
+        let c = &got["score_card"];
+        assert_eq!(c["score_basis"], "PLAYBOOK_ONLY");
+        assert_eq!(c["score_label"], "P(플레이북)");
+        assert_eq!(c["story"], Value::Null);
+        assert_eq!(c["story_blank_reason"]["code"], "NOT_APPLICABLE");
+        assert_eq!(c["playbook_score_blank_reason"]["code"], "NOT_APPLICABLE");
+        assert!(blank::reasonless_nulls(&got).is_empty(), "{got}");
     }
 
     #[test]
