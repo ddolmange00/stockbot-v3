@@ -29,10 +29,14 @@
 //!
 //! # The answers (read 2026-10-18)
 //!
-//! * H.10 Data Download Program, one CSV per package (`Output.aspx?rel=H10&series=<package>&…&
-//!   filetype=csv&label=include&layout=seriescolumn&type=package`): six label lines, the last
-//!   `"Time Period","<id>",…`, then `YYYY-MM-DD,<value>,…`; a missing value is `ND`. A column is
-//!   found by its series id, never by position.
+//! * H.10 statistical release page's data file (`releases/h10/data/FRB_h10_xml.zip`, 2 MB): the
+//!   zip holds `H10_data.xml` (SDMX compact, 27 MB) — one `<kf:Series … SERIES_NAME="<id>" …>`
+//!   per series, its `<frb:Obs OBS_STATUS=… OBS_VALUE=… TIME_PERIOD="YYYY-MM-DD" />` rows; a
+//!   missing value is `ND`. A series is found by its id, never by position. This replaced the Data
+//!   Download Program's package CSV (`datadownload/Output.aspx?…&type=package`): the Board removes
+//!   "Build Your Package" the week of 2026-11-09 and retires the DDP; "Historical data will remain
+//!   available for download as XML files on statistical release pages" (terms addendum, Federal
+//!   Reserve Board). Every failure names its cause code ([`H10_CAUSES`]).
 //! * EIA spot price history pages (`dnav/pet/hist/<SERIES>D.htm`): one table row a week, the
 //!   week's label `YYYY Mon- D to Mon- D` (the year of its first day) and five cells Monday to
 //!   Friday, a holiday blank. The row's first day is a Monday; cell `i` is that day + `i`.
@@ -50,25 +54,28 @@ use stock_domain::market::MarketId;
 
 use crate::treasury::label_ns;
 
-/// `(H.10 package, [(series id, feature id)])` of every kept H.10 series.
-pub const H10_PACKAGES: [(&str, &[(&str, &str)]); 2] = [
-    (
-        "122e3bcb627e8e53f1bf72a1a09cfb81",
-        &[
-            ("JRXWTFB_N.B", "us_macro_usd_broad"),
-            ("JRXWTFN_N.B", "us_macro_usd_afe"),
-            ("JRXWTFO_N.B", "us_macro_usd_eme"),
-        ],
-    ),
-    (
-        "60f32914ab61dfab590e0e470153e3ae",
-        &[
-            ("RXI$US_N.B.EU", "us_macro_fx_eur"),
-            ("RXI_N.B.JA", "us_macro_fx_jpy"),
-            ("RXI_N.B.CH", "us_macro_fx_cny"),
-            ("RXI_N.B.KO", "us_macro_fx_krw"),
-        ],
-    ),
+/// `(series id, feature id)` of every kept H.10 series.
+pub const H10_SERIES: [(&str, &str); 7] = [
+    ("JRXWTFB_N.B", "us_macro_usd_broad"),
+    ("JRXWTFN_N.B", "us_macro_usd_afe"),
+    ("JRXWTFO_N.B", "us_macro_usd_eme"),
+    ("RXI$US_N.B.EU", "us_macro_fx_eur"),
+    ("RXI_N.B.JA", "us_macro_fx_jpy"),
+    ("RXI_N.B.CH", "us_macro_fx_cny"),
+    ("RXI_N.B.KO", "us_macro_fx_krw"),
+];
+/// The H.10 release page's data file (module doc).
+pub const H10_XML_URL: &str = "https://www.federalreserve.gov/releases/h10/data/FRB_h10_xml.zip";
+/// The data member of [`H10_XML_URL`]'s zip.
+pub const H10_DATA_MEMBER: &str = "H10_data.xml";
+/// The cause codes an H.10 read fails with: the download, the zip, its data member, a kept series
+/// missing from it, a value that is not a positive number.
+pub const H10_CAUSES: [&str; 5] = [
+    "H10_RELEASE_FETCH_FAILED",
+    "H10_ZIP_UNREADABLE",
+    "H10_DATA_XML_MISSING",
+    "H10_SERIES_MISSING",
+    "H10_VALUE_INVALID",
 ];
 /// `(EIA series, feature id)` of every kept EIA spot series.
 pub const EIA_SERIES: [(&str, &str); 2] = [("RWTC", "us_macro_wti"), ("RBRTE", "us_macro_brent")];
@@ -76,27 +83,15 @@ pub const EIA_SERIES: [(&str, &str); 2] = [("RWTC", "us_macro_wti"), ("RBRTE", "
 pub const WRITER_ID: &str = "stock_filings_public_macro";
 /// The rule revision recorded on the commit.
 pub const RULE: &str = "public-macro.2026-10-18.1";
-/// The first date asked of H.10 (the broad index's base year).
+/// The first date kept of H.10 (the broad index's base year; the file reaches back to 1971).
 pub const H10_FROM: &str = "2006-01-01";
 
 /// One kept value: the date, the feature id, the value.
 pub type Observation = (NaiveDate, &'static str, f64);
 
-/// The H.10 package's CSV address, every observation from [`H10_FROM`].
-pub fn h10_url(package: &str) -> String {
-    format!(
-        "https://www.federalreserve.gov/datadownload/Output.aspx?rel=H10&series={package}\
-         &lastobs=&from={H10_FROM}&to=&filetype=csv&label=include&layout=seriescolumn&type=package"
-    )
-}
-
 /// The EIA series' daily history page.
 pub fn eia_url(series: &str) -> String {
     format!("https://www.eia.gov/dnav/pet/hist/{series}D.htm")
-}
-
-fn unquote(cell: &str) -> &str {
-    cell.trim().trim_matches('"').trim()
 }
 
 fn positive(value: &str, at: usize, what: &str) -> Result<f64, String> {
@@ -112,44 +107,82 @@ fn positive(value: &str, at: usize, what: &str) -> Result<f64, String> {
 /// The kept series of one H.10 package CSV, oldest first; a package without the `Time Period`
 /// header line or without one of `series`' ids, or a date or value that does not read, is an
 /// error naming the line.
-pub fn parse_h10(text: &str, series: &[(&str, &'static str)]) -> Result<Vec<Observation>, String> {
-    let mut lines = text.lines().enumerate();
-    let header = loop {
-        let Some((_, line)) = lines.next() else {
-            return Err("Time Period 머리 줄 없음".to_owned());
-        };
-        if unquote(line.split(',').next().unwrap_or("")) == "Time Period" {
-            break line.split(',').map(unquote).collect::<Vec<_>>();
-        }
-    };
-    let mut at = Vec::new();
-    for (id, feature) in series {
-        let column = header
-            .iter()
-            .position(|c| c == id)
-            .ok_or_else(|| format!("{id} 열 없음"))?;
-        at.push((column, *feature));
-    }
+pub fn parse_h10_xml(
+    xml: &str,
+    series: &[(&str, &'static str)],
+) -> Result<Vec<Observation>, String> {
+    let from = NaiveDate::parse_from_str(H10_FROM, "%Y-%m-%d").map_err(|e| e.to_string())?;
     let mut out = Vec::new();
-    for (number, line) in lines {
-        if line.trim().is_empty() {
+    let mut seen = Vec::new();
+    // Each series block runs from its `<kf:Series` tag to the next one.
+    let mut blocks = xml.split("<kf:Series ").skip(1);
+    for block in blocks.by_ref() {
+        let Some(id) = attribute(block, "SERIES_NAME") else {
             continue;
-        }
-        let cells: Vec<&str> = line.split(',').map(unquote).collect();
-        let date = NaiveDate::parse_from_str(cells[0], "%Y-%m-%d")
-            .map_err(|_| format!("{}행: 날짜 {:?}", number + 1, cells[0]))?;
-        for (column, feature) in &at {
-            let Some(value) = cells.get(*column) else {
-                return Err(format!("{}행: 열이 모자람", number + 1));
+        };
+        let Some(&(_, feature)) = series.iter().find(|(want, _)| *want == id) else {
+            continue;
+        };
+        seen.push(id);
+        for obs in block.split("<frb:Obs ").skip(1) {
+            let (Some(day), Some(value)) =
+                (attribute(obs, "TIME_PERIOD"), attribute(obs, "OBS_VALUE"))
+            else {
+                continue;
             };
-            if value.is_empty() || value.eq_ignore_ascii_case("ND") {
+            if value.eq_ignore_ascii_case("ND")
+                || attribute(obs, "OBS_STATUS").is_some_and(|s| s.eq_ignore_ascii_case("ND"))
+            {
                 continue;
             }
-            out.push((date, *feature, positive(value, number + 1, feature)?));
+            let date = NaiveDate::parse_from_str(day, "%Y-%m-%d")
+                .map_err(|_| format!("H10_VALUE_INVALID: {id} 날짜 {day:?}"))?;
+            if date < from {
+                continue;
+            }
+            let number: f64 = value
+                .parse()
+                .ok()
+                .filter(|v: &f64| v.is_finite() && *v > 0.0)
+                .ok_or_else(|| format!("H10_VALUE_INVALID: {id} {day} 값 {value:?}"))?;
+            out.push((date, feature, number));
         }
+    }
+    if let Some((id, _)) = series.iter().find(|(id, _)| !seen.contains(id)) {
+        return Err(format!(
+            "H10_SERIES_MISSING: {H10_DATA_MEMBER} 에 {id} 계열 없음"
+        ));
     }
     out.sort_by_key(|(date, feature, _)| (*date, *feature));
     Ok(out)
+}
+
+/// The value of `name="…"` in the first tag of `text` (the tag ends at its `>`).
+fn attribute<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let tag = &text[..text.find('>').unwrap_or(text.len())];
+    let key = format!(" {name}=\"");
+    let at = format!(" {tag}").find(&key)?;
+    let rest = &tag[at + key.len() - 1..];
+    rest.find('"').map(|end| &rest[..end])
+}
+
+/// [`H10_DATA_MEMBER`] of the release page's zip, as text.
+///
+/// # Errors
+///
+/// `H10_ZIP_UNREADABLE` / `H10_DATA_XML_MISSING`.
+pub fn h10_xml_from_zip(bytes: &[u8]) -> Result<String, String> {
+    use std::io::Read;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .map_err(|e| format!("H10_ZIP_UNREADABLE: {e}"))?;
+    let mut member = archive
+        .by_name(H10_DATA_MEMBER)
+        .map_err(|_| format!("H10_DATA_XML_MISSING: zip 에 {H10_DATA_MEMBER} 없음"))?;
+    let mut text = String::new();
+    member
+        .read_to_string(&mut text)
+        .map_err(|e| format!("H10_ZIP_UNREADABLE: {H10_DATA_MEMBER} {e}"))?;
+    Ok(text)
 }
 
 /// The first day of an EIA week label (`2026 Oct- 5 to Oct- 9` → 2026-10-05), which must be a
@@ -265,8 +298,8 @@ pub fn rows(observations: &[Observation], received_ns: i64) -> Result<Vec<OwnedF
 /// What one source's fetch gave: its name, and the values or why none.
 pub type SourceResult = (String, Result<Vec<Observation>, String>);
 
-/// Fetches every H.10 package and EIA series (one keyless call each). A source that fails does
-/// not stop the others — its error is its own result.
+/// Fetches the H.10 release file and every EIA series (one keyless call each). A source that
+/// fails does not stop the others — its error is its own result.
 pub async fn fetch() -> Result<Vec<SourceResult>, String> {
     let http = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(90))
@@ -294,12 +327,27 @@ pub async fn fetch() -> Result<Vec<SourceResult>, String> {
             .map_err(|_| "본문을 받지 못함".to_owned())
     }
     let mut out = Vec::new();
-    for (package, series) in H10_PACKAGES {
-        let result = body(&http, &h10_url(package))
+    let h10 = match http.get(H10_XML_URL).send().await {
+        Ok(response) if response.status().as_u16() == 200 => response
+            .bytes()
             .await
-            .and_then(|text| parse_h10(&text, series));
-        out.push((format!("H10:{package}"), result));
-    }
+            .map_err(|_| "H10_RELEASE_FETCH_FAILED: 본문을 받지 못함".to_owned())
+            .and_then(|bytes| h10_xml_from_zip(&bytes))
+            .and_then(|xml| parse_h10_xml(&xml, &H10_SERIES)),
+        Ok(response) => Err(format!(
+            "H10_RELEASE_FETCH_FAILED: HTTP {}",
+            response.status().as_u16()
+        )),
+        Err(e) => Err(format!(
+            "H10_RELEASE_FETCH_FAILED: 전송 실패 ({})",
+            if e.is_timeout() {
+                "시간 초과"
+            } else {
+                "연결"
+            }
+        )),
+    };
+    out.push(("H10:release_xml".to_owned(), h10));
     for (series, feature) in EIA_SERIES {
         let result = body(&http, &eia_url(series))
             .await
@@ -335,29 +383,54 @@ pub fn commit(
 mod tests {
     use super::*;
 
-    /// The 2026-10-18 answer's head (package 122e3bcb…), an `ND` added.
-    const H10: &str = "\"Series Description\",\"Nominal Broad Dollar Index\",\"Nominal Advanced Foreign Economies Dollar Index\",\"Nominal Emerging Market Economies Dollar Index\"\n\
-\"Unit:\",\"Index:_1997_Jan_100\",\"Index:_1997_Jan_100\",\"Index:_1997_Jan_100\"\n\
-\"Multiplier:\",\"1\",\"1\",\"1\"\n\
-\"Currency:\",\"NA\",\"NA\",\"NA\"\n\
-\"Unique Identifier: \",\"H10/H10/JRXWTFB_N.B\",\"H10/H10/JRXWTFN_N.B\",\"H10/H10/JRXWTFO_N.B\"\n\
-\"Time Period\",\"JRXWTFB_N.B\",\"JRXWTFN_N.B\",\"JRXWTFO_N.B\"\n\
-2026-10-08,121.4469,115.2510,129.4339\n\
-2026-10-09,121.6023,ND,129.7715\n";
+    /// The release file's shape (2026-10-18 `H10_data.xml`): two kept series, an `ND`, a row
+    /// before [`H10_FROM`], a series not kept.
+    const H10: &str = r#"<frb:DataSet id="H10">
+    <kf:Series CURRENCY="NA" FREQ="9" FX="BRD" SERIES_NAME="JRXWTFB_N.B" UNIT="Index:_1997_Jan_100" UNIT_MULT="1">
+      <frb:Annotations><common:Annotation><common:AnnotationText>Nominal Broad Dollar Index</common:AnnotationText></common:Annotation></frb:Annotations>
+      <frb:Obs OBS_STATUS="A" OBS_VALUE="101.4155" TIME_PERIOD="2005-12-30" />
+      <frb:Obs OBS_STATUS="A" OBS_VALUE="121.4469" TIME_PERIOD="2026-10-08" />
+      <frb:Obs OBS_STATUS="ND" OBS_VALUE="ND" TIME_PERIOD="2026-10-09" />
+    </kf:Series>
+    <kf:Series CURRENCY="KRW" FREQ="9" FX="KRW" SERIES_NAME="RXI_N.B.KO" UNIT="Currency" UNIT_MULT="1">
+      <frb:Obs OBS_STATUS="A" OBS_VALUE="1380.5000" TIME_PERIOD="2026-10-09" />
+    </kf:Series>
+    <kf:Series CURRENCY="CAD" FREQ="9" FX="CAD" SERIES_NAME="RXI_N.B.CA" UNIT="Currency" UNIT_MULT="1">
+      <frb:Obs OBS_STATUS="A" OBS_VALUE="1.3700" TIME_PERIOD="2026-10-09" />
+    </kf:Series>
+  </frb:DataSet>"#;
+
+    const KEPT: [(&str, &str); 2] = [
+        ("JRXWTFB_N.B", "us_macro_usd_broad"),
+        ("RXI_N.B.KO", "us_macro_fx_krw"),
+    ];
 
     #[test]
-    fn an_h10_package_reads_by_series_id_nd_skipped() {
-        let values = parse_h10(H10, H10_PACKAGES[0].1).unwrap();
+    fn the_release_file_reads_by_series_id_nd_and_old_rows_skipped() {
+        let values = parse_h10_xml(H10, &KEPT).unwrap();
         let day = |d| NaiveDate::from_ymd_opt(2026, 10, d).unwrap();
-        assert_eq!(values.len(), 5, "six cells less the ND");
-        assert!(values.contains(&(day(9), "us_macro_usd_broad", 121.6023)));
-        assert!(
-            !values
-                .iter()
-                .any(|(d, f, _)| *d == day(9) && *f == "us_macro_usd_afe")
+        assert_eq!(
+            values,
+            vec![
+                (day(8), "us_macro_usd_broad", 121.4469),
+                (day(9), "us_macro_fx_krw", 1380.5)
+            ],
+            "the ND, the pre-2006 row and the series not kept leave"
         );
-        assert!(parse_h10(H10, &[("NOPE", "us_macro_x")]).is_err());
-        assert!(parse_h10("no header\n2026-10-09,1\n", H10_PACKAGES[0].1).is_err());
+        let missing = parse_h10_xml(H10, &[("RXI_N.B.JA", "us_macro_fx_jpy")]).unwrap_err();
+        assert!(missing.starts_with("H10_SERIES_MISSING"), "{missing}");
+        let bad = H10.replace("1380.5000", "-1");
+        assert!(
+            parse_h10_xml(&bad, &KEPT)
+                .unwrap_err()
+                .starts_with("H10_VALUE_INVALID")
+        );
+        assert!(
+            h10_xml_from_zip(b"not a zip")
+                .unwrap_err()
+                .starts_with("H10_ZIP_UNREADABLE")
+        );
+        assert_eq!(H10_SERIES.len(), 7);
     }
 
     /// Two rows of the 2026-10-18 RWTCD page (one with a holiday blank) and a non-data row.
@@ -392,7 +465,7 @@ mod tests {
 
     #[test]
     fn rows_are_market_scope_at_the_new_york_open() {
-        let values = parse_h10(H10, H10_PACKAGES[0].1).unwrap();
+        let values = parse_h10_xml(H10, &KEPT).unwrap();
         let rows = rows(&values, 7).unwrap();
         assert!(
             rows.iter()

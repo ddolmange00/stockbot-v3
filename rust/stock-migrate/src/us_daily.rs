@@ -71,9 +71,22 @@
 //! and the run stops there — a held day is resolved by a one-shot
 //! `--apply --approval-file` for that day, never skipped. Every judged day
 //! writes `<daily-dir>/<ET date>.json` (this report), which the desk reads.
+//!
 //! With the one kept nasdaqtrader copy a day written since 2026-10-18 has its
-//! directory only until the next day's archive replaces the copy: a day not
-//! judged (or a hold not resolved) by then stays held at gate ④.
+//! directory only until the next day's archive replaces the copy; a day not
+//! judged by then can never be judged. That is the one cause the standing run
+//! skips a day for (lead 2026-10-18): its report says
+//! [`SKIPPED_UNJUDGEABLE`] with cause [`DIRECTORY_COPY_REPLACED`] and the kept
+//! copy's date, the cursor moves past it, the run goes on, and every later
+//! report names it in `skipped_days` until a later day is judged. A skipped day
+//! is not "the previous archived day": the next day reads the last *judged*
+//! day — its directory count for gate ④, its report's `pending_absence` for
+//! the two-day absence, its SEC tickers for pairing — so an absence across a
+//! skip is counted on judged days only (and marked approx). Everything else
+//! still stops the run as before: a gate hold (a day held at a gate before its
+//! copy moved on stays held, its report kept), an old-layout folder missing a
+//! directory file, a kept copy not of a later day (or none), an unreadable
+//! archive or report, a sha256 mismatch, a missing roster or SEC file.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -94,10 +107,18 @@ use stock_symbol::venue::{IssuerScheme, Venue};
 use crate::error::MigrateError;
 use crate::retention::{ApprovalToken, StandingApproval};
 
-/// Contract name of the report (also each `<daily-dir>/<date>.json`).
-pub const REPORT_SCHEMA: &str = "symbols_us_daily_report.v2";
+/// Contract name of the report (also each `<daily-dir>/<date>.json`). v3 (2026-10-18): `result`
+/// adds [`SKIPPED_UNJUDGEABLE`], with `cause`, `cause_detail` and `skipped_days`; v2 files stay as
+/// they were written.
+pub const REPORT_SCHEMA: &str = "symbols_us_daily_report.v3";
 /// File the report is written to (`--out`).
-pub const REPORT_FILE: &str = "symbols_us_daily_report.v2.json";
+pub const REPORT_FILE: &str = "symbols_us_daily_report.v3.json";
+/// `result` of a day the standing run could not judge and passed over — only for
+/// [`DIRECTORY_COPY_REPLACED`].
+pub const SKIPPED_UNJUDGEABLE: &str = "SKIPPED_UNJUDGEABLE";
+/// Why a day was skipped: its exchange directory lived only in the one kept nasdaqtrader copy, and
+/// a later day's archive replaced that copy (its date is in `cause_detail`).
+pub const DIRECTORY_COPY_REPLACED: &str = "DIRECTORY_COPY_REPLACED";
 /// The standing approval's scope.
 pub const STANDING_SCOPE: &str = "symbols-us-daily";
 /// What gate ③ counts as a close.
@@ -140,7 +161,8 @@ pub struct Evidence {
 pub struct Day {
     /// The US/Eastern date judged.
     pub date: NaiveDate,
-    /// The previous archived date (for exactness), if any.
+    /// The previous judged archived date (for exactness, the two-day absence and gate ④), if any —
+    /// a day the standing run skipped ([`SKIPPED_UNJUDGEABLE`]) is passed over.
     pub previous: Option<NaiveDate>,
     /// Today's listings: ticker → (venue, class).
     pub listed: BTreeMap<String, (Venue, InstrumentClass)>,
@@ -209,7 +231,8 @@ pub struct Report {
     pub events_sha256: String,
     /// Committed generation, on `--apply`.
     pub generation: Option<u64>,
-    /// `DRY_RUN` | `APPLIED` | `NO_CHANGE` (gates passed, nothing to write) | `GATE_HOLD`.
+    /// `DRY_RUN` | `APPLIED` | `NO_CHANGE` (gates passed, nothing to write) | `GATE_HOLD` |
+    /// [`SKIPPED_UNJUDGEABLE`] (not judged, passed over — see `cause`).
     pub result: &'static str,
     /// Every change, structured (the desk's list; gate ① reads `basis`).
     pub items: Vec<Item>,
@@ -228,6 +251,13 @@ pub struct Report {
     pub withdrawal_sources: Vec<String>,
     /// [`CLOSES_DEFINITION`].
     pub closes_definition: &'static str,
+    /// Why the day was not judged — only with [`SKIPPED_UNJUDGEABLE`]: [`DIRECTORY_COPY_REPLACED`].
+    pub cause: Option<&'static str>,
+    /// The cause in words, with `cause` (which day's kept copy replaced the day's directory).
+    pub cause_detail: Option<String>,
+    /// The days skipped since the last judged day before this one, oldest first — a skipped day is
+    /// named in every later report until a later day is judged.
+    pub skipped_days: Vec<SkippedDay>,
 }
 
 /// What one change rests on.
@@ -288,6 +318,17 @@ pub struct Gate {
     /// Passed.
     pub ok: bool,
     /// What was checked and found.
+    pub detail: String,
+}
+
+/// A day the standing run passed over ([`SKIPPED_UNJUDGEABLE`]), as later reports name it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SkippedDay {
+    /// The US/Eastern date.
+    pub date: String,
+    /// Its report's `cause`.
+    pub cause: String,
+    /// Its report's `cause_detail`.
     pub detail: String,
 }
 
@@ -1087,8 +1128,10 @@ pub fn gates(
                 (
                     false,
                     format!(
-                        "universe names closed without a filing, a Massive date or a KIS master \
-                         absence: {}",
+                        "universe names closed without a filing, a SEC withdrawal (Form 25 / 15-12), a \
+                         KIS master absence or a Massive date: {} — the standing run reads no evidence \
+                         file (resolve the day with a one-shot --evidence <csv> --apply --approval-file); \
+                         Massive retired 2026-10-18, no new --lists-dir day",
                         weak.join(", ")
                     ),
                 )
@@ -1315,8 +1358,9 @@ pub struct Options {
     pub apply: bool,
     /// Also write the day's report as `<dir>/<ET date>.json` (the standing run's cursor counts an
     /// `APPLIED` / `NO_CHANGE` one — so a one-shot that resolves a held day is seen), and read the
-    /// previous archived day's there (its `pending_absence` is the first day of a two-day absence;
-    /// `None` = no such evidence, an absence stays pending).
+    /// previous judged archived day's there (its `pending_absence` is the first day of a two-day
+    /// absence; a day whose report is [`SKIPPED_UNJUDGEABLE`] is passed over; `None` = no such
+    /// evidence, an absence stays pending).
     pub daily_dir: Option<PathBuf>,
 }
 
@@ -1542,18 +1586,9 @@ fn read_previous_pending(
     let (Some(dir), Some(previous)) = (daily_dir, previous) else {
         return Ok(BTreeSet::new());
     };
-    let path = dir.join(format!("{previous}.json"));
-    if !path.is_file() {
+    let Some(doc) = daily_report(dir, previous)? else {
         return Ok(BTreeSet::new());
-    }
-    let doc = read_json(&path, "daily-dir")?;
-    let date = previous.to_string();
-    if doc.get("date").and_then(|d| d.as_str()) != Some(date.as_str()) {
-        return Err(MigrateError::invalid(
-            "daily-dir",
-            format!("{}: not the report of {previous}", path.display()),
-        ));
-    }
+    };
     Ok(doc
         .get("pending_absence")
         .and_then(|p| p.as_array())
@@ -1561,6 +1596,132 @@ fn read_previous_pending(
         .flatten()
         .filter_map(|p| p.as_str().map(str::to_string))
         .collect())
+}
+
+/// The report `<daily_dir>/<date>.json`, `None` when there is none. Unreadable, or another day's,
+/// is an error — never read as no report.
+fn daily_report(
+    daily_dir: &Path,
+    date: NaiveDate,
+) -> Result<Option<serde_json::Value>, MigrateError> {
+    let path = daily_dir.join(format!("{date}.json"));
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let doc = read_json(&path, "daily-dir")?;
+    let text = date.to_string();
+    if doc.get("date").and_then(|d| d.as_str()) != Some(text.as_str()) {
+        return Err(MigrateError::invalid(
+            "daily-dir",
+            format!("{}: not the report of {date}", path.display()),
+        ));
+    }
+    Ok(Some(doc))
+}
+
+/// The last archived day before `date` that was judged, and the days skipped since it (oldest
+/// first): walking `days` back, a day whose report in `daily_dir` is [`SKIPPED_UNJUDGEABLE`] is
+/// passed over and named; any other report, or none (a day taken in without a report), is the
+/// judged one. Without `daily_dir` nothing is passed over.
+fn judged_before(
+    days: &[NaiveDate],
+    daily_dir: Option<&Path>,
+    date: NaiveDate,
+) -> Result<(Option<NaiveDate>, Vec<SkippedDay>), MigrateError> {
+    let mut skipped = Vec::new();
+    let mut judged = None;
+    for day in days.iter().rev().filter(|d| **d < date) {
+        let report = match daily_dir {
+            Some(dir) => daily_report(dir, *day)?,
+            None => None,
+        };
+        let Some(doc) = report
+            .filter(|r| r.get("result").and_then(|x| x.as_str()) == Some(SKIPPED_UNJUDGEABLE))
+        else {
+            judged = Some(*day);
+            break;
+        };
+        let field = |key: &str| {
+            doc.get(key)
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .ok_or_else(|| {
+                    MigrateError::invalid(
+                        "daily-dir",
+                        format!("{day}.json: {SKIPPED_UNJUDGEABLE} without its {key}"),
+                    )
+                })
+        };
+        skipped.push(SkippedDay {
+            date: day.to_string(),
+            cause: field("cause")?,
+            detail: field("cause_detail")?,
+        });
+    }
+    skipped.reverse();
+    Ok((judged, skipped))
+}
+
+/// The one cause the standing run skips a day for ([`DIRECTORY_COPY_REPLACED`]): the day's folder
+/// is the new layout (its manifest keeps both directory files `LATEST_ONLY` and the folder holds
+/// neither) and the one kept copy is of a **later** day — its directory is gone for good. Then the
+/// kept copy's date; `None` for any other missing directory (that day is held, as before).
+fn copy_replaced(archive: &Path, date: NaiveDate) -> Result<Option<NaiveDate>, MigrateError> {
+    let folder = archive.join(format!("date={date}"));
+    let manifest = read_json(&folder.join("manifest.json"), "archive")?;
+    let new_layout = DIRECTORY_FILES.iter().all(|name| {
+        manifest_entry(&manifest, "sources", name)
+            .and_then(|e| e.get("kept"))
+            .and_then(|k| k.as_str())
+            == Some("LATEST_ONLY")
+            && !folder.join(format!("{name}.gz")).exists()
+    });
+    let kept_path = archive.join(LATEST_DIR).join("manifest.json");
+    if !new_layout || !kept_path.is_file() {
+        return Ok(None);
+    }
+    let kept = read_json(&kept_path, "archive")?;
+    let kept_date = kept
+        .get("date_et")
+        .and_then(|d| d.as_str())
+        .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+        .ok_or_else(|| {
+            MigrateError::invalid(
+                "archive",
+                format!("{}: no date_et (YYYY-MM-DD)", kept_path.display()),
+            )
+        })?;
+    Ok((kept_date > date).then_some(kept_date))
+}
+
+/// The failed gates of a hold already reported for `date` on a day that was judged (it had its
+/// directory: the report counts `events`), in words; `None` otherwise (no report, another result,
+/// or the no-directory hold).
+fn earlier_hold(daily_dir: &Path, date: NaiveDate) -> Result<Option<String>, MigrateError> {
+    let Some(doc) = daily_report(daily_dir, date)? else {
+        return Ok(None);
+    };
+    if doc.get("result").and_then(|r| r.as_str()) != Some("GATE_HOLD")
+        || doc.pointer("/counts/events").is_none()
+    {
+        return Ok(None);
+    }
+    let failed: Vec<String> = doc
+        .get("gates")
+        .and_then(|g| g.as_array())
+        .into_iter()
+        .flatten()
+        .filter(|g| g.get("ok").and_then(serde_json::Value::as_bool) == Some(false))
+        .map(|g| {
+            format!(
+                "gate {} {}: {}",
+                g.get("id").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                g.get("name").and_then(|n| n.as_str()).unwrap_or("?"),
+                g.get("detail").and_then(|n| n.as_str()).unwrap_or("")
+            )
+        })
+        .collect();
+    Ok(Some(failed.join(" | ")))
 }
 
 /// Reads one archived day (and the previous one) into a [`Day`].
@@ -1573,7 +1734,7 @@ pub fn load_day(options: &Options) -> Result<Day, MigrateError> {
             .ok_or_else(|| MigrateError::invalid("archive", "no archived day"))?,
     };
     let folder = options.archive.join(format!("date={date}"));
-    let previous = days.iter().rev().find(|d| **d < date).copied();
+    let (previous, _) = judged_before(&days, options.daily_dir.as_deref(), date)?;
     let read = |name: &str| -> Result<Option<(PathBuf, String)>, MigrateError> {
         let path = folder.join(format!("{name}.gz"));
         if !path.is_file() {
@@ -1768,6 +1929,12 @@ pub fn run(options: &Options, approval: Option<&ApprovalToken>) -> Result<Report
     let (events, mut report) = derive(&day, &master)?;
     report.generation_before = Some(expected_prev);
     report.inactive_source = options.inactive.as_ref().map(|p| p.display().to_string());
+    report.skipped_days = judged_before(
+        &day_folders(&options.archive),
+        options.daily_dir.as_deref(),
+        day.date,
+    )?
+    .1;
     if !options.apply || events.is_empty() {
         if options.apply {
             report.result = "NO_CHANGE";
@@ -1833,7 +2000,8 @@ pub fn write_daily(report: &Report, dir: Option<&Path>) -> Result<Option<PathBuf
 }
 
 /// The newest archived day the ledger took in: a manifest's `us_identity_archive@<date>` (any
-/// generation, any period) or a daily report whose result is `APPLIED` / `NO_CHANGE`.
+/// generation, any period) or a daily report whose result is `APPLIED` / `NO_CHANGE` — or the newest
+/// day passed over ([`SKIPPED_UNJUDGEABLE`]: not taken in, but the standing run moves past it).
 pub fn last_taken_day(
     lake_root: &Path,
     daily_dir: &Path,
@@ -1884,7 +2052,7 @@ pub fn last_taken_day(
             .ok()
             .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
             .and_then(|v| v.get("result").and_then(|r| r.as_str()).map(str::to_string))
-            .is_some_and(|r| r == "APPLIED" || r == "NO_CHANGE");
+            .is_some_and(|r| r == "APPLIED" || r == "NO_CHANGE" || r == SKIPPED_UNJUDGEABLE);
         if taken {
             see(d);
         }
@@ -1955,7 +2123,9 @@ pub struct StandingOptions {
 /// Judges every archived day after the last one taken in, in order. With `approval` a day whose
 /// gates all pass is committed (one generation per day, `NO_CHANGE` when it has no event) and the
 /// run goes on; a held day stops it. Without, the first pending day is judged under `caps` and
-/// reported `DRY_RUN` — nothing is written to the ledger.
+/// reported `DRY_RUN` — nothing is written to the ledger. A day whose directory copy was replaced
+/// ([`DIRECTORY_COPY_REPLACED`]) is reported [`SKIPPED_UNJUDGEABLE`] and passed over, with or
+/// without `approval` (module doc).
 pub fn run_standing(
     options: &StandingOptions,
     approval: Option<&StandingApproval>,
@@ -1972,17 +2142,48 @@ pub fn run_standing(
         )
     })?;
     let mut reports = Vec::new();
-    for date in day_folders(&options.archive)
-        .into_iter()
-        .filter(|d| *d > cursor)
-    {
+    let folders = day_folders(&options.archive);
+    for date in folders.iter().copied().filter(|d| *d > cursor) {
         let inactive = options
             .lists_dir
             .as_ref()
             .map(|l| l.join(format!("date={date}")).join("inactive.parquet"));
         let inactive_present = inactive.as_ref().is_some_and(|p| p.is_file());
+        let (_, skipped_days) = judged_before(&folders, Some(options.daily_dir.as_path()), date)?;
         if day_directory(&options.archive, date)?.is_none() {
             // Gate ④ before anything else: without the census the day cannot be judged.
+            let gone = no_directory(&options.archive, date);
+            let held_before = earlier_hold(&options.daily_dir, date)?;
+            let replaced = match held_before {
+                Some(_) => None,
+                None => copy_replaced(&options.archive, date)?,
+            };
+            if let Some(kept) = replaced {
+                // The one skippable cause: this day can never be judged again.
+                let report = Report {
+                    schema_version: REPORT_SCHEMA,
+                    date: date.to_string(),
+                    dry_run: true,
+                    result: SKIPPED_UNJUDGEABLE,
+                    closes_definition: CLOSES_DEFINITION,
+                    cause: Some(DIRECTORY_COPY_REPLACED),
+                    cause_detail: Some(format!(
+                        "{gone} — {kept}'s archive replaced the copy, so this day can never be judged; passed over"
+                    )),
+                    skipped_days,
+                    ..Report::default()
+                };
+                write_daily(&report, Some(&options.daily_dir))?;
+                reports.push(report);
+                continue;
+            }
+            let keep_earlier = held_before.is_some();
+            let detail = match held_before {
+                Some(failed) => format!(
+                    "{gone}; held at a gate before its copy moved on ({failed}) — a hold is never skipped, its report is kept"
+                ),
+                None => gone,
+            };
             let report = Report {
                 schema_version: REPORT_SCHEMA,
                 date: date.to_string(),
@@ -1993,11 +2194,15 @@ pub fn run_standing(
                     id: 4,
                     name: "archive day complete",
                     ok: false,
-                    detail: no_directory(&options.archive, date),
+                    detail,
                 }],
+                skipped_days,
                 ..Report::default()
             };
-            write_daily(&report, Some(&options.daily_dir))?;
+            // The earlier hold's report says why the day is held: it stays the desk's record.
+            if !keep_earlier {
+                write_daily(&report, Some(&options.daily_dir))?;
+            }
             reports.push(report);
             break;
         }
@@ -2020,6 +2225,7 @@ pub fn run_standing(
         let (events, mut report) = derive(&day, &master)?;
         report.generation_before = Some(expected_prev);
         report.approval = approval.map(|a| a.line.clone());
+        report.skipped_days = skipped_days;
         report.inactive_source = Some(match (&inactive, inactive_present) {
             (Some(p), true) => p.display().to_string(),
             (Some(p), false) => format!("missing {} — no Massive evidence this day", p.display()),

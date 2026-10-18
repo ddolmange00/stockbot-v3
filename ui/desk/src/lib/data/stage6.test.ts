@@ -134,6 +134,23 @@ describe('시스템(ui.data_health.v1 · ui.log_tail.v1) — 생산자 골든', 
     expect(contractPath(() => parseDataHealth(bad))).toBe('$.data.symbol_master_daily.latest.report.result');
   });
 
+  it('종목 마스터 — 판정 불가로 건너뛴 날(보고서 v3)은 원인 코드·세부와 함께, 다음 판정 보고서는 건너뛴 날을 이름 댄다', () => {
+    const skipped = raw('systemData');
+    const report = skipped.data.symbol_master_daily.latest.report;
+    report.result = 'SKIPPED_UNJUDGEABLE';
+    report.cause = 'DIRECTORY_COPY_REPLACED';
+    report.cause_detail = '보관 사본이 2026-10-08 것';
+    skipped.data.symbol_master_daily.recent[0].result = 'SKIPPED_UNJUDGEABLE';
+    const r = parseDataHealth(skipped).data.symbol_master_daily?.latest?.report;
+    expect([r?.result, r?.cause, r?.cause_detail]).toEqual(['SKIPPED_UNJUDGEABLE', 'DIRECTORY_COPY_REPLACED', '보관 사본이 2026-10-08 것']);
+    expect(r?.skipped_days).toEqual([]);
+    const later = raw('systemData');
+    later.data.symbol_master_daily.latest.report.skipped_days = [{ date: '2026-10-07', cause: 'DIRECTORY_COPY_REPLACED', detail: null }];
+    const l = parseDataHealth(later).data.symbol_master_daily?.latest?.report;
+    expect(l?.skipped_days.map((s) => [s.date, s.cause])).toEqual([['2026-10-07', 'DIRECTORY_COPY_REPLACED']]);
+    expect(l?.cause).toBeNull();
+  });
+
   it('D1 신선도 판정을 화면에 흘리면 거부(러너 몫)', () => {
     const r = raw('systemData');
     r.data.lake.freshness = 'FRESH';
