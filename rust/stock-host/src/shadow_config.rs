@@ -2685,11 +2685,16 @@ impl ShadowConfig {
             }
             Err(error) => return Err(error),
         }
+        let venue = stock_execution::BrokerVenue::ALL
+            .into_iter()
+            .find(|venue| venue.is_live() && venue.code() == live.venue)
+            .ok_or_else(|| refuse("shadow config: a live account's venue is not a live venue"))?;
         Ok(RunnerLiveAccount {
             key,
             fees,
             order_notional_cap: live.order_notional_cap,
             daily_new_risk_cap: live.daily_new_risk_cap,
+            venue,
         })
     }
 

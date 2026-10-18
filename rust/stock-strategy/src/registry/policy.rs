@@ -460,6 +460,10 @@ pub const SETUP_SCENARIO_FACTORY: &str = "SETUP_SCENARIO_FACTORY_V1";
 /// package as V1 is, and by the intraday momentum package (`PB-MOM`).
 pub const SETUP_SCENARIO_FACTORY_V2: &str = "SETUP_SCENARIO_FACTORY_V2";
 
+/// The risk budget by setup type (FLOW-1018 §1-4): a `SWING_PM_V6` package's profile ladder's
+/// planned loss is its T-III base (`policy_params`, "SWING_PM_V6").
+pub const SETUP_TYPE_RISK_TIERS: &str = "SETUP_TYPE_RISK_TIERS_V1";
+
 /// What a discovery rule creates its candidates from (module doc, "Setup
 /// rules"; `plan/impl/STR-31-setups.md` §2-1). The host branches on this, never
 /// on an empty [`DiscoveryRule::detectors`].
@@ -1112,7 +1116,7 @@ pub const X_MODEL_SCENARIO_FACTORY: &str = "SWING_SCENARIO_FACTORY_V2";
 /// the hard stop `H`, its structure floor the invalidation line `X`: the
 /// breakout's [`X_MODEL_SCENARIO_FACTORY`] and the setups'
 /// [`SETUP_SCENARIO_FACTORY`] (`plan/impl/STR-31-setups.md` §3). A
-/// `SWING_PM_V3`/`SWING_PM_V4`/`SWING_PM_V5` package pins exactly one of
+/// `SWING_PM_V3`/`SWING_PM_V4`/`SWING_PM_V5`/`SWING_PM_V6` package pins exactly one of
 /// them, and no other package pins either (`policy_params`, "Compatibility").
 pub const X_MODEL_SCENARIO_FACTORIES: [&str; 3] = [
     X_MODEL_SCENARIO_FACTORY,
@@ -1347,6 +1351,29 @@ fn swing_pm_v5_defaults() -> Vec<(&'static str, toml::Value)> {
         ("ladder_profile_hold_zone_atr", float(1.0)),
     ]);
     defaults
+}
+
+/// `SWING_PM_V6@1.0.0` (FLOW-1018 §1-9): every `SWING_PM_V5` default but the three keys the
+/// profile no longer owns — the planned loss (the setup type table's T-III) and the T4 entry hold
+/// (the package's `[entry] t4_hold`) — with US parity (정민님 10-14 'KR/US 같은 깊이', replacing
+/// lead decision 7's KR first). A package restates them.
+fn swing_pm_v6_defaults() -> Vec<(&'static str, toml::Value)> {
+    let texts = |items: &[&str]| toml::Value::Array(items.iter().map(|item| text(item)).collect());
+    swing_pm_v5_defaults()
+        .into_iter()
+        .filter(|(key, _)| {
+            !matches!(
+                *key,
+                "ladder_profile_loss_pct"
+                    | "ladder_profile_entry_hold"
+                    | "ladder_profile_hold_zone_atr"
+            )
+        })
+        .map(|(key, value)| match key {
+            "ladder_profile_markets" => (key, texts(&["KR", "US"])),
+            _ => (key, value),
+        })
+        .collect()
 }
 
 /// `ACC_PM_V1@1.0.0`: the `STRATEGY.md` §7-2 sentences, one entry per key of
@@ -1589,6 +1616,20 @@ fn builtin_specs() -> Vec<PolicySpec> {
             Tier::A,
             PolicyGrammar::Position(PositionGrammar::SwingLadderProfile),
             swing_pm_v5_defaults(),
+        ),
+        // SWING_PM_V5 with the profile reduced to its shape (FLOW-1018 §1-9, the V6 package
+        // round): the planned loss is the setup type table's T-III, the T4 entry hold the
+        // package's [entry] t4_hold on every T4 pair, KR and US. A new id for the same reason as
+        // SWING_PM_V2: every SWING_PM_V5 package keeps its fingerprint. Grammar
+        // PositionGrammar::SwingLadderShape, defaults swing_pm_v6_defaults.
+        //   canon:  plan/impl/FLOW-1018.md §1-9 · §1-4
+        //   rust:   stock-strategy swing_ladder::plan_profile_ladder, stock-host composition/{plan,scan}
+        //   tier A.
+        governed(
+            "SWING_PM_V6",
+            Tier::A,
+            PolicyGrammar::Position(PositionGrammar::SwingLadderShape),
+            swing_pm_v6_defaults(),
         ),
         // ACCUMULATE position management: no per-name hard stop, trim only above
         // the growth threshold, forbidden sell inputs. Grammar

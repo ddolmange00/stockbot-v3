@@ -111,8 +111,8 @@ const BAR_LEVELS: [&str; 15] = [
 pub(in crate::composition::manage) struct PlaybookFacts {
     /// The variant's numbers (`pm::params`).
     pub(super) params: PmParams,
-    /// The round trip a true break-even keeps, in bp (`ladder_breakeven_cost_bps`; FLOW-1018
-    /// §1-6 — the support-confirmed raise at or over the average plus it).
+    /// The round trip a true break-even keeps, in bp — the lot's market's (`pm::round_trip_cost_bps`,
+    /// FLOW-1018 §1-9; §1-6 — the support-confirmed raise at or over the average plus it).
     pub(super) breakeven_cost_bps: u32,
     /// The trail's timeframe this bar (PB-MOM's after its first session).
     pub(super) trail_tf: TrailTf,
@@ -712,7 +712,8 @@ pub(in crate::composition::manage) fn bar_tick(
         };
         Some(PlaybookFacts {
             params,
-            breakeven_cost_bps: spec.breakeven_cost_bps,
+            // FLOW-1018 §1-9 (lead 10-19): the market's round trip, not the package key.
+            breakeven_cost_bps: stock_strategy::playbook::pm::round_trip_cost_bps(market),
             trail_tf,
         })
     });
@@ -856,7 +857,10 @@ pub(in crate::composition::manage) fn bar_tick(
             (view, &mut read),
             input.bars,
             &account.sources,
-            (buffer, spec.breakeven_cost_bps),
+            (
+                buffer,
+                stock_strategy::playbook::pm::round_trip_cost_bps(lot.market()),
+            ),
             input.calendar,
             now,
         )?;

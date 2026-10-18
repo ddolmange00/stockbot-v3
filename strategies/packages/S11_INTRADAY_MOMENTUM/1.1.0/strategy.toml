@@ -1,0 +1,146 @@
+# 1.1.0 (2026-10-19, FLOW-1018 §1-4 — V6 패키지 회차, T1): 1.0.0 과 같은 원본에서 위험 예산만 셋업 유형 표로(SETUP_TYPE_RISK_TIERS_V1 — PB-MOM(셋업 쌍 아님) = T-I; 0.5 % NAV 평률 대신). 그 밖의 줄은 1.0.0 그대로. 옛 판은 등록부에 남는다(재생·그 판으로 연 후보·lot), 이번 설치는 이 판만 등록하고 옛 판은 RETIRED(FLOW-1018 §0-5).
+# S11_INTRADAY_MOMENTUM — Authoring Weapon Spec (STRATEGY.md §3-5 ① 층) · 장중 모멘텀 패키지 (plan/impl/STR-32-playbooks.md §2 PB-MOM · §3).
+#
+# 1.0.0 (2026-10-13, STR-32 WP5 · 정민님 2026-10-13 03:0x "곱수 감액·AND 거르개 없음"):
+#   발견 = INTRADAY_MOMENTUM_V1 — 수집기가 매분 읽는 KRX 순위 목록(rank_snap: 거래량 순위 FHPST01710000 · 등락률 순위
+#   FHPST01700000, 코스피 0001·코스닥 1001, stock_stream::ranks)에 오른 종목. 거르는 것은 목록 진입 + 러너의 §2 유니버스
+#   하한(universe_gate.rs: 시총·대금 하한·지정 종목)뿐이다. 등락률·시각 보정 RVOL·섹터는 기록만 한다(점수 §0-2, 거르지 않음).
+#   종목·세션당 후보 하나(범위 M1_INTRADAY_MOMENTUM, horizon INTRADAY). 발굴되면 OBSERVING → HOT(ENTRY_NEAR_CANDIDATE)로 M1 을 받는다.
+#   - 트리거(하나만, stock_data::intraday_momentum rule intraday-momentum.2026-10-13.1): 발굴 뒤 완료된 M1 봉에서
+#     ORB 돌파(첫 5분 범위 고가를 종가가 아래→위로 넘음, E = 범위 고가) 또는 VWAP 되찾기(VWAP 아래 종가 → 위 종가 + 직전 저점 지킴,
+#     E = 그 종가). 세션 M1 이 개장 첫 봉부터 있어야 판정한다(없으면 대기 MOM_M1_NOT_FROM_OPEN).
+#   - 시나리오 = SETUP_SCENARIO_FACTORY_V2 의 MOM 변형(c2): X = E 아래 최근 확정 M3 스윙 저점(pivot_params M3) 없으면
+#     VWAP × (1 − 30 bp)[U]; H = X − 0.5 × stop_atr(M3 ATR14 = 전 세션 + 당일 M3, 15개 미만이면 D1 ATR14 — MOM_ATR_D1_FALLBACK);
+#     (E − H) > 8 % 면 STOP_TOO_WIDE. 트리거 없이 세션이 끝나면 HORIZON_EXPIRED MOM_SESSION_ENDED.
+#   - 진입 = 시장성 지정가 ⌊가격 × (1 + 3 %)⌋(추격 상한 유지, 발견 규칙 entry_archetype BREAKOUT). 선발(starter) 없음(plan.rs takes_starter).
+#   - 관리 = 아래 SWING_PM_V4(S08 1.0.0 값). PM-MOM(M3 스윙 저점 트레일·불타기, 마감 뒤 M15 트레일 스윙 관리)은 WP6(c2)이 바꾼다.
+#   - 자본 순서: 셋업 쌍이 아니라 strategies/capital/setup_priority.v1.json 행이 없다 — plan.rs 자본 순서에서 셋업 쌍 뒤.
+#   - 아직 코드에 없는 이름(c2 WP3 U3 가 등록 — 그 전엔 컴파일되지 않는 것이 정상, guard 를 컴파일되게 고치지 말 것):
+#     guard 입력 mom_arm · mom_fire · mom_x_broken.
+#   - 값은 모두 [U] 사전등록. Shadow 전방 측정(자본 가중 0 에서 시작, STR-32 §6-2) 뒤 새 판으로만 바꾼다.
+#
+# 문법 = strategies/schema/strategy_package.v1.json (필수 10절). 값 출처는 줄마다 표기한다.
+# (S)·(W) = S04_SWING_BREAKOUT@1.4.0 머리말의 두 파생 규칙 그대로.
+
+[identity]
+strategy_id = "S11_INTRADAY_MOMENTUM" # STR-32 §3 패키지 이름
+version = "1.1.0"
+
+[data_contract]
+forbidden = ["BROKER_ORDER_WRITE"]   # STRATEGY.md §3-5 Capability Manifest forbidden 예시
+
+[[data_contract.required]]
+capability = "OHLCV.M1"              # 발견 규칙의 탐지·트리거 TF(policy.rs IntradayMomentumV1 required_capabilities) — ORB·VWAP·M3 를 읽는 닫힌 봉
+timeframe = "M1"
+warmup_bars = 1                      # 규칙 (W): guard 가 읽는 확정봉 하나. 개장부터의 세션 M1 은 발견 규칙이 따로 요구한다(discovery.rs)
+max_staleness_ms = 90000             # 규칙 (S): 1분 x 1.5
+authority = "REQUIRED"
+trigger = "EVENT"                    # STRATEGY.md §3-5 "하위 TF 는 봉 마감마다 재계산"
+
+[[data_contract.required]]
+capability = "OHLCV.D1"              # §2 유니버스 하한·D1 ATR14(쿠션 대체값·V2 atr_14)·관리 2단계의 일봉
+timeframe = "D1"
+warmup_bars = 20                     # 규칙 (W): ATR14 + 여유(15봉 이상)
+max_staleness_ms = 35100000          # 규칙 (S): 정규장 390분 x 1.5
+authority = "REQUIRED"
+trigger = "SCHEDULED"
+
+[data_contract.unknown_policy]
+on_required_missing = "HOLD_NEW_ENTRY"   # S08 1.0.0 과 같음. 규칙 근거 = §5-1 "NA(데이터 부재) = 절대 PASS 아님"
+on_optional_missing = "DEGRADE_GRADE"    # S08 1.0.0 과 같음
+
+[discovery]
+discovery_axis = "STRUCTURAL"        # policy.rs IntradayMomentumV1 discovery_axis — 트리거는 세션 차트 구조(개장 범위·VWAP)
+primary_tf = "M1"                    # 발견 규칙의 탐지 TF = M1 — check_discovery_fit 은 primary/context 에 그 TF 를 요구
+context_tf = ["D1"]                  # 하한·D1 ATR 의 일봉
+trigger_tf = ["M1"]                  # 발견 규칙 required_trigger_tf = M1
+policy_ref = "INTRADAY_MOMENTUM_V1"  # STR-32 §3 — DiscoveryKind::IntradayMomentum, 1.0.0
+
+[scenario]
+horizon = "INTRADAY"                 # 발견 규칙 horizon — 미체결 시나리오는 세션 마감에 만료(V2 MOM expiry = 앵커의 session_close)
+policy_version = "1.0.0"
+entry_opportunities = ["ORB_HIGH", "VWAP_RECLAIM"]   # stock_data::intraday_momentum::MomEntryKind::code()
+policy_refs = ["SETUP_SCENARIO_FACTORY_V2"]          # 발견 규칙과 짝인 유일한 팩토리(check_discovery_fit)
+
+[scenario.coordinates]
+entry = "setup_entry_line"           # V2 는 V1 라벨 그대로(factory.rs 표) — MOM E = 범위 고가 또는 되찾기 종가(틱 위)
+stop = "invalidation_hard_stop"      # STRATEGY.md §4-1 하드 손절 H = X − 쿠션
+target = "NONE"                      # STR-32 PM-MOM — 고정 익절 없음(정민님 10-06 보유 시간·고정 익절 폐기)
+wait_label = "BREAKOUT_WAIT"         # 돌파형 대기 라벨(S08 과 같은 어휘). 미확인: 라벨 어휘 enum 부재
+expiry = "queue_ttl_5_trading_days"  # V2 의 라벨 그대로 — MOM 의 실제 만료는 앵커의 세션 마감(factory/v2.rs 표 expiry)
+
+[[scenario.invalidation]]
+kind = "PRICE_STOP"
+spec = "invalidation_line_close_break"  # §4-1 확인 이탈: X 아래 종가 마감 → EXIT_BY_AVG
+
+[[scenario.invalidation]]
+kind = "PRICE_STOP"
+spec = "hard_stop_intraday_touch"       # §4-1 하드 손절: 장중 체결가 H 터치 → 보호 청산
+
+[[scenario.invalidation]]
+kind = "THESIS"
+spec = "adverse_disclosure_block"       # §4-1 이벤트 무효화 = §7-1 ⑤ block 5종 공시
+
+[entry]
+can_arm = "mom_arm"                  # c2 WP3 U3: 시나리오 준비 = 무장
+can_trigger = "mom_fire"             # c2 WP3 U3: 앵커 봉 시작 이후 시작한 완료 M1 봉의 종가 ≥ E (앵커 봉 자신 포함 — 같은 틱 발화)
+invalidate = "mom_x_broken"          # c2 WP3 U3: X 확인 이탈 또는 H 터치
+trigger_tf = "M1"                    # 발견 규칙 required_trigger_tf
+
+[capital_policy]
+kind = "RISK_BASED"                                 # STRATEGY.md §5-3 — S08 1.0.0 과 같음
+risk_budget_policy_ref = "SETUP_TYPE_RISK_TIERS_V1" # FLOW-1018 §1-4(V6 회차): 셋업 유형 표 — T-I 즉시 반응 1.5 % · T-II 지정가 단일 1.25 % · T-III 매집 사다리 1.0 %(등급 B) [U], 플레이북 등급 한 단계, 같은 틱 같은 섹터 역할(선도 x1.0 · 추종 x0.5) [U] — 한 번 찾기 · 등록 = rust/stock-strategy/src/registry/policy.rs
+tranche_policy_ref = "SWING_INVALIDATION_LADDER_V1" # §4-1 사다리 대역(설 자리 없으면 1R 진입 하나)
+loss_definition_ref = "INVALIDATION_HARD_STOP_V1"   # §4-1 "사이징 분모(1R) = 계획 평단 − H"
+
+# ---- 아래 4절 = open_policy_section(x-open-until "S8 C"): version + 불투명 본문. runtime 해석 금지 ----
+
+# S08_EVENT_CONTINUATION@1.0.0 의 SWING_PM_V4 값 그대로(트리거 TF M1 → ① 관측 M1 × 45). PM-MOM 은 WP6(c2).
+[position_policy]
+version = "4.0.0"
+policy_ref = "SWING_PM_V4"
+stop_rule = "RAISE_ONLY"
+reverse_signal_min_mfe_r = 0.5
+reverse_signal_min_axes = 2
+pyramid_max_adds = 3
+pyramid_size_ratio = 0.5
+pyramid_overheat_atr = 3.0
+focus_band_atr = 0.3
+anticipatory_observation_tf = "M1"   # = entry.trigger_tf (check_observation_tf)
+anticipatory_confirm_bars = 45
+anticipatory_rvol_min = 1.5
+hard_stop_cushion_atr = 0.5          # H = X − 0.5 × stop_atr(c2 2026-10-13: stop_atr 는 쿠션에만 쓰인다)
+invalidation_confirm_tf = "D1"
+invalidation_confirm_bars = 1
+invalidation_confirm_buffer_bps = 50
+stop_width_cap_pct = 8.0             # 상한 유지(정민님 10-13 03:1x)
+ladder_pivot_bars = 2
+ladder_cushion_atr = 0.3
+ladder_intraday_tf = "H1"
+ladder_breakeven_fallback_mfe_r = 1.5
+ladder_breakeven_cost_bps = 30
+
+[exit_policy]
+version = "2.0.0"
+policy_ref = "STRUCTURE_LADDER_V1"
+priority_order = [
+  "EXITED",
+  "DATA_BAD_HOLD",
+  "STOP_HIT",
+  "REVERSE_SIGNAL",
+  "STRUCT_TRAIL",
+  "BREAKEVEN_ARM",
+  "PYRAMID",
+  "RESCENARIO",
+]
+
+[execution_requirements]
+version = "1.0.0"
+order_types = ["MARKET_AFTER_CONFIRM"]       # STR-32 §2 PB-MOM 시장성 지정가 ⌊가격 × (1+chase)⌋ — 트리거 확인 뒤 DAY LIMIT
+chase_cap_pct = 3.0                          # STRATEGY.md §4 추격 금지 "BREAKOUT 3.0%" — 집행 상한은 발견 규칙의 entry_archetype
+cancel_on_kill = "CANCEL_ALL_RESTING_BUYS"   # ARCHITECTURE.md §5-8
+
+[validation_contract]
+version = "1.0.0"
+metric = "NET_R"                     # STRATEGY.md §11 성과는 net 기준
+# 미확인: golden_cases — 10-12 급등 13종목 재생(STR-32 §3)은 측정이지 합격선이 아니다.

@@ -446,9 +446,15 @@ impl Family for RungCtx<'_> {
             "profile_lot" => truth(|c, _| Ok(c.profile())),
             // STR-31 v1.15-b (lead 46): a profile lot holding no share yet whose entry still
             // works, while the T4 entry hold presses.
+            // FLOW-1018 §1-9 (lead 10-19): a T4 entry its package's t4_hold holds too — a
+            // single entry's, the lot no ladder.
             "held_entry_withdrawal" => truth(|c, _| {
+                let held = c.profile()
+                    || c.scope
+                        .package
+                        .is_some_and(|package| super::super::t4_held_entry(package, c.lot));
                 Ok(c.instrument()?.entry_hold
-                    && c.profile()
+                    && held
                     && c.lot.state.qty().raw() <= 0
                     && c.lot.state.entry_is_live())
             }),

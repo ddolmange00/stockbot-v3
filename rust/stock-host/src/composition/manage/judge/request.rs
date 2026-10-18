@@ -279,6 +279,8 @@ impl Family for RequestCtx<'_> {
             "sell_working" => truth(|c, _| Ok(c.sell_working)),
             "human_sell_resting" => truth(|c, _| Ok(c.human_sell_resting)),
             "human_buy_working" => truth(|c, _| Ok(c.human_buy_working)),
+            // FLOW-1018 §1-9 (g17t): the account's venue refuses the pair's buy beside its sell.
+            "venue_refuses_buy_beside_sell" => truth(|c, _| Ok(c.account.opposite_buy_refused)),
             "protection_overdue" => truth(|c, _| Ok(protection_overdue(c.lot, c.now))),
             "reissue_backoff_holds" => truth(|c, _| Ok(c.backoff.is_some())),
             "sell_ceiling_zero" => truth(|c, _| {

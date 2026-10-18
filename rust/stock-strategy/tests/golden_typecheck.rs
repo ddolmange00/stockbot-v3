@@ -575,6 +575,8 @@ fn bare_ir() -> NormalizedStrategyIr {
             eligible_families: FamilyGate::NotDeclared,
             price_tf: None,
             confirm_tf: None,
+            t4_hold: None,
+            t4_hold_zone_atr_ppm: None,
         },
         capital_policy: CapitalPolicy::risk_based(
             "NAV_RISK_0P5PCT_V1",

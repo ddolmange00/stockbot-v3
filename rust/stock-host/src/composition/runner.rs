@@ -621,6 +621,9 @@ pub struct RunnerLiveAccount {
     pub order_notional_cap: Money,
     /// Its declared most new risk per KST trade date (`daily_new_risk_cap`).
     pub daily_new_risk_cap: Money,
+    /// Its venue (the `[[live]]` entry's `venue`): what the venue refuses is the account's
+    /// capability (`AccountGates::opposite_buy_refused`, FLOW-1018 §1-9).
+    pub venue: stock_execution::BrokerVenue,
 }
 
 /// [`RunnerPaperAccount::tradable`] from a contest's list as read
@@ -2360,6 +2363,9 @@ struct Account {
     /// A live account's declared caps, `(order_notional_cap, daily_new_risk_cap)`: its plans
     /// are held to them (`plan::LiveCaps`); `None` for every other account.
     live_caps: Option<(Money, Money)>,
+    /// The broker venue its orders go to: KIS 모의투자 for a paper account, the declared one
+    /// for a live account; `None` for a Shadow account (no broker).
+    venue: Option<stock_execution::BrokerVenue>,
 }
 
 impl Account {
@@ -2390,6 +2396,8 @@ struct AccountRead {
     /// is not the venue's) — what a refused protective sell waits on
     /// (`AccountGates::order_capable`). OFF stops new risk, never this.
     order_capable: bool,
+    /// [`Account::venue`].
+    venue: Option<stock_execution::BrokerVenue>,
 }
 
 impl AccountRead {
@@ -3472,6 +3480,8 @@ fn paper_account(
         mode: ExecutionMode::Paper,
         tradable: Some(account.tradable),
         live_caps: None,
+        // KIS 모의투자 — the one paper venue there is.
+        venue: Some(stock_execution::BrokerVenue::KisPaper),
     })
 }
 
@@ -3510,6 +3520,7 @@ fn live_account(
         mode: ExecutionMode::LimitedLive,
         tradable: None,
         live_caps: Some((account.order_notional_cap, account.daily_new_risk_cap)),
+        venue: Some(account.venue),
     })
 }
 
@@ -3755,6 +3766,7 @@ impl Runner {
                 mode: ExecutionMode::Shadow,
                 tradable: None,
                 live_caps: None,
+                venue: None,
             });
         }
         // The paper accounts after every Shadow account: each tick plans the
@@ -9871,6 +9883,7 @@ impl Runner {
                 mode: account.mode,
                 new_risk,
                 order_capable,
+                venue: account.venue,
             });
         }
         Ok(reads)
@@ -14689,6 +14702,11 @@ impl Runner {
                     // ⑦: KIS 모의투자 takes no after-hours order (lead 6e
                     // 2026-10-14); the Shadow venue prices the extended tape.
                     extended_orders: read.is_shadow(),
+                    // FLOW-1018 §1-9 (lead 10-19: the venue's kind, not the mode): Toss refuses a
+                    // buy of a pair beside a working sell of it (409); KIS and Shadow take both.
+                    opposite_buy_refused: read
+                        .venue
+                        .is_some_and(stock_execution::BrokerVenue::refuses_buy_beside_sell),
                     live_caps: read.policy.live_caps.clone(),
                 },
             );

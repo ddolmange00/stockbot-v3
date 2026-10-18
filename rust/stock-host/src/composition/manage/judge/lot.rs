@@ -476,8 +476,10 @@ impl Family for LotCtx<'_> {
                         .state
                         .entry()
                         .is_some_and(|entry| entry.status().is_open());
+                    // FLOW-1018 §1-9 (lead 10-19): a T4 entry its package's t4_hold holds too.
+                    let held = profile || super::super::t4_held_entry(c.package, c.lot);
                     Ok(c.instrument.entry_hold
-                        && profile
+                        && held
                         && c.lot.state.qty().raw() <= 0
                         && entry_open)
                 })

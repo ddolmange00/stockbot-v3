@@ -1687,6 +1687,12 @@ pub struct AccountGates {
     /// stated, and arms the protection deadline the next regular session
     /// answers.
     pub extended_orders: bool,
+    /// FLOW-1018 §1-9 (lead 10-18 · 10-19): the account's venue refuses a buy of a pair while a
+    /// sell of it works — its venue's capability (`BrokerVenue::refuses_buy_beside_sell`: Toss,
+    /// `409 opposite-pending-order-exists`); the Shadow venue and KIS 모의투자 take both. A held
+    /// lot's planned ladder leg or main entry then waits for the sell to end (gate `g17t`)
+    /// instead of being refused at the venue.
+    pub opposite_buy_refused: bool,
     /// A live account's declared order caps as the tick found them
     /// ([`super::plan::LiveCaps`]): every add is held to them ([`live_add_room`]); `None` for
     /// every other account.
@@ -2673,6 +2679,25 @@ struct PmPackage {
     /// `SWING_PM_V4`'s structure reading (`STRATEGY.md` §7, PLAN STR-28);
     /// `None` = the package manages by an earlier grid.
     ladder: Option<LadderSpec>,
+    /// FLOW-1018 §1-9 (lead 10-19): the package's discovery rule when its `[entry] t4_hold` is
+    /// `ON` — a pressed hold withdraws a T4 entry already resting as it does a profile's leg 1
+    /// ([`t4_held_entry`]); `None` without that hold.
+    t4_hold_rule: Option<DiscoveryRule>,
+}
+
+/// FLOW-1018 §1-9 (lead 10-19): whether `lot`'s entry is one its package's `[entry] t4_hold = ON`
+/// holds — its candidate's pair rests at its line (T4), or its scenario was a support's, which
+/// rests at its line too (TRADING-PIPELINE §7-3) — so the hold's pressure withdraws it when it
+/// is already resting (`held_entry_withdrawal`, `ENTRY_HOLD_WITHDRAWN`), as a profile's leg 1.
+fn t4_held_entry(package: &PmPackage, lot: &ManagedLot) -> bool {
+    package.t4_hold_rule.is_some_and(|rule| {
+        lot.memory.support_playbook.is_some()
+            || rule
+                .pair_of_scope(lot.memory.candidate_id.structural_scope())
+                .is_some_and(|(_, timing)| {
+                    timing == stock_data::screen::setups::Timing::LimitAtLine
+                })
+    })
 }
 
 /// How a `SWING_PM_V4` package reads structure ([`ladder_facts`]).
@@ -2687,8 +2712,6 @@ struct LadderSpec {
     /// the account's per-instrument cap (정민님 X6, 2026-10-13); `None` = the
     /// package declares no profile (`SWING_PM_V4`).
     profile_notional_cap_ppm: Option<u32>,
-    /// The round trip break-even adds (`ladder_breakeven_cost_bps`).
-    breakeven_cost_bps: u32,
     /// STR-32 WP6: the discovery rule of a package pinning
     /// `SETUP_SCENARIO_FACTORY_V2` — its lots are managed by their playbook's
     /// PM variant (`stock_strategy::playbook::pm`) instead of the ladder's
@@ -2884,7 +2907,6 @@ fn load(package: &VerifiedPackage) -> Result<PmPackage, ManageError> {
                 .map_err(|_| unreadable("ladder_pivot_bars does not fit".to_owned()))?,
             intraday_tf: declared.intraday_tf(),
             profile_notional_cap_ppm: declared.profile().map(|profile| profile.notional_cap_ppm()),
-            breakeven_cost_bps: declared.breakeven_cost_bps(),
             // The playbook PM: a V2 playbook package, or a PB-EVT version it manages
             // (`playbook::playbook_pm`, lead 46 C3 review 3).
             playbooks: stock_strategy::playbook::playbook_pm(ir)
@@ -2933,6 +2955,9 @@ fn load(package: &VerifiedPackage) -> Result<PmPackage, ManageError> {
         focus,
         invalidation,
         ladder,
+        t4_hold_rule: (ir.entry.t4_hold == Some(stock_strategy::policy_params::EntryHold::On))
+            .then(|| ir.discovery.policy_ref.as_ref().and_then(DiscoveryRule::of))
+            .flatten(),
     })
 }
 

@@ -5936,6 +5936,7 @@ fn a_live_account_plans_the_trigger_and_hands_it_off_limited_live() {
                     fees: fees(),
                     order_notional_cap: Money::new(OPENING, 0).unwrap(),
                     daily_new_risk_cap: Money::new(OPENING, 0).unwrap(),
+                    venue: stock_execution::BrokerVenue::Toss,
                 },
                 time(day(8, 55, 0)),
             )
@@ -6013,6 +6014,7 @@ fn an_off_live_account_plans_no_new_risk_and_keeps_its_daily_room() {
                     fees: fees(),
                     order_notional_cap: Money::new(OPENING, 0).unwrap(),
                     daily_new_risk_cap: Money::new(OPENING, 0).unwrap(),
+                    venue: stock_execution::BrokerVenue::Toss,
                 },
                 time(day(8, 55, 0)),
             )
@@ -6078,6 +6080,7 @@ fn a_live_account_is_refused_as_a_paper_account_is() {
                     fees,
                     order_notional_cap: Money::new(OPENING, 0).unwrap(),
                     daily_new_risk_cap: Money::new(OPENING, 0).unwrap(),
+                    venue: stock_execution::BrokerVenue::Toss,
                 },
                 at,
             )
@@ -7993,6 +7996,7 @@ fn admit_live_accounts(rig: &mut Rig, live: &[&str]) {
                     fees: fees(),
                     order_notional_cap: Money::new(OPENING, 0).unwrap(),
                     daily_new_risk_cap: Money::new(OPENING, 0).unwrap(),
+                    venue: stock_execution::BrokerVenue::Toss,
                 },
                 time(day(8, 55, 0)),
             )

@@ -334,6 +334,7 @@ impl Family for EntryCtx<'_> {
             | "sell_working"
             | "human_buy_working"
             | "human_sell_resting"
+            | "venue_refuses_buy_beside_sell"
             | "protection_overdue"
             | "account_frames_held"
             | "reissue_backoff_holds"

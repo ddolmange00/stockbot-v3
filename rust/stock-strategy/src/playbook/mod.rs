@@ -142,12 +142,15 @@ impl Variant {
 /// review 3, decision (a): a new version, so the lots opened under 1.0.0 keep the V4 ladder
 /// they were opened with and the management change is a new trial (the fingerprint's PM
 /// axis takes `pm::PM_RULE`). 1.1.1 = 1.1.0 with the D1 warmup 60 and the W1 warmup 12 (lead 6e
-/// 2026-10-14), managed alike.
-pub const EVT_PLAYBOOK_PM_PACKAGES: [(&str, &str); 4] = [
+/// 2026-10-14), managed alike; 1.2.0 = 1.1.1 in the V6 package round (FLOW-1018 §1-4 · §1-9: the
+/// setup type table, and S08's T4 entry hold), managed alike.
+pub const EVT_PLAYBOOK_PM_PACKAGES: [(&str, &str); 6] = [
     ("S07_EVENT_GAP_FILL", "1.1.0"),
     ("S07_EVENT_GAP_FILL", "1.1.1"),
+    ("S07_EVENT_GAP_FILL", "1.2.0"),
     ("S08_EVENT_CONTINUATION", "1.1.0"),
     ("S08_EVENT_CONTINUATION", "1.1.1"),
+    ("S08_EVENT_CONTINUATION", "1.2.0"),
 ];
 
 /// Whether `ir`'s lots are managed by the playbook PM variants (`pm`): a package that pins

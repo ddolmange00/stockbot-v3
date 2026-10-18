@@ -1149,6 +1149,13 @@ under_not = "judgment state the host always has (its work book: a sell of the lo
 owner = "de"
 
 [[predicate]]
+name = "venue_refuses_buy_beside_sell"
+unknown = "skip"
+under_not = "judgment state the host always has (the account's venue, AccountGates::opposite_buy_refused): never unknown"
+owner = "de"
+note = "FLOW-1018 §1-9 (lead 10-18, 10-19): the lot's account's venue refuses a buy of the pair while a sell of it works - the venue's kind (Toss: 409 opposite-pending-order-exists, BrokerVenue::refuses_buy_beside_sell); false for the Shadow and the KIS paper venues"
+
+[[predicate]]
 name = "human_buy_working"
 unknown = "skip"
 owner = "de"
@@ -1522,7 +1529,7 @@ name = "held_entry_withdrawal"
 unknown = "skip"
 under_not = "judgment state the host always has (the lot's entry, its profile and the scan's entry hold): never unknown"
 owner = "de"
-note = "a ladder-profile lot holding no share, its entry order open, the T4 entry hold pressing (withdraw_held_entry)"
+note = "a lot holding no share, its entry order open, the T4 entry hold pressing - a ladder-profile lot's leg 1, or (FLOW-1018 §1-9, lead 10-19) a T4 entry its package's [entry] t4_hold holds (withdraw_held_entry)"
 
 [[predicate]]
 name = "entry_is_live"
@@ -1671,6 +1678,7 @@ note = "the request is new risk on a held lot (A): a ladder leg, the main entry 
 [[predicate]]
 name = "class_pyramid"
 unknown = "skip"
+under_not = "judgment state the host always has (the request's kind): never unknown"
 owner = "de"
 note = "the A request is a pyramid add (a structural or playbook add)"
 

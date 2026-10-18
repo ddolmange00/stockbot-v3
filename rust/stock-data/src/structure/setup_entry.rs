@@ -69,8 +69,32 @@ use crate::structure::breakout_geometry::{level_respect, resistance_break};
 /// Rule version of this module (bump on any change of a rule or constant).
 pub const SETUP_ENTRY_RULE: &str = "setup-entry.2026-10-11.1";
 
-/// Rule version of the T4 entry hold ([`hold_pressure`]; bump on any change).
-pub const SETUP_HOLD_RULE: &str = "setup-hold.2026-10-12.1";
+/// Rule version of the T4 entry hold ([`hold_pressure`], [`hold_lane`]; bump on any change).
+/// `.2026-10-19.1` (FLOW-1018 §1-9, lead 10-19): the hold's window is time, not a bar count
+/// ([`hold_lane`]).
+pub const SETUP_HOLD_RULE: &str = "setup-hold.2026-10-19.1";
+
+/// The narrowest bar the T4 hold judges its pressure on, minutes `[U]` (FLOW-1018 §1-9, lead
+/// 10-19): a finer trigger lane's hold reads the completed 15-minute lane, so a run of falling
+/// closes means the same stretch of time on every lane.
+pub const HOLD_BAR_MINUTES: u32 = 15;
+
+/// The T4 hold's lane and run for a package whose trigger lane is `trigger_minutes` wide and
+/// whose run is `falling` of those bars (`anticipatory_confirm_bars`): its window is `falling ×
+/// trigger_minutes` minutes, judged on bars `max(trigger_minutes, HOLD_BAR_MINUTES)` wide —
+/// `(bar minutes, ⌈window / bar minutes⌉ falling closes, at least one)`. An M15 package's three
+/// closes stay three M15 closes; an M1 package's forty-five (the same 45 minutes) become three
+/// M15 closes, not forty-five M1 ones.
+pub const fn hold_lane(trigger_minutes: u32, falling: u32) -> (u32, u32) {
+    let width = if trigger_minutes > HOLD_BAR_MINUTES {
+        trigger_minutes
+    } else {
+        HOLD_BAR_MINUTES
+    };
+    let window = falling.saturating_mul(trigger_minutes);
+    let run = window.div_ceil(width);
+    (width, if run == 0 { 1 } else { run })
+}
 
 const NS_PER_MINUTE: i64 = 60_000_000_000;
 
