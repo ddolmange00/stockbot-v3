@@ -17,7 +17,7 @@
 //! | `profile` · `band` · `day_surge` · `rebuy` | absent | the profile, the band's episode, the surge latch, the rebuy watch — the old build manages the lot by its V5/V6-less rules |
 //! | the exit machine's `BandRejected` (`x_exit` = `EXIT_BAND_REJECT_TAKE_PROFIT`) | `Holding` | the decided whole-lot take-profit (named in the report) |
 //! | the TP1 machine's `Lined` (a day lot's every share's stop on the TP1 line) | `Waived` | nothing: the raised stop is the reducer's state, which stays |
-//! | a working sell's cause `EXIT_BAND_REJECT_TAKE_PROFIT` | `EXIT_BY_AVG_TAKE_PROFIT` (the old build's whole-lot take-profit) | its cause's name |
+//! | a working sell's cause `EXIT_BAND_REJECT_TAKE_PROFIT` · `PM_TP1_LINE_SELL` | `EXIT_BY_AVG_TAKE_PROFIT` (the old build's whole-lot take-profit) | its cause's name |
 //! | a working sell's cause `EXIT_BAND_UNCLEAR_HALF` · `EXIT_DAY_SURGE_PART` | `PM_TP2_TAKE_PROFIT` (the old build's partial take-profit) | its cause's name |
 //! | a recorded hold or a re-issue of a profile cause · a discretionary refusal's wait keyed by one | cleared | a hold's dedup mark, a wait's timer (transient) |
 //!
@@ -62,6 +62,7 @@ pub struct SidecarRollback {
 fn new_codes() -> BTreeSet<&'static str> {
     let mut codes: BTreeSet<&'static str> = ProfileMark::ALL.iter().map(|m| m.code()).collect();
     codes.insert(Tp1Mark::LineSet.code());
+    codes.insert(Tp1Mark::LineSell.code());
     for cause in [
         Cause::BandRejectTakeProfit,
         Cause::BandUnclearHalf,
@@ -77,7 +78,7 @@ fn is_new(cause: Cause) -> bool {
     matches!(
         cause,
         Cause::Profile(_)
-            | Cause::Tp1(Tp1Mark::LineSet)
+            | Cause::Tp1(Tp1Mark::LineSet | Tp1Mark::LineSell)
             | Cause::BandRejectTakeProfit
             | Cause::BandUnclearHalf
             | Cause::DaySurgePart
@@ -87,7 +88,9 @@ fn is_new(cause: Cause) -> bool {
 /// The old build's cause of a working sell of a new `cause`; `None` = not a sell's cause.
 fn old_sell_cause(cause: Cause) -> Option<Cause> {
     match cause {
-        Cause::BandRejectTakeProfit => Some(Cause::ExitByAvgTakeProfit),
+        Cause::BandRejectTakeProfit | Cause::Tp1(Tp1Mark::LineSell) => {
+            Some(Cause::ExitByAvgTakeProfit)
+        }
         Cause::BandUnclearHalf | Cause::DaySurgePart => Some(Cause::Tp2TakeProfit),
         _ => None,
     }

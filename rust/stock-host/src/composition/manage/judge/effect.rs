@@ -340,6 +340,13 @@ pub(super) fn sell(
     }
 }
 
+/// A raise refused because its stop is at or over the price (`raise`): the record's code.
+pub(super) const RAISE_AT_OR_OVER_PRICE: &str = "PM_RAISE_AT_OR_OVER_PRICE";
+
+/// The episode mark of [`RAISE_AT_OR_OVER_PRICE`] in the lot's `unjudged` map: recorded once
+/// until a raise goes through.
+const RAISE_OVER_PRICE_KEY: &str = "RAISE:AT_OR_OVER_PRICE";
+
 /// Judges `raise` through the gate table and moves the stop when it passes; `true` = moved.
 pub(super) fn raise(
     work: &mut Work<'_>,
@@ -348,6 +355,35 @@ pub(super) fn raise(
     raise: &Raise,
     under: &Under<'_>,
 ) -> Result<bool, ManageError> {
+    // G2 audits 10-18 (strategy H2 · safety LOW 5), every raise path: a stop is never raised at
+    // or over the price the decision read (the latest print, or the judged bar's close) — the
+    // protective sell would be due at once, under its own line. Not raised; recorded once per
+    // episode (`PM_RAISE_AT_OR_OVER_PRICE`, the episode's mark kept in the lot's `unjudged`
+    // map), asked again on the next decision.
+    let over =
+        raise.to.scale() == raise.price.price.scale() && raise.to.raw() >= raise.price.price.raw();
+    if over {
+        let fresh = lot
+            .memory
+            .unjudged
+            .insert(RAISE_OVER_PRICE_KEY.to_owned(), under.now)
+            .is_none();
+        if fresh {
+            work.output(ManageOutput::Recorded {
+                position_id: lot.position_id.clone(),
+                cause: raise.cause,
+                code: RAISE_AT_OR_OVER_PRICE.to_owned(),
+                detail: Some(format!(
+                    "the stop {} is at or over the price {} the decision read: not raised",
+                    raise.to.raw(),
+                    raise.price.price.raw()
+                )),
+                intent_id: None,
+            });
+        }
+        return Ok(false);
+    }
+    lot.memory.unjudged.remove(RAISE_OVER_PRICE_KEY);
     let matching = under.matching_ok;
     let armed = lot.state.protection_due_ns().is_some();
     let price = Some(raise.price);

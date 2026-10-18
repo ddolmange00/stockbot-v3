@@ -72,7 +72,8 @@ use stock_strategy::playbook::Playbook;
 use stock_strategy::playbook::profile::{
     ADVERSE_ABSORB_PAIR, BandConfirm, BandEdges, BandVerdict, EVENT_BREAKOUT_PAIR, Graded,
     ProfileMark, REBUY_WATCH_SESSIONS, SetupFamily, StockGrade, TradeProfile, cvd_delta, day_surge,
-    grade_of, judge_band, lot_profile_of, promotes, rebuy_support_broken, volume_confirm,
+    grade_of, judge_band, lot_profile_of, promotes, rebuy_support_broken, surge_base,
+    volume_confirm,
 };
 use stock_stream::facts::NormalizedFact;
 
@@ -230,6 +231,10 @@ pub(super) struct SurgeMemory {
     pub(super) close: Price,
     /// The prior completed D1 close.
     pub(super) prior_close: Price,
+    /// The base the surge was measured from: the higher of the prior D1 close and the average
+    /// (G2 strategy audit H2); absent on a surge recorded before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) base: Option<Price>,
     /// The D1 ATR14.
     pub(super) atr: Price,
     /// Its third taken (or a third rounded to no share).
@@ -456,22 +461,34 @@ pub(super) fn observe_surge(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
     bars: &BarStore,
-    (close, atr): (Price, Option<Price>),
+    (close, atr, bar_start_ns): (Price, Option<Price>, i64),
     now: i64,
 ) {
     if lot_profile(lot) != Some(TradeProfile::Day) || lot.memory.day_surge.is_some() {
         return;
     }
+    // G2 strategy audit H2 (10-18): the move after the fill only — a bar that began before the
+    // first fill does not count, and the base is the higher of the prior D1 close and the
+    // average (a lot bought on the gap does not count the gap it paid for).
+    if lot
+        .memory
+        .first_fill_ns
+        .is_none_or(|first| bar_start_ns < first)
+    {
+        return;
+    }
     let (Some(atr), Some(prior)) = (atr, prior_d1_close(lot, bars, close.scale(), now)) else {
         return;
     };
-    if !day_surge(close, prior, atr) {
+    let base = surge_base(prior, lot.state.avg_price());
+    if !day_surge(close, base, atr) {
         return;
     }
     lot.memory.day_surge = Some(SurgeMemory {
         at_ns: now,
         close,
         prior_close: prior,
+        base: Some(base),
         atr,
         part_taken: false,
     });
@@ -480,9 +497,11 @@ pub(super) fn observe_surge(
         lot,
         ProfileMark::DaySurge,
         format!(
-            "close {} over the prior D1 close {} by 2 x D1 ATR {} or more: break-even first, then a \
-             third, and the M15 trail starts",
+            "close {} over {} (the higher of the prior D1 close {} and the average) by 2 x D1 \
+             ATR {} or more, on a bar after the fill: break-even first, then a third, and the M15 \
+             trail starts",
             close.raw(),
+            base.raw(),
             prior.raw(),
             atr.raw()
         ),

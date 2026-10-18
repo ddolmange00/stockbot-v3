@@ -627,6 +627,24 @@ measure = ["pm_events"]
 args = { detail = "text?" }
 
 [[reason]]
+code = "PM_TP1_LINE_SELL"
+ko = "TP1 선이 이미 현재가 이상 — 손절을 현재가 위로 올리는 대신 전량 익절 매도"
+detail = "단타 TP1 선을 손절로 올리려던 때 가격이 이미 그 선 아래로 내려와 있었다. 손절은 현재가 이상으로 올리지 않는다"
+kind = "decision"
+severity = "notice"
+measure = ["pm_events", "exit_attribution"]
+args = { detail = "text?" }
+
+[[reason]]
+code = "PM_RAISE_AT_OR_OVER_PRICE"
+ko = "손절 올림 보류 — 올릴 선이 현재가 이상"
+detail = "손절은 현재가(최근 체결가 또는 판단 봉 종가) 이상으로 올리지 않는다. 다음 판단에서 다시 본다"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+args = { detail = "text?" }
+
+[[reason]]
 code = "PM_BREAKEVEN_DAY_STRUCTURE"
 ko = "단타 빠른 본절 — 트레일 봉의 확정 저점이 평단 + 왕복 비용 위라 손절을 그 선으로"
 kind = "decision"

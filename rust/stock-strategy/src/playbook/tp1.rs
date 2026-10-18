@@ -181,11 +181,15 @@ pub enum Tp1Mark {
     /// to the TP1 line `TP1 − ⌈0.3·D⌉` (`PM_TP1_LINE_SET`, every share; the swing profile's guard
     /// takes half).
     LineSet,
+    /// G2 audits 10-18 (safety LOW 5 · strategy H2): the TP1 line could not be the stop — the
+    /// price is at or under it already (a raise never goes at or over the price) — so the whole
+    /// lot is sold as the take-profit the touch earned (`PM_TP1_LINE_SELL`).
+    LineSell,
 }
 
 impl Tp1Mark {
     /// Every record.
-    pub const ALL: [Tp1Mark; 8] = [
+    pub const ALL: [Tp1Mark; 9] = [
         Tp1Mark::Set,
         Tp1Mark::LineUnknown,
         Tp1Mark::GuardSet,
@@ -194,6 +198,7 @@ impl Tp1Mark {
         Tp1Mark::LegsWithdrawn,
         Tp1Mark::CoversLot,
         Tp1Mark::LineSet,
+        Tp1Mark::LineSell,
     ];
 
     /// The reason registry's code (owner `pm`).
@@ -208,6 +213,7 @@ impl Tp1Mark {
             Tp1Mark::LegsWithdrawn => "PM_TP1_LEGS_WITHDRAWN",
             Tp1Mark::CoversLot => "PM_TP1_GUARD_COVERS_LOT",
             Tp1Mark::LineSet => "PM_TP1_LINE_SET",
+            Tp1Mark::LineSell => "PM_TP1_LINE_SELL",
         }
     }
 

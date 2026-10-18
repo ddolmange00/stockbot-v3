@@ -419,15 +419,28 @@ pub const fn promotes(
 }
 
 /// The day profile's surge (module doc): the completed bar's `close` at least
-/// [`DAY_SURGE_ATR_PPM`] of the D1 ATR14 `atr` over the prior completed D1 close `prior_close`;
-/// `false` off one scale or without a positive ATR.
+/// [`DAY_SURGE_ATR_PPM`] of the D1 ATR14 `atr` over `base` — the higher of the prior completed
+/// D1 close and the lot's average (G2 strategy audit H2 10-18: the move after the fill only, so a
+/// lot bought high on a gap day does not count the gap it paid for); `false` off one scale or
+/// without a positive ATR. Whether the bar began after the fill is the caller's.
 #[must_use]
-pub fn day_surge(close: Price, prior_close: Price, atr: Price) -> bool {
-    if close.scale() != prior_close.scale() || atr.scale() != close.scale() || atr.raw() <= 0 {
+pub fn day_surge(close: Price, base: Price, atr: Price) -> bool {
+    if close.scale() != base.scale() || atr.scale() != close.scale() || atr.raw() <= 0 {
         return false;
     }
-    (i128::from(close.raw()) - i128::from(prior_close.raw())) * 1_000_000
+    (i128::from(close.raw()) - i128::from(base.raw())) * 1_000_000
         >= i128::from(atr.raw()) * i128::from(DAY_SURGE_ATR_PPM)
+}
+
+/// The day surge's base ([`day_surge`]): the higher of the prior completed D1 close and the
+/// lot's average, when both are on one scale; else the prior close.
+#[must_use]
+pub fn surge_base(prior_close: Price, average: Price) -> Price {
+    if average.scale() == prior_close.scale() && average.raw() > prior_close.raw() {
+        average
+    } else {
+        prior_close
+    }
 }
 
 /// The swing trail's level: the D1 confirmed higher low `low` less ⌈0.3 D1 ATR14 `atr`⌉
@@ -757,6 +770,13 @@ mod tests {
         assert!(day_surge(p(12_000), p(10_000), p(1_000)));
         assert!(!day_surge(p(11_999), p(10_000), p(1_000)));
         assert!(!day_surge(p(12_000), p(10_000), p(0)));
+        // G2 H2: measured from the higher of the prior close and the average — a lot bought at
+        // 11 000 on a gap from 10 000 needs 13 000 to have surged after its fill.
+        let base = surge_base(p(10_000), p(11_000));
+        assert_eq!(base, p(11_000));
+        assert!(!day_surge(p(12_000), base, p(1_000)));
+        assert!(day_surge(p(13_000), base, p(1_000)));
+        assert_eq!(surge_base(p(10_000), p(9_000)), p(10_000));
     }
 
     #[test]

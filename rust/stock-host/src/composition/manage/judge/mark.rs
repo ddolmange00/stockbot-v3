@@ -569,6 +569,54 @@ fn tp1_tick(
                     matching_ok: judge.matching_ok,
                     context: judge.context(),
                 };
+                // G2 audits 10-18 (safety LOW 5 · strategy H2): the price is at or under the line
+                // already (a deferred raise asked again after the gate let it go, a gap): a stop is
+                // never raised at or over the price — the touch's earned profit is taken instead,
+                // the whole lot sold as its own take-profit (`PM_TP1_LINE_SELL`); a sale the gate
+                // holds is asked again on the next print (Deferred → d1line).
+                if price.price.scale() == to.scale() && price.price.raw() <= to.raw() {
+                    let sell = Sell {
+                        request: SellRequest {
+                            cause: Cause::Tp1(Tp1Mark::LineSell),
+                            class: SellClass::Discretionary,
+                            human: false,
+                            qty: None,
+                            origin: SellOrigin::Decided,
+                        },
+                        reason: ExitReason::TakeProfit,
+                        feed: Feed::Always,
+                        early: false,
+                        price: Some(price),
+                        structure_low: None,
+                        facts: vec![fact_event_id(mark.fact).map_err(tape_error)?],
+                        source_seq: mark.delivery_seq,
+                        details: Vec::new(),
+                        issuer: Issuer::Machine,
+                    };
+                    let sent = effect::sell(work, lot, judgment, &sell, &under)?;
+                    record(
+                        work,
+                        lot,
+                        Tp1Mark::LineSell,
+                        format!(
+                            "TP1 {tp1}: the price {} is at or under the line {} — the whole lot sold \
+                             as the take-profit{}",
+                            price.price.raw(),
+                            to.raw(),
+                            if sent {
+                                ""
+                            } else {
+                                " (held: asked again on the next print)"
+                            }
+                        ),
+                    );
+                    next = if sent {
+                        Tp1State::Lined
+                    } else {
+                        Tp1State::Deferred
+                    };
+                    continue;
+                }
                 let raise = Raise {
                     cause: Cause::Tp1(Tp1Mark::LineSet),
                     to,
