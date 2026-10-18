@@ -1442,8 +1442,9 @@ pub fn read(store: &Store, market: Option<&str>, now_us: i64) -> Answer {
         .collect();
     symbols.extend(ledger.symbols(market));
 
-    // The alert centre's feed, built once (its cost: module doc of `alert_feed`).
-    let feed = super::alert_feed::feed(config, &names, root, Some(market), now_us);
+    // The alert centre's feed as of its last poll (`alert_feed::feed_recent` — reused while no
+    // store file moved, at most one poll old), else built once.
+    let feed = super::alert_feed::feed_recent(config, &names, root, Some(market), now_us);
     let alert = match &feed {
         Ok((data, _)) => {
             sources.push(source_line("alert_feed", "OK", None));

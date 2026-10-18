@@ -91,7 +91,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{Days, NaiveDate, TimeZone};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
@@ -2294,6 +2294,103 @@ pub fn read(store: &Store, market: Option<&str>, now_us: i64) -> Answer {
         market,
         now_us,
     )
+}
+
+/// How long another reader (`ui.lists.v1`'s newest alert per symbol) may reuse a market's feed —
+/// one desk poll of the alert centre (15 s), and only while no store file moved ([`fingerprint`]).
+pub const RECENT_FOR: Duration = Duration::from_secs(15);
+
+/// Each store file the feed reads that a write moves, with its modification time and length: the
+/// deployments' `runtime.sqlite` · `execution.sqlite` (and their `-wal`), the shadow configs, the
+/// desk's mute and interest ledgers (and their `-wal`). The lake filing lists keep their own
+/// reuse ([`FILINGS_REUSE_NS`]); the sell slots' bids are live and bounded by [`RECENT_FOR`].
+type Fingerprint = Vec<(PathBuf, Option<SystemTime>, u64)>;
+
+fn fingerprint(config: &RuntimeConfig, root: &Path) -> Fingerprint {
+    let mut files: Vec<PathBuf> = Vec::new();
+    for dir in &config.state_dirs {
+        for name in ["runtime.sqlite", "execution.sqlite"] {
+            files.push(dir.join(name));
+            files.push(dir.join(format!("{name}-wal")));
+        }
+    }
+    files.extend(config.shadow_configs.iter().cloned());
+    for db in [
+        super::super::alert_mute::DB_FILE,
+        super::super::interest_list::DB_FILE,
+    ] {
+        files.push(root.join(db));
+        files.push(root.join(format!("{db}-wal")));
+    }
+    files
+        .into_iter()
+        .map(|path| {
+            let meta = std::fs::metadata(&path).ok();
+            let modified = meta.as_ref().and_then(|m| m.modified().ok());
+            let len = meta.map_or(0, |m| m.len());
+            (path, modified, len)
+        })
+        .collect()
+}
+
+/// One kept feed ([`feed_recent`]).
+struct Recent {
+    at: Instant,
+    print: Fingerprint,
+    data: Value,
+    files: Vec<SourceFile>,
+}
+
+/// (repository root, market, state directories) → the newest feed built for another reader.
+type RecentFeeds = HashMap<(PathBuf, String, Vec<PathBuf>), Recent>;
+
+fn recent_feeds() -> &'static Mutex<RecentFeeds> {
+    static FEEDS: OnceLock<Mutex<RecentFeeds>> = OnceLock::new();
+    FEEDS.get_or_init(Mutex::default)
+}
+
+/// [`feed`] for a reader that only needs it as of the last poll (`ui.lists.v1`): the market's feed
+/// built at most [`RECENT_FOR`] ago over the same store files ([`fingerprint`]) is reused, else it
+/// is built and kept. The alert centre's own route always builds afresh (a mute shows at once).
+pub fn feed_recent(
+    config: &RuntimeConfig,
+    names: &NameIndex,
+    root: &Path,
+    market: Option<&str>,
+    now_us: i64,
+) -> Answer {
+    let code = check_market(market)?;
+    let key = (
+        root.to_path_buf(),
+        code.to_string(),
+        config.state_dirs.clone(),
+    );
+    let print = fingerprint(config, root);
+    {
+        let held = recent_feeds()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(kept) = held.get(&key)
+            && kept.at.elapsed() < RECENT_FOR
+            && kept.print == print
+        {
+            return Ok((kept.data.clone(), kept.files.clone()));
+        }
+    }
+    let (data, files) = feed(config, names, root, market, now_us)?;
+    recent_feeds()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(
+            key,
+            Recent {
+                at: Instant::now(),
+                print,
+                data: data.clone(),
+                files: files.clone(),
+            },
+        );
+    Ok((data, files))
 }
 
 /// [`read`] over the deployments `config`, the name index and the repository `root` the
