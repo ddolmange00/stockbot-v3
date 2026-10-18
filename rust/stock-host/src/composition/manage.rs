@@ -55,7 +55,7 @@
 //! | [`ManageRuntime::on_kill`] | the account's kill switch | `Kill` |
 //! | [`ManageRuntime::on_protect`] | a human protective command | `ExitRequested`, or a partial protective sell |
 //! | [`ManageRuntime::on_disclosure`] | a §7-1 ⑤ adverse DART filing usable since the lot's entry (`disclosure.rs`) | `ExitRequested{PROTECTIVE}` — protective, `AUTO`, cause `ADVERSE_DISCLOSURE` |
-//! | [`ManageRuntime::on_close_confirm`] | in the KR closing-auction window, the instrument's latest print (module doc, "Early exits"); a US X-model lot's at its judgement instant ("Invalidation model") | `Clock`, `MarketData` under [`HoldPolicy`], then `ExitRequested{THESIS_INVALIDATED}` — discretionary, cause `CLOSE_CONFIRM_BREAK` (an X-model lot's `EXIT_BY_AVG_*`) |
+//! | [`ManageRuntime::on_close_confirm`] | an X-model lot's closing judgement ("Invalidation model"; ③ = the X confirmation, `STRATEGY.md` §7-1, 51f87cd4a — a lot without the model is not judged, d61bc613e): in the KR closing-auction window the instrument's latest print, in the US at its judgement instant | `Clock`, `MarketData` under [`HoldPolicy`], then `ExitRequested{THESIS_INVALIDATED}` / `{TAKE_PROFIT}` — discretionary, cause `EXIT_BY_AVG_STOP_LOSS` / `EXIT_BY_AVG_TAKE_PROFIT` |
 //! | [`ManageRuntime::on_close_unprinted`] | a US X-model lot's judgement instant with no print to judge | nothing to the reducer: the day's `X_CONFIRM_NOT_READY` |
 //! | [`ManageRuntime::on_main_trigger`] | the scan's trigger of a candidate with an open starter lot ("Starter lots") | `AddRequested` of the lot's `MAIN` rung, `RungDiscarded` of its planned legs |
 //! | [`ManageRuntime::on_candidate_closed`] | a starter lot's candidate closed by the scan | `RungDiscarded` of every planned rung; `ExitRequested{THESIS_INVALIDATED}` when invalidated |
@@ -428,14 +428,13 @@
 //! |---|---|---|---|
 //! | US 계획 target 도달 (`TARGET_REACHED`) — **retired** (정민님 10-06 고정 익절 폐지, lead 6e 10-15: no judgment table emits it; the code stays readable on old tape rows) | on a US bar decision whose lattice did not hit the stop (③ first), before everything else it decides | the decidable close ≥ the target; a scenario without one (the S04 factory's `target = NONE`) never | `UsShadowBook._manage_one` step 2 (`last >= target`, filled there at the target; a `MARKET` sell here) |
 //! | ① 선제손절 (`ANTICIPATORY_STOP`) | on a bar decision whose lattice sent nothing but a raise or an add | the decision's own close is the [`ANTICIPATORY_CONFIRM_POLLS`]th or later in a row under the level (`below_streak`, counted as above) ∧ the session's `tick_rvol` — decidable — ≥ [`ANTICIPATORY_RVOL_MIN`]; an unknown RVOL holds | `anticipatory_exit.evaluate_anticipatory_exit` (`AnticipatoryParams` 3 · 1.5) |
-//! | ③ 종가확정 이탈 (`CLOSE_CONFIRM_BREAK`; a `SWING_PM_V3` lot's is the `X` confirmation, "Invalidation model") | every tick of the KR closing-auction window — the dated closing call auction up to its completion, 15:20–15:30 on a regular day, while orders match — on the instrument's latest print of the same trading day ([`ManageRuntime::on_close_confirm`]) | `print < level × (1 − 0.5 %)`, the legacy `decide_support_lost` in `f64` | `close_confirm_break.close_confirm_window_due` + `decide_support_lost(…, CloseConfirmParams.break_buffer_pct)` |
+//! | ③ 종가확정 이탈 = the §4-1 `X` confirmation (`STRATEGY.md` §7-1 "③ 종가확정 이탈(= X 확인)", 51f87cd4a): a `SWING_PM_V3` lot's closing judgement, "Invalidation model" — the judgement of a lot without the model on its structural level by 0.5 % (`CLOSE_CONFIRM_BREAK`) is retired (K3, d61bc613e; the cause stays readable on old tape rows) | every tick of the KR closing-auction window — the dated closing call auction up to its completion, 15:20–15:30 on a regular day, while orders match — on the instrument's latest print of the same trading day ([`ManageRuntime::on_close_confirm`]) | `print < X × (1 − invalidation_confirm_buffer_bps)` ("Invalidation model") | `close_confirm_break.close_confirm_window_due` (the window); the legacy's `decide_support_lost(…, 0.5)` on a structural level is not followed |
 //!
-//! ③ is the legacy's closing judgement on the last continuous-session price
-//! (no trade prints during the KR call auction): its `MARKET` sell goes into
-//! the auction and fills at the close. A lot that holds nothing yet withdraws
-//! its working entry instead — the legacy reaped a pending entry whose frozen
-//! level broke at the close — which no order gate holds. The US has neither a
-//! closing-auction window nor a rule for one in `STRATEGY.md`: ③ is KR only.
+//! ③ judges the last continuous-session price (no trade prints during the KR
+//! call auction): its `MARKET` sell goes into the auction and fills at the
+//! close. A lot that holds nothing yet withdraws its working entry instead,
+//! which no order gate holds. In the US an X-model lot is judged once, at its
+//! judgement instant ("Invalidation model").
 //!
 //! ①'s observation is a closed trigger bar, not the legacy's 5-second KIS
 //! poll: the runner has no polls, and `below_streak` already counts closes for
@@ -4321,9 +4320,12 @@ impl ManageRuntime {
 
     /// What a person's buy of `instrument` on `account` at `price` meets of the lots the pair holds
     /// (audit #5 MED-2 as the owner corrected it, 10-15): `PROTECTION_DUE` while a held lot's
-    /// breach arms its protection — no buy into an armed breach — and `BELOW_INVALIDATION` at or
-    /// under a held lot's stop, with what exactly; `None` when the pair holds no share or the
-    /// price is above every held lot's stop. Below the average is the person's to choose.
+    /// breach arms its protection — no buy into an armed breach —, `LOT_EXITING` while a held lot
+    /// is leaving (its full exit in force, or an exit by the average or a starter's exit decided —
+    /// [`ManageRuntime::lot_leaving`]'s notion; lead 6e 10-18) and `BELOW_INVALIDATION` at or
+    /// under a held lot's stop, with what exactly (`pair_buy_refusal_of`); `None` when the pair
+    /// holds no share or the price is above every held lot's stop and none is leaving. Below the
+    /// average is the person's to choose.
     pub fn pair_buy_refusal(
         &self,
         account: &AccountKey,
@@ -4342,26 +4344,10 @@ impl ManageRuntime {
     /// Why the lot `position_id` is leaving (audit #5 MED-1): `LOT_CLOSED`, `LOT_EXITING`,
     /// `PROTECTION_DUE` (its stop breached, the protective sell due) or `SCENARIO_EXIT` (an exit by
     /// the average, or a starter's exit, decided); `None` for a lot that holds on, or none
-    /// management holds. A person's correction does not buy an entry's remainder beside one.
+    /// management holds. A person's correction does not buy an entry's remainder beside one
+    /// (`leaving_of`; a person's buy of the pair is held to it too, `pair_buy_refusal_of`).
     pub fn lot_leaving(&self, position_id: &str) -> Option<&'static str> {
-        let lot = self.book.lots.get(position_id)?;
-        if lot.state.phase().is_terminal() {
-            Some("LOT_CLOSED")
-        } else if lot.state.phase() == PositionPhase::Exiting {
-            Some("LOT_EXITING")
-        } else if lot.state.protection_due_ns().is_some() {
-            Some("PROTECTION_DUE")
-        } else if lot.memory.x_exit.is_some()
-            || lot
-                .memory
-                .ladder
-                .as_ref()
-                .is_some_and(|ladder| ladder.exit_wanted)
-        {
-            Some("SCENARIO_EXIT")
-        } else {
-            None
-        }
+        leaving_of(self.book.lots.get(position_id)?)
     }
 
     /// What management knows of the order `intent_id`'s cancel (§9-3 U8); `None` for an order
@@ -12706,10 +12692,59 @@ fn holds_share(lot: &ManagedLot) -> bool {
     !lot.state.phase().is_terminal() && lot.state.qty().raw() > 0
 }
 
+/// Why `lot` is leaving ([`ManageRuntime::lot_leaving`], audit #5 MED-1): `LOT_CLOSED`,
+/// `LOT_EXITING` (its full exit in force — a working protective sell, a discretionary exit),
+/// `PROTECTION_DUE` (its stop breached, the protective sell due) or `SCENARIO_EXIT` (an exit by
+/// the average, or a starter's exit, decided); `None` for a lot that holds on.
+fn leaving_of(lot: &ManagedLot) -> Option<&'static str> {
+    if lot.state.phase().is_terminal() {
+        Some("LOT_CLOSED")
+    } else if lot.state.phase() == PositionPhase::Exiting {
+        Some("LOT_EXITING")
+    } else if lot.state.protection_due_ns().is_some() {
+        Some("PROTECTION_DUE")
+    } else if lot.memory.x_exit.is_some()
+        || lot
+            .memory
+            .ladder
+            .as_ref()
+            .is_some_and(|ladder| ladder.exit_wanted)
+    {
+        Some("SCENARIO_EXIT")
+    } else {
+        None
+    }
+}
+
+/// What `lot`'s leaving `why` ([`leaving_of`]) stands on, as a code for a refusal's detail: the
+/// cause of its working full exit (`LOT_EXITING`), or of its decided exit by the average
+/// (`SCENARIO_EXIT`) — `why` itself when neither is on record (a starter's exit wanted, or a full
+/// exit the books hold that no ticket of the lot names).
+fn leaving_cause(lot: &ManagedLot, why: &'static str) -> &'static str {
+    match why {
+        "LOT_EXITING" => lot
+            .memory
+            .exits
+            .values()
+            .find(|ticket| {
+                ticket.order.working()
+                    && matches!(ticket.registered, Purpose::ProtectiveExit | Purpose::Exit)
+            })
+            .map_or(why, |ticket| ticket.cause.code()),
+        _ => lot.memory.x_exit.map_or(why, Cause::code),
+    }
+}
+
 /// What a person's buy at `price` meets of `pair` — lots of one account and instrument
-/// ([`ManageRuntime::pair_buy_refusal`]): `PROTECTION_DUE` while a held lot's breach arms its
-/// protection, `BELOW_INVALIDATION` at or under a held lot's stop; `None` when none holds a share
-/// or the price is above every held lot's stop.
+/// ([`ManageRuntime::pair_buy_refusal`]; a machine's add and planned leg read it too, held
+/// `ADD_REFUSED` with the code, `emit_add`), per held lot in turn: `PROTECTION_DUE` while its
+/// breach arms its protection; `LOT_EXITING` while it is leaving ([`leaving_of`]: its full exit
+/// in force, or an exit by the average or a starter's exit decided), naming the lot and its
+/// exit's cause — the reducer clears a breach's deadline the moment its protective sell goes
+/// (`settle_protection`), so the deadline alone left a buy free beside the working sell, and
+/// Toss refuses a buy beside a resting sell (gate `g17h`) (lead 6e 10-18); `BELOW_INVALIDATION`
+/// at or under its stop. `None` when none holds a share, none is leaving and the price is above
+/// every held lot's stop.
 fn pair_buy_refusal_of<'a>(
     pair: impl Iterator<Item = &'a ManagedLot>,
     price: Price,
@@ -12722,6 +12757,18 @@ fn pair_buy_refusal_of<'a>(
                 format!(
                     "{}'s stop was breached: its protection is due at {due}, no buy beside it",
                     lot.position_id
+                ),
+            ));
+        }
+        if let Some(why) =
+            leaving_of(lot).filter(|why| matches!(*why, "LOT_EXITING" | "SCENARIO_EXIT"))
+        {
+            return Some((
+                "LOT_EXITING",
+                format!(
+                    "{} is leaving ({}): no buy beside it",
+                    lot.position_id,
+                    leaving_cause(lot, why)
                 ),
             ));
         }

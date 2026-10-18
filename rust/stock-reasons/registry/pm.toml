@@ -410,6 +410,7 @@ kind = "decision"
 severity = "warn"
 measure = ["pm_events"]
 family = "protective"
+same_as = "exit:TP1_GUARD_STOP"
 name_exempt = "보호 매도 원인 철자(composition::manage Cause::Tp1GuardStop) — 형제 PROTECTIVE_STOP 과 같은 이름 규칙"
 
 [[reason]]

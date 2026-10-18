@@ -95,7 +95,16 @@ for f in sorted(judge.glob("*.toml")):
     if f.name == "catalogue.toml":
         continue
     table = tomllib.loads(f.read_text(encoding="utf-8"))
-    for row in table.get("row", []):
+    rows = table.get("row", [])
+    # table.rs Row::is_default / NoDefaultRow: the last row has no state, no event, TRUE, no change.
+    last = rows[-1] if rows else {}
+    if rows and not (
+        not last.get("state") and not last.get("event") and str(last.get("when", "")).strip().upper() == "TRUE"
+        and "next" not in last and not last.get("do") and "code" not in last
+        and not last.get("independent") and not last.get("protective") and not last.get("refusal_codes")
+    ):
+        found.append((f.name, last.get("id", "?"), "default", "last row", "not a bare default row (NoDefaultRow)"))
+    for row in rows:
         when = row.get("when")
         if not when:
             continue

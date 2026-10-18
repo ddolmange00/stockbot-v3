@@ -46,10 +46,12 @@
 //! stock-analysis verify-scores  --market KR|US --data-root <data> (every old score file in the lake; exit 2 if not)
 //!
 //! stock-analysis screen-inputs --market KR|US --data-root <data> [--as-of YYYY-MM-DD]
-//!                        [--families fund,flow,short,select] [--mode dry-run|commit] [--json <file>]
+//!                        [--families fund,flow,short,select,junk,story] [--mode dry-run|commit] [--json <file>]
 //!                        (the screener input tags the runner had no producer for -> features
-//!                        sets scrin_fund / scrin_flow / scrin_short, and the KR selection-quality
-//!                        axis scrin_select, STR-30; observe-only, weight 0)
+//!                        sets scrin_fund / scrin_flow / scrin_short, the KR selection-quality
+//!                        axis scrin_select, STR-30; the junk hard filter's verdicts scrin_junk and
+//!                        the story score's measured inputs scrin_story, KR and US, FLOW-1018 §1-1 /
+//!                        §1-3 - the theme table is <data-root>/../config/theme_etfs.v1.json)
 //! stock-analysis macro-window --market KR|US --data-root <data> [--as-of-ns N] [--mode dry-run|commit]
 //!                        (STRATEGY section 9 macro event window -> MKT:<M> <m>_mkt_macro_event_window)
 //! stock-analysis core-screen --market US --data-root <data> [--top-n 50] [--print-top 20]
@@ -172,7 +174,7 @@ struct Args {
     runtime_states: Vec<PathBuf>,
     /// `tag-edge`: the run's as-of instant (UTC ns; default now).
     as_of_ns: Option<i64>,
-    /// `screen-inputs`: `fund,flow,short,select` (default all).
+    /// `screen-inputs`: `fund,flow,short,select,junk,story` (default all).
     families: Option<String>,
     /// `screen-inputs` / `macro-window`: `commit` writes, `dry-run` (default) only counts.
     mode: String,
@@ -1562,6 +1564,8 @@ fn families_of(
             flow: true,
             short: true,
             select: true,
+            junk: true,
+            story: true,
         });
     };
     let mut f = Families {
@@ -1569,6 +1573,8 @@ fn families_of(
         flow: false,
         short: false,
         select: false,
+        junk: false,
+        story: false,
     };
     for part in text.split(',') {
         match part.trim() {
@@ -1576,10 +1582,14 @@ fn families_of(
             "flow" => f.flow = true,
             "short" => f.short = true,
             "select" => f.select = true,
+            "junk" => f.junk = true,
+            "story" => f.story = true,
             other => {
                 return Err((
                     1,
-                    format!("--families: unknown family {other:?} (fund, flow, short, select)"),
+                    format!(
+                        "--families: unknown family {other:?} (fund, flow, short, select, junk, story)"
+                    ),
                 ));
             }
         }
@@ -1605,6 +1615,10 @@ fn screen_inputs(args: &Args) -> Result<(), (u8, String)> {
         canonical: args.data_root.join(CANONICAL_LAKE),
         features: args.data_root.join("lake").join("features"),
         state: args.data_root.join("state"),
+        theme_table: args
+            .data_root
+            .join("..")
+            .join(stock_analysis::theme_baskets::THEME_CONFIG),
     };
     let resolve = stock_analysis::adjust_check::master_lookup(
         &roots.canonical,

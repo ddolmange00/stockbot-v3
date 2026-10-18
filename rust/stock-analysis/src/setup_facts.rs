@@ -10,8 +10,12 @@
 //! `TURNOVER_NOT_OFFICIAL:<n>/20`) gets no row and is named with its cause in
 //! [`FactsReport::not_ready`]. Per firing setup
 //! (`<id>` = the lower-cased `SetupHit::setup` + `_t1`..`_t6` of its timing): bucket, entry / invalidation / hard stop / ATR
-//! (`PRICE`), `entry_dist_atr` (`RATIO`), `proximity_ok`, `proximity_score` (`PROB`) and
-//! `observe_only`. No row = under the floor or an unresolved code — not "no setup".
+//! (`PRICE`), `entry_dist_atr` (`RATIO`), `proximity_ok`, `proximity_score` (`PROB`),
+//! `observe_only` and `fired` (1 = the trigger fired on the judged bar, from `1.8.0`). No row = under
+//! the floor or an unresolved code — not "no setup". The pairs are `SETUP_TIMINGS`', so the five of
+//! rule `.8` (C7 · C8 · D4 · E5 · F4, FLOW-1018 §1-2) publish under the same spelling; `bucket` is
+//! the host's `bucket_ready` (1 = `Ready`), and the lake carries no `detected_at_ns` (a run judges
+//! one session; the host stamps its own bar's completion).
 //!
 //! Prices are the view's back-adjusted basis at the as-of session (equal to the as-traded price
 //! unless a corporate action lands on that very session). Facts, not weights: nothing here ranks or
@@ -50,7 +54,13 @@ pub const PRICE_SCALE: u8 = 4;
 /// `1.7.0` = the same rule, the selection's floor on the mean official traded value instead of the
 /// 20-bar mean close × volume (SB-70, [`TURNOVER_BASIS`]): which instruments carry rows changes,
 /// the rows' ids and kinds do not.
-pub const FEATURE_VERSION: &str = "1.7.0";
+/// `1.8.0` = rule `scan-setups.2026-10-18.8` (FLOW-1018 §1-2, the "setup_facts.v2" of the lead's
+/// 10-18 decision): five pairs appended — `c7_fib_618_retrace_t4`, `c8_fvg_fill_t4`,
+/// `d4_trendline_support_t4`, `e5_early_uptrend_bos_t2`, `f4_adverse_absorb_reclaim_t3` — and the
+/// additive `fired` flag on every pair. The lake schema is `features.v1` (long rows), whose
+/// `expected_schema` does not change with the ids, so the version lever is this field: the old
+/// ids and kinds are unchanged and the runner's reader keeps reading major `1.`.
+pub const FEATURE_VERSION: &str = "1.8.0";
 
 /// The basis the facts' floor compares (SB-70, lead 46 2026-10-13): the mean official traded value
 /// over the sessions of a known one among the 20 through the as-of session, judged when that `n`
@@ -240,6 +250,7 @@ pub fn facts_rows(
                 q,
             ));
             rows.push(flag("observe_only", h.observe_only()));
+            rows.push(flag("fired", h.fired));
             report.hits += 1;
         }
     }
@@ -443,12 +454,12 @@ mod tests {
             of(&rows, "KR-000002", "scan_setup__scanned")[0].value_raw,
             Some(1)
         );
-        // Two setups: 2 + 2 × 9 rows, lower-cased ids.
+        // Two setups: 2 + 2 × 10 rows, lower-cased ids.
         assert_eq!(
             rows.iter()
                 .filter(|r| r.instrument_id == "KR-000001")
                 .count(),
-            20
+            22
         );
         let c5 = |n: &str| {
             of(
@@ -480,6 +491,8 @@ mod tests {
             .clone()
         };
         assert_eq!(a1("bucket").value_raw, Some(1), "fired = READY");
+        assert_eq!(a1("fired").value_raw, Some(1));
+        assert_eq!(c5("fired").value_raw, Some(0));
         assert_eq!(
             a1("proximity_ok").value_raw,
             Some(0),
@@ -510,9 +523,8 @@ mod tests {
             (2, 1, 2, 1)
         );
         assert!(rows.iter().all(|r| r.ts_ns == 2 && r.available_at_ns == 2));
-        // Every row of the set, `MISSING` ones included, is `1.7.0` (rule `.7`, KR floor ₩1bn on
-        // the mean official traded value).
-        assert_eq!(FEATURE_VERSION, "1.7.0");
+        // Every row of the set, `MISSING` ones included, is `1.8.0` (rule `.8`: five pairs, `fired`).
+        assert_eq!(FEATURE_VERSION, "1.8.0");
         assert!(rows.iter().all(|r| r.feature_version == FEATURE_VERSION));
         assert_eq!(report.basis, TURNOVER_BASIS);
         assert!(report.not_ready.is_empty());
@@ -625,6 +637,58 @@ mod tests {
         let mut two = run();
         two.sessions.push((1, DAY - 1));
         assert!(facts_rows(&two, FLOOR, &resolve, 1, 2).is_err());
+    }
+
+    /// Rule `.8`'s five pairs publish under `SETUP_TIMINGS`' spelling, every field of a pair.
+    #[test]
+    fn the_five_new_pairs_publish_their_facts() {
+        let mut r = run();
+        r.members = vec![member("000001", 6e9)];
+        r.unjudged.clear();
+        r.rows = [
+            ("C7_FIB_618_RETRACE", Timing::LimitAtLine),
+            ("C8_FVG_FILL", Timing::LimitAtLine),
+            ("D4_TRENDLINE_SUPPORT", Timing::LimitAtLine),
+            ("E5_EARLY_UPTREND_BOS", Timing::LineCross),
+            ("F4_ADVERSE_ABSORB_RECLAIM", Timing::CloseConfirm),
+        ]
+        .into_iter()
+        .map(|(setup, timing)| {
+            assert!(
+                setups::SETUP_TIMINGS.contains(&(setup, timing)),
+                "{setup} is a listed pair"
+            );
+            row("000001", hit(setup, timing, 99.0, false))
+        })
+        .collect();
+        let (rows, report) = facts_rows(&r, FLOOR, &resolve, 1, 2).expect("rows");
+        assert_eq!(report.hits, 5);
+        for id in [
+            "c7_fib_618_retrace_t4",
+            "c8_fvg_fill_t4",
+            "d4_trendline_support_t4",
+            "e5_early_uptrend_bos_t2",
+            "f4_adverse_absorb_reclaim_t3",
+        ] {
+            for field in [
+                "bucket",
+                "entry",
+                "invalidation",
+                "hard_stop",
+                "atr",
+                "entry_dist_atr",
+                "proximity_ok",
+                "proximity_score",
+                "observe_only",
+                "fired",
+            ] {
+                assert_eq!(
+                    of(&rows, "KR-000001", &format!("scan_setup__{id}__{field}")).len(),
+                    1,
+                    "{id} {field}"
+                );
+            }
+        }
     }
 
     #[test]
