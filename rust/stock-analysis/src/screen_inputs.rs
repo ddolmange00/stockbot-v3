@@ -18,7 +18,7 @@
 //! | `scrin_select` (KR) | `dd756` (STAT) · `op_profit_pos` (1/0) · `d3f_hit` (1/0) — the D3 filter, observation only (SB-16, `docs/research/2026-10-12-d3-filter-forward/PREREGISTRATION.md`) | STAT/QTY | canonical lake KR `D1` view over [`D3F_LOOKBACK_DAYS`] (a read of its own) + the same annual statement |
 //! | `scrin_junk` (KR · US) | `session` · `rule` · `j1`…`j8` (1/0, `MISSING` = unjudged) · `j<n>_cause` · `j<n>_as_of` — the junk hard filter's eight rules ([`crate::junk`], FLOW-1018 §1-1, rule [`crate::junk::JUNK_RULE`]) | QTY | D1 view ([`crate::screen_sources::read_daily`]) · `fundamental_periods` · KR: DS005 events · `dart_filings.v1` · `kr_status` · `instrument_reference` · US: `sec_filings.v1` + `sec_filers.v1` · `sec_facts.v1` dei · the 8-K events' 3.01 readings · both `corporate_actions` |
 //! | `scrin_story` (KR · US) | `session` · `rule` · the nine story items' measured inputs and their `<component>_cause` ([`crate::story_inputs`], FLOW-1018 §1-3, rule [`crate::story_inputs::STORY_RULE`]) | QTY/STAT | the same + `company_news.v1` · `consensus.v1` · `investor_flows.v1` · `ownership.v1` (US Form 4) · theme baskets ([`crate::theme_baskets`]) |
-//! | `scrin_news` (KR) | `items` · `good` · `bad` · `neutral` · `tone_rule` — rows per instrument × day (`ts_ns` = the day's Seoul start, not the run): the Naver items published that day as this run held them and their headlines by tone ([`crate::news_tone`]), written once per day (a day stored without its tone gets it while its items are held) ([`crate::screen_sources::SET_NEWS`]); the story's KR `news_surge` and its tone read only these counts (the Naver Search API terms: no item kept past 21 days, none to an AI) | QTY | `company_news.v1` KR items of the last 21 days |
+//! | `scrin_news` (KR) | `items` · `good` · `bad` · `neutral` · `tone_rule` — rows per instrument × day (`ts_ns` = the day's Seoul start, not the run): the Naver items published that day as this run held them and their headlines by tone ([`crate::news_tone`]), written once per day (a day stored without its tone gets it while its items are held) ([`crate::screen_sources::SET_NEWS`]); the story's KR `news_tone` and the analysis' `news_activity` read only these days (the Naver Search API terms: no item kept past 21 days, none to an AI) | QTY | `company_news.v1` KR items of the last 21 days |
 //!
 //! The `junk` and `story` families' report: `decided` counts a `scrin_junk` rule as
 //! (holds, passes) and a `scrin_story` component as (names fully known, 0); `unknown` counts a junk
@@ -91,7 +91,9 @@ use crate::time::{date_label, date32, day_start_ns, market_tz, session_date};
 /// and US; the other sets' rows are unchanged.
 /// `2026-10-18.2`: the news tone — `scrin_news` adds `good` · `bad` · `neutral` · `tone_rule` per
 /// day, `scrin_story` the `ns_*` tone fields ([`crate::news_tone`], story rule `.2`).
-pub const SCREEN_INPUTS_RULE: &str = "screen-inputs.2026-10-18.2";
+/// `2026-10-18.3`: `scrin_story` drops `ns_count_3d` · `ns_count_60d` · `ns_ratio` (story rule
+/// `.3`: the news item is the tone); `scrin_news` unchanged.
+pub const SCREEN_INPUTS_RULE: &str = "screen-inputs.2026-10-18.3";
 /// Writer identity.
 pub const WRITER_ID: &str = "stock_analysis.screen_inputs";
 /// Fundamentals set.
@@ -1623,9 +1625,8 @@ impl Inputs {
         }
         e.day("cf_as_of", cf.as_of);
         e.cause(report, "cf", first);
-        // news_surge and its tone: KR from the daily counts only (the Naver terms), US from the
-        // items.
-        let (news, tone) = match &self.news {
+        // news_tone: KR from the daily counts only (the Naver terms), US from the items.
+        let tone = match &self.news {
             Some(book) if book.rows > 0 || !self.news_counts.is_empty() => {
                 let empty = crate::screen_sources::TickerNews::default();
                 let own = book.by_ticker.get(f.ticker).unwrap_or(&empty);
@@ -1636,44 +1637,29 @@ impl Inputs {
                     .filter(|day| *day <= self.as_of)
                     .max();
                 let covered = story::covered_days(&own.reads, self.as_of);
-                let (counts, tones) = if self.kr() {
+                let tones = if self.kr() {
                     let stored = self.news_counts.get(f.id).cloned().unwrap_or_default();
-                    let (counts, tones, fresh) = kr_news_days(&stored, own, &covered, self.as_of);
+                    let (_, tones, fresh) = kr_news_days(&stored, own, &covered, self.as_of);
                     for (day, items, tone) in fresh {
                         news_rows.extend(day_rows(f.id, day, items, Some(tone), e.clock));
                     }
-                    (counts, tones)
+                    tones
                 } else {
-                    let tones = story::day_tones(&own.toned(), &covered)
+                    story::day_tones(&own.toned(), &covered)
                         .into_iter()
                         .map(|(day, counts)| (day, Some(counts)))
-                        .collect();
-                    (story::day_counts(&own.published, &covered), tones)
+                        .collect()
                 };
-                (
-                    story::news_surge(&counts, newest, self.as_of),
-                    story::news_tone(&tones, newest, self.as_of),
-                )
+                story::news_tone(&tones, newest, self.as_of)
             }
-            _ => (
-                story::News {
-                    count_3d: Err(Cause::SourceNotActive),
-                    count_60d: Err(Cause::SourceNotActive),
-                    ratio: Err(Cause::SourceNotActive),
-                    as_of: None,
-                },
-                story::NewsTone {
-                    recent: Err(Cause::SourceNotActive),
-                    base: Err(Cause::SourceNotActive),
-                    as_of: None,
-                },
-            ),
+            _ => story::NewsTone {
+                recent: Err(Cause::SourceNotActive),
+                base: Err(Cause::SourceNotActive),
+                as_of: None,
+            },
         };
         let mut first = None;
-        e.count("ns_count_3d", news.count_3d, &mut first);
-        e.count("ns_count_60d", news.count_60d, &mut first);
-        e.stat("ns_ratio", news.ratio, &mut first);
-        e.day("ns_as_of", news.as_of);
+        e.day("ns_as_of", tone.as_of);
         e.count("ns_good_3d", tone.recent.map(|c| c.good), &mut first);
         e.count("ns_bad_3d", tone.recent.map(|c| c.bad), &mut first);
         e.count("ns_neutral_3d", tone.recent.map(|c| c.neutral), &mut first);
@@ -1799,9 +1785,9 @@ impl Inputs {
 /// One KR name's news days at `as_of` (`crate::screen_sources::SET_NEWS`): the stored days, and
 /// the days of the last [`crate::screen_sources::NAVER_ITEM_DAYS`] the reads cover (`covered`)
 /// counted from the items the reads still hold — a day stored without its tone gets it from them.
-/// Returns the item counts and tones by day ([`crate::story_inputs::news_surge`] /
-/// [`crate::story_inputs::news_tone`]) and what to store: `(day, items to write — None when stored
-/// already, tone)`.
+/// Returns the item counts and tones by day ([`crate::story_inputs::news_windows`] — the counts
+/// `news_activity`'s, the tones the story's [`crate::story_inputs::news_tone`]) and what to store:
+/// `(day, items to write — None when stored already, tone)`.
 #[allow(clippy::type_complexity)]
 pub fn kr_news_days(
     stored: &BTreeMap<i32, crate::screen_sources::StoredNewsDay>,

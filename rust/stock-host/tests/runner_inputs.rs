@@ -2190,7 +2190,7 @@ fn story_inputs_are_pit() {
         Err("ESTIMATE_HISTORY_SHORT".to_owned())
     );
     assert_eq!(read.columns["cf_count"], Ok(0.0));
-    assert_eq!(read.columns["ns_ratio"], Err("ROW_ABSENT".to_owned()));
+    assert_eq!(read.columns["ns_good_3d"], Err("ROW_ABSENT".to_owned()));
     assert!(
         !read.columns.contains_key("es_cause") && !read.columns.contains_key("session"),
         "the cause and anchor rows are no columns"

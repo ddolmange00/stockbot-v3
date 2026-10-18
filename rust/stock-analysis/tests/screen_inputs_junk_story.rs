@@ -53,11 +53,11 @@ fn kst(day: NaiveDate, h: u32) -> i64 {
 /// The contracts b0's reader keys on: a change here is a new rule version (and a new golden).
 #[test]
 fn screen_inputs_rule_version_golden() {
-    assert_eq!(SCREEN_INPUTS_RULE, "screen-inputs.2026-10-18.2");
+    assert_eq!(SCREEN_INPUTS_RULE, "screen-inputs.2026-10-18.3");
     assert_eq!(JUNK_RULE, "junk.2026-10-18.1");
     assert_eq!(JUNK_RULE_CODE, 2_026_101_801);
-    assert_eq!(STORY_RULE, "story-inputs.2026-10-18.2");
-    assert_eq!(STORY_RULE_CODE, 2_026_101_802);
+    assert_eq!(STORY_RULE, "story-inputs.2026-10-18.3");
+    assert_eq!(STORY_RULE_CODE, 2_026_101_803);
     assert_eq!(
         RULES
             .map(|(field, code)| format!("{field}:{code}"))
@@ -93,8 +93,8 @@ fn screen_inputs_rule_version_golden() {
         STORY_FIELDS.join(","),
         "session,rule,eg_oi_yoy_pct,eg_rev_yoy_pct,eg_turnaround,eg_period,eg_as_of,eg_cause,\
          es_surprise_pct,es_period_end,es_as_of,es_cause,cf_severity,cf_age,cf_count,cf_as_of,\
-         cf_cause,ns_count_3d,ns_count_60d,ns_ratio,ns_as_of,ns_good_3d,ns_bad_3d,ns_neutral_3d,\
-         ns_good_60d,ns_bad_60d,ns_neutral_60d,ns_tone_rule,ns_cause,tl_themes,tl_top_pct,\
+         cf_cause,ns_as_of,ns_good_3d,ns_bad_3d,ns_neutral_3d,ns_good_60d,ns_bad_60d,\
+         ns_neutral_60d,ns_tone_rule,ns_cause,tl_themes,tl_top_pct,\
          tl_theme_ret20_pct,tl_weight_bp,tl_as_of,tl_cause,sm_net5_adv_pct,sm_net20_adv_pct,\
          sm_streak,sm_13f_change_pct,sm_flow_as_of,sm_flow_cause,sm_ud_ratio50,sm_ud_cause,\
          q_cash_quality,q_earn_yield,q_ey_pctile,q_as_of,q_cash_cause,q_ey_cause,it_treasury_60d,\

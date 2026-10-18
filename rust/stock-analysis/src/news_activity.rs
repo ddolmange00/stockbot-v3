@@ -5,7 +5,7 @@
 //!
 //! * The days: the caller's counted days — items and, when known, their headlines by tone (KR: the
 //!   stored `scrin_news` days and the held items' fresh days, `crate::screen_inputs::kr_news_days`;
-//!   US: the items of the covered days). The windows are [`crate::story_inputs::news_surge`]'s:
+//!   US: the items of the covered days). The windows are the story's news windows:
 //!   the [`NEWS_RECENT_DAYS`] completed days before the newest read (`recent_*`) and the
 //!   [`NEWS_BASE_DAYS`] before them (`base_*`), each read on its own
 //!   ([`crate::story_inputs::news_windows`]) — the tone the story's `ns_good_*` · `ns_bad_*` ·
