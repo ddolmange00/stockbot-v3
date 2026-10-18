@@ -19,8 +19,9 @@
 //!   `NS` balances. `flow_pct` = the flow ÷ the panel's value of the sector the quarter before.
 //! * The fund × instrument pairing never sits in memory: the live parts are staged in a SQLite file
 //!   and read back ordered by instrument, one instrument's parts at a time.
-//! * Sectors ([`sector_map`]): the analysis lake's `instrument_reference` `sector` (the NASDAQ
-//!   screener's label; the newest row of the ticker knowable at the instant) → the atlas
+//! * Sectors ([`sector_map`]): the analysis lake's `instrument_reference` `sector` of the US
+//!   sector source's rows ([`crate::compute::US_SECTOR_SOURCES`]: the NASDAQ screener's label until
+//!   the T4.12 switch; the newest row of the ticker knowable at the instant) → the atlas
 //!   taxonomy's `sectors[].us_sector` → its `id` — one classification for every quarter of a
 //!   computation (as of the computation). An instrument without one is `UNMAPPED`.
 //! * A quarter is `in_progress` while its report window (quarter end + [`FILING_WINDOW_DAYS`]) is
@@ -44,7 +45,7 @@ use stock_lake::layout;
 use stock_lake::reader::{Verify, VisitError, visit_partition};
 use stock_symbol::SymbolMaster;
 
-use crate::compute::{CommitReport, commit_one};
+use crate::compute::{CommitReport, US_SECTOR_SOURCES, commit_one};
 use crate::error::{AnalysisError, Result, invalid};
 use crate::ingest::read_committed;
 use crate::nport::{
@@ -208,11 +209,17 @@ pub fn sector_map(
             Verify::Sha256,
             |batch| -> Result<()> {
                 let ids = column::<StringArray>(&batch, "instrument_id")?;
+                let sources = column::<StringArray>(&batch, "source_id")?;
                 let sectors = column::<StringArray>(&batch, "sector")?;
                 let days = column::<Date32Array>(&batch, "as_of_date")?;
                 let available = column::<Int64Array>(&batch, "available_at_ns")?;
                 let ingested = column::<Int64Array>(&batch, "ingested_at_ns")?;
                 for i in 0..batch.num_rows() {
+                    // One classification: the US sector source's rows only (T4.12 — another
+                    // source's `sector` would mix taxonomies across tickers).
+                    if !US_SECTOR_SOURCES.contains(&sources.value(i)) {
+                        continue;
+                    }
                     let Some(label) = opt_str(sectors, i) else {
                         continue;
                     };

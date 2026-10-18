@@ -61,9 +61,11 @@ stock-migrate — data/observe JSON retirement tools (S8 E-4b)
 
   stock-migrate symbols us-daily --archive <dir> --lake-root <dir> --out <dir> [--day YYYY-MM-DD]
                           [--inactive <parquet>] [--evidence <csv>] [--daily-dir <dir>]
+                          [--analysis-lake <dir>] [--kis-dictionary <symbol_dictionary.json>]
                           [--apply --approval-file <file>]
   stock-migrate symbols us-daily --standing --archive <dir> --lake-root <dir> --daily-dir <dir>
                           --universe-dir <dir> [--lists-dir <dir>]
+                          [--analysis-lake <dir>] [--kis-dictionary <symbol_dictionary.json>]
                           (--standing-approval <file> | --max-events N --max-closes N)
 
 Dry run is the default. --apply writes; `retention --apply` and
@@ -535,6 +537,8 @@ fn run_us_daily(args: &Args) -> Result<ExitCode, MigrateError> {
         "universe-dir",
         "max-events",
         "max-closes",
+        "analysis-lake",
+        "kis-dictionary",
     ])?;
     if args.switch("standing")? {
         return run_us_daily_standing(args);
@@ -551,6 +555,8 @@ fn run_us_daily(args: &Args) -> Result<ExitCode, MigrateError> {
         day,
         inactive: args.value("inactive")?.map(PathBuf::from),
         evidence: args.value("evidence")?.map(PathBuf::from),
+        analysis_lake: args.value("analysis-lake")?.map(PathBuf::from),
+        kis_dictionary: args.value("kis-dictionary")?.map(PathBuf::from),
         lake_root: args.path("lake-root")?,
         apply: apply_requested(args)?,
         daily_dir: args.value("daily-dir")?.map(PathBuf::from),
@@ -597,6 +603,8 @@ fn run_us_daily_standing(args: &Args) -> Result<ExitCode, MigrateError> {
     let options = stock_migrate::us_daily::StandingOptions {
         archive: args.path("archive")?,
         lists_dir: args.value("lists-dir")?.map(PathBuf::from),
+        analysis_lake: args.value("analysis-lake")?.map(PathBuf::from),
+        kis_dictionary: args.value("kis-dictionary")?.map(PathBuf::from),
         lake_root: args.path("lake-root")?,
         daily_dir: args.path("daily-dir")?,
         universe_dir: args.path("universe-dir")?,
