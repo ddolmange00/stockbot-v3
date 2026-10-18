@@ -89,4 +89,7 @@ const us = {
   bars: [{ market: 'US', status: 'NOT_NEEDED', instruments: 0, with_bars: 0, missing: [], blank_reason: null }],
 };
 
-export const SETUP_PERFORMANCE = { kr, us } as const;
+export const SETUP_PERFORMANCE = {
+  kr: { data: kr, files: [] },
+  us: { data: us, files: [] },
+};
