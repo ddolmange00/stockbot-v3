@@ -892,6 +892,9 @@ enum Class {
     /// A live value from an export section: `STALE` when the export or the
     /// section is stale, the time is missing or older than 5 minutes.
     Live(&'static str),
+    /// A lake daily close: `CLOSE`, or `STALE` past `ui.market_context.v1`'s age rule for the
+    /// same feature (the reason already in the row — [`Strip::lake_age`]).
+    LakeDaily { stale: bool },
 }
 
 struct Item {
@@ -1197,6 +1200,13 @@ impl Strip<'_> {
         }
         item.status = match class {
             Class::Close => "CLOSE",
+            Class::LakeDaily { stale } => {
+                if stale {
+                    "STALE"
+                } else {
+                    "CLOSE"
+                }
+            }
             Class::Live(section) => {
                 let mut stale: Vec<String> = Vec::new();
                 if self.freshness.level == "STALE" {
@@ -1664,6 +1674,7 @@ impl Strip<'_> {
             "일별 · {} — 실시간 환율 없음, lake 일봉 종가로 대신함({live_blank})",
             trade_date(MarketId::Kr, closes.0.ts_ns)
         ));
+        let stale = self.lake_age(&mut item, MarketId::Kr, FX_DAILY_FEATURE, closes.0.ts_ns);
         Self::lake_close(&mut item, MarketId::Kr, closes, 4);
         if item.change.is_some() {
             item.change_basis = Some("PREV_CLOSE".to_string());
@@ -1682,7 +1693,7 @@ impl Strip<'_> {
             "session",
             blank::not_applicable("세션 값 없음 — 외환은 거래소 세션이 없는 축"),
         );
-        self.finish(item, Class::Close)
+        self.finish(item, Class::LakeDaily { stale })
     }
 
     /// VIX from the lake: the daily close `kis_obs_us` writes, known by its US trade date, its
@@ -1701,6 +1712,7 @@ impl Strip<'_> {
             ));
             return self.finish(item, Class::Close);
         };
+        let stale = self.lake_age(&mut item, MarketId::Us, VIX_FEATURE, closes.0.ts_ns);
         Self::lake_close(&mut item, MarketId::Us, closes, 2);
         item.cell(
             "change_basis",
@@ -1712,7 +1724,26 @@ impl Strip<'_> {
             "session",
             blank::not_applicable("일봉 종가 — 관측 세션 값 없음"),
         );
-        self.finish(item, Class::Close)
+        self.finish(item, Class::LakeDaily { stale })
+    }
+
+    /// Whether the lake close at `ts_ns` is stale by `ui.market_context.v1`'s rule for `feature`
+    /// ([`LakeFeatures::daily_age`]); a stale one says so in the row with its date and the rule —
+    /// an old close is never shown as if current.
+    fn lake_age(&self, item: &mut Item, market: MarketId, feature: &str, ts_ns: i64) -> bool {
+        let now_ns = self.now_us.saturating_mul(1_000);
+        let (stale, rule, minutes) = self.lake.daily_age(market, feature, ts_ns, now_ns);
+        if stale {
+            let limit = minutes.map_or_else(
+                || format!("규칙 {rule}"),
+                |m| format!("{}시간 기준(규칙 {rule})", m / 60),
+            );
+            item.reasons.push(format!(
+                "lake 일봉 {} — {limit} 초과, 낡은 종가(현재 값으로 읽지 말 것)",
+                trade_date(market, ts_ns)
+            ));
+        }
+        stale
     }
 
     /// Fills `item` from a lake daily close: the value, known by `market`'s trade date of its
