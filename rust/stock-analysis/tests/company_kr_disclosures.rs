@@ -28,6 +28,17 @@ fn fixture() -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).expect("the parity fixture")).expect("json")
 }
 
+/// The original `tests/fixtures/<name>.html` as the generator read it: Python's
+/// `Path.read_text` opens with universal newlines, so the committed file's CRLF reached the
+/// fingerprint as LF (the fixture's `source_fingerprint`s are over that text). Production reads a
+/// decoded `document.xml`, newlines as sent, on both sides.
+fn original(root: &Path, name: &str) -> String {
+    std::fs::read_to_string(root.join(format!("{name}.html")))
+        .expect("an original")
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+}
+
 fn opt_str(v: &Value) -> Option<&str> {
     v.as_str()
 }
@@ -152,9 +163,7 @@ fn the_parsers_read_as_the_python() {
     for (name, expected) in f["metrics"]["parsed"].as_object().expect("parsed") {
         let html = match synthetic.get(name.as_str()).and_then(Value::as_str) {
             Some(html) => html.to_string(),
-            None => {
-                std::fs::read_to_string(root.join(format!("{name}.html"))).expect("an original")
-            }
+            None => original(&root, name),
         };
         let supply = parse_supply_contract_html(&html);
         match expected["supply"].as_object() {
@@ -341,9 +350,7 @@ fn the_section_is_the_pythons() {
         let doc = match filing[3].as_str().expect("doc") {
             "empty" => String::new(),
             "generic" => generic.to_string(),
-            name => {
-                std::fs::read_to_string(root.join(format!("{name}.html"))).expect("an original")
-            }
+            name => original(&root, name),
         };
         documents.insert(receipt.to_string(), doc);
     }
