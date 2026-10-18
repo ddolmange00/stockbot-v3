@@ -38,6 +38,20 @@
 //! So "sell everything" is `EXIT`; `REDUCE` is for a stated part. The model's `sell_all` sentence
 //! says so for the desk.
 //!
+//! # What a person's priced sell does to the slot (lead T2.6 follow-up item 6)
+//!
+//! `slots[].person_sell` `{effect, code, text}` states it for the slot's state — what the gate
+//! table and the runtime do with the person's protective command (`strategies/judge/gate.toml`
+//! `g17p` / `g17d`, the effector's bind, `service::durable::control`), never a rule of its own:
+//!
+//! | `state` | `effect` | what happens |
+//! |---|---|---|
+//! | `NONE` | `RESTS` | it goes at once and rests as the person's `LIMIT` at their price — the system never moves it; a later stop breach cancels it first |
+//! | `TP_LIMIT` | `CANCELS_FIRST` | the resting take-profit / TP2 is asked to cancel first (`PROTECT_CANCEL_FIRST`) and the sell holds `EXIT_WORKING` until the venue answers, then rests as the person's `LIMIT` (`PROTECTION_OVERDUE` escalates a lost answer) |
+//! | `HUMAN_LIMIT` | `REFUSED_OR_CANCELS_FIRST` | the same lot: refused by the runtime while that lot's first protective handoff is unresolved (correct or cancel the resting sell instead); another lot of the pair: the resting person's sell is cancelled first, as a take-profit |
+//! | `EXITING` | `BINDS_OR_WAITS` | a lot already leaving on a whole-lot exit: the command binds to that sell and is answered by it (no second order); a system reduce working: the sell holds `EXIT_WORKING` until it ends |
+//! | `SWITCHING` | `WAITS` | a cancel is in flight: the sell holds `EXIT_WORKING` until the venue answers it, then goes |
+//!
 //! The reasons are registered (`desk` owner): `DESK_TP_RESTS` (its order works), `DESK_TP_SLOT_TAKEN`
 //! (another sell of ours holds the slot), `DESK_TP_BID_UNKNOWN`, `DESK_TP_NEAR_STOP`,
 //! `DESK_TP_UNDER_BAND`, `DESK_TP_IN_BAND` (the runner places it at its next clock call; a gate
@@ -169,6 +183,43 @@ fn state_of(order: Option<(&HumanOrderRow, &str)>) -> &'static str {
         Some((_, "PERSON")) => "HUMAN_LIMIT",
         Some(_) => "EXITING",
     }
+}
+
+/// What a person's priced sell does to a slot in `state` (module doc, "What a person's priced
+/// sell does to the slot"): `{effect, code, text}`, `code` the hold it meets, when one.
+fn person_sell(state: &str) -> Value {
+    let (effect, code, text) = match state {
+        "NONE" => (
+            "RESTS",
+            None,
+            "매도 자리가 비어 있음 — 사람의 지정가 매도는 바로 그 가격에 걸리고, 시스템은 그 가격을 옮기지 않음(손절선에 닿으면 보호 매도가 먼저 취소)",
+        ),
+        "TP_LIMIT" => (
+            "CANCELS_FIRST",
+            Some("EXIT_WORKING"),
+            "걸린 익절 주문(또는 두 번째 익절)을 먼저 취소하고, 취소가 확인되면 사람의 지정가로 걸림 — 그동안 보류(취소 답이 늦으면 운영자에게 올림)",
+        ),
+        "HUMAN_LIMIT" => (
+            "REFUSED_OR_CANCELS_FIRST",
+            None,
+            "사람의 매도가 이미 걸려 있음 — 같은 로트면 그 주문이 끝날 때까지 새 매도는 거부(걸린 주문을 정정 · 취소), 다른 로트면 걸린 사람 매도를 먼저 취소하고 걸림",
+        ),
+        "EXITING" => (
+            "BINDS_OR_WAITS",
+            Some("EXIT_WORKING"),
+            "시스템의 매도가 진행 중 — 로트 전체가 나가는 중이면 사람의 명령은 그 매도에 묶여 답을 받고(새 주문 없음), 시스템의 줄이기면 그것이 끝날 때까지 보류",
+        ),
+        _ => (
+            "WAITS",
+            Some("EXIT_WORKING"),
+            "걸린 매도의 취소가 진행 중 — 사람의 매도는 취소 답을 기다린 뒤 걸림",
+        ),
+    };
+    let mut cell = json!({"effect": effect, "code": code, "text": text});
+    blank::reason_nulls(&mut cell, |_| {
+        blank::not_applicable("보류 없이 바로 판단됨 — 거치는 보류 코드 없음")
+    });
+    cell
 }
 
 /// The band cell of a take-profit (module doc).
@@ -461,6 +512,7 @@ fn slot(
         "instrument_id": instrument,
         "symbol": symbol,
         "state": state_of(current),
+        "person_sell": person_sell(state_of(current)),
         "order": current.map(|(row, kind)| order_cell(row, kind)),
         "orders_open": sells.len(),
         "take_profits": take_profits,
@@ -611,7 +663,8 @@ pub fn read(config: &RuntimeConfig, pairs: &[(String, String)], now_us: i64) -> 
             "종목을 정하지 않음 — 이 시장의 보유 종목 전부(손절선 가까움 알림용)",
         )),
         "runtime_source": {"kind": "RUNTIME", "status": status, "blank_reason": why},
-        "rule": "매도 주문은 계좌 · 종목마다 한 번에 하나 — 익절 주문은 익절선 − TP_ARM 위에서만 걸고, 손절선 + NEAR_STOP_DISARM 아래에서는 거둔다(주식은 브로커 쪽 백업 손절이 맡고 보호 매도가 우리 주문 뒤에 줄 서지 않음). 손절선에 닿으면 시스템의 보호 청산(시장가)이 걸린 매도를 먼저 취소하고 나간다",
+        "rule": "매도 주문은 계좌 · 종목마다 한 번에 하나 — 익절 주문은 매수 1호가가 익절선에서 진입 때 일봉 평균 진폭의 4분의 1 안으로 올라왔을 때만 걸고(진입 때 진폭이 없는 로트는 익절선에 닿을 때만), 손절선에서 그 진폭의 절반 위까지 내려오면 거둔다(그동안 주식은 브로커 쪽 백업 손절이 맡고, 보호 매도가 우리 주문 뒤에 줄 서지 않음). 손절선에 닿으면 시스템의 보호 청산(시장가)이 걸린 매도를 먼저 취소하고 나간다. 사람의 지정가 매도는 걸린 익절 주문(두 번째 익절 포함)을 먼저 취소한 뒤 사람의 지정가로 걸리고(시스템이 그 가격을 옮기지 않음), 시스템의 매도나 취소가 진행 중이면 로트 전체가 나가는 중엔 그 매도에 묶여 답을 받고 그 밖엔 끝날 때까지 기다리며, 같은 로트에 사람의 매도가 이미 걸려 있으면 거부된다(걸린 주문을 정정 · 취소)",
+
         "sell_all": "사람의 전량 매도 — 청산은 러너가 명령을 판단하는 순간의 로트 수량 전부를 판다(그 사이 체결이 늘거나 줄어도 그때 로트 전부, 수량을 보내지 않음). 줄이기 100 %는 수량이 먼저 정해진다: 사람이 적거나, 문 앞에서 그 순간의 매도 가능 수량(로트 − 우리 매도가 잡은 주식, 걸린 익절 주문 몫도 빠짐 — 익절 주문이 로트 전부를 잡고 있으면 0주라 거부)으로. 러너가 판단할 때 그 수가 로트 전부면 청산과 같고, 그 사이 로트가 늘었으면 그 수만큼만, 줄었으면 거부된다. 둘 다 사람의 지정가 · 같은 매도 자리(걸린 익절 주문을 먼저 취소) — 전부 팔기는 청산, 일부는 줄이기",
 
         "slots": slots,
@@ -703,6 +756,33 @@ mod tests {
         assert_eq!(touch["atr"], Value::Null);
         assert_eq!(touch["near_stop_blank_reason"]["code"], "NOT_APPLICABLE");
         assert_eq!(blank::reasonless_nulls(&touch), Vec::<String>::new());
+    }
+
+    /// What a person's priced sell does to the slot, by its state (item 6): it rests on an empty
+    /// slot, cancels a resting take-profit first, is refused or cancels first beside a person's
+    /// resting sell, binds or waits behind a system sell, waits out a cancel — each with the hold
+    /// code it meets, a blank one reasoned.
+    #[test]
+    fn a_persons_priced_sell_is_stated_for_each_slot_state() {
+        let effect = |state: &str| person_sell(state)["effect"].as_str().unwrap().to_owned();
+        assert_eq!(effect("NONE"), "RESTS");
+        assert_eq!(effect("TP_LIMIT"), "CANCELS_FIRST");
+        assert_eq!(effect("HUMAN_LIMIT"), "REFUSED_OR_CANCELS_FIRST");
+        assert_eq!(effect("EXITING"), "BINDS_OR_WAITS");
+        assert_eq!(effect("SWITCHING"), "WAITS");
+        assert_eq!(person_sell("TP_LIMIT")["code"], "EXIT_WORKING");
+        for state in ["NONE", "TP_LIMIT", "HUMAN_LIMIT", "EXITING", "SWITCHING"] {
+            let cell = person_sell(state);
+            assert!(
+                cell["text"].as_str().is_some_and(|t| !t.is_empty()),
+                "{state}"
+            );
+            assert_eq!(
+                blank::reasonless_nulls(&cell),
+                Vec::<String>::new(),
+                "{state}"
+            );
+        }
     }
 
     /// The query: a market is required, a symbol optional and checked.
