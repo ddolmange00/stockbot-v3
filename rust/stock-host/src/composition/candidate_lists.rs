@@ -551,4 +551,112 @@ mod tests {
         );
         assert!(kept.is_empty());
     }
+
+    /// [`place`] on a record as the registry moves it: not ready is off; ready with its entry
+    /// `WATCH` is watched; `ARMED` in the session now in progress is a candidate, and the same
+    /// `ARMED` once that session passed — at its close, before the next day's open, on a day with
+    /// no session — is watched again; triggered is a candidate whatever the session; closed is
+    /// off with its terminal reason.
+    #[test]
+    fn place_reads_the_entry_and_the_session_in_progress() {
+        use stock_domain::candidate::CandidateTerminalReason;
+        use stock_domain::discovery::DiscoveryAxis;
+        use stock_domain::instrument::InstrumentId;
+        use stock_domain::numeric::Price;
+        use stock_domain::scenario::{
+            Horizon, Invalidation, InvalidationKind, ScenarioCoordinates, ScenarioEnvelope,
+        };
+        use stock_domain::time::Pit4;
+        use stock_strategy::ir::RawIdentity;
+        use stock_strategy::lifecycle::{CandidateRegistry, DiscoverySignal};
+
+        const OPEN: i64 = 1_000;
+        const CLOSE: i64 = 2_000;
+        let today = Some((OPEN, CLOSE));
+        let mut registry = CandidateRegistry::new();
+        let signal = DiscoverySignal::new(
+            InstrumentId::new("KRX:005930").expect("instrument"),
+            "base-1",
+            Horizon::Days,
+            Pit4::new(100, 100, 100, 100).expect("pit"),
+        )
+        .expect("signal");
+        let identity = RawIdentity {
+            strategy_id: "W01".into(),
+            version: "1.0.0".into(),
+        };
+        let id = registry
+            .discover(&signal, &identity, DiscoveryAxis::Structural)
+            .expect("discovered")
+            .candidate_id;
+        let at = |registry: &CandidateRegistry, session: Option<(i64, i64)>, now: i64| {
+            place(registry.get(&id).expect("the record"), session, now)
+        };
+        assert_eq!(
+            at(&registry, today, 150),
+            Err("NOT_SCENARIO_READY".to_owned())
+        );
+        registry
+            .advance(&id, CandidateState::Observing, 200)
+            .expect("observing");
+        let coordinates = ScenarioCoordinates::new(
+            Price::new(1_000, 0).expect("price"),
+            Some(Price::new(900, 0).expect("price")),
+            None,
+            "await".to_owned(),
+            i64::MAX,
+        )
+        .expect("coordinates");
+        let scenario = ScenarioEnvelope::new(
+            "SCN-1".to_owned(),
+            1,
+            id.clone(),
+            Horizon::Days,
+            String::new(),
+            Vec::new(),
+            coordinates,
+            vec![Invalidation {
+                kind: InvalidationKind::PriceStop,
+                spec: "base_low".to_owned(),
+            }],
+            "1.0.0".to_owned(),
+            Vec::new(),
+        )
+        .expect("scenario");
+        registry.attach_scenario(&id, scenario, 300).expect("ready");
+        assert_eq!(at(&registry, today, 400), Ok((List::Watch, "ENTRY_WATCH")));
+        registry
+            .apply_entry_move(&id, EntryState::Watch, EntryState::Armed, 1_500)
+            .expect("armed");
+        assert_eq!(at(&registry, today, 1_600), Ok((List::Candidate, "ARMED")));
+        assert_eq!(
+            at(&registry, today, CLOSE),
+            Ok((List::Watch, "SESSION_PASSED")),
+            "the session closed"
+        );
+        assert_eq!(
+            at(&registry, Some((5_000, 6_000)), 4_900),
+            Ok((List::Watch, "SESSION_PASSED")),
+            "the next day, before its open"
+        );
+        assert_eq!(
+            at(&registry, None, 1_600),
+            Ok((List::Watch, "SESSION_PASSED")),
+            "no session today"
+        );
+        registry
+            .apply_entry_move(&id, EntryState::Armed, EntryState::Triggered, 1_700)
+            .expect("triggered");
+        assert_eq!(
+            at(&registry, None, 1_800),
+            Ok((List::Candidate, "TRIGGERED"))
+        );
+        registry
+            .close(&id, CandidateTerminalReason::ThesisInvalidated, 1_900)
+            .expect("closed");
+        assert_eq!(
+            at(&registry, today, 1_950),
+            Err("THESIS_INVALIDATED".to_owned())
+        );
+    }
 }
