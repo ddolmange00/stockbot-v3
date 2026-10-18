@@ -618,6 +618,15 @@ measure = ["pm_events"]
 args = { detail = "text?" }
 
 [[reason]]
+code = "PM_PROFILE_DECIDED"
+ko = "등급 없이 시작한 보유분(미정, 스윙 규칙으로 관리)의 프로필을 첫 등급으로 한 번 정함"
+detail = "표대로 단타 또는 스윙. TP1 이후 스윙 관리가 이미 시작된 보유분은 스윙 유지. 그 뒤로는 승격만"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+args = { detail = "text?" }
+
+[[reason]]
 code = "PM_TP1_LINE_SET"
 ko = "TP1 닿음(단타) — 로트 전체 손절을 TP1 − 0.3·ATR 로 올림(그 아래로 오면 전량 익절)"
 detail = "스윙은 절반만 그 선에 지킨다(TP1 guard). 올리기만 한다"

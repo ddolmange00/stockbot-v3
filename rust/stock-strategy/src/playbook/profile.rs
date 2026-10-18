@@ -12,7 +12,10 @@
 //! [U]). A story not in force (coverage under half, no known item) grades nothing: the lot is
 //! [`Graded::Ungraded`] with the cause, never a grade made up. **The rule for an ungraded stock:
 //! the swing profile** — today's management side — an accumulation ladder is not refused and no
-//! rebuy watch opens (the grade it needs is unknown). A missing producer neither cuts the Shadow's
+//! rebuy watch opens (the grade it needs is unknown). A lot set ungraded is "undecided" (미정):
+//! managed by the swing rules until its first grade decides its profile once by the table below
+//! (G2 strategy audit M7 — a lot whose TP1 machine already acted on the swing rules stays swing);
+//! after that only the promotion moves it. A missing producer neither cuts the Shadow's
 //! ladder packages nor hands them the day-trade exits (FLOW-1018 §G-4/G-13: an unknown value
 //! drops and docks nothing).
 //!
@@ -211,11 +214,14 @@ pub enum ProfileMark {
     /// A day lot's intraday climax latched — the stop to its low (G2 strategy audit L2,
     /// `PM_DAY_CLIMAX`; the raise itself is `PM_DAY_CLIMAX_TIGHTEN`).
     DayClimax,
+    /// A lot set ungraded ("미정", managed swing) decided at its first grade — once; promotion only
+    /// after it (G2 strategy audit M7, `PM_PROFILE_DECIDED`).
+    Decided,
 }
 
 impl ProfileMark {
     /// Every record.
-    pub const ALL: [ProfileMark; 13] = [
+    pub const ALL: [ProfileMark; 14] = [
         ProfileMark::Set,
         ProfileMark::Promoted,
         ProfileMark::BandTouched,
@@ -229,6 +235,7 @@ impl ProfileMark {
         ProfileMark::PartQtyZero,
         ProfileMark::HalfByGuard,
         ProfileMark::DayClimax,
+        ProfileMark::Decided,
     ];
 
     /// The reason registry's code (owner `pm`).
@@ -248,6 +255,7 @@ impl ProfileMark {
             ProfileMark::PartQtyZero => "PM_PART_QTY_ZERO",
             ProfileMark::HalfByGuard => "PM_BAND_HALF_BY_GUARD",
             ProfileMark::DayClimax => "PM_DAY_CLIMAX",
+            ProfileMark::Decided => "PM_PROFILE_DECIDED",
         }
     }
 
@@ -504,6 +512,23 @@ pub const fn lot_profile_of(family: SetupFamily, grade: Option<StockGrade>) -> T
     match profile_of(family, grade) {
         Some(profile) => profile,
         None => TradeProfile::Day,
+    }
+}
+
+/// The profile the first grade decides for a lot set ungraded (module doc, G2 strategy audit M7):
+/// the table's for `family` at `grade` ([`lot_profile_of`]) — except a day decision on a lot whose
+/// TP1 machine already acted on the swing rules (`swing_engaged`: the TP1 guard set, the line drawn
+/// or the lines waived — its trail in force), which stays swing: the day rules would leave it
+/// without a trail.
+#[must_use]
+pub const fn decided_profile(
+    family: SetupFamily,
+    grade: StockGrade,
+    swing_engaged: bool,
+) -> TradeProfile {
+    match lot_profile_of(family, Some(grade)) {
+        TradeProfile::Day if swing_engaged => TradeProfile::Swing,
+        profile => profile,
     }
 }
 
@@ -920,6 +945,24 @@ mod tests {
         for grade in [Some(G::S), Some(G::C), None] {
             assert_eq!(profile_of(F::AdverseAbsorb, grade), Some(P::Day));
         }
+    }
+
+    /// G2 strategy audit M7: the first grade decides an undecided lot by the table — B or C a day
+    /// lot, S or A swing — unless the swing rules already took its TP1 (then it stays swing).
+    #[test]
+    fn the_first_grade_decides_an_undecided_lot_once() {
+        use SetupFamily as F;
+        use StockGrade as G;
+        use TradeProfile as P;
+        assert_eq!(decided_profile(F::Breakout, G::B, false), P::Day);
+        assert_eq!(decided_profile(F::Pullback, G::C, false), P::Day);
+        assert_eq!(decided_profile(F::Pullback, G::A, false), P::Swing);
+        assert_eq!(decided_profile(F::Breakout, G::B, true), P::Swing);
+        assert_eq!(
+            decided_profile(F::Accumulation, G::C, false),
+            P::Day,
+            "a held accumulation lot of a weak stock is day, never 'no entry'"
+        );
     }
 
     #[test]

@@ -12,7 +12,9 @@
 //! held_story`, the entry card's reading). A lot whose TP lines an earlier binary drew takes it on
 //! the first bar this one judges (`LATE`). A person's lot is managed swing, its grade unread
 //! (`HUMAN_LOT`): the playbook they chose manages it, the system takes no profit on it. An ungraded
-//! stock (the story not in force) is swing — the cause kept, no grade made up.
+//! stock (the story not in force) is swing — the cause kept, no grade made up — and undecided
+//! (G2 strategy audit M7, "미정"): its first grade decides the profile once (`PM_PROFILE_DECIDED`;
+//! one whose TP1 machine already acted stays swing), the promotion only after it.
 //!
 //! The grade is judged again once per new story run session: a day lot (not an F4 one) graded S or
 //! A then is promoted to swing for the shares it holds, once, never back (`PM_PROFILE_PROMOTED`);
@@ -91,8 +93,8 @@ use stock_strategy::playbook::profile::{
     ACCUMULATION_PAIRS, ADVERSE_ABSORB_PAIR, BAND_PASSED_TICKS, BandConfirm, BandEdges,
     BandVerdict, EVENT_BREAKOUT_PAIR, Graded, ProfileMark, REBUY_WATCH_SESSIONS, SetupFamily,
     StockGrade, TradeProfile, band_inside_tp1_reach, band_window_bars, cvd_delta, day_climax,
-    day_surge, grade_of, judge_band, lot_profile_of, promotes, rebuy_support_broken, surge_base,
-    tod_volume_confirm, volume_confirm,
+    day_surge, decided_profile, grade_of, judge_band, lot_profile_of, promotes,
+    rebuy_support_broken, surge_base, tod_volume_confirm, volume_confirm,
 };
 use stock_stream::facts::NormalizedFact;
 
@@ -146,6 +148,14 @@ pub(super) struct ProfileMemory {
     /// When a day lot was promoted to swing, UTC ns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) promoted_at_ns: Option<i64>,
+    /// G2 strategy audit M7 (lead 10-18): set ungraded — managed by the swing rules, the profile
+    /// not decided yet ("미정"); the first grade decides it once ([`observe_profile`]), after which
+    /// only the promotion moves it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) undecided: bool,
+    /// When the first grade decided an undecided lot's profile, UTC ns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) decided_at_ns: Option<i64>,
 }
 
 impl ProfileMemory {
@@ -520,6 +530,8 @@ pub(super) fn observe_profile(
             }
             Graded::Ungraded { cause } => (None, Some(cause.clone()), None),
         };
+        // G2 strategy audit M7: ungraded, the swing rules manage it until the first grade decides.
+        let undecided = !human && graded.grade().is_none() && family != SetupFamily::AdverseAbsorb;
         lot.memory.profile = Some(ProfileMemory {
             profile: profile.code().to_owned(),
             family: family.code().to_owned(),
@@ -530,14 +542,21 @@ pub(super) fn observe_profile(
             source: source.to_owned(),
             set_at_ns: now,
             promoted_at_ns: None,
+            undecided,
+            decided_at_ns: None,
         });
         record(
             work,
             lot,
             ProfileMark::Set,
             format!(
-                "profile {} family {} {} source {source}{}",
+                "profile {}{} family {} {} source {source}{}",
                 profile.code(),
+                if undecided {
+                    " (undecided: the swing rules until the first grade decides it)"
+                } else {
+                    ""
+                },
                 family.code(),
                 grade_words(&graded),
                 session.map_or_else(String::new, |day| format!(" story run {day}")),
@@ -557,6 +576,12 @@ pub(super) fn observe_profile(
     let (Some(profile), Some(family)) = (memory.profile(), memory.family()) else {
         return;
     };
+    if memory.undecided
+        && let Some(grade) = graded.grade()
+    {
+        decide_profile(work, lot, (family, grade, &graded), session, now);
+        return;
+    }
     let promoted = promotes(profile, family, graded.grade());
     if let Some(kept) = lot.memory.profile.as_mut() {
         kept.story_session = Some(session);
@@ -589,6 +614,56 @@ pub(super) fn observe_profile(
             ),
         );
     }
+}
+
+/// G2 strategy audit M7 (lead 10-18): the first grade of a lot set ungraded decides its profile,
+/// once (`PM_PROFILE_DECIDED`) — the table's for its family and grade ([`lot_profile_of`]); a lot
+/// whose TP1 machine already acted on the swing rules (`Guarded`, `Lined`, `Waived`: the TP1 guard
+/// or its trail in force) stays swing, said so — the day rules would leave it without a trail.
+/// After it, only the promotion moves the profile.
+fn decide_profile(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    (family, grade, graded): (SetupFamily, StockGrade, &Graded),
+    session: i64,
+    now: i64,
+) {
+    let table = lot_profile_of(family, Some(grade));
+    let tp_state = lot.memory.tp.as_ref().map(|tp| tp.state.clone());
+    let acted = tp_state
+        .as_deref()
+        .is_some_and(|state| matches!(state, "Guarded" | "Lined" | "Waived"));
+    let profile = decided_profile(family, grade, acted);
+    if let Some(kept) = lot.memory.profile.as_mut() {
+        kept.story_session = Some(session);
+        if let Graded::Grade { grade, story_ppm } = graded {
+            kept.grade = Some(grade.code().to_owned());
+            kept.grade_cause = None;
+            kept.story_ppm = Some(*story_ppm);
+        }
+        kept.profile = profile.code().to_owned();
+        kept.undecided = false;
+        kept.decided_at_ns = Some(now);
+    }
+    record(
+        work,
+        lot,
+        ProfileMark::Decided,
+        format!(
+            "decided {} at the first grade: family {} {} story run {session}{}",
+            profile.code(),
+            family.code(),
+            grade_words(graded),
+            if profile == table {
+                String::new()
+            } else {
+                format!(
+                    " — the table's DAY not taken: the TP1 machine already {} on the swing rules",
+                    tp_state.as_deref().unwrap_or("-")
+                )
+            }
+        ),
+    );
 }
 
 /// The prior completed D1 close of `instrument` at `now`: the latest readable D1 bar of a session
