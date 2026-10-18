@@ -400,6 +400,80 @@ def merge_volume_profile_rows(existing, rows):
     return merged, added, notes
 
 
+#: `session_deltas` 의 논리 사실 — 시장·티커·세션·방법 하나에 거래량 차 하나(`stock_domain::canonical`
+#: `session_delta_logical_key`). 근사(``APPROX_BARS``)와 실측(``MEASURED_FLOW``)은 서로 정정하지 않는다.
+SESSION_DELTA_LOGICAL = ("market", "instrument_id", "session_date", "method")
+#: 비교하는 값 칸 — 행 id·시계·``source_revision`` 을 뺀 전부.
+SESSION_DELTA_VALUES = (
+    "resolution", "side_source", "buy_volume", "sell_volume", "other_volume", "path_high", "path_low",
+    "units", "bars_volume", "first_unit_ns", "last_unit_ns", "rule", "source_id", "quality",
+)  # fmt: skip
+#: 해상도의 우선순위 — 더 고운 봉이 더 굵은 봉을 정정하고, 그 반대는 하지 않는다(`VOLUME_PROFILE_SOURCE_RANK` 와 같은
+#: 규칙). ``S1``(실측)은 방법이 키에 있어 봉 행과 만나지 않는다.
+SESSION_DELTA_RESOLUTION_RANK = {"M5": 0, "M1": 1, "S1": 2}
+
+
+def session_delta_id(row: Mapping[str, Any]) -> str:
+    """불변 행 id = ``시장:티커:세션:방법:r<revision>`` (`stock_domain::canonical::session_delta_id`)."""
+    return (
+        f"{row['market']}:{row['instrument_id']}:{row['session_date']}:{row['method']}"
+        f":r{row['revision']}"
+    )
+
+
+def merge_session_delta_rows(existing, rows):
+    """세션 거래량 차(CVD): 같은 값 = 재관측(첫 수신 유지), 다른 값 = 다음 revision(``supersedes``).
+
+    근사 행의 더 굵은 봉(``M5`` 보관본)은 이미 있는 더 고운 봉(``M1``)의 행을 정정하지 않는다 — 쓰지 않고 사유만 남긴다.
+    더 이른 관측이 더 늦은 revision 뒤에 오는 경우도 `daily_values` 와 같이 쓰지 않는다. 새 행의 ``revision``·
+    ``supersedes``·``delta_id`` 는 여기서 정한다(`merge_volume_profile_rows` 와 같은 규칙).
+    """
+    merged = [dict(row) for row in existing]
+    latest: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for row in merged:
+        key = tuple(row[c] for c in SESSION_DELTA_LOGICAL)
+        if key not in latest or row["revision"] > latest[key]["revision"]:
+            latest[key] = row
+    added: list[dict[str, Any]] = []
+    reobserved = revised = coarser = held = 0
+    ordered = sorted(rows, key=lambda r: (r["available_at_ns"], r["instrument_id"], r["session_date"]))
+    for source in ordered:
+        key = tuple(source[c] for c in SESSION_DELTA_LOGICAL)
+        previous = latest.get(key)
+        row = dict(source)
+        row["revision"] = 0
+        row["supersedes"] = None
+        if previous is not None:
+            if all(previous[c] == row[c] for c in SESSION_DELTA_VALUES):
+                reobserved += 1
+                continue
+            rank = SESSION_DELTA_RESOLUTION_RANK
+            if rank[row["resolution"]] < rank[previous["resolution"]]:
+                coarser += 1
+                continue
+            if row["available_at_ns"] < previous["available_at_ns"]:
+                held += 1
+                continue
+            row["revision"] = int(previous["revision"]) + 1
+            row["supersedes"] = previous["delta_id"]
+            revised += 1
+        row["delta_id"] = session_delta_id(row)
+        merged.append(row)
+        added.append(row)
+        latest[key] = row
+    merged.sort(key=lambda r: (r["instrument_id"], r["session_date"], r["method"], r["revision"]))
+    notes = []
+    if reobserved:
+        notes.append(f"재관측 세션 거래량 차 {reobserved}건 — 같은 값, 첫 수신 유지")
+    if revised:
+        notes.append(f"정정 revision {revised}건(나중 수신의 다른 값)")
+    if coarser:
+        notes.append(f"더 굵은 봉(M5)이 이미 있는 M1 거래량 차를 정정하려 함 {coarser}건 — 쓰지 않음")
+    if held:
+        notes.append(f"더 이른 관측이 뒤늦게 옴 {held}건 — revision 순서를 지키려 쓰지 않음")
+    return merged, added, notes
+
+
 #: `regular_session_values` 의 논리 사실 — 같은 작성기·시장·티커·세션(`stock_domain::canonical`
 #: `regular_session_value_logical_key`).
 REGULAR_SESSION_LOGICAL = ("source_id", "market", "instrument_id", "session_date")
@@ -485,6 +559,7 @@ MERGES: dict[str, Callable[[list, list], tuple[list, list, list[str]]]] = {
     "daily_values": merge_daily_value_rows,
     "investor_flows": merge_investor_flow_rows,
     "volume_profiles": merge_volume_profile_rows,
+    "session_deltas": merge_session_delta_rows,
     "regular_session_values": merge_regular_session_value_rows,
     "sec_fetch_receipts": merge_sec_fetch_receipt_rows,
     # A KR day-list receipt is one read too: the same never-restated union.
@@ -495,7 +570,7 @@ MERGES: dict[str, Callable[[list, list], tuple[list, list, list[str]]]] = {
 #: Datasets whose merge runs in Rust with the read and the commit (`stockcore.rows_snapshot_commit`); the
 #: Python rules above are the originals it ports (parity: tests/unit/test_rows_snapshot_commit.py).
 RUST_MERGED = frozenset(
-    {"relations", "fundamentals", "daily_values", "investor_flows", "volume_profiles",
+    {"relations", "fundamentals", "daily_values", "investor_flows", "volume_profiles", "session_deltas",
      "regular_session_values", "sec_fetch_receipts", "dart_list_receipts"}
 )  # fmt: skip
 
@@ -597,6 +672,9 @@ __all__ = [
     "INVESTOR_FLOW_VALUES",
     "MERGES",
     "REV_KEY",
+    "SESSION_DELTA_LOGICAL",
+    "SESSION_DELTA_RESOLUTION_RANK",
+    "SESSION_DELTA_VALUES",
     "VOLUME_PROFILE_LOGICAL",
     "PartitionOutcome",
     "commit_partition",
@@ -612,7 +690,9 @@ __all__ = [
     "merge_investor_flow_rows",
     "merge_relation_rows",
     "merge_sec_fetch_receipt_rows",
+    "merge_session_delta_rows",
     "merge_volume_profile_rows",
+    "session_delta_id",
     "split_lineage",
     "volume_profile_id",
 ]
