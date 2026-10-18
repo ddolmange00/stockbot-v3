@@ -680,6 +680,11 @@ pub use sidecar::{
     SidecarRefusal, convert_sidecar,
 };
 pub use view::{FREEZE_CLEAR, FREEZE_FROZEN, FREEZE_MACHINE, LotFreeze, LotTraces, Trace};
+// T2.5: a take-profit's rest band, one declaration the desk's `sell_slot` reads too.
+pub use judge::{
+    BandBasis, NEAR_STOP_DISARM_ATR_PPM, TP_ARM_ATR_PPM, TpWindow, near_stop_price, nearer_stop,
+    tp_window,
+};
 
 // ── constants ────────────────────────────────────────────────────────────────
 
@@ -1444,9 +1449,10 @@ pub enum CancelReason {
     /// acknowledged. A refused one is not asked again — the order stands.
     #[serde(rename = "HUMAN_MODIFY")]
     HumanModify,
-    /// The bid left a person's take-profit line before its touch order filled (§9-3, audit #5
-    /// HIGH-2): the order is withdrawn and the line watched again — it rests only while the
-    /// bid touches the line.
+    /// The bid left a person's take-profit line's rest band before its touch order filled (§9-3,
+    /// audit #5 HIGH-2; T2.5: under `line − TP_ARM`, or the line itself on the touch fallback —
+    /// `judge::take_profit`): the order is withdrawn and the line watched again — it rests only
+    /// while the bid is near the line.
     #[serde(rename = "HUMAN_TP_UNTOUCHED")]
     HumanTpUntouched,
     /// The bid under a person's take-profit line is unknown while its touch order works — no
@@ -1463,19 +1469,29 @@ pub enum CancelReason {
     /// is withdrawn and nothing is watched any more.
     #[serde(rename = "HUMAN_TP_RETIRED")]
     HumanTpRetired,
-    /// FLOW-1018 §1-7: the bid left TP2 before its touch order filled — withdrawn, TP2 watched
-    /// again (it rests only while the bid touches it).
+    /// FLOW-1018 §1-7: the bid left TP2's rest band before its touch order filled — withdrawn,
+    /// TP2 watched again (it rests only while the bid is near it).
     #[serde(rename = "TP2_UNTOUCHED")]
     Tp2Untouched,
     /// FLOW-1018 §1-7: the bid under TP2 is unknown while its touch order works — withdrawn
     /// fail-closed, TP2 watched again once a bid is known.
     #[serde(rename = "TP2_UNQUOTED")]
     Tp2Unquoted,
+    /// T2.5 (lead decision 2026-10-18): the bid came within `NEAR_STOP_DISARM` of the nearer stop
+    /// line of a person's take-profit's shares while its touch order works — withdrawn, so the
+    /// shares go back to the broker-side backup stop and the protective sell is never queued
+    /// behind it; the line is watched again.
+    #[serde(rename = "HUMAN_TP_NEAR_STOP")]
+    HumanTpNearStop,
+    /// T2.5: the bid came within `NEAR_STOP_DISARM` of the TP1 guard's line while TP2's touch
+    /// order works — withdrawn, the guard's shares back to the backup stop; TP2 watched again.
+    #[serde(rename = "TP2_NEAR_STOP")]
+    Tp2NearStop,
 }
 
 impl CancelReason {
     /// Every reason, for the code a table row names.
-    pub const ALL: [CancelReason; 24] = [
+    pub const ALL: [CancelReason; 26] = [
         CancelReason::KillRestingBuy,
         CancelReason::DrainRestingBuy,
         CancelReason::ExitWithdrawsBuy,
@@ -1500,6 +1516,8 @@ impl CancelReason {
         CancelReason::HumanTpRetired,
         CancelReason::Tp2Untouched,
         CancelReason::Tp2Unquoted,
+        CancelReason::HumanTpNearStop,
+        CancelReason::Tp2NearStop,
     ];
 
     /// Stable contract string: the `CancelRequest::reason` the runner sends.
@@ -1529,6 +1547,8 @@ impl CancelReason {
             CancelReason::HumanTpRetired => "HUMAN_TP_RETIRED",
             CancelReason::Tp2Untouched => "TP2_UNTOUCHED",
             CancelReason::Tp2Unquoted => "TP2_UNQUOTED",
+            CancelReason::HumanTpNearStop => "HUMAN_TP_NEAR_STOP",
+            CancelReason::Tp2NearStop => "TP2_NEAR_STOP",
         }
     }
 }
@@ -6940,9 +6960,10 @@ struct HeldSetup {
 
 /// The pairs the view's actionable, judged `STRUCTURE.SETUPS` fact names with all their keys
 /// (the feature layer's `setup_pair_live` reading: positive lines, `X` under `E`, `bucket_ready`
-/// and `proximity_ok` set — the fact names candidate-shaped pairs only), and its judged session
-/// (`setups_as_of`); `None` when the fact is absent, not actionable, not judged or a pair breaks
-/// the shape.
+/// and `proximity_ok` set — the fact names candidate-shaped pairs only), in the catalog's order
+/// (`SETUP_TIMINGS`, the scan's own — no priority: every reader is order-free but the record's
+/// text), and its judged session (`setups_as_of`); `None` when the fact is absent, not actionable,
+/// not judged or a pair breaks the shape.
 fn held_setups(view: &TruthView, scale: u8) -> Option<(i64, Vec<HeldSetup>)> {
     use stock_data::screen::setups::{SETUP_TIMINGS, fact_id};
     let fact = view.facts.get(&CapabilityId(SETUPS.to_owned()))?;
@@ -7029,7 +7050,8 @@ fn observe_held_setups(work: &mut Work<'_>, lot: &mut ManagedLot, view: &TruthVi
 
 /// FLOW-1018 §1-8: a held lot's support signal as its protected zone candidate — the
 /// support-family pair (C* · D*) of the view's judged `STRUCTURE.SETUPS` with the highest `X`
-/// over `over` whose floor the close is not under: the zone `[X, E]`.
+/// over `over` whose floor the close is not under: the zone `[X, E]`. Equal `X`: the higher `E` —
+/// that band holds the other — so the catalog's order never picks.
 fn held_support_band(
     view: &TruthView,
     over: i64,
@@ -7043,7 +7065,7 @@ fn held_support_band(
         .filter(|pair| {
             pair.invalidation.raw() > over && !under_floor(close, pair.invalidation, buffer_bps)
         })
-        .max_by_key(|pair| pair.invalidation.raw())
+        .max_by_key(|pair| (pair.invalidation.raw(), pair.entry.raw()))
         .map(|pair| (pair.invalidation, pair.entry, "HELD_SUPPORT_SETUP"))
 }
 
@@ -13461,9 +13483,10 @@ mod tests {
     }
 
     /// FLOW-1018 §1-8: a held lot's setup signals from the view's judged `STRUCTURE.SETUPS` — the
-    /// pairs named with their lines and whether they fired; a support pair (C* · D*) over the
-    /// average is the protected zone candidate `[X, E]`, the highest `X`, a breakout pair never;
-    /// an unjudged fact names nothing.
+    /// pairs named with their lines and whether they fired, in the catalog's order (D1 before C4
+    /// in `SETUP_TIMINGS`); a support pair (C* · D*) over the average is the protected zone
+    /// candidate `[X, E]`, the highest `X` (equal `X`: the higher `E`), a breakout pair never; an
+    /// unjudged fact names nothing.
     #[test]
     fn a_held_support_setup_is_the_protected_zone_candidate() {
         let px = |raw: i64| Price::new(raw, 0).expect("price");
@@ -13520,8 +13543,8 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 ("a2_box_breakout_t2", true),
-                ("c4_support_zone_t4", false),
-                ("d1_box_bottom_t4", false)
+                ("d1_box_bottom_t4", false),
+                ("c4_support_zone_t4", false)
             ]
         );
         let band = |over: i64| {
@@ -13531,6 +13554,18 @@ mod tests {
         // breakout's, never a zone.
         assert_eq!(band(1_500), Some((1_530, 1_560)));
         assert_eq!(band(1_530), None);
+        // D1 at C4's X 1,530 with the higher E 1,565: its band holds C4's — the pick, though C4
+        // comes later in the catalog.
+        let mut tie = fact.clone();
+        tie.values
+            .insert("d1_box_bottom_t4__entry".to_owned(), px(1_565));
+        tie.values
+            .insert("d1_box_bottom_t4__invalidation".to_owned(), px(1_530));
+        assert_eq!(
+            held_support_band(&view(tie), 1_500, px(1_570), 0)
+                .map(|(lo, hi, _)| (lo.raw(), hi.raw())),
+            Some((1_530, 1_565))
+        );
         let mut unjudged = fact;
         unjudged.flags.insert("setups_judged".to_owned(), false);
         assert!(held_setups(&view(unjudged), 0).is_none());

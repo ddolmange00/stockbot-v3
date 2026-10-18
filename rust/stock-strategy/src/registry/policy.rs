@@ -1468,6 +1468,14 @@ fn builtin_specs() -> Vec<PolicySpec> {
         //   python: stockbot/shared/quant/risk_sizer.py:122 risk_per_trade_pct = 0.5
         //   tier A.
         leaf("NAV_RISK_0P5PCT_V1", PolicyKind::RiskBudget, Tier::A),
+        // Risk budget by setup type (FLOW-1018 §1-4, 정민님 10-18 4'): the planned loss at H of
+        // one entry = the type's base at grade B (T-I immediate reaction 1.5 %, T-II single limit
+        // 1.25 %, T-III accumulation ladder 1.0 % with every leg filled) stepped once by the
+        // playbook grade, then the sector role (leader x1.0, follower x0.5) [U] — one lookup.
+        //   canon:  plan/impl/FLOW-1018.md §1-4 (table and role)
+        //   rust:   stock_host::composition::plan (SetupType, RiskBudget::SetupTypeTiers)
+        //   tier A.
+        leaf("SETUP_TYPE_RISK_TIERS_V1", PolicyKind::RiskBudget, Tier::A),
         // Loss definition: structural stop minus a 0.4 ATR buffer.
         //   canon:  STRATEGY.md:236 (structure stop minus 0.4 ATR)
         //   python: stockbot/shared/quant/risk_sizer.py:71 DEFAULT_STOP_BUFFER_ATR = 0.4

@@ -42,9 +42,9 @@ use stock_host::composition::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CAPITAL_BASE_AT_COST, CandidateDirective,
     DesignationGate, GateInput, InstrumentFacts, LiveCaps, MAX_STOP_WIDTH_BP, MacroDial,
     MarkedHolding, PlanAccount, PlanBatch, PlanError, PlanInput, PlanMarket, PlanPolicy,
-    SetupCapital, SizingContext, SkippedDraft, StarterBatch, StarterDraft, StarterInput, Statistic,
-    UNCLASSIFIED_SECTOR, entry_intent_id, entry_lot_id, plan, plan_together, rank_of,
-    starter_draft, starter_intent_id, takes_starter,
+    SETUP_TYPE_RISK_TIERS_V1, SetupCapital, SizingContext, SkippedDraft, StarterBatch,
+    StarterDraft, StarterInput, Statistic, UNCLASSIFIED_SECTOR, entry_intent_id, entry_lot_id,
+    plan, plan_together, rank_of, starter_draft, starter_intent_id, takes_starter,
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::composition::setup_priority::{PriorityRow, PriorityStatus, SetupPriorityTable};
@@ -5155,5 +5155,383 @@ fn no_new_entry_in_the_sessions_last_minute() {
             .starts_with("SESSION_CLOSING"),
         "{:?}",
         row.missing_condition()
+    );
+}
+
+// ── FLOW-1018 §1-4 (T1.4): the setup-type risk table ─────────────────────────
+
+/// `strategy`'s member on the setup-type risk table: its risk budget swapped for
+/// `SETUP_TYPE_RISK_TIERS_V1`, its tranche and loss policies kept (the V6 packages' switch).
+fn on_tiers(strategy: &str) -> ActiveMember {
+    let CapitalPolicy::RiskBased {
+        tranche_policy_ref,
+        loss_definition_ref,
+        ..
+    } = &package(strategy).compiled.frozen.ir.capital_policy
+    else {
+        panic!("{strategy} is RISK_BASED");
+    };
+    let tiers = CapitalPolicy::risk_based(
+        SETUP_TYPE_RISK_TIERS_V1,
+        tranche_policy_ref,
+        loss_definition_ref,
+    )
+    .expect("the setup-type capital policy");
+    member(strategy, Some(tiers))
+}
+
+/// [`setup_case`] with S04 and S03S both on the setup-type risk table.
+fn tiers_case(at: i64) -> Case {
+    let mut case = setup_case(at);
+    for strategy in [S04, S03S] {
+        case.active
+            .members
+            .insert(strategy.to_string(), on_tiers(strategy));
+    }
+    case
+}
+
+/// FLOW-1018 §1-4 (정민님 10-18 4′ "매집형 작게"): on the setup-type table an immediate entry
+/// takes the most risk and an accumulation ladder the least — the reverse of the flat 0.5 % and
+/// its 4 % profile. One lookup each, on 10 000 000 at grade B:
+///
+/// ```text
+/// S04 trigger, no pair (T-I)  1R 150 000 = 1.5 %   qty ⌊150 000 / 800⌋ = 187   (cap ⌊3 000 000 / 10 300⌋ = 291)
+/// C2 T4 (T-II)                1R 125 000 = 1.25 %  qty ⌊125 000 / 500⌋ = 250   (cap 300)
+/// C4 T4 ladder (T-III)        1R 100 000 = 1.0 %   budget min(100 000, 150 153) = 100 000
+///                                                  q ⌊100 000 / 1 470⌋ = 68 a tranche, 204 in all,
+///                                                  risk 68 × 1 470 = 99 960, notional 68 × 29 370 = 1 997 160
+/// ```
+///
+/// Each capital link states its type and base (`setup_risk_type_<t>` = 1, `setup_risk_base_ppm`).
+#[test]
+fn t1_breakout_gets_more_risk_than_t3_ladder() {
+    let at = at_default();
+
+    let mut case = tiers_case(at);
+    let s04 = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    let batch = case.ok();
+    let capital = numbers(capital_of(&batch, &s04, at));
+    assert_eq!(capital["qty"], (187, 0));
+    assert_eq!(capital["budget_1r"], (150_000, 0));
+    assert_eq!(capital["setup_risk_type_t_i"], (1, 0));
+    assert_eq!(capital["setup_risk_base_ppm"], (15_000, 0));
+
+    let mut case = tiers_case(at);
+    let c2 = case.add_id(
+        setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+        BASE_GEOMETRY,
+    );
+    let batch = case.ok();
+    let capital = numbers(capital_of(&batch, &c2, at));
+    assert_eq!(capital["qty"], (250, 0));
+    assert_eq!(capital["budget_1r"], (125_000, 0));
+    assert_eq!(capital["setup_risk_type_t_ii"], (1, 0));
+    assert_eq!(capital["setup_risk_base_ppm"], (12_500, 0));
+
+    let mut case = tiers_case(at);
+    let c4 = case.add_at_floor(
+        setup_candidate("KRX:005930", "C4_SUPPORT_ZONE", "T4"),
+        Geometry {
+            entry: 10_000,
+            stop: Some(9_300),
+            target: None,
+        },
+        Some(9_500),
+    );
+    let batch = case.ok();
+    assert_eq!(
+        batch.plans[0].intents[0].qty(),
+        Qty::new(68, 0).expect("qty")
+    );
+    let capital = numbers(capital_of(&batch, &c4, at));
+    for (label, raw) in [
+        ("qty", 68),
+        ("budget_1r", 100_000),
+        ("planned_qty", 204),
+        ("planned_risk", 99_960),
+        ("planned_notional", 1_997_160),
+        ("setup_risk_type_t_iii", 1),
+        ("setup_risk_base_ppm", 10_000),
+    ] {
+        assert_eq!(capital[label], (raw, 0), "{label}");
+    }
+
+    // The flat rate's links state no type: nothing changes until a package names the table.
+    let mut case = setup_case(at);
+    let flat = case.add_id(
+        setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+        BASE_GEOMETRY,
+    );
+    let batch = case.ok();
+    let capital = numbers(capital_of(&batch, &flat, at));
+    assert_eq!(capital["budget_1r"], (50_000, 0));
+    assert!(
+        !capital.keys().any(|key| key.starts_with("setup_risk_")),
+        "{capital:?}"
+    );
+}
+
+/// FLOW-1018 §1-4: a T-III profile ladder's planned loss — at `H`, every leg filled at plan — is
+/// the type table's 1.0 % (100 000 on 10 000 000), not the profile's own 4 %
+/// (`ladder_profile_loss_pct`, a flat-rate package's): C3 T4 in S03S 1.1.0's KR profile, `E` 10 000,
+/// `X` 9 500, `H` 9 300. The kernel never passes `L`; at its notional cap 30 % the plan's risk is
+/// still over the old 0.5 % 1R.
+#[test]
+fn ladder_full_fill_loss_is_the_t3_budget() {
+    let at = at_default();
+    let mut case = tiers_case(at);
+    let c3 = case.add_at_floor(
+        setup_candidate("KRX:005930", "C3_SMA50_FIRST_TOUCH", "T4"),
+        Geometry {
+            entry: 10_000,
+            stop: Some(9_300),
+            target: None,
+        },
+        Some(9_500),
+    );
+    let batch = case.ok();
+    let capital = numbers(capital_of(&batch, &c3, at));
+    let (planned, _) = capital["planned_risk"];
+    assert!(
+        planned <= 100_000 && planned > 50_000,
+        "planned risk {planned}"
+    );
+    assert_eq!(
+        capital["budget_1r"],
+        (planned, 0),
+        "the lot's 1R is the plan's loss"
+    );
+    assert_eq!(capital["setup_risk_type_t_iii"], (1, 0));
+    assert_eq!(capital["setup_risk_base_ppm"], (10_000, 0));
+}
+
+/// FLOW-1018 §1-4: the grade steps the type's base once — C2 T4 (T-II) at grade A
+/// ([`BEST_PULL`]) is 12 500 × 1.25 = 15 625 ppm, exact (the flat rate floors 62.5 bp to 62) —
+/// and the notional cap still clips after it: ⌊156 250 / 500⌋ = 312 over ⌊3 000 000 / 10 000⌋ =
+/// 300 → 300; the 1R stays the budget.
+#[test]
+fn the_notional_cap_still_clips_after_the_tier() {
+    let at = at_default();
+    let mut case = tiers_case(at);
+    let c2 = case.add_id(
+        setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+        BASE_GEOMETRY,
+    );
+    case.raw
+        .score
+        .insert("KRX:005930".to_owned(), pull_score(at, BEST_PULL, &[]));
+    let batch = case.ok();
+    let capital = numbers(capital_of(&batch, &c2, at));
+    assert_eq!(capital["qty"], (300, 0));
+    assert_eq!(capital["budget_1r"], (156_250, 0));
+    assert_eq!(capital["setup_risk_type_t_ii"], (1, 0));
+}
+
+// ── FLOW-1018 §1-4 (T1.4): the sector role ──────────────────────────────────
+
+/// The sector the role cases contend in.
+fn semis() -> SectorId {
+    SectorId::new("SEMIS").expect("sector")
+}
+
+/// [`default_score`] of `instrument` at `at` stating its 3-month RS against its sector as
+/// `sector_pp` %p (`rs_3m_vs_sector_pp`, the sector's members — no index table in a case).
+fn rs_score(at: i64, instrument: &str, sector_pp: f64) -> entry_gate::ScoreRaw {
+    entry_gate::ScoreRaw::of(
+        &entry_gate::ScoreAt {
+            market: MarketId::Kr,
+            instrument,
+            at,
+            entry: None,
+            stop: None,
+            playbook: None,
+        },
+        &[
+            (stock_strategy::playbook::score::RS_3M_VS_MARKET_PP, 11.0),
+            (
+                stock_strategy::playbook::score::RS_3M_VS_SECTOR_PP,
+                sector_pp,
+            ),
+        ],
+        &[],
+    )
+}
+
+/// An S04 trigger of `instrument` on the base geometry in [`semis`], its RS `sector_pp` (`None`:
+/// [`default_score`]'s, which states no sector RS).
+fn semis_trigger(case: &mut Case, instrument: &str, sector_pp: Option<f64>) -> CandidateId {
+    let id = case.add(instrument, "BASE", BASE_GEOMETRY);
+    case.facts(instrument).sector = Some(semis());
+    if let Some(pp) = sector_pp {
+        let at = case.at;
+        case.raw
+            .score
+            .insert(instrument.to_owned(), rs_score(at, instrument, pp));
+    }
+    id
+}
+
+/// `cash` free and one held position of `notional` — as the runner states one: in the
+/// unclassified bucket (no facts of its own), its sector in [`PlanMarket::held_sectors`] — with
+/// its RS `sector_pp` stated (the case's sources read it through a sectorless fact) — an open lot
+/// of the account.
+fn hold_in(
+    case: &mut Case,
+    cash: i64,
+    (instrument, sector, notional): (&str, SectorId, i64),
+    sector_pp: f64,
+) {
+    case.account = account(cash, 0, &[(instrument, notional)]);
+    case.market
+        .held_sectors
+        .insert(instrument.to_owned(), sector);
+    let at = case.at;
+    case.market
+        .instruments
+        .insert(instrument.to_owned(), facts(at));
+    case.raw
+        .score
+        .insert(instrument.to_owned(), rs_score(at, instrument, sector_pp));
+}
+
+/// FLOW-1018 §1-4 (정민님 10-18 4′ "같은 섹터는 강한 쪽 크게"): two S04 triggers in one sector on
+/// the setup-type table — RS 15 %p against the sector leads at ×1.0, RS 5 %p follows at ×0.5. An
+/// allotment of the one lookup (T-I × grade B × role), recorded on each capital link:
+///
+/// ```text
+/// leader    1R 10 000 000 × 15 000 ppm          = 150 000   qty ⌊150 000 / 800⌋ = 187
+/// follower  1R 10 000 000 × 15 000 × 0.5 ppm    =  75 000   qty ⌊ 75 000 / 800⌋ =  93
+/// ```
+#[test]
+fn sector_leader_takes_full_follower_half() {
+    let at = at_default();
+    let mut case = tiers_case(at);
+    let strong = semis_trigger(&mut case, "KRX:005930", Some(15.0));
+    let weak = semis_trigger(&mut case, "KRX:000660", Some(5.0));
+    let batch = case.ok();
+    let lead = numbers(capital_of(&batch, &strong, at));
+    let follow = numbers(capital_of(&batch, &weak, at));
+    for (label, raw) in [
+        ("qty", 187),
+        ("budget_1r", 150_000),
+        ("sector_role_leader", 1),
+        ("sector_contenders", 2),
+    ] {
+        assert_eq!(lead[label], (raw, 0), "leader {label}");
+    }
+    for (label, raw) in [
+        ("qty", 93),
+        ("budget_1r", 75_000),
+        ("sector_role_follower", 1),
+        ("sector_contenders", 2),
+    ] {
+        assert_eq!(follow[label], (raw, 0), "follower {label}");
+    }
+    // The flat rate has no role: the same two on S04 as it ships size alike, no role stated.
+    let mut case = Case::new(at);
+    let strong = semis_trigger(&mut case, "KRX:005930", Some(15.0));
+    let weak = semis_trigger(&mut case, "KRX:000660", Some(5.0));
+    let batch = case.ok();
+    for id in [&strong, &weak] {
+        let capital = numbers(capital_of(&batch, id, at));
+        assert_eq!(capital["budget_1r"], (50_000, 0));
+        for label in [
+            "sector_role_leader",
+            "sector_role_follower",
+            "sector_contenders",
+            "sector_rank_unknown",
+        ] {
+            assert!(!capital.contains_key(label), "{label}: {capital:?}");
+        }
+    }
+}
+
+/// FLOW-1018 §1-4: never a cut on what is not known — an entry whose RS is unknown, the entry
+/// beside it whose peer's RS is unknown, and an entry with no sector each take the full ×1.0,
+/// stating `sector_rank_unknown` and why.
+#[test]
+fn unknown_sector_or_rs_is_neutral() {
+    let at = at_default();
+    let mut case = tiers_case(at);
+    let known = semis_trigger(&mut case, "KRX:005930", Some(15.0));
+    let unknown = semis_trigger(&mut case, "KRX:000660", None);
+    let unsectored = case.add("KRX:035720", "BASE", BASE_GEOMETRY);
+    let batch = case.ok();
+    for (id, cause) in [
+        (&unknown, "sector_rank_missing__SECTOR_UNMAPPED"),
+        (&known, "sector_rank_missing__PEER_RS_UNKNOWN"),
+        (&unsectored, "sector_rank_missing__SECTOR_UNKNOWN"),
+    ] {
+        let capital = numbers(capital_of(&batch, id, at));
+        assert_eq!(capital["budget_1r"], (150_000, 0), "{cause}");
+        assert_eq!(capital["qty"], (187, 0), "{cause}");
+        assert_eq!(capital["sector_rank_unknown"], (1, 0), "{cause}");
+        assert_eq!(capital[cause], (1, 0), "{cause}");
+        assert!(
+            !capital.contains_key("sector_role_follower"),
+            "{cause}: {capital:?}"
+        );
+    }
+}
+
+/// FLOW-1018 §1-4: an open lot contends but is never resized — held in the sector at RS 20 %p it
+/// leads, so a new entry at 15 %p follows (×0.5); a new entry at 25 %p leads (×1.0) and the
+/// held lot is asked nothing. The base stays 10 000 000 (9 000 000 cash + 1 000 000 held).
+#[test]
+fn open_lots_are_not_resized_by_a_new_leader() {
+    let at = at_default();
+    let held = ("KRX:035420", semis(), 1_000_000);
+
+    let mut case = tiers_case(at);
+    hold_in(&mut case, 9_000_000, held.clone(), 20.0);
+    let follower = semis_trigger(&mut case, "KRX:005930", Some(15.0));
+    let batch = case.ok();
+    let capital = numbers(capital_of(&batch, &follower, at));
+    assert_eq!(capital["sector_role_follower"], (1, 0));
+    assert_eq!(capital["sector_contenders"], (2, 0));
+    assert_eq!(capital["budget_1r"], (75_000, 0));
+
+    let mut case = tiers_case(at);
+    hold_in(&mut case, 9_000_000, held, 20.0);
+    let leader = semis_trigger(&mut case, "KRX:005930", Some(25.0));
+    let batch = case.ok();
+    let capital = numbers(capital_of(&batch, &leader, at));
+    assert_eq!(capital["sector_role_leader"], (1, 0));
+    assert_eq!(capital["budget_1r"], (150_000, 0));
+    assert_eq!(
+        intents(&batch),
+        [entry_intent_id(&leader, at)],
+        "the held lot is asked nothing"
+    );
+}
+
+/// FLOW-1018 §1-4: the capital order is grade → role → score → entry key. Two S04 triggers of
+/// grade B and no score in one sector, the follower (RS 5) triggered first: the leader (RS 15)
+/// still takes the cash first — 2 000 000 free (8 000 000 held in another sector keeps the base
+/// 10 000 000) holds the leader's 187 × 10 300 and not the follower's 93 × 10 300 beside it.
+#[test]
+fn allocation_is_grade_then_role_then_score() {
+    let at = at_default();
+    let mut case = tiers_case(at);
+    hold_in(
+        &mut case,
+        2_000_000,
+        (
+            "KRX:105560",
+            SectorId::new("BANKS").expect("sector"),
+            8_000_000,
+        ),
+        0.0,
+    );
+    let weak = semis_trigger(&mut case, "KRX:000660", Some(5.0));
+    let strong = semis_trigger(&mut case, "KRX:005930", Some(15.0));
+    let batch = case.ok();
+    assert_eq!(
+        allocation_order(&batch),
+        [
+            (entry_intent_id(&strong, at), true),
+            (entry_intent_id(&weak, at), false)
+        ]
     );
 }

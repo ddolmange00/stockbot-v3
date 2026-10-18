@@ -7,6 +7,7 @@ import type { DiscoverEnvelope, ScreenerEnvelope, WatchlistEnvelope } from './di
 import type { ExposeSource, ExposedItem } from './expose';
 import type { RotationRequest } from './atlasRotation';
 import type { AtlasIntradayEnvelope } from './atlasIntraday';
+import type { AlertFeedEnvelope } from './alertFeed';
 import type { FieldRequest, KnowledgeEnvelope, MarketMapEnvelope, RelationsRequest, ReportLibraryEnvelope, SectorGraphEnvelope, SectorTreeEnvelope } from './atlas';
 import type { MarketContextEnvelope } from './market_context';
 import type { MarketSessionEnvelope } from './marketSession';
@@ -100,6 +101,9 @@ class DeskData {
   atlasGraphUs = $state.raw<TopicState<SectorGraphEnvelope>>(IDLE);
   atlasIntradayKr = $state.raw<TopicState<AtlasIntradayEnvelope>>(IDLE);
   atlasIntradayUs = $state.raw<TopicState<AtlasIntradayEnvelope>>(IDLE);
+  /** DESK-1018 C4 알림 센터 — 셸 주제(시장마다, 주기 조회). */
+  alertFeedKr = $state.raw<TopicState<AlertFeedEnvelope>>(IDLE);
+  alertFeedUs = $state.raw<TopicState<AlertFeedEnvelope>>(IDLE);
   ws = $state.raw<WsState>({
     status: 'idle',
     seq: null,
@@ -248,6 +252,12 @@ function handle(message: FromWorker): void {
       break;
     case 'atlasIntradayUs':
       desk.atlasIntradayUs = mergeTopic(desk.atlasIntradayUs, message.state);
+      break;
+    case 'alertFeedKr':
+      desk.alertFeedKr = mergeTopic(desk.alertFeedKr, message.state);
+      break;
+    case 'alertFeedUs':
+      desk.alertFeedUs = mergeTopic(desk.alertFeedUs, message.state);
       break;
     case 'relations': {
       const resolve = relationsWaiters.get(message.id);
@@ -399,6 +409,8 @@ function workerFailed(reason: string): void {
   desk.atlasGraphUs = { kind: 'error', env: desk.atlasGraphUs.env, error, at, retryAt: null };
   desk.atlasIntradayKr = { kind: 'error', env: desk.atlasIntradayKr.env, error, at, retryAt: null };
   desk.atlasIntradayUs = { kind: 'error', env: desk.atlasIntradayUs.env, error, at, retryAt: null };
+  desk.alertFeedKr = { kind: 'error', env: desk.alertFeedKr.env, error, at, retryAt: null };
+  desk.alertFeedUs = { kind: 'error', env: desk.alertFeedUs.env, error, at, retryAt: null };
   for (const resolve of searchWaiters.values()) resolve({ kind: 'error', error });
   searchWaiters.clear();
   for (const resolve of lookupWaiters.values()) resolve({ ref: null, dictionary: 'unavailable' });

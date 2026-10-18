@@ -905,6 +905,60 @@ kind = "refuse"
 severity = "info"
 
 [[reason]]
+code = "DESK_ORDER_CONFIRM_REQUIRED"
+ko = "지정가가 최우선 호가에서 많이 벗어나 확인이 필요함 — 확인 없이 받지 않음"
+detail = "바로 체결되는 쪽(매수는 매도 1호가 위, 매도는 매수 1호가 아래)으로 문턱 이상 벗어난 지정가, 또는 호가를 읽지 못해 거리를 잴 수 없는 지정가는 두 번째 확인을 실어 보내야 받는다"
+kind = "refuse"
+severity = "info"
+
+[[reason]]
+code = "DESK_TP_RESTS"
+ko = "익절 주문이 걸려 있음 — 매수 1호가가 거는 구간 안"
+detail = "거는 구간의 기준(진입 때 일봉 ATR 또는 닿을 때만)과 아래 끝이 함께 적힌다"
+kind = "record"
+severity = "info"
+args = { basis = "text", rest_from = "dec" }
+
+[[reason]]
+code = "DESK_TP_SLOT_TAKEN"
+ko = "다른 매도 주문이 걸려 있어 익절 주문을 걸지 않음 — 매도는 계좌 · 종목마다 한 번에 하나"
+detail = "자리를 차지한 우리 매도 주문의 의도 번호가 함께 적힌다"
+kind = "wait"
+severity = "info"
+args = { intent_id = "text" }
+
+[[reason]]
+code = "DESK_TP_BID_UNKNOWN"
+ko = "매수 1호가를 읽지 못해 익절 주문을 거는 구간과 견주지 못함"
+kind = "data_gap"
+severity = "notice"
+measure = ["data_health"]
+args = { detail = "text" }
+
+[[reason]]
+code = "DESK_TP_NEAR_STOP"
+ko = "매수 1호가가 손절선 가까이 — 익절 주문을 걸지 않음(주식은 브로커 쪽 백업 손절이 맡음)"
+detail = "손절선 가까움 구간의 위 끝이 함께 적힌다 — 보호 매도가 우리 주문 뒤에 줄 서지 않게 미리 거둔다"
+kind = "wait"
+severity = "notice"
+args = { basis = "text", bid = "dec", near_stop = "dec", rest_from = "dec" }
+
+[[reason]]
+code = "DESK_TP_UNDER_BAND"
+ko = "매수 1호가가 익절 주문을 거는 구간 아래 — 익절선만 지켜봄"
+kind = "wait"
+severity = "info"
+args = { basis = "text", bid = "dec", line = "dec", rest_from = "dec" }
+
+[[reason]]
+code = "DESK_TP_IN_BAND"
+ko = "매수 1호가가 거는 구간 안 — 러너가 다음 판단 회차에 익절 주문을 건다"
+detail = "관문이 막으면 그 사유가 로트의 보류 기록에 남는다"
+kind = "wait"
+severity = "info"
+args = { basis = "text", bid = "dec", line = "dec", rest_from = "dec" }
+
+[[reason]]
 code = "CASH_UNKNOWN"
 ko = "주문 가능 현금을 읽지 못해 비율 · 금액으로 수량을 정하지 않음"
 detail = "장부 계좌 · 집행 상태 파일 · 계좌 수수료 표 중 읽지 못한 것이 원인으로 함께 적힌다 — 주 수로는 보낼 수 있다"

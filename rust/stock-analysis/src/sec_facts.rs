@@ -36,16 +36,24 @@ use crate::ingest::read_committed;
 use crate::table::{Cell, Table, column, opt_date, opt_str};
 use crate::time::parse_date;
 
-/// The columns a row is one of (the commit's key).
-const KEY_COLUMNS: [&str; 7] = [
-    "instrument_id",
-    "taxonomy",
-    "tag",
-    "unit",
-    "period_start",
-    "period_end",
-    "accn",
-];
+/// The columns a row is one of (the commit's key): the instrument and [`row_key`] — the lake
+/// refuses a NULL key column, and an instant has no `period_start`.
+const KEY_COLUMNS: [&str; 2] = ["instrument_id", "row_key"];
+
+/// The row's `row_key` (the schema's doc): taxonomy, tag, unit, start (absent for an instant),
+/// end and accession — [`sort_key`] without the instrument.
+fn row_key(r: &FactRow) -> String {
+    let start = r.start.map(crate::time::date_label);
+    let end = crate::time::date_label(r.end);
+    crate::table::row_key(&[
+        Some(r.taxonomy.as_str()),
+        Some(r.tag.as_str()),
+        Some(r.unit.as_str()),
+        start.as_deref(),
+        Some(end.as_str()),
+        Some(r.accn.as_str()),
+    ])
+}
 
 /// The cover page's shares outstanding (`dei`), kept for every filer.
 pub const DEI_SHARES: &str = "EntityCommonStockSharesOutstanding";
@@ -291,6 +299,7 @@ pub fn batch(rows: &[FactRow]) -> Result<RecordBatch> {
         table.set(&mut c, "accn", s(&r.accn))?;
         table.set(&mut c, "frame", Cell::opt_str(r.frame.clone()))?;
         table.set(&mut c, "fetched_at_ns", Cell::I64(r.fetched_at_ns))?;
+        table.set(&mut c, "row_key", Cell::Str(row_key(r)))?;
         out.push(c);
     }
     table.batch(&out)
