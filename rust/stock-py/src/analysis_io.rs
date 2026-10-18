@@ -263,87 +263,6 @@ fn analysis_deep_states(py: Python<'_>, lake_root: &str, market: &str) -> PyResu
     Ok(out.unbind())
 }
 
-/// 미장 `ticker` 의 N-PORT 펀드 보유(`stock_analysis::nport_models::load_stock_holders`, 등록 펀드·ETF
-/// 마다 자기 직전 보고 대비)를 `as_of_ns` 시점으로 — `ui.nport_stock_holders.v1` JSON 문자열, 앞 `limit`
-/// 펀드(요약은 전부). 심볼 마스터가 그 시각의 티커를 모르면 `None`. `canonical_root` = `…/lake/canonical`
-/// (nport_contributions · 심볼 마스터), `analysis_root` = 분석 lake(발행주식수).
-#[pyfunction]
-#[pyo3(signature = (canonical_root, analysis_root, ticker, as_of_ns, limit))]
-fn nport_stock_holders(
-    py: Python<'_>,
-    canonical_root: &str,
-    analysis_root: &str,
-    ticker: &str,
-    as_of_ns: i64,
-    limit: usize,
-) -> PyResult<Option<String>> {
-    use stock_analysis::nport_models::{Lakes, load_stock_holders_by_ticker};
-
-    let (canonical, analysis) = (Path::new(canonical_root), Path::new(analysis_root));
-    let holders = py
-        .detach(|| {
-            load_stock_holders_by_ticker(
-                Lakes {
-                    canonical,
-                    analysis,
-                },
-                ticker,
-                as_of_ns,
-                limit,
-            )
-        })
-        .map_err(analysis_err)?;
-    holders
-        .map(|holders| {
-            serde_json::to_string(&holders).map_err(|e| PyRuntimeError::new_err(e.to_string()))
-        })
-        .transpose()
-}
-
-/// CUSIP `cusip` 의 SEC 13F 기관 보유(`stock_analysis::sec_13f::ownership`, 분석 lake 의
-/// `sec_13f_filings.v1`·`sec_13f_holdings.v1`)를 `as_of_ns` 시점으로 — JSON 문자열
-/// `{"snapshot": InstitutionalOwnershipSnapshot.to_dict() | null, "windows": [...],
-/// "uncovered_periods": [...]}`. 9자리 영숫자가 아닌 CUSIP 은 `ValueError`.
-#[pyfunction]
-#[pyo3(signature = (analysis_root, cusip, as_of_ns))]
-fn sec_13f_ownership(
-    py: Python<'_>,
-    analysis_root: &str,
-    cusip: &str,
-    as_of_ns: i64,
-) -> PyResult<String> {
-    let analysis = Path::new(analysis_root);
-    let ownership = py
-        .detach(|| stock_analysis::sec_13f::ownership(analysis, cusip, as_of_ns))
-        .map_err(analysis_err)?;
-    serde_json::to_string(&ownership).map_err(|e| PyRuntimeError::new_err(e.to_string()))
-}
-
-/// 미장 `symbol` 의 SEC 미결제 인도(FTD) 잔고(`stock_analysis::sec_ftd::symbol_balances`, 분석 lake 의
-/// `sec_ftd_balances.v1`)를 `as_of_ns` 시점으로 — JSON 문자열 `{"revision", "as_of_ns", "halves",
-/// "latest_half", "cusip": {"cusip", "settlement_date", "earlier_cusips"} | null, "rows": [...]}`
-/// (`lookback_days` = CUSIP 연결 구간, `limit` = 최근 잔고 행 수). 그 시각까지 공개된 반월 파일이
-/// lake 에 없으면 `None`.
-#[pyfunction]
-#[pyo3(signature = (analysis_root, symbol, as_of_ns, lookback_days, limit))]
-fn sec_ftd_symbol(
-    py: Python<'_>,
-    analysis_root: &str,
-    symbol: &str,
-    as_of_ns: i64,
-    lookback_days: i32,
-    limit: usize,
-) -> PyResult<Option<String>> {
-    let analysis = Path::new(analysis_root);
-    let read = py
-        .detach(|| {
-            stock_analysis::sec_ftd::symbol_balances(analysis, symbol, as_of_ns, lookback_days, limit)
-        })
-        .map_err(analysis_err)?;
-    read.map(|read| serde_json::to_string(&read).map_err(|e| PyRuntimeError::new_err(e.to_string())))
-        .transpose()
-}
-
 // ── filing documents · digests (`stock_analysis::filings`) ─────────────────
 
 fn outcome_list<'py>(
@@ -840,9 +759,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(provider_cache_get, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_deep_index, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_deep_states, m)?)?;
-    m.add_function(wrap_pyfunction!(nport_stock_holders, m)?)?;
-    m.add_function(wrap_pyfunction!(sec_13f_ownership, m)?)?;
-    m.add_function(wrap_pyfunction!(sec_ftd_symbol, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_deep_put, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_deep_put_if_current, m)?)?;
     m.add_function(wrap_pyfunction!(analysis_deep_get, m)?)?;

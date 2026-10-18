@@ -33,7 +33,8 @@ runner, and the worker that drained the queue stops at cutover. One run of this 
 3. with ``--sec-refill-before DATE`` (US), then re-runs stored analyses whose financials are not SEC
    companyfacts (``non_sec_fundamentals_symbols`` — the names the padded-``cik`` parser defect left
    on Finnhub ratios) that were produced before DATE, oldest first, under the same per-day
-   request ids.
+   request ids. SEC financials = the Python producer's ``sec_edgar_companyfacts`` section or the
+   Rust assembler's ``lake_fundamental_periods(sec_edgar_companyfacts)`` one that read periods.
 
 ``--completed-daily-reprocess`` is a separate network-free mode: append retrospective corrections
 of legacy research from immutable pinned bars, retain parents, archive completed children without
@@ -42,24 +43,50 @@ regeneration. ``--technicals-refill`` only fills null technicals of completed-ba
 legacy raw-basis documents are refused. Neither mode invokes an analysis runner or needs KIS/DART
 credentials; ``--limit`` does not apply and ``--dry-run`` previews without publishing research.
 
-At most ``--limit`` analyses run per call. Each one is ``scripts/analyze_stock.py``'s own
-``run_job_once`` (DART + the account-less ``KIS_QUOTE_*`` client, US: the KIS overseas quote TRs
-and SEC/Finnhub) — the same producer, called without ``TraderEnvGuard`` (the S8-H fence refuses it
-after the cutover) and with the producer view of the settings. The surface projection of the job
-states is left to ``surface_refresh``.
+At most ``--limit`` analyses run per call.
 
-Exit: 0 = every run succeeded or nothing was due · 1 = the ``KIS_QUOTE_*`` split is missing ·
-2 = at least one analysis failed (its job carries the reason) · 5 = fenced.
+* KR: each one is ``scripts/analyze_stock.py``'s own ``run_job_once`` (DART + the account-less
+  ``KIS_QUOTE_*`` client) — the same producer, called without ``TraderEnvGuard`` (the S8-H fence
+  refuses it after the cutover) and with the producer view of the settings.
+* US (T4.1-B): the run's requests are one batch for the Rust assembler, ``stock-analysis company-us``
+  (``--compute-bin``; every section read from the lakes as of its own cutoff, no provider call):
+  every job → RUNNING, its symbols → ``<state>/company_analysis/us_batch.txt``; then the SEC pre-fetch
+  of exactly those names, ``ownership.py --symbols-file … --fetch-only`` (Form 4 two years, the
+  10-K, the filing documents and Schedule 13D/G the assembler reads — ``--filings-bin``, the
+  ``--env-file`` the job got for ``SEC_USER_AGENT``); then ``company-us --mode commit --json
+  <state>/company_analysis/us_batch.receipt.json``, after the fetch, so its cutoff (``now``) sees
+  what was just fetched. The receipt is JSON lines written as the batch goes (a row per ticker
+  after its store answered, a ``done`` line last — ``company_us/receipt.rs``). Each job closes from
+  its row: stored (``added`` · ``unchanged``) → SUCCEEDED with the document's ``analysis_id`` /
+  ``revision`` / ``evidence_set_id``; any other answer (not stored while a section is not
+  assembled, refused by the store, an assembly error, a finished receipt without its row) → FAILED
+  with that answer. A receipt without its ``done`` line (the assembler timed out or stopped): the
+  rows written stand, a job without a row → FAILED ``ANALYSIS_FAILED: company-us 시간 초과/중단(<exit>)``
+  — *interrupted*, not today's answer: the next run of the day asks for that name again (first,
+  under the next attempt id ``data-analyze-us-<S>-a<n>-<yyyymmdd>``, at most
+  :data:`MAX_ATTEMPTS_PER_DAY` a name a day, each attempt counted in the daily budget). A pre-fetch
+  that could not run is logged and the batch still assembles from what the lakes hold (each
+  section names what it lacks); the exit is 2.
+
+The surface projection of the job states is left to ``surface_refresh``.
+
+Exit: 0 = every run succeeded or nothing was due · 1 = KR: the ``KIS_QUOTE_*`` split is missing,
+US: the env file or the assembler binary is missing · 2 = at least one analysis failed (its job
+carries the reason), or the US pre-fetch did not run · 5 = fenced.
 """
 from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import re
+import subprocess
 import sys
+import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -72,6 +99,7 @@ from _common import (
     add_common_arguments,
     enter_cwd,
     producer_settings,
+    redact,
     run_job,
 )
 
@@ -84,6 +112,30 @@ ACTOR = "data_jobs"
 DEFAULT_DAILY_BUDGET = 300
 DEFAULT_COVERAGE_MAX_AGE_HOURS = 120.0
 DEFAULT_US_COVERAGE = 500
+#: The US assembler: ``stock-analysis company-us`` (the binary the scorer also is).
+DEFAULT_COMPUTE_BIN = r"C:\stock\bin\stock-analysis.exe"
+#: The US pre-fetch's collector (``ownership.py`` passes it on).
+DEFAULT_FILINGS_BIN = r"C:\stock\bin\stock-filings.exe"
+#: The US pre-fetch: the ownership job, fetch steps only, over the batch's names.
+OWNERSHIP_JOB = Path(__file__).resolve().parent / "ownership.py"
+#: The pre-fetch's request budget per name, per fetch step (``analysis_requests``'s US budget).
+US_PREFETCH_CALLS_PER_NAME = 300
+#: Wall-time bounds of the two US steps (bounds, not measurements): the pre-fetch's
+#: ``sec-documents`` stops itself within 240 s + 60 s per further name (``ownership.py``), its
+#: Form 4 and 10-K steps are bounded by the call budget; the assembler reads the lakes only.
+US_PREFETCH_TIMEOUT_SECONDS = 3600
+US_ASSEMBLE_TIMEOUT_SECONDS = 1800
+#: ``ownership.py`` exits the US pre-fetch accepts (0 = done, 3 = partial: stopped at its deadline or a
+#: name failed — what was fetched stays and the next run continues).
+PREFETCH_OK = frozenset({0, 3})
+#: The receipt words of a stored US document (``stock-analysis company-us --json`` ``written``).
+STORED = frozenset({"added", "unchanged"})
+#: The job detail of a name the assembler did not answer before it was cut off (module doc).
+INTERRUPTED = "ANALYSIS_FAILED: company-us 시간 초과/중단("
+#: Attempts a name gets per market trading date while its batch is cut off (the first id is the
+#: day's, then ``-a2``, ``-a3``): a name the assembler cannot get past does not hold every run of
+#: the day.
+MAX_ATTEMPTS_PER_DAY = 3
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -121,6 +173,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--us-coverage", type=int, default=DEFAULT_US_COVERAGE,
         help=f"US coverage = this many common stocks by 20-session turnover (default {DEFAULT_US_COVERAGE})",
     )
+    parser.add_argument("--compute-bin", default=DEFAULT_COMPUTE_BIN,
+                        help="US: the assembler, stock-analysis (company-us)")
+    parser.add_argument("--filings-bin", default=DEFAULT_FILINGS_BIN,
+                        help="US: the SEC pre-fetch collector, stock-filings (through ownership.py)")
     parser.add_argument("--runtime-state", action="append", default=[],
                         help="Rust runner state directory (runtime.sqlite, read-only) — paired with --shadow-config")
     parser.add_argument("--shadow-config", action="append", default=[],
@@ -135,9 +191,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="YYYY-MM-DD",
         help=(
             "US: after the desk names, re-run stored analyses produced before this UTC date whose "
-            "financials are not the SEC companyfacts canon (Finnhub fallback or none), oldest first, "
-            "within --limit. Give the date the SEC cik fix was deployed: an analysis produced after "
-            "it that is still not SEC is a real gap (foreign filer, IFRS, no 10-K), not a re-run"
+            "financials are not the SEC companyfacts canon (Finnhub fallback or none; the Rust "
+            "assembler's lake_fundamental_periods(sec_edgar_companyfacts) periods count as SEC), "
+            "oldest first, within --limit. Give the date the SEC cik fix was deployed: an analysis "
+            "produced after it that is still not SEC is a real gap (foreign filer, IFRS, no 10-K), "
+            "not a re-run"
         ),
     )
     parser.add_argument(
@@ -179,9 +237,45 @@ def load_analyze_stock():
     return module
 
 
-def request_id_for(market: str, symbol: str, trading_date: str) -> str:
+def request_id_for(market: str, symbol: str, trading_date: str, attempt: int = 1) -> str:
+    """The day's request id of ``symbol`` — attempt 2+ (after an interrupted one) adds ``-a<n>``
+    before the date, so the day's budget count (``refresh_runs_today``) still sees it."""
     safe = re.sub(r"[^A-Za-z0-9_-]", "_", symbol)
-    return f"data-analyze-{market.lower()}-{safe}-{trading_date.replace('-', '')}"[:128]
+    tag = f"-a{attempt}" if attempt > 1 else ""
+    return f"data-analyze-{market.lower()}-{safe}{tag}-{trading_date.replace('-', '')}"[:128]
+
+
+def is_interrupted(job) -> bool:
+    """FAILED because its batch was cut off before the assembler answered it (:data:`INTERRUPTED`)."""
+    from stockbot.analysis.analyze_symbol_jobs import AnalyzeSymbolJobStatus
+
+    return job.status is AnalyzeSymbolJobStatus.FAILED and (job.detail or "").startswith(INTERRUPTED)
+
+
+def todays_request(store, market: str, symbol: str, trading_date: str):
+    """``(request_id, job or None)`` of ``symbol``'s current attempt today: the day's id, or past each
+    interrupted attempt the next one, at most :data:`MAX_ATTEMPTS_PER_DAY` (the last is final)."""
+    for attempt in range(1, MAX_ATTEMPTS_PER_DAY + 1):
+        request_id = request_id_for(market, symbol, trading_date, attempt)
+        job = store.load(request_id)
+        if job is None or not is_interrupted(job) or attempt == MAX_ATTEMPTS_PER_DAY:
+            return request_id, job
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def interrupted_today(jobs, market: str, trading_date: str) -> list[str]:
+    """Symbols of ``market`` whose job (any actor) was interrupted on ``trading_date`` (its market
+    trading date of completion), in completion order — the next run asks for them first."""
+    from stockbot.shared.utils.time_utils import market_trading_date
+
+    found: list[tuple[str, str]] = []
+    for job in jobs:
+        if job.market != market or not is_interrupted(job):
+            continue
+        done = _parse_iso(job.completed_at)
+        if done is not None and market_trading_date(market, done) == trading_date:
+            found.append((job.completed_at or "", job.symbol))
+    return list(dict.fromkeys(symbol for _done, symbol in sorted(found)))
 
 
 def _parse_iso(value: object) -> datetime | None:
@@ -213,8 +307,20 @@ def analysis_is_fresh(observe_dir: Path, market: str, symbol: str, *, now: datet
     return cutoff is not None and now - cutoff <= max_age
 
 
-#: The fundamentals evidence source of an analysis whose financials came from SEC companyfacts.
+#: The fundamentals evidence source of an analysis whose financials came from SEC companyfacts —
+#: the Python producer's (a call per analysis).
 SEC_FUNDAMENTALS_SOURCE = "sec_edgar_companyfacts"
+#: The Rust assembler's (``stock-analysis company-us``, ``company_us/fundamentals.rs`` ``SOURCE``): the
+#: SEC periods of the lake's ``fundamental_periods.v1``. The same source names its failure (BROKEN,
+#: with a ``blank_reason``), so it counts as SEC only without one.
+LAKE_SEC_FUNDAMENTALS_SOURCE = "lake_fundamental_periods(sec_edgar_companyfacts)"
+
+
+def _is_sec_fundamentals(section: dict) -> bool:
+    source = section.get("source")
+    if source == SEC_FUNDAMENTALS_SOURCE:
+        return True
+    return source == LAKE_SEC_FUNDAMENTALS_SOURCE and not section.get("blank_reason")
 
 
 def non_sec_fundamentals_symbols(observe_dir: Path, market: str, before: str) -> list[str]:
@@ -224,6 +330,8 @@ def non_sec_fundamentals_symbols(observe_dir: Path, market: str, before: str) ->
     Until 2026-09-27 the SEC parser refused a ``cik`` SEC sends as a zero-padded string, so those
     companies fell back to Finnhub ratios and the desk showed no revenue / operating income / net
     income. A stored analysis keeps its old financials until it is produced again; this names them.
+    SEC = :data:`SEC_FUNDAMENTALS_SOURCE` or a :data:`LAKE_SEC_FUNDAMENTALS_SOURCE` section that read
+    periods (``_is_sec_fundamentals``).
     """
     from stockbot.shared import analysis_lake
     from stockbot.shared.paths import analysis_lake_dir
@@ -235,12 +343,10 @@ def non_sec_fundamentals_symbols(observe_dir: Path, market: str, before: str) ->
         sections = row.get("sections")
         if sections is None:
             continue
-        sources = {
-            section.get("source")
+        if any(
+            section.get("section") == "fundamentals" and _is_sec_fundamentals(section)
             for section in sections
-            if section.get("section") == "fundamentals"
-        }
-        if SEC_FUNDAMENTALS_SOURCE in sources:
+        ):
             continue
         cutoff = _parse_iso(row.get("pit_cutoff"))
         if cutoff is not None and cutoff.astimezone(UTC).date().isoformat() >= before:
@@ -352,7 +458,244 @@ def refresh_sources(
     return sources, notes, runner_as_of
 
 
-def main(argv: list[str] | None = None, *, now: datetime | None = None, runner=None) -> int:
+# ── US: the Rust assembler (module doc) ─────────────────────────────────────────────────────────
+
+
+#: ``prefetch(symbols_file, names) -> exit`` · ``assemble(symbols_file, receipt) -> exit`` — the two
+#: US steps (:func:`live_us_steps`; tests inject their own).
+Prefetch = Callable[[Path, int], int]
+Assemble = Callable[[Path, Path], int]
+
+
+class UsBatch(NamedTuple):
+    """One US batch's answer: jobs closed SUCCEEDED / FAILED (``interrupted`` of the failed: no row
+    in a receipt cut off — asked for again the same day), and the two steps' exits (``None`` = not
+    run: nothing to assemble)."""
+
+    succeeded: int
+    failed: int
+    prefetch_exit: int | None
+    assemble_exit: int | None
+    interrupted: int = 0
+
+    @property
+    def prefetch_failed(self) -> bool:
+        return self.prefetch_exit is not None and self.prefetch_exit not in PREFETCH_OK
+
+
+def run_step(command: list[str], *, label: str, timeout: float, log, echo: bool = True) -> int:
+    """One subprocess: its lines into the log under ``label`` (``echo``), its exit (-1 = timeout / not
+    started)."""
+    started = time.monotonic()
+    try:
+        proc = subprocess.run(
+            command, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            check=False, timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        log(f"{label}: timeout ({timeout:g}s)")
+        return -1
+    except OSError as exc:
+        log(f"{label}: not started — {type(exc).__name__}")
+        return -1
+    if echo:
+        for line in (proc.stdout + proc.stderr).splitlines():
+            if line.strip():
+                log(f"{label}: {redact(line)}")
+    log(f"{label}: exit={proc.returncode} ({time.monotonic() - started:.1f}s)")
+    return proc.returncode
+
+
+def us_prefetch_command(
+    target: list[str], *, names: int, env_file: str | Path, data_root: Path, filings_bin: str | Path,
+) -> list[str]:
+    """``ownership.py`` fetch steps only for ``target`` (``--symbols-file <f>`` or ``--symbol <S>``):
+    Form 4, the 10-K, the filing documents and Schedule 13D/G the assembler reads, ``names`` x
+    :data:`US_PREFETCH_CALLS_PER_NAME` requests per step at most."""
+    return [
+        sys.executable, str(OWNERSHIP_JOB), "--market", "US", *target, "--fetch-only",
+        "--env-file", str(env_file), "--data-root", str(data_root), "--filings-bin", str(filings_bin),
+        "--max-calls", str(US_PREFETCH_CALLS_PER_NAME * max(names, 1)),
+    ]
+
+
+def us_assemble_command(
+    compute_bin: str | Path, target: list[str], *, data_root: Path, observe_dir: Path, receipt: Path,
+) -> list[str]:
+    """``stock-analysis company-us`` for ``target``, committing into the analysis lake the desk reads
+    (``analysis_lake_dir`` — the scorer's ``--lake-root``), its receipt at ``receipt``. No
+    ``--as-of-ns``: the cutoff is the assembler's own ``now``, after the pre-fetch."""
+    from stockbot.shared.paths import analysis_lake_dir
+
+    return [
+        str(compute_bin), "company-us", "--market", "US", *target, "--data-root", str(data_root),
+        "--lake-root", str(analysis_lake_dir(observe_dir)), "--mode", "commit", "--json", str(receipt),
+    ]
+
+
+class UsReceipt(NamedTuple):
+    """A ``company-us --json`` receipt as read: the rows by symbol, whether its ``done`` line was
+    written (every ticker answered), and what could not be read (``None`` = nothing)."""
+
+    rows: dict[str, dict[str, Any]]
+    done: bool
+    note: str | None = None
+
+
+def read_us_receipt(path: Path) -> UsReceipt:
+    """The JSON lines of a ``company-us --json`` receipt (``company_us/receipt.rs``). A line that does
+    not parse (the last one, cut by a kill) is skipped and counted; no file = no rows, not done."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return UsReceipt({}, False, "wrote no receipt")
+    except OSError as exc:
+        return UsReceipt({}, False, f"receipt unreadable ({type(exc).__name__})")
+    rows: dict[str, dict[str, Any]] = {}
+    done = False
+    skipped = 0
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            skipped += 1
+            continue
+        if not isinstance(entry, dict):
+            skipped += 1
+        elif entry.get("kind") == "document":
+            rows[str(entry.get("symbol"))] = entry
+        elif entry.get("kind") == "done":
+            done = True
+    return UsReceipt(rows, done, f"{skipped} receipt lines unreadable" if skipped else None)
+
+
+def us_answer(receipt: UsReceipt, symbol: str, exit_code: int) -> tuple[dict[str, str] | None, str, bool]:
+    """``symbol``'s answer in ``receipt``: (the stored identity, "", False) · (None, why it is not
+    stored, False) for a row or a finished receipt without one · (None, ``시간 초과/중단(<exit>)``,
+    True) for a name the assembler did not reach before it was cut off (interrupted)."""
+    row = receipt.rows.get(symbol)
+    if row is not None:
+        identity, reason = us_outcome(row)
+        return identity, reason or "", False
+    if receipt.done:
+        return None, "no receipt row", False
+    return None, f"시간 초과/중단({exit_code})", True
+
+
+def us_outcome(row: dict[str, Any] | None) -> tuple[dict[str, str] | None, str | None]:
+    """A receipt row → (the stored document's ``analysis_id`` / ``analysis_revision`` /
+    ``evidence_set_id``, ``None``) or (``None``, why it is not stored: the assembler's error, its
+    ``written`` answer — ``not stored: not assembled …`` · ``refused: …`` — or a missing field)."""
+    if row is None:
+        return None, "no receipt row"
+    if row.get("error"):
+        return None, str(row["error"])
+    written = str(row.get("written") or "")
+    if written not in STORED:
+        return None, written or "no written answer"
+    identity = {name: row.get(name) for name in ("analysis_id", "analysis_revision", "evidence_set_id")}
+    missing = [name for name, value in identity.items() if not isinstance(value, str) or not value]
+    if missing:
+        return None, f"stored row without {', '.join(missing)}"
+    return {name: str(value) for name, value in identity.items()}, None
+
+
+def run_us_batch(
+    request_ids: list[str], *, store, state_dir: Path, observe_dir: Path, prefetch: Prefetch,
+    assemble: Assemble, log, clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> UsBatch:
+    """The US batch (module doc): RUNNING → pre-fetch → assemble → each job closed from its row."""
+    from stockbot.analysis.analyze_symbol_jobs import AnalyzeSymbolJobError, AnalyzeSymbolJobStatus
+    from stockbot.shared.paths import surface_snapshot_path
+
+    succeeded = failed = 0
+    running = []
+    for request_id in request_ids:
+        try:
+            job = store.load(request_id)
+        except (AnalyzeSymbolJobError, ValueError) as exc:
+            failed += 1
+            log(f"[{JOB}] {request_id} unreadable — {exc}")
+            continue
+        if job is None:
+            failed += 1
+            log(f"[{JOB}] {request_id} not found")
+            continue
+        if job.status is AnalyzeSymbolJobStatus.SUCCEEDED:
+            succeeded += 1
+            continue
+        if job.status is AnalyzeSymbolJobStatus.FAILED:
+            failed += 1
+            log(f"[{JOB}] {request_id} is terminal FAILED")
+            continue
+        running.append(store.start(request_id, started_at=clock().isoformat()))
+    if not running:
+        return UsBatch(succeeded, failed, None, None)
+    symbols = list(dict.fromkeys(job.symbol for job in running))
+    work = Path(state_dir) / JOB
+    work.mkdir(parents=True, exist_ok=True)
+    symbols_file = work / "us_batch.txt"
+    symbols_file.write_text("".join(f"{symbol}\n" for symbol in symbols), encoding="utf-8")
+    receipt = work / "us_batch.receipt.json"
+    receipt.unlink(missing_ok=True)  # never close today's jobs from an earlier run's receipt
+    fetched = prefetch(symbols_file, len(symbols))
+    if fetched not in PREFETCH_OK:
+        log(f"[{JOB}] US pre-fetch did not run through (exit {fetched}) — assembling from what the lakes hold")
+    assembled = assemble(symbols_file, receipt)
+    read = read_us_receipt(receipt)
+    if read.note:
+        log(f"[{JOB}] US receipt: {read.note}")
+    if not read.done:
+        log(f"[{JOB}] US receipt has no done line (exit {assembled}): {len(read.rows)} of "
+            f"{len(symbols)} names answered — the rest are asked for again today")  # fmt: skip
+    snapshot = str(surface_snapshot_path(observe_dir))
+    interrupted = 0
+    for job in running:
+        identity, reason, cut_off = us_answer(read, job.symbol, assembled)
+        done = clock().isoformat()
+        if identity is not None:
+            store.succeed(job.request_id, completed_at=done, surface_snapshot=snapshot, **identity)
+            succeeded += 1
+            continue
+        detail = f"ANALYSIS_FAILED: company-us {reason}"[:300]
+        store.fail(job.request_id, completed_at=done, detail=detail)
+        failed += 1
+        interrupted += cut_off
+        log(f"[{JOB}] {job.request_id} failed — company-us {reason}")
+    return UsBatch(succeeded, failed, fetched, assembled, interrupted)
+
+
+def live_us_steps(args: argparse.Namespace, *, data_root: Path, observe_dir: Path, log) -> tuple[Prefetch, Assemble]:
+    """The two US steps as subprocesses: ``ownership.py`` (its lines are in the ownership job's log)
+    and ``stock-analysis company-us`` (its lines into this log)."""
+
+    def prefetch(symbols_file: Path, names: int) -> int:
+        command = us_prefetch_command(
+            ["--symbols-file", str(symbols_file)], names=names, env_file=args.env_file,
+            data_root=data_root, filings_bin=args.filings_bin,
+        )
+        return run_step(command, label=f"[{JOB}] US pre-fetch (ownership.py --fetch-only)",
+                        timeout=US_PREFETCH_TIMEOUT_SECONDS, log=log, echo=False)
+
+    def assemble(symbols_file: Path, receipt: Path) -> int:
+        command = us_assemble_command(
+            args.compute_bin, ["--symbols-file", str(symbols_file)], data_root=data_root,
+            observe_dir=observe_dir, receipt=receipt,
+        )
+        return run_step(command, label=f"[{JOB}] US company-us", timeout=US_ASSEMBLE_TIMEOUT_SECONDS,
+                        log=log)
+
+    return prefetch, assemble
+
+
+def main(
+    argv: list[str] | None = None, *, now: datetime | None = None, runner=None,
+    prefetch: Prefetch | None = None, assemble: Assemble | None = None,
+) -> int:
+    """``runner(request_id)`` = one KR analysis; ``prefetch`` / ``assemble`` = the US batch's two steps
+    (:class:`UsBatch`) — by default the live ones."""
     args = build_parser().parse_args(argv)
     enter_cwd(args.cwd)
     market = args.market
@@ -407,7 +750,21 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, runner=N
     def body(log: JobLog) -> int:
         moment = (now or datetime.now(UTC)).astimezone(UTC)
         run = runner
-        if run is None:
+        us_steps: tuple[Prefetch, Assemble] | None = None
+        if market == "US":
+            if prefetch is not None and assemble is not None:
+                us_steps = (prefetch, assemble)
+            else:
+                if missing:
+                    log(f"[{JOB}] {missing} — the US pre-fetch needs it (SEC_USER_AGENT)")
+                    return EXIT_USAGE
+                if not Path(args.compute_bin).is_file():
+                    log(f"[{JOB}] US assembler not installed: {args.compute_bin}")
+                    return EXIT_USAGE
+                us_steps = live_us_steps(
+                    args, data_root=Path(observe_dir).parent, observe_dir=Path(observe_dir), log=log,
+                )
+        elif run is None:
             if missing:
                 log(f"[{JOB}] {missing}")
                 return EXIT_USAGE
@@ -415,12 +772,14 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, runner=N
             if run is None:
                 return EXIT_USAGE
         store = AnalyzeSymbolJobStore(state_dir)
+        jobs = store.load_all().jobs  # one read: the pending desk requests and today's interrupted
         queue: list[str] = []
         if not args.no_drain:
             pending = sorted(
-                (job for job in store.pending() if job.market == market),
+                (job for job in jobs
+                 if job.market == market and job.status is AnalyzeSymbolJobStatus.PENDING),
                 key=lambda job: (job.requested_at, job.request_id),
-            )
+            )  # fmt: skip
             queue.extend(job.request_id for job in pending)
         trading_date = market_trading_date(market, moment)
         drained = len(queue)
@@ -446,7 +805,11 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, runner=N
             now=moment, max_age=timedelta(hours=args.max_age_hours),
             long_max_age=timedelta(hours=args.coverage_max_age_hours), normalize=normalize,
         )
-        due: list[tuple[str, str]] = [(item.symbol, f"{item.tier}/{item.reason}") for item in plan.due]
+        # A name a cut-off US batch did not answer today is asked for again first (module doc).
+        due: list[tuple[str, str]] = [
+            (symbol, "RETRY/INTERRUPTED") for symbol in interrupted_today(jobs, market, trading_date)
+        ]
+        due.extend((item.symbol, f"{item.tier}/{item.reason}") for item in plan.due)
         if args.sec_refill_before and market == "US":
             # Freshness does not matter here: a fresh analysis on Finnhub ratios is still the gap.
             due.extend(
@@ -462,8 +825,8 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, runner=N
             if symbol in seen:
                 continue
             seen.add(symbol)
-            request_id = request_id_for(market, symbol, trading_date)
-            job = store.load(request_id) or submit_analyze_symbol(
+            request_id, job = todays_request(store, market, symbol, trading_date)
+            job = job or submit_analyze_symbol(
                 state_dir,
                 symbol=symbol,
                 fallback_name=symbol,
@@ -472,7 +835,8 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, runner=N
                 request_id=request_id,
                 requested_at=moment.isoformat(),
             )
-            # Today's request already ran (SUCCEEDED, or FAILED with its reason): not again today.
+            # Today's request already ran (SUCCEEDED, or FAILED with its reason): not again today
+            # (an interrupted attempt is not an answer: todays_request gave the next one).
             # RUNNING can only be this job's own crashed run (one run per market holds the lock).
             if (
                 job.status in (AnalyzeSymbolJobStatus.PENDING, AnalyzeSymbolJobStatus.RUNNING)
@@ -488,12 +852,13 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, runner=N
         for symbol in dict.fromkeys(s for s, _ in due):
             if symbol in seen:
                 continue
-            job = store.load(request_id_for(market, symbol, trading_date))
+            _request_id, job = todays_request(store, market, symbol, trading_date)
             if job is None or job.status in (
                 AnalyzeSymbolJobStatus.PENDING, AnalyzeSymbolJobStatus.RUNNING,
             ):
                 left += 1
         refill = sum(n for why, n in picked.items() if why.startswith("SEC_REFILL"))
+        retried = picked.get("RETRY/INTERRUPTED", 0)
         fresh = sum(plan.fresh.values())
         log(
             f"[{JOB}] {market} plan "
@@ -502,25 +867,40 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, runner=N
             + f" · due={len({s for s, _ in due})} · today ran={used} budget={args.daily_budget}"
             + " · picked " + (", ".join(f"{why}={n}" for why, n in sorted(picked.items())) or "none")
         )
-        from stockbot.markets.kr.analysis.produce_kr_company_analysis import (
-            PreferredShareNotAnalyzed,
-        )
-
         succeeded = failed = preferred = 0
-        for request_id in queue[: args.limit]:
-            try:
-                run(request_id)
-            except PreferredShareNotAnalyzed as exc:
-                # A preferred share is not a provider failure: its job is FAILED with the reason
-                # (OpenDART maps the issuer's common code only), the batch exit stays 0 for it.
-                preferred += 1
-                log(f"[{JOB}] {request_id} not analysed — {exc}")
-                continue
-            except Exception as exc:
-                failed += 1
-                log(f"[{JOB}] {request_id} failed — {type(exc).__name__}")
-                continue
-            succeeded += 1
+        steps = ""
+        prefetch_failed = False
+        if us_steps is not None:
+            batch = run_us_batch(
+                queue[: args.limit], store=store, state_dir=Path(state_dir),
+                observe_dir=Path(observe_dir), prefetch=us_steps[0], assemble=us_steps[1], log=log,
+                # A given `now` is the run's time throughout (the day's interrupted names are found
+                # by their completion's trading date).
+                clock=(lambda: moment) if now is not None else (lambda: datetime.now(UTC)),
+            )
+            succeeded, failed = batch.succeeded, batch.failed
+            prefetch_failed = batch.prefetch_failed
+            steps = (f" retried={retried} interrupted={batch.interrupted}"
+                     f" prefetch_exit={batch.prefetch_exit} assemble_exit={batch.assemble_exit}")  # fmt: skip
+        else:
+            from stockbot.markets.kr.analysis.produce_kr_company_analysis import (
+                PreferredShareNotAnalyzed,
+            )
+
+            for request_id in queue[: args.limit]:
+                try:
+                    run(request_id)
+                except PreferredShareNotAnalyzed as exc:
+                    # A preferred share is not a provider failure: its job is FAILED with the reason
+                    # (OpenDART maps the issuer's common code only), the batch exit stays 0 for it.
+                    preferred += 1
+                    log(f"[{JOB}] {request_id} not analysed — {exc}")
+                    continue
+                except Exception as exc:
+                    failed += 1
+                    log(f"[{JOB}] {request_id} failed — {type(exc).__name__}")
+                    continue
+                succeeded += 1
         # left = due names this run did not reach (budget or --limit), plus queued requests past
         # --limit; already-run-today names are not "left" (they ran).
         log(
@@ -528,9 +908,9 @@ def main(argv: list[str] | None = None, *, now: datetime | None = None, runner=N
             f"drained={drained} ran={succeeded + failed + preferred} succeeded={succeeded} "
             f"failed={failed} preferred_not_analysed={preferred} "
             f"already_ran_today={terminal_today} "
-            f"left={left + max(len(queue) - args.limit, 0)}"
+            f"left={left + max(len(queue) - args.limit, 0)}{steps}"
         )
-        return EXIT_PROVIDER if failed else EXIT_OK
+        return EXIT_PROVIDER if failed or prefetch_failed else EXIT_OK
 
     return run_job(f"{JOB}", state_dir, body, lock_name=f"{JOB}-{market}")
 
@@ -571,7 +951,7 @@ def technicals_refill(
 
 
 def _live_runner(settings: Any, market: str, log: JobLog):
-    """``run_job_once`` bound to one quote client and one HTTP client for the whole batch."""
+    """KR: ``run_job_once`` bound to one quote client and one HTTP client for the whole batch."""
     clients = live_clients(settings, market, log)
     if clients is None:
         return None
@@ -592,14 +972,17 @@ def _live_runner(settings: Any, market: str, log: JobLog):
 
 
 def live_clients(settings: Any, market: str, log: JobLog) -> dict[str, Any] | None:
-    """The producer's clients for one market, built once per run: ``analyze_stock`` itself, the
-    account-less quote client (authenticated now), the OpenDART byte/JSON getters over one HTTP
-    client and the broker-report discovery. ``None`` when the ``KIS_QUOTE_*`` split is missing.
-    ``analysis_requests.py`` calls the producer through the same clients."""
+    """The KR producer's clients, built once per run: ``analyze_stock`` itself, the account-less
+    quote client (authenticated now), the OpenDART byte/JSON getters over one HTTP client and the
+    broker-report discovery. ``None`` when the ``KIS_QUOTE_*`` split is missing.
+    ``analysis_requests.py`` calls the producer through the same clients. KR only: US is the Rust
+    assembler (:func:`run_us_batch`), which calls no provider."""
     import httpx
 
     from stockbot.shared.kis.config import from_trader_quote_settings
 
+    if market != "KR":
+        raise ValueError(f"live_clients is the KR producer's; {market} runs stock-analysis company-us")
     if from_trader_quote_settings(settings) is None:
         log(f"[{JOB}] KIS_QUOTE_* split missing — the account-less quote credential is required")
         return None
@@ -619,8 +1002,7 @@ def live_clients(settings: Any, market: str, log: JobLog) -> dict[str, Any] | No
             raise RuntimeError("OpenDART response is not an object")
         return payload
 
-    build = analyze.build_us_quote_client if market == "US" else analyze.build_quote_client
-    quote_client = build(settings, http=http, probe_auth=True)
+    quote_client = analyze.build_quote_client(settings, http=http, probe_auth=True)
     return {
         "analyze": analyze,
         "quote_client": quote_client,
