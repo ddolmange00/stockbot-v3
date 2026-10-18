@@ -2,6 +2,10 @@
 
 * SEC 공정 이용 규칙: 모든 요청에 연락처가 있는 ``User-Agent`` — 환경변수 **이름**(기본
   ``SEC_USER_AGENT``)으로만 받는다. 초당 10건 한도 아래(기본 간격 0.12초).
+* 그 한도는 호스트 하나의 것이라 이 사용자의 모든 SEC 클라이언트가 나눠 쓴다: 요청마다 이 프로세스의 간격 다음에
+  프로세스 경계를 넘는 공용 간격(:mod:`.sec_pace` — Rust ``stock-filings`` 읽기·레거시 ``sec_edgar_client`` 와 같은
+  잠금 파일·기록, 0.1초)을 지나야 시작한다(2026-10-19: 전엔 이 프로세스만 셌다 — ACC 입력·지분·8-K 폴이 Rust 읽기와
+  겹치면 한도를 넘었다).
 * 키가 없는 공개 원천이라 계보는 응답 바이트의 sha256 이다.
 """
 
@@ -15,12 +19,15 @@ from typing import Any
 import httpx
 
 from ..base import ProviderError, payload_sha256
+from .sec_pace import SharedSecPace, default_shared_pace
 
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
 ARCHIVE_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{folder}/{name}"
 INDEX_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{folder}/{accession}-index.htm"
 DEFAULT_MIN_INTERVAL_S = 0.12
+#: ``shared_pace`` default: the pace every SEC client of this user shares (:func:`.sec_pace.default_shared_pace`).
+SHARED_PACE: Any = object()
 #: Throttled answers asked again (429 Too Many Requests, 503 while SEC sheds load).
 THROTTLE_STATUSES = (429, 503)
 THROTTLE_RETRIES = 3
@@ -62,7 +69,11 @@ class SecClient:
         sleep: Callable[[float], None] = time.sleep,
         monotonic: Callable[[], float] = time.monotonic,
         min_interval_s: float = DEFAULT_MIN_INTERVAL_S,
+        shared_pace: SharedSecPace | None = SHARED_PACE,
     ) -> None:
+        """``shared_pace``: the cross-process pace each request also waits for - the user's shared one by
+        default; another :class:`.sec_pace.SharedSecPace` (a test's folder); ``None`` = this process's limiter
+        alone (tests only - every production reader shares the host's limit)."""
         if not user_agent.strip() or "\n" in user_agent or "\r" in user_agent:
             raise ProviderError("SEC User-Agent is missing or invalid")
         self._headers = {"User-Agent": user_agent, "Accept-Encoding": "gzip, deflate"}
@@ -70,15 +81,20 @@ class SecClient:
         self._sleep = sleep
         self._monotonic = monotonic
         self._min_interval_s = min_interval_s
+        self._shared = default_shared_pace() if shared_pace is SHARED_PACE else shared_pace
         self._last: float | None = None
         self.calls = 0
 
     def _pace(self) -> None:
+        # This process's own limiter first (its injected clock and sleep), then the shared slot, whose wait
+        # records the request's start for every other SEC client of this user.
         if self._last is not None:
             wait = self._min_interval_s - (self._monotonic() - self._last)
             if wait > 0:
                 self._sleep(wait)
         self._last = self._monotonic()
+        if self._shared is not None:
+            self._shared.wait()
 
     def get_bytes(self, url: str) -> bytes:
         for attempt in range(THROTTLE_RETRIES + 1):
