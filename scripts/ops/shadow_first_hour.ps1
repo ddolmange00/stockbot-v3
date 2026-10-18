@@ -78,9 +78,25 @@ function Invoke-PyJson([string]$Code) {
     catch { return [pscustomobject]@{ Ok = $false; Error = "json: $last" } }
 }
 
+# A file Read-Json found but could not read as JSON, with why (G3 8th A-1 F-D): $null from Read-Json
+# is "no file" only when Json-Unread says nothing - a file that is there and does not parse is UNKNOWN
+# with its cause, never "absent, so not applicable" (AGENTS §3: an unknown value is never normal).
+$script:JsonUnread = @{}
 function Read-Json([string]$Path) {
+    $script:JsonUnread.Remove($Path)
     if (-not (Test-Path -LiteralPath $Path)) { return $null }
-    try { return (Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { return $null }
+    try {
+        $doc = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($null -eq $doc) { $script:JsonUnread[$Path] = '빈 파일' }
+        return $doc
+    } catch {
+        $script:JsonUnread[$Path] = "JSON 아님: $($_.Exception.Message)"
+        return $null
+    }
+}
+function Json-Unread([string]$Path) {
+    if ($script:JsonUnread.ContainsKey($Path)) { return "$(Split-Path -Leaf $Path) 읽기 실패($($script:JsonUnread[$Path]))" }
+    return $null
 }
 
 # Bytes of $Path from $Offset on, the writer left writing (FileShare ReadWrite).
@@ -135,9 +151,13 @@ Add-Row '0' '스택 로그(h 뒤)' $(if ($started) { $PASS } else { $DOWN }) $sl
 $health = Invoke-Native (Join-Path $Bin 'stockctl.exe') @('health', $State.Replace('\', '/'), '--config', $CtlConfig.Replace('\', '/'))
 $okLine = if ($health.Text -match 'ok = (true|false)') { $Matches[1] } else { '?' }
 $snap = @{}
+$healthUnread = @{}
 foreach ($s in 'stock-runtime', 'stock-execd', 'stock-stream', 'stock-broker-view') {
-    $doc = Read-Json (Join-Path $State "health\$s.json")
+    $hPath = Join-Path $State "health\$s.json"
+    $doc = Read-Json $hPath
     $snap[$s] = if ($doc) { $doc.snapshot } else { $null }
+    $why = Json-Unread $hPath
+    if ($why) { $healthUnread[$s] = $why }
 }
 $rt = $snap['stock-runtime']; $ex = $snap['stock-execd']; $st = $snap['stock-stream']; $bv = $snap['stock-broker-view']
 $m1 = 'exit {0} ok={1} · runtime {2} conn={3} safety={4} · execd {5} conn={6} safety={7} · collector {8} · broker {9}' -f `
@@ -147,7 +167,12 @@ $ok1 = ($health.Code -eq 0) -and ($okLine -eq 'true') -and ($rt.execution_connec
     -and ($ex.execution_connected -eq $true) -and ($ex.host_safety_verified -eq $true) `
     -and (@('IDLE', 'STREAMING') -contains $st.collector_state) -and ($bv.broker_state -eq 'SYNCED')
 $notRunning = $health.Text -match 'stockctl\.json\s+NOT_RUNNING'
-$v1 = if ($ok1) { $PASS } elseif ($notRunning -or -not $started) { $DOWN } else { $FAIL }
+if ($healthUnread.Count -gt 0) { $m1 += ' · ' + (@($healthUnread.Values) -join ' · ') }
+# A health file that is there and does not read is UNKNOWN with its cause, not a FAIL of the
+# service (nor DOWN) - stockctl's own answer still fails the row.
+$v1 = if ($ok1) { $PASS } elseif ($notRunning -or -not $started) { $DOWN }
+      elseif ($health.Code -eq 0 -and $okLine -eq 'true' -and $healthUnread.Count -gt 0) { $UNKNOWN }
+      else { $FAIL }
 Add-Row '1' '스택 상태' $v1 $m1 'exit 0 · ok=true · runtime·execd connected·safety True · collector IDLE/STREAMING · broker SYNCED'
 
 # ── 1b. execd 주행(driver) — 2026-10-13 08:16–14:48 연속 실패가 로그 한 줄뿐이었다(46) ─────────────
@@ -155,7 +180,8 @@ Add-Row '1' '스택 상태' $v1 $m1 'exit 0 · ok=true · runtime·execd connect
 $stall = if ($ex) { $ex.driver_stall } else { $null }
 $stallLines = if ($started) { @(Events 'SHADOW_DRIVER_STALLED') } else { @() }
 $m1b = 'driver_stall {0} · STALLED 줄 {1}' -f $(if ($stall) { '{0} 연속 {1}틱 stalled={2} ({3})' -f $stall.code, $stall.failed_ticks, $stall.stalled, $stall.detail } else { '없음' }), $stallLines.Count
-$v1b = if (-not $ex) { $DOWN } elseif (($stall -and $stall.stalled -eq $true) -or $stallLines.Count -gt 0) { $FAIL } elseif ($stall) { $UNKNOWN } else { $PASS }
+if ($healthUnread['stock-execd']) { $m1b += ' · ' + $healthUnread['stock-execd'] }
+$v1b = if (-not $ex -and $healthUnread['stock-execd']) { $UNKNOWN } elseif (-not $ex) { $DOWN } elseif (($stall -and $stall.stalled -eq $true) -or $stallLines.Count -gt 0) { $FAIL } elseif ($stall) { $UNKNOWN } else { $PASS }
 Add-Row '1b' 'execd 주행' $v1b $m1b 'driver_stall 없음 · SHADOW_DRIVER_STALLED 0줄(연속 20틱 또는 60초 실패 = 멈춤, 경보 execd.driver_stalled) · 실패 중이나 멈춤 전이면 미확인'
 
 # ── 1c. execd 수명 상태 — SB-48 D-6(46 2026-10-13): READY 가 정상 ────────────────────────────
@@ -188,7 +214,9 @@ $exAgeMin = if ($exDoc -and $exDoc.supervisor.started_at_ns) {
     [Math]::Round(((Get-Date).ToUniversalTime() - [DateTimeOffset]::FromUnixTimeMilliseconds([int64]($exDoc.supervisor.started_at_ns / 1000000)).UtcDateTime).TotalMinutes, 1)
 } else { $null }
 $inWindow = ($null -ne $exAgeMin) -and ($exAgeMin -le $ReconcileWindowMin)
-if (-not $ex) {
+if (-not $ex -and $healthUnread['stock-execd']) {
+    $v1c = $UNKNOWN; $m1c = $healthUnread['stock-execd']
+} elseif (-not $ex) {
     $v1c = $DOWN; $m1c = 'health\stock-execd.json 없음'
 } elseif ($ex.lifecycle_state -eq 'READY') {
     $v1c = $PASS; $m1c = 'READY'
@@ -200,15 +228,19 @@ if (-not $ex) {
         $v1c = $FAIL; $m1c = 'DEGRADED, UNKNOWN 복구가 아닌 사유 — ' + $reasons
     } else {
         Start-Sleep -Seconds 30
-        $again = Read-Json (Join-Path $State 'health\stock-execd.json')
+        $againPath = Join-Path $State 'health\stock-execd.json'
+        $again = Read-Json $againPath
+        $againUnread = Json-Unread $againPath
         $later = if ($again) { $again.snapshot } else { $null }
         $second = Unknown-Recovery-Count $later
         $recovered = $later -and $later.lifecycle_state -eq 'READY'
         $decreasing = ($null -ne $second) -and ($second -lt $first)
         $m1c = 'DEGRADED · UNKNOWN 복구 {0}건 → 30초 뒤 {1} · execd 기동 {2}분 전(창 {3}분)' -f $first,
-            $(if ($recovered) { 'READY' } elseif ($null -eq $second) { '다른 사유 섞임' } else { "$second 건" }),
+            $(if ($againUnread) { $againUnread } elseif ($recovered) { 'READY' } elseif ($null -eq $second) { '다른 사유 섞임' } else { "$second 건" }),
             $exAgeMin, $ReconcileWindowMin
-        $v1c = if ($recovered -or $decreasing -or (($null -ne $second) -and $inWindow)) { $PASS } else { $FAIL }
+        $v1c = if ($againUnread) { $UNKNOWN }
+               elseif ($recovered -or $decreasing -or (($null -ne $second) -and $inWindow)) { $PASS }
+               else { $FAIL }
     }
 } else {
     $m1c = '{0} · execd 기동 {1}분 전(창 {2}분)' -f $ex.lifecycle_state, $exAgeMin, $ReconcileWindowMin
@@ -294,7 +326,7 @@ $acct = Read-Json $acctFile
 $unprotected = @(if ($venue) { @($venue.manual_intervention) | Where-Object { $_ } })
 $m4 = 'deploy-init WARNING [[paper]] {0} · shadow_config "paper" {1} · venue {2} · 계좌 상태 파일 {3} · 보호 없는 보유 {4}' -f $warn, $paperKey,
     $(if ($venue) { "{0} {1} degraded=[{2}]" -f $venue.state, $venue.reason_code, ($venue.degraded -join '; ') } else { '-' }),
-    $(if ($acct) { 'schema ' + $acct.schema } elseif (Test-Path -LiteralPath $acctFile) { '읽기 실패' } else { '없음' }),
+    $(if ($acct) { 'schema ' + $acct.schema } elseif (Json-Unread $acctFile) { Json-Unread $acctFile } else { '없음' }),
     $(if ($unprotected.Count -gt 0) { '{0}건 [{1}]' -f $unprotected.Count, ($unprotected -join '; ') } else { '0' })
 $v4 = if ($warn -ne 2 -or $paperKey -lt 1) { $FAIL }
       elseif (-not $started) { $DOWN }
@@ -319,7 +351,9 @@ Add-Row '5' '프로세스' $v5 $m5 'stock-stream 1 · stock-broker-view 1 · 저
 
 # ── 6·7·11 share sla.json ───────────────────────────────────────────────────
 
-$sla = Read-Json (Join-Path $State 'health\sla.json')
+$slaPath = Join-Path $State 'health\sla.json'
+$sla = Read-Json $slaPath
+$slaUnread = Json-Unread $slaPath
 function Stage([string]$Name) { if ($sla -and $sla.stages) { $sla.stages | Where-Object { $_.stage -eq $Name } | Select-Object -First 1 } }
 $slaAt = $null
 if ($sla -and $sla.generated_at_ns) { $slaAt = [DateTimeOffset]::FromUnixTimeMilliseconds([int64]($sla.generated_at_ns / 1000000)).LocalDateTime }
@@ -340,14 +374,16 @@ if (-not $started) {
     $tickObs = (Stage 'loop.runner_tick').observations
     $ratio = if ($slowFresh = ($slaFresh -and $tickObs -gt 0)) { [double]$slowTick / [double]$tickObs } else { $null }
     $m6 = 'TICK 줄 {0} · refused {1} · SLOW_STEP [{2}] · runner_tick SLOW/관측 {3}' -f $ticks.Count, $refused, $slowText,
-        $(if ($null -ne $ratio) { '{0}/{1} = {2:P1}' -f $slowTick, $tickObs, $ratio } else { '관측 수 없음(sla.json)' })
+        $(if ($null -ne $ratio) { '{0}/{1} = {2:P1}' -f $slowTick, $tickObs, $ratio } elseif ($slaUnread) { $slaUnread } else { '관측 수 없음(sla.json)' })
     $v6 = if ($refused -gt 0) { $FAIL } elseif ($null -eq $ratio) { $UNKNOWN } elseif ($ratio -ge 0.5) { $FAIL } else { $PASS }
     Add-Row '6' '틱·지연' $v6 $m6 'refused 0 · runner_tick 1초 넘는 줄이 틱의 절반 미만(매 틱 반복 아님 — 이 스크립트의 기준)'
 }
 
 # ── 7. SLA ───────────────────────────────────────────────────────────────────
 
-if (-not $sla) {
+if (-not $sla -and $slaUnread) {
+    Add-Row '7' 'SLA' $(if ($started) { $UNKNOWN } else { $DOWN }) $slaUnread 'sla_report.v4 이상 · samples ≥ 1 · FAIL 행은 그대로 보고 · NOT_MEASURED 는 gap 있음 · 파일이 있는데 못 읽으면 미확인(원인)'
+} elseif (-not $sla) {
     Add-Row '7' 'SLA' $(if ($started) { $FAIL } else { $DOWN }) 'sla.json 없음' 'sla_report.v4 이상 · samples ≥ 1 · FAIL 행은 그대로 보고 · NOT_MEASURED 는 gap 있음'
 } else {
     $fails = @($sla.verdicts | Where-Object { $_.status -eq 'FAIL' } | ForEach-Object { '{0}={1}/{2}' -f $_.metric, $_.observed, $_.budget })
@@ -414,6 +450,7 @@ $opText = if (Test-Path -LiteralPath $Operator) { [IO.File]::ReadAllText($Operat
 $runnerTable = [regex]::Match($opText, '(?ms)^\[runner\]\s*$(?<body>.*?)(?=^\[|\z)')
 $opSwitch = if ($runnerTable.Success -and $runnerTable.Groups['body'].Value -match '(?m)^\s*gate_preview_every_s\s*=\s*(-?\d+)') { [int]$Matches[1] } else { $null }
 $sc = Read-Json $ShadowConfig
+$scUnread = Json-Unread $ShadowConfig
 $scSwitch = $null
 if ($sc -and $sc.runner -and ($sc.runner.PSObject.Properties.Name -contains 'gate_preview_every_s')) { $scSwitch = $sc.runner.gate_preview_every_s }
 $sameSwitch = ("$opSwitch" -eq "$scSwitch")
@@ -428,7 +465,11 @@ $m11 = 'tick.preview n={0} p95 {1} ms p99 {2} ms max {9} ms · tick.commit p95 {
     $(if ($pv) { $pv.observations } else { 0 }), (& $ms $pv.p95_ns), (& $ms $pv.p99_ns), (& $ms $cm.p95_ns), (& $ms $lt.p99_ns),
     $(if ($reaction) { & $ms $reaction.observed } else { '-' }), $(if ($null -eq $opSwitch) { '없음' } else { $opSwitch }), $(if ($null -eq $scSwitch) { '없음' } else { $scSwitch }), $effective,
     $(if ($hasMax) { '{0} ({1} ns, 칸 상한)' -f (& $ms $pv.max_ns), $pv.max_ns } else { '-(v4)' })
+# A shadow_config.json that is there and does not read states no switch: UNKNOWN with its cause, never
+# the default 15 nor "the same as deploy.toml".
+if ($scUnread) { $m11 += ' · ' + $scUnread }
 $v11 = if (-not $started) { $DOWN }
+       elseif ($scUnread) { $UNKNOWN }
        elseif (-not $sameSwitch) { $FAIL }
        elseif (-not $slaFresh -or -not $pv) { if ($scSwitch -eq 0) { $PASS } else { $UNKNOWN } }
        elseif ($pv.p95_ns -gt 250000000 -or $tailNs -gt 1000000000) { $FAIL }
@@ -465,7 +506,9 @@ foreach ($day in @((Get-Date).ToUniversalTime().AddDays(-1), (Get-Date).ToUniver
         elseif ($rest -notmatch '^names from file') { $pollNote = $rest }
     }
 }
-$ledger = Read-Json (Join-Path $RepoData ('state\disclosure_poll\KR_{0:yyyy-MM-dd}.json' -f (Get-Date)))
+$ledgerPath = Join-Path $RepoData ('state\disclosure_poll\KR_{0:yyyy-MM-dd}.json' -f (Get-Date))
+$ledger = Read-Json $ledgerPath
+$ledgerUnread = Json-Unread $ledgerPath
 $sinceNs = if ($hAt) { [int64]([DateTimeOffset]$hAt).ToUnixTimeMilliseconds() * 1000000 } else { 0 }
 $pollLake = Invoke-PyJson (@'
 import glob, json, os
@@ -491,7 +534,7 @@ $m13 = '작업 {0} result {1} next {2} · h 뒤 실행 {3}회 exit [{4}] · 마�
     $(if ($pollTask) { $pollTask.State } else { '없음' }), $(if ($pollInfo) { [int64]$pollInfo.LastTaskResult } else { '-' }),
     $(if ($pollInfo -and $pollInfo.NextRunTime) { '{0:MM-dd HH:mm}' -f $pollInfo.NextRunTime } else { '-' }),
     $pollRuns.Count, ($pollRuns -join ','), $(if ($pollNote) { $pollNote.Substring(0, [Math]::Min(120, $pollNote.Length)) } else { '-' }),
-    $(if ($ledger) { $ledger.calls } else { '0(원장 없음)' }), $lakeText
+    $(if ($ledger) { $ledger.calls } elseif ($ledgerUnread) { $ledgerUnread } else { '0(원장 없음)' }), $lakeText
 $v13 = if (-not $pollTask) { $FAIL }
        elseif ("$($pollTask.State)" -eq 'Disabled') { if ($started) { $FAIL } else { $DOWN } }
        elseif (@($pollRuns | Where-Object { $_ -ne '0' -and $_ -ne '4' }).Count -gt 0) { $FAIL }   # 4 = 일부만 씀(경고) — 아래에서 미확인
@@ -550,8 +593,13 @@ Add-Row '14' '분봉 백필' $v14 ($bfParts -join ' · ') 'exit 0 = 합격 · ex
 # (backup_restore_pending), any CANCEL_TIMEOUT_60S / PROTECTION_GAP entry, or orders the next boot did not
 # adopt - even with no order listed for the first two. Not adopted yet with the runner down = DOWN; the
 # orders unread (DRAIN_LEFT_READ_FAILED) = UNKNOWN.
-$dl = Read-Json (Join-Path $State 'execd_drain_left.json')
-if ($null -eq $dl) { $v15 = $PASS; $m15 = '파일 없음(해당 없음)' }
+$dlPath = Join-Path $State 'execd_drain_left.json'
+$dl = Read-Json $dlPath
+$dlUnreadFile = Json-Unread $dlPath
+# No file = no drain left anything (not applicable); a file that is there and does not read says
+# nothing of what was left - UNKNOWN with its cause, never a pass (G3 8th A-1 F-D, AGENTS §3).
+if ($null -eq $dl -and $dlUnreadFile) { $v15 = $UNKNOWN; $m15 = "$dlUnreadFile - 남긴 주문을 읽지 못함 - 증권사 화면에서 확인" }
+elseif ($null -eq $dl) { $v15 = $PASS; $m15 = '파일 없음(해당 없음)' }
 else {
     $dlLeft = @(); if ($dl.orders) { $dlLeft = @($dl.orders) }
     $dlRestore = @(); if ($dl.backup_restore_pending) { $dlRestore = @($dl.backup_restore_pending) }
@@ -585,7 +633,7 @@ else {
            elseif ($dlLeft.Count -eq 0 -and -not $dlUnread) { "$dlResult - 남긴 주문 없음" }
            else { (@($dlNote) + "$dlResult") -join ' · ' }
 }
-Add-Row '15' '정지 때 남긴 주문' $v15 $m15 '파일 없음 = 해당 없음 · 설계대로 남긴 주문은 다음 부팅의 DRAIN_LEFT_ADOPTED n == m 이면 합격(살려 둔 주문 = 이어받은 주문), n < m 이면 불합격(남은 수를 적는다), 러너가 아직 안 떠 인수 기록이 없으면 미기동 · DRAIN_BACKUP_RESTORE_TIMEOUT:n(예비 손절을 다시 못 건 종목)이나 CANCEL_TIMEOUT_60S/PROTECTION_GAP 항목이 하나라도 있으면 남긴 주문이 없어도 불합격 · 남긴 주문을 읽지 못함(DRAIN_LEFT_READ_FAILED) = 미확인'
+Add-Row '15' '정지 때 남긴 주문' $v15 $m15 '파일 없음 = 해당 없음 · 파일이 있는데 못 읽으면 미확인(원인) · 설계대로 남긴 주문은 다음 부팅의 DRAIN_LEFT_ADOPTED n == m 이면 합격(살려 둔 주문 = 이어받은 주문), n < m 이면 불합격(남은 수를 적는다), 러너가 아직 안 떠 인수 기록이 없으면 미기동 · DRAIN_BACKUP_RESTORE_TIMEOUT:n(예비 손절을 다시 못 건 종목)이나 CANCEL_TIMEOUT_60S/PROTECTION_GAP 항목이 하나라도 있으면 남긴 주문이 없어도 불합격 · 남긴 주문을 읽지 못함(DRAIN_LEFT_READ_FAILED) = 미확인'
 
 # ── output ───────────────────────────────────────────────────────────────────
 
