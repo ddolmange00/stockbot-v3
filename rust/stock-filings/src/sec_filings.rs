@@ -49,8 +49,9 @@ pub const DAYS: i64 = 731;
 /// The daily form index days read each run (New York dates, today included — a day not yet
 /// published is a 404, read again next run).
 pub const INDEX_DAYS: i64 = crate::sec_facts::INDEX_DAYS;
-/// A filer last read this many days ago is read again.
-pub const STALE_DAYS: i64 = 7;
+/// A filer last read this many days ago is read again — defined once as
+/// `stock_analysis::sec_filings::REREAD_DAYS`, which the readers' `MAX_READ_LAG_NS` follows from.
+pub const STALE_DAYS: i64 = stock_analysis::sec_filings::REREAD_DAYS;
 /// The insiders' forms: they do not make a filer's list worth reading again the next day (Form 4
 /// rows still come with every read; `sec-form4` reads their documents).
 pub const QUIET_FORMS: [&str; 8] = ["3", "3/A", "4", "4/A", "5", "5/A", "144", "144/A"];
