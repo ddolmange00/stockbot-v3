@@ -4765,6 +4765,16 @@ fn card_record(card: &PlaybookCard, evidence: &mut Vec<(Cow<'static, str>, i128,
             continue;
         }
         let (cause, number) = match reading.status {
+            // Rule .9: a row the story counts while it is in force (`no_news_window` as
+            // `adverse_clear`) is out of P — not missing.
+            IndicatorStatus::CountedInStory(item) => {
+                evidence.push((
+                    format!("score_counted_in_story_{}__{item}", reading.id).into(),
+                    1,
+                    0,
+                ));
+                continue;
+            }
             IndicatorStatus::NotSupplied => ("NO_PRODUCER", 1),
             IndicatorStatus::NonFinite => ("NON_FINITE", 1),
             IndicatorStatus::Duplicate => ("DUPLICATE", 1),
