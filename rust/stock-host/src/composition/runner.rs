@@ -4252,10 +4252,13 @@ impl Runner {
         // replay — every recorded instant reads the rows knowable then; a lake
         // that cannot be read is no row (unknown), reported by the first
         // probe (`LAKE_INPUTS_NOT_READ`).
+        // The analysis lake: the KR story news counted at the decision (`runner_inputs.rs`,
+        // "KR story news").
         let mut lake_inputs = LakeInputs::from_lake(
             config.lake_root.clone(),
             config.derivations.features_lake.clone(),
-        );
+        )
+        .with_analysis_lake(config.derivations.analysis_lake.clone());
         let _reported_by_the_first_probe = lake_inputs.refresh(&markets, now.unix_ns);
         // The official values beside the bars that carry none
         // (`daily_values.rs`): a lake that cannot be read is no value — a bar

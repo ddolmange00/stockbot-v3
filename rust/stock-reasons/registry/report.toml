@@ -1244,6 +1244,18 @@ args = { detail = "text?" }
 legacy = true
 
 [[reason]]
+code = "REPORT_CONSENSUS_COUNT_NOT_STATED"
+ko = "그 달 증권사 의견 수를 원천이 밝히지 않음"
+detail = "미장 의견 월별 집계에서 그 분류(매수 · 보유 · 매도)를 이루는 카운트가 원문에 없다 — 0 으로 세지 않음, 세부에 그 달의 이유"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "PARTIAL"
+input = "consensus"
+args = { detail = "text?" }
+
+[[reason]]
 code = "REPORT_NEWS_TONE_NOT_COUNTED"
 ko = "최근 뉴스 제목 어조 수를 셀 수 없음"
 detail = "저장 분석의 뉴스 활동이 최근 창의 호재 · 악재 · 중립 수를 내지 못함 — 세부에 원인(수집 정체 · 읽기 공백 · 어조 저장 이전에 센 날)"

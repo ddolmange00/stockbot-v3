@@ -14,8 +14,8 @@
 //! * Every source is read as of the cutoff (`available_at ≤ cutoff`); the cutoff's calendar day
 //!   is Seoul's ([`kst_day`]).
 //! * A batch reads its shared inputs once ([`prepare`]: the D1 view of every ticker, its class
-//!   shares and the KOSPI lane, the reference rows, the period rows, the listing history, the
-//!   KR calendar, the KOSDAQ closes, the investor flows, the DS005 decisions, the stored news days,
+//!   shares and the KOSPI and KOSDAQ lanes, the reference rows, the period rows, the listing
+//!   history, the KR calendar, the investor flows, the DS005 decisions,
 //!   the DART filings lists).
 //! * Every one of the fourteen sections is assembled (T4.1-KR, 2026-10-18): `disclosures`
 //!   ([`disclosures`]: the DART list, the kept originals, the structured risk) and `news`
@@ -43,7 +43,7 @@ pub mod news;
 pub mod price;
 pub mod short;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::Path;
 
 use chrono_tz::Asia::Seoul;
@@ -95,7 +95,7 @@ pub struct Lakes<'a> {
     pub analysis: &'a Path,
     /// `<data>/lake/features` (`kr_ssts`, `kr_loan`, `kr_status`).
     pub features: &'a Path,
-    /// `<data>/state` (the listing history, the KOSDAQ closes, the short-balance ledger).
+    /// `<data>/state` (the listing history, the short-balance ledger).
     pub state: &'a Path,
     /// `<data>/observe` (the desk store's XKRX table).
     pub observe: &'a Path,
@@ -126,8 +126,6 @@ pub struct Batch {
     pub references: std::result::Result<HashMap<String, Vec<ReferenceRow>>, Fail>,
     /// The period rows of the filers, by code.
     pub periods: std::result::Result<HashMap<String, Vec<PeriodRow>>, Fail>,
-    /// The KOSDAQ closes by session (`state/kosdaq_index_history.json`), up to the cutoff's day.
-    pub kosdaq: BTreeMap<i32, f64>,
     /// The day's class-share links, or why there are none.
     pub links: std::result::Result<issuer::Links, String>,
     /// The market-cap rank population ([`price::peers`]).
@@ -137,6 +135,9 @@ pub struct Batch {
     pub flows: std::result::Result<stock_lake::investor_flows::FlowWindow, String>,
     /// The filers' symbol-master ids by code (the DS005 events' key).
     pub filer_ids: HashMap<String, String>,
+    /// The KR listed names the news relevance reads ([`crate::news_relevance`]; empty = the
+    /// reference rows could not be read — fallback mode).
+    pub listed_names: crate::news_relevance::ListedNames,
     /// The filers' DS005 decisions of the governance window by master id, or why they could not
     /// be read ([`governance::read_decisions`]).
     pub decisions: std::result::Result<HashMap<String, Vec<governance::Decision>>, String>,
@@ -145,8 +146,6 @@ pub struct Batch {
     /// The tickers' kept KIS opinions ([`consensus::read_batch`]), or why the cache could not be
     /// read.
     pub opinions: std::result::Result<HashMap<String, consensus::Kept>, String>,
-    /// The filers' stored `scrin_news` days by master id ([`news`]), or why they could not be read.
-    pub news_counts: std::result::Result<crate::screen_sources::NewsCounts, String>,
     /// The filers' `dart_filings.v1` lists of the history window ([`disclosures::read_lists`]),
     /// or why they could not be read.
     pub dart: std::result::Result<disclosures::Lists, String>,
@@ -216,26 +215,20 @@ pub fn prepare(lakes: Lakes<'_>, symbols: &[String], cutoff_ns: i64) -> Batch {
         peers,
         flows: Err("not read".to_string()),
         filer_ids: HashMap::new(),
+        listed_names: match &references {
+            Ok(by) => crate::news_relevance::ListedNames::from_references(
+                by.values().flatten(),
+                cutoff_ns,
+            ),
+            Err(_) => crate::news_relevance::ListedNames::default(),
+        },
         decisions: Ok(HashMap::new()),
         histories: HashMap::new(),
         opinions: consensus::read_batch(lakes.analysis, &symbols)
             .map_err(|_| "provider_cache kis opinions 읽기 실패(LakeReadError)".to_string()),
-        news_counts: crate::screen_sources::read_news_counts(
-            lakes.features,
-            crate::screen_inputs::Clock {
-                as_of: day,
-                cutoff_ns,
-                now_ns: cutoff_ns,
-            },
-        )
-        .map_err(|_| "features scrin_news 읽기 실패(LakeReadError)".to_string()),
         dart: Ok(disclosures::Lists::default()),
         references,
         periods: Ok(HashMap::new()),
-        kosdaq: crate::compute::index_cache_closes(&lakes.state.join("kosdaq_index_history.json"))
-            .into_iter()
-            .filter(|(d, _)| *d <= day)
-            .collect(),
         links,
     };
     // The filers' codes (statements) and the class shares of each common (the preferred spread).
@@ -300,7 +293,7 @@ pub fn prepare(lakes: Lakes<'_>, symbols: &[String], cutoff_ns: i64) -> Batch {
         stock_domain::market::MarketId::Kr,
         &price::KR_VENUE,
         &lanes,
-        &[price::KOSPI],
+        &[price::KOSPI, price::KOSDAQ],
         cutoff_ns,
         price::MAX_BARS,
     )
@@ -549,7 +542,7 @@ pub fn assemble_with(lakes: Lakes<'_>, request: &Request, batch: &Batch) -> Resu
         business::SOURCE,
     );
     let (news_evidence, news_activity) = settle(
-        news::load(lakes, request, batch, &filer),
+        news::load(lakes, request, &filer, &batch.listed_names),
         "news",
         news::SOURCE,
     );

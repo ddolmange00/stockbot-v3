@@ -815,12 +815,14 @@ pub enum NewsEntry {
 
 /// What `row` adds at `cutoff_ns` — the screen's and the company analysis's one rule: a row
 /// received by the cutoff; a read when complete (`OK` · `EMPTY`), an item when published by the
-/// cutoff (its `tz` day, its headline read in `lang`); nothing else.
+/// cutoff (its `tz` day, its headline read in `lang`) and, under `relevance` (KR), about the
+/// company its search asked ([`crate::news_relevance`]); nothing else.
 pub fn news_entry(
     row: &crate::company_news::NewsRow,
     tz: chrono_tz::Tz,
     lang: crate::news_tone::Lang,
     cutoff_ns: i64,
+    relevance: Option<&mut crate::news_relevance::Relevance<'_>>,
 ) -> Option<NewsEntry> {
     if row.available_at_ns > cutoff_ns {
         return None;
@@ -844,6 +846,9 @@ pub fn news_entry(
         .filter(|ns| *ns <= cutoff_ns)
         .and_then(|ns| session_date(tz, ns))
         .map(date32)?;
+    if relevance.is_some_and(|rule| !rule.kept(row)) {
+        return None;
+    }
     Some(NewsEntry::Item {
         day,
         tone: crate::news_tone::tone(lang, row.headline.as_deref().unwrap_or_default()),
@@ -859,12 +864,18 @@ pub struct NewsBook {
     pub rows: usize,
 }
 
-/// The `company_news.v1` rows of `market` covering the news window at the as-of date.
+/// The `company_news.v1` rows of `market` covering the news window at the as-of date — KR items
+/// only when about the company searched, by the listed `names` ([`crate::news_relevance`]).
 ///
 /// # Errors
 ///
 /// An unreadable partition.
-pub fn read_news(analysis: &Path, market: MarketId, clock: Clock) -> Result<NewsBook> {
+pub fn read_news(
+    analysis: &Path,
+    market: MarketId,
+    clock: Clock,
+    names: &crate::news_relevance::ListedNames,
+) -> Result<NewsBook> {
     use crate::story_inputs::{NEWS_BASE_DAYS, NEWS_MAX_GAP_DAYS, NEWS_RECENT_DAYS};
     let tz = market_tz(market.code())?;
     let lang = crate::news_tone::Lang::of_market(market.code())
@@ -877,10 +888,12 @@ pub fn read_news(analysis: &Path, market: MarketId, clock: Clock) -> Result<News
             months.insert(month_of(ns)?);
         }
     }
+    let mut relevance =
+        (market == MarketId::Kr).then(|| crate::news_relevance::Relevance::new(names));
     for month in months {
         for row in crate::company_news::read_market_month(analysis, market.code(), &month)? {
             out.rows += 1;
-            if let Some(entry) = news_entry(&row, tz, lang, clock.cutoff_ns) {
+            if let Some(entry) = news_entry(&row, tz, lang, clock.cutoff_ns, relevance.as_mut()) {
                 out.by_ticker.entry(row.ticker).or_default().push(entry);
             }
         }
@@ -1256,106 +1269,20 @@ pub fn read_form4(analysis: &Path, clock: Clock) -> Result<Option<Form4Trades>> 
     Ok(any.then_some(out))
 }
 
-// ── KR news daily counts (`scrin_news`) ─────────────────────────────────────
+// ── KR news: the days a run holds ──────────────────────────────────────────
 
-/// The KR news daily counts' set: rows per instrument × day (`ts_ns` = the day's Seoul start) —
-/// `scrin_news__items` = the items published that day as the run that first counted it held them,
-/// `scrin_news__good` · `__bad` · `__neutral` = those items' headlines by tone
-/// ([`crate::news_tone`]) and `__tone_rule` the tone rule that read them
-/// ([`crate::news_tone::RULE_CODE`]) (FLOW-1018 §1-3 news; the Naver terms keep only these counts
-/// past 21 days — 정민님 2026-10-18 저녁 ②: the tone, not the count alone).
-pub const SET_NEWS: &str = "scrin_news";
-/// The count's feature.
-pub const NEWS_ITEMS: &str = "scrin_news__items";
-/// The 호재 headlines of the day.
-pub const NEWS_GOOD: &str = "scrin_news__good";
-/// The 악재 headlines of the day.
-pub const NEWS_BAD: &str = "scrin_news__bad";
-/// The 중립 headlines of the day.
-pub const NEWS_NEUTRAL: &str = "scrin_news__neutral";
-/// The tone rule that read the day's headlines.
-pub const NEWS_TONE_RULE: &str = "scrin_news__tone_rule";
 /// Days of items a run counts back from the newest read (as-of day included): the days every
 /// prune so far left whole — the Naver Search API's 21 days
 /// (`docs/research/2026-10-18-source-terms-addendum.md` K1, [`crate::company_news::KR_KEEP_DAYS`])
 /// less the job interval the prune and the pass judge ahead
 /// ([`crate::company_news::KR_PRUNE_INTERVAL_NS`]), so a day whose items the prune began to delete
-/// is never counted from the ones still held (lead 2026-10-18: 20).
+/// is never counted from the ones still held (lead 2026-10-18: 20). Nothing counted from a KR item
+/// is stored (G2-T4 2026-10-19, K1 2.3: derived works too): every run counts the held items, and the
+/// story's and `news_activity`'s windows sit inside these days
+/// ([`crate::story_inputs::NEWS_BASE_DAYS`]).
 pub const NAVER_ITEM_DAYS: i32 = (crate::company_news::KR_KEEP_DAYS
     - crate::company_news::KR_PRUNE_INTERVAL_NS / 86_400_000_000_000)
     as i32;
-
-/// One stored KR news day ([`SET_NEWS`]): each feature as the first committed row of it states it
-/// (`None` = no row of it).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct StoredNewsDay {
-    /// `scrin_news__items`.
-    pub items: Option<i64>,
-    /// `scrin_news__good`.
-    pub good: Option<i64>,
-    /// `scrin_news__bad`.
-    pub bad: Option<i64>,
-    /// `scrin_news__neutral`.
-    pub neutral: Option<i64>,
-    /// `scrin_news__tone_rule`.
-    pub tone_rule: Option<i64>,
-}
-
-impl StoredNewsDay {
-    /// The day's headlines by tone, when all three counts are stored.
-    pub fn tone(&self) -> Option<crate::news_tone::ToneCounts> {
-        Some(crate::news_tone::ToneCounts {
-            good: self.good?,
-            bad: self.bad?,
-            neutral: self.neutral?,
-        })
-    }
-}
-
-/// The committed KR news days by symbol-master id and day.
-pub type NewsCounts = HashMap<String, BTreeMap<i32, StoredNewsDay>>;
-
-/// The committed KR news days covering the news window at the as-of date: symbol-master id →
-/// day → what is stored of it, admitted by the cutoff.
-///
-/// # Errors
-///
-/// An unreadable partition.
-pub fn read_news_counts(features: &Path, clock: Clock) -> Result<NewsCounts> {
-    let tz = market_tz("KR")?;
-    let from = crate::story_inputs::news_window_start(clock.as_of);
-    let mut out: NewsCounts = HashMap::new();
-    for month in feature_months(MarketId::Kr, from, clock.as_of)? {
-        let partition = instrument_features_segment(MarketId::Kr, SET_NEWS, &month);
-        let Some((_, batches)) = read_committed(features, FEATURES_DATASET, &partition)? else {
-            continue;
-        };
-        for row in feature_rows(&batches).map_err(|e| invalid(format!("{SET_NEWS}: {e}")))? {
-            let field: fn(&mut StoredNewsDay) -> &mut Option<i64> = match row.feature_id {
-                NEWS_ITEMS => |d| &mut d.items,
-                NEWS_GOOD => |d| &mut d.good,
-                NEWS_BAD => |d| &mut d.bad,
-                NEWS_NEUTRAL => |d| &mut d.neutral,
-                NEWS_TONE_RULE => |d| &mut d.tone_rule,
-                _ => continue,
-            };
-            if row.available_at_ns > clock.cutoff_ns {
-                continue;
-            }
-            let (Some(day), Some(value)) = (session_date(tz, row.ts_ns).map(date32), row.value_raw)
-            else {
-                continue;
-            };
-            let stored = out
-                .entry(row.instrument_id.to_string())
-                .or_default()
-                .entry(day)
-                .or_default();
-            field(stored).get_or_insert(value);
-        }
-    }
-    Ok(out)
-}
 
 #[cfg(test)]
 mod tests {

@@ -3,9 +3,10 @@
 //! day over the story's two news windows, KR and US by one function (the contract:
 //! `stockbot/shared/contracts/company_analysis.py` `NewsActivity`).
 //!
-//! * The days: the caller's counted days — items and, when known, their headlines by tone (KR: the
-//!   stored `scrin_news` days and the held items' fresh days, `crate::screen_inputs::kr_news_days`;
-//!   US: the items of the covered days). The windows are the story's news windows:
+//! * The days: the caller's counted days — items and their headlines by tone, from the held
+//!   items of the covered days (`crate::screen_inputs::news_days`; KR: the
+//!   [`crate::screen_sources::NAVER_ITEM_DAYS`] whole days held, nothing stored). The windows are
+//!   the story's news windows:
 //!   the [`NEWS_RECENT_DAYS`] completed days before the newest read (`recent_*`) and the
 //!   [`NEWS_BASE_DAYS`] before them (`base_*`), each read on its own
 //!   ([`crate::story_inputs::news_windows`]) — the tone the story's `ns_good_*` · `ns_bad_*` ·
@@ -186,7 +187,7 @@ mod tests {
     use super::*;
     use crate::news_tone::{Lang, classify};
 
-    /// 63 counted days with their tones, the recent three mostly bad: the verdict is BAD, the
+    /// 18 counted days with their tones, the recent three mostly bad: the verdict is BAD, the
     /// window and the counts are the story's, the items newest first with their terms.
     #[test]
     fn the_activity_is_the_story_windows_by_tone() {
@@ -233,7 +234,7 @@ mod tests {
             Some(as_of),
             as_of,
             items,
-            &["scrin_news", "company_news"],
+            &["company_news"],
             "kr_news_activity_",
         );
         let d = a.payload.as_dict().expect("dict");
@@ -241,8 +242,13 @@ mod tests {
         assert_eq!(d.get("recent_items"), Some(&PyValue::Int(3)));
         assert_eq!(d.get("recent_bad"), Some(&PyValue::Int(2)));
         assert_eq!(d.get("recent_neutral"), Some(&PyValue::Int(1)));
-        assert_eq!(d.get("base_items"), Some(&PyValue::Int(60)));
-        assert_eq!(d.get("base_neutral"), Some(&PyValue::Int(60)));
+        assert_eq!(d.get("base_items"), Some(&PyValue::Int(15)));
+        assert_eq!(d.get("base_neutral"), Some(&PyValue::Int(15)));
+        assert_eq!(d.get("base_days"), Some(&PyValue::Int(15)));
+        assert_eq!(
+            d.get("window_start"),
+            Some(&PyValue::Str(date_label(as_of - 18)))
+        );
         assert_eq!(d.get("blank_reason"), Some(&PyValue::Null));
         assert!(d.get("burst").is_none() && d.get("burst_ratio").is_none());
         let listed = d.get("items").and_then(PyValue::as_list).expect("items");
@@ -257,7 +263,8 @@ mod tests {
         assert!((a.coverage - 1.0).abs() < 1e-12);
     }
 
-    /// Days counted before the tone was stored: the counts stand, the tone is None with its cause.
+    /// A day counted without its tone (the generic rule; no producer gives one now): the counts
+    /// stand, the tone is None with its cause.
     #[test]
     fn a_count_without_its_tone_states_why() {
         let as_of = 20_000;
@@ -271,7 +278,7 @@ mod tests {
             Some(as_of),
             as_of,
             Vec::new(),
-            &["scrin_news"],
+            &["company_news"],
             "kr_news_activity_",
         );
         let d = a.payload.as_dict().expect("dict");

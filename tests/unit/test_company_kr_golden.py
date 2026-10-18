@@ -82,7 +82,11 @@ def test_the_rust_document_parses_under_the_python_contract() -> None:
     assert analysis.news_activity is not None
     assert analysis.news_activity.tone == "BAD"
     assert (analysis.news_activity.recent_good, analysis.news_activity.recent_bad) == (1, 2)
-    assert [item.tone for item in analysis.news_activity.items] == ["BAD", "BAD", "GOOD"]
+    assert [item.tone for item in analysis.news_activity.items][:3] == ["BAD", "BAD", "GOOD"]
+    # The base window inside the 20 held days (G2-T4 2026-10-19: no count kept past an item's 21 days).
+    assert analysis.news_activity.base_days == 15
+    assert (analysis.news_activity.base_good, analysis.news_activity.base_neutral) == (15, 15)
+    assert analysis.news_activity.sources == ("company_news",)
     assert analysis.valuation is None
     assert analysis.derived_metrics.preferred_spread is not None
     assert analysis.derived_metrics.market_cap is not None

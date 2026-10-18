@@ -64,8 +64,8 @@ pub const CATALYST_FILING: &str = "catalyst_filing";
 pub const NEWS_TONE: &str = "news_tone";
 
 /// The producer's tone rule the item is weighed for (`stock-analysis` `news_tone::RULE_CODE`,
-/// `news-tone.2026-10-18.1`): another rule's counts are not read (`NEWS_TONE_RULE_OTHER`).
-pub const NEWS_TONE_RULE_CODE: i64 = 2_026_101_801;
+/// `news-tone.2026-10-19.1`): another rule's counts are not read (`NEWS_TONE_RULE_OTHER`).
+pub const NEWS_TONE_RULE_CODE: i64 = 2_026_101_901;
 
 /// The net good headlines ([`news_tone_net`]) at which the tone is all good (f 1) — and its
 /// negative all bad (f 0) [U]: two more good than bad headlines in three days.

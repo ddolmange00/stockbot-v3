@@ -5,6 +5,12 @@
         [--runtime-state C:/stock/state --shadow-config C:/stock/deploy/shadow_config.json ...]
         [--surface-bin C:\\stock\\bin\\stock-surface.exe] [--max-calls N]
 
+0. ``stock-analysis prune-news --market KR --mode commit`` **first, every run** (Naver Search API terms K1, lead
+   2026-10-18; G2-T4 2026-10-19): every stored item that would be past 21 days from its publication before the next run
+   (the clock one job interval ahead, ``company_news::KR_PRUNE_INTERVAL_NS`` = this job's day) is deleted from
+   ``company_news.v1`` KR, whenever it was stored (정민님 approved deleting the earlier store, 2026-10-18) — before the
+   scope and the pass, so neither a missing ``stock-surface`` nor a failed scope or pass leaves an item past its days.
+   A missing compute binary is a partial run (logged), never a skipped step.
 1. Scope: ``stock-surface interest-symbols --market KR`` (held, open candidates, analysis and report requests) writes
    ``<data>/state/kr_company_news/scope_KR.txt``; without the ``--runtime-state``/``--shadow-config`` pairs there is no
    such file and the pass reads the stored analyses alone (logged). ``stock-surface kr-company-news`` adds the stored KR
@@ -14,11 +20,6 @@
    in the KR session: a run that starts inside it (08:25~15:40 KST) reads nothing, and a pass starts no request past
    the next 08:25 KST (``--deadline-ns``).
 
-3. ``stock-analysis prune-news --market KR --mode commit`` (Naver Search API terms K1, lead 2026-10-18): every stored
-   item that would be past 21 days from its publication before the next run (the clock one job interval ahead,
-   ``company_news::KR_PRUNE_INTERVAL_NS`` = this job's day) is rewritten out of ``company_news.v1`` KR, whenever it was
-   stored (정민님 approved deleting the earlier store, 2026-10-18). It runs after the pass whatever the pass's exit (a
-   failed pass still leaves stored items to age out); a missing compute binary is a partial run, not a skipped step.
 
 The Naver keys (``NAVER_CLIENT_ID`` · ``NAVER_CLIENT_SECRET``) are read by name from the producer env file by the binary —
 this job never reads them. Recommended slot: daily 16:10 KST (the trading day's news, after the close).
@@ -73,6 +74,18 @@ def prune(args: argparse.Namespace, data_root: Path, step, log) -> int:
     return step(command, "prune", log)
 
 
+def outcome(pruned: int, fetched: int | None = None, early: int | None = None) -> int:
+    """The job's exit from the prune's and the pass's (``early`` = the exit of a run that stopped before the pass): a
+    usage or write failure of either first, then the early stop, then OK only when both ran clean."""
+    if pruned == 1 or fetched == 1:
+        return rd.EXIT_USAGE
+    if pruned in {2, 3} or fetched == 3:
+        return rd.EXIT_WRITE
+    if early is not None:
+        return early
+    return rd.EXIT_OK if fetched == 0 and pruned == 0 else rd.EXIT_PARTIAL
+
+
 def in_session(now: datetime) -> bool:
     """Whether ``now`` falls in the KR session the analysis lake takes no writes in."""
     local = now.astimezone(KST)
@@ -125,11 +138,12 @@ def main(argv: list[str] | None = None, *, clock=None, step=run_step) -> int:
     started = clock()
     log = rd.JobLog(data_root, JOB, MARKET, started)
     if in_session(started):
-        log("KR 장중(08:25~15:40 KST) — 분석 lake 쓰기 금지, 받지 않고 끝낸다")
+        log("KR 장중(08:25~15:40 KST) — 분석 lake 쓰기 금지, 정리·수집 없이 끝낸다")
         return rd.EXIT_OK
+    pruned = prune(args, data_root, step, log)
     if not Path(args.surface_bin).is_file():
         log(f"실행 파일 없음(surface): {args.surface_bin} — 배포 전에는 받지 않는다")
-        return rd.EXIT_SOURCE
+        return outcome(pruned, early=rd.EXIT_SOURCE)
     symbols_file: Path | None = None
     if args.runtime_state:
         scope_dir = data_root / "state" / JOB
@@ -144,7 +158,7 @@ def main(argv: list[str] | None = None, *, clock=None, step=run_step) -> int:
         code = step(command, "scope", log)
         if code != 0:
             log("관심 종목 범위를 읽지 못했다 — 지난 범위 파일로 받지 않고 끝낸다")
-            return rd.EXIT_USAGE if code == 64 else rd.EXIT_SOURCE
+            return outcome(pruned, early=rd.EXIT_USAGE if code == 64 else rd.EXIT_SOURCE)
     else:
         log(
             "관심 종목 범위 없음(--runtime-state/--shadow-config 미지정) — 저장된 KR 분석 종목만 읽는다"
@@ -157,12 +171,7 @@ def main(argv: list[str] | None = None, *, clock=None, step=run_step) -> int:
     if args.max_calls:
         command += ["--max-calls", str(args.max_calls)]
     fetched = step(command, "fetch", log)
-    pruned = prune(args, data_root, step, log)
-    if fetched == 1 or pruned == 1:
-        return rd.EXIT_USAGE
-    if fetched == 3 or pruned in {2, 3}:
-        return rd.EXIT_WRITE
-    return rd.EXIT_OK if fetched == 0 and pruned == 0 else rd.EXIT_PARTIAL
+    return outcome(pruned, fetched)
 
 
 if __name__ == "__main__":

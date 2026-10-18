@@ -11754,6 +11754,148 @@
    }
   },
   {
+   "name": "rec_null_with_reason",
+   "base": "dart_cash_derivation",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/consensus/recommendations",
+     "value": [
+      {
+       "period": "2026-07-01",
+       "strong_buy": 1,
+       "buy": 2,
+       "hold": 0,
+       "sell": null,
+       "strong_sell": 0,
+       "blank_reason": "원문에 sell 카운트가 없음"
+      }
+     ]
+    }
+   ],
+   "refusal": null
+  },
+  {
+   "name": "rec_absent_with_reason",
+   "base": "dart_cash_derivation",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/consensus/recommendations",
+     "value": [
+      {
+       "period": "2026-07-01",
+       "strong_buy": 1,
+       "buy": 2,
+       "sell": 0,
+       "strong_sell": 0,
+       "blank_reason": "원문에 hold 없음"
+      }
+     ]
+    }
+   ],
+   "refusal": null
+  },
+  {
+   "name": "rec_null_without_reason",
+   "base": "dart_cash_derivation",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/consensus/recommendations",
+     "value": [
+      {
+       "period": "2026-07-01",
+       "strong_buy": 1,
+       "buy": 2,
+       "hold": 0,
+       "sell": null,
+       "strong_sell": 0
+      }
+     ]
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "recommendation counts left null need a blank_reason"
+   }
+  },
+  {
+   "name": "rec_reason_without_null",
+   "base": "dart_cash_derivation",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/consensus/recommendations",
+     "value": [
+      {
+       "period": "2026-07-01",
+       "strong_buy": 1,
+       "buy": 2,
+       "hold": 0,
+       "sell": 0,
+       "strong_sell": 0,
+       "blank_reason": "x"
+      }
+     ]
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "recommendation blank_reason requires a null count"
+   }
+  },
+  {
+   "name": "rec_reason_blank",
+   "base": "dart_cash_derivation",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/consensus/recommendations",
+     "value": [
+      {
+       "period": "2026-07-01",
+       "strong_buy": 1,
+       "buy": 2,
+       "hold": 0,
+       "sell": null,
+       "strong_sell": 0,
+       "blank_reason": " "
+      }
+     ]
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "recommendation blank_reason must be a non-empty string"
+   }
+  },
+  {
+   "name": "rec_reason_number",
+   "base": "dart_cash_derivation",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/consensus/recommendations",
+     "value": [
+      {
+       "period": "2026-07-01",
+       "strong_buy": 1,
+       "buy": 2,
+       "hold": 0,
+       "sell": null,
+       "strong_sell": 0,
+       "blank_reason": 3
+      }
+     ]
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "recommendation blank_reason must be a non-empty string"
+   }
+  },
+  {
    "name": "cons_unpinned",
    "base": "dart_cash_derivation",
    "edits": [

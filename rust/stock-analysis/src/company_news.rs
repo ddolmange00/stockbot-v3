@@ -22,9 +22,11 @@
 //!
 //! # KR (Naver)
 //!
-//! * `ITEM` rows are the search's raw items — no relevance filter here: the company analysis's
-//!   news builder applies the retired Python's relevance and date rules over them, so the rule
-//!   stays in one place and is reproducible at any cutoff. Kept as Naver sent them: `headline` =
+//! * `ITEM` rows are the search's raw items — no relevance filter here: every reader applies the
+//!   retired Python's relevance rule over them when it reads ([`crate::news_relevance`] through
+//!   [`crate::screen_sources::news_entry`] — the screen, the company analysis, the desk's alert
+//!   feed), so the rule stays in one place and is reproducible at any cutoff. Kept as Naver sent
+//!   them: `headline` =
 //!   the title with its `<b>` highlights and entities, `summary` = the description, `url` =
 //!   `originallink`, else `link` (the Python's rule), `published_at_ns` = the `pubDate` (an item
 //!   without a parseable dated `pubDate` is no item, as the Python skipped it). `name_queried` =
@@ -45,8 +47,9 @@
 //!   and, the lake's reader grace after its last write, collects in the same run every older
 //!   generation that still held them (module doc of [`prune`]). An item published within the
 //!   window cannot have been stored longer than it.
-//!   No document holds an item's text: the company analysis reads counts only (`scrin_news`), the
-//!   desk reads the titles from here at view time.
+//!   No document holds an item's text, and no count or tone of it outlives it (K1 2.3, G2-T4
+//!   2026-10-19): the screen and the company analysis count the held items each run, the desk reads
+//!   the titles from here at view time.
 //!
 //! # Both
 //!
@@ -126,6 +129,21 @@ const DAY_NS: i64 = 86_400_000_000_000;
 /// [`commit`] never stores and [`prune`] deletes.
 pub fn kr_due(row: &NewsRow, at_ns: i64) -> bool {
     kr_expired(row, at_ns.saturating_add(KR_PRUNE_INTERVAL_NS))
+}
+
+/// Whether `row` is a KR read whose derived cells may not be held at `at_ns`: received more than
+/// [`KR_KEEP_DAYS`] before the next prune ([`kr_due`]'s clock) and still stating `items` (the number
+/// of Naver items it listed) or `window_from` (the day after its oldest listed item) — K1 2.3,
+/// derived works too (lead 2026-10-19). The row itself stays: its day, status and the name asked
+/// are the collector's own record.
+pub fn kr_read_due(row: &NewsRow, at_ns: i64) -> bool {
+    row.market == KR
+        && row.is_read()
+        && (row.items.is_some() || row.window_from.is_some())
+        && row.available_at_ns
+            < at_ns
+                .saturating_add(KR_PRUNE_INTERVAL_NS)
+                .saturating_sub(KR_KEEP_DAYS * DAY_NS)
 }
 
 /// Whether `row` is a KR item published more than [`KR_KEEP_DAYS`] days before `at_ns` (a reader's
@@ -758,6 +776,9 @@ pub struct PruneReport {
     pub partitions: usize,
     /// Items past the window found.
     pub expired: usize,
+    /// Reads past the window whose `items` and `window_from` were (`write`) or are to be blanked
+    /// ([`kr_read_due`]).
+    pub reads_blanked: usize,
     /// Partitions rewritten without them (`write`) or to rewrite (dry run).
     pub rewritten: Vec<String>,
     /// Partitions whose every row was past the window, retired under the terms (`write`) or to
@@ -798,8 +819,9 @@ fn kr_months(lake: &Path) -> Result<Vec<String>> {
 /// Rewrites every KR partition without its items due at `now_ns` ([`kr_due`]: past
 /// [`KR_KEEP_DAYS`] days from their publication at `now_ns` + [`KR_PRUNE_INTERVAL_NS`], the next
 /// run's clock — module doc) when `write`, else only counts them; every item stored, whenever it
-/// was (정민님 approved deleting the earlier store, 2026-10-18). Read rows stay (counts and the name
-/// asked, no article text).
+/// was (정민님 approved deleting the earlier store, 2026-10-18). Read rows stay, their derived cells
+/// (`items`, `window_from`) blanked once due ([`kr_read_due`], lead 2026-10-19) — the day, the
+/// status and the name asked remain, no article text.
 ///
 /// A partition every row of which is past the window — a bucket's items of a month the next
 /// month's reads listed, no read of that bucket falling in the month itself (the collector's
@@ -852,9 +874,22 @@ pub fn prune(
             };
             report.partitions += 1;
             let before = rows.len();
-            let kept: Vec<NewsRow> = rows.into_iter().filter(|r| !prunable(r)).collect();
+            let mut blanked = 0;
+            let kept: Vec<NewsRow> = rows
+                .into_iter()
+                .filter(|r| !prunable(r))
+                .map(|mut r| {
+                    if kr_read_due(&r, now_ns) {
+                        r.items = None;
+                        r.window_from = None;
+                        blanked += 1;
+                    }
+                    r
+                })
+                .collect();
             let expired = before - kept.len();
             report.expired += expired;
+            report.reads_blanked += blanked;
             if expired > 0 && kept.is_empty() {
                 report.retired.push(name.clone());
                 if write {
@@ -875,7 +910,7 @@ pub fn prune(
                 held.push((name, true));
                 continue;
             }
-            if expired > 0 {
+            if expired > 0 || blanked > 0 {
                 report.rewritten.push(name.clone());
                 if write {
                     let commit = commit_one(

@@ -452,3 +452,58 @@ fn the_prune_judges_a_job_interval_ahead() {
     assert!(commit(lake, vec![again]).expect("commit").is_empty());
     assert!(items().is_empty());
 }
+
+/// A read past the 21 days keeps its row — day, status, the name asked — with its derived cells
+/// blanked (`items`, `window_from`: K1 2.3, lead 2026-10-19); a fresh read is left as it is; the
+/// partition is rewritten, never retired for it.
+#[test]
+fn a_read_past_the_window_keeps_its_row_without_its_derived_cells() {
+    let dir = temp("reads");
+    let lake = dir.0.as_path();
+    let ticker = "005930";
+    let old_at = at(2026, 9, 2);
+    let fresh_at = at(2026, 9, 28);
+    let mut old = naver_read_row(
+        ticker,
+        Some("KR-000000335"),
+        Some("삼성전자"),
+        utc(old_at).date_naive(),
+        Some(100),
+        OK,
+        old_at,
+        old_at,
+    );
+    old.window_from = Some(stock_analysis::time::date32(utc(old_at).date_naive()));
+    let fresh = naver_read_row(
+        ticker,
+        Some("KR-000000335"),
+        Some("삼성전자"),
+        utc(fresh_at).date_naive(),
+        Some(7),
+        OK,
+        fresh_at,
+        fresh_at,
+    );
+    commit(lake, vec![old, fresh]).expect("commit");
+    let bucket = stock_analysis::statements::bucket_of(ticker);
+    let dry = prune(lake, at(2026, 10, 1), false, &mut settle).expect("dry");
+    assert_eq!((dry.reads_blanked, dry.expired), (1, 0));
+    let done = prune(lake, at(2026, 10, 1), true, &mut settle).expect("prune");
+    assert_eq!(done.reads_blanked, 1);
+    assert!(done.retired.is_empty());
+    assert_eq!(done.rewritten, vec![partition(KR, "2026-09", bucket)]);
+    let rows = read_partition(lake, KR, "2026-09", bucket).expect("read");
+    let read_of = |day: chrono::NaiveDate| {
+        rows.iter()
+            .find(|r| r.item_key == stock_analysis::company_news::read_key(day))
+            .expect("the read")
+    };
+    let old = read_of(utc(old_at).date_naive());
+    assert_eq!((old.items, old.window_from), (None, None));
+    assert_eq!(old.status.as_deref(), Some(OK));
+    assert_eq!(old.name_queried.as_deref(), Some("삼성전자"));
+    assert_eq!(read_of(utc(fresh_at).date_naive()).items, Some(7));
+    // Done is done: nothing left to blank.
+    let again = prune(lake, at(2026, 10, 1), true, &mut settle).expect("again");
+    assert_eq!(again.reads_blanked, 0);
+}

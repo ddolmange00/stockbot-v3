@@ -174,8 +174,8 @@ use std::time::Instant;
 
 use stock_analysis::bars::{apply_regular_volume, load_d1};
 use stock_analysis::compute::{
-    self, Inputs, commit_outputs, context_lanes, index_cache_closes, lake_benchmark, lake_closes,
-    read_periods, read_references, reference_months,
+    self, Inputs, commit_outputs, context_lanes, lake_benchmark, lake_closes, read_periods,
+    read_references, reference_months,
 };
 use stock_analysis::ingest::{ingest_periods, ingest_reference};
 use stock_analysis::read::{Snapshot, merge_deep};
@@ -546,13 +546,9 @@ fn compute_market(args: &Args) -> Result<(), (u8, String)> {
     log_sessions(&bars.sessions);
     let lake = args.lake();
     let benchmark = lake_closes(&bars, tz, lake_benchmark(market));
+    // A KOSDAQ name's benchmark: the lake's KOSDAQ composite lane, read with the bars.
     let benchmark_kosdaq = if market == "KR" {
-        index_cache_closes(
-            &args
-                .data_root
-                .join("state")
-                .join("kosdaq_index_history.json"),
-        )
+        lake_closes(&bars, tz, compute::KR_KOSDAQ_LANE)
     } else {
         BTreeMap::new()
     };
@@ -3231,12 +3227,13 @@ fn prune_news(args: &Args) -> Result<(), (u8, String)> {
     let collected: usize = report.collected.iter().map(|(_, g)| g.len()).sum();
     let kept: usize = report.kept_for_readers.iter().map(|(_, g)| g.len()).sum();
     log(&format!(
-        "prune-news KR: {} partitions, {} items past {} days, {} to rewrite ({written} written), \
-         {} retired under the terms, {collected} generations collected, {kept} left in the reader \
-         grace (a commit during the wait), {} gc errors",
+        "prune-news KR: {} partitions, {} items past {} days, {} reads blanked, {} to rewrite \
+         ({written} written), {} retired under the terms, {collected} generations collected, \
+         {kept} left in the reader grace (a commit during the wait), {} gc errors",
         report.partitions,
         report.expired,
         stock_analysis::company_news::KR_KEEP_DAYS,
+        report.reads_blanked,
         report.rewritten.len(),
         report.retired.len(),
         report.gc_errors.len(),
@@ -3257,6 +3254,7 @@ fn prune_news(args: &Args) -> Result<(), (u8, String)> {
     if let Some(path) = &args.json_out {
         let doc = serde_json::json!({
             "mode": args.mode, "partitions": report.partitions, "expired": report.expired,
+            "reads_blanked": report.reads_blanked,
             "rewritten": report.rewritten, "retired": report.retired, "written": written,
             "collected_at_ns": report.collected_at_ns, "collected": report.collected,
             "kept_for_readers": report.kept_for_readers, "gc_errors": report.gc_errors,
