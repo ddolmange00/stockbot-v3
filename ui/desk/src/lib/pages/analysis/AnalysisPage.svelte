@@ -796,7 +796,7 @@
 
       <aside class="rail-col">
         <div class="rail-in">
-          <AnalysisRail market={mkt} {symbol} {live} bot={bot.state.env} {activeSlot} />
+          <AnalysisRail market={mkt} {symbol} {live} bot={bot.state.env} {activeSlot} levels={botLevels} price={liveQuote?.price ?? lastBar?.close ?? null} />
         </div>
       </aside>
     </div>

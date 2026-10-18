@@ -1,6 +1,8 @@
 <script lang="ts">
   /**
-   * 오른쪽 레일(2026-10-14 개편, D2 C안) — 첫 화면에서 차트 옆, 아래로 내려 읽는 동안에도 고정: 호가·체결 · 봇 · 내 포지션.
+   * 오른쪽 레일(2026-10-14 개편, D2 C안) — 첫 화면에서 차트 옆, 아래로 내려 읽는 동안에도 고정: 호가·체결 · 시나리오 · 관리
+   * (정민님 10-19 변경 3: 한 사실은 한 곳 — 시나리오 = 가격 사다리 + 상태 한 줄, 관리 = 보유 로트의 관리 칸. 손절선 · 수량 · 손익 ·
+   * 걸린 매도는 주문 상자의 보유 칸과 차트의 수량 이름표 선이 보이므로 레일에 다시 두지 않는다. 주문은 주문 상자 하나).
    * 장중에 실적·공시를 읽으면서 호가와 봇 상태를 계속 본다(토스증권의 차트|호가 이웃 배치를 문서형 화면에 옮긴 것).
    * 값은 서버 그대로: 호가 = 수집기 값(`/ws/v1` live.quote) + 서버 세션 판정, 봇 = `ui.runtime_instrument.v1`(러너 카드·보유),
    * 봇 칸은 한 줄씩(시나리오 칸 · 후보 상태 · 진입 상태) — 카드 전부와 [시나리오 보기](분석용 요청)는 '봇 판단' 절(정본 한 곳).
@@ -13,10 +15,12 @@
   import { overlays } from '../../../shell/overlay.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
   import Term from '../../../widgets/Term.svelte';
+  import type { Level } from '../CandleChart.svelte';
+  import ManagementLines from '../ManagementLines.svelte';
   import OrderBookPanel from '../OrderBookPanel.svelte';
   import { analysisPath } from '../../../nav';
   import { router } from '../../../router.svelte';
-  import { priceText } from '../view';
+  import RailLadder from './RailLadder.svelte';
 
   let {
     market,
@@ -25,6 +29,8 @@
     bot,
     activeSlot = null,
     unfollowed = null,
+    levels = [],
+    price = null,
   }: {
     market: 'KR' | 'US';
     symbol: string;
@@ -34,11 +40,16 @@
     activeSlot?: string | null;
     /** 보유 중인데 공시가 '자동 청산 없는 동결'로 분류됐으면 그 공시 한 줄(제목·접수일) — 없으면 null. */
     unfollowed?: { title: string; filed_on: string | null } | null;
+    /** 차트에 그린 러너 · 보유 · 매도 자리 선(`levelsOf`) — 사다리. */
+    levels?: readonly Level[];
+    /** 지금 가격(수집기 실시간, 없으면 마지막 일봉 종가) — 사다리의 표지. */
+    price?: string | null;
   } = $props();
 
   const b = $derived(bot?.data ?? null);
-  const cards = $derived(b?.scenario_cards ?? []);
+  const first = $derived(b?.scenario_cards[0] ?? null);
   const held = $derived((b?.positions ?? []).filter((p) => p.held !== false && Number(p.qty) > 0));
+  const heldQty = $derived(held.reduce((n, p) => n + Number(p.qty), 0));
   const qty = new Intl.NumberFormat('ko-KR');
 
   function openPosition(e: Event, id: string) {
@@ -46,7 +57,7 @@
   }
 </script>
 
-<div class="rail" aria-label="호가 · 봇 · 내 포지션">
+<div class="rail" aria-label="호가 · 시나리오 · 관리">
   {#if unfollowed && held.length}
     <div class="blk alert" role="status">
       <h2>보유 종목 동결 — 자동 청산 없음</h2>
@@ -61,44 +72,35 @@
   </div>
 
   <div class="blk">
-    <h2>봇</h2>
+    <h2>시나리오{#if first} <span class="meta">· {first.slot}</span>{/if}</h2>
     {#if b}
+      <RailLadder {levels} {price} />
+      <!-- 상태 한 줄(정민님 10-19 변경 3) — 카드 전부 · 다음 조건 · 판정은 '봇 판단' 절 한 곳. -->
       {#if b.tracked === false}
         <p class="line" use:tip={b.tracked_blank_reason}>러너 유니버스 밖 — 분석용 계산만</p>
       {:else if b.runtime_source.status !== 'READY'}
         <p class="line" use:tip={b.runtime_source.blank_reason}>러너 {say('runtimeSource', b.runtime_source.status, b.runtime_source.status)}</p>
-      {/if}
-      {#if cards.length}
-        <ul class="sc">
-          {#each cards as card (card.slot)}
-            <li class:active={activeSlot === card.slot}>
-              <b>{card.slot}</b> · <Term domain="candidateState" code={card.candidate.state} />{#if card.candidate.entry_state} · <Term domain="entryState" code={card.candidate.entry_state} />{/if}
-            </li>
-          {/each}
-        </ul>
-        {#if b.scenario_cards_total_count > cards.length}<p class="dim">러너 시나리오 {b.scenario_cards_total_count}건 중 {cards.length}건</p>{/if}
+      {:else if first}
+        <p class="line" class:active={activeSlot === first.slot}>
+          <Term domain="candidateState" code={first.candidate.state} />{#if first.candidate.entry_state} · <Term domain="entryState" code={first.candidate.entry_state} />{/if}{#if b.scenario_cards_total_count > 1} <span class="dim">· 외 {b.scenario_cards_total_count - 1}</span>{/if}
+          <a class="more" href={router.href(analysisPath(market, symbol, 'bot'))}>봇 판단 →</a>
+        </p>
       {:else}
-        <p class="line" use:tip={b.scenario_blank_reason}>러너 시나리오 없음</p>
+        <p class="line" use:tip={b.scenario_blank_reason}>러너 시나리오 없음 <a class="more" href={router.href(analysisPath(market, symbol, 'bot'))}>봇 판단 →</a></p>
       {/if}
-      <a class="more" href={router.href(analysisPath(market, symbol, 'bot'))}>봇 판단 — 계획 · 시나리오 · 기록 →</a>
     {:else}
       <p class="dim">러너 사실 받는 중</p>
     {/if}
   </div>
 
   <div class="blk">
-    <h2>내 포지션</h2>
+    <h2>관리{#if held.length} <span class="meta tnum">· {qty.format(heldQty)}주</span>{/if}</h2>
+    <!-- 손절선 · 수량 · 손익 · 걸린 매도는 주문 상자의 보유 칸과 차트의 수량 이름표 선 — 여기는 관리 칸만(변경 3: 한 사실은 한 곳). -->
     {#if held.length}
-      <ul class="pos">
-        {#each held as p (p.position_id)}
-          <li>
-            <button type="button" class="open" onclick={(e) => openPosition(e, p.position_id)}>
-              <span class="tnum"><b>{qty.format(Number(p.qty))}주</b> · 평단 {priceText(p.avg_price)}</span>
-              <span class="tnum dim">손절 {p.stop ? priceText(p.stop) : '—'}{#if p.mark} · 현재 {priceText(p.mark)}{/if} · <Term domain="positionPhase" code={p.phase} /></span>
-            </button>
-          </li>
-        {/each}
-      </ul>
+      {#each held as p (p.position_id)}
+        <ManagementLines lot={p} label={held.length > 1 ? `계좌 ${p.account_id} · 로트 ${p.lot_id}` : null} />
+        <button type="button" class="more lot" onclick={(e) => openPosition(e, p.position_id)}>로트 자세히 →</button>
+      {/each}
     {:else if b}
       <p class="dim">보유 없음{b.closed_positions ? ` · 지난 보유 ${b.closed_positions}건` : ''}</p>
     {/if}
@@ -151,31 +153,17 @@
     color: var(--ink3);
   }
 
-  .pos {
-    display: grid;
+  .meta {
+    font-weight: 400;
+    color: var(--ink3);
   }
 
-  .sc {
-    display: grid;
-    gap: 2px;
-  }
-
-  .sc li {
-    font-size: var(--fs-13);
-    color: var(--ink2);
-    padding: 2px 4px;
-    border-radius: var(--r-chip);
-    transition: background var(--dur-hover) var(--ease);
-  }
-
-  .sc li.active {
-    background: var(--s2);
+  .line.active {
     color: var(--ink);
   }
 
-  .sc b {
-    color: var(--ink);
-    font-weight: 600;
+  .line .more {
+    margin-left: 8px;
   }
 
   .more {
@@ -185,23 +173,13 @@
     text-underline-offset: 3px;
   }
 
-  .open {
-    display: grid;
-    gap: 2px;
-    width: 100%;
-    padding: 6px 4px;
+  .lot {
+    justify-self: start;
+    min-height: 32px;
     text-align: left;
-    border-bottom: 1px solid var(--line);
-    font-size: var(--fs-13);
-    color: var(--ink);
-    transition: background var(--dur-hover) var(--ease);
   }
 
-  .open:hover {
-    background: var(--s1);
-  }
-
-  .open:focus-visible {
+  .lot:focus-visible {
     outline: 2px solid var(--pt);
     outline-offset: 1px;
   }
