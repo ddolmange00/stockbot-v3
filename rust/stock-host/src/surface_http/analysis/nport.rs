@@ -21,8 +21,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use stock_analysis::nport_models::{
-    self, FUNDS_LIMIT, FundView, Lakes, Measured, Missing, NportIndex, TOP_N, fund_overlap,
-    load_fund_edges, load_fund_view, load_stock_holders,
+    self, BlankReason, FUNDS_LIMIT, FundView, Lakes, Measured, Missing, NportIndex, TOP_N,
+    fund_overlap, load_fund_edges, load_fund_view, load_stock_holders,
 };
 use stock_analysis::nport_sector::load_sector_flow;
 use stock_domain::market::MarketId;
@@ -242,15 +242,18 @@ pub fn read_overlap(store: &Store, pairs: &[(String, String)], now_us: i64) -> A
     let index =
         NportIndex::for_funds(&canonical, &[a_id.as_str(), b_id.as_str()]).map_err(unreadable)?;
     let mut refused: Vec<String> = Vec::new();
-    let mut edges_of = |id: &str, symbol: &str| -> Result<Vec<_>, Refused> {
+    let mut edges_of = |id: &str, symbol: &str| -> Result<(Vec<_>, bool), Refused> {
         if let Some(class) = not_a_fund(&classes(&master, id, at)) {
             refused.push(format!("{symbol}: 심볼 마스터 분류 {class}, 펀드 아님"));
-            return Ok(Vec::new());
+            return Ok((Vec::new(), true));
         }
-        load_fund_edges(&canonical, &index, id, at).map_err(unreadable)
+        Ok((
+            load_fund_edges(&canonical, &index, id, at).map_err(unreadable)?,
+            false,
+        ))
     };
-    let a_edges = edges_of(&a_id, &a.symbol)?;
-    let b_edges = edges_of(&b_id, &b.symbol)?;
+    let (a_edges, a_refused) = edges_of(&a_id, &a.symbol)?;
+    let (b_edges, b_refused) = edges_of(&b_id, &b.symbol)?;
     let tickers = |id: &str| us_ticker(&master, id);
     let mut overlap = fund_overlap(
         &index,
@@ -265,6 +268,14 @@ pub fn read_overlap(store: &Store, pairs: &[(String, String)], now_us: i64) -> A
             missing: "NOT_A_FUND",
             detail: refused.join(" · "),
         };
+        // A side not read has no report or name because it is not a fund, not for want of one.
+        let why = BlankReason::of_missing(&missing);
+        for (side, not_read) in [(&mut overlap.a, a_refused), (&mut overlap.b, b_refused)] {
+            if not_read {
+                side.report_blank_reason = side.report.is_none().then(|| why.clone());
+                side.holder_name_blank_reason = side.holder_name.is_none().then(|| why.clone());
+            }
+        }
         overlap.weighted_overlap_pct = Measured::Missing(missing.clone());
         overlap.count_overlap = Measured::Missing(missing);
     }

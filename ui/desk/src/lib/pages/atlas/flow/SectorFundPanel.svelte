@@ -90,7 +90,7 @@
       <ul class="drivers">
         {#each lastPoint.drivers as d (d.instrument_id)}
           <li>
-            {#if d.ticker}<a href={router.href(analysisPath(market, d.ticker))}>{d.ticker}</a>{:else}<span class="mono" use:tip={'심볼 마스터가 티커를 정하지 못함'}>{d.instrument_id}</span>{/if}
+            {#if d.ticker}<a href={router.href(analysisPath(market, d.ticker))}>{d.ticker}</a>{:else}<span class="mono" use:tip={d.ticker_blank_reason}>{d.instrument_id}</span>{/if}
             <span class="tnum" class:up={d.flow_usd > 0} class:down={d.flow_usd < 0}>{flowText(d.flow_usd)}</span>
             <span class="tnum dim">{d.shares_change > 0 ? '+' : d.shares_change < 0 ? '−' : ''}{Math.abs(d.shares_change).toLocaleString('en-US', { maximumFractionDigits: 0 })}주</span>
           </li>

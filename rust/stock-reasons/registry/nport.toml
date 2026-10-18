@@ -90,6 +90,14 @@ kind = "data_gap"
 severity = "info"
 name_exempt = "N-PORT 읽기 모델의 값 철자(nport_models::MISSING_CODES, 8f 24df1b15d) — 응답에 실려 오는 코드 그대로"
 
+[[reason]]
+code = "NO_COMMON_HOLDINGS"
+ko = "겹치는 보유 0건 — 가중 겹침을 낼 공통 종목이 없음"
+detail = "두 펀드의 최신 보고 매수(Long) 보유에 같은 종목이 하나도 없다 — 개수 겹침은 0 으로 알려진 값"
+kind = "record"
+severity = "info"
+name_exempt = "N-PORT 읽기 모델의 값 철자(nport_models::MISSING_CODES, 리드 2026-10-18 빈 칸 사유) — 응답에 실려 오는 코드 그대로"
+
 # 섹터 모델(§3) — 분기 비교의 빈 원인.
 
 [[reason]]
