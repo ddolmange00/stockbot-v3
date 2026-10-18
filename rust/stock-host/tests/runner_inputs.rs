@@ -2138,3 +2138,66 @@ fn the_d3_filter_is_read_with_the_selection_run() {
             .contains(&D3_FILTER_OPERATING_LOSS.to_string())
     );
 }
+
+// ── the story's measured inputs (`plan/impl/FLOW-1018.md` §1-3, `scrin_story`) ─────
+
+/// FLOW-1018 §1-3 (`story_inputs_are_pit`): a `scrin_story` run is read whole from its admission —
+/// its session, each value, a `MISSING` value's component cause by name (28 =
+/// `ESTIMATE_HISTORY_SHORT`), a field the run has no row of `ROW_ABSENT` — nothing before it is
+/// knowable, and an unresolved ticker says so.
+#[test]
+fn story_inputs_are_pit() {
+    let lake = Lake::new();
+    kr_status::list_tickers(&lake.canonical, &["005930"], kst("2025-01-02", 9, 0));
+    let cutoff = kst("2026-10-07", 6, 0);
+    let run = kst("2026-10-07", 6, 40);
+    let id = stock_analysis::adjust_check::master_lookup(&lake.canonical, MarketId::Kr, "kis")
+        .expect("the master")("005930", cutoff)
+    .expect("listed");
+    let fid = |name: &str| format!("scrin_story__{name}");
+    let rows = vec![
+        OwnedFeature::qty(&id, cutoff, fid("session"), 20_261_006, run, "HEALTHY"),
+        OwnedFeature::stat(&id, cutoff, fid("eg_oi_yoy_pct"), 25.0, run, "HEALTHY"),
+        OwnedFeature::qty(&id, cutoff, fid("eg_turnaround"), 0, run, "HEALTHY"),
+        OwnedFeature::missing(&id, cutoff, fid("es_surprise_pct"), "STAT", run),
+        OwnedFeature::qty(&id, cutoff, fid("es_cause"), 28, run, "HEALTHY"),
+        OwnedFeature::qty(&id, cutoff, fid("cf_count"), 0, run, "HEALTHY"),
+    ];
+    commit_features(
+        &lake.features,
+        rows,
+        |row| {
+            Ok(instrument_features_segment(
+                MarketId::Kr,
+                "scrin_story",
+                &month_of(row.ts_ns)?,
+            ))
+        },
+        "fixture",
+        &["fixture".to_string()],
+        false,
+    )
+    .expect("story rows");
+    let inputs = lake.inputs(kst("2026-10-07", 8, 0));
+    let at = run + FEATURE_ADMISSION_DELAY_NS;
+
+    let read = inputs.story_run(MarketId::Kr, "005930", at).expect("a run");
+    assert_eq!(read.session, date("2026-10-06"));
+    assert_eq!(read.columns["eg_oi_yoy_pct"], Ok(25.0));
+    assert_eq!(read.columns["eg_turnaround"], Ok(0.0));
+    assert_eq!(
+        read.columns["es_surprise_pct"],
+        Err("ESTIMATE_HISTORY_SHORT".to_owned())
+    );
+    assert_eq!(read.columns["cf_count"], Ok(0.0));
+    assert_eq!(read.columns["ns_ratio"], Err("ROW_ABSENT".to_owned()));
+    assert!(
+        !read.columns.contains_key("es_cause") && !read.columns.contains_key("session"),
+        "the cause and anchor rows are no columns"
+    );
+
+    let early = inputs.story_run(MarketId::Kr, "005930", at - 1);
+    assert_eq!(early.map_err(|(code, _)| code), Err("STORY_NOT_KNOWABLE"));
+    let unknown = inputs.story_run(MarketId::Kr, "999999", at);
+    assert_eq!(unknown.map_err(|(code, _)| code), Err("SYMBOL_UNRESOLVED"));
+}
