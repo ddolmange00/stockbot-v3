@@ -113,7 +113,7 @@ fn names_urls_and_the_exhibit_forms() {
     );
     assert!(reads_exhibits("8-K") && reads_exhibits("8-K/A") && reads_exhibits("6-K/A"));
     assert!(!reads_exhibits("10-Q") && !reads_exhibits("DEF 14A"));
-    assert_eq!(partition(320_193, 2026), "market=US/bucket=0193/year=2026");
+    assert_eq!(partition(320_193, 2026), "market=US/bucket=0705/year=2026"); // 320193 mod 1024
     assert_eq!(year_of(d("2025-12-31")), 2025);
     assert_eq!(bucket_of(1_024), 0);
 }

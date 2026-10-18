@@ -1,9 +1,10 @@
 //! `institutional_ownership` — the SEC Form 13F snapshot of the analysis lake
 //! ([`crate::sec_13f::ownership`]) for the CUSIP the fails-to-deliver files print beside the
-//! ticker ([`crate::sec_ftd::symbol_balances`]) — the Python `institutional_ownership_loader`
-//! (PUB:1138-1188) with its first link. Its second link (the CUSIP of the Schedule 13D/G filings
-//! whose subject is the company, when exactly one) waits for the 13D/G collection (contract map §2.6):
-//! until then a ticker with no FTD row has no CUSIP and the section says so.
+//! ticker ([`crate::sec_ftd::symbol_balances`]), else the one CUSIP of the structured Schedule
+//! 13D/G whose subject is the company (`sec_schedule13.v1`) — the Python
+//! `institutional_ownership_loader` (PUB:1138-1188) with both its links.
+
+use std::collections::BTreeSet;
 
 use serde_json::Value;
 
@@ -31,8 +32,14 @@ fn withheld_note(periods: &[String]) -> Option<String> {
     })
 }
 
-/// The section of `request` (module doc).
-pub fn institutional(lakes: super::Lakes<'_>, request: &Request) -> Outcome {
+/// The section of `request` (module doc); `holder_cusips` = the CUSIPs of the structured Schedule
+/// 13D/G whose subject is the company ([`crate::sec_schedule13::subject_cusips`]) — the second link,
+/// taken when the fails-to-deliver files name none and exactly one is stated.
+pub fn institutional(
+    lakes: super::Lakes<'_>,
+    request: &Request,
+    holder_cusips: &BTreeSet<String>,
+) -> Outcome {
     let ftd = symbol_balances(
         lakes.analysis,
         &request.symbol,
@@ -40,42 +47,49 @@ pub fn institutional(lakes: super::Lakes<'_>, request: &Request) -> Outcome {
         FTD_LOOKBACK_DAYS,
         1,
     );
-    let (link_cusip, link, link_member) = match &ftd {
+    let (ftd_link, ftd_reason) = match &ftd {
         Ok(Some(read)) => match &read.cusip {
             Some(found) => (
-                found.cusip.clone(),
-                format!(
-                    "CUSIP {} = SEC FTD 티커 표기({} 결제분){}",
-                    found.cusip,
-                    found.settlement_date,
-                    if found.earlier_cusips.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" · 이전 CUSIP {} 은 쓰지 않음", found.earlier_cusips.join(", "))
-                    }
-                ),
-                Some(read.revision.clone()),
+                Some((
+                    found.cusip.clone(),
+                    format!(
+                        "CUSIP {} = SEC FTD 티커 표기({} 결제분){}",
+                        found.cusip,
+                        found.settlement_date,
+                        if found.earlier_cusips.is_empty() {
+                            String::new()
+                        } else {
+                            format!(
+                                " · 이전 CUSIP {} 은 쓰지 않음",
+                                found.earlier_cusips.join(", ")
+                            )
+                        }
+                    ),
+                    Some(read.revision.clone()),
+                )),
+                "",
             ),
-            None => {
-                return Err(Fail::Unavailable(
-                    "13F 를 종목에 연결할 CUSIP 없음 — SEC FTD 최근 1년에 이 티커 행 없음; Schedule 13D/G \
-                     CUSIP 연결은 13D/G 수집 전(계약 대응표 §2.6)."
-                        .to_string(),
-                ));
-            }
+            None => (None, "SEC FTD 최근 1년에 이 티커 행 없음"),
         },
-        Ok(None) => {
-            return Err(Fail::Unavailable(
-                "13F 를 종목에 연결할 CUSIP 없음 — 컷오프까지 공개된 SEC FTD 반월 파일이 lake 에 없음\
-                 (sec_ftd_balances.v1 — stock-filings sec-ftd); Schedule 13D/G CUSIP 연결은 13D/G 수집 전."
-                    .to_string(),
-            ));
+        Ok(None) => (
+            None,
+            "컷오프까지 공개된 SEC FTD 반월 파일이 lake 에 없음(sec_ftd_balances.v1 — stock-filings sec-ftd)",
+        ),
+        Err(_) => (None, "SEC FTD lake 를 읽지 못함(sec_ftd_balances.v1)"),
+    };
+    let (link_cusip, link, link_member) = match ftd_link {
+        Some(link) => link,
+        None if holder_cusips.len() == 1 => {
+            let cusip = holder_cusips.iter().next().cloned().unwrap_or_default();
+            let link = format!("CUSIP {cusip} = 이 회사가 대상인 Schedule 13D/G");
+            (cusip, link, None)
         }
-        Err(_) => {
-            return Err(Fail::Unavailable(
-                "13F 를 종목에 연결할 CUSIP 없음 — SEC FTD lake 를 읽지 못함(sec_ftd_balances.v1)."
-                    .to_string(),
-            ));
+        None => {
+            return Err(Fail::Unavailable(format!(
+                "13F 를 종목에 연결할 CUSIP 없음 — {ftd_reason}; 이 회사가 대상인 PIT 이전 structured \
+                 Schedule 13D/G 의 CUSIP {}개(하나여야 함).",
+                holder_cusips.len()
+            )));
         }
     };
     let read = ownership(lakes.analysis, &link_cusip, request.cutoff_ns)?;

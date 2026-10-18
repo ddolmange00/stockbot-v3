@@ -12,6 +12,7 @@
 
 pub mod html;
 pub mod inline;
+mod pytables;
 
 use std::collections::HashMap;
 use std::sync::LazyLock;

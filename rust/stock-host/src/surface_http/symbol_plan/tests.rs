@@ -335,6 +335,29 @@ fn assert_sentences(data: &Value) {
             texts.push(item["text"].as_str().unwrap().to_string());
         }
     }
+    // G1 (lead 10-18): the ladder's column notes and refusals, the status reason and the gaps
+    // are sentences too — no version number, no raw code (the package fields hold them).
+    let ladder = &data["ladder"];
+    for t in [
+        &ladder["refusal"]["text"],
+        &ladder["if_active"]["text"],
+        &ladder["if_active"]["refusal"]["text"],
+        &data["status_reason"]["reason"],
+    ]
+    .into_iter()
+    .filter_map(Value::as_str)
+    {
+        texts.push(t.to_string());
+    }
+    for gap in data["gaps"].as_array().into_iter().flatten() {
+        if let Some(t) = gap["reason"].as_str() {
+            texts.push(t.to_string());
+        }
+    }
+    for t in &texts {
+        assert!(!has_version_number(t), "a version number in {t}");
+        assert!(!has_raw_code(t), "a raw code in {t}");
+    }
     for t in &texts {
         assert!(!t.is_empty());
         assert!(!t.contains('§'), "spec number in {t}");
@@ -347,6 +370,54 @@ fn assert_sentences(data: &Value) {
     }
     let n = data["summary"].as_array().unwrap().len();
     assert!((1..=5).contains(&n), "summary has {n} lines");
+}
+
+/// Whether `text` holds a `\d+.\d+.\d+` run (a package version).
+fn has_version_number(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    (0..chars.len()).any(|start| {
+        let mut at = start;
+        for part in 0..3 {
+            let digits = chars[at..]
+                .iter()
+                .take_while(|c| c.is_ascii_digit())
+                .count();
+            if digits == 0 {
+                return false;
+            }
+            at += digits;
+            if part < 2 {
+                if chars.get(at) != Some(&'.') {
+                    return false;
+                }
+                at += 1;
+            }
+        }
+        start == 0 || !chars[start - 1].is_ascii_digit()
+    })
+}
+
+/// Whether `text` holds a `SCREAMING_SNAKE` token (a raw code — `[A-Z]{2,}_[A-Z0-9_]+`).
+fn has_raw_code(text: &str) -> bool {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .any(|token| {
+            let upper = token.chars().take_while(char::is_ascii_uppercase).count();
+            upper >= 2
+                && token[upper..].starts_with('_')
+                && token.len() > upper + 1
+                && token
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        })
+}
+
+#[test]
+fn the_sentence_checks_catch_versions_and_codes() {
+    assert!(has_version_number("지금 판본 1.0.0은"));
+    assert!(has_version_number("(1.12.3)"));
+    assert!(!has_version_number("손익비 1.5 · 0.5 ATR · 10,050원"));
+    assert!(has_raw_code("시나리오 없음(NO_LIVE_DETECTION)"));
+    assert!(!has_raw_code("V1 손절 · X·H · ATR 14 · 1R"));
 }
 
 /// The chart's plan lines are the plan's own values: the trigger, the stop
@@ -1173,12 +1244,19 @@ fn a_candidate_pinned_to_another_version_keeps_its_own_plan() {
     assert_eq!(data["basis"]["coordinates"], "REQUEST_EVALUATION");
     assert_eq!(data["package"]["plan_model"], "X_MODEL");
     assert_eq!(data["stop"]["basis"], "HARD_STOP");
+    // The gap names the other pin in words; the versions themselves sit only in
+    // the package fields (bb58c71dd, the e2e5b7c4e sentence rule).
     assert!(
-        data["gaps"].as_array().unwrap().iter().any(|g| g["field"]
-            == "coordinates"
-            && g["reason"].as_str().unwrap().contains("1.1.0")),
+        data["gaps"].as_array().unwrap().iter().any(
+            |g| g["field"] == "coordinates" && !g["reason"].as_str().unwrap().contains("1.1.0")
+        ),
         "{:#}",
         data["gaps"]
+    );
+    assert!(
+        data["package"].to_string().contains("1.1.0"),
+        "{:#}",
+        data["package"]
     );
     assert_sentences(&data);
 }

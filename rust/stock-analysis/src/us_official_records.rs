@@ -22,6 +22,11 @@
 //!   before its cutoff.
 //! * Partition `market=US/source=<ctgov|openfda|usaspending>`, rows ordered by instrument. A commit
 //!   merges the fresh rows into the source's partition and writes it whole.
+//! * USAspending is read no more (lead T4.1 2026-10-18: its terms are unclear — the D&B
+//!   systematic-access clause, `docs/research/2026-10-18-source-terms-addendum.md` B7): its stored
+//!   partition stays (deleting it is the owner's call) and no reader shows it.
+//! * The gate ([`gates`]) is the Python's words, shared by the collector and the company analysis
+//!   so both open the same sources for a sector and industry.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
@@ -60,6 +65,59 @@ pub const EMPTY: &str = "EMPTY";
 pub const UNRESOLVED: &str = "FAILED:UNRESOLVED";
 /// The lake key.
 pub const KEY_COLUMNS: [&str; 2] = ["ticker", "record_id"];
+/// The health gate (ClinicalTrials.gov and openFDA).
+pub const HEALTH_WORDS: [&str; 7] = [
+    "health",
+    "biotech",
+    "biotechnology",
+    "pharma",
+    "pharmaceutical",
+    "therapeutic",
+    "medical",
+];
+/// The federal gate (USAspending — read no more, module doc).
+pub const FEDERAL_WORDS: [&str; 6] = [
+    "aerospace",
+    "defense",
+    "defence",
+    "industrial",
+    "government",
+    "contractor",
+];
+
+/// Python's `str.casefold` for what a company name or a sector holds: lower case, with the folds
+/// that turn a character into ASCII letters (`ß` → `ss`, `ſ` → `s`, the `ﬀ`–`ﬆ` ligatures).
+pub fn casefold(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            'ß' | 'ẞ' => out.push_str("ss"),
+            'ſ' => out.push('s'),
+            'ﬀ' => out.push_str("ff"),
+            'ﬁ' => out.push_str("fi"),
+            'ﬂ' => out.push_str("fl"),
+            'ﬃ' => out.push_str("ffi"),
+            'ﬄ' => out.push_str("ffl"),
+            'ﬅ' | 'ﬆ' => out.push_str("st"),
+            other => out.extend(other.to_lowercase()),
+        }
+    }
+    out
+}
+
+/// The Python's gate (`fetch_component`): `(health, federal)` — a word of [`HEALTH_WORDS`] /
+/// [`FEDERAL_WORDS`] in `f"{sector or ''} {industry or ''}".casefold()`.
+pub fn gates(sector: Option<&str>, industry: Option<&str>) -> (bool, bool) {
+    let descriptor = casefold(&format!(
+        "{} {}",
+        sector.unwrap_or_default(),
+        industry.unwrap_or_default()
+    ));
+    (
+        HEALTH_WORDS.iter().any(|word| descriptor.contains(word)),
+        FEDERAL_WORDS.iter().any(|word| descriptor.contains(word)),
+    )
+}
 
 /// One `us_official_records.v1` row (module doc).
 #[derive(Clone, Debug, PartialEq)]
@@ -471,6 +529,25 @@ mod tests {
         assert_eq!((kept.available_at_ns, kept.last_seen_ns), (100, 200));
         let read = merged.iter().find(|r| r.is_read()).unwrap();
         assert_eq!(read.status.as_deref(), Some(EMPTY));
+    }
+
+    /// The Python's gate words over `"<sector> <industry>"` case-folded; both can open.
+    #[test]
+    fn the_gates_read_sector_and_industry() {
+        assert_eq!(
+            gates(Some("Health Care"), Some("Biotechnology")),
+            (true, false)
+        );
+        assert_eq!(
+            gates(Some("Industrials"), Some("Aerospace & Defense")),
+            (false, true)
+        );
+        assert_eq!(
+            gates(Some("HEALTH Care"), Some("Government Services")),
+            (true, true)
+        );
+        assert_eq!(gates(None, None), (false, false));
+        assert_eq!(casefold("Straße"), "strasse");
     }
 
     /// A batch round-trips every column.

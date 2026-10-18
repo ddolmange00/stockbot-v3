@@ -63,6 +63,13 @@ def test_the_rust_document_parses_under_the_python_contract() -> None:
     assert analysis.us_research is not None
     assert analysis.piotroski is not None
     assert analysis.valuation is None
+    # T4.1-B sections: Form 4 + 13G + capital observations, an 8-K read with its findings.
+    assert analysis.governance is not None
+    assert analysis.governance.insider_trades and analysis.governance.major_holders
+    assert analysis.governance.repurchase_periods and analysis.governance.dilution_proxies
+    assert analysis.disclosures and analysis.disclosures[0].findings
+    components = {component.key: component for component in analysis.us_research.components}
+    assert components["capital_quality"].records and components["equity_supply"].records
     # The stored text is the Python store's (`json_document_text`): indent 2, non-ASCII kept, a new line.
     assert GOLDEN.read_text(encoding="utf-8") == json.dumps(raw, ensure_ascii=False, indent=2) + "\n"
 

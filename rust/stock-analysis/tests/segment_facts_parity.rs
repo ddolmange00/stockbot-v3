@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use stock_analysis::company_us::segment_facts::{
     Document, Filing, component, decode_inline_number, extract, fromisoformat_date, select,
 };
-use stock_analysis::ixbrl::html::{Handled, Handler, parse};
+use stock_analysis::ixbrl::html::{Handled, Handler, casefold, parse, unescape};
 use stock_analysis::py_compat::{Dumps, Layout, PyValue, loads};
 
 const COMPACT: Dumps = Dumps {
@@ -152,7 +152,20 @@ fn check_document(case: &Value) {
         "{path}: event stream"
     );
     let filing = filing_of(&case["filing"]);
-    match (extract(&document, &filing), case["records"].as_str()) {
+    let got = extract(&document, &filing);
+    // The intentional divergence (iso4217 namespace exactly): the Python's own output differs.
+    if let Some(python) = case["divergence"]["python"]["records"].as_str()
+        && let Ok(rows) = &got
+    {
+        let ours = COMPACT.text(&PyValue::List(
+            rows.iter().map(|r| r.record.clone()).collect(),
+        ));
+        assert_ne!(
+            ours, python,
+            "{path}: a divergence mark that changes nothing"
+        );
+    }
+    match (got, case["records"].as_str()) {
         (Ok(rows), Some(want)) => {
             let want = loads(want).expect("records json");
             let want = want.as_list().expect("records list");
@@ -167,6 +180,22 @@ fn check_document(case: &Value) {
         }
         (Err(raised), None) => assert_eq!(raised.class, text(case, "raised"), "{path}: {raised:?}"),
         (got, _) => panic!("{path}: {got:?} vs raised {:?}", case["raised"]),
+    }
+}
+
+#[test]
+fn references_and_folds_are_pythons() {
+    let all = expected();
+    for case in all["unescape"].as_array().expect("unescape") {
+        assert_eq!(unescape(text(case, "text")), text(case, "out"), "{case}");
+    }
+    for case in all["casefold"].as_array().expect("casefold") {
+        assert_eq!(casefold(text(case, "text")), text(case, "out"), "{case}");
+        assert_eq!(
+            text(case, "text").to_lowercase(),
+            text(case, "lower"),
+            "{case}"
+        );
     }
 }
 
@@ -188,14 +217,18 @@ fn real_sec_documents_give_the_python_events_and_records() {
 fn components_are_the_python_components() {
     for case in expected()["components"].as_array().expect("components") {
         let name = text(case, "name");
-        let read: Vec<(Filing, Option<Document>)> = case["filings"]
+        // A document the case does not hold carries the cause a reader would give.
+        let read: Vec<(Filing, Result<Document, String>)> = case["filings"]
             .as_array()
             .expect("filings")
             .iter()
             .map(|item| {
-                let document = item["document"].as_str().map(|path| {
-                    Document::from_bytes(&std::fs::read(root().join(path)).expect("document"))
-                });
+                let document = match item["document"].as_str() {
+                    Some(path) => Ok(Document::from_bytes(
+                        &std::fs::read(root().join(path)).expect("document"),
+                    )),
+                    None => Err(text(item, "cause").to_string()),
+                };
                 (filing_of(&item["filing"]), document)
             })
             .collect();

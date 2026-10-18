@@ -23,14 +23,21 @@
 //! * The store is [`crate::deep::put`] — the same call the Python store reaches.
 
 pub mod business;
+pub mod capital_quality;
+pub mod companyfacts;
 pub mod consensus;
+pub mod disclosures;
 pub mod earnings;
+pub mod equity_supply;
 pub mod fundamentals;
+pub mod governance;
 pub mod identity;
 pub mod news;
 pub mod ownership;
 pub mod price;
 pub mod research;
+pub mod sec_list;
+pub mod sector_official;
 pub mod segment_facts;
 pub mod short;
 
@@ -54,6 +61,18 @@ pub const MARKET: &str = "US";
 /// The reason of a section this assembler does not fill yet.
 pub const NOT_ASSEMBLED: &str =
     "Rust 조립기가 아직 이 구획을 채우지 않음 — 원천 수집·이식 진행 중(계약 대응표 §3)";
+
+/// The reason of a part filled only in part while its source is still being collected:
+/// [`NOT_ASSEMBLED`], then what is missing (a section's or component's `blank_reason`, a governance
+/// axis's) — [`finish`] names it in [`Assembled::not_assembled`] as an unfilled one.
+pub fn pending(detail: &str) -> String {
+    format!("{NOT_ASSEMBLED} · {detail}")
+}
+
+/// A `blank_reason` of a part not (fully) assembled ([`NOT_ASSEMBLED`], [`pending`]).
+pub fn is_pending(reason: &str) -> bool {
+    reason.starts_with(NOT_ASSEMBLED)
+}
 
 /// The evidence sections, in the document's order.
 pub const SECTIONS: [&str; 17] = [
@@ -543,7 +562,7 @@ pub fn finish(request: &Request, draft: Draft) -> Result<Assembled> {
     let mut not_assembled: Vec<String> = draft
         .sections
         .iter()
-        .filter(|e| e.blank_reason.as_deref() == Some(NOT_ASSEMBLED))
+        .filter(|e| e.blank_reason.as_deref().is_some_and(is_pending))
         .map(|e| e.section.to_string())
         .collect();
     if let Some(components) = draft
@@ -554,10 +573,30 @@ pub fn finish(request: &Request, draft: Draft) -> Result<Assembled> {
         .and_then(PyValue::as_list)
     {
         for component in components.iter().filter_map(PyValue::as_dict) {
-            if component.get("blank_reason").and_then(PyValue::as_str) == Some(NOT_ASSEMBLED)
+            if component
+                .get("blank_reason")
+                .and_then(PyValue::as_str)
+                .is_some_and(is_pending)
                 && let Some(key) = component.get("key").and_then(PyValue::as_str)
             {
                 not_assembled.push(format!("us_research.{key}"));
+            }
+        }
+    }
+    // A governance axis whose source is still being collected (`[axis, reason]` pairs).
+    if let Some(reasons) = draft
+        .governance
+        .as_ref()
+        .and_then(PyValue::as_dict)
+        .and_then(|d| d.get("blank_reasons"))
+        .and_then(PyValue::as_list)
+    {
+        for pair in reasons.iter().filter_map(PyValue::as_list) {
+            if let [axis, reason] = pair
+                && reason.as_str().is_some_and(is_pending)
+                && let Some(axis) = axis.as_str()
+            {
+                not_assembled.push(format!("governance.{axis}"));
             }
         }
     }
@@ -624,8 +663,29 @@ pub fn assemble_with(
 ) -> Result<Assembled> {
     let (identity_evidence, identity_payload) = identity::load(lakes, request);
     let funds = fundamentals::load(lakes, request);
+    // The ticker's filer (the reference's CIK as of the cutoff) and its SEC record, read once for
+    // every SEC section (filings, files, 13D/G).
+    let (cik, cik_fail): (Option<i64>, Option<Fail>) =
+        match crate::statements::us::ciks(lakes.analysis, request.cutoff_ns) {
+            Ok(ciks) => (ciks.get(&request.symbol).copied(), None),
+            Err(error) => (None, Some(error.into())),
+        };
+    let sec: std::result::Result<sec_list::FilerView, Fail> = match (&cik_fail, cik) {
+        (Some(fail), _) => Err(fail.clone()),
+        (None, None) => Err(Fail::Unavailable(format!(
+            "SEC 티커→CIK 맵에 {} 없음.",
+            request.symbol
+        ))),
+        (None, Some(cik)) => {
+            sec_list::read(lakes.analysis, cik, request.cutoff_ns).map_err(Fail::from)
+        }
+    };
+    let holder_cusips = sec
+        .as_ref()
+        .map(|view| crate::sec_schedule13::subject_cusips(&view.holders()))
+        .unwrap_or_default();
     let (inst_evidence, inst_payload) = settle(
-        ownership::institutional(lakes, request),
+        ownership::institutional(lakes, request, &holder_cusips),
         "institutional_ownership",
         "sec_form13f_bulk",
     );
@@ -634,10 +694,10 @@ pub fn assemble_with(
     let (flow_evidence, flow_payload) =
         settle(short::flow(lakes, request), "short_flow", "finra_regsho");
     let prices = price::load(lakes, request, book);
-    // The 10-K Item 1 of the ticker's filer (the reference's CIK), else the Finnhub profile.
-    let business = match crate::statements::us::ciks(lakes.analysis, request.cutoff_ns) {
-        Ok(ciks) => business::load(lakes, request, ciks.get(&request.symbol).copied()),
-        Err(error) => Err(error.into()),
+    // The 10-K Item 1 of the filer, else the Finnhub profile.
+    let business = match &cik_fail {
+        None => business::load(lakes, request, cik),
+        Some(fail) => Err(fail.clone()),
     };
     let (business_evidence, business_payload) = settle(business, "business", business::SOURCE);
     let (news_evidence, news_items) = news::load(lakes, request);
@@ -664,18 +724,39 @@ pub fn assemble_with(
         ),
         Err(fail) => earnings::history_unavailable(fail),
     };
+    let inputs = research::Inputs {
+        identity: &identity_payload,
+        cik,
+        periods: &funds.periods,
+        sec: &sec,
+    };
     let (research_evidence, research_payload) = settle(
-        research::load(lakes, request, earnings_history),
+        research::load(lakes, request, &inputs, earnings_history),
         "us_research",
         "sec+finnhub+us_official_research_bundle",
     );
-    let pending = |section: &'static str| Evidence::unsupported(section, NOT_ASSEMBLED);
+    // Form 4 (sec_filings + the kept XML), 13D/G, the capital observations of sec_facts.
+    let (governance_evidence, governance_payload) = settle(
+        sec.as_ref()
+            .map_err(Clone::clone)
+            .and_then(|view| governance::load(lakes, request, view).map_err(Fail::from)),
+        "governance",
+        governance::SOURCE,
+    );
+    // The filer's 8-K / 10-Q / 10-K / 20-F / 6-K / DEF 14A of sec_filings + their files.
+    let (disclosures_evidence, disclosures_payload) = settle(
+        sec.as_ref()
+            .map_err(Clone::clone)
+            .and_then(|view| disclosures::load(request, view, &identity_payload)),
+        "disclosures",
+        disclosures::SOURCE,
+    );
     let draft = Draft {
         sections: vec![
             identity_evidence,
             business_evidence,
             funds.evidence,
-            pending("disclosures"),
+            disclosures_evidence,
             prices.price_evidence,
             news_evidence,
             Evidence::unsupported("ownership", NO_SUPPLY),
@@ -684,7 +765,7 @@ pub fn assemble_with(
             Evidence::unsupported("investor_flow", NO_INVESTOR_FLOW),
             flow_evidence,
             prices.derived_evidence,
-            pending("governance"),
+            governance_evidence,
             Evidence::unsupported("credit_balance", NO_CREDIT_BALANCE),
             inst_evidence,
             earnings_evidence,
@@ -697,7 +778,11 @@ pub fn assemble_with(
             .map(<[PyValue]>::to_vec)
             .unwrap_or_default(),
         financial_periods: funds.periods,
-        disclosures: Vec::new(),
+        disclosures: disclosures_payload
+            .as_ref()
+            .and_then(PyValue::as_list)
+            .map(<[PyValue]>::to_vec)
+            .unwrap_or_default(),
         market_snapshot: prices.market_snapshot,
         supply_snapshot: None,
         short_interest: short_payload,
@@ -709,7 +794,7 @@ pub fn assemble_with(
         derived_metrics: prices.derived_metrics,
         piotroski: funds.piotroski,
         piotroski_blank: funds.piotroski_blank,
-        governance: None,
+        governance: governance_payload,
         credit_balance: None,
         institutional_ownership: inst_payload,
         upcoming_earnings: earnings_payload,
@@ -883,6 +968,36 @@ mod tests {
         let mut wrong = draft(&request);
         wrong.sections.swap(0, 1);
         assert!(finish(&request, wrong).is_err());
+    }
+
+    /// A part flagged [`pending`] — a section, a research component, a governance axis — is named
+    /// not assembled even when it carries a payload.
+    #[test]
+    fn pending_parts_are_named_not_assembled() {
+        let request = Request::new("AAPL", 1_791_000_000_123_456_789);
+        let mut d = draft(&request);
+        for e in &mut d.sections {
+            *e = Evidence::unsupported(e.section, "no source");
+        }
+        d.sections[3].blank_reason = Some(pending("sec filing documents not collected"));
+        let mut gov = PyDict::new();
+        gov.set(
+            "blank_reasons",
+            PyValue::List(vec![
+                PyValue::str_list(&["insider_trades", "none filed"]),
+                PyValue::List(vec![
+                    PyValue::from("major_holders"),
+                    PyValue::from(pending("13D/G not collected")),
+                ]),
+            ]),
+        );
+        d.governance = Some(PyValue::Dict(gov));
+        let done = finish(&request, d).expect("finish");
+        assert_eq!(
+            done.not_assembled,
+            ["disclosures", "governance.major_holders"]
+        );
+        assert!(is_pending(NOT_ASSEMBLED) && !is_pending("no source"));
     }
 
     #[test]

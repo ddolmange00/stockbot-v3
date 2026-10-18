@@ -31,6 +31,16 @@
 //!   holdings / the smaller fund's holdings.
 //! * Tickers: the caller resolves an instrument id to its display symbol ([`Tickers`] — the
 //!   desk's symbol master), so a row links to its analysis page; `null` when unresolved.
+//! * A `null` field names its cause beside it: `<field>_blank_reason` = [`BlankReason`]
+//!   `{code, text, …}` (the desk's SB-52 shape, stock-host `surface_http::blank` — mirrored here:
+//!   stock-host depends on this crate), present exactly when the field is `null` (left out when it
+//!   is not, as `blank::reason_nulls` does). A holding without an instrument id says whether it is
+//!   not an equity (`NOT_APPLICABLE`) or an equity whose issuer id did not resolve
+//!   (`UNJUDGEABLE`); `NEW` (not in the previous report) and `FIRST_SEEN` (no previous report)
+//!   say different things. An [`Exact`] whose `raw` is `null` is explained by its `n` (no row
+//!   was a number) — except a holding's `weight_pct`, whose reason sits beside it
+//!   (`weight_pct_blank_reason`: an exited holding is not in the latest report). A value with a
+//!   `{missing, detail}` form ([`Measured`]) says its cause there.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -70,7 +80,7 @@ pub const ROUNDED_SCALE: u8 = 2;
 pub const SHARES_REFERENCE_MONTHS: u32 = 3;
 
 /// Every `missing` code these models state, with its meaning (the desk's reason registry).
-pub const MISSING_CODES: [(&str, &str); 16] = [
+pub const MISSING_CODES: [(&str, &str); 17] = [
     (
         "SHARES_OUTSTANDING_UNKNOWN",
         "the analysis lake states no shares outstanding for the ticker as of the instant",
@@ -108,6 +118,10 @@ pub const MISSING_CODES: [(&str, &str); 16] = [
     (
         "NO_LONG_HOLDINGS",
         "a fund of the pair has no Long holdings in its report",
+    ),
+    (
+        "NO_COMMON_HOLDINGS",
+        "the pair's Long holdings share no holding (no weighted overlap to sum)",
     ),
     (
         "NO_PREVIOUS_QUARTER",
@@ -223,6 +237,211 @@ impl<T> Measured<T> {
     pub(crate) fn missing(code: &'static str, detail: impl Into<String>) -> Measured<T> {
         Measured::Missing(Missing::new(code, detail))
     }
+}
+
+/// The closed codes of a [`BlankReason`] — the same as stock-host `surface_http::blank::CODES`
+/// (mirrored: stock-host depends on this crate, not the other way).
+pub const BLANK_CODES: [&str; 5] = [
+    "ERROR",
+    "STALE",
+    "NOT_READY",
+    "UNJUDGEABLE",
+    "NOT_APPLICABLE",
+];
+
+/// Why a field is `null` (`<field>_blank_reason`): `{code, text, …detail}` as stock-host
+/// `surface_http::blank` builds it — a detail not known is left out, never `null`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct BlankReason {
+    /// A [`BLANK_CODES`] code.
+    pub code: &'static str,
+    /// The sentence.
+    pub text: String,
+    /// `UNJUDGEABLE`: the input the value needs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<&'static str>,
+    /// `UNJUDGEABLE`: what is wrong with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quality: Option<&'static str>,
+}
+
+impl BlankReason {
+    /// `NOT_APPLICABLE`: the field does not apply to this row.
+    pub fn not_applicable(text: impl Into<String>) -> BlankReason {
+        BlankReason {
+            code: "NOT_APPLICABLE",
+            text: text.into(),
+            input: None,
+            quality: None,
+        }
+    }
+
+    /// `UNJUDGEABLE`: the `input` the value needs is of `quality` (missing, unresolved, …).
+    pub fn unjudgeable(
+        text: impl Into<String>,
+        input: &'static str,
+        quality: &'static str,
+    ) -> BlankReason {
+        BlankReason {
+            code: "UNJUDGEABLE",
+            text: text.into(),
+            input: Some(input),
+            quality: Some(quality),
+        }
+    }
+
+    /// The reason of every field a `{missing, detail}` answer leaves blank (the view has nothing
+    /// to show: the fields do not apply, or their input is not there).
+    pub fn of_missing(missing: &Missing) -> BlankReason {
+        match missing.missing {
+            "NOT_A_FUND" => BlankReason::not_applicable(
+                "펀드가 아님 — 심볼 마스터가 다른 종류로 적음, N-PORT 를 읽지 않음",
+            ),
+            "NO_EDGES_FOR_FUND" => BlankReason::unjudgeable(
+                "그 시점까지 알 수 있는 이 펀드의 N-PORT 보유 없음",
+                "N-PORT 보유 간선",
+                "없음",
+            ),
+            "NO_SECTOR_COMPUTATION" => BlankReason::unjudgeable(
+                "그 시점까지 알 수 있는 N-PORT 섹터 계산 없음",
+                "nport_sector_flow 계산",
+                "없음",
+            ),
+            other => BlankReason::unjudgeable(
+                format!("보일 N-PORT 값 없음 — {other}"),
+                "N-PORT 보고",
+                "없음",
+            ),
+        }
+    }
+}
+
+/// `Some(why())` when `value` is `None` (a field's `_blank_reason`).
+pub(crate) fn blank_if<T>(
+    value: Option<&T>,
+    why: impl FnOnce() -> BlankReason,
+) -> Option<BlankReason> {
+    value.is_none().then(why)
+}
+
+/// A fund with no previous report in the lake (`FIRST_SEEN`): nothing before to compare with.
+pub(crate) fn first_seen_reason() -> BlankReason {
+    BlankReason::not_applicable(
+        "레이크에 이 펀드의 직전 보고 없음 — 처음 보임(직전 보고에 없던 새 보유와 다름)",
+    )
+}
+
+/// A holding the fund's previous report did not hold (`NEW`).
+pub(crate) fn new_holding_reason() -> BlankReason {
+    BlankReason::not_applicable("직전 보고에 없던 보유")
+}
+
+/// A holding the latest report does not hold (`EXITED`).
+pub(crate) fn exited_reason() -> BlankReason {
+    BlankReason::not_applicable("최신 보고에 없는 보유 — 빠짐(직전 보고에는 있었음)")
+}
+
+/// An instrument id the symbol master states no US ticker for at the instant.
+pub(crate) fn no_ticker_reason() -> BlankReason {
+    BlankReason::unjudgeable(
+        "심볼 마스터에 이 시각의 미국 티커 없음",
+        "심볼 마스터 미국 상장",
+        "없음",
+    )
+}
+
+/// A source text the filing did not state (`what`: its name).
+fn unstated(what: &'static str, input: &'static str) -> BlankReason {
+    BlankReason::unjudgeable(format!("원문에 {what} 없음"), input, "없음")
+}
+
+/// A filing row without its filing date.
+fn no_filing_date() -> BlankReason {
+    unstated("제출일", "N-PORT 제출 행 filing_date")
+}
+
+/// A filing row without its series name.
+fn no_series_name() -> BlankReason {
+    unstated("시리즈(펀드) 이름", "N-PORT 제출 행 series_name")
+}
+
+/// A series that did not resolve to an instrument of the symbol master (most mutual funds:
+/// no listed class ticker).
+fn no_fund_instrument() -> BlankReason {
+    BlankReason::unjudgeable(
+        "이 펀드 시리즈가 심볼 마스터 종목에 연결되지 않음 — 상장 클래스 티커 없음(뮤추얼펀드 대부분) 또는 미해석",
+        "N-PORT 시리즈 → 펀드 종목 id",
+        "미해석",
+    )
+}
+
+/// N-PORT `assetCat`s that are never a listed instrument: debt, loans, repurchase agreements,
+/// asset-backed securities and derivatives (their name in words).
+fn not_an_instrument(asset_cat: &str) -> Option<&'static str> {
+    match asset_cat {
+        "DBT" => Some("채권"),
+        "LON" => Some("대출"),
+        "RA" => Some("환매조건부 거래"),
+        "DE" | "DFE" | "DCO" | "DCR" | "DIR" | "DO" => Some("파생상품"),
+        cat if cat.starts_with("ABS") => Some("자산유동화증권"),
+        _ => None,
+    }
+}
+
+/// The issuer id a key without an instrument id is (`cusip:` · `isin:` · `lei:` · `name:`).
+fn key_kind(key: &str) -> &'static str {
+    match key.split_once(':').map(|(kind, _)| kind) {
+        Some("cusip") => "CUSIP",
+        Some("isin") => "ISIN",
+        Some("lei") => "LEI",
+        Some("name") => "발행사 이름",
+        _ => "원천 노드",
+    }
+}
+
+/// Why a holding has no instrument id (`None` when it has one): not an instrument
+/// (`NOT_APPLICABLE` — debt, loans, …) or an issuer id that did not resolve to one
+/// (`UNJUDGEABLE` — an equity, a fund, or an unstated category).
+pub(crate) fn instrument_reason(
+    instrument_id: Option<&str>,
+    asset_cat: Option<&str>,
+    key: &str,
+) -> Option<BlankReason> {
+    if instrument_id.is_some() {
+        return None;
+    }
+    let kind = key_kind(key);
+    Some(match asset_cat {
+        Some(cat) => match not_an_instrument(cat) {
+            Some(word) => BlankReason::not_applicable(format!(
+                "{word}(asset_cat {cat}) — 종목 id 없음, {kind} 키"
+            )),
+            None => BlankReason::unjudgeable(
+                format!("{kind} 가 심볼 마스터 종목에 연결되지 않음(asset_cat {cat}) — {kind} 키"),
+                "N-PORT 발행사 식별자 → 종목 id",
+                "미해석",
+            ),
+        },
+        None => BlankReason::unjudgeable(
+            format!(
+                "자산 분류(asset_cat)가 적히지 않았고 {kind} 가 종목에 연결되지 않음 — {kind} 키"
+            ),
+            "N-PORT 발행사 식별자 → 종목 id",
+            "미해석",
+        ),
+    })
+}
+
+/// Why a row has no display ticker (`None` when it has one): its instrument id's reason, or
+/// none in the symbol master at the instant.
+pub(crate) fn ticker_reason(
+    ticker: Option<&str>,
+    instrument_reason: Option<&BlankReason>,
+) -> Option<BlankReason> {
+    if ticker.is_some() {
+        return None;
+    }
+    Some(instrument_reason.cloned().unwrap_or_else(no_ticker_reason))
 }
 
 /// A stock's shares outstanding as the analysis lake's reference rows state it.
@@ -598,6 +817,9 @@ pub struct Position {
     pub report_date: String,
     /// Filing date.
     pub filing_date: Option<String>,
+    /// Why `filing_date` is `null`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filing_date_blank_reason: Option<BlankReason>,
     /// When the data set became knowable.
     pub available_at_ns: i64,
     /// The filing.
@@ -617,18 +839,36 @@ pub struct FundPosition {
     pub holder_key: String,
     /// Its name.
     pub holder_name: Option<String>,
+    /// Why `holder_name` is `null`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub holder_name_blank_reason: Option<BlankReason>,
     /// Its own instrument id (an ETF's), when resolved.
     pub fund_instrument_id: Option<String>,
+    /// Why `fund_instrument_id` is `null`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fund_instrument_id_blank_reason: Option<BlankReason>,
     /// Its display ticker, when resolved.
     pub ticker: Option<String>,
+    /// Why `ticker` is `null`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ticker_blank_reason: Option<BlankReason>,
     /// `NEW` · `ADDED` · `CUT` · `UNCHANGED` · `EXITED` · `FIRST_SEEN`.
     pub status: &'static str,
     /// Its position in its latest report.
     pub current: Option<Position>,
+    /// Why `current` is `null` (`EXITED`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_blank_reason: Option<BlankReason>,
     /// Its position in its previous report.
     pub previous: Option<Position>,
+    /// Why `previous` is `null` (`NEW`: not held then · `FIRST_SEEN`: no previous report).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_blank_reason: Option<BlankReason>,
     /// Current shares − previous shares (a fund with a previous report).
     pub shares_change: Option<Exact>,
+    /// Why `shares_change` is `null` (`FIRST_SEEN`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shares_change_blank_reason: Option<BlankReason>,
     /// Current shares / shares outstanding (0–1).
     pub pct_of_outstanding: Measured<f64>,
     /// Current value / the fund's net assets (0–1).
@@ -652,6 +892,9 @@ pub struct HoldersSummary {
     pub hhi: Measured<i64>,
     /// The current positions' report dates.
     pub report_dates: Option<DateRange>,
+    /// Why `report_dates` is `null` (no fund holds it now).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report_dates_blank_reason: Option<BlankReason>,
     /// The latest availability among them.
     pub latest_available_at_ns: i64,
     /// Funds per state.
@@ -734,6 +977,7 @@ pub fn stock_holders(
         Some(Position {
             report_date: filing.report_date.clone(),
             filing_date: filing.filing_date.clone(),
+            filing_date_blank_reason: blank_if(filing.filing_date.as_ref(), no_filing_date),
             available_at_ns: filing.available_at_ns,
             accession: accession.to_string(),
             shares: Exact::of_sum(shares),
@@ -811,18 +1055,38 @@ pub fn stock_holders(
             ),
         };
         let fund_instrument_id = filing.and_then(|f| f.fund_instrument_id.clone());
+        let fund_instrument_id_blank_reason =
+            blank_if(fund_instrument_id.as_ref(), no_fund_instrument);
+        let ticker = fund_instrument_id.as_deref().and_then(tickers);
+        let holder_name = filing.and_then(|f| f.holder_name.clone());
         funds.push(FundPosition {
             holder_key: holder.to_string(),
-            holder_name: filing.and_then(|f| f.holder_name.clone()),
-            ticker: fund_instrument_id.as_deref().and_then(tickers),
+            holder_name_blank_reason: blank_if(holder_name.as_ref(), no_series_name),
+            holder_name,
+            ticker_blank_reason: ticker_reason(
+                ticker.as_deref(),
+                fund_instrument_id_blank_reason.as_ref(),
+            ),
+            ticker,
             fund_instrument_id,
+            fund_instrument_id_blank_reason,
             status,
             pct_of_outstanding: current.as_ref().map_or_else(
                 || Measured::missing("NOT_HELD", "exited"),
                 |p| pct(p.shares),
             ),
+            current_blank_reason: blank_if(current.as_ref(), exited_reason),
             current,
+            // No previous report (`FIRST_SEEN`), or one without this stock (`NEW`).
+            previous_blank_reason: blank_if(previous.as_ref(), || {
+                if previous_accession.is_none() {
+                    first_seen_reason()
+                } else {
+                    new_holding_reason()
+                }
+            }),
             previous,
+            shares_change_blank_reason: blank_if(shares_change.as_ref(), first_seen_reason),
             shares_change,
             weight_in_fund,
         });
@@ -902,6 +1166,9 @@ pub fn stock_holders(
         pct_of_outstanding: pct(shares_sum),
         top10_share,
         hhi,
+        report_dates_blank_reason: blank_if(range.as_ref(), || {
+            BlankReason::not_applicable("최신 보고에 이 종목을 든 펀드 없음")
+        }),
         report_dates: range.map(|(from, to)| DateRange { from, to }),
         latest_available_at_ns: latest_available,
         changes,
@@ -1121,6 +1388,9 @@ pub struct ReportRef {
     pub report_date: String,
     /// Filing date.
     pub filing_date: Option<String>,
+    /// Why `filing_date` is `null`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filing_date_blank_reason: Option<BlankReason>,
     /// When the data set became knowable.
     pub available_at_ns: i64,
     /// The filing.
@@ -1136,22 +1406,45 @@ pub struct FundHolding {
     pub key: String,
     /// The holding's id.
     pub instrument_id: Option<String>,
+    /// Why `instrument_id` is `null` (not an instrument — debt, loans, … — or an issuer id
+    /// that did not resolve).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instrument_id_blank_reason: Option<BlankReason>,
     /// Its display ticker, when resolved.
     pub ticker: Option<String>,
+    /// Why `ticker` is `null`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ticker_blank_reason: Option<BlankReason>,
     /// The issuer.
     pub issuer_name: Option<String>,
+    /// Why `issuer_name` is `null`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issuer_name_blank_reason: Option<BlankReason>,
     /// Percent of net assets (`PERCENTAGE`, as printed; lots of one key summed).
     pub weight_pct: Exact,
+    /// Why `weight_pct.raw` is `null` (`EXITED`: not in the latest report · else not a number).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weight_pct_blank_reason: Option<BlankReason>,
     /// At the previous report.
     pub weight_pct_previous: Option<Exact>,
+    /// Why `weight_pct_previous` is `null` (`NEW`: not held then · `FIRST_SEEN`: no previous
+    /// report).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weight_pct_previous_blank_reason: Option<BlankReason>,
     /// Dollar value.
     pub value_usd: Exact,
     /// Balance (in `unit`).
     pub shares: Exact,
     /// Its unit.
     pub unit: Option<String>,
+    /// Why `unit` is `null`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit_blank_reason: Option<BlankReason>,
     /// Asset category.
     pub asset_cat: Option<String>,
+    /// Why `asset_cat` is `null`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asset_cat_blank_reason: Option<BlankReason>,
     /// `NEW` · `ADDED` · `CUT` · `UNCHANGED` · `EXITED` · `FIRST_SEEN`.
     pub status: &'static str,
 }
@@ -1167,18 +1460,33 @@ pub struct FundView {
     pub fund_instrument_id: String,
     /// Its display ticker.
     pub ticker: Option<String>,
+    /// Why `ticker` is `null`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ticker_blank_reason: Option<BlankReason>,
     /// `nport_series:<id>` (`null` only with `missing`).
     pub holder_key: Option<String>,
+    /// Why `holder_key` is `null` (`missing`'s cause).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub holder_key_blank_reason: Option<BlankReason>,
     /// Its name.
     pub holder_name: Option<String>,
+    /// Why `holder_name` is `null`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub holder_name_blank_reason: Option<BlankReason>,
     /// The instant.
     pub as_of_ns: i64,
     /// The lag in words.
     pub lag: String,
     /// Its latest report as of the instant.
     pub report: Option<ReportRef>,
+    /// Why `report` is `null` (`missing`'s cause).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report_blank_reason: Option<BlankReason>,
     /// The report before.
     pub previous_report: Option<ReportRef>,
+    /// Why `previous_report` is `null`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_report_blank_reason: Option<BlankReason>,
     /// Holdings in the latest report.
     pub holdings_n: i64,
     /// The largest by weight.
@@ -1200,17 +1508,23 @@ impl FundView {
         as_of_ns: i64,
         missing: Missing,
     ) -> FundView {
+        let why = BlankReason::of_missing(&missing);
         FundView {
             schema: FUND_SCHEMA,
             market: "US",
             fund_instrument_id: fund_instrument_id.to_string(),
+            ticker_blank_reason: blank_if(ticker.as_ref(), no_ticker_reason),
             ticker,
             holder_key: None,
+            holder_key_blank_reason: Some(why.clone()),
             holder_name: None,
+            holder_name_blank_reason: Some(why.clone()),
             as_of_ns,
             lag: lag_sentence(None, 0, as_of_ns),
             report: None,
+            report_blank_reason: Some(why.clone()),
             previous_report: None,
+            previous_report_blank_reason: Some(why),
             holdings_n: 0,
             top: Vec::new(),
             top_weight_sum_pct: Exact::default(),
@@ -1267,19 +1581,45 @@ fn holdings_of<'a>(
     }
     sums.into_iter()
         .map(|(key, (weight, value, balance, edge))| {
+            let instrument_id_blank_reason = instrument_reason(
+                edge.instrument_id.as_deref(),
+                edge.asset_cat.as_deref(),
+                key,
+            );
+            let ticker = edge.instrument_id.as_deref().and_then(tickers);
+            let weight_pct = Exact::of_sum(&weight);
             (
                 key.to_string(),
                 FundHolding {
                     key: key.to_string(),
                     instrument_id: edge.instrument_id.clone(),
-                    ticker: edge.instrument_id.as_deref().and_then(tickers),
+                    ticker_blank_reason: ticker_reason(
+                        ticker.as_deref(),
+                        instrument_id_blank_reason.as_ref(),
+                    ),
+                    instrument_id_blank_reason,
+                    ticker,
                     issuer_name: edge.issuer_name.clone(),
-                    weight_pct: Exact::of_sum(&weight),
+                    issuer_name_blank_reason: blank_if(edge.issuer_name.as_ref(), || {
+                        unstated("발행사 이름", "N-PORT 보유 행 issuer_name")
+                    }),
+                    weight_pct_blank_reason: blank_if(weight_pct.raw.as_ref(), || {
+                        unstated("숫자로 된 비중(순자산 대비 %)", "N-PORT 보유 행 PERCENTAGE")
+                    }),
+                    weight_pct,
+                    // The report has no previous one until the caller compares (`FIRST_SEEN`).
                     weight_pct_previous: None,
+                    weight_pct_previous_blank_reason: Some(first_seen_reason()),
                     value_usd: Exact::of_sum(&value),
                     shares: Exact::of_sum(&balance),
                     unit: edge.unit.clone(),
+                    unit_blank_reason: blank_if(edge.unit.as_ref(), || {
+                        unstated("수량 단위", "N-PORT 보유 행 unit")
+                    }),
                     asset_cat: edge.asset_cat.clone(),
+                    asset_cat_blank_reason: blank_if(edge.asset_cat.as_ref(), || {
+                        unstated("자산 분류(asset_cat)", "N-PORT 보유 행 asset_cat")
+                    }),
                     status: "FIRST_SEEN",
                 },
             )
@@ -1314,6 +1654,7 @@ fn report_ref(accession: &str, edges: &[FundEdge], index: &NportIndex) -> Option
     Some(ReportRef {
         report_date: edge.report_date.clone(),
         filing_date: edge.filing_date.clone(),
+        filing_date_blank_reason: blank_if(edge.filing_date.as_ref(), no_filing_date),
         available_at_ns: edge.available_at_ns,
         accession: accession.to_string(),
         net_assets_usd: index
@@ -1382,6 +1723,11 @@ pub fn fund_view(
                 (holding.weight_pct, p.weight_pct),
             ]),
         };
+        holding.weight_pct_previous_blank_reason = match (&before, prior) {
+            (None, _) => Some(first_seen_reason()),
+            (Some(_), None) => Some(new_holding_reason()),
+            (Some(_), Some(_)) => None,
+        };
         changes.count(holding.status);
         current.push(holding);
     }
@@ -1390,7 +1736,9 @@ pub fn fund_view(
         if !now.contains_key(key) {
             let mut holding = prior.clone();
             holding.weight_pct_previous = Some(prior.weight_pct);
+            holding.weight_pct_previous_blank_reason = None;
             holding.weight_pct = Exact::default();
+            holding.weight_pct_blank_reason = Some(exited_reason());
             holding.status = "EXITED";
             changes.count("EXITED");
             gone.push(holding);
@@ -1426,25 +1774,38 @@ pub fn fund_view(
     movers.truncate(top_n);
     let holdings_n = current.len() as i64;
     current.truncate(top_n);
+    let holder_key = latest_edge.map(|e| e.holder.clone());
+    let holder_name = index
+        .filing(&latest)
+        .and_then(|f| f.holder_name.clone())
+        .or_else(|| latest_edge.and_then(|e| e.holder_name.clone()));
+    let previous_report = previous
+        .as_deref()
+        .and_then(|p| report_ref(p, edges, index));
     FundView {
         schema: FUND_SCHEMA,
         market: "US",
         fund_instrument_id: fund_instrument_id.to_string(),
+        ticker_blank_reason: blank_if(ticker.as_ref(), no_ticker_reason),
         ticker,
-        holder_key: latest_edge.map(|e| e.holder.clone()),
-        holder_name: index
-            .filing(&latest)
-            .and_then(|f| f.holder_name.clone())
-            .or_else(|| latest_edge.and_then(|e| e.holder_name.clone())),
+        // The latest report's edge is there (its accession came from the edges).
+        holder_key_blank_reason: blank_if(holder_key.as_ref(), || {
+            unstated("시리즈 키", "N-PORT 보유 간선 holder")
+        }),
+        holder_key,
+        holder_name_blank_reason: blank_if(holder_name.as_ref(), no_series_name),
+        holder_name,
         as_of_ns,
         lag: lag_sentence(
             Some(&latest_date),
             report.as_ref().map_or(0, |r| r.available_at_ns),
             as_of_ns,
         ),
-        previous_report: previous
-            .as_deref()
-            .and_then(|p| report_ref(p, edges, index)),
+        previous_report_blank_reason: blank_if(previous_report.as_ref(), first_seen_reason),
+        previous_report,
+        report_blank_reason: blank_if(report.as_ref(), || {
+            unstated("최신 보고의 제출 행", "N-PORT 보유 간선")
+        }),
         report,
         holdings_n,
         top: current,
@@ -1464,10 +1825,20 @@ pub struct OverlapRow {
     pub key: String,
     /// The holding's id.
     pub instrument_id: Option<String>,
+    /// Why `instrument_id` is `null` (not an instrument — debt, loans, … — or an issuer id
+    /// that did not resolve).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instrument_id_blank_reason: Option<BlankReason>,
     /// Its display ticker.
     pub ticker: Option<String>,
+    /// Why `ticker` is `null`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ticker_blank_reason: Option<BlankReason>,
     /// The issuer.
     pub issuer_name: Option<String>,
+    /// Why `issuer_name` is `null`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issuer_name_blank_reason: Option<BlankReason>,
     /// Weight in fund a (percent).
     pub weight_a: Exact,
     /// Weight in fund b (percent).
@@ -1481,10 +1852,19 @@ pub struct OverlapSide {
     pub fund_instrument_id: String,
     /// Its display ticker.
     pub ticker: Option<String>,
+    /// Why `ticker` is `null`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ticker_blank_reason: Option<BlankReason>,
     /// Its name.
     pub holder_name: Option<String>,
+    /// Why `holder_name` is `null`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub holder_name_blank_reason: Option<BlankReason>,
     /// The report compared.
     pub report: Option<ReportRef>,
+    /// Why `report` is `null`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report_blank_reason: Option<BlankReason>,
     /// Its `Long` holdings in that report.
     pub long_holdings_n: i64,
 }
@@ -1542,12 +1922,30 @@ fn overlap_side(
                     .and_then(|e| e.holder_name.clone())
             })
     });
+    let ticker = tickers(id);
+    let report = latest.as_deref().and_then(|a| report_ref(a, edges, index));
+    let no_report = || {
+        BlankReason::unjudgeable(
+            "그 시점까지 알 수 있는 이 펀드의 N-PORT 보고 없음",
+            "N-PORT 보유 간선",
+            "없음",
+        )
+    };
     (
         OverlapSide {
             fund_instrument_id: id.to_string(),
-            ticker: tickers(id),
+            ticker_blank_reason: blank_if(ticker.as_ref(), no_ticker_reason),
+            ticker,
+            holder_name_blank_reason: blank_if(holder_name.as_ref(), || {
+                if latest.is_some() {
+                    no_series_name()
+                } else {
+                    no_report()
+                }
+            }),
             holder_name,
-            report: latest.as_deref().and_then(|a| report_ref(a, edges, index)),
+            report_blank_reason: blank_if(report.as_ref(), no_report),
+            report,
             long_holdings_n: holdings.as_ref().map_or(0, |h| h.len() as i64),
         },
         holdings,
@@ -1610,14 +2008,26 @@ pub fn fund_overlap(
         overlap.common.push(OverlapRow {
             key: key.clone(),
             instrument_id: holding_a.instrument_id.clone(),
+            instrument_id_blank_reason: holding_a.instrument_id_blank_reason.clone(),
             ticker: holding_a.ticker.clone(),
+            ticker_blank_reason: holding_a.ticker_blank_reason.clone(),
             issuer_name: holding_a.issuer_name.clone(),
+            issuer_name_blank_reason: holding_a.issuer_name_blank_reason.clone(),
             weight_a: holding_a.weight_pct,
             weight_b: holding_b.weight_pct,
         });
     }
-    overlap.weighted_overlap_pct = Measured::Known {
-        value: Exact::of_sum(&weighted),
+    // No common holding: no weight to sum — said as its cause, not as an empty sum (the count
+    // overlap is a known 0).
+    overlap.weighted_overlap_pct = if overlap.common.is_empty() {
+        Measured::missing(
+            "NO_COMMON_HOLDINGS",
+            "겹치는 보유 0건 — 두 펀드의 매수(Long) 보유에 같은 종목이 없음",
+        )
+    } else {
+        Measured::Known {
+            value: Exact::of_sum(&weighted),
+        }
     };
     overlap.count_overlap = Measured::Known {
         value: overlap.common.len() as f64 / smaller as f64,
@@ -1969,6 +2379,54 @@ mod tests {
             limited.summary, view.summary,
             "the summary counts every fund"
         );
+        // Every null names its cause: FIRST_SEEN (no previous report) ≠ NEW (not held then).
+        let (s5, s1, s4, s2) = (
+            &view.funds[0],
+            &view.funds[1],
+            &view.funds[3],
+            &view.funds[4],
+        );
+        assert_eq!(s5.previous_blank_reason, Some(first_seen_reason()));
+        assert_eq!(s5.shares_change_blank_reason, Some(first_seen_reason()));
+        assert_eq!(s4.previous_blank_reason, Some(new_holding_reason()));
+        assert_eq!(s4.shares_change_blank_reason, None, "NEW: current − 0");
+        assert_eq!(s2.current_blank_reason, Some(exited_reason()));
+        assert_eq!(s2.previous_blank_reason, None);
+        assert_eq!(
+            (
+                s1.fund_instrument_id_blank_reason.as_ref(),
+                s1.ticker_blank_reason.as_ref()
+            ),
+            (None, None)
+        );
+        assert_eq!(
+            s5.fund_instrument_id_blank_reason,
+            Some(no_fund_instrument())
+        );
+        assert_eq!(
+            s5.ticker_blank_reason,
+            Some(no_fund_instrument()),
+            "no fund id, so no ticker — the same cause"
+        );
+        assert_eq!(view.summary.report_dates_blank_reason, None);
+        assert!(
+            none_held(&index)
+                .summary
+                .report_dates_blank_reason
+                .is_some()
+        );
+    }
+
+    fn none_held(index: &NportIndex) -> StockHolders {
+        stock_holders(
+            index,
+            "US-000000999",
+            &[],
+            SharesOutstanding::of(None, None),
+            &no_tickers,
+            50,
+            100,
+        )
     }
 
     #[test]
@@ -2248,8 +2706,83 @@ mod tests {
                 ..
             })
         ));
+        // Every null names its cause.
+        assert_eq!(view.top[0].weight_pct_previous_blank_reason, None);
+        assert_eq!(view.top[1].ticker_blank_reason, Some(no_ticker_reason()));
+        assert_eq!(view.top[1].instrument_id_blank_reason, None);
+        let exited = &view.movers[1];
+        assert_eq!(exited.weight_pct_blank_reason, Some(exited_reason()));
+        assert_eq!(exited.weight_pct_previous_blank_reason, None);
+        let unresolved = exited.instrument_id_blank_reason.as_ref().unwrap();
+        assert_eq!(
+            (unresolved.code, unresolved.text.as_str()),
+            (
+                "UNJUDGEABLE",
+                "CUSIP 가 심볼 마스터 종목에 연결되지 않음(asset_cat EC) — CUSIP 키"
+            ),
+            "an equity whose CUSIP did not resolve"
+        );
+        assert_eq!(exited.ticker_blank_reason.as_ref(), Some(unresolved));
+        assert_eq!(view.previous_report_blank_reason, None);
+        assert_eq!(
+            early.report_blank_reason.as_ref().map(|r| r.code),
+            Some("UNJUDGEABLE")
+        );
         let stock = FundView::not_a_fund(AAPL, Some("AAPL".to_string()), "STOCK", 50);
+        assert_eq!(
+            stock.holder_key_blank_reason.as_ref().map(|r| r.code),
+            Some("NOT_APPLICABLE")
+        );
+        assert_eq!(stock.ticker_blank_reason, None);
         assert_eq!(stock.missing.unwrap().missing, "NOT_A_FUND");
+    }
+
+    #[test]
+    fn a_holding_without_an_id_says_whether_it_is_not_an_instrument_or_unresolved() {
+        let debt = instrument_reason(None, Some("DBT"), "cusip:35908MAD2").unwrap();
+        assert_eq!(
+            debt,
+            BlankReason::not_applicable("채권(asset_cat DBT) — 종목 id 없음, CUSIP 키")
+        );
+        assert_eq!(
+            serde_json::to_value(&debt).unwrap(),
+            serde_json::json!({"code": "NOT_APPLICABLE", "text": "채권(asset_cat DBT) — 종목 id 없음, CUSIP 키"}),
+            "the desk's {{code, text}} shape (stock-host blank.rs)"
+        );
+        assert_eq!(ticker_reason(None, Some(&debt)), Some(debt.clone()));
+        assert_eq!(
+            instrument_reason(None, Some("ABS-MBS"), "isin:X")
+                .unwrap()
+                .text,
+            "자산유동화증권(asset_cat ABS-MBS) — 종목 id 없음, ISIN 키"
+        );
+        let fund = instrument_reason(None, Some("STIV"), "cusip:Y").unwrap();
+        assert_eq!(
+            fund.code, "UNJUDGEABLE",
+            "a fund holding may resolve: unresolved"
+        );
+        assert_eq!(
+            instrument_reason(None, None, "name:ACME").map(|r| r.code),
+            Some("UNJUDGEABLE")
+        );
+        assert_eq!(instrument_reason(Some(AAPL), Some("DBT"), AAPL), None);
+        assert_eq!(ticker_reason(Some("AAPL"), None), None);
+        assert_eq!(ticker_reason(None, None), Some(no_ticker_reason()));
+        let unjudged = serde_json::to_value(no_ticker_reason()).unwrap();
+        assert_eq!(unjudged["input"], "심볼 마스터 미국 상장");
+        for reason in [
+            debt,
+            fund,
+            first_seen_reason(),
+            new_holding_reason(),
+            exited_reason(),
+            no_ticker_reason(),
+            no_fund_instrument(),
+            BlankReason::of_missing(&Missing::new("NOT_A_FUND", "x")),
+        ] {
+            assert!(BLANK_CODES.contains(&reason.code), "{reason:?}");
+            assert!(!reason.text.trim().is_empty());
+        }
     }
 
     #[test]
@@ -2297,6 +2830,34 @@ mod tests {
                 ..
             })
         ));
+        assert!(none.b.report.is_none() && none.b.report_blank_reason.is_some());
+        assert!(none.b.holder_name_blank_reason.is_some());
+        assert_eq!(none.a.report_blank_reason, None);
+        assert_eq!(
+            overlap.b.ticker_blank_reason,
+            Some(no_ticker_reason()),
+            "US-B"
+        );
+        // No common holding: the weighted overlap says why; the count overlap is a known 0.
+        let other = vec![edge(
+            "c",
+            "2026-06-30",
+            "2026-08-20",
+            "US-9",
+            100,
+            1,
+            "Long",
+        )];
+        let apart = fund_overlap(&index, ("US-A", &a), ("US-C", &other), &no_tickers, 50, 25);
+        assert!(matches!(
+            apart.weighted_overlap_pct,
+            Measured::Missing(Missing {
+                missing: "NO_COMMON_HOLDINGS",
+                ..
+            })
+        ));
+        assert_eq!(apart.count_overlap, Measured::Known { value: 0.0 });
+        assert_eq!(apart.common_n, 0);
     }
 
     #[test]
