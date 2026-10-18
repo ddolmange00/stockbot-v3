@@ -357,7 +357,7 @@ fn draft(request: &Request) -> Draft {
     ];
     let consensus = consensus::from_rows(request, &opinions).expect("consensus");
     // governance: the filer's insider and 5 % answers and its DS005 decisions
-    let insiders = vec![
+    let insiders = [
         json!({"rcept_no": "20260810000321", "rcept_dt": "2026-08-10", "repror": "홍길동",
             "isu_exctv_rgist_at": "등기임원", "isu_exctv_ofcps": "사내이사", "isu_main_shrholdr": "-",
             "sp_stock_lmp_cnt": "10,000", "sp_stock_lmp_irds_cnt": "2,000", "sp_stock_lmp_rate": "0.00",
@@ -366,7 +366,7 @@ fn draft(request: &Request) -> Draft {
     .iter()
     .filter_map(governance::insider)
     .collect();
-    let holders = vec![
+    let holders = [
         json!({"rcept_no": "20260701000111", "rcept_dt": "2026-07-01", "repror": "국민연금공단",
             "report_tp": "일반", "stkqy": "430,000,000", "stkqy_irds": "-5,000,000", "stkrt": "7.21",
             "stkrt_irds": "-0.08", "ctr_stkqy": "0", "ctr_stkrt": "0.00", "report_resn": "보유주식등의 수 변동"}),
