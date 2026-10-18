@@ -280,10 +280,15 @@ pub const fn ends_listing(kind: EventKind, restated: bool) -> bool {
 pub struct KnownListings<'a> {
     /// Ticker → its windows (the kept event of each record key, and whether the
     /// key was restated).
-    by_symbol: HashMap<&'a str, Vec<(&'a ListingEvent, bool)>>,
+    by_symbol: BySymbol<'a>,
     /// Instrument → its windows, for the successor of a rename.
-    by_instrument: HashMap<&'a str, Vec<&'a ListingEvent>>,
+    by_instrument: ByInstrument<'a>,
 }
+
+/// Ticker → `(kept event, restated)` of each of its record keys.
+type BySymbol<'a> = HashMap<&'a str, Vec<(&'a ListingEvent, bool)>>;
+/// Instrument → the kept event of each of its record keys.
+type ByInstrument<'a> = HashMap<&'a str, Vec<&'a ListingEvent>>;
 
 /// Record key of a listing event: `(alias, namespace, instrument, valid_from_ns)`
 /// — the master's key without the provider, which is fixed per reader.
@@ -330,8 +335,8 @@ impl SymbolMaster {
                 })
                 .or_insert((event, 1));
         }
-        let mut by_symbol: HashMap<&str, Vec<(&ListingEvent, bool)>> = HashMap::new();
-        let mut by_instrument: HashMap<&str, Vec<&ListingEvent>> = HashMap::new();
+        let mut by_symbol: BySymbol<'_> = HashMap::new();
+        let mut by_instrument: ByInstrument<'_> = HashMap::new();
         for ((symbol, _, instrument, _), (event, seen)) in kept {
             if superseded.contains(event.event_id()) {
                 continue;
