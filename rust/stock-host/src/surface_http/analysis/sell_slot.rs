@@ -10,9 +10,10 @@
 //!
 //! | cell | source |
 //! |---|---|
-//! | `order` | the runtime's own reader of a pair's orders not ended (`service::durable::control::human_orders`, what an `ORDER_CANCEL` is judged on): the first working sell, else the first one cancelling or unresolved; `kind` by the cause management issued it under (`ManageMemory::exit_cause`) — `TAKE_PROFIT` (a person's line, `HUMAN_TP`), `TP2` (`PM_TP2_TAKE_PROFIT`), `PERSON` (a person's own priced sell), `SYSTEM_EXIT` (any other sell of the system: a stop, a protective or discretionary exit, a reduce); `who` its plan's actor |
+//! | `order` | the runtime's own reader of a pair's orders not ended (`service::durable::control::human_orders`, what an `ORDER_CANCEL` is judged on): the first working sell, else the first one cancelling or unresolved; `kind` by the cause management issued it under (`ManageMemory::exit_cause`) — `TAKE_PROFIT` (a person's line, `HUMAN_TP`), `TP2` (`PM_TP2_TAKE_PROFIT` — only a touch order an earlier binary left working: TP2 is sold at no more, see `auto_take_profit`), `PERSON` (a person's own priced sell), `SYSTEM_EXIT` (any other sell of the system: a stop, a protective or discretionary exit, a reduce — the strong-band take-profits included); `cause` the code it was issued under (`Cause::code`, e.g. `EXIT_BAND_REJECT_TAKE_PROFIT`), `who` its plan's actor |
 //! | `state` | `NONE` (no sell of ours) · `TP_LIMIT` (a take-profit rests) · `HUMAN_LIMIT` (a person's limit rests — the system never moves it; a protective sell cancels it first) · `EXITING` (a system sell works) · `SWITCHING` (a cancel of the sell is in flight) — never a state the runtime does not hold |
-//! | `take_profits[]` | each line management watches (`ManageMemory::human_tp`; TP2 once the lot's TP1 guard is set, `tp_lines` `Guarded`): the line, the shares a touch sells, the band (`basis` `ENTRY_ATR` · `TOUCH_FALLBACK`, `rest_from` = line − `TP_ARM`, `near_stop` = the nearer stop line + `NEAR_STOP_DISARM`, the `[U]` multipliers) and `status` `RESTING` · `WATCHING` with its `reason {code, args}` |
+//! | `take_profits[]` | each line a touch sells at (`judge::take_profit`): a person's line (`ManageMemory::human_tp`, `HUMAN_TP`) — the line, the shares a touch sells, the band (`basis` `ENTRY_ATR` · `TOUCH_FALLBACK`, `rest_from` = line − `TP_ARM`, `near_stop` = the nearer stop line + `NEAR_STOP_DISARM`, the `[U]` multipliers) and `status` `RESTING` · `WATCHING` with its `reason {code, args}`. TP2 is no row: since FLOW-1018 §1-7 '구현 10-18 — 프로필' (정민님 2026-10-18) it is drawn and recorded only, one of the strong bands the band judgment watches, never a touch order |
+//! | `auto_take_profit` | where the system's own take-profit comes from (FLOW-1018 §1-7 '프로필', exit table `x11` · `x12` · `x13`): the strong-band judgment on the profile's completed bars — a confirmed rejection at a profit sells the whole lot (`x11`, tried again until it goes: `x11r`), a swing lot's first unclear verdict half (`x12`), a day lot's surge a third once its break-even stands (`x13`) — each a `MARKET` sell of the system decided on a bar, never a line resting in the slot; a person's lot is sold by none of them |
 //! | `stops[]` | `STRUCTURE` (the lot's stop, the shares the guard does not hold) and `TP1_HALF` (the guard's line and shares), each with its `near_stop` price — the line the desk's near-stop alert compares the bid with |
 //! | `bid` | the collector's best bid with its instant, held to the deployment's quote tolerance as the runner's gates hold theirs — the band is compared with it here (`estimate: true`: the runner compares its own bid at its own clock call) |
 //!
@@ -47,7 +48,7 @@
 //! | `state` | `effect` | what happens |
 //! |---|---|---|
 //! | `NONE` | `RESTS` | it goes at once and rests as the person's `LIMIT` at their price — the system never moves it; a later stop breach cancels it first |
-//! | `TP_LIMIT` | `CANCELS_FIRST` | the resting take-profit / TP2 is asked to cancel first (`PROTECT_CANCEL_FIRST`) and the sell holds `EXIT_WORKING` until the venue answers, then rests as the person's `LIMIT` (`PROTECTION_OVERDUE` escalates a lost answer) |
+//! | `TP_LIMIT` | `CANCELS_FIRST` | the resting take-profit (a person's line, or an earlier binary's TP2 touch order) is asked to cancel first (`PROTECT_CANCEL_FIRST`) and the sell holds `EXIT_WORKING` until the venue answers, then rests as the person's `LIMIT` (`PROTECTION_OVERDUE` escalates a lost answer) |
 //! | `HUMAN_LIMIT` | `REFUSED_OR_CANCELS_FIRST` | the same lot: refused by the runtime while that lot's first protective handoff is unresolved (correct or cancel the resting sell instead); another lot of the pair: the resting person's sell is cancelled first, as a take-profit |
 //! | `EXITING` | `BINDS_OR_WAITS` | a lot already leaving on a whole-lot exit: the command binds to that sell and is answered by it (no second order); a system reduce working: the sell holds `EXIT_WORKING` until it ends |
 //! | `SWITCHING` | `WAITS` | a cancel is in flight: the sell holds `EXIT_WORKING` until the venue answers it, then goes |
@@ -145,13 +146,15 @@ const fn venue_state(row: &HumanOrderRow) -> &'static str {
     }
 }
 
-/// The order cell (module doc).
-fn order_cell(row: &HumanOrderRow, kind: &str) -> Value {
+/// The order cell (module doc): `cause` the code management issued it under, when its lot's
+/// memory names it.
+fn order_cell(row: &HumanOrderRow, kind: &str, cause: Option<Cause>) -> Value {
     let order = &row.order;
-    json!({
+    let mut cell = json!({
         "intent_id": order.intent_id,
         "position_id": order.position_id,
         "kind": kind,
+        "cause": cause.map(Cause::code),
         "who": if order.human { "HUMAN" } else { "SYSTEM" },
         "side": "SELL",
         "order_type": match order.order_type {
@@ -171,7 +174,13 @@ fn order_cell(row: &HumanOrderRow, kind: &str) -> Value {
             "PERSON" => "HUMAN",
             _ => "EXIT",
         },
-    })
+    });
+    if cause.is_none() {
+        cell["cause_blank_reason"] = blank::not_applicable(
+            "러너 로트 기록에 이 매도의 관리 원인이 없음 — 로트 기록을 읽지 못했거나 관리 밖에서 낸 매도",
+        );
+    }
+    cell
 }
 
 /// The slot's state from its order (module doc, `state`).
@@ -197,7 +206,7 @@ fn person_sell(state: &str) -> Value {
         "TP_LIMIT" => (
             "CANCELS_FIRST",
             Some("EXIT_WORKING"),
-            "걸린 익절 주문(또는 두 번째 익절)을 먼저 취소하고, 취소가 확인되면 사람의 지정가로 걸림 — 그동안 보류(취소 답이 늦으면 운영자에게 올림)",
+            "걸린 익절 주문(사람 익절선, 또는 예전 판이 남긴 두 번째 익절 주문)을 먼저 취소하고, 취소가 확인되면 사람의 지정가로 걸림 — 그동안 보류(취소 답이 늦으면 운영자에게 올림)",
         ),
         "HUMAN_LIMIT" => (
             "REFUSED_OR_CANCELS_FIRST",
@@ -329,9 +338,10 @@ fn take_profit_cell(tp: &Watched<'_>, status: &str, why: Value) -> Value {
     })
 }
 
-/// The take-profits management watches on `lot` (module doc, `take_profits[]`) — the lines
-/// `judge::take_profit` watches: a person's line on the whole lot; TP2 on the guard's shares once
-/// the guard is set (`pm.tp1` `Guarded`).
+/// The take-profits a touch sells on `lot` (module doc, `take_profits[]`) — the line
+/// `judge::take_profit` watches: a person's line on the whole lot. TP2 is none (FLOW-1018 §1-7
+/// '구현 10-18 — 프로필'): it is drawn and recorded, and the strong-band judgment sells at a band
+/// (`auto_take_profit`), never a touch order at the line.
 fn watched<'a>(lot: &'a Position, memory: &ManageMemory) -> Vec<Watched<'a>> {
     let state = &lot.state;
     let atr = memory.atr_at_entry();
@@ -349,25 +359,40 @@ fn watched<'a>(lot: &'a Position, memory: &ManageMemory) -> Vec<Watched<'a>> {
             stop_line,
         });
     }
-    if let (Some(guard), Some(tp2)) = (
-        guard,
-        memory
-            .tp_lines()
-            .filter(|lines| lines.state == "Guarded")
-            .and_then(|lines| lines.tp2),
-    ) {
-        let stop_line = nearer_stop(true, state.stop(), Some(guard.line()));
-        out.push(Watched {
-            kind: "TP2",
-            position_id: &lot.position_id,
-            line: tp2,
-            qty: guard.qty(),
-            window: tp_window(tp2, stop_line, atr),
-            atr,
-            stop_line,
-        });
-    }
     out
+}
+
+/// `auto_take_profit` (module doc): where the system's own take-profit comes from — the
+/// strong-band judgment's exit rows (FLOW-1018 §1-7 '구현 10-18 — 프로필', `strategies/judge/
+/// exit.toml` `x11` · `x12` · `x13`), each with the code its sell is issued under (`order.cause`),
+/// what it sells and when. A statement of the tables, not a judgment of any lot.
+fn auto_take_profit() -> Value {
+    json!({
+        "source": "STRONG_BAND_JUDGMENT",
+        "rows": [
+            {
+                "row": "x11",
+                "code": "EXIT_BAND_REJECT_TAKE_PROFIT",
+                "sells": "WHOLE_LOT",
+                "text": "강한 저항대에서 거절이 확인되고 그 봉이 평단 + 왕복 비용 이상에서 끝나면 로트 전체를 판다(단타 · 스윙 모두) — 나갈 때까지 체결마다 다시 시도(x11r)",
+            },
+            {
+                "row": "x12",
+                "code": "EXIT_BAND_UNCLEAR_HALF",
+                "sells": "HALF",
+                "text": "스윙 로트가 강한 저항대에서 처음 애매 판정을 받으면 절반을 판다 — TP1 guard 가 있으면 guard 가 지킨 몫, 로트당 한 번",
+            },
+            {
+                "row": "x13",
+                "code": "EXIT_DAY_SURGE_PART",
+                "sells": "THIRD",
+                "text": "단타 로트가 급등하면 본절이 선 뒤 3분의 1을 판다 — 로트당 한 번",
+            },
+        ],
+        "order": "시스템의 시장가 매도 — 완료된 봉에서 판단해 그때 나감, 매도 자리에 미리 걸어 두는 익절선이 아님",
+        "tp2": "TP2 선은 그려지고 기록되지만 닿아도 팔지 않음 — 로트 위의 강한 저항대(TP1 · TP2 선 포함) 전부가 이 판단의 대상",
+        "person_lot": "사람이 연 로트는 시스템이 익절하지 않음 — 사람의 익절선(take_profits)만",
+    })
 }
 
 /// The stop lines of `lot` (module doc, `stops[]`).
@@ -486,15 +511,10 @@ fn slot(
         };
         lot_stops.extend(stops(lot, memory.atr_at_entry()));
         for tp in watched(lot, memory) {
-            let cause = if tp.kind == "TP2" {
-                Cause::Tp2TakeProfit
-            } else {
-                Cause::HumanTp
-            };
             // Its own order: a sell of its lot issued under its cause.
             let mine = |row: &HumanOrderRow| {
                 row.order.position_id == tp.position_id
-                    && memory.exit_cause(&row.order.intent_id) == Some(cause)
+                    && memory.exit_cause(&row.order.intent_id) == Some(Cause::HumanTp)
             };
             let resting = classified
                 .iter()
@@ -513,7 +533,11 @@ fn slot(
         "symbol": symbol,
         "state": state_of(current),
         "person_sell": person_sell(state_of(current)),
-        "order": current.map(|(row, kind)| order_cell(row, kind)),
+        "order": current.map(|(row, kind)| {
+            let cause = memory_of(row.order.position_id.as_str())
+                .and_then(|memory| memory.exit_cause(&row.order.intent_id));
+            order_cell(row, kind, cause)
+        }),
         "orders_open": sells.len(),
         "take_profits": take_profits,
         "take_profits_blank_reason": (!memory_errors.is_empty()).then(|| blank::error(
@@ -663,10 +687,11 @@ pub fn read(config: &RuntimeConfig, pairs: &[(String, String)], now_us: i64) -> 
             "종목을 정하지 않음 — 이 시장의 보유 종목 전부(손절선 가까움 알림용)",
         )),
         "runtime_source": {"kind": "RUNTIME", "status": status, "blank_reason": why},
-        "rule": "매도 주문은 계좌 · 종목마다 한 번에 하나 — 익절 주문은 매수 1호가가 익절선에서 진입 때 일봉 평균 진폭의 4분의 1 안으로 올라왔을 때만 걸고(진입 때 진폭이 없는 로트는 익절선에 닿을 때만), 손절선에서 그 진폭의 절반 위까지 내려오면 거둔다(그동안 주식은 브로커 쪽 백업 손절이 맡고, 보호 매도가 우리 주문 뒤에 줄 서지 않음). 손절선에 닿으면 시스템의 보호 청산(시장가)이 걸린 매도를 먼저 취소하고 나간다. 사람의 지정가 매도는 걸린 익절 주문(두 번째 익절 포함)을 먼저 취소한 뒤 사람의 지정가로 걸리고(시스템이 그 가격을 옮기지 않음), 시스템의 매도나 취소가 진행 중이면 로트 전체가 나가는 중엔 그 매도에 묶여 답을 받고 그 밖엔 끝날 때까지 기다리며, 같은 로트에 사람의 매도가 이미 걸려 있으면 거부된다(걸린 주문을 정정 · 취소)",
+        "rule": "매도 주문은 계좌 · 종목마다 한 번에 하나 — 익절 주문은 매수 1호가가 익절선에서 진입 때 일봉 평균 진폭의 4분의 1 안으로 올라왔을 때만 걸고(진입 때 진폭이 없는 로트는 익절선에 닿을 때만), 손절선에서 그 진폭의 절반 위까지 내려오면 거둔다(그동안 주식은 브로커 쪽 백업 손절이 맡고, 보호 매도가 우리 주문 뒤에 줄 서지 않음). 손절선에 닿으면 시스템의 보호 청산(시장가)이 걸린 매도를 먼저 취소하고 나간다. 사람의 지정가 매도는 걸린 익절 주문을 먼저 취소한 뒤 사람의 지정가로 걸리고(시스템이 그 가격을 옮기지 않음), 시스템의 매도나 취소가 진행 중이면 로트 전체가 나가는 중엔 그 매도에 묶여 답을 받고 그 밖엔 끝날 때까지 기다리며, 같은 로트에 사람의 매도가 이미 걸려 있으면 거부된다(걸린 주문을 정정 · 취소)",
 
         "sell_all": "사람의 전량 매도 — 청산은 러너가 명령을 판단하는 순간의 로트 수량 전부를 판다(그 사이 체결이 늘거나 줄어도 그때 로트 전부, 수량을 보내지 않음). 줄이기 100 %는 수량이 먼저 정해진다: 사람이 적거나, 문 앞에서 그 순간의 매도 가능 수량(로트 − 우리 매도가 잡은 주식, 걸린 익절 주문 몫도 빠짐 — 익절 주문이 로트 전부를 잡고 있으면 0주라 거부)으로. 러너가 판단할 때 그 수가 로트 전부면 청산과 같고, 그 사이 로트가 늘었으면 그 수만큼만, 줄었으면 거부된다. 둘 다 사람의 지정가 · 같은 매도 자리(걸린 익절 주문을 먼저 취소) — 전부 팔기는 청산, 일부는 줄이기",
 
+        "auto_take_profit": auto_take_profit(),
         "slots": slots,
         "slots_blank_reason": slots_blank,
         "row_defects": defects.iter().map(|d| json!({"table": d.table, "key": d.key, "reason": d.reason})).collect::<Vec<_>>(),
@@ -783,6 +808,76 @@ mod tests {
                 "{state}"
             );
         }
+    }
+
+    /// TP2 is no line a touch sells (FLOW-1018 §1-7 '구현 10-18 — 프로필', 정민님 2026-10-18): the
+    /// system's own take-profit is the strong-band judgment's exit rows `x11` · `x12` · `x13` —
+    /// the whole lot, half, a third — each stated with the code its sell carries (`order.cause`),
+    /// a market sell decided on a bar, never a line resting in the slot.
+    #[test]
+    fn the_systems_take_profit_is_the_strong_band_judgment() {
+        let cell = auto_take_profit();
+        assert_eq!(cell["source"], "STRONG_BAND_JUDGMENT");
+        let rows: Vec<(&str, &str, &str)> = cell["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| {
+                (
+                    row["row"].as_str().unwrap(),
+                    row["code"].as_str().unwrap(),
+                    row["sells"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("x11", "EXIT_BAND_REJECT_TAKE_PROFIT", "WHOLE_LOT"),
+                ("x12", "EXIT_BAND_UNCLEAR_HALF", "HALF"),
+                ("x13", "EXIT_DAY_SURGE_PART", "THIRD"),
+            ]
+        );
+        for key in ["order", "tp2", "person_lot"] {
+            assert!(
+                cell[key].as_str().is_some_and(|text| !text.is_empty()),
+                "{key}"
+            );
+        }
+        assert_eq!(blank::reasonless_nulls(&cell), Vec::<String>::new());
+    }
+
+    /// The order cell names the cause management issued the sell under — the code a strong-band
+    /// take-profit carries is how the desk tells it from a stop — or, when the lot's memory names
+    /// none, why.
+    #[test]
+    fn the_order_cell_names_its_cause_or_why_none() {
+        let row = HumanOrderRow {
+            order: stock_runtime::human::OrderControl {
+                intent_id: "pm:KR-SHADOW-1:LOT:HUMAN_REDUCE:1".to_string(),
+                account: stock_surface::AccountId::new("KR-SHADOW-1").unwrap(),
+                instrument_id: "KR:005930".to_string(),
+                position_id: "KR-SHADOW-1:LOT".to_string(),
+                side: HumanSide::Sell,
+                order_type: HumanOrderType::Market,
+                limit_price: None,
+                quantity: stock_domain::numeric::Fixed::new(30, 0).unwrap(),
+                filled: stock_domain::numeric::Fixed::new(0, 0).unwrap(),
+                working: true,
+                human: false,
+                take_profit: false,
+            },
+            cancelling: false,
+            tif: stock_execution::TimeInForce::Day,
+        };
+        let cell = order_cell(&row, "SYSTEM_EXIT", Some(Cause::HumanReduce));
+        assert_eq!(cell["cause"], "HUMAN_REDUCE", "{cell:#}");
+        assert!(cell.get("cause_blank_reason").is_none());
+        assert_eq!(blank::reasonless_nulls(&cell), Vec::<String>::new());
+        let cell = order_cell(&row, "SYSTEM_EXIT", None);
+        assert_eq!(cell["cause"], Value::Null);
+        assert_eq!(cell["cause_blank_reason"]["code"], "NOT_APPLICABLE");
+        assert_eq!(blank::reasonless_nulls(&cell), Vec::<String>::new());
     }
 
     /// The query: a market is required, a symbol optional and checked.

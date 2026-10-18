@@ -3009,6 +3009,17 @@ fn the_sell_slot_states_the_lots_stop_and_its_empty_slot() {
     assert_eq!(slot["order"], Value::Null);
     assert_eq!(slot["order_blank_reason"]["code"], "NOT_APPLICABLE");
     assert_eq!(slot["take_profits"], json!([]));
+    // FLOW-1018 §1-7 '구현 10-18 — 프로필': the system's take-profit is the strong-band judgment's
+    // (x11 · x12 · x13), stated beside the slots — TP2 is no line a touch sells.
+    assert_eq!(data["auto_take_profit"]["source"], "STRONG_BAND_JUDGMENT");
+    assert_eq!(
+        data["auto_take_profit"]["rows"].as_array().map(|rows| rows
+            .iter()
+            .map(|row| row["row"].clone())
+            .collect::<Vec<_>>()),
+        Some(vec![json!("x11"), json!("x12"), json!("x13")]),
+        "{data}"
+    );
     assert_eq!(slot["stops"][0]["kind"], "STRUCTURE");
     assert_eq!(slot["stops"][0]["price"], "950");
     assert_eq!(slot["stops"][0]["qty"], "30");
