@@ -360,10 +360,11 @@ impl Handler for Reader {
                         "identifier" => &mut context.identifier,
                         _ => &mut context.measure,
                     };
-                    if slot.is_some() {
+                    let seen = slot.is_some();
+                    *slot = Some(value);
+                    if seen {
                         context.duplicate_fields = true;
                     }
-                    *slot = Some(value);
                 }
             }
         }

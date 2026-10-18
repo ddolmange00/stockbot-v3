@@ -676,7 +676,6 @@ pub fn extract(document: &Document, filing: &Filing) -> std::result::Result<Vec<
         evidence.set("exclusion_reason", text_or_null(reason));
         evidence.set("decoded_value", value.map_or(PyValue::Null, PyValue::Float));
         if qname_ok {
-            let uri_of = |p: &str| bindings.get(p).map(String::as_str);
             let mut resolution = PyDict::new();
             resolution.set("schema", "xbrl_source_qnames.v1");
             resolution.set("basis", "ELEMENT_NAMESPACE_DECLARATIONS");
@@ -685,13 +684,13 @@ pub fn extract(document: &Document, filing: &Filing) -> std::result::Result<Vec<
                 declared.set(prefix.as_str(), uri.as_str());
             }
             resolution.set("bindings", PyValue::Dict(declared));
-            resolution.set(
-                "concept",
-                text_or_null(expanded_name(concept, uri_of).as_deref()),
-            );
+            let concept_uri = expanded_name(concept, |p| bindings.get(p).map(String::as_str));
+            resolution.set("concept", text_or_null(concept_uri.as_deref()));
             resolution.set(
                 "dimensions",
-                dimension_list(dimensions, |name| expanded_name(name, uri_of)),
+                dimension_list(dimensions, |name| {
+                    expanded_name(name, |p| bindings.get(p).map(String::as_str))
+                }),
             );
             evidence.set("qname_resolution", PyValue::Dict(resolution));
         }
