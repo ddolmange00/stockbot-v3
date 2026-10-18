@@ -58,6 +58,11 @@ Hand edits since the freeze (each a contract change, not Python output):
   (``LIVE``, as in ``full_a``), and ``producer_roots.observe_population`` is ``0`` in ``full_a``
   and ``full_b`` — it counted the frozen scan's ``candidates`` rows, which left the frozen set
   (``desk_sections`` populations: watchlist, candidates). Nothing else moved.
+* 2026-10-18 (lead tri2 item 4): ``producer_roots`` no longer carries ``observe_population`` nor
+  ``state_layer_anomaly`` (all three cases) — the observe layer's only section was the retired KR
+  display scan, so its population was always ``0`` and the anomaly (state ``0`` while observe is
+  not) could never fire; ``state_population`` (the frozen watchlist's rows) stays. Nothing else
+  moved.
 """
 from __future__ import annotations
 

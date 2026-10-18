@@ -255,7 +255,7 @@ pub fn dividend_coverage_gap(market: MarketId, sources: &BTreeSet<String>) -> Op
                 .to_string(),
         ),
         MarketId::Us if sources.is_empty() => {
-            Some("미장 배당 원장 행 없음 — Massive·Tiingo 수집 전".to_string())
+            Some("미장 배당 원장 행 없음 — 허용된 배당 원천 없음(Massive 수집은 약관 불명확으로 2026-10-18 정지 · Tiingo 약관 확인 전)".to_string())
         }
         _ => None,
     }

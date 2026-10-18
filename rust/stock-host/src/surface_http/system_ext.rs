@@ -1293,6 +1293,11 @@ fn sections_block(importer: &Importer) -> Value {
     let mut rows: Vec<Value> = Vec::new();
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for (name, health) in &index {
+        // A retired section (the KR display scan, `desk_projection::RETIRED`) is no section any
+        // more: no row, not counted — whatever health the export still stamps on it.
+        if crate::legacy_import::desk_projection::is_retired(name) {
+            continue;
+        }
         // A retired producer's section is never shown with the health its seed (or the
         // legacy export) stamped (`desk_projection::RETIRED_PRODUCER`).
         let health_code = if crate::legacy_import::desk_projection::is_frozen(name) {

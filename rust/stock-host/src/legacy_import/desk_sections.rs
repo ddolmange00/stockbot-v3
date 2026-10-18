@@ -225,17 +225,13 @@ pub fn import_store(
             ImportError::Unreadable(format!("desk_sections.sqlite section {name}: {error}"))
         })?;
         mark_dated(state, name, &section);
-        // The layer populations count the stored list itself (a non-object row counts too).
-        let counted = match name.as_str() {
-            "watchlist" => Some("rows"),
-            "candidates" => Some("count"),
-            _ => None,
-        };
-        if let Some(key) = counted {
+        // The state layer's population counts the stored watchlist itself (a non-object row
+        // counts too); the observe layer's (the KR display scan) left with the scan (tri2).
+        if name == "watchlist" {
             let value: Value = serde_json::from_str(payload).unwrap_or(Value::Null);
             state
                 .populations
-                .insert(name.clone(), desk_projection::population(&value, key));
+                .insert(name.clone(), desk_projection::population(&value, "rows"));
         }
         digest.sections.insert(name.clone(), section.clone());
         state.frozen.insert(name.clone(), section);
@@ -311,10 +307,7 @@ pub fn project(
         frozen: &state.frozen,
         observations: &state.observations,
         observations_generation: state.observations_generation,
-        populations: (
-            state.populations.get("watchlist").copied().unwrap_or(0),
-            state.populations.get("candidates").copied().unwrap_or(0),
-        ),
+        state_population: state.populations.get("watchlist").copied().unwrap_or(0),
         kill_switch: sources.kill_switch,
         entry_pause: sources.entry_pause,
         briefs: sources.briefs,

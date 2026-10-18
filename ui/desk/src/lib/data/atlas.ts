@@ -457,7 +457,7 @@ function parseSectorRef(v: unknown, p: string): SectorRef | null {
   return { id: str(has(o, 'id', p), `${p}.id`), name: str(has(o, 'name', p), `${p}.name`) };
 }
 
-/** 관계선 종류(§21.1) — 종류마다 층·출처와 시장별 상태. 생산자가 없으면 `NO_PRODUCER`(채우지 않는다). */
+/** 관계선 종류(§21.1) — 종류마다 층·출처와 시장별 상태. 원천은 있는데 행이 없으면 `NOT_READY`(사유 = 원천 id), 생산자 자체가 없을 때만 `NO_PRODUCER`(채우지 않는다). */
 export const EDGE_STATUSES = ['OK', 'EMPTY', 'NOT_READY', 'UNSUPPORTED', 'NO_PRODUCER'] as const;
 export type EdgeStatus = (typeof EDGE_STATUSES)[number];
 

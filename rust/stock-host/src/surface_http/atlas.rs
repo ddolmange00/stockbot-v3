@@ -1815,7 +1815,10 @@ fn edge_kinds(index: &AtlasIndex) -> Value {
     };
     let tax_blank = t.taxonomy_json["blank_reason"].as_str().map(str::to_string);
     let fields_of = |g: &MarketGraph| t.fields.iter().filter(|f| f.market == g.market).count();
-    // 공급·고객: 레이크 관계 원천(미장 Sampoq·10-K XBRL, 국장 사업보고서 표)의 간선이 그 시장 명단에 있으면 OK, 없으면 생산자 없음 사유 그대로(4f 2026-10-08, f1 10-18).
+    // 공급·고객(4f 2026-10-08, f1 10-18, tri2 10-18): 두 시장 모두 생산자가 있다(supply::SOURCES — 국장
+    // dart_business_table, 미장 sampoq_sc · sec_xbrl_concentration), 그래서 NO_PRODUCER 가 아니다.
+    // 그 시장 원천의 간선이 명단에 있으면 OK; 원천 행은 읽었으나 양 끝이 명단으로 풀린 관계가 없으면 EMPTY;
+    // 원천 행이 아직 없으면 NOT_READY + 어느 원천인지(읽기 실패가 있으면 그 사유를 덧붙임).
     let supply_kind = |kind: &'static str, why: &'static str| {
         move |g: &MarketGraph| -> (String, Option<String>) {
             if index
@@ -1825,11 +1828,35 @@ fn edge_kinds(index: &AtlasIndex) -> Value {
             {
                 return ("OK".to_string(), None);
             }
-            let blank = match index.supply.blank.as_deref() {
-                Some(b) => format!("{why} — {b}"),
-                None => why.to_string(),
-            };
-            ("NO_PRODUCER".to_string(), Some(blank))
+            let sources: Vec<&'static str> = supply::SOURCES
+                .iter()
+                .filter(|(_, market, _)| market.code() == g.market)
+                .map(|(source, ..)| *source)
+                .collect();
+            let claims: usize = sources
+                .iter()
+                .map(|s| index.supply.claims_by_source.get(*s).copied().unwrap_or(0))
+                .sum();
+            let failed = index
+                .supply
+                .blank
+                .as_deref()
+                .map(|b| format!(" — {b}"))
+                .unwrap_or_default();
+            if claims > 0 {
+                return ("EMPTY".to_string(), Some(format!("{why}{failed}")));
+            }
+            let ids = sources
+                .iter()
+                .map(|s| format!("source={s}"))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            (
+                "NOT_READY".to_string(),
+                Some(format!(
+                    "원천은 있음 — 레이크에 relations {ids} 행 없음{failed}"
+                )),
+            )
         }
     };
     let us_sector = index.us.us_sources().sector;

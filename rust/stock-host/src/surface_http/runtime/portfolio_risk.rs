@@ -7,7 +7,7 @@
 //! |---|---|
 //! | holdings · marks · NAV | `ui.runtime_portfolio.v1` of the same account ([`super::review::portfolio_for`]: lot `qty`, `valuation.market_value`, `valuation.mark{price, source, as_of, status}`, account `valuation.nav_mark`) |
 //! | fills (side, qty, price, fee, instant) | the account's `LotLedger` replayed from `execution_lot_events` ([`super::review::ledger`]) · the lot event's price · execd `fills.occurred_at_ns` of the broker fill |
-//! | daily closes · benchmark · sector | the atlas index (lake completed `D1` closes knowable now, the benchmark registry's instrument, the map's sector group: KR the KIS industry, US the screener sector) |
+//! | daily closes · benchmark · sector | the atlas index (lake completed `D1` closes knowable now, the benchmark registry's instrument, the map's sector group: KR the KIS industry, US the sector of `US_SECTOR_SOURCE` — `atlas::us_reference`) |
 //! | today's session and the session before it | the deployment's exchange calendar (`ShadowConfig::market_calendar`) |
 //!
 //! # The numbers

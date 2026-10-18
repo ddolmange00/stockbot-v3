@@ -562,7 +562,16 @@ fn fill_runner(world: &mut World) {
             account_id: ACCOUNT_KR.into(),
             lot_id: LotId::new("lot-kr-1").unwrap(),
             state: position_state("005930", 30, 271_000, 262_000),
-            sidecar: json!({"stage": 0, "sessions_seen": 1}),
+            // The runner's own `ManageMemory` document (support/world.rs `manage_sidecar`): the
+            // placeholder `{"stage": 0, …}` this fixture carried was never a sidecar the runner
+            // writes, so the position surfaces published its decode error (tri2 2026-10-18).
+            sidecar: manage_sidecar(
+                stock_domain::market::MarketId::Kr,
+                &kr_a,
+                "i-kr-1",
+                stock_position::LadderStage::InitialRisk,
+                ("2023-11-14", "2023-11-14", 1),
+            ),
             applied_cursor: 0,
             expected_row_version: None,
         }],

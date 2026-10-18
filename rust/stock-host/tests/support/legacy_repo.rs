@@ -75,7 +75,20 @@ impl LegacyRepo {
             repo.install(source);
         }
         repo.install_session_briefs();
+        repo.install_config();
         repo
+    }
+
+    /// Copies the declared configuration files a read outside the importer's source table needs
+    /// (`sources/<file>` → `config/<file>`): `atlas_taxonomy.v1.json`, a verbatim copy of the
+    /// repository's — the US sector and industry names and the KR field → sector map the
+    /// analysis, briefing and semantic models read (tri2 2026-10-18: without it they were
+    /// `UNJUDGEABLE` here).
+    pub fn install_config(&self) {
+        let name = "atlas_taxonomy.v1.json";
+        let to = self.0.join("config").join(name);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(fixtures().join("sources").join(name), to).unwrap();
     }
 
     /// Copies `sources/session_briefs` (the per-market session briefs,

@@ -1948,7 +1948,7 @@ SEC 재무 계정별 기간 후속(10-02): 기존 `financialComparison.ts`는 v1
 - 오늘 등락 색(M1 "색 = 오늘 등락")·렌즈 미니 차트 — 전 종목 등락 생산자 없음 · 종목 차트 조회 모델(단계 3) 뒤. 등락 변경분 WS 도 그 뒤.
 - 사업 관계(DAT-20) · 실제 시장 반응 전파(DAT-15) · 테마 노출(DAT-19) · 종목별 capability 상태.
 - 연계 자산 등록부(`config/linked_asset_registry.json`)는 1건이며 1차 근거 없음으로 비활성 — 실데이터 `links` 는 0 건(`EMPTY` + 생산자 사유).
-- 공급망·고객(공시가 명시한 거래 상대) · 같은 테마 관계선 — 생산자 없음(§21.1 `edge_kinds` = `NO_PRODUCER`). DART 사업보고서 "주요 매출처"·SEC 10-K "major customers" 를 원문에서 뽑아 1차 근거와 함께 싣는 생산자가 생기면 같은 자리에 들어간다. LLM 추론·상관계수로 채우지 않는다.
+- 공급망·고객(공시가 명시한 거래 상대) · 같은 테마 관계선 — 생산자는 있다(2026-10-18: 국장 `relations source=dart_business_table`, 미장 `sampoq_sc` · `sec_xbrl_concentration`, 테마 = `config/theme_etfs.v1.json` 의 ETF 보유). §21.1 `edge_kinds` 는 그 시장 원천의 간선이 명단에 있으면 `OK`, 원천 행은 있으나 양 끝이 명단으로 풀린 관계가 없으면 `EMPTY`, 원천 행이 아직 없으면 `NOT_READY` + 어느 원천인지(tri2 10-18 — `NO_PRODUCER` 아님). LLM 추론·상관계수로 채우지 않는다.
 - P-07 섹터 퀵 모달의 구성 종목 상하위 5 · 관련 이벤트 3(§15 D9) — 구성 종목은 이 지도의 업종 멤버로 채울 수 있으나 "상승/하락 상위"는 등락 생산자가 없어 여전히 공백. 이 단계에서 P-07 은 바꾸지 않았다.
 
 ### 21.1 관계망 v2 — 섹터 → 분야 → 종목 · 상대강도 · 국장·미장 한 그래프 (정본: 이 절 · 2026-09-27)
@@ -1984,8 +1984,8 @@ SEC 재무 계정별 기간 후속(10-02): 기존 `financialComparison.ts`는 v1
 | `CROSS_MARKET_FIELD` | 분야 ↔ 분야 | 국장·미장 대응 분야 | `atlas_taxonomy.field_pairs`(근거 문장 · 검토 상태) | 검토 전이면 `PROPOSED` 로 보임 |
 | `SECTOR_ETF` | 펀드 → 종목 | 같은 섹터 ETF 편입(관측 전용) | SPDR(미장) · TIGER 200(국장, P5) | 원천대로 |
 | `LINKED` | 종목 ↔ 종목 | 연계 자산 | `linked_ideas`(1차 근거 https) | 원천대로(실데이터 현재 `EMPTY`) |
-| `SUPPLY_CHAIN` · `CUSTOMER` | 종목 ↔ 종목 | 공시가 밝힌 공급 · 주요 고객 | DART·SEC 원문 추출 생산자 | `NO_PRODUCER` |
-| `THEME` | 종목 ↔ 종목 | 같은 테마 | 테마 분류 생산자 | `NO_PRODUCER` |
+| `SUPPLY_CHAIN` · `CUSTOMER` | 종목 ↔ 종목 | 공시가 밝힌 공급 · 주요 고객 | 국장 `dart_business_table` · 미장 `sampoq_sc` · `sec_xbrl_concentration` | 간선 있으면 `OK` · 행은 있으나 명단 간선 없음 `EMPTY` · 행 없음 `NOT_READY`(원천 이름) |
+| `THEME` | 종목 ↔ 종목 | 같은 테마 | 테마 ETF 보유(`config/theme_etfs.v1.json`) | 구성원 있으면 `OK`, 아니면 `NOT_READY`(표 읽기 실패는 원인 코드 `THEME_TABLE_*:경로`) |
 
 상관계수·동행성·LLM 추론으로 선을 만들지 않는다. 선의 굵기·거리는 세기를 뜻하지 않는다.
 
@@ -2034,7 +2034,7 @@ SEC 재무 계정별 기간 후속(10-02): 기존 `financialComparison.ts`는 v1
 | `SAME_ISSUER` | 종목 ↔ 종목(국장↔미장) | 같은 발행사 — 미장 예탁증서(ADR) ↔ 국장 원주 | `atlas_taxonomy.issuer_pairs`(8쌍: KB·SHG·WF·PKX·KEP·SKM·KT·LPL, 근거 = SEC EDGAR 발행사 주소, CIK 는 `us_cik_map.json`) | 검토 전 초안 · 양쪽 명부에 모두 있을 때만 |
 | `LINKED` | 종목 ↔ 종목 | 연계 자산 | `linked_ideas`(1차 근거 https) | 실데이터 `EMPTY` |
 | (`spans` 열) | 종목 → 다른 섹터 | 섹터 ETF 편입이 다른 섹터 | SPDR(미장) · TIGER 200(국장) | 미장 135종목 · 국장 파일 없음 |
-| `SUPPLY_CHAIN` · `CUSTOMER` · `THEME` | 종목 ↔ 종목 | 공시가 밝힌 공급·고객 · 같은 테마 | 생산자 없음 | `NO_PRODUCER`(§21.1) |
+| `SUPPLY_CHAIN` · `CUSTOMER` · `THEME` | 종목 ↔ 종목 | 공시가 밝힌 공급·고객 · 같은 테마 | 국장 `dart_business_table` · 미장 `sampoq_sc` · `sec_xbrl_concentration` · 테마 ETF 보유 | `OK` · `EMPTY` · `NOT_READY`(§21.1, 원천 행 없음 — `NO_PRODUCER` 아님) |
 
 `data/observe/supply-chain/` 은 **소프트웨어 공급망 증거**(릴리스 의존성 해시, `scripts/supply_chain_evidence.py`)라 사업 관계가 아니다 — 쓰지 않는다. 국장 세부 업종은 KIS 소분류가 전부 `0000`(2026-09-28 실측)이라 한 층뿐이고, DART 업종코드(KSIC)는 심층 분석한 종목에만 있어 전 종목 계층에 쓰지 않는다(생산자 공백).
 
