@@ -44,7 +44,9 @@ use tokio::sync::mpsc;
 use crate::composition::runner::{Runner, TickBudget};
 use crate::composition::{BootInputs, RuntimeComposition, RuntimeInput};
 use crate::cutover::Deployment;
-use crate::live_config::{ExecdRole, LiveProtectionReader, LiveStatusFile, LiveVenueLog};
+use crate::live_config::{
+    ExecdRole, HeldLotsReader, LiveProtectionReader, LiveStatusFile, LiveVenueLog,
+};
 use crate::service::{
     Clock, HostError, HostService, ReadinessSource, Request, Result, StopSource, Time,
 };
@@ -1245,7 +1247,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     let mut live_file: Option<LiveStatusFile> = None;
     let mut live_protection: Option<LiveProtectionReader> = None;
     // T2.3: the disabled paper accounts' runtime lots (`ShadowExecd::note_disabled_paper_lots`).
-    let mut paper_lots: Option<LiveProtectionReader> = None;
+    let mut paper_lots: Option<HeldLotsReader> = None;
     let mut shadow_execd = match shadow {
         Some(config) if kind == ServiceKind::Execd && options.execd_role == ExecdRole::Live => {
             let config_sha256 = config.sha256().to_owned();
@@ -1616,7 +1618,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             // state what no protective sell of this execd can reach.
             let unprotected = execd.disabled_paper_accounts();
             if !unprotected.is_empty() {
-                paper_lots = Some(LiveProtectionReader::new(
+                paper_lots = Some(HeldLotsReader::held(
                     runtime_state.join(crate::packages::RUNTIME_DATABASE),
                     unprotected,
                 ));
