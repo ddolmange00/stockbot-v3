@@ -12,7 +12,6 @@ import scripts.analyze_stock as analyze_stock
 from scripts.analyze_stock import (
     _isolated_settings,
     analyze_once,
-    analyze_us_once,
     main,
     run_job_once,
 )
@@ -48,14 +47,6 @@ def _isolate_unconfigured_analysis_paths(tmp_path, monkeypatch):
     # Surface export owns additional learning/knowledge roots beyond each provider fixture.
     # Relative defaults belong to this test, never the shared repository's data tree.
     monkeypatch.chdir(tmp_path)
-    yield
-    from stockbot.markets.us.sources.sec_edgar_client import (
-        configure_document_cache,
-        document_cache,
-    )
-    cache = document_cache()
-    if cache is not None and cache.path.resolve().is_relative_to(tmp_path.resolve()):
-        configure_document_cache(None)  # release only this test's SQLite handle before temp cleanup
 
 
 def _long_series(*, symbol: str = "005930", sessions: int = 40, as_of: str = "2026-07-29T06:30:00+00:00"):
@@ -91,114 +82,18 @@ def _corp_zip(*, stock_code: str = "005930", corp_code: str = "00126380") -> byt
     return buffer.getvalue()
 
 
-def test_analyze_us_once_constructs_read_only_finra_and_form4_clients(
-    tmp_path, monkeypatch
-) -> None:
-    from types import SimpleNamespace
-
-    settings = Settings({
-        "DATA_OBSERVE_DIR": str(tmp_path / "observe"),
-        "DATA_STATE_DIR": str(tmp_path / "state"),
-    }, "test")
-    captured: dict[str, object] = {}
-
-    def fake_produce(_request, **kwargs):
-        captured.update(kwargs)
-        return SimpleNamespace(
-            analysis_id="a", revision="r",
-            evidence=SimpleNamespace(evidence_set_id="e", sections=()),
-            pit_cutoff="2026-07-30T20:30:00+00:00", missing_capabilities=(),
-        )
-
-    monkeypatch.setattr("scripts.analyze_stock._us_profile", lambda *_a, **_k: {})
-    monkeypatch.setattr("scripts.analyze_stock.produce_us_company_analysis", fake_produce)
-    monkeypatch.setattr(
-        "scripts.analyze_stock.export_surface_snapshot", lambda *_a, **_k: tmp_path / "surface.json"
-    )
-
-    analyze_us_once(
-        settings, symbol="AAPL", fallback_name="Apple",
-        quote_client=SimpleNamespace(config=SimpleNamespace()),
-        now=datetime(2026, 7, 30, 20, 30, tzinfo=UTC),
-    )
-
-    assert type(captured["finra_client"]).__name__ == "FinraShortClient"
-    assert type(captured["form4_client"]).__name__ == "SecForm4Client"
-    assert type(captured["schedule13_client"]).__name__ == "SecSchedule13Client"
-    assert type(captured["sec13f_client"]).__name__ == "Sec13FCacheClient"
-    assert type(captured["sec_filing_client"]).__name__ == "SecCompanyFilingClient"
-    assert captured["form4_client"]._submissions is captured["schedule13_client"]._submissions
-
-
-def _capture_us_produce(monkeypatch, tmp_path, captured: dict[str, object]):
-    """US producer/표면을 stub 으로 갈아끼우고 kwargs 만 포착한다(네트워크 0)."""
-    def fake_produce(_request, **kwargs):
-        captured.update(kwargs)
-        return SimpleNamespace(
-            analysis_id="a", revision="r",
-            evidence=SimpleNamespace(evidence_set_id="e", sections=()),
-            pit_cutoff="2026-07-30T20:30:00+00:00", missing_capabilities=(),
-        )
-
-    monkeypatch.setattr("scripts.analyze_stock._us_profile", lambda *_a, **_k: {})
-    monkeypatch.setattr("scripts.analyze_stock.produce_us_company_analysis", fake_produce)
-    monkeypatch.setattr(
-        "scripts.analyze_stock.export_surface_snapshot", lambda *_a, **_k: tmp_path / "surface.json"
-    )
-
-
-def test_analyze_us_once_feeds_us_benchmark_history_into_producer(tmp_path, monkeypatch) -> None:
-    """US 분석은 국장 지수가 아니라 **미장 벤치마크 캐시**를 베타 입력으로 넘긴다."""
-    from stockbot.markets.kr.market_context.krx_index_history import save_cache
-    from stockbot.markets.us.us_index_history import US_BENCHMARK_LABEL, US_BENCHMARK_SYMBOL
-    from stockbot.shared.paths import us_index_history_cache_path
-
+def test_a_us_job_is_refused_before_it_is_touched(tmp_path) -> None:
+    """T4.1-B: US analysis is the Rust assembler (``stock-analysis company-us``, run by the data jobs);
+    this producer refuses a US job without starting it, and ``--market US`` is not an option."""
     state = tmp_path / "state"
-    state.mkdir()
-    save_cache(
-        us_index_history_cache_path(US_BENCHMARK_SYMBOL, state),
-        {"20260729": [598.0, 601.0, 597.0, 600.0], "20260730": [600.0, 604.0, 599.5, 603.0]},
-        idx_name=US_BENCHMARK_SYMBOL,
-    )
-    settings = Settings({
-        "DATA_OBSERVE_DIR": str(tmp_path / "observe"), "DATA_STATE_DIR": str(state),
-    }, "test")
-    captured: dict[str, object] = {}
-    _capture_us_produce(monkeypatch, tmp_path, captured)
-
-    analyze_us_once(
-        settings, symbol="AAPL", fallback_name="Apple",
-        quote_client=SimpleNamespace(config=SimpleNamespace()),
-        now=datetime(2026, 7, 30, 20, 30, tzinfo=UTC),
-    )
-
-    assert captured["benchmark_label"] == US_BENCHMARK_LABEL
-    assert captured["benchmark_closes"]["20260730"] == 603.0
-
-
-def test_analyze_us_once_keeps_benchmark_none_when_history_unavailable(
-    tmp_path, monkeypatch
-) -> None:
-    """캐시가 없고 갱신도 실패하면 벤치마크는 정직한 None 이고 분석 자체는 계속된다."""
-    settings = Settings({
-        "DATA_OBSERVE_DIR": str(tmp_path / "observe"), "DATA_STATE_DIR": str(tmp_path / "state"),
-    }, "test")
-    captured: dict[str, object] = {}
-    _capture_us_produce(monkeypatch, tmp_path, captured)
-
-    def _boom(*_a, **_k):
-        raise RuntimeError("KIS overseas daily unavailable")
-
-    monkeypatch.setattr("scripts.analyze_stock.refresh_us_index_history", _boom)
-
-    receipt = analyze_us_once(
-        settings, symbol="AAPL", fallback_name="Apple",
-        quote_client=SimpleNamespace(config=SimpleNamespace()),
-        now=datetime(2026, 7, 30, 20, 30, tzinfo=UTC),
-    )
-
-    assert receipt["status"] == "SUCCEEDED"
-    assert captured["benchmark_label"] is None and captured["benchmark_closes"] is None
+    settings = Settings({"DATA_OBSERVE_DIR": str(tmp_path / "observe"), "DATA_STATE_DIR": str(state)}, "test")
+    job = submit_analyze_symbol(state, symbol="AAPL", fallback_name="Apple", actor="desk", market="US")
+    with pytest.raises(ValueError, match="company-us"):
+        run_job_once(settings, request_id=job.request_id, quote_client=None,
+                     dart_get_bytes=None, dart_get_json=None)  # fmt: skip
+    assert AnalyzeSymbolJobStore(state).load(job.request_id).status is AnalyzeSymbolJobStatus.PENDING
+    with pytest.raises(SystemExit):
+        main(["--symbol", "AAPL", "--market", "US"])
 
 
 def test_analyze_once_wires_kr_short_provider_into_company_producer(

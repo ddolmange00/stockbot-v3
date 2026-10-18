@@ -12,13 +12,13 @@ LLM 해석(세션 브리핑·전망 해설·공시/뉴스 다이제스트)을 �
 - 출력: `CompanyAnalysis`·`ChartSeries` 정본(분석 lake), 세션 브리핑·전망 해설·해석 브리핑, 데스크 수집 원천
 - 소비자: `scripts/ops/data_jobs/*`(company_analysis·analysis_requests·analysis_universe·market_brief·outlook_summaries·desk_sections 등) · `scripts/analyze_stock.py` · Rust 데스크(파일·lake 직독)
 
-## 모듈 (47)
+## 모듈 (46)
 
 - **분석 정본·요청 (10)**: `produce_company_analysis.py`(섹션 조립 진입점), `build_company_analysis.py`, `company_analysis_store.py`(`CompanyAnalysisStore` — 분석 lake `analysis_deep.v1`, revision 누적), `analyze_symbol_jobs.py`(`submit_analyze_symbol` — 요청·영수증), `daily_analysis_basis.py`, `daily_history_reuse.py`, `refill_company_technicals.py`·`restore_sec_dimension_contexts.py`(정본 보정 자식 revision), `universe_inputs.py`(전 종목 1단 분석 입력), `horizon_scoring.py` (지표 판정 `metric_evaluations.py` 는 점수 작업과 함께 Rust `stock_analysis::score_formulas::metric_evaluations` 로 이관·삭제 — `stock-analysis scores`, 2026-10-18)
 - **리서치 축 (6)**: `company_macro_context.py`, `company_candidate_review.py`, `business_comparison.py`, `financial_comparison.py`, `macro_economic_reading.py`, `macro_labor_context.py`
 - **차트 (2)**: `build_chart_series.py`, `chart_series_store.py` (시세 폴 루프 `quote_poll.py` 는 STR-25 S3 에서 삭제 — 현재가는 Rust `stock-stream` `quotes.v1`, 미장 표시 세션 판정은 `markets/us/calendar/us_session.expected_us_display_session`)
 - **공시·리포트·지식 (11)**: `filing_digest.py`(`produce_filing_digest`), `filing_intelligence.py`(`build_filing_findings`·`deterministic_filing_gate`), `broker_report_intake.py`(PDF 인박스 — 네트워크 0), `discover_broker_reports.py`, `news_analysis_loaders.py`, `knowledge_base.py`(`register_knowledge`·`search_knowledge`), `knowledge_index.py`(임베딩 하이브리드 랭크), `knowledge_history.py`, `knowledge_publication.py`, `analysis_artifact_history.py`, `strategy_extraction.py`·`strategy_catalog_match.py`(추출 후보 ↔ 카탈로그 키 대조, 구 `strategies/catalog_match.py`)
-- **브리핑·매크로·해석 (8)**: `session_brief.py`·`session_brief_inputs.py`(세션 브리핑 `session_brief.v1`), `outlook_summary.py`(전망 해설), `interpretation_brief.py`, `macro_interpretation.py`, `us_research_bundle.py`, `refresh_desk_market_data.py`(데스크 시장 데이터 축 새로고침 — `us_market_brief`·`kr_market_news`·`kr_earnings`·`public_figures`·`open_gap_forecast`·`linked_ideas` 6축은 Rust `stock-surface desk-collect`, 2026-10-14 Python 원본 삭제), `llm_runtime.py`·`llm_prompt_budget.py`(로컬 LLM 런타임·토큰 예산)
+- **브리핑·매크로·해석 (7)**: `session_brief.py`·`session_brief_inputs.py`(세션 브리핑 `session_brief.v1`), `outlook_summary.py`(전망 해설), `interpretation_brief.py`, `macro_interpretation.py`, `refresh_desk_market_data.py`(데스크 시장 데이터 축 새로고침 — `us_market_brief`·`kr_market_news`·`kr_earnings`·`public_figures`·`open_gap_forecast`·`linked_ideas` 6축은 Rust `stock-surface desk-collect`, 2026-10-14 Python 원본 삭제), `llm_runtime.py`·`llm_prompt_budget.py`(로컬 LLM 런타임·토큰 예산)
 - **데스크 원천 (2)**: `desk_source_health_store.py`(축 lease 표 — Rust `desk-collect` 와 같은 표를 쓴다), `holding_events.py`(STR-9 수집 축 — KR 보유 종목 KIS 상태만 수집, 보유×이벤트 결합은 Rust `/api/v1/runtime/holding-events`; 러너 관심 판독 `read_runner_interest` = 보유(수량 있는 `open_positions`)·열린 후보·heartbeat as-of — Python 소비자가 관심 종목을 읽는 유일한 곳, 구 스캔 후보 파일은 읽지 않음, 리드 6e 2026-10-14)
 - **요청 트리거 (1)**: `core_screen_analysis_trigger.py`(`plan_analysis_triggers`) (외부 컨텍스트 판단 특징 `decision_feature_bundle.py`·정책 `external_context_policy.py` 는 Rust `stock_strategy::external_context` 로 이관·삭제(STR-25 (C)); 구 러너용 후보 지명·시나리오 평가 요청·Shadow 평가 준비 `nominate_candidate`·`evaluate_scenarios_jobs`·`prepare_shadow_evaluations` 는 소비자가 사라져 STR-25 S3 에서 삭제)
 - **외부 포지션·소유 구조 (3)**: `public_figure_digest.py`, `public_figure_feed.py`, `public_figure_store.py` (토큰화 주식 · 대형 계좌 포지션 축은 Rust `stock-surface desk-collect`)
@@ -72,7 +72,7 @@ LLM 해석(세션 브리핑·전망 해설·공시/뉴스 다이제스트)을 �
 
 ## 알려진 한계
 
-- `us_research_bundle.py` 의 확인된 소비자는 `markets` 뿐이다(전용 단위 테스트 미발견).
+- `us_research_bundle.py` 는 유일한 소비자(US 기업분석 Python 생산자)와 함께 T4.1-B(2026-10-18)에 삭제 — 미장 리서치 구획은 Rust `stock-analysis company-us`(`company_us/research.rs`).
 - `strategy_extraction.py`·`knowledge_index.py` 는 확인된 소비자가 테스트뿐이다(런타임 배선 `미확인`).
 - LLM 어드바이저는 로컬 Ollama 엔드포인트(`../shared/local_llm.py`)에 의존한다. 현재 모델 가동 여부는 `미확인`.
 
