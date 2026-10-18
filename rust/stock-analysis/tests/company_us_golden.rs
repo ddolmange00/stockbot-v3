@@ -168,7 +168,7 @@ fn draft(request: &Request) -> Draft {
     let identity_rev = "us_profile_0123456789abcdef01234567".to_string();
     let identity_evidence = Evidence::usable(
         "identity",
-        identity::SOURCE,
+        identity::source(),
         identity_rev.clone(),
         vec![identity_rev],
         &request.pit_cutoff,

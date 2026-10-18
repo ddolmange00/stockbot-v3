@@ -1,6 +1,8 @@
 //! `identity` — the company's name, sector, industry, market cap and listing exchange, from the
-//! stage-1 reference rows (`instrument_reference.v1`: the NASDAQ symbol directory and screener the
-//! Python producer read from its disk caches — `identity_loader`, PUB:406-447).
+//! stage-1 reference rows (`instrument_reference.v1`: the listing master's and the US sector and cap
+//! sources' rows — [`source`], following `crate::compute`'s switch constants, T4.12; before the
+//! switch the NASDAQ symbol directory and screener the Python producer read from its disk caches —
+//! `identity_loader`, PUB:406-447).
 //!
 //! * The rows known by the cutoff (`available_at`, else the receipt, ≤ cutoff; the as-of day ≤ the
 //!   cutoff's New York day), resolved per column by the stage-1 source order
@@ -16,8 +18,16 @@ use crate::time::date_label;
 
 use super::{Evidence, Request, revision};
 
-/// The evidence source.
-pub const SOURCE: &str = "lake_instrument_reference(nasdaq_symbol_directory+nasdaq_screener)";
+/// The evidence source: the reference rows it reads — the listing master's and the US sector and
+/// cap sources' ([`crate::compute::US_MASTER_SOURCES`], [`crate::compute::US_SECTOR_SOURCES`],
+/// [`crate::compute::US_CAP_SOURCE`]; T4.12).
+pub fn source() -> &'static str {
+    if crate::compute::us_reference_is_screener() {
+        "lake_instrument_reference(nasdaq_symbol_directory+nasdaq_screener)"
+    } else {
+        "lake_instrument_reference(kis_overseas_master+sec_sic_sector+sec_shares_kis_close)"
+    }
+}
 
 /// `CompanyIdentity.to_dict()` with only the symbol, the market and `name`.
 pub fn fallback(request: &Request) -> PyValue {
@@ -122,7 +132,7 @@ pub fn load(lakes: super::Lakes<'_>, request: &Request) -> (Evidence, PyValue) {
         Ok(rows) => rows,
         Err(error) => {
             let fail: super::Fail = error.into();
-            return (fail.evidence("identity", SOURCE), fallback(request));
+            return (fail.evidence("identity", source()), fallback(request));
         }
     };
     let id = resolve(&rows, &request.symbol, request.cutoff_ns);
@@ -132,8 +142,13 @@ pub fn load(lakes: super::Lakes<'_>, request: &Request) -> (Evidence, PyValue) {
         return (
             Evidence::unsupported(
                 "identity",
-                "미장 참조 행(instrument_reference.v1 — NASDAQ 디렉터리·스크리너)에 이 종목이 없음 — \
-                 심볼과 요청 이름만으로 신원을 구성합니다.",
+                if crate::compute::us_reference_is_screener() {
+                    "미장 참조 행(instrument_reference.v1 — NASDAQ 디렉터리·스크리너)에 이 종목이 없음 — \
+                     심볼과 요청 이름만으로 신원을 구성합니다."
+                } else {
+                    "미장 참조 행(instrument_reference.v1 — KIS 해외 마스터·SEC SIC·SEC 주식 수 × KIS 종가)에 \
+                     이 종목이 없음 — 심볼과 요청 이름만으로 신원을 구성합니다."
+                },
             ),
             fallback(request),
         );
@@ -157,7 +172,7 @@ pub fn load(lakes: super::Lakes<'_>, request: &Request) -> (Evidence, PyValue) {
     let stale = !profile_asof.is_empty() && profile_asof != today;
     let evidence = Evidence::usable(
         "identity",
-        SOURCE,
+        source(),
         rev.clone(),
         vec![rev],
         &request.pit_cutoff,

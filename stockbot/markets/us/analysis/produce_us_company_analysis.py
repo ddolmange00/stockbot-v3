@@ -106,6 +106,7 @@ from stockbot.markets.us.sources.sec_research import (
 )
 from stockbot.markets.us.sources.sec_schedule13 import SecSchedule13Client
 from stockbot.markets.us.sources.sec_submissions import SecSubmissionsClient
+from stockbot.markets.us.sources.us_open_reference import identity_source
 from stockbot.markets.us.us_market_clock import latest_completed_session
 from stockbot.shared.contracts.bar_integrity import price_basis_of
 from stockbot.shared.contracts.chart_series import ChartSeries
@@ -378,6 +379,7 @@ def produce_us_company_analysis(
     exchange: str | None = None,
     sector: str | None = None,
     industry: str | None = None,
+    profile_source: str | None = None,
     market_cap_usd: float | None = None,
     profile_asof: str | None = None,
     daily_target_bars: int = _DAILY_TARGET_BARS,
@@ -423,7 +425,7 @@ def produce_us_company_analysis(
         stale = bool(profile_asof) and profile_asof != today_et
         return SectionLoad(
             evidence=SourceEvidence(
-                source="nasdaq_symbol_directory+nasdaq_screener",
+                source=profile_source or identity_source(),
                 section="identity",
                 revision=revision,
                 member_revisions=(revision,),

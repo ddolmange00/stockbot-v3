@@ -387,6 +387,12 @@ def run_us(
     return rd.EXIT_OK
 
 
+def _us_reference_default() -> str:
+    from stockbot.markets.us.sources.us_open_reference import US_REFERENCE
+
+    return US_REFERENCE
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="투자자 수급(국장) · FINRA 공매도 거래량(미장)")
     parser.add_argument("--market", required=True, choices=("KR", "US"))
@@ -400,9 +406,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-symbols", type=int, default=1000, help="종목 상한(계좌 종목 먼저 · 넘친 수는 로그)")
     parser.add_argument("--settle-minutes", type=int, default=150)
     parser.add_argument(
-        "--us-reference", choices=("nasdaq", "open"), default="nasdaq",
-        help="미장 섹터별 합의 섹터: nasdaq = NASDAQ 스크리너 당일 캐시(기본) · open = SEC SIC 당일 캐시"
-        "(us_open_reference.json, T4.12 — 전환 설치 단계에서)",
+        "--us-reference", choices=("nasdaq", "open"), default=_us_reference_default(),
+        help="미장 섹터별 합의 섹터: nasdaq = NASDAQ 스크리너 당일 캐시 · open = SEC SIC 당일 캐시"
+        "(us_open_reference.json, T4.12). 기본 = us_open_reference.US_REFERENCE(전환 커밋이 바꾼다)",
     )
     return parser
 

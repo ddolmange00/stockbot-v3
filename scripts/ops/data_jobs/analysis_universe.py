@@ -94,6 +94,12 @@ class DartLimitReached(RuntimeError):
     """OpenDART 가 사용 한도(status 020)를 알렸다 — 오늘은 더 부르지 않는다."""
 
 
+def _us_reference_default() -> str:
+    from stockbot.markets.us.sources.us_open_reference import US_REFERENCE
+
+    return US_REFERENCE
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=f"data_jobs/{JOB}.py", description=__doc__.split("\n")[0])
     parser.add_argument("--market", required=True, choices=("KR", "US"))
@@ -107,9 +113,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sec-symbols", default="", help="SEC 를 먼저 받을 종목(쉼표) — 격리 검증용")
     parser.add_argument("--months", type=int, default=26, help="계산이 읽는 D1 개월 수")
     parser.add_argument(
-        "--us-reference", choices=("nasdaq", "open"), default="nasdaq",
-        help="US 업종·시총 원천(T4.12): nasdaq = NASDAQ 스크리너(기본, 약관 C6 금지) · open = SEC SIC·SEC 주식수 × KIS 종가 "
-        "(us_open_reference, 스크리너 호출 0) — 전환은 scripts/ops/us_reference_parity.py --gate 통과 뒤 설치 단계에서만",
+        "--us-reference", choices=("nasdaq", "open"), default=_us_reference_default(),
+        help="US 업종·시총 원천(T4.12): nasdaq = NASDAQ 스크리너(약관 C6 금지) · open = SEC SIC·SEC 주식수 × KIS 종가 "
+        "(us_open_reference, 스크리너 호출 0). 기본 = us_open_reference.US_REFERENCE(전환 커밋이 바꾼다 — "
+        "scripts/ops/us_reference_parity.py --gate 통과 뒤)",
     )
     return parser
 

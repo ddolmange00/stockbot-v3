@@ -191,6 +191,33 @@ pub const US_CAP_SOURCE: &str = "nasdaq_screener";
 /// `source`.
 pub const US_MASTER_SOURCES: &[&str] = &["kis_overseas_master", "nasdaq_symbol_directory"];
 
+/// Whether the US sector and cap sources are the NASDAQ screener's (`nasdaq_screener`, before the
+/// T4.12 switch) rather than the allowed ones (`sec_sic_sector`, `sec_shares_kis_close`).
+pub fn us_reference_is_screener() -> bool {
+    US_CAP_SOURCE == "nasdaq_screener"
+}
+
+/// The day cache of [`US_SECTOR_SOURCES`] / [`US_CAP_SOURCE`] under `<us observe>/universe`:
+/// `nasdaq_screener.json` (the screener's) or `us_open_reference.json` (the `analysis_universe
+/// --us-reference open` run's, `us_open_reference.write_open_cache`). Both state `fetched_date`
+/// and rows of `symbol`, `sector`, `industry`, `marketCap`.
+pub fn us_reference_cache() -> &'static str {
+    if us_reference_is_screener() {
+        "nasdaq_screener.json"
+    } else {
+        "us_open_reference.json"
+    }
+}
+
+/// The US sector and cap sources in words (labels a reader shows: the source it read).
+pub fn us_reference_label() -> &'static str {
+    if us_reference_is_screener() {
+        "NASDAQ screener"
+    } else {
+        "SEC SIC (config/us_sic_sector.v1.json) + SEC share count x KIS close"
+    }
+}
+
 fn source_order(market: &str, column: &str) -> &'static [&'static str] {
     match (market, column) {
         ("KR", "name") => &["kis_sector_master", "kis_value_master", "krx_openapi_daily"],
