@@ -582,6 +582,7 @@ fn the_builtin_library_declares_one_kind_and_tier_per_id() {
             // STR-31: the setup scenario factory.
             ("SETUP_SCENARIO_FACTORY_V1", "SCENARIO", "1.0.0", "A"),
             ("SETUP_SCENARIO_FACTORY_V2", "SCENARIO", "1.0.0", "A"),
+            ("SETUP_TYPE_RISK_TIERS_V1", "RISK_BUDGET", "1.0.0", "A"),
             (
                 "STRUCTURAL_INVALIDATION_V1",
                 "LOSS_DEFINITION",

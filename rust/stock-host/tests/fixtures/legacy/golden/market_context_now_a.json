@@ -964,170 +964,16 @@
       },
       "US": {
         "latest": {
-          "us_mkt_fear_greed_cnn": {
-            "available_at": "2026-09-22T23:02:05.000000Z",
+          "us_idx_vix_ovrs_nmix_prpr": {
+            "available_at": "2026-09-22T13:30:02.000000Z",
             "market_closed": false,
             "quality": "HEALTHY",
             "sample_n": 1,
             "stale": false,
             "stale_after_minutes": 2160,
             "stale_rule": "age",
-            "ts": "2026-09-22T23:02:03.000000Z",
-            "value": 34.69,
-            "value_kind": "STAT",
-            "value_raw": null,
-            "value_raw_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
-            },
-            "value_scale": null,
-            "value_scale_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
-            }
-          },
-          "us_mkt_fear_greed_cnn_breadth": {
-            "available_at": "2026-09-22T20:36:24.000000Z",
-            "market_closed": false,
-            "quality": "HEALTHY",
-            "sample_n": 1,
-            "stale": false,
-            "stale_after_minutes": 2160,
-            "stale_rule": "age",
-            "ts": "2026-09-22T20:36:22.000000Z",
-            "value": 22.0,
-            "value_kind": "STAT",
-            "value_raw": null,
-            "value_raw_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
-            },
-            "value_scale": null,
-            "value_scale_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
-            }
-          },
-          "us_mkt_fear_greed_cnn_junk_bond": {
-            "available_at": "2026-09-22T20:36:24.000000Z",
-            "market_closed": false,
-            "quality": "HEALTHY",
-            "sample_n": 1,
-            "stale": false,
-            "stale_after_minutes": 2160,
-            "stale_rule": "age",
-            "ts": "2026-09-22T20:36:22.000000Z",
-            "value": 41.7,
-            "value_kind": "STAT",
-            "value_raw": null,
-            "value_raw_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
-            },
-            "value_scale": null,
-            "value_scale_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
-            }
-          },
-          "us_mkt_fear_greed_cnn_momentum": {
-            "available_at": "2026-09-22T20:36:24.000000Z",
-            "market_closed": false,
-            "quality": "HEALTHY",
-            "sample_n": 1,
-            "stale": false,
-            "stale_after_minutes": 2160,
-            "stale_rule": "age",
-            "ts": "2026-09-22T20:36:22.000000Z",
-            "value": 31.8,
-            "value_kind": "STAT",
-            "value_raw": null,
-            "value_raw_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
-            },
-            "value_scale": null,
-            "value_scale_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
-            }
-          },
-          "us_mkt_fear_greed_cnn_put_call": {
-            "available_at": "2026-09-22T20:36:24.000000Z",
-            "market_closed": false,
-            "quality": "HEALTHY",
-            "sample_n": 1,
-            "stale": false,
-            "stale_after_minutes": 2160,
-            "stale_rule": "age",
-            "ts": "2026-09-22T20:36:22.000000Z",
-            "value": 48.6,
-            "value_kind": "STAT",
-            "value_raw": null,
-            "value_raw_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
-            },
-            "value_scale": null,
-            "value_scale_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
-            }
-          },
-          "us_mkt_fear_greed_cnn_safe_haven": {
-            "available_at": "2026-09-22T20:36:24.000000Z",
-            "market_closed": false,
-            "quality": "HEALTHY",
-            "sample_n": 1,
-            "stale": false,
-            "stale_after_minutes": 2160,
-            "stale_rule": "age",
-            "ts": "2026-09-22T20:36:22.000000Z",
-            "value": 55.2,
-            "value_kind": "STAT",
-            "value_raw": null,
-            "value_raw_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
-            },
-            "value_scale": null,
-            "value_scale_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
-            }
-          },
-          "us_mkt_fear_greed_cnn_strength": {
-            "available_at": "2026-09-22T20:36:24.000000Z",
-            "market_closed": false,
-            "quality": "HEALTHY",
-            "sample_n": 1,
-            "stale": false,
-            "stale_after_minutes": 2160,
-            "stale_rule": "age",
-            "ts": "2026-09-22T20:36:22.000000Z",
-            "value": 12.4,
-            "value_kind": "STAT",
-            "value_raw": null,
-            "value_raw_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
-            },
-            "value_scale": null,
-            "value_scale_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "STAT 값은 실수(value)로 저장 — 정수·자릿수 칸 없음"
-            }
-          },
-          "us_mkt_fear_greed_cnn_volatility": {
-            "available_at": "2026-09-22T20:36:24.000000Z",
-            "market_closed": false,
-            "quality": "HEALTHY",
-            "sample_n": 1,
-            "stale": false,
-            "stale_after_minutes": 2160,
-            "stale_rule": "age",
-            "ts": "2026-09-22T20:36:22.000000Z",
-            "value": 30.1,
+            "ts": "2026-09-22T13:30:00.000000Z",
+            "value": 16.0,
             "value_kind": "STAT",
             "value_raw": null,
             "value_raw_blank_reason": {
@@ -1141,32 +987,17 @@
             }
           }
         },
-        "latest_omitted": [],
+        "latest_omitted": [
+          {
+            "count": 8,
+            "prefix": "us_mkt_fear_greed_cnn",
+            "reason": "CNN 공포·탐욕 — 약관(개인 용도만 · 복제 금지)이 자동 이용을 허락하지 않아 수집을 멈춤(2026-10-18), 남은 행은 삭제 결정 전 보관만 · health·as_of 에 넣지 않음"
+          }
+        ],
         "partitions_read": 1,
-        "series": {
-          "us_mkt_fear_greed_cnn": {
-            "change": -0.5399999999999991,
-            "first_ts": "2026-09-21T00:00:00.000000Z",
-            "percentile": 66.7,
-            "points": [
-              [
-                "2026-09-21T00:00:00.000000Z",
-                31.2
-              ],
-              [
-                "2026-09-22T00:00:00.000000Z",
-                35.23
-              ],
-              [
-                "2026-09-22T23:02:03.000000Z",
-                34.69
-              ]
-            ],
-            "window_points": 3
-          }
-        },
+        "series": {},
         "state": {
-          "as_of": "2026-09-22T23:02:05.000000Z",
+          "as_of": "2026-09-22T13:30:02.000000Z",
           "as_of_basis": "LAKE_AVAILABLE_AT",
           "as_of_date": null,
           "as_of_date_blank_reason": {

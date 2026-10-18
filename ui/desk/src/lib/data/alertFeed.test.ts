@@ -1,0 +1,133 @@
+/**
+ * `ui.alert_feed.v1` 가드와 그리기 보조 — 견본(`fixtures/alertFeed.ts`)을 봉투에 싸서 계약 가드에 통과시키고, 두 시장 합치기 · 종 숫자 ·
+ * 원인 줄 · 공백 줄이 서버 값만으로 정해지는지 본다.
+ */
+import { describe, expect, it } from 'vitest';
+import { fixtureTopic } from '../fixtures/index';
+import { ContractError } from './guard';
+import { term } from '../glossary';
+import {
+  ALERT_KINDS,
+  ALERT_TIERS,
+  gapLines,
+  mergeMarkets,
+  newestAt,
+  notifies,
+  parseAlertFeed,
+  sourceLines,
+  tierTotals,
+  unseenCount,
+} from './alertFeed';
+
+type Loose = Record<string, unknown> & { data: Record<string, unknown> };
+
+const raw = (id: 'alertFeedKr' | 'alertFeedUs'): Loose => structuredClone(fixtureTopic('a', id)) as Loose;
+
+describe('ui.alert_feed.v1 가드', () => {
+  // 견본(손으로 쓴 것 · Rust 골든 surface_alert_feed.rs 어느 쪽이든)이 지켜야 하는 모양만 본다 — 원 id · 시각은 견본마다 다르다.
+  it('국장 견본 = 단계 순 · 접힌 보호 체결(×N, 최신 먼저) · 원인 줄 하나', () => {
+    const d = parseAlertFeed(raw('alertFeedKr')).data;
+    expect(d.market).toBe('KR');
+    expect(d.fold_window_sec).toBe(600);
+    expect(d.groups.map((g) => g.tier)).toEqual([1, 1, 2, 2, 2, 3, 3, 4]);
+    const fills = d.groups.find((g) => g.kind === 'PROTECTIVE_SELL_FILLED');
+    expect(fills?.count).toBeGreaterThanOrEqual(2);
+    const at = fills?.members.map((m) => m.at ?? '') ?? [];
+    expect(at).toEqual([...at].sort().reverse());
+    expect(fills?.first_at).toBe(at[at.length - 1]);
+    expect(fills?.last_at).toBe(at[0]);
+    // 서버 사유 객체는 문장으로(reason.ts), 값 없는 칸은 why 에.
+    const placed = d.groups.find((g) => g.kind === 'PROTECTIVE_SELL_PLACED')?.members[0];
+    expect(placed?.observed_at).toBeNull();
+    expect(placed?.why.observed_at).toContain('관측 시각 없음');
+    expect(placed?.link.drawer).toBe('runtimePosition');
+    for (const kind of ['TP1_HALF_STOP_SET', 'ADVERSE_FILING', 'EARNINGS_D1', 'CANDIDATE_ARMED', 'CANDIDATE_DROPPED', 'FILING'] as const) {
+      expect(d.groups.some((g) => g.kind === kind), kind).toBe(true);
+    }
+    expect(sourceLines([d]).map((s) => s.name)).toEqual(['runner_observations']);
+  });
+
+  it('미장 견본 = ②③④ 줄(실행 경로가 없어 ① 없음) · 실적 일정 원천 없음은 공백 줄', () => {
+    const d = parseAlertFeed(raw('alertFeedUs')).data;
+    expect(d.groups.map((g) => g.kind)).toEqual(['TP1_HALF_STOP_SET', 'CANDIDATE_DROPPED', 'CANDIDATE_ARMED', 'FILING']);
+    expect(d.counts.HOLDING_PROTECTION.groups).toBe(0);
+    expect(d.groups.find((g) => g.kind === 'CANDIDATE_ARMED')?.members[0].strategy).toBe('W01');
+    expect(d.gaps.some((g) => g.code === 'US_EARNINGS_SOURCE')).toBe(true);
+  });
+
+  it('공백 줄 문장에는 개발 참조가 없다 — 트랙 · 계약 이름은 owed_by(툴팁 근거)에만', () => {
+    const DEV = /T\d\.\d|\bC1[01]\b|병합 뒤|runner_candidate_lists|ALERT_MUTE|human\.sqlite/;
+    for (const id of ['alertFeedKr', 'alertFeedUs'] as const) {
+      for (const g of parseAlertFeed(raw(id)).data.gaps) {
+        expect(g.reason, g.code).not.toMatch(DEV);
+        expect(g.owed_by.length, g.code).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it('모르는 종류 · count 와 다른 줄 수 = 계약 불일치', () => {
+    const bad = raw('alertFeedKr');
+    ((bad.data.groups as Record<string, unknown>[])[0] as Record<string, unknown>).kind = 'NEW_KIND';
+    expect(() => parseAlertFeed(bad)).toThrow(ContractError);
+    const short = raw('alertFeedKr');
+    ((short.data.groups as Record<string, unknown>[])[0] as Record<string, unknown>).count = 2;
+    expect(() => parseAlertFeed(short)).toThrow(ContractError);
+  });
+});
+
+describe('그리기 보조(판정 없음)', () => {
+  const kr = parseAlertFeed(raw('alertFeedKr')).data;
+  const us = parseAlertFeed(raw('alertFeedUs')).data;
+
+  it('두 시장 합치기 = 단계 → 최신 순, 합계는 서버 counts 의 합', () => {
+    const merged = mergeMarkets([kr, us]);
+    expect(merged.length).toBe(kr.groups.length + us.groups.length);
+    expect(merged.map((g) => g.tier)).toEqual([...merged.map((g) => g.tier)].sort((a, b) => a - b));
+    const totals = tierTotals([kr, us]);
+    for (const t of ALERT_TIERS) expect(totals[t], t).toBe(kr.counts[t].groups + us.counts[t].groups);
+    expect(totals).toEqual({ HOLDING_PROTECTION: 2, HOLDING_EVENT: 4, CANDIDATE: 4, INTEREST: 2 });
+  });
+
+  it('종 숫자 = 마지막으로 본 시각 뒤의 묶음 — 기준점이 없으면 0(부팅 때 울리지 않음)', () => {
+    const merged = mergeMarkets([kr, us]);
+    expect(unseenCount(merged, null)).toBe(0);
+    expect(unseenCount(merged, newestAt(merged))).toBe(0);
+    // 가장 늦은 묶음 바로 전까지 본 것으로 하면 그 묶음(과 같은 시각의 묶음)만 새것.
+    const newest = newestAt(merged) ?? '';
+    const before = merged.filter((g) => g.last_at !== null && g.last_at < newest).map((g) => g.last_at ?? '');
+    const seen = before.sort().at(-1) ?? null;
+    expect(unseenCount(merged, seen)).toBe(merged.filter((g) => g.last_at !== null && seen !== null && g.last_at > seen).length);
+    expect(unseenCount(merged, seen)).toBeGreaterThan(0);
+    expect(merged.filter(notifies).map((g) => g.tier_code)).toEqual(['HOLDING_PROTECTION', 'HOLDING_PROTECTION', 'HOLDING_EVENT', 'HOLDING_EVENT', 'HOLDING_EVENT', 'HOLDING_EVENT']);
+  });
+
+  it('공백 줄 = 같은 코드는 한 줄(두 시장), 미장만의 것은 미장', () => {
+    const gaps = gapLines([kr, us]);
+    expect(gaps.find((g) => g.code === 'MUTE_C11_T2_6')?.markets).toEqual(['KR', 'US']);
+    expect(gaps.find((g) => g.code === 'US_EARNINGS_SOURCE')?.markets).toEqual(['US']);
+  });
+
+  it('용어집 — 종류 · 단계 · 공백 · 시각 근거 · 원천 상태 전부', () => {
+    for (const kind of ALERT_KINDS) expect(term('alertKind', kind)?.known, kind).toBe(true);
+    for (const tier of ALERT_TIERS) expect(term('alertTier', tier)?.known, tier).toBe(true);
+    for (const g of gapLines([kr, us])) expect(term('alertGap', g.code)?.known, g.code).toBe(true);
+    for (const basis of [
+      'ORDER_SUBMITTED',
+      'FILL_OCCURRED',
+      'PM_DECISION',
+      'CANDIDATE_DECISION',
+      'CANDIDATE_CLOSED',
+      'RUNNER_TICK',
+      'LOT_ACTION_APPLIED',
+      'FILING_LISTED',
+      'FILING_ACCEPTED',
+      'SCHEDULE_DAY',
+    ]) {
+      expect(term('alertAtBasis', basis)?.known, basis).toBe(true);
+    }
+    for (const status of ['OK', 'MISSING', 'UNREADABLE', 'NOT_CONFIGURED', 'NOT_SERVING', 'NOT_APPLICABLE', 'STALE']) {
+      expect(term('alertSourceStatus', status)?.known, status).toBe(true);
+    }
+    for (const s of [...kr.sources, ...us.sources]) expect(term('alertSource', s.name)?.known, s.name).toBe(true);
+  });
+});

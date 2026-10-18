@@ -13,6 +13,8 @@ export type OverlayContent =
   | { type: 'symbol'; market: string; code: string }
   | { type: 'caution'; focus: 'all' | 'requests' }
   | { type: 'safety' }
+  /** DESK-1018 §3.4 알림 센터 드로어 — 상단 바 종(ui.alert_feed.v1 두 시장). */
+  | { type: 'alerts' }
   | { type: 'index'; key: string }
   | { type: 'more' }
   /** P-06 이벤트 모달 — 사건(ui.event_radar.v1 항목) 또는 일정(ui.calendar.v1 행)의 id. */
@@ -65,6 +67,8 @@ export function drawerKey(content: OverlayContent): string | null {
       return content.focus === 'requests' ? 'caution:requests' : 'caution';
     case 'safety':
       return 'safety';
+    case 'alerts':
+      return 'alerts';
     case 'runtimeCandidate':
       return `rc:${content.id}`;
     case 'runtimePosition':
@@ -89,6 +93,7 @@ export function contentFromDrawerKey(key: string): OverlayContent | null {
   if (key === 'caution') return { type: 'caution', focus: 'all' };
   if (key === 'caution:requests') return { type: 'caution', focus: 'requests' };
   if (key === 'safety') return { type: 'safety' };
+  if (key === 'alerts') return { type: 'alerts' };
   if (key.startsWith('sym:')) {
     const parts = marketAndRest(key.slice(4));
     return parts ? { type: 'symbol', market: parts[0], code: parts[1] } : null;

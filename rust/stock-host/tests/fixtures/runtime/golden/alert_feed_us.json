@@ -1,0 +1,358 @@
+{
+  "data": {
+    "blank_reason": null,
+    "counts": {
+      "CANDIDATE": {
+        "cut": 0,
+        "groups": 2,
+        "rank": 3,
+        "rows": 2
+      },
+      "HOLDING_EVENT": {
+        "cut": 0,
+        "groups": 1,
+        "rank": 2,
+        "rows": 1
+      },
+      "HOLDING_PROTECTION": {
+        "cut": 0,
+        "groups": 0,
+        "rank": 1,
+        "rows": 0
+      },
+      "INTEREST": {
+        "cut": 0,
+        "groups": 1,
+        "rank": 4,
+        "rows": 1
+      }
+    },
+    "fold_window_sec": 600,
+    "gaps": [
+      {
+        "code": "NEAR_STOP_T2_5",
+        "field": "NEAR_STOP",
+        "owed_by": "T2.5 보호 지정가 전환 거리 · 같은 값 두 곳 금지(DESK-1018 §6.1)",
+        "reason": "손절선 근처 알림 — 보호 매도로 바꾸는 거리가 정해지면 켜짐"
+      },
+      {
+        "code": "MUTE_C11_T2_6",
+        "field": "mute",
+        "owed_by": "C11 비매매 명령 ALERT_MUTE · ALERT_UNMUTE — 사람 명령 원장(human.sqlite)의 적용 경로 결정 대기",
+        "reason": "종목별 끄기 — 끄기 명령을 기록할 자리가 생기면 켜짐(후보 · 관심 종목만, 보유 알림은 끌 수 없음)"
+      },
+      {
+        "code": "NEWS_BURST_RULE",
+        "field": "NEWS_BURST",
+        "owed_by": "급증 판정 문턱 [U] 미선언(DESK-1018 §6.1 에 값 없음)",
+        "reason": "뉴스 급증 알림 — 급증으로 볼 기준이 아직 없음"
+      },
+      {
+        "code": "PRICE_LEVEL_C10",
+        "field": "PRICE_LEVEL",
+        "owed_by": "C10 관심 목록 · T3.7 — 관심 종목의 레벨 계약, 완료봉 확인",
+        "reason": "가격 레벨 알림 — 관심 목록이 생기면 켜짐"
+      },
+      {
+        "code": "CANDIDATE_LISTS_T1_3",
+        "field": "candidate_lists",
+        "owed_by": "T1.3 등록부 runner_candidate_lists.v1 병합 뒤 candidate_rows 교체",
+        "reason": "후보 · 워치 변화 — 지금은 러너 후보 기록으로 알림, 세 목록이 생기면 그 변화로"
+      },
+      {
+        "code": "US_EARNINGS_SOURCE",
+        "field": "EARNINGS_D1",
+        "owed_by": "보유 일정 실적 축: 미장 실적 발표 일정 생산자 없음",
+        "reason": "미장 실적일 알림 — 미장 실적 발표 일정을 받아 오는 곳이 아직 없음"
+      }
+    ],
+    "groups": [
+      {
+        "count": 1,
+        "first_at": "2023-11-14T20:13:20.000000Z",
+        "key": "TP1_HALF_STOP_SET:US:AAPL@pm:lot-us-1:PM_TP1_GUARD_SET:1699992800000000040",
+        "kind": "TP1_HALF_STOP_SET",
+        "last_at": "2023-11-14T20:13:20.000000Z",
+        "market": "US",
+        "members": [
+          {
+            "account_id": "US-ACCT-1",
+            "at": "2023-11-14T20:13:20.000000Z",
+            "at_basis": "PM_DECISION",
+            "cause": "PM_TP1_GUARD_SET",
+            "detail": null,
+            "detail_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너가 따로 남긴 말이 없는 사건"
+            },
+            "instrument_id": "US:AAPL",
+            "key": "TP1_HALF_STOP_SET:US:AAPL:pm:lot-us-1:PM_TP1_GUARD_SET:1699992800000000040",
+            "kind": "TP1_HALF_STOP_SET",
+            "link": {
+              "drawer": "runtimePosition",
+              "id": "US-ACCT-1:lot-us-1"
+            },
+            "market": "US",
+            "name": null,
+            "name_blank_reason": "종목명 사전에 AAPL 없음",
+            "observed_at": null,
+            "observed_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너가 결정한 그 틱에 기록한 사실 — 따로 저장된 관측 시각 없음"
+            },
+            "source": {
+              "id": "pm:lot-us-1:PM_TP1_GUARD_SET:1699992800000000040",
+              "kind": "runtime.sqlite decision_tape_link"
+            },
+            "state": "pm:lot-us-1:PM_TP1_GUARD_SET:1699992800000000040",
+            "strategy": null,
+            "strategy_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "후보 줄이 아님 — 전략 이름은 후보 알림에만"
+            },
+            "symbol": "AAPL",
+            "text": "TP1 도달 — 절반 수량의 손절선이 TP1 아래에 생김(닿아도 팔지 않음)",
+            "tier": 2,
+            "tier_code": "HOLDING_EVENT"
+          }
+        ],
+        "symbol": "AAPL",
+        "tier": 2,
+        "tier_code": "HOLDING_EVENT"
+      },
+      {
+        "count": 1,
+        "first_at": "2023-11-14T20:13:20.000000Z",
+        "key": "CANDIDATE_DROPPED:US:AMZN@US:AMZN:W01@1.0.0:base-1:DAYS:1@1699992800000000000",
+        "kind": "CANDIDATE_DROPPED",
+        "last_at": "2023-11-14T20:13:20.000000Z",
+        "market": "US",
+        "members": [
+          {
+            "account_id": null,
+            "account_id_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "계좌 행이 아님 — 후보 · 공시 · 일정"
+            },
+            "at": "2023-11-14T20:13:20.000000Z",
+            "at_basis": "CANDIDATE_CLOSED",
+            "cause": "STRUCTURE_LOST",
+            "detail": null,
+            "detail_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너가 따로 남긴 말이 없는 사건"
+            },
+            "instrument_id": "US:AMZN",
+            "key": "CANDIDATE_DROPPED:US:AMZN:US:AMZN:W01@1.0.0:base-1:DAYS:1@1699992800000000000",
+            "kind": "CANDIDATE_DROPPED",
+            "link": {
+              "drawer": "runtimeCandidate",
+              "id": "US:AMZN:W01@1.0.0:base-1:DAYS:1"
+            },
+            "market": "US",
+            "name": null,
+            "name_blank_reason": "종목명 사전에 AMZN 없음",
+            "observed_at": null,
+            "observed_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너가 결정한 그 틱에 기록한 사실 — 따로 저장된 관측 시각 없음"
+            },
+            "source": {
+              "id": "US:AMZN:W01@1.0.0:base-1:DAYS:1",
+              "kind": "runtime.sqlite candidate_record"
+            },
+            "state": "US:AMZN:W01@1.0.0:base-1:DAYS:1@1699992800000000000",
+            "strategy": "W01",
+            "symbol": "AMZN",
+            "text": "후보 탈락",
+            "tier": 3,
+            "tier_code": "CANDIDATE"
+          }
+        ],
+        "symbol": "AMZN",
+        "tier": 3,
+        "tier_code": "CANDIDATE"
+      },
+      {
+        "count": 1,
+        "first_at": "2023-11-14T18:13:20.000000Z",
+        "key": "CANDIDATE_ARMED:US:MSFT@entry-arm:US:MSFT:W01@1.0.0:base-1:DAYS:1@1699985600000000040",
+        "kind": "CANDIDATE_ARMED",
+        "last_at": "2023-11-14T18:13:20.000000Z",
+        "market": "US",
+        "members": [
+          {
+            "account_id": null,
+            "account_id_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "계좌 행이 아님 — 후보 · 공시 · 일정"
+            },
+            "at": "2023-11-14T18:13:20.000000Z",
+            "at_basis": "CANDIDATE_DECISION",
+            "cause": null,
+            "cause_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너 관리 원인 코드가 없는 사건"
+            },
+            "detail": null,
+            "detail_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너가 따로 남긴 말이 없는 사건"
+            },
+            "instrument_id": "US:MSFT",
+            "key": "CANDIDATE_ARMED:US:MSFT:entry-arm:US:MSFT:W01@1.0.0:base-1:DAYS:1@1699985600000000040",
+            "kind": "CANDIDATE_ARMED",
+            "link": {
+              "drawer": "runtimeCandidate",
+              "id": "US:MSFT:W01@1.0.0:base-1:DAYS:1"
+            },
+            "market": "US",
+            "name": null,
+            "name_blank_reason": "종목명 사전에 MSFT 없음",
+            "observed_at": null,
+            "observed_at_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너가 결정한 그 틱에 기록한 사실 — 따로 저장된 관측 시각 없음"
+            },
+            "source": {
+              "id": "entry-arm:US:MSFT:W01@1.0.0:base-1:DAYS:1@1699985600000000040",
+              "kind": "runtime.sqlite decision_tape_link"
+            },
+            "state": "entry-arm:US:MSFT:W01@1.0.0:base-1:DAYS:1@1699985600000000040",
+            "strategy": "W01",
+            "symbol": "MSFT",
+            "text": "진입 무장 — 조건이 맞아 방아쇠만 남음",
+            "tier": 3,
+            "tier_code": "CANDIDATE"
+          }
+        ],
+        "symbol": "MSFT",
+        "tier": 3,
+        "tier_code": "CANDIDATE"
+      },
+      {
+        "count": 1,
+        "first_at": "2023-11-14T19:13:20.000000Z",
+        "key": "FILING:US:MSFT@0000789019-23-000123",
+        "kind": "FILING",
+        "last_at": "2023-11-14T19:13:20.000000Z",
+        "market": "US",
+        "members": [
+          {
+            "account_id": null,
+            "account_id_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "계좌 행이 아님 — 후보 · 공시 · 일정"
+            },
+            "at": "2023-11-14T19:13:20.000000Z",
+            "at_basis": "FILING_ACCEPTED",
+            "cause": null,
+            "cause_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너 관리 원인 코드가 없는 사건"
+            },
+            "detail": null,
+            "detail_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너가 따로 남긴 말이 없는 사건"
+            },
+            "instrument_id": null,
+            "instrument_id_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "종목 기호로 읽은 행(공시 목록 · 실적 일정) — 러너 종목 id 없음"
+            },
+            "key": "FILING:US:MSFT:0000789019-23-000123",
+            "kind": "FILING",
+            "link": {
+              "drawer": "symbol",
+              "id": "MSFT"
+            },
+            "market": "US",
+            "name": null,
+            "name_blank_reason": "종목명 사전에 MSFT 없음",
+            "observed_at": "2023-11-14T20:13:20.000000Z",
+            "source": {
+              "id": "0000789019-23-000123",
+              "kind": "lake sec_filings"
+            },
+            "state": "0000789019-23-000123",
+            "strategy": null,
+            "strategy_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "후보 줄이 아님 — 전략 이름은 후보 알림에만"
+            },
+            "symbol": "MSFT",
+            "text": "공시 · 8-K:3.02",
+            "tier": 4,
+            "tier_code": "INTEREST"
+          }
+        ],
+        "symbol": "MSFT",
+        "tier": 4,
+        "tier_code": "INTEREST"
+      }
+    ],
+    "market": "US",
+    "newest_at": "2023-11-14T20:13:20.000000Z",
+    "row_defects": [],
+    "sources": [
+      {
+        "blank_reason": null,
+        "name": "runner_heartbeat",
+        "status": "OK"
+      },
+      {
+        "blank_reason": null,
+        "name": "execution_orders",
+        "status": "OK"
+      },
+      {
+        "blank_reason": null,
+        "name": "runtime_records",
+        "status": "OK"
+      },
+      {
+        "blank_reason": "러너 관측 기록 파일 없음 — 시나리오 개정 알림 없음(기록기가 아직 쓰지 않았거나 이 러너가 아님)",
+        "name": "runner_observations",
+        "status": "MISSING"
+      },
+      {
+        "blank_reason": "미장 실적 발표 일정을 받아 오는 곳이 아직 없음",
+        "name": "earnings_calendar",
+        "status": "NOT_APPLICABLE"
+      },
+      {
+        "blank_reason": null,
+        "name": "interest_requests",
+        "status": "OK"
+      },
+      {
+        "blank_reason": null,
+        "name": "sec_filings",
+        "status": "OK"
+      }
+    ],
+    "tier_row_cap": 100,
+    "window_days": 7
+  },
+  "files": [
+    {
+      "blank_reason": null,
+      "name": "shadow_config",
+      "path": "<state>/shadow_config.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "runtime_db",
+      "path": "<state>/runtime.sqlite",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "execution_db",
+      "path": "<state>/execution.sqlite",
+      "status": "OK"
+    }
+  ]
+}

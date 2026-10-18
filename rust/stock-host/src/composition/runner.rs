@@ -5839,23 +5839,16 @@ impl Runner {
                         .find_map(|lot| self.manage.swing_params(lot.state().pin().package_hash()))
                 });
             // The planner's notional cap in units of 1R: per-instrument ppm
-            // over the package's risk rate in ppm (20 % ÷ 0.5 % = 40).
-            let notional_cap =
-                member.and_then(|m| match &m.verified.compiled.frozen.ir.capital_policy {
-                    stock_domain::capital::CapitalPolicy::RiskBased {
-                        risk_budget_policy_ref,
-                        ..
-                    } => super::plan::RISK_BUDGETS
-                        .iter()
-                        .find(|(reference, _)| *reference == risk_budget_policy_ref.as_str())
-                        .map(|(_, bp)| {
-                            (
-                                i64::from(account.policy.limits.per_instrument_ppm()),
-                                i64::from(*bp) * 100,
-                            )
-                        }),
-                    _ => None,
-                });
+            // over the package's risk rate in ppm (20 % ÷ 0.5 % = 40) — a setup-type
+            // package's, its pair's type at grade B (`plan::risk_rate_ppm`).
+            let notional_cap = member.and_then(|m| {
+                super::plan::risk_rate_ppm(
+                    &m.verified.compiled.frozen.ir,
+                    record.id.structural_scope(),
+                    market,
+                )
+                .map(|rate| (i64::from(account.policy.limits.per_instrument_ppm()), rate))
+            });
             let Some(scenario) = record.scenario.as_ref() else {
                 continue;
             };
@@ -9927,6 +9920,14 @@ impl Runner {
         if let Some(baseline) = self.tod_baseline(view, instrument, now_ns) {
             sources.set_tod_baseline(market, instrument, baseline);
         }
+        self.rs_sources(sources, market, instrument, now_ns);
+    }
+
+    /// `instrument`'s sector RS sources: its 3-month RS inputs ([`Runner::rs_inputs`]) and —
+    /// where the market has sector indexes — its sector pick, `None` included (a pick not handed
+    /// reads as no key). An entry's score reads them ([`Runner::score_sources`]), and so does the
+    /// planner's sector role for a held lot (FLOW-1018 §1-4).
+    fn rs_sources(&self, sources: &mut Sources, market: MarketId, instrument: &str, now_ns: i64) {
         sources.set_rs(
             market,
             instrument,
@@ -11681,6 +11682,24 @@ impl Runner {
             if mine.is_empty() && starters.is_empty() {
                 continue;
             }
+            // FLOW-1018 §1-4: the account's held lots contend for their sectors' roles — each
+            // one's sector and RS read as an entry's (`plan` `tick_roles`). `facts` holds the
+            // drafts' and starters' instruments alone: a held one is none of them.
+            let held: Vec<String> = self
+                .manage
+                .lots()
+                .filter(|lot| {
+                    lot.account().account_id() == account && !lot.state().phase().is_terminal()
+                })
+                .map(|lot| lot.state().instrument_id().as_str().to_owned())
+                .filter(|instrument| !facts.instruments.contains_key(instrument))
+                .collect();
+            for instrument in &held {
+                self.rs_sources(&mut sources, market, instrument, now_ns);
+                if let Some(sector) = self.sector_of(market, instrument, now_ns) {
+                    facts.held_sectors.insert(instrument.clone(), sector);
+                }
+            }
             // The market's part every score supply reads (FEAT-SCORE-READINGS, design §11 ①).
             self.score_market_sources(&mut sources, market, now_ns);
             let candidates = match entries.triggered {
@@ -12282,6 +12301,7 @@ impl Runner {
         };
         let market = PlanMarket {
             instruments: BTreeMap::from([(instrument.to_owned(), facts)]),
+            held_sectors: BTreeMap::new(),
         };
         let held;
         let planned = if view.deployed_by_instrument.contains_key(instrument) {

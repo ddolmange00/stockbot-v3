@@ -50,7 +50,7 @@
 //! | 10 | `TICK_LOT` | a quantity off the lot grid, a price off the tick grid, a `LIMIT` outside the session's daily price limits when they are known ([`PriceBand`]) — never a protective exit |
 //! | 11 | `BUYING_POWER` | a buy larger than uncommitted cash |
 //! | 12 | `POSITION_REVISION` | an intent built on a superseded revision of a lot it names (of the account, when it names none) |
-//! | 13 | `QUOTE_FRESHNESS` | a missing, stale or unhealthy quote where one is required — except under a protective `MARKET` `SELL`, which passes carrying the quote's state |
+//! | 13 | `QUOTE_FRESHNESS` | a missing, stale or unhealthy quote where one is required — except under a protective `SELL` of either order type, which passes carrying the quote's state |
 //!
 //! Checks 3 and 4 sit next to check 2 because all three ask the same question —
 //! *is our picture of this account and this position true enough to trade on?*
@@ -307,7 +307,7 @@ code_enum! {
     ///
     /// A warning is never a downgraded deny for the order that carries it:
     /// every warning here describes a permit a frozen rule allows — the IMP-40
-    /// §17 stale and kill carve-outs, and check 13's protective market sell
+    /// §17 stale and kill carve-outs, and check 13's protective sell
     /// (`STRATEGY.md` §8 "청산 무접촉", §14 "시장가는 … 보호 청산에만", `plan/LIVE.md`
     /// IN-0059 "보호 축소/청산과 신규 위험 게이트 분리"). The `QUOTE_*` warnings
     /// name conditions that *are* denies for every other order; for the one
@@ -336,11 +336,11 @@ code_enum! {
         /// condition that is [`DenyReason::QuoteRequired`] for every other
         /// market order (check 13).
         QuoteAbsent => "QUOTE_ABSENT",
-        /// A protective `MARKET` `SELL` passed on a quote older than the quote
+        /// A protective `SELL` (`MARKET` or `LIMIT`) passed on a quote older than the quote
         /// tolerance — the condition that is [`DenyReason::QuoteStale`] for
         /// every other order (check 13).
         QuotePastTolerance => "QUOTE_PAST_TOLERANCE",
-        /// A protective `MARKET` `SELL` passed on a quote whose [`Quality`] is
+        /// A protective `SELL` (`MARKET` or `LIMIT`) passed on a quote whose [`Quality`] is
         /// not `HEALTHY` — the condition that is
         /// [`DenyReason::QuoteQualityNotHealthy`] for every other order
         /// (check 13).
@@ -711,15 +711,18 @@ impl PreflightIntent {
     }
 
     /// Whether check 13 may pass this order on a quote it cannot use: a
-    /// protective exit, sent as a `MARKET` `SELL`.
+    /// protective exit `SELL`, of either order type (lead T2 decision
+    /// 2026-10-18, after T2.6 made a person's sells limit orders: a protective
+    /// sell is never blocked by a stale quote, AGENTS §2).
     ///
-    /// All three conditions are needed. A `LIMIT` order carries its own price
-    /// and keeps the rule that a supplied quote must be usable; a `BUY` is
-    /// never a protective exit, and a market buy is sized against the ask.
+    /// Both conditions are needed. A `LIMIT` protective sell's own price still
+    /// bounds its fill, so the quote decides nothing about where it may trade;
+    /// a `BUY` is never a protective exit, and a market buy is sized against
+    /// the ask. Every other `LIMIT` order — a take-profit, a discretionary
+    /// exit, a planned reduce — keeps the rule that a supplied quote must be
+    /// usable.
     const fn quote_exempt(&self) -> bool {
-        self.is_protective()
-            && matches!(self.side, Side::Sell)
-            && matches!(self.kind, PreflightOrderKind::Market)
+        self.is_protective() && matches!(self.side, Side::Sell)
     }
 }
 
@@ -2337,14 +2340,19 @@ fn check_position_revision(
 /// pass without one; but a quote that *is* supplied is held to the same
 /// standard either way, because a known-bad book is not evidence of anything.
 ///
-/// # The protective market sell
+/// # The protective sell
 ///
-/// One order passes a quote it cannot use: a [`Purpose::ProtectiveExit`] sent
-/// as a `MARKET` `SELL` ([`PreflightIntent::quote_exempt`]). It prices nothing
-/// against the book — check 11 skips a sell and a market order has no limit to
-/// place — so an absent, old or unhealthy quote does not decide whether it may
-/// go, only that it goes without one. Refusing it would leave the stop
-/// unexecutable at the moment the feed failed. The frozen rules keep exits out
+/// One order passes a quote it cannot use: a [`Purpose::ProtectiveExit`]
+/// `SELL`, sent as a `MARKET` or a `LIMIT` order
+/// ([`PreflightIntent::quote_exempt`]; the `LIMIT` since the lead's T2
+/// decision of 2026-10-18 — a person's protective `REDUCE` / `EXIT` is a limit
+/// order since T2.6). It prices nothing against the book — check 11 skips a
+/// sell, a market order has no limit to place and a limit order's own price
+/// bounds its fill — so an absent, old or unhealthy quote does not decide
+/// whether it may go, only that it goes without one. Refusing it would leave
+/// the stop, or the person's exit, unexecutable at the moment the feed failed.
+/// A protective `LIMIT` with no quote at all passes as every `LIMIT` does,
+/// recording nothing (it overrides nothing). The frozen rules keep exits out
 /// of the data gates: `STRATEGY.md` §8 kill row ("청산·보호 SELL 은 kill 게이트
 /// 밖") and stale row (the stale tiers stop new entries and pyramiding, "청산
 /// 무접촉"), §14 ("시장가는 … 보호 청산에만"), `plan/LIVE.md` IN-0059 ("보호
@@ -2366,8 +2374,8 @@ fn check_position_revision(
 ///   truth and ownership, mode and approval, session and capability,
 ///   instrument status, the market clock, quantity and lot, and position
 ///   revision refuse it exactly as before;
-/// * a discretionary `EXIT`, a planned `REDUCE`, every `LIMIT` order and every
-///   `BUY` keep all three refusals.
+/// * a discretionary `EXIT`, a planned `REDUCE` (a take-profit among them),
+///   and every `BUY` keep all three refusals, of either order type.
 fn check_quote_freshness(
     intent: &PreflightIntent,
     market: &MarketState,

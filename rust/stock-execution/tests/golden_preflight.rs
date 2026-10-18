@@ -1956,8 +1956,10 @@ fn a_quote_from_the_future_is_denied() {
 //
 // A stop must not wait for the quote feed. A `PROTECTIVE_EXIT` sent as a
 // `MARKET` `SELL` passes an absent, old or unhealthy quote and names what it
-// passed; the same quote still refuses a discretionary `EXIT`, a planned
-// `REDUCE`, every `LIMIT` order and every `BUY` with the reasons above.
+// passed — and so does one sent as a `LIMIT` (lead T2 decision 2026-10-18, a
+// person's protective sell being a limit order since T2.6); the same quote
+// still refuses a discretionary `EXIT`, a planned `REDUCE` (a take-profit) and
+// every `BUY` with the reasons above, of either order type.
 //
 // The provider labels book conditions (`stock_provider::quote::QuoteQuality`:
 // NORMAL / LOCKED / CROSSED / ONE_SIDED / EMPTY / STALE); the gate sees only
@@ -2171,6 +2173,71 @@ fn an_old_and_unhealthy_quote_is_named_twice_and_refuses_an_ordinary_sell_once()
     assert_eq!(
         case_market_sell(Purpose::Exit, quote).deny().reason,
         DenyReason::QuoteStale
+    );
+}
+
+/// A `LIMIT` sell of the fixture's 100 shares at 71,400 for `purpose`.
+fn limit_sell(purpose: Purpose) -> IntentSpec {
+    IntentSpec {
+        limit_price: Some(won(71_400)),
+        ..IntentSpec::sell(purpose)
+    }
+}
+
+/// Lead T2 decision 2026-10-18 (AGENTS §2: a new-risk block never stops protection): a
+/// protective `LIMIT` sell — a person's `EXIT` / `REDUCE` at their price since T2.6 — passes an
+/// old or unhealthy quote as the market one does and names what it passed; its own price bounds
+/// the fill. A `LIMIT` sell of any other purpose (a take-profit is a `REDUCE`) is still refused
+/// on the same quote; with no quote at all every `LIMIT` passes as before, recording nothing; a
+/// quote dated after now still refuses the protective one.
+#[test]
+fn a_protective_limit_sell_passes_a_stale_quote_and_an_ordinary_limit_sell_does_not() {
+    let case = |purpose: Purpose, quote: Option<PreflightQuote>| Case {
+        intent: limit_sell(purpose),
+        quote,
+        ..Case::base()
+    };
+    let past = Some(book(
+        false,
+        Quality::Healthy,
+        NOW_NS - QUOTE_TOLERANCE_NS - 1,
+    ));
+    assert_eq!(
+        case(Purpose::ProtectiveExit, past).permit().warnings,
+        vec![Warn::QuotePastTolerance, Warn::ProtectiveOverride]
+    );
+    for purpose in ORDINARY_SELLS {
+        assert_eq!(
+            case(purpose, past).deny().reason,
+            DenyReason::QuoteStale,
+            "{}",
+            purpose.code()
+        );
+    }
+    let unhealthy = Some(book(false, Quality::Degraded, NOW_NS));
+    assert_eq!(
+        case(Purpose::ProtectiveExit, unhealthy).permit().warnings,
+        vec![Warn::QuoteUnhealthy, Warn::ProtectiveOverride]
+    );
+    for purpose in ORDINARY_SELLS {
+        assert_eq!(
+            case(purpose, unhealthy).deny().reason,
+            DenyReason::QuoteQualityNotHealthy,
+            "{}",
+            purpose.code()
+        );
+    }
+    for purpose in ALL_SELLS {
+        assert!(
+            case(purpose, None).permit().warnings.is_empty(),
+            "{}",
+            purpose.code()
+        );
+    }
+    let ahead = Some(book(false, Quality::Healthy, NOW_NS + 1));
+    assert_eq!(
+        case(Purpose::ProtectiveExit, ahead).deny().reason,
+        DenyReason::ClockOrderViolation
     );
 }
 
@@ -2463,33 +2530,20 @@ fn a_market_buy_keeps_every_quote_refusal() {
     }
 }
 
-/// A protective `LIMIT` sell carries its own price and keeps the rule that a
-/// supplied quote must be usable; with no quote it passes, as every limit
-/// order does.
+/// A protective `LIMIT` sell carries its own price: with no quote it passes
+/// without a warning, as every limit order does. A stale or unhealthy quote no
+/// longer refuses it (T2.5, lead 2026-10-18 — a protective sell of either order
+/// type passes check 13 with its warnings), which
+/// `a_protective_limit_sell_passes_a_stale_quote_and_an_ordinary_limit_sell_does_not`
+/// pins together with the ordinary limit sells that are still refused.
 #[test]
-fn a_protective_limit_sell_keeps_the_limit_rules() {
-    let limit = |quote: Option<PreflightQuote>| Case {
+fn a_protective_limit_sell_without_a_quote_passes_without_a_warning() {
+    let limit = Case {
         intent: IntentSpec::sell(Purpose::ProtectiveExit),
-        quote,
+        quote: None,
         ..Case::base()
     };
-    assert!(limit(None).permit().warnings.is_empty());
-    assert_eq!(
-        limit(Some(book(
-            false,
-            Quality::Healthy,
-            NOW_NS - QUOTE_TOLERANCE_NS - 1
-        )))
-        .deny()
-        .reason,
-        DenyReason::QuoteStale
-    );
-    assert_eq!(
-        limit(Some(book(false, Quality::Degraded, NOW_NS)))
-            .deny()
-            .reason,
-        DenyReason::QuoteQualityNotHealthy
-    );
+    assert!(limit.permit().warnings.is_empty());
 }
 
 /// Warning codes are contract strings, and none of them is also a refusal's
