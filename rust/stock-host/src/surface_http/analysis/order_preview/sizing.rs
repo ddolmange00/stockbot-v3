@@ -15,6 +15,10 @@
 //!   account's NAV times the package's rate (`super::read` reads both, `plan::risk_rate_ppm`). A
 //!   `SELL` is [`DESK_RISK_R_BUY_ONLY`], a stop not below the limit [`STOP_NOT_BELOW_PRICE`], no
 //!   fee schedule [`FEE_REFUSED`] (a loss without its fees is not stated).
+//! * An add (owner answer 2026-10-18 evening ③): the preview's `risk` block states the whole
+//!   lot's loss at the lot's stop after the add ([`lot_loss_at_stop`] — the held shares at their
+//!   exact cost and the entry fee still on them, the add at its limit with its fee, every share's
+//!   exit fee at the stop), signed. `RISK_R` still sizes on the order's own [`loss_at_stop`].
 //!
 //! Always rounded down to whole shares (`QTY_SCALE = 0`), never up. An amount is not cut to the
 //! capacity: the order goes as asked and the preflight refuses what the account cannot pay or
@@ -291,6 +295,67 @@ pub fn loss_at_stop(
     let entry = fee(Side::Buy, price, qty)?;
     let exit = fee(Side::Sell, stop, qty)?;
     Ok((add(add(times(distance, qty)?, entry)?, exit)?, entry, exit))
+}
+
+/// `a − b` at the finer scale, signed.
+fn sub(a: Fixed, b: Fixed) -> Result<Fixed, String> {
+    let scale = a.scale().max(b.scale());
+    let (a, b) = aligned(a, b)?;
+    let raw = i64::try_from(a - b).map_err(|_| "amount out of range".to_string())?;
+    Fixed::new(raw, scale).map_err(|error| error.to_string())
+}
+
+/// A lot's loss at its stop after an add ([`lot_loss_at_stop`]), with its parts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LotLoss {
+    /// Signed: what the whole lot loses when every share goes at the stop — positive a loss,
+    /// negative a gain the stop has locked in (the stop above the lot's break-even).
+    pub loss: Fixed,
+    /// Every entry fee inside it: the held shares' (still on them) and the add's at its limit.
+    pub entry_fee: Fixed,
+    /// The add's entry fee at its limit.
+    pub add_entry_fee: Fixed,
+    /// The exit fee and tax of every share at the stop, one fill.
+    pub exit_fee: Fixed,
+    /// The shares after the add.
+    pub qty_after: i64,
+}
+
+/// The loss of a lot holding `held_qty` shares at the exact cost `held_cost` (fees out) with
+/// `held_entry_fee` still on them, after an add of `add_qty` (≥ 1) shares at `price`, when every
+/// share goes at `stop` (owner answer 2026-10-18 evening ③, an add's "손절 나갔을 때"):
+/// `held_cost + held_entry_fee + price × add_qty + entry fee(price, add_qty) + exit fee and
+/// tax(stop, every share) − stop × every share`, the account's own schedule. Signed: a stop
+/// above the lot's break-even is a negative loss (a gain locked in), never refused — and the
+/// add's own limit may sit anywhere against the stop. With nothing held it is [`loss_at_stop`].
+///
+/// # Errors
+///
+/// A fee the schedule refuses, an amount out of range.
+pub fn lot_loss_at_stop(
+    held_qty: i64,
+    held_cost: Fixed,
+    held_entry_fee: Fixed,
+    price: Fixed,
+    stop: Fixed,
+    add_qty: i64,
+    fee: FeeOf<'_>,
+) -> Result<LotLoss, String> {
+    let qty_after = held_qty
+        .checked_add(add_qty)
+        .ok_or_else(|| "shares out of range".to_string())?;
+    let add_entry_fee = fee(Side::Buy, price, add_qty)?;
+    let exit_fee = fee(Side::Sell, stop, qty_after)?;
+    let held = add(held_cost, held_entry_fee)?;
+    let added = add(times(price, add_qty)?, add_entry_fee)?;
+    let paid = add(add(held, added)?, exit_fee)?;
+    Ok(LotLoss {
+        loss: sub(paid, times(stop, qty_after)?)?,
+        entry_fee: add(held_entry_fee, add_entry_fee)?,
+        add_entry_fee,
+        exit_fee,
+        qty_after,
+    })
 }
 
 /// `part / whole` in basis points, rounded down; `None` for a whole not positive.
@@ -727,6 +792,61 @@ mod tests {
             (money(48_245), money(126), money(119))
         );
         assert!(loss_at_stop(money(70_000), money(70_000), 12, &fee).is_err());
+    }
+
+    /// An add's lot loss at the lot's stop, signed (owner answer 2026-10-18 evening ③): 10 shares
+    /// held at the exact cost ₩700,000 with ₩105 of entry fee on them, plus 5 more at 72,000
+    /// (₩360,000 and ₩54 of fee), all 15 sold at 66,000 (₩990,000, exit fee ₩149) lose ₩70,308;
+    /// at 71,000 — above the lot's break-even — they keep ₩4,681 (−4,681, exit fee ₩160). Nothing
+    /// held is the order's own [`loss_at_stop`] (₩48,245).
+    #[test]
+    fn a_lots_loss_after_an_add_counts_every_share_and_its_fees_signed() {
+        let fee = kr_fee(money(72_000));
+        let below = lot_loss_at_stop(
+            10,
+            money(700_000),
+            money(105),
+            money(72_000),
+            money(66_000),
+            5,
+            &fee,
+        )
+        .unwrap();
+        assert_eq!(
+            below,
+            LotLoss {
+                loss: money(70_308),
+                entry_fee: money(159),
+                add_entry_fee: money(54),
+                exit_fee: money(149),
+                qty_after: 15,
+            }
+        );
+        let above = lot_loss_at_stop(
+            10,
+            money(700_000),
+            money(105),
+            money(72_000),
+            money(71_000),
+            5,
+            &fee,
+        )
+        .unwrap();
+        assert_eq!((above.loss, above.exit_fee), (money(-4_681), money(160)));
+        let alone = lot_loss_at_stop(
+            0,
+            money(0),
+            money(0),
+            money(70_000),
+            money(66_000),
+            12,
+            &fee,
+        )
+        .unwrap();
+        assert_eq!(
+            (alone.loss, alone.entry_fee, alone.exit_fee),
+            (money(48_245), money(126), money(119))
+        );
     }
 
     /// `RISK_R` sizes the most whole shares whose loss with its fees is at most R × 1R: 0.5 R of
