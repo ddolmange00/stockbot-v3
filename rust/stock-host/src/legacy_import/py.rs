@@ -14,6 +14,7 @@
 //! which is the fail-safe direction for every freshness rule that reads them).
 
 use serde_json::{Number, Value};
+use stock_data::bars_ingest::pyrepr::float_repr;
 
 /// Python `bool(value)`.
 pub fn truthy(value: &Value) -> bool {
@@ -123,70 +124,12 @@ pub fn py_str_repr(text: &str) -> String {
     out
 }
 
-/// Python `repr(float)`: the shortest round-trip digits, fixed notation for a
-/// decimal exponent in `-4..16`, otherwise `d.ddde±XX`.
+/// Python `repr(float)`: [`float_repr`] — the shortest round-trip digits (an exact tie between
+/// two shortest candidates to the even digit, as CPython breaks it; Rust's own `{:e}`, which this
+/// rebuilt the digits from before, rounds such a tie up), fixed notation for a decimal exponent in
+/// `-4..16`, otherwise `d.ddde±XX`.
 pub fn py_float_repr(value: f64) -> String {
-    if value.is_nan() {
-        return "nan".to_string();
-    }
-    if value.is_infinite() {
-        return if value > 0.0 { "inf" } else { "-inf" }.to_string();
-    }
-    if value == 0.0 {
-        return if value.is_sign_negative() {
-            "-0.0"
-        } else {
-            "0.0"
-        }
-        .to_string();
-    }
-    // `{:e}` is Rust's shortest round-trip rendering: "-1.2345e-7".
-    let scientific = format!("{value:e}");
-    let Some((mantissa, exponent)) = scientific.split_once('e') else {
-        return scientific;
-    };
-    let Ok(exponent) = exponent.parse::<i32>() else {
-        return scientific;
-    };
-    let negative = mantissa.starts_with('-');
-    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
-    // value = 0.d1d2…dn × 10^decpt
-    let decpt = exponent + 1;
-    let mut out = String::new();
-    if negative {
-        out.push('-');
-    }
-    if decpt <= -4 || decpt > 16 {
-        out.push_str(&digits[..1]);
-        if digits.len() > 1 {
-            out.push('.');
-            out.push_str(&digits[1..]);
-        }
-        let shown = decpt - 1;
-        out.push('e');
-        out.push(if shown < 0 { '-' } else { '+' });
-        out.push_str(&format!("{:02}", shown.unsigned_abs()));
-    } else if decpt <= 0 {
-        out.push_str("0.");
-        for _ in 0..decpt.unsigned_abs() {
-            out.push('0');
-        }
-        out.push_str(&digits);
-    } else {
-        let point = decpt.unsigned_abs() as usize;
-        if digits.len() <= point {
-            out.push_str(&digits);
-            for _ in digits.len()..point {
-                out.push('0');
-            }
-            out.push_str(".0");
-        } else {
-            out.push_str(&digits[..point]);
-            out.push('.');
-            out.push_str(&digits[point..]);
-        }
-    }
-    out
+    float_repr(value)
 }
 
 /// Python `round(value, ndigits)` for a float: correctly rounded, ties to even
@@ -616,6 +559,10 @@ mod tests {
             (1.5e300, "1.5e+300"),
             (0.1, "0.1"),
             (36.0, "36.0"),
+            // Exact ties between two shortest candidates go to the even digit (CPython 3.12.10
+            // `repr`; sums of exact literals, so clippy's excessive_precision has nothing to compare).
+            (64.0 + 0.000_030_517_578_125, "64.00003051757812"),
+            (1_778_145_600_000_000.0 + 0.25, "1778145600000000.2"),
         ] {
             assert_eq!(py_float_repr(value), expected, "{value}");
         }
