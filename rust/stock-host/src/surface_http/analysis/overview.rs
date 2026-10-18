@@ -404,8 +404,9 @@ impl<'a> Doc<'a> {
             .max_by_key(|period| period.get("fiscal_year").and_then(Value::as_i64))
     }
 
-    /// Whether the price snapshot came through the KR candidate pin path
-    /// (`analyze_stock.py` `_candidate_market_loader`), which calls no KIS quote.
+    /// Whether the price snapshot came through the retired Python KR candidate pin path (an
+    /// analysis stored before the Rust `stock_analysis::company_kr` producer: the pinned chart and
+    /// mark alone, no KIS quote) — the Rust producers write no `candidate_source`.
     fn pinned(&self) -> bool {
         self.evidence
             .get("price_bars")
@@ -2609,12 +2610,13 @@ pub(crate) fn reason_each(rows: &mut Value, why: impl Fn(&Map<String, Value>, &s
     }
 }
 
-/// Why a `market_snapshot` cell is blank (`MarketSnapshot`): the KR candidate pin path
-/// (`analyze_stock.py` `_candidate_market_loader`) calls no KIS quote; the KR quote path
-/// (`produce_kr_company_analysis` `load_kis_market`) fills the `inquire-price` cells KIS returns
-/// and never the US session cells; the US path (`produce_us_company_analysis`) gets no shares,
-/// face value or PBR from the KIS overseas quote; no producer writes the net-buy cells or
-/// `provider_asof`.
+/// Why a `market_snapshot` cell is blank (`MarketSnapshot`): the KR producer
+/// (`stock_analysis::company_kr::price`) takes the share block from the newest `kr_status`
+/// snapshot of the KIS current price (`FHKST01010100`, at most `STATUS_FRESH_DAYS` old) and never
+/// the US session cells; the US producer (`stock_analysis::company_us::price`) gets no shares, face
+/// value or PBR from the KIS overseas quote; neither pins minute bars to an analysis (the minute
+/// pins are retired) nor writes the net-buy cells or `provider_asof`. A stored analysis of the
+/// retired Python candidate pin path keeps its own cause ([`pin_reason`]).
 fn snapshot_reason(key: &str, market: &str, pinned: bool, intraday: Option<&str>) -> Value {
     let quote_cell = matches!(
         key,
@@ -2644,20 +2646,21 @@ fn snapshot_reason(key: &str, market: &str, pinned: bool, intraday: Option<&str>
         _ if pinned && pin_cell => pin_reason(),
         "shares_basis" => no_listed_shares(),
         _ if quote_cell => blank::unjudgeable(
-            "KIS 현재가 응답에 이 칸의 양수 값 없음",
-            "KIS 현재가 inquire-price",
+            "분석 컷오프 전 14일 안의 KIS 현재가 스냅샷(features kr_status)에 이 칸의 양수 값 없음",
+            "features kr_status(KIS 현재가 FHKST01010100)",
             "값 없음",
         ),
-        "intraday_bar_revision" | "intraday_interval" => blank::unjudgeable(
-            match intraday {
-                Some(why) => format!("분봉 시계열을 이 분석에 고정하지 못함 — {why}"),
-                None => {
-                    "분봉 시계열을 이 분석에 고정하지 못함 — 생산자가 수집 실패 사유를 남기지 않음"
-                        .to_string()
-                }
-            },
+        // An analysis stored by the retired Python producer kept its minute pin's failure.
+        "intraday_bar_revision" | "intraday_interval" if intraday.is_some() => blank::unjudgeable(
+            format!(
+                "분봉 시계열을 이 분석에 고정하지 못함 — {}",
+                intraday.unwrap_or_default()
+            ),
             "분봉 수집",
             "고정 판본 없음",
+        ),
+        "intraday_bar_revision" | "intraday_interval" => blank::not_applicable(
+            "기업분석은 분봉을 분석에 고정하지 않음 — 완료 일봉과 lake 의 완료 정규장 분봉을 참고로만 읽음(분봉 고정 판본은 은퇴)",
         ),
         "price_currency" => blank::unjudgeable(
             "구 저장본 — 가격 통화 표기(SU-4) 전에 저장된 시세 스냅샷",
@@ -2678,9 +2681,9 @@ fn snapshot_reason(key: &str, market: &str, pinned: bool, intraday: Option<&str>
     }
 }
 
-/// The KR candidate pin path (`analyze_stock.py` `_candidate_market_loader`) builds its snapshot
-/// from the pinned chart and price alone: one cause for every quote cell it leaves blank and for
-/// every valuation cell computed from them.
+/// The retired Python KR candidate pin path (analyses stored before the Rust producer) built its
+/// snapshot from the pinned chart and price alone: one cause for every quote cell it left blank
+/// and for every valuation cell computed from them.
 fn pin_reason() -> Value {
     blank::unjudgeable(
         "후보 pin 재분석 경로는 고정 차트·가격만 쓰고 KIS 시세(현재가·분봉)를 부르지 않음 — 그 시세 칸과 그 값으로 내는 지표(PBR·BPS·주식수·교차검증) 없음",

@@ -1,14 +1,15 @@
 //! `stock-surface kr-company-news` (company_analysis KR port — lead 6e 2026-10-15,
 //! `docs/research/2026-10-15-company-analysis-v1-contract-map-kr.md` §2.8): the KR coverage's
 //! Naver news searches into analysis `company_news.v1` (`market=KR`,
-//! `stock_analysis::company_news`), so the KR company analysis reads the lake instead of searching
-//! Naver at every analysis.
+//! `stock_analysis::company_news`), so the KR company analysis (`stock_analysis::company_kr::news`
+//! — the headlines' tone counts in `news_activity`, never the articles) reads the lake instead of
+//! searching Naver at every analysis.
 //!
 //! * The coverage: the stored KR analyses (`stock_analysis::deep::index`) and the interest symbols
 //!   (`--symbols-file`), each read once a Seoul day — never read first, then the longest unread
 //!   ([`plan`]).
-//! * The query: the name the retired Python searched — the OpenDART company profile's `stock_name`
-//!   (`produce_kr_company_analysis.news_loader`: `fetch_naver_news(profile.stock_name, …)`), read
+//! * The query: the OpenDART company profile's `stock_name` (the name the retired Python producer
+//!   searched, kept so the relevance rule tuned on it holds), read
 //!   from the analysis lake's provider cache (`source=dart`, `company_<corp code>`, the profile the
 //!   company analysis keeps; the corp code from `instrument_reference` `opendart_corp_code`,
 //!   `stock_analysis::statements::kr::corp_codes`). A ticker without either is a `FAILED:NO_NAME`

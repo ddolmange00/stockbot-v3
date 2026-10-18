@@ -522,8 +522,8 @@ mod tests {
         Ok(serde_json::from_str(text).expect("a recorded body"))
     }
 
-    /// The recorded Naver bodies of `gen_kr_market_news.py` (the item shapes of
-    /// `test_news_velocity.py` / `test_produce_kr_company_analysis.py`), by query.
+    /// Recorded Naver bodies of the market news queries (the item shapes Naver's search API
+    /// answers — as the retired Python market-news job and its tests recorded them), by query.
     fn recorded() -> FakeHttp {
         let mut http = FakeHttp::default();
         let by = |query: &str| format!("{NAVER_NEWS_URL}?query={query}");
