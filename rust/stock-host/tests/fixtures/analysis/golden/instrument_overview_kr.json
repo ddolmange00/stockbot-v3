@@ -93,6 +93,7 @@
             "effects": [
               "CATALYST"
             ],
+            "matched_keyword": "자기주식취득결정",
             "reversed": false,
             "severity": 30
           },
@@ -107,6 +108,7 @@
             "effects": [
               "NONE"
             ],
+            "matched_keyword": "",
             "reversed": false,
             "severity": 0
           },
@@ -121,6 +123,7 @@
             "effects": [
               "NONE"
             ],
+            "matched_keyword": "",
             "reversed": false,
             "severity": 0
           },
@@ -135,6 +138,7 @@
             "effects": [
               "NONE"
             ],
+            "matched_keyword": "주식등의대량보유",
             "reversed": false,
             "severity": -30
           },
@@ -149,6 +153,7 @@
             "effects": [
               "NONE"
             ],
+            "matched_keyword": "",
             "reversed": false,
             "severity": 0
           },
@@ -545,6 +550,7 @@
             "effects": [
               "CATALYST"
             ],
+            "matched_keyword": "자기주식취득결정",
             "reversed": false,
             "severity": 30
           },
@@ -576,6 +582,10 @@
             }
           ],
           "title": "주요사항보고서(자기주식취득결정)",
+          "tone": "GOOD",
+          "tone_terms": [
+            "자기주식취득결정"
+          ],
           "type": "DISCLOSURE"
         },
         {
@@ -621,6 +631,7 @@
             "effects": [
               "NONE"
             ],
+            "matched_keyword": "",
             "reversed": false,
             "severity": 0
           },
@@ -652,6 +663,8 @@
             }
           ],
           "title": "[기재정정]연결재무제표기준영업(잠정)실적(공정공시)",
+          "tone": "NEUTRAL",
+          "tone_terms": [],
           "type": "DISCLOSURE"
         },
         {
@@ -697,6 +710,7 @@
             "effects": [
               "NONE"
             ],
+            "matched_keyword": "",
             "reversed": false,
             "severity": 0
           },
@@ -728,6 +742,8 @@
             }
           ],
           "title": "연결재무제표기준영업(잠정)실적(공정공시)",
+          "tone": "NEUTRAL",
+          "tone_terms": [],
           "type": "DISCLOSURE"
         },
         {
@@ -826,6 +842,7 @@
             "effects": [
               "NONE"
             ],
+            "matched_keyword": "주식등의대량보유",
             "reversed": false,
             "severity": -30
           },
@@ -857,6 +874,10 @@
             }
           ],
           "title": "주식등의대량보유상황보고서(일반)",
+          "tone": "BAD",
+          "tone_terms": [
+            "주식등의대량보유"
+          ],
           "type": "DISCLOSURE"
         }
       ],

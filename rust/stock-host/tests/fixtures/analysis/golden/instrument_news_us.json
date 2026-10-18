@@ -77,6 +77,7 @@
               "effects": [
                 "NONE"
               ],
+              "matched_keyword": "",
               "reversed": false,
               "severity": 0
             },
@@ -114,6 +115,8 @@
               }
             ],
             "title": "8-K · 8.01 기타 중요사건",
+            "tone": "NEUTRAL",
+            "tone_terms": [],
             "type": "DISCLOSURE"
           },
           {
@@ -220,6 +223,7 @@
               "effects": [
                 "NONE"
               ],
+              "matched_keyword": "",
               "reversed": false,
               "severity": 0
             },
@@ -257,6 +261,8 @@
               }
             ],
             "title": "10-Q · 분기보고서",
+            "tone": "NEUTRAL",
+            "tone_terms": [],
             "type": "DISCLOSURE"
           },
           {
@@ -315,6 +321,7 @@
               "effects": [
                 "NONE"
               ],
+              "matched_keyword": "",
               "reversed": false,
               "severity": 0
             },
@@ -352,6 +359,8 @@
               }
             ],
             "title": "8-K · 2.02 영업실적 및 재무상태 · 9.01 재무제표·첨부자료",
+            "tone": "NEUTRAL",
+            "tone_terms": [],
             "type": "DISCLOSURE"
           },
           {
@@ -441,12 +450,13 @@
               "what": "8-K · 1.01 중요계약 체결 · 2.03 직접금융 의무·부외약정 · 7.01 Regulation FD 공시"
             },
             "kernel": {
-              "category": "neutral",
+              "category": "major_contract",
               "effects": [
-                "NONE"
+                "CATALYST"
               ],
+              "matched_keyword": "8-K Item 1.01",
               "reversed": false,
-              "severity": 0
+              "severity": 20
             },
             "market": "US",
             "provider_text": null,
@@ -482,10 +492,25 @@
               }
             ],
             "title": "8-K · 1.01 중요계약 체결 · 2.03 직접금융 의무·부외약정 · 7.01 Regulation FD 공시",
+            "tone": "GOOD",
+            "tone_terms": [
+              "8-K Item 1.01"
+            ],
             "type": "DISCLOSURE"
           }
         ],
         "note": "일부 SEC 공시는 본문/첨부 fetch 실패 또는 문서 예산 초과로 metadata만 포함.",
+        "tone_counts": {
+          "bad": null,
+          "blank_reason": "뉴스 판정 창 없음(분석 정본에 값 없음 — 근거 구획은 있으나 사유를 남기지 않음) — 같은 날들로 공시를 세지 않음",
+          "days": null,
+          "good": null,
+          "neutral": null,
+          "undated": null,
+          "unread": null,
+          "window_end": null,
+          "window_start": null
+        },
         "total": 4
       },
       "news": {

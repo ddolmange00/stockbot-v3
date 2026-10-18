@@ -548,6 +548,7 @@
         "effects": [
           "NONE"
         ],
+        "matched_keyword": "주식등의대량보유",
         "reversed": false,
         "severity": -30
       },
@@ -576,6 +577,10 @@
         }
       ],
       "title": "주식등의대량보유상황보고서(일반)",
+      "tone": "BAD",
+      "tone_terms": [
+        "주식등의대량보유"
+      ],
       "type": "DISCLOSURE"
     },
     "market": "KR",
