@@ -2519,6 +2519,7 @@ dependencies = [
  "sha2",
  "stock-analysis",
  "stock-broker-toss",
+ "stock-data",
  "thiserror",
  "tokio",
 ]
