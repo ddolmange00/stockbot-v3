@@ -95,8 +95,13 @@ use super::Playbook;
 /// ([`super::profile`] — the stock grade's cut points, the family × grade table, the surge, the
 /// swing D1 trail, the strong band's verdict, the rebuy watch) are this rule's; the trail is the
 /// profile's (the live rows no longer switch to a D1 average — [`raise`] keeps the switch as the
-/// old rule's counterfactual arm).
-pub const PM_RULE: &str = "playbook-pm.2026-10-18.3";
+/// old rule's counterfactual arm). `.2026-10-18.4` (FLOW-1018 §1-7 '10. G2 감사 보정', lead 10-18): the
+/// G2 audit's profile changes — the surge after the fill only (H2), the band's judgement window,
+/// TP1 reach and time-of-day volume (M3, M4), a passed band by its id (L10), a day lot's rejection
+/// whatever its average (M12), the undecided profile (M7), the grade's own table (M5), the swing
+/// trail after TP1 only (L1), the day climax tighten (L2), the swing half bound to the guard
+/// (LOW 3).
+pub const PM_RULE: &str = "playbook-pm.2026-10-18.4";
 
 /// A management variant (module doc table).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
