@@ -305,6 +305,42 @@ pub enum CapBasis {
     Pit,
 }
 
+/// A group's level on `axis` over `members` (the market graph's node indices; `closes(m)` = a
+/// member's closes on the axis): [`group_level`] with each member weighted by `basis` — its
+/// current cap on every session (`Fixed`; a member without one sits out) or each session's KRX
+/// board cap received by `now_ns` (`Pit`). The flow map ([`rotation_of`]) and the rotation
+/// heatmap (`super::sector_rotation`) read every sector and field level through this function.
+pub fn members_level(
+    graph: &MarketGraph,
+    caps: &CapSet,
+    basis: CapBasis,
+    axis: &[u32],
+    now_ns: i64,
+    closes: &dyn Fn(usize) -> Vec<Option<f64>>,
+    members: &[usize],
+) -> Vec<Option<f64>> {
+    let len = axis.len();
+    let series: Vec<WeightedCloses> = members
+        .iter()
+        .filter_map(|&m| {
+            let node = &graph.nodes[m];
+            let weights = match basis {
+                CapBasis::Fixed => vec![Some(node.cap? as f64); len],
+                CapBasis::Pit => axis
+                    .iter()
+                    .map(|&d| caps.on(&node.code, d, now_ns))
+                    .collect(),
+            };
+            Some((weights, closes(m)))
+        })
+        .collect();
+    let refs: Vec<Member<'_>> = series
+        .iter()
+        .map(|(w, c)| (w.as_slice(), c.as_slice()))
+        .collect();
+    group_level(&refs, len)
+}
+
 /// One instrument's closes on `axis`, knowable at `now_ns`.
 pub fn closes_on_axis(
     rows: Option<&Vec<DailyClose>>,
@@ -577,27 +613,8 @@ pub fn rotation_of(index: &AtlasIndex, args: &Args) -> Result<(Value, Vec<Source
     } else {
         CapBasis::Fixed
     };
-    let level_of = |members: &[usize]| {
-        let series: Vec<WeightedCloses> = members
-            .iter()
-            .filter_map(|&m| {
-                let node = &graph.nodes[m];
-                let weights = match basis {
-                    CapBasis::Fixed => vec![Some(node.cap? as f64); len],
-                    CapBasis::Pit => axis
-                        .iter()
-                        .map(|&d| caps.on(&node.code, d, now_ns))
-                        .collect(),
-                };
-                Some((weights, closes(m)))
-            })
-            .collect();
-        let refs: Vec<Member<'_>> = series
-            .iter()
-            .map(|(w, c)| (w.as_slice(), c.as_slice()))
-            .collect();
-        group_level(&refs, len)
-    };
+    let level_of =
+        |members: &[usize]| members_level(graph, caps, basis, &axis, now_ns, &closes, members);
     let market_fields: Vec<usize> = (0..tree.fields.len())
         .filter(|&f| tree.fields[f].market == market)
         .collect();

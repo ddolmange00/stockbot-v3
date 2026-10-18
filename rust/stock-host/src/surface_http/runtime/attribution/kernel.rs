@@ -2668,6 +2668,80 @@ pub fn build(
     no_trades: &[NoTradeInput],
     bars: &Bars,
 ) -> Built {
+    let inputs = RollUpInputs {
+        markets,
+        period,
+        trades,
+        candidates,
+        no_trades,
+        bars,
+    };
+    roll_up(&inputs, combined, true).0
+}
+
+/// The setup board's roll-ups (`ui.setup_performance.v1`, `plan/impl/DESK-1018.md` C8).
+pub struct ByPath {
+    /// One group per market × entry path (a setup pair `C3_SMA50_FIRST_TOUCH_T4`, STR-31): its
+    /// row in [`build`]'s group shape (`strategy_id` empty — the package is not in the key) and
+    /// the packages that traded, found or refused in it, sorted.
+    pub groups: Vec<(Value, Vec<String>)>,
+    /// The market totals.
+    pub totals: Vec<Value>,
+    /// Closed lots in the window.
+    pub trades_total: usize,
+}
+
+/// [`build`] with the strategy package left out of the group key — the setup board reads the
+/// same ledger roll-ups by entry path alone (one market a request, no across-market groups).
+pub fn build_by_path(
+    markets: &[MarketId],
+    period: &Period,
+    trades: &[TradeInput],
+    candidates: &[CandidateInput],
+    no_trades: &[NoTradeInput],
+    bars: &Bars,
+) -> ByPath {
+    let inputs = RollUpInputs {
+        markets,
+        period,
+        trades,
+        candidates,
+        no_trades,
+        bars,
+    };
+    let (built, packages) = roll_up(&inputs, false, false);
+    ByPath {
+        groups: built.groups.into_iter().zip(packages).collect(),
+        totals: built.totals,
+        trades_total: built.trades_total,
+    }
+}
+
+/// What [`roll_up`] reads.
+struct RollUpInputs<'i> {
+    markets: &'i [MarketId],
+    period: &'i Period,
+    trades: &'i [TradeInput],
+    candidates: &'i [CandidateInput],
+    no_trades: &'i [NoTradeInput],
+    bars: &'i Bars,
+}
+
+/// [`build`]'s roll-ups; `by_strategy` = the package is part of a group's key. The second part
+/// lists, per group in `Built::groups` order, the packages its rows came from.
+fn roll_up(
+    inputs: &RollUpInputs<'_>,
+    combined: bool,
+    by_strategy: bool,
+) -> (Built, Vec<Vec<String>>) {
+    let RollUpInputs {
+        markets,
+        period,
+        trades,
+        candidates,
+        no_trades,
+        bars,
+    } = *inputs;
     let measured: Vec<Measured> = trades
         .iter()
         .filter(|t| t.closed && markets.contains(&t.market))
@@ -2686,20 +2760,39 @@ pub fn build(
     let mut groups: BTreeMap<Key, Group<'_>> = BTreeMap::new();
     let mut totals: BTreeMap<Key, Group<'_>> = BTreeMap::new();
     let mut across: BTreeMap<Key, Group<'_>> = BTreeMap::new();
+    let mut packages: BTreeMap<Key, BTreeSet<&str>> = BTreeMap::new();
     for m in &measured {
-        for (map, key) in keys(m.market, &m.strategy_id, &m.path, combined) {
+        for (map, key) in keys(m.market, &m.strategy_id, &m.path, combined, by_strategy) {
+            if map == 0 {
+                packages
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(m.strategy_id.as_str());
+            }
             let g = pick(&mut groups, &mut totals, &mut across, map, key, &m.path);
             g.trades.push(m);
         }
     }
     for c in &cands {
-        for (map, key) in keys(c.market, &c.strategy_id, &c.path, combined) {
+        for (map, key) in keys(c.market, &c.strategy_id, &c.path, combined, by_strategy) {
+            if map == 0 {
+                packages
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(c.strategy_id.as_str());
+            }
             let g = pick(&mut groups, &mut totals, &mut across, map, key, &c.path);
             g.candidates.push(c);
         }
     }
     for r in &refusals {
-        for (map, key) in keys(r.market, &r.strategy_id, &r.path, combined) {
+        for (map, key) in keys(r.market, &r.strategy_id, &r.path, combined, by_strategy) {
+            if map == 0 {
+                packages
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(r.strategy_id.as_str());
+            }
             let g = pick(&mut groups, &mut totals, &mut across, map, key, &r.path);
             g.no_trades.push(r);
         }
@@ -2718,7 +2811,16 @@ pub fn build(
     let mut rows: Vec<&Measured> = measured.iter().collect();
     rows.sort_by_key(|m| std::cmp::Reverse(m.closed_at));
     let trades_total = rows.len();
-    Built {
+    let group_packages = groups
+        .keys()
+        .map(|k| {
+            packages
+                .get(k)
+                .map(|set| set.iter().map(|s| (*s).to_string()).collect())
+                .unwrap_or_default()
+        })
+        .collect();
+    let built = Built {
         groups: groups.iter().map(|(k, g)| group_json(k, g)).collect(),
         combined: combined.then(|| across.iter().map(|(k, g)| group_json(k, g)).collect()),
         totals: totals.iter().map(|(k, g)| group_json(k, g)).collect(),
@@ -2728,20 +2830,33 @@ pub fn build(
             .map(|m| m.row.clone())
             .collect(),
         trades_total,
-    }
+    };
+    (built, group_packages)
 }
 
-/// Which map a key lands in: 0 = market × strategy × path, 1 = a total, 2 = across markets.
-fn keys(market: MarketId, strategy: &str, path: &EntryPath, combined: bool) -> Vec<(u8, Key)> {
+/// Which map a key lands in: 0 = market × strategy × path (× path alone when not
+/// `by_strategy`), 1 = a total, 2 = across markets.
+fn keys(
+    market: MarketId,
+    strategy: &str,
+    path: &EntryPath,
+    combined: bool,
+    by_strategy: bool,
+) -> Vec<(u8, Key)> {
+    let strategy = if by_strategy {
+        strategy.to_string()
+    } else {
+        String::new()
+    };
     let mut out = vec![
         (
             0,
-            (Some(market.code()), strategy.to_string(), path.code.clone()),
+            (Some(market.code()), strategy.clone(), path.code.clone()),
         ),
         (1, (Some(market.code()), String::new(), String::new())),
     ];
     if combined {
-        out.push((2, (None, strategy.to_string(), path.code.clone())));
+        out.push((2, (None, strategy, path.code.clone())));
         out.push((1, (None, String::new(), String::new())));
     }
     out

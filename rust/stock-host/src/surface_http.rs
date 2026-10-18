@@ -50,6 +50,7 @@ pub mod atlas;
 pub mod blank;
 pub mod blocking;
 pub mod briefing;
+pub mod calendar_lists;
 pub mod command;
 pub mod command_handoff;
 pub mod desk_pattern;
