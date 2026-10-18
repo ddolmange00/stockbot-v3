@@ -112,7 +112,7 @@ fn resolve(master: &SymbolMaster, symbol: &str, at_ns: i64) -> Result<String, Re
         .resolve(&ResolveQuery::any_venue(PROVIDER, symbol, at_ns))
         .instrument()
         .map(|id| id.as_str().to_string())
-        .ok_or_else(|| Refused::NotFound(format!("미장 심볼 마스터가 이 시각의 {symbol} 을 모름")))
+        .ok_or_else(|| Refused::NotFound(format!("미장 심볼 마스터에 이 시각의 {symbol} 행 없음")))
 }
 
 /// The classes the master states for `id` at `at_ns` (empty = unstated).

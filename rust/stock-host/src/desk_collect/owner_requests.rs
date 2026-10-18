@@ -128,7 +128,7 @@ const MAX_FRESH_CALENDAR_DAYS: i64 = 5;
 /// `UNSUPPORTED_REASON`.
 const UNSUPPORTED_REASON: &str = "공매도 순보유잔고 원장 없음 — KRX MDC 세션 수동 수집(CSV → data/inbox/krx_mdc/short_balance/) 필요";
 /// `_session_gap`'s note when the calendar does not know a day.
-const CALENDAR_NOTE: &str = "XKRX 캘린더 미상 구간 — 캘린더일 폴백";
+const CALENDAR_NOTE: &str = "XKRX 캘린더가 덮지 않는 구간 — 캘린더일 폴백";
 /// `TelegramNotifier.from_settings(..., timeout=4.0)` of the worker's notifier.
 const TELEGRAM_TIMEOUT: Duration = Duration::from_secs(4);
 const TELEGRAM_PLACEHOLDER: &str = "your-";
