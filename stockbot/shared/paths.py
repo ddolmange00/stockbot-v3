@@ -114,7 +114,6 @@ __all__ = [
     "WATCHLIST_STATE_FILENAME",
     "WATCH_MARKS_FILENAME",
     "WEEKLY_REVIEW_DIRNAME",
-    "aaii_sentiment_path",
     "alpha_vantage_state_path",
     "analysis_artifact_lake_dir",
     "analysis_job_path",
@@ -247,7 +246,6 @@ __all__ = [
     "us_intraday_evidence_log_path",
     "us_sec_facts_dir",
     "us_sec_facts_path",
-    "us_sector_etf_holdings_path",
     "us_stock_direction_grade_ledger_path",
     "us_stock_direction_grade_report_path",
     "us_universe_master_cache_path",
@@ -1647,7 +1645,7 @@ ALPHA_VANTAGE_ARTIFACTS: frozenset[str] = frozenset({
 def alpha_vantage_state_path(state_dir: str | Path, artifact: str) -> Path:
     """Alpha Vantage 산출물 경로 해석기 — ``alpha_vantage_<artifact>.json`` 한 가족.
 
-    :func:`us_sector_etf_holdings_path` 와 같은 규약(``state_dir`` 필수 — US 데이터 루트 SSOT 는
+    미장 관측 경로 규약(``state_dir`` 필수 — US 데이터 루트 SSOT 는
     ``us_trade/paths.py`` 이고 KR 기본값으로 폴백하면 미장 관측이 국장 트리에 섞인다).  한 소스가
     예산 원장 1개 + 관측 2종을 쓰므로 파일마다 함수를 늘리지 않고 **이름을 화이트리스트로 고정한
     해석기 하나**를 둔다 — 오타로 새 파일이 조용히 생기는 경로를 없앤다(모르는 이름은 ValueError).
@@ -1657,17 +1655,6 @@ def alpha_vantage_state_path(state_dir: str | Path, artifact: str) -> Path:
     if name not in ALPHA_VANTAGE_ARTIFACTS:
         raise ValueError(f"unknown alpha vantage artifact: {artifact!r}")
     return Path(state_dir) / f"alpha_vantage_{name}.json"
-
-
-def us_sector_etf_holdings_path(state_dir: str | Path) -> Path:
-    """미장 **섹터 ETF 보유종목** 관측 경로(``us_sector_etf_holdings.v1`` — SPDR 일간 공시 파생).
-
-    ``state_dir`` 가 필수다(US 루트 SSOT 는 ``data/us`` — KR 기본값 폴백 금지). 관측 전용 축이라 섹터
-    소속 판정의 현행 SSOT(``us_sector_provider`` NASDAQ 스크리너)를 대체하지 않는다 — 두 소스의
-    불일치 계량이 용도이며 생산·판독 계약은
-    ``us_trade/observe/providers/spdr_sector_holdings.py`` 가 소유한다.
-    """
-    return Path(state_dir) / "us_sector_etf_holdings.json"
 
 
 def watchlist_path(state_dir: str | Path | None = None) -> Path:
@@ -1813,25 +1800,13 @@ def sector_flow_snapshot_path(
 def owner_requests_path(observe_dir: str | Path | None = None) -> Path:
     """owner 요청 원장 경로(``data/observe/owner_requests.json``).
 
-    봇이 **사람만 할 수 있는 일**(MDC 로그인 세션 CSV 수집·발행처 약관 확인 등)을 남기는 자리다.
+    봇이 **사람만 할 수 있는 일**(MDC 로그인 세션 CSV 수집 등)을 남기는 자리다.
     유일 writer = 분석 워커의 ``_refresh_owner_requests`` 슬롯이고, 소비자 = 데스크
     ``/api/owner_requests``(헤더 배지·지도 화면 요청사항 카드)다. 단일 파일인 이유 =
     항목이 드물고(정상이면 0~3건) "지금 무엇이 나를 기다리나"를 한 번에 읽어야 하기 때문이다.
-    ``observe_dir`` 미지정 시 :data:`DATA_OBSERVE_DIR` 기본(:func:`aaii_sentiment_path` 동형 규약).
-    """
-    root = Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR)
-    return root / "owner_requests.json"
-
-
-def aaii_sentiment_path(observe_dir: str | Path | None = None) -> Path:
-    """AAII 개인투자자 심리 설문 주간 관측 파일 경로(``aaii_sentiment.v1``).
-
-    :func:`watch_marks_path` 와 같은 자리 규약이다 — 시장 전체(DAY_LEVEL) 관측이라
-    후보 파일이 아니라 이 단일 파일이 SSOT 이고, 생산자 =
-    ``trade/observe/providers/aaii_sentiment.py``, 소비자 = 데스크 사실 시트의 시장 소축이다.
     ``observe_dir`` 미지정 시 :data:`DATA_OBSERVE_DIR` 기본.
     """
     root = Path(observe_dir) if observe_dir is not None else Path(DATA_OBSERVE_DIR)
-    return root / "aaii_sentiment.json"
+    return root / "owner_requests.json"
 
 

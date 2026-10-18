@@ -637,7 +637,7 @@ fn us_graph(
     let universe_missing =
         "미장 유니버스 마스터 없음(us_universe_master.json — 분석 워커 기동 후 생성)";
     let screener_missing = "NASDAQ 스크리너 캐시 없음(nasdaq_screener.json — 미장 스캔이 만듦) — 미장 섹터·시총 비어 있음";
-    let holdings_missing = "SPDR 섹터 ETF 보유 관측 없음(us_sector_etf_holdings.json — 수집 슬롯 미가동 또는 약관 확인 전 OFF)";
+    let holdings_missing = "SPDR 섹터 ETF 보유 관측 없음(us_sector_etf_holdings.json — 수집기는 2026-10-18 폐지(발행처 약관 미확인) · 남은 파일만 읽음)";
     let rows = screener.outcome.loaded().map(|s| &s.rows);
     let held = holdings.outcome.loaded();
     let mut nodes = Vec::new();

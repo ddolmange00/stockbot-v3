@@ -2,7 +2,9 @@
 
 Moved verbatim from ``scripts/ops/stock_analysis_worker.py`` when the worker was deleted (STR-25 S1,
 2026-10-03): the owner-request settlement and its three producers (``owner_requests`` job). The US
-scan slot table and artifact checks went with the ``us_scan`` job (STR-25 S4).
+scan slot table and artifact checks went with the ``us_scan`` job (STR-25 S4); the AAII / SPDR terms
+producers went with their collectors (lead 2026-10-18, ``_RETIRED_OWNER_REQUEST_KINDS``), leaving the
+short-balance producer.
 :func:`_common.load_worker_slots` loads this file; nothing here starts a thread, opens a lock or
 holds a trading credential.
 """
@@ -24,21 +26,15 @@ from stockbot.shared.paths import (
     resolve_desk_state_dir,
     resolve_observe_dir,
 )
-from stockbot.shared.utils.atomic_json import read_json_or_none
 from stockbot.shared.utils.env_loader import Settings, load_env
 from stockbot.shared.utils.time_utils import utc_now
 from stockbot.surface.owner_requests import (
     SEVERITY_ACTION,
-    SEVERITY_INFO,
     OwnerRequest,
     record_owner_requests,
 )
 
 _REPO = Path(__file__).resolve().parents[3]
-
-# 라이브 분석(quote+DART)에 필요한 자격증명 파일. **없어도 워커는 뜬다** — 분석 드레인만 건너뛰고
-# keyless 드레인(편입/제거·워치리스트)은 계속 돈다(CR-3: creds 부재가 편입 경로를 죽이면 안 된다).
-_ANALYZE_ENV = _REPO / "env" / "trade.env"   # analyze_stock 의 --env-file 기본값과 같은 파일
 
 
 def _settings() -> Settings:
@@ -47,13 +43,6 @@ def _settings() -> Settings:
     if env_path.exists():
         return load_env(env_path)
     return Settings({}, source="<defaults>")
-
-
-def _surface_settings() -> Settings:
-    """시장판 producer 설정. 분석용 명시 env를 재사용하되 파일이 없으면 keyless 축만 동작한다."""
-    if _ANALYZE_ENV.exists():
-        return load_env(_ANALYZE_ENV)
-    return _settings()
 
 
 def worker_dirs() -> tuple[Path, Path, Path]:
@@ -87,13 +76,11 @@ _owner_request_last_run: float = 0.0
 # None 이면 알림 채널 없이 원장·데스크 카드로만 전달된다(요청이 사라지지는 않는다).
 _owner_request_notifier: Callable[[str], object] | None = None
 _OWNER_REQUEST_MDC_SHORT_BALANCE = "KRX_MDC_SHORT_BALANCE_RECOLLECT"
-_OWNER_REQUEST_AAII_TERMS = "AAII_SENTIMENT_TERMS"
-_OWNER_REQUEST_SPDR_TERMS = "SPDR_SECTOR_HOLDINGS_TERMS"
-#: 게이트 env 키는 문서·요청 문구와 코드가 같은 이름을 말해야 한다(어긋나면 owner 가 없는 키를 켠다).
-_AAII_ENABLED_KEY = "AAII_SENTIMENT_ENABLED"
-_SPDR_ENABLED_KEY = "SPDR_SECTOR_HOLDINGS_ENABLED"
-#: 게이트가 사는 파일(값은 읽지 않는다 — 절차 문구에 자리만 알려 준다).
-_TRADER_ENV_LABEL = "env/trade.env"
+#: 생산자 없이 매 회차 "판정됨 · 발화 없음"으로 세는 퇴역 kind — 열린 옛 요청이 다음 회차에 해소된다
+#: (생산자만 빼면 미판정 축이라 데스크에 영영 열려 있다). 리드 2026-10-18: 약관이 우리 자동 이용을
+#: 명시적으로 허락하지 않는 상용 원천은 뺀다(docs/research/2026-10-18-source-terms-addendum.md C9 AAII ·
+#: C10 SPDR) — 수집기 · 수집 게이트 · 약관 확인 요청이 함께 빠졌다. 저장된 자료는 그대로 둔다(owner 결정).
+_RETIRED_OWNER_REQUEST_KINDS = ("AAII_SENTIMENT_TERMS", "SPDR_SECTOR_HOLDINGS_TERMS")
 
 
 def _owner_request_short_balance(now: datetime) -> OwnerRequest | None:
@@ -141,97 +128,9 @@ def _owner_request_short_balance(now: datetime) -> OwnerRequest | None:
     )
 
 
-def _owner_request_aaii_terms(now: datetime) -> OwnerRequest | None:
-    """AAII 심리 설문 약관 확인·봇 벽 요청. 수집이 실제로 성공하고 있으면 ``None``.
-
-    판정 소스 = ①수집 게이트(env) ②워커 슬롯이 남긴 마지막 회차 스탬프. 발행처 약관 원문을 우리가
-    확인하지 못한 사실(``LICENSE_STATUS``)은 코드 상수라 그것만으로는 "지금 owner 가 할 일"이
-    되지 않는다 — 게이트가 닫혀 있거나, 켜고도 마지막 회차가 실패했을 때만 요청이다.
-    """
-    from stockbot.markets.us.sources.aaii_sentiment import LICENSE_STATUS
-
-    settings = _surface_settings()
-    _state_dir, observe_dir, _ledger_dir = worker_dirs()
-    enabled = settings.get_bool(_AAII_ENABLED_KEY, False)
-    stamp = read_json_or_none(observe_dir / "aaii_sentiment_refresh.json") or {}
-    status = str(stamp.get("status") or "") or None
-    if enabled and status in (None, "OK"):
-        # 아직 한 회차도 안 돌았거나(스탬프 없음) 마지막 회차가 정상 — 사람이 할 일이 없다.
-        return None
-    reason = (
-        f"발행처 약관을 확인하지 못해(fail-closed · {LICENSE_STATUS}) 수집이 꺼져 있습니다 — "
-        "개인투자자 심리 설문 축이 비어 있습니다."
-        if not enabled else
-        f"수집이 켜져 있는데 마지막 회차가 {status} 입니다 — "
-        f"{stamp.get('blank_reason') or '봇 벽(Imperva 403)으로 보이는 실패'}."
-    )
-    return OwnerRequest(
-        kind=_OWNER_REQUEST_AAII_TERMS,
-        title="AAII 심리 설문 — 이용약관 확인(봇 벽)",
-        reason=reason,
-        how_to=(
-            "사람 브라우저로 www.aaii.com 이용약관을 연다(봇 조회는 Imperva 인터스티셜 403 이라 "
-            "우리 코드가 원문을 읽지 못한다).",
-            f"개인 열람·비재배포가 허용되면 {_TRADER_ENV_LABEL} 의 {_AAII_ENABLED_KEY} 를 true 로 두고, "
-            "아니면 false 로 두어 이 축을 비운 채 둔다.",
-            "켜 두었는데도 계속 실패하면 그것이 곧 봇 벽이다 — 이 축에는 수동 임포터가 없으므로"
-            "(현재 사실) 끄고 비워 두는 것이 정직한 상태다.",
-        ),
-        severity=SEVERITY_ACTION,
-        source="stockbot.markets.us.sources.aaii_sentiment",
-        evidence={
-            "enabled": enabled,
-            "license_status": LICENSE_STATUS,
-            "last_status": status,
-            "last_refresh_date": stamp.get("refresh_date"),
-            "last_blank_reason": stamp.get("blank_reason"),
-        },
-    )
-
-
-def _owner_request_spdr_terms(now: datetime) -> OwnerRequest | None:
-    """SPDR 섹터 ETF 보유종목 — 발행처 약관 미확인 안내. 수집 게이트가 열려 있으면 ``None``.
-
-    INFO 인 이유: 이 축은 섹터 소속 SSOT 가 아니라 관측·불일치 계량 전용(가중 0)이라 비어 있어도
-    매매 판단이 바뀌지 않는다 — 헤더 배지를 켜서 owner 를 부를 일이 아니다.
-    """
-    from stockbot.markets.us.sources.spdr_sector_holdings import LICENSE_STATUS
-
-    settings = _surface_settings()
-    _state_dir, observe_dir, _ledger_dir = worker_dirs()
-    if settings.get_bool(_SPDR_ENABLED_KEY, False):
-        return None
-    stamp = read_json_or_none(observe_dir / "us_sector_etf_holdings_refresh.json") or {}
-    return OwnerRequest(
-        kind=_OWNER_REQUEST_SPDR_TERMS,
-        title="SPDR 섹터 ETF 보유종목 — 발행처 약관 확인",
-        reason=(
-            f"발행처 이용약관 원문을 확인하지 못해(fail-closed · {LICENSE_STATUS}) 관측이 꺼져 "
-            "있습니다 — 섹터 소속 2차 대조가 비어 있습니다(매매 판단에는 쓰지 않는 축입니다)."
-        ),
-        how_to=(
-            "사람 브라우저로 ssga.com 의 이용약관을 확인한다(법무 문서 경로가 robots 금지라 "
-            "자동 조회 대상이 아니다).",
-            f"개인 열람·비재배포가 허용되면 {_TRADER_ENV_LABEL} 의 {_SPDR_ENABLED_KEY} 를 true 로 둔다.",
-            "켜지 않아도 매매 판단은 그대로다 — 이 축은 관측·불일치 계량 전용(가중 0)이고 섹터 소속 "
-            "정본은 계속 NASDAQ 스크리너다.",
-        ),
-        severity=SEVERITY_INFO,
-        source="stockbot.markets.us.sources.spdr_sector_holdings",
-        evidence={
-            "enabled": False,
-            "license_status": LICENSE_STATUS,
-            "last_status": stamp.get("status"),
-            "last_refresh_date": stamp.get("refresh_date"),
-        },
-    )
-
-
 #: (kind, 생산자) — 새 축은 여기 한 줄만 추가하면 원장·API·화면까지 그대로 흐른다.
 _OWNER_REQUEST_PRODUCERS = (
     (_OWNER_REQUEST_MDC_SHORT_BALANCE, _owner_request_short_balance),
-    (_OWNER_REQUEST_AAII_TERMS, _owner_request_aaii_terms),
-    (_OWNER_REQUEST_SPDR_TERMS, _owner_request_spdr_terms),
 )
 
 
@@ -307,7 +206,7 @@ def _refresh_owner_requests(now: datetime | None = None, *, force: bool = False)
     moment = now or utc_now()
     _state_dir, observe_dir, _ledger_dir = worker_dirs()
     active: list[OwnerRequest] = []
-    evaluated: list[str] = []
+    evaluated: list[str] = list(_RETIRED_OWNER_REQUEST_KINDS)   # 퇴역 kind = 판정됨 · 발화 없음
     for kind, produce in _OWNER_REQUEST_PRODUCERS:
         try:
             request = produce(moment)
