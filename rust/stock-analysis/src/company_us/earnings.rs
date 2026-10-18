@@ -430,6 +430,7 @@ pub fn history_from(
         records,
         record_ids,
         blank_reason: (!blank.is_empty()).then(|| blank.join(" · ")),
+        stopped_sources: Vec::new(),
     }
 }
 

@@ -216,7 +216,7 @@ pub fn form4_filings(view: &FilerView, et_day: i32) -> (Vec<Filing>, WindowRead)
         .collect();
     let mut chosen = rows.clone();
     // `sorted(key=filed_date, reverse=True)`, stable over the latest-acceptance order.
-    chosen.sort_by(|a, b| b.filing_date.cmp(&a.filing_date));
+    chosen.sort_by_key(|r| std::cmp::Reverse(r.filing_date));
     chosen.truncate(MAX_FORM4);
     let list = view.list(&chosen, MAX_FORM4);
     let out = chosen
@@ -283,7 +283,7 @@ pub fn section(request: &Request, sources: &Sources) -> Loaded {
             field(row, "transaction_date").py_str(),
         )
     };
-    trades.sort_by(|a, b| key(b).cmp(&key(a)));
+    trades.sort_by_key(|row| std::cmp::Reverse(key(row)));
     let read = sources.form4.len() - not_kept - unreadable;
     // 13D/G and the capital observations.
     let chained = &sources.holders.chained;

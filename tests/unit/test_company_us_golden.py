@@ -70,6 +70,10 @@ def test_the_rust_document_parses_under_the_python_contract() -> None:
     assert analysis.disclosures and analysis.disclosures[0].findings
     components = {component.key: component for component in analysis.us_research.components}
     assert components["capital_quality"].records and components["equity_supply"].records
+    # segment_facts (T4.1-C's component over the 10-Q fixture document) with its XBRL evidence.
+    segments = components["segment_facts"]
+    assert segments.health == "LIVE" and segments.records
+    assert all(record.xbrl_evidence is not None for record in segments.records)
     # The stored text is the Python store's (`json_document_text`): indent 2, non-ASCII kept, a new line.
     assert GOLDEN.read_text(encoding="utf-8") == json.dumps(raw, ensure_ascii=False, indent=2) + "\n"
 

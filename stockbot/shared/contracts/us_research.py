@@ -180,6 +180,35 @@ class UsResearchRecord:
 
 
 @dataclass(frozen=True)
+class UsResearchStoppedSource:
+    """A source the component no longer reads under its terms (``USASPENDING_TERMS_STOPPED``): the
+    structure of the ``"<code>: <text>"`` part of the component's ``blank_reason`` — the sentence
+    keeps the part, a reader that must drop the stop reads this instead of splitting the sentence."""
+
+    source: str
+    code: str
+    text: str
+
+    def __post_init__(self) -> None:
+        _text(self.source, "stopped_source.source")
+        _text(self.code, "stopped_source.code")
+        _text(self.text, "stopped_source.text")
+
+    @property
+    def part(self) -> str:
+        """The ``blank_reason`` part it states."""
+        return f"{self.code}: {self.text}"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"source": self.source, "code": self.code, "text": self.text}
+
+    @classmethod
+    def from_dict(cls, raw: object) -> UsResearchStoppedSource:
+        row = _mapping(raw, "stopped source")
+        return cls(source=row.get("source"), code=row.get("code"), text=row.get("text"))
+
+
+@dataclass(frozen=True)
 class UsResearchComponent:
     key: str
     label: str
@@ -191,6 +220,9 @@ class UsResearchComponent:
     records: tuple[UsResearchRecord, ...] = field(default_factory=tuple)
     blank_reason: str | None = None
     coverage: float | None = None
+    #: Optional (written only when there is one): every stop is also a ``"; "`` part of
+    #: ``blank_reason``.
+    stopped_sources: tuple[UsResearchStoppedSource, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
         if self.key not in US_RESEARCH_COMPONENT_KEYS:
@@ -225,6 +257,18 @@ class UsResearchComponent:
             or not 0 <= float(self.coverage) <= 1
         ):
             raise UsResearchContractError("component.coverage must be between 0 and 1")
+        if not isinstance(self.stopped_sources, tuple) or any(
+            not isinstance(item, UsResearchStoppedSource) for item in self.stopped_sources
+        ):
+            raise UsResearchContractError(
+                "component.stopped_sources must be UsResearchStoppedSource tuple"
+            )
+        codes = [item.code for item in self.stopped_sources]
+        if len(codes) != len(set(codes)):
+            raise UsResearchContractError("component stopped source codes must be unique")
+        parts = (self.blank_reason or "").split("; ")
+        if any(item.part not in parts for item in self.stopped_sources):
+            raise UsResearchContractError("stopped source must be stated in blank_reason")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -233,6 +277,8 @@ class UsResearchComponent:
             "revision": self.revision,
             "records": [item.to_dict() for item in self.records],
             "blank_reason": self.blank_reason, "coverage": self.coverage,
+            **({"stopped_sources": [item.to_dict() for item in self.stopped_sources]}
+               if self.stopped_sources else {}),
         }
 
     @classmethod
@@ -241,12 +287,16 @@ class UsResearchComponent:
         records = row.get("records", ())
         if not isinstance(records, (list, tuple)):
             raise UsResearchContractError("component.records must be an array")
+        stopped = row.get("stopped_sources", ())
+        if not isinstance(stopped, (list, tuple)):
+            raise UsResearchContractError("component.stopped_sources must be an array")
         return cls(
             key=row.get("key"), label=row.get("label"), source=row.get("source"),
             cadence=row.get("cadence"), health=row.get("health"), as_of=row.get("as_of"),
             revision=row.get("revision"),
             records=tuple(UsResearchRecord.from_dict(item) for item in records),
             blank_reason=row.get("blank_reason"), coverage=row.get("coverage"),
+            stopped_sources=tuple(UsResearchStoppedSource.from_dict(item) for item in stopped),
         )
 
 
@@ -290,5 +340,5 @@ class UsResearchSnapshot:
 
 __all__ = [
     "US_RESEARCH_COMPONENT_KEYS", "UsResearchComponent", "UsResearchContractError",
-    "UsResearchMetric", "UsResearchRecord", "UsResearchSnapshot",
+    "UsResearchMetric", "UsResearchRecord", "UsResearchSnapshot", "UsResearchStoppedSource",
 ]

@@ -123,8 +123,12 @@ pub fn list_note(list: &WindowRead) -> Option<String> {
     let what = match list {
         WindowRead::NotRead => "이 회사의 SEC 제출 목록을 이 시점까지 읽은 적 없음".to_string(),
         WindowRead::Short { covered_from } => format!(
-            "SEC 제출 목록이 창 시작까지 닿지 않음(보유 시작 {}) — 더 오래된 제출이 빠질 수 있음",
-            covered_from.map_or_else(|| "미상".to_string(), date_label)
+            "SEC 제출 목록이 창 시작까지 닿지 않음({}) — 더 오래된 제출이 빠질 수 있음",
+            covered_from.map_or_else(
+                || "마지막 목록 읽기가 보유 시작일을 정하지 못함 — sec_filers.v1 covered_from 없음"
+                    .to_string(),
+                |day| format!("보유 시작 {}", date_label(day))
+            )
         ),
         WindowRead::Stale { read_at_ns } => format!(
             "SEC 제출 목록 마지막 읽기 {} — 그 뒤 접수분은 목록에 없음",

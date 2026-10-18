@@ -222,6 +222,7 @@ pub fn from_facts(request: &Request, facts: &Facts, periods: &[PyValue]) -> Comp
         records,
         record_ids: ids,
         blank_reason: blank,
+        stopped_sources: Vec::new(),
     }
 }
 

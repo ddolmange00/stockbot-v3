@@ -1392,6 +1392,8 @@ def us_research_cases() -> list[tuple[str, str, list[dict[str, Any]]]]:
                   "dimensions": [{"axis": expand(row["axis"], bindings), "member": expand(row["member"], bindings)}
                                  for row in proof["dimensions"]]}
     unresolved = {**resolution, "bindings": {k: v for k, v in bindings.items() if k != "country"}}
+    stop = {"source": "usaspending", "code": "USASPENDING_TERMS_STOPPED", "text": "읽지 않음"}
+    stated = "앞 사유; USASPENDING_TERMS_STOPPED: 읽지 않음"
     other = {"key": "capital_quality", "label": "자본 품질", "source": "SEC", "cadence": "quarterly",
              "health": "UNSUPPORTED", "as_of": None, "revision": None, "records": [], "blank_reason": "not loaded",
              "coverage": None}
@@ -1424,6 +1426,26 @@ def us_research_cases() -> list[tuple[str, str, list[dict[str, Any]]]]:
         ("us_components_order", "us_flow_matching", [a(f"{u}/components", other)]),
         ("us_components_canonical_ok", "us_flow_matching", [s(f"{u}/components", [other, component])]),
         ("us_component_unpinned", "us_flow_matching", [s(f"{comp}/revision", "component-other")]),
+        # stopped_sources (T4.1-B 2026-10-18): optional, each one a "; " part of blank_reason.
+        ("us_stopped_ok", "us_flow_matching", [s(f"{comp}/blank_reason", stated),
+                                               s(f"{comp}/stopped_sources", [stop])]),
+        ("us_stopped_dict", "us_flow_matching", [s(f"{comp}/stopped_sources", {"a": 1})]),
+        ("us_stopped_null", "us_flow_matching", [s(f"{comp}/stopped_sources", None)]),
+        ("us_stopped_not_object", "us_flow_matching", [s(f"{comp}/blank_reason", stated),
+                                                       s(f"{comp}/stopped_sources", ["stop"])]),
+        ("us_stopped_source_missing", "us_flow_matching", [
+            s(f"{comp}/blank_reason", stated),
+            s(f"{comp}/stopped_sources", [{"code": stop["code"], "text": stop["text"]}])]),
+        ("us_stopped_code_blank", "us_flow_matching", [s(f"{comp}/blank_reason", stated),
+                                                       s(f"{comp}/stopped_sources", [{**stop, "code": " "}])]),
+        ("us_stopped_text_number", "us_flow_matching", [s(f"{comp}/blank_reason", stated),
+                                                        s(f"{comp}/stopped_sources", [{**stop, "text": 1}])]),
+        ("us_stopped_codes_repeat", "us_flow_matching", [s(f"{comp}/blank_reason", stated),
+                                                         s(f"{comp}/stopped_sources", [stop, stop])]),
+        ("us_stopped_not_stated", "us_flow_matching", [s(f"{comp}/stopped_sources", [stop])]),
+        ("us_stopped_part_longer", "us_flow_matching", [
+            s(f"{comp}/blank_reason", "앞 사유; USASPENDING_TERMS_STOPPED: 읽지 않음 — 더"),
+            s(f"{comp}/stopped_sources", [stop])]),
         ("us_record_not_object", "us_flow_matching", [s(rec, "record")]),
         ("us_record_metrics_dict", "us_flow_matching", [s(f"{rec}/metrics", {"a": 1})]),
         ("us_record_id_blank", "us_flow_matching", [s(f"{rec}/record_id", "")]),

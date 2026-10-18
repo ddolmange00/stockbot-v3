@@ -8,9 +8,12 @@
 //! * `sector_official` — [`super::sector_official`] (`us_official_records.v1`);
 //! * `capital_quality` — [`super::capital_quality`] (`sec_facts.v1` + the document's periods);
 //! * `equity_supply` — [`super::equity_supply`] (`sec_filings.v1` + the filing documents);
-//! * `earnings_history` — [`super::earnings`] (the caller's);
-//! * the rest — not assembled yet (their collections and ports: contract map §2.5); UNSUPPORTED
-//!   with [`super::NOT_ASSEMBLED`].
+//! * `segment_facts` — [`super::segment_facts`] (the filer's latest 10-K / 10-Q primary documents
+//!   of `sec_documents.v1`, read through [`crate::sec_documents`]' primary reader);
+//! * `earnings_history` — [`super::earnings`] (the caller's).
+//!
+//! Every component is assembled. A source a component no longer reads under its terms is named
+//! in its `stopped_sources` ([`Stopped`]) beside the `blank_reason` sentence that states it.
 //!
 //! The section is LIVE when one component is usable; its revision = `us_research_` + sha256 of the
 //! components' keys, health, revisions, as-ofs and record ids (`build_us_research_snapshot`).
@@ -58,6 +61,35 @@ pub fn labels(key: &str) -> (&'static str, &'static str, &'static str) {
     }
 }
 
+/// A source a component no longer reads under its terms (`UsResearchStoppedSource`): one entry
+/// of the component's `stopped_sources`, the structure of the `"<code>: <text>"` part of its
+/// `blank_reason` ([`Stopped::part`] — the sentence keeps the part, the desk reads the entry).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stopped {
+    /// `source`: the source's id in its dataset (`us_official_records.v1` `source`).
+    pub source: &'static str,
+    /// `code`: the cause code.
+    pub code: &'static str,
+    /// `text`: the sentence after the code.
+    pub text: &'static str,
+}
+
+impl Stopped {
+    /// The `blank_reason` part it states: `"<code>: <text>"`.
+    pub fn part(&self) -> String {
+        format!("{}: {}", self.code, self.text)
+    }
+
+    /// `UsResearchStoppedSource.to_dict()`.
+    pub fn to_py(&self) -> PyValue {
+        let mut d = PyDict::new();
+        d.set("source", self.source);
+        d.set("code", self.code);
+        d.set("text", self.text);
+        PyValue::Dict(d)
+    }
+}
+
 /// One `UsResearchComponent`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Component {
@@ -83,6 +115,8 @@ pub struct Component {
     pub blank_reason: Option<String>,
     /// `coverage`.
     pub coverage: Option<f64>,
+    /// `stopped_sources` (written only when there is one).
+    pub stopped_sources: Vec<Stopped>,
 }
 
 impl Component {
@@ -101,6 +135,7 @@ impl Component {
             record_ids: Vec::new(),
             blank_reason: Some(reason.to_string()),
             coverage: None,
+            stopped_sources: Vec::new(),
         }
     }
 
@@ -123,6 +158,12 @@ impl Component {
         d.set("records", PyValue::List(self.records.clone()));
         d.set("blank_reason", text(&self.blank_reason));
         d.set("coverage", self.coverage.map_or(PyValue::Null, PyValue::Float));
+        if !self.stopped_sources.is_empty() {
+            d.set(
+                "stopped_sources",
+                PyValue::List(self.stopped_sources.iter().map(Stopped::to_py).collect()),
+            );
+        }
         PyValue::Dict(d)
     }
 }
@@ -234,6 +275,7 @@ pub fn fails_to_deliver(lakes: super::Lakes<'_>, request: &Request) -> Component
             )
         }),
         coverage: Some(if any { 1.0 } else { 0.0 }),
+        stopped_sources: Vec::new(),
     }
 }
 
@@ -289,6 +331,7 @@ fn nport_component(health: &'static str, blank_reason: Option<String>) -> Compon
         record_ids: Vec::new(),
         blank_reason,
         coverage: None,
+        stopped_sources: Vec::new(),
     }
 }
 

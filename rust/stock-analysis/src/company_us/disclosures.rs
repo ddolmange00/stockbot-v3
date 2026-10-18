@@ -670,9 +670,9 @@ pub fn build(
             ),
             None => format!("sec:filing:{}", filing.accession),
         };
-        let status: &'static str = match read {
+        let status: &'static str = match *read {
             Read::Parsed(_) => "PARSED",
-            Read::Status(status) => *status,
+            Read::Status(status) => status,
         };
         let mut d = PyDict::new();
         d.set("receipt_no", filing.accession.as_str());

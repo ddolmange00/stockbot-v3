@@ -354,7 +354,7 @@ pub fn capital_observations(facts: &Facts) -> (Vec<PyValue>, Vec<PyValue>) {
     // `sort(key=(filed_date, period_end, period_start), reverse=True)` — stable over the
     // newest-period-first order above.
     let newest = |rows: &mut Vec<((i32, i32, i32), PyValue)>| {
-        rows.sort_by(|a, b| b.0.cmp(&a.0));
+        rows.sort_by_key(|row| std::cmp::Reverse(row.0));
         rows.truncate(CAPITAL_LIMIT);
         rows.drain(..).map(|(_, v)| v).collect::<Vec<_>>()
     };

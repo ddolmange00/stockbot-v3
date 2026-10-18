@@ -2,7 +2,8 @@
 """지분 공시(RPT-N5 ``ownership.v1``)·희석 원장(RPT-N4 ``dilution.v1``, KR)·위험요소(RPT-N6 ``risk_factors.v1``) — 범위 종목의 받기 → 생산. Python 은 실행만 한다.
 
     python scripts/ops/data_jobs/ownership.py --market KR|US --env-file <env> [--data-root data]
-        (--runtime-state C:/stock/state --shadow-config C:/stock/deploy/shadow_config.json ... | --symbol 005930)
+        (--runtime-state C:/stock/state --shadow-config C:/stock/deploy/shadow_config.json ... | --symbol 005930
+         | --symbols-file <file>) [--fetch-only]
         [--surface-bin C:\\stock\\bin\\stock-surface.exe] [--filings-bin C:\\stock\\bin\\stock-filings.exe]
         [--compute-bin C:\\stock\\bin\\stock-analysis.exe] [--max-calls N]
 
@@ -12,6 +13,8 @@
    (company_analysis 이관, 리드 6e 2026-10-15: 조립기의 지배구조 구획이 관심 범위 밖 분석 종목에서 비지 않게 — KR·US
    같은 깊이). 저장 분석을 못 읽으면 원인을 남기고 관심 범위만 받으며 실행은 부분(종료 4)이다.
    요청 한 종목(``--symbol``)이면 그 종목 하나를 ``scope_<M>_request.txt`` 에 쓰고 이 단계를 건너뛴다.
+   호출자의 종목 목록(``--symbols-file`` — 회사 분석 배치 ``company_analysis.py`` US 가 조립 직전에 그 배치를 준다)이면
+   그 파일을 그대로 범위로 쓰고 이 단계를 건너뛴다(요청과 같은 규칙, 이름 수만큼 받기 시간 상한을 늘린다).
 2. 받기: ``stock-filings dart-ownership``(KR: elestock·majorstock 하루 한 번, hyslrSttus 2년) 다음
    ``dart-company``(KR: OpenDART 회사 개황 company.json — 없거나 30 일 넘은 회사만, company_analysis KR 신원) 다음
    ``dart-dilution``(KR: 사채 발행결정 2015 부터 · 살아 있는 회차의 조정·청구 공시) 다음
@@ -25,7 +28,9 @@
 3. 생산: ``stock-analysis ownership --mode commit`` → ``ownership.v1`` · KR 은 ``dilution --mode commit`` → ``dilution.v1`` ·
    ``risk-factors --mode commit`` → ``risk_factors.v1``. US 의 위험요소·부문·거래상대는 시장 전체 business_reports job
    (``--market US``)이 10-K 원장 전체를 한 번 읽어 만든다 — 정기 실행은 다시 읽지 않는다. 요청 한 종목(``--symbol``)은
-   기다리지 않게 ``risk-factors``·``segments``·``relations`` 까지 바로 만든다.
+   기다리지 않게 ``risk-factors``·``segments``·``relations`` 까지 바로 만든다. ``--fetch-only`` 는 받기만 하고 생산을
+   건너뛴다(회사 분석 조립기 ``stock-analysis company-us`` 는 받은 원문·Form 4 XML 을 직접 읽는다 — 분석을 기다리게 하는
+   시장 전체 생산은 정기 실행과 요청 응답 뒤의 호출이 한다).
 
 권장 일정: KR 매일 18:20 KST(장 마감 뒤, kis-consensus 18:10 다음) · US 매일 07:30 KST(뉴욕 마감 뒤).
 """
@@ -57,6 +62,8 @@ DEADLINE_FETCH = frozenset({"sec-documents"})
 #: 요청 한 종목(``--symbol``)이면 그 멈춤을 이만큼 뒤로 — 요청 job(``analysis_requests``)의 ownership 시간 상한
 #: 900 s 안에 생산이 돌 몫을 남긴다(못 받은 것은 정기 실행이 잇는다).
 REQUEST_DEADLINE_SECONDS = 240
+#: ``--symbols-file`` 이면 둘째 이름부터 한 이름에 이만큼 더(정기 실행의 상한 ``fetch - 300`` 을 넘지 않는다).
+LIST_DEADLINE_SECONDS_PER_NAME = 60
 #: 시장 → 생산 하위 명령(차례대로) — 정기 실행.
 PRODUCE = {"KR": ("ownership", "dilution", "risk-factors"), "US": ("ownership",)}
 #: 요청 한 종목(``--symbol``)의 생산: US 는 받은 10-K 를 바로 위험요소·부문·거래상대로.
@@ -69,7 +76,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--market", required=True, choices=("KR", "US"))
     parser.add_argument("--data-root", default=str(rd.default_data_root()))
     parser.add_argument("--env-file", required=True, help="DART_API_KEY(KR) · SEC_USER_AGENT(US) 가 든 env 파일")
-    parser.add_argument("--symbol", default=None, help="요청 한 종목(범위 읽기 생략)")
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument("--symbol", default=None, help="요청 한 종목(범위 읽기 생략)")
+    target.add_argument("--symbols-file", default=None,
+                        help="호출자의 종목 목록(한 줄 한 종목) — 그 파일이 범위(범위 읽기 생략)")
+    parser.add_argument("--fetch-only", action="store_true", help="받기만(생산 생략)")
     parser.add_argument("--repo-root", default=str(rd.REPO))
     parser.add_argument("--runtime-state", action="append", default=[])
     parser.add_argument("--shadow-config", action="append", default=[])
@@ -135,18 +146,30 @@ def main(
     args = build_parser().parse_args(argv)
     data_root = Path(args.data_root)
     log = rd.JobLog(data_root, JOB, args.market, now or datetime.now(UTC))
-    for name, binary in (("filings", args.filings_bin), ("compute", args.compute_bin)) + (
-        () if args.symbol else (("surface", args.surface_bin),)
-    ):
+    request = bool(args.symbol or args.symbols_file)
+    binaries = (("filings", args.filings_bin),)
+    binaries += () if args.fetch_only else (("compute", args.compute_bin),)
+    binaries += () if request else (("surface", args.surface_bin),)
+    for name, binary in binaries:
         if not Path(binary).is_file():
             log(f"실행 파일 없음({name}): {binary} — 배포 전에는 받지도 만들지도 않는다")
             return rd.EXIT_SOURCE
     scope_dir = data_root / "state" / "ownership"
     scope_dir.mkdir(parents=True, exist_ok=True)
     partial = False
+    names = 1
     if args.symbol:
         symbols_file = scope_dir / f"scope_{args.market}_request.txt"
         symbols_file.write_text(args.symbol.strip() + "\n", encoding="utf-8")
+    elif args.symbols_file:
+        symbols_file = Path(args.symbols_file)
+        try:
+            lines = symbols_file.read_text(encoding="utf-8").splitlines()
+        except OSError as exc:
+            log(f"범위 파일을 읽지 못했다: {symbols_file} — {type(exc).__name__}")
+            return rd.EXIT_USAGE
+        names = max(sum(1 for line in lines if line.strip() and not line.startswith("#")), 1)
+        log(f"scope: 호출자 목록 {symbols_file} {names}종목")
     else:
         if not args.runtime_state or not args.shadow_config:
             log("--runtime-state 와 --shadow-config 가 필요하다(또는 --symbol)")
@@ -177,7 +200,12 @@ def main(
         if args.max_calls:
             command += ["--max-calls", str(args.max_calls)]
         if verb in DEADLINE_FETCH:
-            budget = REQUEST_DEADLINE_SECONDS if args.symbol else TIMEOUTS["fetch"] - 300
+            scheduled = TIMEOUTS["fetch"] - 300
+            budget = (
+                min(REQUEST_DEADLINE_SECONDS + LIST_DEADLINE_SECONDS_PER_NAME * (names - 1), scheduled)
+                if request
+                else scheduled
+            )
             deadline_ns = time.time_ns() + budget * 1_000_000_000
             command += ["--deadline-ns", str(deadline_ns)]
         fetched = run_step(command, "fetch", log)
@@ -186,7 +214,9 @@ def main(
         if fetched == 3:
             return rd.EXIT_WRITE
         partial = partial or fetched != 0
-    for verb in (PRODUCE_REQUEST if args.symbol else PRODUCE)[args.market]:
+    if args.fetch_only:
+        return rd.EXIT_PARTIAL if partial else rd.EXIT_OK
+    for verb in (PRODUCE_REQUEST if request else PRODUCE)[args.market]:
         produced = run_step(
             [args.compute_bin, verb, "--market", args.market, "--data-root", str(data_root),
              "--mode", "commit"],
