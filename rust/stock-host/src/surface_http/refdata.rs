@@ -550,6 +550,12 @@ pub struct KrNewsView {
     pub rows: Vec<serde_json::Map<String, serde_json::Value>>,
     /// The headlines the analysis judged (`news_activity.items`).
     pub judged: usize,
+    /// Judged headlines in the window left out as not about the company
+    /// (`stock_analysis::news_relevance` — an analysis made before that rule judged every raw
+    /// item of the name search).
+    pub not_about: usize,
+    /// Why the rule ran without its listed-name dictionary (fallback mode), when it did.
+    pub relevance_fallback: Option<String>,
 }
 
 /// What the overview and flow tabs add from the side files.
