@@ -8,6 +8,7 @@
  * - 러너 행(후보·미진입·포지션)은 §16 가드(runtime.ts)를 그대로 쓴다. 공시·뉴스 행은 §15 사건 가드(briefing.ts)를 그대로 쓴다.
  */
 import { NAME_STATUSES, type NameStatus } from './atlas';
+import { NO_REASON } from '../blank';
 import { parseFinancialComparison } from './financialComparison';
 import { parseCompanyMacroReview, type CompanyMacroReview } from './companyMacroReview';
 import { parseObservedTags, type ObservedTags } from './observedTags';
@@ -890,6 +891,8 @@ export interface ChartOverlays {
   vwap: SessionVwap | null;
   /** 앵커드 VWAP(서버 `VwapSums` — 러너의 앵커드 VWAP 함수) — 앵커 종류마다 한 항목(없는 앵커는 사유). 옛 서버면 빈 목록. */
   avwap: AvwapItem[];
+  /** CVD 창(정민님 10-18 — 서버 `overlays.cvd`, 봉마다 실측 · 근사 · 값 없는 까닭). 옛 서버면 null. */
+  cvd: CvdOverlay | null;
   swings: {
     pivots: { date: string | null; kind: 'HIGH' | 'LOW'; price: string }[] | null;
     support: string | null;
@@ -961,6 +964,113 @@ export interface AvwapItem {
   last: number | null;
   /** 앵커부터 더한 봉 수. */
   bars: number | null;
+}
+
+/** CVD 봉 기준(서버 `overlays.cvd.basis[]`) — 실측(국장 체결 구분) · 실측(미장 누적 증가분) · 근사(하위 봉 극성) · 섞임(주 · 월봉). */
+export const CVD_BASES = ['MEASURED', 'MEASURED_CUMULATIVE', 'APPROX', 'MIXED'] as const;
+export type CvdBasis = (typeof CVD_BASES)[number];
+/** 누적이 0에서 시작하는 기간(서버 `period`) — 분봉 = 세션, 일봉 = 달, 주 · 월봉 = 해. */
+export const CVD_PERIODS = ['SESSION', 'MONTH', 'YEAR'] as const;
+
+/** CVD 봉 하나 — 서버 값 그대로(봉 구간의 매수 · 매도 · 방향 없는 거래량, 델타, 누적 캔들). 값이 없으면 수는 null 이고 `why` 가 까닭. */
+export interface CvdBar {
+  basis: CvdBasis | null;
+  /** 계산 단위(`S1` = 초 단위 체결 · `M1` · `M5` · `M5_FROM_M1` · `MIXED`). */
+  resolution: string | null;
+  buy: number | null;
+  sell: number | null;
+  other: number | null;
+  delta: number | null;
+  /** 누적 캔들 [시가, 고가, 저가, 종가] — 시가 = 봉 앞 누적. */
+  candle: [number, number, number, number] | null;
+  /** 누적이 이 봉에서 0으로 시작(기간 첫 봉 · 값 없는 봉 뒤). */
+  fresh: boolean;
+  /** 소켓 체결 기록이 봉 거래량을 덮은 비율(ppm) — 체결 기록을 읽은 봉만. */
+  coverage_ppm: number | null;
+  /** 값이 없는 까닭, 또는 근사 봉이 실측이 아닌 까닭(서버 문장) — 실측 봉 · 따로 적을 것 없는 근사 봉은 null. */
+  why: string | null;
+  /** `why` 의 서버 코드(차트 그리기 구분용 — 화면에 쓰지 않음). */
+  cause: string | null;
+}
+
+export interface CvdOverlay {
+  rule_version: string | null;
+  kernel_rule: string | null;
+  period: (typeof CVD_PERIODS)[number];
+  /** 봉과 같은 길이 — null = 이 쪽에 CVD 값이 오지 않은 봉(지난 쪽을 옛 서버에서 받음). */
+  bars: (CvdBar | null)[];
+  counts: { measured: number; approx: number; blank: number } | null;
+  /** 창 전체가 계산되지 못한 까닭(서버 문장). */
+  blank_reason: string | null;
+}
+
+function parseCvd(value: unknown, path: string, bars: number): CvdOverlay | null {
+  if (value === null) return null;
+  const v = obj(value, path);
+  const head = {
+    rule_version: strOrNull(opt(v, 'rule_version'), `${path}.rule_version`),
+    kernel_rule: strOrNull(opt(v, 'kernel_rule'), `${path}.kernel_rule`),
+    period: oneOf(has(v, 'period', path), `${path}.period`, CVD_PERIODS),
+  };
+  if (opt(v, 'basis') === null) {
+    return { ...head, bars: Array.from({ length: bars }, () => null), counts: null, blank_reason: strOrNull(opt(v, 'values_blank_reason'), `${path}.values_blank_reason`) ?? NO_REASON };
+  }
+  const sized = <T>(key: string, parse: (x: unknown, p: string) => T): T[] => {
+    const out = list(has(v, key, path), `${path}.${key}`, parse);
+    if (out.length !== bars) fail(`${path}.${key}`, `봉 수(${bars})와 같은 길이`, out.length);
+    return out;
+  };
+  const basis = sized('basis', (x, p) => (x === null ? null : oneOf(x, p, CVD_BASES)));
+  const resolution = sized('resolution', (x, p) => strOrNull(x, p));
+  const buy = sized('buy', (x, p) => numOrNull(x, p));
+  const sell = sized('sell', (x, p) => numOrNull(x, p));
+  const other = sized('other', (x, p) => numOrNull(x, p));
+  const delta = sized('delta', (x, p) => numOrNull(x, p));
+  const candles = sized('cvd', (x, p): [number, number, number, number] | null => {
+    if (x === null) return null;
+    const c = list(x, p, (y, q) => num(y, q));
+    if (c.length !== 4) fail(p, '[시가, 고가, 저가, 종가]', c.length);
+    return [c[0], c[1], c[2], c[3]];
+  });
+  const fresh = sized('fresh', (x, p) => boolOrNull(x, p) === true);
+  const coverage = sized('coverage_ppm', (x, p) => numOrNull(x, p));
+  const why: (string | null)[] = Array.from({ length: bars }, () => null);
+  const cause: (string | null)[] = Array.from({ length: bars }, () => null);
+  list(has(v, 'spans', path), `${path}.spans`, (x, p) => {
+    const sp = obj(x, p);
+    const from = num(has(sp, 'from', p), `${p}.from`);
+    const to = num(has(sp, 'to', p), `${p}.to`);
+    if (!(Number.isInteger(from) && Number.isInteger(to) && from >= 0 && from <= to && to < bars)) fail(p, `0 ≤ from ≤ to < ${bars}`, `${from}–${to}`);
+    const text = strOrNull(opt(sp, 'blank_reason'), `${p}.blank_reason`) ?? strOrNull(opt(sp, 'measured_blank_reason'), `${p}.measured_blank_reason`);
+    const code = strOrNull(opt(sp, 'cause'), `${p}.cause`);
+    for (let i = from; i <= to; i++) {
+      why[i] = text;
+      cause[i] = code;
+    }
+  });
+  const counts = nullableObj(opt(v, 'counts'), `${path}.counts`, (c, p) => ({
+    measured: num(has(c, 'measured', p), `${p}.measured`),
+    approx: num(has(c, 'approx', p), `${p}.approx`),
+    blank: num(has(c, 'blank', p), `${p}.blank`),
+  }));
+  return {
+    ...head,
+    bars: basis.map((b, i) => ({
+      basis: b,
+      resolution: resolution[i],
+      buy: buy[i],
+      sell: sell[i],
+      other: other[i],
+      delta: delta[i],
+      candle: candles[i],
+      fresh: fresh[i],
+      coverage_ppm: coverage[i],
+      why: why[i],
+      cause: cause[i],
+    })),
+    counts,
+    blank_reason: null,
+  };
 }
 
 function parseSessionVwap(value: unknown, path: string, bars: number): SessionVwap | null {
@@ -1102,6 +1212,7 @@ function parseOverlays(value: unknown, path: string, bars: number): ChartOverlay
     })),
     vwap: parseSessionVwap(opt(o, 'vwap'), `${path}.vwap`, bars),
     avwap: parseAvwap(opt(o, 'avwap'), `${path}.avwap`, bars),
+    cvd: parseCvd(opt(o, 'cvd'), `${path}.cvd`, bars),
     swings: sub('swings', (w, p) => ({
       pivots:
         opt(w, 'pivots') === null

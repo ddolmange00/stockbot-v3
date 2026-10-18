@@ -138,6 +138,44 @@ describe('§19 가드 — 어긋나면 멈춘다', () => {
     expect(parseChart(env).data.overlays?.input_basis).toBeNull();
   });
 
+  it('CVD 창 — 서버 봉 값 · 누적 캔들 그대로, 구간(spans)의 까닭은 봉마다, 옛 서버(키 없음)는 null, 길이가 다르면 거부', () => {
+    const env = golden({ kind: 'chart', market: 'KR', symbol: '005930' }) as { data: { rows: unknown[][]; overlays: Record<string, unknown> } };
+    const n = env.data.rows.length;
+    const fill = <T,>(v: T) => Array.from({ length: n }, () => v);
+    env.data.overlays = {
+      ...env.data.overlays,
+      cvd: {
+        rule_version: 'chart-cvd.2026-10-18.1',
+        kernel_rule: 'volume-delta.2026-10-18.1',
+        period: 'MONTH',
+        basis: [null, ...fill('APPROX').slice(1, n - 1), 'MEASURED'],
+        resolution: [null, ...fill('M1').slice(1, n - 1), 'S1'],
+        buy: [null, ...fill(5).slice(1)],
+        sell: [null, ...fill(2).slice(1)],
+        other: [null, ...fill(0).slice(1)],
+        delta: [null, ...fill(3).slice(1)],
+        cvd: [null, ...fill([0, 5, 0, 3]).slice(1)],
+        fresh: [false, ...fill(true).slice(1)],
+        coverage_ppm: [null, ...fill(null).slice(1, n - 1), 1_000_000],
+        spans: [
+          { from: 0, to: 0, basis: null, resolution: null, cause: 'NO_LOWER_TIMEFRAME', blank_reason: { code: 'NOT_READY', text: '이 세션의 분봉 델타 없음' } },
+          { from: 1, to: n - 2, basis: 'APPROX', resolution: 'M1', cause: 'NO_FLOW_SOURCE', measured_blank_reason: { code: 'NOT_APPLICABLE', text: '실측 봉 없음(근사만)' } },
+          { from: n - 1, to: n - 1, basis: 'MEASURED', resolution: 'S1' },
+        ],
+        counts: { measured: 1, approx: n - 2, blank: 1 },
+      },
+    };
+    const cvd = parseChart(env).data.overlays?.cvd;
+    expect(cvd?.period).toBe('MONTH');
+    expect(cvd?.bars[0]).toMatchObject({ basis: null, candle: null, why: '이 세션의 분봉 델타 없음', cause: 'NO_LOWER_TIMEFRAME' });
+    expect(cvd?.bars[1]).toMatchObject({ basis: 'APPROX', delta: 3, candle: [0, 5, 0, 3], fresh: true, why: '실측 봉 없음(근사만)' });
+    expect(cvd?.bars[n - 1]).toMatchObject({ basis: 'MEASURED', resolution: 'S1', coverage_ppm: 1_000_000, why: null });
+    (env.data.overlays.cvd as { delta: unknown[] }).delta.pop();
+    expect(() => parseChart(env)).toThrow();
+    delete env.data.overlays.cvd;
+    expect(parseChart(env).data.overlays?.cvd).toBeNull();
+  });
+
   it('지수 이동평균·차트 패턴은 골든 그대로, 옛 서버(키 없음)는 빈 목록·null', () => {
     const env = golden({ kind: 'chart', market: 'US', symbol: 'NVDA' }) as { data: { rows: unknown[][]; overlays: Record<string, unknown> } };
     const out = parseChart(env).data.overlays;

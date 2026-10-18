@@ -186,8 +186,12 @@
   const rep = $derived(report.data?.report ?? null);
 
   // 머리의 종가·등락도 일봉 겹침 값을 쓰므로 일봉은 늘 받는다(ETag 로 대부분 304).
-  const chartReq = $derived(mkt && symbol ? { kind: 'chart' as const, market: mkt, symbol } : null);
   let tf = $state<ChartTf>('D1');
+  /** 앵커드 VWAP 의 고른 봉(종목 · 봉 단위마다 하나, 서버 `avwap_anchor`) — 다른 종목 · 봉 단위로 가면 쓰지 않는다. */
+  let anchor = $state<{ key: string; ts: number } | null>(null);
+  const anchorKey = $derived(`${market}/${symbol}/${tf}`);
+  const anchorTs = $derived(anchor && anchor.key === anchorKey ? anchor.ts : null);
+  const chartReq = $derived(mkt && symbol ? { kind: 'chart' as const, market: mkt, symbol, ...(tf === 'D1' && anchorTs !== null ? { avwapAnchor: anchorTs } : {}) } : null);
   let tfFor = '';
   $effect(() => {
     // 다른 종목이면 일봉으로. 셋업 검색에서 넘어온 강조도 그 종목을 보는 동안만.
@@ -200,7 +204,7 @@
   });
   // 종목분석을 떠나면 셋업 강조를 잊는다(다음에 같은 종목을 열 때 남아 있지 않게).
   $effect(() => () => setupFocus.clear());
-  const intradayReq = $derived(mkt && symbol && tf !== 'D1' ? { kind: 'chart' as const, market: mkt, symbol, tf, ext: chartPrefs.ext } : null);
+  const intradayReq = $derived(mkt && symbol && tf !== 'D1' ? { kind: 'chart' as const, market: mkt, symbol, tf, ext: chartPrefs.ext, ...(anchorTs !== null ? { avwapAnchor: anchorTs } : {}) } : null);
   // 이 종목을 보는 동안 수집기가 받아 온다(현재가·분봉·장외 세션) — 다른 종목이나 페이지를 떠나면 거둔다.
   $effect(() => {
     const m = mkt;
@@ -367,15 +371,18 @@
     return { name: displayName ?? symbol, price: price ? priceText(price) : null, change: pct, changeText: pct !== null && pct !== undefined ? signedPct(pct) : null };
   });
   const tech = $derived(overviewBody?.technicals.value ?? null);
+  /** 일봉 차트 겹침의 가치 영역(서버 `volume_profile.value_area` — 분석 정본 vp_poc · vp_vah · vp_val 과 같은 함수, 차트가 받은 봉으로). */
+  const dailyValueArea = $derived(chart.state.env?.data.overlays?.volume_profile?.value_area ?? null);
   const refLevels = $derived.by(() => {
     const out: { key: string; price: string; label: string; tone: 'ref' }[] = [];
-    const add = (k: string, label: string) => {
-      const v = field(tech, k);
+    const add = (k: string, label: string, chartValue: number | null = null) => {
+      const v = chartValue ?? field(tech, k);
       if (typeof v === 'number' && Number.isFinite(v)) out.push({ key: `ref:${k}`, price: String(v), label: `${label} ${numberText(v)}`, tone: 'ref' });
     };
-    add('vp_poc', '거래 집중');
-    add('vp_vah', '가치 영역 위');
-    add('vp_val', '가치 영역 아래');
+    // 거래 집중 · 가치 영역 = 일봉 차트 겹침 값이 먼저(같은 함수 · 지금 받은 봉), 없으면 분석 정본 기술지표.
+    add('vp_poc', '거래 집중', dailyValueArea?.poc ?? null);
+    add('vp_vah', '가치 영역 위', dailyValueArea?.vah ?? null);
+    add('vp_val', '가치 영역 아래', dailyValueArea?.val ?? null);
     add('supply_zone_hi', '위 매물대 위');
     add('supply_zone_lo', '위 매물대 아래');
     add('prior_high', '전일 고가');
@@ -591,6 +598,8 @@
             onretry={panelReload}
             onlevel={(key) => (activeSlot = slotOfLevel(key))}
             onmark={openEvent}
+            anchor={anchorTs}
+            onanchor={(ts) => (anchor = ts === null ? null : { key: anchorKey, ts })}
           />
           {#if !chartPrefs.reading && panel.env?.data.tf === 'D1'}
             <ChartReadLine overlays={panel.env.data.overlays} technicals={tech} onread={() => setReading(true)} />

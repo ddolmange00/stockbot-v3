@@ -23,6 +23,14 @@ function overlays(ts: number[]): ChartOverlays {
     volume_profile: null,
     vwap: null,
     avwap: [],
+    cvd: {
+      rule_version: 'c',
+      kernel_rule: 'k',
+      period: 'SESSION',
+      bars: ts.map((t) => ({ basis: 'APPROX' as const, resolution: 'M1', buy: t, sell: 0, other: 0, delta: t, candle: [0, t, 0, t] as [number, number, number, number], fresh: false, coverage_ppm: null, why: null, cause: null })),
+      counts: null,
+      blank_reason: null,
+    },
     swings: null,
     range_52w: null,
     period_returns: null,
@@ -174,6 +182,19 @@ describe('분봉 지난 쪽 잇기', () => {
     const cut = sliceOlder(all, 150);
     expect(cut.bar_sessions).toEqual(range(120, 150).map((t) => t % 5));
     expect(cut.bar_last_trade_date?.length).toBe(30);
+  });
+
+  it('CVD 봉도 행별 값처럼 붙고 잘린다(수가 아닌 행)', () => {
+    const newer = page(range(200, 300), { has_older: true, older_cursor: 200 });
+    const older = page(range(100, 200), { has_older: false, older_cursor: null, before: 200 });
+    const all = appendOlder(newer, older) as ChartData;
+    expect(all.overlays?.cvd?.bars.map((b) => b?.buy)).toEqual(range(100, 300));
+    expect(sliceOlder(all, 150).overlays?.cvd?.bars.length).toBe(50);
+    // 지난 쪽에 CVD 가 없으면(옛 서버) 그 봉들은 null — 새 쪽 봉은 그대로.
+    const bare = { ...older, overlays: older.overlays && { ...older.overlays, cvd: null } };
+    const mixed = appendOlder(newer, bare) as ChartData;
+    expect(mixed.overlays?.cvd?.bars[0]).toBeNull();
+    expect(mixed.overlays?.cvd?.bars[100]?.buy).toBe(200);
   });
 
   it('잘라 낸 쪽은 행별 값도 같이 잘린다', () => {

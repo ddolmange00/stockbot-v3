@@ -50,6 +50,9 @@ export const INDICATORS: readonly IndicatorDef[] = [
   { key: 'ema', label: '지수 이동평균', group: '가격선', desc: '최근 값에 더 무게를 둔 이동평균(8·14·21·55)' },
   { key: 'bollinger', label: '볼린저 밴드', group: '가격선', desc: '20봉 평균 ± 표준편차 2' },
   { key: 'range', label: '252세션 고저', group: '가격선', desc: '52주 최고·최저 수평선' },
+  { key: 'vwap', label: '세션 VWAP', group: '가격선', desc: '분봉 — 그 세션 첫 봉부터 거래량으로 가중한 평균가(러너의 장중 근거와 같은 계산)' },
+  { key: 'vwapBands', label: 'VWAP 띠', group: '가격선', desc: '분봉 — 세션 VWAP ± 거래량 가중 표준편차 1·2' },
+  { key: 'avwap', label: '앵커드 VWAP', group: '가격선', desc: '고른 날부터의 거래량 가중 평균가 — 갭 날 · 스윙 저점 · 52주 최고가 날 · 직접 고른 봉([앵커 고르기])' },
   { key: 'zones', label: '지지·저항 존', group: '레벨', desc: '스윙·거래 군집으로 만든 띠 — 진할수록 근거가 많고, 점선은 이탈·역할 전환' },
   { key: 'profile', label: '매물대', group: '레벨', desc: '가격대별 거래량 — 가장 진한 칸이 거래 집중 가격' },
   { key: 'swings', label: '스윙 선', group: '레벨', desc: '가장 가까운 확정 스윙 고점·저점' },
@@ -60,15 +63,19 @@ export const INDICATORS: readonly IndicatorDef[] = [
   { key: 'fvg', label: 'FVG', group: '구조', desc: '세 봉 사이 가격 공백(살아 있는 것만, 일봉은 주봉 포함)' },
   { key: 'rsi', label: 'RSI', group: '아래 칸', desc: '와일더 RSI 14 — 가격 아래 칸, 70·30 기준선' },
   { key: 'macd', label: 'MACD', group: '아래 칸', desc: '12·26·9 — 선 · 시그널 · 막대(= MACD − 시그널), 가격 아래 칸' },
+  { key: 'cvd', label: 'CVD', group: '아래 칸', desc: '누적 거래량 델타(매수 − 매도 거래량) 캔들 — 채운 봉 = 실측(소켓 체결 기록), 속 빈 봉 = 근사(하위 봉 양봉 · 음봉), 기간마다 0부터' },
 ];
 
 /** 가격 아래 칸에 따로 그리는 지표 — 값은 그 칸 왼쪽 위 이름표에(가격 범례에 줄을 만들지 않는다). */
-export const PANE_KEYS: readonly OverlayKey[] = ['rsi', 'macd'];
+export const PANE_KEYS: readonly OverlayKey[] = ['rsi', 'macd', 'cvd'];
 
 const at = (xs: readonly (number | null)[] | undefined, i: number | null): number | null =>
   xs && i !== null && i >= 0 && i < xs.length ? (xs[i] ?? null) : null;
 
 const num = (v: number | null): string => (v === null ? '—' : numberText(v));
+
+/** 앵커드 VWAP 앵커 종류 → 범례 이름(서버 `anchor_kind` — 표시 형식만). */
+const AVWAP_NAME: Readonly<Record<string, string>> = { GAP_DAY: '갭 날', SWING_LOW: '스윙 저점', HIGH_52W: '52주 최고가 날', PICKED: '고른 봉', EARNINGS: '실적일' };
 
 /** 켜진 겹쳐 보기의 범례 줄 — 순서는 지표 창 순서, 값이 없는 겹침은 줄을 만들지 않는다(사유는 지표 창에). */
 export function legendRows(ov: ChartOverlays | null, show: OverlayShow, index: number | null, unit = '봉', setupFocus: string | null = null): LegendRow[] {
@@ -121,6 +128,20 @@ function rowFor(def: IndicatorDef, ov: ChartOverlays, i: number | null, unit: st
       if (!v || !bins?.length) return null;
       const poc = v.poc_index !== null ? bins[v.poc_index] : null;
       return { ...base, args: v.bars_used !== null ? `최근 ${v.bars_used}봉` : '', values: poc ? [{ text: `거래 집중 ${num(poc.lo)}–${num(poc.hi)}` }] : [] };
+    }
+    case 'vwap': {
+      const v = ov.vwap?.session;
+      return v ? { ...base, args: ov.vwap?.resolution === 'M5' ? '5분봉' : '1분봉', values: [{ text: num(at(v.values, i)) }] } : null;
+    }
+    case 'vwapBands': {
+      const v = ov.vwap?.session;
+      return v ? { ...base, args: '±1σ ±2σ', values: [{ text: `+1σ ${num(at(v.upper_1, i))}` }, { text: `−1σ ${num(at(v.lower_1, i))}` }] } : null;
+    }
+    case 'avwap': {
+      const drawn = ov.avwap.filter((a) => a.series);
+      return drawn.length
+        ? { ...base, args: '', values: drawn.map((a) => ({ text: `${AVWAP_NAME[a.anchor_kind] ?? a.anchor_kind}${a.anchor_at ? ` ${a.anchor_at}` : ''} ${num(at(a.series ?? undefined, i))}`, strong: a.anchor_kind === 'PICKED' })) }
+        : null;
     }
     case 'swings': {
       const w = ov.swings;

@@ -22,7 +22,11 @@
     onread: () => void;
   } = $props();
 
+  /** 거래 집중 · 가치 영역은 일봉 겹침 값(서버 `volume_profile.value_area`)이 먼저, 없으면 분석 정본 기술지표. */
+  const area = $derived(overlays?.volume_profile?.value_area ?? null);
   const num = (k: string): number | null => {
+    const own = k === 'vp_poc' ? area?.poc : k === 'vp_vah' ? area?.vah : k === 'vp_val' ? area?.val : undefined;
+    if (own !== undefined && own !== null) return own;
     const v = field(technicals, k);
     return typeof v === 'number' && Number.isFinite(v) ? v : null;
   };
