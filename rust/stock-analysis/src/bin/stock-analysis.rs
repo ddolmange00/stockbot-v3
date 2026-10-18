@@ -3128,7 +3128,12 @@ fn prune_news(args: &Args) -> Result<(), (u8, String)> {
                 .from_local_datetime(&date.and_hms_opt(0, 0, 0).unwrap_or_default())
                 .earliest()
                 .and_then(|t| t.timestamp_nanos_opt())
-                .ok_or_else(|| (1, format!("--first-stored-after {day:?}: no Seoul midnight")))?;
+                .ok_or_else(|| {
+                    (
+                        1,
+                        format!("--first-stored-after {day:?}: no Seoul midnight"),
+                    )
+                })?;
             Some(at)
         }
     };
