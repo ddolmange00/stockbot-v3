@@ -2368,4 +2368,19 @@ mod tests {
         ));
         assert!(!carries_broker_credentials(|_| false));
     }
+
+    /// T2.2 item 7: the spelled keys are the Toss crate's own (`config::KEY_CLIENT_ID` /
+    /// `KEY_CLIENT_SECRET`) — pinned wherever that crate is linked (`toss-live`); without the
+    /// feature it is not a dependency, so the literals cannot name its constants.
+    #[cfg(feature = "toss-live")]
+    #[test]
+    fn the_spelled_toss_keys_are_the_toss_crates_own() {
+        assert_eq!(
+            TOSS_CREDENTIAL_KEYS,
+            [
+                stock_broker_toss::config::KEY_CLIENT_ID,
+                stock_broker_toss::config::KEY_CLIENT_SECRET,
+            ]
+        );
+    }
 }
