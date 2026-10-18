@@ -2325,11 +2325,11 @@ fn the_runner_facts_change_no_decision() {
             );
             assert_eq!(
                 doc.first_filter_reason.as_deref(),
-                Some("SCREEN_VERDICT_NOT_PRODUCED")
+                Some("LISTS_SCREEN_VERDICT_NOT_PRODUCED")
             );
             assert_eq!(
                 doc.arm_distance_atr_blank_reason.as_deref(),
-                Some("ARM_DISTANCE_NOT_STATED")
+                Some("LISTS_ARM_DISTANCE_NOT_STATED")
             );
             let last = moves
                 .iter()
