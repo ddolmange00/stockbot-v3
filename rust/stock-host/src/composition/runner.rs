@@ -9920,6 +9920,14 @@ impl Runner {
         if let Some(baseline) = self.tod_baseline(view, instrument, now_ns) {
             sources.set_tod_baseline(market, instrument, baseline);
         }
+        self.rs_sources(sources, market, instrument, now_ns);
+    }
+
+    /// `instrument`'s sector RS sources: its 3-month RS inputs ([`Runner::rs_inputs`]) and —
+    /// where the market has sector indexes — its sector pick, `None` included (a pick not handed
+    /// reads as no key). An entry's score reads them ([`Runner::score_sources`]), and so does the
+    /// planner's sector role for a held lot (FLOW-1018 §1-4).
+    fn rs_sources(&self, sources: &mut Sources, market: MarketId, instrument: &str, now_ns: i64) {
         sources.set_rs(
             market,
             instrument,
@@ -11673,6 +11681,20 @@ impl Runner {
             )?;
             if mine.is_empty() && starters.is_empty() {
                 continue;
+            }
+            // FLOW-1018 §1-4: the account's held lots contend for their sectors' roles — each
+            // one's RS read as an entry's (`plan` `tick_roles`).
+            let held: Vec<String> = self
+                .manage
+                .lots()
+                .filter(|lot| {
+                    lot.account().account_id() == account && !lot.state().phase().is_terminal()
+                })
+                .map(|lot| lot.state().instrument_id().as_str().to_owned())
+                .filter(|instrument| !facts.instruments.contains_key(instrument))
+                .collect();
+            for instrument in &held {
+                self.rs_sources(&mut sources, market, instrument, now_ns);
             }
             // The market's part every score supply reads (FEAT-SCORE-READINGS, design §11 ①).
             self.score_market_sources(&mut sources, market, now_ns);
