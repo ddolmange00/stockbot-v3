@@ -96,7 +96,7 @@
 ### T4 데이터·리포트
 | 단위 | 내용 | 인수 기준 | 상태 |
 |---|---|---|---|
-| T4.1 | company_analysis US 남은 6구획(disclosures·governance·capital_quality·equity_supply·segment_facts·sector_official) + KR 조립기(84 KR 전용 이식, DART 회사 개요 등) | 계약 골든 · 8f 노트의 설치 줄 | 대기 |
+| T4.1 | company_analysis US 남은 6구획(disclosures·governance·capital_quality·equity_supply·segment_facts·sector_official) + KR 조립기(84 KR 전용 이식, DART 회사 개요 등) | 계약 골든 · 8f 노트의 설치 줄 | 진행(10-18 리드 배정 4: A US SEC 수집·lake 소유 · B US 조립 구획 → 작업 전환·Python 삭제 · C segment_facts · KR 조립기; 결정 = lead.md 10-18 13:xx) |
 | T4.2 | 점수 이식 정리: P2 공식 + P1 metric_evaluations·pyjson, 배치는 현재 analysis_scores.py 기준 재작성, lib.rs 등록, fixture 를 겹친 문서로 재생성, score_symbols 정합, Python 삭제 | 패리티 시험 · 작업 전환 줄 | 병합(T4.2 40779188f + T4.2b fddf68584 — 동료 요약 parquet·계약 전부 이식 927 사례) · 후속 3 진행 |
 | T4.3 | 84 미병합 2 병합 · 8f `sec_filings.v1` 스키마 + 수집기 · lake KNOWN/NO_ROW_RULES 재계산(`count_lake2.py`) | 병합 · 수 일치 | 병합(5bf2f5ed3 — sec_filings.v1·sec_filers.v1·수집기, lake 72/58; 설치 줄 6e-lead §3) |
 | T4.4 | 새 수집기: 시간대 수급(KIS TR 조사) · 대량체결 · 호가 잔량 변화 시계열 · 테마 바스켓(테마 ETF 편입, US N-PORT/ETF 보유·KR ETF PDF) · 매크로 노출 · 옵션 원천 조사(유료면 정민님 승인) | lake 데이터셋·행 규칙 · 수집 시험 | 대기 |
