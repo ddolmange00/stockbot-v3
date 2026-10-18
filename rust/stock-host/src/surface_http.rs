@@ -67,6 +67,7 @@ pub mod market_context;
 pub mod market_session;
 pub mod materializer;
 pub mod models;
+pub mod options_chain;
 pub mod outlook;
 pub mod refdata;
 pub mod runtime;

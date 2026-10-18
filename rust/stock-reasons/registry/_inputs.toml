@@ -236,6 +236,12 @@ id = "session_deltas"
 ko = "세션 매수·매도 거래량 차"
 source = ["session_deltas"]
 
+# DESK-1018 §5.6: 매크로 패널 K200 옵션 구획 · 지수 팝오버 체인 표(KRX Open API 일별 — 화면 표기 "한국거래소 통계정보").
+[[input]]
+id = "options_chain"
+ko = "코스피200 옵션 체인"
+source = ["options_chain"]
+
 [[input]]
 id = "trade_flow"
 ko = "초 단위 체결 주도 거래량"
@@ -595,6 +601,10 @@ ko = "시간대별 거래량 윤곽"
 [[source]]
 id = "session_deltas"
 ko = "세션 매수·매도 거래량 차"
+
+[[source]]
+id = "options_chain"
+ko = "코스피200 옵션 체인(한국거래소 통계정보)"
 
 [[source]]
 id = "trade_flow"
