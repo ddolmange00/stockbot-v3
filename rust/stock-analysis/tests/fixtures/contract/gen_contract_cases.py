@@ -683,7 +683,8 @@ def candidate_cases() -> list[tuple[str, str, list[dict[str, Any]]]]:
         ("cand_unpinned", "real_us_aapl", [s(m, v1)]),
         ("cand_v2_ok", "daily_basis_reprocessing", v2()),
         ("cand_v2_document_blank", "daily_basis_reprocessing", v2(text=" ", revision="candidate_pin_x")),
-        ("cand_v2_document_missing", "daily_basis_reprocessing", v2(text="{}", revision="candidate_pin_x")[:-1] + [
+        ("cand_v2_document_missing", "daily_basis_reprocessing", [
+            *v2(text="{}", revision="candidate_pin_x")[:-1],
             s(m, {key: value for key, value in v2()[-1]["value"].items() if key != "input_document"})]),
         ("cand_v2_not_json", "daily_basis_reprocessing", v2(text="{", revision="candidate_pin_x")),
         ("cand_v2_noncanonical", "daily_basis_reprocessing", v2(text=json.dumps(v2_doc(), sort_keys=True))),
