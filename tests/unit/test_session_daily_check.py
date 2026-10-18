@@ -1,5 +1,5 @@
 """`scripts/ops/session_daily_check` — Σ 정규장 분봉 ↔ 일봉 정규장 몫 (G2-T4 3, 리드 2026-10-19 ①): 같은 기준은 98 % 바닥,
-다른 기준은 종목 자기 비율의 90 %, 판정할 수 없으면 원인과 함께 HEALTHY 아님. 읽기 함수는 주입한다(휠 없이)."""
+다른 기준은 종목 자기 비율의 50 %, 판정할 수 없으면 원인과 함께 HEALTHY 아님. 읽기 함수는 주입한다(휠 없이)."""
 
 from __future__ import annotations
 
@@ -134,8 +134,10 @@ def test_another_basis_is_judged_against_the_tickers_own_ratio_not_the_absolute_
         460_000,
         500_000,
     )
-    short = _us(20, 440)
-    got = short.verdict("2026-10-01", "NVDA", 440)
+    # 50 % of its own ratio is the floor (a half-day gap); 49.8 % is short.
+    assert _us(20, 250).verdict("2026-10-01", "NVDA", 250).code == "WITHIN_OWN_RATIO"
+    short = _us(20, 249)
+    got = short.verdict("2026-10-01", "NVDA", 249)
     assert (got.code, got.healthy, got.own_median_ppm) == (
         "MINUTES_SHORT_VS_OWN_RATIO",
         False,

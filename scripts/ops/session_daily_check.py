@@ -15,7 +15,7 @@
 * 같음 → **절대 규칙**: 분봉 합 ≥ 몫의 :data:`DAILY_FLOOR_PPM` (98 %) = ``COVERED``, 미만 = ``SHORT_OF_DAILY``.
 * 다름(둘 다 진술됨, 예: US 거래소 체결 ↔ 통합 테이프 ≈ 0.49) → **상대 규칙**: 비율 = 분봉 합 / 몫, 같은 종목 직전
   :data:`OWN_RATIO_SESSIONS` 세션(같은 기준 조합, lake 분봉 세션 :data:`OWN_RATIO_LOOKBACK` 개 안)의 비율 중앙값 대비
-  :data:`OWN_RATIO_FLOOR_PPM` (90 %) 이상 = ``WITHIN_OWN_RATIO``, 미만 = ``MINUTES_SHORT_VS_OWN_RATIO``. 기준이 다르다는
+  :data:`OWN_RATIO_FLOOR_PPM` (50 %) 이상 = ``WITHIN_OWN_RATIO``, 미만 = ``MINUTES_SHORT_VS_OWN_RATIO``. 기준이 다르다는
   사실은 감점하지 않는다(보고에만).
 * 어느 쪽이든 진술 없음(또는 그날 분봉 원천이 섞임) → ``BASIS_UNSTATED``.
 
@@ -26,7 +26,7 @@
 
 비율 · 원인은 행에 칸을 두지 않는다(리드 ① — 칸 추가 없음): 행은 품질만, 일봉 읽기(파티션 @ 세대)는 행의 ``source_revision``
 에 입력으로 붙고, 실행 보고(:meth:`DailyCheck.report`)가 원인별 건수 · 102 % 초과 건수 · 짧은 행 전부(날 · 종목 · ppm)를 남긴다.
-문턱 98 % 는 리드 결정, 90 % · 20 세션 · 30 세션 창은 [U].
+문턱 98 % · 50 % 는 리드 결정(2026-10-19), 20 세션 · 30 세션 창은 [U].
 """
 
 from __future__ import annotations
@@ -41,13 +41,17 @@ from typing import Any
 import stockcore
 
 #: 규칙 판(바꾸면 올린다) — 실행 보고의 ``daily_check.rule``.
-DAILY_CHECK_RULE = "session-daily-check.2026-10-19.1"
+DAILY_CHECK_RULE = "session-daily-check.2026-10-19.2"
 #: 같은 기준: 분봉 합이 일봉 정규장 몫의 이 비율(ppm) 이상이어야 HEALTHY (리드 결정 2026-10-19).
 DAILY_FLOOR_PPM = 980_000
 #: 같은 기준: 이 비율(ppm)을 넘으면 보고에만 센다(합이 일봉보다 큼 — 정정 이중 계산 의심, 감점 없음).
 OVER_DAILY_PPM = 1_020_000
-#: 다른 기준: 그날 비율이 자기 중앙값의 이 비율(ppm) 이상이어야 HEALTHY [U].
-OWN_RATIO_FLOOR_PPM = 900_000
+#: 다른 기준: 그날 비율이 자기 중앙값의 이 비율(ppm) 이상이어야 HEALTHY (리드 결정 2026-10-19, 실측 근거). US 거래소 체결
+#: ÷ 통합 테이프는 날마다 장외 몫만큼 흔들려 작은 공백을 가르지 못한다 — lake 2026-10-16(읽기 전용, 이력 20 세션 있는 종목):
+#: 분이 다 있는 세션(≥ 389 분) 2,085 개 중 자기 중앙값의 90 % 미만 12.6 % · 75 % 미만 2.8 % · 60 % 미만 1.1 % · 50 % 미만
+#: 0.4 %, 3 분 넘게 빠진 세션 445 개는 90 % 미만 19.1 % · 50 % 미만 0 %. 그래서 바닥은 큰 공백(반나절 수집 공백 ≈ 0.5)만
+#: 잡는 50 % — 완전 세션 오탐 0.4 %. 몇 분짜리 공백은 이 규칙으로는 보이지 않는다.
+OWN_RATIO_FLOOR_PPM = 500_000
 #: 다른 기준: 중앙값을 내는 직전 세션 수 [U] — 이보다 적으면 판정 불가.
 OWN_RATIO_SESSIONS = 20
 #: 다른 기준: 직전 세션을 찾는 lake 분봉 세션 창 [U].
