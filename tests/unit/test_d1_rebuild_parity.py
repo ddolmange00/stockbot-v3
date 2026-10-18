@@ -204,3 +204,29 @@ def test_summary_is_clean_without_failures() -> None:
     assert summary["verdicts"][p.PASS] == 1 and summary["verdicts"][p.FAIL] == 1
     assert summary["step_classes"] == {p.LEDGER_GAP: 1}
     assert summary["rule"] == p.PARITY_RULE
+
+
+def test_yahoo_cent_rounding_of_the_raw_price_is_not_a_disagreement() -> None:
+    # 실 lake 2026-10-18 TNXP: 원가 0.468 에 Yahoo 300800 = 0.47 × 640000(뒤의 병합 계수).
+    raw = [0.4 + ((i * 37) % 23) / 1000 for i in range(60)]
+    yahoo = [round(c, 2) * 640_000 for c in raw]
+    r = run(yahoo, raw)
+    assert r.verdict == p.PASS and r.classes == {}, r.steps[:3]
+
+
+def test_a_break_the_current_lane_already_marks_is_removed_by_the_switch() -> None:
+    # Yahoo 가 조정하지 않은 병합을 뷰가 Yahoo 봉에서 되돌려 A 에 ×100 단절 — 커널이 이미 끊었다. B 는 이어진다.
+    a = [c / (100.0 if i < 30 else 1.0) for i, c in enumerate(RAW)]
+    a_stored = lane(DAYS, a)
+    a_view = p.Lane(
+        days=a_stored.days, close=a_stored.close, volume=a_stored.volume, turnover=a_stored.turnover,
+        source=a_stored.source, cuts=frozenset({DAYS[30]}),
+    )  # fmt: skip
+    b = lane(DAYS, RAW, source="kis_overseas_dailyprice")
+    r = p.compare_lane("PSHG", a_view=a_view, a_stored=a_stored, b_view=b, b_stored=b)
+    assert r.classes == {p.A_BREAK_REMOVED: 1} and r.verdict == p.PASS
+    # 같은 계단을 B 도 표시했다면(검증 대기) 그대로 실패다.
+    b_marked = p.Lane(days=b.days, close=b.close, volume=b.volume, turnover=b.turnover, source=b.source,
+                      pending=frozenset({DAYS[30]}))  # fmt: skip
+    r = p.compare_lane("PSHG", a_view=a_view, a_stored=a_stored, b_view=b_marked, b_stored=b)
+    assert r.verdict == p.FAIL

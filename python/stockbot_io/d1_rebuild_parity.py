@@ -25,15 +25,20 @@ from statistics import median
 from typing import Any
 
 #: 이 규칙의 이름·판(바뀌면 이전 보고로는 전환할 수 없다 — `rebuild_us_d1.py commit` 이 맞춰 본다).
-PARITY_RULE = "us-d1-rebuild-parity.2026-10-18.1"
+#: ``.2`` = Yahoo 원가 반올림 허용(:data:`YAHOO_ROUNDING`) · :data:`A_BREAK_REMOVED` (실 lane 대조 2026-10-18 뒤).
+PARITY_RULE = "us-d1-rebuild-parity.2026-10-18.2"
 #: Yahoo 이관 원천(`bars_ingest/merge.rs` `MIGRATED_SOURCES` 의 총수익 쪽, `adjust/view.rs` `TOTAL_RETURN_SOURCES`).
 YAHOO_SOURCE = "yfinance_adjusted_history"
 #: 같은 lane 의 다른 이관 원천 — 이음매 앵커를 고를 때 원가 봉이 아니다(merge.rs `MIGRATED_SOURCES`).
 MIGRATED_SOURCES = frozenset({YAHOO_SOURCE, "kis_us_daily_history"})
 
-#: 일치 허용 — 상대 0.2 % + lane 마다 저장 눈금(소수 넷째 자리) 두 칸의 반올림 여유.
+#: 일치 허용 — 상대 0.2 % + A 저장 눈금(소수 넷째 자리) + **Yahoo 의 원가 반올림**(:data:`YAHOO_ROUNDING`).
 TOL_REL = 0.002
 TICK = 1e-4
+#: Yahoo 이관 이력은 조정 전 원가를 센트로 반올림한 뒤 계수를 곱했다 — 실 lake 2026-10-18: TNXP 2020-02-12 원가 0.468
+#: (Tiingo) 에 Yahoo 300800 = 0.47 × 640000(뒤의 병합 계수). 그래서 봉마다 원가 기준 반 센트의 상대 오차가 있다 — 원가
+#: (B 저장 종가) 0.47 이면 ±1.06 %, 20 달러면 ±0.025 %. 저장된 조정값의 눈금(:data:`TICK`)으로는 이것을 볼 수 없다.
+YAHOO_ROUNDING = 0.005
 #: 뷰 배수 걸음 판정 — 뷰 가격은 저장 scale + 4 자리라 정상 가격의 반올림은 1e-8 수준이다.
 MULTIPLIER_TOL = 1e-5
 #: 배당 크기 띠: 원장이 되돌리지 못한 Yahoo 배당 계수(1 - D/C)의 하한 — 분기 배당 4.5 % 까지.
@@ -61,10 +66,13 @@ DIVIDEND_UNDO_RESIDUE = "DIVIDEND_UNDO_RESIDUE"
 LEDGER_GAP = "LEDGER_GAP"
 CAPITAL_FACTOR_MISMATCH = "CAPITAL_FACTOR_MISMATCH"
 DISAGREE = "DISAGREE"
+#: 지금 lane(A)에서 커널이 이미 끊거나 검증 대기로 표시한 자리인데 B 는 이어진다 — 전환이 그 끊김을 없앤다
+#: (실례: PSHG 2020-11-02 — Yahoo 가 1:10 병합을 조정하지 않았는데 뷰가 원장 계수를 Yahoo 봉에서 되돌려 ×100 단절).
+A_BREAK_REMOVED = "A_BREAK_REMOVED"
 #: 판정을 FAIL 로 만드는 계단.
 FAILING = frozenset({LEDGER_GAP, CAPITAL_FACTOR_MISMATCH, DISAGREE})
 #: 적고 넘어가는 계단(B 가 정책 기준이다).
-BENIGN = frozenset({YAHOO_DIVIDEND, DIVIDEND_UNDO_RESIDUE})
+BENIGN = frozenset({YAHOO_DIVIDEND, DIVIDEND_UNDO_RESIDUE, A_BREAK_REMOVED})
 
 PASS = "PASS"
 FAIL = "FAIL"
@@ -154,9 +162,12 @@ class LaneResult:
     seam_raw: float | None = None
 
 
-def tolerance(*stored: float) -> float:
-    """일치 허용 — :data:`TOL_REL` + 저장 종가마다 :data:`TICK` / 가격(두 lane × 두 세션)."""
-    return TOL_REL + sum(TICK / value for value in stored if value > 0)
+def tolerance(a_prev: float, a_cur: float, b_prev: float, b_cur: float) -> float:
+    """한 걸음의 일치 허용 — :data:`TOL_REL` + A 저장 종가마다 :data:`TICK` / 가격 + B 원가마다
+    :data:`YAHOO_ROUNDING` / 원가(Yahoo 가 조정 전에 센트로 반올림했다)."""
+    a_part = sum(TICK / value for value in (a_prev, a_cur) if value > 0)
+    b_part = sum(YAHOO_ROUNDING / value for value in (b_prev, b_cur) if value > 0)
+    return TOL_REL + a_part + b_part
 
 
 def _agrees(ratio: float, tol: float) -> bool:
@@ -293,6 +304,12 @@ def compare_lane(
             i = run_end + 1
             continue
         cls = classify(s, m_a, m_b, tol) if math.isfinite(s) else DISAGREE
+        if (
+            cls in FAILING
+            and _marked(a_view, shared[k - 1], shared[k])
+            and not _marked(b_view, shared[k - 1], shared[k])
+        ):
+            cls = A_BREAK_REMOVED
         if cls != AGREE:
             classes[cls] = classes.get(cls, 0) + 1
             out.steps.append(step_of(k, cls, s, m_a, m_b, tol))
@@ -320,6 +337,11 @@ def compare_lane(
     # 전환이 바꾸는 것(보고만).
     _input_change(out, shared, a_view, b_view, a_at, b_at, a_raw, b_raw, window_start)
     return out
+
+
+def _marked(lane: Lane, after: str, through: str) -> bool:
+    """그 lane 의 뷰가 (`after`, `through`] 안에 끊김(`cuts`)이나 US 검증 대기(`pending`)를 두었는가."""
+    return any(after < day <= through for day in lane.cuts | lane.pending)
 
 
 def _input_change(

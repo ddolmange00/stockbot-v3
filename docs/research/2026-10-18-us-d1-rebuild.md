@@ -12,7 +12,7 @@ Lead assignment b77e8b834: 72 % of the live US `D1` keys exist only as the one-t
 | Corporate actions | No change to the ledger in this unit. Splits before 2024-10 are missing for most of the 4,801 instruments (§3). The parity tool finds them (`LEDGER_GAP`) and keeps those lanes on Yahoo. The `confirm` phase checks each gap against KIS's own adjusted series (`MODP=1`, one call per gap). It writes a candidate CSV in the `commit_fact_check_actions` format for the lead to review. |
 | Lake entry | The job stages rows in a private lake (`data/state/us_d1_rebuild/stage/<digest>/canonical`), never the live one. The gated `commit` writes each live month partition once with `ingest_bars.commit_snapshot`. Each row has the same key as the Yahoo row and the same source as the daily ingest. The existing C0 merge rule makes it revision `r1` over the Yahoo `r0`, which stays byte for byte. |
 | Precedence | No merge or reader rule changes. C0 (`bars_ingest/merge.rs` rule 4) plus `d1_session` rules 3, 6 and 7 already make the raw print canonical. Committing is the switch, so committing is the gate. |
-| Parity | `us-d1-rebuild-parity.2026-10-18.1`. Compares day-over-day close returns of the two kernel views on the shared sessions. Every disagreement is attributed to a cause class (§6). Verdicts are per instrument. |
+| Parity | `us-d1-rebuild-parity.2026-10-18.2`. Compares day-over-day close returns of the two kernel views on the shared sessions. Every disagreement is attributed to a cause class (§6). Verdicts are per instrument. |
 | Switch | Per instrument. Only `PASS` lanes are committed. `FAIL` lanes stay exactly as read today and are listed. The commit refuses to run unless the stage digest, the ledger generations and the parity rule all match the report. |
 
 ## 1. Measured state (read-only, live lake, 10-18)
@@ -109,7 +109,7 @@ The constraints come from three places:
   - sessions older than KIS's depth.
   - Deleting stored Yahoo rows stays the owner's decision. Retiring the code that names the source waits for that decision.
 
-## 6. Parity rule `us-d1-rebuild-parity.2026-10-18.1`
+## 6. Parity rule `us-d1-rebuild-parity.2026-10-18.2`
 
 **Inputs**, all read at one instant `T` with `known_at_ns = T`:
 - `A` = `stockcore.bars_view_panel(live)`: what readers read now.
@@ -124,7 +124,7 @@ Read in symbol chunks (`--parity-chunk`, default 200: four panels of 200 lanes �
 rA = A(k)/A(k-1)    rB = B(k)/B(k-1)    s = rB / rA
 mA = (A(k)/A*(k)) / (A(k-1)/A*(k-1))     # the view's own multiplier step on A (a ledger action there)
 mB = (B(k)/B*(k)) / (B(k-1)/B*(k-1))     # the same on B (a capital factor applied to the raw lane)
-tol = 0.002 + 1e-4 * (1/A*(k-1) + 1/A*(k) + 1/B*(k-1) + 1/B*(k))   # 0.2 % + two scale-4 ticks per lane
+tol = 0.002 + 1e-4 * (1/A*(k-1) + 1/A*(k)) + 0.005 * (1/B*(k-1) + 1/B*(k))   # 0.2 % + A's scale-4 tick + Yahoo's half cent on the raw price
 ```
 
 | Class | When | Counts against the lane |
@@ -136,6 +136,9 @@ tol = 0.002 + 1e-4 * (1/A*(k-1) + 1/A*(k) + 1/B*(k-1) + 1/B*(k))   # 0.2 % + two
 | `LEDGER_GAP` | no multiplier step, `abs(log s) >= -log 0.955`, and `1/s` within 1 % of a simple ratio other than 1 (p:1 or 1:q up to 1,000, or p:q both up to 25; 21:20 is a 5 % stock dividend). Yahoo adjusted a capital action the ledger does not hold. | **FAIL**. `1/s` = the split factor hint, goes to `confirm` |
 | `CAPITAL_FACTOR_MISMATCH` | `mB` steps (a ledger capital factor on the raw lane) and the returns still disagree | **FAIL** |
 | `DISAGREE` | anything else: a small step up with no ledger action, a non-simple large step, or a dividend undo over 6 % | **FAIL** |
+| `A_BREAK_REMOVED` | a step that would fail, where `A`'s view already cuts or flags pending inside the step and `B`'s does not. The switch removes a break the kernel marks in today's lane. | no (listed) |
+
+Yahoo's half cent: the migrated history rounded the **unadjusted** price to the cent before multiplying by its factors. On the live lake (10-18), TNXP 2020-02-12 raw is 0.468 (Tiingo) and Yahoo holds 300800 = 0.47 × 640000, the later reverse-split factors. So every Yahoo bar carries ±0.005 relative to the raw price: ±1.06 % at $0.47 and ±0.025 % at $20. The stored adjusted value's own tick cannot show it.
 
 A capital action inside the shared range moves only `mB`: on `A` the view undoes it from the Yahoo bars and applies it again, so the two cancel. A ledger dividend moves only `mA`, because no dividend is applied to a raw bar. That split is what lets the rule name a cause without re-implementing the factors in Python.
 
@@ -204,6 +207,16 @@ Two consequences:
 - Tickers reused across securities can resolve to different ledger ids for `A` (lane end 2026-10) and `B` (stage lane end). That shows as a FAIL: the right direction, but its cause is identity, not KIS.
 
 ## 11. Verification in this unit
+
+**Real lanes, read-only, scratch only** (`C:\tmp\t4d1\real_parity.py`, deleted afterwards).
+- **Setup**: live keys where `tiingo_eod` r1 sits over a Yahoo r0 are a real raw-against-Yahoo pair. At T = 2026-10-02 12:00Z, before the Tiingo receipts of 10-03 to 10-11, `A` is the Yahoo lane. Twenty lanes, alphabetically spread over the names Tiingo repaired (reverse-split microcaps), were staged as if they were KIS rows, 37,438 rows from 2016-09 to 2024-07, with the live ledger copied (33,728 rows on both sides). Panels took 16 s.
+- **Rule `.1`** (scale-4 ticks only): BAR_VALUE 591, DISAGREE 278, YAHOO_DIVIDEND 282 on names that pay no dividend. That is Yahoo's cent rounding read as disagreement.
+- **Rule `.2`**: BAR_VALUE 4 (PPCB 2021-02-18 Yahoo −16 % against flat raw; CELZ sub-dime), DISAGREE 2, LEDGER_GAP 1.
+  - **DISAGREE PSHG 2020-11-02**: Yahoo itself never applied the 1:10, but the view undoes the ledger factor from it, giving ×100. At this T the factor is not yet knowable, so `B` is pending too and the step stays failing. At a run instant where it is knowable, it is `A_BREAK_REMOVED`.
+  - **DISAGREE SUNE 2021-10-18**: raw −39 % against Yahoo +3.6 %. Needs review, probably identity.
+  - **LEDGER_GAP ENVB 2021-01-04**: 1:4, with the action rows received after T. Correct as of T.
+- **Failures not counted**: the remaining FAILs are COVERAGE, which here measures Tiingo's own missing sessions in this proxy, not KIS.
+- **Not covered**: no PASS lane had a level-change value, because the next bar after these spans is migrated `kis_us_daily_history`. That case reports none, by design.
 
 - No Rust changed, so there are no cargo lines.
 - Windows, `C:\stock\venv-dev`, offline:
