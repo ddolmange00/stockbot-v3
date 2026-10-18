@@ -16531,7 +16531,7 @@ fn frozen_sell_ceiling(
     others: i64,
     frozen_at_ns: Option<i64>,
     now_ns: i64,
-) -> Result<i64, String> {
+) -> std::result::Result<i64, String> {
     let Some(stamp) = stamp else {
         return Err("no broker answer for the pair".to_owned());
     };
