@@ -25,17 +25,21 @@
 
   New (key - task - trigger - action after C:\stock\bin\stock-launch.exe):
     m1_kr_recheck          STOCK Ingest M1 KR recheck               Mon-Fri 09:35  minute-kr-recheck.cmd (6E:169)
-    us_filings             STOCK Data open_data us_filings          Tue-Sat 19:10  data-job.cmd open_data --phase us_filings (6E:161)
+    us_filings             STOCK Data open_data us_filings          Tue-Sat 16:00  data-job.cmd open_data --phase us_filings (6E:161; runbook 19:10)
     kr_filings             STOCK Data open_data kr_filings          daily   19:55  ... --phase kr_filings (19:40 = dart_ds005's DART key)
     us_treasury            STOCK Data open_data us_treasury         Tue-Sat 07:20  ... --phase us_treasury (6E:151)
     us_macro               STOCK Data open_data us_macro            daily   07:25  ... --phase us_macro (us_fred withdrawn)
     us_official            STOCK Data open_data us_official         daily   06:40  ... --phase us_official (6E:199)
-    us_13f                 STOCK Data open_data us_13f              Sun     05:30  ... --phase us_13f (6E:202)
-    us_ftd                 STOCK Data open_data us_ftd              Sun     06:30  ... --phase us_ftd (6E:202)
-    sec_filings_us         STOCK Data runner_inputs sec_filings_us  Tue-Sat 09:30  data-job.cmd runner_inputs --phase sec_filings_us --universe data\state\us_universe
+    us_13f                 STOCK Data open_data us_13f              Sun     12:00  ... --phase us_13f (6E:202; runbook 05:30)
+    us_ftd                 STOCK Data open_data us_ftd              Sun     14:30  ... --phase us_ftd (6E:202; runbook 06:30)
+    sec_filings_us         STOCK Data runner_inputs sec_filings_us  Tue-Sat 10:00  data-job.cmd runner_inputs --phase sec_filings_us --universe data\state\us_universe
+                                                                                   (runbook 09:30)
     kr_index_membership    STOCK Data kr_index_membership           Mon-Fri 18:30  data-job.cmd kr_index_membership (6E:165)
-    statements_kr / _us    STOCK Data statements KR / US            daily 20:20 / 06:00  data-job.cmd statements --market KR|US --env-file env\trade.env (6E:195)
-    ownership_kr / _us     STOCK Data ownership KR / US             daily 18:20 / 07:30  data-job.cmd ownership --market KR|US --env-file env\trade.env + the runner pair (6E:191)
+    statements_kr          STOCK Data statements KR                 Mon-Fri 20:20  data-job.cmd statements --market KR --env-file env\trade.env --max-calls 2500
+    statements_kr_weekend  STOCK Data statements KR weekend         Sat,Sun 20:20  ... --max-calls 12000 (6E:195: daily 20:20, 8,000 - split for the DART budget)
+    statements_us          STOCK Data statements US                 daily   06:45  data-job.cmd statements --market US --env-file env\trade.env (runbook 06:00)
+    ownership_kr / _us     STOCK Data ownership KR / US             daily 18:20 / 07:30  data-job.cmd ownership --market KR|US --env-file env\trade.env + the runner pair
+                                                                                   (6E:191; KR adds --max-calls 300 - per fetch verb, 4 verbs)
     business_reports_kr/_us STOCK Data business_reports KR / US     daily 19:00 / 08:30  data-job.cmd business_reports --market KR|US --env-file env\trade.env (6E:108, 192)
     finnhub                STOCK Data finnhub                       daily   07:00  data-job.cmd finnhub --env-file env\trade.env + the runner pair (6E:188)
     mover_capture_kr / _us STOCK Data mover_capture KR / US         daily 19:10 / 08:10  data-job.cmd mover_capture --market KR|US (6E:111)
@@ -57,6 +61,29 @@
     sem_calendar           STOCK Sem calendar                    + the runner pair (6E:184, 211; it stays Disabled - LLM jobs off)
     us_daily_standing      STOCK Data us_identity standing apply + --analysis-lake data\lake\analysis --kis-dictionary
                                                                  data\state\symbol_dictionary.json (T4.12 3, 6E:163)
+    dart_annual_backfill   STOCK Data dart_annual_backfill       --daily-cap 9000 -> 200 (the DART budget below; not a runbook line)
+    dart_ds005             STOCK Data kr_events dart_ds005       + --max-calls 1000 (the DART budget below; not a runbook line)
+
+  Budgets (lead 2026-10-19: DART at most 20,000 calls a KST day with 10 % headroom; no two SEC batch jobs at once).
+  DART - the cap each run can spend (measured where a job has none), a day:
+      Mon-Fri: dart_annual_backfill 200 (finished 10-18: 15,778 done, 0 pending; a strict subset of statements KR - the
+               same fnlttSinglAcntAll reports under the same provider_cache key financial_<corp>_<year>_11011_<CFS|OFS>)
+               + company_analysis KR 4,200 (14 x --daily-budget 300) + ir_notices 400 + Own KR ~300 (measured <= 105 a
+               run, no cap) + disclosures_kr 4,000 (with Shadow, its --daily-cap default) + ownership KR 1,200
+               + business_reports KR 600 + ACC inputs KR ~100 (measured <= 56) + dart_ds005 1,000 (+ its few list
+               pages) + kr_filings 3,000 (dart-filings' default; open_data.py passes no --max-calls) + statements KR
+               2,500 = 17,510 (12 % left for analysis_requests).
+      Sat, Sun: 200 + 400 + 1,200 + 600 + 3,000 + statements KR weekend 12,000 = 17,400 (the Mon-Fri users are off).
+  SEC - 10 requests/s for the host. The Rust stock-filings readers and the legacy sec_edgar_client share one
+      cross-process pace (%TEMP%\stockbot-sec-edgar-user, 100 ms): two of them at once is slower, not faster. The
+      stockbot_io SecClient (ACC inputs US, Own US, the 8-K poller: sec_filings_us, disclosures_us) paces only itself
+      (0.12 s): a Python reader beside any other is over the limit. So: us_filings 16:00 (its first runs take 40-70
+      min; 19:10 ran into ACC inputs US, 19:30-~19:56, 5,091 calls); statements US 06:45 (after company_analysis US
+      05:40, measured 42-58 min); sec_filings_us 10:00 (after business_reports US 08:30); us_13f Sun 12:00 and us_ftd
+      Sun 14:30 (the empty Sunday window between Own US 11:30 and 21:00). Left: us_nport Sun 05:00 beside
+      company_analysis US 05:40 on a new quarter (both share the pace), and the 300 s poll disclosures_us
+      (Mon-Sat 18:00-08:00 with Shadow) beside every overnight SEC job - only putting SecClient on the shared pace
+      file fixes that, not a time.
 
   Not here, on purpose: what deploy-20261006.ps1 owns (desk_collect, desk_sections, surface_refresh, the watchdog, the
   step m runner inputs - disclosures_us among them -, stack-boot, US universe monthly, the live / paper execd tasks
@@ -206,14 +233,14 @@ $Specs = @(
           (Need (Join-Path $Bin 'py-module.cmd') 'the py-module wrapper'),
           (Need (Join-Path $Repo 'scripts\ops\backfill_minute_bars.py') 'the minute ingest at the release (8-0)' '--recheck-incomplete'),
           (WheelNeed 'symbol_listing_states'))),
-    (OpenData 'us_filings' 'us_filings' $TueSat '19:10' 'PT1H50M' 'SEC submissions of every US filer -> analysis sec_filings.v1 / sec_filers.v1 (85 min self-stop)'),
+    (OpenData 'us_filings' 'us_filings' $TueSat '16:00' 'PT1H50M' 'SEC submissions of every US filer -> analysis sec_filings.v1 / sec_filers.v1 (85 min self-stop)'),
     (OpenData 'kr_filings' 'kr_filings' $EveryDay '19:55' 'PT1H20M' 'OpenDART filing list -> analysis dart_filings.v1 (19:55: 19:40 is dart_ds005 on the same DART key)'),
     (OpenData 'us_treasury' 'us_treasury' $TueSat '07:20' 'PT30M' 'U.S. Treasury par yield curve, 13 tenors -> features MKT:US'),
     (OpenData 'us_macro' 'us_macro' $EveryDay '07:25' 'PT30M' 'Fed H.10 dollar indices and FX, EIA WTI / Brent -> features MKT:US (no FRED)'),
     (OpenData 'us_official' 'us_official' $EveryDay '06:40' 'PT50M' 'ClinicalTrials.gov, openFDA, USAspending of the US analysis coverage, a week apart per ticker (the producer spaces it)'),
-    (OpenData 'us_13f' 'us_13f' $Sunday '05:30' 'PT2H20M' 'SEC Form 13F windows the analysis lake lacks'),
-    (OpenData 'us_ftd' 'us_ftd' $Sunday '06:30' 'PT50M' 'SEC fails-to-deliver half months the analysis lake lacks'),
-    (NewTask 'sec_filings_us' 'STOCK Data runner_inputs sec_filings_us' "$DataJob runner_inputs --phase sec_filings_us --universe data\state\us_universe" $TueSat @('09:30') 'PT1H' `
+    (OpenData 'us_13f' 'us_13f' $Sunday '12:00' 'PT2H20M' 'SEC Form 13F windows the analysis lake lacks'),
+    (OpenData 'us_ftd' 'us_ftd' $Sunday '14:30' 'PT50M' 'SEC fails-to-deliver half months the analysis lake lacks'),
+    (NewTask 'sec_filings_us' 'STOCK Data runner_inputs sec_filings_us' "$DataJob runner_inputs --phase sec_filings_us --universe data\state\us_universe" $TueSat @('10:00') 'PT1H' `
         'SEC 8-K/10-K/10-Q/4 of every US universe filer, last 100 days (the record the hot-demand poll never builds)' `
         @($NeedDataJob, (JobNeed 'runner_inputs' '"sec_filings_us"'),
           (Need (Join-Path $Repo 'python\stockbot_io\jobs\poll_adverse_disclosures.py') "the release's 8-K poller (its --universe takes the versions folder, 8-0)" 'versions folder'),
@@ -223,12 +250,14 @@ $Specs = @(
         'KOSPI200 / KOSDAQ150 constituents from the KIS masters -> relations kis_master_index (keyless)' `
         @($NeedDataJob, (JobNeed 'kr_index_membership'), (WheelNeed 'rows_snapshot_commit')) `
         'first: data-job.cmd kr_index_membership --dry-run once - counts 201 / 150, non_stock_flagged 0 (6E:165, runbook D14)'),
-    (NewTask 'statements_kr' 'STOCK Data statements KR' "$DataJob statements --market KR $EnvArg" $EveryDay @('20:20') 'PT2H40M' `
-        'OpenDART full statements (dart-statements, 8,000 calls) -> statements.v1' @($NeedDataJob, (JobNeed 'statements'), $NeedFilings, $NeedAnalysis)),
-    (NewTask 'statements_us' 'STOCK Data statements US' "$DataJob statements --market US $EnvArg" $EveryDay @('06:00') 'PT2H40M' `
+    (NewTask 'statements_kr' 'STOCK Data statements KR' "$DataJob statements --market KR $EnvArg --max-calls 2500" $MonFri @('20:20') 'PT2H40M' `
+        'OpenDART full statements (dart-statements, 2,500 calls on a weekday - the DART budget) -> statements.v1' @($NeedDataJob, (JobNeed 'statements'), $NeedFilings, $NeedAnalysis)),
+    (NewTask 'statements_kr_weekend' 'STOCK Data statements KR weekend' "$DataJob statements --market KR $EnvArg --max-calls 12000" @('Saturday', 'Sunday') @('20:20') 'PT2H40M' `
+        'OpenDART full statements (dart-statements, 12,000 calls on Sat / Sun, when the weekday DART users are off) -> statements.v1' @($NeedDataJob, (JobNeed 'statements'), $NeedFilings, $NeedAnalysis)),
+    (NewTask 'statements_us' 'STOCK Data statements US' "$DataJob statements --market US $EnvArg" $EveryDay @('06:45') 'PT2H40M' `
         'SEC companyfacts (sec-facts, 6,000 calls) -> statements.v1, before the 07:30 ownership US SEC reads' @($NeedDataJob, (JobNeed 'statements'), $NeedFilings, $NeedAnalysis)),
-    (NewTask 'ownership_kr' 'STOCK Data ownership KR' "$DataJob ownership --market KR $EnvArg $Pair" $EveryDay @('18:20') 'PT5H40M' `
-        'DART ownership, company, dilution, risk -> ownership.v1 / dilution.v1 / risk_factors.v1 (scope = interest + stored analyses)' `
+    (NewTask 'ownership_kr' 'STOCK Data ownership KR' "$DataJob ownership --market KR $EnvArg $Pair --max-calls 300" $EveryDay @('18:20') 'PT5H40M' `
+        'DART ownership, company, dilution, risk (300 calls each) -> ownership.v1 / dilution.v1 / risk_factors.v1 (scope = interest + stored analyses)' `
         @($NeedDataJob, (JobNeed 'ownership'), $NeedFilings, $NeedAnalysis, $NeedSurface)),
     (NewTask 'ownership_us' 'STOCK Data ownership US' "$DataJob ownership --market US $EnvArg $Pair" $EveryDay @('07:30') 'PT3H40M' `
         'SEC Form 4, 10-K Item 1A, SEC documents -> ownership.v1, sec_documents.v1 (scope = interest + stored analyses)' `
@@ -282,7 +311,12 @@ $Specs = @(
         @((Need (Join-Path $Bin 'stock-migrate.exe') "this release's stock-migrate.exe (--kis-dictionary)" 'kis-dictionary'),
           (Need (Join-Path $Repo 'data\state\symbol_dictionary.json') 'the KIS symbol dictionary'),
           (Need (Join-Path $Repo 'data\lake\analysis') 'the analysis lake')) `
-        'an existing cmd.exe task (not through stock-launch); only its arguments change')
+        'an existing cmd.exe task (not through stock-launch); only its arguments change'),
+    (ChangeTask 'dart_annual_backfill' 'STOCK Data dart_annual_backfill' $Launcher `
+        "$DataJob dart_annual_backfill --data-root data --daily-cap 9000 $EnvArg" "$DataJob dart_annual_backfill --data-root data --daily-cap 200 $EnvArg" `
+        @((JobNeed 'dart_annual_backfill' '"--daily-cap"')) 'the DART budget (not a runbook line): finished on 10-18 (0 pending) and a subset of statements KR - 200 a day keeps new filers covered'),
+    (ChangeTask 'dart_ds005' 'STOCK Data kr_events dart_ds005' $Launcher "$DataJob kr_events --phase dart_ds005" "$DataJob kr_events --phase dart_ds005 --max-calls 1000" `
+        @((JobNeed 'kr_events' '"--max-calls"')) 'the DART budget (not a runbook line): detail calls 3,000 -> 1,000 a run (measured 89 on 10-16; the list pages are not counted)')
 )
 
 # The runbook 8-5 lines this script does not register, and why (printed at the end of every run).
