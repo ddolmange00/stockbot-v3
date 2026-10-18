@@ -14,8 +14,8 @@
 //! * Every source is read as of the cutoff (`available_at ≤ cutoff`); the cutoff's calendar day
 //!   is Seoul's ([`kst_day`]).
 //! * A batch reads its shared inputs once ([`prepare`]: the D1 view of every ticker, its class
-//!   shares and the KOSPI lane, the reference rows, the period rows, the listing history, the
-//!   KR calendar, the KOSDAQ closes, the investor flows, the DS005 decisions, the stored news days,
+//!   shares and the KOSPI and KOSDAQ lanes, the reference rows, the period rows, the listing
+//!   history, the KR calendar, the investor flows, the DS005 decisions, the stored news days,
 //!   the DART filings lists).
 //! * Every one of the fourteen sections is assembled (T4.1-KR, 2026-10-18): `disclosures`
 //!   ([`disclosures`]: the DART list, the kept originals, the structured risk) and `news`
@@ -43,7 +43,7 @@ pub mod news;
 pub mod price;
 pub mod short;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::Path;
 
 use chrono_tz::Asia::Seoul;
@@ -95,7 +95,7 @@ pub struct Lakes<'a> {
     pub analysis: &'a Path,
     /// `<data>/lake/features` (`kr_ssts`, `kr_loan`, `kr_status`).
     pub features: &'a Path,
-    /// `<data>/state` (the listing history, the KOSDAQ closes, the short-balance ledger).
+    /// `<data>/state` (the listing history, the short-balance ledger).
     pub state: &'a Path,
     /// `<data>/observe` (the desk store's XKRX table).
     pub observe: &'a Path,
@@ -126,8 +126,6 @@ pub struct Batch {
     pub references: std::result::Result<HashMap<String, Vec<ReferenceRow>>, Fail>,
     /// The period rows of the filers, by code.
     pub periods: std::result::Result<HashMap<String, Vec<PeriodRow>>, Fail>,
-    /// The KOSDAQ closes by session (`state/kosdaq_index_history.json`), up to the cutoff's day.
-    pub kosdaq: BTreeMap<i32, f64>,
     /// The day's class-share links, or why there are none.
     pub links: std::result::Result<issuer::Links, String>,
     /// The market-cap rank population ([`price::peers`]).
@@ -232,10 +230,6 @@ pub fn prepare(lakes: Lakes<'_>, symbols: &[String], cutoff_ns: i64) -> Batch {
         dart: Ok(disclosures::Lists::default()),
         references,
         periods: Ok(HashMap::new()),
-        kosdaq: crate::compute::index_cache_closes(&lakes.state.join("kosdaq_index_history.json"))
-            .into_iter()
-            .filter(|(d, _)| *d <= day)
-            .collect(),
         links,
     };
     // The filers' codes (statements) and the class shares of each common (the preferred spread).
@@ -300,7 +294,7 @@ pub fn prepare(lakes: Lakes<'_>, symbols: &[String], cutoff_ns: i64) -> Batch {
         stock_domain::market::MarketId::Kr,
         &price::KR_VENUE,
         &lanes,
-        &[price::KOSPI],
+        &[price::KOSPI, price::KOSDAQ],
         cutoff_ns,
         price::MAX_BARS,
     )

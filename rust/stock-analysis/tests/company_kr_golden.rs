@@ -721,3 +721,59 @@ fn a_cutoff_after_the_ledger_stopped_carries_the_cause_code() {
     assert_eq!(evidence.error_code.as_deref(), Some(short::STOPPED_CODE));
     assert_eq!(evidence.health.as_str(), "UNSUPPORTED");
 }
+
+/// A beta left null says why in the price evidence (G2-T4 LOW 7): a KOSDAQ name whose benchmark
+/// lane has no bar by the cutoff, a name without a board, too few shared sessions; with the
+/// benchmark's full history no such note.
+#[test]
+fn a_null_beta_names_its_benchmark_cause() {
+    let request = Request::new("005930", CUTOFF_NS);
+    let filer = Filer {
+        corp_code: "00126380".into(),
+        code: "005930".into(),
+        issuer_of: None,
+    };
+    let id = identity::from_parts(&request, &filer, Resolved::default(), None, Vec::new());
+    let (common, _, kospi) = lanes();
+    let calendar = KrCalendar::new(None, kospi.keys().copied().collect());
+    let peers = Peers::default();
+    let run = |bench: BTreeMap<i32, f64>, label: &str| {
+        let inputs = Inputs {
+            dropped: None,
+            calendar: &calendar,
+            shares: Err("none".into()),
+            bench,
+            bench_label: label,
+            identity: &id,
+            peers: &peers,
+            preferred: Err("none".into()),
+        };
+        let mut no_minutes =
+            |_: &Request,
+             _: i32,
+             _: (i64, i64)|
+             -> stock_analysis::error::Result<Option<(f64, i64)>> { Ok(None) };
+        let prices = price::sections(&request, &common, inputs, &mut no_minutes);
+        let beta = prices
+            .technicals
+            .as_ref()
+            .and_then(PyValue::as_dict)
+            .and_then(|t| t.get("beta").cloned());
+        (prices.price_evidence.blank_reason.unwrap_or_default(), beta)
+    };
+    let (note, beta) = run(BTreeMap::new(), "KOSDAQ");
+    assert!(
+        note.contains("기준 지수 KOSDAQ 의 컷오프 이전 일봉이 lake 에 없음"),
+        "{note}"
+    );
+    assert_eq!(beta, Some(PyValue::Null));
+    let (note, _) = run(BTreeMap::new(), "");
+    assert!(note.contains("시장 구분(KOSPI·KOSDAQ)이 없어"), "{note}");
+    let few: BTreeMap<i32, f64> = kospi.iter().rev().take(10).map(|(d, c)| (*d, *c)).collect();
+    let (note, beta) = run(few, "KOSDAQ");
+    assert!(note.contains("겹치는 완료 일봉 10일"), "{note}");
+    assert_eq!(beta, Some(PyValue::Null));
+    let (note, beta) = run(kospi.clone(), "KOSPI");
+    assert!(!note.contains("베타"), "{note}");
+    assert!(matches!(beta, Some(PyValue::Float(_))), "{beta:?}");
+}

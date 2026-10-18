@@ -15,9 +15,13 @@
 //!   completed regular minute of the lake (`bars` · `bars_rest`, never `bars_nxt`) as a REFERENCE,
 //!   else the last session's close; between sessions the close (CLOSE). No intraday chart pins (the
 //!   minute 1·5·15 m pins and the NXT display file of the Python are retired).
-//! * The beta's benchmark is the board's (Python `_benchmark_for_symbol`): KOSPI = the lake's
-//!   `KOSPI` lane, KOSDAQ = `state/kosdaq_index_history.json` (stage-1 `compute.rs`'s sources); no
-//!   board, no beta (a KOSDAQ name is never regressed on KOSPI).
+//! * The beta's benchmark is the board's (Python `_benchmark_for_symbol`): the lake's D1 `KOSPI`
+//!   lane, or its `KOSDAQ` lane (`python/stockbot_io/universe/benchmarks.v1.json`
+//!   `board_benchmarks`, KIS 업종 1001), both read as known at the cutoff like the names' own bars
+//!   (G2-T4 LOW 7: not the desk's `state/kosdaq_index_history.json`, which states no receipt); no
+//!   board, no beta (a KOSDAQ name is never regressed on KOSPI). A beta left null says why in the
+//!   price evidence ([`beta_blank`]: no board, no benchmark bar by the cutoff, too few shared
+//!   sessions).
 //! * The share block (`listed_shares` + `shares_basis=COMMON_LISTED`, `paid_in_capital_raw`,
 //!   `face_value`, `reference_pbr`) = the newest `kr_status` snapshot (`lstn_stcn` · `cpfn` ·
 //!   `stck_fcam` · `pbr` of the same KIS `FHKST01010100` answer the Python read, 15ed2af8d)
@@ -55,6 +59,8 @@ pub const KR_VENUE: Venue = Venue {
 };
 /// The KOSPI lane of the KR D1 (stage-1 `lake_benchmark`).
 pub const KOSPI: &str = "KOSPI";
+/// The KOSDAQ composite lane of the KR D1 (`benchmarks.v1.json` `board_benchmarks`).
+pub const KOSDAQ: &str = "KOSDAQ";
 /// Sessions kept at most (the Python's `_DAILY_TARGET_BARS`).
 pub const MAX_BARS: usize = 750;
 /// The `price_bars` evidence source.
@@ -430,7 +436,7 @@ pub fn load(
     // The board's benchmark (module doc).
     let (bench, bench_label) = match identity.resolved.board.as_deref() {
         Some("KOSPI") => (book.closes(KOSPI), "KOSPI"),
-        Some("KOSDAQ") => (batch.kosdaq.clone(), "KOSDAQ"),
+        Some("KOSDAQ") => (book.closes(KOSDAQ), "KOSDAQ"),
         _ => (BTreeMap::new(), ""),
     };
     let inputs = Inputs {
@@ -524,6 +530,7 @@ pub fn sections(
     if main.minute_failed {
         notes.push("lake 분봉을 읽지 못해 일봉 종가로 대체".to_string());
     }
+    notes.extend(beta_blank(&inputs, completed));
     let price_evidence = Evidence::usable(
         "price_bars",
         SOURCE,
@@ -593,6 +600,41 @@ pub fn sections(
         latest: Some(main.raw_id.clone()),
         sessions: completed.bars.iter().map(|b| b.day).collect(),
     }
+}
+
+/// Why the technicals' beta and realized volatility are null, when the benchmark decides it
+/// (module doc): no board, no bar of the board's benchmark by the cutoff, or fewer shared completed
+/// sessions than the regression needs. `None` = the benchmark is not why.
+pub fn beta_blank(inputs: &Inputs<'_>, completed: &Completed) -> Option<String> {
+    use stock_data::factor::MARKET_RISK_MIN_OBS;
+    if completed.bars.is_empty() {
+        return None;
+    }
+    if inputs.bench_label.is_empty() {
+        return Some(
+            "베타·실현 변동성 없음 — identity 에 시장 구분(KOSPI·KOSDAQ)이 없어 기준 지수를 정하지 않음"
+                .to_string(),
+        );
+    }
+    if inputs.bench.is_empty() {
+        return Some(format!(
+            "베타·실현 변동성 없음 — 기준 지수 {label} 의 컷오프 이전 일봉이 lake 에 없음(bars \
+             market=KR tf=D1 {label})",
+            label = inputs.bench_label
+        ));
+    }
+    let shared = completed
+        .bars
+        .iter()
+        .filter(|b| inputs.bench.contains_key(&b.day))
+        .count();
+    (shared < MARKET_RISK_MIN_OBS + 1).then(|| {
+        format!(
+            "베타·실현 변동성 없음 — {} 와 겹치는 완료 일봉 {shared}일 < 필요 {}일",
+            inputs.bench_label,
+            MARKET_RISK_MIN_OBS + 1
+        )
+    })
 }
 
 /// `_preferred_block`: the spread against the representative class share's own lake price.
