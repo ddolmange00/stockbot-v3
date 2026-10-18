@@ -94,6 +94,9 @@ pub(super) use ladder_mark::ladder_mark_tick;
 pub(super) use main::main_tick;
 pub(super) use mark::mark_tick;
 pub(super) use take_profit::tp_watch_tick;
+pub use take_profit::{
+    BandBasis, NEAR_STOP_DISARM_ATR_PPM, TP_ARM_ATR_PPM, TpWindow, nearer_stop, tp_window,
+};
 pub(super) use withdraw::withdraw_tick;
 
 /// The events of the exit table the host judges on so far (S6 slices: a print, a bar, the

@@ -7291,7 +7291,10 @@ fn watched_line(rig: &mut Rig, position_id: &str) -> Option<Price> {
 }
 
 /// §9-3 (audit #5 HIGH-2, lead 6e 10-15): a person's take-profit line is watched, and its order
-/// rests only while the bid touches the line. After the person's buy filled, the first deciding
+/// rests only while the bid is near the line — here the touch rule: this rig derives no
+/// `FEATURE.atr_14`, so the person's lot opens with no entry ATR and its rest band is band 0 (T2.5
+/// lead decision 1: the line itself, withdrawn one tick under; the band on an entry ATR,
+/// `line − TP_ARM`, is `tests/manage.rs`'s). After the person's buy filled, the first deciding
 /// tick whose usable bid is at the line — 09:06, the broker's truth half a second old and holding
 /// the shares — admits one `LIMIT` `DAY` `REDUCE` of the lot's whole quantity at the line, actor
 /// `HUMAN`, its id `pm:<lot>:HUMAN_TP:<ns>`. While it rests, a second `NEW_ENTRY` of the
@@ -7348,6 +7351,17 @@ fn a_persons_take_profit_rests_while_the_bid_touches_its_line_and_a_second_entry
     });
     let issued = person_filled_entry_with(&mut rig, config, TAKING, Some(PERSON_TP));
     let lot = lot_of_entry_intent(&issued.cause).expect("an entry's lot");
+    assert_eq!(
+        rig.runner()
+            .manage()
+            .lots()
+            .find(|held| held.position_id() == issued.position_id)
+            .expect("the person's lot")
+            .memory()
+            .atr_at_entry(),
+        None,
+        "no entry ATR in this rig: the take-profit's band is the touch rule"
+    );
 
     // 09:06, a deciding tick, the broker's truth half a second old and holding the shares, the bid
     // at the line: the touch order.

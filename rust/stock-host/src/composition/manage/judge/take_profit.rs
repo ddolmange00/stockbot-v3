@@ -4,12 +4,39 @@
 //! the session, and with the live execd gone the lot would hold an above-market limit and no
 //! downside protection.
 //!
-//! On a call whose usable bid is at or over the line, the lot's whole quantity goes as one `LIMIT`
-//! `DAY` reduce at the line, actor `HUMAN`, cause `HUMAN_TP` — through the gate table like any
-//! reduce (the live outbox, the session, the truth, the quote, a working sell all hold it). A
-//! touch order still working on a later call whose bid is under the line is cancelled
-//! (`HUMAN_TP_UNTOUCHED`) and the line is watched again: it rests while the bid touches the line,
-//! never a session. A protective sell cancels it first as any working reduce (gate `g17p`).
+//! On a call whose usable bid is inside the line's rest band — at or over `line − TP_ARM` (the
+//! band below), the lot's whole quantity goes as one `LIMIT` `DAY` reduce at the line, actor
+//! `HUMAN`, cause `HUMAN_TP` — through the gate table like any reduce (the live outbox, the
+//! session, the truth, the quote, a working sell all hold it). A touch order still working on a
+//! later call whose bid is under the band is cancelled (`HUMAN_TP_UNTOUCHED`) and the line is
+//! watched again: it rests while the bid is near the line, never a session. A protective sell
+//! cancels it first as any working reduce (gate `g17p`).
+//!
+//! # The rest band (lead T2.5 decisions 2026-10-18, `[U]` until measured)
+//!
+//! A take-profit's limit rests only while the price is near its line (owner decision 8: the
+//! take-profit is placed again; audit #5 HIGH-2: the rest of the time the broker-side backup stop
+//! holds the shares), and never while the price is near the stop its shares are under:
+//!
+//! * **`TP_ARM`** = [`TP_ARM_ATR_PPM`] (0.25) × the lot's D1 ATR14 frozen at entry
+//!   (`atr_at_entry`, the ATR TP1 / TP2 are drawn on), floored on the price grid: the limit rests
+//!   while the bid is at or over `line − TP_ARM` and is withdrawn below it (`*_UNTOUCHED`).
+//! * **`NEAR_STOP_DISARM`** = [`NEAR_STOP_DISARM_ATR_PPM`] (0.5) × the same ATR, rounded up: the
+//!   limit is withdrawn — and not placed — while the bid is at or under the nearer stop line of
+//!   its shares + `NEAR_STOP_DISARM` (`HUMAN_TP_NEAR_STOP` · `TP2_NEAR_STOP`), so the shares go
+//!   back to the broker-side backup stop and the protective sell at the breach is never queued
+//!   behind our own order. The nearer stop line: the TP1 guard's line for TP2 (the guard's
+//!   shares); for a person's line (the whole lot) the higher of the lot's stop and the guard's
+//!   line. Inside both (an overlap) the stop wins.
+//! * **No entry ATR** (a lot opened while the view stated none, or one on another grid): band 0,
+//!   the touch rule — it rests while the bid is at or over the line and is withdrawn one tick
+//!   under — and no near-stop disarm for that lot (the protective exit's own cancel-first at its
+//!   trigger still frees the slot). The take-profit is never left unplaced for it.
+//!
+//! The band is [`tp_window`], one declaration: this watch and the desk's `sell_slot` read model
+//! call it on the same lot memory, and its [`BandBasis`] (`ENTRY_ATR` · `TOUCH_FALLBACK`) is what
+//! the desk shows the band stands on. The protective exit at the breach is unchanged — the
+//! system's `MARKET` sell (lead decision 2).
 //!
 //! A touch order working while no usable bid is known is withdrawn too, fail-closed
 //! (`HUMAN_TP_UNQUOTED`, safety audit #6 MED-2): the broker-side backup stop gets its shares back,
@@ -29,8 +56,9 @@
 //! the same way once the lot's guard is set (`pm.tp1` `Guarded`): a usable bid at or over TP2
 //! sends the guard's shares — not the lot's — as one `LIMIT` `DAY` reduce at TP2, actor `AUTO`,
 //! cause `PM_TP2_TAKE_PROFIT`, bound to the guard (`emit_exit`: its fills leave the guard, a
-//! partial one leaves the rest guarded); withdrawn when the bid leaves TP2 (`TP2_UNTOUCHED`) or is
-//! unknown (`TP2_UNQUOTED`). TP2 and the guard's stop are one sale of the same shares — whichever
+//! partial one leaves the rest guarded); withdrawn when the bid leaves TP2's rest band
+//! (`TP2_UNTOUCHED`), comes near the guard's line (`TP2_NEAR_STOP`) or is unknown
+//! (`TP2_UNQUOTED`). TP2 and the guard's stop are one sale of the same shares — whichever
 //! comes first; one sale at a time (a working sell, a person's take-profit order among them,
 //! holds TP2). Its refusals are kept as a person's line keeps them (`TpMemory`).
 
@@ -45,6 +73,108 @@ use super::super::{
 };
 use super::effect::{self, Feed, Issuer, Sell, Under};
 use super::request::{SellClass, SellOrigin, SellRequest};
+
+/// `[U]` `TP_ARM` (module doc, "The rest band"): a take-profit's limit rests while the bid is at
+/// or over `line − TP_ARM`, `TP_ARM` = this share of the lot's D1 ATR14 at entry, parts per
+/// million (0.25), floored on the price grid. Until measured (lead T2.5 decision 2026-10-18).
+pub const TP_ARM_ATR_PPM: i64 = 250_000;
+
+/// `[U]` `NEAR_STOP_DISARM` (module doc, "The rest band"): a take-profit's limit is withdrawn,
+/// and not placed, while the bid is at or under the nearer stop line of its shares +
+/// `NEAR_STOP_DISARM`, this share of the lot's D1 ATR14 at entry, parts per million (0.5),
+/// rounded up. The desk's near-stop alert reads it through `sell_slot`, never a copy.
+pub const NEAR_STOP_DISARM_ATR_PPM: i64 = 500_000;
+
+/// What a take-profit's rest band stands on (module doc, "The rest band").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BandBasis {
+    /// The lot's D1 ATR14 frozen at entry: `TP_ARM` under the line, `NEAR_STOP_DISARM` over the
+    /// stop.
+    EntryAtr,
+    /// No entry ATR on the line's grid: band 0, the touch rule, no near-stop disarm.
+    TouchFallback,
+}
+
+impl BandBasis {
+    /// The contract's word.
+    pub const fn code(self) -> &'static str {
+        match self {
+            BandBasis::EntryAtr => "ENTRY_ATR",
+            BandBasis::TouchFallback => "TOUCH_FALLBACK",
+        }
+    }
+}
+
+/// Where a take-profit's limit may rest ([`tp_window`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TpWindow {
+    /// It rests while the usable bid is at or over this: `line − TP_ARM`, the line itself on the
+    /// touch fallback.
+    pub rest_from: Price,
+    /// It is withdrawn, and not placed, while the bid is at or under this: the nearer stop line +
+    /// `NEAR_STOP_DISARM`; `None` on the touch fallback, or without a stop on the line's grid.
+    pub near_stop: Option<Price>,
+    /// What the band stands on.
+    pub basis: BandBasis,
+}
+
+impl TpWindow {
+    /// Whether `bid` is near the stop (at or under [`TpWindow::near_stop`], on its grid).
+    pub fn near(&self, bid: Price) -> bool {
+        self.near_stop
+            .is_some_and(|near| near.scale() == bid.scale() && bid.raw() <= near.raw())
+    }
+
+    /// Whether `bid` is under the band ([`TpWindow::rest_from`], on its grid; another grid is
+    /// under it — nothing rests on a bid it cannot compare).
+    pub fn under(&self, bid: Price) -> bool {
+        self.rest_from.scale() != bid.scale() || bid.raw() < self.rest_from.raw()
+    }
+}
+
+/// `atr × ppm / 10⁶` on the ATR's grid — floored, or rounded up (`up`).
+fn atr_share(atr: Price, ppm: i64, up: bool) -> Option<i128> {
+    let scaled = i128::from(atr.raw()).checked_mul(i128::from(ppm))?;
+    Some(if up {
+        (scaled + 999_999).div_euclid(1_000_000)
+    } else {
+        scaled.div_euclid(1_000_000)
+    })
+}
+
+/// The rest band of a take-profit at `line` whose shares' nearer stop line is `stop`, on the lot's
+/// D1 ATR14 at entry `atr` (module doc, "The rest band"): the band on the entry ATR when it is on
+/// the line's grid and positive, else band 0 — the touch rule, no near-stop disarm. Never `None`:
+/// a take-profit always has a band.
+pub fn tp_window(line: Price, stop: Option<Price>, atr: Option<Price>) -> TpWindow {
+    let touch = TpWindow {
+        rest_from: line,
+        near_stop: None,
+        basis: BandBasis::TouchFallback,
+    };
+    let Some(atr) = atr.filter(|atr| atr.scale() == line.scale() && atr.raw() > 0) else {
+        return touch;
+    };
+    let rest_from = atr_share(atr, TP_ARM_ATR_PPM, false)
+        .and_then(|arm| i64::try_from(i128::from(line.raw()) - arm).ok())
+        .filter(|raw| *raw > 0)
+        .and_then(|raw| Price::new(raw, line.scale()).ok());
+    let Some(rest_from) = rest_from else {
+        return touch;
+    };
+    let near_stop = stop
+        .filter(|stop| stop.scale() == line.scale())
+        .and_then(|stop| {
+            let disarm = atr_share(atr, NEAR_STOP_DISARM_ATR_PPM, true)?;
+            let raw = i64::try_from(i128::from(stop.raw()) + disarm).ok()?;
+            Price::new(raw, stop.scale()).ok()
+        });
+    TpWindow {
+        rest_from,
+        near_stop,
+        basis: BandBasis::EntryAtr,
+    }
+}
 
 /// Which line the watch is of (module doc).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,6 +205,23 @@ impl Watched {
             Watched::Person => CancelReason::HumanTpUnquoted,
             Watched::Tp2 => CancelReason::Tp2Unquoted,
         }
+    }
+
+    const fn near_stop(self) -> CancelReason {
+        match self {
+            Watched::Person => CancelReason::HumanTpNearStop,
+            Watched::Tp2 => CancelReason::Tp2NearStop,
+        }
+    }
+
+    /// The nearer stop line under the shares the watch sells (module doc, "The rest band"): the
+    /// guard's line for TP2; for a person's line the higher of the lot's stop and the guard's.
+    fn stop_line(self, lot: &ManagedLot) -> Option<Price> {
+        nearer_stop(
+            self == Watched::Tp2,
+            lot.state.stop(),
+            lot.state.tp1_guard().map(|guard| guard.line()),
+        )
     }
 
     /// The line, while it is watched: a person's set line; TP2 once the guard is set.
@@ -125,6 +272,22 @@ impl Watched {
     }
 }
 
+/// The nearer stop line under a take-profit's shares (module doc, "The rest band"): the guard's
+/// `line` for TP2 (`guarded`); for a person's line the higher of the lot's `stop` and the guard's,
+/// on one grid (the lot's stop when they share none).
+pub fn nearer_stop(guarded: bool, stop: Option<Price>, guard: Option<Price>) -> Option<Price> {
+    if guarded {
+        return guard;
+    }
+    match (stop, guard) {
+        (Some(stop), Some(guard)) if stop.scale() == guard.scale() && guard.raw() > stop.raw() => {
+            Some(guard)
+        }
+        (Some(stop), _) => Some(stop),
+        (None, guard) => guard,
+    }
+}
+
 /// The clock's watch of `lot`'s take-profit lines at `now` — a person's, then TP2 (module doc).
 pub(in crate::composition::manage) fn tp_watch_tick(
     work: &mut Work<'_>,
@@ -159,6 +322,8 @@ fn watch(
         (QuoteState::Usable, Some(book)) if book.bid().scale() == line.scale() => Some(book.bid()),
         _ => None,
     };
+    // The rest band (module doc): on the lot's entry ATR, else the touch rule.
+    let window = tp_window(line, watched.stop_line(lot), lot.memory.atr_at_entry);
     let touching = lot
         .memory
         .exits
@@ -168,7 +333,11 @@ fn watch(
     if let Some(intent) = touching {
         match bid {
             None => want_cancel(work, lot, &intent, watched.unquoted())?,
-            Some(bid) if bid.raw() < line.raw() => {
+            // Near the stop wins over the band: the shares go back to the backup stop.
+            Some(bid) if window.near(bid) => {
+                want_cancel(work, lot, &intent, watched.near_stop())?;
+            }
+            Some(bid) if window.under(bid) => {
                 want_cancel(work, lot, &intent, watched.untouched())?;
             }
             Some(_) => {}
@@ -179,7 +348,8 @@ fn watch(
         return Ok(());
     };
     if !account.order_capable
-        || bid.raw() < line.raw()
+        || window.under(bid)
+        || window.near(bid)
         || lot.memory.contradicted
         || lot.memory.x_exit.is_some()
         || work.protection_waiting(lot, now)
