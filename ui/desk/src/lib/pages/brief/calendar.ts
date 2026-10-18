@@ -108,7 +108,7 @@ export function releaseReactionTable(reading: CalendarRow['release_reading']): R
   const notes = source.filter((row) => typeof row.basis === 'string' && typeof row.axis === 'string')
     .map((row) => ({ axis: row.axis as string,
       label: typeof row.label === 'string' ? row.label : say('reactionAxis', row.axis as string, row.axis as string),
-      text: row.basis as string }));
+      text: typeof row.source_note === 'string' ? `${row.basis as string} · ${row.source_note}` : (row.basis as string) }));
   return { windows, rows, notes,
     statusLabel: typeof proof.status_label === 'string' ? proof.status_label : null,
     verificationLimit: typeof proof.verification_limit === 'string' ? proof.verification_limit : null,

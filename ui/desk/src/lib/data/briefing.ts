@@ -1345,6 +1345,8 @@ export interface ReactionAxis {
   p5: number | null;
   p30: number | null;
   gap: string | null;
+  /** 저장 반응의 원천이 멈춘 곳이면 그 사유(서버 문장 — Yahoo 약관 퇴출 2026-10-18). 없으면 null. */
+  source_note: string | null;
 }
 
 /** 사건 반응(인물 reaction_reading) — 확인 코드 · 반응 축 · 관측 불가 사유 + 그 밖의 원문 칸(`rest` — 형식 미정, JSON 그대로). */
@@ -1526,6 +1528,7 @@ function parseReactionAxis(value: unknown, path: string): ReactionAxis {
     p5: numOrNull(has(a, 'p5', path), `${path}.p5`),
     p30: numOrNull(has(a, 'p30', path), `${path}.p30`),
     gap: strOrNull(has(a, 'gap', path), `${path}.gap`),
+    source_note: strOrNull(opt(a, 'source_note') ?? null, `${path}.source_note`),
   };
 }
 
