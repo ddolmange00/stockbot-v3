@@ -4589,7 +4589,7 @@ fn books_ahead(h: &mut Harness, lot: &Lot) {
 }
 
 /// The one hold of `batch`: `lot`'s decision of `cause` refused by its books — an internal fault,
-/// escalated `DECISION_FAULT`, the lot not frozen (G3 8th audit A-1 F-A).
+/// escalated `GATE_DECISION_FAULT`, the lot not frozen (G3 8th audit A-1 F-A).
 fn assert_faulted(batch: &ManageBatch, lot: &Lot, cause: Cause) {
     assert_eq!(
         held(batch),
@@ -4647,7 +4647,7 @@ fn a_decision_one_lots_books_refuse_is_that_lots_fault_and_the_other_still_exits
 /// `AGENTS.md` §2 (blocking one lot never blocks another's protection): a
 /// price off one lot's grid is that lot's (`LOT_SCALE_MISMATCH`), not the
 /// caller's. A's books are at tenths of a won, B's at whole won; one mark at
-/// whole won breaches B's stop. A's decision is escalated `DECISION_FAULT` once, its books as
+/// whole won breaches B's stop. A's decision is escalated `GATE_DECISION_FAULT`, its books as
 /// they were, the lot not frozen (G3 8th audit A-1 F-A); B's protective exit comes out of the
 /// same call.
 #[test]
@@ -5239,7 +5239,7 @@ fn a_refused_reduce_filings_third_is_sold_again_after_its_wait() {
 
 /// G3 8th audit A-2 N-3 (lead 10-19): on a venue that refuses the pair's buy beside its sell
 /// (Toss: `opposite_buy_refused` — it would cancel the system's buys itself, unnamed), a partial
-/// sale first withdraws the lot's working system buy, named `PART_SALE_WITHDRAWS_BUY`: the entry's
+/// sale first withdraws the lot's working system buy, named `LADDER_PART_SALE_WITHDRAWS_BUY`: the entry's
 /// remainder of 40 beside the reduce filing's third of the 60 held (20). On a venue that takes
 /// both (Shadow) the remainder stays.
 #[test]

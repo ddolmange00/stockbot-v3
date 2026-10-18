@@ -273,7 +273,7 @@ pub fn rollback_sidecar(stored: &Value) -> Result<SidecarRollback, SidecarRefusa
         .is_some_and(|hold| hold.reason == HoldReason::DecisionFault)
     {
         memory.last_hold = None;
-        changes.push("a recorded DECISION_FAULT hold cleared".to_owned());
+        changes.push("a recorded GATE_DECISION_FAULT hold cleared".to_owned());
     }
     if memory
         .reissue

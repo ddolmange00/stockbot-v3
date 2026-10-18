@@ -1,7 +1,7 @@
 //! The kill switch for one lot (preservation map C10.1 `kill_step`): the re-arm latch of an
 //! X-model lot goes off for good when a kill engages (ladder.rearm k1 — a resumption is a new
 //! decision, never the release; the first latch kept), then the effector: the reducer's own latch
-//! (`Kill`) and the cancels it asks for, escalated `DECISION_FAULT` when its books refuse the
+//! (`Kill`) and the cancels it asks for, escalated `GATE_DECISION_FAULT` when its books refuse the
 //! event (G3 8th audit A-1 F-A: not frozen); a frozen lot's working buys, and those of a lot whose
 //! books refused the latch, still stop — their cancel needs no book, only the venue's record of
 //! each order. Exits are untouched, and no block of new risk may stop one (property 13).

@@ -284,7 +284,7 @@
 //! they were before it; a fact's applied cursor moves past it; and every other
 //! lot proceeds — its decisions, protective ones first of all, come out of the
 //! same call. A decision its own books refused is an internal fault (G3 8th
-//! audit A-1 F-A, lead 10-19): escalated `DECISION_FAULT` on every decision it
+//! audit A-1 F-A, lead 10-19): escalated `GATE_DECISION_FAULT` on every decision it
 //! refuses, the decision dropped, the lot not frozen — its protection is never held by it.
 //! A fact the books could not take — the broker contradicting them — freezes
 //! the lot, escalated `LOT_CONTRADICTION` once, with the fact and the refusal
@@ -905,7 +905,7 @@ pub enum HoldReason {
     /// is dropped and the lot is not frozen: its next decisions, protective ones
     /// first, go on. Recorded on every decision it refuses (a repeating fault never ends
     /// its episode).
-    #[serde(rename = "DECISION_FAULT")]
+    #[serde(rename = "GATE_DECISION_FAULT")]
     DecisionFault,
     /// A planned add (`STRATEGY.md` §5-2 main entry or ladder leg) is new risk
     /// and the account or the instrument refuses new risk now: the kill
@@ -1104,7 +1104,7 @@ impl HoldReason {
             HoldReason::ReissueBackoff => "REISSUE_BACKOFF",
             HoldReason::ReconcileUnrepresentable => "RECONCILE_UNREPRESENTABLE",
             HoldReason::LotContradiction => "LOT_CONTRADICTION",
-            HoldReason::DecisionFault => "DECISION_FAULT",
+            HoldReason::DecisionFault => "GATE_DECISION_FAULT",
             HoldReason::NewRiskBlocked => "NEW_RISK_BLOCKED",
             HoldReason::CashShort => "CASH_SHORT",
             HoldReason::AddLive => "ADD_LIVE",
@@ -1540,7 +1540,7 @@ pub enum CancelReason {
     /// beside its sell (Toss — it would cancel them itself, unnamed): the system's working buys of
     /// the pair — ladder legs, the main entry, adds, an entry's remainder — are withdrawn first,
     /// named; a person's buys stay (the venue refuses the sale beside them).
-    #[serde(rename = "PART_SALE_WITHDRAWS_BUY")]
+    #[serde(rename = "LADDER_PART_SALE_WITHDRAWS_BUY")]
     PartSaleWithdrawsBuy,
 }
 
@@ -1607,7 +1607,7 @@ impl CancelReason {
             CancelReason::HumanTpNearStop => "HUMAN_TP_NEAR_STOP",
             CancelReason::Tp2NearStop => "TP2_NEAR_STOP",
             CancelReason::DayProfileWithdrawsLegs => "LADDER_DAY_PROFILE_WITHDRAWS_LEGS",
-            CancelReason::PartSaleWithdrawsBuy => "PART_SALE_WITHDRAWS_BUY",
+            CancelReason::PartSaleWithdrawsBuy => "LADDER_PART_SALE_WITHDRAWS_BUY",
         }
     }
 }
@@ -9739,7 +9739,7 @@ fn isolated(
 /// (module doc, "Contradictions"): when the lot's books refuse the decision,
 /// the lot, the lots it touched and the call's outputs, links and sequence
 /// are as they were before it ([`Checkpoint::decision`]), and it is escalated
-/// `DECISION_FAULT` under `cause`, on every decision it refuses, with `what` and
+/// `GATE_DECISION_FAULT` under `cause`, on every decision it refuses, with `what` and
 /// the refusal as detail — an internal fault, never a freeze (G3 8th audit A-1
 /// F-A, lead 10-19): the lot's next decisions, its protection first, go on.
 /// A refusal that is the caller's ([`ManageError::is_callers`]) refuses the
