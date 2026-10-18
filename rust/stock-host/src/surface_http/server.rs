@@ -10,6 +10,7 @@
 //! | `GET /api/v1/briefing` | `ui.briefing.v1` |
 //! | `GET /api/v1/sector-flow` | `ui.sector_flow.v1` |
 //! | `GET /api/v1/market-context` | `ui.market_context.v1` |
+//! | `GET /api/v1/macro-panel` | `ui.macro_panel.v1` — the briefing's macro panel: rates and the Treasury curve, USD/KRW and the Fed H.10 dollar and currencies, VIX · VKOSPI · the K200 put/call ratio, WTI · Brent, QQQ and the sector SPDRs, the KR industry indexes; each cell value, change, twenty-point line, source, as-of, cadence and age, the items with no allowed source listed in `omitted` — materialized each tick from the market-context reader, the atlas tree's D1 closes and the map sweep, `/ws/v1` topic `macro_panel` ([`super::macro_panel`], DESK-1018 C5) |
 //! | `GET /api/v1/calendar` | `ui.calendar.v1` |
 //! | `GET /api/v1/market-session` | `ui.market_session.v1` — both markets' session from the boot calendars, computed on request ([`super::market_session`]) |
 //! | `GET /api/v1/events` | `ui.event_radar.v1` |
@@ -37,6 +38,7 @@
 //! | `GET /api/v1/runtime/measure?market=KR\|US[&account=]` | `ui.runtime_measure.v1` — the §16 goal measurements (weekly return against the 10–30 % band, the largest winners' share, R by week and axis, the locked recalibration cells, the capacity record; [`super::runtime::measure`]), read on request (same `account=` rule) |
 //! | `GET /api/v1/runtime/scenario-board?market=KR\|US` | `ui.scenario_board.v1` — every open scenario and open lot of the market's Shadow deployments in one read: E/X/H/target, mark and distance, entry state, wait label and expiry for a scenario; average, X, the stop in force, zone and ladder for a lot (DESK-1018 C7, [`super::runtime::scenario_board`]) |
 //! | `GET /api/v1/runtime/portfolio-risk?market=KR\|US[&account=]` | `ui.portfolio_risk.v1` — the account's holdings as one book: sector exposure, portfolio beta and beta-adjusted exposure, pairwise correlation, and today's P&L per fill (the brokers' 일간 손익), read on request (same `account=` rule; [`super::runtime::portfolio_risk`], DESK-1018 C3) |
+//! | `GET /api/v1/runtime/alert-feed?market=KR\|US` | `ui.alert_feed.v1` — the desk alert centre: the market's state transitions of the last seven days derived from the runner's stores and the lake's filing lists (protective sells, holding events, candidate moves, interest filings), ×N folded and in four tiers, read on request and polled by the desk shell — no `/ws/v1` topic ([`super::runtime::alert_feed`], DESK-1018 C4) |
 //! | `GET /api/v1/runtime/paper?market=KR\|US&account=` | `ui.runtime_paper.v1` — a paper (모의투자) account's venue status, broker cash, unknown orders, reconcile divergence and contest conditions, read on request (blank `422`, unknown `404`; [`super::runtime::paper`]) |
 //! | `GET /api/v1/runtime/venue-compare?market=KR\|US&account=` | `ui.runtime_venue_compare.v1` — the market's Shadow account beside the named paper account, read on request (same `account=` rule) |
 //! | `GET /api/v1/runtime/live-book?account=` | `ui.runtime_live_book.v1` — one declared live account's book: holdings by lot (each lot's economic book and whether a person acted on an auto lot) beside Toss's position, the live execd's orders and fills beside Toss's row of each order (status, filled, commission, tax), its unresolved reconcile rows, the backup stops and their outcomes, the runner's realized and unrealized P&L at the declared fee schedule; agreement per holding and order, never one side picked, read on request ([`super::runtime::live_book`]) |
@@ -46,7 +48,8 @@
 //! | `GET /api/v1/runtime/gates?market=KR\|US` | `ui.runtime_gates.v1` — the runner's gate preview now: per waiting candidate, the refusing gate and the planner's condition, the sized request before arbitration, or why not previewed (desk <-> runner parity 5), read on request ([`super::runtime::gates`]) |
 //! | `GET /api/v1/runtime/observations?market=KR\|US[&days=N]` | `ui.runtime_observations.v1` — the runner's tick-only observations (`runner_observations.v1`: universe exclusions, add blocks, escalations, focus, skipped drafts, paper notes, floors), read on request ([`super::runtime::observations`]) |
 //! | `GET /api/v1/runtime/review/attribution?market=KR\|US\|ALL&period=TODAY\|WEEK\|MONTH\|ALL` | `ui.runtime_review_attribution.v1` (plan/UI.md §18.1), read on request |
-//! | `GET /api/v1/instrument?market=&symbol=[&section=]` · `/api/v1/instrument/chart?market=&symbol=[&tf=D1][&limit=]` · `/api/v1/instrument/quick?market=&symbol=` · `/api/v1/instrument/order-preview?market=&symbol=&account=&side=[&price=&qty=]` · `/api/v1/runtime/instrument?market=&symbol=` · N-PORT `/api/v1/instrument/fund-holders` · `/api/v1/instrument/fund` · `/api/v1/instrument/fund-overlap` · `/api/v1/atlas/fund-positioning` | plan/UI.md §19 종목분석, read on request ([`super::analysis`], [`super::analysis::nport`]) |
+//! | `GET /api/v1/instrument/flow-intraday?market=&symbol=` | `ui.instrument_flow_intraday.v1` — one instrument's intraday flow: KR foreign-broker and program net and the provisional estimate (`investor_intraday.v1`), 체결강도 and aggressor volume per minute (`trade_flow.v1`), the socket's large prints (`trade_prints_large.v1`), the ten-level depth change (`quotes.v3`); US the same where the market has the source (investor types not supported, FINRA short volume stopped); read on request, no `/ws/v1` topic — the desk polls it ([`super::analysis::flow_intraday`], DESK-1018 C6) |
+//! | `GET /api/v1/instrument?market=&symbol=[&section=]` · `/api/v1/instrument/chart?market=&symbol=[&tf=D1][&limit=]` · `/api/v1/instrument/quick?market=&symbol=` · `/api/v1/instrument/order-preview?market=&symbol=&account=&side=[&price=&qty=]` · `/api/v1/runtime/instrument?market=&symbol=` · `/api/v1/runtime/sell-slots?market=[&symbol=]` · N-PORT `/api/v1/instrument/fund-holders` · `/api/v1/instrument/fund` · `/api/v1/instrument/fund-overlap` · `/api/v1/atlas/fund-positioning` | plan/UI.md §19 종목분석, read on request ([`super::analysis`], [`super::analysis::nport`]) |
 //! | `GET /api/v1/atlas/map?market=KR\|US` | `ui.market_map.v1` (plan/UI.md §21) |
 //! | `GET /api/v1/atlas/intraday?market=KR\|US` | `ui.atlas_intraday.v1` — the map's intraday change from the collector's sweep (`docs/research/2026-10-12-briefing-split-atlas-memo.md` §10, [`atlas::intraday`]) |
 //! | `GET /api/v1/atlas/relations?market=&code=[&depth=1\|2]` | `ui.relationship_graph.v1`, built per request from the importer's atlas index; unknown instrument `404` |
@@ -152,6 +155,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/briefing", get(briefing_model))
         .route("/api/v1/sector-flow", get(sector_flow))
         .route("/api/v1/market-context", get(market_context))
+        .route("/api/v1/macro-panel", get(macro_panel))
+        .route(
+            "/api/v1/instrument/flow-intraday",
+            get(instrument_flow_intraday),
+        )
         .route("/api/v1/calendar", get(calendar))
         .route("/api/v1/events", get(events))
         .route("/api/v1/automation/summary", get(automation))
@@ -181,6 +189,7 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/runtime/scenario-board",
             get(runtime_scenario_board),
         )
+        .route("/api/v1/runtime/alert-feed", get(runtime_alert_feed))
         .route("/api/v1/runtime/paper", get(runtime_paper))
         .route("/api/v1/runtime/venue-compare", get(runtime_venue_compare))
         .route(
@@ -222,6 +231,7 @@ pub fn router(state: AppState) -> Router {
         .merge(super::outlook::routes())
         .merge(super::symbol_plan::routes())
         .merge(super::command::routes())
+        .merge(super::alert_mute::routes())
         .fallback(fallback)
         .layer(middleware::from_fn_with_state(reading, note_request))
         .layer(middleware::from_fn(loopback_host))
@@ -451,6 +461,31 @@ async fn sector_flow(State(state): State<AppState>, headers: HeaderMap) -> Respo
 
 async fn market_context(State(state): State<AppState>, headers: HeaderMap) -> Response {
     respond(&state.store.model(Model::MarketContext), &headers)
+}
+
+/// `ui.macro_panel.v1` ([`super::macro_panel`], DESK-1018 C5).
+async fn macro_panel(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    respond(&state.store.model(Model::MacroPanel), &headers)
+}
+
+/// `ui.instrument_flow_intraday.v1` ([`super::analysis::flow_intraday`], DESK-1018 C6).
+async fn instrument_flow_intraday(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    super::analysis::read_model(
+        state,
+        query,
+        headers,
+        super::envelope::SOURCE_KIND,
+        super::analysis::flow_intraday::FLOW_INTRADAY,
+        |store, pairs, now| {
+            let inst = super::analysis::instrument(last(pairs, "market"), last(pairs, "symbol"))?;
+            super::analysis::flow_intraday::read(store, &inst, now)
+        },
+    )
+    .await
 }
 
 async fn calendar(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -1296,6 +1331,22 @@ async fn runtime_portfolio_risk(
         |store, pairs, now| {
             runtime::portfolio_risk::read(store, last(pairs, "market"), last(pairs, "account"), now)
         },
+    )
+    .await
+}
+
+/// `ui.alert_feed.v1` ([`runtime::alert_feed`], DESK-1018 C4).
+async fn runtime_alert_feed(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    runtime_read_with(
+        state,
+        query,
+        headers,
+        runtime::alert_feed::ALERT_FEED,
+        |store, pairs, now| runtime::alert_feed::read(store, last(pairs, "market"), now),
     )
     .await
 }

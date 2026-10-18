@@ -713,18 +713,6 @@ DROP TABLE execution_broker_submits;
 ALTER TABLE execution_broker_submits_migrated RENAME TO execution_broker_submits;
 ";
 
-/// `ipc_session_state.channel` and `ipc_outbox.channel` admit `EXECUTION_LIVE`
-/// (generation 27, `plan/impl/STAGE-BOUNDARIES.md` §9-5): the runtime's second
-/// execution link, to the live accounts' execd.
-///
-/// SQLite cannot widen a CHECK in place, so both tables are rebuilt in the
-/// generation-27 shape (`migrations/ipc_runtime.sql`), every row copied as it
-/// is. [`migrate`] runs with `foreign_keys = OFF` and checks
-/// `PRAGMA foreign_key_check` before it commits: the outbox's foreign key names
-/// `ipc_session_state`, which is dropped and renamed into place under it. No
-/// trigger reads either table; the two indexes on `ipc_outbox` went with the
-/// old table and the step's DDL ([`super::IPC_RUNTIME_DDL`],
-/// [`super::IPC_RETENTION_DDL`]) creates them again.
 /// `migrations/runtime_control.sql` as generation 25 left it
 /// (`migrations/frozen/runtime_control_25.sql`): the 4 → 5 and 6 → 7 steps install the control
 /// schema of their day with it, so a file migrated up from them is generation 25's until the
@@ -741,7 +729,8 @@ const RUNTIME_CONTROL_25: &str = include_str!("../../migrations/frozen/runtime_c
 /// fails it: `candidate_supersession_names_the_successor_package` reads `package_record`, which
 /// a file migrated up from an older generation lacks until its open runs `registry.sql`, so it
 /// is dropped first and left to that open (`candidate_supersession.sql`, `CREATE … IF NOT
-/// EXISTS`) — re-created here it would fail the 26 → 27 step's renames the same way. The
+/// EXISTS`) — re-created here, the 26 → 27 step would only have to drop it again
+/// ([`RUNTIME_IPC_LIVE_26_TO_27`]). The
 /// table's own triggers and index went with it and come back in the step's next DDL
 /// ([`super::RUNTIME_CONTROL_DDL`]). The foreign key to `human_execution_handoffs` is checked
 /// before the commit ([`migrate`]).
@@ -766,7 +755,31 @@ DROP TABLE human_handoff_resolutions;
 ALTER TABLE human_handoff_resolutions_migrated RENAME TO human_handoff_resolutions;
 ";
 
+/// `ipc_session_state.channel` and `ipc_outbox.channel` admit `EXECUTION_LIVE`
+/// (generation 27, `plan/impl/STAGE-BOUNDARIES.md` §9-5): the runtime's second
+/// execution link, to the live accounts' execd.
+///
+/// SQLite cannot widen a CHECK in place, so both tables are rebuilt in the
+/// generation-27 shape (`migrations/ipc_runtime.sql`), every row copied as it
+/// is. [`migrate`] runs with `foreign_keys = OFF` and checks
+/// `PRAGMA foreign_key_check` before it commits: the outbox's foreign key names
+/// `ipc_session_state`, which is dropped and renamed into place under it. No
+/// trigger reads either table; the two indexes on `ipc_outbox` went with the
+/// old table and the step's DDL ([`super::IPC_RUNTIME_DDL`],
+/// [`super::IPC_RETENTION_DDL`]) creates them again.
+///
+/// The renames re-parse every trigger of the schema, so the step must not depend on a trigger
+/// whose table the file may lack. `candidate_supersession_names_the_successor_package` reads
+/// `package_record`, which no step creates (`registry.sql` is the open's, see
+/// [`RUNTIME_MIGRATIONS`]), yet the 16 → 17 and 21 → 22 steps create the trigger whether the
+/// table is there or not. The 25 → 26 step drops it, but this step does not lean on that: it
+/// drops it first itself (`IF EXISTS`, a no-op on the 25 → 27 path) and leaves it to the open
+/// (`candidate_supersession.sql`, `CREATE … IF NOT EXISTS`), as the 25 → 26 step does. It is the
+/// only trigger of `migrations/*.sql` naming a registry table (`git grep package_record`:
+/// `candidate_supersession.sql` alone), and nothing writes the file before an open's DDL has
+/// run.
 const RUNTIME_IPC_LIVE_26_TO_27: &str = "\
+DROP TRIGGER IF EXISTS candidate_supersession_names_the_successor_package;
 CREATE TABLE ipc_session_state_migrated (
   channel           TEXT NOT NULL PRIMARY KEY
                       CHECK (channel IN ('EXECUTION', 'EXECUTION_LIVE', 'TELEMETRY')),
@@ -1170,6 +1183,13 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
             super::IPC_RUNTIME_DDL,
             super::IPC_RETENTION_DDL,
         ],
+    },
+    // Additive: the runner's lists and their events start empty — no list is invented for the
+    // time before the generation; the runner's next display pass publishes them (FLOW-1018 §1-3).
+    Migration {
+        from: 27,
+        to: 28,
+        steps: &[super::RUNNER_CANDIDATE_LISTS_DDL],
     },
 ];
 

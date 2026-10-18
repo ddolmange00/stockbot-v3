@@ -37,6 +37,17 @@ impl Drop for Temp {
     }
 }
 
+/// Writes a credential file as the operator must: `env::load` refuses one whose mode is not
+/// 0600 on Unix (`read_private`), and `std::fs::write` leaves the umask's mode.
+fn write_private(path: &Path, contents: &str) {
+    std::fs::write(path, contents).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
 #[derive(Clone)]
 struct Scripted {
     fixture: Rc<Value>,
@@ -150,8 +161,8 @@ fn two_cycles_commit_the_python_rows_and_run_the_follow_up() {
     let temp = Temp::new("cycle");
     let env_file = temp.0.join("toss.env");
     let salt_file = temp.0.join("toss.salt");
-    std::fs::write(&env_file, "TOSS_CLIENT_ID=id\nTOSS_CLIENT_SECRET=secret\n").unwrap();
-    std::fs::write(&salt_file, format!("{}\n", f["salt"].as_str().unwrap())).unwrap();
+    write_private(&env_file, "TOSS_CLIENT_ID=id\nTOSS_CLIENT_SECRET=secret\n");
+    write_private(&salt_file, &format!("{}\n", f["salt"].as_str().unwrap()));
     let credentials = stock_broker_view::env::load(&env_file, &salt_file).unwrap();
     let repo = temp.0.join("repo");
     let paths = Paths {
@@ -339,22 +350,8 @@ fn a_failed_order_history_read_skips_the_flow_test_and_leaves_no_read_stamp() {
     let temp = Temp::new("history-fail");
     let env_file = temp.0.join("toss.env");
     let salt_file = temp.0.join("toss.salt");
-    std::fs::write(
-        &env_file,
-        "TOSS_CLIENT_ID=id
-TOSS_CLIENT_SECRET=secret
-",
-    )
-    .unwrap();
-    std::fs::write(
-        &salt_file,
-        format!(
-            "{}
-",
-            f["salt"].as_str().unwrap()
-        ),
-    )
-    .unwrap();
+    write_private(&env_file, "TOSS_CLIENT_ID=id\nTOSS_CLIENT_SECRET=secret\n");
+    write_private(&salt_file, &format!("{}\n", f["salt"].as_str().unwrap()));
     let credentials = stock_broker_view::env::load(&env_file, &salt_file).unwrap();
     let paths = Paths {
         repo_root: temp.0.join("repo"),

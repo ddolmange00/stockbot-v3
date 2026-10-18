@@ -16,7 +16,7 @@
 
 use stock_domain::numeric::Fixed;
 use stock_strategy::playbook::Playbook;
-use stock_strategy::playbook::score::{ScoreCard, score_in, table};
+use stock_strategy::playbook::score::{ScoreCard, score_combined, table};
 
 use super::{Cell, Ctx, Value, missing, undefined};
 use crate::anchors::Subject;
@@ -62,7 +62,14 @@ fn card_now(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Carded {
         .iter()
         .map(|(id, code, f_ppm)| (id.as_str(), *code, *f_ppm))
         .collect();
-    Ok(score_in(playbook, inputs.regime.ok(), &readings, &states))
+    // FLOW-1018 §1-3: `C` — the story of the playbook's context beside `P`.
+    let story = &inputs.story;
+    Ok(score_combined(
+        playbook,
+        inputs.regime.ok(),
+        (&readings, &states),
+        (&story.inputs, &story.states),
+    ))
 }
 
 /// The card's value `read` for `feature`; a playbook without a table has none.
@@ -131,7 +138,7 @@ mod tests {
     use stock_domain::numeric::Fixed;
     use stock_strategy::eval::{Column, Kleene};
     use stock_strategy::playbook::Playbook;
-    use stock_strategy::playbook::score::{score_in, table};
+    use stock_strategy::playbook::score::{score_combined, table};
 
     use super::super::fixtures::{DAY, bar, flat_days, lot, p};
     use crate::anchors::{ScoreInputs, SetupContext, Subject};
@@ -174,6 +181,7 @@ mod tests {
             regime: Err(("NO_REGIME", 1)),
             readings: Vec::new(),
             states: vec![(id.to_owned(), "TEST", 1_000_000)],
+            story: stock_strategy::playbook::story::StoryReadings::default(),
         };
         (inputs, id)
     }
@@ -225,8 +233,13 @@ mod tests {
     #[test]
     fn the_score_columns_read_the_card_of_the_candidates_playbook() {
         let (inputs, id) = first_row(Playbook::Pull);
-        let expected =
-            score_in(Playbook::Pull, None, &[], &[(id, "TEST", 1_000_000)]).expect("a card");
+        let expected = score_combined(
+            Playbook::Pull,
+            None,
+            (&[], &[(id, "TEST", 1_000_000)]),
+            (&[], &[]),
+        )
+        .expect("a card");
         let mut sources = Sources::default();
         for instrument in ["000001", "000002", "000003", "000004"] {
             sources.set_bars(
@@ -312,8 +325,13 @@ mod tests {
     #[test]
     fn an_unreadable_breakout_confirmation_keeps_the_pairs_card() {
         let (inputs, id) = first_row(Playbook::Brk);
-        let expected =
-            score_in(Playbook::Brk, None, &[], &[(id, "TEST", 1_000_000)]).expect("a card");
+        let expected = score_combined(
+            Playbook::Brk,
+            None,
+            (&[], &[(id, "TEST", 1_000_000)]),
+            (&[], &[]),
+        )
+        .expect("a card");
         let mut sources = Sources::default();
         sources.set_bars(MarketId::Kr, "000001", Timeframe::D1, flat_days(10, 9_800));
         let mut undetected = candidate("000001", BRK, Some(inputs.clone()));
@@ -339,8 +357,13 @@ mod tests {
     #[test]
     fn an_intraday_momentum_candidate_is_scored_on_pb_mom_without_an_anchor() {
         let (inputs, id) = first_row(Playbook::Mom);
-        let expected =
-            score_in(Playbook::Mom, None, &[], &[(id, "TEST", 1_000_000)]).expect("a card");
+        let expected = score_combined(
+            Playbook::Mom,
+            None,
+            (&[], &[(id, "TEST", 1_000_000)]),
+            (&[], &[]),
+        )
+        .expect("a card");
         let mut sources = Sources::default();
         for instrument in ["000001", "000002", "000003"] {
             sources.set_bars(

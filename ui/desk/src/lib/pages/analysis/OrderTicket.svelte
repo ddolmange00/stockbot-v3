@@ -1,31 +1,35 @@
 <script lang="ts">
   /**
-   * 주문 창(STAGE-BOUNDARIES §9-6 · P-15, 정민님 D6 B · D7 가 · D8 가) — 종목분석 위에 떠 있는 창. 머리를 잡고 옮기면 그 자리를 기억하고,
-   * 접으면 "주문 · 종목 · 미체결 n" 알약으로 줄어든다.
+   * 주문 창(STAGE-BOUNDARIES §9-6 · P-15 · DESK-1018 §3.1, 정민님 D6 B · D7 가 · D8 가) — 종목분석 위에 떠 있는 창. PC 는 머리를 잡고
+   * 옮기면 그 자리를 기억하고, 접으면 "주문 · 종목 · 미체결 n" 알약으로 줄어든다. 폰(≤ 760px)은 아래 시트(85vh, 손잡이를 위로 끌면
+   * 전체 · 아래로 끌면 접힘).
    *
-   * - 계좌 = 명령 표면의 주문 계좌(Shadow · 모의 KIS · 실거래 토스, 이 시장 것). 실거래 계좌는 켜기 상태를 실거래 집행이 적은 그대로 보이고,
-   *   꺼져 있으면 확정이 잠긴다(켜기는 자동매매 페이지).
+   * - 지정가만(T2.6, 정민님 2026-10-18 결정 8): 시장가 단추 · 최대 체결가(`market_ceiling`) 칸은 없다. 기본 가격 = 바로 체결되는 쪽의
+   *   실시간 최우선 호가(매수 = 매도 1호가, 매도 = 매수 1호가 — 사람이 고치기 전까지 한 번 채움), [−틱][+틱] · ↑↓(칸에 초점이 있을 때)
+   *   은 서버 호가 단위 표(`tick`)로만 옮긴다. 매수는 서버 추격 상한(`chase_limit` — 예전 시장가 매수의 최대 체결가)을 지정가로 고를 수 있다.
+   * - 수량 = 주 · 금액 · 가용 % 셋이 같은 미리보기로 이어진다. 숫자를 직접 치면 그 칸이 기준(% 는 풀림, 키움 4989), 슬라이더 · 눈금은
+   *   `qty_basis=CASH_PCT` 로 묻고 주 수 · 금액 · 수수료는 서버 답(`sizing`)을 그린다 — 화면은 수량 · 수수료를 계산하지 않는다. 금액 ·
+   *   % 주문은 기준과 그 값만 보내고 주 수는 서버 주문 문이 받는 순간 정한다(영수증 `sized`).
+   * - 지정가가 최우선 호가에서 서버 문턱([U] 3 % 또는 10틱)보다 멀면 서버가 `deviation.needs_confirm` 으로 말하고, 창은 확인 하나를 더
+   *   받는다(IBKR Precautionary). 문턱은 서버 상수 — 화면은 다시 견주지 않는다. 미리보기를 못 받으면 같은 확인을 받는다.
+   * - 계좌 = 명령 표면의 주문 계좌(Shadow · 모의 KIS · 실거래 토스, 이 시장 것). 실거래 계좌는 켜기 상태를 실거래 집행이 적은 그대로
+   *   보이고, 꺼져 있으면 확정이 잠긴다(켜기는 자동매매 페이지).
    * - 매수 = 신규 진입(손절선 필수 — 러너 시나리오의 손절 자리로 미리 채움), 매도 = 보유 로트의 줄이기 · 청산.
-   * - 지정가 · 손절 · 익절은 차트의 선과 함께 움직인다(D8 가 — 선을 끌면 칸이, 칸을 고치면 선이).
+   * - 지정가 · 손절 · 익절은 차트의 선과 함께 움직인다(D8 가 — 선을 끌면 칸이, 칸을 고치면 선이). 호가판의 가격을 누르면 지정가로.
    * - 확정: Shadow · 모의 = 버튼 한 번, 실거래 = 밀어서 확정 + 1억 원 이상(또는 금액을 화면이 모르는 주문)은 금액 한 번 더(D7 가).
-   * - 호가 단위 · 가격 제한폭 · 한 번 체결의 수수료 · 증권사 주문가능은 서버 미리보기(`ui.order_preview.v1` — 러너 · 사전 검사와 같은
-   *   계산) 값 그대로, 칸을 고칠 때마다(잠깐 멈춘 뒤) 다시 묻는다. 매도가능은 보유 로트마다의 수량(러너가 로트별로 줄인다). 토스 계좌의
-   *   증권사 한도는 아직 조회가 없어 그 칸만 "서버 값 대기".
-   * - 보낼 수 있나는 명령 표면의 계좌 줄(서버 `allowed`)만 본다. 보낸 뒤 영수증은 서버 phase 만 따른다.
-   * - 손절 올림(§9-3 STOP_RAISE, U8): 차트의 보유 손절선(그 로트에서 러너가 지키는 손절)을 끌면 올림 제안이 생긴다. 지금 손절 이하면
-   *   보내기 전에 그 까닭으로 막고(올리기만), 위험 축소라 낡은 revision 도 통과한다. 원래 선은 러너가 적용을 확인한 뒤 장부를 다시
-   *   읽을 때 옮겨진다(미리 옮기지 않는다). 서버가 이 명령을 내놓기 전에는 그 까닭과 함께 잠긴다.
-   * - 추가 매수(§9-3 ADD): 매수에서 보유 로트를 고르면 그 로트에 더 산다(대상 = 로트, revision = 로트 state_revision). 정민님 교정
-   *   (10-15): 평단 아래도 되고, 지정가가 그 로트의 손절(무효화선) 이하면 러너가 거부한다(BELOW_INVALIDATION) — 칸에서 이미 보이면 보내기
-   *   전에 말한다. 사람의 추가 매수는 그 로트의 위험 예산을 늘린다.
-   * - 미체결(§9-3, 리드 10-15): 고른 계좌 장부의 이 종목 주문 — 사람이 낸 진행 중 주문만 취소 · 정정(러너 판독 그대로,
-   *   WorkingOrders.svelte). 정정은 원주문 취소 뒤 새 주문이라 확정 전에 그 대가를 먼저 말한다.
+   * - 서버 거부 코드는 사유 레지스트리 말(용어집 `orderRefusal`)과 서버 문장으로 보인다.
+   * - 미리보기는 칸이 멈춘 뒤(250ms) 묻고, 한 번에 하나만 보낸다(응답 전 바뀐 칸은 마지막 것만 이어서) — UI.md §11 · DESK-1018 §2.2.
+   * - 매도 자리(`ui.sell_slot.v1`, T2.5): 걸린 매도 하나의 상태 · 그 주문 · 지켜보는 익절선과 그 사유 · 수량별 손절선 · 서버가 견준 매수
+   *   1호가(추정)를 서버 값 그대로. 매도 주문에는 서버 규칙 문장(`rule`)을 그대로 붙인다(화면이 규칙을 만들지 않는다).
+   * - 서버 값 대기(리드 10-18 — 칸은 보이고 코드 · 트랙은 툴팁): 위험 줄(손절까지 손실 · NAV % · R — v2 에 `risk` 없음) · 서버 기본 가격
+   *   (`default_price`). 계약 공백 목록에만: R 기준 수량(서버가 `RISK_R` 거부) · 매도 자리의 백업 손절 · 전환 기록.
+   * - 손절 올림(§9-3 STOP_RAISE, U8) · 익절선(TP_LINE) · 추가 매수(ADD) · 미체결 취소 · 정정(WorkingOrders.svelte)은 그대로.
    */
   import { onDestroy, untrack } from 'svelte';
   import { reasonText } from '../../blank';
   import { commandDesk } from '../../data/commands.svelte';
-  import { newCommandId, type OrderAccount } from '../../data/commands';
-  import { requestJson } from '../../data/http';
+  import { newCommandId, type OrderAccount, type ReceiptSized } from '../../data/commands';
+  import { requestJson, type RequestError } from '../../data/http';
   import { parseRuntimeAccount, type LotRow, type RuntimeAccountEnvelope } from '../../data/runtime';
   import { tabPath } from '../../nav';
   import { router } from '../../router.svelte';
@@ -35,14 +39,27 @@
   import ContractGap from '../../widgets/state/ContractGap.svelte';
   import { liveAccountsPath, parseLiveAccountsModel, type LiveAccountsEnvelope } from '../auto/live';
   import { accountPath } from '../auto/paper';
-  import { moneyText } from '../auto/view';
+  import { decimalText, moneyText } from '../auto/view';
   import { orderDraft } from './orderDraft.svelte';
   import WorkingOrders from './WorkingOrders.svelte';
   import LotOrigin from '../../shell/LotOrigin.svelte';
   import { LOT_ORIGIN_WORD } from '../../shell/lotOrigin';
   import { workingOrderOf, type WorkingOrder } from './workingOrders';
-  import { orderPreviewPath, parseOrderPreview, rateText, type OrderPreviewEnvelope } from './orderPreview';
-  import { kstStamp } from '../../format';
+  import {
+    STEP_MARKS_BP,
+    bpText,
+    deviationText,
+    rText,
+    orderPreviewPath,
+    parseOrderPreview,
+    rateText,
+    trimDecimal,
+    type OrderPreviewEnvelope,
+    type OrderPreviewQuery,
+    type SizingStep,
+  } from './orderPreview';
+  import { parseSellSlots, ppmText, sellSlotPath, tpReasonDetail, type SellSlotEnvelope } from '../../data/sellSlot';
+  import { ago, kstStamp } from '../../format';
   import { now } from '../../now.svelte';
   import {
     LANE_NOTE,
@@ -51,16 +68,24 @@
     VENUE_WORD,
     RESTING_SELL_NOTE,
     addRuleWhy,
+    amountOk as amountFormatOk,
+    reduceWhy,
+    rBpOf,
+    R_TEXT_WHY,
     bandWhy,
     entryRuleWhy,
     restingSellNote,
     fieldsOf,
     needsAmountConfirm,
+    priceOk,
+    sameDecimal,
+    tickDownFix,
+    tickStep,
     tifChoices,
     type HumanPlaybook,
     type Market,
   } from './orderTicket';
-  import { say } from '../../glossary';
+  import { say, term } from '../../glossary';
 
   /** 관리 방식의 이름 — 플레이북은 러너 플레이북 사전 그대로. */
   function playbookName(value: HumanPlaybook): string {
@@ -78,7 +103,7 @@
     symbol: string;
     name: string | null;
     instrumentIds: readonly string[];
-    /** 실시간 시세(수집기) — 시장가 미리보기의 가격(매수 = 매도 1호가, 매도 = 매수 1호가). */
+    /** 실시간 시세(수집기) — 지정가 기본값(매수 = 매도 1호가, 매도 = 매수 1호가)과 머리의 최우선 호가. */
     quote: { price: string | null; bid: string | null; ask: string | null } | null;
   } = $props();
 
@@ -87,9 +112,14 @@
   /** 실거래 집행은 30초마다 상태를 다시 쓴다. */
   const LIVE_MS = 30_000;
   const RECEIPTS = 5;
+  /** 칸이 멈춘 뒤 미리보기를 묻기까지(끌기 · 타자 중에는 묻지 않음). */
+  const PREVIEW_WAIT_MS = 250;
+  /** 칸이 그대로여도 미리보기를 다시 묻는 박자 — 호가 거리 · 가용 · 추격 상한은 움직인다. */
+  const PREVIEW_REFRESH_MS = 15_000;
 
   const shown = $derived(orderDraft.open && orderDraft.market === market && orderDraft.symbol === symbol);
   const title = $derived(name ?? symbol);
+  const sell = $derived(orderDraft.side === 'SELL');
 
   $effect(() => {
     if (!shown) return;
@@ -255,20 +285,179 @@
     });
   }
 
+  // ── 지정가 기본값 = 바로 체결되는 쪽 최우선 호가(사람이 고치기 전까지 한 번) ──
+  const bestFill = $derived(sell ? (quote?.bid ?? null) : (quote?.ask ?? null));
+  $effect(() => {
+    const best = bestFill;
+    if (!shown || !orderDraft.limitAuto || !best) return;
+    untrack(() => orderDraft.fillLimit(trimDecimal(best)));
+  });
+
   // ── 칸 → 서버 칸 ──
   const instrumentId = $derived(instrumentIds.length === 1 ? instrumentIds[0] : null);
   const idWhy = $derived(instrumentIds.length > 1 ? `러너 종목 id 가 둘 이상(${instrumentIds.join(' · ')}) — 어느 것으로 살지 정할 수 없어 신규 매수 대상이 아님` : null);
-  const draft = $derived(orderDraft.draft());
-  const tifs = $derived(acct ? tifChoices(acct.venue, market, orderDraft.type) : ['DAY' as const]);
+  const draftRaw = $derived(orderDraft.draft());
+  const rBp = $derived(orderDraft.basis === 'RISK_R' ? rBpOf(orderDraft.rText) : null);
+  const tifs = $derived(acct ? tifChoices(acct.venue, market) : ['DAY' as const]);
   $effect(() => {
     if (!tifs.includes(orderDraft.tif)) orderDraft.tif = 'DAY';
   });
-  const amountConfirmNeeded = $derived(acct ? needsAmountConfirm(acct.lane, draft) : false);
-  let amountOk = $state(false);
+
+  // ── 서버 미리보기(호가 단위 · 제한폭 · 수수료 · 증권사 현금 · 추격 상한 · 수량) — 칸이 멈춘 뒤, 한 번에 하나 ──
+  const previewQuery = $derived.by((): OrderPreviewQuery | null => {
+    const account = acct?.account_id;
+    if (!account) return null;
+    const limit = orderDraft.limit.trim();
+    const qty = orderDraft.qty.trim();
+    const entry = !sell && !orderDraft.add;
+    // 청산(전량)은 수량 칸이 없다 — 가용(그 로트의 매도 가능 수량)만 본다.
+    const exit = sell && orderDraft.sellAll;
+    return {
+      market,
+      symbol,
+      account,
+      side: orderDraft.side,
+      price: priceOk(limit) ? limit : null,
+      // 수량 기준은 기준마다 그 값 하나 — RISK_R 은 서버 위험 단위가 생기면 같은 자리에 더한다(QTY_BASES).
+      basis: exit ? null : orderDraft.basis,
+      qty: !exit && /^\d+$/.test(qty) && Number(qty) > 0 ? qty : null,
+      pct_bp: exit ? null : orderDraft.pctBp,
+      r_bp: exit || sell ? null : rBp,
+      amount: !exit && amountFormatOk(market, orderDraft.amount) ? orderDraft.amount.trim() : null,
+      position_id: sell ? (lot?.position_id ?? null) : null,
+      playbook: entry ? orderDraft.playbook : null,
+      stop_line: entry ? (priceOk(orderDraft.stop) ? orderDraft.stop.trim() : null) : adding && orderDraft.basis === 'RISK_R' ? (lot?.stop ?? null) : null,
+    };
+  });
+  const wantPath = $derived(previewQuery ? orderPreviewPath(previewQuery) : null);
+  /** 받은 미리보기와 그 질의 주소 — 주소가 지금 칸의 주소와 같을 때만 "지금 칸의 답"(fresh). */
+  let preview = $state.raw<{ path: string; env: OrderPreviewEnvelope } | null>(null);
+  let previewFail = $state.raw<{ path: string; error: RequestError } | null>(null);
+  let inFlight: string | null = null;
+  let queued: string | null = null;
+  let alive = true;
+  onDestroy(() => (alive = false));
+  function ask(path: string): void {
+    if (inFlight !== null) {
+      queued = path;
+      return;
+    }
+    inFlight = path;
+    void requestJson(path, { method: 'GET' }, parseOrderPreview).then((got) => {
+      inFlight = null;
+      if (!alive) return;
+      if (got.ok) {
+        preview = { path, env: got.value };
+        if (previewFail?.path === path) previewFail = null;
+      } else {
+        previewFail = { path, error: got.error };
+      }
+      const next = queued;
+      queued = null;
+      if (next !== null && next !== path) ask(next);
+    });
+  }
   $effect(() => {
-    // 칸이 바뀌면 금액 확인을 다시 받고, 끝난 앞 주문의 밀기 손잡이는 새 주문용으로 돌린다.
-    void [orderDraft.qty, orderDraft.limit, orderDraft.type, orderDraft.side, orderDraft.sellAll, acct?.account_id];
+    // 종목이 바뀌면 앞 종목의 답을 지운다.
+    void [market, symbol];
+    preview = null;
+    previewFail = null;
+  });
+  $effect(() => {
+    const path = wantPath;
+    if (!shown || !path) return;
+    const timer = setTimeout(() => ask(path), PREVIEW_WAIT_MS);
+    const again = setInterval(() => ask(path), PREVIEW_REFRESH_MS);
+    return () => {
+      clearTimeout(timer);
+      clearInterval(again);
+    };
+  });
+  /** 그릴 미리보기(고른 계좌의 것 — 지금 칸의 답이 아니면 흐리게). */
+  const pv = $derived(preview && preview.env.data.account_id === acct?.account_id ? preview.env.data : null);
+  const fresh = $derived(pv !== null && preview?.path === wantPath);
+  const failNow = $derived(previewFail !== null && previewFail.path === wantPath ? previewFail.error : null);
+  const sz = $derived(pv?.sizing ?? null);
+  /** 지금 칸에 대한 서버 수량 답 — 확인 · 금액 재확인 판단은 이것으로만. */
+  const szNow = $derived(fresh ? sz : null);
+
+  /** 서버로 보낼 칸 — R 기준이면 지금 칸에 대한 미리보기의 주 수(SHARES 로 나감). */
+  const draft = $derived(orderDraft.basis === 'RISK_R' ? { ...draftRaw, riskQty: szNow?.basis === 'RISK_R' ? szNow.qty : null } : draftRaw);
+
+  /** 서버 거부 코드 → 사유 레지스트리 말 + 서버 문장(모르는 코드는 서버 문장만). */
+  function refusalText(e: { code: string; message: string }): string {
+    const t = term('orderRefusal', e.code);
+    return t?.known && t.text !== e.message ? `${t.text} — ${e.message}` : e.message;
+  }
+
+  // ── 호가 한 칸(서버 tick 으로만) ──
+  /** 내리기의 출발점 — 구간 경계를 건넜으면 다음 답의 작은 단위로 고친다(`tickDownFix`). */
+  let stepDown: { price: string; size: string } | null = null;
+  // 호가 단위는 가격에만 달렸다 — 수량 칸을 바꾸는 중에도 같은 가격의 답이면 쓴다.
+  const tickNow = $derived(pv?.tick && pv.inputs.price && priceOk(orderDraft.limit) && sameDecimal(pv.inputs.price, orderDraft.limit) ? pv.tick : null);
+  function step(dir: 1 | -1): void {
+    const t = tickNow;
+    const p = orderDraft.limit.trim();
+    if (!t) return;
+    const next = tickStep(p, t, dir);
+    if (next === null) return;
+    stepDown = dir < 0 && t.aligned ? { price: p, size: t.size } : null;
+    orderDraft.setLimit(next);
+  }
+  $effect(() => {
+    const at = fresh && pv?.tick && pv.inputs.price ? { price: pv.inputs.price, tick: pv.tick } : null;
+    if (!at) return;
+    untrack(() => {
+      const from = stepDown;
+      stepDown = null;
+      const fix = from ? tickDownFix(from, at) : null;
+      if (fix) orderDraft.setLimit(fix);
+    });
+  });
+  function priceKey(e: KeyboardEvent): void {
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      step(e.key === 'ArrowUp' ? 1 : -1);
+    }
+  }
+
+  // ── 수량 세 칸(주 · 금액 · 가용 %) — 기준 칸은 사람 값, 나머지는 서버 답 ──
+  const qtyShown = $derived(orderDraft.basis === 'SHARES' ? orderDraft.qty : (sz?.qty ?? ''));
+  /** R 칸 — 기준이 R 이면 사람 값, 아니면 비움(R 은 서버가 다른 기준에서 거꾸로 내지 않는다). */
+  const rShown = $derived(orderDraft.basis === 'RISK_R' ? orderDraft.rText : '');
+  const amountShown = $derived(orderDraft.basis === 'AMOUNT' ? orderDraft.amount : trimDecimal((sell ? sz?.notional : sz?.cash_needed) ?? ''));
+  const pctShown = $derived(orderDraft.basis === 'CASH_PCT' ? (orderDraft.pctBp ?? 0) : (sz?.pct_bp_effective ?? 0));
+  const steps = $derived<SizingStep[]>(
+    sz?.steps ?? STEP_MARKS_BP.map((bp) => ({ pct_bp: bp, qty: null, qty_blank_reason: sz?.steps_blank_reason ?? null, cash_needed: null, cash_needed_blank_reason: null })),
+  );
+  /** 서버 가용(현금 · 주) 한 줄. */
+  function capacityText(c: { amount: string; unit: string }): string {
+    return c.unit === 'SHARES' ? `${decimalText(trimDecimal(c.amount))}주` : moneyText(trimDecimal(c.amount), c.unit);
+  }
+  /** 서버 금액(계좌 통화 — 가용의 단위, 없으면 수수료 칸의 통화). */
+  const ccy = $derived(sz?.capacity && sz.capacity.unit !== 'SHARES' ? sz.capacity.unit : (pv?.fee?.currency ?? null));
+  function money(v: string): string {
+    return moneyText(trimDecimal(v), ccy);
+  }
+  function sizedText(z: ReceiptSized): string {
+    const asked = z.basis === 'CASH_PCT' && z.pct_bp !== null ? `가용의 ${bpText(z.pct_bp)}` : z.amount !== null ? `금액 ${decimalText(trimDecimal(z.amount))}` : say('orderQtyBasis', z.basis, z.basis);
+    return `서버가 정한 수량 ${z.qty}주 — ${asked} · 지정가 ${trimDecimal(z.price)} · 가용 ${capacityText(z.capacity)}${z.cash_needed ? ` · 필요 현금 ${decimalText(trimDecimal(z.cash_needed))}` : ''} · ${kstStamp(z.sized_at, now.ms)}`;
+  }
+
+  // ── 확인 단계(금액 · 호가 거리) ──
+  const amountConfirmNeeded = $derived(acct ? needsAmountConfirm(acct.lane, draft, szNow?.notional ?? null) : false);
+  /** 서버가 호가 거리 확인을 요구하나 — 지금 칸의 답이 needs_confirm 이거나, 미리보기를 못 받아 서버가 확인하지 못함. */
+  // 서버 주문 문의 규칙(DESK_ORDER_CONFIRM_REQUIRED, 4e02a8961 레지스트리): 호가를 읽지 못해 거리를 잴 수 없는 지정가도 확인을 받는다.
+  const devNeeded = $derived(
+    szNow ? (szNow.deviation ? szNow.deviation.needs_confirm : priceOk(orderDraft.limit) && szNow.deviation_blank_reason !== null) : failNow !== null,
+  );
+  let amountOk = $state(false);
+  let devOk = $state(false);
+  $effect(() => {
+    // 칸이 바뀌면 확인을 다시 받고, 끝난 앞 주문의 밀기 손잡이는 새 주문용으로 돌린다.
+    void [orderDraft.qty, orderDraft.amount, orderDraft.pctBp, orderDraft.basis, orderDraft.limit, orderDraft.side, orderDraft.sellAll, acct?.account_id];
     amountOk = false;
+    devOk = false;
     untrack(() => {
       if (pending && (pending.refused || pending.receipt?.settled)) {
         pending = null;
@@ -276,37 +465,16 @@
       }
     });
   });
-  const built = $derived(acct ? fieldsOf(draft, acct.venue, instrumentId, amountConfirmNeeded && amountOk) : null);
-  // ── 서버 미리보기(호가 단위 · 가격 제한폭 · 수수료 · 증권사 현금) — 칸이 멈춘 뒤 한 번 ──
-  const PREVIEW_WAIT_MS = 300;
-  let preview = $state.raw<OrderPreviewEnvelope | null>(null);
-  let previewSeq = 0;
-  const previewPrice = $derived(
-    orderDraft.type === 'LIMIT' ? orderDraft.limit.trim() || null : orderDraft.side === 'BUY' ? (quote?.ask ?? null) : (quote?.bid ?? null),
-  );
-  $effect(() => {
-    const account = acct?.account_id;
-    const q = {
-      market,
-      symbol,
-      account: account ?? '',
-      side: orderDraft.side,
-      price: previewPrice,
-      qty: orderDraft.qty.trim() || null,
-      order_type: orderDraft.type,
-      playbook: orderDraft.side === 'BUY' && !orderDraft.add ? orderDraft.playbook : null,
-      stop_line: orderDraft.side === 'BUY' && orderDraft.add ? null : orderDraft.stop.trim() || null,
-    };
-    if (!shown || !account) return;
-    const mine = ++previewSeq;
-    const timer = setTimeout(() => {
-      void requestJson(orderPreviewPath(q), { method: 'GET' }, parseOrderPreview).then((got) => {
-        if (mine === previewSeq) preview = got.ok ? got.value : null;
-      });
-    }, PREVIEW_WAIT_MS);
-    return () => clearTimeout(timer);
+  // 호가 거리 확인은 사람이 체크했을 때만 주문에 싣는다(`confirm_deviation`, 스위치 SEND_CONFIRM_DEVIATION).
+  const built = $derived(acct ? fieldsOf(draft, acct.venue, instrumentId, amountConfirmNeeded && amountOk, devNeeded && devOk) : null);
+  /** 금액 재확인 글 — 서버 값(또는 사람이 적은 주 · 금액)으로만. */
+  const amountLine = $derived.by((): string => {
+    if (market !== 'KR') return '미장 주문은 원화 금액을 화면이 정하지 못해 한 번 더 확인';
+    if (orderDraft.basis === 'SHARES' && orderDraft.qty && orderDraft.limit) return `${orderDraft.qty}주 × ${orderDraft.limit}원 (1억 원 이상)`;
+    if (orderDraft.basis === 'AMOUNT' && orderDraft.amount) return `금액 ${decimalText(orderDraft.amount.trim())}원 (1억 원 이상)`;
+    if (szNow?.notional && szNow.qty) return `${szNow.qty}주 × ${orderDraft.limit}원 = ${money(szNow.notional)} (1억 원 이상 — 서버가 받는 순간 다시 정함)`;
+    return '금액을 서버가 아직 정하지 않은 주문 · 청산은 한 번 더 확인';
   });
-  const pv = $derived(preview?.data.account_id === acct?.account_id ? (preview?.data ?? null) : null);
 
   let sends = $state.raw<{ send: CommandSend; label: string; note: string | null }[]>([]);
   onDestroy(() => sends.forEach((s) => s.send.dispose()));
@@ -316,7 +484,7 @@
   let slideGen = $state(0);
   let reason = $state('');
 
-  /** 보낼 수 있나 — 서버 계좌 줄의 그 명령 칸 · 대상 · revision · 칸 · 사유 · 실거래 켜짐 · 금액 확인. 아니면 그 한 줄. */
+  /** 보낼 수 있나 — 서버 계좌 줄의 그 명령 칸 · 대상 · revision · 칸 · 미리보기 · 사유 · 실거래 켜짐 · 확인. 아니면 그 한 줄. */
   const gate = $derived.by((): { ok: boolean; why: string | null } => {
     const last = sends[0]?.send;
     if (last && last.fired && !last.refused && !last.receipt?.settled && last.unknown !== 'unavailable' && last.unknown !== 'absent') {
@@ -331,26 +499,30 @@
     if (!row) return { ok: false, why: acct.commands_blank_reason ?? '이 주문 명령을 지금 내놓지 않음' };
     if (!row.allowed) return { ok: false, why: reasonText(row.blank_reason) };
     if (acct.lane === 'LIVE' && !liveOn) return { ok: false, why: '실거래 꺼짐 — 자동매매 페이지에서 이 계좌를 켜야 보낸다' };
-    if ((orderDraft.side === 'SELL' || adding) && !lot) return { ok: false, why: '이 계좌에 이 종목의 보유 로트가 없음' };
+    if ((sell || adding) && !lot) return { ok: false, why: '이 계좌에 이 종목의 보유 로트가 없음' };
     if (orderDraft.side === 'BUY' && !adding && acct.revision === null) return { ok: false, why: `현재 revision 값 없음 — ${reasonText(acct.revision_blank_reason)}` };
+    const partWhy = sell ? reduceWhy(draft, lot?.qty ?? null) : null;
+    if (partWhy) return { ok: false, why: partWhy };
     const addWhy = addRuleWhy(draft, lot);
     if (addWhy) return { ok: false, why: addWhy };
     // 같은 종목 두 번째 진입도 보유 로트의 무효화선 위에서만(리드 10-15).
     const entryWhy = entryRuleWhy(draft, lots);
     if (entryWhy) return { ok: false, why: entryWhy };
-    const outside = bandWhy(orderDraft.type, orderDraft.limit, pv?.band ?? null);
+    const outside = bandWhy(orderDraft.limit, pv?.band ?? null);
     if (outside) return { ok: false, why: outside };
+    // 서버가 지금 칸으로 호가 거리 · 수량을 본 뒤에 보낸다(못 받으면 그 사유와 확인 하나로).
+    if (!fresh && !failNow) return { ok: false, why: '미리보기를 받는 중 — 서버가 호가 거리 · 수량을 본 뒤 보낸다' };
+    if (szNow && orderDraft.basis !== 'SHARES' && !(sell && orderDraft.sellAll) && szNow.qty === null) return { ok: false, why: reasonText(szNow.qty_blank_reason) };
+    if (devNeeded && !devOk) return { ok: false, why: '지정가를 한 번 더 확인한다 — 최우선 호가에서 멀다' };
     if (amountConfirmNeeded && !amountOk) return { ok: false, why: '금액을 한 번 더 확인한다' };
     if (reason.trim() === '') return { ok: false, why: '사유를 적는다(원장 옆 사유 기록에 남는다)' };
     if (!cmd.csrf_token) return { ok: false, why: reasonText(cmd.blank_reason) };
     return { ok: true, why: null };
   });
 
-
   function fire(): void {
     if (!gate.ok || !acct || !built?.ok || !cmd?.csrf_token) return;
     const token = cmd.csrf_token;
-    const sell = orderDraft.side === 'SELL';
     // 매도 · 추가 매수는 보유 로트가 대상(그 로트의 revision), 신규 매수는 계좌(SYSTEM, 계좌 제어 revision).
     const onLot = sell || adding ? lot : null;
     const target = onLot ? { kind: 'POSITION', id: onLot.position_id } : acct.target;
@@ -359,7 +531,8 @@
     const send = new CommandSend(newCommandId(cmd.limits.id_prefix, Date.now(), Math.random));
     const verb = sell ? (built.kind === 'EXIT' ? '청산' : '줄이기') : adding ? '추가 매수' : '매수';
     const note = restingSellNote(acct.lane, orderDraft) ? RESTING_SELL_NOTE : null;
-    sends = [{ send, label: `${verb} · ${acct.account_id}`, note }, ...sends].slice(0, RECEIPTS);
+    const viaR = orderDraft.basis === 'RISK_R' && built.fields.qty ? ` · R ${orderDraft.rText} 로 정한 ${built.fields.qty}주(주 수로 보냄)` : '';
+    sends = [{ send, label: `${verb} · ${acct.account_id}${viaR}`, note }, ...sends].slice(0, RECEIPTS);
     pending = send;
     void send.send(token, {
       command_id: send.commandId,
@@ -378,11 +551,13 @@
     return row?.approval === 'ON' ? ' · 켜짐' : row?.approval === 'OFF' ? ' · 꺼짐' : ' · 상태 대기';
   }
 
-  // ── 창 옮기기(머리를 잡고) ──
+  // ── 창 옮기기(PC — 머리를 잡고) · 아래 시트(폰 — 손잡이를 끌어 전체 · 접기) ──
+  const PHONE = '(max-width: 760px)';
+  const phone = (): boolean => typeof window !== 'undefined' && window.matchMedia(PHONE).matches;
   let box = $state<HTMLElement | null>(null);
   let grab: { dx: number; dy: number } | null = null;
   function down(e: PointerEvent): void {
-    if (!box || (e.target as HTMLElement).closest('button')) return;
+    if (!box || phone() || (e.target as HTMLElement).closest('button')) return;
     const r = box.getBoundingClientRect();
     grab = { dx: e.clientX - r.left, dy: e.clientY - r.top };
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -397,6 +572,32 @@
   function up(): void {
     grab = null;
   }
+  let sheetFull = $state(false);
+  let sheetGrab: { y: number } | null = null;
+  let sheetDragged = false;
+  function sheetDown(e: PointerEvent): void {
+    sheetGrab = { y: e.clientY };
+    sheetDragged = false;
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  }
+  function sheetUp(e: PointerEvent): void {
+    if (!sheetGrab) return;
+    const dy = e.clientY - sheetGrab.y;
+    sheetGrab = null;
+    if (Math.abs(dy) < 40) return;
+    sheetDragged = true;
+    if (dy < 0) sheetFull = true;
+    else if (sheetFull) sheetFull = false;
+    else orderDraft.folded = true;
+  }
+  function sheetTap(): void {
+    // 끌기 끝의 click 은 무시 — 손잡이를 누르기만 하면 전체 ↔ 85vh.
+    if (sheetDragged) {
+      sheetDragged = false;
+      return;
+    }
+    sheetFull = !sheetFull;
+  }
   // 기억한 자리(D6 B) — 그 뒤 창을 줄였으면 머리가 화면 밖에 남지 않게 안으로 당긴다(저장값은 그대로, 다음 끌기에 바뀐다).
   const where = $derived.by(() => {
     const p = orderDraft.pos;
@@ -405,7 +606,39 @@
     const y = Math.max(0, Math.min(p.y, window.innerHeight - 48));
     return `left:${x}px;top:${y}px`;
   });
-  const verb = $derived(orderDraft.side === 'BUY' ? (adding ? '추가 매수' : '매수') : orderDraft.sellAll ? '청산' : '매도');
+  const verb = $derived(orderDraft.side === 'BUY' ? (adding ? '추가 매수' : '매수') : orderDraft.sellAll ? '전부 매도(청산)' : '일부 매도');
+
+  // ── 매도 자리(ui.sell_slot.v1, T2.5) — 고른 계좌 · 이 종목의 걸린 매도 하나 · 익절선 · 손절선 ──
+  let slotEnv = $state.raw<SellSlotEnvelope | null>(null);
+  let slotFail = $state.raw<RequestError | null>(null);
+  let slotSeq = 0;
+  function loadSlots(): void {
+    const mine = ++slotSeq;
+    void requestJson(sellSlotPath(market, symbol), { method: 'GET' }, parseSellSlots).then((got) => {
+      if (mine !== slotSeq) return;
+      if (got.ok) {
+        slotEnv = got.value;
+        slotFail = null;
+      } else slotFail = got.error;
+    });
+  }
+  $effect(() => {
+    void [market, symbol];
+    if (!shown) return;
+    untrack(() => {
+      slotEnv = null;
+      slotFail = null;
+      loadSlots();
+    });
+    const timer = setInterval(loadSlots, BOOK_MS);
+    return () => clearInterval(timer);
+  });
+  // 보낸 주문의 영수증이 끝나면 매도 자리를 다시 읽는다(익절 주문이 거둬지고 사람 매도가 자리를 차지하는 것을 바로 보인다).
+  const lastSettled = $derived(sends[0]?.send.receipt?.settled === true);
+  $effect(() => {
+    if (lastSettled && shown) untrack(loadSlots);
+  });
+  const mySlots = $derived((slotEnv?.data.slots ?? []).filter((s) => s.account_id === acct?.account_id && ids.has(s.instrument_id)));
 </script>
 
 {#if shown}
@@ -414,7 +647,8 @@
       주문 · {title}{#if openOrders.length} · 미체결 {openOrders.length}{/if} ▴
     </button>
   {:else}
-    <section class="ticket" class:live={acct?.lane === 'LIVE'} style={where} bind:this={box} aria-label="주문 창 — {title}">
+    <section class="ticket" class:live={acct?.lane === 'LIVE'} class:full={sheetFull} style={where} bind:this={box} aria-label="주문 창 — {title}">
+      <button type="button" class="grip" aria-label={sheetFull ? '시트 줄이기 — 아래로 끌면 접힘' : '시트 전체로 — 위로 끌면 전체, 아래로 끌면 접힘'} onpointerdown={sheetDown} onpointerup={sheetUp} onpointercancel={() => (sheetGrab = null)} onclick={sheetTap}><i></i></button>
       <header role="group" aria-label="주문 창 머리 — 끌어서 옮김" onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up}>
         <span>주문 · <strong>{title}</strong></span>
         <span class="sp"></span>
@@ -448,7 +682,7 @@
             </div>
             {#if raiseGate.why}<p class="why">{raiseGate.why}</p>{:else if raiseGate.ok}{@const note = acct?.commands.find((c) => c.kind === 'STOP_RAISE')?.notice}{#if note}<p class="sub">{note}</p>{/if}{/if}
             {#if raiseSend}
-              {#if raiseSend.refused}<p class="why">보내지 않음 — {raiseSend.refused.message}</p>{/if}
+              {#if raiseSend.refused}<p class="why">보내지 않음 — {refusalText(raiseSend.refused)}</p>{/if}
               {#if raiseSend.unknown}<p class="why">결과 미확정 — 영수증 확인 {raiseSend.unknown === 'checking' ? '중' : '불가 — 명령 기록에서 다시 확인'}</p>{/if}
               {#if raiseSend.receipt}<CommandReceipt receipt={raiseSend.receipt} />{/if}
             {/if}
@@ -479,23 +713,23 @@
               <button type="button" class="tb" aria-disabled={!tpRetireGate.ok} onclick={() => fireTp(true)}>익절선 해제 — 러너가 더는 보지 않음</button>
             {/if}
             {#if tpSend}
-              {#if tpSend.refused}<p class="why">보내지 않음 — {tpSend.refused.message}</p>{/if}
+              {#if tpSend.refused}<p class="why">보내지 않음 — {refusalText(tpSend.refused)}</p>{/if}
               {#if tpSend.unknown}<p class="why">결과 미확정 — 영수증 확인 {tpSend.unknown === 'checking' ? '중' : '불가 — 명령 기록에서 다시 확인'}</p>{/if}
               {#if tpSend.receipt}<CommandReceipt receipt={tpSend.receipt} />{/if}
             {/if}
           </div>
         {/if}
 
-        <div class="segs">
-          <div class="seg2" role="group" aria-label="매수 · 매도">
-            <button type="button" class="buy" aria-pressed={orderDraft.side === 'BUY'} onclick={() => (orderDraft.side = 'BUY')}>매수</button>
-            <button type="button" class="sell" aria-pressed={orderDraft.side === 'SELL'} onclick={() => (orderDraft.side = 'SELL')}>매도</button>
-          </div>
-          <div class="seg2" role="group" aria-label="주문 방식">
-            <button type="button" aria-pressed={orderDraft.type === 'LIMIT'} onclick={() => (orderDraft.type = 'LIMIT')}>지정가</button>
-            <button type="button" aria-pressed={orderDraft.type === 'MARKET'} onclick={() => (orderDraft.type = 'MARKET')}>시장가</button>
-          </div>
+        <!-- 1. 머리 줄: 매수 · 매도와 실시간 최우선 호가(수집기). -->
+        <div class="seg2" role="group" aria-label="매수 · 매도">
+          <button type="button" class="buy" aria-pressed={orderDraft.side === 'BUY'} onclick={() => orderDraft.setSide('BUY')}>매수</button>
+          <button type="button" class="sell" aria-pressed={orderDraft.side === 'SELL'} onclick={() => orderDraft.setSide('SELL')}>매도</button>
         </div>
+        <p class="pr quote" aria-label="실시간 최우선 호가">
+          <span>매도 1호가 <b>{quote?.ask ? decimalText(trimDecimal(quote.ask)) : '—'}</b></span>
+          <span>매수 1호가 <b>{quote?.bid ? decimalText(trimDecimal(quote.bid)) : '—'}</b></span>
+        </p>
+        {#if !quote?.ask && !quote?.bid}<p class="sub">실시간 호가를 아직 받지 못함 — 호가판의 수집 상태를 본다(지정가는 마지막 가격으로 채움)</p>{/if}
 
         {#if orderDraft.side === 'BUY' && lots.length}
           <div class="seg2" role="group" aria-label="새 로트 · 추가 매수">
@@ -504,7 +738,7 @@
           </div>
         {/if}
 
-        {#if orderDraft.side === 'SELL' || adding}
+        {#if sell || adding}
           {#if lots.length}
             <label class="fld">
               보유 로트
@@ -519,21 +753,120 @@
                 <button type="button" class="tb" onclick={() => (orderDraft.tpMove = { position_id: cur.position_id, price: cur.tp_line ?? '' })}>{cur.tp_line ? '익절선 옮기기 · 해제' : '익절선 정하기'}</button>
               </p>
             {/if}
-            {#if orderDraft.side === 'SELL'}<label class="check"><input type="checkbox" bind:checked={orderDraft.sellAll} /> 전량(청산)</label>{/if}
+            {#if sell}
+              <!-- 리드 10-18(sell_slot 4e02a8961): 전부 매도 = 청산(EXIT, 수량 없음), 줄이기 = 일부만(주 · 금액 · 100 % 미만). 기본 없음. -->
+              <div class="seg2" role="group" aria-label="일부 · 전부 매도">
+                <button type="button" aria-pressed={!orderDraft.sellAll} onclick={() => (orderDraft.sellAll = false)}>일부 매도(줄이기)</button>
+                <button type="button" class="sell" aria-pressed={orderDraft.sellAll} onclick={() => (orderDraft.sellAll = true)}>전부 매도(청산)</button>
+              </div>
+            {/if}
           {:else}
             <p class="note">{book ? '이 계좌에 이 종목의 보유 로트가 없음' : '계좌 장부를 읽는 중'}</p>
           {/if}
         {/if}
 
-        <div class="row2">
-          {#if !(orderDraft.side === 'SELL' && orderDraft.sellAll)}
-            <label class="fld">수량(주)<input class="num" inputmode="numeric" bind:value={orderDraft.qty} /></label>
-          {/if}
-          <label class="fld">지정가<input class="num" inputmode="decimal" bind:value={orderDraft.limit} disabled={orderDraft.type !== 'LIMIT'} placeholder={orderDraft.type === 'LIMIT' ? '' : '시장가'} /></label>
+        <!-- 2. 가격: 지정가 하나 — 기본 = 바로 체결되는 쪽 최우선 호가, ± 는 서버 호가 단위. -->
+        <div class="price" role="group" aria-label="지정가">
+          <span class="lbl">지정가</span>
+          <button type="button" class="tk" aria-label="호가 한 칸 내리기" disabled={!tickNow} onclick={() => step(-1)}>−틱</button>
+          <input class="num" inputmode="decimal" aria-label="지정가" value={orderDraft.limit} oninput={(e) => orderDraft.setLimit(e.currentTarget.value)} onkeydown={priceKey} />
+          <button type="button" class="tk" aria-label="호가 한 칸 올리기" disabled={!tickNow} onclick={() => step(1)}>+틱</button>
         </div>
-        {#if adding}
-          <p class="sub">추가 매수 — 평단 아래도 되지만 그 로트의 손절(무효화선) 위에서만(러너 규칙). 손절 · 익절 · 관리 방식은 그 로트의 것 그대로이고, 사람의 추가 매수는 그 로트의 위험 예산을 늘린다</p>
-        {:else if orderDraft.side === 'BUY'}
+        <p class="sub" title="서버 기본 가격(ui.order_preview default_price · 쪽 · 원천 · 시각) — T2 가 미리보기에 더함. 그 전에는 수집기 실시간 최우선 호가로 채운다">기본 가격(서버) — 서버 값 대기</p>
+        <p class="sub">
+          <button type="button" class="tb" disabled={!bestFill} onclick={() => bestFill && orderDraft.setLimit(trimDecimal(bestFill))}>{sell ? '매수 1호가로' : '매도 1호가로'}</button>
+          {#if pv?.tick}
+            · 호가 단위 {decimalText(trimDecimal(pv.tick.size))}
+            {#if !pv.tick.aligned}
+              · 단위 밖 —
+              <button type="button" class="tb" onclick={() => pv?.tick && orderDraft.setLimit(trimDecimal(pv.tick.down))}>{decimalText(trimDecimal(pv.tick.down))}</button>
+              /
+              <button type="button" class="tb" onclick={() => pv?.tick && orderDraft.setLimit(trimDecimal(pv.tick.up))}>{decimalText(trimDecimal(pv.tick.up))}</button>
+            {/if}
+          {:else if pv}
+            · {reasonText(pv.tick_blank_reason)}
+          {/if}
+        </p>
+        {#if pv?.band}<p class="sub">오늘 제한폭 {decimalText(pv.band.lower)} ~ {decimalText(pv.band.upper)} · 기준가 {pv.band.reference}({pv.band.reference_date} 종가{pv.band.ex_day_actions ? ` · 오늘 기업행동 ${pv.band.ex_day_actions}건 반영` : ''})</p>{:else if pv && market === 'KR'}<p class="sub">제한폭 — {reasonText(pv.band_blank_reason)}</p>{/if}
+        {#if !sell && pv}
+          {@const cl = pv.chase_limit}
+          <!-- T2.6: 예전 시장가 매수의 최대 체결가 — 서버가 러너와 같은 함수 · 패키지로 낸 값을 지정가로 고를 수 있다. -->
+          <p class="pr"><span>추격 상한</span><b>{cl ? `≈ ${decimalText(trimDecimal(cl.price))}` : reasonText(pv.chase_limit_blank_reason)}</b></p>
+          {#if cl}
+            <p class="sub">
+              매도 1호가 {decimalText(trimDecimal(cl.basis.ask))} × (1 + {cl.cap_pct}%) 호가 단위 내림{cl.at_upper ? ' · 오늘 상한가에서 멈춤' : ''}{#if cl.basis.observed_at} · {kstStamp(cl.basis.observed_at, now.ms)}{/if} — 예전 시장가 매수가 나가던 최대 체결가, 고르면 이 지정가 그대로 나간다
+              <button type="button" class="tb" onclick={() => orderDraft.setLimit(trimDecimal(cl.price))}>이 가격으로</button>
+            </p>
+          {/if}
+        {/if}
+
+        <!-- 3. 수량: 주 · 금액 · 가용 % — 기준 칸만 사람 값, 나머지는 서버 답. -->
+        {#if !(sell && orderDraft.sellAll)}
+          <div class="qrow" class:r4={!sell} class:stale={!fresh}>
+            <label class="fld" class:on={orderDraft.basis === 'SHARES'}>주<input class="num" inputmode="numeric" value={qtyShown} placeholder={orderDraft.basis === 'SHARES' ? '' : '서버 답'} oninput={(e) => orderDraft.typeQty(e.currentTarget.value)} /></label>
+            <label class="fld" class:on={orderDraft.basis === 'AMOUNT'}>{sell ? '금액' : '금액(수수료 포함)'}<input class="num" inputmode="decimal" value={amountShown} placeholder={orderDraft.basis === 'AMOUNT' ? '' : '서버 답'} oninput={(e) => orderDraft.typeAmount(e.currentTarget.value)} /></label>
+            <div class="fld" class:on={orderDraft.basis === 'CASH_PCT'}>{sell ? '매도 가능 %' : '가용 현금 %'}<b class="pct">{pctShown ? bpText(pctShown) : '—'}</b></div>
+            {#if !sell}
+              <!-- RISK_R(f67950068): 매수만 — 손절선까지 손실이 R × 1R 이하인 정수 주를 서버가 정한다. -->
+              <label class="fld" class:on={orderDraft.basis === 'RISK_R'} title="손절선까지 손실이 R × 1R 이하인 정수 주 — 서버가 정함(주문은 그 주 수로 나감)">R<input class="num" inputmode="decimal" value={rShown} placeholder="예 0.5" oninput={(e) => orderDraft.typeR(e.currentTarget.value)} /></label>
+            {/if}
+          </div>
+          <input
+            class="slider"
+            type="range"
+            min="0"
+            max={sell ? 9900 : 10000}
+            step="100"
+            value={sell ? Math.min(pctShown, 9900) : pctShown}
+            aria-label={sell ? '매도 가능 수량의 몫' : '가용 현금의 몫'}
+            oninput={(e) => orderDraft.setPct(Number(e.currentTarget.value))}
+          />
+          <div class="steps" role="group" aria-label="비율 눈금">
+            {#each sell ? steps.filter((x) => x.pct_bp < 10000) : steps as s (s.pct_bp)}
+              <button type="button" aria-pressed={orderDraft.basis === 'CASH_PCT' && orderDraft.pctBp === s.pct_bp} title={s.qty === null ? reasonText(s.qty_blank_reason) : s.cash_needed ? `필요 현금 ${money(s.cash_needed)}` : null} onclick={() => orderDraft.setPct(s.pct_bp)}>
+                {bpText(s.pct_bp)}<small>{s.qty !== null ? `${decimalText(s.qty)}주` : '—'}</small>
+              </button>
+            {/each}
+            {#if sell}
+              <button type="button" class="all" title="전부 팔기는 청산 — 판단 순간의 로트 전부(수량을 보내지 않음)" onclick={() => (orderDraft.sellAll = true)}>전부<small>청산</small></button>
+            {/if}
+          </div>
+          {#if sz}
+            <p class="pr"><span>{sell ? '매도 가능' : '주문 가능 현금'}</span><b>{sz.capacity ? capacityText(sz.capacity) : reasonText(sz.capacity_blank_reason)}</b></p>
+            {#if sz.capacity}<p class="sub">{say('orderCapacitySource', sz.capacity.source, sz.capacity.source)}{#if sz.capacity.as_of} · {kstStamp(sz.capacity.as_of, now.ms)}{/if}</p>{/if}
+            {#if orderDraft.basis !== 'SHARES' && sz.qty === null && fresh}<p class="why">{reasonText(sz.qty_blank_reason)}</p>{/if}
+            {#if sz.qty === null && sz.min_amount && (orderDraft.basis !== 'SHARES' || !orderDraft.qty)}<p class="sub">1주 {sell ? '금액' : '필요 현금'} {money(sz.min_amount)}</p>{/if}
+            {#if orderDraft.basis === 'CASH_PCT' && sz.pct_bp_effective !== null && sz.pct_bp_effective !== orderDraft.pctBp}<p class="sub">실제 몫 {bpText(sz.pct_bp_effective)} — 정수 주로 내림</p>{/if}
+            {#if !sell && sz.cash_needed}<p class="pr"><span>필요 현금</span><b>{money(sz.cash_needed)}{sz.fee ? ` (수수료 ${money(sz.fee)})` : ''}</b></p>{/if}
+            {#if sell && sz.notional}<p class="pr"><span>매도 금액</span><b>{money(sz.notional)}</b></p>{/if}
+            {#each sz.limits_applied as l (l.code)}
+              <p class="pr" title={sz.limits_scope}><span>{say('orderLimitCap', l.code, l.code)}</span><b>{decimalText(l.qty_cap)}주까지</b></p>
+            {/each}
+            {#if sz.limits_applied.length}<p class="sub">{sz.limits_scope}</p>{/if}
+          {/if}
+        {:else if lot}
+          <p class="pr"><span>전부 매도(청산)</span><b>판단 순간의 로트 전부 · 지금 {lot.qty}주</b></p>
+          <p class="sub">{slotEnv?.data.sell_all ?? '청산은 러너가 명령을 판단하는 순간의 로트 수량 전부를 판다(수량을 보내지 않음)'}</p>
+          {#if sz?.capacity}<p class="sub">매도 가능 {capacityText(sz.capacity)} · {say('orderCapacitySource', sz.capacity.source, sz.capacity.source)}</p>{/if}
+        {/if}
+
+        <!-- 4. 호가 거리(서버 판정) — 문턱을 넘으면 확인 하나 더. -->
+        {#if szNow?.deviation}
+          {@const d = szNow.deviation}
+          <p class="pr" class:warn={d.needs_confirm}><span>호가와 거리</span><b>{deviationText(d)}</b></p>
+        {:else if szNow && priceOk(orderDraft.limit)}
+          <p class="sub">호가와 거리 — {reasonText(szNow.deviation_blank_reason)}</p>
+        {:else if failNow}
+          <p class="why">미리보기 거부 — {refusalText(failNow)}</p>
+        {/if}
+        {#if devNeeded}
+          <label class="check warn"
+            ><input type="checkbox" bind:checked={devOk} />
+            {#if szNow?.deviation}지정가 확인 — 최우선 호가에서 서버 문턱({bpText(szNow.deviation.confirm_at.bp)} 또는 {szNow.deviation.confirm_at.ticks}틱) 넘게 떨어짐{:else if szNow}지정가 확인 — 호가를 읽지 못해 서버가 거리를 재지 못함{:else}지정가 확인 — 미리보기를 받지 못해 서버가 호가와의 거리를 보지 못함{/if}</label
+          >
+        {/if}
+
+        {#if orderDraft.side === 'BUY' && !adding}
           <div class="row2">
             <label class="fld">손절선<em>필수</em><input class="num" inputmode="decimal" bind:value={orderDraft.stop} /></label>
             <label class="fld">익절선<input class="num" inputmode="decimal" bind:value={orderDraft.tp} placeholder="없음" /></label>
@@ -547,7 +880,112 @@
               </label>
             {/each}
           </fieldset>
+        {:else if adding}
+          <p class="sub">추가 매수 — 평단 아래도 되지만 그 로트의 손절(무효화선) 위에서만(러너 규칙). 손절 · 익절 · 관리 방식은 그 로트의 것 그대로이고, 사람의 추가 매수는 그 로트의 위험 예산을 늘린다</p>
         {/if}
+        {#if !sell && orderDraft.basis === 'RISK_R'}
+          <!-- 5. R 기준 — 서버 sizing.risk_r 그대로(1R · NAV 와 그 시각 · 손절까지 손실). 주문은 서버가 정한 주 수를 SHARES 로. -->
+          <div class="rbox" class:stale={!fresh} aria-label="R 기준 수량">
+            {#if rBp === null}
+              <p class="why">{R_TEXT_WHY}</p>
+            {:else if sz?.risk_r}
+              {@const rr = sz.risk_r}
+              <p class="pr" title={rr.r_unit?.rate.basis_text ?? null}>
+                <span>1R {rr.r_unit?.rate.basis_label ?? ''}</span><b>{rr.r_unit ? `${money(rr.r_unit.amount)} = NAV × ${rr.r_unit.rate.rate_bp !== null ? bpText(rr.r_unit.rate.rate_bp) : '비율'}` : reasonText(rr.r_unit_blank_reason)}</b>
+              </p>
+              {#if rr.r_unit}<p class="sub">{rr.r_unit.package}{rr.r_unit.rate.policy_name ? ` · ${rr.r_unit.rate.policy_name}` : ''} — 패키지 기준 비율(등급 단계 · 섹터 역할 미적용), 이 진입의 실제 위험이 아님</p>{/if}
+              <p class="pr"><span>NAV(러너 자본 기준)</span><b>{rr.nav ? money(rr.nav.amount) : reasonText(rr.nav_blank_reason)}</b></p>
+              {#if rr.nav}<p class="sub" class:warn={!rr.nav.as_of}>{rr.nav.as_of ? `${kstStamp(rr.nav.as_of, now.ms)} 게시 · ${ago(rr.nav.as_of, now.ms)} — 유효 기간 없음(나이 그대로)` : '게시 시각 없음'}{rr.nav.at_cost ? ` · 원가로 센 보유 ${rr.nav.at_cost}건` : ''}</p>{/if}
+              <p class="pr"><span>R {rr.r_multiple} → 손실 한도</span><b>{rr.loss_budget ? money(rr.loss_budget) : reasonText(rr.loss_budget_blank_reason)}</b></p>
+              <p class="pr"><span>손절선 {rr.stop_line ? decimalText(trimDecimal(rr.stop_line)) : '—'} · 1주당</span><b>{rr.stop_distance ? money(rr.stop_distance) : reasonText(rr.stop_distance_blank_reason ?? rr.stop_line_blank_reason)}</b></p>
+              <p class="pr" title={rr.formula}>
+                <span>이 수량의 손절까지 손실</span><b>{rr.loss_at_stop ? `${money(rr.loss_at_stop)}${rr.loss_at_stop_r_bp !== null ? ` · ${rText(rr.loss_at_stop_r_bp)}` : ''}${rr.loss_at_stop_nav_bp !== null ? ` · NAV ${bpText(rr.loss_at_stop_nav_bp)}` : ''}` : reasonText(rr.loss_at_stop_blank_reason)}</b>
+              </p>
+              {#if !rr.fee_in_loss}<p class="sub">손실에 수수료 · 세금 미포함</p>{/if}
+              {#if sz.qty}<p class="sub warn">주문은 {decimalText(sz.qty)}주(주 수)로 나감 — 서버 주문 문은 R 기준을 받지 않아 미리보기가 R 로 정한 주 수를 보낸다</p>{/if}
+            {:else if sz && fresh}
+              <p class="why">{reasonText(sz.risk_r_blank_reason ?? sz.qty_blank_reason)}</p>
+            {/if}
+            {#if adding}<p class="sub">손절선 = 이 로트의 지금 손절 {lot?.stop ?? '(장부에 없음 — 서버가 손절선 없음으로 거부)'}</p>{:else if !orderDraft.stop.trim()}<p class="sub">손절선 칸을 적으면 R 로 수량을 정한다</p>{/if}
+          </div>
+        {:else if orderDraft.side === 'BUY' && !adding && orderDraft.stop.trim()}
+          <!-- 위험 줄 — 다른 기준에는 서버 risk 칸이 아직 없다(화면은 손실을 계산하지 않는다). 리드 10-18: 칸은 "서버 값 대기", 코드 · 트랙은 툴팁. -->
+          <p class="pr" title="ui.order_preview.v2 risk(손절까지 손실 · NAV % · R) — T2 가 미리보기에 더함(지금은 R 기준 수량일 때만 sizing.risk_r)"><span>손절까지 손실 · NAV · R</span><b>서버 값 대기</b></p>
+          <ContractGap field="주문 창 · 위험 줄(손절까지 손실 ₩ · NAV % · R) — R 밖의 기준" reason="ui.order_preview.v2 에 risk 칸 없음 — RISK_R 일 때만 sizing.risk_r(DESK-1018 §4.1 C1 risk)" />
+        {/if}
+        {#if adding}
+          <p class="pr" title="ui.order_preview.v2 risk.lot_budget — T2 가 미리보기에 더함"><span>위험 예산 지금 → 이 주문 뒤</span><b>서버 값 대기</b></p>
+          <ContractGap field="주문 창 · 추가 매수의 위험 예산 ₩A → ₩B" reason="ui.order_preview.v2 에 risk.lot_budget 없음 — T3(DESK-1018 §4.1 C1)" />
+        {/if}
+
+        <!-- 6. 보유 묶음 · 매도 자리(ui.sell_slot.v1, T2.5) — 서버가 보낸 상태 · 주문 · 익절선 · 손절선 · 매수 1호가 그대로. -->
+        {#if lots.length || mySlots.length}
+          <div class="held" aria-label="보유 묶음 · 매도 자리">
+            {#each lots as l (l.position_id)}
+              <p class="pr"><span>보유 {l.qty}주 · 평단 {l.avg_price}</span><b>{l.origin && LOT_ORIGIN_WORD[l.origin] ? LOT_ORIGIN_WORD[l.origin] : ''}</b></p>
+            {/each}
+            {#each mySlots as sl (sl.instrument_id)}
+              <p class="pr" class:warn={sl.state === 'EXITING' || sl.state === 'SWITCHING'} title={slotEnv?.data.rule ?? null}>
+                <span>걸린 매도(한 번에 하나)</span><b>{say('sellSlotState', sl.state, sl.state)}</b>
+              </p>
+              {#if sl.order}
+                {@const o = sl.order}
+                <p class="sub">
+                  {say('sellSlotOrderKind', o.kind, o.kind)} · {o.order_type === 'LIMIT' ? `지정가 ${o.price ? decimalText(trimDecimal(o.price)) : reasonText(o.price_blank_reason)}` : `시장가 — ${reasonText(o.price_blank_reason)}`} × {decimalText(trimDecimal(o.qty))}주{o.filled !== '0' ? ` (체결 ${decimalText(trimDecimal(o.filled))}주)` : ''} · {say('sellSlotVenueState', o.venue_state, o.venue_state)}{sl.orders_open > 1 ? ` · 우리 매도 미종료 ${sl.orders_open}건` : ''}
+                </p>
+              {:else}
+                <p class="sub">{reasonText(sl.order_blank_reason)}</p>
+              {/if}
+              {#each sl.take_profits as tp (`${tp.position_id}:${tp.kind}`)}
+                {@const detail = tpReasonDetail(tp.reason)}
+                <p class="pr" class:warn={tp.reason.code === 'DESK_TP_NEAR_STOP'}>
+                  <span>{say('sellSlotTpKind', tp.kind, tp.kind)} {decimalText(trimDecimal(tp.line))} × {decimalText(trimDecimal(tp.qty_on_touch))}주</span><b>{say('sellSlotTpStatus', tp.status, tp.status)}</b>
+                </p>
+                <p class="sub" title={`거는 구간 기준 — ${say('sellSlotBandBasis', tp.band.basis, tp.band.basis)} · TP_ARM ${ppmText(tp.band.tp_arm_atr_ppm)} × ATR · NEAR_STOP_DISARM ${ppmText(tp.band.near_stop_disarm_atr_ppm)} × ATR [U]`}>
+                  {term('sellSlotReason', tp.reason.code)?.text ?? tp.reason.code}{detail ? ` — ${detail}` : ''}
+                </p>
+                <p class="sub">
+                  거는 구간 {decimalText(trimDecimal(tp.band.rest_from))} 이상 · 손절선 가까움 {tp.band.near_stop ? `${decimalText(trimDecimal(tp.band.near_stop))} 이하에서 거둠` : reasonText(tp.band.near_stop_blank_reason)} · {say('sellSlotBandBasis', tp.band.basis, tp.band.basis)}{tp.band.atr ? ` (ATR ${decimalText(trimDecimal(tp.band.atr))})` : ''}
+                </p>
+              {:else}
+                <p class="pr"><span>익절선</span><b>{sl.take_profits_blank_reason ? reasonText(sl.take_profits_blank_reason) : '지켜보는 익절선 없음'}</b></p>
+              {/each}
+              {#each sl.stops as st (`${st.position_id}:${st.kind}`)}
+                <p class="pr">
+                  <span>{say('sellSlotStopKind', st.kind, st.kind)} {decimalText(trimDecimal(st.price))} × {decimalText(trimDecimal(st.qty))}주</span><b>{st.near_stop ? `가까움 ${decimalText(trimDecimal(st.near_stop))}` : '가까움 구간 없음'}</b>
+                </p>
+                {#if !st.near_stop}<p class="sub">{reasonText(st.near_stop_blank_reason)}</p>{/if}
+              {/each}
+              <p class="pr">
+                <span>매수 1호가(서버가 견준 값)</span><b>{sl.bid ? `${decimalText(trimDecimal(sl.bid.price))} · 추정` : '—'}</b>
+              </p>
+              <p class="sub">{sl.bid ? `${sl.bid.observed_at ? kstStamp(sl.bid.observed_at, now.ms) : '시각 없음'} — 러너는 자기 판단 회차의 매수 1호가로 다시 견준다` : reasonText(sl.bid_blank_reason)}</p>
+            {/each}
+            {#if slotEnv && mySlots.length === 0 && lots.length}
+              <p class="sub">매도 자리 — {slotEnv.data.slots_blank_reason ?? reasonText(slotEnv.data.runtime_source.blank_reason, slotEnv.data.runtime_source.status)}</p>
+            {:else if slotFail && lots.length}
+              <p class="why">매도 자리를 읽지 못함 — {refusalText(slotFail)}</p>
+            {:else if !slotEnv && lots.length}
+              <p class="sub">매도 자리를 읽는 중</p>
+            {/if}
+            {#if sell && slotEnv}
+              {@const said = mySlots.filter((x) => x.person_sell !== null)}
+              <!-- 이 매도가 자리에 하는 일 — 서버가 자리 상태마다 정한 문장(person_sell, ccac2dc9f) 그대로. 그 전 서버는 규칙 문장. -->
+
+              {#each said as sl (sl.instrument_id)}
+                <p class="pr warn" title={sl.person_sell?.code ? `거치는 보류 ${sl.person_sell.code} · 효과 ${sl.person_sell.effect}` : `효과 ${sl.person_sell?.effect ?? ''} · ${reasonText(sl.person_sell?.code_blank_reason)}`}>
+                  <span>이 매도가 하는 일</span><b class="txt">{sl.person_sell?.text}</b>
+                </p>
+              {:else}
+                <p class="sub warn">이 매도도 같은 자리 — {slotEnv.data.rule}</p>
+              {/each}
+              {#if slotEnv.data.sell_all && !orderDraft.sellAll}<p class="sub">{slotEnv.data.sell_all}</p>{/if}
+            {/if}
+          </div>
+          <ContractGap field="주문 창 · 매도 자리의 백업 손절(backup_stop)" reason="ui.sell_slot.v1 에 backup_stop 없음 — DESK-1018 §4.2 C2, T2.5 후속" />
+          <ContractGap field="주문 창 · 매도 자리 전환 기록(history)" reason="ui.sell_slot.v1 에 history 없음 — DESK-1018 §4.2 C2, T2.5 후속" />
+        {/if}
+
         <label class="fld">
           체결 조건
           <select bind:value={orderDraft.tif}>
@@ -555,13 +993,8 @@
           </select>
         </label>
 
-        <div class="prev" aria-label="미리보기">
-          {#if pv && orderDraft.side === 'BUY' && orderDraft.type === 'MARKET'}
-            {@const mc = pv.market_ceiling}
-            <!-- §9-3 H2 ②: 시장가 매수는 최대 체결가가 있는 지정가로 나간다 — 서버가 러너와 같은 함수로 낸 추정. -->
-            <p class="pr"><span>주문 방식</span><b>{mc ? `시장가 (최대 체결가 ≈ ${mc.ceiling}, +${mc.cap_pct}%${mc.at_upper ? ' · 상한가에서 멈춤' : ''})` : `시장가 — ${reasonText(pv.market_ceiling_blank_reason)}`}</b></p>
-            {#if mc}<p class="sub">매도 1호가 {mc.basis.ask}{#if mc.basis.observed_at} · {kstStamp(mc.basis.observed_at, now.ms)}{/if} 기준 추정 — 러너가 주문을 낼 때 그때의 매도 1호가로 다시 정하고, 넘는 수량은 그 가격에 걸려 남는다(취소 · 정정 가능)</p>{/if}
-          {/if}
+        <!-- 7. 미리보기 줄 — 서버 값 그대로. -->
+        <div class="prev" class:stale={!fresh} aria-label="미리보기">
           {#if pv && orderDraft.side === 'BUY' && !adding && orderDraft.playbook !== 'none'}
             {@const pz = pv.playbook_zone}
             <!-- §9-3 X3: 플레이북 진입의 무효선 X — 러너가 게시한 합류 띠로 러너와 같은 함수가 낸 추정. -->
@@ -569,18 +1002,15 @@
               <span>무효선 X</span>
               <b>{pz ? `≈ ${pz.x}${pz.below_entry === false ? ' — 진입가 이상이라 러너가 거부함' : ''}` : reasonText(pv.playbook_zone_blank_reason)}</b>
             </p>
-            {#if pz}<p class="sub">존 {pz.zone.lo}–{pz.zone.hi} · {pz.zone.holds_price ? '가격을 품은 띠' : '가격 아래 지지 띠'}{#if pz.observed_at} · {kstStamp(pz.observed_at, now.ms)} 관측{/if}{#if pz.entry} · 진입가 {pz.entry.price}{pz.entry.kind === 'MARKET_CEILING' ? '(최대 체결가 추정)' : ''}{/if} 기준 추정 — 러너가 판단 회차에 자기 보기로 다시 정한다</p>{/if}
+            {#if pz}<p class="sub">존 {pz.zone.lo}–{pz.zone.hi} · {pz.zone.holds_price ? '가격을 품은 띠' : '가격 아래 지지 띠'}{#if pz.observed_at} · {kstStamp(pz.observed_at, now.ms)} 관측{/if}{#if pz.entry} · 진입가 {pz.entry.price}{/if} 기준 추정 — 러너가 판단 회차에 자기 보기로 다시 정한다</p>{/if}
           {/if}
           {#if pv}
-            <p class="pr"><span>호가 단위</span><b>{pv.tick ? `${pv.tick.size}${pv.tick.aligned ? '' : ` · 단위 밖(${pv.tick.down} / ${pv.tick.up})`}` : reasonText(pv.tick_blank_reason)}</b></p>
-            <p class="pr"><span>가격 제한폭</span><b>{pv.band ? `${pv.band.lower} ~ ${pv.band.upper}` : reasonText(pv.band_blank_reason)}</b></p>
-            {#if pv.band}<p class="sub">기준가 {pv.band.reference}({pv.band.reference_date} 종가{pv.band.ex_day_actions ? ` · 오늘 기업행동 ${pv.band.ex_day_actions}건 반영` : ''})</p>{/if}
-            <p class="pr"><span>수수료 · 세금(한 번 체결)</span><b>{pv.fee ? moneyText(pv.fee.amount, pv.fee.currency) : reasonText(pv.fee_blank_reason)}</b></p>
+            <p class="pr"><span>수수료 · 세금(한 번 체결)</span><b>{pv.fee ? moneyText(trimDecimal(pv.fee.amount), pv.fee.currency) : reasonText(pv.fee_blank_reason)}</b></p>
             {#if pv.lane !== 'SHADOW'}<p class="pr"><span>증권사 주문가능</span><b>{pv.broker_cash?.orderable_cash ? moneyText(pv.broker_cash.orderable_cash, pv.broker_cash.currency) : reasonText(pv.broker_cash_blank_reason)}</b></p>{/if}
             {#if pv.lane === 'LIVE'}
               {@const bl = pv.broker_limits}
               {#if bl}
-                {#if orderDraft.side === 'SELL'}<p class="pr"><span>증권사 판매가능</span><b>{bl.sellable_quantity !== null ? `${bl.sellable_quantity}주` : reasonText(bl.sellable_quantity_blank_reason)}</b></p>{/if}
+                {#if sell}<p class="pr"><span>증권사 판매가능</span><b>{bl.sellable_quantity !== null ? `${bl.sellable_quantity}주` : reasonText(bl.sellable_quantity_blank_reason)}</b></p>{/if}
                 <p class="pr"><span>증권사 상하한가</span><b>{bl.price_limit ? `${bl.price_limit.lower ?? '—'} ~ ${bl.price_limit.upper ?? '—'}` : reasonText(bl.price_limit_blank_reason)}</b></p>
                 <p class="pr"><span>증권사 수수료율</span><b>{bl.commission_rate !== null ? rateText(bl.commission_rate) : reasonText(bl.commission_rate_blank_reason)}</b></p>
                 <p class="sub" class:warn={bl.stale}>{bl.basis}{bl.observed_at ? ` · ${kstStamp(bl.observed_at, now.ms)} 읽음` : ''}{bl.stale ? ' · 15분 넘게 지난 값' : ''}</p>
@@ -588,20 +1018,20 @@
                 <p class="pr"><span>증권사 한도</span><b>{reasonText(pv.broker_limits_blank_reason)}</b></p>
               {/if}
             {/if}
-          {:else}
+            {#if !fresh && !failNow}<p class="sub">지금 칸의 미리보기를 받는 중 — 흐린 값은 앞 칸의 답</p>{/if}
+          {:else if !failNow}
             <p class="sub">{acct ? '미리보기를 받는 중' : '계좌가 없어 미리보기 없음'}</p>
           {/if}
           {#if book?.data.account}
             <p class="pr"><span>장부 현금 · 예약</span><b>{moneyText(book.data.account.cash, book.data.account.currency)} · {moneyText(book.data.account.reserved, book.data.account.currency)}</b></p>
             {#if pv}<p class="sub">{pv.buying_power_rule}</p>{/if}
           {/if}
-          {#if orderDraft.side === 'SELL' && lot}<p class="pr"><span>매도가능(이 로트)</span><b>{lot.qty}주</b></p>{/if}
-          {#each pv?.gaps ?? [] as g (g.field)}<ContractGap field="증권사 한도" reason={g.reason} compact />{/each}
+          {#each pv?.gaps ?? [] as g (g.field)}<ContractGap field={`주문 미리보기 · ${g.field}`} reason={g.reason} compact />{/each}
         </div>
 
         <label class="fld">사유<input bind:value={reason} maxlength={cmd?.limits.reason_max_chars ?? 500} placeholder="왜 이 주문을 내는가" /></label>
         {#if amountConfirmNeeded}
-          <label class="check warn"><input type="checkbox" bind:checked={amountOk} /> 금액 확인 — {orderDraft.type === 'LIMIT' && market === 'KR' && orderDraft.qty && orderDraft.limit ? `${orderDraft.qty}주 × ${orderDraft.limit}원 (1억 원 이상)` : '시장가 · 미장 주문은 금액을 화면이 정하지 못해 한 번 더 확인'}</label>
+          <label class="check warn"><input type="checkbox" bind:checked={amountOk} /> 금액 확인 — {amountLine}</label>
         {/if}
 
         {#if restingSellNote(acct?.lane ?? null, orderDraft)}
@@ -613,8 +1043,8 @@
             <SlideConfirm label={`실거래 ${verb} · ${acct.account_id}`} enabled={gate.ok || !!pending?.fired} server={pending?.server ?? null} onfire={fire} />
           {/key}
         {:else}
-          <button type="button" class="submit" class:buy={orderDraft.side === 'BUY'} class:sell={orderDraft.side === 'SELL'} aria-disabled={!gate.ok} onclick={fire}>
-            {verb} · {acct ? VENUE_WORD[acct.venue] : '계좌 없음'}
+          <button type="button" class="submit" class:buy={orderDraft.side === 'BUY'} class:sell aria-disabled={!gate.ok} onclick={fire}>
+            {verb} · 지정가 · {acct ? VENUE_WORD[acct.venue] : '계좌 없음'}
           </button>
         {/if}
         {#if gate.why}<p class="why">{gate.why}</p>{/if}
@@ -622,13 +1052,16 @@
         {#each sends as s (s.send.commandId)}
           <div class="rcpt">
             <p class="dim">{s.label}</p>
-            {#if s.send.refused}<p class="why">보내지 않음 — {s.send.refused.message}</p>{/if}
+            {#if s.send.refused}<p class="why">보내지 않음 — {refusalText(s.send.refused)}</p>{/if}
             {#if s.send.unknown}<p class="why">결과 미확정 — 영수증 확인 {s.send.unknown === 'checking' ? '중' : '불가 — 명령 기록에서 다시 확인'}</p>{/if}
-            {#if s.send.receipt}<CommandReceipt receipt={s.send.receipt} note={s.note} />{/if}
+            {#if s.send.receipt}
+              <CommandReceipt receipt={s.send.receipt} note={s.note} />
+              {#if s.send.receipt.sized}<p class="sub">{sizedText(s.send.receipt.sized)}</p>{/if}
+            {/if}
           </div>
         {/each}
 
-        <WorkingOrders orders={working} {acct} {liveOn} {market} band={pv?.band ?? null} loaded={book !== null} />
+        <WorkingOrders orders={working} {acct} {liveOn} {market} {symbol} band={pv?.band ?? null} loaded={book !== null} />
       </div>
     </section>
   {/if}
@@ -642,7 +1075,7 @@
   }
 
   .ticket {
-    width: 320px;
+    width: 340px;
     max-width: calc(100vw - 32px);
     max-height: calc(100vh - 48px);
     overflow: auto;
@@ -668,6 +1101,10 @@
     touch-action: none;
   }
 
+  .grip {
+    display: none;
+  }
+
   .sp {
     flex: 1;
   }
@@ -680,6 +1117,11 @@
     color: var(--ink2);
     cursor: pointer;
     padding: 0 2px;
+  }
+
+  .tb:disabled {
+    color: var(--ink3);
+    cursor: default;
   }
 
   .pill {
@@ -697,6 +1139,7 @@
     display: grid;
     gap: 7px;
     padding: 9px 10px 10px;
+    min-width: 0;
   }
 
   .fld {
@@ -704,6 +1147,7 @@
     gap: 2px;
     color: var(--ink3);
     font-size: var(--fs-12);
+    min-width: 0;
   }
 
   .fld em {
@@ -713,7 +1157,8 @@
   }
 
   .fld input,
-  .fld select {
+  .fld select,
+  .price input {
     font: inherit;
     font-size: var(--fs-13);
     color: var(--ink);
@@ -722,6 +1167,15 @@
     border-radius: 4px;
     padding: 4px 6px;
     min-width: 0;
+  }
+
+  /* 기준 칸(사람 값) — 나머지 둘은 서버 답. */
+  .fld.on {
+    color: var(--ink);
+  }
+
+  .fld.on input {
+    border-color: var(--ink3);
   }
 
   .num {
@@ -739,11 +1193,114 @@
     color: var(--warn);
   }
 
-  .segs,
   .row2 {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 6px;
+  }
+
+  .price {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    gap: 4px;
+    align-items: center;
+  }
+
+  .price .lbl {
+    color: var(--ink3);
+    margin-right: 2px;
+  }
+
+  .tk {
+    font: inherit;
+    font-size: var(--fs-12);
+    border: 1px solid var(--line2);
+    background: var(--s2);
+    color: var(--ink);
+    border-radius: 4px;
+    padding: 4px 7px;
+    cursor: pointer;
+  }
+
+  .tk:disabled {
+    color: var(--ink3);
+    cursor: default;
+  }
+
+  .qrow {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, 0.9fr);
+    gap: 6px;
+    align-items: end;
+  }
+
+  .qrow.r4 {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, 0.9fr) minmax(0, 0.8fr);
+  }
+
+  .rbox {
+    display: grid;
+    gap: 2px;
+    border-top: 1px solid var(--line);
+    padding-top: 5px;
+  }
+
+  .pct {
+    font-family: var(--f-mono);
+    font-variant-numeric: tabular-nums;
+    font-weight: 500;
+    color: var(--ink);
+    font-size: var(--fs-13);
+    padding: 5px 0;
+    text-align: right;
+  }
+
+  /* 지금 칸의 답이 아닌 서버 값 — 흐리게(값을 지우지 않는다). */
+  .stale {
+    opacity: 0.6;
+  }
+
+  .slider {
+    width: 100%;
+    margin: 0;
+    accent-color: var(--ink2);
+  }
+
+  .steps {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+
+  .steps button {
+    font: inherit;
+    font-size: var(--fs-12);
+    display: grid;
+    gap: 1px;
+    justify-items: center;
+    border: 1px solid var(--line);
+    background: transparent;
+    color: var(--ink2);
+    border-radius: 4px;
+    padding: 3px 0;
+    cursor: pointer;
+  }
+
+  .steps button[aria-pressed='true'] {
+    color: var(--ink);
+    border-color: var(--ink3);
+    font-weight: 600;
+  }
+
+  .steps .all {
+    color: var(--down);
+  }
+
+  .steps small {
+    font-family: var(--f-mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--ink3);
   }
 
   .pb {
@@ -831,7 +1388,8 @@
     color: var(--ink2);
   }
 
-  .prev {
+  .prev,
+  .held {
     border-top: 1px solid var(--line);
     padding-top: 6px;
     display: grid;
@@ -843,21 +1401,36 @@
     justify-content: space-between;
     gap: 8px;
     margin: 0;
+    flex-wrap: wrap;
   }
 
   .pr span {
     color: var(--ink3);
   }
 
+  .quote b {
+    color: var(--ink);
+  }
+
   .sub {
     margin: 0;
     color: var(--ink3);
+    overflow-wrap: anywhere;
   }
 
   .pr b {
     font-weight: 500;
     font-family: var(--f-mono);
     font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+    text-align: right;
+  }
+
+  /* 서버 문장 칸 — 숫자 글꼴이 아니라 본문 글꼴, 왼쪽 정렬. */
+  .pr b.txt {
+    font-family: inherit;
+    font-variant-numeric: normal;
+    text-align: left;
   }
 
   .submit {
@@ -890,6 +1463,7 @@
   .dim {
     margin: 0;
     color: var(--ink3);
+    overflow-wrap: anywhere;
   }
 
   .raise {
@@ -902,6 +1476,61 @@
   .rcpt {
     border-top: 1px solid var(--line);
     padding-top: 5px;
+  }
+
+  /* 폰(≤ 760px) = 아래 시트 — 기억한 PC 자리(인라인 left/top)를 덮는다. 손잡이로 85vh ↔ 전체 · 접기. */
+  @media (max-width: 760px) {
+    .ticket {
+      left: 0 !important;
+      right: 0;
+      top: auto !important;
+      bottom: 0 !important;
+      width: 100%;
+      max-width: none;
+      max-height: 85vh;
+      border-radius: 12px 12px 0 0;
+      border-bottom: 0;
+      overscroll-behavior: contain;
+    }
+
+    .ticket.full {
+      max-height: 100dvh;
+      height: 100dvh;
+      border-radius: 0;
+    }
+
+    .grip {
+      display: flex;
+      justify-content: center;
+      width: 100%;
+      padding: 7px 0 3px;
+      border: 0;
+      background: transparent;
+      cursor: grab;
+      touch-action: none;
+    }
+
+    .grip i {
+      display: block;
+      width: 36px;
+      height: 4px;
+      border-radius: 2px;
+      background: var(--line2);
+    }
+
+    header {
+      cursor: default;
+    }
+
+    .pill {
+      left: 0 !important;
+      right: 0;
+      top: auto !important;
+      bottom: 0 !important;
+      width: 100%;
+      border-radius: 12px 12px 0 0;
+      padding: 10px 14px;
+    }
   }
 
   @media (prefers-reduced-motion: no-preference) {

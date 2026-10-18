@@ -1,0 +1,29 @@
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:xbrldi="http://xbrl.org/2006/xbrldi" xmlns:ix="http://www.xbrl.org/2013/inlineXBRL" xmlns:ixt="http://www.xbrl.org/inlineXBRL/transformation/2020-02-12" xmlns:ixt-sec="http://www.sec.gov/inlineXBRL/transformation/2015-08-31" xmlns:iso4217="http://www.xbrl.org/2003/iso4217" xmlns:us-gaap="http://fasb.org/us-gaap/2025" xmlns:srt="http://fasb.org/srt/2025" xmlns:dei="http://xbrl.sec.gov/dei/2025" xmlns:country="http://xbrl.sec.gov/country/2025" xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:acme="http://acme.example/2026" xmlns:cur="http://example.com/currency" xmlns:iso="http://www-xbrl-org/2003/iso4217"><body><div style="display:none"><ix:header><ix:resources>
+<xbrli:context id="d-1"><xbrli:entity><xbrli:identifier scheme="http://www.sec.gov/CIK">0001234567</xbrli:identifier><xbrli:segment><xbrldi:explicitMember dimension="us-gaap:StatementBusinessSegmentsAxis">acme:EastSegmentMember</xbrldi:explicitMember></xbrli:segment></xbrli:entity><xbrli:period><xbrli:startDate>2026-01-01</xbrli:startDate><xbrli:endDate>2026-03-31</xbrli:endDate></xbrli:period></xbrli:context>
+<xbrli:unit id="usd"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>
+<xbrli:unit id="pure"><xbrli:measure>xbrli:pure</xbrli:measure></xbrli:unit>
+<xbrli:unit id="shares"><xbrli:measure>xbrli:shares</xbrli:measure></xbrli:unit>
+<xbrli:unit id="div"><xbrli:divide><xbrli:unitNumerator><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unitNumerator><xbrli:unitDenominator><xbrli:measure>xbrli:shares</xbrli:measure></xbrli:unitDenominator></xbrli:divide></xbrli:unit>
+<xbrli:unit id="two"><xbrli:measure>iso4217:USD</xbrli:measure><xbrli:measure>xbrli:shares</xbrli:measure></xbrli:unit>
+<xbrli:unit id="dup"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>
+<xbrli:unit id="dup"><xbrli:measure>iso4217:EUR</xbrli:measure></xbrli:unit>
+<xbrli:unit id="lower"><xbrli:measure>iso4217:usd</xbrli:measure></xbrli:unit>
+<xbrli:unit id="foreign"><xbrli:measure>cur:USD</xbrli:measure></xbrli:unit>
+<xbrli:unit id="wild"><xbrli:measure>iso:JPY</xbrli:measure></xbrli:unit>
+<xbrli:unit id="undeclared"><xbrli:measure>zz:USD</xbrli:measure></xbrli:unit>
+<xbrli:unit id=""><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>
+</ix:resources></ix:header></div>
+<p><ix:nonFraction unitRef="usd" contextRef="d-1" decimals="-6" name="us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax" id="u-0">1</ix:nonFraction></p>
+<p><ix:nonFraction unitRef="pure" contextRef="d-1" decimals="-6" name="acme:ActiveUsersNumber" id="u-1">2</ix:nonFraction></p>
+<p><ix:nonFraction unitRef="shares" contextRef="d-1" decimals="-6" name="acme:ShipmentsUnits" id="u-2">3</ix:nonFraction></p>
+<p><ix:nonFraction unitRef="div" contextRef="d-1" decimals="-6" name="acme:SalesPerShare" id="u-3">4</ix:nonFraction></p>
+<p><ix:nonFraction unitRef="two" contextRef="d-1" decimals="-6" name="us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax" id="u-4">5</ix:nonFraction></p>
+<p><ix:nonFraction unitRef="dup" contextRef="d-1" decimals="-6" name="us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax" id="u-5">6</ix:nonFraction></p>
+<p><ix:nonFraction unitRef="lower" contextRef="d-1" decimals="-6" name="us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax" id="u-6">7</ix:nonFraction></p>
+<p><ix:nonFraction unitRef="foreign" contextRef="d-1" decimals="-6" name="us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax" id="u-7">8</ix:nonFraction></p>
+<p><ix:nonFraction unitRef="wild" contextRef="d-1" decimals="-6" name="us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax" id="u-8">9</ix:nonFraction></p>
+<p><ix:nonFraction unitRef="undeclared" contextRef="d-1" decimals="-6" name="us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax" id="u-9">10</ix:nonFraction></p>
+<p><ix:nonFraction contextRef="d-1" decimals="-6" name="us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax" id="u-10">11</ix:nonFraction></p>
+<p><ix:nonFraction unitRef="missing" contextRef="d-1" decimals="-6" name="us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax" id="u-11">12</ix:nonFraction></p>
+<p><ix:nonFraction unitRef="" contextRef="d-1" decimals="-6" name="us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax" id="u-12">13</ix:nonFraction></p>
+</body></html>

@@ -14,6 +14,7 @@
  *   예제로 대체하는 경로도 없다.
  */
 import { parseAtlasIntraday } from './atlasIntraday';
+import { parseAlertFeed } from './alertFeed';
 import { parseLiveError, parseLiveMessage } from './live';
 import { sameItems, unionOf, type ExposeSource, type ExposedItem } from './expose';
 import { parseDiscover, parseScreener, parseWatchlist } from './discover';
@@ -33,6 +34,7 @@ import {
 import { parseRotation, rotationPath, type RotationRequest } from './atlasRotation';
 import { parseNportSectorFlow, sectorFlowPath } from './nport';
 import { parseMarketContext } from './market_context';
+import { parseMacroPanel } from './macroPanel';
 import { parseMarketSession } from './marketSession';
 import { parseRuntimeAccount, parseRuntimeAuto, parseRuntimeDetail, parseRuntimeHealth, runtimePath, type RuntimeRequest } from './runtime';
 import { instrumentPath, parseInstrument, type InstrumentEnvelope, type InstrumentRequest } from './instrument';
@@ -63,6 +65,7 @@ import {
   type SymbolDictionaryEnvelope,
 } from './contracts';
 import {
+  ALERT_FEED_POLL_MS,
   BRIEF_TOPICS,
   DEMAND_TOPICS,
   FALLBACK_POLL_MS,
@@ -128,6 +131,7 @@ const PARSERS: { [K in TopicId]: (raw: unknown) => TopicEnvelopes[K] } = {
   candidates: parseCandidates,
   sessionReports: parseSessionReportIndex,
   marketContext: parseMarketContext,
+  macroPanel: parseMacroPanel,
   runtimeAutoKr: parseRuntimeAuto,
   runtimeAutoUs: parseRuntimeAuto,
   runtimeAccountKr: parseRuntimeAccount,
@@ -149,6 +153,8 @@ const PARSERS: { [K in TopicId]: (raw: unknown) => TopicEnvelopes[K] } = {
   atlasGraphUs: parseSectorGraph,
   atlasIntradayKr: parseAtlasIntraday,
   atlasIntradayUs: parseAtlasIntraday,
+  alertFeedKr: parseAlertFeed,
+  alertFeedUs: parseAlertFeed,
 };
 
 /** 지금 페이지가 요구하는 주제(§15 브리핑 · §16 러너 원천). */
@@ -671,6 +677,11 @@ function startPolling(): void {
   setInterval(() => void fetchTopic('health'), HEALTH_POLL_MS);
   // 세션은 시각에 따라 바뀌는 계산값이라 WS 변경 알림이 없다 — 주기 조회(바뀌지 않았으면 304).
   setInterval(() => void fetchTopic('marketSession'), MARKET_SESSION_POLL_MS);
+  // 알림 센터는 요청 때 계산하는 러너 모델이라 WS 변경 알림이 없다 — 두 시장을 주기 조회(바뀌지 않았으면 304).
+  setInterval(() => {
+    void fetchTopic('alertFeedKr');
+    void fetchTopic('alertFeedUs');
+  }, ALERT_FEED_POLL_MS);
   // 스트림이 붙어 있지 않으면 변경 알림을 못 받는다 — 다시 붙을 때까지 셸 값과 열린 페이지의 주제를 직접 다시 묻는다.
   setInterval(() => {
     if (ws.downSince === null || Date.now() - ws.downSince < STREAM_DOWN_CAUTION_MS) return;
@@ -1059,6 +1070,8 @@ scope.addEventListener('message', (event) => {
       void fetchTopic('indexStrip');
       void fetchTopic('health');
       void fetchTopic('marketSession');
+      void fetchTopic('alertFeedKr');
+      void fetchTopic('alertFeedUs');
       connect();
       if (fixture === null) startPolling();
       dictionaryTimer = setTimeout(warmDictionary, DICTIONARY_IDLE_DELAY_MS);

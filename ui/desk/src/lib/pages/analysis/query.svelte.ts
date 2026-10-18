@@ -9,6 +9,7 @@ import type { FundViewEnvelope, OverlapEnvelope, StockHoldersEnvelope } from '..
 import { instrumentPath } from '../../data/instrument';
 import type { FetchError } from '../../data/protocol';
 import type { ResearchHistoryEnvelope } from '../../data/researchHistory';
+import type { FlowIntradayEnvelope } from '../../data/flowIntraday';
 
 const KEEP = 32;
 const kept = new Map<string, InstrumentEnvelope>();
@@ -52,7 +53,9 @@ type EnvOf<R extends InstrumentRequest> = R['kind'] extends 'overview'
             ? FundViewEnvelope
             : R['kind'] extends 'fundOverlap'
               ? OverlapEnvelope
-              : QuickEnvelope;
+              : R['kind'] extends 'flowIntraday'
+                ? FlowIntradayEnvelope
+                : QuickEnvelope;
 
 /** 요청 하나(주소가 바뀌면 새로). `load()` = 다시 받기(ETag 로 대부분 304). */
 export class InstrumentQuery<R extends InstrumentRequest> {

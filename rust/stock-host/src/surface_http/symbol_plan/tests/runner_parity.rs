@@ -230,6 +230,7 @@ fn runner_plan(source: &str, version: &str, data: &Value, nav: i64) -> StarterBa
                 zones: Err("NO_CONFLUENCE_FACT"),
             },
         )]),
+        held_sectors: BTreeMap::new(),
     };
     let account = PlanAccount {
         account: AccountKey::new(ACCOUNT, MarketId::Kr).expect("account"),
@@ -473,7 +474,7 @@ fn the_x_model_width_refusal_is_the_runners() {
                 PlanModel::XModel(rules) => rules,
                 _ => unreachable!(),
             },
-            risk_bp: 50,
+            risk_ppm: 5_000,
             nav: 20_000_000,
             order_cap: None,
         });

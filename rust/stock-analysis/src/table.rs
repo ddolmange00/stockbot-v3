@@ -294,6 +294,33 @@ impl Table {
     }
 }
 
+/// The `row_key` of a row whose identity has parts some rows do not have (`statements.v1`,
+/// `sec_facts.v1`, `consensus.v1`): each present part `<byte length>:<text>`, an absent one `-`,
+/// joined by `|`.
+///
+/// The lake refuses a NULL in any key column (`stock_lake::error::LakeError::NullKey` — a null
+/// key is not a key), and these identities hold parts that are absent by the row's kind: a fiscal
+/// year's quarter, an instant's start, an estimate's firm. The key states the absence instead of
+/// leaving the column NULL. The length prefix keeps it injective: a present `-`, or a `|` inside a
+/// firm's name, renders differently from any other parts.
+pub fn row_key(parts: &[Option<&str>]) -> String {
+    let mut key = String::new();
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            key.push('|');
+        }
+        match part {
+            Some(text) => {
+                key.push_str(&text.len().to_string());
+                key.push(':');
+                key.push_str(text);
+            }
+            None => key.push('-'),
+        }
+    }
+    key
+}
+
 // ── reading ─────────────────────────────────────────────────────────────────
 
 /// Column `name` of `batch` as array type `T`, or why not.
@@ -370,4 +397,68 @@ pub fn f64_list(array: &ListArray, i: usize) -> Vec<Option<f64>> {
         .downcast_ref::<Float64Array>()
         .map(|items| (0..items.len()).map(|j| opt_f64(items, j)).collect())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::row_key;
+
+    /// An absent part is `-`, a present one length-prefixed: no two part lists share a key.
+    #[test]
+    fn a_row_key_states_absent_parts_and_never_collides() {
+        assert_eq!(row_key(&[Some("FY"), None, Some("eps")]), "2:FY|-|3:eps");
+        let keys = [
+            row_key(&[None, Some("b")]),
+            row_key(&[Some("-"), Some("b")]),
+            row_key(&[Some(""), Some("b")]),
+            row_key(&[Some("a|1:b"), None]),
+            row_key(&[Some("a"), Some("b"), None]),
+            row_key(&[Some("a"), Some("b")]),
+        ];
+        let distinct: std::collections::BTreeSet<&String> = keys.iter().collect();
+        assert_eq!(distinct.len(), keys.len(), "{keys:?}");
+    }
+
+    /// Every tag `sec_facts.v1` keeps — the statements' lines, the company analysis's research tags
+    /// (`sec_facts::RESEARCH_TAGS`, T4.1) and the cover page's shares — gives its own key in each
+    /// unit and shape it is filed in (an instant without a start, a period with one), so a filing's
+    /// facts of two tags never share a key.
+    #[test]
+    fn every_kept_sec_fact_tag_has_its_own_row_key() {
+        let mut tags: Vec<(&str, &str)> = crate::statements::us::US_GAAP
+            .iter()
+            .flat_map(|(_, tags)| tags.iter().map(|tag| ("us-gaap", *tag)))
+            .collect();
+        tags.extend(
+            crate::sec_facts::RESEARCH_TAGS
+                .iter()
+                .map(|tag| ("us-gaap", *tag)),
+        );
+        tags.push(("dei", crate::sec_facts::DEI_SHARES));
+        tags.sort_unstable();
+        tags.dedup();
+        let mut keys: Vec<String> = Vec::new();
+        for &(taxonomy, tag) in &tags {
+            for unit in ["USD", "USD/shares", "shares"] {
+                for start in [None, Some("2024-09-29")] {
+                    keys.push(row_key(&[
+                        Some(taxonomy),
+                        Some(tag),
+                        Some(unit),
+                        start,
+                        Some("2025-09-27"),
+                        Some("0000320193-25-000079"),
+                    ]));
+                }
+            }
+        }
+        let distinct: std::collections::BTreeSet<&String> = keys.iter().collect();
+        assert_eq!(distinct.len(), keys.len());
+        assert_eq!(keys.len(), tags.len() * 6);
+        assert!(
+            crate::sec_facts::RESEARCH_TAGS
+                .iter()
+                .all(|tag| tags.contains(&("us-gaap", *tag)))
+        );
+    }
 }

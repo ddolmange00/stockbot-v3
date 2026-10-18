@@ -206,14 +206,15 @@ describe('ui.index_strip.v1', () => {
     expect(kosdaq?.blank_label).toBe('확인 보류 · 원값 −38.20%');
   });
 
+  // 일봉 종가 항목 = VIX(레이크 KIS 일봉, f7d8e744f) — 지수띠 10칸(722a3dab6) 중 [8].
   it('일봉 종가는 trade_date(달력의 YYYY-MM-DD) + as_of null', () => {
     const daily = raw('a', 'indexStrip');
-    Object.assign(daily.data.items[10], { trade_date: '2026-09-22', as_of: null, status: 'CLOSE' });
-    expect(parseIndexStrip(daily).data.items[10].trade_date).toBe('2026-09-22');
+    Object.assign(daily.data.items[8], { trade_date: '2026-09-22', as_of: null, status: 'CLOSE' });
+    expect(parseIndexStrip(daily).data.items[8].trade_date).toBe('2026-09-22');
     for (const wrong of ['2026-9-22', '2026-02-30', '2026-09-22T00:00:00Z']) {
       const bad = raw('a', 'indexStrip');
-      bad.data.items[10].trade_date = wrong;
-      expect(contractPath(() => parseIndexStrip(bad))).toBe('$.data.items[10].trade_date');
+      bad.data.items[8].trade_date = wrong;
+      expect(contractPath(() => parseIndexStrip(bad))).toBe('$.data.items[8].trade_date');
     }
   });
 

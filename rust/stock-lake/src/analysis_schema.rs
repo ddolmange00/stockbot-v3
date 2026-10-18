@@ -45,6 +45,8 @@
 //! | `dart_filings` | `dart_filings.v1` | row key (filings and reads merged per run; a filing keeps its first receipt) | `market=KR/month=<YYYY-MM>` (the receipt day's) |
 //! | `sec_filings` | `sec_filings.v1` | CIK · accession (listings merged per run; a filing keeps its first sighting) | `market=US/bucket=<NN>` (CIK mod 64) |
 //! | `sec_filers` | `sec_filers.v1` | CIK · read instant (one row per submissions read, never replaced) | `market=US/bucket=<NN>` (CIK mod 64, as `sec_filings`) |
+//! | `sec_documents` | `sec_documents.v1` | CIK · accession · document (appended once — a filing's files never change) | `market=US/bucket=<NNNN>/year=<YYYY>` (CIK mod 1,024 · the filing year: one filer's documents of a year together) |
+//! | `sec_schedule13` | `sec_schedule13.v1` | CIK · accession (one row per structured Schedule 13D/G as parsed; a parser revision replaces it) | `market=US/bucket=<NN>` (CIK mod 64, as `sec_filings`) |
 
 use arrow::datatypes::{DataType, Field, Schema};
 use std::sync::Arc;
@@ -179,6 +181,18 @@ pub const SEC_FILINGS_V1: &str = "sec_filings.v1";
 pub const SEC_FILERS_DATASET: &str = "sec_filers";
 /// First contract of [`SEC_FILERS_DATASET`].
 pub const SEC_FILERS_V1: &str = "sec_filers.v1";
+/// The SEC filings' own files the US company analysis reads (`stock_analysis::sec_documents`,
+/// FINAL-FORM T4.1): of each filer in scope, the primary documents of its latest disclosures,
+/// offering and proposed-sale notices, periodic reports and Schedule 13D/G, and an 8-K's or 6-K's
+/// filing index with its EX-99 exhibits — one row per file, as SEC's archive serves it.
+pub const SEC_DOCUMENTS_DATASET: &str = "sec_documents";
+/// First contract of [`SEC_DOCUMENTS_DATASET`].
+pub const SEC_DOCUMENTS_V1: &str = "sec_documents.v1";
+/// The structured Schedule 13D/G filings as their XML states them (`stock_analysis::sec_schedule13`,
+/// FINAL-FORM T4.1): one row per filer × accession — the 5 %+ holder, the subject, its CUSIP.
+pub const SEC_SCHEDULE13_DATASET: &str = "sec_schedule13";
+/// First contract of [`SEC_SCHEDULE13_DATASET`].
+pub const SEC_SCHEDULE13_V1: &str = "sec_schedule13.v1";
 /// Deep (per-request) analyses, one row per instrument and analysis revision.
 pub const ANALYSIS_DEEP_DATASET: &str = "analysis_deep";
 /// First contract of [`ANALYSIS_DEEP_DATASET`].
@@ -712,6 +726,11 @@ pub fn mover_capture_schema_v1() -> Schema {
 ///   receipt's date — a point-in-time reader takes, per period and line, of the revisions
 ///   available by its date the one of the latest report period, then the latest receipt (a
 ///   correction of an older report never replaces a newer report's restatement).
+/// * `row_key` the row's period, line and receipt — `period_end` · `fiscal_quarter` · `basis` ·
+///   `scope` · `line` · `source_revision`, each present part `<length>:<text>`, an absent one `-`,
+///   joined by `|` (`stock_analysis::table::row_key`): the commit key with `instrument_id`. A key
+///   column may not be NULL (a null key is not a key) and `fiscal_quarter` is NULL for a fiscal
+///   year, so the key states it.
 pub fn statements_schema_v1() -> Schema {
     Schema::new(vec![
         utf8("instrument_id", false),
@@ -734,6 +753,7 @@ pub fn statements_schema_v1() -> Schema {
         Field::new("available_date", DataType::Date32, false),
         utf8("rule_version", false),
         Field::new("computed_at_ns", DataType::Int64, false),
+        utf8("row_key", false),
     ])
 }
 
@@ -751,6 +771,10 @@ pub fn statements_schema_v1() -> Schema {
 ///   (`fy` / `fp` are the filing's, not the fact period's — a comparative column carries the later
 ///   report's), `filed` the receipt date.
 /// * `fetched_at_ns` when the response was received.
+/// * `row_key` the fact's identity in its filing — `taxonomy` · `tag` · `unit` · `period_start` ·
+///   `period_end` · `accn`, each present part `<length>:<text>`, an absent one `-`, joined by `|`
+///   (`stock_analysis::table::row_key`): the commit key with `instrument_id`. A key column may not
+///   be NULL (a null key is not a key) and an instant has no `period_start`, so the key states it.
 pub fn sec_facts_schema_v1() -> Schema {
     Schema::new(vec![
         utf8("instrument_id", false),
@@ -768,6 +792,7 @@ pub fn sec_facts_schema_v1() -> Schema {
         utf8("accn", false),
         utf8("frame", true),
         Field::new("fetched_at_ns", DataType::Int64, false),
+        utf8("row_key", false),
     ])
 }
 
@@ -785,6 +810,12 @@ pub fn sec_facts_schema_v1() -> Schema {
 /// * `observed_on` the day the value describes (a source's "30 days ago" value is that day's),
 ///   `available_at_ns` when this system received it — a reader takes, per row key, the value
 ///   available by its instant with the latest receipt.
+/// * `row_key` the observation's identity — `kind` · `period_kind` · `period_end` · `metric` ·
+///   `stat` · `firm` · `observed_on` · `source_revision`, each present part `<length>:<text>`, an
+///   absent one `-`, joined by `|` (`stock_analysis::table::row_key`): the commit key with
+///   `instrument_id`. A key column may not be NULL (a null key is not a key) and a target has no
+///   period and an estimate no firm, so the key states them; `period_kind` is in it because a
+///   fiscal year and its last quarter end on one day.
 pub fn consensus_schema_v1() -> Schema {
     Schema::new(vec![
         utf8("instrument_id", false),
@@ -804,6 +835,7 @@ pub fn consensus_schema_v1() -> Schema {
         utf8("currency", true),
         utf8("rule_version", false),
         Field::new("computed_at_ns", DataType::Int64, false),
+        utf8("row_key", false),
     ])
 }
 
@@ -1268,6 +1300,110 @@ pub fn sec_filers_schema_v1() -> Schema {
         Field::new("history_complete", DataType::Boolean, false),
         utf8("source_id", false),
         Field::new("collected_at_ns", DataType::Int64, false),
+    ])
+}
+
+/// `sec_documents.v1` — one file of a US filer's SEC filing as the archive
+/// (`www.sec.gov/Archives/edgar/data/<cik>/<accession>/<document>`) served it
+/// (`stock-filings sec-documents`, `stock_analysis::sec_documents`): partition
+/// `market=US/bucket=<NNNN>/year=<YYYY>` (CIK mod 1,024 and the filing day's year — the store only
+/// grows, so a write rewrites one year of one filer, and a company analysis reads the few
+/// partitions its filer's latest filings span), rows ordered by CIK, accession, document.
+///
+/// * `cik` the filer whose list (`sec_filings.v1`) names the filing (a Schedule 13D/G is listed
+///   under its filer and its subject — kept under each filer in scope), `accession`, `document` the
+///   file's name in the filing's folder.
+/// * `role`: `PRIMARY` (the filing's primary document, the rendering folder of an XML form dropped),
+///   `INDEX` (an 8-K's or 6-K's `<accession>-index.html`, the page that declares its exhibits'
+///   types), `EXHIBIT` (an `EX-99` exhibit that page declares); `doc_type` = the form for a primary,
+///   the declared type for an exhibit (`EX-99.1`), null for an index.
+/// * `form`, `filing_date` the filing's, `available_at_ns` = its SEC acceptance
+///   (`acceptanceDateTime`) — a filing without one is not read, so every row is point in time.
+/// * `content` = the bytes read as UTF-8, an invalid sequence replaced (the Python readers'
+///   `decode("utf-8", "replace")`); an `EXHIBIT`'s first 200,000 characters (`truncated`), a
+///   primary and an index whole. `bytes` = the file's size, `chars` = the characters of the whole
+///   decoded text, `source_sha256` = sha256 of the file's bytes (the inline-XBRL evidence's
+///   document hash).
+/// * Commit key = (`cik`, `accession`, `document`); a row is appended once and never replaced (an
+///   SEC filing's files never change — a correction is another accession). `fetched_at_ns` the
+///   read; `source_id` = `sec_archives`; `rule_version` the selection and storage rule.
+/// * What a filer's latest filings lack (not read yet, a read that failed, a file over the size
+///   guard) is the fetcher's per-filer record (`provider_cache` `secdoc_<cik>`), never a row.
+pub fn sec_documents_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("market", false),
+        Field::new("cik", DataType::Int64, false),
+        utf8("accession", false),
+        utf8("document", false),
+        utf8("role", false),
+        utf8("doc_type", true),
+        utf8("form", false),
+        Field::new("filing_date", DataType::Date32, false),
+        Field::new("available_at_ns", DataType::Int64, false),
+        utf8("url", false),
+        utf8("content", false),
+        Field::new("bytes", DataType::Int64, false),
+        Field::new("chars", DataType::Int64, false),
+        Field::new("truncated", DataType::Boolean, false),
+        utf8("source_sha256", false),
+        Field::new("fetched_at_ns", DataType::Int64, false),
+        utf8("source_id", false),
+        utf8("rule_version", false),
+    ])
+}
+
+/// `sec_schedule13.v1` — one structured Schedule 13D/G filing (`SCHEDULE 13D`, `SCHEDULE 13G` and
+/// their `/A`, EDGAR's XML forms) as its primary XML states it (`stock-filings sec-documents`,
+/// `stock_analysis::sec_schedule13`): partition `market=US/bucket=<NN>` (CIK mod 64, as
+/// `sec_filings.v1`), rows ordered by CIK then acceptance.
+///
+/// * `cik` the filer whose list names the filing (the subject, or the holder when the holder is
+///   itself a filer in scope); `issuer_cik` the subject the XML states — a row whose `issuer_cik`
+///   is not `cik` is the filer's own holding in another company, kept so a reader of the filer's
+///   latest filings counts it as read.
+/// * `status`: `PARSED`, else why the XML gives no holding — `XML_UNREADABLE`,
+///   `NOT_A_SCHEDULE` (the root is not `edgarSubmission`), `NO_REPORTER`; the fields are null then.
+/// * `reporter` the first reporting person (or filing person) as stated, `reporters` every
+///   reporting person in order; `cusip` the subject's CUSIP when the XML names exactly one
+///   (`cusips` = every distinct one, upper case), `security_title`, `event_date` (the event that
+///   requires the filing), `shares` (the aggregate amount beneficially owned), `holding_pct` (the
+///   percent of class), `previous_accession` (the amended filing an `/A` names), `rule` (13G's
+///   Rule 13d-1 designation), the four voting and dispositive powers — the first value stated,
+///   null when not stated, never 0.
+/// * `available_at_ns` = the filing's SEC acceptance; `document` / `document_sha256` = the XML's
+///   `sec_documents.v1` row (a parser revision re-reads it without a request).
+/// * Commit key = (`cik`, `accession`); a row is replaced only by another `parser_revision`.
+///   `source_id` = `sec_archives`; `computed_at_ns` the parse.
+pub fn sec_schedule13_schema_v1() -> Schema {
+    Schema::new(vec![
+        utf8("market", false),
+        Field::new("cik", DataType::Int64, false),
+        utf8("accession", false),
+        utf8("form", false),
+        Field::new("filing_date", DataType::Date32, false),
+        Field::new("available_at_ns", DataType::Int64, false),
+        utf8("document", false),
+        utf8("document_sha256", false),
+        utf8("status", false),
+        utf8("reporter", true),
+        list("reporters", DataType::Utf8),
+        Field::new("issuer_cik", DataType::Int64, true),
+        utf8("issuer_name", true),
+        utf8("cusip", true),
+        list("cusips", DataType::Utf8),
+        utf8("security_title", true),
+        Field::new("event_date", DataType::Date32, true),
+        f64n("shares"),
+        f64n("holding_pct"),
+        utf8("previous_accession", true),
+        utf8("rule", true),
+        f64n("sole_voting_power"),
+        f64n("shared_voting_power"),
+        f64n("sole_dispositive_power"),
+        f64n("shared_dispositive_power"),
+        utf8("source_id", false),
+        utf8("parser_revision", false),
+        Field::new("computed_at_ns", DataType::Int64, false),
     ])
 }
 

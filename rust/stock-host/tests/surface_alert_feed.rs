@@ -1,0 +1,663 @@
+//! `ui.alert_feed.v1` (DESK-1018 §3.4 C4) over a state directory and a repository the production
+//! writers filled — the desk alert centre's rows are derived, so the golden pins what each source
+//! turns into.
+//!
+//! The book is `support/world.rs`'s two in-process services (the runtime owns `runtime.sqlite`,
+//! execd owns `execution.sqlite`):
+//!
+//! * KR — a BUY of 30 `KR:005930` through the whole execution path, then a protective SELL of 20
+//!   (`pm:lot-kr-1:PROTECTIVE_STOP:<ns>`, purpose `PROTECTIVE_EXIT`) filled in two prints: ①
+//!   placed, ① filled ×2 (one fold);
+//! * one `commit_tick` with both markets' candidates from the kernel's own `CandidateRegistry`
+//!   (a dropped one: `STRUCTURE_LOST`; an open one, armed — its `entry-arm:` link), a run per
+//!   account with a PM link `PM_TP1_GUARD_SET` on a lot whose `position_state` the same tick
+//!   writes: ② TP1 half stop, ③ armed and dropped;
+//! * the lake's DART list (`dart_filings::commit`): an adverse title of the held `005930` (②) and
+//!   one of the open candidate `000660` (④); the lake's SEC lists (`sec_filings::commit`): an 8-K
+//!   3.02 of the open US candidate `MSFT` (④);
+//! * the collector's KR earnings calendar with `005930` tomorrow (② D-1); the runtime's own
+//!   heartbeat.
+//!
+//! US has no execution path in `support/world.rs` (its plan helper is KR-only), so US ① is not in
+//! this world; US carries ②③④ and the US earnings gap.
+//!
+//! * the desk's mute ledger (`alert_mute::record`): 000660's ④ muted — the group stays, marked;
+//!   a second repository root with a ledger file that is no database: nothing muted, one line;
+//! * no bid for the near-stop alert: the minimal deployment declares no quote tolerance and no
+//!   collector cache is written, so `sell_slots` states the cause and no line is near.
+//!
+//! Goldens: `tests/fixtures/runtime/golden/alert_feed_{kr,us}.json` (the desk's fixture reads
+//! them) — `STOCK_HOST_UPDATE_GOLDEN=1` rewrites them; review the diff by eye.
+
+#[path = "support/world.rs"]
+mod world;
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+use stock_domain::candidate::{CandidateId, CandidateTerminalReason};
+use stock_domain::discovery::DiscoveryAxis;
+use stock_domain::exec_mode::ExecutionMode;
+use stock_domain::instrument::InstrumentId;
+use stock_domain::market::MarketId;
+use stock_domain::numeric::Money;
+use stock_domain::scenario::Horizon;
+use stock_domain::time::Pit4;
+use stock_execution::{LotId, OrderEvent};
+use stock_host::execution::{
+    CandidateCommit, CrashPoint, PositionCommit, RunLink, RunOpening, TickCommit,
+};
+use stock_host::surface_http::alert_mute::{self, Action};
+use stock_host::surface_http::blank;
+use stock_host::surface_http::briefing::NameIndex;
+use stock_host::surface_http::runtime::alert_feed;
+use stock_host::surface_http::runtime::{RuntimeConfig, local_date};
+use stock_position::{
+    FillId, LadderStage, PlannedLadder, PositionOpen, PositionState, Purpose, Reservation,
+    ReservationClass, Sleeve,
+};
+use stock_runtime::event::EventId;
+use stock_runtime::replay::ReplayMode;
+use stock_runtime::tape::{StepItem, StepKind, TapeLink};
+use stock_strategy::ir::RawIdentity;
+use stock_strategy::lifecycle::{CandidateRecordWire, CandidateRegistry, DiscoverySignal};
+use world::*;
+
+const HOUR: i64 = 3_600_000_000_000;
+/// The feed's clock: just after the world's own instants (`world::BASE_NS`).
+const NOW_US: i64 = BASE_NS / 1_000 + 1_000_000;
+/// 2023-11-14 (`BASE_NS` is 2023-11-14T22:13:20Z) as `Date32`.
+const DAY_2023_11_14: i32 = 19_675;
+/// The SEC filer of `MSFT` (its bucket is `789019 mod 64 = 27`).
+const MSFT_CIK: i64 = 789_019;
+
+fn pit(at_ns: i64) -> Pit4 {
+    Pit4::new(at_ns, at_ns, at_ns, at_ns).unwrap()
+}
+
+fn discover(registry: &mut CandidateRegistry, instrument: &str, at_ns: i64) -> CandidateId {
+    let signal = DiscoverySignal::new(
+        InstrumentId::new(instrument).unwrap(),
+        "base-1",
+        Horizon::Days,
+        pit(at_ns),
+    )
+    .unwrap();
+    registry
+        .discover(
+            &signal,
+            &RawIdentity {
+                strategy_id: "W01".into(),
+                version: "1.0.0".into(),
+            },
+            DiscoveryAxis::Structural,
+        )
+        .unwrap()
+        .candidate_id
+}
+
+fn record_of(registry: &CandidateRegistry, id: &CandidateId) -> CandidateRecordWire {
+    registry
+        .records()
+        .into_iter()
+        .find(|record| &record.id == id)
+        .unwrap()
+}
+
+fn position_state(instrument: &str, qty_raw: i64, avg: i64, stop: i64) -> PositionState {
+    PositionState::open(PositionOpen {
+        pin: pin("W01"),
+        instrument_id: InstrumentId::new(instrument).unwrap(),
+        qty: qty(qty_raw),
+        avg_price: price(avg),
+        initial_stop: Some(price(stop)),
+        initial_risk_1r: money((avg - stop) * qty_raw),
+        ladder: PlannedLadder::empty(),
+        sleeve: Sleeve::Swing,
+        reservation: Reservation::new(ReservationClass::HardReserved, qty(qty_raw), price(avg))
+            .unwrap(),
+        opened_at_seq: ordering(1),
+        clock_ns: 1_000,
+    })
+    .unwrap()
+}
+
+/// One tape link (`parent` = the link id it hangs under; a root names a market fact).
+fn link(run_id: &str, kind: StepKind, item: &str, seq: u64, parent: Option<&str>) -> RunLink {
+    let facts = if parent.is_none() {
+        vec![EventId::new(format!("fact-{item}")).unwrap()]
+    } else {
+        Vec::new()
+    };
+    RunLink {
+        run_id: run_id.into(),
+        link: TapeLink::new(
+            parent.map(str::to_string),
+            facts,
+            StepItem::new(kind, item, "c".repeat(64), ordering(seq), Vec::new()).unwrap(),
+        ),
+    }
+}
+
+fn shadow_config(dir: &Path) -> PathBuf {
+    let instrument = |id: &str, market: &str, symbol: &str| json!({"instrument_id": id, "venue_symbol": {"market": market, "symbol": symbol, "valid_from_ns": 0, "valid_to_ns": null}});
+    let path = dir.join("shadow_config.json");
+    std::fs::write(
+        &path,
+        serde_json::to_vec_pretty(&json!({
+            "schema": "shadow_config.v1",
+            "instruments": [
+                instrument("KR:005930", "KR", "005930"),
+                instrument("KR:000660", "KR", "000660"),
+                instrument("KR:035720", "KR", "035720"),
+                instrument("US:AAPL", "US", "AAPL"),
+                instrument("US:MSFT", "US", "MSFT"),
+                instrument("US:AMZN", "US", "AMZN"),
+            ],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    path
+}
+
+/// The lake's filing lists under `<root>/data/lake/analysis`, through their own writers.
+fn filings(root: &Path) {
+    use stock_analysis::{dart_filings, sec_filings};
+    let lake = root.join("data").join(stock_analysis::ANALYSIS_LAKE);
+    std::fs::create_dir_all(&lake).unwrap();
+    let entry = |rcept_no: &str, corp: &str, stock: &str, title: &str| {
+        json!({"rcept_no": rcept_no, "corp_code": corp, "corp_name": "test", "stock_code": stock,
+               "corp_cls": "Y", "report_nm": title, "flr_nm": "test", "rcept_dt": "20231114", "rm": ""})
+    };
+    let received = BASE_NS - 2 * HOUR;
+    let rows = vec![
+        // The held 005930: an adverse title (유상증자 — the F4 reduce rule).
+        dart_filings::filing(
+            &entry("20231114000123", "00126380", "005930", "유상증자결정"),
+            received,
+            received,
+        )
+        .unwrap(),
+        // The open candidate 000660: a rule-read title (④).
+        dart_filings::filing(
+            &entry("20231114000456", "00164779", "000660", "유상증자결정"),
+            received + 1,
+            received + 1,
+        )
+        .unwrap(),
+    ];
+    dart_filings::commit(&lake, rows).unwrap();
+    let filing = sec_filings::FilingRow {
+        cik: MSFT_CIK,
+        accession: "0000789019-23-000123".into(),
+        form: "8-K".into(),
+        filing_date: DAY_2023_11_14,
+        report_date: Some(DAY_2023_11_14),
+        accepted_at_ns: Some(BASE_NS - 3 * HOUR),
+        primary_document: Some("msft-8k.htm".into()),
+        primary_doc_description: Some("8-K".into()),
+        items: Some("3.02".into()),
+        size: Some(10_000),
+        is_xbrl: Some(false),
+        is_inline_xbrl: Some(false),
+        first_seen_ns: BASE_NS - 2 * HOUR,
+        last_seen_ns: BASE_NS - 2 * HOUR,
+        collected_at_ns: BASE_NS - 2 * HOUR,
+    };
+    let filer = sec_filings::FilerRow {
+        cik: MSFT_CIK,
+        read_at_ns: BASE_NS - 2 * HOUR,
+        name: Some("MICROSOFT CORP".into()),
+        sic: Some("7372".into()),
+        sic_description: Some("Services-Prepackaged Software".into()),
+        entity_type: Some("operating".into()),
+        category: Some("Large accelerated filer".into()),
+        fiscal_year_end: Some("0630".into()),
+        state_of_incorporation: Some("WA".into()),
+        tickers: vec!["MSFT".into()],
+        exchanges: vec!["Nasdaq".into()],
+        recent_count: 1,
+        pages: 1,
+        pages_read: 1,
+        covered_from: Some(DAY_2023_11_14 - 60),
+        history_complete: true,
+        collected_at_ns: BASE_NS - 2 * HOUR,
+    };
+    sec_filings::commit(
+        &lake,
+        sec_filings::bucket_of(MSFT_CIK),
+        vec![filing],
+        vec![filer],
+        BASE_NS - 2 * HOUR,
+    )
+    .unwrap();
+}
+
+/// The collector's KR earnings calendar: the held 005930 reports tomorrow (pattern basis).
+fn earnings(root: &Path) {
+    let today = local_date("KR", NOW_US * 1_000).unwrap();
+    let tomorrow = chrono::NaiveDate::parse_from_str(&today, "%Y-%m-%d")
+        .unwrap()
+        .succ_opt()
+        .unwrap()
+        .to_string();
+    std::fs::write(
+        root.join("data/state/kr_earnings_calendar.json"),
+        serde_json::to_vec(&json!({
+            "schema": "kr_earnings_calendar.v2",
+            "kst_date": today, "generated_at_utc": "2023-11-14T21:00:00+00:00", "source": "test",
+            "by_symbol": {
+                "005930": {"symbol": "005930", "date": tomorrow, "basis": "pattern",
+                           "estimated": true, "n_samples": 8, "deadline": "2024-01-14"},
+            },
+            "unavailable": {},
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
+struct Fixture {
+    world: World,
+    config: RuntimeConfig,
+    root: PathBuf,
+}
+
+fn fixture() -> Fixture {
+    let mut world = World::new();
+    world.initialize(&kr());
+    let now = world.tick();
+    world
+        .runtime()
+        .initialize_execution_account(&us(), Money::new(1_500_000, 2).unwrap(), now)
+        .unwrap();
+    let mut buy = ScriptAdapter::filling("fill-kr-1");
+    world.buy("W01", "i-kr-1", "lot-kr-1", 30, &mut buy, 1);
+
+    // Both markets' candidates, the runs and their links, the lots' position states.
+    let t0 = BASE_NS - 6 * HOUR;
+    let mut registry = CandidateRegistry::new();
+    let kr_open = discover(&mut registry, "KR:000660", t0);
+    let kr_dropped = discover(&mut registry, "KR:035720", t0 + 10);
+    registry
+        .close(
+            &kr_dropped,
+            CandidateTerminalReason::StructureLost,
+            t0 + 3 * HOUR,
+        )
+        .unwrap();
+    let us_open = discover(&mut registry, "US:MSFT", t0 + 20);
+    let us_dropped = discover(&mut registry, "US:AMZN", t0 + 30);
+    registry
+        .close(
+            &us_dropped,
+            CandidateTerminalReason::StructureLost,
+            t0 + 4 * HOUR,
+        )
+        .unwrap();
+    let candidates: Vec<CandidateCommit> = [&kr_open, &kr_dropped, &us_open, &us_dropped]
+        .into_iter()
+        .map(|id| CandidateCommit {
+            record: record_of(&registry, id),
+            expected_row_version: None,
+        })
+        .collect();
+    let mut seq = world.runtime().runner_state().unwrap().issued_seq;
+    let mut links = Vec::new();
+    for (run, candidate, lot, at) in [
+        ("run-kr-1", &kr_open, "lot-kr-1", t0 + 2 * HOUR),
+        ("run-us-1", &us_open, "lot-us-1", t0 + 2 * HOUR + 40),
+    ] {
+        // ③ the arm, a root of its own.
+        seq += 1;
+        links.push(link(
+            run,
+            StepKind::CandidateTransition,
+            &format!("entry-arm:{}@{at}", candidate.as_str()),
+            seq,
+            None,
+        ));
+        // ② the TP1 touch: a PM link under the lot's entry path.
+        let root_item = format!("{}@{}", candidate.as_str(), at + 1);
+        seq += 1;
+        links.push(link(
+            run,
+            StepKind::CandidateTransition,
+            &root_item,
+            seq,
+            None,
+        ));
+        let scenario_item = format!("scn-{run}@1@{}", at + 1);
+        seq += 1;
+        links.push(link(
+            run,
+            StepKind::ScenarioRevision,
+            &scenario_item,
+            seq,
+            Some(&format!("CANDIDATE_TRANSITION:{root_item}")),
+        ));
+        seq += 1;
+        links.push(link(
+            run,
+            StepKind::EntryPmIntent,
+            &format!("pm:{lot}:PM_TP1_GUARD_SET:{}", at + 2 * HOUR),
+            seq,
+            Some(&format!("SCENARIO_REVISION:{scenario_item}")),
+        ));
+    }
+    let tick = TickCommit {
+        tick_seq: 0,
+        issued_seq: seq,
+        journal: vec![json!({"tick": 1, "source": "fixture"})],
+        truth_checkpoint: None,
+        candidates,
+        families: Vec::new(),
+        no_trades: Vec::new(),
+        allocations: Vec::new(),
+        runs: vec![
+            RunOpening {
+                run_id: "run-kr-1".into(),
+                account_id: ACCOUNT_KR.into(),
+                replay_mode: ReplayMode::Shadow,
+                release_identity: "a".repeat(64),
+            },
+            RunOpening {
+                run_id: "run-us-1".into(),
+                account_id: ACCOUNT_US.into(),
+                replay_mode: ReplayMode::Shadow,
+                release_identity: "a".repeat(64),
+            },
+        ],
+        links,
+        positions: vec![
+            PositionCommit {
+                position_id: format!("{ACCOUNT_KR}:lot-kr-1"),
+                account_id: ACCOUNT_KR.into(),
+                lot_id: LotId::new("lot-kr-1").unwrap(),
+                state: position_state("KR:005930", 30, 1_000, 950),
+                sidecar: manage_sidecar(
+                    MarketId::Kr,
+                    &kr_open,
+                    "i-kr-1",
+                    LadderStage::InitialRisk,
+                    ("2023-11-14", "2023-11-14", 1),
+                ),
+                applied_cursor: 0,
+                expected_row_version: None,
+            },
+            PositionCommit {
+                position_id: format!("{ACCOUNT_US}:lot-us-1"),
+                account_id: ACCOUNT_US.into(),
+                lot_id: LotId::new("lot-us-1").unwrap(),
+                state: position_state("US:AAPL", 12, 23_000, 22_000),
+                sidecar: manage_sidecar(
+                    MarketId::Us,
+                    &us_open,
+                    "i-us-1",
+                    LadderStage::Tp1Locked,
+                    ("2023-11-13", "2023-11-14", 2),
+                ),
+                applied_cursor: 0,
+                expected_row_version: None,
+            },
+        ],
+        plans: Vec::new(),
+        cancels: Vec::new(),
+        holds: Vec::new(),
+        human: Vec::new(),
+        human_waits: Vec::new(),
+        judge_view: Vec::new(),
+    };
+    let now = world.tick();
+    let mut tick = tick;
+    tick.tick_seq = u64::try_from(now.monotonic_ns).unwrap();
+    world
+        .runtime()
+        .commit_tick(tick, ExecutionMode::Shadow, now, CrashPoint::None)
+        .unwrap();
+
+    // ① the protective sell of 20, filled in two prints of one broker answer.
+    let mut protect = ScriptAdapter::new(vec![Ok(vec![
+        OrderEvent::Ack,
+        OrderEvent::Fill {
+            fill_id: FillId::new("fill-kr-p1").unwrap(),
+            qty: qty(10),
+            price: price(960),
+            fee: money(20),
+        },
+        OrderEvent::Fill {
+            fill_id: FillId::new("fill-kr-p2").unwrap(),
+            qty: qty(10),
+            price: price(955),
+            fee: money(20),
+        },
+    ])]);
+    world.sell(
+        "W01",
+        &format!("pm:lot-kr-1:PROTECTIVE_STOP:{}", BASE_NS - HOUR),
+        "lot-kr-1",
+        20,
+        Purpose::ProtectiveExit,
+        &mut protect,
+        seq + 1,
+    );
+    let now = world.tick();
+    world
+        .runtime()
+        .write_runtime_heartbeat(4101, 7, ExecutionMode::Shadow, now)
+        .unwrap();
+
+    let root = world.dir.0.join("repo");
+    std::fs::create_dir_all(root.join("data/state")).unwrap();
+    filings(&root);
+    earnings(&root);
+    // C11: the desk's own mute ledger through its own writer — the open candidate 000660's ④.
+    alert_mute::record(
+        &root,
+        "KR",
+        "000660",
+        4,
+        Action::On,
+        "S-1-5-21-0-0-0-1001",
+        Some("테스트 끄기"),
+        BASE_NS - HOUR,
+    )
+    .unwrap();
+    let config = RuntimeConfig {
+        state_dirs: vec![world.dir.0.clone()],
+        shadow_configs: vec![shadow_config(&world.dir.0)],
+    };
+    Fixture {
+        world,
+        config,
+        root,
+    }
+}
+
+/// `{data, files}` with every temporary path as `<state>` (a golden pins the facts, not this
+/// machine), written only under `STOCK_HOST_UPDATE_GOLDEN`.
+fn golden(name: &str, fx: &Fixture, market: &str) -> Value {
+    let (data, files) = alert_feed::feed(
+        &fx.config,
+        &NameIndex::default(),
+        &fx.root,
+        Some(market),
+        NOW_US,
+    )
+    .unwrap();
+    let paths = blank::reasonless_nulls(&data);
+    assert!(
+        paths.is_empty(),
+        "{name}: null without a reason at {paths:?}"
+    );
+    let files: Vec<Value> = files
+        .iter()
+        .map(|f| json!({"name": f.name, "path": f.path, "status": f.status.code(), "blank_reason": f.blank_reason}))
+        .collect();
+    let state = fx.world.dir.0.display().to_string();
+    let raw = serde_json::to_string(&json!({"data": data, "files": files})).unwrap();
+    let raw = raw
+        .replace(&state.replace('\\', "\\\\"), "<state>")
+        .replace(&state, "<state>")
+        .replace("<state>\\\\", "<state>/");
+    let actual: Value = serde_json::from_str(&raw).unwrap();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/golden")
+        .join(format!("{name}.json"));
+    if std::env::var_os("STOCK_HOST_UPDATE_GOLDEN").is_some() {
+        std::fs::write(&path, serde_json::to_string_pretty(&actual).unwrap() + "\n").unwrap();
+        return actual;
+    }
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| {
+        panic!(
+            "missing golden {} — run with STOCK_HOST_UPDATE_GOLDEN=1 and review it",
+            path.display()
+        )
+    });
+    let expected: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(actual, expected, "golden {name} differs");
+    actual
+}
+
+/// The groups of `feed` as `(tier, kind, count)`, in the feed's order.
+fn groups(feed: &Value) -> Vec<(u64, String, u64)> {
+    feed["data"]["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| {
+            (
+                g["tier"].as_u64().unwrap(),
+                g["kind"].as_str().unwrap().to_string(),
+                g["count"].as_u64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn gap_codes(feed: &Value) -> Vec<String> {
+    feed["data"]["gaps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["code"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn golden_alert_feed_both_markets() {
+    let fx = fixture();
+    let kr = golden("alert_feed_kr", &fx, "KR");
+    let kr_groups = groups(&kr);
+    // Tier order, then the newest first inside a tier: the feed's own order.
+    let tiers: Vec<u64> = kr_groups.iter().map(|(t, _, _)| *t).collect();
+    let mut sorted = tiers.clone();
+    sorted.sort_unstable();
+    assert_eq!(tiers, sorted, "{kr_groups:?}");
+    for (kind, count) in [
+        ("PROTECTIVE_SELL_FILLED", 2),
+        ("PROTECTIVE_SELL_PLACED", 1),
+        ("TP1_HALF_STOP_SET", 1),
+        ("ADVERSE_FILING", 1),
+        ("EARNINGS_D1", 1),
+        ("CANDIDATE_ARMED", 1),
+        ("CANDIDATE_DROPPED", 1),
+        ("FILING", 1),
+    ] {
+        assert!(
+            kr_groups.iter().any(|(_, k, n)| k == kind && *n == count),
+            "KR {kind} ×{count} missing: {kr_groups:?}"
+        );
+    }
+    assert_eq!(kr["data"]["counts"]["HOLDING_PROTECTION"]["rows"], 3);
+    let kr_gaps = gap_codes(&kr);
+    // The near-stop alert (T2.5) and the mute (C11) are in: no gap line for either.
+    assert!(
+        !kr_gaps
+            .iter()
+            .any(|c| c == "NEAR_STOP_T2_5" || c == "MUTE_C11_T2_6"),
+        "{kr_gaps:?}"
+    );
+    for code in ["NEWS_BURST_RULE", "PRICE_LEVEL_C10", "CANDIDATE_LISTS_T1_3"] {
+        assert!(kr_gaps.iter().any(|c| c == code), "{kr_gaps:?}");
+    }
+    assert!(!kr_gaps.iter().any(|c| c == "US_EARNINGS_SOURCE"));
+    // The muted ④ group is served, marked and counted — never dropped; ①② are never muted.
+    let filing = kr["data"]["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["kind"] == "FILING")
+        .unwrap();
+    assert_eq!(filing["muted"], true, "{filing}");
+    assert_eq!(kr["data"]["counts"]["INTEREST"]["muted"], 1);
+    assert_eq!(kr["data"]["counts"]["HOLDING_PROTECTION"]["muted"], 0);
+    // The harness places no bid (the minimal deployment has no quote tolerance and no collector
+    // cache): the near-stop line says why, nothing is near.
+    let source = |feed: &Value, name: &str| {
+        feed["data"]["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == name)
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    assert_ne!(source(&kr, "sell_slots")["status"], "OK", "{kr}");
+    assert!(
+        !kr_groups.iter().any(|(_, k, _)| k == "NEAR_STOP"),
+        "{kr_groups:?}"
+    );
+    assert_eq!(source(&kr, "alert_mutes")["status"], "OK");
+
+    let us = golden("alert_feed_us", &fx, "US");
+    let us_groups = groups(&us);
+    for kind in [
+        "TP1_HALF_STOP_SET",
+        "CANDIDATE_ARMED",
+        "CANDIDATE_DROPPED",
+        "FILING",
+    ] {
+        assert!(
+            us_groups.iter().any(|(_, k, _)| k == kind),
+            "US {kind} missing: {us_groups:?}"
+        );
+    }
+    assert!(gap_codes(&us).iter().any(|c| c == "US_EARNINGS_SOURCE"));
+
+    // A desk restart replays the same rows: the same sources answer the same feed.
+    let again = alert_feed::feed(
+        &fx.config,
+        &NameIndex::default(),
+        &fx.root,
+        Some("KR"),
+        NOW_US,
+    )
+    .unwrap()
+    .0;
+    assert_eq!(groups(&json!({"data": again})), kr_groups);
+
+    // A mute ledger that does not read hides nothing: every group shows, one line says why.
+    let broken = fx.world.dir.0.join("repo-broken-mutes");
+    std::fs::create_dir_all(broken.join("data/state")).unwrap();
+    std::fs::write(broken.join(alert_mute::DB_FILE), b"not a database").unwrap();
+    let unread = alert_feed::feed(
+        &fx.config,
+        &NameIndex::default(),
+        &broken,
+        Some("KR"),
+        NOW_US,
+    )
+    .unwrap()
+    .0;
+    let unread = json!({"data": unread});
+    assert_eq!(source(&unread, "alert_mutes")["status"], "UNREADABLE");
+    assert!(
+        unread["data"]["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|g| g["muted"] == false)
+    );
+}

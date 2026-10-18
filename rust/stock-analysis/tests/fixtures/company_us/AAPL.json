@@ -1,0 +1,1039 @@
+{
+  "schema_version": "company_analysis.v1",
+  "analysis_id": "analysis_0c02805c03961abe25bd4a90",
+  "revision": "company_analysis:stock_analysis.company_us.v1",
+  "pit_cutoff": "2026-10-15T07:21:03.123456+00:00",
+  "evidence": {
+    "schema_version": "instrument_evidence.v1",
+    "evidence_set_id": "evidence_6d8f076b8b7fb45fe99d7078",
+    "symbol": "AAPL",
+    "market": "US",
+    "pit_cutoff": "2026-10-15T07:21:03.123456+00:00",
+    "sections": [
+      {
+        "source": "lake_instrument_reference(nasdaq_symbol_directory+nasdaq_screener)",
+        "section": "identity",
+        "revision": "us_profile_0123456789abcdef01234567",
+        "as_of": "2026-10-15T07:21:03.123456+00:00",
+        "health": "LIVE",
+        "coverage": 1.0,
+        "member_revisions": [
+          "us_profile_0123456789abcdef01234567"
+        ]
+      },
+      {
+        "source": "sec_10k_item1",
+        "section": "business",
+        "revision": "sec_business_manifest_29cf2eb7a29df046954cf724",
+        "as_of": "2026-10-15T07:21:03.123456+00:00",
+        "health": "LIVE",
+        "coverage": 1.0,
+        "blank_reason": "SEC 10-K Item 1 원문 발췌 — 자동 요약·번역 없음",
+        "member_revisions": [
+          "sec_business_a274adb41c664928ccce498a",
+          "sec_business_ab55bbdfaaa374b51d266fdd"
+        ]
+      },
+      {
+        "source": "lake_fundamental_periods(sec_edgar_companyfacts)",
+        "section": "fundamentals",
+        "revision": "sec_financial_0123456789abcdef01234567",
+        "as_of": "2026-10-15T07:21:03.123456+00:00",
+        "health": "LIVE",
+        "coverage": 0.8,
+        "member_revisions": [
+          "sec:320193:2025:FY:filed=2026-01-30",
+          "sec:320193:2024:FY:filed=2026-01-30",
+          "sec:320193:2026:Q2:filed=2026-01-30"
+        ]
+      },
+      {
+        "source": "disclosures_provider",
+        "section": "disclosures",
+        "health": "UNSUPPORTED",
+        "blank_reason": "Rust 조립기가 아직 이 구획을 채우지 않음 — 원천 수집·이식 진행 중(계약 대응표 §3)"
+      },
+      {
+        "source": "lake_bars(d1_capital_adjusted+m1_regular)",
+        "section": "price_bars",
+        "revision": "us_market_ba5fddaf5e007fbdba173555",
+        "as_of": "2026-10-15T07:21:03.123456+00:00",
+        "health": "LIVE",
+        "coverage": 1.0,
+        "blank_reason": "가격 기준: lake 일봉 자본조정(분할·병합) — 배당 미조정(옛 KIS MODP=1 문서와 지표 값 다름)",
+        "member_revisions": [
+          "bars_79b3c591757d6eaa3c39158e",
+          "bars_167b4083887556b81dbfcb62",
+          "session_bounds_cee9a47498f91912a46860dd",
+          "daily_basis_cf38a83713e85f61c14df6c6",
+          "us_quote_a1d887ca0e53135f4f0a23ce"
+        ]
+      },
+      {
+        "source": "finnhub_company_news",
+        "section": "news",
+        "revision": "finnhub_news_manifest_67d70044bc97aa70cb5cc0ca",
+        "as_of": "2026-10-15T07:21:03.123456+00:00",
+        "health": "LIVE",
+        "coverage": 1.0,
+        "member_revisions": [
+          "finnhub_news_34980136e771307888e4aa89",
+          "finnhub_news_3102653f4a64db178e8b0651"
+        ]
+      },
+      {
+        "source": "ownership_provider",
+        "section": "ownership",
+        "health": "UNSUPPORTED",
+        "blank_reason": "미국은 KR 같은 일별 투자자 순매수 원장이 없다 — SEC 13F 분기 보유는 별도 institutional_ownership 축에 표시하며 일별 순매수로 변환하지 않는다."
+      },
+      {
+        "source": "finra_consolidated_short_interest+sec_shares",
+        "section": "short",
+        "revision": "finra_short_81f559f045102a1bc0117e0c",
+        "as_of": "2026-10-15T07:21:03.123456+00:00",
+        "health": "LIVE",
+        "coverage": 1.0,
+        "blank_reason": "FINRA 반월 잔고이며 SEC 주식수 분모와 기준일이 다를 수 있음",
+        "member_revisions": [
+          "finra_short_81f559f045102a1bc0117e0c"
+        ]
+      },
+      {
+        "source": "finnhub_recommendation_trends",
+        "section": "consensus",
+        "revision": "finnhub_rec_08778607f332f7e48a3de1d9",
+        "as_of": "2026-10-15T07:21:03.123456+00:00",
+        "health": "LIVE",
+        "coverage": 1.0,
+        "blank_reason": "Finnhub 애널리스트 의견 집계(매수/보유/매도 카운트) · 증권사별 목표가는 무료 티어 부재 — 국장 컨센서스보다 밀도 낮음",
+        "member_revisions": [
+          "finnhub_rec_08778607f332f7e48a3de1d9",
+          "provider_cache:finnhub:recommendation_AAPL_20261012"
+        ]
+      },
+      {
+        "source": "investor_flow_provider",
+        "section": "investor_flow",
+        "health": "UNSUPPORTED",
+        "blank_reason": "일별 투자자 분해는 미국 등가가 없다 — 13F를 일별 순매수로 변환하지 않는다."
+      },
+      {
+        "source": "finra_regsho_consolidated_nms",
+        "section": "short_flow",
+        "revision": "finra_regsho_e58ec57475875cef78503d02",
+        "as_of": "2026-10-15T07:21:03.123456+00:00",
+        "health": "LIVE",
+        "coverage": 1.0,
+        "blank_reason": "FINRA TRF/ADF 공개거래만 포함하며 거래소 전체 공매도량이 아님; 대차잔고 원천은 없음; 보고 시설 N, Q",
+        "member_revisions": [
+          "finra_regsho_e58ec57475875cef78503d02"
+        ]
+      },
+      {
+        "source": "derived_from_pinned_bars",
+        "section": "derived_metrics",
+        "revision": "us_derived_423ae1566e32857e3651355e",
+        "as_of": "2026-10-15T07:21:03.123456+00:00",
+        "health": "LIVE",
+        "coverage": 1.0,
+        "blank_reason": "market_cap: 미장 시총은 USD 라 KRW 표준 블록(MarketCapStanding)에 넣지 않는다 — 값은 identity.market_cap_usd, NASDAQ 동일 산업 순위는 surface context.peers에 표시한다.; preferred_spread: 우선주 괴리는 한국 시장 구조 지표라 미장에 해당 없음.",
+        "member_revisions": [
+          "us_derived_423ae1566e32857e3651355e",
+          "bars_167b4083887556b81dbfcb62"
+        ]
+      },
+      {
+        "source": "governance_provider",
+        "section": "governance",
+        "health": "UNSUPPORTED",
+        "blank_reason": "Rust 조립기가 아직 이 구획을 채우지 않음 — 원천 수집·이식 진행 중(계약 대응표 §3)"
+      },
+      {
+        "source": "credit_balance_provider",
+        "section": "credit_balance",
+        "health": "UNSUPPORTED",
+        "blank_reason": "종목별 신용잔고의 검증된 미국 등가 원장이 없어 UNSUPPORTED."
+      },
+      {
+        "source": "sec_form13f_bulk",
+        "section": "institutional_ownership",
+        "revision": "sec_13f:0123456789abcdef01234567",
+        "as_of": "2026-10-15T07:21:03.123456+00:00",
+        "health": "LIVE",
+        "coverage": 1.0,
+        "blank_reason": "분기 보고 보유량이며 매매 유량이 아님; SEC as-filed value 품질 경고 적용",
+        "member_revisions": [
+          "sec_13f:0123456789abcdef01234567",
+          "sec_ftd:0123456789abcdef01234567"
+        ]
+      },
+      {
+        "source": "finnhub_earnings_calendar",
+        "section": "earnings_event",
+        "revision": "finnhub_earnings_cba6e60746c3637a66880490",
+        "as_of": "2026-10-15T07:21:03.123456+00:00",
+        "health": "LIVE",
+        "coverage": 1.0,
+        "member_revisions": [
+          "finnhub_earnings_cba6e60746c3637a66880490",
+          "provider_cache:finnhub:calendar_AAPL_20261014:abababababababab"
+        ]
+      },
+      {
+        "source": "sec+finnhub+us_official_research_bundle",
+        "section": "us_research",
+        "revision": "us_research_f6b6a42c18558e3244826363",
+        "as_of": "2026-10-15T07:21:03.123456+00:00",
+        "health": "LIVE",
+        "coverage": 0.42857142857142855,
+        "blank_reason": "미사용 component: 자본배분·이익의 질, 희석·주식 공급 파이프라인, 사업부·지역·제품 공시, 섹터 공식 데이터",
+        "member_revisions": [
+          "earnings_history_4459194dcc989ebcf6aae0da",
+          "sec_ftd:0123456789abcdef01234567",
+          "nport_contributions:2026-06-30@1791389601000000000"
+        ]
+      }
+    ]
+  },
+  "identity": {
+    "symbol": "AAPL",
+    "market": "US",
+    "name": "Apple Inc. Common Stock",
+    "corp_code": null,
+    "sector": "Technology",
+    "industry": "Computer Manufacturing",
+    "market_cap_krw": null,
+    "market_cap_usd": 3512000000000.0,
+    "industry_code": null,
+    "ceo_name": null,
+    "corp_class": "NASDAQ",
+    "address": null,
+    "established_date": null,
+    "fiscal_month": null,
+    "homepage_url": null,
+    "ir_url": null
+  },
+  "business_facts": [
+    {
+      "text": "SEC 10-K Item 1 원문 발췌 1: Apple Inc. designs, manufactures and markets smartphones, personal computers, tablets, wearables and accessories, and sells a variety of related services.",
+      "source_revision": "sec_business_a274adb41c664928ccce498a",
+      "accession_number": "0000320193-25-000079",
+      "form_type": "10-K",
+      "filed_at": "2025-10-31T06:01:26+00:00",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019325000079/aapl-20250927.htm"
+    },
+    {
+      "text": "SEC 10-K Item 1 원문 발췌 2: The Company's fiscal year is the 52- or 53-week period that ends on the last Saturday of September.",
+      "source_revision": "sec_business_ab55bbdfaaa374b51d266fdd",
+      "accession_number": "0000320193-25-000079",
+      "form_type": "10-K",
+      "filed_at": "2025-10-31T06:01:26+00:00",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019325000079/aapl-20250927.htm"
+    }
+  ],
+  "financial_periods": [
+    {
+      "period": "2025FY",
+      "period_type": "ANNUAL",
+      "fiscal_year": 2025,
+      "fiscal_quarter": null,
+      "statement_scope": "CONSOLIDATED",
+      "currency": "USD",
+      "unit": 1,
+      "source_revision": "sec:320193:2025:FY:filed=2026-01-30",
+      "coverage": 0.8,
+      "proxy_fields": [],
+      "income_basis": "ANNUAL",
+      "cash_flow_basis": "ANNUAL",
+      "revenue": 416000000000.0,
+      "operating_profit": 134400000000.0,
+      "net_income": 112000000000.0,
+      "total_assets": 832000000000.0,
+      "total_liabilities": 416000000000.0,
+      "total_equity": 416000000000.0,
+      "capital_stock": 1000.0,
+      "operating_cash_flow": 123200000000.00002,
+      "free_cash_flow": null,
+      "eps": null,
+      "roa_pct": 13.461538461538462,
+      "debt_ratio_pct": 100.0,
+      "current_ratio_pct": 150.0,
+      "gross_margin_pct": 40.0,
+      "revenue_yoy_pct": null,
+      "operating_profit_yoy_pct": null,
+      "net_income_yoy_pct": null,
+      "cash_and_equivalents": null,
+      "short_term_financial_assets": null,
+      "short_term_borrowings": null,
+      "bonds_payable": null,
+      "long_term_borrowings": null,
+      "interest_paid": null,
+      "interest_coverage": null,
+      "net_debt": null
+    },
+    {
+      "period": "2024FY",
+      "period_type": "ANNUAL",
+      "fiscal_year": 2024,
+      "fiscal_quarter": null,
+      "statement_scope": "CONSOLIDATED",
+      "currency": "USD",
+      "unit": 1,
+      "source_revision": "sec:320193:2024:FY:filed=2026-01-30",
+      "coverage": 0.8,
+      "proxy_fields": [],
+      "income_basis": "ANNUAL",
+      "cash_flow_basis": "ANNUAL",
+      "revenue": 391000000000.0,
+      "operating_profit": 112440000000.0,
+      "net_income": 93700000000.0,
+      "total_assets": 782000000000.0,
+      "total_liabilities": 391000000000.0,
+      "total_equity": 391000000000.0,
+      "capital_stock": 1000.0,
+      "operating_cash_flow": 103070000000.00002,
+      "free_cash_flow": null,
+      "eps": null,
+      "roa_pct": 11.982097186700766,
+      "debt_ratio_pct": 100.0,
+      "current_ratio_pct": 150.0,
+      "gross_margin_pct": 40.0,
+      "revenue_yoy_pct": null,
+      "operating_profit_yoy_pct": null,
+      "net_income_yoy_pct": null,
+      "cash_and_equivalents": null,
+      "short_term_financial_assets": null,
+      "short_term_borrowings": null,
+      "bonds_payable": null,
+      "long_term_borrowings": null,
+      "interest_paid": null,
+      "interest_coverage": null,
+      "net_debt": null
+    },
+    {
+      "period": "2026Q2",
+      "period_type": "QUARTERLY",
+      "fiscal_year": 2026,
+      "fiscal_quarter": 2,
+      "statement_scope": "CONSOLIDATED",
+      "currency": "USD",
+      "unit": 1,
+      "source_revision": "sec:320193:2026:Q2:filed=2026-01-30",
+      "coverage": 0.8,
+      "proxy_fields": [],
+      "income_basis": "QUARTER_3M",
+      "cash_flow_basis": "QUARTER_3M",
+      "revenue": 94000000000.0,
+      "operating_profit": 28080000000.0,
+      "net_income": 23400000000.0,
+      "total_assets": 188000000000.0,
+      "total_liabilities": 94000000000.0,
+      "total_equity": 94000000000.0,
+      "capital_stock": 1000.0,
+      "operating_cash_flow": 25740000000.000004,
+      "free_cash_flow": null,
+      "eps": null,
+      "roa_pct": 12.446808510638299,
+      "debt_ratio_pct": 100.0,
+      "current_ratio_pct": 150.0,
+      "gross_margin_pct": 40.0,
+      "revenue_yoy_pct": null,
+      "operating_profit_yoy_pct": null,
+      "net_income_yoy_pct": null,
+      "cash_and_equivalents": null,
+      "short_term_financial_assets": null,
+      "short_term_borrowings": null,
+      "bonds_payable": null,
+      "long_term_borrowings": null,
+      "interest_paid": null,
+      "interest_coverage": null,
+      "net_debt": null
+    }
+  ],
+  "disclosures": [],
+  "market_snapshot": {
+    "price": 191.6757516453642,
+    "price_as_of": "2026-10-15T07:21:03.123456+00:00",
+    "bar_revision": "bars_167b4083887556b81dbfcb62",
+    "foreign_net_buy_krw": null,
+    "institution_net_buy_krw": null,
+    "intraday_bar_revision": null,
+    "intraday_interval": null,
+    "intraday_bar_revisions": {},
+    "listed_shares": null,
+    "shares_basis": null,
+    "paid_in_capital_raw": null,
+    "face_value": null,
+    "reference_pbr": null,
+    "price_currency": "USD",
+    "price_session": "CLOSED",
+    "expected_session": "CLOSED",
+    "price_status": "CLOSE",
+    "price_source": "lake_d1_completed_close",
+    "provider_asof": "2026-10-14T20:00:00+00:00",
+    "regular_close": 191.6757516453642,
+    "daily_basis": {
+      "schema_version": "daily_analysis_basis.v1",
+      "market": "US",
+      "cutoff": "2026-10-15T07:21:03.123456+00:00",
+      "source_bar_revision": "bars_79b3c591757d6eaa3c39158e",
+      "completed_bar_revision": "bars_167b4083887556b81dbfcb62",
+      "calendar_revision": "session_bounds_cee9a47498f91912a46860dd",
+      "calendar_source": "stock_data_calendar_us_rules:nyse_holidays+early_close_1300_et",
+      "completed_through": "2026-10-14",
+      "completed_at": "2026-10-14T20:00:00+00:00",
+      "included_count": 300,
+      "exclusions": [],
+      "status": "READY",
+      "blank_reason": null
+    },
+    "completed_close": 191.6757516453642
+  },
+  "supply_snapshot": null,
+  "short_interest": {
+    "data_date": "2026-09-30",
+    "observed_at": "2026-10-15T07:21:03.123456+00:00",
+    "source_revision": "finra_short_81f559f045102a1bc0117e0c",
+    "short_ratio_pct": 0.8108108108108109,
+    "balance_qty": 120000000.0,
+    "rel_change_pct": 9.09,
+    "cover_signal": false,
+    "surge_risk": false,
+    "ratio_denominator_qty": 14800000000.0,
+    "ratio_denominator_date": "2026-07-18",
+    "ratio_denominator_basis": "SEC_COMMON_OUTSTANDING",
+    "change_basis": "PREVIOUS_SEMIMONTHLY_SETTLEMENT"
+  },
+  "news": [
+    {
+      "title": "Apple raises its buyback",
+      "published_at": "2026-10-14T17:46:40+00:00",
+      "source": "Reuters",
+      "url": "https://example.com/news/n1",
+      "source_revision": "finnhub_news_34980136e771307888e4aa89"
+    },
+    {
+      "title": "애플, 신제품 발표",
+      "published_at": "2026-10-13T14:00:00+00:00",
+      "source": "Reuters",
+      "url": "https://example.com/news/n2",
+      "source_revision": "finnhub_news_3102653f4a64db178e8b0651"
+    }
+  ],
+  "valuation": null,
+  "technicals": {
+    "as_of": "2026-10-15T07:21:03.123456+00:00",
+    "price": 191.6757516453642,
+    "bar_revision": "bars_167b4083887556b81dbfcb62",
+    "bar_count": 300,
+    "atr14": 3.6124934270788143,
+    "rsi14": 80.77052108927889,
+    "sma5": 192.72980966922992,
+    "sma20": 189.24947519265143,
+    "sma60": 169.81361569961825,
+    "sma120": 168.57422306022812,
+    "sma240": 165.40701949180118,
+    "bb_lower": 180.01779429319487,
+    "bb_mid": 189.24947519265143,
+    "bb_upper": 198.481156092108,
+    "high_252": 195.91436668068772,
+    "low_252": 132.4518168978512,
+    "prior_high": 194.07575164536416,
+    "prior_low": 189.5757516453642,
+    "supply_bucket": "LIGHT",
+    "supply_zone_lo": 191.86050291191606,
+    "supply_zone_hi": 195.47299633899488,
+    "supply_zone_strength": 0.0653366534087124,
+    "vp_poc": 151.2199518572794,
+    "vp_vah": 184.63551605775842,
+    "vp_val": 143.09184164635207,
+    "swing_support": 148.9,
+    "swing_resistance": null,
+    "beta": -1.7604142713857438,
+    "beta_window_days": 60,
+    "beta_sample": 60,
+    "beta_benchmark": "S&P500(SPY)",
+    "realized_vol_annual_pct": 11.914293511810946,
+    "residual_vol_annual_pct": 7.316153445904053,
+    "daily_basis": {
+      "schema_version": "daily_analysis_basis.v1",
+      "market": "US",
+      "cutoff": "2026-10-15T07:21:03.123456+00:00",
+      "source_bar_revision": "bars_79b3c591757d6eaa3c39158e",
+      "completed_bar_revision": "bars_167b4083887556b81dbfcb62",
+      "calendar_revision": "session_bounds_cee9a47498f91912a46860dd",
+      "calendar_source": "stock_data_calendar_us_rules:nyse_holidays+early_close_1300_et",
+      "completed_through": "2026-10-14",
+      "completed_at": "2026-10-14T20:00:00+00:00",
+      "included_count": 300,
+      "exclusions": [],
+      "status": "READY",
+      "blank_reason": null
+    }
+  },
+  "consensus": {
+    "as_of": "2026-10-15T07:21:03.123456+00:00",
+    "source_revision": "finnhub_rec_08778607f332f7e48a3de1d9",
+    "window_start": "2026-03-29",
+    "window_end": "2026-10-15",
+    "opinions": [],
+    "sources": [
+      "finnhub_recommendation_trends"
+    ],
+    "latest_date": "2026-10-01",
+    "firm_count": null,
+    "target_price_sample": null,
+    "target_price_avg": null,
+    "target_price_median": null,
+    "target_price_high": null,
+    "target_price_low": null,
+    "changed_count": 0,
+    "row_cap_reached": false,
+    "target_firm_count": null,
+    "target_latest_date": null,
+    "target_oldest_date": null,
+    "targets_stale": null,
+    "recency_window_days": null,
+    "recommendations": [
+      {
+        "period": "2026-10-01",
+        "strong_buy": 14,
+        "buy": 22,
+        "hold": 10,
+        "sell": 3,
+        "strong_sell": 2
+      },
+      {
+        "period": "2026-09-01",
+        "strong_buy": 13,
+        "buy": 21,
+        "hold": 9,
+        "sell": 2,
+        "strong_sell": 1
+      },
+      {
+        "period": "2026-08-01",
+        "strong_buy": 12,
+        "buy": 20,
+        "hold": 8,
+        "sell": 1,
+        "strong_sell": 0
+      }
+    ],
+    "aggregate_opinion_score": null
+  },
+  "investor_flow": null,
+  "short_flow": {
+    "as_of": "2026-10-15T07:21:03.123456+00:00",
+    "source_revision": "finra_regsho_e58ec57475875cef78503d02",
+    "sale_rows": [
+      {
+        "date": "2026-10-14",
+        "close": null,
+        "short_qty": 2100000.5,
+        "short_value": null,
+        "short_volume_ratio_pct": 42.000009999999996,
+        "short_value_ratio_pct": null,
+        "short_avg_price": null,
+        "accum_short_qty": null,
+        "accum_short_ratio_pct": null,
+        "volume": 5000000.0,
+        "trade_value": null
+      }
+    ],
+    "loan_rows": [],
+    "sources": [
+      "finra_regsho_consolidated_nms"
+    ]
+  },
+  "derived_metrics": {
+    "as_of": "2026-10-15T07:21:03.123456+00:00",
+    "source_revision": "us_derived_423ae1566e32857e3651355e",
+    "bar_revision": "bars_167b4083887556b81dbfcb62",
+    "drawdown": {
+      "lookback_bars": 300,
+      "window_start_date": "2025-08-06",
+      "window_end_date": "2026-10-14",
+      "price": 191.6757516453642,
+      "peak_close": 193.51436668068774,
+      "peak_close_date": "2026-10-07",
+      "peak_high": 195.91436668068772,
+      "peak_high_date": "2026-10-07",
+      "drawdown_from_close_pct": 0.9501181058858539,
+      "drawdown_from_high_pct": 2.163503936509091,
+      "peak_scope": "LOOKBACK_WINDOW"
+    },
+    "preferred_spread": null,
+    "market_cap": null,
+    "blank_reasons": [
+      [
+        "market_cap",
+        "미장 시총은 USD 라 KRW 표준 블록(MarketCapStanding)에 넣지 않는다 — 값은 identity.market_cap_usd, NASDAQ 동일 산업 순위는 surface context.peers에 표시한다."
+      ],
+      [
+        "preferred_spread",
+        "우선주 괴리는 한국 시장 구조 지표라 미장에 해당 없음."
+      ]
+    ]
+  },
+  "piotroski": {
+    "f_score": 5,
+    "coverage": 9,
+    "source": "financial_annual_pair",
+    "fundamentals_revision": "sec:320193:2025:FY:filed=2026-01-30",
+    "current_period": "2025FY",
+    "prior_period": "2024FY",
+    "cfo_proxy_used": false,
+    "components": [
+      [
+        "ni_positive",
+        true
+      ],
+      [
+        "cfo_positive",
+        true
+      ],
+      [
+        "roa_increase",
+        true
+      ],
+      [
+        "cfo_gt_ni",
+        true
+      ],
+      [
+        "leverage_decrease",
+        false
+      ],
+      [
+        "current_ratio_increase",
+        false
+      ],
+      [
+        "no_new_issuance",
+        true
+      ],
+      [
+        "gross_margin_increase",
+        false
+      ],
+      [
+        "asset_turnover_increase",
+        false
+      ]
+    ],
+    "missing_components": [],
+    "rule_version": "piotroski.v2.account_duration",
+    "period_basis": "LEGACY_UNVERIFIED_ACCOUNT_PERIODS",
+    "component_reasons": [],
+    "prior_fundamentals_revision": "sec:320193:2024:FY:filed=2026-01-30"
+  },
+  "governance": null,
+  "credit_balance": null,
+  "institutional_ownership": {
+    "cadence": "QUARTERLY",
+    "comparable_current_shares": null,
+    "comparable_previous_shares": null,
+    "comparable_shares_change": null,
+    "comparable_shares_change_pct": null,
+    "comparison_coverage_pct": null,
+    "comparison_manager_count": null,
+    "cusip": "037833100",
+    "manager_count": 1,
+    "previous_manager_count": null,
+    "previous_published_through": null,
+    "previous_report_period": null,
+    "published_through": "2026-08-13T00:00:00+00:00",
+    "quality_note": "SEC Form 13F as-filed quarterly holdings; amendments replayed. Quarter-over-quarter changes use only managers that filed both report periods. Bulk filing-date PIT is conservative: same-day filings become usable next UTC day. Reported value can contain filer errors and is not a trade-flow measure.",
+    "report_period": "2026-06-30",
+    "reported_shares": 1200000.0,
+    "reported_value_usd": 300000000.0,
+    "source_revision": "sec_13f:0123456789abcdef01234567",
+    "top_decreases": [],
+    "top_increases": [],
+    "top_managers": [
+      {
+        "manager_cik": 1,
+        "manager_name": "Manager One",
+        "reported_shares": 1200000.0,
+        "reported_value_usd": 300000000.0
+      }
+    ],
+    "withheld_periods": []
+  },
+  "upcoming_earnings": {
+    "event_date": "2026-10-29",
+    "observed_at": "2026-10-15T07:21:03.123456+00:00",
+    "source_revision": "finnhub_earnings_cba6e60746c3637a66880490",
+    "hour": "amc",
+    "eps_estimate": 1.78,
+    "revenue_estimate": 102000000000.0
+  },
+  "us_research": {
+    "observed_at": "2026-10-15T07:21:03.123456+00:00",
+    "source_revision": "us_research_f6b6a42c18558e3244826363",
+    "components": [
+      {
+        "key": "capital_quality",
+        "label": "자본배분·이익의 질",
+        "source": "SEC EDGAR companyfacts",
+        "cadence": "10-Q / 10-K",
+        "health": "UNSUPPORTED",
+        "as_of": null,
+        "revision": null,
+        "records": [],
+        "blank_reason": "Rust 조립기가 아직 이 구획을 채우지 않음 — 원천 수집·이식 진행 중(계약 대응표 §3)",
+        "coverage": null
+      },
+      {
+        "key": "equity_supply",
+        "label": "희석·주식 공급 파이프라인",
+        "source": "SEC filings",
+        "cadence": "event-driven",
+        "health": "UNSUPPORTED",
+        "as_of": null,
+        "revision": null,
+        "records": [],
+        "blank_reason": "Rust 조립기가 아직 이 구획을 채우지 않음 — 원천 수집·이식 진행 중(계약 대응표 §3)",
+        "coverage": null
+      },
+      {
+        "key": "segment_facts",
+        "label": "사업부·지역·제품 공시",
+        "source": "SEC inline XBRL",
+        "cadence": "10-Q / 10-K",
+        "health": "UNSUPPORTED",
+        "as_of": null,
+        "revision": null,
+        "records": [],
+        "blank_reason": "Rust 조립기가 아직 이 구획을 채우지 않음 — 원천 수집·이식 진행 중(계약 대응표 §3)",
+        "coverage": null
+      },
+      {
+        "key": "earnings_history",
+        "label": "실적 surprise·가격 반응",
+        "source": "Finnhub earnings calendar + pinned lake daily bars",
+        "cadence": "quarterly",
+        "health": "LIVE",
+        "as_of": "2026-10-15T07:21:03.123456+00:00",
+        "revision": "earnings_history_4459194dcc989ebcf6aae0da",
+        "records": [
+          {
+            "record_id": "earnings:AAPL:2026-07-30",
+            "kind": "EARNINGS_EVENT",
+            "title": "2026-07-30 실적 발표",
+            "period": "2026-07-30",
+            "source_url": "https://finnhub.io/docs/api/earnings-calendar",
+            "metrics": [
+              {
+                "key": "eps_actual",
+                "label": "EPS 실제",
+                "value": 1.57,
+                "unit": "USD"
+              },
+              {
+                "key": "eps_estimate",
+                "label": "EPS 예상",
+                "value": 1.43,
+                "unit": "USD"
+              },
+              {
+                "key": "revenue_actual",
+                "label": "매출 실제",
+                "value": 94000000000.0,
+                "unit": "USD"
+              },
+              {
+                "key": "revenue_estimate",
+                "label": "매출 예상",
+                "value": 89000000000.0,
+                "unit": "USD"
+              },
+              {
+                "key": "eps_surprise_pct",
+                "label": "EPS surprise",
+                "value": 9.790209790209799,
+                "unit": "%"
+              },
+              {
+                "key": "reaction_1d_pct",
+                "label": "발표 후 1거래일",
+                "value": -0.9735829216163894,
+                "unit": "%"
+              },
+              {
+                "key": "reaction_5d_pct",
+                "label": "발표 후 5거래일",
+                "value": -4.334843821403334,
+                "unit": "%"
+              },
+              {
+                "key": "reaction_20d_pct",
+                "label": "발표 후 20거래일",
+                "value": -4.5568388667789,
+                "unit": "%"
+              },
+              {
+                "key": "hour",
+                "label": "발표 시각",
+                "value": "amc"
+              },
+              {
+                "key": "bar_revision",
+                "label": "가격봉 revision",
+                "value": "bars_167b4083887556b81dbfcb62"
+              }
+            ],
+            "note": "BMO는 발표일 직전 종가, AMC/시각불명은 발표일 종가를 기준으로 이후 완료 일봉 반응을 계산했습니다."
+          },
+          {
+            "record_id": "earnings:AAPL:2026-04-30",
+            "kind": "EARNINGS_EVENT",
+            "title": "2026-04-30 실적 발표",
+            "period": "2026-04-30",
+            "source_url": "https://finnhub.io/docs/api/earnings-calendar",
+            "metrics": [
+              {
+                "key": "eps_actual",
+                "label": "EPS 실제",
+                "value": 1.65,
+                "unit": "USD"
+              },
+              {
+                "key": "eps_estimate",
+                "label": "EPS 예상",
+                "value": 1.62,
+                "unit": "USD"
+              },
+              {
+                "key": "eps_surprise_pct",
+                "label": "EPS surprise",
+                "value": 1.8518518518518396,
+                "unit": "%"
+              },
+              {
+                "key": "reaction_1d_pct",
+                "label": "발표 후 1거래일",
+                "value": -0.5423626282364591,
+                "unit": "%"
+              },
+              {
+                "key": "reaction_5d_pct",
+                "label": "발표 후 5거래일",
+                "value": -1.673269276384004,
+                "unit": "%"
+              },
+              {
+                "key": "reaction_20d_pct",
+                "label": "발표 후 20거래일",
+                "value": 8.562957670983028,
+                "unit": "%"
+              },
+              {
+                "key": "hour",
+                "label": "발표 시각",
+                "value": "amc"
+              },
+              {
+                "key": "bar_revision",
+                "label": "가격봉 revision",
+                "value": "bars_167b4083887556b81dbfcb62"
+              }
+            ],
+            "note": "BMO는 발표일 직전 종가, AMC/시각불명은 발표일 종가를 기준으로 이후 완료 일봉 반응을 계산했습니다."
+          },
+          {
+            "record_id": "earnings:AAPL:2026-01-29",
+            "kind": "EARNINGS_EVENT",
+            "title": "2026-01-29 실적 발표",
+            "period": "2026-01-29",
+            "source_url": "https://finnhub.io/docs/api/earnings-calendar",
+            "metrics": [
+              {
+                "key": "eps_actual",
+                "label": "EPS 실제",
+                "value": 2.4,
+                "unit": "USD"
+              },
+              {
+                "key": "eps_estimate",
+                "label": "EPS 예상",
+                "value": 2.35,
+                "unit": "USD"
+              },
+              {
+                "key": "eps_surprise_pct",
+                "label": "EPS surprise",
+                "value": 2.1276595744680775,
+                "unit": "%"
+              },
+              {
+                "key": "reaction_1d_pct",
+                "label": "발표 후 1거래일",
+                "value": 0.12215229271477224,
+                "unit": "%"
+              },
+              {
+                "key": "reaction_5d_pct",
+                "label": "발표 후 5거래일",
+                "value": 1.76805930291013,
+                "unit": "%"
+              },
+              {
+                "key": "reaction_20d_pct",
+                "label": "발표 후 20거래일",
+                "value": 19.031311470600244,
+                "unit": "%"
+              },
+              {
+                "key": "hour",
+                "label": "발표 시각",
+                "value": "amc"
+              },
+              {
+                "key": "bar_revision",
+                "label": "가격봉 revision",
+                "value": "bars_167b4083887556b81dbfcb62"
+              }
+            ],
+            "note": "BMO는 발표일 직전 종가, AMC/시각불명은 발표일 종가를 기준으로 이후 완료 일봉 반응을 계산했습니다."
+          }
+        ],
+        "blank_reason": null,
+        "coverage": 0.75
+      },
+      {
+        "key": "fails_to_deliver",
+        "label": "인도 실패 잔고",
+        "source": "SEC Fails-to-Deliver",
+        "cadence": "semi-monthly publication / daily balances",
+        "health": "LIVE",
+        "as_of": "2026-10-01T12:00:00+00:00",
+        "revision": "sec_ftd:0123456789abcdef01234567",
+        "records": [
+          {
+            "record_id": "ftd:AAPL:2026-09-29:037833100",
+            "kind": "FTD_BALANCE",
+            "title": "AAPL 미결제 인도 잔고",
+            "period": "2026-09-29",
+            "source_url": "https://www.sec.gov/data-research/sec-markets-data/fails-deliver-data",
+            "metrics": [
+              {
+                "key": "quantity",
+                "label": "미결제 수량",
+                "value": 1200,
+                "unit": "shares"
+              },
+              {
+                "key": "price",
+                "label": "전일 종가",
+                "value": 210.5,
+                "unit": "USD"
+              },
+              {
+                "key": "cusip",
+                "label": "CUSIP",
+                "value": "037833100"
+              }
+            ],
+            "note": "SEC/NSCC 일별 누적 잔고이며 신규 실패량·공매도 원인·불법 공매 증거가 아닙니다."
+          }
+        ],
+        "blank_reason": null,
+        "coverage": 1.0
+      },
+      {
+        "key": "sector_official",
+        "label": "섹터 공식 데이터",
+        "source": "US official sector APIs",
+        "cadence": "source-specific",
+        "health": "UNSUPPORTED",
+        "as_of": null,
+        "revision": null,
+        "records": [],
+        "blank_reason": "Rust 조립기가 아직 이 구획을 채우지 않음 — 원천 수집·이식 진행 중(계약 대응표 §3)",
+        "coverage": null
+      },
+      {
+        "key": "fund_holdings",
+        "label": "등록펀드 공개 보유",
+        "source": "SEC Form N-PORT",
+        "cadence": "monthly holdings / quarterly bulk publication",
+        "health": "LIVE",
+        "as_of": "2026-10-07T16:13:21+00:00",
+        "revision": "nport_contributions:2026-06-30@1791389601000000000",
+        "records": [
+          {
+            "record_id": "nport:0000000000-26-000010:S0000000A",
+            "kind": "REGISTERED_FUND_HOLDING",
+            "title": "A FUND",
+            "period": "2026-06-30",
+            "source_url": "https://www.sec.gov/data-research/sec-markets-data/form-n-port-data-sets",
+            "metrics": [
+              {
+                "key": "balance",
+                "label": "보고 수량",
+                "value": 10.0,
+                "unit": "shares"
+              },
+              {
+                "key": "value_usd",
+                "label": "보고 가치",
+                "value": 2105.0,
+                "unit": "USD"
+              },
+              {
+                "key": "portfolio_pct",
+                "label": "펀드 내 비중",
+                "value": 5.0,
+                "unit": "%"
+              },
+              {
+                "key": "stake_pct",
+                "label": "발행주식 대비",
+                "value": 0.1,
+                "unit": "%"
+              },
+              {
+                "key": "shares_change",
+                "label": "직전 보고 대비 수량",
+                "value": 2.0,
+                "unit": "shares"
+              },
+              {
+                "key": "change",
+                "label": "직전 보고 대비",
+                "value": "증가"
+              },
+              {
+                "key": "match_basis",
+                "label": "연결 기준",
+                "value": "INSTRUMENT_ID"
+              },
+              {
+                "key": "filed_date",
+                "label": "제출일",
+                "value": "2026-08-27"
+              },
+              {
+                "key": "fund_ticker",
+                "label": "펀드 티커",
+                "value": "VTI"
+              }
+            ],
+            "note": "SEC N-PORT 등록 펀드·ETF 의 분기 셋째 달 공개 보유(펀드마다 자기 직전 보고 대비)이며 기관 순매수·매도 유량이나 전체 기관 보유 원장이 아닙니다. 가장 늦은 보고일 2026-06-30."
+          }
+        ],
+        "blank_reason": null,
+        "coverage": 1.0
+      }
+    ]
+  },
+  "missing_capabilities": [
+    "disclosures",
+    "investor_flow",
+    "governance",
+    "credit_balance"
+  ]
+}

@@ -42,6 +42,7 @@
 //!   and the last eight bodies are kept.
 
 pub mod account_toss;
+pub mod alert_mute;
 pub mod analysis;
 pub mod analysis_request;
 pub mod company_report;
@@ -59,6 +60,7 @@ pub mod hidden_gem;
 pub mod hub;
 pub mod interest;
 pub mod live;
+pub mod macro_panel;
 pub mod market_context;
 pub mod market_session;
 pub mod materializer;

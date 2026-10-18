@@ -1,0 +1,2406 @@
+//! `ui.alert_feed.v1` — the desk alert centre's feed (`plan/impl/DESK-1018.md` §3.4, contract
+//! C4; f1 2026-10-18): `GET /api/v1/runtime/alert-feed?market=KR|US`, read on request
+//! (`source.kind = RUNTIME`) and polled by the desk shell with `If-None-Match`.
+//!
+//! No `/ws/v1` topic: only the importer-tick models are invalidated over the socket
+//! (`hub::TOPICS`); the request-time runner models this sits beside —
+//! `ui.runtime_holding_events.v1`, `ui.portfolio_risk.v1`, `ui.scenario_board.v1` — have none,
+//! and so has this one. The body depends only on the sources (no request clock in it), so an
+//! unchanged source state answers `304`.
+//!
+//! # Rows are state transitions, derived — never stored
+//!
+//! A row is one transition of `(symbol, kind, state)`: the same state continuing raises nothing,
+//! because each row *is* one timestamped source fact (an order, a fill, a decision link, a
+//! candidate close, a filing). The feed is derived from those facts inside [`WINDOW_NS`] on every
+//! read, so a desk restart replays exactly the same rows and never fires one twice; there is no
+//! alert store. Two rows with one key are one transition (the earliest kept).
+//!
+//! | tier | kind | source |
+//! |---|---|---|
+//! | ① `HOLDING_PROTECTION` | `NEAR_STOP` · `NEAR_STOP_CLEARED` | the sell-slot read model `ui.sell_slot.v1` (`analysis::sell_slot::read`, the route's own function): each stop line's `near_stop` (stop + T2.5's `NEAR_STOP_DISARM` × entry D1 ATR14 — the model's value, never a copy) against the slot's `bid`, at or under = near (the model's own rule, `TpWindow::near`) — a live state, "Near the stop line" below |
+//! | | `PROTECTIVE_SELL_PLACED` · `PROTECTIVE_SELL_FILLED` | `execution.sqlite` `orders` (`submitted_at_ns`) / `fills` (`occurred_at_ns`) of a PM sell (`pm:<lot>:<cause>:<ns>`) whose plan's purpose is `PROTECTIVE_EXIT` (`runtime.sqlite` `execution_intents.request_json` `$.plan.purpose`, the runner's own stamp — a sell whose purpose does not read is shown here too and says so) |
+//! | ② `HOLDING_EVENT` | `TP1_HALF_STOP_SET` | PM link `PM_TP1_GUARD_SET` (the TP1 touch drew the half's stop, FLOW-1018 §1-7) |
+//! | | `TP1_HALF_STOP_FILLED` | a fill of the `TP1_GUARD_STOP` sell |
+//! | | `BREAKEVEN_MOVE` | PM link `BREAKEVEN_ARM` · `STRUCTURE_BREAKEVEN` with no order under it (a stop raise, `composition/manage.rs` "Tape links") |
+//! | | `PYRAMID_ADD` | PM link `PYRAMID` · `HUMAN_ADD` |
+//! | | `ADVERSE_ACTION` | PM link `ADVERSE_DISCLOSURE` · `ADVERSE_REDUCE` (the runner acted on a filing) |
+//! | | `ADVERSE_FILING` | a held symbol's filing the F4 judge counts as adverse (`stock_strategy::disclosure` `classify` · `classify_offering` `reduces()` — the rule `scan_setups::adverse_feeds` reads), from the lake's DART list (`dart_filings`) / SEC list (`sec_filings`) |
+//! | | `EARNINGS_D1` | the KR earnings calendar as `ui.runtime_holding_events.v1` joins it (`basis = pattern` only — a statutory deadline is not a date): the day before and the day itself |
+//! | | `LOT_REBASED` | `execution_lot_actions` (a capital action applied to the lot book, LIVE-12) |
+//! | | `SELL_FILLED` | a fill of a PM sell that is not protective (take-profit, reduce, discretionary exit) |
+//! | ③ `CANDIDATE` | `CANDIDATE_ARMED` | the arm link `CANDIDATE_TRANSITION:entry-arm:<candidate>@<ns>` (`composition/scan.rs` "Tape links") |
+//! | | `CANDIDATE_DROPPED` | `candidate_record` closed for `THESIS_INVALIDATED` · `STRUCTURE_LOST` · `HORIZON_EXPIRED` · `EVIDENCE_STALE` · `GRADE_DEMOTED` (`LOT_CLOSED` and `SUPERSEDED` are not drops) |
+//! | | `SCENARIO_REVISED` | `runner_observations.v1` `SCENARIO_V2` rows of a revision (`detail` ` revision=`, `composition/runner.rs` — `candidate_scenario_history` keeps no instant) |
+//! | ④ `INTEREST` | `FILING` | a rule-read filing (`title_kept` · `sec_kept`) of an open candidate's symbol or one the owner asked about in the analysis / report queues' window (`analysis_request::WINDOW_HOURS`, the `interest-symbols` rule), not held |
+//!
+//! ③ reads the runner's own candidate records until T1.3's registry `runner_candidate_lists.v1`
+//! is merged; its transitions then replace [`candidate_rows`] (the gap `CANDIDATE_LISTS_T1_3`
+//! says so). The owner's interest list (C10) does not exist yet; ④ uses the interest the desk can
+//! state today.
+//!
+//! # Fold, tiers, order
+//!
+//! The same `(symbol, kind)` again inside [`FOLD_WINDOW_NS`] of a group's first row joins that
+//! group (`count`, `first_at`, `last_at`, the member rows newest first). Groups go by tier (①
+//! first), then the newest `last_at` first. Each tier keeps its newest [`TIER_ROW_CAP`] rows and
+//! says how many it left out.
+//!
+//! # Near the stop line — the one live state
+//!
+//! The bid is not a stored fact, so the near-stop state lives in this process ([`NearMemory`]):
+//! the first reading of a stop line after the process starts seeds it silently (no alert on the
+//! boot snapshot); a reading that differs raises one row (`NEAR_STOP` entering, `NEAR_STOP_CLEARED`
+//! leaving) at the bid's own instant, with the bid's `estimate` and age in its `detail`; a bid that
+//! does not read changes nothing and is the `sell_slots` source line's cause (never "not near").
+//! Readings happen when the feed is read (the desk polls every 15 s), so an enter-and-leave between
+//! two reads is not seen; a restart forgets the rows (they are not derivable).
+//!
+//! # Mutes (C11)
+//!
+//! The desk's own mute ledger ([`super::super::alert_mute`]): a ③④ group whose (market, symbol,
+//! tier) is muted is still served, `muted: true`, and counted per tier (`counts.<tier>.muted`). A
+//! ledger that does not read mutes nothing and says so in the `alert_mutes` source line.
+//!
+//! # Not here, by dependency (`gaps`)
+//!
+//! * ④ news bursts (no declared burst rule) and price levels on completed bars (no level contract
+//!   for an interest symbol before C10).
+//! * US earnings D-1 — no US earnings calendar producer (the holding-events axis' own cause).
+//!
+//! Each gap is `{field, code, reason, owed_by}`: `reason` is the owner's sentence (what is missing
+//! and what turns it on, no track names), `owed_by` the development reference for the tooltip.
+//!
+//! The owner requests (`owner_requests.v1`) and the system annunciator are not rows here: the desk
+//! draws them from `ui.safety.v1`, their one reader.
+//!
+//! Every source is stated in `sources` (`OK`, or why not — never an empty feed that looks calm),
+//! every `null` carries its reason ([`blank::reason_nulls`]).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::SystemTime;
+
+use chrono::{Days, NaiveDate, TimeZone};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
+use serde_json::{Map, Value, json};
+use stock_data::calendar::{local_datetime, market_tz};
+
+use super::display::HEARTBEAT_STALE_AFTER_NS;
+use super::read::{self, InstrumentMap};
+use super::{
+    Answer, NANOS_PER_MICRO, RuntimeConfig, at_ns, check_market, local_date, market_id, named,
+    open_all,
+};
+use crate::runner_observations::{self, Observation};
+use crate::surface_http::blank;
+use crate::surface_http::briefing::NameIndex;
+use crate::surface_http::envelope::SourceFile;
+use crate::surface_http::materializer::Store;
+
+/// `ui.alert_feed.v1`.
+pub const ALERT_FEED: &str = "ui.alert_feed.v1";
+
+const SECOND_NS: i64 = 1_000_000_000;
+const DAY_NS: i64 = 86_400 * SECOND_NS;
+
+/// How far back the rows are derived: seven days — a full trading week with its weekend, so
+/// Monday's centre still holds Friday's protective fills and the week's candidate moves. Longer is
+/// the review pages' (the timeline keeps 3 days, the no-trade list 32).
+pub const WINDOW_NS: i64 = 7 * DAY_NS;
+/// The ×N fold window (`[U]`, DESK-1018 §6.1 "알림 ×N 접기 창 10분"): the same `(symbol, kind)`
+/// again within ten minutes of a group's first row is one line.
+pub const FOLD_WINDOW_NS: i64 = 10 * 60 * SECOND_NS;
+/// Rows a tier keeps, newest first (a bound, not a tuned figure): past it the oldest go and the
+/// tier's `cut` says how many.
+pub const TIER_ROW_CAP: usize = 100;
+/// How long one read of a lake filing list is reused: a filing reaches the feed at most this late
+/// after the collector wrote it (the collectors run every few minutes).
+pub const FILINGS_REUSE_NS: i64 = 60 * SECOND_NS;
+/// How long the SEC ticker → filer map (64 buckets of `sec_filers.v1`) is reused.
+pub const FILERS_REUSE_NS: i64 = 3_600 * SECOND_NS;
+
+/// The four tiers (§3.4 "우선순위 4단"), in priority order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Tier {
+    /// ① holding protection.
+    HoldingProtection,
+    /// ② holding events.
+    HoldingEvent,
+    /// ③ candidates and watch.
+    Candidate,
+    /// ④ interest symbols.
+    Interest,
+}
+
+impl Tier {
+    /// Every tier, in priority order.
+    pub const ALL: [Tier; 4] = [
+        Tier::HoldingProtection,
+        Tier::HoldingEvent,
+        Tier::Candidate,
+        Tier::Interest,
+    ];
+
+    /// Contract string.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Tier::HoldingProtection => "HOLDING_PROTECTION",
+            Tier::HoldingEvent => "HOLDING_EVENT",
+            Tier::Candidate => "CANDIDATE",
+            Tier::Interest => "INTEREST",
+        }
+    }
+
+    /// 1–4.
+    pub const fn rank(self) -> u8 {
+        match self {
+            Tier::HoldingProtection => 1,
+            Tier::HoldingEvent => 2,
+            Tier::Candidate => 3,
+            Tier::Interest => 4,
+        }
+    }
+}
+
+/// What a row reports (module doc table).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Kind {
+    /// The bid came to or under a stop line's near-stop price (`ui.sell_slot.v1`).
+    NearStop,
+    /// The bid left the near-stop zone again.
+    NearStopCleared,
+    /// A protective sell submitted.
+    ProtectiveSellPlaced,
+    /// A protective sell filled (each fill).
+    ProtectiveSellFilled,
+    /// TP1 touched: the half's stop is drawn.
+    Tp1HalfStopSet,
+    /// The TP1 half's stop sold.
+    Tp1HalfStopFilled,
+    /// The stop moved to break-even.
+    BreakevenMove,
+    /// A pyramid add decided.
+    PyramidAdd,
+    /// The runner reduced or left on an adverse filing.
+    AdverseAction,
+    /// An adverse filing of a held symbol.
+    AdverseFiling,
+    /// A held symbol's earnings date is tomorrow (or today).
+    EarningsD1,
+    /// A capital action re-based the lot book.
+    LotRebased,
+    /// A sell that is not protective filled.
+    SellFilled,
+    /// A candidate armed: the trigger is next.
+    CandidateArmed,
+    /// A candidate closed before an entry.
+    CandidateDropped,
+    /// A waiting candidate's scenario was revised.
+    ScenarioRevised,
+    /// A rule-read filing of an interest symbol.
+    Filing,
+}
+
+impl Kind {
+    /// Every kind, in tier order.
+    pub const ALL: [Kind; 17] = [
+        Kind::NearStop,
+        Kind::NearStopCleared,
+        Kind::ProtectiveSellPlaced,
+        Kind::ProtectiveSellFilled,
+        Kind::Tp1HalfStopSet,
+        Kind::Tp1HalfStopFilled,
+        Kind::BreakevenMove,
+        Kind::PyramidAdd,
+        Kind::AdverseAction,
+        Kind::AdverseFiling,
+        Kind::EarningsD1,
+        Kind::LotRebased,
+        Kind::SellFilled,
+        Kind::CandidateArmed,
+        Kind::CandidateDropped,
+        Kind::ScenarioRevised,
+        Kind::Filing,
+    ];
+
+    /// Contract string.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Kind::NearStop => "NEAR_STOP",
+            Kind::NearStopCleared => "NEAR_STOP_CLEARED",
+            Kind::ProtectiveSellPlaced => "PROTECTIVE_SELL_PLACED",
+            Kind::ProtectiveSellFilled => "PROTECTIVE_SELL_FILLED",
+            Kind::Tp1HalfStopSet => "TP1_HALF_STOP_SET",
+            Kind::Tp1HalfStopFilled => "TP1_HALF_STOP_FILLED",
+            Kind::BreakevenMove => "BREAKEVEN_MOVE",
+            Kind::PyramidAdd => "PYRAMID_ADD",
+            Kind::AdverseAction => "ADVERSE_ACTION",
+            Kind::AdverseFiling => "ADVERSE_FILING",
+            Kind::EarningsD1 => "EARNINGS_D1",
+            Kind::LotRebased => "LOT_REBASED",
+            Kind::SellFilled => "SELL_FILLED",
+            Kind::CandidateArmed => "CANDIDATE_ARMED",
+            Kind::CandidateDropped => "CANDIDATE_DROPPED",
+            Kind::ScenarioRevised => "SCENARIO_REVISED",
+            Kind::Filing => "FILING",
+        }
+    }
+
+    /// The tier it is shown in.
+    pub const fn tier(self) -> Tier {
+        match self {
+            Kind::NearStop
+            | Kind::NearStopCleared
+            | Kind::ProtectiveSellPlaced
+            | Kind::ProtectiveSellFilled => Tier::HoldingProtection,
+            Kind::Tp1HalfStopSet
+            | Kind::Tp1HalfStopFilled
+            | Kind::BreakevenMove
+            | Kind::PyramidAdd
+            | Kind::AdverseAction
+            | Kind::AdverseFiling
+            | Kind::EarningsD1
+            | Kind::LotRebased
+            | Kind::SellFilled => Tier::HoldingEvent,
+            Kind::CandidateArmed | Kind::CandidateDropped | Kind::ScenarioRevised => {
+                Tier::Candidate
+            }
+            Kind::Filing => Tier::Interest,
+        }
+    }
+}
+
+/// `at_basis` — what a row's `at` is.
+pub const AT_ORDER_SUBMITTED: &str = "ORDER_SUBMITTED";
+/// The broker's fill instant.
+pub const AT_FILL: &str = "FILL_OCCURRED";
+/// The runner's decision instant (the PM item id's `<ns>`).
+pub const AT_PM_DECISION: &str = "PM_DECISION";
+/// The scan's decision instant (the arm link's `@<ns>`).
+pub const AT_CANDIDATE_DECISION: &str = "CANDIDATE_DECISION";
+/// The candidate record's close instant.
+pub const AT_CANDIDATE_CLOSED: &str = "CANDIDATE_CLOSED";
+/// The runner tick that recorded the observation.
+pub const AT_RUNNER_TICK: &str = "RUNNER_TICK";
+/// When the capital action was applied to the lot book.
+pub const AT_LOT_ACTION: &str = "LOT_ACTION_APPLIED";
+/// The first collection that listed the DART filing (the list states the receipt day only).
+pub const AT_FILING_LISTED: &str = "FILING_LISTED";
+/// The collector's bid instant the near-stop state was judged on (`ui.sell_slot.v1` `bid`).
+pub const AT_BID_OBSERVED: &str = "BID_OBSERVED";
+/// SEC's acceptance (its first sighting when SEC stated none).
+pub const AT_FILING_ACCEPTED: &str = "FILING_ACCEPTED";
+/// The start of the day before the scheduled date (market-local).
+pub const AT_SCHEDULE_DAY: &str = "SCHEDULE_DAY";
+
+/// Where a row's drawer is on the desk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Link {
+    /// The P-03 position drawer (`position_state.position_id`).
+    Position(String),
+    /// The P-02 candidate drawer (`candidate_record.candidate_id`).
+    Candidate(String),
+    /// The P-01 symbol drawer of the row's symbol.
+    Symbol,
+}
+
+/// One transition.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Row {
+    kind: Kind,
+    /// The key's state: the one fact the row is (an order, a fill, a link, a filing, a date).
+    state: String,
+    instrument_id: Option<String>,
+    symbol: Option<String>,
+    account_id: Option<String>,
+    at_ns: i64,
+    at_basis: &'static str,
+    /// When our side recorded it, if the source keeps that apart from `at_ns`.
+    observed_ns: Option<i64>,
+    text: String,
+    cause: Option<String>,
+    source: &'static str,
+    source_id: String,
+    link: Link,
+    /// The runner strategy a candidate row is about (the desk names it).
+    strategy: Option<String>,
+    /// The runner's own words kept beside the sentence (shown as evidence, not as the line).
+    detail: Option<String>,
+}
+
+impl Row {
+    /// The fold subject: the symbol, else the runner's instrument id, else the state.
+    fn subject(&self) -> &str {
+        self.symbol
+            .as_deref()
+            .or(self.instrument_id.as_deref())
+            .unwrap_or(&self.state)
+    }
+}
+
+/// One source line of `sources`.
+fn source_line(name: &str, status: &str, reason: Option<String>) -> Value {
+    json!({"name": name, "status": status, "blank_reason": reason})
+}
+
+/// A store that cannot be read at all (not a transient lock).
+fn unreadable(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+    )
+}
+
+/// `raw / 10^scale` without trailing zeros (a quantity or a price in a sentence).
+fn plain(raw: i64, scale: i64) -> String {
+    let text = read::decimal(raw, scale);
+    if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        text
+    }
+}
+
+/// A price for reading: the desk server's price text (`outlook::px_text` — separators, its
+/// decimals) with the market's unit, as the plan sentences write it (`symbol_plan::money`).
+fn money(market: &str, text: &str) -> String {
+    let text = super::super::outlook::px_text(text);
+    if market == "US" {
+        format!("${text}")
+    } else {
+        format!("{text}원")
+    }
+}
+
+/// `pm:<lot>:<cause>:<decision_at_ns>` → `(lot, cause, ns)`; the lot id may hold `:` (and a
+/// paper mirror's `#<account>`), the cause and the instant never do.
+fn pm_id(id: &str) -> Option<(&str, &str, i64)> {
+    let rest = id.strip_prefix("pm:")?;
+    let (rest, at) = rest.rsplit_once(':')?;
+    let (lot, cause) = rest.rsplit_once(':')?;
+    if lot.is_empty() || cause.is_empty() {
+        return None;
+    }
+    Some((lot, cause, at.parse().ok()?))
+}
+
+/// A paper mirror's lot (`<lot>#<account>`) → the lot it mirrors.
+fn base_lot(lot: &str) -> &str {
+    lot.split_once('#').map_or(lot, |(lot, _)| lot)
+}
+
+/// `entry-arm:<candidate_id>@<ns>` → `(candidate_id, ns)`.
+fn arm_id(id: &str) -> Option<(&str, i64)> {
+    let rest = id.strip_prefix("entry-arm:")?;
+    let (candidate, at) = rest.rsplit_once('@')?;
+    Some((candidate, at.parse().ok()?))
+}
+
+/// The revision a `SCENARIO_V2` note's detail names (` revision=<n>`), when it is a revision.
+fn revision_of(detail: &str) -> Option<&str> {
+    let (_, rest) = detail.split_once(" revision=")?;
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    (end > 0).then(|| &rest[..end])
+}
+
+/// A numeric label of a tape item (`item_json.numeric[]`), as a plain decimal.
+fn numeric_label(item: &Value, label: &str) -> Option<String> {
+    item["numeric"].as_array()?.iter().find_map(|n| {
+        if n["label"].as_str()? != label {
+            return None;
+        }
+        Some(plain(n["raw"].as_i64()?, n["scale"].as_i64()?))
+    })
+}
+
+// ── the runner's stores ────────────────────────────────────────────────────────
+
+/// `(account_id, lot_id) → (position_id, instrument_id)` of every `position_state` row (a closed
+/// one keeps its row).
+type Positions = HashMap<(String, String), (String, String)>;
+
+fn positions(conn: &Connection) -> rusqlite::Result<Positions> {
+    let mut stmt =
+        conn.prepare("SELECT account_id, lot_id, position_id, instrument_id FROM position_state")?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            (r.get::<_, String>(0)?, r.get::<_, String>(1)?),
+            (r.get::<_, String>(2)?, r.get::<_, String>(3)?),
+        ))
+    })?;
+    rows.collect()
+}
+
+/// The tape links of `kind` whose id starts `prefix`, in runs that can hold a link at or after
+/// `since` (opened since, never sealed, or sealed since): `(item id, item_json, run account)`.
+fn tape_links(
+    conn: &Connection,
+    kind: &str,
+    prefix: &str,
+    since: i64,
+) -> rusqlite::Result<Vec<(String, String, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT l.link_id, l.item_json, r.account_id FROM decision_tape_link l \
+         JOIN decision_run r ON r.run_id = l.run_id \
+         LEFT JOIN decision_tape_seal s ON s.run_id = l.run_id \
+         WHERE l.kind = ?1 AND substr(l.link_id, 1, length(?2)) = ?2 \
+           AND (r.opened_at_ns >= ?3 OR s.sealed_at_ns IS NULL OR s.sealed_at_ns >= ?3)",
+    )?;
+    let head = format!("{kind}:");
+    let rows = stmt.query_map(params![kind, prefix, since], |r| {
+        let link: String = r.get(0)?;
+        Ok((
+            link.strip_prefix(&head).unwrap_or(&link).to_string(),
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
+    rows.collect()
+}
+
+/// One PM order of the market in the window.
+struct PmOrder {
+    order_id: String,
+    intent_id: String,
+    account_id: String,
+    instrument_id: String,
+    side: String,
+    qty: String,
+    limit: Option<String>,
+    submitted_at_ns: Option<i64>,
+}
+
+fn pm_orders(conn: &Connection, market: &str, since: i64) -> rusqlite::Result<Vec<PmOrder>> {
+    let mut stmt = conn.prepare(
+        "SELECT order_id, intent_id, account_id, instrument_id, side, qty_raw, qty_scale, \
+         limit_price_raw, price_scale, submitted_at_ns FROM orders \
+         WHERE market = ?1 AND substr(intent_id, 1, 3) = 'pm:' AND updated_at_ns >= ?2",
+    )?;
+    let rows = stmt.query_map(params![market, since], |r| {
+        let scale: i64 = r.get(8)?;
+        Ok(PmOrder {
+            order_id: r.get(0)?,
+            intent_id: r.get(1)?,
+            account_id: r.get(2)?,
+            instrument_id: r.get(3)?,
+            side: r.get(4)?,
+            qty: plain(r.get(5)?, r.get(6)?),
+            limit: r.get::<_, Option<i64>>(7)?.map(|raw| plain(raw, scale)),
+            submitted_at_ns: r.get(9)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// One fill of a PM order in the window: `(fill_id, order_id, qty, price, occurred, ingested)`.
+type PmFill = (String, String, String, String, i64, i64);
+
+fn pm_fills(conn: &Connection, market: &str, since: i64) -> rusqlite::Result<Vec<PmFill>> {
+    let mut stmt = conn.prepare(
+        "SELECT f.fill_id, f.order_id, f.qty_raw, f.qty_scale, f.price_raw, f.price_scale, \
+         f.occurred_at_ns, f.ingested_at_ns FROM fills f JOIN orders o ON o.order_id = f.order_id \
+         WHERE o.market = ?1 AND substr(o.intent_id, 1, 3) = 'pm:' AND f.occurred_at_ns >= ?2",
+    )?;
+    let rows = stmt.query_map(params![market, since], |r| {
+        Ok((
+            r.get(0)?,
+            r.get(1)?,
+            plain(r.get(2)?, r.get(3)?),
+            plain(r.get(4)?, r.get(5)?),
+            r.get(6)?,
+            r.get(7)?,
+        ))
+    })?;
+    rows.collect()
+}
+
+/// The purpose the runner's plan of `intent_id` states (`execution_intents.request_json`
+/// `$.plan.purpose`): `Ok(None)` when the intent has no row or the field does not read.
+fn purpose_of(conn: &Connection, intent_id: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT json_extract(request_json, '$.plan.purpose') FROM execution_intents \
+         WHERE intent_id = ?1",
+        [intent_id],
+        |r| r.get::<_, Option<String>>(0),
+    )
+    .optional()
+    .map(Option::flatten)
+}
+
+/// What one deployment's runner stores gave for one market.
+#[derive(Default)]
+struct RunnerRead {
+    rows: Vec<Row>,
+    /// Venue symbols held (a lot with a quantity).
+    held: BTreeSet<String>,
+    /// Venue symbols of open candidates.
+    candidates: BTreeSet<String>,
+    defects: Vec<read::Defect>,
+    /// `sources` lines.
+    lines: Vec<Value>,
+}
+
+/// The venue symbol of `instrument_id` when the deployment names it in `market`.
+fn symbol_in<'m>(
+    instruments: &'m InstrumentMap,
+    market: &str,
+    instrument_id: &str,
+) -> Option<&'m str> {
+    instruments
+        .symbol(instrument_id)
+        .filter(|_| instruments.market(instrument_id) == Some(market))
+}
+
+/// The runner rows of one deployment ([`RunnerRead`]); `Err` only for a transient read failure
+/// (the request is retried), a damaged store is a `sources` line.
+fn runner_rows(
+    runtime: &Connection,
+    execution: Option<&Connection>,
+    instruments: &InstrumentMap,
+    market: &str,
+    since: i64,
+    now_ns: i64,
+) -> rusqlite::Result<RunnerRead> {
+    let mut out = RunnerRead::default();
+    let tx = runtime.unchecked_transaction()?;
+    let heartbeat = read::heartbeat(&tx)?;
+    let serving = match &heartbeat {
+        None => Some(
+            "러너 가동 신호가 없음 — 이 폴더에서 러너가 기동된 적 없음 · 새 사건이 생기지 않음"
+                .to_string(),
+        ),
+        Some(h) if now_ns.saturating_sub(h.sent_at_ns) > HEARTBEAT_STALE_AFTER_NS => Some(format!(
+            "러너 가동 신호가 {} 이후 멈춤 — 러너 미가동, 그 뒤로 새 사건이 생기지 않음(지난 사건은 아래에 그대로)",
+            super::at_text(h.sent_at_ns)
+        )),
+        Some(h) if h.phase == "STOPPED" => {
+            Some("러너가 정지 단계를 알림 — 러너 미가동, 새 사건이 생기지 않음".to_string())
+        }
+        Some(_) => None,
+    };
+    out.lines.push(source_line(
+        "runner_heartbeat",
+        if serving.is_some() {
+            "NOT_SERVING"
+        } else {
+            "OK"
+        },
+        serving,
+    ));
+    let positions = positions(&tx)?;
+    let position_of = |account: &str, lot: &str| {
+        positions
+            .get(&(account.to_string(), lot.to_string()))
+            .or_else(|| positions.get(&(account.to_string(), base_lot(lot).to_string())))
+    };
+    // Held and candidate symbols: who an adverse filing (②) and an interest filing (④) are for.
+    {
+        let mut stmt = tx.prepare(
+            "SELECT DISTINCT instrument_id FROM open_positions WHERE market = ?1 AND qty_raw > 0",
+        )?;
+        for id in stmt.query_map([market], |r| r.get::<_, String>(0))? {
+            if let Some(symbol) = symbol_in(instruments, market, &id?) {
+                out.held.insert(symbol.to_string());
+            }
+        }
+        let mut stmt = tx.prepare(
+            "SELECT DISTINCT instrument_id FROM candidate_record WHERE state <> 'CLOSED'",
+        )?;
+        for id in stmt.query_map([], |r| r.get::<_, String>(0))? {
+            if let Some(symbol) = symbol_in(instruments, market, &id?) {
+                out.candidates.insert(symbol.to_string());
+            }
+        }
+    }
+
+    // ①② orders and fills (broker truth), each order's plan purpose from the runner's request.
+    let mut ordered: BTreeSet<String> = BTreeSet::new();
+    match execution {
+        None => out.lines.push(source_line(
+            "execution_orders",
+            "UNREADABLE",
+            Some(format!(
+                "주문 · 체결 원장({})을 열지 못함 — 보호 매도 · 체결 알림 없음",
+                read::EXECUTION_DB
+            )),
+        )),
+        Some(exec) => {
+            let etx = exec.unchecked_transaction()?;
+            let orders = pm_orders(&etx, market, since)?;
+            let fills = pm_fills(&etx, market, since)?;
+            etx.finish()?;
+            let mut by_id: HashMap<&str, (&PmOrder, &str, Option<String>)> = HashMap::new();
+            for order in &orders {
+                ordered.insert(order.intent_id.clone());
+                let Some((_, cause, _)) = pm_id(&order.intent_id) else {
+                    out.defects.push(read::Defect {
+                        table: "orders",
+                        key: order.order_id.clone(),
+                        reason: format!(
+                            "PM 의도 id {} 를 읽지 못함 — 알림에서 뺌",
+                            order.intent_id
+                        ),
+                    });
+                    continue;
+                };
+                let purpose = if order.side == "SELL" {
+                    purpose_of(&tx, &order.intent_id)?
+                } else {
+                    None
+                };
+                by_id.insert(order.order_id.as_str(), (order, cause, purpose));
+            }
+            for order in &orders {
+                let Some((_, cause, purpose)) = by_id.get(order.order_id.as_str()) else {
+                    continue;
+                };
+                if order.side != "SELL" || *cause == "TP1_GUARD_STOP" {
+                    continue;
+                }
+                let protective = purpose.as_deref().is_none_or(|p| p == "PROTECTIVE_EXIT");
+                let Some(at) = order.submitted_at_ns.filter(|at| *at >= since) else {
+                    continue;
+                };
+                if !protective {
+                    continue;
+                }
+                let (lot, _, _) = pm_id(&order.intent_id).unwrap_or(("", "", 0));
+                let price = order.limit.as_ref().map_or("시장가".to_string(), |p| {
+                    format!("지정가 {}", money(market, p))
+                });
+                let unread = if purpose.is_none() {
+                    " · 매도 목적 기록을 읽지 못해 보호 단계로 올림"
+                } else {
+                    ""
+                };
+                out.rows.push(Row {
+                    kind: Kind::ProtectiveSellPlaced,
+                    state: order.order_id.clone(),
+                    instrument_id: Some(order.instrument_id.clone()),
+                    symbol: symbol_in(instruments, market, &order.instrument_id)
+                        .map(str::to_string),
+                    account_id: Some(order.account_id.clone()),
+                    at_ns: at,
+                    at_basis: AT_ORDER_SUBMITTED,
+                    observed_ns: None,
+                    text: format!("보호 매도 제출 · {}주 · {price}{unread}", order.qty),
+                    cause: Some((*cause).to_string()),
+                    source: "execution.sqlite orders",
+                    source_id: order.order_id.clone(),
+                    link: position_of(&order.account_id, lot)
+                        .map_or(Link::Symbol, |(id, _)| Link::Position(id.clone())),
+                    strategy: None,
+                    detail: None,
+                });
+            }
+            for (fill_id, order_id, qty, price, occurred, ingested) in &fills {
+                let Some((order, cause, purpose)) = by_id.get(order_id.as_str()) else {
+                    continue;
+                };
+                if order.side != "SELL" {
+                    continue;
+                }
+                let (lot, _, _) = pm_id(&order.intent_id).unwrap_or(("", "", 0));
+                let (kind, text) = if *cause == "TP1_GUARD_STOP" {
+                    (
+                        Kind::Tp1HalfStopFilled,
+                        format!("TP1 절반 손절 체결 · {qty}주 @ {}", money(market, price)),
+                    )
+                } else if purpose.as_deref().is_none_or(|p| p == "PROTECTIVE_EXIT") {
+                    let unread = if purpose.is_none() {
+                        " · 매도 목적 기록을 읽지 못해 보호 단계로 올림"
+                    } else {
+                        ""
+                    };
+                    (
+                        Kind::ProtectiveSellFilled,
+                        format!(
+                            "보호 매도 체결 · {qty}주 @ {}{unread}",
+                            money(market, price)
+                        ),
+                    )
+                } else {
+                    (
+                        Kind::SellFilled,
+                        format!("매도 체결 · {qty}주 @ {}", money(market, price)),
+                    )
+                };
+                out.rows.push(Row {
+                    kind,
+                    state: fill_id.clone(),
+                    instrument_id: Some(order.instrument_id.clone()),
+                    symbol: symbol_in(instruments, market, &order.instrument_id)
+                        .map(str::to_string),
+                    account_id: Some(order.account_id.clone()),
+                    at_ns: *occurred,
+                    at_basis: AT_FILL,
+                    observed_ns: Some(*ingested),
+                    text,
+                    cause: Some((*cause).to_string()),
+                    source: "execution.sqlite fills",
+                    source_id: fill_id.clone(),
+                    link: position_of(&order.account_id, lot)
+                        .map_or(Link::Symbol, |(id, _)| Link::Position(id.clone())),
+                    strategy: None,
+                    detail: None,
+                });
+            }
+            out.lines.push(source_line("execution_orders", "OK", None));
+        }
+    }
+
+    // ② PM decisions with no order of their own (or before it): TP1 guard, break-even, adds,
+    // adverse-filing actions.
+    for (item_id, item_json, account) in
+        tape_links(&tx, "ENTRY_PM_INTENT", "ENTRY_PM_INTENT:pm:", since)?
+    {
+        let Some((lot, cause, at)) = pm_id(&item_id) else {
+            continue;
+        };
+        if at < since {
+            continue;
+        }
+        let item: Value = serde_json::from_str(&item_json).unwrap_or(Value::Null);
+        let level = numeric_label(&item, "pm_level");
+        let (kind, text) = match cause {
+            "PM_TP1_GUARD_SET" => (
+                Kind::Tp1HalfStopSet,
+                "TP1 도달 — 절반 수량의 손절선이 TP1 아래에 생김(닿아도 팔지 않음)".to_string(),
+            ),
+            "BREAKEVEN_ARM" | "STRUCTURE_BREAKEVEN" if !ordered.contains(&item_id) => (
+                Kind::BreakevenMove,
+                level.map_or("손절선 본절 이동".to_string(), |l| {
+                    format!("손절선 본절 이동 → {}", money(market, &l))
+                }),
+            ),
+            "PYRAMID" => (Kind::PyramidAdd, "불타기 추가 매수 결정".to_string()),
+            "HUMAN_ADD" => (Kind::PyramidAdd, "사람 명령 불타기 추가 매수".to_string()),
+            "ADVERSE_DISCLOSURE" => (
+                Kind::AdverseAction,
+                "악재 공시 — 러너가 전량 청산을 결정".to_string(),
+            ),
+            "ADVERSE_REDUCE" => (
+                Kind::AdverseAction,
+                "감축 공시 — 러너가 3분의 1 감축을 결정".to_string(),
+            ),
+            _ => continue,
+        };
+        let found = position_of(&account, lot);
+        let Some((position_id, instrument_id)) = found else {
+            out.defects.push(read::Defect {
+                table: "decision_tape_link",
+                key: item_id.clone(),
+                reason: format!(
+                    "로트 {lot} 의 position_state 행 없음 — 종목을 정하지 못해 알림에서 뺌"
+                ),
+            });
+            continue;
+        };
+        if instruments.market(instrument_id) != Some(market) {
+            continue;
+        }
+        out.rows.push(Row {
+            kind,
+            state: item_id.clone(),
+            instrument_id: Some(instrument_id.clone()),
+            symbol: symbol_in(instruments, market, instrument_id).map(str::to_string),
+            account_id: Some(account.clone()),
+            at_ns: at,
+            at_basis: AT_PM_DECISION,
+            observed_ns: None,
+            text,
+            cause: Some(cause.to_string()),
+            source: "runtime.sqlite decision_tape_link",
+            source_id: item_id.clone(),
+            link: Link::Position(position_id.clone()),
+            strategy: None,
+            detail: None,
+        });
+    }
+
+    // ② capital actions applied to the lot book.
+    {
+        let mut stmt = tx.prepare(
+            "SELECT account_id, instrument_id, action_id, revision, ex_date, qty_num, qty_den, \
+             applied_at_ns FROM execution_lot_actions WHERE applied_at_ns >= ?1",
+        )?;
+        let actions = stmt.query_map([since], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, i64>(5)?,
+                r.get::<_, i64>(6)?,
+                r.get::<_, i64>(7)?,
+            ))
+        })?;
+        for action in actions {
+            let (account, instrument_id, action_id, revision, ex_date, num, den, applied) = action?;
+            if instruments.market(&instrument_id) != Some(market) {
+                continue;
+            }
+            out.rows.push(Row {
+                kind: Kind::LotRebased,
+                state: format!("{action_id}#{revision}"),
+                symbol: symbol_in(instruments, market, &instrument_id).map(str::to_string),
+                instrument_id: Some(instrument_id),
+                account_id: Some(account),
+                at_ns: applied,
+                at_basis: AT_LOT_ACTION,
+                observed_ns: None,
+                text: format!("자본 변동 반영 · 주식 수 ×{num}/{den} · 새 기준 첫 세션 {ex_date}"),
+                cause: None,
+                source: "runtime.sqlite execution_lot_actions",
+                source_id: format!("{action_id}#{revision}"),
+                link: Link::Symbol,
+                strategy: None,
+                detail: None,
+            });
+        }
+    }
+
+    candidate_rows(&tx, instruments, market, since, &mut out)?;
+    tx.finish()?;
+    out.lines.push(source_line("runtime_records", "OK", None));
+    Ok(out)
+}
+
+/// ③ from the runner's candidate records and arm links. When T1.3's registry
+/// (`runner_candidate_lists.v1`) is merged its list transitions replace this read.
+fn candidate_rows(
+    tx: &Connection,
+    instruments: &InstrumentMap,
+    market: &str,
+    since: i64,
+    out: &mut RunnerRead,
+) -> rusqlite::Result<()> {
+    let mut lookup = tx.prepare(
+        "SELECT instrument_id, strategy_id FROM candidate_record WHERE candidate_id = ?1",
+    )?;
+    for (item_id, _, _) in tape_links(
+        tx,
+        "CANDIDATE_TRANSITION",
+        "CANDIDATE_TRANSITION:entry-arm:",
+        since,
+    )? {
+        let Some((candidate, at)) = arm_id(&item_id) else {
+            continue;
+        };
+        if at < since {
+            continue;
+        }
+        let found = lookup
+            .query_row([candidate], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .optional()?;
+        let Some((instrument_id, strategy)) = found else {
+            out.defects.push(read::Defect {
+                table: "decision_tape_link",
+                key: item_id.clone(),
+                reason: format!("후보 {candidate} 의 candidate_record 행 없음 — 알림에서 뺌"),
+            });
+            continue;
+        };
+        if instruments.market(&instrument_id) != Some(market) {
+            continue;
+        }
+        out.rows.push(Row {
+            kind: Kind::CandidateArmed,
+            state: item_id.clone(),
+            symbol: symbol_in(instruments, market, &instrument_id).map(str::to_string),
+            instrument_id: Some(instrument_id),
+            account_id: None,
+            at_ns: at,
+            at_basis: AT_CANDIDATE_DECISION,
+            observed_ns: None,
+            text: "진입 무장 — 조건이 맞아 방아쇠만 남음".to_string(),
+            cause: None,
+            source: "runtime.sqlite decision_tape_link",
+            source_id: item_id.clone(),
+            link: Link::Candidate(candidate.to_string()),
+            strategy: Some(strategy),
+            detail: None,
+        });
+    }
+    let mut stmt = tx.prepare(
+        "SELECT candidate_id, instrument_id, strategy_id, terminal_reason, ended_at_ns \
+         FROM candidate_record WHERE state = 'CLOSED' AND ended_at_ns >= ?1 \
+           AND terminal_reason IN ('THESIS_INVALIDATED', 'STRUCTURE_LOST', 'HORIZON_EXPIRED', \
+                                   'EVIDENCE_STALE', 'GRADE_DEMOTED')",
+    )?;
+    let closed = stmt.query_map([since], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, i64>(4)?,
+        ))
+    })?;
+    for row in closed {
+        let (candidate, instrument_id, strategy, reason, ended) = row?;
+        if instruments.market(&instrument_id) != Some(market) {
+            continue;
+        }
+        out.rows.push(Row {
+            kind: Kind::CandidateDropped,
+            state: format!("{candidate}@{ended}"),
+            symbol: symbol_in(instruments, market, &instrument_id).map(str::to_string),
+            instrument_id: Some(instrument_id),
+            account_id: None,
+            at_ns: ended,
+            at_basis: AT_CANDIDATE_CLOSED,
+            observed_ns: None,
+            text: "후보 탈락".to_string(),
+            cause: Some(reason),
+            source: "runtime.sqlite candidate_record",
+            source_id: candidate.clone(),
+            link: Link::Candidate(candidate),
+            strategy: Some(strategy),
+            detail: None,
+        });
+    }
+    Ok(())
+}
+
+// ── runner observations (scenario revisions) ─────────────────────────────────────
+
+/// `path → (mtime, length, the file's revision notes)`: a file day that did not change is not
+/// read again (only the day being written is).
+type NoteCache = HashMap<PathBuf, (Option<SystemTime>, u64, Arc<Vec<Observation>>)>;
+
+fn note_cache() -> &'static Mutex<NoteCache> {
+    static CACHE: OnceLock<Mutex<NoteCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The `SCENARIO_V2` revision notes of every state directory's observation files dated from the
+/// window's first KST day, and the `sources` line.
+fn revision_notes(state_dirs: &[PathBuf], since: i64) -> (Vec<Observation>, Value) {
+    let first_day =
+        local_datetime(since, market_tz(stock_domain::market::MarketId::Kr)).date_naive();
+    let mut out = Vec::new();
+    let mut listed_any = false;
+    let mut broken: Vec<String> = Vec::new();
+    let mut cache = note_cache().lock().unwrap_or_else(PoisonError::into_inner);
+    let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
+    for dir in state_dirs {
+        let listed = runner_observations::list_files(&dir.join(runner_observations::DIR));
+        listed_any |= !listed.is_empty();
+        for (day, path) in listed.into_iter().filter(|(day, _)| *day >= first_day) {
+            let meta = std::fs::metadata(&path).ok();
+            let mtime = meta.as_ref().and_then(|m| m.modified().ok());
+            let len = meta.as_ref().map_or(0, std::fs::Metadata::len);
+            seen.insert(path.clone());
+            let held = cache
+                .get(&path)
+                .filter(|(m, l, _)| *m == mtime && *l == len)
+                .map(|(_, _, notes)| Arc::clone(notes));
+            let notes = match held {
+                Some(notes) => notes,
+                None => {
+                    let file = runner_observations::read_file(&path);
+                    if let Some(why) = file.unreadable {
+                        broken.push(format!("{day} {why}"));
+                    }
+                    let notes: Arc<Vec<Observation>> = Arc::new(
+                        file.rows
+                            .into_iter()
+                            .filter(|o| {
+                                o.kind == "SCENARIO_V2"
+                                    && o.detail.as_deref().and_then(revision_of).is_some()
+                            })
+                            .collect(),
+                    );
+                    cache.insert(path.clone(), (mtime, len, Arc::clone(&notes)));
+                    notes
+                }
+            };
+            out.extend(notes.iter().filter(|o| o.at_ns >= since).cloned());
+        }
+    }
+    cache.retain(|path, _| seen.contains(path));
+    let line = if !listed_any {
+        source_line(
+            "runner_observations",
+            "MISSING",
+            Some("러너 관측 기록 파일 없음 — 시나리오 개정 알림 없음(기록기가 아직 쓰지 않았거나 이 러너가 아님)".into()),
+        )
+    } else if !broken.is_empty() {
+        source_line(
+            "runner_observations",
+            "UNREADABLE",
+            Some(format!(
+                "관측 파일 일부를 읽지 못함 — {}",
+                broken.join("; ")
+            )),
+        )
+    } else {
+        source_line("runner_observations", "OK", None)
+    };
+    (out, line)
+}
+
+// ── lake filing lists ──────────────────────────────────────────────────────────
+
+/// One DART list row a rule reads.
+#[derive(Clone, Debug)]
+struct KrFiling {
+    symbol: String,
+    receipt: String,
+    title: String,
+    available_at_ns: i64,
+}
+
+/// One SEC row a rule reads.
+#[derive(Clone, Debug)]
+struct UsFiling {
+    cik: i64,
+    accession: String,
+    text: String,
+    knowable_at_ns: i64,
+    first_seen_ns: i64,
+}
+
+/// A read kept for reuse: when it was read, from which instant its rows start, the rows (or why
+/// they could not be read; `None` = the list was never collected).
+type Reused<T> = (i64, i64, Result<Option<Arc<T>>, String>);
+
+/// The DART reads, by analysis lake.
+type KrCache = Mutex<HashMap<PathBuf, Reused<Vec<KrFiling>>>>;
+/// The SEC ticker maps, by analysis lake.
+type FilerCache = Mutex<HashMap<PathBuf, Reused<HashMap<String, i64>>>>;
+/// The SEC filings buckets, by analysis lake and bucket.
+type BucketCache = Mutex<HashMap<(PathBuf, u32), Reused<Vec<UsFiling>>>>;
+
+fn kr_cache() -> &'static KrCache {
+    static CACHE: OnceLock<KrCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn us_filer_cache() -> &'static FilerCache {
+    static CACHE: OnceLock<FilerCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn us_bucket_cache() -> &'static BucketCache {
+    static CACHE: OnceLock<BucketCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The held entry of `cache` at `key` when it is younger than `max_age` and starts at or before
+/// `since`, else `read()` kept in its place.
+fn reuse<K: std::hash::Hash + Eq + Clone, T>(
+    cache: &Mutex<HashMap<K, Reused<T>>>,
+    key: &K,
+    now: i64,
+    since: i64,
+    max_age: i64,
+    read: impl FnOnce() -> Result<Option<Arc<T>>, String>,
+) -> Result<Option<Arc<T>>, String> {
+    {
+        let held = cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((at, from, value)) = held.get(key)
+            && now.saturating_sub(*at) < max_age
+            && *from <= since
+        {
+            return value.clone();
+        }
+    }
+    let value = read();
+    cache
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(key.clone(), (now, since, value.clone()));
+    value
+}
+
+/// The DART list's rule-read rows (`title_kept`, corrections left out) available from `since`
+/// through `now`; `Ok(None)` = no month of the window was collected.
+fn kr_filings(analysis: &Path, since: i64, now: i64) -> Result<Option<Arc<Vec<KrFiling>>>, String> {
+    use stock_analysis::screen_sources::{is_correction, title_kept};
+    let tz = market_tz(stock_domain::market::MarketId::Kr);
+    let from = local_datetime(since, tz).date_naive();
+    let to = local_datetime(now, tz).date_naive();
+    reuse(
+        kr_cache(),
+        &analysis.to_path_buf(),
+        now,
+        since,
+        FILINGS_REUSE_NS,
+        || {
+            let mut rows = Vec::new();
+            let mut months_read = 0_usize;
+            for month in stock_analysis::dart_filings::months(from, to) {
+                let read = stock_analysis::dart_filings::read_month(analysis, &month)
+                    .map_err(|e| format!("dart_filings {month}: {e}"))?;
+                if read.is_empty() {
+                    continue;
+                }
+                months_read += 1;
+                for row in read {
+                    if row.is_read() || row.available_at_ns < since || row.available_at_ns > now {
+                        continue;
+                    }
+                    let (Some(symbol), Some(title), Some(receipt)) =
+                        (row.stock_code, row.report_nm, row.rcept_no)
+                    else {
+                        continue;
+                    };
+                    if is_correction(&title) || !title_kept(&title) {
+                        continue;
+                    }
+                    rows.push(KrFiling {
+                        symbol,
+                        receipt,
+                        title,
+                        available_at_ns: row.available_at_ns,
+                    });
+                }
+            }
+            Ok((months_read > 0).then(|| Arc::new(rows)))
+        },
+    )
+}
+
+/// Whether an SEC form's reading reduces (`classify_offering`, else `classify` — the F4 rule).
+fn us_adverse(text: &str) -> bool {
+    use stock_strategy::disclosure::{classify, classify_offering};
+    classify_offering(text)
+        .unwrap_or_else(|| classify(text))
+        .reduces()
+}
+
+/// Ticker → CIK from every filer bucket's newest read (`sec_filers.v1`); `Ok(None)` = never
+/// collected.
+fn us_ciks(analysis: &Path, now: i64) -> Result<Option<Arc<HashMap<String, i64>>>, String> {
+    use stock_analysis::sec_filings::{BUCKETS, read_filers};
+    reuse(
+        us_filer_cache(),
+        &analysis.to_path_buf(),
+        now,
+        i64::MIN,
+        FILERS_REUSE_NS,
+        || {
+            let mut latest: HashMap<i64, (i64, Vec<String>)> = HashMap::new();
+            for bucket in 0..BUCKETS {
+                for read in read_filers(analysis, bucket)
+                    .map_err(|e| format!("sec_filers {bucket:02}: {e}"))?
+                {
+                    if read.read_at_ns > now {
+                        continue;
+                    }
+                    let newer = latest
+                        .get(&read.cik)
+                        .is_none_or(|(at, _)| *at < read.read_at_ns);
+                    if newer {
+                        latest.insert(read.cik, (read.read_at_ns, read.tickers));
+                    }
+                }
+            }
+            if latest.is_empty() {
+                return Ok(None);
+            }
+            let mut stamped: HashMap<String, (i64, i64)> = HashMap::new();
+            for (cik, (at, tickers)) in latest {
+                for ticker in tickers {
+                    if stamped.get(&ticker).is_none_or(|(held, _)| *held < at) {
+                        stamped.insert(ticker, (at, cik));
+                    }
+                }
+            }
+            Ok(Some(Arc::new(
+                stamped.into_iter().map(|(t, (_, cik))| (t, cik)).collect(),
+            )))
+        },
+    )
+}
+
+/// One SEC filings bucket's rows a rule reads (`sec_kept`, or adverse), knowable from `since`
+/// and seen by `now`.
+fn us_bucket(
+    analysis: &Path,
+    bucket: u32,
+    since: i64,
+    now: i64,
+) -> Result<Option<Arc<Vec<UsFiling>>>, String> {
+    use stock_analysis::screen_sources::sec_kept;
+    reuse(
+        us_bucket_cache(),
+        &(analysis.to_path_buf(), bucket),
+        now,
+        since,
+        FILINGS_REUSE_NS,
+        || {
+            let read = stock_analysis::sec_filings::read_filings(analysis, bucket)
+                .map_err(|e| format!("sec_filings {bucket:02}: {e}"))?;
+            let rows = read
+                .into_iter()
+                .filter_map(|f| {
+                    let known = f.knowable_at_ns();
+                    let text = f.form_items();
+                    (known >= since
+                        && known <= now
+                        && f.first_seen_ns <= now
+                        && (sec_kept(&text) || us_adverse(&text)))
+                    .then_some(UsFiling {
+                        cik: f.cik,
+                        accession: f.accession,
+                        text,
+                        knowable_at_ns: known,
+                        first_seen_ns: f.first_seen_ns,
+                    })
+                })
+                .collect();
+            Ok(Some(Arc::new(rows)))
+        },
+    )
+}
+
+/// ② adverse filings of `held` and ④ rule-read filings of `watched`, and the `sources` line.
+fn filing_rows(
+    root: &Path,
+    market: &str,
+    held: &BTreeSet<String>,
+    watched: &BTreeSet<String>,
+    since: i64,
+    now: i64,
+) -> (Vec<Row>, Value) {
+    let analysis = root.join("data").join(stock_analysis::ANALYSIS_LAKE);
+    let mut rows = Vec::new();
+    let list_name = if market == "KR" {
+        "dart_filings"
+    } else {
+        "sec_filings"
+    };
+    if held.is_empty() && watched.is_empty() {
+        return (
+            rows,
+            source_line(
+                list_name,
+                "NOT_APPLICABLE",
+                Some("보유 · 후보 · 요청 종목이 없음 — 읽을 공시 없음".into()),
+            ),
+        );
+    }
+    let row = |kind: Kind,
+               symbol: &str,
+               state: String,
+               at: i64,
+               basis: &'static str,
+               observed: i64,
+               text: String| Row {
+        kind,
+        state: state.clone(),
+        instrument_id: None,
+        symbol: Some(symbol.to_string()),
+        account_id: None,
+        at_ns: at,
+        at_basis: basis,
+        observed_ns: Some(observed),
+        text,
+        cause: None,
+        source: if market == "KR" {
+            "lake dart_filings"
+        } else {
+            "lake sec_filings"
+        },
+        source_id: state,
+        link: Link::Symbol,
+        strategy: None,
+        detail: None,
+    };
+    let line = match market {
+        "KR" => match kr_filings(&analysis, since, now) {
+            Err(why) => source_line("dart_filings", "UNREADABLE", Some(why)),
+            Ok(None) => source_line(
+                "dart_filings",
+                "MISSING",
+                Some(
+                    "DART 공시 목록이 이 기간에 수집되지 않음 — 공시 알림 없음(없는 공시가 아님)"
+                        .into(),
+                ),
+            ),
+            Ok(Some(list)) => {
+                use stock_strategy::disclosure::classify;
+                for f in list.iter().filter(|f| f.available_at_ns >= since) {
+                    if held.contains(&f.symbol) {
+                        if classify(&f.title).reduces() {
+                            rows.push(row(
+                                Kind::AdverseFiling,
+                                &f.symbol,
+                                f.receipt.clone(),
+                                f.available_at_ns,
+                                AT_FILING_LISTED,
+                                f.available_at_ns,
+                                format!("악재 공시 · {}", f.title),
+                            ));
+                        }
+                    } else if watched.contains(&f.symbol) {
+                        rows.push(row(
+                            Kind::Filing,
+                            &f.symbol,
+                            f.receipt.clone(),
+                            f.available_at_ns,
+                            AT_FILING_LISTED,
+                            f.available_at_ns,
+                            format!("공시 · {}", f.title),
+                        ));
+                    }
+                }
+                source_line("dart_filings", "OK", None)
+            }
+        },
+        _ => match us_ciks(&analysis, now) {
+            Err(why) => source_line("sec_filings", "UNREADABLE", Some(why)),
+            Ok(None) => source_line(
+                "sec_filings",
+                "MISSING",
+                Some("SEC 제출자 목록이 수집되지 않음 — 공시 알림 없음(없는 공시가 아님)".into()),
+            ),
+            Ok(Some(ciks)) => {
+                let mut wanted: BTreeMap<u32, Vec<(i64, &str, bool)>> = BTreeMap::new();
+                let mut unmapped: Vec<&str> = Vec::new();
+                for (symbol, is_held) in held.iter().map(|s| (s.as_str(), true)).chain(
+                    watched
+                        .iter()
+                        .filter(|s| !held.contains(*s))
+                        .map(|s| (s.as_str(), false)),
+                ) {
+                    // KIS spells a class share `BRK/B`, SEC `BRK-B`.
+                    let cik = ciks
+                        .get(symbol)
+                        .or_else(|| ciks.get(&symbol.replace('/', "-")))
+                        .copied();
+                    match cik {
+                        Some(cik) => wanted
+                            .entry(stock_analysis::sec_filings::bucket_of(cik))
+                            .or_default()
+                            .push((cik, symbol, is_held)),
+                        None => unmapped.push(symbol),
+                    }
+                }
+                let mut broken: Vec<String> = Vec::new();
+                for (bucket, members) in wanted {
+                    match us_bucket(&analysis, bucket, since, now) {
+                        Err(why) => broken.push(why),
+                        Ok(None) => {}
+                        Ok(Some(list)) => {
+                            for f in list.iter().filter(|f| f.knowable_at_ns >= since) {
+                                for (cik, symbol, is_held) in &members {
+                                    if f.cik != *cik {
+                                        continue;
+                                    }
+                                    if *is_held {
+                                        if us_adverse(&f.text) {
+                                            rows.push(row(
+                                                Kind::AdverseFiling,
+                                                symbol,
+                                                f.accession.clone(),
+                                                f.knowable_at_ns,
+                                                AT_FILING_ACCEPTED,
+                                                f.first_seen_ns,
+                                                format!("악재 공시 · {}", f.text),
+                                            ));
+                                        }
+                                    } else {
+                                        rows.push(row(
+                                            Kind::Filing,
+                                            symbol,
+                                            f.accession.clone(),
+                                            f.knowable_at_ns,
+                                            AT_FILING_ACCEPTED,
+                                            f.first_seen_ns,
+                                            format!("공시 · {}", f.text),
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !broken.is_empty() {
+                    source_line("sec_filings", "UNREADABLE", Some(broken.join("; ")))
+                } else if !unmapped.is_empty() {
+                    source_line(
+                        "sec_filings",
+                        "OK",
+                        Some(format!(
+                            "SEC 제출자 목록에 없는 종목 {} — 그 종목의 공시는 읽지 못함",
+                            unmapped.join(", ")
+                        )),
+                    )
+                } else {
+                    source_line("sec_filings", "OK", None)
+                }
+            }
+        },
+    };
+    (rows, line)
+}
+
+// ── earnings D-1 ─────────────────────────────────────────────────────────────
+
+/// ② `EARNINGS_D1` from the holding-events read's earnings axis (KR `basis = pattern` rows whose
+/// date is tomorrow or today, market-local), the `sources` line, and the US gap's cause.
+fn earnings_rows(
+    config: &RuntimeConfig,
+    names: &NameIndex,
+    root: &Path,
+    market: &str,
+    now_us: i64,
+    now_ns: i64,
+) -> (Vec<Row>, Value, Option<String>) {
+    let mut rows = Vec::new();
+    let read = super::holding_events::holding_events(config, names, root, Some(market), now_us);
+    let data = match read {
+        Ok((data, _)) => data,
+        Err(refused) => {
+            let why = match refused {
+                super::Refused::Invalid(_, m)
+                | super::Refused::NotFound(m)
+                | super::Refused::Unavailable(m) => m,
+            };
+            return (
+                rows,
+                source_line("earnings_calendar", "UNREADABLE", Some(why)),
+                None,
+            );
+        }
+    };
+    let axis = &data["axes"]["earnings"];
+    let status = axis["status"].as_str().unwrap_or("UNREADABLE").to_string();
+    let reason = axis["blank_reason"].as_str().map(str::to_string);
+    if market == "US" {
+        return (
+            rows,
+            source_line(
+                "earnings_calendar",
+                "NOT_APPLICABLE",
+                Some("미장 실적 발표 일정을 받아 오는 곳이 아직 없음".to_string()),
+            ),
+            Some(reason.unwrap_or_else(|| "미장 실적 발표 일정 생산자 없음".to_string())),
+        );
+    }
+    let today =
+        local_date(market, now_ns).and_then(|d| NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok());
+    let tz = market_id(market).map(market_tz);
+    if let (Some(today), Some(tz), Some(list)) = (today, tz, axis["rows"].as_array()) {
+        for item in list {
+            if item["basis"].as_str() != Some("pattern") {
+                continue;
+            }
+            let (Some(symbol), Some(date)) = (
+                item["symbol"].as_str(),
+                item["date"]
+                    .as_str()
+                    .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()),
+            ) else {
+                continue;
+            };
+            let Some(eve) = date.checked_sub_days(Days::new(1)) else {
+                continue;
+            };
+            if today != eve && today != date {
+                continue;
+            }
+            let Some(at) = eve
+                .and_hms_opt(0, 0, 0)
+                .and_then(|t| tz.from_local_datetime(&t).earliest())
+                .and_then(|t| t.timestamp_nanos_opt())
+            else {
+                continue;
+            };
+            rows.push(Row {
+                kind: Kind::EarningsD1,
+                state: date.to_string(),
+                instrument_id: None,
+                symbol: Some(symbol.to_string()),
+                account_id: None,
+                at_ns: at,
+                at_basis: AT_SCHEDULE_DAY,
+                observed_ns: None,
+                text: format!("실적 발표 예정 {date} — 지난 정기공시 주기로 잡은 날"),
+                cause: None,
+                source: "data/state kr_earnings_calendar",
+                source_id: format!("{symbol}@{date}"),
+                link: Link::Symbol,
+                strategy: None,
+                detail: None,
+            });
+        }
+    }
+    let line = match status.as_str() {
+        "LIVE" | "EMPTY" | "OK" => source_line("earnings_calendar", "OK", reason),
+        other => source_line(
+            "earnings_calendar",
+            other,
+            Some(reason.unwrap_or_else(|| format!("실적 일정 축 상태 {other}"))),
+        ),
+    };
+    (rows, line, None)
+}
+
+// ── ① near the stop line (`ui.sell_slot.v1`, T2.5) ─────────────────────────────
+
+/// `a <= b` for two decimals of the read model (`fixed()` text), `None` when either does not read.
+fn at_or_below(a: &str, b: &str) -> Option<bool> {
+    let parse = |text: &str| -> Option<(i128, usize)> {
+        let (int, frac) = text.split_once('.').unwrap_or((text, ""));
+        let digits = format!("{int}{frac}");
+        Some((digits.parse::<i128>().ok()?, frac.len()))
+    };
+    let ((a, sa), (b, sb)) = (parse(a)?, parse(b)?);
+    let scale = sa.max(sb);
+    let up = |raw: i128, from: usize| {
+        raw.checked_mul(10_i128.checked_pow(u32::try_from(scale - from).ok()?)?)
+    };
+    Some(up(a, sa)? <= up(b, sb)?)
+}
+
+/// The near-stop memory of this server process: the state of each stop line
+/// (`(market, account, position, stop kind)` → near) and the transition rows it raised.
+#[derive(Default)]
+struct NearMemory {
+    states: BTreeMap<(String, String, String, String), bool>,
+    rows: Vec<(String, Row)>,
+}
+
+fn near_memory() -> &'static Mutex<NearMemory> {
+    static MEMORY: OnceLock<Mutex<NearMemory>> = OnceLock::new();
+    MEMORY.get_or_init(|| Mutex::new(NearMemory::default()))
+}
+
+/// ① near-stop transitions of `market` (a live state — module doc "Near the stop line"): the
+/// sell-slot read model's every holding (`sell_slot::read`, the route's own function), each stop
+/// line's `near_stop` against the slot's `bid` with the model's own fields and the model's rule
+/// (at or under, `TpWindow::near`). The first reading of a line after this process starts seeds
+/// it silently; a change raises one row; a bid that does not read changes nothing and is the
+/// source line's cause.
+fn near_stop_rows(
+    config: &RuntimeConfig,
+    market: &str,
+    now_us: i64,
+    now_ns: i64,
+    since: i64,
+) -> (Vec<Row>, Value) {
+    let pairs = [("market".to_string(), market.to_string())];
+    let data = match super::super::analysis::sell_slot::read(config, &pairs, now_us) {
+        Ok((data, _)) => data,
+        Err(refused) => {
+            let why = match refused {
+                super::Refused::Invalid(_, m)
+                | super::Refused::NotFound(m)
+                | super::Refused::Unavailable(m) => m,
+            };
+            let mut memory = near_memory().lock().unwrap_or_else(PoisonError::into_inner);
+            memory.rows.retain(|(_, row)| row.at_ns >= since);
+            let rows = memory
+                .rows
+                .iter()
+                .filter(|(m, _)| m == market)
+                .map(|(_, row)| row.clone())
+                .collect();
+            return (
+                rows,
+                source_line(
+                    "sell_slots",
+                    "UNREADABLE",
+                    Some(format!(
+                        "매도 자리(손절선 · 매수 1호가)를 읽지 못함 — 손절선 근처 상태는 그대로 둠 · {why}"
+                    )),
+                ),
+            );
+        }
+    };
+    let source = &data["runtime_source"];
+    let mut unknown_bid: Vec<String> = Vec::new();
+    let mut no_band = 0_usize;
+    let mut seen: BTreeSet<(String, String, String, String)> = BTreeSet::new();
+    let mut memory = near_memory().lock().unwrap_or_else(PoisonError::into_inner);
+    for slot in data["slots"].as_array().into_iter().flatten() {
+        let account = slot["account_id"].as_str().unwrap_or_default().to_string();
+        let instrument = slot["instrument_id"].as_str().map(str::to_string);
+        let symbol = slot["symbol"].as_str().map(str::to_string);
+        let stops = slot["stops"].as_array().cloned().unwrap_or_default();
+        let bid = slot["bid"]["price"].as_str();
+        let Some(bid) = bid else {
+            if !stops.is_empty() {
+                let why = slot["bid_blank_reason"]["text"]
+                    .as_str()
+                    .or_else(|| slot["bid_blank_reason"].as_str())
+                    .unwrap_or("매수 1호가 없음");
+                unknown_bid.push(format!("{} {why}", symbol.as_deref().unwrap_or(&account)));
+                // The lines stay as they were: an unknown bid is no state change.
+                for stop in &stops {
+                    seen.insert((
+                        market.to_string(),
+                        account.clone(),
+                        stop["position_id"].as_str().unwrap_or_default().to_string(),
+                        stop["kind"].as_str().unwrap_or_default().to_string(),
+                    ));
+                }
+            }
+            continue;
+        };
+        let observed = slot["bid"]["observed_at"].as_str().map(str::to_string);
+        let observed_ns = observed
+            .as_deref()
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+            .and_then(|at| at.timestamp_nanos_opt());
+        let estimate = slot["bid"]["estimate"].as_bool().unwrap_or(true);
+        for stop in &stops {
+            let position = stop["position_id"].as_str().unwrap_or_default().to_string();
+            let kind = stop["kind"].as_str().unwrap_or_default().to_string();
+            let key = (
+                market.to_string(),
+                account.clone(),
+                position.clone(),
+                kind.clone(),
+            );
+            seen.insert(key.clone());
+            let (Some(line), Some(price)) = (stop["near_stop"].as_str(), stop["price"].as_str())
+            else {
+                no_band += 1;
+                continue;
+            };
+            let Some(near) = at_or_below(bid, line) else {
+                unknown_bid.push(format!(
+                    "{} 매수 1호가 {bid} 와 근처선 {line} 을 견주지 못함",
+                    symbol.as_deref().unwrap_or(&account)
+                ));
+                continue;
+            };
+            let before = memory.states.insert(key, near);
+            if before.is_none() || before == Some(near) {
+                continue;
+            }
+            let at = observed_ns.unwrap_or(now_ns);
+            let line_name = if kind == "TP1_HALF" {
+                "TP1 절반 손절선"
+            } else {
+                "손절선"
+            };
+            let qty = stop["qty"].as_str().unwrap_or_default();
+            let age = now_ns.saturating_sub(at).div_euclid(SECOND_NS);
+            let text = if near {
+                format!(
+                    "{line_name} 근처 — 매수 1호가 {}가 근처선 {} 이하 · {line_name} {} · {qty}주",
+                    money(market, bid),
+                    money(market, line),
+                    money(market, price)
+                )
+            } else {
+                format!(
+                    "{line_name} 근처에서 벗어남 — 매수 1호가 {} · 근처선 {}",
+                    money(market, bid),
+                    money(market, line)
+                )
+            };
+            let row = Row {
+                kind: if near {
+                    Kind::NearStop
+                } else {
+                    Kind::NearStopCleared
+                },
+                state: format!("{position}#{kind}@{at}"),
+                instrument_id: instrument.clone(),
+                symbol: symbol.clone(),
+                account_id: Some(account.clone()),
+                at_ns: at,
+                at_basis: AT_BID_OBSERVED,
+                observed_ns: Some(now_ns),
+                text,
+                cause: None,
+                source: "ui.sell_slot.v1",
+                source_id: format!("{position}#{kind}"),
+                link: Link::Position(position.clone()),
+                strategy: None,
+                detail: Some(format!(
+                    "매수 1호가 {} · {age}초 전{}",
+                    observed.as_deref().unwrap_or("시각 없음"),
+                    if estimate {
+                        " · 추정(러너는 자기 호가 · 자기 시각으로 다시 견줌)"
+                    } else {
+                        ""
+                    }
+                )),
+            };
+            memory.rows.push((market.to_string(), row));
+        }
+    }
+    // A line no slot states any more (the lot closed) is forgotten: its next reading seeds again.
+    memory
+        .states
+        .retain(|key, _| key.0 != market || seen.contains(key));
+    memory.rows.retain(|(_, row)| row.at_ns >= since);
+    let rows: Vec<Row> = memory
+        .rows
+        .iter()
+        .filter(|(m, _)| m == market)
+        .map(|(_, row)| row.clone())
+        .collect();
+    drop(memory);
+    let runtime_why = source["blank_reason"].as_str();
+    let line = match (source["status"].as_str(), runtime_why) {
+        (Some("READY"), _) if unknown_bid.is_empty() && no_band == 0 => {
+            source_line("sell_slots", "OK", None)
+        }
+        (Some("READY"), _) => {
+            let mut parts = Vec::new();
+            if !unknown_bid.is_empty() {
+                parts.push(format!(
+                    "매수 1호가를 모르는 보유 {}건 — 그 손절선 근처 상태는 그대로 둠({})",
+                    unknown_bid.len(),
+                    unknown_bid.join("; ")
+                ));
+            }
+            if no_band > 0 {
+                parts.push(format!(
+                    "진입 때 일봉 ATR 이 없는 손절선 {no_band}개 — 근처 구간이 없어 알림 없음"
+                ));
+            }
+            source_line("sell_slots", "PARTIAL", Some(parts.join(" · ")))
+        }
+        (Some(status), why) => source_line(
+            "sell_slots",
+            if status == "NOT_CONFIGURED" {
+                "NOT_CONFIGURED"
+            } else {
+                "UNREADABLE"
+            },
+            Some(format!(
+                "매도 자리를 읽지 못함 — 손절선 근처 상태는 그대로 둠 · {}",
+                why.unwrap_or(status)
+            )),
+        ),
+        (None, _) => source_line(
+            "sell_slots",
+            "UNREADABLE",
+            Some(
+                "매도 자리 모델에 runtime_source 상태가 없음 — 손절선 근처 상태는 그대로 둠"
+                    .to_string(),
+            ),
+        ),
+    };
+    (rows, line)
+}
+
+// ── assembly ────────────────────────────────────────────────────────────────
+
+/// What the feed does not carry yet, and who owes it.
+fn gaps(market: &str, us_earnings: Option<String>) -> Vec<Value> {
+    // `reason` is what the owner reads on screen (plain words: what is missing, what turns it
+    // on); `owed_by` is the development reference — the track and the rule — shown only as
+    // evidence in the tooltip with the code.
+    let gap = |field: &str, code: &str, reason: &str, owed_by: &str| json!({"field": field, "code": code, "reason": reason, "owed_by": owed_by});
+    let mut out = vec![
+        gap(
+            "NEWS_BURST",
+            "NEWS_BURST_RULE",
+            "뉴스 급증 알림 — 급증으로 볼 기준이 아직 없음",
+            "급증 판정 문턱 [U] 미선언(DESK-1018 §6.1 에 값 없음)",
+        ),
+        gap(
+            "PRICE_LEVEL",
+            "PRICE_LEVEL_C10",
+            "가격 레벨 알림 — 관심 목록이 생기면 켜짐",
+            "C10 관심 목록 · T3.7 — 관심 종목의 레벨 계약, 완료봉 확인",
+        ),
+        gap(
+            "candidate_lists",
+            "CANDIDATE_LISTS_T1_3",
+            "후보 · 워치 변화 — 지금은 러너 후보 기록으로 알림, 세 목록이 생기면 그 변화로",
+            "T1.3 등록부 runner_candidate_lists.v1 병합 뒤 candidate_rows 교체",
+        ),
+    ];
+    if market == "US"
+        && let Some(why) = us_earnings
+    {
+        out.push(gap(
+            "EARNINGS_D1",
+            "US_EARNINGS_SOURCE",
+            "미장 실적일 알림 — 미장 실적 발표 일정을 받아 오는 곳이 아직 없음",
+            &format!("보유 일정 실적 축: {why}"),
+        ));
+    }
+    out
+}
+
+/// Keeps one row per transition key (the earliest).
+fn dedupe(rows: Vec<Row>) -> Vec<Row> {
+    let mut by_key: BTreeMap<(Kind, String, String), Row> = BTreeMap::new();
+    for row in rows {
+        let key = (row.kind, row.subject().to_string(), row.state.clone());
+        match by_key.get(&key) {
+            Some(held) if held.at_ns <= row.at_ns => {}
+            _ => {
+                by_key.insert(key, row);
+            }
+        }
+    }
+    by_key.into_values().collect()
+}
+
+/// Each tier's newest [`TIER_ROW_CAP`] rows, and how many each tier left out.
+fn cap(rows: Vec<Row>) -> (Vec<Row>, BTreeMap<Tier, usize>) {
+    let mut by_tier: BTreeMap<Tier, Vec<Row>> = BTreeMap::new();
+    for row in rows {
+        by_tier.entry(row.kind.tier()).or_default().push(row);
+    }
+    let mut kept = Vec::new();
+    let mut cut = BTreeMap::new();
+    for (tier, mut list) in by_tier {
+        list.sort_by(|a, b| b.at_ns.cmp(&a.at_ns).then_with(|| a.state.cmp(&b.state)));
+        if list.len() > TIER_ROW_CAP {
+            cut.insert(tier, list.len() - TIER_ROW_CAP);
+            list.truncate(TIER_ROW_CAP);
+        }
+        kept.extend(list);
+    }
+    (kept, cut)
+}
+
+/// The ×N fold (module doc): groups of row indices, each oldest first, the groups by tier then
+/// the newest last row first.
+fn fold(rows: &[Row]) -> Vec<Vec<usize>> {
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by(|&a, &b| {
+        let (x, y) = (&rows[a], &rows[b]);
+        (x.kind, x.subject(), x.at_ns, &x.state).cmp(&(y.kind, y.subject(), y.at_ns, &y.state))
+    });
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for index in order {
+        let row = &rows[index];
+        let joins = groups.last().is_some_and(|group| {
+            let first = &rows[group[0]];
+            first.kind == row.kind
+                && first.subject() == row.subject()
+                && row.at_ns.saturating_sub(first.at_ns) < FOLD_WINDOW_NS
+        });
+        match groups.last_mut() {
+            Some(group) if joins => group.push(index),
+            _ => groups.push(vec![index]),
+        }
+    }
+    groups.sort_by(|a, b| {
+        let (x, y) = (&rows[a[0]], &rows[b[0]]);
+        let (lx, ly) = (
+            &rows[*a.last().unwrap_or(&a[0])],
+            &rows[*b.last().unwrap_or(&b[0])],
+        );
+        x.kind
+            .tier()
+            .cmp(&y.kind.tier())
+            .then_with(|| ly.at_ns.cmp(&lx.at_ns))
+            .then_with(|| (x.kind, x.subject()).cmp(&(y.kind, y.subject())))
+    });
+    groups
+}
+
+/// Why an `observed_at` is blank: the source keeps no separate record instant.
+fn observed_blank(source: &str) -> Value {
+    blank::not_applicable(match source {
+        "execution.sqlite orders" => "execd 가 제출 시각을 기록한 행 — 따로 저장된 관측 시각 없음",
+        "runtime.sqlite decision_tape_link" | "runtime.sqlite candidate_record" => {
+            "러너가 결정한 그 틱에 기록한 사실 — 따로 저장된 관측 시각 없음"
+        }
+        "runtime.sqlite execution_lot_actions" => {
+            "적용 시각이 곧 기록 시각 — 따로 저장된 관측 시각 없음"
+        }
+        "runner_observations.v1" => "러너 틱 시각이 곧 기록 시각 — 따로 저장된 관측 시각 없음",
+        _ => "일정 파일에서 계산한 날 — 관측 시각 없음",
+    })
+}
+
+fn row_json(row: &Row, market: &str, names: &NameIndex) -> Value {
+    let (name, name_reason) = named(names, Some(market), row.symbol.as_deref());
+    let mut link = match &row.link {
+        Link::Position(id) => json!({"drawer": "runtimePosition", "id": id}),
+        Link::Candidate(id) => json!({"drawer": "runtimeCandidate", "id": id}),
+        Link::Symbol => json!({"drawer": "symbol", "id": row.symbol}),
+    };
+    blank::reason_nulls(&mut link, |_| {
+        blank::unjudgeable(
+            "배포 설정 종목 지도에 이 종목의 시장 기호 없음 — 종목 서랍을 열 수 없음",
+            "shadow_config instruments",
+            "기호 없음",
+        )
+    });
+    let mut out = json!({
+        "key": format!("{}:{market}:{}:{}", row.kind.code(), row.subject(), row.state),
+        "tier": row.kind.tier().rank(),
+        "tier_code": row.kind.tier().code(),
+        "kind": row.kind.code(),
+        "state": row.state,
+        "market": market,
+        "instrument_id": row.instrument_id,
+        "symbol": row.symbol,
+        "name": name,
+        "account_id": row.account_id,
+        "at": at_ns(row.at_ns),
+        "at_basis": row.at_basis,
+        "observed_at": row.observed_ns.and_then(at_ns),
+        "text": row.text,
+        "cause": row.cause,
+        "strategy": row.strategy,
+        "detail": row.detail,
+        "source": {"kind": row.source, "id": row.source_id},
+        "link": link,
+    });
+    if let (Some(reason), Value::Object(map)) = (name_reason, &mut out) {
+        map.insert("name_blank_reason".into(), Value::String(reason));
+    }
+    let source = row.source;
+    let observed = row.observed_ns;
+    blank::reason_nulls(&mut out, |key| match key {
+        "instrument_id" => {
+            blank::not_applicable("종목 기호로 읽은 행(공시 목록 · 실적 일정) — 러너 종목 id 없음")
+        }
+        "symbol" => blank::unjudgeable(
+            "배포 설정 종목 지도에 이 종목의 시장 기호 없음",
+            "shadow_config instruments",
+            "기호 없음",
+        ),
+        "name" => blank::unjudgeable("종목 기호가 없어 이름을 찾지 못함", "symbol", "없음"),
+        "account_id" => blank::not_applicable("계좌 행이 아님 — 후보 · 공시 · 일정"),
+        "observed_at" if observed.is_some() => blank::unjudgeable(
+            "기록 시각(ns)이 RFC 3339 로 쓸 수 있는 범위 밖",
+            source,
+            "범위 밖",
+        ),
+        "observed_at" => observed_blank(source),
+        "at" => blank::unjudgeable(
+            "사건 시각(ns)이 RFC 3339 로 쓸 수 있는 범위 밖",
+            source,
+            "범위 밖",
+        ),
+        "cause" => blank::not_applicable("러너 관리 원인 코드가 없는 사건"),
+        "strategy" => blank::not_applicable("후보 줄이 아님 — 전략 이름은 후보 알림에만"),
+        "detail" => blank::not_applicable("러너가 따로 남긴 말이 없는 사건"),
+        _ => blank::not_applicable("이 알림 종류에 없는 칸"),
+    });
+    out
+}
+
+/// `ui.alert_feed.v1` of `market` at `now_us` (module doc).
+pub fn read(store: &Store, market: Option<&str>, now_us: i64) -> Answer {
+    let names = store.names();
+    feed(
+        store.runtime_config(),
+        &names,
+        store.instrument().root(),
+        market,
+        now_us,
+    )
+}
+
+/// [`read`] over the deployments `config`, the name index and the repository `root` the
+/// collectors write under (`data/state`, `data/lake/analysis`, the request queues).
+pub fn feed(
+    config: &RuntimeConfig,
+    names: &NameIndex,
+    root: &Path,
+    market: Option<&str>,
+    now_us: i64,
+) -> Answer {
+    let market = check_market(market)?;
+    let now_ns = now_us.saturating_mul(NANOS_PER_MICRO);
+    let since = now_ns.saturating_sub(WINDOW_NS);
+    let mut rows: Vec<Row> = Vec::new();
+    let mut sources: Vec<Value> = Vec::new();
+    let mut files: Vec<SourceFile> = Vec::new();
+    let mut defects: Vec<read::Defect> = Vec::new();
+    let mut held: BTreeSet<String> = BTreeSet::new();
+    let mut candidates: BTreeSet<String> = BTreeSet::new();
+    let mut blank_reason: Option<String> = None;
+    if config.configured() {
+        let opened = open_all(config);
+        files.extend(opened.files.iter().cloned());
+        if !opened.instruments.configured() {
+            sources.push(source_line(
+                "shadow_config",
+                "NOT_CONFIGURED",
+                Some("배포 설정(--shadow-config)이 없어 러너 종목의 시장을 정할 수 없음 — 러너 사건 알림 없음".into()),
+            ));
+        }
+        for (dir, runtime, execution) in &opened.deployments {
+            let Some(conn) = runtime else {
+                let why = opened
+                    .files
+                    .iter()
+                    .find(|f| {
+                        f.name == "runtime_db" && f.path.starts_with(&dir.display().to_string())
+                    })
+                    .and_then(|f| f.blank_reason.clone());
+                sources.push(source_line(
+                    "runtime_records",
+                    "UNREADABLE",
+                    Some(format!(
+                        "{} 의 {} 를 읽지 못함 — 러너 사건 알림 없음{}",
+                        dir.display(),
+                        read::RUNTIME_DB,
+                        why.map_or(String::new(), |w| format!(" · {w}"))
+                    )),
+                ));
+                continue;
+            };
+            match runner_rows(
+                conn,
+                execution.as_ref(),
+                &opened.instruments,
+                market,
+                since,
+                now_ns,
+            ) {
+                Ok(found) => {
+                    rows.extend(found.rows);
+                    held.extend(found.held);
+                    candidates.extend(found.candidates);
+                    defects.extend(found.defects);
+                    sources.extend(found.lines);
+                }
+                Err(error) if unreadable(&error) => sources.push(source_line(
+                    "runtime_records",
+                    "UNREADABLE",
+                    Some(format!(
+                        "{} 러너 DB 를 읽을 수 없음 — {error}",
+                        dir.display()
+                    )),
+                )),
+                Err(error) => return Err(super::sql_refused(error)),
+            }
+        }
+        let (notes, line) = revision_notes(&config.state_dirs, since);
+        sources.push(line);
+        for note in notes {
+            if note.market.as_deref() != Some(market) {
+                continue;
+            }
+            let (Some(candidate), Some(detail)) = (note.subject.clone(), note.detail.clone())
+            else {
+                continue;
+            };
+            let revision = revision_of(&detail).unwrap_or_default().to_string();
+            let symbol = note
+                .instrument
+                .as_deref()
+                .and_then(|id| symbol_in(&opened.instruments, market, id))
+                .map(str::to_string);
+            rows.push(Row {
+                kind: Kind::ScenarioRevised,
+                state: format!("{candidate}#{revision}"),
+                instrument_id: note.instrument.clone(),
+                symbol,
+                account_id: None,
+                at_ns: note.at_ns,
+                at_basis: AT_RUNNER_TICK,
+                observed_ns: None,
+                text: format!("시나리오 개정 — {revision}번째 판"),
+                // The playbook code and the factory's own words: evidence, not the line.
+                cause: note.code.clone(),
+                source: "runner_observations.v1",
+                source_id: format!("{candidate}#{revision}"),
+                link: Link::Candidate(candidate),
+                strategy: None,
+                detail: Some(detail),
+            });
+        }
+    } else {
+        let why =
+            "러너 상태 폴더가 지정되지 않음 — stock-surface serve --runtime-state".to_string();
+        sources.push(source_line(
+            "runtime_records",
+            "NOT_CONFIGURED",
+            Some(why.clone()),
+        ));
+        blank_reason = Some(why);
+    }
+
+    let (earnings, line, us_earnings) = earnings_rows(config, names, root, market, now_us, now_ns);
+    rows.extend(earnings);
+    sources.push(line);
+
+    let mut watched: BTreeSet<String> = candidates.difference(&held).cloned().collect();
+    let since_us =
+        now_us.saturating_sub(super::super::analysis_request::WINDOW_HOURS * 3_600_000_000);
+    let mut asked_broken: Vec<String> = Vec::new();
+    for queue in [
+        super::super::analysis_request::DB_FILE,
+        crate::report::queue::DB_FILE,
+    ] {
+        match super::super::interest::requested(&root.join(queue), market, since_us) {
+            Ok(symbols) => watched.extend(symbols.into_iter().filter(|s| !held.contains(s))),
+            Err(why) => asked_broken.push(why),
+        }
+    }
+    sources.push(if asked_broken.is_empty() {
+        source_line("interest_requests", "OK", None)
+    } else {
+        source_line(
+            "interest_requests",
+            "UNREADABLE",
+            Some(format!(
+                "분석·리포트 요청 대기열을 읽지 못함 — 요청한 종목의 공시 알림 빠짐 · {}",
+                asked_broken.join("; ")
+            )),
+        )
+    });
+    let (near, line) = near_stop_rows(config, market, now_us, now_ns, since);
+    rows.extend(near);
+    sources.push(line);
+    let (filings, line) = filing_rows(root, market, &held, &watched, since, now_ns);
+    rows.extend(filings);
+    sources.push(line);
+
+    // C11: the desk's own mute ledger. Unreadable or a row that does not read mutes nothing more
+    // (`alert_mute::fold`) — every group is still served, a muted one marked and counted.
+    let mutes = super::super::alert_mute::read(root);
+    let muted_keys = mutes.keys();
+    match &mutes {
+        super::super::alert_mute::Ledger::Missing => {
+            sources.push(source_line("alert_mutes", "OK", None));
+        }
+        super::super::alert_mute::Ledger::Read {
+            defects: skipped, ..
+        } => {
+            sources.push(source_line("alert_mutes", "OK", None));
+            for d in skipped {
+                defects.push(read::Defect {
+                    table: "alert_mutes",
+                    key: d.seq.to_string(),
+                    reason: format!("{} — 이 종목 · 단계는 끄지 않은 것으로 봄", d.reason),
+                });
+            }
+        }
+        super::super::alert_mute::Ledger::Unreadable(why) => sources.push(source_line(
+            "alert_mutes",
+            "UNREADABLE",
+            Some(format!(
+                "알림 끄기 기록을 읽지 못함 — 꺼 둔 알림도 모두 보임 · {why}"
+            )),
+        )),
+    }
+    let (rows, cut) = cap(dedupe(rows));
+    let groups = fold(&rows);
+    let muted = |group: &[usize]| {
+        let first = &rows[group[0]];
+        let tier = i64::from(first.kind.tier().rank());
+        matches!(first.kind.tier(), Tier::Candidate | Tier::Interest)
+            && first.symbol.as_ref().is_some_and(|symbol| {
+                muted_keys.contains(&(market.to_string(), symbol.clone(), tier))
+            })
+    };
+    let mut counts = Map::new();
+    for tier in Tier::ALL {
+        let in_tier: Vec<&Vec<usize>> = groups
+            .iter()
+            .filter(|g| rows[g[0]].kind.tier() == tier)
+            .collect();
+        counts.insert(
+            tier.code().into(),
+            json!({
+                "rank": tier.rank(),
+                "groups": in_tier.len(),
+                "rows": in_tier.iter().map(|g| g.len()).sum::<usize>(),
+                "cut": cut.get(&tier).copied().unwrap_or(0),
+                "muted": in_tier.iter().filter(|g| muted(g)).count(),
+            }),
+        );
+    }
+    let groups_json: Vec<Value> = groups
+        .iter()
+        .map(|group| {
+            let first = &rows[group[0]];
+            let last = &rows[*group.last().unwrap_or(&group[0])];
+            let members: Vec<Value> = group
+                .iter()
+                .rev()
+                .map(|&i| row_json(&rows[i], market, names))
+                .collect();
+            let mut out = json!({
+                // One (kind, symbol) can hold several groups (outside the fold window): the key
+                // names the group's first transition.
+                "key": format!(
+                    "{}:{market}:{}@{}",
+                    first.kind.code(),
+                    first.subject(),
+                    first.state
+                ),
+                "tier": first.kind.tier().rank(),
+                "tier_code": first.kind.tier().code(),
+                "kind": first.kind.code(),
+                "market": market,
+                "symbol": first.symbol,
+                "count": group.len(),
+                "first_at": at_ns(first.at_ns),
+                "last_at": at_ns(last.at_ns),
+                "muted": muted(group),
+                "members": members,
+            });
+            blank::reason_nulls(&mut out, |key| match key {
+                "symbol" => blank::not_applicable("종목 기호 없는 행 — 러너 종목 id 로 묶음"),
+                _ => blank::unjudgeable(
+                    "사건 시각(ns)이 RFC 3339 로 쓸 수 있는 범위 밖",
+                    "rows",
+                    "범위 밖",
+                ),
+            });
+            out
+        })
+        .collect();
+    let newest = rows.iter().map(|r| r.at_ns).max();
+    let mut data = json!({
+        "market": market,
+        "window_days": WINDOW_NS / DAY_NS,
+        "fold_window_sec": FOLD_WINDOW_NS / SECOND_NS,
+        "tier_row_cap": TIER_ROW_CAP,
+        "counts": Value::Object(counts),
+        "newest_at": newest.and_then(at_ns),
+        "groups": groups_json,
+        "sources": sources,
+        "gaps": gaps(market, us_earnings),
+        "row_defects": super::review::defects_json(&defects),
+        "blank_reason": blank_reason,
+    });
+    blank::reason_nulls(&mut data, |key| match key {
+        "newest_at" => blank::not_applicable(format!(
+            "최근 {}일 안에 이 시장의 알림 사건 없음(읽은 원천은 sources)",
+            WINDOW_NS / DAY_NS
+        )),
+        _ => blank::not_applicable("값 없음"),
+    });
+    Ok((data, files))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(kind: Kind, symbol: &str, state: &str, at_ns: i64) -> Row {
+        Row {
+            kind,
+            state: state.to_string(),
+            instrument_id: None,
+            symbol: Some(symbol.to_string()),
+            account_id: None,
+            at_ns,
+            at_basis: AT_FILL,
+            observed_ns: None,
+            text: String::new(),
+            cause: None,
+            source: "test",
+            source_id: state.to_string(),
+            link: Link::Symbol,
+            strategy: None,
+            detail: None,
+        }
+    }
+
+    #[test]
+    fn ids_read_back_exactly() {
+        assert_eq!(
+            pm_id("pm:lot:KR:005930:S04@1.0.0:D1:DAYS:1@17:PROTECTIVE_STOP:1700"),
+            Some((
+                "lot:KR:005930:S04@1.0.0:D1:DAYS:1@17",
+                "PROTECTIVE_STOP",
+                1700
+            ))
+        );
+        assert_eq!(
+            pm_id("pm:lot-1#paper-kr:TP1_GUARD_STOP:5"),
+            Some(("lot-1#paper-kr", "TP1_GUARD_STOP", 5))
+        );
+        assert_eq!(base_lot("lot-1#paper-kr"), "lot-1");
+        assert_eq!(pm_id("entry:KR:005930@1"), None);
+        assert_eq!(
+            arm_id("entry-arm:KR:005930:S04@1.0.0:D1_BREAKOUT:DAYS:1@42"),
+            Some(("KR:005930:S04@1.0.0:D1_BREAKOUT:DAYS:1", 42))
+        );
+        assert_eq!(revision_of("x_source=ZONE revision=3 legs=2"), Some("3"));
+        assert_eq!(revision_of("x_source=ZONE legs=2"), None);
+        assert_eq!(plain(12_000_000, 6), "12");
+        assert_eq!(plain(712_500, 1), "71250");
+        assert_eq!(plain(7_125_050, 2), "71250.5");
+    }
+
+    #[test]
+    fn the_same_symbol_and_kind_inside_the_window_is_one_line() {
+        let minute = 60 * SECOND_NS;
+        let rows = vec![
+            row(Kind::ProtectiveSellFilled, "005930", "f1", 0),
+            row(Kind::ProtectiveSellFilled, "005930", "f2", 3 * minute),
+            row(Kind::ProtectiveSellFilled, "005930", "f3", 9 * minute),
+            // Ten minutes after the group's first row: a new line.
+            row(Kind::ProtectiveSellFilled, "005930", "f4", 10 * minute),
+            row(Kind::ProtectiveSellFilled, "000660", "g1", minute),
+            row(Kind::Filing, "005930", "r1", 2 * minute),
+            row(Kind::CandidateArmed, "035720", "c1", 20 * minute),
+        ];
+        let groups = fold(&rows);
+        let states: Vec<Vec<&str>> = groups
+            .iter()
+            .map(|g| g.iter().map(|&i| rows[i].state.as_str()).collect())
+            .collect();
+        // ① first, newest last row first inside a tier; ③ before ④.
+        assert_eq!(
+            states,
+            vec![
+                vec!["f4"],
+                vec!["f1", "f2", "f3"],
+                vec!["g1"],
+                vec!["c1"],
+                vec!["r1"],
+            ]
+        );
+    }
+
+    #[test]
+    fn a_transition_is_kept_once_and_each_tier_is_capped() {
+        let rows = vec![
+            row(Kind::Filing, "005930", "r1", 5),
+            row(Kind::Filing, "005930", "r1", 3),
+            row(Kind::Filing, "005930", "r2", 4),
+        ];
+        let kept = dedupe(rows);
+        assert_eq!(kept.len(), 2);
+        assert!(kept.iter().any(|r| r.state == "r1" && r.at_ns == 3));
+        let many: Vec<Row> = (0..(TIER_ROW_CAP as i64 + 7))
+            .map(|i| row(Kind::Filing, "005930", &format!("r{i}"), i))
+            .collect();
+        let (kept, cut) = cap(many);
+        assert_eq!(kept.len(), TIER_ROW_CAP);
+        assert_eq!(cut.get(&Tier::Interest), Some(&7));
+        assert!(kept.iter().all(|r| r.at_ns >= 7));
+    }
+
+    /// The near-stop comparison reads the model's two decimals as they are (`fixed()` text, any
+    /// scale): at or under is near; a value that does not read is no verdict.
+    #[test]
+    fn a_bid_at_or_under_the_near_stop_price_is_near() {
+        assert_eq!(at_or_below("955", "960"), Some(true));
+        assert_eq!(at_or_below("960", "960"), Some(true));
+        assert_eq!(at_or_below("960.5", "960"), Some(false));
+        assert_eq!(at_or_below("187.50", "187.5"), Some(true));
+        assert_eq!(at_or_below("187.51", "187.5"), Some(false));
+        assert_eq!(at_or_below("x", "187.5"), None);
+        assert_eq!(money("KR", "71250"), "71,250원");
+        assert_eq!(money("US", "187.50"), "$187.50");
+    }
+
+    #[test]
+    fn every_kind_has_one_tier_and_a_distinct_code() {
+        let codes: BTreeSet<&str> = Kind::ALL.iter().map(|k| k.code()).collect();
+        assert_eq!(codes.len(), Kind::ALL.len());
+        for tier in Tier::ALL {
+            assert!(Kind::ALL.iter().any(|k| k.tier() == tier), "{tier:?}");
+        }
+    }
+}

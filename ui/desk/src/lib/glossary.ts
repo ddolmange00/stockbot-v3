@@ -314,7 +314,40 @@ export type Domain =
   | 'exDividendBasis'
   | 'exDividendAgreement'
   | 'exDividendField'
-  | 'dividendSource';
+  | 'dividendSource'
+  | 'alertKind'
+  | 'alertTier'
+  | 'alertGap'
+  | 'alertAtBasis'
+  | 'alertSource'
+  | 'alertSourceStatus'
+  | 'alertCause'
+  | 'alertMuteRefusal'
+  | 'orderRefusal'
+  | 'orderQtyBasis'
+  | 'orderCapacitySource'
+  | 'orderLimitCap'
+  | 'sellSlotState'
+  | 'sellSlotOrderKind'
+  | 'sellSlotVenueState'
+  | 'sellSlotTpKind'
+  | 'sellSlotTpStatus'
+  | 'sellSlotBandBasis'
+  | 'sellSlotStopKind'
+  | 'sellSlotReason'
+  | 'macroItem'
+  | 'macroSection'
+  | 'macroSource'
+  | 'macroCadence'
+  | 'macroUnit'
+  | 'macroStaleRule'
+  | 'macroOmittedItem'
+  | 'deskGap'
+  | 'flowStatus'
+  | 'flowSide'
+  | 'flowSideSource'
+  | 'flowPrintRule'
+  | 'flowBlock';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -633,6 +666,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     warning: '경고',
     info: '알림',
     ACTION: '조치 필요',
+    URGENT: '긴급',
+    INFO: '참고',
   },
   /** 리포트·원천 값에 나오는 그 밖의 코드(실데이터 리포트 본문에서 나온 것만). */
   value: {
@@ -3533,6 +3568,254 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     tiingo_actions: 'Tiingo 배당락',
     kis_us_rights: 'KIS 해외 권리',
   },
+  /** DESK-1018 C4 알림 센터 — 알림 종류(서버 `ui.alert_feed.v1` `kind`, `alert_feed.rs` `Kind::code`). */
+  alertKind: {
+    PROTECTIVE_SELL_PLACED: '보호 매도 제출',
+    PROTECTIVE_SELL_FILLED: '보호 매도 체결',
+    TP1_HALF_STOP_SET: 'TP1 도달 · 절반 손절선 생김',
+    TP1_HALF_STOP_FILLED: 'TP1 절반 손절 체결',
+    BREAKEVEN_MOVE: '본절 이동',
+    PYRAMID_ADD: '불타기',
+    ADVERSE_ACTION: '악재 공시 대응',
+    ADVERSE_FILING: '악재 공시',
+    EARNINGS_D1: '실적일 하루 전',
+    LOT_REBASED: '자본 변동 반영',
+    SELL_FILLED: '매도 체결',
+    CANDIDATE_ARMED: '후보 진입 무장',
+    CANDIDATE_DROPPED: '후보 탈락',
+    SCENARIO_REVISED: '시나리오 개정',
+    FILING: '공시',
+    NEAR_STOP: '손절선 근처',
+    NEAR_STOP_CLEARED: '손절선 근처 벗어남',
+  },
+  /** 알림 단계(서버 `tier_code`, 우선순위 순). */
+  alertTier: {
+    HOLDING_PROTECTION: '보유 보호',
+    HOLDING_EVENT: '보유 사건',
+    CANDIDATE: '후보 · 워치',
+    INTEREST: '관심 종목',
+  },
+  /** 알림 센터가 아직 싣지 않는 것과 그 까닭(서버 `gaps[].code`). */
+  alertGap: {
+    NEWS_BURST_RULE: '뉴스 급증 알림 — 급증으로 볼 기준이 아직 없음',
+    PRICE_LEVEL_C10: '가격 레벨 알림 — 관심 목록이 생기면 켜짐',
+    CANDIDATE_LISTS_T1_3: '후보 · 워치 변화 — 세 목록이 생기면 그 변화로',
+    US_EARNINGS_SOURCE: '미장 실적일 알림 — 실적 발표 일정을 받아 오는 곳이 아직 없음',
+  },
+  /** 알림 시각이 무엇의 시각인가(서버 `at_basis`). */
+  alertAtBasis: {
+    ORDER_SUBMITTED: '주문 제출 시각',
+    FILL_OCCURRED: '체결 시각',
+    PM_DECISION: '러너 관리 결정 시각',
+    CANDIDATE_DECISION: '러너 후보 결정 시각',
+    CANDIDATE_CLOSED: '후보 종료 시각',
+    RUNNER_TICK: '러너 틱 시각',
+    LOT_ACTION_APPLIED: '자본 변동 적용 시각',
+    FILING_LISTED: '공시 목록에 처음 잡힌 시각(접수 시각은 목록에 없음)',
+    FILING_ACCEPTED: 'SEC 접수 시각',
+    SCHEDULE_DAY: '예정일 전날 0시(시장 현지)',
+    BID_OBSERVED: '매수 1호가 관측 시각',
+  },
+  /** 알림 센터가 읽는 원천(서버 `sources[].name`). */
+  alertSource: {
+    runner_heartbeat: '러너 가동 신호',
+    execution_orders: '주문 · 체결 원장',
+    runtime_records: '러너 기록(관리 결정 · 후보)',
+    runner_observations: '러너 관측 기록(시나리오 개정)',
+    earnings_calendar: '실적 일정',
+    interest_requests: '분석 · 리포트 요청 종목',
+    dart_filings: 'DART 공시 목록',
+    sec_filings: 'SEC 공시 목록',
+    shadow_config: '배포 설정',
+    sell_slots: '매도 자리(손절선 · 매수 1호가)',
+    alert_mutes: '알림 끄기 기록',
+  },
+  /** 알림 원천 상태(서버 `sources[].status` — 실적 일정은 보유 일정 축의 상태를 그대로). */
+  alertSourceStatus: {
+    OK: '읽음',
+    MISSING: '파일 없음',
+    UNREADABLE: '읽지 못함',
+    NOT_CONFIGURED: '설정 없음',
+    NOT_SERVING: '러너 미가동',
+    NOT_APPLICABLE: '해당 없음',
+    STALE: '오래됨',
+    NOT_READY: '준비 전',
+    UNAVAILABLE: '쓸 수 없음',
+    DEGRADED: '일부만',
+    PARTIAL: '일부만(덮지 못한 종목 있음)',
+    ABSENT: '원천 없음',
+  },
+  alertCause: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER) — 알림 줄의 관리 원인(PM 원인 코드) · 후보 종료 사유
+  /** 알림 끄기 거부(데스크 끄기 원장 `ui.alert_mutes.v1`, C11 — 63ed43be9). */
+  alertMuteRefusal: {
+    ALERT_MUTE_TIER_PROTECTED: '보유 알림은 끌 수 없음',
+    ALERT_MUTE_TIER_INVALID: '없는 알림 단계',
+    ALERT_MUTE_SYMBOL_UNKNOWN: '종목 사전에 없는 종목',
+    ALERT_MUTE_ALREADY: '이미 꺼져 있음',
+    ALERT_UNMUTE_NOT_MUTED: '꺼져 있지 않음',
+    ALERT_MUTE_TOO_MANY: '꺼 둔 알림이 너무 많음',
+    ALERT_MUTE_LEDGER_UNAVAILABLE: '끄기 기록에 쓰지 못함',
+    ALERT_MUTE_NO_OPERATOR: '운영자 확인 불가',
+  },
+  orderRefusal: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER) — 주문 문 · 미리보기 422/409 (DESK_ORDER_MARKET_REMOVED · PRICE_REQUIRED · CASH_UNKNOWN · CASH_STALE · SELLABLE_UNKNOWN · QTY_ZERO_AT_BASIS · DESK_ORDER_CONFIRM_REQUIRED …)
+  /** 주문 수량 기준(미리보기 `qty_basis`). */
+  orderQtyBasis: { SHARES: '주 수', AMOUNT: '금액', CASH_PCT: '가용 비율', RISK_R: 'R 기준' },
+  /** 주문 가능 한도의 원천(미리보기 `sizing.capacity.source`). */
+  orderCapacitySource: {
+    SHADOW_LEDGER_CASH: 'Shadow 장부의 묶이지 않은 현금(사전 검사 11)',
+    EXECD_BROKER_CASH: '집행이 게시한 증권사 주문가능 현금',
+    BOOK_HOLDING_LESS_WORKING_SELLS: '장부 보유 − 걸린 매도',
+    BOOK_AND_TOSS_SELLABLE: '장부 보유 − 걸린 매도와 토스 판매가능 중 작은 값',
+  },
+  /** 수량을 깎은 상한(미리보기 `sizing.limits_applied[].code`). */
+  orderLimitCap: { INSUFFICIENT_BUYING_POWER: '장부 현금 상한(사전 검사 11)', VENUE_ORDER_NOTIONAL_CAP: '실거래 주문당 금액 상한' },
+  /** 매도 자리 상태(`ui.sell_slot.v1` — T2.5). */
+  sellSlotState: { NONE: '없음 — 자리 비어 있음', TP_LIMIT: '익절 지정가', HUMAN_LIMIT: '정민님 지정가(시스템이 안 바꿈)', EXITING: '시스템 청산 진행 중', SWITCHING: '교체 중 — 취소 확인 대기' },
+  sellSlotOrderKind: { TAKE_PROFIT: '익절 주문', TP2: 'TP2 익절 주문', PERSON: '정민님 매도', SYSTEM_EXIT: '시스템 청산(손절 · 보호 · 줄이기)' },
+  sellSlotVenueState: { WORKING: '걸려 있음', CANCELLING: '취소 중', UNRESOLVED: '확인 중' },
+  sellSlotTpKind: { HUMAN_TP: '익절선', TP2: 'TP2 익절선' },
+  sellSlotTpStatus: { RESTING: '주문 걸림', WATCHING: '지켜봄' },
+  sellSlotBandBasis: { ENTRY_ATR: '진입 때 일봉 ATR 기준', TOUCH_FALLBACK: '닿을 때만(진입 ATR 없음)' },
+  sellSlotStopKind: { STRUCTURE: '구조 손절', TP1_HALF: 'TP1 절반 손절' },
+  sellSlotReason: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER) — DESK_TP_RESTS · _SLOT_TAKEN · _BID_UNKNOWN · _NEAR_STOP · _UNDER_BAND · _IN_BAND
+  /** DESK-1018 C5 매크로 패널 칸(서버 `ui.macro_panel.v1` `cells[].id` — 수집기 feature id · lane id). */
+  macroItem: {
+    kr_rate_ktb_3y: '국고 3년',
+    kr_rate_ktb_10y: '국고 10년',
+    kr_rate_corp_aa_3y: '회사채 AA- 3년',
+    kr_rate_corp_bbb_3y: '회사채 BBB- 3년',
+    us_rate_ust_1m: '미 국채 1개월',
+    us_rate_ust_2m: '미 국채 2개월',
+    us_rate_ust_3m: '미 국채 3개월',
+    us_rate_ust_4m: '미 국채 4개월',
+    us_rate_ust_6m: '미 국채 6개월',
+    us_rate_ust_1y: '미 국채 1년',
+    us_rate_ust_2y: '미 국채 2년',
+    us_rate_ust_3y: '미 국채 3년',
+    us_rate_ust_5y: '미 국채 5년',
+    us_rate_ust_7y: '미 국채 7년',
+    us_rate_ust_10y: '미 국채 10년',
+    us_rate_ust_20y: '미 국채 20년',
+    us_rate_ust_30y: '미 국채 30년',
+    us_rate_ust_2s10s: '미 국채 2–10년 차',
+    kr_fx_fx_krw_ovrs_nmix_prpr: '원/달러',
+    us_macro_usd_broad: '달러 광의지수',
+    us_macro_usd_afe: '달러지수(선진국 통화)',
+    us_macro_usd_eme: '달러지수(신흥국 통화)',
+    us_macro_fx_eur: '유로(달러/유로)',
+    us_macro_fx_jpy: '엔(엔/달러)',
+    us_macro_fx_cny: '위안(위안/달러)',
+    us_macro_fx_krw: '원(원/달러, 뉴욕 정오)',
+    us_idx_vix_ovrs_nmix_prpr: 'VIX',
+    kr_mkt_vkospi: 'VKOSPI',
+    kr_opt_k200_put_call: 'K200 옵션 풋·콜 거래량 비율',
+    us_macro_wti: 'WTI 현물',
+    us_macro_brent: '브렌트 현물',
+  },
+  /** 매크로 패널 구획(서버 `sections[].id`). */
+  macroSection: {
+    RATES: '금리',
+    FX: '환율 · 달러',
+    VOLATILITY: '변동성',
+    COMMODITIES: '원유',
+    SECTOR_ETF: '섹터 ETF',
+    KR_SECTOR: '국장 업종 지수',
+  },
+  /** 매크로 칸의 원천(서버 `cells[].source`). */
+  macroSource: {
+    BOK_ECOS: '한국은행 ECOS',
+    US_TREASURY: '미 재무부 국채 수익률 곡선',
+    KIS_OVERSEAS_DAILY: 'KIS 해외지수·환율 일별',
+    FED_H10: '미 연준 H.10',
+    KIS_INDEX_DAILY: 'KIS 업종 일별',
+    KRX_OPENAPI: '한국거래소 통계정보',
+    EIA: '미 에너지정보청(EIA)',
+    KIS_OVERSEAS_D1: 'KIS 해외 일봉',
+    KRX_DAILY: 'KRX 일봉',
+  },
+  /** 값이 오는 주기(서버 `cells[].cadence`). */
+  macroCadence: {
+    DAILY: '일별',
+    WEEKLY_RELEASE: '주간 발표(값은 일별)',
+    MONTHLY: '월별',
+  },
+  /** 칸 단위(서버 `cells[].unit` — 화면 표기만). */
+  macroUnit: {
+    PCT: '%',
+    PCT_POINT: '%p',
+    INDEX: '지수',
+    RATIO: '배',
+    PRICE: '가격',
+    KRW_PER_USD: '원/달러',
+    USD_PER_EUR: '달러/유로',
+    JPY_PER_USD: '엔/달러',
+    CNY_PER_USD: '위안/달러',
+    USD_PER_BBL: '달러/배럴',
+  },
+  /** 낡음 판정 규칙(서버 `stale_rule` — 시장 맥락과 같은 판정). */
+  macroStaleRule: {
+    kr_daily: '국장 일 종가 — 오늘 전 마지막 세션의 종가인지',
+    kr_session: '장중 값 — 장중 15분, 장 밖은 마지막 세션 마감값',
+    kr_preopen: '장전 예상치 — 그날 정규장 시작 전까지',
+    age: '36시간 지나면 낡음',
+    us_weekly: '주간 발표 — 12일 지나면 낡음',
+    behind_benchmark_lane: '같은 시장 기준 일봉(KOSPI · SPY)보다 늦으면 낡음',
+  },
+  /** 화면에서 뺀 매크로 항목(서버 `omitted[].items`). */
+  macroOmittedItem: {
+    VIX9D: 'VIX 9일',
+    VIX3M: 'VIX 3개월',
+    VIX6M: 'VIX 6개월',
+    VVIX: 'VVIX',
+    OVX: '원유 변동성(OVX)',
+    GVZ: '금 변동성(GVZ)',
+    CNN_FEAR_GREED: 'CNN 공포·탐욕',
+    COPPER: '구리',
+    BTC: '비트코인',
+    GOLD: '금',
+    SOX: '필라델피아 반도체(SOX)',
+    K200_IV_TERM: 'K200 옵션 IV 기간구조',
+    K200_MAX_OI_STRIKE: 'K200 최대 미결제 행사가',
+  },
+  deskGap: {}, // 정본 = 사유 레지스트리 desk 소유(DESK_MACRO_* · DESK_FLOW_*) — 칸 옆 문장은 서버 `reason` 그대로
+  /** DESK-1018 C6 장중 수급 블록 상태(서버 블록 `status`). */
+  flowStatus: {
+    LIVE: '장중',
+    STALE: '멈춤',
+    CLOSED: '장 마감 기록',
+    NOT_READY: '준비 전',
+    ERROR: '읽기 오류',
+    NOT_STREAMED: '실시간 소켓 밖',
+    NO_LADDER: '10단 없음',
+    NOT_IN_MARKET: '시장 미지원',
+    SOURCE_STOPPED: '원천 정지',
+    NOT_IN_PANEL: '이 패널 밖',
+  },
+  /** 체결 주도 방향(투자자 유형 아님 — 서버 `side`). */
+  flowSide: {
+    BUY: '매수 주도',
+    SELL: '매도 주도',
+    NONE: '방향 없음',
+  },
+  /** 체결 방향을 읽은 방법(서버 `side_source`). */
+  flowSideSource: {
+    CCLD_DVSN: 'KRX 체결 구분 코드',
+    BIVL_ASVL_DELTA: '매수·매도 누적 체결량 증분(방향 미검증)',
+  },
+  /** 대량체결 규칙(서버 `rule`). */
+  flowPrintRule: {
+    FLOOR: '금액 하한 이상',
+    RELATIVE: '세션 평균 × 배수 이상',
+  },
+  /** 장중 수급 블록(서버 `gaps[].field` 머리). */
+  flowBlock: {
+    investor: '투자자 수급',
+    strength: '체결강도',
+    large_prints: '대량체결',
+    depth: '호가 잔량',
+    short_volume: '공매도량',
+    'investor.program.amount': '프로그램 금액',
+  },
 };
 
 /**
@@ -3613,6 +3896,10 @@ const REGISTRY_OWNER: Partial<Record<Domain, readonly string[]>> = {
   entryArmReason: ['pm', 'desk', 'candidate'],
   runnerObsCode: ['gate', 'universe', 'pm'],
   setupEligibility: ['desk', 'feature'],
+  alertCause: ['pm', 'exit', 'candidate', 'scenario', 'desk'],
+  deskGap: ['desk'],
+  orderRefusal: ['desk', 'exec', 'ops'],
+  sellSlotReason: ['desk'],
 };
 
 /**

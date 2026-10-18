@@ -41,6 +41,7 @@ use super::briefing::{self, AiDate, NameIndex, View};
 use super::discover::{self, DiscoverFiles};
 use super::envelope::{Effort, Published, SourceFile, canonical_json, content_id_of, stable_key};
 use super::hub::Hub;
+use super::macro_panel;
 use super::market_context::{self, LakeFeatures};
 use super::models::{self, Context, HealthFacts, ModelOutput, OnsetMemory};
 use super::runtime::{self, RuntimeConfig, RuntimeRead};
@@ -209,10 +210,13 @@ pub enum Model {
     AtlasIntradayKr,
     /// `ui.atlas_intraday.v1`, US.
     AtlasIntradayUs,
+    /// `ui.macro_panel.v1` — rates, the dollar, volatility, crude, sector ETFs, KR industry
+    /// indexes (DESK-1018 C5).
+    MacroPanel,
 }
 
 impl Model {
-    const ALL: [Model; 33] = [
+    const ALL: [Model; 34] = [
         Model::Safety,
         Model::IndexStrip,
         Model::Dictionary,
@@ -246,6 +250,7 @@ impl Model {
         Model::AtlasGraphUs,
         Model::AtlasIntradayKr,
         Model::AtlasIntradayUs,
+        Model::MacroPanel,
     ];
 
     /// `(invalidation topic, schema)`. The two candidate views are separate
@@ -286,6 +291,7 @@ impl Model {
             Model::AtlasGraphUs => ("atlas_graph_us", atlas::graph::SECTOR_GRAPH),
             Model::AtlasIntradayKr => ("atlas_intraday_kr", atlas::intraday::ATLAS_INTRADAY),
             Model::AtlasIntradayUs => ("atlas_intraday_us", atlas::intraday::ATLAS_INTRADAY),
+            Model::MacroPanel => ("macro_panel", macro_panel::MACRO_PANEL),
         }
     }
 
@@ -752,6 +758,8 @@ pub struct Materializer {
     /// the store generation and session states the intraday models were last
     /// built over, when they were, and the tree the rotations were warmed for.
     sweep: SweepState,
+    /// The macro panel's declared lane lists (DESK-1018 C5).
+    macro_lists: macro_panel::Lists,
 }
 
 /// What the materializer remembers of the map sweep between ticks.
@@ -763,6 +771,8 @@ struct SweepState {
     sessions: (Option<String>, Option<String>),
     built_us: Option<i64>,
     warmed_tree: usize,
+    /// The last snapshot read (the macro panel's today change reads it between sweeps).
+    snapshot: Option<Arc<atlas::intraday::SweepSnapshot>>,
 }
 
 /// How often the sweep demand is renewed (its lease is ten minutes).
@@ -794,6 +804,7 @@ impl Materializer {
             refdata: super::refdata::RefFiles::new(root),
             semantic: SemanticReader::new(root),
             sweep: SweepState::default(),
+            macro_lists: macro_panel::Lists::new(root),
         }
     }
 
@@ -862,7 +873,7 @@ impl Materializer {
         if !due {
             return Vec::new();
         }
-        let snapshot = atlas::intraday::read_snapshot(&state_dir);
+        let snapshot = Arc::new(atlas::intraday::read_snapshot(&state_dir));
         self.sweep.generation = generation;
         self.sweep.built_us = Some(now_us);
         let out = vec![
@@ -876,6 +887,7 @@ impl Materializer {
             ),
         ];
         self.sweep.sessions = sessions;
+        self.sweep.snapshot = Some(snapshot);
         out
     }
 
@@ -1151,6 +1163,26 @@ impl Materializer {
             }
         }
         built.extend(self.sweep_tick(now_us));
+        // DESK-1018 C5: the macro panel over the same readers — the lake features, the atlas
+        // tree's D1 closes and the map sweep's last snapshot.
+        self.macro_lists.refresh(now_us);
+        let macro_index = self.atlas.index();
+        built.push((
+            Model::MacroPanel,
+            macro_panel::model(
+                &macro_panel::Inputs {
+                    lake: &self.lake,
+                    index: &macro_index,
+                    sweep: self.sweep.snapshot.as_deref(),
+                    sessions: (
+                        self.sweep.sessions.0.as_deref(),
+                        self.sweep.sessions.1.as_deref(),
+                    ),
+                    lists: &self.macro_lists,
+                },
+                now_us,
+            ),
+        ));
         for (model, output) in &built {
             if !steady_due && STEADY_MODELS.contains(model) {
                 continue;

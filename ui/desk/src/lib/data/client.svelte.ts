@@ -7,8 +7,10 @@ import type { DiscoverEnvelope, ScreenerEnvelope, WatchlistEnvelope } from './di
 import type { ExposeSource, ExposedItem } from './expose';
 import type { RotationRequest } from './atlasRotation';
 import type { AtlasIntradayEnvelope } from './atlasIntraday';
+import type { AlertFeedEnvelope } from './alertFeed';
 import type { FieldRequest, KnowledgeEnvelope, MarketMapEnvelope, RelationsRequest, ReportLibraryEnvelope, SectorGraphEnvelope, SectorTreeEnvelope } from './atlas';
 import type { MarketContextEnvelope } from './market_context';
+import type { MacroPanelEnvelope } from './macroPanel';
 import type { MarketSessionEnvelope } from './marketSession';
 import type {
   AutomationEnvelope,
@@ -75,6 +77,7 @@ class DeskData {
   sessionReports = $state.raw<TopicState<SessionReportIndexEnvelope>>(IDLE);
   /** DAT-22 시장 맥락(브리핑 주제). */
   marketContext = $state.raw<TopicState<MarketContextEnvelope>>(IDLE);
+  macroPanel = $state.raw<TopicState<MacroPanelEnvelope>>(IDLE);
   /** §16 러너 원천 — 자동매매·계좌·시스템 페이지가 열려 있는 동안 갱신(떠나도 마지막 값은 남는다). */
   runtimeAutoKr = $state.raw<TopicState<RuntimeAutoEnvelope>>(IDLE);
   runtimeAutoUs = $state.raw<TopicState<RuntimeAutoEnvelope>>(IDLE);
@@ -100,6 +103,9 @@ class DeskData {
   atlasGraphUs = $state.raw<TopicState<SectorGraphEnvelope>>(IDLE);
   atlasIntradayKr = $state.raw<TopicState<AtlasIntradayEnvelope>>(IDLE);
   atlasIntradayUs = $state.raw<TopicState<AtlasIntradayEnvelope>>(IDLE);
+  /** DESK-1018 C4 알림 센터 — 셸 주제(시장마다, 주기 조회). */
+  alertFeedKr = $state.raw<TopicState<AlertFeedEnvelope>>(IDLE);
+  alertFeedUs = $state.raw<TopicState<AlertFeedEnvelope>>(IDLE);
   ws = $state.raw<WsState>({
     status: 'idle',
     seq: null,
@@ -186,6 +192,9 @@ function handle(message: FromWorker): void {
     case 'marketContext':
       desk.marketContext = mergeTopic(desk.marketContext, message.state);
       break;
+    case 'macroPanel':
+      desk.macroPanel = mergeTopic(desk.macroPanel, message.state);
+      break;
     case 'runtimeAutoKr':
       desk.runtimeAutoKr = mergeTopic(desk.runtimeAutoKr, message.state);
       break;
@@ -248,6 +257,12 @@ function handle(message: FromWorker): void {
       break;
     case 'atlasIntradayUs':
       desk.atlasIntradayUs = mergeTopic(desk.atlasIntradayUs, message.state);
+      break;
+    case 'alertFeedKr':
+      desk.alertFeedKr = mergeTopic(desk.alertFeedKr, message.state);
+      break;
+    case 'alertFeedUs':
+      desk.alertFeedUs = mergeTopic(desk.alertFeedUs, message.state);
       break;
     case 'relations': {
       const resolve = relationsWaiters.get(message.id);
@@ -378,6 +393,7 @@ function workerFailed(reason: string): void {
   desk.candidates = { kind: 'error', env: desk.candidates.env, error, at, retryAt: null };
   desk.sessionReports = { kind: 'error', env: desk.sessionReports.env, error, at, retryAt: null };
   desk.marketContext = { kind: 'error', env: desk.marketContext.env, error, at, retryAt: null };
+  desk.macroPanel = { kind: 'error', env: desk.macroPanel.env, error, at, retryAt: null };
   desk.runtimeAutoKr = { kind: 'error', env: desk.runtimeAutoKr.env, error, at, retryAt: null };
   desk.runtimeAutoUs = { kind: 'error', env: desk.runtimeAutoUs.env, error, at, retryAt: null };
   desk.runtimeAccountKr = { kind: 'error', env: desk.runtimeAccountKr.env, error, at, retryAt: null };
@@ -399,6 +415,8 @@ function workerFailed(reason: string): void {
   desk.atlasGraphUs = { kind: 'error', env: desk.atlasGraphUs.env, error, at, retryAt: null };
   desk.atlasIntradayKr = { kind: 'error', env: desk.atlasIntradayKr.env, error, at, retryAt: null };
   desk.atlasIntradayUs = { kind: 'error', env: desk.atlasIntradayUs.env, error, at, retryAt: null };
+  desk.alertFeedKr = { kind: 'error', env: desk.alertFeedKr.env, error, at, retryAt: null };
+  desk.alertFeedUs = { kind: 'error', env: desk.alertFeedUs.env, error, at, retryAt: null };
   for (const resolve of searchWaiters.values()) resolve({ kind: 'error', error });
   searchWaiters.clear();
   for (const resolve of lookupWaiters.values()) resolve({ ref: null, dictionary: 'unavailable' });

@@ -42,6 +42,8 @@ use stock_strategy::playbook::score::{
     VWAP_POSITION_SIGMA,
 };
 
+use stock_strategy::playbook::story::{self, StoryReadings};
+
 use crate::anchors::{ScoreInputs, Subject};
 use crate::disclosure_readings::{
     catalyst, catalyst_reading, decision_day, no_news_window_reading,
@@ -62,7 +64,7 @@ use crate::sector_context::{
     sector_context, sector_pick, sector_stamps, sector_today_reading, today_bounds, today_phase,
 };
 use crate::sources::{
-    BookFlow, InvestorFlow, KrFlows, MarginBalances, RankState, RankUnknown, RankView,
+    BookFlow, InvestorFlow, KrFlows, MarginBalances, RankState, RankUnknown, RankView, RsInputs,
     SectorIndexBook, SectorIndexState, Sources,
 };
 
@@ -127,25 +129,18 @@ fn lane(sources: &Sources, subject: &Subject, timeframe: Timeframe, now_ns: i64)
         .unwrap_or_default()
 }
 
-/// The subject's score supply at `now_ns` (module doc).
-#[allow(clippy::too_many_lines)]
-pub fn score_supply(sources: &Sources, subject: &Subject, now_ns: i64) -> ScoreSupply {
-    let market = subject.market;
-    let instrument = subject.instrument.as_str();
-    let fact = |capability: &str| sources.fact(market, instrument, capability);
-    let d1 = lane(sources, subject, Timeframe::D1, now_ns);
-    let m5 = lane(sources, subject, Timeframe::M5, now_ns);
-    let m1 = lane(sources, subject, Timeframe::M1, now_ns);
-    let calendar = sources.calendar(market);
-    let bounds = calendar.and_then(|calendar| today_bounds(calendar, market, now_ns));
-    let today = local_datetime(now_ns, market_tz(market)).date_naive();
-    let no_ranks = RankView::empty(RankState::Unknown(RankUnknown::NoSource));
-    let ranks = sources.ranks(market).unwrap_or(&no_ranks);
-    let rs = sources.rs(market, instrument);
-
-    // The sector index context: only where the deployment has a basis table.
-    let indexes = sources.sector_indexes(market);
-    let context: Option<SectorContext> = indexes.map(|indexes| match calendar {
+/// The sector index context of `instrument` on `today` — only where the deployment has a basis
+/// table (`None` = none): its pick, its own adjusted series (`rs`), the market's indexes and
+/// basis, the market's calendar ([`score_supply`]'s index overrides, [`rs_3m_vs_sector_of`]).
+fn sector_context_of(
+    sources: &Sources,
+    market: stock_domain::market::MarketId,
+    instrument: &str,
+    rs: Option<&RsInputs>,
+    today: NaiveDate,
+) -> Option<SectorContext> {
+    let indexes = sources.sector_indexes(market)?;
+    Some(match sources.calendar(market) {
         Some(calendar) => sector_context(&SectorInputs {
             market,
             pick: sources.sector_pick(market, instrument).flatten(),
@@ -166,7 +161,87 @@ pub fn score_supply(sources: &Sources, subject: &Subject, now_ns: i64) -> ScoreS
                 stamps: Vec::new(),
             }
         }
-    });
+    })
+}
+
+/// FLOW-1018 §1-3 (T1.3): the story items of `instrument` at `now_ns` — its handed `scrin_story`
+/// run read by `stock_strategy::playbook::story::readings` — every item unknown, with why, when no
+/// run was handed (`STORY_NOT_SUPPLIED`), the reader found none (its cause), the market's calendar
+/// is not supplied, or the run judged a session older than the last completed one
+/// (`STORY_RUN_STALE`: a stale run is no reading).
+fn story_readings(
+    sources: &Sources,
+    market: stock_domain::market::MarketId,
+    instrument: &str,
+    now_ns: i64,
+) -> StoryReadings {
+    let run = match sources.story(market, instrument) {
+        None => return StoryReadings::unknown("STORY_NOT_SUPPLIED"),
+        Some(Err(why)) => return StoryReadings::unknown(why.code),
+        Some(Ok(run)) => run,
+    };
+    let Some(calendar) = sources.calendar(market) else {
+        return StoryReadings::unknown("CALENDAR_NOT_SUPPLIED");
+    };
+    let Some(day) = decision_day(calendar, market, now_ns) else {
+        return StoryReadings::unknown("CALENDAR_NOT_SUPPLIED");
+    };
+    if run.session < day.previous_session {
+        return StoryReadings::unknown("STORY_RUN_STALE");
+    }
+    story::readings(market, |field| {
+        run.columns
+            .get(field)
+            .cloned()
+            .unwrap_or_else(|| Err("ROW_ABSENT".to_owned()))
+    })
+}
+
+/// FLOW-1018 §1-4 (T1.4): `instrument`'s `rs_3m_vs_sector_pp` at `now_ns` exactly as
+/// [`score_supply`] states it — its sector index's where the market's table names one, else
+/// against its sector's members — so the planner's sector role reads every contender, an entry
+/// or a held lot, as an entry's card does; a missing input is its cause, never `0`.
+pub fn rs_3m_vs_sector_of(
+    sources: &Sources,
+    market: stock_domain::market::MarketId,
+    instrument: &str,
+    now_ns: i64,
+) -> Reading {
+    let rs = sources.rs(market, instrument);
+    let today = local_datetime(now_ns, market_tz(market)).date_naive();
+    if let Some(context) = sector_context_of(sources, market, instrument, rs, today)
+        .filter(|context| context.index.is_some())
+    {
+        return context.rs_3m_vs_sector_pp;
+    }
+    rs_readings(rs)
+        .into_iter()
+        .find(|(id, _)| *id == RS_3M_VS_SECTOR_PP)
+        .map_or_else(
+            || Err(not_supplied("RS_NOT_SUPPLIED", "the RS inputs")),
+            |(_, reading)| reading,
+        )
+}
+
+/// The subject's score supply at `now_ns` (module doc).
+#[allow(clippy::too_many_lines)]
+pub fn score_supply(sources: &Sources, subject: &Subject, now_ns: i64) -> ScoreSupply {
+    let market = subject.market;
+    let instrument = subject.instrument.as_str();
+    let fact = |capability: &str| sources.fact(market, instrument, capability);
+    let d1 = lane(sources, subject, Timeframe::D1, now_ns);
+    let m5 = lane(sources, subject, Timeframe::M5, now_ns);
+    let m1 = lane(sources, subject, Timeframe::M1, now_ns);
+    let calendar = sources.calendar(market);
+    let bounds = calendar.and_then(|calendar| today_bounds(calendar, market, now_ns));
+    let today = local_datetime(now_ns, market_tz(market)).date_naive();
+    let no_ranks = RankView::empty(RankState::Unknown(RankUnknown::NoSource));
+    let ranks = sources.ranks(market).unwrap_or(&no_ranks);
+    let rs = sources.rs(market, instrument);
+
+    // The sector index context: only where the deployment has a basis table.
+    let indexes = sources.sector_indexes(market);
+    let context = sector_context_of(sources, market, instrument, rs, today);
 
     let mut stated: Vec<(&'static str, Reading)> = d1_volume_readings(&d1);
     stated.extend(geometry_readings(&d1, &m5, &m1));
@@ -427,6 +502,7 @@ pub fn score_supply(sources: &Sources, subject: &Subject, now_ns: i64) -> ScoreS
                 .iter()
                 .map(|(id, code, f_ppm)| ((*id).to_owned(), *code, *f_ppm))
                 .collect(),
+            story: story_readings(sources, market, instrument, now_ns),
         },
         stated,
         regime,

@@ -6,6 +6,7 @@
 //! | `GET /api/v1/instrument?market=&symbol=&section=` | `ui.instrument_overview.v1` | `LEGACY_IMPORT` — the stored analysis in the analysis lake (`analysis_deep.v1`, `data/lake/analysis/analysis_deep/market=<M>/bucket=<NN>`) over its stage-1 row ([`overview`]) |
 //! | `GET /api/v1/instrument/chart?market=&symbol=[&tf=D1\|M5\|M1][&limit=][&ext=0\|1][&before=]` | `ui.instrument_chart.v1` | `LEGACY_IMPORT` — committed `D1` (or intraday `M5` · `M1`) bars of `data/lake/canonical`, intraday merged with the collector's live cache (every session labelled; `ext=1` = extended sessions too), with the drawn overlays ([`chart`]); a daily-grain answer (`D1` · `W1` · `MN1`) is the lane's DAT-13 back-adjusted view as of the request (`price_basis` `BACK_ADJUSTED` / `RAW_NO_ACTION` / `UNREADABLE` + reason, `factor_revision`, `applied_actions[]`, `cuts[]` — additive fields of v1, absent on older servers; `basis` stays the bar completeness); an intraday answer is on the same view, each session's minutes by that session's factor (`cuts[].row_ts` = the first minute after a cut); every answer pages back through the stored history (intraday: every stored day; daily grains: every stored month, each page a slice of the one view of the whole lane, the same `factor_revision`): `before=<Unix s>` = the `limit` bars starting before it, `row_ts[]` / `has_older` / `older_cursor` (the next `before`) / `before` — additive too |
 //! | `GET /api/v1/runtime/instrument?market=&symbol=` | `ui.runtime_instrument.v1` | `RUNTIME` — the Rust Shadow runner's facts for the instrument ([`bot`]) |
+//! | `GET /api/v1/runtime/sell-slots?market=[&symbol=]` | `ui.sell_slot.v1` | `RUNTIME` — per account and instrument the one sell slot: the sell of ours resting there, the take-profit lines with their rest band and why each rests or is held off, the stop lines with their near-stop price ([`sell_slot`], T2.5) |
 //! | `GET /api/v1/instrument/quick?market=&symbol=` | `ui.symbol_quick.v1` | `COMPOSITE` — the three above, cut to the P-01 drawer ([`quick`]) |
 //! | `GET /api/v1/instrument/order-preview?market=&symbol=&account=&side=[&price=&qty=&qty_basis=&pct_bp=&amount=&position_id=]` | `ui.order_preview.v2` | `COMPOSITE` — what a limit order of the account would meet: tick, KR price band, fee of one fill, the execd's broker cash, the chase limit, the server's whole shares on a percentage or amount (`sizing`), from the runtime's and the preflight's own kernels ([`order_preview`], §9-6 O2, T2.6) |
 //! | `GET /api/v1/instrument/research/history?market=&symbol=[&revision=&as_of_ns=&offset=&limit=]` | `ui.company_research_history.v1` | `LEGACY_IMPORT` — original captured research, independent of current inputs ([`research_history`]) |
@@ -32,6 +33,7 @@ pub mod chart;
 mod class;
 mod company_macro;
 mod financials;
+pub mod flow_intraday;
 pub mod nport;
 pub mod observed_tags;
 pub mod order_preview;
@@ -39,6 +41,7 @@ pub mod overview;
 pub mod quick;
 pub mod research_history;
 pub mod selection;
+pub mod sell_slot;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -82,6 +85,8 @@ pub struct InstrumentReads {
     /// The collector's state directory, whose `live_view.v2.sqlite` holds the
     /// live view's minutes (the first `--runtime-state`).
     live_state: Option<PathBuf>,
+    /// The intraday flow panel's decoded partitions ([`flow_intraday::FlowCache`]).
+    flow: Arc<flow_intraday::FlowCache>,
 }
 
 impl InstrumentReads {
@@ -92,6 +97,7 @@ impl InstrumentReads {
             index: Arc::new(chart::D1Index::default()),
             intraday: Arc::new(chart::IntradayCache::default()),
             live_state: None,
+            flow: Arc::new(flow_intraday::FlowCache::default()),
         }
     }
 
@@ -264,6 +270,11 @@ impl InstrumentReads {
     /// The intraday partition cache.
     pub fn intraday(&self) -> &Arc<chart::IntradayCache> {
         &self.intraday
+    }
+
+    /// The intraday flow panel's partition cache.
+    pub fn flow_cache(&self) -> &flow_intraday::FlowCache {
+        &self.flow
     }
 
     /// Warms the month index of both markets in the background (`serve`
@@ -504,6 +515,22 @@ async fn bot_route(
     .await
 }
 
+async fn sell_slot_route(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    read_model(
+        state,
+        query,
+        headers,
+        super::runtime::SOURCE_KIND,
+        sell_slot::SELL_SLOT,
+        |store, pairs, now| sell_slot::read(store.runtime_config(), pairs, now),
+    )
+    .await
+}
+
 async fn quick_route(
     State(state): State<AppState>,
     query: QueryPairs,
@@ -638,6 +665,7 @@ pub fn routes() -> Router<AppState> {
             get(research_history_route),
         )
         .route("/api/v1/runtime/instrument", get(bot_route))
+        .route("/api/v1/runtime/sell-slots", get(sell_slot_route))
         .route("/api/v1/instrument/fund-holders", get(fund_holders_route))
         .route("/api/v1/instrument/fund", get(fund_route))
         .route("/api/v1/instrument/fund-overlap", get(fund_overlap_route))

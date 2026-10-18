@@ -484,7 +484,8 @@ fn nav_points(conn: &Connection, account_id: &str) -> rusqlite::Result<Vec<NavPo
 }
 
 /// The runner's quotes lake as the shadow config names it (`runner.quotes`), when it does.
-fn quotes_lake(config: &super::RuntimeConfig) -> Result<(PathBuf, u16), Gap> {
+/// The intraday flow panel (`analysis::flow_intraday`) reads the same root and bucket count.
+pub(crate) fn quotes_lake(config: &super::RuntimeConfig) -> Result<(PathBuf, u16), Gap> {
     let path = config.shadow_configs.first().ok_or_else(|| {
         gap(
             "BOOK_DEPTH_LAKE_UNREADABLE",
