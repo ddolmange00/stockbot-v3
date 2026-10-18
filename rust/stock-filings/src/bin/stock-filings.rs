@@ -236,7 +236,9 @@ const USAGE: &str = "stock-filings treasury-yields --data-root <data> [--years 2
                      --data-root <data> --env-file <env> [--max-calls 600] [--max-mb 600] \
                      [--refetch-overview] [--dry-run] | stock-filings dart-filings --data-root <data> \
                      [--env-file <env>] [--days 450] [--max-calls 3000] [--deadline-ns N] \
-                     [--dry-run] | stock-filings dart-documents --data-root <data>                      --env-file <env> --symbols-file <file> [--max-calls 300] [--dry-run] |                      stock-filings dart-risk \
+                     [--dry-run] | stock-filings dart-documents --data-root <data> \
+                     --env-file <env> --symbols-file <file> [--max-calls 300] [--dry-run] | \
+                     stock-filings dart-risk \
                      --data-root <data> --env-file <env> --symbols-file <file> \
                      [--max-calls 500] [--dry-run] | stock-filings sec-10k \
                      --data-root <data> --env-file <env> (--all | --symbols-file <file>) \
