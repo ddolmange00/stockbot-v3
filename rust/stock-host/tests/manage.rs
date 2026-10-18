@@ -1616,7 +1616,7 @@ fn a_persons_priced_sell_carries_its_instruments_daily_limits_or_why_not() {
         let batch = h.protect(&request, at);
         let (cause, plan) = only_plan(&batch);
         assert_eq!(cause, Cause::HumanReduce);
-        assert_eq!(sell(&plan), (Purpose::Reduce, 30, Some(1_600)));
+        assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 30, Some(1_600)));
         assert_eq!(plan.tif, TimeInForce::Day);
         assert_eq!(plan.reservation_price, price(1_600));
         assert_eq!(plan.fee_budget, Money::new(0, 0).expect("money"));
@@ -4240,7 +4240,7 @@ fn a_discretionary_exit_waits_for_the_durable_ledger_and_a_persons_reduce_it_cov
     };
     assert_eq!(
         sell(&only_plan(&h.protect(&request, at)).1),
-        (Purpose::Reduce, 30, Some(1_600)),
+        (Purpose::ProtectiveExit, 30, Some(1_600)),
         "30 of the 60 the ledger holds"
     );
 }
@@ -9472,9 +9472,10 @@ fn a_live_accounts_pyramid_is_held_to_its_declared_caps() {
 }
 
 /// §9-3 (lead 6e 10-14): a person's priced sell — a `REDUCE` at a `LIMIT` — rests as a reduce of
-/// its shares at its limit for its time in force: a `REDUCE` plan, not the protective chain's
-/// market sell, the person's actor on it. A stop breach while it rests cancels it first and
-/// holds (`cancel_first`, as a take-profit's) — it never stops the protection.
+/// its shares at its limit for its time in force: registered a `REDUCE` (the lot `REDUCING`), its
+/// plan's purpose the person's protection (lead T2 decision 2026-10-18 — preflight passes it as
+/// one), the person's actor on it. A stop breach while it rests cancels it first and holds
+/// (`cancel_first`, as a take-profit's) — it never stops the protection.
 #[test]
 fn a_human_limit_reduce_rests_at_its_price_and_a_breach_cancels_it_first() {
     let (mut h, lot) = parity();
@@ -9492,7 +9493,7 @@ fn a_human_limit_reduce_rests_at_its_price_and_a_breach_cancels_it_first() {
     let batch = h.protect(&request, at);
     let (cause, plan) = only_plan(&batch);
     assert_eq!(cause, Cause::HumanReduce);
-    assert_eq!(sell(&plan), (Purpose::Reduce, 30, Some(1_600)));
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 30, Some(1_600)));
     assert_eq!(plan.tif, TimeInForce::Day);
     assert_eq!(
         plan.intents[0]
@@ -11283,7 +11284,7 @@ fn a_persons_refused_priced_sell_waits_out_its_own_doubling_wait() {
     );
     let (cause, plan) = only_plan(&h.protect(&request, at + 1 + NS));
     assert_eq!(cause, Cause::HumanReduce);
-    assert_eq!(sell(&plan), (Purpose::Reduce, 30, Some(1_600)));
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 30, Some(1_600)));
     let second = intent_of(&plan);
     assert_ne!(second, first, "a new sell");
 
