@@ -1758,6 +1758,95 @@ def test_company_analysis_us_run_after_a_cut_off_asks_for_the_unanswered_names_f
     assert "retried=2 interrupted=0" in log and "interrupted=2" in log
 
 
+def test_company_analysis_recover_running_closes_a_dead_runs_jobs_as_interrupted(tmp_path):
+    """G2-T4: a job left RUNNING by a run that died (reboot, kill, low-memory reaping) — any actor's —
+    is closed by the next run of its market under the market lock: FAILED interrupted (``실행 사라짐``),
+    so today's retry takes the name (the desk's / Toss poller's name first, this job's own under its
+    next attempt id); another market's RUNNING job and a PENDING one are left alone."""
+    from stockbot.analysis.analyze_symbol_jobs import (
+        AnalyzeSymbolJobStatus,
+        AnalyzeSymbolJobStore,
+        submit_analyze_symbol,
+    )
+
+    module = _load("company_analysis")
+    state = tmp_path / "state"
+    started = datetime(2026, 10, 18, 13, 0, tzinfo=UTC)
+    now = started + timedelta(hours=2)
+    day = "2026-10-18"
+    store = AnalyzeSymbolJobStore(state)
+
+    def job(symbol: str, market: str, actor: str, request_id: str, *, run: bool = True) -> str:
+        made = submit_analyze_symbol(state, symbol=symbol, fallback_name=symbol, actor=actor, market=market,
+                                     request_id=request_id, requested_at=started.isoformat())  # fmt: skip
+        if run:
+            store.start(made.request_id, started_at=started.isoformat())
+        return made.request_id
+
+    desk = job("AMD", "US", "desk", "desk-amd-1")
+    toss = job("TSLA", "US", "toss_holdings", "toss-tsla-1")
+    own = job("NVDA", "US", "data_jobs", module.request_id_for("US", "NVDA", day))
+    waiting = job("META", "US", "desk", "desk-meta-1", run=False)
+    korea = job("005930", "KR", "desk", "desk-005930-1")
+    lines: list[str] = []
+    closed = module.recover_running(store, store.load_all().jobs, "US", now=now, log=lines.append)
+    assert closed == 3
+    for request_id in (desk, toss, own):
+        done = store.load(request_id)
+        assert done.status is AnalyzeSymbolJobStatus.FAILED and module.is_interrupted(done)
+        assert done.detail == (f"ANALYSIS_FAILED: company-us 시간 초과/중단(실행 사라짐 — {started.isoformat()} 시작, "
+                               "시장 잠금을 쥔 실행 없음)")  # fmt: skip
+        assert done.completed_at == now.isoformat()
+    assert store.load(waiting).status is AnalyzeSymbolJobStatus.PENDING
+    assert store.load(korea).status is AnalyzeSymbolJobStatus.RUNNING  # the KR run's lock, not ours
+    assert sum("with no live run — interrupted" in line for line in lines) == 3
+    jobs = store.load_all().jobs
+    assert sorted(module.interrupted_today(jobs, "US", day)) == ["AMD", "NVDA", "TSLA"]
+    assert module.todays_request(store, "US", "NVDA", day) == ("data-analyze-us-NVDA-a2-20261018", None)
+    assert module.todays_request(store, "US", "AMD", day) == ("data-analyze-us-AMD-20261018", None)
+    # Nothing RUNNING is left: a second pass closes nothing.
+    assert module.recover_running(store, store.load_all().jobs, "US", now=now, log=lines.append) == 0
+
+
+def test_company_analysis_run_closes_a_dead_runs_job_and_asks_for_it_again(in_process):
+    """main(): under the market lock the dead run's RUNNING desk job is closed interrupted and its
+    name assembled in this run (RETRY first, under the data job's id of the day); while another run
+    holds the lock nothing is touched (the run is a logged skip)."""
+    from stockbot.analysis.analyze_symbol_jobs import (
+        AnalyzeSymbolJobStatus,
+        AnalyzeSymbolJobStore,
+        submit_analyze_symbol,
+    )
+
+    module = _load("company_analysis")
+    state = in_process / "state"
+    env = _env_file(in_process / "trade.env", {
+        "DATA_STATE_DIR": str(state), "DATA_OBSERVE_DIR": str(in_process / "observe"),
+        "US_DATA_STATE_DIR": str(state), "US_DATA_OBSERVE_DIR": str(in_process / "us_observe"),
+    })
+    now = datetime(2026, 9, 28, 14, 0, tzinfo=UTC)
+    store = AnalyzeSymbolJobStore(state)
+    desk = submit_analyze_symbol(state, symbol="AMD", fallback_name="AMD", actor="desk", market="US",
+                                 request_id="desk-amd-1", requested_at=(now - timedelta(hours=1)).isoformat())  # fmt: skip
+    store.start(desk.request_id, started_at=(now - timedelta(minutes=50)).isoformat())
+    argv = ["--market", "US", "--cwd", str(in_process), "--env-file", str(env), "--limit", "3"]
+    batches: list[list[str]] = []
+    prefetch, assemble = _us_steps(batches)
+    with _common.single_run(state, "company_analysis-US") as held:
+        assert held
+        assert module.main(argv, now=now, prefetch=prefetch, assemble=assemble) == _common.EXIT_OK
+    assert batches == [] and store.load(desk.request_id).status is AnalyzeSymbolJobStatus.RUNNING
+    assert module.main(argv, now=now, prefetch=prefetch, assemble=assemble) == _common.EXIT_OK
+    closed = store.load(desk.request_id)
+    assert closed.status is AnalyzeSymbolJobStatus.FAILED and module.is_interrupted(closed)
+    assert batches == [["AMD"]]
+    retried = store.load(module.request_id_for("US", "AMD", "2026-09-28"))
+    assert retried is not None and retried.status is AnalyzeSymbolJobStatus.SUCCEEDED
+    log = next((state / "logs" / "company_analysis").glob("*.log")).read_text(encoding="utf-8")
+    assert "desk-amd-1 (desk US:AMD) RUNNING since" in log and "retried=1" in log
+    assert "skip — another run holds the lock (company_analysis-US)" in log
+
+
 def test_company_analysis_us_steps_run_the_ownership_prefetch_then_the_assembler(tmp_path, monkeypatch):
     """The live US steps: ``ownership.py --symbols-file … --fetch-only`` (env file, data root, the
     collector, a call budget per name; its lines stay in the ownership log), then ``stock-analysis
