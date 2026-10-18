@@ -24,31 +24,45 @@ type Loose = Record<string, unknown> & { data: Record<string, unknown> };
 const raw = (id: 'alertFeedKr' | 'alertFeedUs'): Loose => structuredClone(fixtureTopic('a', id)) as Loose;
 
 describe('ui.alert_feed.v1 가드', () => {
-  it('국장 견본 = 단계 순 · 접힌 체결 ×3 · 원인 줄 하나', () => {
-    const env = parseAlertFeed(raw('alertFeedKr'));
-    const d = env.data;
+  // 견본(손으로 쓴 것 · Rust 골든 surface_alert_feed.rs 어느 쪽이든)이 지켜야 하는 모양만 본다 — 원 id · 시각은 견본마다 다르다.
+  it('국장 견본 = 단계 순 · 접힌 보호 체결(×N, 최신 먼저) · 원인 줄 하나', () => {
+    const d = parseAlertFeed(raw('alertFeedKr')).data;
     expect(d.market).toBe('KR');
     expect(d.fold_window_sec).toBe(600);
     expect(d.groups.map((g) => g.tier)).toEqual([1, 1, 2, 2, 2, 3, 3, 4]);
-    const fills = d.groups[0];
-    expect(fills.kind).toBe('PROTECTIVE_SELL_FILLED');
-    expect(fills.count).toBe(3);
-    expect(fills.members.map((m) => m.state)).toEqual(['fill-kr-9c', 'fill-kr-9b', 'fill-kr-9a']);
-    expect(fills.first_at).toBe('2026-10-16T01:20:06.000000Z');
+    const fills = d.groups.find((g) => g.kind === 'PROTECTIVE_SELL_FILLED');
+    expect(fills?.count).toBeGreaterThanOrEqual(2);
+    const at = fills?.members.map((m) => m.at ?? '') ?? [];
+    expect(at).toEqual([...at].sort().reverse());
+    expect(fills?.first_at).toBe(at[at.length - 1]);
+    expect(fills?.last_at).toBe(at[0]);
     // 서버 사유 객체는 문장으로(reason.ts), 값 없는 칸은 why 에.
-    const placed = d.groups[1].members[0];
-    expect(placed.observed_at).toBeNull();
-    expect(placed.why.observed_at).toContain('관측 시각 없음');
-    expect(placed.link).toEqual({ drawer: 'runtimePosition', id: 'shadow-kr:lot-kr-1' });
+    const placed = d.groups.find((g) => g.kind === 'PROTECTIVE_SELL_PLACED')?.members[0];
+    expect(placed?.observed_at).toBeNull();
+    expect(placed?.why.observed_at).toContain('관측 시각 없음');
+    expect(placed?.link.drawer).toBe('runtimePosition');
+    for (const kind of ['TP1_HALF_STOP_SET', 'ADVERSE_FILING', 'EARNINGS_D1', 'CANDIDATE_ARMED', 'CANDIDATE_DROPPED', 'FILING'] as const) {
+      expect(d.groups.some((g) => g.kind === kind), kind).toBe(true);
+    }
     expect(sourceLines([d]).map((s) => s.name)).toEqual(['runner_observations']);
   });
 
-  it('미장 견본 = 사건 없음은 사유와 함께, 실적 일정 원천 없음은 공백 줄', () => {
+  it('미장 견본 = ②③④ 줄(실행 경로가 없어 ① 없음) · 실적 일정 원천 없음은 공백 줄', () => {
     const d = parseAlertFeed(raw('alertFeedUs')).data;
-    expect(d.groups).toEqual([]);
-    expect(d.newest_at).toBeNull();
-    expect(d.newest_at_blank_reason).toContain('최근 7일');
+    expect(d.groups.map((g) => g.kind)).toEqual(['TP1_HALF_STOP_SET', 'CANDIDATE_DROPPED', 'CANDIDATE_ARMED', 'FILING']);
+    expect(d.counts.HOLDING_PROTECTION.groups).toBe(0);
+    expect(d.groups.find((g) => g.kind === 'CANDIDATE_ARMED')?.members[0].strategy).toBe('W01');
     expect(d.gaps.some((g) => g.code === 'US_EARNINGS_SOURCE')).toBe(true);
+  });
+
+  it('공백 줄 문장에는 개발 참조가 없다 — 트랙 · 계약 이름은 owed_by(툴팁 근거)에만', () => {
+    const DEV = /T\d\.\d|\bC1[01]\b|병합 뒤|runner_candidate_lists|ALERT_MUTE|human\.sqlite/;
+    for (const id of ['alertFeedKr', 'alertFeedUs'] as const) {
+      for (const g of parseAlertFeed(raw(id)).data.gaps) {
+        expect(g.reason, g.code).not.toMatch(DEV);
+        expect(g.owed_by.length, g.code).toBeGreaterThan(0);
+      }
+    }
   });
 
   it('모르는 종류 · count 와 다른 줄 수 = 계약 불일치', () => {
@@ -67,17 +81,24 @@ describe('그리기 보조(판정 없음)', () => {
 
   it('두 시장 합치기 = 단계 → 최신 순, 합계는 서버 counts 의 합', () => {
     const merged = mergeMarkets([kr, us]);
-    expect(merged.length).toBe(kr.groups.length);
+    expect(merged.length).toBe(kr.groups.length + us.groups.length);
     expect(merged.map((g) => g.tier)).toEqual([...merged.map((g) => g.tier)].sort((a, b) => a - b));
-    expect(tierTotals([kr, us])).toEqual({ HOLDING_PROTECTION: 2, HOLDING_EVENT: 3, CANDIDATE: 2, INTEREST: 1 });
+    const totals = tierTotals([kr, us]);
+    for (const t of ALERT_TIERS) expect(totals[t], t).toBe(kr.counts[t].groups + us.counts[t].groups);
+    expect(totals).toEqual({ HOLDING_PROTECTION: 2, HOLDING_EVENT: 4, CANDIDATE: 4, INTEREST: 2 });
   });
 
   it('종 숫자 = 마지막으로 본 시각 뒤의 묶음 — 기준점이 없으면 0(부팅 때 울리지 않음)', () => {
     const merged = mergeMarkets([kr, us]);
     expect(unseenCount(merged, null)).toBe(0);
     expect(unseenCount(merged, newestAt(merged))).toBe(0);
-    expect(unseenCount(merged, '2026-10-16T01:10:00.000000Z')).toBe(3);
-    expect(merged.filter(notifies).map((g) => g.tier_code)).toEqual(['HOLDING_PROTECTION', 'HOLDING_PROTECTION', 'HOLDING_EVENT', 'HOLDING_EVENT', 'HOLDING_EVENT']);
+    // 가장 늦은 묶음 바로 전까지 본 것으로 하면 그 묶음(과 같은 시각의 묶음)만 새것.
+    const newest = newestAt(merged) ?? '';
+    const before = merged.filter((g) => g.last_at !== null && g.last_at < newest).map((g) => g.last_at ?? '');
+    const seen = before.sort().at(-1) ?? null;
+    expect(unseenCount(merged, seen)).toBe(merged.filter((g) => g.last_at !== null && seen !== null && g.last_at > seen).length);
+    expect(unseenCount(merged, seen)).toBeGreaterThan(0);
+    expect(merged.filter(notifies).map((g) => g.tier_code)).toEqual(['HOLDING_PROTECTION', 'HOLDING_PROTECTION', 'HOLDING_EVENT', 'HOLDING_EVENT', 'HOLDING_EVENT', 'HOLDING_EVENT']);
   });
 
   it('공백 줄 = 같은 코드는 한 줄(두 시장), 미장만의 것은 미장', () => {
