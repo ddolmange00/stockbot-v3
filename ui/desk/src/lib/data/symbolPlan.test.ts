@@ -18,6 +18,18 @@ import { parseSymbolPlan, SYMBOL_PLAN_SCHEMA, type SymbolPlanData } from './symb
 import { estimateText, ladderColumns, mergeLevels, planBoxes, planLevels, rowPrice } from '../pages/analysis/planView';
 
 const RAW_CODE = /[A-Z]{2,}_[A-Z0-9_]+/;
+/** 패키지 판본 번호(1.0.0 꼴) — 문장에는 쓰지 않는다(G1, 리드 10-18: 판본은 package · ladder.version 칸에만). */
+const VERSION = /\d+\.\d+\.\d+/;
+/** 화면이 보이는 서버 문장 — 요약 줄 · 사다리 문장 · 사다리 칸 메모(거부) · '활성 시' 열 문장 · 계획 상태 사유. */
+const sentences = (p: SymbolPlanData): string[] =>
+  [
+    ...p.summary.map((line) => line.text),
+    p.ladder?.text,
+    p.ladder?.refusal?.text,
+    p.ladder?.if_active?.text,
+    p.ladder?.if_active?.refusal?.text,
+    p.status_reason?.reason,
+  ].filter((t): t is string => typeof t === 'string');
 type Golden = { data: unknown; files: never[] };
 const parse = (g: Golden): SymbolPlanData =>
   parseSymbolPlan(goldenEnvelope(SYMBOL_PLAN_SCHEMA, '0123456789abcdef', '2026-09-25T09:00:00Z', g as never)).data;
@@ -40,6 +52,18 @@ describe('ui.symbol_plan.v1 — 골든 다섯', () => {
         expect(line.text).not.toContain('ui.');
       }
     }
+  });
+
+  it('문장에는 판본 번호도 원 코드도 없다(골든 일곱) — 판본은 package · ladder.version 칸에만', () => {
+    for (const g of [kr, krRunner, us, none, gaps, krX, usX]) {
+      const p = parse(g as Golden);
+      for (const t of sentences(p)) {
+        expect(t).not.toMatch(VERSION);
+        expect(t).not.toMatch(RAW_CODE);
+      }
+    }
+    // 판본은 칸으로는 남는다(열 제목 · 툴팁이 읽는 값).
+    expect(plans.kr.ladder?.version).toMatch(VERSION);
   });
 
   it('1.0.0 활성 = 지금 1트랜치 + 사다리 정책 활성 시 칸(정책의 사람 말, 판본·코드 없음), 1.1.0 활성 = 스타터·본진입·2·3차', () => {
