@@ -18,8 +18,8 @@
 | 유니버스 | `kr/sources/krx_universe.py`(`fetch_universe`) | `us/sources/nasdaq_universe.py`(`load_nasdaq_universe`) |
 | 호가단위 | `kr/kr_tick.py`(`round_to_kr_tick`) | Rust `stock-data` `tick.rs`(SEC Rule 612 — Python `us_tick.py` 는 STR-25 삭제) |
 | 왕복 비용 | `kr/cost_model.py`(`KrCostModel`) | Rust `stock-data` `cost.rs`(Python `us_cost_model.py` 는 STR-25 삭제) |
-| 기업분석 | `kr/analysis/`: `produce_kr_company_analysis.py` · `dart_analysis_loaders.py` | `us/analysis/`: `produce_us_company_analysis.py` · `finnhub_analysis_loaders.py` |
-| 지수 이력 | `kr/market_context/krx_index_history.py` | `us/us_index_history.py` |
+| 기업분석 | `kr/analysis/`: `produce_kr_company_analysis.py` · `dart_analysis_loaders.py` | Rust `stock-analysis company-us`(`rust/stock-analysis/src/company_us/`, lake 만 읽음 — Python 생산자 `us/analysis/` 는 T4.1-B 2026-10-18 삭제) |
+| 지수 이력 | `kr/market_context/krx_index_history.py` | lake D1 `SPY`(Rust 조립기 `company_us/price.rs` — `us_index_history.py` 는 T4.1-B 삭제) |
 
 ## kr/ — 53 모듈
 
@@ -37,15 +37,15 @@
 - 삭제(STR-25 정리 2026-10-04, 가동 진입점 import 폐포 밖): 구 실시간 지표 피드 `feed/kis_indicator_feed`(분봉 RVOL pace·확정 분봉 — Rust `stock-data` `intraday.rs` 포트, 소비자 observe/order loop 는 S1 삭제)·구 KR 스캔 RS 어댑터 `sources/krx_rs_provider`(수학 = `strategies/signals/factors/rs_rating.py`·Rust `screen/rs_rating.rs`).
 - 삭제(STR-25 S3, 구 데스크 export 와 함께): `scan_profile`(구 스캔 슬롯 정책)·`sources/kis_order_book_provider`(구 스캔 호가 enrich)·`sources/ecos_macro`·`sources/customs_trade`(구 export 의 네트워크 축 — 금리·환율 축은 `stockbot_io` `market_context` 작업이 수집).
 
-## us/ — 40 모듈
+## us/ — 24 모듈
 
-- **루트 (2)**: `us_market_clock.py`, `us_index_history.py` (`us_cost_model`·`us_tick` 은 STR-25 삭제 — Rust `stock-data` 가 정본)
-- **sources/SEC·EDGAR (11)**: `sec_edgar_client`, `sec_submissions`, `sec_company_filing`, `sec_facts_store`, `sec_8k_items`, `sec_form4`, `sec_13f`, `sec_schedule13`, `sec_nport`, `sec_ftd`, `sec_research` (8-K 전문검색 색인 `us_edgar_fts` 는 소비자였던 미장 스캔과 함께 STR-25 S4 삭제)
+- **루트 (1)**: `us_market_clock.py` (`us_cost_model`·`us_tick` 은 STR-25 삭제 — Rust `stock-data` 가 정본; `us_index_history` 는 T4.1-B 삭제)
+- **sources/SEC·EDGAR (5)**: `sec_edgar_client`, `sec_submissions`, `sec_facts_store`, `sec_8k_items`, `sec_research` (US 기업분석 생산자만 쓰던 `sec_company_filing`·`sec_form4`·`sec_13f`·`sec_schedule13`·`sec_nport`·`sec_ftd` 는 T4.1-B 2026-10-18 삭제 — Rust `stock-filings`·`stock-analysis` 가 정본; 8-K 전문검색 색인 `us_edgar_fts` 는 소비자였던 미장 스캔과 함께 STR-25 S4 삭제)
 - **sources/시세·유니버스 (5)**: `nasdaq_universe`, `us_lake_daily`(lake US D1 판독 — 2026-10-04 에 yfinance 일자별 JSON 원장 `us_ohlcv_history_store`·`yf_bar_provider`·`us_ohlcv_backfill` 을 대체), `kis_us_quote_feed`, `kis_us_realtime`, `kis_us_symbol_master`
 - **sources/매크로·심리 (3)**: `official_macro_releases`, `macro_reaction_collector`, `alpha_vantage` (AAII 심리 설문 `aaii_sentiment` 는 2026-10-18 삭제 — 약관에 자동 수집·저장 조항이 없고 Disclaimer 를 읽지 못해 우리 자동 이용이 명시적으로 허락되지 않는 상용 원천, 리드 결정 · `docs/research/2026-10-18-source-terms-addendum.md` C9, 저장된 파일은 그대로(owner 결정); FRED 발표일 클라이언트 `fred_client` 는 소비자인 미장 브리핑과 함께 Rust `stock-surface desk-collect` 로 이관·삭제, 2026-10-14)
-- **sources/섹터·breadth·팩터 (3)**: `us_sector_provider`, `official_sector_data`, `us_market_daily`(미장 일 수집 — 스크리너 캐시 + lake US D1 → `features` `MKT:US` 시장 폭(`stockbot_io.derive.us_breadth`, Rust `stock_data::breadth`); 2026-10-04 에 OHLCV·시장 폭 JSON 원장과 `us_breadth_provider` 를 대체. 잔차 모멘텀 `us_factor_provider` 는 Rust `derive_grade` 포트로 대체돼 삭제. SPDR 섹터 ETF 보유종목 `spdr_sector_holdings`(ssga.com)는 2026-10-18 삭제 — 발행처 약관이 우리 자동 이용을 명시적으로 허락하지 않음, 리드 결정 · 같은 부록 C10, 저장된 `us_sector_etf_holdings.json` 은 그대로(owner 결정))
+- **sources/섹터·breadth·팩터 (2)**: `us_sector_provider`, `us_market_daily`(공식 섹터 기록 `official_sector_data` 는 T4.1-B 삭제 — Rust `stock-filings official-records`; 미장 일 수집 — 스크리너 캐시 + lake US D1 → `features` `MKT:US` 시장 폭(`stockbot_io.derive.us_breadth`, Rust `stock_data::breadth`); 2026-10-04 에 OHLCV·시장 폭 JSON 원장과 `us_breadth_provider` 를 대체. 잔차 모멘텀 `us_factor_provider` 는 Rust `derive_grade` 포트로 대체돼 삭제. SPDR 섹터 ETF 보유종목 `spdr_sector_holdings`(ssga.com)는 2026-10-18 삭제 — 발행처 약관이 우리 자동 이용을 명시적으로 허락하지 않음, 리드 결정 · 같은 부록 C10, 저장된 `us_sector_etf_holdings.json` 은 그대로(owner 결정))
 - **sources/기타 (2)**: `finnhub_client`, `finra_short`
-- **analysis/ (2)**·**calendar/ (2)**: 위 표 참조
+- **calendar/ (2)**: 위 표 참조 (`analysis/` 는 T4.1-B 삭제)
 
 ## 계약·불변식
 

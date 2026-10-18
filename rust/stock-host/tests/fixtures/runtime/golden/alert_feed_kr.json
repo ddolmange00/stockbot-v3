@@ -25,10 +25,10 @@
       },
       "INTEREST": {
         "cut": 0,
-        "groups": 1,
+        "groups": 2,
         "muted": 1,
         "rank": 4,
-        "rows": 1
+        "rows": 2
       }
     },
     "fold_window_sec": 600,
@@ -42,8 +42,8 @@
       {
         "code": "PRICE_LEVEL_C10",
         "field": "PRICE_LEVEL",
-        "owed_by": "C10 관심 목록 · T3.7 — 관심 종목의 레벨 계약, 완료봉 확인",
-        "reason": "가격 레벨 알림 — 관심 목록이 생기면 켜짐"
+        "owed_by": "T3.7 — 관심 종목의 레벨 계약, 완료봉 확인(관심 목록 C10 은 있음)",
+        "reason": "가격 레벨 알림 — 관심 종목의 가격 레벨을 정하는 기준이 아직 없음"
       },
       {
         "code": "CANDIDATE_LISTS_T1_3",
@@ -490,6 +490,68 @@
       {
         "count": 1,
         "first_at": "2023-11-14T20:13:20.000000Z",
+        "key": "FILING:KR:035720@20231114000789",
+        "kind": "FILING",
+        "last_at": "2023-11-14T20:13:20.000000Z",
+        "market": "KR",
+        "members": [
+          {
+            "account_id": null,
+            "account_id_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "계좌 행이 아님 — 후보 · 공시 · 일정"
+            },
+            "at": "2023-11-14T20:13:20.000000Z",
+            "at_basis": "FILING_LISTED",
+            "cause": null,
+            "cause_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너 관리 원인 코드가 없는 사건"
+            },
+            "detail": null,
+            "detail_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너가 따로 남긴 말이 없는 사건"
+            },
+            "instrument_id": null,
+            "instrument_id_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "종목 기호로 읽은 행(공시 목록 · 실적 일정) — 러너 종목 id 없음"
+            },
+            "key": "FILING:KR:035720:20231114000789",
+            "kind": "FILING",
+            "link": {
+              "drawer": "symbol",
+              "id": "035720"
+            },
+            "market": "KR",
+            "name": null,
+            "name_blank_reason": "종목명 사전에 035720 없음",
+            "observed_at": "2023-11-14T20:13:20.000000Z",
+            "source": {
+              "id": "20231114000789",
+              "kind": "lake dart_filings"
+            },
+            "state": "20231114000789",
+            "strategy": null,
+            "strategy_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "후보 줄이 아님 — 전략 이름은 후보 알림에만"
+            },
+            "symbol": "035720",
+            "text": "공시 · 유상증자결정",
+            "tier": 4,
+            "tier_code": "INTEREST"
+          }
+        ],
+        "muted": false,
+        "symbol": "035720",
+        "tier": 4,
+        "tier_code": "INTEREST"
+      },
+      {
+        "count": 1,
+        "first_at": "2023-11-14T20:13:20.000000Z",
         "key": "FILING:KR:000660@20231114000456",
         "kind": "FILING",
         "last_at": "2023-11-14T20:13:20.000000Z",
@@ -582,6 +644,11 @@
       {
         "blank_reason": null,
         "name": "interest_requests",
+        "status": "OK"
+      },
+      {
+        "blank_reason": null,
+        "name": "interest_list",
         "status": "OK"
       },
       {

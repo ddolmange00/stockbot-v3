@@ -161,7 +161,7 @@ fn board_row(group: &Value, packages: Vec<String>) -> Value {
             "형식 다름",
         ),
         "setup" | "timing" => blank::not_applicable(
-            "셋업 쌍이 아닌 진입 경로(검출기·발굴 축·미상) — 셋업·타이밍 없음",
+            "셋업 쌍이 아닌 진입 경로(검출기·발굴 축·경로 기록 없음) — 셋업·타이밍 없음",
         ),
         _ => super::column_blank(key, "셋업 성과판 행"),
     });

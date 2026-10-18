@@ -1392,7 +1392,9 @@ fn reason_position(row: &mut Value, position: &Position, memory_error: Option<&S
                 "TP1 · TP2 선 그리기 전 — 체결 뒤 첫 판정 봉 전이거나 플레이북 로트가 아님",
             ),
             Some(error) => blank::unjudgeable(
-                format!("러너 관리 기록(sidecar)을 ManageMemory 로 읽지 못함 — TP 선을 읽지 못함: {error}"),
+                format!(
+                    "러너 관리 기록(sidecar)을 ManageMemory 로 읽지 못함 — TP 선을 읽지 못함: {error}"
+                ),
                 "runtime.sqlite position_state sidecar_json",
                 "형식 오류",
             ),
@@ -1949,18 +1951,10 @@ pub(super) fn market_candidates<'r>(
 }
 
 /// The runner's own interest in `market` (lead 6e 2026-10-14: interest is read only from the
-/// runner's statements): the instruments it holds (`open_positions` with a quantity — the
-/// `deploy.rs` held rule, oldest first), then its open candidates, each venue symbol once — what a company's dated events on the desk pick (the briefing's
-/// calendar). A stopped runner's last statement is what its database holds.
-pub(super) fn interest_symbols(read: &RuntimeRead, market: &str) -> Vec<String> {
-    let (mut held, open) = interest_parts(read, market);
-    held.extend(open);
-    held
-}
-
-/// [`interest_symbols`]' two parts: the held venue symbols (oldest first) and the open
-/// candidates' that are not held, each symbol once — the one rule the desk's calendar and the
-/// `interest-symbols` command (`super::interest`) both read.
+/// runner's statements), in two parts: the held venue symbols (`open_positions` with a quantity —
+/// the `deploy.rs` held rule, oldest first) and the open candidates' that are not held, each
+/// symbol once — the one rule the desk's calendar and the `interest-symbols` command
+/// (`super::interest`) both read. A stopped runner's last statement is what its database holds.
 pub(super) fn interest_parts(read: &RuntimeRead, market: &str) -> (Vec<String>, Vec<String>) {
     let held_ids = read
         .deployments
