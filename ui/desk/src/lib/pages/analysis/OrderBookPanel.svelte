@@ -16,6 +16,8 @@
   import { now } from '../../now.svelte';
   import RollText from '../../widgets/RollText.svelte';
   import { priceText } from './view';
+  import { orderDraft } from './orderDraft.svelte';
+  import { trimDecimal } from './orderPreview';
 
   let { live, market }: { live: LiveMessage | null; /** 보는 종목의 시장 — 실시간 값이 아직 없어도 세션 줄을 그린다. */ market: 'KR' | 'US' } = $props();
 
@@ -32,6 +34,11 @@
   });
 
   const q = $derived(live?.quote ?? null);
+  /** 이 종목의 주문 창이 열려 있으면 호가 가격을 누르면 그 가격이 지정가로(키움 4989, DESK-1018 §1.1) — 창이 닫혀 있으면 글자 그대로. */
+  const pick = $derived(live !== null && orderDraft.open && orderDraft.market === market && orderDraft.symbol === live.symbol);
+  function choose(price: string | null): void {
+    if (live && price) orderDraft.pickPrice(market, live.symbol, trimDecimal(price));
+  }
   const w = $derived(live?.watch ?? null);
   const TIER: Record<string, string> = { WS: '실시간 소켓', REST: 'REST 갱신 5초', NONE: '실시간 자리 없음' };
   const qty = new Intl.NumberFormat('ko-KR');
@@ -71,7 +78,11 @@
       {#each asks as r (`a${r.n}`)}
         <div class="row ask" class:flash={flash.has(`a${r.n - 1}`)} class:top={r.n === 1} role="row">
           <span class="lbl" role="cell">매도 {r.n}</span>
-          <span class="px tnum" role="cell">{#if r.n === 1}<RollText text={priceText(r.price)} />{:else}{priceText(r.price)}{/if}</span>
+          <span class="px tnum" role="cell"
+            >{#if pick}<button type="button" class="pick" aria-label="지정가를 {priceText(r.price)}로" onclick={() => choose(r.price)}
+                >{#if r.n === 1}<RollText text={priceText(r.price)} />{:else}{priceText(r.price)}{/if}</button
+              >{:else if r.n === 1}<RollText text={priceText(r.price)} />{:else}{priceText(r.price)}{/if}</span
+          >
           <span class="bar" role="cell"><i style:width="{((r.size ?? 0) / max) * 100}%"></i></span>
           <span class="sz tnum" role="cell">{sizeText(r.size)}</span>
         </div>
@@ -79,7 +90,11 @@
       {#each bids as r (`b${r.n}`)}
         <div class="row bid" class:flash={flash.has(`b${r.n - 1}`)} class:top={r.n === 1} role="row">
           <span class="lbl" role="cell">매수 {r.n}</span>
-          <span class="px tnum" role="cell">{#if r.n === 1}<RollText text={priceText(r.price)} />{:else}{priceText(r.price)}{/if}</span>
+          <span class="px tnum" role="cell"
+            >{#if pick}<button type="button" class="pick" aria-label="지정가를 {priceText(r.price)}로" onclick={() => choose(r.price)}
+                >{#if r.n === 1}<RollText text={priceText(r.price)} />{:else}{priceText(r.price)}{/if}</button
+              >{:else if r.n === 1}<RollText text={priceText(r.price)} />{:else}{priceText(r.price)}{/if}</span
+          >
           <span class="bar" role="cell"><i style:width="{((r.size ?? 0) / max) * 100}%"></i></span>
           <span class="sz tnum" role="cell">{sizeText(r.size)}</span>
         </div>
@@ -174,6 +189,21 @@
   .px {
     font-size: var(--fs-14);
     font-weight: 500;
+  }
+
+  /* 주문 창이 열린 동안 — 가격을 누르면 지정가로(글자 모양 그대로, 밑줄만). */
+  .pick {
+    font: inherit;
+    color: inherit;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    cursor: pointer;
+  }
+
+  .pick:hover,
+  .pick:focus-visible {
+    text-decoration: underline;
   }
 
   .ask .px {

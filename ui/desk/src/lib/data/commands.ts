@@ -248,6 +248,22 @@ export interface Receipt {
   /** 러너가 이 주문 명령에 한 일 — 주문 명령이 아니거나 아직이면 null(까닭은 handoff_blank_reason). 옛 서버면 칸 없음 = null. */
   handoff: ReceiptHandoff | null;
   handoff_blank_reason: string | null;
+  /** 주문 문이 금액 · 비율로 정한 수량(T2.6) — 그런 주문의 영수증에만 있고, 다른 영수증 · 옛 서버는 null. */
+  sized: ReceiptSized | null;
+}
+
+/** 주문 문이 받는 순간 정한 수량(서버 `SizedLine`) — 미리보기가 아니라 실제로 보낸 주 수. */
+export interface ReceiptSized {
+  qty: string;
+  basis: 'AMOUNT' | 'CASH_PCT';
+  pct_bp: number | null;
+  amount: string | null;
+  /** 그 수량을 정한 지정가. */
+  price: string;
+  capacity: { amount: string; unit: string; source: string; as_of: string | null };
+  /** 매수: 금액 + 한 번 체결 수수료. 매도는 null. */
+  cash_needed: string | null;
+  sized_at: string;
 }
 
 export interface CommandsData {
@@ -412,6 +428,30 @@ export function parseReceiptData(value: unknown, path: string): Receipt {
     door_error: strOrNull(has(o, 'door_error', path), `${path}.door_error`),
     handoff: parseHandoff(opt(o, 'handoff') ?? null, `${path}.handoff`),
     handoff_blank_reason: strOrNull(opt(o, 'handoff_blank_reason') ?? null, `${path}.handoff_blank_reason`),
+    sized: parseSized(opt(o, 'sized'), `${path}.sized`),
+  };
+}
+
+/** 영수증의 `sized`(T2.6) — 서버는 비면 칸을 빼고 보낸다(`skip_serializing_if`), 그래서 키마다 없음 = null. */
+function parseSized(value: unknown, path: string): ReceiptSized | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  const c = obj(has(o, 'capacity', path), `${path}.capacity`);
+  const cp = `${path}.capacity`;
+  return {
+    qty: str(has(o, 'qty', path), `${path}.qty`),
+    basis: oneOf(has(o, 'basis', path), `${path}.basis`, ['AMOUNT', 'CASH_PCT'] as const),
+    pct_bp: numOrNull(opt(o, 'pct_bp'), `${path}.pct_bp`),
+    amount: strOrNull(opt(o, 'amount'), `${path}.amount`),
+    price: str(has(o, 'price', path), `${path}.price`),
+    capacity: {
+      amount: str(has(c, 'amount', cp), `${cp}.amount`),
+      unit: str(has(c, 'unit', cp), `${cp}.unit`),
+      source: str(has(c, 'source', cp), `${cp}.source`),
+      as_of: strOrNull(opt(c, 'as_of'), `${cp}.as_of`),
+    },
+    cash_needed: strOrNull(opt(o, 'cash_needed'), `${path}.cash_needed`),
+    sized_at: str(has(o, 'sized_at', path), `${path}.sized_at`),
   };
 }
 
@@ -607,7 +647,8 @@ export interface CommandBody {
 export interface OrderFields {
   instrument_id?: string;
   side?: 'BUY';
-  order_type?: 'MARKET' | 'LIMIT';
+  /** 사람 주문은 지정가만(T2.6, 정민님 2026-10-18 결정 8 — 시장가는 서버가 `DESK_ORDER_MARKET_REMOVED` 로 거부). */
+  order_type?: 'LIMIT';
   qty?: string;
   limit_price?: string;
   tif?: 'DAY' | 'OPG' | 'CLS';
@@ -621,6 +662,15 @@ export interface OrderFields {
   stop?: string;
   /** TP_LINE: 보유 로트의 새 익절선(de ad3a37ca5) — 싣지 않으면 익절선 해제. */
   tp?: string;
+  /**
+   * NEW_ENTRY · ADD · REDUCE: 수량 기준(T2.6, DESK-1018 §4.1 C1) — 없거나 SHARES 면 `qty`, AMOUNT 면 `amount`, CASH_PCT 면 `pct_bp`.
+   * 금액 · 비율이면 `qty` 를 싣지 않는다 — 서버 주문 문이 받는 순간 계좌의 가용으로 정수 주를 정한다(영수증 `sized`).
+   */
+  qty_basis?: 'SHARES' | 'AMOUNT' | 'CASH_PCT';
+  /** CASH_PCT: 가용의 몫, bp 1–10000(JSON 숫자). */
+  pct_bp?: number;
+  /** AMOUNT: 계좌 통화 금액, 10진 문자열(시장 가격 자릿수까지). */
+  amount?: string;
 }
 
 export interface OrderBody {
