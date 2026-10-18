@@ -5,9 +5,12 @@
 //!   `SecFtdCacheClient.fetch_component`);
 //! * `fund_holdings` — [`crate::nport_models::load_stock_holders_by_ticker`] (the Python
 //!   `sec_nport.component_of`);
-//! * `capital_quality`, `equity_supply`, `segment_facts`, `earnings_history`, `sector_official` —
-//!   not assembled yet (their collections and ports: contract map §2.5); UNSUPPORTED with
-//!   [`super::NOT_ASSEMBLED`].
+//! * `sector_official` — [`super::sector_official`] (`us_official_records.v1`);
+//! * `capital_quality` — [`super::capital_quality`] (`sec_facts.v1` + the document's periods);
+//! * `equity_supply` — [`super::equity_supply`] (`sec_filings.v1` + the filing documents);
+//! * `earnings_history` — [`super::earnings`] (the caller's);
+//! * the rest — not assembled yet (their collections and ports: contract map §2.5); UNSUPPORTED
+//!   with [`super::NOT_ASSEMBLED`].
 //!
 //! The section is LIVE when one component is usable; its revision = `us_research_` + sha256 of the
 //! components' keys, health, revisions, as-ofs and record ids (`build_us_research_snapshot`).
@@ -458,14 +461,37 @@ pub fn fund_holdings(lakes: super::Lakes<'_>, request: &Request) -> Component {
 
 // ── the section ─────────────────────────────────────────────────────────────────────────────
 
+/// What the components read of the document's other sections (the Python loaders shared them
+/// through the producer's caches).
+#[derive(Clone, Copy, Debug)]
+pub struct Inputs<'a> {
+    /// `identity` (`CompanyIdentity.to_dict()`): the sector and industry the official-sector gate
+    /// reads.
+    pub identity: &'a PyValue,
+    /// The filer (the reference's SEC CIK as of the cutoff); `None` = no filer.
+    pub cik: Option<i64>,
+    /// `financial_periods` (the fundamentals section's selection, annual then quarterly).
+    pub periods: &'a [PyValue],
+    /// The filer's SEC record read once ([`super::sec_list::read`]), or why there is none.
+    pub sec: &'a std::result::Result<super::sec_list::FilerView, Fail>,
+}
+
 /// The section of `request` (module doc).
-pub fn load(lakes: super::Lakes<'_>, request: &Request, earnings_history: Component) -> Outcome {
+pub fn load(
+    lakes: super::Lakes<'_>,
+    request: &Request,
+    inputs: &Inputs<'_>,
+    earnings_history: Component,
+) -> Outcome {
     let mut earnings_history = Some(earnings_history);
     let components: Vec<Component> = KEYS
         .iter()
         .map(|key| match *key {
             "fails_to_deliver" => fails_to_deliver(lakes, request),
             "fund_holdings" => fund_holdings(lakes, request),
+            "sector_official" => super::sector_official::component(lakes, request, inputs.identity),
+            "capital_quality" => super::capital_quality::component(lakes, request, inputs),
+            "equity_supply" => super::equity_supply::component_of(request, inputs.sec),
             "segment_facts" => super::segment_facts::load(lakes, request),
             "earnings_history" => earnings_history
                 .take()

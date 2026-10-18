@@ -46,6 +46,7 @@ pub mod edge;
 pub mod error;
 pub mod evaluate;
 pub mod feature_commit;
+pub mod filing_findings;
 pub mod filings;
 pub mod fiscal_calendar;
 pub mod ingest;
