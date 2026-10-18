@@ -76,6 +76,7 @@ from build_session_profiles import (  # noqa: E402
     creon_symbol_days,
     lake_m1_days,
     lake_m1_sessions,
+    row_quality,
 )
 from stockbot_io.jobs._open_commit import commit_partition  # noqa: E402
 from stockbot_io.manifest import add_gc_arguments  # noqa: E402
@@ -175,16 +176,6 @@ def group_by_partition(
     for row in rows:
         out[partition_of(row)].append(row)
     return out
-
-
-def row_quality(qualities: Iterable[str] | None, *, folded: bool = False) -> str:
-    """행 품질 = 입력 봉 품질 중 가장 나쁜 것(AGENTS §3 — 원천이 낮은데 파생 행이 HEALTHY 면 정상 둔갑): 모든 봉이 HEALTHY
-    일 때만 HEALTHY, 하나라도 아니면 DEGRADED(이 데이터셋의 두 값). 크레온 5분봉(``folded``)은 KRX 장전 · 장후 시간외 종가 체결을
-    첫 봉 · 마지막 봉에 접어 넣으므로(af SB-43c, 거래대금 대조) 그 두 봉의 극성 거래량이 정규장 것이 아니다 — DEGRADED."""
-    if folded:
-        return "DEGRADED"
-    seen = set(qualities or ())
-    return "HEALTHY" if seen == {"HEALTHY"} else "DEGRADED"
 
 
 def delta_row(*, market: str, ticker: str, day: str, method: str, resolution: str, side_source: str,

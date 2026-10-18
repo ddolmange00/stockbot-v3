@@ -165,6 +165,7 @@ def test_the_job_writes_one_row_per_ticker_session_and_a_rerun_writes_nothing(
     # tick 100 at the high 71,500: bins 710 (71,000), 712 (71,200), 715 (71,500)
     assert (row["bin_width"], row["first_bin"], row["volumes"]) == (100, 710, [30, 0, 20, 0, 0, 50])
     assert row["profile_id"] == "KR:005930:2026-09-14:r0" and row["bar_source"] == "M1"
+    assert row["quality"] == "HEALTHY"  # every minute HEALTHY
     assert job.main(argv) == job.EXIT_OK
     assert (
         len(
@@ -254,3 +255,14 @@ def test_last_sessions_reads_the_latest_committed_minutes_and_refuses_a_mixed_ra
     assert (report["from"], report["to"], report["sessions"]) == ("2026-09-15", "2026-09-15", 1)
     assert job.main([*base, "--last-sessions", "1", "--from", "2026-09-14"]) == job.EXIT_USAGE
     assert job.main(base) == job.EXIT_USAGE
+
+
+def test_a_profile_takes_the_worst_bar_quality_and_a_creon_profile_is_degraded() -> None:
+    """원천이 DEGRADED 인데 매물대 행이 HEALTHY 면 정상 둔갑(AGENTS §3, 리드 10-18) — 봉 품질 중 가장 나쁜 것, 크레온 = 접힌 봉."""
+    assert job.row_quality(["HEALTHY"]) == "HEALTHY"
+    assert job.row_quality(["HEALTHY", "DEGRADED"]) == "DEGRADED"
+    assert job.row_quality(None, folded=True) == "DEGRADED"
+    prof = {"price_scale": 0, "bin_width": 100, "first_bin": 710, "volumes": [1], "total_volume": 1,
+            "session_bars": 1, "first_bar_ns": 1, "last_bar_ns": 1}  # fmt: skip
+    row = job.row_of("US", "NVDA", "2026-09-14", "M1", "lake_m1", "bars@gen-1", prof, 9, job.row_quality(["DEGRADED"]))
+    assert row["quality"] == "DEGRADED"

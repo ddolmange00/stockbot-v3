@@ -509,11 +509,14 @@ fn measure(
 
 // ── daily ───────────────────────────────────────────────────────────────────
 
+/// (partition, ticker) → the generation read and the ticker's rows of it.
+type DeltaRows = BTreeMap<(String, String), (u64, Arc<Vec<SessionDelta>>)>;
+
 /// Decoded `session_deltas.v1` rows of one ticker, by (partition, ticker), each with the
 /// generation read; at most [`DELTA_CACHE_ENTRIES`].
 #[derive(Default)]
 pub struct DeltaCache {
-    held: Mutex<BTreeMap<(String, String), (u64, Arc<Vec<SessionDelta>>)>>,
+    held: Mutex<DeltaRows>,
 }
 
 impl std::fmt::Debug for DeltaCache {
