@@ -74,6 +74,8 @@ struct Golden {
     expected_text: Option<String>,
     expected_analysis_id: Option<String>,
     expected_items: Option<usize>,
+    expected_members: Option<usize>,
+    expected_activity: Option<usize>,
 }
 
 fn golden() -> (i64, HashMap<String, Golden>) {
@@ -96,11 +98,33 @@ fn golden() -> (i64, HashMap<String, Golden>) {
                     expected_text: s("expected_text"),
                     expected_analysis_id: s("expected_analysis_id"),
                     expected_items: d["expected_items"].as_u64().map(|n| n as usize),
+                    expected_members: d["expected_members"].as_u64().map(|n| n as usize),
+                    expected_activity: d["expected_activity"].as_u64().map(|n| n as usize),
                 },
             )
         })
         .collect();
     (ns(value["at"].as_str().unwrap()), docs)
+}
+
+/// Per-article ids of the source anywhere in a document: `naver_news_<24 hex>` (the Python
+/// evidence revision) and `naver_<24 hex>` (a `company_news.v1` KR item key).
+fn article_ids(value: &Value) -> usize {
+    match value {
+        Value::String(s) => usize::from(
+            s.strip_prefix("naver_news_")
+                .or_else(|| s.strip_prefix("naver_"))
+                .is_some_and(|hex| {
+                    hex.len() == 24
+                        && hex
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                }),
+        ),
+        Value::Array(items) => items.iter().map(article_ids).sum(),
+        Value::Object(map) => map.values().map(article_ids).sum(),
+        _ => 0,
+    }
 }
 
 fn sha256(text: &str) -> String {
@@ -110,7 +134,7 @@ fn sha256(text: &str) -> String {
 #[test]
 fn golden_documents_are_purged_byte_for_byte_as_the_python_producer_writes_them() {
     let (at, docs) = golden();
-    assert_eq!(docs.len(), 7);
+    assert_eq!(docs.len(), 9);
     for (name, g) in &docs {
         if name != "E" {
             // The id rule on the originals (D is stored with CRLF line ends).
@@ -130,6 +154,7 @@ fn golden_documents_are_purged_byte_for_byte_as_the_python_producer_writes_them(
                     text,
                     analysis_id,
                     items,
+                    ..
                 } => {
                     assert_eq!(items, 2);
                     assert_eq!(news_purge::content_analysis_id(&text), Some(analysis_id));
@@ -141,6 +166,7 @@ fn golden_documents_are_purged_byte_for_byte_as_the_python_producer_writes_them(
                     text,
                     analysis_id,
                     items,
+                    parts,
                 } => {
                     assert_eq!(Some(&text), g.expected_text.as_ref(), "{name} text");
                     assert_eq!(
@@ -149,9 +175,12 @@ fn golden_documents_are_purged_byte_for_byte_as_the_python_producer_writes_them(
                         "{name} id"
                     );
                     assert_eq!(Some(items), g.expected_items, "{name} items");
+                    assert_eq!(Some(parts.members), g.expected_members, "{name} ids");
+                    assert_eq!(parts.activity, g.expected_activity, "{name} activity");
                     assert!(!text.contains('\r'), "{name}: the producer's LF form");
-                    assert!(text.contains(&news_purge::marker(items, at)));
-                    // No title or URL of a removed item is left; the other source's item stays.
+                    assert!(text.contains(&news_purge::marker_of(&parts, at)));
+                    // No title, URL, per-article id or headline reading of the source is left;
+                    // the other source's item stays.
                     let doc: Value = serde_json::from_str(&text).unwrap();
                     let news = doc["news"].as_array().unwrap();
                     assert!(news.iter().all(|n| n["source"] != news_purge::SOURCE));
@@ -159,19 +188,44 @@ fn golden_documents_are_purged_byte_for_byte_as_the_python_producer_writes_them(
                         !text.contains(&format!("https://example.com/synthetic/{}/0", g.symbol))
                     );
                     assert_eq!(news.len(), usize::from(name.starts_with('A')));
-                    // The evidence keeps its per-article hash ids.
-                    assert_eq!(
-                        doc["evidence"]["sections"][0]["member_revisions"]
-                            .as_array()
-                            .unwrap()
-                            .len(),
-                        items
-                    );
+                    for section in doc["evidence"]["sections"].as_array().unwrap() {
+                        if section["source"] == news_purge::SOURCE {
+                            assert!(section.get("member_revisions").is_none(), "{name}");
+                        }
+                    }
+                    assert!(doc.get("news_activity").is_none(), "{name}");
+                    assert_eq!(article_ids(&doc), 0, "{name}: no per-article id left");
+                    assert_eq!(news_purge::source_parts(&text), Ok(Default::default()));
                 }
                 other => panic!("{name}: {other:?}"),
             },
         }
     }
+    // The marker: the release form when only `news` went, with the fields otherwise; the release
+    // base's earlier marker on G stays beside the second one.
+    let g = &docs["G"];
+    let g_text = g.expected_text.as_ref().unwrap();
+    assert_eq!(g_text.matches("news_purged:NAVER_K1_21D:").count(), 2);
+    assert!(g_text.contains(":count=0:fields=evidence_members.2:at=2026-10-18T11:00:00Z"));
+    assert!(
+        docs["F"]
+            .expected_text
+            .as_ref()
+            .unwrap()
+            .contains(":count=0:fields=news_activity.2:")
+    );
+    assert!(
+        docs["A"]
+            .expected_text
+            .as_ref()
+            .unwrap()
+            .contains(":count=3:fields=news.3,evidence_members.3:")
+    );
+    // A US `news_activity` (Finnhub) is not this rule's: a document with only that has nothing.
+    let us = docs["F"]
+        .stored_text
+        .replace("\"market\": \"KR\"", "\"market\": \"US\"");
+    assert_eq!(news_purge::source_parts(&us), Ok(Default::default()));
     // A text the producer did not write (here: re-serialised by serde) is refused, not rewritten.
     let a = &docs["A"];
     let reformatted =
@@ -269,11 +323,13 @@ fn build(lake: &Path, docs: &HashMap<String, Golden>) -> Fixture {
         ("C", 1),
         ("D", 1),
         ("E", 1),
+        ("F", 1),
+        ("G", 1),
     ] {
         rows.insert(name.to_string(), row(&docs[name], clock(name, hours)));
     }
     let report = deep::put_rows(lake, "KR", rows.values().cloned().collect(), now()).unwrap();
-    assert_eq!(report.added, 7);
+    assert_eq!(report.added, 9);
     // The first layout holds copies of two of them.
     docstore::append::<DeepRow>(
         lake,
@@ -395,17 +451,30 @@ fn a_fixture_lake_is_purged_repointed_swept_and_a_second_run_finds_nothing() {
     let (buckets, legacy) = plan.before();
     assert_eq!(
         (buckets.rows, buckets.rows_with_items, buckets.items),
-        (7, 6, 3 + 3 + 2 + 2 + 5 + 1)
+        (9, 6, 3 + 3 + 2 + 2 + 5 + 1)
+    );
+    // F holds a KR news_activity, G only the evidence ids the release-base purge left.
+    assert_eq!(
+        (
+            buckets.rows_with_any,
+            buckets.rows_with_activity,
+            buckets.rows_with_members
+        ),
+        (8, 1, 7)
     );
     assert_eq!(
         (buckets.in_scope_rows, buckets.in_scope_items),
-        (5, 3 + 3 + 2 + 5 + 1)
+        (7, 3 + 3 + 2 + 5 + 1)
+    );
+    assert_eq!(
+        (buckets.in_scope_members, buckets.in_scope_activities),
+        (3 + 3 + 2 + 5 + 1 + 2, 1)
     );
     assert_eq!(
         (legacy.rows, legacy.in_scope_rows, legacy.in_scope_items),
         (2, 2, 8)
     );
-    assert_eq!(plan.entries.len(), 4 + 2);
+    assert_eq!(plan.entries.len(), 6 + 2);
     let refused: Vec<_> = plan
         .refused()
         .into_iter()
@@ -464,7 +533,7 @@ fn a_fixture_lake_is_purged_repointed_swept_and_a_second_run_finds_nothing() {
             .document,
         a_text
     );
-    for old in ["A", "A2", "B0", "D"] {
+    for old in ["A", "A2", "B0", "D", "F", "G"] {
         let symbol = &docs[old].symbol;
         assert!(
             deep::get(&lake, "KR", symbol, Some(docs[old].analysis_id.as_str()))
@@ -870,9 +939,11 @@ fn the_command_plans_commits_with_a_receipt_and_sweeps() {
     assert_eq!(generations_of(&lake), before);
     let plan: Value = serde_json::from_slice(&std::fs::read(&plan_path).unwrap()).unwrap();
     assert_eq!(plan["status"], "dry_run");
-    assert_eq!(plan["analysis_deep"]["map"]["entries_count"], 6);
-    // 900001's A2 and 900004's D (900002's current analysis B is inside the window).
-    assert_eq!(plan["analysis_deep"]["map"]["current_analyses"], 2);
+    assert_eq!(plan["analysis_deep"]["map"]["entries_count"], 8);
+    // 900001's A2, 900004's D, 900006's F, 900007's G (900002's current analysis B is inside
+    // the window).
+    assert_eq!(plan["analysis_deep"]["map"]["current_analyses"], 4);
+    assert_eq!(plan["analysis_deep"]["purged_activities"], 1);
     assert_eq!(plan["analysis_scores"]["repointed"], 1);
     assert_eq!(plan["analysis_scores_history"]["repointed"], 2);
 
@@ -880,10 +951,14 @@ fn the_command_plans_commits_with_a_receipt_and_sweeps() {
     let done: Value = serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
     assert_eq!(done["status"], "committed");
     assert_eq!(done["schema"], news_purge::RECEIPT_SCHEMA);
-    assert_eq!(done["analysis_deep"]["purged_rows"], 6);
+    assert_eq!(done["analysis_deep"]["purged_rows"], 8);
     assert_eq!(
         done["analysis_deep"]["before"]["buckets"]["in_scope_rows"],
-        5
+        7
+    );
+    assert_eq!(
+        done["analysis_deep"]["after"]["buckets"]["rows_with_members"],
+        2
     );
     assert_eq!(
         done["analysis_deep"]["after"]["buckets"]["in_scope_rows"],
@@ -947,7 +1022,7 @@ fn the_command_plans_commits_with_a_receipt_and_sweeps() {
             .as_array()
             .unwrap()
             .len(),
-        6
+        8
     );
     // A dry run or a gc report never replaces a commit receipt.
     let kept = std::fs::read(&receipt).unwrap();
@@ -1023,7 +1098,7 @@ fn a_retired_partition_is_skipped() {
     );
     let done = news_purge::purge_deep(&request(&lake, at), true).unwrap();
     assert!(done.error.is_none());
-    assert_eq!(done.entries.len(), 4);
+    assert_eq!(done.entries.len(), 6);
     assert!(done.entries.iter().all(|e| e.partition != legacy));
     assert_eq!(generation(&lake, "analysis_deep", &legacy), Some(1));
     assert!(
@@ -1032,4 +1107,44 @@ fn a_retired_partition_is_skipped() {
             .iter()
             .all(|p| p.partition != legacy)
     );
+}
+
+/// The Rust KR producer's own document (`tests/fixtures/company_kr/005930.json`, LF as it
+/// writes it): it meets the purge's preconditions and loses its `news_activity`, nothing else.
+#[test]
+fn the_rust_kr_producer_document_loses_its_news_activity() {
+    let text = include_str!("fixtures/company_kr/005930.json").replace("\r\n", "\n");
+    let doc: Value = serde_json::from_str(&text).unwrap();
+    let id = doc["analysis_id"].as_str().unwrap().to_string();
+    let at = ns("2026-10-19T00:00:00Z");
+    match news_purge::purge_document(&text, &id, at) {
+        Verdict::Purged {
+            text: out,
+            analysis_id,
+            items,
+            parts,
+        } => {
+            assert_eq!((items, parts.members, parts.activity), (0, 0, Some(3)));
+            let purged: Value = serde_json::from_str(&out).unwrap();
+            assert!(purged.get("news_activity").is_none());
+            assert_eq!(article_ids(&purged), 0);
+            assert_eq!(
+                news_purge::content_analysis_id(&out),
+                Some(analysis_id.clone())
+            );
+            assert!(out.contains(":count=0:fields=news_activity.3:at=2026-10-19T00:00:00Z"));
+            // Everything else as it was.
+            let mut rest = doc.clone();
+            rest.as_object_mut().unwrap().remove("news_activity");
+            let mut back = purged.clone();
+            back["analysis_id"] = doc["analysis_id"].clone();
+            back["missing_capabilities"].as_array_mut().unwrap().pop();
+            assert_eq!(back, rest);
+            assert_eq!(
+                news_purge::purge_document(&out, &analysis_id, at),
+                Verdict::NoItems
+            );
+        }
+        other => panic!("{other:?}"),
+    }
 }
