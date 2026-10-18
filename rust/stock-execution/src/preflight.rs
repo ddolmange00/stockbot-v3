@@ -389,6 +389,13 @@ impl BrokerVenue {
         matches!(self, BrokerVenue::KisPaper)
     }
 
+    /// Whether the venue refuses a buy of a pair while a sell of it works — Toss answers
+    /// `409 opposite-pending-order-exists`; KIS 모의투자 takes both (`plan/impl/FLOW-1018.md`
+    /// §1-9, the g17 Toss line: a held lot's planned buy waits for the sell instead).
+    pub const fn refuses_buy_beside_sell(self) -> bool {
+        matches!(self, BrokerVenue::Toss)
+    }
+
     /// Whether an intent in `mode` may be sent to this venue at all: a paper
     /// venue takes `PAPER` only, a live venue the two real-money modes only.
     /// The counterfactual modes are sent nowhere.

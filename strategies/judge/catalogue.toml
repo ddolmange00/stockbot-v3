@@ -1153,7 +1153,7 @@ name = "venue_refuses_buy_beside_sell"
 unknown = "skip"
 under_not = "judgment state the host always has (the account's venue, AccountGates::opposite_buy_refused): never unknown"
 owner = "de"
-note = "FLOW-1018 §1-9 (lead 10-18): the lot's account's venue refuses a buy of the pair while a sell of it works - Toss (409 opposite-pending-order-exists), every live account; false for the Shadow and the KIS paper venues"
+note = "FLOW-1018 §1-9 (lead 10-18, 10-19): the lot's account's venue refuses a buy of the pair while a sell of it works - the venue's kind (Toss: 409 opposite-pending-order-exists, BrokerVenue::refuses_buy_beside_sell); false for the Shadow and the KIS paper venues"
 
 [[predicate]]
 name = "human_buy_working"

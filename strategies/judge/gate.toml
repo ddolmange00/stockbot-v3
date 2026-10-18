@@ -759,8 +759,8 @@ do = ["hold(HUMAN_BUY_WORKING)"]
 code = "HUMAN_BUY_WORKING"
 
 # A planned buy of a held lot - a ladder leg, the main entry - beside its pair's working sell on a
-# venue that refuses the pair's buy then (Toss: 409 opposite-pending-order-exists; every live
-# venue is Toss - FLOW-1018 §1-9, lead 10-18): it waits for the sell to end as the pyramid add
+# venue that refuses the pair's buy then (the account's venue kind - Toss: 409
+# opposite-pending-order-exists; FLOW-1018 §1-9, lead 10-18): it waits for the sell to end as the pyramid add
 # does (g17) instead of being refused at the venue; on a venue that takes both (Shadow, KIS) it
 # goes. The sell is never touched for it.
 [[row]]
