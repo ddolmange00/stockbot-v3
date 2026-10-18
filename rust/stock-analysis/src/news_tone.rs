@@ -2,8 +2,9 @@
 //! every market (정민님 2026-10-18 저녁 ②: "뉴스는 건수가 아니라 내용으로 — 악재 뉴스가 많으면 악재, 호재
 //! 뉴스가 많으면 호재"). Code, not a model: the Naver Search API terms bar any AI input of an item
 //! (K1, `docs/research/2026-10-18-source-terms-addendum.md`), and a code rule is reproducible at
-//! any cutoff. Only the headline is read (never the body); what is kept of an item past its 21
-//! days is its tone, counted by day — no text.
+//! any cutoff. Only the headline is read (never the body), and nothing of a KR item is kept past
+//! its 21 days — not its text, not its tone counts (K1 2.3: derived works too; G2-T4 2026-10-19):
+//! every run reads the tones of the items it holds.
 //!
 //! # The rule ([`RULE`])
 //!

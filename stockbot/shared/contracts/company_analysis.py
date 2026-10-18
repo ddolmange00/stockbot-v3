@@ -2511,8 +2511,9 @@ class NewsFact:
 class NewsDayCount:
     """하루치 기사 수와 제목 어조별 수(호재·악재·중립 — ``stock_analysis::news_tone`` 규칙).
 
-    국장 = 그 날을 처음 센 실행이 보유한 항목(``scrin_news``), 미장 = 보유 항목. 어조 셋(``good``·``bad``·
-    ``neutral``)은 함께 있거나 함께 없다 — 없음 = 어조를 저장하기 전에 센 날(원인은 상위 ``blank_reason``).
+    두 시장 모두 그 실행이 보유한 항목에서 센다 — 국장은 네이버 약관 K1(2.3 가공·파생물 포함)으로 항목의 21 일이
+    지나면 수·어조도 남기지 않으므로 보유한 온전한 20 일 안의 날만(G2-T4 2026-10-19). 어조 셋(``good``·``bad``·
+    ``neutral``)은 함께 있거나 함께 없다 — 없음의 원인은 상위 ``blank_reason``.
     """
 
     date: str
@@ -2605,9 +2606,11 @@ class NewsActivity:
     """뉴스 활동 — 건수가 아니라 내용(정민님 2026-10-18 저녁 ②): 기사 **제목**을 코드 규칙 사전(``tone_rule``,
     ``stock_analysis::news_tone`` — LLM 아님)으로 호재·악재·중립으로 나눈 수. 국장·미장 같은 규칙(사전은 언어별).
 
-    * 국장: 저장 문서에 기사 글이 없다(네이버 검색 API 약관 K1 — 21 일 보관 뒤 삭제, AI 입력 금지). 일별 수는
-      ``scrin_news``(그 날을 처음 센 실행이 보유한 항목과 그 제목 어조), 제목·링크는 데스크가 ``company_news.v1``
-      KR 21 일 창에서 ``items`` 의 키로 읽는다. 미장: 같은 수를 보유 항목(Finnhub)에서 센다 — 제목은 ``news``.
+    * 국장: 저장 문서에 기사 글이 없다(네이버 검색 API 약관 K1 — 21 일 보관 뒤 삭제, AI 입력 금지, 2.3 가공·
+      파생물 포함). 일별 수·어조는 분석 시점에 보유한 항목에서 센다(따로 저장한 수 없음, G2-T4 2026-10-19 — 창이
+      보유한 온전한 20 일 안), ``items`` 는 그 시점에 보관 가능한 항목만이고, 제목·링크는 데스크가
+      ``company_news.v1`` KR 에서 ``items`` 의 키로 읽는다. 미장: 같은 수를 보유 항목(Finnhub)에서 센다 — 제목은
+      ``news``.
     * 창 = 스토리 news 항목과 같은 두 창: 최신 완료 수집 직전 ``recent_days`` 일(``recent_*``)과 그 앞
       ``base_days`` 일(``base_*``). ``tone`` = 최근 창 판정(호재 수 > 악재 수 → GOOD, 반대 → BAD, 같으면
       NEUTRAL). 건수 급증 배수만으로 판정하는 칸은 없다.
@@ -2623,7 +2626,7 @@ class NewsActivity:
     window_end: str | None
     daily_counts: tuple[NewsDayCount, ...] = field(default_factory=tuple)
     recent_days: int = 3
-    base_days: int = 60
+    base_days: int = 15
     recent_items: int | None = None
     recent_good: int | None = None
     recent_bad: int | None = None

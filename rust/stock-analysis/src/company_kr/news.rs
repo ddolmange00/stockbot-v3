@@ -13,33 +13,30 @@
 //!   window's months. None → UNSUPPORTED (not collected is not "no news"); the last failed with no
 //!   good read before it → BROKEN; the last good read older than the day before the cutoff's Seoul
 //!   day, or a failure after it → STALE.
-//! * Days: the stored `scrin_news` days of the filer's master id (available by the cutoff,
-//!   [`crate::screen_sources::read_news_counts`]) and — as the screen does
-//!   ([`crate::screen_inputs::kr_news_days`], one rule) — the days of the last
-//!   [`crate::screen_sources::NAVER_ITEM_DAYS`] the reads cover, counted and toned from the held
-//!   items. The windows, counts and tone are then the story's
-//!   `ns_*` at that cutoff.
-//! * `items` = the newest [`crate::news_activity::MAX_ITEMS`] held item keys (published within
-//!   [`crate::company_news::KR_KEEP_DAYS`] of the cutoff, available and published by it) with their
-//!   tone — keys for the desk to find titles by, not text.
-
-use std::collections::BTreeMap;
+//! * Days: as the screen counts them ([`crate::screen_inputs::news_days`], one rule) — the days of
+//!   the last [`crate::screen_sources::NAVER_ITEM_DAYS`] the reads cover, counted and toned from the
+//!   held items; nothing older, nothing stored (G2-T4 2026-10-19, K1 2.3). The windows, counts and
+//!   tone are then the story's `ns_*` at that cutoff.
+//! * `items` = the newest [`crate::news_activity::MAX_ITEMS`] held item keys (not due at the cutoff
+//!   — [`crate::company_news::kr_due`], the storage rule: what the document lists is what may be
+//!   stored — available and published by it) with their tone — keys for the desk to find titles
+//!   by, not text.
 
 use chrono_tz::Asia::Seoul;
 
-use crate::company_news::{EMPTY, ITEM, KR, NewsRow, OK, kr_expired, read_instrument};
+use crate::company_news::{EMPTY, ITEM, KR, NewsRow, OK, kr_due, read_instrument};
 use crate::news_activity::months;
 use crate::news_tone::{Lang, classify};
-use crate::screen_sources::{StoredNewsDay, TickerNews, news_entry};
+use crate::screen_sources::{TickerNews, news_entry};
 use crate::story_inputs::{self as story, news_window_start};
 use crate::time::date_label;
 
 use super::{Evidence, Fail, Loaded, Outcome, Request, kst_day};
 
-/// The evidence source (the counts' feature set).
-pub const SOURCE: &str = "scrin_news";
-/// `news_activity.sources`: the counts and the reads / kept items.
-pub const SOURCES: [&str; 2] = ["scrin_news", "company_news"];
+/// The evidence source (the held items and reads).
+pub const SOURCE: &str = "company_news";
+/// `news_activity.sources`: the reads and the held items.
+pub const SOURCES: [&str; 1] = ["company_news"];
 /// The empty `news` list's reason (module doc).
 pub const LIST_BLANK: &str = "국장 뉴스 기사(제목·링크)는 저장 문서에 두지 않음 — 네이버 검색 API 약관 K1(21일 보관·AI 입력 금지); 제목 어조별 수(호재·악재·중립)는 news_activity, 제목은 데스크가 company_news.v1 KR 21일 창에서 읽음";
 /// A good read older than this many days before the cutoff's Seoul day is STALE.
@@ -55,19 +52,13 @@ fn complete(row: &NewsRow) -> bool {
     matches!(row.status.as_deref(), Some(OK | EMPTY))
 }
 
-/// The section of `ticker` from its `rows` (its `company_news.v1` KR rows of [`months`]) and its
-/// stored `scrin_news` days at the request's cutoff (module doc): the `news` evidence and the
-/// `news_activity` payload.
+/// The section of `ticker` from its `rows` (its `company_news.v1` KR rows of [`months`]) at the
+/// request's cutoff (module doc): the `news` evidence and the `news_activity` payload.
 ///
 /// # Errors
 ///
 /// No read by the cutoff (UNSUPPORTED), only failed reads (BROKEN).
-pub fn from_parts(
-    request: &Request,
-    ticker: &str,
-    rows: &[NewsRow],
-    stored: &BTreeMap<i32, StoredNewsDay>,
-) -> Outcome {
+pub fn from_parts(request: &Request, ticker: &str, rows: &[NewsRow]) -> Outcome {
     let as_of = kst_day(request);
     let mine: Vec<&NewsRow> = rows
         .iter()
@@ -119,12 +110,16 @@ pub fn from_parts(
         .filter(|day| *day <= as_of)
         .max();
     let covered = story::covered_days(&own.reads, as_of);
-    let (counts, tones, _) = crate::screen_inputs::kr_news_days(stored, &own, &covered, as_of);
+    let (counts, tones) = crate::screen_inputs::news_days(
+        &own,
+        &covered,
+        Some(crate::screen_inputs::kr_floor(as_of)),
+    );
     let kept: Vec<crate::news_activity::Item> = mine
         .iter()
         .filter(|r| r.row_kind == ITEM)
         .filter(|r| r.published_at_ns.is_some_and(|p| p <= request.cutoff_ns))
-        .filter(|r| !kr_expired(r, request.cutoff_ns))
+        .filter(|r| !kr_due(r, request.cutoff_ns))
         .map(|r| crate::news_activity::Item {
             id: r.item_key.clone(),
             published_ns: r.published_at_ns.unwrap_or_default(),
@@ -161,25 +156,11 @@ pub fn from_parts(
     })
 }
 
-/// The news section of `request` (module doc): the filer ticker's rows and the batch's stored days.
-pub fn load(
-    lakes: super::Lakes<'_>,
-    request: &Request,
-    batch: &super::Batch,
-    filer: &super::issuer::Filer,
-) -> Outcome {
-    let stored = match &batch.news_counts {
-        Ok(by) => batch
-            .filer_ids
-            .get(&filer.code)
-            .and_then(|id| by.get(id))
-            .cloned()
-            .unwrap_or_default(),
-        Err(why) => return Err(Fail::Broken(why.clone())),
-    };
+/// The news section of `request` (module doc): the filer ticker's rows.
+pub fn load(lakes: super::Lakes<'_>, request: &Request, filer: &super::issuer::Filer) -> Outcome {
     let rows = read_instrument(lakes.analysis, KR, &filer.code, &months(kst_day(request)))
         .map_err(Fail::from)?;
-    from_parts(request, &filer.code, &rows, &stored)
+    from_parts(request, &filer.code, &rows)
 }
 
 #[cfg(test)]
@@ -247,28 +228,18 @@ mod tests {
         Request::new("005930", noon(d) + 3_600_000_000_000)
     }
 
-    fn stored_day(items: i64, good: i64, bad: i64) -> StoredNewsDay {
-        StoredNewsDay {
-            items: Some(items),
-            good: Some(good),
-            bad: Some(bad),
-            neutral: Some(items - good - bad),
-            tone_rule: Some(crate::news_tone::RULE_CODE),
-        }
-    }
-
-    /// Stored days over the 63 and the fresh days from the held items: the tone is the story's,
-    /// the window, the kept keys with their tone.
+    /// The held items of the windows' days, read every day: the tone is the story's, the window,
+    /// the kept keys with their tone.
     #[test]
     fn the_activity_is_the_screens_tone_with_the_window_and_the_kept_keys() {
         let as_of = day("2026-10-15");
         let request = request_at(as_of);
-        let mut stored: BTreeMap<i32, StoredNewsDay> = BTreeMap::new();
-        for d in (as_of - 70)..(as_of - 3) {
-            stored.insert(d, stored_day(1, 1, 0));
+        let mut rows: Vec<NewsRow> = ((as_of - 19)..=as_of).map(|d| read(d, OK)).collect();
+        // One 호재 headline a day in the base window.
+        for d in (as_of - 18)..(as_of - 3) {
+            rows.push(item(&format!("naver_b{d}"), noon(d), "삼성전자 수주"));
         }
-        // The last three days come from the held items: 수주(호재), 급락 ×2(악재), 유상증자(악재).
-        let mut rows = vec![read(as_of - 2, OK), read(as_of - 1, OK), read(as_of, OK)];
+        // The last three days: 수주(호재), 급락 ×2(악재), 유상증자(악재).
         rows.push(item(
             "naver_01",
             noon(as_of - 3),
@@ -277,25 +248,30 @@ mod tests {
         rows.push(item("naver_02", noon(as_of - 2), "삼성전자 급락"));
         rows.push(item("naver_03", noon(as_of - 2), "삼성전자 주가 급락"));
         rows.push(item("naver_04", noon(as_of - 1), "삼성전자 유상증자 결정"));
-        rows[0].window_from = Some(as_of - 5);
-        let done = from_parts(&request, "005930", &rows, &stored).expect("loaded");
+        // An item past the 21 days (due at the cutoff) is neither counted nor listed.
+        rows.push(item("naver_old", noon(as_of - 21), "삼성전자 수주"));
+        let done = from_parts(&request, "005930", &rows).expect("loaded");
         let d = done.payload.as_dict().expect("dict");
         assert_eq!(d.get("recent_items"), Some(&PyValue::Int(4)));
         assert_eq!(d.get("recent_good"), Some(&PyValue::Int(1)));
         assert_eq!(d.get("recent_bad"), Some(&PyValue::Int(3)));
         assert_eq!(d.get("tone"), Some(&PyValue::Str("BAD".to_string())));
-        assert_eq!(d.get("base_good"), Some(&PyValue::Int(60)));
+        assert_eq!(d.get("base_good"), Some(&PyValue::Int(15)));
         assert_eq!(d.get("blank_reason"), Some(&PyValue::Null));
         assert_eq!(
             d.get("window_start"),
-            Some(&PyValue::Str(date_label(as_of - 63)))
+            Some(&PyValue::Str(date_label(as_of - 18)))
         );
         assert_eq!(
             d.get("window_end"),
             Some(&PyValue::Str(date_label(as_of - 1)))
         );
         let items = d.get("items").and_then(PyValue::as_list).expect("items");
-        assert_eq!(items.len(), 4);
+        assert_eq!(
+            items.len(),
+            19,
+            "15 + 4 held, the one past 21 days left out"
+        );
         let first = items[0].as_dict().expect("item");
         assert_eq!(first.get("id"), Some(&PyValue::Str("naver_04".to_string())));
         assert_eq!(first.get("tone"), Some(&PyValue::Str("BAD".to_string())));
@@ -324,7 +300,7 @@ mod tests {
         let as_of = day("2026-10-15");
         let request = request_at(as_of);
         let rows = vec![read(as_of, OK)];
-        let done = from_parts(&request, "005930", &rows, &BTreeMap::new()).expect("loaded");
+        let done = from_parts(&request, "005930", &rows).expect("loaded");
         let d = done.payload.as_dict().expect("dict");
         // The recent three days are read (no item: NEUTRAL, 0 of each), the base is short.
         assert_eq!(
@@ -335,16 +311,16 @@ mod tests {
         assert_eq!(d.get("tone"), Some(&PyValue::Str("NEUTRAL".to_string())));
         assert_eq!(d.get("base_items"), Some(&PyValue::Null));
         assert!(matches!(
-            from_parts(&request, "005930", &[], &BTreeMap::new()),
+            from_parts(&request, "005930", &[]),
             Err(Fail::Unavailable(_))
         ));
         let failed = vec![read(as_of, "FAILED:HTTP_500")];
         assert!(matches!(
-            from_parts(&request, "005930", &failed, &BTreeMap::new()),
+            from_parts(&request, "005930", &failed),
             Err(Fail::Broken(code)) if code == "HTTP_500"
         ));
         let old = vec![read(as_of - 4, OK)];
-        let done = from_parts(&request, "005930", &old, &BTreeMap::new()).expect("loaded");
+        let done = from_parts(&request, "005930", &old).expect("loaded");
         assert_eq!(done.evidence.health, super::super::Health::Stale);
         assert_eq!(
             done.payload.as_dict().and_then(|d| d.get("blank_reason")),
@@ -354,7 +330,7 @@ mod tests {
             read(as_of, OK),
             item("naver_late", request.cutoff_ns + 1, "삼성전자 급등"),
         ];
-        let done = from_parts(&request, "005930", &later, &BTreeMap::new()).expect("loaded");
+        let done = from_parts(&request, "005930", &later).expect("loaded");
         let items = done
             .payload
             .as_dict()

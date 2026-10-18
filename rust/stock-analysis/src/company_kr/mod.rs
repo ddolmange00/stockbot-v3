@@ -15,7 +15,7 @@
 //!   is Seoul's ([`kst_day`]).
 //! * A batch reads its shared inputs once ([`prepare`]: the D1 view of every ticker, its class
 //!   shares and the KOSPI and KOSDAQ lanes, the reference rows, the period rows, the listing
-//!   history, the KR calendar, the investor flows, the DS005 decisions, the stored news days,
+//!   history, the KR calendar, the investor flows, the DS005 decisions,
 //!   the DART filings lists).
 //! * Every one of the fourteen sections is assembled (T4.1-KR, 2026-10-18): `disclosures`
 //!   ([`disclosures`]: the DART list, the kept originals, the structured risk) and `news`
@@ -143,8 +143,6 @@ pub struct Batch {
     /// The tickers' kept KIS opinions ([`consensus::read_batch`]), or why the cache could not be
     /// read.
     pub opinions: std::result::Result<HashMap<String, consensus::Kept>, String>,
-    /// The filers' stored `scrin_news` days by master id ([`news`]), or why they could not be read.
-    pub news_counts: std::result::Result<crate::screen_sources::NewsCounts, String>,
     /// The filers' `dart_filings.v1` lists of the history window ([`disclosures::read_lists`]),
     /// or why they could not be read.
     pub dart: std::result::Result<disclosures::Lists, String>,
@@ -218,15 +216,6 @@ pub fn prepare(lakes: Lakes<'_>, symbols: &[String], cutoff_ns: i64) -> Batch {
         histories: HashMap::new(),
         opinions: consensus::read_batch(lakes.analysis, &symbols)
             .map_err(|_| "provider_cache kis opinions 읽기 실패(LakeReadError)".to_string()),
-        news_counts: crate::screen_sources::read_news_counts(
-            lakes.features,
-            crate::screen_inputs::Clock {
-                as_of: day,
-                cutoff_ns,
-                now_ns: cutoff_ns,
-            },
-        )
-        .map_err(|_| "features scrin_news 읽기 실패(LakeReadError)".to_string()),
         dart: Ok(disclosures::Lists::default()),
         references,
         periods: Ok(HashMap::new()),
@@ -542,11 +531,8 @@ pub fn assemble_with(lakes: Lakes<'_>, request: &Request, batch: &Batch) -> Resu
         "business",
         business::SOURCE,
     );
-    let (news_evidence, news_activity) = settle(
-        news::load(lakes, request, batch, &filer),
-        "news",
-        news::SOURCE,
-    );
+    let (news_evidence, news_activity) =
+        settle(news::load(lakes, request, &filer), "news", news::SOURCE);
     // The disclosures read with the KIS sector of the identity (the Python's sector focus).
     let sector = id
         .payload

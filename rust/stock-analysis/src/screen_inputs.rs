@@ -18,7 +18,6 @@
 //! | `scrin_select` (KR) | `dd756` (STAT) · `op_profit_pos` (1/0) · `d3f_hit` (1/0) — the D3 filter, observation only (SB-16, `docs/research/2026-10-12-d3-filter-forward/PREREGISTRATION.md`) | STAT/QTY | canonical lake KR `D1` view over [`D3F_LOOKBACK_DAYS`] (a read of its own) + the same annual statement |
 //! | `scrin_junk` (KR · US) | `session` · `rule` · `j1`…`j8` (1/0, `MISSING` = unjudged) · `j<n>_cause` · `j<n>_as_of` — the junk hard filter's eight rules ([`crate::junk`], FLOW-1018 §1-1, rule [`crate::junk::JUNK_RULE`]) | QTY | D1 view ([`crate::screen_sources::read_daily`]) · `fundamental_periods` · KR: DS005 events · `dart_filings.v1` · `kr_status` · `instrument_reference` · US: `sec_filings.v1` + `sec_filers.v1` · `sec_facts.v1` dei · the 8-K events' 3.01 readings · both `corporate_actions` |
 //! | `scrin_story` (KR · US) | `session` · `rule` · the nine story items' measured inputs and their `<component>_cause` ([`crate::story_inputs`], FLOW-1018 §1-3, rule [`crate::story_inputs::STORY_RULE`]) | QTY/STAT | the same + `company_news.v1` · `consensus.v1` · `investor_flows.v1` · `ownership.v1` (US Form 4) · theme baskets ([`crate::theme_baskets`]) |
-//! | `scrin_news` (KR) | `items` · `good` · `bad` · `neutral` · `tone_rule` — rows per instrument × day (`ts_ns` = the day's Seoul start, not the run): the Naver items published that day as this run held them and their headlines by tone ([`crate::news_tone`]), written once per day (a day stored without its tone gets it while its items are held) ([`crate::screen_sources::SET_NEWS`]); the story's KR `news_tone` and the analysis' `news_activity` read only these days (the Naver Search API terms: no item kept past 21 days, none to an AI) | QTY | `company_news.v1` KR items of the last 21 days |
 //!
 //! The `junk` and `story` families' report: `decided` counts a `scrin_junk` rule as
 //! (holds, passes) and a `scrin_story` component as (names fully known, 0); `unknown` counts a junk
@@ -93,7 +92,10 @@ use crate::time::{date_label, date32, day_start_ns, market_tz, session_date};
 /// day, `scrin_story` the `ns_*` tone fields ([`crate::news_tone`], story rule `.2`).
 /// `2026-10-18.3`: `scrin_story` drops `ns_count_3d` · `ns_count_60d` · `ns_ratio` (story rule
 /// `.3`: the news item is the tone); `scrin_news` unchanged.
-pub const SCREEN_INPUTS_RULE: &str = "screen-inputs.2026-10-18.3";
+/// `2026-10-19.1`: `scrin_news` retired (G2-T4, Naver terms K1 2.3: no count or tone of a KR item is
+/// stored past its 21 days — each run counts the held items); `scrin_story` drops the 60-day tone
+/// fields (story rule `2026-10-19.1`).
+pub const SCREEN_INPUTS_RULE: &str = "screen-inputs.2026-10-19.1";
 /// Writer identity.
 pub const WRITER_ID: &str = "stock_analysis.screen_inputs";
 /// Fundamentals set.
@@ -1183,8 +1185,6 @@ struct Inputs {
     dei: Option<crate::screen_sources::DeiCounts>,
     /// US Form 4 trades by ticker, the scope (`None` = not collected).
     form4: Option<crate::screen_sources::Form4Trades>,
-    /// KR news days already committed: symbol-master id → day → its items and tones.
-    news_counts: crate::screen_sources::NewsCounts,
     themes: std::result::Result<ThemeBook, crate::story_inputs::Cause>,
     theme_as_of: Option<i32>,
     cutoff_ns: i64,
@@ -1545,14 +1545,7 @@ impl Inputs {
     }
 
     /// The `scrin_story` rows of one instrument (module doc of [`crate::story_inputs`]).
-    fn story(
-        &self,
-        f: &Facts<'_>,
-        e: &mut SetRows<'_>,
-        report: &mut Report,
-        session_key: i64,
-        news_rows: &mut Vec<OwnedFeature>,
-    ) {
+    fn story(&self, f: &Facts<'_>, e: &mut SetRows<'_>, report: &mut Report, session_key: i64) {
         use crate::story_inputs::{self as story, Cause, FLOW_LONG, Surprise};
         e.qty("session", session_key);
         e.qty("rule", story::STORY_RULE_CODE);
@@ -1627,7 +1620,7 @@ impl Inputs {
         e.cause(report, "cf", first);
         // news_tone: KR from the daily counts only (the Naver terms), US from the items.
         let tone = match &self.news {
-            Some(book) if book.rows > 0 || !self.news_counts.is_empty() => {
+            Some(book) if book.rows > 0 => {
                 let empty = crate::screen_sources::TickerNews::default();
                 let own = book.by_ticker.get(f.ticker).unwrap_or(&empty);
                 let newest = own
@@ -1637,19 +1630,8 @@ impl Inputs {
                     .filter(|day| *day <= self.as_of)
                     .max();
                 let covered = story::covered_days(&own.reads, self.as_of);
-                let tones = if self.kr() {
-                    let stored = self.news_counts.get(f.id).cloned().unwrap_or_default();
-                    let (_, tones, fresh) = kr_news_days(&stored, own, &covered, self.as_of);
-                    for (day, items, tone) in fresh {
-                        news_rows.extend(day_rows(f.id, day, items, Some(tone), e.clock));
-                    }
-                    tones
-                } else {
-                    story::day_tones(&own.toned(), &covered)
-                        .into_iter()
-                        .map(|(day, counts)| (day, Some(counts)))
-                        .collect()
-                };
+                let floor = self.kr().then(|| kr_floor(self.as_of));
+                let (_, tones) = news_days(own, &covered, floor);
                 story::news_tone(&tones, newest, self.as_of)
             }
             _ => story::NewsTone {
@@ -1663,9 +1645,6 @@ impl Inputs {
         e.count("ns_good_3d", tone.recent.map(|c| c.good), &mut first);
         e.count("ns_bad_3d", tone.recent.map(|c| c.bad), &mut first);
         e.count("ns_neutral_3d", tone.recent.map(|c| c.neutral), &mut first);
-        e.count("ns_good_60d", tone.base.map(|c| c.good), &mut first);
-        e.count("ns_bad_60d", tone.base.map(|c| c.bad), &mut first);
-        e.count("ns_neutral_60d", tone.base.map(|c| c.neutral), &mut first);
         e.qty("ns_tone_rule", crate::news_tone::RULE_CODE);
         e.cause(report, "ns", first);
         // theme_lead
@@ -1782,91 +1761,37 @@ impl Inputs {
     }
 }
 
-/// One KR name's news days at `as_of` (`crate::screen_sources::SET_NEWS`): the stored days, and
-/// the days of the last [`crate::screen_sources::NAVER_ITEM_DAYS`] the reads cover (`covered`)
-/// counted from the items the reads still hold — a day stored without its tone gets it from them.
-/// Returns the item counts and tones by day ([`crate::story_inputs::news_windows`] — the counts
-/// `news_activity`'s, the tones the story's [`crate::story_inputs::news_tone`]) and what to store:
-/// `(day, items to write — None when stored already, tone)`.
+/// The first day a KR run counts at `as_of`: the [`crate::screen_sources::NAVER_ITEM_DAYS`] whole
+/// days it holds (the as-of day included).
+pub fn kr_floor(as_of: i32) -> i32 {
+    as_of - (crate::screen_sources::NAVER_ITEM_DAYS - 1)
+}
+
+/// One name's news days (KR and US, one rule — the screen's story, `news_activity` of both
+/// markets): each day of `covered` from `floor` on (KR: [`kr_floor`]; US: none) with the held
+/// items published on it and their headlines by tone — nothing stored, nothing older than the
+/// days held whole (G2-T4 2026-10-19, Naver terms K1 2.3). Returns the item counts and the tones
+/// by day ([`crate::story_inputs::news_windows`] / [`crate::story_inputs::news_tone`]).
 #[allow(clippy::type_complexity)]
-pub fn kr_news_days(
-    stored: &BTreeMap<i32, crate::screen_sources::StoredNewsDay>,
+pub fn news_days(
     own: &crate::screen_sources::TickerNews,
     covered: &BTreeSet<i32>,
-    as_of: i32,
+    floor: Option<i32>,
 ) -> (
     BTreeMap<i32, i64>,
     BTreeMap<i32, Option<crate::news_tone::ToneCounts>>,
-    Vec<(i32, Option<i64>, crate::news_tone::ToneCounts)>,
 ) {
     use crate::story_inputs as story;
-    let floor = as_of - (crate::screen_sources::NAVER_ITEM_DAYS - 1);
-    let recent: BTreeSet<i32> = covered.range(floor..).copied().collect();
-    let fresh_items = story::day_counts(&own.published, &recent);
-    let fresh_tones = story::day_tones(&own.toned(), &recent);
-    let mut counts: BTreeMap<i32, i64> = BTreeMap::new();
-    let mut tones: BTreeMap<i32, Option<crate::news_tone::ToneCounts>> = BTreeMap::new();
-    for (day, held) in stored {
-        if let Some(items) = held.items {
-            counts.insert(*day, items);
-            tones.insert(*day, held.tone());
-        }
-    }
-    let mut write = Vec::new();
-    for (day, items) in fresh_items {
-        let tone = fresh_tones.get(&day).copied().unwrap_or_default();
-        match stored.get(&day).filter(|held| held.items.is_some()) {
-            None => {
-                counts.insert(day, items);
-                tones.insert(day, Some(tone));
-                write.push((day, Some(items), tone));
-            }
-            Some(held) if held.tone().is_none() => {
-                tones.insert(day, Some(tone));
-                write.push((day, None, tone));
-            }
-            Some(_) => {}
-        }
-    }
-    (counts, tones, write)
-}
-
-/// The `scrin_news` rows of one KR day (`crate::screen_sources::SET_NEWS`): `id`'s items published
-/// on `day` (when given) and their headlines by tone with the tone rule, `ts_ns` = the day's Seoul
-/// start, available from the run.
-fn day_rows(
-    id: &str,
-    day: i32,
-    items: Option<i64>,
-    tone: Option<crate::news_tone::ToneCounts>,
-    clock: Clock,
-) -> Vec<OwnedFeature> {
-    use crate::screen_sources::{NEWS_BAD, NEWS_GOOD, NEWS_ITEMS, NEWS_NEUTRAL, NEWS_TONE_RULE};
-    let ts_ns = market_tz("KR")
-        .ok()
-        .and_then(|tz| day_start_ns(tz, day))
-        .unwrap_or(clock.cutoff_ns);
-    let row = |feature: &str, value: i64| {
-        OwnedFeature::qty(
-            id,
-            ts_ns,
-            feature.to_string(),
-            value,
-            clock.now_ns,
-            "HEALTHY",
-        )
+    let days: BTreeSet<i32> = match floor {
+        Some(floor) => covered.range(floor..).copied().collect(),
+        None => covered.clone(),
     };
-    let mut out = Vec::new();
-    if let Some(items) = items {
-        out.push(row(NEWS_ITEMS, items));
-    }
-    if let Some(tone) = tone {
-        out.push(row(NEWS_GOOD, tone.good));
-        out.push(row(NEWS_BAD, tone.bad));
-        out.push(row(NEWS_NEUTRAL, tone.neutral));
-        out.push(row(NEWS_TONE_RULE, crate::news_tone::RULE_CODE));
-    }
-    out
+    let counts = story::day_counts(&own.published, &days);
+    let tones = story::day_tones(&own.toned(), &days)
+        .into_iter()
+        .map(|(day, tone)| (day, Some(tone)))
+        .collect();
+    (counts, tones)
 }
 
 /// The theme baskets of `market` as of the run ([`crate::theme_baskets::read`]): every theme's
@@ -2143,17 +2068,6 @@ fn junk_story_rows(
     } else {
         None
     };
-    let news_counts = if kr && families.story {
-        let counts = src::read_news_counts(&roots.features, clock)?;
-        lineage.push(format!("input:features/{}", src::SET_NEWS));
-        report.notes.push(format!(
-            "story KR: news daily counts held for {} instruments",
-            counts.len()
-        ));
-        counts
-    } else {
-        HashMap::new()
-    };
     let flows = if families.story && kr {
         let flows = src::read_flows(
             &roots.canonical,
@@ -2232,13 +2146,11 @@ fn junk_story_rows(
         readings_301,
         dei,
         form4,
-        news_counts,
         themes,
         theme_as_of,
         cutoff_ns: clock.cutoff_ns,
     };
     let mut rows = Vec::new();
-    let mut news_rows = Vec::new();
     for (k, (ticker, lane)) in daily.lanes.iter().enumerate() {
         let Some(id) = resolve(ticker, clock.cutoff_ns) else {
             report.unresolved.insert(ticker.clone());
@@ -2275,17 +2187,9 @@ fn junk_story_rows(
                 clock,
                 rows: &mut rows,
             };
-            inputs.story(&facts, &mut e, report, session_key, &mut news_rows);
+            inputs.story(&facts, &mut e, report, session_key);
         }
     }
-    if !news_rows.is_empty() {
-        report.notes.push(format!(
-            "story KR: {} news day rows written (counts and tones, {})",
-            news_rows.len(),
-            crate::screen_sources::SET_NEWS
-        ));
-    }
-    rows.extend(news_rows);
     Ok((rows, lineage))
 }
 

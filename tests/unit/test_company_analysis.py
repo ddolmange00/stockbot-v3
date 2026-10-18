@@ -285,7 +285,7 @@ def _news_activity(**overrides: object) -> NewsActivity:
             NewsToneItem("naver_a1", "GOOD", ("수주",)),
             NewsToneItem("naver_a2", "NEUTRAL"),
         ),
-        "sources": ("scrin_news", "company_news"),
+        "sources": ("company_news",),
     }
     values.update(overrides)
     return NewsActivity(**values)  # type: ignore[arg-type]

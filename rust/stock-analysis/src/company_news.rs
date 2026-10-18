@@ -45,8 +45,9 @@
 //!   and, the lake's reader grace after its last write, collects in the same run every older
 //!   generation that still held them (module doc of [`prune`]). An item published within the
 //!   window cannot have been stored longer than it.
-//!   No document holds an item's text: the company analysis reads counts only (`scrin_news`), the
-//!   desk reads the titles from here at view time.
+//!   No document holds an item's text, and no count or tone of it outlives it (K1 2.3, G2-T4
+//!   2026-10-19): the screen and the company analysis count the held items each run, the desk reads
+//!   the titles from here at view time.
 //!
 //! # Both
 //!

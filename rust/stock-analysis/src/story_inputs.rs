@@ -17,7 +17,7 @@
 //! | `earn_growth` | `eg_oi_yoy_pct` STAT % · `eg_rev_yoy_pct` STAT % · `eg_turnaround` QTY 1/0 · `eg_period` QTY `YYYYQ` · `eg_as_of` QTY `YYYYMMDD` · `eg_cause` | the newest three-month quarter or annual statement against the same period a year before, one currency; YoY = `(now / base − 1) × 100` over a positive base (a base ≤ 0: `BASE_NOT_POSITIVE`, `eg_turnaround` decides — loss to profit = 1); `eg_period` = fiscal year × 10 + quarter (4 = the annual statement) | `fundamental_periods` (DART) | same (SEC companyfacts) |
 //! | `earn_surprise` | `es_surprise_pct` STAT % · `es_period_end` QTY · `es_as_of` QTY · `es_cause` | `(actual − estimate) / |estimate| × 100` of EPS — US: the newest reported quarter against its consensus; KR ([`kr_surprise`]): the newest annual statement against the KIS house estimate of that year made before its receipt (`ESTIMATE_HISTORY_SHORT` while the estimate history starts after the result — `kr_est` from 2026-10); a result more than [`SURPRISE_STALE_DAYS`] (US quarter end) or [`KR_SURPRISE_STALE_DAYS`] (KR receipt) old is `SURPRISE_STALE` | `consensus.v1` `ESTIMATE` (`kis_estimate_perform`) | `consensus.v1` `SURPRISE` (Finnhub) |
 //! | `catalyst_filing` | `cf_severity` QTY · `cf_age` QTY sessions · `cf_count` QTY · `cf_as_of` QTY · `cf_cause` | the positive filings (`stock_strategy::disclosure::classify` severity > 0: 공급계약 +20 · 자기주식취득 +30 · 무상증자 +10 / 8-K 1.01 +20) received in the last [`CATALYST_SESSIONS`] sessions; the strongest by severity × (5 − age) / 5, its age (0 = the session); 0 when a covering feed has none | DART titles + DS005 | `sec_filings.v1` (coverage: the filer's read, `SEC_*` causes) |
-//! | `news_tone` | `ns_as_of` QTY (the newest complete read day) · `ns_good_3d` · `ns_bad_3d` · `ns_neutral_3d` · `ns_good_60d` · `ns_bad_60d` · `ns_neutral_60d` QTY · `ns_tone_rule` QTY ([`crate::news_tone::RULE_CODE`]) · `ns_cause` | the headlines published on the 3 completed days before the newest read and on the 60 before them, by tone ([`crate::news_tone`]: 호재 · 악재 · 중립 — a code word list, no item text kept, nothing to an LLM; [`news_tone`]), each window on its own ([`news_windows`]): every one of its days counted, every counted day holding its tone (a day counted before the tone was stored is `NEWS_TONE_HISTORY_SHORT`). News by content, not by count (정민님 2026-10-18 저녁 ②): no count and no count ratio is a story input — `ns_count_3d` · `ns_count_60d` · `ns_ratio` retired at `story-inputs.2026-10-18.3` | **daily counts only** (`scrin_news__items` and `scrin_news__good` · `__bad` · `__neutral` · `__tone_rule`, one row each per instrument × day, written by this run from the Naver items then held; the Naver Search API terms bar keeping items past 21 days and any AI input — `docs/research/2026-10-18-source-terms-addendum.md` A1 / K1): `NEWS_COUNT_HISTORY_SHORT` until 63 days are counted | `company_news.v1` US items (Finnhub: personal use, no retention limit — the addendum's C2), the tone from their headlines |
+//! | `news_tone` | `ns_as_of` QTY (the newest complete read day) · `ns_good_3d` · `ns_bad_3d` · `ns_neutral_3d` QTY · `ns_tone_rule` QTY ([`crate::news_tone::RULE_CODE`]) · `ns_cause` | the headlines published on the [`NEWS_RECENT_DAYS`] completed days before the newest read, by tone ([`crate::news_tone`]: 호재 · 악재 · 중립 — a code word list, no item text kept, nothing to an LLM; [`news_tone`]), every one of the days counted ([`news_windows`]). News by content, not by count (정민님 2026-10-18 저녁 ②): no count, count ratio (retired at `.3`) or 60-day base (retired at `2026-10-19.1`, G2 strategy M9 — the story reads the recent tone only) is a story input | the held Naver items only, counted each run (G2-T4 2026-10-19, terms K1 2.3: no count or tone derived from an item is kept past its 21 days, so none is stored — the windows sit inside the [`crate::screen_sources::NAVER_ITEM_DAYS`] whole days every prune leaves) | `company_news.v1` US items (Finnhub: personal use, no retention limit — the addendum's C2), the same windows |
 //! | `theme_lead` | `tl_themes` QTY · `tl_top_pct` STAT 0–1 · `tl_theme_ret20_pct` STAT % · `tl_weight_bp` QTY · `tl_as_of` QTY · `tl_cause` | the theme baskets that hold it (`crate::theme_baskets`), each basket's 20-session weighted return, ranked in the market: `tl_top_pct` = the share of themes above its best one (0 = the top theme); not held by any = `tl_themes` 0, `NOT_IN_THEME` | `kr_etf_holdings.v1` | N-PORT |
 //! | `smart_money_flow` | KR `sm_net5_adv_pct` STAT % · `sm_net20_adv_pct` STAT % · `sm_streak` QTY · US `sm_13f_change_pct` STAT % · `sm_flow_as_of` QTY · `sm_flow_cause` · both `sm_ud_ratio50` STAT · `sm_ud_cause` | KR: foreign + institution net KRW over the last 5 / 20 sessions ÷ the 20-session mean traded value × 100, and the consecutive sessions of a positive net; both: up-day volume ÷ down-day volume over the last [`UD_BARS`] bars | `investor_flows.v1` + D1 | 13F (`SOURCE_NOT_ACTIVE`) + D1 |
 //! | `quality` | `q_cash_quality` QTY 1/0 · `q_earn_yield` STAT · `q_ey_pctile` STAT 0–1 · `q_as_of` QTY · `q_cash_cause` · `q_ey_cause` | §3-2a cash quality (operating cash flow > 0 ∧ operating profit > 0, the newest annual statement); earnings yield = annual EPS ÷ the session close (the market's currency), its percentile among the market's names with one (1 = the highest) | `fundamental_periods` + D1 | same |
@@ -45,15 +45,18 @@ use crate::staging::PeriodRow;
 pub const SET_STORY: &str = "scrin_story";
 /// Rule version of the measured inputs (definitions, windows, causes). `.3`: the news item reads
 /// the tone only — `ns_count_3d` · `ns_count_60d` · `ns_ratio` retired (their consumer, the story
-/// table's news item, reads the tone since `story.2026-10-18.2`).
-pub const STORY_RULE: &str = "story-inputs.2026-10-18.3";
+/// table's news item, reads the tone since `story.2026-10-18.2`). `2026-10-19.1`: the 60-day tone
+/// fields retired (`ns_good_60d` · `ns_bad_60d` · `ns_neutral_60d` — no reader since G2 strategy M9),
+/// the base window [`NEWS_BASE_DAYS`] inside the whole held days, KR counted from the held items only
+/// (no `scrin_news` store).
+pub const STORY_RULE: &str = "story-inputs.2026-10-19.1";
 /// [`STORY_RULE`] as the `rule` row's number.
-pub const STORY_RULE_CODE: i64 = 2_026_101_803;
+pub const STORY_RULE_CODE: i64 = 2_026_101_901;
 /// `feature_version` of every row of the set.
 pub const FEATURE_VERSION: &str = "1.0.0";
 
 /// Every field of the set (`scrin_story__<field>`), the reader's list.
-pub const STORY_FIELDS: [&str; 56] = [
+pub const STORY_FIELDS: [&str; 53] = [
     "session",
     "rule",
     "eg_oi_yoy_pct",
@@ -75,9 +78,6 @@ pub const STORY_FIELDS: [&str; 56] = [
     "ns_good_3d",
     "ns_bad_3d",
     "ns_neutral_3d",
-    "ns_good_60d",
-    "ns_bad_60d",
-    "ns_neutral_60d",
     "ns_tone_rule",
     "ns_cause",
     "tl_themes",
@@ -121,8 +121,12 @@ pub const KR_SURPRISE_STALE_DAYS: i32 = 400;
 pub const CATALYST_SESSIONS: usize = 5;
 /// `news_tone`: the recent days (the session's day included).
 pub const NEWS_RECENT_DAYS: i32 = 3;
-/// `news_tone`: the base days before the recent ones.
-pub const NEWS_BASE_DAYS: i32 = 60;
+/// `news_tone`: the base days before the recent ones (`news_activity`'s `base_*`): the windows must
+/// sit inside the [`crate::screen_sources::NAVER_ITEM_DAYS`] whole days a KR run holds — the oldest
+/// day `newest − recent − base` at or after `as_of − (NAVER_ITEM_DAYS − 1)` with the newest read at
+/// least `as_of − 1` (older is `READ_STALE`) — so 20 − 2 − 3 = 15 (G2-T4 2026-10-19: the 60 days
+/// needed a store of counts past the Naver terms' 21 days).
+pub const NEWS_BASE_DAYS: i32 = crate::screen_sources::NAVER_ITEM_DAYS - 2 - NEWS_RECENT_DAYS;
 /// `news_tone`: a KR read lists the newest 100 items — a day at most this far after the read before
 /// it is taken as covered by it [U].
 pub const NEWS_MAX_GAP_DAYS: i32 = 3;
@@ -210,8 +214,7 @@ pub enum Cause {
     ReadStale,
     /// The reads leave a hole in the window.
     ReadGap,
-    /// The daily news counts start inside the 63 days (KR: the `scrin_news` counts, kept from the
-    /// first run that held the items).
+    /// The counted days start inside the window (the reads began inside it).
     NewsCountHistoryShort,
     /// The base count is 0 — the count ratio's cause; no input states it since `ns_ratio` was
     /// retired (`story-inputs.2026-10-18.3`), the code stays.
@@ -251,8 +254,9 @@ pub enum Cause {
     /// The source's reported holding changes are not split into buys and sells (KR elestock: an
     /// appointment or a grant is a change too).
     InsiderKindUnsplit,
-    /// A day of the window is counted without its headlines' tone (KR: counted by a run before
-    /// the tone was stored, its items gone after 21 days).
+    /// A counted day without its tone — no producer states one now (every day is counted from the
+    /// held items with its tone; the `scrin_news` days stored before their tone are retired); the
+    /// code stays.
     NewsToneHistoryShort,
 }
 
@@ -1287,7 +1291,7 @@ mod tests {
         let covered = covered_days(&daily, as_of);
         assert_eq!(covered.first().copied(), Some(news_window_start(as_of)));
         assert_eq!(covered.last().copied(), Some(as_of - 1));
-        // 6 items in the 3 days before the newest read, 30 in the 60 before them.
+        // 6 items in the 3 days before the newest read, 8 in the 15 before them.
         let mut published = vec![
             as_of - 1,
             as_of - 1,
@@ -1298,12 +1302,12 @@ mod tests {
         ];
         published.extend((4..64).step_by(2).map(|k| as_of - k));
         let n = count_windows(&day_counts(&published, &covered), Some(as_of), as_of);
-        assert_eq!(n, (Ok(6), Ok(30), Some(as_of)));
-        // A five-day hole of reads inside the base window.
+        assert_eq!(n, (Ok(6), Ok(8), Some(as_of)));
+        // Three days without a read inside the base window leave a day uncovered.
         let holed: Vec<(i32, Option<i32>)> = daily
             .iter()
             .copied()
-            .filter(|(d, _)| !(as_of - 30..=as_of - 25).contains(d))
+            .filter(|(d, _)| !(as_of - 12..=as_of - 10).contains(d))
             .collect();
         let n = count_windows(
             &day_counts(&published, &covered_days(&holed, as_of)),
@@ -1311,8 +1315,8 @@ mod tests {
             as_of,
         );
         assert_eq!((n.0, n.1), (Ok(6), Err(Cause::ReadGap)));
-        // Counts of the last 20 days only (KR: the daily counts begun 20 days ago).
-        let short: Vec<(i32, Option<i32>)> = (0..20).map(|k| (as_of - k, None)).collect();
+        // Reads of the last 10 days only (the collection begun 10 days ago).
+        let short: Vec<(i32, Option<i32>)> = (0..10).map(|k| (as_of - k, None)).collect();
         let n = count_windows(
             &day_counts(&published, &covered_days(&short, as_of)),
             Some(as_of),
@@ -1330,7 +1334,7 @@ mod tests {
         let one = covered_days(&[(as_of, Some(as_of - 70))], as_of);
         assert_eq!(
             count_windows(&day_counts(&published, &one), Some(as_of), as_of).1,
-            Ok(30)
+            Ok(8)
         );
     }
 
@@ -1370,18 +1374,18 @@ mod tests {
                 neutral: 0
             })
         );
-        // The base's days counted before the tone was stored: the recent tone stands.
+        // Base days counted without their tone: the recent tone stands.
         let mut older = days.clone();
-        for d in (as_of - 63)..(as_of - 20) {
+        for d in (as_of - 18)..(as_of - 10) {
             older.insert(d, None);
         }
         let t = news_tone(&older, Some(as_of), as_of);
         assert!(t.recent.is_ok());
         assert_eq!(t.base, Err(Cause::NewsToneHistoryShort));
-        // Only the last 20 days counted.
+        // Only the last 10 days counted.
         let short: BTreeMap<i32, Option<ToneCounts>> = days
             .iter()
-            .filter(|(d, _)| **d >= as_of - 20)
+            .filter(|(d, _)| **d >= as_of - 10)
             .map(|(d, c)| (*d, *c))
             .collect();
         let t = news_tone(&short, Some(as_of), as_of);

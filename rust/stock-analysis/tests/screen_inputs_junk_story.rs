@@ -53,11 +53,11 @@ fn kst(day: NaiveDate, h: u32) -> i64 {
 /// The contracts b0's reader keys on: a change here is a new rule version (and a new golden).
 #[test]
 fn screen_inputs_rule_version_golden() {
-    assert_eq!(SCREEN_INPUTS_RULE, "screen-inputs.2026-10-18.3");
+    assert_eq!(SCREEN_INPUTS_RULE, "screen-inputs.2026-10-19.1");
     assert_eq!(JUNK_RULE, "junk.2026-10-18.1");
     assert_eq!(JUNK_RULE_CODE, 2_026_101_801);
-    assert_eq!(STORY_RULE, "story-inputs.2026-10-18.3");
-    assert_eq!(STORY_RULE_CODE, 2_026_101_803);
+    assert_eq!(STORY_RULE, "story-inputs.2026-10-19.1");
+    assert_eq!(STORY_RULE_CODE, 2_026_101_901);
     assert_eq!(
         RULES
             .map(|(field, code)| format!("{field}:{code}"))
@@ -93,8 +93,8 @@ fn screen_inputs_rule_version_golden() {
         STORY_FIELDS.join(","),
         "session,rule,eg_oi_yoy_pct,eg_rev_yoy_pct,eg_turnaround,eg_period,eg_as_of,eg_cause,\
          es_surprise_pct,es_period_end,es_as_of,es_cause,cf_severity,cf_age,cf_count,cf_as_of,\
-         cf_cause,ns_as_of,ns_good_3d,ns_bad_3d,ns_neutral_3d,ns_good_60d,ns_bad_60d,\
-         ns_neutral_60d,ns_tone_rule,ns_cause,tl_themes,tl_top_pct,\
+         cf_cause,ns_as_of,ns_good_3d,ns_bad_3d,ns_neutral_3d,ns_tone_rule,ns_cause,tl_themes,\
+         tl_top_pct,\
          tl_theme_ret20_pct,tl_weight_bp,tl_as_of,tl_cause,sm_net5_adv_pct,sm_net20_adv_pct,\
          sm_streak,sm_13f_change_pct,sm_flow_as_of,sm_flow_cause,sm_ud_ratio50,sm_ud_cause,\
          q_cash_quality,q_earn_yield,q_ey_pctile,q_as_of,q_cash_cause,q_ey_cause,it_treasury_60d,\
@@ -364,167 +364,67 @@ fn junk_and_story_rows_for_every_lane() {
     );
 }
 
-/// The KR news days: a stored day is kept as stored, a day the reads cover and nothing stored is
-/// counted and toned from the held items (and written), a day stored without its tone gets the
-/// tone from them (only the tone written); outside the 20 whole held days nothing is counted
-/// afresh.
+/// The news days of one name, KR and US one rule (G2-T4 2026-10-19, Naver terms K1 2.3): the held
+/// items of the covered days, counted and toned each run — nothing stored. KR counts from
+/// [`si::kr_floor`] on (the 20 whole days held); a day before it is not counted from what is left
+/// of it, so the windows name the hole. The story's and `news_activity`'s windows fit inside.
 #[test]
-fn kr_news_days_fill_only_what_is_missing() {
+fn news_days_count_the_held_items_of_the_whole_days() {
     use std::collections::BTreeSet;
 
     use stock_analysis::news_tone::{Tone, ToneCounts};
-    use stock_analysis::screen_sources::{StoredNewsDay, TickerNews};
-
-    let as_of = 20_000;
-    let mut stored: BTreeMap<i32, StoredNewsDay> = BTreeMap::new();
-    let toned = |good, bad, neutral| StoredNewsDay {
-        items: Some(good + bad + neutral),
-        good: Some(good),
-        bad: Some(bad),
-        neutral: Some(neutral),
-        tone_rule: Some(stock_analysis::news_tone::RULE_CODE),
-    };
-    stored.insert(as_of - 40, toned(1, 0, 0));
-    stored.insert(as_of - 3, toned(0, 2, 0));
-    stored.insert(
-        as_of - 2,
-        StoredNewsDay {
-            items: Some(5),
-            ..StoredNewsDay::default()
-        },
-    );
-    let own = TickerNews {
-        reads: Vec::new(),
-        published: vec![as_of - 3, as_of - 2, as_of - 2, as_of - 1, as_of - 30],
-        tones: vec![Tone::Good, Tone::Bad, Tone::Neutral, Tone::Good, Tone::Bad],
-    };
-    let covered: BTreeSet<i32> = ((as_of - 45)..as_of).collect();
-    let (counts, tones, write) = si::kr_news_days(&stored, &own, &covered, as_of);
-    // Stored as stored (the held item of as_of − 3 does not change it).
-    assert_eq!(counts.get(&(as_of - 3)), Some(&2));
-    assert_eq!(
-        tones.get(&(as_of - 3)),
-        Some(&Some(ToneCounts {
-            good: 0,
-            bad: 2,
-            neutral: 0
-        }))
-    );
-    // Stored without a tone: the items stand, the tone comes from the held items.
-    assert_eq!(counts.get(&(as_of - 2)), Some(&5));
-    assert_eq!(
-        tones.get(&(as_of - 2)),
-        Some(&Some(ToneCounts {
-            good: 0,
-            bad: 1,
-            neutral: 1
-        }))
-    );
-    // Nothing stored: counted and toned.
-    assert_eq!(counts.get(&(as_of - 1)), Some(&1));
-    // Beyond the 20 held days: not counted afresh (as_of − 30's item), the stored day stands.
-    assert_eq!(counts.get(&(as_of - 30)), None);
-    assert_eq!(counts.get(&(as_of - 40)), Some(&1));
-    assert_eq!(
-        write,
-        vec![
-            (as_of - 19, Some(0), ToneCounts::default()),
-            (as_of - 18, Some(0), ToneCounts::default()),
-            (as_of - 17, Some(0), ToneCounts::default()),
-            (as_of - 16, Some(0), ToneCounts::default()),
-            (as_of - 15, Some(0), ToneCounts::default()),
-            (as_of - 14, Some(0), ToneCounts::default()),
-            (as_of - 13, Some(0), ToneCounts::default()),
-            (as_of - 12, Some(0), ToneCounts::default()),
-            (as_of - 11, Some(0), ToneCounts::default()),
-            (as_of - 10, Some(0), ToneCounts::default()),
-            (as_of - 9, Some(0), ToneCounts::default()),
-            (as_of - 8, Some(0), ToneCounts::default()),
-            (as_of - 7, Some(0), ToneCounts::default()),
-            (as_of - 6, Some(0), ToneCounts::default()),
-            (as_of - 5, Some(0), ToneCounts::default()),
-            (as_of - 4, Some(0), ToneCounts::default()),
-            (
-                as_of - 2,
-                None,
-                ToneCounts {
-                    good: 0,
-                    bad: 1,
-                    neutral: 1
-                }
-            ),
-            (
-                as_of - 1,
-                Some(1),
-                ToneCounts {
-                    good: 1,
-                    bad: 0,
-                    neutral: 0
-                }
-            ),
-        ]
-    );
-}
-
-/// After three weeks without a run (the stored days end 22 days back), the held items no longer
-/// hold whole the day the prune began to delete — the pass and the prune judge a day ahead, so
-/// items published 20 days back are going, some gone: that day and the ones before are not counted
-/// from what is left (the windows name the hole, `READ_GAP`, never a short count); the 20 days
-/// [`stock_analysis::screen_sources::NAVER_ITEM_DAYS`] keeps whole are.
-#[test]
-fn kr_news_days_after_a_three_week_stop_count_only_the_whole_days() {
-    use std::collections::BTreeSet;
-
-    use stock_analysis::news_tone::Tone;
-    use stock_analysis::screen_sources::{NAVER_ITEM_DAYS, StoredNewsDay, TickerNews};
+    use stock_analysis::screen_sources::{NAVER_ITEM_DAYS, TickerNews};
+    use stock_analysis::story_inputs::{NEWS_BASE_DAYS, NEWS_RECENT_DAYS};
 
     assert_eq!(NAVER_ITEM_DAYS, 20, "21 days less the daily job's interval");
+    assert_eq!(
+        NEWS_BASE_DAYS, 15,
+        "inside the held days with a read a day old"
+    );
     let as_of = 20_000;
-    let stored: BTreeMap<i32, StoredNewsDay> = ((as_of - 90)..=(as_of - 22))
-        .map(|d| {
-            (
-                d,
-                StoredNewsDay {
-                    items: Some(1),
-                    good: Some(0),
-                    bad: Some(0),
-                    neutral: Some(1),
-                    tone_rule: Some(stock_analysis::news_tone::RULE_CODE),
-                },
-            )
-        })
-        .collect();
-    // What the prune left: one of as_of − 20's three items (the others published earlier that
-    // day are gone), and two items a day since.
+    assert_eq!(si::kr_floor(as_of), as_of - 19);
+    // The oldest day either window reads, the newest read a day old: inside the held days.
+    assert!((as_of - 1) - NEWS_RECENT_DAYS - NEWS_BASE_DAYS >= si::kr_floor(as_of));
+    // What a prune left of as_of − 20 (one of its items) and two items a day since.
     let mut published = vec![as_of - 20];
+    let mut tones = vec![Tone::Bad];
     for d in (as_of - 19)..as_of {
         published.extend([d, d]);
+        tones.extend([Tone::Good, Tone::Neutral]);
     }
-    let tones = vec![Tone::Neutral; published.len()];
     let own = TickerNews {
         reads: Vec::new(),
         published,
         tones,
     };
     let covered: BTreeSet<i32> = ((as_of - 63)..as_of).collect();
-    let (counts, _, write) = si::kr_news_days(&stored, &own, &covered, as_of);
-    assert_eq!(
-        counts.get(&(as_of - 22)),
-        Some(&1),
-        "stored before the stop"
-    );
-    assert_eq!(
-        counts.get(&(as_of - 21)),
-        None,
-        "never stored, its items gone"
-    );
+    let (counts, by_tone) = si::news_days(&own, &covered, Some(si::kr_floor(as_of)));
+    assert_eq!(counts.keys().next().copied(), Some(as_of - 19));
     assert_eq!(
         counts.get(&(as_of - 20)),
         None,
-        "partly deleted: not counted from what is left"
+        "partly deleted: not counted"
     );
     assert_eq!(counts.get(&(as_of - 19)), Some(&2));
-    assert_eq!(counts.get(&(as_of - 1)), Some(&2));
-    let written: Vec<i32> = write.iter().map(|(d, _, _)| *d).collect();
-    assert_eq!(written, ((as_of - 19)..as_of).collect::<Vec<_>>());
+    assert_eq!(counts.len(), 19);
+    assert_eq!(
+        by_tone.get(&(as_of - 1)),
+        Some(&Some(ToneCounts {
+            good: 1,
+            bad: 0,
+            neutral: 1
+        }))
+    );
+    // A covered day without an item is a known 0.
+    let sparse = TickerNews {
+        reads: Vec::new(),
+        published: vec![as_of - 2],
+        tones: vec![Tone::Good],
+    };
+    let (counts, _) = si::news_days(&sparse, &covered, Some(si::kr_floor(as_of)));
+    assert_eq!(counts.get(&(as_of - 5)), Some(&0));
+    // US: no floor — every covered day.
+    let (counts, _) = si::news_days(&own, &covered, None);
+    assert_eq!(counts.keys().next().copied(), Some(as_of - 63));
+    assert_eq!(counts.get(&(as_of - 20)), Some(&1));
 }
