@@ -90,8 +90,9 @@
 //!   mixed-basis series) — weighted by the KRX daily market cap of the as-of
 //!   session, else the value master's.
 //! * **US** (`us_scan` + `build_us_sector_members`): the members passing the
-//!   liquidity panel above, their own 21-bar return, the NASDAQ screener's
-//!   sector and cap.
+//!   liquidity panel above, their own 21-bar return, the sector and cap of
+//!   [`US_SECTOR_SOURCE`] / [`US_CAP_SOURCE`] (the NASDAQ screener's until the
+//!   T4.12 switch).
 //!
 //! Without a knowable membership snapshot, or without any cap snapshot, the
 //! map is not built (`SectorReading::NoMap`, undecided). Recomputed with the
@@ -136,7 +137,7 @@ use stock_strategy::runner_facts::{SectionBasis, WHY_SECTOR_BELOW_FLOOR};
 use super::bars::BarStore;
 use super::daily_values::{DailyValueBook, filled};
 use super::derive_basis::{BasisSeries, PriceBasisBook};
-use super::derive_reference::{ReferenceBook, ReferenceSource};
+use super::derive_reference::{ReferenceBook, ReferenceSource, US_CAP_SOURCE, US_SECTOR_SOURCE};
 
 /// `history_lookback_days` of the legacy daily history (`live_providers.py`).
 pub const ENGINE_HISTORY_DAYS: i64 = 450;
@@ -355,12 +356,13 @@ fn context(market: MarketId, last: &Bar, market_cap: Option<f64>) -> ScreenConte
     }
 }
 
-/// The sources of `market`'s membership and cap snapshots.
+/// The sources of `market`'s membership and cap snapshots (US: the T4.12
+/// switch's [`US_SECTOR_SOURCE`] / [`US_CAP_SOURCE`]).
 const fn membership_source(market: MarketId) -> ReferenceSource {
     if matches!(market, MarketId::Kr) {
         ReferenceSource::KisSectorMaster
     } else {
-        ReferenceSource::NasdaqScreener
+        US_SECTOR_SOURCE
     }
 }
 
@@ -368,7 +370,7 @@ const fn cap_source(market: MarketId) -> ReferenceSource {
     if matches!(market, MarketId::Kr) {
         ReferenceSource::KisValueMaster
     } else {
-        ReferenceSource::NasdaqScreener
+        US_CAP_SOURCE
     }
 }
 
@@ -1202,7 +1204,7 @@ fn sector_section(
             refs.snapshot(ReferenceSource::KisValueMaster, now_ns),
         )
     } else {
-        (None, refs.snapshot(ReferenceSource::NasdaqScreener, now_ns))
+        (None, refs.snapshot(US_CAP_SOURCE, now_ns))
     };
     let official_known = official.is_some_and(|source| {
         recents

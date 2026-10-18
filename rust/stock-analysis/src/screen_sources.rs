@@ -651,11 +651,12 @@ pub fn shares_source(market: MarketId) -> &'static str {
     }
 }
 
-/// The name source of `market`.
-pub fn name_source(market: MarketId) -> &'static str {
+/// The name sources of `market` (US: the listing master's rows, whichever master was staged —
+/// [`crate::compute::US_MASTER_SOURCES`], T4.12).
+pub fn name_sources(market: MarketId) -> &'static [&'static str] {
     match market {
-        MarketId::Kr => "krx_openapi_daily",
-        MarketId::Us => "nasdaq_symbol_directory",
+        MarketId::Kr => &["krx_openapi_daily"],
+        MarketId::Us => crate::compute::US_MASTER_SOURCES,
     }
 }
 
@@ -717,7 +718,7 @@ pub fn read_reference(
                 .or_default()
                 .push((row.as_of_date, shares));
         }
-        if row.source_id == name_source(market)
+        if name_sources(market).contains(&row.source_id.as_str())
             && let Some(name) = row.text("name")
             && named
                 .get(&row.instrument_id)

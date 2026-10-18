@@ -27,6 +27,13 @@
 //! | KR market cap (pool floor, `MCAP_CAP` gate) | `kis_value_master` `market_cap` | `fetch_kis_universe_rows` (`market_cap_100m × 1e8`) |
 //! | KR sector RS weight | `krx_openapi_daily` `market_cap` on the anchor session, else the value master's | `_sector_rs_cap_lookup` |
 //! | US sector, market cap | `nasdaq_screener` `sector`, `market_cap` | `build_us_sector_members` |
+//! | US sector (after the T4.12 switch) | `sec_sic_sector` `sector` (SEC SIC × the declared table) | — |
+//! | US market cap (after the T4.12 switch) | `sec_shares_kis_close` `market_cap` (SEC count × KIS close) | — |
+//!
+//! Which US source is read is [`US_SECTOR_SOURCE`] / [`US_CAP_SOURCE`]: the
+//! screener until the install step that follows a clean
+//! `scripts/ops/us_reference_parity.py --gate` (the screener's terms forbid
+//! automated capture).
 //!
 //! # What is knowable at an instant (PIT)
 //!
@@ -77,15 +84,36 @@ pub enum ReferenceSource {
     KisValueMaster,
     KrxOpenapiDaily,
     NasdaqScreener,
+    /// The US sector from the filer's SEC SIC code (T4.12, `us_open_reference`:
+    /// `sec_filers.v1` × `config/us_sic_sector.v1.json`), the atlas label in
+    /// `sector`.
+    SecSicSector,
+    /// The US market cap = the SEC share count × the listing's KIS close of the
+    /// row's as-of session (T4.12, `us_open_reference`).
+    SecSharesKisClose,
 }
+
+/// The source of the US sector the runner reads — the §3-3 grade's sector
+/// axis and its cross-section, the regime basis. The NASDAQ screener's terms
+/// forbid automated capture (`docs/research/2026-10-18-source-terms-addendum.md`
+/// C6); its replacement is [`ReferenceSource::SecSicSector`], switched by the
+/// install step after `scripts/ops/us_reference_parity.py --gate` (T4.12).
+pub const US_SECTOR_SOURCE: ReferenceSource = ReferenceSource::NasdaqScreener;
+/// The source of the US market cap the runner reads — the grade's cap axis
+/// and sector weights, the universe gate's floor (`us_universe_gate::us_cap`)
+/// and the monthly universe build; [`ReferenceSource::SecSharesKisClose`]
+/// after the same switch.
+pub const US_CAP_SOURCE: ReferenceSource = ReferenceSource::NasdaqScreener;
 
 impl ReferenceSource {
     /// Every source, in a fixed order.
-    pub const ALL: [ReferenceSource; 4] = [
+    pub const ALL: [ReferenceSource; 6] = [
         ReferenceSource::KisSectorMaster,
         ReferenceSource::KisValueMaster,
         ReferenceSource::KrxOpenapiDaily,
         ReferenceSource::NasdaqScreener,
+        ReferenceSource::SecSicSector,
+        ReferenceSource::SecSharesKisClose,
     ];
 
     /// The `source_id` the lake rows carry.
@@ -95,13 +123,17 @@ impl ReferenceSource {
             ReferenceSource::KisValueMaster => "kis_value_master",
             ReferenceSource::KrxOpenapiDaily => "krx_openapi_daily",
             ReferenceSource::NasdaqScreener => "nasdaq_screener",
+            ReferenceSource::SecSicSector => "sec_sic_sector",
+            ReferenceSource::SecSharesKisClose => "sec_shares_kis_close",
         }
     }
 
     /// The market whose rows the source states.
     pub const fn market(self) -> MarketId {
         match self {
-            ReferenceSource::NasdaqScreener => MarketId::Us,
+            ReferenceSource::NasdaqScreener
+            | ReferenceSource::SecSicSector
+            | ReferenceSource::SecSharesKisClose => MarketId::Us,
             _ => MarketId::Kr,
         }
     }
@@ -306,7 +338,9 @@ impl ReferenceBook {
                     continue;
                 }
                 let sector = match source {
-                    ReferenceSource::KisSectorMaster | ReferenceSource::NasdaqScreener => row
+                    ReferenceSource::KisSectorMaster
+                    | ReferenceSource::NasdaqScreener
+                    | ReferenceSource::SecSicSector => row
                         .text("sector")
                         .map(str::trim)
                         .filter(|text| !text.is_empty())
@@ -322,7 +356,7 @@ impl ReferenceBook {
                     _ => None,
                 };
                 let market_cap = match source {
-                    ReferenceSource::KisSectorMaster => None,
+                    ReferenceSource::KisSectorMaster | ReferenceSource::SecSicSector => None,
                     _ => row
                         .number("market_cap")
                         .filter(|cap| cap.is_finite() && *cap > 0.0),
