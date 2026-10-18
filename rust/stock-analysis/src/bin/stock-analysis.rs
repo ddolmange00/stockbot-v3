@@ -3231,12 +3231,13 @@ fn prune_news(args: &Args) -> Result<(), (u8, String)> {
     let collected: usize = report.collected.iter().map(|(_, g)| g.len()).sum();
     let kept: usize = report.kept_for_readers.iter().map(|(_, g)| g.len()).sum();
     log(&format!(
-        "prune-news KR: {} partitions, {} items past {} days, {} to rewrite ({written} written), \
-         {} retired under the terms, {collected} generations collected, {kept} left in the reader \
-         grace (a commit during the wait), {} gc errors",
+        "prune-news KR: {} partitions, {} items past {} days, {} reads blanked, {} to rewrite \
+         ({written} written), {} retired under the terms, {collected} generations collected, \
+         {kept} left in the reader grace (a commit during the wait), {} gc errors",
         report.partitions,
         report.expired,
         stock_analysis::company_news::KR_KEEP_DAYS,
+        report.reads_blanked,
         report.rewritten.len(),
         report.retired.len(),
         report.gc_errors.len(),
@@ -3257,6 +3258,7 @@ fn prune_news(args: &Args) -> Result<(), (u8, String)> {
     if let Some(path) = &args.json_out {
         let doc = serde_json::json!({
             "mode": args.mode, "partitions": report.partitions, "expired": report.expired,
+            "reads_blanked": report.reads_blanked,
             "rewritten": report.rewritten, "retired": report.retired, "written": written,
             "collected_at_ns": report.collected_at_ns, "collected": report.collected,
             "kept_for_readers": report.kept_for_readers, "gc_errors": report.gc_errors,
