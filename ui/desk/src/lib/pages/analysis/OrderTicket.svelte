@@ -914,12 +914,20 @@
           <!-- 위험 줄 — 서버 risk(모든 수량 기준, 손실에 매수 · 매도 수수료 포함). 화면은 손실을 계산하지 않는다. -->
           <div class="rbox" class:stale={!fresh} aria-label="손절까지 손실">
             {#if rk}
-              <p class="pr" class:warn={rk.stale} title={rk.formula}>
-                <span>손절 {rk.stop ? decimalText(trimDecimal(rk.stop.price)) : '—'}까지 손실</span><b>{rk.loss_at_stop ? `${moneyText(trimDecimal(rk.loss_at_stop), rk.currency)}${rk.loss_at_stop_nav_bp !== null ? ` · NAV ${bpText(rk.loss_at_stop_nav_bp)}` : ''}${rk.loss_at_stop_r ? ` · ${rk.loss_at_stop_r}R` : ''}` : reasonText(rk.loss_at_stop_blank_reason)}</b>
+              <!-- 정민님 10-18 ③: 한 숫자 = 손절 나갔을 때 시드(NAV) 대비 % — 신규 = 이 주문, 추가 = 추가 뒤 로트 전체(서버 loss_at_stop_nav_bp, 부호 있음). -->
+              <p class="pr head" class:warn={rk.stale} title={rk.formula}>
+                <span>손절 나가면 시드 대비{rk.scope ? `(${say('orderRiskScope', rk.scope, rk.scope)})` : ''}</span><b class:gain={(rk.loss_at_stop_nav_bp ?? 0) < 0}>{rk.loss_at_stop_nav_bp !== null ? bpText(rk.loss_at_stop_nav_bp) : reasonText(rk.loss_at_stop_blank_reason)}</b>
+              </p>
+              {#if (rk.loss_at_stop_nav_bp ?? 0) < 0}<p class="sub">손절이 로트 손익분기 위 — 손절에 나가도 이익(고정된 이익)</p>{/if}
+              <p class="sub">
+                손절 {rk.stop ? decimalText(trimDecimal(rk.stop.price)) : '—'}까지 손실 {rk.loss_at_stop ? `${moneyText(trimDecimal(rk.loss_at_stop), rk.currency)}${rk.loss_at_stop_r ? ` · ${rk.loss_at_stop_r}R` : ''}` : reasonText(rk.loss_at_stop_blank_reason)}
               </p>
               <p class="sub">
-                {rk.stop ? say('orderStopSource', rk.stop.source, rk.stop.source) : reasonText(rk.stop_blank_reason)}{rk.qty ? ` · ${decimalText(rk.qty)}주(${say('orderQtySource', rk.qty_source, rk.qty_source ?? '')})` : ''}{rk.fees && rk.fee_in_loss ? ` · 수수료 · 세금 매수 ${moneyText(trimDecimal(rk.fees.entry), rk.currency)} · 매도 ${moneyText(trimDecimal(rk.fees.exit), rk.currency)} 포함` : ''}{!rk.fee_in_loss ? ' · 손실에 수수료 · 세금 미포함' : ''}
+                {rk.stop ? say('orderStopSource', rk.stop.source, rk.stop.source) : reasonText(rk.stop_blank_reason)}{#if rk.scope === 'LOT_AFTER_ADD' && rk.lot}{` · ${rk.lot.qty_after ? `${decimalText(rk.lot.qty_after)}주` : reasonText(rk.lot.qty_after_blank_reason)}(보유 ${decimalText(rk.lot.held_qty)} + 추가 ${rk.lot.add_qty ? decimalText(rk.lot.add_qty) : '—'})`}{:else}{rk.qty ? ` · ${decimalText(rk.qty)}주(${say('orderQtySource', rk.qty_source, rk.qty_source ?? '')})` : ''}{/if}{rk.fees && rk.fee_in_loss ? ` · 수수료 · 세금 매수 ${moneyText(trimDecimal(rk.fees.entry), rk.currency)} · 매도 ${moneyText(trimDecimal(rk.fees.exit), rk.currency)} 포함` : ''}{!rk.fee_in_loss ? ' · 손실에 수수료 · 세금 미포함' : ''}
               </p>
+              {#if rk.scope === 'LOT_AFTER_ADD' && rk.lot}
+                <p class="sub">보유분 평단 {decimalText(trimDecimal(rk.lot.held_avg_price))} · 원가 {moneyText(trimDecimal(rk.lot.held_cost), rk.currency)} · 남은 진입 수수료 {rk.lot.held_entry_fee ? moneyText(trimDecimal(rk.lot.held_entry_fee), rk.currency) : reasonText(rk.lot.held_entry_fee_blank_reason)}</p>
+              {/if}
               {#if rk.loss_at_stop && rk.loss_at_stop_r === null && rk.loss_at_stop_r_blank_reason}<p class="sub">R — {reasonText(rk.loss_at_stop_r_blank_reason)}</p>{/if}
               {#if rk.stale}<p class="sub warn">NAV 가 지난 값 — {rk.stale_cause?.text ?? say('orderRefusal', 'NAV_STALE', 'NAV_STALE')}</p>{/if}
             {:else}
@@ -1438,6 +1446,17 @@
     font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
     text-align: right;
+  }
+
+  /* 손절 나가면 시드 대비 % — 주문 창의 한 숫자(정민님 10-18 ③), 다른 줄보다 크게. 음수(이익 고정)는 이익 색. */
+  .pr.head b {
+    font-size: 1.15em;
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .pr.head b.gain {
+    color: var(--ok);
   }
 
   /* 서버 문장 칸 — 숫자 글꼴이 아니라 본문 글꼴, 왼쪽 정렬. */

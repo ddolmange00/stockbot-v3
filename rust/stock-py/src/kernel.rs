@@ -59,6 +59,7 @@ use stock_data::structure::volume_profile::{
     VpParams, VpSource, profile_levels, session_profile as kernel_session_profile,
 };
 use stock_data::tick;
+use stock_data::volume_delta::{Delta, VOLUME_DELTA_RULE};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, MAX_SCALE, Price, RoundMode};
@@ -1408,8 +1409,68 @@ fn volume_profile_session(
     Ok(d.into_any().unbind())
 }
 
+/// One span's `{buy, sell, other, path_high, path_low, units}` (`stock_data::volume_delta::Delta`).
+fn delta_dict(py: Python<'_>, delta: &Delta) -> PyResult<Py<PyAny>> {
+    let d = PyDict::new(py);
+    d.set_item("buy", delta.buy)?;
+    d.set_item("sell", delta.sell)?;
+    d.set_item("other", delta.other)?;
+    d.set_item("path_high", delta.path_high)?;
+    d.set_item("path_low", delta.path_low)?;
+    d.set_item("units", delta.units)?;
+    Ok(d.into_any().unbind())
+}
+
+/// `stock_data::volume_delta::Delta::approximate` — one session's approximate volume delta: each
+/// regular-session bar (oldest first; `opens`·`closes` raw at one scale) signed by its polarity
+/// (TradingView's Up/Down Volume, the previous bar of the same session for a bar that closes at its
+/// open; the session's first such bar is `other`). The `session_deltas.v1` `APPROX_BARS` row's span.
+/// Columns, not a dict per bar.
+#[pyfunction]
+#[pyo3(signature = (opens, closes, volumes))]
+fn volume_delta_bars(
+    py: Python<'_>,
+    opens: Vec<i64>,
+    closes: Vec<i64>,
+    volumes: Vec<i64>,
+) -> PyResult<Py<PyAny>> {
+    let delta = Delta::approximate(&opens, &closes, &volumes).map_err(err)?;
+    delta_dict(py, &delta)
+}
+
+/// `stock_data::volume_delta::Delta::push` over one session's seconds, in time order — the measured
+/// volume delta of the `trade_flow.v1` rows (`buys[i]`·`sells[i]`·`others[i]` = second `i`'s
+/// buy-initiated, sell-initiated and no-side volume). The `session_deltas.v1` `MEASURED_FLOW` row's
+/// span.
+#[pyfunction]
+#[pyo3(signature = (buys, sells, others))]
+fn volume_delta_seconds(
+    py: Python<'_>,
+    buys: Vec<i64>,
+    sells: Vec<i64>,
+    others: Vec<i64>,
+) -> PyResult<Py<PyAny>> {
+    if sells.len() != buys.len() || others.len() != buys.len() {
+        return Err(PyValueError::new_err(format!(
+            "buys·sells·others 의 길이가 같아야 한다 ({}·{}·{})",
+            buys.len(),
+            sells.len(),
+            others.len()
+        )));
+    }
+    let mut delta = Delta::default();
+    for ((&buy, &sell), &other) in buys.iter().zip(&sells).zip(&others) {
+        delta.push(buy, sell, other).map_err(err)?;
+    }
+    delta_dict(py, &delta)
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(volume_profile_session, m)?)?;
+    m.add_function(wrap_pyfunction!(volume_delta_bars, m)?)?;
+    m.add_function(wrap_pyfunction!(volume_delta_seconds, m)?)?;
+    // The rule the two above compute by — the `session_deltas.v1` row's `rule`.
+    m.add("VOLUME_DELTA_RULE", VOLUME_DELTA_RULE)?;
     m.add_function(wrap_pyfunction!(calendar_session_hours, m)?)?;
     m.add_function(wrap_pyfunction!(calendar_session_hours_many, m)?)?;
     m.add_function(wrap_pyfunction!(atr, m)?)?;

@@ -15,6 +15,7 @@
 //! |---|---|
 //! | [`session`] | which session a minute is (`DAY`/`PRE`/`REGULAR`/`AFTER`) and which venue feeds it |
 //! | [`demand`] | `ui_demand.v1`: what the desk asks for, as a lease |
+//! | [`interest`] | `desk_interest_copy.v1`: the owner's interest list as the desk copies it for the investor poll (no lease) |
 //! | [`fetch`] | the KIS calls and what their answers state |
 //! | [`store`] | `live_view.v2`: the cache the desk reads |
 //! | [`watch`] | when each call is made |
@@ -32,6 +33,7 @@
 
 pub mod demand;
 pub mod fetch;
+pub mod interest;
 pub mod session;
 pub mod store;
 pub mod sweep;

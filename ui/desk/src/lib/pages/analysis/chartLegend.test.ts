@@ -42,6 +42,25 @@ describe('차트 범례', () => {
     if (z.supports[0]) expect(row.values.some((x) => x.text.startsWith('지지 '))).toBe(true);
   });
 
+  it('세션 VWAP · 앵커드 VWAP 은 그 봉의 서버 값, 고른 봉 앵커는 굵게 — CVD 는 가격 범례에 줄이 없다(아래 칸 이름표)', () => {
+    if (!ov) return;
+    const n = ov.ma[0]?.values.length ?? 0;
+    const line = Array.from({ length: n }, (_, i) => 100 + i);
+    const withV = {
+      ...ov,
+      vwap: { rule_version: 'v', source: 'HLC3', resolution: 'M1', session: { values: line, upper_1: line, lower_1: line, upper_2: line, lower_2: line }, session_blank_reason: null, sessions: [] },
+      avwap: [
+        { anchor_kind: 'PICKED' as const, anchor_at: '2026-10-01', anchor_at_blank_reason: null, anchor_ts: 1, runner_label: null, basis: 'D1_PROXY', source: 'HL2_SPREAD', series: line, series_blank_reason: null, last: line.at(-1) ?? null, bars: n },
+        { anchor_kind: 'EARNINGS' as const, anchor_at: null, anchor_at_blank_reason: '원천 없음', anchor_ts: null, runner_label: null, basis: 'D1_PROXY', source: 'HL2_SPREAD', series: null, series_blank_reason: '원천 없음', last: null, bars: null },
+      ],
+    };
+    const [vwap] = legendRows(withV, { vwap: true }, 0);
+    expect(vwap.values[0].text).toBe('100');
+    const [avwap] = legendRows(withV, { avwap: true }, 0);
+    expect(avwap.values).toEqual([{ text: '고른 봉 2026-10-01 100', strong: true }]);
+    expect(legendRows(withV, { cvd: true }, 0)).toEqual([]);
+  });
+
   it('겹침 값이 없으면 줄을 만들지 않는다(사유는 지표 창)', () => {
     expect(legendRows(null, all, null)).toEqual([]);
   });

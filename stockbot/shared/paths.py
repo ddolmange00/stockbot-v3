@@ -242,7 +242,6 @@ __all__ = [
     "us_core_book_path",
     "us_core_fills_path",
     "us_core_status_path",
-    "us_index_history_cache_path",
     "us_intraday_evidence_log_path",
     "us_sec_facts_dir",
     "us_sec_facts_path",
@@ -1607,21 +1606,6 @@ def us_universe_master_cache_path(state_dir: str | Path | None = None) -> Path:
     """
     root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
     return root / US_UNIVERSE_MASTER_FILENAME
-
-
-def us_index_history_cache_path(
-    symbol: str = "SPY", state_dir: str | Path | None = None
-) -> Path:
-    """미장 벤치마크 지수(대용 ETF) 일봉 history 캐시 경로 — 베타·잔차변동성의 회귀 대상.
-
-    :func:`index_history_cache_path`(국장 보드별 지수) 의 미장 대응이며 **envelope 스키마도
-    같다**(``version``/``idx_name``/``bars``/``provenance`` — codec SSOT =
-    ``trade.observe.market_context.krx_index_history``). 파일명을 ``us_`` 로 접두하는 이유는
-    보드명(kospi/kosdaq)과 심볼(spy)이 같은 이름공간에 섞이면 "market" 인자에 심볼을 넣는
-    호출이 생기기 때문이다 — 두 계열을 파일명에서부터 분리한다. ``state_dir`` 미지정 시 기본.
-    """
-    root = Path(state_dir) if state_dir is not None else Path(DATA_STATE_DIR)
-    return root / f"us_{symbol.lower()}_index_history.json"
 
 
 def us_cik_map_cache_path(state_dir: str | Path | None = None) -> Path:

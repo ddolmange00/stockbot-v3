@@ -55,11 +55,18 @@ At most ``--limit`` analyses run per call.
   10-K, the filing documents and Schedule 13D/G the assembler reads — ``--filings-bin``, the
   ``--env-file`` the job got for ``SEC_USER_AGENT``); then ``company-us --mode commit --json
   <state>/company_analysis/us_batch.receipt.json``, after the fetch, so its cutoff (``now``) sees
-  what was just fetched. Each job closes from its receipt row: stored (``added`` · ``unchanged``) →
-  SUCCEEDED with the document's ``analysis_id`` / ``revision`` / ``evidence_set_id``; any other
-  answer (not stored while a section is not assembled, refused by the store, an assembly error,
-  no row, no receipt) → FAILED with that answer. A pre-fetch that could not run is logged and the
-  batch still assembles from what the lakes hold (each section names what it lacks); the exit is 2.
+  what was just fetched. The receipt is JSON lines written as the batch goes (a row per ticker
+  after its store answered, a ``done`` line last — ``company_us/receipt.rs``). Each job closes from
+  its row: stored (``added`` · ``unchanged``) → SUCCEEDED with the document's ``analysis_id`` /
+  ``revision`` / ``evidence_set_id``; any other answer (not stored while a section is not
+  assembled, refused by the store, an assembly error, a finished receipt without its row) → FAILED
+  with that answer. A receipt without its ``done`` line (the assembler timed out or stopped): the
+  rows written stand, a job without a row → FAILED ``ANALYSIS_FAILED: company-us 시간 초과/중단(<exit>)``
+  — *interrupted*, not today's answer: the next run of the day asks for that name again (first,
+  under the next attempt id ``data-analyze-us-<S>-a<n>-<yyyymmdd>``, at most
+  :data:`MAX_ATTEMPTS_PER_DAY` a name a day, each attempt counted in the daily budget). A pre-fetch
+  that could not run is logged and the batch still assembles from what the lakes hold (each
+  section names what it lacks); the exit is 2.
 
 The surface projection of the job states is left to ``surface_refresh``.
 
@@ -123,6 +130,12 @@ US_ASSEMBLE_TIMEOUT_SECONDS = 1800
 PREFETCH_OK = frozenset({0, 3})
 #: The receipt words of a stored US document (``stock-analysis company-us --json`` ``written``).
 STORED = frozenset({"added", "unchanged"})
+#: The job detail of a name the assembler did not answer before it was cut off (module doc).
+INTERRUPTED = "ANALYSIS_FAILED: company-us 시간 초과/중단("
+#: Attempts a name gets per market trading date while its batch is cut off (the first id is the
+#: day's, then ``-a2``, ``-a3``): a name the assembler cannot get past does not hold every run of
+#: the day.
+MAX_ATTEMPTS_PER_DAY = 3
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -224,9 +237,45 @@ def load_analyze_stock():
     return module
 
 
-def request_id_for(market: str, symbol: str, trading_date: str) -> str:
+def request_id_for(market: str, symbol: str, trading_date: str, attempt: int = 1) -> str:
+    """The day's request id of ``symbol`` — attempt 2+ (after an interrupted one) adds ``-a<n>``
+    before the date, so the day's budget count (``refresh_runs_today``) still sees it."""
     safe = re.sub(r"[^A-Za-z0-9_-]", "_", symbol)
-    return f"data-analyze-{market.lower()}-{safe}-{trading_date.replace('-', '')}"[:128]
+    tag = f"-a{attempt}" if attempt > 1 else ""
+    return f"data-analyze-{market.lower()}-{safe}{tag}-{trading_date.replace('-', '')}"[:128]
+
+
+def is_interrupted(job) -> bool:
+    """FAILED because its batch was cut off before the assembler answered it (:data:`INTERRUPTED`)."""
+    from stockbot.analysis.analyze_symbol_jobs import AnalyzeSymbolJobStatus
+
+    return job.status is AnalyzeSymbolJobStatus.FAILED and (job.detail or "").startswith(INTERRUPTED)
+
+
+def todays_request(store, market: str, symbol: str, trading_date: str):
+    """``(request_id, job or None)`` of ``symbol``'s current attempt today: the day's id, or past each
+    interrupted attempt the next one, at most :data:`MAX_ATTEMPTS_PER_DAY` (the last is final)."""
+    for attempt in range(1, MAX_ATTEMPTS_PER_DAY + 1):
+        request_id = request_id_for(market, symbol, trading_date, attempt)
+        job = store.load(request_id)
+        if job is None or not is_interrupted(job) or attempt == MAX_ATTEMPTS_PER_DAY:
+            return request_id, job
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def interrupted_today(jobs, market: str, trading_date: str) -> list[str]:
+    """Symbols of ``market`` whose job (any actor) was interrupted on ``trading_date`` (its market
+    trading date of completion), in completion order — the next run asks for them first."""
+    from stockbot.shared.utils.time_utils import market_trading_date
+
+    found: list[tuple[str, str]] = []
+    for job in jobs:
+        if job.market != market or not is_interrupted(job):
+            continue
+        done = _parse_iso(job.completed_at)
+        if done is not None and market_trading_date(market, done) == trading_date:
+            found.append((job.completed_at or "", job.symbol))
+    return list(dict.fromkeys(symbol for _done, symbol in sorted(found)))
 
 
 def _parse_iso(value: object) -> datetime | None:
@@ -419,13 +468,15 @@ Assemble = Callable[[Path, Path], int]
 
 
 class UsBatch(NamedTuple):
-    """One US batch's answer: jobs closed SUCCEEDED / FAILED, and the two steps' exits
-    (``None`` = not run: nothing to assemble)."""
+    """One US batch's answer: jobs closed SUCCEEDED / FAILED (``interrupted`` of the failed: no row
+    in a receipt cut off — asked for again the same day), and the two steps' exits (``None`` = not
+    run: nothing to assemble)."""
 
     succeeded: int
     failed: int
     prefetch_exit: int | None
     assemble_exit: int | None
+    interrupted: int = 0
 
     @property
     def prefetch_failed(self) -> bool:
@@ -482,18 +533,55 @@ def us_assemble_command(
     ]
 
 
-def read_us_receipt(path: Path) -> tuple[dict[str, dict[str, Any]], str | None]:
-    """The rows of a ``company-us --json`` receipt by symbol, or why there are none."""
+class UsReceipt(NamedTuple):
+    """A ``company-us --json`` receipt as read: the rows by symbol, whether its ``done`` line was
+    written (every ticker answered), and what could not be read (``None`` = nothing)."""
+
+    rows: dict[str, dict[str, Any]]
+    done: bool
+    note: str | None = None
+
+
+def read_us_receipt(path: Path) -> UsReceipt:
+    """The JSON lines of a ``company-us --json`` receipt (``company_us/receipt.rs``). A line that does
+    not parse (the last one, cut by a kill) is skipped and counted; no file = no rows, not done."""
     try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return {}, "wrote no receipt"
-    except (OSError, ValueError) as exc:
-        return {}, f"receipt unreadable ({type(exc).__name__})"
-    rows = doc.get("documents") if isinstance(doc, dict) else None
-    if not isinstance(rows, list):
-        return {}, "receipt has no documents list"
-    return {str(row.get("symbol")): row for row in rows if isinstance(row, dict)}, None
+        return UsReceipt({}, False, "wrote no receipt")
+    except OSError as exc:
+        return UsReceipt({}, False, f"receipt unreadable ({type(exc).__name__})")
+    rows: dict[str, dict[str, Any]] = {}
+    done = False
+    skipped = 0
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            skipped += 1
+            continue
+        if not isinstance(entry, dict):
+            skipped += 1
+        elif entry.get("kind") == "document":
+            rows[str(entry.get("symbol"))] = entry
+        elif entry.get("kind") == "done":
+            done = True
+    return UsReceipt(rows, done, f"{skipped} receipt lines unreadable" if skipped else None)
+
+
+def us_answer(receipt: UsReceipt, symbol: str, exit_code: int) -> tuple[dict[str, str] | None, str, bool]:
+    """``symbol``'s answer in ``receipt``: (the stored identity, "", False) · (None, why it is not
+    stored, False) for a row or a finished receipt without one · (None, ``시간 초과/중단(<exit>)``,
+    True) for a name the assembler did not reach before it was cut off (interrupted)."""
+    row = receipt.rows.get(symbol)
+    if row is not None:
+        identity, reason = us_outcome(row)
+        return identity, reason or "", False
+    if receipt.done:
+        return None, "no receipt row", False
+    return None, f"시간 초과/중단({exit_code})", True
 
 
 def us_outcome(row: dict[str, Any] | None) -> tuple[dict[str, str] | None, str | None]:
@@ -556,19 +644,27 @@ def run_us_batch(
     if fetched not in PREFETCH_OK:
         log(f"[{JOB}] US pre-fetch did not run through (exit {fetched}) — assembling from what the lakes hold")
     assembled = assemble(symbols_file, receipt)
-    rows, why = read_us_receipt(receipt)
+    read = read_us_receipt(receipt)
+    if read.note:
+        log(f"[{JOB}] US receipt: {read.note}")
+    if not read.done:
+        log(f"[{JOB}] US receipt has no done line (exit {assembled}): {len(read.rows)} of "
+            f"{len(symbols)} names answered — the rest are asked for again today")  # fmt: skip
     snapshot = str(surface_snapshot_path(observe_dir))
+    interrupted = 0
     for job in running:
-        identity, reason = (None, f"{why} (exit {assembled})") if why else us_outcome(rows.get(job.symbol))
+        identity, reason, cut_off = us_answer(read, job.symbol, assembled)
         done = clock().isoformat()
         if identity is not None:
             store.succeed(job.request_id, completed_at=done, surface_snapshot=snapshot, **identity)
             succeeded += 1
             continue
-        store.fail(job.request_id, completed_at=done, detail=f"ANALYSIS_FAILED: company-us {reason}"[:300])
+        detail = f"ANALYSIS_FAILED: company-us {reason}"[:300]
+        store.fail(job.request_id, completed_at=done, detail=detail)
         failed += 1
+        interrupted += cut_off
         log(f"[{JOB}] {job.request_id} failed — company-us {reason}")
-    return UsBatch(succeeded, failed, fetched, assembled)
+    return UsBatch(succeeded, failed, fetched, assembled, interrupted)
 
 
 def live_us_steps(args: argparse.Namespace, *, data_root: Path, observe_dir: Path, log) -> tuple[Prefetch, Assemble]:
@@ -676,12 +772,14 @@ def main(
             if run is None:
                 return EXIT_USAGE
         store = AnalyzeSymbolJobStore(state_dir)
+        jobs = store.load_all().jobs  # one read: the pending desk requests and today's interrupted
         queue: list[str] = []
         if not args.no_drain:
             pending = sorted(
-                (job for job in store.pending() if job.market == market),
+                (job for job in jobs
+                 if job.market == market and job.status is AnalyzeSymbolJobStatus.PENDING),
                 key=lambda job: (job.requested_at, job.request_id),
-            )
+            )  # fmt: skip
             queue.extend(job.request_id for job in pending)
         trading_date = market_trading_date(market, moment)
         drained = len(queue)
@@ -707,7 +805,11 @@ def main(
             now=moment, max_age=timedelta(hours=args.max_age_hours),
             long_max_age=timedelta(hours=args.coverage_max_age_hours), normalize=normalize,
         )
-        due: list[tuple[str, str]] = [(item.symbol, f"{item.tier}/{item.reason}") for item in plan.due]
+        # A name a cut-off US batch did not answer today is asked for again first (module doc).
+        due: list[tuple[str, str]] = [
+            (symbol, "RETRY/INTERRUPTED") for symbol in interrupted_today(jobs, market, trading_date)
+        ]
+        due.extend((item.symbol, f"{item.tier}/{item.reason}") for item in plan.due)
         if args.sec_refill_before and market == "US":
             # Freshness does not matter here: a fresh analysis on Finnhub ratios is still the gap.
             due.extend(
@@ -723,8 +825,8 @@ def main(
             if symbol in seen:
                 continue
             seen.add(symbol)
-            request_id = request_id_for(market, symbol, trading_date)
-            job = store.load(request_id) or submit_analyze_symbol(
+            request_id, job = todays_request(store, market, symbol, trading_date)
+            job = job or submit_analyze_symbol(
                 state_dir,
                 symbol=symbol,
                 fallback_name=symbol,
@@ -733,7 +835,8 @@ def main(
                 request_id=request_id,
                 requested_at=moment.isoformat(),
             )
-            # Today's request already ran (SUCCEEDED, or FAILED with its reason): not again today.
+            # Today's request already ran (SUCCEEDED, or FAILED with its reason): not again today
+            # (an interrupted attempt is not an answer: todays_request gave the next one).
             # RUNNING can only be this job's own crashed run (one run per market holds the lock).
             if (
                 job.status in (AnalyzeSymbolJobStatus.PENDING, AnalyzeSymbolJobStatus.RUNNING)
@@ -749,12 +852,13 @@ def main(
         for symbol in dict.fromkeys(s for s, _ in due):
             if symbol in seen:
                 continue
-            job = store.load(request_id_for(market, symbol, trading_date))
+            _request_id, job = todays_request(store, market, symbol, trading_date)
             if job is None or job.status in (
                 AnalyzeSymbolJobStatus.PENDING, AnalyzeSymbolJobStatus.RUNNING,
             ):
                 left += 1
         refill = sum(n for why, n in picked.items() if why.startswith("SEC_REFILL"))
+        retried = picked.get("RETRY/INTERRUPTED", 0)
         fresh = sum(plan.fresh.values())
         log(
             f"[{JOB}] {market} plan "
@@ -770,10 +874,14 @@ def main(
             batch = run_us_batch(
                 queue[: args.limit], store=store, state_dir=Path(state_dir),
                 observe_dir=Path(observe_dir), prefetch=us_steps[0], assemble=us_steps[1], log=log,
+                # A given `now` is the run's time throughout (the day's interrupted names are found
+                # by their completion's trading date).
+                clock=(lambda: moment) if now is not None else (lambda: datetime.now(UTC)),
             )
             succeeded, failed = batch.succeeded, batch.failed
             prefetch_failed = batch.prefetch_failed
-            steps = f" prefetch_exit={batch.prefetch_exit} assemble_exit={batch.assemble_exit}"
+            steps = (f" retried={retried} interrupted={batch.interrupted}"
+                     f" prefetch_exit={batch.prefetch_exit} assemble_exit={batch.assemble_exit}")  # fmt: skip
         else:
             from stockbot.markets.kr.analysis.produce_kr_company_analysis import (
                 PreferredShareNotAnalyzed,

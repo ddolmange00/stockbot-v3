@@ -101,6 +101,35 @@ def test_volume_profiles(tmp_path: Path) -> None:
     ])  # fmt: skip
 
 
+def _delta(ticker: str, buy: int, sell: int, *, method: str = "APPROX_BARS", resolution: str = "M1",
+           available: int = 100, source_revision: str = "x") -> dict:
+    measured = method == "MEASURED_FLOW"
+    net = buy - sell
+    return {
+        "delta_id": "", "market": "KR", "instrument_id": ticker, "id_scheme": "TICKER",
+        "session_date": "2026-09-14", "method": method, "resolution": "S1" if measured else resolution,
+        "side_source": "CCLD_DVSN" if measured else "BAR_POLARITY", "buy_volume": buy, "sell_volume": sell,
+        "other_volume": 0, "path_high": max(net, 0), "path_low": min(net, 0), "units": 381,
+        "bars_volume": buy + sell + (50 if measured else 0), "first_unit_ns": FIRST_BAR, "last_unit_ns": LAST_BAR,
+        "rule": "volume-delta.2026-10-18.1", "source_id": "trade_flow" if measured else "lake_m1",
+        "source_revision": source_revision, "available_at_ns": LAST_BAR + available,
+        "ingested_at_ns": LAST_BAR + available, "quality": "HEALTHY", "revision": 0, "supersedes": None,
+    }  # fmt: skip
+
+
+@pytest.mark.skipif(not hasattr(stockcore, "volume_delta_bars"), reason="stockcore without session_deltas")
+def test_session_deltas(tmp_path: Path) -> None:
+    partition = stockcore.canonical_partition("session_deltas", "2026-09-14", market="KR", instrument_id="005930")
+    _parity(tmp_path, "session_deltas", partition, [
+        [_delta("005930", 5, 3), _delta("005930", 4, 4, method="MEASURED_FLOW")],  # both methods, one session
+        [_delta("005930", 5, 3, available=200, source_revision="y")],              # resend: lineage only differs
+        [_delta("005930", 6, 3, available=300),                                    # restated
+         _delta("005930", 4, 5, method="MEASURED_FLOW", available=300)],           # the measured one restated
+        [_delta("005930", 9, 1, resolution="M5", available=400)],                  # coarser: refused
+        [_delta("005930", 7, 7, available=150)],                                   # earlier: held
+    ])  # fmt: skip
+
+
 def test_regular_session_values(tmp_path: Path) -> None:
     rv = _load("rsv_test_module", _REPO / "tests" / "unit" / "test_kr_regular_session_values.py")
     rows = rv.rows_of("2026-09-14", rv.CLOSE_ON)[0] + rv.rows_of("2026-09-11", rv.CLOSE_BEFORE)[0]

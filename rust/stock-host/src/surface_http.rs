@@ -45,7 +45,6 @@ pub mod account_toss;
 pub mod alert_mute;
 pub mod analysis;
 pub mod analysis_request;
-pub mod company_report;
 pub mod atlas;
 pub mod blank;
 pub mod blocking;
@@ -53,6 +52,7 @@ pub mod briefing;
 pub mod calendar_lists;
 pub mod command;
 pub mod command_handoff;
+pub mod company_report;
 pub mod desk_pattern;
 pub mod discover;
 pub mod envelope;
@@ -271,6 +271,22 @@ pub async fn start_with_commands(
     // plan/UI.md §19: the daily-bar month index warms on its own threads —
     // the first import, the socket and every other route do not wait for it.
     materializer.store().instrument().spawn_warm();
+    // The collector's copy of the interest list (`interest_list::publish_copy`), off the start path.
+    if let Some(dir) = materializer
+        .store()
+        .instrument()
+        .live_state()
+        .map(std::path::Path::to_path_buf)
+    {
+        let root = config.repo_root.clone();
+        std::thread::spawn(move || {
+            if let Err(why) =
+                interest_list::publish_copy(&root, &dir, now_us().saturating_mul(1_000))
+            {
+                eprintln!("interest list: collector copy not written at start — {why}");
+            }
+        });
+    }
     let materializer = tokio::task::spawn_blocking(move || {
         materializer.prime();
         materializer

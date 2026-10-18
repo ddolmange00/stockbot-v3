@@ -77,11 +77,14 @@
 //!                        (the US company analysis document, company_analysis.v1, assembled from the
 //!                        lakes as of the cutoff — the contract map 2026-10-15; commit stores it with
 //!                        deep::put only when every section is assembled (--allow-partial: tests);
-//!                        --out writes each document's text to <dir>/<TICKER>.json; --json lists per
-//!                        document symbol, analysis_id, analysis_revision, evidence_set_id, pit_cutoff,
-//!                        written (added · unchanged · dry-run · "not stored: not assembled …" ·
-//!                        "refused: …") or error, health, not_assembled, missing_capabilities;
-//!                        scripts/ops/data_jobs/company_analysis.py closes its analysis jobs from it)
+//!                        --out writes each document's text to <dir>/<TICKER>.json; --json is the
+//!                        receipt written as the batch goes (company_us::receipt, JSON lines): a start
+//!                        line, one row per ticker appended after its store answered — symbol,
+//!                        analysis_id, analysis_revision, evidence_set_id, pit_cutoff, written (added ·
+//!                        unchanged · dry-run · "not stored: not assembled …" · "refused: …") or error,
+//!                        health, not_assembled, missing_capabilities — and a done line last; without
+//!                        it the batch was cut off. scripts/ops/data_jobs/company_analysis.py closes its
+//!                        analysis jobs from it)
 //!
 //! stock-analysis company-kr --market KR --data-root <data> (--symbol <code> | --symbols-file <file>)
 //!                        [--as-of-ns N] [--mode dry-run|commit] [--out <dir>] [--json <file>]
@@ -2877,6 +2880,7 @@ fn main() -> ExitCode {
 /// `company-us` (module doc): each ticker's document assembled from the lakes as of the cutoff,
 /// written to `--out` and, `--mode commit`, stored when complete.
 fn company_us(args: &Args) -> Result<(), (u8, String)> {
+    use stock_analysis::company_us::receipt::Receipt;
     use stock_analysis::company_us::{Lakes, Request, Written, assemble_with, daily_book, write};
     if args.market != "US" {
         return Err((1, format!("company-us --market {}: US", args.market)));
@@ -2884,7 +2888,8 @@ fn company_us(args: &Args) -> Result<(), (u8, String)> {
     let started = Instant::now();
     let mut symbols: Vec<String> = args.symbol.iter().cloned().collect();
     if let Some(path) = &args.symbols_file {
-        let text = std::fs::read_to_string(path).map_err(|e| (1, format!("{}: {e}", path.display())))?;
+        let text =
+            std::fs::read_to_string(path).map_err(|e| (1, format!("{}: {e}", path.display())))?;
         symbols.extend(
             text.lines()
                 .map(str::trim)
@@ -2910,9 +2915,25 @@ fn company_us(args: &Args) -> Result<(), (u8, String)> {
     // The D1 view of every ticker and the benchmark: one decode of each month partition.
     let book = daily_book(lakes, &symbols, cutoff);
     if let Err(fail) = &book {
-        log(&format!("company-us: the D1 view could not be read ({fail:?})"));
+        log(&format!(
+            "company-us: the D1 view could not be read ({fail:?})"
+        ));
     }
-    let mut results = Vec::new();
+    // The receipt is written as the batch goes (`company_us::receipt`): created before the first
+    // document, one row a ticker after its store answered, the `done` line once every ticker has
+    // its row — a batch cut off by its caller's time limit still names what it stored.
+    let receipt_error = |e: std::io::Error| {
+        let path = args
+            .json_out
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        (2_u8, format!("{path}: {e}"))
+    };
+    let mut receipt = match &args.json_out {
+        Some(path) => Some(Receipt::create(path, cutoff, &args.mode).map_err(receipt_error)?),
+        None => None,
+    };
     let mut failed = 0_usize;
     for symbol in &symbols {
         let request = Request::new(symbol, cutoff);
@@ -2921,19 +2942,28 @@ fn company_us(args: &Args) -> Result<(), (u8, String)> {
             Err(e) => {
                 failed += 1;
                 log(&format!("company-us {symbol}: {e}"));
-                results.push(serde_json::json!({"symbol": request.symbol, "error": e.to_string()}));
+                if let Some(receipt) = receipt.as_mut() {
+                    receipt
+                        .document(
+                            serde_json::json!({"symbol": request.symbol, "error": e.to_string()}),
+                        )
+                        .map_err(receipt_error)?;
+                }
                 continue;
             }
         };
         if let Some(dir) = &args.out {
             let path = dir.join(format!("{}.json", assembled.symbol));
-            std::fs::write(&path, &assembled.text).map_err(|e| (2, format!("{}: {e}", path.display())))?;
+            std::fs::write(&path, &assembled.text)
+                .map_err(|e| (2, format!("{}: {e}", path.display())))?;
         }
         let written = if args.mode == "commit" {
             match write(&analysis, &assembled, args.allow_partial, now_ns()) {
                 Ok(Written::Added) => "added".to_string(),
                 Ok(Written::Unchanged) => "unchanged".to_string(),
-                Ok(Written::Partial(missing)) => format!("not stored: not assembled {}", missing.join(", ")),
+                Ok(Written::Partial(missing)) => {
+                    format!("not stored: not assembled {}", missing.join(", "))
+                }
                 Err(e) => {
                     failed += 1;
                     format!("refused: {e}")
@@ -2955,24 +2985,26 @@ fn company_us(args: &Args) -> Result<(), (u8, String)> {
             assembled.not_assembled.len(),
             assembled.missing_capabilities.len()
         ));
-        // The receipt the analysis job closes with (`AnalyzeSymbolJobStore.succeed`): the
-        // document's `revision` and `evidence.evidence_set_id`, read back from its text.
-        let stored: serde_json::Value = serde_json::from_str(&assembled.text).unwrap_or_default();
-        results.push(serde_json::json!({
-            "symbol": assembled.symbol, "analysis_id": assembled.analysis_id,
-            "analysis_revision": stored["revision"],
-            "evidence_set_id": stored["evidence"]["evidence_set_id"],
-            "pit_cutoff": stored["pit_cutoff"],
-            "written": written, "health": health, "not_assembled": assembled.not_assembled,
-            "missing_capabilities": assembled.missing_capabilities, "bytes": assembled.text.len(),
-        }));
+        // The row the analysis job closes with (`AnalyzeSymbolJobStore.succeed`): the document's
+        // `revision` and `evidence.evidence_set_id`, read back from its text.
+        if let Some(receipt) = receipt.as_mut() {
+            let stored: serde_json::Value =
+                serde_json::from_str(&assembled.text).unwrap_or_default();
+            receipt
+                .document(serde_json::json!({
+                    "symbol": assembled.symbol, "analysis_id": assembled.analysis_id,
+                    "analysis_revision": stored["revision"],
+                    "evidence_set_id": stored["evidence"]["evidence_set_id"],
+                    "pit_cutoff": stored["pit_cutoff"],
+                    "written": written, "health": health, "not_assembled": assembled.not_assembled,
+                    "missing_capabilities": assembled.missing_capabilities,
+                    "bytes": assembled.text.len(),
+                }))
+                .map_err(receipt_error)?;
+        }
     }
-    if let Some(path) = &args.json_out {
-        let doc = serde_json::json!({
-            "cutoff_ns": cutoff, "mode": args.mode, "documents": results, "failed": failed,
-        });
-        let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| (2, e.to_string()))?;
-        std::fs::write(path, bytes).map_err(|e| (2, format!("{}: {e}", path.display())))?;
+    if let Some(receipt) = receipt {
+        receipt.finish(failed).map_err(receipt_error)?;
     }
     log(&format!(
         "company-us {} documents, {failed} failed ({:.2}s)",

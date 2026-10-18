@@ -46,6 +46,213 @@
       "text": "더 앞선 봉 없음 — 이 쪽의 첫 봉이 저장된 가장 오래된 봉"
     },
     "overlays": {
+      "avwap": [
+        {
+          "anchor_at": null,
+          "anchor_at_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "이 창(완료 일봉)에 아직 메워지지 않은 갭 날 없음 — 갭 앵커 없음"
+          },
+          "anchor_kind": "GAP_DAY",
+          "anchor_ts": null,
+          "anchor_ts_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "이 창(완료 일봉)에 아직 메워지지 않은 갭 날 없음 — 갭 앵커 없음"
+          },
+          "bars": null,
+          "bars_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "이 창(완료 일봉)에 아직 메워지지 않은 갭 날 없음 — 갭 앵커 없음"
+          },
+          "basis": "D1_PROXY",
+          "last": null,
+          "last_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "이 창(완료 일봉)에 아직 메워지지 않은 갭 날 없음 — 갭 앵커 없음"
+          },
+          "runner_label": null,
+          "runner_label_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "이 창(완료 일봉)에 아직 메워지지 않은 갭 날 없음 — 갭 앵커 없음"
+          },
+          "series": null,
+          "series_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "이 창(완료 일봉)에 아직 메워지지 않은 갭 날 없음 — 갭 앵커 없음"
+          },
+          "source": "HL2_SPREAD"
+        },
+        {
+          "anchor_at": null,
+          "anchor_at_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "이 창(완료 일봉)에 확정 스윙 저점 없음 — 스윙 저점 앵커 없음"
+          },
+          "anchor_kind": "SWING_LOW",
+          "anchor_ts": null,
+          "anchor_ts_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "이 창(완료 일봉)에 확정 스윙 저점 없음 — 스윙 저점 앵커 없음"
+          },
+          "bars": null,
+          "bars_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "이 창(완료 일봉)에 확정 스윙 저점 없음 — 스윙 저점 앵커 없음"
+          },
+          "basis": "D1_PROXY",
+          "last": null,
+          "last_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "이 창(완료 일봉)에 확정 스윙 저점 없음 — 스윙 저점 앵커 없음"
+          },
+          "runner_label": null,
+          "runner_label_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "이 창(완료 일봉)에 확정 스윙 저점 없음 — 스윙 저점 앵커 없음"
+          },
+          "series": null,
+          "series_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "이 창(완료 일봉)에 확정 스윙 저점 없음 — 스윙 저점 앵커 없음"
+          },
+          "source": "HL2_SPREAD"
+        },
+        {
+          "anchor_at": null,
+          "anchor_at_blank_reason": {
+            "code": "NOT_READY",
+            "have": 3,
+            "need": 252,
+            "text": "완료 일봉 3세션 — 252세션 최고가 날은 252세션 필요",
+            "unit": "세션"
+          },
+          "anchor_kind": "HIGH_52W",
+          "anchor_ts": null,
+          "anchor_ts_blank_reason": {
+            "code": "NOT_READY",
+            "have": 3,
+            "need": 252,
+            "text": "완료 일봉 3세션 — 252세션 최고가 날은 252세션 필요",
+            "unit": "세션"
+          },
+          "bars": null,
+          "bars_blank_reason": {
+            "code": "NOT_READY",
+            "have": 3,
+            "need": 252,
+            "text": "완료 일봉 3세션 — 252세션 최고가 날은 252세션 필요",
+            "unit": "세션"
+          },
+          "basis": "D1_PROXY",
+          "last": null,
+          "last_blank_reason": {
+            "code": "NOT_READY",
+            "have": 3,
+            "need": 252,
+            "text": "완료 일봉 3세션 — 252세션 최고가 날은 252세션 필요",
+            "unit": "세션"
+          },
+          "runner_label": null,
+          "runner_label_blank_reason": {
+            "code": "NOT_READY",
+            "have": 3,
+            "need": 252,
+            "text": "완료 일봉 3세션 — 252세션 최고가 날은 252세션 필요",
+            "unit": "세션"
+          },
+          "series": null,
+          "series_blank_reason": {
+            "code": "NOT_READY",
+            "have": 3,
+            "need": 252,
+            "text": "완료 일봉 3세션 — 252세션 최고가 날은 252세션 필요",
+            "unit": "세션"
+          },
+          "source": "HL2_SPREAD"
+        },
+        {
+          "anchor_at": null,
+          "anchor_at_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "고른 봉 없음 — 차트에서 봉을 눌러 앵커를 고름(avwap_anchor=)"
+          },
+          "anchor_kind": "PICKED",
+          "anchor_ts": null,
+          "anchor_ts_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "고른 봉 없음 — 차트에서 봉을 눌러 앵커를 고름(avwap_anchor=)"
+          },
+          "bars": null,
+          "bars_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "고른 봉 없음 — 차트에서 봉을 눌러 앵커를 고름(avwap_anchor=)"
+          },
+          "basis": "D1_PROXY",
+          "last": null,
+          "last_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "고른 봉 없음 — 차트에서 봉을 눌러 앵커를 고름(avwap_anchor=)"
+          },
+          "runner_label": null,
+          "runner_label_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "고른 봉 없음 — 차트에서 봉을 눌러 앵커를 고름(avwap_anchor=)"
+          },
+          "series": null,
+          "series_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "고른 봉 없음 — 차트에서 봉을 눌러 앵커를 고름(avwap_anchor=)"
+          },
+          "source": "HL2_SPREAD"
+        },
+        {
+          "anchor_at": null,
+          "anchor_at_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "실적 · 공시 시각",
+            "quality": "원천 없음",
+            "text": "차트 조회 모델에 실적 발표 · 주요 공시 시각 원천이 없음 — 러너의 공시 앵커(DART 폴링 · SEC 8-K)는 러너 안에서만 읽힘"
+          },
+          "anchor_kind": "EARNINGS",
+          "anchor_ts": null,
+          "anchor_ts_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "실적 · 공시 시각",
+            "quality": "원천 없음",
+            "text": "차트 조회 모델에 실적 발표 · 주요 공시 시각 원천이 없음 — 러너의 공시 앵커(DART 폴링 · SEC 8-K)는 러너 안에서만 읽힘"
+          },
+          "bars": null,
+          "bars_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "실적 · 공시 시각",
+            "quality": "원천 없음",
+            "text": "차트 조회 모델에 실적 발표 · 주요 공시 시각 원천이 없음 — 러너의 공시 앵커(DART 폴링 · SEC 8-K)는 러너 안에서만 읽힘"
+          },
+          "basis": "D1_PROXY",
+          "last": null,
+          "last_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "실적 · 공시 시각",
+            "quality": "원천 없음",
+            "text": "차트 조회 모델에 실적 발표 · 주요 공시 시각 원천이 없음 — 러너의 공시 앵커(DART 폴링 · SEC 8-K)는 러너 안에서만 읽힘"
+          },
+          "runner_label": null,
+          "runner_label_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "실적 · 공시 시각",
+            "quality": "원천 없음",
+            "text": "차트 조회 모델에 실적 발표 · 주요 공시 시각 원천이 없음 — 러너의 공시 앵커(DART 폴링 · SEC 8-K)는 러너 안에서만 읽힘"
+          },
+          "series": null,
+          "series_blank_reason": {
+            "code": "UNJUDGEABLE",
+            "input": "실적 · 공시 시각",
+            "quality": "원천 없음",
+            "text": "차트 조회 모델에 실적 발표 · 주요 공시 시각 원천이 없음 — 러너의 공시 앵커(DART 폴링 · SEC 8-K)는 러너 안에서만 읽힘"
+          },
+          "source": "HL2_SPREAD"
+        }
+      ],
       "blank_reason": null,
       "bollinger": {
         "lower": [
@@ -71,6 +278,79 @@
         0.86,
         -0.31
       ],
+      "cvd": {
+        "basis": [
+          null,
+          null,
+          null
+        ],
+        "buy": [
+          null,
+          null,
+          null
+        ],
+        "counts": {
+          "approx": 0,
+          "blank": 3,
+          "measured": 0
+        },
+        "coverage_ppm": [
+          null,
+          null,
+          null
+        ],
+        "cvd": [
+          null,
+          null,
+          null
+        ],
+        "delta": [
+          null,
+          null,
+          null
+        ],
+        "fresh": [
+          false,
+          false,
+          false
+        ],
+        "kernel_rule": "volume-delta.2026-10-18.1",
+        "other": [
+          null,
+          null,
+          null
+        ],
+        "period": "MONTH",
+        "quality": [
+          null,
+          null,
+          null
+        ],
+        "resolution": [
+          null,
+          null,
+          null
+        ],
+        "rule_version": "chart-cvd.2026-10-18.1",
+        "sell": [
+          null,
+          null,
+          null
+        ],
+        "spans": [
+          {
+            "basis": null,
+            "blank_reason": {
+              "code": "NOT_READY",
+              "text": "이 세션의 분봉 델타 없음 — 분봉 보관 시작(미장 2026-09-04) 전이거나 그날 분봉 적재 · 저녁 델타 계산 전"
+            },
+            "cause": "NO_LOWER_TIMEFRAME",
+            "from": 0,
+            "resolution": null,
+            "to": 2
+          }
+        ]
+      },
       "edge_stats": {
         "blank_reason": null,
         "event_rule": "edge-events.2026-10-03.1",
@@ -449,10 +729,12 @@
           null
         ]
       },
-      "rule_version": "chart-overlays.2026-10-14.completed.4",
+      "rule_version": "chart-overlays.2026-10-18.completed.6",
       "rules": {
+        "avwap": "앵커드 VWAP — 앵커 봉부터 그 봉까지 완료 봉마다 (고 + 저) / 2 × 거래량을 더해(봉의 거래량을 고저에 고르게 펼침) 정수로 나눈 값, 한 번만 가격 자릿수로 반올림(짝수 쪽)(stock_data::structure::intraday_bands::VwapSums — 러너의 앵커드 VWAP 과 같은 함수). 앵커 = 갭 날(러너 gap_day) · 스윙 저점(러너 swing_low_d1) · 252세션 최고가 날 · 고른 봉(avwap_anchor=, 봉 시작 유닉스 초) · 실적일(차트 조회 모델에 원천 없음). 일봉 세션은 러너의 일봉 대용 경로(D1_PROXY) — 러너는 저장된 세션 매물대가 있으면 그 합(SESSION_SUMS)을 써서 값이 다를 수 있음. 분봉 답은 고른 봉만, 주봉 · 월봉은 그리지 않음",
         "bollinger": "20봉 단순 이동평균 ± 2 모표준편차(종가) — stock_data::indicators::bollinger_bands",
         "change_pct": "직전 봉 종가 대비 종가 변화율(%)",
+        "cvd": "CVD(누적 거래량 델타) — 봉마다 매수 거래량 − 매도 거래량과 그 누적 캔들(시가 = 봉 앞 누적, 종가 = 봉 뒤 누적, 고저 = 봉 안 누적 경로의 끝). 실측 = 그 봉 구간의 소켓 체결 기록(trade_flow, 체결 주도 방향 — 국장은 체결의 매수·매도 구분, 미장은 피드의 누적 매수·매도 거래량 증가분)이 봉 거래량의 98–102 %를 덮을 때만(정규장만). 그 밖은 근사 = 하위 봉 극성(트레이딩뷰 Up/Down Volume 규칙: 종가 > 시가 = 매수, 종가 < 시가 = 매도, 같으면 같은 세션 앞 봉 종가와 비교 — 이상 = 매수, 미만 = 매도, 세션 첫 봉이면 미분류): 1분봉 = 그 봉, 5분봉 = 그 다섯 1분봉, 일봉 = 저녁 계산본(lake 1분봉, 없으면 크레온 5분봉 보관본)을 일봉 가격 기준 배수로 나눈 값, 주봉 · 월봉 = 그 세션들의 합. 누적은 기간마다 0에서 시작(분봉 = 세션, 일봉 = 달, 주봉 · 월봉 = 해)하고 값 없는 봉 뒤에도 0에서 다시 시작. 봉 품질(quality[]) = 원천 품질 그대로 — 분봉 = 그 봉의 품질, 일봉 = 저녁 계산본의 품질(입력 분봉 중 가장 나쁜 것, 크레온 5분봉은 장전 · 장후 시간외 종가 체결이 첫 · 마지막 봉에 접혀 DEGRADED), 주봉 · 월봉 = 세션 중 가장 나쁜 것. 관측 전용 — 매매 규칙에 쓰지 않음",
         "edge_stats": "조건부 빈도(MEA-16, stock_data::edge, LuxAlgo edge-stats 방법론의 독립 구현) — 표시·연구 전용, 매매 판단·순위·손절 입력 아님. 사건: 존 리테스트(확정 뒤 존에 다시 닿은 봉, 첫 종가 이탈 전까지 · 첫 번째/그 뒤), 오더블록 재방문, BOS 뒤 10봉 안 리테스트, 유동성 스윕, FVG(차트 봉). 결과: 사건 봉부터 10봉 안에 존 밖 1 ATR(사건 전 봉의 ATR) 반응이 먼저면 적중, 반대쪽 종가 이탈이 먼저면 실패, 둘 다 없으면 무반응, 한 봉에 둘 다면 판정 불가, 창이 데이터 끝·가격 단절·20일 넘는 공백·거래량 0 봉에 걸리면 중도 절단(승패로 세지 않음). 사건 봉은 종가만 봄(봉 안 접촉 이전 고저는 안 씀). FVG = 20봉 안 채움. 비율 = 적중 ÷ (적중+실패+무반응). 유효 표본 = 같은 존·겹치는 창(종목 안), 같은 날(시장 단면)을 군집으로 본 분산 보정값. 유효 표본 10 미만 = 추정 안 함, 30 미만 = 표본 적음. 신뢰구간 = Wilson 95%. 전후반 = 시간순 반으로 나눈 두 추정의 일치 검정. 최근 = 마지막 250세션",
         "ema": "지수 이동평균(종가, 창 8·14·21·55봉) — stock_data::indicators::ema_series, 첫 창 단순평균에서 시작해 봉마다 2/(창+1) 가중, 창이 차기 전은 null",
         "ma": "단순 이동평균(종가, 창 5·20·60·120봉) — stock_data::indicators::sma, 창이 차기 전은 null",
@@ -464,7 +746,8 @@
         "setups": "셋업(stock_data::screen::setups — 레이크 scan-setups 와 같은 판정) — 최근 완료 일봉 60개 각각을 판정 봉으로 두고 레이크·러너와 같은 창(그 봉까지 최대 310봉, 보정 안 된 가격 단절·20일 넘는 공백 뒤 봉만, 60봉 이상)으로 판정 — 60봉이 안 되면 판정하지 않고 원인(BARS_SHORT_FOR_SETUP·PRICE_BREAK_UNADJUSTED·SESSION_GAP_OVER_20D:봉/필요)을 적음, 더 긴 이력이 필요한 셋업은 그 셋업만 빠짐. 레이크의 유동성 하한은 적용하지 않아 셋업 검색 표에 없는 종목에도 그려질 수 있음. 셋업마다 가장 최근에 성립한 봉의 판정 (진입선 E · 무효선 X · 하드 손절 H · 판정 기하)을 그리고 그 뒤 5봉으로 상태를 정함: 그 봉이 마지막 봉 = 준비, 진입선 체결 = 체결, 대기 중 X 아래 마감·H 닿음 = 무효, 그 밖 = 만료(셋업이 더 이상 성립하지 않음 — 러너도 후보를 닫음). 표시 전용 — 매매 신호·점수·주문 입력 아님",
         "structure": "시장구조 증거(stock_data::structure::market_structure, LuxAlgo 공개 정의를 참고한 독립 구현, CC BY-NC-SA 4.0 개인 사용) — 관측 전용, 매매 판단·순위·손절 입력 아님. 피벗 두 깊이: 스윙 = 존과 같은 확정 지그재그, 내부 = 좌우 5봉 프랙털(5봉 뒤 확정). 확정된 피벗을 그 뒤 봉 종가가 넘으면 돌파 — 추세와 같은 쪽 BOS, 반대쪽 CHoCH(첫 돌파는 BOS). 오더블록 = 돌파를 만든 움직임의 시작점(피벗~돌파 사이 최저 저가/최고 고가)에서 거슬러 올라간 마지막 반대색 봉의 고저, 돌파 봉에 확정, 다시 닿으면 재방문, 먼 쪽 끝을 종가로 관통하면 무효. FVG = 세 봉 갭(1봉 고가 < 3봉 저가 또는 반대, 폭 ≥ 0.1 ATR), 3봉에 확정, 다시 들어오면 접촉·끝까지 꼬리로 메우면 채움·먼 쪽 끝 종가 관통이면 무효. 일봉 차트는 완료된 주봉(다음 주 첫 봉이 나온 뒤)으로도 FVG — 진행 중인 주봉은 쓰지 않음. 동일 고점·저점 = 좌우 3봉 프랙털 연속 두 피벗이 0.1 ATR 안이고 사이에 더 높은(낮은) 봉이 없을 때. 유동성 스윕 = 살아 있는 스윙 고점(저점)을 꼬리로 넘고 종가는 되돌아온 봉. 추세선 돌파 = 직전 봉까지로 맞춘 추세선(지지·저항 존과 같은 추세선 규칙)의 그 봉 위치를 종가가 넘음 — 지난 선을 다시 그리지 않음. 존 근거 = 위 증거가 존 상자 ±0.25 ATR 안이면 별도 목록으로(존 순위·강도는 그대로)",
         "swings": "확정 스윙 고저(ATR 정규 지그재그, 기본 매개변수) — stock_data::structure::detect_swings · 지지 = 마지막 종가 아래 가장 높은 스윙 저점, 저항 = 위 가장 낮은 스윙 고점",
-        "volume_profile": "최근 120봉(최소 60) 가격 범위를 24칸으로 나누고 봉마다 거래량을 저가–고가에 균등 분배(stockbot overhead_supply 와 같은 분배)",
+        "volume_profile": "최근 120봉(최소 60) 가격 범위를 24칸으로 나누고 봉마다 거래량을 저가–고가에 균등 분배(stockbot overhead_supply 와 같은 분배). 가치 영역(일봉만) — 분석 정본의 vp_poc · vp_vah · vp_val 과 같은 함수(stock_data::screen::context::value_area): 최근 120봉(최소 60)의 거래량을 칸 폭 max(ATR14 × 0.5, 종가 × 0.5 %) 히스토그램에 저가–고가 균등 분배, POC = 가장 무거운 칸의 가운데(같으면 범위 가운데에 가까운 칸), 가치 영역 = POC 에서 위 두 칸 합 · 아래 두 칸 합 중 큰 쪽을 두 칸씩 더해(같으면 위) 거래량 70 % 에 이를 때까지, VAH = 맨 위 칸 윗변 · VAL = 맨 아래 칸 아랫변. 그리는 24칸 분포와는 다른 칸이다",
+        "vwap": "세션 VWAP — 분봉 답만: 거래일마다 정규장(REGULAR) 완료 봉의 대표가 (고 + 저 + 종) / 3 를 거래량으로 가중한 평균, 밴드 = 거래량 가중 표준편차 ±1σ · ±2σ(stock_data::intraday_levels::session_vwap — 러너의 장중 근거와 같은 함수). 점마다 그 세션 첫 봉부터 그 봉까지(미래 봉 없음). 5분봉 답은 5분봉으로 셈(resolution). null = 정규장 밖 봉 · 진행 중 봉 · 가격 기준 단절 앞 봉 · 거래량 0",
         "zones": "지지·저항 존(stock_data::structure::zones) — 확정 스윙 저점·고점(스윙 겹침과 같은 규칙)마다 상자 하나: 저점 존 = [저점, 저점+폭], 고점 존 = [고점−폭, 고점], 폭 = 그 봉의 꼬리를 확정 봉 ATR 0.25~0.5배로 묶음(존끼리 겹치지 않게 자름). 피벗은 확정 봉부터 존재(확정 지연), 0.25 ATR 안의 새 피벗은 기존 존에 합류(상자는 그대로). 상태 = 종가 기준: 반대편 마감 = 이탈(BROKEN), 이탈 뒤 떨어졌다가 다시 닿고 이탈 쪽에 마감 = 역할 전환(FLIPPED), 원래 쪽 마감 = 회복(ACTIVE). 강도 = 근거 갈래 수 + 접촉 횟수(최대 5) — 표시용 가중이지 매매 점수가 아님. 일봉은 마지막 봉 기준 전일 고저·이동평균·추세선 레벨을 0.25 ATR 안이면 근거로 붙임. 위·아래 각 3개, 가까운 순"
       },
       "setups": {
@@ -518,6 +801,18 @@
       "volume_profile": {
         "bins": null,
         "blank_reason": "봉 3개 — 매물대 분포는 최소 60봉"
+      },
+      "vwap": {
+        "blank_reason": null,
+        "resolution": "D1",
+        "rule_version": "chart-vwap.2026-10-18.1",
+        "session": null,
+        "session_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "세션 VWAP 은 분봉(1분 · 5분) 차트에서 — 일 · 주 · 월봉은 봉 하나가 세션 하나 이상"
+        },
+        "sessions": [],
+        "source": "HLC3"
       },
       "zones": {
         "as_of": "2026-09-02",
