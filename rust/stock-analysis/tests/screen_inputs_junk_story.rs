@@ -56,8 +56,8 @@ fn screen_inputs_rule_version_golden() {
     assert_eq!(SCREEN_INPUTS_RULE, "screen-inputs.2026-10-19.1");
     assert_eq!(JUNK_RULE, "junk.2026-10-18.1");
     assert_eq!(JUNK_RULE_CODE, 2_026_101_801);
-    assert_eq!(STORY_RULE, "story-inputs.2026-10-19.2");
-    assert_eq!(STORY_RULE_CODE, 2_026_101_902);
+    assert_eq!(STORY_RULE, "story-inputs.2026-10-19.3");
+    assert_eq!(STORY_RULE_CODE, 2_026_101_903);
     assert_eq!(
         RULES
             .map(|(field, code)| format!("{field}:{code}"))
@@ -115,7 +115,7 @@ fn screen_inputs_rule_version_golden() {
          23:SERIES_CUT,24:NO_BAR,25:NO_DOWN_VOLUME,26:NO_MARKET_WIDE_SOURCE,27:SESSIONS_SHORT,\
          28:ESTIMATE_HISTORY_SHORT,29:OUT_OF_SCOPE,30:SEC_FILER_NOT_READ,\
          31:SEC_LIST_WINDOW_SHORT,32:SEC_FILER_READ_STALE,33:INSIDER_KIND_UNSPLIT,\
-         34:NEWS_TONE_HISTORY_SHORT"
+         34:NEWS_TONE_HISTORY_SHORT,35:NEWS_ITEMS_PAST_TERMS_WINDOW"
     );
 }
 
@@ -427,4 +427,83 @@ fn news_days_count_the_held_items_of_the_whole_days() {
     let (counts, _) = si::news_days(&own, &covered, None);
     assert_eq!(counts.keys().next().copied(), Some(as_of - 63));
     assert_eq!(counts.get(&(as_of - 20)), Some(&1));
+}
+
+/// The runner's KR news tone (lead 2026-10-19 (b)): the held rows counted at the decision — the
+/// reads and the relevant items received by it, the items published by it, the recent window by
+/// tone; a replay reaching before the days the store held whole at the read says so, never a count
+/// of what is left; an item not about the company is not counted.
+#[test]
+fn the_runner_counts_the_kr_news_tone_at_the_decision() {
+    use stock_analysis::company_news::{OK, naver_item, naver_read_row};
+    use stock_analysis::news_relevance::ListedNames;
+    use stock_analysis::news_tone::ToneCounts;
+    use stock_analysis::story_inputs::{Cause, held_news, kr_news_tone};
+
+    const DAY: i64 = 86_400_000_000_000;
+    // Seoul noon of 2026-10-15 and the days before it (UTC ns).
+    let noon = |back: i64| 1_792_033_200_000_000_000 - back * DAY;
+    let day = |back: i64| {
+        chrono::NaiveDate::from_ymd_opt(2026, 10, 15).expect("a day") - chrono::Duration::days(back)
+    };
+    let mut rows = Vec::new();
+    for back in 0..20 {
+        rows.push(naver_read_row(
+            "005930",
+            Some("KR-000000335"),
+            Some("삼성전자"),
+            day(back),
+            Some(1),
+            OK,
+            noon(back),
+            noon(back),
+        ));
+    }
+    let item = |key: &str, back: i64, title: &str, desc: &str| {
+        naver_item(
+            "005930",
+            "KR-000000335",
+            "삼성전자",
+            "Thu, 15 Oct 2026 12:00:00 +0900",
+            noon(back) - 3_600_000_000_000,
+            title,
+            desc,
+            &format!("https://news.example.com/{key}"),
+            noon(back) - 1,
+            noon(back) - 1,
+        )
+    };
+    rows.push(item("a", 1, "삼성전자 수주", ""));
+    rows.push(item("b", 2, "삼성전자 급락", ""));
+    rows.push(item("c", 2, "삼성전자 주가 급락", ""));
+    rows.push(item("d", 3, "삼성전자 사옥 방문기", ""));
+    rows.push(item("x", 1, "스페인 축구 소식", "삼성전자 TV 로 시청"));
+    let names = ListedNames::from_names(["삼성전자".to_string()]);
+    let held = held_news(&rows, &names);
+    let mine = &held["005930"];
+    let at = noon(0) + 3_600_000_000_000;
+    let tone = kr_news_tone(mine, at, at);
+    assert_eq!(
+        tone.recent,
+        Ok(ToneCounts {
+            good: 1,
+            bad: 2,
+            neutral: 1
+        }),
+        "the passing mention is not counted"
+    );
+    // The decision of four days back: what was received by then.
+    let earlier = kr_news_tone(mine, noon(4) + 3_600_000_000_000, at);
+    assert_eq!(
+        earlier.recent,
+        Ok(ToneCounts::default()),
+        "the three days before that decision held no item"
+    );
+    // A replay 18 days back, read now: the recent window is before the days held whole.
+    let old = kr_news_tone(mine, noon(18), at);
+    assert_eq!(old.recent, Err(Cause::NewsItemsPastTermsWindow));
+    assert_eq!(
+        Cause::NewsItemsPastTermsWindow.name(),
+        "NEWS_ITEMS_PAST_TERMS_WINDOW"
+    );
 }

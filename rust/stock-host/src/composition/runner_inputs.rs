@@ -75,6 +75,19 @@
 //! answers the latest run knowable at the instant, whole — every row of the producer instant its
 //! `session` row is of — each rule's verdict, cause and as-of. Whether the run judges the session
 //! a discovery asks about is the filter's (`junk_filter.rs`), which the §2 gates' callers apply.
+//!
+//! # KR story news
+//!
+//! The KR story run carries no `ns_*` row (lead 2026-10-19 (b), Naver Search API terms K1 2.3: a
+//! count or tone derived from a Naver item may not outlive its 21 days — a features row is
+//! append-only and the trials that read it pin it). [`LakeInputs::story_run`] counts them at the
+//! decision instead: the held `company_news.v1` KR rows of the analysis lake
+//! ([`LakeInputs::with_analysis_lake`], else the features lake's sibling `analysis`), read when a
+//! partition's generation moves (`stock_analysis::story_inputs::held_news` — the reads and the items
+//! about the company searched, the KR listed names of `instrument_reference` read once a Seoul
+//! day), each decision's recent window by `stock_analysis::story_inputs::kr_news_tone` — the
+//! screen's and `news_activity`'s rule. A replay before the days the store held whole is
+//! `NEWS_ITEMS_PAST_TERMS_WINDOW`; no analysis lake is `SOURCE_NOT_ACTIVE`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -495,6 +508,13 @@ struct MarketInputs {
     master: Option<SymbolMaster>,
     /// Local date the resolver was loaded on.
     resolver_day: Option<NaiveDate>,
+    /// KR: `company_news.v1` partition → ticker → its held rows (module doc, "KR story news").
+    news: BTreeMap<String, HashMap<String, Vec<stock_analysis::story_inputs::HeldNews>>>,
+    /// KR: when the news partitions were last read (the store's clock of
+    /// `stock_analysis::story_inputs::kr_news_tone`).
+    news_read_ns: Option<i64>,
+    /// KR: the news relevance dictionary and the Seoul day it was read.
+    listed: Option<(NaiveDate, stock_analysis::news_relevance::ListedNames)>,
 }
 
 /// The designation of an instrument at an instant (module doc).
@@ -518,6 +538,9 @@ pub struct LakeInputs {
     canonical: Option<PathBuf>,
     /// The features lake (`data/lake/features`); `None` reads no feature.
     features: Option<PathBuf>,
+    /// The analysis lake (`data/lake/analysis`, KR story news); `None` = the features lake's
+    /// sibling `analysis` (module doc, "KR story news").
+    analysis: Option<PathBuf>,
     markets: BTreeMap<&'static str, MarketInputs>,
     /// The macro schedule, every market's.
     schedule: Vec<ScheduleRow>,
@@ -617,6 +640,22 @@ impl LakeInputs {
         }
     }
 
+    /// The analysis lake the KR story news is read from (module doc, "KR story news").
+    pub fn with_analysis_lake(mut self, analysis: Option<PathBuf>) -> LakeInputs {
+        self.analysis = analysis;
+        self
+    }
+
+    /// The analysis lake read: the one named, else the features lake's sibling `analysis`.
+    fn analysis_root(&self) -> Option<PathBuf> {
+        self.analysis.clone().or_else(|| {
+            self.features
+                .as_ref()
+                .and_then(|features| features.parent())
+                .map(|lake| lake.join("analysis"))
+        })
+    }
+
     /// Whether a features lake is named.
     pub fn reads_features(&self) -> bool {
         self.features.is_some()
@@ -674,6 +713,11 @@ impl LakeInputs {
             if let Err(problem) = self.refresh_setups(market, now_ns) {
                 problems.push(problem);
             }
+            if market == MarketId::Kr
+                && let Err(problem) = self.refresh_kr_news(now_ns)
+            {
+                problems.push(problem);
+            }
         }
         if problems.is_empty() {
             Ok(())
@@ -710,6 +754,151 @@ impl LakeInputs {
         };
         let key = format!("{dataset}/{partition}");
         Ok((self.read.get(&key) != Some(&current)).then_some(current))
+    }
+
+    /// KR story news (module doc): the relevance dictionary once a Seoul day (a new one reads every
+    /// partition again), each `company_news.v1` KR partition of the window whose generation moved,
+    /// a partition gone (retired under the terms, then collected) dropped.
+    fn refresh_kr_news(&mut self, now_ns: i64) -> Result<(), String> {
+        use stock_analysis::company_news::{KR, partition, read_partition};
+        use stock_lake::analysis_schema::COMPANY_NEWS_DATASET;
+        let Some(root) = self.analysis_root() else {
+            return Ok(());
+        };
+        if !root.is_dir() {
+            return Ok(());
+        }
+        let today = local_date(MarketId::Kr, now_ns);
+        let stale = self
+            .markets
+            .get(MarketId::Kr.code())
+            .and_then(|held| held.listed.as_ref())
+            .is_none_or(|(day, _)| *day != today);
+        if stale {
+            let day = stock_analysis::time::date32(today);
+            let rows = stock_analysis::compute::read_references(
+                &root,
+                "KR",
+                &stock_analysis::compute::reference_months(day, day),
+            )
+            .map_err(|error| format!("instrument_reference KR: {error}"))?;
+            let names = stock_analysis::news_relevance::ListedNames::from_references(&rows, now_ns);
+            self.read
+                .retain(|key, _| !key.starts_with(&format!("{COMPANY_NEWS_DATASET}/")));
+            let held = self.markets.entry(MarketId::Kr.code()).or_default();
+            held.news.clear();
+            held.listed = Some((today, names));
+        }
+        let names = self
+            .markets
+            .get(MarketId::Kr.code())
+            .and_then(|held| held.listed.as_ref())
+            .map(|(_, names)| names.clone())
+            .unwrap_or_default();
+        let back = i64::from(
+            stock_analysis::screen_sources::NAVER_ITEM_DAYS
+                + stock_analysis::story_inputs::NEWS_MAX_GAP_DAYS
+                + 2,
+        );
+        let months = utc_months(now_ns - back * DAY_NS, now_ns + DAY_NS);
+        let mut problems = Vec::new();
+        for month in &months {
+            for bucket in 0..stock_analysis::statements::BUCKETS {
+                let name = partition(KR, month, bucket);
+                let key = format!("{COMPANY_NEWS_DATASET}/{name}");
+                let generation = match self.moved(&root, COMPANY_NEWS_DATASET, &name) {
+                    Ok(Some(generation)) => generation,
+                    Ok(None) => {
+                        let gone = layout::partition_dir(&root, COMPANY_NEWS_DATASET, &name)
+                            .ok()
+                            .is_some_and(|dir| matches!(layout::read_current(&dir), Ok(None)));
+                        if gone && self.read.remove(&key).is_some() {
+                            self.markets
+                                .entry(MarketId::Kr.code())
+                                .or_default()
+                                .news
+                                .remove(&name);
+                        }
+                        continue;
+                    }
+                    Err(problem) => {
+                        problems.push(problem);
+                        continue;
+                    }
+                };
+                match read_partition(&root, KR, month, bucket) {
+                    Ok(rows) => {
+                        let by_ticker = stock_analysis::story_inputs::held_news(&rows, &names);
+                        self.markets
+                            .entry(MarketId::Kr.code())
+                            .or_default()
+                            .news
+                            .insert(name, by_ticker);
+                        self.read.insert(key, generation);
+                    }
+                    Err(error) => problems.push(format!("{key}: {error}")),
+                }
+            }
+        }
+        let held = self.markets.entry(MarketId::Kr.code()).or_default();
+        held.news
+            .retain(|name, _| months.iter().any(|m| name.contains(&format!("month={m}/"))));
+        held.news_read_ns = Some(now_ns);
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems.join("; "))
+        }
+    }
+
+    /// The KR story news columns of `ticker` at `at_ns` (module doc, "KR story news"): `ns_as_of`,
+    /// `ns_good_3d` · `ns_bad_3d` · `ns_neutral_3d` and `ns_tone_rule`, each value or its cause.
+    fn kr_news_columns(&self, ticker: &str, at_ns: i64) -> Vec<(String, Result<f64, String>)> {
+        use stock_analysis::story_inputs::{Cause, kr_news_tone};
+        let held = self.markets.get(MarketId::Kr.code());
+        let read_ns = held.and_then(|held| held.news_read_ns);
+        let tone = match (self.analysis_root().filter(|root| root.is_dir()), read_ns) {
+            (Some(_), Some(read_ns)) => {
+                let bucket = stock_analysis::statements::bucket_of(ticker);
+                let suffix = format!("/bucket={bucket:02}");
+                let mine: Vec<stock_analysis::story_inputs::HeldNews> = held
+                    .into_iter()
+                    .flat_map(|held| held.news.iter())
+                    .filter(|(name, _)| name.ends_with(&suffix))
+                    .filter_map(|(_, by_ticker)| by_ticker.get(ticker))
+                    .flatten()
+                    .copied()
+                    .collect();
+                kr_news_tone(&mine, at_ns, read_ns)
+            }
+            _ => stock_analysis::story_inputs::NewsTone {
+                recent: Err(Cause::SourceNotActive),
+                base: Err(Cause::SourceNotActive),
+                as_of: None,
+            },
+        };
+        let count = |part: fn(&stock_analysis::news_tone::ToneCounts) -> i64| {
+            tone.recent
+                .as_ref()
+                .map(|c| part(c) as f64)
+                .map_err(|cause| cause.name().to_owned())
+        };
+        vec![
+            (
+                "ns_as_of".to_owned(),
+                tone.as_of
+                    .and_then(stock_analysis::screen_sources::yyyymmdd)
+                    .map(|d| d as f64)
+                    .ok_or_else(|| Cause::NotInCoverage.name().to_owned()),
+            ),
+            ("ns_good_3d".to_owned(), count(|c| c.good)),
+            ("ns_bad_3d".to_owned(), count(|c| c.bad)),
+            ("ns_neutral_3d".to_owned(), count(|c| c.neutral)),
+            (
+                "ns_tone_rule".to_owned(),
+                Ok(stock_analysis::news_tone::RULE_CODE as f64),
+            ),
+        ]
     }
 
     fn refresh_features(&mut self, market: MarketId, now_ns: i64) -> Result<(), String> {
@@ -1599,7 +1788,7 @@ impl LakeInputs {
                 .find(|o| o.ts_ns == anchor.ts_ns && o.knowable_ns == anchor.knowable_ns)
                 .map(|o| o.value)
         };
-        let columns = STORY_FIELDS
+        let mut columns: BTreeMap<String, Result<f64, String>> = STORY_FIELDS
             .iter()
             .filter_map(|field| {
                 let cause_field = story_cause_field(field)?;
@@ -1616,6 +1805,10 @@ impl LakeInputs {
                 Some(((*field).to_owned(), value))
             })
             .collect();
+        // KR: the news counted at the decision, never a stored row (module doc, "KR story news").
+        if market == MarketId::Kr {
+            columns.extend(self.kr_news_columns(ticker, at_ns));
+        }
         Ok(stock_features::sources::StoryRun { session, columns })
     }
 

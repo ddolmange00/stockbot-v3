@@ -1618,35 +1618,38 @@ impl Inputs {
         }
         e.day("cf_as_of", cf.as_of);
         e.cause(report, "cf", first);
-        // news_tone: KR from the daily counts only (the Naver terms), US from the items.
-        let tone = match &self.news {
-            Some(book) if book.rows > 0 => {
-                let empty = crate::screen_sources::TickerNews::default();
-                let own = book.by_ticker.get(f.ticker).unwrap_or(&empty);
-                let newest = own
-                    .reads
-                    .iter()
-                    .map(|(day, _)| *day)
-                    .filter(|day| *day <= self.as_of)
-                    .max();
-                let covered = story::covered_days(&own.reads, self.as_of);
-                let floor = self.kr().then(|| kr_floor(self.as_of));
-                let (_, tones) = news_days(own, &covered, floor);
-                story::news_tone(&tones, newest, self.as_of)
-            }
-            _ => story::NewsTone {
-                recent: Err(Cause::SourceNotActive),
-                base: Err(Cause::SourceNotActive),
-                as_of: None,
-            },
-        };
-        let mut first = None;
-        e.day("ns_as_of", tone.as_of);
-        e.count("ns_good_3d", tone.recent.map(|c| c.good), &mut first);
-        e.count("ns_bad_3d", tone.recent.map(|c| c.bad), &mut first);
-        e.count("ns_neutral_3d", tone.recent.map(|c| c.neutral), &mut first);
-        e.qty("ns_tone_rule", crate::news_tone::RULE_CODE);
-        e.cause(report, "ns", first);
+        // news_tone — US only: KR writes no row (lead 2026-10-19 (b), Naver terms K1 2.3: a count
+        // of a Naver item may not outlive it, so the runner counts the held items at the decision —
+        // `story_inputs::kr_news_tone`).
+        if !self.kr() {
+            let tone = match &self.news {
+                Some(book) if book.rows > 0 => {
+                    let empty = crate::screen_sources::TickerNews::default();
+                    let own = book.by_ticker.get(f.ticker).unwrap_or(&empty);
+                    let newest = own
+                        .reads
+                        .iter()
+                        .map(|(day, _)| *day)
+                        .filter(|day| *day <= self.as_of)
+                        .max();
+                    let covered = story::covered_days(&own.reads, self.as_of);
+                    let (_, tones) = news_days(own, &covered, None);
+                    story::news_tone(&tones, newest, self.as_of)
+                }
+                _ => story::NewsTone {
+                    recent: Err(Cause::SourceNotActive),
+                    base: Err(Cause::SourceNotActive),
+                    as_of: None,
+                },
+            };
+            let mut first = None;
+            e.day("ns_as_of", tone.as_of);
+            e.count("ns_good_3d", tone.recent.map(|c| c.good), &mut first);
+            e.count("ns_bad_3d", tone.recent.map(|c| c.bad), &mut first);
+            e.count("ns_neutral_3d", tone.recent.map(|c| c.neutral), &mut first);
+            e.qty("ns_tone_rule", crate::news_tone::RULE_CODE);
+            e.cause(report, "ns", first);
+        }
         // theme_lead
         let mut first = None;
         match &self.themes {
@@ -1986,27 +1989,14 @@ fn junk_story_rows(
     } else {
         (HashMap::new(), src::Reference::default())
     };
-    // KR: the listed names of the relevance dictionary (the junk family's reference read, else
-    // one of its own).
-    let listed = if families.story && kr {
-        let names: Vec<String> = if families.junk {
-            reference.names.values().cloned().collect()
-        } else {
-            src::read_reference(&roots.analysis, market, clock, windows.shares)?
-                .names
-                .into_values()
-                .collect()
-        };
-        report.notes.push(format!(
-            "story KR: news relevance dictionary of {} listed names",
-            names.len()
-        ));
-        crate::news_relevance::ListedNames::from_names(names)
-    } else {
-        crate::news_relevance::ListedNames::default()
-    };
-    let news = if families.story {
-        let news = src::read_news(&roots.analysis, market, clock, &listed)?;
+    // The story's news: US only (KR is counted by the runner at the decision — no row).
+    let news = if families.story && !kr {
+        let news = src::read_news(
+            &roots.analysis,
+            market,
+            clock,
+            &crate::news_relevance::ListedNames::default(),
+        )?;
         lineage.push(format!("input:analysis/company_news/market={code}"));
         report.notes.push(format!(
             "story {code}: company_news rows {} · tickers {}",

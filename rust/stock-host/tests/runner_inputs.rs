@@ -2144,7 +2144,9 @@ fn the_d3_filter_is_read_with_the_selection_run() {
 /// FLOW-1018 §1-3 (`story_inputs_are_pit`): a `scrin_story` run is read whole from its admission —
 /// its session, each value, a `MISSING` value's component cause by name (28 =
 /// `ESTIMATE_HISTORY_SHORT`), a field the run has no row of `ROW_ABSENT` — nothing before it is
-/// knowable, and an unresolved ticker says so.
+/// knowable, and an unresolved ticker says so. KR news is counted at the decision from the held
+/// `company_news.v1` rows (lead 2026-10-19 (b)): `SOURCE_NOT_ACTIVE` without an analysis lake, the
+/// recent window's tones with one — a headline not about the company left out.
 #[test]
 fn story_inputs_are_pit() {
     let lake = Lake::new();
@@ -2190,7 +2192,11 @@ fn story_inputs_are_pit() {
         Err("ESTIMATE_HISTORY_SHORT".to_owned())
     );
     assert_eq!(read.columns["cf_count"], Ok(0.0));
-    assert_eq!(read.columns["ns_good_3d"], Err("ROW_ABSENT".to_owned()));
+    assert_eq!(
+        read.columns["ns_good_3d"],
+        Err("SOURCE_NOT_ACTIVE".to_owned()),
+        "no analysis lake beside the features lake"
+    );
     assert!(
         !read.columns.contains_key("es_cause") && !read.columns.contains_key("session"),
         "the cause and anchor rows are no columns"
@@ -2200,6 +2206,63 @@ fn story_inputs_are_pit() {
     assert_eq!(early.map_err(|(code, _)| code), Err("STORY_NOT_KNOWABLE"));
     let unknown = inputs.story_run(MarketId::Kr, "999999", at);
     assert_eq!(unknown.map_err(|(code, _)| code), Err("SYMBOL_UNRESOLVED"));
+
+    // The held KR news of the analysis lake beside the features lake: reads at 07:30 KST each day,
+    // the decision (06:40 on the 7th) reads through the 6th's — the recent window the 3rd..5th.
+    use stock_analysis::company_news::{OK, naver_item, naver_read_row};
+    let analysis = lake.features.parent().expect("the lake").join("analysis");
+    let mut news = Vec::new();
+    for d in [
+        "2026-10-03",
+        "2026-10-04",
+        "2026-10-05",
+        "2026-10-06",
+        "2026-10-07",
+    ] {
+        let at = kst(d, 7, 30);
+        news.push(naver_read_row(
+            "005930",
+            Some(id.as_str()),
+            Some("삼성전자"),
+            date(d),
+            Some(1),
+            OK,
+            at,
+            at,
+        ));
+    }
+    let item = |key: &str, d: &str, title: &str| {
+        naver_item(
+            "005930",
+            &id,
+            "삼성전자",
+            "Sat, 03 Oct 2026 06:00:00 +0900",
+            kst(d, 6, 0),
+            title,
+            "",
+            &format!("https://n.example/{key}"),
+            kst(d, 6, 1),
+            kst(d, 6, 1),
+        )
+    };
+    news.push(item("a", "2026-10-05", "삼성전자 수주"));
+    news.push(item("b", "2026-10-04", "삼성전자 급락"));
+    news.push(item("c", "2026-10-03", "스페인 축구 소식"));
+    stock_analysis::company_news::commit(&analysis, news).expect("news");
+    let inputs = lake.inputs(kst("2026-10-07", 8, 0));
+    let read = inputs.story_run(MarketId::Kr, "005930", at).expect("a run");
+    assert_eq!(read.columns["ns_good_3d"], Ok(1.0));
+    assert_eq!(read.columns["ns_bad_3d"], Ok(1.0));
+    assert_eq!(
+        read.columns["ns_neutral_3d"],
+        Ok(0.0),
+        "the passing headline left out"
+    );
+    assert_eq!(read.columns["ns_as_of"], Ok(20_261_006.0));
+    assert_eq!(
+        read.columns["ns_tone_rule"],
+        Ok(stock_analysis::news_tone::RULE_CODE as f64)
+    );
 }
 
 /// FLOW-1018 §1-3 news (10-18 저녁): the story weighs the news tone of the rule the producer
