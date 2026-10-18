@@ -153,10 +153,11 @@ describe('그리기 보조(판정 없음)', () => {
       'SCHEDULE_DAY',
       'LIST_PUBLISHED',
       'NEWS_READ',
+      'FEED_READ',
     ]) {
       expect(term('alertAtBasis', basis)?.known, basis).toBe(true);
     }
-    for (const status of ['OK', 'MISSING', 'UNREADABLE', 'NOT_CONFIGURED', 'NOT_SERVING', 'NOT_APPLICABLE', 'STALE', 'WARN']) {
+    for (const status of ['OK', 'MISSING', 'UNREADABLE', 'NOT_CONFIGURED', 'NOT_SERVING', 'NOT_APPLICABLE', 'STALE', 'WARN', 'UNSTATED']) {
       expect(term('alertSourceStatus', status)?.known, status).toBe(true);
     }
     for (const s of [...kr.sources, ...us.sources]) expect(term('alertSource', s.name)?.known, s.name).toBe(true);

@@ -71,7 +71,7 @@ fn code_text(code: &str) -> &'static str {
         "SOURCE_BLANK" => "KRX 가 빈 칸으로 줌(그날 체결 없음 등)",
         "SOURCE_ZERO" => "KRX 가 0 으로 줌 — 옵션 가격·변동성의 0 은 값이 아님",
         "UNDERLYING_ABSENT" => "KRX 지수 응답에 코스피 200 행이 없었음",
-        _ => "수집 job 이 사유 코드를 남기지 않음",
+        _ => "수집 작업이 빈 까닭을 남기지 않음",
     }
 }
 
@@ -88,6 +88,9 @@ pub struct K200Options {
     read_at_ns: i64,
     observations: Vec<OptionObservation>,
     problem: Option<String>,
+    /// A newer month that did not read while an older one did (G2-T3 L9): the block shows the
+    /// older month and says the newer one was skipped, and why — never dropped.
+    skipped: Option<String>,
     probed: bool,
 }
 
@@ -100,6 +103,7 @@ impl K200Options {
             observations: Vec::new(),
             read_at_ns: 0,
             problem: None,
+            skipped: None,
             probed: false,
         }
     }
@@ -121,7 +125,7 @@ impl K200Options {
                 Ok(None) => continue,
                 Ok(Some(current)) => current,
                 Err(error) => {
-                    problems.push(format!("{partition}: CURRENT {error}"));
+                    problems.push(format!("{month} 월 구획의 현재 판을 읽지 못함 — {error}"));
                     continue;
                 }
             };
@@ -141,15 +145,22 @@ impl K200Options {
                     self.read_from = Some((partition, current));
                     self.read_at_ns = now_ns;
                     self.problem = None;
+                    self.skipped = (!problems.is_empty()).then(|| {
+                        format!(
+                            "더 새 달을 읽지 못해 {month} 월 판을 보임 — {}",
+                            problems.join(" · ")
+                        )
+                    });
                     return;
                 }
                 Err(error) => {
-                    problems.push(format!("{partition}: {error}"));
+                    problems.push(format!("{month} 월 구획을 읽지 못함 — {error}"));
                 }
             }
         }
         self.observations.clear();
         self.read_from = None;
+        self.skipped = None;
         self.problem = (!problems.is_empty()).then(|| problems.join(" · "));
     }
 
@@ -161,13 +172,10 @@ impl K200Options {
         } else if self.read_from.is_none() {
             (
                 SourceStatus::Missing,
-                Some(
-                    "options_chain 의 KRX 일별 구획이 아직 없음 — 일별 수집 job(options_chain)이 쓰기 전"
-                        .to_string(),
-                ),
+                Some("코스피200 옵션 일별 자료가 아직 없음 — 일별 수집 작업이 쓰기 전".to_string()),
             )
         } else {
-            (SourceStatus::Ok, None)
+            (SourceStatus::Ok, self.skipped.clone())
         };
         SourceFile {
             name: "options_chain_krx",
@@ -196,24 +204,29 @@ impl K200Options {
             out["stale"] = Value::Null;
             out["stale_rule"] = Value::Null;
         }
+        // The newer month skipped is said on the block (G2-T3 L9), not only on the file line.
+        out["skipped_month"] = self.skipped.clone().map_or(Value::Null, Value::String);
         let problem = self.problem.clone();
         let probed = self.probed;
         blank::reason_nulls(&mut out, |key| match (&problem, probed) {
             (Some(problem), _) => blank::error(
-                "options_chain 구획을 읽지 못함",
+                "코스피200 옵션 일별 자료를 읽지 못함",
                 "lake options_chain",
                 problem,
                 None,
             ),
+            (None, _) if key == "skipped_month" => {
+                blank::not_applicable("건너뛴 달 없음 — 가장 새 달을 읽음")
+            }
             (None, false) => blank::not_ready("아직 읽지 않음(첫 틱 전)", None, None, ""),
             (None, true) if session.is_none() => blank::not_ready(
-                "lake 에 KOSPI200 옵션 일별 행이 아직 없음 — 일별 수집 job(options_chain, KRX Open API)이 쓰기 전",
+                "코스피200 옵션 일별 자료가 아직 없음 — 한국거래소 일별 수집 작업이 쓰기 전",
                 None,
                 None,
                 "",
             ),
             _ => blank::unjudgeable(
-                format!("ui.macro_panel.v1 k200_options 의 {key} 값이 비어 있음"),
+                format!("코스피200 옵션 요약의 {key} 값이 비어 있음"),
                 "options_chain.v1",
                 "값 없음",
             ),

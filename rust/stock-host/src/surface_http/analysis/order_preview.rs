@@ -42,6 +42,7 @@
 //! | `chase_limit` | a `BUY` (v1's `market_ceiling`, T2.6): the limit a market buy used to go out at — `ask × (1 + cap)` floored onto the tick grid and at most the session's upper limit (KR 상한가, this answer's `band.upper` — none when the band is unknown or on US; an ask above it is `ASK_ABOVE_UPPER_LIMIT`) — `composition::human::market_ceiling_under` (de 682a4d5fa, audit #4 L7) over the active `HUMAN_MANUAL` package's cap (`composition::human::ActiveHumanPackage` — `runtime.sqlite`'s registry, one reader for the process, the 1R's too). The ask is the collector's best ask (`live_view.v2.sqlite`) with its own instant, held to the deployment's `quote_max_age_ns` as the runner's gates hold theirs (`QUOTE_ABSENT` · `QUOTE_UNUSABLE`). A price to offer, never an order type: the order the window sends is a `LIMIT` at whatever price the person confirms, and nothing re-prices it at the tick (`estimate: true` — the ask moves) |
 //! | `sizing` | the quantity on `qty_basis` (C1, [`sizing`]): `capacity` ([`capacity`] — cash for a `BUY`, sellable shares for a `SELL`, with its source and instant), the whole shares (`qty`, rounded down, the fee inside a `BUY`'s budget), `notional` · `fee` · `cash_needed`, `pct_bp_effective`, the slider's `steps` (10 · 25 · 50 · 100 %), `min_amount` (one share), `limits_applied` (the caps the order meets: preflight check 11's ledger cash, a live account's declared per-order notional cap — listed, never applied to the quantity), and `deviation` (the limit against the best ask for a `BUY`, the best bid for a `SELL`: bp · ticks · `aggressive` — it crosses the quote — · `needs_confirm`: an aggressive limit at the `[U]` 3 % or 10 ticks, a resting one never, `note` says which) with `deviation_confirm_required` (the order door's own rule, `surface_http::command`: `needs_confirm`, or a distance that cannot be measured); on `RISK_R`, `r_bp` and `risk_r` (`r_unit` · `nav` · `stop_line` · `stop_source` · `stop_distance` · `loss_budget` · `loss_at_stop` · `fees` · `loss_at_stop_r_bp` · `loss_at_stop_nav_bp`, `fee_in_loss: true`) |
 //! | `default_price` | the price the window starts its limit at: the filling side's best quote — a `BUY`'s best ask, a `SELL`'s best bid — the very quote `deviation` is measured against (the collector's, held to `quote_max_age_ns`), with its `side`, `basis`, `source` and `observed_at` |
+//! | `door` | the order door's verdict on this very request, by the runner's own rules (G2-T3 L5, lead decision — the desk judges none): a `BUY` at `price` — `composition::manage::pair_buy_refusal_of_rows` over the account's held lots of the instrument (`PROTECTION_DUE` · `LOT_EXITING` · `BELOW_INVALIDATION`, the function the runner refuses a person's buy with) and `composition::human::limit_in_band` over this answer's `band` (`LIMIT_ABOVE_UPPER_LIMIT` · `LIMIT_BELOW_LOWER_LIMIT`, preflight's check 10): `verdict` `ALLOWED` · `REFUSED` with the `code`, the sentence and the rule's own detail. A `SELL` reduces risk — the slot model (`ui.sell_slot.v1`) says what it meets; no price, or a book that does not read, is `null` with its cause |
 //! | `risk` | a `BUY`'s loss at its stop (lead T2.6 follow-up item 1): the stop and its `source` (`STOP_LINE` — a new entry's own; `LOT_STRUCTURAL_STOP` — an add's lot stop in force, `position_state`, the stop of every share of the lot: a TP1 guard protects part of the lot at its own line and is never room for an add, `stock_position::Tp1Guard`), the order's shares (`qty`, the request's or the basis's), and `scope` — what the loss counts (owner answer 2026-10-18 evening ③, "손절 나갔을 때 시드 대비 몇 %"): `ORDER` on a new entry, `loss_at_stop` = [`sizing::loss_at_stop`] of this order's shares (fees in: `fees.entry` · `fees.exit`); `LOT_AFTER_ADD` on an add, `loss_at_stop` = [`sizing::lot_loss_at_stop`] of the whole lot after it — the held shares at their exact cost (`position_state` `cost_basis`, fees out) and the entry fee still on them (the lot journal's `entry_fee_basis`, `execution_lot_events` replayed as the runner does), the add at its limit with its entry fee, every share's exit fee and tax at the lot stop (`fees.entry` = the held and the add's entry fees, `fees.exit` = every share's), signed (negative = a gain the stop has locked in), whatever the add's limit stands against the stop, with the lot's parts in `lot` (`null` on a new entry). In the account's currency, as bp of the NAV and of 1R, signed, rounded toward zero (`loss_at_stop_nav_bp` · `loss_at_stop_r_bp` · `loss_at_stop_r`) with the NAV and the 1R it is measured on — a NAV past the age rule is `stale` with its `stale_cause` (`NAV_STALE`), never silent; a lot whose book or journal does not read is its cause (`RUNTIME_UNREADABLE` · `LOT_UNKNOWN` · `NO_STOP_ACCUMULATE` · [`DESK_LOT_ENTRY_FEE_UNREAD`]), never a zero or a loss without the held fee. `RISK_R` keeps sizing the order's own shares (`sizing.risk_r`). A `SELL` has none (it reduces risk) |
 //!
 //! A cell that cannot be stated is `null` with its cause — the band's are the runner's own codes
@@ -493,7 +494,7 @@ fn band(
     inst: &Instrument,
     market: MarketId,
     now_ns: i64,
-) -> Result<(Value, Fixed), (&'static str, String)> {
+) -> Result<(Value, Fixed, Fixed), (&'static str, String)> {
     if market != MarketId::Kr {
         return Err((NO_FIXED_LIMIT, "미장은 고정 가격 제한폭이 없음".into()));
     }
@@ -576,7 +577,118 @@ fn band(
             "ex_day_actions": actions.len(),
         }),
         upper,
+        lower,
     ))
+}
+
+/// `door` (module doc): the order door's verdict on a `BUY` at `price`, by the runner's own rules.
+fn door_cell(
+    state_dir: Option<&Path>,
+    account: &str,
+    instruments: &[String],
+    side: Side,
+    price: Option<Fixed>,
+    band: Option<(Fixed, Fixed)>,
+) -> Result<Value, Value> {
+    if side == Side::Sell {
+        return Err(blank::not_applicable(
+            "매도는 위험을 줄임 — 매도가 만나는 것(걸린 매도 · 보유 수량)은 매도 자리 칸",
+        ));
+    }
+    let Some(price) = price else {
+        return Err(blank::not_applicable(
+            "지정가를 적으면 문 규칙으로 미리 판정",
+        ));
+    };
+    let verdict = |code: &str, text: String, detail: String| json!({"verdict": "REFUSED", "code": code, "text": text, "detail": detail});
+    // Preflight's check 10, stated before the order is issued (`limit_in_band`).
+    if let Err(refusal) = crate::composition::human::limit_in_band(
+        price,
+        band.map(|(upper, lower)| stock_execution::preflight::PriceBand { lower, upper }),
+    ) {
+        let code = refusal_cause(&refusal);
+        let text = match code.as_str() {
+            "LIMIT_ABOVE_UPPER_LIMIT" => "지정가가 오늘 상한가 위 — 러너가 거부",
+            "LIMIT_BELOW_LOWER_LIMIT" => "지정가가 오늘 하한가 아래 — 러너가 거부",
+            _ => "지정가를 오늘 가격 제한폭에 견주지 못함 — 러너가 거부",
+        };
+        return Ok(verdict(&code, text.to_string(), refusal.cause));
+    }
+    let Some(dir) = state_dir else {
+        return Err(cause_blank(
+            "LIVE_NO_STATE_DIR",
+            "러너 상태 폴더(--runtime-state)가 지정되지 않음 — 보유 로트를 견줄 장부 없음",
+        ));
+    };
+    let unread = |why: String| cause_blank("RUNTIME_UNREADABLE", why);
+    let (db, conn) = runtime_read::open_checked(
+        dir,
+        runtime_read::RUNTIME_DB,
+        stock_domain::sqlite::RUNTIME_SCHEMA_VERSION,
+    );
+    let Some(conn) = conn else {
+        return Err(unread(format!(
+            "러너 장부(runtime.sqlite)를 읽지 못함 — {}",
+            db.reason.as_deref().unwrap_or("열지 못함")
+        )));
+    };
+    let mut defects = Vec::new();
+    let mut held = Vec::new();
+    for id in instruments {
+        held.extend(
+            runtime_read::position_rows(
+                &conn,
+                &format!(
+                    "SELECT {} FROM position_state WHERE account_id = ?1 AND instrument_id = ?2 AND json_extract(state_json, '$.phase') IS NOT 'CLOSED'",
+                    runtime_read::POSITION_COLUMNS
+                ),
+                &[&account as &dyn rusqlite::ToSql, id],
+                &mut defects,
+            )
+            .map_err(|error| unread(format!("러너 로트(position_state)를 읽지 못함 — {error}")))?,
+        );
+    }
+    if let Some(defect) = defects.first() {
+        return Err(unread(format!(
+            "러너 로트 {} 를 읽지 못함 — {}",
+            defect.key, defect.reason
+        )));
+    }
+    let refusal = crate::composition::manage::pair_buy_refusal_of_rows(
+        held.iter().map(|p| {
+            (
+                p.position_id.as_str(),
+                p.account_id.as_str(),
+                p.lot_id.as_str(),
+                &p.state,
+                &p.sidecar,
+            )
+        }),
+        price,
+    )
+    .map_err(|why| unread(format!("러너 관리 기록을 읽지 못함 — {why}")))?;
+    Ok(match refusal {
+        None => json!({
+            "verdict": "ALLOWED",
+            "code": null,
+            "code_blank_reason": blank::not_applicable("거부 없음"),
+            "text": "러너의 문 규칙(보유 로트의 손절 · 나가는 중 · 보호 차례, 가격 제한폭)에 걸리지 않음 — 받는 순간 러너가 다시 판정",
+            "detail": null,
+            "detail_blank_reason": blank::not_applicable("거부 없음"),
+        }),
+        Some((code, detail)) => {
+            let text = match code {
+                "PROTECTION_DUE" => {
+                    "보유 로트의 손절이 깨져 보호 매도가 걸릴 차례 — 그 옆에서는 사지 않음(러너가 거부)"
+                }
+                "LOT_EXITING" => "보유 로트가 나가는 중 — 그 옆에서는 사지 않음(러너가 거부)",
+                _ => {
+                    "지정가가 보유 로트의 손절(무효화선) 이하 — 무효화선 아래로는 더 사지 않음(러너가 거부)"
+                }
+            };
+            verdict(code, text.to_string(), detail)
+        }
+    })
 }
 
 /// The account's lane and its execd status file, from the deployment's shadow config.
@@ -2283,8 +2395,8 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
     let currency = if market == MarketId::Kr { "KRW" } else { "USD" };
     let (tick, tick_why) = tick(market, q.price);
     // The band's upper limit is the chase limit's clamp below (none = nothing clamps).
-    let (band, band_why, upper) = match band(store, inst, market, now_ns) {
-        Ok((cell, upper)) => (cell, Value::Null, Some(upper)),
+    let (band, band_why, limits) = match band(store, inst, market, now_ns) {
+        Ok((cell, upper, lower)) => (cell, Value::Null, Some((upper, lower))),
         Err((code, why)) if code == NO_FIXED_LIMIT => (
             Value::Null,
             json!({"code": "NOT_APPLICABLE", "cause": code, "text": why}),
@@ -2296,6 +2408,7 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
             None,
         ),
     };
+    let upper = limits.map(|(upper, _)| upper);
     let fees = shadow.order_fees(&q.account);
     let state_dir = store.runtime_config().state_dirs.first().cloned();
     // The filling side's best quote, held to the deployment's quote tolerance.
@@ -2481,6 +2594,14 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
             blank::not_applicable("플레이북은 매수(신규 진입)에만"),
         ),
     };
+    let door = door_cell(
+        state_dir.as_deref(),
+        &q.account,
+        &ids,
+        q.side,
+        q.price,
+        limits,
+    );
     let mut files = Vec::new();
     files.extend(cash_file);
     files.extend(limits_file);
@@ -2523,6 +2644,8 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
         "risk_blank_reason": risk_why,
         "playbook_zone": playbook,
         "playbook_zone_blank_reason": playbook_why,
+        "door": door.as_ref().ok(),
+        "door_blank_reason": door.as_ref().err(),
         "buying_power_rule": "매수 금액(수량 × 지정가 + 수수료) ≤ 장부 현금 − 예약 — 사전 검사 11",
         "gaps": [],
     });
@@ -2537,6 +2660,27 @@ mod tests {
         list.iter()
             .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
             .collect()
+    }
+
+    /// G2-T3 L5: the door's verdict on the request comes from the runner's rules — a limit
+    /// outside today's band is the runner's `limit_in_band` refusal (before any book is read), a
+    /// `SELL` and a request without a price are not judged here, a book not given is its cause.
+    #[test]
+    fn the_door_cell_states_the_runner_rules_verdict() {
+        let px = |raw: i64| Fixed::new(raw, 0).unwrap();
+        let band = Some((px(13_000), px(7_000)));
+        let above = door_cell(None, "KR-PAPER-1", &[], Side::Buy, Some(px(13_100)), band).unwrap();
+        assert_eq!(above["verdict"], "REFUSED");
+        assert_eq!(above["code"], "LIMIT_ABOVE_UPPER_LIMIT");
+        let below = door_cell(None, "KR-PAPER-1", &[], Side::Buy, Some(px(6_900)), band).unwrap();
+        assert_eq!(below["code"], "LIMIT_BELOW_LOWER_LIMIT");
+        let sell = door_cell(None, "KR-PAPER-1", &[], Side::Sell, Some(px(10_000)), band);
+        assert_eq!(sell.unwrap_err()["code"], "NOT_APPLICABLE");
+        let unpriced = door_cell(None, "KR-PAPER-1", &[], Side::Buy, None, band);
+        assert_eq!(unpriced.unwrap_err()["code"], "NOT_APPLICABLE");
+        // Inside the band, no book to compare the held lots with: its cause, never ALLOWED.
+        let inside = door_cell(None, "KR-PAPER-1", &[], Side::Buy, Some(px(10_000)), band);
+        assert_eq!(inside.unwrap_err()["cause"], "LIVE_NO_STATE_DIR");
     }
 
     /// The request is the order door's: a declared-looking account, BUY / SELL, a price at the

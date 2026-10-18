@@ -64,7 +64,12 @@ At most ``--limit`` analyses run per call.
   stopped): the rows written stand, a job without a row → FAILED ``ANALYSIS_FAILED: company-<m>
   시간 초과/중단(<exit>)`` — *interrupted*, not today's answer: the next run of the day asks for that
   name again (first, under the next attempt id ``data-analyze-<m>-<S>-a<n>-<yyyymmdd>``, at most
-  :data:`MAX_ATTEMPTS_PER_DAY` a name a day, each attempt counted in the daily budget). A pre-fetch
+  :data:`MAX_ATTEMPTS_PER_DAY` a name a day, each attempt counted in the daily budget). A job left
+  RUNNING by a run that died before closing it (reboot, kill, low-memory reaping — any actor's: the
+  desk's, the Toss poller's, this job's) is found by the next run of its market: only that run
+  starts jobs and it holds the market lock (an OS lock, released when its process dies), so under
+  the lock a RUNNING job of the market has no live run — it is FAILED interrupted
+  (``시간 초과/중단(실행 사라짐 …)``, :func:`recover_running`) and takes the same retry. A pre-fetch
   that could not run is logged and the batch still assembles from what the lakes hold (each
   section names what it lacks); the exit is 2. KR then asks the broker-report discovery (Naver
   search index → the official research PDFs, into the inbox) for each stored name whose consensus
@@ -141,6 +146,8 @@ INTERRUPTED = tuple(f"ANALYSIS_FAILED: {command} 시간 초과/중단(" for comm
 #: day's, then ``-a2``, ``-a3``): a name the assembler cannot get past does not hold every run of
 #: the day.
 MAX_ATTEMPTS_PER_DAY = 3
+#: The cause in the interrupted detail of a job whose run died before closing it (no exit code).
+RUN_GONE = "실행 사라짐"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -253,6 +260,34 @@ def todays_request(store, market: str, symbol: str, trading_date: str):
         if job is None or not is_interrupted(job) or attempt == MAX_ATTEMPTS_PER_DAY:
             return request_id, job
     raise AssertionError("unreachable")  # pragma: no cover
+
+
+def recover_running(store, jobs, market: str, *, now: datetime, log) -> int:
+    """Every RUNNING job of ``market`` in ``jobs`` → FAILED interrupted; the number closed.
+
+    Only for a caller holding the market's lock (``main``'s ``run_job`` lock
+    ``company_analysis-<m>``): :func:`run_batch` — the one place a job is started — runs under that
+    lock, so a RUNNING job of the market then belongs to a run that died before its receipt (any
+    actor's job). Its detail starts with the assembler's :data:`INTERRUPTED` prefix, so the day's
+    retry takes the name (:func:`interrupted_today`, :func:`todays_request`)."""
+    from stockbot.analysis.analyze_symbol_jobs import AnalyzeSymbolJobError, AnalyzeSymbolJobStatus
+
+    assembler = ASSEMBLER[market]
+    closed = 0
+    for job in jobs:
+        if job.market != market or job.status is not AnalyzeSymbolJobStatus.RUNNING:
+            continue
+        detail = (f"ANALYSIS_FAILED: {assembler} 시간 초과/중단({RUN_GONE} — {job.started_at} 시작, "
+                  "시장 잠금을 쥔 실행 없음)")  # fmt: skip
+        try:
+            store.fail(job.request_id, completed_at=now.isoformat(), detail=detail[:300])
+        except (AnalyzeSymbolJobError, ValueError) as exc:
+            log(f"[{JOB}] {job.request_id} RUNNING with no live run, not closed — {exc}")
+            continue
+        closed += 1
+        log(f"[{JOB}] {job.request_id} ({job.actor} {market}:{job.symbol}) RUNNING since "
+            f"{job.started_at} with no live run — interrupted, asked for again today")  # fmt: skip
+    return closed
 
 
 def interrupted_today(jobs, market: str, trading_date: str) -> list[str]:
@@ -816,6 +851,9 @@ def main(
 
     def body(log: JobLog) -> int:
         moment = (now or datetime.now(UTC)).astimezone(UTC)
+        # A given `now` is the run's time throughout (the day's interrupted names are found by
+        # their completion's trading date).
+        clock = (lambda: moment) if now is not None else (lambda: datetime.now(UTC))
         if prefetch is not None and assemble is not None:
             steps_of: tuple[Prefetch, Assemble] = (prefetch, assemble)
             discovery = discover
@@ -833,6 +871,10 @@ def main(
             discovery = report_discovery(settings) if market == "KR" else None
         store = AnalyzeSymbolJobStore(state_dir)
         jobs = store.load_all().jobs  # one read: the pending desk requests and today's interrupted
+        # This body runs under the market lock (run_job below): a RUNNING job of the market is a
+        # dead run's — interrupted, so the day's retry takes it (module doc).
+        if recover_running(store, jobs, market, now=clock(), log=log):
+            jobs = store.load_all().jobs
         queue: list[str] = []
         if not args.no_drain:
             pending = sorted(
@@ -896,8 +938,8 @@ def main(
                 requested_at=moment.isoformat(),
             )
             # Today's request already ran (SUCCEEDED, or FAILED with its reason): not again today
-            # (an interrupted attempt is not an answer: todays_request gave the next one).
-            # RUNNING can only be this job's own crashed run (one run per market holds the lock).
+            # (an interrupted attempt is not an answer: todays_request gave the next one). No job
+            # of the market is RUNNING here (recover_running closed a dead run's).
             if (
                 job.status in (AnalyzeSymbolJobStatus.PENDING, AnalyzeSymbolJobStatus.RUNNING)
                 and request_id not in queue
@@ -930,10 +972,7 @@ def main(
         batch = run_batch(
             market, queue[: args.limit], store=store, state_dir=Path(state_dir),
             observe_dir=Path(observe_dir), prefetch=steps_of[0], assemble=steps_of[1], log=log,
-            discover=discovery,
-            # A given `now` is the run's time throughout (the day's interrupted names are found
-            # by their completion's trading date).
-            clock=(lambda: moment) if now is not None else (lambda: datetime.now(UTC)),
+            discover=discovery, clock=clock,
         )
         succeeded, failed, preferred = batch.succeeded, batch.failed, batch.not_analyzed
         prefetch_failed = batch.prefetch_failed
@@ -945,8 +984,9 @@ def main(
             f"[{JOB}] {market} runner_as_of={runner_as_of} fresh={fresh} sec_refill={refill} "
             f"drained={drained} ran={succeeded + failed + preferred} succeeded={succeeded} "
             f"failed={failed} preferred_not_analysed={preferred} "
-            f"already_ran_today={terminal_today} "
-            f"left={left + max(len(queue) - args.limit, 0)}{steps}"
+            f"already_ran_today={terminal_today}{steps} "
+            # left= stays the line's last field (the population test reads it there)
+            f"left={left + max(len(queue) - args.limit, 0)}"
         )
         return EXIT_PROVIDER if failed or prefetch_failed else EXIT_OK
 

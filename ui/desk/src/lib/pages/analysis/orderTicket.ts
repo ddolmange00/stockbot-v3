@@ -224,17 +224,6 @@ export function fieldsOf(
 /** 전부 팔기는 청산 — 줄이기에 전량을 실으려 할 때의 한 줄. */
 export const SELL_ALL_HINT = "전부 팔기는 '전부 매도'(청산 — 판단 순간의 로트 전부) — 줄이기는 일부만";
 
-/**
- * 줄이기가 로트 전부를 주 수로 적었으면 그 한 줄(리드 10-18 — 전부 = 청산, 줄이기 = 일부). 로트 수량은 장부 값 그대로 견준다(판정은 러너).
- * 금액 · % 줄이기는 서버가 주 수를 정하므로 여기서 견주지 않는다(100 % 는 `fieldsOf` 가 막음).
- */
-export function reduceWhy(d: Draft, lotQty: string | null): string | null {
-  if (d.side !== 'SELL' || d.sellAll || d.basis !== 'SHARES' || lotQty === null) return null;
-  const qty = positive(d.qty);
-  const held = positive(lotQty);
-  return qty !== null && held !== null && qty >= held ? SELL_ALL_HINT : null;
-}
-
 /** 고액 재확인 기준(정민님 D7 가 — 1억 원). */
 export const HIGH_VALUE_KRW = 100_000_000;
 
@@ -270,33 +259,6 @@ export const LANE_NOTE: Record<OrderAccount['lane'], string> = {
 export const VENUE_WORD: Record<OrderAccount['venue'], string> = { SHADOW: 'Shadow', KIS_PAPER: '모의 KIS', TOSS: '실거래 토스' };
 
 /**
- * 추가 매수를 러너가 거부할 것이 칸에서 이미 보이면 그 한 줄(§9-3 사람 ADD — 판정은 러너): 지정가가 그 로트의 지금 손절(무효화선)
- * 이하(러너 `BELOW_INVALIDATION`). 평단 아래는 된다(정민님 교정 10-15 — 무효화선 위면 사람의 매수는 물타기 금지에 걸리지 않음).
- */
-export function addRuleWhy(d: Draft, lot: { stop: string | null } | null): string | null {
-  if (!(d.side === 'BUY' && d.add) || !lot) return null;
-  const limit = positive(d.limit);
-  if (limit === null) return null;
-  if (lot.stop !== null && limit <= Number(lot.stop)) {
-    return `지정가가 이 로트의 손절(무효화선 ${lot.stop}) 이하 — 무효화선 아래로는 더 사지 않는다(러너가 거부)`;
-  }
-  return null;
-}
-
-/**
- * 지정가가 오늘 가격 제한폭 밖이면 그 한 줄 — 러너 · 사전 검사가 거부한다(de `LIMIT_ABOVE_UPPER_LIMIT` · `LIMIT_BELOW_LOWER_LIMIT`).
- * 제한폭을 모르면(미장 · 기준가 미정 — 미리보기 `band` 없음) 말하지 않는다.
- */
-export function bandWhy(limitText: string, band: { upper: string; lower: string } | null): string | null {
-  if (!band) return null;
-  const limit = positive(limitText);
-  if (limit === null) return null;
-  if (limit > Number(band.upper)) return `지정가가 오늘 상한가(${band.upper}) 위 — 러너가 거부`;
-  if (limit < Number(band.lower)) return `지정가가 오늘 하한가(${band.lower}) 아래 — 러너가 거부`;
-  return null;
-}
-
-/**
  * 정정의 금액 재확인(D7, 리드 10-15) — 원래 금액을 확인한 것이지 새 금액이 아니다: 실거래 계좌에서 새 전체 수량 × 새(또는 그대로인)
  * 지정가가 1억 원 이상이거나, 화면이 원화 금액을 정하지 못하면(미장 · 값 없음) 한 번 더.
  */
@@ -323,21 +285,6 @@ export const RESTING_SELL_NOTE = '이 지정가 매도가 걸려 있는 동안 �
  */
 export function restingSellNote(lane: OrderAccount['lane'] | null, d: Pick<Draft, 'side'>): boolean {
   return lane === 'LIVE' && d.side === 'SELL';
-}
-
-/**
- * 신규 진입(같은 종목 두 번째 진입)도 그 종목 보유 로트의 지금 손절(무효화선) 이하면 러너가 거부한다(`BELOW_INVALIDATION`, 리드 10-15 —
- * 새 진입 자신의 손절선과 무관). 보유 로트가 없으면 말하지 않고, 여럿이면 가장 높은 손절과 비교한다.
- */
-export function entryRuleWhy(d: Draft, lots: readonly { stop: string | null }[]): string | null {
-  if (d.side !== 'BUY' || d.add) return null;
-  const limit = positive(d.limit);
-  if (limit === null) return null;
-  const stops = lots.map((l) => l.stop).filter((s): s is string => s !== null && Number.isFinite(Number(s)));
-  if (stops.length === 0) return null;
-  const top = stops.reduce((a, b) => (Number(b) > Number(a) ? b : a));
-  if (limit <= Number(top)) return `지정가가 보유 로트의 손절(무효화선 ${top}) 이하 — 무효화선 아래로는 더 사지 않는다(러너가 거부)`;
-  return null;
 }
 
 // ── 호가 단위 한 칸 — 서버 `tick.prev` · `tick.next`(5be401b54)만 쓴다(화면에 호가 단위 표 · 산술을 두지 않는다) ──

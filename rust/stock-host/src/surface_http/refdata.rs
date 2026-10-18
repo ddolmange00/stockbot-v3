@@ -542,6 +542,16 @@ pub fn read_side(
     }
 }
 
+/// The KR headlines read at view time ([`InstrumentExtras::news_view`]): the rows found and how many
+/// the analysis judged.
+#[derive(Clone, Debug, Default)]
+pub struct KrNewsView {
+    /// The rows found in the 21-day window.
+    pub rows: Vec<serde_json::Map<String, serde_json::Value>>,
+    /// The headlines the analysis judged (`news_activity.items`).
+    pub judged: usize,
+}
+
 /// What the overview and flow tabs add from the side files.
 #[derive(Debug, Default)]
 pub struct InstrumentExtras {
@@ -578,7 +588,8 @@ pub struct InstrumentExtras {
     /// `url` · `source_revision` = the item key) with their `tone` / `tone_terms` — the stored
     /// document keeps no article (Naver terms K1). `None` = not read (another tab or market);
     /// `Err` = why the window could not be read.
-    pub news_view: Option<Result<Vec<serde_json::Map<String, serde_json::Value>>, String>>,
+    /// With the rows, how many headlines the analysis judged (G2-T3 L10: "판정 N건 중 M건").
+    pub news_view: Option<Result<KrNewsView, String>>,
     /// The side files read.
     pub files: Vec<SourceFile>,
 }

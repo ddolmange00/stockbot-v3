@@ -98,6 +98,18 @@ describe('주문 미리보기(ui.order_preview.v2 — 지정가만)', () => {
     expect(() => parseOrderPreview(envelope(data, 'ui.order_preview.v1'))).toThrow();
   });
 
+  it('주문 문 판정(door) — 러너 문 규칙의 서버 판정 그대로, 그 전 서버 · 사유 있는 null 은 null(G2-T3 L5 — 화면은 판정하지 않음)', () => {
+    expect(parseOrderPreview(envelope(data)).data.door).toBeNull();
+    const refused = { ...data, door: { verdict: 'REFUSED', code: 'BELOW_INVALIDATION', text: '지정가가 보유 로트의 손절(무효화선) 이하 — 무효화선 아래로는 더 사지 않음(러너가 거부)', detail: 'the price 68000 is not above lot-1 stop 68000' } };
+    const d = parseOrderPreview(envelope(refused)).data;
+    expect(d.door?.verdict).toBe('REFUSED');
+    expect(d.door?.code).toBe('BELOW_INVALIDATION');
+    const unread = parseOrderPreview(envelope({ ...data, door: null, door_blank_reason: { code: 'UNJUDGEABLE', text: '러너 장부를 읽지 못함' } })).data;
+    expect(unread.door).toBeNull();
+    expect(unread.door_blank_reason).toContain('장부');
+    expect(() => parseOrderPreview(envelope({ ...data, door: { verdict: 'MAYBE', code: null, text: '?', detail: null } }))).toThrow();
+  });
+
   it('응답의 주문 방식은 LIMIT 상수 — 다른 값이면 계약 위반', () => {
     expect(parseOrderPreview(envelope(data)).data.order_type).toBe('LIMIT');
     expect(() => parseOrderPreview(envelope({ ...data, order_type: 'MARKET' }))).toThrow();

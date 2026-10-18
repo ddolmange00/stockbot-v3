@@ -390,6 +390,94 @@ fn an_ambiguous_live_send_is_unknown_and_never_resent() {
     assert_eq!(broker.sends, 1, "an UNKNOWN live order is never sent again");
 }
 
+// ── the day a live BUY counts on (G3 8th A-2, carry-over 4) ─────────────────
+
+/// A live `BUY`'s day for the daily new-risk cap is its send's on the runtime's book, as it is on
+/// the venue's (`HostService::sent_at`, the journal's first `Submitted` / `Unknown` event):
+/// handed off 1 ms before KST midnight it counts today while it waits for its send (it can only
+/// leave today or later); sent 1 ms after midnight it is the new day's and no longer the day
+/// before's — the venue, which counts the same send at the same instant, never holds more for
+/// the new day than the runtime does. A `BUY` refused at preflight never left: it counts on
+/// neither day.
+#[test]
+fn a_live_buys_day_is_its_sends_across_kst_midnight() {
+    const DAY: i64 = 86_400_000_000_000;
+    // The world's clock starts at BASE_NS = 2023-11-14 22:13:20 UTC (07:13:20 KST); KST
+    // midnight is 15:00 UTC, 60 400 s later.
+    const MIDNIGHT: i64 = 60_400_000_000_000;
+    const MS: i64 = 1_000_000;
+    let lease = stock_domain::sqlite::LeasePolicy::new(4 * DAY, 2 * DAY, 5_000).unwrap();
+    let mut world = World::with_lease(lease);
+    let day = |at: i64| stock_host::execution::live_caps::trade_date(at);
+    let risk = |world: &mut World, at| {
+        world
+            .runtime()
+            .live_new_risk_today(ACCOUNT_KR, 0, at)
+            .unwrap()
+    };
+    let new_day = day(BASE_NS + MIDNIGHT);
+
+    world.step = MIDNIGHT - MS;
+    let id = live_buy(&mut world, "l-midnight", 10);
+    let before = world.tick();
+    assert_ne!(day(before.unix_ns), new_day, "handed off before midnight");
+    assert_eq!(
+        risk(&mut world, before),
+        i128::from(10 * PRICE),
+        "waiting for its send: today's"
+    );
+
+    world.step = MIDNIGHT + MS;
+    let mut broker = ScriptedVenue::toss_accepting("toss-order-midnight");
+    drive_live(&mut world, &id, &mut broker, &on()).unwrap();
+    world.pump();
+    assert_eq!(broker.sends, 1);
+    let sent = world.execd().sent_at(&id).unwrap().expect("the BUY left");
+    assert_eq!(day(sent), new_day, "sent after midnight");
+    let after = world.tick();
+    assert_eq!(
+        risk(&mut world, after),
+        i128::from(10 * PRICE),
+        "the day it left"
+    );
+    assert_eq!(risk(&mut world, before), 0, "not the day it was handed off");
+
+    // A BUY refused at preflight (the account OFF) never left: neither day's.
+    let listing = world.mirror();
+    world.reconcile(ACCOUNT_KR, 0, listing);
+    let revision = world.account_revision(ACCOUNT_KR);
+    let refused = world
+        .submit_as(
+            plan(
+                "W01",
+                "l-midnight-off",
+                "lot-2",
+                &kr(),
+                Side::Buy,
+                5,
+                Purpose::Add,
+                revision,
+                0,
+                11,
+            ),
+            ExecutionMode::LimitedLive,
+        )
+        .unwrap();
+    world.pump();
+    let mut off_broker = ScriptedVenue::toss_accepting("toss-order-off");
+    drive_live(&mut world, &refused, &mut off_broker, &off()).unwrap();
+    world.pump();
+    assert_eq!(off_broker.sends, 0);
+    assert_eq!(world.order_state(&refused), "REJECTED");
+    assert_eq!(world.execd().sent_at(&refused).unwrap(), None);
+    let later = world.tick();
+    assert_eq!(
+        risk(&mut world, later),
+        i128::from(10 * PRICE),
+        "the refused BUY counts on no day"
+    );
+}
+
 // ── OFF stops new risk, never the protection of a held live lot ─────────────
 
 #[test]

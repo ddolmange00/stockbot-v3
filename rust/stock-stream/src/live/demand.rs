@@ -365,8 +365,12 @@ pub fn read_watches(state_dir: &Path, now_ns: i64) -> Result<Option<LiveDemand>,
 /// reader holding the file on Windows).
 pub(crate) fn write_atomic(state_dir: &Path, file: &str, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
+    // Every write its own staging name (G2-T3 M4): two writers of one process (the desk's start
+    // and a command) never share a temp file.
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let path = state_dir.join(file);
-    let staging = state_dir.join(format!(".{file}.tmp-{}", std::process::id()));
+    let staging = state_dir.join(format!(".{file}.tmp-{}-{seq}", std::process::id()));
     {
         let mut handle = std::fs::File::create(&staging)?;
         handle.write_all(bytes)?;

@@ -480,6 +480,12 @@ export interface OrderPreview {
   /** 플레이북 매수만 — 아니면 null 과 그 사유(러너의 거부 말 포함). */
   playbook_zone: PlaybookZone | null;
   playbook_zone_blank_reason: string | null;
+  /**
+   * 주문 문 판정(G2-T3 L5) — 같은 요청을 러너의 문 규칙(보유 로트의 손절 · 나가는 중 · 보호 차례, 가격 제한폭)으로 미리 판정한 서버
+   * 값 그대로. 화면은 규칙을 다시 판정하지 않는다. 매도 · 가격 없음 · 장부를 못 읽음 = null + 사유, 그 전 서버(칸 없음)도 null.
+   */
+  door: { verdict: 'ALLOWED' | 'REFUSED'; code: string | null; text: string; detail: string | null } | null;
+  door_blank_reason: string | null;
   buying_power_rule: string;
   gaps: { field: string; reason: string }[];
 }
@@ -560,6 +566,19 @@ function parseData(value: unknown, path: string): OrderPreview {
     sizing: parseSizing(has(o, 'sizing', path), `${path}.sizing`),
     playbook_zone: parsePlaybookZone(has(o, 'playbook_zone', path), `${path}.playbook_zone`),
     playbook_zone_blank_reason: why(o, 'playbook_zone', path),
+    door: (() => {
+      const v = opt(o, 'door');
+      if (v === null) return null;
+      const d = obj(v, `${path}.door`);
+      const dp = `${path}.door`;
+      return {
+        verdict: oneOf(has(d, 'verdict', dp), `${dp}.verdict`, ['ALLOWED', 'REFUSED'] as const),
+        code: strOrNull(opt(d, 'code'), `${dp}.code`),
+        text: str(has(d, 'text', dp), `${dp}.text`),
+        detail: strOrNull(opt(d, 'detail'), `${dp}.detail`),
+      };
+    })(),
+    door_blank_reason: why(o, 'door', path),
     buying_power_rule: str(has(o, 'buying_power_rule', path), `${path}.buying_power_rule`),
     gaps: list(has(o, 'gaps', path), `${path}.gaps`, (g, p) => {
       const go = obj(g, p);

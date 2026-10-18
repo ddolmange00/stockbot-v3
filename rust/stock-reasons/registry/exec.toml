@@ -1111,6 +1111,16 @@ args = { detail = "text?" }
 name_exempt = "실거래 집행 쪽 철자(실거래 안전 재감사 wk/6e-livex → cd4a7d8c8) — 형제 VENUE_* · BACKUP_STOP_* · LIVE_* 와 같은 이름 규칙"
 
 [[reason]]
+code = "BACKUP_BLOCKS_BUY"
+ko = "토스가 이 종목 매수를 반대 방향 대기 주문 때문이라며 거절함 — 우리 매도는 없고 예비 손절 조건 주문만 서 있음"
+detail = "토스가 예비 손절 조건 주문을 대기 중인 매도로 세는 것으로 보인다(첫 실발생에서 확인) — 계좌 · 종목 · 세션마다 한 번 알리고 아무것도 바꾸지 않는다. 실돈 추가 매수를 끌지, 매수 전에 예비 손절을 줄일지는 정민님 결정"
+kind = "record"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "실거래 집행 쪽 철자(G3 8차 A-2 이월 5) — 형제 BACKUP_STOP_* · VENUE_* · LIVE_* 와 같은 이름 규칙"
+
+[[reason]]
 code = "BACKUP_STOP_FOREIGN"
 ko = "우리 모양의 조건 주문인데 이 거래처가 자기 것으로 증명하지 못함 — 손대지 않음"
 detail = "정민님이 토스 앱에서 직접 건 손절도 여기에 든다 — 운영자에게 한 번만 알리고 정정 · 취소하지 않으며 아무것도 막지 않는다"

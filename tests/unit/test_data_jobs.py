@@ -1780,6 +1780,95 @@ def test_company_analysis_us_run_after_a_cut_off_asks_for_the_unanswered_names_f
     assert "retried=2 interrupted=0" in log and "interrupted=2" in log
 
 
+def test_company_analysis_recover_running_closes_a_dead_runs_jobs_as_interrupted(tmp_path):
+    """G2-T4: a job left RUNNING by a run that died (reboot, kill, low-memory reaping) — any actor's —
+    is closed by the next run of its market under the market lock: FAILED interrupted (``실행 사라짐``),
+    so today's retry takes the name (the desk's / Toss poller's name first, this job's own under its
+    next attempt id); another market's RUNNING job and a PENDING one are left alone."""
+    from stockbot.analysis.analyze_symbol_jobs import (
+        AnalyzeSymbolJobStatus,
+        AnalyzeSymbolJobStore,
+        submit_analyze_symbol,
+    )
+
+    module = _load("company_analysis")
+    state = tmp_path / "state"
+    started = datetime(2026, 10, 18, 13, 0, tzinfo=UTC)
+    now = started + timedelta(hours=2)
+    day = "2026-10-18"
+    store = AnalyzeSymbolJobStore(state)
+
+    def job(symbol: str, market: str, actor: str, request_id: str, *, run: bool = True) -> str:
+        made = submit_analyze_symbol(state, symbol=symbol, fallback_name=symbol, actor=actor, market=market,
+                                     request_id=request_id, requested_at=started.isoformat())  # fmt: skip
+        if run:
+            store.start(made.request_id, started_at=started.isoformat())
+        return made.request_id
+
+    desk = job("AMD", "US", "desk", "desk-amd-1")
+    toss = job("TSLA", "US", "toss_holdings", "toss-tsla-1")
+    own = job("NVDA", "US", "data_jobs", module.request_id_for("US", "NVDA", day))
+    waiting = job("META", "US", "desk", "desk-meta-1", run=False)
+    korea = job("005930", "KR", "desk", "desk-005930-1")
+    lines: list[str] = []
+    closed = module.recover_running(store, store.load_all().jobs, "US", now=now, log=lines.append)
+    assert closed == 3
+    for request_id in (desk, toss, own):
+        done = store.load(request_id)
+        assert done.status is AnalyzeSymbolJobStatus.FAILED and module.is_interrupted(done)
+        assert done.detail == (f"ANALYSIS_FAILED: company-us 시간 초과/중단(실행 사라짐 — {started.isoformat()} 시작, "
+                               "시장 잠금을 쥔 실행 없음)")  # fmt: skip
+        assert done.completed_at == now.isoformat()
+    assert store.load(waiting).status is AnalyzeSymbolJobStatus.PENDING
+    assert store.load(korea).status is AnalyzeSymbolJobStatus.RUNNING  # the KR run's lock, not ours
+    assert sum("with no live run — interrupted" in line for line in lines) == 3
+    jobs = store.load_all().jobs
+    assert sorted(module.interrupted_today(jobs, "US", day)) == ["AMD", "NVDA", "TSLA"]
+    assert module.todays_request(store, "US", "NVDA", day) == ("data-analyze-us-NVDA-a2-20261018", None)
+    assert module.todays_request(store, "US", "AMD", day) == ("data-analyze-us-AMD-20261018", None)
+    # Nothing RUNNING is left: a second pass closes nothing.
+    assert module.recover_running(store, store.load_all().jobs, "US", now=now, log=lines.append) == 0
+
+
+def test_company_analysis_run_closes_a_dead_runs_job_and_asks_for_it_again(in_process):
+    """main(): under the market lock the dead run's RUNNING desk job is closed interrupted and its
+    name assembled in this run (RETRY first, under the data job's id of the day); while another run
+    holds the lock nothing is touched (the run is a logged skip)."""
+    from stockbot.analysis.analyze_symbol_jobs import (
+        AnalyzeSymbolJobStatus,
+        AnalyzeSymbolJobStore,
+        submit_analyze_symbol,
+    )
+
+    module = _load("company_analysis")
+    state = in_process / "state"
+    env = _env_file(in_process / "trade.env", {
+        "DATA_STATE_DIR": str(state), "DATA_OBSERVE_DIR": str(in_process / "observe"),
+        "US_DATA_STATE_DIR": str(state), "US_DATA_OBSERVE_DIR": str(in_process / "us_observe"),
+    })
+    now = datetime(2026, 9, 28, 14, 0, tzinfo=UTC)
+    store = AnalyzeSymbolJobStore(state)
+    desk = submit_analyze_symbol(state, symbol="AMD", fallback_name="AMD", actor="desk", market="US",
+                                 request_id="desk-amd-1", requested_at=(now - timedelta(hours=1)).isoformat())  # fmt: skip
+    store.start(desk.request_id, started_at=(now - timedelta(minutes=50)).isoformat())
+    argv = ["--market", "US", "--cwd", str(in_process), "--env-file", str(env), "--limit", "3"]
+    batches: list[list[str]] = []
+    prefetch, assemble = _us_steps(batches)
+    with _common.single_run(state, "company_analysis-US") as held:
+        assert held
+        assert module.main(argv, now=now, prefetch=prefetch, assemble=assemble) == _common.EXIT_OK
+    assert batches == [] and store.load(desk.request_id).status is AnalyzeSymbolJobStatus.RUNNING
+    assert module.main(argv, now=now, prefetch=prefetch, assemble=assemble) == _common.EXIT_OK
+    closed = store.load(desk.request_id)
+    assert closed.status is AnalyzeSymbolJobStatus.FAILED and module.is_interrupted(closed)
+    assert batches == [["AMD"]]
+    retried = store.load(module.request_id_for("US", "AMD", "2026-09-28"))
+    assert retried is not None and retried.status is AnalyzeSymbolJobStatus.SUCCEEDED
+    log = next((state / "logs" / "company_analysis").glob("*.log")).read_text(encoding="utf-8")
+    assert "desk-amd-1 (desk US:AMD) RUNNING since" in log and "retried=1" in log
+    assert "skip — another run holds the lock (company_analysis-US)" in log
+
+
 def test_company_analysis_us_steps_run_the_ownership_prefetch_then_the_assembler(tmp_path, monkeypatch):
     """The live US steps: ``ownership.py --symbols-file … --fetch-only`` (env file, data root, the
     collector, a call budget per name; its lines stay in the ownership log), then ``stock-analysis
@@ -2131,12 +2220,15 @@ def test_analysis_requests_us_runs_the_prefetch_then_the_assembler_for_one_name(
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     lines: list[str] = []
+    stages: list[str] = []
     data = tmp_path / "data"
     analyze = module.assembler_analyzer("US", compute_bin="bin/stock-analysis.exe", env_file="env/x.env", data_root=data,
-                                 observe_dir=data / "observe", state_dir=data / "state", log=lines.append)  # fmt: skip
+                                 observe_dir=data / "observe", state_dir=data / "state", log=lines.append,
+                                 stage=stages.append)  # fmt: skip
     rows["NVDA"] = {"symbol": "NVDA", "analysis_id": "analysis_n", "analysis_revision": "r",
                     "evidence_set_id": "e", "written": "added"}  # fmt: skip
     assert analyze("US", "NVDA", _NOW) == "analysis_n"
+    assert stages == ["사전 수집(ownership.py)", "조립(company-us)"]  # where a run that dies stopped
     assert calls[0][2:] == ["--market", "US", "--symbol", "NVDA", "--fetch-only", "--env-file", "env/x.env",
                             "--data-root", str(data), "--filings-bin", r"C:\stock\bin\stock-filings.exe",
                             "--max-calls", "300"]  # fmt: skip
@@ -2154,6 +2246,81 @@ def test_analysis_requests_us_runs_the_prefetch_then_the_assembler_for_one_name(
                                      compute_bin=tmp_path / "absent.exe", env_file="env/x.env")  # fmt: skip
     with pytest.raises(module.Unavailable, match="조립기"):
         build("US")
+
+
+def test_analysis_requests_close_a_request_whose_runs_die_three_times(in_process):
+    """Lead 2026-10-19: a request whose run dies (kill, reboot, low-memory reaping) is taken again by
+    the next run — at most three runs (the batch job's MAX_ATTEMPTS_PER_DAY); each run's attempt and
+    step are on its RUNNING row (``시도 n/3 · 단계 · 시작``, the desk shows detail only for FAILED);
+    after the third the request is FAILED with the last step, the analyzer is not run again, and the
+    desk sees why."""
+    module = _load("analysis_requests")
+    company = _load("company_analysis")
+    assert module.MAX_ATTEMPTS == company.MAX_ATTEMPTS_PER_DAY == 3
+    state, _observe, argv = _requests_env(in_process)
+    nvda = _desk_request(module, state, "US", "NVDA", _NOW - timedelta(minutes=5))
+    calls: list[str] = []
+
+    def dies(market: str):
+        def analyze(market: str, symbol: str, now: datetime) -> str:
+            calls.append(symbol)
+            raise KeyboardInterrupt  # the process ends here: nothing after it runs
+        return analyze
+
+    started = _NOW.isoformat()
+    for attempt in (1, 2, 3):
+        with pytest.raises(KeyboardInterrupt):
+            module.main(argv, now_fn=lambda: _NOW, analyzer_for=dies)
+        row = _rows(module, state)[nvda]
+        assert row[0] == "RUNNING" and row[1] == f"시도 {attempt}/3 · 분석 · {started}"
+    assert calls == ["NVDA"] * 3
+    fetched: list[tuple[str, str]] = []
+    assert module.main(argv, now_fn=lambda: _NOW, analyzer_for=dies,
+                       ownership_for=lambda market, symbol: fetched.append((market, symbol))) == _common.EXIT_PROVIDER
+    assert calls == ["NVDA"] * 3 and fetched == []  # closed without a fourth run
+    row = _rows(module, state)[nvda]
+    assert row[:2] == ("FAILED", f"같은 요청이 실행을 3번 끝내지 못함 — 마지막 시도: 분석 단계에서 실행 사라짐({started} 시작)")
+    log = next((state / "logs" / "analysis_requests").glob("*.log")).read_text(encoding="utf-8")
+    assert "again — its run died (분석 단계에서 실행 사라짐" in log and "attempt 3/3" in log
+    # Terminal: the next run has nothing to do.
+    assert module.main(argv, now_fn=lambda: _NOW, analyzer_for=dies) == _common.EXIT_OK and len(calls) == 3
+
+
+def test_analysis_requests_a_request_that_died_once_is_answered_and_its_record_cleared(in_process):
+    """One dead run, then the answer: the row is DONE with no detail left; a RUNNING row from before
+    attempts were recorded counts as one attempt."""
+    module = _load("analysis_requests")
+    state, _observe, argv = _requests_env(in_process)
+    aapl = _desk_request(module, state, "US", "AAPL", _NOW - timedelta(minutes=5))
+    old = _desk_request(module, state, "KR", "005930", _NOW - timedelta(minutes=4))
+    conn = module.open_queue(state)
+    conn.execute("UPDATE requests SET state = 'RUNNING', started_at_us = ? WHERE request_id = ?",
+                 (_us(_NOW - timedelta(minutes=3)), old))  # fmt: skip
+    conn.close()
+    seen: list[str] = []
+    first = True
+
+    def analyzer_for(market: str):
+        def analyze(market: str, symbol: str, now: datetime) -> str:
+            nonlocal first
+            seen.append(symbol)
+            if symbol == "AAPL" and first:
+                first = False
+                raise KeyboardInterrupt
+            return f"analysis-{symbol}"
+        return analyze
+
+    with pytest.raises(KeyboardInterrupt):  # 005930 (RUNNING, no record) first, then AAPL dies
+        module.main(argv, now_fn=lambda: _NOW, analyzer_for=analyzer_for)
+    rows = _rows(module, state)
+    assert rows[old][:3] == ("DONE", None, "analysis-005930")
+    assert rows[aapl][:2] == ("RUNNING", f"시도 1/3 · 분석 · {_NOW.isoformat()}")
+    assert module.main(argv, now_fn=lambda: _NOW, analyzer_for=analyzer_for) == _common.EXIT_OK
+    assert _rows(module, state)[aapl][:3] == ("DONE", None, "analysis-AAPL")
+    assert seen == ["005930", "AAPL", "AAPL"]
+    log = next((state / "logs" / "analysis_requests").glob("*.log")).read_text(encoding="utf-8")
+    assert "005930 again — its run died (단계 기록 없음), attempt 2/3" in log
+    assert "AAPL again — its run died (분석 단계에서 실행 사라짐" in log
 
 
 def test_analysis_requests_watch_mode_imports_the_producer_while_it_waits(in_process, monkeypatch):
