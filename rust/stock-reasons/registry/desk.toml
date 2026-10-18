@@ -3369,14 +3369,6 @@ severity = "info"
 measure = ["data_health"]
 
 [[reason]]
-code = "DESK_MACRO_DATASET_NOT_BUILT"
-ko = "매크로 칸 — 그 값을 담을 데이터셋이 아직 없음"
-detail = "K200 옵션 IV 기간구조 · 최대 미결제 행사가 — options_chain.v1 전"
-kind = "data_gap"
-severity = "info"
-measure = ["data_health"]
-
-[[reason]]
 code = "DESK_MACRO_LANE_NOT_COLLECTED"
 ko = "매크로 칸 — 선언한 일봉 lane 을 쓰는 수집기가 없어 lake 에 행이 없음"
 detail = "KR TIGER 200 섹터 ETF — KR 일봉 수집이 KRX 주식 보드만 받음"

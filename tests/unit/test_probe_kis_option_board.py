@@ -44,3 +44,23 @@ def test_usage_is_refused_before_any_credential():
     assert probe.main([], environ={}, out=lines.append) == probe.EXIT_USAGE
     assert probe.main(["--month", "202613"], environ={}, out=lines.append) == probe.EXIT_USAGE
     assert all("자격" not in line for line in lines)
+
+
+def test_the_out_file_is_written_on_every_end(tmp_path):
+    # A one-off scheduled run has no console: a refusal before any call still leaves its file,
+    # with the exit code and why, and nothing of the credentials.
+    import json
+
+    probe = _probe()
+    out = tmp_path / "probe.json"
+    lines: list[str] = []
+    assert probe.main(["--out", str(out)], environ={}, out=lines.append) == probe.EXIT_USAGE
+    written = json.loads(out.read_text(encoding="utf-8"))
+    assert written["exit"] == probe.EXIT_USAGE
+    assert written["months"] == []
+    assert "--month" in written["error"]
+    code = probe.main(["--month", "202611", "--out", str(out)], environ={}, out=lines.append)
+    assert code == probe.EXIT_PROVIDER
+    written = json.loads(out.read_text(encoding="utf-8"))
+    assert written["exit"] == probe.EXIT_PROVIDER
+    assert written["error"].startswith("자격 거부")

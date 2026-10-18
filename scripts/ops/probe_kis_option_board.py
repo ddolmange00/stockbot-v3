@@ -16,7 +16,8 @@ TR ``FHPIO056104C0`` 은 부르지 않는다(경로·칸이 저장소 문서에 
 
 출력 = 월물·옆(output1 콜 · output2 풋)마다: 행 수 · 행사가(``acpr``) 최소·최대 · ``atm_cls_name`` 값별 행 수 · 첫 행의 칸 이름 전부 ·
 HTTP·``rt_cd``·``msg_cd``. 시세 값(가격·IV·그릭스)은 찍지 않는다. 키·토큰·env 내용은 어디에도 없다. ``--out`` 이 있으면 같은
-내용을 JSON 으로도 쓴다.
+내용을 JSON 으로도 쓴다 — 어떤 끝에서든(사용법 · 자격 거부 · 전송 실패 포함) ``{"at", "exit", "error", "months"}`` 한 파일이 남아,
+1회성 예약 작업(콘솔을 보는 사람이 없음)의 결과를 그 파일로 읽는다.
 
 자격 = ``--env-file`` 에서 ``KIS_QUOTE_*`` 네 이름(+ 계좌 가드가 봐야 하는 이름)만(자동 탐색 없음). 시세 전용 클라이언트
 (`KisQuoteClient` — GET · ``/quotations/`` · FH TR 만). 장중에 물어야 뜻이 있으므로 러너 창 안에서도 부른다 — 월물 둘이면 호출 둘,
@@ -141,12 +142,35 @@ def main(
     parser.add_argument(
         "--month", action="append", default=[], help="월물 YYYYMM(되풀이 가능, 최대 4)"
     )
-    parser.add_argument("--out", default=None, help="같은 내용을 JSON 으로도 쓴다")
+    parser.add_argument(
+        "--out", default=None, help="결과 JSON 파일(어떤 끝에서든 쓴다 — 예약 작업은 이 파일로 읽음)"
+    )
     args = parser.parse_args(argv)
+    results: list[dict[str, Any]] = []
+
+    def finish(code: int, error: str | None = None) -> int:
+        if args.out:
+            Path(args.out).write_text(
+                json.dumps(
+                    {
+                        "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                        "exit": code,
+                        "error": error,
+                        "months": results,
+                    },
+                    ensure_ascii=False,
+                    indent=1,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+        return code
+
     months = list(dict.fromkeys(args.month))
     if not months or len(months) > MAX_MONTHS or not all(MONTH.match(m) for m in months):
-        out(f"[probe_kis_option_board] --month YYYYMM 1~{MAX_MONTHS}개가 필요하다")
-        return EXIT_USAGE
+        message = f"--month YYYYMM 1~{MAX_MONTHS}개가 필요하다"
+        out(f"[probe_kis_option_board] {message}")
+        return finish(EXIT_USAGE, message)
     env: dict[str, str] = dict(os.environ if environ is None else environ)
     if args.env_file:
         try:
@@ -154,16 +178,16 @@ def main(
                 read_env_file(Path(args.env_file), [*KIS_QUOTE_NAMES, *FORBIDDEN_QUOTE_VARS])
             )
         except OSError as exc:
-            out(f"[probe_kis_option_board] 자격 파일을 읽지 못했다({type(exc).__name__})")
-            return EXIT_USAGE
+            message = f"자격 파일을 읽지 못했다({type(exc).__name__})"
+            out(f"[probe_kis_option_board] {message}")
+            return finish(EXIT_USAGE, message)
     try:
         credentials = QuoteCredentials.from_env(env)
     except ProviderError as exc:
         out(f"[probe_kis_option_board] 자격 거부: {exc}")
-        return EXIT_PROVIDER
+        return finish(EXIT_PROVIDER, f"자격 거부: {exc}")
     owned = client is None
     http = client if client is not None else httpx.Client()
-    results: list[dict[str, Any]] = []
     try:
         kis = KisQuoteClient(
             credentials,
@@ -178,14 +202,16 @@ def main(
             out(
                 f"[probe_kis_option_board] {json.dumps(result, ensure_ascii=False, sort_keys=True)}"
             )
+    except Exception as exc:  # noqa: BLE001 — the scheduled run must leave its file
+        message = f"묻는 중 실패: {type(exc).__name__}"
+        out(f"[probe_kis_option_board] {message}")
+        return finish(EXIT_PROVIDER, message)
     finally:
         if owned:
             http.close()
-    if args.out:
-        Path(args.out).write_text(
-            json.dumps(results, ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
-        )
-    return EXIT_PROVIDER if all("error" in r for r in results) else EXIT_OK
+    if all("error" in r for r in results):
+        return finish(EXIT_PROVIDER, "모든 월물이 오류")
+    return finish(EXIT_OK)
 
 
 if __name__ == "__main__":
