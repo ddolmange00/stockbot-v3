@@ -398,3 +398,51 @@ fn three_runs_write_the_pythons_documents_and_ledgers() {
         }
     }
 }
+
+/// T4.12: the sector and cap cache of the US reference source (the screener's, or after the
+/// switch the SEC-sourced one) written before the screen's session, or without a date, is refused
+/// with its cause — never read as the session's sectors and caps.
+#[test]
+fn a_sector_cache_older_than_the_session_is_refused_with_its_cause() {
+    let g = golden();
+    let world = &g["world"];
+    let case = &g["runs"].as_array().unwrap()[0];
+    for (fetched, cause) in [
+        (Value::from("20260601"), "US_SECTOR_CACHE_STALE"),
+        (Value::Null, "US_SECTOR_CACHE_UNDATED"),
+    ] {
+        let temp = Temp::new();
+        let paths = ScreenPaths::under(&temp.0.join("data"));
+        seed_lake(world, &paths.canonical_lake);
+        write(
+            &paths.state_dir.join("us_universe_master.json"),
+            &serde_json::to_string(&world["universe_master"]).unwrap(),
+        );
+        let mut cache = world["screener"].clone();
+        cache["fetched_date"] = fetched;
+        write(
+            &paths
+                .observe_dir
+                .join("universe")
+                .join(stock_analysis::compute::us_reference_cache()),
+            &serde_json::to_string(&cache).unwrap(),
+        );
+        let mut lines: Vec<String> = Vec::new();
+        let mut sink = |line: &str| lines.push(line.to_string());
+        let options = ScreenOptions {
+            top_n: 10,
+            print_top: 0,
+            skip_forward: true,
+        };
+        let refused = match run(
+            &paths,
+            &options,
+            case["now_ns"].as_i64().unwrap(),
+            &mut sink,
+        ) {
+            Ok(_) => panic!("a {cause} cache was read"),
+            Err(refused) => refused,
+        };
+        assert!(refused.message().contains(cause), "{}", refused.message());
+    }
+}
