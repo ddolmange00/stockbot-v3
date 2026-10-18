@@ -569,9 +569,11 @@ MERGES: dict[str, Callable[[list, list], tuple[list, list, list[str]]]] = {
 
 #: Datasets whose merge runs in Rust with the read and the commit (`stockcore.rows_snapshot_commit`); the
 #: Python rules above are the originals it ports (parity: tests/unit/test_rows_snapshot_commit.py).
+#: ``options_chain`` (DESK-1018 §5.6) was born in Rust and has no Python original: one observation per
+#: (source, series, session, snapshot), a different value later is the next revision (rows_commit.rs Spec).
 RUST_MERGED = frozenset(
     {"relations", "fundamentals", "daily_values", "investor_flows", "volume_profiles", "session_deltas",
-     "regular_session_values", "sec_fetch_receipts", "dart_list_receipts"}
+     "options_chain", "regular_session_values", "sec_fetch_receipts", "dart_list_receipts"}
 )  # fmt: skip
 
 

@@ -1557,7 +1557,7 @@ fn symbol_listing_states(
 /// 키가 행 id 하나인 것은 계약이다: `fact_id`·`event_id`·`action_row_id` 는 "source 신원 +
 /// revision" 으로 만들어진 **불변 행 식별자**라 정정판(revision+1)은 다른 행이고, 논리 신원으로
 /// 키를 잡으면 정정이 원본을 덮어쓴다.
-const CANONICAL_DATASETS: [(&str, &str, &str); 12] = [
+const CANONICAL_DATASETS: [(&str, &str, &str); 13] = [
     (
         domain_canonical::FUNDAMENTALS_DATASET,
         lake_schema::FUNDAMENTALS_V1,
@@ -1607,6 +1607,11 @@ const CANONICAL_DATASETS: [(&str, &str, &str); 12] = [
         domain_canonical::SESSION_DELTAS_DATASET,
         lake_schema::SESSION_DELTAS_V1,
         "delta_id",
+    ),
+    (
+        domain_canonical::OPTIONS_CHAIN_DATASET,
+        lake_schema::OPTIONS_CHAIN_V1,
+        "row_id",
     ),
     (
         domain_canonical::SEC_FETCH_RECEIPTS_DATASET,
@@ -2050,8 +2055,12 @@ fn downcast<'a, T: 'static>(array: &'a ArrayRef, name: &str) -> PyResult<&'a T> 
 /// `session_deltas` 는 행의 `instrument_id`(티커)가 필수다(`market=<M>/period=<해>/bucket=<NN>`,
 /// `stock_domain::lake::session_deltas_partition` — 버킷 = 그 티커의 봉 해시 버킷). 다른 dataset 에
 /// 주면 거부한다.
+///
+/// `options_chain` 은 `market`(KR)·`underlying`(K200)·`source_id`(`krx_open_api` = 달 ·
+/// `kis_option_board` = 날)가 필수다(`market=<M>/underlying=<U>/source=<S>/period=<달 또는 날>`,
+/// `stock_domain::lake::options_chain_partition`). `underlying` 을 다른 dataset 에 주면 거부한다.
 #[pyfunction]
-#[pyo3(signature = (dataset, date_iso, *, market=None, source_id=None, event_kind=None, instrument_id=None))]
+#[pyo3(signature = (dataset, date_iso, *, market=None, source_id=None, event_kind=None, instrument_id=None, underlying=None))]
 fn canonical_partition(
     dataset: &str,
     date_iso: &str,
@@ -2059,15 +2068,24 @@ fn canonical_partition(
     source_id: Option<&str>,
     event_kind: Option<&str>,
     instrument_id: Option<&str>,
+    underlying: Option<&str>,
 ) -> PyResult<String> {
     let market_id = match market {
         None => None,
         Some(code) => Some(MarketId::from_code(code).map_err(arg_err)?),
     };
-    if dataset != domain_canonical::EVENTS_DATASET && (source_id.is_some() || event_kind.is_some())
+    let takes_source = dataset == domain_canonical::EVENTS_DATASET
+        || dataset == domain_canonical::OPTIONS_CHAIN_DATASET;
+    if (!takes_source && source_id.is_some())
+        || (dataset != domain_canonical::EVENTS_DATASET && event_kind.is_some())
     {
         return Err(PyValueError::new_err(format!(
-            "source_id·event_kind 는 events 파티션 전용이다 — {dataset} 파티션에는 없다"
+            "source_id 는 events·options_chain, event_kind 는 events 파티션 전용이다 — {dataset} 파티션에는 없다"
+        )));
+    }
+    if dataset != domain_canonical::OPTIONS_CHAIN_DATASET && underlying.is_some() {
+        return Err(PyValueError::new_err(format!(
+            "underlying 은 options_chain 파티션 전용이다 — {dataset} 파티션에는 없다"
         )));
     }
     if dataset != domain_canonical::SESSION_DELTAS_DATASET && instrument_id.is_some() {
@@ -2142,6 +2160,17 @@ fn canonical_partition(
                 )
             })?;
             domain_lake::session_deltas_partition(market_id, date_iso, instrument_id)
+                .map_err(arg_err)?
+        }
+        domain_canonical::OPTIONS_CHAIN_DATASET => {
+            let (Some(market_id), Some(underlying), Some(source_id)) =
+                (market_id, underlying, source_id)
+            else {
+                return Err(PyValueError::new_err(
+                    "options_chain 파티션에는 market·underlying·source_id 가 모두 필요하다",
+                ));
+            };
+            domain_lake::options_chain_partition(market_id, underlying, source_id, date_iso)
                 .map_err(arg_err)?
         }
         domain_canonical::SEC_FETCH_RECEIPTS_DATASET => {
