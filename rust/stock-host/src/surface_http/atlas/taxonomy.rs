@@ -404,6 +404,10 @@ pub struct Benchmark {
     pub instrument_id: String,
     /// Name.
     pub name: String,
+    /// The KIS index code it is asked by (KR `kis_index_code` — KOSPI `0001`).
+    pub kis_index_code: Option<String>,
+    /// The KIS exchange it is quoted on (US `kis_excd` — SPY `AMS`).
+    pub kis_excd: Option<String>,
 }
 
 /// `benchmarks.v1.json`.
@@ -429,6 +433,8 @@ pub fn parse_benchmarks(bytes: &[u8]) -> Result<Benchmarks, String> {
         let bench = Benchmark {
             instrument_id: required(b, "instrument_id", &at)?,
             name: text(b, "name").unwrap_or_default(),
+            kis_index_code: text(b, "kis_index_code"),
+            kis_excd: text(b, "kis_excd"),
         };
         if by_market.insert(market.clone(), bench).is_some() {
             return Err(format!("시장 {market} 기준이 두 번 선언됨"));
@@ -546,10 +552,13 @@ mod tests {
     #[test]
     fn the_benchmark_registry_names_one_instrument_per_market() {
         let bytes = br#"{"schema":"stockbot_benchmarks.v1","benchmarks":[
-            {"market":"KR","instrument_id":"KOSPI","name":"KOSPI composite index"},
-            {"market":"US","instrument_id":"SPY","name":"SPDR S&P 500 ETF Trust"}]}"#;
+            {"market":"KR","instrument_id":"KOSPI","name":"KOSPI composite index","kis_index_code":"0001"},
+            {"market":"US","instrument_id":"SPY","name":"SPDR S&P 500 ETF Trust","kis_excd":"AMS"}]}"#;
         let b = parse_benchmarks(bytes).unwrap();
         assert_eq!(b.by_market["US"].instrument_id, "SPY");
+        assert_eq!(b.by_market["KR"].kis_index_code.as_deref(), Some("0001"));
+        assert_eq!(b.by_market["US"].kis_excd.as_deref(), Some("AMS"));
+        assert_eq!(b.by_market["US"].kis_index_code, None);
         let twice = br#"{"schema":"stockbot_benchmarks.v1","benchmarks":[
             {"market":"KR","instrument_id":"A"},{"market":"KR","instrument_id":"B"}]}"#;
         assert!(parse_benchmarks(twice).is_err());

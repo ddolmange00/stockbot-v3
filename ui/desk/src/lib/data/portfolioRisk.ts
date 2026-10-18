@@ -7,9 +7,12 @@
  * - 계산·판정은 서버 몫이다. 화면은 숫자와 그 규칙 문장(`rules`)을 그대로 보인다 — 위험 등급 · 점수를 만들지 않는다.
  * - 값이 없으면 null + `<칸>_blank_reason`(SB-52 — 응답 입구에서 문장으로 바뀐다). 가드는 null 을 0 으로 바꾸지 않는다.
  * - 오늘 손익 합계는 모든 종목이 값을 낼 때만 온다(일부 합은 합계가 아니다 — 서버 규칙).
+ * - 강약(오늘 % · 지수 대비 %p · 섹터 대비 %p)도 서버 값이다 — 화면은 빼기를 다시 하지 않는다. 지수·섹터 값은 지도 장중 스윕의 KIS
+ *   대비율이고, 그 세션의 것이 아니거나 낡았으면 null + 사유(`rules.strength`). 기여 ₩ = 그 종목의 `day.gross` 그대로.
  */
 import {
   date,
+  dateOrNull,
   fail,
   has,
   intOrNull,
@@ -22,6 +25,7 @@ import {
   parseEnvelope,
   str,
   strOrNull,
+  timeOrNull,
   type Envelope,
   type Obj,
 } from './guard';
@@ -29,6 +33,18 @@ import {
 export const PORTFOLIO_RISK_SCHEMA = 'ui.portfolio_risk.v1';
 
 const MARKETS = ['KR', 'US'] as const;
+const SOURCE_KINDS = ['KIS_INDEX', 'SECTOR_ETF', 'ETF'] as const;
+const SWEEP_STATUSES = ['LIVE', 'STALE', 'CLOSED', 'NOT_READY'] as const;
+
+/**
+ * 스윕 값의 원천 — `KIS_INDEX` = KIS 업종지수(국장 섹터 · 국장 기준 지수, `id` = 업종 코드), `SECTOR_ETF` = 선언 매핑이 섹터와 짝지은
+ * SPDR 섹터 ETF(`id` = 펀드, `name` = 선언 섹터 이름), `ETF` = 미장 기준 종목(`id` = 티커).
+ */
+export interface RiskSource {
+  kind: (typeof SOURCE_KINDS)[number];
+  id: string;
+  name: string | null;
+}
 
 /** 한 종목의 오늘 손익(수수료 전 gross, 오늘 체결의 배분 수수료는 따로). */
 export interface RiskDay {
@@ -67,6 +83,25 @@ export interface RiskHolding {
   corr_index_blank_reason: string | null;
   day: RiskDay | null;
   day_blank_reason: string | null;
+  /** 러너 기준가(오늘 손익이 쓰는 같은 값). */
+  mark_price: number | null;
+  mark_as_of: string | null;
+  /** 기준 세션 완료 일봉 종가(오늘 % 의 분모). */
+  base_close: number | null;
+  base_close_blank_reason: string | null;
+  /** 오늘 %(기준가 ÷ 기준 종가 − 1). */
+  today_pct: number | null;
+  today_pct_blank_reason: string | null;
+  /** 오늘 % − 기준 종목 오늘 %, %p. */
+  vs_index_pp: number | null;
+  vs_index_pp_blank_reason: string | null;
+  sector_source: RiskSource | null;
+  sector_today_pct: number | null;
+  sector_today_pct_blank_reason: string | null;
+  sector_at: string | null;
+  /** 오늘 % − 섹터 오늘 %, %p. */
+  vs_sector_pp: number | null;
+  vs_sector_pp_blank_reason: string | null;
 }
 
 /** 오늘 다 판 종목 — 실현 몫만. */
@@ -123,7 +158,22 @@ export interface PortfolioRiskData {
     pairs_insufficient: number;
   };
   benchmark: { instrument_id: string | null; sessions: number | null };
-  rules: { sector: string; beta: string; correlation: string; day: string };
+  /** 강약 표의 공통 값 — 스윕 상태와 기준 종목의 오늘 %. */
+  strength: {
+    session: string | null;
+    session_blank_reason: string | null;
+    session_state: string | null;
+    sweep_status: (typeof SWEEP_STATUSES)[number];
+    /** LIVE 가 아닐 때 그 까닭(서버 문장). */
+    sweep_status_reason: string | null;
+    sweep_as_of: string | null;
+    sweep_as_of_blank_reason: string | null;
+    benchmark_source: RiskSource | null;
+    benchmark_today_pct: number | null;
+    benchmark_today_pct_blank_reason: string | null;
+    benchmark_at: string | null;
+  };
+  rules: { sector: string; beta: string; correlation: string; day: string; strength: string };
   /** 원장으로 다시 세우지 못한 종목 등(서버 결함 행). */
   row_defects: { table: string; key: string; reason: string }[];
 }
@@ -155,6 +205,20 @@ function day(value: unknown, path: string): RiskDay | null {
   };
 }
 
+/** 서버 원천 객체 → `{kind, id, name}`(종류마다 이름이 다른 키를 한 모양으로 — 값은 그대로). */
+function source(value: unknown, path: string): RiskSource | null {
+  if (value === null) return null;
+  const o = obj(value, path);
+  const kind = oneOf(has(o, 'kind', path), `${path}.kind`, SOURCE_KINDS);
+  const idKey = kind === 'KIS_INDEX' ? 'code' : kind === 'SECTOR_ETF' ? 'fund' : 'symbol';
+  const nameKey = kind === 'SECTOR_ETF' ? 'sector_name' : 'name';
+  return {
+    kind,
+    id: str(has(o, idKey, path), `${path}.${idKey}`),
+    name: strOrNull(opt(o, nameKey) ?? null, `${path}.${nameKey}`),
+  };
+}
+
 function holding(value: unknown, path: string): RiskHolding | RiskSoldOut {
   const o = obj(value, path);
   const held = has(o, 'held', path);
@@ -182,6 +246,47 @@ function holding(value: unknown, path: string): RiskHolding | RiskSoldOut {
     corr_index_blank_reason: why(o, 'corr_index', path),
     day: d,
     day_blank_reason: why(o, 'day', path),
+    ...markOf(opt(o, 'mark') ?? null, `${path}.mark`),
+    base_close: numOrNull(has(o, 'base_close', path), `${path}.base_close`),
+    base_close_blank_reason: why(o, 'base_close', path),
+    today_pct: numOrNull(has(o, 'today_pct', path), `${path}.today_pct`),
+    today_pct_blank_reason: why(o, 'today_pct', path),
+    vs_index_pp: numOrNull(has(o, 'vs_index_pp', path), `${path}.vs_index_pp`),
+    vs_index_pp_blank_reason: why(o, 'vs_index_pp', path),
+    sector_source: source(has(o, 'sector_source', path), `${path}.sector_source`),
+    sector_today_pct: numOrNull(has(o, 'sector_today_pct', path), `${path}.sector_today_pct`),
+    sector_today_pct_blank_reason: why(o, 'sector_today_pct', path),
+    sector_at: timeOrNull(has(o, 'sector_at', path), `${path}.sector_at`),
+    vs_sector_pp: numOrNull(has(o, 'vs_sector_pp', path), `${path}.vs_sector_pp`),
+    vs_sector_pp_blank_reason: why(o, 'vs_sector_pp', path),
+  };
+}
+
+/** 러너 기준가 블록(`valuation.mark`)에서 툴팁이 쓰는 두 값 — 가격은 서버 문자열 소수. */
+function markOf(value: unknown, path: string): { mark_price: number | null; mark_as_of: string | null } {
+  if (value === null) return { mark_price: null, mark_as_of: null };
+  const m = obj(value, path);
+  const price = opt(m, 'price') ?? null;
+  return {
+    mark_price: price === null ? null : num(typeof price === 'string' ? Number(price) : price, `${path}.price`),
+    mark_as_of: timeOrNull(opt(m, 'as_of') ?? null, `${path}.as_of`),
+  };
+}
+
+function strength(value: unknown, path: string): PortfolioRiskData['strength'] {
+  const o = obj(value, path);
+  return {
+    session: dateOrNull(has(o, 'session', path), `${path}.session`),
+    session_blank_reason: why(o, 'session', path),
+    session_state: strOrNull(has(o, 'session_state', path), `${path}.session_state`),
+    sweep_status: oneOf(has(o, 'sweep_status', path), `${path}.sweep_status`, SWEEP_STATUSES),
+    sweep_status_reason: strOrNull(opt(o, 'sweep_status_reason') ?? null, `${path}.sweep_status_reason`),
+    sweep_as_of: timeOrNull(has(o, 'sweep_as_of', path), `${path}.sweep_as_of`),
+    sweep_as_of_blank_reason: why(o, 'sweep_as_of', path),
+    benchmark_source: source(has(o, 'benchmark_source', path), `${path}.benchmark_source`),
+    benchmark_today_pct: numOrNull(has(o, 'benchmark_today_pct', path), `${path}.benchmark_today_pct`),
+    benchmark_today_pct_blank_reason: why(o, 'benchmark_today_pct', path),
+    benchmark_at: timeOrNull(has(o, 'benchmark_at', path), `${path}.benchmark_at`),
   };
 }
 
@@ -279,11 +384,13 @@ export function parsePortfolioRisk(raw: unknown): PortfolioRiskEnvelope {
         instrument_id: strOrNull(has(bench, 'instrument_id', `${path}.benchmark`), `${path}.benchmark.instrument_id`),
         sessions: intOrNull(has(bench, 'sessions', `${path}.benchmark`), `${path}.benchmark.sessions`),
       },
+      strength: strength(has(o, 'strength', path), `${path}.strength`),
       rules: {
         sector: str(has(rules, 'sector', rp), `${rp}.sector`),
         beta: str(has(rules, 'beta', rp), `${rp}.beta`),
         correlation: str(has(rules, 'correlation', rp), `${rp}.correlation`),
         day: str(has(rules, 'day', rp), `${rp}.day`),
+        strength: str(has(rules, 'strength', rp), `${rp}.strength`),
       },
       row_defects: list(has(o, 'row_defects', path), `${path}.row_defects`, (v, p) => {
         const r = obj(v, p);
