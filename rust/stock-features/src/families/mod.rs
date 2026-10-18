@@ -7,7 +7,7 @@
 //! the other's cause where the other has none (the lowest input's cause rises, design §8).
 
 mod breakout;
-mod disclosure;
+pub(crate) mod disclosure;
 mod discovery;
 mod extended;
 mod held;

@@ -2465,6 +2465,7 @@ fn scan_setups_market(args: &Args) -> Result<(), (u8, String)> {
             .map(str::to_owned)
             .collect(),
         floor_basis: scan_setups::FloorBasis::Proxy,
+        feeds: None,
     };
     let t = Instant::now();
     let run = scan_setups::run(market, &bars, &basis, &params, args.threads)
@@ -2521,6 +2522,27 @@ fn setup_facts(args: &Args) -> Result<(), (u8, String)> {
     log(&format!("daily values: {value_partitions:?}"));
     // Owner decision ③ (2026-10-06): KR ₩1bn · US $10m (`setup_facts::facts_floor`).
     let floor = args.min_turnover.unwrap_or(sf::facts_floor(market_id));
+    // FLOW-1018 §1-5: F4's adverse filings as of the run (KR the DART list, US the SEC filings
+    // list); the quality gate is the first filter's (T1.1), not stated yet.
+    let clock = stock_analysis::screen_inputs::Clock::new(market, None, now)
+        .map_err(|e| (2, format!("clock: {e}")))?;
+    let feeds = scan_setups::adverse_feeds(
+        &args.data_root.join("lake").join("analysis"),
+        market_id,
+        bars.series.keys().map(String::as_str),
+        clock,
+    )
+    .map_err(|e| (2, format!("adverse feeds: {e}")))?;
+    log(&format!(
+        "adverse feeds: instruments {} · covered {} · with a reduce filing {}",
+        feeds.adverse.len(),
+        feeds.adverse_since.len(),
+        feeds
+            .adverse
+            .values()
+            .filter(|days| !days.is_empty())
+            .count()
+    ));
     let params = scan_setups::ScanParams {
         offsets: vec![0],
         horizon: 0,
@@ -2536,6 +2558,7 @@ fn setup_facts(args: &Args) -> Result<(), (u8, String)> {
             values: std::sync::Arc::new(values),
             cutoff_ns: now,
         },
+        feeds: Some(std::sync::Arc::new(feeds)),
     };
     let run = scan_setups::run(market, &bars, &basis, &params, args.threads)
         .map_err(|e| (2, e.to_string()))?;
@@ -2549,6 +2572,11 @@ fn setup_facts(args: &Args) -> Result<(), (u8, String)> {
         format!("input:lake/canonical/bars/market={market}/tf=D1"),
         format!("input:lake/canonical/daily_values/market={market}"),
         format!("floor_basis:{}", sf::TURNOVER_BASIS),
+        match market_id {
+            stock_domain::market::MarketId::Kr => "input:analysis/dart_filings/market=KR",
+            stock_domain::market::MarketId::Us => "input:analysis/sec_filings+sec_filers/market=US",
+        }
+        .to_owned(),
     ];
     let dry_run = args.mode != "commit";
     report.writes = sf::publish(
@@ -2663,6 +2691,7 @@ fn setup_events(args: &Args) -> Result<(), (u8, String)> {
             .map(str::to_owned)
             .collect(),
         floor_basis: scan_setups::FloorBasis::Proxy,
+        feeds: None,
     };
     let run = scan_setups::run(market, &bars, &basis, &params, args.threads)
         .map_err(|e| (2, e.to_string()))?;
