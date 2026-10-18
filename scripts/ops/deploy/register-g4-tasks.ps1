@@ -283,9 +283,9 @@ $Specs = @(
         @((WrapperNeed 'credit-balance.cmd'), (Need (Join-Path $Bin 'stock-stream.exe') "this release's stock-stream.exe (--credit-daily, deploy step f)" 'credit-daily')) `
         'a second stock-stream.exe beside the collector for ~6 min: the standalone supervisor waits 60 s before restarting its collector while it runs (standalone.rs 370-379), and deploy step c would see it as a service image - keep installs clear of 17:40'),
     (NewTask 'kis_consensus' 'STOCK Data kis_consensus KR' (Join-Path $Bin 'kis-consensus.cmd') $EveryDay @('18:10') 'PT1H' `
-        'KIS analysts opinions, both TRs (~5,400 calls at 8/s, ~12 min), then stock-analysis consensus --market KR --mode commit -> consensus.v1' `
+        'KIS analysts opinions, both TRs (~5,400 calls at 5/s, ~18 min), then stock-analysis consensus --market KR --mode commit -> consensus.v1' `
         @((WrapperNeed 'kis-consensus.cmd'), (FilingsNeed 'kis-consensus'), $NeedAnalysis) `
-        'shares the KIS quote key with STOCK Ref investor_flow KR close (18:10, a Python data job ~14/s): 8 + 14 > the key''s 20/s - not moved here (outside the DART / SEC budget), the lead may shift one'),
+        'shares the KIS quote key with STOCK Ref investor_flow KR close (18:10, a Python data job ~14/s): the wrapper runs at --rest-rate 5, so 5 + 14 stays under the key''s 20/s (lead 2026-10-19)'),
     (NewTask 'kis_etf_holdings' 'STOCK Data kis_etf_holdings KR' (Join-Path $Bin 'kis-etf-holdings.cmd') $MonFri @('18:40') 'PT30M' `
         'KR ETF constituents from KIS (~1,000 calls at 8/s, at most 1,500) -> the analysis lake' `
         @((WrapperNeed 'kis-etf-holdings.cmd'), (FilingsNeed 'kis-etf-holdings')) `

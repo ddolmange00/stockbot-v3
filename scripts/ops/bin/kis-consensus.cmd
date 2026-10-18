@@ -1,8 +1,10 @@
 @echo off
 rem KR analysts' consensus (RPT-N3): 1. stock-filings kis-consensus - both KIS TRs of every KR instrument, the opinion
-rem TR FHKST663300C0 then the by-securities TR FHKST663400C0 (two calls a name, ~5,400, ~12 min at --rest-rate 8),
+rem TR FHKST663300C0 then the by-securities TR FHKST663400C0 (two calls a name, ~5,400, ~18 min at --rest-rate 5),
 rem into the analysis lake's provider cache (source=kis); 2. stock-analysis consensus --market KR --mode commit
 rem (consensus.v1, no network). Daily 18:10 KST, before the 18:30 KR daily bars (runbook 8-5, 6e-lead 188 and 194).
+rem --rest-rate 5 (lead 2026-10-19): STOCK Ref investor_flow KR close runs on the same quote key at 18:10 at ~14/s,
+rem and the key allows 20/s - 5 + 14 stays under it.
 rem Quote key only: KIS_QUOTE_* from env\trade.env, the file the collector reads (C:\stock\deploy\stockctl.toml
 rem [collector]); the token through the collector's cache, data\state (its --token-cache-dir).
 rem Each step's exit is checked as scripts\ops\data_jobs\finnhub.py does: a fetch that stopped on the source (2) keeps
@@ -27,7 +29,7 @@ shift
 goto collect
 :run
 >> "%LOG%" echo ==== %date% %time% kis-consensus%ARGS%
-"C:\stock\bin\stock-filings.exe" kis-consensus --data-root "%REPO%\data" --env-file "%REPO%\env\trade.env" --token-cache-dir "%REPO%\data\state" --rest-rate 8 %ARGS% >> "%LOG%" 2>&1
+"C:\stock\bin\stock-filings.exe" kis-consensus --data-root "%REPO%\data" --env-file "%REPO%\env\trade.env" --token-cache-dir "%REPO%\data\state" --rest-rate 5 %ARGS% >> "%LOG%" 2>&1
 set FETCH=%ERRORLEVEL%
 >> "%LOG%" echo ==== %date% %time% kis-consensus exit=%FETCH%
 if "%FETCH%"=="1" (
