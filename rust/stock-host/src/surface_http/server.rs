@@ -231,6 +231,7 @@ pub fn router(state: AppState) -> Router {
         .merge(super::outlook::routes())
         .merge(super::symbol_plan::routes())
         .merge(super::command::routes())
+        .merge(super::alert_mute::routes())
         .fallback(fallback)
         .layer(middleware::from_fn_with_state(reading, note_request))
         .layer(middleware::from_fn(loopback_host))

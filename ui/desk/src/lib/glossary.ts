@@ -322,6 +322,19 @@ export type Domain =
   | 'alertSource'
   | 'alertSourceStatus'
   | 'alertCause'
+  | 'alertMuteRefusal'
+  | 'orderRefusal'
+  | 'orderQtyBasis'
+  | 'orderCapacitySource'
+  | 'orderLimitCap'
+  | 'sellSlotState'
+  | 'sellSlotOrderKind'
+  | 'sellSlotVenueState'
+  | 'sellSlotTpKind'
+  | 'sellSlotTpStatus'
+  | 'sellSlotBandBasis'
+  | 'sellSlotStopKind'
+  | 'sellSlotReason'
   | 'macroItem'
   | 'macroSection'
   | 'macroSource'
@@ -3572,6 +3585,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     CANDIDATE_DROPPED: '후보 탈락',
     SCENARIO_REVISED: '시나리오 개정',
     FILING: '공시',
+    NEAR_STOP: '손절선 근처',
+    NEAR_STOP_CLEARED: '손절선 근처 벗어남',
   },
   /** 알림 단계(서버 `tier_code`, 우선순위 순). */
   alertTier: {
@@ -3582,12 +3597,10 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   },
   /** 알림 센터가 아직 싣지 않는 것과 그 까닭(서버 `gaps[].code`). */
   alertGap: {
-    NEAR_STOP_T2_5: '손절선 근처 알림 — T2.5 보호 지정가 전환 거리 병합 뒤',
-    MUTE_C11_T2_6: '종목별 끄기 — C11, T2.6 병합 뒤',
-    NEWS_BURST_RULE: '뉴스 급증 알림 — 급증 판정 규칙 선언 전',
-    PRICE_LEVEL_C10: '가격 레벨 알림 — 관심 목록 C10 · T3.7 뒤',
-    CANDIDATE_LISTS_T1_3: '후보 · 워치 전이 — T1.3 등록부 병합 뒤 그 전이로',
-    US_EARNINGS_SOURCE: '미장 실적일 — 실적 일정 원천 없음',
+    NEWS_BURST_RULE: '뉴스 급증 알림 — 급증으로 볼 기준이 아직 없음',
+    PRICE_LEVEL_C10: '가격 레벨 알림 — 관심 목록이 생기면 켜짐',
+    CANDIDATE_LISTS_T1_3: '후보 · 워치 변화 — 세 목록이 생기면 그 변화로',
+    US_EARNINGS_SOURCE: '미장 실적일 알림 — 실적 발표 일정을 받아 오는 곳이 아직 없음',
   },
   /** 알림 시각이 무엇의 시각인가(서버 `at_basis`). */
   alertAtBasis: {
@@ -3601,6 +3614,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     FILING_LISTED: '공시 목록에 처음 잡힌 시각(접수 시각은 목록에 없음)',
     FILING_ACCEPTED: 'SEC 접수 시각',
     SCHEDULE_DAY: '예정일 전날 0시(시장 현지)',
+    BID_OBSERVED: '매수 1호가 관측 시각',
   },
   /** 알림 센터가 읽는 원천(서버 `sources[].name`). */
   alertSource: {
@@ -3613,6 +3627,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     dart_filings: 'DART 공시 목록',
     sec_filings: 'SEC 공시 목록',
     shadow_config: '배포 설정',
+    sell_slots: '매도 자리(손절선 · 매수 1호가)',
+    alert_mutes: '알림 끄기 기록',
   },
   /** 알림 원천 상태(서버 `sources[].status` — 실적 일정은 보유 일정 축의 상태를 그대로). */
   alertSourceStatus: {
@@ -3630,6 +3646,38 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     ABSENT: '원천 없음',
   },
   alertCause: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER) — 알림 줄의 관리 원인(PM 원인 코드) · 후보 종료 사유
+  /** 알림 끄기 거부(데스크 끄기 원장 `ui.alert_mutes.v1`, C11 — 63ed43be9). */
+  alertMuteRefusal: {
+    ALERT_MUTE_TIER_PROTECTED: '보유 알림은 끌 수 없음',
+    ALERT_MUTE_TIER_INVALID: '없는 알림 단계',
+    ALERT_MUTE_SYMBOL_UNKNOWN: '종목 사전에 없는 종목',
+    ALERT_MUTE_ALREADY: '이미 꺼져 있음',
+    ALERT_UNMUTE_NOT_MUTED: '꺼져 있지 않음',
+    ALERT_MUTE_TOO_MANY: '꺼 둔 알림이 너무 많음',
+    ALERT_MUTE_LEDGER_UNAVAILABLE: '끄기 기록에 쓰지 못함',
+    ALERT_MUTE_NO_OPERATOR: '운영자 확인 불가',
+  },
+  orderRefusal: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER) — 주문 문 · 미리보기 422/409 (DESK_ORDER_MARKET_REMOVED · PRICE_REQUIRED · CASH_UNKNOWN · CASH_STALE · SELLABLE_UNKNOWN · QTY_ZERO_AT_BASIS · DESK_ORDER_CONFIRM_REQUIRED …)
+  /** 주문 수량 기준(미리보기 `qty_basis`). */
+  orderQtyBasis: { SHARES: '주 수', AMOUNT: '금액', CASH_PCT: '가용 비율', RISK_R: 'R 기준' },
+  /** 주문 가능 한도의 원천(미리보기 `sizing.capacity.source`). */
+  orderCapacitySource: {
+    SHADOW_LEDGER_CASH: 'Shadow 장부의 묶이지 않은 현금(사전 검사 11)',
+    EXECD_BROKER_CASH: '집행이 게시한 증권사 주문가능 현금',
+    BOOK_HOLDING_LESS_WORKING_SELLS: '장부 보유 − 걸린 매도',
+    BOOK_AND_TOSS_SELLABLE: '장부 보유 − 걸린 매도와 토스 판매가능 중 작은 값',
+  },
+  /** 수량을 깎은 상한(미리보기 `sizing.limits_applied[].code`). */
+  orderLimitCap: { INSUFFICIENT_BUYING_POWER: '장부 현금 상한(사전 검사 11)', VENUE_ORDER_NOTIONAL_CAP: '실거래 주문당 금액 상한' },
+  /** 매도 자리 상태(`ui.sell_slot.v1` — T2.5). */
+  sellSlotState: { NONE: '없음 — 자리 비어 있음', TP_LIMIT: '익절 지정가', HUMAN_LIMIT: '정민님 지정가(시스템이 안 바꿈)', EXITING: '시스템 청산 진행 중', SWITCHING: '교체 중 — 취소 확인 대기' },
+  sellSlotOrderKind: { TAKE_PROFIT: '익절 주문', TP2: 'TP2 익절 주문', PERSON: '정민님 매도', SYSTEM_EXIT: '시스템 청산(손절 · 보호 · 줄이기)' },
+  sellSlotVenueState: { WORKING: '걸려 있음', CANCELLING: '취소 중', UNRESOLVED: '확인 중' },
+  sellSlotTpKind: { HUMAN_TP: '익절선', TP2: 'TP2 익절선' },
+  sellSlotTpStatus: { RESTING: '주문 걸림', WATCHING: '지켜봄' },
+  sellSlotBandBasis: { ENTRY_ATR: '진입 때 일봉 ATR 기준', TOUCH_FALLBACK: '닿을 때만(진입 ATR 없음)' },
+  sellSlotStopKind: { STRUCTURE: '구조 손절', TP1_HALF: 'TP1 절반 손절' },
+  sellSlotReason: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER) — DESK_TP_RESTS · _SLOT_TAKEN · _BID_UNKNOWN · _NEAR_STOP · _UNDER_BAND · _IN_BAND
   /** DESK-1018 C5 매크로 패널 칸(서버 `ui.macro_panel.v1` `cells[].id` — 수집기 feature id · lane id). */
   macroItem: {
     kr_rate_ktb_3y: '국고 3년',
@@ -3850,6 +3898,8 @@ const REGISTRY_OWNER: Partial<Record<Domain, readonly string[]>> = {
   setupEligibility: ['desk', 'feature'],
   alertCause: ['pm', 'exit', 'candidate', 'scenario', 'desk'],
   deskGap: ['desk'],
+  orderRefusal: ['desk', 'exec', 'ops'],
+  sellSlotReason: ['desk'],
 };
 
 /**
