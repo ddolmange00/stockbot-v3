@@ -47,8 +47,12 @@ fn fixtures() -> PathBuf {
 
 /// Where each fixture goes under the repository root (the repository
 /// `.gitignore` ignores `data/`, so the fixtures are stored flat).
-const LAYOUT: [(&str, &str); 14] = [
+const LAYOUT: [(&str, &str); 15] = [
     ("atlas_taxonomy.v1.json", "config/atlas_taxonomy.v1.json"),
+    // The repository's declared theme table, copied verbatim (tri2 2026-10-18): the theme
+    // baskets are read here — without the ETP master, the KR holdings or N-PORT, every declared
+    // fund is a receipt with its cause.
+    ("theme_etfs.v1.json", "config/theme_etfs.v1.json"),
     (
         "benchmarks.v1.json",
         "python/stockbot_io/universe/benchmarks.v1.json",
@@ -478,7 +482,7 @@ fn rs_at(rs: &Value, window: u64) -> &Value {
 /// §21.1: sector → field → instrument from the producers' classes and the
 /// declared taxonomy; leaders by cap; an undeclared KIS code is its own field
 /// without a sector; the declared KR ↔ US pairs become edges only where both
-/// ends have members; the relation kinds without a producer say so.
+/// ends have members; the relation kinds with nothing to draw say why.
 #[test]
 fn the_tree_is_sector_field_instrument_from_declared_and_produced_classes() {
     let repo = Repo::new("tree");
@@ -546,25 +550,28 @@ fn the_tree_is_sector_field_instrument_from_declared_and_produced_classes() {
             .iter()
             .any(|d| d["key"] == "US:Technology|Electronic Components")
     );
-    // Relation kinds with nothing to draw are stated, never filled: no supply or customer edge
-    // reaches either roster here, and the theme baskets (9cd9216cb) need config/theme_etfs.v1.json,
-    // which this repository does not carry.
+    // Relation kinds with nothing to draw are stated, never filled. Supply and customer have a
+    // producer in both markets (supply::SOURCES), but this lake holds no relations rows: NOT_READY,
+    // naming the market's sources — never NO_PRODUCER (tri2 2026-10-18). The theme table is the
+    // repository's, but no declared fund's holdings can be read here (no ETP master, no KR
+    // holdings, no N-PORT): NOT_READY with the receipts' pointer.
     let kinds = tree["edge_kinds"].as_array().unwrap();
-    for (kind, status) in [
-        ("SUPPLY_CHAIN", "NO_PRODUCER"),
-        ("CUSTOMER", "NO_PRODUCER"),
-        ("THEME", "NOT_READY"),
-    ] {
+    for kind in ["SUPPLY_CHAIN", "CUSTOMER", "THEME"] {
         let row = kinds.iter().find(|k| k["kind"] == kind).unwrap();
         for market in row["markets"].as_array().unwrap() {
-            assert_eq!(market["status"], status, "{kind}: {market}");
+            assert_eq!(market["status"], "NOT_READY", "{kind}: {market}");
             let why = market["blank_reason"].as_str().unwrap();
-            if kind == "THEME" {
-                assert!(
-                    why.starts_with("config/theme_etfs.v1.json 를 읽지 못함"),
-                    "{why}"
-                );
-            }
+            let want = match (kind, market["market"].as_str().unwrap()) {
+                ("THEME", _) => {
+                    "선언된 테마 ETF 의 보유를 아직 하나도 읽지 못함 — theme_receipts 참고"
+                }
+                (_, "KR") => "원천은 있음 — 레이크에 relations source=dart_business_table 행 없음",
+                _ => {
+                    "원천은 있음 — 레이크에 relations source=sampoq_sc · source=sec_xbrl_concentration 행 없음"
+                }
+            };
+            assert_eq!(why, want, "{kind}");
+            assert!(!why.contains("os error"), "{why}");
         }
     }
     let etf = kinds.iter().find(|k| k["kind"] == "SECTOR_ETF").unwrap();
@@ -899,7 +906,7 @@ fn the_sector_graph_ranks_every_member_in_its_sector_once() {
         }
     }
     // Edges: the declared same issuer (both documents), the active link; the
-    // field pair; relation kinds without a producer are stated.
+    // field pair; relation kinds with nothing to draw are stated.
     let kinds = |g: &Value| -> Vec<String> {
         g["edges"]
             .as_array()
@@ -970,7 +977,8 @@ fn the_sector_graph_ranks_every_member_in_its_sector_once() {
 /// NVDA row and a claim whose counterparty no master resolves. The two
 /// resolved claims are projected as `a` sells, `b` buys, with whose filing
 /// said it, the third-party provenance and the row's quality; the unresolved
-/// one draws nothing; KR, with no rows, keeps `NO_PRODUCER` and its reason.
+/// one draws nothing; KR, with no rows of its producer (`dart_business_table`), is `NOT_READY`
+/// and names that source.
 fn commit_supply_claims(root: &Path) {
     use sha2::{Digest, Sha256};
     use stock_domain::canonical::{RelationRow, relations_batch};
@@ -1168,27 +1176,21 @@ fn lake_supply_claims_are_projected_as_third_party_edges_of_their_market_only() 
             .iter()
             .all(|e| e["kind"] != "CUSTOMER" && e["kind"] != "SUPPLY_CHAIN")
     );
-    // The kinds: US is OK now; KR, with no edge resolved on its roster (no dart_business_table
-    // claims in this lake), keeps NO_PRODUCER and says so (fc3e63653).
+    // The kinds: US is OK now; KR has its producer (fc3e63653) but no dart_business_table rows in
+    // this lake: NOT_READY, naming that source — not NO_PRODUCER (tri2 2026-10-18).
     let kinds = us["edge_kinds"].as_array().unwrap();
-    for (kind, why) in [
-        (
-            "SUPPLY_CHAIN",
-            "양 끝이 이 시장 종목으로 풀린 공급 관계 없음(원천 수집 전이거나 상대가 비상장·이름 없음)",
-        ),
-        (
-            "CUSTOMER",
-            "양 끝이 이 시장 종목으로 풀린 고객 관계 없음(원천 수집 전이거나 상대가 비상장·이름 없음)",
-        ),
-    ] {
+    for kind in ["SUPPLY_CHAIN", "CUSTOMER"] {
         let markets = kinds.iter().find(|k| k["kind"] == kind).unwrap()["markets"]
             .as_array()
             .unwrap();
         let of = |m: &str| markets.iter().find(|r| r["market"] == m).unwrap();
         assert_eq!(of("US")["status"], "OK", "{kind}");
         assert_eq!(of("US")["blank_reason"], Value::Null);
-        assert_eq!(of("KR")["status"], "NO_PRODUCER", "{kind}");
-        assert_eq!(of("KR")["blank_reason"], why);
+        assert_eq!(of("KR")["status"], "NOT_READY", "{kind}");
+        assert_eq!(
+            of("KR")["blank_reason"],
+            "원천은 있음 — 레이크에 relations source=dart_business_table 행 없음"
+        );
     }
 }
 

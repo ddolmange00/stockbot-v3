@@ -194,7 +194,11 @@ pub fn data_freshness(snapshot: &Snapshot<'_>, now_us: i64) -> Freshness {
             section
                 .fields
                 .iter()
-                .filter(|(_, value)| value.as_str() == Some(wanted))
+                // A retired section is no section any more (`desk_projection::RETIRED`).
+                .filter(|(name, value)| {
+                    value.as_str() == Some(wanted)
+                        && !super::desk_projection::is_retired(name.as_str())
+                })
                 .map(|(name, _)| name.clone())
                 .collect()
         })

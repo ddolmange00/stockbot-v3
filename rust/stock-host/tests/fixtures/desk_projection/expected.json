@@ -191,10 +191,8 @@
      "entrypoint": null,
      "ledger_dir_resolved": null,
      "observe_dir_resolved": null,
-     "observe_population": 0,
      "state_dir_exists": null,
      "state_dir_resolved": null,
-     "state_layer_anomaly": null,
      "state_population": 0
     },
     "public_figure_posts": {
@@ -5161,10 +5159,8 @@
      "entrypoint": "desk_sections.py",
      "ledger_dir_resolved": "{ledger_dir}",
      "observe_dir_resolved": "{observe_dir}",
-     "observe_population": 0,
      "state_dir_exists": true,
      "state_dir_resolved": "{state_dir}",
-     "state_layer_anomaly": null,
      "state_population": 3
     },
     "public_figure_posts": {
@@ -12801,10 +12797,8 @@
      "entrypoint": "desk_sections.py",
      "ledger_dir_resolved": "{ledger_dir}",
      "observe_dir_resolved": "{observe_dir}",
-     "observe_population": 0,
      "state_dir_exists": true,
      "state_dir_resolved": "{state_dir}",
-     "state_layer_anomaly": null,
      "state_population": 3
     },
     "public_figure_posts": {

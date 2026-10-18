@@ -145,6 +145,18 @@ pub fn retired_reason(name: &str) -> String {
     format!("{what} 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님")
 }
 
+/// The sections that are no section any more: the retired KR display scan (`candidates`,
+/// `intake_funnel`), which left [`FROZEN`] and the health index (③, lead 6e 2026-10-14,
+/// e99086187). A legacy export or seed that still lists one in its `section_health` is not read
+/// for it: the data-health list and its counts leave it out, and no freshness alert names it
+/// (lead tri2 2026-10-18 — neither `BROKEN` nor a retired row). The one list both readers use.
+pub const RETIRED: [&str; 2] = ["candidates", "intake_funnel"];
+
+/// Whether `name` is one of the [`RETIRED`] sections (no section any more).
+pub fn is_retired(name: &str) -> bool {
+    RETIRED.contains(&name)
+}
+
 /// The two metadata blocks the envelope never stamps.
 pub const UNENVELOPED: [&str; 2] = ["producer_roots", "section_health"];
 
@@ -203,9 +215,10 @@ pub struct Inputs<'a> {
     pub observations: &'a BTreeMap<String, Value>,
     /// Bumped whenever an observation changes (the key of the sections built from them).
     pub observations_generation: u64,
-    /// `readers._layer_population` over the frozen sections: (state layer, observe layer) —
-    /// the watchlist rows and the scan count, counted on the stored payloads.
-    pub populations: (u64, u64),
+    /// `readers._layer_population` of the state layer over the frozen sections: the watchlist
+    /// rows, counted on the stored payload. The observe layer (the KR display scan's count) went
+    /// with the scan (③, e99086187): no producer of it is left (tri2 2026-10-18).
+    pub state_population: u64,
     /// `kill_switch.json` (the importer's slot).
     pub kill_switch: &'a Outcome<Value>,
     /// `entry_pause.json` (the importer's slot).
@@ -307,7 +320,7 @@ impl Projector {
             frozen,
             observations,
             observations_generation,
-            populations,
+            state_population,
             kill_switch,
             entry_pause,
             briefs,
@@ -559,7 +572,7 @@ impl Projector {
         }
         out.insert(
             "producer_roots".into(),
-            producer_roots(populations, &job_facts),
+            producer_roots(state_population, &job_facts),
         );
         let previous = &self.sections;
         let health =
@@ -927,17 +940,14 @@ pub fn population(section: &Value, key: &str) -> u64 {
     }
 }
 
-/// `reference.producer_roots_section`: the collector's resolved roots and the §14 state-layer
-/// anomaly over the published sections (the watchlist and the scan are the frozen sections).
-fn producer_roots(
-    (state_total, observe_total): (u64, u64),
-    job_facts: &Map<String, Value>,
-) -> Value {
-    let anomaly = (state_total == 0 && observe_total > 0).then(|| {
-        format!(
-            "state 계층 전 섹션 0건인데 observe 계층은 {observe_total}건 — state 루트 오해석 의심(워치리스트·시나리오·분석잡 원장을 확인하라)"
-        )
-    });
+/// `reference.producer_roots_section`: the collector's resolved roots and the state layer's
+/// population (the frozen watchlist's rows).
+///
+/// The §14 state-layer anomaly (state 0 while the observe layer is not) and the observe layer's
+/// population left with the KR display scan, the observe layer's only section (③, e99086187;
+/// tri2 2026-10-18): the comparison has no second side, so neither key is written. A legacy
+/// export that still states an anomaly is read as before (`rules::derive_alerts`).
+fn producer_roots(state_total: u64, job_facts: &Map<String, Value>) -> Value {
     json!({
         "state_dir_resolved": get(job_facts, "state_dir_resolved"),
         "observe_dir_resolved": get(job_facts, "observe_dir_resolved"),
@@ -945,9 +955,7 @@ fn producer_roots(
         "cwd": get(job_facts, "cwd"),
         "state_dir_exists": get(job_facts, "state_dir_exists"),
         "state_population": state_total,
-        "observe_population": observe_total,
         "entrypoint": get(job_facts, "entrypoint"),
-        "state_layer_anomaly": anomaly,
     })
 }
 

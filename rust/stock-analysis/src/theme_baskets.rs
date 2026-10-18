@@ -54,6 +54,46 @@ pub const THEME_SCHEMA: &str = "theme_etf_set.v1";
 /// Holdings a US fund contributes at most (its largest by weight).
 pub const US_TOP_HOLDINGS: usize = 200;
 
+// Why a read gave nothing, as `CODE:<repository-relative path> — 문장` (the shape of the atlas'
+// `US_REFERENCE_*` causes): a cause code, the declared path and, for an I/O failure, the error's
+// kind (`PermissionDenied`, …) — never the OS message, which differs by platform and locale
+// (tri2 2026-10-18: a golden carried macOS's "No such file or directory (os error 2)").
+
+/// The theme table is not there.
+pub const TABLE_MISSING: &str = "THEME_TABLE_MISSING";
+/// The theme table is there but could not be read (the I/O error's kind follows).
+pub const TABLE_UNREADABLE: &str = "THEME_TABLE_UNREADABLE";
+/// The theme table was read but is not a `theme_etf_set` document (the parser's words follow).
+pub const TABLE_INVALID: &str = "THEME_TABLE_INVALID";
+/// The theme table is another schema than [`THEME_SCHEMA`].
+pub const TABLE_SCHEMA: &str = "THEME_TABLE_SCHEMA";
+/// The KIS ETP master is not there.
+pub const ETP_MASTER_MISSING: &str = "ETP_MASTER_MISSING";
+/// The KIS ETP master is there but could not be read (the I/O error's kind follows).
+pub const ETP_MASTER_UNREADABLE: &str = "ETP_MASTER_UNREADABLE";
+/// The KIS ETP master was read but is not the `etp_universe.v1` shape.
+pub const ETP_MASTER_INVALID: &str = "ETP_MASTER_INVALID";
+/// The KR holdings dataset's market folder could not be listed (the I/O error's kind follows).
+pub const HOLDINGS_UNREADABLE: &str = "THEME_HOLDINGS_UNREADABLE";
+
+/// A file at `label` that could not be read: `missing` when it is not there, else `unreadable`
+/// with the error's kind — platform-neutral words only.
+fn io_cause(
+    (missing, unreadable): (&str, &str),
+    label: &str,
+    what: &str,
+    error: &std::io::Error,
+) -> String {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        format!("{missing}:{label} — {what} 파일 없음")
+    } else {
+        format!(
+            "{unreadable}:{label} — {what} 파일을 읽지 못함({:?})",
+            error.kind()
+        )
+    }
+}
+
 /// The declared table.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Table {
@@ -226,28 +266,45 @@ pub fn fold(funds: &[Vec<(String, i64)>]) -> Vec<ThemeMember> {
     out
 }
 
-/// The declared table at `path`, or why not.
+/// The declared table at `path` (named [`THEME_CONFIG`] in the sentence), or why not: a
+/// [`TABLE_MISSING`] · [`TABLE_UNREADABLE`] · [`TABLE_INVALID`] · [`TABLE_SCHEMA`] cause.
 pub fn read_table(path: &Path) -> Result<Table, String> {
-    let table: Table = std::fs::read_to_string(path)
-        .map_err(|e| e.to_string())
-        .and_then(|t| serde_json::from_str::<Table>(&t).map_err(|e| e.to_string()))
-        .map_err(|e| format!("{THEME_CONFIG} 를 읽지 못함 — {e}"))?;
+    let text = std::fs::read_to_string(path).map_err(|e| {
+        io_cause(
+            (TABLE_MISSING, TABLE_UNREADABLE),
+            THEME_CONFIG,
+            "테마 표",
+            &e,
+        )
+    })?;
+    let table: Table = serde_json::from_str(&text)
+        .map_err(|e| format!("{TABLE_INVALID}:{THEME_CONFIG} — 테마 표 형식 오류({e})"))?;
     if table.schema != THEME_SCHEMA {
         return Err(format!(
-            "{THEME_CONFIG}: schema {} (읽는 판 {THEME_SCHEMA})",
+            "{TABLE_SCHEMA}:{THEME_CONFIG} — 표의 판 {} (읽는 판 {THEME_SCHEMA})",
             table.schema
         ));
     }
     Ok(table)
 }
 
-/// The KR ETP master's names (`symbols[].symbol → name`), or why not.
+/// The KR ETP master's names (`symbols[].symbol → name`) at `path` (named [`ETP_MASTER`] in the
+/// sentence), or why not: an [`ETP_MASTER_MISSING`] · [`ETP_MASTER_UNREADABLE`] ·
+/// [`ETP_MASTER_INVALID`] cause.
 pub fn etp_names(path: &Path) -> Result<BTreeMap<String, String>, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let doc: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = std::fs::read_to_string(path).map_err(|e| {
+        io_cause(
+            (ETP_MASTER_MISSING, ETP_MASTER_UNREADABLE),
+            ETP_MASTER,
+            "KIS ETP 마스터",
+            &e,
+        )
+    })?;
+    let doc: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("{ETP_MASTER_INVALID}:{ETP_MASTER} — 형식 오류({e})"))?;
     let symbols = doc["symbols"]
         .as_array()
-        .ok_or_else(|| format!("{}: symbols 없음", path.display()))?;
+        .ok_or_else(|| format!("{ETP_MASTER_INVALID}:{ETP_MASTER} — symbols 목록 없음"))?;
     Ok(symbols
         .iter()
         .filter_map(|s| {
@@ -263,14 +320,20 @@ pub fn etp_names(path: &Path) -> Result<BTreeMap<String, String>, String> {
 /// `as_of` (`Date32`; the newest of all when `None`), as `(label, day)`.
 pub fn kr_day(analysis: &Path, as_of: Option<i32>) -> Result<Option<(String, i32)>, String> {
     let dir = analysis.join(KR_ETF_HOLDINGS_DATASET).join("market=KR");
+    let unlisted = |e: std::io::Error| {
+        format!(
+            "{HOLDINGS_UNREADABLE}:{KR_ETF_HOLDINGS_DATASET}/market=KR — 분석 lake 폴더를 읽지 못함({:?})",
+            e.kind()
+        )
+    };
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{}: {e}", dir.display())),
+        Err(e) => return Err(unlisted(e)),
     };
     let mut best: Option<(String, i32)> = None;
     for entry in entries {
-        let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+        let entry = entry.map_err(unlisted)?;
         let name = entry.file_name().to_string_lossy().to_string();
         let Some(label) = name.strip_prefix("date=") else {
             continue;
@@ -602,6 +665,52 @@ mod tests {
         assert_eq!(bp_of(1_234, 2), 1_234);
         assert_eq!(bp_of(12_345, 3), 1_235);
         assert_eq!(squash(" KODEX  반도체 "), "KODEX반도체");
+    }
+
+    /// A table or master that cannot be read says so by cause code and declared path — the same
+    /// sentence on every platform (tri2 2026-10-18); the repository's own table parses.
+    #[test]
+    fn unreadable_inputs_are_named_by_cause_and_path_never_the_os_message() {
+        let root = std::env::temp_dir().join(format!(
+            "stock-analysis-theme-causes-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&root).expect("dir");
+        assert_eq!(
+            read_table(&root.join("absent.json")).expect_err("no table"),
+            "THEME_TABLE_MISSING:config/theme_etfs.v1.json — 테마 표 파일 없음"
+        );
+        assert_eq!(
+            etp_names(&root.join("absent.json")).expect_err("no master"),
+            "ETP_MASTER_MISSING:data/state/kr_etp_master.json — KIS ETP 마스터 파일 없음"
+        );
+        let broken = root.join("broken.json");
+        std::fs::write(&broken, "{\"schema\": \"theme_etf_set.v1\"}").expect("write");
+        let why = read_table(&broken).expect_err("no themes");
+        assert!(
+            why.starts_with("THEME_TABLE_INVALID:config/theme_etfs.v1.json — 테마 표 형식 오류("),
+            "{why}"
+        );
+        let other = root.join("other.json");
+        std::fs::write(&other, "{\"schema\": \"theme_etf_set.v0\", \"themes\": []}")
+            .expect("write");
+        assert_eq!(
+            read_table(&other).expect_err("another schema"),
+            "THEME_TABLE_SCHEMA:config/theme_etfs.v1.json — 표의 판 theme_etf_set.v0 (읽는 판 theme_etf_set.v1)"
+        );
+        let real = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(THEME_CONFIG);
+        assert!(
+            !read_table(&real)
+                .expect("the repository table")
+                .themes
+                .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

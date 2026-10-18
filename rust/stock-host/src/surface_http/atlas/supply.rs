@@ -139,7 +139,8 @@ pub struct SupplySet {
     pub claims: usize,
     /// Claims read per source.
     pub claims_by_source: BTreeMap<&'static str, usize>,
-    /// Why nothing could be read (no dataset, a partition or master that failed).
+    /// Why a read failed (the dataset's folders, a partition or a master that could not be
+    /// read); `None` when every source read — a lake without partitions is no rows, not a failure.
     pub blank: Option<String>,
 }
 
@@ -324,13 +325,9 @@ impl SupplyReader {
                 blank: Some(format!("관계 원천을 읽지 못함 — {error}")),
                 ..SupplySet::default()
             },
-            Ok((relations, ..)) if relations.iter().all(Vec::is_empty) => SupplySet {
-                blank: Some(format!(
-                    "레이크에 relations 공급·고객 원천 파티션 없음({})",
-                    SOURCES.map(|(s, ..)| s).join(" · ")
-                )),
-                ..SupplySet::default()
-            },
+            // No partition of any source: no rows yet — not a failed read (the edge kinds say,
+            // per market, which source has none).
+            Ok((relations, ..)) if relations.iter().all(Vec::is_empty) => SupplySet::default(),
             Ok((relations, ..)) => self.read(relations),
         };
         self.key = Some(key);
