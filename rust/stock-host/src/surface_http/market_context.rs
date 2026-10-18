@@ -52,8 +52,14 @@
 //! optional per-day fear-greed components are left out of it.
 //!
 //! The same reader also keeps the last two daily closes of VIX and USD/KRW (`STRIP_DAILY`) for
-//! the index strip (`ui.index_strip.v1`, [`LakeFeatures::daily_closes`]); they are not part of
-//! this model's response.
+//! the index strip (`ui.index_strip.v1`, [`LakeFeatures::daily_closes`]) and the last
+//! [`MACRO_POINTS`] points of the macro panel's features (`MACRO_SERIES`, `ui.macro_panel.v1`,
+//! [`LakeFeatures::macro_points`] — DESK-1018 C5); they are not part of this model's response.
+//! The panel judges a value's age with this reader's rule ([`LakeFeatures::daily_age`]), so the
+//! two models cannot disagree about one value. The publishers of the Fed H.10 and EIA series
+//! (`us_macro_*`, `stock-filings public-macro`) post them once a week with a value per day, so
+//! they follow their own rule (`us_weekly`): stale when the newest value describes a day more
+//! than twelve days ago (a week's release plus the days it covers and a holiday).
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -96,6 +102,50 @@ const SERIES_FEATURES: [&str; 8] = [
 /// `N`/`VIX`) and USD/KRW (`fx_daily` `X`/`FX@KRW`), both KIS `FHKST03030100` through
 /// `kis_observe`. Kept apart from [`SERIES_FEATURES`] so `ui.market_context.v1` does not change.
 const STRIP_DAILY: [&str; 2] = ["us_idx_vix_ovrs_nmix_prpr", "kr_fx_fx_krw_ovrs_nmix_prpr"];
+/// Points kept per macro-panel feature: twenty sessions of mini line and the one before them
+/// (the first point's change).
+pub const MACRO_POINTS: usize = 21;
+/// The macro panel's features (`ui.macro_panel.v1`, DESK-1018 C5) whose last [`MACRO_POINTS`]
+/// points this reader keeps — the ids the collectors write (ECOS `ecos_rates.py`, KIS
+/// `kis_observe.py`, KRX `krx_market_context.py`, `stock-filings treasury-yields` /
+/// `public-macro`). `kr_mkt_vkospi` already has a [`SERIES_FEATURES`] series and is read from it.
+pub const MACRO_SERIES: [&str; 29] = [
+    "kr_rate_ktb_3y",
+    "kr_rate_ktb_10y",
+    "kr_rate_corp_aa_3y",
+    "kr_rate_corp_bbb_3y",
+    "kr_fx_fx_krw_ovrs_nmix_prpr",
+    "kr_opt_k200_put_call",
+    "us_idx_vix_ovrs_nmix_prpr",
+    "us_rate_ust_1m",
+    "us_rate_ust_2m",
+    "us_rate_ust_3m",
+    "us_rate_ust_4m",
+    "us_rate_ust_6m",
+    "us_rate_ust_1y",
+    "us_rate_ust_2y",
+    "us_rate_ust_3y",
+    "us_rate_ust_5y",
+    "us_rate_ust_7y",
+    "us_rate_ust_10y",
+    "us_rate_ust_20y",
+    "us_rate_ust_30y",
+    "us_macro_usd_broad",
+    "us_macro_usd_afe",
+    "us_macro_usd_eme",
+    "us_macro_fx_eur",
+    "us_macro_fx_jpy",
+    "us_macro_fx_cny",
+    "us_macro_fx_krw",
+    "us_macro_wti",
+    "us_macro_brent",
+];
+/// The weekly-published US families (Fed H.10, EIA spot — `stock-filings public-macro`): one
+/// value per day, posted once a week.
+const US_WEEKLY_PREFIX: &str = "us_macro_";
+/// Age rule of [`US_WEEKLY_PREFIX`]: twelve days from the day the value describes (a week's
+/// release, the days it covers, a holiday that moves the release a day — `[U]`).
+const US_WEEKLY_RULE_NS: i64 = 12 * 24 * 60 * NS_PER_MINUTE;
 const NS_PER_MINUTE: i64 = 60_000_000_000;
 /// Feature families the lake keeps under `MKT:<M>` that no screen reads, left out of
 /// `latest` (`prefix`, why, whether the rows still count in the market's `health` and
@@ -112,7 +162,7 @@ const NS_PER_MINUTE: i64 = 60_000_000_000;
 /// copying" of downloaded material, which does not explicitly permit our automated use (lead
 /// 2026-10-18, `docs/research/2026-10-18-source-terms-addendum.md` C5); the collector is gone and
 /// the stored rows stay until the owner decides on them.
-const LATEST_OMITTED: [(&str, &str, bool); 3] = [
+pub(crate) const LATEST_OMITTED: [(&str, &str, bool); 3] = [
     (
         "cot_",
         "CFTC 미결제 포지션(주간) — 화면 소비자 없음, 응답 크기 예산 때문에 latest 에서 뺌 · health·as_of 계산에는 그대로 들어감",
@@ -206,6 +256,14 @@ fn age_verdict(
         if feature_id.starts_with("kr_preopen_") {
             return (kr_preopen_stale(ts_ns, now_ns), false, "kr_preopen", None);
         }
+    }
+    if market == MarketId::Us && feature_id.starts_with(US_WEEKLY_PREFIX) {
+        return (
+            now_ns.saturating_sub(ts_ns) > US_WEEKLY_RULE_NS,
+            false,
+            "us_weekly",
+            Some(US_WEEKLY_RULE_NS / NS_PER_MINUTE),
+        );
     }
     (
         now_ns.saturating_sub(ts_ns) > AGE_RULE_NS,
@@ -322,6 +380,30 @@ pub struct DailyPoint {
     pub value: f64,
 }
 
+/// One served point of a macro-panel feature ([`LakeFeatures::macro_points`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MacroPoint {
+    /// The instant the value describes (the collector's daily label), ns since the Unix epoch.
+    pub ts_ns: i64,
+    /// The row's number.
+    pub value: f64,
+    /// When the value was received, ns since the Unix epoch.
+    pub available_at_ns: i64,
+}
+
+/// The latest row of a feature ([`LakeFeatures::latest_fact`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LatestFact {
+    /// The instant the value describes, ns.
+    pub ts_ns: i64,
+    /// The row's number; `None` for a row the collector wrote without a value.
+    pub value: Option<f64>,
+    /// When the row was received, ns.
+    pub available_at_ns: i64,
+    /// The producer's quality (`HEALTHY`, `MISSING`, …).
+    pub quality: String,
+}
+
 /// The served points of each feature: one per instant — the highest version, then its earliest
 /// receipt — and none when that one has no value (an older version does not show through);
 /// oldest first, the last `keep`.
@@ -363,6 +445,9 @@ struct MarketRead {
     series: BTreeMap<&'static str, Vec<Row>>,
     /// The last two points of each [`STRIP_DAILY`] feature, by the series rule, oldest first.
     daily: BTreeMap<&'static str, Vec<Row>>,
+    /// The last [`MACRO_POINTS`] points of each [`MACRO_SERIES`] feature, by the series rule,
+    /// oldest first.
+    macro_series: BTreeMap<&'static str, Vec<Row>>,
     /// KST dates the collector judged closed (`kr_mkt_open_day` = 0).
     closed: BTreeSet<NaiveDate>,
     partitions: usize,
@@ -374,6 +459,7 @@ impl MarketRead {
         let mut latest: BTreeMap<&str, &Row> = BTreeMap::new();
         let mut series: BTreeMap<&'static str, Vec<&Row>> = BTreeMap::new();
         let mut daily: BTreeMap<&'static str, Vec<&Row>> = BTreeMap::new();
+        let mut macro_series: BTreeMap<&'static str, Vec<&Row>> = BTreeMap::new();
         let mut closed = BTreeSet::new();
         for row in rows {
             let slot = latest.entry(row.feature_id.as_str()).or_insert(row);
@@ -388,6 +474,9 @@ impl MarketRead {
             if let Some(&name) = STRIP_DAILY.iter().find(|&&name| name == row.feature_id) {
                 daily.entry(name).or_default().push(row);
             }
+            if let Some(&name) = MACRO_SERIES.iter().find(|&&name| name == row.feature_id) {
+                macro_series.entry(name).or_default().push(row);
+            }
             if row.feature_id == KR_OPEN_DAY && row.value_raw == Some(0) {
                 closed.insert(kst(row.ts_ns).date_naive());
             }
@@ -398,6 +487,7 @@ impl MarketRead {
             .collect();
         self.series = served(series, SERIES_POINTS);
         self.daily = served(daily, 2);
+        self.macro_series = served(macro_series, MACRO_POINTS);
         self.closed = closed;
     }
 }
@@ -524,6 +614,46 @@ impl LakeFeatures {
             .map_or(&empty, |read| &read.closed);
         let (stale, _, rule, minutes) = age_verdict(market, feature_id, ts_ns, now_ns, closed);
         (stale, rule, minutes)
+    }
+
+    /// The last [`MACRO_POINTS`] served points of a [`MACRO_SERIES`] feature of `market` (or of a
+    /// [`SERIES_FEATURES`] one, its tail), oldest first, by the series rule; empty when the lake
+    /// holds none.
+    pub fn macro_points(&self, market: MarketId, feature_id: &str) -> Vec<MacroPoint> {
+        let Some(read) = self.markets.get(market.code()) else {
+            return Vec::new();
+        };
+        let Some(points) = read
+            .macro_series
+            .get(feature_id)
+            .or_else(|| read.series.get(feature_id))
+        else {
+            return Vec::new();
+        };
+        let start = points.len().saturating_sub(MACRO_POINTS);
+        points[start..]
+            .iter()
+            .filter_map(|row| {
+                row.number().map(|value| MacroPoint {
+                    ts_ns: row.ts_ns,
+                    value,
+                    available_at_ns: row.available_at_ns,
+                })
+            })
+            .collect()
+    }
+
+    /// The latest row of `feature_id` in `market` as `ui.market_context.v1`'s `latest` holds it
+    /// (the newest instant, the highest version, its earliest receipt) — a row the collector wrote
+    /// without a value too; `None` when the lake holds no row of it.
+    pub fn latest_fact(&self, market: MarketId, feature_id: &str) -> Option<LatestFact> {
+        let row = self.markets.get(market.code())?.latest.get(feature_id)?;
+        Some(LatestFact {
+            ts_ns: row.ts_ns,
+            value: row.number(),
+            available_at_ns: row.available_at_ns,
+            quality: row.quality.clone(),
+        })
     }
 
     /// Why `market` has nothing to read: a partition this reader could not read, or no partition

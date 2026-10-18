@@ -321,7 +321,20 @@ export type Domain =
   | 'alertAtBasis'
   | 'alertSource'
   | 'alertSourceStatus'
-  | 'alertCause';
+  | 'alertCause'
+  | 'macroItem'
+  | 'macroSection'
+  | 'macroSource'
+  | 'macroCadence'
+  | 'macroUnit'
+  | 'macroStaleRule'
+  | 'macroOmittedItem'
+  | 'deskGap'
+  | 'flowStatus'
+  | 'flowSide'
+  | 'flowSideSource'
+  | 'flowPrintRule'
+  | 'flowBlock';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -3617,6 +3630,144 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     ABSENT: '원천 없음',
   },
   alertCause: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER) — 알림 줄의 관리 원인(PM 원인 코드) · 후보 종료 사유
+  /** DESK-1018 C5 매크로 패널 칸(서버 `ui.macro_panel.v1` `cells[].id` — 수집기 feature id · lane id). */
+  macroItem: {
+    kr_rate_ktb_3y: '국고 3년',
+    kr_rate_ktb_10y: '국고 10년',
+    kr_rate_corp_aa_3y: '회사채 AA- 3년',
+    kr_rate_corp_bbb_3y: '회사채 BBB- 3년',
+    us_rate_ust_1m: '미 국채 1개월',
+    us_rate_ust_2m: '미 국채 2개월',
+    us_rate_ust_3m: '미 국채 3개월',
+    us_rate_ust_4m: '미 국채 4개월',
+    us_rate_ust_6m: '미 국채 6개월',
+    us_rate_ust_1y: '미 국채 1년',
+    us_rate_ust_2y: '미 국채 2년',
+    us_rate_ust_3y: '미 국채 3년',
+    us_rate_ust_5y: '미 국채 5년',
+    us_rate_ust_7y: '미 국채 7년',
+    us_rate_ust_10y: '미 국채 10년',
+    us_rate_ust_20y: '미 국채 20년',
+    us_rate_ust_30y: '미 국채 30년',
+    us_rate_ust_2s10s: '미 국채 2–10년 차',
+    kr_fx_fx_krw_ovrs_nmix_prpr: '원/달러',
+    us_macro_usd_broad: '달러 광의지수',
+    us_macro_usd_afe: '달러지수(선진국 통화)',
+    us_macro_usd_eme: '달러지수(신흥국 통화)',
+    us_macro_fx_eur: '유로(달러/유로)',
+    us_macro_fx_jpy: '엔(엔/달러)',
+    us_macro_fx_cny: '위안(위안/달러)',
+    us_macro_fx_krw: '원(원/달러, 뉴욕 정오)',
+    us_idx_vix_ovrs_nmix_prpr: 'VIX',
+    kr_mkt_vkospi: 'VKOSPI',
+    kr_opt_k200_put_call: 'K200 옵션 풋·콜 거래량 비율',
+    us_macro_wti: 'WTI 현물',
+    us_macro_brent: '브렌트 현물',
+  },
+  /** 매크로 패널 구획(서버 `sections[].id`). */
+  macroSection: {
+    RATES: '금리',
+    FX: '환율 · 달러',
+    VOLATILITY: '변동성',
+    COMMODITIES: '원유',
+    SECTOR_ETF: '섹터 ETF',
+    KR_SECTOR: '국장 업종 지수',
+  },
+  /** 매크로 칸의 원천(서버 `cells[].source`). */
+  macroSource: {
+    BOK_ECOS: '한국은행 ECOS',
+    US_TREASURY: '미 재무부 국채 수익률 곡선',
+    KIS_OVERSEAS_DAILY: 'KIS 해외지수·환율 일별',
+    FED_H10: '미 연준 H.10',
+    KIS_INDEX_DAILY: 'KIS 업종 일별',
+    KRX_OPENAPI: '한국거래소 통계정보',
+    EIA: '미 에너지정보청(EIA)',
+    KIS_OVERSEAS_D1: 'KIS 해외 일봉',
+    KRX_DAILY: 'KRX 일봉',
+  },
+  /** 값이 오는 주기(서버 `cells[].cadence`). */
+  macroCadence: {
+    DAILY: '일별',
+    WEEKLY_RELEASE: '주간 발표(값은 일별)',
+    MONTHLY: '월별',
+  },
+  /** 칸 단위(서버 `cells[].unit` — 화면 표기만). */
+  macroUnit: {
+    PCT: '%',
+    PCT_POINT: '%p',
+    INDEX: '지수',
+    RATIO: '배',
+    PRICE: '가격',
+    KRW_PER_USD: '원/달러',
+    USD_PER_EUR: '달러/유로',
+    JPY_PER_USD: '엔/달러',
+    CNY_PER_USD: '위안/달러',
+    USD_PER_BBL: '달러/배럴',
+  },
+  /** 낡음 판정 규칙(서버 `stale_rule` — 시장 맥락과 같은 판정). */
+  macroStaleRule: {
+    kr_daily: '국장 일 종가 — 오늘 전 마지막 세션의 종가인지',
+    kr_session: '장중 값 — 장중 15분, 장 밖은 마지막 세션 마감값',
+    kr_preopen: '장전 예상치 — 그날 정규장 시작 전까지',
+    age: '36시간 지나면 낡음',
+    us_weekly: '주간 발표 — 12일 지나면 낡음',
+    behind_benchmark_lane: '같은 시장 기준 일봉(KOSPI · SPY)보다 늦으면 낡음',
+  },
+  /** 화면에서 뺀 매크로 항목(서버 `omitted[].items`). */
+  macroOmittedItem: {
+    VIX9D: 'VIX 9일',
+    VIX3M: 'VIX 3개월',
+    VIX6M: 'VIX 6개월',
+    VVIX: 'VVIX',
+    OVX: '원유 변동성(OVX)',
+    GVZ: '금 변동성(GVZ)',
+    CNN_FEAR_GREED: 'CNN 공포·탐욕',
+    COPPER: '구리',
+    BTC: '비트코인',
+    GOLD: '금',
+    SOX: '필라델피아 반도체(SOX)',
+    K200_IV_TERM: 'K200 옵션 IV 기간구조',
+    K200_MAX_OI_STRIKE: 'K200 최대 미결제 행사가',
+  },
+  deskGap: {}, // 정본 = 사유 레지스트리 desk 소유(DESK_MACRO_* · DESK_FLOW_*) — 칸 옆 문장은 서버 `reason` 그대로
+  /** DESK-1018 C6 장중 수급 블록 상태(서버 블록 `status`). */
+  flowStatus: {
+    LIVE: '장중',
+    STALE: '멈춤',
+    CLOSED: '장 마감 기록',
+    NOT_READY: '준비 전',
+    ERROR: '읽기 오류',
+    NOT_STREAMED: '실시간 소켓 밖',
+    NO_LADDER: '10단 없음',
+    NOT_IN_MARKET: '시장 미지원',
+    SOURCE_STOPPED: '원천 정지',
+    NOT_IN_PANEL: '이 패널 밖',
+  },
+  /** 체결 주도 방향(투자자 유형 아님 — 서버 `side`). */
+  flowSide: {
+    BUY: '매수 주도',
+    SELL: '매도 주도',
+    NONE: '방향 없음',
+  },
+  /** 체결 방향을 읽은 방법(서버 `side_source`). */
+  flowSideSource: {
+    CCLD_DVSN: 'KRX 체결 구분 코드',
+    BIVL_ASVL_DELTA: '매수·매도 누적 체결량 증분(방향 미검증)',
+  },
+  /** 대량체결 규칙(서버 `rule`). */
+  flowPrintRule: {
+    FLOOR: '금액 하한 이상',
+    RELATIVE: '세션 평균 × 배수 이상',
+  },
+  /** 장중 수급 블록(서버 `gaps[].field` 머리). */
+  flowBlock: {
+    investor: '투자자 수급',
+    strength: '체결강도',
+    large_prints: '대량체결',
+    depth: '호가 잔량',
+    short_volume: '공매도량',
+    'investor.program.amount': '프로그램 금액',
+  },
 };
 
 /**
@@ -3698,6 +3849,7 @@ const REGISTRY_OWNER: Partial<Record<Domain, readonly string[]>> = {
   runnerObsCode: ['gate', 'universe', 'pm'],
   setupEligibility: ['desk', 'feature'],
   alertCause: ['pm', 'exit', 'candidate', 'scenario', 'desk'],
+  deskGap: ['desk'],
 };
 
 /**

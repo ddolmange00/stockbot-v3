@@ -26,6 +26,7 @@ import botUs from '../../../../../rust/stock-host/tests/fixtures/analysis/golden
 import quickKr from '../../../../../rust/stock-host/tests/fixtures/analysis/golden/symbol_quick_kr.json';
 import quickUs from '../../../../../rust/stock-host/tests/fixtures/analysis/golden/symbol_quick_us.json';
 import type { InstrumentRequest, InstrumentSection } from '../data/instrument';
+import { FLOW_INTRADAY } from './flowIntraday';
 
 interface Golden {
   data: unknown;
@@ -86,6 +87,18 @@ export function fixtureInstrument(req: InstrumentRequest): unknown {
     case 'fund':
     case 'fundOverlap':
       return null; // N-PORT 경로의 Rust 골든(8f surface 단계) 전 — 화면 시험은 계획서 예시 JSON(data/nport.test.ts).
+    case 'flowIntraday': {
+      // DESK-1018 C6 손 견본(`flowIntraday.ts`) — Rust 골든은 G4 생산.
+      if (!known) return null;
+      const g = FLOW_INTRADAY[req.market];
+      return {
+        schema: 'ui.instrument_flow_intraday.v1',
+        snapshot_id: `a17a${(0x500 + m).toString(16).padStart(12, '0')}`,
+        generated_at: INSTRUMENT_GOLDEN_NOW,
+        source: { kind: 'LEGACY_IMPORT', files: g.files.map((f) => ({ ...f, mtime: null })) },
+        data: g.data,
+      };
+    }
   }
 }
 
