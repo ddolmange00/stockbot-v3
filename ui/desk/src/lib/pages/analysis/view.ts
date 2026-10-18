@@ -64,6 +64,7 @@ export function slotLevels(slots: readonly SellSlot[]): Level[] {
       if (st.near_stop) out.push({ key: `slot:${st.position_id}:near:${st.kind}`, price: st.near_stop, label: `${name} 가까움 ${shown(st.near_stop)}`, tone: 'near' });
     }
     for (const tp of sl.take_profits) {
+      // 걸렸는지 읽지 못한 선(status null)은 지켜보는 선으로 그리지 않는다.
       if (tp.status !== 'WATCHING') continue;
       out.push({ key: `slot:${tp.position_id}:tp:${tp.kind}`, price: tp.line, label: `${say('sellSlotTpKind', tp.kind, tp.kind)} ${shown(tp.qty_on_touch)}주 · ${shown(tp.line)}`, tone: 'target' });
     }
