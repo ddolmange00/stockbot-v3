@@ -1053,7 +1053,8 @@ fn py_text(value: Option<&Value>) -> String {
 
 /// `_bounded(value, limit=…)`: white space collapsed, at most `limit` characters (the last `…`).
 fn bounded(value: Option<&Value>, limit: usize) -> String {
-    let text = SPACES.replace_all(&py_text(value), " ");
+    let raw = py_text(value);
+    let text = SPACES.replace_all(&raw, " ");
     let text = py_strip(&text);
     if text.chars().count() <= limit {
         return text.to_string();
