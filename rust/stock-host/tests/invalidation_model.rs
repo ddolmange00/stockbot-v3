@@ -748,6 +748,7 @@ impl Lot {
                     )]),
                     new_risk_block: None,
                     add_blocks: BTreeMap::new(),
+                    junk_blocks: BTreeMap::new(),
                     freeze_filings: BTreeMap::new(),
                     cash_available: Some(money(NAV - 1_000_000)),
                     buy_commission: Some(Fixed::new(15, 5).expect("rate")),

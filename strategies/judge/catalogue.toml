@@ -2413,6 +2413,12 @@ owner = "de"
 note = "FLOW-1018 §1-7 '프로필': the instrument is in a rebuy watch (a swing lot's take-profit at a strong band's rejection) and the entry's E is not under the exit's price (GATE_REBUY_ABOVE_EXIT)"
 
 [[predicate]]
+name = "add_junk_now"
+unknown = "skip"
+owner = "de"
+note = "FLOW-1018 §1-1 (G2 strategy audit H3, lead 10-18): a junk rule holds for a held lot's instrument now (the runner's AccountGates::junk_blocks) - every new buy of the lot holds (g12ja: main entry, ladder leg, pyramid, zone and absorption adds); a filter not judged is false"
+
+[[predicate]]
 name = "entry_junk_now"
 unknown = "skip"
 owner = "de"

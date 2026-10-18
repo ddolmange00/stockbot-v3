@@ -632,6 +632,9 @@ pub(super) fn add_details(
             details.push((row, why.clone()));
         }
     }
+    if let Some(rule) = account.junk_blocks.get(lot.instrument()) {
+        details.push(("g12ja", format!("JUNK_ENTRY_BLOCKED: {rule}")));
+    }
     details
 }
 

@@ -437,6 +437,43 @@ fn an_entry_of_a_stock_turned_junk_is_refused() {
     );
 }
 
+/// FLOW-1018 §1-1 (G2 strategy audit H3, lead 10-18): a held lot of an instrument a junk rule
+/// holds for now adds nothing — every add request (main entry, ladder leg, pyramid) holds at
+/// g12ja (`JUNK_ENTRY_BLOCKED`, `hold(NEW_RISK_BLOCKED)`); without the hold it goes on; a raise
+/// and a sell never read it.
+#[test]
+fn a_held_lots_add_of_a_stock_turned_junk_holds() {
+    let catalogue = catalogue();
+    let gate = Table::<Gate>::load(GATE, &catalogue, &Spelled).expect("gate");
+    let subjects = (0..4)
+        .map(|_| Subject {
+            state: GateState::Requested,
+            event: Some("request".to_owned()),
+        })
+        .collect::<Vec<_>>();
+    let columns = vec![
+        ("class_add", pattern("TTFF")),
+        ("class_pyramid", pattern("FFFF")),
+        ("class_raise", pattern("FFTF")),
+        ("class_discretionary", pattern("FFFT")),
+        ("class_protective", pattern("FFFF")),
+        ("class_reduce", pattern("FFFF")),
+        ("class_entry", pattern("FFFF")),
+        ("add_junk_now", pattern("TFTT")),
+    ];
+    let input = MatrixInput {
+        columns: ColumnInput::new(4, columns).expect("columns"),
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &gate.predicates()).expect("atoms");
+    let out = decide_batch(&gate, &subjects, &atoms).expect("decided");
+    assert_eq!(chain_row(&out[0]), "g12ja");
+    assert_eq!(decision_actions(&out[0]), ["Hold(NEW_RISK_BLOCKED)"]);
+    for i in 1..4 {
+        assert_ne!(chain_row(&out[i]), "g12ja", "subject {i}");
+    }
+}
+
 /// The draft's standing first (plan.rs standing, gate 1; plan_starters 1-2):
 ///
 /// | # | request | state | facts | row |

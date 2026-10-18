@@ -575,6 +575,7 @@ fn held_us_lot() -> Held {
                 extended_orders: true,
                 live_caps: None,
                 add_blocks: BTreeMap::new(),
+                junk_blocks: BTreeMap::new(),
                 freeze_filings: BTreeMap::new(),
                 cash_available: None,
                 buy_commission: None,

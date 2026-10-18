@@ -43,7 +43,7 @@
 
 [table]
 machine = "gate"
-version = "gate.2026-10-18.3"
+version = "gate.2026-10-18.4"
 events = ["request", "entry_rejected"]
 params = ["market_stale_ns"]
 classes = ["class_protective", "class_discretionary", "class_reduce", "class_raise", "class_add", "class_pyramid", "class_entry", "class_starter"]
@@ -549,6 +549,17 @@ event = "request"
 when = "class_add AND ca_unresolved"
 do = ["hold(NEW_RISK_BLOCKED)"]
 code = "CORPORATE_ACTION_UNRESOLVED"
+
+# FLOW-1018 §1-1 (G2 strategy audit H3, lead 10-18 - "잡주 거르개를 못 넘으면 등급 무관 진입 없음",
+# every new risk): a held lot of an instrument a junk rule holds for now adds nothing - its main
+# entry, ladder legs, pyramid, zone and absorption adds hold here (the entry's own is g12j). Its
+# management - stop raises, protective and discretionary sells - never reads it.
+[[row]]
+id = "g12ja"
+event = "request"
+when = "class_add AND add_junk_now"
+do = ["hold(NEW_RISK_BLOCKED)"]
+code = "JUNK_ENTRY_BLOCKED"
 
 [[row]]
 id = "g13ea"

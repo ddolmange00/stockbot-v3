@@ -1688,6 +1688,12 @@ pub struct AccountGates {
     /// disclosure gate (`disclosure::entry_gate`) blocked or unknown. Read by
     /// a planned add only.
     pub add_blocks: BTreeMap<String, String>,
+    /// FLOW-1018 §1-1 (T1.1; G2 strategy audit H3, lead 10-18 — "잡주 거르개를 못 넘으면 등급 무관
+    /// 진입 없음", every new risk): instruments a junk rule holds for now, and the rule
+    /// (`junk_filter::judge_at`, the runner's): a held lot's every new buy — main entry, ladder
+    /// leg, pyramid, zone and absorption adds — holds at gate `g12ja`; its management and its
+    /// sells never read it. A filter not judged is absent.
+    pub junk_blocks: BTreeMap<String, String>,
     /// FLOW-1018 §1-5 rule 4 (G2 audit MED 6, lead 10-18): each frozen lot's freezing filings,
     /// every one, by position (the runner's `lot_freezes`) — the absorption add's warn-freeze
     /// exception holds only when they are all its own filing ([`freeze_exempts`]).

@@ -14128,6 +14128,13 @@ impl Runner {
             let held = self.held_instruments(read);
             let mut instruments = BTreeMap::new();
             let mut add_blocks = BTreeMap::new();
+            // FLOW-1018 §1-1 (G2 strategy audit H3, lead 10-18): the held instruments a junk rule
+            // holds for now — every new buy of their lots holds (g12ja), management does not.
+            let junk_blocks: BTreeMap<String, String> = self
+                .junk_holds(market, held.iter().map(String::as_str), now_ns)
+                .into_iter()
+                .map(|(instrument, hold)| (instrument, format!("{}: {}", hold.rule, hold.detail)))
+                .collect();
             let mut untradable = BTreeSet::new();
             let mut capital_actions = BTreeMap::new();
             let mut sources = Sources::default();
@@ -14475,6 +14482,7 @@ impl Runner {
                     capital_actions,
                     new_risk_block,
                     add_blocks,
+                    junk_blocks,
                     freeze_filings: self
                         .manage
                         .lots()
