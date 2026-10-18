@@ -112,12 +112,17 @@
   }
 
   /** 줄의 근거(툴팁만) — 시각 근거 · 계좌 · 원천 · 러너 원문. 화면 줄에는 원 id · 코드를 싣지 않는다. */
+  /** 손절선 근처 판정의 한계(리드 10-18 — 정직하게 한 줄): 서버가 알림을 읽을 때만 잰다. */
+  const NEAR_STOP_LIMIT =
+    '근처 판정은 알림을 읽을 때(데스크가 열린 동안 15초마다)만 함 — 그 사이 잠깐 들어갔다 나온 것은 놓칠 수 있고, 데스크 서버를 다시 켜면 그 전 근처 기록은 없음';
+
   function evidence(row: AlertRow): string {
     return [
       say('alertAtBasis', row.at_basis),
       row.account_id ? `계좌 ${row.account_id}` : null,
       `원천 ${row.source.kind} ${row.source.id}`,
       row.detail ? `러너 기록 ${row.detail}` : null,
+      row.kind === 'NEAR_STOP' || row.kind === 'NEAR_STOP_CLEARED' ? NEAR_STOP_LIMIT : null,
     ]
       .filter((v): v is string => v !== null)
       .join(' · ');
