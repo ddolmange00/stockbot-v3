@@ -2296,6 +2296,9 @@ fn a_working_human_take_profit_is_left_out_of_the_backup_stop_until_its_cancel_i
     let order = order_of(&human_take_profit("lot-1", 40, 40), TimeInForce::Day);
     io.with(|s| s.create_answers = vec![TossSend::Accepted("ord-tp".to_string())]);
     let at = world.tick().unix_ns;
+    // A create needs a conditional list read within the last minute (never
+    // beside one that may stand, backup.rs): the broker answers as of `at`.
+    broker_state(&io, 100, Vec::new(), at);
     assert!(matches!(
         venue.submit(&order, at),
         BrokerSubmitOutcome::Accepted { .. }
@@ -2363,6 +2366,8 @@ fn a_partly_filled_take_profit_commits_its_open_remainder() {
     let order = order_of(&human_take_profit("lot-1", 40, 41), TimeInForce::Day);
     io.with(|s| s.create_answers = vec![TossSend::Accepted("ord-tp".to_string())]);
     let at = world.tick().unix_ns;
+    // A create needs a conditional list read within the last minute.
+    broker_state(&io, 100, Vec::new(), at);
     assert!(matches!(
         venue.submit(&order, at),
         BrokerSubmitOutcome::Accepted { .. }
