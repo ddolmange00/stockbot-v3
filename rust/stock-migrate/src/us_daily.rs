@@ -16,15 +16,24 @@
 //! * `T` listed today on another venue → the old window closes and a new one
 //!   opens on the new venue (`VENUE_REMOVED` / `VENUE_ADDED`);
 //! * `T` gone from the roster but still in the exchange directories
-//!   (`nasdaqlisted`/`otherlisted` of the same day) → **kept open**: the roster
+//!   (`nasdaqlisted`/`otherlisted` of the same day — the day folder's own
+//!   files in archives written before 2026-10-18, else the one kept copy
+//!   `<archive>/nasdaqtrader/` when its manifest's `date_et` is that day and
+//!   its bytes are the ones the day's manifest recorded; nasdaqtrader's terms
+//!   allow one unaltered copy, so once the next day's archive replaces it the
+//!   day has no directory and is refused, never guessed) → **kept open**: the roster
 //!   is a filtered universe (its filter revision moves — 10-06's
 //!   `common_stock_name_markers.v4` left out 930 names the bootstrap held), so
 //!   leaving it is not leaving the exchange. Listed as `still_listed`; a Massive
 //!   `delisted_utc` for it is recorded as a disagreement, never used.
 //! * `T` gone from the roster **and** the directory with no positive evidence
 //!   (no filing, no Massive `delisted_utc`, no CIK pairing) → closed only when
-//!   the previous archived day's directory lacked it too (two consecutive
-//!   archived days, dated at the first) — one day's absence is
+//!   it was absent on the previous archived day too (two consecutive archived
+//!   days, dated at the first): that day's directory lacked it (old archives
+//!   that still hold the files), or that day's report
+//!   (`<daily-dir>/<previous date>.json`) lists it in `pending_absence` — no
+//!   such directory or report (a one-shot run without `--daily-dir`) is no
+//!   evidence, and the absence stays pending. One day's absence is
 //!   `pending_absence`, never a close (lead 2026-10-08: a one-day directory
 //!   glitch must not close a live listing).
 //! * `T` gone today → closed at Massive's `delisted_utc` when it has one, else
@@ -52,6 +61,9 @@
 //! and the run stops there — a held day is resolved by a one-shot
 //! `--apply --approval-file` for that day, never skipped. Every judged day
 //! writes `<daily-dir>/<ET date>.json` (this report), which the desk reads.
+//! With the one kept nasdaqtrader copy a day written since 2026-10-18 has its
+//! directory only until the next day's archive replaces the copy: a day not
+//! judged (or a hold not resolved) by then stays held at gate ④.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -83,6 +95,13 @@ pub const CLOSES_DEFINITION: &str = "every listing window the day closes: DELIST
 /// Gate ④: the day's directory symbol count may differ from the previous archived day's by at
 /// most this share.
 pub const DIRECTORY_DRIFT: f64 = 0.05;
+/// `<archive>/<LATEST_DIR>/`: the one kept copy of the nasdaqtrader directory files
+/// (`archive_us_identity`; their terms allow one unaltered copy), of the day its manifest names.
+pub const LATEST_DIR: &str = "nasdaqtrader";
+/// Contract name of the kept copy's manifest.
+pub const LATEST_SCHEMA: &str = "nasdaqtrader_latest.v1";
+/// The directory files (each `<name>.gz`).
+const DIRECTORY_FILES: [&str; 2] = ["nasdaqlisted.txt", "otherlisted.txt"];
 /// Provider of the listing windows.
 pub const PROVIDER: &str = "kis";
 /// Ledger partition (ingest year).
@@ -126,8 +145,17 @@ pub struct Day {
     /// The day's exchange directory symbols ([`directory_key`] spelling); empty = not known
     /// (then a roster absence alone closes — only fixtures; [`load_day`] requires it).
     pub directory: BTreeSet<String>,
-    /// The previous archived day's directory symbols (empty = no such day with a directory).
+    /// The day's directory symbol lines, both files (the archive manifests' `symbols`; gate ④).
+    pub directory_symbols: Option<u64>,
+    /// The previous archived day's directory symbols (empty = no such day, or its folder no longer
+    /// holds the files — they went with the one kept copy).
     pub previous_directory: BTreeSet<String>,
+    /// The previous archived day's directory symbol lines: from its files, else from its manifest's
+    /// `symbols` (`None` = neither).
+    pub previous_directory_symbols: Option<u64>,
+    /// The previous archived day's report's `pending_absence` (`"{ticker} {instrument}"`, each absent
+    /// from that day's roster and directory); empty = no such report.
+    pub previous_pending: BTreeSet<String>,
     /// Sources the archive day's manifest lists as missing.
     pub missing: Vec<String>,
     /// Every event's `ingested_at_ns`.
@@ -593,11 +621,15 @@ pub fn derive(
                     ),
                 };
                 // No positive evidence (Massive date): absence alone closes only after two archived
-                // directory days, dated at the first of them.
+                // directory days, dated at the first of them — the previous day's directory (old
+                // archives) or its report's pending_absence says it was absent then too.
                 let census = !day.directory.is_empty();
                 let positive = day.delisted.contains_key(ticker);
-                let absent_before = !day.previous_directory.is_empty()
-                    && !day.previous_directory.contains(&directory_key(ticker));
+                let absent_before = (!day.previous_directory.is_empty()
+                    && !day.previous_directory.contains(&directory_key(ticker)))
+                    || day
+                        .previous_pending
+                        .contains(&format!("{ticker} {instrument}"));
                 let pending = census && !positive && !absent_before;
                 let (at, mark) = match day.previous {
                     Some(prev) if census && !positive && absent_before => {
@@ -907,7 +939,9 @@ pub fn gates(
             ),
         },
     ];
-    let (now, before) = (day.directory.len(), day.previous_directory.len());
+    // Symbol lines on both sides (the previous day's may only survive as its manifest's count).
+    let now = day.directory_symbols.unwrap_or(0);
+    let before = day.previous_directory_symbols.unwrap_or(0);
     let drift = if before == 0 {
         f64::INFINITY
     } else {
@@ -917,11 +951,14 @@ pub fn gates(
     if day.cik_today.is_empty() {
         gaps.push("no SEC company_tickers".to_string());
     }
-    if now == 0 {
+    if day.directory.is_empty() || now == 0 {
         gaps.push("no exchange directory".to_string());
     }
     if before == 0 {
-        gaps.push("no previous archived directory".to_string());
+        gaps.push(
+            "no previous archived directory count (neither its files nor its manifest's symbols)"
+                .to_string(),
+        );
     } else if drift > DIRECTORY_DRIFT {
         gaps.push(format!(
             "directory {now} vs {before} on the previous day ({:.1} % > {:.0} %)",
@@ -1003,7 +1040,9 @@ pub struct Options {
     /// Commit.
     pub apply: bool,
     /// Also write the day's report as `<dir>/<ET date>.json` (the standing run's cursor counts an
-    /// `APPLIED` / `NO_CHANGE` one — so a one-shot that resolves a held day is seen).
+    /// `APPLIED` / `NO_CHANGE` one — so a one-shot that resolves a held day is seen), and read the
+    /// previous archived day's there (its `pending_absence` is the first day of a two-day absence;
+    /// `None` = no such evidence, an absence stays pending).
     pub daily_dir: Option<PathBuf>,
 }
 
@@ -1055,27 +1094,199 @@ fn sec_tickers(folder: &Path) -> Result<BTreeMap<String, String>, MigrateError> 
     Ok(out)
 }
 
-/// The exchange directory symbols of one archived day folder ([`directory_key`] spelling), or
-/// `None` when either file is missing.
-fn directories(folder: &Path) -> Result<Option<BTreeSet<String>>, MigrateError> {
-    let mut out = BTreeSet::new();
-    for name in ["nasdaqlisted.txt.gz", "otherlisted.txt.gz"] {
-        let path = folder.join(name);
+fn read_json(path: &Path, what: &str) -> Result<serde_json::Value, MigrateError> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| MigrateError::invalid(what, format!("{}: {e}", path.display())))?;
+    serde_json::from_slice(&bytes)
+        .map_err(|e| MigrateError::invalid(what, format!("{}: {e}", path.display())))
+}
+
+/// The entry named `name` in a manifest's `key` list.
+fn manifest_entry<'a>(
+    manifest: &'a serde_json::Value,
+    key: &str,
+    name: &str,
+) -> Option<&'a serde_json::Value> {
+    manifest
+        .get(key)?
+        .as_array()?
+        .iter()
+        .find(|e| e.get("name").and_then(|n| n.as_str()) == Some(name))
+}
+
+/// One day's exchange directory.
+struct Directory {
+    /// Its symbols ([`directory_key`] spelling).
+    symbols: BTreeSet<String>,
+    /// Its symbol lines, both files — what `archive_us_identity` records as `symbols`.
+    lines: u64,
+}
+
+/// The two directory files in `dir`, with each one's sha256 (of the unzipped bytes), or `None`
+/// when either is missing.
+fn read_directory(dir: &Path) -> Result<Option<(Directory, Vec<String>)>, MigrateError> {
+    let mut out = Directory {
+        symbols: BTreeSet::new(),
+        lines: 0,
+    };
+    let mut sha = Vec::new();
+    for name in DIRECTORY_FILES {
+        let path = dir.join(format!("{name}.gz"));
         if !path.is_file() {
             return Ok(None);
         }
-        let text = String::from_utf8(gunzip(&path)?)
-            .map_err(|e| MigrateError::invalid("archive", e.to_string()))?;
+        let bytes = gunzip(&path)?;
+        sha.push(hex::encode(Sha256::digest(&bytes)));
+        let text = String::from_utf8(bytes)
+            .map_err(|e| MigrateError::invalid("archive", format!("{}: {e}", path.display())))?;
         for line in text.lines().skip(1) {
             if line.starts_with("File Creation Time") {
                 continue;
             }
             if let Some(symbol) = line.split('|').next().filter(|s| !s.trim().is_empty()) {
-                out.insert(directory_key(symbol));
+                out.symbols.insert(directory_key(symbol));
+                out.lines += 1;
             }
         }
     }
-    Ok(Some(out))
+    Ok(Some((out, sha)))
+}
+
+/// The exchange directory of archived day `date`: the day folder's own two files (archives written
+/// before 2026-10-18 hold them), else the one kept copy `<archive>/nasdaqtrader/` when its
+/// manifest's `date_et` is that day. `Ok(None)` = the day has no directory (any more — the kept
+/// copy moved on). A kept copy that says it is the day's but whose bytes are not the ones both
+/// manifests recorded is an error, never an absence.
+fn day_directory(archive: &Path, date: NaiveDate) -> Result<Option<Directory>, MigrateError> {
+    let folder = archive.join(format!("date={date}"));
+    if let Some((dir, _)) = read_directory(&folder)? {
+        return Ok(Some(dir));
+    }
+    let latest = archive.join(LATEST_DIR);
+    let kept_path = latest.join("manifest.json");
+    if !kept_path.is_file() {
+        return Ok(None);
+    }
+    let kept = read_json(&kept_path, "archive")?;
+    if kept.get("schema").and_then(|s| s.as_str()) != Some(LATEST_SCHEMA) {
+        return Err(MigrateError::invalid(
+            "archive",
+            format!("{}: not {LATEST_SCHEMA}", kept_path.display()),
+        ));
+    }
+    let day_text = date.to_string();
+    if kept.get("date_et").and_then(|d| d.as_str()) != Some(day_text.as_str()) {
+        return Ok(None);
+    }
+    let day_manifest = read_json(&folder.join("manifest.json"), "archive")?;
+    let Some((dir, sha)) = read_directory(&latest)? else {
+        return Err(MigrateError::invalid(
+            "archive",
+            format!(
+                "{}: the manifest names {date} but a directory file is missing",
+                latest.display()
+            ),
+        ));
+    };
+    for (name, got) in DIRECTORY_FILES.iter().zip(&sha) {
+        for (whose, doc, key) in [
+            ("kept copy", &kept, "files"),
+            ("day", &day_manifest, "sources"),
+        ] {
+            let want = manifest_entry(doc, key, name)
+                .and_then(|e| e.get("sha256"))
+                .and_then(|s| s.as_str());
+            if want != Some(got.as_str()) {
+                return Err(MigrateError::invalid(
+                    "archive",
+                    format!(
+                        "{}: {name} sha256 {got} is not the {whose} manifest's {want:?} — not the copy {date} recorded",
+                        latest.display()
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(Some(dir))
+}
+
+/// Why [`day_directory`] found none for `date`, in words.
+fn no_directory(archive: &Path, date: NaiveDate) -> String {
+    let kept = std::fs::read(archive.join(LATEST_DIR).join("manifest.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| {
+            v.get("date_et")
+                .and_then(|d| d.as_str())
+                .map(str::to_string)
+        });
+    format!(
+        "date={date} holds no nasdaqlisted/otherlisted and {} — without the exchange directory a roster absence is not a delisting",
+        match kept {
+            Some(d) => format!("the one kept nasdaqtrader copy is of {d}"),
+            None => "there is no kept nasdaqtrader copy".to_string(),
+        }
+    )
+}
+
+/// The previous archived day's directory symbols (when its folder still holds the files) and its
+/// symbol-line count: from the files, else the sum of its manifest's `symbols` over the two
+/// `LATEST_ONLY` entries (the bytes went with the kept copy, the count stayed); `None` = neither.
+fn read_previous_directory(
+    archive: &Path,
+    previous: NaiveDate,
+) -> Result<(BTreeSet<String>, Option<u64>), MigrateError> {
+    if let Some(dir) = day_directory(archive, previous)? {
+        return Ok((dir.symbols, Some(dir.lines)));
+    }
+    let manifest = read_json(
+        &archive
+            .join(format!("date={previous}"))
+            .join("manifest.json"),
+        "archive",
+    )?;
+    let count = DIRECTORY_FILES
+        .iter()
+        .map(|name| {
+            manifest_entry(&manifest, "sources", name)
+                .filter(|e| e.get("kept").and_then(|k| k.as_str()) == Some("LATEST_ONLY"))
+                .and_then(|e| e.get("symbols"))
+                .and_then(serde_json::Value::as_u64)
+        })
+        .sum::<Option<u64>>();
+    Ok((BTreeSet::new(), count))
+}
+
+/// `pending_absence` of the previous archived day's report (`<daily_dir>/<previous>.json`). Each
+/// `"{ticker} {instrument}"` there was absent from that day's roster and directory (a derive
+/// observation, whatever the report's result; the no-directory hold lists none). No directory or
+/// no report = empty (no evidence).
+fn read_previous_pending(
+    daily_dir: Option<&Path>,
+    previous: Option<NaiveDate>,
+) -> Result<BTreeSet<String>, MigrateError> {
+    let (Some(dir), Some(previous)) = (daily_dir, previous) else {
+        return Ok(BTreeSet::new());
+    };
+    let path = dir.join(format!("{previous}.json"));
+    if !path.is_file() {
+        return Ok(BTreeSet::new());
+    }
+    let doc = read_json(&path, "daily-dir")?;
+    let date = previous.to_string();
+    if doc.get("date").and_then(|d| d.as_str()) != Some(date.as_str()) {
+        return Err(MigrateError::invalid(
+            "daily-dir",
+            format!("{}: not the report of {previous}", path.display()),
+        ));
+    }
+    Ok(doc
+        .get("pending_absence")
+        .and_then(|p| p.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p.as_str().map(str::to_string))
+        .collect())
 }
 
 /// Reads one archived day (and the previous one) into a [`Day`].
@@ -1130,18 +1341,19 @@ pub fn load_day(options: &Options) -> Result<Day, MigrateError> {
         .unwrap_or(0);
     // The exchange's own lists of the day: without them a roster absence cannot be told from a
     // delisting (the roster is filtered), so the day is refused.
-    let directory = directories(&folder)?.ok_or_else(|| {
+    let directory = day_directory(&options.archive, date)?.ok_or_else(|| {
         MigrateError::invalid(
             "archive",
             format!(
-                "{}: no nasdaqlisted/otherlisted — without the exchange directory a roster absence is not a delisting",
-                folder.display()
+                "{}: {}",
+                options.archive.display(),
+                no_directory(&options.archive, date)
             ),
         )
     })?;
-    let previous_directory = match previous {
-        Some(p) => directories(&options.archive.join(format!("date={p}")))?.unwrap_or_default(),
-        None => BTreeSet::new(),
+    let (previous_directory, previous_directory_symbols) = match previous {
+        Some(p) => read_previous_directory(&options.archive, p)?,
+        None => (BTreeSet::new(), None),
     };
     let missing = manifest
         .get("missing")
@@ -1154,8 +1366,11 @@ pub fn load_day(options: &Options) -> Result<Day, MigrateError> {
         date,
         previous,
         listed,
-        directory,
+        directory_symbols: Some(directory.lines),
+        directory: directory.symbols,
         previous_directory,
+        previous_directory_symbols,
+        previous_pending: read_previous_pending(options.daily_dir.as_deref(), previous)?,
         missing,
         cik_today: sec_tickers(&folder)?,
         cik_before: match previous {
@@ -1437,13 +1652,12 @@ pub fn run_standing(
         .into_iter()
         .filter(|d| *d > cursor)
     {
-        let folder = options.archive.join(format!("date={date}"));
         let inactive = options
             .lists_dir
             .as_ref()
             .map(|l| l.join(format!("date={date}")).join("inactive.parquet"));
         let inactive_present = inactive.as_ref().is_some_and(|p| p.is_file());
-        if directories(&folder)?.is_none() {
+        if day_directory(&options.archive, date)?.is_none() {
             // Gate ④ before anything else: without the census the day cannot be judged.
             let report = Report {
                 schema_version: REPORT_SCHEMA,
@@ -1455,7 +1669,7 @@ pub fn run_standing(
                     id: 4,
                     name: "archive day complete",
                     ok: false,
-                    detail: "no nasdaqlisted/otherlisted in the archive day".to_string(),
+                    detail: no_directory(&options.archive, date),
                 }],
                 ..Report::default()
             };
@@ -1470,7 +1684,8 @@ pub fn run_standing(
             evidence: None,
             lake_root: options.lake_root.clone(),
             apply: false,
-            daily_dir: None,
+            // Read only (the previous day's report); this run writes the day's report below.
+            daily_dir: Some(options.daily_dir.clone()),
         };
         let mut day = load_day(&one)?;
         let expected_prev = generation(&options.lake_root)?;
