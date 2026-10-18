@@ -109,14 +109,18 @@ pub fn process_user_sid(pid: Option<u32>) -> io::Result<String> {
 /// the client granted (identification is enough; tokio's client asks for it by
 /// default) — OS evidence of a client of **another account**, whose process
 /// token this process may not open (`process_user_sid(Some(pid))` is then
-/// denied). Valid only once the server has read from the pipe (Windows refuses
-/// the impersonation before, `ERROR_CANNOT_IMPERSONATE`). The impersonation
-/// ends before this returns; a thread that cannot end it aborts the process
-/// rather than go on as the client.
+/// denied). Call it only once the server has read from the pipe: before that,
+/// Windows may refuse the impersonation (`ERROR_CANNOT_IMPERSONATE`) — some
+/// builds answer anyway (Windows 11 26200, 2026-10-19), so no caller relies on
+/// the refusal. The impersonation ends before this returns; a thread that
+/// cannot end it aborts the process rather than go on as the client.
 ///
 /// # Errors
 ///
 /// The impersonation or the token read refused.
+// `pipe` is a kernel handle value, never dereferenced in this process: a stale
+// or foreign value makes the call fail (ERROR_INVALID_HANDLE), not read memory.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn pipe_client_user_sid(pipe: std::os::windows::io::RawHandle) -> io::Result<String> {
     use std::os::windows::io::{FromRawHandle, OwnedHandle};
     use windows_sys::Win32::Security::{RevertToSelf, TOKEN_QUERY};
@@ -153,6 +157,8 @@ pub fn pipe_client_user_sid(pipe: std::os::windows::io::RawHandle) -> io::Result
 ///
 /// The descriptor unreadable (the handle needs `READ_CONTROL`, which a
 /// `GENERIC_READ` client handle has) or ownerless.
+// As `pipe_client_user_sid`: a kernel handle value the OS validates, not a pointer read here.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn pipe_owner_sid(pipe: std::os::windows::io::RawHandle) -> io::Result<String> {
     use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
     use windows_sys::Win32::Security::OWNER_SECURITY_INFORMATION;

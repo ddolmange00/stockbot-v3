@@ -128,8 +128,12 @@ async fn the_other_ends_identity_without_opening_its_process() {
     // the user, or Administrators for an elevated administrator.
     let owner = stock_ipc::windows::pipe_owner_sid(client.raw_handle().unwrap()).unwrap();
     assert!(owner == own || owner == "S-1-5-32-544", "{owner}");
-    // Before anything was read the client cannot be impersonated.
-    assert!(stock_ipc::windows::pipe_client_user_sid(server.raw_handle().unwrap()).is_err());
+    // Before anything was read Windows may refuse the impersonation; a build that answers
+    // (Windows 11 26200 does) must still name the client — never another principal. The live
+    // pipe reads first (local.rs), so nothing relies on the refusal.
+    if let Ok(early) = stock_ipc::windows::pipe_client_user_sid(server.raw_handle().unwrap()) {
+        assert_eq!(early, own);
+    }
     let frame = Frame::new(Channel::Execution, 1, &[0x08, 0x01]).unwrap();
     client.write_frame(&frame).await.unwrap();
     assert_eq!(receive(&mut server).await, vec![DecodeEvent::Frame(frame)]);

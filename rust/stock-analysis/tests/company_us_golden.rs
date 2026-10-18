@@ -115,9 +115,13 @@ fn price_inputs() -> (Vec<DayBar>, BTreeMap<i32, f64>) {
     days.reverse();
     let mut bars = Vec::new();
     let mut bench = BTreeMap::new();
+    // Rounded to the cent: `sin`/`cos` differ in the last bit between platform math libraries
+    // (macOS vs the MSVC runtime), and the document's revisions hash the full-precision inputs —
+    // unrounded, the golden held on one platform only.
+    let cents = |v: f64| (v * 100.0).round() / 100.0;
     for (i, d) in days.iter().enumerate() {
         let x = i as f64;
-        let c = 150.0 + 20.0 * (x / 11.0).sin() + 0.08 * x;
+        let c = cents(150.0 + 20.0 * (x / 11.0).sin() + 0.08 * x);
         bars.push(DayBar {
             day: stock_analysis::time::date32(*d),
             ohlcv: Ohlcv {
@@ -130,7 +134,7 @@ fn price_inputs() -> (Vec<DayBar>, BTreeMap<i32, f64>) {
         });
         bench.insert(
             stock_analysis::time::date32(*d),
-            500.0 + 30.0 * (x / 13.0).sin() + 0.1 * x + 0.3 * (x / 3.0).cos(),
+            cents(500.0 + 30.0 * (x / 13.0).sin() + 0.1 * x + 0.3 * (x / 3.0).cos()),
         );
     }
     (bars, bench)
