@@ -162,22 +162,23 @@
         "health": "LIVE",
         "note": null,
         "note_blank_reason": {
-          "ref": "r2"
+          "code": "NOT_APPLICABLE",
+          "text": "값 있는 축 — 근거 구획에 생산자 결손 메모(blank_reason) 없음"
         },
         "value": {
           "bar_revision": "bars_16641b63661272de7ec5686f",
           "expected_session": "REGULAR",
           "face_value": null,
           "face_value_blank_reason": {
-            "ref": "r3"
+            "ref": "r2"
           },
           "foreign_net_buy_krw": null,
           "foreign_net_buy_krw_blank_reason": {
-            "ref": "r3"
+            "ref": "r2"
           },
           "institution_net_buy_krw": null,
           "institution_net_buy_krw_blank_reason": {
-            "ref": "r3"
+            "ref": "r2"
           },
           "intraday_bar_revision": "bars_fabbba9277f3573660f20193",
           "intraday_bar_revisions": {
@@ -188,11 +189,11 @@
           "intraday_interval": "15m",
           "listed_shares": null,
           "listed_shares_blank_reason": {
-            "ref": "r3"
+            "ref": "r2"
           },
           "paid_in_capital_raw": null,
           "paid_in_capital_raw_blank_reason": {
-            "ref": "r3"
+            "ref": "r2"
           },
           "price": 229.215,
           "price_as_of": "2026-09-22T16:54:42.142231Z",
@@ -202,68 +203,36 @@
           "price_status": "REFERENCE",
           "provider_asof": null,
           "provider_asof_blank_reason": {
-            "ref": "r3"
+            "ref": "r2"
           },
           "reference_pbr": null,
           "reference_pbr_blank_reason": {
-            "ref": "r3"
+            "ref": "r2"
           },
           "regular_close": 227.25,
           "shares_basis": null,
           "shares_basis_blank_reason": {
-            "ref": "r3"
+            "ref": "r2"
           }
         }
       },
       "valuation": {
         "as_of": "2026-09-22T16:54:42.142231Z",
-        "blank_reason": null,
+        "blank_reason": "1단 전 종목 분석에 이 종목이 없어 밸류에이션 수치 없음 — 밸류에이션은 1단만 내고 심층 문서의 값은 쓰지 않음(1단이 없는 까닭은 analysis.stage1)",
         "evidence_section": "fundamentals",
         "health": "LIVE",
         "note": null,
         "note_blank_reason": {
-          "ref": "r2"
+          "code": "NOT_APPLICABLE",
+          "text": "값 없는 축 — 생산자 사유는 이 블록의 blank_reason 칸"
         },
-        "value": {
-          "as_of": "2026-09-22T16:54:42.142231Z",
-          "bps": 9.408497000575233,
-          "bps_source": "sec",
-          "eps": 4.9,
-          "fundamentals_revision": "sec:1045810:2026:FY",
-          "interest_coverage": null,
-          "interest_coverage_blank_reason": {
-            "code": "UNJUDGEABLE",
-            "input": "SEC companyfacts",
-            "quality": "이자지급액 없음",
-            "text": "현금흐름표에 이자지급액 없음 — 이자보상배율 산출 안 함"
-          },
-          "kis_reference_pbr": null,
-          "kis_reference_pbr_blank_reason": {
-            "ref": "r4"
-          },
-          "net_debt": -2137000000.0,
-          "pbr": 24.362552274394716,
-          "pbr_reference_deviation_pct": null,
-          "pbr_reference_deviation_pct_blank_reason": {
-            "ref": "r4"
-          },
-          "pbr_reference_mismatch": null,
-          "pbr_reference_mismatch_blank_reason": {
-            "ref": "r4"
-          },
-          "pbr_source": "sec",
-          "per": 46.778571428571425,
-          "price": 229.215,
-          "price_revision": "bars_16641b63661272de7ec5686f",
-          "shares_basis": "SEC_DILUTED_WAVG",
-          "shares_outstanding": 24338000000.0
-        }
+        "value": null
       }
     },
     "lead_disclosure": {
       "ai_note": null,
       "ai_note_blank_reason": {
-        "ref": "r5"
+        "ref": "r3"
       },
       "at": "2026-09-03T12:03:56.000000Z",
       "blank_reason": null,
@@ -313,18 +282,26 @@
         "status": null,
         "what": "8-K · 8.01 기타 중요사건"
       },
+      "kernel": {
+        "category": "neutral",
+        "effects": [
+          "NONE"
+        ],
+        "reversed": false,
+        "severity": 0
+      },
       "market": "US",
       "provider_text": null,
       "provider_text_blank_reason": {
-        "ref": "r5"
+        "ref": "r3"
       },
       "reaction": null,
       "reaction_blank_reason": {
-        "ref": "r5"
+        "ref": "r3"
       },
       "seen_at": null,
       "seen_at_blank_reason": {
-        "ref": "r5"
+        "ref": "r3"
       },
       "source": {
         "name": "SEC",
@@ -369,7 +346,7 @@
           "last_unjudged": "BARS_SHORT_FOR_SETUP:3/60",
           "lookback": 1,
           "overlay_rule": "chart-setups.2026-10-13.2",
-          "rule_version": "scan-setups.2026-10-13.7"
+          "rule_version": "scan-setups.2026-10-18.8"
         }
       },
       "price_basis": {
@@ -448,17 +425,9 @@
       },
       "r2": {
         "code": "NOT_APPLICABLE",
-        "text": "값 있는 축 — 근거 구획에 생산자 결손 메모(blank_reason) 없음"
-      },
-      "r3": {
-        "code": "NOT_APPLICABLE",
         "text": "미장 생산자가 시세 스냅샷에 싣지 않는 칸 — KIS 해외 현재가에 주식수·자본금·액면가·참고 PBR 없음(주식수·BPS 는 SEC 정본 valuation), 투자자 유형별 순매수 원장 없음, 시세 시점은 price_as_of"
       },
-      "r4": {
-        "code": "NOT_APPLICABLE",
-        "text": "KIS 참고 PBR 교차검증은 국장만 — 미장 PBR 은 SEC 산출 하나"
-      },
-      "r5": {
+      "r3": {
         "code": "NOT_APPLICABLE",
         "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
       }
@@ -534,7 +503,7 @@
       "status": "MISSING"
     },
     {
-      "blank_reason": "SPDR 섹터 ETF 보유 관측 없음(us_sector_etf_holdings.json — 수집 슬롯 미가동 또는 약관 확인 전 OFF)",
+      "blank_reason": "SPDR 섹터 ETF 보유 관측 없음(us_sector_etf_holdings.json — 수집기는 2026-10-18 폐지(발행처 약관 미확인) · 남은 파일만 읽음)",
       "name": "us_sector_etf_holdings",
       "path": "data/us/state/us_sector_etf_holdings.json",
       "status": "MISSING"
