@@ -449,7 +449,7 @@ impl Projector {
 
         // ── one cache each ──
         let minute = now_us.div_euclid(MINUTE_US);
-        let caches: [CacheSection; 5] = [
+        let caches: [CacheSection; 4] = [
             (
                 "kr_market_news",
                 crate::desk_collect::kr_market_news::KR_MARKET_NEWS_FILE,
@@ -468,13 +468,6 @@ impl Projector {
                 |read, _| files::kr_earnings(read),
                 false,
             ),
-            // The 45-day window moves with the clock.
-            (
-                "kr_macro_calendar",
-                "kr_macro_calendar.json",
-                files::kr_macro_calendar,
-                true,
-            ),
             (
                 "open_gap_forecast",
                 crate::desk_collect::market_data::OPEN_GAP_FORECAST_FILE,
@@ -488,6 +481,16 @@ impl Projector {
             if self.due(name, key) {
                 out.insert(name.to_string(), project(&read, now_us));
             }
+        }
+        // The KR calendar reads two caches (the 통계청 plan and the Bank of Korea meeting dates);
+        // its 45-day window moves with the clock.
+        let (kr_meta, kr_read) = self.read(state_dir, "kr_macro_calendar.json");
+        let (bok_meta, bok_read) = self.read(state_dir, files::BOK_MPC_FILE);
+        if self.due("kr_macro_calendar", key_of(&(kr_meta, bok_meta, minute))) {
+            out.insert(
+                "kr_macro_calendar".into(),
+                files::kr_macro_calendar(&kr_read, &bok_read, now_us),
+            );
         }
 
         // ── the two stores ──

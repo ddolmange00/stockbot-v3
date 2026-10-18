@@ -55,6 +55,7 @@ from stockbot.markets.kr.calendar.market_session import KST
 from stockbot.markets.kr.market_context.market_context_builder import (
     refresh_market_context_cache_fallback,
 )
+from stockbot.markets.kr.sources.bok_mpc_schedule import refresh_bok_mpc_schedule
 from stockbot.markets.kr.sources.desk_collectors import (
     build_board_context_provider,
     build_kis_master_name_fn,
@@ -138,6 +139,8 @@ _SOURCE_CADENCE_SECONDS = {
     "holding_events": 60 * 60,
     # 사전 공표 일정이라 장중 변화 없음(월간 HTML 1콜 + 연간 XLSX 주 1회 = 하루 최대 2콜).
     "kr_macro_calendar": 24 * 60 * 60,
+    # 한국은행 금통위 일정 — 손으로 선언한 표를 캐시로 옮길 뿐(네트워크 0, bok_mpc_schedule).
+    "bok_mpc_schedule": 24 * 60 * 60,
     "kr_market_context": 60,
     "stock_ownership": 15 * 60,
     # 레이더 확인 자산 반응(발표 후 +5/+30분 · KR 다음 정규장) — 대상 없으면 콜 0.
@@ -1004,6 +1007,10 @@ def refresh_desk_market_data(
             enabled=settings.get_bool(KR_MACRO_CALENDAR_ENABLED_ENV, False),
             store=MacroReleaseStore(root / _MACRO_STORE_FILENAME),
         ),
+    )
+    isolate(
+        "bok_mpc_schedule",
+        lambda: refresh_bok_mpc_schedule(root, project_root=_PROJECT_ROOT, now=cutoff),
     )
     context_call = market_context_refresh or (
         lambda moment: _refresh_completed_index_context(settings, root, moment)

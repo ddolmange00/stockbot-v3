@@ -3187,6 +3187,13 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     CORE_CPI: '근원 소비자물가 — 식품·에너지를 뺀 소비자 물가의 변화',
     GDP: '국내총생산 — 경제 전체가 만든 부가가치(성장률)',
     PCE: '개인소비지출 물가 — 가계 소비 전반의 가격 변화',
+    // Census 경제지표 발표일정(2026-10-18 — ForexFactory 퇴출 뒤 공식 일정)
+    RETAIL_SALES: '소매판매(속보) — 소매·음식점 매출로 본 소비 경기',
+    DURABLE_GOODS: '내구재 주문(속보) — 기업 설비·내구 소비재 주문의 흐름',
+    HOUSING_STARTS: '주택 착공·허가 — 신규 주택 건설의 흐름',
+    NEW_HOME_SALES: '신규 주택 판매 — 새로 지은 단독주택의 판매',
+    TRADE_BALANCE: '상품·서비스 무역수지 — 수출입 차이',
+    BOK_MPC: '한국은행 금융통화위원회 통화정책방향 결정회의 — 기준금리 결정(일정은 공지 날짜만)',
     SPPI_Y_Y: '기업 서비스 가격지수 전년 대비 — 기업끼리 사고파는 서비스(운송·광고·리스 등) 가격의 변화',
     SPANISH_FLASH_CPI_Y_Y: '스페인 소비자물가 속보치 전년 대비',
     ITALIAN_10_Y_BOND_AUCTION: '이탈리아 10년 국채 입찰 — 낙찰 금리와 응찰 수요',

@@ -85,7 +85,7 @@ def test_refresh_market_data_calls_all_shared_inputs_with_one_cutoff(
     assert receipt.attempted == (
         "official_macro", "macro_reactions",
         "watchlist_news",
-        "holding_events", "kr_macro_calendar", "kr_market_context",
+        "holding_events", "kr_macro_calendar", "bok_mpc_schedule", "kr_market_context",
         "stock_ownership",
         "public_figure_reactions",
     )
@@ -239,7 +239,7 @@ def test_new_public_axes_are_isolated_and_health_snapshot_is_redacted(
     assert receipt.attempted == (
         "official_macro", "macro_reactions",
         "watchlist_news",
-        "holding_events", "kr_macro_calendar", "kr_market_context",
+        "holding_events", "kr_macro_calendar", "bok_mpc_schedule", "kr_market_context",
         "stock_ownership",
         "public_figure_reactions",
     )
@@ -384,7 +384,7 @@ def test_two_coordinators_do_not_duplicate_source_refreshes(monkeypatch, tmp_pat
     assert first.attempted == (
         "official_macro", "macro_reactions",
         "watchlist_news",
-        "holding_events", "kr_macro_calendar", "kr_market_context",
+        "holding_events", "kr_macro_calendar", "bok_mpc_schedule", "kr_market_context",
         "stock_ownership",
         "public_figure_reactions",
     )

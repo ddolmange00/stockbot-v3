@@ -1848,7 +1848,8 @@ pub fn calendar(view: &View<'_>, kr_interest: &[String]) -> ModelOutput {
                 "quality": macro_row.get("quality"),
                 "status": null,
                 "url": https(macro_row.get("source_url"), &mut reasons),
-                "attribution": attribution,
+                // A row of another source (the Bank of Korea meeting dates) names its own.
+                "attribution": macro_row.get("attribution").filter(|a| a.is_string()).cloned().unwrap_or_else(|| attribution.clone()),
             },
             "blank_reason": reasons.value(),
         });
@@ -2312,6 +2313,17 @@ fn reason_kr_macro(row: &mut Value, macro_row: &Map<String, Value>) {
             blank::not_applicable(format!("{ONLY} — 예상·실제값·이전값·발표 해석 없음"))
         }
         "earnings" => not_carried("경제지표 일정 — 실적"),
+        // A source that states no time says so on its row (the Bank of Korea announcement: dates only).
+        "at" if macro_row
+            .get("scheduled_at_utc_blank_reason")
+            .is_some_and(Value::is_string) =>
+        {
+            blank::not_applicable(
+                macro_row["scheduled_at_utc_blank_reason"]
+                    .as_str()
+                    .unwrap_or_default(),
+            )
+        }
         "at" => {
             bad_time(macro_row.get("scheduled_at_utc"), "scheduled_at_utc").unwrap_or_else(|| {
                 blank::unjudgeable(
