@@ -367,18 +367,46 @@ pub fn from_rows(request: &Request, rows: &[Value]) -> Outcome {
 }
 
 /// `consensus` of `request` (module doc).
-pub fn load(lakes: super::Lakes<'_>, request: &Request) -> Outcome {
-    let key = format!("opinions_{}", request.symbol);
-    let found = crate::provider_cache::get(lakes.analysis, "kis", std::slice::from_ref(&key))?;
-    let Some(row) = found.get(&key) else {
-        return Err(Fail::Empty(format!(
-            "KIS 투자의견 미수집(provider_cache kis {key} 없음 — stock-filings kis-consensus)"
-        )));
-    };
-    let record: Value = serde_json::from_str(&row.record)
-        .map_err(|_| Fail::Broken("InvalidCachedRecord".to_string()))?;
-    let rows = record["rows"].as_array().cloned().unwrap_or_default();
-    from_rows(request, &rows)
+pub fn load(request: &Request, batch: &super::Batch) -> Outcome {
+    let held = batch
+        .opinions
+        .as_ref()
+        .map_err(|_| Fail::Broken("LakeReadError".to_string()))?;
+    match held.get(&request.symbol) {
+        Some(Ok(rows)) => from_rows(request, rows),
+        Some(Err(_)) => Err(Fail::Broken("InvalidCachedRecord".to_string())),
+        None => Err(Fail::Empty(format!(
+            "KIS 투자의견 미수집(provider_cache kis opinions_{} 없음 — stock-filings kis-consensus)",
+            request.symbol
+        ))),
+    }
+}
+
+/// A symbol's kept opinion rows, or why its record does not read.
+pub type Kept = std::result::Result<Vec<Value>, String>;
+
+/// The kept opinions of `symbols` (the provider cache's `opinions_<code>` records, one read of each
+/// partition for the batch): absent = not collected.
+///
+/// # Errors
+///
+/// The cache cannot be read.
+pub fn read_batch(
+    analysis: &std::path::Path,
+    symbols: &[String],
+) -> crate::error::Result<std::collections::HashMap<String, Kept>> {
+    let keys: Vec<String> = symbols.iter().map(|s| format!("opinions_{s}")).collect();
+    let found = crate::provider_cache::get(analysis, "kis", &keys)?;
+    Ok(symbols
+        .iter()
+        .filter_map(|symbol| {
+            let row = found.get(&format!("opinions_{symbol}"))?;
+            let kept = serde_json::from_str::<Value>(&row.record)
+                .map(|record| record["rows"].as_array().cloned().unwrap_or_default())
+                .map_err(|_| "InvalidCachedRecord".to_string());
+            Some((symbol.clone(), kept))
+        })
+        .collect())
 }
 
 #[cfg(test)]

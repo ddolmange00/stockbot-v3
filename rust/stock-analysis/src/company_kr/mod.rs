@@ -125,6 +125,16 @@ pub struct Batch {
     /// The `investor_flows` window of every ticker of the batch over the union of their sessions
     /// ([`flow::window_sessions`]), or why it could not be read.
     pub flows: std::result::Result<stock_lake::investor_flows::FlowWindow, String>,
+    /// The filers' symbol-master ids by code (the DS005 events' key).
+    pub filer_ids: HashMap<String, String>,
+    /// The filers' DS005 decisions of the governance window by master id, or why they could not
+    /// be read ([`governance::read_decisions`]).
+    pub decisions: std::result::Result<HashMap<String, Vec<governance::Decision>>, String>,
+    /// The filers' insider and 5 % rows by corp code ([`governance::read_histories`]).
+    pub histories: HashMap<String, governance::Histories>,
+    /// The tickers' kept KIS opinions ([`consensus::read_batch`]), or why the cache could not be
+    /// read.
+    pub opinions: std::result::Result<HashMap<String, consensus::Kept>, String>,
 }
 
 impl Batch {
@@ -190,6 +200,11 @@ pub fn prepare(lakes: Lakes<'_>, symbols: &[String], cutoff_ns: i64) -> Batch {
         calendar: calendar::KrCalendar::default(),
         peers,
         flows: Err("not read".to_string()),
+        filer_ids: HashMap::new(),
+        decisions: Ok(HashMap::new()),
+        histories: HashMap::new(),
+        opinions: consensus::read_batch(lakes.analysis, &symbols)
+            .map_err(|_| "provider_cache kis opinions 읽기 실패(LakeReadError)".to_string()),
         references,
         periods: Ok(HashMap::new()),
         kosdaq: crate::compute::index_cache_closes(&lakes.state.join("kosdaq_index_history.json"))
@@ -200,12 +215,16 @@ pub fn prepare(lakes: Lakes<'_>, symbols: &[String], cutoff_ns: i64) -> Batch {
     };
     // The filers' codes (statements) and the class shares of each common (the preferred spread).
     let mut filers: Vec<String> = Vec::new();
+    let mut corps: Vec<String> = Vec::new();
     let mut lanes: Vec<String> = symbols.clone();
     for symbol in &symbols {
-        if let Ok(filer) = batch.filer(symbol)
-            && !filers.contains(&filer.code)
-        {
-            filers.push(filer.code);
+        if let Ok(filer) = batch.filer(symbol) {
+            if !corps.contains(&filer.corp_code) {
+                corps.push(filer.corp_code.clone());
+            }
+            if !filers.contains(&filer.code) {
+                filers.push(filer.code);
+            }
         }
         if let Ok(links) = &batch.links {
             for preferred in links.preferreds_of(symbol) {
@@ -215,6 +234,32 @@ pub fn prepare(lakes: Lakes<'_>, symbols: &[String], cutoff_ns: i64) -> Batch {
             }
         }
     }
+    // The governance reads of the filers: their insider and 5 % answers (parsed at once, the
+    // newest rows kept) and their DS005 decisions of the window, each source read once.
+    batch.histories = governance::read_histories(lakes.analysis, &corps, cutoff_ns);
+    let mut master_failed = false;
+    for code in &filers {
+        match lake::instrument_id(lakes.canonical, code, cutoff_ns) {
+            Ok(Some(id)) => {
+                batch.filer_ids.insert(code.clone(), id);
+            }
+            Ok(None) => {}
+            Err(_) => master_failed = true,
+        }
+    }
+    batch.decisions = if master_failed {
+        Err("KR 심볼 마스터를 읽지 못함 — events dart_ds005 를 연결할 수 없음".to_string())
+    } else {
+        let ids: std::collections::HashSet<String> = batch.filer_ids.values().cloned().collect();
+        governance::read_decisions(
+            lakes.canonical,
+            &ids,
+            cutoff_ns,
+            day - governance::WINDOW_DAYS,
+            day,
+        )
+        .map_err(|_| "events dart_ds005 읽기 실패(LakeReadError)".to_string())
+    };
     let codes: Vec<&str> = filers.iter().map(String::as_str).collect();
     batch.periods = match crate::read::periods_for(lakes.analysis, MARKET, Some(codes.as_slice())) {
         Ok(Some((_, by))) => Ok(by),
@@ -456,12 +501,12 @@ pub fn assemble_with(lakes: Lakes<'_>, request: &Request, batch: &Batch) -> Resu
         credit::SOURCE,
     );
     let (consensus_evidence, consensus_payload) = settle(
-        consensus::load(lakes, request),
+        consensus::load(request, batch),
         "consensus",
         consensus::SOURCE,
     );
     let (governance_evidence, governance_payload) = settle(
-        governance::load(lakes, request, &filer),
+        governance::load(request, &filer, batch),
         "governance",
         governance::SOURCE,
     );

@@ -273,29 +273,52 @@ pub struct BalanceDay {
     pub balance_qty: Option<f64>,
 }
 
-/// `compute_short_signal` (lookback [`LOOKBACK`], thresholds [`THRESHOLD`]): `(current %,
-/// rel_change, cover, surge, balance qty, data day)`; `None` when the newest ratio is not finite.
-pub fn signal(days: &[BalanceDay]) -> Option<(f64, Option<f64>, bool, bool, Option<f64>, i32)> {
+/// What `compute_short_signal` measures of a balance series.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Signal {
+    /// The newest ratio, %.
+    pub ratio_pct: f64,
+    /// `(current − prior) / prior` against [`LOOKBACK`] observations back (`None` = too few, or no
+    /// positive prior).
+    pub rel_change: Option<f64>,
+    /// The cover half-signal (`−rel_change ≥` [`THRESHOLD`]).
+    pub cover: bool,
+    /// The surge tag (`rel_change ≥` [`THRESHOLD`]).
+    pub surge: bool,
+    /// The newest balance quantity.
+    pub balance_qty: Option<f64>,
+    /// The newest day (`Date32`).
+    pub day: i32,
+}
+
+/// `compute_short_signal` (lookback [`LOOKBACK`], thresholds [`THRESHOLD`]); `None` when the
+/// newest ratio is not finite and non-negative.
+pub fn signal(days: &[BalanceDay]) -> Option<Signal> {
     let latest = days.last()?;
     // The contract's ratio is finite and non-negative, a quantity non-negative when stated.
     let current = Some(latest.ratio_pct).filter(|v| v.is_finite() && *v >= 0.0)?;
-    let qty = latest.balance_qty.filter(|v| v.is_finite() && *v >= 0.0);
+    let base = Signal {
+        ratio_pct: current,
+        rel_change: None,
+        cover: false,
+        surge: false,
+        balance_qty: latest.balance_qty.filter(|v| v.is_finite() && *v >= 0.0),
+        day: latest.day,
+    };
     if days.len() < LOOKBACK + 1 {
-        return Some((current, None, false, false, qty, latest.day));
+        return Some(base);
     }
     let prior = days[days.len() - 1 - LOOKBACK].ratio_pct;
     if !prior.is_finite() || prior <= 0.0 {
-        return Some((current, None, false, false, qty, latest.day));
+        return Some(base);
     }
     let rel = (current - prior) / prior;
-    Some((
-        current,
-        Some(rel),
-        -rel >= THRESHOLD,
-        rel >= THRESHOLD,
-        qty,
-        latest.day,
-    ))
+    Some(Signal {
+        rel_change: Some(rel),
+        cover: -rel >= THRESHOLD,
+        surge: rel >= THRESHOLD,
+        ..base
+    })
 }
 
 /// The ledger series of `symbol` at the cutoff (module doc), ascending.
@@ -395,7 +418,15 @@ pub fn interest(lakes: super::Lakes<'_>, request: &Request) -> Outcome {
 
 /// `short_interest` of `request` from its ledger series `days` (ascending) — no I/O.
 pub fn interest_from(request: &Request, days: &[BalanceDay]) -> Outcome {
-    let Some((ratio, rel, cover, surge, qty, data_day)) = signal(days) else {
+    let Some(Signal {
+        ratio_pct: ratio,
+        rel_change: rel,
+        cover,
+        surge,
+        balance_qty: qty,
+        day: data_day,
+    }) = signal(days)
+    else {
         return Err(Fail::Empty(
             "KRX 공매도 잔고 조회 결과 유효 데이터 없음".to_string(),
         ));
@@ -519,12 +550,12 @@ mod tests {
                 balance_qty: Some(10.0),
             })
             .collect();
-        let (current, rel, cover, surge, _, _) = signal(&days).expect("signal");
-        assert_eq!(current, 1.5);
-        assert_eq!(rel, Some(0.5));
-        assert!(!cover && surge);
+        let s = signal(&days).expect("signal");
+        assert_eq!(s.ratio_pct, 1.5);
+        assert_eq!(s.rel_change, Some(0.5));
+        assert!(!s.cover && s.surge);
         assert!(
-            signal(&days[..3]).is_some_and(|s| s.1.is_none()),
+            signal(&days[..3]).is_some_and(|s| s.rel_change.is_none()),
             "fewer than lookback + 1"
         );
         let late = Request::new("005930", 1_792_105_200_000_000_000);

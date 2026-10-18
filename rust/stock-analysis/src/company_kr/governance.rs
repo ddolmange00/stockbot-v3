@@ -352,16 +352,15 @@ fn newest(mut rows: Vec<Row>, limit: usize) -> Vec<Row> {
     rows
 }
 
-/// What one whole-history cache entry gave: its rows by the cutoff, or why none.
-fn history(
-    lakes: super::Lakes<'_>,
-    request: &Request,
+//// The rows one whole-history cache entry gives by the cutoff, or why none (`entry` = the
+/// provider cache row of `key`, absent when not collected).
+pub fn history_rows(
+    entry: Option<&crate::provider_cache::CacheRow>,
     key: &str,
+    cutoff_ns: i64,
     parse: fn(&Value) -> Option<Row>,
 ) -> std::result::Result<Vec<Row>, String> {
-    let found = crate::provider_cache::get(lakes.analysis, "dart", &[key.to_string()])
-        .map_err(|_| format!("provider_cache dart {key} 읽기 실패(LakeReadError)"))?;
-    let Some(entry) = found.get(key) else {
+    let Some(entry) = entry else {
         return Err(format!(
             "미수집(provider_cache dart {key} 없음 — stock-filings dart-ownership 범위 밖)"
         ));
@@ -380,10 +379,52 @@ fn history(
         .filter(|row| {
             text(&row["rcept_no"])
                 .and_then(|r| receipt_day(&r))
-                .is_some_and(|day| day_after_ns(day) <= request.cutoff_ns)
+                .is_some_and(|day| day_after_ns(day) <= cutoff_ns)
         })
         .filter_map(parse)
         .collect())
+}
+
+/// One company's insider and 5 % rows by the cutoff (each, or why none).
+pub type Histories = (
+    std::result::Result<Vec<Row>, String>,
+    std::result::Result<Vec<Row>, String>,
+);
+
+/// The insider and 5 % rows of `corps` by `cutoff_ns`: one provider-cache read for the batch (each
+/// partition once), the answers parsed at once and dropped — a large company's whole history runs
+/// to megabytes, its newest rows are what the section keeps.
+pub fn read_histories(
+    analysis: &std::path::Path,
+    corps: &[String],
+    cutoff_ns: i64,
+) -> HashMap<String, Histories> {
+    let keys: Vec<String> = corps
+        .iter()
+        .flat_map(|corp| [format!("elestock_{corp}"), format!("majorstock_{corp}")])
+        .collect();
+    let found = crate::provider_cache::get(analysis, "dart", &keys);
+    corps
+        .iter()
+        .map(|corp| {
+            let (ele, major) = (format!("elestock_{corp}"), format!("majorstock_{corp}"));
+            // The newest rows only (`from_parts` caps them the same way).
+            let read = |key: &str, parse: fn(&Value) -> Option<Row>, limit: usize| match &found {
+                Ok(rows) => history_rows(rows.get(key), key, cutoff_ns, parse)
+                    .map(|rows| newest(rows, limit)),
+                Err(_) => Err(format!(
+                    "provider_cache dart {key} 읽기 실패(LakeReadError)"
+                )),
+            };
+            (
+                corp.clone(),
+                (
+                    read(&ele, insider, INSIDER_LIMIT),
+                    read(&major, holder, HOLDER_LIMIT),
+                ),
+            )
+        })
+        .collect()
 }
 
 /// One DS005 decision as the events lake holds it.
@@ -403,17 +444,24 @@ fn is_correction(title: &str) -> bool {
     title.contains("정정]")
 }
 
-/// The instrument's DS005 decisions of `endpoints` ingested by the cutoff, filed in `[from, to]`
-/// (`Date32`), each receipt's highest revision.
-fn decisions(
+/// The DS005 decisions of the instruments `ids` (symbol-master ids) ingested by `cutoff_ns` and
+/// filed in `[from, to]` (`Date32`), each receipt's highest revision, corrections left out — one
+/// read of the year partitions for the batch.
+///
+/// # Errors
+///
+/// A partition that cannot be read; a payload that is not JSON.
+pub fn read_decisions(
     canonical: &std::path::Path,
-    id: &str,
-    request: &Request,
+    ids: &std::collections::HashSet<String>,
+    cutoff_ns: i64,
     from: i32,
     to: i32,
-) -> crate::error::Result<Vec<Decision>> {
+) -> crate::error::Result<HashMap<String, Vec<Decision>>> {
     let year = |day: i32| date_of(day).map_or(1970, |d| chrono::Datelike::year(&d));
-    let mut held: HashMap<String, Decision> = HashMap::new();
+    // (instrument, receipt) → decision; a correction's receipt held as `None`.
+    let mut held: HashMap<(String, String), Option<Decision>> = HashMap::new();
+    let mut revisions: HashMap<(String, String), u32> = HashMap::new();
     for y in year(from)..=year(to) + 1 {
         let partition = format!("market=KR/source={DS005}/period={y:04}");
         let Some((_, batches)) = read_committed(
@@ -426,75 +474,84 @@ fn decisions(
         };
         for batch in &batches {
             let instruments = column::<StringArray>(batch, "instrument_id")?;
-            let ids = column::<StringArray>(batch, "source_event_id")?;
+            let ids_col = column::<StringArray>(batch, "source_event_id")?;
             let kinds = column::<StringArray>(batch, "source_event_kind")?;
             let days = column::<Date32Array>(batch, "available_date")?;
             let ingested = column::<Int64Array>(batch, "ingested_at_ns")?;
-            let revisions = column::<UInt32Array>(batch, "revision")?;
+            let revision_col = column::<UInt32Array>(batch, "revision")?;
             let payloads = column::<StringArray>(batch, "payload_json")?;
             for i in 0..batch.num_rows() {
-                if opt_str(instruments, i) != Some(id)
-                    || ingested.value(i) > request.cutoff_ns
-                    || opt_date(days, i).is_none_or(|d| d > to)
-                {
+                let Some(instrument) = opt_str(instruments, i).filter(|id| ids.contains(*id))
+                else {
+                    continue;
+                };
+                if ingested.value(i) > cutoff_ns || opt_date(days, i).is_none_or(|d| d > to) {
                     continue;
                 }
                 let Some(endpoint) = opt_str(kinds, i).and_then(|k| k.strip_prefix("DS005:"))
                 else {
                     continue;
                 };
-                let receipt = ids.value(i);
+                let receipt = ids_col.value(i);
                 let Some(filed) = receipt_day(receipt) else {
                     continue;
                 };
                 if filed < from || filed > to {
                     continue;
                 }
-                let revision = revisions.value(i);
-                if held.get(receipt).is_some_and(|d| d.revision >= revision) {
+                let slot = (instrument.to_string(), receipt.to_string());
+                let revision = revision_col.value(i);
+                if revisions.get(&slot).is_some_and(|r| *r >= revision) {
                     continue;
                 }
                 let payload: Value = serde_json::from_str(payloads.value(i)).map_err(|e| {
                     crate::error::invalid(format!("events/{partition}: payload: {e}"))
                 })?;
                 let title = payload["report"]["report_nm"].as_str().unwrap_or_default();
-                if payload["correction"].as_bool().unwrap_or(false) || is_correction(title) {
-                    held.remove(receipt);
-                    continue;
-                }
+                let correction =
+                    payload["correction"].as_bool().unwrap_or(false) || is_correction(title);
+                revisions.insert(slot.clone(), revision);
                 held.insert(
-                    receipt.to_string(),
-                    Decision {
+                    slot,
+                    (!correction).then(|| Decision {
                         endpoint: endpoint.to_string(),
                         receipt: receipt.to_string(),
                         revision,
                         detail: payload["detail"].as_array().cloned().unwrap_or_default(),
-                    },
+                    }),
                 );
             }
         }
     }
-    let mut out: Vec<Decision> = held.into_values().collect();
-    out.sort_by(|a, b| a.receipt.cmp(&b.receipt));
+    let mut out: HashMap<String, Vec<Decision>> = HashMap::new();
+    for ((instrument, _), decision) in held {
+        if let Some(decision) = decision {
+            out.entry(instrument).or_default().push(decision);
+        }
+    }
+    for list in out.values_mut() {
+        list.sort_by(|a, b| a.receipt.cmp(&b.receipt));
+    }
     Ok(out)
 }
 
-/// `governance` of `request` read for the filer `filer` (module doc).
-pub fn load(lakes: super::Lakes<'_>, request: &Request, filer: &Filer) -> Outcome {
-    let corp = &filer.corp_code;
-    let end = kst_day(request);
-    let start = end - WINDOW_DAYS;
-    let insiders = history(lakes, request, &format!("elestock_{corp}"), insider);
-    let holders = history(lakes, request, &format!("majorstock_{corp}"), holder);
-    let id = super::lake::instrument_id(lakes.canonical, &filer.code, request.cutoff_ns);
-    let found = match id {
-        Ok(Some(id)) => decisions(lakes.canonical, &id, request, start, end)
-            .map_err(|_| "events dart_ds005 읽기 실패(LakeReadError)".to_string()),
-        Ok(None) => Err(format!(
+/// `governance` of `request` for the filer `filer` from the batch's reads (module doc).
+pub fn load(request: &Request, filer: &Filer, batch: &super::Batch) -> Outcome {
+    let (insiders, holders) = batch
+        .histories
+        .get(&filer.corp_code)
+        .cloned()
+        .unwrap_or_else(|| {
+            let why = "지배구조 이력 미조회(배치 범위 밖)".to_string();
+            (Err(why.clone()), Err(why))
+        });
+    let found = match (&batch.decisions, batch.filer_ids.get(&filer.code)) {
+        (Ok(by), Some(id)) => Ok(by.get(id).cloned().unwrap_or_default()),
+        (Ok(_), None) => Err(format!(
             "KR 심볼 마스터에 {} 시점의 {} 없음 — events dart_ds005 를 연결할 수 없음",
             request.pit_cutoff, filer.code
         )),
-        Err(_) => Err("KR 심볼 마스터를 읽지 못함".to_string()),
+        (Err(why), _) => Err(why.clone()),
     };
     from_parts(request, filer, insiders, holders, found)
 }
