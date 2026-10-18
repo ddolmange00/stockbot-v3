@@ -804,6 +804,9 @@ struct BestQuote {
     ask: Option<(Fixed, i64)>,
 }
 
+/// One side of a [`BestQuote`] (the filling side's price and size).
+type QuoteSide = fn(&BestQuote) -> Option<(Fixed, i64)>;
+
 /// [`BestQuote`] of the instrument from the collector's cache (`live_view.v2.sqlite`).
 fn collector_quote(state_dir: &Path, market: MarketId, symbol: &str) -> Result<BestQuote, String> {
     let Some(reader) =
@@ -1316,7 +1319,7 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
         .as_deref()
         .map(|dir| collector_quote(dir, market, &inst.symbol));
     let held = |side: Side| -> Result<(Fixed, i64), Value> {
-        let (pick, what): (fn(&BestQuote) -> Option<(Fixed, i64)>, &str) = match side {
+        let (pick, what): (QuoteSide, &str) = match side {
             Side::Buy => (|best: &BestQuote| best.ask, "매도 1호가"),
             Side::Sell => (|best: &BestQuote| best.bid, "매수 1호가"),
         };
