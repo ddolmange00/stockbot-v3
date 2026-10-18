@@ -94,6 +94,8 @@
         {#each b.gaps.filter((g) => g.field === 'evaluation_request' || g.field === 'scenario_revisions') as g (g.field)}
           <ContractGap field={g.field === 'evaluation_request' ? '평가 요청 상태' : '시나리오 개정 이력'} reason={g.reason} compact />
         {/each}
+        <!-- 정민님 10-18 익절·관리 = 셋업 × 종목 등급 두 프로필 · 강한 저항대 판단 — 러너 칸(T1 관리 판단 표)이 실리면 이 자리에 프로필과 판단 근거. -->
+        <ContractGap field="관리 프로필(단타 · 스윙) · 강한 저항대 판단(돌파 · 거부 · 애매)" reason="러너가 보유마다 관리 프로필과 저항대 판단 · 그 근거(판단 봉 · 거래량 · CVD)를 아직 싣지 않음 — 실리면 이 자리에" compact />
       </div>
 
       <div class="col">

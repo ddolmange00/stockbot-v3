@@ -1,5 +1,5 @@
 /**
- * 시장 후보 페이지 상태 — 시장, 러너 후보 목록 거르기, P-09 비교 바구니, 관심종목·검색식 서브탭의 보는 방식.
+ * 시장 후보 페이지 상태 — 시장(후보 · 워치 · 관심 서브탭이 같이 씀), 러너 후보 목록 거르기, P-09 비교 바구니, 검색식 서브탭의 보는 방식.
  * 서버 값이 아니라 보는 방식만 담는다(페이지를 떠났다 와도 유지, 새로고침이면 주소에서 시장만 복원).
  *
  * 주소(§17 "토글은 주소 ?m=kr|us"): 후보 서브탭은 `?m=kr|us` 를 남긴다(히스토리를 늘리지 않음). 행을 누르면 러너 후보 서랍이
@@ -20,10 +20,6 @@ class DiscoverState {
   filters = $state<Record<DiscoverMarket, FilterSelection>>({ KR: {}, US: {} });
   /** P-09 비교 바구니 — 행 키(시장:러너 후보 id), 최대 3. 두 시장을 섞을 수 있다(키가 제 시장을 들고 있다). */
   compare = $state<string[]>([]);
-  /** 관심종목 목록에서 고른 행(시장:종목). */
-  watchSelected = $state<string | null>(null);
-  watchMarket = $state<'all' | DiscoverMarket>('all');
-  watchInactive = $state(false);
   screenerMarket = $state<DiscoverMarket>('KR');
 
   /** 후보 서브탭에 들어올 때 주소의 시장을 읽는다(없으면 지금 상태 그대로). */

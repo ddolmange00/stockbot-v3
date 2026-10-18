@@ -5,11 +5,14 @@
    * 중요도(응답에 실제로 있는 값만 칩으로 — 뉴스는 생산자 중요도가 없어 중요도를 고르면 빠진다. 지분 중요도는 생산자 선언 규칙).
    * 지분 변동은 시장마다 마지막 제출일 분이 행으로 오고, "〈시장〉 오늘(〈현지 날짜〉) n건 · 마지막 제출 〈날짜〉(〈n〉건)"을
    * 시장별로 따로 말한다(국장·미장 탭 = 그 시장 줄, 통합 = 합계 줄 + 시장 줄).
-   * "관심종목만" = 사건 행의 종목(시장·코드)이 §17 ui.watchlist.v1 활성 행에 있는 것만 거른다(켤 때만 그 주제를 요구 — 거르기만,
-   * 표지를 만들지 않음). 제목 기반 AI 메모는 4단 해석 밖에 따로("AI 메모 · 제목 기반").
+   * "관심만" = 사건 행의 종목(시장·코드)이 정민님 관심 목록(C10 원장 `ui.interest_list.v1` — 은퇴한 legacy `ui.watchlist.v1` 대신)에 있는
+   * 것만 거른다(켤 때만 읽음 — 거르기만, 표지를 만들지 않음). 원장을 못 읽으면 거르지 않고 그 사유를 적는다. 제목 기반 AI 메모는 4단 해석 밖에
+   * 따로("AI 메모 · 제목 기반").
    */
   import { NO_REASON } from '../../blank';
-  import { demandTopics, desk } from '../../data/client.svelte';
+  import { desk } from '../../data/client.svelte';
+  import { marketItems } from '../../data/interestList';
+  import { interestList as il } from '../../shell/interest.svelte';
   import { EVENT_TYPES, type EventRow, type EventType, type Row } from '../../data/briefing';
   import { currentError } from '../../data/protocol';
   import { cellEntries, cellReason } from '../../data/reason';
@@ -55,10 +58,16 @@
   const levels = $derived([...new Set(items.map((e) => e.importance).filter((x): x is string => x !== null))]);
   // 관심종목만 — 켤 때만 관심종목 주제를 요구하고, 활성 행의 시장:코드 집합으로 거른다.
   let watchOnly = $state(false);
-  $effect(() => (watchOnly ? demandTopics('brief-events-watch', ['watchlist']) : undefined));
-  const watchRows = $derived(watchOnly ? (desk.watchlist.env?.data.rows ?? null) : null);
-  const watchKeys = $derived(new Set((watchRows ?? []).filter((r) => r.active !== false && r.market && r.symbol).map((r) => `${r.market}:${r.symbol}`)));
-  const watched = (e: (typeof items)[number]) => e.symbols.some((s) => watchKeys.has(`${s.market ?? e.market}:${s.code}`));
+  $effect(() => {
+    if (watchOnly) void il.load();
+  });
+  /** 관심 원장을 읽었으면 그 종목 키, 못 읽었으면(받는 중 · 기록 못 읽음) null — 그때는 거르지 않는다. */
+  const watchKeys = $derived.by(() => {
+    const data = il.data;
+    if (!watchOnly || data === null || data.ledger.status === 'UNREADABLE') return null;
+    return new Set((['KR', 'US'] as const).flatMap((m) => marketItems(data, m).map((i) => `${m}:${i.symbol}`)));
+  });
+  const watched = (e: (typeof items)[number]) => watchKeys === null || e.symbols.some((s) => watchKeys.has(`${s.market ?? e.market}:${s.code}`));
   const feed = $derived(items.filter((e) => (typeSel === 'ALL' || e.type === typeSel) && (importance === null || e.importance === importance) && (!watchOnly || watched(e))));
 
   // 원문 기반 해석이 없는 행 — 사유를 행마다 쓰지 않고 머리에서 한 번 센다(사유 원문의 첫 마디별 건수는 툴팁).
@@ -124,8 +133,8 @@
         {#each levels as lv (lv)}<option value={lv}>{say('importance', lv, lv)}</option>{/each}
       </select>
     </label>
-    <ToggleChip label="관심종목만" pressed={watchOnly} ontoggle={() => (watchOnly = !watchOnly)} />
-    {#if watchOnly && watchRows === null}<span class="meta tone-muted">관심종목 {desk.watchlist.env ? `— ${desk.watchlist.env.data.state.blank_reason ?? '구획 없음'}` : '받는 중'}</span>{/if}
+    <ToggleChip label="관심만" pressed={watchOnly} ontoggle={() => (watchOnly = !watchOnly)} />
+    {#if watchOnly && watchKeys === null}<span class="meta tone-muted">관심 목록 {il.data ? `기록을 읽지 못해 거르지 않음 — ${il.data.ledger.blank_reason ?? NO_REASON}` : (il.note ?? '받는 중 — 그동안 거르지 않음')}</span>{/if}
     <span class="meta tone-{line?.tone ?? 'muted'}" use:tip={line?.tip ?? null}>{line?.text ?? ''}</span>
   </div>
 

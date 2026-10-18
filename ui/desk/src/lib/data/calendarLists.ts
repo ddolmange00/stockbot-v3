@@ -4,7 +4,7 @@
  * 목록 소속은 서버가 정한다(`surface_http/calendar_lists.rs`): 달력을 만들 때 행마다 `lists`(그 종목이 든 목록)를 싣고, 이 요청은
  * 고른 목록 중 준비된(`READY`) 목록에 든 종목 행과 시장 전체 행(지표 발표 — 종목 없음)만 남긴 같은 `ui.calendar.v1` 를 돌려준다.
  * 화면은 거르지 않는다 — 받은 행을 그대로 그리고, 서버가 말한 목록 상태(`lists.available` · `lists.filter.unavailable`)를 문장으로 옮긴다.
- * 후보 · 워치는 T1.3b 등록부 병합 전이라 서버가 `CONTRACT_GAP` 으로 말한다(숨기지 않음).
+ * 후보 · 워치는 러너 등록부(`runner_candidate_lists.v1`, T1.3b)에서 서버가 읽는다 — 읽지 못하면 `NOT_READY` 와 그 까닭. `CONTRACT_GAP` 은 옛 서버 답.
  */
 import { parseCalendar, type CalendarEnvelope } from './briefing';
 import { arr, fail, has, intOrNull, list, obj, oneOf, opt, str, strOrNull, type Obj } from './guard';

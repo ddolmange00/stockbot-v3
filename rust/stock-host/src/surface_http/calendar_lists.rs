@@ -14,12 +14,13 @@
 //! | list | members | state |
 //! |---|---|---|
 //! | `HELD` | the runner's holdings — every deployment's `open_positions` with a quantity, venue symbols, oldest first ([`super::runtime::interest_parts`], the rule the calendar's KR rows and `stock-surface interest-symbols` read) | `READY`, or `NOT_READY` while a deployment's `runtime.sqlite` is not read / no `--runtime-state` |
-//! | `CANDIDATE` · `WATCH` | T1.3b's registry lists `runner_candidate_lists.v1` — not merged | `CONTRACT_GAP` (said in plain words, never hidden) |
+//! | `CANDIDATE` · `WATCH` | the runner's own lists — every deployment's `runner_candidate_lists` (`runtime.sqlite` generation 28, `runner_candidate_lists.v1`, read and validated by `runtime::read::candidate_list_rows` — the reader `ui.lists.v1` uses) by venue symbol, each once, in candidate order ([`super::runtime::list_parts`]) | `READY`, or `NOT_READY` while a deployment's `runtime.sqlite` is not read (an older generation has no such table) / no `--runtime-state` — never an empty list for an unread one |
 //! | `INTEREST` | the owner's interest list — the desk ledger's active symbols (`data/state/desk_interest.sqlite`, [`super::interest_list::read`], C10), read through [`interest_members`] | `READY` (no ledger file = nothing added = an empty list), `NOT_READY` when the ledger does not read |
 //!
 //! The KR rows the calendar carries are the held symbols, then the runner's open candidates
-//! (the rule before this filter), then the interest list's KR symbols — so an interest symbol's
-//! next report date is in the body once the ledger is read.
+//! (the rule before this filter), then the watch and candidate lists' symbols, then the interest
+//! list's KR symbols — so a listed or interest symbol's next report date is in the body once its
+//! list is read.
 //!
 //! The filter ([`filtered`]) reads the published body (one parse of ~100 KB), keeps the
 //! market-wide rows and the instrument rows of the lists asked that are `READY`, says in
@@ -41,7 +42,7 @@ use super::briefing::{self, View};
 use super::envelope::{Effort, Published, SourceFile};
 use super::interest_list::Ledger;
 use super::models::ModelOutput;
-use super::runtime::{RuntimeRead, interest_parts};
+use super::runtime::{RuntimeRead, interest_parts, list_parts};
 use crate::legacy_import::{SourceId, SourceStatus};
 
 /// The list codes a request may name, in the filter bar's order.
@@ -49,9 +50,6 @@ pub const LISTS: [&str; 4] = ["HELD", "CANDIDATE", "WATCH", "INTEREST"];
 
 /// The rule sentence (`lists.rule`).
 pub const RULE: &str = "목록 거르개 = 서버 인자 lists=(HELD·CANDIDATE·WATCH·INTEREST, 쉼표로 여럿). 종목 일정(실적·정기보고 기한)은 고른 목록 중 준비된 목록에 든 종목만 남기고, 종목이 없는 시장 전체 일정(지표 발표·통화정책 일정)은 그대로 남김. 목록 소속은 서버가 정함";
-
-/// What the screen says for the two lists T1.3b owes.
-const LISTS_GAP: &str = "세 목록이 생기면 켜짐";
 
 /// The owner's interest list by market, in the owner's order — the one read of it here, through
 /// the ledger's own reader ([`super::interest_list::read`] below `root`, C10): no ledger file is
@@ -77,6 +75,12 @@ pub struct Members {
     held_blank: Option<String>,
     /// The runner's open candidates by market (the KR rows' existing rule only — not a list).
     open: BTreeMap<&'static str, Vec<String>>,
+    /// `WATCH` by market (the runner's watch list), or why the lists are not known whole
+    /// (`lists_blank`).
+    watch: BTreeMap<&'static str, Vec<String>>,
+    /// `CANDIDATE` by market (today's candidate list).
+    candidate: BTreeMap<&'static str, Vec<String>>,
+    lists_blank: Option<String>,
     /// `INTEREST` by market, or why not.
     interest: Result<BTreeMap<String, Vec<String>>, String>,
 }
@@ -89,10 +93,15 @@ impl Members {
     ) -> Members {
         let mut held = BTreeMap::new();
         let mut open = BTreeMap::new();
+        let mut watch = BTreeMap::new();
+        let mut candidate = BTreeMap::new();
         for market in ["KR", "US"] {
             let (h, o) = interest_parts(read, market);
             held.insert(market, h);
             open.insert(market, o);
+            let (w, c) = list_parts(read, market);
+            watch.insert(market, w);
+            candidate.insert(market, c);
         }
         let unread: Vec<String> = read
             .deployments
@@ -119,16 +128,32 @@ impl Members {
         } else {
             None
         };
+        let lists_blank = if !read.config.configured() {
+            Some(
+                "러너 상태 폴더(--runtime-state) 미지정 — 워치 · 후보 목록을 읽을 곳이 없음"
+                    .to_string(),
+            )
+        } else if !unread.is_empty() {
+            Some(format!(
+                "러너 워치 · 후보 목록을 다 읽지 못함(빈 목록으로 보지 않음) — {}",
+                unread.join("; ")
+            ))
+        } else {
+            None
+        };
         Members {
             held,
             held_blank,
             open,
+            watch,
+            candidate,
+            lists_blank,
             interest,
         }
     }
 
     /// The KR symbols whose next periodic report the calendar carries: held, open candidates,
-    /// then the interest list's — each once, in that order.
+    /// the watch and candidate lists', then the interest list's — each once, in that order.
     pub fn kr_rows(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         let interest = self
@@ -140,7 +165,14 @@ impl Members {
             .flatten();
         let held = self.held.get("KR").into_iter().flatten();
         let open = self.open.get("KR").into_iter().flatten();
-        for symbol in held.chain(open).chain(interest) {
+        let watch = self.watch.get("KR").into_iter().flatten();
+        let candidate = self.candidate.get("KR").into_iter().flatten();
+        for symbol in held
+            .chain(open)
+            .chain(watch)
+            .chain(candidate)
+            .chain(interest)
+        {
             if !out.contains(symbol) {
                 out.push(symbol.clone());
             }
@@ -155,6 +187,12 @@ impl Members {
         let mut out = Vec::new();
         if self.held_blank.is_none() && has(self.held.get(market)) {
             out.push("HELD");
+        }
+        if self.lists_blank.is_none() && has(self.candidate.get(market)) {
+            out.push("CANDIDATE");
+        }
+        if self.lists_blank.is_none() && has(self.watch.get(market)) {
+            out.push("WATCH");
         }
         if let Ok(by) = &self.interest
             && has(by.get(market))
@@ -181,17 +219,21 @@ impl Members {
         blank::reason_nulls(&mut held, |_key: &str| {
             blank::not_ready(why.clone(), None, None, "")
         });
-        let gap = |list: &str, owed: &str| {
+        let lists_why = self.lists_blank.clone().unwrap_or_default();
+        let list = |code: &str, by: &BTreeMap<&str, Vec<String>>, source: &str| {
+            let ready = self.lists_blank.is_none();
             let mut row = json!({
-                "list": list,
-                "status": "CONTRACT_GAP",
-                "count": null,
-                "by_market": null,
-                "source": owed,
-                "reason": LISTS_GAP,
+                "list": code,
+                "status": if ready { "READY" } else { "NOT_READY" },
+                "count": ready.then(|| count(by)),
+                "by_market": ready.then(|| json!({
+                    "KR": by.get("KR").map_or(0, Vec::len),
+                    "US": by.get("US").map_or(0, Vec::len),
+                })),
+                "source": source,
             });
             blank::reason_nulls(&mut row, |_key: &str| {
-                blank::not_ready(format!("{LISTS_GAP} — {owed}"), None, None, "")
+                blank::not_ready(lists_why.clone(), None, None, "")
             });
             row
         };
@@ -220,13 +262,15 @@ impl Members {
         });
         vec![
             held,
-            gap(
+            list(
                 "CANDIDATE",
-                "T1.3b 후보·워치 등록부(runner_candidate_lists.v1) 병합 전",
+                &self.candidate,
+                "러너 오늘 후보 목록 — 모든 배포의 runner_candidate_lists(CANDIDATE)",
             ),
-            gap(
+            list(
                 "WATCH",
-                "T1.3b 후보·워치 등록부(runner_candidate_lists.v1) 병합 전",
+                &self.watch,
+                "러너 워치 목록 — 모든 배포의 runner_candidate_lists(WATCH)",
             ),
             interest,
         ]
@@ -460,7 +504,13 @@ mod tests {
         Members {
             held: BTreeMap::from([("KR", vec!["005930".into()]), ("US", vec!["NVDA".into()])]),
             held_blank: None,
-            open: BTreeMap::from([("KR", vec!["000660".into()]), ("US", Vec::new())]),
+            open: BTreeMap::from([
+                ("KR", vec!["000660".into(), "035720".into()]),
+                ("US", Vec::new()),
+            ]),
+            watch: BTreeMap::from([("KR", vec!["035720".into()]), ("US", Vec::new())]),
+            candidate: BTreeMap::from([("KR", vec!["000660".into()]), ("US", Vec::new())]),
+            lists_blank: None,
             interest,
         }
     }
@@ -479,12 +529,18 @@ mod tests {
     }
 
     #[test]
-    fn the_kr_rows_are_held_then_open_then_interest_each_once() {
-        let m = members(Ok(BTreeMap::from([(
+    fn the_kr_rows_are_held_then_open_then_the_lists_then_interest_each_once() {
+        let mut m = members(Ok(BTreeMap::from([(
             "KR".to_string(),
             vec!["035420".to_string(), "005930".to_string()],
         )])));
-        assert_eq!(m.kr_rows(), vec!["005930", "000660", "035420"]);
+        assert_eq!(m.kr_rows(), vec!["005930", "000660", "035720", "035420"]);
+        // A listed symbol the open candidates do not carry still reaches the calendar.
+        m.watch.insert("KR", vec!["373220".into()]);
+        assert_eq!(
+            m.kr_rows(),
+            vec!["005930", "000660", "035720", "373220", "035420"]
+        );
     }
 
     #[test]
@@ -499,15 +555,17 @@ mod tests {
         assert!(rows[0]["lists"].is_null());
         assert_eq!(rows[0]["lists_blank_reason"]["code"], "NOT_APPLICABLE");
         assert_eq!(rows[1]["lists"], json!(["HELD"]));
-        // An open candidate is in no list (T1.3b's lists are not merged).
-        assert_eq!(rows[2]["lists"], json!([]));
+        // The runner's candidate list holds 000660 (its registry, not the open-candidate rule).
+        assert_eq!(rows[2]["lists"], json!(["CANDIDATE"]));
         assert_eq!(rows[4]["lists"], json!(["INTEREST"]));
         let available = data["lists"]["available"].as_array().unwrap();
         let states: Vec<&str> = available
             .iter()
             .filter_map(|r| r["status"].as_str())
             .collect();
-        assert_eq!(states, ["READY", "CONTRACT_GAP", "CONTRACT_GAP", "READY"]);
+        assert_eq!(states, ["READY", "READY", "READY", "READY"]);
+        assert_eq!(available[1]["count"], 1);
+        assert_eq!(available[2]["by_market"]["KR"], 1);
         assert!(
             blank::reasonless_nulls(&data).is_empty(),
             "{:?}",
@@ -529,8 +587,8 @@ mod tests {
             .collect();
         assert_eq!(ids, ["US:ECON:CPI", "KR:EARN:005930", "US:EARN:NVDA"]);
         let filter = &data["lists"]["filter"];
-        assert_eq!(filter["applied"], json!(["HELD"]));
-        assert_eq!(filter["unavailable"].as_array().unwrap().len(), 2);
+        assert_eq!(filter["applied"], json!(["HELD", "WATCH"]));
+        assert_eq!(filter["unavailable"].as_array().unwrap().len(), 1);
         assert_eq!(filter["left_out"], 2);
         assert!(data["lists"].get("filter_blank_reason").is_none());
         assert!(
@@ -554,11 +612,20 @@ mod tests {
     fn unread_holdings_are_no_list_not_an_empty_one() {
         let mut m = members(Err("x".into()));
         m.held_blank = Some("러너 상태 폴더 미지정".into());
+        m.lists_blank = Some("러너 상태 폴더 미지정".into());
         let mut data = body();
         annotate(&mut data, &m);
         assert_eq!(data["rows"][1]["lists"], json!([]));
-        assert_eq!(data["lists"]["available"][0]["status"], "NOT_READY");
-        assert!(data["lists"]["available"][0]["count"].is_null());
+        // Unread lists: the candidate row is in no list, and the lists say why.
+        assert_eq!(data["rows"][2]["lists"], json!([]));
+        for i in 0..3 {
+            assert_eq!(data["lists"]["available"][i]["status"], "NOT_READY");
+            assert!(data["lists"]["available"][i]["count"].is_null());
+        }
+        assert_eq!(
+            data["lists"]["available"][1]["count_blank_reason"]["text"],
+            "러너 상태 폴더 미지정"
+        );
         assert!(blank::reasonless_nulls(&data).is_empty());
     }
 }

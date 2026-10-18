@@ -54,7 +54,8 @@ export const PAGES: readonly PageDef[] = [
     short: '후보',
     tabs: [
       { id: 'candidates', label: '후보' },
-      { id: 'watch', label: '관심종목' },
+      { id: 'botwatch', label: '워치' },
+      { id: 'watch', label: '관심' },
       { id: 'screener', label: '검색식·태그' },
       { id: 'setups', label: '셋업' },
     ],

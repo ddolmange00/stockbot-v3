@@ -2,6 +2,8 @@
   /**
    * 시장 후보 · 후보(§5.3 · 계약 §17 `ui.discover.v1`) — 러너의 그 시장 열린 후보(구 Python 표시 스캔은 원천이 아니다 — ③,
    * 리드 6e 2026-10-14). 국장·미장 같은 깊이.
+   * - 맨 위: 오늘 후보(봇 등록부 `ui.lists.v1` 의 CANDIDATE — 무장 · 발화 · 주문 대기, 들어온 때 · 진입가까지 % · 점수, 오늘 빠진 종목은 회색 줄과
+   *   서버 사유 — DESK-1018 §3.7). 그 아래가 그 시장 열린 후보 전체(발굴 순).
    * - 위: 거르기 드롭다운 한 줄(시장 · 러너 행의 서버 값) + 러너 한 줄(열린 후보 수 · 역 건수 · 러너 기록 시각, 원천 문제는 점 표지).
    * - 가운데: 러너 후보 목록(서버 순서 = 최근 발굴 먼저) — 행을 누르면 러너 후보 서랍(등급·화면·검색식·발견 태그·자본 순위·수급).
    * - 아래: 장기 편입 후보(core) — 접힌 한 줄(러너 후보가 없으면 펼친다).
@@ -21,6 +23,7 @@
   import RowDefects from '../brief/RowDefects.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
   import { sourceLine } from '../auto/view';
+  import BotListTab from './BotListTab.svelte';
   import CandidateList from './CandidateList.svelte';
   import FilterBar from './FilterBar.svelte';
   import { discoverState as st } from './state.svelte';
@@ -71,6 +74,9 @@
           </span>
         {/if}
       </div>
+
+      <!-- 오늘 후보(봇 등록부, DESK-1018 §3.7) — 시장 고르기는 위 줄 것. -->
+      <BotListTab kind="CANDIDATE" toolbar={false} />
 
       <!-- 러너 한 줄 — 열린 후보 수 · 역 건수 · 러너 기록 시각(원천 문제는 점 표지 + 툴팁). -->
       <p class="status">
