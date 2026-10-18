@@ -586,6 +586,39 @@ export interface NewsBody {
   /** 뉴스 판정(정민님 10-18 ② — 건수가 아니라 내용: 제목 코드 규칙으로 호재 · 악재 · 중립을 센 것, 서버 `news_activity`). 옛 서버면 null. */
   news_activity: NewsActivity | null;
   news_activity_blank_reason: string | null;
+  /** 공시의 호재 · 악재 · 중립 수(정민님 10-19 변경 4 — 서버 `disclosures.tone_counts`: 러너 공시 커널 판정, 뉴스 판정의 최근 창과 같은 날들). 옛 서버면 null. */
+  disclosure_tones: DisclosureTones | null;
+}
+
+/** 서버 `disclosures.tone_counts` — 창(뉴스 최근 창과 같은 날) 안 공시의 판정별 수. 창이 없으면 수가 null 이고 그 까닭. */
+export interface DisclosureTones {
+  window_start: string | null;
+  window_end: string | null;
+  days: number | null;
+  good: number | null;
+  bad: number | null;
+  neutral: number | null;
+  /** 날짜 없는 공시(창에 넣지 못함) · 판정 없는 공시(제목 · 서식 없음) 수. */
+  undated: number | null;
+  unread: number | null;
+  blank_reason: string | null;
+}
+
+function parseDisclosureTones(value: unknown, path: string): DisclosureTones | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  const n = (k: string) => numOrNull(opt(o, k), `${path}.${k}`);
+  return {
+    window_start: strOrNull(opt(o, 'window_start'), `${path}.window_start`),
+    window_end: strOrNull(opt(o, 'window_end'), `${path}.window_end`),
+    days: n('days'),
+    good: n('good'),
+    bad: n('bad'),
+    neutral: n('neutral'),
+    undated: n('undated'),
+    unread: n('unread'),
+    blank_reason: strOrNull(opt(o, 'blank_reason'), `${path}.blank_reason`),
+  };
 }
 
 /** 하루의 뉴스 수와 그 판정별 수(서버 값). 판정을 못 낸 날은 판정 수가 null. */
@@ -790,6 +823,7 @@ function parseSectionBody(section: InstrumentSection, value: unknown, path: stri
         section,
         body: {
           disclosures: parseEventBlock(has(o, 'disclosures', path), `${path}.disclosures`, sink),
+          disclosure_tones: parseDisclosureTones(opt(obj(has(o, 'disclosures', path), `${path}.disclosures`), 'tone_counts'), `${path}.disclosures.tone_counts`),
           news: parseEventBlock(has(o, 'news', path), `${path}.news`, sink),
           ...(() => {
             // 서버 블록 `{value, blank_reason, …}` — 값은 `news_activity` 문서 그대로.

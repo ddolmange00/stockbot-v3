@@ -70,6 +70,21 @@ impl Tone {
         }
     }
 
+    /// The tone of a filing (정민님 2026-10-19 변경 4: "공시 - 악재/호재/중립"): the runner's disclosure
+    /// kernel (`stock_strategy::disclosure::classify` — the DART title table, an SEC 8-K's items, an
+    /// offering form) by its primary severity's sign — negative 악재, positive 호재, `0` (no
+    /// category, a reversal term, a record category such as 8-K 5.01) 중립. The kernel's own reading,
+    /// not this module's word lists: a filing reads as the runner reads it.
+    pub const fn of_severity(severity: i16) -> Tone {
+        if severity < 0 {
+            Tone::Bad
+        } else if severity > 0 {
+            Tone::Good
+        } else {
+            Tone::Neutral
+        }
+    }
+
     /// The tone of `good` and `bad` counts (rule 4) — of one headline's hits, or of a window's
     /// headlines.
     pub const fn of_counts(good: i64, bad: i64) -> Tone {
@@ -918,6 +933,21 @@ mod tests {
 
     fn en(title: &str) -> Tone {
         tone(Lang::En, title)
+    }
+
+    /// A filing's tone is the kernel's severity sign: DART titles, 8-K items and a reversal.
+    #[test]
+    fn a_filing_reads_as_the_kernel_reads_it() {
+        use stock_strategy::disclosure::classify;
+        let of = |text: &str| Tone::of_severity(classify(text).severity);
+        assert_eq!(of("유상증자결정"), Tone::Bad);
+        assert_eq!(of("단일판매ㆍ공급계약체결"), Tone::Good);
+        assert_eq!(of("거래정지 해제"), Tone::Neutral);
+        assert_eq!(of("기업설명회(IR)개최"), Tone::Neutral);
+        assert_eq!(of("8-K:1.03,9.01"), Tone::Bad);
+        assert_eq!(of("8-K:1.01"), Tone::Good);
+        assert_eq!(of("8-K:5.01"), Tone::Neutral);
+        assert_eq!(of("8-K:2.02,9.01"), Tone::Neutral);
     }
 
     /// Korean headlines: the kernel's filing words and the news words, the longest first.

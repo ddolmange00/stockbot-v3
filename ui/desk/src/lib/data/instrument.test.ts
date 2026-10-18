@@ -159,6 +159,40 @@ describe('§19 골든 — 국장·미장 같은 깊이', () => {
     expect(bad.data.defects.some((d) => d.reason.includes('tone'))).toBe(true);
   });
 
+  it('공시 판정 수(disclosures.tone_counts, 10-19 변경 4)는 서버 값 그대로 — 옛 서버(키 없음)는 null, 창 없음은 수 null + 사유', () => {
+    const env = golden({ kind: 'overview', market: 'US', symbol: 'NVDA', section: 'news' }) as {
+      data: { body: { disclosures: Record<string, unknown> & { items: Record<string, unknown>[] } } };
+    };
+    const old = structuredClone(env);
+    delete old.data.body.disclosures.tone_counts;
+    const o = parseOverview(old);
+    if (o.data.content?.section !== 'news') throw new Error('news');
+    expect(o.data.content.body.disclosure_tones).toBeNull();
+
+    env.data.body.disclosures.tone_counts = {
+      window_start: '2026-10-14', window_end: '2026-10-16', days: 3, good: 2, bad: 0, neutral: 1, undated: 0, unread: 1, blank_reason: null,
+    };
+    if (env.data.body.disclosures.items[0]) {
+      env.data.body.disclosures.items[0].tone = 'BAD';
+      env.data.body.disclosures.items[0].tone_terms = ['8-K Item 1.03'];
+    }
+    const n = parseOverview(structuredClone(env));
+    if (n.data.content?.section !== 'news') throw new Error('news');
+    expect(n.data.content.body.disclosure_tones).toEqual({
+      window_start: '2026-10-14', window_end: '2026-10-16', days: 3, good: 2, bad: 0, neutral: 1, undated: 0, unread: 1, blank_reason: null,
+    });
+    if (env.data.body.disclosures.items[0]) expect(n.data.content.body.disclosures.items[0].tone).toBe('BAD');
+
+    env.data.body.disclosures.tone_counts = {
+      window_start: null, window_end: null, days: null, good: null, bad: null, neutral: null, undated: null, unread: null,
+      blank_reason: '뉴스 판정 창 없음(NOT_IN_COVERAGE) — 같은 날들로 공시를 세지 않음',
+    };
+    const w = parseOverview(structuredClone(env));
+    if (w.data.content?.section !== 'news') throw new Error('news');
+    expect(w.data.content.body.disclosure_tones?.good).toBeNull();
+    expect(w.data.content.body.disclosure_tones?.blank_reason).toContain('NOT_IN_COVERAGE');
+  });
+
   it('§23 저장된 지평 점수·슬리브 · 국장 종목 수급(날짜와 함께) · 미장은 수급 공백 사유', () => {
     const kr = parseOverview(golden({ kind: 'overview', market: 'KR', symbol: '005930', section: 'overview' }));
     const us = parseOverview(golden({ kind: 'overview', market: 'US', symbol: 'NVDA', section: 'overview' }));

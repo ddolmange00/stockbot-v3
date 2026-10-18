@@ -872,6 +872,88 @@ fn kernel_reading(title: &str) -> Value {
         "severity": reading.severity,
         "reversed": reading.reversed,
         "effects": effects,
+        "matched_keyword": reading.matched_keyword,
+    })
+}
+
+/// What the runner's kernel reads of a disclosure row: an SEC filing as its form and items
+/// (`8-K:1.03,9.01`, `424B5:` — the spelling the runner's events carry, `stock_strategy::disclosure`
+/// "SEC Form 8-K"), since the analysis' US title is a display line (`8-K · 1.03 파산·법정관리 · …`)
+/// the 8-K reader does not parse; a DART filing as its title. A 3.01 has no text reading here (the
+/// poll's), so it reads as the runner's unjudged notice.
+fn kernel_text(row: &Map<String, Value>, inst: &Instrument) -> Option<String> {
+    if inst.market == "US"
+        && let Some(form) = row.get("form_type").and_then(Value::as_str)
+    {
+        let items: Vec<&str> = row
+            .get("filing_items")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        return Some(format!("{form}:{}", items.join(",")));
+    }
+    row.get("title").and_then(Value::as_str).map(str::to_string)
+}
+
+/// A disclosure item's tone (정민님 2026-10-19 변경 4) — its kernel reading's severity sign
+/// ([`stock_analysis::news_tone::Tone::of_severity`]), `None` without a reading.
+fn kernel_tone(kernel: &Value) -> Option<stock_analysis::news_tone::Tone> {
+    let severity = i16::try_from(kernel.get("severity")?.as_i64()?).ok()?;
+    Some(stock_analysis::news_tone::Tone::of_severity(severity))
+}
+
+/// The disclosures' 호재 · 악재 · 중립 counts over the news verdict's recent window (정민님 2026-10-19
+/// 변경 4: "공시 호재 2 · 악재 0 · 중립 1  뉴스 호재 4 · 악재 1 · 중립 6" on one line) — the days
+/// `news_activity` counts its recent headlines on (`recent_days` days through `window_end`), so the
+/// two groups are the same days. Each filing by its local date and its kernel tone; a filing without
+/// a date or a reading is counted apart (`undated` · `unread`). No window (no news verdict) = no
+/// counts, with the cause.
+fn disclosure_tone_counts(items: &[Value], activity: &Value) -> Value {
+    let value = &activity["value"];
+    let end = value["window_end"]
+        .as_str()
+        .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
+    let days = value["recent_days"].as_i64().filter(|d| *d > 0);
+    let (Some(end), Some(days)) = (end, days) else {
+        let why = activity["blank_reason"]
+            .as_str()
+            .map(|cause| format!("뉴스 판정 창 없음({cause}) — 같은 날들로 공시를 세지 않음"))
+            .unwrap_or_else(|| {
+                "뉴스 판정(news_activity)에 최근 창(window_end · recent_days) 없음 — 같은 날들로 공시를 세지 않음".to_string()
+            });
+        return json!({
+            "window_start": null, "window_end": null, "days": null,
+            "good": null, "bad": null, "neutral": null, "undated": null, "unread": null,
+            "blank_reason": why,
+        });
+    };
+    let start = end - chrono::Duration::days(days - 1);
+    let (from, through) = (
+        start.format("%Y-%m-%d").to_string(),
+        end.format("%Y-%m-%d").to_string(),
+    );
+    let (mut good, mut bad, mut neutral, mut undated, mut unread) = (0, 0, 0, 0, 0);
+    for item in items {
+        let Some(date) = item["date"].as_str() else {
+            undated += 1;
+            continue;
+        };
+        if date < from.as_str() || date > through.as_str() {
+            continue;
+        }
+        match item["tone"].as_str() {
+            Some("GOOD") => good += 1,
+            Some("BAD") => bad += 1,
+            Some("NEUTRAL") => neutral += 1,
+            _ => unread += 1,
+        }
+    }
+    json!({
+        "window_start": from, "window_end": through, "days": days,
+        "good": good, "bad": bad, "neutral": neutral, "undated": undated, "unread": unread,
+        "blank_reason": null,
     })
 }
 
@@ -955,7 +1037,8 @@ fn disclosure_item(
     };
     interpretation_reasons.push("방향·리스크 판단 없음 — 생산자 미제공");
     let title = row.get("title").cloned().unwrap_or(Value::Null);
-    let kernel = title.as_str().map_or(Value::Null, kernel_reading);
+    let kernel = kernel_text(row, inst).map_or(Value::Null, |text| kernel_reading(&text));
+    let tone = kernel_tone(&kernel);
     let key = micros.unwrap_or_else(|| date_key(date.as_deref()));
     let mut item = json!({
         "id": id,
@@ -974,6 +1057,9 @@ fn disclosure_item(
             "risk_level": row.get("risk_level"),
         },
         "kernel": kernel,
+        // 호재 · 악재 · 중립 = the kernel's severity sign (정민님 10-19 변경 4), the matched keyword as its term.
+        "tone": tone.map(stock_analysis::news_tone::Tone::code),
+        "tone_terms": kernel["matched_keyword"].as_str().filter(|k| !k.is_empty()).map_or_else(|| json!([]), |k| json!([k])),
         "symbols": [{"code": inst.symbol, "name": name, "market": inst.market}],
         "interpretation": {
             "what": title,
@@ -1030,7 +1116,13 @@ fn disclosure_item(
             ("title", unexplained("분석 정본 disclosures", "title")),
             (
                 "kernel",
-                blank::not_applicable("제목 없는 공시 행 — 러너 공시 규칙이 읽을 제목이 없음"),
+                blank::not_applicable("제목 · 서식 없는 공시 행 — 러너 공시 규칙이 읽을 것이 없음"),
+            ),
+            (
+                "tone",
+                blank::not_applicable(
+                    "제목 · 서식 없는 공시 행 — 러너 공시 규칙이 읽을 것이 없어 호재 · 악재 · 중립 없음",
+                ),
             ),
             ("ai_note", no_column.clone()),
             ("provider_text", no_column.clone()),
@@ -2426,6 +2518,13 @@ pub fn body_joined(
                 ));
             }
             let activity = doc.block("news_activity", "news");
+            // 공시 호재 · 악재 · 중립 수 — 뉴스 판정과 같은 최근 창(정민님 10-19 변경 4).
+            if let Value::Object(map) = &mut d {
+                map.insert(
+                    "tone_counts".into(),
+                    disclosure_tone_counts(&disclosures, &activity),
+                );
+            }
             for (block, items) in [(&mut d, disclosures), (&mut n, news)] {
                 if let Value::Object(map) = block {
                     map.remove("value");
@@ -3965,6 +4064,86 @@ fn comparison_reason(part: &str, direction: &str, row: &Map<String, Value>, key:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A disclosure's tone is the runner's kernel on what it reads (정민님 10-19 변경 4): a DART
+    /// title as written, an SEC filing as its form and items (the analysis' US title is a display
+    /// line the 8-K reader does not parse).
+    #[test]
+    fn a_disclosure_tone_is_the_kernel_on_the_title_or_the_8k_items() {
+        let kr = Instrument {
+            market: "KR",
+            symbol: "005930".into(),
+        };
+        let us = Instrument {
+            market: "US",
+            symbol: "AAPL".into(),
+        };
+        let row = |v: Value| v.as_object().cloned().expect("row");
+        let dart = row(json!({"title": "유상증자결정(제3자배정)"}));
+        assert_eq!(
+            kernel_text(&dart, &kr).as_deref(),
+            Some("유상증자결정(제3자배정)")
+        );
+        let sec = row(json!({
+            "title": "8-K · 1.01 중요 계약 체결 · 9.01 재무제표·첨부자료",
+            "form_type": "8-K",
+            "filing_items": ["1.01", "9.01"],
+        }));
+        assert_eq!(kernel_text(&sec, &us).as_deref(), Some("8-K:1.01,9.01"));
+        let tone_of = |r: &Map<String, Value>, inst: &Instrument| {
+            kernel_tone(&kernel_reading(&kernel_text(r, inst).expect("text")))
+                .map(stock_analysis::news_tone::Tone::code)
+        };
+        assert_eq!(tone_of(&dart, &kr), Some("BAD"));
+        assert_eq!(tone_of(&sec, &us), Some("GOOD"));
+        let bankrupt = row(json!({"form_type": "8-K", "filing_items": ["1.03"]}));
+        assert_eq!(tone_of(&bankrupt, &us), Some("BAD"));
+        let offering = row(json!({"form_type": "424B5"}));
+        assert_eq!(tone_of(&offering, &us), Some("BAD"));
+        let annual = row(json!({"form_type": "10-K"}));
+        assert_eq!(tone_of(&annual, &us), Some("NEUTRAL"));
+        assert_eq!(kernel_tone(&Value::Null), None);
+    }
+
+    /// The disclosure counts are the news verdict's recent days (through `window_end`), by tone;
+    /// a filing without a date or a tone is counted apart, and no window is no counts with a cause.
+    #[test]
+    fn disclosure_counts_share_the_news_recent_window() {
+        let items = vec![
+            json!({"date": "2026-10-16", "tone": "GOOD"}),
+            json!({"date": "2026-10-15", "tone": "BAD"}),
+            json!({"date": "2026-10-14", "tone": "NEUTRAL"}),
+            json!({"date": "2026-10-13", "tone": "BAD"}),
+            json!({"date": "2026-10-16", "tone": null}),
+            json!({"date": null, "tone": "GOOD"}),
+        ];
+        let activity =
+            json!({"value": {"window_end": "2026-10-16", "recent_days": 3}, "blank_reason": null});
+        let c = disclosure_tone_counts(&items, &activity);
+        assert_eq!(c["window_start"], "2026-10-14");
+        assert_eq!(c["window_end"], "2026-10-16");
+        assert_eq!(
+            [
+                &c["good"],
+                &c["bad"],
+                &c["neutral"],
+                &c["unread"],
+                &c["undated"]
+            ],
+            [&json!(1), &json!(1), &json!(1), &json!(1), &json!(1)]
+        );
+        assert!(c["blank_reason"].is_null());
+        let none = disclosure_tone_counts(
+            &items,
+            &json!({"value": null, "blank_reason": "NOT_IN_COVERAGE"}),
+        );
+        assert!(none["good"].is_null());
+        assert!(
+            none["blank_reason"]
+                .as_str()
+                .is_some_and(|w| w.contains("NOT_IN_COVERAGE"))
+        );
+    }
 
     /// The KR news view's listed-name dictionary: a lake without `instrument_reference` KR is an
     /// empty dictionary (the view then states the rule's fallback mode), and the same committed
