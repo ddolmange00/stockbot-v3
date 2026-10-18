@@ -10336,6 +10336,100 @@ const SPLIT_SHAPE_MIN_MOVE: f64 = 0.2;
 /// Why adds stay blocked while a capital action is unresolved (`AccountGates::add_blocks`).
 pub const CORPORATE_ACTION_UNRESOLVED: &str = "CORPORATE_ACTION_UNRESOLVED";
 
+/// A present price re-based by `opt`, an absent one kept absent; `None` when it cannot be
+/// priced ([`ManageMemory::rebased`]).
+fn rebased_option(
+    price: Option<Price>,
+    opt: &dyn Fn(Price) -> Option<Price>,
+) -> Option<Option<Price>> {
+    match price {
+        Some(price) => opt(price).map(Some),
+        None => Some(None),
+    }
+}
+
+/// A band re-based by `opt`; `None` when an edge cannot be priced.
+fn rebased_band(band: &ZoneBand, opt: &dyn Fn(Price) -> Option<Price>) -> Option<ZoneBand> {
+    Some(ZoneBand {
+        lo: opt(band.lo)?,
+        hi: opt(band.hi)?,
+        ..band.clone()
+    })
+}
+
+/// A present band re-based, an absent one kept absent.
+fn rebased_band_option(
+    band: Option<&ZoneBand>,
+    opt: &dyn Fn(Price) -> Option<Price>,
+) -> Option<Option<ZoneBand>> {
+    match band {
+        Some(band) => rebased_band(band, opt).map(Some),
+        None => Some(None),
+    }
+}
+
+/// The zone machine's memory re-based: its bands, its cushion (raw at `scale`) and a waiting
+/// holding revision's `E′` / `X′`; `None` when one of them cannot be priced.
+fn rebased_zone(
+    zone: &ZoneMemory,
+    opt: &dyn Fn(Price) -> Option<Price>,
+    scale: u8,
+) -> Option<ZoneMemory> {
+    let cushion = Price::new(zone.cushion, scale).ok().and_then(opt)?.raw();
+    let revise = match &zone.revise {
+        Some(revise) => Some(ZoneRevise {
+            entry: opt(revise.entry)?,
+            x: opt(revise.x)?,
+            ..revise.clone()
+        }),
+        None => None,
+    };
+    Some(ZoneMemory {
+        cushion,
+        watch: rebased_band_option(zone.watch.as_ref(), opt)?,
+        broken: rebased_band_option(zone.broken.as_ref(), opt)?,
+        last: rebased_band_option(zone.last.as_ref(), opt)?,
+        revise,
+        ..zone.clone()
+    })
+}
+
+/// The core invalidation's memory re-based: its level, its frozen entry bar low and gap
+/// midpoint, each held mark's raise; `None` when one cannot be priced.
+fn rebased_invalid(
+    invalid: &InvalidMemory,
+    opt: &dyn Fn(Price) -> Option<Price>,
+) -> Option<InvalidMemory> {
+    let mut held = invalid.held.clone();
+    for mark in &mut held {
+        mark.raise_to = rebased_option(mark.raise_to, opt)?;
+    }
+    Some(InvalidMemory {
+        level: opt(invalid.level)?,
+        entry_bar_low: rebased_option(invalid.entry_bar_low, opt)?,
+        gap_mid: rebased_option(invalid.gap_mid, opt)?,
+        held,
+    })
+}
+
+/// A PB-BRK lot's breakout re-based: its pivot and its breakout bar's low.
+fn rebased_breakout(
+    mark: BreakoutMark,
+    opt: &dyn Fn(Price) -> Option<Price>,
+) -> Option<BreakoutMark> {
+    let bar = match mark.bar {
+        Some(BreakoutBar::Found { low, end_ns }) => Some(BreakoutBar::Found {
+            low: opt(low)?,
+            end_ns,
+        }),
+        other => other,
+    };
+    Some(BreakoutMark {
+        pivot: opt(mark.pivot)?,
+        bar,
+    })
+}
+
 impl ManageMemory {
     /// When this session's prices were first suspected of a capital action the lot has
     /// not taken (LIVE-12 3b); `None` = not suspected.
@@ -10345,8 +10439,17 @@ impl ManageMemory {
 
     /// Every price this memory holds, moved onto a capital action's basis: `step` is
     /// the share factor of a new action or a correction's new / old
-    /// (`PositionState::price_step_from`), a price becoming `price / step`.
-    fn rebased(&self, step: stock_position::QtyFactor) -> Result<ManageMemory, ManageError> {
+    /// (`PositionState::price_step_from`), a price becoming `price / step`; `scale` the lot's
+    /// price scale (the zone's cushion is raw at it). The judgment memories — the zone's bands and
+    /// cushion, the core invalidation's levels, the breakout's pivot and bar low, PB-MOM's frozen
+    /// day low, the protected zone, the TP lines, a person's take-profit line — move the same way;
+    /// one that cannot be priced on the new basis is dropped and named in the second value (the
+    /// caller records it), never an error that would freeze the lot's protective exit.
+    fn rebased(
+        &self,
+        step: stock_position::QtyFactor,
+        scale: u8,
+    ) -> Result<(ManageMemory, Vec<&'static str>), ManageError> {
         let one = |price: Price| -> Result<Price, ManageError> {
             Ok(step.price(price, stock_domain::numeric::RoundMode::Nearest)?)
         };
@@ -10369,17 +10472,69 @@ impl ManageMemory {
         for ticket in memory.exits.values_mut() {
             ticket.limit = some(ticket.limit)?;
         }
-        // FLOW-1018 §1-6 / §1-7: the protected zone and the TP lines on the new basis, as the
-        // reducer re-bases the TP1 guard's line — never a TP2 order at the old price.
-        if let Some(zone) = memory.protected_zone.as_mut() {
-            zone.lo = one(zone.lo)?;
-            zone.hi = one(zone.hi)?;
+        // The judgment memories (doc): each moved whole, or dropped and named.
+        let opt = |price: Price| {
+            step.price(price, stock_domain::numeric::RoundMode::Nearest)
+                .ok()
+        };
+        let mut dropped = Vec::new();
+        if let Some(zone) = &self.zone {
+            memory.zone = rebased_zone(zone, &opt, scale);
+            if memory.zone.is_none() {
+                dropped.push("zone");
+            }
         }
-        if let Some(tp) = memory.tp.as_mut() {
-            tp.tp1 = some(tp.tp1)?;
-            tp.tp2 = some(tp.tp2)?;
+        if let Some(invalid) = &self.invalid {
+            memory.invalid = rebased_invalid(invalid, &opt);
+            if memory.invalid.is_none() {
+                dropped.push("invalid");
+            }
         }
-        Ok(memory)
+        if let Some(mark) = self.breakout {
+            memory.breakout = rebased_breakout(mark, &opt);
+            if memory.breakout.is_none() {
+                dropped.push("breakout");
+            }
+        }
+        if let Some(low) = self.mom_day_low {
+            memory.mom_day_low = opt(low);
+            if memory.mom_day_low.is_none() {
+                dropped.push("mom_day_low");
+            }
+        }
+        // FLOW-1018 §1-6 / §1-7: the protected zone and the TP lines, as the reducer re-bases the
+        // TP1 guard's line — never a TP2 order at the old price.
+        if let Some(zone) = &self.protected_zone {
+            memory.protected_zone = opt(zone.lo)
+                .zip(opt(zone.hi))
+                .map(|(lo, hi)| ProtectedZone {
+                    lo,
+                    hi,
+                    ..zone.clone()
+                });
+            if memory.protected_zone.is_none() {
+                dropped.push("protected_zone");
+            }
+        }
+        if let Some(tp) = &self.tp {
+            memory.tp = rebased_option(tp.tp1, &opt)
+                .zip(rebased_option(tp.tp2, &opt))
+                .map(|(tp1, tp2)| TpMemory {
+                    tp1,
+                    tp2,
+                    ..tp.clone()
+                });
+            if memory.tp.is_none() {
+                dropped.push("tp");
+            }
+        }
+        if let Some(tp) = &self.human_tp {
+            memory.human_tp = opt(tp.line).map(|line| HumanTp { line, ..tp.clone() });
+            if memory.human_tp.is_none() {
+                dropped.push("human_tp");
+            }
+        }
+        Ok((memory, dropped))
     }
 }
 
@@ -10660,7 +10815,45 @@ fn apply_share_action(
         }
     }
     if let Some(step) = trial.state.price_step_from(&lot.state)? {
-        trial.memory = trial.memory.rebased(step)?;
+        let scale = trial.state.avg_price().scale();
+        let line_before = trial.memory.human_tp.as_ref().map(|tp| tp.line);
+        let (memory, dropped) = trial.memory.rebased(step, scale)?;
+        trial.memory = memory;
+        // A person's take-profit line is their command's value: the person is told where it
+        // moved (or that it could not be moved and is gone).
+        if let Some(before) = line_before {
+            let after = trial.memory.human_tp.as_ref().map(|tp| tp.line);
+            work.output(ManageOutput::Recorded {
+                position_id: lot.position_id.clone(),
+                cause: Cause::HumanTp,
+                code: "HUMAN_TP_REBASED".to_owned(),
+                detail: Some(match after {
+                    Some(after) => format!(
+                        "{action_id}: the take-profit line {} moved to {} on the new basis",
+                        before.raw(),
+                        after.raw()
+                    ),
+                    None => format!(
+                        "{action_id}: the take-profit line {} could not be priced on the new \
+                         basis and is gone",
+                        before.raw()
+                    ),
+                }),
+                intent_id: None,
+            });
+        }
+        if !dropped.is_empty() {
+            work.output(ManageOutput::Recorded {
+                position_id: lot.position_id.clone(),
+                cause: Cause::Lattice,
+                code: "PM_REBASE_MEMORY_DROPPED".to_owned(),
+                detail: Some(format!(
+                    "{action_id}: not priced on the new basis, dropped: {}",
+                    dropped.join(", ")
+                )),
+                intent_id: None,
+            });
+        }
     }
     *lot = trial;
     Ok(None)
