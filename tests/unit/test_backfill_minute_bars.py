@@ -1018,10 +1018,12 @@ def fake_listing(calls: list[dict], states: dict[str, dict]):
         )
         base = {"instrument_id": None, "venue": None, "valid_from_ns": None, "valid_to_ns": None, "evidence": None,
                 "successors": [], "candidates": []}  # fmt: skip
-        return [
-            {"symbol": s, "at_ns": at, **base, **states.get(s, {"state": "OPEN", "reason": f"kis/{s} is listed"})}
-            for s, at in queries
-        ]
+
+        def said(symbol: str, at: int) -> dict:
+            verdict = states.get(symbol, {"state": "OPEN", "reason": f"kis/{symbol} is listed"})
+            return verdict(at) if callable(verdict) else verdict  # a verdict may depend on the instant
+
+        return [{"symbol": s, "at_ns": at, **base, **said(s, at)} for s, at in queries]
 
     return listing
 
@@ -1075,7 +1077,7 @@ def test_a_closed_us_name_without_a_kis_exchange_is_closed_with_its_evidence_not
     us_roster(tmp_path)  # AAPL only: the edition's closed names have no KIS exchange
     calls: list[dict] = []
     states = {"QRVO": QRVO_CLOSED, "PSKY": PSKY_CONTINUED,
-              "ZZZZ": {"state": "OPEN", "venue": "NAS", "reason": "kis/ZZZZ is listed on NAS"}}  # fmt: skip
+              "ZZZZ": {"state": "UNKNOWN", "reason": "kis/ZZZZ has no listing window begun at or before it"}}  # fmt: skip
     monkeypatch.setattr(stockcore, "symbol_listing_states", fake_listing(calls, states), raising=False)
     seen: list[httpx.Request] = []
     day = US_DAYS[-1]
@@ -1097,9 +1099,10 @@ def test_a_closed_us_name_without_a_kis_exchange_is_closed_with_its_evidence_not
     assert calls[0]["known_at_ns"] == US_NOW + 1_000_000 and calls[0]["provider"] == "kis"
     assert ("QRVO", close - 1) in calls[0]["queries"]
     if unexplained:
-        # Listed per the master but absent from the roster: a real anomaly, said with the master's words.
+        # Absent from the roster and unknown to the master: a real anomaly, said with the master's words.
+        # (A name the master lists on a venue with a KIS code is fetched there — the next test.)
         assert summary["unsupported"] == ["ZZZZ"]
-        assert summary["unsupported_states"] == {"ZZZZ": "kis/ZZZZ is listed on NAS"}
+        assert summary["unsupported_states"] == {"ZZZZ": "kis/ZZZZ has no listing window begun at or before it"}
         assert code == job.EXIT_PARTIAL
     else:
         assert summary["unsupported"] == [] and code == job.EXIT_OK
@@ -1190,3 +1193,61 @@ def test_a_kr_name_the_master_closed_is_not_called_and_its_deferred_day_is_judge
     entries = job.IncompleteLedger(tmp_path / "state" / "backfill_minute" / "incomplete.KR.json").entries
     assert entries[f"{OFF}:2026-09-23"]["cause"] == job.CAUSE_CLOSED
     assert entries[f"{OFF}:2026-09-23"]["judged_by"] == "CLOSED DELISTED board:2026-10-02"
+
+
+def us_empty_handler(seen: list[httpx.Request]):
+    """KIS 해외 분봉이 아무 행도 주지 않는다 — 부른 (SYMB, EXCD) 만 본다(커밋할 행이 없다)."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth2/tokenP":
+            return httpx.Response(200, json={"access_token": "t", "expires_in": 86_400})
+        seen.append(request)
+        return httpx.Response(200, json={"rt_cd": "0", "output2": []})
+
+    return handler
+
+
+def test_a_name_the_roster_has_no_exchange_for_is_fetched_on_the_masters_venue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """명부에 KIS 거래소가 없어도 원장이 상장소를 알면 그 상장소로 부른다(명부와 같은 표: TXSE = AMS, BATS 는 실측 확인
+    종목만). 쓸 수 있는 상장소가 없을 때만 ``unsupported`` 이고 원장의 말을 남긴다."""
+    us_roster(tmp_path)  # AAPL only
+    days = US_DAYS[1:]
+    calendar = calendar_of(days, ET, (16, 0))
+    last_close = calendar("US", days[-1], days[-1])[0][1]
+    states = {
+        "TCBI": {"state": "OPEN", "venue": "TXSE", "instrument_id": "US-000005356", "reason": "kis/TCBI is listed on TXSE"},
+        "CBOE": {"state": "OPEN", "venue": "BATS", "instrument_id": "US-000000999", "reason": "kis/CBOE is listed on BATS"},
+        "ARCX": {"state": "OPEN", "venue": "ARCA", "instrument_id": "US-000000998", "reason": "kis/ARCX is listed on ARCA"},
+        # NYSE on the first session, NASDAQ on the second: two KIS codes in one window.
+        "MOVD": lambda at: {"state": "OPEN", "venue": "NYS" if at < last_close - 1 else "NAS",
+                            "instrument_id": "US-000000997", "reason": "kis/MOVD is listed"},
+        "GONE": {"state": "ENDED_UNSTATED", "reason": "kis/GONE has no window: no closing event says it closed"},
+    }  # fmt: skip
+    monkeypatch.setattr(stockcore, "symbol_listing_states", fake_listing([], states), raising=False)
+    seen: list[httpx.Request] = []
+    code = run(tmp_path, "US", us_empty_handler(seen), US_NOW, days, calendar,
+               ["--symbols", "TCBI,CBOE,ARCX,MOVD,GONE"])  # fmt: skip
+    assert {(r.url.params["SYMB"], r.url.params["EXCD"]) for r in seen} == {("TCBI", "AMS"), ("CBOE", "AMS")}
+    summary = summary_of(tmp_path, "US")
+    assert summary["master_venues"] == {
+        "TCBI": {"venue": "TXSE", "excd": "AMS", "instrument_id": "US-000005356"},
+        "CBOE": {"venue": "BATS", "excd": "AMS", "instrument_id": "US-000000999"},
+    }
+    assert summary["unsupported"] == ["ARCX", "MOVD", "GONE"]
+    states_said = summary["unsupported_states"]
+    assert "ARCA" in states_said["ARCX"] and "추측 금지" in states_said["ARCX"]
+    assert "갈린다" in states_said["MOVD"]
+    assert states_said["GONE"] == "kis/GONE has no window: no closing event says it closed"
+    assert code == job.EXIT_PARTIAL  # the three without a usable venue are real anomalies
+
+
+def test_the_master_venue_takes_the_rosters_kis_table() -> None:
+    from stockbot_io.universe import kis_excd_of_listing, kis_excd_of_master_venue
+
+    assert [kis_excd_of_master_venue(v, "X") for v in ("NAS", "NYS", "AMS", "TXSE", "ARCA", "BATS", "KRX", None)] == [
+        "NAS", "NYS", "AMS", "AMS", None, None, None, None,
+    ]  # fmt: skip
+    assert kis_excd_of_master_venue("BATS", "CBOE") == "AMS"  # verified one by one (kis_symbols.VERIFIED_VENUES)
+    assert kis_excd_of_listing(" nyse ", "X") == "NYS" and kis_excd_of_listing("BATS", "X") is None
