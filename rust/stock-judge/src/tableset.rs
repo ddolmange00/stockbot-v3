@@ -186,7 +186,7 @@ impl TableSet {
         TableSet::load(&stock_reasons::Registry)
     }
 
-    fn tables(&self) -> [Loaded<'_>; 14] {
+    fn tables(&self) -> [Loaded<'_>; 15] {
         [
             loaded(&self.arbitration),
             loaded(&self.candidate),
@@ -230,7 +230,7 @@ impl TableSet {
         let mut out = BTreeMap::new();
         out.insert("catalogue", self.catalogue.hash().to_owned());
         out.insert("compose", self.compose.version().to_owned());
-        let hashes: [(&'static str, &TableHash); 14] = [
+        let hashes: [(&'static str, &TableHash); 15] = [
             (Arbitration::ID, self.arbitration.hash()),
             (Candidate::ID, self.candidate.hash()),
             (Entry::ID, self.entry.hash()),

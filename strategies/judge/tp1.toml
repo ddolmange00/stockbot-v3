@@ -72,5 +72,4 @@ code = "PM_TP1_GUARD_SET"
 
 [[row]]
 id = "default"
-event = "mark"
 when = "TRUE"
