@@ -856,7 +856,7 @@ fn a_us_8k_unregistered_equity_sale_freezes_the_held_lot_and_trims_a_third() {
     assert_eq!(filings, vec![polled(DILUTION, "8-K:3.02", fetched)]);
 
     let mut memo = ExitMemo::default();
-    let (source, hit) = memo
+    let (source, hit, _others) = memo
         .freeze_trigger(
             &held.position_id,
             None,

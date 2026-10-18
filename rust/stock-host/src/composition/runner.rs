@@ -13803,7 +13803,7 @@ impl Runner {
                     {
                         continue;
                     }
-                    let Some((source, hit)) = self.disclosure_exits.freeze_trigger(
+                    let Some((source, hit, others)) = self.disclosure_exits.freeze_trigger(
                         lot.position_id(),
                         acc_inputs,
                         &polled,
@@ -13835,6 +13835,7 @@ impl Runner {
                             category: hit.classification.category.to_owned(),
                             severity: hit.classification.severity,
                             source,
+                            others,
                         },
                     );
                 }
@@ -14047,7 +14048,7 @@ impl Runner {
                         .filter_map(|lot| {
                             self.lot_freezes
                                 .get(lot.position_id())
-                                .map(|freeze| (lot.position_id().to_owned(), freeze.filing.clone()))
+                                .map(|freeze| (lot.position_id().to_owned(), freeze.filings()))
                         })
                         .collect(),
                     cash_available: Some(read.view.cash_available),

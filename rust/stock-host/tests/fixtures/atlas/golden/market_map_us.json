@@ -22,14 +22,14 @@
           {
             "execution": {
               "blank_reason": "주문 실행 기록 없음 — 아직 만들어지지 않음(자동매매 시작 전)",
-              "expected_generation": 8,
+              "expected_generation": 9,
               "generation": null,
               "status": "MISSING"
             },
             "markets": [],
             "runtime": {
               "blank_reason": "러너 기록 없음 — 아직 만들어지지 않음(자동매매 시작 전)",
-              "expected_generation": 25,
+              "expected_generation": 27,
               "generation": null,
               "status": "MISSING"
             },
@@ -134,7 +134,7 @@
         "id": "US:I:Semiconductors",
         "mcap_known": 1,
         "mcap_sum": 4200000000000,
-        "name": "Semiconductors",
+        "name": "반도체",
         "name_status": "OK"
       },
       {
@@ -144,7 +144,7 @@
         "id": "US:I:Computer Manufacturing",
         "mcap_known": 1,
         "mcap_sum": 3400000000000,
-        "name": "Computer Manufacturing",
+        "name": "컴퓨터 제조",
         "name_status": "OK"
       },
       {
@@ -154,7 +154,7 @@
         "id": "US:I:Computer Software: Prepackaged Software",
         "mcap_known": 1,
         "mcap_sum": 3100000000000,
-        "name": "Computer Software: Prepackaged Software",
+        "name": "소프트웨어 — 패키지 소프트웨어",
         "name_status": "OK"
       },
       {
@@ -164,7 +164,7 @@
         "id": "US:I:Major Banks",
         "mcap_known": 2,
         "mcap_sum": 730000000000,
-        "name": "Major Banks",
+        "name": "대형 은행",
         "name_status": "OK"
       },
       {
@@ -363,7 +363,7 @@
         "id": "US:Technology",
         "mcap_known": 3,
         "mcap_sum": 10700000000000,
-        "name": "Technology",
+        "name": "정보기술",
         "name_status": "OK",
         "r": 191,
         "x": -202,
@@ -376,7 +376,7 @@
         "id": "US:Finance",
         "mcap_known": 2,
         "mcap_sum": 730000000000,
-        "name": "Finance",
+        "name": "금융",
         "name_status": "OK",
         "r": 112,
         "x": 281,

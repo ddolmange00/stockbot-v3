@@ -29,7 +29,7 @@ pub(in crate::composition::manage) fn drain_tick(
         price: None,
         calendar: None,
         now,
-        freeze_filing: None,
+        freeze_filings: None,
     };
     for acted in ladder_on(judgment, &work.traces, lot, scope, EVENT, sources)? {
         for action in &acted.actions {

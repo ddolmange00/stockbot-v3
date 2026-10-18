@@ -1137,7 +1137,7 @@ pub fn gates(
                 .collect();
             let weak: Vec<String> = member_closes
                 .iter()
-                .filter(|i| !backed(*i))
+                .filter(|i| !backed(i))
                 .map(|i| format!("{} {} ({:?})", i.ticker, i.kind, i.basis))
                 .collect();
             if weak.is_empty() {

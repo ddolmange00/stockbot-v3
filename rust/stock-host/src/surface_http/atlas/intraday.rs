@@ -10,11 +10,17 @@
 //! # What is swept (the surface chooses; the collector only asks KIS)
 //!
 //! * KR: every instrument of the KR map (the KIS multi-price call, 30 a call)
-//!   and every KIS industry code a KR field is made of (one call each), every
-//!   [`KR_CADENCE_S`].
+//!   and every KIS industry code a KR field is made of (one call each), plus the
+//!   market benchmark's KIS index code (`benchmarks.v1.json` `kis_index_code` —
+//!   KOSPI `0001`), every [`KR_CADENCE_S`].
 //! * US: the [`US_TOP_N`] largest by cap among the classified instruments, each
 //!   field's [`US_FIELD_FLOOR`] largest first, plus the SPDR sector funds the
-//!   taxonomy maps to sectors, every [`US_CADENCE_S`] — the budget of memo §9.
+//!   taxonomy maps to sectors and the market benchmark (`SPY`, on the registry's
+//!   `kis_excd`), every [`US_CADENCE_S`] — the budget of memo §9.
+//!
+//! The benchmark's rows are not part of `ui.atlas_intraday.v1`: the portfolio panel's
+//! strength columns read them, and the industry and fund rows the map reads, one value at a
+//! time ([`index_reading`], [`stock_reading`] — DESK-1018 §3.3).
 //!
 //! # The numbers (no score, no verdict — changes as KIS stated them, combined by a named rule)
 //!
@@ -51,6 +57,7 @@ use stock_stream::live::sweep::{
     SweepMarket, SweepReader, SweepTier,
 };
 
+use super::taxonomy::{Benchmark, Taxonomy};
 use super::tree::FieldSource;
 use super::{AtlasIndex, MarketGraph};
 use crate::legacy_import::SourceStatus;
@@ -65,7 +72,7 @@ pub const ATLAS_INTRADAY: &str = "ui.atlas_intraday.v1";
 pub const RULE_VERSION: &str = "atlas-intraday.2026-10-12.1";
 /// KR cycle, seconds.
 pub const KR_CADENCE_S: u32 = 60;
-/// US cycle, seconds (251 calls at ≤ 3 calls/s — memo §9).
+/// US cycle, seconds (251 calls at ≤ 3 calls/s — memo §9 — and the benchmark: 252).
 pub const US_CADENCE_S: u32 = 90;
 /// US instruments swept.
 pub const US_TOP_N: usize = 240;
@@ -116,6 +123,9 @@ pub fn sweep_demand(index: &AtlasIndex, now_ns: i64) -> SweepDemandDocument {
         })
         .flatten()
         .collect();
+    // The benchmark's index (the portfolio panel's "지수 대비", DESK-1018 §3.3).
+    let kr_bench = benchmark_of(index, "KR").and_then(|b| b.kis_index_code.clone());
+    codes.extend(kr_bench.iter().cloned());
     codes.sort();
     codes.dedup();
     let instruments: Vec<SweepInstrument> = kr
@@ -131,9 +141,12 @@ pub fn sweep_demand(index: &AtlasIndex, now_ns: i64) -> SweepDemandDocument {
             market: MarketId::Kr,
             cadence_s: KR_CADENCE_S,
             basis: format!(
-                "국장 지도 전 종목 {} · KIS 업종지수 {}",
+                "국장 지도 전 종목 {} · KIS 업종지수 {}{}",
                 instruments.len(),
-                codes.len()
+                codes.len(),
+                kr_bench
+                    .as_deref()
+                    .map_or_else(String::new, |c| format!("(기준 지수 {c} 포함)"))
             ),
             indices: codes,
             instruments,
@@ -193,16 +206,26 @@ pub fn sweep_demand(index: &AtlasIndex, now_ns: i64) -> SweepDemandDocument {
             venue: Some(SPDR_VENUE.to_string()),
         });
     }
+    // The benchmark (the portfolio panel's "지수 대비"), on the registry's KIS exchange.
+    let us_bench = benchmark_of(index, "US")
+        .filter(|b| !instruments.iter().any(|i| i.symbol == b.instrument_id));
+    if let Some(b) = us_bench {
+        instruments.push(SweepInstrument {
+            symbol: b.instrument_id.clone(),
+            venue: b.kis_excd.clone(),
+        });
+    }
     if !chosen.is_empty() || !funds.is_empty() {
         markets.push(SweepMarket {
             market: MarketId::Us,
             cadence_s: US_CADENCE_S,
             indices: Vec::new(),
             basis: format!(
-                "시총 상위 {} 기준(분야마다 최소 {}) · SPDR 섹터 ETF {}",
+                "시총 상위 {} 기준(분야마다 최소 {}) · SPDR 섹터 ETF {}{}",
                 chosen.len(),
                 US_FIELD_FLOOR,
-                funds.len()
+                funds.len(),
+                us_bench.map_or_else(String::new, |b| format!(" · 기준 종목 {}", b.instrument_id))
             ),
             instruments,
         });
@@ -243,7 +266,8 @@ pub struct SweepSnapshot {
 }
 
 impl SweepSnapshot {
-    fn rows(&self, market: &str) -> &MarketRows {
+    /// `market`'s rows (`KR`, else `US`).
+    pub fn rows(&self, market: &str) -> &MarketRows {
         if market == "US" { &self.us } else { &self.kr }
     }
 }
@@ -263,6 +287,17 @@ pub fn generation(state_dir: &Path) -> i64 {
 
 /// Reads the store below `state_dir`.
 pub fn read_snapshot(state_dir: &Path) -> SweepSnapshot {
+    read_store(state_dir, &[MarketId::Kr, MarketId::Us], 0)
+}
+
+/// Reads `market`'s rows of the store below `state_dir`, its index minutes from `since_ns` on
+/// (the portfolio panel: one market, the day's sessions — [`read_snapshot`] reads both markets
+/// from the start); the other market's rows stay empty.
+pub fn read_for(state_dir: &Path, market: MarketId, since_ns: i64) -> SweepSnapshot {
+    read_store(state_dir, &[market], since_ns)
+}
+
+fn read_store(state_dir: &Path, markets: &[MarketId], since_ns: i64) -> SweepSnapshot {
     let path = state_dir.join(SWEEP_STORE_FILE);
     let mtime = std::fs::metadata(&path)
         .and_then(|m| m.modified())
@@ -302,7 +337,9 @@ pub fn read_snapshot(state_dir: &Path) -> SweepSnapshot {
             .into_iter()
             .map(|s| (s.quote.code.clone(), s))
             .collect();
-        let minutes = reader.indices(market, 0).map_err(|e| e.to_string())?;
+        let minutes = reader
+            .indices(market, since_ns)
+            .map_err(|e| e.to_string())?;
         // The latest day's minutes only (the day of the newest minute, KST for KR).
         let day = |ns: i64| {
             stock_data::calendar::session::local_datetime(
@@ -341,8 +378,16 @@ pub fn read_snapshot(state_dir: &Path) -> SweepSnapshot {
     let outcome = (|| -> Result<SweepSnapshot, String> {
         Ok(SweepSnapshot {
             generation: reader.generation().map_err(|e| e.to_string())?,
-            kr: read_market(MarketId::Kr)?,
-            us: read_market(MarketId::Us)?,
+            kr: if markets.contains(&MarketId::Kr) {
+                read_market(MarketId::Kr)?
+            } else {
+                MarketRows::default()
+            },
+            us: if markets.contains(&MarketId::Us) {
+                read_market(MarketId::Us)?
+            } else {
+                MarketRows::default()
+            },
             file: Some(file(SourceStatus::Ok, None)),
             blank: None,
         })
@@ -355,6 +400,156 @@ pub fn read_snapshot(state_dir: &Path) -> SweepSnapshot {
             ..SweepSnapshot::default()
         }
     })
+}
+
+// ── one value for another reader (the portfolio panel, DESK-1018 §3.3) ─────────
+
+/// The benchmark registry's row of `market` the atlas tree read (`None` = no registry or no row
+/// for the market: the tree's `benchmark.blank_reason` says which).
+pub fn benchmark_of<'a>(index: &'a AtlasIndex, market: &str) -> Option<&'a Benchmark> {
+    index.tree.market(market)?.benchmark_entry.as_ref()
+}
+
+/// The SPDR sector fund the taxonomy pairs with declared sector `sector` (`fund_sectors`) — the
+/// US sector's intraday source ([`RULE_US_SECTOR`]).
+pub fn sector_fund(taxonomy: &Taxonomy, sector: usize) -> Option<String> {
+    taxonomy
+        .fund_sectors
+        .iter()
+        .find(|(k, v)| **v == sector && is_us_fund(k))
+        .map(|(k, _)| k.clone())
+}
+
+/// One swept change rate as KIS stated it (against KIS's previous close) and when its answer
+/// arrived.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reading {
+    /// KIS change rate, bp.
+    pub change_bp: i64,
+    /// When the answer arrived, Unix ns.
+    pub received_ns: i64,
+}
+
+fn missing_list(missing: &[String]) -> String {
+    if missing.is_empty() {
+        "빠진 칸 기록 없음".to_string()
+    } else {
+        format!("빠진 칸: {}", missing.join(","))
+    }
+}
+
+/// The newest minute of KR industry index `code` — the reading [`RULE_KR_FIELD`] combines — or
+/// why there is none.
+pub fn index_reading(rows: &MarketRows, code: &str) -> Result<Reading, Value> {
+    let Some(row) = rows.index_latest.get(code) else {
+        return Err(blank::not_ready(
+            format!(
+                "스윕 저장소에 업종지수 {code} 의 행이 없음 — 수요에 든 뒤 첫 업종지수 주기 전이거나 KIS 가 답하지 않음"
+            ),
+            None,
+            None,
+            "",
+        ));
+    };
+    row.change_bp
+        .map(|change_bp| Reading {
+            change_bp,
+            received_ns: row.received_ns,
+        })
+        .ok_or_else(|| {
+            blank::unjudgeable(
+                format!(
+                    "KIS 업종지수 {code} 응답에 전일 대비율 칸이 없거나 숫자가 아님({})",
+                    missing_list(&row.missing)
+                ),
+                "KIS 업종지수 스윕(FHPUP02100000)",
+                "칸 없음",
+            )
+        })
+}
+
+/// The stock-tier row of `symbol` (an instrument or a fund) in `market`, or why there is none.
+pub fn stock_reading(rows: &MarketRows, market: &str, symbol: &str) -> Result<Reading, Value> {
+    let tr = if market == "US" {
+        "HHDFS00000300"
+    } else {
+        "FHKST11300006"
+    };
+    let Some(row) = rows.stocks.get(symbol) else {
+        return Err(blank::not_ready(
+            format!(
+                "스윕 저장소에 {symbol} 의 종목 행이 없음 — 수요에 든 뒤 첫 종목 주기 전이거나 KIS 가 답하지 않음"
+            ),
+            None,
+            None,
+            "",
+        ));
+    };
+    row.quote
+        .change_bp
+        .map(|change_bp| Reading {
+            change_bp,
+            received_ns: row.received_ns,
+        })
+        .ok_or_else(|| {
+            blank::unjudgeable(
+                format!(
+                    "KIS 시세 응답({tr})에 {symbol} 의 전일 대비율 칸이 없거나 숫자가 아님({})",
+                    missing_list(&row.quote.missing)
+                ),
+                "종목 스윕",
+                "칸 없음",
+            )
+        })
+}
+
+/// `market`'s sweep cycle, ns.
+pub fn cycle_ns(market: &str) -> i64 {
+    i64::from(if market == "US" {
+        US_CADENCE_S
+    } else {
+        KR_CADENCE_S
+    }) * 1_000_000_000
+}
+
+/// Whether `session_state` (`ui.market_session.v1`) is the regular session — when the sweep runs.
+pub fn in_session(session_state: Option<&str>) -> bool {
+    matches!(session_state, Some("REGULAR" | "CLOSE_AUCTION"))
+}
+
+/// `market`'s status in `snap` (module doc "Status") and why it is not `LIVE`.
+pub fn status(
+    snap: &SweepSnapshot,
+    market: &str,
+    session_state: Option<&str>,
+    now_ns: i64,
+) -> (&'static str, Option<String>) {
+    let rows = snap.rows(market);
+    let stock_finished = rows.stock_cycle.as_ref().map(|c| c.finished_ns);
+    let has_rows = !rows.stocks.is_empty() || !rows.index_latest.is_empty();
+    if let Some(why) = &snap.blank {
+        ("NOT_READY", Some(why.clone()))
+    } else if !has_rows {
+        (
+            "NOT_READY",
+            Some("스윕 행 없음 — 정규장에서 첫 주기가 돌면 채워짐".to_string()),
+        )
+    } else if !in_session(session_state) {
+        (
+            "CLOSED",
+            Some(format!(
+                "정규장 밖({}) — 값은 마지막 정규장 스윕의 것",
+                session_state.unwrap_or("세션 상태 입력 없음")
+            )),
+        )
+    } else if stock_finished.is_none_or(|f| now_ns - f > STALE_CYCLES * cycle_ns(market)) {
+        (
+            "STALE",
+            Some(format!("마지막 종목 주기가 {STALE_CYCLES}주기보다 오래됨")),
+        )
+    } else {
+        ("LIVE", None)
+    }
 }
 
 // ── the model ────────────────────────────────────────────────────────────────
@@ -472,37 +667,9 @@ pub fn model(
     let tree = &index.tree;
     let graph = graph(index, market);
     let rows = snap.rows(market);
-    let cadence_ns = i64::from(if market == "US" {
-        US_CADENCE_S
-    } else {
-        KR_CADENCE_S
-    }) * 1_000_000_000;
-    let in_session = matches!(session_state, Some("REGULAR" | "CLOSE_AUCTION"));
+    let cadence_ns = cycle_ns(market);
     let stock_finished = rows.stock_cycle.as_ref().map(|c| c.finished_ns);
-    let has_rows = !rows.stocks.is_empty() || !rows.index_latest.is_empty();
-    let (status, blank) = if let Some(why) = &snap.blank {
-        ("NOT_READY", Some(why.clone()))
-    } else if !has_rows {
-        (
-            "NOT_READY",
-            Some("스윕 행 없음 — 정규장에서 첫 주기가 돌면 채워짐".to_string()),
-        )
-    } else if !in_session {
-        (
-            "CLOSED",
-            Some(format!(
-                "정규장 밖({}) — 값은 마지막 정규장 스윕의 것",
-                session_state.unwrap_or("세션 상태 입력 없음")
-            )),
-        )
-    } else if stock_finished.is_none_or(|f| now_ns - f > STALE_CYCLES * cadence_ns) {
-        (
-            "STALE",
-            Some(format!("마지막 종목 주기가 {STALE_CYCLES}주기보다 오래됨")),
-        )
-    } else {
-        ("LIVE", None)
-    };
+    let (status, blank) = status(snap, market, session_state, now_ns);
 
     // Fields of this market.
     let mut field_change: HashMap<usize, (f64, f64)> = HashMap::new(); // field -> (change_bp, covered weight share 0..1)
@@ -706,11 +873,7 @@ pub fn model(
                 continue;
             }
             let (change, coverage, source, sector_blank) = if market == "US" {
-                let fund = taxonomy
-                    .fund_sectors
-                    .iter()
-                    .find(|(k, v)| **v == s && is_us_fund(k))
-                    .map(|(k, _)| k.clone());
+                let fund = sector_fund(taxonomy, s);
                 let change = fund
                     .as_ref()
                     .and_then(|k| rows.stocks.get(k))
@@ -1005,6 +1168,63 @@ mod tests {
         assert!((mean - 50.0).abs() < 1e-9);
         assert!((w - 4.0).abs() < 1e-9);
         assert!((pct(123.456) - 1.23).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_reading_is_the_kis_rate_or_why_there_is_none() {
+        let mut rows = MarketRows::default();
+        assert_eq!(
+            index_reading(&rows, "0001").unwrap_err()["code"],
+            "NOT_READY"
+        );
+        let mut minute = StoredIndex {
+            code: "0001".into(),
+            minute_ns: 60,
+            received_ns: 61,
+            value: Some(270_000),
+            change_bp: Some(85),
+            adv: None,
+            dec: None,
+            unch: None,
+            limit_up: None,
+            limit_down: None,
+            missing: Vec::new(),
+        };
+        rows.index_latest.insert("0001".into(), minute.clone());
+        assert_eq!(
+            index_reading(&rows, "0001"),
+            Ok(Reading {
+                change_bp: 85,
+                received_ns: 61
+            })
+        );
+        minute.change_bp = None;
+        minute.missing = vec!["bstp_nmix_prdy_ctrt".into()];
+        rows.index_latest.insert("0001".into(), minute);
+        let why = index_reading(&rows, "0001").unwrap_err();
+        assert_eq!(why["code"], "UNJUDGEABLE");
+        assert!(
+            why["text"]
+                .as_str()
+                .unwrap()
+                .contains("bstp_nmix_prdy_ctrt")
+        );
+        assert_eq!(
+            stock_reading(&rows, "US", "SPY").unwrap_err()["code"],
+            "NOT_READY"
+        );
+    }
+
+    #[test]
+    fn the_status_follows_the_session_and_the_last_cycle() {
+        let snap = SweepSnapshot {
+            blank: Some("없음".into()),
+            ..SweepSnapshot::default()
+        };
+        assert_eq!(status(&snap, "KR", Some("REGULAR"), 0).0, "NOT_READY");
+        assert!(in_session(Some("CLOSE_AUCTION")));
+        assert!(!in_session(Some("AFTER_HOURS")));
+        assert_eq!(cycle_ns("US"), 90_000_000_000);
     }
 
     #[test]

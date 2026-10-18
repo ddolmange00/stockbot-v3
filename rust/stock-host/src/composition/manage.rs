@@ -1640,10 +1640,10 @@ pub struct AccountGates {
     /// disclosure gate (`disclosure::entry_gate`) blocked or unknown. Read by
     /// a planned add only.
     pub add_blocks: BTreeMap<String, String>,
-    /// FLOW-1018 §1-5 rule 4 (G2 audit MED 6): each frozen lot's freezing filing, by position
-    /// (the runner's `lot_freezes`) — the absorption add's warn-freeze exception holds only for
-    /// that filing's own add.
-    pub freeze_filings: BTreeMap<String, String>,
+    /// FLOW-1018 §1-5 rule 4 (G2 audit MED 6, lead 10-18): each frozen lot's freezing filings,
+    /// every one, by position (the runner's `lot_freezes`) — the absorption add's warn-freeze
+    /// exception holds only when they are all its own filing ([`freeze_exempts`]).
+    pub freeze_filings: BTreeMap<String, Vec<String>>,
     /// Free cash at the account's money scale (`CapitalView::cash_available`)
     /// a planned add reserves against, as read once for the tick; every buy a
     /// call of the same decision instant reserved is deducted before the next
@@ -6909,6 +6909,14 @@ fn note_guard_covers(work: &mut Work<'_>, lot: &mut ManagedLot) {
         }),
         intent_id: None,
     });
+}
+
+/// FLOW-1018 §1-5 rule 4 (G2 audit MED 6, lead 10-18): the warn freeze's one exception — the
+/// absorption add of `filing` on a lot whose freezing filings are `freezing` (`None` = no filing
+/// freezes it) is spared only when every one of them is `filing` itself: a 유증 the lot trimmed
+/// on and a later 감자 that freezes it too hold the 유증's add.
+fn freeze_exempts(filing: &str, freezing: Option<&[String]>) -> bool {
+    freezing.is_none_or(|filings| filings.iter().all(|frozen| frozen == filing))
 }
 
 /// FLOW-1018 §1-5 rule 4: a filing's trim as the lot keeps it — its sell's intent (the reducer's
@@ -13438,6 +13446,19 @@ fn withdrawable(lot: &ManagedLot) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FLOW-1018 §1-5 rule 4 (lead 10-18): the absorption add of a 유증 A the lot trimmed on is
+    /// spared the warn freeze while A alone freezes the lot (or nothing does) — and held once a 감자
+    /// B freezes it too, or when only another filing freezes it.
+    #[test]
+    fn an_absorption_add_is_spared_the_freeze_only_by_its_own_filing() {
+        let filings = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+        assert!(freeze_exempts("A", None));
+        assert!(freeze_exempts("A", Some(&filings(&["A"]))));
+        assert!(!freeze_exempts("A", Some(&filings(&["B", "A"]))));
+        assert!(!freeze_exempts("A", Some(&filings(&["A", "B"]))));
+        assert!(!freeze_exempts("A", Some(&filings(&["B"]))));
+    }
 
     /// FLOW-1018 §1-8: a held lot's setup signals from the view's judged `STRUCTURE.SETUPS` — the
     /// pairs named with their lines and whether they fired; a support pair (C* · D*) over the

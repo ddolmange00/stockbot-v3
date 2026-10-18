@@ -170,17 +170,97 @@
           "row_version": 1,
           "scenario_id": "scn-S04",
           "scenario_revision": 3,
-          "scenario_revision_now": null,
-          "scenario_revision_now_basis": null,
-          "scenario_revision_now_basis_blank_reason": {
-            "ref": "r1"
-          },
-          "scenario_revision_now_blank_reason": {
-            "ref": "r1"
-          },
+          "scenario_revision_now": 3,
+          "scenario_revision_now_basis": "ENTRY_PIN",
           "sidecar": {
+            "atr_at_entry": null,
+            "atr_at_entry_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너가 진입 때 일봉 ATR 을 얼리지 않음"
+            },
+            "backoff": null,
+            "backoff_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "보호 재발행 대기(backoff) 중 아님"
+            },
+            "book": "SHADOW",
+            "breach_facts": [],
+            "buys": {},
+            "candidate_id": "005930:S04@1.0.0:base-1:DAYS:1",
+            "closed": false,
+            "contradicted": false,
+            "deferred": [],
+            "entry": {
+              "candidate_item": {
+                "id": "i-kr-1-CANDIDATE_TRANSITION",
+                "kind": "CANDIDATE_TRANSITION",
+                "numeric": [],
+                "ordering": {
+                  "engine_delivery_seq": 1,
+                  "priority_class": 0,
+                  "source_seq": 1,
+                  "stable_id": "evt-0001"
+                },
+                "semantic_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              },
+              "filled": true,
+              "intent_id": "i-kr-1",
+              "root_facts": [
+                "fact-i-kr-1"
+              ],
+              "scenario_item": {
+                "id": "i-kr-1-SCENARIO_REVISION",
+                "kind": "SCENARIO_REVISION",
+                "numeric": [],
+                "ordering": {
+                  "engine_delivery_seq": 2,
+                  "priority_class": 0,
+                  "source_seq": 2,
+                  "stable_id": "evt-0002"
+                },
+                "semantic_fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+              },
+              "scenario_link": "i-kr-1-scenario"
+            },
+            "entry_date": "2023-11-14",
+            "entry_structure_lo": null,
+            "entry_structure_lo_blank_reason": {
+              "ref": "r1"
+            },
+            "exits": {},
+            "first_fill_ns": 1700000000000000000,
+            "high_water": null,
+            "high_water_blank_reason": {
+              "code": "NOT_READY",
+              "text": "진입 체결 뒤 읽은 봉 없음 — 고점 기록 전"
+            },
+            "last_bar_end_ns": null,
+            "last_bar_end_ns_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "체결 뒤 관리가 판정한 봉 없음"
+            },
+            "last_hold": null,
+            "last_hold_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "지금 걸린 보류 없음 — 보류가 끝나면 기록을 지움"
+            },
+            "last_mutation_link": null,
+            "last_mutation_link_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "로트에 체결을 적용한 변경 기록(PositionMutation 링크) 없음"
+            },
+            "last_session": "2023-11-14",
+            "ledger_behind": false,
+            "market": "KR",
+            "protect_commands": {},
+            "reconcile_stuck": false,
             "sessions_seen": 1,
-            "stage": 0
+            "stage": "INITIAL_RISK",
+            "target_at_entry": null,
+            "target_at_entry_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너가 진입 때 목표가를 얼리지 않음 — 목표 없는 시나리오"
+            }
           },
           "sleeve": "SWING",
           "stop": "262000",
@@ -193,10 +273,8 @@
           },
           "tp_lines": null,
           "tp_lines_blank_reason": {
-            "code": "UNJUDGEABLE",
-            "input": "runtime.sqlite position_state sidecar_json",
-            "quality": "형식 오류",
-            "text": "러너 관리 기록(sidecar)을 ManageMemory 로 읽지 못함 — TP 선을 읽지 못함: SIDECAR_UNREADABLE: invalid type: integer `0`, expected string or map"
+            "code": "NOT_APPLICABLE",
+            "text": "TP1 · TP2 선 그리기 전 — 체결 뒤 첫 판정 봉 전이거나 플레이북 로트가 아님"
           },
           "updated_at": "2023-11-14T22:13:20.000000Z",
           "valuation": {
@@ -223,14 +301,12 @@
           },
           "x": null,
           "x_blank_reason": {
-            "code": "UNJUDGEABLE",
-            "input": "runtime.sqlite position_state sidecar_json",
-            "quality": "형식 오류",
-            "text": "러너 관리 기록(sidecar)을 ManageMemory 로 읽지 못함 — 구조 무효선 X 를 읽지 못함: SIDECAR_UNREADABLE: invalid type: integer `0`, expected string or map"
+            "ref": "r1"
           },
           "zone": null,
           "zone_blank_reason": {
-            "ref": "r1"
+            "code": "NOT_APPLICABLE",
+            "text": "진입 X·H 가 없는 로트 — 존 기계는 X 와 H 가 있어야 기록을 시작"
           }
         }
       ],
@@ -580,10 +656,8 @@
     "name_blank_reason": null,
     "reason_dict": {
       "r1": {
-        "code": "ERROR",
-        "message": "SIDECAR_UNREADABLE: invalid type: integer `0`, expected string or map",
-        "source": "runtime.sqlite position_state sidecar_json",
-        "text": "러너 관리 기록(sidecar)을 ManageMemory 로 읽지 못함 — 현재 시나리오 개정과 존 기계를 읽지 못함"
+        "code": "NOT_APPLICABLE",
+        "text": "이 로트는 진입 때 구조 무효선 X 를 얼리지 않음"
       },
       "r2": {
         "code": "NOT_APPLICABLE",

@@ -204,17 +204,17 @@
         "level": "INSTRUMENT",
         "markets": [
           {
-            "blank_reason": "공시 원문에서 공급 관계를 뽑는 생산자가 없음",
+            "blank_reason": "원천은 있음 — 레이크에 relations source=dart_business_table 행 없음",
             "market": "KR",
-            "status": "NO_PRODUCER"
+            "status": "NOT_READY"
           },
           {
-            "blank_reason": "공시 원문에서 공급 관계를 뽑는 생산자가 없음 — 레이크에 relations source=sampoq_sc 파티션 없음",
+            "blank_reason": "원천은 있음 — 레이크에 relations source=sampoq_sc · source=sec_xbrl_concentration 행 없음",
             "market": "US",
-            "status": "NO_PRODUCER"
+            "status": "NOT_READY"
           }
         ],
-        "source": "DART 사업보고서·SEC 10-K 원문의 거래 상대 추출 — 지금은 미장만: Sampoq 공급망 데이터셋(10-K 의 제3자 언어모델 추출 · DEGRADED · 표시 전용)"
+        "source": "국장 = DART 사업보고서 매입처 표(공시 원문, relations source=dart_business_table) · 미장 = 10-K XBRL 집중 공시(sec_xbrl_concentration) + Sampoq 공급망 데이터셋(10-K 의 제3자 언어모델 추출 · DEGRADED) — 표시 전용"
       },
       {
         "basis": "공시가 밝힌 고객 관계(a = 파는 쪽, b = 사는 쪽, disclosed_by = 밝힌 쪽)",
@@ -223,36 +223,36 @@
         "level": "INSTRUMENT",
         "markets": [
           {
-            "blank_reason": "공시 원문에서 주요 고객을 뽑는 생산자가 없음",
+            "blank_reason": "원천은 있음 — 레이크에 relations source=dart_business_table 행 없음",
             "market": "KR",
-            "status": "NO_PRODUCER"
+            "status": "NOT_READY"
           },
           {
-            "blank_reason": "공시 원문에서 주요 고객을 뽑는 생산자가 없음 — 레이크에 relations source=sampoq_sc 파티션 없음",
+            "blank_reason": "원천은 있음 — 레이크에 relations source=sampoq_sc · source=sec_xbrl_concentration 행 없음",
             "market": "US",
-            "status": "NO_PRODUCER"
+            "status": "NOT_READY"
           }
         ],
-        "source": "DART 사업보고서 주요 매출처·SEC 10-K major customers — 지금은 미장만: Sampoq 공급망 데이터셋(10-K 의 제3자 언어모델 추출 · DEGRADED · 표시 전용)"
+        "source": "국장 = DART 사업보고서 매출처 표(공시 원문, dart_business_table) · 미장 = 10-K XBRL 고객 집중 공시(sec_xbrl_concentration) + Sampoq(제3자 언어모델 추출 · DEGRADED) — 이름 없는 고객(Customer A 등)은 선 없음, 표시 전용"
       },
       {
-        "basis": "선언된 테마 소속",
+        "basis": "그 테마 ETF 들이 담은 종목 — 비중 = 담은 ETF 들에서의 비중 평균(담지 않은 ETF 는 0 이 아님)",
         "kind": "THEME",
         "label": "같은 테마",
         "level": "INSTRUMENT",
         "markets": [
           {
-            "blank_reason": "테마 분류 생산자가 없음",
+            "blank_reason": "선언된 테마 ETF 의 보유를 아직 하나도 읽지 못함 — theme_receipts 참고",
             "market": "KR",
-            "status": "NO_PRODUCER"
+            "status": "NOT_READY"
           },
           {
-            "blank_reason": "테마 분류 생산자가 없음",
+            "blank_reason": "선언된 테마 ETF 의 보유를 아직 하나도 읽지 못함 — theme_receipts 참고",
             "market": "US",
-            "status": "NO_PRODUCER"
+            "status": "NOT_READY"
           }
         ],
-        "source": "테마 분류 생산자"
+        "source": "테마 ETF 의 실제 보유(config/theme_etfs.v1.json — 국장 kr_etf_holdings.v1 KIS 구성종목 · 미장 N-PORT 보고, 분기 끝 + 약 60일)"
       }
     ],
     "edges": [
@@ -316,7 +316,7 @@
         "id": "US:Technology|Semiconductors",
         "leaders": 1,
         "mcap_sum": 4200000,
-        "name": "Semiconductors",
+        "name": "반도체",
         "r": 89,
         "rs": [
           {
@@ -367,7 +367,7 @@
         "id": "US:Technology|Computer Manufacturing",
         "leaders": 1,
         "mcap_sum": 3400000,
-        "name": "Computer Manufacturing",
+        "name": "컴퓨터 제조",
         "r": 83,
         "rs": [
           {
@@ -418,7 +418,7 @@
         "id": "US:Technology|Computer Software: Prepackaged Software",
         "leaders": 1,
         "mcap_sum": 3100000,
-        "name": "Computer Software: Prepackaged Software",
+        "name": "소프트웨어 — 패키지 소프트웨어",
         "r": 81,
         "rs": [
           {
@@ -469,7 +469,7 @@
         "id": "US:Finance|Major Banks",
         "leaders": 2,
         "mcap_sum": 730000,
-        "name": "Major Banks",
+        "name": "대형 은행",
         "r": 78,
         "rs": [
           {
@@ -593,7 +593,7 @@
       }
     ],
     "logos": {
-      "blank_reason": "로고 저장소 없음(data/state/instrument_logos.sqlite — instrument_logos 작업이 만듦) — 이니셜로 표시",
+      "blank_reason": "로고 저장소 없음(data/state/instrument_logos.sqlite — 수집 작업은 2026-10-18 폐지(약관 미확인) · 남은 파일만 읽음) — 이니셜로 표시",
       "count": 0,
       "fallback": "로고가 없으면 이름 첫 글자(표시만)",
       "status": "MISSING"
@@ -820,7 +820,7 @@
     "rules": {
       "color": "상대강도 차(%p) — 종목 vs 섹터(기본) · vs 분야, 고른 창(5·20·60세션), 서버 값 그대로(행은 소수 첫째 자리)",
       "desk": "데스크 관측 — lake 저장 종가 그대로 · 분류표의 섹터·분야로 데스크가 계산하고 러너는 읽지 않음. 러너 등급(§3-3)이 읽는 섹터 상대강도는 러너 섹터 단면",
-      "edges": "선 = 선언·생산자가 준 관계만(국장↔미장 대응 분야 · 동일 발행사 · 연계 자산 · 미장 공급·고객 = 제3자 언어모델 추출, 표시 전용). 선의 굵기·거리는 세기가 아님",
+      "edges": "선 = 선언·생산자가 준 관계만(국장↔미장 대응 분야 · 동일 발행사 · 연계 자산 · 공급·고객 = 국장 사업보고서 표 · 미장 10-K XBRL·제3자 추출, 표시 전용). 선의 굵기·거리는 세기가 아님",
       "layout": "그림 좌표(값 아님) — 종목은 분야 원 안에 시총 큰 순 원 채우기, 분야는 섹터·시장 묶음 안에 같은 방식. 좌표 ×100 정수, 종목은 분야 중심 기준 · 분야는 묶음 중심 기준",
       "leaders": "분야 안 시총 큰 순(시총 없음은 뒤, 같으면 코드) — 선두 = 시총이 있는 앞의 3, 그 아래 = 선두 다음 순서 그대로. 크기 순 나열이지 순위·점수가 아님",
       "mark": "marks = row_windows 순서(5·20·60세션) — 1 = 선도(섹터 안 상위 10%), −1 = 후행(하위 10%), 0 = 어느 쪽도 아님, 모두 0이면 null. 자르기는 섹터 커널과 같은 max(1, round(of × 0.1)), 수익률이 있는 구성 종목 10개 이상일 때만",
@@ -828,6 +828,7 @@
       "runner": "러너 섹터 단면 — 러너 등급(§3-3)이 읽는 그대로(수정주가 21세션 · 섹터는 국장 KIS 섹터 스냅샷, 미장 나스닥 스크리너) · 기준 세션과 계산 시각이 그 값의 시점",
       "size": "원 넓이 ∝ 시총(반지름 ∝ √시총) — 시장마다 따로 척도(국장 억원 · 미장 백만 달러는 비교하지 않음), 시총 없음 = 작은 고정 원",
       "standing": "섹터(이 시장 부분) 안에서 그 창 수익률 큰 순 자리 — 같으면 코드 순, of = 수익률이 있는 구성 종목 수, 백분위 = (of − 자리) ÷ (of − 1) × 100(정수). 값의 순서이지 점수가 아님",
+      "themes": "테마 = 선언 테마 ETF 들의 실제 보유(themes[].members = [종목, 비중 bp, 담은 ETF 수]) — 비중은 담은 ETF 들에서의 평균, 테마는 선이 아니라 소속으로 싣는다",
       "weight": "share_of_parent_bp = 부모 안 비중(만분율, 정수) — 종목은 분야 안 · 분야는 섹터(이 시장 부분) 안 · 섹터는 시장 안. 분모 = 시총을 아는 구성원 합, 합 10,000 을 맞추는 최대 잔여 반올림(같은 잔여면 앞 순서). 시총 없음 = null(0 아님) + share_blank_reason, 분모에서 뺌 · share_coverage = {known: 시총을 아는 구성원, count: 구성원}. 분야·섹터의 시총 = 시총을 아는 구성 종목 합(시총 없는 종목은 빠짐 — 그 분야 share_coverage 로 보인다). 현재 시총 원천 기준(과거 시점 아님). w_field_bp = 종목 share_of_parent_bp 의 별칭 · w_sector_bp = 섹터(이 시장 부분) 안 같은 규칙(데스크가 옮겨 갈 때까지 남김)",
       "why": "why = row_windows 순서(5·20·60세션) 값이 없는 사유의 reasons 번호(없으면 null), 모두 있으면 null",
       "windows": "창이 걸린 열은 <열>_<창> 이름으로 창마다 한 칸 — 읽는 쪽은 위치가 아니라 이름·row_windows 의 창 값으로 찾는다"
@@ -1049,6 +1050,495 @@
     },
     "status": "READY",
     "taxonomy_review": "PROPOSED",
+    "theme_receipts": {
+      "blank_reason": null,
+      "counts": {
+        "NOT_IN_MASTER": 27
+      },
+      "not_read": [
+        {
+          "detail": "미장 심볼 마스터에 이 시각의 티커 행 없음",
+          "fund": "SMH",
+          "status": "NOT_IN_MASTER",
+          "theme": "SEMICONDUCTOR"
+        },
+        {
+          "detail": "미장 심볼 마스터에 이 시각의 티커 행 없음",
+          "fund": "SOXX",
+          "status": "NOT_IN_MASTER",
+          "theme": "SEMICONDUCTOR"
+        },
+        {
+          "detail": "미장 심볼 마스터에 이 시각의 티커 행 없음",
+          "fund": "LIT",
+          "status": "NOT_IN_MASTER",
+          "theme": "BATTERY"
+        },
+        {
+          "detail": "미장 심볼 마스터에 이 시각의 티커 행 없음",
+          "fund": "BATT",
+          "status": "NOT_IN_MASTER",
+          "theme": "BATTERY"
+        },
+        {
+          "detail": "미장 심볼 마스터에 이 시각의 티커 행 없음",
+          "fund": "IGV",
+          "status": "NOT_IN_MASTER",
+          "theme": "AI_SOFTWARE"
+        },
+        {
+          "detail": "미장 심볼 마스터에 이 시각의 티커 행 없음",
+          "fund": "AIQ",
+          "status": "NOT_IN_MASTER",
+          "theme": "AI_SOFTWARE"
+        },
+        {
+          "detail": "미장 심볼 마스터에 이 시각의 티커 행 없음",
+          "fund": "SKYY",
+          "status": "NOT_IN_MASTER",
+          "theme": "AI_SOFTWARE"
+        },
+        {
+          "detail": "미장 심볼 마스터에 이 시각의 티커 행 없음",
+          "fund": "GRID",
+          "status": "NOT_IN_MASTER",
+          "theme": "POWER_EQUIPMENT"
+        },
+        {
+          "detail": "미장 심볼 마스터에 이 시각의 티커 행 없음",
+          "fund": "XBI",
+          "status": "NOT_IN_MASTER",
+          "theme": "BIO"
+        },
+        {
+          "detail": "미장 심볼 마스터에 이 시각의 티커 행 없음",
+          "fund": "IBB",
+          "status": "NOT_IN_MASTER",
+          "theme": "BIO"
+        },
+        {
+          "detail": "미장 심볼 마스터에 이 시각의 티커 행 없음",
+          "fund": "ITA",
+          "status": "NOT_IN_MASTER",
+          "theme": "DEFENSE"
+        },
+        {
+          "detail": "미장 심볼 마스터에 이 시각의 티커 행 없음",
+          "fund": "XAR",
+          "status": "NOT_IN_MASTER",
+          "theme": "DEFENSE"
+        },
+        {
+          "detail": "미장 심볼 마스터에 이 시각의 티커 행 없음",
+          "fund": "UFO",
+          "status": "NOT_IN_MASTER",
+          "theme": "SPACE"
+        },
+        {
+          "detail": "미장 심볼 마스터에 이 시각의 티커 행 없음",
+          "fund": "ARKX",
+          "status": "NOT_IN_MASTER",
+          "theme": "SPACE"
+        },
+        {
+          "detail": "미장 심볼 마스터에 이 시각의 티커 행 없음",
+          "fund": "URA",
+          "status": "NOT_IN_MASTER",
+          "theme": "NUCLEAR"
+        },
+        {
+          "detail": "미장 심볼 마스터에 이 시각의 티커 행 없음",
+          "fund": "NLR",
+          "status": "NOT_IN_MASTER",
+          "theme": "NUCLEAR"
+        },
+        {
+          "detail": "미장 심볼 마스터에 이 시각의 티커 행 없음",
+          "fund": "BOTZ",
+          "status": "NOT_IN_MASTER",
+          "theme": "ROBOTICS"
+        },
+        {
+          "detail": "미장 심볼 마스터에 이 시각의 티커 행 없음",
+          "fund": "ROBO",
+          "status": "NOT_IN_MASTER",
+          "theme": "ROBOTICS"
+        },
+        {
+          "detail": "미장 심볼 마스터에 이 시각의 티커 행 없음",
+          "fund": "HERO",
+          "status": "NOT_IN_MASTER",
+          "theme": "GAMES"
+        },
+        {
+          "detail": "미장 심볼 마스터에 이 시각의 티커 행 없음",
+          "fund": "ESPO",
+          "status": "NOT_IN_MASTER",
+          "theme": "GAMES"
+        },
+        {
+          "detail": "미장 심볼 마스터에 이 시각의 티커 행 없음",
+          "fund": "DRIV",
+          "status": "NOT_IN_MASTER",
+          "theme": "MOBILITY"
+        },
+        {
+          "detail": "미장 심볼 마스터에 이 시각의 티커 행 없음",
+          "fund": "IDRV",
+          "status": "NOT_IN_MASTER",
+          "theme": "MOBILITY"
+        },
+        {
+          "detail": "미장 심볼 마스터에 이 시각의 티커 행 없음",
+          "fund": "HYDR",
+          "status": "NOT_IN_MASTER",
+          "theme": "HYDROGEN"
+        },
+        {
+          "detail": "미장 심볼 마스터에 이 시각의 티커 행 없음",
+          "fund": "FDN",
+          "status": "NOT_IN_MASTER",
+          "theme": "INTERNET"
+        },
+        {
+          "detail": "미장 심볼 마스터에 이 시각의 티커 행 없음",
+          "fund": "CIBR",
+          "status": "NOT_IN_MASTER",
+          "theme": "CYBERSECURITY"
+        },
+        {
+          "detail": "미장 심볼 마스터에 이 시각의 티커 행 없음",
+          "fund": "BUG",
+          "status": "NOT_IN_MASTER",
+          "theme": "CYBERSECURITY"
+        },
+        {
+          "detail": "미장 심볼 마스터에 이 시각의 티커 행 없음",
+          "fund": "IHAK",
+          "status": "NOT_IN_MASTER",
+          "theme": "CYBERSECURITY"
+        }
+      ]
+    },
+    "themes": [
+      {
+        "as_of": null,
+        "as_of_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "테마 ETF 보유(kr_etf_holdings.v1 · relations sec_nport)",
+          "quality": "값 없음",
+          "text": "선언 ETF 를 하나도 읽지 못함 — theme_receipts 참고"
+        },
+        "funds_declared": 2,
+        "funds_read": 0,
+        "id": "SEMICONDUCTOR",
+        "ko": "반도체",
+        "member_columns": [
+          "code",
+          "weight_bp",
+          "etfs"
+        ],
+        "members": []
+      },
+      {
+        "as_of": null,
+        "as_of_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "테마 ETF 보유(kr_etf_holdings.v1 · relations sec_nport)",
+          "quality": "값 없음",
+          "text": "선언 ETF 를 하나도 읽지 못함 — theme_receipts 참고"
+        },
+        "funds_declared": 2,
+        "funds_read": 0,
+        "id": "BATTERY",
+        "ko": "2차전지",
+        "member_columns": [
+          "code",
+          "weight_bp",
+          "etfs"
+        ],
+        "members": []
+      },
+      {
+        "as_of": null,
+        "as_of_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "테마 ETF 보유(kr_etf_holdings.v1 · relations sec_nport)",
+          "quality": "값 없음",
+          "text": "선언 ETF 를 하나도 읽지 못함 — theme_receipts 참고"
+        },
+        "funds_declared": 3,
+        "funds_read": 0,
+        "id": "AI_SOFTWARE",
+        "ko": "AI·소프트웨어",
+        "member_columns": [
+          "code",
+          "weight_bp",
+          "etfs"
+        ],
+        "members": []
+      },
+      {
+        "as_of": null,
+        "as_of_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "테마 ETF 보유(kr_etf_holdings.v1 · relations sec_nport)",
+          "quality": "값 없음",
+          "text": "선언 ETF 를 하나도 읽지 못함 — theme_receipts 참고"
+        },
+        "funds_declared": 1,
+        "funds_read": 0,
+        "id": "POWER_EQUIPMENT",
+        "ko": "전력기기·전력망",
+        "member_columns": [
+          "code",
+          "weight_bp",
+          "etfs"
+        ],
+        "members": []
+      },
+      {
+        "as_of": null,
+        "as_of_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "테마 ETF 보유(kr_etf_holdings.v1 · relations sec_nport)",
+          "quality": "값 없음",
+          "text": "선언 ETF 를 하나도 읽지 못함 — theme_receipts 참고"
+        },
+        "funds_declared": 2,
+        "funds_read": 0,
+        "id": "BIO",
+        "ko": "바이오·헬스케어",
+        "member_columns": [
+          "code",
+          "weight_bp",
+          "etfs"
+        ],
+        "members": []
+      },
+      {
+        "as_of": null,
+        "as_of_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "테마 ETF 보유(kr_etf_holdings.v1 · relations sec_nport)",
+          "quality": "값 없음",
+          "text": "선언 ETF 를 하나도 읽지 못함 — theme_receipts 참고"
+        },
+        "funds_declared": 2,
+        "funds_read": 0,
+        "id": "DEFENSE",
+        "ko": "방산",
+        "member_columns": [
+          "code",
+          "weight_bp",
+          "etfs"
+        ],
+        "members": []
+      },
+      {
+        "as_of": null,
+        "as_of_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "테마 ETF 보유(kr_etf_holdings.v1 · relations sec_nport)",
+          "quality": "값 없음",
+          "text": "선언 ETF 를 하나도 읽지 못함 — theme_receipts 참고"
+        },
+        "funds_declared": 2,
+        "funds_read": 0,
+        "id": "SPACE",
+        "ko": "우주항공",
+        "member_columns": [
+          "code",
+          "weight_bp",
+          "etfs"
+        ],
+        "members": []
+      },
+      {
+        "as_of": null,
+        "as_of_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "테마 ETF 보유(kr_etf_holdings.v1 · relations sec_nport)",
+          "quality": "값 없음",
+          "text": "선언 ETF 를 하나도 읽지 못함 — theme_receipts 참고"
+        },
+        "funds_declared": 2,
+        "funds_read": 0,
+        "id": "NUCLEAR",
+        "ko": "원자력",
+        "member_columns": [
+          "code",
+          "weight_bp",
+          "etfs"
+        ],
+        "members": []
+      },
+      {
+        "as_of": null,
+        "as_of_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 시장에는 이 테마의 선언 ETF 가 없음(config/theme_etfs.v1.json parity)"
+        },
+        "funds_declared": 0,
+        "funds_read": 0,
+        "id": "SHIPBUILDING",
+        "ko": "조선",
+        "member_columns": [
+          "code",
+          "weight_bp",
+          "etfs"
+        ],
+        "members": []
+      },
+      {
+        "as_of": null,
+        "as_of_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "테마 ETF 보유(kr_etf_holdings.v1 · relations sec_nport)",
+          "quality": "값 없음",
+          "text": "선언 ETF 를 하나도 읽지 못함 — theme_receipts 참고"
+        },
+        "funds_declared": 2,
+        "funds_read": 0,
+        "id": "ROBOTICS",
+        "ko": "로봇",
+        "member_columns": [
+          "code",
+          "weight_bp",
+          "etfs"
+        ],
+        "members": []
+      },
+      {
+        "as_of": null,
+        "as_of_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "테마 ETF 보유(kr_etf_holdings.v1 · relations sec_nport)",
+          "quality": "값 없음",
+          "text": "선언 ETF 를 하나도 읽지 못함 — theme_receipts 참고"
+        },
+        "funds_declared": 2,
+        "funds_read": 0,
+        "id": "GAMES",
+        "ko": "게임",
+        "member_columns": [
+          "code",
+          "weight_bp",
+          "etfs"
+        ],
+        "members": []
+      },
+      {
+        "as_of": null,
+        "as_of_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 시장에는 이 테마의 선언 ETF 가 없음(config/theme_etfs.v1.json parity)"
+        },
+        "funds_declared": 0,
+        "funds_read": 0,
+        "id": "CONTENT",
+        "ko": "콘텐츠·엔터",
+        "member_columns": [
+          "code",
+          "weight_bp",
+          "etfs"
+        ],
+        "members": []
+      },
+      {
+        "as_of": null,
+        "as_of_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "테마 ETF 보유(kr_etf_holdings.v1 · relations sec_nport)",
+          "quality": "값 없음",
+          "text": "선언 ETF 를 하나도 읽지 못함 — theme_receipts 참고"
+        },
+        "funds_declared": 2,
+        "funds_read": 0,
+        "id": "MOBILITY",
+        "ko": "자동차·모빌리티",
+        "member_columns": [
+          "code",
+          "weight_bp",
+          "etfs"
+        ],
+        "members": []
+      },
+      {
+        "as_of": null,
+        "as_of_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "테마 ETF 보유(kr_etf_holdings.v1 · relations sec_nport)",
+          "quality": "값 없음",
+          "text": "선언 ETF 를 하나도 읽지 못함 — theme_receipts 참고"
+        },
+        "funds_declared": 1,
+        "funds_read": 0,
+        "id": "HYDROGEN",
+        "ko": "수소",
+        "member_columns": [
+          "code",
+          "weight_bp",
+          "etfs"
+        ],
+        "members": []
+      },
+      {
+        "as_of": null,
+        "as_of_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 시장에는 이 테마의 선언 ETF 가 없음(config/theme_etfs.v1.json parity)"
+        },
+        "funds_declared": 0,
+        "funds_read": 0,
+        "id": "K_BEAUTY",
+        "ko": "K뷰티",
+        "member_columns": [
+          "code",
+          "weight_bp",
+          "etfs"
+        ],
+        "members": []
+      },
+      {
+        "as_of": null,
+        "as_of_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "테마 ETF 보유(kr_etf_holdings.v1 · relations sec_nport)",
+          "quality": "값 없음",
+          "text": "선언 ETF 를 하나도 읽지 못함 — theme_receipts 참고"
+        },
+        "funds_declared": 1,
+        "funds_read": 0,
+        "id": "INTERNET",
+        "ko": "인터넷·플랫폼",
+        "member_columns": [
+          "code",
+          "weight_bp",
+          "etfs"
+        ],
+        "members": []
+      },
+      {
+        "as_of": null,
+        "as_of_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "테마 ETF 보유(kr_etf_holdings.v1 · relations sec_nport)",
+          "quality": "값 없음",
+          "text": "선언 ETF 를 하나도 읽지 못함 — theme_receipts 참고"
+        },
+        "funds_declared": 3,
+        "funds_read": 0,
+        "id": "CYBERSECURITY",
+        "ko": "사이버보안",
+        "member_columns": [
+          "code",
+          "weight_bp",
+          "etfs"
+        ],
+        "members": []
+      }
+    ],
     "weight_basis": {
       "as_of": "2026-09-25",
       "note": "현재 시총 원천을 가중치로 씀 — 기준일 시점 시총이 아님",
@@ -1125,7 +1615,7 @@
       "status": "MISSING"
     },
     {
-      "blank_reason": "로고 저장소 없음(data/state/instrument_logos.sqlite — instrument_logos 작업이 만듦) — 이니셜로 표시",
+      "blank_reason": "로고 저장소 없음(data/state/instrument_logos.sqlite — 수집 작업은 2026-10-18 폐지(약관 미확인) · 남은 파일만 읽음) — 이니셜로 표시",
       "name": "instrument_logos",
       "path": "data/state/instrument_logos.sqlite",
       "status": "MISSING"

@@ -169,17 +169,17 @@
         "level": "INSTRUMENT",
         "markets": [
           {
-            "blank_reason": "공시 원문에서 공급 관계를 뽑는 생산자가 없음",
+            "blank_reason": "원천은 있음 — 레이크에 relations source=dart_business_table 행 없음",
             "market": "KR",
-            "status": "NO_PRODUCER"
+            "status": "NOT_READY"
           },
           {
-            "blank_reason": "공시 원문에서 공급 관계를 뽑는 생산자가 없음 — 레이크에 relations source=sampoq_sc 파티션 없음",
+            "blank_reason": "원천은 있음 — 레이크에 relations source=sampoq_sc · source=sec_xbrl_concentration 행 없음",
             "market": "US",
-            "status": "NO_PRODUCER"
+            "status": "NOT_READY"
           }
         ],
-        "source": "DART 사업보고서·SEC 10-K 원문의 거래 상대 추출 — 지금은 미장만: Sampoq 공급망 데이터셋(10-K 의 제3자 언어모델 추출 · DEGRADED · 표시 전용)"
+        "source": "국장 = DART 사업보고서 매입처 표(공시 원문, relations source=dart_business_table) · 미장 = 10-K XBRL 집중 공시(sec_xbrl_concentration) + Sampoq 공급망 데이터셋(10-K 의 제3자 언어모델 추출 · DEGRADED) — 표시 전용"
       },
       {
         "basis": "공시가 밝힌 고객 관계(a = 파는 쪽, b = 사는 쪽, disclosed_by = 밝힌 쪽)",
@@ -188,36 +188,36 @@
         "level": "INSTRUMENT",
         "markets": [
           {
-            "blank_reason": "공시 원문에서 주요 고객을 뽑는 생산자가 없음",
+            "blank_reason": "원천은 있음 — 레이크에 relations source=dart_business_table 행 없음",
             "market": "KR",
-            "status": "NO_PRODUCER"
+            "status": "NOT_READY"
           },
           {
-            "blank_reason": "공시 원문에서 주요 고객을 뽑는 생산자가 없음 — 레이크에 relations source=sampoq_sc 파티션 없음",
+            "blank_reason": "원천은 있음 — 레이크에 relations source=sampoq_sc · source=sec_xbrl_concentration 행 없음",
             "market": "US",
-            "status": "NO_PRODUCER"
+            "status": "NOT_READY"
           }
         ],
-        "source": "DART 사업보고서 주요 매출처·SEC 10-K major customers — 지금은 미장만: Sampoq 공급망 데이터셋(10-K 의 제3자 언어모델 추출 · DEGRADED · 표시 전용)"
+        "source": "국장 = DART 사업보고서 매출처 표(공시 원문, dart_business_table) · 미장 = 10-K XBRL 고객 집중 공시(sec_xbrl_concentration) + Sampoq(제3자 언어모델 추출 · DEGRADED) — 이름 없는 고객(Customer A 등)은 선 없음, 표시 전용"
       },
       {
-        "basis": "선언된 테마 소속",
+        "basis": "그 테마 ETF 들이 담은 종목 — 비중 = 담은 ETF 들에서의 비중 평균(담지 않은 ETF 는 0 이 아님)",
         "kind": "THEME",
         "label": "같은 테마",
         "level": "INSTRUMENT",
         "markets": [
           {
-            "blank_reason": "테마 분류 생산자가 없음",
+            "blank_reason": "선언된 테마 ETF 의 보유를 아직 하나도 읽지 못함 — theme_receipts 참고",
             "market": "KR",
-            "status": "NO_PRODUCER"
+            "status": "NOT_READY"
           },
           {
-            "blank_reason": "테마 분류 생산자가 없음",
+            "blank_reason": "선언된 테마 ETF 의 보유를 아직 하나도 읽지 못함 — theme_receipts 참고",
             "market": "US",
-            "status": "NO_PRODUCER"
+            "status": "NOT_READY"
           }
         ],
-        "source": "테마 분류 생산자"
+        "source": "테마 ETF 의 실제 보유(config/theme_etfs.v1.json — 국장 kr_etf_holdings.v1 KIS 구성종목 · 미장 N-PORT 보고, 분기 끝 + 약 60일)"
       }
     ],
     "field_peers": {
@@ -547,6 +547,7 @@
         "window": 60
       }
     ],
+    "themes": [],
     "verdicts": {
       "blank_reason": "1단 전 종목 분석이 KR 에 아직 없음(data/lake/analysis/analysis_universe)",
       "date": null,

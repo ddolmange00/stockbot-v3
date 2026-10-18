@@ -3,7 +3,7 @@
     "field": {
       "count": 1,
       "id": "US:Technology|Semiconductors",
-      "name": "Semiconductors",
+      "name": "반도체",
       "sector": {
         "id": "TECH",
         "name": "정보기술"

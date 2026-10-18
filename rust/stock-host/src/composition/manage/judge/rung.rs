@@ -22,7 +22,7 @@ use stock_position::{KillState, LadderRung, PositionPhase, RungKind, RungStatus}
 use super::super::view::{TraceKey, Traces};
 use super::super::{
     BP, CancelReason, ENTRY_UNFILLED_CANCEL_NS, InstrumentGates, LADDER_LEG_PARTIAL,
-    LEG_ARMING_BAND_BP, ManageError, ManagedLot, PmPackage, before_rebase,
+    LEG_ARMING_BAND_BP, ManageError, ManagedLot, PmPackage, before_rebase, freeze_exempts,
 };
 use super::memory::rearm_state;
 use super::{Family, FeatureRow, FeatureSubject, Judgment, Number, StateArm, Truth, matrix, truth};
@@ -52,9 +52,10 @@ pub(super) struct RungScope<'a> {
     pub(super) calendar: Option<&'a dyn MarketCalendar>,
     /// The decision instant.
     pub(super) now: i64,
-    /// FLOW-1018 §1-5 rule 4 (G2 audit MED 6): the filing that freezes the lot, when the event
-    /// reads it (the clock's withdrawals) — the warn freeze keeps only that filing's absorption add.
-    pub(super) freeze_filing: Option<&'a str>,
+    /// FLOW-1018 §1-5 rule 4 (G2 audit MED 6, lead 10-18): every filing that freezes the lot,
+    /// when the event reads them (the clock's withdrawals) — the warn freeze keeps an absorption
+    /// add only when they are all its own filing.
+    pub(super) freeze_filings: Option<&'a [String]>,
 }
 
 /// One rung of one lot judged on one event.
@@ -349,15 +350,11 @@ impl Family for RungCtx<'_> {
             }),
             "rung_is_entry" => truth(|c, _| Ok(c.rung == RungRef::Entry)),
             // FLOW-1018 §1-5 rule 4: an absorption add (the reducer rung's mark) — of the filing
-            // that freezes the lot, when the event reads one (G2 audit MED 6).
+            // that alone freezes the lot, when the event reads them (G2 audit MED 6, lead 10-18).
             "rung_is_absorb_add" => truth(|c, _| {
                 Ok(c.plan_rung()
                     .and_then(|rung| rung.absorb())
-                    .is_some_and(|mark| {
-                        c.scope
-                            .freeze_filing
-                            .is_none_or(|filing| mark.filing == filing)
-                    }))
+                    .is_some_and(|mark| freeze_exempts(&mark.filing, c.scope.freeze_filings)))
             }),
             // WP8: a trigger entry (the entry, the main) still unfilled its window after it went
             // out.

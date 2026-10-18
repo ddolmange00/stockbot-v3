@@ -8503,6 +8503,7 @@ fn a_held_lots_judge_view_is_its_machines_in_order_and_the_same_bytes_again() {
     );
 
     let freeze = LotFreeze {
+        others: Vec::new(),
         filing: "20261014000123".to_owned(),
         receipt_date: NaiveDate::from_ymd_opt(2026, 10, 14).expect("date"),
         title: "rights issue".to_owned(),

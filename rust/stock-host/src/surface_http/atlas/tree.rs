@@ -44,7 +44,7 @@ use stock_data::sector_rs::{SectorMemberReturn, SectorRsParams, compute_sector_r
 use stock_strategy::runner_facts::{MemberReading, SectionStatus, SectorMemberRow};
 
 use super::lake::{Series, date_text, usable_closes};
-use super::taxonomy::{Benchmarks, Taxonomy};
+use super::taxonomy::{Benchmark, Benchmarks, Taxonomy};
 use super::{BotFacts, MarketGraph, cap_reason, sort_members, us_reference};
 use crate::composition::derive_reference::ReferenceSource;
 use crate::legacy_import::py::rfc3339_micros;
@@ -374,6 +374,9 @@ pub struct MarketTree {
     pub as_of: Option<u32>,
     /// `benchmark{…}`.
     pub benchmark: Value,
+    /// The registry's row of the benchmark (`None` = `benchmark.blank_reason` says why): the KIS
+    /// codes the map sweep asks it by ([`super::intraday::benchmark_of`]).
+    pub benchmark_entry: Option<Benchmark>,
     /// `weight_basis{…}`.
     pub weight_basis: Value,
     /// Instruments in no field.
@@ -1000,6 +1003,7 @@ fn market_rs(
         windows,
         as_of,
         benchmark,
+        benchmark_entry: bench.ok(),
         weight_basis,
         unassigned,
         with_bars,

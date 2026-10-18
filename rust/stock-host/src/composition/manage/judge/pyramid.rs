@@ -31,8 +31,8 @@ use stock_runtime::tape::NumericObservation;
 use super::super::{
     AccountGates, AddPrefix, Added, BP, Cause, Decision, HoldEvidence, HoldReason, Judge, LiveRoom,
     ManageError, ManagedLot, PmPackage, PyramidBar, SizedAdd, Work, actionable, cash_short,
-    discard_rungs, emit_add, feed_price, fixed_statistic, hold_evidenced, live_add_room,
-    observation, pyramid_size, recaused, sizing_error_code, tape_error, want_cancel,
+    discard_rungs, emit_add, feed_price, fixed_statistic, freeze_exempts, hold_evidenced,
+    live_add_room, observation, pyramid_size, recaused, sizing_error_code, tape_error, want_cancel,
 };
 use super::effect::{self, AddGated, Under, add_details};
 use super::lanes_unread;
@@ -143,13 +143,16 @@ pub(in crate::composition::manage) fn pyramid_add(
         notional_cap: refused(HoldReason::NotionalCap),
         sizing_refused: refusal.is_some(),
         cash_short: cash.is_some(),
-        // The warn freeze's one exception: the absorption add of the very filing that freezes
-        // the lot (G2 audit MED 6), or of a lot no filing freezes.
+        // The warn freeze's one exception: the absorption add of the filing that alone freezes
+        // the lot (G2 audit MED 6, lead 10-18), or of a lot no filing freezes.
         absorb: add.absorb.as_ref().is_some_and(|grant| {
-            account
-                .freeze_filings
-                .get(lot.position_id.as_str())
-                .is_none_or(|filing| *filing == grant.filing)
+            freeze_exempts(
+                &grant.filing,
+                account
+                    .freeze_filings
+                    .get(lot.position_id.as_str())
+                    .map(Vec::as_slice),
+            )
         }),
     };
     let mut details = add_details(lot, account, under);
@@ -226,7 +229,7 @@ pub(in crate::composition::manage) fn pyramid_add(
         price: None,
         calendar: None,
         now: add.now,
-        freeze_filing: None,
+        freeze_filings: None,
     };
     let sources = lanes_unread(judgment, Ladder::ID, EVENT)?;
     let mut discards = Vec::new();

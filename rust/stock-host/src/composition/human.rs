@@ -71,8 +71,8 @@ use super::scan::{DraftSource, EntryIntentDraft, draft_from};
 use super::truth::TruthView;
 use crate::execution::{CapitalView, ExecutionPlan, KillView};
 
-/// The package of every lot a person opens.
-pub const HUMAN_MANUAL: &str = "HUMAN_MANUAL";
+/// The package of every lot a person opens (the domain's one spelling).
+pub const HUMAN_MANUAL: &str = stock_domain::package::HUMAN_MANUAL_STRATEGY_ID;
 
 // ── how a person's order handoff is resolved (runtime.sqlite generation 26) ──
 

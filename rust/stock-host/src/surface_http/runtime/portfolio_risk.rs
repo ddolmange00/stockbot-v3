@@ -1,7 +1,8 @@
 //! `ui.portfolio_risk.v1` — `GET /api/v1/runtime/portfolio-risk?market=KR|US[&account=]`
 //! (`plan/impl/DESK-1018.md` §3.3 C3, f1 2026-10-18): the account's holdings seen as one book —
 //! sector exposure, portfolio beta and beta-adjusted exposure, the holdings' pairwise correlation,
-//! and today's P&L per instrument. Read on request.
+//! today's P&L per instrument, and each holding's strength today against the benchmark and its
+//! sector. Read on request.
 //!
 //! | value | source |
 //! |---|---|
@@ -9,6 +10,7 @@
 //! | fills (side, qty, price, fee, instant) | the account's `LotLedger` replayed from `execution_lot_events` ([`super::review::ledger`]) · the lot event's price · execd `fills.occurred_at_ns` of the broker fill |
 //! | daily closes · benchmark · sector | the atlas index (lake completed `D1` closes knowable now, the benchmark registry's instrument, the map's sector group: KR the KIS industry, US the sector of `US_SECTOR_SOURCE` — `atlas::us_reference`) |
 //! | today's session and the session before it | the deployment's exchange calendar (`ShadowConfig::market_calendar`) |
+//! | the benchmark's and the sector's change today | the map sweep's store (`<state>/live_sweep.v1.sqlite`, [`intraday::read_for`]): KIS's change rate of the benchmark (KR the KIS index `kis_index_code`, US the `SPY` quote) and of the holding's sector (KR its KIS industry index, US the SPDR sector fund the taxonomy pairs with its sector — [`intraday::index_reading`], [`intraday::stock_reading`]) · the regular session from `ui.market_session.v1` |
 //!
 //! # The numbers
 //!
@@ -30,6 +32,15 @@
 //!   is left is marked at the mark the same way. Gross of fees; `D`'s allocated fees beside it.
 //!   Nothing is filled in: a fill without an instant, a missing price, a base close the lake
 //!   does not hold yet or no mark leaves the instrument's `day` empty with that reason.
+//! * strength (DESK-1018 §3.3 "보유별 강약 표"): `today_pct` = the mark ÷ the base session's
+//!   completed close − 1 — the mark and the base close `day` reads; `vs_index_pp` = that − the
+//!   benchmark's change today; `vs_sector_pp` = that − the sector's change today — the sector the
+//!   exposure joins (KR the instrument's KIS industry: KIS's own index of that code, the reading
+//!   the map's field rule combines; US the declared sector the tree gives the instrument's field
+//!   and its SPDR sector fund, the map's sector rule). A swept value counts for `day`'s session
+//!   only, and in the regular session only while younger than the map's staleness
+//!   ([`intraday::STALE_CYCLES`] cycles); a mark the runner calls stale in the regular session leaves `today_pct` empty with its age, and so does one from before `day`. The
+//!   contribution is `day.gross` itself — no second P&L. Differences are taken unrounded.
 //!
 //! No score, no grade: values and the rules that made them.
 
@@ -44,8 +55,11 @@ use stock_domain::market::MarketId;
 use super::read::{self, Defect};
 use super::review;
 use super::{Answer, Refused, sql_refused};
+use crate::legacy_import::SourceStatus;
 use crate::surface_http::atlas::AtlasIndex;
+use crate::surface_http::atlas::intraday::{self, MarketRows, Reading, SweepSnapshot};
 use crate::surface_http::atlas::lake::{date_number, usable_closes};
+use crate::surface_http::atlas::us_reference;
 use crate::surface_http::blank;
 use crate::surface_http::materializer::Store;
 
@@ -218,6 +232,13 @@ pub fn day_pnl(
     Ok(out)
 }
 
+/// The exchange-local midnight of `day` in `market`, ns.
+fn midnight_ns(day: NaiveDate, market: MarketId) -> Option<i64> {
+    day.and_hms_opt(0, 0, 0)
+        .and_then(|local| market_tz(market).from_local_datetime(&local).earliest())
+        .and_then(|at| at.timestamp_nanos_opt())
+}
+
 /// The session the day's P&L is of and the completed session before it, from `calendar` at
 /// `now_ns`: today when it trades, else the last completed session (a weekend shows Friday).
 pub fn sessions_at(
@@ -233,11 +254,8 @@ pub fn sessions_at(
             .map_err(unknown)?
             .ok_or_else(|| "거래소 달력에 완료된 세션 없음".to_string())?,
     };
-    let midnight = day
-        .and_hms_opt(0, 0, 0)
-        .and_then(|local| market_tz(market).from_local_datetime(&local).earliest())
-        .and_then(|at| at.timestamp_nanos_opt())
-        .ok_or_else(|| format!("{day} 자정 시각을 세지 못함"))?;
+    let midnight =
+        midnight_ns(day, market).ok_or_else(|| format!("{day} 자정 시각을 세지 못함"))?;
     let base = calendar
         .latest_completed_session(midnight)
         .map_err(unknown)?
@@ -298,6 +316,296 @@ fn aligned(a: &BTreeMap<u32, f64>, b: &BTreeMap<u32, f64>) -> (Vec<f64>, Vec<f64
         .unzip()
 }
 
+// ── strength against the benchmark and the sector ──────────────────────────
+
+/// What the strength columns read of the map sweep, judged the same way for every value
+/// (DESK-1018 §3.3): a swept KIS change rate counts for the day's session only, and in the
+/// regular session only while it is younger than the intraday model's staleness.
+pub struct Live<'a> {
+    /// The market's sweep rows.
+    pub rows: &'a MarketRows,
+    /// Why the store gives nothing (its `NOT_READY`, or `ERROR` when unreadable).
+    pub store_blank: Option<Value>,
+    /// The day's session (the P&L's), or why there is none.
+    pub day: Result<NaiveDate, String>,
+    /// Whether the regular session runs now.
+    pub in_session: bool,
+    /// The market's sweep cycle, ns.
+    pub cycle_ns: i64,
+    /// The market.
+    pub market: MarketId,
+    /// Now, ns.
+    pub now_ns: i64,
+}
+
+impl Live<'_> {
+    /// `reading` of `what` as a change today in %, with when it arrived — or why not.
+    pub fn today(&self, reading: Result<Reading, Value>, what: &str) -> Result<(f64, i64), Value> {
+        if let Some(why) = &self.store_blank {
+            return Err(why.clone());
+        }
+        let r = reading?;
+        let day = self.day.as_ref().map_err(|e| {
+            blank::unjudgeable(
+                format!("오늘 세션을 정하지 못함 — {e}"),
+                "거래소 달력",
+                "값 없음",
+            )
+        })?;
+        let at = super::at_ns(r.received_ns);
+        let date = local_datetime(r.received_ns, market_tz(self.market)).date_naive();
+        if date != *day {
+            return Err(blank::stale(
+                format!(
+                    "{what} 의 마지막 스윕 값이 {date} 의 것 — 세션 {day} 의 스윕 값이 아직 없음"
+                ),
+                at.as_deref(),
+            ));
+        }
+        let age = self.now_ns.saturating_sub(r.received_ns);
+        let limit = intraday::STALE_CYCLES * self.cycle_ns;
+        if self.in_session && age > limit {
+            return Err(blank::stale(
+                format!(
+                    "{what} 의 마지막 스윕 값이 {}초 전 — 정규장 중 {}주기({}초)를 넘음",
+                    age / 1_000_000_000,
+                    intraday::STALE_CYCLES,
+                    limit / 1_000_000_000
+                ),
+                at.as_deref(),
+            ));
+        }
+        Ok((r.change_bp as f64 / 100.0, r.received_ns))
+    }
+}
+
+/// Why the store gives nothing: `ERROR` when its file is unreadable, else `NOT_READY`.
+fn store_blank(sweep: &SweepSnapshot) -> Option<Value> {
+    let why = sweep.blank.as_ref()?;
+    let unreadable = sweep
+        .file
+        .as_ref()
+        .is_some_and(|f| matches!(f.status, SourceStatus::Unreadable));
+    Some(if unreadable {
+        blank::error(why.clone(), "live_sweep", why, None)
+    } else {
+        blank::not_ready(why.clone(), None, None, "")
+    })
+}
+
+/// Why a swept instant is blank although its value reads: it does not fit RFC 3339.
+fn out_of_range() -> Value {
+    blank::unjudgeable(
+        "기록된 시각(ns)이 RFC 3339 로 쓸 수 있는 범위 밖",
+        "live_sweep",
+        "범위 밖",
+    )
+}
+
+fn suffix(text: &str) -> String {
+    if text.is_empty() {
+        String::new()
+    } else {
+        format!(" — {text}")
+    }
+}
+
+/// A holding's change today in %: the runner's mark `mark` against the base session's completed
+/// close — the mark and the base close the day's P&L reads — or why not (no mark, a mark the
+/// runner calls stale while the regular session runs, with its age, a mark from before `day`, no
+/// base close). Outside the regular session every mark is past the runner's quote tolerance (a
+/// weekend's mark is Friday's close): one of `day` still reads as that session's change.
+pub fn today_change(
+    mark: &Value,
+    base_close: Result<f64, String>,
+    day: Option<NaiveDate>,
+    in_session: bool,
+    market: MarketId,
+) -> Result<f64, Value> {
+    let runner_why = mark["blank_reason"].as_str().unwrap_or("");
+    let Some(price) = num(&mark["price"]) else {
+        return Err(blank::unjudgeable(
+            format!("러너 기준가(mark) 없음{}", suffix(runner_why)),
+            "러너 표시 평가 mark",
+            "값 없음",
+        ));
+    };
+    let as_of = mark["as_of"].as_str();
+    if in_session && mark["stale"].as_bool() == Some(true) {
+        let age = num(&mark["age_sec"]).map_or_else(
+            || format!("기준 시각 {}", as_of.unwrap_or("기록 없음")),
+            |s| format!("{}초 전 값", s.round()),
+        );
+        return Err(blank::stale(
+            format!("러너 기준가가 낡음({age}){}", suffix(runner_why)),
+            as_of,
+        ));
+    }
+    let at_ns = as_of
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .and_then(|t| t.timestamp_nanos_opt());
+    if let (Some(day), Some(at)) = (day, at_ns) {
+        let date = local_datetime(at, market_tz(market)).date_naive();
+        if date < day {
+            return Err(blank::stale(
+                format!("러너 기준가가 {date} 의 값 — 세션 {day} 의 시세가 아직 없음"),
+                as_of,
+            ));
+        }
+    }
+    let base = base_close.map_err(|e| blank::unjudgeable(e, "레이크 D1 종가", "값 없음"))?;
+    if base <= 0.0 {
+        return Err(blank::unjudgeable(
+            format!("기준 종가 {base} 가 0 이하"),
+            "레이크 D1 종가",
+            "값 없음",
+        ));
+    }
+    Ok((price / base - 1.0) * 100.0)
+}
+
+/// `a − b` in %p from the unrounded values, or why not: the missing side's reason, named.
+fn diff(a: &Result<f64, Value>, b: &Result<(f64, i64), Value>, b_what: &str) -> Result<f64, Value> {
+    match (a, b) {
+        (Ok(x), Ok((y, _))) => Ok(x - y),
+        (Err(why), _) => Err(named(why, "종목 오늘 % 없음")),
+        (_, Err(why)) => Err(named(why, &format!("{b_what} 오늘 % 없음"))),
+    }
+}
+
+/// `why` with its sentence prefixed by `side`.
+fn named(why: &Value, side: &str) -> Value {
+    let mut out = why.clone();
+    if let Some(text) = why["text"].as_str() {
+        out["text"] = json!(format!("{side} — {text}"));
+    }
+    out
+}
+
+/// A swept value's source, what it is called in a sentence, and its reading.
+type Swept = (Value, String, Result<Reading, Value>);
+
+/// The benchmark's swept value: KR the KIS index of the registry's `kis_index_code`, US the
+/// benchmark's own quote — or why there is none.
+fn bench_swept(index: &AtlasIndex, market: &str, rows: &MarketRows) -> Result<Swept, Value> {
+    const REGISTRY: &str = "python/stockbot_io/universe/benchmarks.v1.json";
+    let Some(b) = intraday::benchmark_of(index, market) else {
+        let why = index
+            .tree
+            .market(market)
+            .and_then(|m| m.benchmark["blank_reason"].as_str().map(str::to_string))
+            .unwrap_or_else(|| {
+                format!("지도에 {market} 시장이 아직 없음 — 기준 종목을 정하지 못함")
+            });
+        return Err(blank::unjudgeable(why, REGISTRY, "없음"));
+    };
+    if market == "US" {
+        let mut source = json!({"kind": "ETF", "symbol": b.instrument_id, "name": b.name});
+        if let Some(venue) = &b.kis_excd {
+            source["venue"] = json!(venue);
+        }
+        let what = format!("기준 종목 {}", b.instrument_id);
+        return Ok((
+            source,
+            what,
+            intraday::stock_reading(rows, "US", &b.instrument_id),
+        ));
+    }
+    let Some(code) = &b.kis_index_code else {
+        return Err(blank::unjudgeable(
+            format!(
+                "기준 종목 등록부의 {} 에 KIS 지수 코드(kis_index_code)가 없음 — 장중 스윕이 묻지 않음",
+                b.instrument_id
+            ),
+            REGISTRY,
+            "칸 없음",
+        ));
+    };
+    Ok((
+        json!({"kind": "KIS_INDEX", "code": code, "name": b.name}),
+        format!("기준 지수 {}", b.instrument_id),
+        intraday::index_reading(rows, code),
+    ))
+}
+
+/// The holding's sector's swept value — the sector the exposure joins: KR the instrument's KIS
+/// industry (KIS's index of that code); US the declared sector the tree gives the instrument's
+/// field and the SPDR sector fund the taxonomy pairs with it — or why there is none.
+fn sector_swept(
+    index: &AtlasIndex,
+    market: &str,
+    node: Option<usize>,
+    rows: &MarketRows,
+) -> Result<Swept, Value> {
+    const TAXONOMY: &str = "config/atlas_taxonomy.v1.json";
+    let graph = if market == "US" { &index.us } else { &index.kr };
+    let Some(n) = node else {
+        return Err(blank::not_applicable(
+            "지도 분류 없음 — 섹터 대비를 낼 섹터 없음",
+        ));
+    };
+    let group = &graph.sectors[graph.nodes[n].sector];
+    if !group.connects {
+        return Err(blank::not_applicable(if market == "US" {
+            "원천 섹터가 없는 종목 — 섹터 대비를 낼 섹터 없음"
+        } else {
+            "KIS 업종 분류가 없는 종목 — 섹터 대비를 낼 업종지수 없음"
+        }));
+    }
+    if market != "US" {
+        let name = group.name.clone().unwrap_or_else(|| group.code.clone());
+        return Ok((
+            json!({"kind": "KIS_INDEX", "code": group.code, "name": name}),
+            format!("업종지수 {} {name}", group.code),
+            intraday::index_reading(rows, &group.code),
+        ));
+    }
+    let tree = &index.tree;
+    let Some(f) = tree
+        .market("US")
+        .and_then(|m| m.node_field.get(n).copied().flatten())
+    else {
+        return Err(blank::not_applicable(
+            "지도 분야에 들지 않은 종목 — 섹터 대비를 낼 섹터 없음",
+        ));
+    };
+    let field = &tree.fields[f];
+    let Some(s) = field.sector else {
+        return Err(blank::unjudgeable(
+            field
+                .sector_blank
+                .clone()
+                .unwrap_or_else(|| format!("섹터 {} 가 선언 섹터에 없음", group.code)),
+            TAXONOMY,
+            "선언 없음",
+        ));
+    };
+    let Some(taxonomy) = tree.taxonomy.as_deref() else {
+        return Err(blank::unjudgeable(
+            "선언 매핑(atlas_taxonomy)을 읽지 못함 — 섹터와 짝지은 SPDR 섹터 ETF 없음",
+            TAXONOMY,
+            "읽지 못함",
+        ));
+    };
+    let decl = &taxonomy.sectors[s];
+    let Some(fund) = intraday::sector_fund(taxonomy, s) else {
+        return Err(blank::unjudgeable(
+            format!(
+                "선언 매핑(fund_sectors)에 섹터 {} 의 SPDR 섹터 ETF 가 없음",
+                decl.name
+            ),
+            "config/atlas_taxonomy.v1.json fund_sectors",
+            "선언 없음",
+        ));
+    };
+    let reading = intraday::stock_reading(rows, "US", &fund);
+    Ok((
+        json!({"kind": "SECTOR_ETF", "fund": fund, "sector_id": decl.id, "sector_name": decl.name}),
+        format!("섹터 ETF {fund}"),
+        reading,
+    ))
+}
+
 // ── the model ───────────────────────────────────────────────────────────────
 
 /// One instrument of the account: its open lots summed.
@@ -328,20 +636,24 @@ pub struct Fills {
 pub type Sessions = Result<(NaiveDate, NaiveDate), String>;
 
 /// The model of `market`'s account from its portfolio document, its ledger fills, the day's
-/// sessions and the atlas index at `now_ns`.
+/// sessions, the atlas index, the map sweep's rows and the market's session state at `now_ns`.
+#[allow(clippy::too_many_arguments)]
 pub fn model_of(
     portfolio: &Value,
     fills: &Fills,
     sessions: &Sessions,
     index: &AtlasIndex,
+    sweep: &SweepSnapshot,
+    session_state: Option<&str>,
     market: &str,
     now_ns: i64,
 ) -> Value {
-    let tz = market_tz(if market == "US" {
+    let market_id = if market == "US" {
         MarketId::Us
     } else {
         MarketId::Kr
-    });
+    };
+    let tz = market_tz(market_id);
     // Open lots summed per instrument.
     let mut held: BTreeMap<String, Held> = BTreeMap::new();
     for row in portfolio["holdings"].as_array().into_iter().flatten() {
@@ -396,17 +708,22 @@ pub fn model_of(
             }
         }
     }
+    // The base session's completed close of an instrument (the day's P&L and today % read it).
+    let base_close_of = |symbol: Option<&str>| -> Result<f64, String> {
+        let (_, base) = sessions.as_ref().map_err(Clone::clone)?;
+        let base_key = date_number(&ymd(*base)).unwrap_or(0);
+        symbol
+            .and_then(closes_of)
+            .and_then(|c| c.get(&base_key).copied())
+            .ok_or_else(|| format!("기준 세션 {base} 의 완료 일봉 종가가 레이크에 아직 없음"))
+    };
     let day_of =
         |id: &str, symbol: Option<&str>, mark: Option<f64>| -> Result<(Day, Value), String> {
             if let Some(reason) = &fills.blank {
                 return Err(reason.clone());
             }
             let (day, base) = sessions.as_ref().map_err(Clone::clone)?;
-            let base_key = date_number(&ymd(*base)).unwrap_or(0);
-            let base_close = symbol
-                .and_then(closes_of)
-                .and_then(|c| c.get(&base_key).copied())
-                .ok_or_else(|| format!("기준 세션 {base} 의 완료 일봉 종가가 레이크에 아직 없음"));
+            let base_close = base_close_of(symbol);
             let list = fills.by_instrument.get(id).map_or(&[][..], Vec::as_slice);
             if list.is_empty() {
                 return Err(
@@ -451,6 +768,24 @@ pub fn model_of(
         )
     };
 
+    // Strength against the benchmark and the sector: the sweep judged once, the benchmark once.
+    let live = Live {
+        rows: sweep.rows(market),
+        store_blank: store_blank(sweep),
+        day: sessions.as_ref().map(|(d, _)| *d).map_err(Clone::clone),
+        in_session: intraday::in_session(session_state),
+        cycle_ns: intraday::cycle_ns(market),
+        market: market_id,
+        now_ns,
+    };
+    let (bench_source, bench_what, bench_today) = match bench_swept(index, market, live.rows) {
+        Ok((source, what, reading)) => {
+            let today = live.today(reading, &what);
+            (source, what, today)
+        }
+        Err(why) => (Value::Null, "기준 지수".to_string(), Err(why)),
+    };
+
     let mut excluded: Vec<Value> = Vec::new();
     let mut rows: Vec<Value> = Vec::new();
     let mut sectors: BTreeMap<String, (String, f64, usize)> = BTreeMap::new();
@@ -493,7 +828,8 @@ pub fn model_of(
             continue;
         };
         let code = symbol.clone().unwrap_or_default();
-        let node = graph.by_code.get(&code).map(|&i| &graph.nodes[i]);
+        let node_ix = graph.by_code.get(&code).copied();
+        let node = node_ix.map(|i| &graph.nodes[i]);
         let (sector_id, sector_name) = match node {
             Some(n) => {
                 let g = &graph.sectors[n.sector];
@@ -534,6 +870,31 @@ pub fn model_of(
         if let Some(c) = &closes {
             returns_of.push((code.clone(), mv, returns(c)));
         }
+        // Today's change, and against the benchmark and the sector.
+        let base_close = base_close_of(symbol.as_deref());
+        let today = today_change(
+            &h.mark,
+            base_close.clone(),
+            live.day.as_ref().ok().copied(),
+            live.in_session,
+            market_id,
+        );
+        let (sector_source, sector_what, sector_today) =
+            match sector_swept(index, market, node_ix, live.rows) {
+                Ok((source, what, reading)) => {
+                    let today = live.today(reading, &what);
+                    (source, what, today)
+                }
+                Err(why) => (Value::Null, "섹터".to_string(), Err(why)),
+            };
+        let vs_index = diff(&today, &bench_today, &bench_what);
+        let vs_sector = diff(&today, &sector_today, &sector_what);
+        let base_close_why = base_close.as_ref().err().cloned().unwrap_or_default();
+        let today_why = today.as_ref().err().cloned().unwrap_or(Value::Null);
+        let vs_index_why = vs_index.as_ref().err().cloned().unwrap_or(Value::Null);
+        let sector_why = sector_today.as_ref().err().cloned().unwrap_or(Value::Null);
+        let vs_sector_why = vs_sector.as_ref().err().cloned().unwrap_or(Value::Null);
+
         let day_reason = day.as_ref().err().cloned().unwrap_or_default();
         let no_closes = closes.is_none();
         let mut row = json!({
@@ -551,8 +912,21 @@ pub fn model_of(
             "corr_index": corr_index.map(|r| round(r, 3)),
             "mark": h.mark,
             "day": day_json(&day),
+            "base_close": base_close.as_ref().ok().copied(),
+            "today_pct": today.as_ref().ok().map(|x| round(*x, 2)),
+            "vs_index_pp": vs_index.as_ref().ok().map(|x| round(*x, 2)),
+            "sector_source": sector_source,
+            "sector_today_pct": sector_today.as_ref().ok().map(|(x, _)| round(*x, 2)),
+            "sector_at": sector_today.as_ref().ok().and_then(|(_, at)| super::at_ns(*at)),
+            "vs_sector_pp": vs_sector.as_ref().ok().map(|x| round(*x, 2)),
         });
         blank::reason_nulls(&mut row, |key: &str| match key {
+            "base_close" => blank::unjudgeable(base_close_why.clone(), "레이크 D1 종가", "값 없음"),
+            "today_pct" => today_why.clone(),
+            "vs_index_pp" => vs_index_why.clone(),
+            "sector_at" if sector_why.is_null() => out_of_range(),
+            "sector_source" | "sector_today_pct" | "sector_at" => sector_why.clone(),
+            "vs_sector_pp" => vs_sector_why.clone(),
             "beta" | "beta_sample" | "corr_index" if no_closes => blank::unjudgeable(
                 "레이크에 이 종목의 완성 일봉이 없음(지도 시계열)",
                 "레이크 D1 종가",
@@ -680,6 +1054,33 @@ pub fn model_of(
         "largest_sector" => blank::not_applicable("평가된 보유 없음"),
         _ => blank::unjudgeable(format!("{key} 값 없음"), "포트 위험", "값 없음"),
     });
+    let (sweep_status, sweep_why) = intraday::status(sweep, market, session_state, now_ns);
+    let bench_why = bench_today.as_ref().err().cloned().unwrap_or(Value::Null);
+    let mut strength = json!({
+        "session": live.day.as_ref().ok().map(|d| ymd(*d)),
+        "session_state": session_state,
+        "sweep_status": sweep_status,
+        "sweep_status_reason": sweep_why,
+        "sweep_as_of": live.rows.stock_cycle.as_ref().and_then(|c| super::at_ns(c.finished_ns)),
+        "benchmark_source": bench_source,
+        "benchmark_today_pct": bench_today.as_ref().ok().map(|(x, _)| round(*x, 2)),
+        "benchmark_at": bench_today.as_ref().ok().and_then(|(_, at)| super::at_ns(*at)),
+    });
+    blank::reason_nulls(&mut strength, |key: &str| match key {
+        "session" => blank::unjudgeable(sessions_why.clone(), "거래소 달력", "값 없음"),
+        "session_state" => blank::unjudgeable(
+            "거래일 달력이 지금 이 시장의 세션 상태를 말하지 못함",
+            "시장 세션 판정",
+            "판정 못 함",
+        ),
+        "sweep_as_of" => live.store_blank.clone().unwrap_or_else(|| {
+            blank::not_ready("스윕 저장소에 끝난 종목 주기가 아직 없음", None, None, "")
+        }),
+        "benchmark_at" if bench_why.is_null() => out_of_range(),
+        "benchmark_source" | "benchmark_today_pct" | "benchmark_at" => bench_why.clone(),
+        _ => blank::unjudgeable(format!("{key} 값 없음"), "포트 위험 강약", "값 없음"),
+    });
+    let us_sector = us_reference::short(index.us.us_sources().sector);
     let mut data = json!({
         "market": market,
         "account": portfolio["account"],
@@ -692,9 +1093,14 @@ pub fn model_of(
             "max_holdings": CORR_MAX, "pairs_insufficient": insufficient,
         },
         "benchmark": {"instrument_id": bench_id, "sessions": bench.as_ref().map(BTreeMap::len)},
+        "strength": strength,
         "row_defects": review::defects_json(&fills.defects),
         "rules": {
-            "sector": "섹터 = 지도 분류(국장 KIS 업종 대분류 · 미장 스크리너 섹터), 비중 = 평가액 ÷ 평가된 보유 합",
+            "sector": format!("섹터 = 지도 분류(국장 KIS 업종 대분류 · 미장 {us_sector} 섹터), 비중 = 평가액 ÷ 평가된 보유 합"),
+            "strength": format!(
+                "오늘 % = 러너 기준가(mark) ÷ 기준 세션 완료 일봉 종가 − 1(오늘 손익과 같은 기준가·종가; 정규장 중 러너가 낡았다고 한 기준가와 세션 전 기준가는 없음); 지수 대비 = 오늘 % − 기준 종목의 오늘 %(지도 장중 스윕의 KIS 전일 대비율); 섹터 대비 = 오늘 % − 섹터의 오늘 %: 국장 = 종목의 KIS 업종(섹터 노출과 같은 분류)의 KIS 업종지수 대비율, 미장 = 종목 {us_sector} 섹터를 선언 매핑이 짝지은 SPDR 섹터 ETF 대비율(지도 장중 섹터와 같은 규칙); 스윕 값은 오늘 손익의 세션 것만, 정규장 중 {}주기보다 오래되면 없음; 차이는 반올림 전 값으로; 기여 = 그 종목의 오늘 손익(수수료 전)",
+                intraday::STALE_CYCLES
+            ),
             "beta": format!("베타 = stock_data::factor 시장 위험 커널(창 {MARKET_RISK_WINDOW_DAYS}, 최소 {MARKET_RISK_MIN_OBS}) — 기준 종목과 겹치는 완성 일봉; 포트 베타 = 평가액 가중 평균, 베타 조정 노출 = Σ 평가액 × 베타 ÷ NAV"),
             "correlation": format!("상관 = 두 보유의 일간 종가 수익률 피어슨 r, 겹치는 최근 {CORR_WINDOW}세션, {CORR_MIN}개 미만이면 없음, 평가액 큰 {CORR_MAX}개까지"),
             "day": "오늘 손익 = 기준 세션(오늘 전 마지막 완료 세션) 종가에 들고 있던 몫 × (기준가 − 그 종가) + 오늘 산 몫 × (기준가 − 체결가) + 오늘 판 몫 × (체결가 − 참조가: 기준 세션 몫이면 그 종가, 오늘 산 몫이면 체결가, 먼저 들어온 몫부터); 수수료 전 gross, 오늘 체결의 배분 수수료·세금은 따로; 체결 시각·가격·기준 종가·기준가 중 하나라도 없으면 값 없음, 합계는 모든 종목이 값을 낼 때만",
@@ -790,8 +1196,41 @@ pub fn read(store: &Store, market: Option<&str>, account: Option<&str>, now_us: 
     let index = store.atlas();
     files.push(index.lake_file.clone());
     files.extend(index.tree_files.iter().cloned());
+    // The map sweep's rows of this market from the base session on (a value of an earlier day
+    // still reads, to say it is not today's), and the regular session from the market calendar.
+    let since_ns = sessions
+        .as_ref()
+        .ok()
+        .and_then(|(_, base)| midnight_ns(*base, market_id))
+        .unwrap_or(0);
+    let sweep = match store.runtime_config().state_dirs.first() {
+        Some(dir) => intraday::read_for(dir, market_id, since_ns),
+        None => SweepSnapshot {
+            blank: Some(
+                "배포 설정에 러너 상태 폴더(state_dirs)가 없음 — 스윕 저장소를 찾지 못함".into(),
+            ),
+            ..SweepSnapshot::default()
+        },
+    };
+    files.extend(sweep.file.clone());
+    let (session_doc, _) =
+        crate::surface_http::market_session::read(store.runtime_config(), now_ns);
+    let session_state = session_doc["markets"]
+        .as_array()
+        .and_then(|markets| markets.iter().find(|m| m["market"] == market.as_str()))
+        .and_then(|m| m["state"].as_str())
+        .map(str::to_string);
     Ok((
-        model_of(&portfolio, &fills, &sessions, &index, &market, now_ns),
+        model_of(
+            &portfolio,
+            &fills,
+            &sessions,
+            &index,
+            &sweep,
+            session_state.as_deref(),
+            &market,
+            now_ns,
+        ),
         files,
     ))
 }
@@ -880,6 +1319,102 @@ mod tests {
         ];
         let day = day_pnl(&flat, d(16), date_of, base(), None).unwrap();
         assert!((day.realized - 6.0).abs() < 1e-9);
+    }
+
+    fn mark(price: Option<&str>, stale: bool, as_of: &str) -> Value {
+        json!({"price": price, "stale": stale, "as_of": as_of, "age_sec": 42.0,
+            "blank_reason": if stale { json!("시세 허용 30초를 넘은 값") } else { Value::Null }})
+    }
+
+    #[test]
+    fn today_reads_the_mark_against_the_base_close_or_says_why_not() {
+        let at = "2026-10-16T05:12:00.000000Z";
+        let today_of = |m: &Value, base: Result<f64, String>, in_session: bool| {
+            today_change(m, base, Some(d(16)), in_session, MarketId::Kr)
+        };
+        let today = today_of(&mark(Some("72400"), false, at), Ok(71500.0), true).unwrap();
+        assert!((today - (72400.0 / 71500.0 - 1.0) * 100.0).abs() < 1e-9);
+        let none = today_of(&mark(None, false, at), Ok(1.0), true);
+        assert_eq!(none.unwrap_err()["code"], "UNJUDGEABLE");
+        let stale = today_of(&mark(Some("1"), true, at), Ok(1.0), true).unwrap_err();
+        assert_eq!(stale["code"], "STALE");
+        assert!(stale["text"].as_str().unwrap().contains("42초 전"));
+        // After the close every mark is past the quote tolerance: the session's last one reads.
+        assert!(today_of(&mark(Some("1"), true, at), Ok(1.0), false).is_ok());
+        // A mark of the session before (KST 10-15) is not today's change.
+        let earlier = today_of(
+            &mark(Some("1"), false, "2026-10-15T06:00:00.000000Z"),
+            Ok(1.0),
+            false,
+        );
+        assert_eq!(earlier.unwrap_err()["code"], "STALE");
+        let no_base = today_of(
+            &mark(Some("1"), false, at),
+            Err("기준 종가 없음".into()),
+            true,
+        );
+        assert_eq!(no_base.unwrap_err()["text"], "기준 종가 없음");
+    }
+
+    #[test]
+    fn a_swept_value_counts_for_the_session_and_while_fresh() {
+        let rows = MarketRows::default();
+        // 2026-10-16 01:00 UTC = 10:00 KST.
+        let received = utc_ns(2026, 10, 16, 1, 0);
+        let live = |now_ns: i64, in_session: bool| Live {
+            rows: &rows,
+            store_blank: None,
+            day: Ok(d(16)),
+            in_session,
+            cycle_ns: 60_000_000_000,
+            market: MarketId::Kr,
+            now_ns,
+        };
+        let reading = Ok(Reading {
+            change_bp: 85,
+            received_ns: received,
+        });
+        let fresh = live(received + 60_000_000_000, true).today(reading.clone(), "기준 지수 KOSPI");
+        let (pct, at) = fresh.unwrap();
+        assert!((pct - 0.85).abs() < 1e-12);
+        assert_eq!(at, received);
+        let stale =
+            live(received + 600_000_000_000, true).today(reading.clone(), "기준 지수 KOSPI");
+        assert_eq!(stale.unwrap_err()["code"], "STALE");
+        // After the close the day's last value stands.
+        let closed = live(received + 36_000_000_000_000, false).today(reading, "기준 지수 KOSPI");
+        assert!(closed.is_ok());
+        let yesterday = live(received, true).today(
+            Ok(Reading {
+                change_bp: 1,
+                received_ns: received - 86_400_000_000_000,
+            }),
+            "기준 지수 KOSPI",
+        );
+        assert!(
+            yesterday.unwrap_err()["text"]
+                .as_str()
+                .unwrap()
+                .contains("2026-10-15")
+        );
+        let vs = diff(
+            &Ok(1.2),
+            &Err(json!({"code": "NOT_READY", "text": "행 없음"})),
+            "기준 지수 KOSPI",
+        );
+        assert_eq!(
+            vs.unwrap_err()["text"],
+            "기준 지수 KOSPI 오늘 % 없음 — 행 없음"
+        );
+        assert!((diff(&Ok(1.2), &Ok((0.85, 0)), "x").unwrap() - 0.35).abs() < 1e-9);
+    }
+
+    fn utc_ns(y: i32, m: u32, day: u32, h: u32, min: u32) -> i64 {
+        chrono::Utc
+            .with_ymd_and_hms(y, m, day, h, min, 0)
+            .unwrap()
+            .timestamp_nanos_opt()
+            .unwrap()
     }
 
     fn series(values: &[f64]) -> BTreeMap<u32, f64> {

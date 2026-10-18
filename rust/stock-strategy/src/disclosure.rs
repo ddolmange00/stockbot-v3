@@ -61,6 +61,8 @@
 //! frozen. It is read by the exit's rules — filed since the entry, usable at
 //! the decision, polled filings included — and a missing feed never freezes:
 //! new risk on input that cannot decide is the A11 gate's to hold.
+//! [`freeze_filings_polled`] lists every filing that freezes the lot by the same rules (the
+//! absorption add's warn-freeze exception holds only when they are all its own filing).
 //!
 //! # Reduce — FLOW-1018 §1-5 ([`reduce_trigger_polled`])
 //!
@@ -1052,6 +1054,36 @@ pub fn freeze_trigger_polled(
         Classification::freezes,
         &[],
     ))
+}
+
+/// Every filing that freezes the lot on `day` at `at_ns` (module doc, "Freeze"), by the rules of
+/// [`freeze_trigger_polled`], worst first — its first is that verdict's filing. Input that cannot
+/// decide ends the list as it decides no freeze ([`FreezeTrigger::Unknown`]): the US date feed is
+/// never present, so its list is its polled filings. FLOW-1018 §1-5 rule 4 (lead 10-18): the
+/// absorption add of a filing is spared the warn freeze only when every filing here is that one.
+pub fn freeze_filings_polled(
+    disclosures: &Input<Feed<Disclosure>>,
+    polled: &[PolledFiling],
+    day: DecisionDay,
+    entered: Option<NaiveDate>,
+    entered_at_ns: Option<i64>,
+    at_ns: i64,
+) -> Vec<Hit> {
+    let mut hits: Vec<Hit> = Vec::new();
+    let mut taken: Vec<String> = Vec::new();
+    while let Ok(Some(hit)) = lot_filing_polled(
+        disclosures,
+        polled,
+        day,
+        entered,
+        (entered_at_ns, at_ns),
+        Classification::freezes,
+        &taken,
+    ) {
+        taken.push(hit.filing.clone());
+        hits.push(hit);
+    }
+    hits
 }
 
 /// FLOW-1018 §1-5 on `day` at `at_ns` (module doc, "Reduce"), by the rules of
