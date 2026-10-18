@@ -3103,6 +3103,14 @@ impl DurableExecution {
             .read(|conn| chain::broker_attempt(conn, intent))?)
     }
 
+    /// Execd: the instant `intent`'s order left for the venue by execd's execution journal
+    /// ([`chain::sent_at`] — the runtime's `live_new_risk_today` dates the same send by the same
+    /// event in its own copy of the journal), `None` while no event says it left.
+    pub fn sent_at(&self, intent: &str) -> Result<Option<i64>> {
+        self.owner(ServiceKind::Execd)?;
+        Ok(self.writer.read(|conn| chain::sent_at(conn, intent))?)
+    }
+
     /// Execd: every attempt of `account` still `PENDING` or `UNKNOWN`.
     pub fn open_broker_attempts(&self, account: &str) -> Result<Vec<BrokerAttempt>> {
         self.owner(ServiceKind::Execd)?;
@@ -3163,27 +3171,50 @@ impl DurableExecution {
         })?)
     }
 
-    /// Runtime: the new risk of `account`'s live `BUY`s this runtime handed off on the KST
-    /// trade date of `now`, at `money_scale` (`execution::live_caps`, the Toss venue's measure)
-    /// — every one handed off in a live mode that day, sent or not, `UNKNOWN` and working ones
-    /// included: what the planner holds the account's daily cap to (`plan::LiveCaps`).
+    /// Runtime: the new risk of `account`'s live `BUY`s on the KST trade date of `now`, at
+    /// `money_scale` (`execution::live_caps`, the Toss venue's measure) — what the planner holds
+    /// the account's daily cap to (`plan::LiveCaps`). One measure with the venue's (G3 8th A-2,
+    /// carry-over 4), one date — the send's:
+    ///
+    /// * a live `BUY` whose execution journal says it left ([`chain::sent_at`]: its first
+    ///   `Submitted` or `Unknown` event) counts on the day it left — working, filled, cancelled
+    ///   after it left and `UNKNOWN` alike, as the venue counts the sends that left at the same
+    ///   instant: a send at 23:59 KST is that day's on both books, never the next day's on the
+    ///   venue's alone;
+    /// * one not ended that has not left yet (handed off, its send to come) counts today: it can
+    ///   only leave today or later, so the planner never hands off past what the venue will take
+    ///   (no intent burned on its refusal) — once it leaves it is dated by its send;
+    /// * one that ended without leaving — refused at preflight or by the broker, never sent,
+    ///   cancelled before its send — counts on neither side.
+    ///
+    /// A cancelled remainder is not subtracted (the product's rule, unchanged). Rows last moved
+    /// two days before `now` or earlier are not read: a send of today moved its row today.
     pub fn live_new_risk_today(&self, account: &str, money_scale: u8, now: Time) -> Result<i128> {
+        const DAY_NS: i64 = 86_400_000_000_000;
         let day = crate::execution::live_caps::trade_date(now.unix_ns);
         let handoffs: Vec<(IntentHandoff, i64)> = self.writer.read(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT intent_id, created_at_ns FROM open_orders \
-                 WHERE account_id=?1 AND side='BUY'",
+                "SELECT intent_id FROM open_orders WHERE account_id=?1 AND side='BUY' \
+                 AND (state NOT IN ('FILLED','CANCELLED','REJECTED') OR updated_at_ns >= ?2)",
             )?;
-            let rows: Vec<(String, i64)> = stmt
-                .query_map([account], |r| Ok((r.get(0)?, r.get(1)?)))?
+            let rows: Vec<String> = stmt
+                .query_map(
+                    params![account, now.unix_ns.saturating_sub(2 * DAY_NS)],
+                    |r| r.get(0),
+                )?
                 .collect::<std::result::Result<_, _>>()?;
             let mut handoffs = Vec::new();
-            for (id, at_ns) in rows {
-                if crate::execution::live_caps::trade_date(at_ns) != day {
+            for id in rows {
+                let (handoff, record) = chain::load(conn, &id)?;
+                if !handoff.mode.is_real_money() {
                     continue;
                 }
-                let (handoff, _) = chain::load(conn, &id)?;
-                if handoff.mode.is_real_money() {
+                let at_ns = match chain::sent_at(conn, &id)? {
+                    Some(sent_ns) => sent_ns,
+                    None if !record.state().is_terminal() => now.unix_ns,
+                    None => continue,
+                };
+                if crate::execution::live_caps::trade_date(at_ns) == day {
                     handoffs.push((handoff, at_ns));
                 }
             }
@@ -3532,6 +3563,13 @@ impl crate::service::HostService {
     /// Execd only: the send attempt of `intent_id`, when one is on file. Read-only.
     pub fn broker_attempt(&self, intent_id: &str) -> Result<Option<BrokerAttempt>> {
         self.durable.broker_attempt(intent_id)
+    }
+
+    /// Execd only: the instant `intent_id`'s order left for the venue by execd's execution
+    /// journal (its first `Submitted` or `Unknown` event), `None` while none says it left — the
+    /// date a live `BUY` counts against its account's daily new-risk cap on both sides. Read-only.
+    pub fn sent_at(&self, intent_id: &str) -> Result<Option<i64>> {
+        self.durable.sent_at(intent_id)
     }
 
     /// Execd only: the attempts of `account` still `PENDING` or `UNKNOWN`. Read-only.

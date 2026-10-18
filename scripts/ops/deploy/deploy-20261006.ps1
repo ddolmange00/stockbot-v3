@@ -190,7 +190,7 @@ param(
     # Cargo target directory. Absent = <Repo>\rust\target (the shared one).
     [string]$TargetDir = '',
     [string]$StockRoot = 'C:\stock',
-    [string]$Stamp = '20261006',
+    [string]$Stamp = '20261019',
     [int]$StartTimeoutMs = 900000,
     # [supervisor] log_dir / log_max_bytes / log_keep written into deploy.toml when it names no log_dir (step f).
     [string]$StackLogDir = 'C:/stock/logs',
@@ -276,10 +276,13 @@ param(
     # S04R 1.1.1, S03S 1.2.1, S07 / S08 / S10 1.1.1, and S06 / S09 1.2.0 with the same change.
     # STAGE-BOUNDARIES 9-3 (lead 6e X4, 2026-10-14): HUMAN_MANUAL 1.0.0, the package of every lot a person opens
     # by an order - no discovery rule, ACTIVE in every set; the registry refuses to drop, re-version or retire it
-    # while a lot pinned to it is managed (packages.rs OPEN_LOTS).
-    [string[]]$PackageSet = @('S04_SWING_BREAKOUT@1.6.2', 'S04_SWING_RETEST@1.1.1', 'S03S_SWING_PULLBACK_BUY@1.2.1',
-                              'S06_SWING_TREND_FOLLOW@1.2.0', 'S07_EVENT_GAP_FILL@1.1.1', 'S08_EVENT_CONTINUATION@1.1.1',
-                              'S09_VALUE_PULLBACK_BUY@1.2.0', 'S10_WYCKOFF_SPRING@1.1.1', 'S11_INTRADAY_MOMENTUM@1.0.0',
+    # while a lot pinned to it is managed (packages.rs OPEN_LOTS). Release 2026-10-19 (lead a2, T1.9 + V6 round,
+    # FINAL-FORM): SWING_PM_V6 S03S / S06 / S09 1.3.0, the T4 hold S04R / S08 1.2.0, the setup-type risk tiers S04
+    # 1.7.0 / S07 / S10 1.2.0 / S11 1.1.0, and the new S12 / S13 / S14 1.0.0.
+    [string[]]$PackageSet = @('S03S_SWING_PULLBACK_BUY@1.3.0', 'S04_SWING_BREAKOUT@1.7.0', 'S04_SWING_RETEST@1.2.0',
+                              'S06_SWING_TREND_FOLLOW@1.3.0', 'S07_EVENT_GAP_FILL@1.2.0', 'S08_EVENT_CONTINUATION@1.2.0',
+                              'S09_VALUE_PULLBACK_BUY@1.3.0', 'S10_WYCKOFF_SPRING@1.2.0', 'S11_INTRADAY_MOMENTUM@1.1.0',
+                              'S12_STRUCTURE_PULLBACK@1.0.0', 'S13_EARLY_UPTREND@1.0.0', 'S14_ADVERSE_ABSORB@1.0.0',
                               'HUMAN_MANUAL@1.0.0'),
     # Step o, the path before 2026-10-11: either one given = a set of that one package (owner decision 2026-10-06:
     # S04 1.4.0, the no-holding-time structural ladder - PLAN STR-28); not with -PackageSet.
@@ -336,12 +339,16 @@ $DeskExe    = Join-Path $Bin 'desk\stock-surface.exe'
 $DeskDist   = Join-Path $Repo 'ui\desk\dist'
 if (-not $TargetDir) { $TargetDir = Join-Path $Repo 'rust\target' }
 $ReleaseDir = Join-Path $TargetDir 'release'
-if ($WheelVenvs.Count -eq 0) { $WheelVenvs = @((Join-Path $StockRoot 'venv-desk'), (Join-Path $StockRoot 'venv-dev'), (Join-Path $Repo '.venv')) }
+# The repository's own .venv is not a target (AGENTS 5: a repo-tree interpreter counts as the old trading daemon to
+# the runner cutover guard and blocks Shadow entries) - the desk's and the dev venv only.
+if ($WheelVenvs.Count -eq 0) { $WheelVenvs = @((Join-Path $StockRoot 'venv-desk'), (Join-Path $StockRoot 'venv-dev')) }
 
+# stock-filings: the SEC / DART / open-data collectors the Python jobs call at C:\stock\bin\stock-filings.exe
+# (open_data, ownership, statements, ...) - installed, archived and rolled back with the rest.
 $Exes = @('stockctl', 'stock-runtime', 'stock-execd', 'stock-surface', 'stock-human', 'stock-stream',
-          'stock-broker-view', 'stock-analysis', 'stock-migrate', 'release_bundle', 'stock-launch', 'us-universe',
-          'stock-research', 'stock-standalone')
-$CargoPackages = @('stock-host', 'stock-stream', 'stock-broker-view', 'stock-analysis', 'stock-migrate')
+          'stock-broker-view', 'stock-analysis', 'stock-filings', 'stock-migrate', 'release_bundle', 'stock-launch',
+          'us-universe', 'stock-research', 'stock-standalone')
+$CargoPackages = @('stock-host', 'stock-stream', 'stock-broker-view', 'stock-analysis', 'stock-filings', 'stock-migrate')
 # PAPER venue (plan/LIVE.md LIVE-13): with [[paper]] in deploy.toml - declared, off until the owner brings the key
 # (no env file = DISABLED PAPER_ENV_MISSING, Shadow runs) - the release also carries the read-only
 # kis-paper-probe (stock-broker-kis feature net, no order sender), installed beside the services and

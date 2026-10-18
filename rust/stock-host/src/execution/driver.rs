@@ -3014,17 +3014,26 @@ impl ExecdDriver {
                 host.account_book(&account, now.unix_ns.saturating_sub(PAPER_SEAT_WINDOW_NS))?;
             if !self.lives[live].seated {
                 // The day's new risk is rebuilt from execd's own send attempts
-                // (HIGH-3): every BUY that left counts against the daily cap.
+                // (HIGH-3): every BUY that left counts against the daily cap,
+                // dated by the journal's send instant — the runtime's date for
+                // the same send (G3 8th A-2, carry-over 4).
                 let mut attempts = Vec::new();
+                let mut sent_at = std::collections::BTreeMap::new();
                 for booked in &book {
-                    if booked.handoff.order.side() == stock_position::Side::Buy
-                        && let Some(attempt) =
-                            host.broker_attempt(booked.handoff.order.intent_id())?
-                    {
+                    if booked.handoff.order.side() != stock_position::Side::Buy {
+                        continue;
+                    }
+                    let intent = booked.handoff.order.intent_id();
+                    if let Some(attempt) = host.broker_attempt(intent)? {
                         attempts.push(attempt);
                     }
+                    if let Some(at_ns) = host.sent_at(intent)? {
+                        sent_at.insert(intent.to_string(), at_ns);
+                    }
                 }
-                self.lives[live].venue.seat(&book, &attempts, now.unix_ns);
+                self.lives[live]
+                    .venue
+                    .seat(&book, &attempts, &sent_at, now.unix_ns);
                 // The backup-stop ledger (CRIT-1): a ledger that does not read
                 // seats nothing, and the venue then writes no conditional.
                 match host.backup_stops(&account) {

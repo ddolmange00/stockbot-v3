@@ -19,9 +19,9 @@
 //! | tier | kind | source |
 //! |---|---|---|
 //! | ① `HOLDING_PROTECTION` | `NEAR_STOP` · `NEAR_STOP_CLEARED` | the sell-slot read model `ui.sell_slot.v1` (`analysis::sell_slot::read`, the route's own function): each stop line's `near_stop` (stop + T2.5's `NEAR_STOP_DISARM` × entry D1 ATR14 — the model's value, never a copy) against the slot's `bid`, at or under = near (the model's own rule, `TpWindow::near`) — a live state, "Near the stop line" below |
+//! | | `TP1_HALF_STOP_FILLED` | a fill of the `TP1_GUARD_STOP` sell — the guarded half's protective sale (G2-T3 M1: ① like every protective fill; its placement is a `PROTECTIVE_SELL_PLACED`) |
 //! | | `PROTECTIVE_SELL_PLACED` · `PROTECTIVE_SELL_FILLED` | `execution.sqlite` `orders` (`submitted_at_ns`) / `fills` (`occurred_at_ns`) of a PM sell (`pm:<lot>:<cause>:<ns>`) whose plan's purpose is `PROTECTIVE_EXIT` (`runtime.sqlite` `execution_intents.request_json` `$.plan.purpose`, the runner's own stamp — a sell whose purpose does not read is shown here too and says so) |
 //! | ② `HOLDING_EVENT` | `TP1_HALF_STOP_SET` | PM link `PM_TP1_GUARD_SET` (the TP1 touch drew the half's stop, FLOW-1018 §1-7) |
-//! | | `TP1_HALF_STOP_FILLED` | a fill of the `TP1_GUARD_STOP` sell |
 //! | | `BREAKEVEN_MOVE` | PM link `BREAKEVEN_ARM` · `STRUCTURE_BREAKEVEN` with no order under it (a stop raise, `composition/manage.rs` "Tape links") |
 //! | | `PYRAMID_ADD` | PM link `PYRAMID` · `HUMAN_ADD` |
 //! | | `ADVERSE_ACTION` | PM link `ADVERSE_DISCLOSURE` · `ADVERSE_REDUCE` (the runner acted on a filing) |
@@ -80,8 +80,10 @@
 //! # Near the stop line — the one live state
 //!
 //! The bid is not a stored fact, so the near-stop state lives in this process ([`NearMemory`]):
-//! the first reading of a stop line after the process starts seeds it silently (no alert on the
-//! boot snapshot); a reading that differs raises one row (`NEAR_STOP` entering, `NEAR_STOP_CLEARED`
+//! the market's first reading after the process starts seeds every line silently (no alert on the
+//! boot snapshot); after it a line seen for the first time — a TP1 half's stop drawn while the
+//! price already sits near it — raises `NEAR_STOP` at once when it is near (G2-T3 M1), and a
+//! reading that differs raises one row (`NEAR_STOP` entering, `NEAR_STOP_CLEARED`
 //! leaving) at the bid's own instant, with the bid's `estimate` and age in its `detail`; a bid that
 //! does not read changes nothing and is the `sell_slots` source line's cause (never "not near").
 //! Readings happen when the feed is read (the desk polls every 15 s), so an enter-and-leave between
@@ -324,9 +326,9 @@ impl Kind {
             Kind::NearStop
             | Kind::NearStopCleared
             | Kind::ProtectiveSellPlaced
-            | Kind::ProtectiveSellFilled => Tier::HoldingProtection,
+            | Kind::ProtectiveSellFilled
+            | Kind::Tp1HalfStopFilled => Tier::HoldingProtection,
             Kind::Tp1HalfStopSet
-            | Kind::Tp1HalfStopFilled
             | Kind::BreakevenMove
             | Kind::PyramidAdd
             | Kind::AdverseAction
@@ -365,6 +367,8 @@ pub const AT_LOT_ACTION: &str = "LOT_ACTION_APPLIED";
 pub const AT_FILING_LISTED: &str = "FILING_LISTED";
 /// The collector's bid instant the near-stop state was judged on (`ui.sell_slot.v1` `bid`).
 pub const AT_BID_OBSERVED: &str = "BID_OBSERVED";
+/// The feed's read instant — the bid's own instant did not read (G2-T3 L8).
+pub const AT_FEED_READ: &str = "FEED_READ";
 /// SEC's acceptance (its first sighting when SEC stated none).
 pub const AT_FILING_ACCEPTED: &str = "FILING_ACCEPTED";
 /// The start of the day before the scheduled date (market-local).
@@ -738,10 +742,12 @@ fn runner_rows(
                 let Some((_, cause, purpose)) = by_id.get(order.order_id.as_str()) else {
                     continue;
                 };
-                if order.side != "SELL" || *cause == "TP1_GUARD_STOP" {
+                if order.side != "SELL" {
                     continue;
                 }
-                let protective = purpose.as_deref().is_none_or(|p| p == "PROTECTIVE_EXIT");
+                // The guarded half's stop (`TP1_GUARD_STOP`) is a protective sale (G2-T3 M1).
+                let guard = *cause == "TP1_GUARD_STOP";
+                let protective = guard || purpose.as_deref().is_none_or(|p| p == "PROTECTIVE_EXIT");
                 let Some(at) = order.submitted_at_ns.filter(|at| *at >= since) else {
                     continue;
                 };
@@ -752,10 +758,15 @@ fn runner_rows(
                 let price = order.limit.as_ref().map_or("시장가".to_string(), |p| {
                     format!("지정가 {}", money(market, p))
                 });
-                let unread = if purpose.is_none() {
+                let unread = if purpose.is_none() && !guard {
                     " · 매도 목적 기록을 읽지 못해 보호 단계로 올림"
                 } else {
                     ""
+                };
+                let what = if guard {
+                    "TP1 절반 손절 매도 제출"
+                } else {
+                    "보호 매도 제출"
                 };
                 out.rows.push(Row {
                     kind: Kind::ProtectiveSellPlaced,
@@ -767,7 +778,7 @@ fn runner_rows(
                     at_ns: at,
                     at_basis: AT_ORDER_SUBMITTED,
                     observed_ns: None,
-                    text: format!("보호 매도 제출 · {}주 · {price}{unread}", order.qty),
+                    text: format!("{what} · {}주 · {price}{unread}", order.qty),
                     cause: Some((*cause).to_string()),
                     source: "execution.sqlite orders",
                     source_id: order.order_id.clone(),
@@ -844,7 +855,20 @@ fn runner_rows(
         if at < since {
             continue;
         }
-        let item: Value = serde_json::from_str(&item_json).unwrap_or(Value::Null);
+        // A record that does not read is a defect (G2-T3 L8) — the row still stands on its id.
+        let item: Value = match serde_json::from_str(&item_json) {
+            Ok(item) => item,
+            Err(error) => {
+                out.defects.push(read::Defect {
+                    table: "tape_links",
+                    key: item_id.clone(),
+                    reason: format!(
+                        "결정 기록 JSON 을 읽지 못함 — 손절선 가격 등 기록의 수는 빠짐: {error}"
+                    ),
+                });
+                Value::Null
+            }
+        };
         let level = numeric_label(&item, "pm_level");
         let (kind, text) = match cause {
             "PM_TP1_GUARD_SET" => (
@@ -1295,14 +1319,16 @@ fn junk_counts(detail: &str) -> (BTreeMap<String, i64>, Vec<(String, i64)>) {
 /// the unjudged share, the causes in words and the sentence; `None` = none in the window.
 pub(crate) fn junk_health_value(note: Option<&Observation>) -> Option<Value> {
     let note = note?;
+    // A census without its state code is no warning and no OK (G2-T3 L8): `UNSTATED`.
     let state = note.code.clone().unwrap_or_else(|| "UNSTATED".to_string());
+    let unstated = state == "UNSTATED";
     let (counts, causes) = junk_counts(note.detail.as_deref().unwrap_or_default());
     let n = |key: &str| counts.get(key).copied();
     let causes: Vec<Value> = causes
         .iter()
         .map(|(code, count)| json!({"code": code, "words": super::lists::junk_words(code), "count": count}))
         .collect();
-    let warning = state != "OK";
+    let warning = !unstated && state != "OK";
     let share = n("unjudged_ppm").map(|ppm| format!("{:.1}%", ppm as f64 / 10_000.0));
     let mut sentence = format!(
         "잡주 거르개 판정 {} — {}종목 중 걸림 {} · 통과 {} · 일부 규칙만 판정하고 통과 {} · 판정 못 함 {}{}",
@@ -1317,7 +1343,11 @@ pub(crate) fn junk_health_value(note: Option<&Observation>) -> Option<Value> {
             .as_ref()
             .map_or_else(String::new, |s| format!("({s})")),
     );
-    if warning {
+    if unstated {
+        sentence = format!(
+            "러너의 거르개 판정 건강 기록에 상태 코드가 없음 — 경고인지 정상인지 말하지 못함. {sentence}"
+        );
+    } else if warning {
         sentence = format!(
             "판정의 절반 넘게 규칙을 판정하지 못함 — {} · 새 발견이 거르개를 판정 없이 지나감. {sentence}",
             super::lists::junk_words(&state)
@@ -1358,6 +1388,11 @@ fn junk_health_line(note: &Option<Observation>) -> Value {
                 "잡주 판정 실행 기록 없음 — 러너가 이 기간에 판정을 세지 않았거나 판정 기록 이전 판 러너"
                     .into(),
             ),
+        ),
+        Some(value) if value["state"] == "UNSTATED" => source_line(
+            "junk_filter",
+            "UNSTATED",
+            value["sentence"].as_str().map(str::to_string),
         ),
         Some(value) if value["warning"] == true => source_line(
             "junk_filter",
@@ -2367,6 +2402,17 @@ fn at_or_below(a: &str, b: &str) -> Option<bool> {
 struct NearMemory {
     states: BTreeMap<(String, String, String, String), bool>,
     rows: Vec<(String, Row)>,
+    /// The markets whose boot snapshot was read (seeded silently).
+    seeded: BTreeSet<String>,
+}
+
+/// Whether a reading of a stop line raises a row (module doc, "Near the stop line"): it changed;
+/// a line first seen raises only when it is near and is not the boot snapshot (`seeding`).
+const fn near_raises(before: Option<bool>, near: bool, seeding: bool) -> bool {
+    match before {
+        Some(was) => was != near,
+        None => near && !seeding,
+    }
 }
 
 fn near_memory() -> &'static Mutex<NearMemory> {
@@ -2421,6 +2467,8 @@ fn near_stop_rows(
     let mut no_band = 0_usize;
     let mut seen: BTreeSet<(String, String, String, String)> = BTreeSet::new();
     let mut memory = near_memory().lock().unwrap_or_else(PoisonError::into_inner);
+    // The boot snapshot (this market's first reading in this process) only seeds.
+    let seeding = !memory.seeded.contains(market);
     for slot in data["slots"].as_array().into_iter().flatten() {
         let account = slot["account_id"].as_str().unwrap_or_default().to_string();
         let instrument = slot["instrument_id"].as_str().map(str::to_string);
@@ -2475,7 +2523,7 @@ fn near_stop_rows(
                 continue;
             };
             let before = memory.states.insert(key, near);
-            if before.is_none() || before == Some(near) {
+            if !near_raises(before, near, seeding) {
                 continue;
             }
             let at = observed_ns.unwrap_or(now_ns);
@@ -2511,7 +2559,11 @@ fn near_stop_rows(
                 symbol: symbol.clone(),
                 account_id: Some(account.clone()),
                 at_ns: at,
-                at_basis: AT_BID_OBSERVED,
+                at_basis: if observed_ns.is_some() {
+                    AT_BID_OBSERVED
+                } else {
+                    AT_FEED_READ
+                },
                 observed_ns: Some(now_ns),
                 text,
                 cause: None,
@@ -2520,8 +2572,15 @@ fn near_stop_rows(
                 link: Link::Position(position.clone()),
                 strategy: None,
                 detail: Some(format!(
-                    "매수 1호가 {} · {age}초 전{}",
-                    observed.as_deref().unwrap_or("시각 없음"),
+                    "매수 1호가 {}{}",
+                    match (&observed, observed_ns) {
+                        (Some(at), Some(_)) => format!("{at} · {age}초 전"),
+                        (Some(at), None) =>
+                            format!("시각 {at} 을 읽지 못함 — 알림 시각은 알림 센터가 읽은 때"),
+                        (None, _) => {
+                            "시각 없음 — 알림 시각은 알림 센터가 읽은 때".to_string()
+                        }
+                    },
                     if estimate {
                         " · 추정(러너는 자기 호가 · 자기 시각으로 다시 견줌)"
                     } else {
@@ -2532,10 +2591,11 @@ fn near_stop_rows(
             memory.rows.push((market.to_string(), row));
         }
     }
-    // A line no slot states any more (the lot closed) is forgotten: its next reading seeds again.
+    // A line no slot states any more (the lot closed) is forgotten: seen again, it is a new line.
     memory
         .states
         .retain(|key, _| key.0 != market || seen.contains(key));
+    memory.seeded.insert(market.to_string());
     memory.rows.retain(|(_, row)| row.at_ns >= since);
     let rows: Vec<Row> = memory
         .rows
@@ -3421,10 +3481,35 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(junk_health_line(&None)["status"], "MISSING");
+        // G2-T3 L8: a census without its state code is neither WARN nor OK.
+        let mut unstated = note("OK", "judged=1");
+        unstated.code = None;
+        assert_eq!(
+            junk_health_line(&Some(unstated.clone()))["status"],
+            "UNSTATED"
+        );
+        assert_eq!(
+            junk_health_value(Some(&unstated)).unwrap()["warning"],
+            false
+        );
         let notes = vec![ok, note("JUNK_RUN_NOT_READ", "judged=1")];
         // The newest of the market by session, then instant; another kind or market is not one.
         assert!(newest_junk_health(&notes, "US").is_none());
         assert!(newest_junk_health(&notes, "KR").is_some());
+    }
+
+    /// G2-T3 M1: the boot snapshot only seeds; after it a stop line seen for the first time that
+    /// is already near (a TP1 half's stop drawn near the price) raises `NEAR_STOP` at once; a new
+    /// line that is not near says nothing; a change always raises.
+    #[test]
+    fn a_new_stop_line_already_near_raises_after_the_boot() {
+        assert!(!near_raises(None, true, true));
+        assert!(near_raises(None, true, false));
+        assert!(!near_raises(None, false, false));
+        assert!(near_raises(Some(false), true, true));
+        assert!(near_raises(Some(true), false, false));
+        assert!(!near_raises(Some(true), true, false));
+        assert_eq!(Kind::Tp1HalfStopFilled.tier(), Tier::HoldingProtection);
     }
 
     /// News verdict moves: a first 중립 seeds silently, 중립 → 악재 at the read that tips it, the

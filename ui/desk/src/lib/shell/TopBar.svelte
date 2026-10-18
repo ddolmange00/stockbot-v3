@@ -83,12 +83,16 @@
   const unseenProtect = $derived(
     alertCentre.groups.some((g) => g.tier_code === 'HOLDING_PROTECTION' && alertCentre.seenAt !== null && g.last_at !== null && g.last_at > alertCentre.seenAt),
   );
+  // 조회 실패한 시장(G2-T3 L1) — 종 숫자는 받은 시장만의 수라서 실패를 '0'으로 감추지 않는다.
+  const bellFailed = $derived(
+    (['alertFeedKr', 'alertFeedUs'] as const).filter((id) => desk[id].kind === 'error').map((id) => (id === 'alertFeedKr' ? '국장' : '미장')),
+  );
   const bellTip = $derived(
     desk.alertFeedKr.env === null && desk.alertFeedUs.env === null
-      ? desk.alertFeedKr.kind === 'error' || desk.alertFeedUs.kind === 'error'
-        ? '알림 센터 — 알림 조회 실패 · 누르면 원인'
+      ? bellFailed.length
+        ? `알림 센터 — ${bellFailed.join(' · ')} 알림 조회 실패 · 누르면 원인`
         : '알림 센터 — 불러오는 중'
-      : `알림 센터 — 새 알림 ${unseen}건${unseenProtect ? ' · 보유 보호 포함' : ''} · 누르면 목록`,
+      : `알림 센터 — 새 알림 ${unseen}건${unseenProtect ? ' · 보유 보호 포함' : ''}${bellFailed.length ? ` · ${bellFailed.join(' · ')} 조회 실패(그 시장은 세지 못함)` : ''} · 누르면 목록`,
   );
 
   function openPalette(event: MouseEvent) {
@@ -224,6 +228,7 @@
       type="button"
       class="bell"
       class:protect={unseenProtect}
+      class:failed={bellFailed.length > 0}
       onclick={(event) => overlays.open('drawer', { type: 'alerts' }, { returnFocus: event.currentTarget as HTMLElement })}
       use:tip={bellTip}
       aria-label="{bellTip}"
@@ -232,7 +237,7 @@
         <path d="M10 2.6a5 5 0 0 0-5 5v3.2l-1.4 2.5h12.8L15 10.8V7.6a5 5 0 0 0-5-5Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
         <path d="M8 15.6a2 2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
       </svg>
-      <span class="count tnum" aria-hidden="true">{unseen > 0 ? unseen : ''}</span>
+      <span class="count tnum" aria-hidden="true">{bellFailed.length ? '!' : unseen > 0 ? unseen : ''}</span>
     </button>
 
     <button
@@ -549,7 +554,8 @@
   }
 
   .bell.protect,
-  .bell.protect .count {
+  .bell.protect .count,
+  .bell.failed .count {
     color: var(--warn);
   }
 

@@ -64,6 +64,7 @@ export function slotLevels(slots: readonly SellSlot[]): Level[] {
       if (st.near_stop) out.push({ key: `slot:${st.position_id}:near:${st.kind}`, price: st.near_stop, label: `${name} 가까움 ${shown(st.near_stop)}`, tone: 'near' });
     }
     for (const tp of sl.take_profits) {
+      // 걸렸는지 읽지 못한 선(status null)은 지켜보는 선으로 그리지 않는다.
       if (tp.status !== 'WATCHING') continue;
       out.push({ key: `slot:${tp.position_id}:tp:${tp.kind}`, price: tp.line, label: `${say('sellSlotTpKind', tp.kind, tp.kind)} ${shown(tp.qty_on_touch)}주 · ${shown(tp.line)}`, tone: 'target' });
     }
@@ -130,8 +131,8 @@ const NEWS_PURGE_RULE: Readonly<Record<string, string>> = {
 
 /**
  * 빠진 능력 한 개(분석 생산자 `missing_capabilities`) → 화면 이름과 툴팁. 근거 구획 · 기업 정보 칸 이름이면 그 이름, 기사 정리 표지면
- * 그 문장(원 표지는 툴팁), 아니면 레지스트리 사유(`valuation_completed_close` 등 — G4 2026-10-14). 모두 아니면 원 코드를 그대로
- * 보인다(숨기지 않는다).
+ * 그 문장(원 표지는 툴팁), 아니면 레지스트리 사유(`valuation_completed_close` 등 — G4 2026-10-14). 모두 아니면 '사전에 없는 빠진
+ * 능력' 문장과 툴팁의 원 코드(숨기지 않되 본문에 코드를 두지 않음).
  */
 export function missingCapability(code: string): { label: string; detail: string | null } {
   const purged = NEWS_PURGED.exec(code);
@@ -145,7 +146,8 @@ export function missingCapability(code: string): { label: string; detail: string
   const section = EVIDENCE_SECTION_LABEL[code];
   if (section) return { label: section, detail: null };
   const entry = reasonByCode(code, MISSING_CAPABILITY_OWNERS);
-  return entry ? { label: entry.ko, detail: entry.detail } : { label: code, detail: null };
+  // 사전에 없는 코드는 본문에 날것으로 두지 않는다(G2-T3 L6) — 문장 + 원 코드는 툴팁.
+  return entry ? { label: entry.ko, detail: entry.detail } : { label: '사전에 없는 빠진 능력', detail: `생산자 원문 ${code}` };
 }
 
 /** 생산자 키 이름표(구조 렌더러 `labels`) — 실데이터 정본에 나온 키만. */

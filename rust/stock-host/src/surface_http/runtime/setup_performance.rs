@@ -320,7 +320,7 @@ pub fn setup_performance_with(
     blank::reason_nulls(&mut data, |key: &str| match key {
         "selection_power" => blank::not_ready(
             format!(
-                "{SELECTION_POWER_GAP} — 변동성 짝 무작위 대비 선정력(S1)은 연구 실행으로만 있고 서버가 읽을 계약 산출물이 없음(gaps SELECTION_POWER_CONTRACT)"
+                "{SELECTION_POWER_GAP} — 변동성 짝 무작위 대비 선정력(S1)은 연구 실행으로만 있고 서버가 읽을 계약 산출물이 없음"
             ),
             None,
             None,

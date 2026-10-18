@@ -13,7 +13,13 @@ one request per instrument the owner opens without an analysis (or with one olde
 2. takes the next request — a crashed run's ``RUNNING`` one first, then ``QUEUED`` oldest first — moves
    it to ``RUNNING`` and runs :func:`write_deep_sections`, the one place the result is produced and
    stored; the row becomes ``DONE`` (+ the analysis id) or ``FAILED`` (+ the reason in the desk's
-   words);
+   words). Attempts are counted (lead 2026-10-19, the batch job's rule — :data:`MAX_ATTEMPTS`): while
+   a row is ``RUNNING`` its ``detail`` is this job's attempt record ``시도 <n>/<max> · <단계> · <시작>``
+   (:func:`attempt_record`, kept current at each step; the desk shows ``detail`` only for ``FAILED``,
+   so the shared schema is unchanged). A ``RUNNING`` row found by a later run is one whose run died
+   (this job holds its lock); after :data:`MAX_ATTEMPTS` such attempts the request is ``FAILED``
+   ``같은 요청이 실행을 3번 끝내지 못함 — 마지막 시도: <단계> 단계에서 실행 사라짐(<시작> 시작)`` instead of
+   being taken again until its 72-hour window ends;
 3. records its last check in the ``worker`` row (every run, also with nothing to do) — the desk tells
    "waiting for the job" from "the job is not running" with it.
 4. after a request is answered (``DONE`` already written, so the desk does not wait for it), fetches
@@ -46,6 +52,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -115,6 +122,11 @@ INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', 'analysis_requests.v1'
 """
 #: A request not finished within this window is expired (``analysis_request.rs`` ``WINDOW_HOURS``).
 WINDOW_US = 72 * 3_600 * 1_000_000
+#: Runs a request may take before it is closed (module doc, step 2) — the batch job's
+#: ``company_analysis.MAX_ATTEMPTS_PER_DAY`` (the test holds them equal).
+MAX_ATTEMPTS = 3
+#: ``detail`` of a ``RUNNING`` row: this job's attempt record (:func:`attempt_record`).
+_ATTEMPT = re.compile(r"^시도 (\d+)/\d+ · (.+) · (\S+)$")
 
 
 class Unavailable(Exception):
@@ -200,12 +212,41 @@ def due(conn: sqlite3.Connection, now_us: int, skip: set[str]) -> list[Request]:
     return [Request(*row) for row in rows if row[0] not in skip]
 
 
-def claim(conn: sqlite3.Connection, request: Request, now_us: int) -> bool:
-    """``RUNNING`` + start time, only while it is still active (never a row the desk expired)."""
+def attempt_record(attempt: int, stage: str, started_us: int) -> str:
+    """The ``detail`` of a ``RUNNING`` row (module doc, step 2): ``시도 <n>/<max> · <단계> · <시작>``."""
+    started = datetime.fromtimestamp(started_us / 1_000_000, tz=UTC).isoformat()
+    return f"시도 {attempt}/{MAX_ATTEMPTS} · {stage} · {started}"
+
+
+def attempts_of(conn: sqlite3.Connection, request: Request) -> tuple[int, str | None]:
+    """The runs ``request`` already took and the last one's stage and start (``None`` = none on record).
+
+    A ``QUEUED`` row took none. A ``RUNNING`` row in a new run took its record's number (a row with
+    no record — claimed before attempts were counted — took one)."""
+    if request.state != "RUNNING":
+        return 0, None
+    row = conn.execute("SELECT detail FROM requests WHERE request_id = ?", (request.request_id,)).fetchone()
+    match = _ATTEMPT.match(str(row[0] or "")) if row is not None else None
+    if match is None:
+        return 1, None
+    return int(match.group(1)), f"{match.group(2)} 단계에서 실행 사라짐({match.group(3)} 시작)"
+
+
+def mark_stage(conn: sqlite3.Connection, request_id: str, attempt: int, stage: str, started_us: int) -> None:
+    """The ``RUNNING`` row's attempt record at a new step (where a run that dies stopped)."""
+    conn.execute(
+        "UPDATE requests SET detail = ? WHERE request_id = ? AND state = 'RUNNING'",
+        (attempt_record(attempt, stage, started_us), request_id),
+    )
+
+
+def claim(conn: sqlite3.Connection, request: Request, now_us: int, *, attempt: int = 1) -> bool:
+    """``RUNNING`` + start time + the attempt record, only while it is still active (never a row the
+    desk expired)."""
     return conn.execute(
-        "UPDATE requests SET state = 'RUNNING', started_at_us = ? "
+        "UPDATE requests SET state = 'RUNNING', started_at_us = ?, detail = ? "
         "WHERE request_id = ? AND state IN ('QUEUED', 'RUNNING')",
-        (now_us, request.request_id),
+        (now_us, attempt_record(attempt, "시작", now_us), request.request_id),
     ).rowcount == 1
 
 
@@ -302,12 +343,14 @@ def write_deep_sections(
     data_root: Path,
     log: JobLog,
     score: Callable[[str, str], str] | None = None,
+    stage: Callable[[str], None] | None = None,
 ) -> str:
     """Produce and store one instrument's analysis; return its id. **The one place** that decides
     what the request produces and where it is stored — today ``analyze`` (the batch producer) writes
     the instrument page's analysis, then ``score(market, symbol)`` recomputes the instrument's scores
     (:func:`score_instrument`; ``None`` = not scored here). A score failure leaves the analysis
-    standing (the 30-minute batch scores it again)."""
+    standing (the 30-minute batch scores it again). ``stage(name)`` records each step on the row."""
+    stage = stage or (lambda _name: None)
     timings: dict[str, float] = {}
     try:
         from stockbot.analysis.produce_company_analysis import SECTION_TIMINGS
@@ -316,6 +359,7 @@ def write_deep_sections(
     except ImportError:  # an analyzer without the producer module (tests' fakes)
         SECTION_TIMINGS = token = None
     started = time.monotonic()
+    stage("분석")
     try:
         analysis_id = analyze(market, symbol, now)
     finally:
@@ -323,6 +367,7 @@ def write_deep_sections(
             SECTION_TIMINGS.reset(token)
     analyzed = time.monotonic() - started
     started = time.monotonic()
+    stage("점수")
     try:
         outcome = score(market, symbol) if score is not None else "not run (no scorer)"
     except Exception as exc:
@@ -378,12 +423,14 @@ MARKET_WORD = {"KR": "국장", "US": "미장"}
 
 def assembler_analyzer(
     market: str, *, compute_bin: str | Path, env_file: str | Path, data_root: Path,
-    observe_dir: Path, state_dir: Path, log: JobLog,
+    observe_dir: Path, state_dir: Path, log: JobLog, stage: Callable[[str], None] | None = None,
 ) -> Callable[[str, str, datetime], str]:
     """A market's request (module doc): the batch job's two steps for one name — ``company_analysis``'s
     commands, receipt reader and outcome rule, so a desk request and the batch store the same
-    document."""
+    document. ``stage(name)`` records each step on the request's row."""
     import company_analysis as batch  # the batch job, same folder
+
+    stage = stage or (lambda _name: None)
 
     def analyze(_market: str, symbol: str, now: datetime) -> str:
         work = Path(state_dir) / JOB
@@ -394,6 +441,7 @@ def assembler_analyzer(
             symbols_file = work / f"{tag}_request.txt"
             symbols_file.write_text(f"{symbol}\n", encoding="utf-8")
             target = ["--symbols-file", str(symbols_file)]
+        stage("사전 수집(ownership.py)" if market == "US" else "사전 수집(dart-documents)")
         fetched = batch.run_step(
             batch.prefetch_command(market, target, names=1, env_file=env_file,
                                    data_root=data_root, filings_bin=batch.DEFAULT_FILINGS_BIN),
@@ -405,6 +453,7 @@ def assembler_analyzer(
             log(f"[{JOB}] {market}:{symbol} pre-fetch did not run through (exit {fetched}) — assembling from the lakes")
         receipt = work / f"{tag}_request.receipt.json"
         receipt.unlink(missing_ok=True)
+        stage(f"조립({batch.ASSEMBLER[market]})")
         assembled = batch.run_step(
             batch.assemble_command(market, compute_bin, target, data_root=data_root,
                                    observe_dir=observe_dir, receipt=receipt),
@@ -425,10 +474,10 @@ def assembler_analyzer(
 
 def live_analyzer_for(
     settings: Any, missing: str | None, log: JobLog, *, compute_bin: str | Path = DEFAULT_COMPUTE_BIN,
-    env_file: str | Path | None = None,
+    env_file: str | Path | None = None, stage: Callable[[str], None] | None = None,
 ):
     """``market -> analyze(market, symbol, now) -> analysis_id``: :func:`assembler_analyzer` of the
-    market; built once per market per run."""
+    market; built once per market per run (``stage`` = the run's current-request step recorder)."""
 
     def build(market: str):
         if missing:
@@ -440,7 +489,7 @@ def live_analyzer_for(
         observe_dir = Path(resolve_observe_dir(settings))
         return assembler_analyzer(
             market, compute_bin=compute_bin, env_file=env_file or "", data_root=observe_dir.parent,
-            observe_dir=observe_dir, state_dir=Path(resolve_state_dir(settings)), log=log,
+            observe_dir=observe_dir, state_dir=Path(resolve_state_dir(settings)), log=log, stage=stage,
         )
 
     return build
@@ -528,22 +577,40 @@ def _run(args, conn, settings, missing, state_dir, data_root, clock, analyzer_fo
         sleep(max(args.poll_seconds, 0.2))
         waiting = poll()
 
+    # The request being answered and its attempt (the step recorder writes them on its row).
+    current: dict[str, Any] = {}
+
+    def stage(name: str) -> None:
+        if current:
+            mark_stage(conn, current["id"], current["attempt"], name, current["started_us"])
+
     build = analyzer_for or live_analyzer_for(
-        settings, missing, log, compute_bin=args.compute_bin, env_file=args.env_file,
+        settings, missing, log, compute_bin=args.compute_bin, env_file=args.env_file, stage=stage,
     )
     analyzers: dict[str, Any] = {}
 
     def answer(request: Request) -> bool:
         now = clock()
-        if not claim(conn, request, to_us(now)):
+        done, last = attempts_of(conn, request)
+        if done >= MAX_ATTEMPTS:
+            # Every run that took it died before an answer (module doc, step 2): close it, said.
+            detail = f"같은 요청이 실행을 {done}번 끝내지 못함 — 마지막 시도: {last or '단계 기록 없음 · 실행 사라짐'}"
+            finish(conn, request.request_id, ok=False, now_us=to_us(now), detail=detail)
+            log(f"[{JOB}] {request.request_id} {request.market}:{request.symbol} failed — {detail}")
+            return False
+        if done:
+            log(f"[{JOB}] {request.request_id} {request.market}:{request.symbol} again — its run died "
+                f"({last or '단계 기록 없음'}), attempt {done + 1}/{MAX_ATTEMPTS}")  # fmt: skip
+        if not claim(conn, request, to_us(now), attempt=done + 1):
             return True  # the desk expired it meanwhile: nothing to answer
+        current.update(id=request.request_id, attempt=done + 1, started_us=to_us(now))
         heartbeat(conn, to_us(now), watch_until_us=watch_until_us, current=request)
         try:
             analyze = analyzers.get(request.market)
             if analyze is None:
                 analyze = analyzers[request.market] = build(request.market)
             analysis_id = write_deep_sections(
-                analyze, request.market, request.symbol, now, data_root, log, score_for
+                analyze, request.market, request.symbol, now, data_root, log, score_for, stage,
             )
         except Unavailable as exc:
             detail = str(exc)
@@ -551,12 +618,14 @@ def _run(args, conn, settings, missing, state_dir, data_root, clock, analyzer_fo
             # A producer error that states its own reason (OpenDART maintenance, …) shows that reason.
             detail = getattr(exc, "desk_reason", None) or f"원천 조회·저장 중 멈춤({type(exc).__name__})"
         else:
+            current.clear()
             finish(conn, request.request_id, ok=True, now_us=to_us(clock()),
                    analysis_id=analysis_id)
             log(f"[{JOB}] {request.request_id} {request.market}:{request.symbol} done")
             if ownership_for is not None:
                 ownership_for(request.market, request.symbol)
             return True
+        current.clear()
         finish(conn, request.request_id, ok=False, now_us=to_us(clock()), detail=detail)
         log(f"[{JOB}] {request.request_id} {request.market}:{request.symbol} failed — {detail}")
         return False

@@ -7,8 +7,14 @@
 //!   (`VENUE_ORDER_NOTIONAL_CAP`, `VENUE_DAILY_NEW_RISK_CAP`, never retried).
 //! - The planner clips a live request to the same caps before it is handed off
 //!   (`composition::plan`, `LiveCaps`), so no intent is burned on a refusal the venue would
-//!   give: the runtime's day is every live `BUY` it handed off that KST trade date — `UNKNOWN` and
-//!   working orders included, sent or not — the venue's every one that left.
+//!   give. Both sides date a `BUY` by one instant, its send (G3 8th A-2, carry-over 4): the
+//!   execution journal's first `Submitted` / `Unknown` event (`execution::sent_at`) — the
+//!   venue counts every send that left at that instant (and a restarted venue by the same
+//!   event in execd's copy), the runtime every live `BUY` whose event says it left on that day,
+//!   `UNKNOWN`, working, filled and cancelled-after-it-left alike, and today every one not ended
+//!   that has not left yet (it can only leave today or later). A `BUY` that ended without
+//!   leaving — refused, never sent, cancelled before its send — counts on neither side; a
+//!   cancelled remainder is not subtracted.
 //!
 //! A new-risk notional is the order's limit — for a `MARKET` order its plan's reservation price,
 //! the bound its cash was reserved at — times its quantity, at the account's money scale (a

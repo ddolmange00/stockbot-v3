@@ -82,6 +82,8 @@
     <div class="block">
       <h3>검색식 선정력 <span class="dim">— 같은 날 · 같은 변동성의 무작위 종목 대비</span></h3>
       {#if d.selection_power === null}
+        <!-- 서버 문장을 본문에(G2-T3 L2) — 계약 공백 목록에만 두지 않는다. -->
+        <p class="why">{d.selection_power_blank_reason ?? '서버가 선정력 값을 싣지 않음'}</p>
         <ContractGap field="검색식 선정력(S1)" reason={d.selection_power_blank_reason ?? '서버가 선정력 값을 싣지 않음'} compact />
       {/if}
       <p class="sub">{d.selection_power_method.text}</p>
@@ -170,6 +172,12 @@
     color: var(--ink3);
     font-size: var(--fs-12);
     font-weight: 400;
+  }
+
+  .why {
+    margin: 0;
+    color: var(--ink2);
+    font-size: var(--fs-13);
   }
 
   .sub {

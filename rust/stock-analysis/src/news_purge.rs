@@ -2,14 +2,15 @@
 //!
 //! Terms K1 §2.4 (`docs/research/2026-10-18-source-terms-addendum.md`, owner approval 2026-10-18):
 //! a search result, and anything processed or derived from it, may be kept on a server for at
-//! most 21 days from when it was stored. The KR company analyses the retired Python producer
-//! stored (`analysis_deep.v1`, before this release was installed) carry the Naver news search
-//! results of their production run verbatim in `news[]` (title, URL, publish time — its
-//! `news_analysis_loaders.py`), and the lake keeps every revision, so this command takes those
-//! items out of every row stored before the cut-off (how long it is needed: **Lifetime in this
-//! release** below):
+//! most 21 days from when it was stored. The KR company analyses (`analysis_deep.v1`) hold such
+//! results and what was derived from them: the retired Python producer's documents carry the
+//! search results of their run verbatim in `news[]` (title, URL, publish time — its
+//! `news_analysis_loaders.py`) and their per-article ids in the evidence, this release's Rust KR
+//! producer's carry `news_activity` (the headlines read by tone, article keys, matched terms,
+//! daily counts); the lake keeps every revision, so this command takes those parts out of every
+//! row stored before the cut-off (how long it is needed: **Lifetime in this release** below):
 //!
-//! * **Scope** — a row whose `news[]` holds `source == "naver_news_search"` items and whose
+//! * **Scope** — a row holding any part **What goes** names and whose
 //!   *stored-at* clock is before `--stored-before` (later than `now-21d` is refused; a periodic
 //!   run gives `--ahead` ≤ 24h — its interval — and may cut that much later, so nothing outlives
 //!   21 days between two runs; `now-<N>d` is then read against now + ahead). Stored-at =
@@ -18,13 +19,30 @@
 //!   clock of a document imported from an old file is that file's mtime, which a later rewrite of
 //!   the file moved (2026-10-18: 1,314 of the 1,338 rows with an August–September cut-off carry a
 //!   09-26/27 mtime).
-//! * **The document** — those items removed from `news` (other sources stay, in order), the marker
-//!   `news_purged:NAVER_K1_21D:count=<n>:at=<UTC>` appended to `missing_capabilities` (the field
+//! * **What goes** (K1 covers what is processed or derived from a result too — lead 2026-10-19
+//!   after the G2-T4 review): the items of the source in `news` (other sources stay, in order),
+//!   the per-article ids of the source the evidence pins (`evidence.sections[]` of `source ==
+//!   "naver_news_search"`: their `member_revisions`, the key dropped as `SourceEvidence.to_dict`
+//!   drops an empty one — the release-base purge left them), and a KR `news_activity` block (the
+//!   Rust KR producer's headline reading: article keys, the dictionary terms that matched, the
+//!   daily tone counts — the key dropped as `CompanyAnalysis.to_dict` drops an absent one; US
+//!   `news_activity` is Finnhub's and stays). A row with any of them is a candidate.
+//! * **The document** — those parts removed, the marker
+//!   `news_purged:NAVER_K1_21D:count=<news items>:at=<UTC>` appended to `missing_capabilities`
+//!   — `news_purged:NAVER_K1_21D:count=<n>:fields=news.<n>,evidence_members.<m>,news_activity.<k>:at=<UTC>`
+//!   (the parts taken, with their counts; `news_activity.<k>` = its listed items) when more than
+//!   `news` went; an earlier pass's marker stays beside it (the field
 //!   the producer contract, the Rust score contract and the desk already carry and show — a new
 //!   top-level key would be dropped by `CompanyAnalysis.to_dict()`, which also makes every derived
 //!   re-save refuse the document as not round-tripping), and `analysis_id` recomputed as the
-//!   producer computes it (`build_company_analysis.content_analysis_id`). Nothing else changes:
-//!   `evidence` keeps the per-article hash ids (`naver_news_<sha256[:24]>` — no title or URL), the
+//!   producer computes it (`build_company_analysis.content_analysis_id`). The evidence sections
+//!   whose payload went say so (lead 2026-10-19): each section of the source (when its items or
+//!   ids went) and the section that pinned the removed `news_activity` (its `revision` is the
+//!   block's `source_revision`) become `health` `EMPTY` with the purge as their `blank_reason`
+//!   ([`PURGED_ARTICLES`] / [`PURGED_ACTIVITY`] and the purge's Seoul date; the keys in
+//!   `SourceEvidence.to_dict` order) — no longer LIVE over nothing. Each keeps its manifest
+//!   `revision` (a hash over the ids, pointing at no article — lead 2026-10-19) and its coverage
+//!   and `as_of` (what the read covered). Nothing else changes: the
 //!   numbers keep their bytes, the row keeps its cut-off, write clocks and source path, so which
 //!   row is an instrument's current analysis does not move. Before touching a document the purge
 //!   re-emits the original and requires its exact bytes (CRLF of an old import allowed) and its
@@ -56,14 +74,16 @@
 //!
 //! The Rust KR producer stores no article: [`crate::company_kr`]'s `news` list stays empty with
 //! its reason (`company_kr/news.rs`), the headlines live only in `company_news.v1` KR, whose own
-//! 21-day rule is [`crate::company_news::prune`]. Every row this command purges is therefore a
-//! document the retired Python producer stored before this release was installed, and the
-//! command — with its daily task (`--ahead 24h`) — is needed only until the last of them is past
-//! 21 days: at the latest the 22nd day after the Python KR producer's last write. **Retire it**
-//! (the task, then this module and its subcommand) when a dry run reports `rows_with_items` 0
-//! under both `before.buckets` and `before.first_layout` — no item of the source left in any
-//! row, inside the window or not — and the last commit receipt's re-points are done
-//! (`--mode gc` returned 0 after it).
+//! 21-day rule is [`crate::company_news::prune`]. It does store `news_activity`, derived from
+//! those headlines, in every KR analysis — so this command and its daily task (`--ahead 24h`)
+//! stay for as long as it does: each day the KR rows stored 21 days before lose the block. The
+//! Python-era parts (`news` items, evidence ids) end with the last Python-era row, at the latest
+//! the 22nd day after the Python KR producer's last write. **Retire it** (the task, then this
+//! module and its subcommand) only when both hold: a dry run reports `rows_with_items` and
+//! `rows_with_members` 0 under `before.buckets` and `before.first_layout`, and the KR producer no
+//! longer stores `news_activity` in `analysis_deep` (or the block moved to a store with its own
+//! 21-day rule) — then `rows_with_any` is 0 as well. Wait for the last commit receipt's re-points
+//! and a `--mode gc` that returned 0.
 //!
 //! The `written_since` readers of the analysis lake are filters read fresh per call, not caches:
 //! [`crate::deep::latest_written_since`] (`stockcore.analysis_deep_latest(written_since_ns=)`) and
@@ -144,10 +164,154 @@ pub fn marker(count: usize, at_ns: i64) -> String {
     format!("{MARKER_PREFIX}{RULE}:count={count}:at={}", iso_utc(at_ns))
 }
 
+/// `blank_reason` of a section of the source whose items or per-article ids went (`<date>` = the
+/// purge's Seoul date).
+pub const PURGED_ARTICLES: &str = "기사 목록·기사 id 정리됨 — 네이버 약관상 21일 보관 기한 지남";
+/// `blank_reason` of the section that pinned a removed KR `news_activity`.
+pub const PURGED_ACTIVITY: &str = "기사 판정 기록 정리됨 — 네이버 약관상 21일 보관 기한 지남";
+/// `health` of a section the purge emptied.
+pub const PURGED_HEALTH: &str = "EMPTY";
+
+/// `SourceEvidence.to_dict`'s key order: a key the purge adds goes where Python writes it.
+const SECTION_KEYS: [&str; 10] = [
+    "source",
+    "section",
+    "revision",
+    "as_of",
+    "health",
+    "coverage",
+    "latency_ms",
+    "blank_reason",
+    "error_code",
+    "member_revisions",
+];
+
+/// Sets `key` of an evidence section to `value` — in place, or at its `to_dict` position.
+fn set_section_key(members: &mut Vec<(String, pyjson::Json)>, key: &str, value: pyjson::Json) {
+    if let Some((_, slot)) = members.iter_mut().find(|(k, _)| k == key) {
+        *slot = value;
+        return;
+    }
+    let rank = |k: &str| SECTION_KEYS.iter().position(|known| *known == k);
+    let at = rank(key)
+        .and_then(|mine| {
+            members
+                .iter()
+                .position(|(k, _)| rank(k).is_some_and(|theirs| theirs > mine))
+        })
+        .unwrap_or(members.len());
+    members.insert(at, (key.to_string(), value));
+}
+
+/// The section stated as emptied by the purge on `day`.
+fn mark_section_purged(members: &mut Vec<(String, pyjson::Json)>, reason: &str, day: &str) {
+    set_section_key(
+        members,
+        "health",
+        pyjson::Json::Str(PURGED_HEALTH.to_string()),
+    );
+    set_section_key(
+        members,
+        "blank_reason",
+        pyjson::Json::Str(format!("{reason}({day})")),
+    );
+}
+
+/// The marker of a purge that took `parts`: [`marker`] when only `news` items went, else with
+/// the fields taken and their counts (`fields=news.<n>,evidence_members.<m>,news_activity.<k>`).
+pub fn marker_of(parts: &Parts, at_ns: i64) -> String {
+    if parts.members == 0 && parts.activity.is_none() {
+        return marker(parts.items, at_ns);
+    }
+    let mut fields = Vec::new();
+    if parts.items > 0 {
+        fields.push(format!("news.{}", parts.items));
+    }
+    if parts.members > 0 {
+        fields.push(format!("evidence_members.{}", parts.members));
+    }
+    if let Some(k) = parts.activity {
+        fields.push(format!("news_activity.{k}"));
+    }
+    format!(
+        "{MARKER_PREFIX}{RULE}:count={}:fields={}:at={}",
+        parts.items,
+        fields.join(","),
+        iso_utc(at_ns)
+    )
+}
+
+/// What the rule takes out of one document (module doc, **What goes**).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Parts {
+    /// `news[]` items of the source.
+    pub items: usize,
+    /// Per-article ids of the source in `evidence.sections[].member_revisions`.
+    pub members: usize,
+    /// A KR `news_activity` block: the number of its listed `items` (`None` = no block).
+    pub activity: Option<usize>,
+}
+
+impl Parts {
+    /// Anything to take.
+    pub fn any(&self) -> bool {
+        self.items > 0 || self.members > 0 || self.activity.is_some()
+    }
+}
+
+/// The KR `news_activity` block (the key present and not null), its listed items.
+fn kr_activity(doc: &pyjson::Json) -> Option<usize> {
+    use pyjson::Json;
+    let kr = doc
+        .get("identity")
+        .and_then(|i| i.get("market"))
+        .and_then(Json::as_str)
+        == Some("KR");
+    match doc.get("news_activity") {
+        Some(Json::Null) | None => None,
+        Some(block) if kr => Some(match block.get("items") {
+            Some(Json::Array(items)) => items.len(),
+            _ => 0,
+        }),
+        Some(_) => None,
+    }
+}
+
+/// The evidence sections of the source and their per-article ids.
+fn source_members(doc: &pyjson::Json) -> usize {
+    use pyjson::Json;
+    let Some(Json::Array(sections)) = doc.get("evidence").and_then(|e| e.get("sections")) else {
+        return 0;
+    };
+    sections
+        .iter()
+        .filter(|section| section.get("source").and_then(Json::as_str) == Some(SOURCE))
+        .map(|section| match section.get("member_revisions") {
+            Some(Json::Array(members)) => members.len(),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// [`Parts`] of a parsed document, or why they cannot be read ([`refusal`]).
+fn parts_of(doc: &pyjson::Json) -> std::result::Result<Parts, &'static str> {
+    use pyjson::Json;
+    let items = match doc.get("news") {
+        None | Some(Json::Null) => 0,
+        Some(Json::Array(news)) => news.iter().filter(|i| is_source_item(i)).count(),
+        Some(_) => return Err(refusal::NEWS_NOT_ARRAY),
+    };
+    Ok(Parts {
+        items,
+        members: source_members(doc),
+        activity: kr_activity(doc),
+    })
+}
+
 /// What [`purge_document`] made of one stored document.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
-    /// No item of the source: nothing to do.
+    /// Nothing the rule takes: nothing to do.
     NoItems,
     /// The purged document.
     Purged {
@@ -155,8 +319,10 @@ pub enum Verdict {
         text: String,
         /// Its content address.
         analysis_id: String,
-        /// Items removed.
+        /// `news` items removed.
         items: usize,
+        /// What was taken, all parts.
+        parts: Parts,
     },
     /// Left as it is ([`refusal`]).
     Refused(&'static str),
@@ -166,18 +332,19 @@ fn is_source_item(item: &pyjson::Json) -> bool {
     item.get("source").and_then(pyjson::Json::as_str) == Some(SOURCE)
 }
 
-/// Items of the source in a stored document, or why they cannot be counted ([`refusal`]). A
-/// text without the source's name has none, unparsed.
-pub fn source_items(text: &str) -> std::result::Result<usize, &'static str> {
-    if !text.contains(SOURCE) {
-        return Ok(0);
+/// What the rule takes from a stored document ([`Parts`]), or why it cannot be read
+/// ([`refusal`]). A text naming neither the source nor `news_activity` has nothing, unparsed.
+pub fn source_parts(text: &str) -> std::result::Result<Parts, &'static str> {
+    if !text.contains(SOURCE) && !text.contains("\"news_activity\"") {
+        return Ok(Parts::default());
     }
     let doc = pyjson::parse(text).map_err(|_| refusal::DOCUMENT_UNPARSEABLE)?;
-    match doc.get("news") {
-        None | Some(pyjson::Json::Null) => Ok(0),
-        Some(pyjson::Json::Array(news)) => Ok(news.iter().filter(|i| is_source_item(i)).count()),
-        Some(_) => Err(refusal::NEWS_NOT_ARRAY),
-    }
+    parts_of(&doc)
+}
+
+/// `news` items of the source in a stored document ([`source_parts`]).
+pub fn source_items(text: &str) -> std::result::Result<usize, &'static str> {
+    source_parts(text).map(|parts| parts.items)
 }
 
 fn wall_now_ns() -> i64 {
@@ -199,14 +366,14 @@ pub fn purge_document(text: &str, stored_id: &str, at_ns: i64) -> Verdict {
     let Ok(mut doc) = pyjson::parse(text) else {
         return Verdict::Refused(refusal::DOCUMENT_UNPARSEABLE);
     };
-    let items = match doc.get("news") {
-        None | Some(Json::Null) => 0,
-        Some(Json::Array(news)) => news.iter().filter(|i| is_source_item(i)).count(),
-        Some(_) => return Verdict::Refused(refusal::NEWS_NOT_ARRAY),
+    let parts = match parts_of(&doc) {
+        Ok(parts) => parts,
+        Err(reason) => return Verdict::Refused(reason),
     };
-    if items == 0 {
+    if !parts.any() {
         return Verdict::NoItems;
     }
+    let items = parts.items;
     // The original must come back byte for byte, and its id must be its content address: what
     // this module writes is then what the producer would have written.
     let mut again = pyjson::document_text(&doc);
@@ -223,9 +390,11 @@ pub fn purge_document(text: &str, stored_id: &str, at_ns: i64) -> Verdict {
     }
     match doc.get("missing_capabilities") {
         Some(Json::Array(list)) if list.iter().all(|v| matches!(v, Json::Str(_))) => {
-            if list
-                .iter()
-                .any(|v| v.as_str().is_some_and(|s| s.starts_with(MARKER_PREFIX)))
+            // An earlier pass that left `news` items of the source is not one this module made.
+            if items > 0
+                && list
+                    .iter()
+                    .any(|v| v.as_str().is_some_and(|s| s.starts_with(MARKER_PREFIX)))
             {
                 return Verdict::Refused(refusal::MARKER_WITH_ITEMS);
             }
@@ -235,8 +404,40 @@ pub fn purge_document(text: &str, stored_id: &str, at_ns: i64) -> Verdict {
     if let Some(Json::Array(news)) = doc.get_mut("news") {
         news.retain(|item| !is_source_item(item));
     }
+    let activity_revision = parts
+        .activity
+        .and_then(|_| doc.get("news_activity"))
+        .and_then(|block| block.get("source_revision"))
+        .and_then(Json::as_str)
+        .map(str::to_string);
+    let day = crate::time::session_date(chrono_tz::Asia::Seoul, at_ns)
+        .map_or_else(|| iso_utc(at_ns), |d| d.format("%Y-%m-%d").to_string());
+    if let Some(Json::Array(sections)) = doc.get_mut("evidence").and_then(|e| e.get_mut("sections"))
+    {
+        for section in sections.iter_mut() {
+            let of_source = section.get("source").and_then(Json::as_str) == Some(SOURCE);
+            let pinned_activity = activity_revision.is_some()
+                && section.get("revision").and_then(Json::as_str) == activity_revision.as_deref();
+            let Json::Object(members) = section else {
+                continue;
+            };
+            if of_source && parts.members > 0 {
+                members.retain(|(key, _)| key != "member_revisions");
+            }
+            if of_source && (parts.items > 0 || parts.members > 0) {
+                mark_section_purged(members, PURGED_ARTICLES, &day);
+            } else if pinned_activity {
+                mark_section_purged(members, PURGED_ACTIVITY, &day);
+            }
+        }
+    }
+    if parts.activity.is_some()
+        && let Json::Object(members) = &mut doc
+    {
+        members.retain(|(key, _)| key != "news_activity");
+    }
     if let Some(Json::Array(list)) = doc.get_mut("missing_capabilities") {
-        list.push(Json::Str(marker(items, at_ns)));
+        list.push(Json::Str(marker_of(&parts, at_ns)));
     }
     let Some(analysis_id) = pyjson::content_analysis_id(&doc) else {
         return Verdict::Refused(refusal::DOCUMENT_UNPARSEABLE);
@@ -248,6 +449,7 @@ pub fn purge_document(text: &str, stored_id: &str, at_ns: i64) -> Verdict {
         text: pyjson::document_text(&doc),
         analysis_id,
         items,
+        parts,
     }
 }
 
@@ -334,8 +536,12 @@ pub struct MapEntry {
     pub pit_cutoff: String,
     /// Its stored-at clock (UTC ns).
     pub stored_at_ns: i64,
-    /// Items removed.
+    /// `news` items removed.
     pub items: usize,
+    /// Per-article evidence ids removed.
+    pub members: usize,
+    /// The KR `news_activity` block removed: its listed items (`None` = none removed).
+    pub activity: Option<usize>,
     /// The laid document's `analysis_id` before (the text laid over the stage-1 snapshot current
     /// at the purge — the score batch's input); `None` when it could not be laid.
     pub old_laid_id: Option<String>,
@@ -355,7 +561,8 @@ impl MapEntry {
             "old_document_sha256": self.old_document_sha256,
             "new_document_sha256": self.new_document_sha256,
             "pit_cutoff": self.pit_cutoff, "stored_at": iso_utc(self.stored_at_ns),
-            "items": self.items, "current_analysis": current,
+            "items": self.items, "members": self.members, "activity_items": self.activity,
+            "current_analysis": current,
             "old_laid_id": self.old_laid_id, "new_laid_id": self.new_laid_id,
             "old_laid_sha256": self.old_laid_sha256, "new_laid_sha256": self.new_laid_sha256,
         })
@@ -379,6 +586,15 @@ impl MapEntry {
                 .get("items")
                 .and_then(Value::as_u64)
                 .and_then(|n| usize::try_from(n).ok())?,
+            members: value
+                .get("members")
+                .and_then(Value::as_u64)
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(0),
+            activity: value
+                .get("activity_items")
+                .and_then(Value::as_u64)
+                .and_then(|n| usize::try_from(n).ok()),
             old_laid_id: s("old_laid_id"),
             new_laid_id: s("new_laid_id"),
             old_laid_sha256: s("old_laid_sha256"),
@@ -412,28 +628,51 @@ impl Refused {
 pub struct Counts {
     /// Rows.
     pub rows: usize,
-    /// Rows holding items of the source.
+    /// Rows holding anything the rule takes ([`Parts::any`]).
+    pub rows_with_any: usize,
+    /// Rows holding `news` items of the source.
     pub rows_with_items: usize,
-    /// Items of the source.
+    /// `news` items of the source.
     pub items: usize,
-    /// Rows holding items and stored before the cut-off.
+    /// Rows holding per-article evidence ids of the source.
+    pub rows_with_members: usize,
+    /// Those ids.
+    pub members: usize,
+    /// Rows holding a KR `news_activity` block.
+    pub rows_with_activity: usize,
+    /// Rows holding anything and stored before the cut-off.
     pub in_scope_rows: usize,
-    /// Their items.
+    /// Their `news` items.
     pub in_scope_items: usize,
+    /// Their evidence ids.
+    pub in_scope_members: usize,
+    /// Their `news_activity` blocks.
+    pub in_scope_activities: usize,
 }
 
 impl Counts {
     fn add(&mut self, other: &Counts) {
         self.rows += other.rows;
+        self.rows_with_any += other.rows_with_any;
         self.rows_with_items += other.rows_with_items;
         self.items += other.items;
+        self.rows_with_members += other.rows_with_members;
+        self.members += other.members;
+        self.rows_with_activity += other.rows_with_activity;
         self.in_scope_rows += other.in_scope_rows;
         self.in_scope_items += other.in_scope_items;
+        self.in_scope_members += other.in_scope_members;
+        self.in_scope_activities += other.in_scope_activities;
     }
 
     fn to_json(self) -> Value {
-        json!({"rows": self.rows, "rows_with_items": self.rows_with_items, "items": self.items,
-               "in_scope_rows": self.in_scope_rows, "in_scope_items": self.in_scope_items})
+        json!({"rows": self.rows, "rows_with_any": self.rows_with_any,
+               "rows_with_items": self.rows_with_items, "items": self.items,
+               "rows_with_members": self.rows_with_members, "members": self.members,
+               "rows_with_activity": self.rows_with_activity,
+               "in_scope_rows": self.in_scope_rows, "in_scope_items": self.in_scope_items,
+               "in_scope_members": self.in_scope_members,
+               "in_scope_activities": self.in_scope_activities})
     }
 }
 
@@ -450,6 +689,10 @@ pub struct DeepPartition {
     pub before: Counts,
     /// Rows purged (a dry run: rows that would be).
     pub purged: usize,
+    /// Their evidence ids.
+    pub purged_members: usize,
+    /// Their `news_activity` blocks.
+    pub purged_activities: usize,
     /// Their items.
     pub purged_items: usize,
     /// Rows in scope left as they are.
@@ -582,8 +825,8 @@ fn purge_rows(
     };
     let mut work = rows.to_vec();
     for row in &mut work {
-        let items = match source_items(&row.document) {
-            Ok(n) => n,
+        let parts = match source_parts(&row.document) {
+            Ok(parts) => parts,
             Err(reason) => {
                 // Items that cannot be counted: in scope when the row's clock is, and refused.
                 if row.pit_cutoff_ns.min(row.written_at_ns()) < request.stored_before_ns {
@@ -593,24 +836,31 @@ fn purge_rows(
                 continue;
             }
         };
-        if items == 0 {
+        if !parts.any() {
             continue;
         }
-        counts.rows_with_items += 1;
-        counts.items += items;
+        counts.rows_with_any += 1;
+        counts.rows_with_items += usize::from(parts.items > 0);
+        counts.items += parts.items;
+        counts.rows_with_members += usize::from(parts.members > 0);
+        counts.members += parts.members;
+        counts.rows_with_activity += usize::from(parts.activity.is_some());
         let stored_at = row.pit_cutoff_ns.min(row.written_at_ns());
         if stored_at >= request.stored_before_ns {
             continue;
         }
         counts.in_scope_rows += 1;
-        counts.in_scope_items += items;
-        let (text, analysis_id, removed) =
+        counts.in_scope_items += parts.items;
+        counts.in_scope_members += parts.members;
+        counts.in_scope_activities += usize::from(parts.activity.is_some());
+        let (text, analysis_id, removed, taken) =
             match purge_document(&row.document, &row.analysis_id, request.at_ns) {
                 Verdict::Purged {
                     text,
                     analysis_id,
                     items,
-                } => (text, analysis_id, items),
+                    parts,
+                } => (text, analysis_id, items, parts),
                 Verdict::NoItems => continue,
                 Verdict::Refused(reason) => {
                     out.refused.push(refused_row(&out.partition, row, reason));
@@ -663,6 +913,8 @@ fn purge_rows(
             pit_cutoff: row.pit_cutoff.clone(),
             stored_at_ns: stored_at,
             items: removed,
+            members: taken.members,
+            activity: taken.activity,
             old_laid_id: old_laid.as_ref().map(|(id, _)| id.clone()),
             new_laid_id: new_laid.as_ref().map(|(id, _)| id.clone()),
             old_laid_sha256: old_laid.map(|(_, sha)| sha),
@@ -670,6 +922,8 @@ fn purge_rows(
         });
         out.purged += 1;
         out.purged_items += removed;
+        out.purged_members += taken.members;
+        out.purged_activities += usize::from(taken.activity.is_some());
         *row = new_row;
         replaced += 1;
     }
@@ -684,6 +938,8 @@ fn purge_rows(
         entries.truncate(first_entry);
         out.purged = 0;
         out.purged_items = 0;
+        out.purged_members = 0;
+        out.purged_activities = 0;
         return 0;
     }
     rows.clone_from_slice(&work);
@@ -775,6 +1031,8 @@ pub fn purge_deep(request: &Request, commit: bool) -> Result<DeepReport> {
                     report.error = Some(format!("{partition}: {error}"));
                     out.purged = 0;
                     out.purged_items = 0;
+                    out.purged_members = 0;
+                    out.purged_activities = 0;
                     report.partitions.push(out);
                     return Ok(report);
                 }
@@ -1454,6 +1712,7 @@ fn deep_json(report: &DeepReport, lake: &Path, committed: bool) -> Value {
                 "generation_after": p.generation_after,
                 "before": p.before.to_json(),
                 "purged_rows": p.purged, "purged_items": p.purged_items,
+                "purged_members": p.purged_members, "purged_activities": p.purged_activities,
                 "refused": p.refused.iter().map(Refused::to_json).collect::<Vec<_>>(),
                 "collision": p.collision,
                 "superseded_on_disk": p.superseded,
@@ -1467,6 +1726,8 @@ fn deep_json(report: &DeepReport, lake: &Path, committed: bool) -> Value {
         "before": {"buckets": buckets.to_json(), "first_layout": legacy.to_json()},
         "purged_rows": report.partitions.iter().map(|p| p.purged).sum::<usize>(),
         "purged_items": report.partitions.iter().map(|p| p.purged_items).sum::<usize>(),
+        "purged_members": report.partitions.iter().map(|p| p.purged_members).sum::<usize>(),
+        "purged_activities": report.partitions.iter().map(|p| p.purged_activities).sum::<usize>(),
         "stored_at_range": {
             "stored_at": range(report.entries.iter().map(|e| e.stored_at_ns)),
             "pit_cutoff": range(report.entries.iter().filter_map(pit_ns)),
@@ -1504,25 +1765,32 @@ fn scores_json(parts: &[ScorePartition], error: Option<&str>) -> Value {
 fn log_deep(report: &DeepReport, label: &str) {
     let (buckets, legacy) = report.before();
     log(&format!(
-        "{label}: buckets rows={} with_items={} items={} in_scope={}/{} items · first layout rows={} in_scope={}/{} items",
+        "{label}: buckets rows={} with_any={} items={} evidence_ids={} activities={} \
+         in_scope={} (items {} · evidence_ids {} · activities {}) · first layout rows={} in_scope={}",
         buckets.rows,
-        buckets.rows_with_items,
+        buckets.rows_with_any,
         buckets.items,
+        buckets.members,
+        buckets.rows_with_activity,
         buckets.in_scope_rows,
         buckets.in_scope_items,
+        buckets.in_scope_members,
+        buckets.in_scope_activities,
         legacy.rows,
-        legacy.in_scope_rows,
-        legacy.in_scope_items
+        legacy.in_scope_rows
     ));
     for p in &report.partitions {
         if p.purged > 0 || !p.refused.is_empty() || p.collision.is_some() {
             log(&format!(
-                "  {} gen {:?}->{:?} purged={} items={} refused={} collision={:?} superseded={:?}",
+                "  {} gen {:?}->{:?} purged={} items={} evidence_ids={} activities={} refused={} \
+                 collision={:?} superseded={:?}",
                 p.partition,
                 p.generation_before,
                 p.generation_after,
                 p.purged,
                 p.purged_items,
+                p.purged_members,
+                p.purged_activities,
                 p.refused.len(),
                 p.collision,
                 p.superseded
@@ -1691,8 +1959,8 @@ fn run(cli: &Cli, now_ns: i64) -> std::result::Result<u8, (u8, String)> {
         }
         if pending == 0 {
             log(&format!(
-                "nothing to do: rows to purge 0, items 0, score pins to re-point 0, refused {} \
-                 — nothing written ({:.2}s)",
+                "nothing to do: rows to purge 0 (news items, evidence ids, news_activity), score \
+                 pins to re-point 0, refused {} — nothing written ({:.2}s)",
                 plan.refused().len(),
                 started.elapsed().as_secs_f64()
             ));
@@ -1752,8 +2020,13 @@ fn run(cli: &Cli, now_ns: i64) -> std::result::Result<u8, (u8, String)> {
     receipt["analysis_deep"]["after"] =
         json!({"buckets": buckets.to_json(), "first_layout": legacy.to_json()});
     log(&format!(
-        "after: buckets in_scope={}/{} items · first layout in_scope={}/{} items",
-        buckets.in_scope_rows, buckets.in_scope_items, legacy.in_scope_rows, legacy.in_scope_items
+        "after: buckets in_scope={} (items {} · evidence_ids {} · activities {}) · \
+         first layout in_scope={}",
+        buckets.in_scope_rows,
+        buckets.in_scope_items,
+        buckets.in_scope_members,
+        buckets.in_scope_activities,
+        legacy.in_scope_rows
     ));
     receipt["status"] = json!("committed");
     receipt["next"] = json!(format!(
@@ -1872,6 +2145,8 @@ mod tests {
             pit_cutoff: String::new(),
             stored_at_ns: 0,
             items: 1,
+            members: 0,
+            activity: None,
             old_laid_id: None,
             new_laid_id: None,
             old_laid_sha256: Some("1".repeat(64)),

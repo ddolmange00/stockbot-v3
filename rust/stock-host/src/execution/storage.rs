@@ -422,6 +422,36 @@ fn attempt_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<BrokerAttempt> {
     })
 }
 
+/// The instant `intent_id`'s order left for the venue, by its execution journal: the
+/// `occurred_at_ns` of its first `Submitted` (the broker named it) or `Unknown` (the send may
+/// have left: an ambiguous answer, a send whose answer was never recorded) event; `None` while no
+/// event says it left (not sent, withdrawn unsent, refused, or not sent yet).
+///
+/// The one definition of a live `BUY`'s send instant for the daily new-risk cap (G3 8th A-2,
+/// carry-over 4): the runtime's `live_new_risk_today` reads it on `runtime.sqlite`, the Toss
+/// venue's seat on `execution.sqlite` — both journals hold the same events with the same
+/// instants (execd writes each, the runtime receives each as it was) — and the venue's own
+/// tally at its send counts the same instant (the send's `now`, the instant that send's
+/// `Submitted` / `Unknown` event is stamped at).
+pub(crate) fn sent_at(conn: &Connection, intent_id: &str) -> Result<Option<i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT event_json FROM execution_events WHERE intent_id=?1 ORDER BY causal_seq",
+    )?;
+    let bodies = stmt
+        .query_map([intent_id], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    for body in bodies {
+        let update: ExecutionUpdate = decode(&body)?;
+        if matches!(
+            update.event,
+            OrderEvent::Submitted { .. } | OrderEvent::Unknown { .. }
+        ) {
+            return Ok(Some(update.occurred_at_ns));
+        }
+    }
+    Ok(None)
+}
+
 /// The send attempt of `intent_id`, when one was recorded.
 pub(crate) fn broker_attempt(conn: &Connection, intent_id: &str) -> Result<Option<BrokerAttempt>> {
     Ok(conn

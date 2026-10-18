@@ -190,6 +190,12 @@ pub const OPPOSITE_PENDING_ORDER_EXISTS: &str = "opposite-pending-order-exists";
 /// The prefix of an escalation for a `SELL` Toss refused while a `BUY` of the
 /// account worked on the symbol (safety audit CRIT-4).
 pub const OPPOSITE_ORDER_PENDING: &str = "OPPOSITE_ORDER_PENDING";
+/// The prefix of an operator notice (G3 8th A-2, carry-over 5, `[U]`): Toss
+/// refused a `BUY` as `opposite-pending-order-exists` on a symbol where no
+/// `SELL` of ours works but this venue's backup stop may stand — the
+/// conditional counts as a pending opposite order. Once per account, symbol
+/// and session; it holds nothing ([`TossLiveVenue::notice`]).
+pub const BACKUP_BLOCKS_BUY: &str = "BACKUP_BLOCKS_BUY";
 /// The code of a `SELL` this venue did not send because a `BUY` it must not
 /// cancel works on the symbol (safety audit #6 LOW-2, `STAGE-BOUNDARIES.md`
 /// §9-3): a person's `REDUCE` / `EXIT`, or the system's discretionary one,
@@ -2341,11 +2347,25 @@ impl TossLiveVenue {
     /// Seats execd's orders of this account (a restarted venue): every order
     /// with a broker id this venue named is bound again, and every `BUY` that
     /// left counts again against its day's new risk (HIGH-3) — the daily cap
-    /// is execd's book's, not this process's memory. `attempts` are execd's
-    /// send attempts of the book's orders: one not `REJECTED` (`PENDING`,
-    /// `ACCEPTED`, `UNKNOWN`) left, dated by its send; an order whose record
-    /// says it left counts too, dated by its send or else `now_ns`.
-    pub fn seat(&mut self, book: &[BookedOrder], attempts: &[BrokerAttempt], now_ns: i64) {
+    /// is execd's book's, not this process's memory. `sent_at` is execd's
+    /// execution journal's send instant of the book's orders
+    /// (`HostService::sent_at`: the first `Submitted` / `Unknown` event) — the
+    /// date the runtime's `live_new_risk_today` counts the same send on (G3 8th
+    /// A-2, carry-over 4), and the instant this venue counted it at when it
+    /// sent it (that event is stamped at the send's `now`). `attempts` are
+    /// execd's send attempts: one not `REJECTED` (`PENDING`, `ACCEPTED`,
+    /// `UNKNOWN`) left; an order whose record says it left counts too. With no
+    /// journal instant — an attempt `PENDING` whose answer was never recorded,
+    /// its `Unknown` event still to come at a later drive — it is dated by the
+    /// attempt (never after the runtime's date for it), else its submission,
+    /// else `now_ns`.
+    pub fn seat(
+        &mut self,
+        book: &[BookedOrder],
+        attempts: &[BrokerAttempt],
+        sent_at: &BTreeMap<String, i64>,
+        now_ns: i64,
+    ) {
         self.clock_ns = self.clock_ns.max(now_ns);
         let sent: BTreeMap<&str, &BrokerAttempt> = attempts
             .iter()
@@ -2358,11 +2378,13 @@ impl TossLiveVenue {
                 continue;
             }
             let attempt = sent.get(order.intent_id());
-            let left = attempt.is_some_and(|attempt| attempt.outcome != "REJECTED")
+            let journal = sent_at.get(order.intent_id()).copied();
+            let left = journal.is_some()
+                || attempt.is_some_and(|attempt| attempt.outcome != "REJECTED")
                 || left_the_venue(&booked.record);
             if left {
-                let at_ns = attempt
-                    .map(|attempt| attempt.attempt_at_ns)
+                let at_ns = journal
+                    .or_else(|| attempt.map(|attempt| attempt.attempt_at_ns))
                     .or(booked.submitted_at_ns)
                     .unwrap_or(now_ns);
                 self.count_new_risk(order, Some(booked.handoff.plan.reservation_price), at_ns);
@@ -3959,7 +3981,9 @@ impl BrokerAdapter for TossLiveVenue {
         }
         // HIGH-3: a BUY that may stand counts against the day's new risk —
         // accepted, or UNKNOWN (what it became is settled later; the day's
-        // tally is never lowered for it).
+        // tally is never lowered for it) — at this send's instant, the one its
+        // `Submitted` / `Unknown` event is stamped at (`execution::sent_at`,
+        // the runtime's date for it: G3 8th A-2, carry-over 4).
         if matches!(answer, TossSend::Accepted(_) | TossSend::Unknown { .. }) {
             let reserved = self
                 .reserved_at
@@ -4021,6 +4045,8 @@ impl BrokerAdapter for TossLiveVenue {
                             order.instrument_id().as_str()
                         ),
                     );
+                } else {
+                    self.backup_blocks_buy(order, now_ns);
                 }
                 BrokerSubmitOutcome::Refused {
                     refusal: BrokerRefusal::OppositeOrderPending,
@@ -4379,6 +4405,69 @@ impl TossLiveVenue {
             .saturating_mul(1_i64 << retry.misses.saturating_sub(1).min(5))
             .min(BUY_CANCEL_RETRY_CAP_NS);
         retry.next_ns = now_ns.saturating_add(doubled.max(at_least_ns));
+    }
+
+    /// G3 8th A-2, carry-over 5 (`[U]`): Toss answered a `BUY` `409
+    /// opposite-pending-order-exists` on a symbol where no `SELL` of ours
+    /// works but this venue's backup stop — a conditional `SELL` — may stand
+    /// (its ledger holds a row for the symbol): the broker counts the
+    /// conditional as a pending opposite order, and every buy of the symbol is
+    /// then refused while it stands. Stated for an operator once per account,
+    /// symbol and session ([`BACKUP_BLOCKS_BUY`], a notice that holds nothing);
+    /// the `BUY` stays the broker's refusal and nothing else changes — whether
+    /// live adds are declared off or the backup is lowered before a buy is
+    /// 정민님's decision, once this first real refusal settles the `[U]`.
+    /// A `409` beside a `SELL` of ours, or on a symbol with no backup, is not
+    /// this.
+    fn backup_blocks_buy(&mut self, order: &OrderIntent, now_ns: i64) {
+        let instrument = order.instrument_id();
+        let Ok(symbol) = self.symbol(instrument).map(str::to_string) else {
+            return;
+        };
+        let Some(backup) = self.backups.get(&symbol) else {
+            return;
+        };
+        let conditional = backup
+            .conditional_id
+            .clone()
+            .unwrap_or_else(|| format!("(create {} unanswered)", backup.client_order_id));
+        let state = backup.state.code();
+        let sell_works = self.orders.iter().any(|(intent, live)| {
+            intent != order.intent_id()
+                && live.side == Some(Side::Sell)
+                && live.instrument == *instrument
+                && live.order_id.as_ref().is_none_or(|id| {
+                    self.rows
+                        .get(id)
+                        .is_none_or(|row| row.status.is_working() != Some(false))
+                })
+        });
+        if sell_works {
+            return;
+        }
+        let session = stock_data::calendar::local_datetime(
+            now_ns,
+            stock_data::calendar::market_tz(self.config.market),
+        )
+        .date_naive();
+        let key = format!("{BACKUP_BLOCKS_BUY}:{symbol}:{session}");
+        // Once a session: the first refusal's line stands (a notice stated again under its key
+        // would take the later one's place).
+        if self.notices.iter().any(|(held, _)| *held == key) {
+            return;
+        }
+        let line = format!(
+            "{BACKUP_BLOCKS_BUY}: Toss refused the BUY {} of {} on {symbol} ({}) as \
+             opposite-pending-order-exists while no SELL of ours works there and this venue's \
+             backup stop {conditional} ({state}) stands - the conditional SELL counts as a \
+             pending order at Toss [U, first seen], so no buy of {symbol} goes while it stands; \
+             nothing was changed (the BUY is the broker's refusal) - the owner decides: no live \
+             adds on Toss, or the backup lowered before a buy",
+            order.intent_id(),
+            self.config.account_id,
+            session
+        );
+        self.notice(&key, line);
     }
 
     /// Safety audit #7 follow-up 1 (AGENTS §2): the system's protective exit

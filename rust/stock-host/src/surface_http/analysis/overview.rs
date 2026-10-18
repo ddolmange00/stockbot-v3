@@ -1453,7 +1453,7 @@ pub fn kr_news_view(
     inst: &Instrument,
     map: &Map<String, Value>,
     now_ns: i64,
-) -> Result<Vec<Map<String, Value>>, String> {
+) -> Result<crate::surface_http::refdata::KrNewsView, String> {
     use stock_analysis::company_news::{ITEM, KR, kr_expired, read_instrument};
     // An analysis made before the headline verdicts lists no items: which headlines it counted is
     // not known — never "no news".
@@ -1472,7 +1472,7 @@ pub fn kr_news_view(
         .filter_map(|item| Some((item.get("id")?.as_str()?, item)))
         .collect();
     if wanted.is_empty() {
-        return Ok(Vec::new());
+        return Ok(crate::surface_http::refdata::KrNewsView::default());
     }
     // The UTC months the window's rows can sit in (an item's publication month, a read's receipt).
     let months: std::collections::BTreeSet<String> = (0..=23)
@@ -1526,7 +1526,10 @@ pub fn kr_news_view(
             wanted.len()
         ));
     }
-    Ok(out)
+    Ok(crate::surface_http::refdata::KrNewsView {
+        rows: out,
+        judged: wanted.len(),
+    })
 }
 
 fn identity_json(doc: &Doc<'_>) -> Value {
@@ -2296,8 +2299,8 @@ pub fn body_joined(
             // KR: the stored list is empty by the source's terms (LIST_BLANK) — the headlines are
             // read at view time from the 21-day window ([`kr_news_view`]).
             let (news, view_why) = match &extras.news_view {
-                Some(Ok(rows)) => (
-                    news_rows_joined(rows.iter(), inst, name, name_why, semantic),
+                Some(Ok(view)) => (
+                    news_rows_joined(view.rows.iter(), inst, name, name_why, semantic),
                     None,
                 ),
                 Some(Err(why)) => (Vec::new(), Some(why.clone())),
@@ -2310,10 +2313,22 @@ pub fn body_joined(
                 if n["blank_reason"].is_null() {
                     n["blank_reason"] = json!(why);
                 }
-            } else if extras.news_view.is_some() && n["note"].is_null() {
-                n["note"] = json!(
-                    "제목은 볼 때 최근 21일 수집분에서 읽음 — 분석에는 기사를 남기지 않음(네이버 약관), 호재 · 악재 수는 위 판정 줄"
-                );
+            } else if let Some(Ok(view)) = &extras.news_view
+                && n["note"].is_null()
+            {
+                // How many of the judged headlines are still in the window (G2-T3 L10).
+                let found = if view.judged > 0 {
+                    format!(
+                        "판정한 기사 {}건 중 {}건의 제목이 최근 21일 수집분에 있음 — ",
+                        view.judged,
+                        view.rows.len()
+                    )
+                } else {
+                    String::new()
+                };
+                n["note"] = json!(format!(
+                    "{found}제목은 볼 때 최근 21일 수집분에서 읽음 — 분석에는 기사를 남기지 않음(네이버 약관), 호재 · 악재 수는 위 판정 줄"
+                ));
             }
             let activity = doc.block("news_activity", "news");
             for (block, items) in [(&mut d, disclosures), (&mut n, news)] {

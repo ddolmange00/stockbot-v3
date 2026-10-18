@@ -13535,6 +13535,48 @@ fn pair_buy_refusal_of<'a>(
     None
 }
 
+/// The runner's own door rule for a person's buy of a pair ([`pair_buy_refusal_of`],
+/// [`ManageRuntime::pair_buy_refusal`]) over the pair's stored rows — `(position_id, account_id,
+/// lot_id, state, sidecar)` of one account and instrument, as `runtime.sqlite` `position_state`
+/// holds them — for a reader that is not the runner (the desk's order preview, G2-T3 L5): the same
+/// function on the lots as the runner restores them ([`ManageRuntime::restore_lot`]'s reading),
+/// so the desk never judges the rule itself. `Err` = a row whose record does not read (then the
+/// verdict is not known — never a pass).
+///
+/// # Errors
+///
+/// A sidecar, account or lot id that does not read, with the row it is.
+pub fn pair_buy_refusal_of_rows<'a>(
+    rows: impl IntoIterator<
+        Item = (
+            &'a str,
+            &'a str,
+            &'a str,
+            &'a PositionState,
+            &'a serde_json::Value,
+        ),
+    >,
+    price: Price,
+) -> Result<Option<(&'static str, String)>, String> {
+    let mut lots = Vec::new();
+    for (position_id, account_id, lot_id, state, sidecar) in rows {
+        let memory: ManageMemory = serde_json::from_value(sidecar.clone())
+            .map_err(|error| format!("{position_id}: {error}"))?;
+        let account = AccountKey::new(account_id, memory.market)
+            .map_err(|error| format!("{position_id}: {error}"))?;
+        let lot_id = LotId::new(lot_id).map_err(|error| format!("{position_id}: {error}"))?;
+        lots.push(ManagedLot {
+            position_id: position_id.to_owned(),
+            account,
+            lot_id,
+            state: state.clone(),
+            memory,
+            applied_cursor: 0,
+        });
+    }
+    Ok(pair_buy_refusal_of(lots.iter(), price))
+}
+
 /// [`ManageRuntime::on_human_add`] on its lot.
 fn human_add(
     work: &mut Work<'_>,

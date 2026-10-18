@@ -36,8 +36,11 @@ fn buy(world: &mut World, intent: &str, shares: i64, mode: ExecutionMode, seq: u
 }
 
 /// Two live `MARKET` BUYs handed off today, 10 and 5 shares at the reservation price 1 000, are
-/// 15 000 of the day's new risk; a Shadow `BUY` of the same account is none of it; the next KST
-/// trade date starts at 0.
+/// 15 000 of the day's new risk; a Shadow `BUY` of the same account is none of it. Neither has
+/// left yet (nothing drives them here), so on the next KST trade date they still count — a `BUY`
+/// that has not left counts on the day of the reading, since it can only leave then or later,
+/// and once it leaves it is its send's day's (G3 8th A-2, carry-over 4; the send-dated days are
+/// `live_execution.rs` `a_live_buys_day_is_its_sends_across_kst_midnight`).
 #[test]
 fn the_days_live_new_risk_is_every_live_buy_handed_off_that_day() {
     let lease = stock_domain::sqlite::LeasePolicy::new(4 * DAY, 2 * DAY, 5_000).unwrap();
@@ -73,7 +76,7 @@ fn the_days_live_new_risk_is_every_live_buy_handed_off_that_day() {
             .runtime()
             .live_new_risk_today(ACCOUNT_KR, 0, tomorrow)
             .unwrap(),
-        0,
-        "another KST trade date"
+        i128::from(15 * PRICE),
+        "another KST trade date: the two BUYs that have not left may still leave on it"
     );
 }

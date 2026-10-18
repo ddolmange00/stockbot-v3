@@ -92,6 +92,19 @@ describe('ui.lists.v1', () => {
     expect(d.moves?.[0].reason).toBe('후보가 닫혀 목록에서 빠짐 — 진입 전 논지 무효');
   });
 
+  it('서버가 null + 사유로 보낸 표지 · 봇 목록은 null 그대로(빈 목록 · 목록 밖으로 바꾸지 않음, G2-T3 M3)', () => {
+    const b = structuredClone(base) as typeof base & { candidate: { items: Record<string, unknown>[] }; interest: { items: Record<string, unknown>[] } };
+    b.candidate.items[0].flags = null;
+    b.candidate.items[0].flags_blank_reason = why('투자 지정 원천을 읽지 못함');
+    b.interest.items[0].on = null;
+    b.interest.items[0].on_blank_reason = why('러너 목록을 읽지 못함');
+    const d = parseLists(envelope(b)).data;
+    expect(d.candidate.items![0].flags).toBeNull();
+    expect(d.candidate.items![0].why.flags).toContain('투자 지정');
+    expect(d.interest.items![0].on).toBeNull();
+    expect(d.interest.items![0].why.on).toContain('러너 목록');
+  });
+
   it('같은 종목 두 패키지는 한 묶음 · 오늘 이 목록에서 빠진 것만(가장 새 이동)', () => {
     const d = parseLists(envelope(structuredClone(base))).data;
     expect(bySymbol(d.candidate.items!).map((g) => [g.symbol, g.rows.length])).toEqual([['005930', 2]]);

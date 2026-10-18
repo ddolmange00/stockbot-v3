@@ -107,10 +107,15 @@
       {#if act.daily.length}
         <div class="days" role="img" aria-label="일별 호재 · 악재 수">
           {#each act.daily as d (d.date)}
-            <span class="day" use:tip={`${d.date} 호재 ${n(d.good)} · 악재 ${n(d.bad)} · 중립 ${n(d.neutral)}`}>
-              <i class="g" style:height="{((d.good ?? 0) / dayMax) * 100}%"></i>
-              <i class="b" style:height="{((d.bad ?? 0) / dayMax) * 100}%"></i>
-            </span>
+            <!-- 판정 수를 모르는 날(null)은 0 높이 막대가 아니라 빈 날 표지(G2-T3 L3). -->
+            {#if d.good === null || d.bad === null}
+              <span class="day unknown" use:tip={`${d.date} 판정 수 없음 — 그날 기사는 ${d.items ?? '—'}건, 호재 · 악재로 읽은 기록이 없음`}></span>
+            {:else}
+              <span class="day" use:tip={`${d.date} 호재 ${n(d.good)} · 악재 ${n(d.bad)} · 중립 ${n(d.neutral)}`}>
+                <i class="g" style:height="{(d.good / dayMax) * 100}%"></i>
+                <i class="b" style:height="{(d.bad / dayMax) * 100}%"></i>
+              </span>
+            {/if}
           {/each}
         </div>
       {/if}
@@ -205,6 +210,12 @@
     min-width: 3px;
     display: grid;
     grid-template-rows: 1fr 1fr;
+  }
+
+  .day.unknown {
+    border-top: 1px dashed var(--ink3);
+    border-bottom: 1px dashed var(--ink3);
+    opacity: 0.6;
   }
 
   .day .g {

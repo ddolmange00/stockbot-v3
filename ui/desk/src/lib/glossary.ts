@@ -3700,6 +3700,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     FILING_ACCEPTED: 'SEC 접수 시각',
     SCHEDULE_DAY: '예정일 전날 0시(시장 현지)',
     BID_OBSERVED: '매수 1호가 관측 시각',
+    FEED_READ: '알림 센터가 읽은 시각(호가 관측 시각을 읽지 못함)',
     LIST_PUBLISHED: '러너 목록 게시 시각(1분마다 — 결정보다 최대 1분 늦음)',
     NEWS_READ: '그 종목 뉴스를 수집한 시각(그 수집으로 판정이 바뀜)',
   },
@@ -3736,6 +3737,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     PARTIAL: '일부만(덮지 못한 종목 있음)',
     ABSENT: '원천 없음',
     WARN: '주의',
+    UNSTATED: '상태 코드 없음',
   },
   alertCause: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER) — 알림 줄의 관리 원인(PM 원인 코드) · 후보 종료 사유
   /** 알림 끄기 거부(데스크 끄기 원장 `ui.alert_mutes.v1`, C11 — 63ed43be9). */

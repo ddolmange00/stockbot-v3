@@ -73,6 +73,18 @@ impl DeskInterestCopy {
                 field: "desk interest copy",
                 reason: error.to_string(),
             })?;
+        copy.check()?;
+        Ok(copy)
+    }
+
+    /// The rules [`DeskInterestCopy::parse`] holds a copy to — the writer checks them too
+    /// ([`DeskInterestCopy::write`]), so a copy the reader would refuse is never written.
+    ///
+    /// # Errors
+    ///
+    /// Which rule the document breaks.
+    pub fn check(&self) -> Result<(), StreamError> {
+        let copy = self;
         let refuse = |reason: String| StreamError::Config {
             field: "desk interest copy",
             reason,
@@ -104,7 +116,7 @@ impl DeskInterestCopy {
                 }
             }
         }
-        Ok(copy)
+        Ok(())
     }
 
     /// The copy below `state_dir`, `Ok(None)` when the desk has not written one.
@@ -124,12 +136,14 @@ impl DeskInterestCopy {
         }
     }
 
-    /// Writes `<state-dir>/desk_interest_copy.v1.json` by temp file, sync and rename.
+    /// Writes `<state-dir>/desk_interest_copy.v1.json` by temp file, sync and rename — after the
+    /// reader's own rules ([`DeskInterestCopy::check`]).
     ///
     /// # Errors
     ///
-    /// The OS error from creating, writing, syncing or renaming.
+    /// A copy that breaks a rule; the OS error from creating, writing, syncing or renaming.
     pub fn write(&self, state_dir: &Path) -> io::Result<()> {
+        self.check().map_err(io::Error::other)?;
         let bytes = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
         super::demand::write_atomic(state_dir, DESK_INTEREST_FILE, &bytes)
     }
@@ -169,5 +183,11 @@ mod tests {
         other.schema = "ui_demand.v2".to_string();
         assert!(DeskInterestCopy::parse(&bytes(&other)).is_err());
         assert!(DeskInterestCopy::parse(br#"{"schema":"desk_interest_copy.v1"}"#).is_err());
+        // The writer holds the same rules: a 17-character symbol is never written.
+        let dir = std::env::temp_dir().join(format!("desk-interest-rule-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        assert!(copy(&["ABCDEFGHIJKLMNOPQ"]).write(&dir).is_err());
+        assert!(!desk_interest_path(&dir).exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

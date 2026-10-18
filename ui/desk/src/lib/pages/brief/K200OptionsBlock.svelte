@@ -95,6 +95,7 @@
     {/if}
   {/if}
   <p class="note" use:tip={rule}>{k.attribution} · KRX 일별 월물 정규장(위클리·야간 제외)</p>
+  {#if k.skipped_month}<p class="note warn">{k.skipped_month}</p>{/if}
 </div>
 
 <style>
@@ -155,5 +156,9 @@
   }
   .note {
     margin: var(--sp-4) 0 0;
+  }
+
+  .note.warn {
+    color: var(--warn);
   }
 </style>

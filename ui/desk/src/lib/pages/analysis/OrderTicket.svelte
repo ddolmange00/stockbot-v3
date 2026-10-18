@@ -70,13 +70,9 @@
     TIF_WORD,
     VENUE_WORD,
     RESTING_SELL_NOTE,
-    addRuleWhy,
     amountOk as amountFormatOk,
-    reduceWhy,
     rBpOf,
     R_TEXT_WHY,
-    bandWhy,
-    entryRuleWhy,
     restingSellNote,
     fieldsOf,
     needsAmountConfirm,
@@ -155,17 +151,24 @@
 
   // ── 고른 계좌의 장부(보유 로트 · 미체결 · 장부 현금) ──
   let book = $state.raw<RuntimeAccountEnvelope | null>(null);
+  // 장부를 읽지 못한 까닭(G2-T3 M5) — 실패를 '보유 로트 없음'으로 보이지 않게. 다음 읽기가 되면 지운다.
+  let bookFail = $state.raw<RequestError | null>(null);
   let bookSeq = 0;
   function loadBook(account: string): void {
     const mine = ++bookSeq;
     void requestJson(accountPath(market, account), { method: 'GET' }, parseRuntimeAccount).then((got) => {
-      if (mine === bookSeq && got.ok) book = got.value;
+      if (mine !== bookSeq) return;
+      if (got.ok) {
+        book = got.value;
+        bookFail = null;
+      } else bookFail = got.error;
     });
   }
   $effect(() => {
     const id = acct?.account_id;
     if (!shown || !id) return;
     book = null;
+    bookFail = null;
     loadBook(id);
     const timer = setInterval(() => loadBook(id), BOOK_MS);
     return () => clearInterval(timer);
@@ -491,15 +494,8 @@
     if (acct.lane === 'LIVE' && !liveOn) return { ok: false, why: '실거래 꺼짐 — 자동매매 페이지에서 이 계좌를 켜야 보낸다' };
     if ((sell || adding) && !lot) return { ok: false, why: '이 계좌에 이 종목의 보유 로트가 없음' };
     if (orderDraft.side === 'BUY' && !adding && acct.revision === null) return { ok: false, why: `현재 revision 값 없음 — ${reasonText(acct.revision_blank_reason)}` };
-    const partWhy = sell ? reduceWhy(draft, lot?.qty ?? null) : null;
-    if (partWhy) return { ok: false, why: partWhy };
-    const addWhy = addRuleWhy(draft, lot);
-    if (addWhy) return { ok: false, why: addWhy };
-    // 같은 종목 두 번째 진입도 보유 로트의 무효화선 위에서만(리드 10-15).
-    const entryWhy = entryRuleWhy(draft, lots);
-    if (entryWhy) return { ok: false, why: entryWhy };
-    const outside = bandWhy(orderDraft.limit, pv?.band ?? null);
-    if (outside) return { ok: false, why: outside };
+    // 주문 문 판정은 서버 미리보기의 `door`(러너 문 규칙 그대로, G2-T3 L5) — 화면은 규칙을 다시 판정하지 않는다.
+    if (fresh && pv?.door?.verdict === 'REFUSED') return { ok: false, why: pv.door.text };
     // 서버가 지금 칸으로 호가 거리 · 수량을 본 뒤에 보낸다(못 받으면 그 사유와 확인 하나로).
     if (!fresh && !failNow) return { ok: false, why: '미리보기를 받는 중 — 서버가 호가 거리 · 수량을 본 뒤 보낸다' };
     if (szNow && orderDraft.basis !== 'SHARES' && !(sell && orderDraft.sellAll) && szNow.qty === null) return { ok: false, why: reasonText(szNow.qty_blank_reason) };
@@ -751,9 +747,11 @@
               </div>
             {/if}
           {:else}
-            <p class="note">{book ? '이 계좌에 이 종목의 보유 로트가 없음' : '계좌 장부를 읽는 중'}</p>
+            <p class="note" class:warn={bookFail !== null && !book}>{book ? '이 계좌에 이 종목의 보유 로트가 없음' : bookFail ? '계좌 장부를 읽지 못함 — 보유 로트를 말하지 못함' : '계좌 장부를 읽는 중'}</p>
           {/if}
         {/if}
+        <!-- 장부를 읽지 못함(G2-T3 M5) — 매수 · 매도 어느 쪽이든, 그 전에 읽은 장부가 있으면 그것임을 말한다. -->
+        {#if bookFail}<p class="sub warn">계좌 장부를 읽지 못함 — {refusalText(bookFail)}{book ? ' · 보유 로트 · 미체결은 그 전에 읽은 장부' : ' · 보유 로트 · 미체결을 말하지 못함'}</p>{/if}
 
         <!-- 2. 가격: 지정가 하나 — 기본 = 바로 체결되는 쪽 최우선 호가, ± 는 서버 호가 단위. -->
         <div class="price" role="group" aria-label="지정가">
@@ -911,6 +909,14 @@
           </div>
         {/if}
         {#if !sell && pv}
+          <!-- 주문 문 판정(서버 door — 러너 문 규칙의 미리 판정, G2-T3 L5). 거부면 그 문장, 판정 못 하면 그 사유. -->
+          {#if pv.door?.verdict === 'REFUSED'}
+            <p class="why" class:stale={!fresh} title={pv.door.detail ?? null}>{pv.door.text}</p>
+          {:else if !pv.door && pv.door_blank_reason}
+            <p class="sub" class:stale={!fresh}>문 규칙 미리 판정 — {reasonText(pv.door_blank_reason)}</p>
+          {/if}
+        {/if}
+        {#if !sell && pv}
           {@const rk = pv.risk}
           <!-- 위험 줄 — 서버 risk(모든 수량 기준, 손실에 매수 · 매도 수수료 포함). 화면은 손실을 계산하지 않는다. -->
           <div class="rbox" class:stale={!fresh} aria-label="손절까지 손실">
@@ -937,7 +943,6 @@
           </div>
         {/if}
         {#if adding}
-          <p class="pr" title="ui.order_preview.v2 risk.lot_budget — T2 가 미리보기에 더함"><span>위험 예산 지금 → 이 주문 뒤</span><b>서버 값 대기</b></p>
           <ContractGap field="주문 창 · 추가 매수의 위험 예산 ₩A → ₩B" reason="ui.order_preview.v2 에 risk.lot_budget 없음 — T3(DESK-1018 §4.1 C1)" />
         {/if}
 
@@ -948,26 +953,27 @@
               <p class="pr"><span>보유 {l.qty}주 · 평단 {l.avg_price}</span><b>{l.origin && LOT_ORIGIN_WORD[l.origin] ? LOT_ORIGIN_WORD[l.origin] : ''}</b></p>
             {/each}
             {#each mySlots as sl (sl.instrument_id)}
-              <p class="pr" class:warn={sl.state === 'EXITING' || sl.state === 'SWITCHING'} title={slotEnv?.data.rule ?? null}>
-                <span>걸린 매도(한 번에 하나)</span><b>{say('sellSlotState', sl.state, sl.state)}</b>
+              <p class="pr" class:warn={sl.state === null || sl.state === 'EXITING' || sl.state === 'SWITCHING'} title={slotEnv?.data.rule ?? null}>
+                <span>걸린 매도(한 번에 하나)</span><b>{sl.state === null ? '읽지 못함' : say('sellSlotState', sl.state, sl.state)}</b>
               </p>
+              {#if sl.state === null}<p class="sub warn">{reasonText(sl.state_blank_reason)}</p>{/if}
               {#if sl.order}
                 {@const o = sl.order}
                 {@const cause = slotCauseText(o.cause, slotEnv?.data.auto_take_profit ?? null, (c) => reasonByCode(c, ['exit', 'pm'])?.ko ?? null)}
                 {#if cause}<p class="sub" title={o.cause}>낸 까닭 — {cause}</p>{/if}
                 <p class="sub">
-                  {say('sellSlotOrderKind', o.kind, o.kind)} · {o.order_type === 'LIMIT' ? `지정가 ${o.price ? decimalText(trimDecimal(o.price)) : reasonText(o.price_blank_reason)}` : `시장가 — ${reasonText(o.price_blank_reason)}`} × {decimalText(trimDecimal(o.qty))}주{o.filled !== '0' ? ` (체결 ${decimalText(trimDecimal(o.filled))}주)` : ''} · {say('sellSlotVenueState', o.venue_state, o.venue_state)}{sl.orders_open > 1 ? ` · 우리 매도 미종료 ${sl.orders_open}건` : ''}
+                  {say('sellSlotOrderKind', o.kind, o.kind)} · {o.order_type === 'LIMIT' ? `지정가 ${o.price ? decimalText(trimDecimal(o.price)) : reasonText(o.price_blank_reason)}` : `시장가 — ${reasonText(o.price_blank_reason)}`} × {decimalText(trimDecimal(o.qty))}주{o.filled !== '0' ? ` (체결 ${decimalText(trimDecimal(o.filled))}주)` : ''} · {say('sellSlotVenueState', o.venue_state, o.venue_state)}{sl.orders_open !== null && sl.orders_open > 1 ? ` · 우리 매도 미종료 ${sl.orders_open}건` : ''}
                 </p>
               {:else}
                 <p class="sub">{reasonText(sl.order_blank_reason)}</p>
               {/if}
               {#each sl.take_profits as tp (`${tp.position_id}:${tp.kind}`)}
-                {@const detail = tpReasonDetail(tp.reason)}
-                <p class="pr" class:warn={tp.reason.code === 'DESK_TP_NEAR_STOP'}>
-                  <span>{say('sellSlotTpKind', tp.kind, tp.kind)} {decimalText(trimDecimal(tp.line))} × {decimalText(trimDecimal(tp.qty_on_touch))}주</span><b>{say('sellSlotTpStatus', tp.status, tp.status)}</b>
+                {@const detail = tp.reason ? tpReasonDetail(tp.reason) : null}
+                <p class="pr" class:warn={tp.reason?.code === 'DESK_TP_NEAR_STOP'}>
+                  <span>{say('sellSlotTpKind', tp.kind, tp.kind)} {decimalText(trimDecimal(tp.line))} × {decimalText(trimDecimal(tp.qty_on_touch))}주</span><b>{tp.status === null ? '걸렸는지 읽지 못함' : say('sellSlotTpStatus', tp.status, tp.status)}</b>
                 </p>
                 <p class="sub" title={`거는 구간 기준 — ${say('sellSlotBandBasis', tp.band.basis, tp.band.basis)} · TP_ARM ${ppmText(tp.band.tp_arm_atr_ppm)} × ATR · NEAR_STOP_DISARM ${ppmText(tp.band.near_stop_disarm_atr_ppm)} × ATR [U]`}>
-                  {term('sellSlotReason', tp.reason.code)?.text ?? tp.reason.code}{detail ? ` — ${detail}` : ''}
+                  {tp.reason ? `${term('sellSlotReason', tp.reason.code)?.text ?? tp.reason.code}${detail ? ` — ${detail}` : ''}` : reasonText(tp.status_blank_reason)}
                 </p>
                 <p class="sub">
                   거는 구간 {decimalText(trimDecimal(tp.band.rest_from))} 이상 · 손절선 가까움 {tp.band.near_stop ? `${decimalText(trimDecimal(tp.band.near_stop))} 이하에서 거둠` : reasonText(tp.band.near_stop_blank_reason)} · {say('sellSlotBandBasis', tp.band.basis, tp.band.basis)}{tp.band.atr ? ` (ATR ${decimalText(trimDecimal(tp.band.atr))})` : ''}
@@ -1008,6 +1014,9 @@
               {@const said = mySlots.filter((x) => x.person_sell !== null)}
               <!-- 이 매도가 자리에 하는 일 — 서버가 자리 상태마다 정한 문장(person_sell, ccac2dc9f) 그대로. 그 전 서버는 규칙 문장. -->
 
+              {#each mySlots.filter((x) => x.person_sell === null && x.person_sell_blank_reason) as sl (sl.instrument_id)}
+                <p class="pr warn"><span>이 매도가 하는 일</span><b class="txt">말하지 못함 — {reasonText(sl.person_sell_blank_reason)}</b></p>
+              {/each}
               {#each said as sl (sl.instrument_id)}
                 <p class="pr warn" title={sl.person_sell?.code ? `거치는 보류 ${sl.person_sell.code} · 효과 ${sl.person_sell.effect}` : `효과 ${sl.person_sell?.effect ?? ''} · ${reasonText(sl.person_sell?.code_blank_reason)}`}>
                   <span>이 매도가 하는 일</span><b class="txt">{sl.person_sell?.text}</b>

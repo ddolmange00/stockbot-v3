@@ -13,7 +13,7 @@ const gaps = [
   { field: 'selection_power', code: 'SELECTION_POWER_CONTRACT', reason: '검색식 선정력 — 측정 결과 계약 없음', owed_by: 'S1 측정이 연구 산출물로만 있음' },
   { field: 'daily_path_figures', code: 'DAILY_PATH_FIGURES', reason: '최대 역행 · 청산 효율 — 일봉 범위로 잰 상한 추정이라 성과판에 싣지 않음(복기·검증 귀속 표에 있음)', owed_by: '분봉 경로 생산자 없음' },
 ];
-const powerReason = { code: 'NOT_READY', text: '검색식 선정력 — 측정 결과 계약 없음 — 변동성 짝 무작위 대비 선정력(S1)은 연구 실행으로만 있고 서버가 읽을 계약 산출물이 없음(gaps SELECTION_POWER_CONTRACT)', have: null, need: null, unit: null };
+const powerReason = { code: 'NOT_READY', text: '검색식 선정력 — 측정 결과 계약 없음 — 변동성 짝 무작위 대비 선정력(S1)은 연구 실행으로만 있고 서버가 읽을 계약 산출물이 없음', have: null, need: null, unit: null };
 
 const perf = (closed: number, wins: number, losses: number, r: Record<string, unknown> | null, rWhy: string | null) => ({
   closed,
