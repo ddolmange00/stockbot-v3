@@ -190,6 +190,7 @@ SEC 는 합계 초당 10 이하·403/429 정지 공유, DART 키 하루 20,000 �
 ## 6. 재생 비교 P·L(S7) — FF §5-5, 6E:13-19
 
 > 10-19 정민님 정정("테스트 할 수 있고 전략 개선할 수 있는 시스템은 두고"): 재생 비교는 이미 만든 시험 장치라 **그대로 돌린다**. 6-4 의 '열린 lot 4 사이드카 변환'·'§0-1 패키지 관문' 관찰은 FreshState 로 대상이 없어짐.
+> **10-19 06:39 시험판 결과(리드)**: `-Arms new -PilotMinutes 30`(release 하네스 f5884b786, `-RehearsalTargetDir`) — prepare 6.8분 통과 뒤 하네스 exit 101: ① 하네스가 **설치본 배포의 패키지 판**(S04 1.5.1 등 8개)을 등록·활성화 — 이번 V6 13개 판이 아님 ② 10-12 백업 runtime·execution 쌍을 이주한 뒤 `execd opens: ipc persistence session id mismatch`. 이 도구는 10-14 설계(같은 판 위 옛 빌드 × 새 빌드)라 판 교체 + FreshState 설치에 맞지 않음 → **이번 설치에서는 건너뜀**(도구는 그대로 둠, 설치 뒤 고칠 일: 새 팔이 새 저장소의 패키지 집합을 등록 · 이주한 쌍의 IPC 세션 맞춤). 새 빌드 확인 = Windows 워크스페이스 시험 통과 + FreshState 첫 부팅 + §11 첫 1시간 점검 + Shadow·모의 실가동. 임시 사본 3.8 GB 정리함.
 
 조건: 최종 게이트(§3·§4) 통과 · cargo 0 · 여유 ≥ 6 GB · 한 팔씩 · 첫 팔 30분 시험 · Shadow 정지 · §5-A 끝.
 6-1. 태그 exe: `git worktree add --detach C:\t\replay-tag 96f3731d4` → `<B>` 의 `rust/stock-host/tests/shadow_replay.rs` 를 덮어쓰기(커밋 없음) → 그 트리 자기 target 으로 `cargo test --release -p stock-host --test shadow_replay --no-run`. (태그 ≠ 설치본 521799c55 — 비교 기준은 태그, 메모 replay-compare.)
