@@ -195,10 +195,11 @@ $NeedSurface = Need (Join-Path $Bin 'stock-surface.exe') "this release's stock-s
 function FilingsNeed([string]$Verb) {
     Need (Join-Path $Bin 'stock-filings.exe') "stock-filings.exe with $Verb (runbook 0-3)" $Verb
 }
-# sec-form4 and sec-10k read SEC_USER_AGENT from the env file alone (stock-filings.rs sec_form4 / sec_10k; the other SEC
-# readers fall back to the process environment, sec_user_agent()); the data jobs' logs of 2026-10-17 load that name
-# from the process environment, none from env\trade.env. Not checkable without reading the file - a note.
-$SecAgentNote = 'SEC_USER_AGENT must be in env\trade.env itself: sec-form4 / sec-10k read the env file only (no process-env fallback) and the 10-17 logs show the name only in the process environment - else this exits SEC_USER_AGENT_MISSING'
+# sec-form4 and sec-10k read SEC_USER_AGENT from the env file alone until ab0f48ab0 (2026-10-19), which gave them the
+# other SEC readers' fallback to the process environment (sec_user_agent()); the data jobs' logs of 2026-10-17 load
+# that name from the process environment, none from env\trade.env. A build cannot be told from the bytes (no new
+# string) and the env file is never read here - a note.
+$SecAgentNote = 'needs stock-filings.exe built from ab0f48ab0 or later: an older build''s sec-form4 / sec-10k read SEC_USER_AGENT from env\trade.env only, and the 10-17 logs show the name only in the process environment - it would exit SEC_USER_AGENT_MISSING'
 function WheelNeed([string]$Marker) {
     Need $Wheel "this release's stockcore wheel in venv-desk (deploy step f)" $Marker
 }
@@ -325,7 +326,7 @@ $LeftOut = @(
     'report-worker --runtime-state / --shadow-config: no report-worker task or wrapper exists',
     'kr-sector-indexes --history-sessions 300 and the sec_filings_us 731-day backfill (runner_inputs --phase sec_filings_us --universe data\state\us_universe --us-since-days 731, 6E:161 5): one-off runs, not schedules',
     'disclosures_us: left as it is (deploy step m enables it with Shadow) - it and sec_filings_us write the same runner input (events source=sec_edgar + sec_fetch_receipts); it is the only 300 s path for held / pending US names, sec_filings_us the daily universe-wide record beside it',
-    'STOCK Data company_analysis US (existing): its new pre-fetch runs ownership.py --fetch-only (sec-form4 / sec-10k) - the same SEC_USER_AGENT-in-env-file note as ownership US',
+    'STOCK Data company_analysis US (existing): its new pre-fetch runs ownership.py --fetch-only (sec-form4 / sec-10k) - the same stock-filings.exe build note as ownership US (ab0f48ab0 or later)',
     'restart of the two standalone tasks, the K1 purge path (daily.ps1), its removal 3 weeks after: not task definitions here'
 )
 # Never touched here: the runbook's "Disabled as they are", what the deploy script owns, and the K1 purge task.
