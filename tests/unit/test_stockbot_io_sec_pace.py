@@ -25,11 +25,18 @@ from stockbot_io.providers.us.sec_pace import (
     THROTTLE_SCHEMA,
     SharedSecPace,
     shared_root,
+    wall_clock,
 )
 
 REPO = Path(__file__).resolve().parents[2]
-#: Wall clock against the sleeps' timer: a start may land this much short of the interval.
-CLOCK_SLACK_S = 0.002
+
+
+#: A recorded start is a wall-clock read after a sleep on another timer: with the pace's precise clock it lands
+#: at most timer skew short of the interval.
+PRECISE_SLACK_S = 0.002
+#: The legacy reader records ``time.time()``, which on Windows before Python 3.13 steps up to 15.6 ms (its stated
+#: resolution; steps of 2 and 15.8 ms measured on the desk PC): a start may land one step short.
+COARSE_SLACK_S = max(PRECISE_SLACK_S, time.get_clock_info("time").resolution + 0.001)
 
 
 class FakeTime:
@@ -61,6 +68,22 @@ def test_the_place_is_the_rust_readers_folder_on_windows() -> None:
     if sys.platform == "win32":
         assert shared_root().name == "stockbot-sec-edgar-user"
     assert math.isclose(SHARED_INTERVAL_S, 0.1)
+
+
+def test_the_pace_reads_the_precise_wall_clock(tmp_path) -> None:
+    # Python 3.12's time.time on Windows steps up to 15.6 ms; the pace (as the Rust SystemTime::now) reads the
+    # precise system clock, which agrees with time.time and moves in microseconds.
+    assert SharedSecPace(tmp_path)._clock is wall_clock
+    assert abs(wall_clock() - time.time()) < 0.05
+    steps, last = [], wall_clock()
+    while len(steps) < 20:
+        now = wall_clock()
+        if now != last:
+            steps.append(now - last)
+            last = now
+    assert (
+        min(steps) < 0.001
+    )  # the smallest of 20 steps: a preempted read only makes one step longer
 
 
 def test_no_record_starts_at_once_and_writes_the_record(tmp_path) -> None:
@@ -197,7 +220,7 @@ CHILD = textwrap.dedent(
     if kind == "client":
         import httpx
         from stockbot_io.providers.us.sec_client import SecClient
-        from stockbot_io.providers.us.sec_pace import SharedSecPace
+        from stockbot_io.providers.us.sec_pace import SharedSecPace, wall_clock
 
         class Recorded(SharedSecPace):
             def wait(self):
@@ -206,7 +229,7 @@ CHILD = textwrap.dedent(
                 return stamp
 
         def handler(request):
-            starts.append(time.time())
+            starts.append(wall_clock())  # the clock the pace records starts with
             return httpx.Response(200, content=b"{}")
 
         # Its own limiter at 0.15 s: two such processes ask ~13 a second together - over the shared 10.
@@ -295,9 +318,9 @@ def _run_together(tmp_path: Path, kinds: list[str], n: int) -> list[tuple[float,
     return sorted(rows)
 
 
-def _assert_spaced(rows: list[tuple[float, int, float]]) -> None:
+def _assert_spaced(rows: list[tuple[float, int, float]], slack: float) -> None:
     gaps = [b[0] - a[0] for a, b in itertools.pairwise(rows)]
-    assert min(gaps) >= SHARED_INTERVAL_S - CLOCK_SLACK_S, gaps
+    assert min(gaps) >= SHARED_INTERVAL_S - slack, gaps
     # Every request started after the start its process recorded.
     assert all(start >= stamp for stamp, _, start in rows)
     # The processes ran at once: their requests interleave (not one after the other).
@@ -308,10 +331,10 @@ def _assert_spaced(rows: list[tuple[float, int, float]]) -> None:
 
 def test_two_clients_in_two_processes_start_their_requests_an_interval_apart(tmp_path) -> None:
     rows = _run_together(tmp_path, ["client", "client"], n=8)
-    _assert_spaced(rows)
+    _assert_spaced(rows, PRECISE_SLACK_S)
     assert _record(tmp_path / "pace")["schema"] == THROTTLE_SCHEMA
 
 
 def test_the_client_and_the_legacy_reader_share_one_pace(tmp_path) -> None:
     rows = _run_together(tmp_path, ["client", "legacy"], n=8)
-    _assert_spaced(rows)
+    _assert_spaced(rows, COARSE_SLACK_S)

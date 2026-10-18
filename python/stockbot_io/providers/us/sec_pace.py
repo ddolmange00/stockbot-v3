@@ -17,6 +17,9 @@ This is the protocol the other two keep, byte for byte, so the three interlock:
   ``interval`` from the last start. Then record the clock (a temporary ``request-rate.json.<pid>.tmp`` beside it,
   then replaced) and unlock: the request starts after that.
 * **Interval** - 0.1 s (``SHARED_INTERVAL_S``, the Rust ``MIN_INTERVAL``).
+* **Clock** - the precise system clock, as the Rust reader's ``SystemTime::now`` (``GetSystemTimePreciseAsFileTime``
+  on Windows, what Python 3.13's ``time.time`` reads): Python 3.12's ``time.time`` on Windows steps up to 15.6 ms
+  (measured on the desk PC), and a start recorded a step early lets the next reader start a step early.
 
 The record holds one epoch - no request, no User-Agent, no credential.
 """
@@ -26,6 +29,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -38,6 +42,28 @@ THROTTLE_SCHEMA = "sec_request_throttle.v1"
 #: One request start per 100 ms across every SEC client of this user (the Rust ``sec_facts::MIN_INTERVAL``).
 SHARED_INTERVAL_S = 0.1
 _SCOPE = str(os.getuid()) if hasattr(os, "getuid") else "user"
+
+
+def _precise_wall_clock() -> Callable[[], float]:
+    """Unix seconds from the precise system clock (module doc, "Clock")."""
+    if sys.platform != "win32" or sys.version_info >= (3, 13):
+        return time.time
+    import ctypes
+
+    precise = ctypes.windll.kernel32.GetSystemTimePreciseAsFileTime
+    # 100 ns ticks since 1601-01-01 UTC; FILETIME is two little-endian DWORDs, the layout of one 64-bit integer.
+    epoch_ticks = 116_444_736_000_000_000
+
+    def clock() -> float:
+        ticks = ctypes.c_ulonglong()
+        precise(ctypes.byref(ticks))
+        return (ticks.value - epoch_ticks) / 10_000_000
+
+    return clock
+
+
+#: The clock the pace reads and records (and the tests compare requests against).
+wall_clock: Callable[[], float] = _precise_wall_clock()
 
 
 def shared_root() -> Path:
@@ -53,7 +79,7 @@ class SharedSecPace:
         root: str | Path,
         *,
         interval_s: float = SHARED_INTERVAL_S,
-        clock: Callable[[], float] = time.time,
+        clock: Callable[[], float] = wall_clock,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         if not math.isfinite(interval_s) or interval_s <= 0:
@@ -132,4 +158,5 @@ __all__ = [
     "SharedSecPace",
     "default_shared_pace",
     "shared_root",
+    "wall_clock",
 ]
