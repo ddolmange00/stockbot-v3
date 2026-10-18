@@ -104,6 +104,16 @@ pub use session_deltas::{
 };
 use session_deltas::{SessionDeltaColumns, session_delta_logical_key};
 
+mod options_chain;
+pub use options_chain::{
+    KIS_BOARD_NOT_IN_SOURCE, KRX_DAILY_NOT_IN_SOURCE, OPTION_RIGHTS, OPTIONS_CHAIN_DATASET,
+    OPTIONS_MAX_SCALE, OPTIONS_NULL_CODES, OPTIONS_SOURCE_KIS_BOARD, OPTIONS_SOURCE_KRX_DAILY,
+    OPTIONS_SOURCES, OPTIONS_UNDERLYINGS, OPTIONS_VALUE_COLUMNS, OptionsChainRow, option_series_id,
+    option_strike_text, options_chain_batch, options_chain_row_id, validate_options_chain_batch,
+    validate_options_chain_batches, validate_options_chain_row, visit_options_chain_rows,
+};
+use options_chain::{OptionsChainColumns, options_chain_logical_key, options_chain_row_partition};
+
 /// Dataset name of `fundamentals.v1` — the directory below `lake/canonical`.
 pub const FUNDAMENTALS_DATASET: &str = "fundamentals";
 /// Dataset name of `events.v1`.
@@ -4153,6 +4163,7 @@ pub fn has_supersedes_lineage(dataset: &str) -> bool {
             | BREAK_VERDICTS_DATASET
             | VOLUME_PROFILES_DATASET
             | SESSION_DELTAS_DATASET
+            | OPTIONS_CHAIN_DATASET
             | SEC_FETCH_RECEIPTS_DATASET
             | DART_LIST_RECEIPTS_DATASET
             | NPORT_CONTRIBUTIONS_DATASET
@@ -4344,6 +4355,19 @@ fn lineage_rows(dataset: &str, batches: &[RecordBatch]) -> Result<Vec<LineageRow
                     out.push((
                         row.delta_id.to_owned(),
                         session_delta_logical_key(&row),
+                        row.revision,
+                        row.supersedes.map(str::to_owned),
+                    ));
+                    index += 1;
+                }
+            }
+            OPTIONS_CHAIN_DATASET => {
+                let columns = OptionsChainColumns::new(batch)?;
+                for position in 0..batch.num_rows() {
+                    let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    out.push((
+                        row.row_id.to_owned(),
+                        options_chain_logical_key(&row),
                         row.revision,
                         row.supersedes.map(str::to_owned),
                     ));
@@ -4720,6 +4744,41 @@ pub fn validate_partition(
                 for position in 0..batch.num_rows() {
                     let row = columns.row(position).map_err(|err| at_row(index, err))?;
                     check_session_delta_partition(index, partition, &row)?;
+                    index += 1;
+                }
+            }
+            OPTIONS_CHAIN_DATASET => {
+                let columns = OptionsChainColumns::new(batch)?;
+                for position in 0..batch.num_rows() {
+                    let row = columns.row(position).map_err(|err| at_row(index, err))?;
+                    // `market=KR/underlying=<U>/source=<S>/period=<month or day>`, rebuilt from the
+                    // row (`crate::lake::options_chain_partition_segment`).
+                    let expected = options_chain_row_partition(&row).ok_or_else(|| {
+                        at_row(
+                            index,
+                            invalid(
+                                "source_id",
+                                format!(
+                                    "{:?} on day {} has no partition period",
+                                    row.source_id, row.session_date
+                                ),
+                            ),
+                        )
+                    })?;
+                    if partition != expected {
+                        return Err(at_row(
+                            index,
+                            invalid(
+                                "session_date",
+                                format!(
+                                    "row belongs in partition {expected:?} (session_date = {}, \
+                                     source = {}) but the commit addresses {partition:?}",
+                                    date_label(row.session_date),
+                                    row.source_id
+                                ),
+                            ),
+                        ));
+                    }
                     index += 1;
                 }
             }

@@ -890,6 +890,77 @@ pub fn session_deltas_partition(
     ))
 }
 
+/// The `period=` grain of an `options_chain.v1` source: the **month** of the session for the
+/// exchange's daily rows (`krx_open_api` — one call is a whole session's chain, a month ≈ 21
+/// sessions of a few thousand series), the **day** for the intraday board snapshots
+/// (`kis_option_board` — up to four answers every ten minutes, each a commit). `None` for a source
+/// the dataset does not know.
+pub fn options_chain_period_label(source_id: &str, session_iso: &str) -> Option<String> {
+    if !is_iso_date(session_iso) {
+        return None;
+    }
+    match source_id {
+        crate::canonical::OPTIONS_SOURCE_KRX_DAILY => Some(session_iso[..7].to_string()),
+        crate::canonical::OPTIONS_SOURCE_KIS_BOARD => Some(session_iso.to_string()),
+        _ => None,
+    }
+}
+
+/// The four path segments an `options_chain.v1` partition is made of:
+/// `market=<M>/underlying=<U>/source=<source_id>/period=<P>`
+/// ([`options_chain_period_label`]). One place, because the writer builds the path, the row
+/// validator (`crate::canonical::validate_partition`) rebuilds it from a row and the desk's reader
+/// (`stock_lake::options_chain`) finds a month by it. The source is a segment because the two
+/// writers (the daily job, the collector's board poll) commit full snapshots of their own
+/// partitions and must never rewrite each other's.
+pub fn options_chain_partition_segment(
+    market: &str,
+    underlying: &str,
+    source_id: &str,
+    period_label: &str,
+) -> String {
+    format!("market={market}/underlying={underlying}/source={source_id}/period={period_label}")
+}
+
+/// Partition directory of the `options_chain.v1` rows of one underlying and source for the period
+/// of `session_iso` (`crate::canonical::OPTIONS_CHAIN_DATASET`).
+///
+/// ```text
+/// lake/canonical/options_chain/market=KR/underlying=K200/source=krx_open_api/period=2026-10
+/// lake/canonical/options_chain/market=KR/underlying=K200/source=kis_option_board/period=2026-10-19
+/// ```
+pub fn options_chain_partition(
+    market: MarketId,
+    underlying: &str,
+    source_id: &str,
+    session_iso: &str,
+) -> Result<String, DomainError> {
+    let period = options_chain_period_label(source_id, session_iso).ok_or_else(|| {
+        DomainError::InvalidField {
+            field: "source_id".to_string(),
+            reason: format!(
+                "{source_id:?} with session {session_iso:?} — the source is one of {} and the \
+                 session a YYYY-MM-DD date",
+                crate::canonical::OPTIONS_SOURCES.join("|")
+            ),
+        }
+    })?;
+    if !crate::canonical::OPTIONS_UNDERLYINGS.contains(&underlying) {
+        return Err(DomainError::InvalidField {
+            field: "underlying".to_string(),
+            reason: format!(
+                "{underlying:?} is not one of {}",
+                crate::canonical::OPTIONS_UNDERLYINGS.join("|")
+            ),
+        });
+    }
+    Ok(format!(
+        "{LAKE_CANONICAL}/{}/{}",
+        crate::canonical::OPTIONS_CHAIN_DATASET,
+        options_chain_partition_segment(market.code(), underlying, source_id, &period)
+    ))
+}
+
 /// Market segment of an events partition that belongs to no single market.
 pub const MARKETWIDE: &str = "GLOBAL";
 

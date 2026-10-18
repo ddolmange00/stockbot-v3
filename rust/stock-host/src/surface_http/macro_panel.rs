@@ -13,6 +13,7 @@
 //! | `COMMODITIES` | WTI · Brent spot (EIA) | `us_macro_wti` · `us_macro_brent` |
 //! | `SECTOR_ETF` | QQQ + the eleven sector SPDRs (`us_reference_etfs.v1.json`) · the KR TIGER 200 sector ETFs (`config/kr_sector_etfs.json`) | the lake's completed `D1` closes the atlas tree read ([`AtlasIndex`] `tree.series`, [`usable_closes`]) · today's change from the map sweep ([`intraday::stock_reading`]) |
 //! | `KR_SECTOR` | the KIS industry indexes of the atlas KR sectors (`kr_sector_indexes.v1.json`, `KRIDX<code>` lanes) | the same `D1` closes · today's change from the map sweep ([`intraday::index_reading`]) |
+//! | `k200_options` (a block beside the sections) | the KOSPI200 monthly option chain of the newest KRX session: put/call of volume and of open interest, per contract month the at-the-money IV pair and the largest open-interest strike per side, the chain table around the money for the index popover (P-08), "한국거래소 통계정보" | `options_chain.v1` `source_id = krx_open_api` ([`super::options_chain`]) |
 //!
 //! # Numbers (display facts of the served points — no score, no verdict)
 //!
@@ -37,10 +38,10 @@
 //! blank pretending to be a value (2026-10-18 terms check,
 //! `docs/research/2026-10-18-source-terms-addendum.md`): Cboe's VIX term structure, VVIX, OVX and
 //! GVZ (Cboe's terms forbid storing its data — `LATEST_OMITTED`), copper and bitcoin (no allowed
-//! free source), gold (paid only), the CNN fear-greed index (terms), SOX (no KIS code checked), the
-//! K200 option IV term structure (`options_chain.v1` not built) and any declared `D1` lane the lake
-//! holds no row of where no collector writes it (the KR TIGER ETFs: the KR daily job reads KRX's
-//! stock boards only).
+//! free source), gold (paid only), the CNN fear-greed index (terms), SOX (no KIS code checked) and
+//! any declared `D1` lane the lake holds no row of where no collector writes it (the KR TIGER ETFs:
+//! the KR daily job reads KRX's stock boards only). US equity options have no allowed source either
+//! (paid only — owner 2026-10-18: no column at all), so they are not even listed here.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -56,6 +57,7 @@ use super::blank;
 use super::envelope::SourceFile;
 use super::market_context::{LATEST_OMITTED, LakeFeatures, MacroPoint};
 use super::models::ModelOutput;
+use super::options_chain::K200Options;
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::rfc3339_micros;
 
@@ -313,11 +315,6 @@ fn omitted_fixed() -> Vec<Value> {
             "items": ["SOX"],
             "reason": "필라델피아 반도체 지수 — KIS 해외지수 코드를 확인하지 않아 수집 계열(kis_observe overseas_index: .DJI·COMP·SPX·VIX)에 없음",
         }),
-        json!({
-            "code": "DESK_MACRO_DATASET_NOT_BUILT",
-            "items": ["K200_IV_TERM", "K200_MAX_OI_STRIKE"],
-            "reason": "K200 옵션 체인 데이터셋(options_chain.v1, DESK-1018 §5.6)이 아직 없음 — 지금 받는 것은 KRX 일별 풋·콜 거래량 비율뿐(변동성 칸)",
-        }),
     ]
 }
 
@@ -530,6 +527,8 @@ pub struct Inputs<'a> {
     pub sessions: (Option<&'a str>, Option<&'a str>),
     /// The declared lane lists.
     pub lists: &'a Lists,
+    /// The KOSPI200 option chain reader (`options_chain.v1`, KRX daily rows).
+    pub options: &'a K200Options,
 }
 
 /// `ui.macro_panel.v1` at `now_us`.
@@ -611,6 +610,7 @@ pub fn model(inputs: &Inputs<'_>, now_us: i64) -> ModelOutput {
         files.push(file);
     }
     files.extend(inputs.lists.files());
+    files.push(inputs.options.file());
     let rules = json!({
         "change": "변화 = 최신 값 − 바로 앞 점(금리는 %p) · 변화율 = 그 변화 ÷ 앞 값(금리·비율 칸은 없음) · 미니 선 = 마지막 20점",
         "spread": "2–10 차 = 같은 날의 10년 − 2년(두 만기가 같은 날 값을 가질 때만)",
@@ -618,12 +618,14 @@ pub fn model(inputs: &Inputs<'_>, now_us: i64) -> ModelOutput {
         "age_lane": "일봉 lane 의 낡음 = 마지막 종가가 같은 시장 기준 lane(KOSPI·SPY)의 마지막 종가보다 이르면 낡음",
         "today": "오늘 = 지도 장중 스윕의 KIS 전일 대비율 그대로(국장 업종 = KIS 업종지수, 미장 섹터 ETF = 그 ETF 시세) · 정규장 밖은 마지막 정규장 스윕 값",
         "krx_label": "한국거래소 통계정보(K200 옵션 풋·콜 비율 — KRX Open API 이용약관 제10조③ 출처 표기)",
+        "k200_options": "K200 옵션 = KRX 일별 월물 정규장(위클리·야간 제외) · 풋/콜 = 풋 합 ÷ 콜 합 · 등가격 = 그날 코스피 200 종가에 가장 가까운 행사가(같으면 낮은 쪽) · 최대 미결제 = 그 월물·옆에서 미결제약정이 가장 많은 행사가 · 내재변동성 = KRX 표기 그대로(단위 문서 없음)",
     });
     ModelOutput {
         data: json!({
             "sections": sections,
             "curve": curve(lake, now_ns),
             "summary": SUMMARY,
+            "k200_options": inputs.options.block(lake, now_ns),
             "omitted": omitted,
             "rules": rules,
         }),

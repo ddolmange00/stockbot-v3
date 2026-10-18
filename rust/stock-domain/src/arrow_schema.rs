@@ -744,6 +744,55 @@ pub fn session_deltas_schema() -> Schema {
     ])
 }
 
+/// One option series' observation (`options_chain.v1`, `crate::canonical::options_chain` — the
+/// series identity, the source and its observation, every value the source states as an exact
+/// decimal at the row's one `decimal_scale`, the reason of every blank value and the clocks).
+/// Volumes and open interest are integer contract counts.
+pub fn options_chain_schema() -> Schema {
+    Schema::new(vec![
+        Field::new("row_id", DataType::Utf8, false),
+        Field::new("market", DataType::Utf8, false),
+        Field::new("underlying", DataType::Utf8, false),
+        // The series id `<underlying>-<YYYYMM>-<C|P>-<strike>` (the logical key's instrument).
+        Field::new("instrument_id", DataType::Utf8, false),
+        Field::new("expiry_month", DataType::Utf8, false),
+        Field::new("right", DataType::Utf8, false),
+        Field::new("strike_milli", DataType::Int64, false),
+        // The exchange's own option code as the source states it (KRX `ISU_CD`).
+        Field::new("exchange_code", DataType::Utf8, true),
+        Field::new("session_date", DataType::Date32, false),
+        Field::new("source_id", DataType::Utf8, false),
+        // A snapshot's instant; a daily row has none (the source names a date).
+        Field::new("observed_at_ns", DataType::Int64, true),
+        Field::new("decimal_scale", DataType::UInt8, false),
+        Field::new("close_raw", DataType::Int64, true),
+        Field::new("open_raw", DataType::Int64, true),
+        Field::new("high_raw", DataType::Int64, true),
+        Field::new("low_raw", DataType::Int64, true),
+        Field::new("bid_raw", DataType::Int64, true),
+        Field::new("ask_raw", DataType::Int64, true),
+        Field::new("theoretical_raw", DataType::Int64, true),
+        Field::new("iv_raw", DataType::Int64, true),
+        Field::new("delta_raw", DataType::Int64, true),
+        Field::new("gamma_raw", DataType::Int64, true),
+        Field::new("vega_raw", DataType::Int64, true),
+        Field::new("theta_raw", DataType::Int64, true),
+        Field::new("rho_raw", DataType::Int64, true),
+        Field::new("underlying_raw", DataType::Int64, true),
+        Field::new("volume", DataType::Int64, true),
+        Field::new("open_interest", DataType::Int64, true),
+        Field::new("open_interest_change", DataType::Int64, true),
+        // `column=CODE;…` — the reason of every blank value column, sorted by column.
+        Field::new("null_reasons", DataType::Utf8, false),
+        Field::new("source_revision", DataType::Utf8, false),
+        Field::new("available_at_ns", DataType::Int64, false),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+        Field::new("quality", DataType::Utf8, false),
+        Field::new("revision", DataType::UInt32, false),
+        Field::new("supersedes", DataType::Utf8, true),
+    ])
+}
+
 /// Durable decision transitions (`ARCHITECTURE.md` §8 event sourcing).
 ///
 /// `ordering_seq` is the causal engine sequence; the four `pit_*` columns keep
