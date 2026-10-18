@@ -117,6 +117,17 @@ describe('그리기 보조(판정 없음)', () => {
     expect(merged.filter(notifies).map((g) => g.tier_code)).toEqual(['HOLDING_PROTECTION', 'HOLDING_PROTECTION', 'HOLDING_EVENT', 'HOLDING_EVENT', 'HOLDING_EVENT', 'HOLDING_EVENT', 'HOLDING_EVENT']);
   });
 
+  it('보유 종목 뉴스 판정은 악재로 바뀐 때만 브라우저 알림 — 호재 · 중립으로의 변화는 목록에만', () => {
+    const held = mergeMarkets([kr, us]).find((g) => g.kind === 'HELD_NEWS_TONE');
+    expect(held, '골든(재생성 뒤)에 보유 005930 첫 판정 악재').toBeDefined();
+    if (!held) return;
+    expect(notifies(held)).toBe(true);
+    const as = (state: string) => ({ ...held, members: [{ ...held.members[0], state }, ...held.members.slice(1)] });
+    expect(notifies(as('GOOD@2023-11-15'))).toBe(false);
+    expect(notifies(as('NEUTRAL@2023-11-15'))).toBe(false);
+    expect(notifies({ ...held, muted: true })).toBe(false);
+  });
+
   it('공백 줄 = 같은 코드는 한 줄(두 시장), 미장만의 것은 미장', () => {
     const gaps = gapLines([kr, us]);
     expect(gaps.find((g) => g.code === 'PRICE_LEVEL_C10')?.markets).toEqual(['KR', 'US']);

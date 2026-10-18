@@ -313,7 +313,11 @@ export function gapLines(feeds: readonly (AlertFeedData | null)[]): (AlertGap & 
   return [...byCode.values()];
 }
 
-/** 브라우저 알림 대상(①②)인가 — 서버 단계 그대로. */
+/**
+ * 브라우저 알림 대상(①②)인가 — 서버 단계 그대로. 단 보유 종목 뉴스 판정(참고 정보)은 최신 판정이 악재로 바뀐 때만
+ * (리드 10-18: 보유 악재는 알아야 할 일, 호재 · 중립으로의 변화는 목록에만 — 주의 문구 최소화). 판정 = 서버 상태 `<판정>@<날짜>`.
+ */
 export function notifies(g: AlertGroup): boolean {
-  return !g.muted && (g.tier_code === 'HOLDING_PROTECTION' || g.tier_code === 'HOLDING_EVENT');
+  if (g.muted || (g.tier_code !== 'HOLDING_PROTECTION' && g.tier_code !== 'HOLDING_EVENT')) return false;
+  return g.kind !== 'HELD_NEWS_TONE' || (g.members[0]?.state.startsWith('BAD@') ?? false);
 }
