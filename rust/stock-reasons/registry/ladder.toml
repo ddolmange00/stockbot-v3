@@ -390,7 +390,8 @@ args = { revision_link = "text" }
 
 [[reason]]
 code = "HUMAN_TP_UNTOUCHED"
-ko = "매수 1호가가 익절선 아래로 내려가 익절 주문을 거둠 — 선은 남아 다시 지켜본다"
+ko = "매수 1호가가 익절 주문을 거는 구간 아래로 내려가 익절 주문을 거둠 — 선은 남아 다시 지켜본다"
+detail = "거는 구간은 익절선에서 진입 때 일봉 평균 진폭의 4분의 1 아래까지, 진입 때 진폭이 없는 로트는 익절선 그 자리(닿을 때만)"
 kind = "decision"
 severity = "info"
 measure = ["pm_events"]
@@ -399,7 +400,8 @@ name_exempt = "취소 사유 철자(composition::manage CancelReason · de ad3a3
 
 [[reason]]
 code = "TP2_UNTOUCHED"
-ko = "매수 1호가가 TP2 아래로 내려가 TP2 주문(guard 몫)을 거둠 — TP2 는 남아 다시 지켜본다"
+ko = "매수 1호가가 두 번째 익절 주문을 거는 구간 아래로 내려가 그 주문(보호 절반 몫)을 거둠 — 선은 남아 다시 지켜본다"
+detail = "거는 구간은 두 번째 익절선에서 진입 때 일봉 평균 진폭의 4분의 1 아래까지"
 kind = "decision"
 severity = "info"
 measure = ["pm_events"]
@@ -424,6 +426,26 @@ severity = "info"
 measure = ["pm_events"]
 family = "cancel"
 name_exempt = "취소 사유 철자(composition::manage CancelReason · de 안전 감사 6 · 리드 10-15) — 형제 PROTECT_CANCEL_FIRST 와 같은 이름 규칙"
+
+[[reason]]
+code = "HUMAN_TP_NEAR_STOP"
+ko = "매수 1호가가 손절선 가까이 내려와 익절 주문을 거둠 — 주식은 브로커 쪽 백업 손절로 돌아가고 선은 다시 지켜본다"
+detail = "손절선에서 진입 때 일봉 평균 진폭의 절반 위까지가 가까운 구간 — 보호 매도가 우리 주문 뒤에 줄 서지 않게 미리 거둔다"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+family = "cancel"
+name_exempt = "취소 사유 철자(composition::manage CancelReason · T2.5 리드 결정 2026-10-18) — 형제 HUMAN_TP_UNTOUCHED 와 같은 이름 규칙"
+
+[[reason]]
+code = "TP2_NEAR_STOP"
+ko = "매수 1호가가 보호 절반의 손절선 가까이 내려와 두 번째 익절 주문을 거둠 — 그 몫은 브로커 쪽 백업 손절로 돌아간다"
+detail = "보호 절반의 선에서 진입 때 일봉 평균 진폭의 절반 위까지가 가까운 구간"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+family = "cancel"
+name_exempt = "취소 사유 철자(composition::manage CancelReason · T2.5 리드 결정 2026-10-18) — 형제 TP2_UNTOUCHED 와 같은 이름 규칙"
 
 [[reason]]
 code = "HUMAN_TP_RETIRED"

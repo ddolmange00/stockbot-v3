@@ -2977,3 +2977,57 @@ fn an_operator_stopped_runner_is_stopped_not_unknown() {
     );
     assert_eq!(runner["supervisor_age_sec"], 7.0 * 24.0 * 3600.0);
 }
+
+/// T2.5 `ui.sell_slot.v1` (lead decision 4): per account and instrument the one sell slot, from
+/// what the production writers left. The KR lot (30 shares, stop 950, no entry ATR, no
+/// take-profit line) holds no sell of ours: `NONE`, its structural stop with its shares and no
+/// near-stop price (no entry ATR — that reason, never a zero), no take-profit watched, and the
+/// bid's cause (this fixture's deployment states no quote tolerance). Asked without a symbol the
+/// market's every held instrument comes; every blank says why.
+#[test]
+fn the_sell_slot_states_the_lots_stop_and_its_empty_slot() {
+    use stock_host::surface_http::analysis::sell_slot;
+    let fx = fixture();
+    let ask = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+        list.iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
+    };
+    let (data, _) = sell_slot::read(
+        &fx.config,
+        &ask(&[("market", "KR"), ("symbol", "005930")]),
+        NOW_US,
+    )
+    .unwrap();
+    let slots = data["slots"].as_array().expect("slots");
+    assert_eq!(slots.len(), 1, "{data}");
+    let slot = &slots[0];
+    assert_eq!(slot["account_id"], ACCOUNT_KR);
+    assert_eq!(slot["instrument_id"], "KR:005930");
+    assert_eq!(slot["symbol"], "005930");
+    assert_eq!(slot["state"], "NONE");
+    assert_eq!(slot["order"], Value::Null);
+    assert_eq!(slot["order_blank_reason"]["code"], "NOT_APPLICABLE");
+    assert_eq!(slot["take_profits"], json!([]));
+    assert_eq!(slot["stops"][0]["kind"], "STRUCTURE");
+    assert_eq!(slot["stops"][0]["price"], "950");
+    assert_eq!(slot["stops"][0]["qty"], "30");
+    assert_eq!(slot["stops"][0]["near_stop"], Value::Null);
+    assert_eq!(
+        slot["stops"][0]["near_stop_blank_reason"]["code"],
+        "NOT_APPLICABLE"
+    );
+    assert!(
+        slot["bid"].is_null() && slot["bid_blank_reason"].is_object(),
+        "{slot}"
+    );
+    assert_eq!(blank::reasonless_nulls(&data), Vec::<String>::new());
+    let (market, _) = sell_slot::read(&fx.config, &ask(&[("market", "KR")]), NOW_US).unwrap();
+    assert_eq!(
+        market["slots"].as_array().map(Vec::len),
+        Some(1),
+        "the market's held instruments: {market}"
+    );
+    assert_eq!(blank::reasonless_nulls(&market), Vec::<String>::new());
+    assert!(sell_slot::read(&fx.config, &ask(&[("market", "JP")]), NOW_US).is_err());
+}

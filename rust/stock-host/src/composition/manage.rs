@@ -680,6 +680,11 @@ pub use sidecar::{
     SidecarRefusal, convert_sidecar,
 };
 pub use view::{FREEZE_CLEAR, FREEZE_FROZEN, FREEZE_MACHINE, LotFreeze, LotTraces, Trace};
+// T2.5: a take-profit's rest band, one declaration the desk's `sell_slot` reads too.
+pub use judge::{
+    BandBasis, NEAR_STOP_DISARM_ATR_PPM, TP_ARM_ATR_PPM, TpWindow, near_stop_price, nearer_stop,
+    tp_window,
+};
 
 // ── constants ────────────────────────────────────────────────────────────────
 
@@ -1444,9 +1449,10 @@ pub enum CancelReason {
     /// acknowledged. A refused one is not asked again — the order stands.
     #[serde(rename = "HUMAN_MODIFY")]
     HumanModify,
-    /// The bid left a person's take-profit line before its touch order filled (§9-3, audit #5
-    /// HIGH-2): the order is withdrawn and the line watched again — it rests only while the
-    /// bid touches the line.
+    /// The bid left a person's take-profit line's rest band before its touch order filled (§9-3,
+    /// audit #5 HIGH-2; T2.5: under `line − TP_ARM`, or the line itself on the touch fallback —
+    /// `judge::take_profit`): the order is withdrawn and the line watched again — it rests only
+    /// while the bid is near the line.
     #[serde(rename = "HUMAN_TP_UNTOUCHED")]
     HumanTpUntouched,
     /// The bid under a person's take-profit line is unknown while its touch order works — no
@@ -1463,19 +1469,29 @@ pub enum CancelReason {
     /// is withdrawn and nothing is watched any more.
     #[serde(rename = "HUMAN_TP_RETIRED")]
     HumanTpRetired,
-    /// FLOW-1018 §1-7: the bid left TP2 before its touch order filled — withdrawn, TP2 watched
-    /// again (it rests only while the bid touches it).
+    /// FLOW-1018 §1-7: the bid left TP2's rest band before its touch order filled — withdrawn,
+    /// TP2 watched again (it rests only while the bid is near it).
     #[serde(rename = "TP2_UNTOUCHED")]
     Tp2Untouched,
     /// FLOW-1018 §1-7: the bid under TP2 is unknown while its touch order works — withdrawn
     /// fail-closed, TP2 watched again once a bid is known.
     #[serde(rename = "TP2_UNQUOTED")]
     Tp2Unquoted,
+    /// T2.5 (lead decision 2026-10-18): the bid came within `NEAR_STOP_DISARM` of the nearer stop
+    /// line of a person's take-profit's shares while its touch order works — withdrawn, so the
+    /// shares go back to the broker-side backup stop and the protective sell is never queued
+    /// behind it; the line is watched again.
+    #[serde(rename = "HUMAN_TP_NEAR_STOP")]
+    HumanTpNearStop,
+    /// T2.5: the bid came within `NEAR_STOP_DISARM` of the TP1 guard's line while TP2's touch
+    /// order works — withdrawn, the guard's shares back to the backup stop; TP2 watched again.
+    #[serde(rename = "TP2_NEAR_STOP")]
+    Tp2NearStop,
 }
 
 impl CancelReason {
     /// Every reason, for the code a table row names.
-    pub const ALL: [CancelReason; 24] = [
+    pub const ALL: [CancelReason; 26] = [
         CancelReason::KillRestingBuy,
         CancelReason::DrainRestingBuy,
         CancelReason::ExitWithdrawsBuy,
@@ -1500,6 +1516,8 @@ impl CancelReason {
         CancelReason::HumanTpRetired,
         CancelReason::Tp2Untouched,
         CancelReason::Tp2Unquoted,
+        CancelReason::HumanTpNearStop,
+        CancelReason::Tp2NearStop,
     ];
 
     /// Stable contract string: the `CancelRequest::reason` the runner sends.
@@ -1529,6 +1547,8 @@ impl CancelReason {
             CancelReason::HumanTpRetired => "HUMAN_TP_RETIRED",
             CancelReason::Tp2Untouched => "TP2_UNTOUCHED",
             CancelReason::Tp2Unquoted => "TP2_UNQUOTED",
+            CancelReason::HumanTpNearStop => "HUMAN_TP_NEAR_STOP",
+            CancelReason::Tp2NearStop => "TP2_NEAR_STOP",
         }
     }
 }

@@ -71,11 +71,11 @@ use stock_host::composition::manage::{
     PROTECT_WAITING_NS, ProtectRequest, QuoteState, ViState, ViUnknown,
 };
 use stock_host::composition::manage::{
-    CORPORATE_ACTION_UNRESOLVED, CorporateFacts, CorporateWatch, LotActionRequest, SUSPECT_WAIT_NS,
+    BandBasis, HumanAddOutcome, HumanAddRequest, HumanCancelMark, HumanCancelOutcome, LotOrigin,
+    StopRaiseOutcome, StopRaiseRequest, TpLineOutcome, TpWindow, is_take_profit_intent, tp_window,
 };
 use stock_host::composition::manage::{
-    HumanAddOutcome, HumanAddRequest, HumanCancelMark, HumanCancelOutcome, LotOrigin,
-    StopRaiseOutcome, StopRaiseRequest, TpLineOutcome, is_take_profit_intent,
+    CORPORATE_ACTION_UNRESOLVED, CorporateFacts, CorporateWatch, LotActionRequest, SUSPECT_WAIT_NS,
 };
 use stock_host::composition::plan::LiveCaps;
 use stock_host::composition::scan::EntryIntentDraft;
@@ -1616,7 +1616,7 @@ fn a_persons_priced_sell_carries_its_instruments_daily_limits_or_why_not() {
         let batch = h.protect(&request, at);
         let (cause, plan) = only_plan(&batch);
         assert_eq!(cause, Cause::HumanReduce);
-        assert_eq!(sell(&plan), (Purpose::Reduce, 30, Some(1_600)));
+        assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 30, Some(1_600)));
         assert_eq!(plan.tif, TimeInForce::Day);
         assert_eq!(plan.reservation_price, price(1_600));
         assert_eq!(plan.fee_budget, Money::new(0, 0).expect("money"));
@@ -4240,7 +4240,7 @@ fn a_discretionary_exit_waits_for_the_durable_ledger_and_a_persons_reduce_it_cov
     };
     assert_eq!(
         sell(&only_plan(&h.protect(&request, at)).1),
-        (Purpose::Reduce, 30, Some(1_600)),
+        (Purpose::ProtectiveExit, 30, Some(1_600)),
         "30 of the 60 the ledger holds"
     );
 }
@@ -9473,9 +9473,10 @@ fn a_live_accounts_pyramid_is_held_to_its_declared_caps() {
 }
 
 /// §9-3 (lead 6e 10-14): a person's priced sell — a `REDUCE` at a `LIMIT` — rests as a reduce of
-/// its shares at its limit for its time in force: a `REDUCE` plan, not the protective chain's
-/// market sell, the person's actor on it. A stop breach while it rests cancels it first and
-/// holds (`cancel_first`, as a take-profit's) — it never stops the protection.
+/// its shares at its limit for its time in force: registered a `REDUCE` (the lot `REDUCING`), its
+/// plan's purpose the person's protection (lead T2 decision 2026-10-18 — preflight passes it as
+/// one), the person's actor on it. A stop breach while it rests cancels it first and holds
+/// (`cancel_first`, as a take-profit's) — it never stops the protection.
 #[test]
 fn a_human_limit_reduce_rests_at_its_price_and_a_breach_cancels_it_first() {
     let (mut h, lot) = parity();
@@ -9493,7 +9494,7 @@ fn a_human_limit_reduce_rests_at_its_price_and_a_breach_cancels_it_first() {
     let batch = h.protect(&request, at);
     let (cause, plan) = only_plan(&batch);
     assert_eq!(cause, Cause::HumanReduce);
-    assert_eq!(sell(&plan), (Purpose::Reduce, 30, Some(1_600)));
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 30, Some(1_600)));
     assert_eq!(plan.tif, TimeInForce::Day);
     assert_eq!(
         plan.intents[0]
@@ -10404,11 +10405,12 @@ fn quote_at(h: &mut Harness, bid: i64, ask: i64) {
 }
 
 /// §9-3 (audit #5 HIGH-2, lead 6e 10-15): a person's take-profit line is watched, never an order
-/// resting at the broker. While the bid is under it nothing is sent; on the clock call whose bid
-/// touches it, one `LIMIT` `DAY` `REDUCE` of the lot's whole quantity at the line goes through the
-/// gate, actor `HUMAN`, under `HUMAN_TP` — not while the lot's entry still works, and once while
-/// it works. The bid back under the line withdraws it (`HUMAN_TP_UNTOUCHED`); acknowledged, the
-/// line is watched again and the next touch sends it again. Refused for what clears by itself (the
+/// resting at the broker the whole session. While the bid is under its rest band (T2.5: the lot's
+/// entry ATR 30 → `line − TP_ARM` = 1,700 − 7 = 1,693) nothing is sent; on the clock call whose
+/// bid reaches the band, one `LIMIT` `DAY` `REDUCE` of the lot's whole quantity at the line goes
+/// through the gate, actor `HUMAN`, under `HUMAN_TP` — not while the lot's entry still works, and
+/// once while it works. The bid back under the band withdraws it (`HUMAN_TP_UNTOUCHED`);
+/// acknowledged, the line is watched again and the next touch sends it again. Refused for what clears by itself (the
 /// venue's throttle) it goes on the next touch; refused for what would refuse it again (the day's
 /// band at preflight) it is not sent again that session — and the lot's protection is never
 /// backed off for it.
@@ -10504,6 +10506,130 @@ fn a_persons_take_profit_line_is_watched_and_its_order_rests_only_while_the_bid_
         sell(&only_plan(&breach).1),
         (Purpose::ProtectiveExit, 100, None),
         "the protection goes at once"
+    );
+}
+
+/// T2.5 (lead decisions 2026-10-18): a take-profit's rest band, one declaration
+/// (`manage::tp_window`): on the lot's D1 ATR14 at entry (30 here) the limit rests from
+/// `line − ⌊0.25 × 30⌋` = 1,693 and is withdrawn — not placed — at or under the nearer stop
+/// line + `⌈0.5 × 30⌉` = 1,415; without an entry ATR (or one on another grid) band 0, the touch
+/// rule, and no near-stop disarm.
+#[test]
+fn a_take_profits_rest_band_stands_on_the_entry_atr_or_the_touch_rule() {
+    assert_eq!(
+        tp_window(price(1_700), Some(price(1_400)), Some(price(30))),
+        TpWindow {
+            rest_from: price(1_693),
+            near_stop: Some(price(1_415)),
+            basis: BandBasis::EntryAtr,
+        }
+    );
+    let touch = TpWindow {
+        rest_from: price(1_700),
+        near_stop: None,
+        basis: BandBasis::TouchFallback,
+    };
+    assert_eq!(tp_window(price(1_700), Some(price(1_400)), None), touch);
+    assert_eq!(
+        tp_window(
+            price(1_700),
+            Some(price(1_400)),
+            Some(Price::new(300, 1).unwrap())
+        ),
+        touch,
+        "an ATR on another grid is none"
+    );
+    assert_eq!(
+        tp_window(price(1_700), Some(price(1_400)), Some(price(0))),
+        touch
+    );
+    assert_eq!(
+        tp_window(price(1_700), None, Some(price(30))).near_stop,
+        None,
+        "no stop, no disarm"
+    );
+    assert_eq!(BandBasis::EntryAtr.code(), "ENTRY_ATR");
+    assert_eq!(BandBasis::TouchFallback.code(), "TOUCH_FALLBACK");
+}
+
+/// T2.5: on the entry ATR a person's take-profit rests before the bid reaches the line — from
+/// 1,693 (`line − TP_ARM`) — and stays while the bid moves inside that band; one tick under it the
+/// touch order is withdrawn (`HUMAN_TP_UNTOUCHED`).
+#[test]
+fn a_persons_take_profit_rests_within_tp_arm_of_its_line() {
+    let (mut h, _lot) = take_profit_line_lot(Open::parity("TP_ARM"));
+    let at = h.open_at(0, 60);
+    quote_at(&mut h, 1_692, 1_693);
+    assert!(
+        take_profits(&h.clock(at)).is_empty(),
+        "one tick under the band: watched, nothing sent"
+    );
+    quote_at(&mut h, 1_693, 1_694);
+    let placed = take_profits(&h.clock(at + NS));
+    assert_eq!(placed.len(), 1, "{placed:?}");
+    assert_eq!(sell(&placed[0]), (Purpose::Reduce, 100, Some(1_700)));
+    let touch = intent_of(&placed[0]);
+    h.submit(&touch, at + 2 * NS);
+    quote_at(&mut h, 1_695, 1_696);
+    let inside = h.clock(at + 3 * NS);
+    assert!(
+        take_profits(&inside).is_empty() && cancels(&inside).is_empty(),
+        "inside the band it rests"
+    );
+    quote_at(&mut h, 1_692, 1_693);
+    assert_eq!(
+        cancels(&h.clock(at + 4 * NS)),
+        vec![(touch, CancelReason::HumanTpUntouched)]
+    );
+}
+
+/// T2.5 (lead decision 1): a lot with no saved entry ATR still gets its take-profit — band 0, the
+/// touch rule: placed when the bid reaches the line, withdrawn one tick under it; no near-stop
+/// disarm for that lot.
+#[test]
+fn a_take_profit_without_an_entry_atr_keeps_the_touch_rule() {
+    let (mut h, lot) = take_profit_line_lot(Open {
+        atr: None,
+        ..Open::parity("TP_TOUCH")
+    });
+    assert_eq!(h.lot(&lot).memory().atr_at_entry(), None);
+    let at = h.open_at(0, 60);
+    quote_at(&mut h, 1_699, 1_700);
+    assert!(
+        take_profits(&h.clock(at)).is_empty(),
+        "one tick under the line: nothing sent"
+    );
+    quote_at(&mut h, 1_700, 1_701);
+    let placed = take_profits(&h.clock(at + NS));
+    assert_eq!(placed.len(), 1, "touched: {placed:?}");
+    let touch = intent_of(&placed[0]);
+    h.submit(&touch, at + 2 * NS);
+    quote_at(&mut h, 1_699, 1_700);
+    assert_eq!(
+        cancels(&h.clock(at + 3 * NS)),
+        vec![(touch, CancelReason::HumanTpUntouched)]
+    );
+}
+
+/// T2.5 (lead decision 2): a resting take-profit is withdrawn early when the bid comes within
+/// `NEAR_STOP_DISARM` of the stop — 1,410 is at or under 1,400 + 15 — under its own reason
+/// (`HUMAN_TP_NEAR_STOP`, before the band's), so its shares go back to the broker-side backup
+/// stop and the protective sell at the breach is never queued behind it; while the bid stays there
+/// it is not placed again.
+#[test]
+fn a_resting_take_profit_is_withdrawn_near_the_stop() {
+    let (mut h, _lot, touch) = touching_take_profit("TP_NEAR_STOP");
+    let at = h.open_at(0, 120);
+    quote_at(&mut h, 1_410, 1_411);
+    assert_eq!(
+        cancels(&h.clock(at)),
+        vec![(touch.clone(), CancelReason::HumanTpNearStop)]
+    );
+    take_profit_cancelled(&mut h, &touch, at + NS);
+    let near = h.clock(at + 2 * NS);
+    assert!(
+        take_profits(&near).is_empty() && cancels(&near).is_empty(),
+        "near the stop: not placed again"
     );
 }
 
@@ -11284,7 +11410,7 @@ fn a_persons_refused_priced_sell_waits_out_its_own_doubling_wait() {
     );
     let (cause, plan) = only_plan(&h.protect(&request, at + 1 + NS));
     assert_eq!(cause, Cause::HumanReduce);
-    assert_eq!(sell(&plan), (Purpose::Reduce, 30, Some(1_600)));
+    assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 30, Some(1_600)));
     let second = intent_of(&plan);
     assert_ne!(second, first, "a new sell");
 

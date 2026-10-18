@@ -1095,7 +1095,11 @@ fn exit(
     } else if let Some(priced) = priced {
         // A person's priced or timed sell (§9-3) rests as a reduce of the shares it names — the
         // whole lot for an EXIT — at its limit for its session or auction: a protective decision
-        // cancels it first (`cancel_first`), and it never stops one.
+        // cancels it first (`cancel_first`), and it never stops one. It goes out as the person's
+        // protective sell whatever its price (lead T2 decision 2026-10-18: since T2.6 every
+        // person's sell is a `LIMIT`) — registered a reduce, so it still rests and is cancelled
+        // first, but preflight passes it as protection (a stale quote, an unhealthy account
+        // truth, the daily band), as it passed the person's market sell before.
         emit_exit(
             work,
             lot,
@@ -1103,11 +1107,7 @@ fn exit(
             &super::super::Sell {
                 qty: sell.request.qty.unwrap_or(lot.state.qty()),
                 limit: priced.limit,
-                purpose: if priced.limit.is_some() {
-                    Purpose::Reduce
-                } else {
-                    Purpose::ProtectiveExit
-                },
+                purpose: Purpose::ProtectiveExit,
                 registered: Purpose::Reduce,
                 stop_to: None,
                 tif: priced.tif,
