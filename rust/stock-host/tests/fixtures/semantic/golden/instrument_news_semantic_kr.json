@@ -109,6 +109,14 @@
               "status": "NOT_ATTEMPTED",
               "what": "주요사항보고서(자기주식취득결정)"
             },
+            "kernel": {
+              "category": "treasury_acquire",
+              "effects": [
+                "CATALYST"
+              ],
+              "reversed": false,
+              "severity": 30
+            },
             "market": "KR",
             "provider_text": null,
             "provider_text_blank_reason": {
@@ -234,6 +242,14 @@
               "status": "NOT_ATTEMPTED",
               "what": "[기재정정]연결재무제표기준영업(잠정)실적(공정공시)"
             },
+            "kernel": {
+              "category": "neutral",
+              "effects": [
+                "NONE"
+              ],
+              "reversed": false,
+              "severity": 0
+            },
             "market": "KR",
             "provider_text": null,
             "provider_text_blank_reason": {
@@ -358,6 +374,14 @@
               "meaning": null,
               "status": "NOT_ATTEMPTED",
               "what": "연결재무제표기준영업(잠정)실적(공정공시)"
+            },
+            "kernel": {
+              "category": "neutral",
+              "effects": [
+                "NONE"
+              ],
+              "reversed": false,
+              "severity": 0
             },
             "market": "KR",
             "provider_text": null,
@@ -735,6 +759,14 @@
               },
               "what": "주식등의대량보유상황보고서(일반)"
             },
+            "kernel": {
+              "category": "ownership_change",
+              "effects": [
+                "NONE"
+              ],
+              "reversed": false,
+              "severity": -30
+            },
             "market": "KR",
             "provider_text": null,
             "provider_text_blank_reason": {
@@ -859,6 +891,14 @@
               "meaning": null,
               "status": "NOT_ATTEMPTED",
               "what": "풍문또는보도에대한해명(미확정)"
+            },
+            "kernel": {
+              "category": "neutral",
+              "effects": [
+                "NONE"
+              ],
+              "reversed": false,
+              "severity": 0
             },
             "market": "KR",
             "provider_text": null,
@@ -1370,6 +1410,11 @@
         "text": "국장 생산자는 업종명을 싣지 않음(빠진 능력 industry) — 섹터(KIS 업종 분류)와 DART 업종코드(industry_code)만"
       },
       "industry_code": "264",
+      "industry_name": null,
+      "industry_name_blank_reason": {
+        "code": "NOT_APPLICABLE",
+        "text": "국장 이름 = KIS 분류 이름 그대로 — 분류 칸이 비어 이름도 없음(그 칸의 사유 참조)"
+      },
       "ir_url": null,
       "ir_url_blank_reason": {
         "code": "UNJUDGEABLE",
@@ -1384,7 +1429,8 @@
         "text": "국장 시가총액은 원화 칸(market_cap_krw)"
       },
       "name": "삼성전자",
-      "sector": "전기·전자"
+      "sector": "전기·전자",
+      "sector_name": "전기·전자"
     },
     "market": "KR",
     "name": null,
