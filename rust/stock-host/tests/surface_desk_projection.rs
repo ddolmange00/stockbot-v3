@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use legacy_repo::{FixedProcess, LegacyRepo};
 use rusqlite::{Connection, params};
 use serde_json::{Map, Value, json};
+use stock_host::legacy_import::desk_projection::macro_release::YAHOO_RETIRED_NOTE;
 use stock_host::legacy_import::desk_projection::{DEFAULT_SOURCE, FROZEN, RETIRED_PRODUCER};
 use stock_host::legacy_import::desk_sections::REL_PATH;
 use stock_host::legacy_import::py::parse_iso_text;
@@ -457,6 +458,11 @@ fn python_export(
                 }
             }
         }
+        // No survey-consensus source is collected since 2026-10-18 (5b8ddf31a): the projection's
+        // missing-consensus sentence names that, the frozen reference the bare one (`normalized`).
+        if name == "macro_release_analysis" {
+            replace_text(&mut section, "설문 예상치 없음", CONSENSUS_SOURCE_RETIRED);
+        }
         if !matches!(name.as_str(), "producer_roots" | "section_health")
             && let Some(map) = section.as_object_mut()
             && !map.get("as_of").is_some_and(Value::is_string)
@@ -543,12 +549,21 @@ fn the_projection_gives_the_python_export_digest_and_read_models() {
     let file_models = models_of(&from_file, now);
     // The digest keeps whole the sections whose projection carries the producer name as their
     // default source; the two producers differ by design — compare with it neutralised.
+    // The note the projection sets beside a stored Yahoo-measured reaction (556de1ad3) has no
+    // counterpart in the frozen Python reference: dropped on both sides, as the section parity
+    // test (`normalized`) does.
     let neutral = |text: &str| {
         text.replace(DEFAULT_SOURCE, "<default>")
             .replace(PYTHON_SOURCE, "<default>")
+            .lines()
+            .filter(|line| !line.contains(YAHOO_RETIRED_NOTE))
+            .collect::<Vec<_>>()
+            .join("\n")
     };
     assert_eq!(neutral(&store_digest), neutral(&file_digest), "digest");
-    for ((name, left), (_, right)) in store_models.into_iter().zip(file_models) {
+    for ((name, mut left), (_, mut right)) in store_models.into_iter().zip(file_models) {
+        drop_key(&mut left, "source_note");
+        drop_key(&mut right, "source_note");
         let (left, right) = (neutral(&left.to_string()), neutral(&right.to_string()));
         assert_eq!(left, right, "read model {name}");
     }
