@@ -37,6 +37,7 @@
 //! | `GET /api/v1/runtime/measure?market=KR\|US[&account=]` | `ui.runtime_measure.v1` — the §16 goal measurements (weekly return against the 10–30 % band, the largest winners' share, R by week and axis, the locked recalibration cells, the capacity record; [`super::runtime::measure`]), read on request (same `account=` rule) |
 //! | `GET /api/v1/runtime/scenario-board?market=KR\|US` | `ui.scenario_board.v1` — every open scenario and open lot of the market's Shadow deployments in one read: E/X/H/target, mark and distance, entry state, wait label and expiry for a scenario; average, X, the stop in force, zone and ladder for a lot (DESK-1018 C7, [`super::runtime::scenario_board`]) |
 //! | `GET /api/v1/runtime/portfolio-risk?market=KR\|US[&account=]` | `ui.portfolio_risk.v1` — the account's holdings as one book: sector exposure, portfolio beta and beta-adjusted exposure, pairwise correlation, and today's P&L per fill (the brokers' 일간 손익), read on request (same `account=` rule; [`super::runtime::portfolio_risk`], DESK-1018 C3) |
+//! | `GET /api/v1/runtime/alert-feed?market=KR\|US` | `ui.alert_feed.v1` — the desk alert centre: the market's state transitions of the last seven days derived from the runner's stores and the lake's filing lists (protective sells, holding events, candidate moves, interest filings), ×N folded and in four tiers, read on request and polled by the desk shell — no `/ws/v1` topic ([`super::runtime::alert_feed`], DESK-1018 C4) |
 //! | `GET /api/v1/runtime/paper?market=KR\|US&account=` | `ui.runtime_paper.v1` — a paper (모의투자) account's venue status, broker cash, unknown orders, reconcile divergence and contest conditions, read on request (blank `422`, unknown `404`; [`super::runtime::paper`]) |
 //! | `GET /api/v1/runtime/venue-compare?market=KR\|US&account=` | `ui.runtime_venue_compare.v1` — the market's Shadow account beside the named paper account, read on request (same `account=` rule) |
 //! | `GET /api/v1/runtime/live-book?account=` | `ui.runtime_live_book.v1` — one declared live account's book: holdings by lot (each lot's economic book and whether a person acted on an auto lot) beside Toss's position, the live execd's orders and fills beside Toss's row of each order (status, filled, commission, tax), its unresolved reconcile rows, the backup stops and their outcomes, the runner's realized and unrealized P&L at the declared fee schedule; agreement per holding and order, never one side picked, read on request ([`super::runtime::live_book`]) |
@@ -46,7 +47,7 @@
 //! | `GET /api/v1/runtime/gates?market=KR\|US` | `ui.runtime_gates.v1` — the runner's gate preview now: per waiting candidate, the refusing gate and the planner's condition, the sized request before arbitration, or why not previewed (desk <-> runner parity 5), read on request ([`super::runtime::gates`]) |
 //! | `GET /api/v1/runtime/observations?market=KR\|US[&days=N]` | `ui.runtime_observations.v1` — the runner's tick-only observations (`runner_observations.v1`: universe exclusions, add blocks, escalations, focus, skipped drafts, paper notes, floors), read on request ([`super::runtime::observations`]) |
 //! | `GET /api/v1/runtime/review/attribution?market=KR\|US\|ALL&period=TODAY\|WEEK\|MONTH\|ALL` | `ui.runtime_review_attribution.v1` (plan/UI.md §18.1), read on request |
-//! | `GET /api/v1/instrument?market=&symbol=[&section=]` · `/api/v1/instrument/chart?market=&symbol=[&tf=D1][&limit=]` · `/api/v1/instrument/quick?market=&symbol=` · `/api/v1/instrument/order-preview?market=&symbol=&account=&side=[&price=&qty=]` · `/api/v1/runtime/instrument?market=&symbol=` · N-PORT `/api/v1/instrument/fund-holders` · `/api/v1/instrument/fund` · `/api/v1/instrument/fund-overlap` · `/api/v1/atlas/fund-positioning` | plan/UI.md §19 종목분석, read on request ([`super::analysis`], [`super::analysis::nport`]) |
+//! | `GET /api/v1/instrument?market=&symbol=[&section=]` · `/api/v1/instrument/chart?market=&symbol=[&tf=D1][&limit=]` · `/api/v1/instrument/quick?market=&symbol=` · `/api/v1/instrument/order-preview?market=&symbol=&account=&side=[&price=&qty=]` · `/api/v1/runtime/instrument?market=&symbol=` · `/api/v1/runtime/sell-slots?market=[&symbol=]` · N-PORT `/api/v1/instrument/fund-holders` · `/api/v1/instrument/fund` · `/api/v1/instrument/fund-overlap` · `/api/v1/atlas/fund-positioning` | plan/UI.md §19 종목분석, read on request ([`super::analysis`], [`super::analysis::nport`]) |
 //! | `GET /api/v1/atlas/map?market=KR\|US` | `ui.market_map.v1` (plan/UI.md §21) |
 //! | `GET /api/v1/atlas/intraday?market=KR\|US` | `ui.atlas_intraday.v1` — the map's intraday change from the collector's sweep (`docs/research/2026-10-12-briefing-split-atlas-memo.md` §10, [`atlas::intraday`]) |
 //! | `GET /api/v1/atlas/relations?market=&code=[&depth=1\|2]` | `ui.relationship_graph.v1`, built per request from the importer's atlas index; unknown instrument `404` |
@@ -181,6 +182,7 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/runtime/scenario-board",
             get(runtime_scenario_board),
         )
+        .route("/api/v1/runtime/alert-feed", get(runtime_alert_feed))
         .route("/api/v1/runtime/paper", get(runtime_paper))
         .route("/api/v1/runtime/venue-compare", get(runtime_venue_compare))
         .route(
@@ -1296,6 +1298,22 @@ async fn runtime_portfolio_risk(
         |store, pairs, now| {
             runtime::portfolio_risk::read(store, last(pairs, "market"), last(pairs, "account"), now)
         },
+    )
+    .await
+}
+
+/// `ui.alert_feed.v1` ([`runtime::alert_feed`], DESK-1018 C4).
+async fn runtime_alert_feed(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    runtime_read_with(
+        state,
+        query,
+        headers,
+        runtime::alert_feed::ALERT_FEED,
+        |store, pairs, now| runtime::alert_feed::read(store, last(pairs, "market"), now),
     )
     .await
 }

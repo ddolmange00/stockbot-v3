@@ -128,8 +128,8 @@ impl Interest {
 }
 
 /// The symbols of `market` requested in `queue` since `since_us`, newest first; a queue file that
-/// does not exist is none.
-fn requested(path: &Path, market: &str, since_us: i64) -> Result<Vec<String>, String> {
+/// does not exist is none (also the alert feed's ④ interest, `runtime::alert_feed`).
+pub(super) fn requested(path: &Path, market: &str, since_us: i64) -> Result<Vec<String>, String> {
     if !path.is_file() {
         return Ok(Vec::new());
     }

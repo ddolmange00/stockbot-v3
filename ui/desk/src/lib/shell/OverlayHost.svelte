@@ -5,6 +5,7 @@
    */
   import CommandPalette from './CommandPalette.svelte';
   import { overlays } from './overlay.svelte';
+  import AlertDrawer from './overlays/AlertDrawer.svelte';
   import CautionDrawer from './overlays/CautionDrawer.svelte';
   import FearGreedPopover from './overlays/FearGreedPopover.svelte';
   import LakeIndexPopover from './overlays/LakeIndexPopover.svelte';
@@ -98,6 +99,8 @@
     <CautionDrawer {entry} focus={entry.content.focus} />
   {:else if entry.content.type === 'safety'}
     <SafetyDrawer {entry} />
+  {:else if entry.content.type === 'alerts'}
+    <AlertDrawer {entry} />
   {:else if entry.content.type === 'index'}
     <IndexPopover {entry} itemKey={entry.content.key} />
   {:else if entry.content.type === 'fearGreed'}

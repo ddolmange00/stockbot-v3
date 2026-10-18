@@ -764,7 +764,7 @@ fn cause_blank(cause: &str, text: impl Into<String>) -> Value {
 /// A best quote of one side as the preview uses it (`chase_limit`, `deviation`): the price and
 /// its instant, held to the deployment's quote tolerance as the runner's gates hold theirs —
 /// `Err((cause, why))`. `what` = the side in the window's words (`매도 1호가` · `매수 1호가`).
-fn reservation(
+pub(crate) fn reservation(
     quote: Option<(Fixed, i64)>,
     now_ns: i64,
     max_age_ns: i64,
@@ -799,13 +799,20 @@ fn reservation(
 /// The collector's best bid and ask of an instrument, each with the quote's instant (its own
 /// time, else the book's receipt); a side the cache does not hold is `None`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct BestQuote {
-    bid: Option<(Fixed, i64)>,
-    ask: Option<(Fixed, i64)>,
+pub(crate) struct BestQuote {
+    pub(crate) bid: Option<(Fixed, i64)>,
+    pub(crate) ask: Option<(Fixed, i64)>,
 }
 
+/// One side of a [`BestQuote`] (the filling side's price and size).
+type QuoteSide = fn(&BestQuote) -> Option<(Fixed, i64)>;
+
 /// [`BestQuote`] of the instrument from the collector's cache (`live_view.v2.sqlite`).
-fn collector_quote(state_dir: &Path, market: MarketId, symbol: &str) -> Result<BestQuote, String> {
+pub(crate) fn collector_quote(
+    state_dir: &Path,
+    market: MarketId,
+    symbol: &str,
+) -> Result<BestQuote, String> {
     let Some(reader) =
         stock_stream::live::LiveReader::open(state_dir).map_err(|error| error.to_string())?
     else {
@@ -1316,7 +1323,7 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
         .as_deref()
         .map(|dir| collector_quote(dir, market, &inst.symbol));
     let held = |side: Side| -> Result<(Fixed, i64), Value> {
-        let (pick, what): (fn(&BestQuote) -> Option<(Fixed, i64)>, &str) = match side {
+        let (pick, what): (QuoteSide, &str) = match side {
             Side::Buy => (|best: &BestQuote| best.ask, "매도 1호가"),
             Side::Sell => (|best: &BestQuote| best.bid, "매수 1호가"),
         };

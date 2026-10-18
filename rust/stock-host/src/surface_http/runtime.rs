@@ -7,6 +7,7 @@
 //! | `ui.runtime_account.v1` | `/api/v1/runtime/account?market=[&account=]` | every tick, per market; with `account=` on request ([`account_named`]) |
 //! | `ui.runtime_health.v1` | `/api/v1/runtime/system` | every tick |
 //! | `ui.runtime_holding_events.v1` | `/api/v1/runtime/holding-events?market=` | request time ([`holding_events`]) |
+//! | `ui.alert_feed.v1` | `/api/v1/runtime/alert-feed?market=` | request time ([`alert_feed`] — the desk alert centre's state transitions, DESK-1018 C4) |
 //! | `ui.runtime_observations.v1` | `/api/v1/runtime/observations?market=[&days=]` | request time ([`observations`] — the runner's tick-only observations, `runner_observations.v1`) |
 //! | `ui.runtime_gates.v1` | `/api/v1/runtime/gates?market=` | request time ([`gates`] — the runner's gate preview now, `GATE_PREVIEW` rows of `runner_observations.v1`) |
 //! | `ui.runtime_paper.v1` · `ui.runtime_venue_compare.v1` · `ui.runtime_paper_accounts.v1` | `/api/v1/runtime/paper?market=&account=` · `/api/v1/runtime/venue-compare?market=&account=` · `/api/v1/runtime/paper-accounts` | request time ([`paper`]) |
@@ -24,6 +25,7 @@
 //! the market with the venue its stored facts state ([`RuntimeRead::venue`]),
 //! and `account=` selects another (e.g. a KIS paper account).
 
+pub mod alert_feed;
 pub mod attribution;
 pub mod display;
 pub mod evidence;

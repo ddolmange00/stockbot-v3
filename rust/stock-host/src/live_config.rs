@@ -1712,6 +1712,9 @@ pub type HeldLotsReader = LotReader<HeldLot>;
 /// A read-only reader of the runtime's `position_state` rows of some accounts,
 /// every [`LIVE_PROTECTION_READ_NS`], each account's rows parsed into `T`
 /// ([`LiveProtectionReader`], [`HeldLotsReader`]).
+/// A [`LotReader`]'s row parser: the lots, and the rows that did not parse.
+pub type LotParse<T> = fn(&[(String, String)]) -> (Vec<T>, Vec<String>);
+
 #[derive(Debug)]
 pub struct LotReader<T> {
     path: PathBuf,
@@ -1719,7 +1722,7 @@ pub struct LotReader<T> {
     read_at_mono: Option<i64>,
     last_fault: Option<String>,
     /// The rows' parser: the lots, and the rows that did not parse.
-    parse: fn(&[(String, String)]) -> (Vec<T>, Vec<String>),
+    parse: LotParse<T>,
     /// The event a failed read is stated under.
     unread: &'static str,
 }
@@ -1788,7 +1791,7 @@ impl<T> LotReader<T> {
 fn read_lots<T>(
     path: &Path,
     accounts: &[String],
-    parse: fn(&[(String, String)]) -> (Vec<T>, Vec<String>),
+    parse: LotParse<T>,
 ) -> std::result::Result<Vec<(String, Vec<T>)>, String> {
     use rusqlite::{Connection, OpenFlags};
     let conn = Connection::open_with_flags(
