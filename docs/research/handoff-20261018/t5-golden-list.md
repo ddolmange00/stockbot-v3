@@ -155,3 +155,9 @@ stock-host(`STOCK_HOST_UPDATE_GOLDEN`): `surface_analysis` · `surface_analysis_
 |---|---|---|
 | 옛 ③ close-confirm 5 | 2 이식(S04@1.3.0 X 확인으로) · 2 삭제 · runner 1 삭제 | 삭제한 둘을 덮는 시험 이름 = 커밋 b4661a0b8 · runner 쪽 남는 점 = `runner_setups` `t2_box_breakout_fills_and_exits_by_avg` · conformance 7.19(52caad288) |
 | K3 퇴역 6 | time stop 삭제 · grid 2 삭제 · 3 이식(사람 STOP_RAISE 로) | 불변식 '무장된 add 가 계획 다리를 먼저 거둠' 은 호스트 단위 시험 공백 → **b0 에 넘김** |
+
+## 9. G4 측정 항목 (빌드·설치 뒤 데스크에서 수치로 판정 — 결과를 주인 트랙에 보냄)
+
+| # | 출처 | 무엇을 · 어떻게 | 판정 · 보낼 곳 |
+|---|---|---|---|
+| M1 | f1 45135c257(통합 023e2b505) 데스크 셋업 판정 F4 · 리드 지시 | 차트 오버레이·미니·`last_bar_scan`·`desk_pattern`·리포트 차트가 새 종목·새 날마다 시장 전체 불리 공시 피드를 **동기로** 읽음(KR DART 월 파티션 52일 창 · US SEC 64 버킷). 캐시 = `F4Feed`(종목, 날) 단위 — `rust/stock-host/src/surface_http/analysis/chart/setups.rs:1146`·`:1184` `f4_feed`. 측정 = 데스크 서버에서 차트 **첫 요청 시간·RSS 증가**를 KR·US 각 1종목, 그리고 같은 날 **두 번째 종목**(캐시가 종목 단위라 다시 읽는지) | 느리면 (root, market, 날짜) 시장 단위 캐시로 바꿈(정민님 '성능 우선' — 수치로 판정). 결과 → **f1** 이 고침. 골든 영향 없음(F4 셋업은 품질 미진술로 아직 발화 안 함) |
