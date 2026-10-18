@@ -42,6 +42,7 @@
 //!   and the last eight bodies are kept.
 
 pub mod account_toss;
+pub mod alert_mute;
 pub mod analysis;
 pub mod analysis_request;
 pub mod company_report;
