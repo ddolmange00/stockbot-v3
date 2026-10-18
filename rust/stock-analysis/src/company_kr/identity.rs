@@ -312,6 +312,18 @@ pub fn load(
             None
         }
     };
+    from_parts(request, filer, id, profile, notes)
+}
+
+/// The identity section of `request` from the reference identity `id`, the profile (when
+/// readable at the cutoff) and the notes on why it is not (module doc) — no I/O.
+pub fn from_parts(
+    request: &Request,
+    filer: &Filer,
+    id: Resolved,
+    profile: Option<Profile>,
+    mut notes: Vec<String>,
+) -> Identified {
     if id.used.is_empty() && profile.is_none() {
         return Identified {
             evidence: Evidence::unsupported(

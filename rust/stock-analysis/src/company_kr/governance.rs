@@ -388,11 +388,15 @@ fn history(
 
 /// One DS005 decision as the events lake holds it.
 #[derive(Clone, Debug)]
-struct Decision {
-    endpoint: String,
-    receipt: String,
-    revision: u32,
-    detail: Vec<Value>,
+pub struct Decision {
+    /// The DS005 endpoint (`tsstkAqDecsn` …).
+    pub endpoint: String,
+    /// The receipt (`rcept_no`).
+    pub receipt: String,
+    /// The event row's revision.
+    pub revision: u32,
+    /// The DART detail rows verbatim.
+    pub detail: Vec<Value>,
 }
 
 fn is_correction(title: &str) -> bool {
@@ -480,6 +484,33 @@ pub fn load(lakes: super::Lakes<'_>, request: &Request, filer: &Filer) -> Outcom
     let corp = &filer.corp_code;
     let end = kst_day(request);
     let start = end - WINDOW_DAYS;
+    let insiders = history(lakes, request, &format!("elestock_{corp}"), insider);
+    let holders = history(lakes, request, &format!("majorstock_{corp}"), holder);
+    let id = super::lake::instrument_id(lakes.canonical, &filer.code, request.cutoff_ns);
+    let found = match id {
+        Ok(Some(id)) => decisions(lakes.canonical, &id, request, start, end)
+            .map_err(|_| "events dart_ds005 읽기 실패(LakeReadError)".to_string()),
+        Ok(None) => Err(format!(
+            "KR 심볼 마스터에 {} 시점의 {} 없음 — events dart_ds005 를 연결할 수 없음",
+            request.pit_cutoff, filer.code
+        )),
+        Err(_) => Err("KR 심볼 마스터를 읽지 못함".to_string()),
+    };
+    from_parts(request, filer, insiders, holders, found)
+}
+
+/// `governance` of `request` from the filer's insider and 5 % rows read by the cutoff (or why
+/// none were read) and its DS005 decisions of the window (or why none) — no I/O.
+pub fn from_parts(
+    request: &Request,
+    filer: &Filer,
+    insiders: std::result::Result<Vec<Row>, String>,
+    holders: std::result::Result<Vec<Row>, String>,
+    found: std::result::Result<Vec<Decision>, String>,
+) -> Outcome {
+    let corp = &filer.corp_code;
+    let end = kst_day(request);
+    let start = end - WINDOW_DAYS;
     let (start_text, end_text) = (
         date_label(start).replace('-', ""),
         date_label(end).replace('-', ""),
@@ -488,7 +519,7 @@ pub fn load(lakes: super::Lakes<'_>, request: &Request, filer: &Filer) -> Outcom
     let mut blank: Vec<(&str, String)> = Vec::new();
     let mut failed_axes = 0_usize;
 
-    let insiders = match history(lakes, request, &format!("elestock_{corp}"), insider) {
+    let insiders = match insiders {
         Ok(rows) => {
             sources.push("elestock");
             if rows.is_empty() {
@@ -505,7 +536,7 @@ pub fn load(lakes: super::Lakes<'_>, request: &Request, filer: &Filer) -> Outcom
             Vec::new()
         }
     };
-    let holders = match history(lakes, request, &format!("majorstock_{corp}"), holder) {
+    let holders = match holders {
         Ok(rows) => {
             sources.push("majorstock");
             if rows.is_empty() {
@@ -521,16 +552,6 @@ pub fn load(lakes: super::Lakes<'_>, request: &Request, filer: &Filer) -> Outcom
             blank.push(("major_holders", why));
             Vec::new()
         }
-    };
-    let id = super::lake::instrument_id(lakes.canonical, &filer.code, request.cutoff_ns);
-    let found = match id {
-        Ok(Some(id)) => decisions(lakes.canonical, &id, request, start, end)
-            .map_err(|_| "events dart_ds005 읽기 실패(LakeReadError)".to_string()),
-        Ok(None) => Err(format!(
-            "KR 심볼 마스터에 {} 시점의 {} 없음 — events dart_ds005 를 연결할 수 없음",
-            request.pit_cutoff, filer.code
-        )),
-        Err(_) => Err("KR 심볼 마스터를 읽지 못함".to_string()),
     };
     let (mut treasury_rows, mut dilution_rows) = (Vec::new(), Vec::new());
     match &found {

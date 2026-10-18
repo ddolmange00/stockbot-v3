@@ -390,7 +390,12 @@ pub fn interest(lakes: super::Lakes<'_>, request: &Request) -> Outcome {
     }
     let days = ledger_days(lakes.state, &request.symbol, request)
         .map_err(|_| Fail::Broken("LedgerReadError".to_string()))?;
-    let Some((ratio, rel, cover, surge, qty, data_day)) = signal(&days) else {
+    interest_from(request, &days)
+}
+
+/// `short_interest` of `request` from its ledger series `days` (ascending) — no I/O.
+pub fn interest_from(request: &Request, days: &[BalanceDay]) -> Outcome {
+    let Some((ratio, rel, cover, surge, qty, data_day)) = signal(days) else {
         return Err(Fail::Empty(
             "KRX 공매도 잔고 조회 결과 유효 데이터 없음".to_string(),
         ));

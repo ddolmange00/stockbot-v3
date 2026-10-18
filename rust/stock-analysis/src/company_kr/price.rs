@@ -277,6 +277,12 @@ fn failed(fail: &Fail) -> PriceSections {
     }
 }
 
+//// The lake's regular-minute reader the sections ask: `minute(lane, day, bounds)` → the latest
+/// completed print of the lane's regular session `bounds` of `day` and its instant
+/// ([`last_minute_in`] in [`load`]; a test gives its own).
+pub type MinuteRead<'a> =
+    dyn FnMut(&Request, i32, (i64, i64)) -> crate::error::Result<Option<(f64, i64)>> + 'a;
+
 /// The completed bars and price of one lane at the cutoff.
 struct Lane {
     raw_id: String,
@@ -288,22 +294,16 @@ struct Lane {
 }
 
 fn lane(
-    lakes: super::Lakes<'_>,
     request: &Request,
     calendar: &mut super::calendar::KrCalendar,
     raw: &[DayBar],
+    minute: &mut MinuteRead<'_>,
 ) -> Lane {
     let (gap_count, coverage) = integrity(calendar, raw);
     let (raw_id, raw_text) = series_in(&KR_VENUE, request, KR_VENUE.session_raw, gap_count, raw);
     let completed = complete_in(&KR_VENUE, request, calendar, raw, &raw_id, gap_count);
     let mut minute_failed = false;
-    let mut minute = |day: i32, bounds: (i64, i64)| match last_minute_in(
-        lakes.canonical,
-        super::MARKET,
-        request,
-        day,
-        bounds,
-    ) {
+    let mut read = |day: i32, bounds: (i64, i64)| match minute(request, day, bounds) {
         Ok(found) => found,
         Err(_) => {
             minute_failed = true;
@@ -316,7 +316,7 @@ fn lane(
         calendar,
         &completed.bars,
         completed.completed_at_ns,
-        &mut minute,
+        &mut read,
     );
     Lane {
         raw_id,
@@ -328,7 +328,80 @@ fn lane(
     }
 }
 
-/// The price sections of `request` (module doc).
+/// The representative class share of a common share (`_preferred_rows`): the share named
+/// `<common name>우` first, else the lowest code; its name, the count of the common's class shares
+/// and its bars.
+#[derive(Clone, Debug)]
+pub struct PreferredLane<'a> {
+    /// The class share's code.
+    pub code: String,
+    /// Its name (the code when the reference has none).
+    pub name: String,
+    /// The common share's class shares.
+    pub count: usize,
+    /// Its D1 view bars.
+    pub bars: &'a [DayBar],
+}
+
+/// The representative class share of `request`'s common share in the batch (module doc); `Err` =
+/// why there is none.
+pub fn preferred_lane<'a>(
+    batch: &'a Batch,
+    request: &Request,
+    common_name: Option<&str>,
+) -> std::result::Result<PreferredLane<'a>, String> {
+    let links = batch
+        .links
+        .as_ref()
+        .map_err(|why| format!("우선주 괴리: KRX 상장 이력 없음 — {why}"))?;
+    let mut codes = links.preferreds_of(&request.symbol);
+    if codes.is_empty() {
+        return Err("우선주 괴리: 이 종목의 우선주가 KRX 상장 이력에 없음".to_string());
+    }
+    let name_of = |code: &str| {
+        super::identity::resolve(batch.reference_rows(code), code, request.cutoff_ns).name
+    };
+    let plain = common_name.map(|n| format!("{n}우"));
+    codes.sort_by_key(|code| (name_of(code) != plain, code.clone()));
+    let target = codes[0].clone();
+    let book = batch
+        .book
+        .as_ref()
+        .map_err(|_| "우선주 괴리: lake D1 보기 없음".to_string())?;
+    let bars = match book.lanes.get(&target) {
+        Some(Ok(bars)) if !bars.is_empty() => bars.as_slice(),
+        _ => return Err(format!("우선주 괴리: lake D1 에 {target} 일봉 없음")),
+    };
+    Ok(PreferredLane {
+        name: name_of(&target).unwrap_or_else(|| target.clone()),
+        code: target,
+        count: codes.len(),
+        bars,
+    })
+}
+
+/// What the three sections read besides the document's own bars ([`sections`]).
+#[derive(Clone, Debug)]
+pub struct Inputs<'a> {
+    /// Bars the chart contract would refuse, left out of the lane.
+    pub dropped: Option<usize>,
+    /// The batch's calendar (the lane's own days are added here).
+    pub calendar: &'a super::calendar::KrCalendar,
+    /// The `kr_status` share block, or why there is none.
+    pub shares: std::result::Result<ShareBlock, String>,
+    /// The board's benchmark closes by session (empty = no board, no beta).
+    pub bench: BTreeMap<i32, f64>,
+    /// Its label (`KOSPI` · `KOSDAQ`).
+    pub bench_label: &'a str,
+    /// The identity section (cap, sector code).
+    pub identity: &'a Identified,
+    /// The rank population.
+    pub peers: &'a Peers,
+    /// The representative class share, or why there is none.
+    pub preferred: std::result::Result<PreferredLane<'a>, String>,
+}
+
+/// The price sections of `request` (module doc) from the batch.
 pub fn load(
     lakes: super::Lakes<'_>,
     request: &Request,
@@ -354,8 +427,38 @@ pub fn load(
             )));
         }
     };
-    let mut calendar = batch.calendar.with_own(raw.iter().map(|b| b.day));
-    let main = lane(lakes, request, &mut calendar, raw);
+    // The board's benchmark (module doc).
+    let (bench, bench_label) = match identity.resolved.board.as_deref() {
+        Some("KOSPI") => (book.closes(KOSPI), "KOSPI"),
+        Some("KOSDAQ") => (batch.kosdaq.clone(), "KOSDAQ"),
+        _ => (BTreeMap::new(), ""),
+    };
+    let inputs = Inputs {
+        dropped: book.dropped.get(&request.symbol).copied(),
+        calendar: &batch.calendar,
+        shares: share_block(lakes, request),
+        bench,
+        bench_label,
+        identity,
+        peers: &batch.peers,
+        preferred: preferred_lane(batch, request, identity.resolved.name.as_deref()),
+    };
+    let mut minute = |lane: &Request, day: i32, bounds: (i64, i64)| {
+        last_minute_in(lakes.canonical, super::MARKET, lane, day, bounds)
+    };
+    sections(request, raw, inputs, &mut minute)
+}
+
+/// The price sections of `request` from its view bars `raw` (oldest first, not empty), the
+/// `inputs` and the lake's minute reader `minute` (module doc) — no I/O of its own.
+pub fn sections(
+    request: &Request,
+    raw: &[DayBar],
+    inputs: Inputs<'_>,
+    minute: &mut MinuteRead<'_>,
+) -> PriceSections {
+    let mut calendar = inputs.calendar.with_own(raw.iter().map(|b| b.day));
+    let main = lane(request, &mut calendar, raw, minute);
     let Some(quote) = main.quote.clone() else {
         return failed(&Fail::Unavailable(format!(
             "기준 시각의 가격 없음 — 완료 일봉도 lake 분봉도 없음({})",
@@ -363,7 +466,6 @@ pub fn load(
         )));
     };
     let completed = &main.completed;
-    let shares = share_block(lakes, request);
     let local = local_minute(request.cutoff_ns, Seoul);
     let today = super::kst_day(request);
     let trading_today = crate::time::date_of(today).is_some_and(|d| calendar.trading(d));
@@ -388,7 +490,7 @@ pub fn load(
     members.push(completed.basis_revision.clone());
     members.push(quote_revision);
     let mut notes: Vec<String> = vec![BASIS_NOTE.to_string()];
-    match &shares {
+    match &inputs.shares {
         Ok(block) => {
             members.push(revision(
                 "kr_status_",
@@ -414,7 +516,7 @@ pub fn load(
     let manifest = revision("kr_market_", &members.join("|"));
     notes.extend(completed.blank_reason.clone());
     notes.extend(quote.stale.clone());
-    if let Some(n) = book.dropped.get(&request.symbol) {
+    if let Some(n) = inputs.dropped {
         notes.push(format!(
             "계약에 맞지 않는 일봉 {n}개 제외(비유한·불가능한 고저)"
         ));
@@ -432,7 +534,7 @@ pub fn load(
         main.coverage,
         Some(notes.join(" · ")),
     );
-    let block = shares.clone().unwrap_or_default();
+    let block = inputs.shares.clone().unwrap_or_default();
     let mut snap = PyDict::new();
     snap.set("price", quote.price);
     snap.set("price_as_of", request.pit_cutoff.as_str());
@@ -466,22 +568,16 @@ pub fn load(
     if let Some(bar) = completed.bars.last() {
         snap.set("completed_close", bar.ohlcv.close);
     }
-    // The board's benchmark (module doc).
-    let (bench, label) = match identity.resolved.board.as_deref() {
-        Some("KOSPI") => (book.closes(KOSPI), "KOSPI"),
-        Some("KOSDAQ") => (batch.kosdaq.clone(), "KOSDAQ"),
-        _ => (BTreeMap::new(), ""),
-    };
-    let technicals = technicals_in(&KR_VENUE, completed, &bench, label, quote.price, request);
-    let (derived_evidence, derived_metrics) = derived(
-        lakes,
-        request,
-        batch,
-        identity,
-        &batch.calendar,
+    let technicals = technicals_in(
+        &KR_VENUE,
         completed,
+        &inputs.bench,
+        inputs.bench_label,
         quote.price,
+        request,
     );
+    let (derived_evidence, derived_metrics) =
+        derived(request, &inputs, completed, quote.price, minute);
     let mut stored = Vec::new();
     if let Some((_, text)) = &completed.series {
         stored.push(text.clone());
@@ -501,84 +597,51 @@ pub fn load(
 
 /// `_preferred_block`: the spread against the representative class share's own lake price.
 fn preferred(
-    lakes: super::Lakes<'_>,
     request: &Request,
-    batch: &Batch,
-    calendar: &super::calendar::KrCalendar,
-    common_name: Option<&str>,
+    inputs: &Inputs<'_>,
     price: f64,
+    minute: &mut MinuteRead<'_>,
 ) -> std::result::Result<PyValue, String> {
-    let links = batch
-        .links
-        .as_ref()
-        .map_err(|why| format!("우선주 괴리: KRX 상장 이력 없음 — {why}"))?;
-    let mut codes = links.preferreds_of(&request.symbol);
-    if codes.is_empty() {
-        return Err("우선주 괴리: 이 종목의 우선주가 KRX 상장 이력에 없음".to_string());
-    }
-    let name_of = |code: &str| {
-        super::identity::resolve(batch.reference_rows(code), code, request.cutoff_ns).name
-    };
-    // The representative: `<name>우` first, else the lowest code (`_preferred_rows`).
-    let plain = common_name.map(|n| format!("{n}우"));
-    codes.sort_by_key(|code| (name_of(code) != plain, code.clone()));
-    let target = codes[0].clone();
-    let book = batch
-        .book
-        .as_ref()
-        .map_err(|_| "우선주 괴리: lake D1 보기 없음".to_string())?;
-    let bars = match book.lanes.get(&target) {
-        Some(Ok(bars)) if !bars.is_empty() => bars,
-        _ => return Err(format!("우선주 괴리: lake D1 에 {target} 일봉 없음")),
-    };
-    let preferred_request = Request::new(&target, request.cutoff_ns);
-    let mut own = calendar.with_own(bars.iter().map(|b| b.day));
-    let other = lane(lakes, &preferred_request, &mut own, bars);
+    let lane_of = inputs.preferred.as_ref().map_err(String::clone)?;
+    let preferred_request = Request::new(&lane_of.code, request.cutoff_ns);
+    let mut own = inputs.calendar.with_own(lane_of.bars.iter().map(|b| b.day));
+    let other = lane(&preferred_request, &mut own, lane_of.bars, minute);
     let Some(quote) = other.quote else {
-        return Err(format!("우선주 괴리: {target} 의 기준 시각 가격 없음"));
+        return Err(format!(
+            "우선주 괴리: {} 의 기준 시각 가격 없음",
+            lane_of.code
+        ));
     };
     let mut d = PyDict::new();
     d.set("common_symbol", request.symbol.as_str());
     d.set("common_price", price);
-    d.set("preferred_symbol", target.as_str());
-    d.set(
-        "preferred_name",
-        name_of(&target).unwrap_or_else(|| target.clone()),
-    );
+    d.set("preferred_symbol", lane_of.code.as_str());
+    d.set("preferred_name", lane_of.name.as_str());
     d.set("preferred_price", quote.price);
     d.set(
         "preferred_price_as_of",
         isoformat_utc(quote.at_ns.min(request.cutoff_ns)),
     );
     d.set("discount_pct", (price - quote.price) / price * 100.0);
-    d.set("candidate_count", codes.len() as i64);
+    d.set("candidate_count", lane_of.count as i64);
     d.set("source", "lake_bars(d1+m1_regular)+krx_listing_history");
     Ok(PyValue::Dict(d))
 }
 
 /// `derived_metrics_loader` (KRP:1810-1876) over the lake (module doc).
-#[allow(clippy::too_many_arguments)]
 fn derived(
-    lakes: super::Lakes<'_>,
     request: &Request,
-    batch: &Batch,
-    identity: &Identified,
-    calendar: &super::calendar::KrCalendar,
+    inputs: &Inputs<'_>,
     completed: &Completed,
     price: f64,
+    minute: &mut MinuteRead<'_>,
 ) -> (Evidence, Option<PyValue>) {
     let (Some((id, _)), false) = (completed.series.as_ref(), completed.bars.is_empty()) else {
         return (Evidence::unsupported("derived_metrics", NO_DERIVED), None);
     };
+    let identity = inputs.identity;
     let mut reasons: Vec<(&str, String)> = Vec::new();
-    let preferred = match preferred(
-        lakes,
-        request,
-        batch,
-        calendar,
-        identity.resolved.name.as_deref(),
-        price,
-    ) {
+    let preferred = match preferred(request, inputs, price, minute) {
         Ok(block) => Some(block),
         Err(why) => {
             reasons.push(("preferred_spread", why));
@@ -599,7 +662,7 @@ fn derived(
                     .map_or(PyValue::Null, PyValue::from),
             );
             match rank(
-                &batch.peers,
+                inputs.peers,
                 &request.symbol,
                 identity.resolved.sector_code.as_deref(),
             ) {

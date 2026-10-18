@@ -48,18 +48,29 @@ fn source_of(selected: &[&PeriodRow]) -> String {
     format!("lake_fundamental_periods({})", ids.join("+"))
 }
 
-/// The section of `request` (module doc).
-pub fn load(request: &Request, batch: &Batch, filer: &Filer) -> Fundamentals {
-    let failed = |fail: Fail| Fundamentals {
+fn failed(fail: Fail) -> Fundamentals {
+    Fundamentals {
         evidence: fail.evidence("fundamentals", "lake_fundamental_periods(opendart)"),
         periods: Vec::new(),
         piotroski: None,
         piotroski_blank: Some(piotroski::BLANK_NEEDS_TWO_ANNUAL.to_string()),
-    };
-    let rows: Vec<PeriodRow> = match &batch.periods {
-        Ok(by) => by.get(&filer.code).cloned().unwrap_or_default(),
-        Err(fail) => return failed(fail.clone()),
-    };
+    }
+}
+
+/// The section of `request` (module doc) from the batch.
+pub fn load(request: &Request, batch: &Batch, filer: &Filer) -> Fundamentals {
+    match &batch.periods {
+        Ok(by) => from_rows(
+            request,
+            filer,
+            by.get(&filer.code).map(Vec::as_slice).unwrap_or(&[]),
+        ),
+        Err(fail) => failed(fail.clone()),
+    }
+}
+
+/// The section of `request` from the filer's period rows `rows` (module doc) — no I/O.
+pub fn from_rows(request: &Request, filer: &Filer, rows: &[PeriodRow]) -> Fundamentals {
     let refs: Vec<&PeriodRow> = rows.iter().collect();
     let day = kst_day(request);
     let selected = select_periods_limited(&refs, day - 1, ANNUAL, QUARTERLY);
