@@ -367,6 +367,8 @@ pub const AT_LOT_ACTION: &str = "LOT_ACTION_APPLIED";
 pub const AT_FILING_LISTED: &str = "FILING_LISTED";
 /// The collector's bid instant the near-stop state was judged on (`ui.sell_slot.v1` `bid`).
 pub const AT_BID_OBSERVED: &str = "BID_OBSERVED";
+/// The feed's read instant — the bid's own instant did not read (G2-T3 L8).
+pub const AT_FEED_READ: &str = "FEED_READ";
 /// SEC's acceptance (its first sighting when SEC stated none).
 pub const AT_FILING_ACCEPTED: &str = "FILING_ACCEPTED";
 /// The start of the day before the scheduled date (market-local).
@@ -853,7 +855,20 @@ fn runner_rows(
         if at < since {
             continue;
         }
-        let item: Value = serde_json::from_str(&item_json).unwrap_or(Value::Null);
+        // A record that does not read is a defect (G2-T3 L8) — the row still stands on its id.
+        let item: Value = match serde_json::from_str(&item_json) {
+            Ok(item) => item,
+            Err(error) => {
+                out.defects.push(read::Defect {
+                    table: "tape_links",
+                    key: item_id.clone(),
+                    reason: format!(
+                        "결정 기록 JSON 을 읽지 못함 — 손절선 가격 등 기록의 수는 빠짐: {error}"
+                    ),
+                });
+                Value::Null
+            }
+        };
         let level = numeric_label(&item, "pm_level");
         let (kind, text) = match cause {
             "PM_TP1_GUARD_SET" => (
@@ -1304,14 +1319,16 @@ fn junk_counts(detail: &str) -> (BTreeMap<String, i64>, Vec<(String, i64)>) {
 /// the unjudged share, the causes in words and the sentence; `None` = none in the window.
 pub(crate) fn junk_health_value(note: Option<&Observation>) -> Option<Value> {
     let note = note?;
+    // A census without its state code is no warning and no OK (G2-T3 L8): `UNSTATED`.
     let state = note.code.clone().unwrap_or_else(|| "UNSTATED".to_string());
+    let unstated = state == "UNSTATED";
     let (counts, causes) = junk_counts(note.detail.as_deref().unwrap_or_default());
     let n = |key: &str| counts.get(key).copied();
     let causes: Vec<Value> = causes
         .iter()
         .map(|(code, count)| json!({"code": code, "words": super::lists::junk_words(code), "count": count}))
         .collect();
-    let warning = state != "OK";
+    let warning = !unstated && state != "OK";
     let share = n("unjudged_ppm").map(|ppm| format!("{:.1}%", ppm as f64 / 10_000.0));
     let mut sentence = format!(
         "잡주 거르개 판정 {} — {}종목 중 걸림 {} · 통과 {} · 일부 규칙만 판정하고 통과 {} · 판정 못 함 {}{}",
@@ -1326,7 +1343,11 @@ pub(crate) fn junk_health_value(note: Option<&Observation>) -> Option<Value> {
             .as_ref()
             .map_or_else(String::new, |s| format!("({s})")),
     );
-    if warning {
+    if unstated {
+        sentence = format!(
+            "러너의 거르개 판정 건강 기록에 상태 코드가 없음 — 경고인지 정상인지 말하지 못함. {sentence}"
+        );
+    } else if warning {
         sentence = format!(
             "판정의 절반 넘게 규칙을 판정하지 못함 — {} · 새 발견이 거르개를 판정 없이 지나감. {sentence}",
             super::lists::junk_words(&state)
@@ -1367,6 +1388,11 @@ fn junk_health_line(note: &Option<Observation>) -> Value {
                 "잡주 판정 실행 기록 없음 — 러너가 이 기간에 판정을 세지 않았거나 판정 기록 이전 판 러너"
                     .into(),
             ),
+        ),
+        Some(value) if value["state"] == "UNSTATED" => source_line(
+            "junk_filter",
+            "UNSTATED",
+            value["sentence"].as_str().map(str::to_string),
         ),
         Some(value) if value["warning"] == true => source_line(
             "junk_filter",
@@ -2533,7 +2559,11 @@ fn near_stop_rows(
                 symbol: symbol.clone(),
                 account_id: Some(account.clone()),
                 at_ns: at,
-                at_basis: AT_BID_OBSERVED,
+                at_basis: if observed_ns.is_some() {
+                    AT_BID_OBSERVED
+                } else {
+                    AT_FEED_READ
+                },
                 observed_ns: Some(now_ns),
                 text,
                 cause: None,
@@ -2542,8 +2572,15 @@ fn near_stop_rows(
                 link: Link::Position(position.clone()),
                 strategy: None,
                 detail: Some(format!(
-                    "매수 1호가 {} · {age}초 전{}",
-                    observed.as_deref().unwrap_or("시각 없음"),
+                    "매수 1호가 {}{}",
+                    match (&observed, observed_ns) {
+                        (Some(at), Some(_)) => format!("{at} · {age}초 전"),
+                        (Some(at), None) =>
+                            format!("시각 {at} 을 읽지 못함 — 알림 시각은 알림 센터가 읽은 때"),
+                        (None, _) => {
+                            "시각 없음 — 알림 시각은 알림 센터가 읽은 때".to_string()
+                        }
+                    },
                     if estimate {
                         " · 추정(러너는 자기 호가 · 자기 시각으로 다시 견줌)"
                     } else {
@@ -3444,6 +3481,17 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(junk_health_line(&None)["status"], "MISSING");
+        // G2-T3 L8: a census without its state code is neither WARN nor OK.
+        let mut unstated = note("OK", "judged=1");
+        unstated.code = None;
+        assert_eq!(
+            junk_health_line(&Some(unstated.clone()))["status"],
+            "UNSTATED"
+        );
+        assert_eq!(
+            junk_health_value(Some(&unstated)).unwrap()["warning"],
+            false
+        );
         let notes = vec![ok, note("JUNK_RUN_NOT_READ", "judged=1")];
         // The newest of the market by session, then instant; another kind or market is not one.
         assert!(newest_junk_health(&notes, "US").is_none());
