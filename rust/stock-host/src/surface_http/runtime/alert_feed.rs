@@ -1446,6 +1446,145 @@ fn filing_rows(
     (rows, line)
 }
 
+/// One filing a rule of this feed reads ([`newest_filings`]): when it became knowable, its title
+/// (KR the DART report name, US the form and its items) and its receipt / accession.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Filed {
+    /// KR: the first collection that listed it; US: SEC's acceptance (or its first sighting).
+    pub(crate) at_ns: i64,
+    /// The words of the list row.
+    pub(crate) title: String,
+    /// The receipt number / accession.
+    pub(crate) id: String,
+}
+
+/// The newest filing of each of `symbols` in `market` knowable from `since` through `now`, read
+/// by the same lists and the same rules as ④ (KR `title_kept` without corrections, US `sec_kept`
+/// or adverse — `kr_filings`, `us_ciks`, `us_bucket`, their 60 s reuse): `Ok(None)` = none in the
+/// window, the inner `Err` = why that symbol's filings are not read (a US ticker the filer list
+/// does not map, its bucket unreadable). The outer `Err` = the list as a whole is not read (a
+/// `blank::*` reason) — the lists model's `latest_news` cells (`super::lists`).
+pub(crate) fn newest_filings(
+    root: &Path,
+    market: &str,
+    symbols: &BTreeSet<String>,
+    since: i64,
+    now: i64,
+) -> Result<BTreeMap<String, Result<Option<Filed>, String>>, Value> {
+    let analysis = root.join("data").join(stock_analysis::ANALYSIS_LAKE);
+    let mut out: BTreeMap<String, Result<Option<Filed>, String>> =
+        symbols.iter().map(|s| (s.clone(), Ok(None))).collect();
+    if market == "KR" {
+        match kr_filings(&analysis, since, now) {
+            Err(why) => {
+                return Err(blank::error(
+                    format!("DART 공시 목록을 읽지 못함 — {why}"),
+                    "lake dart_filings",
+                    &why,
+                    None,
+                ));
+            }
+            Ok(None) => {
+                return Err(blank::not_ready(
+                    "DART 공시 목록이 최근 기간에 수집되지 않음 — 없는 공시가 아님",
+                    None,
+                    None,
+                    "",
+                ));
+            }
+            Ok(Some(list)) => {
+                for f in list.iter().filter(|f| f.available_at_ns >= since) {
+                    if let Some(Ok(slot)) = out.get_mut(&f.symbol)
+                        && slot
+                            .as_ref()
+                            .is_none_or(|held| held.at_ns < f.available_at_ns)
+                    {
+                        *slot = Some(Filed {
+                            at_ns: f.available_at_ns,
+                            title: f.title.clone(),
+                            id: f.receipt.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        return Ok(out);
+    }
+    let ciks = match us_ciks(&analysis, now) {
+        Err(why) => {
+            return Err(blank::error(
+                format!("SEC 제출자 목록을 읽지 못함 — {why}"),
+                "lake sec_filers",
+                &why,
+                None,
+            ));
+        }
+        Ok(None) => {
+            return Err(blank::not_ready(
+                "SEC 제출자 목록이 수집되지 않음 — 없는 공시가 아님",
+                None,
+                None,
+                "",
+            ));
+        }
+        Ok(Some(ciks)) => ciks,
+    };
+    let mut wanted: BTreeMap<u32, Vec<(i64, String)>> = BTreeMap::new();
+    for symbol in symbols {
+        // KIS spells a class share `BRK/B`, SEC `BRK-B` (④'s own lookup).
+        match ciks
+            .get(symbol)
+            .or_else(|| ciks.get(&symbol.replace('/', "-")))
+            .copied()
+        {
+            Some(cik) => wanted
+                .entry(stock_analysis::sec_filings::bucket_of(cik))
+                .or_default()
+                .push((cik, symbol.clone())),
+            None => {
+                out.insert(
+                    symbol.clone(),
+                    Err(format!(
+                        "SEC 제출자 목록에 {symbol} 없음 — 이 종목의 공시는 읽지 못함"
+                    )),
+                );
+            }
+        }
+    }
+    for (bucket, members) in wanted {
+        match us_bucket(&analysis, bucket, since, now) {
+            Err(why) => {
+                for (_, symbol) in &members {
+                    out.insert(
+                        symbol.clone(),
+                        Err(format!("SEC 공시 묶음 {bucket:02} 을 읽지 못함 — {why}")),
+                    );
+                }
+            }
+            Ok(None) => {}
+            Ok(Some(list)) => {
+                for f in list.iter().filter(|f| f.knowable_at_ns >= since) {
+                    for (cik, symbol) in &members {
+                        if f.cik == *cik
+                            && let Some(Ok(slot)) = out.get_mut(symbol)
+                            && slot
+                                .as_ref()
+                                .is_none_or(|held| held.at_ns < f.knowable_at_ns)
+                        {
+                            *slot = Some(Filed {
+                                at_ns: f.knowable_at_ns,
+                                title: f.text.clone(),
+                                id: f.accession.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 // ── earnings D-1 ─────────────────────────────────────────────────────────────
 
 /// ② `EARNINGS_D1` from the holding-events read's earnings axis (KR `basis = pattern` rows whose

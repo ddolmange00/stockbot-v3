@@ -31,7 +31,8 @@ use stock_position::PositionState;
 use stock_runtime::tape::StepItem;
 use stock_strategy::lifecycle::CandidateRecordWire;
 use stock_strategy::runner_facts::{
-    RunnerConfluenceDoc, RunnerSectorRsDoc, RunnerSessionFloorDoc, RunnerZoneDoc,
+    RunnerCandidateListDoc, RunnerCandidateListEventDoc, RunnerConfluenceDoc, RunnerSectorRsDoc,
+    RunnerSessionFloorDoc, RunnerZoneDoc,
 };
 
 use crate::composition::valuation::MarkDoc;
@@ -835,6 +836,9 @@ pub struct RuntimeFacts {
     pub no_trades: Vec<NoTrade>,
     /// Every `position_state` row whose phase is not CLOSED.
     pub positions: Vec<Position>,
+    /// The runner's watch and candidate lists as last published (generation 28,
+    /// [`candidate_list_rows`]): both markets, every row that validates.
+    pub lists: Vec<RunnerCandidateListDoc>,
     /// Closed positions per account.
     pub closed_positions: BTreeMap<String, i64>,
     pub lots: Vec<Lot>,
@@ -1096,6 +1100,87 @@ pub fn position_ids_for(conn: &Connection, instrument_id: &str) -> Sql<Vec<(Stri
     let mut stmt = conn.prepare("SELECT position_id, account_id FROM position_state WHERE instrument_id = ?1 ORDER BY updated_at_ns DESC, position_id")?;
     let rows = stmt.query_map([instrument_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
     rows.collect()
+}
+
+/// The runner's watch and candidate lists (generation 28, `runner_candidate_lists`,
+/// `plan/impl/FLOW-1018.md` §1-3) of `market` (`None` = both), in candidate order: each
+/// `list_json` read as its owner's document ([`RunnerCandidateListDoc`]) and validated by it — a
+/// row that does not parse or validate is a [`Defect`], never a dropped fact.
+pub fn candidate_list_rows(
+    conn: &Connection,
+    market: Option<&str>,
+    defects: &mut Vec<Defect>,
+) -> Sql<Vec<RunnerCandidateListDoc>> {
+    let mut stmt = conn.prepare(
+        "SELECT candidate_id, list_json FROM runner_candidate_lists \
+         WHERE ?1 IS NULL OR market = ?1 ORDER BY candidate_id",
+    )?;
+    let rows = stmt.query_map([market], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (candidate_id, json) = row?;
+        let doc = serde_json::from_str::<RunnerCandidateListDoc>(&json)
+            .map_err(|error| format!("runner_candidate_lists.v1 로 읽을 수 없음 — {error}"))
+            .and_then(|doc| {
+                doc.validate()
+                    .map(|()| doc)
+                    .map_err(|rule| format!("목록 행이 문서 규칙을 어김 — {rule}"))
+            });
+        match doc {
+            Ok(doc) => out.push(doc),
+            Err(reason) => defects.push(Defect {
+                table: "runner_candidate_lists",
+                key: candidate_id,
+                reason,
+            }),
+        }
+    }
+    Ok(out)
+}
+
+/// The moves on and off the runner's lists (generation 28, `runner_candidate_list_events`) of
+/// `market` at or after `since_ns`, newest first (then by candidate): each `event_json` read as
+/// [`RunnerCandidateListEventDoc`] and validated — a row that does not is a [`Defect`].
+pub fn candidate_list_events(
+    conn: &Connection,
+    market: &str,
+    since_ns: i64,
+    defects: &mut Vec<Defect>,
+) -> Sql<Vec<RunnerCandidateListEventDoc>> {
+    let mut stmt = conn.prepare(
+        "SELECT candidate_id, at_ns, kind, event_json FROM runner_candidate_list_events \
+         WHERE market = ?1 AND at_ns >= ?2 ORDER BY at_ns DESC, candidate_id, kind",
+    )?;
+    let rows = stmt.query_map(params![market, since_ns], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (candidate_id, at_ns, kind, json) = row?;
+        let doc = serde_json::from_str::<RunnerCandidateListEventDoc>(&json)
+            .map_err(|error| format!("runner_candidate_list_event.v1 로 읽을 수 없음 — {error}"))
+            .and_then(|doc| {
+                doc.validate()
+                    .map(|()| doc)
+                    .map_err(|rule| format!("목록 이동 행이 문서 규칙을 어김 — {rule}"))
+            });
+        match doc {
+            Ok(doc) => out.push(doc),
+            Err(reason) => defects.push(Defect {
+                table: "runner_candidate_list_events",
+                key: format!("{candidate_id}@{at_ns}#{kind}"),
+                reason,
+            }),
+        }
+    }
+    Ok(out)
 }
 
 fn no_trade_from(
@@ -1790,6 +1875,7 @@ pub fn runtime_facts(conn: &Connection, now_ns: i64) -> Sql<RuntimeFacts> {
         }
     }
     facts.lease = lease(&tx, RUNTIME_DB)?;
+    facts.lists = candidate_list_rows(&tx, None, &mut defects)?;
     facts.display = display_facts(&tx, &mut defects)?;
     facts.runner = runner_sections(&tx, &mut defects)?;
     facts.heartbeat = heartbeat(&tx)?;
