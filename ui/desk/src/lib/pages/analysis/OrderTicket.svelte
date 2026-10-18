@@ -1,8 +1,10 @@
 <script lang="ts">
   /**
-   * 주문 창(STAGE-BOUNDARIES §9-6 · P-15 · DESK-1018 §3.1, 정민님 D6 B · D7 가 · D8 가) — 종목분석 위에 떠 있는 창. PC 는 머리를 잡고
-   * 옮기면 그 자리를 기억하고, 접으면 "주문 · 종목 · 미체결 n" 알약으로 줄어든다. 폰(≤ 760px)은 아래 시트(85vh, 손잡이를 위로 끌면
-   * 전체 · 아래로 끌면 접힘).
+   * 주문 창(STAGE-BOUNDARIES §9-6 · P-15 · DESK-1018 §3.1, 정민님 D6 B · D7 가 · D8 가) — 종목분석 위에 떠 있는 주문 상자(정민님
+   * 10-19 변경 5: 주문을 여는 곳은 이 상자 하나 — 머리 · 차트 도구줄 · 오른쪽 열에 주문 단추 없음). 접힘 = 화면 오른쪽 아래에 붙은 작은
+   * 상자(손잡이 ⋮⋮ · 주문 · 종목 · 실시간 최우선 호가 · 고른 계좌의 보유 수량 · 펼침 표시), 누르면 그 자리에서 주문 창으로 펼쳐지고 접으면
+   * 다시 상자로. PC 는 손잡이를 끌어 어디로든 옮기고(화면 안으로 묶음) 자리와 펼침을 이 브라우저에 기억한다. 폰(≤ 760px)은 접힘 =
+   * 탭 바 위 작은 상자, 펼침 = 아래 시트(85vh, 손잡이를 위로 끌면 전체 · 아래로 끌면 접힘).
    *
    * - 지정가만(T2.6, 정민님 2026-10-18 결정 8): 시장가 단추 · 최대 체결가(`market_ceiling`) 칸은 없다. 기본 가격 = 바로 체결되는 쪽의
    *   실시간 최우선 호가(매수 = 매도 1호가, 매도 = 매수 1호가 — 사람이 고치기 전까지 한 번 채움), [−틱][+틱] · ↑↓(칸에 초점이 있을 때)
@@ -38,6 +40,7 @@
   import CommandReceipt from '../../shell/CommandReceipt.svelte';
   import { CommandSend } from '../../shell/commandSend.svelte';
   import SlideConfirm from '../../shell/SlideConfirm.svelte';
+  import { tip } from '../../shell/tooltip.svelte';
   import ContractGap from '../../widgets/state/ContractGap.svelte';
   import { liveAccountsPath, parseLiveAccountsModel, type LiveAccountsEnvelope } from '../auto/live';
   import { accountPath } from '../auto/paper';
@@ -60,7 +63,7 @@
     type OrderPreviewQuery,
     type SizingStep,
   } from './orderPreview';
-  import { parseSellSlots, ppmText, sellSlotPath, slotCauseText, tpReasonDetail, type SellSlotEnvelope } from '../../data/sellSlot';
+  import { parseSellSlots, ppmText, sellSlotPath, slotCauseText, tpReasonDetail, type SellSlotEnvelope } from '../../data/sellSlot';
   import { reasonByCode } from '../../reasons.svelte';
   import { kstStamp, seconds } from '../../format';
   import { now } from '../../now.svelte';
@@ -94,12 +97,15 @@
     market,
     symbol,
     name,
+    prefill,
     instrumentIds,
     quote,
   }: {
     market: Market;
     symbol: string;
     name: string | null;
+    /** 펼칠 때 미리 채울 값 — 손절 = 러너 시나리오 · 보유의 손절 자리(서버 레벨), 가격 = 실시간 현재가(없으면 마지막 일봉 종가). */
+    prefill: { stop: string | null; price: string | null };
     instrumentIds: readonly string[];
     /** 실시간 시세(수집기) — 지정가 기본값(매수 = 매도 1호가, 매도 = 매수 1호가)과 머리의 최우선 호가. */
     quote: { price: string | null; bid: string | null; ask: string | null } | null;
@@ -107,6 +113,8 @@
 
   /** 계좌 장부(보유 로트 · 미체결 · 장부 현금)를 다시 읽는 박자. */
   const BOOK_MS = 15_000;
+  /** 접힌 상자(보유 수량만)의 장부 박자. */
+  const BOOK_IDLE_MS = 60_000;
   /** 실거래 집행은 30초마다 상태를 다시 쓴다. */
   const LIVE_MS = 30_000;
   const RECEIPTS = 5;
@@ -115,12 +123,31 @@
   /** 칸이 그대로여도 미리보기를 다시 묻는 박자 — 호가 거리 · 가용 · 추격 상한은 움직인다. */
   const PREVIEW_REFRESH_MS = 15_000;
 
-  const shown = $derived(orderDraft.open && orderDraft.market === market && orderDraft.symbol === symbol);
+  /** 상자가 이 종목에 붙었나(종목분석이 보는 종목) · 펼쳐져 주문 창인가. */
+  const docked = $derived(orderDraft.market === market && orderDraft.symbol === symbol);
+  const shown = $derived(docked && orderDraft.open);
   const title = $derived(name ?? symbol);
   const sell = $derived(orderDraft.side === 'SELL');
 
+  // 보는 종목이 바뀌면 상자를 그 종목에 붙인다(다른 종목이면 칸을 비움 — 펼침 · 접힘은 그대로).
   $effect(() => {
-    if (!shown) return;
+    void [market, symbol];
+    untrack(() => orderDraft.bind(market, symbol, prefill));
+  });
+  // 펼친 채로 붙었는데(기억한 펼침 · 종목 이동) 러너 시나리오의 손절 자리가 뒤에 오면 빈 손절 칸만 채운다 — 사람이 지운 칸은 다시
+  // 채우지 않는다(손절 자리 값이 바뀔 때만 돈다 — prefill 은 시세마다 새 객체라 값만 따로 받는다).
+  const stopHint = $derived(prefill.stop);
+  $effect(() => {
+    const hint = stopHint;
+    if (!hint) return;
+    untrack(() => {
+      if (shown && orderDraft.stop === '') orderDraft.stop = hint;
+    });
+  });
+
+  // 명령 표면(주문 계좌)은 접힌 상자도 쓴다 — 고른 계좌의 보유 수량.
+  $effect(() => {
+    if (!docked) return;
     return commandDesk.demand('order-ticket');
   });
 
@@ -139,6 +166,14 @@
   });
 
   const cmd = $derived(commandDesk.state.kind === 'ready' ? commandDesk.state.env.data : null);
+  /** 명령 표면을 못 받은 까닭(받는 중이면 null) — '읽는 중'으로 덮지 않게. */
+  const cmdFail = $derived(
+    commandDesk.state.kind === 'error'
+      ? `명령 표면을 받지 못함 — ${commandDesk.state.error.code} ${commandDesk.state.error.message}`
+      : commandDesk.state.kind === 'off'
+        ? commandDesk.state.reason
+        : null,
+  );
   const accounts = $derived<OrderAccount[]>(cmd?.order_accounts.filter((a) => a.market === market) ?? []);
   const acct = $derived<OrderAccount | null>(accounts.find((a) => a.account_id === orderDraft.account) ?? accounts[0] ?? null);
   const liveRow = $derived(acct?.lane === 'LIVE' ? (liveModel?.data.accounts.find((l) => l.account_id === acct.account_id) ?? null) : null);
@@ -164,13 +199,19 @@
       } else bookFail = got.error;
     });
   }
+  // 접힌 상자도 보유 수량을 보인다 — 접혀 있는 동안은 느린 박자로.
   $effect(() => {
     const id = acct?.account_id;
-    if (!shown || !id) return;
-    book = null;
-    bookFail = null;
-    loadBook(id);
-    const timer = setInterval(() => loadBook(id), BOOK_MS);
+    if (!docked || !id) return;
+    const every = shown ? BOOK_MS : BOOK_IDLE_MS;
+    untrack(() => {
+      if (book?.data.account?.account_id !== id) {
+        book = null;
+        bookFail = null;
+      }
+      loadBook(id);
+    });
+    const timer = setInterval(() => loadBook(id), every);
     return () => clearInterval(timer);
   });
 
@@ -537,26 +578,43 @@
     return row?.approval === 'ON' ? ' · 켜짐' : row?.approval === 'OFF' ? ' · 꺼짐' : ' · 상태 대기';
   }
 
-  // ── 창 옮기기(PC — 머리를 잡고) · 아래 시트(폰 — 손잡이를 끌어 전체 · 접기) ──
+  // ── 상자 옮기기(PC — 손잡이 ⋮⋮ 를 끌어서 · 화살표 키) · 아래 시트(폰 — 손잡이를 끌어 전체 · 접기) ──
   const PHONE = '(max-width: 760px)';
   const phone = (): boolean => typeof window !== 'undefined' && window.matchMedia(PHONE).matches;
+  /** 화살표 키 한 번에 옮기는 거리(px). */
+  const NUDGE_PX = 16;
   let box = $state<HTMLElement | null>(null);
+  let boxW = $state(0);
+  let boxH = $state(0);
+  let viewW = $state(typeof window !== 'undefined' ? window.innerWidth : 0);
+  let viewH = $state(typeof window !== 'undefined' ? window.innerHeight : 0);
   let grab: { dx: number; dy: number } | null = null;
+  /** 상자 왼쪽 위를 화면 안으로 묶는다(상자 전체가 보이게). */
+  function clampPos(x: number, y: number): { x: number; y: number } {
+    return { x: Math.round(Math.max(0, Math.min(viewW - boxW, x))), y: Math.round(Math.max(0, Math.min(viewH - boxH, y))) };
+  }
   function down(e: PointerEvent): void {
-    if (!box || phone() || (e.target as HTMLElement).closest('button')) return;
+    if (!box || phone() || e.button !== 0) return;
     const r = box.getBoundingClientRect();
     grab = { dx: e.clientX - r.left, dy: e.clientY - r.top };
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    e.preventDefault();
   }
   function move(e: PointerEvent): void {
-    if (!grab || !box) return;
-    const w = box.offsetWidth;
-    const x = Math.max(0, Math.min(window.innerWidth - w, e.clientX - grab.dx));
-    const y = Math.max(0, Math.min(window.innerHeight - 48, e.clientY - grab.dy));
-    orderDraft.place(Math.round(x), Math.round(y));
+    if (!grab) return;
+    const p = clampPos(e.clientX - grab.dx, e.clientY - grab.dy);
+    orderDraft.place(p.x, p.y);
   }
   function up(): void {
     grab = null;
+  }
+  function nudge(e: KeyboardEvent): void {
+    const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+    if (!step || !box || phone()) return;
+    e.preventDefault();
+    const r = box.getBoundingClientRect();
+    const p = clampPos(r.left + step[0] * NUDGE_PX, r.top + step[1] * NUDGE_PX);
+    orderDraft.place(p.x, p.y);
   }
   let sheetFull = $state(false);
   let sheetGrab: { y: number } | null = null;
@@ -574,7 +632,7 @@
     sheetDragged = true;
     if (dy < 0) sheetFull = true;
     else if (sheetFull) sheetFull = false;
-    else orderDraft.folded = true;
+    else orderDraft.setOpen(false);
   }
   function sheetTap(): void {
     // 끌기 끝의 click 은 무시 — 손잡이를 누르기만 하면 전체 ↔ 85vh.
@@ -584,13 +642,25 @@
     }
     sheetFull = !sheetFull;
   }
-  // 기억한 자리(D6 B) — 그 뒤 창을 줄였으면 머리가 화면 밖에 남지 않게 안으로 당긴다(저장값은 그대로, 다음 끌기에 바뀐다).
+  // 기억한 자리(D6 B) — 없으면 화면 오른쪽 아래. 펼치거나 접어 크기가 바뀌거나 화면을 줄였으면 상자 전체가 보이게 안으로 당긴다(저장값은
+  // 그대로, 다음 끌기에 바뀐다).
   const where = $derived.by(() => {
     const p = orderDraft.pos;
-    if (!p) return 'left:24px;bottom:24px';
-    const x = Math.max(0, Math.min(p.x, window.innerWidth - 160));
-    const y = Math.max(0, Math.min(p.y, window.innerHeight - 48));
-    return `left:${x}px;top:${y}px`;
+    if (!p) return 'right:24px;bottom:24px';
+    const at = clampPos(p.x, p.y);
+    return `left:${at.x}px;top:${at.y}px`;
+  });
+
+  // 접힌 상자의 보유 — 고른 계좌 장부의 이 종목 로트 수량 합(장부 값 그대로 더함). 못 말하면 까닭을.
+  const heldLine = $derived.by((): { text: string; why: string | null } => {
+    if (!acct) return cmd ? { text: '주문 계좌 없음', why: reasonText(cmd.order_accounts_blank_reason) } : cmdFail ? { text: '계좌 못 읽음', why: cmdFail } : { text: '계좌 읽는 중', why: null };
+    if (!book) return { text: bookFail ? '장부 못 읽음' : '장부 읽는 중', why: bookFail ? `${acct.account_id} — 계좌 장부를 읽지 못함: ${refusalText(bookFail)}` : null };
+    if (book.data.lots === null) return { text: '보유 못 읽음', why: reasonText(book.data.book_blank_reason) };
+    if (instrumentIds.length === 0) return { text: '보유 못 맞춤', why: '러너 종목 id 가 없어 장부 로트를 이 종목에 맞춰 볼 수 없음' };
+    if (lots.length === 0) return { text: '보유 없음', why: `${acct.account_id} 장부` };
+    const sum = lots.reduce((s, l) => s + Number(l.qty), 0);
+    if (!Number.isFinite(sum)) return { text: '보유 못 읽음', why: `${acct.account_id} 장부의 로트 수량이 수가 아님` };
+    return { text: `보유 ${decimalText(trimDecimal(sum.toFixed(6)))}주`, why: `${acct.account_id} 장부 · 로트 ${lots.length}` };
   });
   const verb = $derived(orderDraft.side === 'BUY' ? (adding ? '추가 매수' : '매수') : orderDraft.sellAll ? '전부 매도(청산)' : '일부 매도');
 
@@ -627,19 +697,40 @@
   const mySlots = $derived((slotEnv?.data.slots ?? []).filter((s) => s.account_id === acct?.account_id && ids.has(s.instrument_id)));
 </script>
 
-{#if shown}
-  {#if orderDraft.folded}
-    <button type="button" class="pill" style={where} onclick={() => (orderDraft.folded = false)}>
-      주문 · {title}{#if openOrders.length} · 미체결 {openOrders.length}{/if} ▴
-    </button>
+{#snippet handle(label: string)}
+  <button type="button" class="handle" aria-label="{label} — 끌거나 화살표 키로 옮김" onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up} onkeydown={nudge}>
+    <svg width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true"><circle cx="2.5" cy="3" r="1.4" /><circle cx="7.5" cy="3" r="1.4" /><circle cx="2.5" cy="8" r="1.4" /><circle cx="7.5" cy="8" r="1.4" /><circle cx="2.5" cy="13" r="1.4" /><circle cx="7.5" cy="13" r="1.4" /></svg>
+  </button>
+{/snippet}
+
+<svelte:window bind:innerWidth={viewW} bind:innerHeight={viewH} />
+
+{#if docked}
+  {#if !orderDraft.open}
+    <div class="dock" style={where} bind:this={box} bind:offsetWidth={boxW} bind:offsetHeight={boxH} role="group" aria-label="주문 상자 — {title}">
+      {@render handle('주문 상자 옮기기')}
+      <button type="button" class="open" aria-expanded="false" onclick={() => orderDraft.openFor(market, symbol, prefill)}>
+        <b class="word">주문</b>
+        <span class="nm">{title}</span>
+        {#if quote?.ask || quote?.bid}
+          <span class="q tnum"><i>매도1</i> {quote?.ask ? decimalText(trimDecimal(quote.ask)) : '—'} <i>매수1</i> {quote?.bid ? decimalText(trimDecimal(quote.bid)) : '—'}</span>
+        {:else}
+          <span class="q dim" use:tip={'실시간 호가를 아직 받지 못함 — 호가판의 수집 상태를 본다'}>호가 대기</span>
+        {/if}
+        <span class="held" use:tip={heldLine.why}>{heldLine.text}{#if openOrders.length} · 미체결 {openOrders.length}{/if}</span>
+        <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 15l6-6 6 6" /></svg>
+      </button>
+    </div>
   {:else}
-    <section class="ticket" class:live={acct?.lane === 'LIVE'} class:full={sheetFull} style={where} bind:this={box} aria-label="주문 창 — {title}">
+    <section class="ticket" class:live={acct?.lane === 'LIVE'} class:full={sheetFull} style={where} bind:this={box} bind:offsetWidth={boxW} bind:offsetHeight={boxH} aria-label="주문 창 — {title}">
       <button type="button" class="grip" aria-label={sheetFull ? '시트 줄이기 — 아래로 끌면 접힘' : '시트 전체로 — 위로 끌면 전체, 아래로 끌면 접힘'} onpointerdown={sheetDown} onpointerup={sheetUp} onpointercancel={() => (sheetGrab = null)} onclick={sheetTap}><i></i></button>
-      <header role="group" aria-label="주문 창 머리 — 끌어서 옮김" onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up}>
-        <span>주문 · <strong>{title}</strong></span>
-        <span class="sp"></span>
-        <button type="button" class="tb" aria-label="접기" onclick={() => (orderDraft.folded = true)}>접기</button>
-        <button type="button" class="tb" aria-label="닫기" onclick={() => orderDraft.close()}>닫기</button>
+      <header>
+        {@render handle('주문 창 옮기기')}
+        <b class="word">주문</b>
+        <span class="nm">{title} <span class="code tnum">{symbol}</span></span>
+        <button type="button" class="fold" aria-label="주문 창 접기" aria-expanded="true" onclick={() => orderDraft.setOpen(false)}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
+        </button>
       </header>
       <div class="body">
         <label class="fld">
@@ -653,7 +744,7 @@
             {#if acct.lane === 'LIVE' && !liveOn}실거래 꺼짐 — <a href={router.href(tabPath('auto', market === 'KR' ? 'kr' : 'us'))}>자동매매에서 켜기 →</a>{:else}{LANE_NOTE[acct.lane]}{/if}
           </p>
         {:else}
-          <p class="note">{cmd ? reasonText(cmd.order_accounts_blank_reason) : '명령 표면을 읽는 중'}</p>
+          <p class="note" class:warn={!cmd && cmdFail !== null}>{cmd ? reasonText(cmd.order_accounts_blank_reason) : (cmdFail ?? '명령 표면을 읽는 중')}</p>
         {/if}
 
         {#if orderDraft.raise}
@@ -1114,21 +1205,131 @@
 
 <style>
   .ticket,
-  .pill {
+  .dock {
     position: fixed;
-    z-index: var(--z-popover, 40);
-  }
-
-  .ticket {
-    width: 340px;
-    max-width: calc(100vw - 32px);
-    max-height: calc(100vh - 48px);
-    overflow: auto;
     background: var(--s1);
     border: 1px solid var(--line2);
-    border-radius: 8px;
-    box-shadow: 0 8px 28px rgb(0 0 0 / 0.18);
+    border-radius: 12px;
+  }
+
+  /* 펼친 주문 창 — 머리는 그대로, 본문만 굴린다. */
+  .ticket {
+    z-index: var(--z-popover, 40);
+    display: flex;
+    flex-direction: column;
+    width: 360px;
+    max-width: calc(100vw - 32px);
+    max-height: calc(100vh - 32px);
+    overflow: hidden;
+    box-shadow: 0 16px 48px rgb(0 0 0 / 0.18), 0 2px 8px rgb(0 0 0 / 0.08);
     font-size: var(--fs-12);
+  }
+
+  /* 접힌 상자 — 탭 바 · 머리 위, 서랍 · 모달 아래(그것들이 열리면 덮인다). */
+  .dock {
+    z-index: calc(var(--z-tabbar) + 1);
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    max-width: calc(100vw - 32px);
+    padding: 4px 6px 4px 2px;
+    box-shadow: 0 8px 28px rgb(0 0 0 / 0.16), 0 1px 4px rgb(0 0 0 / 0.08);
+  }
+
+  .handle {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 44px;
+    border: 0;
+    background: transparent;
+    color: var(--ink3);
+    cursor: grab;
+    touch-action: none;
+  }
+
+  .handle:active {
+    cursor: grabbing;
+  }
+
+  .open {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+    min-height: 44px;
+    padding: 0 6px;
+    border: 0;
+    background: transparent;
+    font: inherit;
+    font-size: var(--fs-13);
+    color: var(--ink);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .word {
+    font-size: var(--fs-15);
+    font-weight: 700;
+    color: var(--ink);
+  }
+
+  .nm {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--ink2);
+  }
+
+  .code {
+    font-family: var(--f-mono);
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .q {
+    font-family: var(--f-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .q i {
+    font-style: normal;
+    font-family: var(--f-sans);
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .held {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .chev {
+    flex: none;
+    color: var(--ink3);
+  }
+
+  .fold {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    margin-left: auto;
+    border: 0;
+    background: transparent;
+    color: var(--ink3);
+    cursor: pointer;
+    border-radius: 6px;
+  }
+
+  .handle:focus-visible,
+  .open:focus-visible,
+  .fold:focus-visible {
+    outline: 2px solid var(--pt);
+    outline-offset: 2px;
+    border-radius: 6px;
   }
 
   /* 실거래 = 주의색 선 하나(상자 아님 — 명세 D7). */
@@ -1137,21 +1338,22 @@
   }
 
   header {
+    flex: none;
     display: flex;
-    align-items: baseline;
-    gap: var(--sp-8);
-    padding: 7px 10px;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 2px 4px 2px 2px;
     border-bottom: 1px solid var(--line);
-    cursor: move;
-    touch-action: none;
+    white-space: nowrap;
+  }
+
+  header .handle {
+    height: 40px;
   }
 
   .grip {
     display: none;
-  }
-
-  .sp {
-    flex: 1;
   }
 
   .tb {
@@ -1169,19 +1371,13 @@
     cursor: default;
   }
 
-  .pill {
-    font: inherit;
-    font-size: var(--fs-12);
-    border: 1px solid var(--line2);
-    background: var(--s1);
-    color: var(--ink);
-    border-radius: 999px;
-    padding: 4px 14px;
-    cursor: pointer;
-  }
-
   .body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
     display: grid;
+    align-content: start;
     gap: 7px;
     padding: 9px 10px 10px;
     min-width: 0;
@@ -1538,7 +1734,7 @@
   @media (max-width: 760px) {
     .ticket {
       left: 0 !important;
-      right: 0;
+      right: 0 !important;
       top: auto !important;
       bottom: 0 !important;
       width: 100%;
@@ -1574,18 +1770,26 @@
       background: var(--line2);
     }
 
-    header {
-      cursor: default;
+    /* 폰은 옮기지 않는다 — 손잡이 대신 시트 손잡이(.grip). */
+    .handle {
+      display: none;
     }
 
-    .pill {
-      left: 0 !important;
-      right: 0;
+    header {
+      padding-left: 10px;
+    }
+
+    /* 접힌 상자 = 탭 바 위 오른쪽(기억한 PC 자리를 덮는다). 호가는 펼친 시트에서. */
+    .dock {
+      left: auto !important;
       top: auto !important;
-      bottom: 0 !important;
-      width: 100%;
-      border-radius: 12px 12px 0 0;
-      padding: 10px 14px;
+      right: 12px !important;
+      bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px) + 12px) !important;
+      padding: 0 4px 0 6px;
+    }
+
+    .dock .q {
+      display: none;
     }
   }
 

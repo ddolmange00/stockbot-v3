@@ -53,7 +53,6 @@
   import ChartReadLine from './chart/ChartReadLine.svelte';
   import ChartWorkspace from './chart/ChartWorkspace.svelte';
   import ChartPanel from './ChartPanel.svelte';
-  import { orderDraft } from './orderDraft.svelte';
   import OrderTicket from './OrderTicket.svelte';
   import { chartPrefs, setReading } from './chartPrefs.svelte';
   import FinancialComparison from './FinancialComparison.svelte';
@@ -438,6 +437,9 @@
   const sectorName = $derived(className('sector'));
   const industryName = $derived(className('industry'));
 
+  // 주문 상자(§9-6 · 정민님 10-19 변경 5)가 펼칠 때 미리 채울 값 — 손절선은 러너 시나리오 · 보유의 손절 자리(서버 레벨), 지정가는 실시간 현재가.
+  const orderPrefill = $derived({ stop: botLevels.find((l) => l.tone === 'stop')?.price ?? null, price: liveQuote?.price ?? lastBar?.close ?? null });
+
   function openSector(e: Event) {
     if (mkt && typeof field(identity, 'sector') === 'string') {
       overlays.open('modal', { type: 'sector', market: mkt, sector: field(identity, 'sector') as string }, { returnFocus: e.currentTarget as HTMLElement });
@@ -573,12 +575,6 @@
 
         <div class="chart">
           <div class="chart-top">
-            <!-- 주문 창(§9-6) — 손절선은 러너 시나리오 · 보유의 손절 자리(서버 레벨)로, 지정가는 실시간 현재가로 미리 채운다. -->
-            <button
-              type="button"
-              class="order"
-              onclick={() => orderDraft.openFor(mkt, symbol, { stop: botLevels.find((l) => l.tone === 'stop')?.price ?? null, price: liveQuote?.price ?? lastBar?.close ?? null })}
-            >주문</button>
             <a class="big" href={router.href(analysisPath(mkt, symbol, 'chart'))}>차트 크게 ↗</a>
           </div>
           <ChartPanel
@@ -845,7 +841,7 @@
     </div>
   {/if}
   {#if mkt && symbol}
-    <OrderTicket market={mkt} {symbol} name={displayName} instrumentIds={botData?.instrument_ids ?? []} quote={liveQuote ? { price: liveQuote.price, bid: liveQuote.bid, ask: liveQuote.ask } : null} />
+    <OrderTicket market={mkt} {symbol} name={displayName} prefill={orderPrefill} instrumentIds={botData?.instrument_ids ?? []} quote={liveQuote ? { price: liveQuote.price, bid: liveQuote.bid, ask: liveQuote.ask } : null} />
   {/if}
 </PageFrame>
 
@@ -997,17 +993,6 @@
     justify-content: flex-end;
     align-items: baseline;
     gap: var(--sp-16);
-  }
-
-  .order {
-    font: inherit;
-    font-size: var(--fs-12);
-    border: 1px solid var(--line2);
-    background: var(--s1);
-    color: var(--ink);
-    border-radius: 999px;
-    padding: 2px 12px;
-    cursor: pointer;
   }
 
   .big,
