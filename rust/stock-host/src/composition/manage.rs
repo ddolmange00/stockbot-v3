@@ -6662,6 +6662,10 @@ struct TpMemory {
     /// `PM_TP1_GUARD_COVERS_LOT` recorded: the lot is down to the guarded shares.
     #[serde(default, skip_serializing_if = "is_false")]
     covers_lot: bool,
+    /// The instant the next add counts its pullback from (`pullback_since_last_add_or_tp1`):
+    /// the guard set, then each add taken after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pyramid_since_ns: Option<i64>,
 }
 
 fn is_zero_u32(value: &u32) -> bool {
@@ -6702,6 +6706,7 @@ pub(super) fn observe_tp_lines(
             work,
             lot,
             format!("no {missing} on the lot's scale {scale}"),
+            now,
         );
         return Ok(());
     };
@@ -6764,6 +6769,7 @@ pub(super) fn observe_tp_lines(
                 work,
                 lot,
                 format!("the lines could not be located: {error}"),
+                now,
             );
             return Ok(());
         }
@@ -6778,6 +6784,7 @@ pub(super) fn observe_tp_lines(
         tp2_refusals: 0,
         tp2_retry_at_ns: None,
         covers_lot: false,
+        pyramid_since_ns: None,
     });
     work.output(ManageOutput::Recorded {
         position_id: lot.position_id.clone(),
@@ -6802,7 +6809,7 @@ pub(super) fn observe_tp_lines(
 
 /// FLOW-1018 §1-7: a lot whose TP lines cannot be drawn — no guard, structure only — recorded
 /// (`PM_TP1_LINE_UNKNOWN`) with why.
-fn waive_tp(work: &mut Work<'_>, lot: &mut ManagedLot, detail: String) {
+fn waive_tp(work: &mut Work<'_>, lot: &mut ManagedLot, detail: String, now: i64) {
     use stock_strategy::playbook::tp1::Tp1Mark;
     lot.memory.tp = Some(TpMemory {
         state: "Waived".to_owned(),
@@ -6814,6 +6821,8 @@ fn waive_tp(work: &mut Work<'_>, lot: &mut ManagedLot, detail: String) {
         tp2_refusals: 0,
         tp2_retry_at_ns: None,
         covers_lot: false,
+        // A waived lot adds after a pullback from here (and a true break-even).
+        pyramid_since_ns: Some(now),
     });
     work.output(ManageOutput::Recorded {
         position_id: lot.position_id.clone(),

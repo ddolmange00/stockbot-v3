@@ -8521,12 +8521,12 @@ fn a_strong_rejection_over_the_average_is_recorded_and_sells_nothing() {
 
 /// TRADING-PIPELINE §12-1 breakout (lead 6e A2): bar 2's M15 close 1,585 over the watched band's
 /// 1,580 with the session RVOL (2.5 ≥ 1.5) re-opens the scenario under the band — `X'` =
-/// max(1,450, ⌊1,560 × (1 − 50 bp)⌋) = 1,552, `H'` = `X'` − 50 = 1,502 (`PM_ZONE_BREAKOUT`) —
-/// and the add the breakout asks for goes out on the same bar, judged on the raised stop: 1,502
-/// is over the 1,500 average, so half the base, 50 at the close (`pm_add_zone_breakout`). The
-/// policy proposes one thing a call, the raise first; before A2 the add waited for a later bar.
+/// max(1,450, ⌊1,560 × (1 − 50 bp)⌋) = 1,552, `H'` = `X'` − 50 = 1,502 (`PM_ZONE_BREAKOUT`). The
+/// add the breakout asks for is a playbook add, held to FLOW-1018 §1-7's pyramid guard: before
+/// TP1 (no guard set) it does not go — it stays pending (`PM_ADD_ZONE_BREAKOUT`) until the guard
+/// holds.
 #[test]
-fn a_zone_breakout_raises_the_stop_to_h_prime_and_adds_on_the_same_bar() {
+fn a_zone_breakout_raises_the_stop_to_h_prime_and_its_add_waits_for_tp1() {
     let (mut h, lot) = zone_lot(&[]);
     open_gates(&mut h, INSTRUMENT);
     h.instrument(INSTRUMENT).book = Some(book(1_584, 1_585));
@@ -8557,18 +8557,11 @@ fn a_zone_breakout_raises_the_stop_to_h_prime_and_adds_on_the_same_bar() {
         h.lot(&lot).memory().entry_structure_lo(),
         Some(price(1_552))
     );
-    let (cause, plan) = only_plan(&breakout);
-    assert_eq!(cause, Cause::Rule(Rule::Pyramid));
-    assert_eq!(order_of(&plan), (Side::Buy, 50, Some(1_585), Purpose::Add));
-    let add = breakout
-        .links
-        .iter()
-        .find(|link| {
-            link.item.kind() == StepKind::EntryPmIntent
-                && link.item.id().rsplit(':').nth(1) == Some(Rule::Pyramid.code())
-        })
-        .expect("the add's PM decision");
-    assert_eq!(link_number(add, "pm_add_zone_breakout"), Some(1));
+    assert!(
+        plans(&breakout).is_empty(),
+        "no add before TP1: {:?}",
+        breakout.outputs
+    );
     let zone = h.lot(&lot).memory().zone().expect("zone");
     assert_eq!(zone.rev, 2);
     assert_eq!(zone.watch, None);

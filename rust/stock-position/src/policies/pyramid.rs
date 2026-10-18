@@ -139,6 +139,9 @@ code_enum! {
         OverheatUnknown => "overheat_unknown",
         /// §7-1b: the stop the add brings would not sit below the add's price.
         StopNotBelowPrice => "stop_not_below_price",
+        /// FLOW-1018 §1-7 (정민님 '추가 뒤 손절 ≥ 평단'): even one share would lift the lot's
+        /// average over the stop in force.
+        LiftsAverageOverStop => "pyramid_lifts_average_over_stop",
     }
 }
 

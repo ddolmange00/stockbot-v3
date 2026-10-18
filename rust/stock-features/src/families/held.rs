@@ -29,7 +29,15 @@
 //!   M3 ([`rolled_m1`], buckets begun at or after the fill, that session's), else its lowest M3
 //!   low; a session with no M1 bar since the fill is the tag's `MOM_DAY_LOW` unjudged note
 //!   (`INPUT_MISSING{bars_m1}`). The freeze and the playbook it applies to are the judgment
-//!   layer's.
+//!   layer's;
+//! * `pullback_since_last_add_or_tp1` — FLOW-1018 §1-7's pyramid guard 2 ('눌림-재돌파'): on the
+//!   trail lane, a confirmed fractal low (`pivot_bars` each side) whose bar began at or after
+//!   `SubjectAnchors::pyramid_since_ns` (the TP1 guard set, or the latest add's fill after it) and
+//!   that is higher than the confirmed low before it — one higher low since; no anchor yet is
+//!   undefined (`no_pyramid_anchor`): the add rows read it as not there;
+//! * `wide_up_bars_3` — FLOW-1018 §1-7's overheat (`b6_heat`): the last [`WIDE_UP_BARS`]
+//!   completed D1 bars each wide (`high − low ≥` [`WIDE_RANGE_ATR_PPM`] × the D1 ATR14) and
+//!   closed in their range's top quarter [U].
 //!
 //! The lot's playbook is the host's (`SubjectAnchors::playbook`, the runner's `lot_playbook`).
 
@@ -48,6 +56,12 @@ use stock_strategy::lifecycle::BRK_PB_BAND_ATR_PPM;
 use stock_strategy::playbook::pm;
 
 use super::invalid::PULLBACK_WINDOW;
+
+/// FLOW-1018 §1-7: how many completed D1 bars `wide_up_bars_3` reads.
+pub const WIDE_UP_BARS: usize = 3;
+
+/// FLOW-1018 §1-7: a wide bar's range against the D1 ATR14, ppm: `1.5·ATR` [U].
+pub const WIDE_RANGE_ATR_PPM: i128 = 1_500_000;
 use super::{Cell, Ctx, Value, input_state, less, missing, raw_at, undefined, unreadable, warmup};
 use crate::anchors::{Subject, params};
 
@@ -212,15 +226,61 @@ pub(super) fn trail_high_before_last(ctx: &Ctx<'_>, _: usize, subject: &Subject)
     at_scale(high, subject, F)
 }
 
-/// `trail_swing_low` (module doc).
-pub(super) fn trail_swing_low(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
-    const F: &str = "trail_swing_low";
+/// The ladder's pivot bars (`params::PIVOT_BARS`).
+fn pivot_bars(subject: &Subject, feature: &str) -> Result<usize, String> {
     let pivot_bars = subject
         .params
         .get(params::PIVOT_BARS)
         .copied()
         .ok_or_else(|| missing("package"))?;
-    let pivot_bars = usize::try_from(pivot_bars).map_err(|_| undefined(F, "param_out_of_range"))?;
+    usize::try_from(pivot_bars).map_err(|_| undefined(feature, "param_out_of_range"))
+}
+
+/// `pullback_since_last_add_or_tp1` (module doc).
+pub(super) fn pullback_since_last_add_or_tp1(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+    const F: &str = "pullback_since_last_add_or_tp1";
+    let since = subject
+        .anchors
+        .pyramid_since_ns
+        .ok_or_else(|| undefined(F, "no_pyramid_anchor"))?;
+    let pivot_bars = pivot_bars(subject, F)?;
+    let (trail, _) = trail(ctx, subject, F)?;
+    let lows: Vec<(i64, i64)> = fractal_pivots(&trail, pivot_bars)
+        .into_iter()
+        .filter(|pivot| pivot.kind == SwingKind::Low)
+        .map(|pivot| (trail[pivot.idx].ts_ns(), pivot.price.raw()))
+        .collect();
+    let higher = lows
+        .windows(2)
+        .any(|pair| pair[1].0 >= since && pair[1].1 > pair[0].1);
+    Ok(Value::Bool(higher))
+}
+
+/// `wide_up_bars_3` (module doc).
+pub(super) fn wide_up_bars_3(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
+    const F: &str = "wide_up_bars_3";
+    let daily = ctx.bars(subject, Timeframe::D1, "bars_d1")?;
+    if daily.len() < WIDE_UP_BARS {
+        return Err(warmup(F, daily.len(), WIDE_UP_BARS));
+    }
+    let last = &daily[daily.len() - WIDE_UP_BARS..];
+    let scale = last[0].0.high().scale();
+    let atr = i128::from(raw_at(ctx.number("atr_14", i)?, scale, F)?);
+    let mut wide = true;
+    for (bar, _) in last {
+        let [high, low, close] = [bar.high(), bar.low(), bar.close()]
+            .map(|price| raw_at(price, scale, F).map(i128::from));
+        let (high, low, close) = (high?, low?, close?);
+        let range = high - low;
+        wide &= range * 1_000_000 >= atr * WIDE_RANGE_ATR_PPM && (close - low) * 4 >= range * 3;
+    }
+    Ok(Value::Bool(wide))
+}
+
+/// `trail_swing_low` (module doc).
+pub(super) fn trail_swing_low(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
+    const F: &str = "trail_swing_low";
+    let pivot_bars = pivot_bars(subject, F)?;
     let (trail, first) = trail(ctx, subject, F)?;
     let low = fractal_pivots(&trail, pivot_bars)
         .into_iter()
@@ -602,6 +662,67 @@ mod tests {
             cell(&empty, name, 0),
             Err("INPUT_MISSING{input=bars_m1}".to_owned())
         );
+    }
+
+    /// FLOW-1018 §1-7 pyramid guard 2: lows 10,000 (bar 1) and 10,050 (bar 4) are the confirmed
+    /// M15 fractal lows (one bar each side) — the second higher. From an anchor before bar 4 there
+    /// is a higher low since; from one after it, none; without an anchor, undefined.
+    #[test]
+    fn a_higher_low_since_the_guard_or_the_last_add_is_the_pullback() {
+        let mut sources = Sources::default();
+        sources.set_bars(MarketId::Kr, "000001", Timeframe::D1, flat_days(10, 9_800));
+        let lows = [10_100, 10_000, 10_100, 10_200, 10_050, 10_150, 10_250];
+        let m15 = lane(
+            10 * DAY,
+            15 * MIN,
+            &lows.map(|low| (low + 50, low + 100, low)),
+        );
+        sources.set_bars(MarketId::Kr, "000001", Timeframe::M15, m15);
+        let at = |since: Option<i64>| {
+            let mut subject = held(Playbook::Pull, 10 * DAY);
+            subject.anchors.pyramid_since_ns = since;
+            subject
+        };
+        let subjects = [
+            at(Some(10 * DAY + 30 * MIN)),
+            at(Some(10 * DAY + 75 * MIN)),
+            at(None),
+        ];
+        let name = "pullback_since_last_add_or_tp1";
+        let supplied = supply(sources, &[name], &subjects, 10 * DAY + 105 * MIN);
+        assert_eq!(cell(&supplied, name, 0), Ok(1));
+        assert_eq!(cell(&supplied, name, 1), Ok(0));
+        assert_eq!(
+            cell(&supplied, name, 2),
+            Err(
+                "FEATURE_UNDEFINED{feature=pullback_since_last_add_or_tp1,why=no_pyramid_anchor}"
+                    .to_owned()
+            )
+        );
+    }
+
+    /// FLOW-1018 §1-7 overheat: three D1 bars of range 2,000 (the ATR14 well under 1,334) each
+    /// closing in its top quarter are wide up bars; the third closing mid-range is not.
+    #[test]
+    fn three_wide_bars_closing_high_are_wide_up_bars() {
+        let wide = |closes: [i64; 3]| {
+            let mut d1 = flat_days(17, 9_800);
+            let mut low = 9_790;
+            for (k, close) in closes.into_iter().enumerate() {
+                let ts = i64::try_from(17 + k).expect("k") * DAY;
+                d1.push((bar(ts, low, low + 2_000, low, close, 1_000), ts + DAY));
+                low = close;
+            }
+            let mut sources = Sources::default();
+            sources.set_bars(MarketId::Kr, "000001", Timeframe::D1, d1);
+            sources
+        };
+        let subject = [held(Playbook::Pull, 10 * DAY)];
+        let name = "wide_up_bars_3";
+        let up = supply(wide([11_700, 13_600, 15_500]), &[name], &subject, 20 * DAY);
+        assert_eq!(cell(&up, name, 0), Ok(1));
+        let mid = supply(wide([11_700, 13_600, 14_500]), &[name], &subject, 20 * DAY);
+        assert_eq!(cell(&mid, name, 0), Ok(0), "the third closes mid-range");
     }
 
     /// PM-PULL trails M15: the close, the highest high before it and the swing low since the fill;

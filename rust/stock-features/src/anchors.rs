@@ -202,6 +202,9 @@ pub struct SubjectAnchors {
     pub broken_band: Option<BrokenBand>,
     /// A held playbook lot's protected zone, taken and not yet used (FLOW-1018 §1-6).
     pub protected_zone: Option<BrokenBand>,
+    /// FLOW-1018 §1-7: the instant a held playbook lot's next add counts its pullback from — its
+    /// TP1 guard set, or its latest add's fill after that, UTC ns; `None` before the guard.
+    pub pyramid_since_ns: Option<i64>,
     /// The end of the last M15 bar the zone machine judged, UTC ns.
     pub last_judged_m15_end_ns: Option<i64>,
     /// The ATR the scenario's cushion fixed: `cushion × 10⁶ ÷ hard_stop_cushion_atr_ppm`
