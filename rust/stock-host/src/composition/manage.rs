@@ -6666,7 +6666,7 @@ fn is_zero_u32(value: &u32) -> bool {
 /// frozen, recorded (`PM_TP1_SET`, the lines and their bases). Without `E` or `D` the lines
 /// cannot be drawn: the machine is waived and that recorded (`PM_TP1_LINE_UNKNOWN`) — the lot
 /// stays on structure. A lot whose lines are drawn is left alone.
-pub(super) fn observe_tp_lines(
+fn observe_tp_lines(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
     (view, read): (&TruthView, &mut Vec<EventId>),
@@ -6822,7 +6822,7 @@ fn waive_tp(work: &mut Work<'_>, lot: &mut ManagedLot, detail: String, now: i64)
 /// FLOW-1018 §1-7 (lead requirement 3): the lot is down to its guarded shares — another sale
 /// took the structural ones — so the guard's line is the stop of all it holds: recorded once
 /// (`PM_TP1_GUARD_COVERS_LOT`), for the desk.
-pub(super) fn note_guard_covers(work: &mut Work<'_>, lot: &mut ManagedLot) {
+fn note_guard_covers(work: &mut Work<'_>, lot: &mut ManagedLot) {
     use stock_strategy::playbook::tp1::Tp1Mark;
     let covers = lot
         .state
