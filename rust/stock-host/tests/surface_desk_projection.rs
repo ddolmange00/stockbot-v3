@@ -48,6 +48,10 @@ const FX_LIVE: &str = "fx_live";
 /// retrieval): the frozen Python reference still carries the section and its `section_health`
 /// entry; the Rust projection has neither.
 const TOKENIZED_MARKETS: &str = "tokenized_markets";
+/// Why `kr_macro_calendar` shows no Bank of Korea MPC meeting (9e0bd2692, 2026-10-18: the
+/// hand-declared BOK table) — newer than the frozen Python reference, which has no BOK cache and
+/// no such field: like `fx_live`, the Rust projection's own.
+const BOK_MPC_BLANK_REASON: &str = "bok_mpc_blank_reason";
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/desk_projection")
@@ -251,6 +255,11 @@ fn normalized(name: &str, section: &Value) -> Value {
         map.remove(SECTOR_FLOW);
         map.remove(FX_LIVE);
         map.remove(TOKENIZED_MARKETS);
+    }
+    if name == "kr_macro_calendar"
+        && let Some(map) = section.as_object_mut()
+    {
+        map.remove(BOK_MPC_BLANK_REASON);
     }
     // By design the Rust index states every frozen section `RETIRED_PRODUCER` (its producer is
     // retired), where the Python job restated the seed's health.
@@ -563,21 +572,25 @@ fn the_projection_gives_the_python_export_digest_and_read_models() {
     let file_models = models_of(&from_file, now);
     // The digest keeps whole the sections whose projection carries the producer name as their
     // default source; the two producers differ by design — compare with it neutralised.
-    // The note the projection sets beside a stored Yahoo-measured reaction (556de1ad3) has no
-    // counterpart in the frozen Python reference: dropped on both sides, as the section parity
-    // test (`normalized`) does.
+    // The note the projection sets beside a stored Yahoo-measured reaction (556de1ad3) and the
+    // BOK MPC blank (9e0bd2692) have no counterpart in the frozen Python reference: dropped on
+    // both sides, as the section parity test (`normalized`) does.
     let neutral = |text: &str| {
         text.replace(DEFAULT_SOURCE, "<default>")
             .replace(PYTHON_SOURCE, "<default>")
             .lines()
-            .filter(|line| !line.contains(YAHOO_RETIRED_NOTE))
+            .filter(|line| {
+                !line.contains(YAHOO_RETIRED_NOTE) && !line.contains(BOK_MPC_BLANK_REASON)
+            })
             .collect::<Vec<_>>()
             .join("\n")
     };
     assert_eq!(neutral(&store_digest), neutral(&file_digest), "digest");
     for ((name, mut left), (_, mut right)) in store_models.into_iter().zip(file_models) {
-        drop_key(&mut left, "source_note");
-        drop_key(&mut right, "source_note");
+        for key in ["source_note", BOK_MPC_BLANK_REASON] {
+            drop_key(&mut left, key);
+            drop_key(&mut right, key);
+        }
         let (left, right) = (neutral(&left.to_string()), neutral(&right.to_string()));
         assert_eq!(left, right, "read model {name}");
     }
