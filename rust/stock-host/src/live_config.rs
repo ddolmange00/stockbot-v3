@@ -32,7 +32,8 @@
 //! label its own (no Shadow or paper account's, none twice), the venue `TOSS`,
 //! the currency the market's (`KR`/`KRW`, `US`/`USD`), a market with a Shadow
 //! venue (its tape prices the live preflight), every path absolute, an approver
-//! named, the opening and the two caps at one money scale, the per-order cap
+//! named, the opening and the two caps at one money scale — the market's price
+//! scale, KR 0 · US 4 ([`LIVE_MONEY_SCALE_MISMATCH`]) — the per-order cap
 //! within the daily, every period positive and the buffer inside (0, 100 %).
 //! Two accounts may name one env file: one Toss 종합매매 account trades KR and
 //! US, and its one client id shares one token through the cache file — so
@@ -160,6 +161,12 @@ pub const LIVE_TOKEN_CACHE_EXPOSED: &str = "LIVE_TOKEN_CACHE_EXPOSED";
 /// not their env paths) but name different token cache directories, or none:
 /// each would revoke the other's token — the later one not opened (re-audit 3).
 pub const LIVE_TOKEN_CACHE_SPLIT: &str = "LIVE_TOKEN_CACHE_SPLIT";
+/// A live account's money is stated at another scale than its market's price scale
+/// (`MarketId::price_scale`: KR 0, US 4): the config is refused when it is read, naming the
+/// account, the scale expected and the one given. A ledger at another scale would hold every
+/// plan of the account (the planner's, an add's limit, execd's reservation all at the price
+/// scale) only after the deploy, at its first entry.
+pub const LIVE_MONEY_SCALE_MISMATCH: &str = "LIVE_MONEY_SCALE_MISMATCH";
 /// The well-known principals that may read a live env file beside the live
 /// execd's own: `SYSTEM`, `BUILTIN\Administrators`.
 pub const LIVE_ENV_TRUSTED_SIDS: [&str; 2] = ["S-1-5-18", "S-1-5-32-544"];
@@ -344,6 +351,26 @@ pub fn validated_live(
             ));
         }
         let scale = live.opening_cash.scale();
+        // The account's money at its market's price scale (KR 0, US 4): every plan of the
+        // account is priced there, so a ledger at another scale is refused here, not at the
+        // first entry after a deploy.
+        let expected = live.market.price_scale();
+        if scale != expected {
+            return Err(HostError::Domain(
+                stock_domain::error::DomainError::InvalidField {
+                    field: format!("live.{}.opening_cash.scale", live.account_id),
+                    reason: format!(
+                        "{LIVE_MONEY_SCALE_MISMATCH}: live account {} ({}) states its money at \
+                         scale {scale}; the {} price scale is {expected} - opening_cash, \
+                         order_notional_cap and daily_new_risk_cap must be stated at scale \
+                         {expected}",
+                        live.account_id,
+                        live.market.code(),
+                        live.market.code()
+                    ),
+                },
+            ));
+        }
         if live.opening_cash.raw() < 0
             || live.order_notional_cap.scale() != scale
             || live.daily_new_risk_cap.scale() != scale
@@ -1860,9 +1887,72 @@ mod tests {
         validated_live(vec![live], &taken, &markets)
     }
 
+    /// `US-LIVE-1` at the US price scale 4: $10,000 opening, $2,000 per order, $6,000 a day.
+    fn us_decl() -> LiveVenueDecl {
+        LiveVenueDecl {
+            account_id: "US-LIVE-1".to_string(),
+            market: MarketId::Us,
+            currency: "USD".to_string(),
+            fee_schedule: "US-CASH-2026-04".to_string(),
+            opening_cash: Money::new(100_000_000, 4).unwrap(),
+            order_notional_cap: Money::new(20_000_000, 4).unwrap(),
+            daily_new_risk_cap: Money::new(60_000_000, 4).unwrap(),
+            ..decl()
+        }
+    }
+
     #[test]
     fn a_complete_live_declaration_validates() {
         assert!(check(decl()).is_ok());
+    }
+
+    /// A live account's money is at its market's price scale (KR 0, US 4) — refused when the
+    /// config is read, by its code, naming the account, the scale expected and the one given,
+    /// never left to the first entry after a deploy.
+    #[test]
+    fn a_live_accounts_money_is_at_its_markets_price_scale() {
+        let taken: BTreeSet<String> = BTreeSet::new();
+        let markets: BTreeSet<&str> = ["KR", "US"].into();
+        let read = |live: LiveVenueDecl| validated_live(vec![live], &taken, &markets);
+        assert!(read(decl()).is_ok(), "KR at 0");
+        assert!(read(us_decl()).is_ok(), "US at 4");
+        let cents = LiveVenueDecl {
+            opening_cash: Money::new(1_000_000, 2).unwrap(),
+            order_notional_cap: Money::new(200_000, 2).unwrap(),
+            daily_new_risk_cap: Money::new(600_000, 2).unwrap(),
+            ..us_decl()
+        };
+        let refused = read(cents).unwrap_err().to_string();
+        for part in [
+            LIVE_MONEY_SCALE_MISMATCH,
+            "US-LIVE-1",
+            "scale 2",
+            "price scale is 4",
+        ] {
+            assert!(refused.contains(part), "{part:?} in {refused}");
+        }
+        let won = LiveVenueDecl {
+            opening_cash: Money::new(1_000_000_000, 2).unwrap(),
+            order_notional_cap: Money::new(200_000_000, 2).unwrap(),
+            daily_new_risk_cap: Money::new(600_000_000, 2).unwrap(),
+            ..decl()
+        };
+        let refused = read(won).unwrap_err().to_string();
+        for part in [
+            LIVE_MONEY_SCALE_MISMATCH,
+            "KR-LIVE-1",
+            "scale 2",
+            "price scale is 0",
+        ] {
+            assert!(refused.contains(part), "{part:?} in {refused}");
+        }
+        // The opening at the price scale and a cap off it stays the one-scale rule's refusal.
+        let cap_off = LiveVenueDecl {
+            daily_new_risk_cap: Money::new(6_000, 0).unwrap(),
+            ..us_decl()
+        };
+        let refused = read(cap_off).unwrap_err().to_string();
+        assert!(!refused.contains(LIVE_MONEY_SCALE_MISMATCH), "{refused}");
     }
 
     #[test]
@@ -1999,11 +2089,8 @@ mod tests {
         let markets: BTreeSet<&str> = ["KR", "US"].into();
         let cache = |dir: Option<&str>| dir.map(PathBuf::from);
         let us = |token_cache_dir| LiveVenueDecl {
-            account_id: "US-LIVE-1".to_string(),
-            market: MarketId::Us,
-            currency: "USD".to_string(),
             token_cache_dir,
-            ..decl()
+            ..us_decl()
         };
         let kr = |token_cache_dir| LiveVenueDecl {
             token_cache_dir,
