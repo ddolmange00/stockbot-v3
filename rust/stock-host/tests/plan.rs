@@ -41,7 +41,7 @@ use stock_host::composition::manage::LadderOrigin;
 use stock_host::composition::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CAPITAL_BASE_AT_COST, CandidateDirective,
     DesignationGate, GateInput, InstrumentFacts, JunkHold, LiveCaps, MAX_STOP_WIDTH_BP, MacroDial,
-    MarkedHolding, PlanAccount, PlanBatch, PlanError, PlanInput, PlanMarket, PlanPolicy,
+    MarkedHolding, PlanAccount, PlanBatch, PlanError, PlanInput, PlanMarket, PlanPolicy, RebuyGate,
     SETUP_TYPE_RISK_TIERS_V1, SetupCapital, SizingContext, SkippedDraft, StarterBatch,
     StarterDraft, StarterInput, Statistic, UNCLASSIFIED_SECTOR, entry_intent_id, entry_lot_id,
     plan, plan_together, rank_of, starter_draft, starter_intent_id, takes_starter,
@@ -1999,6 +1999,84 @@ fn an_entry_of_a_stock_turned_junk_is_refused() {
     clean.add("KRX:005930", "BASE", BASE_GEOMETRY);
     let (batch, _) = clean.run().expect("plans");
     assert_eq!(batch.plans.len(), 1, "no junk hold: it plans on");
+}
+
+/// FLOW-1018 §1-7 '프로필' (`g12r`; G2 strategy audit M2, lead 10-18): in a rebuy watch the
+/// instrument rebuys only a support setup's entry — a limit at a support line (T4) whose `E` is
+/// under the exit's price. The T4 pair at the exit, a T5 pair under it and an entry that is no
+/// setup under it are refused `SAFETY_DENY` (`GATE_REBUY_ABOVE_EXIT`); the T4 pair under it plans,
+/// as every entry does once the watch is gone (the cards here carry no story: ungraded, so the
+/// watch is not ended by a grade under A).
+#[test]
+fn a_rebuy_watch_rebuys_only_a_support_setup_under_the_exit() {
+    let at = at_default();
+    let watch = |case: &mut Case, exit: i64| {
+        case.market.rebuy.insert(
+            "KRX:005930".to_owned(),
+            RebuyGate {
+                exit_price: price(exit),
+                exit_day: 20_261_016,
+                until_day: 20_261_023,
+                lot_id: "LOT-REBUY-1".to_owned(),
+            },
+        );
+    };
+    let refused = |case: &Case, id: &CandidateId, wanted: &str| {
+        let row = assert_refused(case, id, NoTradeReason::SafetyDeny);
+        let condition = row.missing_condition().unwrap_or_default();
+        assert!(
+            condition.starts_with("GATE_REBUY_ABOVE_EXIT: KRX:005930 rebuy watch of LOT-REBUY-1")
+                && condition.contains(wanted),
+            "{condition}"
+        );
+    };
+
+    // A support setup (C2 T4, E 10,000) under the exit 10,500: it rebuys.
+    let mut case = setup_case(at);
+    case.add_id(
+        setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+        BASE_GEOMETRY,
+    );
+    watch(&mut case, 10_500);
+    let (batch, _) = case.run().expect("plans");
+    assert_eq!(
+        batch.plans.len(),
+        1,
+        "a support setup under the exit rebuys"
+    );
+
+    // The same pair at the exit: not under it.
+    let mut case = setup_case(at);
+    let id = case.add_id(
+        setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+        BASE_GEOMETRY,
+    );
+    watch(&mut case, 10_000);
+    refused(&case, &id, "is not under the exit");
+
+    // A signal bar's pair (C5 T5) under the exit: no support setup's.
+    let mut case = setup_case(at);
+    let id = case.add_id(
+        setup_candidate("KRX:005930", "C5_H2_PULLBACK", "T5"),
+        BASE_GEOMETRY,
+    );
+    watch(&mut case, 10_500);
+    refused(&case, &id, "no support setup's");
+
+    // An entry that is no setup (S04) under the exit: the same.
+    let mut case = Case::new(at);
+    let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    watch(&mut case, 10_500);
+    refused(&case, &id, "no support setup's");
+
+    // No watch: the T5 pair plans.
+    let mut case = setup_case(at);
+    case.add_id(
+        setup_candidate("KRX:005930", "C5_H2_PULLBACK", "T5"),
+        BASE_GEOMETRY,
+    );
+    let (batch, _) = case.run().expect("plans");
+    assert_eq!(batch.plans.len(), 1, "no watch: it plans on");
 }
 
 /// `STRATEGY.md` §2 종목 상태 · §5-1 A16: a KRX HARD designation in the

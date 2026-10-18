@@ -3935,8 +3935,9 @@ fn junk_refusal(entry: &Prepared<'_>, input: &PlanInput<'_>) -> Option<Refusal> 
 }
 
 /// FLOW-1018 §1-7 '프로필' (`g12r`): an entry of an instrument in a rebuy watch
-/// ([`PlanMarket::rebuy`]) whose `E` is not under the exit's price — the watch's rebuy is a
-/// support entry under it; `None` outside a watch, and when the entry's card grades the stock
+/// ([`PlanMarket::rebuy`]) whose `E` is not under the exit's price, or that is no support setup's
+/// (G2 strategy audit M2: a T4 limit at a support line) — the watch's rebuy is a support entry
+/// under it; `None` outside a watch, and when the entry's card grades the stock
 /// under A (the watch ended by its grade). `E` on another scale than the exit is held too, said so.
 fn rebuy_refusal(entry: &Prepared<'_>, input: &PlanInput<'_>) -> Option<Refusal> {
     let watch = input.market.rebuy.get(entry.instrument.as_str())?;
@@ -3962,6 +3963,24 @@ fn rebuy_refusal(entry: &Prepared<'_>, input: &PlanInput<'_>) -> Option<Refusal>
     } else if e.raw() >= exit.raw() {
         format!(
             "GATE_REBUY_ABOVE_EXIT: {} rebuy watch of {} (exit {} on {}, until {}): the entry E {} is not under the exit - only a support entry under it rebuys",
+            entry.instrument,
+            watch.lot_id,
+            exit.raw(),
+            watch.exit_day,
+            watch.until_day,
+            e.raw()
+        )
+    } else if entry
+        .setup
+        .as_ref()
+        .is_none_or(|setup| setup.timing != Timing::LimitAtLine)
+    {
+        // G2 strategy audit M2 (lead 10-18): the rebuy is a support setup's entry — a limit at a
+        // support line (every T4 pair: a breakout's retest, a support zone, a moving average's
+        // pullback, the Fibonacci, the FVG, a trendline) under the exit — never just any entry
+        // whose E happens to be under it.
+        format!(
+            "GATE_REBUY_ABOVE_EXIT: {} rebuy watch of {} (exit {} on {}, until {}): the entry E {} is under the exit but no support setup's (a limit at a support line, T4) - only a support entry rebuys",
             entry.instrument,
             watch.lot_id,
             exit.raw(),

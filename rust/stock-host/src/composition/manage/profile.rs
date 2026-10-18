@@ -56,9 +56,11 @@
 //! price (the rejection bar's close), the support under it (the highest `STRUCTURE.CONFLUENCE`
 //! support band under it, else the lot's protected zone), its floor and the last session of the
 //! watch (the 5th session after the exit's). In force once the lot is closed: the planner holds an
-//! entry of the instrument whose `E` is not under the exit's price (`GATE_REBUY_ABOVE_EXIT`) until
-//! the watch ends — that session passed, a completed D1 close under the support's floor, or the
-//! entry's card grading the stock under A.
+//! entry of the instrument whose `E` is not under the exit's price, or that is no support setup's
+//! (a T4 limit at a support line; G2 strategy audit M2), (`GATE_REBUY_ABOVE_EXIT`) until the watch
+//! ends — that session passed, a completed D1 close under the support's floor, or the entry's card
+//! grading the stock under A — and the runner keeps the instrument on the watch list meanwhile
+//! (`REBUY_WATCH`, M1).
 
 use chrono::{Datelike, NaiveDate};
 use serde::{Deserialize, Serialize};

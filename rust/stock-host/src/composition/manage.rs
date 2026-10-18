@@ -5434,6 +5434,19 @@ impl ManageRuntime {
             .collect()
     }
 
+    /// FLOW-1018 §1-7 '프로필' (G2 strategy audit M1): the instruments of every account's rebuy
+    /// watch in force at `now`, with the lot's market — the runner keeps them on the watch list
+    /// and the HOT set for the watch's sessions, so a support setup's discovery and its trigger
+    /// reach them.
+    pub fn rebuy_watched(&self, bars: &BarStore, now: i64) -> BTreeMap<String, MarketId> {
+        self.book
+            .lots
+            .values()
+            .filter(|lot| profile::rebuy_gate(lot, bars, now).is_some())
+            .map(|lot| (lot.instrument().to_owned(), lot.market()))
+            .collect()
+    }
+
     /// FLOW-1018 §1-7 '구현 10-18 — 프로필' (정민님 10-18 '재매수 대기'): the rebuy watches in force on
     /// `account_id`'s instruments at `now` (`profile::rebuy_gate`: a closed lot's watch whose last
     /// session has not passed and whose support no completed D1 close broke), by instrument —
@@ -5455,9 +5468,9 @@ impl ManageRuntime {
                 continue;
             };
             // Two closed lots of one instrument: the later exit's watch.
-            let later = gates
-                .get(lot.instrument())
-                .is_none_or(|kept| (gate.exit_day, gate.until_day) >= (kept.exit_day, kept.until_day));
+            let later = gates.get(lot.instrument()).is_none_or(|kept| {
+                (gate.exit_day, gate.until_day) >= (kept.exit_day, kept.until_day)
+            });
             if later {
                 gates.insert(lot.instrument().to_owned(), gate);
             }

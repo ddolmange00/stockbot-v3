@@ -108,8 +108,10 @@
 //!
 //! B v1 (lead 46 2026-10-13): names the intraday setups (`derive.rs`, "Intraday
 //! setups") should read — a WATCH pair of the judged day within 1.5 ATR of its
-//! entry (`D1_WATCH`), or a name on the ranking lists with a setup pair
-//! (`RANK_SURGE`) — are claimed `SETUP_WATCH`, below every other claim and not
+//! entry (`D1_WATCH`), a name on the ranking lists with a setup pair
+//! (`RANK_SURGE`), or the instrument of a rebuy watch in force — a swing lot's
+//! take-profit at a strong band's rejection, its 5 sessions, distance 0
+//! (`REBUY_WATCH`, G2 strategy audit M1) — are claimed `SETUP_WATCH`, below every other claim and not
 //! a trading claim (never degraded, never a breach): nearest first, at most
 //! [`SETUP_WATCH_K`] per market for both sources together, and none for a name
 //! another claim already holds. Their minutes come mostly from the REST tape's
@@ -152,7 +154,7 @@ pub struct WatchClaim {
     pub instrument_id: String,
     /// `|E − close| / ATR` of its nearest pair, thousandths (0 = a candidate-shaped pair).
     pub distance_atr_milli: u32,
-    /// `D1_WATCH` or `RANK_SURGE`.
+    /// `D1_WATCH`, `RANK_SURGE` or `REBUY_WATCH`.
     pub source: &'static str,
 }
 

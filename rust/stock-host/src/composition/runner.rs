@@ -2741,6 +2741,10 @@ pub struct Runner {
     /// `STRUCTURE.SETUPS` day that names one (`discovery::view_watch`): the `SETUP_WATCH` demand's
     /// `D1_WATCH` source ([`Runner::watch_claims`]). A cache, as `setup_lines`.
     setup_watch: BTreeMap<String, f64>,
+    /// FLOW-1018 §1-7 '프로필' (G2 strategy audit M1): the instruments of the rebuy watches in
+    /// force at the latest [`Runner::judge_watch`] (`ManageRuntime::rebuy_watched`), with the
+    /// lot's market — the `SETUP_WATCH` demand's `REBUY_WATCH` source.
+    rebuy_watch: BTreeMap<String, MarketId>,
     /// STR-31 v1.15-b: the instruments whose T4 entry hold the latest scan of
     /// their view found pressed (`Scan::entry_hold_pressed`) — the next
     /// management step's `InstrumentGates::entry_hold`.
@@ -4345,6 +4349,7 @@ impl Runner {
             view_atr: BTreeMap::new(),
             setup_lines: BTreeMap::new(),
             setup_watch: BTreeMap::new(),
+            rebuy_watch: BTreeMap::new(),
             entry_holds: BTreeSet::new(),
             band_statements: BTreeMap::new(),
             human_claims: BTreeMap::new(),
@@ -7658,9 +7663,11 @@ impl Runner {
     /// The `SETUP_WATCH` claims (`hot_set.rs`, "The watch list"; B v1): every instrument whose
     /// latest judged day names a WATCH pair (`D1_WATCH`, its nearest distance), and every member
     /// of the ranking lists with a setup pair — a candidate-shaped one (distance 0) or a WATCH one
-    /// (`RANK_SURGE`). An instrument no view placed on a market is not claimed, nor one the §2
-    /// gate did not admit on its latest session ([`Runner::judge_watch`]): it can never become a
-    /// candidate, so it takes no slot (lead 08 2026-10-14).
+    /// (`RANK_SURGE`), and every instrument of a rebuy watch in force (`REBUY_WATCH`, distance 0;
+    /// G2 strategy audit M1). An instrument no view placed on a market is not claimed (a rebuy
+    /// watch's is its lot's), nor one the §2 gate did not admit on its latest session
+    /// ([`Runner::judge_watch`]): it can never become a candidate, so it takes no slot (lead 08
+    /// 2026-10-14).
     pub fn watch_claims(&self) -> Vec<super::hot_set::WatchClaim> {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let milli = |d_atr: f64| (d_atr * 1_000.0).round().clamp(0.0, f64::from(u32::MAX)) as u32;
@@ -7707,11 +7714,26 @@ impl Runner {
                 );
             }
         }
+        // G2 strategy audit M1 (lead 10-18): a rebuy watch keeps its instrument read for the
+        // watch's sessions — the nearest claim (distance 0), so the watch list's K never crowds it
+        // out and a support setup's intraday judgement and trigger reach it.
+        for (instrument, market) in &self.rebuy_watch {
+            claims.insert(
+                instrument.clone(),
+                super::hot_set::WatchClaim {
+                    market: *market,
+                    instrument_id: instrument.clone(),
+                    distance_atr_milli: 0,
+                    source: "REBUY_WATCH",
+                },
+            );
+        }
         keep_admitted(claims.into_values().collect(), &self.watch_gate)
     }
 
     /// The §2 verdict of every instrument the watch list would claim (lead 08 2026-10-14;
-    /// [`Runner::watch_claims`]): the `SETUP_WATCH` names and the ranking lists' members, each
+    /// [`Runner::watch_claims`]): the `SETUP_WATCH` names, the ranking lists' members and the
+    /// rebuy watches' instruments (read from the management runtime here, G2 audit M1), each
     /// judged by the discoveries' own gates (`gate_kr_discoveries`, `gate_us_discoveries`) on the
     /// latest session completed at `at_ns` — once per session, kept while claimable — and a
     /// refusal reported once ([`TickReport::watch_excluded`]). The gate is the one floor: the KR
@@ -7733,6 +7755,11 @@ impl Runner {
                         .or_insert((market, "RANK_SURGE"));
                 }
             }
+        }
+        // G2 strategy audit M1: the rebuy watches in force now ([`Runner::watch_claims`]).
+        self.rebuy_watch = self.manage.rebuy_watched(&self.bars, at_ns);
+        for (instrument, market) in &self.rebuy_watch {
+            wanted.insert(instrument.clone(), (*market, "REBUY_WATCH"));
         }
         let composition = &self.composition;
         let (sources, markets, derivation) =
