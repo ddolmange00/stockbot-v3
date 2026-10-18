@@ -364,8 +364,8 @@ def test_a_five_minute_kr_phase_skips_while_another_kr_phase_commits(in_process)
     module = _load("market_context")
     state = in_process / "state"
     calls: list = []
-    with _common.single_run(state, "market_context-KR"):
     env = str(_env_file(in_process / "e.env", {"KIS_QUOTE_APP_KEY": "q"}))
+    with _common.single_run(state, "market_context-KR"):
         code = module.main(
             ["--phase", "kis_obs_us", "--cwd", str(in_process), "--state-dir", str(state),
              "--env-file", env],
