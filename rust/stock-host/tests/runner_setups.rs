@@ -3115,7 +3115,7 @@ fn paced(lake: &Path) {
 /// 10,150, the lot is judged in the closing call: the day's latest print,
 /// 9,740, is under `X × (1 − 50 bp)` = 9,751 and over `H` — the break is
 /// confirmed (one day) and, under the lot's average, sells the whole lot
-/// `EXIT_BY_AVG_STOP_LOSS` into the call.
+/// `EXIT_BY_AVG_STOP_LOSS` into the call — and not before it (15:19:40 judges nothing).
 #[test]
 fn t2_box_breakout_fills_and_exits_by_avg() {
     let t2 = Pick::s04(INSTRUMENT, "A2_BOX_BREAKOUT", Timing::LineCross)
@@ -3209,8 +3209,17 @@ fn t2_box_breakout_fills_and_exits_by_avg() {
         explain(&rig)
     );
 
-    // The closing call judges the day's latest print against X.
+    // The closing call judges the day's latest print against X — not before it: at 15:19:40 the
+    // 15:19 print under the line decides nothing (③ is the closing call's, 51f87cd4a).
     rig.reconcile_on(INSTRUMENT, shares, day(15, 19, 30));
+    let before = rig.tick(day(15, 19, 40));
+    assert!(
+        !admitted_all(&before)
+            .iter()
+            .any(|intent| intent.contains(":EXIT_BY_AVG_")),
+        "nothing before the closing call: {before:?}\n{}",
+        explain(&rig)
+    );
     let close = day(15, 20, 1);
     let exit = rig.tick(close);
     // The main leg filled into the starter's lot (decision h): the sell is that lot's.
