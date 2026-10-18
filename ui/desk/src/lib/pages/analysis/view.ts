@@ -11,6 +11,7 @@ import { say } from '../../glossary';
 import type { EventRow } from '../../data/briefing';
 import { decimalText } from '../auto/view';
 import { reasonByCode } from '../../reasons.svelte';
+import { kstDay } from '../../format';
 
 /** 서버 10진 문자열의 끝 0 을 떼고 자리 묶음(표시 형식만). */
 const shown = (v: string): string => decimalText(v.includes('.') ? v.replace(/0+$/, '').replace(/\.$/, '') : v);
@@ -119,10 +120,28 @@ export const EVIDENCE_SECTION_LABEL: Readonly<Record<string, string>> = {
 const MISSING_CAPABILITY_OWNERS = ['report', 'feature'] as const;
 
 /**
- * 빠진 능력 한 개(분석 생산자 `missing_capabilities`) → 화면 이름과 툴팁. 근거 구획 · 기업 정보 칸 이름이면 그 이름, 아니면 레지스트리
- * 사유(`valuation_completed_close` 등 — G4 2026-10-14). 둘 다 아니면 원 코드를 그대로 보인다(숨기지 않는다).
+ * 기사 정리 표지 `news_purged:<규칙>:count=<N>:at=<ISO>` — 보관 기한이 지난 기사를 지운 작업이 분석 문서의 `news[]` 를 비우며
+ * `missing_capabilities` 에 남긴다(네이버 K1 정리, 형식 고정 — 운영 문서 677건). 규칙 → 지운 까닭.
+ */
+const NEWS_PURGED = /^news_purged:([A-Z0-9_]+):count=(\d+):at=(\S+)$/;
+const NEWS_PURGE_RULE: Readonly<Record<string, string>> = {
+  NAVER_K1_21D: '네이버 약관상 21일 보관 기한 지남',
+};
+
+/**
+ * 빠진 능력 한 개(분석 생산자 `missing_capabilities`) → 화면 이름과 툴팁. 근거 구획 · 기업 정보 칸 이름이면 그 이름, 기사 정리 표지면
+ * 그 문장(원 표지는 툴팁), 아니면 레지스트리 사유(`valuation_completed_close` 등 — G4 2026-10-14). 모두 아니면 원 코드를 그대로
+ * 보인다(숨기지 않는다).
  */
 export function missingCapability(code: string): { label: string; detail: string | null } {
+  const purged = NEWS_PURGED.exec(code);
+  if (purged) {
+    const [, rule, count, at] = purged;
+    const ms = Date.parse(at);
+    const day = Number.isFinite(ms) ? kstDay(ms) : at;
+    const why = NEWS_PURGE_RULE[rule] ?? `보관 규칙 ${rule}`;
+    return { label: `뉴스 기사 ${count}건 정리됨 — ${why}(${day})`, detail: code };
+  }
   const section = EVIDENCE_SECTION_LABEL[code];
   if (section) return { label: section, detail: null };
   const entry = reasonByCode(code, MISSING_CAPABILITY_OWNERS);
