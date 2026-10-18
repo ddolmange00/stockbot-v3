@@ -454,6 +454,25 @@ fn book(world: &mut World) -> Vec<stock_host::execution::driver::BookedOrder> {
     world.execd().account_book(ACCOUNT_KR, 0).unwrap()
 }
 
+/// Execd's journal send instant of every order of `seated` (`HostService::sent_at`), what the
+/// live driver hands a seating venue.
+fn sent_of(
+    world: &mut World,
+    seated: &[stock_host::execution::driver::BookedOrder],
+) -> std::collections::BTreeMap<String, i64> {
+    seated
+        .iter()
+        .filter_map(|booked| {
+            let intent = booked.handoff.order.intent_id();
+            world
+                .execd()
+                .sent_at(intent)
+                .unwrap()
+                .map(|at| (intent.to_string(), at))
+        })
+        .collect()
+}
+
 fn current(world: &mut World, intent: &str) -> stock_host::execution::driver::BookedOrder {
     world.execd().execution_order(intent).unwrap().unwrap()
 }
@@ -976,7 +995,8 @@ fn the_daily_new_risk_counts_unknown_buys_and_survives_a_restart() {
     let attempts = vec![world.execd().broker_attempt(&id).unwrap().unwrap()];
     assert_eq!(attempts[0].outcome, "UNKNOWN");
     let mut restarted = venue_caps(&io, 10_000, 10_000);
-    restarted.seat(&seated, &attempts, at);
+    let sent = sent_of(&mut world, &seated);
+    restarted.seat(&seated, &attempts, &sent, at);
     let _ = restarted.poll(&seated, at);
     let refused = restarted
         .admit(&order_of(&next, TimeInForce::Day), Purpose::Add)
@@ -1003,14 +1023,61 @@ fn the_daily_new_risk_counts_unknown_buys_and_survives_a_restart() {
 
     // Seated twice, counted once: room for exactly one more 10-share BUY.
     let mut again = venue_caps(&io, 10_000, 20_000);
-    again.seat(&seated, &attempts, at);
-    again.seat(&seated, &attempts, at);
+    again.seat(&seated, &attempts, &sent, at);
+    again.seat(&seated, &attempts, &sent, at);
     let _ = again.poll(&seated, at);
     let another = limit_plan("t-day-4", "lot-3", Side::Buy, 10, Purpose::Add, 0, 13);
     assert!(
         again
             .admit(&order_of(&another, TimeInForce::Day), Purpose::Add)
             .is_ok()
+    );
+}
+
+/// G3 8th A-2 carry-over 4: a seated venue dates a `BUY` by execd's journal
+/// send instant (`HostService::sent_at` — the date the runtime's
+/// `live_new_risk_today` counts the same send on), not by its attempt. Sent
+/// on day D it is D's: the next KST day has room for another. A send the
+/// journal dates on D+1 — an attempt on D whose send left after midnight — is
+/// D+1's: the next `BUY` of D+1 meets the cap, as it does on the runtime's
+/// book; dated by the attempt it would have been D's, and the venue's D+1
+/// would have taken a `BUY` the runtime's had no room for.
+#[test]
+fn a_seated_venue_dates_a_buy_by_its_journal_send() {
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let mut venue = venue_caps(&io, 10_000, 10_000);
+    let id = accepted_buy(&mut world, &io, &mut venue, "t-journal");
+    let seated = book(&mut world);
+    let attempts = vec![world.execd().broker_attempt(&id).unwrap().unwrap()];
+    let sent = sent_of(&mut world, &seated);
+    let sent_ns = *sent.get(&id).expect("the accepted BUY left");
+    assert!(
+        sent_ns >= attempts[0].attempt_at_ns,
+        "the journal's send is the attempt's or later"
+    );
+    let next_day = sent_ns + 86_400 * 1_000_000_000;
+    let next = limit_plan("t-journal-2", "lot-2", Side::Buy, 10, Purpose::Add, 0, 11);
+
+    let mut restarted = venue_caps(&io, 10_000, 10_000);
+    restarted.seat(&seated, &attempts, &sent, next_day);
+    assert!(
+        restarted
+            .admit(&order_of(&next, TimeInForce::Day), Purpose::Add)
+            .is_ok(),
+        "sent on D: D+1 has room"
+    );
+
+    let mut after_midnight = std::collections::BTreeMap::new();
+    after_midnight.insert(id.clone(), next_day);
+    let mut restarted = venue_caps(&io, 10_000, 10_000);
+    restarted.seat(&seated, &attempts, &after_midnight, next_day);
+    let refused = restarted
+        .admit(&order_of(&next, TimeInForce::Day), Purpose::Add)
+        .unwrap_err();
+    assert_eq!(
+        refused.reason, "VENUE_DAILY_NEW_RISK_CAP",
+        "the journal dates it on D+1, not its attempt on D"
     );
 }
 
@@ -1032,7 +1099,8 @@ fn a_restarted_venue_never_sends_a_pending_cancel_twice() {
     let at = world.tick().unix_ns;
     let seated = book(&mut world);
     let mut restarted = venue_caps(&io, 10_000_000, 50_000_000);
-    restarted.seat(&seated, &[], at);
+    let sent = sent_of(&mut world, &seated);
+    restarted.seat(&seated, &[], &sent, at);
     let record = current(&mut world, &id).record;
     let quiet = |outcome: &stock_host::execution::BrokerCancelOutcome| {
         matches!(outcome, stock_host::execution::BrokerCancelOutcome::Answered(events)
@@ -1076,7 +1144,7 @@ fn a_restarted_venue_never_sends_a_pending_cancel_twice() {
     // Another restart where the row shows the order still at work: the
     // cancel never left, and is sent now — once.
     let mut again = venue_caps(&io, 10_000_000, 50_000_000);
-    again.seat(&seated, &[], at);
+    again.seat(&seated, &[], &sent, at);
     assert!(quiet(&again.cancel(&record, at)));
     let at = world.tick().unix_ns;
     io.with(|s| {
@@ -1269,7 +1337,8 @@ fn a_restarted_venue_restates_working_orders_from_their_rows() {
     let at = world.tick().unix_ns;
     let seated = book(&mut world);
     let mut restarted = venue_caps(&io, 10_000_000, 50_000_000);
-    restarted.seat(&seated, &[], at);
+    let sent = sent_of(&mut world, &seated);
+    restarted.seat(&seated, &[], &sent, at);
     let order = current(&mut world, &id);
     assert!(matches!(
         restarted.check_working(&order, at),
@@ -2122,6 +2191,94 @@ fn a_full_exit_refused_409_every_time_restores_its_backup() {
         at += 1_000;
     }
     assert_eq!(io.with(|s| s.conditional_creates.len()), 4);
+}
+
+/// G3 8th A-2, carry-over 5 (`[U]`): a `BUY` Toss refuses `409
+/// opposite-pending-order-exists` on a symbol where no `SELL` of ours works but
+/// this venue's backup stop stands is stated for an operator once per account,
+/// symbol and session (`BACKUP_BLOCKS_BUY`) — a notice that holds nothing:
+/// nothing is escalated, the `BUY` stays the broker's refusal and the backup
+/// is untouched. The same `409` on a symbol without a backup is not this.
+#[test]
+fn a_buy_refused_409_beside_only_the_backup_stop_is_stated_once() {
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    let lots = [lot("pos-1", 10, 1_000)];
+    venue.seat_backups(Vec::new(), WALL_NS);
+    broker_state(&io, 10, Vec::new(), WALL_NS + 1);
+    let placed = venue.sync_backup_stops(&lots, &mut ledger, WALL_NS + 2);
+    assert!(
+        matches!(&placed[..], [BackupOutcome::Placed { .. }]),
+        "{placed:?}"
+    );
+    let refuse_409 = |io: &ScriptIo| {
+        io.with(|s| {
+            s.create_answers = vec![TossSend::Refused {
+                status: 409,
+                code: "opposite-pending-order-exists".to_string(),
+                message: String::new(),
+            }]
+        })
+    };
+    refuse_409(&io);
+    let conditionals = io.with(|s| s.conditional_creates.len());
+    let mut at = WALL_NS + 10;
+    for (n, intent) in ["t-add-409-1", "t-add-409-2"].into_iter().enumerate() {
+        let buy = limit_plan(
+            intent,
+            "pos-1",
+            Side::Buy,
+            1,
+            Purpose::Add,
+            0,
+            80 + n as u64,
+        );
+        match venue.submit(&order_of(&buy, TimeInForce::Day), at) {
+            BrokerSubmitOutcome::Refused { refusal, .. } => {
+                assert_eq!(refusal, BrokerRefusal::OppositeOrderPending);
+            }
+            other => panic!("expected the 409's own refusal, got {other:?}"),
+        }
+        at += 1_000;
+    }
+    let status = venue.status(&[], at);
+    let stated: Vec<&String> = status
+        .operator_notices
+        .iter()
+        .filter(|line| line.starts_with("BACKUP_BLOCKS_BUY"))
+        .collect();
+    assert_eq!(stated.len(), 1, "once a session: {stated:?}");
+    assert!(stated[0].contains(SYMBOL), "{stated:?}");
+    assert!(stated[0].contains("t-add-409-1"), "{stated:?}");
+    assert!(
+        !status
+            .manual_intervention
+            .iter()
+            .any(|line| line.contains("BACKUP_BLOCKS_BUY")),
+        "a notice: it holds nothing"
+    );
+    assert_eq!(
+        io.with(|s| s.conditional_creates.len()),
+        conditionals,
+        "the backup is untouched"
+    );
+    assert!(io.with(|s| s.conditional_cancels.is_empty()));
+
+    // The same 409 on a symbol with no backup stop is not this.
+    let io = ScriptIo::new();
+    let mut bare = self::venue(&io, 10_000_000);
+    bare.seat_backups(Vec::new(), WALL_NS);
+    refuse_409(&io);
+    let buy = limit_plan("t-add-409-bare", "pos-1", Side::Buy, 1, Purpose::Add, 0, 90);
+    let _ = bare.submit(&order_of(&buy, TimeInForce::Day), WALL_NS + 10);
+    assert!(
+        !bare
+            .status(&[], WALL_NS + 10)
+            .operator_notices
+            .iter()
+            .any(|line| line.starts_with("BACKUP_BLOCKS_BUY"))
+    );
 }
 
 /// Safety audit 3 HIGH-1: a partial exit waits and its symbol's conditional
