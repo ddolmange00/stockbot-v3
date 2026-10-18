@@ -126,23 +126,32 @@ const MAX_SUPERSEDED: usize = 8;
 /// `stock_position` `on_tp1_guard_set`), the rest's is the lot's stop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BackupLines {
-    /// One conditional for the whole quantity at the lowest stop any of the
-    /// lot's shares has: the lot's stop while shares stand outside the guard,
-    /// the guarded shares' stop once the lot is down to them. What the venue
-    /// places ([`PLACED_BACKUP_LINES`]).
+    /// One conditional for the whole quantity at the lot's lowest stop — its
+    /// structural stop, whatever the guard (lead 2026-10-18: the backup is the
+    /// loss limit, the guard is profit protection), the lot down to its
+    /// guarded shares included. What the venue places
+    /// ([`PLACED_BACKUP_LINES`]).
     Single,
     /// One conditional per line, were Toss to take several on one symbol: the
     /// guarded shares at their stop, the rest at the lot's.
     PerLine,
 }
 
-/// The lines the venue places: [`BackupLines::Single`]. `[U]` Toss's openapi
-/// (1.2.24, `docs/research/2026-10-14-toss-openapi`) states no per-symbol
-/// limit either way, and the backup ledger holds one conditional per symbol
+/// The lines the venue places: [`BackupLines::Single`] (lead decision
+/// 2026-10-18). "Lowest stop" is within one lot: the structural stop, never
+/// the guard's line — the backup is the loss limit, the guard is profit
+/// protection; across the lots of a symbol the highest-trigger rule stays
+/// (`wanted`), so no lot loses past its own stop. Single fully protects the
+/// loss limit.
+///
+/// [`BackupLines::PerLine`] stays planned, not placed — **measure at ON**: it
+/// is placed only once a Toss ON measurement shows more than one conditional
+/// order standing per symbol. `[U]` Toss's openapi (1.2.24,
+/// `docs/research/2026-10-14-toss-openapi`) states no per-symbol limit either
+/// way, and the backup ledger holds one conditional per symbol
 /// (`toss_backup_stops` key `(account_id, symbol)`, the orphan / duplicate /
-/// adoption rules of this module); placing [`BackupLines::PerLine`] needs that
-/// key widened to the line (an `execution.sqlite` generation) and those rules
-/// per line — not done here.
+/// adoption rules of this module); placing it needs that key widened to the
+/// line (an `execution.sqlite` generation) and those rules per line.
 pub const PLACED_BACKUP_LINES: BackupLines = BackupLines::Single;
 
 /// One leg of a lot's backup: `qty` shares whose stop is `stop`.
@@ -180,15 +189,16 @@ pub fn backup_legs(lot: &LiveLotProtection, lines: BackupLines) -> Vec<BackupLeg
     } else {
         lot.stop
     };
-    if guarded >= lot.qty.raw() || guarded_stop == lot.stop {
-        // All it holds is guarded, or both parts stop at one price: one leg.
-        return vec![BackupLeg {
+    match lines {
+        // The loss limit: the structural stop for every share.
+        BackupLines::Single => vec![structural],
+        // Both parts at one price: one leg.
+        BackupLines::PerLine if guarded_stop == lot.stop => vec![structural],
+        // All it holds is guarded: one leg at the guarded shares' stop.
+        BackupLines::PerLine if guarded >= lot.qty.raw() => vec![BackupLeg {
             qty: lot.qty,
             stop: guarded_stop,
-        }];
-    }
-    match lines {
-        BackupLines::Single => vec![structural],
+        }],
         BackupLines::PerLine => {
             let (Ok(guarded_qty), Ok(rest_qty)) = (
                 Qty::new(guarded, lot.qty.scale()),
@@ -211,7 +221,7 @@ pub fn backup_legs(lot: &LiveLotProtection, lines: BackupLines) -> Vec<BackupLeg
 }
 
 /// The stop the placed backup takes for `lot` ([`PLACED_BACKUP_LINES`]): its
-/// one leg's.
+/// one leg's — the lot's structural stop.
 fn placed_stop(lot: &LiveLotProtection) -> Price {
     backup_legs(lot, PLACED_BACKUP_LINES)
         .first()
@@ -535,8 +545,8 @@ impl TossLiveVenue {
             let mut trigger: Option<Price> = None;
             let mut failed = None;
             for lot in &lots {
-                // T2.2 item 4: the stop the placed backup takes — the lot's,
-                // or its TP1 guard's line once the lot is down to the guard.
+                // T2.2 item 4: the stop the placed backup takes — the lot's
+                // structural stop, whatever its TP1 guard (the loss limit).
                 match self.backup_trigger(placed_stop(lot)) {
                     Ok(price) => {
                         trigger = Some(match trigger {
@@ -1242,9 +1252,8 @@ impl TossLiveVenue {
     }
 
     /// The highest stop the placed backup takes from `symbol`'s lots
-    /// ([`placed_stop`]: a lot down to its TP1 guard's shares stops at the
-    /// guard's line when higher) — what no backup trigger stands above — or
-    /// `None` when they state none at one scale.
+    /// ([`placed_stop`]: each lot's structural stop) — what no backup trigger
+    /// stands above — or `None` when they state none at one scale.
     fn max_stop(&self, lots: &[LiveLotProtection], symbol: &str) -> Option<Price> {
         let mut highest: Option<Price> = None;
         for lot in lots.iter().filter(|lot| self.of_symbol(lot, symbol)) {

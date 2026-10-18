@@ -4936,11 +4936,12 @@ fn guarded_lot(shares: i64, stop: i64, guarded: i64, line: i64) -> LiveLotProtec
     }
 }
 
-/// T2.2 item 4, both modes of the lead's rule: one conditional for the whole
-/// quantity at the lowest stop any share has, or — were Toss to take several
-/// on one symbol — one per line, the guarded shares at the guard's line and
-/// the rest at the lot's stop. Down to the guarded shares, the line is the
-/// stop of all the lot holds; a line at or under the lot's stop leaves the
+/// T2.2 item 4, both modes of the lead's rule (decision 10-18): one
+/// conditional for the whole quantity at the lot's lowest stop — its
+/// structural stop, the loss limit, never the guard's line, the lot down to
+/// its guarded shares included — or, were Toss to take several on one symbol
+/// (measure at ON), one per line: the guarded shares at the guard's line, the
+/// rest at the structural stop. A line at or under the lot's stop leaves the
 /// lot's stop every share's. The venue places one (`PLACED_BACKUP_LINES`).
 #[test]
 fn the_backup_legs_follow_the_tp1_guard_as_one_conditional_or_one_per_line() {
@@ -4971,12 +4972,18 @@ fn the_backup_legs_follow_the_tp1_guard_as_one_conditional_or_one_per_line() {
         [leg(50, 12_000), leg(50, 10_000)],
         "the guarded shares at the line, the rest at the stop"
     );
+    let down = guarded_lot(50, 10_000, 50, 12_000);
+    assert_eq!(
+        backup_legs(&down, BackupLines::Single),
+        [leg(50, 10_000)],
+        "down to the guard, still the loss limit"
+    );
+    assert_eq!(
+        backup_legs(&down, BackupLines::PerLine),
+        [leg(50, 12_000)],
+        "down to the guard, its line"
+    );
     for lines in both {
-        assert_eq!(
-            backup_legs(&guarded_lot(50, 10_000, 50, 12_000), lines),
-            [leg(50, 12_000)],
-            "down to the guard: {lines:?}"
-        );
         assert_eq!(
             backup_legs(&guarded_lot(100, 12_500, 50, 12_000), lines),
             [leg(100, 12_500)],
@@ -4985,13 +4992,14 @@ fn the_backup_legs_follow_the_tp1_guard_as_one_conditional_or_one_per_line() {
     }
 }
 
-/// T2.2 item 4 at the venue (one conditional per symbol): a lot half guarded
-/// above its stop is backed whole at its stop (9,700 under 10,000), never at
-/// the guard's line; once the structural shares are sold and the lot is down
-/// to the guarded 50, the backup is raised to the line's trigger (11,640
-/// under 12,000) for the 50.
+/// T2.2 item 4 at the venue (one conditional per symbol, the lead's 10-18
+/// decision): a lot half guarded above its stop is backed whole at its
+/// structural stop (9,700 under 10,000), never at the guard's line; once the
+/// structural shares are sold and the lot is down to the guarded 50, the
+/// backup follows the shares to 50 and stays at the structural stop's
+/// trigger — the loss limit, not the profit protection.
 #[test]
-fn the_backup_stop_takes_the_tp1_guards_line_once_the_lot_is_down_to_its_guarded_shares() {
+fn the_backup_stop_stays_at_the_structural_stop_whatever_the_tp1_guard() {
     let io = ScriptIo::new();
     let mut venue = venue(&io, 10_000_000);
     let mut ledger = MemLedger::default();
@@ -5025,7 +5033,6 @@ fn the_backup_stop_takes_the_tp1_guards_line_once_the_lot_is_down_to_its_guarded
         "{outcomes:?}"
     );
     let moved = io.with(|s| s.conditional_modifies[0].1.clone());
-    assert_eq!(moved.trigger.raw(), 11_640);
+    assert_eq!(moved.trigger.raw(), 9_700, "the structural stop's trigger");
     assert_eq!(moved.quantity.raw(), 50);
-    assert!(moved.trigger.raw() < 12_000, "under the line it backs");
 }
