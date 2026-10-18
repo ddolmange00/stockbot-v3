@@ -546,17 +546,23 @@ fn the_tree_is_sector_field_instrument_from_declared_and_produced_classes() {
             .iter()
             .any(|d| d["key"] == "US:Technology|Electronic Components")
     );
-    // Relation kinds without a producer are stated, never filled.
+    // Relation kinds with nothing to draw are stated, never filled: no supply or customer edge
+    // reaches either roster here, and the theme baskets (9cd9216cb) need config/theme_etfs.v1.json,
+    // which this repository does not carry.
     let kinds = tree["edge_kinds"].as_array().unwrap();
-    for kind in ["SUPPLY_CHAIN", "CUSTOMER", "THEME"] {
+    for (kind, status) in [
+        ("SUPPLY_CHAIN", "NO_PRODUCER"),
+        ("CUSTOMER", "NO_PRODUCER"),
+        ("THEME", "NOT_READY"),
+    ] {
         let row = kinds.iter().find(|k| k["kind"] == kind).unwrap();
-        assert!(
-            row["markets"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|m| m["status"] == "NO_PRODUCER")
-        );
+        for market in row["markets"].as_array().unwrap() {
+            assert_eq!(market["status"], status, "{kind}: {market}");
+            let why = market["blank_reason"].as_str().unwrap();
+            if kind == "THEME" {
+                assert!(why.starts_with("config/theme_etfs.v1.json 를 읽지 못함"), "{why}");
+            }
+        }
     }
     let etf = kinds.iter().find(|k| k["kind"] == "SECTOR_ETF").unwrap();
     assert_eq!(etf["markets"][0]["status"], "OK", "KR from the P5 file");
@@ -1159,14 +1165,18 @@ fn lake_supply_claims_are_projected_as_third_party_edges_of_their_market_only() 
             .iter()
             .all(|e| e["kind"] != "CUSTOMER" && e["kind"] != "SUPPLY_CHAIN")
     );
-    // The kinds: US is OK now; KR, without a producer, keeps NO_PRODUCER and its reason.
+    // The kinds: US is OK now; KR, with no edge resolved on its roster (no dart_business_table
+    // claims in this lake), keeps NO_PRODUCER and says so (fc3e63653).
     let kinds = us["edge_kinds"].as_array().unwrap();
     for (kind, why) in [
         (
             "SUPPLY_CHAIN",
-            "공시 원문에서 공급 관계를 뽑는 생산자가 없음",
+            "양 끝이 이 시장 종목으로 풀린 공급 관계 없음(원천 수집 전이거나 상대가 비상장·이름 없음)",
         ),
-        ("CUSTOMER", "공시 원문에서 주요 고객을 뽑는 생산자가 없음"),
+        (
+            "CUSTOMER",
+            "양 끝이 이 시장 종목으로 풀린 고객 관계 없음(원천 수집 전이거나 상대가 비상장·이름 없음)",
+        ),
     ] {
         let markets = kinds.iter().find(|k| k["kind"] == kind).unwrap()["markets"]
             .as_array()
