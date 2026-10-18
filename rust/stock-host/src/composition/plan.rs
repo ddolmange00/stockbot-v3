@@ -768,6 +768,16 @@ pub const NOTIONAL_CAP_PPM: u32 = 300_000;
 /// cleared the score only, a refused one writing its policy row instead.
 pub const WATCH_BELOW_THRESHOLD: &str = "WATCH_BELOW_THRESHOLD";
 
+/// The why_not marker of a candidate whose accumulation pair was refused for its stock's weak
+/// story (`g19c3`, `GATE_LADDER_STORY_WEAK`; G2 strategy audit L6: its own mark, not the score
+/// threshold's): it stays on the watch list as a score refusal does, judged again at its next
+/// trigger.
+pub const WATCH_STORY_WEAK: &str = "WATCH_STORY_WEAK";
+
+/// The watch list's markers ([`WATCH_BELOW_THRESHOLD`], [`WATCH_STORY_WEAK`]): a candidate whose
+/// last why_not starts with one waits on the watch list (`scan.rs` `watching`).
+pub const WATCH_MARKERS: [&str; 2] = [WATCH_BELOW_THRESHOLD, WATCH_STORY_WEAK];
+
 /// The sector used for an instrument whose facts name none.
 pub const UNCLASSIFIED_SECTOR: &str = "UNCLASSIFIED";
 
@@ -1631,8 +1641,9 @@ pub enum CandidateDirective {
         /// The refusal's last reason.
         reason: NoTradeReason,
         /// The marker the refusing row releases it by, when it names one: a
-        /// score refusal's [`WATCH_BELOW_THRESHOLD`] (the gate table's `g19c*`,
-        /// 정민님 §19 ④ — the card stays on the watch list).
+        /// score refusal's [`WATCH_BELOW_THRESHOLD`] (the gate table's `g19c1`/`g19c2`,
+        /// 정민님 §19 ④ — the card stays on the watch list), a weak story's accumulation
+        /// pair's [`WATCH_STORY_WEAK`] (`g19c3`).
         marker: Option<String>,
     },
 }

@@ -1618,14 +1618,21 @@ fn check_instant(view: &TruthView, at: &Pit4) -> Result<(), ScanError> {
 
 /// Whether `facts` would build exactly the stored scenario (the rest of the
 /// envelope comes from the same IR).
-/// 정민님 §19 ④: the candidate waits on the watch list — its last trigger was released under
-/// the threshold (`WATCH_BELOW_THRESHOLD`) and none came since. Its waits keep that mark as a
-/// prefix (`WATCH_BELOW_THRESHOLD:<wait marker>`, [`marked_wait`]), so the list outlives a plain
-/// wait — and a restart, the marker being the record's — until the next trigger clears it.
+/// 정민님 §19 ④: the watch mark the candidate waits under — its last trigger was released under
+/// the threshold (`WATCH_BELOW_THRESHOLD`) or for a weak story's accumulation pair
+/// (`WATCH_STORY_WEAK`, G2 strategy audit L6) and none came since. Its waits keep that mark as
+/// a prefix (`<mark>:<wait marker>`, [`marked_wait`]), so the list outlives a plain wait — and
+/// a restart, the marker being the record's — until the next trigger clears it.
+fn watch_mark(record: &CandidateRecord) -> Option<&'static str> {
+    let marker = record.last_why_not()?;
+    super::plan::WATCH_MARKERS
+        .into_iter()
+        .find(|mark| marker.starts_with(mark))
+}
+
+/// Whether the candidate waits on the watch list ([`watch_mark`]).
 fn watching(record: &CandidateRecord) -> bool {
-    record
-        .last_why_not()
-        .is_some_and(|marker| marker.starts_with(super::plan::WATCH_BELOW_THRESHOLD))
+    watch_mark(record).is_some()
 }
 
 /// `watch:DROPPED` for a candidate that leaves the watch list with its scenario (정민님 §19 ④:
@@ -1699,7 +1706,7 @@ enum Finish {
     /// `row` is `Some` exactly when `marker` differs from the candidate's
     /// marker; `marker` is the wait's no-trade code, or [`ENTRY_HELD_MARK`]
     /// for a held fire (the row itself carries the reason) — prefixed
-    /// `WATCH_BELOW_THRESHOLD:` while the candidate waits on the watch list
+    /// `WATCH_BELOW_THRESHOLD:` (or `WATCH_STORY_WEAK:`) while the candidate waits on the watch list
     /// ([`watching`]).
     Wait {
         marker: String,
@@ -2007,10 +2014,9 @@ fn marked_wait(
     condition: String,
 ) -> Result<Finish, PlanFailure> {
     // 정민님 §19 ④: a watched candidate stays on the list through its waits.
-    let marker = if watching(record) {
-        format!("{}:{marker}", super::plan::WATCH_BELOW_THRESHOLD)
-    } else {
-        marker.to_owned()
+    let marker = match watch_mark(record) {
+        Some(mark) => format!("{mark}:{marker}"),
+        None => marker.to_owned(),
     };
     let row = if record.last_why_not() == Some(marker.as_str()) {
         None

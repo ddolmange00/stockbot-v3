@@ -12418,7 +12418,8 @@ impl Runner {
                     // 정민님 §19 ④ (2026-10-13): a card refused under the threshold, or with
                     // no score, stays on the watch list for its scenario's life — its row
                     // releases it under WATCH_BELOW_THRESHOLD (the why_not marker, the gate
-                    // table's g19c*), rescored at every later trigger, promoted when it
+                    // table's g19c1/g19c2; a weak story's accumulation pair, g19c3, under its own
+                    // WATCH_STORY_WEAK), rescored at every later trigger, promoted when it
                     // clears (the planner's `watch_promoted_on_rescore`), dropped with its
                     // scenario (`watch:DROPPED`).
                     CandidateDirective::ReleaseTrigger {
@@ -12841,8 +12842,14 @@ impl Runner {
         let market = PlanMarket {
             instruments: BTreeMap::from([(instrument.to_owned(), facts)]),
             held_sectors: BTreeMap::new(),
-            // The gate preview judges one draft's own gates: the rebuy watches are the tick's.
-            rebuy: BTreeMap::new(),
+            // G2 safety audit 2 LOW 10: the instrument's rebuy watch in force on the preview's
+            // account, as the tick's planner reads it (`g12r`) — the preview says the hold too.
+            rebuy: self
+                .manage
+                .rebuy_gates(&preview_account.account, &self.bars, now_ns)
+                .into_iter()
+                .filter(|(held, _)| held == instrument)
+                .collect(),
             // The instrument's own: the junk filter now (`g12j`), as the tick reads it.
             junk: self.junk_holds(market, std::iter::once(instrument), now_ns),
         };

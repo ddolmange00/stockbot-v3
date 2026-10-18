@@ -5,7 +5,8 @@
 # order; the class predicates say which apply. The first true row stops the request: a manage
 # request is held (hold - today's HoldReason); an entry request is refused (record - today's
 # no-trade condition code, the trigger released by the effector with that code unless the row
-# names its own release - a score refusal's WATCH_BELOW_THRESHOLD, H9; a starter's refusal is
+# names its own release - a score refusal's WATCH_BELOW_THRESHOLD, H9; a weak story's accumulation
+# pair's WATCH_STORY_WEAK, G2 strategy audit L6; a starter's refusal is
 # written STARTER_REFUSED(<code>) as plan_starters does). A draft that no longer stands is
 # skipped first (row 0: its code, no no-trade row; a registered intent only marks the candidate
 # ordered, g0r - the effector). A row left undecided by a hold atom (truth unread, the market
@@ -43,7 +44,7 @@
 
 [table]
 machine = "gate"
-version = "gate.2026-10-18.4"
+version = "gate.2026-10-18.5"
 events = ["request", "entry_rejected"]
 params = ["market_stale_ns"]
 classes = ["class_protective", "class_discretionary", "class_reduce", "class_raise", "class_add", "class_pyramid", "class_entry", "class_starter"]
@@ -850,14 +851,15 @@ code = "SCORE_BELOW_THRESHOLD"
 # FLOW-1018 §1-7 '구현 10-18 — 프로필' (정민님 10-18 '약한 종목 모아가기 진입 안 함'): an accumulation
 # pair - one whose definition is the split (D3; G2 strategy audit H1: the setup's identity, not a
 # ladder the package lays) - of a stock its card's story grades B or C does not enter - it stays
-# on the watch list, judged again at its next trigger. A pullback's laddered pair at B or C enters
+# on the watch list, judged again at its next trigger - under its own mark, WATCH_STORY_WEAK (G2
+# strategy audit L6: not the score threshold's). A pullback's laddered pair at B or C enters
 # once without its ladder (the planner's ladder_waived). An ungraded stock is not refused.
 [[row]]
 id = "g19c3"
 event = "request"
 when = "class_entry AND NOT class_starter AND entry_ladder_story_weak"
 next = "Requested"
-do = ["record(GATE_LADDER_STORY_WEAK)", "candidate.release_trigger(WATCH_BELOW_THRESHOLD)"]
+do = ["record(GATE_LADDER_STORY_WEAK)", "candidate.release_trigger(WATCH_STORY_WEAK)"]
 code = "GATE_LADDER_STORY_WEAK"
 
 [[row]]

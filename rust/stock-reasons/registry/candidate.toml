@@ -15,6 +15,16 @@ args = { marker = "text?" }
 legacy = true
 
 [[reason]]
+code = "WATCH_STORY_WEAK"
+same_as = "gate:WATCH_STORY_WEAK"
+name_exempt = "관찰 목록 표지 — WATCH_BELOW_THRESHOLD 의 형제 철자(후보의 why_not 접두로 읽힘, 두 소유가 같은 코드)"
+ko = "종목 등급 B·C 의 모아가기 쌍 — 진입하지 않고 관찰 목록에 남아 다음 트리거에 다시 판정"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+args = { marker = "text?" }
+
+[[reason]]
 code = "PACKAGE_NOT_READY"
 ko = "패키지가 거부한 뷰 — 이 후보를 판단하지 못함, 복구 뒤 첫 행을 다시 씀"
 detail = "미진입 사유가 아니다. 어떤 행도 이 표지를 싣지 않는다"

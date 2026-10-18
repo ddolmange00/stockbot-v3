@@ -932,7 +932,8 @@ fn effect(
                 )
             })?,
         };
-        // The marker the row releases it by, when it names one (`g19c*`: WATCH_BELOW_THRESHOLD).
+        // The marker the row releases it by, when it names one (`g19c1`/`g19c2`:
+        // WATCH_BELOW_THRESHOLD, `g19c3`: WATCH_STORY_WEAK).
         let marker = release_of(decision).map(str::to_owned);
         return Ok(Pass::Decided(Outcome::Refused(refusal, marker)));
     }
