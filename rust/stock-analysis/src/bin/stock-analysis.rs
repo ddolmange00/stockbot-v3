@@ -101,7 +101,8 @@
 //!                        (Naver terms K1: the company_news.v1 KR partitions rewritten without the items
 //!                        published more than 21 days ago — first stored from the floor day on, when
 //!                        given; read rows kept; a partition every row of which is past the window is
-//!                        reported, not emptied; dry-run counts only)
+//!                        retired under the terms; then, the lake's 60 s reader grace after the last
+//!                        write, every older generation collected in the same run; dry-run counts only)
 //! stock-analysis consensus --market KR|US --data-root <data> [--as-of-ns N] [--mode dry-run|commit]
 //!                        [--json <file>] [--lake-root <analysis>]
 //!                        (RPT-N3: the analysts' consensus of the kept responses -> consensus.v1, one
@@ -3221,37 +3222,51 @@ fn prune_news(args: &Args) -> Result<(), (u8, String)> {
             Some(at)
         }
     };
-    let report = stock_analysis::company_news::prune(&lake, now_ns(), write, floor_ns)
+    // The wait before the collection (the lake's reader grace after the last write): the wall
+    // clock, slept on.
+    let mut settle = |until: i64| loop {
+        let now = now_ns();
+        if now >= until {
+            break now;
+        }
+        let left = u64::try_from(until - now).unwrap_or(0).min(1_000_000_000);
+        std::thread::sleep(std::time::Duration::from_nanos(left));
+    };
+    let report = stock_analysis::company_news::prune(&lake, now_ns(), write, floor_ns, &mut settle)
         .map_err(|e| (2, format!("prune-news: {e}")))?;
     let written = report.commits.iter().filter(|c| c.written).count();
     let collected: usize = report.collected.iter().map(|(_, g)| g.len()).sum();
+    let kept: usize = report.kept_for_readers.iter().map(|(_, g)| g.len()).sum();
     log(&format!(
         "prune-news KR: {} partitions, {} items past {} days, {} to rewrite ({written} written), \
-         {collected} old generations collected, {} kept for readers until the next commit, {} gc \
-         errors, {} would empty",
+         {} retired under the terms, {collected} generations collected, {kept} left in the reader \
+         grace (a commit during the wait), {} gc errors",
         report.partitions,
         report.expired,
         stock_analysis::company_news::KR_KEEP_DAYS,
         report.rewritten.len(),
-        report.kept_for_readers.len(),
+        report.retired.len(),
         report.gc_errors.len(),
-        report.would_empty.len()
     ));
-    if !report.would_empty.is_empty() {
+    if !report.retired.is_empty() {
         log(&format!(
-            "prune-news KR: {} partitions hold only items past {} days — their Naver items stay \
-             stored (the lake refuses an empty commit; a retirement names successors): {}",
-            report.would_empty.len(),
+            "prune-news KR: {} partitions held only items past {} days — {} under the terms \
+             (no successor): {}",
+            report.retired.len(),
             stock_analysis::company_news::KR_KEEP_DAYS,
-            report.would_empty.join(", ")
+            if write { "retired" } else { "to retire" },
+            report.retired.join(", ")
         ));
+    }
+    for (name, error) in &report.gc_errors {
+        log(&format!("prune-news KR: gc {name}: {error}"));
     }
     if let Some(path) = &args.json_out {
         let doc = serde_json::json!({
             "mode": args.mode, "partitions": report.partitions, "expired": report.expired,
-            "rewritten": report.rewritten, "would_empty": report.would_empty, "written": written,
-            "collected": report.collected, "kept_for_readers": report.kept_for_readers,
-            "gc_errors": report.gc_errors,
+            "rewritten": report.rewritten, "retired": report.retired, "written": written,
+            "collected_at_ns": report.collected_at_ns, "collected": report.collected,
+            "kept_for_readers": report.kept_for_readers, "gc_errors": report.gc_errors,
         });
         let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| (2, e.to_string()))?;
         std::fs::write(path, bytes).map_err(|e| (2, format!("{}: {e}", path.display())))?;

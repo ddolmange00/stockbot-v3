@@ -2,7 +2,9 @@
 //! written only while `CURRENT` is the verified generation; named reads and
 //! commits refused; the retired gc — `CURRENT` included, after its grace from
 //! the retirement, never a pinned generation, never past a commit made after
-//! the retirement — leaving the marker and the tombstones.
+//! the retirement — leaving the marker and the tombstones. A retirement
+//! without successors only under a stated cause (the source's terms expired the
+//! rows, lead 2026-10-18).
 
 mod common;
 
@@ -21,7 +23,7 @@ use stock_lake::reader::{
     visit_partition,
 };
 use stock_lake::retire::{
-    RETIRED_SCHEMA, RetireRequest, is_retired, read_marker, retire_partition,
+    RETIRED_SCHEMA, RetireCause, RetireRequest, is_retired, read_marker, retire_partition,
 };
 
 const NO_REVISIONS: [String; 0] = [];
@@ -61,9 +63,19 @@ fn retire<'a>(
         partition: PARTITION,
         generation,
         successors,
+        cause: RetireCause::Moved,
         writer_id: "nport-quarters",
         reason: "rows moved to the successor",
         now_ns: at,
+    }
+}
+
+/// A deletion under the source's terms (no successor).
+fn terms<'a>(root: &'a TempRoot, successors: &'a [String]) -> RetireRequest<'a> {
+    RetireRequest {
+        cause: RetireCause::TermsExpiry,
+        reason: "source terms: kept 21 days",
+        ..retire(root, 2, successors, now())
     }
 }
 
@@ -177,6 +189,53 @@ fn a_retirement_names_its_successors_and_its_reason() {
     .expect_err("no reason");
     assert!(matches!(err, LakeError::InvalidArgument { .. }), "{err}");
     assert!(!is_retired(&partition_dir(root.path())));
+}
+
+/// The cause rules: rows that moved name successors (an empty list is refused,
+/// so no partition loses its rows quietly); rows deleted under a source's terms
+/// name none and say so. A moved marker is written without the cause (the
+/// markers before it, byte for byte), a terms marker with it; a cause differs =
+/// another retirement.
+#[test]
+fn a_retirement_without_successors_is_a_deletion_under_the_sources_terms_only() {
+    let root = TempRoot::new("retire-terms");
+    two_generations(&root);
+    let none: Vec<String> = Vec::new();
+    let next = successors();
+    let err = retire_partition(&terms(&root, &next)).expect_err("terms with successors");
+    assert!(matches!(err, LakeError::InvalidArgument { .. }), "{err}");
+    assert!(!is_retired(&partition_dir(root.path())));
+    let marker = retire_partition(&terms(&root, &none)).expect("terms");
+    assert_eq!(marker.cause, RetireCause::TermsExpiry);
+    assert!(marker.successors.is_empty());
+    let text =
+        fs::read_to_string(layout::retired_path(&partition_dir(root.path()))).expect("marker");
+    assert!(text.contains("\"cause\": \"TERMS_EXPIRY\""), "{text}");
+    assert_eq!(
+        read_marker(&partition_dir(root.path())).expect("read"),
+        Some(marker.clone())
+    );
+    assert_eq!(
+        retire_partition(&terms(&root, &none)).expect("again"),
+        marker
+    );
+    let err = retire_partition(&retire(&root, 2, &next, now())).expect_err("moved now");
+    assert!(matches!(err, LakeError::Retired { .. }), "{err}");
+    let err = read_partition(root.path(), DATASET, PARTITION, Verify::Sha256).expect_err("read");
+    assert!(matches!(err, LakeError::Retired { .. }), "{err}");
+
+    let moved = TempRoot::new("retire-moved-bytes");
+    two_generations(&moved);
+    retire_partition(&retire(&moved, 2, &next, now())).expect("moved");
+    let text =
+        fs::read_to_string(layout::retired_path(&partition_dir(moved.path()))).expect("marker");
+    assert!(!text.contains("cause"), "{text}");
+    assert_eq!(
+        read_marker(&partition_dir(moved.path()))
+            .expect("read")
+            .map(|m| m.cause),
+        Some(RetireCause::Moved)
+    );
 }
 
 #[test]

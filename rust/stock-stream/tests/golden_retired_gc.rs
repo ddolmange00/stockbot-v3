@@ -18,7 +18,7 @@ use stock_domain::market::MarketId;
 use stock_domain::sqlite::research;
 use stock_domain::sqlite::{self, WriterId};
 use stock_lake::layout;
-use stock_lake::retire::{RetireRequest, retire_partition};
+use stock_lake::retire::{RetireCause, RetireRequest, retire_partition};
 use stock_runtime::TrialSpec;
 use stock_runtime::lake_pins::{self, LakeGenerationRef};
 use stock_stream::lake_gc::{self, GcMode, PinAuthority};
@@ -106,6 +106,7 @@ fn retire(lake: &Path, partition: &str, at: i64) {
         partition,
         generation: 3,
         successors: &successors,
+        cause: RetireCause::Moved,
         writer_id: "golden-retire",
         reason: "rows moved",
         now_ns: at,
