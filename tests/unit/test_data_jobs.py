@@ -835,9 +835,9 @@ def test_finnhub_job_runs_the_pass_then_earnings_then_consensus_before_the_deadl
 
 
 def test_kr_company_news_job_runs_the_pass_outside_the_kr_session(tmp_path):
-    """company_analysis KR port (lead 6e 2026-10-15): the scope (when the runner pairs are given), then
-    ``stock-surface kr-company-news`` with the producer env file and the next 08:25 KST as its deadline; a run
-    started inside the KR session reads nothing (the analysis lake takes no writes in it)."""
+    """company_analysis KR port (lead 6e 2026-10-15): the 21-day prune first (G2-T4 2026-10-19), the scope (when
+    the runner pairs are given), then ``stock-surface kr-company-news`` with the producer env file and the next 08:25 KST
+    as its deadline; a run started inside the KR session writes nothing (the analysis lake takes no writes in it)."""
     from datetime import UTC, datetime
 
     module = _load("kr_company_news")
@@ -859,22 +859,22 @@ def test_kr_company_news_job_runs_the_pass_outside_the_kr_session(tmp_path):
     deadline = str(int(next_open.timestamp()) * 1_000_000_000)
     paired = [*base, "--runtime-state", "S", "--shadow-config", "C"]
     assert module.main(paired, clock=lambda: at, step=step) == 0
-    assert [c[1] for c in calls] == ["interest-symbols", "kr-company-news", "prune-news"]
-    news = calls[1]
+    assert [c[1] for c in calls] == ["prune-news", "interest-symbols", "kr-company-news"]
+    news = calls[2]
     assert news[news.index("--deadline-ns") + 1] == deadline
     assert news[news.index("--producer-env-file") + 1] == producer
     assert news[news.index("--symbols-file") + 1].endswith("scope_KR.txt")
     calls.clear()
     assert module.main(base, clock=lambda: at, step=step) == 0
-    assert [c[1] for c in calls] == ["kr-company-news", "prune-news"]
-    assert "--symbols-file" not in calls[0]
+    assert [c[1] for c in calls] == ["prune-news", "kr-company-news"]
+    assert "--symbols-file" not in calls[1]
     calls.clear()
     session = datetime(2026, 10, 15, 1, 0, tzinfo=UTC)  # 10:00 KST
     assert module.main(base, clock=lambda: session, step=step) == 0
     assert calls == []
-    # The 21-day prune (Naver terms K1) runs after every pass, every stored item judged (no floor).
+    # The 21-day prune (Naver terms K1) runs first, every stored item judged (no floor).
     assert module.main(base, clock=lambda: at, step=step) == 0
-    prune = calls[-1]
+    prune = calls[0]
     assert prune[1] == "prune-news"
     assert prune[prune.index("--mode") + 1] == "commit"
     assert not any(flag.startswith("--first-stored") for flag in prune)
@@ -883,6 +883,28 @@ def test_kr_company_news_job_runs_the_pass_outside_the_kr_session(tmp_path):
     missing = [*base, "--compute-bin", str(tmp_path / "absent.exe")]
     assert module.main(missing, clock=lambda: at, step=step) == module.rd.EXIT_PARTIAL
     assert [c[1] for c in calls] == ["kr-company-news"]
+    # No stock-surface, or a scope that fails: the prune has run all the same.
+    calls.clear()
+    no_surface = [*base, "--surface-bin", str(tmp_path / "absent-surface.exe")]
+    assert module.main(no_surface, clock=lambda: at, step=step) == module.rd.EXIT_SOURCE
+    assert [c[1] for c in calls] == ["prune-news"]
+    calls.clear()
+
+    def scope_fails(command, kind, log):
+        calls.append(list(command))
+        return 2 if kind == "scope" else 0
+
+    assert module.main(paired, clock=lambda: at, step=scope_fails) == module.rd.EXIT_SOURCE
+    assert [c[1] for c in calls] == ["prune-news", "interest-symbols"]
+    # A prune that could not write is the run's write failure whatever the pass did.
+    calls.clear()
+
+    def prune_fails(command, kind, log):
+        calls.append(list(command))
+        return 2 if kind == "prune" else 0
+
+    assert module.main(base, clock=lambda: at, step=prune_fails) == module.rd.EXIT_WRITE
+    assert [c[1] for c in calls] == ["prune-news", "kr-company-news"]
 
 
 def test_open_data_13f_and_ftd_run_the_rust_producers(in_process):
