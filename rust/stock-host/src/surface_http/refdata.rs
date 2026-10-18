@@ -8,7 +8,7 @@
 //! | `data/us/observe/finra_short_volume/US_<date>.json` (`finra_short_volume.v1`, latest name) | `investor_flow.py --market US` | `ui.sector_flow.v1.us_short_volume` |
 //! | canonical lake `investor_flows` (`data/lake/canonical/investor_flows/market=KR/period=<YYYY-MM>`, `investor_flows.v1`, DAT-29) | `scripts/ops/ingest_investor_flows.py` | `ui.instrument_overview.v1` overview · flow — the settled daily rows (per request, LIVE at the request instant) |
 //! | `data/observe/investor_flow/KR/<S>.json` (`investor_flow.v1`) | `investor_flow.py` | `ui.instrument_overview.v1` flow — the intraday estimate only |
-//! | analysis lake `analysis_scores` (`data/lake/analysis/analysis_scores/market=<M>/bucket=<NN>`, documents `company_analysis_scores.v1`) | `analysis_scores.py` | `ui.instrument_overview.v1` overview (per request) — horizon scores, sleeves and the `metric_evaluations.v1` block (sector / own-history verdicts per metric) |
+//! | analysis lake `analysis_scores` (`data/lake/analysis/analysis_scores/market=<M>/bucket=<NN>`, documents `company_analysis_scores.v1`) | `stock-analysis scores` (`score_formulas::batch`; the Python `analysis_scores.py` is retired) | `ui.instrument_overview.v1` overview (per request) — horizon scores, sleeves and the `metric_evaluations.v1` block (sector / own-history verdicts per metric) |
 //!
 //! Nothing here computes: every number is the producer's, carried with its
 //! unit words and as-of; an absent or refused file is `null` + why. The US has

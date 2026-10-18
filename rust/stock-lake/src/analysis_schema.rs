@@ -1368,7 +1368,8 @@ pub fn filing_digests_schema_v1() -> Schema {
 }
 
 /// `analysis_scores.v1` — the stored `company_analysis_scores.v1` document of one instrument
-/// (`scripts/ops/data_jobs/analysis_scores.py`), partition `market=<M>/bucket=<NN>` (the
+/// (the score job `stock-analysis scores`, `stock_analysis::score_formulas::batch`; the Python
+/// `analysis_scores.py` it replaced is retired), partition `market=<M>/bucket=<NN>` (the
 /// `analysis_deep` symbol bucket). One row per instrument, replaced when the producer writes it
 /// again; `analysis_id` and `formula_revision` are what the document rests on.
 pub fn analysis_scores_schema_v1() -> Schema {

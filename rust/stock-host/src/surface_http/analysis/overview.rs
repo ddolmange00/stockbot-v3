@@ -1573,9 +1573,9 @@ fn gap(field: &str, reason: &str) -> Value {
 }
 
 /// The two legacy view blocks this surface does not compute: carried from
-/// the stored `company_analysis_scores.v1` (same Python functions, stored by
-/// `analysis_scores.py`), or a gap each when that file is absent or rests on
-/// another analysis revision.
+/// the stored `company_analysis_scores.v1` (the legacy Python functions ported
+/// rule for rule, stored by the score job `stock-analysis scores`), or a gap
+/// each when that document is absent or rests on another analysis revision.
 fn computed_gaps(extras: &InstrumentExtras) -> Vec<Value> {
     match &extras.scores_reason {
         None => Vec::new(),
