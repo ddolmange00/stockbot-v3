@@ -185,9 +185,14 @@
       "reference": {
         "heat_warning_bp": 600,
         "heat_warning_use": "DISPLAY_ONLY",
+        "per_name_1r_basis": "FLAT_POLICY_RATE",
         "per_name_1r_bp": 50,
+        "per_name_1r_policies": [
+          "NAV_RISK_0P5PCT_V1",
+          "SETUP_TYPE_RISK_TIERS_V1"
+        ],
         "per_name_1r_rule": "NAV_RISK_0P5PCT_V1",
-        "source": "STRATEGY.md §6 종목당 1R 0.5% · 포트 총 오픈 리스크 경고선 6%(차단 없음, STR-22)"
+        "source": "STRATEGY.md §6 종목당 1R 0.5%(평평한 1R 정책의 비율 — 셋업 유형별 1R 정책 패키지는 진입마다 셋업 유형의 기준과 등급으로 정하고 그 실제는 포지션별 동결 1R) · 포트 총 오픈 리스크 경고선 6%(차단 없음, STR-22)"
       },
       "used": "0.00",
       "used_bp": 0
