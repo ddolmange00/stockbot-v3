@@ -37,9 +37,11 @@
 //!   `data/us/learning/data_completeness` — `run_data_completeness.py` writes the US
 //!   report under `US_DATA_LEARNING_DIR`), axes trimmed to their verdict fields.
 //! * **US symbol master daily** — `data/state/symbol_master/us_daily/<ET date>.json`
-//!   (`stock-migrate symbols us-daily`, `symbols_us_daily_report.v2`, DAT-30 ④): the
-//!   newest day's result, gates and change list as the job wrote them, and the last
-//!   seven days' results. Nothing is judged here — the job's gates are the verdict.
+//!   (`stock-migrate symbols us-daily`, `symbols_us_daily_report.v2` / `.v3`, DAT-30 ④):
+//!   the newest day's result, gates and change list as the job wrote them, and the last
+//!   seven days' results. Nothing is judged here — the job's gates are the verdict. v3
+//!   adds the result `SKIPPED_UNJUDGEABLE` (a day passed over because its directory copy
+//!   was replaced) with its `cause` / `cause_detail`, and `skipped_days` on later reports.
 //! * **break verification** — `data/state/break_verification/<M>.pending.count.json`
 //!   (`stock-analysis pending-breaks`, the daily 22:30 task; owner 2026-10-10: a US
 //!   one-day move the ledger does not explain is flagged pending and checked per symbol,
@@ -581,15 +583,20 @@ fn completeness_key(name: &str) -> Option<(&str, &str)> {
 
 // ── US symbol master daily ──────────────────────────────────────────────────
 
-/// A `symbols_us_daily_report.v2`, trimmed at parse time to what the page reads (the
-/// `still_listed` names become their count — 900+ rows the page does not list).
+/// A `symbols_us_daily_report.v2` or `.v3`, trimmed at parse time to what the page reads
+/// (the `still_listed` names become their count — 900+ rows the page does not list). The v3
+/// skip fields (`cause`, `cause_detail`, `skipped_days`) are passed on only when the report
+/// has them (a v2 report reads as before).
 fn parse_symbol_master_daily(bytes: &[u8]) -> Result<Value, String> {
     let body: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
-    if body.get("schema_version").and_then(Value::as_str) != Some("symbols_us_daily_report.v2") {
-        return Err("schema_version ≠ symbols_us_daily_report.v2".to_string());
+    if !matches!(
+        body.get("schema_version").and_then(Value::as_str),
+        Some("symbols_us_daily_report.v2" | "symbols_us_daily_report.v3")
+    ) {
+        return Err("schema_version ≠ symbols_us_daily_report.v2 | .v3".to_string());
     }
     let pick = |key: &str| body.get(key).cloned().unwrap_or(Value::Null);
-    Ok(json!({
+    let mut out = json!({
         "date": pick("date"),
         "result": pick("result"),
         "generation_before": pick("generation_before"),
@@ -605,7 +612,13 @@ fn parse_symbol_master_daily(bytes: &[u8]) -> Result<Value, String> {
         "inactive_source": pick("inactive_source"),
         "approval": pick("approval"),
         "closes_definition": pick("closes_definition"),
-    }))
+    });
+    for key in ["cause", "cause_detail", "skipped_days"] {
+        if let Some(value) = body.get(key) {
+            out[key] = value.clone();
+        }
+    }
+    Ok(out)
 }
 
 // ── break verification ──────────────────────────────────────────────────────
@@ -1493,9 +1506,17 @@ fn symbol_master_daily_block(reader: &SystemReader) -> Value {
                     "events": report.pointer("/counts/events"),
                     "generation": report.get("generation"),
                 });
+                let cause = report
+                    .get("cause")
+                    .and_then(Value::as_str)
+                    .unwrap_or("사유 칸 없음")
+                    .to_string();
                 blank::reason_nulls(&mut row, |key| match key {
                     "generation" if result != "APPLIED" => blank::not_applicable(format!(
                         "{result} — 마스터에 적용하지 않아 판본(generation) 없음"
+                    )),
+                    "events" if result == "SKIPPED_UNJUDGEABLE" => blank::not_applicable(format!(
+                        "{result}({cause}) — 판정하지 못하고 건너뛴 날이라 사건 수 없음"
                     )),
                     _ => blank::unjudgeable(
                         format!("일일 갱신 보고서에 {key} 칸이 없음"),
