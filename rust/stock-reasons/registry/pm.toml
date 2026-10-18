@@ -240,7 +240,7 @@ measure = ["pm_events"]
 
 [[reason]]
 code = "PM_SETUP_SIGNAL_HELD"
-ko = "보유 종목에 셋업 신호(판정일마다 한 번 기록) — 진입은 INSTRUMENT_HELD 로 거절, 관리 입력으로 씀"
+ko = "보유 종목에 셋업 신호(판정일마다 한 번 기록) — 진입은 보유 종목이라 거절, 관리 입력으로 씀"
 detail = "FLOW-1018 §1-8: 돌파 계열 = 불타기 요청 원자, 지지 계열 = 지킬 존 후보, F4 = 흡수 반등 추가"
 kind = "record"
 severity = "notice"
