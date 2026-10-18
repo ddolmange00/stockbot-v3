@@ -1022,7 +1022,7 @@
           </div>
         {/each}
 
-        <WorkingOrders orders={working} {acct} {liveOn} {market} band={pv?.band ?? null} loaded={book !== null} />
+        <WorkingOrders orders={working} {acct} {liveOn} {market} {symbol} band={pv?.band ?? null} loaded={book !== null} />
       </div>
     </section>
   {/if}
