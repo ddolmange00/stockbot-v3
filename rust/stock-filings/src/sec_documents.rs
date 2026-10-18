@@ -446,10 +446,10 @@ async fn read_one(
                 Some(doc) => Some(doc),
                 None => {
                     let year = documents::year_of(filing.filing_date);
-                    if !held.contains_key(&year) {
+                    if let std::collections::btree_map::Entry::Vacant(slot) = held.entry(year) {
                         let docs = documents::read_filer_years(lake, cik, [year])
                             .map_err(|e| format!("sec_documents {cik} {year}: {e}"))?;
-                        held.insert(year, docs);
+                        slot.insert(docs);
                     }
                     held.get(&year).and_then(|docs| {
                         docs.iter()
