@@ -452,7 +452,11 @@ def chain_rows(
                 values[column] = int(cell.value)
         if series.exchange_code is None:
             reasons["exchange_code"] = series.code_reason or "SOURCE_BLANK"
-        degraded = any(code in ("FIELD_ABSENT", "UNDERLYING_ABSENT") for code in reasons.values())
+        # G2-T4 1: no K200 close (absent, blank or 0 — the at-the-money strike stands on it) is
+        # DEGRADED like an absent field; the job re-fetches a DEGRADED session in its catch-up.
+        degraded = underlying.value is None or any(
+            code == "FIELD_ABSENT" for code in reasons.values()
+        )
         series_text = series_id(series.expiry_month, series.right, series.strike_milli)
         out.append(
             {

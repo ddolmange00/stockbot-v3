@@ -291,7 +291,7 @@ def _args(tmp_path, **over):
 
 
 def _run(job, args, fake, log_lines):
-    return job.run(args, log_lines.append, fetch=fake.fetch, commit=fake.commit, held=lambda _iso: set(),
+    return job.run(args, log_lines.append, fetch=fake.fetch, commit=fake.commit, held=lambda _iso: {},
                    partition_of=lambda iso: f"period={iso[:7]}", calendar=_calendar,
                    now_ns=lambda: MORNING + 86_400_000_000_000 * 3, sleep=lambda _s: None)  # fmt: skip
 
@@ -315,7 +315,7 @@ def test_the_budget_stop_saves_the_cursor_and_the_next_day_resumes(tmp_path):
     # the next KST day: the ledger is fresh, the cursor resumes at 10-14 (--from/--to no longer read)
     later = Fake()
     code = job.run(_args(tmp_path, start="2026-10-16", end="2026-10-16"), [].append, fetch=later.fetch,
-                   commit=later.commit, held=lambda _iso: set(), partition_of=lambda iso: f"period={iso[:7]}",
+                   commit=later.commit, held=lambda _iso: {}, partition_of=lambda iso: f"period={iso[:7]}",
                    calendar=_calendar, now_ns=lambda: MORNING + 86_400_000_000_000 * 4, sleep=lambda _s: None)  # fmt: skip
     assert code == job.EXIT_OK
     assert [c[1] for c in later.calls][::2] == ["20261014", "20261013"]
@@ -338,7 +338,7 @@ def test_daily_skips_today_and_an_unpublished_newest_session_is_exit_4(tmp_path)
     fake, lines = Fake(empty={"20261016"}), []
     # now = 2026-10-17 morning: the daily targets are the sessions before the 17th
     code = job.run(_args(tmp_path, mode="daily", catch_up=2), lines.append, fetch=fake.fetch, commit=fake.commit,
-                   held=lambda _iso: set(), partition_of=lambda iso: f"period={iso[:7]}", calendar=_calendar,
+                   held=lambda _iso: {}, partition_of=lambda iso: f"period={iso[:7]}", calendar=_calendar,
                    now_ns=lambda: MORNING, sleep=lambda _s: None)  # fmt: skip
     assert code == job.EXIT_NOT_PUBLISHED
     # 10-15 = both calls, 10-16 = the option board only (empty → no index call)
@@ -369,7 +369,7 @@ def test_a_backfill_whose_sessions_are_all_held_finishes_without_a_call(tmp_path
         [].append,
         fetch=fake.fetch,
         commit=fake.commit,
-        held=lambda _iso: {d.isoformat() for d in SESSIONS},
+        held=lambda _iso: {d.isoformat(): False for d in SESSIONS},
         partition_of=lambda iso: f"period={iso[:7]}",
         calendar=_calendar,
         now_ns=lambda: MORNING,
@@ -380,3 +380,23 @@ def test_a_backfill_whose_sessions_are_all_held_finishes_without_a_call(tmp_path
         (tmp_path / "state" / "options_chain" / "krx_backfill.json").read_text(encoding="utf-8")
     )
     assert cursor["next_session"] is None
+
+
+def test_a_blank_or_zero_k200_close_is_degraded_and_a_recent_degraded_session_is_asked_again():
+    # G2-T4 1: '' / '-' / 0 for the K200 close leave underlying_raw NULL — DEGRADED, as an absent row.
+    for close in ("", "-", "0"):
+        body = {"OutBlock_1": [{"BAS_DD": "20261016", "IDX_NM": "코스피 200", "CLSPRC_IDX": close}]}
+        underlying, _ = chain.parse_k200_close(body, DAY)
+        assert underlying.value is None
+        day = chain.parse_options(options_body(), DAY)
+        rows = chain.chain_rows(day, underlying, [payload("drv/opt_bydd_trd", options_body())],
+                                ingested_at_ns=MORNING + 1)  # fmt: skip
+        assert {row["quality"] for row in rows} == {"DEGRADED"}, close
+    job = _job()
+    sessions = {d.isoformat() for d, _ in _calendar(chain.MARKET, date(2026, 10, 1), date(2026, 10, 18))}
+    # Held healthy = not asked; held DEGRADED = asked again; not held = asked.
+    newest = max(sessions)
+    stored = {iso: False for iso in sessions}
+    stored[newest] = True
+    targets = job.daily_targets(_calendar, MORNING + 86_400_000_000_000 * 3, 5, lambda _iso: stored)
+    assert [d.isoformat() for d in targets] == [newest]
