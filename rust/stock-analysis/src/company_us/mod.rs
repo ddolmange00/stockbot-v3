@@ -23,9 +23,11 @@
 //! * The store is [`crate::deep::put`] — the same call the Python store reaches.
 
 pub mod business;
+pub mod capital_quality;
 pub mod companyfacts;
 pub mod consensus;
 pub mod earnings;
+pub mod equity_supply;
 pub mod fundamentals;
 pub mod governance;
 pub mod identity;
@@ -34,6 +36,7 @@ pub mod ownership;
 pub mod price;
 pub mod research;
 pub mod schedule13;
+pub mod sec_documents;
 pub mod sec_list;
 pub mod sector_official;
 pub mod short;

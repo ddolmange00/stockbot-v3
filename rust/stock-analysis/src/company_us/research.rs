@@ -6,6 +6,8 @@
 //! * `fund_holdings` — [`crate::nport_models::load_stock_holders_by_ticker`] (the Python
 //!   `sec_nport.component_of`);
 //! * `sector_official` — [`super::sector_official`] (`us_official_records.v1`);
+//! * `capital_quality` — [`super::capital_quality`] (`sec_facts.v1` + the document's periods);
+//! * `equity_supply` — [`super::equity_supply`] (`sec_filings.v1` + the filing documents);
 //! * `earnings_history` — [`super::earnings`] (the caller's);
 //! * the rest — not assembled yet (their collections and ports: contract map §2.5); UNSUPPORTED
 //!   with [`super::NOT_ASSEMBLED`].
@@ -486,6 +488,8 @@ pub fn load(
             "fails_to_deliver" => fails_to_deliver(lakes, request),
             "fund_holdings" => fund_holdings(lakes, request),
             "sector_official" => super::sector_official::component(lakes, request, inputs.identity),
+            "capital_quality" => super::capital_quality::component(lakes, request, inputs),
+            "equity_supply" => super::equity_supply::component(lakes, request, inputs.cik),
             "earnings_history" => earnings_history
                 .take()
                 .unwrap_or_else(|| Component::unavailable("earnings_history", NOT_ASSEMBLED, false)),
