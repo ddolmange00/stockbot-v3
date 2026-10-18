@@ -3601,6 +3601,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     LIST_DEMOTED: '워치로 돌아감',
     LIST_DROPPED: '목록에서 빠짐',
     FILING: '공시',
+    NEWS_TONE: '뉴스 판정 바뀜(호재 · 악재 · 중립)',
     NEAR_STOP: '손절선 근처',
     NEAR_STOP_CLEARED: '손절선 근처 벗어남',
   },
@@ -3613,9 +3614,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   },
   /** 알림 센터가 아직 싣지 않는 것과 그 까닭(서버 `gaps[].code`). */
   alertGap: {
-    NEWS_BURST_RULE: '뉴스 급증 알림 — 급증으로 볼 기준이 아직 없음',
     PRICE_LEVEL_C10: '가격 레벨 알림 — 관심 종목의 가격 레벨을 정하는 기준이 아직 없음',
-    CANDIDATE_LISTS_T1_3: '후보 · 워치 변화 — 세 목록이 생기면 그 변화로',
     US_EARNINGS_SOURCE: '미장 실적일 알림 — 실적 발표 일정을 받아 오는 곳이 아직 없음',
   },
   /** 알림 시각이 무엇의 시각인가(서버 `at_basis`). */
@@ -3632,6 +3631,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     SCHEDULE_DAY: '예정일 전날 0시(시장 현지)',
     BID_OBSERVED: '매수 1호가 관측 시각',
     LIST_PUBLISHED: '러너 목록 게시 시각(1분마다 — 결정보다 최대 1분 늦음)',
+    NEWS_READ: '그 종목 뉴스를 수집한 시각(그 수집으로 판정이 바뀜)',
   },
   /** 알림 센터가 읽는 원천(서버 `sources[].name`). */
   alertSource: {
@@ -3648,6 +3648,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     alert_mutes: '알림 끄기 기록',
     interest_list: '관심 목록',
     candidate_lists: '러너 목록 이동(워치 · 후보)',
+    company_news: '종목 뉴스 수집분(기사 제목 판정)',
   },
   /** 알림 원천 상태(서버 `sources[].status` — 실적 일정은 보유 일정 축의 상태를 그대로). */
   alertSourceStatus: {

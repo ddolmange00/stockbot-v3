@@ -1400,6 +1400,9 @@ export interface EventRow {
   /** ② 늦은 기사 표지(종목분석 뉴스 탭 — 서버 `news_late`, 규칙 news-late) — 뉴스만, 옛 서버·다른 표면은 없음(undefined). */
   late?: NewsLate | null;
   late_blank_reason?: string | null;
+  /** 제목 판정(종목분석 뉴스 탭 — 서버 `news_tone`, 코드 규칙 사전): 호재 · 악재 · 중립과 그 판정을 낸 사전 말. 판정 없는 행 · 다른 표면은 없음(undefined). */
+  tone?: 'GOOD' | 'BAD' | 'NEUTRAL';
+  tone_terms?: string[];
 }
 
 /** ② 늦은 기사 표지 한 세션 — 전일 종가 대비 최대 |움직임|(%)과 일봉 ATR14(%), 반응했는가. */
@@ -1564,6 +1567,12 @@ export function parseEventRow(value: unknown, path: string, sink: RowDefect[]): 
     importance: strOrNull(has(o, 'importance', path), `${path}.importance`),
     ...(Object.hasOwn(o, 'late')
       ? { late: parseNewsLate(opt(o, 'late'), `${path}.late`), late_blank_reason: strOrNull(opt(o, 'late_blank_reason'), `${path}.late_blank_reason`) }
+      : {}),
+    ...(typeof o.tone === 'string'
+      ? {
+          tone: oneOf(o.tone, `${path}.tone`, ['GOOD', 'BAD', 'NEUTRAL'] as const),
+          tone_terms: Array.isArray(o.tone_terms) ? o.tone_terms.filter((t): t is string => typeof t === 'string') : [],
+        }
       : {}),
     classification: nullableObj(opt(o, 'classification'), `${path}.classification`, (c) => ({
       category_label: textOrNull(opt(c, 'category_label')),

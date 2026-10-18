@@ -100,7 +100,8 @@ describe('그리기 보조(판정 없음)', () => {
     expect(merged.map((g) => g.tier)).toEqual([...merged.map((g) => g.tier)].sort((a, b) => a - b));
     const totals = tierTotals([kr, us]);
     for (const t of ALERT_TIERS) expect(totals[t], t).toBe(kr.counts[t].groups + us.counts[t].groups);
-    expect(totals).toEqual({ HOLDING_PROTECTION: 2, HOLDING_EVENT: 4, CANDIDATE: 4, INTEREST: 3 });
+    // ④ = 국장 공시 둘 · 국장 뉴스 판정 하나(035720 중립 → 악재) · 미장 공시 하나.
+    expect(totals).toEqual({ HOLDING_PROTECTION: 2, HOLDING_EVENT: 4, CANDIDATE: 4, INTEREST: 4 });
   });
 
   it('종 숫자 = 마지막으로 본 시각 뒤의 묶음 — 기준점이 없으면 0(부팅 때 울리지 않음)', () => {
@@ -118,7 +119,9 @@ describe('그리기 보조(판정 없음)', () => {
 
   it('공백 줄 = 같은 코드는 한 줄(두 시장), 미장만의 것은 미장', () => {
     const gaps = gapLines([kr, us]);
-    expect(gaps.find((g) => g.code === 'NEWS_BURST_RULE')?.markets).toEqual(['KR', 'US']);
+    expect(gaps.find((g) => g.code === 'PRICE_LEVEL_C10')?.markets).toEqual(['KR', 'US']);
+    // 뉴스 알림은 판정 변화(NEWS_TONE)로 생겨 공백 줄이 아님.
+    expect(gaps.some((g) => g.code === 'NEWS_BURST_RULE')).toBe(false);
     expect(gaps.find((g) => g.code === 'US_EARNINGS_SOURCE')?.markets).toEqual(['US']);
   });
 
@@ -138,6 +141,7 @@ describe('그리기 보조(판정 없음)', () => {
       'FILING_ACCEPTED',
       'SCHEDULE_DAY',
       'LIST_PUBLISHED',
+      'NEWS_READ',
     ]) {
       expect(term('alertAtBasis', basis)?.known, basis).toBe(true);
     }

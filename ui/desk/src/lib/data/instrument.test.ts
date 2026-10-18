@@ -96,6 +96,66 @@ describe('§19 골든 — 국장·미장 같은 깊이', () => {
     expect(news.blank_reason).toContain('기사 본문 미수집');
   });
 
+  it('뉴스 판정(news_activity)과 제목별 판정은 서버 값 그대로, 옛 서버(키 없음)는 null, 모르는 판정 어휘는 그 행만 결함으로', () => {
+    const env = golden({ kind: 'overview', market: 'KR', symbol: '005930', section: 'news' }) as {
+      data: { content: { body: { news: { items: Record<string, unknown>[] }; news_activity?: unknown } } };
+    };
+    // 옛 서버 = 키 없음(골든이 새 서버로 다시 떠져도 같은 경우를 만든다).
+    const before = structuredClone(env);
+    delete before.data.content.body.news_activity;
+    for (const row of before.data.content.body.news.items) {
+      delete row.tone;
+      delete row.tone_terms;
+    }
+    const old = parseOverview(before);
+    if (old.data.content?.section !== 'news') throw new Error('news');
+    expect(old.data.content.body.news_activity).toBeNull();
+    expect(old.data.content.body.news.items[0].tone).toBeUndefined();
+
+    env.data.content.body.news.items[0].tone = 'BAD';
+    env.data.content.body.news.items[0].tone_terms = ['유상증자'];
+    env.data.content.body.news_activity = {
+      value: {
+        tone: 'BAD', tone_rule: 'news-tone.2026-10-18.1', as_of: '2026-10-18T06:00:00Z',
+        window_start: '2026-09-28', window_end: '2026-10-17', recent_days: 5, base_days: 15,
+        recent_items: 6, recent_good: 1, recent_bad: 4, recent_neutral: 1,
+        base_items: 9, base_good: 3, base_bad: 2, base_neutral: 4,
+        daily_counts: [{ date: '2026-10-17', items: 3, good: 0, bad: 2, neutral: 1 }],
+        blank_reason: null,
+      },
+      evidence_section: 'news', health: 'HEALTHY', as_of: '2026-10-18T06:00:00Z', note: null, blank_reason: null,
+    };
+    const now = parseOverview(structuredClone(env));
+    if (now.data.content?.section !== 'news') throw new Error('news');
+    const act = now.data.content.body.news_activity;
+    expect(act?.tone).toBe('BAD');
+    expect(act?.recent).toEqual({ items: 6, good: 1, bad: 4, neutral: 1 });
+    expect(act?.base.neutral).toBe(4);
+    expect(act?.daily).toEqual([{ date: '2026-10-17', items: 3, good: 0, bad: 2, neutral: 1 }]);
+    expect(now.data.content.body.news.items[0].tone).toBe('BAD');
+    expect(now.data.content.body.news.items[0].tone_terms).toEqual(['유상증자']);
+
+    // 판정 못 낸 구획은 값 null + 사유.
+    const blank = structuredClone(env);
+    blank.data.content.body.news_activity = {
+      value: null, evidence_section: 'news', health: null, as_of: null, note: null, blank_reason: '최근 뉴스 수집분 없음',
+    };
+    const b = parseOverview(blank);
+    if (b.data.content?.section !== 'news') throw new Error('news');
+    expect(b.data.content.body.news_activity).toBeNull();
+    expect(b.data.content.body.news_activity_blank_reason).toBe('최근 뉴스 수집분 없음');
+
+    const rows = env.data.content.body.news.items.length;
+    env.data.content.body.news.items[0].tone = 'BULLISH';
+    env.data.content.body.news_activity = { ...(env.data.content.body.news_activity as object), value: { tone: 'BULLISH' } };
+    expect(() => parseOverview(structuredClone(env))).toThrow(ContractError);
+    delete env.data.content.body.news_activity;
+    const bad = parseOverview(env);
+    if (bad.data.content?.section !== 'news') throw new Error('news');
+    expect(bad.data.content.body.news.items).toHaveLength(rows - 1);
+    expect(bad.data.defects.some((d) => d.reason.includes('tone'))).toBe(true);
+  });
+
   it('§23 저장된 지평 점수·슬리브 · 국장 종목 수급(날짜와 함께) · 미장은 수급 공백 사유', () => {
     const kr = parseOverview(golden({ kind: 'overview', market: 'KR', symbol: '005930', section: 'overview' }));
     const us = parseOverview(golden({ kind: 'overview', market: 'US', symbol: 'NVDA', section: 'overview' }));

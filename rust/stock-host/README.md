@@ -907,7 +907,8 @@ fenced. The interpreter is `C:\stock\venv-desk` (outside the legacy tree, like
 `C:\stock\bin\data-job.cmd <job> [args]`. The fence was checked, not assumed:
 before this, `stockbot/surface/surface_export.py` imported the retired
 `stockbot.app.runtime.control_requests` at module level, so the surface export,
-`scripts/analyze_stock.py` and `scripts/ops/toss_snapshot_consumer.py` could
+the retired `scripts/analyze_stock.py` (company analysis is now `stock-analysis company-kr` /
+`company-us`, `stock_analysis::company_kr` · `company_us`) and `scripts/ops/toss_snapshot_consumer.py` could
 not be imported once the Rust marker existed; that read is now lazy and says
 "retired" after cutover (`tests/unit/test_data_jobs.py` loads every job under
 `STOCKBOT_TRADING_AUTHORITY=rust`).

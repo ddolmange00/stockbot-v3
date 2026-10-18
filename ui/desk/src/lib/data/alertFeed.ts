@@ -48,6 +48,7 @@ export const ALERT_KINDS = [
   'LIST_DEMOTED',
   'LIST_DROPPED',
   'FILING',
+  'NEWS_TONE',
 ] as const;
 export type AlertKind = (typeof ALERT_KINDS)[number];
 

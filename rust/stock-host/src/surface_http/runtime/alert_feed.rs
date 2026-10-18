@@ -34,6 +34,7 @@
 //! | | `SCENARIO_REVISED` | `runner_observations.v1` `SCENARIO_V2` rows of a revision (`detail` ` revision=`, `composition/runner.rs` — `candidate_scenario_history` keeps no instant) |
 //! | | `LIST_WATCH_ADDED` · `LIST_PROMOTED` · `LIST_DEMOTED` · `LIST_DROPPED` | the runner's watch / candidate list moves (`runtime.sqlite` `runner_candidate_list_events`, `runner_candidate_list_event.v1`, T1.3b) at the publication that saw them (`at_basis = LIST_PUBLISHED`) — "Decisions and list moves" below |
 //! | ④ `INTEREST` | `FILING` | a rule-read filing (`title_kept` · `sec_kept`) of an open candidate's symbol, one the owner asked about in the analysis / report queues' window (`analysis_request::WINDOW_HOURS`, the `interest-symbols` rule) or one in the owner's interest list (C10, [`super::super::interest_list`]), not held |
+//! | | `NEWS_TONE` | the news verdict of the same symbols moving (호재 · 악재 · 중립 — the headlines' tone counts of the recent days, `stock_analysis::news_tone` rule `news-tone.2026-10-18.1`), from the lake's news list (`company_news.v1`) — "News tone" below |
 //!
 //! The owner's interest list (C10, the desk's own ledger) adds its symbols to ④; a ledger that
 //! does not read adds none and says so in the `interest_list` source line.
@@ -49,6 +50,22 @@
 //! close is a row, within [`FOLD_WINDOW_NS`] — is not a second alert: it is folded into that row
 //! (its `detail` names the move) and counted in the `candidate_lists` source line. A drop because the lot
 //! opened is not a drop (the position's own alerts follow it).
+//!
+//! # News tone (④, 정민님 2026-10-18 ② — news by content, not by count)
+//!
+//! A ④ symbol's news verdict is the company analysis' own (`news_activity.tone`, the news tab's
+//! line): its headlines read by `stock_analysis::news_tone` (rule `news-tone.2026-10-18.1`; the
+//! word lists are a first edition, their precision on labelled headlines not measured `[U]`),
+//! counted over the [`NEWS_RECENT_DAYS`] completed days before the newest complete news read
+//! (`story_inputs::news_tone`'s recent window, its coverage rule — a day no read covered leaves
+//! the verdict unread, never neutral), more 호재 than 악재 = 호재, more 악재 = 악재, else 중립. The
+//! verdict can only move when a read arrives (the collectors read a symbol's news daily), so a row
+//! is one move of it at the read that made it ([`tone_moves`], `at_basis = NEWS_READ`): the
+//! verdict before → after and the window's counts. The rows read back far enough to know the
+//! verdict at the window's start; a verdict that stays raises nothing, and a symbol's first known
+//! verdict raises a row only when it is not 중립. A held symbol's news is not a row here (② reads
+//! the runner's filing judge, not headlines). Nothing of an article is kept: the row carries
+//! counts and days, no headline (KR Naver terms K1).
 //!
 //! # Fold, tiers, order
 //!
@@ -75,8 +92,8 @@
 //!
 //! # Not here, by dependency (`gaps`)
 //!
-//! * ④ news bursts (no declared burst rule) and price levels on completed bars (no level contract
-//!   for an interest symbol yet — the list exists, its levels do not).
+//! * ④ price levels on completed bars (no level contract for an interest symbol yet — the list
+//!   exists, its levels do not).
 //! * US earnings D-1 — no US earnings calendar producer (the holding-events axis' own cause).
 //!
 //! Each gap is `{field, code, reason, owed_by}`: `reason` is the owner's sentence (what is missing
@@ -96,6 +113,9 @@ use std::time::{Duration, Instant, SystemTime};
 use chrono::{Days, NaiveDate, TimeZone};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 use serde_json::{Map, Value, json};
+use stock_analysis::news_tone::{Tone, ToneCounts};
+use stock_analysis::screen_sources::NewsEntry;
+use stock_analysis::story_inputs::{NEWS_MAX_GAP_DAYS, NEWS_RECENT_DAYS};
 use stock_data::calendar::{local_datetime, market_tz};
 
 use super::display::HEARTBEAT_STALE_AFTER_NS;
@@ -131,6 +151,8 @@ pub const TIER_ROW_CAP: usize = 100;
 pub const FILINGS_REUSE_NS: i64 = 60 * SECOND_NS;
 /// How long the SEC ticker → filer map (64 buckets of `sec_filers.v1`) is reused.
 pub const FILERS_REUSE_NS: i64 = 3_600 * SECOND_NS;
+/// How long one read of a symbol's news list is reused (the collectors read news daily).
+pub const NEWS_REUSE_NS: i64 = FILINGS_REUSE_NS;
 
 /// The four tiers (§3.4 "우선순위 4단"), in priority order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -220,11 +242,13 @@ pub enum Kind {
     ListDropped,
     /// A rule-read filing of an interest symbol.
     Filing,
+    /// An interest symbol's news verdict (호재 · 악재 · 중립) moved.
+    NewsTone,
 }
 
 impl Kind {
     /// Every kind, in tier order.
-    pub const ALL: [Kind; 21] = [
+    pub const ALL: [Kind; 22] = [
         Kind::NearStop,
         Kind::NearStopCleared,
         Kind::ProtectiveSellPlaced,
@@ -246,6 +270,7 @@ impl Kind {
         Kind::ListDemoted,
         Kind::ListDropped,
         Kind::Filing,
+        Kind::NewsTone,
     ];
 
     /// Contract string.
@@ -272,6 +297,7 @@ impl Kind {
             Kind::ListDemoted => "LIST_DEMOTED",
             Kind::ListDropped => "LIST_DROPPED",
             Kind::Filing => "FILING",
+            Kind::NewsTone => "NEWS_TONE",
         }
     }
 
@@ -298,7 +324,7 @@ impl Kind {
             | Kind::ListPromoted
             | Kind::ListDemoted
             | Kind::ListDropped => Tier::Candidate,
-            Kind::Filing => Tier::Interest,
+            Kind::Filing | Kind::NewsTone => Tier::Interest,
         }
     }
 }
@@ -328,6 +354,8 @@ pub const AT_SCHEDULE_DAY: &str = "SCHEDULE_DAY";
 /// The runner's list publication that saw the move (every minute — up to a minute after the
 /// decision, `composition/candidate_lists.rs` `LISTS_INTERVAL_NS`).
 pub const AT_LIST_PUBLISHED: &str = "LIST_PUBLISHED";
+/// The symbol's news read (a complete collection of its news list) whose arrival made the verdict.
+pub const AT_NEWS_READ: &str = "NEWS_READ";
 
 /// Where a row's drawer is on the desk.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1240,6 +1268,11 @@ type KrCache = Mutex<HashMap<PathBuf, Reused<Vec<KrFiling>>>>;
 type FilerCache = Mutex<HashMap<PathBuf, Reused<HashMap<String, i64>>>>;
 /// The SEC filings buckets, by analysis lake and bucket.
 type BucketCache = Mutex<HashMap<(PathBuf, u32), Reused<Vec<UsFiling>>>>;
+/// One symbol's news as the verdict reads it ([`tone_moves`]): each entry's receipt, its
+/// publication (an item's), and what it adds.
+type NewsEntries = Vec<(i64, Option<i64>, NewsEntry)>;
+/// The news lists, by analysis lake, market and symbol.
+type NewsCache = Mutex<HashMap<(PathBuf, String, String), Reused<NewsEntries>>>;
 
 fn kr_cache() -> &'static KrCache {
     static CACHE: OnceLock<KrCache> = OnceLock::new();
@@ -1253,6 +1286,11 @@ fn us_filer_cache() -> &'static FilerCache {
 
 fn us_bucket_cache() -> &'static BucketCache {
     static CACHE: OnceLock<BucketCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn news_cache() -> &'static NewsCache {
+    static CACHE: OnceLock<NewsCache> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -1603,6 +1641,283 @@ fn filing_rows(
                 }
             }
         },
+    };
+    (rows, line)
+}
+
+// ── news tone (④) ─────────────────────────────────────────────────────────────
+
+/// One move of a symbol's news verdict ([`tone_moves`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ToneMove {
+    /// The receipt of the complete read that made the verdict (UTC ns).
+    at_ns: i64,
+    /// The newest complete read day (market-local `Date32`); the window is the
+    /// [`NEWS_RECENT_DAYS`] days before it.
+    read_day: i32,
+    /// The verdict before (`None` = none known earlier in the rows).
+    before: Option<Tone>,
+    /// The verdict at the read.
+    tone: Tone,
+    /// The window's headlines by tone.
+    counts: ToneCounts,
+}
+
+/// The verdict moves of one symbol's news (module doc, "News tone"): at each complete read's
+/// receipt up to `now`, the entries received (and published) by then make the recent window's
+/// verdict (`story_inputs::{covered_days, day_tones, news_tone}` — the analysis' own rule); a
+/// verdict that differs from the one before is a move, kept when it is at or after `since` (a
+/// first known verdict only when it is not 중립). `day_of` = an instant's market-local `Date32`.
+fn tone_moves(
+    entries: &[(i64, Option<i64>, NewsEntry)],
+    day_of: impl Fn(i64) -> Option<i32>,
+    since: i64,
+    now: i64,
+) -> Vec<ToneMove> {
+    use stock_analysis::screen_sources::TickerNews;
+    use stock_analysis::story_inputs::{covered_days, day_tones, news_tone};
+    let cutoffs: BTreeSet<i64> = entries
+        .iter()
+        .filter(|(at, _, e)| *at <= now && matches!(e, NewsEntry::Read { .. }))
+        .map(|(at, _, _)| *at)
+        .collect();
+    let mut out = Vec::new();
+    let mut before: Option<Tone> = None;
+    for cutoff in cutoffs {
+        let Some(as_of) = day_of(cutoff) else {
+            continue;
+        };
+        let mut book = TickerNews::default();
+        for (at, published, entry) in entries {
+            if *at <= cutoff && published.is_none_or(|p| p <= cutoff) {
+                book.push(*entry);
+            }
+        }
+        let covered = covered_days(&book.reads, as_of);
+        let days: BTreeMap<i32, Option<ToneCounts>> = day_tones(&book.toned(), &covered)
+            .into_iter()
+            .map(|(day, counts)| (day, Some(counts)))
+            .collect();
+        let newest = book
+            .reads
+            .iter()
+            .map(|(day, _)| *day)
+            .filter(|d| *d <= as_of)
+            .max();
+        let reading = news_tone(&days, newest, as_of);
+        // An unread window (a gap, a stale read) is no verdict — the one before stands.
+        let (Ok(counts), Some(read_day)) = (reading.recent, reading.as_of) else {
+            continue;
+        };
+        let tone = counts.tone();
+        if before == Some(tone) {
+            continue;
+        }
+        if cutoff >= since && (before.is_some() || tone != Tone::Neutral) {
+            out.push(ToneMove {
+                at_ns: cutoff,
+                read_day,
+                before,
+                tone,
+                counts,
+            });
+        }
+        before = Some(tone);
+    }
+    out
+}
+
+/// What the owner reads for a verdict.
+fn tone_word(tone: Tone) -> &'static str {
+    match tone {
+        Tone::Good => "호재",
+        Tone::Bad => "악재",
+        Tone::Neutral => "중립",
+    }
+}
+
+/// One symbol's news entries from `from` (`company_news.v1`, the screen's admission rule
+/// `screen_sources::news_entry` with each headline's tone in the market's language), reused for
+/// [`NEWS_REUSE_NS`].
+fn news_of(
+    analysis: &Path,
+    market: &str,
+    symbol: &str,
+    from: i64,
+    now: i64,
+) -> Result<Option<Arc<NewsEntries>>, String> {
+    reuse(
+        news_cache(),
+        &(
+            analysis.to_path_buf(),
+            market.to_string(),
+            symbol.to_string(),
+        ),
+        now,
+        from,
+        NEWS_REUSE_NS,
+        || {
+            let tz = stock_analysis::time::market_tz(market).map_err(|e| e.to_string())?;
+            let lang = stock_analysis::news_tone::Lang::of_market(market)
+                .ok_or_else(|| format!("뉴스 판정 말 사전이 없는 시장 {market}"))?;
+            // A row's partition month: an item's UTC month of publication, a read's of receipt.
+            let months: BTreeSet<String> = (0..)
+                .map(|back: i64| now - back * DAY_NS)
+                .take_while(|at| *at >= from - DAY_NS)
+                .map(|at| {
+                    chrono::DateTime::from_timestamp_nanos(at)
+                        .format("%Y-%m")
+                        .to_string()
+                })
+                .collect();
+            let rows = stock_analysis::company_news::read_instrument(
+                analysis,
+                market,
+                symbol,
+                &months.into_iter().collect::<Vec<_>>(),
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(Some(Arc::new(
+                rows.iter()
+                    .filter_map(|row| {
+                        let entry =
+                            stock_analysis::screen_sources::news_entry(row, tz, lang, i64::MAX)?;
+                        Some((row.available_at_ns, row.published_at_ns, entry))
+                    })
+                    .collect(),
+            )))
+        },
+    )
+}
+
+/// ④ news verdict moves of `watched` not held (module doc, "News tone"), and the `company_news`
+/// source line.
+fn news_rows(
+    root: &Path,
+    market: &str,
+    held: &BTreeSet<String>,
+    watched: &BTreeSet<String>,
+    since: i64,
+    now: i64,
+) -> (Vec<Row>, Value) {
+    let symbols: Vec<&String> = watched.iter().filter(|s| !held.contains(*s)).collect();
+    let mut rows = Vec::new();
+    if symbols.is_empty() {
+        return (
+            rows,
+            source_line(
+                "company_news",
+                "NOT_APPLICABLE",
+                Some("후보 · 요청 · 관심 종목이 없음 — 읽을 뉴스 없음".into()),
+            ),
+        );
+    }
+    let Ok(tz) = stock_analysis::time::market_tz(market) else {
+        return (
+            rows,
+            source_line(
+                "company_news",
+                "NOT_APPLICABLE",
+                Some(format!("뉴스 판정이 없는 시장 {market}")),
+            ),
+        );
+    };
+    let analysis = root.join("data").join(stock_analysis::ANALYSIS_LAKE);
+    // Back far enough for the verdict at `since`: the recent days, a read's reach before them,
+    // a day's slack each side.
+    let from = since - i64::from(NEWS_RECENT_DAYS + NEWS_MAX_GAP_DAYS + 2) * DAY_NS;
+    let day_of =
+        |ns: i64| stock_analysis::time::session_date(tz, ns).map(stock_analysis::time::date32);
+    let mut broken: Vec<String> = Vec::new();
+    let mut unread: Vec<&str> = Vec::new();
+    for symbol in &symbols {
+        let entries = match news_of(&analysis, market, symbol, from, now) {
+            Err(why) => {
+                broken.push(format!("{symbol}: {why}"));
+                continue;
+            }
+            Ok(entries) => entries.unwrap_or_default(),
+        };
+        if !entries
+            .iter()
+            .any(|(at, _, e)| *at >= from && *at <= now && matches!(e, NewsEntry::Read { .. }))
+        {
+            unread.push(symbol.as_str());
+            continue;
+        }
+        for m in tone_moves(&entries, day_of, since, now) {
+            let window_from = stock_analysis::time::date_label(m.read_day - NEWS_RECENT_DAYS);
+            let window_to = stock_analysis::time::date_label(m.read_day - 1);
+            let counts = format!(
+                "최근 {NEWS_RECENT_DAYS}일 호재 {} · 악재 {} · 중립 {}",
+                m.counts.good, m.counts.bad, m.counts.neutral
+            );
+            let state = format!(
+                "{}@{}",
+                m.tone.code(),
+                stock_analysis::time::date_label(m.read_day)
+            );
+            rows.push(Row {
+                kind: Kind::NewsTone,
+                state: state.clone(),
+                instrument_id: None,
+                symbol: Some((*symbol).clone()),
+                account_id: None,
+                at_ns: m.at_ns,
+                at_basis: AT_NEWS_READ,
+                observed_ns: Some(m.at_ns),
+                text: match m.before {
+                    Some(before) => format!(
+                        "뉴스 {} → {} — {counts}",
+                        tone_word(before),
+                        tone_word(m.tone)
+                    ),
+                    None => format!("뉴스 {} — {counts}", tone_word(m.tone)),
+                },
+                cause: None,
+                source: "lake company_news",
+                source_id: format!("{symbol}:{state}"),
+                link: Link::Symbol,
+                strategy: None,
+                detail: Some(format!(
+                    "{window_from} ~ {window_to} 기사 제목을 정해 둔 말 사전으로 읽은 수(호재가 악재보다 많으면 호재) · 그다음 날 뉴스 수집 기준"
+                )),
+            });
+        }
+    }
+    let line = if !broken.is_empty() {
+        source_line(
+            "company_news",
+            "UNREADABLE",
+            Some(format!(
+                "뉴스 수집분을 읽지 못함 — 그 종목의 뉴스 알림 빠짐 · {}",
+                broken.join("; ")
+            )),
+        )
+    } else if unread.len() == symbols.len() {
+        source_line(
+            "company_news",
+            "MISSING",
+            Some("최근 뉴스 수집이 없음 — 뉴스 알림 없음(없는 뉴스가 아님)".into()),
+        )
+    } else if !unread.is_empty() {
+        let shown: Vec<&str> = unread.iter().take(5).copied().collect();
+        source_line(
+            "company_news",
+            "OK",
+            Some(format!(
+                "최근 뉴스 수집이 없는 종목 {}개({}{}) — 그 종목의 뉴스 판정 없음",
+                unread.len(),
+                shown.join(", "),
+                if unread.len() > shown.len() {
+                    " …"
+                } else {
+                    ""
+                }
+            )),
+        )
+    } else {
+        source_line("company_news", "OK", None)
     };
     (rows, line)
 }
@@ -2101,20 +2416,12 @@ fn gaps(market: &str, us_earnings: Option<String>) -> Vec<Value> {
     // on); `owed_by` is the development reference — the track and the rule — shown only as
     // evidence in the tooltip with the code.
     let gap = |field: &str, code: &str, reason: &str, owed_by: &str| json!({"field": field, "code": code, "reason": reason, "owed_by": owed_by});
-    let mut out = vec![
-        gap(
-            "NEWS_BURST",
-            "NEWS_BURST_RULE",
-            "뉴스 급증 알림 — 급증으로 볼 기준이 아직 없음",
-            "급증 판정 문턱 [U] 미선언(DESK-1018 §6.1 에 값 없음)",
-        ),
-        gap(
-            "PRICE_LEVEL",
-            "PRICE_LEVEL_C10",
-            "가격 레벨 알림 — 관심 종목의 가격 레벨을 정하는 기준이 아직 없음",
-            "T3.7 — 관심 종목의 레벨 계약, 완료봉 확인(관심 목록 C10 은 있음)",
-        ),
-    ];
+    let mut out = vec![gap(
+        "PRICE_LEVEL",
+        "PRICE_LEVEL_C10",
+        "가격 레벨 알림 — 관심 종목의 가격 레벨을 정하는 기준이 아직 없음",
+        "T3.7 — 관심 종목의 레벨 계약, 완료봉 확인(관심 목록 C10 은 있음)",
+    )];
     if market == "US"
         && let Some(why) = us_earnings
     {
@@ -2584,6 +2891,9 @@ pub fn feed(
     let (filings, line) = filing_rows(root, market, &held, &watched, since, now_ns);
     rows.extend(filings);
     sources.push(line);
+    let (news, line) = news_rows(root, market, &held, &watched, since, now_ns);
+    rows.extend(news);
+    sources.push(line);
 
     // C11: the desk's own mute ledger. Unreadable or a row that does not read mutes nothing more
     // (`alert_mute::fold`) — every group is still served, a muted one marked and counted.
@@ -2887,5 +3197,66 @@ mod tests {
         for tier in Tier::ALL {
             assert!(Kind::ALL.iter().any(|k| k.tier() == tier), "{tier:?}");
         }
+    }
+
+    /// News verdict moves: a first 중립 seeds silently, 중립 → 악재 at the read that tips it, the
+    /// same verdict again raises nothing, a gap day leaves the verdict standing, a move before
+    /// `since` only seeds, and a first known 악재 is a row.
+    #[test]
+    fn news_tone_moves() {
+        const DAY: i64 = 86_400_000_000_000;
+        // Instants on day `d` at noon; `day_of` = the instant's day.
+        let at = |d: i32| i64::from(d) * DAY + DAY / 2;
+        let day_of = |ns: i64| i32::try_from(ns.div_euclid(DAY)).ok();
+        let read = |d: i32| (at(d), None, NewsEntry::Read { day: d, from: None });
+        let item = |d: i32, tone: Tone, seen: i32| {
+            (at(seen), Some(at(d)), NewsEntry::Item { day: d, tone })
+        };
+        let base = 20_000;
+        let entries = vec![
+            item(base - 2, Tone::Neutral, base),
+            read(base),
+            // Day base: two 악재 seen at the next read.
+            item(base, Tone::Bad, base + 1),
+            item(base, Tone::Bad, base + 1),
+            read(base + 1),
+            // Another 악재 read the next day: still 악재 — no row.
+            item(base + 1, Tone::Bad, base + 2),
+            read(base + 2),
+        ];
+        let moves = tone_moves(&entries, day_of, 0, at(base + 10));
+        assert_eq!(moves.len(), 1, "{moves:?}");
+        assert_eq!(moves[0].before, Some(Tone::Neutral));
+        assert_eq!(moves[0].tone, Tone::Bad);
+        assert_eq!(moves[0].at_ns, at(base + 1));
+        assert_eq!(moves[0].read_day, base + 1);
+        assert_eq!(
+            moves[0].counts,
+            ToneCounts {
+                good: 0,
+                bad: 2,
+                neutral: 1
+            }
+        );
+        // `since` after the move: the move only seeds.
+        assert!(tone_moves(&entries, day_of, at(base + 2), at(base + 10)).is_empty());
+        // `now` before the second read: nothing moved yet.
+        assert!(tone_moves(&entries, day_of, 0, at(base) + 1).is_empty());
+        // A first known verdict of 악재 is a row.
+        let first_bad = vec![item(base - 1, Tone::Bad, base), read(base)];
+        let moves = tone_moves(&first_bad, day_of, 0, at(base + 10));
+        assert_eq!(moves.len(), 1);
+        assert_eq!((moves[0].before, moves[0].tone), (None, Tone::Bad));
+        // 악재 → 중립 when the bad days roll out of the window (a 호재 and a 악재 = 중립).
+        let mut rolled = entries.clone();
+        rolled.push(item(base + 3, Tone::Good, base + 6));
+        rolled.push(item(base + 4, Tone::Bad, base + 6));
+        rolled.push(read(base + 6));
+        let moves = tone_moves(&rolled, day_of, 0, at(base + 10));
+        assert_eq!(moves.len(), 2, "{moves:?}");
+        assert_eq!(
+            (moves[1].before, moves[1].tone),
+            (Some(Tone::Bad), Tone::Neutral)
+        );
     }
 }

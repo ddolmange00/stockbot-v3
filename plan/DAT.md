@@ -223,8 +223,8 @@
     LIVE | RESEARCH)` → 종목별 세션 오름차순(군별 순매수 수량 = 매수 − 매도·매수·매도·순매수 금액 원, 컷오프에 보이는 최고 revision,
     `acquisition`, `complete_through`) + 단면 `cross_section(session)`. 사용처: A1 러너·검색식 입력 = `stock-host` `composition/acc_inputs.rs`
     `flows`(→ `stock-strategy` `accumulate.rs` 연속 ≥ 5·60일) · `stock-analysis` `screen_inputs.rs`(`scrin_flow` 연속 ≥ 3·6일 신선도) — 외국인·기관 수량
-    60일, LIVE → `ingest_acc_inputs` 의 자체 KIS 호출·`kis_flows` JSON 캐시 폐기 · A2 Python 종목 분석 = `produce_kr_company_analysis.py`
-    `investor_flow_loader`(14군·30세션)·`supply_loader`·`horizon_scoring.py`(5세션) · A3 화면 = `stock-host` `surface_http/refdata.rs` daily 블록(7군·30세션)
+    60일, LIVE → `ingest_acc_inputs` 의 자체 KIS 호출·`kis_flows` JSON 캐시 폐기 · A2 종목 분석 = Rust `stock_analysis::company_kr::flow`(`stock-analysis company-kr`, 2026-10-18 구 Python `produce_kr_company_analysis.py`
+    `investor_flow_loader`(14군·30세션)·`supply_loader` 대체)·`horizon_scoring.py`(5세션) · A3 화면 = `stock-host` `surface_http/refdata.rs` daily 블록(7군·30세션)
     → `overview.rs` 는 A2 문서를 따라감 · A4 업종 수급 = `run_eod_sector_flow.py`(단면). **위험**: ⓐ 거래 없는 세션은 행이 없다 → 읽기가 달력으로
     "거래 없음(0)"과 "아직 적재 안 됨"을 가른다(연속 판정이 빈 날을 끊김으로 봄) ⓑ 지금 소비자는 전부 백만원(`KIS_TR_PBMN`) — 원으로 바꾼다
     (`refdata.rs`·`briefing.ts` 단위 표기) ⓒ `close`·`volume`·`trade_value` 는 데이터셋 밖(일봉·`daily_values` 결합) ⓓ 3군 폴백 분기 제거
@@ -422,7 +422,7 @@ SB-6 저장본 완료 기준 재처리 추가 구현/실제 저장(10-01):
 
 SB-6 후보 pin 분석 주입의 완료 기준 연결(10-01, 운영 적용 미검증):
 
-- 생산자 `scripts/analyze_stock.py::_candidate_market_loader` → 공통 completed_daily_series/DailyAnalysisBasis → MarketSnapshot/SectionLoad → KR 기술지표·레벨·낙폭: 정확한 원본 bar_revision을 읽고 완료 자식만 immutable archive한다. 최신/display 포인터와 원래 CandidateAnalysisPin은 그대로다. now 이후 가격(기존5초 허용 제거), 가격 관측 이후 chart as_of, 분석 cutoff 이후 가격은 거절한다. 앞의 두 경우는 DART 조회 전에 거절하며 source as_of 기준에서 FORMING/휴장 행 등을 제외한다. 늦게 분석했다고 과거 원본의 진행봉을 완료로 바꾸지 않는다. generator는 stock_analyze_once.v2.completed_daily이다.
+- 생산자(구 Python, 2026-10-18 삭제 — 지금 = Rust `stock_analysis::company_kr::price`, 후보 pin 경로 없음) `scripts/analyze_stock.py::_candidate_market_loader` → 공통 completed_daily_series/DailyAnalysisBasis → MarketSnapshot/SectionLoad → KR 기술지표·레벨·낙폭: 정확한 원본 bar_revision을 읽고 완료 자식만 immutable archive한다. 최신/display 포인터와 원래 CandidateAnalysisPin은 그대로다. now 이후 가격(기존5초 허용 제거), 가격 관측 이후 chart as_of, 분석 cutoff 이후 가격은 거절한다. 앞의 두 경우는 DART 조회 전에 거절하며 source as_of 기준에서 FORMING/휴장 행 등을 제외한다. 늦게 분석했다고 과거 원본의 진행봉을 완료로 바꾸지 않는다. generator는 stock_analyze_once.v2.completed_daily이다.
 - 입력 영수증 candidate_analysis_source.v1: 후보·scan ID/원래 candidate_pit_cutoff/전체 수신 pin.to_dict의 SHA input_revision과 LATER_RESEARCH_FROM_CANDIDATE_INPUTS를 보존한다. 주입 price/market cap/supply는 기존대로 유지하고 원래 full pin은 job에도 유지한다. MarketSnapshot은 basis를 필수로 요구하고 price clock과 후보 cutoff를 검증; CompanyAnalysis는 후보/scan/input_revision의 usable source pin을 검증한다. receipt의 필수 role/schema 필드가 없으면 정상 기본값을 만들어 파싱하지 않는다. 이는 나중의 연구 분석이지 당시 선정/진입 판단의 재작성·S04/ACC 갱신이 아니다. 수신 pin에 없던 스캔 전체 조건/제외 사유를 확보한 것으로 확대하지 않는다.
 - 소비자 KR derived_metrics_loader의 NOT_READY raw 재로드 경로를 제거했다. 달력 불명/완료 set 없음이면 지표·낙폭은 None/사유이며, 독립적인 가격·pin 시총 등 가용 블록을 보존한다. READY/PARTIAL의 완료 set이 실제로 없으면 데이터 부재를 드러낸다. 새 basis·source는 저장/quick/full·리서치 lineage/설명 packet으로 전달하고 UI 소스는 후보 기준 시각과 이후 분석을 구분해 표시한다. 화면이 새 점수·자격·추천을 만들지 않는다.
 - 검증 근거: 후보 job에서 무KIS 재사용·원본 pin/최신 raw/자식 archive·지표/낙폭의 동일 완료 입력·입력 receipt pin·리서치/quick 전달, 당일 원본 high/close 오염에도 완료 지표/낙폭 불변, 미확인 달력의 가격/시총 보존과 raw 낙폭 미생성, 미래 가격2초/늦은 chart 입력의 DART 전 거절을 확인했다. 관련8 Python suites253 PASS 뒤 fixture cache close25 PASS; 최종 source receipt 변경 검증은 OPS에 기록한다. fixture/소스 검증을 실제 새 분석 생성이나 주문 경제성 증거로 쓰지 않는다.

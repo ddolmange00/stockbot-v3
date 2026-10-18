@@ -16,6 +16,10 @@
 //!   one of the open candidate `000660` (④) and one of `035720` (a dropped candidate, ④ only
 //!   through the owner's interest list); the lake's SEC lists (`sec_filings::commit`): an 8-K 3.02
 //!   of the open US candidate `MSFT` (④);
+//! * the lake's news list (`company_news::commit`): two KR reads of `035720` — the first lists a
+//!   중립 headline, the second two 악재 ones — so its news verdict moves 중립 → 악재 at the second
+//!   read (④ `NEWS_TONE`); the open candidate `000660` has no news read (named in the
+//!   `company_news` line, no verdict); US has no news list (`MISSING`);
 //! * the collector's KR earnings calendar with `005930` tomorrow (② D-1); the runtime's own
 //!   heartbeat.
 //!
@@ -164,6 +168,73 @@ fn shadow_config(dir: &Path) -> PathBuf {
     )
     .unwrap();
     path
+}
+
+/// The lake's KR news list under `<root>/data/lake/analysis`, through its own writer: 035720 read
+/// on Seoul 2023-11-14 (a 중립 headline of 11-12) and 2023-11-15 (two 악재 headlines of 11-14).
+fn news(root: &Path) {
+    use chrono::NaiveDate;
+    use stock_analysis::company_news::{self, OK};
+    let lake = root.join("data").join(stock_analysis::ANALYSIS_LAKE);
+    std::fs::create_dir_all(&lake).unwrap();
+    // BASE_NS is 2023-11-15 07:13:20 in Seoul: the reads arrive at 05:13 on the 14th and 06:13
+    // on the 15th (Seoul).
+    let first = BASE_NS - 26 * HOUR;
+    let second = BASE_NS - HOUR;
+    let item = |pub_date: &str, published: i64, title: &str, url: &str, received: i64| {
+        company_news::naver_item(
+            "035720",
+            "KR:035720",
+            "카카오",
+            pub_date,
+            published,
+            title,
+            "",
+            url,
+            received,
+            received,
+        )
+    };
+    let read = |day: u32, items: i64, received: i64| {
+        company_news::naver_read_row(
+            "035720",
+            Some("KR:035720"),
+            Some("카카오"),
+            NaiveDate::from_ymd_opt(2023, 11, day).unwrap(),
+            Some(items),
+            OK,
+            received,
+            received,
+        )
+    };
+    let rows = vec![
+        // 2023-11-12 12:00 Seoul.
+        item(
+            "Sun, 12 Nov 2023 12:00:00 +0900",
+            BASE_NS - 67 * HOUR - 13 * 60_000_000_000 - 20_000_000_000,
+            "카카오 본사 방문기",
+            "https://news.example/1",
+            first,
+        ),
+        read(14, 1, first),
+        // 2023-11-14 10:00 and 15:00 Seoul.
+        item(
+            "Tue, 14 Nov 2023 10:00:00 +0900",
+            BASE_NS - 21 * HOUR - 13 * 60_000_000_000 - 20_000_000_000,
+            "카카오 급락…투심 위축",
+            "https://news.example/2",
+            second,
+        ),
+        item(
+            "Tue, 14 Nov 2023 15:00:00 +0900",
+            BASE_NS - 16 * HOUR - 13 * 60_000_000_000 - 20_000_000_000,
+            "카카오, 1천억 규모 유상증자 결정",
+            "https://news.example/3",
+            second,
+        ),
+        read(15, 2, second),
+    ];
+    company_news::commit(&lake, rows).unwrap();
 }
 
 /// The lake's filing lists under `<root>/data/lake/analysis`, through their own writers.
@@ -463,6 +534,7 @@ fn fixture() -> Fixture {
     let root = world.dir.0.join("repo");
     std::fs::create_dir_all(root.join("data/state")).unwrap();
     filings(&root);
+    news(&root);
     earnings(&root);
     // C11: the desk's own mute ledger through its own writer — the open candidate 000660's ④.
     alert_mute::record(
@@ -604,9 +676,9 @@ fn golden_alert_feed_both_markets() {
             .any(|c| c == "NEAR_STOP_T2_5" || c == "MUTE_C11_T2_6"),
         "{kr_gaps:?}"
     );
-    for code in ["NEWS_BURST_RULE", "PRICE_LEVEL_C10", "CANDIDATE_LISTS_T1_3"] {
-        assert!(kr_gaps.iter().any(|c| c == code), "{kr_gaps:?}");
-    }
+    // The news alert is the verdict's moves (NEWS_TONE) and the list moves are in (③): one gap
+    // left, the interest symbols' price levels.
+    assert_eq!(kr_gaps, ["PRICE_LEVEL_C10"], "{kr_gaps:?}");
     assert!(!kr_gaps.iter().any(|c| c == "US_EARNINGS_SOURCE"));
     // The muted ④ group is served, marked and counted — never dropped; ①② are never muted.
     let filing = kr["data"]["groups"]
@@ -627,6 +699,24 @@ fn golden_alert_feed_both_markets() {
         .unwrap();
     assert_eq!(interest["muted"], false, "{interest}");
     assert_eq!(kr["data"]["counts"]["HOLDING_PROTECTION"]["muted"], 0);
+    // News tone (④): 035720's verdict moved 중립 → 악재 at its second read — one row, the read's
+    // instant, the window's counts; the first read's 중립 raised nothing.
+    let news = kr["data"]["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|g| g["kind"] == "NEWS_TONE")
+        .collect::<Vec<_>>();
+    assert_eq!(news.len(), 1, "{news:?}");
+    assert_eq!(news[0]["symbol"], "035720");
+    assert_eq!(news[0]["count"], 1, "{}", news[0]);
+    let moved = &news[0]["members"][0];
+    assert_eq!(
+        moved["text"], "뉴스 중립 → 악재 — 최근 3일 호재 0 · 악재 2 · 중립 1",
+        "{moved}"
+    );
+    assert_eq!(moved["at_basis"], "NEWS_READ");
+    assert_eq!(moved["state"], "BAD@2023-11-15");
     // The harness places no bid (the minimal deployment has no quote tolerance and no collector
     // cache): the near-stop line says why, nothing is near.
     let source = |feed: &Value, name: &str| {
@@ -645,6 +735,15 @@ fn golden_alert_feed_both_markets() {
     );
     assert_eq!(source(&kr, "alert_mutes")["status"], "OK");
     assert_eq!(source(&kr, "interest_list")["status"], "OK");
+    // 000660 is watched with no news read: named, no verdict.
+    let news_line = source(&kr, "company_news");
+    assert_eq!(news_line["status"], "OK", "{news_line}");
+    assert!(
+        news_line["blank_reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("000660")),
+        "{news_line}"
+    );
 
     let us = golden("alert_feed_us", &fx, "US");
     let us_groups = groups(&us);
@@ -660,6 +759,9 @@ fn golden_alert_feed_both_markets() {
         );
     }
     assert!(gap_codes(&us).iter().any(|c| c == "US_EARNINGS_SOURCE"));
+    // No US news list in this world: no news alert, and the line says so (not a calm feed).
+    assert_eq!(source(&us, "company_news")["status"], "MISSING", "{us}");
+    assert!(!groups(&us).iter().any(|(_, k, _)| k == "NEWS_TONE"));
 
     // A desk restart replays the same rows: the same sources answer the same feed.
     let again = alert_feed::feed(
