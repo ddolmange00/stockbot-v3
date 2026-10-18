@@ -399,3 +399,14 @@ fn the_section_is_the_pythons() {
         assert_eq!(evidence.blank_reason.as_deref(), e["blank_reason"].as_str());
     }
 }
+
+/// The originals chosen over every title — merger causes among them (the kernel reads them as its
+/// merger categories, the Python as a delisting or a halt: both CRITICAL, so the same choice).
+#[test]
+fn the_originals_chosen_are_the_pythons() {
+    let f = fixture();
+    let records = records_of(&f["selection"]["records"]);
+    let mut chosen = document_receipts(&records);
+    chosen.sort();
+    assert_eq!(chosen, tags(&f["selection"]["chosen"]));
+}

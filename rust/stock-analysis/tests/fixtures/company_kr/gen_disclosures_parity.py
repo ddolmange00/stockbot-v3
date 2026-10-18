@@ -367,8 +367,25 @@ def main() -> int:
                 "coverage": evidence.coverage, "blank_reason": evidence.blank_reason,
             },
         }
+    # The originals chosen over every title (merger causes among them): the Python's budget rule.
+    selection_records = [
+        DisclosureRecord(title, f"202608{(i % 28) + 1:02d}", f"202608{(i % 28) + 1:02d}{i:06d}")
+        for i, title in enumerate(TITLES)
+    ]
+    ranked = sorted(
+        ((r, enrich_disclosure_title(r.report_nm)) for r in selection_records
+         if len(r.rcept_no) == 14 and r.rcept_no.isdigit()),
+        key=lambda item: (loaders._RISK_RANK.get(item[1].risk_level, 0), item[0].rcept_dt,
+                          item[0].rcept_no),
+        reverse=True,
+    )
+    selection = {
+        "records": [r.__dict__ for r in selection_records],
+        "chosen": sorted(item[0].rcept_no for item in ranked[:12]),
+    }
     out = {
         "titles": list(TITLES),
+        "selection": selection,
         "sectors": [str(s) for s in SECTORS],
         "enrich": enrich,
         "scores": scores,
