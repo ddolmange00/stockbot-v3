@@ -96,6 +96,15 @@ HISTORY_SETS: dict[str, tuple[str, str]] = {
 }
 #: 묶음별 확정 여유(없으면 ``SETTLE_MARGIN``) — 대차 = 다음 날 07:00 KST.
 HISTORY_SETTLE_NS = {"kr_loan": (15 * 3_600 + 30 * 60) * 10**9}
+#: 백필 페이지(``history_pages`` > 1)를 받는 날짜 구간 묶음 → 구간 끝 칸(company_analysis KR 이관, 리드 2026-10-18 —
+#: 종목분석 공매도·대차 180 일). 한 콜의 가장 오래된 행이 구간 시작보다 늦으면(행 상한 — 대차 100 · 공매도 30) 그 전날을
+#: 끝으로 다시 묻고, 행이 없거나 새 날짜가 없거나 시작에 닿으면 멈춘다.
+PAGED_HISTORY_SETS: dict[str, str] = {"kr_loan": "END_DATE", "kr_ssts": "FID_INPUT_DATE_2"}
+
+
+def _window_end_params(name: str, end: date) -> dict[str, str]:
+    """다음 페이지의 구간 끝 인자(:data:`PAGED_HISTORY_SETS`)."""
+    return {PAGED_HISTORY_SETS[name]: end.strftime("%Y%m%d")}
 STATUS = ("/uapi/domestic-stock/v1/quotations/inquire-price", "FHKST01010100")
 #: ``kr_status`` 의 칸 — (칸, 종류). 코드 = 두 자리 숫자 코드, 플래그 = Y/N.
 STATUS_FIELDS: tuple[tuple[str, str], ...] = (
@@ -225,11 +234,13 @@ class SymbolObserver:
         budget: CallBudget,
         now_ns: Callable[[], int] = time.time_ns,
         history_sessions: int = DEFAULT_HISTORY_SESSIONS,
+        history_pages: int = 1,
     ) -> None:
         self._client = client
         self._budget = budget
         self._now_ns = now_ns
         self._history = history_sessions
+        self._pages = history_pages
 
     # ── 공통 ───────────────────────────────────────────────────────────────
     def _call(
@@ -382,31 +393,48 @@ class SymbolObserver:
                 "FID_INPUT_DATE_2": end.strftime("%Y%m%d"),
             }
             key = "output2"
-        body = self._call(report, path, tr_id, params, symbol)
-        if body is None:
-            return False
-        received = int(self._now_ns())
         unsettled = closed = 0
-        try:
-            dated = _dated_rows(body, key, strict=True, where=f"{tr_id}:{symbol}")
-        except NormalizeError as exc:
-            report.skipped.append(f"{name}: {symbol} 응답 형식 — {exc}")
-            return False
-        for day, row in dated:
-            if not start <= day <= end:
-                continue
+        seen: set[date] = set()
+        window_end = end
+        # 날짜 구간 TR 의 백필 페이지(``history_pages``, :data:`PAGED_HISTORY_SETS`): 가장 오래된 행이 구간 시작보다
+        # 늦으면 그 행 전날을 끝으로 다시 묻는다(일별 실행 = 1 페이지 그대로).
+        for page in range(self._pages if name in PAGED_HISTORY_SETS else 1):
+            if page:
+                params = {**params, **_window_end_params(name, window_end)}
+            body = self._call(report, path, tr_id, params, symbol)
+            if body is None:
+                if page == 0:
+                    return False
+                break  # 앞 페이지의 행은 남는다(실패는 _call 이 사유로 남겼다)
+            received = int(self._now_ns())
             try:
-                opened = session_open_ns("KR", day.isoformat())
-                closes = session_close_ns("KR", day.isoformat())
-            except NormalizeError:
-                closed += 1
-                continue
-            if closes + HISTORY_SETTLE_NS.get(name, SETTLE_MARGIN["KR"]) > received:
-                unsettled += 1
-                continue
-            cells = value_cells(row)
-            if cells:
-                report.observations.append(Observation(symbol, None, opened, received, cells))
+                dated = _dated_rows(body, key, strict=True, where=f"{tr_id}:{symbol}")
+            except NormalizeError as exc:
+                report.skipped.append(f"{name}: {symbol} 응답 형식 — {exc}")
+                if page == 0:
+                    return False
+                break
+            before = len(seen)
+            for day, row in dated:
+                if not start <= day <= end or day in seen:
+                    continue
+                seen.add(day)
+                try:
+                    opened = session_open_ns("KR", day.isoformat())
+                    closes = session_close_ns("KR", day.isoformat())
+                except NormalizeError:
+                    closed += 1
+                    continue
+                if closes + HISTORY_SETTLE_NS.get(name, SETTLE_MARGIN["KR"]) > received:
+                    unsettled += 1
+                    continue
+                cells = value_cells(row)
+                if cells:
+                    report.observations.append(Observation(symbol, None, opened, received, cells))
+            oldest = min((day for day, _row in dated), default=None)
+            if oldest is None or oldest <= start or len(seen) == before:
+                break
+            window_end = oldest - timedelta(days=1)
         if unsettled:
             report.skipped.append(f"{name}: {symbol} 확정 여유 전 행 {unsettled}개 — 쓰지 않음")
         if closed:
@@ -724,6 +752,7 @@ __all__ = [
     "KR_SETS",
     "NEWHL_FALLBACKS",
     "NEWHL_SET",
+    "PAGED_HISTORY_SETS",
     "PROVIDER_ID",
     "PROVIDER_VERSION",
     "RANKINGS",

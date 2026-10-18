@@ -1114,6 +1114,15 @@ pub fn business_sections(document: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("\n"))
 }
 
+/// The 1. 사업의 개요 section of a periodic report's II. 사업의 내용, verbatim — what
+/// `stock-filings dart-business` keeps as `overview` for the company analysis's business facts
+/// (the retired Python read its sentences from there, T4.1-KR); `None` when the report has none.
+pub fn business_overview(document: &str) -> Option<String> {
+    let (start, end) = section_span(document, "사업의내용", 0, document.len())?;
+    let (s, e) = section_span(document, "사업의개요", start, end)?;
+    document.get(s..e).map(str::to_string)
+}
+
 /// A periodic report's cover (`document_meta`): the form's `ACODE`, the filer's corp code and
 /// name, the fiscal period (`YYYYMMDD`), read from the document's first 200,000 bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]

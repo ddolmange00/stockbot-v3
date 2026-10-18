@@ -28,6 +28,8 @@ from stockbot.shared.contracts.company_analysis import (
     LoanBalanceRow,
     MarketCapStanding,
     MarketSnapshot,
+    NewsActivity,
+    NewsDayCount,
     NewsFact,
     PiotroskiSnapshot,
     PreferredSpread,
@@ -256,6 +258,67 @@ def test_company_analysis_rejects_payload_revision_not_pinned_by_evidence() -> N
             analysis,
             news=(replace(analysis.news[0], source_revision="news:unknown"),),
         )
+
+
+def _news_activity(**overrides: object) -> NewsActivity:
+    values: dict[str, object] = {
+        "as_of": "2026-07-30T00:00:00+00:00",
+        "source_revision": "news:005930:20260730",
+        "window_start": "2026-05-28",
+        "window_end": "2026-07-29",
+        "daily_counts": (NewsDayCount("2026-07-28", 2), NewsDayCount("2026-07-29", 9)),
+        "recent_count": 11,
+        "base_count": 20,
+        "burst_ratio": 11.0,
+        "burst_threshold": 2.0,
+        "burst": True,
+        "item_ids": ("naver:a1", "naver:a2"),
+        "sources": ("scrin_news", "company_news"),
+    }
+    values.update(overrides)
+    return NewsActivity(**values)  # type: ignore[arg-type]
+
+
+def test_news_activity_is_optional_and_round_trips_after_news() -> None:
+    plain = _analysis().to_dict()
+    assert "news_activity" not in plain
+    assert parse_company_analysis(json.loads(json.dumps(plain))).news_activity is None
+
+    analysis = replace(_analysis(), news=(), news_activity=_news_activity())
+    payload = analysis.to_dict()
+    keys = list(payload)
+    assert keys.index("news_activity") == keys.index("news") + 1
+
+    parsed = parse_company_analysis(json.loads(json.dumps(payload)))
+    assert parsed == analysis
+    assert parsed.news_activity is not None
+    assert parsed.news_activity.daily_counts[-1] == NewsDayCount("2026-07-29", 9)
+
+
+def test_news_activity_is_pinned_by_the_news_evidence() -> None:
+    with pytest.raises(CompanyAnalysisContractError, match="news activity"):
+        replace(
+            _analysis(),
+            news_activity=_news_activity(source_revision="news:unpinned"),
+        )
+
+
+def test_news_activity_states_why_a_burst_could_not_be_measured() -> None:
+    blank = _news_activity(
+        recent_count=None, base_count=None, burst_ratio=None, burst=None,
+        blank_reason="NEWS_HISTORY_SHORT",
+    )
+    assert NewsActivity.from_dict(blank.to_dict()) == blank
+    with pytest.raises(CompanyAnalysisContractError, match="blank_reason"):
+        _news_activity(burst_ratio=None, burst=None)
+    with pytest.raises(CompanyAnalysisContractError, match="together"):
+        _news_activity(burst=None)
+    with pytest.raises(CompanyAnalysisContractError, match="ascending"):
+        _news_activity(
+            daily_counts=(NewsDayCount("2026-07-29", 1), NewsDayCount("2026-07-28", 1)),
+        )
+    with pytest.raises(CompanyAnalysisContractError, match="items"):
+        NewsDayCount("2026-07-29", -1)
 
 
 @pytest.mark.parametrize(

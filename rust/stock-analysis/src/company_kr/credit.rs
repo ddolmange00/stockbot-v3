@@ -62,7 +62,7 @@ fn int(a: &Int64Array, i: usize) -> Option<f64> {
     (!a.is_null(i)).then(|| a.value(i) as f64)
 }
 
-fn text<'a>(a: &'a StringArray, i: usize) -> Option<&'a str> {
+fn text(a: &StringArray, i: usize) -> Option<&str> {
     (!a.is_null(i)).then(|| a.value(i))
 }
 

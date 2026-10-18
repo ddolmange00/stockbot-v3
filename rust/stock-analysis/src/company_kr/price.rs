@@ -277,7 +277,7 @@ fn failed(fail: &Fail) -> PriceSections {
     }
 }
 
-//// The lake's regular-minute reader the sections ask: `minute(lane, day, bounds)` → the latest
+/// The lake's regular-minute reader the sections ask: `minute(lane, day, bounds)` → the latest
 /// completed print of the lane's regular session `bounds` of `day` and its instant
 /// ([`last_minute_in`] in [`load`]; a test gives its own).
 pub type MinuteRead<'a> =
@@ -798,7 +798,7 @@ mod tests {
     #[test]
     fn the_rank_is_the_snapshot_cap_order_within_the_sector_code() {
         let day = crate::time::parse_date("2026-10-15").expect("day");
-        let rows = vec![
+        let rows = [
             reference("000001", "kis_value_master", day, Some(5.0e12), None),
             reference("000002", "kis_value_master", day, Some(9.0e12), None),
             reference("000003", "kis_value_master", day, Some(5.0e12), None),

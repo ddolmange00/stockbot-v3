@@ -176,12 +176,16 @@ pub fn investor_flow(request: &Request, sessions: &[NaiveDate], cells: &[Cell]) 
     }
     if start > 0 {
         gaps.push(format!(
-            "연속 구간 {}~{}({}/{}) — {} 모름(적재 전이거나 묻지 않은 수집)",
+            "연속 구간 {}~{}({}/{}) — {} 의 {}",
             label(first),
             label(last),
             rows.len(),
             sessions.len(),
-            label(sessions[start - 1])
+            label(sessions[start - 1]),
+            match &cells[start - 1] {
+                Cell::Row(..) => "investor_flows 행에 투자자군 순매수 칸 빈 곳 있음",
+                _ => "investor_flows 행 없음(적재 전 또는 수집 대상 아님)",
+            }
         ));
     }
     let evidence = Evidence::usable(
@@ -252,7 +256,7 @@ pub fn supply(request: &Request, sessions: &[NaiveDate], cells: &[Cell]) -> supe
         }
         (None, None) => {
             return Err(Fail::Empty(format!(
-                "investor_flows 최근 {}세션에 외국인·기관 순매수 값이 없음(모름)",
+                "investor_flows 최근 {}세션의 행 모두 외국인·기관 순매수 금액 칸 비어 있음",
                 sessions.len()
             )));
         }
@@ -414,7 +418,7 @@ mod tests {
             done.evidence
                 .blank_reason
                 .as_deref()
-                .is_some_and(|r| r.contains("2026-10-13 모름"))
+                .is_some_and(|r| r.contains("2026-10-13 의 investor_flows 행 없음"))
         );
         // The newest unknown: STALE; the supply snapshot takes the newest real row.
         let later = vec![row("a", 1.0), Cell::NoTrade, row("c", 3.0), Cell::Unknown];

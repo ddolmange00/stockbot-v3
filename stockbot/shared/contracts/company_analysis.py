@@ -2486,6 +2486,139 @@ class NewsFact:
 
 
 @dataclass(frozen=True)
+class NewsDayCount:
+    """하루치 기사 수(그날 발행된 항목 — 그 날을 처음 센 실행이 보유한 수)."""
+
+    date: str
+    items: int
+
+    def __post_init__(self) -> None:
+        _calendar_date(self.date, "news day date")
+        if isinstance(self.items, bool) or not isinstance(self.items, int) or self.items < 0:
+            raise CompanyAnalysisContractError("news day items must be a non-negative integer")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"date": self.date, "items": self.items}
+
+    @classmethod
+    def from_dict(cls, raw: object) -> NewsDayCount:
+        if not isinstance(raw, dict):
+            raise CompanyAnalysisContractError("news day count must be an object")
+        return cls(date=cast('str', raw.get("date")), items=cast('int', raw.get("items")))
+
+
+@dataclass(frozen=True)
+class NewsActivity:
+    """국장 뉴스 활동 — 일별 기사 수·급증만(리드 2026-10-18: 네이버 검색 API 약관 K1 — 저장 문서에 기사 글 없음,
+    21 일 보관 뒤 삭제, AI 입력 금지). 제목·링크는 데스크가 볼 때 ``company_news.v1`` KR 21 일 창에서 읽는다.
+
+    * ``daily_counts`` = 창(``window_start``~``window_end``)의 센 날마다 기사 수(오름차순) — 원천 ``scrin_news``.
+    * 급증 = 최근 ``recent_days`` 일 평균 ÷ 그 앞 ``base_days`` 일 평균(``burst_ratio``, 스토리 news_surge 와 같은 식);
+      ``burst`` = 그 비가 ``burst_threshold`` 이상. 셀 수 없으면(이력 짧음·읽기 공백·기준 0) 셋 다 None 이고
+      ``blank_reason`` 이 원인 코드를 말한다.
+    * ``item_ids`` = 지금 보관 중인(21 일 창) 항목 키 — 데스크가 제목을 찾는 열쇠이지 글이 아니다.
+    """
+
+    as_of: str
+    source_revision: str
+    window_start: str | None
+    window_end: str | None
+    daily_counts: tuple[NewsDayCount, ...] = field(default_factory=tuple)
+    recent_days: int = 3
+    base_days: int = 60
+    recent_count: int | None = None
+    base_count: int | None = None
+    burst_ratio: float | None = None
+    burst_threshold: float | None = None
+    burst: bool | None = None
+    blank_reason: str | None = None
+    item_ids: tuple[str, ...] = field(default_factory=tuple)
+    sources: tuple[str, ...] = field(default_factory=tuple)
+
+    def __post_init__(self) -> None:
+        _iso(self.as_of, "news activity as_of")
+        _text(self.source_revision, "news activity source_revision")
+        for name in ("window_start", "window_end"):
+            value = getattr(self, name)
+            if value is not None:
+                _calendar_date(value, f"news activity {name}")
+        if not isinstance(self.daily_counts, tuple) or any(
+            not isinstance(item, NewsDayCount) for item in self.daily_counts
+        ):
+            raise CompanyAnalysisContractError("news activity daily_counts must be a NewsDayCount tuple")
+        dates = [item.date for item in self.daily_counts]
+        if dates != sorted(dates) or len(set(dates)) != len(dates):
+            raise CompanyAnalysisContractError("news activity daily_counts must be ascending unique dates")
+        for name in ("recent_days", "base_days"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise CompanyAnalysisContractError(f"news activity {name} must be a positive integer")
+        for name in ("recent_count", "base_count"):
+            value = getattr(self, name)
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
+                raise CompanyAnalysisContractError(f"news activity {name} must be a non-negative integer")
+        ratio = _finite(self.burst_ratio, "news activity burst_ratio")
+        if ratio is not None and ratio < 0:
+            raise CompanyAnalysisContractError("news activity burst_ratio must be non-negative")
+        _finite(self.burst_threshold, "news activity burst_threshold", positive=True)
+        if (self.burst_ratio is None) != (self.burst is None):
+            raise CompanyAnalysisContractError("news activity burst and burst_ratio travel together")
+        if self.burst is not None and not isinstance(self.burst, bool):
+            raise CompanyAnalysisContractError("news activity burst must be boolean")
+        if self.burst_ratio is None and not self.blank_reason:
+            raise CompanyAnalysisContractError("news activity without a ratio requires blank_reason")
+        _optional_text(self.blank_reason, "news activity blank_reason")
+        for name in ("item_ids", "sources"):
+            values = getattr(self, name)
+            if any(not isinstance(v, str) or not v.strip() for v in values) or len(set(values)) != len(values):
+                raise CompanyAnalysisContractError(f"news activity {name} must be unique non-empty strings")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "as_of": self.as_of,
+            "source_revision": self.source_revision,
+            "window_start": self.window_start,
+            "window_end": self.window_end,
+            "daily_counts": [item.to_dict() for item in self.daily_counts],
+            "recent_days": self.recent_days,
+            "base_days": self.base_days,
+            "recent_count": self.recent_count,
+            "base_count": self.base_count,
+            "burst_ratio": self.burst_ratio,
+            "burst_threshold": self.burst_threshold,
+            "burst": self.burst,
+            "blank_reason": self.blank_reason,
+            "item_ids": list(self.item_ids),
+            "sources": list(self.sources),
+        }
+
+    @classmethod
+    def from_dict(cls, raw: object) -> NewsActivity:
+        if not isinstance(raw, dict):
+            raise CompanyAnalysisContractError("news_activity must be an object")
+        counts = raw.get("daily_counts", [])
+        if not isinstance(counts, list):
+            raise CompanyAnalysisContractError("news activity daily_counts must be an array")
+        return cls(
+            as_of=cast('str', raw.get("as_of")),
+            source_revision=cast('str', raw.get("source_revision")),
+            window_start=raw.get("window_start"),
+            window_end=raw.get("window_end"),
+            daily_counts=tuple(NewsDayCount.from_dict(item) for item in counts),
+            recent_days=raw.get("recent_days", 3),
+            base_days=raw.get("base_days", 60),
+            recent_count=raw.get("recent_count"),
+            base_count=raw.get("base_count"),
+            burst_ratio=raw.get("burst_ratio"),
+            burst_threshold=raw.get("burst_threshold"),
+            burst=raw.get("burst"),
+            blank_reason=raw.get("blank_reason"),
+            item_ids=tuple(raw.get("item_ids", ())),
+            sources=tuple(raw.get("sources", ())),
+        )
+
+
+@dataclass(frozen=True)
 class ValuationInputReceipt:
     """Exact native calculation inputs; source clocks are not historical availability proof."""
 
@@ -4674,6 +4807,9 @@ class CompanyAnalysis:
     missing_capabilities: tuple[str, ...] = field(default_factory=tuple)
     reprocessing: AnalysisReprocessingReceipt | None = None
     schema_version: str = COMPANY_ANALYSIS_SCHEMA_VERSION
+    # 국장 뉴스 활동(리드 2026-10-18 · additive optional): 일별 건수·급증만 — 기사 글은 저장 문서에 두지 않는다
+    # (네이버 약관 K1). 미장 문서에는 키가 없다.
+    news_activity: NewsActivity | None = None
 
     def __post_init__(self) -> None:
         _text(self.analysis_id, "analysis_id")
@@ -4879,6 +5015,10 @@ class CompanyAnalysis:
             )
         for news_item in self.news:
             _require_revision(news_item.source_revision, ("news",), "news fact")
+        if self.news_activity is not None:
+            if not isinstance(self.news_activity, NewsActivity):
+                raise CompanyAnalysisContractError("news_activity must be NewsActivity")
+            _require_revision(self.news_activity.source_revision, ("news",), "news activity")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -4895,6 +5035,7 @@ class CompanyAnalysis:
             "supply_snapshot": self.supply_snapshot.to_dict() if self.supply_snapshot else None,
             "short_interest": self.short_interest.to_dict() if self.short_interest else None,
             "news": [item.to_dict() for item in self.news],
+            **({"news_activity": self.news_activity.to_dict()} if self.news_activity is not None else {}),
             "valuation": self.valuation.to_dict() if self.valuation else None,
             "technicals": self.technicals.to_dict() if self.technicals else None,
             "consensus": self.consensus.to_dict() if self.consensus else None,
@@ -4967,6 +5108,9 @@ def parse_company_analysis(raw: object) -> CompanyAnalysis:
             ShortInterestSnapshot.from_dict(short_raw) if short_raw is not None else None
         ),
         news=tuple(NewsFact.from_dict(item) for item in _array(raw, "news")),
+        news_activity=(
+            NewsActivity.from_dict(raw["news_activity"]) if raw.get("news_activity") is not None else None
+        ),
         valuation=ValuationSnapshot.from_dict(valuation_raw) if valuation_raw is not None else None,
         technicals=TechnicalSnapshot.from_dict(technicals_raw) if technicals_raw is not None else None,
         consensus=ConsensusSnapshot.from_dict(consensus_raw) if consensus_raw is not None else None,

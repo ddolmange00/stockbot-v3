@@ -682,13 +682,24 @@ fn kr_months(lake: &Path) -> Result<Vec<String>> {
 
 /// Rewrites every KR partition without its items published more than [`KR_KEEP_DAYS`] days before
 /// `now_ns` (module doc) when `write`, else only counts them. Read rows stay (counts and the name
-/// asked, no article text).
+/// asked, no article text). `first_stored_after_ns` = the regime's floor (lead 2026-10-18): only an
+/// item first stored at or after it is pruned — the backlog stored before the 21-day rule's install
+/// waits for the owner's decision (⑤).
 ///
 /// # Errors
 ///
 /// A partition that cannot be read; a row the contract refuses; the lake refused a commit (the
 /// partitions before it stay committed).
-pub fn prune(lake: &Path, now_ns: i64, write: bool) -> Result<PruneReport> {
+pub fn prune(
+    lake: &Path,
+    now_ns: i64,
+    write: bool,
+    first_stored_after_ns: Option<i64>,
+) -> Result<PruneReport> {
+    let prunable = |r: &NewsRow| {
+        kr_expired(r, now_ns)
+            && first_stored_after_ns.is_none_or(|floor| r.available_at_ns >= floor)
+    };
     let mut report = PruneReport::default();
     for month in kr_months(lake)? {
         for bucket in 0..BUCKETS {
@@ -698,10 +709,7 @@ pub fn prune(lake: &Path, now_ns: i64, write: bool) -> Result<PruneReport> {
             }
             report.partitions += 1;
             let before = rows.len();
-            let kept: Vec<NewsRow> = rows
-                .into_iter()
-                .filter(|r| !kr_expired(r, now_ns))
-                .collect();
+            let kept: Vec<NewsRow> = rows.into_iter().filter(|r| !prunable(r)).collect();
             let expired = before - kept.len();
             if expired == 0 {
                 continue;

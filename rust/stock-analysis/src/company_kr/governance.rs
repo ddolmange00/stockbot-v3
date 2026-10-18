@@ -122,6 +122,10 @@ fn nn(v: Option<f64>) -> Option<f64> {
     v.filter(|x| *x >= 0.0)
 }
 
+/// The reporter of a row whose `repror` DART left blank (the Python wrote a blanket word there;
+/// this says which field was empty).
+pub const REPORTER_BLANK: &str = "DART 보고자(repror) 칸 비어 있음";
+
 /// One parsed row: its filed day, receipt and `to_dict()`.
 pub type Row = (String, String, PyValue);
 
@@ -134,7 +138,7 @@ pub fn insider(row: &Value) -> Option<Row> {
     d.set("receipt_no", receipt.as_str());
     d.set(
         "reporter",
-        text(&row["repror"]).unwrap_or_else(|| "미상".to_string()),
+        text(&row["repror"]).unwrap_or_else(|| REPORTER_BLANK.to_string()),
     );
     d.set("officer_role", s(text(&row["isu_exctv_ofcps"])));
     d.set("registration", s(text(&row["isu_exctv_rgist_at"])));
@@ -168,7 +172,7 @@ pub fn holder(row: &Value) -> Option<Row> {
     d.set("receipt_no", receipt.as_str());
     d.set(
         "reporter",
-        text(&row["repror"]).unwrap_or_else(|| "미상".to_string()),
+        text(&row["repror"]).unwrap_or_else(|| REPORTER_BLANK.to_string()),
     );
     d.set("report_type", s(text(&row["report_tp"])));
     d.set("shares", f(number(&row["stkqy"])));
@@ -352,7 +356,7 @@ fn newest(mut rows: Vec<Row>, limit: usize) -> Vec<Row> {
     rows
 }
 
-//// The rows one whole-history cache entry gives by the cutoff, or why none (`entry` = the
+/// The rows one whole-history cache entry gives by the cutoff, or why none (`entry` = the
 /// provider cache row of `key`, absent when not collected).
 pub fn history_rows(
     entry: Option<&crate::provider_cache::CacheRow>,

@@ -76,11 +76,12 @@
 //!     (RPT-N5: SEC Form 4 / 4/A of each US instrument in the file, the last two years, the
 //!      filings not held; the shared SEC pace)
 //! stock-filings dart-business --data-root <data> --env-file <env> [--max-calls 600]
-//!     [--max-mb 600] [--dry-run]
+//!     [--max-mb 600] [--refetch-overview] [--dry-run]
 //!     (RPT-N8: every KR company's latest 사업보고서 not held, market-wide, newest first — the
-//!      business sections, the tagged segment tables, the cover and the 위험관리 section kept;
-//!      the quarter lists kept once settled; the DART corp registry weekly; at most --max-calls
-//!      requests and --max-mb megabytes received a run)
+//!      business sections, the II-1 overview, the tagged segment tables, the cover and the 위험관리
+//!      section kept; the quarter lists kept once settled; the DART corp registry weekly; at most
+//!      --max-calls requests and --max-mb megabytes received a run; --refetch-overview = the
+//!      kept reports cut before the overview are fetched again, once)
 //! stock-filings dart-filings --data-root <data> [--env-file <env>] [--days 450]
 //!     [--max-calls 3000] [--deadline-ns N] [--dry-run]
 //!     (company_analysis KR port: the KR filings list — OpenDART list.json of every listed company,
@@ -227,7 +228,7 @@ const USAGE: &str = "stock-filings treasury-yields --data-root <data> [--years 2
                      --data-root <data> --env-file <env> --symbols-file <file> \
                      [--max-calls 2000] [--dry-run] | stock-filings dart-business \
                      --data-root <data> --env-file <env> [--max-calls 600] [--max-mb 600] \
-                     [--dry-run] | stock-filings dart-filings --data-root <data> \
+                     [--refetch-overview] [--dry-run] | stock-filings dart-filings --data-root <data> \
                      [--env-file <env>] [--days 450] [--max-calls 3000] [--deadline-ns N] \
                      [--dry-run] | stock-filings dart-risk \
                      --data-root <data> --env-file <env> --symbols-file <file> \
@@ -1425,13 +1426,15 @@ fn dart_filings(mut args: impl Iterator<Item = String>) -> ExitCode {
 
 /// `dart-business` (module doc, `stock_filings::dart_business`).
 fn dart_business(mut args: impl Iterator<Item = String>) -> ExitCode {
-    use stock_filings::dart_business::{held, run};
+    use stock_filings::dart_business::{held_with, run};
     use stock_filings::dart_statements::{DAILY_LIMIT, TIMEOUT};
 
     let (mut data_root, mut env_file, mut max_calls, mut max_mb, mut dry_run) =
         (None::<PathBuf>, None::<PathBuf>, 600_usize, 600_u64, false);
+    let mut refetch_overview = false;
     while let Some(flag) = args.next() {
         match flag.as_str() {
+            "--refetch-overview" => refetch_overview = true,
             "--data-root" => data_root = args.next().map(PathBuf::from),
             "--env-file" => env_file = args.next().map(PathBuf::from),
             "--max-calls" => match args.next().and_then(|v| v.parse::<usize>().ok()) {
@@ -1473,7 +1476,7 @@ fn dart_business(mut args: impl Iterator<Item = String>) -> ExitCode {
             Ok(instruments) => instruments.into_values().collect(),
             Err(e) => return lake_error(e.to_string()),
         };
-    let held = match held(&lake) {
+    let held = match held_with(&lake, refetch_overview) {
         Ok(held) => held,
         Err(why) => return lake_error(why),
     };
@@ -1483,6 +1486,7 @@ fn dart_business(mut args: impl Iterator<Item = String>) -> ExitCode {
             serde_json::json!({
                 "producer": "dart-business", "companies": corps.len(),
                 "held": held.keys.len(), "settled_lists": held.lists.len(),
+                "without_overview": held.without_overview.len(),
                 "registry": held.registry_written_ns.is_some(), "dry_run": dry_run,
             })
         );
