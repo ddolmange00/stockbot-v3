@@ -4414,6 +4414,76 @@ fn a_backup_placed_with_no_row_standing_waits_for_the_lots_to_carry_a_begun_acti
     assert!(escalated(&venue, past + 3, BACKUP_STOP_VANISHED));
 }
 
+/// T2.2 item 1, the return from no shares to back (and a first placement
+/// deferred past the boundary): our own working `SELL` commits every share of
+/// the lot, so no backup is placed; it is cancelled after a share action of
+/// the ledger began, and the lot — seen open here before the boundary — does
+/// not carry it: nothing is placed from its old-basis stop inside the grace,
+/// and past it the symbol is held off and escalated.
+#[test]
+fn a_lot_back_from_a_sell_after_a_begun_action_is_not_backed_from_its_old_stop() {
+    use stock_host::execution::toss_venue::backup::{
+        BACKUP_STOP_REBASE_UNKNOWN, REBASE_APPLY_GRACE_NS,
+    };
+    let mut world = World::new();
+    let io = ScriptIo::new();
+    let mut venue = venue(&io, 10_000_000);
+    let mut ledger = MemLedger::default();
+    venue.seat_backups(Vec::new(), 1);
+    let at = world.tick().unix_ns;
+    broker_state(&io, 100, Vec::new(), at);
+    let lots = [lot("pos-1", 100, 1_000)];
+    let order = order_of(&human_take_profit("lot-1", 100, 40), TimeInForce::Day);
+    io.with(|s| s.create_answers = vec![TossSend::Accepted("ord-tp".to_string())]);
+    assert!(matches!(
+        venue.submit(&order, at),
+        BrokerSubmitOutcome::Accepted { .. }
+    ));
+    venue.sync_backup_stops(&lots, &mut ledger, at + 1);
+    assert!(
+        io.with(|s| s.conditional_creates.is_empty()),
+        "every share committed"
+    );
+    // A share action begins; then the SELL is cancelled.
+    let boundary = at + 10;
+    let seen = at + 11;
+    let begun = |venue: &mut TossLiveVenue, now: i64| {
+        venue.note_ledger_actions(
+            instrument().as_str(),
+            Ok(vec![LedgerAction {
+                identity: "CA-9".to_string(),
+                boundary_ns: boundary,
+            }]),
+            now,
+        );
+    };
+    begun(&mut venue, seen);
+    io.with(|s| {
+        s.rows
+            .push(take_profit_row(TossOrderStatus::Canceled, 100, 0, seen))
+    });
+    venue.poll(&[], seen);
+    broker_state(&io, 100, Vec::new(), seen + 1);
+    venue.sync_backup_stops(&lots, &mut ledger, seen + 2);
+    assert!(
+        io.with(|s| s.conditional_creates.is_empty()),
+        "none from the old-basis stop inside the grace"
+    );
+    let past = seen + REBASE_APPLY_GRACE_NS + 1;
+    begun(&mut venue, past);
+    broker_state(&io, 100, Vec::new(), past);
+    venue.sync_backup_stops(&lots, &mut ledger, past + 1);
+    assert!(io.with(|s| s.conditional_creates.is_empty()), "held off");
+    let told = venue.status(&[], past + 1).manual_intervention;
+    assert!(
+        told.iter()
+            .any(|line| line.contains(BACKUP_STOP_REBASE_UNKNOWN)
+                && line.contains("CA-9")
+                && line.contains("pos-1")),
+        "{told:?}"
+    );
+}
+
 /// T2.2 item 1, the other side: a lot first seen after a ledger action began
 /// (opened since — the runtime never re-bases it for the action — or seen
 /// first by a process started since) is not held to it: its backup is placed
