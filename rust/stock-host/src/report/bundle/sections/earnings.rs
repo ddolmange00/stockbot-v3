@@ -941,8 +941,20 @@ fn consensus(b: &mut Builder, s: &Sources, periods: &[PeriodRow]) {
                 )),
                 (Counts::Monthly(months), back) => months
                     .get(back)
-                    .map(|(period, c)| (format!("{label} ({period})"), c.of(rid), at))
-                    .ok_or_else(|| cause(HISTORY_NOT_PRODUCED, format!("{back}개월 전 집계 없음"))),
+                    .ok_or_else(|| cause(HISTORY_NOT_PRODUCED, format!("{back}개월 전 집계 없음")))
+                    .and_then(|(period, c)| {
+                        c.of(rid)
+                            .map(|n| (format!("{label} ({period})"), n, at))
+                            .ok_or_else(|| {
+                                cause(
+                                    "REPORT_CONSENSUS_COUNT_NOT_STATED",
+                                    format!(
+                                        "{label} ({period}) — {}",
+                                        c.why.as_deref().unwrap_or("원문에 그 의견 수가 없음")
+                                    ),
+                                )
+                            })
+                    }),
                 (Counts::Latest(c), 0) => Ok((label.to_owned(), c.of(rid), at)),
                 (Counts::Latest(_), _) => Err(cause(
                     HISTORY_NOT_PRODUCED,
@@ -1148,27 +1160,51 @@ impl OpinionCount {
 enum Counts {
     /// The kept KR opinions on the columns' days ([`COLUMNS`]).
     Kept(Vec<KeptDay>),
-    /// Newest month first: (period, counts).
-    Monthly(Vec<(String, OpinionCount)>),
+    /// Newest month first: (period, counts — a count the source did not state stays unknown).
+    Monthly(Vec<(String, MonthCount)>),
     /// The latest opinion of each firm.
     Latest(OpinionCount),
     /// Why none.
     None(Cause),
 }
 
+/// One month of the stored recommendation counts (`RecommendationTrend`): a bucket whose count —
+/// or one of the two it sums — the source did not state is `None`, never 0 (G2-T4 LOW 10), with
+/// the month's `blank_reason`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct MonthCount {
+    buy: Option<u32>,
+    hold: Option<u32>,
+    sell: Option<u32>,
+    why: Option<String>,
+}
+
+impl MonthCount {
+    fn of(&self, row: &str) -> Option<u32> {
+        match row {
+            "buy" => self.buy,
+            "hold" => self.hold,
+            _ => self.sell,
+        }
+    }
+}
+
 fn opinion_counts(doc: &serde_json::Map<String, Value>) -> Counts {
-    let monthly: Vec<(String, OpinionCount)> = doc_array(doc, &["consensus", "recommendations"])
+    let monthly: Vec<(String, MonthCount)> = doc_array(doc, &["consensus", "recommendations"])
         .iter()
         .filter_map(|r| {
-            let n = |k: &str| num_of(r, k).map_or(0, |v| v.max(0.0) as u32);
+            let n = |k: &str| num_of(r, k).map(|v| v.max(0.0) as u32);
+            let sum = |a: Option<u32>, b: Option<u32>| a.zip(b).map(|(a, b)| a + b);
             let period = str_of(r, "period");
+            let why = str_of(r, "blank_reason");
             (!period.is_empty()).then(|| {
                 (
                     period.to_owned(),
-                    OpinionCount {
-                        buy: n("strong_buy") + n("buy"),
+                    MonthCount {
+                        buy: sum(n("strong_buy"), n("buy")),
                         hold: n("hold"),
-                        sell: n("sell") + n("strong_sell"),
+                        sell: sum(n("sell"), n("strong_sell")),
+                        why: (!why.is_empty()).then(|| why.to_owned()),
                     },
                 )
             })
@@ -1282,5 +1318,32 @@ mod tests {
             }
         );
         assert_eq!(kept_on(&kept, d("2025-01-01")), KeptDay::default());
+    }
+
+    /// A month whose source left a count out is no count of 0: the bucket summing it is unknown
+    /// with the month's reason; the full months read as before (G2-T4 LOW 10).
+    #[test]
+    fn a_month_without_a_count_is_not_zero() {
+        let doc = serde_json::json!({"consensus": {"recommendations": [
+            {"period": "2026-10-01", "strong_buy": 3, "buy": 4, "hold": 5, "sell": null,
+             "strong_sell": 0, "blank_reason": "Finnhub recommendation 원문에 sell 카운트가 없음"},
+            {"period": "2026-09-01", "strong_buy": 1, "buy": 2, "hold": 3, "sell": 1,
+             "strong_sell": 1, "blank_reason": null},
+        ]}});
+        let Counts::Monthly(months) = opinion_counts(doc.as_object().expect("doc")) else {
+            panic!("monthly counts");
+        };
+        let (period, newest) = &months[0];
+        assert_eq!(period, "2026-10-01");
+        assert_eq!(
+            (newest.of("buy"), newest.of("hold"), newest.of("sell")),
+            (Some(7), Some(5), None)
+        );
+        assert_eq!(
+            newest.why.as_deref(),
+            Some("Finnhub recommendation 원문에 sell 카운트가 없음")
+        );
+        assert_eq!(months[1].1.of("sell"), Some(2));
+        assert_eq!(months[1].1.why, None);
     }
 }
