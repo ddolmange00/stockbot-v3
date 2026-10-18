@@ -65,6 +65,9 @@ describe('호가 단위 표(tick_table)', () => {
     expect(tickMove(kr, '49950', 1)).toBe('50000');
     expect(tickMove(us, '187.50', 1)).toBe('187.51');
     expect(tickMove(us, '1.00', -1)).toBe('0.9999');
+    // 단위 밖 가격은 단위로 맞춰 옮긴다.
+    expect(tickMove(kr, '72530', 1)).toBe('72600');
+    expect(tickMove(kr, '72530', -1)).toBe('72500');
     expect(tickMove(null, '100', 1)).toBeNull();
     expect(tickMove(kr, '', 1)).toBeNull();
   });

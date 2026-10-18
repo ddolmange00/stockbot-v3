@@ -375,7 +375,10 @@ export function tickMove(table: TickTable | null, price: string, dir: 1 | -1): s
   const pick = dir > 0 ? bands.filter((b) => b.from <= v) : bands.filter((b) => b.from < v);
   const band = pick[pick.length - 1] ?? bands[0];
   const digits = (band.text.split('.')[1] ?? '').replace(/0+$/, '').length;
-  const next = Math.round((v + dir * band.step) * 10 ** digits) / 10 ** digits;
+  // 단위 밖 가격은 단위로 맞춰 옮긴다 — 올림 = 이 가격보다 큰 가장 가까운 단위, 내림 = 작은 가장 가까운 단위.
+  const units = v / band.step;
+  const k = dir > 0 ? Math.floor(units + 1e-9) + 1 : Math.ceil(units - 1e-9) - 1;
+  const next = Math.round(k * band.step * 10 ** digits) / 10 ** digits;
   return next > 0 ? next.toFixed(digits) : null;
 }
 

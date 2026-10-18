@@ -888,8 +888,8 @@
   }
 
   /**
-   * 매도 탭 보내기 — 줄 바꾸기(LOT_LINES 한 번, 옛 서버면 손절 올림 · 익절선 한 줄) 먼저, 그다음 지금 팔기(REDUCE · EXIT). 앞 명령이
-   * 거절되면 멈춘다.
+   * 매도 탭 보내기 — 지금 팔기(REDUCE · EXIT — 로트 revision 을 그대로 요구) 먼저, 그다음 줄 바꾸기(LOT_LINES 한 번 — 계약상 움직인
+   * revision 도 통과, 옛 서버면 손절 올림 · 익절선 한 줄). 앞 명령이 거절되면 멈춘다.
    */
   let batching = $state(false);
   async function sendSell(): Promise<void> {
@@ -898,6 +898,7 @@
     try {
       const steps: (() => { p: Promise<void> | null; send: () => CommandSend | null })[] = [];
       const groups = new Set(sellList.map((c) => c.group));
+      if (groups.has('sellNow')) steps.push(() => ({ p: fire(), send: () => pending }));
       if (lotLinesRow && lotLinesBuilt?.ok) steps.push(() => ({ p: fireLotLines(), send: () => linesSend }));
       else
         for (const c of sellList) {
@@ -913,7 +914,6 @@
             });
           }
         }
-      if (groups.has('sellNow')) steps.push(() => ({ p: fire(), send: () => pending }));
       for (const step of steps) {
         const { p, send } = step();
         if (!p) break;
