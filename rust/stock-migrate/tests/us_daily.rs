@@ -298,6 +298,40 @@ fn absence_alone_closes_only_on_the_second_archived_day() {
 }
 
 #[test]
+fn the_previous_days_pending_absence_is_the_first_absent_day() {
+    // The previous day's directory is gone with the one kept copy; its report remains.
+    let mut day = day();
+    day.delisted.remove("QRVO");
+    day.directory = ["AAPL", "SKYD", "LUMN", "NEWCO"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let master = master();
+    // A report line for another instrument under the same ticker is not this window's absence.
+    day.previous_pending = ["QRVO US-000009999".to_string()].into_iter().collect();
+    let (_, report) = derive(&day, &master).unwrap();
+    assert_eq!(
+        report.pending_absence,
+        vec!["QRVO US-000004581".to_string()]
+    );
+    day.previous_pending = ["QRVO US-000004581".to_string()].into_iter().collect();
+    let (events, report) = derive(&day, &master).unwrap();
+    assert!(report.pending_absence.is_empty());
+    let m = rebuilt(&master, &events);
+    assert_eq!(
+        who(&m, "QRVO", et("2026-10-06")),
+        None,
+        "dated at the first absent day"
+    );
+    assert!(
+        report
+            .changes
+            .iter()
+            .any(|l| l.contains("QRVO") && l.contains("absent:2026-10-06+2026-10-07"))
+    );
+}
+
+#[test]
 fn the_ingestion_floor_is_after_everything_the_ledger_holds() {
     let master = master();
     let newest = master

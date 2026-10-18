@@ -339,7 +339,13 @@ fn policy_label(kind: &str) -> String {
 /// `usable_consensus(event)`.
 fn usable_consensus(event: &Map<String, Value>) -> (Option<f64>, Option<&'static str>) {
     let Some(consensus) = number(event.get("survey_consensus")) else {
-        return (None, Some("설문 예상치 없음"));
+        // 2026-10-18 부터 설문 원천을 수집하지 않는다(official_macro_releases 모듈 설명).
+        return (
+            None,
+            Some(
+                "설문 예상치 없음 — 수집하는 설문 원천이 없음(ForexFactory 는 약관이 복제·재배포를 금지해 2026-10-18 에 멈춤)",
+            ),
+        );
     };
     let captured = aware_instant(event.get("consensus_captured_at_utc"));
     let released = aware_instant(released_or_scheduled(event));
@@ -469,6 +475,15 @@ fn reaction_confirmation(reactions: &Map<String, Value>) -> &'static str {
     } else {
         "PARTIAL_REACTION"
     }
+}
+
+/// What the desk says beside a stored reaction measured on Yahoo (lead 2026-10-18): the venue
+/// stays the stored rows' own, and no new reaction is collected there.
+pub const YAHOO_RETIRED_NOTE: &str = "출처 Yahoo — 약관(Terms of Service §4 ⑨)이 자동 수집을 금지해 2026-10-18 에 멈춤 · 저장된 반응만, 새 수집 없음";
+
+/// [`YAHOO_RETIRED_NOTE`] for a stored axis measured on `venue`.
+pub fn retired_venue_note(venue: &str) -> Option<&'static str> {
+    (venue == "YAHOO").then_some(YAHOO_RETIRED_NOTE)
 }
 
 /// `shared.contracts.macro_reaction.MACRO_REACTION_AXES`.
@@ -721,14 +736,18 @@ fn validate_reactions(
                 }
             }
         }
-        axes.push(json!({
+        let mut axis_out = json!({
             "axis": spec.axis,
             "measurement": if supported { spec.to_dict() } else { Value::Null },
             "baseline_close": reported_scalar(receipt.get("baseline_close")),
             "baseline_bar_end_epoch": reported_scalar(receipt.get("baseline_bar_end_epoch")),
             "raw_sha256": get(receipt, "raw_sha256"),
             "windows": windows,
-        }));
+        });
+        if let Some(note) = retired_venue_note(spec.venue) {
+            axis_out["source_note"] = json!(note);
+        }
+        axes.push(axis_out);
     }
     let names: BTreeSet<&str> = AXES.iter().map(|spec| spec.axis).collect();
     let present: BTreeSet<&str> = axes

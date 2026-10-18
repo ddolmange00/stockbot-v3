@@ -695,6 +695,16 @@ fn the_index_strip_reads_vix_and_the_usdkrw_fallback_from_the_lake() {
         fx["source"],
         "lake features.v1 MKT:KR kr_fx_fx_krw_ovrs_nmix_prpr (KIS FHKST03030100 X/FX@KRW 일봉)"
     );
+    // Past ui.market_context.v1's age rule for the same feature (36 h): STALE with the date,
+    // never an old close shown as current.
+    let later = strip_at(&repo, NOW_NS + 3 * 24 * HOUR);
+    for key in ["VIX", "USDKRW"] {
+        let item = strip_item(&later, key);
+        assert_eq!(item["status"], "STALE", "{key}: {item:#}");
+        let reason = item["blank_reason"].as_str().unwrap();
+        assert!(reason.contains("lake 일봉 2026-09-23"), "{reason}");
+        assert!(reason.contains("36시간 기준"), "{reason}");
+    }
     // The live blank stays in the row so the desk shows why the live rate is missing.
     let fx_reason = fx["blank_reason"].as_str().unwrap();
     assert!(

@@ -503,6 +503,8 @@ export interface UsShortVolume {
   totals: { symbols: number | null; short_volume: number | null; total_volume: number | null; short_ratio: number | null; universe_symbols: number | null; missing_symbols: number | null } | null;
   sectors: { sector: string | null; symbols: number | null; short_volume: number | null; total_volume: number | null; short_ratio: number | null }[] | null;
   sectors_blank_reason: string | null;
+  /** 원천이 멈췄으면 그 사유(서버 문장 — FINRA 수집 작업 정지 2026-10-18, 약관). 옛 서버 = null. */
+  source_stopped: string | null;
 }
 
 function parseUsShortVolume(value: unknown, path: string): UsShortVolume | null {
@@ -510,8 +512,9 @@ function parseUsShortVolume(value: unknown, path: string): UsShortVolume | null 
   const o = obj(value, path);
   const status = str(has(o, 'status', path), `${path}.status`);
   const blank = strOrNull(opt(o, 'blank_reason') ?? null, `${path}.blank_reason`);
+  const stopped = strOrNull(opt(o, 'source_stopped') ?? null, `${path}.source_stopped`);
   if (status !== 'OK') {
-    return { status, blank_reason: blank, trade_date: null, generated_at: null, source: null, basis: null, totals: null, sectors: null, sectors_blank_reason: null };
+    return { status, blank_reason: blank, trade_date: null, generated_at: null, source: null, basis: null, totals: null, sectors: null, sectors_blank_reason: null, source_stopped: stopped };
   }
   const t = obj(has(o, 'totals', path), `${path}.totals`);
   const tp = `${path}.totals`;
@@ -539,6 +542,7 @@ function parseUsShortVolume(value: unknown, path: string): UsShortVolume | null 
             return { sector: strOrNull(has(s, 'sector', p), `${p}.sector`), symbols: n(s, 'symbols', p), short_volume: n(s, 'short_volume', p), total_volume: n(s, 'total_volume', p), short_ratio: n(s, 'short_ratio', p) };
           }),
     sectors_blank_reason: strOrNull(has(o, 'sectors_blank_reason', path), `${path}.sectors_blank_reason`),
+    source_stopped: stopped,
   };
 }
 
@@ -1341,6 +1345,8 @@ export interface ReactionAxis {
   p5: number | null;
   p30: number | null;
   gap: string | null;
+  /** 저장 반응의 원천이 멈춘 곳이면 그 사유(서버 문장 — Yahoo 약관 퇴출 2026-10-18). 없으면 null. */
+  source_note: string | null;
 }
 
 /** 사건 반응(인물 reaction_reading) — 확인 코드 · 반응 축 · 관측 불가 사유 + 그 밖의 원문 칸(`rest` — 형식 미정, JSON 그대로). */
@@ -1522,6 +1528,7 @@ function parseReactionAxis(value: unknown, path: string): ReactionAxis {
     p5: numOrNull(has(a, 'p5', path), `${path}.p5`),
     p30: numOrNull(has(a, 'p30', path), `${path}.p30`),
     gap: strOrNull(has(a, 'gap', path), `${path}.gap`),
+    source_note: strOrNull(opt(a, 'source_note') ?? null, `${path}.source_note`),
   };
 }
 

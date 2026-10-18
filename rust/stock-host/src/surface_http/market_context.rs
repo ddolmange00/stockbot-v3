@@ -497,6 +497,26 @@ impl LakeFeatures {
         Some((point(last)?, before.last().and_then(point)))
     }
 
+    /// Whether a [`LakeFeatures::daily_closes`] point at `ts_ns` is stale at `now_ns` by the rule
+    /// `ui.market_context.v1` gives the same feature (`age_verdict`, with the KST dates the
+    /// collector judged closed): `(stale, stale_rule, stale_after_minutes)` — the strip's daily
+    /// closes and the market page cannot disagree about one value.
+    pub fn daily_age(
+        &self,
+        market: MarketId,
+        feature_id: &str,
+        ts_ns: i64,
+        now_ns: i64,
+    ) -> (bool, &'static str, Option<i64>) {
+        let empty = BTreeSet::new();
+        let closed = self
+            .markets
+            .get(market.code())
+            .map_or(&empty, |read| &read.closed);
+        let (stale, _, rule, minutes) = age_verdict(market, feature_id, ts_ns, now_ns, closed);
+        (stale, rule, minutes)
+    }
+
     /// Why `market` has nothing to read: a partition this reader could not read, or no partition
     /// at all (never written, or not refreshed yet); `None` once some partition was read cleanly.
     pub fn market_blank(&self, market: MarketId) -> Option<String> {

@@ -332,11 +332,16 @@ fn interpret_reactions(category: Option<&Value>, record: Option<&Map<String, Val
     let axis_rows: Vec<Value> = axes_plan
         .iter()
         .map(|(axis, basis, label)| {
-            json!({
+            let mut row = json!({
                 "axis": axis, "label_ko": label,
                 "p5": float_value(point(axis, "5")), "p30": float_value(point(axis, "30")),
                 "basis": basis, "gap": get(&gaps, axis),
-            })
+            });
+            // The four intraday axes were Yahoo 5-minute bars: a stored value says so.
+            if point(axis, "5").is_some() || point(axis, "30").is_some() {
+                row["source_note"] = json!(super::macro_release::YAHOO_RETIRED_NOTE);
+            }
+            row
         })
         .collect();
     let us2y = point("US2Y", "30");
