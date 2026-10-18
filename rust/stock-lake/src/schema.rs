@@ -26,6 +26,7 @@
 //! | `investor_flows` | `investor_flows.v1` | [`investor_flows_schema`] — KR sessions by investor type, keyed by ticker (DAT-29) |
 //! | `break_verdicts` | `break_verdicts.v1` | [`break_verdicts_schema`] — fact-checked verdicts on close-ratio breaks, keyed by permanent id (owner 2026-10-10) |
 //! | `volume_profiles` | `volume_profiles.v1` | [`volume_profiles_schema`] — one ticker's regular-session volume at price per session, one `List<Int64>` column (STR-32 §1-1 E2) |
+//! | `session_deltas` | `session_deltas.v1` | [`session_deltas_schema`] — one ticker's regular-session volume delta per session and method, approximate (bars) or measured (`trade_flow`), year × bucket partitions (owner 2026-10-18, the desk CVD pane) |
 //! | `regular_session_values` | `regular_session_values.v1` | [`regular_session_values_schema`] — the KR kernels' regular-session day, keyed by ticker (owner 2026-10-12) |
 //! | `quotes` | `quotes.v1` | [`quotes_schema_v1`] (this module) |
 //! | `quotes` | `quotes.v2` | [`quotes_schema_v2`] — additive top-five depth sums |
@@ -88,7 +89,8 @@ use stock_domain::arrow_schema::{
     corporate_actions_schema, daily_values_schema, dart_list_receipts_schema, decisions_schema,
     events_schema, features_schema, fundamentals_schema, investor_flows_schema,
     nport_contributions_schema, regular_session_values_schema, relations_schema,
-    sec_fetch_receipts_schema, segments_schema, symbol_master_schema, volume_profiles_schema,
+    sec_fetch_receipts_schema, segments_schema, session_deltas_schema, symbol_master_schema,
+    volume_profiles_schema,
 };
 use stock_domain::canonical;
 use stock_domain::feature_rows;
@@ -177,6 +179,9 @@ pub const BREAK_VERDICTS_V1: &str = "break_verdicts.v1";
 /// Regular-session volume at price per ticker and session, first contract
 /// (`stock_domain::canonical::VOLUME_PROFILES_DATASET`, STR-32 §1-1 E2).
 pub const VOLUME_PROFILES_V1: &str = "volume_profiles.v1";
+/// Regular-session volume delta per ticker, session and method, first contract
+/// (`stock_domain::canonical::SESSION_DELTAS_DATASET`, owner decision 2026-10-18).
+pub const SESSION_DELTAS_V1: &str = "session_deltas.v1";
 /// SEC `submissions` read receipts, per instrument
 /// (`stock_domain::canonical::SEC_FETCH_RECEIPTS_DATASET`, SB-54).
 pub const SEC_FETCH_RECEIPTS_V1: &str = "sec_fetch_receipts.v1";
@@ -244,7 +249,7 @@ pub const STREAM_COVERAGE_DATASET: &str = "stream_coverage";
 pub const STREAM_COVERAGE_V1: &str = "stream_coverage.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 74] = [
+pub const KNOWN: [(&str, &[&str]); 75] = [
     ("bars", &[BARS_V1, BARS_V2]),
     // Extended-session (pre-/after-market) minutes: the `bars` columns, kept
     // out of `bars` whose minutes every reader takes as the regular session
@@ -285,6 +290,8 @@ pub const KNOWN: [(&str, &[&str]); 74] = [
     (canonical::INVESTOR_FLOWS_DATASET, &[INVESTOR_FLOWS_V1]),
     (canonical::BREAK_VERDICTS_DATASET, &[BREAK_VERDICTS_V1]),
     (canonical::VOLUME_PROFILES_DATASET, &[VOLUME_PROFILES_V1]),
+    // The desk chart's CVD pane: one ticker's session volume delta, approximate and measured.
+    (canonical::SESSION_DELTAS_DATASET, &[SESSION_DELTAS_V1]),
     (
         canonical::SEC_FETCH_RECEIPTS_DATASET,
         &[SEC_FETCH_RECEIPTS_V1],
@@ -913,6 +920,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         (canonical::INVESTOR_FLOWS_DATASET, INVESTOR_FLOWS_V1) => Ok(investor_flows_schema()),
         (canonical::BREAK_VERDICTS_DATASET, BREAK_VERDICTS_V1) => Ok(break_verdicts_schema()),
         (canonical::VOLUME_PROFILES_DATASET, VOLUME_PROFILES_V1) => Ok(volume_profiles_schema()),
+        (canonical::SESSION_DELTAS_DATASET, SESSION_DELTAS_V1) => Ok(session_deltas_schema()),
         (canonical::SEC_FETCH_RECEIPTS_DATASET, SEC_FETCH_RECEIPTS_V1) => {
             Ok(sec_fetch_receipts_schema())
         }
@@ -1114,6 +1122,8 @@ pub(crate) fn dataset_rules(
             .and_then(|()| canonical::validate_partition(dataset, partition, batches)),
         canonical::VOLUME_PROFILES_DATASET => canonical::validate_volume_profiles_batches(batches)
             .and_then(|()| canonical::validate_partition(dataset, partition, batches)),
+        canonical::SESSION_DELTAS_DATASET => canonical::validate_session_deltas_batches(batches)
+            .and_then(|()| canonical::validate_partition(dataset, partition, batches)),
         canonical::DART_LIST_RECEIPTS_DATASET => {
             canonical::validate_dart_list_receipts_batches(batches)
                 .and_then(|()| canonical::validate_partition(dataset, partition, batches))
@@ -1137,7 +1147,7 @@ pub(crate) fn dataset_rules(
 /// ([`dataset_rules`]).
 ///
 /// A dataset of [`NO_ROW_RULES`] has none and passes. The canonical **source**
-/// datasets, `volume_profiles` and `features` are different: their rows come
+/// datasets, `volume_profiles`, `session_deltas` and `features` are different: their rows come
 /// from outside or from a job (a collector job writes market-scope features),
 /// so the boundary that writes them is where a violation has to stop. A
 /// dataset with neither rules nor a place in [`NO_ROW_RULES`] is refused — the
