@@ -2202,6 +2202,16 @@ fn story_inputs_are_pit() {
     assert_eq!(unknown.map_err(|(code, _)| code), Err("SYMBOL_UNRESOLVED"));
 }
 
+/// FLOW-1018 §1-3 news (10-18 저녁): the story weighs the news tone of the rule the producer
+/// counts by — the strategy crate cannot read the producer's constant, so it is pinned here.
+#[test]
+fn the_story_weighs_the_producers_news_tone_rule() {
+    assert_eq!(
+        stock_strategy::playbook::story::NEWS_TONE_RULE_CODE,
+        stock_analysis::news_tone::RULE_CODE
+    );
+}
+
 // ── the junk filter's verdicts (`plan/impl/FLOW-1018.md` §1-1, `scrin_junk`) ─────────────
 
 /// FLOW-1018 §1-1 (`junk_inputs_are_pit_by_available_date` on the runner's side): a `scrin_junk`

@@ -1,5 +1,5 @@
 //! The story score `S` (`plan/impl/FLOW-1018.md` §1-3, T1.3; rule [`STORY_RULE`]): the
-//! information that is not the price — earnings, filings, news counts, flows, theme membership,
+//! information that is not the price — earnings, filings, the news' tone, flows, theme membership,
 //! quality — normalized per item to `f ∈ [0, 1]` and weighed per context by the playbook score's
 //! own arithmetic ([`super::score`]'s one scorer: `Σ w·f / Σ w` over the known items, coverage =
 //! the known weight). The chart, the relative strength and the sector heat stay the playbook
@@ -15,7 +15,7 @@
 //! | [`EARN_GROWTH`] | operating-profit YoY 0 → +50 % linear; a loss turned profit = 1 (`TURNAROUND`); revenue YoY under 0 caps `f` at 0.5 (`REVENUE_DOWN`) | — |
 //! | [`EARN_SURPRISE`] | EPS surprise 0 → +20 % | — |
 //! | [`CATALYST_FILING`] | the strongest positive filing's severity × (5 − its age in sessions) / 5, 0 → 30 [U] | no positive filing in a covering feed |
-//! | [`NEWS_SURGE`] | the 3-day daily count ÷ the 60-day daily count, 1× → 4× | — |
+//! | [`NEWS_TONE`] | the last 3 days' good headlines over their 60-day rate less the bad ones over theirs ([`news_tone_excess`]), −2 → +2 [U]: more good news than usual is f over 0.5, more bad news under it, the usual 0.5 — a count's surge alone decides nothing (정민님 10-18 ②) | — |
 //! | [`THEME_LEAD`] | the share of themes above its best theme, 0.5 → 0.1 (top 10 % = 1, bottom half = 0) | held by no theme (`NOT_IN_THEME`) |
 //! | [`SMART_MONEY_UD`] · [`SMART_MONEY_NET`] (one group, halves [U]) | up/down volume over 50 bars 1.0 → 1.5 · KR foreign + institution net buying over 20 sessions ÷ ADV (US the 13F holding change) 0 → +20 % | — |
 //! | [`QUALITY`] | cash quality: 0.6 + 0.4 × the earnings-yield percentile; none = 0 | no cash quality |
@@ -38,7 +38,7 @@ use super::score::{Indicator, IndicatorReading, Norm, Weighed, ppm_fraction, row
 use crate::policy_params::PPM;
 
 /// Rule version of this module (bump on any change of an item, anchor, weight or context).
-pub const STORY_RULE: &str = "story.2026-10-18.1";
+pub const STORY_RULE: &str = "story.2026-10-18.2";
 
 /// The story is in force from this coverage (FLOW §1-3: under half, `C = P`, recorded
 /// `STORY_COVERAGE_LOW`).
@@ -50,8 +50,24 @@ pub const EARN_GROWTH: &str = "earn_growth";
 pub const EARN_SURPRISE: &str = "earn_surprise";
 /// Item: positive filings of the last five sessions.
 pub const CATALYST_FILING: &str = "catalyst_filing";
-/// Item: the news count's surge.
-pub const NEWS_SURGE: &str = "news_surge";
+/// Item: the news' tone — good against bad headlines of the last three days, each against its
+/// 60-day rate (FLOW-1018 §1-3; 정민님 10-18 ②: "건수 급증 단독 판단 없음 — 호재가 많으면 호재,
+/// 악재가 많으면 악재").
+pub const NEWS_TONE: &str = "news_tone";
+
+/// The producer's tone rule the item is weighed for (`stock-analysis` `news_tone::RULE_CODE`,
+/// `news-tone.2026-10-18.1`): another rule's counts are not read (`NEWS_TONE_RULE_OTHER`).
+pub const NEWS_TONE_RULE_CODE: i64 = 2_026_101_801;
+
+/// The recent window's days and the base window's (`stock-analysis` `story_inputs`
+/// `NEWS_RECENT_DAYS` · `NEWS_BASE_DAYS`): the base's count is scaled to the recent window.
+const NEWS_RECENT_DAYS: f64 = 3.0;
+const NEWS_BASE_DAYS: f64 = 60.0;
+
+/// The net excess of good headlines ([`news_tone_excess`]) at which the tone is all good (f 1) —
+/// and its negative all bad (f 0) [U]: two more good than bad headlines beyond the usual in three
+/// days.
+const NEWS_TONE_FULL: f64 = 2.0;
 /// Item: membership of a leading theme.
 pub const THEME_LEAD: &str = "theme_lead";
 /// Item (smart money, half): the up/down volume ratio.
@@ -90,7 +106,17 @@ const fn catalyst(w: u32) -> Indicator {
     row(CATALYST_FILING, CATALYST_FILING, w, 0.0, 30.0)
 }
 const fn news(w: u32) -> Indicator {
-    row(NEWS_SURGE, NEWS_SURGE, w, 1.0, 4.0)
+    row(NEWS_TONE, NEWS_TONE, w, -NEWS_TONE_FULL, NEWS_TONE_FULL)
+}
+
+/// The news tone's raw value: the good headlines of the last three days beyond the base's rate for
+/// three days, less the bad ones beyond theirs — `(g₃ − 3·g₆₀/60) − (b₃ − 3·b₆₀/60)`. Neutral
+/// headlines move neither side; a name that always has good press (a high `g₆₀`) needs more of it
+/// to read good.
+pub fn news_tone_excess(good_3d: f64, bad_3d: f64, good_60d: f64, bad_60d: f64) -> f64 {
+    // The base scaled to three days: × 3 first, then ÷ 60 (counts are integers — exact).
+    let expected = |base: f64| base * NEWS_RECENT_DAYS / NEWS_BASE_DAYS;
+    (good_3d - expected(good_60d)) - (bad_3d - expected(bad_60d))
 }
 const fn theme(w: u32) -> Indicator {
     row(THEME_LEAD, THEME_LEAD, w, 0.5, 0.1)
@@ -112,7 +138,7 @@ const fn adverse(w: u32) -> Indicator {
 }
 
 /// Breakout and momentum: the breakout's fuel — accelerating earnings (CAN SLIM C·A), a leading
-/// theme, large holders accumulating; a catalyst and a surge of attention bring the volume.
+/// theme, large holders accumulating; a catalyst and good news bring the volume.
 const BREAKOUT: [Indicator; 7] = [
     earn_growth(200_000),
     earn_surprise(100_000),
@@ -323,7 +349,7 @@ pub const ITEMS: [&str; 10] = [
     EARN_GROWTH,
     EARN_SURPRISE,
     CATALYST_FILING,
-    NEWS_SURGE,
+    NEWS_TONE,
     THEME_LEAD,
     SMART_MONEY_UD,
     SMART_MONEY_NET,
@@ -367,7 +393,21 @@ pub fn readings(market: MarketId, column: impl Fn(&str) -> Result<f64, String>) 
     };
     out.value(CATALYST_FILING, catalyst);
 
-    out.value(NEWS_SURGE, column("ns_ratio"));
+    // The news' tone: the last three days' good and bad headlines, each against its 60-day rate,
+    // under the tone rule the item is weighed for (FLOW-1018 §1-3, 정민님 10-18 ②).
+    let tone = match column("ns_tone_rule") {
+        Ok(rule) if rule == NEWS_TONE_RULE_CODE as f64 => column("ns_good_3d").and_then(|good| {
+            column("ns_bad_3d").and_then(|bad| {
+                column("ns_good_60d").and_then(|good_base| {
+                    column("ns_bad_60d")
+                        .map(|bad_base| news_tone_excess(good, bad, good_base, bad_base))
+                })
+            })
+        }),
+        Ok(_) => Err("NEWS_TONE_RULE_OTHER".to_owned()),
+        Err(cause) => Err(cause),
+    };
+    out.value(NEWS_TONE, tone);
 
     // Held by no theme is a known 0.
     match column("tl_themes") {

@@ -1,5 +1,5 @@
 //! `stock_strategy::playbook::story` and the combined score (`plan/impl/FLOW-1018.md` §1-3, T1.3;
-//! rules `story.2026-10-18.1`, `playbook_score.2026-10-18.9`): the context tables, the story score
+//! rules `story.2026-10-18.2`, `playbook_score.2026-10-18.9`): the context tables, the story score
 //! over its known items, `C = w·S + (1 − w)·P` only while the story is in force, the moved row
 //! counted once, the grade and the threshold read on `C`, and one run's columns as items.
 
@@ -9,8 +9,9 @@ use stock_domain::market::MarketId;
 use stock_strategy::playbook::Playbook;
 use stock_strategy::playbook::score::{Grade, IndicatorStatus, NO_NEWS_WINDOW, score_combined};
 use stock_strategy::playbook::story::{
-    ADVERSE_CLEAR, CATALYST_FILING, EARN_GROWTH, INSIDER_TREASURY, ITEMS, NEWS_SURGE, QUALITY,
-    SMART_MONEY_NET, SMART_MONEY_UD, STORY_RULE, StoryContext, THEME_LEAD, readings, story,
+    ADVERSE_CLEAR, CATALYST_FILING, EARN_GROWTH, INSIDER_TREASURY, ITEMS, NEWS_TONE,
+    NEWS_TONE_RULE_CODE, QUALITY, SMART_MONEY_NET, SMART_MONEY_UD, STORY_RULE, StoryContext,
+    THEME_LEAD, news_tone_excess, readings, story,
 };
 use stock_strategy::policy_params::PPM;
 
@@ -24,7 +25,7 @@ fn pull_p(f_ppm: u32) -> States<'static> {
 
 #[test]
 fn context_table_rows_sum_to_one() {
-    assert_eq!(STORY_RULE, "story.2026-10-18.1");
+    assert_eq!(STORY_RULE, "story.2026-10-18.2");
     for context in StoryContext::ALL {
         let table = context.table();
         let sum: u32 = table.iter().map(|row| row.weight_ppm).sum();
@@ -51,7 +52,7 @@ fn story_score_is_known_items_only() {
         &[
             (EARN_GROWTH, Some(50.0)),
             (ADVERSE_CLEAR, Some(0.0)),
-            (NEWS_SURGE, None),
+            (NEWS_TONE, None),
         ],
         &[],
     );
@@ -244,7 +245,7 @@ fn a_runs_columns_become_the_items() {
             r.inputs
         );
     }
-    assert!(r.causes.contains(&(NEWS_SURGE, "INPUT_MISSING".to_owned())));
+    assert!(r.causes.contains(&(NEWS_TONE, "INPUT_MISSING".to_owned())));
 
     let r = run(
         &[
@@ -278,5 +279,77 @@ fn a_runs_columns_become_the_items() {
         r.causes
             .contains(&(SMART_MONEY_NET, "SOURCE_NOT_ACTIVE".to_owned())),
         "US reads the 13F"
+    );
+}
+
+/// FLOW-1018 §1-3 news (정민님 10-18 ②): the item is the tone, not the count — the last three days'
+/// good and bad headlines, each against its 60-day rate; a surge of neutral headlines is the usual
+/// 0.5, more good than usual is over it, more bad under; the base not yet held, another tone rule
+/// or a count not known leaves the item unknown with its cause.
+#[test]
+fn the_news_item_is_the_tone_against_its_base() {
+    let tone = |cols: &[(&str, Result<f64, &str>)]| {
+        let cols: BTreeMap<String, Result<f64, String>> = cols
+            .iter()
+            .map(|(field, value)| ((*field).to_owned(), value.map_err(str::to_owned)))
+            .collect();
+        let r = readings(MarketId::Kr, |field| {
+            cols.get(field)
+                .cloned()
+                .unwrap_or_else(|| Err("INPUT_MISSING".to_owned()))
+        });
+        let raw = r
+            .inputs
+            .iter()
+            .find(|(item, _)| *item == NEWS_TONE)
+            .map(|(_, raw)| *raw);
+        let cause = r
+            .causes
+            .iter()
+            .find(|(item, _)| *item == NEWS_TONE)
+            .map(|(_, cause)| cause.clone());
+        (raw.flatten(), cause)
+    };
+    let rule = NEWS_TONE_RULE_CODE as f64;
+    let counts = |g3: f64, b3: f64, n3: f64, g60: f64, b60: f64| {
+        vec![
+            ("ns_tone_rule", Ok(rule)),
+            ("ns_good_3d", Ok(g3)),
+            ("ns_bad_3d", Ok(b3)),
+            ("ns_neutral_3d", Ok(n3)),
+            ("ns_good_60d", Ok(g60)),
+            ("ns_bad_60d", Ok(b60)),
+            ("ns_ratio", Ok(9.0)),
+        ]
+    };
+    // Three good headlines over a base of 20 good in 60 days (1 expected): excess +2 → f 1.
+    assert_eq!(tone(&counts(3.0, 0.0, 0.0, 20.0, 0.0)), (Some(2.0), None));
+    // Twenty neutral headlines (a surge of attention) and the usual tone: 0.
+    assert_eq!(tone(&counts(1.0, 1.0, 20.0, 20.0, 20.0)), (Some(0.0), None));
+    // Bad news beyond its rate.
+    assert_eq!(tone(&counts(0.0, 4.0, 0.0, 0.0, 20.0)), (Some(-3.0), None));
+    assert!((news_tone_excess(2.0, 1.0, 40.0, 0.0) - (-1.0)).abs() < 1e-12);
+    let full = |raw: f64| {
+        story(StoryContext::Event, &[(NEWS_TONE, Some(raw))], &[])
+            .per_item
+            .iter()
+            .find(|item| item.id == NEWS_TONE)
+            .and_then(|item| item.f_ppm)
+    };
+    assert_eq!(full(2.0), Some(PPM), "all good");
+    assert_eq!(full(0.0), Some(PPM / 2), "the usual tone");
+    assert_eq!(full(-3.0), Some(0), "all bad");
+
+    let mut short = counts(3.0, 0.0, 0.0, 0.0, 0.0);
+    short[4] = ("ns_good_60d", Err("NEWS_TONE_HISTORY_SHORT"));
+    assert_eq!(
+        tone(&short),
+        (None, Some("NEWS_TONE_HISTORY_SHORT".to_owned()))
+    );
+    let mut other = counts(3.0, 0.0, 0.0, 20.0, 0.0);
+    other[0] = ("ns_tone_rule", Ok(rule + 1.0));
+    assert_eq!(
+        tone(&other),
+        (None, Some("NEWS_TONE_RULE_OTHER".to_owned()))
     );
 }

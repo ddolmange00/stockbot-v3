@@ -662,7 +662,7 @@ mod tests {
                 ("earn_growth", Some(50.0)),
                 ("earn_surprise", Some(20.0)),
                 ("catalyst_filing", Some(30.0)),
-                ("news_surge", Some(4.0)),
+                ("news_tone", Some(2.0)),
                 ("theme_lead", Some(0.1)),
                 ("smart_money_ud_ratio", Some(1.5)),
                 ("smart_money_net_buy", Some(20.0)),
