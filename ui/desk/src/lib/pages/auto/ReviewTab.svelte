@@ -4,7 +4,7 @@
    * 관리가 나빴는지 피드백". 원천 = §18.1 `ui.runtime_review_attribution.v1`(시장 × 전략 × 검출기 × 청산 사유, 요청 때 읽음) +
    * §18 `ui.runtime_review.v1`(세 갈래 모의 체결 · trial · 세션 감사 — 시장 하나일 때) + TRADING-PIPELINE §16
    * `ui.runtime_measure.v1`(목표 측정 — 시장 하나일 때, 요약 바로 아래 `MeasurePanel`).
-   * 배치: 시장·기간 → 요약 한 줄 → 피드백(서버 판정 문장 — 표본 게이트 미달은 "표본 부족 n/N") → 전략·검출기 표(한 행 = 전략×검출기)
+   * 배치: 시장·기간 → 요약 한 줄 → 목표 측정 · 셋업 성과판(`ui.setup_performance.v1`, 시장 하나일 때) → 피드백(서버 판정 문장 — 표본 게이트 미달은 "표본 부족 n/N") → 전략·검출기 표(한 행 = 전략×검출기)
    * → 고른 행의 상세(AttributionDetail) → 검증 기록. 값·판정·문장은 서버 그대로 — 화면은 배치와 단위 표기만.
    */
   import { demandTopics, desk, requestRuntime } from '../../data/client.svelte';
@@ -30,6 +30,7 @@
   import AttributionDetail from './AttributionDetail.svelte';
   import EntryArms from './EntryArms.svelte';
   import MeasurePanel from './MeasurePanel.svelte';
+  import SetupPerformanceBoard from './SetupPerformanceBoard.svelte';
   import { feedbackMeta, gapLabel, gapsIn, shareText } from './ledger';
   import Section from './Section.svelte';
   import { absentShort, decimalDirection, decimalText, moneyText } from './view';
@@ -200,6 +201,8 @@
     <!-- §16 목표 측정(주 10–30 %) — 시장 하나일 때, 요약 바로 아래(정민님 목표가 맨 위) -->
     {#if scope !== 'ALL'}
       <MeasurePanel market={scope} />
+      <!-- DESK-1018 C8 셋업 성과판 — 검색식 선정력(무작위 대비)과 계좌별 실체결을 따로 -->
+      <SetupPerformanceBoard market={scope} {period} />
     {/if}
 
     <!-- 피드백 — 서버 판정 문장 -->
