@@ -1,12 +1,13 @@
 /**
  * 주문 창의 칸(STAGE-BOUNDARIES §9-6 · DESK-1018 §3.1) — 창(OrderTicket)과 차트(ChartPanel → CandleChart 의 선) · 호가판(OrderBookPanel)이
  * 같이 쓴다. 차트에서 선을 끌면 칸이 바뀌고, 칸을 고치면 선이 따라 움직인다(D8 가). 호가판의 가격을 누르면 그 가격이 지정가로 온다
- * (키움 4989). 창의 자리는 이 브라우저에 기억한다(D6 B — 화면 보조, 매매 상태가 아님).
+ * (키움 4989). 상자의 자리와 펼침 · 접힘은 이 브라우저에 기억한다(D6 B — 화면 보조, 매매 상태가 아님).
  */
 import type { QtyBasis } from './orderPreview';
 import { linesOf, priceString, type Draft, type HumanPlaybook, type Market, type Side, type Tif } from './orderTicket';
 
 const POS_KEY = 'desk.orderTicket.pos';
+const OPEN_KEY = 'desk.orderTicket.open';
 
 function readPos(): { x: number; y: number } | null {
   try {
@@ -19,9 +20,17 @@ function readPos(): { x: number; y: number } | null {
   }
 }
 
+function readOpen(): boolean {
+  try {
+    return localStorage.getItem(OPEN_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 class OrderDraftStore {
-  open = $state(false);
-  folded = $state(false);
+  /** 주문 상자가 펼쳐져 주문 창인가(접힘 = 오른쪽 아래 작은 상자) — 이 브라우저에 기억한다. */
+  open = $state(readOpen());
   market = $state<Market>('KR');
   symbol = $state('');
   account = $state<string | null>(null);
@@ -104,10 +113,11 @@ class OrderDraftStore {
   }
 
   /**
-   * 종목의 창을 연다. 다른 종목이면 칸을 비우고, 손절선은 러너 시나리오의 손절 자리(서버 레벨)로, 지정가는 마지막 가격으로 미리
-   * 채운다(실시간 최우선 호가가 오면 창이 그 값으로 바꾼다 — `limitAuto`). 같은 종목이면 쓰던 칸을 그대로 두고 펼치기만.
+   * 주문 상자를 이 종목에 붙인다(종목분석이 보는 종목 — 펼침 · 접힘은 그대로). 다른 종목이면 칸을 비우고, 손절선은 러너 시나리오의
+   * 손절 자리(서버 레벨)로, 지정가는 마지막 가격으로 미리 채운다(실시간 최우선 호가가 오면 창이 그 값으로 바꾼다 — `limitAuto`).
+   * 같은 종목이면 쓰던 칸을 그대로 둔다. 새로 붙였으면 true.
    */
-  openFor(market: Market, symbol: string, prefill: { stop?: string | null; price?: string | null }): void {
+  bind(market: Market, symbol: string, prefill: { stop?: string | null; price?: string | null }): boolean {
     if (this.market !== market || this.symbol !== symbol) {
       this.market = market;
       this.symbol = symbol;
@@ -131,13 +141,31 @@ class OrderDraftStore {
       this.limit = prefill.price ?? '';
       this.limitAuto = true;
       this.limitTouched = false;
+      return true;
     }
-    this.open = true;
-    this.folded = false;
+    return false;
   }
 
-  close(): void {
-    this.open = false;
+  /**
+   * 상자를 펼쳐 이 종목의 창으로(정민님 10-19 변경 5 — 주문 여는 곳은 이 상자 하나). 붙어 있던 종목이면 쓰던 칸을 두고, 비어 있는
+   * 손절 · 지정가만 지금 값으로 채운다(상자가 붙은 뒤에 러너 시나리오 · 시세가 온 경우).
+   */
+  openFor(market: Market, symbol: string, prefill: { stop?: string | null; price?: string | null }): void {
+    if (!this.bind(market, symbol, prefill)) {
+      if (this.stop === '' && prefill.stop) this.stop = prefill.stop;
+      if (this.limit === '' && prefill.price) this.limit = prefill.price;
+    }
+    this.setOpen(true);
+  }
+
+  /** 펼침(true) · 접힘(false) — 이 브라우저에 기억한다(자리와 같은 화면 보조). */
+  setOpen(open: boolean): void {
+    this.open = open;
+    try {
+      localStorage.setItem(OPEN_KEY, open ? '1' : '0');
+    } catch {
+      // 저장소가 막힌 창 — 펼침만 기억하지 못한다.
+    }
   }
 
   /** 사람이 고른 지정가(칸 · 틱 · 호가판 · 추격 상한) — 그 뒤로는 호가가 와도 바꾸지 않는다. */
@@ -157,7 +185,6 @@ class OrderDraftStore {
   pickPrice(market: string, symbol: string, price: string): void {
     if (!(this.open && this.market === market && this.symbol === symbol)) return;
     this.setLimit(price);
-    this.folded = false;
   }
 
   /** 매수 · 매도를 바꾼다 — 지정가를 사람이 고치지 않았으면 그 쪽의 최우선 호가로 다시 채운다. 수량 기준은 그 쪽 가용이 달라 비운다. */

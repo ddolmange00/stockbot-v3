@@ -80,20 +80,22 @@
     color: var(--ink);
   }
 
+  /* 줄마다 한 칸(약 340px 격자 — 정민님 10-19 "가로로 길게 꾸역꾸역 화면 채우기 금지"), 칸 안은 이름 위 · 문장 아래. */
   dl {
     display: grid;
-    gap: 4px;
+    grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr));
+    gap: 10px 28px;
   }
 
   dl div {
     display: grid;
-    grid-template-columns: 96px minmax(0, 1fr);
-    gap: 2px 12px;
-    align-items: baseline;
+    gap: 1px;
+    align-content: start;
+    min-width: 0;
   }
 
   dt {
-    font-size: var(--fs-13);
+    font-size: var(--fs-12);
     color: var(--ink3);
   }
 
@@ -124,9 +126,4 @@
     color: var(--ink);
   }
 
-  @media (max-width: 720px) {
-    dl div {
-      grid-template-columns: minmax(0, 1fr);
-    }
-  }
 </style>

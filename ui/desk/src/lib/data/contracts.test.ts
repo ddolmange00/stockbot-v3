@@ -355,10 +355,10 @@ describe('주소 규칙(§3)', () => {
     return r.route;
   };
 
-  it('nav.ts 의 서브탭은 7 페이지 · 42 개(브리핑 4 · 자동매매 5 · 발굴 5 · 종목분석 절 16 · 계좌 3 · 시스템 5 · 지도 4 — 종목분석은 2026-10-14 한 문서의 절 430cfa7d5 · ETF 구성 15064c68d · 발굴은 DESK-1018 §3.7 세 목록[후보 · 워치 · 관심])이고 모두 주소로 열린다', () => {
+  it('nav.ts 의 서브탭은 7 페이지 · 36 개(브리핑 4 · 자동매매 5 · 발굴 5 · 종목분석 절 10(2026-10-19 정민님 변경 1 — 16 → 6 절 + 맨 위 · ETF 구성 · 근거 · 차트 작업면) · 계좌 3 · 시스템 5 · 지도 4 — 종목분석은 2026-10-14 한 문서의 절 430cfa7d5 · ETF 구성 15064c68d · 발굴은 DESK-1018 §3.7 세 목록[후보 · 워치 · 관심])이고 모두 주소로 열린다', () => {
     expect(PAGES.length).toBe(7);
-    expect(PAGES.map((p) => p.tabs.length)).toEqual([4, 5, 5, 16, 3, 5, 4]);
-    expect(PAGES.reduce((n, p) => n + p.tabs.length, 0)).toBe(42);
+    expect(PAGES.map((p) => p.tabs.length)).toEqual([4, 5, 5, 10, 3, 5, 4]);
+    expect(PAGES.reduce((n, p) => n + p.tabs.length, 0)).toBe(36);
     for (const p of PAGES) {
       for (const t of p.tabs) {
         const r =
@@ -376,14 +376,27 @@ describe('주소 규칙(§3)', () => {
     expect(parsePath('/analysis/US/NVDA', memory)).toEqual({ redirect: '/analysis/US/NVDA/overview' });
   });
 
-  it('개편 전 종목분석 탭 주소는 옮겨 간 절로 넘긴다(2026-10-14)', () => {
-    expect(parsePath('/analysis/KR/005930/financials', memory)).toEqual({ redirect: '/analysis/KR/005930/earnings' });
-    expect(parsePath('/analysis/KR/005930/consensus', memory)).toEqual({ redirect: '/analysis/KR/005930/earnings' });
-    expect(parsePath('/analysis/KR/005930/flow', memory)).toEqual({ redirect: '/analysis/KR/005930/market' });
+  it('개편 전 종목분석 탭 주소는 옮겨 간 절로 한 번에 넘긴다(2026-10-14 탭 · 2026-10-19 16 절)', () => {
+    expect(parsePath('/analysis/KR/005930/financials', memory)).toEqual({ redirect: '/analysis/KR/005930/fundamentals' });
+    expect(parsePath('/analysis/KR/005930/consensus', memory)).toEqual({ redirect: '/analysis/KR/005930/fundamentals' });
+    expect(parsePath('/analysis/KR/005930/flow', memory)).toEqual({ redirect: '/analysis/KR/005930/ownership' });
     expect(parsePath('/analysis/US/BRK.B/relations', memory)).toEqual({ redirect: '/analysis/US/BRK.B/business' });
     expect(parsePath('/analysis/US/NVDA/scenarios', memory)).toEqual({ redirect: '/analysis/US/NVDA/bot' });
-    expect(analysisPath('KR', '005930', 'financials')).toBe('/analysis/KR/005930/earnings');
-    expect(parsePath('/analysis', { lastPath: null, lastAnalysis: '/analysis/KR/005930/flow' })).toEqual({ redirect: '/analysis/KR/005930/market' });
+    expect(analysisPath('KR', '005930', 'financials')).toBe('/analysis/KR/005930/fundamentals');
+    expect(parsePath('/analysis', { lastPath: null, lastAnalysis: '/analysis/KR/005930/flow' })).toEqual({ redirect: '/analysis/KR/005930/ownership' });
+    const moved: [string, string][] = [
+      ['cover', 'summary'],
+      ['earnings', 'fundamentals'],
+      ['statements', 'fundamentals'],
+      ['valuation', 'fundamentals'],
+      ['market', 'ownership'],
+      ['shareholder', 'ownership'],
+      ['dilution', 'ownership'],
+      ['calendar', 'news'],
+      ['risks', 'news'],
+    ];
+    for (const [from, to] of moved) expect(parsePath(`/analysis/KR/005930/${from}`, memory)).toEqual({ redirect: `/analysis/KR/005930/${to}` });
+    expect(route('/analysis/KR/005930/evidence')).toMatchObject({ kind: 'page', page: 'analysis', tab: 'evidence' });
     expect(route('/analysis/KR/005930/chart')).toMatchObject({ kind: 'page', page: 'analysis', tab: 'chart' });
   });
 
