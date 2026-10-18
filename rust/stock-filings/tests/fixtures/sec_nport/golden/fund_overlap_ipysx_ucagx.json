@@ -44,10 +44,7 @@
   "market": "US",
   "schema": "ui.nport_fund_overlap.v1",
   "weighted_overlap_pct": {
-    "value": {
-      "n": 0,
-      "raw": null,
-      "scale": 0
-    }
+    "detail": "겹치는 보유 0건 — 두 펀드의 매수(Long) 보유에 같은 종목이 없음",
+    "missing": "NO_COMMON_HOLDINGS"
   }
 }
