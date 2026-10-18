@@ -476,7 +476,7 @@ def test_job_counts_highs_and_lows_from_the_bars_root(tmp_path: Path) -> None:
     # --bars-root 는 krx 전용이다.
     assert (
         job.main(
-            ["--provider", "cnn", "--bars-root", str(root), "--lake-root", str(tmp_path / "x")]
+            ["--provider", "ecos", "--bars-root", str(root), "--lake-root", str(tmp_path / "x")]
         )
         == job.EXIT_PROVIDER
     )

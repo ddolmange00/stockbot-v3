@@ -29,7 +29,6 @@ providers/kr/krx_market_context.py  KRX Open API 시장 맥락(옵션 일별 →
 providers/kis_observe.py     KIS 관측 전용 시장 범위 계열(DAT-24, 매매 가중 0) — 프로그램매매 종합 일별 · 증시자금 · 지수선물 · 환율(KR) · 해외지수(US), 수치 칸 원문 이름 그대로
 providers/kis_symbol_observe.py  KIS 관측 전용 종목 범위 계열(DAT-24, 매매 가중 0) — 추정실적 스냅샷 · 종목 프로그램매매 일별 · 일별 체결량 · 해외 순위 5종 · 해외 업종 소속, 수치 칸 원문 이름 그대로
 jobs/ingest_symbol_features.py  종목 범위 feature one-shot CLI(→ lake/features …/scope=INSTRUMENT/set=<묶음>)
-providers/us/cnn_fear_greed.py      CNN Fear & Greed 지수 · 구성 7지표 feature
 providers/us/kis_daily.py    KIS 해외주식 기간별시세 일봉(HHDFS76240000, US D1 · 원가 · 유니버스가 준 거래소)
 universe/                    커밋된 스캔 유니버스(stockbot_universe.v1) — us_legacy_chart_series.v1.json(US 135) · benchmarks.v1.json(시장 방향 기준지수 KR KOSPI · US SPY)
 providers/kis_benchmark_daily.py  기준지수 일봉 이력(KIS 업종 FHPUP02120000 0001 · 해외 HHDFS76240000 SPY@AMS, 100행 페이지)
@@ -41,7 +40,7 @@ jobs/ingest_bars.py          one-shot CLI
 derive/kr_fear_greed.py      KOSPI 공포·탐욕 산출(lake 일봉 이력 + 이번 실행의 장중 값 → 실시간 · 일별 지수와 지표 점수)
 derive/kr_breadth.py         국장 시장 폭(보드별 A/D · 20/50/200일선 위 비율 · 52주 신고가·신저가 · 시총 HHI + KR 전체 1세션 스냅샷) — lake KR D1(종목별 기업행위 view) + 분석 lake 참조(보드·시총) → `features` `MKT:KR` `kr_breadth_<kospi|kosdaq|all>_<field>_close`(`stockcore.bars_kr_breadth`). 2026-10-04 에 per-date JSON 원장 `market_ohlcv_history` 를 읽던 데스크 재계산을 대체 — 산출 = `scripts/ops/data_jobs/market_context.py --phase krx`(수집 뒤) · `--phase kr_breadth`
 derive/us_breadth.py         미장 시장 폭(A/D · 20/50/200일선 위 비율 · 52주 신고가·신저가) — lake US D1 → `features` `MKT:US` `us_breadth_*`(Rust `stock_data::breadth` 를 `stockcore.bars_breadth_internals` 로, 월 파티션도 Rust 가 읽는다). 2026-10-04 에 `us_breadth_daily.json` 을 대체
-jobs/ingest_market_context.py  시장 맥락 one-shot CLI(KIS·CNN → lake features, `--derive` 산출 포함, 병합 = 첫 수신 유지)
+jobs/ingest_market_context.py  시장 맥락 one-shot CLI(KIS·KRX·ECOS → lake features, `--derive` 산출 포함, 병합 = 첫 수신 유지). CNN Fear & Greed(`providers/us/cnn_fear_greed.py`)는 2026-10-18 삭제 — CNN 약관(https://www.cnn.com/terms §3 — 내려받은 자료는 개인 용도로만, 복제 금지)이 우리 자동 이용을 명시적으로 허락하지 않아 리드 2026-10-18 결정으로 수집을 뺐다(docs/research/2026-10-18-source-terms-addendum.md C5), lake 에 남은 `us_mkt_fear_greed_cnn*` 행은 그대로(owner 결정)
 manifest.py                  ingest_job.v1 job manifest (atomic write) + 커밋 뒤 gc(job 공통)
 providers/kr/dart_major_reports.py  OpenDART DS005 주요사항보고서 36종 → events.v1(DAT-24, 관측 전용 · STR-26 입력)
 providers/kr/kis_ksd_schedule.py    KIS 예탁원정보 일정 12종(HHKDB669100C0~669111C0) → events.v1(DAT-24, 관측 전용)
@@ -205,7 +204,6 @@ manifest = `<lake-root>/../jobs/<job_id>.json`(`ingest_job.v1`). **커밋이 없
 
 ```bash
 KIS_QUOTE_APP_KEY=… KIS_QUOTE_APP_SECRET=… KIS_QUOTE_ENV=prod KIS_QUOTE_BASE_URL=https://openapi.koreainvestment.com:9443   .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_market_context --provider kis --set intraday [--set daily] [--set preopen]   [--history-sessions 100] [--derive kr_fear_greed]   --lake-root data/lake/features --token-cache-dir data/state [--dry-run | --commit] [gc 인자]
-.venv/Scripts/python.exe -m stockbot_io.jobs.ingest_market_context --provider cnn --lake-root data/lake/features --commit
 KRX_OPENAPI_KEY=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_market_context --provider krx [--history-sessions 725] [--derive kr_fear_greed] --lake-root data/lake/features --commit
 BOK_API_KEY=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_market_context --provider ecos [--history-sessions 800] [--derive kr_fear_greed] --lake-root data/lake/features --commit
 KIS_QUOTE_…=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_market_context --provider kis_obs --set program_daily --set market_funds --set fx_daily [--set futures_daily --futures-code <코드>] [--history-sessions 5] [--max-calls 300] --lake-root data/lake/features --token-cache-dir data/state --commit

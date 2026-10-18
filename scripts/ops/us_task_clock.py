@@ -27,7 +27,7 @@ Which tasks are anchored (2026-10-07):
   the close in both seasons (EDT 05:00 · EST 06:00 KST), while +1 h in winter would push the KIS-quote jobs among
   them (shared with the runner) past 09:00 KST into the KR session. Their ET distance from the close shrinks by an
   hour in winter; the atlas pass is provisional either way (the final pass corrects it). Also kept: jobs timed by
-  their source's publication, not the session (SEC/FINRA/CFTC files, CNN, Tiingo/Alpha Vantage quotas, the monthly
+  their source's publication, not the session (SEC/FINRA/CFTC files, Tiingo/Alpha Vantage quotas, the monthly
   universe, the Sunday setup events), and the market briefs (one KST time for both seasons, `market_brief.py`).
 
 Exit: 0 = plan/applied · 2 = a task did not match its anchors (nothing written for it) · 3 = PowerShell failed.

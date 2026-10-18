@@ -6,8 +6,9 @@ Owner 2026-09-27: "세션요약이 통합이랑 국장,미장이 똑같으면 �
 * **Market** ``KR`` reads the KR market (KOSPI/KOSDAQ/VKOSPI/breadth from the lake, KR sector strength
   and sector investor flows, KR market news, KR watchlist disclosures, the KR calendar, the KR Rust
   runner); overnight US is only an *input* section. ``US`` reads the US market (index ETFs, breadth,
-  sectors, CNN fear-greed, US macro calendar and earnings, US news, SEC filings, the US runner); the
-  Asian session is only an input. ``ALL`` (통합) reads both sides to explain the links between them.
+  sectors, US macro calendar and earnings, US news, SEC filings, the US runner); the Asian session is only
+  an input. (CNN fear-greed left 2026-10-18 — its terms do not explicitly permit our automated use,
+  source-terms addendum C5; the stored lake rows stay, owner decision.) ``ALL`` (통합) reads both sides to explain the links between them.
 * **Phase** changes what is read (:data:`PLANS`): 장전 = the last close + overnight + today's calendar
   + the runner's plan; 장중 = live prints since the open + news/filings since the open + runner events;
   장마감 = the session's close + what moved + runner decisions + the next session's calendar.
@@ -288,8 +289,7 @@ def _us_side(ctx: Context, need: Need | None, *, role: str, sectors: bool) -> li
     if need is None:
         return [InputRead("us_index", "미장 지수(ETF)·시장 폭", role, "MISSING", "XNYS 달력",
                           reason="직전 미장 세션을 달력에서 찾지 못함")]
-    reads = [inputs.read_us_index(need, r, now, f, role=role),
-             inputs.read_us_sentiment(need, r, now, f, role=role)]
+    reads = [inputs.read_us_index(need, r, now, f, role=role)]
     if sectors:
         reads.append(inputs.read_us_sectors(need, r, now, role=role))
     return reads
@@ -316,7 +316,7 @@ _FOCUS = {
     ("US", "INTRADAY"): "미장 장중 브리핑이다. 개장 이후 미장 지수 ETF·업종 흐름, 창 안의 뉴스·SEC 제출, 발표된 경제지표 결과, "
                         "미장 러너 사건을 읽는다.",
     ("US", "CLOSE"): "미장 장마감 브리핑이다. 오늘 미장 세션 결과와 시장 폭, 업종의 강약, 러너의 결정, 다음 세션 일정을 읽는다.",
-    ("ALL", "PRE"): "통합 장전 브리핑이다. 두 시장의 연결 — 밤사이 미장 결과가 오늘 국장으로 전이되는 경로, 두 시장의 공포·탐욕과 "
+    ("ALL", "PRE"): "통합 장전 브리핑이다. 두 시장의 연결 — 밤사이 미장 결과가 오늘 국장으로 전이되는 경로, 국장 공포·탐욕과 두 시장 "
                     "변동성의 차이, 두 러너 상태의 비교 — 를 읽는다. 한 시장만의 세부는 그 시장 탭의 몫이다.",
     ("ALL", "INTRADAY"): "통합 장중 브리핑이다. 국장 장중 흐름과 직전 미장 결과의 연결, 두 러너의 상태 차이를 읽는다.",
     ("ALL", "CLOSE"): "통합 장마감 브리핑이다. 오늘 국장 결과가 오늘 밤 미장 개장 전 무엇을 넘기는지, 두 시장 일정과 두 러너 상태를 "

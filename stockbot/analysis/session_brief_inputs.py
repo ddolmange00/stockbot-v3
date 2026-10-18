@@ -321,9 +321,6 @@ _KR_LIVE = (
     ("kr_mkt_kosdaq_last", "KOSDAQ 현재", "pt"),
     ("kr_mkt_vkospi_last", "VKOSPI 현재", "pt"),
 )
-_US_DAILY = (
-    ("us_mkt_fear_greed_cnn", "CNN 공포·탐욕 지수", "점"),
-)
 
 
 def read_market_features(
@@ -399,10 +396,8 @@ def read_kr_index(need: Need, roots: Roots, now_ns: int, feature_rows: FeatureRo
                                 need, roots, now_ns, feature_rows)
 
 
-def read_us_sentiment(need: Need, roots: Roots, now_ns: int, feature_rows: FeatureRows,
-                      *, role: str = "PRIMARY") -> InputRead:
-    return read_market_features("us_sentiment", "미장 공포·탐욕", role, "US", _US_DAILY, (),
-                                need, roots, now_ns, feature_rows)
+# 미장 공포·탐욕(``us_sentiment`` — CNN Fear & Greed)은 2026-10-18 에 뺐다: CNN 약관(https://www.cnn.com/terms §3 — 내려받은 자료는 개인 용도로만, 복제 금지)이 우리 자동 이용을 명시적으로 허락하지 않아 리드 2026-10-18 결정으로 수집을 뺐다(docs/research/2026-10-18-source-terms-addendum.md C5).
+# lake 에 남은 ``us_mkt_fear_greed_cnn*`` 행은 그대로 둔다(owner 결정) — 이 브리핑은 더 읽지 않는다.
 
 
 # --------------------------------------------------------------------------- US market cache
@@ -1018,5 +1013,4 @@ __all__ = [
     "read_us_index",
     "read_us_news",
     "read_us_sectors",
-    "read_us_sentiment",
 ]

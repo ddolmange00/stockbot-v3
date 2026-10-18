@@ -4,11 +4,13 @@
 //! and the model is built from a fresh [`LakeFeatures`] reader:
 //!
 //! * the latest row per feature, with its clocks and this reader's age verdict and
-//!   rule (CNN 36 h from `ts_ns`; KR by the KRX sessions — values that move only in
+//!   rule (US 36 h from `ts_ns`; KR by the KRX sessions — values that move only in
 //!   the session 15 min inside it and the last close outside it, daily closes the
 //!   last session before today, pre-open expectations until the open);
 //! * the market's health over the values that should be current (not the pre-open
 //!   expectations, the day verdicts or the optional daily components);
+//! * the retired families (Cboe, CNN Fear & Greed — their collectors stopped on 2026-10-18)
+//!   leave `latest` and the series and count in neither health nor `as_of`;
 //! * a series for the daily gauges, oldest first, one point per instant;
 //! * a market with no partition is `MISSING` with a reason, never an empty success;
 //! * a partition the reader cannot trust turns the market's source `UNREADABLE`;
@@ -64,6 +66,8 @@ const MIN: i64 = 60_000_000_000;
 const HOUR: i64 = 60 * MIN;
 /// 2026-09-24 01:30:00 UTC = 10:30 KST.
 const NOW_NS: i64 = 1_790_213_400_000_000_000;
+/// A US value under the age rule that still counts: the KIS VIX close (`kis_obs_us`).
+const VIX: &str = "us_idx_vix_ovrs_nmix_prpr";
 
 fn row(market: MarketId, feature_id: &'static str, ts_ns: i64, value: f64) -> FeatureRow<'static> {
     FeatureRow {
@@ -236,7 +240,7 @@ fn unread_families_leave_latest_but_still_count() {
         &repo,
         MarketId::Us,
         &[
-            row(MarketId::Us, "us_mkt_fear_greed_cnn", fresh, 45.0),
+            row(MarketId::Us, VIX, fresh, 17.32),
             row(MarketId::Us, "cot_001602_noncommercial_long", old, 1000.0),
             row(MarketId::Us, "cot_001602_noncommercial_short", old, 900.0),
         ],
@@ -245,7 +249,7 @@ fn unread_families_leave_latest_but_still_count() {
     let data = built(&repo, NOW_NS);
     let us = &data["markets"]["US"];
     let latest = us["latest"].as_object().unwrap();
-    assert_eq!(latest.keys().collect::<Vec<_>>(), ["us_mkt_fear_greed_cnn"]);
+    assert_eq!(latest.keys().collect::<Vec<_>>(), [VIX]);
     assert_eq!(us["latest_omitted"][0]["prefix"], "cot_");
     assert_eq!(us["latest_omitted"][0]["count"], 2);
     assert!(
@@ -275,7 +279,7 @@ fn retired_cboe_rows_leave_latest_and_do_not_count() {
         &repo,
         MarketId::Us,
         &[
-            row(MarketId::Us, "us_mkt_fear_greed_cnn", fresh, 45.0),
+            row(MarketId::Us, VIX, fresh, 17.32),
             row(MarketId::Us, "cboe_vix_close", old, 18.5),
             row(MarketId::Us, "cboe_vvix_vvix", old, 92.0),
         ],
@@ -284,11 +288,41 @@ fn retired_cboe_rows_leave_latest_and_do_not_count() {
     let data = built(&repo, NOW_NS);
     let us = &data["markets"]["US"];
     let latest = us["latest"].as_object().unwrap();
-    assert_eq!(latest.keys().collect::<Vec<_>>(), ["us_mkt_fear_greed_cnn"]);
+    assert_eq!(latest.keys().collect::<Vec<_>>(), [VIX]);
     assert_eq!(us["latest_omitted"][0]["prefix"], "cboe_");
     assert_eq!(us["latest_omitted"][0]["count"], 2);
-    // Only the fresh CNN value counts: LIVE, where counting the stale Cboe rows said PARTIAL.
+    // Only the fresh VIX value counts: LIVE, where counting the stale Cboe rows said PARTIAL.
     assert_eq!(us["state"]["health"], "LIVE");
+}
+
+/// The retired CNN Fear & Greed rows (`us_mkt_fear_greed_cnn*` — CNN's terms allow personal use
+/// only, lead 2026-10-18, source-terms addendum C5) leave `latest` and the series and count in
+/// neither the health nor `as_of`: the stopped collector's stored rows never turn the US health
+/// PARTIAL.
+#[test]
+fn retired_cnn_rows_leave_latest_and_do_not_count() {
+    let repo = Repo::new("retired-cnn");
+    let fresh = NOW_NS - HOUR;
+    let old = NOW_NS - 3 * 24 * HOUR; // past the 36-hour US age rule
+    commit(
+        &repo,
+        MarketId::Us,
+        &[
+            row(MarketId::Us, VIX, fresh, 17.32),
+            row(MarketId::Us, "us_mkt_fear_greed_cnn", old, 45.0),
+            row(MarketId::Us, "us_mkt_fear_greed_cnn_momentum", old, 31.8),
+        ],
+        0,
+    );
+    let data = built(&repo, NOW_NS);
+    let us = &data["markets"]["US"];
+    let latest = us["latest"].as_object().unwrap();
+    assert_eq!(latest.keys().collect::<Vec<_>>(), [VIX]);
+    assert_eq!(us["latest_omitted"][0]["prefix"], "us_mkt_fear_greed_cnn");
+    assert_eq!(us["latest_omitted"][0]["count"], 2);
+    assert_eq!(us["series"], serde_json::json!({}));
+    assert_eq!(us["state"]["health"], "LIVE");
+    assert_eq!(us["state"]["as_of"], "2026-09-24T00:30:02.000000Z");
 }
 
 #[test]
@@ -444,30 +478,41 @@ fn a_moved_generation_is_read_again_and_months_are_one_year() {
     let repo = Repo::new("moved");
     let a_year_ago = NOW_NS - 360 * 24 * HOUR;
     let too_old = NOW_NS - 400 * 24 * HOUR;
+    // The latest value and the months read: a US value under the age rule.
     commit(
         &repo,
         MarketId::Us,
-        &[row(
-            MarketId::Us,
-            "us_mkt_fear_greed_cnn",
-            a_year_ago,
-            56.77,
-        )],
+        &[row(MarketId::Us, VIX, a_year_ago, 21.0)],
         0,
     );
     commit(
         &repo,
         MarketId::Us,
-        &[row(MarketId::Us, "us_mkt_fear_greed_cnn", too_old, 50.0)],
+        &[row(MarketId::Us, VIX, too_old, 30.0)],
         0,
     );
-    let first = row(
-        MarketId::Us,
-        "us_mkt_fear_greed_cnn",
-        NOW_NS - 3 * HOUR,
-        34.69,
-    );
+    let first = row(MarketId::Us, VIX, NOW_NS - 3 * HOUR, 17.32);
     commit(&repo, MarketId::Us, &[first], 0);
+    // The series over the same months: a KR daily gauge (a series is built whatever the age).
+    let vkospi = "kr_mkt_vkospi";
+    commit(
+        &repo,
+        MarketId::Kr,
+        &[row(MarketId::Kr, vkospi, a_year_ago, 56.77)],
+        0,
+    );
+    commit(
+        &repo,
+        MarketId::Kr,
+        &[row(MarketId::Kr, vkospi, too_old, 50.0)],
+        0,
+    );
+    commit(
+        &repo,
+        MarketId::Kr,
+        &[row(MarketId::Kr, vkospi, NOW_NS - 3 * HOUR, 34.69)],
+        0,
+    );
 
     let mut lake = LakeFeatures::new(&repo.0);
     lake.refresh(NOW_NS / 1_000);
@@ -477,24 +522,23 @@ fn a_moved_generation_is_read_again_and_months_are_one_year() {
         us["partitions_read"], 2,
         "the current month and the twelve before it"
     );
-    assert_eq!(us["latest"]["us_mkt_fear_greed_cnn"]["value"], 34.69);
-    let cnn = &us["series"]["us_mkt_fear_greed_cnn"];
-    assert_eq!(cnn["points"].as_array().unwrap().len(), 2);
+    assert_eq!(us["latest"][VIX]["value"], 17.32);
+    assert_eq!(us["state"]["health"], "LIVE");
+    let kr = &data["markets"]["KR"];
+    assert_eq!(kr["partitions_read"], 2);
+    let series = &kr["series"][vkospi];
+    assert_eq!(series["points"].as_array().unwrap().len(), 2);
     assert_eq!(
-        cnn["percentile"], 50.0,
+        series["percentile"], 50.0,
         "34.69 is the lower of 56.77 and 34.69"
     );
-    assert_eq!(us["state"]["health"], "LIVE");
 
     // The collector appends a newer reading: the same reader sees it on the next refresh.
-    let second = row(MarketId::Us, "us_mkt_fear_greed_cnn", NOW_NS - HOUR, 36.0);
+    let second = row(MarketId::Us, VIX, NOW_NS - HOUR, 18.0);
     commit(&repo, MarketId::Us, &[first, second], 1);
     lake.refresh(NOW_NS / 1_000);
     let data = market_context(&lake, NOW_NS / 1_000).data;
-    assert_eq!(
-        data["markets"]["US"]["latest"]["us_mkt_fear_greed_cnn"]["value"],
-        36.0
-    );
+    assert_eq!(data["markets"]["US"]["latest"][VIX]["value"], 18.0);
 }
 
 #[test]
@@ -613,8 +657,13 @@ fn the_index_strip_reads_vix_and_the_usdkrw_fallback_from_the_lake() {
     let fx_sep22 = at("2026-09-22T00:00:00Z");
     let fx_sep23 = at("2026-09-23T00:00:00Z");
     // A US row from another family: the US partition exists, so VIX is "not written yet".
-    let cnn = row(MarketId::Us, "us_mkt_fear_greed_cnn", NOW_NS - HOUR, 45.0);
-    commit(&repo, MarketId::Us, &[cnn], 0);
+    let cot = row(
+        MarketId::Us,
+        "cot_001602_noncommercial_long",
+        NOW_NS - HOUR,
+        1000.0,
+    );
+    commit(&repo, MarketId::Us, &[cot], 0);
     let vix_reason = strip_item(&strip_at(&repo, NOW_NS), "VIX")["blank_reason"].clone();
     assert_eq!(
         vix_reason,
@@ -623,7 +672,7 @@ fn the_index_strip_reads_vix_and_the_usdkrw_fallback_from_the_lake() {
     commit(
         &repo,
         MarketId::Us,
-        &[cnn, row(MarketId::Us, vix_id, vix_sep23, 17.32)],
+        &[cot, row(MarketId::Us, vix_id, vix_sep23, 17.32)],
         1,
     );
     commit(
@@ -653,7 +702,7 @@ fn the_index_strip_reads_vix_and_the_usdkrw_fallback_from_the_lake() {
         &repo,
         MarketId::Us,
         &[
-            cnn,
+            cot,
             row(MarketId::Us, vix_id, vix_sep22, 16.0),
             row(MarketId::Us, vix_id, vix_sep23, 17.32),
         ],
@@ -756,8 +805,9 @@ fn at(iso: &str) -> i64 {
 /// series three sessions with the components of the last one (and a breadth score
 /// from the day before, which is not that day's), VKOSPI three sessions, the
 /// pre-open expectation from 08:45
-/// KST (stale by noon), CNN two daily points and the current reading, components at
-/// their own timestamp.
+/// KST (stale by noon); US: the KIS VIX close of 2026-09-22 and the stored CNN rows (two
+/// daily points, the current reading, components at their own timestamp) the reader now
+/// leaves out (collection removed 2026-10-18, source-terms addendum C5).
 #[test]
 fn golden_market_context_now_a() {
     let repo = Repo::new("golden");
@@ -944,6 +994,7 @@ fn golden_market_context_now_a() {
     ] {
         us.push(row(MarketId::Us, id, component_at, score));
     }
+    us.push(row(MarketId::Us, VIX, at("2026-09-22T13:30:00Z"), 16.0));
     commit(&repo, MarketId::Us, &us, 0);
 
     let mut lake = LakeFeatures::new(&repo.0);
@@ -978,6 +1029,14 @@ fn golden_market_context_now_a() {
     // not count: everything that should be current is.
     assert_eq!(kr["state"]["health"], "LIVE");
     assert_eq!(output.data["markets"]["US"]["state"]["health"], "LIVE");
+    // The stored CNN rows leave `latest` and the series and count in neither health nor
+    // `as_of`; the VIX close is the counted US value.
+    let us = &output.data["markets"]["US"];
+    let us_latest = us["latest"].as_object().unwrap();
+    assert_eq!(us_latest.keys().collect::<Vec<_>>(), [VIX]);
+    assert_eq!(us["latest_omitted"][0]["prefix"], "us_mkt_fear_greed_cnn");
+    assert_eq!(us["latest_omitted"][0]["count"], 8);
+    assert_eq!(us["series"], serde_json::json!({}));
     // SB-52: every null of the model carries its reason — a count has no float `value`, a ratio
     // no `value_raw`, a session-bound or daily rule no minute limit, one point no change.
     let unreasoned = stock_host::surface_http::blank::reasonless_nulls(&output.data);

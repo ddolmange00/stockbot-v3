@@ -328,6 +328,6 @@ def test_job_refuses_runner_hours_mixed_markets_and_foreign_flags(tmp_path, caps
     kis_set = run_job(tmp_path, Kis(), KR_RUN, "--set", "daily")
     assert kis_set == job.EXIT_PROVIDER and "묶음이 아니다" in capsys.readouterr().err
     flag = job.main(
-        ["--provider", "cnn", "--codes", "SPX", "--lake-root", str(tmp_path / "lake" / "features")]
+        ["--provider", "ecos", "--codes", "SPX", "--lake-root", str(tmp_path / "lake" / "features")]
     )
     assert flag == job.EXIT_PROVIDER and "kis_obs 전용" in capsys.readouterr().err
