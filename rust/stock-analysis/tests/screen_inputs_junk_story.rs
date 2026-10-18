@@ -331,7 +331,6 @@ fn junk_and_story_rows_for_every_lane() {
         ("eg", 1.0),
         ("es", 10.0),
         ("cf", 10.0),
-        ("ns", 10.0),
         ("tl", 10.0),
         ("sm_flow", 10.0),
         ("sm_ud", 22.0),
@@ -350,6 +349,15 @@ fn junk_and_story_rows_for_every_lane() {
     assert_eq!(
         value(rows, "scrin_story__sm_ud_ratio50"),
         Some((None, "MISSING".into()))
+    );
+    // KR news is no row (lead 2026-10-19 (b), Naver terms K1 2.3): the runner counts the held items
+    // at the decision (`story_inputs::kr_news_tone`).
+    assert!(
+        rows.keys().all(|f| !f.starts_with("scrin_story__ns_")),
+        "no KR news row: {:?}",
+        rows.keys()
+            .filter(|f| f.starts_with("scrin_story__ns_"))
+            .collect::<Vec<_>>()
     );
     assert!(
         rows.keys()

@@ -1239,7 +1239,7 @@ fn opinion_counts(doc: &serde_json::Map<String, Value>) -> Counts {
 mod tests {
     use stock_analysis::consensus::{ConsensusRow, Kind};
 
-    use super::{KeptDay, OpinionCount, Targets, kept_on};
+    use super::{Counts, KeptDay, OpinionCount, Targets, kept_on, opinion_counts};
 
     fn d(text: &str) -> i32 {
         stock_analysis::time::parse_date(text).expect("a date")
