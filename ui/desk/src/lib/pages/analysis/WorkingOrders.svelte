@@ -14,8 +14,8 @@
    * - 정정의 금액 재확인(D7, 리드 10-15): 원래 금액을 확인한 것이지 새 금액이 아니다 — 실거래에서 새 금액이 1억 원 이상이거나 화면이
    *   원화 금액을 정하지 못하면 한 번 더(`confirm_high_value`). 새 지정가가 오늘 제한폭 밖이면 보내기 전에 막는다.
    * - 정정의 호가 거리(리드 10-18): 새 지정가를 서버 주문 미리보기(`ui.order_preview.v2`, 주문 문이 받는 순간 다시 재는 것과 같은 함수)에
-   *   그 주문의 쪽 · 계좌로 물어 `sizing.deviation` 을 그대로 보인다. 서버가 확인을 요구하거나(`needs_confirm`) 거리를 잴 수 없으면
-   *   확인 하나를 더 받고, 체크했을 때만 `confirm_deviation: true` 를 싣는다(주문 창과 같은 스위치 `SEND_CONFIRM_DEVIATION`).
+   *   그 주문의 쪽 · 계좌로 물어 `sizing.deviation` 을 그대로 보인다. 서버가 확인을 요구하면(`deviation_confirm_required`, 주문 문의
+   *   규칙) 확인 하나를 더 받고, 체크했을 때만 `confirm_deviation: true` 를 싣는다(주문 창과 같은 스위치 `SEND_CONFIRM_DEVIATION`).
    *   문턱은 서버 것 — 화면은 다시 견주지 않는다. 가격을 바꾸지 않는 정정(수량만)은 묻지 않는다.
    * - 지정가만(T2.6): 장부의 옛 시장가 주문은 그대로 "시장가"로 보이지만 정정하지 않는다(정정 = 같은 방식의 새 주문) — 취소만.
    */
@@ -23,7 +23,7 @@
   import { reasonText } from '../../blank';
   import { commandDesk } from '../../data/commands.svelte';
   import { newCommandId, type OrderAccount } from '../../data/commands';
-  import { say } from '../../glossary';
+  import { say, term } from '../../glossary';
   import CommandReceipt from '../../shell/CommandReceipt.svelte';
   import { CommandSend } from '../../shell/commandSend.svelte';
   import SlideConfirm from '../../shell/SlideConfirm.svelte';
@@ -129,7 +129,14 @@
   const devNow = $derived(devPath && devAnswer?.path === devPath ? devAnswer.env.data.sizing : null);
   const devFailNow = $derived(devPath && devFail?.path === devPath ? devFail.error : null);
   /** 서버가 정정에 확인을 요구하나 — needs_confirm, 또는 거리를 잴 수 없음(주문 문 DESK_ORDER_CONFIRM_REQUIRED 와 같은 규칙), 또는 답을 못 받음. */
-  const devNeeded = $derived(devPath === null ? false : devNow ? (devNow.deviation ? devNow.deviation.needs_confirm : devNow.deviation_blank_reason !== null) : devFailNow !== null);
+  // 서버 `deviation_confirm_required`(주문 문 자신의 규칙 — 정정도 같다) 그대로. 답을 못 받았을 때만 창이 확인을 받는다.
+  const devNeeded = $derived(devPath === null ? false : devNow ? devNow.deviation_confirm_required === true : devFailNow !== null);
+
+  /** 서버 거부 코드 → 사유 레지스트리 말 + 서버 문장(예: DESK_ORDER_MODIFY_NOT_LIMIT · DESK_ORDER_CONFIRM_REQUIRED). */
+  function refusalText(e: { code: string; message: string }): string {
+    const t = term('orderRefusal', e.code);
+    return t?.known && t.text !== e.message ? `${t.text} — ${e.message}` : e.message;
+  }
   let devOk = $state(false);
   $effect(() => {
     // 새 지정가 · 고른 주문이 바뀌면 호가 거리 확인을 다시 받는다.
@@ -262,7 +269,8 @@
       {/if}
       {#if devPath}
         {#if devNow?.deviation}
-          <p class="sub" class:warn={devNow.deviation.needs_confirm}>새 지정가 호가 거리 — {deviationText(devNow.deviation)}</p>
+          <p class="sub" class:warn={devNow.deviation_confirm_required === true}>새 지정가 호가 거리 — {deviationText(devNow.deviation)}</p>
+          {#if devNow.deviation.note}<p class="sub">{devNow.deviation.note}</p>{/if}
         {:else if devNow}
           <p class="sub">새 지정가 호가 거리 — {reasonText(devNow.deviation_blank_reason)}</p>
         {:else if devFailNow}
@@ -295,7 +303,7 @@
   {#each sends as s (s.send.commandId)}
     <div class="rcpt">
       <p class="dim">{s.label}</p>
-      {#if s.send.refused}<p class="why">보내지 않음 — {s.send.refused.message}</p>{/if}
+      {#if s.send.refused}<p class="why">보내지 않음 — {refusalText(s.send.refused)}</p>{/if}
       {#if s.send.unknown}<p class="why">결과 미확정 — 영수증 확인 {s.send.unknown === 'checking' ? '중' : '불가 — 명령 기록에서 다시 확인'}</p>{/if}
       {#if s.send.receipt}<CommandReceipt receipt={s.send.receipt} compact />{/if}
     </div>

@@ -346,6 +346,98 @@ describe('R 기준 수량(RISK_R, f67950068 — 미리보기에만)', () => {
   });
 });
 
+describe('5be401b54 — 호가 한 칸 · 기본 가격 · 확인 요구 · 손절까지 손실', () => {
+  it('tick.prev · next — 가장 낮은 호가의 prev 는 null 과 그 사유', () => {
+    const t = parseOrderPreview(envelope({ ...data, tick: { ...data.tick, prev: '69900', next: '70100' } })).data.tick;
+    expect([t?.prev, t?.next]).toEqual(['69900', '70100']);
+    const low = parseOrderPreview(
+      envelope({ ...data, tick: { size: '1', aligned: true, down: '1', up: '1', prev: null, prev_blank_reason: { code: 'NOT_APPLICABLE', text: '이 가격 아래에는 호가 단위가 없음 — 가장 낮은 호가' }, next: '2' } }),
+    ).data.tick;
+    expect(low?.prev).toBeNull();
+    expect(low?.prev_blank_reason).toContain('가장 낮은 호가');
+    expect(low?.next).toBe('2');
+  });
+  it('default_price — 바로 체결되는 쪽 최우선 호가와 원천 · 나이, 없으면 null 과 사유', () => {
+    const dp = { price: '70000', side: 'ASK', basis: 'BEST_ASK', source: 'COLLECTOR_LIVE_QUOTE', observed_at: '2026-10-18T00:31:00.000000Z', age_ms: 2000, text: '매도 1호가 — 바로 체결되는 가장 낮은 값' };
+    expect(parseOrderPreview(envelope({ ...data, default_price: dp })).data.default_price).toEqual(dp);
+    const none = parseOrderPreview(envelope({ ...data, default_price: null, default_price_blank_reason: { code: 'UNJUDGEABLE', cause: 'QUOTE_ABSENT', text: '매도 1호가 없음' } })).data;
+    expect(none.default_price).toBeNull();
+    expect(none.default_price_blank_reason).toBe('매도 1호가 없음');
+    expect(() => parseOrderPreview(envelope({ ...data, default_price: { ...dp, side: 'MID' } }))).toThrow();
+  });
+  it('deviation — aggressive · note, sizing.deviation_confirm_required 는 서버 값 그대로', () => {
+    const resting = { ...sizing.deviation, bp: -500, ticks: 35, aggressive: false, needs_confirm: false, note: '자기 쪽에 걸리는 지정가 — 확인을 묻지 않음' };
+    const s = parseOrderPreview(envelope({ ...data, sizing: { ...sizing, deviation: resting, deviation_confirm_required: false } })).data.sizing;
+    expect(s.deviation).toMatchObject({ aggressive: false, needs_confirm: false, note: '자기 쪽에 걸리는 지정가 — 확인을 묻지 않음' });
+    expect(s.deviation_confirm_required).toBe(false);
+    const unmeasured = parseOrderPreview(envelope({ ...data, sizing: { ...sizing, deviation: null, deviation_blank_reason: { code: 'UNJUDGEABLE', text: '매도 1호가 없음' }, deviation_confirm_required: true } })).data.sizing;
+    expect(unmeasured.deviation_confirm_required).toBe(true);
+    // 옛 응답(칸 없음) = null — 창은 확인을 짐작하지 않는다.
+    expect(parseOrderPreview(envelope(data)).data.sizing.deviation_confirm_required).toBeNull();
+  });
+  const unit = { amount: '200000', currency: 'KRW', package: 'HUMAN_MANUAL@1.0.0', rate: { basis_label: '기준(등급 B · 역할 전)', rate_bp: 100 }, grade_step_applied: false, sector_role_applied: false };
+  const nav = { amount: '20000000', currency: 'KRW', source: 'RUNNER_CAPITAL_BASE', basis: 'MARK', as_of: '2026-10-18T00:30:00.000000Z', at_cost: 0, age_ms: 4000, stale: false, stale_after_ms: 30000 };
+  const risk = {
+    stop: { price: '65000', source: 'STOP_LINE', position_id: null, position_id_blank_reason: { code: 'NOT_APPLICABLE', text: '신규 진입의 손절선 — 로트가 아님' } },
+    qty: '20',
+    qty_source: 'SIZING',
+    stop_distance: '5000',
+    loss_at_stop: '100245',
+    fees: { entry: '126', exit: '119' },
+    fee_in_loss: true,
+    currency: 'KRW',
+    loss_at_stop_nav_bp: 50,
+    loss_at_stop_r_bp: 5012,
+    loss_at_stop_r: '0.5012',
+    nav,
+    r_unit: unit,
+    stale: false,
+    formula: '손절까지 손실 = …',
+  };
+  it('risk — 손절과 출처 · 수량과 출처 · 손실(수수료 포함) · NAV · R 대비', () => {
+    const r = parseOrderPreview(envelope({ ...data, risk })).data.risk;
+    expect(r?.stop).toEqual({ price: '65000', source: 'STOP_LINE', position_id: null });
+    expect([r?.qty, r?.qty_source, r?.loss_at_stop, r?.loss_at_stop_nav_bp, r?.loss_at_stop_r]).toEqual(['20', 'SIZING', '100245', 50, '0.5012']);
+    expect(r?.fees).toEqual({ entry: '126', exit: '119' });
+    expect(r?.fee_in_loss).toBe(true);
+    expect(r?.nav).toMatchObject({ age_ms: 4000, stale: false, stale_after_ms: 30000 });
+    expect(r?.stale_cause).toBeNull();
+  });
+  it('risk — 지난 NAV 는 stale 과 그 까닭(객체 그대로 온다), 매도 = null 과 사유', () => {
+    const stale = { ...risk, nav: { ...nav, age_ms: 31000, stale: true }, stale: true, stale_cause: { code: 'STALE', cause: 'NAV_STALE', text: '러너 계좌 평가(NAV)가 31초 전 게시' } };
+    const r = parseOrderPreview(envelope({ ...data, risk: stale })).data.risk;
+    expect(r?.stale).toBe(true);
+    expect(r?.stale_cause).toEqual({ cause: 'NAV_STALE', text: '러너 계좌 평가(NAV)가 31초 전 게시' });
+    const sell = parseOrderPreview(envelope({ ...data, risk: null, risk_blank_reason: { code: 'NOT_APPLICABLE', text: '매도는 위험을 줄임' } })).data;
+    expect(sell.risk).toBeNull();
+    expect(sell.risk_blank_reason).toContain('매도');
+    expect(() => parseOrderPreview(envelope({ ...data, risk: { ...risk, fee_in_loss: 'yes' } }))).toThrow();
+  });
+  it('risk_r — 수수료 · 손절 출처 · NAV 나이(fee_in_loss true)', () => {
+    const rr = {
+      r_bp: 5000,
+      r_multiple: '0.5',
+      r_unit: unit,
+      nav,
+      stop_line: '65000',
+      stop_source: 'LOT_STRUCTURAL_STOP',
+      stop_distance: '5000',
+      loss_budget: '100000',
+      loss_at_stop: '95245',
+      fees: { entry: '120', exit: '125' },
+      loss_at_stop_r_bp: 4762,
+      loss_at_stop_nav_bp: 47,
+      fee_in_loss: true,
+      formula: '…',
+    };
+    const s = parseOrderPreview(envelope({ ...data, sizing: { ...sizing, basis: 'RISK_R', r_bp: 5000, risk_r: rr } })).data.sizing.risk_r;
+    expect(s?.stop_source).toBe('LOT_STRUCTURAL_STOP');
+    expect(s?.fees).toEqual({ entry: '120', exit: '125' });
+    expect(s?.fee_in_loss).toBe(true);
+    expect(s?.nav?.age_ms).toBe(4000);
+  });
+});
+
 describe('미리보기 주소(지정가만 — order_type 을 싣지 않음)', () => {
   const base = { market: 'KR', symbol: '005930', account: 'KR-1', side: 'BUY' as const, price: null };
   it('주 수 — 가격 · 수량은 있을 때만', () => {
@@ -369,9 +461,13 @@ describe('미리보기 주소(지정가만 — order_type 을 싣지 않음)', (
     expect(got).toContain('amount=1000000');
     expect(got).not.toContain('pct_bp');
   });
-  it('매도의 로트(position_id) — 매수에는 싣지 않음', () => {
+  it('로트(position_id) — 매도는 파는 로트, 매수는 추가 매수(stop_line · playbook 을 함께 싣지 않음 — 서버 422)', () => {
     expect(orderPreviewPath({ ...base, side: 'SELL', basis: 'CASH_PCT', pct_bp: 10000, position_id: 'KR-1:lot-9' })).toContain('position_id=KR-1%3Alot-9');
-    expect(orderPreviewPath({ ...base, position_id: 'KR-1:lot-9' })).not.toContain('position_id');
+    const add = orderPreviewPath({ ...base, price: '70000', qty: '3', position_id: 'KR-1:lot-9', stop_line: '65000', playbook: 'PB_PULL' });
+    expect(add).toContain('position_id=KR-1%3Alot-9');
+    expect(add).not.toContain('stop_line');
+    expect(add).not.toContain('playbook');
+    expect(orderPreviewPath({ ...base, stop_line: '65000' })).toContain('stop_line=65000');
   });
   it('플레이북 매수와 손절선', () => {
     const path = orderPreviewPath({ ...base, price: '70000', qty: '1', playbook: 'PB_PULL', stop_line: '65000' });

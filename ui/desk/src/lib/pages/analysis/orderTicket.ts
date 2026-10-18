@@ -132,12 +132,11 @@ export function sellKind(d: Draft): OrderKind {
 export type Fields = { ok: true; kind: OrderKind; fields: OrderFields } | { ok: false; why: string };
 
 /**
- * 호가 거리 확인(`confirm_deviation: true`)을 주문에 싣는가 — 스위치 하나(리드 10-18). 지금 서버 주문 문(`OrderAsk`, `#[serde(deny_unknown_fields)]`)은
- * 이 칸을 모르고 모르는 칸이 있는 주문을 모두 거부하므로 꺼 둔다. 켜는 때 = T2 주문 문이 `confirm_deviation` 을 받고
- * `DESK_ORDER_CONFIRM_REQUIRED` 로 강제하는 커밋(T2.6 후속, RISK_R 병합 뒤)이 ff-t3 에 병합된 때 — 이 한 줄만 true 로 바꾼다.
- * 창 쪽 확인(체크 전에는 보내지 않음)은 스위치와 무관하게 늘 걸린다.
+ * 호가 거리 확인(`confirm_deviation: true`)을 주문에 싣는가 — 스위치 하나(리드 10-18). 켬: T2 주문 문이 이 칸을 받고(NEW_ENTRY · ADD ·
+ * REDUCE · EXIT · ORDER_MODIFY, true 만) 없으면 `DESK_ORDER_CONFIRM_REQUIRED` 로 거부하는 커밋(7cdf75626, ff-t3 병합 5be401b54).
+ * 사람이 확인을 체크했을 때만 싣는다(체크 전에는 보내지 않음).
  */
-export const SEND_CONFIRM_DEVIATION = false;
+export const SEND_CONFIRM_DEVIATION = true;
 
 /**
  * 수량 칸 → 서버 칸. 주 = `qty`(정수), 금액 = `qty_basis: AMOUNT` + `amount`, 가용 % = `qty_basis: CASH_PCT` + `pct_bp`(숫자) — 금액 ·
@@ -341,7 +340,7 @@ export function entryRuleWhy(d: Draft, lots: readonly { stop: string | null }[])
   return null;
 }
 
-// ── 호가 단위 한 칸 올리기 · 내리기 — 서버 호가 단위 표(`tick`)만 쓴다(화면에 호가 단위 표를 두지 않는다) ──
+// ── 호가 단위 한 칸 — 서버 `tick.prev` · `tick.next`(5be401b54)만 쓴다(화면에 호가 단위 표 · 산술을 두지 않는다) ──
 
 /** 10진 문자열 → (정수, 자릿수). 형식이 아니면 null. */
 function scaled(text: string): { v: bigint; d: number } | null {
@@ -351,21 +350,7 @@ function scaled(text: string): { v: bigint; d: number } | null {
   return { v: BigInt(`${w}${f}`), d: f.length };
 }
 
-/** a ± b(10진 문자열, 정확한 정수 산술) — 끝 0 을 지운 글. 0 이하는 null. */
-export function decimalStep(a: string, b: string, sign: 1 | -1): string | null {
-  const x = scaled(a);
-  const y = scaled(b);
-  if (!x || !y) return null;
-  const d = Math.max(x.d, y.d);
-  const v = x.v * 10n ** BigInt(d - x.d) + BigInt(sign) * y.v * 10n ** BigInt(d - y.d);
-  if (v <= 0n) return null;
-  const s = v.toString().padStart(d + 1, '0');
-  const whole = d === 0 ? s : s.slice(0, s.length - d);
-  const frac = d === 0 ? '' : s.slice(s.length - d).replace(/0+$/, '');
-  return frac ? `${whole}.${frac}` : whole;
-}
-
-/** 두 10진 문자열이 같은 값인가(끝 0 · 자릿수 무관). */
+/** 두 10진 문자열이 같은 값인가(끝 0 · 자릿수 무관) — 서버 답이 지금 칸의 가격에 대한 것인지 견줄 때만. */
 export function sameDecimal(a: string, b: string): boolean {
   const x = scaled(a);
   const y = scaled(b);
@@ -375,24 +360,9 @@ export function sameDecimal(a: string, b: string): boolean {
 }
 
 /**
- * 지정가를 호가 한 칸 옮긴 값 — 서버가 지금 가격에 대해 준 `tick` 으로만. 호가 단위 밖이면 서버의 가까운 두 값(`down` · `up`).
- * 단위 위면 올리기 = 가격 + 그 가격의 호가 단위(구간 경계도 늘 맞음), 내리기 = 가격 − 그 호가 단위 — 아래 구간의 단위가 더 작은
- * 경계(국장 2천 · 5천 · 2만 · 5만 · 20만 · 50만 원, 미장 1달러)에서는 한 칸을 건너뛰므로 다음 답의 `tick` 으로 [`tickDownFix`] 가 고친다.
+ * 지정가를 호가 한 칸 옮긴 값 — 서버가 지금 가격에 대해 준 `tick.prev` · `tick.next` 그대로(구간 경계도 서버가 그 구간의 단위로).
+ * 가장 낮은 호가의 내리기 등 서버가 값을 주지 않으면 null(그 사유는 `prev_blank_reason` · `next_blank_reason`).
  */
-export function tickStep(price: string, tick: PreviewTick, dir: 1 | -1): string | null {
-  if (!tick.aligned) return dir > 0 ? tick.up : tick.down;
-  return decimalStep(price, tick.size, dir);
-}
-
-/**
- * 내리기가 구간 경계를 건넜는지 — 내린 가격(`at`)의 서버 호가 단위가 출발 가격(`from`)의 단위보다 작으면 경계를 건넌 것이고, 바른
- * 한 칸 아래는 `from − at 의 단위`. 아니면 null(고칠 것 없음).
- */
-export function tickDownFix(from: { price: string; size: string }, at: { price: string; tick: PreviewTick }): string | null {
-  if (!at.tick.aligned) return null;
-  const expected = decimalStep(from.price, from.size, -1);
-  if (expected === null || !sameDecimal(expected, at.price)) return null;
-  if (sameDecimal(at.tick.size, from.size)) return null;
-  const smaller = decimalStep(from.size, at.tick.size, -1) !== null;
-  return smaller ? decimalStep(from.price, at.tick.size, -1) : null;
+export function tickStep(tick: Pick<PreviewTick, 'prev' | 'next'>, dir: 1 | -1): string | null {
+  return dir > 0 ? tick.next : tick.prev;
 }
