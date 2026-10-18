@@ -5447,6 +5447,162 @@ fn every_entry_gate_holds_an_add_and_a_protective_exit_is_never_held_by_them() {
     assert_eq!(sell(&plan), (Purpose::ProtectiveExit, 100, None));
 }
 
+/// [`pyramid_lot`]'s lot opened as a setup ladder's (`LadderOrigin::Setup`): `legs`
+/// (`(price, shares)`) planned under its entry, the plan's 1R the entry's 100 × (1,500 − 1,400)
+/// and each leg's shares down to the 1,400 stop. `arm` is a print of day 0 before the geometry —
+/// a leg rests once a print comes within 1 % above it — and the higher low's raise is then taken
+/// on [`RAISE_BAR`] as in [`pyramid_lot`] (a bar reads no print, so no leg under the raised stop is
+/// written off before the add's bar).
+fn pyramid_lot_with_legs(
+    tag: &'static str,
+    legs: &[(i64, i64)],
+    arm: Option<i64>,
+) -> (Harness, Lot, Option<String>) {
+    use stock_host::composition::manage::{LadderOrigin, PlannedRung, StarterPlan};
+    let mut h = Harness::new(&LADDER);
+    let mut risk: i64 = 100 * (1_500 - 1_400);
+    for (at, qty) in legs {
+        risk += qty * (at - 1_400);
+    }
+    let plan = StarterPlan {
+        budget_1r: Money::new(risk, 0).expect("1R"),
+        rungs: legs
+            .iter()
+            .enumerate()
+            .map(|(index, &(at, qty))| PlannedRung {
+                id: format!("leg{}", index + 2),
+                kind: stock_position::RungKind::Ladder,
+                price: price(at),
+                qty: shares(qty),
+            })
+            .collect(),
+        origin: LadderOrigin::Setup,
+    };
+    let open = Open {
+        structure_lo: Some(1_450),
+        ..Open::parity(tag)
+    };
+    let lot = h
+        .try_open_planned(&LADDER, open, Some(&plan))
+        .expect("open_entry");
+    h.fill_entry(&lot);
+    h.bars = ladder_bars();
+    open_gates(&mut h, INSTRUMENT);
+    let rested = arm.map(|last| {
+        let at = h.at(0, "10:05:00");
+        let batch = h.mark(INSTRUMENT, at, last);
+        let (_, _, plan) = plans(&batch)
+            .into_iter()
+            .find(|(_, _, plan)| plan.intents[0].side() == Side::Buy)
+            .unwrap_or_else(|| panic!("a leg rests: {:?}", batch.outputs));
+        plan.intents[0].intent_id().as_str().to_owned()
+    });
+    add_geometry(&mut h);
+    let raise = h.bar(7, 1, RAISE_BAR);
+    assert_eq!(rung(&raise), Some(Rule::StructureBreakeven));
+    assert_eq!(h.state(&lot).stop(), Some(price(1_502)));
+    (h, lot, rested)
+}
+
+/// The status of `lot`'s rung `id`.
+fn rung_status(h: &Harness, lot: &Lot, id: &str) -> stock_position::RungStatus {
+    h.state(lot)
+        .ladder()
+        .rungs()
+        .iter()
+        .find(|rung| rung.id().as_str() == id)
+        .unwrap_or_else(|| panic!("rung {id}"))
+        .status()
+}
+
+/// An armed add withdraws the plan first (ladder `pyramid_armed` p1, preservation map C.8
+/// `withdraw_plan`): a setup ladder's lot whose legs are still planned (1,480 × 50, 1,460 × 50 —
+/// no print came near them) asks the V4 add on the bar closing 1,542 over the 1,535 swing high.
+/// A planned leg holds no order, so the plan is not "open" (g19w passes): the legs are written off
+/// on that tick (`LADDER_DISCARD`, nothing released — a planned leg held no claim) and the add
+/// goes out on the same tick, ⌊0.5 × 100⌋ = 50 at the close.
+#[test]
+fn an_armed_add_writes_off_the_planned_legs_and_goes_on_the_same_tick() {
+    let (mut h, lot, _) = pyramid_lot_with_legs("PYR_PLAN", &[(1_480, 50), (1_460, 50)], None);
+    assert_eq!(
+        rung_status(&h, &lot, "leg2"),
+        stock_position::RungStatus::Planned
+    );
+    let add = h.bar(7, 2, ADD_BAR);
+    for leg in ["leg2", "leg3"] {
+        assert_eq!(
+            rung_status(&h, &lot, leg),
+            stock_position::RungStatus::Discarded,
+            "{leg}: {:?}",
+            add.outputs
+        );
+    }
+    let (cause, plan) = only_plan(&add);
+    assert_eq!(cause, Cause::Rule(Rule::Pyramid));
+    assert_eq!(order_of(&plan), (Side::Buy, 50, Some(1_542), Purpose::Add));
+    assert!(held(&add).is_empty(), "{:?}", add.outputs);
+    h.assert_tape();
+}
+
+/// The same with a leg resting (a print of 1,485 on day 0, within 1 % above leg2's 1,480): the
+/// plan is open, so the add's bar holds it `PLAN_WITHDRAWING` (g19w) and asks the resting leg to
+/// cancel (p2, `PYRAMID_WITHDRAWS_PLAN`), the planned leg3 written off (p1). The venue's cancel
+/// reaps the leg; the next bar closing over the swing high (1,544 — the higher low unused while
+/// the add was held) sends the add, 50 at its close.
+#[test]
+fn an_armed_add_waits_for_a_resting_leg_to_cancel() {
+    let (mut h, lot, leg) =
+        pyramid_lot_with_legs("PYR_LEG", &[(1_480, 50), (1_460, 50)], Some(1_485));
+    let leg = leg.expect("leg2 rests");
+    assert_eq!(
+        rung_status(&h, &lot, "leg2"),
+        stock_position::RungStatus::Working
+    );
+    let at = h.at(0, "10:05:01");
+    h.submit(&leg, at);
+
+    let add = h.bar(7, 2, ADD_BAR);
+    assert!(plans(&add).is_empty(), "held: {:?}", add.outputs);
+    assert_eq!(
+        held(&add)
+            .into_iter()
+            .map(|(_, cause, reason)| (cause, reason))
+            .collect::<Vec<_>>(),
+        vec![(Cause::Rule(Rule::Pyramid), HoldReason::PlanWithdrawing)]
+    );
+    assert_eq!(
+        cancels(&add),
+        vec![(leg.clone(), CancelReason::PyramidWithdrawsPlan)]
+    );
+    assert_eq!(
+        rung_status(&h, &lot, "leg3"),
+        stock_position::RungStatus::Discarded
+    );
+
+    let at = h.at(7, "09:40:00");
+    let facts = [
+        h.fact(&leg, OrderEvent::CancelRequested, at),
+        h.fact(
+            &leg,
+            OrderEvent::CancelAck {
+                cancelled_qty: shares(50),
+            },
+            at,
+        ),
+    ];
+    h.exec(&facts);
+    assert_eq!(
+        rung_status(&h, &lot, "leg2"),
+        stock_position::RungStatus::Reaped
+    );
+
+    let next = h.bar(7, 3, [1_542, 1_546, 1_541, 1_544]);
+    let (cause, plan) = only_plan(&next);
+    assert_eq!(cause, Cause::Rule(Rule::Pyramid));
+    assert_eq!(order_of(&plan), (Side::Buy, 50, Some(1_544), Purpose::Add));
+    h.assert_tape();
+}
+
 /// One add at a time (g19l): a person's add still working holds the structural add the higher
 /// low asks, `ADD_LIVE` — on a V4 lot one higher low brings one machine add, so the add that
 /// works beside it is a person's (K3 retired the grid's second add). A machine add resting when

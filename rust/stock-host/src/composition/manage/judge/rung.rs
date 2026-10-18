@@ -491,7 +491,6 @@ impl FeatureSubject for RungCtx<'_> {
             session: None,
             anchors: SubjectAnchors {
                 first_fill_ns: lot.memory.first_fill_ns,
-                stop: lot.state.stop(),
                 avg_price: Some(lot.state.avg_price()),
                 decision_price: self.scope.price,
                 ..SubjectAnchors::default()
