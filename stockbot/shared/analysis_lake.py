@@ -136,24 +136,6 @@ def deep_buckets() -> int:
     return int(core("analysis_deep_buckets").analysis_deep_buckets())
 
 
-def stage1_key(lake: Path, market: str) -> str | None:
-    """The newest stage-1 snapshot's key, ``<date>:<universe>:<evaluations>:<periods>`` generations
-    (read without decoding it); ``None`` before stage 1 ever committed one."""
-    return core("analysis_stage1_key").analysis_stage1_key(str(lake), _market(market))
-
-
-def merged_texts(
-    lake: Path, market: str, texts: Iterable[tuple[str, str]]
-) -> tuple[str | None, list[tuple[str, str | None, str | None]]]:
-    """``(symbol, stored text)`` laid over stage 1 as the desk shows them (Rust
-    ``read::merge_deep``; an instrument stage 1 does not hold keeps its document without valuation,
-    ``read::deep_alone`` — the valuation numbers have one producer, stage 1). Returns the stage-1
-    key the merge used and ``(symbol, merged text, None)`` — or ``(symbol, None, reason)`` where
-    its stage-1 row cannot be read; a text that is not a JSON object comes back as it is."""
-    key, rows = core("analysis_merged").analysis_merged(str(lake), _market(market), list(texts))
-    return key, [(symbol, text, why) for symbol, text, why in rows]
-
-
 def deep_index(lake: Path, market: str) -> list[dict[str, Any]]:
     """Identity of every instrument's current analysis without the documents."""
     return list(core("analysis_deep_index").analysis_deep_index(str(lake), _market(market)))
@@ -304,24 +286,6 @@ def score_documents(
     if symbols is not None:
         extra["symbols"] = list(symbols)
     return dict(core("analysis_scores_all").analysis_scores_all(str(lake), _market(market), **extra))
-
-
-def store_score_documents(
-    lake: Path, market: str, texts: list[str], *, writer: str
-) -> dict[str, Any]:
-    """Archive old/new receipts before updating current scores; one commit per touched bucket.
-
-    Refuse an old binding whose writer would discard the prior decision receipt.
-    """
-    market = _market(market)
-    binding = core("analysis_scores_history")
-    sys.audit(WRITE_AUDIT_EVENT, str(lake), "analysis_scores", market)
-    return binding.analysis_scores_put(str(lake), market, texts, writer=writer)
-
-
-def score_history(lake: Path, market: str, symbol: str) -> list[str]:
-    """Original immutable score documents; missing history stays absent, never reconstructed."""
-    return list(core("analysis_scores_history").analysis_scores_history(str(lake), _market(market), symbol))
 
 
 def artifact_documents_put(lake: Path, market: str, symbol: str,
