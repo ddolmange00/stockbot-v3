@@ -49,6 +49,7 @@ import { RUNTIME_OBSERVATIONS } from './runtimeObservations';
 import { RUNTIME_GATES } from './runtimeGates';
 import { PORTFOLIO_RISK } from './portfolioRisk';
 import { SCENARIO_BOARD } from './scenarioBoard';
+import { ALERT_FEED } from './alertFeed';
 import { SETUP_SCREEN } from './setups';
 import type { DetailRequest } from '../data/scenarioRequest';
 import safetyRunnerRust from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/safety_runner_rust.json';
@@ -208,6 +209,11 @@ export function fixtureTopic(variant: FixtureVariant, id: TopicId): unknown {
     case 'atlasGraphKr':
     case 'atlasGraphUs':
       return atlasEnvelope(id);
+    // DESK-1018 C4 알림 센터 — 손으로 쓴 견본(`alertFeed.ts`): 국장 = 네 단계 모두 · 체결 ×3 접힘 · 원천 한 줄, 미장 = 사건 없음 · 실적 일정 공백.
+    case 'alertFeedKr':
+      return goldenEnvelope('ui.alert_feed.v1', 'f1a0c3e5b7d91f0b', RUNTIME_GOLDEN_NOW, ALERT_FEED.kr as unknown as Golden);
+    case 'alertFeedUs':
+      return goldenEnvelope('ui.alert_feed.v1', 'f1a0c3e5b7d91f0c', RUNTIME_GOLDEN_NOW, ALERT_FEED.us as unknown as Golden);
     default: {
       const brief = GOLDEN_BRIEF[id];
       if (!brief || variant !== 'a') return null;

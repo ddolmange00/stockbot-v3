@@ -314,7 +314,14 @@ export type Domain =
   | 'exDividendBasis'
   | 'exDividendAgreement'
   | 'exDividendField'
-  | 'dividendSource';
+  | 'dividendSource'
+  | 'alertKind'
+  | 'alertTier'
+  | 'alertGap'
+  | 'alertAtBasis'
+  | 'alertSource'
+  | 'alertSourceStatus'
+  | 'alertCause';
 
 const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   status: {
@@ -633,6 +640,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     warning: '경고',
     info: '알림',
     ACTION: '조치 필요',
+    URGENT: '긴급',
+    INFO: '참고',
   },
   /** 리포트·원천 값에 나오는 그 밖의 코드(실데이터 리포트 본문에서 나온 것만). */
   value: {
@@ -3533,6 +3542,81 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     tiingo_actions: 'Tiingo 배당락',
     kis_us_rights: 'KIS 해외 권리',
   },
+  /** DESK-1018 C4 알림 센터 — 알림 종류(서버 `ui.alert_feed.v1` `kind`, `alert_feed.rs` `Kind::code`). */
+  alertKind: {
+    PROTECTIVE_SELL_PLACED: '보호 매도 제출',
+    PROTECTIVE_SELL_FILLED: '보호 매도 체결',
+    TP1_HALF_STOP_SET: 'TP1 도달 · 절반 손절선 생김',
+    TP1_HALF_STOP_FILLED: 'TP1 절반 손절 체결',
+    BREAKEVEN_MOVE: '본절 이동',
+    PYRAMID_ADD: '불타기',
+    ADVERSE_ACTION: '악재 공시 대응',
+    ADVERSE_FILING: '악재 공시',
+    EARNINGS_D1: '실적일 하루 전',
+    LOT_REBASED: '자본 변동 반영',
+    SELL_FILLED: '매도 체결',
+    CANDIDATE_ARMED: '후보 진입 무장',
+    CANDIDATE_DROPPED: '후보 탈락',
+    SCENARIO_REVISED: '시나리오 개정',
+    FILING: '공시',
+  },
+  /** 알림 단계(서버 `tier_code`, 우선순위 순). */
+  alertTier: {
+    HOLDING_PROTECTION: '보유 보호',
+    HOLDING_EVENT: '보유 사건',
+    CANDIDATE: '후보 · 워치',
+    INTEREST: '관심 종목',
+  },
+  /** 알림 센터가 아직 싣지 않는 것과 그 까닭(서버 `gaps[].code`). */
+  alertGap: {
+    NEAR_STOP_T2_5: '손절선 근처 알림 — T2.5 보호 지정가 전환 거리 병합 뒤',
+    MUTE_C11_T2_6: '종목별 끄기 — C11, T2.6 병합 뒤',
+    NEWS_BURST_RULE: '뉴스 급증 알림 — 급증 판정 규칙 선언 전',
+    PRICE_LEVEL_C10: '가격 레벨 알림 — 관심 목록 C10 · T3.7 뒤',
+    CANDIDATE_LISTS_T1_3: '후보 · 워치 전이 — T1.3 등록부 병합 뒤 그 전이로',
+    US_EARNINGS_SOURCE: '미장 실적일 — 실적 일정 원천 없음',
+  },
+  /** 알림 시각이 무엇의 시각인가(서버 `at_basis`). */
+  alertAtBasis: {
+    ORDER_SUBMITTED: '주문 제출 시각',
+    FILL_OCCURRED: '체결 시각',
+    PM_DECISION: '러너 관리 결정 시각',
+    CANDIDATE_DECISION: '러너 후보 결정 시각',
+    CANDIDATE_CLOSED: '후보 종료 시각',
+    RUNNER_TICK: '러너 틱 시각',
+    LOT_ACTION_APPLIED: '자본 변동 적용 시각',
+    FILING_LISTED: '공시 목록에 처음 잡힌 시각(접수 시각은 목록에 없음)',
+    FILING_ACCEPTED: 'SEC 접수 시각',
+    SCHEDULE_DAY: '예정일 전날 0시(시장 현지)',
+  },
+  /** 알림 센터가 읽는 원천(서버 `sources[].name`). */
+  alertSource: {
+    runner_heartbeat: '러너 가동 신호',
+    execution_orders: '주문 · 체결 원장',
+    runtime_records: '러너 기록(관리 결정 · 후보)',
+    runner_observations: '러너 관측 기록(시나리오 개정)',
+    earnings_calendar: '실적 일정',
+    interest_requests: '분석 · 리포트 요청 종목',
+    dart_filings: 'DART 공시 목록',
+    sec_filings: 'SEC 공시 목록',
+    shadow_config: '배포 설정',
+  },
+  /** 알림 원천 상태(서버 `sources[].status` — 실적 일정은 보유 일정 축의 상태를 그대로). */
+  alertSourceStatus: {
+    OK: '읽음',
+    MISSING: '파일 없음',
+    UNREADABLE: '읽지 못함',
+    NOT_CONFIGURED: '설정 없음',
+    NOT_SERVING: '러너 미가동',
+    NOT_APPLICABLE: '해당 없음',
+    STALE: '오래됨',
+    NOT_READY: '준비 전',
+    UNAVAILABLE: '쓸 수 없음',
+    DEGRADED: '일부만',
+    PARTIAL: '일부만(덮지 못한 종목 있음)',
+    ABSENT: '원천 없음',
+  },
+  alertCause: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER) — 알림 줄의 관리 원인(PM 원인 코드) · 후보 종료 사유
 };
 
 /**
@@ -3613,6 +3697,7 @@ const REGISTRY_OWNER: Partial<Record<Domain, readonly string[]>> = {
   entryArmReason: ['pm', 'desk', 'candidate'],
   runnerObsCode: ['gate', 'universe', 'pm'],
   setupEligibility: ['desk', 'feature'],
+  alertCause: ['pm', 'exit', 'candidate', 'scenario', 'desk'],
 };
 
 /**

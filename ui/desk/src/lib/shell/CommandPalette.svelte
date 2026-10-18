@@ -18,6 +18,7 @@
   import Skeleton from '../widgets/state/Skeleton.svelte';
   import { overlays, type OverlayEntry } from './overlay.svelte';
   import { THEME_LABEL, prefs } from './prefs.svelte';
+  import { NOTIFY_LABEL, alertCentre } from './alerts.svelte';
   import { recent } from './recent.svelte';
 
   let { entry }: { entry: OverlayEntry } = $props();
@@ -199,6 +200,14 @@
         sub: '테이프·맥박·점멸·스플래시 연출을 한 번에 가라앉힘 (이 브라우저만)',
         badge: null,
         run: () => prefs.toggleMotion(),
+      },
+      {
+        id: 'act-alert-notify',
+        group: 'action',
+        label: alertCentre.notify === 'on' ? '알림 센터 브라우저 알림 끄기' : '알림 센터 브라우저 알림 켜기',
+        sub: `탭이 숨어 있을 때 보유 보호 · 보유 사건 — 지금 ${NOTIFY_LABEL[alertCentre.notify]} (이 브라우저만)`,
+        badge: null,
+        run: () => void alertCentre.toggleNotify(),
       },
     ];
     if (!term) return all;

@@ -47,6 +47,7 @@ import type { InstrumentEnvelope, InstrumentRequest } from './instrument';
 import type { DetailEnvelope, DetailRequest } from './scenarioRequest';
 import type { AccountEnvelope, DataHealthEnvelope, LogTailEnvelope } from './stage6';
 import type { LiveError, LiveMessage } from './live';
+import type { AlertFeedEnvelope } from './alertFeed';
 
 /**
  * 구독 주제. `path` = §14·§15 GET 경로, `ws` = `/ws/v1` invalidate 의 topic 값(health 는 주제가 아니라 주기 조회).
@@ -98,6 +99,12 @@ export const TOPICS = {
   /** 시장 지도 장중 등락 — 수집기 스윕(국장 60 s · 미장 90 s)이 움직일 때만 다시 받는다(국장 ≈ 2,700 종목 행). */
   atlasIntradayKr: { path: '/api/v1/atlas/intraday?market=KR', schema: SCHEMA.atlasIntraday, ws: 'atlas_intraday_kr' },
   atlasIntradayUs: { path: '/api/v1/atlas/intraday?market=US', schema: SCHEMA.atlasIntraday, ws: 'atlas_intraday_us' },
+  /**
+   * DESK-1018 C4 알림 센터 — 셸 주제(종 숫자는 늘 보인다), 시장마다 한 문서. 서버가 요청 때 러너 기록 · 공시 목록에서 계산하고 WS 주제가 없어
+   * 주기 조회(바뀌지 않았으면 304 — 본문에 요청 시각이 없다).
+   */
+  alertFeedKr: { path: '/api/v1/runtime/alert-feed?market=KR', schema: SCHEMA.alertFeed, ws: null },
+  alertFeedUs: { path: '/api/v1/runtime/alert-feed?market=US', schema: SCHEMA.alertFeed, ws: null },
 } as const satisfies Record<string, { path: string; schema: SchemaName; ws: string | null }>;
 
 /** 브리핑 페이지 주제(§15) — 네 서브탭이 같이 쓴다(오늘 보드 합계 전송 ≈ 31KB). */
@@ -156,6 +163,8 @@ export const HEALTH_POLL_MS = 15_000;
 /** 세션 칩: 15초마다(304 가 대부분) — 전환 시각이 지나면 다음 조회에서 바뀐다. */
 export const MARKET_SESSION_POLL_MS = 15_000;
 export const FALLBACK_POLL_MS = 15_000;
+/** 알림 센터: 15초마다 두 시장(304 가 대부분) — 새 사건은 늦어도 이만큼 뒤 종에 뜬다. */
+export const ALERT_FEED_POLL_MS = 15_000;
 export const STREAM_DOWN_CAUTION_MS = 5_000;
 
 export type TopicId = keyof typeof TOPICS;
@@ -199,6 +208,8 @@ export interface TopicEnvelopes {
   atlasGraphUs: SectorGraphEnvelope;
   atlasIntradayKr: AtlasIntradayEnvelope;
   atlasIntradayUs: AtlasIntradayEnvelope;
+  alertFeedKr: AlertFeedEnvelope;
+  alertFeedUs: AlertFeedEnvelope;
 }
 
 export type FetchErrorKind = 'network' | 'timeout' | 'http' | 'not_found' | 'contract' | 'parse' | 'worker';
@@ -391,6 +402,8 @@ export type FromWorker =
   | { t: 'atlasGraphUs'; state: TopicWire<SectorGraphEnvelope> }
   | { t: 'atlasIntradayKr'; state: TopicWire<AtlasIntradayEnvelope> }
   | { t: 'atlasIntradayUs'; state: TopicWire<AtlasIntradayEnvelope> }
+  | { t: 'alertFeedKr'; state: TopicWire<AlertFeedEnvelope> }
+  | { t: 'alertFeedUs'; state: TopicWire<AlertFeedEnvelope> }
   | { t: 'dictionary'; state: TopicWire<DictionaryMeta> }
   | { t: 'ws'; state: WsState }
   | { t: 'search'; id: number; outcome: SearchOutcome }
