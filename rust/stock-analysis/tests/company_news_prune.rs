@@ -216,6 +216,9 @@ fn a_partition_of_expired_items_only_is_retired_under_the_terms_and_collected() 
 
     let floored = prune(lake, wall, true, Some(wall), &mut settle).expect("floored");
     assert_eq!((floored.expired, floored.retired.len()), (0, 0));
+    // Nothing written: the collection runs at once and finds nothing behind CURRENT.
+    assert!(floored.collected.is_empty() && floored.gc_errors.is_empty());
+    assert!(floored.kept_for_readers.is_empty());
     let dry = prune(lake, wall, false, None, &mut settle).expect("dry run");
     assert_eq!(dry.retired, vec![name.clone()]);
     assert!(dry.collected_at_ns.is_none() && dry.collected.is_empty());
