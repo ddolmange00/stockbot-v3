@@ -1,6 +1,6 @@
 """US 기업행위 원천의 티커 → 영구 id 판정 — **사건 날짜**에 먼저, 안 되면 **받은 순간**에(`plan/DAT.md` DAT-13).
 
-Massive(`massive_corporate_actions`)와 Tiingo(`tiingo_actions`)가 같은 규칙을 쓴다:
+Tiingo(`tiingo_actions`)가 쓰는 규칙이다 — Massive 수집기(2026-10-18 에 멈춤, 저장 행은 남는다)도 같은 규칙으로 판정했다:
 
 * 사건 날짜(효력일·배당락일)의 정오(미 동부)에 symbol master 로 판정한다.
 * US master 의 이력은 bootstrap(2026-10-02) 부터라 과거 날짜는 ``UNKNOWN`` 이다 — 그때만 받은 순간으로 다시 판정하고, 그렇게

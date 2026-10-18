@@ -402,7 +402,6 @@ def test_a_five_minute_kr_phase_skips_while_another_kr_phase_commits(in_process)
             ["KIS_QUOTE_APP_KEY", "KIS_QUOTE_APP_SECRET", "KIS_QUOTE_BASE_URL", "KIS_QUOTE_ENV"],
             True,
         ),
-        ("massive_ca", ["POLYGON_API_KEY"], False),
     ],
 )
 def test_kr_events_hands_the_collector_only_its_phase_names(
@@ -492,7 +491,6 @@ def test_corporate_actions_commit_needs_no_credential_and_takes_its_own_lock(in_
             ["KIS_QUOTE_APP_KEY", "KIS_QUOTE_APP_SECRET", "KIS_QUOTE_BASE_URL", "KIS_QUOTE_ENV"],
             "kr_events-KR",
         ),
-        ("massive_ca", ["POLYGON_API_KEY"], "kr_events-US"),
         ("tiingo_actions", ["TIINGO_API_KEY"], "kr_events-US"),
     ],
 )

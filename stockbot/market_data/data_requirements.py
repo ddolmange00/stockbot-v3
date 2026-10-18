@@ -54,12 +54,11 @@ SOURCE_CNN = "CNN"
 SOURCE_CFTC = "CFTC"
 SOURCE_DART = "DART"
 SOURCE_KOFIA = "KOFIA"
-SOURCE_MASSIVE = "Massive"
 SOURCE_DERIVED = "derived"
 SOURCE_RUNNER = "runner"
 SOURCES: frozenset[str] = frozenset({
     SOURCE_KIS, SOURCE_KRX, SOURCE_ECOS, SOURCE_CNN, SOURCE_CFTC, SOURCE_DART,
-    SOURCE_KOFIA, SOURCE_MASSIVE, SOURCE_DERIVED, SOURCE_RUNNER,
+    SOURCE_KOFIA, SOURCE_DERIVED, SOURCE_RUNNER,
 })
 
 # ── 신선도 규칙 ──────────────────────────────────────────────────────────────────────────
@@ -298,11 +297,6 @@ _US: tuple[DataAxis, ...] = (
         "scan.us_rights", STAGE_SCAN, "scripts/ops/data_jobs/kr_events.py", "STOCK Data kr_events kis_us_rights",
         ("stockbot_io.jobs.commit_corporate_actions:main",), FRESH_PERIODIC, SOURCE_KIS, "US",
         Evidence(EV_EVENTS_COMMIT, ("kis_us_rights",)),
-    ),
-    DataAxis(
-        "scan.us_corporate_actions", STAGE_SCAN, "scripts/ops/data_jobs/kr_events.py",
-        "STOCK Data kr_events massive_ca", ("stockbot_io.jobs.commit_corporate_actions:main",),
-        FRESH_PERIODIC, SOURCE_MASSIVE, "US", Evidence(EV_EVENTS_COMMIT, ("massive_ca",)),
     ),
     DataAxis(
         "scenario.us_runner_discovery", STAGE_SCENARIO, _RUNNER, _RUNNER_TASK,

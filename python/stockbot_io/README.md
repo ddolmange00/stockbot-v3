@@ -70,10 +70,9 @@ providers/kr/ksd_lending.py  예탁결제원 증권대차(15157426) 순위·종�
 normalize/relations.py       relations.v1 행 부품 + 병합(재관측 · 내용이 바뀌면 다음 revision)
 jobs/ingest_open_data.py     오픈 원천 one-shot CLI(--source, events·features·fundamentals·relations)
 jobs/_open_commit.py         오픈 원천 job 의 파티션 커밋(읽기 → 병합 → CAS → gc, 행의 _rev = 파티션 계보)
-providers/us/massive_corporate_actions.py  Massive(구 Polygon) /stocks/v1/splits · /dividends 전 종목 날짜 범위 → events.v1(DAT-13, 분당 5회)
 normalize/corporate_actions.py  events.v1 → corporate_actions.v1 1층(RAW_EVENT) 행 + 커밋 전 병합 · DART 분할 공시 ↔ 예탁원 액면교체 교차
 jobs/commit_corporate_actions.py  events → corporate_actions 증분 커밋 one-shot(시장 하나, 원천 호출 없음)
-jobs/backfill_corporate_actions.py  기업행위 과거 이력 백필(DART 8종 + 거래소공시 분할 · 예탁원 5종 · Massive) — 기간 창 단위 재개, 호출 예산 원장
+jobs/backfill_corporate_actions.py  기업행위 과거 이력 백필(DART 8종 + 거래소공시 분할 · 예탁원 5종 · Tiingo) — 기간 창 단위 재개, 호출 예산 원장
 backfill_ledger.py           ca_backfill_ledger.v1 — UTC 일별 호출 예약(reserve-then-call) · 단위별 진행
 ```
 
@@ -259,7 +258,6 @@ KIS_QUOTE_…=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_symbol_fea
 ```bash
 .venv/Scripts/python.exe -m stockbot_io.jobs.commit_corporate_actions --market KR|US --lake-root data/lake/canonical [--dry-run | --commit]
 DART_API_KEY=… .venv/Scripts/python.exe -m stockbot_io.jobs.backfill_corporate_actions --source dart_ds005 --from 2023-08-01   --lake-root data/lake/canonical --symbol-master data/lake/canonical --ledger data/state/ca_backfill/dart_ds005.json [--commit]
-POLYGON_API_KEY=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_kr_events --provider massive_ca [--back-days 7 --ahead-days 90]   --lake-root data/lake/canonical --symbol-master data/lake/canonical [--commit]
 ```
 
 | 항목 | 규칙 |
@@ -267,9 +265,9 @@ POLYGON_API_KEY=… .venv/Scripts/python.exe -m stockbot_io.jobs.ingest_kr_event
 | 1층 행 | 원천 이벤트 판본 하나 = 원장 행 하나(`action_id = <source>:<source_event_id>:e<이벤트 revision>`). 원천 정정 = 새 행(원 행 유지 — 2층이 같은 원천 안 최신을 고름). 정규화기 판이 바뀌어 다르게 읽으면 그 행의 다음 revision(`supersedes`) — 그 행 자신의 계약 파티션(효력일의 해, 직전 행과 다를 수 있다: lake 가 대상 행을 모든 파티션 이력에서 증명). 지우지 않는다 |
 | 증분 | 시장의 기업행위 원천 계열(``dart_ds005``·``kis_ksd``·``kis_us_rights``·``massive_ca``) events 파티션 전부 → 정규화 → 커밋된 원장과 병합 → 바뀐 해 파티션만 다음 generation. 같은 입력 재실행 = 새 generation 없음. 13F 등 다른 원천 파티션은 열지 않는다(DAT-24c) |
 | PIT | 공개 시각 = 원천 이벤트의 것(DART 접수일 · 예탁원/Massive 분할 = 받은 순간 · Massive 배당 = 선언일). 과거 백필로 받은 예탁원·Massive 분할 행은 **지금** 알게 된 것으로 남는다(IDEAL_PIT 과거 뷰는 쓰지 않음) |
-| 백필 단위 | DART 90일 창(기업행위 8종 세부 + 거래소공시 `주식분할결정`·`주식병합결정`) · 예탁원 92일 창(5종) · Massive 분할 1단위 + 배당 92일 창. `DONE` 단위는 다시 부르지 않음 · 호출 실패가 있는 단위는 커밋하지 않고 `FAILED`(`--accept-partial` 예외) |
-| 예산 원장 | 호출 **전에** UTC 날짜별 사용량을 예약·기록(`data/state/ca_backfill/<source>.json`). 일 상한(DART 18,000 · KSD 2,000 · Massive 7,000)에 닿으면 멈추고 다음 실행이 이어 감 |
-| Massive | `Authorization: Bearer`(키가 URL·next_url·로그에 없음) · 분당 5회 · 429 한 번 61초 뒤 재시도 · 무료 이력 2년(`--from` 하한) · 누적 파생값(`historical_adjustment_factor`·`split_adjusted_cash_amount`)은 payload 에서 뺌. 티커 판정 = 사건 날짜, master 가 그 날짜를 모르면(US 이력 = bootstrap 부터) 받은 순간 + DEGRADED · `resolved_at=RECEIPT` |
+| 백필 단위 | DART 90일 창(기업행위 8종 세부 + 거래소공시 `주식분할결정`·`주식병합결정`) · 예탁원 92일 창(5종) · Tiingo 종목 하나 = 단위 하나. `DONE` 단위는 다시 부르지 않음 · 호출 실패가 있는 단위는 커밋하지 않고 `FAILED`(`--accept-partial` 예외) |
+| 예산 원장 | 호출 **전에** UTC 날짜별 사용량을 예약·기록(`data/state/ca_backfill/<source>.json`). 일 상한(DART 18,000 · KSD 2,000 · Tiingo 950)에 닿으면 멈추고 다음 실행이 이어 감 |
+| Massive | 수집 정지(리드 2026-10-18: 명시 허락이 없는 불분명한 상업 원천) — 수집기·백필 원천·클라이언트를 지웠다. 저장된 ``events/market=US/source=massive_ca`` 행은 그대로 남고 위 증분 커밋이 계속 읽는다(정규화 `_massive`, 지우는 것은 대표님 결정). 앞으로의 US 분할 = KIS 수정주가 대조(T4.11) → 검토 CSV → `commit_fact_check_actions` |
 | 예탁원 칸 | 이름 = KIS 공식 `chk_ksdinfo_*` COLUMN_MAPPING. 값·단위는 2026-10-03 실 lake 1,070행을 DART 세부와 짝지어 확정(DAT-13c, `normalize.corporate_actions` 모듈 설명): 상장일 `YYYY/MM/DD`(액면교체·자본감소 효력일) · 무상 = 발행사 단위 주식수(비율) · 유상 = 확정발행가 `fix_price`(원, 0 = 미확정) · 감자율은 반올림된 주주 몫이라 비율로 쓰지 않음 · 회사분할·분할합병 = SPINOFF(비율 없음). 품질은 원천 이벤트의 것. 확정발행가·변경상장일은 기준일 **뒤에** 채워지므로 매일 수집은 기준일 -90일부터 다시 받는다(`scripts/ops/data_jobs/kr_events.py` `KSD_BACK_DAYS`) |
 
 ## KR 이벤트 — DS005 주요사항보고서 · 예탁원 일정 (DAT-24, 관측 전용)

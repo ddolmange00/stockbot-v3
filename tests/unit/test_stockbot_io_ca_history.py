@@ -1,8 +1,11 @@
-"""DAT-13 기업행위 이력 — events → `corporate_actions.v1` 커밋 job · 과거 백필(DART·예탁원·Massive) · 예산 원장.
+"""DAT-13 기업행위 이력 — events → `corporate_actions.v1` 커밋 job · 과거 백필(DART·예탁원) · 예산 원장.
+
+Massive(``massive_ca``) 수집은 2026-10-18 에 멈췄다(리드 결정) — 그 클라이언트·백필 시험은 함께 지웠고, **저장된** Massive
+events 를 원장으로 옮기는 정규화·US 커밋 시험(``massive_event``)은 남는다(저장 행은 계속 읽힌다).
 
 전부 오프라인: HTTP 는 `httpx.MockTransport`, symbol master 는 `stockcore.symbol_resolve` 를 바꿔 끼운다(다른 수집기 시험과
 같은 방식), lake 는 `tmp_path` 의 격리 lake(설치된 `stockcore` 의 실제 커밋·검증 경로). 모의 응답의 칸 이름은 공식 문서
-(OpenDART DS005 개발가이드 · KIS ``chk_ksdinfo_*`` COLUMN_MAPPING · Massive ``/stocks/v1/*`` 문서)의 것이고, 값은 지어낸 것이다.
+(OpenDART DS005 개발가이드 · KIS ``chk_ksdinfo_*`` COLUMN_MAPPING · 저장된 Massive ``/stocks/v1/*`` 행)의 것이고, 값은 지어낸 것이다.
 """
 
 from __future__ import annotations
@@ -34,11 +37,9 @@ from stockbot_io.normalize.events import event_row
 from stockbot_io.providers.base import CallBudget, ProviderError, RawRequest
 from stockbot_io.providers.kr import dart_major_reports as dart
 from stockbot_io.providers.kr.dart_client import DartClient
-from stockbot_io.providers.us import massive_corporate_actions as massive
 
 KST = timezone(timedelta(hours=9))
 DART_KEY = "dart-secret-key-000"
-MASSIVE_KEY = "massive-secret-key-000"
 KIS_ENV = {
     "KIS_QUOTE_APP_KEY": "PSfakeappkey000000000000000000000000",
     "KIS_QUOTE_APP_SECRET": "fakesecret" * 18,
@@ -461,7 +462,7 @@ def test_dart_client_budget_gates_every_call() -> None:
     assert len(handler.calls) == 1
 
 
-# ── Massive 클라이언트 · provider ────────────────────────────────────────────
+# ── 백필 job · 원장 ──────────────────────────────────────────────────────────
 
 
 class Clock:
@@ -475,104 +476,6 @@ class Clock:
     def sleep(self, seconds: float) -> None:
         self.slept.append(seconds)
         self.t += seconds
-
-
-class Massive:
-    """모의 Massive: 쪽마다 ``next_url``(같은 호스트), 인증은 Bearer 헤더만."""
-
-    def __init__(self, pages: dict[str, list[list[dict]]], *, throttle_first: bool = False, foreign_next: bool = False) -> None:
-        self.pages, self.throttle_first, self.foreign_next = pages, throttle_first, foreign_next
-        self.calls: list[httpx.URL] = []
-
-    def __call__(self, request: httpx.Request) -> httpx.Response:
-        assert request.headers["authorization"] == f"Bearer {MASSIVE_KEY}"
-        assert MASSIVE_KEY not in str(request.url)
-        self.calls.append(request.url)
-        if self.throttle_first and len(self.calls) == 1:
-            return httpx.Response(429, json={"status": "ERROR"})
-        kind = "split" if "splits" in request.url.path else "dividend"
-        page = int(request.url.params.get("cursor", "0"))
-        rows = self.pages[kind][page]
-        body: dict[str, Any] = {"status": "OK", "request_id": "r", "results": rows}
-        if page + 1 < len(self.pages[kind]):
-            host = "https://evil.example.com" if self.foreign_next else massive.BASE_URL
-            body["next_url"] = f"{host}{request.url.path}?cursor={page + 1}"
-        return httpx.Response(200, json=body)
-
-
-SPLITS = [
-    [{"id": "E1", "ticker": "AAPL", "execution_date": "2025-06-02", "split_from": 1, "split_to": 4, "adjustment_type": "forward_split", "historical_adjustment_factor": 0.25}],
-    [{"id": "E2", "ticker": "ZZZQ", "execution_date": "2025-06-03", "split_from": 1, "split_to": 2, "adjustment_type": "forward_split"},
-     {"id": "E3", "ticker": "FICT", "execution_date": "2026-10-05", "split_from": 10, "split_to": 1, "adjustment_type": "reverse_split"}],
-]  # fmt: skip
-DIVIDENDS = [
-    [{"id": "D1", "ticker": "AAPL", "ex_dividend_date": "2025-08-11", "declaration_date": "2025-07-31", "cash_amount": 0.26, "currency": "USD", "split_adjusted_cash_amount": 0.26},
-     {"id": "D2", "ticker": "AAPL", "ex_dividend_date": "2026-11-11", "declaration_date": "2026-12-01", "cash_amount": 0.27, "currency": "USD"},
-     {"id": "D3", "ticker": "", "ex_dividend_date": "2025-08-11", "cash_amount": 1, "currency": "USD"}],
-]  # fmt: skip
-
-
-def massive_client(handler: Massive, clock: Clock, *, budget: CallBudget | None = None) -> massive.MassiveClient:
-    return massive.MassiveClient(
-        MASSIVE_KEY, httpx.Client(transport=httpx.MockTransport(handler)),
-        budget=budget, now_ns=lambda: RUN, sleep=clock.sleep, monotonic=clock.monotonic,
-    )  # fmt: skip
-
-
-def test_massive_client_pages_with_date_filters_and_paces_five_per_minute() -> None:
-    clock = Clock()
-    handler = Massive({"split": SPLITS * 3})
-    client = massive_client(handler, clock)
-    rows, revisions, _received = client.list_all("split", date(2024, 10, 3), date(2026, 10, 3))
-    assert len(rows) == 9 and len(revisions) == 6
-    first = handler.calls[0]
-    assert first.path == "/stocks/v1/splits"
-    assert dict(first.params) == {
-        "execution_date.gte": "2024-10-03", "execution_date.lte": "2026-10-03",
-        "limit": "5000", "sort": "execution_date.asc",
-    }  # fmt: skip
-    # 여섯 번째 호출 전에 첫 호출이 60초 창을 벗어날 때까지 잤다.
-    assert len(clock.slept) == 1 and clock.slept[0] > 59
-
-
-def test_massive_client_refuses_foreign_next_url_and_retries_429_once() -> None:
-    clock = Clock()
-    with pytest.raises(ProviderError, match=r"api\.massive\.com 이 아니다"):
-        massive_client(Massive({"split": SPLITS}, foreign_next=True), clock).list_all("split", date(2025, 1, 1), date(2025, 12, 31))
-    throttled = Massive({"split": SPLITS[:1]}, throttle_first=True)
-    rows, _rev, _r = massive_client(throttled, clock).list_all("split", date(2025, 1, 1), date(2025, 12, 31))
-    assert len(rows) == 1 and len(throttled.calls) == 2 and massive.THROTTLE_WAIT_S in clock.slept
-    with pytest.raises(ProviderError, match="예산 1회 소진"):
-        massive_client(Massive({"split": SPLITS}), Clock(), budget=CallBudget(1)).list_all("split", date(2025, 1, 1), date(2025, 12, 31))
-
-
-def test_massive_provider_resolves_at_the_event_date_then_at_receipt(resolver) -> None:
-    clock = Clock()
-    handler = Massive({"split": SPLITS, "dividend": DIVIDENDS})
-    source = massive.MassiveCorporateActionsProvider(
-        massive_client(handler, clock), symbol_master="m", start=date(2024, 10, 3), end=date(2026, 12, 31)
-    )
-    report = source.normalize_report(source.fetch(RawRequest("US", "2026-10-03")))
-    by_id = {r["source_event_id"]: r for r in report.rows}
-    assert sorted(by_id) == ["dividend:D1", "dividend:D2", "split:E1", "split:E3"]
-    e1 = json.loads(by_id["split:E1"]["payload_json"])
-    # 2025-06-02 의 티커는 master 가 모른다(US 이력 = bootstrap 부터) → 받은 순간 판정 + DEGRADED.
-    assert e1["resolved_at"] == "RECEIPT" and by_id["split:E1"]["quality"] == "DEGRADED"
-    assert "historical_adjustment_factor" not in e1["row"], "누적 파생값은 사건이 아니다"
-    # 미래 효력일(bootstrap 뒤)은 그날로 판정 — RECEIPT 표지 없음.
-    assert "resolved_at" not in json.loads(by_id["split:E3"]["payload_json"])
-    assert by_id["split:E3"]["instrument_id"] == "US-000000789"
-    assert by_id["split:E1"]["availability_policy"] == "EXACT"
-    assert by_id["dividend:D1"]["available_date"] == "2025-07-31"
-    # 선언일이 받은 날보다 뒤 = 원천 오류: 받은 순간 + DEGRADED.
-    d2 = by_id["dividend:D2"]
-    assert d2["availability_policy"] == "EXACT" and d2["quality"] == "DEGRADED"
-    assert report.unresolved_symbols == ["ZZZQ:UNKNOWN"]
-    assert any("티커·효력일" in line for line in report.skipped)
-    assert any((m, s) == ("US", "AAPL") and at < US_MASTER_FROM for m, s, at in resolver)
-
-
-# ── 백필 job · 원장 ──────────────────────────────────────────────────────────
 
 
 def test_ledger_reserves_before_the_call_and_rolls_over_by_utc_day(tmp_path) -> None:
@@ -593,7 +496,7 @@ def run_backfill(tmp_path: Path, handler, *extra: str, now: int = RUN, environ=N
     return backfill.main(
         ["--lake-root", str(lake(tmp_path)), "--symbol-master", "m", *extra],
         client=httpx.Client(transport=httpx.MockTransport(handler)),
-        environ=environ if environ is not None else {"DART_API_KEY": DART_KEY, "POLYGON_API_KEY": MASSIVE_KEY, **KIS_ENV},
+        environ=environ if environ is not None else {"DART_API_KEY": DART_KEY, **KIS_ENV},
         now_ns=lambda: now,
         sleep=clock.sleep,
         monotonic=clock.monotonic,
@@ -733,24 +636,6 @@ def test_ksd_one_day_that_still_overflows_is_a_failed_unit(tmp_path) -> None:
     assert any("하루 창 20240107~20240107" in note for note in unit["notes"])
 
 
-def test_massive_backfill_is_bounded_by_the_basic_history_and_commits_us_events(tmp_path, capsys) -> None:
-    common = ("--source", "massive_ca", "--ledger", str(tmp_path / "massive_ca.json"), "--commit", "--no-gc")
-    assert run_backfill(tmp_path, Massive({}), *common, "--from", "2022-01-01") == backfill.EXIT_USAGE
-    assert "2년" in capsys.readouterr().err
-    handler = Massive({"split": SPLITS, "dividend": DIVIDENDS})
-    assert run_backfill(tmp_path, handler, *common, "--to", "2025-12-31", "--window-days", "400") == 0
-    doc = ledger_doc(tmp_path, "massive_ca")
-    assert sorted(doc["units"]) == ["dividend:2024-10-03~2025-11-06", "dividend:2025-11-07~2025-12-31", "split:2024-10-03~2025-12-31"]
-    assert {u["status"] for u in doc["units"].values()} == {"DONE"}
-    root = tmp_path / "lake" / "canonical"
-    rows = [r for p in ("market=US/source=massive_ca/period=2025", "market=US/source=massive_ca/period=2026") if stockcore.lake_current_generation(str(root), "events", p) for r in stockcore.lake_read_rows(str(root), "events", p)["rows"]]
-    assert {r["source_id"] for r in rows} == {"massive_ca"} and len(rows) >= 2
-    # events → 원장: US commit job 이 Massive 분할을 SPLIT 행으로.
-    assert commit_job.main(["--market", "US", "--lake-root", str(root), "--commit", "--no-gc"], now_ns=lambda: RUN) == 0
-    ca = stockcore.lake_read_rows(str(root), "corporate_actions", "market=US/period=2025")["rows"]
-    assert ("SPLIT", 4, 1) in {(r["action_kind"], r["ratio_num"], r["ratio_den"]) for r in ca}
-
-
 def test_backfill_usage_errors(tmp_path, capsys) -> None:
     base = ("--ledger", str(tmp_path / "x.json"))
     assert run_backfill(tmp_path, Dart({}, {}, {}), "--source", "dart_ds005", *base) == backfill.EXIT_USAGE
@@ -761,28 +646,3 @@ def test_backfill_usage_errors(tmp_path, capsys) -> None:
         ("ds005:2024-01-03~2024-01-04", "ds005", date(2024, 1, 3), date(2024, 1, 4)),
         ("ds005:2024-01-05~2024-01-05", "ds005", date(2024, 1, 5), date(2024, 1, 5)),
     ]
-
-
-def test_massive_row_whose_event_date_ticker_was_another_security_resolves_at_receipt(monkeypatch) -> None:
-    """DAT-30: Massive stamps past rows with today's ticker (measured: BNY's 2024 dividends under BNY, the BK
-    era). Once the ledger names an earlier holder at the event date, the receipt resolution wins."""
-
-    def resolve(root, market, symbols, *, provider, at_ns, **_kw):
-        return [
-            {"symbol": s, "status": "RESOLVED", "instrument_id": "US-000000999" if at_ns < US_MASTER_FROM else US_IDS[s]}
-            if s in US_IDS
-            else {"symbol": s, "status": "UNKNOWN", "instrument_id": None}
-            for s in symbols
-        ]
-
-    monkeypatch.setattr(stockcore, "symbol_resolve", resolve)
-    source = massive.MassiveCorporateActionsProvider(
-        massive_client(Massive({"split": SPLITS, "dividend": DIVIDENDS}), Clock()),
-        symbol_master="m", start=date(2024, 10, 3), end=date(2026, 12, 31),
-    )
-    report = source.normalize_report(source.fetch(RawRequest("US", "2026-10-03")))
-    by_id = {r["source_event_id"]: r for r in report.rows}
-    e1 = by_id["split:E1"]
-    assert e1["instrument_id"] != "US-000000999", "not the earlier holder"
-    assert e1["quality"] == "DEGRADED" and json.loads(e1["payload_json"])["resolved_at"] == "RECEIPT"
-    assert report.receipt_over_event >= 1

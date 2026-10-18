@@ -30,6 +30,11 @@
   - 2026-10-01 검수 반영 상세: [DAT 실행 범위·선행 조건·인수 기준](DAT.md#검수-반영--수집가공의-실행-상세-2026-10-01). 기존 ID에 병합하며 규칙 변경·운영 승인은 별도다.
   - (IN-0056) 호가 계약: best bid/ask·size·level·venue·event/available/ingested 시각 typed schema, locked/crossed·zero size·stale 은 별도 quality state, spread 기준(mid/last) 고정·0 분모 금지 · 결정에 쓴 quote revision 을 Decision Memory 에 각인.
 - [ ] DAT-13 `[100·C]` 배당락일 provider 부재(`holding_events.v1` 배당락 = ABSENT): KR = KRX 기준일·DART 배당결정 공시 파싱, US = Massive corporate actions(`lake/canonical/corporate_actions`, revision 보존).
+  - **[2026-10-18, 리드 결정 — Massive 수집 정지]** Massive(구 Polygon)는 명시 허락이 없는 불분명한 상업 원천 → 수집 제거:
+    `kr_events` `massive_ca` 단계(07:20 화–토)·`backfill_corporate_actions --source massive_ca`·클라이언트
+    `providers/us/massive_corporate_actions.py` 삭제. 저장 행(원장 `source_id = massive_ca` 28,709행 · `events/market=US/
+    source=massive_ca`)은 그대로 — US 커밋이 계속 정규화(`EVENT_SOURCES`·`_massive`)하고 조정 커널·T4.11 이 읽는다(지우는 것은
+    대표님 결정). 앞으로의 US 분할 = T4.11 KIS 수정주가 대조 → 검토 CSV → `commit_fact_check_actions`.
   - 2026-10-01 검수 반영 상세: [DAT 실행 범위·선행 조건·인수 기준](DAT.md#검수-반영--수집가공의-실행-상세-2026-10-01). 기존 ID에 병합하며 규칙 변경·운영 승인은 별도다.
   - (IN-0027) 기업행위 4객체 분리: raw event / adjustment factor / strategy-price policy / account mutation · effective time ≠ knowable time · delist exit valuation 정책 명시(생존편향 없는 replay).
   - **[코드 2026-10-03, wk/dat13-adjust]** ① 1층 = 기존 `corporate_actions.v1` RAW_EVENT(어휘 +BONUS_ISSUE·CAPITAL_REDUCTION·SPINOFF, ratio 뜻 종류별 고정 = 발행사 '이후:이전 주식수', 방향·역수 검사 — `stock-domain` canonical·골든·schema JSON 같은 커밋) · 정규화 `python/stockbot_io/normalize/corporate_actions.py`(DART DS005 무상증자·감자·주주배정 유상증자·인적분할, KSD 액면교체 비율 + 무상·유상·감자 날짜만(칸 실호출 전 → DEGRADED), KIS 해외 권리 배당·상폐(분할 공지는 비율 없어 거부), Massive 분할·배당 fixture) ② 2층 = `rust/stock-data/src/adjust` 가 as-of 로 계산(저장 안 함): 보이는 행만 → 정정 제거 → 같은 행위 묶기(20일) → 원천 안 최신 → 원천 사이 칸별 일치(비율 1% 안 = 동등, 넘으면 CONFLICTED·계수 없음·승자 없음) → 종류별 가격계수(분할·무상·감자 = 비율 역수, 주주배정 = 이론권리락가/전일 원가, 인적분할 = 존속 비율, 현금배당·합병·상폐 = 가격 기준 무변경) · KR 권리락일 = 기준일 전 거래일(거래소 달력 필요) ③ 3층 = `PricePolicy`(RAW/BACK_ADJUSTED 를 소비자가 지정) · `adjust_series` = 마지막 봉 기준 역조정, 이관분은 `AdjustedThrough(M)`(공급자가 M 까지 반영)을 원장으로 되돌린 뒤 as-of 계수만 적용(이중 적용 없음), 계수 없는 행위·모르는 기준·남은 단절 = 자르기, `segments()` = MEA-16 분절과 같은 규칙에서 계수로 설명된 단절만 빠짐, `factor_revision` 계보 ④ 이음매 = `stock-lake` `price_basis::migration_lineage`(새 계보가 `legacy-chart-series:` 뿐인 세대의 행 source_id = 이관분) ⑤ PIT = IDEAL(available) / DELIVERY(+수신) 두 시계, 늦게 안 공시는 그 뒤 뷰만 바꿈. 4층(계좌 수량·평단·현금)은 범위 밖 — 가격계수 타입에 수량 없음. 실 lake 읽기 전용(10-03): KR D1 2,923 종목·이관+원가 1,066·이음매 1,104(이음매 단절 10)·저장 단절 512 중 계수로 설명 0(원장 행위의 효력일이 모두 봉 범위 밖·KSD 미적재·Massive 미연결). 잔여: 1층 커밋 job(events→corporate_actions)·stockcore 재설치 · KSD 칸 실측 · Massive 수집기 · 과거 기업행위 이력 · 소비자 전환(stock-analysis edge·RS, host derive_grade = 2-E 소유) · 4층.
@@ -346,6 +351,10 @@
       eaa8dbee(`fetch_us_identity --lists-only` 날짜별 Massive 목록, 21:20 등록됨). 실보관본 드라이런 10-07: 14 사건·관문 모두 통과(BCAT.V·
       UWMC.V 이틀 부재 폐지, CTGG·CTHH 는 10-07 디렉터리에 돌아와 유지 — 하루 결손 보호가 실제로 작동). 남은 것: 릴리스 설치 → 리드가 상시
       토큰 작성(2026-10-08 ~ 2027-01-08, 50/20) + 21:55 등록.
+  - **[2026-10-18, 리드 결정 — Massive 수집 정지]** `fetch_us_identity`(21:20 `--lists-only` 포함)는 부르지 않는 정지 안내로
+    바뀌었다(종료 1 + 사유 한 줄). 저장된 `data/state/us_identity` 원본은 그대로 — `symbols us-history`·`us-daily` 는 주어진
+    파일만 읽는다. 그 뒤 날짜의 `us-daily` 는 Massive `delisted_utc` 근거 없이 판정한다 — 상시 실행(`--standing`, 증거 파일
+    없음)에서 러너 미장 유니버스 종목의 닫힘·개명은 관문 ⑤(공시 또는 Massive 날짜)에 걸려 `GATE_HOLD`(종료 6, 확인 대기).
   - SEC UA = 사용자 환경(trade.env 에 없음) — `archive_us_identity` 10-07 21:40 실행이 이 때문에 실패해 10-08 00:3x 에 다시 받음(17708e9e).
   - 다음 순서(리드 2026-10-06): DAT-30 US 종목 마스터 과거 이력(PIT — 과거 사건이 그 날짜로 해석되게) → DAT-31 KR·US 과거 상장주식수·시가총액.
 
