@@ -2565,7 +2565,8 @@ class ValuationSnapshot:
     가용성 증명이 아니다.
 
     **영수증 있는 밸류에이션 = 1단 것, 검사는 Rust 한 곳(리드 6e 2026-10-14)**: 밸류에이션 수치의
-    생산자는 1단 하나이고 Python 은 그것을 읽기만 한다(``stockcore.analysis_merged`` 의 겹친 문서).
+    생산자는 1단 하나이고 Python 은 그것을 만들지 않는다(심층 문서에 겹치는 것은 Rust ``read::merge_deep``,
+    점수 작업 ``stock-analysis scores`` 는 ``read::lay_over``).
     영수증의 해시·식별·네 지표·지표값, 시세(가격·bar 판본·통화), ``fundamentals_revision`` =
     ``valuation_inputs:<sha>``, BPS 분모(입력 [자본, 상장주식수(, 자기주식수)] 모양·주식 종류 열거·
     ``COMMON_LISTED_LESS_TREASURY``)는 Rust ``stock_analysis::read::document`` 가 문서를 낼 때
