@@ -1405,7 +1405,8 @@ fn record(
                     | stock_runtime::human::HumanHandoff::Cancel { expires_at_ns, .. }
                     | stock_runtime::human::HumanHandoff::Modify { expires_at_ns, .. }
                     | stock_runtime::human::HumanHandoff::StopRaise { expires_at_ns, .. }
-                    | stock_runtime::human::HumanHandoff::TpLine { expires_at_ns, .. },
+                    | stock_runtime::human::HumanHandoff::TpLine { expires_at_ns, .. }
+                    | stock_runtime::human::HumanHandoff::LotLines { expires_at_ns, .. },
             } => {
                 if now > expires_at_ns {
                     "HUMAN_ORDER_EXPIRED"

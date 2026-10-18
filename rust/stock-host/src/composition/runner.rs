@@ -8935,6 +8935,10 @@ impl Runner {
                 instrument_id,
                 stop_line,
                 tp_line,
+                legs,
+                stop_lines,
+                tp_lines,
+                invalidation,
                 playbook,
                 ..
             })) => {
@@ -8949,14 +8953,30 @@ impl Runner {
                         order.position_id
                     )));
                 }
+                // Owner ticket design 2026-10-19: the ticket's later legs ride on a replacement of
+                // an entry nothing of which filled (the lot it opened closes with its cancel), and
+                // its lines are fitted to the replacement's shares.
+                let refit = stock_runtime::human::refit_entry(
+                    left,
+                    limit,
+                    row.order.filled.raw() == 0,
+                    &legs,
+                    stop_line,
+                    &stop_lines,
+                    &tp_lines,
+                );
                 let entry = HumanHandoff::Entry {
                     command_id: original,
                     account: entry_account,
                     instrument_id,
                     quantity: left,
                     order: priced,
-                    stop_line,
+                    stop_line: refit.stop_line,
                     tp_line,
+                    legs: refit.legs,
+                    stop_lines: refit.stop_lines,
+                    tp_lines: refit.tp_lines,
+                    invalidation,
                     playbook,
                     confirm_high_value: *confirm_high_value,
                     // The correction's own expiry (audit #5 LOW-1): the original NEW_ENTRY's may
@@ -8966,12 +8986,15 @@ impl Runner {
                 self.place_entry(host, read, &entry, views, at, gathered, report)?
             }
             Ok(Some(HumanHandoff::Add { position, .. })) => {
+                // A correction replaces the order it names alone: an add's later legs went into
+                // the lot's books when it was placed.
                 let add = HumanHandoff::Add {
                     command_id: command_id.clone(),
                     account: account.clone(),
                     position,
                     quantity: left,
                     order: priced,
+                    legs: Vec::new(),
                     confirm_high_value: *confirm_high_value,
                     expires_at_ns: *expires_at_ns,
                 };

@@ -146,6 +146,10 @@ pub const DESK_ORDER_CONFIRM_REQUIRED: &str = "DESK_ORDER_CONFIRM_REQUIRED";
 /// one, or one whose type the door cannot read (lead T2.6 follow-up: a correction is a cancel and
 /// a new order of the same type, so it must never make a new `MARKET` order) — `check_limit`.
 pub const DESK_ORDER_MODIFY_NOT_LIMIT: &str = "DESK_ORDER_MODIFY_NOT_LIMIT";
+/// A ticket's legs or lines the door cannot hand on (owner ticket design 2026-10-19): too many or
+/// too few, sent beside the single-line form they replace, or a leg beside the order's own price,
+/// shares or sizing basis — `ticket_entries`.
+pub const DESK_TICKET_LINES_INVALID: &str = "DESK_TICKET_LINES_INVALID";
 /// How long one `stock-human` run may take before it is stopped.
 #[cfg(windows)]
 const DOOR_TIMEOUT: Duration = Duration::from_secs(30);
@@ -166,6 +170,7 @@ const LIVE_ENABLE: HumanCommandKind = HumanCommandKind::RiskIncreasing(RiskIncre
 const LIVE_DISABLE: HumanCommandKind = HumanCommandKind::RiskReducing(RiskReducing::LiveDisable);
 const STOP_RAISE: HumanCommandKind = HumanCommandKind::RiskReducing(RiskReducing::StopRaise);
 const TP_LINE: HumanCommandKind = HumanCommandKind::RiskReducing(RiskReducing::TpLine);
+const LOT_LINES: HumanCommandKind = HumanCommandKind::RiskReducing(RiskReducing::LotLines);
 const ORDER_CANCEL: HumanCommandKind =
     HumanCommandKind::RiskIncreasing(RiskIncreasing::OrderCancel);
 const ORDER_MODIFY: HumanCommandKind =
@@ -177,10 +182,10 @@ const EXIT: HumanCommandKind = HumanCommandKind::RiskReducing(RiskReducing::Exit
 
 /// The only kinds a POST may name: five brakes, the two manual releases, a
 /// live account's ON / OFF and a person's orders — a held lot's stop raise,
-/// the cancel / correction of their order, a new entry, an add, a reduction and
-/// an exit (IMP-60 §4 — the risk increases with every axis, the brakes with an
-/// actor).
-pub const OFFERED: [HumanCommandKind; 17] = [
+/// take-profit line and ticket lines, the cancel / correction of their order, a
+/// new entry, an add, a reduction and an exit (IMP-60 §4 — the risk increases
+/// with every axis, the brakes with an actor).
+pub const OFFERED: [HumanCommandKind; 18] = [
     KILL_ACTIVATE,
     PAUSE_NEW_RISK,
     REQUEST_RECONCILE,
@@ -198,6 +203,7 @@ pub const OFFERED: [HumanCommandKind; 17] = [
     REDUCE,
     EXIT,
     TP_LINE,
+    LOT_LINES,
 ];
 
 /// The two manual releases [`OFFERED`] holds.
@@ -224,9 +230,9 @@ const LIVE_SWITCHES: [HumanCommandKind; 2] = [LIVE_ENABLE, LIVE_DISABLE];
 /// the others name the lot or the order it holds — and judged on that account
 /// ([`Gate::order_block`]), never on its market's. Risk increases (the cancel,
 /// the correction, a new entry, an add) on [`release_block`]'s terms; brakes
-/// (the stop raise, the take-profit line, a reduction, an exit) held back only
-/// by control rows the runtime cannot read.
-const ON_ORDER_ACCOUNTS: [HumanCommandKind; 8] = [
+/// (the stop raise, the take-profit line, the ticket lines, a reduction, an
+/// exit) held back only by control rows the runtime cannot read.
+const ON_ORDER_ACCOUNTS: [HumanCommandKind; 9] = [
     STOP_RAISE,
     ORDER_CANCEL,
     ORDER_MODIFY,
@@ -235,6 +241,7 @@ const ON_ORDER_ACCOUNTS: [HumanCommandKind; 8] = [
     REDUCE,
     EXIT,
     TP_LINE,
+    LOT_LINES,
 ];
 
 // ── configuration ────────────────────────────────────────────────────────────
@@ -2007,13 +2014,14 @@ impl Asked {
     }
 }
 
-/// What a kind targets: a held lot (`ADD`, `REDUCE`, `EXIT`, `STOP_RAISE`), an order
+/// What a kind targets: a held lot (`ADD`, `REDUCE`, `EXIT`, `STOP_RAISE`, `TP_LINE`,
+/// `LOT_LINES`), an order
 /// (`ORDER_CANCEL`, `ORDER_MODIFY` — human-origin orders only, the runtime's
 /// rule), else the account itself (`SYSTEM`: the brakes, the releases,
 /// `NEW_ENTRY`, `LIVE_ENABLE` / `LIVE_DISABLE`).
 fn target_kind_of(kind: &str) -> EntityKind {
     match kind {
-        "ADD" | "REDUCE" | "EXIT" | "STOP_RAISE" | "TP_LINE" => EntityKind::Position,
+        "ADD" | "REDUCE" | "EXIT" | "STOP_RAISE" | "TP_LINE" | "LOT_LINES" => EntityKind::Position,
         "ORDER_CANCEL" | "ORDER_MODIFY" => EntityKind::Order,
         _ => EntityKind::System,
     }
@@ -2097,7 +2105,38 @@ struct OrderAsk {
     /// takes no such key).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     confirm_deviation: Option<bool>,
+    /// NEW_ENTRY · ADD: the ticket's legs (owner ticket design 2026-10-19), 1–5, the first being
+    /// the order itself — the form of `limit_price` + `qty` with later legs, never beside them
+    /// nor beside a basis the door sizes (`qty_basis`, `pct_bp`, `amount`): a leg's shares are
+    /// the person's. Prices strictly descending and above the highest stop line are the
+    /// runtime's to judge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    legs: Option<Vec<TicketLine>>,
+    /// NEW_ENTRY · LOT_LINES: the stop lines, 1–3 — on a new entry the form of `stop_line` for
+    /// several lines, never beside it; their shares are every leg's (a new entry) or the lot's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stop_lines: Option<Vec<TicketLine>>,
+    /// NEW_ENTRY · LOT_LINES: the take-profit lines, 0–3 (`[]` on a `LOT_LINES` removes every
+    /// one) — on a new entry the form of `tp_line` for several lines, never beside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tp_lines: Option<Vec<TicketLine>>,
+    /// NEW_ENTRY · LOT_LINES: the close-confirmed invalidation line, a decimal string; `NONE`
+    /// clears it (a `LOT_LINES` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    invalidation_line: Option<String>,
 }
+
+/// One leg or line of a person's ticket as the desk sends it: decimal strings, the price at the
+/// market's scale and whole shares.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TicketLine {
+    price: String,
+    qty: String,
+}
+
+/// The value of `invalidation_line` that clears the line (a `LOT_LINES`).
+const INVALIDATION_NONE: &str = "NONE";
 
 /// The playbooks a human entry may name (§9-3): the pullback and the breakout
 /// playbook, spelled as the runtime spells them. The door never picks one.
@@ -2126,6 +2165,10 @@ impl OrderAsk {
             ("pct_bp", self.pct_bp.is_some()),
             ("amount", self.amount.is_some()),
             ("confirm_deviation", self.confirm_deviation.is_some()),
+            ("legs", self.legs.is_some()),
+            ("stop_lines", self.stop_lines.is_some()),
+            ("tp_lines", self.tp_lines.is_some()),
+            ("invalidation_line", self.invalidation_line.is_some()),
         ]
         .into_iter()
         .filter_map(|(key, here)| here.then_some(key))
@@ -2155,6 +2198,10 @@ fn order_fields(kind: &str) -> &'static [&'static str] {
             "pct_bp",
             "amount",
             "confirm_deviation",
+            "legs",
+            "stop_lines",
+            "tp_lines",
+            "invalidation_line",
         ],
         "ADD" => &[
             "order_type",
@@ -2166,6 +2213,7 @@ fn order_fields(kind: &str) -> &'static [&'static str] {
             "pct_bp",
             "amount",
             "confirm_deviation",
+            "legs",
         ],
         "REDUCE" => &[
             "qty",
@@ -2196,6 +2244,8 @@ fn order_fields(kind: &str) -> &'static [&'static str] {
         "STOP_RAISE" => &["stop"],
         // Absent retires the line; nothing else is taken.
         "TP_LINE" => &["tp"],
+        // Owner ticket design 2026-10-19: the lot's sections, at least one.
+        "LOT_LINES" => &["stop_lines", "tp_lines", "invalidation_line"],
         _ => &[],
     }
 }
@@ -2219,6 +2269,10 @@ fn field_label(key: &str) -> &'static str {
         "pct_bp" => "비율",
         "amount" => "금액",
         "confirm_deviation" => "호가 거리 확인",
+        "legs" => "분할 매수",
+        "stop_lines" => "손절선들",
+        "tp_lines" => "익절선들",
+        "invalidation_line" => "무효화 선",
         _ => "주문 칸",
     }
 }
@@ -2302,7 +2356,7 @@ fn order_entries(
     ask: Option<&OrderAsk>,
 ) -> Result<(BTreeMap<String, PayloadValue>, Option<Basis>), Refused> {
     let fields = order_fields(kind);
-    let ask = ask.cloned().unwrap_or_default();
+    let mut ask = ask.cloned().unwrap_or_default();
     let present = ask.present();
     if fields.is_empty() {
         return if present.is_empty() {
@@ -2332,10 +2386,37 @@ fn order_entries(
             format!("{} — {why}", field_label(key)),
         )
     };
+    // Owner ticket design 2026-10-19: legs are the form of `limit_price` + `qty` with later
+    // legs — the first leg is the order itself, so every rule of the order reads it as before.
+    if let Some(legs) = ask.legs.clone() {
+        if let Some(beside) = ["qty", "limit_price", "qty_basis", "pct_bp", "amount"]
+            .into_iter()
+            .find(|key| present.contains(key))
+        {
+            return Err(unprocessable(
+                DESK_TICKET_LINES_INVALID,
+                format!(
+                    "분할 매수는 {} 칸과 함께 보내지 않음 — 첫 다리가 그 주문의 가격과 수량",
+                    field_label(beside)
+                ),
+            ));
+        }
+        let Some(first) = legs.first().filter(|_| legs.len() <= TICKET_LEGS_MAX) else {
+            return Err(unprocessable(
+                DESK_TICKET_LINES_INVALID,
+                format!("분할 매수는 1–{TICKET_LEGS_MAX}개"),
+            ));
+        };
+        ask.limit_price = Some(first.price.clone());
+        ask.qty = Some(first.qty.clone());
+    }
     // A person's order states its type (a `LIMIT`, T2.6) and its quantity or the basis the
-    // door sizes it on (below).
+    // door sizes it on (below); a new entry its stop — one line or the lines.
+    if kind == "NEW_ENTRY" && ask.stop_line.is_none() && ask.stop_lines.is_none() {
+        return Err(missing("stop_line"));
+    }
     let required: &[&str] = match kind {
-        "NEW_ENTRY" => &["instrument_id", "side", "order_type", "tif", "stop_line"],
+        "NEW_ENTRY" => &["instrument_id", "side", "order_type", "tif"],
         "ADD" => &["order_type", "tif"],
         "REDUCE" | "EXIT" => &["order_type"],
         "STOP_RAISE" => &["stop"],
@@ -2455,6 +2536,7 @@ fn order_entries(
             PayloadValue::Text(known.code().to_string()),
         );
     }
+    ticket_entries(kind, &ask, price_scale, &mut entries)?;
     match ask.confirm_high_value {
         Some(true) => {
             entries.insert("confirm_high_value".into(), PayloadValue::Count(1));
@@ -2492,6 +2574,109 @@ fn order_entries(
         return Err(missing("qty"));
     }
     Ok((entries, sized))
+}
+
+/// Most legs a ticket buys in (`stock_runtime::human::MAX_LEGS`).
+const TICKET_LEGS_MAX: usize = stock_runtime::human::MAX_LEGS;
+/// Most stop lines a lot keeps (`stock_runtime::human::MAX_STOP_LINES`).
+const TICKET_STOPS_MAX: usize = stock_runtime::human::MAX_STOP_LINES;
+/// Most take-profit lines a lot keeps (`stock_runtime::human::MAX_TP_LINES`).
+const TICKET_TPS_MAX: usize = stock_runtime::human::MAX_TP_LINES;
+
+/// A ticket's sections as the ledger's indexed keys (owner ticket design 2026-10-19,
+/// `stock_runtime::human`): `legs` — the count, and each later leg's `leg_<i>_price` ·
+/// `leg_<i>_qty` (the first is the order's `limit_price` · `qty`) —, `stop_lines` · `tp_lines` —
+/// the count and each line's `stop_<i>_*` · `tp_<i>_*` —, and `invalidation` (the price) or
+/// `invalidation_clear` (the count 1). Counts, single-line forms and decimals only: what the legs
+/// and lines mean against the order and the lot is the runtime's to judge.
+fn ticket_entries(
+    kind: &str,
+    ask: &OrderAsk,
+    price_scale: u8,
+    entries: &mut BTreeMap<String, PayloadValue>,
+) -> Result<(), Refused> {
+    let invalid = |why: String| unprocessable(DESK_TICKET_LINES_INVALID, why);
+    let lot = kind == "LOT_LINES";
+    if let Some(legs) = &ask.legs {
+        put_lines(entries, "legs", "leg", legs, 1, price_scale)?;
+    }
+    if let Some(stops) = &ask.stop_lines {
+        if ask.stop_line.is_some() {
+            return Err(invalid(
+                "손절선은 한 줄(stop_line) 또는 여러 줄(stop_lines) 중 하나로".to_owned(),
+            ));
+        }
+        if stops.is_empty() || stops.len() > TICKET_STOPS_MAX {
+            return Err(invalid(format!("손절선은 1–{TICKET_STOPS_MAX}줄")));
+        }
+        put_lines(entries, "stop_lines", "stop", stops, 0, price_scale)?;
+    }
+    if let Some(tps) = &ask.tp_lines {
+        if ask.tp_line.is_some() {
+            return Err(invalid(
+                "익절선은 한 줄(tp_line) 또는 여러 줄(tp_lines) 중 하나로".to_owned(),
+            ));
+        }
+        if tps.len() > TICKET_TPS_MAX {
+            return Err(invalid(format!("익절선은 {TICKET_TPS_MAX}줄까지")));
+        }
+        // A new entry's none is no section; a lot's `[]` removes every line.
+        if lot || !tps.is_empty() {
+            put_lines(entries, "tp_lines", "tp", tps, 0, price_scale)?;
+        }
+    }
+    if let Some(line) = &ask.invalidation_line {
+        let line = line.trim();
+        if line == INVALIDATION_NONE {
+            if !lot {
+                return Err(invalid(
+                    "새 진입의 무효화 선은 가격 — 없으면 이 칸을 보내지 않음".to_owned(),
+                ));
+            }
+            entries.insert("invalidation_clear".into(), PayloadValue::Count(1));
+        } else {
+            entries.insert(
+                "invalidation".into(),
+                PayloadValue::Amount(order_amount("invalidation_line", line, price_scale)?),
+            );
+        }
+    }
+    if lot && ask.stop_lines.is_none() && ask.tp_lines.is_none() && ask.invalidation_line.is_none()
+    {
+        return Err(unprocessable(
+            "DESK_ORDER_FIELD_MISSING",
+            "LOT_LINES 는 손절선들 · 익절선들 · 무효화 선 중 하나는 바꾼다",
+        ));
+    }
+    Ok(())
+}
+
+/// `lines` under `count_key` (their count) and `<prefix>_<i>_price` · `<prefix>_<i>_qty` (`i`
+/// from 1), the first `skip` of them counted but not written (a ticket's first leg is the order's
+/// own price and shares) — each a positive decimal at `price_scale` and whole shares.
+fn put_lines(
+    entries: &mut BTreeMap<String, PayloadValue>,
+    count_key: &'static str,
+    prefix: &str,
+    lines: &[TicketLine],
+    skip: usize,
+    price_scale: u8,
+) -> Result<(), Refused> {
+    let count = i64::try_from(lines.len())
+        .map_err(|_| unprocessable(DESK_TICKET_LINES_INVALID, "줄이 너무 많음"))?;
+    entries.insert(count_key.into(), PayloadValue::Count(count));
+    for (index, line) in lines.iter().enumerate().skip(skip) {
+        let n = index + 1;
+        entries.insert(
+            format!("{prefix}_{n}_price"),
+            PayloadValue::Amount(order_amount(count_key, line.price.trim(), price_scale)?),
+        );
+        entries.insert(
+            format!("{prefix}_{n}_qty"),
+            PayloadValue::Amount(order_amount(count_key, line.qty.trim(), QTY_SCALE)?),
+        );
+    }
+    Ok(())
 }
 
 /// The whole shares of a person's order asked on `basis` (T2.6), sized now on the account's
@@ -4170,6 +4355,161 @@ mod tests {
         );
         assert_eq!(
             refused("TP_LINE", "KR", json!({"tp": "0"})),
+            "DESK_ORDER_FIELD_INVALID"
+        );
+    }
+
+    /// Owner ticket design 2026-10-19: a ticket's legs and lines reach the ledger as the
+    /// runtime's indexed keys — the first leg as the order's own `limit_price` · `qty` (so the
+    /// door's distance and amount rules read it as before), each later leg and every line under
+    /// its index with its section's count — and the door refuses what no ticket can say.
+    #[test]
+    fn a_ticket_is_handed_on_as_indexed_legs_and_lines() {
+        let amount = |raw: i64, scale: u8| PayloadValue::Amount(Fixed::new(raw, scale).unwrap());
+        let entry = json!({"instrument_id": "KR:005930", "side": "BUY", "order_type": "LIMIT",
+            "tif": "DAY",
+            "legs": [{"price": "70000", "qty": "10"}, {"price": "69000", "qty": "10"},
+                     {"price": "68000", "qty": "20"}],
+            "stop_lines": [{"price": "67000", "qty": "15"}, {"price": "65000", "qty": "25"}],
+            "tp_lines": [{"price": "75000", "qty": "20"}],
+            "invalidation_line": "66000"});
+        let payload = order_payload("NEW_ENTRY", "KR", Some(&ask(entry.clone()))).unwrap();
+        for (key, value) in [
+            ("limit_price", amount(70_000, 0)),
+            ("qty", amount(10, 0)),
+            ("legs", PayloadValue::Count(3)),
+            ("leg_2_price", amount(69_000, 0)),
+            ("leg_2_qty", amount(10, 0)),
+            ("leg_3_price", amount(68_000, 0)),
+            ("leg_3_qty", amount(20, 0)),
+            ("stop_lines", PayloadValue::Count(2)),
+            ("stop_1_price", amount(67_000, 0)),
+            ("stop_1_qty", amount(15, 0)),
+            ("stop_2_price", amount(65_000, 0)),
+            ("stop_2_qty", amount(25, 0)),
+            ("tp_lines", PayloadValue::Count(1)),
+            ("tp_1_price", amount(75_000, 0)),
+            ("tp_1_qty", amount(20, 0)),
+            ("invalidation", amount(66_000, 0)),
+        ] {
+            assert_eq!(payload.get(key), Some(&value), "{key}");
+        }
+        assert_eq!(
+            payload.get("leg_1_price"),
+            None,
+            "the first leg is the order's own"
+        );
+        assert_eq!(payload.get("stop_line"), None);
+        // A US ticket at the market's four places.
+        let us = order_payload(
+            "LOT_LINES",
+            "US",
+            Some(&ask(
+                json!({"stop_lines": [{"price": "12.3456", "qty": "3"}],
+                "tp_lines": [], "invalidation_line": "NONE"}),
+            )),
+        )
+        .unwrap();
+        assert_eq!(us.get("stop_1_price"), Some(&amount(123_456, 4)));
+        assert_eq!(
+            us.get("tp_lines"),
+            Some(&PayloadValue::Count(0)),
+            "[] removes them"
+        );
+        assert_eq!(us.get("invalidation_clear"), Some(&PayloadValue::Count(1)));
+        // An add buys in legs too; a new entry's empty take-profit set is no section.
+        let add = order_payload(
+            "ADD",
+            "KR",
+            Some(&ask(json!({"order_type": "LIMIT", "tif": "DAY",
+                "legs": [{"price": "70000", "qty": "5"}, {"price": "69500", "qty": "5"}]}))),
+        )
+        .unwrap();
+        assert_eq!(add.get("leg_2_price"), Some(&amount(69_500, 0)));
+        let mut no_tp = entry.clone();
+        no_tp["tp_lines"] = json!([]);
+        assert_eq!(
+            order_payload("NEW_ENTRY", "KR", Some(&ask(no_tp)))
+                .unwrap()
+                .get("tp_lines"),
+            None
+        );
+        let with = |key: &str, value: Value| {
+            let mut fields = entry.clone();
+            fields[key] = value;
+            fields
+        };
+        for (why, fields, code) in [
+            (
+                "a leg beside the order's price",
+                with("limit_price", json!("70000")),
+                DESK_TICKET_LINES_INVALID,
+            ),
+            (
+                "a leg beside a sizing basis",
+                with("qty_basis", json!("AMOUNT")),
+                DESK_TICKET_LINES_INVALID,
+            ),
+            ("no leg", with("legs", json!([])), DESK_TICKET_LINES_INVALID),
+            (
+                "six legs",
+                with(
+                    "legs",
+                    json!([{"price": "70000", "qty": "1"}, {"price": "69000", "qty": "1"},
+                    {"price": "68000", "qty": "1"}, {"price": "67900", "qty": "1"},
+                    {"price": "67800", "qty": "1"}, {"price": "67700", "qty": "1"}]),
+                ),
+                DESK_TICKET_LINES_INVALID,
+            ),
+            (
+                "both stop forms",
+                with("stop_line", json!("66000")),
+                DESK_TICKET_LINES_INVALID,
+            ),
+            (
+                "both take-profit forms",
+                with("tp_line", json!("80000")),
+                DESK_TICKET_LINES_INVALID,
+            ),
+            (
+                "a cleared line on an entry",
+                with("invalidation_line", json!("NONE")),
+                DESK_TICKET_LINES_INVALID,
+            ),
+            (
+                "a fractional leg",
+                with("legs", json!([{"price": "70000", "qty": "0.5"}])),
+                "DESK_ORDER_FIELD_INVALID",
+            ),
+            (
+                "an unknown line key",
+                with(
+                    "stop_lines",
+                    json!([{"price": "67000", "qty": "40", "kind": "X"}]),
+                ),
+                "INVALID_BODY",
+            ),
+        ] {
+            let code_seen = match serde_json::from_value::<OrderAsk>(fields.clone()) {
+                Ok(ask) => order_payload("NEW_ENTRY", "KR", Some(&ask))
+                    .err()
+                    .map(|refused| refused.1)
+                    .unwrap_or("ACCEPTED"),
+                Err(_) => "INVALID_BODY",
+            };
+            assert_eq!(code_seen, code, "{why}");
+        }
+        assert_eq!(
+            refused("NEW_ENTRY", "KR", {
+                let mut fields = entry.clone();
+                fields.as_object_mut().unwrap().remove("stop_lines");
+                fields
+            }),
+            "DESK_ORDER_FIELD_MISSING",
+            "a new entry states its stop"
+        );
+        assert_eq!(
+            refused("LOT_LINES", "KR", json!({"stop": "70000"})),
             "DESK_ORDER_FIELD_INVALID"
         );
     }

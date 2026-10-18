@@ -719,6 +719,7 @@ fn command_codes_are_stable() {
             "LIVE_DISABLE",
             "STOP_RAISE",
             "TP_LINE",
+            "LOT_LINES",
             "NOTE",
             "ACKNOWLEDGE",
         ]
@@ -1022,7 +1023,7 @@ fn evidence_inside_the_causal_window_dispatches() {
 
 /// The commands IN-0037's fail-safe clause covers: *"보호/축소 명령은 stale
 /// 상황에서도 가능한 범위에서 fail-safe 처리하되 결과를 명확히 기록한다"*.
-const PROTECTION: [RiskReducing; 11] = [
+const PROTECTION: [RiskReducing; 12] = [
     RiskReducing::Reduce,
     RiskReducing::Exit,
     RiskReducing::KillActivate,
@@ -1034,6 +1035,7 @@ const PROTECTION: [RiskReducing; 11] = [
     RiskReducing::LiveDisable,
     RiskReducing::StopRaise,
     RiskReducing::TpLine,
+    RiskReducing::LotLines,
 ];
 
 /// The commands that add exposure or remove a brake — no waiver.

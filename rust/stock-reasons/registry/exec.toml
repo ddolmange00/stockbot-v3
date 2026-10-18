@@ -2057,3 +2057,87 @@ severity = "info"
 measure = []
 args = { detail = "text?" }
 name_exempt = "사람 익절선의 원인 철자(de ad3a37ca5) — 원인은 `코드: 설명`, 형제 LOT_UNKNOWN · TP_NONE"
+
+# 사람의 주문표(정민님 2026-10-19 확정 설계 · 리드 10-19) — 분할 매수 다리, 손절선 여러 줄, 익절선 여러 줄,
+# 종가 확인 무효화 선. 명령 평가(stock-runtime human)와 러너의 선 바꾸기(composition::manage)가 `코드: 설명` 으로 쓴다.
+
+[[reason]]
+code = "EXEC_LEGS_NOT_DESCENDING"
+ko = "분할 매수 다리의 가격이 앞 다리보다 아래가 아님 — 주문을 받지 않음"
+detail = "첫 다리가 그 주문이고, 뒤 다리는 하나씩 앞 다리보다 낮은 가격이어야 한다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+
+[[reason]]
+code = "EXEC_PLAYBOOK_ONE_STOP_LINE"
+ko = "플레이북 로트의 손절선은 한 줄 — 여러 줄 손절을 받지 않음"
+detail = "플레이북을 고른 로트는 존 기계가 손절을 올리고 절반 보호선을 쓴다. 손절선을 여러 줄로 나누려면 플레이북 없이 사람이 관리한다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+
+[[reason]]
+code = "EXEC_LINE_QTY_MISMATCH"
+ko = "손절선들의 수량 합이 로트 수량과 다름 — 받지 않음"
+detail = "새 진입은 모든 다리의 수량 합, 보유 로트는 보유분과 아직 나갈 매수 다리를 더한 수량이 손절선들의 수량 합이어야 한다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+
+[[reason]]
+code = "EXEC_TP_QTY_OVER"
+ko = "익절선들의 수량 합이 로트 수량보다 많음 — 받지 않음"
+detail = "익절선들의 수량 합은 로트 수량 이하여야 한다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+
+[[reason]]
+code = "EXEC_INVALIDATION_OUT_OF_RANGE"
+ko = "무효화 선이 첫 다리 아래 · 가장 낮은 손절선 위가 아님 — 받지 않음"
+detail = "종가로 확인하는 무효화 선은 진입가보다 낮고 가장 낮은 손절선보다 높아야 판단할 것이 남는다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+
+[[reason]]
+code = "EXEC_STOP_LINE_LOWERED"
+ko = "새 손절선들이 어떤 주식의 손절을 낮춤 — 손절은 올리기만 됨"
+detail = "가격 높은 줄부터 수량을 쌓았을 때 모든 주식의 손절가가 지금과 같거나 높아야 한다. 높은 줄의 수량을 낮은 줄로 옮기는 것도 낮춤이다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+
+[[reason]]
+code = "EXEC_LINE_OFF_TICK"
+ko = "선의 가격이 호가 단위에 맞지 않음 — 받지 않음"
+detail = "익절선은 지정가 매도로 걸리므로 그 시장의 호가 단위 위에 있어야 한다"
+kind = "refuse"
+severity = "notice"
+measure = []
+args = { detail = "text?" }
+
+[[reason]]
+code = "EXEC_LINES_UNCHANGED"
+ko = "새 선들이 지금 선들과 같음 — 바꾸지 않음"
+detail = "바뀐 것이 없다"
+kind = "refuse"
+severity = "info"
+measure = []
+args = { detail = "text?" }
+
+[[reason]]
+code = "EXEC_LINES_SET"
+ko = "사람의 주문표 선을 바꿈 — 손절선 · 익절선 · 무효화 선"
+detail = "원인 칸은 바꾼 묶음의 전과 뒤 — 올린 손절선 이하의 아직 안 산 매수 다리는 거둔다"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+args = { detail = "text?" }

@@ -151,6 +151,142 @@ pub struct HumanOrder {
     pub tif: HumanTif,
 }
 
+/// One leg or line of a person's ticket (owner ticket design 2026-10-19): a `NEW_ENTRY`'s or an
+/// `ADD`'s leg — a `LIMIT` `BUY` of `qty` at `price` — or a lot's stop or take-profit line —
+/// `qty` of its shares at `price`. The price at the market's price scale, the shares whole.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HumanLine {
+    /// The leg's limit, or the line's price.
+    pub price: Fixed,
+    /// Whole shares.
+    pub qty: Fixed,
+}
+
+/// Most legs a `NEW_ENTRY` or an `ADD` buys in, its first leg — the order itself — included.
+pub const MAX_LEGS: usize = 5;
+/// Most stop lines a lot keeps.
+pub const MAX_STOP_LINES: usize = 3;
+/// Most take-profit lines a lot keeps.
+pub const MAX_TP_LINES: usize = 3;
+
+/// What a `LOT_LINES` does to the lot's close-confirmed invalidation line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InvalidationEdit {
+    /// Set it, or move it, to this price.
+    #[serde(rename = "SET")]
+    Set(Fixed),
+    /// Clear it: no close is judged against a line of the person's any more.
+    #[serde(rename = "CLEAR")]
+    Clear,
+}
+
+/// A ticket's stop lines as every reader takes them: the lines its command stated, or — the
+/// single-line form (`stop_line`) — that one line for every one of `total` shares.
+pub fn stop_lines_or_one(lines: &[HumanLine], single: Fixed, total: Fixed) -> Vec<HumanLine> {
+    if lines.is_empty() {
+        vec![HumanLine {
+            price: single,
+            qty: total,
+        }]
+    } else {
+        lines.to_vec()
+    }
+}
+
+/// A ticket's take-profit lines as every reader takes them: the lines its command stated, or —
+/// the single-line form (`tp_line`) — that one line for every one of `total` shares, or none.
+pub fn tp_lines_or_one(lines: &[HumanLine], single: Option<Fixed>, total: Fixed) -> Vec<HumanLine> {
+    match (lines.is_empty(), single) {
+        (false, _) => lines.to_vec(),
+        (true, Some(price)) => vec![HumanLine { price, qty: total }],
+        (true, None) => Vec::new(),
+    }
+}
+
+/// What a correction of a ticket's first leg keeps of the ticket ([`refit_entry`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefitTicket {
+    /// The later legs kept.
+    pub legs: Vec<HumanLine>,
+    /// The lowest stop line: the lot's stop.
+    pub stop_line: Fixed,
+    /// The stop lines fitted to the replacement's shares (empty = the single-line form).
+    pub stop_lines: Vec<HumanLine>,
+    /// The take-profit lines fitted to at most those shares.
+    pub tp_lines: Vec<HumanLine>,
+}
+
+/// A ticket after an `ORDER_MODIFY` of its first leg (owner ticket design 2026-10-19): the
+/// replacement buys `quantity` at `limit`. The later legs stay only when `keep_legs` — nothing of
+/// the original filled: a partly filled entry's remainder is a lot beside the original, which
+/// keeps its legs — and then only those strictly below the new limit. The stop lines are fitted
+/// to the replacement's shares, the difference on the lowest line (a line left with none is
+/// dropped — every share's stop stays where it was or rises); the take-profit lines keep their
+/// prices with at most those shares, the farthest giving way first.
+pub fn refit_entry(
+    quantity: Fixed,
+    limit: Option<Fixed>,
+    keep_legs: bool,
+    legs: &[HumanLine],
+    stop_line: Fixed,
+    stop_lines: &[HumanLine],
+    tp_lines: &[HumanLine],
+) -> RefitTicket {
+    let legs: Vec<HumanLine> = if keep_legs {
+        legs.iter()
+            .copied()
+            .filter(|leg| limit.is_some_and(|limit| leg.price.raw() < limit.raw()))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let total = legs
+        .iter()
+        .fold(quantity.raw(), |sum, leg| sum.saturating_add(leg.qty.raw()));
+    let stop_lines = fit_from_last(stop_lines, total, true);
+    let tp_lines = fit_from_last(tp_lines, total, false);
+    RefitTicket {
+        stop_line: stop_lines.last().map_or(stop_line, |line| line.price),
+        legs,
+        stop_lines,
+        tp_lines,
+    }
+}
+
+/// `lines` with their shares brought to `total` (`exact`) or to at most it, the last line taking
+/// the difference first: growing it, or cutting it — and the one before it once it has none.
+fn fit_from_last(lines: &[HumanLine], total: i64, exact: bool) -> Vec<HumanLine> {
+    let mut lines = lines.to_vec();
+    let sum = lines
+        .iter()
+        .fold(0_i64, |sum, line| sum.saturating_add(line.qty.raw()));
+    if sum < total {
+        if exact && let Some(last) = lines.last_mut() {
+            let grown = last.qty.raw().saturating_add(total - sum);
+            if let Ok(qty) = Fixed::new(grown, last.qty.scale()) {
+                last.qty = qty;
+            }
+        }
+        return lines;
+    }
+    let mut cut = sum - total;
+    while cut > 0 {
+        let Some(last) = lines.last_mut() else {
+            break;
+        };
+        if last.qty.raw() > cut {
+            if let Ok(qty) = Fixed::new(last.qty.raw() - cut, last.qty.scale()) {
+                last.qty = qty;
+            }
+            break;
+        }
+        cut -= last.qty.raw();
+        lines.pop();
+    }
+    lines
+}
+
 /// The playbook a human entry's lot is managed by (`NEW_ENTRY` payload `playbook`, lead 6e
 /// 10-14): that playbook's zone machine on the scan's zones of the instrument. Absent = no
 /// playbook — the non-playbook management of the converted lots, no zone machine. The system
@@ -277,16 +413,33 @@ pub enum HumanHandoff {
         account: AccountId,
         /// The runner's instrument id.
         instrument_id: String,
-        /// Shares to buy (whole).
+        /// Shares to buy (whole): the first leg's.
         quantity: Fixed,
-        /// How it is priced.
+        /// How it is priced: the first leg's.
         order: HumanOrder,
-        /// The lot's initial stop (`H = X`), below the entry.
+        /// The lot's initial stop (`H = X`), below the entry: the lowest of its stop lines.
         stop_line: Fixed,
-        /// The person's take-profit: a resting `LIMIT` sell of the lot once filled
+        /// The person's take-profit, the single-line form: a sell of the lot at it once filled
         /// (`HUMAN_TP`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tp_line: Option<Fixed>,
+        /// The legs after the first (owner ticket design 2026-10-19): each a `LIMIT` `BUY` of
+        /// its shares at its price, strictly below the leg before it and above every stop line —
+        /// the lot's planned rungs. Empty = the order alone.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        legs: Vec<HumanLine>,
+        /// The stop lines, highest first, their shares summing to every leg's
+        /// ([`stop_lines_or_one`]: empty = the one line `stop_line` for every share).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stop_lines: Vec<HumanLine>,
+        /// The take-profit lines, lowest first, their shares at most every leg's
+        /// ([`tp_lines_or_one`]: empty = `tp_line` for every share, or none).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tp_lines: Vec<HumanLine>,
+        /// The close-confirmed invalidation line — below the first leg, above the lowest stop
+        /// line; absent = none (the stop lines alone).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invalidation: Option<Fixed>,
         /// The playbook the lot is managed by; absent = none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         playbook: Option<HumanPlaybook>,
@@ -304,10 +457,16 @@ pub enum HumanHandoff {
         account: AccountId,
         /// Lot snapshot the add was validated against.
         position: PositionControl,
-        /// Shares to buy (the lot's scale).
+        /// Shares to buy (the lot's scale): the first leg's.
         quantity: Fixed,
-        /// How it is priced.
+        /// How it is priced: the first leg's.
         order: HumanOrder,
+        /// The legs after the first (owner ticket design 2026-10-19), as an entry's: each
+        /// strictly below the leg before it — and above every stop line of the lot, the
+        /// runner's to judge. Their shares join the lot's lowest stop line. Empty = the order
+        /// alone.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        legs: Vec<HumanLine>,
         /// The popup's second amount confirmation.
         #[serde(default, skip_serializing_if = "is_false")]
         confirm_high_value: bool,
@@ -377,6 +536,29 @@ pub enum HumanHandoff {
         /// Command expiry (ns): not applied by then, never applied.
         expires_at_ns: i64,
     },
+    /// Replace a held lot's ticket lines in one batch (`LOT_LINES`, owner ticket design
+    /// 2026-10-19): a section absent is unchanged; the runner takes all of it or none —
+    /// every share's stop only rises, the stop lines' shares are the lot's, the take-profit
+    /// lines' at most that.
+    LotLines {
+        /// Command that asked for it.
+        command_id: CommandId,
+        /// Account of the lot.
+        account: AccountId,
+        /// The lot as it was read when the command was evaluated.
+        position: PositionControl,
+        /// The new stop lines, highest first; absent = unchanged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stop_lines: Option<Vec<HumanLine>>,
+        /// The new take-profit lines, lowest first (empty = none); absent = unchanged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tp_lines: Option<Vec<HumanLine>>,
+        /// The invalidation line set or cleared; absent = unchanged.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invalidation: Option<InvalidationEdit>,
+        /// Command expiry (ns): not applied by then, never applied.
+        expires_at_ns: i64,
+    },
 }
 impl HumanHandoff {
     /// Command that produced this handoff.
@@ -389,7 +571,8 @@ impl HumanHandoff {
             | Self::Cancel { command_id, .. }
             | Self::Modify { command_id, .. }
             | Self::StopRaise { command_id, .. }
-            | Self::TpLine { command_id, .. } => command_id,
+            | Self::TpLine { command_id, .. }
+            | Self::LotLines { command_id, .. } => command_id,
         }
     }
     /// Account the handoff applies to.
@@ -402,7 +585,8 @@ impl HumanHandoff {
             | Self::Cancel { account, .. }
             | Self::Modify { account, .. }
             | Self::StopRaise { account, .. }
-            | Self::TpLine { account, .. } => account,
+            | Self::TpLine { account, .. }
+            | Self::LotLines { account, .. } => account,
         }
     }
 }
@@ -674,6 +858,12 @@ fn effect(
         HumanCommandKind::RiskReducing(RiskReducing::TpLine) => {
             return tp_line(request, held(request, position)?);
         }
+        // Owner ticket design 2026-10-19: a held lot's lines in one batch, waived a moved
+        // revision as every reduction is; raise-only and the shares are the runner's to judge
+        // against the lot as it is.
+        HumanCommandKind::RiskReducing(RiskReducing::LotLines) => {
+            return lot_lines(request, held(request, position)?);
+        }
         HumanCommandKind::RiskReducing(kind) => kind,
         // The two manual brake releases `STRATEGY.md` §8 asks for. They reach
         // this point only with all five `IMP-60` §4 axes bound to this command
@@ -748,6 +938,7 @@ fn effect(
         RiskReducing::LiveDisable => return Err("live disable reached the account arm"),
         RiskReducing::StopRaise => return Err("stop raise reached the account arm"),
         RiskReducing::TpLine => return Err("take-profit line reached the account arm"),
+        RiskReducing::LotLines => return Err("lot lines reached the account arm"),
     };
     if let Some(effect) = account_scoped {
         account_target(request)?;
@@ -931,21 +1122,26 @@ fn new_entry(request: &HumanRequest) -> Result<HumanEffect, &'static str> {
     {
         return Err("a new entry targets its account (SYSTEM)");
     }
-    only_keys(
-        request,
-        &[
-            "instrument_id",
-            "side",
-            "order_type",
-            "qty",
-            "limit_price",
-            "tif",
-            "stop_line",
-            "tp_line",
-            "confirm_high_value",
-            "playbook",
-        ],
-    )?;
+    let mut keys = vec![
+        "instrument_id",
+        "side",
+        "order_type",
+        "qty",
+        "limit_price",
+        "tif",
+        "stop_line",
+        "tp_line",
+        "confirm_high_value",
+        "playbook",
+        "legs",
+        "stop_lines",
+        "tp_lines",
+        "invalidation",
+    ];
+    keys.extend(LEG_KEYS);
+    keys.extend(STOP_KEYS);
+    keys.extend(TP_KEYS);
+    only_keys(request, &keys)?;
     let instrument_id = text(request, "instrument_id")?
         .filter(|id| !id.is_empty() && id.len() <= 32)
         .ok_or("a new entry names its instrument")?;
@@ -956,15 +1152,52 @@ fn new_entry(request: &HumanRequest) -> Result<HumanEffect, &'static str> {
     let quantity = amount(request, "qty")?
         .filter(|qty| qty.scale() == 0)
         .ok_or("a new entry's quantity is whole shares")?;
-    let stop_line = amount(request, "stop_line")?.ok_or("a new entry states its stop line")?;
+    let legs = later_legs(request, order, 0)?;
+    let total = ticket_total(quantity, &legs)?;
+    // The stop: one line for every share (`stop_line`), or the lines (`stop_lines`) — never both.
+    let (stop_line, stop_lines) = match (
+        amount(request, "stop_line")?,
+        section(request, "stop_lines", &STOP_KEYS, 1, MAX_STOP_LINES, 0)?,
+    ) {
+        (Some(_), Some(_)) => {
+            return Err("a new entry states its stop as one line or as lines, not both");
+        }
+        (Some(line), None) => (line, Vec::new()),
+        (None, Some(lines)) => {
+            let lines = stop_set(lines)?;
+            let lowest = lines
+                .last()
+                .map(|line| line.price)
+                .ok_or("a new entry states its stop line")?;
+            (lowest, lines)
+        }
+        (None, None) => return Err("a new entry states its stop line"),
+    };
     let tp_line = amount(request, "tp_line")?;
+    let tp_lines = match section(request, "tp_lines", &TP_KEYS, 1, MAX_TP_LINES, 0)? {
+        Some(_) if tp_line.is_some() => {
+            return Err("a new entry states its take-profit as one line or as lines, not both");
+        }
+        Some(lines) => tp_set(lines)?,
+        None => Vec::new(),
+    };
     lines(order, stop_line, tp_line)?;
+    let invalidation = amount(request, "invalidation")?;
     let playbook = match text(request, "playbook")? {
         None => None,
         Some(code) => {
             Some(HumanPlaybook::from_code(code).ok_or("playbook must be PB_PULL or PB_BRK")?)
         }
     };
+    ticket(
+        order,
+        &legs,
+        total,
+        &stop_lines_or_one(&stop_lines, stop_line, total),
+        &tp_lines_or_one(&tp_lines, tp_line, total),
+        invalidation,
+        playbook.is_some(),
+    )?;
     Ok(HumanEffect::Handoff(HumanHandoff::Entry {
         command_id: command.command_id().clone(),
         account: request.account.clone(),
@@ -973,8 +1206,329 @@ fn new_entry(request: &HumanRequest) -> Result<HumanEffect, &'static str> {
         order,
         stop_line,
         tp_line,
+        legs,
+        stop_lines,
+        tp_lines,
+        invalidation,
         playbook,
         confirm_high_value: confirmed(request)?,
+        expires_at_ns: command.expires_at_ns(),
+    }))
+}
+
+// ── a person's ticket (owner ticket design 2026-10-19) ───────────────────────
+
+/// Ledger keys of a ticket's later legs, price then shares, legs 2 to [`MAX_LEGS`] — the first
+/// leg is the order's own `limit_price` and `qty`.
+const LEG_KEYS: [&str; 8] = [
+    "leg_2_price",
+    "leg_2_qty",
+    "leg_3_price",
+    "leg_3_qty",
+    "leg_4_price",
+    "leg_4_qty",
+    "leg_5_price",
+    "leg_5_qty",
+];
+
+/// Ledger keys of a ticket's stop lines, price then shares, lines 1 to [`MAX_STOP_LINES`].
+const STOP_KEYS: [&str; 6] = [
+    "stop_1_price",
+    "stop_1_qty",
+    "stop_2_price",
+    "stop_2_qty",
+    "stop_3_price",
+    "stop_3_qty",
+];
+
+/// Ledger keys of a ticket's take-profit lines, price then shares, lines 1 to [`MAX_TP_LINES`].
+const TP_KEYS: [&str; 6] = [
+    "tp_1_price",
+    "tp_1_qty",
+    "tp_2_price",
+    "tp_2_qty",
+    "tp_3_price",
+    "tp_3_qty",
+];
+
+/// The payload's count under `key`; `None` when absent.
+fn count(request: &HumanRequest, key: &str) -> Result<Option<i64>, &'static str> {
+    match request.command.payload().get(key) {
+        None => Ok(None),
+        Some(PayloadValue::Count(count)) => Ok(Some(*count)),
+        Some(_) => Err("a ticket's count is a count"),
+    }
+}
+
+/// The first `count` lines `keys` names (price and shares, pair by pair) — each a positive price
+/// and whole shares at `qty_scale` — and no later one.
+fn indexed(
+    request: &HumanRequest,
+    keys: &[&'static str],
+    count: usize,
+    qty_scale: u8,
+) -> Result<Vec<HumanLine>, &'static str> {
+    let mut lines = Vec::with_capacity(count);
+    for (index, pair) in keys.chunks_exact(2).enumerate() {
+        let &[price_key, qty_key] = pair else {
+            return Err("a ticket's keys come in pairs");
+        };
+        let price = amount(request, price_key)?;
+        let qty = amount(request, qty_key)?;
+        match (index < count, price, qty) {
+            (true, Some(price), Some(qty)) if qty.scale() == qty_scale => {
+                lines.push(HumanLine { price, qty });
+            }
+            (true, _, _) => {
+                return Err("each line of a ticket states its price and its whole shares");
+            }
+            (false, None, None) => {}
+            (false, _, _) => return Err("a ticket names a line past its count"),
+        }
+    }
+    if lines.len() == count {
+        Ok(lines)
+    } else {
+        Err("a ticket counts more lines than it may name")
+    }
+}
+
+/// The lines of a ticket's section (`stop_lines`, `tp_lines`): its count in `least..=most` and
+/// its lines ([`indexed`]); `None` when the count is absent — and then no line of it either.
+fn section(
+    request: &HumanRequest,
+    count_key: &str,
+    keys: &[&'static str],
+    least: usize,
+    most: usize,
+    qty_scale: u8,
+) -> Result<Option<Vec<HumanLine>>, &'static str> {
+    match count(request, count_key)? {
+        None => {
+            indexed(request, keys, 0, qty_scale)?;
+            Ok(None)
+        }
+        Some(count) => {
+            let count = usize::try_from(count)
+                .ok()
+                .filter(|count| (least..=most).contains(count))
+                .ok_or("a ticket's line count is outside what it may hold")?;
+            indexed(request, keys, count, qty_scale).map(Some)
+        }
+    }
+}
+
+/// A `NEW_ENTRY`'s or an `ADD`'s legs after its first: `legs` counts every leg, the first being
+/// the order itself (absent = one, at most [`MAX_LEGS`]); each later leg buys its whole shares at
+/// `qty_scale`, at the order's price scale, strictly below the leg before it.
+fn later_legs(
+    request: &HumanRequest,
+    order: HumanOrder,
+    qty_scale: u8,
+) -> Result<Vec<HumanLine>, &'static str> {
+    let legs = match count(request, "legs")? {
+        None => 1,
+        Some(count) => usize::try_from(count)
+            .ok()
+            .filter(|count| (1..=MAX_LEGS).contains(count))
+            .ok_or("a ticket buys in one to five legs")?,
+    };
+    let later = indexed(request, &LEG_KEYS, legs.saturating_sub(1), qty_scale)?;
+    if later.is_empty() {
+        return Ok(later);
+    }
+    let limit = order
+        .limit_price
+        .ok_or("a ticket's legs are LIMIT orders")?;
+    let mut above = limit;
+    for leg in &later {
+        if leg.price.scale() != limit.scale() {
+            return Err("a ticket's legs are at the order's price scale");
+        }
+        if leg.price.raw() >= above.raw() {
+            return Err("EXEC_LEGS_NOT_DESCENDING: each leg is strictly below the leg before it");
+        }
+        above = leg.price;
+    }
+    Ok(later)
+}
+
+/// Every share a ticket buys: the first leg's and the later legs'.
+fn ticket_total(first: Fixed, later: &[HumanLine]) -> Result<Fixed, &'static str> {
+    let mut raw = first.raw();
+    for leg in later {
+        if leg.qty.scale() != first.scale() {
+            return Err("a ticket's legs are in whole shares at one scale");
+        }
+        raw = raw
+            .checked_add(leg.qty.raw())
+            .ok_or("a ticket's shares overflow")?;
+    }
+    Fixed::new(raw, first.scale()).map_err(|_| "a ticket's shares overflow")
+}
+
+/// A ticket's stop lines: one to [`MAX_STOP_LINES`], at one price scale, each at its own price —
+/// highest first (line 1 is the nearest to the price).
+fn stop_set(mut lines: Vec<HumanLine>) -> Result<Vec<HumanLine>, &'static str> {
+    if lines.is_empty() || lines.len() > MAX_STOP_LINES {
+        return Err("a lot keeps one to three stop lines");
+    }
+    lines.sort_by(|a, b| b.price.raw().cmp(&a.price.raw()));
+    distinct(
+        &lines,
+        "each stop line is at its own price, at one price scale",
+    )?;
+    Ok(lines)
+}
+
+/// A ticket's take-profit lines: at most [`MAX_TP_LINES`], at one price scale, each at its own
+/// price — lowest first (line 1 is the nearest to the price).
+fn tp_set(mut lines: Vec<HumanLine>) -> Result<Vec<HumanLine>, &'static str> {
+    if lines.len() > MAX_TP_LINES {
+        return Err("a lot keeps at most three take-profit lines");
+    }
+    lines.sort_by(|a, b| a.price.raw().cmp(&b.price.raw()));
+    distinct(
+        &lines,
+        "each take-profit line is at its own price, at one price scale",
+    )?;
+    Ok(lines)
+}
+
+/// `lines` (sorted) are at one price scale and no two at one price.
+fn distinct(lines: &[HumanLine], why: &'static str) -> Result<(), &'static str> {
+    let scale = lines.first().map(|line| line.price.scale());
+    if lines.iter().any(|line| Some(line.price.scale()) != scale)
+        || lines
+            .windows(2)
+            .any(|pair| matches!(pair, [a, b] if a.price.raw() == b.price.raw()))
+    {
+        return Err(why);
+    }
+    Ok(())
+}
+
+/// Σ shares of `lines`; `None` past `i64`.
+fn shares(lines: &[HumanLine]) -> Option<i64> {
+    lines
+        .iter()
+        .try_fold(0_i64, |sum, line| sum.checked_add(line.qty.raw()))
+}
+
+/// A new entry's ticket as a whole (owner ticket design 2026-10-19, lead 10-19): the stop lines'
+/// shares are every leg's (`total`), every leg above the highest stop line (`AGENTS.md` §2's line
+/// — `BELOW_INVALIDATION`), the take-profit lines above the first leg with at most every leg's
+/// shares, the invalidation line below the first leg and above the lowest stop line, every price
+/// at the first leg's scale; a playbook lot keeps one stop line — its zone machine raises it.
+fn ticket(
+    order: HumanOrder,
+    legs: &[HumanLine],
+    total: Fixed,
+    stops: &[HumanLine],
+    tps: &[HumanLine],
+    invalidation: Option<Fixed>,
+    playbook: bool,
+) -> Result<(), &'static str> {
+    let limit = order
+        .limit_price
+        .ok_or("a person's entry is a LIMIT order")?;
+    let scale = limit.scale();
+    if stops
+        .iter()
+        .chain(tps)
+        .any(|line| line.price.scale() != scale || line.qty.scale() != total.scale())
+        || invalidation.is_some_and(|line| line.scale() != scale)
+    {
+        return Err("a ticket's lines are at the first leg's price scale, in its whole shares");
+    }
+    if playbook && stops.len() > 1 {
+        return Err(
+            "EXEC_PLAYBOOK_ONE_STOP_LINE: a playbook lot keeps one stop line — its zone machine \
+             raises it",
+        );
+    }
+    if shares(stops) != Some(total.raw()) {
+        return Err("EXEC_LINE_QTY_MISMATCH: the stop lines' shares are every leg's shares");
+    }
+    let highest = stops.first().map(|line| line.price.raw());
+    let lowest_leg = legs.last().map_or(limit.raw(), |leg| leg.price.raw());
+    if highest.is_some_and(|highest| lowest_leg <= highest) {
+        return Err("BELOW_INVALIDATION: every leg is above the highest stop line");
+    }
+    if tps.iter().any(|line| line.price.raw() <= limit.raw()) {
+        return Err("a take-profit line is above the first leg");
+    }
+    if shares(tps).is_none_or(|sum| sum > total.raw()) {
+        return Err("EXEC_TP_QTY_OVER: the take-profit lines' shares are at most every leg's");
+    }
+    let lowest_stop = stops.last().map(|line| line.price.raw());
+    if let Some(line) = invalidation
+        && (line.raw() >= limit.raw() || lowest_stop.is_none_or(|stop| line.raw() <= stop))
+    {
+        return Err(
+            "EXEC_INVALIDATION_OUT_OF_RANGE: the invalidation line is below the first leg and \
+             above the lowest stop line",
+        );
+    }
+    Ok(())
+}
+
+/// `LOT_LINES` (owner ticket design 2026-10-19): a held lot's stop lines (`stop_lines`, one to
+/// three), take-profit lines (`tp_lines`, none to three) and invalidation line (`invalidation` set,
+/// `invalidation_clear` the count 1) — at least one section, nothing else. Each section's own
+/// shape is judged here; what it does to the lot — every share's stop only rising, the shares the
+/// lot's, the lines on its grid — is the runner's to judge against the lot as it is.
+fn lot_lines(
+    request: &HumanRequest,
+    position: &PositionControl,
+) -> Result<HumanEffect, &'static str> {
+    let mut keys = vec![
+        "stop_lines",
+        "tp_lines",
+        "invalidation",
+        "invalidation_clear",
+    ];
+    keys.extend(STOP_KEYS);
+    keys.extend(TP_KEYS);
+    only_keys(request, &keys)?;
+    let qty_scale = position.quantity.scale();
+    let stop_lines = section(
+        request,
+        "stop_lines",
+        &STOP_KEYS,
+        1,
+        MAX_STOP_LINES,
+        qty_scale,
+    )?
+    .map(stop_set)
+    .transpose()?;
+    let tp_lines = section(request, "tp_lines", &TP_KEYS, 0, MAX_TP_LINES, qty_scale)?
+        .map(tp_set)
+        .transpose()?;
+    let invalidation = match (
+        amount(request, "invalidation")?,
+        count(request, "invalidation_clear")?,
+    ) {
+        (None, None) => None,
+        (Some(line), None) => Some(InvalidationEdit::Set(line)),
+        (None, Some(1)) => Some(InvalidationEdit::Clear),
+        _ => {
+            return Err("an invalidation line is set to a price or cleared (the count 1), not both");
+        }
+    };
+    if stop_lines.is_none() && tp_lines.is_none() && invalidation.is_none() {
+        return Err(
+            "a LOT_LINES command changes its stop lines, take-profit lines or invalidation line",
+        );
+    }
+    let command = &request.command;
+    Ok(HumanEffect::Handoff(HumanHandoff::LotLines {
+        command_id: command.command_id().clone(),
+        account: request.account.clone(),
+        position: position.clone(),
+        stop_lines,
+        tp_lines,
+        invalidation,
         expires_at_ns: command.expires_at_ns(),
     }))
 }
@@ -1003,20 +1557,23 @@ fn lines(order: HumanOrder, stop_line: Fixed, tp_line: Option<Fixed>) -> Result<
 
 /// `ADD` (§9-3): a `BUY` of the lot's instrument for the lot.
 fn add(request: &HumanRequest, position: &PositionControl) -> Result<HumanEffect, &'static str> {
-    only_keys(
-        request,
-        &[
-            "order_type",
-            "qty",
-            "limit_price",
-            "tif",
-            "confirm_high_value",
-        ],
-    )?;
+    let mut keys = vec![
+        "order_type",
+        "qty",
+        "limit_price",
+        "tif",
+        "confirm_high_value",
+        "legs",
+    ];
+    keys.extend(LEG_KEYS);
+    only_keys(request, &keys)?;
     let order = order_fields(request)?.ok_or("an add states its order type")?;
     let quantity = amount(request, "qty")?
         .filter(|qty| qty.scale() == position.quantity.scale())
         .ok_or("an add's quantity is whole shares at the lot's scale")?;
+    // Owner ticket design 2026-10-19: an add buys in legs as an entry does.
+    let legs = later_legs(request, order, position.quantity.scale())?;
+    ticket_total(quantity, &legs)?;
     let command = &request.command;
     Ok(HumanEffect::Handoff(HumanHandoff::Add {
         command_id: command.command_id().clone(),
@@ -1024,6 +1581,7 @@ fn add(request: &HumanRequest, position: &PositionControl) -> Result<HumanEffect
         position: position.clone(),
         quantity,
         order,
+        legs,
         confirm_high_value: confirmed(request)?,
         expires_at_ns: command.expires_at_ns(),
     }))
@@ -1120,4 +1678,120 @@ fn modify(request: &HumanRequest, order: &OrderControl) -> Result<HumanEffect, &
         confirm_high_value: confirmed(request)?,
         expires_at_ns: command.expires_at_ns(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixed(raw: i64) -> Fixed {
+        Fixed::new(raw, 0).unwrap()
+    }
+
+    fn line(price: i64, qty: i64) -> HumanLine {
+        HumanLine {
+            price: fixed(price),
+            qty: fixed(qty),
+        }
+    }
+
+    /// Owner ticket design 2026-10-19: a correction of a ticket's first leg keeps the later legs
+    /// strictly below the new limit while nothing filled (none for a part-filled entry's
+    /// remainder, a lot beside the original), fits the stop lines to the replacement's shares on
+    /// the lowest line — dropping a line left with none, so the lot's stop is the lowest line
+    /// left — and gives the farthest take-profit line's shares up first.
+    #[test]
+    fn a_corrected_first_leg_refits_the_ticket() {
+        let legs = [line(69_000, 10), line(68_000, 20)];
+        let stops = [line(67_000, 15), line(65_000, 25)];
+        let tps = [line(75_000, 20), line(80_000, 10)];
+        // 10 -> 4 shares, nothing filled: 4 + 30 = 34 shares, the lowest stop line gives 6.
+        let refit = refit_entry(
+            fixed(4),
+            Some(fixed(70_000)),
+            true,
+            &legs,
+            fixed(65_000),
+            &stops,
+            &tps,
+        );
+        assert_eq!(refit.legs, legs.to_vec());
+        assert_eq!(refit.stop_lines, vec![line(67_000, 15), line(65_000, 19)]);
+        assert_eq!(refit.stop_line, fixed(65_000));
+        assert_eq!(refit.tp_lines, tps.to_vec());
+        // The limit under the second leg: it goes; 4 + 20 = 24 shares.
+        let refit = refit_entry(
+            fixed(4),
+            Some(fixed(68_500)),
+            true,
+            &legs,
+            fixed(65_000),
+            &stops,
+            &tps,
+        );
+        assert_eq!(refit.legs, vec![line(68_000, 20)]);
+        assert_eq!(refit.stop_lines, vec![line(67_000, 15), line(65_000, 9)]);
+        assert_eq!(refit.tp_lines, vec![line(75_000, 20), line(80_000, 4)]);
+        // A part-filled entry's remainder: no legs, 4 shares — the lowest line goes.
+        let refit = refit_entry(
+            fixed(4),
+            Some(fixed(70_000)),
+            false,
+            &legs,
+            fixed(65_000),
+            &stops,
+            &tps,
+        );
+        assert!(refit.legs.is_empty());
+        assert_eq!(refit.stop_lines, vec![line(67_000, 4)]);
+        assert_eq!(
+            refit.stop_line,
+            fixed(67_000),
+            "the stop is the lowest line left"
+        );
+        assert_eq!(refit.tp_lines, vec![line(75_000, 4)]);
+        // More shares: the lowest line takes them.
+        let refit = refit_entry(
+            fixed(20),
+            Some(fixed(70_000)),
+            true,
+            &legs,
+            fixed(65_000),
+            &stops,
+            &[],
+        );
+        assert_eq!(refit.stop_lines, vec![line(67_000, 15), line(65_000, 35)]);
+        // The single-line form stays one line for every share.
+        let refit = refit_entry(
+            fixed(4),
+            Some(fixed(70_000)),
+            false,
+            &[],
+            fixed(65_000),
+            &[],
+            &[],
+        );
+        assert_eq!(
+            (refit.stop_line, refit.stop_lines.is_empty()),
+            (fixed(65_000), true)
+        );
+    }
+
+    /// The single-line forms read as one line for every share; the lines, as stated.
+    #[test]
+    fn a_single_line_form_is_one_line_for_every_share() {
+        assert_eq!(
+            stop_lines_or_one(&[], fixed(65_000), fixed(40)),
+            vec![line(65_000, 40)]
+        );
+        assert_eq!(
+            stop_lines_or_one(&[line(67_000, 15)], fixed(65_000), fixed(40)),
+            vec![line(67_000, 15)]
+        );
+        assert_eq!(tp_lines_or_one(&[], None, fixed(40)), Vec::new());
+        assert_eq!(
+            tp_lines_or_one(&[], Some(fixed(80_000)), fixed(40)),
+            vec![line(80_000, 40)]
+        );
+    }
 }
