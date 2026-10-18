@@ -1,0 +1,1435 @@
+{
+  "as_of_ns": 1791389601000000000,
+  "changes": {
+    "added": 11,
+    "cut": 29,
+    "exited": 12,
+    "first_seen": 0,
+    "new": 17,
+    "unchanged": 67
+  },
+  "fund_instrument_id": "US-900000347",
+  "holder_key": "nport_series:S000005794",
+  "holder_name": "Voya High Yield Portfolio",
+  "holdings_n": 124,
+  "lag": "가장 늦은 보고일 2026-06-30, 데이터셋 공개 2026-10-07. 보고일부터 공개까지 약 99일 늦은 자료입니다.",
+  "market": "US",
+  "missing": null,
+  "movers": [
+    {
+      "asset_cat": "STIV",
+      "instrument_id": "US-900000717",
+      "issuer_name": "BLACKROCK LIQUIDITY FUNDS",
+      "key": "US-900000717",
+      "shares": {
+        "n": 1,
+        "raw": 907410292,
+        "scale": 2
+      },
+      "status": "CUT",
+      "ticker": "TFDXX",
+      "unit": "NS",
+      "value_usd": {
+        "n": 1,
+        "raw": 907410292,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 2912347320825,
+        "scale": 12
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 529945668206,
+        "scale": 11
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "Frontier Communications Holdings Llc",
+      "key": "cusip:35908MAD2",
+      "shares": {
+        "n": 1,
+        "raw": 4445000,
+        "scale": 0
+      },
+      "status": "EXITED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 456430825,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 0,
+        "raw": null,
+        "scale": 0
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 1473637486213,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "PARAMOUNT GLOBAL",
+      "key": "cusip:925524AX8",
+      "shares": {
+        "n": 1,
+        "raw": 4175000,
+        "scale": 0
+      },
+      "status": "NEW",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 391821742,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 1257557921279,
+        "scale": 12
+      },
+      "weight_pct_previous": null
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "LEVEL 3 FINANCING INC",
+      "key": "cusip:527298CR2",
+      "shares": {
+        "n": 1,
+        "raw": 3040000,
+        "scale": 0
+      },
+      "status": "NEW",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 312292789,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 1002308520606,
+        "scale": 12
+      },
+      "weight_pct_previous": null
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "EQUIPMENTSHARE.COM INC",
+      "key": "cusip:29450YAC3",
+      "shares": {
+        "n": 1,
+        "raw": 2965000,
+        "scale": 0
+      },
+      "status": "NEW",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 303784756,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 975001857532,
+        "scale": 12
+      },
+      "weight_pct_previous": null
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "Royal Caribbean Group",
+      "key": "cusip:780153BK7",
+      "shares": {
+        "n": 1,
+        "raw": 2410000,
+        "scale": 0
+      },
+      "status": "EXITED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 241936965,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 0,
+        "raw": null,
+        "scale": 0
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 781120295555,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "Equipmentshare Com Inc.",
+      "key": "cusip:29450YAB5",
+      "shares": {
+        "n": 1,
+        "raw": 2310000,
+        "scale": 0
+      },
+      "status": "EXITED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 241397079,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 0,
+        "raw": null,
+        "scale": 0
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 779377213791,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "WORTHINGTON STEEL INC",
+      "key": "cusip:982104AA9",
+      "shares": {
+        "n": 1,
+        "raw": 2330000,
+        "scale": 0
+      },
+      "status": "NEW",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 239427806,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 768447234379,
+        "scale": 12
+      },
+      "weight_pct_previous": null
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "GOODYEAR TIRE & RUBBER COMPANY",
+      "key": "cusip:382550BT7",
+      "shares": {
+        "n": 1,
+        "raw": 2340000,
+        "scale": 0
+      },
+      "status": "NEW",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 236185647,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 758041475088,
+        "scale": 12
+      },
+      "weight_pct_previous": null
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "WHIRLPOOL CORP",
+      "key": "cusip:963320BG0",
+      "shares": {
+        "n": 1,
+        "raw": 2320000,
+        "scale": 0
+      },
+      "status": "NEW",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 233531643,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 749523408336,
+        "scale": 12
+      },
+      "weight_pct_previous": null
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "MERIDIAN ARC HOLDCO LLC",
+      "key": "cusip:58990CAA1",
+      "shares": {
+        "n": 1,
+        "raw": 2325000,
+        "scale": 0
+      },
+      "status": "NEW",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 233173088,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 748372620536,
+        "scale": 12
+      },
+      "weight_pct_previous": null
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "VENTURE GLOBAL LNG INC",
+      "key": "cusip:92332YAH4",
+      "shares": {
+        "n": 1,
+        "raw": 2345000,
+        "scale": 0
+      },
+      "status": "NEW",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 231276321,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 742284917609,
+        "scale": 12
+      },
+      "weight_pct_previous": null
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "Insulet Corporation",
+      "key": "cusip:45784PAL5",
+      "shares": {
+        "n": 1,
+        "raw": 2235000,
+        "scale": 0
+      },
+      "status": "EXITED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 22829117,
+        "scale": 1
+      },
+      "weight_pct": {
+        "n": 0,
+        "raw": null,
+        "scale": 0
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 737063334588,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "Goodyear Tire & Rubber Co. The",
+      "key": "cusip:382550BS9",
+      "shares": {
+        "n": 1,
+        "raw": 2330000,
+        "scale": 0
+      },
+      "status": "EXITED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 228036984,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 0,
+        "raw": null,
+        "scale": 0
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 736242666926,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "COREWEAVE INC",
+      "key": "cusip:21873SAC2",
+      "shares": {
+        "n": 1,
+        "raw": 2270000,
+        "scale": 0
+      },
+      "status": "NEW",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 224608407,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 720884144833,
+        "scale": 12
+      },
+      "weight_pct_previous": null
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "Venture Global Plaquemines Lng LLC",
+      "key": "cusip:922966AD8",
+      "shares": {
+        "n": 1,
+        "raw": 1905000,
+        "scale": 0
+      },
+      "status": "EXITED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 201892281,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 0,
+        "raw": null,
+        "scale": 0
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 651831596734,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "Carnival Corporation",
+      "key": "cusip:143658CA8",
+      "shares": {
+        "n": 1,
+        "raw": 1600000,
+        "scale": 0
+      },
+      "status": "EXITED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 160147968,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 0,
+        "raw": null,
+        "scale": 0
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 517055457386,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "PIONEER OPCO LLC",
+      "key": "cusip:72382NAA4",
+      "shares": {
+        "n": 1,
+        "raw": 1560000,
+        "scale": 0
+      },
+      "status": "NEW",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 15894138,
+        "scale": 1
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 510124809352,
+        "scale": 12
+      },
+      "weight_pct_previous": null
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "GRANITE CONSTRUCTION INC",
+      "key": "cusip:387328AG2",
+      "shares": {
+        "n": 1,
+        "raw": 1545000,
+        "scale": 0
+      },
+      "status": "NEW",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 157489884,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 505466210564,
+        "scale": 12
+      },
+      "weight_pct_previous": null
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "GAIA PURCHASER INC",
+      "key": "cusip:36276MAA0",
+      "shares": {
+        "n": 1,
+        "raw": 1550000,
+        "scale": 0
+      },
+      "status": "NEW",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 156873549,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 50348807388,
+        "scale": 11
+      },
+      "weight_pct_previous": null
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "SOLARIS ENERGY INFRASTRUCTURE LLC",
+      "key": "cusip:83419YAA4",
+      "shares": {
+        "n": 1,
+        "raw": 1545000,
+        "scale": 0
+      },
+      "status": "NEW",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 156302598,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 501655597844,
+        "scale": 12
+      },
+      "weight_pct_previous": null
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "Station Casinos LLC",
+      "key": "cusip:857691AJ8",
+      "shares": {
+        "n": 1,
+        "raw": 1540000,
+        "scale": 0
+      },
+      "status": "EXITED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 1547161,
+        "scale": 0
+      },
+      "weight_pct": {
+        "n": 0,
+        "raw": null,
+        "scale": 0
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 499518069755,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "DELEK LOGISTICS PARTNERS LP / DELEK LOGISTICS FINANCE CORP",
+      "key": "cusip:24665FAG7",
+      "shares": {
+        "n": 1,
+        "raw": 1560000,
+        "scale": 0
+      },
+      "status": "NEW",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 155355751,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 498616677801,
+        "scale": 12
+      },
+      "weight_pct_previous": null
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "EQUIPMENTSHARE.COM INC",
+      "key": "cusip:29450YAD1",
+      "shares": {
+        "n": 1,
+        "raw": 1550000,
+        "scale": 0
+      },
+      "status": "NEW",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 152487211,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 489410054449,
+        "scale": 12
+      },
+      "weight_pct_previous": null
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "PENN ENTERTAINMENT INC",
+      "key": "cusip:707569AY5",
+      "shares": {
+        "n": 1,
+        "raw": 1510000,
+        "scale": 0
+      },
+      "status": "NEW",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 151879424,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 487459352703,
+        "scale": 12
+      },
+      "weight_pct_previous": null
+    }
+  ],
+  "previous_report": {
+    "accession": "0000940400-26-036451",
+    "available_at_ns": 1791389601000000000,
+    "filing_date": "2026-09-17",
+    "net_assets_usd": {
+      "value": {
+        "raw": 30973073722,
+        "scale": 2
+      }
+    },
+    "report_date": "2026-03-31"
+  },
+  "report": {
+    "accession": "0000940400-26-036461",
+    "available_at_ns": 1791389601000000000,
+    "filing_date": "2026-09-17",
+    "net_assets_usd": {
+      "value": {
+        "raw": 31157351512,
+        "scale": 2
+      }
+    },
+    "report_date": "2026-06-30"
+  },
+  "schema": "ui.nport_fund.v1",
+  "ticker": "IPYSX",
+  "top": [
+    {
+      "asset_cat": "STIV",
+      "instrument_id": "US-900000717",
+      "issuer_name": "BLACKROCK LIQUIDITY FUNDS",
+      "key": "US-900000717",
+      "shares": {
+        "n": 1,
+        "raw": 907410292,
+        "scale": 2
+      },
+      "status": "CUT",
+      "ticker": "TFDXX",
+      "unit": "NS",
+      "value_usd": {
+        "n": 1,
+        "raw": 907410292,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 2912347320825,
+        "scale": 12
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 529945668206,
+        "scale": 11
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "IRON MOUNTAIN INC (REIT)",
+      "key": "cusip:46284VAQ4",
+      "shares": {
+        "n": 1,
+        "raw": 6070000,
+        "scale": 0
+      },
+      "status": "UNCHANGED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 613652113,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 1969525916744,
+        "scale": 12
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 1955067816113,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "ONEMAIN FINANCE CORP",
+      "key": "cusip:682691AK6",
+      "shares": {
+        "n": 1,
+        "raw": 4835000,
+        "scale": 0
+      },
+      "status": "UNCHANGED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 492244098,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 1579865020973,
+        "scale": 12
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 1539344929984,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "BOMBARDIER INC",
+      "key": "cusip:097751CD1",
+      "shares": {
+        "n": 1,
+        "raw": 4530000,
+        "scale": 0
+      },
+      "status": "UNCHANGED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 469480593,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 1506805200753,
+        "scale": 12
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 1512226323431,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "NRG ENERGY INC",
+      "key": "cusip:629377CX8",
+      "shares": {
+        "n": 1,
+        "raw": 4605000,
+        "scale": 0
+      },
+      "status": "ADDED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 466469655,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 1497141548826,
+        "scale": 12
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 1218110970794,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "GEN DIGITAL INC",
+      "key": "cusip:668771AM0",
+      "shares": {
+        "n": 1,
+        "raw": 4625000,
+        "scale": 0
+      },
+      "status": "UNCHANGED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 456163195,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 1464062806571,
+        "scale": 12
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 1452774251721,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "CRC INSURANCE GROUP LLC",
+      "key": "cusip:69867RAA5",
+      "shares": {
+        "n": 1,
+        "raw": 4420000,
+        "scale": 0
+      },
+      "status": "UNCHANGED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 440853571,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 141492633233,
+        "scale": 11
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 1432560074542,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "FORTRESS TRANSPORTATION AND INFRASTRUCTURE INVESTORS LLC",
+      "key": "cusip:34960PAE1",
+      "shares": {
+        "n": 1,
+        "raw": 3990000,
+        "scale": 0
+      },
+      "status": "CUT",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 417192405,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 1338985455292,
+        "scale": 12
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 1492928558367,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "OAK-EAGLE ACQUIRECO INC",
+      "key": "cusip:67124CAB9",
+      "shares": {
+        "n": 1,
+        "raw": 3720000,
+        "scale": 0
+      },
+      "status": "ADDED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 395034984,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 1267870871013,
+        "scale": 12
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 1001107661393,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "PARAMOUNT GLOBAL",
+      "key": "cusip:925524AX8",
+      "shares": {
+        "n": 1,
+        "raw": 4175000,
+        "scale": 0
+      },
+      "status": "NEW",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 391821742,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 1257557921279,
+        "scale": 12
+      },
+      "weight_pct_previous": null
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "SIRIUS XM RADIO LLC",
+      "key": "cusip:82966BAA3",
+      "shares": {
+        "n": 1,
+        "raw": 3915000,
+        "scale": 0
+      },
+      "status": "UNCHANGED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 38715572,
+        "scale": 1
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 1242582251738,
+        "scale": 12
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 1256872664605,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "TRANSDIGM INC",
+      "key": "cusip:893647CB1",
+      "shares": {
+        "n": 1,
+        "raw": 3850000,
+        "scale": 0
+      },
+      "status": "ADDED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 384986102,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 123561882932,
+        "scale": 11
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 1001546080909,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "TALEN ENERGY SUPPLY LLC",
+      "key": "cusip:87422VAN8",
+      "shares": {
+        "n": 1,
+        "raw": 3800000,
+        "scale": 0
+      },
+      "status": "UNCHANGED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 38325356,
+        "scale": 1
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 1230058209063,
+        "scale": 12
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 1236049997608,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "NCL CORP LTD",
+      "key": "cusip:62886HBR1",
+      "shares": {
+        "n": 1,
+        "raw": 3835000,
+        "scale": 0
+      },
+      "status": "ADDED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 382908106,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 1228949469124,
+        "scale": 12
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 102286432352,
+        "scale": 11
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "AMERICAN AXLE & MANUFACTURING INC",
+      "key": "cusip:02406PBD1",
+      "shares": {
+        "n": 1,
+        "raw": 3850000,
+        "scale": 0
+      },
+      "status": "ADDED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 38058867,
+        "scale": 1
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 1221505203526,
+        "scale": 12
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 941937008314,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "LIGHT AND WONDER INTERNATIONAL INC",
+      "key": "cusip:531968AA3",
+      "shares": {
+        "n": 1,
+        "raw": 3665000,
+        "scale": 0
+      },
+      "status": "UNCHANGED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 380067464,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 1219832384834,
+        "scale": 12
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 1215080745223,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "CLEVELAND-CLIFFS INC",
+      "key": "cusip:18589GAA3",
+      "shares": {
+        "n": 1,
+        "raw": 3800000,
+        "scale": 0
+      },
+      "status": "UNCHANGED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 379774067,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 1218890722639,
+        "scale": 12
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 1199779867943,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "POST HOLDINGS INC",
+      "key": "cusip:737446AV6",
+      "shares": {
+        "n": 1,
+        "raw": 3800000,
+        "scale": 0
+      },
+      "status": "UNCHANGED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 377265786,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 1210840356102,
+        "scale": 12
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 1209754412374,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "HERC HOLDINGS INC",
+      "key": "cusip:42704LAG9",
+      "shares": {
+        "n": 1,
+        "raw": 3595000,
+        "scale": 0
+      },
+      "status": "UNCHANGED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 375050892,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 1203731619664,
+        "scale": 12
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 1190389844124,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "XPO INC",
+      "key": "cusip:98379KAB8",
+      "shares": {
+        "n": 1,
+        "raw": 3595000,
+        "scale": 0
+      },
+      "status": "UNCHANGED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 37202534,
+        "scale": 1
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 1194021063878,
+        "scale": 12
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 1196340680701,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "VMED O2 UK FINANCING I PLC",
+      "key": "cusip:92858RAD2",
+      "shares": {
+        "n": 1,
+        "raw": 3935000,
+        "scale": 0
+      },
+      "status": "CUT",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 355877859,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 1142195474679,
+        "scale": 12
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 1405309185348,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "ADIENT GLOBAL HOLDINGS LTD",
+      "key": "cusip:00687YAD7",
+      "shares": {
+        "n": 1,
+        "raw": 3085000,
+        "scale": 0
+      },
+      "status": "UNCHANGED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 31842352,
+        "scale": 1
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 1021985196262,
+        "scale": 12
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 1007779540389,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "DAVITA INC",
+      "key": "cusip:23918KAY4",
+      "shares": {
+        "n": 1,
+        "raw": 3075000,
+        "scale": 0
+      },
+      "status": "UNCHANGED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 31747653,
+        "scale": 1
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 1018945817258,
+        "scale": 12
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 1010785328605,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "TRANSDIGM INC",
+      "key": "cusip:893647CA3",
+      "shares": {
+        "n": 1,
+        "raw": 3080000,
+        "scale": 0
+      },
+      "status": "UNCHANGED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 316138592,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 1014651684621,
+        "scale": 12
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 1008189703103,
+        "scale": 12
+      }
+    },
+    {
+      "asset_cat": "DBT",
+      "instrument_id": null,
+      "issuer_name": "AXON ENTERPRISE INC",
+      "key": "cusip:05464CAD3",
+      "shares": {
+        "n": 1,
+        "raw": 3060000,
+        "scale": 0
+      },
+      "status": "UNCHANGED",
+      "ticker": null,
+      "unit": "PA",
+      "value_usd": {
+        "n": 1,
+        "raw": 313832988,
+        "scale": 2
+      },
+      "weight_pct": {
+        "n": 1,
+        "raw": 100725181304,
+        "scale": 11
+      },
+      "weight_pct_previous": {
+        "n": 1,
+        "raw": 1009285835838,
+        "scale": 12
+      }
+    }
+  ],
+  "top_weight_sum_pct": {
+    "n": 25,
+    "raw": 33620148490354,
+    "scale": 12
+  }
+}

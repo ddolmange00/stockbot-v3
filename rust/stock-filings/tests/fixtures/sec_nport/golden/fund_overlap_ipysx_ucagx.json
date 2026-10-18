@@ -1,0 +1,53 @@
+{
+  "a": {
+    "fund_instrument_id": "US-900000347",
+    "holder_name": "Voya High Yield Portfolio",
+    "long_holdings_n": 124,
+    "report": {
+      "accession": "0000940400-26-036461",
+      "available_at_ns": 1791389601000000000,
+      "filing_date": "2026-09-17",
+      "net_assets_usd": {
+        "value": {
+          "raw": 31157351512,
+          "scale": 2
+        }
+      },
+      "report_date": "2026-06-30"
+    },
+    "ticker": "IPYSX"
+  },
+  "as_of_ns": 1791389601000000000,
+  "b": {
+    "fund_instrument_id": "US-900000394",
+    "holder_name": "Victory Cornerstone Aggressive Fund",
+    "long_holdings_n": 381,
+    "report": {
+      "accession": "0001004726-26-006538",
+      "available_at_ns": 1791389601000000000,
+      "filing_date": "2026-07-27",
+      "net_assets_usd": {
+        "value": {
+          "raw": 47607873619,
+          "scale": 2
+        }
+      },
+      "report_date": "2026-05-31"
+    },
+    "ticker": "UCAGX"
+  },
+  "common": [],
+  "common_n": 0,
+  "count_overlap": {
+    "value": 0.0
+  },
+  "market": "US",
+  "schema": "ui.nport_fund_overlap.v1",
+  "weighted_overlap_pct": {
+    "value": {
+      "n": 0,
+      "raw": null,
+      "scale": 0
+    }
+  }
+}

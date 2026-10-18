@@ -5,7 +5,8 @@ original filing for one report date (the winner rule), and one series whose clas
 resolved (its holdings still feed the aggregates). Writes the five tables the provider reads,
 filtered, under their original member names; the series' slice of company_tickers_mf.json; and a
 deterministic resolver map (fund class ticker -> fund id, holding ticker -> instrument id, about
-three in four holding tickers resolved).
+three in four holding tickers resolved; ids of the canonical shape `US-#########`, as the symbol
+master mints them — see `canonical_ids.py`).
 
     python -X utf8 cut_sample.py <2026q3_nport.zip> <company_tickers_mf.json> <out dir>
 
@@ -129,6 +130,12 @@ for s in sorted(chosen_series - {unresolved_series}):
         t = str(r[symbol_at]).strip().upper()
         funds[t] = f"US-FUND-{t}"
 held = {t: f"US-{t}" for t in sorted(tickers) if int(hashlib.sha256(t.encode()).hexdigest(), 16) % 4 != 0}
+# The labels above name the choice; the ids written are of the canonical shape the lake requires
+# (`^US-[0-9]{9}$`, what the symbol master mints), numbered in the labels' sorted order
+# (`canonical_ids.canonical_map`: the rewrite the 2026-10-18 fixture went through).
+ids = {old: f"US-{900_000_001 + i:09d}" for i, old in enumerate(sorted(set(funds.values()) | set(held.values())))}
+funds = {t: ids[label] for t, label in funds.items()}
+held = {t: ids[label] for t, label in held.items()}
 (out_dir / "resolver.json").write_text(json.dumps({"funds": funds, "holdings": held}, indent=1), encoding="utf-8")
 print("sample", sample.stat().st_size, "bytes; holdings", len(holding_ids), "tickers", len(tickers),
       "resolved", len(held), "fund tickers", len(funds))

@@ -108,6 +108,34 @@ fn map_of(value: &Value) -> HashMap<String, String> {
         .collect()
 }
 
+/// The fund id `resolver.json` gives the fund class ticker `ticker` (canonical, `US-#########`, as
+/// the symbol master mints it — `canonical_ids.py`).
+fn fund_id(ticker: &str) -> String {
+    map_of(&json_file("resolver.json")["funds"])
+        .remove(ticker)
+        .unwrap_or_else(|| panic!("{ticker}: no resolved fund"))
+}
+
+/// The instrument id `resolver.json` gives the holding ticker `ticker`.
+fn holding_id(ticker: &str) -> String {
+    map_of(&json_file("resolver.json")["holdings"])
+        .remove(ticker)
+        .unwrap_or_else(|| panic!("{ticker}: no resolved holding"))
+}
+
+/// Every resolved id's ticker — the answer the desk's `tickers` reads from the symbol master; an id
+/// names one instrument, a fund's or a holding's.
+fn ticker_names() -> HashMap<String, String> {
+    let resolver = json_file("resolver.json");
+    let mut names = HashMap::new();
+    for side in ["funds", "holdings"] {
+        for (ticker, id) in map_of(&resolver[side]) {
+            assert!(names.insert(id, ticker).is_none(), "an id resolved twice");
+        }
+    }
+    names
+}
+
 /// The fixture staged, the funds resolved, every edge of the data set's quarter.
 struct Staged {
     _scratch: Scratch,
@@ -543,25 +571,23 @@ fn the_models_read_the_committed_fixture() {
     let index = NportIndex::load(&lake.0).expect("index");
     assert_eq!(index.filings.len(), 37);
     assert!(index.gaps.is_empty(), "edges and parts both hold 2026q3");
-    let tickers = |id: &str| -> Option<String> {
-        id.strip_prefix("US-FUND-")
-            .or_else(|| id.strip_prefix("US-"))
-            .map(str::to_string)
-    };
+    let names = ticker_names();
+    let tickers = |id: &str| -> Option<String> { names.get(id).cloned() };
     let expected = json_file("expected.json");
 
     // The fund, from the Python's edges: each key's weights summed per report date.
-    const FUND: &str = "US-FUND-IPYSX";
-    let quarters = fund_quarters(&index, FUND, at).expect("the index names the fund");
+    let fund_owned = fund_id("IPYSX");
+    let fund = fund_owned.as_str();
+    let quarters = fund_quarters(&index, fund, at).expect("the index names the fund");
     assert_eq!(quarters.into_iter().collect::<Vec<_>>(), ["2026q3"]);
-    let edges = load_fund_edges(&lake.0, &index, FUND, at).expect("edges");
+    let edges = load_fund_edges(&lake.0, &index, fund, at).expect("edges");
     assert_eq!(edges.len(), 636);
-    let view = fund_view(&index, FUND, &edges, &tickers, at, 25);
+    let view = fund_view(&index, fund, &edges, &tickers, at, 25);
     let relations = table(&expected["relations"]);
     let weights = |period: &str| -> BTreeMap<String, DecimalSum> {
         let mut out: BTreeMap<String, DecimalSum> = BTreeMap::new();
         for row in &relations {
-            if row["src_instrument_id"] != json!(FUND) || row["period"] != json!(period) {
+            if row["src_instrument_id"] != json!(fund) || row["period"] != json!(period) {
                 continue;
             }
             let key = row["dst_instrument_id"]
@@ -621,7 +647,7 @@ fn the_models_read_the_committed_fixture() {
         .map(|(key, (raw, scale))| ((*key).clone(), Some(*raw), *scale))
         .collect();
     assert_eq!(top, want);
-    assert_eq!(top[0].0, "US-TFDXX");
+    assert_eq!(top[0].0, holding_id("TFDXX"));
     assert_eq!(view.top[0].ticker.as_deref(), Some("TFDXX"));
     // Σ of the 25 largest = 33.620148490354 (the Python Decimal sum).
     assert_eq!(
@@ -630,14 +656,15 @@ fn the_models_read_the_committed_fixture() {
     );
 
     // The stock: month by month, every Python `us_nport__*` row of it.
-    const STOCK: &str = "US-AVGO";
-    let parts = read_parts(&lake.0, STOCK).expect("parts");
+    let stock_owned = holding_id("AVGO");
+    let stock = stock_owned.as_str();
+    let parts = read_parts(&lake.0, stock).expect("parts");
     let shares =
         shares_outstanding(&lake.0.join("no-analysis-lake"), "AVGO", at).expect("no partitions");
     assert_eq!(shares, None);
     let holders = stock_holders(
         &index,
-        STOCK,
+        stock,
         &parts,
         SharesOutstanding::of(shares, Some("AVGO")),
         &tickers,
@@ -653,7 +680,7 @@ fn the_models_read_the_committed_fixture() {
     type Cells = BTreeMap<String, (Option<i64>, u8, i64)>;
     let mut months: BTreeMap<String, Cells> = BTreeMap::new();
     for row in table(&expected["features"]) {
-        if row["instrument_id"] != json!(STOCK) {
+        if row["instrument_id"] != json!(stock) {
             continue;
         }
         months
@@ -711,22 +738,23 @@ fn the_models_read_the_committed_fixture() {
         analysis: &lake.0.join("no-analysis-lake"),
     };
     assert_eq!(
-        load_fund_view(&lake.0, FUND, &tickers, at, 25).expect("fund"),
+        load_fund_view(&lake.0, fund, &tickers, at, 25).expect("fund"),
         view
     );
     assert_eq!(
-        load_stock_holders(lakes, STOCK, Some("AVGO"), &tickers, at, 100).expect("stock"),
+        load_stock_holders(lakes, stock, Some("AVGO"), &tickers, at, 100).expect("stock"),
         holders
     );
     assert_eq!(
-        NportIndex::for_funds(&lake.0, &[FUND])
+        NportIndex::for_funds(&lake.0, &[fund])
             .expect("index")
             .filings
             .len(),
         5,
         "the fund's five reports"
     );
-    let overlap = load_overlap(&lake.0, (FUND, "US-FUND-UCAGX"), &tickers, at, 25).expect("pair");
+    let other = fund_id("UCAGX");
+    let overlap = load_overlap(&lake.0, (fund, other.as_str()), &tickers, at, 25).expect("pair");
     assert_eq!(overlap.a.ticker.as_deref(), Some("IPYSX"));
     assert!(matches!(
         overlap.count_overlap,
@@ -761,7 +789,9 @@ fn the_sector_positioning_sums_the_pythons_rows() {
         }],
     };
     let sectors: HashMap<String, String> = [("AVGO".to_string(), "TECH".to_string())].into();
-    let tickers = |id: &str| -> Option<String> { id.strip_prefix("US-").map(str::to_string) };
+    let names = ticker_names();
+    let tickers = |id: &str| -> Option<String> { names.get(id).cloned() };
+    let avgo = holding_id("AVGO");
     let scratch = lake.0.join("scratch");
     let inputs = SectorInputs {
         canonical: &lake.0,
@@ -798,7 +828,7 @@ fn the_sector_positioning_sums_the_pythons_rows() {
     };
     let mut want: BTreeMap<String, (DecimalSum, i64)> = BTreeMap::new();
     for row in table(&json_file("expected.json")["features"]) {
-        if row["instrument_id"] != json!("US-AVGO") {
+        if row["instrument_id"] != json!(avgo) {
             continue;
         }
         let entry = want
@@ -894,32 +924,23 @@ fn the_desk_goldens_are_the_models_answers() {
     })
     .expect("parts");
     let at = stamps().available_at_ns;
-    let tickers = |id: &str| -> Option<String> {
-        id.strip_prefix("US-FUND-")
-            .or_else(|| id.strip_prefix("US-"))
-            .map(str::to_string)
-    };
+    let names = ticker_names();
+    let tickers = |id: &str| -> Option<String> { names.get(id).cloned() };
+    let (avgo, ipysx, ucagx) = (holding_id("AVGO"), fund_id("IPYSX"), fund_id("UCAGX"));
     let analysis = lake.0.join("analysis");
     let lakes = Lakes {
         canonical: &lake.0,
         analysis: &analysis,
     };
-    let holders =
-        load_stock_holders(lakes, "US-AVGO", Some("AVGO"), &tickers, at, 100).expect("stock");
+    let holders = load_stock_holders(lakes, &avgo, Some("AVGO"), &tickers, at, 100).expect("stock");
     golden(
         "stock_holders_avgo",
         &serde_json::to_value(&holders).expect("json"),
     );
-    let fund = load_fund_view(&lake.0, "US-FUND-IPYSX", &tickers, at, 25).expect("fund");
+    let fund = load_fund_view(&lake.0, &ipysx, &tickers, at, 25).expect("fund");
     golden("fund_ipysx", &serde_json::to_value(&fund).expect("json"));
-    let overlap = load_overlap(
-        &lake.0,
-        ("US-FUND-IPYSX", "US-FUND-UCAGX"),
-        &tickers,
-        at,
-        25,
-    )
-    .expect("pair");
+    let overlap =
+        load_overlap(&lake.0, (ipysx.as_str(), ucagx.as_str()), &tickers, at, 25).expect("pair");
     golden(
         "fund_overlap_ipysx_ucagx",
         &serde_json::to_value(&overlap).expect("json"),

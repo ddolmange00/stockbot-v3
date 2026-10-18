@@ -132,3 +132,64 @@ fn the_index_context_replaces_the_sector_rows_in_place() {
         supply.sector_stamps
     );
 }
+
+/// FLOW-1018 §1-3: the story items read the instrument's handed `scrin_story` run — every item
+/// unknown with why when none is handed (`STORY_NOT_SUPPLIED`), when the reader found none (its
+/// code) or when the run judged a session older than the last completed one (`STORY_RUN_STALE`:
+/// 2026-10-09 against Monday 2026-10-12); a fresh run's columns become the items, a column the run
+/// lacks `ROW_ABSENT`.
+#[test]
+fn the_story_items_read_a_fresh_run_only() {
+    use stock_features::score_inputs::Missing;
+    use stock_features::sources::StoryRun;
+    use stock_strategy::playbook::story::{ADVERSE_CLEAR, ITEMS, NEWS_SURGE, QUALITY};
+
+    let causes_all = |sources: &Sources, cause: &str| {
+        let story = score_supply(sources, &subject(), NOW).inputs.story;
+        assert!(story.inputs.iter().all(|(_, raw)| raw.is_none()), "{cause}");
+        assert_eq!(story.causes.len(), ITEMS.len(), "{cause}");
+        assert!(
+            story.causes.iter().all(|(_, why)| why == cause),
+            "{cause}: {:?}",
+            story.causes
+        );
+    };
+    let mut sources = Sources::default();
+    sources.set_calendar(Arc::new(
+        UsRuleCalendar::nyse("score-supply-story").expect("NYSE rules"),
+    ));
+    causes_all(&sources, "STORY_NOT_SUPPLIED");
+    sources.set_story(
+        MarketId::Us,
+        "NASDAQ:AAPL",
+        Err(Missing {
+            code: "FEATURES_NO_LAKE",
+            value: 1,
+            detail: "no features lake named".to_owned(),
+        }),
+    );
+    causes_all(&sources, "FEATURES_NO_LAKE");
+    let run = |session: &str| StoryRun {
+        session: chrono::NaiveDate::parse_from_str(session, "%Y-%m-%d").expect("date"),
+        columns: BTreeMap::from([
+            ("ns_ratio".to_owned(), Ok(2.5)),
+            ("ac_clear".to_owned(), Ok(1.0)),
+            ("q_cash_quality".to_owned(), Err("NO_STATEMENT".to_owned())),
+        ]),
+    };
+    sources.set_story(MarketId::Us, "NASDAQ:AAPL", Ok(run("2026-10-09")));
+    causes_all(&sources, "STORY_RUN_STALE");
+    sources.set_story(MarketId::Us, "NASDAQ:AAPL", Ok(run("2026-10-12")));
+    let story = score_supply(&sources, &subject(), NOW).inputs.story;
+    assert!(story.inputs.contains(&(NEWS_SURGE, Some(2.5))));
+    assert!(story.inputs.contains(&(ADVERSE_CLEAR, Some(1.0))));
+    assert!(story.causes.contains(&(QUALITY, "NO_STATEMENT".to_owned())));
+    assert!(
+        story
+            .causes
+            .iter()
+            .any(|(item, why)| *item == "earn_surprise" && why == "ROW_ABSENT"),
+        "{:?}",
+        story.causes
+    );
+}

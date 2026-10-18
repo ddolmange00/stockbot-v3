@@ -905,6 +905,13 @@ kind = "refuse"
 severity = "info"
 
 [[reason]]
+code = "DESK_ORDER_CONFIRM_REQUIRED"
+ko = "지정가가 최우선 호가에서 많이 벗어나 확인이 필요함 — 확인 없이 받지 않음"
+detail = "바로 체결되는 쪽(매수는 매도 1호가 위, 매도는 매수 1호가 아래)으로 문턱 이상 벗어난 지정가, 또는 호가를 읽지 못해 거리를 잴 수 없는 지정가는 두 번째 확인을 실어 보내야 받는다"
+kind = "refuse"
+severity = "info"
+
+[[reason]]
 code = "DESK_TP_RESTS"
 ko = "익절 주문이 걸려 있음 — 매수 1호가가 거는 구간 안"
 detail = "거는 구간의 기준(진입 때 일봉 ATR 또는 닿을 때만)과 아래 끝이 함께 적힌다"

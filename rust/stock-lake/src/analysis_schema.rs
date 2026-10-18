@@ -712,6 +712,11 @@ pub fn mover_capture_schema_v1() -> Schema {
 ///   receipt's date — a point-in-time reader takes, per period and line, of the revisions
 ///   available by its date the one of the latest report period, then the latest receipt (a
 ///   correction of an older report never replaces a newer report's restatement).
+/// * `row_key` the row's period, line and receipt — `period_end` · `fiscal_quarter` · `basis` ·
+///   `scope` · `line` · `source_revision`, each present part `<length>:<text>`, an absent one `-`,
+///   joined by `|` (`stock_analysis::table::row_key`): the commit key with `instrument_id`. A key
+///   column may not be NULL (a null key is not a key) and `fiscal_quarter` is NULL for a fiscal
+///   year, so the key states it.
 pub fn statements_schema_v1() -> Schema {
     Schema::new(vec![
         utf8("instrument_id", false),
@@ -734,6 +739,7 @@ pub fn statements_schema_v1() -> Schema {
         Field::new("available_date", DataType::Date32, false),
         utf8("rule_version", false),
         Field::new("computed_at_ns", DataType::Int64, false),
+        utf8("row_key", false),
     ])
 }
 
@@ -751,6 +757,10 @@ pub fn statements_schema_v1() -> Schema {
 ///   (`fy` / `fp` are the filing's, not the fact period's — a comparative column carries the later
 ///   report's), `filed` the receipt date.
 /// * `fetched_at_ns` when the response was received.
+/// * `row_key` the fact's identity in its filing — `taxonomy` · `tag` · `unit` · `period_start` ·
+///   `period_end` · `accn`, each present part `<length>:<text>`, an absent one `-`, joined by `|`
+///   (`stock_analysis::table::row_key`): the commit key with `instrument_id`. A key column may not
+///   be NULL (a null key is not a key) and an instant has no `period_start`, so the key states it.
 pub fn sec_facts_schema_v1() -> Schema {
     Schema::new(vec![
         utf8("instrument_id", false),
@@ -768,6 +778,7 @@ pub fn sec_facts_schema_v1() -> Schema {
         utf8("accn", false),
         utf8("frame", true),
         Field::new("fetched_at_ns", DataType::Int64, false),
+        utf8("row_key", false),
     ])
 }
 
@@ -785,6 +796,12 @@ pub fn sec_facts_schema_v1() -> Schema {
 /// * `observed_on` the day the value describes (a source's "30 days ago" value is that day's),
 ///   `available_at_ns` when this system received it — a reader takes, per row key, the value
 ///   available by its instant with the latest receipt.
+/// * `row_key` the observation's identity — `kind` · `period_kind` · `period_end` · `metric` ·
+///   `stat` · `firm` · `observed_on` · `source_revision`, each present part `<length>:<text>`, an
+///   absent one `-`, joined by `|` (`stock_analysis::table::row_key`): the commit key with
+///   `instrument_id`. A key column may not be NULL (a null key is not a key) and a target has no
+///   period and an estimate no firm, so the key states them; `period_kind` is in it because a
+///   fiscal year and its last quarter end on one day.
 pub fn consensus_schema_v1() -> Schema {
     Schema::new(vec![
         utf8("instrument_id", false),
@@ -804,6 +821,7 @@ pub fn consensus_schema_v1() -> Schema {
         utf8("currency", true),
         utf8("rule_version", false),
         Field::new("computed_at_ns", DataType::Int64, false),
+        utf8("row_key", false),
     ])
 }
 
