@@ -33,9 +33,7 @@ Rust 서비스(stockctl 자식) 밖에서 돌리는 Python one-shot·배치·진
 
 ## 분석·요청 처리
 
-| 파일 | 용도 | 실행 시점 |
-|---|---|---|
-| (없음) | 종목 분석 = `scripts/ops/data_jobs/company_analysis.py`·`analysis_requests.py` → Rust `stock-analysis company-kr`/`company-us`(1건 수동 분석 `analyze_stock.py` 는 T4.1-KR 2026-10-18 삭제) | — |
+이 폴더에는 분석 스크립트가 없다. 종목 분석 = `scripts/ops/data_jobs/company_analysis.py`·`analysis_requests.py` → Rust `stock-analysis company-kr`/`company-us`(1건 수동 분석 `analyze_stock.py` 는 T4.1-KR 2026-10-18 삭제).
 
 ## 데이터 수집·백필
 
