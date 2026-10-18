@@ -503,6 +503,8 @@ export interface UsShortVolume {
   totals: { symbols: number | null; short_volume: number | null; total_volume: number | null; short_ratio: number | null; universe_symbols: number | null; missing_symbols: number | null } | null;
   sectors: { sector: string | null; symbols: number | null; short_volume: number | null; total_volume: number | null; short_ratio: number | null }[] | null;
   sectors_blank_reason: string | null;
+  /** 원천이 멈췄으면 그 사유(서버 문장 — FINRA 수집 작업 정지 2026-10-18, 약관). 옛 서버 = null. */
+  source_stopped: string | null;
 }
 
 function parseUsShortVolume(value: unknown, path: string): UsShortVolume | null {
@@ -510,8 +512,9 @@ function parseUsShortVolume(value: unknown, path: string): UsShortVolume | null 
   const o = obj(value, path);
   const status = str(has(o, 'status', path), `${path}.status`);
   const blank = strOrNull(opt(o, 'blank_reason') ?? null, `${path}.blank_reason`);
+  const stopped = strOrNull(opt(o, 'source_stopped') ?? null, `${path}.source_stopped`);
   if (status !== 'OK') {
-    return { status, blank_reason: blank, trade_date: null, generated_at: null, source: null, basis: null, totals: null, sectors: null, sectors_blank_reason: null };
+    return { status, blank_reason: blank, trade_date: null, generated_at: null, source: null, basis: null, totals: null, sectors: null, sectors_blank_reason: null, source_stopped: stopped };
   }
   const t = obj(has(o, 'totals', path), `${path}.totals`);
   const tp = `${path}.totals`;
@@ -539,6 +542,7 @@ function parseUsShortVolume(value: unknown, path: string): UsShortVolume | null 
             return { sector: strOrNull(has(s, 'sector', p), `${p}.sector`), symbols: n(s, 'symbols', p), short_volume: n(s, 'short_volume', p), total_volume: n(s, 'total_volume', p), short_ratio: n(s, 'short_ratio', p) };
           }),
     sectors_blank_reason: strOrNull(has(o, 'sectors_blank_reason', path), `${path}.sectors_blank_reason`),
+    source_stopped: stopped,
   };
 }
 

@@ -167,7 +167,7 @@ pub fn interest(lakes: super::Lakes<'_>, request: &Request) -> Outcome {
         .find(|(_, (position, _, _))| position.is_some_and(|p| p >= 0.0))
     else {
         return Err(Fail::Unavailable(
-            "FINRA consolidated short interest에 PIT 이전 종목 행이 없음(features us_shint — stock-filings finra-shint)."
+            "FINRA consolidated short interest에 PIT 이전 종목 행이 없음(features us_shint — stock-filings finra-shint) — 원천 정지: 약관, Public 자격 계정 대기(수집 작업 정지 2026-10-18 — 자격 없는 FINRA 파일 수집은 약관상 불가)."
                 .to_string(),
         ));
     };

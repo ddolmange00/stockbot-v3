@@ -80,7 +80,13 @@ const KR_INVESTOR_MISSING: &str =
     "외국인·기관 — 종목 수급 자료 없음(수급 수집 작업이 이 종목을 아직 받지 않음)";
 const KR_MARKET_MISSING: &str =
     "국장 시장 투자자 수급 자료 없음(장 마감 수급 수집 작업이 아직 돌지 않음)";
-const FINRA_MISSING: &str = "FINRA 공매도 거래량 자료 없음(미장 공매도 수집 작업이 아직 돌지 않음)";
+/// Why FINRA's short-volume axis is not collected (lead 2026-10-18: the tasks 'STOCK Ref
+/// short_volume US' and 'STOCK Data open_data us_shint' are disabled - FINRA's terms allow its
+/// CDN files and API only under an entitled account; a free Public account is the owner's
+/// decision). Said beside a stored file too: its trade date only ages from here.
+pub const FINRA_STOPPED: &str = "원천 정지 — 약관, Public 자격 계정 대기(FINRA 공매도 수집 작업 정지 2026-10-18 · 자격 없는 파일·API 수집은 약관상 불가)";
+const FINRA_MISSING: &str =
+    "FINRA 공매도 거래량 자료 없음 — 원천 정지(약관, Public 자격 계정 대기)";
 const DICTIONARY_MISSING: &str =
     "종목명 사전 없음(symbol_dictionary 작업 미가동) — 두 검색 마스터만";
 const SCORES_MISSING: &str = "저장된 점수 없음(analysis_scores 작업이 이 종목을 아직 쓰지 않음)";
@@ -455,6 +461,7 @@ impl RefFiles {
         if let Some(error) = &self.finra_dir_error {
             finra = json!({"status": "UNREADABLE", "blank_reason": error});
         }
+        finra["source_stopped"] = json!(FINRA_STOPPED);
         data.insert("us_short_volume".into(), finra);
         data.insert("us_flows_blank_reason".into(), json!(US_FLOWS_REASON));
         output.files.push(
