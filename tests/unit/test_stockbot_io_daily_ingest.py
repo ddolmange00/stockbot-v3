@@ -471,11 +471,14 @@ def test_a_session_one_board_left_empty_is_taken_again_by_the_next_run(tmp_path:
     lake_root = tmp_path / "canonical"
     env = {"KRX_TEST_KEY": "k"}
     seen: list[str] = []
+    # One clock across the runs: time goes on between them, as it does between scheduled runs
+    # (a fresh clock per run restarted at the same instant and gave the re-take the first run's job id).
+    clock = Clock(KR_NOW)
 
     def run(**empty: set[str]) -> int:
         with krx_client(seen, **empty) as client:
             return ingest_daily.main(
-                kr_argv(tmp_path), client=client, now_ns=Clock(KR_NOW), environ=env, sessions=kr_sessions
+                kr_argv(tmp_path), client=client, now_ns=clock, environ=env, sessions=kr_sessions
             )
 
     def held(day: str) -> set[str]:

@@ -160,8 +160,8 @@ def test_existing_company_job_restoration_mode_uses_no_analysis_or_provider_runn
 
     argv = ["--market", "US", "--cwd", str(tmp_path), "--env-file", str(env),
             "--sec-context-restore", "--sec-context-symbol", "FIX"]
-    assert module.main([*argv, "--dry-run"], runner=never) == 0
+    assert module.main([*argv, "--dry-run"], prefetch=never, assemble=never, discover=never) == 0
     assert store.load_text("US", "FIX") == parent_text
-    assert module.main(argv, runner=never) == 0
+    assert module.main(argv, prefetch=never, assemble=never, discover=never) == 0
     assert store.load("US", "FIX").reprocessing.schema_version == "analysis_reprocessing.v2"
-    assert module.main([*argv, "--sec-context-symbol", "ABSENT", "--dry-run"], runner=never) != 0
+    assert module.main([*argv, "--sec-context-symbol", "ABSENT", "--dry-run"], prefetch=never, assemble=never, discover=never) != 0
