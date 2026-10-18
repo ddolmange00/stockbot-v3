@@ -1863,6 +1863,7 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
                 market_stats: input.market_edge.clone(),
                 // The plan draws no setups overlay from this input.
                 kernel_volume: None,
+                f4: None,
             },
         ),
         None => {
@@ -5644,7 +5645,7 @@ pub fn read(
             .and_then(Value::as_str)
             == Some("RUNNER_CANDIDATE");
         let block = super::desk_pattern::block_for(runner_first, || {
-            let scan = analysis::chart::setups::last_bar_scan(reads, inst);
+            let scan = analysis::chart::setups::last_bar_scan(reads, inst, now_ns);
             // The last price newer than the judged close (`desk_pattern.rs`, "Last price").
             let newer = |judged: chrono::NaiveDate| {
                 vec![

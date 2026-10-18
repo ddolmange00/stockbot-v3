@@ -19,6 +19,17 @@
 //! states the values the setups screen states for the same day; its lines, boxes and pivots are
 //! that verdict's geometry, judged again with geometry at the reference only.
 //!
+//! **F4's feed = the lake's** (FLOW-1018 §1-5; b0's F4 fix, lead 2026-10-18): every judged window
+//! reads the instrument's adverse filings as the lake's `setup-facts` and the runner read them —
+//! the market's feed below `data/lake/analysis` as of the request
+//! (`scan_setups::adverse_feeds`, [`f4_feed`]), put on the window by `scan_setups::f4_context`
+//! ([`F4Feed::context`]). The feed reaches 45 calendar days back (52 for KR's DART list), the
+//! lake's one session's need: a judged bar whose F4 window (the `F4_EVENT_SESSIONS` sessions
+//! before it) starts before the feed is complete — an older bar of the lookback, a source not
+//! collected, an unreadable feed — has no context, and F4 is absent `EVENTS_UNSTATED`, never
+//! "no filing". The quality gate is not stated (T1.1), as in the lake: a covered window makes F4
+//! absent `QUALITY_UNSTATED`.
+//!
 //! **State** (the runner's 5-trading-day queue, [`STATE_SESSIONS`]): reference = the last bar →
 //! `READY`; otherwise [`setups::track`] over at most five bars after the reference: the entry
 //! filled → `TRIGGERED` (at the fill bar; a T6 or fired T3 verdict fills at its own close), a
@@ -77,14 +88,16 @@
 //! the runner will not act on it whatever its gate says (review G F5, 2026-10-13).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use chrono::NaiveDate;
 use rusqlite::ToSql;
 use serde_json::{Value, json};
 use stock_analysis::scan_setups::{
-    SessionTurnover, SetupsUnjudged, TurnoverReading, as_traded_close, judge_window, lane_segments,
-    over_floor, session_turnover, setup_money_floor,
+    ScanFeeds, SessionTurnover, SetupsUnjudged, TurnoverReading, adverse_feeds, as_traded_close,
+    judge_window, lane_segments, over_floor, session_turnover, setup_money_floor,
 };
+use stock_analysis::screen_inputs::Clock;
 use stock_analysis::setup_facts::{FACTS_MIN_PRICE, facts_floor};
 use stock_data::adjust::AdjustedSeries;
 use stock_data::bar::Bar;
@@ -93,7 +106,8 @@ use stock_data::edge::segments::{DEFAULT_GAP_DAYS, Segment};
 use stock_data::official_value::bar_value;
 use stock_data::screen::pyf::{Ohlcv, ohlcv_of};
 use stock_data::screen::setups::{
-    self, Bucket, GeometryHit, Outcome, SETUP_RULE, SETUP_TIMINGS, SetupHit, Timing, Track,
+    self, Bucket, GeometryHit, Outcome, SETUP_RULE, SETUP_TIMINGS, ScanContext, SetupHit, Timing,
+    Track,
 };
 use stock_data::tick::round_to_market_tick;
 use stock_domain::market::MarketId;
@@ -646,7 +660,8 @@ fn order(pair: &Pair) -> usize {
 /// The `setups` overlay of a chart's completed bars (`kernel` = the bars as kernel input, one
 /// scale `scale`; `days` = each bar's session date; `money_floor` = the market's C6 traded-value
 /// floor, the lake's and the runner's own — `stock_analysis::scan_setups::setup_money_floor`,
-/// rule `.4`; the served bars are `from..`, `label(i)` names bar `i`; `cuts` = the lane's
+/// rule `.4`; `f4` = the instrument's adverse-filing feed, [`F4Feed`] — `None` = F4 absent
+/// `EVENTS_UNSTATED`; the served bars are `from..`, `label(i)` names bar `i`; `cuts` = the lane's
 /// segments, [`LaneCuts`]). Daily charts only.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn setups_overlay(
@@ -654,6 +669,7 @@ pub(crate) fn setups_overlay(
     kernel: Result<Vec<Bar>, String>,
     days: Option<&[i32]>,
     money_floor: Option<f64>,
+    f4: Option<&F4Feed>,
     cuts: &LaneCuts<'_>,
     from: usize,
     scale: u8,
@@ -686,10 +702,13 @@ pub(crate) fn setups_overlay(
     let held: Vec<BTreeSet<Pair>> = windows
         .iter()
         .map(|w| match w {
-            Ok(w) => setups::scan(&bars[w.clone()], &days[w.clone()], money_floor)
-                .iter()
-                .map(|h| (h.setup, h.timing))
-                .collect(),
+            Ok(w) => {
+                let context = context_of(f4, &days[w.clone()]);
+                setups::scan_in(&bars[w.clone()], &days[w.clone()], money_floor, &context)
+                    .iter()
+                    .map(|h| (h.setup, h.timing))
+                    .collect()
+            }
             Err(_) => BTreeSet::new(),
         })
         .collect();
@@ -715,7 +734,8 @@ pub(crate) fn setups_overlay(
             continue;
         };
         let offset = *w.start();
-        let geometry = scan_cached(&bars[w.clone()], &days[w], money_floor);
+        let context = context_of(f4, &days[w.clone()]);
+        let geometry = scan_cached(&bars[w.clone()], &days[w], money_floor, &context);
         for pair in pairs {
             let Some(g) = geometry
                 .iter()
@@ -774,11 +794,13 @@ fn last_bar_judged() -> Value {
 /// The mini chart's `setups` (`ui.symbol_quick.v1` `mini_chart.overlays.setups`, contract §6):
 /// the verdict of the last bar only — every pair it holds, `READY` — with the same item schema,
 /// anchors before `from` (the first mini bar) starting at it; no run is walked, so `formed_at`
-/// is null.
+/// is null. `f4` = the instrument's adverse-filing feed, as in [`setups_overlay`].
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn last_bar_overlay(
     kernel: Result<Vec<Bar>, String>,
     days: Option<&[i32]>,
     money_floor: Option<f64>,
+    f4: Option<&F4Feed>,
     cuts: &LaneCuts<'_>,
     from: usize,
     scale: u8,
@@ -806,7 +828,9 @@ pub(crate) fn last_bar_overlay(
         }
     };
     let offset = *w.start();
-    let mut hits: Vec<GeometryHit> = scan_cached(&bars[w.clone()], &days[w], money_floor).to_vec();
+    let context = context_of(f4, &days[w.clone()]);
+    let mut hits: Vec<GeometryHit> =
+        scan_cached(&bars[w.clone()], &days[w], money_floor, &context).to_vec();
     hits.sort_by_key(|g| order(&(g.hit.setup, g.hit.timing)));
     let items: Vec<Value> = hits
         .into_iter()
@@ -837,14 +861,15 @@ pub(crate) fn last_bar_overlay(
 /// The quick drawer's mini chart `setups` (`ui.symbol_quick.v1` `mini_chart.overlays.setups`,
 /// contract §6): the lane's daily view assembled the way the chart route assembles it
 /// (`assemble_daily`, `chart_basis`, the bars after the view's last cut), then
-/// [`last_bar_overlay`] with the last `mini_bars` bars served. The drawer draws setups only, so
-/// the rest of the overlay set is not computed; `runner` stays null (the drawer's runner block
-/// states the instrument's candidates).
+/// [`last_bar_overlay`] with the last `mini_bars` bars served and F4's feed as of `now_ns`
+/// ([`f4_feed`]). The drawer draws setups only, so the rest of the overlay set is not computed;
+/// `runner` stays null (the drawer's runner block states the instrument's candidates).
 pub(crate) fn mini_overlay(
     reads: &InstrumentReads,
     config: &RuntimeConfig,
     inst: &Instrument,
     mini_bars: usize,
+    now_ns: i64,
 ) -> Value {
     let lake = super::lake_root(reads.root());
     let market = super::market_key(inst.market);
@@ -894,6 +919,7 @@ pub(crate) fn mini_overlay(
         .view
         .as_deref()
         .and_then(|view| view_cuts(view, &basis.days));
+    let f4 = f4_feed(reads.root(), market, &inst.symbol, now_ns);
     let mut block = last_bar_overlay(
         kernel_input(
             &rows,
@@ -904,6 +930,7 @@ pub(crate) fn mini_overlay(
         ),
         days.as_deref(),
         setup_money_floor(market),
+        f4.as_ref(),
         &match &cuts {
             Some(cuts) => LaneCuts::View(cuts),
             None => LaneCuts::Stored { kr: market == "KR" },
@@ -938,13 +965,15 @@ fn scan_cache() -> &'static std::sync::Mutex<BTreeMap<u64, std::sync::Arc<Vec<Ge
     CACHE.get_or_init(|| std::sync::Mutex::new(BTreeMap::new()))
 }
 
-/// `setups::scan_with_geometry` of one window, kept by a digest of its every input (the bars,
-/// their days, the floor) — the same input is judged once whichever route asks; a full cache is
+/// `setups::scan_with_geometry_in` of one window, kept by a digest of its every input (the bars,
+/// their days, the floor, the judge's context — F4's adverse days, `None` and an empty list apart,
+/// and the quality gate) — the same input is judged once whichever route asks; a full cache is
 /// emptied (verdicts are cheap to remake, never stale: the key is the input itself).
 pub(crate) fn scan_cached(
     bars: &[Bar],
     days: &[i32],
     money_floor: Option<f64>,
+    extra: &ScanContext<'_>,
 ) -> std::sync::Arc<Vec<GeometryHit>> {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -952,13 +981,20 @@ pub(crate) fn scan_cached(
     bars.hash(&mut hasher);
     days.hash(&mut hasher);
     money_floor.map(f64::to_bits).hash(&mut hasher);
+    extra.adverse_days.hash(&mut hasher);
+    extra.quality_ok.hash(&mut hasher);
     let key = hasher.finish();
     if let Ok(cache) = scan_cache().lock()
         && let Some(held) = cache.get(&key)
     {
         return held.clone();
     }
-    let hits = std::sync::Arc::new(setups::scan_with_geometry(bars, days, money_floor));
+    let hits = std::sync::Arc::new(setups::scan_with_geometry_in(
+        bars,
+        days,
+        money_floor,
+        extra,
+    ));
     if let Ok(mut cache) = scan_cache().lock() {
         if cache.len() >= SCAN_CACHE_CAP {
             cache.clear();
@@ -970,22 +1006,34 @@ pub(crate) fn scan_cached(
 
 /// The last bar's verdict of an instrument's daily lane, assembled as the chart judges it
 /// ([`mini_overlay`]'s steps: the lake lane, the view's price basis and last cut, the kernels'
-/// regular-session volume, the market's money floor): the kernel bars and their days of the
-/// judged window and the hits, in the kernel's order.
+/// regular-session volume, the market's money floor, F4's feed): the kernel bars and their days
+/// of the judged window, the feed and the hits, in the kernel's order.
 pub(crate) struct LastBarScan {
     /// The judged window's kernel bars (the last is the judged bar).
     pub bars: Vec<Bar>,
     /// Their session dates (days since the epoch).
     pub days: Vec<i32>,
+    /// F4's adverse-filing feed the verdict read ([`f4_feed`]); `None` = none.
+    pub f4: Option<F4Feed>,
     /// The verdict ([`scan_cached`]).
     pub hits: std::sync::Arc<Vec<GeometryHit>>,
 }
 
-/// [`LastBarScan`] of `inst`, or why there is none: `(code, number, text)` — `D1_HISTORY_SHORT`
-/// (number = the bars held), `NO_LAKE_D1`, `KERNEL_INPUT` (the kernel cannot read the bars).
+impl LastBarScan {
+    /// The judge's context of the judged window (F4's, [`F4Feed::context`]; nothing beyond the
+    /// bars without a feed) — what any further judgement of the window reads.
+    pub(crate) fn context(&self) -> ScanContext<'_> {
+        context_of(self.f4.as_ref(), &self.days)
+    }
+}
+
+/// [`LastBarScan`] of `inst` with F4's feed as of `now_ns` ([`f4_feed`]), or why there is none:
+/// `(code, number, text)` — `D1_HISTORY_SHORT` (number = the bars held), `NO_LAKE_D1`,
+/// `KERNEL_INPUT` (the kernel cannot read the bars).
 pub(crate) fn last_bar_scan(
     reads: &InstrumentReads,
     inst: &Instrument,
+    now_ns: i64,
 ) -> Result<LastBarScan, (&'static str, i64, String)> {
     let lake = super::lake_root(reads.root());
     let market = super::market_key(inst.market);
@@ -1074,16 +1122,121 @@ pub(crate) fn last_bar_scan(
             ),
         )
     })?;
+    let f4 = f4_feed(reads.root(), market, &inst.symbol, now_ns);
     let hits = scan_cached(
         &bars[w.clone()],
         &days[w.clone()],
         setup_money_floor(market),
+        &context_of(f4.as_ref(), &days[w.clone()]),
     );
     Ok(LastBarScan {
         bars: bars[w.clone()].to_vec(),
         days: days[w].to_vec(),
+        f4,
         hits,
     })
+}
+
+// ── F4's adverse-filing feed (module doc, "F4's feed") ─────────────────────────────
+
+/// One instrument's F4 feed: the market's adverse-filing feed as the lake's `setup-facts` reads it
+/// (`scan_setups::adverse_feeds` — KR the DART list, US the SEC filings list; no quality gate)
+/// and the instrument's lane id in it (`Instrument::symbol`, the key the lake's bars use).
+#[derive(Clone, Debug)]
+pub(crate) struct F4Feed {
+    /// The feed (this instrument's entries).
+    pub feeds: std::sync::Arc<ScanFeeds>,
+    /// The lane id.
+    pub id: String,
+}
+
+impl F4Feed {
+    /// The judge's context at the last session of `days` (`ScanFeeds::context`, the lake's and the
+    /// runner's `f4_context`): the adverse days when the feed is complete over the F4 window
+    /// before it, else none — `EVENTS_UNSTATED`, never "no filing".
+    pub(crate) fn context(&self, days: &[i32]) -> ScanContext<'_> {
+        self.feeds.context(&self.id, days)
+    }
+}
+
+/// The judge's context of a window whose session dates are `days`: `f4`'s, or nothing beyond the
+/// bars without a feed.
+fn context_of<'a>(f4: Option<&'a F4Feed>, days: &[i32]) -> ScanContext<'a> {
+    f4.map_or(ScanContext::NONE, |feed| feed.context(days))
+}
+
+/// Feeds held by [`f4_feed`]; a full cache is emptied.
+const F4_CACHE_CAP: usize = 512;
+
+/// (repo root, market, the clock's as-of date, lane id) → the feed, or `None` when it could not
+/// be read (kept too, so a failure is logged once per key).
+type F4Cache = BTreeMap<(PathBuf, &'static str, i32, String), Option<std::sync::Arc<ScanFeeds>>>;
+
+fn f4_cache() -> &'static std::sync::Mutex<F4Cache> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<F4Cache>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(BTreeMap::new()))
+}
+
+/// F4's feed of `symbol` in `market` as of `now_ns` ([`F4Feed`]), read below the repo `root`
+/// (`data/lake/analysis`, the lake's `setup-facts` input) once per (root, market, as-of date,
+/// symbol). `None` = no feed: the clock or a partition could not be read (logged once per key),
+/// and F4 is absent `EVENTS_UNSTATED`, as with a feed that does not cover the window.
+pub(crate) fn f4_feed(root: &Path, market: &str, symbol: &str, now_ns: i64) -> Option<F4Feed> {
+    let market = super::market_key(market);
+    let clock = match Clock::new(market, None, now_ns) {
+        Ok(clock) => clock,
+        Err(error) => {
+            eprintln!(
+                "stock-surface: F4 adverse feed {market}:{symbol} has no clock — {error} (F4 EVENTS_UNSTATED)"
+            );
+            return None;
+        }
+    };
+    let key = (root.to_path_buf(), market, clock.as_of, symbol.to_owned());
+    let held = f4_cache()
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(&key).cloned());
+    let feeds = match held {
+        Some(feeds) => feeds,
+        None => {
+            let read = adverse_feeds(
+                &root.join("data").join(stock_analysis::ANALYSIS_LAKE),
+                market_id(market),
+                std::iter::once(symbol),
+                clock,
+            );
+            let feeds = match read {
+                Ok(feeds) => Some(std::sync::Arc::new(feeds)),
+                Err(error) => {
+                    eprintln!(
+                        "stock-surface: F4 adverse feed {market}:{symbol} unreadable — {error} (F4 EVENTS_UNSTATED)"
+                    );
+                    None
+                }
+            };
+            if let Ok(mut cache) = f4_cache().lock() {
+                if cache.len() >= F4_CACHE_CAP {
+                    cache.clear();
+                }
+                cache.insert(key, feeds.clone());
+            }
+            feeds
+        }
+    };
+    feeds.map(|feeds| F4Feed {
+        feeds,
+        id: symbol.to_owned(),
+    })
+}
+
+/// The wall clock (UTC ns): the instant the chart route reads F4's feed as of (`None` before the
+/// epoch or past `i64`).
+pub(crate) fn wall_ns() -> Option<i64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_nanos()).ok())
 }
 
 // ── runner eligibility (module doc, "Eligibility") ──────────────────────────────
@@ -1741,6 +1894,7 @@ mod tests {
             Ok(bars.clone()),
             Some(days.as_slice()),
             None,
+            None,
             &US,
             0,
             2,
@@ -1768,7 +1922,16 @@ mod tests {
             assert_eq!(it["runner"], Value::Null);
         }
         // The mini states the same verdict.
-        let mini = last_bar_overlay(Ok(bars), Some(days.as_slice()), None, &US, 270, 2, &label);
+        let mini = last_bar_overlay(
+            Ok(bars),
+            Some(days.as_slice()),
+            None,
+            None,
+            &US,
+            270,
+            2,
+            &label,
+        );
         assert_eq!(mini["items"].as_array().unwrap().len(), lake.len());
     }
 
@@ -1783,6 +1946,7 @@ mod tests {
             Tf::D1,
             Ok(bars.clone()),
             Some(days.as_slice()),
+            None,
             None,
             &LaneCuts::View(&after),
             0,
@@ -1802,6 +1966,7 @@ mod tests {
             Ok(bars.clone()),
             Some(days.as_slice()),
             None,
+            None,
             &LaneCuts::View(&after),
             270,
             2,
@@ -1814,6 +1979,7 @@ mod tests {
             Tf::D1,
             Ok(bars.clone()),
             Some(days.as_slice()),
+            None,
             None,
             &LaneCuts::View(&late),
             0,
@@ -1832,6 +1998,7 @@ mod tests {
             Ok(bars),
             Some(days.as_slice()),
             None,
+            None,
             &LaneCuts::View(&late),
             270,
             2,
@@ -1849,6 +2016,7 @@ mod tests {
             Tf::D1,
             Ok(bars),
             Some(days.as_slice()),
+            None,
             None,
             &US,
             from,
@@ -1992,6 +2160,142 @@ mod tests {
         assert_eq!(item["package_blank_reason"], item["runner_blank_reason"]);
     }
 
+    /// stock-data's path fixture (`screen::setups` tests' `path_rows` + `bars_of`): closes through
+    /// the knots, each bar opening at the last close with a 0.3 % wick, weekdays from 2024-01-01.
+    fn path(knots: &[(usize, f64)]) -> (Vec<Bar>, Vec<i32>) {
+        let last = knots.last().expect("knots").0;
+        let mut closes = vec![0.0; last + 1];
+        for w in knots.windows(2) {
+            let ((i0, c0), (i1, c1)) = (w[0], w[1]);
+            for (i, close) in closes.iter_mut().enumerate().take(i1 + 1).skip(i0) {
+                *close = c0 + (c1 - c0) * (i - i0) as f64 / (i1 - i0) as f64;
+            }
+        }
+        let cents = |p: f64| (p * 100.0).round() as i64;
+        let px = |c: i64| -> Price { Fixed::new(c, 2).unwrap() };
+        let mut bars = Vec::with_capacity(closes.len());
+        let mut days = Vec::with_capacity(closes.len());
+        let mut day: i32 = 19_723; // 2024-01-01 (a Monday)
+        let mut open = closes[0];
+        for (i, &close) in closes.iter().enumerate() {
+            let (o, c) = (cents(open), cents(close));
+            let h = cents(open.max(close) * 1.003).max(o).max(c);
+            let l = cents(open.min(close) * 0.997).min(o).min(c);
+            bars.push(
+                Bar::new(
+                    i as i64 * 86_400_000_000_000,
+                    px(o),
+                    px(h),
+                    px(l),
+                    px(c),
+                    1_000_000,
+                )
+                .unwrap(),
+            );
+            days.push(day);
+            day += if (day + 3).rem_euclid(7) == 4 { 3 } else { 1 };
+            open = close;
+        }
+        (bars, days)
+    }
+
+    /// F4 reads the instrument's adverse-filing feed as the lake does (FLOW-1018 §1-5, b0's F4
+    /// fix): a reduce filing inside the F4 window (and, here, a stated quality gate) gives the
+    /// chart and the mini the verdict `scan_in` gives with the same context; a feed whose `since`
+    /// does not reach the window's first F4 session is no context — F4 absent `EVENTS_UNSTATED`,
+    /// not "no filing". The same bars are judged first without a feed: the verdict cache must key
+    /// the context, or the covered call would read the uncovered verdict.
+    #[test]
+    fn f4_reads_the_adverse_feed_the_way_the_lake_does() {
+        const F4: &str = "F4_ADVERSE_ABSORB_RECLAIM";
+        let (bars, days) = path(&[
+            (0, 50.0),
+            (150, 100.0),
+            (158, 85.0),
+            (162, 93.0),
+            (165, 88.0),
+            (170, 92.8),
+        ]);
+        let last = bars.len() - 1;
+        let ready_f4 = |v: &Value| -> Vec<Value> {
+            v["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|i| i["setup"] == F4 && i["state"] == "READY")
+                .cloned()
+                .collect()
+        };
+        let feed = |since: i32| F4Feed {
+            feeds: std::sync::Arc::new(ScanFeeds {
+                adverse: [("X".to_owned(), vec![days[151]])].into(),
+                adverse_since: [("X".to_owned(), since)].into(),
+                quality: [("X".to_owned(), true)].into(),
+            }),
+            id: "X".to_owned(),
+        };
+        let overlay = |f4: Option<&F4Feed>| {
+            setups_overlay(
+                Tf::D1,
+                Ok(bars.clone()),
+                Some(days.as_slice()),
+                None,
+                f4,
+                &US,
+                0,
+                2,
+                &label,
+            )
+        };
+        let mini = |f4: Option<&F4Feed>| {
+            last_bar_overlay(
+                Ok(bars.clone()),
+                Some(days.as_slice()),
+                None,
+                f4,
+                &US,
+                0,
+                2,
+                &label,
+            )
+        };
+        // No feed: F4 is not judged.
+        assert!(ready_f4(&overlay(None)).is_empty());
+        assert!(ready_f4(&mini(None)).is_empty());
+        // A feed complete over the window: the lake's verdict with the same context.
+        let covered = feed(days[0]);
+        let context = covered.context(&days);
+        assert_eq!(context.adverse_days, Some(&[days[151]][..]));
+        let lake = setups::scan_in(&bars, &days, None, &context);
+        let hit = lake
+            .iter()
+            .find(|h| h.setup == F4)
+            .expect("the fixture holds F4 with the event and the quality gate");
+        let v = overlay(Some(&covered));
+        let items = ready_f4(&v);
+        assert_eq!(items.len(), 1, "{v}");
+        assert_eq!(items[0]["timing"], json!(hit.timing.short()));
+        assert_eq!(items[0]["entry"], stat(hit.entry, 2));
+        assert_eq!(items[0]["invalidation"], stat(hit.invalidation, 2));
+        assert_eq!(items[0]["hard_stop"], stat(hit.hard_stop, 2));
+        assert_eq!(items[0]["state_at"], json!(format!("d{last}")));
+        let m = mini(Some(&covered));
+        let items = ready_f4(&m);
+        assert_eq!(items.len(), 1, "{m}");
+        assert_eq!(items[0]["entry"], stat(hit.entry, 2));
+        // A feed complete only from the session after the window's first F4 session: no context.
+        let short = feed(days[last - setups::F4_EVENT_SESSIONS + 1]);
+        let context = short.context(&days);
+        assert_eq!(context.adverse_days, None);
+        let (_, absent) = setups::scan_explain_in(&bars, &days, None, &context);
+        assert_eq!(
+            absent.iter().find(|a| a.setup == F4).map(|a| a.cause),
+            Some("EVENTS_UNSTATED")
+        );
+        assert!(ready_f4(&overlay(Some(&short))).is_empty());
+        assert!(ready_f4(&mini(Some(&short))).is_empty());
+    }
+
     #[test]
     fn other_timeframes_short_history_and_unreadable_days_are_blank_not_empty() {
         let (bars, days) = series(330, 0.3);
@@ -2000,6 +2304,7 @@ mod tests {
             Ok(bars.clone()),
             Some(days.as_slice()),
             None,
+            None,
             &US,
             0,
             2,
@@ -2007,12 +2312,23 @@ mod tests {
         );
         assert_eq!(w["items"], Value::Null);
         assert!(w["blank_reason"].is_string());
-        let no_days = setups_overlay(Tf::D1, Ok(bars.clone()), None, None, &US, 0, 2, &label);
+        let no_days = setups_overlay(
+            Tf::D1,
+            Ok(bars.clone()),
+            None,
+            None,
+            None,
+            &US,
+            0,
+            2,
+            &label,
+        );
         assert_eq!(no_days["items"], Value::Null);
         let short = setups_overlay(
             Tf::D1,
             Ok(bars[..59].to_vec()),
             Some(&days[..59]),
+            None,
             None,
             &US,
             0,
@@ -2031,6 +2347,7 @@ mod tests {
             Tf::D1,
             Err("scale".into()),
             Some(days.as_slice()),
+            None,
             None,
             &US,
             0,
@@ -2066,6 +2383,7 @@ mod tests {
                 Ok(bars.clone()),
                 Some(days.as_slice()),
                 None,
+                None,
                 &US,
                 0,
                 2,
@@ -2076,6 +2394,7 @@ mod tests {
             std::hint::black_box(last_bar_overlay(
                 Ok(bars.clone()),
                 Some(days.as_slice()),
+                None,
                 None,
                 &US,
                 270,

@@ -7,7 +7,7 @@
 //!
 //! | step | kernel |
 //! |---|---|
-//! | verdict | `stock_data::screen::setups::scan_with_geometry` on the last bar's window, the chart's very input (`chart::setups::last_bar_scan`: the lake lane on the view's price basis, the kernels' regular-session volume, the market's money floor) — shared with the chart overlays, judged once (`scan_cached`) |
+//! | verdict | `stock_data::screen::setups::scan_with_geometry_in` on the last bar's window, the chart's very input (`chart::setups::last_bar_scan`: the lake lane on the view's price basis, the kernels' regular-session volume, the market's money floor, F4's adverse-filing feed as the lake reads it) — shared with the chart overlays, judged once (`scan_cached`) |
 //! | playbook | `stock_strategy::playbook::of_pair` of each pair the verdict names |
 //! | package | the active set's scenario package whose discovery rule lists the pair and which pins `SETUP_SCENARIO_FACTORY_V2` (the deployed playbook versions) |
 //! | scenario | `stock_strategy::lifecycle::setup_scenario_v2_at` — scope `rule.scope_of(pair)`, `E` and `X` at the setup fact's precision (six decimals, as the runner's `STRUCTURE.SETUPS` publishes them; the factory puts `E` on the tick by timing and `X` down), the judged bar's session completion as the detection, the request instant as the creation, the D1 ATR14 of the window, the last price below |
@@ -37,8 +37,9 @@
 //! `X`, a low at `H`, a breakout line beyond its chase cap), the one whose close is nearest its
 //! entry line in ATR, with the condition it missed; none stood = `NO_STRUCTURE` (no base, box,
 //! pivot or zone of any pair formed by the judged bar); and `absent_setups`, every setup whose
-//! structure did not form, with its detector's first failed precondition (`setups::scan_explain`,
-//! one of `ABSENT_CAUSES`, and the numbers read). No verdict is the scan's cause
+//! structure did not form, with its detector's first failed precondition
+//! (`setups::scan_explain_in` on the verdict's own context — F4's feed, so F4 states the lake's
+//! cause — one of `ABSENT_CAUSES`, and the numbers read). No verdict is the scan's cause
 //! (`D1_HISTORY_SHORT:n`, `NO_LAKE_D1`, …).
 //!
 //! # Priority
@@ -307,10 +308,13 @@ pub(crate) fn desk_patterns(
                 SETUP_TIMINGS.len()
             )
         )]);
-        let (misses, absent) = stock_data::screen::setups::scan_explain(
+        // The verdict's own context (F4's adverse-filing feed), so a missing F4 states the
+        // lake's cause (`EVENTS_UNSTATED` uncovered, `QUALITY_UNSTATED` covered).
+        let (misses, absent) = stock_data::screen::setups::scan_explain_in(
             &scan.bars,
             &scan.days,
             stock_analysis::scan_setups::setup_money_floor(market.code()),
+            &scan.context(),
         );
         block["nearest_setup"] = nearest_setup(&misses);
         // Why each setup that did not stand has no structure (SB-69 part 2): its first failed
@@ -521,6 +525,7 @@ mod tests {
                         .unwrap()
                 })
                 .collect(),
+            f4: None,
             hits: Arc::new(hits),
         }
     }
