@@ -559,6 +559,11 @@ export interface Sizing {
   deviation_confirm_required: boolean | null;
   deviation_confirm_required_blank_reason: string | null;
   sized_at: string | null;
+  /**
+   * 위험 R 의 합계(T2 계약 10-19 — 0.5R · 1R): 이 표의 차수 비율 · 손절 줄을 지킨 합계 수량과 차수마다 수량. 그 전 서버는 빈 목록,
+   * 정하지 못한 R 은 `total_qty` null 과 그 사유.
+   */
+  qty_at_r: { r_bp: number; total_qty: string | null; legs_qty: string[]; blank_reason: string | null }[];
 }
 
 export interface OrderPreview {
@@ -762,6 +767,20 @@ function parseSizing(value: unknown, path: string): Sizing {
     deviation_confirm_required: boolOrNull(opt(o, 'deviation_confirm_required'), `${path}.deviation_confirm_required`),
     deviation_confirm_required_blank_reason: why(o, 'deviation_confirm_required', path),
     sized_at: strOrNull(has(o, 'sized_at', path), `${path}.sized_at`),
+    qty_at_r: (() => {
+      const v = opt(o, 'qty_at_r');
+      if (v === null) return [];
+      return list(v, `${path}.qty_at_r`, (r, p) => {
+        const ro = obj(r, p);
+        const legs = opt(ro, 'legs_qty');
+        return {
+          r_bp: num(has(ro, 'r_bp', p), `${p}.r_bp`),
+          total_qty: decimalOrNull(opt(ro, 'total_qty'), `${p}.total_qty`),
+          legs_qty: legs === null ? [] : list(legs, `${p}.legs_qty`, (q, qp) => decimal(q, qp)),
+          blank_reason: strOrNull(opt(ro, 'total_qty_blank_reason'), `${p}.total_qty_blank_reason`),
+        };
+      });
+    })(),
   };
 }
 

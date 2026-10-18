@@ -9,6 +9,11 @@ import { priceOf, qtyOf, raiseOnly, type Line, type StopLine } from './lineOrder
 import { priceString, type Draft, type HumanPlaybook, type Market, type Side, type Tif } from './orderTicket';
 
 const POS_KEY = 'desk.orderTicket.pos';
+
+/** 줄 목록의 모습(가격 · 수량 글) — 다시 깔기 전후를 견준다. */
+function rowsKey(lines: readonly Line[]): string {
+  return lines.map((l) => `${l.price.replace(/,/g, '').trim()}x${l.qty.trim()}`).join('|');
+}
 const OPEN_KEY = 'desk.orderTicket.open';
 
 function readPos(): { x: number; y: number } | null {
@@ -108,6 +113,11 @@ class OrderDraftStore {
   sellInval = $state<string | null>(null);
   /** 매도 탭이 시작한 서버 줄과 그 출처 열쇠(로트 · 판) — 열쇠가 바뀌면 줄을 다시 깐다. */
   base = $state.raw<{ key: string; tps: Line[]; stops: Line[]; inval: string | null } | null>(null);
+  /**
+   * 서버 줄이 바뀌어(로트 판이 움직임) 사람이 고치던 매도 탭 줄을 다시 깐 블록 — 그때 깐 줄의 모습(`rowsKey`). 그 블록을 다시 고치면 모습이
+   * 달라져 표시가 사라진다(리드 10-19: '서버 줄 바뀜' 한 줄, 다음 고침에 지움).
+   */
+  relaid = $state.raw<{ tps: string | null; stops: string | null; inval: string | null }>({ tps: null, stops: null, inval: null });
 
   /** 탭을 고른다(사람). */
   pickTab(tab: 'buy' | 'sell'): void {
@@ -118,11 +128,30 @@ class OrderDraftStore {
   /** 서버 줄로 매도 탭을 깐다 — 같은 열쇠면 사람이 고친 줄을 두고, 새 열쇠면 바꾼다. */
   setBase(base: { key: string; tps: Line[]; stops: (Line & { floor?: string | null })[]; inval: string | null }): void {
     if (this.base?.key === base.key) return;
+    const old = this.base;
+    // 앞 서버 줄에서 사람이 고치던 블록 — 다시 깔면 그 고침이 사라지므로 표시한다(처음 깔 때 · 고치지 않은 블록은 표시 없음).
+    const editedTps = old !== null && rowsKey(this.tps) !== rowsKey(old.tps);
+    const editedStops = old !== null && rowsKey(this.stops) !== rowsKey(old.stops);
+    const editedInval = old !== null && (this.sellInval ?? '') !== (old.inval ?? '');
     this.base = { key: base.key, tps: base.tps, stops: base.stops.map((l) => ({ price: l.price, qty: l.qty })), inval: base.inval };
     this.tps = base.tps.map((l) => ({ ...l }));
     // 바닥 = 서버가 준 줄의 바닥(T2 계약 `floor`), 없으면 지금 가격(올리기만).
     this.stops = base.stops.map((l) => ({ price: l.price, qty: l.qty, floor: l.floor ?? l.price }));
     this.sellInval = base.inval;
+    this.relaid = {
+      tps: editedTps ? rowsKey(this.tps) : null,
+      stops: editedStops ? rowsKey(this.stops) : null,
+      inval: editedInval ? (this.sellInval ?? '') : null,
+    };
+  }
+
+  /** 다시 깐 뒤 아직 고치지 않은 블록인가 — '서버 줄 바뀜' 표시. */
+  relaidShown(block: 'tps' | 'stops' | 'inval'): boolean {
+    const at = this.relaid[block];
+    if (at === null) return false;
+    if (block === 'tps') return rowsKey(this.tps) === at;
+    if (block === 'stops') return rowsKey(this.stops) === at;
+    return (this.sellInval ?? '') === at;
   }
 
   /** 차트에 그릴 선 — 이 종목의 창이 열려 있을 때만, 열린 탭의 줄(D8 — 선을 끌면 그 줄의 가격, 줄을 고치면 선). */
@@ -189,6 +218,7 @@ class OrderDraftStore {
       this.stops = [];
       this.sellInval = null;
       this.base = null;
+      this.relaid = { tps: null, stops: null, inval: null };
       return true;
     }
     return false;

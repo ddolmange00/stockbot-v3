@@ -927,6 +927,15 @@
     }
   }
 
+  /** 위험 R 칩(서버 `sizing.qty_at_r`) — 차수마다 수량이 같은 차수 수면 그대로, 아니면 합계를 지금 비율로. */
+  function applyR(q: { total_qty: string | null; legs_qty: string[] }): void {
+    if (q.legs_qty.length === orderDraft.legs.length) {
+      orderDraft.legs = orderDraft.legs.map((l, i) => ({ ...l, qty: trimDecimal(q.legs_qty[i]) }));
+    } else if (q.total_qty !== null) {
+      orderDraft.legs = scaleTotal(orderDraft.legs, Number(trimDecimal(q.total_qty)));
+    }
+  }
+
   // ── 머리 · 눈금 · 위험 상자 — 서버 값만 ──
   const fmt = (p: number) => decimalText(trimDecimal(String(p)));
   /** 보유 손절 줄의 이름 — 서버 줄 상태(손절 · 본절, 바뀌지 않은 줄만), 새로 더한 줄은 손절. */
@@ -1126,8 +1135,9 @@
                 {@const s = steps.find((x) => x.pct_bp === bp) ?? null}
                 <button type="button" class="chip" disabled={!s || s.qty === null} use:tip={s && s.qty === null ? reasonText(s.qty_blank_reason) : !s ? '미리보기 대기' : null} onclick={() => s?.qty && (orderDraft.legs = scaleTotal(orderDraft.legs, Number(s.qty)))}>현금 {bp / 100}%</button>
               {/each}
-              {#each ['0.5', '1'] as r (r)}
-                <button type="button" class="chip" disabled use:tip={'위험 R 로 합계 — 서버 계약 대기'}>위험 {r}R</button>
+              {#each [5000, 10000] as rb (rb)}
+                {@const q = sz?.qty_at_r.find((x) => x.r_bp === rb) ?? null}
+                <button type="button" class="chip" disabled={!q || q.total_qty === null} use:tip={!q ? '위험 R 합계 — 서버 미리보기에 없음' : q.total_qty === null ? q.blank_reason : null} onclick={() => q && applyR(q)}>위험 {rb / 10000}R</button>
               {/each}
             </div>
           </div>
@@ -1212,7 +1222,7 @@
           </div>
 
           <div class="blk sep">
-            <p class="bh"><span class="lab tp">익절</span>{#if tpWarn(orderDraft.tps, lotQty, true) ?? tpNearWhy}<span class="warn">{tpWarn(orderDraft.tps, lotQty, true) ?? tpNearWhy}</span>{/if}</p>
+            <p class="bh"><span class="lab tp">익절</span>{#if orderDraft.relaidShown('tps')}<span class="warn">서버 줄 바뀜</span>{:else if tpWarn(orderDraft.tps, lotQty, true) ?? tpNearWhy}<span class="warn">{tpWarn(orderDraft.tps, lotQty, true) ?? tpNearWhy}</span>{/if}</p>
             {#each orderDraft.tps as l, i (i)}
               <LineRow
                 label={`익절${orderDraft.tps.length > 1 ? i + 1 : ''}`}
@@ -1231,7 +1241,7 @@
           </div>
 
           <div class="blk sep">
-            <p class="bh"><span class="lab stop">손절 · 본절</span>{#if stopWarn(orderDraft.stops, lotQty)}<span class="warn">{stopWarn(orderDraft.stops, lotQty)}</span>{:else if breakeven}<span class="note tnum">본절가 {breakeven}</span>{/if}</p>
+            <p class="bh"><span class="lab stop">손절 · 본절</span>{#if orderDraft.relaidShown('stops')}<span class="warn">서버 줄 바뀜</span>{:else if stopWarn(orderDraft.stops, lotQty)}<span class="warn">{stopWarn(orderDraft.stops, lotQty)}</span>{:else if breakeven}<span class="note tnum">본절가 {breakeven}</span>{/if}</p>
             {#each orderDraft.stops as l, i (i)}
               <LineRow
                 label={stopName(i, orderDraft.stops.length)}
@@ -1251,7 +1261,7 @@
           </div>
 
           <div class="blk sep">
-            <p class="bh"><span class="lab inval">무효(종가)</span></p>
+            <p class="bh"><span class="lab inval">무효(종가)</span>{#if orderDraft.relaidShown('inval')}<span class="warn">서버 줄 바뀜</span>{/if}</p>
             {#if orderDraft.sellInval !== null}
               <LineRow label="전량" tone="inval" price={orderDraft.sellInval} qty={String(lotQty)} qtyReadonly onprice={(v) => (orderDraft.sellInval = v)} onstep={stepper(() => orderDraft.sellInval ?? '', (v) => (orderDraft.sellInval = v))} stepWhy={tickWhy} ondel={() => (orderDraft.sellInval = null)} />
             {:else}
