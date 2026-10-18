@@ -32,6 +32,7 @@
 #![recursion_limit = "256"]
 
 pub mod dart_business;
+pub mod dart_company;
 pub mod dart_dilution;
 pub mod dart_filings;
 pub mod dart_ir;

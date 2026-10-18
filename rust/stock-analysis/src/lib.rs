@@ -29,6 +29,7 @@ pub mod bars;
 pub mod business_us;
 pub mod capture;
 pub mod charts;
+pub mod company_kr;
 pub mod company_news;
 pub mod company_us;
 pub mod compute;

@@ -62,6 +62,11 @@
 //!     (RPT-N5: OpenDART elestock + majorstock of each KR instrument in the file not read today,
 //!      hyslrSttus of its periodic reports of the last two years not held; the file = one symbol
 //!      a line, `stock-surface interest-symbols --market KR` or one requested symbol)
+//! stock-filings dart-company --data-root <data> --env-file <env> --symbols-file <file>
+//!     [--max-calls 500] [--dry-run]
+//!     (company_analysis KR port: OpenDART company.json of each KR instrument's company in the
+//!      file whose provider_cache company_<corp> is absent or older than 30 days, never asked
+//!      first -> {"cache_date", "corp_code", "payload"}; DART_API_KEY alone, never printed)
 //! stock-filings dart-dilution --data-root <data> --env-file <env> --symbols-file <file>
 //!     [--max-calls 500] [--dry-run]
 //!     (RPT-N4: OpenDART DS005 bond decisions of each KR instrument in the file (from 2015, once a
@@ -187,7 +192,7 @@
 //! per partition. Exit 0 = done · 2 = the source refused or did not read (a part of it, for the
 //! IR notices: what was read is committed) · 3 = the lake refused · 1 = usage.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -214,6 +219,8 @@ const USAGE: &str = "stock-filings treasury-yields --data-root <data> [--years 2
                      stock-filings kis-consensus --data-root <data> --env-file <env> \
                      --token-cache-dir <dir> [--rest-rate N] [--max-calls 3000] [--dry-run] | \
                      stock-filings dart-ownership --data-root <data> --env-file <env> \
+                     --symbols-file <file> [--max-calls 500] [--dry-run] | \
+                     stock-filings dart-company --data-root <data> --env-file <env> \
                      --symbols-file <file> [--max-calls 500] [--dry-run] | stock-filings \
                      dart-dilution --data-root <data> --env-file <env> --symbols-file <file> \
                      [--max-calls 500] [--dry-run] | stock-filings sec-form4 \
@@ -265,6 +272,7 @@ fn main() -> ExitCode {
         Some("finnhub-pass") => finnhub_pass(args),
         Some("kis-consensus") => kis_consensus(args),
         Some("dart-ownership") => dart_ownership(args),
+        Some("dart-company") => dart_company(args),
         Some("dart-dilution") => dart_dilution(args),
         Some("sec-form4") => sec_form4(args),
         Some("dart-risk") => dart_risk(args),
@@ -925,6 +933,107 @@ fn dart_ownership(args: impl Iterator<Item = String>) -> ExitCode {
                     "largest": done.largest, "asked_without_answer": done.asked,
                     "failed": done.failed, "stopped": done.stopped, "left": done.left,
                     "written": done.written,
+                })
+            );
+            if done.failed.is_empty() && done.stopped.is_none() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(2)
+            }
+        }
+        Err(why) => lake_error(why),
+    }
+}
+
+/// `dart-company` (module doc, `stock_filings::dart_company`).
+fn dart_company(args: impl Iterator<Item = String>) -> ExitCode {
+    use stock_filings::dart_company::{held, plan, run};
+    use stock_filings::dart_statements::{DAILY_LIMIT, TIMEOUT};
+
+    let flags = match scoped_flags(args, 500, DAILY_LIMIT) {
+        Ok(flags) => flags,
+        Err(code) => return code,
+    };
+    let lake = flags.data_root.join("lake").join("analysis");
+    let now = now_ns();
+    let lake_error = |why: String| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "dart-company", "lake_error": why})
+        );
+        ExitCode::from(3)
+    };
+    let instruments = match stock_analysis::statements::kr::corp_codes(&lake, now) {
+        Ok(instruments) => instruments,
+        Err(e) => return lake_error(e.to_string()),
+    };
+    // A class share's company is its issuer's: the reference states the corp code of the common
+    // share, so a class share without one is counted, not asked (company-kr reads the issuer's).
+    let mut corps: BTreeSet<String> = BTreeSet::new();
+    let mut without_corp = 0_usize;
+    for symbol in &flags.symbols {
+        match instruments.get(symbol) {
+            Some(corp) => {
+                corps.insert(corp.clone());
+            }
+            None => without_corp += 1,
+        }
+    }
+    let held = match held(&lake) {
+        Ok(held) => held,
+        Err(why) => return lake_error(why),
+    };
+    let asks = plan(&corps, &held, now);
+    if flags.dry_run || asks.is_empty() {
+        println!(
+            "{}",
+            serde_json::json!({
+                "producer": "dart-company", "symbols": flags.symbols.len(),
+                "symbols_without_corp": without_corp, "companies": corps.len(),
+                "planned": asks.len(), "dry_run": flags.dry_run,
+            })
+        );
+        return ExitCode::SUCCESS;
+    }
+    let source_error = |why: &str| {
+        println!(
+            "{}",
+            serde_json::json!({"producer": "dart-company", "error": why})
+        );
+        ExitCode::from(2)
+    };
+    let Some(env_file) = flags.env_file else {
+        eprintln!("--env-file required; {USAGE}");
+        return ExitCode::from(1);
+    };
+    // The key is read by name and goes into the request only — no line carries it.
+    let Ok(file) = stock_stream::config::EnvFile::read(&env_file) else {
+        return source_error("DISCLOSURE_ENV_FILE_UNREADABLE");
+    };
+    let Some(key) = file
+        .get("DART_API_KEY")
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+    else {
+        return source_error("DISCLOSURE_DART_API_KEY_MISSING");
+    };
+    let runtime = match runtime() {
+        Ok(runtime) => runtime,
+        Err(code) => return code,
+    };
+    let Ok(client) = reqwest::Client::builder().timeout(TIMEOUT).build() else {
+        return source_error("DISCLOSURE_HTTP_CLIENT");
+    };
+    match runtime.block_on(run(&lake, &client, key, &asks, flags.max_calls, now_ns)) {
+        Ok(done) => {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "producer": "dart-company", "symbols": flags.symbols.len(),
+                    "symbols_without_corp": without_corp, "companies": corps.len(),
+                    "planned": done.planned, "calls": done.calls, "profiles": done.profiles,
+                    "no_data": done.no_data, "failed": done.failed, "stopped": done.stopped,
+                    "left": done.left, "written": done.written,
                 })
             );
             if done.failed.is_empty() && done.stopped.is_none() {
