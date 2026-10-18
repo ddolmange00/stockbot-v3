@@ -527,7 +527,10 @@ pub struct Fund {
     pub as_of: Option<String>,
 }
 
-/// `us_sector_etf_holdings.json` (observation only, decision weight 0).
+/// `us_sector_etf_holdings.json` (observation only, decision weight 0) — a stored file: its
+/// collector (`spdr_sector_holdings`, the SPDR funds' daily holdings from ssga.com) was removed on
+/// 2026-10-18 (lead decision, source-terms addendum C10: the publisher's terms do not explicitly
+/// permit our automated use); the file stays (owner decision) and is read as it is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Holdings {
     /// `generated_at_utc`.

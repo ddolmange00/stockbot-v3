@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""섹터 ETF 편입 관측 생산자 — 국장(KIS ETF 구성종목) · 미장(SPDR Select Sector).
+"""섹터 ETF 편입 관측 생산자 — 국장(KIS ETF 구성종목).
 
     python scripts/ops/data_jobs/sector_etf_holdings.py --market KR [--env-file env/trade.env]
-    python scripts/ops/data_jobs/sector_etf_holdings.py --market US [--enable-spdr]
 
 **관측 전용 · 판단 가중 0**: 섹터 소속 정본(국장 KIS 지수업종 · 미장 NASDAQ 스크리너)을 바꾸지 않는다.
 지도(`ui.market_map.v1`)의 "같은 섹터 ETF" 연결(`link_kinds.SECTOR_ETF`)만 이 파일을 읽는다.
@@ -24,18 +23,19 @@
   ``as_of`` = 조회한 KST 날짜(KIS 가 내주는 그 시각의 구성 — 기준일 칸이 응답에 없다).
   전 펀드 실패면 직전 파일을 그대로 둔다(종료 2).
 
-미장(``--market US``): 분석 워커 슬롯(`_run_us_sector_etf_holdings_once`)과 **같은 함수**
-`spdr_sector_holdings.refresh_us_sector_etf_holdings` 를 부른다(전환 뒤 그 워커가 멈춘다). 약관 확인 전
-기본 OFF — ``--enable-spdr`` 또는 env ``SPDR_SECTOR_HOLDINGS_ENABLED=1`` 일 때만 받는다. 비교 라벨은 당일
-NASDAQ 스크리너 캐시가 있을 때만(새 콜 0).
+미장(``--market US``, SPDR Select Sector 일간 보유종목을 ssga.com 에서 받던 경로)은 2026-10-18 에 뺐다 —
+리드 결정: 약관이 우리 자동 이용을 명시적으로 허락하지 않는 상용 원천은 제거한다(발행처 약관 미확인,
+`docs/research/2026-10-18-source-terms-addendum.md` C10). 그 수집기 `spdr_sector_holdings` 와 수집 게이트
+``SPDR_SECTOR_HOLDINGS_ENABLED`` 도 함께 빠졌다. 이미 저장된 ``us/state/us_sector_etf_holdings.json`` 은
+그대로 두고(삭제는 owner 결정) 지도(`stock-host` atlas)가 남은 파일만 읽는다. 등록된 작업은 원래
+``--market KR`` 만 돈다.
 
-권장 일정: 국장 장마감 뒤 18:30 KST(다음 거래일 PDF 가 반영된 뒤) · 미장 장마감 뒤 18:30 ET.
+권장 일정: 국장 장마감 뒤 18:30 KST(다음 거래일 PDF 가 반영된 뒤).
 """
 
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
@@ -196,47 +196,12 @@ def run_kr(
     return rd.EXIT_PARTIAL if errors else rd.EXIT_OK
 
 
-def run_us(data_root: Path, enabled: bool, now: datetime, log: Callable[[str], None]) -> int:
-    from stockbot.markets.us.sources.spdr_sector_holdings import refresh_us_sector_etf_holdings
-    from stockbot.markets.us.sources.us_sector_provider import load_us_sectors
-
-    def no_new_call(url: str) -> str:
-        raise OSError("당일 스크리너 캐시 없음 — 새 콜 금지")
-
-    sector_by_symbol: dict[str, str] | None = None
-    try:
-        sector_map = load_us_sectors(
-            cache_dir=data_root / "us" / "observe" / "universe",
-            http_get=no_new_call,
-            today_yyyymmdd=now.astimezone(UTC).strftime("%Y%m%d"),
-        )
-        sector_by_symbol = {s: r.sector for s, r in sector_map.rows.items() if r.sector}
-    except Exception as exc:
-        log(f"NASDAQ 스크리너 당일 캐시 없음 — 불일치 계량 생략({type(exc).__name__})")
-    result = refresh_us_sector_etf_holdings(
-        data_root / "us" / "state",
-        now=now,
-        enabled=enabled,
-        sector_by_symbol=sector_by_symbol,
-    )
-    log(f"SPDR: {result}")
-    status = str(result.get("status") or "")
-    if status in {"OK"}:
-        return rd.EXIT_OK
-    if status == "DISABLED_BY_LICENSE":
-        return rd.EXIT_USAGE
-    if status == "PARTIAL":
-        return rd.EXIT_PARTIAL
-    return rd.EXIT_SOURCE
-
-
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="섹터 ETF 편입 관측(국장 KIS · 미장 SPDR)")
-    parser.add_argument("--market", required=True, choices=("KR", "US"))
+    parser = argparse.ArgumentParser(description="섹터 ETF 편입 관측(국장 KIS)")
+    parser.add_argument("--market", required=True, choices=("KR",))
     parser.add_argument("--data-root", default=str(rd.default_data_root()))
     parser.add_argument("--env-file", default=None)
     parser.add_argument("--config", default=str(DEFAULT_CONFIG))
-    parser.add_argument("--enable-spdr", action="store_true", help="미장 SPDR 수집 켜기(약관 확인 뒤)")
     return parser
 
 
@@ -251,9 +216,6 @@ def main(
     moment = now or datetime.now(UTC)
     log = rd.JobLog(data_root, JOB, args.market, moment)
     log(f"start market={args.market}")
-    if args.market == "US":
-        enabled = args.enable_spdr or os.environ.get("SPDR_SECTOR_HOLDINGS_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
-        return run_us(data_root, enabled, moment, log)
     if client_get is None:
         try:
             client = rd.build_quote_client(rd.quote_environ(args.env_file, log), data_root)

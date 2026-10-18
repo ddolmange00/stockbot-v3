@@ -33,9 +33,10 @@ sector-membership SSOT. The alternative on the table was the SPDR Select Sector 
 (``spdr_sector_holdings``), and it loses on coverage: 11 Select Sector funds only span the S&P 500,
 so every small/mid cap in the traded universe would be left without a sector, while this screener
 covers every listed common stock and already carries sector RS, the sector cap and the screens. SPDR
-therefore stays a CROSS-CHECK source (mismatch counting on the S&P 500 intersection, decision weight
-0) and never replaces a label here. Reopening the choice needs a source that covers the WHOLE listed
-universe — not a narrower index-scoped one.
+was kept as a CROSS-CHECK source (mismatch counting on the S&P 500 intersection, decision weight 0)
+until its collector was removed (lead 2026-10-18: ssga.com's terms do not explicitly permit our
+automated use, source-terms addendum C10; the stored holdings file stays, owner decision). Reopening
+the choice needs a source that covers the WHOLE listed universe — not a narrower index-scoped one.
 
 Pure parser (``parse_screener_rows``) + thin fetch wrapper (``load_us_sectors``, http_get / today
 injectable for network-free tests) + member builder (``build_us_sector_members``). Same-day disk

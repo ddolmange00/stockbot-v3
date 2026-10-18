@@ -1,8 +1,19 @@
 //! Instrument logos for the 관계망 (`plan/UI.md` §21.2): images a separate job
-//! fetched **once** from a public, key-less source and stored as bytes in one
-//! SQLite file (`data/state/instrument_logos.sqlite`, schema
-//! [`LOGO_SCHEMA`] — written by `scripts/ops/data_jobs/instrument_logos.py`).
-//! No file per instrument, no JSON.
+//! fetched **once** from public, key-less image hosts and stored as bytes in
+//! one SQLite file (`data/state/instrument_logos.sqlite`, schema
+//! [`LOGO_SCHEMA`]). No file per instrument, no JSON.
+//!
+//! **No collector exists any more.** The job that wrote the store
+//! (`scripts/ops/data_jobs/instrument_logos.py`: Naver's stock-logo CDN
+//! `ssl.pstatic.net` for KR and US, then Parqet's `assets.parqet.com` for US;
+//! never scheduled) was removed on 2026-10-18 — lead decision: a commercial
+//! source whose terms do not explicitly permit our automated use is removed
+//! (`docs/research/2026-10-18-source-terms-addendum.md` A3: no Naver clause
+//! covers the image CDN, and the logos are the issuers' marks; D10: no terms
+//! for the Parqet CDN, its user terms allow use "nur für eigene Zwecke" and
+//! bar storing the services "auf Datenträgern"). The stored file stays
+//! (owner decision): each row's `source` and `source_url` say where its image
+//! came from, and nothing adds to it.
 //!
 //! The surface only reads it: the set of instruments that have a logo (looked
 //! at when the file's size or mtime moves, at most every [`POLL_US`]) goes into
@@ -10,7 +21,7 @@
 //! An instrument without a logo is drawn as a monogram by the desk — that is
 //! presentation, never a claim about the instrument.
 //!
-//! The job accepts only PNG and sanitised SVG (no script, no event handler, no
+//! The job accepted only PNG and sanitised SVG (no script, no event handler, no
 //! external reference); the route still serves them with a sandboxing
 //! `Content-Security-Policy` and `nosniff`, so a stored SVG opened directly
 //! cannot run anything under the desk's origin.
@@ -27,7 +38,7 @@ pub const LOGO_SCHEMA: &str = "instrument_logos.v1";
 pub const LOGO_DB: &str = "data/state/instrument_logos.sqlite";
 /// How often the store's stamp is looked at (µs).
 pub const POLL_US: i64 = 60_000_000;
-/// Largest image served (bytes) — the job refuses larger ones.
+/// Largest image served (bytes) — the job refused larger ones.
 pub const MAX_BYTES: usize = 64 * 1024;
 
 /// `(market, code)` pairs that have a logo.
@@ -121,7 +132,7 @@ impl LogoStore {
             (
                 LogoSet::new(),
                 Some(format!(
-                    "로고 저장소 없음({LOGO_DB} — instrument_logos 작업이 만듦) — 이니셜로 표시"
+                    "로고 저장소 없음({LOGO_DB} — 수집 작업은 2026-10-18 폐지(약관 미확인) · 남은 파일만 읽음) — 이니셜로 표시"
                 )),
             )
         } else {

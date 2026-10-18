@@ -65,7 +65,6 @@ _JOB_IMPORTS = {
         "stockbot.markets.kr.sources.desk_collectors",
     ),
     "analysis_requests": ("stockbot.shared.paths",),
-    "instrument_logos": (),
     "outlook_summaries": ("stockbot.analysis.outlook_summary", "stockbot.analysis.llm_runtime"),
     "sector_flow": (
         "scripts.run_eod_sector_flow",

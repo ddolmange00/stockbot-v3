@@ -522,7 +522,7 @@ def parse_time_published(value: object) -> str | None:
 
 
 def normalize_symbol(symbol: object) -> str:
-    """``us_sector_provider``/``spdr_sector_holdings`` 와 같은 조인 형(점 표기)."""
+    """``us_sector_provider`` 와 같은 조인 형(점 표기)."""
     return str(symbol or "").strip().upper().replace("/", ".")
 
 
