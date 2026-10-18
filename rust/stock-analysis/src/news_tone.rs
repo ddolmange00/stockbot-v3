@@ -362,7 +362,8 @@ pub const KO_MASKS: &[Term] = &[
 ];
 
 /// Korean words that neutralise the 악재 hits (rule 3): the kernel's `REVERSAL_TERMS` and these.
-pub const KO_NEGATIVE_REVERSALS: &[&str] = &["부인", "사실무근", "일축", "탈출", "벗어나", "벗어난"];
+pub const KO_NEGATIVE_REVERSALS: &[&str] =
+    &["부인", "사실무근", "일축", "탈출", "벗어나", "벗어난"];
 /// Korean words that neutralise the 호재 hits (rule 3): the kernel's `POSITIVE_REVERSAL_TERMS` and
 /// these.
 pub const KO_POSITIVE_REVERSALS: &[&str] = &["무산", "불발", "보류", "중단"];
@@ -613,8 +614,20 @@ pub const EN_NEGATIVE_REVERSALS: &[&str] = &[
 ];
 /// English words that neutralise the 호재 hits (rule 3).
 pub const EN_POSITIVE_REVERSALS: &[&str] = &[
-    "cancels", "canceled", "cancelled", "terminates", "scraps", "scrapped", "withdraws",
-    "withdrawn", "suspends", "suspended", "pauses", "paused", "delays", "delayed",
+    "cancels",
+    "canceled",
+    "cancelled",
+    "terminates",
+    "scraps",
+    "scrapped",
+    "withdraws",
+    "withdrawn",
+    "suspends",
+    "suspended",
+    "pauses",
+    "paused",
+    "delays",
+    "delayed",
 ];
 
 /// One matched term.
@@ -877,7 +890,11 @@ pub fn classify(lang: Lang, title: &str) -> Verdict {
             }
         })
         .collect();
-    let count = |want: bool| hits.iter().filter(|h| h.good == want && !h.reversed).count() as i64;
+    let count = |want: bool| {
+        hits.iter()
+            .filter(|h| h.good == want && !h.reversed)
+            .count() as i64
+    };
     Verdict {
         tone: Tone::of_counts(count(true), count(false)),
         hits,
@@ -904,7 +921,10 @@ mod tests {
     /// Korean headlines: the kernel's filing words and the news words, the longest first.
     #[test]
     fn korean_headlines() {
-        assert_eq!(ko("삼성전자, 3분기 <b>영업이익</b> 사상 최대…어닝 서프라이즈"), Tone::Good);
+        assert_eq!(
+            ko("삼성전자, 3분기 <b>영업이익</b> 사상 최대…어닝 서프라이즈"),
+            Tone::Good
+        );
         assert_eq!(ko("에코프로 급락…2차전지 투심 위축"), Tone::Bad);
         assert_eq!(ko("○○바이오, 1천억 규모 유상증자 결정"), Tone::Bad);
         assert_eq!(ko("○○전자, 500억 규모 단일판매ㆍ공급계약 체결"), Tone::Good);
@@ -933,7 +953,10 @@ mod tests {
     #[test]
     fn english_headlines() {
         assert_eq!(en("Apple beats estimates, raises guidance"), Tone::Good);
-        assert_eq!(en("XYZ shares plunge after FDA issues complete response letter"), Tone::Bad);
+        assert_eq!(
+            en("XYZ shares plunge after FDA issues complete response letter"),
+            Tone::Bad
+        );
         assert_eq!(en("XYZ files for Chapter 11 bankruptcy"), Tone::Bad);
         assert_eq!(en("XYZ emerges from bankruptcy"), Tone::Good);
         assert_eq!(en("XYZ announces $500 million public offering"), Tone::Bad);
@@ -968,7 +991,10 @@ mod tests {
         assert_eq!(counts.total(), 4);
         assert_eq!(counts.tone(), Tone::Bad);
         assert_eq!(ToneCounts::default().tone(), Tone::Neutral);
-        assert_eq!(clean_title(" <b>삼성</b>&amp;전자\n 급등 "), "삼성 &전자 급등");
+        assert_eq!(
+            clean_title(" <b>삼성</b>&amp;전자\n 급등 "),
+            "삼성 &전자 급등"
+        );
         assert_eq!(Lang::of_market("KR"), Some(Lang::Ko));
         assert_eq!(Tone::Bad.code(), "BAD");
         // Every table term is lower-case and has no white space where it should not.

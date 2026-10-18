@@ -767,6 +767,20 @@ pub struct TickerNews {
     pub reads: Vec<(i32, Option<i32>)>,
     /// The items' local publication days.
     pub published: Vec<i32>,
+    /// The items' headline tones ([`crate::news_tone`], the market's language), one per
+    /// [`TickerNews::published`] entry.
+    pub tones: Vec<crate::news_tone::Tone>,
+}
+
+impl TickerNews {
+    /// `(publication day, tone)` of each item.
+    pub fn toned(&self) -> Vec<(i32, crate::news_tone::Tone)> {
+        self.published
+            .iter()
+            .copied()
+            .zip(self.tones.iter().copied())
+            .collect()
+    }
 }
 
 /// The news of a market.
@@ -786,6 +800,8 @@ pub struct NewsBook {
 pub fn read_news(analysis: &Path, market: MarketId, clock: Clock) -> Result<NewsBook> {
     use crate::story_inputs::{NEWS_BASE_DAYS, NEWS_MAX_GAP_DAYS, NEWS_RECENT_DAYS};
     let tz = market_tz(market.code())?;
+    let lang = crate::news_tone::Lang::of_market(market.code())
+        .ok_or_else(|| invalid(format!("no news language for market {}", market.code())))?;
     let from = clock.as_of - NEWS_RECENT_DAYS - NEWS_BASE_DAYS - NEWS_MAX_GAP_DAYS - 2;
     let mut out = NewsBook::default();
     let mut months: BTreeSet<String> = BTreeSet::new();
@@ -826,11 +842,10 @@ pub fn read_news(analysis: &Path, market: MarketId, clock: Clock) -> Result<News
             else {
                 continue;
             };
-            out.by_ticker
-                .entry(row.ticker)
-                .or_default()
-                .published
-                .push(day);
+            let tone = crate::news_tone::tone(lang, row.headline.as_deref().unwrap_or_default());
+            let own = out.by_ticker.entry(row.ticker).or_default();
+            own.published.push(day);
+            own.tones.push(tone);
         }
     }
     Ok(out)
@@ -1206,46 +1221,94 @@ pub fn read_form4(analysis: &Path, clock: Clock) -> Result<Option<Form4Trades>> 
 
 // ── KR news daily counts (`scrin_news`) ─────────────────────────────────────
 
-/// The KR news daily counts' set: one row per instrument × day (`ts_ns` = the day's Seoul start),
-/// `scrin_news__items` = the items published that day as the run that first counted it held them
-/// (FLOW-1018 §1-3 news_surge; the Naver terms keep only these counts past 21 days).
+/// The KR news daily counts' set: rows per instrument × day (`ts_ns` = the day's Seoul start) —
+/// `scrin_news__items` = the items published that day as the run that first counted it held them,
+/// `scrin_news__good` · `__bad` · `__neutral` = those items' headlines by tone
+/// ([`crate::news_tone`]) and `__tone_rule` the tone rule that read them
+/// ([`crate::news_tone::RULE_CODE`]) (FLOW-1018 §1-3 news; the Naver terms keep only these counts
+/// past 21 days — 정민님 2026-10-18 저녁 ②: the tone, not the count alone).
 pub const SET_NEWS: &str = "scrin_news";
 /// The count's feature.
 pub const NEWS_ITEMS: &str = "scrin_news__items";
+/// The 호재 headlines of the day.
+pub const NEWS_GOOD: &str = "scrin_news__good";
+/// The 악재 headlines of the day.
+pub const NEWS_BAD: &str = "scrin_news__bad";
+/// The 중립 headlines of the day.
+pub const NEWS_NEUTRAL: &str = "scrin_news__neutral";
+/// The tone rule that read the day's headlines.
+pub const NEWS_TONE_RULE: &str = "scrin_news__tone_rule";
 /// Days of items a run counts back from the newest read: the Naver Search API's 21-day cache
 /// (`docs/research/2026-10-18-source-terms-addendum.md` K1) — an older item is not read.
 pub const NAVER_ITEM_DAYS: i32 = 21;
 
-/// The committed KR daily counts covering the news window at the as-of date: symbol-master id →
-/// day → items, admitted by the cutoff.
+/// One stored KR news day ([`SET_NEWS`]): each feature as the first committed row of it states it
+/// (`None` = no row of it).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StoredNewsDay {
+    /// `scrin_news__items`.
+    pub items: Option<i64>,
+    /// `scrin_news__good`.
+    pub good: Option<i64>,
+    /// `scrin_news__bad`.
+    pub bad: Option<i64>,
+    /// `scrin_news__neutral`.
+    pub neutral: Option<i64>,
+    /// `scrin_news__tone_rule`.
+    pub tone_rule: Option<i64>,
+}
+
+impl StoredNewsDay {
+    /// The day's headlines by tone, when all three counts are stored.
+    pub fn tone(&self) -> Option<crate::news_tone::ToneCounts> {
+        Some(crate::news_tone::ToneCounts {
+            good: self.good?,
+            bad: self.bad?,
+            neutral: self.neutral?,
+        })
+    }
+}
+
+/// The committed KR news days by symbol-master id and day.
+pub type NewsCounts = HashMap<String, BTreeMap<i32, StoredNewsDay>>;
+
+/// The committed KR news days covering the news window at the as-of date: symbol-master id →
+/// day → what is stored of it, admitted by the cutoff.
 ///
 /// # Errors
 ///
 /// An unreadable partition.
-pub fn read_news_counts(
-    features: &Path,
-    clock: Clock,
-) -> Result<HashMap<String, BTreeMap<i32, i64>>> {
+pub fn read_news_counts(features: &Path, clock: Clock) -> Result<NewsCounts> {
     let tz = market_tz("KR")?;
     let from = crate::story_inputs::news_window_start(clock.as_of);
-    let mut out: HashMap<String, BTreeMap<i32, i64>> = HashMap::new();
+    let mut out: NewsCounts = HashMap::new();
     for month in feature_months(MarketId::Kr, from, clock.as_of)? {
         let partition = instrument_features_segment(MarketId::Kr, SET_NEWS, &month);
         let Some((_, batches)) = read_committed(features, FEATURES_DATASET, &partition)? else {
             continue;
         };
         for row in feature_rows(&batches).map_err(|e| invalid(format!("{SET_NEWS}: {e}")))? {
-            if row.feature_id != NEWS_ITEMS || row.available_at_ns > clock.cutoff_ns {
+            let field: fn(&mut StoredNewsDay) -> &mut Option<i64> = match row.feature_id {
+                NEWS_ITEMS => |d| &mut d.items,
+                NEWS_GOOD => |d| &mut d.good,
+                NEWS_BAD => |d| &mut d.bad,
+                NEWS_NEUTRAL => |d| &mut d.neutral,
+                NEWS_TONE_RULE => |d| &mut d.tone_rule,
+                _ => continue,
+            };
+            if row.available_at_ns > clock.cutoff_ns {
                 continue;
             }
-            let (Some(day), Some(items)) = (session_date(tz, row.ts_ns).map(date32), row.value_raw)
+            let (Some(day), Some(value)) = (session_date(tz, row.ts_ns).map(date32), row.value_raw)
             else {
                 continue;
             };
-            out.entry(row.instrument_id.to_string())
+            let stored = out
+                .entry(row.instrument_id.to_string())
                 .or_default()
                 .entry(day)
-                .or_insert(items);
+                .or_default();
+            field(stored).get_or_insert(value);
         }
     }
     Ok(out)
