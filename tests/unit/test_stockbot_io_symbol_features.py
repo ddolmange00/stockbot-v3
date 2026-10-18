@@ -369,6 +369,59 @@ def test_kr_short_inputs_lending_settles_next_morning_short_sales_the_same_eveni
     assert set(trs) == {"kr_loan", "kr_ssts"}
 
 
+def test_kr_short_flow_backfill_pages_back_towards_the_window_start(tmp_path):
+    """company_analysis KR (lead 2026-10-18 item 4): ``history_pages`` walks kr_ssts / kr_loan back — a call that
+    does not reach the window's start is asked again ending the day before its oldest row, until a page adds no
+    new day; each day observed once; the daily run (one page) asks once."""
+    from datetime import date
+
+    from stockbot_io.providers.base import CallBudget
+    from stockbot_io.providers.kis import KisQuoteClient, QuoteCredentials
+
+    calls: list[tuple[str, dict[str, str]]] = []
+    first_listed = date(2026, 6, 1)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth2/tokenP":
+            return httpx.Response(200, json={"access_token": "tok", "expires_in": 86_400})
+        tr = request.headers["tr_id"]
+        params = dict(request.url.params)
+        calls.append((tr, params))
+        end = params.get("FID_INPUT_DATE_2") or params["END_DATE"]
+        day = date(int(end[:4]), int(end[4:6]), int(end[6:]))
+        cap, rows = (30, []) if tr == "FHPST04830000" else (100, [])
+        while len(rows) < cap and day >= first_listed:
+            if day.weekday() < 5:
+                stamp = day.strftime("%Y%m%d")
+                rows.append({"stck_bsop_date": stamp, "ssts_cntg_qty": "1"} if tr == "FHPST04830000"
+                            else {"bsop_date": stamp, "rmnd_stcn": "5"})  # fmt: skip
+            day -= timedelta(days=1)
+        key = "output2" if tr == "FHPST04830000" else "output1"
+        return httpx.Response(200, json={"rt_cd": "0", key: rows})
+
+    def observer(pages: int) -> kso.SymbolObserver:
+        client = KisQuoteClient(
+            QuoteCredentials.from_env(KIS_ENV),
+            httpx.Client(transport=httpx.MockTransport(handler)),
+            token_cache_dir=tmp_path,
+            sleep=lambda _s: None,
+            min_interval_s=0.0,
+        )
+        return kso.SymbolObserver(client, budget=CallBudget(100), now_ns=lambda: RUN,
+                                  history_sessions=125, history_pages=pages)  # fmt: skip
+
+    report = observer(10).fetch_set("kr_ssts", date_iso="2026-10-06", symbols=["005930"])
+    ends = [p["FID_INPUT_DATE_2"] for tr, p in calls if tr == "FHPST04830000"]
+    assert len(ends) >= 4 and ends == sorted(ends, reverse=True) and len(set(ends)) == len(ends)
+    days = [obs.ts_ns for obs in report.observations]
+    assert len(days) == len(set(days))
+    oldest = min(datetime.fromtimestamp(t / 1e9, KST).date() for t in days)
+    assert oldest <= date(2026, 6, 3)
+    calls.clear()
+    observer(1).fetch_set("kr_loan", date_iso="2026-10-06", symbols=["005930"])
+    assert len(calls) == 1
+
+
 def test_kr_status_adds_the_dictionary_kinds_to_the_ordinary_shares(tmp_path, resolver, monkeypatch):
     """Readiness follow-up ② (lead 2026-10-11): the daily kr_status asks the universe's ordinary shares and the
     symbol dictionary's REIT · fund · KDR · foreign shares, never an ETF; an unreadable dictionary leaves the

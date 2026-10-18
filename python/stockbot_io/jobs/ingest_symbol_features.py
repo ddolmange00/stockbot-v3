@@ -4,7 +4,7 @@ lake ``features`` (``market=<M>/scope=INSTRUMENT/set=<set>/period=<UTC month>``)
     KIS_QUOTE_…=… python -m stockbot_io.jobs.ingest_symbol_features --set kr_est [--set kr_trdvol] \\
         [--set kr_pgm_stk] --universe data/state/kis_sector_master.json [--symbols 005930,000660] \\
         --lake-root data/lake/features --symbol-master data/lake/canonical --token-cache-dir data/state \\
-        [--history-sessions 5] [--max-calls 3000] [--dry-run | --commit]
+        [--history-sessions 5] [--history-pages 1] [--max-calls 3000] [--dry-run | --commit]
     KIS_QUOTE_…=… python -m stockbot_io.jobs.ingest_symbol_features --set us_rank [--set us_ind] \\
         --lake-root data/lake/features --symbol-master data/lake/canonical --token-cache-dir data/state --commit
 
@@ -91,6 +91,12 @@ def build_parser() -> argparse.ArgumentParser:
         " 공용 판독 stockbot_io.hot_demand — 낡은 문서도 따르고 그 사실·produced_at 을 manifest 에 남긴다)",
     )
     parser.add_argument("--history-sessions", type=int, default=kso.DEFAULT_HISTORY_SESSIONS)
+    parser.add_argument(
+        "--history-pages",
+        type=int,
+        default=1,
+        help="kr_loan·kr_ssts 백필: 한 콜이 구간 시작에 닿지 않으면 그 전날을 끝으로 다시 묻는 최대 횟수(기본 1)",
+    )
     parser.add_argument("--max-calls", type=int, default=kso.DEFAULT_MAX_CALLS)
     parser.add_argument("--token-cache-dir", required=True)
     parser.add_argument("--allow-market-hours", action="store_true")
@@ -136,9 +142,10 @@ def main(
     if not args.dry_run and not args.symbol_master:
         print("[ingest_symbol_features] --commit 은 --symbol-master 가 필요하다", file=sys.stderr)
         return EXIT_PROVIDER
-    if args.max_calls < 1 or not 1 <= args.history_sessions <= 250:
+    if args.max_calls < 1 or not 1 <= args.history_sessions <= 250 or not 1 <= args.history_pages <= 10:
         print(
-            "[ingest_symbol_features] --max-calls ≥ 1 · --history-sessions 1~250", file=sys.stderr
+            "[ingest_symbol_features] --max-calls ≥ 1 · --history-sessions 1~250 · --history-pages 1~10",
+            file=sys.stderr,
         )
         return EXIT_PROVIDER
     started = now_ns()
@@ -254,6 +261,7 @@ def main(
                 budget=CallBudget(args.max_calls),
                 now_ns=now_ns,
                 history_sessions=args.history_sessions,
+                history_pages=args.history_pages,
             )
             reports = []
             try:
