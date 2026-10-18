@@ -9,7 +9,7 @@
  * - 값이 없으면 null + `<칸>_blank_reason`(서버 사유 그대로). 원천을 못 읽으면 `sources` 의 원인 줄 — 빈 목록을 "조용함"으로 그리지 않는다.
  * - 운영(조치 요청)은 이 계약에 없다 — `ui.safety.v1 owner_requests`(그 원장의 단일 판독기)를 그대로 그린다.
  */
-import { fail, has, intOrNull, list, num, obj, oneOf, opt, parseEnvelope, str, strOrNull, timeOrNull, type Envelope } from './guard';
+import { fail, has, list, num, obj, oneOf, opt, parseEnvelope, str, strOrNull, timeOrNull, type Envelope } from './guard';
 
 function bool(value: unknown, path: string): boolean {
   if (typeof value !== 'boolean') fail(path, 'true · false', value);
