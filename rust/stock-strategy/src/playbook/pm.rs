@@ -79,7 +79,8 @@ use stock_domain::numeric::Price;
 use super::Playbook;
 
 /// Rule version of this module (bump on any change of a variant's numbers). `.2026-10-18.2`
-/// (FLOW-1018 §1-7): the TP1 guard's numbers ([`super::tp1`]) are this rule's too.
+/// (FLOW-1018 §1-7): the TP1 guard's numbers ([`super::tp1`]), the pyramid guard's
+/// ([`PYRAMID_ROOM_ATR_PPM`], [`PYRAMID_UPPER_LIMIT_BPS`]) and the overheat tighten are this rule's too.
 pub const PM_RULE: &str = "playbook-pm.2026-10-18.2";
 
 /// A management variant (module doc table).
@@ -281,6 +282,19 @@ pub const STRUCTURE_SUPPORT_CONFIRMED_CODE: &str = "PM_STRUCTURE_SUPPORT_CONFIRM
 /// STR-32 §2 "마감 뒤에는 그날 구조 저점을 H 로").
 pub const MOM_DAY_LOW_CODE: &str = "PM_MOM_DAY_LOW";
 
+/// FLOW-1018 §1-7 (G-8): the overheat tighten's record code — after TP1, an overheated lot (the
+/// D1 close over EMA20 + 3 ATR, or three wide up D1 bars) raises its stop to the prior completed
+/// D1 low or the last confirmed intraday low, the higher, less the cushion.
+pub const OVERHEAT_TIGHTEN_CODE: &str = "PM_OVERHEAT_TIGHTEN";
+
+/// FLOW-1018 §1-7 pyramid guard 4: a playbook add needs the price at least this far over the
+/// stop, in D1 ATR ppm (1.0 ATR) [U] — no add next to the stop.
+pub const PYRAMID_ROOM_ATR_PPM: i64 = 1_000_000;
+
+/// FLOW-1018 §1-7 pyramid guard 3: no KR playbook add within this far under the day's upper
+/// limit, bp (5 %) [U].
+pub const PYRAMID_UPPER_LIMIT_BPS: i64 = 500;
+
 /// PB-BRK B2: the D1 bars after the breakout bar the follow-through is waited for [U].
 pub const B2_WINDOW_SESSIONS: usize = 3;
 /// PB-BRK B2: the follow-through, a D1 close over `pivot +` this many D1 ATR (ppm) [U].
@@ -407,7 +421,7 @@ pub const NEXT_SUPPORT_LINK: &str = "SCENARIO_NEXT_SUPPORT";
 /// zone machine's (the desk's evidence reader lists them as the categories of `pm_reason`,
 /// `stock-host` `surface_http/runtime/evidence.rs`). `PM_BREAKEVEN_1R` and `PM_BREAKEVEN` stay
 /// for the rows rule `.4` and before wrote (no raise records them from rule `2026-10-18.1` on).
-pub const RECORD_CODES: [&str; 15] = [
+pub const RECORD_CODES: [&str; 16] = [
     "PM_BREAKEVEN_1R",
     "PM_BREAKEVEN",
     BREAKEVEN_SUPPORT_CONFIRMED_CODE,
@@ -420,6 +434,7 @@ pub const RECORD_CODES: [&str; 15] = [
     ZONE_BREAKOUT_CODE,
     ZONE_REJECT_CODE,
     MOM_DAY_LOW_CODE,
+    OVERHEAT_TIGHTEN_CODE,
     Invalidation::BrkB2.code(),
     Invalidation::RevR2.code(),
     Invalidation::MomM2.code(),

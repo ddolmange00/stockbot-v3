@@ -125,6 +125,7 @@ const CATEGORIES: [(&str, &[&str]); 12] = [
             "pm_zone_breakout",
             "pm_zone_reject",
             "pm_mom_day_low",
+            "pm_overheat_tighten",
             "pm_invalid_brk_b2",
             "pm_invalid_rev_r2",
             "pm_invalid_mom_m2",

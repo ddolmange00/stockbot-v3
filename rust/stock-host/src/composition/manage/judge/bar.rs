@@ -89,7 +89,7 @@ pub(super) const EMPTY_LADDER_FACTS: LadderFacts = LadderFacts {
 };
 
 /// The level functions a bar's raise may name.
-const BAR_LEVELS: [&str; 10] = [
+const BAR_LEVELS: [&str; 11] = [
     "breakeven",
     "protected_zone_lo_less_cushion",
     "hl_less_cushion",
@@ -100,6 +100,7 @@ const BAR_LEVELS: [&str; 10] = [
     "brk_b2_raise",
     "rev_r2_raise",
     "entry_bar_low",
+    "overheat_tighten_level",
 ];
 
 /// A playbook lot's variant on a bar (the pm table's `pb_*` rows, `pm::raise`).
@@ -133,6 +134,8 @@ pub(in crate::composition::manage) struct BarFacts {
     /// The end of the trigger timeframe's bar the decision is of, UTC ns: the feature layer's
     /// `trigger_close` reads that bar only (`SubjectAnchors::event_bar_end_ns`).
     pub(super) event_bar_end_ns: i64,
+    /// The latest completed D1 bar's low (FLOW-1018 §1-7 overheat tighten's level).
+    pub(super) prior_d1_low: Option<Price>,
 }
 
 /// A price on the lot's scale: rescaled when no digit is lost, else rounded to its nearest
@@ -629,6 +632,9 @@ pub(in crate::composition::manage) fn bar_tick(
         playbook,
         zone: zone_lanes,
         event_bar_end_ns: bar.provenance.occurred_at_ns,
+        prior_d1_low: readable_bars(input.bars, lot.instrument(), Timeframe::D1, scale, now)
+            .last()
+            .map(|(daily, _)| daily.low()),
     };
 
     // ── stage 1: the zone machine ──
@@ -942,6 +948,7 @@ pub(in crate::composition::manage) fn bar_tick(
                         playbook.trail_tf,
                     )),
                     Some("mom_day_low") => Some(playbook_pm::MOM_DAY_LOW_CODE),
+                    Some("overheat_tighten_level") => Some(playbook_pm::OVERHEAT_TIGHTEN_CODE),
                     _ => None,
                 }
             };
@@ -1172,6 +1179,10 @@ pub(in crate::composition::manage) fn bar_tick(
         && lot.state.pyramid_book().map(|book| book.adds_taken) > adds_before
     {
         lot.memory.ladder_add_pivot_ns = higher_low_end;
+        // FLOW-1018 §1-7 pyramid guard 2: the next add counts its pullback from this one.
+        if let Some(tp) = lot.memory.tp.as_mut() {
+            tp.pyramid_since_ns = Some(now);
+        }
     }
     Ok(())
 }
