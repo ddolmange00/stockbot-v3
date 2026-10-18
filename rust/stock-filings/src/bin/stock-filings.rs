@@ -23,8 +23,8 @@
 //! stock-filings official-records --data-root <data> [--env-file <env>] [--symbols-file <file>]
 //!     [--max-calls 900] [--deadline-ns N] [--dry-run]
 //!     (the US company-analysis coverage's official-sector records, a week apart per ticker and
-//!      source: ClinicalTrials.gov + openFDA when the sector/industry is health, USAspending when
-//!      federal -> analysis us_official_records.v1; the sponsor/recipient matched to the
+//!      source: ClinicalTrials.gov + openFDA when the sector/industry is health (USAspending not
+//!      asked — terms B7 unclear) -> analysis us_official_records.v1; the sponsor matched to the
 //!      reference name as the Python did; SEC_USER_AGENT as the User-Agent, from the env file
 //!      else this process's environment, never printed; --dry-run plans, no call — the open_data
 //!      job's us_official phase)
