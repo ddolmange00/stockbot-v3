@@ -66,6 +66,17 @@ def test_the_rust_document_parses_under_the_python_contract() -> None:
                  "derived_metrics", "governance", "credit_balance", "piotroski", "technicals"):
         assert getattr(analysis, name) is not None, name
     assert analysis.institutional_ownership is None and analysis.us_research is None
+    # KR disclosures from the lakes (T4.1-KR): the four filings and the audit opinion's own row, the
+    # 거래정지 merged with its structured default event, the DRGEM original's contract numbers.
+    assert len(analysis.disclosures) == 5
+    by_receipt = {fact.receipt_no: fact for fact in analysis.disclosures}
+    assert by_receipt["20260810000010"].risk_level == "CRITICAL"
+    assert "+dart:structured:dfOcr:" in by_receipt["20260810000010"].source_revision
+    assert by_receipt["20260812000012"].document_status == "PARSED"
+    assert "metric:supply_contract" in by_receipt["20260812000012"].filing_items
+    assert by_receipt["20260803000003"].document_status == "METADATA_ONLY"
+    assert by_receipt["20260814000014"].document_status == "FETCH_FAILED"
+    assert by_receipt["20260310000784"].document_status == "STRUCTURED"
     # KR news by content (정민님 2026-10-18 저녁 ②): no article in the document, the headline tone counts.
     assert analysis.news == ()
     assert analysis.news_activity is not None

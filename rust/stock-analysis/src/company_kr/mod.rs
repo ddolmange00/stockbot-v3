@@ -14,18 +14,24 @@
 //!   is Seoul's ([`kst_day`]).
 //! * A batch reads its shared inputs once ([`prepare`]: the D1 view of every ticker, its class
 //!   shares and the KOSPI lane, the reference rows, the period rows, the listing history, the
-//!   KR calendar, the KOSDAQ closes).
+//!   KR calendar, the KOSDAQ closes, the investor flows, the DS005 decisions, the stored news days,
+//!   the DART filings lists).
+//! * Every one of the fourteen sections is assembled (T4.1-KR, 2026-10-18): `disclosures`
+//!   ([`disclosures`]: the DART list, the kept originals, the structured risk) and `news`
+//!   ([`news`]: the headline tone counts, no article text) last.
 //! * A class share (우선주) reads its issuer's filings and statements ([`issuer`]); without a
 //!   link or a corp code the document is not assembled (the Python's
 //!   `PreferredShareNotAnalyzed`).
-//! * A section not filled yet is UNSUPPORTED with [`NOT_ASSEMBLED`]; [`write`] refuses such a
-//!   document unless asked for a partial one (the Python producer keeps writing until every
-//!   section is filled).
+//! * A section a later assembler change leaves unfilled is UNSUPPORTED with [`NOT_ASSEMBLED`];
+//!   [`write`] refuses such a document unless asked for a partial one (no half-empty document
+//!   replaces a stored one — the analysis job fails with the names instead).
 
 pub mod business;
 pub mod calendar;
 pub mod consensus;
 pub mod credit;
+pub mod dart_metrics;
+pub mod disclosures;
 pub mod flow;
 pub mod fundamentals;
 pub mod governance;
@@ -138,6 +144,9 @@ pub struct Batch {
     pub opinions: std::result::Result<HashMap<String, consensus::Kept>, String>,
     /// The filers' stored `scrin_news` days by master id ([`news`]), or why they could not be read.
     pub news_counts: std::result::Result<crate::screen_sources::NewsCounts, String>,
+    /// The filers' `dart_filings.v1` lists of the history window ([`disclosures::read_lists`]),
+    /// or why they could not be read.
+    pub dart: std::result::Result<disclosures::Lists, String>,
 }
 
 impl Batch {
@@ -217,6 +226,7 @@ pub fn prepare(lakes: Lakes<'_>, symbols: &[String], cutoff_ns: i64) -> Batch {
             },
         )
         .map_err(|_| "features scrin_news 읽기 실패(LakeReadError)".to_string()),
+        dart: Ok(disclosures::Lists::default()),
         references,
         periods: Ok(HashMap::new()),
         kosdaq: crate::compute::index_cache_closes(&lakes.state.join("kosdaq_index_history.json"))
@@ -249,6 +259,10 @@ pub fn prepare(lakes: Lakes<'_>, symbols: &[String], cutoff_ns: i64) -> Batch {
     // The governance reads of the filers: their insider and 5 % answers (parsed at once, the
     // newest rows kept) and their DS005 decisions of the window, each source read once.
     batch.histories = governance::read_histories(lakes.analysis, &corps, cutoff_ns);
+    // The filers' DART lists of the disclosures' history window, the months read once.
+    let corp_set: std::collections::BTreeSet<String> = corps.iter().cloned().collect();
+    batch.dart = disclosures::read_lists(lakes.analysis, &corp_set, day, cutoff_ns)
+        .map_err(|e| format!("dart_filings.v1 읽기 실패(LakeReadError: {e})"));
     let mut master_failed = false;
     for code in &filers {
         match lake::instrument_id(lakes.canonical, code, cutoff_ns) {
@@ -536,13 +550,24 @@ pub fn assemble_with(lakes: Lakes<'_>, request: &Request, batch: &Batch) -> Resu
         "news",
         news::SOURCE,
     );
-    let pending = |section: &'static str| Evidence::unsupported(section, NOT_ASSEMBLED);
+    // The disclosures read with the KIS sector of the identity (the Python's sector focus).
+    let sector = id
+        .payload
+        .as_dict()
+        .and_then(|d| d.get("sector"))
+        .and_then(PyValue::as_str)
+        .map(str::to_string);
+    let (disclosures_evidence, disclosures_payload) = settle(
+        disclosures::load(lakes, request, batch, &filer, sector.as_deref()),
+        "disclosures",
+        disclosures::SOURCE,
+    );
     let draft = Draft {
         sections: vec![
             id.evidence,
             business_evidence,
             funds.evidence,
-            pending("disclosures"),
+            disclosures_evidence,
             prices.price_evidence,
             news_evidence,
             flows.supply_evidence,
@@ -561,7 +586,11 @@ pub fn assemble_with(lakes: Lakes<'_>, request: &Request, batch: &Batch) -> Resu
             .map(<[PyValue]>::to_vec)
             .unwrap_or_default(),
         financial_periods: funds.periods,
-        disclosures: Vec::new(),
+        disclosures: disclosures_payload
+            .as_ref()
+            .and_then(PyValue::as_list)
+            .map(<[PyValue]>::to_vec)
+            .unwrap_or_default(),
         market_snapshot: prices.market_snapshot,
         supply_snapshot: flows.supply_payload,
         short_interest: short_payload,
