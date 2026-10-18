@@ -544,10 +544,10 @@ fn assess_evidence(
                 return (category, "CONFIRMED", "ADVERSE", Some("RISK"));
             }
         }
-        "regulatory" | "clinical" => {
-            if !hypothetical && CLINICAL_CONFIRMED.is_match(&view) {
-                return (category, "CONFIRMED", "ADVERSE", Some("RISK"));
-            }
+        // A guard that does not hold falls through to `_`, which does nothing — the old arm's
+        // unmatched `if` (clippy collapsible_match).
+        "regulatory" | "clinical" if !hypothetical && CLINICAL_CONFIRMED.is_match(&view) => {
+            return (category, "CONFIRMED", "ADVERSE", Some("RISK"));
         }
         _ => {}
     }

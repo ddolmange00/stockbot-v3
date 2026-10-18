@@ -1941,3 +1941,162 @@ fn stage1_valuation_states_the_latest_annual_leverage() {
     assert_eq!(own["interest_coverage"].as_f64(), Some(7.5));
     assert!(own["net_debt"].is_null());
 }
+
+// ── the score request path's scoped stage-1 read (`score_formulas::peers`) ──────────────────
+
+/// A stored deep analysis of `symbol`: the score fixture under that instrument and market cap.
+fn deep_document(symbol: &str, analysis_id: &str, market_cap: f64) -> String {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../stock-host/tests/fixtures/analysis/sources/company_analysis/KR_005930.json"
+    );
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let mut doc: Value = serde_json::from_str(&text).expect("fixture");
+    doc["identity"]["symbol"] = json!(symbol);
+    doc["evidence"]["symbol"] = json!(symbol);
+    doc["identity"]["market_cap_krw"] = json!(market_cap);
+    doc["analysis_id"] = json!(analysis_id);
+    serde_json::to_string(&doc).expect("text")
+}
+
+#[test]
+fn a_scoped_stage1_read_lays_documents_and_peers_as_the_full_snapshot() {
+    use stock_analysis::deep;
+    use stock_analysis::score_formulas::batch::Layer;
+    use stock_analysis::score_formulas::peers::{self, Refresh};
+
+    let tmp = TempDir::new("scoped");
+    let canonical = tmp.0.join("lake/canonical");
+    let analysis = tmp.0.join("lake/analysis");
+    let days = sessions(300);
+    let flat: Vec<i64> = (0..300).map(|i| 10_000 + (i % 7) * 10).collect();
+    let rising: Vec<i64> = (0..300).map(|i| 20_000 + i * 2).collect();
+    let bench: Vec<i64> = (0..300).map(|i| 2_500 + (i % 11) * 3).collect();
+    write_bars(
+        &canonical,
+        &[("AAA", flat), ("BBB", rising), ("KOSPI", bench)],
+        &days,
+    );
+    let last = *days.last().expect("sessions");
+    let refs = vec![
+        reference(
+            "AAA",
+            "kis_sector_master",
+            last,
+            &[
+                ("name", "에이"),
+                ("sector", "전기·전자"),
+                ("board", "KOSPI"),
+            ],
+            &[],
+        ),
+        reference(
+            "BBB",
+            "kis_sector_master",
+            last,
+            &[("name", "비"), ("sector", "전기·전자"), ("board", "KOSPI")],
+            &[],
+        ),
+        reference(
+            "AAA",
+            "krx_openapi_daily",
+            last,
+            &[("name", "에이")],
+            &[("listed_shares", 1_000_000.0), ("market_cap", 1.0e10)],
+        ),
+    ];
+    let periods = vec![
+        annual("AAA", 2024, 1.0e8, 5.0e9),
+        annual("AAA", 2025, 2.0e8, 5.0e9),
+        annual("BBB", 2025, -1.0e8, 1.0e9),
+    ];
+    ingest_reference(&analysis, "KR", &refs).expect("ingest reference");
+    ingest_periods(&analysis, "KR", &periods).expect("ingest periods");
+    let tz = market_tz("KR").expect("tz");
+    let bars = load_d1(&canonical, "KR", 26).expect("bars");
+    let inputs = Inputs {
+        market: "KR",
+        bars: &bars,
+        references: read_references(
+            &analysis,
+            "KR",
+            &compute::reference_months(date32(last), date32(last) + 1),
+        )
+        .expect("refs"),
+        periods: read_periods(&analysis, "KR").expect("periods"),
+        benchmark: lake_closes(&bars, tz, "KOSPI"),
+        benchmark_kosdaq: BTreeMap::new(),
+        computed_at_ns: (i64::from(date32(last)) + 1) * DAY_NS,
+        statements: Default::default(),
+    };
+    let out = compute::compute(&inputs).expect("compute");
+    commit_outputs(&analysis, "KR", out, &[]).expect("commit");
+
+    // The scoped snapshot holds the named instruments' documents exactly, under the same key.
+    let full = Snapshot::load(&analysis, "KR")
+        .expect("load")
+        .expect("snapshot");
+    for named in [vec!["AAA"], vec!["BBB", "AAA"], vec!["aaa"]] {
+        let ids: Vec<String> = named.iter().map(|id| (*id).to_string()).collect();
+        let scoped = Snapshot::load_for(&analysis, "KR", &ids)
+            .expect("load")
+            .expect("snapshot");
+        assert_eq!(scoped.key_text(), full.key_text());
+        for id in &ids {
+            let held = scoped.document(id).expect("valid");
+            assert!(held.is_some(), "{id}");
+            assert_eq!(held, full.document(id).expect("valid"), "{id}");
+        }
+    }
+    let only = Snapshot::load_for(&analysis, "KR", &["AAA".to_string()])
+        .expect("load")
+        .expect("snapshot");
+    assert_eq!(
+        only.document("BBB").expect("valid"),
+        None,
+        "an instrument not named is not held"
+    );
+
+    // Deep analyses of both, the peers kept over the full snapshot; BBB analysed again. The
+    // refresh lays BBB over the scoped snapshot — the peers equal a full read's.
+    let report = deep::put(
+        &analysis,
+        "KR",
+        vec![
+            deep_document("AAA", "aaa-1", 1.0e12),
+            deep_document("BBB", "bbb-1", 2.0e12),
+        ],
+        "test",
+        10,
+    )
+    .expect("put");
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let whole = || Layer::load(&analysis, "KR", None).expect("layer");
+    let (kept, _) = peers::build(&analysis, "KR", &whole(), &[]).expect("build");
+    assert_eq!(kept.stage1.as_deref(), Some(full.key_text().as_str()));
+    assert_eq!(kept.summaries().len(), 2);
+    deep::put(
+        &analysis,
+        "KR",
+        vec![deep_document("BBB", "bbb-2", 3.0e12)],
+        "test",
+        20,
+    )
+    .expect("put again");
+    let asked = vec!["AAA".to_string()];
+    let found = peers::for_request(&analysis, "KR", &asked, Ok(Some(kept)), false, &Layer::load)
+        .expect("request");
+    assert!(
+        matches!(found.refresh, Refresh::Buckets { relaid: 1, .. }),
+        "{:?}",
+        found.refresh
+    );
+    let (fresh, _) = peers::build(&analysis, "KR", &whole(), &[]).expect("build again");
+    assert_eq!(found.artifact, fresh);
+    // The requested document laid over the scoped layer is the full layer's.
+    let text = found.rows["AAA"].document.clone();
+    assert_eq!(
+        found.layer.lay("AAA", text.clone()),
+        whole().lay("AAA", text)
+    );
+}

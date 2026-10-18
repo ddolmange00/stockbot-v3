@@ -34,15 +34,20 @@
 //! stock-analysis verify-charts   --data-root <data>               (every old chart file in the lake byte for byte, pointers named; exit 2 if not)
 //! stock-analysis convert-scores --market KR|US --data-root <data> (observe/company_analysis_scores → analysis_scores)
 //! stock-analysis scores --markets KR,US --data-root <data> [--mode dry-run|commit] [--force]
-//!                        [--symbols A,B,...] [--lake-root <analysis>]
+//!                        [--symbols A,B,...] [--lake-root <analysis>] [--as-of-ns N]
 //!                        (the company_analysis_scores.v1 documents - horizon scores, sleeves, metric
 //!                        verdicts, financial comparison - of every stored analysis laid over stage 1,
 //!                        score_formulas::batch, the retired analysis_scores.py; --symbols = only those
 //!                        instruments, the request path's call, one `outcome <M>:<S> <written|skipped|
-//!                        failed|write_error>` line each; commit writes analysis_scores (+ history) and
-//!                        the batch key state/analysis_scores/<M>.batch_key.json, the batch logs to
+//!                        failed|write_error>` line each, scored against the market's peers kept at
+//!                        state/analysis_scores/<M>.peers.parquet - score_formulas::peers, refreshed
+//!                        by the buckets that moved, read whole when stage 1 moved; commit writes
+//!                        analysis_scores (+ history), the kept peers and (batch) the batch key
+//!                        state/analysis_scores/<M>.batch_key.json, the batch logs to
 //!                        state/logs/analysis_scores/; exit 0 done, 3 a document, bucket or stage-1
-//!                        read failed, 4 a lake write failed - the data jobs' codes)
+//!                        read failed, 4 a lake write failed - the data jobs' codes; --as-of-ns =
+//!                        the run's clock, each document's generated_at_utc - the fixture generator
+//!                        rust/stock-host/tests/fixtures/refdata/gen_refdata.py pins it)
 //! stock-analysis verify-scores  --market KR|US --data-root <data> (every old score file in the lake; exit 2 if not)
 //!
 //! stock-analysis screen-inputs --market KR|US --data-root <data> [--as-of YYYY-MM-DD]
@@ -246,7 +251,7 @@ fn usage() -> ExitCode {
          stock-analysis core-screen --market US --data-root <dir> [--top-n 50] [--print-top 20] \
          [--skip-forward] [--lake-root <dir>]\n       \
          stock-analysis scores --markets KR,US --data-root <dir> [--mode dry-run|commit] [--force] \
-         [--symbols A,B,...] [--lake-root <dir>]"
+         [--symbols A,B,...] [--lake-root <dir>] [--as-of-ns N]"
     );
     ExitCode::from(1)
 }
@@ -2931,7 +2936,7 @@ fn scores(args: &Args) -> Result<(), (u8, String)> {
         return Err((1, format!("scores --markets {}: KR, US", markets.join(","))));
     }
     let commit = args.mode == "commit";
-    let now = now_ns();
+    let now = args.as_of_ns.unwrap_or_else(now_ns);
     let started = Instant::now();
     let job_log = if commit && args.symbols.is_none() {
         let label = if markets.len() > 1 {
