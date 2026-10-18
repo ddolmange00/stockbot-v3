@@ -13,7 +13,7 @@
   import { tip } from '../../../shell/tooltip.svelte';
   import ErrorState from '../../../widgets/state/ErrorState.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
-  import { measuredWhy, pctText, ratioPctText } from '../nportView';
+  import { measuredWhy, pctText, ratioPctText, tipOf } from '../nportView';
   import { InstrumentQuery } from '../query.svelte';
 
   let { market, symbol }: { market: 'US'; symbol: string } = $props();
@@ -93,8 +93,8 @@
         {#if wWhy}<span class="dim" use:tip={wWhy.tip}> — {wWhy.text}</span>{:else if cWhy}<span class="dim" use:tip={cWhy.tip}> — {cWhy.text}</span>{/if}
       </p>
       <p class="dim">
-        {d.a.ticker ?? d.a.fund_instrument_id} {d.a.report ? `${d.a.report.report_date} 보고 · 매수 보유 ${d.a.long_holdings_n.toLocaleString('ko-KR')}종목` : '보고 없음'}
-        · {d.b.ticker ?? d.b.fund_instrument_id} {d.b.report ? `${d.b.report.report_date} 보고 · 매수 보유 ${d.b.long_holdings_n.toLocaleString('ko-KR')}종목` : '보고 없음'}
+        <span use:tip={d.a.report_blank_reason}>{d.a.ticker ?? d.a.fund_instrument_id} {d.a.report ? `${d.a.report.report_date} 보고 · 매수 보유 ${d.a.long_holdings_n.toLocaleString('ko-KR')}종목` : '보고 없음'}</span>
+        · <span use:tip={d.b.report_blank_reason}>{d.b.ticker ?? d.b.fund_instrument_id} {d.b.report ? `${d.b.report.report_date} 보고 · 매수 보유 ${d.b.long_holdings_n.toLocaleString('ko-KR')}종목` : '보고 없음'}</span>
         {#if d.a.report && d.b.report && d.a.report.report_date !== d.b.report.report_date}— 두 보고일이 다르다{/if}
       </p>
       {#if d.common.length}
@@ -105,7 +105,7 @@
               {#each d.common as c (c.key)}
                 <tr>
                   <td>
-                    {#if c.ticker}<a href={router.href(analysisPath('US', c.ticker))}>{c.issuer_name ?? c.ticker}</a> <span class="mono dim">{c.ticker}</span>{:else}<span use:tip={c.key}>{c.issuer_name ?? '이름 없는 발행사'}</span>{/if}
+                    {#if c.ticker}<a href={router.href(analysisPath('US', c.ticker))}>{c.issuer_name ?? c.ticker}</a> <span class="mono dim">{c.ticker}</span>{:else}<span use:tip={tipOf(c.key, c.ticker_blank_reason, c.issuer_name_blank_reason)}>{c.issuer_name ?? '이름 없는 발행사'}</span>{/if}
                   </td>
                   <td class="num tnum">{pctText(c.weight_a)}</td>
                   <td class="num tnum">{pctText(c.weight_b)}</td>

@@ -6,6 +6,10 @@
  *   raw 는 2^53 을 넘을 수 있다(N-PORT 가 소수 9–12 자리로 적은 값 하나 — 8f 10-15). 화면은 자리만 옮겨 네 자리 안팎으로 보이므로 수 ·
  *   숫자 문자열 둘 다 읽고 그 이상의 정밀도를 쓰지 않는다(계산 없음 — 합 · 비율은 서버 값).
  * - `Measured` = `{value}` 또는 `{missing, detail}` — 0–1 비율과 `*_pct`(이미 퍼센트)를 섞지 않는다(§26.0).
+ * - null 칸은 옆의 `<칸>_blank_reason` 이 까닭을 말한다(SB-52 `{code, text}` — 응답 입구 `normalizeReasons` 에서 이미 문장). 사유는
+ *   칸이 null 일 때만 있고, null 인데 사유가 없거나 값이 있는데 사유가 있으면 계약 위반(짐작하지 않고 멈춘다). 보유 비중
+ *   `weight_pct` 는 정확한 수의 raw 가 null 일 때 `weight_pct_blank_reason`(빠진 보유 · 숫자 아님). 그 밖의 정확한 수의 raw null 은
+ *   n(숫자였던 행 수)이 까닭이다.
  * - 국장은 같은 스키마 이름에 `market: "KR"` 로 온다(원천 = KIS ETF 구성종목, 들어오기 전에는 화면이 요청하지 않는다).
  */
 import { fail, has, list, num, obj, oneOf, opt, parseEnvelope, str, strOrNull, type Envelope, type Obj } from './guard';
@@ -113,6 +117,27 @@ function parseChanges(value: unknown, path: string): ChangeCounts {
   return { new: n('new'), added: n('added'), cut: n('cut'), unchanged: n('unchanged'), exited: n('exited'), first_seen: n('first_seen') };
 }
 
+/**
+ * 칸 `key` 의 빈 사유(`<key>_blank_reason`, 이미 문장) — 칸이 null(`isNull`)이면 비지 않은 문장이어야 하고, 값이 있으면 없거나 null 이어야
+ * 한다. 어긋나면 계약 위반.
+ */
+function blankReason(o: Obj, key: string, isNull: boolean, path: string): string | null {
+  const field = `${key}_blank_reason`;
+  const why = opt(o, field);
+  if (isNull) {
+    if (typeof why !== 'string' || why.trim() === '') fail(`${path}.${field}`, `${key} 가 비어 있는 까닭(사유)`, why);
+    return why;
+  }
+  if (why !== null) fail(`${path}.${field}`, `${key} 에 값이 있으면 사유 없음`, why);
+  return null;
+}
+
+/** null 일 수 있는 문자열 칸과 그 빈 사유. */
+function strWhy(o: Obj, key: string, path: string): { value: string | null; why: string | null } {
+  const value = strOrNull(has(o, key, path), `${path}.${key}`);
+  return { value, why: blankReason(o, key, value === null, path) };
+}
+
 function parseMissing(value: unknown, path: string): Missing | null {
   if (value === null) return null;
   const o = obj(value, path);
@@ -130,6 +155,8 @@ function sameSchema(o: Obj, path: string, schema: string): void {
 export interface NportPosition {
   report_date: string;
   filing_date: string | null;
+  /** filing_date 가 null 인 까닭(문장). */
+  filing_date_blank_reason: string | null;
   available_at_ns: number;
   accession: string;
   shares: Exact;
@@ -140,14 +167,23 @@ export interface NportPosition {
 export interface FundPosition {
   holder_key: string;
   holder_name: string | null;
+  holder_name_blank_reason: string | null;
   fund_instrument_id: string | null;
+  /** 시리즈가 펀드 종목에 연결되지 않은 까닭(뮤추얼펀드 대부분). */
+  fund_instrument_id_blank_reason: string | null;
   /** 링크용 표시 심볼(심볼 마스터, 미판정이면 null). */
   ticker: string | null;
+  ticker_blank_reason: string | null;
   status: FundStatus;
   current: NportPosition | null;
+  /** 빠짐(EXITED) — 최신 보고에 없음. */
+  current_blank_reason: string | null;
   previous: NportPosition | null;
+  /** 새로(NEW, 직전 보고에 없던 보유) · 처음 보임(FIRST_SEEN, 직전 보고 없음) — 서로 다른 문장. */
+  previous_blank_reason: string | null;
   /** 직전 보고가 있을 때만. */
   shares_change: Exact | null;
+  shares_change_blank_reason: string | null;
   /** 0–1. */
   pct_of_outstanding: Measured<number>;
   /** 0–1(가치 ÷ 순자산). */
@@ -179,6 +215,7 @@ export interface StockHoldersData {
     top10_share: Measured<number>;
     hhi: Measured<number>;
     report_dates: { from: string; to: string } | null;
+    report_dates_blank_reason: string | null;
     latest_available_at_ns: number;
     changes: ChangeCounts;
     net_shares_change: Exact;
@@ -191,9 +228,11 @@ export interface StockHoldersData {
 function parsePosition(value: unknown, path: string): NportPosition | null {
   if (value === null) return null;
   const o = obj(value, path);
+  const filed = strWhy(o, 'filing_date', path);
   return {
     report_date: str(has(o, 'report_date', path), `${path}.report_date`),
-    filing_date: strOrNull(has(o, 'filing_date', path), `${path}.filing_date`),
+    filing_date: filed.value,
+    filing_date_blank_reason: filed.why,
     available_at_ns: num(has(o, 'available_at_ns', path), `${path}.available_at_ns`),
     accession: str(has(o, 'accession', path), `${path}.accession`),
     shares: parseExact(has(o, 'shares', path), `${path}.shares`),
@@ -241,6 +280,7 @@ function parseStockHoldersData(value: unknown, path: string): StockHoldersData {
               const d = obj(dates, `${sp}.report_dates`);
               return { from: str(has(d, 'from', `${sp}.report_dates`), `${sp}.report_dates.from`), to: str(has(d, 'to', `${sp}.report_dates`), `${sp}.report_dates.to`) };
             })(),
+      report_dates_blank_reason: blankReason(s, 'report_dates', dates === null, sp),
       latest_available_at_ns: num(has(s, 'latest_available_at_ns', sp), `${sp}.latest_available_at_ns`),
       changes: parseChanges(has(s, 'changes', sp), `${sp}.changes`),
       net_shares_change: parseExact(has(s, 'net_shares_change', sp), `${sp}.net_shares_change`),
@@ -249,15 +289,26 @@ function parseStockHoldersData(value: unknown, path: string): StockHoldersData {
     funds: list(has(o, 'funds', path), `${path}.funds`, (f, p) => {
       const fo = obj(f, p);
       const change = has(fo, 'shares_change', p);
+      const name = strWhy(fo, 'holder_name', p);
+      const fund = strWhy(fo, 'fund_instrument_id', p);
+      const ticker = strWhy(fo, 'ticker', p);
+      const current = parsePosition(has(fo, 'current', p), `${p}.current`);
+      const previous = parsePosition(has(fo, 'previous', p), `${p}.previous`);
       return {
         holder_key: str(has(fo, 'holder_key', p), `${p}.holder_key`),
-        holder_name: strOrNull(has(fo, 'holder_name', p), `${p}.holder_name`),
-        fund_instrument_id: strOrNull(has(fo, 'fund_instrument_id', p), `${p}.fund_instrument_id`),
-        ticker: strOrNull(has(fo, 'ticker', p), `${p}.ticker`),
+        holder_name: name.value,
+        holder_name_blank_reason: name.why,
+        fund_instrument_id: fund.value,
+        fund_instrument_id_blank_reason: fund.why,
+        ticker: ticker.value,
+        ticker_blank_reason: ticker.why,
         status: oneOf(has(fo, 'status', p), `${p}.status`, FUND_STATUSES),
-        current: parsePosition(has(fo, 'current', p), `${p}.current`),
-        previous: parsePosition(has(fo, 'previous', p), `${p}.previous`),
+        current,
+        current_blank_reason: blankReason(fo, 'current', current === null, p),
+        previous,
+        previous_blank_reason: blankReason(fo, 'previous', previous === null, p),
         shares_change: change === null ? null : parseExact(change, `${p}.shares_change`),
+        shares_change_blank_reason: blankReason(fo, 'shares_change', change === null, p),
         pct_of_outstanding: parseMeasured(has(fo, 'pct_of_outstanding', p), `${p}.pct_of_outstanding`, ratio),
         weight_in_fund: parseMeasured(has(fo, 'weight_in_fund', p), `${p}.weight_in_fund`, ratio),
       };
@@ -285,6 +336,7 @@ export function parseStockHolders(raw: unknown): StockHoldersEnvelope {
 export interface ReportRef {
   report_date: string;
   filing_date: string | null;
+  filing_date_blank_reason: string | null;
   available_at_ns: number;
   accession: string;
   net_assets_usd: Measured<Scaled>;
@@ -293,16 +345,26 @@ export interface ReportRef {
 export interface FundHolding {
   key: string;
   instrument_id: string | null;
+  /** 종목 id 가 없는 까닭 — 주식 아닌 자산(채권 · 대출 …, 해당 없음) 또는 발행사 식별자 미해석(서로 다른 문장). */
+  instrument_id_blank_reason: string | null;
   ticker: string | null;
+  ticker_blank_reason: string | null;
   issuer_name: string | null;
+  issuer_name_blank_reason: string | null;
   /** 순자산 대비 %(이미 퍼센트). 빠진 행은 raw = null. */
   weight_pct: Exact;
+  /** weight_pct.raw 가 null 인 까닭(빠진 보유 · 숫자 아님). */
+  weight_pct_blank_reason: string | null;
   weight_pct_previous: Exact | null;
+  /** 새로(직전 보고에 없던 보유) · 처음 보임(이 펀드의 직전 보고 없음). */
+  weight_pct_previous_blank_reason: string | null;
   value_usd: Exact;
   /** 잔고(unit 단위 — NS = 주식 수). */
   shares: Exact;
   unit: string | null;
+  unit_blank_reason: string | null;
   asset_cat: string | null;
+  asset_cat_blank_reason: string | null;
   status: FundStatus;
 }
 
@@ -310,12 +372,17 @@ export interface FundViewData {
   market: (typeof MARKETS)[number];
   fund_instrument_id: string;
   ticker: string | null;
+  ticker_blank_reason: string | null;
   holder_key: string | null;
+  holder_key_blank_reason: string | null;
   holder_name: string | null;
+  holder_name_blank_reason: string | null;
   as_of_ns: number;
   lag: string;
   report: ReportRef | null;
+  report_blank_reason: string | null;
   previous_report: ReportRef | null;
+  previous_report_blank_reason: string | null;
   holdings_n: number;
   top: FundHolding[];
   top_weight_sum_pct: Exact;
@@ -327,9 +394,11 @@ export interface FundViewData {
 function parseReportRef(value: unknown, path: string): ReportRef | null {
   if (value === null) return null;
   const o = obj(value, path);
+  const filed = strWhy(o, 'filing_date', path);
   return {
     report_date: str(has(o, 'report_date', path), `${path}.report_date`),
-    filing_date: strOrNull(has(o, 'filing_date', path), `${path}.filing_date`),
+    filing_date: filed.value,
+    filing_date_blank_reason: filed.why,
     available_at_ns: num(has(o, 'available_at_ns', path), `${path}.available_at_ns`),
     accession: str(has(o, 'accession', path), `${path}.accession`),
     net_assets_usd: parseMeasured(has(o, 'net_assets_usd', path), `${path}.net_assets_usd`, parseScaled),
@@ -339,17 +408,30 @@ function parseReportRef(value: unknown, path: string): ReportRef | null {
 function parseHolding(value: unknown, path: string): FundHolding {
   const o = obj(value, path);
   const prev = has(o, 'weight_pct_previous', path);
+  const id = strWhy(o, 'instrument_id', path);
+  const ticker = strWhy(o, 'ticker', path);
+  const issuer = strWhy(o, 'issuer_name', path);
+  const unit = strWhy(o, 'unit', path);
+  const cat = strWhy(o, 'asset_cat', path);
+  const weight = parseExact(has(o, 'weight_pct', path), `${path}.weight_pct`);
   return {
     key: str(has(o, 'key', path), `${path}.key`),
-    instrument_id: strOrNull(has(o, 'instrument_id', path), `${path}.instrument_id`),
-    ticker: strOrNull(has(o, 'ticker', path), `${path}.ticker`),
-    issuer_name: strOrNull(has(o, 'issuer_name', path), `${path}.issuer_name`),
-    weight_pct: parseExact(has(o, 'weight_pct', path), `${path}.weight_pct`),
+    instrument_id: id.value,
+    instrument_id_blank_reason: id.why,
+    ticker: ticker.value,
+    ticker_blank_reason: ticker.why,
+    issuer_name: issuer.value,
+    issuer_name_blank_reason: issuer.why,
+    weight_pct: weight,
+    weight_pct_blank_reason: blankReason(o, 'weight_pct', weight.raw === null, path),
     weight_pct_previous: prev === null ? null : parseExact(prev, `${path}.weight_pct_previous`),
+    weight_pct_previous_blank_reason: blankReason(o, 'weight_pct_previous', prev === null, path),
     value_usd: parseExact(has(o, 'value_usd', path), `${path}.value_usd`),
     shares: parseExact(has(o, 'shares', path), `${path}.shares`),
-    unit: strOrNull(has(o, 'unit', path), `${path}.unit`),
-    asset_cat: strOrNull(has(o, 'asset_cat', path), `${path}.asset_cat`),
+    unit: unit.value,
+    unit_blank_reason: unit.why,
+    asset_cat: cat.value,
+    asset_cat_blank_reason: cat.why,
     status: oneOf(has(o, 'status', path), `${path}.status`, FUND_STATUSES),
   };
 }
@@ -357,16 +439,26 @@ function parseHolding(value: unknown, path: string): FundHolding {
 function parseFundViewData(value: unknown, path: string): FundViewData {
   const o = obj(value, path);
   sameSchema(o, path, NPORT_SCHEMA.fund);
+  const ticker = strWhy(o, 'ticker', path);
+  const key = strWhy(o, 'holder_key', path);
+  const name = strWhy(o, 'holder_name', path);
+  const report = parseReportRef(has(o, 'report', path), `${path}.report`);
+  const previous = parseReportRef(has(o, 'previous_report', path), `${path}.previous_report`);
   return {
     market: oneOf(has(o, 'market', path), `${path}.market`, MARKETS),
     fund_instrument_id: str(has(o, 'fund_instrument_id', path), `${path}.fund_instrument_id`),
-    ticker: strOrNull(has(o, 'ticker', path), `${path}.ticker`),
-    holder_key: strOrNull(has(o, 'holder_key', path), `${path}.holder_key`),
-    holder_name: strOrNull(has(o, 'holder_name', path), `${path}.holder_name`),
+    ticker: ticker.value,
+    ticker_blank_reason: ticker.why,
+    holder_key: key.value,
+    holder_key_blank_reason: key.why,
+    holder_name: name.value,
+    holder_name_blank_reason: name.why,
     as_of_ns: num(has(o, 'as_of_ns', path), `${path}.as_of_ns`),
     lag: str(has(o, 'lag', path), `${path}.lag`),
-    report: parseReportRef(has(o, 'report', path), `${path}.report`),
-    previous_report: parseReportRef(has(o, 'previous_report', path), `${path}.previous_report`),
+    report,
+    report_blank_reason: blankReason(o, 'report', report === null, path),
+    previous_report: previous,
+    previous_report_blank_reason: blankReason(o, 'previous_report', previous === null, path),
     holdings_n: int(has(o, 'holdings_n', path), `${path}.holdings_n`),
     top: list(has(o, 'top', path), `${path}.top`, parseHolding),
     top_weight_sum_pct: parseExact(has(o, 'top_weight_sum_pct', path), `${path}.top_weight_sum_pct`),
@@ -385,9 +477,24 @@ export function parseFundView(raw: unknown): FundViewEnvelope {
 export interface OverlapSide {
   fund_instrument_id: string;
   ticker: string | null;
+  ticker_blank_reason: string | null;
   holder_name: string | null;
+  holder_name_blank_reason: string | null;
   report: ReportRef | null;
+  report_blank_reason: string | null;
   long_holdings_n: number;
+}
+
+export interface OverlapRow {
+  key: string;
+  instrument_id: string | null;
+  instrument_id_blank_reason: string | null;
+  ticker: string | null;
+  ticker_blank_reason: string | null;
+  issuer_name: string | null;
+  issuer_name_blank_reason: string | null;
+  weight_a: Exact;
+  weight_b: Exact;
 }
 
 export interface OverlapData {
@@ -395,21 +502,27 @@ export interface OverlapData {
   as_of_ns: number;
   a: OverlapSide;
   b: OverlapSide;
-  /** Σ min(비중 A, 비중 B) — 퍼센트(정확). */
+  /** Σ min(비중 A, 비중 B) — 퍼센트(정확). 공통 보유가 없으면 `NO_COMMON_HOLDINGS`(겹치는 보유 0건). */
   weighted_overlap_pct: Measured<Exact>;
   /** 공통 보유 수 ÷ min(보유 수 A, B) — 0–1. */
   count_overlap: Measured<number>;
   common_n: number;
-  common: { key: string; instrument_id: string | null; ticker: string | null; issuer_name: string | null; weight_a: Exact; weight_b: Exact }[];
+  common: OverlapRow[];
 }
 
 function parseSide(value: unknown, path: string): OverlapSide {
   const o = obj(value, path);
+  const ticker = strWhy(o, 'ticker', path);
+  const name = strWhy(o, 'holder_name', path);
+  const report = parseReportRef(has(o, 'report', path), `${path}.report`);
   return {
     fund_instrument_id: str(has(o, 'fund_instrument_id', path), `${path}.fund_instrument_id`),
-    ticker: strOrNull(has(o, 'ticker', path), `${path}.ticker`),
-    holder_name: strOrNull(has(o, 'holder_name', path), `${path}.holder_name`),
-    report: parseReportRef(has(o, 'report', path), `${path}.report`),
+    ticker: ticker.value,
+    ticker_blank_reason: ticker.why,
+    holder_name: name.value,
+    holder_name_blank_reason: name.why,
+    report,
+    report_blank_reason: blankReason(o, 'report', report === null, path),
     long_holdings_n: int(has(o, 'long_holdings_n', path), `${path}.long_holdings_n`),
   };
 }
@@ -425,13 +538,19 @@ function parseOverlapData(value: unknown, path: string): OverlapData {
     weighted_overlap_pct: parseMeasured(has(o, 'weighted_overlap_pct', path), `${path}.weighted_overlap_pct`, parseExact),
     count_overlap: parseMeasured(has(o, 'count_overlap', path), `${path}.count_overlap`, ratio),
     common_n: int(has(o, 'common_n', path), `${path}.common_n`),
-    common: list(has(o, 'common', path), `${path}.common`, (c, p) => {
+    common: list(has(o, 'common', path), `${path}.common`, (c, p): OverlapRow => {
       const co = obj(c, p);
+      const id = strWhy(co, 'instrument_id', p);
+      const ticker = strWhy(co, 'ticker', p);
+      const issuer = strWhy(co, 'issuer_name', p);
       return {
         key: str(has(co, 'key', p), `${p}.key`),
-        instrument_id: strOrNull(has(co, 'instrument_id', p), `${p}.instrument_id`),
-        ticker: strOrNull(has(co, 'ticker', p), `${p}.ticker`),
-        issuer_name: strOrNull(has(co, 'issuer_name', p), `${p}.issuer_name`),
+        instrument_id: id.value,
+        instrument_id_blank_reason: id.why,
+        ticker: ticker.value,
+        ticker_blank_reason: ticker.why,
+        issuer_name: issuer.value,
+        issuer_name_blank_reason: issuer.why,
         weight_a: parseExact(has(co, 'weight_a', p), `${p}.weight_a`),
         weight_b: parseExact(has(co, 'weight_b', p), `${p}.weight_b`),
       };
@@ -469,7 +588,8 @@ export interface SectorPoint {
   panel_funds: number;
   /** 값을 매기지 못한 패널 위치(펀드 × 종목) 수. */
   unpriced: number;
-  drivers: { instrument_id: string; ticker: string | null; flow_usd: number; shares_change: number }[];
+  /** ticker 가 null 이면 ticker_blank_reason(심볼 마스터에 미국 티커 없음). */
+  drivers: { instrument_id: string; ticker: string | null; ticker_blank_reason: string | null; flow_usd: number; shares_change: number }[];
 }
 
 export interface QuarterInfo {
@@ -487,10 +607,12 @@ export interface SectorFlowData {
   as_of_ns: number;
   /** 읽은 계산(그 지식 순간의 UTC 날 · 공개 순간 · 읽은 기여 파티션 — 출처 문장) — 계산이 없으면 null. */
   computed: { computed_on: string; available_at_ns: number; source_revision: string } | null;
+  computed_blank_reason: string | null;
   lag: string;
   coverage_gaps: CoverageGap[];
   /** 섹터 분류표(손으로 올리는 판, PIT 아님) — 계산이 없으면 null. */
   taxonomy: { file: string; version: string } | null;
+  taxonomy_blank_reason: string | null;
   price_basis: string;
   price_basis_text: string;
   quarters: QuarterInfo[];
@@ -528,6 +650,7 @@ function parseSectorFlowData(value: unknown, path: string): SectorFlowData {
             const cp = `${path}.computed`;
             return { computed_on: str(has(c, 'computed_on', cp), `${cp}.computed_on`), available_at_ns: num(has(c, 'available_at_ns', cp), `${cp}.available_at_ns`), source_revision: str(has(c, 'source_revision', cp), `${cp}.source_revision`) };
           })(),
+    computed_blank_reason: blankReason(o, 'computed', computed === null, path),
     lag: str(has(o, 'lag', path), `${path}.lag`),
     coverage_gaps: parseGaps(has(o, 'coverage_gaps', path), `${path}.coverage_gaps`),
     taxonomy:
@@ -537,6 +660,7 @@ function parseSectorFlowData(value: unknown, path: string): SectorFlowData {
             const t = obj(taxonomy, `${path}.taxonomy`);
             return { file: str(has(t, 'file', `${path}.taxonomy`), `${path}.taxonomy.file`), version: str(has(t, 'version', `${path}.taxonomy`), `${path}.taxonomy.version`) };
           })(),
+    taxonomy_blank_reason: blankReason(o, 'taxonomy', taxonomy === null, path),
     price_basis: str(has(o, 'price_basis', path), `${path}.price_basis`),
     price_basis_text: str(has(o, 'price_basis_text', path), `${path}.price_basis_text`),
     quarters,
@@ -558,9 +682,11 @@ function parseSectorFlowData(value: unknown, path: string): SectorFlowData {
           unpriced: int(has(po, 'unpriced', pp), `${pp}.unpriced`),
           drivers: list(has(po, 'drivers', pp), `${pp}.drivers`, (d, dp) => {
             const dobj = obj(d, dp);
+            const ticker = strWhy(dobj, 'ticker', dp);
             return {
               instrument_id: str(has(dobj, 'instrument_id', dp), `${dp}.instrument_id`),
-              ticker: strOrNull(has(dobj, 'ticker', dp), `${dp}.ticker`),
+              ticker: ticker.value,
+              ticker_blank_reason: ticker.why,
               flow_usd: num(has(dobj, 'flow_usd', dp), `${dp}.flow_usd`),
               shares_change: num(has(dobj, 'shares_change', dp), `${dp}.shares_change`),
             };
