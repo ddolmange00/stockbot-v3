@@ -76,8 +76,8 @@
 | T2.2 | venue: ec25865d7 MED(행 없을 때도 원장 대조) · `reasons.v1.json` 새 코드 3 · LOW 3 · 빠진 시험(역분할·6/5·ambiguous+크기 모름·UNCHECKED·가격 ≤0·취소 실패·드라이버 배선) | 시험 · 레지스트리 생성물 | 병합(1a1b88ca7 — MED·사유 3·LOW·시험·seam·TP1 guard 백업 Single; PerLine = 토스 ON 실측) |
 | T2.3 | 모의 venue DISABLED + 보유 → 전용 경보·보호 경로(조용한 미집행 제거), 첫 1시간 행 4 보정 | 시험 · shadow_first_hour 판정 | 병합(ba455cfd0) — ACCUMULATE lot 공백은 T2.5 와 함께 |
 | T2.4 | `state\live-execd` 초기화 뒤 OFF 계좌 보호 매도 ApprovalMissing 해소 · ORPHAN 해제 경로 | 시험 · 리허설 항목 | 병합(ba455cfd0 — 브로커 관측 보유 증거, LIVE_HOLDING_UNPROVEN, 백업 행 초기화 제외는 deploy -Rollback 0b 가 이미 보장) |
-| T2.5 | 매도 주문 하나 규칙(익절 지정가 ↔ 손절 근처 즉시 체결 지정가 교체, 매도 가능 수량 충돌 방지) — 관리·venue·사람 명령 | 시험 · 보호 매도 확실성 불변식 | 진행(T2 coder) |
-| T2.6 | 시장가 제거(사람 명령·미리보기 계약) · % 수량 서버 계산 | 계약 시험 · 데스크 계약(T3.1) | 진행(T2 coder) |
+| T2.5 | 매도 주문 하나 규칙(익절 지정가 ↔ 손절 근처 즉시 체결 지정가 교체, 매도 가능 수량 충돌 방지) — 관리·venue·사람 명령 | 시험 · 보호 매도 확실성 불변식 | 진행(T2 coder — 대부분 이미 있음: 매도 하나·취소 먼저·익절 닿을 때만; 남음 = TP_ARM·NEAR_STOP_DISARM·보호 매도 호가 면제 확장·sell_slot) |
+| T2.6 | 시장가 제거(사람 명령·미리보기 계약) · % 수량 서버 계산 | 계약 시험 · 데스크 계약(T3.1) | 병합(460914425 — 지정가만·% 수량 서버 계산·ui.order_preview.v2; 데스크 = T3.1 동시 설치) |
 | T2.7 | wk/af-e41fix·wk/af-sb54 판단·병합 | 병합 | 병합(리드 — 2672c19c5·e97194035; Python 판정은 G4 휠로) |
 | T2.8 | 8차 A 감사(브리프 `C:\Users\ddolm\.claude\jobs\3b6636ec\tmp\audit8a-brief.md`, PIN = 모든 트랙 병합 뒤 머리) → 수정 | 독립 safety-auditor 1회 · 지적 닫힘 | 대기 |
 
