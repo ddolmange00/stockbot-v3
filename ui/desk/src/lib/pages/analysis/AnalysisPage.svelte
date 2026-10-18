@@ -847,7 +847,7 @@
     </div>
   {/if}
   {#if mkt && symbol}
-    <OrderTicket market={mkt} {symbol} name={displayName} prefill={orderPrefill} instrumentIds={botData?.instrument_ids ?? []} quote={liveQuote ? { price: liveQuote.price, bid: liveQuote.bid, ask: liveQuote.ask } : null} />
+    <OrderTicket market={mkt} {symbol} name={displayName} prefill={orderPrefill} instrumentIds={botData?.instrument_ids ?? []} quote={liveQuote ? { price: liveQuote.price, bid: liveQuote.bid, ask: liveQuote.ask } : null} change={liveQuote?.change_pct ?? null} />
   {/if}
 </PageFrame>
 
