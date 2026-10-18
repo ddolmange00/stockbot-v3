@@ -23,7 +23,8 @@
     d  backup     SQLite backup API -> C:\stock\backup\pre-deploy-<stamp>\ (size, sha256, quick_check, and the
                   live file's sha256 for a resumed d); the source generation must be at most the release's (a newer
                   one cannot be opened by it) and is recorded in backup_manifest.json - the rollback restores exactly that.
-                  With -FreshState: the Shadow state moved out whole instead (see "Fresh state" below)
+                  With -FreshState: the Shadow state's databases and caches deleted instead, the rest backed up as
+                  always (see "Fresh state" below)
     e  archive    current binaries, deploy files, deploy.toml, watchdog, the US universe wrappers, desk dist, surface_refresh /
                   desk_sections / desk_collect task XML -> C:\stock\bin\archive-<stamp>\ (this run's record; -Rollback
                   restores -RollbackArchive)
@@ -45,7 +46,7 @@
                   the desk asset manifest C:\stock\etc\desk-asset-manifest-<release8>.txt, the US universe task
                   and the exported calendar against what exists - a conflict stops f with nothing changed
     g  warm       sequential read of runtime.sqlite and execution.sqlite; row counts of the tables the first start
-                  rewrites (skipped while a fresh-state move left them absent)
+                  rewrites (skipped while -FreshState left them absent)
     p  live-task  always: execd's files out of state into its own state\paper-execd (item A, Move-ExecdState: with the
                   platform and the desk stopped, idempotent; execution.sqlite checkpointed, then one rename; its emptied
                   -wal / -shm and paper_venue_status.json after it; a book in both places stops the step) - this
@@ -159,23 +160,23 @@
   wrappers and the task "STOCK US universe monthly" stay too (no archive before this run holds them): the
   monthly build writes a data file the previous release does not read.
 
-  Fresh state (-FreshState, owner decision 2026-10-19: the install starts Shadow from an empty book). Step d, instead of
-  the SQLite backup, moves out of state - one rename each, the same volume - into C:\stock\backup\fresh-state-<Stamp>\
-  (relative paths kept): runtime.sqlite and execution.sqlite with their -wal / -shm (in state or in paper-execd - the
-  two go together: their IPC checkpoints bind them, and a first boot makes an absent file at the release's generation,
-  an empty execd counting as recovered), the runner's caches regular_sessions\, runner_observations\ and
-  hot_demand.v1.json, and the account status files paper_account_status.json and paper_venue_status.json (state or
-  paper-execd). Everything else stays where it is and as it is (human.sqlite included: neither moved nor backed up).
-  Refused while anything that writes state runs (stack, standalone collector / Toss reader, desk serve, desk_sections)
-  or the watchdog is on, while a kill or pause is engaged (a fresh runtime opens with none: the move would release it,
-  and a kill release is the owner's), a paper account holds a position or a working order, a state\live-execd exists,
-  or this stamp's runner already ran. The receipt (fresh_state_receipt.json: each item's size and sha256, the
-  databases' generations, expires_on = 14 days on) is written after every move, so a stopped d resumes item by item.
-  Deleting the folder after expires_on is the lead's - this script never deletes it. Step g skips the warm while the
-  databases are absent; step p finds nothing to move; step o's first boot makes both databases. -Rollback checks every
-  moved item against the receipt first, moves this release's files of the same names aside (into
-  fresh-state-<Stamp>\post-deploy-<time>\, execd's own directory with them when the moved book was in state), moves
-  every moved item back and checks the generations against the receipt.
+  Fresh state (-FreshState, owner decision 2026-10-19: the install starts Shadow from an empty book; the old state is
+  deleted, not backed up - "why back up the old one to go back to it"). Step d deletes from state: runtime.sqlite and
+  execution.sqlite with their -wal / -shm (in state or in paper-execd - the two only go together: their IPC
+  checkpoints bind them, and a first boot makes an absent file at the release's generation, an empty execd counting as
+  recovered), the runner's caches regular_sessions\, runner_observations\ and hot_demand.v1.json, and the account
+  status files paper_account_status.json and paper_venue_status.json (state or paper-execd); then it backs up what
+  stays as a normal d does (human.sqlite, the live-view caches, the small files - SQLite backup API into
+  backup\pre-deploy-<Stamp>). Everything else stays where it is. Refused while anything that writes state runs (stack,
+  standalone collector / Toss reader, desk serve, desk_sections) or the watchdog is on, while a kill or pause is engaged
+  (a fresh runtime opens with none: deleting the file would release it, and a kill release is the owner's), a paper
+  account holds a position or a working order, a state\live-execd exists, or this stamp's runner already ran. The
+  receipt <Work>\fresh_state_receipt.json (each deleted name, its size, the databases' generations, the times) is
+  written before the first deletion and after each, so a stopped d finishes the receipt's list and nothing else; once
+  DELETED a resumed d deletes nothing (o may have made the new files by then). Step g skips the warm while the
+  databases are absent; step p finds nothing to move; step o's first boot makes both databases. -Rollback is REFUSED
+  while the receipt exists: the old state is gone, and the old binaries cannot read this release's generations - fix
+  forward, or install again.
 
   NO BINARY-ONLY ROLLBACK past commit a6b3860e (pyramiding) once any lot has pyramided: its
   position_state sidecar carries risk_anchor and PYRAMID rungs a pre-a6b3860e binary refuses to
@@ -328,10 +329,10 @@ param(
     # Step p: the same for the isolated paper execd's task (owner decision 7: isolated_service_identity = true) - the
     # paper account's password is typed into schtasks's own prompt.
     [switch]$RegisterPaperTask,
-    # Owner decision 2026-10-19: the install starts the Shadow state anew. Step d moves the runner's and execd's state
-    # out of state into C:\stock\backup\fresh-state-<Stamp>\ (a rename, sha256 + size receipt, kept 14 days, never
-    # deleted here) instead of taking the SQLite backup; g skips the warm; o's first boot makes the databases at the
-    # release's generation; -Rollback moves the files back. See "Fresh state" in .DESCRIPTION.
+    # Owner decision 2026-10-19: the install starts the Shadow state anew and the old one is deleted, not backed up.
+    # Step d deletes the runner's and execd's state (receipt: names, sizes, generations, times) and backs up the rest as
+    # always; g skips the warm; o's first boot makes the databases at the release's generation; -Rollback refuses (the
+    # old state is gone). See "Fresh state" in .DESCRIPTION.
     [switch]$FreshState
 )
 
@@ -345,13 +346,10 @@ $Etc        = Join-Path $StockRoot 'etc'
 $State      = Join-Path $StockRoot 'state'
 $Logs       = Join-Path $StockRoot 'logs'
 $BackupDir  = Join-Path $StockRoot "backup\pre-deploy-$Stamp"
-# -FreshState (owner decision 2026-10-19): the Shadow state moved out whole, kept here - this install's backup and what
-# -Rollback moves back. Kept $FreshKeepDays days (the receipt's expires_on); the lead deletes it, never this script.
-$FreshDir     = Join-Path $StockRoot "backup\fresh-state-$Stamp"
-$FreshReceipt = Join-Path $FreshDir 'fresh_state_receipt.json'
-$FreshKeepDays = 14
 $ArchiveDir = Join-Path $Bin "archive-$Stamp"
 $Work       = Join-Path $StockRoot "tmp\deploy-$Stamp"
+# -FreshState (owner decision 2026-10-19): what step d deleted of the old Shadow state - no backup of it is kept.
+$FreshReceipt = Join-Path $Work 'fresh_state_receipt.json'
 $StateFile  = Join-Path $Work 'deploy-state.json'
 $script:LogFile = Join-Path $Logs "deploy-$Stamp.log"
 $VenvPy     = Join-Path $StockRoot 'venv-desk\Scripts\python.exe'
@@ -428,9 +426,9 @@ $ServiceImages = @('stockctl.exe', 'stock-runtime.exe', 'stock-execd.exe', 'stoc
 # (Get-ReleaseGenerations) and from the files (Get-Generations); the backup must be taken before the
 # migration and records what it saved (Step-D-Backup).
 $StateDbs = [ordered]@{ 'runtime.sqlite' = 'RUNTIME_SCHEMA_VERSION'; 'execution.sqlite' = 'EXECUTION_SCHEMA_VERSION' }
-# -FreshState: what moves out of state (paths relative to it; "Fresh state" in .DESCRIPTION) - the runner's and execd's
-# own state and what they derive from it. Every database name carries its -wal / -shm, moved whether the original had
-# one or not on the way back too (a -wal left beside a restored main file would be replayed into it).
+# -FreshState: what step d deletes from state (paths relative to it; "Fresh state" in .DESCRIPTION) - the runner's and
+# execd's own state and what they derive from it. Every database name carries its -wal / -shm: a -wal left beside the
+# new file would be replayed into it.
 $FreshMoveFiles = @(
     'runtime.sqlite', 'runtime.sqlite-wal', 'runtime.sqlite-shm',
     'execution.sqlite', 'execution.sqlite-wal', 'execution.sqlite-shm',
@@ -1753,15 +1751,7 @@ function Step-C-NoProcesses {
 }
 
 # ---------------------------------------------------------------- fresh state (-FreshState, owner decision 2026-10-19)
-# The relative path of $Path under $Root.
-function Get-FreshRel([string]$Root, [string]$Path) {
-    $r = [System.IO.Path]::GetFullPath($Root).TrimEnd('\')
-    $p = [System.IO.Path]::GetFullPath($Path)
-    if (-not $p.StartsWith($r + '\', [System.StringComparison]::OrdinalIgnoreCase)) { Fail "$p is not under $r" }
-    return $p.Substring($r.Length + 1)
-}
-
-# What a fresh state moves out of $Root, each present one once ($FreshMoveFiles, $FreshMoveDirs).
+# What step d deletes from $Root, each present one once ($FreshMoveFiles, $FreshMoveDirs).
 function Get-FreshStateItems([string]$Root) {
     $items = @()
     foreach ($rel in $FreshMoveFiles) {
@@ -1775,97 +1765,15 @@ function Get-FreshStateItems([string]$Root) {
     return @($items)
 }
 
-# Size and sha256 of a moved item: a file's own, a directory's files' (relative to it, sorted) and their total.
-function Get-FreshItemFacts([string]$Path, [string]$Kind) {
-    if ($Kind -eq 'file') {
-        return [pscustomobject]@{ size = [int64](Get-Item -LiteralPath $Path).Length; sha256 = (Get-Sha $Path); files = @() }
-    }
-    $files = @(Get-ChildItem -LiteralPath $Path -File -Recurse -Force | Sort-Object FullName | ForEach-Object {
-        [pscustomobject]@{ rel = (Get-FreshRel $Path $_.FullName); size = [int64]$_.Length; sha256 = (Get-Sha $_.FullName) } })
-    $total = [int64]0
-    foreach ($f in $files) { $total += [int64]$f.size }
-    return [pscustomobject]@{ size = $total; sha256 = $null; files = $files }
-}
-
-# Why the item at $Path no longer is what the receipt recorded; $null when it is.
-function Test-FreshItemFacts($Item, [string]$Path) {
-    if (-not (Test-Path -LiteralPath $Path)) { return "$Path is missing" }
-    $now = Get-FreshItemFacts $Path ([string]$Item.kind)
-    if ([int64]$now.size -ne [int64]$Item.size) { return "size $($now.size), the receipt says $($Item.size)" }
-    if ([string]$Item.kind -eq 'file') {
-        if ([string]$now.sha256 -ne [string]$Item.sha256) { return "sha256 $($now.sha256), the receipt says $($Item.sha256)" }
-        return $null
-    }
-    $want = @{}
-    foreach ($f in @($Item.files)) { $want[[string]$f.rel] = $f }
-    $got = @($now.files)
-    if ($got.Count -ne $want.Count) { return "$($got.Count) file(s), the receipt lists $($want.Count)" }
-    foreach ($f in $got) {
-        $w = $want[[string]$f.rel]
-        if (-not $w) { return "$($f.rel) is not in the receipt" }
-        if ([int64]$w.size -ne [int64]$f.size -or [string]$w.sha256 -ne [string]$f.sha256) { return "$($f.rel) differs from the receipt" }
-    }
-    return $null
-}
-
 function Write-FreshReceipt($Doc, [string]$Path) {
     if ($WhatIfPreference) { return }
-    Write-Utf8 $Path ($Doc | ConvertTo-Json -Depth 8)
-}
-
-# Moves every item of the receipt not moved yet from $Root to $Dir (a rename on one volume), records its size and sha256
-# at the backup and writes the receipt after each - a run that stops midway resumes item by item. An item in both places,
-# or in neither, stops the step: nothing is chosen.
-function Move-FreshItems($Doc, [string]$Root, [string]$Dir, [string]$ReceiptPath) {
-    foreach ($item in @($Doc.items)) {
-        if ($item.moved) { continue }
-        $from = Join-Path $Root ([string]$item.rel)
-        $to = Join-Path $Dir ([string]$item.rel)
-        $atFrom = Test-Path -LiteralPath $from
-        $atTo = Test-Path -LiteralPath $to
-        Assert (-not ($atFrom -and $atTo)) "fresh state: $($item.rel) is both in $Root and in $Dir - resolve by hand (nothing is chosen)"
-        Assert ($atFrom -or $atTo) "fresh state: $($item.rel) is neither in $Root nor in $Dir - resolve by hand"
-        if ($atFrom) {
-            Invoke-Change "move $from -> $to" {
-                New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
-                Move-Item -LiteralPath $from -Destination $to
-            }
-        }
-        if ($WhatIfPreference) { continue }
-        $facts = Get-FreshItemFacts $to ([string]$item.kind)
-        $item.size = $facts.size
-        $item.sha256 = $facts.sha256
-        $item.files = @($facts.files)
-        $item.moved = $true
-        $item.moved_at = (Get-Date).ToString('s')
-        Write-FreshReceipt $Doc $ReceiptPath
-        Log ("  moved {0,-40} {1,16:n0} B  {2}" -f $item.rel, [int64]$item.size, $(if ($item.sha256) { "sha256 $($item.sha256)" } else { "$(@($item.files).Count) file(s)" }))
-    }
-}
-
-# Moves every moved item of the receipt not moved back yet from $Dir to $Root, only into a place nothing holds - the caller
-# (Restore-FreshState) checked each against the receipt and moved what this release made there aside first.
-function Move-FreshItemsBack($Doc, [string]$Root, [string]$Dir, [string]$ReceiptPath) {
-    foreach ($item in @($Doc.items)) {
-        if (-not $item.moved -or $item.restored) { continue }
-        $from = Join-Path $Dir ([string]$item.rel)
-        $to = Join-Path $Root ([string]$item.rel)
-        Assert (Test-Path -LiteralPath $from) "fresh state: $from (the moved $($item.rel)) is missing - nothing is guessed"
-        if (-not $WhatIfPreference) { Assert (-not (Test-Path -LiteralPath $to)) "fresh state: $to exists - it should have gone aside first" }
-        Invoke-Change "move $from back to $to" {
-            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
-            Move-Item -LiteralPath $from -Destination $to
-        }
-        if ($WhatIfPreference) { continue }
-        $item.restored = $true
-        Write-FreshReceipt $Doc $ReceiptPath
-        Log "  moved back $($item.rel)"
-    }
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
+    Write-Utf8 $Path ($Doc | ConvertTo-Json -Depth 6)
 }
 
 # Nothing that writes state runs: the stack (the collector and the Toss reader among its images), the standalone
 # supervisors, the desk serve and the desk_sections / session_brief jobs, and the watchdog is off (it could start a
-# runner mid-move). This step stops none of them: the lead and the owner do (step b / c, the standalone tasks).
+# runner mid-deletion). This step stops none of them: the lead and the owner do (step b / c, the standalone tasks).
 function Assert-FreshStateQuiet {
     $left = @(Get-StackProcesses)
     $standalone = @(Get-CimInstance Win32_Process -Filter "Name='stock-standalone.exe'")
@@ -1876,14 +1784,14 @@ function Assert-FreshStateQuiet {
              @($jobs | ForEach-Object { "python#$($_.ProcessId) $($_.CommandLine)" }) + @($tasks | ForEach-Object { "task $($_.TaskName) Running" })) -join "`n  "
     Assert ($left.Count -eq 0 -and $standalone.Count -eq 0 -and $jobs.Count -eq 0 -and $tasks.Count -eq 0) "fresh state REFUSED: these write $State - stop them first (the lead / the owner; step c stops the enabled standalones, -StopDesk the desk serve):`n  $list"
     $wd = Get-TaskOrNull $TaskWatchdog.Path $TaskWatchdog.Name
-    Assert (-not $wd -or [string]$wd.State -eq 'Disabled') 'fresh state REFUSED: the watchdog is not disabled (step b) - it could start a runner mid-move'
+    Assert (-not $wd -or [string]$wd.State -eq 'Disabled') 'fresh state REFUSED: the watchdog is not disabled (step b) - it could start a runner mid-deletion'
     $line = ((Get-HealthRows) -split "`n" | Where-Object { $_ -match '^stockctl\.json' } | Select-Object -First 1)
     Assert (-not ($line -match '^stockctl\.json\s+(SERVING|STARTING|RUNNING|OK)\b')) "fresh state REFUSED: stockctl.json says the supervisor is up: $line"
 }
 
 # A kill (account or scoped) or a pause engaged in runtime.sqlite: a fresh runtime opens with none (an absent control is
-# the open state, control.rs kill_view), so moving the file would release them - a kill release is the owner's own act.
-# $null when none is engaged; a database that does not read refuses (nothing is moved blind).
+# the open state, control.rs kill_view), so deleting the file would release them - a kill release is the owner's own
+# act. $null when none is engaged; a database that does not read refuses (nothing is deleted blind).
 function Get-FreshStateControlReason([string]$Db) {
     if (-not (Test-Path -LiteralPath $Db -PathType Leaf)) { return $null }
     $path = $Db.Replace('\', '/')
@@ -1903,46 +1811,61 @@ print(json.dumps(out))
     try {
         $text = ($code | & $VenvPy -I - 2>&1 | Out-String).Trim()
         $rc = $LASTEXITCODE
-    } catch { return "the kill / pause controls of $Db could not be read ($($_.Exception.Message)) - nothing is moved blind" }
-    if ($rc -ne 0) { return "the kill / pause controls of $Db could not be read ($text) - nothing is moved blind" }
-    try { $r = $text | ConvertFrom-Json } catch { return "the kill / pause controls of $Db could not be read ($text) - nothing is moved blind" }
+    } catch { return "the kill / pause controls of $Db could not be read ($($_.Exception.Message)) - nothing is deleted blind" }
+    if ($rc -ne 0) { return "the kill / pause controls of $Db could not be read ($text) - nothing is deleted blind" }
+    try { $r = $text | ConvertFrom-Json } catch { return "the kill / pause controls of $Db could not be read ($text) - nothing is deleted blind" }
     $held = @()
     if (@($r.kill).Count) { $held += "kill engaged: $(@($r.kill) -join ', ')" }
     if (@($r.scoped).Count) { $held += "scoped kill engaged: $(@($r.scoped) -join ', ')" }
     if (@($r.paused).Count) { $held += "new risk paused: $(@($r.paused) -join ', ')" }
     if ($held.Count -eq 0) { return $null }
-    return ("{0} - a fresh runtime opens with none, so the move would release them; release them through their commands first (the owner's call), or keep the state" -f ($held -join '; '))
+    return ("{0} - a fresh runtime opens with none, so deleting the file would release them; release them through their commands first (the owner's call), or keep the state" -f ($held -join '; '))
 }
 
-# Step d with -FreshState: the Shadow state moved out whole into $FreshDir ("Fresh state" in .DESCRIPTION).
-function Invoke-FreshStateMove {
+# Deletes every item of the receipt not deleted yet, the receipt written after each - a stopped d finishes the
+# receipt's own list and nothing else.
+function Remove-FreshItems($Doc, [string]$Root, [string]$ReceiptPath) {
+    foreach ($item in @($Doc.items)) {
+        if ($item.deleted) { continue }
+        $p = Join-Path $Root ([string]$item.rel)
+        if (Test-Path -LiteralPath $p) {
+            Invoke-Change "delete $p ($([string]$item.kind), $([int64]$item.size) B)" {
+                if ([string]$item.kind -eq 'dir') { Remove-Item -LiteralPath $p -Recurse -Force }
+                else { Remove-Item -LiteralPath $p -Force }
+            }
+        }
+        if ($WhatIfPreference) { continue }
+        Assert (-not (Test-Path -LiteralPath $p)) "fresh state: $p is still there after its deletion"
+        $item.deleted = $true
+        $item.deleted_at = (Get-Date).ToString('s')
+        Write-FreshReceipt $Doc $ReceiptPath
+        Log ("  deleted {0,-40} {1,16:n0} B" -f $item.rel, [int64]$item.size)
+    }
+}
+
+# Step d with -FreshState: the old Shadow state deleted ("Fresh state" in .DESCRIPTION); the caller then backs up what
+# stays, as a normal d does.
+function Invoke-FreshStateDelete {
     Assert (Test-Path $VenvPy) "missing $VenvPy"
-    Assert ([System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($State)) -eq [System.IO.Path]::GetPathRoot([System.IO.Path]::GetFullPath($FreshDir))) "fresh state: $State and $FreshDir are on different volumes - a move would copy"
     if (Test-Path -LiteralPath $FreshReceipt) {
         $doc = Read-Json $FreshReceipt
-        Assert ([string]$doc.schema -eq 'stockbot.fresh_state_receipt.v1') "$FreshReceipt is not a stockbot.fresh_state_receipt.v1 receipt"
+        Assert ([string]$doc.schema -eq 'stockbot.fresh_state_receipt.v2') "$FreshReceipt is not a stockbot.fresh_state_receipt.v2 receipt"
         Assert ([string]$doc.state_dir -eq [System.IO.Path]::GetFullPath($State)) "$FreshReceipt is of $($doc.state_dir), not $State"
-        Assert ([string]$doc.status -ne 'RESTORED') "$FreshReceipt says its files were moved back ($($doc.restored_at)) - a new fresh state takes a new -Stamp"
-        Log "fresh state: receipt $FreshReceipt ($($doc.status)) - resuming"
-        if ([string]$doc.status -ne 'MOVED') {
-            Assert-FreshStateQuiet
-            Move-FreshItems $doc $State $FreshDir $FreshReceipt
+        if ([string]$doc.status -eq 'DELETED') {
+            # Step o may have made the new files under these names since: nothing of the list is deleted again.
+            Log "fresh state: the old Shadow state was deleted at $($doc.finished_at) ($FreshReceipt) - nothing to delete"
+            return
         }
-        if (-not $WhatIfPreference) {
-            foreach ($item in @($doc.items)) {
-                $why = Test-FreshItemFacts $item (Join-Path $FreshDir ([string]$item.rel))
-                Assert (-not $why) "fresh state: $($item.rel) in $FreshDir no longer matches its receipt ($why)"
-            }
-            $doc.status = 'MOVED'
-            Write-FreshReceipt $doc $FreshReceipt
-        }
+        Log "fresh state: receipt $FreshReceipt ($($doc.status)) - finishing its list"
+        Assert-FreshStateQuiet
+        Assert (-not (Get-DeployState).runner_started) "fresh state REFUSED: this stamp's step h started a runner since the deletion began - resolve by hand"
     } else {
         Assert-FreshStateQuiet
-        Assert (-not (Get-DeployState).runner_started) "fresh state REFUSED: this stamp's step h already started a runner on the old state - a fresh state takes a new -Stamp (or -Rollback first)"
+        Assert (-not (Get-DeployState).runner_started) "fresh state REFUSED: this stamp's step h already started a runner on the old state - a fresh state takes a new -Stamp"
         Assert (-not (Test-Path -LiteralPath $LiveExecdState)) "fresh state REFUSED: $LiveExecdState exists - the live execd's book is linked to this runtime and is real money; a fresh state does not touch it (resolve by hand, or keep the state)"
         Assert (Test-Path -LiteralPath $PaperHoldingScript) "fresh state REFUSED: $PaperHoldingScript is missing - the paper holdings cannot be read"
         $paper = Get-PaperHoldingReason $State $VenvPy (Join-Path $DeployDir 'shadow_config.json')
-        Assert (-not $paper) "fresh state REFUSED: $paper - a paper position or order would stay at the broker with its record moved away"
+        Assert (-not $paper) "fresh state REFUSED: $paper - a paper position or order would stay at the broker with its record deleted"
         $control = Get-FreshStateControlReason (Join-Path $State 'runtime.sqlite')
         Assert (-not $control) "fresh state REFUSED: $control"
         Log 'fresh state: no stack process, no paper holding or working order, no kill or pause engaged'
@@ -1950,114 +1873,53 @@ function Invoke-FreshStateMove {
         $dbs = @(foreach ($name in $StateDbs.Keys) {
             [pscustomobject]@{ name = $name; rel = (Get-StateDbRel $name); user_version = $gen[$name] }
         })
-        $found = @(Get-FreshStateItems $State)
-        $now = Get-Date
         $doc = [pscustomobject]@{
-            schema = 'stockbot.fresh_state_receipt.v1'
+            schema = 'stockbot.fresh_state_receipt.v2'
             stamp = $Stamp
             state_dir = [System.IO.Path]::GetFullPath($State)
-            backup_dir = [System.IO.Path]::GetFullPath($FreshDir)
-            decided = 'owner decision 2026-10-19: the install starts the Shadow state anew'
-            status = 'MOVING'
-            started_at = $now.ToString('s')
-            expires_on = $now.AddDays($FreshKeepDays).ToString('yyyy-MM-dd')
-            deletion = "kept until expires_on, then deleted by the lead - deploy-$Stamp never deletes it"
+            decided = 'owner decision 2026-10-19: the install starts the Shadow state anew; the old state is deleted, not backed up'
+            status = 'DELETING'
+            started_at = (Get-Date).ToString('s')
+            finished_at = $null
             databases = $dbs
-            items = @($found | ForEach-Object {
-                [pscustomobject]@{ rel = [string]$_.rel; kind = [string]$_.kind; size = $null; sha256 = $null; files = @()
-                                   moved = $false; moved_at = $null; restored = $false } })
-            restored_at = $null
-            kept_current = $null
+            items = @(Get-FreshStateItems $State | ForEach-Object {
+                $p = Join-Path $State $_.rel
+                $isDir = [string]$_.kind -eq 'dir'
+                $bytes = if ($isDir) { [int64](@(Get-ChildItem -LiteralPath $p -File -Recurse -Force | Measure-Object -Property Length -Sum).Sum) } else { [int64](Get-Item -LiteralPath $p).Length }
+                $count = if ($isDir) { @(Get-ChildItem -LiteralPath $p -File -Recurse -Force).Count } else { 1 }
+                [pscustomobject]@{ rel = [string]$_.rel; kind = [string]$_.kind; size = $bytes; files = $count
+                                   modified = (Get-Item -LiteralPath $p).LastWriteTime.ToString('s'); deleted = $false; deleted_at = $null } })
         }
         foreach ($d in $dbs) { Log ("  {0,-17} {1} generation {2}" -f $d.name, $d.rel, $(if ($null -eq $d.user_version) { 'absent' } else { $d.user_version })) }
-        foreach ($i in @($doc.items)) {
-            $p = Join-Path $State $i.rel
-            $bytes = if ($i.kind -eq 'file') { (Get-Item -LiteralPath $p).Length } else { (@(Get-ChildItem -LiteralPath $p -File -Recurse -Force | Measure-Object -Property Length -Sum).Sum) }
-            Log ("  to move  {0,-40} {1,16:n0} B" -f $i.rel, [int64]$bytes)
-        }
-        Invoke-Change "create $FreshDir and its receipt" {
-            New-Item -ItemType Directory -Force -Path $FreshDir | Out-Null
-            Write-FreshReceipt $doc $FreshReceipt
-        }
-        Move-FreshItems $doc $State $FreshDir $FreshReceipt
-        if (-not $WhatIfPreference) {
-            $doc.status = 'MOVED'
-            Write-FreshReceipt $doc $FreshReceipt
-        }
+        foreach ($i in @($doc.items)) { Log ("  to delete {0,-40} {1,16:n0} B ({2} file(s))" -f $i.rel, [int64]$i.size, $i.files) }
+        Write-FreshReceipt $doc $FreshReceipt
     }
+    Remove-FreshItems $doc $State $FreshReceipt
     if ($WhatIfPreference) { return }
     $left = @(Get-FreshStateItems $State)
     Assert ($left.Count -eq 0) "fresh state: still in ${State}: $(($left | ForEach-Object { $_.rel }) -join ', ')"
+    $doc.status = 'DELETED'
+    $doc.finished_at = (Get-Date).ToString('s')
+    Write-FreshReceipt $doc $FreshReceipt
     $total = [int64]0
     foreach ($i in @($doc.items)) { $total += [int64]$i.size }
-    Set-DeployState 'fresh_state' ([pscustomobject]@{ receipt = $FreshReceipt; dir = $FreshDir; items = @($doc.items).Count
-                                                      bytes = $total; expires_on = [string]$doc.expires_on; at = (Get-Date).ToString('s') })
-    Set-DeployState 'backup_manifest' $FreshReceipt
-    Log ("fresh state: {0} item(s), {1:n0} B moved into {2}; receipt {3}; kept until {4} - then the lead deletes it (this script never does)" -f
-         @($doc.items).Count, $total, $FreshDir, $FreshReceipt, $doc.expires_on)
-}
-
-# -Rollback over a fresh-state install: what this release made under the moved names goes aside into
-# <fresh dir>\post-deploy-<time> (execd's own directory with it when the moved book lay in state, as a normal rollback
-# moves it), then the moved items come back, each checked against the receipt, then the generations. Returns the
-# directory the current files went into.
-function Restore-FreshState($Doc) {
-    $keep = Join-Path $FreshDir ('post-deploy-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
-    if ([string]$Doc.status -eq 'RESTORED') {
-        Log "fresh state: moved back already ($($Doc.restored_at)) - nothing to move"
-        return $(if ($Doc.kept_current) { [string]$Doc.kept_current } else { $keep })
-    }
-    # Every item checked at the backup before anything moves: a mismatch stops the rollback with nothing changed.
-    if (-not $WhatIfPreference) {
-        foreach ($item in @($Doc.items)) {
-            if (-not $item.moved -or $item.restored) { continue }
-            $why = Test-FreshItemFacts $item (Join-Path $FreshDir ([string]$item.rel))
-            Assert (-not $why) "fresh state: $($item.rel) in $FreshDir no longer matches its receipt ($why) - nothing is moved back on a mismatch"
-        }
-    }
-    # What stays where it is: an item never moved (its original is still in state) and one moved back already (a
-    # resumed rollback) - only this release's files under the other names go aside.
-    $stay = @(@($Doc.items) | Where-Object { -not $_.moved -or $_.restored } | ForEach-Object { ([string]$_.rel).ToLowerInvariant() })
-    $exec = @(@($Doc.databases) | Where-Object { $_.name -eq 'execution.sqlite' }) | Select-Object -First 1
-    $execInState = $exec -and $null -ne $exec.user_version -and -not ([string]$exec.rel).StartsWith('paper-execd', [System.StringComparison]::OrdinalIgnoreCase)
-    if ($execInState -and (Test-Path -LiteralPath $PaperExecdState)) {
-        Invoke-Change "move execd's own state $PaperExecdState aside into $keep (the moved book goes back into $State)" {
-            New-Item -ItemType Directory -Force -Path $keep | Out-Null
-            Move-Item -LiteralPath $PaperExecdState -Destination (Join-Path $keep 'paper-execd')
-        }
-    }
-    foreach ($c in @(Get-FreshStateItems $State)) {
-        if ($stay -contains ([string]$c.rel).ToLowerInvariant()) { continue }
-        $from = Join-Path $State ([string]$c.rel)
-        $to = Join-Path $keep ([string]$c.rel)
-        Invoke-Change "move this release's $from aside -> $to" {
-            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $to) | Out-Null
-            Move-Item -LiteralPath $from -Destination $to
-        }
-    }
-    Move-FreshItemsBack $Doc $State $FreshDir $FreshReceipt
-    if ($WhatIfPreference) { return $keep }
-    $gen = Get-Generations
-    foreach ($d in @($Doc.databases)) {
-        Assert ($gen[[string]$d.name] -eq $d.user_version) "$($d.name) moved back at generation $($gen[[string]$d.name]), the receipt saved $($d.user_version)"
-    }
-    $Doc.status = 'RESTORED'
-    $Doc.restored_at = (Get-Date).ToString('s')
-    $Doc.kept_current = $keep
-    Write-FreshReceipt $Doc $FreshReceipt
-    Log "fresh state: every moved item back in $State (this release's files in $keep)"
-    return $keep
+    Set-DeployState 'fresh_state' ([pscustomobject]@{ receipt = $FreshReceipt; items = @($doc.items).Count; bytes = $total; at = [string]$doc.finished_at })
+    Log ("fresh state: {0} item(s), {1:n0} B of the old Shadow state deleted (receipt {2}); the rest is backed up as always" -f
+         @($doc.items).Count, $total, $FreshReceipt)
 }
 
 function Step-D-Backup {
-    if ($FreshState) { Invoke-FreshStateMove; return }
-    Assert (-not (Test-Path -LiteralPath $FreshReceipt)) "this stamp's Shadow state was moved out whole ($FreshReceipt): run step d with -FreshState (the moved files are its backup), or -Rollback"
+    if ($FreshState) { Invoke-FreshStateDelete }
+    elseif (Test-Path -LiteralPath $FreshReceipt) {
+        Fail "this stamp's step d deleted the Shadow state ($FreshReceipt): run step d with -FreshState"
+    }
     Assert (Test-Path $VenvPy) "missing $VenvPy"
     $manifest = Join-Path $BackupDir 'backup_manifest.json'
     if (Test-Path -LiteralPath $manifest) {
         Log "backup exists: $manifest - verifying it still describes the live files"
         $doc = Read-Json $manifest
         foreach ($db in $doc.databases) {
+            if ($FreshState -and $StateDbs.Contains([string]$db.name)) { Log "  $($db.name): deleted by -FreshState since this backup"; continue }
             # sha256 is the copy's: the backup API writes the copy's own header (the file change counter), so it
             # never equals the source. source_sha256 / source_wal_sha256 are the live files as the backup read them.
             Assert ($null -ne $db.source_sha256) "$manifest has no source_sha256 (written before state_db.py recorded the live files): it cannot show $($db.name) unchanged - move that backup aside and run d again"
@@ -2084,6 +1946,11 @@ function Step-D-Backup {
     $now = Get-Generations
     foreach ($name in $StateDbs.Keys) {
         $found = $now[$name]
+        if ($FreshState) {
+            # Deleted (under -WhatIf: what would be deleted - the files are still there).
+            if (-not $WhatIfPreference) { Assert ($null -eq $found) "$name is in $State after the fresh-state deletion" }
+            continue
+        }
         Assert ($null -ne $found) "$name is missing in $State"
         # Older or equal: the release migrates it forward (or opens it as it is). Newer: the release cannot
         # open it, and a backup taken now would not be a pre-migration one.
@@ -2091,7 +1958,7 @@ function Step-D-Backup {
         Log ("  {0}: generation {1} -> release {2}" -f $name, $found, $release[$name])
     }
     $need = 0
-    foreach ($name in $StateDbs.Keys) { $need += (Get-Item (Get-StateDbPath $name)).Length }
+    if (-not $FreshState) { foreach ($name in $StateDbs.Keys) { $need += (Get-Item (Get-StateDbPath $name)).Length } }
     $free = (Get-PSDrive -Name ($StockRoot.Substring(0, 1))).Free
     Assert ($free -gt (2 * $need + 5GB)) ("free {0:n1} GB < 2 x {1:n1} GB + 5 GB" -f ($free / 1GB), ($need / 1GB))
     $started = Get-Date
@@ -2099,7 +1966,7 @@ function Step-D-Backup {
     # The generation each file has now: state_db.py refuses the copy if it moved before the copy began. Item A: a file
     # in execd's own directory is named by its folder too (paper-execd/execution.sqlite) - the manifest keeps the name
     # and records the folder, where a restore puts it back.
-    foreach ($name in $StateDbs.Keys) { $dbArgs += @('--db', ("{0}={1}" -f (Get-StateDbRel $name).Replace('\', '/'), $now[$name])) }
+    if (-not $FreshState) { foreach ($name in $StateDbs.Keys) { $dbArgs += @('--db', ("{0}={1}" -f (Get-StateDbRel $name).Replace('\', '/'), $now[$name])) } }
     $dbArgs += @('--db', 'human.sqlite')
     # The desk live-view cache: v1 until the collector writes live_view.v2.sqlite (10-level KR book, b7 2026-10-08);
     # back up whichever exists - a fresh install has no v2 yet, an upgraded one keeps the old v1 next to it.
@@ -2411,10 +2278,10 @@ function Step-F-Install {
 }
 
 function Step-G-Warm {
-    # -FreshState: the databases were moved out whole (step d) and step o's first boot makes them - nothing to warm.
+    # -FreshState: step d deleted the databases and step o's first boot makes them - nothing to warm.
     $absent = @($StateDbs.Keys | Where-Object { -not (Test-Path -LiteralPath (Get-StateDbPath $_) -PathType Leaf) })
     if ($absent.Count -gt 0 -and ($FreshState -or (Test-Path -LiteralPath $FreshReceipt))) {
-        Log "warm skipped: $($absent -join ', ') absent - the Shadow state was moved out whole ($FreshReceipt); the first boot (step o) makes them at the release's generation"
+        Log "warm skipped: $($absent -join ', ') absent - step d deleted the Shadow state ($FreshReceipt); the first boot (step o) makes them at the release's generation"
         return
     }
     $started = Get-Date
@@ -3694,8 +3561,8 @@ function Step-L-Summary {
     Log "bundle   $($st.bundle)"
     Log "backup   $($st.backup_manifest)"
     if ($st.fresh_state) {
-        Log ("fresh    {0} item(s), {1:n0} B in {2} - kept until {3}, then deleted by the lead (never by this script)" -f
-             $st.fresh_state.items, [int64]$st.fresh_state.bytes, $st.fresh_state.dir, $st.fresh_state.expires_on)
+        Log ("fresh    {0} item(s), {1:n0} B of the old Shadow state deleted {2} ({3})" -f
+             $st.fresh_state.items, [int64]$st.fresh_state.bytes, $st.fresh_state.at, $st.fresh_state.receipt)
     }
     Log "archive  $($st.archive_manifest)"
     foreach ($e in $Exes) { Log ("  {0,-18} {1}" -f $e, (Get-Sha (Join-Path $Bin "$e.exe"))) }
@@ -3742,33 +3609,23 @@ function Step-L-Summary {
 # ---------------------------------------------------------------- rollback
 function Invoke-Rollback {
     Log '==== ROLLBACK'
+    # -FreshState (owner decision 2026-10-19): step d deleted the old Shadow state rather than back it up, and the
+    # binaries rolled back to cannot read this release's generations - there is nothing to restore. Before anything.
+    if (Test-Path -LiteralPath $FreshReceipt) { Fail "rollback REFUSED: this install started the Shadow state anew (-FreshState, $FreshReceipt) - the old state was deleted and cannot be restored, and the previous release cannot read this release's databases; fix forward, or install again" }
     $archiveManifest = Join-Path $RollbackArchive 'archive_manifest.json'
     $backupManifest = Join-Path $BackupDir 'backup_manifest.json'
     $st = Get-DeployState
-    # -FreshState: this install moved the Shadow state out whole; its receipt, not a SQLite backup, is what comes back.
-    $fresh = if (Test-Path -LiteralPath $FreshReceipt) { Read-Json $FreshReceipt } else { $null }
-    if ($fresh) {
-        Assert ([string]$fresh.schema -eq 'stockbot.fresh_state_receipt.v1') "$FreshReceipt is not a stockbot.fresh_state_receipt.v1 receipt"
-        Log "the files of $RollbackArchive, the Shadow state moved out by -FreshState ($FreshReceipt, $($fresh.status))"
-    } else {
-        Log "the files of $RollbackArchive, the databases of $BackupDir"
-    }
+    Log "the files of $RollbackArchive, the databases of $BackupDir"
     Assert (Test-Path -LiteralPath $archiveManifest) "no archive manifest $archiveManifest"
-    if (-not $fresh) { Assert (Test-Path -LiteralPath $backupManifest) "no backup manifest $backupManifest" }
+    Assert (Test-Path -LiteralPath $backupManifest) "no backup manifest $backupManifest"
     # 0. no paper holding or working order (SB-48 D1, lead 46 2026-10-13), before anything is touched and whether
     #    the stack runs or not: the rollback stops the stack (no protective exit meanwhile) and restores the
     #    pre-deploy databases, which hold no lot or order opened since - a paper position would stay at the broker
     #    with its record gone. Fail-closed, no override: kill, flatten and let the working orders end first.
-    #    After a fresh-state move with no runtime database since (no first boot yet), nothing can hold one: the moved
-    #    state was checked before the move.
-    if ($fresh -and -not (Test-Path -LiteralPath (Join-Path $State 'runtime.sqlite') -PathType Leaf)) {
-        Log 'paper accounts: no runtime has run since the fresh-state move (the moved state held no paper holding or working order)'
-    } else {
-        Assert (Test-Path -LiteralPath $PaperHoldingScript) "rollback REFUSED: $PaperHoldingScript is missing - the paper holdings cannot be read"
-        $paper = Get-PaperHoldingReason $State $VenvPy (Join-Path $DeployDir 'shadow_config.json')
-        Assert (-not $paper) "rollback REFUSED: $paper"
-        Log 'paper accounts: no holding or working order'
-    }
+    Assert (Test-Path -LiteralPath $PaperHoldingScript) "rollback REFUSED: $PaperHoldingScript is missing - the paper holdings cannot be read"
+    $paper = Get-PaperHoldingReason $State $VenvPy (Join-Path $DeployDir 'shadow_config.json')
+    Assert (-not $paper) "rollback REFUSED: $paper"
+    Log 'paper accounts: no holding or working order'
     # 0b. the live execd's book (STAGE-BOUNDARIES 9-5) holds no order, no fill and no backup stop (toss_backup_stops:
     #     a row is a broker conditional SELL that stands or may stand - safety audit CRIT-1): they are real-money
     #     records the restored databases would not know. Fail-closed while it cannot be read; an empty one is moved
@@ -3838,27 +3695,22 @@ function Invoke-Rollback {
         }
     }
     # 3. databases: the post-deploy files (with their -wal/-shm) are moved aside as evidence, the
-    #    pre-deploy backup is copied back byte for byte - or, after -FreshState, the moved state is moved back
-    #    (Restore-FreshState)
-    if ($fresh) {
-        $keep = Restore-FreshState $fresh
-    } else {
-        $keep = Join-Path $BackupDir ('post-deploy-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
-        Invoke-Change "restore databases from $BackupDir (current files kept in $keep)" {
-            $r = Invoke-Native $VenvPy @($StateDbPy, 'restore', '--manifest', $backupManifest, '--state-dir', $State, '--keep-current', $keep)
-            Log "restore: $($r.Text)"
-            Assert ($r.ExitCode -eq 0) 'database restore failed'
-        }
-        # Item A: a backup taken before step p moved execd's files holds execution.sqlite where the release rolled back to
-        # reads it - in state, where the restore just put it. Execd's own directory, with this release's book in it, goes
-        # aside with the other post-deploy files (evidence, never deleted). A backup taken after the move restored the file
-        # into that directory (its entry's dir), which then stays.
-        $execEntry = @((Read-Json $backupManifest).databases | Where-Object { $_.name -eq 'execution.sqlite' }) | Select-Object -First 1
-        if ($execEntry -and -not $execEntry.dir -and (Test-Path -LiteralPath $PaperExecdState)) {
-            Invoke-Change "move execd's own state $PaperExecdState aside into $keep (the restored execution.sqlite is in $State)" {
-                New-Item -ItemType Directory -Force -Path $keep | Out-Null
-                Move-Item -LiteralPath $PaperExecdState -Destination (Join-Path $keep 'paper-execd')
-            }
+    #    pre-deploy backup is copied back byte for byte
+    $keep = Join-Path $BackupDir ('post-deploy-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    Invoke-Change "restore databases from $BackupDir (current files kept in $keep)" {
+        $r = Invoke-Native $VenvPy @($StateDbPy, 'restore', '--manifest', $backupManifest, '--state-dir', $State, '--keep-current', $keep)
+        Log "restore: $($r.Text)"
+        Assert ($r.ExitCode -eq 0) 'database restore failed'
+    }
+    # Item A: a backup taken before step p moved execd's files holds execution.sqlite where the release rolled back to
+    # reads it - in state, where the restore just put it. Execd's own directory, with this release's book in it, goes
+    # aside with the other post-deploy files (evidence, never deleted). A backup taken after the move restored the file
+    # into that directory (its entry's dir), which then stays.
+    $execEntry = @((Read-Json $backupManifest).databases | Where-Object { $_.name -eq 'execution.sqlite' }) | Select-Object -First 1
+    if ($execEntry -and -not $execEntry.dir -and (Test-Path -LiteralPath $PaperExecdState)) {
+        Invoke-Change "move execd's own state $PaperExecdState aside into $keep (the restored execution.sqlite is in $State)" {
+            New-Item -ItemType Directory -Force -Path $keep | Out-Null
+            Move-Item -LiteralPath $PaperExecdState -Destination (Join-Path $keep 'paper-execd')
         }
     }
     if (Test-Path -LiteralPath $LiveExecdState) {
@@ -3867,9 +3719,8 @@ function Invoke-Rollback {
             Move-Item -LiteralPath $LiveExecdState -Destination (Join-Path $keep 'live-execd')
         }
     }
-    if (-not $WhatIfPreference -and -not $fresh) {
-        # Exactly the generation the backup saved (backup_manifest.json), whatever it was (Restore-FreshState checks
-        # the receipt's).
+    if (-not $WhatIfPreference) {
+        # Exactly the generation the backup saved (backup_manifest.json), whatever it was.
         $gen = Get-Generations
         $saved = @{}
         foreach ($db in (Read-Json $backupManifest).databases) { $saved[[string]$db.name] = [int]$db.user_version }
