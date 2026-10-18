@@ -109,7 +109,7 @@ pub const PREVIEW_REFRESH_NS: i64 = 10 * 60 * 1_000_000_000;
 const PREVIEW_PASS: &str = "PASS";
 
 /// The kinds a row may state (module doc).
-pub const KINDS: [&str; 24] = [
+pub const KINDS: [&str; 25] = [
     "UNIVERSE_EXCLUDED",
     // Lead 46 2026-10-13: a KR or US discovery the §2 gate admitted — code
     // `TURNOVER_MEAN_N`, detail `TURNOVER_MEAN_N:<n>` (the sessions its traded
@@ -157,6 +157,11 @@ pub const KINDS: [&str; 24] = [
     // the fault (`MOM_NO_M1_LANE`, `MOM_M1_NOT_FROM_OPEN`, `SETUPS_UNREADABLE`,
     // …), subject = the scope (an instrument or a strategy), once per session.
     "DISCOVERY_FAULT",
+    // FLOW-1018 §1-1 (G2 strategy audit M11): a market's junk-filter day health whenever its census
+    // moved — code = the run's state (`OK`, or `JUNK_RUN_NOT_READ` · `JUNK_RUN_STALE` ·
+    // `JUNK_RULE_OTHER` when half the verdicts judged no rule), detail = the counts and the
+    // unjudged share (`junk_filter::JunkHealth::detail`).
+    "JUNK_HEALTH",
 ];
 
 /// The Arrow schema of `runner_observations.v1`.
@@ -336,6 +341,15 @@ pub fn rows_of(report: &TickReport, places: &dyn Places) -> Vec<Observation> {
             places.market_of(&item.instrument),
             Some(item.session),
         ));
+    }
+    // FLOW-1018 §1-1 (G2 strategy audit M11): a market's junk-filter day health whenever its
+    // census moved — `code` the run's state (`OK`, or the leading cause when half the verdicts
+    // judged no rule: the desk's warning), `detail` the counts and the unjudged share.
+    for item in &report.junk_health {
+        let mut obs = row("JUNK_HEALTH");
+        obs.code = Some(item.state.to_owned());
+        obs.detail = Some(item.detail());
+        out.push(placed(obs, Some(item.market), Some(item.session)));
     }
     for reading in &report.ranks {
         for item in &reading.outside_universe {

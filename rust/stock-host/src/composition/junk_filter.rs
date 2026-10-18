@@ -21,8 +21,12 @@
 //!
 //! **An unknown is never a pass or a fail**: a rule not judged excludes nothing (no exclusion
 //! without its evidence) and is never counted as passed — it is named on the admission
-//! (`TickReport::universe_admitted`, the `UNIVERSE_ADMITTED` observation rows: the day's
-//! unjudged share per market is a count over them).
+//! (`TickReport::universe_admitted`, the `UNIVERSE_ADMITTED` observation rows). The runner keeps
+//! a daily census per market of the verdicts at the discoveries' and the watch list's gates
+//! ([`census_class`], [`health`]; G2 strategy audit M11): its unjudged share and the run's state —
+//! `OK`, or the leading cause when half the verdicts judged no rule (the run missing, stale or of
+//! another rule version) — the `JUNK_HEALTH` observation, a warning the desk's alert source line
+//! and data health read.
 //!
 //! **The run's session** [U]: the run of the judged session `L` or of the session before it — the
 //! producer's run anchors the latest completed daily bar at its run, and its schedule (the KR
@@ -154,6 +158,134 @@ impl JunkVerdict {
             JunkVerdict::Pass { .. } => Some(true),
             JunkVerdict::Unjudged { .. } => None,
         }
+    }
+}
+
+/// The share of a market's day of verdicts not judged from which its health names the run's state
+/// instead of `OK` (G2 strategy audit M11: a run missing or stale is the whole market's, a few
+/// names without a run are coverage) — half [U].
+pub const HEALTH_WARN_PPM: u32 = 500_000;
+
+/// One verdict's class in a market's day census (G2 strategy audit M11): `JUNK`, `PASS`,
+/// `PASS_PARTIAL` (a rule not judged), or why no rule was judged ([`RUN_NOT_READ`],
+/// [`RUN_STALE`], [`RULE_OTHER`]).
+pub fn census_class(verdict: &JunkVerdict) -> &'static str {
+    match verdict {
+        JunkVerdict::Junk { .. } => "JUNK",
+        JunkVerdict::Pass { unjudged, .. } if unjudged.is_empty() => "PASS",
+        JunkVerdict::Pass { .. } => "PASS_PARTIAL",
+        JunkVerdict::Unjudged { reason } => [RUN_STALE, RULE_OTHER]
+            .into_iter()
+            .find(|code| reason.starts_with(code))
+            .unwrap_or(RUN_NOT_READ),
+    }
+}
+
+/// A market's junk-filter health of one session (G2 strategy audit M11; the runner's daily census
+/// of the instruments the filter judged at the discoveries' and the watch list's gates, observation
+/// `JUNK_HEALTH`): the run's state and the counts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JunkHealth {
+    /// The market.
+    pub market: MarketId,
+    /// The judged session.
+    pub session: NaiveDate,
+    /// `OK`, or — when at least [`HEALTH_WARN_PPM`] of the verdicts judged no rule — the leading
+    /// cause (`JUNK_RUN_NOT_READ` · `JUNK_RUN_STALE` · `JUNK_RULE_OTHER`): the run missing, stale
+    /// or of another rule version, a warning.
+    pub state: &'static str,
+    /// Instruments judged (one verdict each, the latest).
+    pub judged: u64,
+    /// Left out.
+    pub junk: u64,
+    /// Admitted, every rule judged.
+    pub pass: u64,
+    /// Admitted with a rule not judged.
+    pub pass_partial: u64,
+    /// Admitted, no rule judged.
+    pub unjudged: u64,
+    /// `unjudged ÷ judged`, ppm.
+    pub unjudged_ppm: u32,
+    /// The unjudged by cause.
+    pub causes: Vec<(&'static str, u64)>,
+}
+
+impl JunkHealth {
+    /// The observation's words: `judged=… junk=… pass=… pass_partial=… unjudged=… unjudged_ppm=…`
+    /// and the causes.
+    pub fn detail(&self) -> String {
+        let causes: Vec<String> = self
+            .causes
+            .iter()
+            .map(|(cause, n)| format!("{cause}:{n}"))
+            .collect();
+        format!(
+            "judged={} junk={} pass={} pass_partial={} unjudged={} unjudged_ppm={}{}",
+            self.judged,
+            self.junk,
+            self.pass,
+            self.pass_partial,
+            self.unjudged,
+            self.unjudged_ppm,
+            if causes.is_empty() {
+                String::new()
+            } else {
+                format!(" causes={}", causes.join(","))
+            }
+        )
+    }
+}
+
+/// The health of `market`'s `session` from its census `classes` ([`census_class`], one per
+/// instrument).
+pub fn health(
+    market: MarketId,
+    session: NaiveDate,
+    classes: impl IntoIterator<Item = &'static str>,
+) -> JunkHealth {
+    let (mut judged, mut junk, mut pass, mut partial) = (0_u64, 0_u64, 0_u64, 0_u64);
+    let mut causes: Vec<(&'static str, u64)> = [RUN_NOT_READ, RUN_STALE, RULE_OTHER]
+        .map(|code| (code, 0))
+        .to_vec();
+    for class in classes {
+        judged += 1;
+        match class {
+            "JUNK" => junk += 1,
+            "PASS" => pass += 1,
+            "PASS_PARTIAL" => partial += 1,
+            other => {
+                if let Some(slot) = causes.iter_mut().find(|(code, _)| *code == other) {
+                    slot.1 += 1;
+                }
+            }
+        }
+    }
+    causes.retain(|(_, n)| *n > 0);
+    let unjudged: u64 = causes.iter().map(|(_, n)| n).sum();
+    let unjudged_ppm = u32::try_from(u128::from(unjudged) * 1_000_000 / u128::from(judged.max(1)))
+        .unwrap_or(u32::MAX);
+    // The leading cause: the most verdicts, the first in the order above on a tie.
+    let leading = causes
+        .iter()
+        .fold(None::<(&'static str, u64)>, |best, &(code, n)| match best {
+            Some((_, kept)) if kept >= n => best,
+            _ => Some((code, n)),
+        });
+    let state = match leading {
+        Some((code, _)) if judged > 0 && unjudged_ppm >= HEALTH_WARN_PPM => code,
+        _ => "OK",
+    };
+    JunkHealth {
+        market,
+        session,
+        state,
+        judged,
+        junk,
+        pass,
+        pass_partial: partial,
+        unjudged,
+        unjudged_ppm,
+        causes,
     }
 }
 
@@ -492,6 +624,52 @@ mod tests {
         let none = judge(Err(&absent), session, &calendar);
         assert_eq!(none.notes(), ["JUNK_RUN_NOT_READ{why=JUNK_NOT_KNOWABLE}"]);
         assert_eq!(none.passed(), None);
+    }
+
+    /// G2 strategy audit M11: the day census — counts by class, the unjudged share, and the run's
+    /// state named only when half the verdicts judged no rule (the leading cause).
+    #[test]
+    fn the_day_census_names_a_missing_run() {
+        let day = date("2026-10-16");
+        let few = health(
+            MarketId::Kr,
+            day,
+            ["PASS", "PASS", "PASS_PARTIAL", "JUNK", RUN_NOT_READ],
+        );
+        assert_eq!(
+            (
+                few.judged,
+                few.pass,
+                few.pass_partial,
+                few.junk,
+                few.unjudged
+            ),
+            (5, 2, 1, 1, 1)
+        );
+        assert_eq!((few.unjudged_ppm, few.state), (200_000, "OK"));
+        assert_eq!(
+            few.detail(),
+            "judged=5 junk=1 pass=2 pass_partial=1 unjudged=1 unjudged_ppm=200000              causes=JUNK_RUN_NOT_READ:1"
+        );
+        let stale = health(
+            MarketId::Us,
+            day,
+            [RUN_STALE, RUN_STALE, RUN_NOT_READ, "PASS"],
+        );
+        assert_eq!((stale.unjudged_ppm, stale.state), (750_000, RUN_STALE));
+        assert_eq!(health(MarketId::Kr, day, []).state, "OK");
+        assert_eq!(
+            census_class(&JunkVerdict::Unjudged {
+                reason: "JUNK_RUN_STALE{session=2026-10-14}".to_owned()
+            }),
+            RUN_STALE
+        );
+        assert_eq!(
+            census_class(&JunkVerdict::Unjudged {
+                reason: "JUNK_RUN_NOT_READ{why=SYMBOL_UNRESOLVED}".to_owned()
+            }),
+            RUN_NOT_READ
+        );
     }
 
     /// Every reason the filter writes reads as a registered `junk` code (the producer's rule codes
