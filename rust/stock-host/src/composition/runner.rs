@@ -1566,6 +1566,11 @@ pub struct TickReport {
     pub commit_digest: Option<String>,
     /// The host refused the tick (`HostError::Contract`): nothing was written.
     pub refused: Option<&'static str>,
+    /// G3 8th audit A-1 F-C (lead 10-19): a management call of a live (real-money) account was
+    /// refused this tick (`manage.*`, the caller's error) — management did not steer that
+    /// account's orders, so the tick numbers no steered tick (`HostService::note_runner_tick`:
+    /// the take-profit touch order's lease is not renewed on it).
+    pub live_manage_refused: bool,
     /// Runs sealed.
     pub sealed: Vec<SealedRun>,
     /// Trials registered.
@@ -1732,6 +1737,7 @@ impl TickReport {
             unowned: Vec::new(),
             skipped: Vec::new(),
             refusals: Vec::new(),
+            live_manage_refused: false,
             receipt: None,
             commit_digest: None,
             refused: None,
@@ -9170,20 +9176,31 @@ impl Runner {
         // armed breach; below the average is theirs to choose. Each stop is read at the lowest
         // price the buy takes (safety audit #7 F4, lead 6e 10-15): a market buy's ask under its
         // ceiling, a `LIMIT`'s limit or — the pair holding a share — the fresh ask under it (a
-        // marketable limit fills at the ask). No fresh ask, the limit alone: a `LIMIT` entry
-        // never waits for a quote.
+        // marketable limit fills at the ask). On a held pair a `LIMIT` entry with no fresh ask
+        // waits for one, its TTL permitting, as an add does (G3 8th audit A-1 F-B, lead 10-19: a
+        // stale ask would let the limit alone pass a buy under a held lot's invalidation); on a
+        // pair it does not hold, the limit alone — it never waits for a quote.
         let mut lowest = if entry.reservation.raw() < entry.plan.reservation_price.raw() {
             entry.reservation
         } else {
             entry.plan.reservation_price
         };
-        if limit.is_some()
-            && self.manage.pair_holds(&read.key, instrument_id)
-            && let Ok(ask) = self.human_ask(read, instrument_id, now_ns, report)
-            && let Ok(ask) = ask.normalize_to(lowest.scale())
-            && ask.raw() < lowest.raw()
-        {
-            lowest = ask;
+        if limit.is_some() && self.manage.pair_holds(&read.key, instrument_id) {
+            match self.human_ask(read, instrument_id, now_ns, report) {
+                Ok(ask) => {
+                    if let Ok(ask) = ask.normalize_to(lowest.scale())
+                        && ask.raw() < lowest.raw()
+                    {
+                        lowest = ask;
+                    }
+                }
+                Err(cause) => {
+                    return Ok(Placing::Waits(HumanRefusal::new(
+                        HUMAN_QUOTE_UNUSABLE,
+                        cause,
+                    )));
+                }
+            }
         }
         if let Some((code, why)) = self
             .manage
@@ -14154,7 +14171,15 @@ impl Runner {
                 self.seq = seq;
                 self.absorb(batch, account, at, gathered, report);
             }
-            Err(error) => report.refuse(stage, error.code(), &error),
+            Err(error) => {
+                if self
+                    .account(account)
+                    .is_some_and(|held| held.mode.is_real_money())
+                {
+                    report.live_manage_refused = true;
+                }
+                report.refuse(stage, error.code(), &error);
+            }
         }
     }
 
@@ -14526,28 +14551,36 @@ impl Runner {
             // A provisional capital action whose shares the broker has not delivered
             // (observed since its ex-date): a sell asks for no more than the broker
             // holds. The holding is the account's; one lot per pair is what holds it.
+            // G3 8th audit A-1 F-A (lead 10-19): a frozen lot (its books contradicted) sells
+            // only protectively, and no more than the broker's latest holding either — the
+            // lesser of the ledger's and the broker's shares; none stated, the ledger alone.
             let sell_ceilings: BTreeMap<String, Qty> = self
                 .manage
                 .lots()
                 .filter(|lot| lot.account().account_id() == account)
                 .filter_map(|lot| {
-                    let newest = lot
-                        .state()
-                        .rebases()
-                        .iter()
-                        .filter(|r| r.status == stock_position::RebaseStatus::Provisional)
-                        .map(|r| r.ex_date)
-                        .max()?;
-                    let (_, boundary) =
-                        crate::execution::share_actions::midnight_of(market, newest)?;
                     let stamp = read
                         .view
                         .broker_truth
                         .as_ref()?
                         .get(lot.state().instrument_id().as_str())?;
-                    let broker = stamp
-                        .position_qty
-                        .filter(|_| stamp.observed_at_ns >= boundary)?;
+                    let provisional = lot
+                        .state()
+                        .rebases()
+                        .iter()
+                        .filter(|r| r.status == stock_position::RebaseStatus::Provisional)
+                        .map(|r| r.ex_date)
+                        .max()
+                        .and_then(|newest| {
+                            crate::execution::share_actions::midnight_of(market, newest)
+                        })
+                        .and_then(|(_, boundary)| {
+                            stamp
+                                .position_qty
+                                .filter(|_| stamp.observed_at_ns >= boundary)
+                        });
+                    let frozen = stamp.position_qty.filter(|_| lot.memory().contradicted());
+                    let broker = provisional.into_iter().chain(frozen).min()?;
                     if broker >= lot.state().qty().raw() {
                         return None;
                     }

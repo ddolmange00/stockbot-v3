@@ -55,7 +55,7 @@ use super::super::{
     ManageGates, ManageOutput, ManagedLot, ShortLeg, Work, absorb, absorb_noting, arms,
     backoff_holds, cancel_first, cancel_first_frames, emit_add, emit_exit, escalate,
     exit_backed_off, feed_price, hold, hold_with, human_backed_off, live_outbox_full, observation,
-    pm_link, protection_overdue, reduce, withdrawable,
+    pm_link, protection_overdue, reduce, withdraw_system_buys, withdrawable,
 };
 use super::request::{
     AddRequest, RaiseRequest, Request, RequestCtx, SellClass, SellOrigin, SellRequest,
@@ -1139,6 +1139,11 @@ fn exit(
             },
         )?;
     } else if let Some(qty) = sell.request.qty {
+        // G3 8th audit A-2 N-3 (lead 10-19): a venue that cancels the pair's system buys under a
+        // partial sale (Toss) — the lot withdraws them first, named.
+        if under.account.opposite_buy_refused && qty.raw() < lot.state.qty().raw() {
+            withdraw_system_buys(work, lot, CancelReason::PartSaleWithdrawsBuy)?;
+        }
         emit_exit(
             work,
             lot,

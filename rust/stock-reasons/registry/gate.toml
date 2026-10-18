@@ -146,12 +146,20 @@ legacy = true
 
 [[reason]]
 code = "LOT_CONTRADICTION"
-ko = "장부가 받을 수 없는 체결 · 결정 — 보유분 동결, 대조 전까지 보호까지 보류"
-detail = "리듀서 거부나 닫힌 보유분의 수량 변동이다. 구간마다 한 번 올린다"
+ko = "장부가 받을 수 없는 체결 — 보유분 동결, 대조 전까지 보호 매도만 감(장부·브로커 중 적은 수량)"
+detail = "브로커 사실이 장부와 어긋났다(리듀서가 그 체결을 거부, 닫힌 보유분의 수량 변동). 신규 위험·재량 매도·추가는 대조 전까지 보류. 구간마다 한 번 올린다"
 kind = "wait"
 severity = "critical"
 measure = ["pm_events", "ops_alert"]
 legacy = true
+
+[[reason]]
+code = "DECISION_FAULT"
+ko = "보유분 결정 중 내부 오류 — 장부가 그 결정을 거부해 결정만 버림, 동결하지 않음(보호 매도는 다음 판단에 그대로)"
+detail = "리듀서가 결정을 거부했거나 패키지 계약 밖의 결정이다. 구간마다 한 번 올린다"
+kind = "wait"
+severity = "critical"
+measure = ["pm_events", "ops_alert"]
 
 [[reason]]
 code = "NEW_RISK_BLOCKED"

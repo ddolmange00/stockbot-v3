@@ -62,14 +62,17 @@ pub(in crate::composition::manage) fn mark_tick(
         Grid::Swing(params) => Some(&**params),
         Grid::Accumulate => None,
     };
+    // G3 8th audit A-1 F-A (lead 10-19): a frozen lot's print decides its protective sell alone —
+    // the exit table runs, and anything but a protective sell is held as before.
+    let frozen = holding && lot.memory.contradicted;
     if holding {
-        if lot.memory.contradicted {
+        if frozen {
             defer_tp1_touch(work, lot, mark, "LOT_CONTRADICTED")?;
-            hold(work, lot, Cause::Lattice, HoldReason::LotContradiction);
-            return Ok(());
         }
         if lot.state.phase() == PositionPhase::UnknownRecovery {
-            defer_tp1_touch(work, lot, mark, "UNKNOWN_RECOVERY")?;
+            if !frozen {
+                defer_tp1_touch(work, lot, mark, "UNKNOWN_RECOVERY")?;
+            }
             hold(work, lot, Cause::Lattice, HoldReason::UnknownRecovery);
             return Ok(());
         }
@@ -98,6 +101,7 @@ pub(in crate::composition::manage) fn mark_tick(
         suspected = suspect_unrebased(work, lot, account, mark.price, now);
         if !suspected {
             if let Some(focus) = &package.focus
+                && !frozen
                 && judge.session_ok
                 && actionable(mark.fact.quality)
             {
@@ -232,6 +236,17 @@ pub(in crate::composition::manage) fn mark_tick(
             align: &as_is,
         },
     )?;
+    if frozen
+        && !settled.sell.as_ref().is_some_and(|planned| {
+            matches!(planned.action.verb, Verb::SellProtective | Verb::SellGuard)
+        })
+    {
+        // Nothing but protection moves a frozen lot: its machines stay where they were.
+        set_exit_state(lot, before);
+        set_extended_state(lot, extended_before);
+        hold(work, lot, Cause::Lattice, HoldReason::LotContradiction);
+        return Ok(());
+    }
     for (row, action) in &settled.effects {
         match action.verb {
             // e6: the breach the account could not order in, recovered at the open (D6).
@@ -270,8 +285,9 @@ pub(in crate::composition::manage) fn mark_tick(
         return Ok(());
     };
     // FLOW-1018 §1-7 (G2 audit MED-2): an exit chose this print — a touch of TP1 on it is not
-    // lost: deferred, recorded, its guard set on the first print nothing blocks it.
-    if holding && !suspected {
+    // lost: deferred, recorded, its guard set on the first print nothing blocks it (a frozen lot's
+    // was deferred above).
+    if holding && !suspected && !frozen {
         defer_tp1_touch(work, lot, mark, "EXIT_DECIDED")?;
     }
     let code = planned

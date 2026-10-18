@@ -141,7 +141,7 @@
 //! | the host guard fenced the writer ([`ManageGates::writer_fenced`], the host's verdict passed in) | `on_bar`, `on_mark`, `on_clock` and `on_protect` refuse as a whole (`WRITER_FENCED`); `on_execution`, `on_kill` and `open_entry` take no gates — the host refuses the commit of what they return | ← | ← | ← |
 //! | outside the manage window (KR `REGULAR` + `CLOSE_AUCTION` = 09:00–15:40, US `REGULAR`) | `SESSION_CLOSED` | ← | ← | ← |
 //! | outside matching (KR after the closing auction ends at 15:30) | `SESSION_CLOSED`, the breach arms nothing; a deadline already armed stays pending for the next open | `SESSION_CLOSED` | `SESSION_CLOSED` | passes |
-//! | lot frozen on a `LOT_CONTRADICTION` ("Contradictions") | `LOT_CONTRADICTION`, nothing evaluated, no deadline armed — a human's lot | ← | ← | ← |
+//! | lot frozen on a `LOT_CONTRADICTION` ("Contradictions") | `LOT_CONTRADICTION` but a protective sell (its stop on a print, a person's protective command, the deadline), at the lesser of the ledger's and the broker's shares | ← | ← | ← |
 //! | lot in `UNKNOWN_RECOVERY` | `UNKNOWN_RECOVERY`, lattice not evaluated | ← | ← | ← |
 //! | lot `EXITING` | lattice not evaluated, nothing recorded | ← | ← | ← |
 //! | bar or mark quality not `HEALTHY`/`DEGRADED` | `DATA_NOT_ACTIONABLE`; a `STALE` breach arms the deadline, `CONFLICTED`/`UNSUPPORTED`/`MISSING` data arms nothing | ← | ← | ← |
@@ -281,14 +281,19 @@
 //! protective exit. The lot, the lots its decision touched (the account's
 //! other lots of the instrument, whose resting take-profits a protective
 //! decision asks to cancel) and the call's outputs, links and sequence stay as
-//! they were before it; a fact's applied cursor moves past it; the lot is
-//! frozen and escalated `LOT_CONTRADICTION` once, with the fact or the
-//! decision and the refusal as detail; and every other lot proceeds — its
-//! decisions, protective ones first of all, come out of the same call. A
-//! frozen lot's books take nothing but truth: later facts are held back as
-//! for unknown truth, and every decision about it is held — protection
-//! included, because a lot whose books this module cannot trust is a human's
-//! to resolve, not this module's to sell. A kill still asks its working buys
+//! they were before it; a fact's applied cursor moves past it; and every other
+//! lot proceeds — its decisions, protective ones first of all, come out of the
+//! same call. A decision its own books refused is an internal fault (G3 8th
+//! audit A-1 F-A, lead 10-19): escalated `DECISION_FAULT` once an episode, the
+//! decision dropped, the lot not frozen — its protection is never held by it.
+//! A fact the books could not take — the broker contradicting them — freezes
+//! the lot, escalated `LOT_CONTRADICTION` once, with the fact and the refusal
+//! as detail. A frozen lot's books take nothing but truth: later facts are
+//! held back as for unknown truth, and every decision about it is held but a
+//! protective sell (F-A, lead 10-19 — Shadow and paper accounts keep no backup
+//! stop at the broker): the stop on a print, a person's protective command and
+//! the protection deadline still sell, at no more than the durable ledger and
+//! the broker's holding state (`AccountGates::sell_ceilings`). A kill still asks its working buys
 //! to cancel, in the call that froze the lot too; the reducer's latch follows
 //! once the freeze lifts. A reconciliation its books take — or, for a closed
 //! lot, one that states its own record — lifts the freeze and applies what was
@@ -886,13 +891,21 @@ pub enum HoldReason {
     /// Recorded once per episode.
     #[serde(rename = "RECONCILE_UNREPRESENTABLE")]
     ReconcileUnrepresentable,
-    /// Escalation: an execution fact or a decision the lot's books cannot take
-    /// — a reducer refusal, shares moving after the lot closed. The lot is
-    /// frozen, every decision about it held — protection included — until a
-    /// reconciliation states truth its books agree with (module doc,
-    /// "Contradictions"). Recorded once per episode.
+    /// Escalation: an execution fact the lot's books cannot take — the broker
+    /// contradicting them: a reducer refusal of it, shares moving after the lot
+    /// closed. The lot is frozen, every decision about it held but a protective
+    /// sell (G3 8th audit A-1 F-A, lead 10-19 — at the lesser of the ledger's
+    /// and the broker's shares) until a reconciliation states truth its books
+    /// agree with (module doc, "Contradictions"). Recorded once per episode.
     #[serde(rename = "LOT_CONTRADICTION")]
     LotContradiction,
+    /// Escalation (G3 8th audit A-1 F-A, lead 10-19): a decision the lot's own
+    /// books refused — an internal fault (a reducer refusal of the decision, a
+    /// contract the package cannot produce, a price off its grid). The decision
+    /// is dropped and the lot is not frozen: its next decisions, protective ones
+    /// first, go on. Recorded once per episode.
+    #[serde(rename = "DECISION_FAULT")]
+    DecisionFault,
     /// A planned add (`STRATEGY.md` §5-2 main entry or ladder leg) is new risk
     /// and the account or the instrument refuses new risk now: the kill
     /// switch, a pause, clock health, a drain, the A11 disclosure gate. A
@@ -1028,7 +1041,7 @@ pub enum HoldReason {
 
 impl HoldReason {
     /// Every reason, in declaration order.
-    pub const ALL: [HoldReason; 38] = [
+    pub const ALL: [HoldReason; 39] = [
         HoldReason::DataNotActionable,
         HoldReason::TruthNotFresh,
         HoldReason::ExitWorking,
@@ -1046,6 +1059,7 @@ impl HoldReason {
         HoldReason::ReissueBackoff,
         HoldReason::ReconcileUnrepresentable,
         HoldReason::LotContradiction,
+        HoldReason::DecisionFault,
         HoldReason::NewRiskBlocked,
         HoldReason::CashShort,
         HoldReason::AddLive,
@@ -1089,6 +1103,7 @@ impl HoldReason {
             HoldReason::ReissueBackoff => "REISSUE_BACKOFF",
             HoldReason::ReconcileUnrepresentable => "RECONCILE_UNREPRESENTABLE",
             HoldReason::LotContradiction => "LOT_CONTRADICTION",
+            HoldReason::DecisionFault => "DECISION_FAULT",
             HoldReason::NewRiskBlocked => "NEW_RISK_BLOCKED",
             HoldReason::CashShort => "CASH_SHORT",
             HoldReason::AddLive => "ADD_LIVE",
@@ -1520,11 +1535,17 @@ pub enum CancelReason {
     /// (the planned ones written off); the shares filled stay, managed as a day lot.
     #[serde(rename = "LADDER_DAY_PROFILE_WITHDRAWS_LEGS")]
     DayProfileWithdrawsLegs,
+    /// G3 8th audit A-2 N-3 (lead 10-19): a partial sale on a venue that refuses the pair's buy
+    /// beside its sell (Toss — it would cancel them itself, unnamed): the system's working buys of
+    /// the pair — ladder legs, the main entry, adds, an entry's remainder — are withdrawn first,
+    /// named; a person's buys stay (the venue refuses the sale beside them).
+    #[serde(rename = "PART_SALE_WITHDRAWS_BUY")]
+    PartSaleWithdrawsBuy,
 }
 
 impl CancelReason {
     /// Every reason, for the code a table row names.
-    pub const ALL: [CancelReason; 27] = [
+    pub const ALL: [CancelReason; 28] = [
         CancelReason::KillRestingBuy,
         CancelReason::DrainRestingBuy,
         CancelReason::ExitWithdrawsBuy,
@@ -1552,6 +1573,7 @@ impl CancelReason {
         CancelReason::HumanTpNearStop,
         CancelReason::Tp2NearStop,
         CancelReason::DayProfileWithdrawsLegs,
+        CancelReason::PartSaleWithdrawsBuy,
     ];
 
     /// Stable contract string: the `CancelRequest::reason` the runner sends.
@@ -1584,6 +1606,7 @@ impl CancelReason {
             CancelReason::HumanTpNearStop => "HUMAN_TP_NEAR_STOP",
             CancelReason::Tp2NearStop => "TP2_NEAR_STOP",
             CancelReason::DayProfileWithdrawsLegs => "LADDER_DAY_PROFILE_WITHDRAWS_LEGS",
+            CancelReason::PartSaleWithdrawsBuy => "PART_SALE_WITHDRAWS_BUY",
         }
     }
 }
@@ -7321,6 +7344,67 @@ fn withdraw_legs(
     Ok(())
 }
 
+/// G3 8th audit A-2 N-3 (lead 10-19): before a partial sale on a venue that refuses the pair's
+/// buy beside its sell (`AccountGates::opposite_buy_refused` — Toss cancels the system's buys
+/// itself, unnamed), the pair's working system buys — every lot of the account and instrument:
+/// ladder legs, the main entry, adds, an entry's remainder; never a person's add nor a person's
+/// lot's — are asked to cancel under `reason`; one already asked is not asked again.
+fn withdraw_system_buys(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    reason: CancelReason,
+) -> Result<(), ManageError> {
+    fn system_buys(each: &ManagedLot) -> Vec<String> {
+        if each.state.pin().is_human_manual() {
+            return Vec::new();
+        }
+        let mut buys: Vec<String> = each
+            .state
+            .ladder()
+            .rungs()
+            .iter()
+            .filter(|rung| rung.status().is_open() && rung.human_risk().is_none())
+            .filter_map(|rung| {
+                rung.order()
+                    .map(|order| order.order_id().as_str().to_owned())
+            })
+            .collect();
+        if let Some(entry) = each.state.entry().filter(|entry| entry.status().is_open()) {
+            buys.push(entry.order_id().as_str().to_owned());
+        }
+        buys.retain(|intent| {
+            each.memory
+                .buys
+                .get(intent)
+                .is_none_or(|track| track.cancel_wanted.is_none() && !track.cancel_sent)
+        });
+        buys
+    }
+    for intent in system_buys(lot) {
+        want_cancel(work, lot, &intent, reason)?;
+    }
+    let others: Vec<String> = work
+        .book
+        .lots
+        .values()
+        .filter(|other| {
+            other.position_id != lot.position_id
+                && other.account == lot.account
+                && other.instrument() == lot.instrument()
+                && !system_buys(other).is_empty()
+        })
+        .map(|other| other.position_id.clone())
+        .collect();
+    for id in others {
+        let mut other = work.take(&id)?;
+        for intent in system_buys(&other) {
+            want_cancel(work, &mut other, &intent, reason)?;
+        }
+        work.put(other);
+    }
+    Ok(())
+}
+
 /// The completed bars `(bar, end)` of `instrument`'s `tf` lane a decision at `now` may read,
 /// on the lane's price `scale`.
 pub(in crate::composition) fn readable_bars(
@@ -8319,13 +8403,19 @@ fn emit_exit(
         .get(lot.lot_id.as_str())
         .map_or(i64::MAX, |ceiling| ceiling.raw());
     if ledger > 0 && ceiling <= 0 {
-        hold_with(
-            work,
-            lot,
-            decision.cause,
-            HoldReason::CorporateActionPending,
-            Some("the broker has not delivered the shares the capital action expects".into()),
-        );
+        // G3 8th audit A-1 F-A: a frozen lot's protective sell, the broker holding none of it.
+        let (reason, detail) = if lot.memory.contradicted {
+            (
+                HoldReason::LotContradiction,
+                "the broker holds none of the shares the frozen books state",
+            )
+        } else {
+            (
+                HoldReason::CorporateActionPending,
+                "the broker has not delivered the shares the capital action expects",
+            )
+        };
+        hold_with(work, lot, decision.cause, reason, Some(detail.into()));
         return Ok(());
     }
     let qty = Qty::new(sell.qty.raw().min(ledger).min(ceiling), sell.qty.scale())?;
@@ -9647,10 +9737,12 @@ fn isolated(
 /// One lot's part of a decision call, with its failure kept to this lot
 /// (module doc, "Contradictions"): when the lot's books refuse the decision,
 /// the lot, the lots it touched and the call's outputs, links and sequence
-/// are as they were before it ([`Checkpoint::decision`]), and the lot is
-/// frozen on a `LOT_CONTRADICTION` under `cause`, once per episode, with
-/// `what` and the refusal as detail. A refusal that is the caller's
-/// ([`ManageError::is_callers`]) refuses the call.
+/// are as they were before it ([`Checkpoint::decision`]), and it is escalated
+/// `DECISION_FAULT` under `cause`, once per episode, with `what` and the
+/// refusal as detail — an internal fault, never a freeze (G3 8th audit A-1
+/// F-A, lead 10-19): the lot's next decisions, its protection first, go on.
+/// A refusal that is the caller's ([`ManageError::is_callers`]) refuses the
+/// call.
 fn contained(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
@@ -9669,13 +9761,12 @@ fn contained(
         }
         Err(error) if !error.is_callers() => {
             checkpoint.restore(work, lot);
-            escalate(
+            hold_with(
                 work,
-                &lot.position_id,
-                &mut lot.memory.contradicted,
+                lot,
                 cause,
-                HoldReason::LotContradiction,
-                format!("{what}: {error}"),
+                HoldReason::DecisionFault,
+                Some(format!("{what}: {error}")),
             );
             Ok(())
         }

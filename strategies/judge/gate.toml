@@ -44,7 +44,7 @@
 
 [table]
 machine = "gate"
-version = "gate.2026-10-19.2"
+version = "gate.2026-10-19.3"
 events = ["request", "entry_rejected"]
 params = ["market_stale_ns"]
 classes = ["class_protective", "class_discretionary", "class_reduce", "class_raise", "class_add", "class_pyramid", "class_entry", "class_starter"]
@@ -125,10 +125,13 @@ code = "STARTER_INELIGIBLE"
 
 # ── 1-2 the lot's books (M1: first, every class) ────────────────────────────────
 
+# A frozen lot (its books contradicted by the broker) holds every request but a protective sell
+# (G3 8th audit A-1 F-A, lead 10-19): its stop, a person's protective command and the deadline
+# go, at no more than the ledger's and the broker's shares (emit_exit, the sell ceiling).
 [[row]]
 id = "g1"
 event = "request"
-when = "contradicted"
+when = "contradicted AND NOT class_protective"
 do = ["hold(LOT_CONTRADICTION)"]
 code = "LOT_CONTRADICTION"
 

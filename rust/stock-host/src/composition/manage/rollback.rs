@@ -33,7 +33,7 @@ use stock_strategy::playbook::profile::ProfileMark;
 use stock_strategy::playbook::tp1::Tp1Mark;
 
 use super::sidecar::SidecarRefusal;
-use super::{CancelReason, Cause, ManageMemory};
+use super::{CancelReason, Cause, HoldReason, ManageMemory};
 
 /// `ROLLED_BACK`: the document to store is [`SidecarRollback::document`].
 pub const SIDECAR_ROLLED_BACK: &str = "ROLLED_BACK";
@@ -65,6 +65,7 @@ fn new_codes() -> BTreeSet<&'static str> {
     codes.insert(Tp1Mark::LineSell.code());
     codes.insert(Tp1Mark::LineSellRetry.code());
     codes.insert(CancelReason::DayProfileWithdrawsLegs.code());
+    codes.insert(CancelReason::PartSaleWithdrawsBuy.code());
     for cause in [
         Cause::BandRejectTakeProfit,
         Cause::BandUnclearHalf,
@@ -218,17 +219,24 @@ pub fn rollback_sidecar(stored: &Value) -> Result<SidecarRollback, SidecarRefusa
             .iter_mut()
             .map(|(intent, ticket)| (intent, &mut ticket.order)),
     ) {
+        // G3 8th audit A-2 N-3: a buy withdrawn before a partial sale, the same old name.
         let old = CancelReason::PyramidWithdrawsPlan;
-        if track.cancel_wanted == Some(CancelReason::DayProfileWithdrawsLegs) {
-            track.cancel_wanted = Some(old);
+        let unit = |reason: Option<CancelReason>| {
+            matches!(
+                reason,
+                Some(CancelReason::DayProfileWithdrawsLegs | CancelReason::PartSaleWithdrawsBuy)
+            )
+        };
+        if unit(track.cancel_wanted) {
             changes.push(format!(
                 "order {intent}: cancel reason {} -> {}",
-                CancelReason::DayProfileWithdrawsLegs.code(),
+                track.cancel_wanted.map_or("-", CancelReason::code),
                 old.code()
             ));
+            track.cancel_wanted = Some(old);
         }
         if let Some(mark) = track.human.as_mut()
-            && mark.system == Some(CancelReason::DayProfileWithdrawsLegs)
+            && unit(mark.system)
         {
             mark.system = Some(old);
             changes.push(format!(
@@ -258,6 +266,14 @@ pub fn rollback_sidecar(stored: &Value) -> Result<SidecarRollback, SidecarRefusa
     if memory.last_hold.is_some_and(|hold| is_new(hold.cause)) {
         memory.last_hold = None;
         changes.push("a recorded hold of a profile cause cleared".to_owned());
+    }
+    // G3 8th audit A-1 F-A: the internal fault's hold reason is the unit's.
+    if memory
+        .last_hold
+        .is_some_and(|hold| hold.reason == HoldReason::DecisionFault)
+    {
+        memory.last_hold = None;
+        changes.push("a recorded DECISION_FAULT hold cleared".to_owned());
     }
     if memory
         .reissue

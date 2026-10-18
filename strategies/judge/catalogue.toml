@@ -1648,6 +1648,7 @@ note = "the stop rose to the leg after it was planned (LADDER_UNDER_STOP)"
 [[predicate]]
 name = "class_protective"
 unknown = "skip"
+under_not = "judgment state the host always has (the request's kind): never unknown"
 owner = "de"
 note = "the request is a protective full sell (P): the stop breach, the deadline fallback, a protective trigger, a human protective command"
 

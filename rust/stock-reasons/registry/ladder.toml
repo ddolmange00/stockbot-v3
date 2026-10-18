@@ -123,6 +123,15 @@ measure = ["pm_events"]
 family = "cancel"
 
 [[reason]]
+code = "PART_SALE_WITHDRAWS_BUY"
+ko = "부분 매도 전에 그 종목의 시스템 매수 주문을 거둠 — 매도 옆 매수를 받지 않는 증권사(토스)가 이름 없이 취소하기 전에"
+detail = "사람의 매수는 그대로 둔다(그 옆 매도는 증권사가 거절)"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+family = "cancel"
+
+[[reason]]
 code = "ADD_OUT_OF_PROFIT"
 ko = "진행 중 불타기 가격이 평단 이하로 내려옴 — 거둠"
 detail = "손실 중 추가는 구조적으로 불가"
