@@ -15,8 +15,9 @@
 //!   day, or a failure after it → STALE.
 //! * Days: the stored `scrin_news` days of the filer's master id (available by the cutoff,
 //!   [`crate::screen_sources::read_news_counts`]) and — as the screen does
-//!   ([`crate::screen_inputs::kr_news_days`], one rule) — the days of the last 21 the reads cover,
-//!   counted and toned from the held items. The windows, counts and tone are then the story's
+//!   ([`crate::screen_inputs::kr_news_days`], one rule) — the days of the last
+//!   [`crate::screen_sources::NAVER_ITEM_DAYS`] the reads cover, counted and toned from the held
+//!   items. The windows, counts and tone are then the story's
 //!   `ns_*` at that cutoff.
 //! * `items` = the newest [`crate::news_activity::MAX_ITEMS`] held item keys (published within
 //!   [`crate::company_news::KR_KEEP_DAYS`] of the cutoff, available and published by it) with their

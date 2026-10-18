@@ -366,7 +366,8 @@ fn junk_and_story_rows_for_every_lane() {
 
 /// The KR news days: a stored day is kept as stored, a day the reads cover and nothing stored is
 /// counted and toned from the held items (and written), a day stored without its tone gets the
-/// tone from them (only the tone written); outside the 21 held days nothing is counted afresh.
+/// tone from them (only the tone written); outside the 20 whole held days nothing is counted
+/// afresh.
 #[test]
 fn kr_news_days_fill_only_what_is_missing() {
     use std::collections::BTreeSet;
@@ -421,13 +422,12 @@ fn kr_news_days_fill_only_what_is_missing() {
     );
     // Nothing stored: counted and toned.
     assert_eq!(counts.get(&(as_of - 1)), Some(&1));
-    // Beyond the 21 held days: not counted afresh (as_of − 30's item), the stored day stands.
+    // Beyond the 20 held days: not counted afresh (as_of − 30's item), the stored day stands.
     assert_eq!(counts.get(&(as_of - 30)), None);
     assert_eq!(counts.get(&(as_of - 40)), Some(&1));
     assert_eq!(
         write,
         vec![
-            (as_of - 20, Some(0), ToneCounts::default()),
             (as_of - 19, Some(0), ToneCounts::default()),
             (as_of - 18, Some(0), ToneCounts::default()),
             (as_of - 17, Some(0), ToneCounts::default()),
@@ -464,4 +464,67 @@ fn kr_news_days_fill_only_what_is_missing() {
             ),
         ]
     );
+}
+
+/// After three weeks without a run (the stored days end 22 days back), the held items no longer
+/// hold whole the day the prune began to delete — the pass and the prune judge a day ahead, so
+/// items published 20 days back are going, some gone: that day and the ones before are not counted
+/// from what is left (the windows name the hole, `READ_GAP`, never a short count); the 20 days
+/// [`stock_analysis::screen_sources::NAVER_ITEM_DAYS`] keeps whole are.
+#[test]
+fn kr_news_days_after_a_three_week_stop_count_only_the_whole_days() {
+    use std::collections::BTreeSet;
+
+    use stock_analysis::news_tone::Tone;
+    use stock_analysis::screen_sources::{NAVER_ITEM_DAYS, StoredNewsDay, TickerNews};
+
+    assert_eq!(NAVER_ITEM_DAYS, 20, "21 days less the daily job's interval");
+    let as_of = 20_000;
+    let stored: BTreeMap<i32, StoredNewsDay> = ((as_of - 90)..=(as_of - 22))
+        .map(|d| {
+            (
+                d,
+                StoredNewsDay {
+                    items: Some(1),
+                    good: Some(0),
+                    bad: Some(0),
+                    neutral: Some(1),
+                    tone_rule: Some(stock_analysis::news_tone::RULE_CODE),
+                },
+            )
+        })
+        .collect();
+    // What the prune left: one of as_of − 20's three items (the others published earlier that
+    // day are gone), and two items a day since.
+    let mut published = vec![as_of - 20];
+    for d in (as_of - 19)..as_of {
+        published.extend([d, d]);
+    }
+    let tones = vec![Tone::Neutral; published.len()];
+    let own = TickerNews {
+        reads: Vec::new(),
+        published,
+        tones,
+    };
+    let covered: BTreeSet<i32> = ((as_of - 63)..as_of).collect();
+    let (counts, _, write) = si::kr_news_days(&stored, &own, &covered, as_of);
+    assert_eq!(
+        counts.get(&(as_of - 22)),
+        Some(&1),
+        "stored before the stop"
+    );
+    assert_eq!(
+        counts.get(&(as_of - 21)),
+        None,
+        "never stored, its items gone"
+    );
+    assert_eq!(
+        counts.get(&(as_of - 20)),
+        None,
+        "partly deleted: not counted from what is left"
+    );
+    assert_eq!(counts.get(&(as_of - 19)), Some(&2));
+    assert_eq!(counts.get(&(as_of - 1)), Some(&2));
+    let written: Vec<i32> = write.iter().map(|(d, _, _)| *d).collect();
+    assert_eq!(written, ((as_of - 19)..as_of).collect::<Vec<_>>());
 }

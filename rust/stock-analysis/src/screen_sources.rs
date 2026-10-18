@@ -1275,9 +1275,15 @@ pub const NEWS_BAD: &str = "scrin_news__bad";
 pub const NEWS_NEUTRAL: &str = "scrin_news__neutral";
 /// The tone rule that read the day's headlines.
 pub const NEWS_TONE_RULE: &str = "scrin_news__tone_rule";
-/// Days of items a run counts back from the newest read: the Naver Search API's 21-day cache
-/// (`docs/research/2026-10-18-source-terms-addendum.md` K1) — an older item is not read.
-pub const NAVER_ITEM_DAYS: i32 = 21;
+/// Days of items a run counts back from the newest read (as-of day included): the days every
+/// prune so far left whole — the Naver Search API's 21 days
+/// (`docs/research/2026-10-18-source-terms-addendum.md` K1, [`crate::company_news::KR_KEEP_DAYS`])
+/// less the job interval the prune and the pass judge ahead
+/// ([`crate::company_news::KR_PRUNE_INTERVAL_NS`]), so a day whose items the prune began to delete
+/// is never counted from the ones still held (lead 2026-10-18: 20).
+pub const NAVER_ITEM_DAYS: i32 = (crate::company_news::KR_KEEP_DAYS
+    - crate::company_news::KR_PRUNE_INTERVAL_NS / 86_400_000_000_000)
+    as i32;
 
 /// One stored KR news day ([`SET_NEWS`]): each feature as the first committed row of it states it
 /// (`None` = no row of it).
