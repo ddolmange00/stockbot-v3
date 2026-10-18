@@ -13,9 +13,17 @@
 //! at 80.
 //!
 //! `PARTIAL` when a topic failed, `OK` with rows, `EMPTY` without; no Naver keys =
-//! `UNAVAILABLE_NO_CREDENTIALS` with the stored file's row count and the file untouched; every
-//! topic failed and no row = an error. Python's `str.casefold` is `to_lowercase` plus the folds
-//! of `ß`, `ſ` and `ς` here (the aliases are Korean and ASCII).
+//! `UNAVAILABLE_NO_CREDENTIALS` with the stored file's row count; every topic failed and no row =
+//! an error. Python's `str.casefold` is `to_lowercase` plus the folds of `ß`, `ſ` and `ς` here
+//! (the aliases are Korean and ASCII).
+//!
+//! The Naver search API terms (2.4, K1 in `docs/research/2026-10-18-source-terms-addendum.md`)
+//! let a server keep search results for history lookup at most [`NAVER_RETENTION_DAYS`] days
+//! from when they were stored. Every row of the file comes from the one search run at its
+//! `generated_at_utc`, so that stamp is each row's stored time. The two branches that write no
+//! new file (no keys, every topic failed) therefore still age the stored file out
+//! ([`expire_stored_rows`]): past the window its rows go, the status reads `EXPIRED` and
+//! `expired_rows` says how many went, from when, and why.
 
 use std::path::Path;
 use std::time::Duration;
@@ -41,6 +49,12 @@ pub const NAVER_TIMEOUT: Duration = Duration::from_secs(10);
 pub const KR_MARKET_NEWS_DISPLAY: usize = 15;
 /// `_KR_MARKET_NEWS_MAX_ROWS`.
 pub const KR_MARKET_NEWS_MAX_ROWS: usize = 80;
+/// The terms' server cache window (module doc), counted from the stored time.
+pub const NAVER_RETENTION_DAYS: i64 = 21;
+/// The reason written beside rows removed past [`NAVER_RETENTION_DAYS`]
+/// (`naver_news.NAVER_RETENTION_REASON`).
+pub const NAVER_RETENTION_REASON: &str =
+    "네이버 검색 API 약관 2.4 — 서버 보관 21일이 지나 저장분을 지웠습니다";
 /// `_KR_MARKET_NEWS_TOPICS`: topic, query, the topic's standard spellings (the query first).
 pub const KR_MARKET_NEWS_TOPICS: [(&str, &str, &[&str]); 10] = [
     ("MARKET", "증시", &["증시", "주식시장", "증권시장"]),
@@ -370,6 +384,58 @@ fn existing_row_count(path: &Path) -> Result<i64, String> {
     }
 }
 
+/// The stored file aged out at `now` (module doc): when it holds rows whose stored time — the
+/// file's `generated_at_utc`, else (no readable stamp) the file's modification time, else none —
+/// is more than [`NAVER_RETENTION_DAYS`] days before `now` or cannot be told at all, the rows are
+/// removed, the status set to `EXPIRED` and `expired_rows` written; the other keys stay. Returns
+/// the rows the file holds afterwards ([`existing_row_count`]'s reading).
+///
+/// # Errors
+///
+/// The stored file is not an object; it cannot be rewritten.
+fn expire_stored_rows(path: &Path, now: DateTime<Utc>) -> Result<i64, String> {
+    let rows = existing_row_count(path)?;
+    if rows == 0 {
+        return Ok(0);
+    }
+    let Some(Value::Object(mut stored)) = std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+    else {
+        return Ok(rows);
+    };
+    let stamped = stored
+        .get("generated_at_utc")
+        .and_then(Value::as_str)
+        .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
+        .map(|at| (at.with_timezone(&Utc), "generated_at_utc"));
+    let stored_at = stamped.or_else(|| {
+        std::fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .map(|modified| (DateTime::<Utc>::from(modified), "file_modified"))
+    });
+    let window_start = now - chrono::Duration::days(NAVER_RETENTION_DAYS);
+    if stored_at.is_some_and(|(at, _)| at >= window_start) {
+        return Ok(rows);
+    }
+    stored.insert("rows".to_owned(), json!([]));
+    stored.insert("status".to_owned(), json!("EXPIRED"));
+    stored.insert(
+        "expired_rows".to_owned(),
+        json!({
+            "count": rows,
+            "stored_at_utc": stored_at.map(|(at, _)| iso_utc(at)),
+            "stored_basis": stored_at.map(|(_, basis)| basis),
+            "removed_at_utc": iso_utc(now),
+            "retention_days": NAVER_RETENTION_DAYS,
+            "reason": NAVER_RETENTION_REASON,
+        }),
+    );
+    write_json(path, &Value::Object(stored))?;
+    Ok(0)
+}
+
 /// One kept row before the sort.
 struct NewsRow {
     topic: &'static str,
@@ -393,7 +459,7 @@ pub async fn kr_market_news<H: PublicJson, A>(
         ctx.producer.get("NAVER_CLIENT_ID"),
         ctx.producer.get("NAVER_CLIENT_SECRET"),
     ) else {
-        let rows = existing_row_count(&path)?;
+        let rows = expire_stored_rows(&path, now)?;
         return Ok(AxisOutcome::new("UNAVAILABLE_NO_CREDENTIALS", Some(rows)));
     };
     let mut rows: Vec<NewsRow> = Vec::new();
@@ -436,8 +502,14 @@ pub async fn kr_market_news<H: PublicJson, A>(
         }
     }
     if rows.is_empty() && !failed_topics.is_empty() {
+        // No new file: the stored rows still leave once past the terms' window. The fetch
+        // failure stays the error; a stored file that cannot be aged out is named beside it.
+        let stored = expire_stored_rows(&path, now)
+            .err()
+            .map(|error| format!("; stored file: {error}"))
+            .unwrap_or_default();
         return Err(format!(
-            "RuntimeError: KR market news fetch failed for {}/{} topics",
+            "RuntimeError: KR market news fetch failed for {}/{} topics{stored}",
             failed_topics.len(),
             KR_MARKET_NEWS_TOPICS.len()
         ));
@@ -701,6 +773,75 @@ mod tests {
             .expect("expected"),
         );
         for path in [state, failing, empty] {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+
+    /// K1 (Naver search API terms 2.4): with no search this cycle — no keys, or every topic
+    /// failed — the stored rows still go once their stored time (`generated_at_utc`) is more than
+    /// 21 days before now; a file inside the window is left byte for byte.
+    #[tokio::test]
+    async fn stored_rows_age_out_past_the_terms_window_without_a_search() {
+        let stored = |stamp: &str| {
+            format!(
+                r#"{{"schema": "kr_market_news.v1", "status": "OK", "generated_at_utc": "{stamp}", "source": "Naver News Search API", "rows": [{{"title": "a"}}, {{"title": "b"}}]}}"#
+            )
+        };
+        // NOW is 2026-08-23T00:20:05.25Z: the window starts 2026-08-02T00:20:05.25Z.
+        let inside = stored("2026-08-02T00:20:05.250000+00:00");
+        let past = stored("2026-08-02T00:20:05.249999+00:00");
+        let expired = serde_json::json!({
+            "schema": "kr_market_news.v1", "status": "EXPIRED",
+            "generated_at_utc": "2026-08-02T00:20:05.249999+00:00",
+            "source": "Naver News Search API", "rows": [],
+            "expired_rows": {
+                "count": 2, "stored_at_utc": "2026-08-02T00:20:05.249999+00:00",
+                "stored_basis": "generated_at_utc",
+                "removed_at_utc": "2026-08-23T00:20:05.250000+00:00",
+                "retention_days": NAVER_RETENTION_DAYS, "reason": NAVER_RETENTION_REASON,
+            },
+        });
+
+        let keyless = dir("expire-keyless");
+        std::fs::create_dir_all(&keyless).expect("state");
+        let file = keyless.join(KR_MARKET_NEWS_FILE);
+        std::fs::write(&file, &inside).expect("stored");
+        let mut ctx = context(recorded(), Err("none".into()), keyless.clone(), NOW);
+        ctx.producer = keys(None, None);
+        let now = ctx.now();
+        assert_eq!(
+            kr_market_news(&ctx, now).await,
+            Ok(AxisOutcome::new("UNAVAILABLE_NO_CREDENTIALS", Some(2)))
+        );
+        assert_eq!(std::fs::read_to_string(&file).expect("kept"), inside);
+        std::fs::write(&file, &past).expect("stored");
+        assert_eq!(
+            kr_market_news(&ctx, now).await,
+            Ok(AxisOutcome::new("UNAVAILABLE_NO_CREDENTIALS", Some(0)))
+        );
+        let written: Value =
+            serde_json::from_slice(&std::fs::read(&file).expect("written")).expect("json");
+        assert_json_eq(&written, &expired);
+
+        let failing = dir("expire-failed");
+        std::fs::create_dir_all(&failing).expect("state");
+        let file = failing.join(KR_MARKET_NEWS_FILE);
+        std::fs::write(&file, &past).expect("stored");
+        let mut ctx = context(
+            FakeHttp::default(),
+            Err::<ScriptedKis, _>("none".into()),
+            failing.clone(),
+            NOW,
+        );
+        ctx.producer = keys(Some("naver-id"), Some("naver-secret"));
+        assert_eq!(
+            kr_market_news(&ctx, now).await,
+            Err("RuntimeError: KR market news fetch failed for 10/10 topics".to_owned())
+        );
+        let written: Value =
+            serde_json::from_slice(&std::fs::read(&file).expect("written")).expect("json");
+        assert_json_eq(&written, &expired);
+        for path in [keyless, failing] {
             let _ = std::fs::remove_dir_all(path);
         }
     }

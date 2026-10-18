@@ -23,14 +23,15 @@ def test_discovery_accepts_only_allowlisted_https_direct_pdfs() -> None:
         "005930", "삼성전자", client_id="id", client_secret="secret", fetch_fn=fetch,
     )
     assert len(rows) == 1
-    assert rows[0].title == "삼성전자 공식 리포트"
     assert rows[0].host == "research.kirs.or.kr"
+    assert rows[0].url == "https://research.kirs.or.kr/a.pdf"
+    # K1: the search title is read for relevance only - a candidate carries no Naver text.
+    assert not hasattr(rows[0], "title")
 
 
 def test_download_rejects_redirect_outside_allowlist_and_non_pdf() -> None:
     candidate = ReportPdfCandidate(
-        title="x", url="https://www.kirs.or.kr/x.pdf", host="www.kirs.or.kr",
-        search_kind="webkr",
+        url="https://www.kirs.or.kr/x.pdf", host="www.kirs.or.kr", search_kind="webkr",
     )
     with pytest.raises(NaverReportDiscoveryError, match="allowlist"):
         download_report_pdf(
@@ -72,6 +73,9 @@ def test_discovered_pdf_is_handed_to_existing_intake_with_provenance(tmp_path) -
         intake_fn=intake,
     )
     assert [item.status for item in outcomes] == ["REGISTERED"]
+    # K1: the inbox file is named from the publisher's URL, never from the search title.
+    assert "리포트" not in outcomes[0].source_file
+    assert outcomes[0].source_file.startswith("005930_www.kirs.or.kr_005930_")
     assert seen["source_url"] == "https://www.kirs.or.kr/005930.pdf"
     assert seen["discovery_source"] == "NAVER_SEARCH_WEBKR"
     assert seen["llm_enabled"] is False

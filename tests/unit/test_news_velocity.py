@@ -283,6 +283,29 @@ def test_fetch_empty_items():
     assert result == []
 
 
+def test_relevance_log_keeps_counts_and_our_keywords_never_titles_or_links(caplog):
+    """K1 (Naver search API terms 2.3/2.4): a search result written into a log file is a lasting
+    copy outside the 21-day cache — the filter's INFO line carries counts and the matched words of
+    our own keyword list only."""
+    def fetch(_url, _params, _headers):
+        return {"items": [
+            {"title": "합성 시황 정리 제목", "description": "삼성전자 주가 급등 합성 요약",
+             "originallink": "https://news.example.com/synthetic-1",
+             "pubDate": "Tue, 02 Jun 2026 22:00:00 +0900"},
+            {"title": "관계없는 합성 제목", "description": "",
+             "originallink": "https://news.example.com/synthetic-2",
+             "pubDate": "Tue, 02 Jun 2026 21:00:00 +0900"},
+        ]}
+
+    with caplog.at_level("INFO", logger="stockbot.markets.kr.sources.naver_news"):
+        rows = fetch_naver_news("삼성전자", client_id="x", client_secret="y", fetch_fn=fetch)
+    assert len(rows) == 1
+    text = "\n".join(record.getMessage() for record in caplog.records)
+    assert "kept 1/2" in text
+    for leaked in ("합성 시황", "관계없는", "news.example.com", "samples"):
+        assert leaked not in text
+
+
 # ---------------------------------------------------------------------------
 # news_velocity_vote
 # ---------------------------------------------------------------------------

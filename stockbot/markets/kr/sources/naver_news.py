@@ -10,11 +10,19 @@ probe 확정(2026-06-02, 삼성전자 005930):
   - pubDate 형식: RFC 2822 + KST (+0900) — e.g. "Tue, 02 Jun 2026 22:16:00 +0900"
   - 대형주 display=100 포화 시 ~6h 치 기사, latency <1분(실시간).
   - 무료 25k/일(검색계열 공통).
+
+약관(NAVER API 서비스 이용약관 2026-10-07 개정, 검색 API 2.3·2.4 — docs/research/
+2026-10-18-source-terms-addendum.md K1): 검색 결과와 그 가공·파생물은 서버에 **최대 21일**만
+임시 보관하고 기간이 지나면 지체 없이 삭제한다 · AI 입력·학습·평가·노출 금지 · 제3자 제공 금지.
+그래서 이 어댑터는 검색 결과(제목·요약·링크)를 로그에 남기지 않고(건수·우리 키워드만), 보관하는
+캐시는 :data:`NAVER_SEARCH_RETENTION` 이 지나면 지운다(``refresh_desk_market_data`` 관심종목 뉴스 ·
+``scripts/ops/k1_purge_files.py`` 저장분 정리).
 """
 from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Sequence
+from datetime import timedelta
 from email.utils import parsedate_to_datetime
 from typing import Any
 
@@ -28,6 +36,12 @@ from stockbot.strategies.signals.event.news_velocity import (
 log = logging.getLogger(__name__)
 
 _NEWS_URL = "https://openapi.naver.com/v1/search/news.json"
+
+#: 검색 API 2.4 "서버 보관: 이력 조회 목적으로 최대 21일" — 저장 시각부터 센다(발행 시각 아님).
+NAVER_SEARCH_RETENTION = timedelta(days=21)
+NAVER_SEARCH_RETENTION_DAYS = 21
+#: 보관 기한이 지나 지운 자리에 남기는 사유(화면·영수증 공용 문장).
+NAVER_RETENTION_REASON = "네이버 검색 API 약관 2.4 — 서버 보관 21일이 지나 저장분을 지웠습니다"
 
 # fetch_fn seam 타입(테스트 격리). (url, params, headers) → raw JSON dict.
 FetchFn = Callable[[str, dict[str, Any], dict[str, str]], dict[str, Any]]
@@ -130,7 +144,6 @@ def fetch_naver_news(
     # 실 NAVER 는 dict 리스트라 실무 무의미·회귀 아님).
     kept: list[dict[str, Any]] = []
     desc_kw_hits: dict[str, int] = {}
-    desc_samples: list[str] = []
     enum_dropped = 0
     for it in items:
         if not isinstance(it, dict):
@@ -145,18 +158,15 @@ def fetch_naver_news(
             enum_dropped += 1  # 나열 시황 드롭 관측(튜닝 재평가 축)
         if ok:
             kept.append(it)
-            # desc-only 통과 = 튜닝 대상 브랜치(quant MINOR 광의어 과대) — 발화 키워드 히스토그램
-            # + 표본 제목(≤3)을 남겨 "어떤 단어가 실제로 무엇을 통과시키나"를 실측한다.
+            # desc-only 통과 = 튜닝 대상 브랜치(quant MINOR 광의어 과대) — 발화한 **우리 키워드**의
+            # 히스토그램만 남긴다. 기사 제목·링크 표본은 로그에 쓰지 않는다(약관 K1 — 검색 결과를
+            # 로그 파일에 보관하면 21일 임시 보관 밖의 저장이 된다).
             if branch == RELEVANCE_DESC_FINANCIAL and kw:
                 desc_kw_hits[kw] = desc_kw_hits.get(kw, 0) + 1
-                if len(desc_samples) < 3:
-                    _u = (it.get("originallink") or it.get("link") or "")[:60]
-                    desc_samples.append(f"{kw}|{title[:36]}|{_u}")
     if len(kept) != len(items):
         log.info(
-            "naver_news relevance filter: %s kept %d/%d enum_dropped=%d desc_kw=%s samples=%s",
+            "naver_news relevance filter: %s kept %d/%d enum_dropped=%d desc_kw=%s",
             query, len(kept), len(items), enum_dropped, desc_kw_hits or None,
-            desc_samples or None,
         )
     return parse_news_articles(kept)
 

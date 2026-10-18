@@ -1,9 +1,17 @@
-"""Discover official report PDFs through Naver and hand each file to broker_report_intake."""
+"""Discover official report PDFs through Naver and hand each file to broker_report_intake.
+
+What stays after a discovery is the publisher's PDF, the publisher's own URL (``source_url``) and
+when it was received (``registered_at``) — never the Naver answer (its titles, summaries, link
+list; terms K1, see ``naver_report_discovery``). The inbox file name is built from the publisher's
+URL, not from a search title.
+"""
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from urllib.parse import unquote, urlsplit
 
 from stockbot.analysis.broker_report_intake import (
     ReportIntakeOutcome,
@@ -18,10 +26,14 @@ from stockbot.markets.kr.sources.naver_report_discovery import (
 )
 
 
-def _filename(symbol: str, host: str, title: str) -> str:
+def _filename(symbol: str, host: str, url: str) -> str:
+    """``<symbol>_<publisher host>_<publisher file stem>_<url digest>.pdf`` — from the publisher's
+    URL only (the digest keeps two reports with the same stem apart)."""
     safe_host = re.sub(r"[^0-9A-Za-z.-]", "_", host)[:50]
-    safe_title = re.sub(r"[^0-9A-Za-z가-힣._ -]", "_", title).strip(" ._")[:70]
-    return f"{symbol}_{safe_host}_{safe_title or 'broker_report'}.pdf"
+    stem = PurePosixPath(unquote(urlsplit(url).path)).stem
+    safe_stem = re.sub(r"[^0-9A-Za-z가-힣._-]", "_", stem).strip(" ._")[:60]
+    digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:10]
+    return f"{symbol}_{safe_host}_{safe_stem or 'report'}_{digest}.pdf"
 
 
 def discover_and_intake_naver_reports(
@@ -45,7 +57,7 @@ def discover_and_intake_naver_reports(
     )
     outcomes: list[ReportIntakeOutcome] = []
     for candidate in candidates[: max(0, limit)]:
-        filename = _filename(symbol, candidate.host, candidate.title)
+        filename = _filename(symbol, candidate.host, candidate.url)
         try:
             body = download_report_pdf(candidate, fetch_fn=download_fetch_fn)
             source = save_inbox_upload(body, filename, inbox_dir=inbox_dir)

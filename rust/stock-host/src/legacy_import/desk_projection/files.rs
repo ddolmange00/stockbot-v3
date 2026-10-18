@@ -181,10 +181,16 @@ pub fn kr_market_news(read: &JsonRead) -> Value {
         Some(value) if truthy(value) => py_str(value),
         _ => if rows.is_empty() { "EMPTY" } else { "OK" }.to_string(),
     };
-    let blank = if rows.is_empty() {
-        json!("수집된 국장 시장 영향 뉴스가 없습니다.")
-    } else {
-        Value::Null
+    // Rows removed past the Naver terms' 21-day window carry their own reason
+    // (`desk_collect::kr_market_news::expire_stored_rows`).
+    let expired_reason = raw
+        .get("expired_rows")
+        .and_then(|expired| expired.get("reason"))
+        .and_then(Value::as_str);
+    let blank = match expired_reason {
+        Some(reason) if rows.is_empty() => json!(reason),
+        _ if rows.is_empty() => json!("수집된 국장 시장 영향 뉴스가 없습니다."),
+        _ => Value::Null,
     };
     json!({
         "schema": "kr_market_news.v1",
