@@ -750,6 +750,24 @@ measure = ["pm_events"]
 args = { detail = "text?" }
 
 [[reason]]
+code = "PM_REBUY_WATCH_REBASED"
+ko = "재매수 대기를 기업행위(분할·병합 등) 기준으로 옮김 — 익절가·지지·바닥·띠 가격을 새 주식 수 기준으로"
+detail = "대기 중인 닫힌 보유분에도 기업행위를 적용한다. 지지 이탈 판정은 그 기업행위 뒤 종가부터 센다"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+args = { detail = "text?" }
+
+[[reason]]
+code = "PM_REBUY_WATCH_ENDED"
+ko = "재매수 대기를 일찍 끝냄 — 기업행위를 대기 가격에 옮길 수 없음(비율을 모르는 기업행위 포함)"
+detail = "그 뒤 이 종목 진입은 일반 규칙을 따른다"
+kind = "record"
+severity = "notice"
+measure = ["pm_events"]
+args = { detail = "text?" }
+
+[[reason]]
 code = "PM_PART_QTY_ZERO"
 ko = "부분 익절(애매 절반 · 급등 3분의 1)이 0주 — 매도 없이 처리됨으로 기록(로트에 한 번)"
 kind = "record"

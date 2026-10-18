@@ -345,7 +345,7 @@ pub(super) const RAISE_AT_OR_OVER_PRICE: &str = "PM_RAISE_AT_OR_OVER_PRICE";
 
 /// The episode mark of [`RAISE_AT_OR_OVER_PRICE`] in the lot's `unjudged` map: recorded once
 /// until a raise goes through.
-const RAISE_OVER_PRICE_KEY: &str = "RAISE:AT_OR_OVER_PRICE";
+pub(in crate::composition::manage) const RAISE_OVER_PRICE_KEY: &str = "RAISE:AT_OR_OVER_PRICE";
 
 /// Judges `raise` through the gate table and moves the stop when it passes; `true` = moved.
 pub(super) fn raise(

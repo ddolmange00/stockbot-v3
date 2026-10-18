@@ -58,6 +58,9 @@ mod zone;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The raise guard's episode mark (`effect::raise`), which `rollback-memory` takes out.
+pub(in crate::composition::manage) use effect::RAISE_OVER_PRICE_KEY;
+
 use stock_data::calendar::MarketCalendar;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::numeric::Fixed;

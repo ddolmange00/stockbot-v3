@@ -5460,6 +5460,27 @@ impl ManageRuntime {
             .collect()
     }
 
+    /// G2 safety audit 2 MED residual: the instruments of `account_id`'s closed lots whose rebuy
+    /// watch has not passed its last session at `now` — whatever its support (a split not carried
+    /// yet would read as the support broken): the runner reads their capital actions so the watch
+    /// is carried across them ([`ManageRuntime::on_corporate_actions`]).
+    pub fn rebuy_watch_instruments(&self, account_id: &str, now: i64) -> BTreeSet<String> {
+        self.book
+            .lots
+            .values()
+            .filter(|lot| {
+                lot.account.account_id() == account_id
+                    && lot.state.phase().is_terminal()
+                    && lot
+                        .memory
+                        .rebuy
+                        .as_ref()
+                        .is_some_and(|watch| profile::watch_open_on(watch, lot.market(), now))
+            })
+            .map(|lot| lot.instrument().to_owned())
+            .collect()
+    }
+
     /// FLOW-1018 §1-7 '구현 10-18 — 프로필' (정민님 10-18 '재매수 대기'): the rebuy watches in force on
     /// `account_id`'s instruments at `now` (`profile::rebuy_gate`: a closed lot's watch whose last
     /// session has not passed and whose support no completed D1 close broke), by instrument —
@@ -6854,6 +6875,11 @@ struct TpMemory {
     /// the guard set, then each add taken after it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pyramid_since_ns: Option<i64>,
+    /// G2 safety audit 2 LOW ⑥: a day lot's TP1 line sale (`PM_TP1_LINE_SELL`) went out — the
+    /// machine is `Lined`; a sale that ends with the lot still holding shares sets it back to
+    /// `Deferred` so the next print raises the line or sells again (`judge::mark` `tp1_tick`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    line_sale: bool,
 }
 
 fn is_zero_u32(value: &u32) -> bool {
@@ -6973,6 +6999,7 @@ fn observe_tp_lines(
         tp2_retry_at_ns: None,
         covers_lot: false,
         pyramid_since_ns: None,
+        line_sale: false,
     });
     work.output(ManageOutput::Recorded {
         position_id: lot.position_id.clone(),
@@ -7011,6 +7038,7 @@ fn waive_tp(work: &mut Work<'_>, lot: &mut ManagedLot, detail: String, now: i64)
         covers_lot: false,
         // A waived lot adds after a pullback from here (and a true break-even).
         pyramid_since_ns: Some(now),
+        line_sale: false,
     });
     work.output(ManageOutput::Recorded {
         position_id: lot.position_id.clone(),
@@ -10936,15 +10964,22 @@ impl ManageMemory {
         }
         // FLOW-1018 §1-7 '프로필' (G2 safety audit 2 MED 2): the strong band's episode, floor and
         // passed lows, the surge's prices, the rebuy watch's — moved, or dropped and named.
+        // G2 safety audit 2 LOW ②: what cannot be carried loses its prices, never its once-a-lot
+        // marks (a half or a third taken is not taken again).
         if let Some(band) = &self.band {
             memory.band = band.rebased(&opt);
             if memory.band.is_none() {
+                memory.band = Some(band.latches_only());
                 dropped.push("band");
             }
         }
         if let Some(surge) = &self.day_surge {
             memory.day_surge = surge.rebased(&opt);
             if memory.day_surge.is_none() {
+                memory.day_surge = Some(profile::SurgeMemory {
+                    basis_lost: true,
+                    ..surge.clone()
+                });
                 dropped.push("day_surge");
             }
         }
@@ -10995,8 +11030,36 @@ impl ManageRuntime {
             })
             .map(|lot| lot.position_id.clone())
             .collect();
+        // G2 safety audit 2 MED residual (lead 10-18): a closed lot's rebuy watch is carried across
+        // the actions too (`profile::rebuy_across_actions`) — its exit's price, support, floor.
+        let watched: Vec<String> = self
+            .book
+            .lots
+            .values()
+            .filter(|lot| {
+                lot.state.phase().is_terminal()
+                    && lot.memory.rebuy.is_some()
+                    && facts.contains_key(&(
+                        lot.account.account_id().to_owned(),
+                        lot.instrument().to_owned(),
+                    ))
+            })
+            .map(|lot| lot.position_id.clone())
+            .collect();
+        let now = at.decision_at_ns();
         let mut blocks = BTreeMap::new();
         let batch = self.run(seq, Some(at.decision_at_ns()), |work| {
+            for id in &watched {
+                let mut lot = work.take(id)?;
+                let key = (
+                    lot.account.account_id().to_owned(),
+                    lot.instrument().to_owned(),
+                );
+                if let Some(actions) = facts[&key].actions.as_ref() {
+                    profile::rebuy_across_actions(work, &mut lot, actions, now);
+                }
+                work.put(lot);
+            }
             for id in &ids {
                 let mut lot = work.take(id)?;
                 let key = (

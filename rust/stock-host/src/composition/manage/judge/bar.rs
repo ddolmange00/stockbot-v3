@@ -848,7 +848,7 @@ pub(in crate::composition::manage) fn bar_tick(
             (spec.pivot_bars, close.scale()),
             now,
         )?;
-        profile::observe_surge(work, lot, input.bars, (close, atr, bar.bar.ts_ns()), now);
+        profile::observe_surge(work, lot, input.bars, (close, bar.bar.ts_ns()), now);
         profile::observe_climax(work, lot, input.bars, &account.sources, now);
         profile::observe_band(
             work,

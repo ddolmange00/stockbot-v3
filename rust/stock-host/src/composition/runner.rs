@@ -10469,14 +10469,32 @@ impl Runner {
         let session = local_datetime(now_ns, market_tz(market)).date_naive();
         let open_ns =
             liquidity_floor::session_cutoff(self.composition.boot.calendar(market), session)?;
-        let profiles = match self
-            .derivation
-            .as_ref()
-            .and_then(|derivation| derivation.tod_profiles(instrument, session))
+        // G2 safety audit 2 LOW ④: profiles read as stored when no share-action ledger was read
+        // (the derivation's `share_rebase(None)` = 1) are on a basis not known — said so, never
+        // compared (`manage/profile.rs` `tod_basis_unknown`).
+        let basis = match self
+            .price_basis()
+            .share_actions(market, instrument, open_ns)
         {
-            Some(Ok(profiles)) => Ok(profiles.iter().map(|profile| profile.to_vec()).collect()),
-            Some(Err(why)) => Err(why.clone()),
-            None => Err("TOD_PROFILES_NOT_SET".to_owned()),
+            None => Err(
+                "RVOL_TOD_SHARE_BASIS_UNKNOWN:no share-action ledger read for the market"
+                    .to_owned(),
+            ),
+            Some(Err(why)) => Err(format!("RVOL_TOD_SHARE_ACTIONS_UNREADABLE:{why}")),
+            Some(Ok(_)) => Ok(()),
+        };
+        let profiles = match (
+            basis,
+            self.derivation
+                .as_ref()
+                .and_then(|derivation| derivation.tod_profiles(instrument, session)),
+        ) {
+            (Err(why), _) => Err(why),
+            (Ok(()), Some(Ok(profiles))) => {
+                Ok(profiles.iter().map(|profile| profile.to_vec()).collect())
+            }
+            (Ok(()), Some(Err(why))) => Err(why.clone()),
+            (Ok(()), None) => Err("TOD_PROFILES_NOT_SET".to_owned()),
         };
         Some(stock_features::TodProfiles {
             session,
@@ -14149,11 +14167,17 @@ impl Runner {
             let account = read.key.account_id().to_owned();
             let market = read.key.market();
             let mut facts = BTreeMap::new();
+            // G2 safety audit 2 MED residual: a closed lot's rebuy watch in force is carried across
+            // the actions too, so its instrument's are read.
+            let watched = self.manage.rebuy_watch_instruments(&account, now_ns);
             for lot in self.manage.lots() {
-                if lot.account().account_id() != account || lot.state().phase().is_terminal() {
+                if lot.account().account_id() != account {
                     continue;
                 }
                 let instrument = lot.state().instrument_id().as_str().to_owned();
+                if lot.state().phase().is_terminal() && !watched.contains(&instrument) {
+                    continue;
+                }
                 let actions = match self
                     .price_basis()
                     .share_actions(market, &instrument, now_ns)

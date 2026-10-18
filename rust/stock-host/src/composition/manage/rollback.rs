@@ -236,6 +236,24 @@ pub fn rollback_sidecar(stored: &Value) -> Result<SidecarRollback, SidecarRefusa
             ));
         }
     }
+    // G2 safety audit 2 LOW ⑤: the raise guard's episode mark is the unit's.
+    if memory
+        .unjudged
+        .remove(super::judge::RAISE_OVER_PRICE_KEY)
+        .is_some()
+    {
+        changes.push(format!(
+            "the raise guard's mark {} cleared",
+            super::judge::RAISE_OVER_PRICE_KEY
+        ));
+    }
+    // LOW ⑥: a TP1 line sale's retry latch is the unit's (its state became Waived above).
+    if let Some(tp) = memory.tp.as_mut()
+        && tp.line_sale
+    {
+        tp.line_sale = false;
+        changes.push("the TP1 line sale's retry latch cleared".to_owned());
+    }
     if memory.last_hold.is_some_and(|hold| is_new(hold.cause)) {
         memory.last_hold = None;
         changes.push("a recorded hold of a profile cause cleared".to_owned());
