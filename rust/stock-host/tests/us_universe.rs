@@ -29,7 +29,7 @@ use stock_host::composition::BarStore;
 use stock_host::composition::daily_values::{
     DAILY_VALUE_ADMISSION_DELAY_NS, DailyValueBook, Disagreements,
 };
-use stock_host::composition::derive_reference::{ReferenceBook, ReferenceFact, ReferenceSource};
+use stock_host::composition::derive_reference::{ReferenceBook, ReferenceFact, US_CAP_SOURCE};
 use stock_host::composition::forecast_inputs::indicator_adv;
 use stock_host::composition::universe_gate::completed_session;
 use stock_host::composition::us_universe_gate::{detail, exclusion_code, judge, window_from_store};
@@ -164,7 +164,7 @@ fn a_us_discovery_must_clear_the_floors_or_says_why_not() {
                     MarketId::Us,
                     ticker.to_string(),
                     ReferenceFact {
-                        source: ReferenceSource::NasdaqScreener,
+                        source: US_CAP_SOURCE,
                         as_of: detected,
                         revision: 0,
                         // LATECAP's row is admitted only after the decision.
@@ -555,8 +555,8 @@ fn screener_row(
         instrument_id: symbol.to_string(),
         market: "US".to_string(),
         as_of_date: i32::try_from(as_of_days).expect("days"),
-        source_id: "nasdaq_screener".to_string(),
-        source_revision: format!("nasdaq_screener:{as_of_days}:us-universe-golden"),
+        source_id: US_CAP_SOURCE.id().to_string(),
+        source_revision: format!("{}:{as_of_days}:us-universe-golden", US_CAP_SOURCE.id()),
         texts: vec![None; REFERENCE_TEXT_COLUMNS.len()],
         numbers,
         shares_basis: None,
@@ -1210,7 +1210,7 @@ fn a_bar_without_its_official_value_takes_the_one_knowable_beside_it_at_the_deci
                     MarketId::Us,
                     (*ticker).to_string(),
                     ReferenceFact {
-                        source: ReferenceSource::NasdaqScreener,
+                        source: US_CAP_SOURCE,
                         as_of: detected,
                         revision: 0,
                         knowable_ns: close + HOUR,

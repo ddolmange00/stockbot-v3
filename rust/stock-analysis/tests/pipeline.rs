@@ -1101,7 +1101,7 @@ fn us_valuation_uses_book_row_shares_only_and_keeps_currency_unknowns() {
             ),
             reference(
                 symbol,
-                "nasdaq_screener",
+                stock_analysis::compute::US_CAP_SOURCE,
                 last,
                 &cap_text,
                 &[("market_cap", 1000.0)],

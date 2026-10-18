@@ -28,7 +28,8 @@ use stock_host::composition::BarStore;
 use stock_host::composition::derive_basis::PriceBasisBook;
 use stock_host::composition::derive_grade::{GradeBook, KR_MIN_MARKET_CAP_KRW};
 use stock_host::composition::derive_reference::{
-    REFERENCE_ADMISSION_DELAY_NS, ReferenceBook, ReferenceFact, ReferenceSource,
+    REFERENCE_ADMISSION_DELAY_NS, ReferenceBook, ReferenceFact, ReferenceSource, US_CAP_SOURCE,
+    US_SECTOR_SOURCE,
 };
 use stock_host::composition::runner_facts::section_publication;
 use stock_provider::orchestrator::registry::ProviderId;
@@ -165,11 +166,21 @@ fn references(day: NaiveDate, at: i64) -> ReferenceBook {
             id.clone(),
             fact(ReferenceSource::KrxOpenapiDaily, None, Some(cap * 1.01)),
         ));
-        rows.push((
-            MarketId::Us,
-            id,
-            fact(ReferenceSource::NasdaqScreener, Some(sector), Some(cap)),
-        ));
+        // The US sector and cap sources (T4.12): one row when they are one source, else one each.
+        if US_SECTOR_SOURCE == US_CAP_SOURCE {
+            rows.push((
+                MarketId::Us,
+                id,
+                fact(US_SECTOR_SOURCE, Some(sector), Some(cap)),
+            ));
+        } else {
+            rows.push((
+                MarketId::Us,
+                id.clone(),
+                fact(US_SECTOR_SOURCE, Some(sector), None),
+            ));
+            rows.push((MarketId::Us, id, fact(US_CAP_SOURCE, None, Some(cap))));
+        }
     }
     ReferenceBook::from_rows(rows)
 }
