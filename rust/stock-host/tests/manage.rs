@@ -5182,6 +5182,42 @@ fn a_reduce_filing_sells_a_third_once_per_filing() {
     h.assert_tape();
 }
 
+/// G3 8th audit A-2 N-1 (lead 10-19): a reduce filing's third refused at the venue with nothing
+/// sold — Toss's `OPPOSITE_BUY_KEPT`, a person's buy works on the pair — is not trimmed on: the
+/// filing is asked again once its cause's wait is over (`REISSUE_BACKOFF`, escalated at once for a
+/// person's buy), a new sell of the same 33; inside the first second the next disclosure tick
+/// sells nothing.
+#[test]
+fn a_refused_reduce_filings_third_is_sold_again_after_its_wait() {
+    let (mut h, lot) = parity();
+    let at = h.at(0, "10:00:00");
+    let rights = ("20260921000888", "주요사항보고서(유상증자결정)");
+    let filings = polled_filings(&h, &lot, at, &[rights]);
+    let (cause, plan) = only_plan(&h.disclose(&filings, at));
+    assert_eq!(cause, Cause::AdverseReduce);
+    assert_eq!(sell(&plan), (Purpose::Reduce, 33, None));
+    let first = intent_of(&plan);
+    let refused = reject_as(&mut h, &first, TOSS_BUY_KEPT, at + 1);
+    let escalated = details(&refused);
+    assert!(
+        escalated.len() == 1
+            && escalated[0].0 == HoldReason::ReissueBackoff
+            && escalated[0].1.contains("ADVERSE_REDUCE"),
+        "{escalated:?}"
+    );
+    assert_eq!(h.state(&lot).qty(), shares(100), "nothing sold");
+    let inside = h.disclose(&filings, at + NS / 2);
+    assert!(
+        !decided(&inside, Cause::AdverseReduce),
+        "inside the first second: {:?}",
+        inside.outputs
+    );
+    let (cause, plan) = only_plan(&h.disclose(&filings, at + 1 + NS));
+    assert_eq!(cause, Cause::AdverseReduce);
+    assert_eq!(sell(&plan), (Purpose::Reduce, 33, None));
+    assert_ne!(intent_of(&plan), first, "a new sell");
+}
+
 /// FLOW-1018 §1-5: a third of a two-share lot is no share — the filing is recorded
 /// (`ADVERSE_REDUCE_QTY_ZERO`) and trimmed on, nothing sold, once.
 #[test]

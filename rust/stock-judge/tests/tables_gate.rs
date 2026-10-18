@@ -551,6 +551,63 @@ fn a_planned_buy_beside_a_working_sell_waits_on_a_venue_that_refuses_both() {
     }
 }
 
+/// G3 8th audit A-2 N-1 (lead 10-19): the system's partial sale (a reduce) waits out its cause's
+/// refused sell (g18, `REISSUE_BACKOFF`) and a person's buy of the pair (g17b,
+/// `HUMAN_BUY_WORKING`) as a discretionary exit does; without either it goes on.
+///
+/// | # | request | backoff | person's buy | row |
+/// |---|---|---|---|---|
+/// | 0 | R | T | F | g18 |
+/// | 1 | R | F | T | g17b |
+/// | 2 | R | F | F | neither |
+#[test]
+fn a_system_reduce_waits_out_its_backoff_and_a_persons_buy() {
+    let catalogue = catalogue();
+    let gate = Table::<Gate>::load(GATE, &catalogue, &Spelled).expect("gate");
+    let subjects = (0..3)
+        .map(|_| Subject {
+            state: GateState::Requested,
+            event: Some("request".to_owned()),
+        })
+        .collect::<Vec<_>>();
+    let all = |code: &str| codes(&[Some(code), Some(code), Some(code)]);
+    let columns = vec![
+        ("lot_open_or_reducing", pattern("TTT")),
+        ("session_regular", pattern("TTT")),
+        ("session_known", pattern("TTT")),
+        ("manage_window", pattern("TTT")),
+        ("matching_window", pattern("TTT")),
+        ("decision_data_actionable", pattern("TTT")),
+        ("market_event_age_ns", Column::Number(vec![num(1); 3])),
+        ("market_stale_ns", Column::Number(vec![num(900); 3])),
+        ("truth_state", all("MATCHED")),
+        ("quote_state", all("USABLE")),
+        ("vi_state", all("CLEAR")),
+        ("disclosure_gate", all("CLEAR")),
+        ("class_reduce", pattern("TTT")),
+        ("class_add", pattern("FFF")),
+        ("class_pyramid", pattern("FFF")),
+        ("class_raise", pattern("FFF")),
+        ("class_discretionary", pattern("FFF")),
+        ("class_protective", pattern("FFF")),
+        ("class_entry", pattern("FFF")),
+        ("reissue_backoff_holds", pattern("TFF")),
+        ("human_buy_working", pattern("FTF")),
+    ];
+    let input = MatrixInput {
+        columns: ColumnInput::new(3, columns).expect("columns"),
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &gate.predicates()).expect("atoms");
+    let out = decide_batch(&gate, &subjects, &atoms).expect("decided");
+    assert_eq!(chain_row(&out[0]), "g18");
+    assert_eq!(decision_actions(&out[0]), ["Hold(REISSUE_BACKOFF)"]);
+    assert_eq!(chain_row(&out[1]), "g17b");
+    assert_eq!(decision_actions(&out[1]), ["Hold(HUMAN_BUY_WORKING)"]);
+    assert_ne!(chain_row(&out[2]), "g18");
+    assert_ne!(chain_row(&out[2]), "g17b");
+}
+
 /// The draft's standing first (plan.rs standing, gate 1; plan_starters 1-2):
 ///
 /// | # | request | state | facts | row |

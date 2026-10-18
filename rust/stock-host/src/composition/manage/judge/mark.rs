@@ -230,7 +230,6 @@ pub(in crate::composition::manage) fn mark_tick(
             stop: lot.state.stop(),
             level: &no_level,
             align: &as_is,
-            filter_each: true,
         },
     )?;
     for (row, action) in &settled.effects {

@@ -48,8 +48,8 @@ use stock_domain::quality::Quality;
 use stock_features::{DecisionPrice, Sources};
 use stock_judge::machines::{Exit, Invalid, Pm, PmState, ZoneAdd};
 use stock_judge::{
-    Action, Machine, MachineDecisions, Outcome, PlannedSell, RaiseContext, RowRef, Subject, Verb,
-    compose_add, settle,
+    Action, Decided, Machine, MachineDecisions, Outcome, PlannedSell, RaiseContext, RowRef,
+    Subject, Verb, compose_add, settle,
 };
 use stock_position::policies::align_stop;
 use stock_position::policies::focus::{self as focus_kernel, Observation};
@@ -292,7 +292,8 @@ fn mark_part_taken(lot: &mut ManagedLot, cause: Cause) {
 /// FLOW-1018 §1-7 '프로필': a profile's partial take-profit on a bar (exit `x12`, `x13`): a portion
 /// of no share is recorded and taken, never sent (`PM_PART_QTY_ZERO`); else the reduce goes
 /// through the gate and is taken once its sale registers — a gate that holds it leaves it asked
-/// on the next bar.
+/// on the next bar. `Ok(false)` = it was held (G3 8th audit A-2 이월 2(b): the bar's raise is
+/// chosen again without it).
 #[allow(clippy::too_many_arguments)]
 fn part_sale(
     work: &mut Work<'_>,
@@ -303,7 +304,7 @@ fn part_sale(
     read: &[EventId],
     source_seq: u64,
     under: &Under<'_>,
-) -> Result<(), ManageError> {
+) -> Result<bool, ManageError> {
     use stock_strategy::playbook::profile::ProfileMark;
     let judgment = work.judgment;
     let code = planned
@@ -325,7 +326,7 @@ fn part_sale(
             )),
             intent_id: None,
         });
-        return Ok(());
+        return Ok(true);
     }
     let sell = bar_sell(lot, planned, price, swing_low, read, source_seq)?;
     let before: Vec<String> = lot.memory.exits.keys().cloned().collect();
@@ -338,7 +339,41 @@ fn part_sale(
     if registered {
         mark_part_taken(lot, cause);
     }
-    Ok(())
+    Ok(registered)
+}
+
+/// `machines` with every sell action dropped (G3 8th audit A-2 이월 2(b)): what a bar whose
+/// non-protective sell was held chooses its raise from again.
+fn without_sells(machines: &[MachineDecisions]) -> Vec<MachineDecisions> {
+    machines
+        .iter()
+        .map(|machine| MachineDecisions {
+            machine: machine.machine.clone(),
+            decided: machine
+                .decided
+                .iter()
+                .map(|decided| Decided {
+                    actions: decided
+                        .actions
+                        .iter()
+                        .filter(|action| {
+                            !matches!(
+                                action.verb,
+                                Verb::SellProtective
+                                    | Verb::SellDiscretionary
+                                    | Verb::SellReduce
+                                    | Verb::SellGuard
+                                    | Verb::SellPart
+                            )
+                        })
+                        .cloned()
+                        .collect(),
+                    ..decided.clone()
+                })
+                .collect(),
+            transition: machine.transition.clone(),
+        })
+        .collect()
 }
 
 /// The lanes the feature layer reads for `lot` on a bar.
@@ -606,7 +641,6 @@ pub(in crate::composition::manage) fn bar_tick(
                 stop: lot.state.stop(),
                 level: &no_level,
                 align: &align,
-                filter_each: true,
             },
         )?;
         if let Some(planned) = &settled.sell {
@@ -992,7 +1026,6 @@ pub(in crate::composition::manage) fn bar_tick(
             stop: lot.state.stop(),
             level: &priced,
             align: &align,
-            filter_each: !is_playbook,
         },
     )?;
     // The zone's effects were stage 1's; the core invalidation's are applied below.
@@ -1050,26 +1083,50 @@ pub(in crate::composition::manage) fn bar_tick(
     }
 
     // ── the sell ──
-    if let Some(planned) = &settled.sell {
+    let mut settled = settled;
+    let mut sell_held = false;
+    if let Some(planned) = settled.sell.clone() {
         // FLOW-1018 §1-7 '구현 10-18 — 프로필': a profile's partial take-profit (x12, x13).
-        if planned.action.verb == Verb::SellPart {
-            return part_sale(
+        let acted = if planned.action.verb == Verb::SellPart {
+            part_sale(
                 work,
                 lot,
-                planned,
+                &planned,
                 price,
                 swing_low,
                 &read,
                 view.delivery_seq,
                 &under,
-            );
+            )?
+        } else {
+            let sell = bar_sell(lot, &planned, price, swing_low, &read, view.delivery_seq)?;
+            effect::sell(work, lot, judgment, &sell, &under)?
+        };
+        let protective = matches!(planned.action.verb, Verb::SellProtective | Verb::SellGuard);
+        if acted || protective {
+            return Ok(());
         }
-        let sell = bar_sell(lot, planned, price, swing_low, &read, view.delivery_seq)?;
-        return effect::sell(work, lot, judgment, &sell, &under).map(|_| ());
+        // G3 8th audit A-2 이월 2(b) (lead 10-19): a non-protective sell the gate held is not the
+        // bar's decision — the raise is chosen again without it (the stop still moves up), and
+        // nothing else of a sell bar (no add, no new legs) follows.
+        let raises_only = without_sells(&machines);
+        let again = settle(
+            &judgment.set().compose,
+            &raises_only,
+            &RaiseContext {
+                mark: Some(close),
+                stop: lot.state.stop(),
+                level: &priced,
+                align: &align,
+            },
+        )?;
+        settled.raise = again.raise;
+        settled.raise_moves_stop = again.raise_moves_stop;
+        sell_held = true;
     }
 
     // ── D3: a holding revision's legs, on a bar that sells nothing (zone.rs) ──
-    if zone_on {
+    if zone_on && !sell_held {
         lay_revised(
             work,
             lot,
@@ -1190,6 +1247,10 @@ pub(in crate::composition::manage) fn bar_tick(
         {
             zone.used = true;
         }
+    }
+    // A bar whose sell was held adds nothing (compose step 1).
+    if sell_held {
+        return Ok(());
     }
 
     // ── the add ──

@@ -12,12 +12,11 @@
 //!    (today every sell path returns before the raise and the add). Records are kept.
 //! 2. Without a sell, **the highest raise** below the mark; equal levels go to the earlier row
 //!    of the raise order (`raise_candidate` keeps the structure level unless break-even is
-//!    strictly higher). Whether it moves the stop is the aligned level against the stop. The
-//!    mark filter is the axis's ([`RaiseContext::filter_each`]): a V4 lot drops each candidate
-//!    at or above the mark and takes the highest of the rest (`raise_candidate`); a playbook lot
-//!    takes the highest offer of all and raises nothing when that one is at or above the mark
-//!    (`pm::raise`'s highest offer, the zone and invalid proposals taken "while higher", then
-//!    `walk_ladder`'s filter). Prices are compared as real numbers, at the larger of their
+//!    strictly higher). Whether it moves the stop is the aligned level against the stop. One
+//!    mark filter for every lot (G3 8th audit A-2 이월 2(a), lead 10-19 — a playbook lot's too,
+//!    which once took the highest offer of all and raised nothing when that one was at or above
+//!    the mark): each candidate at or above the mark is dropped and the highest of the rest is
+//!    taken (`raise_candidate`). Prices are compared as real numbers, at the larger of their
 //!    scales; a pair that cannot be raised to one scale is not compared (no raise on it).
 //! 3. **At most one add**, the first of the add order, after the raise. Where the axis says
 //!    `add_after_raise = false` (a V4 lot that is no playbook lot) a tick whose raise moved the
@@ -417,10 +416,6 @@ pub struct RaiseContext<'a> {
     pub level: &'a dyn Fn(&str) -> Option<Price>,
     /// The level on the market's tick grid, as the stop would be set.
     pub align: &'a dyn Fn(Price) -> Option<Price>,
-    /// `true`: each candidate at or above the mark is dropped before the highest is taken (V4);
-    /// `false`: the highest is taken first and dropped when at or above the mark (a playbook
-    /// lot) — module doc, step 2.
-    pub filter_each: bool,
 }
 
 /// Steps 0–2, 4 and 5 (module doc).
@@ -481,7 +476,7 @@ pub fn settle(
                     dropped_raises.push((row.row.clone(), "LEVEL_UNKNOWN"));
                     continue;
                 };
-                if context.filter_each && !below_mark {
+                if !below_mark {
                     dropped_raises.push((row.row.clone(), "NOT_BELOW_MARK"));
                     continue;
                 }
@@ -506,16 +501,7 @@ pub fn settle(
             }
         }
     }
-    let mut raise = raise.map(|(_, raise)| raise);
-    if !context.filter_each
-        && let Some(highest) = &raise
-        && context
-            .mark
-            .is_some_and(|mark| compare(highest.level, mark) != Some(Ordering::Less))
-    {
-        dropped_raises.push((highest.row.clone(), "NOT_BELOW_MARK"));
-        raise = None;
-    }
+    let raise = raise.map(|(_, raise)| raise);
     let raise_moves_stop = raise.as_ref().is_some_and(|raise| {
         (context.align)(raise.level).is_some_and(|aligned| {
             context

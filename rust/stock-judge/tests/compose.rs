@@ -78,14 +78,6 @@ fn context() -> RaiseContext<'static> {
         stop: Some(price(90)),
         level: &levels,
         align: &aligned,
-        filter_each: true,
-    }
-}
-
-fn playbook_context() -> RaiseContext<'static> {
-    RaiseContext {
-        filter_each: false,
-        ..context()
     }
 }
 
@@ -254,11 +246,11 @@ fn the_highest_raise_wins_and_equal_levels_go_to_the_earlier_row() {
     );
 }
 
-/// The two mark filters: with an offer at 300 (above the mark 200) and one at 100, a V4 lot
-/// raises to 100 (each filtered, then the highest); a playbook lot raises nothing (the highest,
-/// 300, is not below the mark).
+/// One mark filter (G3 8th audit A-2 이월 2(a), lead 10-19): with an offer at 300 (above the
+/// mark 200) and one at 100, every lot — a playbook lot too — raises to 100 (each filtered, then
+/// the highest of the rest), the offer over the mark dropped `NOT_BELOW_MARK`.
 #[test]
-fn the_mark_filter_is_the_axis_s() {
+fn the_mark_filter_is_one_for_every_lot() {
     let offers = vec![machine(
         "zone.resist",
         vec![
@@ -276,12 +268,10 @@ fn the_mark_filter_is_the_axis_s() {
             ),
         ],
     )];
-    let v4 = settle(&order(), &offers, &context()).expect("settled");
-    assert_eq!(v4.raise.expect("a raise").level, price(100));
-    let playbook = settle(&order(), &offers, &playbook_context()).expect("settled");
-    assert!(playbook.raise.is_none());
+    let settled = settle(&order(), &offers, &context()).expect("settled");
+    assert_eq!(settled.raise.expect("a raise").level, price(100));
     assert_eq!(
-        playbook.dropped_raises,
+        settled.dropped_raises,
         [(row("zone.resist.r1"), "NOT_BELOW_MARK")]
     );
 }

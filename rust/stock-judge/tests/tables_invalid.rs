@@ -215,7 +215,6 @@ fn a_kept_raise_wins_only_when_strictly_higher() {
         stop: Some(price(90)),
         level: &equal,
         align: &aligned,
-        filter_each: false,
     };
     let settled = settle(&order, &machines(), &context).expect("settled");
     let raise = settled.raise.expect("a raise");

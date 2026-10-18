@@ -125,7 +125,6 @@ pub(in crate::composition::manage) fn disclosure_tick(
             stop: lot.state.stop(),
             level: &no_level,
             align: &as_is,
-            filter_each: true,
         },
     )?;
     if let Some((row, action)) = settled.effects.first() {

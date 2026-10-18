@@ -8009,11 +8009,30 @@ fn rests(ticket: &ExitTicket) -> bool {
         && (ticket.limit.is_some() || ticket.tif != TimeInForce::Day)
 }
 
+/// The system's partial sale sent `MARKET` and still working (G3 8th audit A-2 이월 1, lead
+/// 10-19): a reduce filing's third, a band's unclear half, a surge's third ([`system_reduce`]) —
+/// never a person's order. A protective sell past its deadline behind it (gate `g17d`) asks it to
+/// cancel first too; once its cancel is answered the protective sell goes whole.
+fn system_market_reduce(ticket: &ExitTicket) -> bool {
+    ticket.order.working()
+        && ticket.registered == Purpose::Reduce
+        && ticket.limit.is_none()
+        && ticket.tif == TimeInForce::Day
+        && system_reduce(ticket.cause)
+}
+
+/// The sells [`cancel_first`] asks to cancel: every resting reduce ([`rests`]), and — past the
+/// protection deadline (`overdue`, gate `g17d`) — the system's working `MARKET` partial sale too
+/// ([`system_market_reduce`]).
+fn cancels_first(ticket: &ExitTicket, overdue: bool) -> bool {
+    rests(ticket) || (overdue && system_market_reduce(ticket))
+}
+
 /// The cancel frames [`cancel_first`] would send now for a protective sell of `lot` (§9-5, gate
-/// g4l): one for each resting reduce of the account and instrument — `lot` itself (out of the
-/// book) and every other lot — the venue holds with no attempt already sent; one not at the
-/// venue yet sends nothing now.
-fn cancel_first_frames(work: &Work<'_>, lot: &ManagedLot) -> u64 {
+/// g4l): one for each sell of the account and instrument it asks to cancel ([`cancels_first`]) —
+/// `lot` itself (out of the book) and every other lot — the venue holds with no attempt already
+/// sent; one not at the venue yet sends nothing now.
+fn cancel_first_frames(work: &Work<'_>, lot: &ManagedLot, overdue: bool) -> u64 {
     let others = work.book.lots.values().filter(|other| {
         other.position_id != lot.position_id
             && other.account == lot.account
@@ -8022,27 +8041,32 @@ fn cancel_first_frames(work: &Work<'_>, lot: &ManagedLot) -> u64 {
     let frames = std::iter::once(lot)
         .chain(others)
         .flat_map(|each| each.memory.exits.values())
-        .filter(|ticket| rests(ticket) && !ticket.order.cancel_sent && ticket.order.at_venue())
+        .filter(|ticket| {
+            cancels_first(ticket, overdue) && !ticket.order.cancel_sent && ticket.order.at_venue()
+        })
         .count();
     u64::try_from(frames).unwrap_or(u64::MAX)
 }
 
 /// A protective sell held for a sell working (gate `g17p`, `g17d`): every resting `LIMIT` reduce
 /// of the account and instrument — a person's take-profit touch order and priced sell among them —
-/// is asked to cancel, under the row's `reason` (`PROTECT_CANCEL_FIRST`).
+/// and, past the protection deadline (`overdue`, `g17d` — G3 8th audit A-2 이월 1), the system's
+/// working `MARKET` partial sale is asked to cancel, under the row's `reason`
+/// (`PROTECT_CANCEL_FIRST`).
 fn cancel_first(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
     reason: CancelReason,
+    overdue: bool,
 ) -> Result<(), ManageError> {
-    fn resting(each: &ManagedLot) -> Vec<String> {
+    let resting = |each: &ManagedLot| -> Vec<String> {
         each.memory
             .exits
             .iter()
-            .filter(|(_, ticket)| rests(ticket))
+            .filter(|(_, ticket)| cancels_first(ticket, overdue))
             .map(|(id, _)| id.clone())
             .collect()
-    }
+    };
     for id in resting(lot) {
         want_cancel(work, lot, &id, reason)?;
     }
@@ -8755,9 +8779,10 @@ fn human_backed_off(lot: &ManagedLot, command: &str, now: i64) -> Option<String>
         .map(|refused| refused.refusal.clone())
 }
 
-/// The system's discretionary exit `intent_id` (a full `EXIT` of a non-protective cause) was
-/// refused at `at_ns` (module doc, "Re-issue backoff"; lead 6e 10-15): its cause waits on its
-/// own — [`REISSUE_BACKOFF_BASE_MS`] doubled per refusal of its sells in a row that day, never
+/// The system's discretionary exit `intent_id` (a full `EXIT` of a non-protective cause), or its
+/// partial sale ([`system_reduce`]: a reduce filing's third, a band's unclear half, a day surge's
+/// third — G3 8th audit A-2 N-1, lead 10-19), was refused at `at_ns` (module doc, "Re-issue
+/// backoff"; lead 6e 10-15): its cause waits on its own — [`REISSUE_BACKOFF_BASE_MS`] doubled per refusal of its sells in a row that day, never
 /// above [`REISSUE_BACKOFF_CAP_MS`]; one the same exit would meet again ([`NON_RETRYABLE`])
 /// until the lot's shares change. The episode is escalated once (`REISSUE_BACKOFF`): at once
 /// when a `BUY` a person placed holds it (`OPPOSITE_BUY_KEPT` — a person cancels it, or the
@@ -8772,7 +8797,9 @@ fn exit_back_off(
     let Some(ticket) = lot.memory.exits.get(intent_id) else {
         return;
     };
-    if ticket.purpose != Purpose::Exit {
+    if ticket.purpose != Purpose::Exit
+        && !(ticket.purpose == Purpose::Reduce && system_reduce(ticket.cause))
+    {
         return;
     }
     let cause = ticket.cause;
@@ -8829,6 +8856,16 @@ fn exit_back_off(
             )),
         );
     }
+}
+
+/// The system's own partial sales — the reduce class's (G3 8th audit A-2 N-1): a reduce filing's
+/// third (x1r), a strong band's unclear half (x12), a day surge's third (x13). A person's reduce,
+/// their take-profit's touch order and TP2's are not the system's: each waits on its own rule.
+pub(super) const fn system_reduce(cause: Cause) -> bool {
+    matches!(
+        cause,
+        Cause::AdverseReduce | Cause::BandUnclearHalf | Cause::DaySurgePart
+    )
 }
 
 /// The refusal a sell of the system's discretionary `cause` still waits out on `lot` at `now`
@@ -10110,6 +10147,91 @@ fn note_fills(lot: &mut ManagedLot, fact: &ExecutionFact) {
     }
 }
 
+/// G3 8th audit A-2 N-1(a) (lead 10-19): a system partial sale (`system_reduce`) whose order
+/// ended with no share sold — refused by preflight or the venue, or cancelled — is not taken: its
+/// once-a-lot mark goes back (a band's unclear half due again, a surge's third untaken, a reduce
+/// filing not trimmed on), so the next judgement asks it again behind its cause's backoff
+/// (`exit_back_off`, gate `g18`). One that sold a share stays taken.
+fn restore_part(lot: &mut ManagedLot, fact: &ExecutionFact) {
+    if fact.cumulative_filled.raw() != 0 || lot.state.qty().raw() <= 0 {
+        return;
+    }
+    let Some(cause) = lot
+        .memory
+        .exits
+        .get(&fact.intent_id)
+        .map(|ticket| ticket.cause)
+        .filter(|cause| system_reduce(*cause))
+    else {
+        return;
+    };
+    match cause {
+        Cause::BandUnclearHalf => {
+            if let Some(band) = lot.memory.band.as_mut() {
+                band.half_taken = false;
+                band.half_due = true;
+            }
+        }
+        Cause::DaySurgePart => {
+            if let Some(surge) = lot.memory.day_surge.as_mut() {
+                surge.part_taken = false;
+            }
+        }
+        Cause::AdverseReduce => {
+            let trimmed: Vec<String> = lot
+                .memory
+                .adverse_trims
+                .iter()
+                .filter(|(_, trim)| trim.intent == fact.intent_id)
+                .map(|(filing, _)| filing.clone())
+                .collect();
+            for filing in trimmed {
+                lot.memory.adverse_trims.remove(&filing);
+                lot.memory
+                    .adverse_reduced
+                    .retain(|reduced| *reduced != filing);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// G3 8th audit A-2 이월 3 (lead 10-19): a `CANCEL_ACK` of the system's take-profit sale
+/// (`profile::person_holds`) no cancel of this runtime asked — no cancel wanted or sent, no
+/// person's mark — and that came before the session's end (an expiry is no one's cancel): a
+/// person cancelled it at the broker, their HTS. It holds those sales for the session as their
+/// `ORDER_CANCEL` does (`profile::note_person_cancel`, command `BROKER_SIDE:<order>`). The facts
+/// cannot tell an HTS cancel from the venue's own; a cancel the venue states for itself (a
+/// limit-band reset) is held for the session too — the stop and protection are untouched.
+fn broker_side_cancel(work: &mut Work<'_>, lot: &mut ManagedLot, fact: &ExecutionFact) {
+    let Some(ticket) = lot.memory.exits.get(&fact.intent_id) else {
+        return;
+    };
+    let ours = ticket.order.cancel_wanted.is_some()
+        || ticket.order.cancel_sent
+        || ticket.order.human.is_some();
+    if ours || !profile::person_holds(ticket.cause) || lot.state.qty().raw() <= 0 {
+        return;
+    }
+    // A `DAY` order's expiry comes at or after the session's completion; an early-close day's
+    // expiry before the standard completion holds only a session already over.
+    let local = stock_data::calendar::local_minute(fact.occurred_at_ns, market_tz(lot.market()));
+    if local >= stock_data::calendar::session_complete_minute(lot.market(), false) {
+        return;
+    }
+    let cause = ticket.cause;
+    let order = fact
+        .order_id
+        .as_ref()
+        .map_or_else(|| fact.intent_id.clone(), |order| order.as_str().to_owned());
+    profile::note_person_cancel(
+        work,
+        lot,
+        (cause, &format!("BROKER_SIDE:{order}")),
+        fact.occurred_at_ns,
+    );
+}
+
 /// A sell the broker, or preflight before it, will not work any further: the
 /// order's cumulative cancelled quantity returns to the lot.
 fn exit_cancelled(
@@ -10136,6 +10258,14 @@ fn exit_cancelled(
         Quality::Healthy,
         &HoldPolicy,
     )?;
+    // G3 8th audit A-2 (lead 10-19) 이월 3: a cancel of the system's take-profit sale nobody here
+    // asked for — a person's at the broker (their HTS), never the runtime's nor a session's end —
+    // holds those sales for the session as a person's ORDER_CANCEL does.
+    if matches!(fact.event, OrderEvent::CancelAck { .. }) {
+        broker_side_cancel(work, lot, fact);
+    }
+    // G3 8th audit A-2 N-1(a): a system partial sale that sold nothing is not taken.
+    restore_part(lot, fact);
     // Shares this sell was to sell are unsold: a human command it answered is
     // unanswered again, and is acted on when the runner presents it next —
     // unless a cancel this module asked took the sell: the person's own cancel or

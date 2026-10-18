@@ -267,7 +267,6 @@ fn a_v4_tick_whose_raise_moves_the_stop_adds_nothing() {
         stop: Some(price(90)),
         level: &levels,
         align: &align,
-        filter_each: true,
     };
     let settled = settle(&order, &machines, &context).expect("settled");
     assert_eq!(settled.raise.as_ref().expect("a raise").row.row, "v2");

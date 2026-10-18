@@ -152,7 +152,6 @@ pub(in crate::composition::manage) fn clock_tick(
             stop: lot.state.stop(),
             level: &no_level,
             align: &as_is,
-            filter_each: true,
         },
     )?;
     let Some(planned) = settled.sell else {
