@@ -466,6 +466,7 @@ pub fn load(lakes: super::Lakes<'_>, request: &Request, earnings_history: Compon
         .map(|key| match *key {
             "fails_to_deliver" => fails_to_deliver(lakes, request),
             "fund_holdings" => fund_holdings(lakes, request),
+            "segment_facts" => super::segment_facts::load(lakes, request),
             "earnings_history" => earnings_history
                 .take()
                 .unwrap_or_else(|| Component::unavailable("earnings_history", NOT_ASSEMBLED, false)),

@@ -587,6 +587,17 @@ impl core::fmt::Debug for CalendarHandle {
     }
 }
 
+/// One instrument's story run (`plan/impl/FLOW-1018.md` §1-3, features set `scrin_story`, the
+/// runner's reading of its latest knowable run): the session it judged and each column's value, or
+/// why it has none (its component's cause).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoryRun {
+    /// The session the run judged.
+    pub session: NaiveDate,
+    /// `scrin_story__<field>` by field: the value, or the cause it has none.
+    pub columns: BTreeMap<String, Result<f64, String>>,
+}
+
 /// The lanes and facts of one supply (module doc).
 #[derive(Clone, Debug, Default)]
 pub struct Sources {
@@ -614,6 +625,7 @@ pub struct Sources {
     sector_picks: HashMap<(MarketId, String), Option<SectorPick>>,
     calendars: HashMap<MarketId, CalendarHandle>,
     kr_list_receipts: Option<Arc<Vec<ListReceipt>>>,
+    story: HashMap<(MarketId, String), Result<StoryRun, crate::score_inputs::Missing>>,
 }
 
 impl Sources {
@@ -787,6 +799,26 @@ impl Sources {
         self.rs.insert((market, instrument.to_owned()), rs);
     }
 
+    /// The instrument's story run (FLOW-1018 §1-3), or why there is none (no features lake, an
+    /// unresolved symbol, no run knowable).
+    pub fn set_story(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        run: Result<StoryRun, crate::score_inputs::Missing>,
+    ) {
+        self.story.insert((market, instrument.to_owned()), run);
+    }
+
+    /// The instrument's story run as handed; `None` = not handed.
+    pub(crate) fn story(
+        &self,
+        market: MarketId,
+        instrument: &str,
+    ) -> Option<&Result<StoryRun, crate::score_inputs::Missing>> {
+        self.story.get(&(market, instrument.to_owned()))
+    }
+
     /// The market's sector context inputs — only where the deployment has a basis table (none:
     /// no sector context, the rows read the members).
     pub fn set_sector_indexes(&mut self, market: MarketId, indexes: SectorIndexes) {
@@ -895,6 +927,7 @@ impl Sources {
                 .map(|calendar| HashMap::from([(market, calendar.clone())]))
                 .unwrap_or_default(),
             kr_list_receipts: self.kr_list_receipts.clone(),
+            story: one(&self.story, &key),
         }
     }
 

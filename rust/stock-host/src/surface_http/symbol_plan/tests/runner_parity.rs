@@ -474,7 +474,7 @@ fn the_x_model_width_refusal_is_the_runners() {
                 PlanModel::XModel(rules) => rules,
                 _ => unreachable!(),
             },
-            risk_bp: 50,
+            risk_ppm: 5_000,
             nav: 20_000_000,
             order_cap: None,
         });

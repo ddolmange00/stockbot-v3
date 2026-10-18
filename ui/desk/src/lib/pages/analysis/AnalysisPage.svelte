@@ -57,6 +57,8 @@
   import { chartPrefs, setReading } from './chartPrefs.svelte';
   import FinancialComparison from './FinancialComparison.svelte';
   import FlowDays from './FlowDays.svelte';
+  import FlowIntradayPanel from './FlowIntradayPanel.svelte';
+  import { FLOW_INTRADAY_POLL_MS, FLOW_INTRADAY_IDLE_POLL_MS } from '../../data/flowIntraday';
   import KeyStats from './head/KeyStats.svelte';
   import SummaryLines from './head/SummaryLines.svelte';
   import { PlanTracker } from './plan.svelte';
@@ -103,6 +105,8 @@
   const funds = new InstrumentQuery<Extract<InstrumentRequest, { kind: 'fundHolders' }>>();
   // ETF 구성(§26.3) — 심볼 마스터가 펀드로 적은 종목에서 그 절이 화면 가까이 올 때 한 번. 국장 ETF 는 원천 수집 전이라 묻지 않는다.
   const fundView = new InstrumentQuery<Extract<InstrumentRequest, { kind: 'fund' }>>();
+  // 장중 수급(DESK-1018 C6) — 머리 핵심 수치 띠의 한 줄과 수급·시장 절의 패널이 이 한 요청을 나눠 쓴다.
+  const flowNow = new InstrumentQuery<Extract<InstrumentRequest, { kind: 'flowIntraday' }>>();
   const plan = new PlanTracker();
   // 기업 리포트(`ui.company_report.v1`, D1 가) — 리포트 줄이 있는 절이 화면 가까이 올 때 받는다. 요청(POST)은 [리포트 받기]로만.
   const report = new ReportTracker();
@@ -151,6 +155,22 @@
   $effect(() => rel.set(relReq));
   $effect(() => evid.set(evidReq));
   $effect(() => funds.set(fundsReq));
+  const flowNowReq = $derived(mkt && symbol ? { kind: 'flowIntraday' as const, market: mkt, symbol } : null);
+  $effect(() => flowNow.set(flowNowReq));
+  // WS 주제가 없는 요청 모델(alert feed 와 같은 길): 탭이 보이는 동안 정규장이면 15초, 그 밖은 5분마다 다시 묻는다(바뀌지 않았으면 304).
+  $effect(() => {
+    const req = flowNowReq;
+    if (!req) return;
+    let last = Date.now();
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      const every = untrack(() => flowNow.state.env?.data.in_session) === true ? FLOW_INTRADAY_POLL_MS : FLOW_INTRADAY_IDLE_POLL_MS;
+      if (Date.now() - last < every) return;
+      last = Date.now();
+      flowNow.reload(req);
+    }, FLOW_INTRADAY_POLL_MS);
+    return () => clearInterval(timer);
+  });
   $effect(() => {
     plan.set(mkt, symbol);
   });
@@ -521,7 +541,7 @@
       {@const hs = head.state}
       {#if hs.error && !hs.env}<ErrorState error={hs.error} pending={hs.pending} onretry={() => headReq && head.reload(headReq)} />{/if}
       {#if headData && !headData.content}<Blank reason={headData.blank_reason} />{/if}
-      <KeyStats market={mkt} body={overviewBody} daily={daily?.tf === 'D1' ? daily : null} flow={flowBody} live={liveQuote} />
+      <KeyStats market={mkt} body={overviewBody} daily={daily?.tf === 'D1' ? daily : null} flow={flowBody} live={liveQuote} intraday={flowNow.state.env?.data ?? null} />
     {/if}
   {/snippet}
 
@@ -684,6 +704,9 @@
           </LazySection>
 
           <LazySection id="market" {onneed}>
+            {#if mkt}
+              <FlowIntradayPanel market={mkt} env={flowNow.state.env} error={flowNow.state.error} pending={flowNow.state.pending} onretry={() => flowNowReq && flowNow.reload(flowNowReq)} />
+            {/if}
             <SummaryPanel market={mkt} body={overviewBody} chart={daily} rows={['trend', 'position', 'flow']} source={false} />
             {#if mkt === 'KR'}
               <h3 class="sub">투자자 수급</h3>

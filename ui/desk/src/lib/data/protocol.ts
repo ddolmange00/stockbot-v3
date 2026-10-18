@@ -48,6 +48,7 @@ import type { DetailEnvelope, DetailRequest } from './scenarioRequest';
 import type { AccountEnvelope, DataHealthEnvelope, LogTailEnvelope } from './stage6';
 import type { LiveError, LiveMessage } from './live';
 import type { AlertFeedEnvelope } from './alertFeed';
+import type { MacroPanelEnvelope } from './macroPanel';
 
 /**
  * 구독 주제. `path` = §14·§15 GET 경로, `ws` = `/ws/v1` invalidate 의 topic 값(health 는 주제가 아니라 주기 조회).
@@ -71,6 +72,8 @@ export const TOPICS = {
   sessionReports: { path: '/api/v1/briefing/reports', schema: SCHEMA.sessionReportIndex, ws: 'session_reports' },
   /** DAT-22 시장 맥락 — lake 의 시장 범위 feature(시장 폭 · VKOSPI · 장전 예상 · KOSPI 공포·탐욕). */
   marketContext: { path: '/api/v1/market-context', schema: SCHEMA.marketContext, ws: 'market_context' },
+  /** DESK-1018 C5 매크로 패널 — 금리 · 환율·달러 · 변동성 · 원유 · 섹터 ETF · 업종 지수(서버 틱마다 물질화, 바뀌면 WS invalidate). */
+  macroPanel: { path: '/api/v1/macro-panel', schema: SCHEMA.macroPanel, ws: 'macro_panel' },
   /** §16 러너 원천(`source.kind = RUNTIME`) — 시장마다 한 주제(자본은 시장별로만). */
   runtimeAutoKr: { path: '/api/v1/runtime/auto?market=KR', schema: SCHEMA.runtimeAuto, ws: 'runtime_auto_kr' },
   runtimeAutoUs: { path: '/api/v1/runtime/auto?market=US', schema: SCHEMA.runtimeAuto, ws: 'runtime_auto_us' },
@@ -108,7 +111,7 @@ export const TOPICS = {
 } as const satisfies Record<string, { path: string; schema: SchemaName; ws: string | null }>;
 
 /** 브리핑 페이지 주제(§15) — 네 서브탭이 같이 쓴다(오늘 보드 합계 전송 ≈ 31KB). */
-export const BRIEF_TOPICS = ['briefing', 'sectorFlow', 'calendar', 'eventRadar', 'automation', 'candidates', 'sessionReports', 'marketContext'] as const;
+export const BRIEF_TOPICS = ['briefing', 'sectorFlow', 'calendar', 'eventRadar', 'automation', 'candidates', 'sessionReports', 'marketContext', 'macroPanel'] as const;
 export type BriefTopicId = (typeof BRIEF_TOPICS)[number];
 
 /** §16 러너 원천 주제 — 자동매매·계좌·시스템 페이지(와 P-10)가 열려 있는 동안만 받는다. */
@@ -187,6 +190,7 @@ export interface TopicEnvelopes {
   candidates: CandidateEnvelope;
   sessionReports: SessionReportIndexEnvelope;
   marketContext: MarketContextEnvelope;
+  macroPanel: MacroPanelEnvelope;
   runtimeAutoKr: RuntimeAutoEnvelope;
   runtimeAutoUs: RuntimeAutoEnvelope;
   runtimeAccountKr: RuntimeAccountEnvelope;
@@ -381,6 +385,7 @@ export type FromWorker =
   | { t: 'candidates'; state: TopicWire<CandidateEnvelope> }
   | { t: 'sessionReports'; state: TopicWire<SessionReportIndexEnvelope> }
   | { t: 'marketContext'; state: TopicWire<MarketContextEnvelope> }
+  | { t: 'macroPanel'; state: TopicWire<MacroPanelEnvelope> }
   | { t: 'runtimeAutoKr'; state: TopicWire<RuntimeAutoEnvelope> }
   | { t: 'runtimeAutoUs'; state: TopicWire<RuntimeAutoEnvelope> }
   | { t: 'runtimeAccountKr'; state: TopicWire<RuntimeAccountEnvelope> }

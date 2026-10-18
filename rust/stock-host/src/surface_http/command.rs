@@ -981,7 +981,9 @@ impl Gate {
     }
 
     /// Refuses a POST whose connection is not owned by an operator process.
-    fn check_peer(&self, peer: SocketAddr) -> Result<(), Refused> {
+    /// The connection's owner process must be the deployment's operator — also the alert mute
+    /// ledger's check ([`super::alert_mute`], the desk's one non-trading write that names an actor).
+    pub(super) fn check_peer(&self, peer: SocketAddr) -> Result<(), Refused> {
         let forbidden = |message: String| Refused(StatusCode::FORBIDDEN, "PEER_REFUSED", message);
         let Some(setup) = &self.setup else {
             return Ok(());
@@ -1013,6 +1015,15 @@ impl Gate {
     /// [`super::analysis_request`]) is checked against the same token.
     pub(super) fn token(&self) -> &str {
         &self.token
+    }
+
+    /// The OS principal this door issues commands as (the deployment's operator), or why there is
+    /// none — the actor the alert mute ledger records ([`super::alert_mute`]).
+    pub(super) fn operator(&self) -> Result<String, String> {
+        match &self.setup {
+            None => Err(NOT_CONFIGURED.to_string()),
+            Some(setup) => setup.principal.clone(),
+        }
     }
 
     /// Why no command can be sent at all, or `None`.
