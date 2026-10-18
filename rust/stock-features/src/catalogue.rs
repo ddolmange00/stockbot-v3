@@ -647,6 +647,14 @@ pub const CATALOGUE: &[ColumnSpec] = &[
         "disclosure::freeze_trigger_polled since the entry date (감자·유증: the lot's new legs freeze)",
     ),
     col(
+        "held_brk_setup_fired",
+        Bool,
+        Kernel,
+        "structure_setups",
+        &[],
+        "FLOW-1018 §1-8: the held lot's instrument's judged STRUCTURE.SETUPS names a breakout-family pair (A* · E5 · B1 · B2) that fired, its E over the lot's average and its X over the lot's stop",
+    ),
+    col(
         "adverse_reduce_filing",
         Bool,
         Kernel,

@@ -10,7 +10,7 @@
 //! | old field | machine | where |
 //! |---|---|---|
 //! | `stage` | — | must be `INITIAL_RISK` (K3: no TP lattice moves it any more); anything else refuses |
-//! | `high_water` `below_streak` `risk_anchor` `entry_structure_lo` `atr_at_entry` `target_at_entry` `entry_date` `first_fill_ns` `sessions_seen` `last_session` `ladder_wait_sessions` `ladder_add_pivot_ns` `last_bar_end_ns` `support_playbook` `focus` `unjudged` | `pm` | values |
+//! | `high_water` `below_streak` `risk_anchor` `entry_structure_lo` `atr_at_entry` `target_at_entry` `entry_date` `first_fill_ns` `sessions_seen` `last_session` `ladder_wait_sessions` `ladder_add_pivot_ns` `last_bar_end_ns` `support_playbook` `focus` `unjudged` `held_setups_noted` | `pm` | values |
 //! | `mom_day_low` · `breakout` · `protected_zone` | `pm` | frozen (`mom_day_low`, `breakout_bar`, `protected_zone` — FLOW-1018 §1-6) |
 //! | `x_exit` · `ladder.exit_wanted` | `exit` | state: `EXIT_BY_AVG_STOP_LOSS` → XBrokenLoss, `EXIT_BY_AVG_TAKE_PROFIT` → XBrokenProfit, exit wanted → StarterExitWanted, else Holding |
 //! | `x_confirm` · `x_not_ready` · `adverse_reduced` (FLOW-1018 §1-5: the filings trimmed on) | `exit` | values |
@@ -92,7 +92,7 @@ impl MigrateError {
 /// The lot subject's key in [`MachineMemory::recorded`].
 pub const LOT_SUBJECT: &str = "lot";
 
-const PM_VALUES: [&str; 16] = [
+const PM_VALUES: [&str; 17] = [
     "high_water",
     "below_streak",
     "risk_anchor",
@@ -109,6 +109,7 @@ const PM_VALUES: [&str; 16] = [
     "support_playbook",
     "focus",
     "unjudged",
+    "held_setups_noted",
 ];
 const ZONE_VALUES: [&str; 8] = [
     "rev",

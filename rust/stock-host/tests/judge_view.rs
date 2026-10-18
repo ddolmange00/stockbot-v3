@@ -386,3 +386,51 @@ fn a_judge_view_row_outside_the_contract_refuses_the_whole_tick_and_writes_nothi
     );
     assert_eq!(stored(&mut world), before, "nothing was written");
 }
+
+/// The `.rs` files under `dir`, recursively.
+fn sources_under(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("a source folder") {
+        let path = entry.expect("an entry").path();
+        if path.is_dir() {
+            sources_under(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// FLOW-1018 §0-3 / §1-8: no decision reads `judge_view` — the judgment layer's display (a held
+/// lot's setup signal reaches the decisions as catalogue atoms, never through the table). The
+/// decision code — stock-judge and the host's `composition/manage/judge` — names neither the
+/// table nor its rows, and keeps its traces write-only (`traces.record`): the rows the runner
+/// reads back at a restart seed the display's traces (`ManageRuntime::seed_traces`), which no
+/// decision reads.
+#[test]
+fn held_setup_signal_never_reads_judge_view() {
+    let host = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    sources_under(&host.join("src/composition/manage/judge"), &mut files);
+    sources_under(&host.join("../stock-judge/src"), &mut files);
+    assert!(
+        files.len() > 20,
+        "the decision code was found: {}",
+        files.len()
+    );
+    for file in &files {
+        let text = std::fs::read_to_string(file).expect("a source file");
+        for (n, line) in text.lines().enumerate() {
+            let code = line.split("//").next().unwrap_or_default();
+            let at = || format!("{}:{}: {line}", file.display(), n + 1);
+            assert!(
+                !code.to_ascii_lowercase().contains("judge_view") && !code.contains("JudgeViewRow"),
+                "a decision names the display: {}",
+                at()
+            );
+            assert!(
+                !code.contains("traces.") || code.contains("traces.record("),
+                "a decision reads its traces: {}",
+                at()
+            );
+        }
+    }
+}

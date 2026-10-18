@@ -163,6 +163,9 @@ pub struct SubjectAnchors {
     pub first_fill_ns: Option<i64>,
     /// The lot's entry session.
     pub entry_date: Option<NaiveDate>,
+    /// The lot's stop now (FLOW-1018 §1-8: a held lot's breakout signal counts only with its `X`
+    /// over it, `held_brk_setup_fired`).
+    pub stop: Option<Price>,
     /// The lot's average price.
     pub avg_price: Option<Price>,
     /// The scenario's `E` at the entry (`InvalidMemory.level`: PB-RET's level, PB-REV's range low).
