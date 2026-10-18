@@ -532,7 +532,8 @@ impl ActiveChaseCap {
     /// The cap of the `HUMAN_MANUAL` package active in `conn`'s registry (`runtime.sqlite`,
     /// read-only), compiled under the production context at `now_ns` when it is not the one held.
     pub fn read(&mut self, conn: &Connection, now_ns: i64) -> Result<u32, HumanRefusal> {
-        chase_cap_ppm(&self.package.read(conn, now_ns)?)
+        let ir = self.package.read(conn, now_ns)?;
+        chase_cap_ppm(&ir)
     }
 }
 
