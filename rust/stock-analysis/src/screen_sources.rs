@@ -415,10 +415,14 @@ pub fn designation_title(title: &str) -> bool {
         && !["해제", "취소", "예고"].iter().any(|k| compact.contains(k))
 }
 
-/// J6's KR largest-holder change titles (`최대주주변경`, not a contract that would lead to one).
+/// J6's KR largest-holder change titles. A change is often filed twice — the contract or pledge
+/// that leads to it (`최대주주변경을수반하는주식양수도계약체결`, `…주식담보제공계약체결`) and the change
+/// itself (`최대주주변경`) — so the keyword rule counts a title naming `최대주주변경` only when it names
+/// none of `수반` · `계약` · `담보`: one event, one filing.
 pub fn control_change_title(title: &str) -> bool {
     let compact: String = title.chars().filter(|c| !c.is_whitespace()).collect();
-    compact.contains("최대주주변경") && !compact.contains("수반")
+    compact.contains("최대주주변경")
+        && !["수반", "계약", "담보"].iter().any(|k| compact.contains(k))
 }
 
 /// The DART list from `from_day` through the as-of date (`None` when no month holds a committed
@@ -822,31 +826,50 @@ pub fn read_news(analysis: &Path, market: MarketId, clock: Clock) -> Result<News
     Ok(out)
 }
 
-/// The US consensus surprises: ticker → its `SURPRISE` EPS rows; `None` when no bucket is
-/// committed (the source is not collected).
+/// The `consensus.v1` rows of `market` that `keep` admits, by ticker, and the first receipt (UTC
+/// ns) of a kept row; `None` when no bucket of the market is committed (the source is not
+/// collected).
 ///
 /// # Errors
 ///
 /// An unreadable bucket.
-pub fn read_surprises(analysis: &Path) -> Result<Option<HashMap<String, Vec<ConsensusRow>>>> {
+pub fn read_consensus(
+    analysis: &Path,
+    market: MarketId,
+    keep: &dyn Fn(&ConsensusRow) -> bool,
+) -> Result<Option<(HashMap<String, Vec<ConsensusRow>>, Option<i64>)>> {
     use stock_lake::analysis_schema::CONSENSUS_DATASET;
     let mut out: HashMap<String, Vec<ConsensusRow>> = HashMap::new();
+    let mut first: Option<i64> = None;
     let mut any = false;
     for bucket in 0..crate::statements::BUCKETS {
-        let partition = crate::statements::partition("US", bucket);
+        let partition = crate::statements::partition(market.code(), bucket);
         let Some((_, batches)) = read_committed(analysis, CONSENSUS_DATASET, &partition)? else {
             continue;
         };
         any = true;
         for batch in &batches {
             for row in crate::consensus::rows_of(batch)? {
-                if row.kind == Kind::Surprise && row.metric == "eps" {
+                if keep(&row) {
+                    first = Some(first.map_or(row.available_at_ns, |f| f.min(row.available_at_ns)));
                     out.entry(row.instrument_id.clone()).or_default().push(row);
                 }
             }
         }
     }
-    Ok(any.then_some(out))
+    Ok(any.then_some((out, first)))
+}
+
+/// The US consensus surprises (`SURPRISE` EPS rows, Finnhub).
+pub fn is_surprise(row: &ConsensusRow) -> bool {
+    row.kind == Kind::Surprise && row.metric == "eps"
+}
+
+/// The KR house estimates of EPS (`ESTIMATE`, `kis_estimate_perform`).
+pub fn is_kr_estimate(row: &ConsensusRow) -> bool {
+    row.kind == Kind::Estimate
+        && row.metric == "eps"
+        && row.source_id == crate::consensus::kis_estimates::SOURCE
 }
 
 /// The KR foreign + institution net KRW of each of `sessions` (`Date32`, ascending) per ticker, as
@@ -898,6 +921,334 @@ pub fn read_flows(
 /// The last [`FLOW_LONG`] sessions of `sessions` (all of them when fewer).
 pub fn flow_sessions(sessions: &[i32]) -> &[i32] {
     &sessions[sessions.len().saturating_sub(FLOW_LONG)..]
+}
+
+// ── US filings · dei · Form 4 ───────────────────────────────────────────────
+
+/// One US filing a rule reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecFiling {
+    /// The New York day of its acceptance (`FilingRow::knowable_at_ns`), `Date32`.
+    pub day: i32,
+    /// Its accession number.
+    pub accession: String,
+    /// Its form and items as the disclosure kernel reads them (`8-K:3.02,9.01`, `424B5:`).
+    pub text: String,
+}
+
+/// The US filings list of the market (`sec_filings.v1` + `sec_filers.v1`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SecBook {
+    /// Ticker → CIK, from the latest read of each filer by the cutoff (its `tickers`).
+    pub cik_of: HashMap<String, i64>,
+    /// CIK → its latest read by the cutoff.
+    pub latest: HashMap<i64, crate::sec_filings::FilerRow>,
+    /// CIK → the filings a rule reads: 8-Ks naming a category, counted offering forms.
+    pub filings: HashMap<i64, Vec<SecFiling>>,
+}
+
+impl SecBook {
+    /// Whether `cik`'s list can be counted from `from_day` through the cutoff: `Ok(from_day)`, or
+    /// the `sec_filings` cause ([`crate::sec_filings::window_read`]).
+    pub fn window(
+        &self,
+        cik: Option<i64>,
+        from_day: i32,
+        cutoff_ns: i64,
+    ) -> std::result::Result<i32, &'static str> {
+        use crate::sec_filings::{CAUSE_NOT_READ, MAX_READ_LAG_NS, window_read};
+        let Some((cik, read)) = cik.and_then(|c| self.latest.get(&c).map(|r| (c, r))) else {
+            return Err(CAUSE_NOT_READ);
+        };
+        match window_read(
+            std::slice::from_ref(read),
+            cik,
+            from_day,
+            cutoff_ns,
+            MAX_READ_LAG_NS,
+        )
+        .cause()
+        {
+            None => Ok(from_day),
+            Some(cause) => Err(cause),
+        }
+    }
+
+    /// The filings of `cik` received from `from_day`.
+    pub fn of(&self, cik: Option<i64>, from_day: i32) -> impl Iterator<Item = &SecFiling> {
+        cik.and_then(|c| self.filings.get(&c))
+            .into_iter()
+            .flatten()
+            .filter(move |f| f.day >= from_day)
+    }
+}
+
+/// Whether a US filing text is read by a rule: an 8-K naming any category, or a counted offering.
+pub fn sec_kept(text: &str) -> bool {
+    stock_strategy::disclosure::categories_8k(text).is_some_and(|c| !c.is_empty())
+        || stock_strategy::disclosure::sec_offering(text).is_some()
+}
+
+/// The US filings received from `from_day` through the as-of date, accepted and first seen by the
+/// cutoff, and the filers' latest reads; `None` when no bucket is committed.
+///
+/// # Errors
+///
+/// An unreadable bucket.
+pub fn read_sec(analysis: &Path, clock: Clock, from_day: i32) -> Result<Option<SecBook>> {
+    let tz = market_tz("US")?;
+    let mut out = SecBook::default();
+    let mut any = false;
+    for bucket in 0..crate::sec_filings::BUCKETS {
+        let reads = crate::sec_filings::read_filers(analysis, bucket)?;
+        let filings = crate::sec_filings::read_filings(analysis, bucket)?;
+        any |= !reads.is_empty() || !filings.is_empty();
+        for read in reads {
+            if read.read_at_ns > clock.cutoff_ns {
+                continue;
+            }
+            let newer = out
+                .latest
+                .get(&read.cik)
+                .is_none_or(|held| held.read_at_ns < read.read_at_ns);
+            if newer {
+                out.latest.insert(read.cik, read);
+            }
+        }
+        for filing in filings {
+            let known = filing.knowable_at_ns();
+            if known > clock.cutoff_ns || filing.first_seen_ns > clock.cutoff_ns {
+                continue;
+            }
+            let Some(day) = session_date(tz, known).map(date32) else {
+                continue;
+            };
+            let text = filing.form_items();
+            if day < from_day || day > clock.as_of || !sec_kept(&text) {
+                continue;
+            }
+            out.filings.entry(filing.cik).or_default().push(SecFiling {
+                day,
+                accession: filing.accession,
+                text,
+            });
+        }
+    }
+    if !any {
+        return Ok(None);
+    }
+    let mut stamped: HashMap<String, i64> = HashMap::new();
+    for (cik, read) in &out.latest {
+        for ticker in &read.tickers {
+            if stamped.get(ticker).is_none_or(|at| *at < read.read_at_ns) {
+                stamped.insert(ticker.clone(), read.read_at_ns);
+                out.cik_of.insert(ticker.clone(), *cik);
+            }
+        }
+    }
+    Ok(Some(out))
+}
+
+/// The 8-K 3.01 readings of the SEC events (`events` `source=sec_edgar`, `FILING_8K`'s
+/// `payload_json` `item_301.class`, the poll's reading of the filing's text) received from
+/// `from_day`'s year by the cutoff: accession → reading.
+///
+/// # Errors
+///
+/// An unreadable partition or a payload that is not JSON.
+pub fn read_301_readings(
+    canonical: &Path,
+    clock: Clock,
+    from_day: i32,
+) -> Result<HashMap<String, String>> {
+    let year_of = |day: i32| date_of(day).map_or(1970, |d| d.year());
+    let mut out = HashMap::new();
+    for year in year_of(from_day)..=(year_of(clock.as_of) + 1) {
+        let partition = format!("market=US/source=sec_edgar/period={year:04}");
+        let Some((_, batches)) = read_committed(canonical, EVENTS_DATASET, &partition)? else {
+            continue;
+        };
+        for batch in &batches {
+            let kinds = column::<StringArray>(batch, "event_kind")?;
+            let ids = column::<StringArray>(batch, "source_event_id")?;
+            let ingested = column::<Int64Array>(batch, "ingested_at_ns")?;
+            let payloads = column::<StringArray>(batch, "payload_json")?;
+            for i in 0..batch.num_rows() {
+                if kinds.value(i) != "FILING_8K" || ingested.value(i) > clock.cutoff_ns {
+                    continue;
+                }
+                let payload: Value = serde_json::from_str(payloads.value(i))
+                    .map_err(|e| invalid(format!("{EVENTS_DATASET}/{partition}: payload: {e}")))?;
+                if let Some(class) = payload["item_301"]["class"].as_str() {
+                    out.insert(ids.value(i).trim().to_string(), class.to_string());
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The dei shares outstanding of each US ticker (`sec_facts.v1`, `dei:EntityCommonStockSharesOutstanding`,
+/// the cover page's count): `(the count's day, its filing day, shares)`, fetched by the cutoff;
+/// `None` when no bucket is committed.
+///
+/// # Errors
+///
+/// An unreadable bucket.
+pub fn read_dei(
+    analysis: &Path,
+    cutoff_ns: i64,
+) -> Result<Option<HashMap<String, Vec<(i32, i32, f64)>>>> {
+    let mut out: HashMap<String, Vec<(i32, i32, f64)>> = HashMap::new();
+    let mut any = false;
+    for bucket in 0..crate::statements::BUCKETS {
+        let Some(rows) = crate::sec_facts::read(analysis, bucket)? else {
+            continue;
+        };
+        any = true;
+        for row in rows {
+            if row.taxonomy == "dei"
+                && row.tag == crate::sec_facts::DEI_SHARES
+                && row.unit == "shares"
+                && row.fetched_at_ns <= cutoff_ns
+                && row.value.is_finite()
+                && row.value > 0.0
+            {
+                out.entry(row.instrument_id)
+                    .or_default()
+                    .push((row.end, row.filed, row.value));
+            }
+        }
+    }
+    Ok(any.then_some(out))
+}
+
+/// Days of slack around the dei window's start (the cover counts are dated by each filing).
+pub const DEI_SLACK_DAYS: i32 = 45;
+
+/// The dei share count of one ticker at the as-of date and `months` before it ([`Shares`]): the
+/// newest count filed by the as-of date, against the count of a day within [`DEI_SLACK_DAYS`] of
+/// `months` before it (the nearest); none there is `DEI_HISTORY_SHORT`.
+pub fn dei_change(counts: Option<&[(i32, i32, f64)]>, as_of: i32, months: u32) -> Shares {
+    let Some(counts) = counts else {
+        return Shares::Unjudged(JunkCause::DeiHistoryShort);
+    };
+    let known: Vec<(i32, i32, f64)> = counts
+        .iter()
+        .copied()
+        .filter(|(_, filed, _)| *filed <= as_of)
+        .collect();
+    let Some(end) = known
+        .iter()
+        .copied()
+        .max_by_key(|(day, filed, _)| (*day, *filed))
+    else {
+        return Shares::Unjudged(JunkCause::DeiHistoryShort);
+    };
+    let Some(target) = crate::junk::months_before(end.0, months) else {
+        return Shares::Unjudged(JunkCause::DeiHistoryShort);
+    };
+    let start = known
+        .iter()
+        .copied()
+        .filter(|(day, _, _)| (day - target).abs() <= DEI_SLACK_DAYS)
+        .min_by_key(|(day, filed, _)| ((day - target).abs(), std::cmp::Reverse(*filed)));
+    match start {
+        Some(start) => Shares::Change {
+            start: (start.0, start.2),
+            end: (end.0, end.2),
+        },
+        None => Shares::Unjudged(JunkCause::DeiHistoryShort),
+    }
+}
+
+/// US Form 4 trades (`ownership.v1` `INSIDER` rows of `sec_form4`): ticker → `(transaction day,
+/// signed shares)` of the open-market purchases `P` and sales `S` available by the cutoff — every
+/// ticker with any Form 4 row is in the map (the scope), with or without a trade; `None` when no
+/// bucket is committed.
+///
+/// # Errors
+///
+/// An unreadable bucket.
+pub fn read_form4(
+    analysis: &Path,
+    clock: Clock,
+) -> Result<Option<HashMap<String, Vec<(i32, f64)>>>> {
+    use stock_lake::analysis_schema::OWNERSHIP_DATASET;
+    let mut out: HashMap<String, Vec<(i32, f64)>> = HashMap::new();
+    let mut any = false;
+    for bucket in 0..crate::statements::BUCKETS {
+        let partition = crate::statements::partition("US", bucket);
+        let Some((_, batches)) = read_committed(analysis, OWNERSHIP_DATASET, &partition)? else {
+            continue;
+        };
+        any = true;
+        for batch in &batches {
+            for row in crate::ownership::rows_of(batch)? {
+                if row.kind != crate::ownership::Kind::Insider
+                    || row.available_at_ns > clock.cutoff_ns
+                {
+                    continue;
+                }
+                let trades = out.entry(row.instrument_id.clone()).or_default();
+                let day = row.event_date.unwrap_or(row.filed_on);
+                if let (Some("P" | "S"), Some(shares)) =
+                    (row.transaction_code.as_deref(), row.shares_change)
+                    && day <= clock.as_of
+                {
+                    trades.push((day, shares));
+                }
+            }
+        }
+    }
+    Ok(any.then_some(out))
+}
+
+// ── KR news daily counts (`scrin_news`) ─────────────────────────────────────
+
+/// The KR news daily counts' set: one row per instrument × day (`ts_ns` = the day's Seoul start),
+/// `scrin_news__items` = the items published that day as the run that first counted it held them
+/// (FLOW-1018 §1-3 news_surge; the Naver terms keep only these counts past 21 days).
+pub const SET_NEWS: &str = "scrin_news";
+/// The count's feature.
+pub const NEWS_ITEMS: &str = "scrin_news__items";
+/// Days of items a run counts back from the newest read: the Naver Search API's 21-day cache
+/// (`docs/research/2026-10-18-source-terms-addendum.md` K1) — an older item is not read.
+pub const NAVER_ITEM_DAYS: i32 = 21;
+
+/// The committed KR daily counts covering the news window at the as-of date: symbol-master id →
+/// day → items, admitted by the cutoff.
+///
+/// # Errors
+///
+/// An unreadable partition.
+pub fn read_news_counts(
+    features: &Path,
+    clock: Clock,
+) -> Result<HashMap<String, BTreeMap<i32, i64>>> {
+    let tz = market_tz("KR")?;
+    let from = crate::story_inputs::news_window_start(clock.as_of);
+    let mut out: HashMap<String, BTreeMap<i32, i64>> = HashMap::new();
+    for month in feature_months(MarketId::Kr, from, clock.as_of)? {
+        let partition = instrument_features_segment(MarketId::Kr, SET_NEWS, &month);
+        let Some((_, batches)) = read_committed(features, FEATURES_DATASET, &partition)? else {
+            continue;
+        };
+        for row in feature_rows(&batches).map_err(|e| invalid(format!("{SET_NEWS}: {e}")))? {
+            if row.feature_id != NEWS_ITEMS || row.available_at_ns > clock.cutoff_ns {
+                continue;
+            }
+            let (Some(day), Some(items)) = (session_date(tz, row.ts_ns).map(date32), row.value_raw)
+            else {
+                continue;
+            };
+            out.entry(row.instrument_id.to_string())
+                .or_default()
+                .entry(day)
+                .or_insert(items);
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -954,6 +1305,10 @@ mod tests {
         assert!(!control_change_title(
             "최대주주변경을수반하는주식담보제공계약체결"
         ));
+        assert!(!control_change_title(
+            "최대주주변경을수반하는주식양수도계약체결"
+        ));
+        assert!(control_change_title("최대주주 변경"));
         assert!(is_correction("[기재정정]주요사항보고서(유상증자결정)"));
         assert!(!is_correction("주요사항보고서(유상증자결정)"));
         assert!(title_kept("단일판매ㆍ공급계약체결"));

@@ -23,12 +23,12 @@
 //! |---|---|---|---|---|
 //! | J1 적자 비성장 | both of the last two fiscal years have operating profit ≤ 0 or operating cash flow ≤ 0, **and** the latest year's revenue grew < [`J1_GROWTH_EXEMPT_PCT`] % | a year with both > 0, or revenue growth ≥ 20 % (the small-growth exemption) | `fundamental_periods` annual | same (SEC companyfacts) |
 //! | J2 자본잠식 | KR: total equity < capital stock (partial impairment) · US: total equity ≤ 0 **and** the latest annual operating profit ≤ 0 | KR equity ≥ capital stock · US equity > 0, or ≤ 0 with an operating profit (a buyback's negative equity) | latest period's balance | same |
-//! | J3 희석 반복 | KR: ≥ [`J3_MIN_FILINGS`] rights / CB / BW / EB decisions in [`J3_WINDOW_MONTHS`] months (bonus issues excluded), or listed shares +[`J3_KR_SHARES_GROWTH`] over them · US: shares outstanding +[`J3_US_SHARES_YOY`] in 12 months, or ≥ 3 8-K 3.02 / registered offerings in 24 months | neither, both judged | DS005 decisions · `listed_shares` | `listed_shares` (SEC compact) · `sec_filings.v1` |
-//! | J4 지정 이력 | a 관리 · 투자위험 · 투자경고 designation or a 불성실공시법인 designation in [`J4_WINDOW_MONTHS`] months · US an 8-K 3.01 deficiency | a source covering the window shows none | `kr_status` history · DART titles | `sec_filings.v1` |
+//! | J3 희석 반복 | KR: ≥ [`J3_MIN_FILINGS`] rights / CB / BW / EB decisions in [`J3_WINDOW_MONTHS`] months (bonus issues excluded), or listed shares +[`J3_KR_SHARES_GROWTH`] over them · US ([`j3_us`], lead decision 10-18): dei shares outstanding +[`J3_US_SHARES_YOY`] in 12 months, **or** (≥ 3 offerings — S-1 · S-3 · F-1 · F-3 · 424B1 · 424B3 · 424B4 · 424B5 — plus 8-K 3.02 in 24 months **and** dei shares +[`J3_US_OFFERING_SHARES_GROWTH`] over those 24 months; a count alone never decides: 424B5 and the shelves also carry debt takedowns) | neither, both judged | DS005 decisions · `listed_shares` | `sec_facts.v1` dei · `sec_filings.v1` |
+//! | J4 지정 이력 | a 관리 · 투자위험 · 투자경고 designation or a 불성실공시법인 designation in [`J4_WINDOW_MONTHS`] months · US an 8-K 3.01 whose text reads a deficiency or delisting notice (the 8-K events' `item_301`; a 3.01 not read is `LISTING_NOTICE_UNREAD`) | a source covering the window shows none | `kr_status` history · DART titles | `sec_filings.v1` · `events` `sec_edgar` |
 //! | J5 감사 이상 | an audit qualification / adverse opinion / disclaimer in 24 months · US 8-K 4.02 | as J4 | DART titles | `sec_filings.v1` |
-//! | J6 지배권 변경 | KR ≥ [`J6_KR_MIN_FILINGS`] 최대주주변경 filings in 24 months (large-holding reports are not one) · US ≥ 1 8-K 5.01 | as J4 | DART titles | `sec_filings.v1` |
+//! | J6 지배권 변경 | KR ≥ [`J6_KR_MIN_FILINGS`] 최대주주변경 filings in 24 months — one event, one filing: a title naming 수반 · 계약 · 담보 (the contract or pledge that leads to a change) is not counted, nor a large-holding report (`screen_sources::control_change_title`) · US ≥ 1 8-K 5.01 (`control_change`) | as J4 | DART titles | `sec_filings.v1` |
 //! | J7 장기 열화 | the 756-session drawdown ≤ [`D3F_DD_BOUND`] **and** the latest annual operating profit is not above the year before | a shallower drawdown, or an improving operating profit (a recovery) | D1 view (`selection::drawdown_at`) + annual | same |
-//! | J8 형태 | penny (KR close < ₩1,000 · US < $1) or SPAC (KR name contains 스팩 · US SIC 6770 or a name with "Acquisition Corp") | price at or over the floor and not a SPAC | D1 close · name | D1 close · name · SIC |
+//! | J8 형태 | penny (KR close < ₩1,000 · US < $1) or SPAC (KR name contains 스팩 · US SIC 6770 or a name with "Acquisition Corp") | price at or over the floor and not a SPAC | D1 close · name | D1 close · name (the symbol directory's, else the filer's) · SIC of the filer's latest `sec_filers.v1` read (`SIC_NOT_STATED`, `SEC_FILER_NOT_READ`) |
 //!
 //! # Unknown is never pass or fail
 //!
@@ -38,7 +38,10 @@
 //! whatever the share count says). A filing count holds as soon as the filings seen reach the
 //! threshold (a partial feed only under-counts), but passes only over a feed that covers the whole
 //! window ([`Coverage::Since`] at or before the window's first day) — a shorter feed is
-//! `WINDOW_SHORT`, an empty one `*_NOT_ACTIVE`.
+//! `WINDOW_SHORT`, an empty one `SOURCE_NOT_ACTIVE`; a US filer's list counts only when its latest
+//! `sec_filers` read reaches back to the window's start within 8 days of the cutoff
+//! (`sec_filings::window_read`: `SEC_FILER_NOT_READ` · `SEC_LIST_WINDOW_SHORT` ·
+//! `SEC_FILER_READ_STALE`).
 //!
 //! # Point in time
 //!
@@ -95,6 +98,9 @@ pub const J3_KR_SHARES_GROWTH: f64 = 0.30;
 pub const J3_US_SHARES_YOY: f64 = 0.20;
 /// J3 US: the shares leg's window, months.
 pub const J3_US_SHARES_MONTHS: u32 = 12;
+/// J3 US: the dei share growth over the offerings' 24 months that the offering count needs beside
+/// it (+10 %, lead decision 10-18) [U].
+pub const J3_US_OFFERING_SHARES_GROWTH: f64 = 0.10;
 /// J4's window, months.
 pub const J4_WINDOW_MONTHS: u32 = 12;
 /// J5's window, months.
@@ -114,7 +120,7 @@ pub const SPAC_SIC: u32 = 6770;
 
 /// The cause codes of the `j<n>_cause` rows: `(code, name)`. 1–19 = why a rule holds, 20–39 =
 /// why it does not, 40– = why it could not be judged.
-pub const JUNK_CAUSES: [(i64, &str); 35] = [
+pub const JUNK_CAUSES: [(i64, &str); 41] = [
     (1, "LOSS_TWO_YEARS_NO_GROWTH"),
     (2, "EQUITY_BELOW_CAPITAL_STOCK"),
     (3, "NEGATIVE_EQUITY_OPERATING_LOSS"),
@@ -150,6 +156,12 @@ pub const JUNK_CAUSES: [(i64, &str); 35] = [
     (50, "NO_BAR"),
     (51, "NAME_MISSING"),
     (52, "SOURCE_NOT_ACTIVE"),
+    (53, "SEC_FILER_NOT_READ"),
+    (54, "SEC_LIST_WINDOW_SHORT"),
+    (55, "SEC_FILER_READ_STALE"),
+    (56, "DEI_HISTORY_SHORT"),
+    (57, "LISTING_NOTICE_UNREAD"),
+    (58, "SIC_NOT_STATED"),
 ];
 
 /// Why a verdict is what it is ([`JUNK_CAUSES`]).
@@ -225,11 +237,23 @@ pub enum Cause {
     NameMissing,
     /// The source has nothing committed (the dataset is not collected yet).
     SourceNotActive,
+    /// No `sec_filers` read of the filer by the cutoff (`sec_filings::CAUSE_NOT_READ`).
+    SecFilerNotRead,
+    /// The filer's list was not read back to the window's start (`sec_filings::CAUSE_WINDOW_SHORT`).
+    SecListWindowShort,
+    /// The filer's latest read is more than 8 days before the cutoff (`sec_filings::CAUSE_READ_STALE`).
+    SecFilerReadStale,
+    /// The dei shares-outstanding history has no observation a window back.
+    DeiHistoryShort,
+    /// An 8-K 3.01 whose text was not read: a deficiency cannot be told from a transfer.
+    ListingNoticeUnread,
+    /// The filer's read states no SIC code.
+    SicNotStated,
 }
 
 impl Cause {
     /// Every cause, in [`JUNK_CAUSES`] order.
-    pub const ALL: [Cause; 35] = [
+    pub const ALL: [Cause; 41] = [
         Cause::LossTwoYearsNoGrowth,
         Cause::EquityBelowCapital,
         Cause::NegativeEquityOperatingLoss,
@@ -265,6 +289,12 @@ impl Cause {
         Cause::NoBar,
         Cause::NameMissing,
         Cause::SourceNotActive,
+        Cause::SecFilerNotRead,
+        Cause::SecListWindowShort,
+        Cause::SecFilerReadStale,
+        Cause::DeiHistoryShort,
+        Cause::ListingNoticeUnread,
+        Cause::SicNotStated,
     ];
 
     /// Its `j<n>_cause` code.
@@ -734,6 +764,37 @@ pub fn shares_leg(shares: Shares, action_days: &[i32], bound: f64) -> Verdict {
     }
 }
 
+/// J3 US (lead decision 2026-10-18): holds on `yoy` — the dei shares leg over 12 months
+/// ([`shares_leg`] at [`J3_US_SHARES_YOY`]) — or on `count` — the offerings (S-1 · S-3 · F-1 · F-3
+/// · 424B1 · 424B3 · 424B4 · 424B5) plus 8-K 3.02 over 24 months ([`count_in_window`] at
+/// [`J3_MIN_FILINGS`]) — **and** `grown24` — the dei shares leg over the same 24 months at
+/// [`J3_US_OFFERING_SHARES_GROWTH`]: a debt issuer's shelf takedowns alone never make it a
+/// diluter. The second path with either part unjudged is unjudged with that part's cause — never
+/// a pass or a hit on the count alone.
+pub fn j3_us(yoy: Verdict, count: Verdict, grown24: Verdict) -> Verdict {
+    let second = match (count.hit, grown24.hit) {
+        (Some(true), Some(true)) => {
+            Verdict::holds(Cause::DilutionFilings, later(count.as_of, grown24.as_of))
+        }
+        (Some(false), _) => count,
+        (_, Some(false)) => Verdict::passes(Cause::UnderThreshold, grown24.as_of),
+        (None, _) => count,
+        (_, None) => grown24,
+    };
+    either_leg(yoy, second)
+}
+
+/// The junk cause of an `sec_filings` window that cannot be counted
+/// ([`crate::sec_filings::WindowRead::cause`]).
+pub fn sec_window_cause(cause: &str) -> Cause {
+    match cause {
+        crate::sec_filings::CAUSE_NOT_READ => Cause::SecFilerNotRead,
+        crate::sec_filings::CAUSE_WINDOW_SHORT => Cause::SecListWindowShort,
+        crate::sec_filings::CAUSE_READ_STALE => Cause::SecFilerReadStale,
+        _ => Cause::SourceNotActive,
+    }
+}
+
 // ── J7 · J8 ─────────────────────────────────────────────────────────────────
 
 /// The 756-session drawdown as read.
@@ -920,6 +981,7 @@ mod tests {
         assert_eq!(Cause::LossTwoYearsNoGrowth.code(), 1);
         assert_eq!(Cause::Profitable.code(), 20);
         assert_eq!(Cause::SourceNotActive.code(), 52);
+        assert_eq!(Cause::SicNotStated.code(), 58);
         assert_eq!(JUNK_FIELDS.len(), 2 + 3 * RULES.len());
         for (n, (field, _)) in RULES.iter().enumerate() {
             assert_eq!(*field, format!("j{}", n + 1));
@@ -1197,6 +1259,59 @@ mod tests {
         };
         let both = either_leg(v, shares_leg(modest, &[], J3_KR_SHARES_GROWTH));
         assert_eq!((both.hit, both.cause), (Some(false), Cause::UnderThreshold));
+    }
+
+    /// J3 US (lead decision 10-18): shares +20 % in a year hold alone; three offerings hold only
+    /// beside +10 % shares over the 24 months (a debt issuer's takedowns pass); with the shares
+    /// unknown the count decides nothing.
+    #[test]
+    fn us_offerings_need_share_growth_for_j3() {
+        let s = day("2026-10-16");
+        let from = months_before(s, J3_WINDOW_MONTHS).expect("a day");
+        let filings = Feed {
+            coverage: Coverage::Since(from),
+            days: vec![day("2025-03-03"), day("2025-11-03"), day("2026-06-01")],
+        };
+        let count = count_in_window(&filings, from, s, J3_MIN_FILINGS, Cause::DilutionFilings);
+        assert_eq!(count.hit, Some(true));
+        let change = |start: f64, end: f64| Shares::Change {
+            start: (day("2024-10-15"), start),
+            end: (day("2026-10-01"), end),
+        };
+        let flat_year = shares_leg(change(100.0, 101.0), &[], J3_US_SHARES_YOY);
+        let debt = j3_us(
+            flat_year,
+            count,
+            shares_leg(change(100.0, 102.0), &[], J3_US_OFFERING_SHARES_GROWTH),
+        );
+        assert_eq!((debt.hit, debt.cause), (Some(false), Cause::UnderThreshold));
+        let diluter = j3_us(
+            flat_year,
+            count,
+            shares_leg(change(100.0, 112.0), &[], J3_US_OFFERING_SHARES_GROWTH),
+        );
+        assert_eq!(
+            (diluter.hit, diluter.cause),
+            (Some(true), Cause::DilutionFilings)
+        );
+        let unknown = Shares::Unjudged(Cause::DeiHistoryShort);
+        let blind = j3_us(
+            shares_leg(unknown, &[], J3_US_SHARES_YOY),
+            count,
+            shares_leg(unknown, &[], J3_US_OFFERING_SHARES_GROWTH),
+        );
+        assert_eq!((blind.hit, blind.cause), (None, Cause::DeiHistoryShort));
+        let year = shares_leg(change(100.0, 125.0), &[], J3_US_SHARES_YOY);
+        let grown = j3_us(
+            year,
+            Verdict::unjudged(Cause::SecFilerNotRead, None),
+            shares_leg(unknown, &[], J3_US_OFFERING_SHARES_GROWTH),
+        );
+        assert_eq!((grown.hit, grown.cause), (Some(true), Cause::SharesGrowth));
+        assert_eq!(
+            sec_window_cause(crate::sec_filings::CAUSE_WINDOW_SHORT),
+            Cause::SecListWindowShort
+        );
     }
 
     /// J8: a KR SPAC by name, a US stock under $1, a US blank check by name — all hold; a KR
