@@ -14,11 +14,11 @@
    in the KR session: a run that starts inside it (08:25~15:40 KST) reads nothing, and a pass starts no request past
    the next 08:25 KST (``--deadline-ns``).
 
-3. ``stock-analysis prune-news --market KR --mode commit --first-stored-after <floor>`` (Naver Search API terms K1, lead
-   2026-10-18): the items published more than 21 days ago are rewritten out of ``company_news.v1`` KR — only those first
-   stored from the floor day on (``--prune-floor``, the 21-day rule's install day); the backlog stored before it waits for
-   정민님's decision (⑤). Without ``--prune-floor`` the step is skipped and logged. It runs after the pass whatever the
-   pass's exit (a failed pass still leaves stored items to age out).
+3. ``stock-analysis prune-news --market KR --mode commit`` (Naver Search API terms K1, lead 2026-10-18): every stored
+   item that would be past 21 days from its publication before the next run (the clock one job interval ahead,
+   ``company_news::KR_PRUNE_INTERVAL_NS`` = this job's day) is rewritten out of ``company_news.v1`` KR, whenever it was
+   stored (정민님 approved deleting the earlier store, 2026-10-18). It runs after the pass whatever the pass's exit (a
+   failed pass still leaves stored items to age out); a missing compute binary is a partial run, not a skipped step.
 
 The Naver keys (``NAVER_CLIENT_ID`` · ``NAVER_CLIENT_SECRET``) are read by name from the producer env file by the binary —
 this job never reads them. Recommended slot: daily 16:10 KST (the trading day's news, after the close).
@@ -59,25 +59,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--shadow-config", action="append", default=[])
     parser.add_argument("--surface-bin", default=DEFAULT_SURFACE_BIN)
     parser.add_argument("--compute-bin", default=DEFAULT_COMPUTE_BIN)
-    parser.add_argument(
-        "--prune-floor",
-        default=None,
-        help="YYYY-MM-DD: 21 일 규칙 설치일 — 그날부터 처음 저장된 항목만 지운다(없으면 정리 단계 건너뜀)",
-    )
     parser.add_argument("--max-calls", type=int, default=None)
     return parser
 
 
 def prune(args: argparse.Namespace, data_root: Path, step, log) -> int:
-    """정리 단계(module doc 3) — 종료코드(건너뜀 = 0)."""
-    if not args.prune_floor:
-        log("정리 건너뜀: --prune-floor 없음(21 일 규칙 설치일을 주면 그날부터 저장된 항목만 지운다)")
-        return 0
+    """정리 단계(module doc 3) — 종료코드."""
     if not Path(args.compute_bin).is_file():
         log(f"실행 파일 없음(compute): {args.compute_bin} — 정리하지 않는다")
         return -1
     command = [args.compute_bin, "prune-news", "--market", MARKET, "--data-root", str(data_root),
-               "--mode", "commit", "--first-stored-after", args.prune_floor]  # fmt: skip
+               "--mode", "commit"]  # fmt: skip
     return step(command, "prune", log)
 
 
