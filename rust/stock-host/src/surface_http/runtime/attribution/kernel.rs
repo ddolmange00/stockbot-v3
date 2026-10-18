@@ -334,6 +334,16 @@ pub enum ExitClass {
     TargetReached,
     ExitByAvgStopLoss,
     ExitByAvgTakeProfit,
+    /// FLOW-1018 §1-7 '프로필' (T1, exit `x11` · `x11r`): a strong band's rejection confirmed at a
+    /// profit — the whole lot sold.
+    BandRejectTakeProfit,
+    /// Exit `x12`: a swing lot's first unclear verdict at a strong band — half sold.
+    BandUnclearHalf,
+    /// Exit `x13`: a day lot's surge — a third sold once its break-even stood.
+    DaySurgePart,
+    /// A day lot's TP1 line already at or over the price — the whole lot sold as the touch's
+    /// take-profit instead of a stop raised over it (`PM_TP1_LINE_SELL`).
+    Tp1LineSell,
     TimeStop,
     HoldingLimit,
     Human,
@@ -342,7 +352,7 @@ pub enum ExitClass {
 
 impl ExitClass {
     /// Every class, in the order the model lists them.
-    pub const ALL: [ExitClass; 22] = [
+    pub const ALL: [ExitClass; 26] = [
         ExitClass::InitialStop,
         ExitClass::RaisedStop,
         ExitClass::BreakevenStop,
@@ -361,6 +371,10 @@ impl ExitClass {
         ExitClass::TargetReached,
         ExitClass::ExitByAvgStopLoss,
         ExitClass::ExitByAvgTakeProfit,
+        ExitClass::BandRejectTakeProfit,
+        ExitClass::BandUnclearHalf,
+        ExitClass::DaySurgePart,
+        ExitClass::Tp1LineSell,
         ExitClass::TimeStop,
         ExitClass::HoldingLimit,
         ExitClass::Human,
@@ -388,6 +402,10 @@ impl ExitClass {
             ExitClass::TargetReached => "TARGET_REACHED",
             ExitClass::ExitByAvgStopLoss => "EXIT_BY_AVG_STOP_LOSS",
             ExitClass::ExitByAvgTakeProfit => "EXIT_BY_AVG_TAKE_PROFIT",
+            ExitClass::BandRejectTakeProfit => "BAND_REJECT_TAKE_PROFIT",
+            ExitClass::BandUnclearHalf => "BAND_UNCLEAR_HALF",
+            ExitClass::DaySurgePart => "DAY_SURGE_PART",
+            ExitClass::Tp1LineSell => "TP1_LINE_SELL",
             ExitClass::TimeStop => "TIME_STOP",
             ExitClass::HoldingLimit => "HOLDING_LIMIT",
             ExitClass::Human => "HUMAN",
@@ -411,7 +429,11 @@ impl ExitClass {
             | ExitClass::TakeProfit1
             | ExitClass::TakeProfit2
             | ExitClass::TargetReached
-            | ExitClass::ExitByAvgTakeProfit => "PROFIT",
+            | ExitClass::ExitByAvgTakeProfit
+            | ExitClass::BandRejectTakeProfit
+            | ExitClass::BandUnclearHalf
+            | ExitClass::DaySurgePart
+            | ExitClass::Tp1LineSell => "PROFIT",
             ExitClass::ReverseSignal
             | ExitClass::AnticipatoryStop
             | ExitClass::CloseConfirmBreak
@@ -444,6 +466,10 @@ impl ExitClass {
                 | ExitClass::TakeProfit2
                 | ExitClass::TargetReached
                 | ExitClass::ExitByAvgTakeProfit
+                | ExitClass::BandRejectTakeProfit
+                | ExitClass::BandUnclearHalf
+                | ExitClass::DaySurgePart
+                | ExitClass::Tp1LineSell
                 | ExitClass::TrailStop
                 | ExitClass::ProfitStop
                 | ExitClass::Giveback
@@ -508,6 +534,16 @@ pub fn classify(
         // §19 ① (manage `Cause::ZoneRejectTakeProfit`): a strong resistance rejected the price
         // over the average — the profit taken on the structure.
         Some("PM_TP_ZONE_REJECT") => ExitClass::ExitByAvgTakeProfit,
+        // FLOW-1018 §1-7 '프로필' (T1, `composition::manage::Cause`): the strong-band take-profits
+        // and the day TP1 line's sale — profit exits of the system, measured.
+        Some("EXIT_BAND_REJECT_TAKE_PROFIT") => ExitClass::BandRejectTakeProfit,
+        Some("EXIT_BAND_UNCLEAR_HALF") => ExitClass::BandUnclearHalf,
+        Some("EXIT_DAY_SURGE_PART") => ExitClass::DaySurgePart,
+        Some("PM_TP1_LINE_SELL") => ExitClass::Tp1LineSell,
+        // FLOW-1018 §1-7: the guarded half's stop (TP1 − 0.3·ATR, over the average once TP1 is
+        // touched) — the profit kept on that half; an earlier binary's TP2 touch order a TP2.
+        Some("TP1_GUARD_STOP") => ExitClass::ProfitStop,
+        Some("PM_TP2_TAKE_PROFIT") => ExitClass::TakeProfit2,
         Some("TAKE_PROFIT_1") => ExitClass::TakeProfit1,
         Some("TAKE_PROFIT_2") => ExitClass::TakeProfit2,
         Some("TARGET_REACHED") => ExitClass::TargetReached,
@@ -3024,6 +3060,48 @@ mod tests {
         assert_eq!(
             classify(Some("NEW_RUNG"), &[], first, first, None),
             ExitClass::Unknown
+        );
+        // FLOW-1018 §1-7 '프로필' (T1, G2 safety re-check 10-18): the strong-band take-profits,
+        // the day surge's third and the TP1 line's sale are profit exits, measured and followed
+        // as take-profits — never UNKNOWN (which would leave them out of the setup board).
+        for (cause, class, code) in [
+            (
+                "EXIT_BAND_REJECT_TAKE_PROFIT",
+                ExitClass::BandRejectTakeProfit,
+                "BAND_REJECT_TAKE_PROFIT",
+            ),
+            (
+                "EXIT_BAND_UNCLEAR_HALF",
+                ExitClass::BandUnclearHalf,
+                "BAND_UNCLEAR_HALF",
+            ),
+            (
+                "EXIT_DAY_SURGE_PART",
+                ExitClass::DaySurgePart,
+                "DAY_SURGE_PART",
+            ),
+            ("PM_TP1_LINE_SELL", ExitClass::Tp1LineSell, "TP1_LINE_SELL"),
+            (
+                "PM_TP2_TAKE_PROFIT",
+                ExitClass::TakeProfit2,
+                "TAKE_PROFIT_2",
+            ),
+            ("TP1_GUARD_STOP", ExitClass::ProfitStop, "PROFIT_STOP"),
+        ] {
+            let got = classify(Some(cause), &[], first, raised, None);
+            assert_eq!(got, class, "{cause}");
+            assert_eq!((got.code(), got.family()), (code, "PROFIT"), "{cause}");
+            assert!(
+                got.eligible() && got.after_take() && !got.after_stop(),
+                "{cause}"
+            );
+        }
+        assert_eq!(
+            ExitClass::ALL
+                .iter()
+                .filter(|c| c.family() == "PROFIT")
+                .count(),
+            10
         );
     }
 

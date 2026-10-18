@@ -3208,6 +3208,11 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   exitClass: {
     HUMAN: '수동 청산',
     UNKNOWN: '청산 사유 기록 없음',
+    // FLOW-1018 §1-7 '프로필'(T1) — 시스템 익절 갈래(성과 분류 kernel.rs).
+    BAND_REJECT_TAKE_PROFIT: '익절 — 강한 저항대 거부(로트 전부)',
+    BAND_UNCLEAR_HALF: '익절 — 강한 저항대 애매(절반)',
+    DAY_SURGE_PART: '익절 — 단타 급등(3분의 1)',
+    TP1_LINE_SELL: '익절 — TP1 선(단타, 로트 전부)',
   },
   exitFamily: {
     STOP: '손절류',
