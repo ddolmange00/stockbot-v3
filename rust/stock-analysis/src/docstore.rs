@@ -30,7 +30,7 @@ use crate::error::{AnalysisError, Result};
 pub const DOC_ROW_GROUP_ROWS: usize = 16;
 
 /// How long a quarantined writer's output (a refused commit) is kept as evidence.
-const QUARANTINE_GRACE_NS: i64 = 7 * 24 * 3_600 * 1_000_000_000;
+pub(crate) const QUARANTINE_GRACE_NS: i64 = 7 * 24 * 3_600 * 1_000_000_000;
 
 /// A row of a verbatim-document dataset.
 pub trait DocRow: Sized + Clone {

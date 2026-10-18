@@ -3224,18 +3224,34 @@ fn prune_news(args: &Args) -> Result<(), (u8, String)> {
     let report = stock_analysis::company_news::prune(&lake, now_ns(), write, floor_ns)
         .map_err(|e| (2, format!("prune-news: {e}")))?;
     let written = report.commits.iter().filter(|c| c.written).count();
+    let collected: usize = report.collected.iter().map(|(_, g)| g.len()).sum();
     log(&format!(
-        "prune-news KR: {} partitions, {} items past {} days, {} to rewrite ({written} written), {} would empty",
+        "prune-news KR: {} partitions, {} items past {} days, {} to rewrite ({written} written), \
+         {collected} old generations collected, {} kept for readers until the next commit, {} gc \
+         errors, {} would empty",
         report.partitions,
         report.expired,
         stock_analysis::company_news::KR_KEEP_DAYS,
         report.rewritten.len(),
+        report.kept_for_readers.len(),
+        report.gc_errors.len(),
         report.would_empty.len()
     ));
+    if !report.would_empty.is_empty() {
+        log(&format!(
+            "prune-news KR: {} partitions hold only items past {} days — their Naver items stay \
+             stored (the lake refuses an empty commit; a retirement names successors): {}",
+            report.would_empty.len(),
+            stock_analysis::company_news::KR_KEEP_DAYS,
+            report.would_empty.join(", ")
+        ));
+    }
     if let Some(path) = &args.json_out {
         let doc = serde_json::json!({
             "mode": args.mode, "partitions": report.partitions, "expired": report.expired,
             "rewritten": report.rewritten, "would_empty": report.would_empty, "written": written,
+            "collected": report.collected, "kept_for_readers": report.kept_for_readers,
+            "gc_errors": report.gc_errors,
         });
         let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| (2, e.to_string()))?;
         std::fs::write(path, bytes).map_err(|e| (2, format!("{}: {e}", path.display())))?;

@@ -38,8 +38,12 @@
 //! * **21 days** (Naver Search API terms K1 — no lasting storage; lead 2026-10-18): a KR item
 //!   published more than [`KR_KEEP_DAYS`] days before the pass is never stored ([`commit`] drops
 //!   it), and [`prune`] rewrites the KR partitions without the items published more than that
-//!   before its clock (a partition left with no row is reported, not emptied — the lake refuses an
-//!   empty commit). An item published within the window cannot have been stored longer than it.
+//!   before its clock and collects the generations they leave behind (the lake's gc at its grace,
+//!   the generation just superseded kept for a reader that holds it — it goes at the partition's
+//!   next commit); a partition left with no row is reported, not emptied — the lake refuses an
+//!   empty commit and a retirement names where rows moved, not that they were deleted (module
+//!   doc of [`prune`]). An item published within the window cannot have been stored longer than
+//!   it.
 //!   No document holds an item's text: the company analysis reads counts only (`scrin_news`), the
 //!   desk reads the titles from here at view time.
 //!
@@ -657,11 +661,20 @@ pub struct PruneReport {
     pub expired: usize,
     /// Partitions rewritten without them (`write`) or to rewrite (dry run).
     pub rewritten: Vec<String>,
-    /// Partitions whose every row is past the window: the lake refuses an empty commit, so they
-    /// are reported for the lead (retire or gc), not emptied.
+    /// Partitions whose every row is past the window — their Naver items stay stored past the
+    /// terms' 21 days until the lake can drop a partition (an empty commit is refused; a
+    /// retirement names where rows moved, these were deleted): reported, not emptied.
     pub would_empty: Vec<String>,
     /// The commits made.
     pub commits: Vec<CommitReport>,
+    /// Generations collected after the commits (partition, generations): the older ones that held
+    /// the expired items, past the lake's grace.
+    pub collected: Vec<(String, Vec<u64>)>,
+    /// The generations kept for a reader that may hold them (the one each commit superseded) —
+    /// they go at the partition's next commit.
+    pub kept_for_readers: Vec<(String, u64)>,
+    /// Partitions whose collection failed (files left, never rows: the next commit collects them).
+    pub gc_errors: Vec<(String, String)>,
 }
 
 /// The KR months the lake holds (`market=KR/month=<YYYY-MM>` directories).
@@ -685,6 +698,17 @@ fn kr_months(lake: &Path) -> Result<Vec<String>> {
 /// asked, no article text). `first_stored_after_ns` = the regime's floor (lead 2026-10-18): only an
 /// item first stored at or after it is pruned — the backlog stored before the 21-day rule's install
 /// waits for the owner's decision (⑤).
+///
+/// After each commit the partition's older generations — the files that still hold the expired
+/// items — are collected by the lake's gc at its grace ([`stock_lake::compaction::gc`]); the
+/// generation the commit superseded is kept for a reader that resolved it a moment before (the
+/// crate's append rule, [`crate::docstore`]) and goes at the partition's next commit.
+///
+/// A partition left with no row is reported (`would_empty`), not emptied: the lake refuses an
+/// empty commit, and a retirement ([`stock_lake::retire`]) states that a partition's rows moved to
+/// successors — these were deleted. It arises only where a bucket's items of a month were listed
+/// by the next month's reads and no read of that bucket fell in the month itself (the collector's
+/// first month, a gap in its runs): the read rows otherwise keep each month's partition.
 ///
 /// # Errors
 ///
@@ -722,7 +746,7 @@ pub fn prune(
             }
             report.rewritten.push(name.clone());
             if write {
-                report.commits.push(commit_one(
+                let commit = commit_one(
                     lake,
                     COMPANY_NEWS_DATASET,
                     COMPANY_NEWS_V1,
@@ -733,11 +757,42 @@ pub fn prune(
                         format!("source:{NAVER_SOURCE_ID}:{NAVER_SOURCE_REVISION}"),
                         format!("prune:kr_keep_days={KR_KEEP_DAYS}"),
                     ],
-                )?);
+                )?;
+                collect(lake, &name, &commit, now_ns, &mut report);
+                report.commits.push(commit);
             }
         }
     }
     Ok(report)
+}
+
+/// The lake's gc of `name` after its prune commit (module doc of [`prune`]): every older
+/// generation past the grace, the one the commit superseded kept for a reader.
+fn collect(lake: &Path, name: &str, commit: &CommitReport, now_ns: i64, report: &mut PruneReport) {
+    use stock_lake::compaction::{DEFAULT_MIN_GRACE_NS, GcRequest, gc};
+    let superseded: Vec<u64> = (commit.written && commit.generation > 1)
+        .then_some(commit.generation - 1)
+        .into_iter()
+        .collect();
+    if let Some(held) = superseded.first() {
+        report.kept_for_readers.push((name.to_string(), *held));
+    }
+    match gc(&GcRequest {
+        root: lake,
+        dataset: COMPANY_NEWS_DATASET,
+        partition: name,
+        grace_ns: DEFAULT_MIN_GRACE_NS,
+        min_grace_ns: DEFAULT_MIN_GRACE_NS,
+        quarantine_grace_ns: crate::docstore::QUARANTINE_GRACE_NS,
+        now_ns,
+        pinned: &superseded,
+    }) {
+        Ok(done) if !done.collected.is_empty() => {
+            report.collected.push((name.to_string(), done.collected));
+        }
+        Ok(_) => {}
+        Err(e) => report.gc_errors.push((name.to_string(), e.to_string())),
+    }
 }
 
 /// Each `market` ticker's last read day among `months`' partitions (its read rows).
