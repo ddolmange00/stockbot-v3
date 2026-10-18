@@ -91,8 +91,10 @@
 //!                        [--allow-partial]
 //!                        (the KR company analysis document, company_analysis.v1, assembled from the
 //!                        lakes and <data>/state, <data>/observe as of the cutoff — the KR contract map
-//!                        2026-10-15; the same commit rule and --out as company-us; a class share
-//!                        without its issuer's filings is refused, as the Python producer refused it)
+//!                        2026-10-15; the same commit rule, --out and --json receipt as company-us —
+//!                        analysis_receipt, schema company_kr_receipt.v2, rows add the company name; a
+//!                        class share without its issuer's filings is a not_analyzed row, as the Python
+//!                        producer refused it)
 //!
 //! stock-analysis prune-news --market KR --data-root <data> [--mode dry-run|commit] [--json <file>]
 //!                        [--first-stored-after YYYY-MM-DD]
@@ -2880,7 +2882,7 @@ fn main() -> ExitCode {
 /// `company-us` (module doc): each ticker's document assembled from the lakes as of the cutoff,
 /// written to `--out` and, `--mode commit`, stored when complete.
 fn company_us(args: &Args) -> Result<(), (u8, String)> {
-    use stock_analysis::company_us::receipt::Receipt;
+    use stock_analysis::company_us::receipt::{Receipt, SCHEMA};
     use stock_analysis::company_us::{Lakes, Request, Written, assemble_with, daily_book, write};
     if args.market != "US" {
         return Err((1, format!("company-us --market {}: US", args.market)));
@@ -2931,7 +2933,9 @@ fn company_us(args: &Args) -> Result<(), (u8, String)> {
         (2_u8, format!("{path}: {e}"))
     };
     let mut receipt = match &args.json_out {
-        Some(path) => Some(Receipt::create(path, cutoff, &args.mode).map_err(receipt_error)?),
+        Some(path) => {
+            Some(Receipt::create(path, SCHEMA, cutoff, &args.mode).map_err(receipt_error)?)
+        }
         None => None,
     };
     let mut failed = 0_usize;
@@ -3019,9 +3023,13 @@ fn company_us(args: &Args) -> Result<(), (u8, String)> {
 
 /// `company-kr` (module doc): each code's document assembled from the lakes and the state roots as
 /// of the cutoff, the batch's shared inputs read once, written to `--out` and, `--mode commit`,
-/// stored when complete.
+/// stored when complete; the `--json` receipt written as the batch goes (`analysis_receipt`, the
+/// US format under `company_kr_receipt.v2`).
 fn company_kr(args: &Args) -> Result<(), (u8, String)> {
-    use stock_analysis::company_kr::{Lakes, Request, Written, assemble_with, prepare, write};
+    use stock_analysis::analysis_receipt::Receipt;
+    use stock_analysis::company_kr::{
+        Lakes, RECEIPT_SCHEMA, Request, Written, assemble_with, prepare, write,
+    };
     if args.market != "KR" {
         return Err((1, format!("company-kr --market {}: KR", args.market)));
     }
@@ -3069,7 +3077,23 @@ fn company_kr(args: &Args) -> Result<(), (u8, String)> {
             "company-kr: investor_flows could not be read ({why})"
         ));
     }
-    let mut results = Vec::new();
+    // The receipt is written as the batch goes (`analysis_receipt`): created before the first
+    // document, one row a code after its store answered, the `done` line once every code has its
+    // row — a batch cut off by its caller's time limit still names what it stored.
+    let receipt_error = |e: std::io::Error| {
+        let path = args
+            .json_out
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        (2_u8, format!("{path}: {e}"))
+    };
+    let mut receipt = match &args.json_out {
+        Some(path) => {
+            Some(Receipt::create(path, RECEIPT_SCHEMA, cutoff, &args.mode).map_err(receipt_error)?)
+        }
+        None => None,
+    };
     let mut failed = 0_usize;
     let mut not_analyzed = 0_usize;
     for symbol in &symbols {
@@ -3082,7 +3106,11 @@ fn company_kr(args: &Args) -> Result<(), (u8, String)> {
                 "company-kr {}: not analyzed — {why}",
                 request.symbol
             ));
-            results.push(serde_json::json!({"symbol": request.symbol, "not_analyzed": why}));
+            if let Some(receipt) = receipt.as_mut() {
+                receipt
+                    .document(serde_json::json!({"symbol": request.symbol, "not_analyzed": why}))
+                    .map_err(receipt_error)?;
+            }
             continue;
         }
         let assembled = match assemble_with(lakes, &request, &batch) {
@@ -3090,7 +3118,13 @@ fn company_kr(args: &Args) -> Result<(), (u8, String)> {
             Err(e) => {
                 failed += 1;
                 log(&format!("company-kr {symbol}: {e}"));
-                results.push(serde_json::json!({"symbol": request.symbol, "error": e.to_string()}));
+                if let Some(receipt) = receipt.as_mut() {
+                    receipt
+                        .document(
+                            serde_json::json!({"symbol": request.symbol, "error": e.to_string()}),
+                        )
+                        .map_err(receipt_error)?;
+                }
                 continue;
             }
         };
@@ -3127,19 +3161,27 @@ fn company_kr(args: &Args) -> Result<(), (u8, String)> {
             assembled.not_assembled.len(),
             assembled.missing_capabilities.len()
         ));
-        results.push(serde_json::json!({
-            "symbol": assembled.symbol, "analysis_id": assembled.analysis_id,
-            "written": written, "health": health, "not_assembled": assembled.not_assembled,
-            "missing_capabilities": assembled.missing_capabilities, "bytes": assembled.text.len(),
-        }));
+        // The row the analysis job closes with (`AnalyzeSymbolJobStore.succeed`): the document's
+        // `revision` and `evidence.evidence_set_id`, read back from its text, and its name (the
+        // job's broker-report discovery asks with it).
+        if let Some(receipt) = receipt.as_mut() {
+            let stored: serde_json::Value =
+                serde_json::from_str(&assembled.text).unwrap_or_default();
+            receipt
+                .document(serde_json::json!({
+                    "symbol": assembled.symbol, "analysis_id": assembled.analysis_id,
+                    "analysis_revision": stored["revision"],
+                    "evidence_set_id": stored["evidence"]["evidence_set_id"],
+                    "pit_cutoff": stored["pit_cutoff"], "name": stored["identity"]["name"],
+                    "written": written, "health": health, "not_assembled": assembled.not_assembled,
+                    "missing_capabilities": assembled.missing_capabilities,
+                    "bytes": assembled.text.len(),
+                }))
+                .map_err(receipt_error)?;
+        }
     }
-    if let Some(path) = &args.json_out {
-        let doc = serde_json::json!({
-            "cutoff_ns": cutoff, "mode": args.mode, "documents": results, "failed": failed,
-            "not_analyzed": not_analyzed,
-        });
-        let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| (2, e.to_string()))?;
-        std::fs::write(path, bytes).map_err(|e| (2, format!("{}: {e}", path.display())))?;
+    if let Some(receipt) = receipt {
+        receipt.finish(failed).map_err(receipt_error)?;
     }
     log(&format!(
         "company-kr {} documents, {failed} failed, {not_analyzed} not analyzed ({:.2}s)",
@@ -3182,18 +3224,34 @@ fn prune_news(args: &Args) -> Result<(), (u8, String)> {
     let report = stock_analysis::company_news::prune(&lake, now_ns(), write, floor_ns)
         .map_err(|e| (2, format!("prune-news: {e}")))?;
     let written = report.commits.iter().filter(|c| c.written).count();
+    let collected: usize = report.collected.iter().map(|(_, g)| g.len()).sum();
     log(&format!(
-        "prune-news KR: {} partitions, {} items past {} days, {} to rewrite ({written} written), {} would empty",
+        "prune-news KR: {} partitions, {} items past {} days, {} to rewrite ({written} written), \
+         {collected} old generations collected, {} kept for readers until the next commit, {} gc \
+         errors, {} would empty",
         report.partitions,
         report.expired,
         stock_analysis::company_news::KR_KEEP_DAYS,
         report.rewritten.len(),
+        report.kept_for_readers.len(),
+        report.gc_errors.len(),
         report.would_empty.len()
     ));
+    if !report.would_empty.is_empty() {
+        log(&format!(
+            "prune-news KR: {} partitions hold only items past {} days — their Naver items stay \
+             stored (the lake refuses an empty commit; a retirement names successors): {}",
+            report.would_empty.len(),
+            stock_analysis::company_news::KR_KEEP_DAYS,
+            report.would_empty.join(", ")
+        ));
+    }
     if let Some(path) = &args.json_out {
         let doc = serde_json::json!({
             "mode": args.mode, "partitions": report.partitions, "expired": report.expired,
             "rewritten": report.rewritten, "would_empty": report.would_empty, "written": written,
+            "collected": report.collected, "kept_for_readers": report.kept_for_readers,
+            "gc_errors": report.gc_errors,
         });
         let bytes = serde_json::to_vec_pretty(&doc).map_err(|e| (2, e.to_string()))?;
         std::fs::write(path, bytes).map_err(|e| (2, format!("{}: {e}", path.display())))?;

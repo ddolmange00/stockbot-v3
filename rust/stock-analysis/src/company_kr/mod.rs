@@ -2,7 +2,8 @@
 //! assembled from the lakes (lead 6e 2026-10-15, KR contract map
 //! `docs/research/2026-10-15-company-analysis-v1-contract-map-kr.md`; lead decisions 2026-10-18)
 //! instead of the Python producer (`stockbot/markets/kr/analysis/produce_kr_company_analysis.py`
-//! and `dart_analysis_loaders.py`), which called DART, KIS and Naver on every analysis.
+//! and most of `dart_analysis_loaders.py`, deleted with the switch), which called DART, KIS and
+//! Naver on every analysis.
 //!
 //! * One document = the Python contract (`stockbot/shared/contracts/company_analysis.py`), the
 //!   same shapes as [`crate::company_us`] (whose [`Evidence`], [`Draft`], [`Request`] and price
@@ -14,24 +15,31 @@
 //!   is Seoul's ([`kst_day`]).
 //! * A batch reads its shared inputs once ([`prepare`]: the D1 view of every ticker, its class
 //!   shares and the KOSPI lane, the reference rows, the period rows, the listing history, the
-//!   KR calendar, the KOSDAQ closes).
+//!   KR calendar, the KOSDAQ closes, the investor flows, the DS005 decisions, the stored news days,
+//!   the DART filings lists).
+//! * Every one of the fourteen sections is assembled (T4.1-KR, 2026-10-18): `disclosures`
+//!   ([`disclosures`]: the DART list, the kept originals, the structured risk) and `news`
+//!   ([`news`]: the headline tone counts, no article text) last.
 //! * A class share (우선주) reads its issuer's filings and statements ([`issuer`]); without a
 //!   link or a corp code the document is not assembled (the Python's
 //!   `PreferredShareNotAnalyzed`).
-//! * A section not filled yet is UNSUPPORTED with [`NOT_ASSEMBLED`]; [`write`] refuses such a
-//!   document unless asked for a partial one (the Python producer keeps writing until every
-//!   section is filled).
+//! * A section a later assembler change leaves unfilled is UNSUPPORTED with [`NOT_ASSEMBLED`];
+//!   [`write`] refuses such a document unless asked for a partial one (no half-empty document
+//!   replaces a stored one — the analysis job fails with the names instead).
 
 pub mod business;
 pub mod calendar;
 pub mod consensus;
 pub mod credit;
+pub mod dart_metrics;
+pub mod disclosures;
 pub mod flow;
 pub mod fundamentals;
 pub mod governance;
 pub mod identity;
 pub mod issuer;
 pub mod lake;
+pub mod news;
 pub mod price;
 pub mod short;
 
@@ -56,6 +64,8 @@ pub const GENERATOR_REVISION: &str = "stock_analysis.company_kr.v1";
 pub const WRITER: &str = "stock_analysis_company_kr";
 /// The market.
 pub const MARKET: &str = "KR";
+/// The `company-kr --json` receipt's schema ([`crate::analysis_receipt`]).
+pub const RECEIPT_SCHEMA: &str = "company_kr_receipt.v2";
 
 /// The KR evidence sections, in the document's order (GEN:549-567 without the three US loaders).
 pub const SECTIONS: [&str; 14] = [
@@ -135,6 +145,11 @@ pub struct Batch {
     /// The tickers' kept KIS opinions ([`consensus::read_batch`]), or why the cache could not be
     /// read.
     pub opinions: std::result::Result<HashMap<String, consensus::Kept>, String>,
+    /// The filers' stored `scrin_news` days by master id ([`news`]), or why they could not be read.
+    pub news_counts: std::result::Result<crate::screen_sources::NewsCounts, String>,
+    /// The filers' `dart_filings.v1` lists of the history window ([`disclosures::read_lists`]),
+    /// or why they could not be read.
+    pub dart: std::result::Result<disclosures::Lists, String>,
 }
 
 impl Batch {
@@ -205,6 +220,16 @@ pub fn prepare(lakes: Lakes<'_>, symbols: &[String], cutoff_ns: i64) -> Batch {
         histories: HashMap::new(),
         opinions: consensus::read_batch(lakes.analysis, &symbols)
             .map_err(|_| "provider_cache kis opinions 읽기 실패(LakeReadError)".to_string()),
+        news_counts: crate::screen_sources::read_news_counts(
+            lakes.features,
+            crate::screen_inputs::Clock {
+                as_of: day,
+                cutoff_ns,
+                now_ns: cutoff_ns,
+            },
+        )
+        .map_err(|_| "features scrin_news 읽기 실패(LakeReadError)".to_string()),
+        dart: Ok(disclosures::Lists::default()),
         references,
         periods: Ok(HashMap::new()),
         kosdaq: crate::compute::index_cache_closes(&lakes.state.join("kosdaq_index_history.json"))
@@ -237,6 +262,10 @@ pub fn prepare(lakes: Lakes<'_>, symbols: &[String], cutoff_ns: i64) -> Batch {
     // The governance reads of the filers: their insider and 5 % answers (parsed at once, the
     // newest rows kept) and their DS005 decisions of the window, each source read once.
     batch.histories = governance::read_histories(lakes.analysis, &corps, cutoff_ns);
+    // The filers' DART lists of the disclosures' history window, the months read once.
+    let corp_set: std::collections::BTreeSet<String> = corps.iter().cloned().collect();
+    batch.dart = disclosures::read_lists(lakes.analysis, &corp_set, day, cutoff_ns)
+        .map_err(|e| format!("dart_filings.v1 읽기 실패(LakeReadError: {e})"));
     let mut master_failed = false;
     for code in &filers {
         match lake::instrument_id(lakes.canonical, code, cutoff_ns) {
@@ -389,6 +418,9 @@ pub fn finish(request: &Request, draft: Draft) -> Result<Assembled> {
     content.set("supply_snapshot", opt(draft.supply_snapshot.clone()));
     content.set("short_interest", opt(draft.short_interest.clone()));
     content.set("news", list(&draft.news));
+    if let Some(activity) = &draft.news_activity {
+        content.set("news_activity", activity.clone());
+    }
     content.set("valuation", PyValue::Null);
     content.set("technicals", opt(draft.technicals.clone()));
     content.set("consensus", opt(draft.consensus.clone()));
@@ -450,6 +482,7 @@ pub fn empty_draft(request: &Request) -> Draft {
         supply_snapshot: None,
         short_interest: None,
         news: Vec::new(),
+        news_activity: None,
         technicals: None,
         consensus: None,
         investor_flow: None,
@@ -515,15 +548,31 @@ pub fn assemble_with(lakes: Lakes<'_>, request: &Request, batch: &Batch) -> Resu
         "business",
         business::SOURCE,
     );
-    let pending = |section: &'static str| Evidence::unsupported(section, NOT_ASSEMBLED);
+    let (news_evidence, news_activity) = settle(
+        news::load(lakes, request, batch, &filer),
+        "news",
+        news::SOURCE,
+    );
+    // The disclosures read with the KIS sector of the identity (the Python's sector focus).
+    let sector = id
+        .payload
+        .as_dict()
+        .and_then(|d| d.get("sector"))
+        .and_then(PyValue::as_str)
+        .map(str::to_string);
+    let (disclosures_evidence, disclosures_payload) = settle(
+        disclosures::load(lakes, request, batch, &filer, sector.as_deref()),
+        "disclosures",
+        disclosures::SOURCE,
+    );
     let draft = Draft {
         sections: vec![
             id.evidence,
             business_evidence,
             funds.evidence,
-            pending("disclosures"),
+            disclosures_evidence,
             prices.price_evidence,
-            pending("news"),
+            news_evidence,
             flows.supply_evidence,
             short_evidence,
             consensus_evidence,
@@ -540,11 +589,16 @@ pub fn assemble_with(lakes: Lakes<'_>, request: &Request, batch: &Batch) -> Resu
             .map(<[PyValue]>::to_vec)
             .unwrap_or_default(),
         financial_periods: funds.periods,
-        disclosures: Vec::new(),
+        disclosures: disclosures_payload
+            .as_ref()
+            .and_then(PyValue::as_list)
+            .map(<[PyValue]>::to_vec)
+            .unwrap_or_default(),
         market_snapshot: prices.market_snapshot,
         supply_snapshot: flows.supply_payload,
         short_interest: short_payload,
         news: Vec::new(),
+        news_activity,
         technicals: prices.technicals,
         consensus: consensus_payload,
         investor_flow: flows.flow_payload,

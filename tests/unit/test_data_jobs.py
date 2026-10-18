@@ -74,12 +74,11 @@ _JOB_IMPORTS = {
         "stockbot.markets.kr.sources.investor_flows_dataset",
     ),
 }
-#: job -> a loader it runs at call time (analyze_stock / the worker / run_data_completeness)
+#: job -> a loader it runs at call time (the worker / run_data_completeness)
 _JOB_LOADERS = {
-    "company_analysis": "module.load_analyze_stock()",
     "owner_requests": "_common.load_worker_slots()",
-    # the batch job's producer wiring (the scorer is the Rust stock-analysis, its own process)
-    "analysis_requests": "import company_analysis; company_analysis.load_analyze_stock()",
+    # the batch job's step helpers (the assemblers and the scorer are their own processes)
+    "analysis_requests": "import company_analysis",
     "data_completeness": (
         "s = importlib.util.spec_from_file_location('rdc', _common.REPO / 'scripts' / "
         "'run_data_completeness.py'); m = importlib.util.module_from_spec(s); "
@@ -127,7 +126,7 @@ def _env_file(path: Path, values: dict[str, str]) -> Path:
 @pytest.mark.parametrize("job", sorted(_JOB_IMPORTS))
 def test_every_job_loads_under_rust_authority_without_a_retired_module(job, tmp_path):
     """Before this campaign ``surface_export`` imported the retired control-request module at
-    module level, so the surface export, ``analyze_stock`` and the Toss consumer could not even be
+    module level, so the surface export, the analysis script and the Toss consumer could not even be
     imported once the Rust marker existed. Every job and everything it loads must survive it."""
     code = "\n".join([
         "import importlib, importlib.util, sys",
@@ -1110,6 +1109,31 @@ def _analysis(observe: Path, market: str, symbol: str, cutoff: datetime) -> None
     store_raw_analysis(observe, market, symbol, pit_cutoff=cutoff.isoformat())
 
 
+def _kr_steps(batches: list[list[str]], rows_of=None, fetched: list[tuple[list[str], int]] | None = None):
+    """Stand-ins for the KR batch's two steps (``dart-documents`` · ``company-kr --json``): the
+    pre-fetch records its names, the assembler its names and writes a receipt whose row of each
+    name is ``rows_of(symbol)`` (default: stored)."""
+
+    def stored(symbol: str) -> dict:
+        return {"symbol": symbol, "analysis_id": f"analysis_{symbol}", "evidence_set_id": f"evidence_{symbol}",
+                "analysis_revision": "company_analysis:stock_analysis.company_kr.v1",
+                "pit_cutoff": "2026-09-28T00:30:01+00:00", "written": "added", "name": f"회사{symbol}"}  # fmt: skip
+
+    def prefetch(symbols_file: Path, names: int) -> int:
+        if fetched is not None:
+            fetched.append((symbols_file.read_text(encoding="utf-8").split(), names))
+        return 0
+
+    def assemble(symbols_file: Path, receipt: Path) -> int:
+        symbols = symbols_file.read_text(encoding="utf-8").split()
+        batches.append(symbols)
+        rows = [(rows_of or stored)(s) for s in symbols]
+        receipt.write_text(_receipt(rows, schema="company_kr_receipt.v2"), encoding="utf-8")
+        return 0
+
+    return prefetch, assemble
+
+
 def test_company_analysis_refreshes_only_stale_names_once_per_day(in_process):
     from stockbot.analysis.analyze_symbol_jobs import AnalyzeSymbolJobStore
     from stockbot.shared.paths import watchlist_path
@@ -1127,33 +1151,29 @@ def test_company_analysis_refreshes_only_stale_names_once_per_day(in_process):
     #                        035420 has none
     env = _env_file(in_process / "trade.env", {
         "DATA_STATE_DIR": str(state), "DATA_OBSERVE_DIR": str(observe),
-        "DASHBOARD_STATE_DIR": str(state), "KIS_APP_KEY": "main",
+        "DASHBOARD_STATE_DIR": str(state), "DART_API_KEY": "dart",
     })
     store = AnalyzeSymbolJobStore(state)
-    ran: list[str] = []
-
-    def fail(request_id: str) -> None:        # the producer's own failure path: FAILED + reason
-        ran.append(request_id)
-        store.start(request_id, started_at=now.isoformat())
-        store.fail(request_id, completed_at=now.isoformat(), detail="ANALYSIS_FAILED: test")
-        raise RuntimeError("provider down")
+    batches: list[list[str]] = []
+    # The assembler's own failure path: an error row, the job FAILED with it.
+    prefetch, assemble = _kr_steps(batches, lambda s: {"symbol": s, "error": "invalid lake data"})
 
     argv = ["--market", "KR", "--cwd", str(in_process), "--env-file", str(env), "--limit", "5"]
-    assert module.main(argv, now=now, runner=fail) == _common.EXIT_PROVIDER
-    assert ran == ["data-analyze-kr-000660-20260928", "data-analyze-kr-035420-20260928"]
+    assert module.main(argv, now=now, prefetch=prefetch, assemble=assemble) == _common.EXIT_PROVIDER
+    assert batches == [["000660", "035420"]]
     job = store.load("data-analyze-kr-035420-20260928")
     assert job is not None and job.actor == "data_jobs" and job.market == "KR"
+    assert job.detail == "ANALYSIS_FAILED: company-kr invalid lake data"
     # Same trading day again: today's failed requests are terminal — no retry storm, no id clash.
-    ran.clear()
-    assert module.main(argv, now=now + timedelta(minutes=30), runner=fail) == _common.EXIT_OK
-    assert ran == []
+    assert module.main(argv, now=now + timedelta(minutes=30), prefetch=prefetch, assemble=assemble) == _common.EXIT_OK
+    assert batches == [["000660", "035420"]]
 
 
 def test_company_analysis_preferred_share_is_not_a_provider_failure(in_process):
-    """A preferred share (OpenDART maps its issuer's common code only) closes FAILED with its reason
-    and does not turn the batch exit into EXIT_PROVIDER; a real provider failure still does."""
-    from stockbot.analysis.analyze_symbol_jobs import AnalyzeSymbolJobStore
-    from stockbot.markets.kr.analysis.produce_kr_company_analysis import PreferredShareNotAnalyzed
+    """A class share without its issuer's filings (company-kr's not_analyzed row) closes FAILED with
+    its reason and does not turn the batch exit into EXIT_PROVIDER; a real failure still does; a
+    stored name whose consensus is empty is asked for broker reports (advisory)."""
+    from stockbot.analysis.analyze_symbol_jobs import AnalyzeSymbolJobStatus, AnalyzeSymbolJobStore
     from stockbot.shared.paths import watchlist_path
     from stockbot.shared.watchlist import WatchlistCurationStore, add_registration
 
@@ -1166,32 +1186,36 @@ def test_company_analysis_preferred_share_is_not_a_provider_failure(in_process):
     now = datetime(2026, 9, 28, 0, 30, tzinfo=UTC)
     env = _env_file(in_process / "trade.env", {
         "DATA_STATE_DIR": str(state), "DATA_OBSERVE_DIR": str(observe),
-        "DASHBOARD_STATE_DIR": str(state), "KIS_APP_KEY": "main",
+        "DASHBOARD_STATE_DIR": str(state), "DART_API_KEY": "dart",
     })
     store = AnalyzeSymbolJobStore(state)
     broken: set[str] = set()
+    asked: list[tuple[str, str]] = []
 
-    def run(request_id: str) -> None:
-        store.start(request_id, started_at=now.isoformat())
-        if "005935" in request_id:
-            exc: Exception = PreferredShareNotAnalyzed("005935", "005930")
-        elif request_id in broken:
-            exc = RuntimeError("provider down")
-        else:
-            store.succeed(request_id, completed_at=now.isoformat(), analysis_id="a",
-                          analysis_revision="r", evidence_set_id="e", surface_snapshot="s")
-            return
-        store.fail(request_id, completed_at=now.isoformat(), detail=f"ANALYSIS_FAILED: {exc}")
-        raise exc
+    def row(symbol: str) -> dict:
+        if symbol == "005935":
+            return {"symbol": symbol, "not_analyzed": "005935: 발행사 보통주 005930 의 공시 연결 없음"}
+        if symbol in broken:
+            return {"symbol": symbol, "error": "invalid lake data"}
+        return {"symbol": symbol, "analysis_id": "a", "analysis_revision": "r", "evidence_set_id": "e",
+                "written": "added", "name": "삼성전자", "health": [["consensus", "EMPTY"]]}  # fmt: skip
 
+    def discover(symbol: str, name: str) -> list:
+        asked.append((symbol, name))
+        return []
+
+    prefetch, assemble = _kr_steps([], row)
     argv = ["--market", "KR", "--cwd", str(in_process), "--env-file", str(env), "--limit", "5"]
-    assert module.main(argv, now=now, runner=run) == _common.EXIT_OK
+    assert module.main(argv, now=now, prefetch=prefetch, assemble=assemble, discover=discover) == _common.EXIT_OK
     preferred = store.load("data-analyze-kr-005935-20260928")
-    assert preferred is not None and "005930" in (preferred.detail or "")
-    # The next trading day, a provider failure beside the preferred share is still EXIT_PROVIDER.
-    broken.add("data-analyze-kr-005930-20260929")
+    assert preferred is not None and preferred.status is AnalyzeSymbolJobStatus.FAILED
+    assert (preferred.detail or "").startswith("ANALYSIS_FAILED: PreferredShareNotAnalyzed; ")
+    assert "005930" in (preferred.detail or "")
+    assert asked == [("005930", "삼성전자")]
+    # The next trading day, a failure beside the class share is still EXIT_PROVIDER.
+    broken.add("005930")
     later = now + timedelta(days=1)
-    assert module.main(argv, now=later, runner=run) == _common.EXIT_PROVIDER
+    assert module.main(argv, now=later, prefetch=prefetch, assemble=assemble, discover=discover) == _common.EXIT_PROVIDER
 
 
 def test_company_analysis_refreshes_the_current_population_within_the_daily_budget(in_process):
@@ -1201,7 +1225,6 @@ def test_company_analysis_refreshes_the_current_population_within_the_daily_budg
     the log says how many due names are left."""
     import sqlite3
 
-    from stockbot.analysis.analyze_symbol_jobs import AnalyzeSymbolJobStore
     from stockbot.shared.paths import watchlist_path
     from stockbot.shared.watchlist import WatchlistCurationStore, add_registration
     from tests.unit._analysis_lake import store_raw_analysis
@@ -1249,25 +1272,20 @@ def test_company_analysis_refreshes_the_current_population_within_the_daily_budg
     env = _env_file(in_process / "trade.env", {
         "DATA_STATE_DIR": str(state), "DATA_OBSERVE_DIR": str(observe), "DASHBOARD_STATE_DIR": str(state),
     })
-    store = AnalyzeSymbolJobStore(state)
-    ran: list[str] = []
-
-    def run(request_id: str) -> None:
-        ran.append(request_id.split("-")[3])
-        store.start(request_id, started_at=now.isoformat())
-        store.fail(request_id, completed_at=now.isoformat(), detail="ANALYSIS_FAILED: test")
+    batches: list[list[str]] = []
+    prefetch, assemble = _kr_steps(batches)
 
     argv = ["--market", "KR", "--cwd", str(in_process), "--env-file", str(env), "--limit", "4",
             "--daily-budget", "6", "--runtime-state", str(runner), "--shadow-config", str(config)]
-    assert module.main(argv, now=now, runner=run) == _common.EXIT_OK
-    assert ran == ["000100", "000200", "000300", "000500"]   # holding → ready → observing → desk demand
+    assert module.main(argv, now=now, prefetch=prefetch, assemble=assemble) == _common.EXIT_OK
+    assert batches == [["000100", "000200", "000300", "000500"]]   # holding → ready → observing → desk demand
     # (000400's lot holds nothing: not a holding)
-    ran.clear()
-    assert module.main(argv, now=now + timedelta(minutes=5), runner=run) == _common.EXIT_OK
-    assert ran == ["000660", "000700"]                        # watchlist stale → retired path; budget 6 spent
-    ran.clear()
-    assert module.main(argv, now=now + timedelta(minutes=10), runner=run) == _common.EXIT_OK
-    assert ran == []
+    batches.clear()
+    assert module.main(argv, now=now + timedelta(minutes=5), prefetch=prefetch, assemble=assemble) == _common.EXIT_OK
+    assert batches == [["000660", "000700"]]                        # watchlist stale → retired path; budget 6 spent
+    batches.clear()
+    assert module.main(argv, now=now + timedelta(minutes=10), prefetch=prefetch, assemble=assemble) == _common.EXIT_OK
+    assert batches == []
     [log] = (state / "logs" / "company_analysis").glob("*.log")
     text = log.read_text(encoding="utf-8")
     lefts = [line.rsplit("left=", 1)[1] for line in text.splitlines() if " left=" in line]
@@ -1280,10 +1298,10 @@ def test_company_analysis_refreshes_the_current_population_within_the_daily_budg
     assert "candidates_file" not in text
 
 
-def _receipt(rows: list[dict], *, done: bool = True, failed: int = 0) -> str:
-    """A ``company-us --json`` receipt as ``company_us/receipt.rs`` writes it: JSON lines — a start
+def _receipt(rows: list[dict], *, done: bool = True, failed: int = 0, schema: str = "company_us_receipt.v2") -> str:
+    """A ``company-<m> --json`` receipt as ``analysis_receipt.rs`` writes it: JSON lines — a start
     line, one row a ticker, a ``done`` line only when the batch ran through."""
-    lines = [{"kind": "start", "schema": "company_us_receipt.v2", "cutoff_ns": 1, "mode": "commit"}]
+    lines = [{"kind": "start", "schema": schema, "cutoff_ns": 1, "mode": "commit"}]
     lines += [{**row, "kind": "document"} for row in rows]
     if done:
         lines.append({"kind": "done", "documents": len(rows), "failed": failed})
@@ -1439,11 +1457,11 @@ def test_company_analysis_us_batch_closes_each_job_from_the_assembler_receipt(tm
         return 3
 
     lines: list[str] = []
-    batch = module.run_us_batch(
-        [desk, *ids.values()], store=store, state_dir=state, observe_dir=observe, prefetch=prefetch,
+    batch = module.run_batch(
+        "US", [desk, *ids.values()], store=store, state_dir=state, observe_dir=observe, prefetch=prefetch,
         assemble=assemble, log=lines.append, clock=lambda: now,
     )
-    assert batch == module.UsBatch(succeeded=3, failed=3, prefetch_exit=3, assemble_exit=3)
+    assert batch == module.Batch(succeeded=3, failed=3, prefetch_exit=3, assemble_exit=3)
     assert not batch.prefetch_failed
     assert seen["fetch"] == ("AAPL\nMSFT\nNVDA\nTSLA\nMETA\n", 5)
     assert seen["assemble"] == "AAPL\nMSFT\nNVDA\nTSLA\nMETA\n"
@@ -1460,6 +1478,109 @@ def test_company_analysis_us_batch_closes_each_job_from_the_assembler_receipt(tm
         "META": "ANALYSIS_FAILED: company-us no receipt row",
     }
     assert all(store.load(ids[s]).status is AnalyzeSymbolJobStatus.FAILED for s in details)
+
+
+def test_company_analysis_kr_batch_closes_each_job_from_the_company_kr_receipt(tmp_path):
+    """T4.1-KR: the KR batch is the US one with its own steps — one ``dart-documents`` pre-fetch and
+    one ``company-kr`` run; stored rows → SUCCEEDED, a class share's ``not_analyzed`` row → FAILED
+    ``PreferredShareNotAnalyzed`` without failing the run, an error → FAILED; a stored name whose
+    consensus is EMPTY is asked for broker reports with its name (a discovery failure is logged,
+    the job stays SUCCEEDED); a receipt cut off → interrupted under ``company-kr``."""
+    from stockbot.analysis.analyze_symbol_jobs import (
+        AnalyzeSymbolJobStatus,
+        AnalyzeSymbolJobStore,
+        submit_analyze_symbol,
+    )
+
+    module = _load("company_analysis")
+    state, observe = tmp_path / "state", tmp_path / "observe"
+    now = datetime(2026, 10, 19, 0, 30, tzinfo=UTC)
+    day = "2026-10-19"
+    ids = {
+        symbol: submit_analyze_symbol(
+            state, symbol=symbol, fallback_name=symbol, actor="data_jobs", market="KR",
+            request_id=module.request_id_for("KR", symbol, day), requested_at=now.isoformat(),
+        ).request_id
+        for symbol in ("005930", "000660", "005935", "035420", "068270")
+    }
+    store = AnalyzeSymbolJobStore(state)
+    asked: list[tuple[str, str]] = []
+
+    def discover(symbol: str, name: str) -> list:
+        asked.append((symbol, name))
+        if symbol == "000660":
+            raise RuntimeError("naver down")
+        return ["report"]
+
+    def assemble(symbols_file: Path, receipt: Path) -> int:
+        assert symbols_file.name == "kr_batch.txt"
+        assert receipt.name == "kr_batch.receipt.json"
+        ident = {"analysis_revision": "company_analysis:stock_analysis.company_kr.v1",
+                 "pit_cutoff": "2026-10-19T00:30:05+00:00"}  # fmt: skip
+        rows = [
+            {"symbol": "005930", "analysis_id": "analysis_s", "evidence_set_id": "evidence_s", **ident,
+             "written": "added", "name": "삼성전자", "health": [["consensus", "LIVE"]]},
+            {"symbol": "000660", "analysis_id": "analysis_h", "evidence_set_id": "evidence_h", **ident,
+             "written": "unchanged", "name": "SK하이닉스", "health": [["consensus", "EMPTY"]]},
+            {"symbol": "005935", "not_analyzed": "005935: 발행사 보통주의 DART 고유번호 없음"},
+            {"symbol": "035420", "error": "invalid lake data: dart_filings"},
+        ]  # 068270: no row, the receipt cut off  # fmt: skip
+        receipt.write_text(_receipt(rows, done=False, schema="company_kr_receipt.v2"), encoding="utf-8")
+        return -1
+
+    lines: list[str] = []
+    batch = module.run_batch(
+        "KR", list(ids.values()), store=store, state_dir=state, observe_dir=observe,
+        prefetch=lambda _f, _n: 2, assemble=assemble, log=lines.append, discover=discover,
+        clock=lambda: now,
+    )
+    assert batch == module.Batch(succeeded=2, failed=2, prefetch_exit=2, assemble_exit=-1,
+                                 interrupted=1, not_analyzed=1, market="KR")  # fmt: skip
+    assert not batch.prefetch_failed  # dart-documents 2 = partial: what was fetched stays
+    assert store.load(ids["005930"]).status is AnalyzeSymbolJobStatus.SUCCEEDED
+    assert store.load(ids["000660"]).analysis_id == "analysis_h"
+    assert asked == [("000660", "SK하이닉스")]
+    assert any("broker-report discovery failed — RuntimeError" in line for line in lines)
+    preferred = store.load(ids["005935"])
+    assert preferred.status is AnalyzeSymbolJobStatus.FAILED
+    assert preferred.detail == "ANALYSIS_FAILED: PreferredShareNotAnalyzed; 005935: 발행사 보통주의 DART 고유번호 없음"
+    assert store.load(ids["035420"]).detail == "ANALYSIS_FAILED: company-kr invalid lake data: dart_filings"
+    cut = store.load(ids["068270"])
+    assert cut.detail == "ANALYSIS_FAILED: company-kr 시간 초과/중단(-1)" and module.is_interrupted(cut)
+    # The interrupted KR name is asked for again the same day, under the next attempt id.
+    assert module.interrupted_today(store.load_all().jobs, "KR", day) == ["068270"]
+    assert module.todays_request(store, "KR", "068270", day)[0] == module.request_id_for("KR", "068270", day, 2)
+
+
+def test_company_analysis_kr_steps_run_dart_documents_then_company_kr(tmp_path, monkeypatch):
+    """The KR steps as subprocesses: ``stock-filings dart-documents`` over the batch's symbols file
+    within 14 requests a name, then ``stock-analysis company-kr`` committing with its receipt."""
+    module = _load("company_analysis")
+    calls: list[list[str]] = []
+
+    def fake_run(command, **kwargs):
+        calls.append(list(command))
+        assert kwargs["timeout"] in (module.PREFETCH_TIMEOUT_SECONDS["KR"], module.ASSEMBLE_TIMEOUT_SECONDS["KR"])
+        return subprocess.CompletedProcess(command, 0, stdout='{"producer": "dart-documents"}\n', stderr="")
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    args = module.build_parser().parse_args([
+        "--market", "KR", "--env-file", "env/x.env", "--compute-bin", "bin/stock-analysis.exe",
+        "--filings-bin", "bin/stock-filings.exe",
+    ])
+    data_root, observe = tmp_path / "data", tmp_path / "data" / "observe"
+    lines: list[str] = []
+    prefetch, assemble = module.live_steps("KR", args, data_root=data_root, observe_dir=observe, log=lines.append)
+    symbols_file, receipt = tmp_path / "kr_batch.txt", tmp_path / "kr_batch.receipt.json"
+    assert prefetch(symbols_file, 3) == 0
+    assert calls[0] == ["bin/stock-filings.exe", "dart-documents", "--data-root", str(data_root),
+                        "--env-file", "env/x.env", "--symbols-file", str(symbols_file),
+                        "--max-calls", str(3 * module.PREFETCH_CALLS_PER_NAME["KR"])]  # fmt: skip
+    assert any("dart-documents" in line and "producer" in line for line in lines)  # its line is logged
+    assert assemble(symbols_file, receipt) == 0
+    assert calls[1][:6] == ["bin/stock-analysis.exe", "company-kr", "--market", "KR", "--symbols-file",
+                            str(symbols_file)]  # fmt: skip
+    assert calls[1][-4:] == ["--mode", "commit", "--json", str(receipt)]
 
 
 def test_company_analysis_us_batch_cut_off_keeps_the_rows_written_and_fails_the_rest_as_interrupted(tmp_path):
@@ -1484,11 +1605,11 @@ def test_company_analysis_us_batch_cut_off_keeps_the_rows_written_and_fails_the_
         return -1  # run_step's time-out
 
     lines: list[str] = []
-    batch = module.run_us_batch(
-        list(ids.values()), store=store, state_dir=state, observe_dir=tmp_path / "observe",
+    batch = module.run_batch(
+        "US", list(ids.values()), store=store, state_dir=state, observe_dir=tmp_path / "observe",
         prefetch=lambda _f, _n: 0, assemble=assemble, log=lines.append, clock=lambda: now,
     )
-    assert batch == module.UsBatch(succeeded=1, failed=3, prefetch_exit=0, assemble_exit=-1, interrupted=2)
+    assert batch == module.Batch(succeeded=1, failed=3, prefetch_exit=0, assemble_exit=-1, interrupted=2)
     assert store.load(ids["AAPL"]).status is AnalyzeSymbolJobStatus.SUCCEEDED
     assert store.load(ids["TSLA"]).detail == "ANALYSIS_FAILED: company-us invalid lake data: sec_facts"
     for symbol in ("MSFT", "NVDA"):
@@ -1510,11 +1631,11 @@ def test_company_analysis_us_batch_without_a_receipt_is_interrupted(tmp_path):
     ids = _us_jobs(module, state, now, ("AAPL", "MSFT"))
     store = AnalyzeSymbolJobStore(state)
     lines: list[str] = []
-    batch = module.run_us_batch(
-        list(ids.values()), store=store, state_dir=state, observe_dir=tmp_path / "observe",
+    batch = module.run_batch(
+        "US", list(ids.values()), store=store, state_dir=state, observe_dir=tmp_path / "observe",
         prefetch=lambda _f, _n: 2, assemble=lambda _f, _r: 1, log=lines.append, clock=lambda: now,
     )
-    assert batch == module.UsBatch(succeeded=0, failed=2, prefetch_exit=2, assemble_exit=1, interrupted=2)
+    assert batch == module.Batch(succeeded=0, failed=2, prefetch_exit=2, assemble_exit=1, interrupted=2)
     assert batch.prefetch_failed  # the pre-fetch did not run: said, and the job exit is 2
     assert any("pre-fetch did not run through (exit 2)" in line for line in lines)
     for request_id in ids.values():
@@ -1527,9 +1648,9 @@ def test_company_analysis_us_batch_without_a_receipt_is_interrupted(tmp_path):
     def never(*_args):
         raise AssertionError("a step ran for terminal jobs")
 
-    again = module.run_us_batch(list(ids.values()), store=store, state_dir=state, observe_dir=tmp_path / "observe",
+    again = module.run_batch("US", list(ids.values()), store=store, state_dir=state, observe_dir=tmp_path / "observe",
                                 prefetch=never, assemble=never, log=lines.append, clock=lambda: now)  # fmt: skip
-    assert again == module.UsBatch(succeeded=0, failed=2, prefetch_exit=None, assemble_exit=None)
+    assert again == module.Batch(succeeded=0, failed=2, prefetch_exit=None, assemble_exit=None)
 
 
 def test_company_analysis_us_interrupted_names_are_asked_for_again_the_same_day(tmp_path):
@@ -1638,7 +1759,7 @@ def test_company_analysis_us_steps_run_the_ownership_prefetch_then_the_assembler
 
     def fake_run(command, **kwargs):
         calls.append(list(command))
-        assert kwargs["timeout"] in (module.US_PREFETCH_TIMEOUT_SECONDS, module.US_ASSEMBLE_TIMEOUT_SECONDS)
+        assert kwargs["timeout"] in (module.PREFETCH_TIMEOUT_SECONDS["US"], module.ASSEMBLE_TIMEOUT_SECONDS["US"])
         return subprocess.CompletedProcess(command, 0, stdout="company-us 2 documents, 0 failed\n", stderr="")
 
     monkeypatch.setattr(module.subprocess, "run", fake_run)
@@ -1648,13 +1769,13 @@ def test_company_analysis_us_steps_run_the_ownership_prefetch_then_the_assembler
     ])
     data_root, observe = tmp_path / "data", tmp_path / "data" / "observe"
     lines: list[str] = []
-    prefetch, assemble = module.live_us_steps(args, data_root=data_root, observe_dir=observe, log=lines.append)
+    prefetch, assemble = module.live_steps("US", args, data_root=data_root, observe_dir=observe, log=lines.append)
     batch_file, receipt = tmp_path / "us_batch.txt", tmp_path / "us_batch.receipt.json"
     assert prefetch(batch_file, 2) == 0 and assemble(batch_file, receipt) == 0
     assert calls[0][1:] == [
         str(module.OWNERSHIP_JOB), "--market", "US", "--symbols-file", str(batch_file), "--fetch-only",
         "--env-file", "env/x.env", "--data-root", str(data_root), "--filings-bin", "bin/stock-filings.exe",
-        "--max-calls", str(2 * module.US_PREFETCH_CALLS_PER_NAME),
+        "--max-calls", str(2 * module.PREFETCH_CALLS_PER_NAME["US"]),
     ]
     assert calls[1] == [
         "bin/stock-analysis.exe", "company-us", "--market", "US", "--symbols-file", str(batch_file),
@@ -1670,7 +1791,7 @@ def test_company_analysis_technicals_refill_fills_stored_analyses_without_any_ru
     from stockbot.analysis.chart_series_store import ChartSeriesStore
     from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
     from stockbot.analysis.daily_analysis_basis import completed_daily_series
-    from tests.unit.test_analyze_stock_script import _long_series
+    from tests.unit._daily_bars import _long_series
     from tests.unit.test_refill_company_technicals import _produce
 
     module = _load("company_analysis")
@@ -1684,13 +1805,13 @@ def test_company_analysis_technicals_refill_fills_stored_analyses_without_any_ru
         "DATA_STATE_DIR": str(state), "DATA_OBSERVE_DIR": str(observe),
     })
 
-    def never(request_id: str) -> None:
-        raise AssertionError(f"refill mode ran an analysis: {request_id}")
+    def never(*args) -> int:
+        raise AssertionError(f"refill mode ran an analysis step: {args}")
 
     argv = ["--market", "KR", "--cwd", str(in_process), "--env-file", str(env), "--technicals-refill"]
-    assert module.main([*argv, "--dry-run"], runner=never) == 0
+    assert module.main([*argv, "--dry-run"], prefetch=never, assemble=never) == 0
     assert CompanyAnalysisStore(observe).load("KR", "005930").technicals is None
-    assert module.main(argv, runner=never) == 0
+    assert module.main(argv, prefetch=never, assemble=never) == 0
     refilled = CompanyAnalysisStore(observe).load("KR", "005930")
     assert refilled.technicals is not None and refilled.technicals.rsi14 is not None
     assert refilled.technicals.bar_revision == series.bar_set_id
@@ -1702,7 +1823,7 @@ def test_company_analysis_technicals_refill_fills_stored_analyses_without_any_ru
 def test_company_analysis_completed_daily_mode_appends_correction_without_running_producer(in_process):
     from stockbot.analysis.chart_series_store import ChartSeriesStore
     from stockbot.analysis.company_analysis_store import CompanyAnalysisStore
-    from tests.unit.test_analyze_stock_script import _long_series
+    from tests.unit._daily_bars import _long_series
     from tests.unit.test_refill_company_technicals import _produce
 
     module = _load("company_analysis")
@@ -1719,9 +1840,9 @@ def test_company_analysis_completed_daily_mode_appends_correction_without_runnin
         raise AssertionError("offline reprocessing ran a provider")
     argv = ["--market", "KR", "--cwd", str(in_process), "--env-file", str(env), "--completed-daily-reprocess"]
     now = datetime(2026, 10, 1, 2, tzinfo=UTC)
-    assert module.main([*argv, "--dry-run"], now=now, runner=never) == 0
+    assert module.main([*argv, "--dry-run"], now=now, prefetch=never, assemble=never) == 0
     assert store.load_text("KR", "005930") == original
-    assert module.main(argv, now=now, runner=never) == 0
+    assert module.main(argv, now=now, prefetch=never, assemble=never) == 0
     child = store.load("KR", "005930")
     assert child.reprocessing.parent_analysis_id == parent.analysis_id
     assert child.market_snapshot.daily_basis.completed_through == "2026-07-28"
@@ -1978,7 +2099,7 @@ def test_analysis_requests_us_runs_the_prefetch_then_the_assembler_for_one_name(
     monkeypatch.setattr(subprocess, "run", fake_run)
     lines: list[str] = []
     data = tmp_path / "data"
-    analyze = module.us_analyzer(compute_bin="bin/stock-analysis.exe", env_file="env/x.env", data_root=data,
+    analyze = module.assembler_analyzer("US", compute_bin="bin/stock-analysis.exe", env_file="env/x.env", data_root=data,
                                  observe_dir=data / "observe", state_dir=data / "state", log=lines.append)  # fmt: skip
     rows["NVDA"] = {"symbol": "NVDA", "analysis_id": "analysis_n", "analysis_revision": "r",
                     "evidence_set_id": "e", "written": "added"}  # fmt: skip

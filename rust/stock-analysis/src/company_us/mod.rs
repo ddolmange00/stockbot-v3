@@ -384,6 +384,8 @@ pub struct Draft {
     pub short_interest: Option<PyValue>,
     /// `news`.
     pub news: Vec<PyValue>,
+    /// `news_activity` (written right after `news` when present; [`crate::news_activity`]).
+    pub news_activity: Option<PyValue>,
     /// `technicals`.
     pub technicals: Option<PyValue>,
     /// `consensus`.
@@ -533,6 +535,9 @@ pub fn finish(request: &Request, draft: Draft) -> Result<Assembled> {
     content.set("supply_snapshot", opt(draft.supply_snapshot.clone()));
     content.set("short_interest", opt(draft.short_interest.clone()));
     content.set("news", list(draft.news.clone()));
+    if let Some(activity) = &draft.news_activity {
+        content.set("news_activity", activity.clone());
+    }
     content.set("valuation", PyValue::Null);
     content.set("technicals", opt(draft.technicals.clone()));
     content.set("consensus", opt(draft.consensus.clone()));
@@ -703,7 +708,7 @@ pub fn assemble_with(
         Some(fail) => Err(fail.clone()),
     };
     let (business_evidence, business_payload) = settle(business, "business", business::SOURCE);
-    let (news_evidence, news_items) = news::load(lakes, request);
+    let (news_evidence, news_items, news_activity) = news::load(lakes, request);
     let (consensus_evidence, consensus_payload) =
         settle(consensus::load(lakes, request), "consensus", consensus::SOURCE);
     // One calendar read: the upcoming event and the earnings history.
@@ -790,6 +795,7 @@ pub fn assemble_with(
         supply_snapshot: None,
         short_interest: short_payload,
         news: news_items,
+        news_activity,
         technicals: prices.technicals,
         consensus: consensus_payload,
         investor_flow: None,
@@ -920,6 +926,7 @@ mod tests {
             supply_snapshot: None,
             short_interest: None,
             news: Vec::new(),
+            news_activity: None,
             technicals: None,
             consensus: None,
             investor_flow: None,

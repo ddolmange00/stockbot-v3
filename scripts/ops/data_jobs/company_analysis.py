@@ -45,39 +45,40 @@ credentials; ``--limit`` does not apply and ``--dry-run`` previews without publi
 
 At most ``--limit`` analyses run per call.
 
-* KR: each one is ``scripts/analyze_stock.py``'s own ``run_job_once`` (DART + the account-less
-  ``KIS_QUOTE_*`` client) — the same producer, called without ``TraderEnvGuard`` (the S8-H fence
-  refuses it after the cutover) and with the producer view of the settings.
-* US (T4.1-B): the run's requests are one batch for the Rust assembler, ``stock-analysis company-us``
-  (``--compute-bin``; every section read from the lakes as of its own cutoff, no provider call):
-  every job → RUNNING, its symbols → ``<state>/company_analysis/us_batch.txt``; then the SEC pre-fetch
-  of exactly those names, ``ownership.py --symbols-file … --fetch-only`` (Form 4 two years, the
-  10-K, the filing documents and Schedule 13D/G the assembler reads — ``--filings-bin``, the
-  ``--env-file`` the job got for ``SEC_USER_AGENT``); then ``company-us --mode commit --json
-  <state>/company_analysis/us_batch.receipt.json``, after the fetch, so its cutoff (``now``) sees
-  what was just fetched. The receipt is JSON lines written as the batch goes (a row per ticker
-  after its store answered, a ``done`` line last — ``company_us/receipt.rs``). Each job closes from
-  its row: stored (``added`` · ``unchanged``) → SUCCEEDED with the document's ``analysis_id`` /
-  ``revision`` / ``evidence_set_id``; any other answer (not stored while a section is not
-  assembled, refused by the store, an assembly error, a finished receipt without its row) → FAILED
-  with that answer. A receipt without its ``done`` line (the assembler timed out or stopped): the
-  rows written stand, a job without a row → FAILED ``ANALYSIS_FAILED: company-us 시간 초과/중단(<exit>)``
-  — *interrupted*, not today's answer: the next run of the day asks for that name again (first,
-  under the next attempt id ``data-analyze-us-<S>-a<n>-<yyyymmdd>``, at most
+* Each market's requests are one batch for its Rust assembler, ``stock-analysis company-<m>``
+  (``--compute-bin``; every section read from the lakes as of its own cutoff, no provider call — US
+  T4.1-B, KR T4.1-KR): every job → RUNNING, its symbols → ``<state>/company_analysis/<m>_batch.txt``;
+  then the pre-fetch of exactly those names (``--filings-bin``, the ``--env-file`` the job got) — US
+  ``ownership.py --symbols-file … --fetch-only`` (Form 4 two years, the 10-K, the filing documents
+  and Schedule 13D/G the assembler reads; ``SEC_USER_AGENT``), KR ``stock-filings dart-documents``
+  (the originals of the disclosures section's riskiest filings and the audit opinion of the latest
+  annual report; ``DART_API_KEY``); then ``company-<m> --mode commit --json
+  <state>/company_analysis/<m>_batch.receipt.json``, after the fetch, so its cutoff (``now``) sees
+  what was just fetched. The receipt is JSON lines written as the batch goes (a row per name after
+  its store answered, a ``done`` line last — ``analysis_receipt.rs``). Each job closes from its row:
+  stored (``added`` · ``unchanged``) → SUCCEEDED with the document's ``analysis_id`` / ``revision`` /
+  ``evidence_set_id``; a KR class share without its issuer's filings → FAILED
+  ``PreferredShareNotAnalyzed`` (not a failure of the run); any other answer (not stored while a
+  section is not assembled, refused by the store, an assembly error, a finished receipt without its
+  row) → FAILED with that answer. A receipt without its ``done`` line (the assembler timed out or
+  stopped): the rows written stand, a job without a row → FAILED ``ANALYSIS_FAILED: company-<m>
+  시간 초과/중단(<exit>)`` — *interrupted*, not today's answer: the next run of the day asks for that
+  name again (first, under the next attempt id ``data-analyze-<m>-<S>-a<n>-<yyyymmdd>``, at most
   :data:`MAX_ATTEMPTS_PER_DAY` a name a day, each attempt counted in the daily budget). A pre-fetch
   that could not run is logged and the batch still assembles from what the lakes hold (each
-  section names what it lacks); the exit is 2.
+  section names what it lacks); the exit is 2. KR then asks the broker-report discovery (Naver
+  search index → the official research PDFs, into the inbox) for each stored name whose consensus
+  is empty — what the retired Python producer asked; advisory, its failure logged.
 
 The surface projection of the job states is left to ``surface_refresh``.
 
-Exit: 0 = every run succeeded or nothing was due · 1 = KR: the ``KIS_QUOTE_*`` split is missing,
-US: the env file or the assembler binary is missing · 2 = at least one analysis failed (its job
-carries the reason), or the US pre-fetch did not run · 5 = fenced.
+Exit: 0 = every run succeeded or nothing was due · 1 = the env file or the assembler binary is
+missing · 2 = at least one analysis failed (its job carries the reason), or the pre-fetch did not
+run · 5 = fenced.
 """
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import re
 import subprocess
@@ -94,7 +95,6 @@ from _common import (
     EXIT_OK,
     EXIT_PROVIDER,
     EXIT_USAGE,
-    REPO,
     JobLog,
     add_common_arguments,
     enter_cwd,
@@ -112,26 +112,31 @@ ACTOR = "data_jobs"
 DEFAULT_DAILY_BUDGET = 300
 DEFAULT_COVERAGE_MAX_AGE_HOURS = 120.0
 DEFAULT_US_COVERAGE = 500
-#: The US assembler: ``stock-analysis company-us`` (the binary the scorer also is).
+#: The assembler: ``stock-analysis company-<m>`` (the binary the scorer also is).
 DEFAULT_COMPUTE_BIN = r"C:\stock\bin\stock-analysis.exe"
-#: The US pre-fetch's collector (``ownership.py`` passes it on).
+#: The pre-fetch's collector (KR runs it, US's ``ownership.py`` passes it on).
 DEFAULT_FILINGS_BIN = r"C:\stock\bin\stock-filings.exe"
+#: Each market's assembler command — its words in a job's detail.
+ASSEMBLER = {"KR": "company-kr", "US": "company-us"}
 #: The US pre-fetch: the ownership job, fetch steps only, over the batch's names.
 OWNERSHIP_JOB = Path(__file__).resolve().parent / "ownership.py"
-#: The pre-fetch's request budget per name, per fetch step (``analysis_requests``'s US budget).
-US_PREFETCH_CALLS_PER_NAME = 300
-#: Wall-time bounds of the two US steps (bounds, not measurements): the pre-fetch's
+#: The pre-fetch's request budget per name: US per fetch step (``analysis_requests``'s US budget),
+#: KR the 12 originals and the audit opinion with a spare.
+PREFETCH_CALLS_PER_NAME = {"KR": 14, "US": 300}
+#: Wall-time bounds of the two steps (bounds, not measurements): the US pre-fetch's
 #: ``sec-documents`` stops itself within 240 s + 60 s per further name (``ownership.py``), its
-#: Form 4 and 10-K steps are bounded by the call budget; the assembler reads the lakes only.
-US_PREFETCH_TIMEOUT_SECONDS = 3600
-US_ASSEMBLE_TIMEOUT_SECONDS = 1800
-#: ``ownership.py`` exits the US pre-fetch accepts (0 = done, 3 = partial: stopped at its deadline or a
-#: name failed — what was fetched stays and the next run continues).
-PREFETCH_OK = frozenset({0, 3})
-#: The receipt words of a stored US document (``stock-analysis company-us --json`` ``written``).
+#: Form 4 and 10-K steps and the KR ``dart-documents`` are bounded by the call budget; the
+#: assemblers read the lakes only.
+PREFETCH_TIMEOUT_SECONDS = {"KR": 3600, "US": 3600}
+ASSEMBLE_TIMEOUT_SECONDS = {"KR": 1800, "US": 1800}
+#: The pre-fetch exits a batch accepts: ``ownership.py`` 0 = done, 3 = partial (stopped at its
+#: deadline or a name failed); ``dart-documents`` 0 = done, 2 = partial (a fetch failed or DART
+#: stopped the run) — what was fetched stays and the next run continues.
+PREFETCH_OK = {"KR": frozenset({0, 2}), "US": frozenset({0, 3})}
+#: The receipt words of a stored document (``stock-analysis company-<m> --json`` ``written``).
 STORED = frozenset({"added", "unchanged"})
-#: The job detail of a name the assembler did not answer before it was cut off (module doc).
-INTERRUPTED = "ANALYSIS_FAILED: company-us 시간 초과/중단("
+#: The job detail of a name its assembler did not answer before it was cut off (module doc).
+INTERRUPTED = tuple(f"ANALYSIS_FAILED: {command} 시간 초과/중단(" for command in ASSEMBLER.values())
 #: Attempts a name gets per market trading date while its batch is cut off (the first id is the
 #: day's, then ``-a2``, ``-a3``): a name the assembler cannot get past does not hold every run of
 #: the day.
@@ -174,9 +179,9 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"US coverage = this many common stocks by 20-session turnover (default {DEFAULT_US_COVERAGE})",
     )
     parser.add_argument("--compute-bin", default=DEFAULT_COMPUTE_BIN,
-                        help="US: the assembler, stock-analysis (company-us)")
+                        help="the assembler, stock-analysis (company-kr · company-us)")
     parser.add_argument("--filings-bin", default=DEFAULT_FILINGS_BIN,
-                        help="US: the SEC pre-fetch collector, stock-filings (through ownership.py)")
+                        help="the pre-fetch collector, stock-filings (KR dart-documents; US through ownership.py)")
     parser.add_argument("--runtime-state", action="append", default=[],
                         help="Rust runner state directory (runtime.sqlite, read-only) — paired with --shadow-config")
     parser.add_argument("--shadow-config", action="append", default=[],
@@ -222,19 +227,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="with refill/reprocess/SEC context restoration: preview without writing",
     )
     return parser
-
-
-def load_analyze_stock():
-    name = "analyze_stock_for_data_jobs"
-    loaded = sys.modules.get(name)
-    if loaded is not None:
-        return loaded
-    spec = importlib.util.spec_from_file_location(name, REPO / "scripts" / "analyze_stock.py")
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
 
 
 def request_id_for(market: str, symbol: str, trading_date: str, attempt: int = 1) -> str:
@@ -458,29 +450,34 @@ def refresh_sources(
     return sources, notes, runner_as_of
 
 
-# ── US: the Rust assembler (module doc) ─────────────────────────────────────────────────────────
+# ── The Rust assemblers, one batch per run (module doc) ─────────────────────────────────────────
 
 
-#: ``prefetch(symbols_file, names) -> exit`` · ``assemble(symbols_file, receipt) -> exit`` — the two
-#: US steps (:func:`live_us_steps`; tests inject their own).
+#: ``prefetch(symbols_file, names) -> exit`` · ``assemble(symbols_file, receipt) -> exit`` — a market's
+#: two steps (:func:`live_steps`; tests inject their own).
 Prefetch = Callable[[Path, int], int]
 Assemble = Callable[[Path, Path], int]
+#: ``discover(symbol, company_name) -> outcomes`` — KR's broker-report discovery (:func:`report_discovery`).
+Discover = Callable[[str, str], Any]
 
 
-class UsBatch(NamedTuple):
-    """One US batch's answer: jobs closed SUCCEEDED / FAILED (``interrupted`` of the failed: no row
-    in a receipt cut off — asked for again the same day), and the two steps' exits (``None`` = not
-    run: nothing to assemble)."""
+class Batch(NamedTuple):
+    """One batch's answer: jobs closed SUCCEEDED / FAILED (``interrupted`` of the failed: no row in a
+    receipt cut off — asked for again the same day; ``not_analyzed``: KR class shares without their
+    issuer's filings, FAILED with that reason but not a failure of the run), and the two steps' exits
+    (``None`` = not run: nothing to assemble)."""
 
     succeeded: int
     failed: int
     prefetch_exit: int | None
     assemble_exit: int | None
     interrupted: int = 0
+    not_analyzed: int = 0
+    market: str = "US"
 
     @property
     def prefetch_failed(self) -> bool:
-        return self.prefetch_exit is not None and self.prefetch_exit not in PREFETCH_OK
+        return self.prefetch_exit is not None and self.prefetch_exit not in PREFETCH_OK[self.market]
 
 
 def run_step(command: list[str], *, label: str, timeout: float, log, echo: bool = True) -> int:
@@ -506,51 +503,62 @@ def run_step(command: list[str], *, label: str, timeout: float, log, echo: bool 
     return proc.returncode
 
 
-def us_prefetch_command(
-    target: list[str], *, names: int, env_file: str | Path, data_root: Path, filings_bin: str | Path,
+def prefetch_command(
+    market: str, target: list[str], *, names: int, env_file: str | Path, data_root: Path,
+    filings_bin: str | Path,
 ) -> list[str]:
-    """``ownership.py`` fetch steps only for ``target`` (``--symbols-file <f>`` or ``--symbol <S>``):
-    Form 4, the 10-K, the filing documents and Schedule 13D/G the assembler reads, ``names`` x
-    :data:`US_PREFETCH_CALLS_PER_NAME` requests per step at most."""
+    """The pre-fetch of ``target`` (``--symbols-file <f>``; US also ``--symbol <S>``): US =
+    ``ownership.py`` fetch steps only (Form 4, the 10-K, the filing documents and Schedule 13D/G
+    the assembler reads); KR = ``stock-filings dart-documents`` (the originals of the disclosures
+    section's riskiest filings and the audit opinion of the latest annual report) — ``names`` x
+    :data:`PREFETCH_CALLS_PER_NAME` requests at most (per fetch step, US)."""
+    calls = str(PREFETCH_CALLS_PER_NAME[market] * max(names, 1))
+    if market == "KR":
+        return [
+            str(filings_bin), "dart-documents", "--data-root", str(data_root), "--env-file",
+            str(env_file), *target, "--max-calls", calls,
+        ]
     return [
         sys.executable, str(OWNERSHIP_JOB), "--market", "US", *target, "--fetch-only",
         "--env-file", str(env_file), "--data-root", str(data_root), "--filings-bin", str(filings_bin),
-        "--max-calls", str(US_PREFETCH_CALLS_PER_NAME * max(names, 1)),
+        "--max-calls", calls,
     ]
 
 
-def us_assemble_command(
-    compute_bin: str | Path, target: list[str], *, data_root: Path, observe_dir: Path, receipt: Path,
+def assemble_command(
+    market: str, compute_bin: str | Path, target: list[str], *, data_root: Path, observe_dir: Path,
+    receipt: Path,
 ) -> list[str]:
-    """``stock-analysis company-us`` for ``target``, committing into the analysis lake the desk reads
+    """``stock-analysis company-<m>`` for ``target``, committing into the analysis lake the desk reads
     (``analysis_lake_dir`` — the scorer's ``--lake-root``), its receipt at ``receipt``. No
     ``--as-of-ns``: the cutoff is the assembler's own ``now``, after the pre-fetch."""
     from stockbot.shared.paths import analysis_lake_dir
 
     return [
-        str(compute_bin), "company-us", "--market", "US", *target, "--data-root", str(data_root),
-        "--lake-root", str(analysis_lake_dir(observe_dir)), "--mode", "commit", "--json", str(receipt),
+        str(compute_bin), ASSEMBLER[market], "--market", market, *target, "--data-root",
+        str(data_root), "--lake-root", str(analysis_lake_dir(observe_dir)), "--mode", "commit",
+        "--json", str(receipt),
     ]
 
 
-class UsReceipt(NamedTuple):
-    """A ``company-us --json`` receipt as read: the rows by symbol, whether its ``done`` line was
-    written (every ticker answered), and what could not be read (``None`` = nothing)."""
+class Receipt(NamedTuple):
+    """A ``company-<m> --json`` receipt as read: the rows by symbol, whether its ``done`` line was
+    written (every name answered), and what could not be read (``None`` = nothing)."""
 
     rows: dict[str, dict[str, Any]]
     done: bool
     note: str | None = None
 
 
-def read_us_receipt(path: Path) -> UsReceipt:
-    """The JSON lines of a ``company-us --json`` receipt (``company_us/receipt.rs``). A line that does
+def read_receipt(path: Path) -> Receipt:
+    """The JSON lines of a ``company-<m> --json`` receipt (``analysis_receipt.rs``). A line that does
     not parse (the last one, cut by a kill) is skipped and counted; no file = no rows, not done."""
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return UsReceipt({}, False, "wrote no receipt")
+        return Receipt({}, False, "wrote no receipt")
     except OSError as exc:
-        return UsReceipt({}, False, f"receipt unreadable ({type(exc).__name__})")
+        return Receipt({}, False, f"receipt unreadable ({type(exc).__name__})")
     rows: dict[str, dict[str, Any]] = {}
     done = False
     skipped = 0
@@ -568,30 +576,33 @@ def read_us_receipt(path: Path) -> UsReceipt:
             rows[str(entry.get("symbol"))] = entry
         elif entry.get("kind") == "done":
             done = True
-    return UsReceipt(rows, done, f"{skipped} receipt lines unreadable" if skipped else None)
+    return Receipt(rows, done, f"{skipped} receipt lines unreadable" if skipped else None)
 
 
-def us_answer(receipt: UsReceipt, symbol: str, exit_code: int) -> tuple[dict[str, str] | None, str, bool]:
+def answer(receipt: Receipt, symbol: str, exit_code: int) -> tuple[dict[str, str] | None, str, bool]:
     """``symbol``'s answer in ``receipt``: (the stored identity, "", False) · (None, why it is not
     stored, False) for a row or a finished receipt without one · (None, ``시간 초과/중단(<exit>)``,
     True) for a name the assembler did not reach before it was cut off (interrupted)."""
     row = receipt.rows.get(symbol)
     if row is not None:
-        identity, reason = us_outcome(row)
+        identity, reason = outcome(row)
         return identity, reason or "", False
     if receipt.done:
         return None, "no receipt row", False
     return None, f"시간 초과/중단({exit_code})", True
 
 
-def us_outcome(row: dict[str, Any] | None) -> tuple[dict[str, str] | None, str | None]:
+def outcome(row: dict[str, Any] | None) -> tuple[dict[str, str] | None, str | None]:
     """A receipt row → (the stored document's ``analysis_id`` / ``analysis_revision`` /
-    ``evidence_set_id``, ``None``) or (``None``, why it is not stored: the assembler's error, its
-    ``written`` answer — ``not stored: not assembled …`` · ``refused: …`` — or a missing field)."""
+    ``evidence_set_id``, ``None``) or (``None``, why it is not stored: the assembler's error, a KR
+    class share not analyzed, its ``written`` answer — ``not stored: not assembled …`` ·
+    ``refused: …`` — or a missing field)."""
     if row is None:
         return None, "no receipt row"
     if row.get("error"):
         return None, str(row["error"])
+    if row.get("not_analyzed"):
+        return None, f"not analyzed — {row['not_analyzed']}"
     written = str(row.get("written") or "")
     if written not in STORED:
         return None, written or "no written answer"
@@ -602,11 +613,23 @@ def us_outcome(row: dict[str, Any] | None) -> tuple[dict[str, str] | None, str |
     return {name: str(value) for name, value in identity.items()}, None
 
 
-def run_us_batch(
-    request_ids: list[str], *, store, state_dir: Path, observe_dir: Path, prefetch: Prefetch,
-    assemble: Assemble, log, clock: Callable[[], datetime] = lambda: datetime.now(UTC),
-) -> UsBatch:
-    """The US batch (module doc): RUNNING → pre-fetch → assemble → each job closed from its row."""
+def consensus_empty(row: dict[str, Any] | None) -> bool:
+    """A stored KR row whose ``consensus`` section is EMPTY — the retired producer then asked the
+    broker-report discovery (``analyze_stock.analyze_once``)."""
+    health = (row or {}).get("health") or []
+    return any(
+        isinstance(item, list) and len(item) == 2 and item == ["consensus", "EMPTY"] for item in health
+    )
+
+
+def run_batch(
+    market: str, request_ids: list[str], *, store, state_dir: Path, observe_dir: Path,
+    prefetch: Prefetch, assemble: Assemble, log, discover: Discover | None = None,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> Batch:
+    """A market's batch (module doc): RUNNING → pre-fetch → assemble → each job closed from its row;
+    KR then asks ``discover`` for the broker reports of each stored name whose consensus is empty
+    (advisory: a failure is logged, the job stays SUCCEEDED)."""
     from stockbot.analysis.analyze_symbol_jobs import AnalyzeSymbolJobError, AnalyzeSymbolJobStatus
     from stockbot.shared.paths import surface_snapshot_path
 
@@ -632,70 +655,114 @@ def run_us_batch(
             continue
         running.append(store.start(request_id, started_at=clock().isoformat()))
     if not running:
-        return UsBatch(succeeded, failed, None, None)
+        return Batch(succeeded, failed, None, None, market=market)
     symbols = list(dict.fromkeys(job.symbol for job in running))
     work = Path(state_dir) / JOB
     work.mkdir(parents=True, exist_ok=True)
-    symbols_file = work / "us_batch.txt"
+    tag = market.lower()
+    symbols_file = work / f"{tag}_batch.txt"
     symbols_file.write_text("".join(f"{symbol}\n" for symbol in symbols), encoding="utf-8")
-    receipt = work / "us_batch.receipt.json"
+    receipt = work / f"{tag}_batch.receipt.json"
     receipt.unlink(missing_ok=True)  # never close today's jobs from an earlier run's receipt
     fetched = prefetch(symbols_file, len(symbols))
-    if fetched not in PREFETCH_OK:
-        log(f"[{JOB}] US pre-fetch did not run through (exit {fetched}) — assembling from what the lakes hold")
+    if fetched not in PREFETCH_OK[market]:
+        log(f"[{JOB}] {market} pre-fetch did not run through (exit {fetched}) — assembling from what the lakes hold")
     assembled = assemble(symbols_file, receipt)
-    read = read_us_receipt(receipt)
+    read = read_receipt(receipt)
     if read.note:
-        log(f"[{JOB}] US receipt: {read.note}")
+        log(f"[{JOB}] {market} receipt: {read.note}")
     if not read.done:
-        log(f"[{JOB}] US receipt has no done line (exit {assembled}): {len(read.rows)} of "
+        log(f"[{JOB}] {market} receipt has no done line (exit {assembled}): {len(read.rows)} of "
             f"{len(symbols)} names answered — the rest are asked for again today")  # fmt: skip
     snapshot = str(surface_snapshot_path(observe_dir))
-    interrupted = 0
+    interrupted = not_analyzed = 0
+    assembler = ASSEMBLER[market]
     for job in running:
-        identity, reason, cut_off = us_answer(read, job.symbol, assembled)
+        identity, reason, cut_off = answer(read, job.symbol, assembled)
         done = clock().isoformat()
         if identity is not None:
             store.succeed(job.request_id, completed_at=done, surface_snapshot=snapshot, **identity)
             succeeded += 1
+            row = read.rows.get(job.symbol)
+            if discover is not None and consensus_empty(row):
+                name = str((row or {}).get("name") or job.fallback_name or job.symbol)
+                try:
+                    found = discover(job.symbol, name)
+                    log(f"[{JOB}] {job.symbol} broker-report discovery: {len(found)} found")
+                except Exception as exc:  # advisory: the stored analysis stands
+                    log(f"[{JOB}] {job.symbol} broker-report discovery failed — {type(exc).__name__}")
             continue
-        detail = f"ANALYSIS_FAILED: company-us {reason}"[:300]
+        row = read.rows.get(job.symbol) or {}
+        if row.get("not_analyzed"):
+            # A class share is not a provider failure: FAILED with the reason (its issuer's filings
+            # are not linked), the run's exit stays 0 for it.
+            store.fail(job.request_id, completed_at=done,
+                       detail=f"ANALYSIS_FAILED: PreferredShareNotAnalyzed; {row['not_analyzed']}"[:300])
+            not_analyzed += 1
+            log(f"[{JOB}] {job.request_id} not analysed — {row['not_analyzed']}")
+            continue
+        detail = f"ANALYSIS_FAILED: {assembler} {reason}"[:300]
         store.fail(job.request_id, completed_at=done, detail=detail)
         failed += 1
         interrupted += cut_off
-        log(f"[{JOB}] {job.request_id} failed — company-us {reason}")
-    return UsBatch(succeeded, failed, fetched, assembled, interrupted)
+        log(f"[{JOB}] {job.request_id} failed — {assembler} {reason}")
+    return Batch(succeeded, failed, fetched, assembled, interrupted, not_analyzed, market)
 
 
-def live_us_steps(args: argparse.Namespace, *, data_root: Path, observe_dir: Path, log) -> tuple[Prefetch, Assemble]:
-    """The two US steps as subprocesses: ``ownership.py`` (its lines are in the ownership job's log)
-    and ``stock-analysis company-us`` (its lines into this log)."""
+def report_discovery(settings: Any) -> Discover | None:
+    """KR broker-report discovery (``naver_report_discovery``): the official-domain research PDFs a
+    Naver search indexes, into the inbox — what the retired producer asked when the KIS consensus
+    was empty; ``None`` without the Naver credentials."""
+    client_id = settings.get("NAVER_CLIENT_ID") or ""
+    client_secret = settings.get("NAVER_CLIENT_SECRET") or ""
+    if not client_id or not client_secret:
+        return None
+    from stockbot.analysis.discover_broker_reports import discover_and_intake_naver_reports
+    from stockbot.shared.paths import resolve_inbox_dir, resolve_observe_dir
+
+    def discover(symbol: str, company_name: str):
+        return discover_and_intake_naver_reports(
+            symbol, company_name, client_id=client_id, client_secret=client_secret,
+            inbox_dir=resolve_inbox_dir(settings), observe_dir=resolve_observe_dir(settings),
+            master_names={symbol: company_name},
+        )
+
+    return discover
+
+
+def live_steps(market: str, args: argparse.Namespace, *, data_root: Path, observe_dir: Path, log) -> tuple[Prefetch, Assemble]:
+    """A market's two steps as subprocesses: the pre-fetch (US ``ownership.py`` — its lines are in the
+    ownership job's log; KR ``stock-filings dart-documents`` — its summary line into this log) and
+    ``stock-analysis company-<m>`` (its lines into this log)."""
 
     def prefetch(symbols_file: Path, names: int) -> int:
-        command = us_prefetch_command(
-            ["--symbols-file", str(symbols_file)], names=names, env_file=args.env_file,
+        command = prefetch_command(
+            market, ["--symbols-file", str(symbols_file)], names=names, env_file=args.env_file,
             data_root=data_root, filings_bin=args.filings_bin,
         )
-        return run_step(command, label=f"[{JOB}] US pre-fetch (ownership.py --fetch-only)",
-                        timeout=US_PREFETCH_TIMEOUT_SECONDS, log=log, echo=False)
+        label = ("US pre-fetch (ownership.py --fetch-only)" if market == "US"
+                 else "KR pre-fetch (stock-filings dart-documents)")  # fmt: skip
+        return run_step(command, label=f"[{JOB}] {label}", timeout=PREFETCH_TIMEOUT_SECONDS[market],
+                        log=log, echo=market == "KR")
 
     def assemble(symbols_file: Path, receipt: Path) -> int:
-        command = us_assemble_command(
-            args.compute_bin, ["--symbols-file", str(symbols_file)], data_root=data_root,
+        command = assemble_command(
+            market, args.compute_bin, ["--symbols-file", str(symbols_file)], data_root=data_root,
             observe_dir=observe_dir, receipt=receipt,
         )
-        return run_step(command, label=f"[{JOB}] US company-us", timeout=US_ASSEMBLE_TIMEOUT_SECONDS,
-                        log=log)
+        return run_step(command, label=f"[{JOB}] {market} {ASSEMBLER[market]}",
+                        timeout=ASSEMBLE_TIMEOUT_SECONDS[market], log=log)
 
     return prefetch, assemble
 
 
 def main(
-    argv: list[str] | None = None, *, now: datetime | None = None, runner=None,
+    argv: list[str] | None = None, *, now: datetime | None = None,
     prefetch: Prefetch | None = None, assemble: Assemble | None = None,
+    discover: Discover | None = None,
 ) -> int:
-    """``runner(request_id)`` = one KR analysis; ``prefetch`` / ``assemble`` = the US batch's two steps
-    (:class:`UsBatch`) — by default the live ones."""
+    """``prefetch`` / ``assemble`` = the batch's two steps (:class:`Batch`), ``discover`` = KR's
+    broker-report discovery — by default the live ones."""
     args = build_parser().parse_args(argv)
     enter_cwd(args.cwd)
     market = args.market
@@ -749,28 +816,21 @@ def main(
 
     def body(log: JobLog) -> int:
         moment = (now or datetime.now(UTC)).astimezone(UTC)
-        run = runner
-        us_steps: tuple[Prefetch, Assemble] | None = None
-        if market == "US":
-            if prefetch is not None and assemble is not None:
-                us_steps = (prefetch, assemble)
-            else:
-                if missing:
-                    log(f"[{JOB}] {missing} — the US pre-fetch needs it (SEC_USER_AGENT)")
-                    return EXIT_USAGE
-                if not Path(args.compute_bin).is_file():
-                    log(f"[{JOB}] US assembler not installed: {args.compute_bin}")
-                    return EXIT_USAGE
-                us_steps = live_us_steps(
-                    args, data_root=Path(observe_dir).parent, observe_dir=Path(observe_dir), log=log,
-                )
-        elif run is None:
+        if prefetch is not None and assemble is not None:
+            steps_of: tuple[Prefetch, Assemble] = (prefetch, assemble)
+            discovery = discover
+        else:
             if missing:
-                log(f"[{JOB}] {missing}")
+                key = "SEC_USER_AGENT" if market == "US" else "DART_API_KEY"
+                log(f"[{JOB}] {missing} — the {market} pre-fetch needs it ({key})")
                 return EXIT_USAGE
-            run = _live_runner(settings, market, log)
-            if run is None:
+            if not Path(args.compute_bin).is_file():
+                log(f"[{JOB}] {market} assembler not installed: {args.compute_bin}")
                 return EXIT_USAGE
+            steps_of = live_steps(
+                market, args, data_root=Path(observe_dir).parent, observe_dir=Path(observe_dir), log=log,
+            )
+            discovery = report_discovery(settings) if market == "KR" else None
         store = AnalyzeSymbolJobStore(state_dir)
         jobs = store.load_all().jobs  # one read: the pending desk requests and today's interrupted
         queue: list[str] = []
@@ -805,7 +865,7 @@ def main(
             now=moment, max_age=timedelta(hours=args.max_age_hours),
             long_max_age=timedelta(hours=args.coverage_max_age_hours), normalize=normalize,
         )
-        # A name a cut-off US batch did not answer today is asked for again first (module doc).
+        # A name a cut-off batch did not answer today is asked for again first (module doc).
         due: list[tuple[str, str]] = [
             (symbol, "RETRY/INTERRUPTED") for symbol in interrupted_today(jobs, market, trading_date)
         ]
@@ -867,40 +927,18 @@ def main(
             + f" · due={len({s for s, _ in due})} · today ran={used} budget={args.daily_budget}"
             + " · picked " + (", ".join(f"{why}={n}" for why, n in sorted(picked.items())) or "none")
         )
-        succeeded = failed = preferred = 0
-        steps = ""
-        prefetch_failed = False
-        if us_steps is not None:
-            batch = run_us_batch(
-                queue[: args.limit], store=store, state_dir=Path(state_dir),
-                observe_dir=Path(observe_dir), prefetch=us_steps[0], assemble=us_steps[1], log=log,
-                # A given `now` is the run's time throughout (the day's interrupted names are found
-                # by their completion's trading date).
-                clock=(lambda: moment) if now is not None else (lambda: datetime.now(UTC)),
-            )
-            succeeded, failed = batch.succeeded, batch.failed
-            prefetch_failed = batch.prefetch_failed
-            steps = (f" retried={retried} interrupted={batch.interrupted}"
-                     f" prefetch_exit={batch.prefetch_exit} assemble_exit={batch.assemble_exit}")  # fmt: skip
-        else:
-            from stockbot.markets.kr.analysis.produce_kr_company_analysis import (
-                PreferredShareNotAnalyzed,
-            )
-
-            for request_id in queue[: args.limit]:
-                try:
-                    run(request_id)
-                except PreferredShareNotAnalyzed as exc:
-                    # A preferred share is not a provider failure: its job is FAILED with the reason
-                    # (OpenDART maps the issuer's common code only), the batch exit stays 0 for it.
-                    preferred += 1
-                    log(f"[{JOB}] {request_id} not analysed — {exc}")
-                    continue
-                except Exception as exc:
-                    failed += 1
-                    log(f"[{JOB}] {request_id} failed — {type(exc).__name__}")
-                    continue
-                succeeded += 1
+        batch = run_batch(
+            market, queue[: args.limit], store=store, state_dir=Path(state_dir),
+            observe_dir=Path(observe_dir), prefetch=steps_of[0], assemble=steps_of[1], log=log,
+            discover=discovery,
+            # A given `now` is the run's time throughout (the day's interrupted names are found
+            # by their completion's trading date).
+            clock=(lambda: moment) if now is not None else (lambda: datetime.now(UTC)),
+        )
+        succeeded, failed, preferred = batch.succeeded, batch.failed, batch.not_analyzed
+        prefetch_failed = batch.prefetch_failed
+        steps = (f" retried={retried} interrupted={batch.interrupted}"
+                 f" prefetch_exit={batch.prefetch_exit} assemble_exit={batch.assemble_exit}")  # fmt: skip
         # left = due names this run did not reach (budget or --limit), plus queued requests past
         # --limit; already-run-today names are not "left" (they ran).
         log(
@@ -949,67 +987,6 @@ def technicals_refill(
         log(f"[{JOB}] {market} technicals_refill skipped {reason}: {shown}")
     return EXIT_OK
 
-
-def _live_runner(settings: Any, market: str, log: JobLog):
-    """KR: ``run_job_once`` bound to one quote client and one HTTP client for the whole batch."""
-    clients = live_clients(settings, market, log)
-    if clients is None:
-        return None
-    analyze = clients["analyze"]
-
-    def run(request_id: str) -> None:
-        analyze.run_job_once(
-            settings,
-            request_id=request_id,
-            quote_client=clients["quote_client"],
-            dart_get_bytes=clients["dart_get_bytes"],
-            dart_get_json=clients["dart_get_json"],
-            report_discovery_fn=clients["report_discovery_fn"],
-            project=False,
-        )
-
-    return run
-
-
-def live_clients(settings: Any, market: str, log: JobLog) -> dict[str, Any] | None:
-    """The KR producer's clients, built once per run: ``analyze_stock`` itself, the account-less
-    quote client (authenticated now), the OpenDART byte/JSON getters over one HTTP client and the
-    broker-report discovery. ``None`` when the ``KIS_QUOTE_*`` split is missing.
-    ``analysis_requests.py`` calls the producer through the same clients. KR only: US is the Rust
-    assembler (:func:`run_us_batch`), which calls no provider."""
-    import httpx
-
-    from stockbot.shared.kis.config import from_trader_quote_settings
-
-    if market != "KR":
-        raise ValueError(f"live_clients is the KR producer's; {market} runs stock-analysis company-us")
-    if from_trader_quote_settings(settings) is None:
-        log(f"[{JOB}] KIS_QUOTE_* split missing — the account-less quote credential is required")
-        return None
-    analyze = load_analyze_stock()
-    http = httpx.Client(timeout=30.0)
-
-    def get_bytes(url: str, params: dict[str, str]) -> bytes:
-        response = http.get(url, params=params)
-        response.raise_for_status()
-        return response.content
-
-    def get_json(url: str, params: dict[str, str]) -> dict[str, Any]:
-        response = http.get(url, params=params)
-        response.raise_for_status()
-        payload = response.json()
-        if not isinstance(payload, dict):
-            raise RuntimeError("OpenDART response is not an object")
-        return payload
-
-    quote_client = analyze.build_quote_client(settings, http=http, probe_auth=True)
-    return {
-        "analyze": analyze,
-        "quote_client": quote_client,
-        "dart_get_bytes": get_bytes,
-        "dart_get_json": get_json,
-        "report_discovery_fn": analyze._naver_report_discovery(settings),
-    }
 
 
 if __name__ == "__main__":

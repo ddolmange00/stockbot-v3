@@ -1244,6 +1244,18 @@ args = { detail = "text?" }
 legacy = true
 
 [[reason]]
+code = "REPORT_NEWS_TONE_NOT_COUNTED"
+ko = "최근 뉴스 제목 어조 수를 셀 수 없음"
+detail = "저장 분석의 뉴스 활동이 최근 창의 호재 · 악재 · 중립 수를 내지 못함 — 세부에 원인(수집 정체 · 읽기 공백 · 어조 저장 이전에 센 날)"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "MISSING"
+input = "news"
+args = { detail = "text?" }
+
+[[reason]]
 code = "RISK_FACTORS_NOT_PRODUCED"
 ko = "위험 요인 원문 생산 전"
 kind = "data_gap"
