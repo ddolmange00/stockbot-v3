@@ -82,17 +82,53 @@ fn terminal_words(code: &str) -> String {
         )
 }
 
-/// A lists reason in its text form (`CODE` or `CODE{terminal=…}`, as the runner writes it) read
-/// against the registry: the reason and its sentence (a closed candidate's with its terminal
-/// reason's words). `Err` = the sentence saying the code is not registered.
+/// The registry's words of a junk-filter code a first-filter reason names (`why=JUNK_RUN_NOT_READ`,
+/// `rule=JUNK_AUDIT` — owner `junk`); `ALL_RULES_UNJUDGED` is the filter's own (every rule
+/// unjudged, no run cause).
+fn junk_words(code: &str) -> String {
+    if code == "ALL_RULES_UNJUDGED" {
+        return "여덟 규칙 모두 판정하지 못함".to_string();
+    }
+    stock_reasons::Owner::from_id("junk")
+        .and_then(|owner| stock_reasons::Reason::parse(owner, code))
+        .map_or_else(
+            || format!("잡주 거르개 사유 {code} — 사유 사전에 이 사유의 말이 없음"),
+            |reason| {
+                let ko = reason.ko();
+                ko.strip_prefix("잡주 거르개 — ").unwrap_or(ko).to_string()
+            },
+        )
+}
+
+/// A lists reason in its text form (`CODE` or `CODE{arg=…}`, as the runner writes it) read
+/// against the registry: the reason and its sentence with its arguments in words — a closed
+/// candidate's terminal reason (`terminal=`), the first filter's cause (`why=`), the rule that
+/// held (`rule=`) and how many rules went unjudged (`unjudged=`). `Err` = the sentence saying
+/// the code is not registered.
 pub fn lists_reason(text: &str) -> Result<(stock_reasons::ReasonRef, String), String> {
     let owner = stock_reasons::Owner::from_id(crate::composition::candidate_lists::REASON_OWNER)
         .ok_or_else(|| "사유 사전에 워치 · 후보 목록 사유 묶음(lists)이 없음".to_string())?;
     let reason = stock_reasons::ReasonRef::parse_text(owner, text)
         .ok_or_else(|| format!("사유 사전에 없는 목록 사유 {text}"))?;
     let mut words = reason.reason.ko().to_string();
-    if let Some(terminal) = reason.args.get("terminal").and_then(Value::as_str) {
-        words = format!("{words} — {}", terminal_words(terminal));
+    let arg = |name: &str| {
+        reason.args.get(name).and_then(|v| match v {
+            Value::String(s) => Some(s.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        })
+    };
+    if let Some(terminal) = arg("terminal") {
+        words = format!("{words} — {}", terminal_words(&terminal));
+    }
+    if let Some(why) = arg("why") {
+        words = format!("{words} — {}", junk_words(&why));
+    }
+    if let Some(rule) = arg("rule") {
+        words = format!("{words} — {}", junk_words(&rule));
+    }
+    if let Some(n) = arg("unjudged") {
+        words = format!("{words} — 판정 못 한 규칙 {n}개");
     }
     Ok((reason, words))
 }
@@ -1567,7 +1603,9 @@ mod tests {
             entry_state: if watch { "WATCH" } else { "ARMED" }.to_owned(),
             score_basis: "PREVIEW".to_owned(),
             first_filter: "UNJUDGED".to_owned(),
-            first_filter_reason: Some("LISTS_SCREEN_VERDICT_NOT_PRODUCED".to_owned()),
+            first_filter_reason: Some(
+                "LISTS_FIRST_FILTER_UNJUDGED{why=JUNK_RUN_NOT_READ}".to_owned(),
+            ),
             scenario_id: "scn-1".to_owned(),
             scenario_revision: 1,
             playbook: if watch { None } else { Some("A2".to_owned()) },
@@ -1770,8 +1808,9 @@ mod tests {
         );
         assert_eq!(
             watch["first_filter_blank_reason"]["text"],
-            "1차 필터 판정이 아직 생산되지 않음 — 통과로 보지 않고 미판정으로 둠"
+            "1차 필터(잡주 거르개)를 판정하지 못함 — 통과로 보지 않고 미판정으로 둠 — 잡주 판정 실행을 읽지 못함 — 여덟 규칙 모두 판정 불가"
         );
+        assert_eq!(watch["first_filter_blank_reason"]["code"], "NOT_READY");
         // No candidate record in this file: the coordinates say so.
         assert!(watch["entry"].is_null());
         assert_eq!(watch["entry_blank_reason"]["code"], "UNJUDGEABLE");
@@ -1807,7 +1846,17 @@ mod tests {
         let (reason, words) =
             lists_reason("LISTS_CANDIDATE_CLOSED{terminal=THESIS_INVALIDATED}").unwrap();
         assert_eq!(reason.reason.code(), "LISTS_CANDIDATE_CLOSED");
-        assert_eq!(words, "후보가 닫혀 목록에서 빠짐 — 진입 전 논지 무효");
+        assert_eq!(words, "후보가 닫혀 목록에서 빠짐 — 논지 무효");
+        // The first filter's arguments in words: the rule that held, the rules left unjudged.
+        let (_, failed) = lists_reason("LISTS_FIRST_FILTER_FAILED{rule=JUNK_AUDIT}").unwrap();
+        assert_eq!(
+            failed,
+            "1차 필터(잡주 거르개)에 걸려 목록에서 빠짐 — 24개월 안 감사의견 한정 · 부적정 · 의견거절(미장: 이전 재무제표를 믿을 수 없다는 공시)"
+        );
+        let (_, partial) = lists_reason("LISTS_FIRST_FILTER_PARTIAL{unjudged=2}").unwrap();
+        assert!(partial.ends_with(" — 판정 못 한 규칙 2개"), "{partial}");
+        let (_, all) = lists_reason("LISTS_FIRST_FILTER_UNJUDGED{why=ALL_RULES_UNJUDGED}").unwrap();
+        assert!(all.ends_with(" — 여덟 규칙 모두 판정하지 못함"), "{all}");
         let mut defects = Vec::new();
         let why = reason_blank("LISTS_NOT_A_CODE", "c-1", &mut defects);
         assert_eq!(why["code"], "UNJUDGEABLE");
