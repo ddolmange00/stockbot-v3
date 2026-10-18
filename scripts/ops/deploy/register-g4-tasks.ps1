@@ -40,7 +40,13 @@
     finnhub                STOCK Data finnhub                       daily   07:00  data-job.cmd finnhub --env-file env\trade.env + the runner pair (6E:188)
     mover_capture_kr / _us STOCK Data mover_capture KR / US         daily 19:10 / 08:10  data-job.cmd mover_capture --market KR|US (6E:111)
     kr_sector_indexes      STOCK Ingest D1 KR sector indexes        Mon-Fri 18:45  kr-sector-indexes.cmd (6E:112: "after 18:30")
-  The runner pair = --runtime-state C:/stock/state --shadow-config C:/stock/deploy/shadow_config.json.
+    credit_balance         STOCK Data credit_balance KR             Mon-Fri 17:40  credit-balance.cmd (stock-stream --credit-daily, 6E:190)
+    kis_consensus          STOCK Data kis_consensus KR              daily   18:10  kis-consensus.cmd (both KIS TRs, then stock-analysis
+                                                                                   consensus --market KR --mode commit, 6E:188, 194)
+    kis_etf_holdings       STOCK Data kis_etf_holdings KR           Mon-Fri 18:40  kis-etf-holdings.cmd (6E:203)
+    ir_notices             STOCK Data ir_notices KR                 daily 08:00 and 19:00  ir-notices.cmd (6E:208)
+  The runner pair = --runtime-state C:/stock/state --shadow-config C:/stock/deploy/shadow_config.json. The four
+  wrappers above (scripts\ops\bin\*.cmd) take the collector's env file and token cache (stockctl.toml [collector]).
 
   Changed - the action's arguments only (trigger, settings, principal and Enabled state as they are; refused when
   the arguments are neither the old nor the new ones - somebody else changed the task):
@@ -56,14 +62,16 @@
   step m runner inputs - disclosures_us among them -, stack-boot, US universe monthly, the live / paper execd tasks
   and their password prompt); STOCK Data k1_naver_purge (its definition stays; only daily.ps1 changes, 8-4); the
   tasks kept Disabled (us_cboe, us_shint, short_volume US, massive_ca, us_identity lists, market_context US cnn,
-  open_gap capture); us_regsho (not registered, 6E:155); and the runbook lines with no wrapper or job to run -
-  listed at the end of every run.
+  open_gap capture); us_regsho (not registered, 6E:155); and the runbook lines with nothing to schedule here -
+  listed at the end of every run, with the wrappers to copy into C:\stock\bin.
 
-  Readiness: each entry names what it runs - the wrapper in C:\stock\bin, the job file under the repository
-  C:\stock\bin\data-job.cmd runs (REPO=), the release's binaries (a byte marker only this release's build holds) and
-  the stockcore wheel where the runbook says so. -Apply refuses an entry that is not ready, by name (exit 2), and
-  does the rest: run it after deploy step f (binaries, wheel), 8-0 (the main tree at the release) and 8-4 (the hand
-  copies) - before that a registered task would fail at every run.
+  Readiness: each entry names what it runs - the wrapper in C:\stock\bin (byte-equal to the repository's
+  scripts\ops\bin copy: an old copy is worse than none), the job file under the repository C:\stock\bin\data-job.cmd
+  runs (REPO=), the release's binaries (a byte marker only this release's build holds) and the stockcore wheel where
+  the runbook says so. -Apply refuses an entry that is not ready, by name (exit 2), and does the rest: run it after
+  deploy step f (binaries, wheel), 8-0 (the main tree at the release) and 8-4 (the hand copies; every run prints the
+  wrappers to copy and their state) - before that a registered task would fail at every run. What a byte check cannot
+  see is printed as a note on the entry (e.g. a name an env file must hold - env files are never read here).
 
   Idempotent: an entry already as specified is left alone; a new task found different is rewritten to the
   specification with its Enabled state kept. Every existing task is exported to -ArchiveDir before it is changed;
@@ -142,8 +150,12 @@ if ($Rollback) {
 }
 
 # --- what each entry needs --------------------------------------------------------------------------------------
-function Need([string]$Path, [string]$Why, [string]$Marker = '') {
-    [pscustomobject]@{ Path = $Path; Why = $Why; Marker = $Marker }
+function Need([string]$Path, [string]$Why, [string]$Marker = '', [string]$SameAs = '') {
+    [pscustomobject]@{ Path = $Path; Why = $Why; Marker = $Marker; SameAs = $SameAs }
+}
+# A wrapper the task runs: in C:\stock\bin and byte-equal to the repository's scripts\ops\bin copy (8-4).
+function WrapperNeed([string]$Name, [string]$Why = 'the wrapper (runbook 8-4 copy)') {
+    Need (Join-Path $Bin $Name) $Why '' (Join-Path $Repo "scripts\ops\bin\$Name")
 }
 function JobNeed([string]$Job, [string]$Marker = '') {
     Need (Join-Path $Jobs "$Job.py") "the job C:\stock\bin\data-job.cmd runs (the main tree at the release, 8-0)" $Marker
@@ -153,17 +165,24 @@ $NeedDataJob = Need $DataJob 'the data-job wrapper'
 $NeedFilings = Need (Join-Path $Bin 'stock-filings.exe') 'stock-filings.exe (runbook 0-3: not in the deploy $Exes - add it, or copy it in 8-4)'
 $NeedAnalysis = Need (Join-Path $Bin 'stock-analysis.exe') "this release's stock-analysis.exe (deploy step f)" 'risk-factors'
 $NeedSurface = Need (Join-Path $Bin 'stock-surface.exe') "this release's stock-surface.exe (deploy step f; interest-symbols)" 'interest-symbols'
+function FilingsNeed([string]$Verb) {
+    Need (Join-Path $Bin 'stock-filings.exe') "stock-filings.exe with $Verb (runbook 0-3)" $Verb
+}
+# sec-form4 and sec-10k read SEC_USER_AGENT from the env file alone (stock-filings.rs sec_form4 / sec_10k; the other SEC
+# readers fall back to the process environment, sec_user_agent()); the data jobs' logs of 2026-10-17 load that name
+# from the process environment, none from env\trade.env. Not checkable without reading the file - a note.
+$SecAgentNote = 'SEC_USER_AGENT must be in env\trade.env itself: sec-form4 / sec-10k read the env file only (no process-env fallback) and the 10-17 logs show the name only in the process environment - else this exits SEC_USER_AGENT_MISSING'
 function WheelNeed([string]$Marker) {
     Need $Wheel "this release's stockcore wheel in venv-desk (deploy step f)" $Marker
 }
 
 function NewTask([string]$Key, [string]$Name, [string]$Arguments, [string[]]$Days, [string[]]$At, [string]$Limit,
-                 [string]$What, [object[]]$Needs) {
+                 [string]$What, [object[]]$Needs, [string]$Note = '') {
     [pscustomobject]@{
         Kind = 'new'; Key = $Key; Name = $Name; Execute = $Launcher; Arguments = $Arguments; Days = @($Days)
         At = @($At); Limit = [System.Xml.XmlConvert]::ToString([System.Xml.XmlConvert]::ToTimeSpan($Limit))
         Description = "Desk data job (no trading authority), G4 2026-10-19 (register-g4-tasks.ps1) - $What"
-        Needs = @($NeedLauncher) + @($Needs)
+        Needs = @($NeedLauncher) + @($Needs); Note = $Note
     }
 }
 function ChangeTask([string]$Key, [string]$Name, [string]$Execute, [string]$From, [string]$To, [object[]]$Needs, [string]$Note = '') {
@@ -183,7 +202,7 @@ $StandingLog = ' >> C:\stock\logs\us-daily-standing.log 2>&1'
 $Specs = @(
     (NewTask 'm1_kr_recheck' 'STOCK Ingest M1 KR recheck' (Join-Path $Bin 'minute-kr-recheck.cmd') $MonFri @('09:35') 'PT1H' `
         'KR minute days the evening ingest deferred or left incomplete, judged again at the next session 09:35 (RECHECK_MISSED exit 4 when it does not run)' `
-        @((Need (Join-Path $Bin 'minute-kr-recheck.cmd') 'the wrapper (runbook 8-4 copy)'),
+        @((WrapperNeed 'minute-kr-recheck.cmd'),
           (Need (Join-Path $Bin 'py-module.cmd') 'the py-module wrapper'),
           (Need (Join-Path $Repo 'scripts\ops\backfill_minute_bars.py') 'the minute ingest at the release (8-0)' '--recheck-incomplete'),
           (WheelNeed 'symbol_listing_states'))),
@@ -202,7 +221,8 @@ $Specs = @(
           (Need (Join-Path $Repo 'data\state\us_universe') 'the US universe versions folder'))),
     (NewTask 'kr_index_membership' 'STOCK Data kr_index_membership' "$DataJob kr_index_membership" $MonFri @('18:30') 'PT30M' `
         'KOSPI200 / KOSDAQ150 constituents from the KIS masters -> relations kis_master_index (keyless)' `
-        @($NeedDataJob, (JobNeed 'kr_index_membership'), (WheelNeed 'rows_snapshot_commit'))),
+        @($NeedDataJob, (JobNeed 'kr_index_membership'), (WheelNeed 'rows_snapshot_commit')) `
+        'first: data-job.cmd kr_index_membership --dry-run once - counts 201 / 150, non_stock_flagged 0 (6E:165, runbook D14)'),
     (NewTask 'statements_kr' 'STOCK Data statements KR' "$DataJob statements --market KR $EnvArg" $EveryDay @('20:20') 'PT2H40M' `
         'OpenDART full statements (dart-statements, 8,000 calls) -> statements.v1' @($NeedDataJob, (JobNeed 'statements'), $NeedFilings, $NeedAnalysis)),
     (NewTask 'statements_us' 'STOCK Data statements US' "$DataJob statements --market US $EnvArg" $EveryDay @('06:00') 'PT2H40M' `
@@ -212,11 +232,12 @@ $Specs = @(
         @($NeedDataJob, (JobNeed 'ownership'), $NeedFilings, $NeedAnalysis, $NeedSurface)),
     (NewTask 'ownership_us' 'STOCK Data ownership US' "$DataJob ownership --market US $EnvArg $Pair" $EveryDay @('07:30') 'PT3H40M' `
         'SEC Form 4, 10-K Item 1A, SEC documents -> ownership.v1, sec_documents.v1 (scope = interest + stored analyses)' `
-        @($NeedDataJob, (JobNeed 'ownership'), $NeedFilings, $NeedAnalysis, $NeedSurface)),
+        @($NeedDataJob, (JobNeed 'ownership'), $NeedFilings, $NeedAnalysis, $NeedSurface) $SecAgentNote),
     (NewTask 'business_reports_kr' 'STOCK Data business_reports KR' "$DataJob business_reports --market KR $EnvArg" $EveryDay @('19:00') 'PT3H40M' `
         'DART business reports of every KR name (600 calls / 600 MB a run) -> relations, segments, risk_factors' @($NeedDataJob, (JobNeed 'business_reports'), $NeedFilings, $NeedAnalysis)),
     (NewTask 'business_reports_us' 'STOCK Data business_reports US' "$DataJob business_reports --market US $EnvArg" $EveryDay @('08:30') 'PT3H40M' `
-        'SEC 10-K of every US filer (4,000 calls / 3,000 MB a run) -> relations, segments, risk_factors' @($NeedDataJob, (JobNeed 'business_reports'), $NeedFilings, $NeedAnalysis)),
+        'SEC 10-K of every US filer (4,000 calls / 3,000 MB a run) -> relations, segments, risk_factors' @($NeedDataJob, (JobNeed 'business_reports'), $NeedFilings, $NeedAnalysis) `
+        $SecAgentNote),
     (NewTask 'finnhub' 'STOCK Data finnhub' "$DataJob finnhub $EnvArg $Pair" $EveryDay @('07:00') 'PT3H40M' `
         'Finnhub pass + earnings (reads stop at 08:25 KST) -> company_news.v1, consensus.v1 US; the 16:10 stand-alone task is not registered' `
         @($NeedDataJob, (JobNeed 'finnhub'), $NeedFilings, $NeedAnalysis, $NeedSurface)),
@@ -226,14 +247,30 @@ $Specs = @(
         'missed movers of the last 3 settled US sessions -> analysis mover_capture (measurement only)' @($NeedDataJob, (JobNeed 'mover_capture'), $NeedAnalysis)),
     (NewTask 'kr_sector_indexes' 'STOCK Ingest D1 KR sector indexes' (Join-Path $Bin 'kr-sector-indexes.cmd') $MonFri @('18:45') 'PT30M' `
         'the 46 KIS sector indexes of the atlas KR sectors as lake D1 bars, last 5 sessions (after the 18:30 official close)' `
-        @((Need (Join-Path $Bin 'kr-sector-indexes.cmd') 'the wrapper (copy scripts\ops\bin\kr-sector-indexes.cmd - not in the 8-4 list)'),
+        @((WrapperNeed 'kr-sector-indexes.cmd' 'the wrapper (not in the runbook 8-4 copy list - add it)'),
           $NeedDataJob, (JobNeed 'kr_sector_indexes'))),
+    (NewTask 'credit_balance' 'STOCK Data credit_balance KR' (Join-Path $Bin 'credit-balance.cmd') $MonFri @('17:40') 'PT30M' `
+        'KIS credit balances of every KR instrument of the shadow config (stock-stream --credit-daily, ~2,850 calls at 8/s) -> credit_balance.v1' `
+        @((WrapperNeed 'credit-balance.cmd'), (Need (Join-Path $Bin 'stock-stream.exe') "this release's stock-stream.exe (--credit-daily, deploy step f)" 'credit-daily')) `
+        'a second stock-stream.exe beside the collector for ~6 min: the standalone supervisor waits 60 s before restarting its collector while it runs (standalone.rs 370-379), and deploy step c would see it as a service image - keep installs clear of 17:40'),
+    (NewTask 'kis_consensus' 'STOCK Data kis_consensus KR' (Join-Path $Bin 'kis-consensus.cmd') $EveryDay @('18:10') 'PT1H' `
+        'KIS analysts opinions, both TRs (~5,400 calls at 8/s, ~12 min), then stock-analysis consensus --market KR --mode commit -> consensus.v1' `
+        @((WrapperNeed 'kis-consensus.cmd'), (FilingsNeed 'kis-consensus'), $NeedAnalysis) `
+        'shares the KIS quote key with STOCK Ref investor_flow KR close (18:10, a Python data job ~14/s): 8 + 14 > the key''s 20/s - not moved here (outside the DART / SEC budget), the lead may shift one'),
+    (NewTask 'kis_etf_holdings' 'STOCK Data kis_etf_holdings KR' (Join-Path $Bin 'kis-etf-holdings.cmd') $MonFri @('18:40') 'PT30M' `
+        'KR ETF constituents from KIS (~1,000 calls at 8/s, at most 1,500) -> the analysis lake' `
+        @((WrapperNeed 'kis-etf-holdings.cmd'), (FilingsNeed 'kis-etf-holdings')) `
+        'first: kis-etf-holdings.cmd --dry-run once (the ETF count); the first run''s JSON sample goes to 8f - no KR model reads the dataset until its units are confirmed (6E:203)'),
+    (NewTask 'ir_notices' 'STOCK Data ir_notices KR' (Join-Path $Bin 'ir-notices.cmd') $EveryDay @('08:00', '19:00') 'PT30M' `
+        'IR notices among the DART poll''s filings of the last 7 days, documents read (200 DART calls a run) -> events source=dart_ir' `
+        @((WrapperNeed 'ir-notices.cmd'), (FilingsNeed 'ir-notices')) `
+        'its input is the DART poll (events source=dart_list_poll, the disclosures_kr task deploy step m turns on with Shadow): before Shadow it reads nothing'),
     (ChangeTask 'analysis_scores' 'STOCK Ref analysis_scores' $Launcher "$DataJob analysis_scores" (Join-Path $Bin 'analysis-scores.cmd') `
-        @((Need (Join-Path $Bin 'analysis-scores.cmd') 'the wrapper (runbook 8-4 copy)'),
+        @((WrapperNeed 'analysis-scores.cmd'),
           (Need (Join-Path $Bin 'stock-analysis.exe') "this release's stock-analysis.exe (scores)" 'scores --markets')) `
         'first: stock-analysis scores --markets KR,US --data-root <repo>\data --mode dry-run, failed count (6E:160 3)'),
     (ChangeTask 'owner_requests' 'STOCK Data owner_requests' $Launcher "$DataJob owner_requests" (Join-Path $Bin 'owner-requests.cmd') `
-        @((Need (Join-Path $Bin 'owner-requests.cmd') 'the wrapper (8-4: in the same step as the new stock-surface.exe)'),
+        @((WrapperNeed 'owner-requests.cmd' 'the wrapper (8-4: in the same step as the new stock-surface.exe)'),
           (Need (Join-Path $Bin 'stock-surface.exe') "this release's stock-surface.exe (owner-requests)" 'owner-requests')) `
         'the .cmd fixes --notify-env-file env\trade.env: the owner settles DAILY_DIGEST_ENV_FILE first (runbook 9-6)'),
     (ChangeTask 'us_av_est' 'STOCK Data open_data us_av_est' $Launcher "$DataJob open_data --phase us_av_est" "$DataJob open_data --phase us_av_est $Pair" `
@@ -250,14 +287,11 @@ $Specs = @(
 
 # The runbook 8-5 lines this script does not register, and why (printed at the end of every run).
 $LeftOut = @(
-    'credit_balance 17:40 (stock-stream --credit-daily ...): no wrapper or data job in scripts/ops/bin or data_jobs - a raw exe line with placeholders (<quote env>, <collector token cache>)',
-    'kis-consensus 18:10 (stock-filings kis-consensus ... then stock-analysis consensus --market KR --mode commit): a two-command chain with no wrapper',
-    'kis-etf-holdings 18:40 (stock-filings kis-etf-holdings ...): no wrapper; 6E:203 wants a --dry-run first and its first sample sent to 8f',
-    'ir-notices 08:00 and 19:00 (stock-filings ir-notices ...): no wrapper',
     '--hot-demand on STOCK Ingest M1 KR / US (optional): minute-kr-daily.cmd passes no arguments, minute-us.cmd only %1 %2 - a task argument never reaches backfill_minute_bars',
     'report-worker --runtime-state / --shadow-config: no report-worker task or wrapper exists',
-    'kr-sector-indexes --history-sessions 300: a one-off run (KIS quote key), not a schedule',
-    'disclosures_us vs sec_filings_us: sec_filings_us is registered; disclosures_us is left as it is - deploy step m enables it at the Shadow phase ($ShadowInputPhases) unless the lead removes it there',
+    'kr-sector-indexes --history-sessions 300 and the sec_filings_us 731-day backfill (runner_inputs --phase sec_filings_us --universe data\state\us_universe --us-since-days 731, 6E:161 5): one-off runs, not schedules',
+    'disclosures_us: left as it is (deploy step m enables it with Shadow) - it and sec_filings_us write the same runner input (events source=sec_edgar + sec_fetch_receipts); it is the only 300 s path for held / pending US names, sec_filings_us the daily universe-wide record beside it',
+    'STOCK Data company_analysis US (existing): its new pre-fetch runs ownership.py --fetch-only (sec-form4 / sec-10k) - the same SEC_USER_AGENT-in-env-file note as ownership US',
     'restart of the two standalone tasks, the K1 purge path (daily.ps1), its removal 3 weeks after: not task definitions here'
 )
 # Never touched here: the runbook's "Disabled as they are", what the deploy script owns, and the K1 purge task.
@@ -303,11 +337,24 @@ function Test-Marker([string]$Path, [string]$Marker) {
     }
     return $script:Probe[$k]
 }
+# A wrapper copy against the repository's: 'same', 'missing', 'differs from <repo copy>' or 'no repository copy yet (8-0)'.
+function Get-CopyState($Need) {
+    if (-not (Test-Path -LiteralPath $Need.SameAs)) { return "no repository copy yet (8-0)" }
+    if (-not (Test-Path -LiteralPath $Need.Path)) { return 'missing' }
+    $a = (Get-FileHash -LiteralPath $Need.Path -Algorithm SHA256).Hash
+    $b = (Get-FileHash -LiteralPath $Need.SameAs -Algorithm SHA256).Hash
+    if ($a -eq $b) { return 'same' }
+    return "differs from $($Need.SameAs)"
+}
 function Get-NotReady($Spec) {
     $out = @()
     foreach ($n in $Spec.Needs) {
         if (-not (Test-Path -LiteralPath $n.Path)) { $out += "missing $($n.Path) - $($n.Why)" }
         elseif ($n.Marker -and -not (Test-Marker $n.Path $n.Marker)) { $out += "$($n.Path) has no '$($n.Marker)' - $($n.Why)" }
+        elseif ($n.SameAs) {
+            $state = Get-CopyState $n
+            if ($state -ne 'same') { $out += "$($n.Path) $state - $($n.Why)" }
+        }
     }
     return $out
 }
@@ -478,8 +525,8 @@ foreach ($i in $plan) {
             Say "    trigger   $((@($i.Task.Triggers | Where-Object { $_ } | ForEach-Object { Get-TriggerSig $_ }) -join ' | ')) (kept)"
             Say "    principal $($i.Task.Principal.UserId) $($i.Task.Principal.LogonType) $($i.Task.Principal.RunLevel); limit $($i.Task.Settings.ExecutionTimeLimit) (kept)"
         }
-        if ($s.Note) { Say "    note      $($s.Note)" }
     }
+    if ($s.Note) { Say "    note      $($s.Note)" }
     foreach ($d in $i.Detail) { Say "    differs   $d" }
     if (@('NEW', 'UPDATE', 'CHANGE') -contains $i.Status) {
         if ($i.NotReady.Count -eq 0) { Say '    ready     yes' } else { foreach ($n in $i.NotReady) { Say "    NOT READY $n" } }
@@ -567,6 +614,14 @@ foreach ($n in $Untouchable) {
 Say ''
 Say 'runbook 8-5 lines not registered here:'
 foreach ($l in $LeftOut) { Say "    $l" }
+# Every wrapper an entry of this run names, from the repository (the main tree at the release, 8-0) into C:\stock\bin
+# (8-4: never over a .cmd a task is running).
+$copies = @($Specs | ForEach-Object { $_.Needs } | Where-Object { $_.SameAs } | Sort-Object Path -Unique)
+if ($copies.Count -gt 0) {
+    Say ''
+    Say 'copy these to C:\stock\bin (runbook 8-4, while no task runs them):'
+    foreach ($c in $copies) { Say ("    {0} -> {1}: {2}" -f $c.SameAs, $c.Path, (Get-CopyState $c)) }
+}
 Say ''
 $counts = ($plan | Group-Object Status | ForEach-Object { "$($_.Name) $($_.Count)" }) -join ', '
 if ($Dry) {
