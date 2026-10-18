@@ -14,6 +14,7 @@ from stockbot.markets.us.sources.official_macro_releases import (
     parse_bls_calendar,
     parse_bls_calendar_detail,
     parse_bls_series,
+    parse_census_calendar,
 )
 from stockbot.shared.contracts.macro_actual import ACTUAL_RECEIPT_FIELDS
 
@@ -652,4 +653,85 @@ def test_bea_failure_is_isolated_from_the_bls_schedule() -> None:
 
     assert [row["event_id"] for row in rows] == ["US:BLS:CPI:2026-09-10"]
     receipt = next(r for r in receipts if r.get("source") == "BEA")
+    assert receipt["status"] == "ERROR" and receipt["error_type"] == "TimeoutError"
+
+
+# Census 경제지표 발표일정 목록의 실측 행 모양(2026-10-18 calendar-listview.html): 지표 · sorttable_customkey(ET) · 시각 · 기간.
+_CENSUS_HTML = """
+<table><tr height="20">
+   <td height="20"><a href="/retail">Advance Monthly Sales for Retail and Food Services</a></td>
+   <td sorttable_customkey="202609160830">September 16, 2026</td>
+   <td>8:30 AM</td>
+   <td>August 2026</td>
+   <td class="hiden">A202609160830</td>
+</tr>
+<tr height="20">
+   <td height="20"><a href="/econ/bfs/index.html">Business Formation Statistics</a></td>
+   <td sorttable_customkey="202609111000">September 11, 2026</td>
+   <td>10:00 AM</td>
+   <td>August 2026</td>
+</tr>
+<tr height="20">
+   <td height="20"><a href="/construction/nrs/index.html">New Residential Sales</a></td>
+   <td sorttable_customkey="202612241000">December 24, 2026</td>
+   <td>10:00 AM</td>
+   <td>November 2026</td>
+</tr>
+<tr height="20">
+   <td height="20"><a href="/retail">Advance Monthly Sales for Retail and Food Services</a></td>
+   <td sorttable_customkey="202401170830">January 17, 2024</td>
+   <td>8:30 AM</td>
+   <td>December 2023</td>
+</tr></table>
+"""
+
+
+def test_census_parser_keeps_tracked_indicators_at_their_eastern_time() -> None:
+    rows, stats = parse_census_calendar(_CENSUS_HTML)
+    by_id = {row["event_id"]: row for row in rows}
+    # 9월 = 서머타임(EDT, UTC-4) · 12월 = 표준시(EST, UTC-5) — 현지 일시를 그대로 UTC 로.
+    assert by_id["US:CENSUS:RETAIL_SALES:2026-09-16"]["scheduled_at_utc"] == "2026-09-16T12:30:00Z"
+    assert by_id["US:CENSUS:NEW_HOME_SALES:2026-12-24"]["scheduled_at_utc"] == "2026-12-24T15:00:00Z"
+    assert by_id["US:CENSUS:RETAIL_SALES:2026-09-16"]["data_period"] == "August 2026"
+    assert {row["schedule_source"] for row in rows} == {"CENSUS"}
+    assert {row["quality"] for row in rows} == {"OFFICIAL_SCHEDULE"}
+    assert stats["table_row_count"] == 4 and stats["row_count"] == 3
+    assert stats["untracked_indicators"] == ["Business Formation Statistics"]
+
+
+def test_census_schedule_is_off_by_default_windowed_and_isolated() -> None:
+    ics = _calendar(
+        "BEGIN:VEVENT", "DTSTART:20260910T123000Z",
+        "SUMMARY:Consumer Price Index", "END:VEVENT",
+    )
+    fetched: list[str] = []
+
+    def fetch(url: str) -> str:
+        fetched.append(url)
+        return _CENSUS_HTML if "census.gov" in url else ics
+
+    now = datetime(2026, 9, 5, tzinfo=UTC)
+    off_rows, _ = collect_macro_releases(now, MacroSourceConfig(fetch_text=fetch))
+    assert not any("census.gov" in url for url in fetched)
+    assert not any(row["event_id"].startswith("US:CENSUS:") for row in off_rows)
+
+    on_rows, receipts = collect_macro_releases(now, MacroSourceConfig(fetch_text=fetch, include_census_schedule=True))
+    # 최신 연도 목록 + 올해 목록 두 쪽(같은 행은 하나로).
+    assert sum("census.gov" in url for url in fetched) == 2
+    assert any(url.endswith("calendar-listview-2026.html") for url in fetched)
+    ids = {row["event_id"] for row in on_rows}
+    assert {"US:CENSUS:RETAIL_SALES:2026-09-16", "US:CENSUS:NEW_HOME_SALES:2026-12-24"} <= ids
+    assert "US:CENSUS:RETAIL_SALES:2024-01-17" not in ids       # 창 밖 과거 일정은 적재하지 않는다
+    receipt = next(r for r in receipts if r.get("source") == "CENSUS")
+    assert receipt["status"] == "OK" and receipt["row_count"] == 2
+    assert {row["source_status"] for row in on_rows if row["schedule_source"] == "CENSUS"} == {"LIVE_OK"}
+
+    def failing(url: str) -> str:
+        if "census.gov" in url:
+            raise TimeoutError("no route")
+        return ics
+
+    rows, receipts = collect_macro_releases(now, MacroSourceConfig(fetch_text=failing, include_census_schedule=True))
+    assert [row["event_id"] for row in rows] == ["US:BLS:CPI:2026-09-10"]
+    receipt = next(r for r in receipts if r.get("source") == "CENSUS")
     assert receipt["status"] == "ERROR" and receipt["error_type"] == "TimeoutError"

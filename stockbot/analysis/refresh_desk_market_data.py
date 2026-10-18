@@ -199,6 +199,9 @@ def refresh_official_macro(
         # 보류되고 KR 피라미딩 ADD 가 거부된다 — **보수화 방향의 거래 동작 변경**이며 그것이
         # 승인된 내용이다(취소 스위치 = env ``PUBLIC_MACRO_BEA_SCHEDULE_ENABLED=false``).
         include_bea_schedule=settings.get_bool("PUBLIC_MACRO_BEA_SCHEDULE_ENABLED", True),
+        # Census 경제지표 발표일정(소매판매·내구재·주택착공·신규주택판매·무역수지) — 리드 2026-10-18 승인(연방 저작물). 일정
+        # 전용 kind 라 이벤트 창 커널에 들어가지 않는다(거래 동작 변경 없음). 끄기 = env PUBLIC_MACRO_CENSUS_SCHEDULE_ENABLED=false.
+        include_census_schedule=settings.get_bool("PUBLIC_MACRO_CENSUS_SCHEDULE_ENABLED", True),
     )
     rows, receipts = collect_macro_releases(now, config)
     MacroReleaseStore(Path(state_dir) / _MACRO_STORE_FILENAME).capture(rows, receipts)
