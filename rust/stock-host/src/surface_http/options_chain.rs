@@ -225,7 +225,7 @@ impl K200Options {
 /// `YYYY-MM` of the KST month of `now_ns` and the [`MONTHS_BACK`] before it, newest first.
 fn month_labels(now_ns: i64) -> Vec<String> {
     let kst = chrono::FixedOffset::east_opt(9 * 3600).expect("KST");
-    let now = kst.timestamp_nanos(now_ns);
+    let now = chrono::DateTime::from_timestamp_nanos(now_ns).with_timezone(&kst);
     let Some(first) = NaiveDate::from_ymd_opt(now.year(), now.month(), 1) else {
         return Vec::new();
     };
