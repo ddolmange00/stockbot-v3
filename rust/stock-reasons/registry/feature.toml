@@ -3182,3 +3182,15 @@ family = "input_state"
 input_state = "MISSING"
 input = "financials"
 legacy = true
+
+[[reason]]
+code = "NEWS_ITEMS_PAST_TERMS_WINDOW"
+ko = "그 판단 시점의 뉴스는 약관 보관 기한이 지나 셀 수 없음"
+detail = "네이버 검색 API 약관(21일)으로 그때의 뉴스 항목이 지워졌고 어조 수는 따로 저장하지 않는다 — 약 16일보다 오래된 판단의 재생"
+kind = "data_gap"
+severity = "info"
+measure = ["data_health"]
+family = "input_state"
+input_state = "UNSUPPORTED"
+input = "news"
+name_exempt = "스토리 입력 원인 어휘 — stock_analysis::story_inputs 원인 표(35)의 철자와 같아야 함"
