@@ -134,6 +134,33 @@ describe('시스템(ui.data_health.v1 · ui.log_tail.v1) — 생산자 골든', 
     expect(contractPath(() => parseDataHealth(bad))).toBe('$.data.symbol_master_daily.latest.report.result');
   });
 
+  it('잡주 거르개 판정 건강(JUNK_HEALTH) — 서버 문장 · 수 그대로, 기록 없는 시장은 사유, 옛 서버는 null', () => {
+    const env = raw('systemData');
+    delete env.data.junk_filter;
+    expect(parseDataHealth(structuredClone(env)).data.junk_filter).toBeNull();
+    env.data.junk_filter = {
+      markets: {
+        KR: {
+          state: 'JUNK_RUN_STALE', warning: true, session: '2026-10-16', observed_at: '2026-10-16T06:40:00.000000Z',
+          judged: 40, junk: 2, pass: 5, pass_partial: 3, unjudged: 30, unjudged_ppm: 750000,
+          causes: [{ code: 'JUNK_RUN_STALE', words: '잡주 판정 실행이 오래됨', count: 30 }],
+          sentence: '판정의 절반 넘게 규칙을 판정하지 못함 — 잡주 판정 실행이 오래됨',
+        },
+        US: null,
+        US_blank_reason: '잡주 거르개 판정 건강 기록이 최근 7일에 없음',
+      },
+      source: { name: 'runner_observations', status: 'OK', blank_reason: null },
+    };
+    const jf = parseDataHealth(env).data.junk_filter;
+    expect(jf?.markets.KR?.warning).toBe(true);
+    expect(jf?.markets.KR?.causes[0].count).toBe(30);
+    expect(jf?.markets.US).toBeNull();
+    expect(jf?.blank_reasons.US).toContain('최근 7일');
+    const bad = structuredClone(env);
+    bad.data.junk_filter.markets.KR.warning = 'yes';
+    expect(contractPath(() => parseDataHealth(bad))).toBe('$.data.junk_filter.markets.KR.warning');
+  });
+
   it('종목 마스터 — 판정 불가로 건너뛴 날(보고서 v3)은 원인 코드·세부와 함께, 다음 판정 보고서는 건너뛴 날을 이름 댄다', () => {
     const skipped = raw('systemData');
     const report = skipped.data.symbol_master_daily.latest.report;

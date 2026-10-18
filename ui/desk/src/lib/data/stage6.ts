@@ -1063,7 +1063,71 @@ export interface DataHealthData {
   completeness: { dir: string; markets: Record<AccountMarket, CompletenessMarket> };
   /** 미장 종목 마스터 일일 갱신(DAT-30, `symbols_us_daily_report.v2`) — 이 필드가 없는 옛 서버면 null. */
   symbol_master_daily: SymbolMasterDaily | null;
+  /** 러너의 잡주 거르개 판정 건강(관측 JUNK_HEALTH, G2 M11) — 시장마다 최근 7일의 가장 새 회차. 이 칸이 없는 옛 서버면 null. */
+  junk_filter: JunkFilterHealth | null;
   gaps: Stage6Gap[];
+}
+
+/** 한 시장의 잡주 거르개 판정 건강 — 서버 값 · 문장 그대로(경고 = 판정의 절반 넘게 규칙을 판정하지 못함). */
+export interface JunkFilterMarket {
+  state: string;
+  warning: boolean;
+  session: string | null;
+  observed_at: string | null;
+  judged: number | null;
+  junk: number | null;
+  pass: number | null;
+  pass_partial: number | null;
+  unjudged: number | null;
+  unjudged_ppm: number | null;
+  causes: { code: string; words: string; count: number }[];
+  sentence: string;
+}
+
+export interface JunkFilterHealth {
+  markets: Record<AccountMarket, JunkFilterMarket | null>;
+  /** 시장마다 기록이 없을 때의 사유. */
+  blank_reasons: Record<AccountMarket, string | null>;
+  source: { name: string; status: string; blank_reason: string | null };
+}
+
+function parseJunkFilter(value: unknown, path: string): JunkFilterHealth | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  const m = obj(has(o, 'markets', path), `${path}.markets`);
+  const mp = `${path}.markets`;
+  const one = (market: AccountMarket): JunkFilterMarket | null => {
+    const v = opt(m, market);
+    if (v === null) return null;
+    const x = obj(v, `${mp}.${market}`);
+    const p = `${mp}.${market}`;
+    const warning = has(x, 'warning', p);
+    if (typeof warning !== 'boolean') fail(`${p}.warning`, 'boolean', warning);
+    return {
+      state: str(has(x, 'state', p), `${p}.state`),
+      warning,
+      session: strOrNull(opt(x, 'session'), `${p}.session`),
+      observed_at: timeOrNull(opt(x, 'observed_at'), `${p}.observed_at`),
+      judged: numOrNull(opt(x, 'judged'), `${p}.judged`),
+      junk: numOrNull(opt(x, 'junk'), `${p}.junk`),
+      pass: numOrNull(opt(x, 'pass'), `${p}.pass`),
+      pass_partial: numOrNull(opt(x, 'pass_partial'), `${p}.pass_partial`),
+      unjudged: numOrNull(opt(x, 'unjudged'), `${p}.unjudged`),
+      unjudged_ppm: numOrNull(opt(x, 'unjudged_ppm'), `${p}.unjudged_ppm`),
+      causes: list(has(x, 'causes', p), `${p}.causes`, (c, cp) => {
+        const co = obj(c, cp);
+        return { code: str(has(co, 'code', cp), `${cp}.code`), words: str(has(co, 'words', cp), `${cp}.words`), count: num(has(co, 'count', cp), `${cp}.count`) };
+      }),
+      sentence: str(has(x, 'sentence', p), `${p}.sentence`),
+    };
+  };
+  const src = obj(has(o, 'source', path), `${path}.source`);
+  const sp = `${path}.source`;
+  return {
+    markets: { KR: one('KR'), US: one('US') },
+    blank_reasons: { KR: strOrNull(opt(m, 'KR_blank_reason'), `${mp}.KR_blank_reason`), US: strOrNull(opt(m, 'US_blank_reason'), `${mp}.US_blank_reason`) },
+    source: { name: str(has(src, 'name', sp), `${sp}.name`), status: str(has(src, 'status', sp), `${sp}.status`), blank_reason: strOrNull(opt(src, 'blank_reason'), `${sp}.blank_reason`) },
+  };
 }
 
 /** `SKIPPED_UNJUDGEABLE` (보고서 v3, 2026-10-18) = 그날 거래소 목록 사본이 다음 날 보관으로 바뀌어 판정할 수 없어 사유와 함께 건너뛴 날. */
@@ -1256,6 +1320,7 @@ function parseDataHealthData(value: unknown, path: string): DataHealthData {
       markets: perMarket(completeness, 'markets', `${path}.completeness`, parseCompletenessMarket),
     },
     symbol_master_daily: parseSymbolMasterDaily(opt(o, 'symbol_master_daily'), `${path}.symbol_master_daily`),
+    junk_filter: parseJunkFilter(opt(o, 'junk_filter'), `${path}.junk_filter`),
     gaps: gaps(has(o, 'gaps', path), `${path}.gaps`),
   };
 }

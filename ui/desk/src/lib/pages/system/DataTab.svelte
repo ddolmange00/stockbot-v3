@@ -346,6 +346,28 @@
         </div>
       </Section>
 
+      <!-- 러너의 잡주 거르개 판정 건강(관측 JUNK_HEALTH, G2 M11) — 판정의 절반 넘게 규칙을 판정하지 못하면 경고. 서버 문장 그대로. -->
+      <Section id="sys-junk-filter" title="잡주 거르개 판정 건강" meta={d.junk_filter && (d.junk_filter.markets.KR?.warning || d.junk_filter.markets.US?.warning) ? { tone: 'warn', text: '주의' } : null}>
+        {#if !d.junk_filter}
+          <ContractGap field="잡주 거르개 판정 건강" reason="이 서버 판본이 러너의 거르개 판정 건강을 싣지 않음" compact />
+        {:else}
+          {@const jf = d.junk_filter}
+          {#each ACCOUNT_MARKETS as m (m)}
+            {@const h = jf.markets[m]}
+            <p class="sm-line">
+              <span>{WORD[m]}</span>
+              {#if h}
+                <b class:warn={h.warning}>{h.warning ? '주의' : '정상'}</b>
+                <span class="tnum" use:tip={h.causes.length ? h.causes.map((c) => `${c.words} ${c.count}`).join(' · ') : null}>{h.sentence}</span>
+              {:else}
+                <span class="blank">{jf.blank_reasons[m] ?? '기록 없음'}</span>
+              {/if}
+            </p>
+          {/each}
+          {#if jf.source.status !== 'OK'}<p class="blank">{jf.source.blank_reason ?? '러너 관측 기록을 읽지 못함'}</p>{/if}
+        {/if}
+      </Section>
+
       <Section id="sys-symbol-master" title="종목 마스터 일일 갱신 — 미장" meta={d.symbol_master_daily ? { tone: 'muted', text: d.symbol_master_daily.dir } : null}>
         {#if !d.symbol_master_daily}
           <ContractGap field="종목 마스터 일일 갱신" reason="이 서버 판본이 보고서를 싣지 않음(다음 릴리스)" compact />

@@ -45,8 +45,8 @@ describe('ui.alert_feed.v1 가드', () => {
     for (const kind of ['TP1_HALF_STOP_SET', 'ADVERSE_FILING', 'EARNINGS_D1', 'CANDIDATE_ARMED', 'CANDIDATE_DROPPED', 'FILING'] as const) {
       expect(d.groups.some((g) => g.kind === kind), kind).toBe(true);
     }
-    // 관측 기록 없음 · 매수 1호가를 모르는 보유(손절선 근처 상태 그대로) · 뉴스 수집이 없는 후보 000660(이름 줄) — 원인 줄로.
-    expect(sourceLines([d]).map((s) => s.name)).toEqual(['runner_observations', 'sell_slots', 'company_news']);
+    // 관측 기록 없음(그래서 잡주 거르개 판정 건강 기록도 없음) · 매수 1호가를 모르는 보유(손절선 근처 상태 그대로) · 뉴스 수집이 없는 후보 000660(이름 줄) — 원인 줄로.
+    expect(sourceLines([d]).map((s) => s.name)).toEqual(['runner_observations', 'junk_filter', 'sell_slots', 'company_news']);
   });
 
   it('C11 — 꺼 둔 ④ 묶음은 빠지지 않고 표시 · 집계된다, ①② 는 꺼지지 않는다', () => {
@@ -156,7 +156,7 @@ describe('그리기 보조(판정 없음)', () => {
     ]) {
       expect(term('alertAtBasis', basis)?.known, basis).toBe(true);
     }
-    for (const status of ['OK', 'MISSING', 'UNREADABLE', 'NOT_CONFIGURED', 'NOT_SERVING', 'NOT_APPLICABLE', 'STALE']) {
+    for (const status of ['OK', 'MISSING', 'UNREADABLE', 'NOT_CONFIGURED', 'NOT_SERVING', 'NOT_APPLICABLE', 'STALE', 'WARN']) {
       expect(term('alertSourceStatus', status)?.known, status).toBe(true);
     }
     for (const s of [...kr.sources, ...us.sources]) expect(term('alertSource', s.name)?.known, s.name).toBe(true);

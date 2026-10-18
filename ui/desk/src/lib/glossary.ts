@@ -3689,6 +3689,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     interest_list: '관심 목록',
     candidate_lists: '러너 목록 이동(워치 · 후보)',
     company_news: '종목 뉴스 수집분(기사 제목 판정)',
+    junk_filter: '잡주 거르개 판정 건강(러너)',
   },
   /** 알림 원천 상태(서버 `sources[].status` — 실적 일정은 보유 일정 축의 상태를 그대로). */
   alertSourceStatus: {
@@ -3704,6 +3705,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     DEGRADED: '일부만',
     PARTIAL: '일부만(덮지 못한 종목 있음)',
     ABSENT: '원천 없음',
+    WARN: '주의',
   },
   alertCause: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER) — 알림 줄의 관리 원인(PM 원인 코드) · 후보 종료 사유
   /** 알림 끄기 거부(데스크 끄기 원장 `ui.alert_mutes.v1`, C11 — 63ed43be9). */

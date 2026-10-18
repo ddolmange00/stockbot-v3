@@ -85,7 +85,7 @@ fn terminal_words(code: &str) -> String {
 /// The registry's words of a junk-filter code a first-filter reason names (`why=JUNK_RUN_NOT_READ`,
 /// `rule=JUNK_AUDIT` — owner `junk`); `ALL_RULES_UNJUDGED` is the filter's own (every rule
 /// unjudged, no run cause).
-fn junk_words(code: &str) -> String {
+pub(crate) fn junk_words(code: &str) -> String {
     if code == "ALL_RULES_UNJUDGED" {
         return "여덟 규칙 모두 판정하지 못함".to_string();
     }

@@ -107,6 +107,16 @@
 //!
 //! Every source is stated in `sources` (`OK`, or why not — never an empty feed that looks calm),
 //! every `null` carries its reason ([`blank::reason_nulls`]).
+//!
+//! # The junk filter's health (`junk_filter` line)
+//!
+//! The runner's daily census of its junk filter (`runner_observations.v1` `JUNK_HEALTH`,
+//! `composition/junk_filter.rs` `JunkHealth`, G2 strategy audit M11) is no alert row — it is the
+//! state of a gate, not an event of a symbol: the newest census of the market in the window is the
+//! `junk_filter` source line — `OK`, `WARN` with its sentence when half the verdicts judged no rule
+//! (the filter's run missing, stale or of another rule version: discoveries pass it unjudged),
+//! `MISSING` when no census was written. The data health model reads the same census
+//! ([`junk_health_block`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -1178,9 +1188,9 @@ fn note_cache() -> &'static Mutex<NoteCache> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// The `SCENARIO_V2` revision notes of every state directory's observation files dated from the
-/// window's first KST day, and the `sources` line.
-fn revision_notes(state_dirs: &[PathBuf], since: i64) -> (Vec<Observation>, Value) {
+/// The `SCENARIO_V2` revision notes and the `JUNK_HEALTH` censuses of every state directory's
+/// observation files dated from the window's first KST day, and the `sources` line.
+pub(crate) fn revision_notes(state_dirs: &[PathBuf], since: i64) -> (Vec<Observation>, Value) {
     let first_day =
         local_datetime(since, market_tz(stock_domain::market::MarketId::Kr)).date_naive();
     let mut out = Vec::new();
@@ -1211,8 +1221,9 @@ fn revision_notes(state_dirs: &[PathBuf], since: i64) -> (Vec<Observation>, Valu
                         file.rows
                             .into_iter()
                             .filter(|o| {
-                                o.kind == "SCENARIO_V2"
-                                    && o.detail.as_deref().and_then(revision_of).is_some()
+                                (o.kind == "SCENARIO_V2"
+                                    && o.detail.as_deref().and_then(revision_of).is_some())
+                                    || o.kind == JUNK_HEALTH
                             })
                             .collect(),
                     );
@@ -1243,6 +1254,143 @@ fn revision_notes(state_dirs: &[PathBuf], since: i64) -> (Vec<Observation>, Valu
         source_line("runner_observations", "OK", None)
     };
     (out, line)
+}
+
+// ── junk filter health ─────────────────────────────────────────────────────────
+
+/// The observation kind of the runner's junk-filter census.
+pub const JUNK_HEALTH: &str = "JUNK_HEALTH";
+
+/// The newest `JUNK_HEALTH` census of `market` among `notes`.
+pub(crate) fn newest_junk_health(notes: &[Observation], market: &str) -> Option<Observation> {
+    notes
+        .iter()
+        .filter(|o| o.kind == JUNK_HEALTH && o.market.as_deref() == Some(market))
+        .max_by_key(|o| (o.session, o.at_ns))
+        .cloned()
+}
+
+/// A census's counts (`junk_filter::JunkHealth::detail`: `judged=… junk=… pass=… pass_partial=…
+/// unjudged=… unjudged_ppm=… [causes=CODE:n,…]`); a word that does not read is left out.
+fn junk_counts(detail: &str) -> (BTreeMap<String, i64>, Vec<(String, i64)>) {
+    let mut counts = BTreeMap::new();
+    let mut causes = Vec::new();
+    for word in detail.split_whitespace() {
+        let Some((key, value)) = word.split_once('=') else {
+            continue;
+        };
+        if key == "causes" {
+            causes.extend(value.split(',').filter_map(|pair| {
+                let (code, n) = pair.rsplit_once(':')?;
+                Some((code.to_string(), n.parse().ok()?))
+            }));
+        } else if let Ok(n) = value.parse() {
+            counts.insert(key.to_string(), n);
+        }
+    }
+    (counts, causes)
+}
+
+/// One market's census for the desk ([`junk_health_block`]): the state, the session, the counts,
+/// the unjudged share, the causes in words and the sentence; `None` = none in the window.
+pub(crate) fn junk_health_value(note: Option<&Observation>) -> Option<Value> {
+    let note = note?;
+    let state = note.code.clone().unwrap_or_else(|| "UNSTATED".to_string());
+    let (counts, causes) = junk_counts(note.detail.as_deref().unwrap_or_default());
+    let n = |key: &str| counts.get(key).copied();
+    let causes: Vec<Value> = causes
+        .iter()
+        .map(|(code, count)| json!({"code": code, "words": super::lists::junk_words(code), "count": count}))
+        .collect();
+    let warning = state != "OK";
+    let share = n("unjudged_ppm").map(|ppm| format!("{:.1}%", ppm as f64 / 10_000.0));
+    let mut sentence = format!(
+        "잡주 거르개 판정 {} — {}종목 중 걸림 {} · 통과 {} · 일부 규칙만 판정하고 통과 {} · 판정 못 함 {}{}",
+        note.session
+            .map_or_else(|| "세션 없음".to_string(), |d| d.to_string()),
+        n("judged").map_or_else(|| "—".into(), |v| v.to_string()),
+        n("junk").map_or_else(|| "—".into(), |v| v.to_string()),
+        n("pass").map_or_else(|| "—".into(), |v| v.to_string()),
+        n("pass_partial").map_or_else(|| "—".into(), |v| v.to_string()),
+        n("unjudged").map_or_else(|| "—".into(), |v| v.to_string()),
+        share
+            .as_ref()
+            .map_or_else(String::new, |s| format!("({s})")),
+    );
+    if warning {
+        sentence = format!(
+            "판정의 절반 넘게 규칙을 판정하지 못함 — {} · 새 발견이 거르개를 판정 없이 지나감. {sentence}",
+            super::lists::junk_words(&state)
+        );
+    }
+    let mut value = json!({
+        "state": state,
+        "warning": warning,
+        "session": note.session.map(|d| d.to_string()),
+        "observed_at": super::at_ns(note.at_ns),
+        "judged": n("judged"),
+        "junk": n("junk"),
+        "pass": n("pass"),
+        "pass_partial": n("pass_partial"),
+        "unjudged": n("unjudged"),
+        "unjudged_ppm": n("unjudged_ppm"),
+        "causes": causes,
+        "sentence": sentence,
+    });
+    blank::reason_nulls(&mut value, |key| {
+        blank::unjudgeable(
+            format!("러너의 거르개 판정 건강 기록에 {key} 값이 없거나 읽히지 않음"),
+            "runner_observations JUNK_HEALTH",
+            "기록 형식",
+        )
+    });
+    Some(value)
+}
+
+/// The `junk_filter` source line of one market's newest census (module doc, "The junk filter's
+/// health").
+fn junk_health_line(note: &Option<Observation>) -> Value {
+    match junk_health_value(note.as_ref()) {
+        None => source_line(
+            "junk_filter",
+            "MISSING",
+            Some(
+                "잡주 거르개 판정 건강 기록이 이 기간에 없음 — 러너가 아직 세지 않았거나 이전 판(새 발견의 거르개 상태를 모름)"
+                    .into(),
+            ),
+        ),
+        Some(value) if value["warning"] == true => source_line(
+            "junk_filter",
+            "WARN",
+            value["sentence"].as_str().map(str::to_string),
+        ),
+        Some(_) => source_line("junk_filter", "OK", None),
+    }
+}
+
+/// `ui.data_health.v1` `junk_filter` (module doc, "The junk filter's health"): each market's newest
+/// census in the alert window — `null` with its reason when none was written — and the observation
+/// files' line.
+pub(crate) fn junk_health_block(state_dirs: &[PathBuf], now_ns: i64) -> Value {
+    let (notes, line) = revision_notes(state_dirs, now_ns - WINDOW_NS);
+    let mut markets = Map::new();
+    for market in ["KR", "US"] {
+        let value = junk_health_value(newest_junk_health(&notes, market).as_ref());
+        let missing = value.is_none();
+        markets.insert(market.to_string(), value.unwrap_or(Value::Null));
+        if missing {
+            markets.insert(
+                format!("{market}_blank_reason"),
+                blank::not_ready(
+                    "잡주 거르개 판정 건강 기록이 최근 7일에 없음 — 러너가 아직 세지 않았거나 이전 판",
+                    None,
+                    None,
+                    "",
+                ),
+            );
+        }
+    }
+    json!({"markets": markets, "source": line})
 }
 
 // ── lake filing lists ──────────────────────────────────────────────────────────
@@ -2805,8 +2953,9 @@ pub fn feed(
         }
         let (notes, line) = revision_notes(&config.state_dirs, since);
         sources.push(line);
+        sources.push(junk_health_line(&newest_junk_health(&notes, market)));
         for note in notes {
-            if note.market.as_deref() != Some(market) {
+            if note.market.as_deref() != Some(market) || note.kind != "SCENARIO_V2" {
                 continue;
             }
             let (Some(candidate), Some(detail)) = (note.subject.clone(), note.detail.clone())
@@ -3224,6 +3373,52 @@ mod tests {
         for tier in Tier::ALL {
             assert!(Kind::ALL.iter().any(|k| k.tier() == tier), "{tier:?}");
         }
+    }
+
+    /// The junk census: counts and causes read from the runner's words, a warning's sentence names
+    /// the leading cause in words, a census that is not there is `MISSING` — never a calm line.
+    #[test]
+    fn junk_health_reads_the_census() {
+        let note = |code: &str, detail: &str| Observation {
+            at_ns: 1_760_000_000_000_000_000,
+            tick_seq: None,
+            market: Some("KR".into()),
+            session: NaiveDate::from_ymd_opt(2026, 10, 16),
+            kind: JUNK_HEALTH.into(),
+            account: None,
+            instrument: None,
+            subject: None,
+            code: Some(code.into()),
+            detail: Some(detail.into()),
+        };
+        let warn = note(
+            "JUNK_RUN_STALE",
+            "judged=40 junk=2 pass=5 pass_partial=3 unjudged=30 unjudged_ppm=750000 causes=JUNK_RUN_STALE:30",
+        );
+        let value = junk_health_value(Some(&warn)).unwrap();
+        assert_eq!(value["warning"], true);
+        assert_eq!(value["unjudged"], 30);
+        assert_eq!(value["causes"][0]["count"], 30);
+        let sentence = value["sentence"].as_str().unwrap();
+        assert!(sentence.contains("판정 못 함 30(75.0%)"), "{sentence}");
+        assert!(!sentence.contains("JUNK_"), "{sentence}");
+        assert_eq!(junk_health_line(&Some(warn))["status"], "WARN");
+        let ok = note(
+            "OK",
+            "judged=40 junk=2 pass=35 pass_partial=3 unjudged=0 unjudged_ppm=0",
+        );
+        assert_eq!(junk_health_line(&Some(ok.clone()))["status"], "OK");
+        assert!(
+            junk_health_value(Some(&ok)).unwrap()["causes"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(junk_health_line(&None)["status"], "MISSING");
+        let notes = vec![ok, note("JUNK_RUN_NOT_READ", "judged=1")];
+        // The newest of the market by session, then instant; another kind or market is not one.
+        assert!(newest_junk_health(&notes, "US").is_none());
+        assert!(newest_junk_health(&notes, "KR").is_some());
     }
 
     /// News verdict moves: a first 중립 seeds silently, 중립 → 악재 at the read that tips it, the
