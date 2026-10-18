@@ -1,11 +1,11 @@
 {
   "schema_version": "company_analysis.v1",
-  "analysis_id": "analysis_dc0032d24ee2e329f45b79a2",
+  "analysis_id": "analysis_3ac2941767c938b44b438d1d",
   "revision": "company_analysis:stock_analysis.company_us.v1",
   "pit_cutoff": "2026-10-15T07:21:03.123456+00:00",
   "evidence": {
     "schema_version": "instrument_evidence.v1",
-    "evidence_set_id": "evidence_93816728b594d386dd1f5824",
+    "evidence_set_id": "evidence_dafa1340bacfc1399295d94f",
     "symbol": "AAPL",
     "market": "US",
     "pit_cutoff": "2026-10-15T07:21:03.123456+00:00",
@@ -87,7 +87,7 @@
         "member_revisions": [
           "finnhub_news_34980136e771307888e4aa89",
           "finnhub_news_3102653f4a64db178e8b0651",
-          "us_news_activity_9dfaff61ef1dd9a84c9cad6d"
+          "us_news_activity_bac0b5e0ab71bee208db5b8f"
         ]
       },
       {
@@ -519,9 +519,9 @@
   ],
   "news_activity": {
     "as_of": "2026-10-15T07:21:03.123456+00:00",
-    "source_revision": "us_news_activity_9dfaff61ef1dd9a84c9cad6d",
-    "tone_rule": "news-tone.2026-10-18.1",
-    "window_start": "2026-08-12",
+    "source_revision": "us_news_activity_bac0b5e0ab71bee208db5b8f",
+    "tone_rule": "news-tone.2026-10-19.1",
+    "window_start": "2026-09-26",
     "window_end": "2026-10-13",
     "daily_counts": [
       {
@@ -547,7 +547,7 @@
       }
     ],
     "recent_days": 3,
-    "base_days": 60,
+    "base_days": 15,
     "recent_items": 1,
     "recent_good": 0,
     "recent_bad": 0,
@@ -657,7 +657,8 @@
         "buy": 22,
         "hold": 10,
         "sell": 3,
-        "strong_sell": 2
+        "strong_sell": 2,
+        "blank_reason": null
       },
       {
         "period": "2026-09-01",
@@ -665,7 +666,8 @@
         "buy": 21,
         "hold": 9,
         "sell": 2,
-        "strong_sell": 1
+        "strong_sell": 1,
+        "blank_reason": null
       },
       {
         "period": "2026-08-01",
@@ -673,7 +675,8 @@
         "buy": 20,
         "hold": 8,
         "sell": 1,
-        "strong_sell": 0
+        "strong_sell": 0,
+        "blank_reason": null
       }
     ],
     "aggregate_opinion_score": null

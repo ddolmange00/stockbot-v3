@@ -1,11 +1,11 @@
 {
   "schema_version": "company_analysis.v1",
-  "analysis_id": "analysis_7c7751cea1548d47cab60fc4",
+  "analysis_id": "analysis_f6ee59a0465e1ca727540865",
   "revision": "company_analysis:stock_analysis.company_kr.v1",
   "pit_cutoff": "2026-08-20T07:21:03.123456+00:00",
   "evidence": {
     "schema_version": "instrument_evidence.v1",
-    "evidence_set_id": "evidence_62bf89d11642bc00f516d604",
+    "evidence_set_id": "evidence_3bcdec73f3101e340b3edbfe",
     "symbol": "005930",
     "market": "KR",
     "pit_cutoff": "2026-08-20T07:21:03.123456+00:00",
@@ -83,15 +83,15 @@
         ]
       },
       {
-        "source": "scrin_news",
+        "source": "company_news",
         "section": "news",
-        "revision": "kr_news_activity_113fb8a9d31e3a0964c7c68d",
+        "revision": "kr_news_activity_398514dfcdd0dade19ff1bcb",
         "as_of": "2026-08-20T07:21:03.123456+00:00",
         "health": "LIVE",
         "coverage": 1.0,
         "blank_reason": "국장 뉴스 기사(제목·링크)는 저장 문서에 두지 않음 — 네이버 검색 API 약관 K1(21일 보관·AI 입력 금지); 제목 어조별 수(호재·악재·중립)는 news_activity, 제목은 데스크가 company_news.v1 KR 21일 창에서 읽음",
         "member_revisions": [
-          "kr_news_activity_113fb8a9d31e3a0964c7c68d"
+          "kr_news_activity_398514dfcdd0dade19ff1bcb"
         ]
       },
       {
@@ -639,326 +639,11 @@
   "news": [],
   "news_activity": {
     "as_of": "2026-08-20T07:21:03.123456+00:00",
-    "source_revision": "kr_news_activity_113fb8a9d31e3a0964c7c68d",
-    "tone_rule": "news-tone.2026-10-18.1",
-    "window_start": "2026-06-18",
+    "source_revision": "kr_news_activity_398514dfcdd0dade19ff1bcb",
+    "tone_rule": "news-tone.2026-10-19.1",
+    "window_start": "2026-08-02",
     "window_end": "2026-08-19",
     "daily_counts": [
-      {
-        "date": "2026-06-18",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-06-19",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-06-20",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-06-21",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-06-22",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-06-23",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-06-24",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-06-25",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-06-26",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-06-27",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-06-28",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-06-29",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-06-30",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-01",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-02",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-03",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-04",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-05",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-06",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-07",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-08",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-09",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-10",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-11",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-12",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-13",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-14",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-15",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-16",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-17",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-18",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-19",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-20",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-21",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-22",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-23",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-24",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-25",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-26",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-27",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-28",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-29",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-30",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-07-31",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
-      {
-        "date": "2026-08-01",
-        "items": 2,
-        "good": 1,
-        "bad": 0,
-        "neutral": 1
-      },
       {
         "date": "2026-08-02",
         "items": 2,
@@ -1087,15 +772,15 @@
       }
     ],
     "recent_days": 3,
-    "base_days": 60,
+    "base_days": 15,
     "recent_items": 3,
     "recent_good": 1,
     "recent_bad": 2,
     "recent_neutral": 0,
-    "base_items": 120,
-    "base_good": 60,
+    "base_items": 30,
+    "base_good": 15,
     "base_bad": 0,
-    "base_neutral": 60,
+    "base_neutral": 15,
     "tone": "BAD",
     "blank_reason": null,
     "items": [
@@ -1119,10 +804,189 @@
         "terms": [
           "공급계약체결"
         ]
+      },
+      {
+        "id": "naver_b20681n",
+        "tone": "NEUTRAL",
+        "terms": []
+      },
+      {
+        "id": "naver_b20681g",
+        "tone": "GOOD",
+        "terms": [
+          "수주"
+        ]
+      },
+      {
+        "id": "naver_b20680n",
+        "tone": "NEUTRAL",
+        "terms": []
+      },
+      {
+        "id": "naver_b20680g",
+        "tone": "GOOD",
+        "terms": [
+          "수주"
+        ]
+      },
+      {
+        "id": "naver_b20679n",
+        "tone": "NEUTRAL",
+        "terms": []
+      },
+      {
+        "id": "naver_b20679g",
+        "tone": "GOOD",
+        "terms": [
+          "수주"
+        ]
+      },
+      {
+        "id": "naver_b20678n",
+        "tone": "NEUTRAL",
+        "terms": []
+      },
+      {
+        "id": "naver_b20678g",
+        "tone": "GOOD",
+        "terms": [
+          "수주"
+        ]
+      },
+      {
+        "id": "naver_b20677n",
+        "tone": "NEUTRAL",
+        "terms": []
+      },
+      {
+        "id": "naver_b20677g",
+        "tone": "GOOD",
+        "terms": [
+          "수주"
+        ]
+      },
+      {
+        "id": "naver_b20676n",
+        "tone": "NEUTRAL",
+        "terms": []
+      },
+      {
+        "id": "naver_b20676g",
+        "tone": "GOOD",
+        "terms": [
+          "수주"
+        ]
+      },
+      {
+        "id": "naver_b20675n",
+        "tone": "NEUTRAL",
+        "terms": []
+      },
+      {
+        "id": "naver_b20675g",
+        "tone": "GOOD",
+        "terms": [
+          "수주"
+        ]
+      },
+      {
+        "id": "naver_b20674n",
+        "tone": "NEUTRAL",
+        "terms": []
+      },
+      {
+        "id": "naver_b20674g",
+        "tone": "GOOD",
+        "terms": [
+          "수주"
+        ]
+      },
+      {
+        "id": "naver_b20673n",
+        "tone": "NEUTRAL",
+        "terms": []
+      },
+      {
+        "id": "naver_b20673g",
+        "tone": "GOOD",
+        "terms": [
+          "수주"
+        ]
+      },
+      {
+        "id": "naver_b20672n",
+        "tone": "NEUTRAL",
+        "terms": []
+      },
+      {
+        "id": "naver_b20672g",
+        "tone": "GOOD",
+        "terms": [
+          "수주"
+        ]
+      },
+      {
+        "id": "naver_b20671n",
+        "tone": "NEUTRAL",
+        "terms": []
+      },
+      {
+        "id": "naver_b20671g",
+        "tone": "GOOD",
+        "terms": [
+          "수주"
+        ]
+      },
+      {
+        "id": "naver_b20670n",
+        "tone": "NEUTRAL",
+        "terms": []
+      },
+      {
+        "id": "naver_b20670g",
+        "tone": "GOOD",
+        "terms": [
+          "수주"
+        ]
+      },
+      {
+        "id": "naver_b20669n",
+        "tone": "NEUTRAL",
+        "terms": []
+      },
+      {
+        "id": "naver_b20669g",
+        "tone": "GOOD",
+        "terms": [
+          "수주"
+        ]
+      },
+      {
+        "id": "naver_b20668n",
+        "tone": "NEUTRAL",
+        "terms": []
+      },
+      {
+        "id": "naver_b20668g",
+        "tone": "GOOD",
+        "terms": [
+          "수주"
+        ]
+      },
+      {
+        "id": "naver_b20667n",
+        "tone": "NEUTRAL",
+        "terms": []
+      },
+      {
+        "id": "naver_b20667g",
+        "tone": "GOOD",
+        "terms": [
+          "수주"
+        ]
       }
     ],
     "sources": [
-      "scrin_news",
       "company_news"
     ]
   },
