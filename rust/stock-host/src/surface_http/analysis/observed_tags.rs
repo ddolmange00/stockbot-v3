@@ -269,6 +269,42 @@ fn edge_cells(tag: &str, run: &Result<Option<&StoredRun>, String>) -> Value {
     })
 }
 
+/// The KRX designation of each KR `ticker` at `now_ns` as the runner reads it — the runner's own
+/// reader over the `LakeInputs` this block already holds for `root` (refreshed the same way,
+/// [`LakeInputs::designation`]: the five `kr_status` fields of the latest knowable observation
+/// made on or after `fresh_from`, `classify_features` over them) — and the refresh's problem (what
+/// was read stays). The lists model's `flags` (`runtime::lists`) reads this; nothing here judges.
+pub(crate) fn designations(
+    root: &Path,
+    tickers: &[String],
+    now_ns: i64,
+    fresh_from: NaiveDate,
+) -> (
+    Vec<(
+        String,
+        crate::composition::runner_inputs::DesignationReading,
+    )>,
+    Option<String>,
+) {
+    let mut cache = CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let held = cache
+        .entry(root.to_path_buf())
+        .or_insert_with(|| Held::new(root));
+    let problem = held.refresh(MarketId::Kr, now_ns);
+    let readings = tickers
+        .iter()
+        .map(|ticker| {
+            (
+                ticker.clone(),
+                held.inputs.designation(ticker, now_ns, fresh_from),
+            )
+        })
+        .collect();
+    (readings, problem)
+}
+
 /// The `observed_tags` block of `inst` at `now_ns` for its as-of `session`, and its
 /// `source.files` entry (module doc). Never an error of the tab: what cannot be read is a
 /// `blank_reason` (no session) or a source's `unknown` reason.
