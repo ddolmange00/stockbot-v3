@@ -32,7 +32,10 @@ use stock_stream::public_http::PublicHttp;
 use stock_stream::rest::{KisRest, RestConfig};
 
 use super::store::DeskStore;
-use super::{DeskContext, DeskError, yahoo};
+use super::{DeskContext, DeskError};
+
+/// The agent the keyless public reads send (Binance, Bybit, Hyperliquid, the feeds).
+pub const PUBLIC_USER_AGENT: &str = "Mozilla/5.0";
 
 /// The arguments of one run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -153,7 +156,7 @@ pub fn main(args: impl IntoIterator<Item = String>) -> ExitCode {
     };
     let result = runtime.block_on(async move {
         let started = std::time::Instant::now();
-        let http = PublicHttp::new(yahoo::YAHOO_USER_AGENT)
+        let http = PublicHttp::new(PUBLIC_USER_AGENT)
             .map_err(|error| DeskError::Config(error.to_string()))?;
         let calendar = stock_data::calendar::UsRuleCalendar::nyse("desk-collect").ok();
         let mut ctx = DeskContext::new(

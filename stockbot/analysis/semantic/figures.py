@@ -17,8 +17,9 @@ directly:
 2. **read the original** — ``public_figure_digest.fetch_post_document`` (feed hosts only) and the
    schema-forced local-LLM digest ``produce_public_figure_digest`` (summary, key points, stance +
    evidence); LLM unavailable → the post says so, never a template;
-3. **observe reactions** — ``collect_post_reactions`` (Yahoo chart, completed 5-minute bars, +5/+30
-   minutes; KR semiconductors on the first completed KRX session) and the deterministic reading
+3. **observe reactions** — ``collect_post_reactions`` (KR semiconductors on the first completed KRX
+   session from the lake's KR daily bars; the four intraday axes were Yahoo bars and close with their
+   cause since Yahoo's terms forbid automated collection, 2026-10-18) and the deterministic reading
    ``interpret_post_reactions``;
 4. **market attribution** — the registry's own ``markets`` field per source (``US_STOCK``→US,
    ``KR_STOCK``→KR); a source without it has no market, stated.
@@ -43,6 +44,7 @@ from stockbot.analysis.public_figure_digest import (
     PUBLIC_FIGURE_DIGEST_SCHEMA_VERSION,
     REACTION_ELIGIBLE_DAYS,
     REACTION_SCHEMA_VERSION,
+    KrDailyCloses,
     PostReactionConfig,
     collect_post_reactions,
     digest_cache_dir,
@@ -63,6 +65,7 @@ from stockbot.analysis.public_figure_feed import (
 from stockbot.analysis.public_figure_store import PUBLIC_FIGURE_STORE_FILENAME, PublicFigureStore
 from stockbot.analysis.semantic.digest import ClassifyFn, classification_input, classify_direction
 from stockbot.analysis.semantic.llm import ChatFn, LlmAvailability, ollama_chat
+from stockbot.shared.paths import lake_canonical_dir
 from stockbot.shared.utils.atomic_json import read_json_or_none, write_json
 
 SCHEMA = "figure_semantic.v1"
@@ -74,7 +77,6 @@ DIGEST_MAX_AGE_DAYS = 14
 STORE_LIMIT = 100
 
 FetchText = Callable[[str], str]
-FetchJson = Callable[[str], object]
 
 
 def load_registry(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -210,7 +212,7 @@ def run(
     classify_fn: ClassifyFn | None = None,
     feed_fetch: FetchText | None = None,
     doc_fetch: FetchText | None = None,
-    reaction_fetch_json: FetchJson | None = None,
+    kr_daily_closes: KrDailyCloses | None = None,
     collect: bool = True,
     max_llm: int = 2,
     max_reactions: int = 2,
@@ -293,7 +295,10 @@ def run(
         eligible.sort(key=lambda item: str(item[0].get("published_at_utc") or ""), reverse=True)
         reactions = collect_post_reactions(
             eligible, now_utc, cache_dir,
-            PostReactionConfig(fetch_json=reaction_fetch_json, max_posts_per_cycle=max_reactions),
+            PostReactionConfig(
+                kr_daily_closes=kr_daily_closes, lake_root=lake_canonical_dir(state_dir),
+                max_posts_per_cycle=max_reactions,
+            ),
         )
     items: dict[str, Any] = {}
     for post in posts:

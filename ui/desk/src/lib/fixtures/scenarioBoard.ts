@@ -46,6 +46,9 @@ const kr = {
         { kind: 'LADDER', price: '206000', qty: '3', status: 'PLANNED', generation: 0 },
         { kind: 'LADDER', price: '204000', qty: '3', status: 'PLANNED', generation: 0 },
       ],
+      tp1_guard: null,
+      tp1_guard_blank_reason: { code: 'NOT_APPLICABLE', text: 'TP1 절반 손절(guard) 없음 — TP1 전이거나 TP1 기계가 이 로트를 지키지 않음(Waived · Deferred)' },
+      tp_lines: { state: 'Set', tp1: '219500', tp2: '226000', tp1_basis: 'STRONG_BAND', tp2_basis: 'SWING_HIGH', covers_lot: false },
     },
     {
       kind: 'LOT',
@@ -64,6 +67,8 @@ const kr = {
       zone: null,
       zone_blank_reason: { code: 'NOT_APPLICABLE', text: '존 기계 기록 없음' },
       legs: [],
+      tp1_guard: { qty: '15', line: '71000', order: null, order_blank_reason: { code: 'NOT_APPLICABLE', text: 'guard 몫의 보호 매도 없음 — guard 선 이탈 전(이탈하면 TP1_GUARD_STOP)' } },
+      tp_lines: { state: 'Guarded', tp1: '71500', tp2: '74200', tp1_basis: 'BAND', tp2_basis: 'ATR_CAP', covers_lot: false },
     },
     {
       kind: 'CANDIDATE',
@@ -121,7 +126,6 @@ const kr = {
   order: '로트(최근 갱신 순) → 후보(만료 이른 순, 같으면 id)',
   gaps: [
     { field: 'next_condition', reason: '다음 조건 한 줄(서버 문장 코드) — 러너가 대기 중인 조건 코드를 게시하지 않음(T1.6·T1.7 계약 뒤)' },
-    { field: 'tp1_guard', reason: 'TP1 절반 손절선 — 로트의 tp1_guard{qty, line} 은 b0 reducer 칸 뒤(T1.7)' },
   ],
   row_defects: [],
   blank_reason: null,

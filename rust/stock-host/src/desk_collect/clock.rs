@@ -25,8 +25,6 @@ pub const OFF_SESSION_TTL_SECS: f64 = 1_800.0;
 /// Which session shortens an axis' TTL (`build.py` `AxisRule.market_open`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gate {
-    /// Open while either KR or US is open (`us_futures`).
-    KrOrUs,
     /// Open while US is open (`us_realtime`).
     Us,
     /// Open while KR is open (`kr_index_live`).
@@ -88,7 +86,6 @@ pub fn us_session_open(now: DateTime<Utc>, calendar: Option<&UsRuleCalendar>) ->
 /// Whether `gate` is open at `now`.
 pub fn gate_open(gate: Gate, now: DateTime<Utc>, calendar: Option<&UsRuleCalendar>) -> bool {
     match gate {
-        Gate::KrOrUs => kr_session_open(now) || us_session_open(now, calendar),
         Gate::Us => us_session_open(now, calendar),
         Gate::Kr => kr_session_open(now),
         Gate::KrClosed => !kr_session_open(now),

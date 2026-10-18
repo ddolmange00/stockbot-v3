@@ -121,6 +121,28 @@ export function zoneCell(r: Pick<PositionRow, 'zone'>): { text: string; tip: str
   return { text: `존 개정 ${z.rev}${support}${zoneWaiting(z)}`, tip };
 }
 
+/**
+ * TP1 칸(FLOW-1018 §1-7) — guard 가 걸렸으면 절반의 손절선 · 수량, 아니면 TP1 · TP2 선. 서버 값 그대로, 상태 말은 용어집.
+ * 둘 다 없으면 null(행의 사유는 툴팁이 아니라 P-03 에서).
+ */
+export function tpCell(r: Pick<PositionRow, 'tp1_guard' | 'tp_lines'>): { text: string; tip: string } | null {
+  const g = r.tp1_guard;
+  const tp = r.tp_lines;
+  if (g === null && tp === null) return null;
+  const tip = [
+    tp ? say('judgeState', `pm.tp1.${tp.state}`, tp.state) : null,
+    g ? `TP1 guard — 절반 ${decimalText(g.qty)}주의 손절선 ${decimalText(g.line)}` : null,
+    g ? (g.order !== null ? `보호 매도 ${g.order}` : g.order_blank_reason) : null,
+    tp ? (tp.tp1 !== null ? `TP1 ${decimalText(tp.tp1)}${tp.tp1_basis ? `(${say('tpBasis', tp.tp1_basis, tp.tp1_basis)})` : ''}` : tp.why.tp1 ?? null) : null,
+    tp ? (tp.tp2 !== null ? `TP2 ${decimalText(tp.tp2)}${tp.tp2_basis ? `(${say('tpBasis', tp.tp2_basis, tp.tp2_basis)})` : ''} — guard 몫의 익절` : tp.why.tp2 ?? null) : null,
+    tp?.covers_lot ? '보유가 guard 수량 이하 — guard 선이 남은 전부의 손절' : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  if (g) return { text: `guard ${decimalText(g.line)} · ${decimalText(g.qty)}주`, tip };
+  return { text: tp && tp.tp1 !== null ? `TP1 ${decimalText(tp.tp1)}` : say('judgeState', `pm.tp1.${tp?.state ?? ''}`, 'TP1 선 없음'), tip };
+}
+
 /** 존 기계가 지금 기다리는 것(서버 값만): 지켜보는 띠에 닿음(거부 판정 가능 — 거부는 기록만). 없으면 빈 글자. */
 function zoneWaiting(z: NonNullable<PositionRow['zone']>): string {
   if (z.watch && z.touched) return ' · 띠 닿음';

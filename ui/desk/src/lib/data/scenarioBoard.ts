@@ -4,10 +4,11 @@
  *
  * 규칙
  * - 가격 · 상태 · 거리 · 만료는 서버 값 그대로. 화면은 한 줄 가격 사다리에 놓을 뿐이고 조건 판정 · 등급을 만들지 않는다.
- * - 값이 없으면 null + `<칸>_blank_reason`. 다음 조건 한 줄 · TP1 절반 손절선은 생산자가 없어 서버 `gaps` 에만 있다(화면에 없음).
+ * - 값이 없으면 null + `<칸>_blank_reason`. 다음 조건 한 줄은 생산자가 없어 서버 `gaps` 에만 있다(화면에 없음).
+ * - 로트의 TP1 guard(절반 손절선 · 수량)와 TP1 · TP2 선은 보유 행(position_row)과 같은 모양(runtime.ts parseTp1Guard · parseTpLines).
  */
 import { boolOrNull, has, intOrNull, list, num, obj, oneOf, opt, parseEnvelope, str, strOrNull, timeOrNull, type Envelope, type Obj } from './guard';
-import { decimal, decimalOrNull, parseZoneBand, type ZoneBand } from './runtime';
+import { decimal, decimalOrNull, parseTp1Guard, parseTpLines, parseZoneBand, type Tp1Guard, type TpLines, type ZoneBand } from './runtime';
 import { parseDistance, parseMark, type DistanceBlock, type MarkBlock } from './valuation';
 
 export const SCENARIO_BOARD_SCHEMA = 'ui.scenario_board.v1';
@@ -63,6 +64,10 @@ export interface BoardLot extends BoardCommon {
   zone: { support: ZoneBand | null; watch: ZoneBand | null; touched: boolean | null; rev: number | null } | null;
   zone_blank_reason: string | null;
   legs: BoardLeg[];
+  tp1_guard: Tp1Guard | null;
+  tp1_guard_blank_reason: string | null;
+  tp_lines: TpLines | null;
+  tp_lines_blank_reason: string | null;
 }
 
 export type BoardRow = BoardCandidate | BoardLot;
@@ -151,6 +156,10 @@ function row(value: unknown, path: string): BoardRow {
         generation: num(has(l, 'generation', p), `${p}.generation`),
       };
     }),
+    tp1_guard: parseTp1Guard(opt(o, 'tp1_guard'), `${path}.tp1_guard`),
+    tp1_guard_blank_reason: strOrNull(opt(o, 'tp1_guard_blank_reason') ?? null, `${path}.tp1_guard_blank_reason`),
+    tp_lines: parseTpLines(opt(o, 'tp_lines'), `${path}.tp_lines`),
+    tp_lines_blank_reason: strOrNull(opt(o, 'tp_lines_blank_reason') ?? null, `${path}.tp_lines_blank_reason`),
   };
 }
 

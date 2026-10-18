@@ -30,7 +30,13 @@ describe('ui.scenario_board.v1', () => {
     expect(cand.kind === 'CANDIDATE' && cand.distance?.entry?.distance_bp).toBe(208);
     expect(cand.levels.target).toBeNull();
     expect(cand.levels.why.target).toContain('추적 청산');
-    expect(d.gaps.map((g) => g.field)).toEqual(['next_condition', 'tp1_guard']);
+    expect(d.gaps.map((g) => g.field)).toEqual(['next_condition']);
+    // TP1 guard(절반 손절선 · 수량)와 TP1 · TP2 — 보유 행과 같은 모양, 빈 칸은 사유와 함께.
+    expect(lot.kind === 'LOT' && lot.tp1_guard).toBeNull();
+    expect(lot.kind === 'LOT' && lot.tp1_guard_blank_reason).toContain('TP1 전');
+    expect(lot.kind === 'LOT' && lot.tp_lines).toMatchObject({ state: 'Set', tp1: '219500', tp2: '226000', covers_lot: false });
+    expect(bare.kind === 'LOT' && bare.tp1_guard).toMatchObject({ qty: '15', line: '71000', order: null });
+    expect(bare.kind === 'LOT' && bare.tp1_guard?.order_blank_reason).toContain('이탈 전');
   });
 
   it('미장 견본 — 열린 것 없음', () => {

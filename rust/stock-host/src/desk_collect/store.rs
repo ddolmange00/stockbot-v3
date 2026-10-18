@@ -335,7 +335,7 @@ mod tests {
             .publish(
                 "2026-10-14T00:00:00+00:00",
                 &[(
-                    "us_futures".to_owned(),
+                    "fx_live".to_owned(),
                     observation(
                         serde_json::json!({"rows": [1]}),
                         "2026-10-14T00:00:00+00:00",
@@ -357,7 +357,7 @@ mod tests {
             .publish(
                 "2026-10-14T00:01:00+00:00",
                 &[(
-                    "us_futures".to_owned(),
+                    "fx_live".to_owned(),
                     observation(
                         serde_json::json!({"rows": [1]}),
                         "2026-10-14T00:01:00+00:00",
@@ -367,13 +367,13 @@ mod tests {
             .expect("published");
         assert_eq!((again.revision, again.changed.len()), (1, 0));
         let held = store.read_observations().expect("read");
-        assert_eq!(held["us_futures"].1, "2026-10-14T00:01:00+00:00");
+        assert_eq!(held["fx_live"].1, "2026-10-14T00:01:00+00:00");
         assert!(held.contains_key("job_facts"));
         let changed = store
             .publish(
                 "2026-10-14T00:02:00+00:00",
                 &[(
-                    "us_futures".to_owned(),
+                    "fx_live".to_owned(),
                     observation(
                         serde_json::json!({"rows": [2]}),
                         "2026-10-14T00:02:00+00:00",
@@ -382,7 +382,7 @@ mod tests {
             )
             .expect("published");
         assert_eq!(changed.revision, 2);
-        assert_eq!(changed.changed, ["us_futures"]);
+        assert_eq!(changed.changed, ["fx_live"]);
         let conn = Connection::open(store.path()).expect("open");
         let heartbeat: String = conn
             .query_row(

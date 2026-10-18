@@ -1,0 +1,115 @@
+{
+ "source": "docs/research/2026-10-14-toss-openapi/openapi.json (OpenAPI 3.1.0, info.version 1.2.24)",
+ "operation": "getExchangeRate",
+ "method": "GET",
+ "path": "/api/v1/exchange-rate",
+ "requests": {},
+ "responses": {
+  "200": {
+   "usdToKrwUp": {
+    "pointer": "#/paths/~1api~1v1~1exchange-rate/get/responses/200/content/application~1json/examples/usdToKrwUp/value",
+    "body": {
+     "result": {
+      "baseCurrency": "USD",
+      "quoteCurrency": "KRW",
+      "rate": "1380.5",
+      "midRate": "1375",
+      "basisPoint": "40",
+      "rateChangeType": "UP",
+      "validFrom": "2026-03-25T09:30:00+09:00",
+      "validUntil": "2026-03-25T09:31:00+09:00"
+     }
+    }
+   },
+   "usdToKrwDown": {
+    "pointer": "#/paths/~1api~1v1~1exchange-rate/get/responses/200/content/application~1json/examples/usdToKrwDown/value",
+    "body": {
+     "result": {
+      "baseCurrency": "USD",
+      "quoteCurrency": "KRW",
+      "rate": "1372.3",
+      "midRate": "1375",
+      "basisPoint": "-19.6",
+      "rateChangeType": "DOWN",
+      "validFrom": "2026-03-25T09:30:00+09:00",
+      "validUntil": "2026-03-25T09:31:00+09:00"
+     }
+    }
+   }
+  },
+  "400": {
+   "unsupportedCurrency": {
+    "pointer": "#/paths/~1api~1v1~1exchange-rate/get/responses/400/content/application~1json/examples/unsupportedCurrency/value",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "invalid-request",
+      "message": "지원하지 않는 통화입니다.",
+      "data": {
+       "field": "baseCurrency",
+       "allowedValues": [
+        "KRW",
+        "USD"
+       ]
+      }
+     }
+    }
+   },
+   "sameCurrency": {
+    "pointer": "#/paths/~1api~1v1~1exchange-rate/get/responses/400/content/application~1json/examples/sameCurrency/value",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "invalid-request",
+      "message": "기준 통화와 상대 통화가 같을 수 없습니다.",
+      "data": {
+       "field": "baseCurrency,quoteCurrency"
+      }
+     }
+    }
+   }
+  },
+  "404": {
+   "exchangeRateNotFound": {
+    "pointer": "#/paths/~1api~1v1~1exchange-rate/get/responses/404/content/application~1json/examples/exchangeRateNotFound/value",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "exchange-rate-not-found",
+      "message": "요청한 시점의 환율 정보가 없습니다."
+     }
+    }
+   }
+  },
+  "429": {
+   "example": {
+    "pointer": "#/components/responses/RateLimitExceeded/content/application~1json/example",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "rate-limit-exceeded",
+      "message": "요청 한도를 초과했습니다. 잠시 후 다시 시도해 주세요."
+     }
+    },
+    "headers": {
+     "X-RateLimit-Limit": "10",
+     "X-RateLimit-Remaining": "0",
+     "X-RateLimit-Reset": "1",
+     "Retry-After": "1"
+    }
+   }
+  },
+  "500": {
+   "example": {
+    "pointer": "#/components/responses/InternalErrorMarketInfo/content/application~1json/example",
+    "body": {
+     "error": {
+      "requestId": "01HXYZABCDEFG123456789",
+      "code": "internal-error",
+      "message": "처리 중 문제가 생겼어요. 잠시 후 다시 시도해주세요."
+     }
+    }
+   }
+  }
+ }
+}

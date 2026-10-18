@@ -16,10 +16,10 @@
 //!
 //! # Status (2026-10-14, unbuilt)
 //!
-//! Ported — all seven network axes: `us_futures`, `fx_live` ([`yahoo`]), `us_realtime`
-//! ([`us_realtime`]), `kr_index_live` ([`kr_index`]), `kr_night_live` ([`night`]),
-//! `tokenized_markets` ([`tokenized`]), `external_position_consensus` ([`whale`]); and the store
-//! writer ([`store`]), the TTL gate ([`clock`]) and the CLI ([`cli`]). Until every axis is green
+//! Ported — all six network axes: `us_realtime` ([`us_realtime`]), `kr_index_live`
+//! ([`kr_index`]), `kr_night_live` ([`night`]), `fx_live` ([`fx`]), `tokenized_markets`
+//! ([`tokenized`]), `external_position_consensus` ([`whale`]); and the store writer
+//! ([`store`]), the TTL gate ([`clock`]) and the CLI ([`cli`]). Until every axis is green
 //! against the Python output on Windows, the Python job keeps fetching them and **must not** be
 //! switched to `--no-network`; this command is not scheduled. Handoff:
 //! `docs/research/handoff-20261014/02.md`.
@@ -31,6 +31,10 @@
 //! off-session repair cannot read is named in the repaired block (`daily_block_error`) — Python's
 //! exception escaped `collect_desk_observations` and the whole run published nothing.
 //!
+//! No Yahoo read (2026-10-18): Yahoo's Terms of Service §4 item 9 forbid automated collection.
+//! USD/KRW and VIX come from KIS `FHKST03030200` ([`fx`]); the Python job's `us_futures` axis
+//! (ES=F / NQ=F) has no allowed free source and is not collected, nor the Samsung London GDR.
+//!
 //! # The split with the Python job
 //!
 //! The Python job keeps step 1 (the market-data axes) and the two observation rows only a Python
@@ -41,13 +45,14 @@
 //!
 //! # Sources
 //!
-//! Keyless public JSON ([`PublicJson`]: Yahoo chart, Binance, Bybit, Hyperliquid) and the KIS
+//! Keyless public JSON ([`PublicJson`]: Binance, Bybit, Hyperliquid, the feeds) and the KIS
 //! quotation TRs through the account-less quote client ([`stock_stream::rest::KisRest`], the app
 //! key's one shared token). Without quote credentials the KIS axes say so, as the Python ones
 //! did when `build_quote_client` refused.
 
 pub mod cli;
 pub mod clock;
+pub mod fx;
 pub mod health;
 pub mod kr_company_news;
 pub mod kr_earnings;
@@ -67,7 +72,6 @@ pub mod us_market_brief;
 pub mod us_realtime;
 pub mod whale;
 pub mod xmltree;
-pub mod yahoo;
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -183,8 +187,9 @@ pub struct DeskContext<H, A> {
     /// The Python job's state directory (`data/state`): the files some axes read beside the
     /// network (the KR index history cache, the ownership registry).
     pub state_dir: PathBuf,
-    /// The observe directory (`data/observe`): the stored chart and analysis documents the night
-    /// axis reads a GDR's regular-session close from (`night_market.resolve_regular_close`).
+    /// The observe directory (`data/observe`): the analysis lake beside it holds the stored chart
+    /// and analysis documents the night axis reads a tokenized row's regular-session close from
+    /// (`night_market.resolve_regular_close`).
     pub observe_dir: PathBuf,
     /// The NYSE rule calendar the US gate reads; `None` = the weekday rule.
     pub us_calendar: Option<UsRuleCalendar>,
@@ -237,16 +242,9 @@ impl<H, A> DeskContext<H, A> {
     }
 }
 
-/// The network axes, in the Python job's order (`build.py` `NETWORK_AXES`): name, base TTL and
-/// the session that shortens it.
-pub const NETWORK_AXES: [(&str, AxisRule); 7] = [
-    (
-        "us_futures",
-        AxisRule {
-            base_ttl_secs: yahoo::US_FUTURES_TTL_SECS,
-            gate: Gate::KrOrUs,
-        },
-    ),
+/// The network axes, in the Python job's order (`build.py` `NETWORK_AXES`, without its
+/// `us_futures`: module doc, "Status"): name, base TTL and the session that shortens it.
+pub const NETWORK_AXES: [(&str, AxisRule); 6] = [
     (
         "us_realtime",
         AxisRule {
@@ -271,7 +269,7 @@ pub const NETWORK_AXES: [(&str, AxisRule); 7] = [
     (
         "fx_live",
         AxisRule {
-            base_ttl_secs: yahoo::FX_TTL_SECS,
+            base_ttl_secs: fx::FX_TTL_SECS,
             gate: Gate::UtcWeekday,
         },
     ),
@@ -336,16 +334,8 @@ pub async fn collect_observations<H: PublicJson, A: QuoteApi>(
             },
         ));
     };
-    // build.py's order: us_futures, us_realtime, kr_index_live, kr_night_live, fx_live,
-    // tokenized_markets, external_position_consensus. The night axis reads the US futures' change
-    // marks: this run's value when it was fetched, else the stored one.
-    let futures = if due.contains("us_futures") {
-        let futures = yahoo::us_futures_live(ctx).await;
-        push("us_futures", futures.clone());
-        Some(futures)
-    } else {
-        prior.get("us_futures").map(|(payload, _)| payload.clone())
-    };
+    // build.py's order (without us_futures): us_realtime, kr_index_live, kr_night_live,
+    // fx_live, tokenized_markets, external_position_consensus.
     if due.contains("us_realtime") {
         push("us_realtime", us_realtime::us_realtime_live(ctx).await);
     }
@@ -369,14 +359,10 @@ pub async fn collect_observations<H: PublicJson, A: QuoteApi>(
         );
     }
     if due.contains("kr_night_live") {
-        let (pcts, observed_at) = night::us_futures_change_marks(futures.as_ref());
-        push(
-            "kr_night_live",
-            night::kr_night_live(ctx, &pcts, observed_at.as_deref()).await,
-        );
+        push("kr_night_live", night::kr_night_live(ctx).await);
     }
     if due.contains("fx_live") {
-        push("fx_live", yahoo::fx_live(ctx).await);
+        push("fx_live", fx::fx_live(ctx).await);
     }
     if due.contains("tokenized_markets") {
         push(

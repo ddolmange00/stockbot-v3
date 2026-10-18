@@ -3,19 +3,24 @@
 //! SK hynix and Hyundai trade at while KRX is closed, the KOSPI200 night future, USD/KRW, and a
 //! night fear/greed gauge whose every ingredient is published with its own observation time.
 //!
+//! No Yahoo read (2026-10-18, Yahoo's Terms of Service §4 item 9): USD/KRW and VIX come from KIS
+//! (below); the US index futures (ES=F / NQ=F) and the Samsung London GDR (SMSN.IL) have no
+//! allowed free source, so their rows and gauge ingredients are gone — the gauge averages the
+//! three that remain (night future, tokenized perps, VIX), equal weights as before.
+//!
 //! # Sources (each fail-soft on its own)
 //!
 //! * Tokenized perps — Binance USD-M `premiumIndex` (one call a symbol) and Hyperliquid's `xyz`
 //!   dex `metaAndAssetCtxs` (one POST). Binance first, Hyperliquid the fallback and the cross
 //!   check (`cross_venue_diff_pct`); Hyperliquid's `xyz:KR200` is published apart as the
 //!   offshore index perp — it is not the KRX night future.
-//! * Yahoo chart quotes ([`fetch_yahoo_quotes`]): USD/KRW, VIX and the Samsung GDR in one read;
-//!   one failed symbol fails the whole read, as in Python.
-//! * KIS through `ctx.kis`: the near-month KOSPI200 night future (`FHMIF10000000`, division `CM`;
-//!   its change is against the base price `futs_sdpr`, not the previous close) and, outside the
-//!   KR manage window, one daily-chart page (`FHKST03010100`) for a symbol whose stored close is
-//!   missing or older than the expected last KR trading day. Without a client only these two are
-//!   blank; the keyless parts run.
+//! * KIS through `ctx.kis`: USD/KRW and the VIX level (`FHKST03030200` `X`/`FX@KRW` and
+//!   `N`/`VIX`, [`fx::read_index`]; each read on its own, a failure names itself); the near-month
+//!   KOSPI200 night future (`FHMIF10000000`, division `CM`; its change is against the base price
+//!   `futs_sdpr`, not the previous close) and, outside the KR manage window, one daily-chart page
+//!   (`FHKST03010100`) for a symbol whose stored close is missing or older than the expected last
+//!   KR trading day. Without a client all of these are blank — no USD/KRW means no KRW
+//!   conversion and no change on any row; the keyless marks still run.
 //! * The regular-session close (the denominator of every KRW % change) from the analysis lake
 //!   beside `ctx.observe_dir` (`resolve_regular_close`): the latest `1d` chart's last bar
 //!   (`stock_analysis::charts`), else the stored company analysis' `market_snapshot.price`
@@ -44,22 +49,23 @@ use serde_json::{Map, Value, json};
 use stock_analysis::charts::LatestRow;
 use stock_data::screen::pyf::py_sum;
 use stock_stream::error::StreamError;
+use stock_stream::overseas_index;
 use stock_stream::tape::QuoteApi;
 
 use super::clock::{hm, is_weekday, iso_utc, kst};
-use super::yahoo::{USDKRW_YAHOO_SYMBOL, fetch_yahoo_quotes, finite_text};
+use super::fx::{self, finite_text};
 use super::{DeskContext, PublicJson};
 use crate::legacy_import::desk_projection::pyv::{
-    finite, float_value, format_g, from_timestamp, isoformat_utc, str_or_empty,
+    float_value, format_g, from_timestamp, isoformat_utc, str_or_empty,
 };
 use crate::legacy_import::py::{
-    fromisoformat_utc, py_clip, py_fixed, py_float_repr, py_round, py_str, py_strip, truthy,
+    fromisoformat_utc, py_clip, py_fixed, py_round, py_str, py_strip, truthy,
 };
 
 /// `NIGHT_MARKET_SCHEMA`.
 const NIGHT_MARKET_SCHEMA: &str = "kr_night_live.v1";
 /// The section's `source`.
-const SOURCE: &str = "binance+hyperliquid+yahoo+kis";
+const SOURCE: &str = "binance+hyperliquid+kis";
 /// `BINANCE_PREMIUM_INDEX_URL`.
 const BINANCE_PREMIUM_INDEX_URL: &str = "https://fapi.binance.com/fapi/v1/premiumIndex";
 /// `HYPERLIQUID_INFO_URL`.
@@ -82,8 +88,6 @@ const NIGHT_CHANGE_BASIS: &str =
 const DAILY_CHART_TR: &str = "FHKST03010100";
 /// `kis_daily_records.DAILY_CHART_PATH`.
 const DAILY_CHART_PATH: &str = "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice";
-/// `VIX_YAHOO_SYMBOL`.
-const VIX_YAHOO_SYMBOL: &str = "^VIX";
 /// `SESSION_OPEN`.
 const SESSION_OPEN: &str = "OPEN";
 /// `SESSION_CLOSED`.
@@ -138,8 +142,8 @@ const KIS_ABSENT: &str = "KIS quote 자격증명 부재 — KRX 야간선물 조
 const PERP_DISCLAIMER: &str = "현금결제 무기한 파생상품의 마크가격; 원주 소유권·배당·의결권 없음.";
 /// The rows' no-FX reason.
 const NO_FX_REASON: &str = "USD/KRW 환율 미확보 — 원화 환산·등락% 산출 불가.";
-/// `snapshot()`'s `fx_reason`.
-const FX_MISSING: &str = "USD/KRW(KRW=X) 시세 미확보 — 원화 환산 보류.";
+/// `snapshot()`'s `fx_reason`, followed by the read's own cause.
+const FX_MISSING: &str = "USD/KRW 시세 미확보 — 원화 환산 보류.";
 /// `_kr_night_section` when no row priced and no night future.
 const ALL_SOURCES_MISSING: &str = "야간 축 전 소스 결손 — 개별 행의 사유를 확인한다.";
 /// `compose_fear_greed` with no usable ingredient.
@@ -177,22 +181,6 @@ const TOKENIZED_INSTRUMENTS: [Tokenized; 3] = [
     },
 ];
 
-/// `GdrInstrument`: `ratio` = shares one DR stands for.
-struct Gdr {
-    symbol: &'static str,
-    name: &'static str,
-    yahoo: &'static str,
-    ratio: f64,
-}
-
-/// `GDR_INSTRUMENTS`.
-const GDR_INSTRUMENTS: [Gdr; 1] = [Gdr {
-    symbol: "005930",
-    name: "삼성전자 GDR",
-    yahoo: "SMSN.IL",
-    ratio: 25.0,
-}];
-
 /// `VenueMark`: one venue's mark and the time that venue gave for it.
 #[derive(Clone, Debug)]
 struct VenueMark {
@@ -204,9 +192,6 @@ struct VenueMark {
 
 /// Marks by venue symbol.
 type Marks = BTreeMap<String, VenueMark>;
-
-/// Yahoo quote rows by symbol.
-type Quotes = BTreeMap<String, Map<String, Value>>;
 
 /// `RegularClose` (its `source` is never published).
 #[derive(Clone, Debug)]
@@ -289,27 +274,24 @@ struct Gauge {
 struct GaugeInputs {
     night_futures_pct: Option<f64>,
     tokenized_pcts: Vec<f64>,
-    us_futures_pcts: Vec<f64>,
     vix_level: Option<f64>,
-    gdr_pcts: Vec<f64>,
+    /// Why there is no VIX level (the read's sentence), when there is none.
+    vix_missing: Option<String>,
     night_futures_observed_at: Option<String>,
     night_futures_session: &'static str,
     tokenized_observed_at: Option<String>,
-    us_futures_observed_at: Option<String>,
     vix_observed_at: Option<String>,
-    gdr_observed_at: Option<String>,
 }
 
 /// `NightMarketSnapshot`.
 struct Snapshot {
     tokenized: Vec<NightQuote>,
-    gdr: Vec<NightQuote>,
     night_futures: Option<FuturesQuote>,
     night_futures_blank_reason: Option<String>,
     index_perp: Option<FuturesQuote>,
     fear_greed: Gauge,
     usdkrw: Option<f64>,
-    usdkrw_blank_reason: Option<&'static str>,
+    usdkrw_blank_reason: Option<String>,
     as_of: String,
 }
 
@@ -694,18 +676,8 @@ async fn regular_closes<H, A: QuoteApi>(ctx: &mut DeskContext<H, A>, now: DateTi
     let manage = is_kr_manage_session(now);
     let lake = analysis_lake_dir(&ctx.observe_dir);
     let pointers = stock_analysis::charts::latest(&lake).ok();
-    let mut wanted: Vec<&'static str> = Vec::new();
-    for symbol in TOKENIZED_INSTRUMENTS
-        .iter()
-        .map(|inst| inst.symbol)
-        .chain(GDR_INSTRUMENTS.iter().map(|inst| inst.symbol))
-    {
-        if !wanted.contains(&symbol) {
-            wanted.push(symbol);
-        }
-    }
     let mut closes = Closes::default();
-    for symbol in wanted {
+    for symbol in TOKENIZED_INSTRUMENTS.iter().map(|inst| inst.symbol) {
         let mut close = resolve_regular_close(&lake, pointers.as_deref(), symbol);
         let outdated = close
             .as_ref()
@@ -847,43 +819,22 @@ async fn hyperliquid_marks<H: PublicJson, A>(ctx: &DeskContext<H, A>) -> Marks {
     }
 }
 
-/// `NightMarketProvider._yahoo`: USD/KRW, VIX and the GDRs in one read; a failed read is none.
-async fn yahoo_quotes<H: PublicJson>(http: &H) -> Quotes {
-    let mut symbols: Vec<(&str, &str)> =
-        vec![(USDKRW_YAHOO_SYMBOL, "원/달러"), (VIX_YAHOO_SYMBOL, "VIX")];
-    symbols.extend(GDR_INSTRUMENTS.iter().map(|inst| (inst.yahoo, inst.name)));
-    let rows = fetch_yahoo_quotes(http, &symbols).await.unwrap_or_default();
-    let mut out = Quotes::new();
-    for row in rows {
-        let Value::Object(row) = row else {
-            continue;
-        };
-        let Some(symbol) = row
-            .get("symbol")
-            .filter(|symbol| truthy(symbol))
-            .map(py_str)
-        else {
-            continue;
-        };
-        out.insert(symbol, row);
-    }
-    out
-}
-
-/// `_finite((yahoo.get(symbol) or {}).get("current"))`.
-fn yahoo_price(quotes: &Quotes, symbol: &str) -> Option<f64> {
-    quotes
-        .get(symbol)
-        .and_then(|row| finite_text(row.get("current")))
-}
-
-/// `(yahoo.get(symbol) or {}).get("market_time_utc")` (the exchange's last trade time).
-fn yahoo_time(quotes: &Quotes, symbol: &str) -> Option<String> {
-    quotes
-        .get(symbol)
-        .and_then(|row| row.get("market_time_utc"))
-        .and_then(Value::as_str)
-        .map(str::to_owned)
+/// The VIX level's observation time: the newest minute bar's date (`bar_date`, YYYYMMDD) at
+/// 00:00 KST (the previous UTC day's 15:00). The bar clock of `FHKST03030200` is unconfirmed until
+/// the install-time key read, so only the date is used, placed at the start of that day in the
+/// most eastern clock it can be written in (KST; an ET or UTC date starts later still): the value
+/// can only look older than it is, never fresher — the 24 h level gate may then exclude a fresh
+/// one, never admit a stale one. Once the clock is confirmed, `KST_OFFSET_HOURS` is the line to
+/// change. No date, or one that is not eight digits of a calendar day, is no time (the gauge
+/// excludes the level).
+fn vix_observed_at(bar_date: Option<&str>) -> Option<String> {
+    /// The most eastern clock the bar date may be written in.
+    const KST_OFFSET_HOURS: i64 = 9;
+    let date =
+        bar_date.filter(|date| date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()))?;
+    let day = NaiveDate::parse_from_str(date, "%Y%m%d").ok()?;
+    let start = day.and_hms_opt(0, 0, 0)?.and_utc() - TimeDelta::hours(KST_OFFSET_HOURS);
+    Some(iso_utc(start))
 }
 
 // ── rows ──────────────────────────────────────────────────────────────────────────────
@@ -1031,82 +982,6 @@ fn flag_non_finite(rows: Vec<NightQuote>) -> Vec<NightQuote> {
                     bad.join("·")
                 )),
                 ..row
-            }
-        })
-        .collect()
-}
-
-/// `build_gdr_rows`: one share's KRW price = `GDR_USD × USDKRW ÷ ratio`.
-fn gdr_rows(yahoo: &Quotes, closes: &Closes, usdkrw: Option<f64>) -> Vec<NightQuote> {
-    GDR_INSTRUMENTS
-        .iter()
-        .map(|inst| {
-            let price = yahoo_price(yahoo, inst.yahoo).filter(|price| *price > 0.0);
-            let Some(price_usd) = price.filter(|_| inst.ratio > 0.0) else {
-                let reason = if inst.ratio > 0.0 {
-                    format!("GDR 시세 없음({} 미응답).", inst.yahoo)
-                } else {
-                    format!(
-                        "GDR 비율 설정 오류({} ratio={}) — 환산 불가.",
-                        inst.yahoo,
-                        py_float_repr(inst.ratio)
-                    )
-                };
-                return blank_row(inst.symbol, inst.name, STATUS_NO_QUOTE, reason);
-            };
-            let krw_if_fx = usdkrw
-                .filter(|rate| *rate != 0.0)
-                .map(|rate| py_round(price_usd * rate / inst.ratio, 1));
-            let held = NightQuote {
-                symbol: inst.symbol,
-                name: inst.name,
-                venue: Some("lse_iob"),
-                price_usd: Some(py_round(price_usd, 4)),
-                price_krw: None,
-                close_krw: None,
-                close_date: None,
-                change_pct: None,
-                cross_venue_diff_pct: None,
-                fetched_at_utc: yahoo_time(yahoo, inst.yahoo),
-                status: STATUS_OK,
-                blank_reason: None,
-            };
-            let Some(close) = closes.by_symbol.get(inst.symbol) else {
-                return NightQuote {
-                    price_krw: krw_if_fx,
-                    status: STATUS_NO_LOCAL_CLOSE,
-                    blank_reason: Some(format!(
-                        "{} 정규장 종가가 로컬에 없음 — 등락% 분모를 지어내지 않는다.",
-                        inst.symbol
-                    )),
-                    ..held
-                };
-            };
-            let held = NightQuote {
-                close_krw: Some(close.close_krw),
-                close_date: close.close_date.clone(),
-                ..held
-            };
-            if let Some(reason) = closes.stale.get(inst.symbol) {
-                return NightQuote {
-                    price_krw: krw_if_fx,
-                    status: STATUS_STALE_LOCAL_CLOSE,
-                    blank_reason: Some(reason.clone()),
-                    ..held
-                };
-            }
-            let Some(rate) = usdkrw else {
-                return NightQuote {
-                    status: STATUS_NO_FX,
-                    blank_reason: Some(NO_FX_REASON.to_owned()),
-                    ..held
-                };
-            };
-            let price_krw = price_usd * rate / inst.ratio;
-            NightQuote {
-                price_krw: Some(py_round(price_krw, 1)),
-                change_pct: pct(price_krw, close.close_krw).map(|change| py_round(change, 2)),
-                ..held
             }
         })
         .collect()
@@ -1263,11 +1138,12 @@ fn change_component(
     }
 }
 
-/// `_vix_component`.
+/// `_vix_component`; without a level its detail carries the read's cause (`missing`).
 fn vix_component(
     level: Option<f64>,
     observed_at_utc: Option<String>,
     exclusion: Option<String>,
+    missing: Option<String>,
 ) -> Component {
     let score = score_from_vix(level);
     let value = level.map(|level| py_round(level, 2));
@@ -1292,17 +1168,20 @@ fn vix_component(
         unit: "point",
         score: score.map(|score| py_round(score, 1)),
         available: score.is_some(),
-        detail: if score.is_some() {
-            "VIX 12→90 · 15→75 · 20→50 · 25→35 · 30→20 선형보간(역방향·클램프)".to_owned()
-        } else {
-            "VIX 미확보.".to_owned()
+        detail: match (score, missing) {
+            (Some(_), _) => {
+                "VIX 12→90 · 15→75 · 20→50 · 25→35 · 30→20 선형보간(역방향·클램프)".to_owned()
+            }
+            (None, Some(cause)) => format!("VIX 미확보. {cause}"),
+            (None, None) => "VIX 미확보.".to_owned(),
         },
         observed_at_utc,
     }
 }
 
 /// `compose_fear_greed`: the fresh available ingredients averaged equally, every ingredient
-/// published; none available is no score (never a neutral 50).
+/// published; none available is no score (never a neutral 50). Three ingredients: the night
+/// future, the tokenized perps, the VIX level (module doc: the US futures and GDR ones are gone).
 #[allow(clippy::cast_precision_loss)]
 fn compose_fear_greed(inputs: GaugeInputs, now_us: i64) -> Gauge {
     let change_exclusion =
@@ -1313,13 +1192,11 @@ fn compose_fear_greed(inputs: GaugeInputs, now_us: i64) -> Gauge {
         Some(SESSION_EXCLUSION.to_owned())
     };
     let tokenized_exclusion = change_exclusion(inputs.tokenized_observed_at.as_deref());
-    let us_exclusion = change_exclusion(inputs.us_futures_observed_at.as_deref());
     let vix_exclusion = staleness_reason(
         inputs.vix_observed_at.as_deref(),
         now_us,
         FEAR_GREED_LEVEL_MAX_AGE_H,
     );
-    let gdr_exclusion = change_exclusion(inputs.gdr_observed_at.as_deref());
     let components = vec![
         change_component(
             ("night_futures", "KRX 야간선물 등락"),
@@ -1341,26 +1218,11 @@ fn compose_fear_greed(inputs: GaugeInputs, now_us: i64) -> Gauge {
             inputs.tokenized_observed_at,
             tokenized_exclusion,
         ),
-        change_component(
-            ("us_futures", "미국 지수선물 평균(ES·NQ)"),
-            mean(&inputs.us_futures_pcts),
-            (
-                "ES/NQ 전일종가 대비 등락 평균",
-                "미국 지수선물 시세 미확보.",
-            ),
-            inputs.us_futures_observed_at,
-            us_exclusion,
-        ),
-        vix_component(inputs.vix_level, inputs.vix_observed_at, vix_exclusion),
-        change_component(
-            ("gdr", "GDR 등락(정규장 종가 대비)"),
-            mean(&inputs.gdr_pcts),
-            (
-                "런던 GDR 원화환산가의 정규장 종가 대비 등락",
-                "GDR 등락 산출 불가(시세·종가·환율 중 결손 또는 종가 낡음).",
-            ),
-            inputs.gdr_observed_at,
-            gdr_exclusion,
+        vix_component(
+            inputs.vix_level,
+            inputs.vix_observed_at,
+            vix_exclusion,
+            inputs.vix_missing,
         ),
     ];
     let scores: Vec<f64> = components.iter().filter_map(|c| c.score).collect();
@@ -1385,26 +1247,14 @@ fn compose_fear_greed(inputs: GaugeInputs, now_us: i64) -> Gauge {
 
 // ── the section ───────────────────────────────────────────────────────────────────────
 
-/// `_night_quote_row(quote, price_key=...)`.
-fn quote_row(quote: &NightQuote, perp: bool) -> Value {
-    let (usd_key, krw_key) = if perp {
-        ("perp_usd", "perp_krw")
-    } else {
-        ("gdr_usd", "gdr_krw")
-    };
-    let source_type = if perp {
-        "EQUITY_PERPETUAL_PROXY"
-    } else {
-        "DEPOSITARY_RECEIPT"
-    };
-    let shareholder_rights = if perp { json!(false) } else { Value::Null };
-    let disclaimer = perp.then_some(PERP_DISCLAIMER);
+/// `_night_quote_row(quote, price_key="perp")` (the only row kind left).
+fn quote_row(quote: &NightQuote) -> Value {
     json!({
         "symbol": quote.symbol,
         "name": quote.name,
         "venue": quote.venue,
-        usd_key: float_value(quote.price_usd),
-        krw_key: float_value(quote.price_krw),
+        "perp_usd": float_value(quote.price_usd),
+        "perp_krw": float_value(quote.price_krw),
         "close_krw": float_value(quote.close_krw),
         "close_date": quote.close_date,
         "change_pct": float_value(quote.change_pct),
@@ -1412,9 +1262,9 @@ fn quote_row(quote: &NightQuote, perp: bool) -> Value {
         "fetched_at": quote.fetched_at_utc,
         "status": quote.status,
         "blank_reason": quote.blank_reason,
-        "source_type": source_type,
-        "shareholder_rights": shareholder_rights,
-        "disclaimer": disclaimer,
+        "source_type": "EQUITY_PERPETUAL_PROXY",
+        "shareholder_rights": false,
+        "disclaimer": PERP_DISCLAIMER,
     })
 }
 
@@ -1465,20 +1315,10 @@ fn gauge_section(gauge: &Gauge) -> Value {
 
 /// `_kr_night_section`.
 fn section(snapshot: &Snapshot) -> Value {
-    let tokenized: Vec<Value> = snapshot
-        .tokenized
-        .iter()
-        .map(|quote| quote_row(quote, true))
-        .collect();
-    let gdr: Vec<Value> = snapshot
-        .gdr
-        .iter()
-        .map(|quote| quote_row(quote, false))
-        .collect();
+    let tokenized: Vec<Value> = snapshot.tokenized.iter().map(quote_row).collect();
     let priced = snapshot
         .tokenized
         .iter()
-        .chain(&snapshot.gdr)
         .any(|quote| quote.change_pct.is_some());
     let has_any = priced || snapshot.night_futures.is_some();
     let status = if has_any { "OBSERVED" } else { "EMPTY" };
@@ -1494,7 +1334,6 @@ fn section(snapshot: &Snapshot) -> Value {
         "schema": NIGHT_MARKET_SCHEMA,
         "status": status,
         "tokenized": tokenized,
-        "gdr": gdr,
         "night_futures": night_futures,
         "index_perp": index_perp,
         "fear_greed": gauge_section(&snapshot.fear_greed),
@@ -1507,14 +1346,13 @@ fn section(snapshot: &Snapshot) -> Value {
     })
 }
 
-/// `live_axes._kr_night_blank(reason, status=...)`: the honest empty section (the same value as
-/// the desk projection's own blank).
+/// `live_axes._kr_night_blank(reason, status=...)`: the honest empty section (the desk
+/// projection's own blank less its `gdr` list).
 pub fn kr_night_blank(reason: &str, status: &str) -> Value {
     json!({
         "schema": NIGHT_MARKET_SCHEMA,
         "status": status,
         "tokenized": [],
-        "gdr": [],
         "night_futures": {"blank_reason": reason},
         "index_perp": null,
         "fear_greed": {"score": null, "label": UNKNOWN_LABEL, "available_count": 0,
@@ -1528,109 +1366,59 @@ pub fn kr_night_blank(reason: &str, status: &str) -> Value {
     })
 }
 
-/// `live_axes._us_futures_change_marks`: the ES/NQ changes of a `us_futures` section (this run's
-/// or the stored one — no refetch) and their representative time, the oldest contributing one
-/// (a row's `market_time_utc`, else the section's `fetched_at_utc`); `None` when any is missing
-/// or unreadable, so the gauge excludes that ingredient.
-pub fn us_futures_change_marks(futures_section: Option<&Value>) -> (Vec<f64>, Option<String>) {
-    let Some(Value::Object(section)) = futures_section else {
-        return (Vec::new(), None);
-    };
-    let section_at = section.get("fetched_at_utc");
-    let rows = match section.get("rows") {
-        Some(Value::Array(rows)) => rows.as_slice(),
-        _ => &[],
-    };
-    let mut pcts = Vec::new();
-    let mut times: Vec<Option<&str>> = Vec::new();
-    // A truthy time that is not text: Python's `.replace` raises there (see the report); here
-    // the time is unknown, the fail-closed direction.
-    let mut unreadable = false;
-    for row in rows {
-        let Value::Object(row) = row else {
-            continue;
-        };
-        let Some(pct) = finite(row.get("change_pct")) else {
-            continue;
-        };
-        pcts.push(pct);
-        let time = match row.get("market_time_utc") {
-            Some(own) if truthy(own) => Some(own),
-            _ => section_at,
-        };
-        match time {
-            Some(Value::String(text)) => times.push(Some(text.as_str())),
-            Some(other) if truthy(other) => unreadable = true,
-            _ => times.push(None),
-        }
-    }
-    let observed_at = if unreadable {
-        None
-    } else {
-        oldest_observed_iso(times)
-    };
-    (pcts, observed_at)
-}
-
 /// `live_axes._kr_night_live` in a one-shot run (no process cache, a fresh provider): the
-/// tokenized perps, the GDR, the night future, the offshore index perp and the fear/greed
-/// gauge (module doc). `us_futures_pcts` / `us_futures_observed_at` are
-/// [`us_futures_change_marks`] of the run's `us_futures` value.
-pub async fn kr_night_live<H: PublicJson, A: QuoteApi>(
-    ctx: &mut DeskContext<H, A>,
-    us_futures_pcts: &[f64],
-    us_futures_observed_at: Option<&str>,
-) -> Value {
+/// tokenized perps, the night future, the offshore index perp, USD/KRW and the fear/greed gauge
+/// (module doc).
+pub async fn kr_night_live<H: PublicJson, A: QuoteApi>(ctx: &mut DeskContext<H, A>) -> Value {
     let now = ctx.now();
     let now_iso = ctx.now_iso();
     let binance = binance_marks(&ctx.http).await;
     let hyperliquid = hyperliquid_marks(ctx).await;
-    let yahoo = yahoo_quotes(&ctx.http).await;
 
-    let usdkrw = yahoo_price(&yahoo, USDKRW_YAHOO_SYMBOL);
-    let usdkrw_blank_reason = if usdkrw.is_some_and(|rate| rate != 0.0) {
-        None
-    } else {
-        Some(FX_MISSING)
+    let (usdkrw, usdkrw_blank_reason) = match fx::read_usdkrw(ctx).await {
+        // `overseas_index::parse` keeps only a positive rate (Python's `if usdkrw`).
+        Ok(quote) => (Some(quote.price), None),
+        Err(failure) => (None, Some(format!("{FX_MISSING} {}", failure.reason()))),
     };
-    let vix = yahoo_price(&yahoo, VIX_YAHOO_SYMBOL);
-    let vix_observed_at = vix.and_then(|_| yahoo_time(&yahoo, VIX_YAHOO_SYMBOL));
+    let (vix, vix_observed_at, vix_missing) =
+        match fx::read_index(ctx, overseas_index::INDEX, overseas_index::VIX_CODE).await {
+            Ok(quote) => (
+                Some(quote.price),
+                vix_observed_at(quote.bar_date.as_deref()),
+                None,
+            ),
+            Err(failure) => (None, None, Some(failure.reason().to_owned())),
+        };
 
     let closes = regular_closes(ctx, now).await;
     let tokenized = flag_non_finite(tokenized_rows(&binance, &hyperliquid, &closes, usdkrw));
-    let gdr = flag_non_finite(gdr_rows(&yahoo, &closes, usdkrw));
     let (night_futures, night_futures_blank_reason) = fetch_night_futures(ctx, now).await;
 
-    let priced_times = |rows: &[NightQuote]| {
-        oldest_observed_iso(
-            rows.iter()
-                .filter(|row| row.change_pct.is_some())
-                .map(|row| row.fetched_at_utc.as_deref()),
-        )
-    };
+    let tokenized_observed_at = oldest_observed_iso(
+        tokenized
+            .iter()
+            .filter(|row| row.change_pct.is_some())
+            .map(|row| row.fetched_at_utc.as_deref()),
+    );
     let fear_greed = compose_fear_greed(
         GaugeInputs {
             night_futures_pct: night_futures.as_ref().and_then(|quote| quote.change_pct),
             tokenized_pcts: tokenized.iter().filter_map(|row| row.change_pct).collect(),
-            us_futures_pcts: us_futures_pcts.to_vec(),
             vix_level: vix,
-            gdr_pcts: gdr.iter().filter_map(|row| row.change_pct).collect(),
+            vix_missing,
             night_futures_observed_at: night_futures
                 .as_ref()
                 .map(|quote| quote.observed_at_utc.clone()),
             // The gate reads the session now, not the quote's stamp.
             night_futures_session: night_session_state(now),
-            tokenized_observed_at: priced_times(&tokenized),
-            us_futures_observed_at: us_futures_observed_at.map(str::to_owned),
+            tokenized_observed_at,
             vix_observed_at,
-            gdr_observed_at: priced_times(&gdr),
         },
         now.timestamp_micros(),
     );
     section(&Snapshot {
         index_perp: index_perp(&hyperliquid, &ctx.now_iso()),
         tokenized,
-        gdr,
         night_futures,
         night_futures_blank_reason,
         fear_greed,
@@ -1640,10 +1428,13 @@ pub async fn kr_night_live<H: PublicJson, A: QuoteApi>(
     })
 }
 
-/// Every expectation below is the Python axis' output on the same recorded answers and the same
-/// lake documents (`live_axes._kr_night_live` with `httpx` answering by URL, a scripted quote
+/// The expectations below began as the Python axis' output on the same recorded answers and the
+/// same lake documents (`live_axes._kr_night_live` with `httpx` answering by URL, a scripted quote
 /// client, `tests.unit._analysis_lake` writing the lake, `utc_now` frozen) — harness
-/// `scratchpad/84/kr_night_live/harness.py`, session 84.
+/// `scratchpad/84/kr_night_live/harness.py`, session 84. Since the Yahoo reads went (2026-10-18)
+/// the USD/KRW, VIX and gauge parts are worked out by hand from this code: the KIS rate answers
+/// the rate the Yahoo fixture carried, so every KRW number is the Python one; the GDR rows and the
+/// US futures / GDR ingredients are gone.
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
@@ -1652,7 +1443,6 @@ mod tests {
 
     use super::super::clock::parse_iso;
     use super::super::testing::{FakeHttp, ScriptedKis, assert_json_eq, context_in};
-    use super::super::yahoo::YAHOO_CHART_URL;
     use super::*;
 
     const WRITTEN_NS: i64 = 1_000_000_000;
@@ -1666,6 +1456,12 @@ mod tests {
     const NO_CREDENTIALS: &str = "KIS quote 자격증명 부재 — KRX 야간선물 조회 불가(모의 서버는 선물 TR 미지원 · quote 전용 prod 앱키 필요).";
     const DAILY_000660: &str = "FHKST03010100|J|000660|20260929|20261013|D|0";
     const NIGHT_A01612: &str = "FHMIF10000000|CM|A01612";
+    const FX_KRW: &str = "FHKST03030200|X|FX@KRW|0|N";
+    const VIX_N: &str = "FHKST03030200|N|VIX|0|N";
+    const NO_FX: &str = "USD/KRW 환율 미확보 — 원화 환산·등락% 산출 불가.";
+    const NO_INGREDIENT_TEXT: &str = "가용 재료 0건 — 점수를 중립(50)으로 강등하지 않는다.";
+    const ALL_MISSING: &str = "야간 축 전 소스 결손 — 개별 행의 사유를 확인한다.";
+    const STALE_000660: &str = "000660 정규장 종가가 낡음(보유 2026-09-25 < 기대 최종 거래일 2026-10-13 · KIS 재확인 실패/보류) — 낡은 분모로 등락%를 만들지 않는다.";
 
     /// A scratch data root (`state`, `observe`, the lake beside them), removed afterwards.
     struct Temp(PathBuf);
@@ -1843,12 +1639,6 @@ mod tests {
         ])
     }
 
-    fn yahoo_chart(meta: Value) -> Value {
-        json!({"chart": {"result": [{"meta": meta, "timestamp": [],
-                                     "indicators": {"quote": [{}]}}],
-                         "error": null}})
-    }
-
     fn hyperliquid_key() -> (String, String) {
         (
             HYPERLIQUID_INFO_URL.to_owned(),
@@ -1861,28 +1651,29 @@ mod tests {
         let mut http = FakeHttp::default();
         http.answers
             .insert(BINANCE_PREMIUM_INDEX_URL.to_owned(), Ok(binance()));
-        http.answers.insert(
-            format!("{YAHOO_CHART_URL}KRW=X"),
-            Ok(yahoo_chart(json!({"currency": "KRW", "symbol": "KRW=X",
-                       "regularMarketPrice": 1426.719970703125, "chartPreviousClose": 1421.5,
-                       "regularMarketTime": 1_791_896_280}))),
-        );
-        http.answers.insert(
-            format!("{YAHOO_CHART_URL}^VIX"),
-            Ok(yahoo_chart(
-                json!({"currency": "USD", "symbol": "^VIX", "regularMarketPrice": 15.99,
-                       "chartPreviousClose": 16.42, "regularMarketTime": 1_791_836_100}),
-            )),
-        );
-        http.answers.insert(
-            format!("{YAHOO_CHART_URL}SMSN.IL"),
-            Ok(yahoo_chart(
-                json!({"currency": "USD", "symbol": "SMSN.IL", "regularMarketPrice": 4188.0,
-                       "chartPreviousClose": 4112.0, "regularMarketTime": 1_791_896_100}),
-            )),
-        );
         http.posts.insert(hyperliquid_key(), Ok(hyperliquid()));
         http
+    }
+
+    /// `FHKST03030200` `X`/`FX@KRW`: the rate the Yahoo `KRW=X` fixture carried, so the KRW
+    /// numbers stay the Python ones.
+    fn kis_usdkrw() -> Value {
+        json!({
+            "rt_cd": "0", "msg_cd": "MCA00000", "msg1": "정상처리 되었습니다.",
+            "output1": {"ovrs_nmix_prpr": "1426.719970703125", "ovrs_nmix_prdy_clpr": "1421.5",
+                        "hts_kor_isnm": "원달러"},
+            "output2": [{"stck_bsop_date": "20261013", "stck_cntg_hour": "215900"}]
+        })
+    }
+
+    /// `FHKST03030200` `N`/`VIX`, its newest bar dated `date`.
+    fn kis_vix(date: &str) -> Value {
+        json!({
+            "rt_cd": "0", "msg_cd": "MCA00000", "msg1": "정상처리 되었습니다.",
+            "output1": {"ovrs_nmix_prpr": "15.99", "ovrs_nmix_prdy_clpr": "16.42",
+                        "hts_kor_isnm": "VIX"},
+            "output2": [{"stck_bsop_date": date, "stck_cntg_hour": "040000"}]
+        })
     }
 
     /// `FHMIF10000000` `CM` `A01612` — the 2026-08-02 recorded `output1` (31 fields) re-dated to
@@ -1949,23 +1740,6 @@ mod tests {
         })
     }
 
-    /// `yahoo::us_futures_live` output.
-    fn us_futures() -> Value {
-        json!({
-            "rows": [
-                {"symbol": "ES=F", "label": "S&P500 선물", "current": 6712.25,
-                 "prev_close": 6689.5, "change_pct": 0.34,
-                 "market_time_utc": "2026-10-13T12:59:00+00:00"},
-                {"symbol": "NQ=F", "label": "나스닥100 선물", "current": 24901.75,
-                 "prev_close": 24811.125, "change_pct": 0.37,
-                 "market_time_utc": "2026-10-13T12:59:30+00:00"}
-            ],
-            "fetched_at_utc": "2026-10-13T12:59:41+00:00",
-            "source": "yahoo",
-            "blank_reason": null
-        })
-    }
-
     fn kis_with(answers: &[(&str, Value)]) -> ScriptedKis {
         let mut kis = ScriptedKis::default();
         for (key, body) in answers {
@@ -1978,22 +1752,16 @@ mod tests {
         log.lock().map(|calls| calls.clone()).unwrap_or_default()
     }
 
-    /// The three Binance calls, the Hyperliquid POST and the Yahoo reads made (Python's log:
+    /// The three Binance calls and the Hyperliquid POST (Python's log:
     /// `POST https://api.hyperliquid.xyz/info {"dex":"xyz","type":"metaAndAssetCtxs"}`).
-    fn keyless_calls(yahoo: &[&str]) -> Vec<String> {
+    fn keyless_calls() -> Vec<String> {
         let (url, body) = hyperliquid_key();
-        let mut out = vec![
+        vec![
             format!("GET {BINANCE_PREMIUM_INDEX_URL}?symbol=SAMSUNGUSDT"),
             format!("GET {BINANCE_PREMIUM_INDEX_URL}?symbol=SKHYNIXUSDT"),
             format!("GET {BINANCE_PREMIUM_INDEX_URL}?symbol=HYUNDAIUSDT"),
             format!("POST {url} {body}"),
-        ];
-        out.extend(
-            yahoo
-                .iter()
-                .map(|symbol| format!("GET {YAHOO_CHART_URL}{symbol}?interval=1m&range=1d")),
-        );
-        out
+        ]
     }
 
     /// A perp row's fixed tail (`_night_quote_row(price_key="perp")`).
@@ -2002,15 +1770,6 @@ mod tests {
             fields,
             json!({"source_type": "EQUITY_PERPETUAL_PROXY", "shareholder_rights": false,
                    "disclaimer": DISCLAIMER}),
-        )
-    }
-
-    /// A GDR row's fixed tail (`_night_quote_row(price_key="gdr")`).
-    fn gdr_row(fields: Value) -> Value {
-        with(
-            fields,
-            json!({"cross_venue_diff_pct": null, "source_type": "DEPOSITARY_RECEIPT",
-                   "shareholder_rights": null, "disclaimer": null}),
         )
     }
 
@@ -2028,7 +1787,31 @@ mod tests {
                "observed_at_utc": observed})
     }
 
-    /// The Python section of the run where every sub-axis answered (`happy`).
+    /// The gauge's night-future ingredient without a quote.
+    fn night_futures_missing() -> Value {
+        json!({"key": "night_futures", "label": "KRX 야간선물 등락", "value": null, "unit": "pct",
+               "score": null, "available": false,
+               "detail": "야간선물 시세 미확보(세션 밖 또는 조회 실패).", "observed_at_utc": null})
+    }
+
+    /// The gauge's tokenized ingredient without a change.
+    fn tokenized_missing() -> Value {
+        json!({"key": "tokenized_perp", "label": "토큰화 perp 평균(정규장 종가 대비)",
+               "value": null, "unit": "pct", "score": null, "available": false,
+               "detail": "토큰화 perp 등락 산출 불가(시세·종가·환율 중 결손 또는 종가 낡음).",
+               "observed_at_utc": null})
+    }
+
+    /// The gauge's VIX ingredient without a level: the read's cause.
+    fn vix_missing(cause: &str) -> Value {
+        json!({"key": "vix", "label": "VIX 수준", "value": null, "unit": "point", "score": null,
+               "available": false, "detail": format!("VIX 미확보. {cause}"),
+               "observed_at_utc": null})
+    }
+
+    /// The section of the run where every sub-axis answered (`happy`): the Python rows; the gauge
+    /// averages night future 0.0, tokenized 0.0 and VIX 70.0 (15.99 between 15→75 and 20→50) =
+    /// 23.3, 공포 (< 25); the VIX bar of 2026-10-13 is placed at 00:00 KST, 22 h before the run.
     fn happy_section() -> Value {
         json!({
             "schema": "kr_night_live.v1",
@@ -2050,17 +1833,10 @@ mod tests {
                     "fetched_at": "2026-10-13T12:59:47.144000+00:00", "status": "OK",
                     "blank_reason": null}))
             ],
-            "gdr": [
-                gdr_row(json!({"symbol": "005930", "name": "삼성전자 GDR", "venue": "lse_iob",
-                    "gdr_usd": 4188.0, "gdr_krw": 239_004.1, "close_krw": 262_500.0,
-                    "close_date": "2026-10-13", "change_pct": -8.95,
-                    "fetched_at": "2026-10-13T12:55:00+00:00", "status": "OK",
-                    "blank_reason": null}))
-            ],
             "night_futures": night_futures_row("OPEN", TUESDAY_NIGHT),
             "index_perp": index_perp_row(TUESDAY_NIGHT),
             "fear_greed": {
-                "score": 25.2, "label": "위축", "available_count": 5, "component_count": 5,
+                "score": 23.3, "label": "공포", "available_count": 3, "component_count": 3,
                 "components": [
                     {"key": "night_futures", "label": "KRX 야간선물 등락", "value": -5.07,
                      "unit": "pct", "score": 0.0, "available": true,
@@ -2070,80 +1846,94 @@ mod tests {
                      "value": -7.17, "unit": "pct", "score": 0.0, "available": true,
                      "detail": "삼성전자·SK하이닉스 등 perp 원화환산가의 정규장 종가 대비 평균 (±3% → 0~100 선형·클램프)",
                      "observed_at_utc": "2026-10-13T12:59:46.143000+00:00"},
-                    {"key": "us_futures", "label": "미국 지수선물 평균(ES·NQ)", "value": 0.355,
-                     "unit": "pct", "score": 55.9, "available": true,
-                     "detail": "ES/NQ 전일종가 대비 등락 평균 (±3% → 0~100 선형·클램프)",
-                     "observed_at_utc": "2026-10-13T12:59:00+00:00"},
                     {"key": "vix", "label": "VIX 수준", "value": 15.99, "unit": "point",
                      "score": 70.0, "available": true,
                      "detail": "VIX 12→90 · 15→75 · 20→50 · 25→35 · 30→20 선형보간(역방향·클램프)",
-                     "observed_at_utc": "2026-10-12T20:15:00+00:00"},
-                    {"key": "gdr", "label": "GDR 등락(정규장 종가 대비)", "value": -8.95,
-                     "unit": "pct", "score": 0.0, "available": true,
-                     "detail": "런던 GDR 원화환산가의 정규장 종가 대비 등락 (±3% → 0~100 선형·클램프)",
-                     "observed_at_utc": "2026-10-13T12:55:00+00:00"}
+                     "observed_at_utc": "2026-10-12T15:00:00+00:00"}
                 ],
                 "blank_reason": null
             },
             "usdkrw": 1426.72,
             "usdkrw_blank_reason": null,
-            "source": "binance+hyperliquid+yahoo+kis",
+            "source": "binance+hyperliquid+kis",
             "fetched_at_utc": "2026-10-13T13:00:00+00:00",
             "as_of": "2026-10-13T13:00:00+00:00",
             "blank_reason": null
         })
     }
 
-    /// The Python section without a KIS client (`no_kis`): 000660's close stays three weeks old
-    /// (no refetch), the night future is blank — the rest is the happy section.
-    fn no_kis_section() -> Value {
-        let mut section = happy_section();
-        section["tokenized"][1] = perp_row(json!({"symbol": "000660", "name": "SK하이닉스",
-            "venue": "binance", "perp_usd": 1081.2131, "perp_krw": 1_542_588.3,
-            "close_krw": 1_422_000.0, "close_date": "2026-09-25", "change_pct": null,
-            "cross_venue_diff_pct": 0.249, "fetched_at": "2026-10-13T12:59:47.512000+00:00",
-            "status": "STALE_LOCAL_CLOSE",
-            "blank_reason": "000660 정규장 종가가 낡음(보유 2026-09-25 < 기대 최종 거래일 2026-10-13 · KIS 재확인 실패/보류) — 낡은 분모로 등락%를 만들지 않는다."}));
-        section["night_futures"] = json!({"blank_reason": NO_CREDENTIALS});
-        section["fear_greed"]["score"] = json!(31.5);
-        section["fear_greed"]["available_count"] = json!(4);
-        section["fear_greed"]["components"][0] = json!({"key": "night_futures",
-            "label": "KRX 야간선물 등락", "value": null, "unit": "pct", "score": null,
-            "available": false, "detail": "야간선물 시세 미확보(세션 밖 또는 조회 실패).",
-            "observed_at_utc": null});
-        section["fear_greed"]["components"][1]["value"] = json!(-5.65);
-        section
+    /// The section at [`TUESDAY_NIGHT`] when KIS gives nothing (no client, or every call
+    /// refused): no USD/KRW and no VIX, so no row converts — 005930 and 005380 are `NO_FX`,
+    /// 000660's three-week-old close is `STALE_LOCAL_CLOSE` (that check comes first) — no row has a
+    /// change and there is no night future, so the section is `EMPTY` with every ingredient
+    /// missing; the marks and the offshore index perp still stand. `night_futures_blank`,
+    /// `fx_cause` and `vix_cause` are what differs between the two.
+    fn no_kis_answer_section(night_futures_blank: &str, fx_cause: &str, vix_cause: &str) -> Value {
+        json!({
+            "schema": "kr_night_live.v1",
+            "status": "EMPTY",
+            "tokenized": [
+                perp_row(json!({"symbol": "005930", "name": "삼성전자", "venue": "binance",
+                    "perp_usd": 162.9702, "perp_krw": null, "close_krw": 262_500.0,
+                    "close_date": "2026-10-13", "change_pct": null, "cross_venue_diff_pct": 0.288,
+                    "fetched_at": "2026-10-13T12:59:46.143000+00:00", "status": "NO_FX",
+                    "blank_reason": NO_FX})),
+                perp_row(json!({"symbol": "000660", "name": "SK하이닉스", "venue": "binance",
+                    "perp_usd": 1081.2131, "perp_krw": null, "close_krw": 1_422_000.0,
+                    "close_date": "2026-09-25", "change_pct": null, "cross_venue_diff_pct": 0.249,
+                    "fetched_at": "2026-10-13T12:59:47.512000+00:00",
+                    "status": "STALE_LOCAL_CLOSE", "blank_reason": STALE_000660})),
+                perp_row(json!({"symbol": "005380", "name": "현대차", "venue": "binance",
+                    "perp_usd": 256.1368, "perp_krw": null, "close_krw": 365_000.0,
+                    "close_date": "2026-10-13", "change_pct": null, "cross_venue_diff_pct": -0.014,
+                    "fetched_at": "2026-10-13T12:59:47.144000+00:00", "status": "NO_FX",
+                    "blank_reason": NO_FX}))
+            ],
+            "night_futures": {"blank_reason": night_futures_blank},
+            "index_perp": index_perp_row(TUESDAY_NIGHT),
+            "fear_greed": {
+                "score": null, "label": "판정불가", "available_count": 0, "component_count": 3,
+                "components": [night_futures_missing(), tokenized_missing(), vix_missing(vix_cause)],
+                "blank_reason": NO_INGREDIENT_TEXT
+            },
+            "usdkrw": null,
+            "usdkrw_blank_reason": format!("USD/KRW 시세 미확보 — 원화 환산 보류. {fx_cause}"),
+            "source": "binance+hyperliquid+kis",
+            "fetched_at_utc": "2026-10-13T13:00:00+00:00",
+            "as_of": "2026-10-13T13:00:00+00:00",
+            "blank_reason": ALL_MISSING
+        })
     }
 
-    /// Every sub-axis answered: the perps (Binance with the Hyperliquid cross check), the GDR,
-    /// the night future (session open), the index perp, all five gauge ingredients; 000660's
-    /// stale chart close refetched from the KIS daily chart, 005930's current one not.
+    /// Every sub-axis answered: the perps (Binance with the Hyperliquid cross check), USD/KRW and
+    /// VIX from KIS, the night future (session open), the index perp, all three gauge
+    /// ingredients; 000660's stale chart close refetched from the KIS daily chart, 005930's
+    /// current one not.
     #[tokio::test]
-    async fn every_night_source_answering_reads_as_python() {
+    async fn every_night_source_answering_is_the_full_section() {
         let temp = Temp::new("happy");
         happy_lake(&temp.observe());
         let http = http_answering();
         let http_log = http.calls.clone();
         let kis = kis_with(&[
+            (FX_KRW, kis_usdkrw()),
+            (VIX_N, kis_vix("20261013")),
             (NIGHT_A01612, kis_night()),
             (DAILY_000660, kis_daily_000660()),
         ]);
         let kis_log = kis.calls.clone();
         let mut ctx = context_in(http, Ok(kis), temp.dirs(), TUESDAY_NIGHT);
-        let (pcts, at) = us_futures_change_marks(Some(&us_futures()));
-        assert_eq!(pcts, vec![0.34, 0.37]);
-        assert_eq!(at.as_deref(), Some("2026-10-13T12:59:00+00:00"));
-        let section = kr_night_live(&mut ctx, &pcts, at.as_deref()).await;
+        let section = kr_night_live(&mut ctx).await;
         assert_json_eq(&section, &happy_section());
+        assert_eq!(calls(&http_log), keyless_calls());
         assert_eq!(
-            calls(&http_log),
-            keyless_calls(&["KRW=X", "^VIX", "SMSN.IL"])
+            calls(&kis_log),
+            vec![FX_KRW, VIX_N, DAILY_000660, NIGHT_A01612]
         );
-        assert_eq!(calls(&kis_log), vec![DAILY_000660, NIGHT_A01612]);
     }
 
-    /// No KIS client: the keyless axes live; the night future says why it is blank and the stale
-    /// close is published stale (Python's exact sentences).
+    /// No KIS client: the keyless marks live; USD/KRW, VIX and the night future each say why they
+    /// are blank and the stale close is published stale.
     #[tokio::test]
     async fn without_kis_the_keyless_axes_still_answer() {
         let temp = Temp::new("nokis");
@@ -2156,17 +1946,21 @@ mod tests {
             temp.dirs(),
             TUESDAY_NIGHT,
         );
-        let (pcts, at) = us_futures_change_marks(Some(&us_futures()));
-        let section = kr_night_live(&mut ctx, &pcts, at.as_deref()).await;
-        assert_json_eq(&section, &no_kis_section());
-        assert_eq!(
-            calls(&http_log),
-            keyless_calls(&["KRW=X", "^VIX", "SMSN.IL"])
+        let section = kr_night_live(&mut ctx).await;
+        assert_json_eq(
+            &section,
+            &no_kis_answer_section(
+                NO_CREDENTIALS,
+                "KIS quote 자격증명 부재 — 해외지수분봉 FHKST03030200(X/FX@KRW) 조회 불가.",
+                "KIS quote 자격증명 부재 — 해외지수분봉 FHKST03030200(N/VIX) 조회 불가.",
+            ),
         );
+        assert_eq!(calls(&http_log), keyless_calls());
     }
 
-    /// A KIS client refusing every call: the night future names the contract it asked for, the
-    /// stale close stays stale (its refetch failed); the rest is the no-KIS section.
+    /// A KIS client refusing every call: the night future names the contract it asked for,
+    /// USD/KRW and VIX name the TR, division and code that failed, the stale close stays stale
+    /// (its refetch failed); the rows are the no-KIS rows.
     #[tokio::test]
     async fn kis_refusing_every_call_names_the_contract() {
         let temp = Temp::new("refused");
@@ -2174,19 +1968,27 @@ mod tests {
         let kis = ScriptedKis::default();
         let kis_log = kis.calls.clone();
         let mut ctx = context_in(http_answering(), Ok(kis), temp.dirs(), TUESDAY_NIGHT);
-        let (pcts, at) = us_futures_change_marks(Some(&us_futures()));
-        let section = kr_night_live(&mut ctx, &pcts, at.as_deref()).await;
-        let mut expected = no_kis_section();
-        expected["night_futures"] = json!({"blank_reason": "KRX 야간선물(A01612·202612) 시세 없음 — 응답 공백이거나 요청 계약과 신원 불일치. 지수값으로 대체하지 않는다."});
-        assert_json_eq(&section, &expected);
-        assert_eq!(calls(&kis_log), vec![DAILY_000660, NIGHT_A01612]);
+        let section = kr_night_live(&mut ctx).await;
+        assert_json_eq(
+            &section,
+            &no_kis_answer_section(
+                "KRX 야간선물(A01612·202612) 시세 없음 — 응답 공백이거나 요청 계약과 신원 불일치. 지수값으로 대체하지 않는다.",
+                "KIS 해외지수분봉 FHKST03030200(X/FX@KRW) 조회 실패(KisApiError).",
+                "KIS 해외지수분봉 FHKST03030200(N/VIX) 조회 실패(KisApiError).",
+            ),
+        );
+        assert_eq!(
+            calls(&kis_log),
+            vec![FX_KRW, VIX_N, DAILY_000660, NIGHT_A01612]
+        );
     }
 
-    /// Saturday noon, Binance timing out and Yahoo's first symbol timing out (the whole Yahoo
-    /// read is lost: no USD/KRW, no VIX, no GDR): Hyperliquid carries the perps, every row says
-    /// why it has no change, the night future is shown but outside its session, the US futures
-    /// are seven hours old — no ingredient is left. Python publishes no exception name here:
-    /// every keyless failure is swallowed below the reason sentences.
+    /// Saturday noon, Binance timing out and KIS refusing USD/KRW: Hyperliquid carries the perps,
+    /// every row says why it has no change, the night future is shown but outside its session,
+    /// and Friday's VIX bar (dated 2026-10-16, placed at 00:00 KST = 10-15 15:00 UTC) is 36 hours
+    /// old by that conservative stamp — over the 24 h level window, so no ingredient is left.
+    /// Python publishes no exception name for the keyless failures: they are swallowed below the
+    /// reason sentences.
     #[tokio::test]
     async fn keyless_sources_failing_blank_only_their_rows() {
         let temp = Temp::new("keyless");
@@ -2209,10 +2011,9 @@ mod tests {
         let mut http = http_answering();
         http.answers
             .insert(BINANCE_PREMIUM_INDEX_URL.to_owned(), Err("ReadTimeout"));
-        http.answers
-            .insert(format!("{YAHOO_CHART_URL}KRW=X"), Err("ReadTimeout"));
         let http_log = http.calls.clone();
         let kis = kis_with(&[
+            (VIX_N, kis_vix("20261016")),
             (NIGHT_A01612, kis_night()),
             (
                 "FHKST03010100|J|005380|20261003|20261017|D|0",
@@ -2221,8 +2022,7 @@ mod tests {
         ]);
         let kis_log = kis.calls.clone();
         let mut ctx = context_in(http, Ok(kis), temp.dirs(), SATURDAY_NOON);
-        let section =
-            kr_night_live(&mut ctx, &[0.12, -0.05], Some("2026-10-16T20:00:00+00:00")).await;
+        let section = kr_night_live(&mut ctx).await;
         let expected = json!({
             "schema": "kr_night_live.v1",
             "status": "OBSERVED",
@@ -2236,58 +2036,44 @@ mod tests {
                     "perp_usd": 1083.9, "perp_krw": null, "close_krw": 1_738_000.0,
                     "close_date": "2026-10-16", "change_pct": null, "cross_venue_diff_pct": null,
                     "fetched_at": "2026-10-17T03:00:00+00:00", "status": "NO_FX",
-                    "blank_reason": "USD/KRW 환율 미확보 — 원화 환산·등락% 산출 불가."})),
+                    "blank_reason": NO_FX})),
                 perp_row(json!({"symbol": "005380", "name": "현대차", "venue": "hyperliquid",
                     "perp_usd": 256.1, "perp_krw": null, "close_krw": 366_000.0,
                     "close_date": "2026-10-16", "change_pct": null, "cross_venue_diff_pct": null,
                     "fetched_at": "2026-10-17T03:00:00+00:00", "status": "NO_FX",
-                    "blank_reason": "USD/KRW 환율 미확보 — 원화 환산·등락% 산출 불가."}))
-            ],
-            "gdr": [
-                gdr_row(json!({"symbol": "005930", "name": "삼성전자 GDR", "venue": null,
-                    "gdr_usd": null, "gdr_krw": null, "close_krw": null, "close_date": null,
-                    "change_pct": null, "fetched_at": null, "status": "NO_QUOTE",
-                    "blank_reason": "GDR 시세 없음(SMSN.IL 미응답)."}))
+                    "blank_reason": NO_FX}))
             ],
             "night_futures": night_futures_row("CLOSED", SATURDAY_NOON),
             "index_perp": index_perp_row(SATURDAY_NOON),
             "fear_greed": {
-                "score": null, "label": "판정불가", "available_count": 0, "component_count": 5,
+                "score": null, "label": "판정불가", "available_count": 0, "component_count": 3,
                 "components": [
                     {"key": "night_futures", "label": "KRX 야간선물 등락", "value": -5.07,
                      "unit": "pct", "score": null, "available": false,
                      "detail": "야간세션 미진행 — 마지막 세션 값이라 재료 제외(시세 표시는 유지).",
                      "observed_at_utc": "2026-10-17T03:00:00+00:00"},
-                    {"key": "tokenized_perp", "label": "토큰화 perp 평균(정규장 종가 대비)",
-                     "value": null, "unit": "pct", "score": null, "available": false,
-                     "detail": "토큰화 perp 등락 산출 불가(시세·종가·환율 중 결손 또는 종가 낡음).",
-                     "observed_at_utc": null},
-                    {"key": "us_futures", "label": "미국 지수선물 평균(ES·NQ)", "value": 0.035,
-                     "unit": "pct", "score": null, "available": false,
-                     "detail": "관측 7.0h 전(허용 6h) — 낡은 값이라 재료 제외.",
-                     "observed_at_utc": "2026-10-16T20:00:00+00:00"},
-                    {"key": "vix", "label": "VIX 수준", "value": null, "unit": "point",
-                     "score": null, "available": false, "detail": "VIX 미확보.",
-                     "observed_at_utc": null},
-                    {"key": "gdr", "label": "GDR 등락(정규장 종가 대비)", "value": null,
-                     "unit": "pct", "score": null, "available": false,
-                     "detail": "GDR 등락 산출 불가(시세·종가·환율 중 결손 또는 종가 낡음).",
-                     "observed_at_utc": null}
+                    tokenized_missing(),
+                    {"key": "vix", "label": "VIX 수준", "value": 15.99, "unit": "point",
+                     "score": null, "available": false,
+                     "detail": "관측 36.0h 전(허용 24h) — 낡은 값이라 재료 제외.",
+                     "observed_at_utc": "2026-10-15T15:00:00+00:00"}
                 ],
-                "blank_reason": "가용 재료 0건 — 점수를 중립(50)으로 강등하지 않는다."
+                "blank_reason": NO_INGREDIENT_TEXT
             },
             "usdkrw": null,
-            "usdkrw_blank_reason": "USD/KRW(KRW=X) 시세 미확보 — 원화 환산 보류.",
-            "source": "binance+hyperliquid+yahoo+kis",
+            "usdkrw_blank_reason": "USD/KRW 시세 미확보 — 원화 환산 보류. KIS 해외지수분봉 FHKST03030200(X/FX@KRW) 조회 실패(KisApiError).",
+            "source": "binance+hyperliquid+kis",
             "fetched_at_utc": "2026-10-17T03:00:00+00:00",
             "as_of": "2026-10-17T03:00:00+00:00",
             "blank_reason": null
         });
         assert_json_eq(&section, &expected);
-        assert_eq!(calls(&http_log), keyless_calls(&["KRW=X"]));
+        assert_eq!(calls(&http_log), keyless_calls());
         assert_eq!(
             calls(&kis_log),
             vec![
+                FX_KRW,
+                VIX_N,
                 "FHKST03010100|J|005930|20261003|20261017|D|0",
                 "FHKST03010100|J|005380|20261003|20261017|D|0",
                 NIGHT_A01612
@@ -2302,8 +2088,7 @@ mod tests {
         let http = FakeHttp::default();
         let http_log = http.calls.clone();
         let mut ctx = context_in(http, Err("none".into()), temp.dirs(), TUESDAY_NIGHT);
-        let (pcts, at) = us_futures_change_marks(None);
-        let section = kr_night_live(&mut ctx, &pcts, at.as_deref()).await;
+        let section = kr_night_live(&mut ctx).await;
         let no_perp = |symbol: &str, name: &str, binance: &str, hyperliquid: &str| {
             perp_row(
                 json!({"symbol": symbol, "name": name, "venue": null, "perp_usd": null,
@@ -2320,47 +2105,26 @@ mod tests {
                 no_perp("000660", "SK하이닉스", "SKHYNIXUSDT", "xyz:SKHX"),
                 no_perp("005380", "현대차", "HYUNDAIUSDT", "xyz:HYUNDAI")
             ],
-            "gdr": [
-                gdr_row(json!({"symbol": "005930", "name": "삼성전자 GDR", "venue": null,
-                    "gdr_usd": null, "gdr_krw": null, "close_krw": null, "close_date": null,
-                    "change_pct": null, "fetched_at": null, "status": "NO_QUOTE",
-                    "blank_reason": "GDR 시세 없음(SMSN.IL 미응답)."}))
-            ],
             "night_futures": {"blank_reason": NO_CREDENTIALS},
             "index_perp": null,
             "fear_greed": {
-                "score": null, "label": "판정불가", "available_count": 0, "component_count": 5,
+                "score": null, "label": "판정불가", "available_count": 0, "component_count": 3,
                 "components": [
-                    {"key": "night_futures", "label": "KRX 야간선물 등락", "value": null,
-                     "unit": "pct", "score": null, "available": false,
-                     "detail": "야간선물 시세 미확보(세션 밖 또는 조회 실패).",
-                     "observed_at_utc": null},
-                    {"key": "tokenized_perp", "label": "토큰화 perp 평균(정규장 종가 대비)",
-                     "value": null, "unit": "pct", "score": null, "available": false,
-                     "detail": "토큰화 perp 등락 산출 불가(시세·종가·환율 중 결손 또는 종가 낡음).",
-                     "observed_at_utc": null},
-                    {"key": "us_futures", "label": "미국 지수선물 평균(ES·NQ)", "value": null,
-                     "unit": "pct", "score": null, "available": false,
-                     "detail": "미국 지수선물 시세 미확보.", "observed_at_utc": null},
-                    {"key": "vix", "label": "VIX 수준", "value": null, "unit": "point",
-                     "score": null, "available": false, "detail": "VIX 미확보.",
-                     "observed_at_utc": null},
-                    {"key": "gdr", "label": "GDR 등락(정규장 종가 대비)", "value": null,
-                     "unit": "pct", "score": null, "available": false,
-                     "detail": "GDR 등락 산출 불가(시세·종가·환율 중 결손 또는 종가 낡음).",
-                     "observed_at_utc": null}
+                    night_futures_missing(),
+                    tokenized_missing(),
+                    vix_missing("KIS quote 자격증명 부재 — 해외지수분봉 FHKST03030200(N/VIX) 조회 불가.")
                 ],
-                "blank_reason": "가용 재료 0건 — 점수를 중립(50)으로 강등하지 않는다."
+                "blank_reason": NO_INGREDIENT_TEXT
             },
             "usdkrw": null,
-            "usdkrw_blank_reason": "USD/KRW(KRW=X) 시세 미확보 — 원화 환산 보류.",
-            "source": "binance+hyperliquid+yahoo+kis",
+            "usdkrw_blank_reason": "USD/KRW 시세 미확보 — 원화 환산 보류. KIS quote 자격증명 부재 — 해외지수분봉 FHKST03030200(X/FX@KRW) 조회 불가.",
+            "source": "binance+hyperliquid+kis",
             "fetched_at_utc": "2026-10-13T13:00:00+00:00",
             "as_of": "2026-10-13T13:00:00+00:00",
-            "blank_reason": "야간 축 전 소스 결손 — 개별 행의 사유를 확인한다."
+            "blank_reason": ALL_MISSING
         });
         assert_json_eq(&section, &expected);
-        assert_eq!(calls(&http_log), keyless_calls(&["KRW=X"]));
+        assert_eq!(calls(&http_log), keyless_calls());
     }
 
     /// `fetch_kis_regular_close` on a hostile page: the latest usable trading day wins, its
@@ -2461,54 +2225,29 @@ mod tests {
         );
     }
 
-    /// `_us_futures_change_marks` on the futures axis' own shape, on rows without a time (the
-    /// section's), without a change, not a row, with a `Z` time (kept as given), on a naive
-    /// time (unknown), on the futures blank and on nothing.
+    /// The VIX bar date at the start of its day in the most eastern clock (00:00 KST); anything
+    /// but eight digits of a calendar day is no time.
     #[test]
-    fn the_change_marks_read_the_futures_section_as_python() {
+    fn the_vix_time_is_the_start_of_its_bar_day_in_kst() {
         assert_eq!(
-            us_futures_change_marks(Some(&us_futures())),
-            (
-                vec![0.34, 0.37],
-                Some("2026-10-13T12:59:00+00:00".to_owned())
-            )
+            vix_observed_at(Some("20261013")).as_deref(),
+            Some("2026-10-12T15:00:00+00:00")
         );
-        let mixed = json!({
-            "rows": [
-                {"symbol": "ES=F", "label": "S&P500 선물", "current": 6712.25,
-                 "prev_close": 6689.5, "change_pct": 0.34, "market_time_utc": null},
-                {"symbol": "NQ=F", "label": "나스닥100 선물", "current": 24901.75,
-                 "prev_close": null, "change_pct": null,
-                 "market_time_utc": "2026-10-13T12:57:00+00:00"},
-                "not a row",
-                {"symbol": "YM=F", "label": "다우 선물", "current": 46000.0,
-                 "prev_close": 45945.0, "change_pct": "0.12",
-                 "market_time_utc": "2026-10-13T12:58:10Z"}
-            ],
-            "fetched_at_utc": "2026-10-13T12:59:41+00:00",
-            "source": "yahoo",
-            "blank_reason": null
-        });
         assert_eq!(
-            us_futures_change_marks(Some(&mixed)),
-            (vec![0.34, 0.12], Some("2026-10-13T12:58:10Z".to_owned()))
+            vix_observed_at(Some("20260301")).as_deref(),
+            Some("2026-02-28T15:00:00+00:00")
         );
-        let naive = json!({
-            "rows": [
-                {"symbol": "ES=F", "change_pct": 0.34, "market_time_utc": "2026-10-13T12:59:00"},
-                {"symbol": "NQ=F", "change_pct": -0.21,
-                 "market_time_utc": "2026-10-13T12:59:30+00:00"}
-            ],
-            "fetched_at_utc": "2026-10-13T12:59:41+00:00"
-        });
-        assert_eq!(
-            us_futures_change_marks(Some(&naive)),
-            (vec![0.34, -0.21], None)
-        );
-        let blank = json!({"rows": [], "fetched_at_utc": null, "source": "yahoo",
-                           "blank_reason": "선물 시세 조회 실패(Yahoo 무응답) — 실시간 미국 신호 결손."});
-        assert_eq!(us_futures_change_marks(Some(&blank)), (Vec::new(), None));
-        assert_eq!(us_futures_change_marks(None), (Vec::new(), None));
+        for bad in [
+            "2026-10-13",
+            " 20261013",
+            "20261332",
+            "2026101",
+            "",
+            "２０２６１０１３",
+        ] {
+            assert_eq!(vix_observed_at(Some(bad)), None, "{bad}");
+        }
+        assert_eq!(vix_observed_at(None), None);
     }
 
     /// An overflowed value (a hostile mark × rate) is never a bare `null`: the row is
@@ -2544,19 +2283,19 @@ mod tests {
         );
     }
 
-    /// `_kr_night_blank` (the desk projection's own blank is the same value).
+    /// `_kr_night_blank` less its `gdr` list.
     #[test]
-    fn the_blank_is_the_python_blank() {
+    fn the_blank_is_the_python_blank_less_gdr() {
         let reason = "야간 축 조립 실패(RuntimeError).";
         assert_json_eq(
             &kr_night_blank(reason, "EMPTY"),
             &json!({
-                "schema": "kr_night_live.v1", "status": "EMPTY", "tokenized": [], "gdr": [],
+                "schema": "kr_night_live.v1", "status": "EMPTY", "tokenized": [],
                 "night_futures": {"blank_reason": reason}, "index_perp": null,
                 "fear_greed": {"score": null, "label": "판정불가", "available_count": 0,
                                "component_count": 0, "components": [], "blank_reason": reason},
                 "usdkrw": null, "usdkrw_blank_reason": reason,
-                "source": "binance+hyperliquid+yahoo+kis", "fetched_at_utc": null,
+                "source": "binance+hyperliquid+kis", "fetched_at_utc": null,
                 "as_of": null, "blank_reason": reason
             }),
         );

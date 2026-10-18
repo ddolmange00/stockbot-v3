@@ -23,6 +23,10 @@ export function levelsOf(cards: readonly ScenarioCard[], positions: readonly Pos
   for (const p of positions) {
     out.push({ key: `pos:${p.position_id}:avg`, price: p.avg_price, label: `보유 평단 ${decimalText(p.avg_price)}`, tone: 'avg' });
     if (p.stop) out.push({ key: `pos:${p.position_id}:stop`, price: p.stop, label: `보유 손절 ${decimalText(p.stop)}`, tone: 'stop' });
+    // FLOW-1018 §1-7: 절반 몫의 두 번째 손절선(TP1 guard)과 그 몫의 익절 TP2 — guard 전에는 TP1 · TP2 선.
+    if (p.tp1_guard) out.push({ key: `pos:${p.position_id}:guard`, price: p.tp1_guard.line, label: `TP1 guard ${decimalText(p.tp1_guard.line)} · ${decimalText(p.tp1_guard.qty)}주`, tone: 'stop' });
+    if (p.tp_lines?.tp1 && !p.tp1_guard) out.push({ key: `pos:${p.position_id}:tp1`, price: p.tp_lines.tp1, label: `TP1 ${decimalText(p.tp_lines.tp1)}`, tone: 'target' });
+    if (p.tp_lines?.tp2) out.push({ key: `pos:${p.position_id}:tp2`, price: p.tp_lines.tp2, label: `TP2 ${decimalText(p.tp_lines.tp2)}`, tone: 'target' });
   }
   return out;
 }

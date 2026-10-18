@@ -874,11 +874,22 @@ impl<T: Transport> Service<T> {
     /// or a withdrawal, permanently (the legacy consumer raised and skipped the
     /// whole follow-up there). The cash sample itself is still recorded.
     async fn record_capital(&mut self, stored: &StoredSnapshot, orders_read: bool) -> Value {
-        // USD cash or a USD holding is counted at a USD/KRW rate (capital_snapshot.v2). The
-        // Yahoo `KRW=X` read is gone (its terms forbid automated collection, lead 2026-10-18);
-        // until the broker's own rate is read (Toss `getExchangeRate`, lead decision 1) there
-        // is no rate: the snapshot says `FX_UNUSABLE` and makes no KRW NAV, never a made-up one.
-        let fx: Option<UsdKrw> = None;
+        // USD cash or a USD holding is counted at the broker's own USD/KRW (capital_snapshot.v2):
+        // Toss `getExchangeRate`'s 매매기준율 `midRate` (the inter-bank mid, as the old Yahoo mark
+        // was; `rate` is the buy rate) as of `validFrom` (lead decision 1, 2026-10-18 — the Yahoo
+        // `KRW=X` read is gone, its terms forbid automated collection). No answer = no rate: the
+        // snapshot says `FX_UNUSABLE` and makes no KRW NAV, never a made-up or kept one.
+        let fx: Option<UsdKrw> = if ledger::needs_usdkrw(stored) {
+            self.client.usd_krw().await.ok().and_then(|r| {
+                Some(UsdKrw {
+                    rate: crate::pydec::PyDec::parse(&r.mid_rate.to_string())?,
+                    as_of: crate::py::fromisoformat_utc(&r.valid_from)
+                        .and_then(|(at_us, _)| isoformat_utc(at_us)),
+                })
+            })
+        } else {
+            None
+        };
         let Some(capital) = ledger::capital_snapshot(stored, fx.as_ref()) else {
             return json!({"status": "FAILED", "failure_kind": "ValueError"});
         };

@@ -206,7 +206,8 @@ export interface ReportsStatus {
 export interface External {
   /** 판단 권한(서버 `CONTEXT_ONLY` — 연구 전용, 러너가 읽지 않음) — 옛 서버면 null. */
   authority: string | null;
-  night_products: { state: SectionState; source: string | null; tokenized: Row[] | null; gdr: Row[] | null };
+  /** 토큰화 주식(삼성 GDR 은 2026-10-18 에 빠졌다 — 원천이 Yahoo 뿐, 약관이 자동 수집 금지). */
+  night_products: { state: SectionState; source: string | null; tokenized: Row[] | null };
   tokenized_markets: { state: SectionState; source: string | null; counts: [string, number][] | null; kr_underlying: Row[]; backed_spot: Row[] };
   position_consensus: {
     state: SectionState;
@@ -358,7 +359,6 @@ function parseBriefingData(value: unknown, path: string): BriefingData {
         state: parseState(has(so, 'state', p), `${p}.state`),
         source: strOrNull(has(so, 'source', p), `${p}.source`),
         tokenized: rowsOrNull(has(so, 'tokenized', p), `${p}.tokenized`, defects),
-        gdr: rowsOrNull(has(so, 'gdr', p), `${p}.gdr`, defects),
       })),
       tokenized_markets: section('tokenized_markets', (so, p) => ({
         state: parseState(has(so, 'state', p), `${p}.state`),

@@ -24,10 +24,6 @@ def _stub_new_axes(monkeypatch, subject) -> None:
     monkeypatch.setattr(
         subject, "refresh_macro_reactions", lambda *_a, **_k: {"status": "OK", "row_count": 0}
     )
-    monkeypatch.setattr(
-        subject, "refresh_vix_term_structure",
-        lambda *_a, **_k: {"status": "OK", "row_count": 8},
-    )
     monkeypatch.setattr(subject, "refresh_watchlist_news", lambda *_a, **_k: None)
     monkeypatch.setattr(
         subject, "refresh_public_figure_reactions", lambda *_a, **_k: None
@@ -92,7 +88,7 @@ def test_refresh_market_data_calls_all_shared_inputs_with_one_cutoff(
     ]
     assert context_calls == [now]
     assert receipt.attempted == (
-        "official_macro", "vix_term_structure", "macro_predictions", "macro_reactions",
+        "official_macro", "macro_predictions", "macro_reactions",
         "watchlist_news",
         "holding_events", "kr_macro_calendar", "kr_market_context",
         "stock_ownership",
@@ -246,7 +242,7 @@ def test_new_public_axes_are_isolated_and_health_snapshot_is_redacted(
 
     assert called == ["ownership"]
     assert receipt.attempted == (
-        "official_macro", "vix_term_structure", "macro_predictions", "macro_reactions",
+        "official_macro", "macro_predictions", "macro_reactions",
         "watchlist_news",
         "holding_events", "kr_macro_calendar", "kr_market_context",
         "stock_ownership",
@@ -547,7 +543,7 @@ def test_two_coordinators_do_not_duplicate_source_refreshes(monkeypatch, tmp_pat
     second = subject.refresh_desk_market_data(settings, **kwargs)
 
     assert first.attempted == (
-        "official_macro", "vix_term_structure", "macro_predictions", "macro_reactions",
+        "official_macro", "macro_predictions", "macro_reactions",
         "watchlist_news",
         "holding_events", "kr_macro_calendar", "kr_market_context",
         "stock_ownership",

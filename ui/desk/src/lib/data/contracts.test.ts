@@ -189,7 +189,7 @@ describe('ui.index_strip.v1', () => {
     }
   });
 
-  it('key 는 고유 · §14 항목 12 가 하나라도 없으면 거부 · 테이프 7개는 그 안에', () => {
+  it('key 는 고유 · §14 항목 10 이 하나라도 없으면 거부 · 테이프 7개는 그 안에', () => {
     const dup = raw('a', 'indexStrip');
     dup.data.items[1].key = dup.data.items[0].key;
     expect(contractPath(() => parseIndexStrip(dup))).toBe('$.data.items[1].key');

@@ -1,40 +1,54 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from copy import deepcopy
 from datetime import datetime, timedelta
-from urllib.parse import unquote
 
 import pytest
 
 from stockbot.analysis.macro_interpretation import interpret_macro_release
 from stockbot.markets.us.sources.macro_reaction_collector import (
-    MacroReactionConfig,
-    collect_macro_reactions,
+    REACTION_POLICY_VERSION,
+    REACTION_WINDOWS_MIN,
+    compute_reaction_points,
 )
+from stockbot.shared.contracts.macro_reaction import MACRO_REACTION_AXES
 
 
 def _measured_release(event, *, closes=None):
-    """Real collector over retained fixture prices; no network or fabricated receipt fields."""
+    """A capture as the collector stored it while all four axes were collected — the store still holds such
+    rows (the Yahoo axes were retired from collection 2026-10-18, not from reading), so the interpretation must
+    read them. Built with the collector's own measurement kernel and the declared axis specs; no network."""
     released = datetime.fromisoformat(event["released_at_utc"].replace("Z", "+00:00"))
     epoch = int(released.timestamp())
     closes = closes or {"ZT=F": (101., 101.), "DX-Y.NYB": (99., 99.),
                        "NQ=F": (101., 101.), "BTCUSDT": (101., 101.)}
-
-    def fetch(url):
-        symbol = next(symbol for symbol in closes if symbol in unquote(url))
-        p5, p30 = closes[symbol]
-        timestamps, prices = [epoch - 300, epoch, epoch + 1500], [100., p5, p30]
-        if symbol == "BTCUSDT":
-            return [[ts * 1000, "0", "0", "0", str(price)] for ts, price in zip(timestamps, prices, strict=True)]
-        return {"chart": {"result": [{"timestamp": timestamps,
-            "indicators": {"quote": [{"close": prices}]}}]}}
-
-    collector_input = {key: event[key] for key in ("event_id", "released_at_utc", "actual")}
-    rows, _receipts = collect_macro_reactions([collector_input], released + timedelta(minutes=40),
-                                             MacroReactionConfig(fetch_json=fetch))
-    assert len(rows) == 1
-    return {**event, **rows[0]}
+    headline = str(max(REACTION_WINDOWS_MIN))
+    reactions, timeline, basis, provenance = {}, {}, {}, {}
+    for spec in MACRO_REACTION_AXES:
+        p5, p30 = closes[spec.instrument]
+        computed = compute_reaction_points([(epoch - 300, 100.), (epoch, p5), (epoch + 1500, p30)], epoch)
+        assert computed is not None
+        points = {key: (round(-value, 4) if spec.sign_multiplier == -1 and value is not None else value)
+                  for key, value in computed["points"].items()}
+        timeline[spec.axis] = points
+        basis[spec.axis] = spec.basis
+        provenance[spec.axis] = {
+            "baseline_close": computed["baseline_close"],
+            "baseline_bar_end_epoch": computed["baseline_bar_end_epoch"],
+            "point_bar_end_epochs": computed["point_bar_end_epochs"],
+            "point_closes": computed["point_closes"],
+            "measurement": spec.to_dict(),
+            "raw_sha256": hashlib.sha256(spec.instrument.encode()).hexdigest(),
+        }
+        if points.get(headline) is not None:
+            reactions[spec.axis] = points[headline]
+    captured = (released + timedelta(minutes=40)).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return {**event, "reactions": reactions, "reaction_timeline": timeline, "reaction_basis": basis,
+            "reaction_gaps": {}, "reaction_baselines": provenance, "reaction_quality": "T30M_OBSERVED",
+            "reaction_windows_min": list(REACTION_WINDOWS_MIN), "reaction_captured_at_utc": captured,
+            "reaction_policy_version": REACTION_POLICY_VERSION}
 
 
 def test_cpi_cooler_than_consensus_requires_cross_asset_confirmation() -> None:

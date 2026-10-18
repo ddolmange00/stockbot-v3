@@ -268,17 +268,21 @@ def test_an_unverified_fund_code_is_not_published(tmp_path: Path) -> None:
 # ── 시가 갭 시계열 ──────────────────────────────────────────────────────────
 
 
-def test_capture_after_the_open_is_refused(tmp_path: Path) -> None:
-    after_open = datetime(2026, 9, 17, 0, 5, tzinfo=UTC)  # 09:05 KST
-    rc = open_gap_series.main(["--phase", "capture", "--data-root", str(tmp_path)], now=after_open, fetch=lambda s: [])
-    assert rc == 1
+def test_the_capture_phase_is_folded(tmp_path: Path) -> None:
+    """캡처는 접었다(2026-10-18 — 입력이 모두 Yahoo 였고 약관이 자동 수집을 금지): 그 단계는 더 없다."""
+    with pytest.raises(SystemExit):
+        open_gap_series.main(["--phase", "capture", "--data-root", str(tmp_path)])
     assert not (tmp_path / "learning" / "open_gap" / "KR_features.jsonl").exists()
 
 
 def test_label_skips_a_session_the_lake_missed_and_leaves_the_model_null(tmp_path: Path) -> None:
-    before_open = datetime(2026, 9, 16, 23, 40, tzinfo=UTC)  # 2026-09-17 08:40 KST
-    quotes = [{"symbol": "KORU", "current": 10.0, "prev_close": 9.5, "change_pct": 5.26, "market_time_utc": "2026-09-24T20:00:00+00:00"}]
-    assert open_gap_series.main(["--phase", "capture", "--data-root", str(tmp_path)], now=before_open, fetch=lambda s: quotes) == 0
+    # A capture as the folded phase stored it (2026-09-17 08:40 KST) — the label still reads the stored ledger.
+    ledger = tmp_path / "learning" / "open_gap" / "KR_features.jsonl"
+    ledger.parent.mkdir(parents=True)
+    ledger.write_text(json.dumps({
+        "session_date": "2026-09-17", "captured_at_utc": "2026-09-16T23:40:00Z", "session_open_utc": "2026-09-17T00:00:00Z",
+        "source": "Yahoo v8 chart meta", "inputs": {"KORU": {"source_symbol": "KORU", "current": 10.0, "prev_close": 9.5,
+        "change_pct": 5.26, "market_time_utc": "2026-09-24T20:00:00+00:00"}}, "excluded": {}}) + "\n", encoding="utf-8")
 
     def ts(day: str) -> int:
         return int(datetime.fromisoformat(f"{day}T00:00:00+00:00").timestamp() * 1e9)  # 09:00 KST label
@@ -307,6 +311,7 @@ def test_label_skips_a_session_the_lake_missed_and_leaves_the_model_null(tmp_pat
     assert "2026-09-17" not in history
     assert doc["model"] is None and doc["status"] == "COLLECTING"
     assert doc["complete_sessions"] == 0
+    assert doc["capture_status"] == "FOLDED" and "Yahoo" in doc["capture_blank_reason"]
 
 
 def test_tag_edge_without_its_rust_binary_measures_nothing(tmp_path: Path) -> None:
