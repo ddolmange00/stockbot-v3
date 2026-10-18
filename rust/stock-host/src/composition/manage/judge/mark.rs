@@ -541,6 +541,10 @@ fn tp1_tick(
                     .as_ref()
                     .and_then(|tp| tp.tp1)
                     .map_or(0, |tp1| tp1.raw());
+                // With the line on the lot's scale and over zero, a held lot (never closed here)
+                // and the stop under the line, the reducer's stop update (`on_stop_update`:
+                // closed · scale · positive · raise-only, no phase refusal) cannot refuse — a
+                // working sale or buy does not hold it.
                 if lot.state.stop().is_some_and(|stop| stop.raw() >= to.raw()) {
                     record(
                         work,

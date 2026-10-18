@@ -190,7 +190,9 @@ fn bar_sell(
         // FLOW-1018 §1-7 '구현 10-18 — 프로필': a profile's partial take-profit — the reduce
         // class, never the protective chain (a partial sale registers REDUCE; the reason reads
         // on a full exit only).
-        Verb::SellPart => (SellClass::Reduce, ExitReason::TakeProfit),
+        Verb::SellPart if planned.action.args.get(1).map(String::as_str) == Some("TAKE_PROFIT") => {
+            (SellClass::Reduce, ExitReason::TakeProfit)
+        }
         other => {
             return Err(ManageError::Judgment(format!(
                 "{}: `{}` is not a sell of a bar",

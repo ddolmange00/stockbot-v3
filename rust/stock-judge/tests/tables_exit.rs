@@ -455,7 +455,8 @@ fn the_exit_by_avg_branch_splits_at_the_average() {
 /// FLOW-1018 §1-7 '구현 10-18 — 프로필': a strong band's rejection at a profit takes the whole lot
 /// (x11, kept decided: x11r on the next print), a swing lot's unclear verdict its half (x12), a day
 /// lot's surge its third once its break-even stands (x13); a person's lot none of them; and every
-/// one ranks after the protective rows and EXIT_BY_AVG, the whole take-profit before the parts.
+/// one ranks after the protective rows and EXIT_BY_AVG, the whole take-profit before the parts; a
+/// starter whose exit is wanted keeps that way out (x6) — no band take-profit over it.
 ///
 /// | # | state | event | reject due | half due | surge part due | person | rows |
 /// |---|---|---|---|---|---|---|---|
@@ -464,6 +465,7 @@ fn the_exit_by_avg_branch_splits_at_the_average() {
 /// | 2 | Holding | bar | F | T | F | F | x12 |
 /// | 3 | Holding | bar | F | F | T | F | x13 |
 /// | 4 | Holding | bar | T | T | T | T | — (a person's lot) |
+/// | 5 | StarterExitWanted | bar | T | F | F | F | — (x6's, on a print) |
 #[test]
 fn the_profile_sells_follow_the_traced_subjects() {
     let catalogue = catalogue();
@@ -480,24 +482,25 @@ fn the_profile_sells_follow_the_traced_subjects() {
         subject(ExitState::Holding, "bar"),
         subject(ExitState::Holding, "bar"),
         subject(ExitState::Holding, "bar"),
+        subject(ExitState::StarterExitWanted, "bar"),
     ];
     let columns = ColumnInput::new(
-        5,
+        6,
         [
-            ("band_reject_due", pattern("T-FFT")),
-            ("band_half_due", pattern("F-TFT")),
-            ("day_surge_part_due", pattern("F-FTT")),
-            ("human_manual_lot", pattern("F-FFT")),
-            ("lot_qty_ge_2", pattern("T-TTT")),
-            ("lot_holds_shares", pattern("TTTTT")),
-            ("lot_exiting_or_terminal", pattern("FFFFF")),
-            ("accumulate_lot", pattern("FFFFF")),
-            ("price_suspected", pattern("FFFFF")),
-            ("deadline_passed", pattern("FFFFF")),
-            ("bar_judgeable", pattern("TTTTT")),
-            ("playbook_lot", pattern("TTTTT")),
-            ("stop", Column::Number(vec![num(90); 5])),
-            ("mark_raw", Column::Number(vec![num(120); 5])),
+            ("band_reject_due", pattern("T-FFTT")),
+            ("band_half_due", pattern("F-TFTF")),
+            ("day_surge_part_due", pattern("F-FTTF")),
+            ("human_manual_lot", pattern("F-FFTF")),
+            ("lot_qty_ge_2", pattern("T-TTTT")),
+            ("lot_holds_shares", pattern("TTTTTT")),
+            ("lot_exiting_or_terminal", pattern("FFFFFF")),
+            ("accumulate_lot", pattern("FFFFFF")),
+            ("price_suspected", pattern("FFFFFF")),
+            ("deadline_passed", pattern("FFFFFF")),
+            ("bar_judgeable", pattern("TTTTTT")),
+            ("playbook_lot", pattern("TTTTTT")),
+            ("stop", Column::Number(vec![num(90); 6])),
+            ("mark_raw", Column::Number(vec![num(120); 6])),
         ],
     )
     .expect("columns");
@@ -522,6 +525,11 @@ fn the_profile_sells_follow_the_traced_subjects() {
     assert_eq!(parts(3), ["x13"]);
     assert_eq!(chain_row(&out[4]), "default");
     assert!(parts(4).is_empty(), "a person's lot sells none of them");
+    assert_eq!(
+        chain_row(&out[5]),
+        "default",
+        "a wanted starter exit is x6's"
+    );
     let order = ComposeOrder::load(COMPOSE).expect("compose");
     let sells: Vec<String> = order.sells().iter().map(ToString::to_string).collect();
     let at = |row: &str| sells.iter().position(|sell| sell == row).expect(row);

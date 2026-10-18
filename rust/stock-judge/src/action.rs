@@ -49,7 +49,10 @@ pub enum Verb {
     /// FLOW-1018 §1-7: a protective partial sell of the TP1 guard's shares at or under its line.
     SellGuard,
     /// FLOW-1018 §0-4 / §1-5: a discretionary partial sell of a portion of the lot, for a reason —
-    /// `sell.part(THIRD, ADVERSE)`, a third on a reduce filing — outside the protective chain.
+    /// `sell.part(THIRD, ADVERSE)`, a third on a reduce filing — outside the protective chain;
+    /// §1-7 '구현 10-18 — 프로필': `sell.part(HALF, TAKE_PROFIT)` (a swing lot's unclear verdict at
+    /// a strong band) and `sell.part(THIRD, TAKE_PROFIT)` (a day lot's surge), on a bar. The host
+    /// takes `ADVERSE` on a filing's event only and `TAKE_PROFIT` on a bar's only.
     SellPart,
     /// FLOW-1018 §1-7: set the TP1 guard — half the lot's shares guarded at a level.
     GuardSet,
@@ -172,7 +175,7 @@ impl Verb {
             Verb::SellDiscretionary => {
                 Args::OneOf(&["TAKE_PROFIT", "THESIS_INVALIDATED", "EXIT", "BY_AVG"])
             }
-            Verb::SellPart => Args::Pair(&["THIRD"], &["ADVERSE"]),
+            Verb::SellPart => Args::Pair(&["THIRD", "HALF"], &["ADVERSE", "TAKE_PROFIT"]),
             Verb::AskAdd => Args::OneOfOrCode(&["STRUCTURAL", "LEG", "MAIN"]),
             Verb::WithdrawLegs
             | Verb::DiscardRung

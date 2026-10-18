@@ -28,7 +28,10 @@
 //! (`stock_strategy::playbook::profile::judge_band`): its confirmation is the bar's measured CVD —
 //! the instrument's `trade_flow.v1` minutes with their own aggressor code (`CCLD_DVSN`) covering at
 //! least half the bar's volume — else its volume against the mean of the 20 bars before it, which
-//! one recorded with why. What each verdict leaves for the rows:
+//! one recorded with why. An episode keeps the timeframe its band was frozen on (a lot promoted
+//! mid-episode, an H1 lane that appears under a D1 episode); a new episode reads the profile's.
+//! A bar is judged once: one ending at or before the last judged end is not read again, on
+//! whichever timeframe. What each verdict leaves for the rows:
 //!
 //! | verdict | day | swing |
 //! |---|---|---|
@@ -625,7 +628,18 @@ pub(super) fn observe_band(
         return Ok(());
     };
     let scale = lot.state.avg_price().scale();
-    let tf = judgment_tf(lot, profile, bars, (scale, first, now));
+    // An open episode keeps the timeframe its band was frozen on (a promoted lot's M15 band, a
+    // swing lot's D1 band when an H1 lane appears); a new one reads the profile's.
+    let tf = match lot
+        .memory
+        .band
+        .as_ref()
+        .and_then(|band| band.watch.as_ref())
+    {
+        Some(watch) => Timeframe::from_code(&watch.tf)
+            .map_err(|_| ManageError::Internal("a band watch of no timeframe"))?,
+        None => judgment_tf(lot, profile, bars, (scale, first, now)),
+    };
     let lane = readable_bars(bars, lot.instrument(), tf, scale, now);
     let Some(((bar, end), before)) = lane.split_last() else {
         return Ok(());

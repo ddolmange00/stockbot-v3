@@ -15,7 +15,7 @@
 
 [table]
 machine = "exit"
-version = "exit.2026-10-18.2"
+version = "exit.2026-10-18.3"
 params = ["anticipatory_rvol_min"]
 events = ["bar", "mark", "ext", "clock", "close_window", "disclosure", "human", "d1_settled", "candidate_closed"]
 
@@ -179,7 +179,10 @@ code = "EXIT_BY_AVG_TAKE_PROFIT"
 
 [[row]]
 id = "x11"
-state = ["Holding", "StarterExitWanted"]
+# Holding only: a starter whose exit is wanted is already leaving whole (x6, held while a
+# corporate action is suspected or its entry is withdrawn, tried again by x6r) - a band's
+# rejection does not take that way out over it.
+state = ["Holding"]
 event = "bar"
 when = "band_reject_due AND NOT human_manual_lot AND lot_holds_shares AND NOT lot_exiting_or_terminal"
 next = "BandRejected"

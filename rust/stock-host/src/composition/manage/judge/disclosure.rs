@@ -154,7 +154,16 @@ pub(in crate::composition::manage) fn disclosure_tick(
     };
     match planned.action.verb {
         Verb::SellProtective => {}
-        Verb::SellPart => {
+        // A filing's part is the reduce filing's third (`sell.part(THIRD, ADVERSE)`); the
+        // profiles' take-profit parts are a bar's (`bar_sell`).
+        Verb::SellPart
+            if planned
+                .action
+                .args
+                .iter()
+                .map(String::as_str)
+                .eq(["THIRD", "ADVERSE"]) =>
+        {
             let (read_from, hit) =
                 fired
                     .and_then(|fired| fired.reduce)
