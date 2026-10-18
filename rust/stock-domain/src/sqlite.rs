@@ -225,6 +225,11 @@ pub const CANDIDATE_SCENARIO_HISTORY_DDL: &str =
 /// design §14-2 G13): one row per (entity, machine) — the machine's state, memory, last chosen
 /// row and what it waits for — replaced by the tick that changes the entity, read by the desk.
 pub const JUDGE_VIEW_DDL: &str = include_str!("../migrations/judge_view.sql");
+/// The runner's watch and candidate lists (`migrations/runner_candidate_lists.sql`, generation 28,
+/// `plan/impl/FLOW-1018.md` §1-3 T1.3b): one snapshot of the lists, replaced by each publication,
+/// and the append-only record of every move on and off them — display facts no decision reads.
+pub const RUNNER_CANDIDATE_LISTS_DDL: &str =
+    include_str!("../migrations/runner_candidate_lists.sql");
 
 /// The research attempts (`migrations/research_attempt.sql`, generation 18):
 /// each execution of a registered trial, its `RUNNING` start committed before
@@ -283,6 +288,7 @@ pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/kill_scopes.sql"),
     include_str!("../migrations/candidate_scenario_history.sql"),
     include_str!("../migrations/judge_view.sql"),
+    include_str!("../migrations/runner_candidate_lists.sql"),
 );
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
 ///
@@ -423,7 +429,14 @@ pub const RUNTIME_DDL: &str = concat!(
 /// rebuilt, every row carried unchanged (`migrate::RUNTIME_MIGRATIONS` 26 → 27); no row is
 /// added until the runtime opens the live link. A generation-26 build refuses the file
 /// afterwards, so a binary rollback across it needs the pre-migration copy of `runtime.sqlite`.
-pub const RUNTIME_SCHEMA_VERSION: i64 = 27;
+/// Generation 28 adds the runner's watch and candidate lists (`plan/impl/FLOW-1018.md` §1-3,
+/// T1.3b, lead 10-18 — [`RUNNER_CANDIDATE_LISTS_DDL`]): `runner_candidate_lists`, one snapshot
+/// replaced by each publication, and `runner_candidate_list_events`, append-only. Additive and
+/// empty at migration (`migrate::RUNTIME_MIGRATIONS` 27 → 28: the DDL itself, no RENAME, no CHECK
+/// widened); the runner's next display pass publishes the lists. A generation-27 build refuses
+/// the file afterwards, so a binary rollback across it needs the pre-migration copy of
+/// `runtime.sqlite`.
+pub const RUNTIME_SCHEMA_VERSION: i64 = 28;
 
 /// DDL for `execution.sqlite`.
 pub const EXECUTION_DDL: &str = concat!(
