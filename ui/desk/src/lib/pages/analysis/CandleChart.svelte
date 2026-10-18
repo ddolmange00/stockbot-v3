@@ -142,6 +142,7 @@
   import { dimmed, focused, setupDraws } from './setups';
   import { structureAt, structureBoxes, structureLines, structureMarks, zoneEvidenceLines, type StructureBox } from './structure';
   import { priceText } from './view';
+  import { qualityText } from '../../blank';
   import { reducedMotion } from '../../shell/motion';
   import { nearestZoneDraws, zoneAt, zoneDraws, zoneLines, type ZoneDraw } from './zones';
   import { edgeZoneLines } from './edge';
@@ -1285,6 +1286,7 @@
           {#if b?.candle}
             <b class:up={b.candle[3] > b.candle[0]} class:down={b.candle[3] < b.candle[0]}>{cvdFmt.format(b.candle[3])}</b>
             <span>{b.basis ? (CVD_BASIS_LABEL[b.basis] ?? b.basis) : ''}{b.delta !== null ? ` · 이 봉 ${cvdFmt.format(b.delta)}` : ''}</span>
+            {#if b.quality && b.quality !== 'HEALTHY'}<span class="basis">원천 {qualityText(b.quality)}</span>{/if}
             {#if b.why}<span class="basis">{b.why}</span>{/if}
           {:else}
             <span class="basis">{b?.why ?? cv.blank_reason ?? '이 봉의 CVD 값이 이 쪽에 오지 않음'}</span>

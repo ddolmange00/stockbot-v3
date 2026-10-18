@@ -987,6 +987,8 @@ export interface CvdBar {
   fresh: boolean;
   /** 소켓 체결 기록이 봉 거래량을 덮은 비율(ppm) — 체결 기록을 읽은 봉만. */
   coverage_ppm: number | null;
+  /** 원천 품질(서버 `quality[]`, 값 있는 봉만) — `HEALTHY` 밖이면 화면이 그 품질을 적는다. 옛 서버 = null. */
+  quality: string | null;
   /** 값이 없는 까닭, 또는 근사 봉이 실측이 아닌 까닭(서버 문장) — 실측 봉 · 따로 적을 것 없는 근사 봉은 null. */
   why: string | null;
   /** `why` 의 서버 코드(차트 그리기 구분용 — 화면에 쓰지 않음). */
@@ -1034,6 +1036,7 @@ function parseCvd(value: unknown, path: string, bars: number): CvdOverlay | null
   });
   const fresh = sized('fresh', (x, p) => boolOrNull(x, p) === true);
   const coverage = sized('coverage_ppm', (x, p) => numOrNull(x, p));
+  const quality = opt(v, 'quality') === null ? Array.from({ length: bars }, () => null) : sized('quality', (x, p) => strOrNull(x, p));
   const why: (string | null)[] = Array.from({ length: bars }, () => null);
   const cause: (string | null)[] = Array.from({ length: bars }, () => null);
   list(has(v, 'spans', path), `${path}.spans`, (x, p) => {
@@ -1065,6 +1068,7 @@ function parseCvd(value: unknown, path: string, bars: number): CvdOverlay | null
       candle: candles[i],
       fresh: fresh[i],
       coverage_ppm: coverage[i],
+      quality: quality[i],
       why: why[i],
       cause: cause[i],
     })),

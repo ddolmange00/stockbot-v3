@@ -177,9 +177,19 @@ def group_by_partition(
     return out
 
 
+def row_quality(qualities: Iterable[str] | None, *, folded: bool = False) -> str:
+    """행 품질 = 입력 봉 품질 중 가장 나쁜 것(AGENTS §3 — 원천이 낮은데 파생 행이 HEALTHY 면 정상 둔갑): 모든 봉이 HEALTHY
+    일 때만 HEALTHY, 하나라도 아니면 DEGRADED(이 데이터셋의 두 값). 크레온 5분봉(``folded``)은 KRX 장전 · 장후 시간외 종가 체결을
+    첫 봉 · 마지막 봉에 접어 넣으므로(af SB-43c, 거래대금 대조) 그 두 봉의 극성 거래량이 정규장 것이 아니다 — DEGRADED."""
+    if folded:
+        return "DEGRADED"
+    seen = set(qualities or ())
+    return "HEALTHY" if seen == {"HEALTHY"} else "DEGRADED"
+
+
 def delta_row(*, market: str, ticker: str, day: str, method: str, resolution: str, side_source: str,
               delta: dict[str, Any], bars_volume: int, first_ns: int, last_ns: int, rule: str, source_id: str,
-              source_revision: str, now: int) -> dict[str, Any]:  # fmt: skip
+              source_revision: str, quality: str, now: int) -> dict[str, Any]:  # fmt: skip
     """한 행(`session_deltas.v1` 열 그대로). ``delta`` = ``volume_delta_bars``·``volume_delta_seconds`` 의 답."""
     return {
         "delta_id": "",  # set by the merge (market:ticker:session:method:r<revision>)
@@ -204,7 +214,7 @@ def delta_row(*, market: str, ticker: str, day: str, method: str, resolution: st
         "source_revision": source_revision,
         "available_at_ns": now,
         "ingested_at_ns": now,
-        "quality": "HEALTHY",
+        "quality": quality,
         "revision": 0,
         "supersedes": None,
     }
@@ -216,20 +226,23 @@ def approx_row(market: str, ticker: str, day: str, resolution: str, source_id: s
     total = int(delta["buy"]) + int(delta["sell"]) + int(delta["other"])
     if total <= 0:
         return None
+    quality = row_quality(cols.get("qualities"), folded=source_id == "creon_kr_5m")
     return delta_row(market=market, ticker=ticker, day=day, method=APPROX, resolution=resolution,
                      side_source="BAR_POLARITY", delta=delta, bars_volume=total, first_ns=cols["ts_ns"][0],
                      last_ns=cols["ts_ns"][-1], rule=rule, source_id=source_id,
-                     source_revision=source_revision, now=now)  # fmt: skip
+                     source_revision=source_revision, quality=quality, now=now)  # fmt: skip
 
 
 def measured_row(market: str, ticker: str, day: str, seconds: dict[str, Any], delta: dict[str, Any],
-                 bars_volume: int, rule: str, source_revision: str, now: int) -> dict[str, Any]:  # fmt: skip
-    """초 실측 한 행 — ``seconds["side_sources"]`` 는 하나여야 한다(호출자가 거른다)."""
+                 bars_volume: int, rule: str, source_revision: str, now: int,
+                 bar_qualities: Iterable[str] | None = None) -> dict[str, Any]:  # fmt: skip
+    """초 실측 한 행 — ``seconds["side_sources"]`` 는 하나여야 한다(호출자가 거른다). 품질 = 비교 기준 M1 봉들의 품질
+    (``bars_volume`` 이 그 봉들의 합이라 덮음 비율이 그 품질을 따른다; trade_flow 는 품질 열이 없다)."""
     (side,) = seconds["side_sources"]
     return delta_row(market=market, ticker=ticker, day=day, method=MEASURED, resolution="S1",
                      side_source=side, delta=delta, bars_volume=bars_volume, first_ns=seconds["ts_ns"][0],
                      last_ns=seconds["ts_ns"][-1], rule=rule, source_id="trade_flow",
-                     source_revision=source_revision, now=now)  # fmt: skip
+                     source_revision=source_revision, quality=row_quality(bar_qualities), now=now)  # fmt: skip
 
 
 def session_days(lake_root: Path, market: str, start: str | None, end: str | None,
@@ -392,7 +405,8 @@ def main(argv: Sequence[str] | None = None, *, now_ns: Callable[[], int] = time.
                 delta = stockcore.volume_delta_seconds(cols["buy"], cols["sell"], cols["other"])
                 lineage = f"{flow_lineage[ticker]} + {m1_lineage}"
                 row = measured_row(
-                    market, ticker, day, cols, delta, bars_volume, rule, lineage, now
+                    market, ticker, day, cols, delta, bars_volume, rule, lineage, now,
+                    bar_qualities=bars.get("qualities") if bars else None,
                 )
                 by_partition[partition_of(row)].append(row)
                 pending += 1

@@ -362,3 +362,22 @@ def test_the_job_writes_both_methods_and_a_rerun_writes_nothing(tmp_path: Path) 
     report = json.loads(sorted((tmp_path / "s" / "logs" / "session_deltas").glob("KR-trade_flow-*.json"))[-1]
                         .read_text(encoding="utf-8"))  # fmt: skip
     assert report["exit"] == job.EXIT_OK and report["rows"] == 1
+
+
+def test_a_row_takes_the_worst_input_quality() -> None:
+    """원천이 DEGRADED 인데 파생 행이 HEALTHY 면 정상 둔갑(AGENTS §3) — 입력 봉 품질 중 가장 나쁜 것, 크레온은 접힌 봉 때문에 DEGRADED."""
+    assert job.row_quality(["HEALTHY"]) == "HEALTHY"
+    assert job.row_quality(["DEGRADED", "HEALTHY"]) == "DEGRADED"
+    assert job.row_quality(None) == "DEGRADED"
+    assert job.row_quality(["HEALTHY"], folded=True) == "DEGRADED"
+    cols = {"ts_ns": [_ns(DAY, "09:00:00"), _ns(DAY, "09:01:00")], "qualities": ["DEGRADED", "HEALTHY"]}
+    lake = job.approx_row("US", "NVDA", DAY, "M1", "lake_m1", "bars@gen-7", cols, DELTA, "rule-1", 123)
+    assert lake is not None and lake["quality"] == "DEGRADED"
+    clean = job.approx_row(
+        "KR", "005930", DAY, "M1", "lake_m1", "bars@gen-7", {**cols, "qualities": ["HEALTHY"]}, DELTA, "rule-1", 123
+    )
+    assert clean is not None and clean["quality"] == "HEALTHY"
+    creon = job.approx_row(
+        "KR", "005930", DAY, "M5", "creon_kr_5m", "creon:x", {"ts_ns": cols["ts_ns"]}, DELTA, "rule-1", 123
+    )
+    assert creon is not None and creon["quality"] == "DEGRADED"

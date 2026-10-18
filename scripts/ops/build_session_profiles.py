@@ -132,7 +132,7 @@ def lake_m1_days(lake_root: Path, market: str, start: str, end: str) -> list[str
 def lake_m1_sessions(
     lake_root: Path, market: str, day: str, only: set[str] | None
 ) -> tuple[dict[str, dict[str, Any]], str]:
-    """그날 종목 → 봉 열(ts·OHLC·volume·scale), 그리고 원천 표기(세대 포함)."""
+    """그날 종목 → 봉 열(ts·OHLC·volume·scale·그 봉들의 품질 ``qualities``), 그리고 원천 표기(세대 포함)."""
     part = lake_root / "bars" / f"market={market}" / "tf=M1" / f"date={day}"
     gen = (part / "CURRENT").read_text().strip()
     cols = [
@@ -146,7 +146,7 @@ def lake_m1_sessions(
         "volume",
         "price_scale",
     ]
-    t = pq.read_table(part / f"gen-{gen}", columns=cols)
+    t = pq.read_table(part / f"gen-{gen}", columns=[*cols, "quality"])
     if only:
         t = t.filter(pc.is_in(t["instrument_id"], value_set=pa.array(sorted(only))))
     if t.num_rows == 0:
@@ -163,6 +163,7 @@ def lake_m1_sessions(
     starts = np.flatnonzero(np.append(True, inst[1:] != inst[:-1]))
     ends = np.append(starts[1:], len(inst))
     arrays = {c: t[c].to_numpy() for c in cols[1:]}
+    qualities = t["quality"].to_numpy(zero_copy_only=False)
     out: dict[str, dict[str, Any]] = {}
     for a, b in zip(starts, ends, strict=True):
         scale = set(arrays["price_scale"][a:b].tolist())
@@ -177,6 +178,7 @@ def lake_m1_sessions(
             "close": arrays["close"][a:b].tolist(),
             "volume": arrays["volume"][a:b].tolist(),
             "scale": scale.pop(),
+            "qualities": sorted(set(qualities[a:b].tolist())),
         }
     return out, f"bars/market={market}/tf=M1/date={day}@gen-{gen}"
 
