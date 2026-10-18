@@ -343,9 +343,11 @@ fn original_account_durations_exclusions_and_both_pins_survive_native_pipeline()
         statements: Default::default(),
     };
     let output = compute::compute(&inputs).expect("compute");
+    // The version stage 1 commits (`compute::commit_outputs`, `analysis_universe.v4` since RPT-FYE
+    // 7d1d32dce added `fiscal_month`).
     assert_eq!(
         output.universe.schema().as_ref(),
-        &stock_lake::analysis_schema::analysis_universe_schema_v3()
+        &stock_lake::analysis_schema::analysis_universe_schema_v4()
     );
     let old_schema = stock_lake::analysis_schema::analysis_universe_schema_v2();
     let old_columns = old_schema

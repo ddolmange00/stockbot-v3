@@ -1288,8 +1288,7 @@ pub fn deep_alone(deep: &Map<String, Value>) -> Map<String, Value> {
     out
 }
 
-/// One stored deep analysis text laid over stage 1 as the desk shows it — the text
-/// `stockcore.analysis_merged` returns for it and the score batch
+/// One stored deep analysis text laid over stage 1 as the desk shows it — the text the score batch
 /// ([`crate::score_formulas::batch`]) scores: [`merge_deep`] over the instrument's stage-1 document,
 /// [`deep_alone`] when stage 1 holds no row for it (or there is no stage 1, `snapshot` `None`), and
 /// the text itself when it is not a JSON object (the reader's contract check names that).
