@@ -66,7 +66,9 @@ pub(crate) const CVD_RULE_TEXT: &str = "CVD(누적 거래량 델타) — 봉마�
 거래량 증가분)이 봉 거래량의 98–102 %를 덮을 때만(정규장만). 그 밖은 근사 = 하위 봉 극성(트레이딩뷰 Up/Down Volume 규칙: 종가 > 시가 = 매수, \
 종가 < 시가 = 매도, 같으면 같은 세션 앞 봉 종가와 비교 — 이상 = 매수, 미만 = 매도, 세션 첫 봉이면 미분류): 1분봉 = 그 봉, 5분봉 = 그 다섯 1분봉, \
 일봉 = 저녁 계산본(lake 1분봉, 없으면 크레온 5분봉 보관본)을 일봉 가격 기준 배수로 나눈 값, 주봉 · 월봉 = 그 세션들의 합. 누적은 기간마다 0에서 \
-시작(분봉 = 세션, 일봉 = 달, 주봉 · 월봉 = 해)하고 값 없는 봉 뒤에도 0에서 다시 시작. 관측 전용 — 매매 규칙에 쓰지 않음";
+시작(분봉 = 세션, 일봉 = 달, 주봉 · 월봉 = 해)하고 값 없는 봉 뒤에도 0에서 다시 시작. 봉 품질(quality[]) = 원천 품질 그대로 — 분봉 = 그 봉의 품질, \
+일봉 = 저녁 계산본의 품질(입력 분봉 중 가장 나쁜 것, 크레온 5분봉은 장전 · 장후 시간외 종가 체결이 첫 · 마지막 봉에 접혀 DEGRADED), 주봉 · 월봉 = 세션 중 가장 나쁜 것. \
+관측 전용 — 매매 규칙에 쓰지 않음";
 
 /// The measured coverage band (`[U]`): the seconds' volume over the bar's, parts per million.
 pub(crate) const COVERAGE_MIN_PPM: i64 = 980_000;
@@ -94,6 +96,9 @@ struct BarCvd {
     coverage_ppm: Option<i64>,
     /// Why the bar has no value, or why an approximate bar is not measured.
     note: Option<Note>,
+    /// The source's quality of a bar with a value (the served bar's, the stored session's; a
+    /// rolled bar the worst of its sessions').
+    quality: Option<String>,
 }
 
 /// A closed-code reason and its sentence.
@@ -215,6 +220,7 @@ fn wire(bars: &[BarCvd], restart: &[bool], from: usize, period: &'static str) ->
             .map(|c| c.is_some_and(|c| c.fresh))
             .collect::<Vec<_>>(),
         "coverage_ppm": served.iter().map(|b| b.coverage_ppm).collect::<Vec<_>>(),
+        "quality": served.iter().map(|b| b.quality.as_deref()).collect::<Vec<_>>(),
         "spans": spans,
         "counts": {"measured": measured, "approx": approx, "blank": blank_bars},
     })
@@ -376,6 +382,7 @@ pub(super) fn intraday_overlay(a: &Intraday<'_>) -> Value {
             resolution: Some(resolution),
             coverage_ppm: None,
             note: None,
+            quality: Some(bar.quality.clone()),
         };
         if bar.session != Some("REGULAR") {
             cell.note = Some(Note::new(
@@ -753,6 +760,7 @@ fn session_cell(
                         resolution: Some("S1"),
                         coverage_ppm: Some(ppm),
                         note: None,
+                        quality: Some(row.quality.clone()),
                     },
                     Err(why) => BarCvd {
                         note: Some(Note::new(
@@ -810,6 +818,7 @@ fn session_cell(
             resolution: Some(resolution),
             coverage_ppm: coverage,
             note: not_measured,
+            quality: Some(row.quality.clone()),
         },
         Err(why) => BarCvd {
             note: Some(Note::new(
@@ -932,12 +941,19 @@ fn join(cells: &[BarCvd]) -> BarCvd {
                     .then_some(first)
                     .flatten()
             };
+            let quality = many
+                .iter()
+                .filter_map(|c| c.quality.as_deref())
+                .find(|q| *q != "HEALTHY")
+                .unwrap_or("HEALTHY")
+                .to_string();
             BarCvd {
                 delta: Some(delta),
                 basis: Some(same(|c| c.basis).unwrap_or(MIXED)),
                 resolution: Some(same(|c| c.resolution).unwrap_or("MIXED")),
                 coverage_ppm: None,
                 note: None,
+                quality: Some(quality),
             }
         }
     }
@@ -958,6 +974,7 @@ mod tests {
             delta: Some(delta(buy, sell)),
             basis: Some(basis),
             resolution: Some("M1"),
+            quality: Some("HEALTHY".to_string()),
             ..BarCvd::default()
         }
     }
@@ -1023,8 +1040,13 @@ mod tests {
 
     #[test]
     fn a_rolled_bar_joins_its_sessions_or_names_the_gap() {
-        let joined = join(&[cell(5, 1, APPROX), cell(2, 4, MEASURED)]);
+        let degraded = BarCvd {
+            quality: Some("DEGRADED".to_string()),
+            ..cell(2, 4, MEASURED)
+        };
+        let joined = join(&[cell(5, 1, APPROX), degraded]);
         assert_eq!(joined.basis, Some(MIXED));
+        assert_eq!(joined.quality.as_deref(), Some("DEGRADED"));
         assert_eq!(joined.delta.unwrap().net(), 2);
         let gap = join(&[
             cell(5, 1, APPROX),

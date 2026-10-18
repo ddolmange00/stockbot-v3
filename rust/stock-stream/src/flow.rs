@@ -617,6 +617,16 @@ mod tests {
 
     const S: i64 = 1_789_344_000_000_000_000; // 2026-09-14 09:00 KST, a whole second
 
+    /// `session_deltas.v1` restates the side codes (stock-domain cannot read this crate): they
+    /// must stay these.
+    #[test]
+    fn the_session_deltas_side_codes_are_the_feeds() {
+        assert_eq!(
+            stock_domain::canonical::SESSION_DELTA_FLOW_SIDE_SOURCES,
+            [SIDE_CCLD_DVSN, SIDE_BIVL_ASVL_DELTA]
+        );
+    }
+
     fn print(offset_ms: i64, volume: i64, buy: Option<bool>, cttr: Option<i64>) -> FlowPrint {
         let at = S + offset_ms * 1_000_000;
         FlowPrint {

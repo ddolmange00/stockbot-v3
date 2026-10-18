@@ -27,7 +27,7 @@ function overlays(ts: number[]): ChartOverlays {
       rule_version: 'c',
       kernel_rule: 'k',
       period: 'SESSION',
-      bars: ts.map((t) => ({ basis: 'APPROX' as const, resolution: 'M1', buy: t, sell: 0, other: 0, delta: t, candle: [0, t, 0, t] as [number, number, number, number], fresh: false, coverage_ppm: null, why: null, cause: null })),
+      bars: ts.map((t) => ({ basis: 'APPROX' as const, resolution: 'M1', buy: t, sell: 0, other: 0, delta: t, candle: [0, t, 0, t] as [number, number, number, number], fresh: false, coverage_ppm: null, quality: 'HEALTHY', why: null, cause: null })),
       counts: null,
       blank_reason: null,
     },
