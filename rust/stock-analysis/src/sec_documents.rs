@@ -474,7 +474,7 @@ fn document_path(href: &str) -> String {
 }
 
 /// One exhibit an index page declares.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Exhibit {
     /// Its file name in the filing's folder.
     pub name: String,
@@ -646,19 +646,27 @@ pub struct FilingRecord {
     /// An 8-K's or 6-K's `EX-99` exhibits its index page declares (≤ [`EXHIBITS_PER_FILING`]),
     /// once the page is read; `None` before, or for another form.
     #[serde(default)]
-    pub exhibits: Option<Vec<String>>,
+    pub exhibits: Option<Vec<Exhibit>>,
     /// The files the last read did not keep, with the cause ([`CAUSE_TOO_LARGE`],
     /// `SEC_DOCUMENT_HTTP_<status>`, [`CAUSE_TRANSPORT`]).
     #[serde(default)]
     pub missing: BTreeMap<String, String>,
+    /// A Schedule 13D/G's `sec_schedule13.v1` row: the parser revision it was written under
+    /// (`None` = not written; another revision = to parse again from the kept XML).
+    #[serde(default)]
+    pub parsed: Option<String>,
 }
 
 impl FilingRecord {
+    /// Whether `name` is kept.
+    pub fn keeps(&self, name: &str) -> bool {
+        self.kept.iter().any(|k| k == name)
+    }
+
     /// Whether every file the filing wants is kept (an exhibit form: its index read and each
     /// declared exhibit kept).
     pub fn complete(&self, primary: &str, form: &str) -> bool {
-        let kept = |name: &str| self.kept.iter().any(|k| k == name);
-        if !kept(primary) {
+        if !self.keeps(primary) {
             return false;
         }
         if !reads_exhibits(form) {
@@ -666,7 +674,7 @@ impl FilingRecord {
         }
         self.exhibits
             .as_ref()
-            .is_some_and(|names| names.iter().all(|name| kept(name)))
+            .is_some_and(|declared| declared.iter().all(|e| self.keeps(&e.name)))
     }
 }
 

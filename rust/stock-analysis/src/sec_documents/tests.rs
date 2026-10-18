@@ -366,11 +366,18 @@ fn rows_append_once_and_a_filing_names_what_it_lacks() {
                 index_name(&eight_k.accession),
                 "pressrelease.htm".to_owned(),
             ],
-            exhibits: Some(vec!["pressrelease.htm".to_owned(), "slides.htm".to_owned()]),
+            exhibits: Some(exhibit_names(
+                &index,
+                cik,
+                &eight_k.accession,
+                "amd-20260223.htm",
+                EXHIBITS_PER_FILING,
+            )),
             missing: BTreeMap::from([(
                 "slides.htm".to_owned(),
                 "SEC_DOCUMENT_HTTP_404".to_owned(),
             )]),
+            parsed: None,
         },
     );
     let assembled = filing_documents(&eight_k, &held, Some(&record));
