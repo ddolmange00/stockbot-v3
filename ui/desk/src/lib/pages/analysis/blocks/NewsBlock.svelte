@@ -4,6 +4,9 @@
    * 원문 추출 문장은 펼치면. 위험도 거르기(서버 값). 뉴스는 제목·출처·시각(본문 해석이 있으면 한 줄). 서버 순서 = 최신 먼저.
    * [차트 구간] 보기(2026-10-11 대표님 — 차트 탭에 따로 있던 "차트 구간 공시"를 이리로): 차트에 핀으로 찍힌 공시(분석 정본
    * `disclosure_marks`) 중 지금 받은 일봉 구간 안의 것, 같은 날 같은 제목은 한 줄. 누르면 이벤트 모달.
+   * 뉴스 판정(정민님 10-18 ② — 건수가 아니라 내용): 제목을 코드 규칙 사전으로 읽은 호재 · 악재 · 중립 수(서버 `news_activity`) — 최근 창 수와
+   * 판정, 기준 창 수, 일별 막대(호재 위 · 악재 아래). 제목마다 판정 칩(서버 값). 국장 제목은 볼 때 최근 21일 수집분에서 읽는다(분석에 기사를 남기지 않음 —
+   * 네이버 약관). 화면은 판정 · 수를 만들지 않는다.
    */
   import type { NewsBody, OverviewBody } from '../../../data/instrument';
   import { say } from '../../../glossary';
@@ -28,6 +31,12 @@
     /** 지금 받은 일봉의 첫 날짜 — 차트 구간의 시작. */
     chartFrom?: string | null;
   } = $props();
+
+  const TONE_LABEL: Readonly<Record<string, string>> = { GOOD: '호재', BAD: '악재', NEUTRAL: '중립' };
+  const act = $derived(body.news_activity);
+  /** 일별 막대의 높이 기준 — 창 안 하루 최대 판정 수(서버 수의 표기만). */
+  const dayMax = $derived(Math.max(1, ...(act?.daily ?? []).map((d) => Math.max(d.good ?? 0, d.bad ?? 0))));
+  const n = (v: number | null) => (v === null ? '—' : String(v));
 
   let risk = $state<string>('ALL');
   let span = $state<'all' | 'chart'>('all');
@@ -88,10 +97,34 @@
 
   <div class="part">
     <h3>뉴스 <span class="cnt tnum">{body.news.total}건</span></h3>
+    {#if act}
+      <p class="tone-line tnum">
+        {#if act.tone}<b class="tone t-{act.tone}">{TONE_LABEL[act.tone]}</b>{/if}
+        <span>최근 {act.recent_days ?? '—'}일 호재 {n(act.recent.good)} · 악재 {n(act.recent.bad)} · 중립 {n(act.recent.neutral)}</span>
+        <span class="note">그 앞 {act.base_days ?? '—'}일 호재 {n(act.base.good)} · 악재 {n(act.base.bad)} · 중립 {n(act.base.neutral)}</span>
+      </p>
+      {#if act.blank_reason}<p class="note">{act.blank_reason}</p>{/if}
+      {#if act.daily.length}
+        <div class="days" role="img" aria-label="일별 호재 · 악재 수">
+          {#each act.daily as d (d.date)}
+            <span class="day" use:tip={`${d.date} 호재 ${n(d.good)} · 악재 ${n(d.bad)} · 중립 ${n(d.neutral)}`}>
+              <i class="g" style:height="{((d.good ?? 0) / dayMax) * 100}%"></i>
+              <i class="b" style:height="{((d.bad ?? 0) / dayMax) * 100}%"></i>
+            </span>
+          {/each}
+        </div>
+      {/if}
+    {:else if body.news_activity_blank_reason}
+      <p class="note">뉴스 판정 없음 — {body.news_activity_blank_reason}</p>
+    {/if}
+    {#if body.news.note}<p class="note">{body.news.note}</p>{/if}
     {#each body.news.items as ev (ev.id)}
-      <EventItem event={ev} {market} {symbol} />
+      <div class="row">
+        {#if ev.tone}<span class="tone t-{ev.tone}" use:tip={ev.tone_terms?.length ? `판정 근거 말: ${ev.tone_terms.join(' · ')}` : null}>{TONE_LABEL[ev.tone]}</span>{/if}
+        <EventItem event={ev} {market} {symbol} />
+      </div>
     {:else}
-      <p class="note" use:tip={body.news.blank_reason}>뉴스 없음</p>
+      <p class="note" use:tip={body.news.blank_reason}>뉴스 없음{body.news.blank_reason ? ` — ${body.news.blank_reason}` : ''}</p>
     {/each}
   </div>
 </div>
@@ -131,6 +164,71 @@
   .note {
     font-size: var(--fs-12);
     color: var(--ink3);
+  }
+
+  .tone-line {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    align-items: baseline;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
+  .tone {
+    font-size: var(--fs-12);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .t-GOOD {
+    color: var(--up);
+  }
+
+  .t-BAD {
+    color: var(--down);
+  }
+
+  .t-NEUTRAL {
+    color: var(--ink3);
+  }
+
+  .days {
+    display: flex;
+    gap: 2px;
+    align-items: stretch;
+    height: 36px;
+  }
+
+  .day {
+    flex: 1 1 0;
+    min-width: 3px;
+    display: grid;
+    grid-template-rows: 1fr 1fr;
+  }
+
+  .day .g {
+    align-self: end;
+    background: var(--up);
+    opacity: 0.7;
+  }
+
+  .day .b {
+    align-self: start;
+    background: var(--down);
+    opacity: 0.7;
+  }
+
+  .row {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+    min-width: 0;
+  }
+
+  .row > :global(:last-child) {
+    flex: 1 1 auto;
+    min-width: 0;
   }
 
   .pins {

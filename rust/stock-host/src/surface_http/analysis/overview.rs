@@ -1481,7 +1481,7 @@ pub fn kr_news_view(
         &inst.symbol,
         &months.into_iter().collect::<Vec<_>>(),
     )
-    .map_err(|error| format!("company_news.v1 KR 를 읽지 못함 — {error}"))?;
+    .map_err(|error| format!("최근 21일 뉴스 수집분을 읽지 못함 — {error}"))?;
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for row in rows {
@@ -2293,9 +2293,9 @@ pub fn body_joined(
             let mut n = doc.block("news", "news");
             if let Some(why) = view_why {
                 n["blank_reason"] = json!(format!("기사 제목을 21일 창에서 읽지 못함 — {why}"));
-            } else if extras.news_view.is_some() {
-                n["view"] = json!(
-                    "제목 = 볼 때 읽은 21일 창(company_news.v1 KR) — 분석 정본에는 기사를 남기지 않음(네이버 약관), 호재 · 악재 수는 news_activity"
+            } else if extras.news_view.is_some() && n["note"].is_null() {
+                n["note"] = json!(
+                    "제목은 볼 때 최근 21일 수집분에서 읽음 — 분석에는 기사를 남기지 않음(네이버 약관), 호재 · 악재 수는 위 판정 줄"
                 );
             }
             let activity = doc.block("news_activity", "news");

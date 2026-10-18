@@ -583,6 +583,63 @@ export interface FinancialsBody {
 export interface NewsBody {
   disclosures: EventBlock;
   news: EventBlock;
+  /** 뉴스 판정(정민님 10-18 ② — 건수가 아니라 내용: 제목 코드 규칙으로 호재 · 악재 · 중립을 센 것, 서버 `news_activity`). 옛 서버면 null. */
+  news_activity: NewsActivity | null;
+  news_activity_blank_reason: string | null;
+}
+
+/** 하루의 뉴스 수와 그 판정별 수(서버 값). 판정을 못 낸 날은 판정 수가 null. */
+export interface NewsDay {
+  date: string;
+  items: number | null;
+  good: number | null;
+  bad: number | null;
+  neutral: number | null;
+}
+
+/** 서버 `news_activity` — 최근 창(recent_days)과 기준 창(base_days)의 수, 최근 창의 판정(`tone`), 일별 수. */
+export interface NewsActivity {
+  tone: 'GOOD' | 'BAD' | 'NEUTRAL' | null;
+  tone_rule: string | null;
+  as_of: string | null;
+  window_start: string | null;
+  window_end: string | null;
+  recent_days: number | null;
+  base_days: number | null;
+  recent: { items: number | null; good: number | null; bad: number | null; neutral: number | null };
+  base: { items: number | null; good: number | null; bad: number | null; neutral: number | null };
+  daily: NewsDay[];
+  /** 수를 못 낸 까닭(서버 첫 원인). */
+  blank_reason: string | null;
+}
+
+function parseNewsActivity(value: unknown, path: string): NewsActivity | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  const n = (k: string) => numOrNull(opt(o, k), `${path}.${k}`);
+  const tone = opt(o, 'tone');
+  return {
+    tone: tone === null ? null : oneOf(tone, `${path}.tone`, ['GOOD', 'BAD', 'NEUTRAL'] as const),
+    tone_rule: strOrNull(opt(o, 'tone_rule'), `${path}.tone_rule`),
+    as_of: strOrNull(opt(o, 'as_of'), `${path}.as_of`),
+    window_start: strOrNull(opt(o, 'window_start'), `${path}.window_start`),
+    window_end: strOrNull(opt(o, 'window_end'), `${path}.window_end`),
+    recent_days: n('recent_days'),
+    base_days: n('base_days'),
+    recent: { items: n('recent_items'), good: n('recent_good'), bad: n('recent_bad'), neutral: n('recent_neutral') },
+    base: { items: n('base_items'), good: n('base_good'), bad: n('base_bad'), neutral: n('base_neutral') },
+    daily: opt(o, 'daily_counts') === null ? [] : list(opt(o, 'daily_counts'), `${path}.daily_counts`, (d, dp) => {
+      const x = obj(d, dp);
+      return {
+        date: str(has(x, 'date', dp), `${dp}.date`),
+        items: numOrNull(opt(x, 'items'), `${dp}.items`),
+        good: numOrNull(opt(x, 'good'), `${dp}.good`),
+        bad: numOrNull(opt(x, 'bad'), `${dp}.bad`),
+        neutral: numOrNull(opt(x, 'neutral'), `${dp}.neutral`),
+      };
+    }),
+    blank_reason: strOrNull(opt(o, 'blank_reason'), `${path}.blank_reason`),
+  };
 }
 
 export const FLOW_KEYS = ['supply_snapshot', 'investor_flow', 'short_interest', 'short_flow', 'credit_balance', 'institutional_ownership', 'governance'] as const;
@@ -734,6 +791,16 @@ function parseSectionBody(section: InstrumentSection, value: unknown, path: stri
         body: {
           disclosures: parseEventBlock(has(o, 'disclosures', path), `${path}.disclosures`, sink),
           news: parseEventBlock(has(o, 'news', path), `${path}.news`, sink),
+          ...(() => {
+            // 서버 블록 `{value, blank_reason, …}` — 값은 `news_activity` 문서 그대로.
+            const b = opt(o, 'news_activity');
+            if (b === null) return { news_activity: null, news_activity_blank_reason: null };
+            const block = obj(b, `${path}.news_activity`);
+            return {
+              news_activity: parseNewsActivity(opt(block, 'value'), `${path}.news_activity.value`),
+              news_activity_blank_reason: strOrNull(opt(block, 'blank_reason'), `${path}.news_activity.blank_reason`),
+            };
+          })(),
         },
       };
     case 'flow':
