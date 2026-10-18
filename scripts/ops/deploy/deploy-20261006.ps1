@@ -2384,7 +2384,7 @@ function Invoke-Icacls([string]$Path, [string[]]$Arguments) {
 # could read the paper broker's token (state\kis-paper\kis_token.paper.*.json) - paper and live credentials in one
 # process. Every folder under C:\stock that holds a token, a credential or a broker token cache (Get-SecretFolders: what
 # the deployment names, and what a name scan finds) loses Users and every inherited entry and is held to SYSTEM,
-# Administrators, the runtime's principal (the owner's own tools - kis-paper-probe, kis-paper-one-name - and today
+# Administrators, the runtime's principal (the owner's own tools - kis-paper-probe and the one-name paper test - and today
 # every service) and the principal that uses it: a [[paper]] token cache the paper execd's own account when it runs
 # isolated, a [[live]] token cache the live execd's (Protect-SecretFolder). The read-back fails when the live account,
 # or a group it carries, may read one - its own Toss token cache and its own env file aside.
