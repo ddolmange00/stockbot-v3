@@ -493,13 +493,30 @@ pub(crate) struct Component<'a> {
     pub(crate) revision: Option<&'a str>,
 }
 
+/// `UsResearchStoppedSource.from_dict` + `__post_init__`: its `(code, part)` — the part
+/// `"<code>: <text>"` its component's `blank_reason` states.
+fn stopped_source(raw: &Value) -> Py<(&str, String)> {
+    let row = us_mapping(raw, "stopped source")?;
+    us_text(row.get("source"), "stopped_source.source")?;
+    let code = us_text(row.get("code"), "stopped_source.code")?;
+    let text = us_text(row.get("text"), "stopped_source.text")?;
+    Ok((code, format!("{code}: {text}")))
+}
+
 /// `UsResearchComponent.from_dict` + `__post_init__`.
 fn component(raw: &Value) -> Py<Component<'_>> {
     let row = us_mapping(raw, "research component")?;
     let Some(items) = sequence(row, "records") else {
         return Err(value_error("component.records must be an array"));
     };
+    let Some(stopped_items) = sequence(row, "stopped_sources") else {
+        return Err(value_error("component.stopped_sources must be an array"));
+    };
     let ids = items.iter().map(record).collect::<Py<Vec<_>>>()?;
+    let stopped = stopped_items
+        .iter()
+        .map(stopped_source)
+        .collect::<Py<Vec<_>>>()?;
     let key = match row.get("key") {
         Some(Value::String(key)) if COMPONENT_KEYS.contains(&key.as_str()) => key.as_str(),
         other => {
@@ -539,6 +556,20 @@ fn component(raw: &Value) -> Py<Component<'_>> {
         && !number(row.get("coverage")).is_some_and(|c| (0.0..=1.0).contains(&c))
     {
         return Err(value_error("component.coverage must be between 0 and 1"));
+    }
+    if stopped
+        .iter()
+        .enumerate()
+        .any(|(i, (code, _))| stopped[..i].iter().any(|(other, _)| other == code))
+    {
+        return Err(value_error("component stopped source codes must be unique"));
+    }
+    let parts: Vec<&str> = blank.unwrap_or("").split("; ").collect();
+    if stopped
+        .iter()
+        .any(|(_, part)| !parts.contains(&part.as_str()))
+    {
+        return Err(value_error("stopped source must be stated in blank_reason"));
     }
     Ok(Component {
         key,

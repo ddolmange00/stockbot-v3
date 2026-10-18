@@ -872,6 +872,7 @@ where
         records: rows.into_iter().map(|row| row.record).collect(),
         blank_reason: Some(issues.join(" · ")),
         coverage: Some((fetched as f64 / FILING_LIMIT as f64).min(1.0)),
+        stopped_sources: Vec::new(),
     }
 }
 

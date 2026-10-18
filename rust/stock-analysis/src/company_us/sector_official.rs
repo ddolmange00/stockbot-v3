@@ -13,7 +13,9 @@
 //!   than [`STALE_DAYS`] → STALE).
 //! * The federal gate opened USAspending, read no more (lead T4.1 2026-10-18, terms B7 unclear):
 //!   the component states [`TERMS_STOPPED`] (a federal-only company → UNSUPPORTED with it) and
-//!   shows none of its stored rows — the desk drops the part by that code.
+//!   shows none of its stored rows. The stop is both the [`TERMS_NOTE`] part of `blank_reason`
+//!   (the sentence, as the Python contract reads it) and the [`STOPPED`] entry of
+//!   `stopped_sources` (the structure the desk reads instead of splitting the sentence).
 //! * Records, revision, coverage and health are the Python's: newest `(period, record_id)` first,
 //!   [`LIMIT`] shown, `official_sector_` + sha256 of every record's id, period and metrics;
 //!   coverage 1.0 with every gated source answered, 0.5 with records despite a gap, else 0.0;
@@ -22,13 +24,29 @@
 use crate::py_compat::{PyValue, isoformat_utc};
 use crate::us_official_records::{self as records, CTGOV, OPENFDA, OfficialRow};
 
-use super::research::{Component, metric, record};
+use super::research::{Component, Stopped, metric, record};
 use super::{Request, revision};
 
 /// The component's key.
 pub const KEY: &str = "sector_official";
 /// The cause of the federal-awards part (USAspending read no more).
 pub const TERMS_STOPPED: &str = "USASPENDING_TERMS_STOPPED";
+macro_rules! terms_text {
+    () => {
+        concat!(
+            "연방 Award(USAspending)는 약관 불명(B7 — D&B 데이터 체계적 수집 금지 조항)으로 ",
+            "읽지 않음 — 저장된 행은 보존하되 표시하지 않음"
+        )
+    };
+}
+/// The sentence of the stop (after the code).
+pub const TERMS_TEXT: &str = terms_text!();
+/// The stop as `stopped_sources` names it.
+pub const STOPPED: Stopped = Stopped {
+    source: records::USASPENDING,
+    code: TERMS_STOPPED,
+    text: TERMS_TEXT,
+};
 /// The cause of a gated source with no read by the cutoff.
 pub const NOT_READ: &str = "OFFICIAL_RECORDS_NOT_READ";
 /// A source whose latest read is older than this (two read cycles) is STALE.
@@ -39,11 +57,8 @@ pub const LIMIT: usize = 30;
 pub const SOURCE: &str = "ClinicalTrials.gov + openFDA";
 /// The component's cadence.
 pub const CADENCE: &str = "weekly lake read / event-driven";
-/// The federal-awards part.
-pub const TERMS_NOTE: &str = concat!(
-    "USASPENDING_TERMS_STOPPED: 연방 Award(USAspending)는 약관 불명(B7 — D&B 데이터 체계적 수집 금지 조항)으로 ",
-    "읽지 않음 — 저장된 행은 보존하되 표시하지 않음"
-);
+/// The federal-awards part of `blank_reason` ([`Stopped::part`] of [`STOPPED`]).
+pub const TERMS_NOTE: &str = concat!("USASPENDING_TERMS_STOPPED: ", terms_text!());
 const NO_GATE: &str = "현재 산업은 ClinicalTrials/openFDA/USAspending 적용 게이트 대상이 아닙니다.";
 const NO_MATCH: &str = "정규화 회사명이 정확히 일치하는 공식 행이 없습니다.";
 const NS_PER_DAY: i64 = 86_400 * 1_000_000_000;
@@ -160,8 +175,12 @@ pub fn from_rows(
         return Component::unavailable(KEY, NO_GATE, false);
     }
     if !health {
-        return Component::unavailable(KEY, TERMS_NOTE, false);
+        return Component {
+            stopped_sources: vec![STOPPED],
+            ..Component::unavailable(KEY, TERMS_NOTE, false)
+        };
     }
+    let stopped_sources = if federal { vec![STOPPED] } else { Vec::new() };
     let day = request.et_day();
     let mut failures: Vec<String> = Vec::new();
     let mut unread: Vec<String> = Vec::new();
@@ -235,6 +254,7 @@ pub fn from_rows(
         cadence: CADENCE.to_string(),
         blank_reason: blank_reason.clone(),
         coverage: Some(coverage),
+        stopped_sources: stopped_sources.clone(),
         ..Component::unavailable(KEY, "", false)
     };
     let Some(read_at) = newest_read else {
@@ -257,6 +277,7 @@ pub fn from_rows(
         records: shown.into_iter().map(|f| f.2).collect(),
         blank_reason,
         coverage: Some(coverage),
+        stopped_sources,
     }
 }
 
@@ -469,6 +490,49 @@ mod tests {
         assert_eq!(
             from_rows(&request, health.0, health.1, &old).health,
             "STALE"
+        );
+    }
+
+    /// The stop is one `stopped_sources` entry whose part is the sentence's; a component without
+    /// the federal gate has none and writes no key.
+    #[test]
+    fn the_stop_is_a_structure_beside_its_sentence() {
+        assert_eq!(STOPPED.part(), TERMS_NOTE);
+        assert_eq!(TERMS_NOTE, format!("{TERMS_STOPPED}: {TERMS_TEXT}"));
+        let request = Request::new("ACME", CUTOFF);
+        let before = CUTOFF - NS_PER_DAY;
+        let empty = vec![read(CTGOV, EMPTY, before), read(OPENFDA, EMPTY, before)];
+        let federal_only = from_rows(
+            &request,
+            Some("Industrials"),
+            Some("Aerospace & Defense"),
+            &empty,
+        );
+        let both = from_rows(
+            &request,
+            Some("Health Care"),
+            Some("Government Services"),
+            &empty,
+        );
+        for c in [&federal_only, &both] {
+            assert_eq!(c.stopped_sources, [STOPPED]);
+            let reason = c.blank_reason.as_deref().expect("a reason");
+            assert!(
+                reason.split("; ").any(|part| part == STOPPED.part()),
+                "{reason}"
+            );
+            let text = crate::company_us::compact_sorted(&c.to_py());
+            assert!(
+                text.ends_with(&format!(
+                    r#""stopped_sources":[{{"code":"{TERMS_STOPPED}","source":"usaspending","text":"{TERMS_TEXT}"}}]}}"#
+                )),
+                "{text}"
+            );
+        }
+        let health_only = from_rows(&request, Some("Health Care"), Some("Biotechnology"), &empty);
+        assert!(health_only.stopped_sources.is_empty());
+        assert!(
+            !crate::company_us::compact_sorted(&health_only.to_py()).contains("stopped_sources")
         );
     }
 }

@@ -19991,6 +19991,238 @@
    }
   },
   {
+   "name": "us_stopped_ok",
+   "base": "us_flow_matching",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/us_research/components/0/blank_reason",
+     "value": "앞 사유; USASPENDING_TERMS_STOPPED: 읽지 않음"
+    },
+    {
+     "op": "set",
+     "path": "/us_research/components/0/stopped_sources",
+     "value": [
+      {
+       "source": "usaspending",
+       "code": "USASPENDING_TERMS_STOPPED",
+       "text": "읽지 않음"
+      }
+     ]
+    }
+   ],
+   "refusal": null
+  },
+  {
+   "name": "us_stopped_dict",
+   "base": "us_flow_matching",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/us_research/components/0/stopped_sources",
+     "value": {
+      "a": 1
+     }
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "US research source evidence is invalid: component.stopped_sources must be an array"
+   }
+  },
+  {
+   "name": "us_stopped_null",
+   "base": "us_flow_matching",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/us_research/components/0/stopped_sources",
+     "value": null
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "US research source evidence is invalid: component.stopped_sources must be an array"
+   }
+  },
+  {
+   "name": "us_stopped_not_object",
+   "base": "us_flow_matching",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/us_research/components/0/blank_reason",
+     "value": "앞 사유; USASPENDING_TERMS_STOPPED: 읽지 않음"
+    },
+    {
+     "op": "set",
+     "path": "/us_research/components/0/stopped_sources",
+     "value": [
+      "stop"
+     ]
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "US research source evidence is invalid: stopped source must be an object"
+   }
+  },
+  {
+   "name": "us_stopped_source_missing",
+   "base": "us_flow_matching",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/us_research/components/0/blank_reason",
+     "value": "앞 사유; USASPENDING_TERMS_STOPPED: 읽지 않음"
+    },
+    {
+     "op": "set",
+     "path": "/us_research/components/0/stopped_sources",
+     "value": [
+      {
+       "code": "USASPENDING_TERMS_STOPPED",
+       "text": "읽지 않음"
+      }
+     ]
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "US research source evidence is invalid: stopped_source.source must be a non-empty string"
+   }
+  },
+  {
+   "name": "us_stopped_code_blank",
+   "base": "us_flow_matching",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/us_research/components/0/blank_reason",
+     "value": "앞 사유; USASPENDING_TERMS_STOPPED: 읽지 않음"
+    },
+    {
+     "op": "set",
+     "path": "/us_research/components/0/stopped_sources",
+     "value": [
+      {
+       "source": "usaspending",
+       "code": " ",
+       "text": "읽지 않음"
+      }
+     ]
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "US research source evidence is invalid: stopped_source.code must be a non-empty string"
+   }
+  },
+  {
+   "name": "us_stopped_text_number",
+   "base": "us_flow_matching",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/us_research/components/0/blank_reason",
+     "value": "앞 사유; USASPENDING_TERMS_STOPPED: 읽지 않음"
+    },
+    {
+     "op": "set",
+     "path": "/us_research/components/0/stopped_sources",
+     "value": [
+      {
+       "source": "usaspending",
+       "code": "USASPENDING_TERMS_STOPPED",
+       "text": 1
+      }
+     ]
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "US research source evidence is invalid: stopped_source.text must be a non-empty string"
+   }
+  },
+  {
+   "name": "us_stopped_codes_repeat",
+   "base": "us_flow_matching",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/us_research/components/0/blank_reason",
+     "value": "앞 사유; USASPENDING_TERMS_STOPPED: 읽지 않음"
+    },
+    {
+     "op": "set",
+     "path": "/us_research/components/0/stopped_sources",
+     "value": [
+      {
+       "source": "usaspending",
+       "code": "USASPENDING_TERMS_STOPPED",
+       "text": "읽지 않음"
+      },
+      {
+       "source": "usaspending",
+       "code": "USASPENDING_TERMS_STOPPED",
+       "text": "읽지 않음"
+      }
+     ]
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "US research source evidence is invalid: component stopped source codes must be unique"
+   }
+  },
+  {
+   "name": "us_stopped_not_stated",
+   "base": "us_flow_matching",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/us_research/components/0/stopped_sources",
+     "value": [
+      {
+       "source": "usaspending",
+       "code": "USASPENDING_TERMS_STOPPED",
+       "text": "읽지 않음"
+      }
+     ]
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "US research source evidence is invalid: stopped source must be stated in blank_reason"
+   }
+  },
+  {
+   "name": "us_stopped_part_longer",
+   "base": "us_flow_matching",
+   "edits": [
+    {
+     "op": "set",
+     "path": "/us_research/components/0/blank_reason",
+     "value": "앞 사유; USASPENDING_TERMS_STOPPED: 읽지 않음 — 더"
+    },
+    {
+     "op": "set",
+     "path": "/us_research/components/0/stopped_sources",
+     "value": [
+      {
+       "source": "usaspending",
+       "code": "USASPENDING_TERMS_STOPPED",
+       "text": "읽지 않음"
+      }
+     ]
+    }
+   ],
+   "refusal": {
+    "type": "CompanyAnalysisContractError",
+    "message": "US research source evidence is invalid: stopped source must be stated in blank_reason"
+   }
+  },
+  {
    "name": "us_record_not_object",
    "base": "us_flow_matching",
    "edits": [

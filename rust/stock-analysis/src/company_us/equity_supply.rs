@@ -266,6 +266,7 @@ pub fn from_filings(
         record_ids: ids,
         blank_reason: (!parts.is_empty()).then(|| parts.join(" · ")),
         coverage: Some(1.0),
+        stopped_sources: Vec::new(),
     }
 }
 

@@ -20,6 +20,7 @@ from stockbot.shared.contracts.us_research import (
     UsResearchMetric,
     UsResearchRecord,
     UsResearchSnapshot,
+    UsResearchStoppedSource,
 )
 
 
@@ -73,3 +74,29 @@ def test_company_analysis_pins_and_round_trips_us_research() -> None:
         us_research=snapshot,
     )
     assert parse_company_analysis(analysis.to_dict()).us_research == snapshot
+
+
+def test_stopped_sources_are_the_parts_of_the_blank_reason() -> None:
+    """``stopped_sources`` (T4.1-B 2026-10-18): optional — absent from ``to_dict`` when empty, so
+    every component without one keeps its shape — and each entry is one ``"; "`` part of the
+    sentence (``"<code>: <text>"``), the structure a reader takes instead of splitting it."""
+    stop = UsResearchStoppedSource("usaspending", "USASPENDING_TERMS_STOPPED", "읽지 않음")
+    component = UsResearchComponent(
+        key="sector_official", label="섹터 공식 데이터", source="ClinicalTrials.gov + openFDA",
+        cadence="weekly", health="UNSUPPORTED", as_of=None, revision=None,
+        blank_reason="ClinicalTrials.gov:HTTP_403; USASPENDING_TERMS_STOPPED: 읽지 않음",
+        stopped_sources=(stop,),
+    )
+    raw = component.to_dict()
+    assert raw["stopped_sources"] == [
+        {"source": "usaspending", "code": "USASPENDING_TERMS_STOPPED", "text": "읽지 않음"}
+    ]
+    assert UsResearchComponent.from_dict(raw) == component
+    assert "stopped_sources" not in _component().to_dict()
+    assert UsResearchComponent.from_dict(_component().to_dict()).stopped_sources == ()
+    with pytest.raises(UsResearchContractError, match="stated in blank_reason"):
+        UsResearchComponent.from_dict({**raw, "blank_reason": "ClinicalTrials.gov:HTTP_403"})
+    with pytest.raises(UsResearchContractError, match="must be unique"):
+        UsResearchComponent.from_dict({**raw, "stopped_sources": raw["stopped_sources"] * 2})
+    with pytest.raises(UsResearchContractError, match="must be an array"):
+        UsResearchComponent.from_dict({**raw, "stopped_sources": None})

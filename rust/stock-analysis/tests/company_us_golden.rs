@@ -19,9 +19,10 @@ use stock_analysis::company_us::companyfacts::{CAPITAL_TAGS, Facts, not_kept};
 use stock_analysis::company_us::research::{self, Component, nport_component_of};
 use stock_analysis::company_us::sec_list::Filing;
 use stock_analysis::company_us::short::{ShortInterestInputs, flow_from, interest_from};
+use stock_analysis::company_us::segment_facts::{self, Document};
 use stock_analysis::company_us::{
-    Draft, Evidence, NO_CREDIT_BALANCE, NO_INVESTOR_FLOW, NO_SUPPLY, NOT_ASSEMBLED, Request,
-    capital_quality, disclosures, equity_supply, finish, governance, identity, sector_official,
+    Draft, Evidence, NO_CREDIT_BALANCE, NO_INVESTOR_FLOW, NO_SUPPLY, Request, capital_quality,
+    disclosures, equity_supply, finish, governance, identity, sector_official,
 };
 use stock_analysis::filing_findings::Company;
 use stock_analysis::sec_facts::FactRow;
@@ -391,7 +392,7 @@ fn draft(request: &Request) -> Draft {
         },
     );
     let flow = flow_from(request, day("2026-10-14"), 2_100_000.5, 5_000_000.0, &mut vec!["Q".into(), "N".into()]);
-    // us_research: FTD and N-PORT components, the others not assembled
+    // us_research: FTD and N-PORT components (the other five below)
     let ftd = Component {
         key: "fails_to_deliver",
         label: "인도 실패 잔고".into(),
@@ -416,6 +417,7 @@ fn draft(request: &Request) -> Draft {
         record_ids: vec!["ftd:AAPL:2026-09-29:037833100".into()],
         blank_reason: None,
         coverage: Some(1.0),
+        stopped_sources: Vec::new(),
     };
     let nport = nport_component_of(
         &json!({
@@ -483,7 +485,7 @@ fn draft(request: &Request) -> Draft {
         prices.pinned.as_ref().map(|(id, bars)| (id.as_str(), bars.as_slice())),
     );
     assert_eq!(history.health, "LIVE");
-    // capital_quality, equity_supply, sector_official (segment_facts: T4.1-C)
+    // capital_quality, equity_supply, sector_official, segment_facts
     let facts = Facts::of_rows(&facts_rows(), "AAPL", request.cutoff_ns).expect("facts");
     let capital = capital_quality::from_facts(request, &facts, &periods);
     let shelf = sec_filing(
@@ -506,6 +508,29 @@ fn draft(request: &Request) -> Draft {
         Some("Computer Manufacturing"),
         &[],
     );
+    // The 10-Q of 2026-06-27 as the segment-facts parity fixture keeps it (`expected.json`), read
+    // through T4.1-C's component (one of the four periodic documents: coverage 0.25).
+    let ten_q_segments = segment_facts::Filing {
+        accession: "0000320193-26-000073".into(),
+        form: "10-Q".into(),
+        filed_date: "2026-07-31".into(),
+        accepted_at: "2026-07-31T20:31:05+00:00".into(),
+        archive_url:
+            "https://www.sec.gov/Archives/edgar/data/320193/000032019326000073/aapl-20260627.htm"
+                .into(),
+    };
+    let segments = segment_facts::component(
+        320_193,
+        &request.pit_cutoff,
+        [(
+            ten_q_segments,
+            Ok(Document::from_bytes(include_bytes!(
+                "fixtures/segment_facts/documents/workiva_10q.htm"
+            ))),
+        )],
+    );
+    assert_eq!(segments.health, "LIVE");
+    assert!(!segments.records.is_empty());
     let components: Vec<Component> = research::KEYS
         .iter()
         .map(|key| match *key {
@@ -515,7 +540,8 @@ fn draft(request: &Request) -> Draft {
             "capital_quality" => capital.clone(),
             "equity_supply" => supply.clone(),
             "sector_official" => official.clone(),
-            other => Component::unavailable(other, NOT_ASSEMBLED, false),
+            "segment_facts" => segments.clone(),
+            other => panic!("component {other} is not in the draft"),
         })
         .collect();
     let us_research = research::section(request, components).expect("research");
@@ -686,7 +712,14 @@ fn the_document_of_a_fixed_draft_is_the_golden() {
     assert!(!done.not_assembled.contains(&"business".to_string()));
     assert!(!done.not_assembled.contains(&"news".to_string()));
     assert!(!done.not_assembled.contains(&"us_research.earnings_history".to_string()));
-    assert!(done.not_assembled.contains(&"us_research.segment_facts".to_string()));
+    assert!(!done.not_assembled.contains(&"us_research.segment_facts".to_string()));
+    // Every section and component of the draft is assembled once the capital tags are kept.
+    assert_eq!(
+        done.not_assembled.is_empty(),
+        !tags_waiting,
+        "{:?}",
+        done.not_assembled
+    );
     assert!(!done.missing_capabilities.contains(&"ownership".to_string()), "13F present");
     assert!(!done.missing_capabilities.contains(&"price_bars".to_string()), "completed through the last session");
 }
