@@ -182,6 +182,13 @@ fn bar_sell(
         Verb::SellDiscretionary => (
             SellClass::Discretionary,
             match word {
+                // G2 M12: a day lot's band rejection leaves under its average too — no profit.
+                Some("TAKE_PROFIT")
+                    if cause == Cause::BandRejectTakeProfit
+                        && price.price.raw() < lot.state.avg_price().raw() =>
+                {
+                    ExitReason::ThesisInvalidated
+                }
                 Some("TAKE_PROFIT") => ExitReason::TakeProfit,
                 Some("BY_AVG") if cause == Cause::ExitByAvgTakeProfit => ExitReason::TakeProfit,
                 _ => ExitReason::ThesisInvalidated,

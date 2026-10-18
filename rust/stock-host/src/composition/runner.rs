@@ -10202,7 +10202,7 @@ impl Runner {
             let screen = || {
                 let calendar = self.composition.boot.calendar(market);
                 completed_session(calendar, now_ns).map_or_else(
-                    || Ok(Some(super::candidate_lists::first_filter_unplaced())),
+                    || Ok(super::candidate_lists::first_filter_unplaced()),
                     |completed| {
                         super::candidate_lists::first_filter(&junk_filter::judge_at(
                             &self.lake_inputs,

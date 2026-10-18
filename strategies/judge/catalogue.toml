@@ -533,7 +533,7 @@ note = "FLOW-1018 §1-7: the lot holds two shares or more (a guard of half is on
 name = "tp1_guard_or_waived"
 unknown = "skip"
 owner = "de"
-note = "FLOW-1018 §1-7 pyramid guard 1: the TP1 guard set (pm.tp1 Guarded), or waived with a true break-even"
+note = "FLOW-1018 §1-7 pyramid guard 1: the TP1 guard set (pm.tp1 Guarded), the day line set (Lined - G2 strategy audit M8: after TP1 too, a promoted lot's overheat and pyramid rows read it; a day lot's rows need profile_swing), or waived with a true break-even"
 
 [[predicate]]
 name = "pullback_since_last_add_or_tp1"

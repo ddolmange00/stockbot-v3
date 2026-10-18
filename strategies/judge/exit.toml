@@ -169,8 +169,10 @@ code = "EXIT_BY_AVG_TAKE_PROFIT"
 # ── a strong band's verdict and the day surge (FLOW-1018 §1-7 '구현 10-18 — 프로필') ──────────────
 # The host judges every strong band over the lot (TP1's and TP2's included) on the profile's
 # completed bars (`profile.rs` observe_band: one definition + one confirmation) and latches what a
-# verdict asks: a confirmed rejection closed at or over the average plus the round trip takes the
-# whole lot's profit, day and swing alike (x11, kept decided and tried again on each print until a
+# verdict asks: a confirmed rejection takes the whole lot out - a swing lot's closed at or over the
+# average plus the round trip (its profit), a day lot's whatever its average (G2 strategy audit
+# M12: the day profile leaves on a rejection; under the average the exit's reason is no profit)
+# (x11, kept decided and tried again on each print until a
 # sell owns the way out: x11r, as EXIT_BY_AVG); a swing lot's first unclear verdict takes half (x12 -
 # the TP1 guard's shares when the guard is set, else floor(q/2); once a lot); a day lot's surge
 # takes a third once its break-even stands (x13; "본절 + 일부"). Discretionary: the gate's

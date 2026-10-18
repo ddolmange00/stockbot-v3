@@ -624,11 +624,13 @@ impl Family for LotCtx<'_> {
             "lot_qty_ge_2" => truth(|c, _| Ok(c.lot.state.qty().raw() >= 2)),
             "tp1_guard_blocked" => truth(|c, _| Ok(tp1_guard_blocker(c.lot).is_some())),
             // ── FLOW-1018 §1-7: the pyramid guard ('안전할 때만') ──
-            // 1: after TP1 — the guard set, or waived (fewer than two shares, no lines) with a
-            //    true break-even.
+            // 1: after TP1 — the guard set, the day line set (G2 strategy audit M8: `Lined` is
+            //    after TP1 too — a lot promoted to swing then reads its overheat and pyramid rows;
+            //    a day lot still adds nothing, its rows' `profile_swing`), or waived (fewer than
+            //    two shares, no lines) with a true break-even.
             "tp1_guard_or_waived" => truth(|c, _| {
                 Ok(match c.lot.memory.tp.as_ref().map(|tp| tp.state.as_str()) {
-                    Some("Guarded") => true,
+                    Some("Guarded" | "Lined") => true,
                     Some("Waived") => c.true_breakeven_done()?,
                     _ => false,
                 })

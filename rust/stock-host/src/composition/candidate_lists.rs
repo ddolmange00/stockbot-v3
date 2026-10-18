@@ -53,6 +53,10 @@ pub const FIRST_FILTER_UNJUDGED: &str = "LISTS_FIRST_FILTER_UNJUDGED";
 /// Off: the §1-1 screen fails — `LISTS_FIRST_FILTER_FAILED{rule=<the holding junk rule's code>}`.
 pub const FIRST_FILTER_FAILED: &str = "LISTS_FIRST_FILTER_FAILED";
 
+/// The §1-1 screen passed with rules not judged (G2 strategy audit M10) —
+/// `LISTS_FIRST_FILTER_PARTIAL{unjudged=<n>}` beside `PASS`.
+pub const FIRST_FILTER_PARTIAL: &str = "LISTS_FIRST_FILTER_PARTIAL";
+
 /// The entry kernel states no distance to the arm line yet.
 pub const ARM_DISTANCE_NOT_STATED: &str = "LISTS_ARM_DISTANCE_NOT_STATED";
 
@@ -281,8 +285,8 @@ pub struct Member {
     pub scenario: (String, u32),
     /// Its preview scores.
     pub scores: ListScores,
-    /// Its §1-1 screen ([`first_filter`]): `None` = `PASS`, else why it is `UNJUDGED`.
-    pub first_filter: Option<String>,
+    /// Its §1-1 screen ([`first_filter`]).
+    pub first_filter: FirstFilter,
 }
 
 /// A candidate on neither list this pass, and why.
@@ -412,13 +416,8 @@ pub fn publish_step(
             list: to.to_owned(),
             entry_state: member.entry_state.to_owned(),
             score_basis: "PREVIEW".to_owned(),
-            first_filter: if member.first_filter.is_some() {
-                "UNJUDGED"
-            } else {
-                "PASS"
-            }
-            .to_owned(),
-            first_filter_reason: member.first_filter.clone(),
+            first_filter: member.first_filter.code().to_owned(),
+            first_filter_reason: member.first_filter.reason(),
             scenario_id: member.scenario.0.clone(),
             scenario_revision: member.scenario.1,
             playbook: member.scores.playbook.clone(),
@@ -466,17 +465,61 @@ pub fn publish_step(
     (docs, events, kept)
 }
 
+/// A listed candidate's §1-1 screen (the row's `first_filter`, `first_filter_reason`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FirstFilter {
+    /// No rule holds; `unjudged` of the eight were not judged (G2 strategy audit M10: shown as
+    /// `PASS` with `LISTS_FIRST_FILTER_PARTIAL{unjudged=<n>}`, never a bare pass).
+    Pass {
+        /// How many rules were not judged.
+        unjudged: usize,
+    },
+    /// Not judged, and why ([`FIRST_FILTER_UNJUDGED`] text).
+    Unjudged(String),
+}
+
+impl FirstFilter {
+    /// The row's `first_filter`.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            FirstFilter::Pass { .. } => "PASS",
+            FirstFilter::Unjudged(_) => "UNJUDGED",
+        }
+    }
+
+    /// The row's `first_filter_reason`.
+    pub fn reason(&self) -> Option<String> {
+        match self {
+            FirstFilter::Pass { unjudged: 0 } => None,
+            FirstFilter::Pass { unjudged } => {
+                Some(format!("{FIRST_FILTER_PARTIAL}{{unjudged={unjudged}}}"))
+            }
+            FirstFilter::Unjudged(why) => Some(why.clone()),
+        }
+    }
+}
+
 /// A listed candidate's §1-1 screen from the junk filter's verdict on its instrument (module doc):
-/// `Ok(None)` passed (no rule holds — rules not judged ride on the gates' admissions, not here),
-/// `Ok(Some(why))` not judged ([`FIRST_FILTER_UNJUDGED`] with the filter's code), `Err(reason)`
-/// off both lists ([`FIRST_FILTER_FAILED`] with the holding rule's code).
-pub fn first_filter(verdict: &super::junk_filter::JunkVerdict) -> Result<Option<String>, String> {
+/// passed, naming how many rules were not judged — every one of the eight not judged is no pass
+/// but `UNJUDGED` (`ALL_RULES_UNJUDGED`, G2 strategy audit M10); not judged
+/// ([`FIRST_FILTER_UNJUDGED`] with the filter's code); `Err(reason)` off both lists
+/// ([`FIRST_FILTER_FAILED`] with the holding rule's code).
+pub fn first_filter(verdict: &super::junk_filter::JunkVerdict) -> Result<FirstFilter, String> {
     use super::junk_filter::JunkVerdict;
     match verdict {
         JunkVerdict::Junk { code, .. } => Err(format!("{FIRST_FILTER_FAILED}{{rule={code}}}")),
-        JunkVerdict::Pass { .. } => Ok(None),
+        JunkVerdict::Pass { unjudged, .. }
+            if unjudged.len() >= stock_analysis::junk::RULES.len() =>
+        {
+            Ok(FirstFilter::Unjudged(format!(
+                "{FIRST_FILTER_UNJUDGED}{{why=ALL_RULES_UNJUDGED}}"
+            )))
+        }
+        JunkVerdict::Pass { unjudged, .. } => Ok(FirstFilter::Pass {
+            unjudged: unjudged.len(),
+        }),
         // The filter's own text carries its argument in braces; the lists' argument is its code.
-        JunkVerdict::Unjudged { reason } => Ok(Some(format!(
+        JunkVerdict::Unjudged { reason } => Ok(FirstFilter::Unjudged(format!(
             "{FIRST_FILTER_UNJUDGED}{{why={}}}",
             reason.split('{').next().unwrap_or(reason)
         ))),
@@ -484,8 +527,8 @@ pub fn first_filter(verdict: &super::junk_filter::JunkVerdict) -> Result<Option<
 }
 
 /// The §1-1 screen of a candidate whose market places no completed session now: not judged.
-pub fn first_filter_unplaced() -> String {
-    format!("{FIRST_FILTER_UNJUDGED}{{why=SESSION_NOT_PLACED}}")
+pub fn first_filter_unplaced() -> FirstFilter {
+    FirstFilter::Unjudged(format!("{FIRST_FILTER_UNJUDGED}{{why=SESSION_NOT_PLACED}}"))
 }
 
 /// The entry state's spelling on a list row.
@@ -523,7 +566,7 @@ mod tests {
             },
             scenario: ("scn-1".to_owned(), 1),
             scores: ListScores::blank(PREVIEW_NOT_COMPUTED),
-            first_filter: None,
+            first_filter: FirstFilter::Pass { unjudged: 0 },
         }
     }
 
@@ -818,7 +861,11 @@ mod tests {
         ] {
             written.push(format!("{FIRST_FILTER_UNJUDGED}{{why={why}}}"));
         }
-        written.push(first_filter_unplaced());
+        if let Some(why) = first_filter_unplaced().reason() {
+            written.push(why);
+        }
+        written.push(format!("{FIRST_FILTER_PARTIAL}{{unjudged=3}}"));
+        written.push(format!("{FIRST_FILTER_UNJUDGED}{{why=ALL_RULES_UNJUDGED}}"));
         for text in &written {
             assert!(
                 stock_reasons::ReasonRef::parse_text(lists, text).is_some(),
@@ -835,19 +882,36 @@ mod tests {
     fn watch_list_drops_a_junk_instrument() {
         use super::super::junk_filter::JunkVerdict;
         let session = chrono::NaiveDate::from_ymd_opt(2026, 10, 16).expect("date");
+        // G2 M10: a pass names the rules not judged; all eight not judged is no pass.
+        let partial = first_filter(&JunkVerdict::Pass {
+            session,
+            unjudged: vec!["JUNK_J3_UNJUDGED{cause=WINDOW_SHORT}".to_owned()],
+        })
+        .expect("a pass");
         assert_eq!(
-            first_filter(&JunkVerdict::Pass {
-                session,
-                unjudged: vec!["JUNK_J3_UNJUDGED{cause=WINDOW_SHORT}".to_owned()],
-            }),
-            Ok(None)
+            (partial.code(), partial.reason().as_deref()),
+            ("PASS", Some("LISTS_FIRST_FILTER_PARTIAL{unjudged=1}"))
+        );
+        let blind = first_filter(&JunkVerdict::Pass {
+            session,
+            unjudged: (1..=8)
+                .map(|n| format!("JUNK_J{n}_UNJUDGED{{cause=SOURCE_NOT_ACTIVE}}"))
+                .collect(),
+        })
+        .expect("listed");
+        assert_eq!(
+            (blind.code(), blind.reason().as_deref()),
+            (
+                "UNJUDGED",
+                Some("LISTS_FIRST_FILTER_UNJUDGED{why=ALL_RULES_UNJUDGED}")
+            )
         );
         let stale = first_filter(&JunkVerdict::Unjudged {
             reason: "JUNK_RUN_STALE{session=2026-10-14}".to_owned(),
         });
         assert_eq!(
             stale,
-            Ok(Some(
+            Ok(FirstFilter::Unjudged(
                 "LISTS_FIRST_FILTER_UNJUDGED{why=JUNK_RUN_STALE}".to_owned()
             ))
         );
@@ -863,8 +927,10 @@ mod tests {
 
         let mut watched = member("c-1", List::Watch, ENTRY_WATCH);
         watched.first_filter = stale.expect("unjudged");
+        let mut partly = member("c-3", List::Watch, ENTRY_WATCH);
+        partly.first_filter = partial;
         let first = ListsPass {
-            members: vec![watched, member("c-2", List::Watch, ENTRY_WATCH)],
+            members: vec![watched, member("c-2", List::Watch, ENTRY_WATCH), partly],
             off: BTreeMap::new(),
         };
         let (docs, _, shown) = publish_step(&BTreeMap::new(), &first, 1_000);
@@ -885,11 +951,21 @@ mod tests {
             ),
             ("PASS", None)
         );
+        assert_eq!(
+            (
+                docs[2].first_filter.as_str(),
+                docs[2].first_filter_reason.as_deref()
+            ),
+            ("PASS", Some("LISTS_FIRST_FILTER_PARTIAL{unjudged=1}"))
+        );
         for doc in &docs {
             doc.validate().expect("the row validates");
         }
         let second = ListsPass {
-            members: vec![member("c-1", List::Watch, ENTRY_WATCH)],
+            members: vec![
+                member("c-1", List::Watch, ENTRY_WATCH),
+                member("c-3", List::Watch, ENTRY_WATCH),
+            ],
             off: BTreeMap::from([(
                 "c-2".to_owned(),
                 Off {
@@ -900,7 +976,7 @@ mod tests {
             )]),
         };
         let (docs, events, _) = publish_step(&shown, &second, 2_000);
-        assert_eq!(docs.len(), 1);
+        assert_eq!(docs.len(), 2);
         assert_eq!(
             kinds(&events),
             [(

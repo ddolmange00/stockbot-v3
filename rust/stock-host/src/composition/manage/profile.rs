@@ -882,7 +882,11 @@ pub(super) fn observe_band(
         }
         Some(BandVerdict::Rejection) => {
             memory.watch = None;
-            let take = !human && in_profit;
+            // G2 strategy audit M12: a day lot leaves on a confirmed rejection whatever its
+            // average (the day profile's "거부 = 전량"); a swing lot takes the profit only at or
+            // over the average plus the round trip — under it the stop and X hold it.
+            let day = profile == TradeProfile::Day;
+            let take = !human && (in_profit || day);
             if take {
                 memory.reject_due = true;
             }
@@ -895,8 +899,10 @@ pub(super) fn observe_band(
                     confirm.basis().unwrap_or("-"),
                     if human {
                         " — a person's lot: recorded, no sale"
-                    } else if take {
+                    } else if take && in_profit {
                         " — the whole lot takes its profit"
+                    } else if take {
+                        " — a day lot: the whole lot leaves even under its average"
                     } else {
                         " — under the average plus the round trip: no take-profit (the stop and X \
                          hold the lot)"

@@ -286,6 +286,13 @@ pub(in crate::composition::manage) fn mark_tick(
         Verb::SellDiscretionary => (
             SellClass::Discretionary,
             match reason_word {
+                // G2 M12: a day lot's band rejection leaves under its average too — no profit.
+                Some("TAKE_PROFIT")
+                    if cause == Cause::BandRejectTakeProfit
+                        && price.price.raw() < lot.state.avg_price().raw() =>
+                {
+                    ExitReason::ThesisInvalidated
+                }
                 Some("TAKE_PROFIT") => ExitReason::TakeProfit,
                 Some("BY_AVG") if cause == Cause::ExitByAvgTakeProfit => ExitReason::TakeProfit,
                 _ => ExitReason::ThesisInvalidated,
@@ -694,9 +701,9 @@ fn tp1_tick(
     }
     if next != before {
         set_tp1_state(lot, next);
-        // FLOW-1018 §1-7 pyramid guard 2: a lot guarded or waived counts its first add's
-        // pullback from here.
-        if matches!(next, Tp1State::Guarded | Tp1State::Waived)
+        // FLOW-1018 §1-7 pyramid guard 2: a lot guarded, lined (G2 M8) or waived counts its
+        // first add's pullback from here.
+        if matches!(next, Tp1State::Guarded | Tp1State::Lined | Tp1State::Waived)
             && let Some(tp) = lot.memory.tp.as_mut()
         {
             tp.pyramid_since_ns = Some(now);
