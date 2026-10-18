@@ -22,14 +22,14 @@
           {
             "execution": {
               "blank_reason": "주문 실행 기록 없음 — 아직 만들어지지 않음(자동매매 시작 전)",
-              "expected_generation": 8,
+              "expected_generation": 9,
               "generation": null,
               "status": "MISSING"
             },
             "markets": [],
             "runtime": {
               "blank_reason": "러너 기록 없음 — 아직 만들어지지 않음(자동매매 시작 전)",
-              "expected_generation": 25,
+              "expected_generation": 27,
               "generation": null,
               "status": "MISSING"
             },

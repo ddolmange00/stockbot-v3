@@ -669,26 +669,14 @@
         "kst_date": "2026-09-23",
         "rows": [
           {
-            "atlas_sector": null,
-            "atlas_sector_blank_reason": {
-              "code": "UNJUDGEABLE",
-              "input": "config/atlas_taxonomy.v1.json",
-              "quality": "읽지 못함",
-              "text": "선언 매핑 파일(config/atlas_taxonomy.v1.json)을 읽지 못해 섹터 ETF 의 아틀라스 섹터를 정할 수 없음"
-            },
+            "atlas_sector": "TECH",
             "change_pct": 0.8,
             "label": "기술",
             "market": "US",
             "symbol": "XLK"
           },
           {
-            "atlas_sector": null,
-            "atlas_sector_blank_reason": {
-              "code": "UNJUDGEABLE",
-              "input": "config/atlas_taxonomy.v1.json",
-              "quality": "읽지 못함",
-              "text": "선언 매핑 파일(config/atlas_taxonomy.v1.json)을 읽지 못해 섹터 ETF 의 아틀라스 섹터를 정할 수 없음"
-            },
+            "atlas_sector": "ENERGY",
             "change_pct": -1.1,
             "label": "에너지",
             "market": "US",
@@ -701,13 +689,7 @@
         "fetched_at": "2026-09-23T02:59:00.000000Z",
         "rows": [
           {
-            "atlas_sector": null,
-            "atlas_sector_blank_reason": {
-              "code": "UNJUDGEABLE",
-              "input": "config/atlas_taxonomy.v1.json",
-              "quality": "읽지 못함",
-              "text": "선언 매핑 파일(config/atlas_taxonomy.v1.json)을 읽지 못해 섹터 ETF 의 아틀라스 섹터를 정할 수 없음"
-            },
+            "atlas_sector": "TECH",
             "change": 1.6,
             "change_pct": 0.7,
             "current": 230.5,
@@ -717,13 +699,7 @@
             "symbol": "XLK"
           },
           {
-            "atlas_sector": null,
-            "atlas_sector_blank_reason": {
-              "code": "UNJUDGEABLE",
-              "input": "config/atlas_taxonomy.v1.json",
-              "quality": "읽지 못함",
-              "text": "선언 매핑 파일(config/atlas_taxonomy.v1.json)을 읽지 못해 섹터 ETF 의 아틀라스 섹터를 정할 수 없음"
-            },
+            "atlas_sector": "ENERGY",
             "change": -0.9,
             "change_pct": -1.01,
             "current": 88.1,
@@ -793,10 +769,10 @@
       "status": "OK"
     },
     {
-      "blank_reason": "선언 매핑 파일(config/atlas_taxonomy.v1.json)을 읽지 못해 섹터 ETF 의 아틀라스 섹터를 정할 수 없음",
+      "blank_reason": null,
       "name": "atlas_taxonomy",
       "path": "config/atlas_taxonomy.v1.json",
-      "status": "MISSING"
+      "status": "OK"
     },
     {
       "blank_reason": null,

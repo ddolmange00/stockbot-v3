@@ -3,6 +3,11 @@
     "blank_reason": null,
     "defects": [
       {
+        "key": "Integrated oil Companies",
+        "reason": "선언 매핑 us_industries 에 이 미장 세부 업종의 한국어 이름 없음 — 스크리너 이름 그대로 보임",
+        "source": "atlas_taxonomy"
+      },
+      {
         "key": "US:Technology|Electronic Components",
         "reason": "미장 명부에 이 분야 종목 없음 — 대응선을 싣지 않음",
         "source": "atlas_taxonomy"
@@ -130,17 +135,17 @@
         "level": "INSTRUMENT",
         "markets": [
           {
-            "blank_reason": "공시 원문에서 공급 관계를 뽑는 생산자가 없음",
+            "blank_reason": "원천은 있음 — 레이크에 relations source=dart_business_table 행 없음",
             "market": "KR",
-            "status": "NO_PRODUCER"
+            "status": "NOT_READY"
           },
           {
-            "blank_reason": "공시 원문에서 공급 관계를 뽑는 생산자가 없음 — 레이크에 relations source=sampoq_sc 파티션 없음",
+            "blank_reason": "원천은 있음 — 레이크에 relations source=sampoq_sc · source=sec_xbrl_concentration 행 없음",
             "market": "US",
-            "status": "NO_PRODUCER"
+            "status": "NOT_READY"
           }
         ],
-        "source": "DART 사업보고서·SEC 10-K 원문의 거래 상대 추출 — 지금은 미장만: Sampoq 공급망 데이터셋(10-K 의 제3자 언어모델 추출 · DEGRADED · 표시 전용)"
+        "source": "국장 = DART 사업보고서 매입처 표(공시 원문, relations source=dart_business_table) · 미장 = 10-K XBRL 집중 공시(sec_xbrl_concentration) + Sampoq 공급망 데이터셋(10-K 의 제3자 언어모델 추출 · DEGRADED) — 표시 전용"
       },
       {
         "basis": "공시가 밝힌 고객 관계(a = 파는 쪽, b = 사는 쪽, disclosed_by = 밝힌 쪽)",
@@ -149,36 +154,36 @@
         "level": "INSTRUMENT",
         "markets": [
           {
-            "blank_reason": "공시 원문에서 주요 고객을 뽑는 생산자가 없음",
+            "blank_reason": "원천은 있음 — 레이크에 relations source=dart_business_table 행 없음",
             "market": "KR",
-            "status": "NO_PRODUCER"
+            "status": "NOT_READY"
           },
           {
-            "blank_reason": "공시 원문에서 주요 고객을 뽑는 생산자가 없음 — 레이크에 relations source=sampoq_sc 파티션 없음",
+            "blank_reason": "원천은 있음 — 레이크에 relations source=sampoq_sc · source=sec_xbrl_concentration 행 없음",
             "market": "US",
-            "status": "NO_PRODUCER"
+            "status": "NOT_READY"
           }
         ],
-        "source": "DART 사업보고서 주요 매출처·SEC 10-K major customers — 지금은 미장만: Sampoq 공급망 데이터셋(10-K 의 제3자 언어모델 추출 · DEGRADED · 표시 전용)"
+        "source": "국장 = DART 사업보고서 매출처 표(공시 원문, dart_business_table) · 미장 = 10-K XBRL 고객 집중 공시(sec_xbrl_concentration) + Sampoq(제3자 언어모델 추출 · DEGRADED) — 이름 없는 고객(Customer A 등)은 선 없음, 표시 전용"
       },
       {
-        "basis": "선언된 테마 소속",
+        "basis": "그 테마 ETF 들이 담은 종목 — 비중 = 담은 ETF 들에서의 비중 평균(담지 않은 ETF 는 0 이 아님)",
         "kind": "THEME",
         "label": "같은 테마",
         "level": "INSTRUMENT",
         "markets": [
           {
-            "blank_reason": "테마 분류 생산자가 없음",
+            "blank_reason": "선언된 테마 ETF 의 보유를 아직 하나도 읽지 못함 — theme_receipts 참고",
             "market": "KR",
-            "status": "NO_PRODUCER"
+            "status": "NOT_READY"
           },
           {
-            "blank_reason": "테마 분류 생산자가 없음",
+            "blank_reason": "선언된 테마 ETF 의 보유를 아직 하나도 읽지 못함 — theme_receipts 참고",
             "market": "US",
-            "status": "NO_PRODUCER"
+            "status": "NOT_READY"
           }
         ],
-        "source": "테마 분류 생산자"
+        "source": "테마 ETF 의 실제 보유(config/theme_etfs.v1.json — 국장 kr_etf_holdings.v1 KIS 구성종목 · 미장 N-PORT 보고, 분기 끝 + 약 60일)"
       }
     ],
     "field_edges": [
@@ -682,7 +687,7 @@
         "market": "US",
         "mcap_known": 1,
         "mcap_sum": 4200000000000,
-        "name": "Semiconductors",
+        "name": "반도체",
         "name_status": "OK",
         "rs": [
           {
@@ -775,7 +780,7 @@
         "market": "US",
         "mcap_known": 1,
         "mcap_sum": 3400000000000,
-        "name": "Computer Manufacturing",
+        "name": "컴퓨터 제조",
         "name_status": "OK",
         "rs": [
           {
@@ -868,7 +873,7 @@
         "market": "US",
         "mcap_known": 1,
         "mcap_sum": 3100000000000,
-        "name": "Computer Software: Prepackaged Software",
+        "name": "소프트웨어 — 패키지 소프트웨어",
         "name_status": "OK",
         "rs": [
           {
@@ -968,7 +973,7 @@
         "market": "US",
         "mcap_known": 2,
         "mcap_sum": 730000000000,
-        "name": "Major Banks",
+        "name": "대형 은행",
         "name_status": "OK",
         "rs": [
           {
@@ -1233,7 +1238,7 @@
               "market_return_pct": 9.48,
               "member_count": 3,
               "n_sectors": 1,
-              "name": "Technology",
+              "name": "정보기술",
               "rank": 1,
               "rs_pct": 0.425,
               "sector": "Technology"
@@ -1591,7 +1596,7 @@
       "blank_reason": null,
       "path": "config/atlas_taxonomy.v1.json",
       "review": {
-        "note": "합성 — 0026(일반서비스)은 일부러 선언하지 않았다(선언 밖 KIS 코드 = 섹터 없는 분야)",
+        "note": "합성 — 0026(일반서비스)은 일부러 선언하지 않았다(선언 밖 KIS 코드 = 섹터 없는 분야) · 미장 세부 업종 Integrated oil Companies 는 한국어 이름을 일부러 선언하지 않았다(선언 밖 라벨 = 스크리너 이름 그대로 + 결함 한 줄)",
         "proposed_at": "2026-09-27",
         "proposed_by": "surface_atlas fixture",
         "reviewed_at": null,
