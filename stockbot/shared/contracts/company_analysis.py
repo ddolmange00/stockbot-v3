@@ -2487,57 +2487,138 @@ class NewsFact:
 
 @dataclass(frozen=True)
 class NewsDayCount:
-    """하루치 기사 수(그날 발행된 항목 — 그 날을 처음 센 실행이 보유한 수)."""
+    """하루치 기사 수와 제목 어조별 수(호재·악재·중립 — ``stock_analysis::news_tone`` 규칙).
+
+    국장 = 그 날을 처음 센 실행이 보유한 항목(``scrin_news``), 미장 = 보유 항목. 어조 셋(``good``·``bad``·
+    ``neutral``)은 함께 있거나 함께 없다 — 없음 = 어조를 저장하기 전에 센 날(원인은 상위 ``blank_reason``).
+    """
 
     date: str
     items: int
+    good: int | None = None
+    bad: int | None = None
+    neutral: int | None = None
 
     def __post_init__(self) -> None:
         _calendar_date(self.date, "news day date")
-        if isinstance(self.items, bool) or not isinstance(self.items, int) or self.items < 0:
-            raise CompanyAnalysisContractError("news day items must be a non-negative integer")
+        _news_count(self.items, "news day items", optional=False)
+        _news_tone_triple((self.good, self.bad, self.neutral), "news day tone")
 
     def to_dict(self) -> dict[str, Any]:
-        return {"date": self.date, "items": self.items}
+        return {
+            "date": self.date,
+            "items": self.items,
+            "good": self.good,
+            "bad": self.bad,
+            "neutral": self.neutral,
+        }
 
     @classmethod
     def from_dict(cls, raw: object) -> NewsDayCount:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("news day count must be an object")
-        return cls(date=cast('str', raw.get("date")), items=cast('int', raw.get("items")))
+        return cls(
+            date=cast('str', raw.get("date")), items=cast('int', raw.get("items")),
+            good=raw.get("good"), bad=raw.get("bad"), neutral=raw.get("neutral"),
+        )
+
+
+NEWS_TONES = frozenset({"GOOD", "BAD", "NEUTRAL"})
+
+
+def _news_count(value: object, name: str, *, optional: bool = True) -> None:
+    if value is None and optional:
+        return
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise CompanyAnalysisContractError(f"{name} must be a non-negative integer")
+
+
+def _news_tone_triple(values: tuple[object, object, object], name: str) -> bool:
+    """호재·악재·중립 수 셋 — 함께 있거나(``True``) 함께 없다(``False``)."""
+    known = [value is not None for value in values]
+    if any(known) and not all(known):
+        raise CompanyAnalysisContractError(f"{name} counts travel together")
+    for value in values:
+        _news_count(value, name)
+    return all(known)
+
+
+def _news_tone_of(good: int, bad: int) -> str:
+    return "GOOD" if good > bad else "BAD" if bad > good else "NEUTRAL"
+
+
+@dataclass(frozen=True)
+class NewsToneItem:
+    """보관 중인 항목 하나의 제목 어조 — 항목 키와 판정, 판정한 사전 낱말(``terms`` — 이 시스템 사전의 낱말이지
+    기사 글이 아니다). 제목·링크는 데스크가 볼 때 원천(국장 ``company_news.v1`` 21 일 창)에서 키로 읽는다."""
+
+    item_id: str
+    tone: str
+    terms: tuple[str, ...] = field(default_factory=tuple)
+
+    def __post_init__(self) -> None:
+        _text(self.item_id, "news item id")
+        if self.tone not in NEWS_TONES:
+            raise CompanyAnalysisContractError("news item tone must be GOOD, BAD or NEUTRAL")
+        if not isinstance(self.terms, tuple) or any(
+            not isinstance(term, str) or not term.strip() for term in self.terms
+        ):
+            raise CompanyAnalysisContractError("news item terms must be non-empty strings")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"id": self.item_id, "tone": self.tone, "terms": list(self.terms)}
+
+    @classmethod
+    def from_dict(cls, raw: object) -> NewsToneItem:
+        if not isinstance(raw, dict):
+            raise CompanyAnalysisContractError("news tone item must be an object")
+        return cls(
+            item_id=cast('str', raw.get("id")), tone=cast('str', raw.get("tone")),
+            terms=tuple(raw.get("terms", ())),
+        )
 
 
 @dataclass(frozen=True)
 class NewsActivity:
-    """국장 뉴스 활동 — 일별 기사 수·급증만(리드 2026-10-18: 네이버 검색 API 약관 K1 — 저장 문서에 기사 글 없음,
-    21 일 보관 뒤 삭제, AI 입력 금지). 제목·링크는 데스크가 볼 때 ``company_news.v1`` KR 21 일 창에서 읽는다.
+    """뉴스 활동 — 건수가 아니라 내용(정민님 2026-10-18 저녁 ②): 기사 **제목**을 코드 규칙 사전(``tone_rule``,
+    ``stock_analysis::news_tone`` — LLM 아님)으로 호재·악재·중립으로 나눈 수. 국장·미장 같은 규칙(사전은 언어별).
 
-    * ``daily_counts`` = 창(``window_start``~``window_end``)의 센 날마다 기사 수(오름차순) — 원천 ``scrin_news``.
-    * 급증 = 최근 ``recent_days`` 일 평균 ÷ 그 앞 ``base_days`` 일 평균(``burst_ratio``, 스토리 news_surge 와 같은 식);
-      ``burst`` = 그 비가 ``burst_threshold`` 이상. 셀 수 없으면(이력 짧음·읽기 공백·기준 0) 셋 다 None 이고
-      ``blank_reason`` 이 원인 코드를 말한다.
-    * ``item_ids`` = 지금 보관 중인(21 일 창) 항목 키 — 데스크가 제목을 찾는 열쇠이지 글이 아니다.
+    * 국장: 저장 문서에 기사 글이 없다(네이버 검색 API 약관 K1 — 21 일 보관 뒤 삭제, AI 입력 금지). 일별 수는
+      ``scrin_news``(그 날을 처음 센 실행이 보유한 항목과 그 제목 어조), 제목·링크는 데스크가 ``company_news.v1``
+      KR 21 일 창에서 ``items`` 의 키로 읽는다. 미장: 같은 수를 보유 항목(Finnhub)에서 센다 — 제목은 ``news``.
+    * 창 = 스토리 news 항목과 같은 두 창: 최신 완료 수집 직전 ``recent_days`` 일(``recent_*``)과 그 앞
+      ``base_days`` 일(``base_*``). ``tone`` = 최근 창 판정(호재 수 > 악재 수 → GOOD, 반대 → BAD, 같으면
+      NEUTRAL). 건수 급증 배수만으로 판정하는 칸은 없다.
+    * 셀 수 없는 값(이력 짧음·읽기 공백·어조 저장 이전·수집 정체)은 None 이고 ``blank_reason`` 이 원인 코드를 말한다
+      (최근 창 원인이 먼저, 없으면 기준 창 원인).
+    * ``items`` = 지금 보관 중인 항목의 키·어조(최신순) — 글이 아니다.
     """
 
     as_of: str
     source_revision: str
+    tone_rule: str
     window_start: str | None
     window_end: str | None
     daily_counts: tuple[NewsDayCount, ...] = field(default_factory=tuple)
     recent_days: int = 3
     base_days: int = 60
-    recent_count: int | None = None
-    base_count: int | None = None
-    burst_ratio: float | None = None
-    burst_threshold: float | None = None
-    burst: bool | None = None
+    recent_items: int | None = None
+    recent_good: int | None = None
+    recent_bad: int | None = None
+    recent_neutral: int | None = None
+    base_items: int | None = None
+    base_good: int | None = None
+    base_bad: int | None = None
+    base_neutral: int | None = None
+    tone: str | None = None
     blank_reason: str | None = None
-    item_ids: tuple[str, ...] = field(default_factory=tuple)
+    items: tuple[NewsToneItem, ...] = field(default_factory=tuple)
     sources: tuple[str, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
         _iso(self.as_of, "news activity as_of")
         _text(self.source_revision, "news activity source_revision")
+        _text(self.tone_rule, "news activity tone_rule")
         for name in ("window_start", "window_end"):
             value = getattr(self, name)
             if value is not None:
@@ -2553,42 +2634,59 @@ class NewsActivity:
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 raise CompanyAnalysisContractError(f"news activity {name} must be a positive integer")
-        for name in ("recent_count", "base_count"):
-            value = getattr(self, name)
-            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
-                raise CompanyAnalysisContractError(f"news activity {name} must be a non-negative integer")
-        ratio = _finite(self.burst_ratio, "news activity burst_ratio")
-        if ratio is not None and ratio < 0:
-            raise CompanyAnalysisContractError("news activity burst_ratio must be non-negative")
-        _finite(self.burst_threshold, "news activity burst_threshold", positive=True)
-        if (self.burst_ratio is None) != (self.burst is None):
-            raise CompanyAnalysisContractError("news activity burst and burst_ratio travel together")
-        if self.burst is not None and not isinstance(self.burst, bool):
-            raise CompanyAnalysisContractError("news activity burst must be boolean")
-        if self.burst_ratio is None and not self.blank_reason:
-            raise CompanyAnalysisContractError("news activity without a ratio requires blank_reason")
+        _news_count(self.recent_items, "news activity recent_items")
+        _news_count(self.base_items, "news activity base_items")
+        recent = _news_tone_triple(
+            (self.recent_good, self.recent_bad, self.recent_neutral), "news activity recent tone",
+        )
+        base = _news_tone_triple(
+            (self.base_good, self.base_bad, self.base_neutral), "news activity base tone",
+        )
+        if recent:
+            expected = _news_tone_of(cast('int', self.recent_good), cast('int', self.recent_bad))
+            if self.tone != expected:
+                raise CompanyAnalysisContractError(
+                    f"news activity tone must be {expected} for its recent counts"
+                )
+        elif self.tone is not None:
+            raise CompanyAnalysisContractError("news activity tone requires the recent tone counts")
         _optional_text(self.blank_reason, "news activity blank_reason")
-        for name in ("item_ids", "sources"):
-            values = getattr(self, name)
-            if any(not isinstance(v, str) or not v.strip() for v in values) or len(set(values)) != len(values):
-                raise CompanyAnalysisContractError(f"news activity {name} must be unique non-empty strings")
+        complete = recent and base and self.recent_items is not None and self.base_items is not None
+        if not complete and not self.blank_reason:
+            raise CompanyAnalysisContractError("news activity with a count missing requires blank_reason")
+        if not isinstance(self.items, tuple) or any(
+            not isinstance(item, NewsToneItem) for item in self.items
+        ):
+            raise CompanyAnalysisContractError("news activity items must be a NewsToneItem tuple")
+        ids = [item.item_id for item in self.items]
+        if len(set(ids)) != len(ids):
+            raise CompanyAnalysisContractError("news activity item ids must be unique")
+        if any(not isinstance(v, str) or not v.strip() for v in self.sources) or len(
+            set(self.sources)
+        ) != len(self.sources):
+            raise CompanyAnalysisContractError("news activity sources must be unique non-empty strings")
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "as_of": self.as_of,
             "source_revision": self.source_revision,
+            "tone_rule": self.tone_rule,
             "window_start": self.window_start,
             "window_end": self.window_end,
             "daily_counts": [item.to_dict() for item in self.daily_counts],
             "recent_days": self.recent_days,
             "base_days": self.base_days,
-            "recent_count": self.recent_count,
-            "base_count": self.base_count,
-            "burst_ratio": self.burst_ratio,
-            "burst_threshold": self.burst_threshold,
-            "burst": self.burst,
+            "recent_items": self.recent_items,
+            "recent_good": self.recent_good,
+            "recent_bad": self.recent_bad,
+            "recent_neutral": self.recent_neutral,
+            "base_items": self.base_items,
+            "base_good": self.base_good,
+            "base_bad": self.base_bad,
+            "base_neutral": self.base_neutral,
+            "tone": self.tone,
             "blank_reason": self.blank_reason,
-            "item_ids": list(self.item_ids),
+            "items": [item.to_dict() for item in self.items],
             "sources": list(self.sources),
         }
 
@@ -2597,23 +2695,29 @@ class NewsActivity:
         if not isinstance(raw, dict):
             raise CompanyAnalysisContractError("news_activity must be an object")
         counts = raw.get("daily_counts", [])
-        if not isinstance(counts, list):
-            raise CompanyAnalysisContractError("news activity daily_counts must be an array")
+        items = raw.get("items", [])
+        if not isinstance(counts, list) or not isinstance(items, list):
+            raise CompanyAnalysisContractError("news activity daily_counts and items must be arrays")
         return cls(
             as_of=cast('str', raw.get("as_of")),
             source_revision=cast('str', raw.get("source_revision")),
+            tone_rule=cast('str', raw.get("tone_rule")),
             window_start=raw.get("window_start"),
             window_end=raw.get("window_end"),
             daily_counts=tuple(NewsDayCount.from_dict(item) for item in counts),
             recent_days=raw.get("recent_days", 3),
             base_days=raw.get("base_days", 60),
-            recent_count=raw.get("recent_count"),
-            base_count=raw.get("base_count"),
-            burst_ratio=raw.get("burst_ratio"),
-            burst_threshold=raw.get("burst_threshold"),
-            burst=raw.get("burst"),
+            recent_items=raw.get("recent_items"),
+            recent_good=raw.get("recent_good"),
+            recent_bad=raw.get("recent_bad"),
+            recent_neutral=raw.get("recent_neutral"),
+            base_items=raw.get("base_items"),
+            base_good=raw.get("base_good"),
+            base_bad=raw.get("base_bad"),
+            base_neutral=raw.get("base_neutral"),
+            tone=raw.get("tone"),
             blank_reason=raw.get("blank_reason"),
-            item_ids=tuple(raw.get("item_ids", ())),
+            items=tuple(NewsToneItem.from_dict(item) for item in items),
             sources=tuple(raw.get("sources", ())),
         )
 
@@ -4807,8 +4911,8 @@ class CompanyAnalysis:
     missing_capabilities: tuple[str, ...] = field(default_factory=tuple)
     reprocessing: AnalysisReprocessingReceipt | None = None
     schema_version: str = COMPANY_ANALYSIS_SCHEMA_VERSION
-    # 국장 뉴스 활동(리드 2026-10-18 · additive optional): 일별 건수·급증만 — 기사 글은 저장 문서에 두지 않는다
-    # (네이버 약관 K1). 미장 문서에는 키가 없다.
+    # 뉴스 활동(정민님 2026-10-18 저녁 ② · additive optional): 제목 어조별 수(호재·악재·중립) — 국장·미장
+    # 같은 규칙. 국장 기사 글은 저장 문서에 두지 않는다(네이버 약관 K1).
     news_activity: NewsActivity | None = None
 
     def __post_init__(self) -> None:

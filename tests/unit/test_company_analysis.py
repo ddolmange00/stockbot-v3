@@ -31,6 +31,7 @@ from stockbot.shared.contracts.company_analysis import (
     NewsActivity,
     NewsDayCount,
     NewsFact,
+    NewsToneItem,
     PiotroskiSnapshot,
     PreferredSpread,
     RecommendationTrend,
@@ -264,15 +265,26 @@ def _news_activity(**overrides: object) -> NewsActivity:
     values: dict[str, object] = {
         "as_of": "2026-07-30T00:00:00+00:00",
         "source_revision": "news:005930:20260730",
+        "tone_rule": "news-tone.2026-10-18.1",
         "window_start": "2026-05-28",
         "window_end": "2026-07-29",
-        "daily_counts": (NewsDayCount("2026-07-28", 2), NewsDayCount("2026-07-29", 9)),
-        "recent_count": 11,
-        "base_count": 20,
-        "burst_ratio": 11.0,
-        "burst_threshold": 2.0,
-        "burst": True,
-        "item_ids": ("naver:a1", "naver:a2"),
+        "daily_counts": (
+            NewsDayCount("2026-07-28", 2),
+            NewsDayCount("2026-07-29", 9, good=5, bad=1, neutral=3),
+        ),
+        "recent_items": 11,
+        "recent_good": 6,
+        "recent_bad": 2,
+        "recent_neutral": 3,
+        "base_items": 20,
+        "base_good": 4,
+        "base_bad": 4,
+        "base_neutral": 12,
+        "tone": "GOOD",
+        "items": (
+            NewsToneItem("naver_a1", "GOOD", ("수주",)),
+            NewsToneItem("naver_a2", "NEUTRAL"),
+        ),
         "sources": ("scrin_news", "company_news"),
     }
     values.update(overrides)
@@ -292,7 +304,12 @@ def test_news_activity_is_optional_and_round_trips_after_news() -> None:
     parsed = parse_company_analysis(json.loads(json.dumps(payload)))
     assert parsed == analysis
     assert parsed.news_activity is not None
-    assert parsed.news_activity.daily_counts[-1] == NewsDayCount("2026-07-29", 9)
+    assert parsed.news_activity.daily_counts[-1] == NewsDayCount(
+        "2026-07-29", 9, good=5, bad=1, neutral=3,
+    )
+    assert payload["news_activity"]["items"][0] == {"id": "naver_a1", "tone": "GOOD", "terms": ["수주"]}
+    # No surge-only verdict: the burst fields are gone.
+    assert not {"burst", "burst_ratio", "burst_threshold"} & set(payload["news_activity"])
 
 
 def test_news_activity_is_pinned_by_the_news_evidence() -> None:
@@ -303,22 +320,43 @@ def test_news_activity_is_pinned_by_the_news_evidence() -> None:
         )
 
 
-def test_news_activity_states_why_a_burst_could_not_be_measured() -> None:
+def test_news_activity_tone_is_the_recent_counts_and_a_gap_states_why() -> None:
+    # The verdict follows the recent counts: more bad than good is BAD, a tie NEUTRAL.
+    assert _news_activity(recent_good=1, recent_bad=3, tone="BAD").tone == "BAD"
+    assert _news_activity(recent_good=2, recent_bad=2, tone="NEUTRAL").tone == "NEUTRAL"
+    with pytest.raises(CompanyAnalysisContractError, match="must be GOOD"):
+        _news_activity(tone="BAD")
+    # Counts that cannot be read are None with the cause; the tone goes with them.
     blank = _news_activity(
-        recent_count=None, base_count=None, burst_ratio=None, burst=None,
-        blank_reason="NEWS_HISTORY_SHORT",
+        base_good=None, base_bad=None, base_neutral=None,
+        blank_reason="NEWS_TONE_HISTORY_SHORT",
     )
     assert NewsActivity.from_dict(blank.to_dict()) == blank
     with pytest.raises(CompanyAnalysisContractError, match="blank_reason"):
-        _news_activity(burst_ratio=None, burst=None)
+        _news_activity(base_good=None, base_bad=None, base_neutral=None)
     with pytest.raises(CompanyAnalysisContractError, match="together"):
-        _news_activity(burst=None)
+        _news_activity(recent_bad=None)
+    with pytest.raises(CompanyAnalysisContractError, match="requires the recent"):
+        _news_activity(
+            recent_good=None, recent_bad=None, recent_neutral=None, blank_reason="READ_STALE",
+        )
+    unread = _news_activity(
+        recent_good=None, recent_bad=None, recent_neutral=None, tone=None,
+        blank_reason="READ_STALE",
+    )
+    assert unread.tone is None
     with pytest.raises(CompanyAnalysisContractError, match="ascending"):
         _news_activity(
             daily_counts=(NewsDayCount("2026-07-29", 1), NewsDayCount("2026-07-28", 1)),
         )
     with pytest.raises(CompanyAnalysisContractError, match="items"):
         NewsDayCount("2026-07-29", -1)
+    with pytest.raises(CompanyAnalysisContractError, match="together"):
+        NewsDayCount("2026-07-29", 3, good=1)
+    with pytest.raises(CompanyAnalysisContractError, match="tone"):
+        NewsToneItem("naver_a1", "HOT")
+    with pytest.raises(CompanyAnalysisContractError, match="unique"):
+        _news_activity(items=(NewsToneItem("a", "GOOD"), NewsToneItem("a", "BAD")))
 
 
 @pytest.mark.parametrize(
