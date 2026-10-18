@@ -280,6 +280,11 @@ impl InstrumentReads {
         &self.flow
     }
 
+    /// The collector's state directory (the first `--runtime-state`), if the server was given one.
+    pub fn live_state(&self) -> Option<&Path> {
+        self.live_state.as_deref()
+    }
+
     /// The chart CVD pane's session-delta cache.
     pub(crate) fn deltas(&self) -> &chart::cvd::DeltaCache {
         &self.deltas

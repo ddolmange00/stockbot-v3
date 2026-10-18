@@ -159,10 +159,12 @@ use crate::held_lane::{HeldLaneConfig, HeldLaneInput, HeldLaneView, LaneGates, h
 use crate::hot::{HotConfig, HotSet, HotUpdate, UsVenue, is_krx_short_code};
 use crate::hot_demand::{HOT_DEMAND_STALE_NS, HotDemandDocument};
 use crate::investor_intraday::{
-    InvestorCommitUnit, InvestorIntradayPoll, InvestorIntradayView, InvestorIntradayWriter,
+    InvestorCommitUnit, InvestorInterestView, InvestorIntradayPoll, InvestorIntradayView,
+    InvestorIntradayWriter, MAX_TARGETS as INVESTOR_MAX_TARGETS, targets_with_interest,
 };
 use crate::lake_gc::{self, PinAuthority};
 use crate::live::demand::{UiDemandKind, UiWatch, read_watches};
+use crate::live::interest::DeskInterestCopy;
 use crate::live::sweep::{QuietWindow, SweepConfig, SweepView};
 use crate::live::watch::{LiveCalendars, LiveConfig, LiveInput, LiveView};
 use crate::pending_book::{PendingBookView, PendingBooks, pending_book_targets};
@@ -693,6 +695,10 @@ pub struct CollectorSnapshot {
     pub investor_intraday: Option<InvestorIntradayView>,
     /// Intraday investor rows committed, this process.
     pub investor_rows_committed: u64,
+    /// The owner's interest list (C10) as the investor poll takes it — the desk's copy in the state
+    /// directory (`crate::live::interest`): read or not, how many joined, what the cap left out;
+    /// `None` before the first read.
+    pub investor_interest: Option<InvestorInterestView>,
     /// The pending-entry book poll (`crate::pending_book`): the runner's
     /// `PENDING_ENTRY` candidates the socket did not take; `None` outside a
     /// window or without `--rest-tape`, or before its first sweep.
@@ -838,10 +844,14 @@ struct Collector {
     rank_rows_committed: u64,
     sector_index_view: Option<SectorIndexView>,
     sector_index_rows_committed: u64,
-    /// The intraday investor poll's targets: the tape's KR targets, in its order.
+    /// The intraday investor poll's targets: the tape's KR runner claims, the owner's KR interest
+    /// list, then the tape's observed-only targets, within the cap (`targets_with_interest`).
     investor_targets: Vec<String>,
     investor_view: Option<InvestorIntradayView>,
     investor_rows_committed: u64,
+    /// The KR interest list of the desk's last readable copy, in the owner's order.
+    interest_kr: Vec<String>,
+    investor_interest: Option<InvestorInterestView>,
     /// The pending-entry book poll's targets, from the last allocation.
     pending_targets: Vec<TapeTarget>,
     pending_view: Option<PendingBookView>,
@@ -1032,6 +1042,7 @@ impl Collector {
             sector_index_rows_committed: self.sector_index_rows_committed,
             investor_intraday: self.investor_view.clone(),
             investor_rows_committed: self.investor_rows_committed,
+            investor_interest: self.investor_interest.clone(),
             pending_books: self.pending_view.clone(),
             live: self.live.as_ref().map(|link| {
                 let mut view = link.view.borrow().clone();
@@ -1108,6 +1119,33 @@ impl Collector {
             tracing::error!(fault = %fault, "held lane stopped; the collector continues");
             link.fault = Some(fault);
         }
+    }
+
+    /// Reads the desk's interest copy (`crate::live::interest`): a missing copy is no list, an
+    /// unreadable one keeps the last readable list and says why.
+    fn refresh_interest(&mut self) {
+        let mut view = self.investor_interest.take().unwrap_or_default();
+        match DeskInterestCopy::read(&self.options.state_dir) {
+            Ok(Some(copy)) => {
+                view.copy = "READ";
+                view.produced_at_ns = Some(copy.produced_at_ns);
+                view.error = None;
+                self.interest_kr = copy.kr;
+            }
+            Ok(None) => {
+                view.copy = "ABSENT";
+                view.produced_at_ns = None;
+                view.error = None;
+                self.interest_kr.clear();
+            }
+            Err(error) => {
+                tracing::warn!(error = %error, "desk interest copy not read; the last list is followed");
+                view.copy = "UNREADABLE";
+                view.error = Some(error.to_string());
+            }
+        }
+        view.listed = self.interest_kr.len() as u64;
+        self.investor_interest = Some(view);
     }
 
     /// Reads the desk's demand (a failed read keeps the last one).
@@ -1464,12 +1502,16 @@ impl Collector {
         };
         self.placements = crate::placement::placements(&demands, &update, polled);
         self.vi_targets = vi_targets(market, &demands, &desk_demands);
-        // The investor poll follows the tape's KR targets in the tape's order (DESK-1018 §5.1).
+        // The investor poll follows the tape's KR runner claims, then the owner's interest list,
+        // then the tape's observed-only targets, within its cap (DESK-1018 §5.1, C10).
         self.investor_targets = if market == MarketId::Kr {
-            self.tape_targets
-                .iter()
-                .map(|target| target.instrument_id.clone())
-                .collect()
+            let picked =
+                targets_with_interest(&self.tape_targets, &self.interest_kr, INVESTOR_MAX_TARGETS);
+            if let Some(view) = self.investor_interest.as_mut() {
+                view.asked = picked.interest_asked as u64;
+                view.cut = picked.cut_reason(INVESTOR_MAX_TARGETS);
+            }
+            picked.targets
         } else {
             Vec::new()
         };
@@ -1997,6 +2039,7 @@ impl Collector {
         let now = wall_clock_ns()?;
         self.refresh_demand(now);
         self.refresh_ui(now);
+        self.refresh_interest();
         let update = self.allocate(&mut hot, now)?;
         let mut groups = self.split(&update.targets, &[]);
         let mut links: Vec<Option<Link>> = Vec::with_capacity(keys);
@@ -2255,6 +2298,7 @@ impl Collector {
                     }
                     self.refresh_demand(now);
                     self.refresh_ui(now);
+                    self.refresh_interest();
                     self.check_live().await;
                     let update = self.allocate(&mut hot, now)?;
                     groups = self.send_split(&links, &update.targets, groups);
@@ -3245,6 +3289,8 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
         investor_targets: Vec::new(),
         investor_view: None,
         investor_rows_committed: 0,
+        interest_kr: Vec::new(),
+        investor_interest: None,
         pending_targets: Vec::new(),
         pending_view: None,
         vi_rows_committed: 0,
