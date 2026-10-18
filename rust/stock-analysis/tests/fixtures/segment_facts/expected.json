@@ -645,7 +645,8 @@
       "accepted_at": "2026-05-01T12:00:00+00:00",
       "form": "10-Q",
       "archive_url": "https://www.sec.gov/Archives/edgar/data/1234567/000123456726000020/acme-missing.htm"
-     }
+     },
+     "cause": "SEC_DOCUMENT_NOT_FETCHED"
     },
     {
      "document": "rust/stock-analysis/tests/fixtures/segment_facts/documents/ambiguous.htm",
@@ -668,8 +669,14 @@
      }
     }
    ],
-   "component_sha256": "199806134382247f823897a4c054282515999fb7e0fc3bffcdbbea4c7eb10257",
-   "component_head": "{\"key\":\"segment_facts\",\"label\":\"사업부·지역·제품 공시\",\"source\":\"SEC inline XBRL\",\"cadence\":\"10-Q / 10-K\",\"health\":\"LIVE\",\"as_of\":\"2026-05-02T00:00:00+00:00\",\"revision\":\"sec_segment_v2_9b9693b7e89a4ae144638a6e\",\"records\":[\"segment:0001234567-26-000008:5ed5f0747407fbe46658bae5\",\"segment:0001234567-26-000008:9f6fb2ee3f690ebc1b8a8e34\",\"segment:0001234567-26-000002:7850ea1e97f0041e7a7950a3\"],\"blank_reason\":\"원문 수집/해석 실패 1/4건 · 단위/숫자/문맥 비교 부적격 1/3건 — 원문·이유 보존 · coverage는 원문 처리 비율; 지원 계정·명시 차원만 문서당 최대30/전체40건이며 전체 기업 노출 커버리지가 아닙니다\",\"coverage\":0.75}"
+   "component_sha256": "eda9f58fc0120a7a05d32cf715adc16d91a4db1407bd8441ec7a43b4ad5990e7",
+   "component_head": "{\"key\":\"segment_facts\",\"label\":\"사업부·지역·제품 공시\",\"source\":\"SEC inline XBRL\",\"cadence\":\"10-Q / 10-K\",\"health\":\"LIVE\",\"as_of\":\"2026-05-02T00:00:00+00:00\",\"revision\":\"sec_segment_v2_9b9693b7e89a4ae144638a6e\",\"records\":[\"segment:0001234567-26-000008:5ed5f0747407fbe46658bae5\",\"segment:0001234567-26-000008:9f6fb2ee3f690ebc1b8a8e34\",\"segment:0001234567-26-000002:7850ea1e97f0041e7a7950a3\"],\"blank_reason\":\"원문 수집/해석 실패 1/4건 (0001234567-26-000020 SEC_DOCUMENT_NOT_FETCHED) · 단위/숫자/문맥 비교 부적격 1/3건 — 원문·이유 보존 · coverage는 원문 처리 비율; 지원 계정·명시 차원만 문서당 최대30/전체40건이며 전체 기업 노출 커버리지가 아닙니다\",\"coverage\":0.75}",
+   "divergences": [
+    {
+     "rule": "FAILURE_CAUSES",
+     "python_blank_reason": "원문 수집/해석 실패 1/4건 · 단위/숫자/문맥 비교 부적격 1/3건 — 원문·이유 보존 · coverage는 원문 처리 비율; 지원 계정·명시 차원만 문서당 최대30/전체40건이며 전체 기업 노출 커버리지가 아닙니다"
+    }
+   ]
   },
   {
    "name": "all_failed",
@@ -684,7 +691,8 @@
       "accepted_at": "2026-05-01T12:00:00+00:00",
       "form": "10-Q",
       "archive_url": "https://www.sec.gov/Archives/edgar/data/1234567/000123456726000020/acme-missing.htm"
-     }
+     },
+     "cause": "SEC_DOCUMENT_NOT_FETCHED"
     },
     {
      "document": "rust/stock-analysis/tests/fixtures/segment_facts/documents/fail_marked_section.htm",
@@ -697,8 +705,14 @@
      }
     }
    ],
-   "component_sha256": "ea634cac584f9e7662ba1b51b79d650072a57e6e6d0e3e27740188f59824d3a3",
-   "component_head": "{\"key\":\"segment_facts\",\"label\":\"사업부·지역·제품 공시\",\"source\":\"SEC inline XBRL\",\"cadence\":\"10-Q / 10-K\",\"health\":\"BROKEN\",\"as_of\":null,\"revision\":\"sec_segment_v2_dde49ea1277e2d572724f1c0\",\"records\":[],\"blank_reason\":\"원문 수집/해석 실패 2/2건 · 최근 공시에서 지원 가능한 dimension 매출/영업이익 자료가 없습니다 · coverage는 원문 처리 비율; 지원 계정·명시 차원만 문서당 최대30/전체40건이며 전체 기업 노출 커버리지가 아닙니다\",\"coverage\":0.0}"
+   "component_sha256": "b768c01fffd797f1f665b9fac113c5c61d55735ca35c6e9f9a6cb0c7d748e791",
+   "component_head": "{\"key\":\"segment_facts\",\"label\":\"사업부·지역·제품 공시\",\"source\":\"SEC inline XBRL\",\"cadence\":\"10-Q / 10-K\",\"health\":\"BROKEN\",\"as_of\":null,\"revision\":\"sec_segment_v2_dde49ea1277e2d572724f1c0\",\"records\":[],\"blank_reason\":\"원문 수집/해석 실패 2/2건 (0001234567-26-000020 SEC_DOCUMENT_NOT_FETCHED, 0001234567-26-000010 XBRL_EXTRACT_AssertionError) · 최근 공시에서 지원 가능한 dimension 매출/영업이익 자료가 없습니다 · coverage는 원문 처리 비율; 지원 계정·명시 차원만 문서당 최대30/전체40건이며 전체 기업 노출 커버리지가 아닙니다\",\"coverage\":0.0}",
+   "divergences": [
+    {
+     "rule": "FAILURE_CAUSES",
+     "python_blank_reason": "원문 수집/해석 실패 2/2건 · 최근 공시에서 지원 가능한 dimension 매출/영업이익 자료가 없습니다 · coverage는 원문 처리 비율; 지원 계정·명시 차원만 문서당 최대30/전체40건이며 전체 기업 노출 커버리지가 아닙니다"
+    }
+   ]
   },
   {
    "name": "no_filings",
@@ -744,8 +758,14 @@
      }
     }
    ],
-   "component_sha256": "7afad5f534627d1ecb449edf98123abe4ffbd615505a89d07fe70ef979615f4a",
-   "component_head": "{\"key\":\"segment_facts\",\"label\":\"사업부·지역·제품 공시\",\"source\":\"SEC inline XBRL\",\"cadence\":\"10-Q / 10-K\",\"health\":\"LIVE\",\"as_of\":\"2026-08-02T00:00:00+00:00\",\"revision\":\"sec_segment_v2_912bd42f1b0927b0df14ad30\",\"records\":[\"segment:0001234567-26-000003:a706fe4699d791efccab9db5\"],\"blank_reason\":\"원문 수집/해석 실패 2/3건 · 단위/숫자/문맥 비교 부적격 1/1건 — 원문·이유 보존 · coverage는 원문 처리 비율; 지원 계정·명시 차원만 문서당 최대30/전체40건이며 전체 기업 노출 커버리지가 아닙니다\",\"coverage\":0.25}"
+   "component_sha256": "62f3065ba5987e68618e72b15879b142d8635d32c0e15c98a4814d5b6f90f509",
+   "component_head": "{\"key\":\"segment_facts\",\"label\":\"사업부·지역·제품 공시\",\"source\":\"SEC inline XBRL\",\"cadence\":\"10-Q / 10-K\",\"health\":\"LIVE\",\"as_of\":\"2026-08-02T00:00:00+00:00\",\"revision\":\"sec_segment_v2_912bd42f1b0927b0df14ad30\",\"records\":[\"segment:0001234567-26-000003:a706fe4699d791efccab9db5\"],\"blank_reason\":\"원문 수집/해석 실패 2/3건 (0001234567-26-000009 XBRL_EXTRACT_ValueError, 0001234567-26-000012 XBRL_EXTRACT_UsResearchContractError) · 단위/숫자/문맥 비교 부적격 1/1건 — 원문·이유 보존 · coverage는 원문 처리 비율; 지원 계정·명시 차원만 문서당 최대30/전체40건이며 전체 기업 노출 커버리지가 아닙니다\",\"coverage\":0.25}",
+   "divergences": [
+    {
+     "rule": "FAILURE_CAUSES",
+     "python_blank_reason": "원문 수집/해석 실패 2/3건 · 단위/숫자/문맥 비교 부적격 1/1건 — 원문·이유 보존 · coverage는 원문 처리 비율; 지원 계정·명시 차원만 문서당 최대30/전체40건이며 전체 기업 노출 커버리지가 아닙니다"
+    }
+   ]
   },
   {
    "name": "apple",
@@ -823,10 +843,12 @@
    ],
    "component_sha256": "ab30b419a51b7d712de56909bd5adb0b71b1918442a39f8cb4e59c88e63159bd",
    "component_head": "{\"key\":\"segment_facts\",\"label\":\"사업부·지역·제품 공시\",\"source\":\"SEC inline XBRL\",\"cadence\":\"10-Q / 10-K\",\"health\":\"LIVE\",\"as_of\":\"2026-05-02T00:00:00+00:00\",\"revision\":\"sec_segment_v2_c585831ffdd6cd4a0a756cbb\",\"records\":[\"segment:0001234567-26-000004:1f0d205b95092820ff8f72f0\",\"segment:0001234567-26-000004:3fb11d3ee149161fd921ce47\",\"segment:0001234567-26-000004:dae66d8e307b0171d17fd99c\",\"segment:0001234567-26-000004:1f43159ed4a466f8cda30cfc\",\"segment:0001234567-26-000004:cfc0d436d24dfb9cba37ce0f\",\"segment:0001234567-26-000004:62aa749533cd95847f6feb39\",\"segment:0001234567-26-000004:490216165ed734206456bde8\",\"segment:0001234567-26-000004:d2e7862dce0a790fe5ddf2fa\",\"segment:0001234567-26-000004:43e221a081480fddf6a83f89\",\"segment:0001234567-26-000004:1764d72667a6ff7f777e7932\",\"segment:0001234567-26-000004:77b109d7016cf15c741f9a44\",\"segment:0001234567-26-000004:636adacf18fc6117b58e5800\",\"segment:0001234567-26-000004:8a5a67d3f7c13be71fa15014\",\"segment:0001234567-26-000015:0dff1184a3523618c1f951bd\",\"segment:0001234567-26-000015:80771a5f8450070bc8031a9b\",\"segment:0001234567-26-000015:3f59e26556758e233191415f\",\"segment:0001234567-26-000015:73a0cb1c9d17aa07d222ce43\",\"segment:0001234567-26-000015:096c0d540a00c7eb9f12dc84\",\"segment:0001234567-26-000015:249175ec6c7cbb9cd292b824\",\"segment:0001234567-26-000015:2fc76d6356d6e898905cbeff\",\"segment:0001234567-26-000015:af24edc0a42bea97f4e3d78e\",\"segment:0001234567-26-000015:525a162e9ac941097d2ca1aa\",\"segment:0001234567-26-000015:617d8e5714e16ea515e15140\",\"segment:0001234567-26-000016:9cc300fd5ac656629f8e8d85\",\"segment:0001234567-26-000016:4e1e23efc96f1a6f1dad5511\",\"segment:0001234567-26-000016:19b58aa2cbf6718cedd87eaf\",\"segment:0001234567-26-000016:bb8d656e8bfbeb9809b6dfe9\",\"segment:0001234567-26-000016:bc2a84bee475c64b5cea0126\",\"segment:0001234567-26-000016:36290dbcc1332008a713b140\",\"segment:0001234567-26-000016:7a79971781cb4b0515f1fbfd\"],\"blank_reason\":\"단위/숫자/문맥 비교 부적격 14/30건 — 원문·이유 보존 · coverage는 원문 처리 비율; 지원 계정·명시 차원만 문서당 최대30/전체40건이며 전체 기업 노출 커버리지가 아닙니다\",\"coverage\":0.75}",
-   "divergence": {
-    "rule": "ISO4217_EXACT_NAMESPACE",
-    "python_component_sha256": "603343613a0c0cd708cfd6712f3da2094032f12411f99ecfe26a1792eace9b0e"
-   }
+   "divergences": [
+    {
+     "rule": "ISO4217_EXACT_NAMESPACE",
+     "python_component_sha256": "603343613a0c0cd708cfd6712f3da2094032f12411f99ecfe26a1792eace9b0e"
+    }
+   ]
   }
  ],
  "selection": {

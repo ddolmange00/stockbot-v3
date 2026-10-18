@@ -4,12 +4,14 @@
 //! (`extract_segment_records`, `build_segment_component`) and of
 //! `inline_xbrl_numbers.decode_inline_number` (contract map §2.5).
 //!
-//! * The filings ([`select`]): of the filer's `sec_filings.v1` rows, the 10-K, 10-K/A, 10-Q and
-//!   10-Q/A accepted by the cutoff (a row SEC stated no acceptance for is left out, as
-//!   `parse_sec_filings` leaves it out), latest acceptance first, [`FILING_LIMIT`] of them. Each
-//!   one's primary document ([`Document`]: the text and the sha256 of the bytes it was decoded
-//!   from) comes from the document reader; a filing whose document the reader does not hold is a
-//!   failed fetch, as a fetch error was in Python.
+//! * The filings ([`select`] — the document stage's own selection): of the filer's
+//!   `sec_filings.v1` rows, the 10-K, 10-K/A, 10-Q and 10-Q/A accepted by the cutoff (a row SEC
+//!   stated no acceptance for is left out, as `parse_sec_filings` leaves it out), latest
+//!   acceptance first, [`FILING_LIMIT`] of them; a filer whose list was never read by the cutoff is
+//!   UNSUPPORTED, a short or stale list read makes the component STALE ([`assemble`]). Each one's
+//!   primary document ([`Document`]: the text and the sha256 of the bytes SEC served) comes from
+//!   `sec_documents.v1` ([`load`]: [`PrimaryReader`]); a filing whose document is not held is a
+//!   failed fetch, as a fetch error was in Python, named with the reader's cause.
 //! * A document's records ([`extract`]): its `ix:nonFraction` facts in document order whose
 //!   concept names one of [`CONCEPT_WORDS`] and whose context has an explicit member on an axis
 //!   naming one of [`AXIS_WORDS`] (every member with an axis and a value), an end date not after
@@ -51,17 +53,21 @@ use sha2::{Digest, Sha256};
 use crate::ixbrl::html::{Raised, casefold};
 use crate::ixbrl::inline::{Context, Fact, Scope, scan};
 use crate::py_compat::{PyDict, PyValue, is_py_space, isoformat_utc};
-use crate::sec_filings::FilingRow;
+use crate::sec_documents::{self, PrimaryReader};
+use crate::sec_filings::{self, FilerRow, FilingRow, WindowRead};
 
 use super::research::{Component, labels, metric, record};
-use super::{Lakes, NOT_ASSEMBLED, Request, compact_sorted, revision};
+use super::{Lakes, Request, compact_sorted, revision};
 
 /// The component.
 pub const KEY: &str = "segment_facts";
-/// The forms read.
-pub const FORMS: [&str; 4] = ["10-K", "10-K/A", "10-Q", "10-Q/A"];
-/// Filings read (`filing_limit`).
-pub const FILING_LIMIT: usize = 4;
+/// The forms read (the document stage's periodic forms).
+pub const FORMS: [&str; 4] = sec_documents::PERIODIC_FORMS;
+/// Filings read (`filing_limit`; the document stage keeps as many).
+pub const FILING_LIMIT: usize = sec_documents::PERIODIC_DOCUMENTS;
+/// The cause of a document the parser or a record constructor refused (the Python exception's
+/// class follows).
+pub const CAUSE_EXTRACT_PREFIX: &str = "XBRL_EXTRACT_";
 /// Records of one document at most (`limit`).
 pub const PER_DOCUMENT: usize = 30;
 /// Records of the component at most.
@@ -154,43 +160,29 @@ pub struct Row {
 }
 
 /// The filings of `cik` the component reads at `cutoff_ns` (module doc), from `rows` (a
-/// `sec_filings.v1` bucket; other filers' rows are skipped). Equal acceptances: the later
-/// accession first.
+/// `sec_filings.v1` bucket; other filers' rows are skipped): the document stage's own selection
+/// ([`crate::sec_documents::latest`] of the periodic forms — equal acceptances, the later
+/// accession first), so the component asks for exactly the files `stock-filings sec-documents`
+/// keeps.
 pub fn select(rows: &[FilingRow], cik: i64, cutoff_ns: i64) -> Vec<Filing> {
-    let mut kept: Vec<(i64, &FilingRow, String)> = rows
-        .iter()
-        .filter(|row| row.cik == cik && FORMS.contains(&row.form.as_str()))
-        .filter_map(|row| {
-            let accepted = row.accepted_at_ns.filter(|at| *at <= cutoff_ns)?;
-            let document = crate::py_compat::py_strip(row.primary_document.as_deref()?)
-                .rsplit('/')
-                .next()
-                .unwrap_or("")
-                .to_string();
-            let accession = crate::py_compat::py_strip(&row.accession);
-            (!document.is_empty() && !accession.is_empty()).then_some((accepted, row, document))
-        })
-        .collect();
-    kept.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| b.1.accession.cmp(&a.1.accession))
-    });
-    kept.truncate(FILING_LIMIT);
-    kept.into_iter()
-        .map(|(accepted, row, document)| {
-            let accession = crate::py_compat::py_strip(&row.accession).to_string();
-            Filing {
-                archive_url: format!(
-                    "https://www.sec.gov/Archives/edgar/data/{cik}/{}/{document}",
-                    accession.replace('-', "")
-                ),
-                accession,
-                form: row.form.clone(),
-                filed_date: crate::time::date_label(row.filing_date),
-                accepted_at: isoformat_utc(accepted),
-            }
-        })
+    sec_documents::latest(rows, cik, &FORMS, cutoff_ns, FILING_LIMIT)
+        .into_iter()
+        .filter_map(filing_of)
         .collect()
+}
+
+/// The [`Filing`] of a listed row (`parse_sec_filings`' fields); `None` without an acceptance or
+/// a primary document (never selected).
+fn filing_of(row: &FilingRow) -> Option<Filing> {
+    let accepted = row.accepted_at_ns?;
+    let document = sec_documents::primary_name(row.primary_document.as_deref()?);
+    (!document.is_empty()).then(|| Filing {
+        accession: row.accession.clone(),
+        form: row.form.clone(),
+        filed_date: crate::time::date_label(row.filing_date),
+        accepted_at: isoformat_utc(accepted),
+        archive_url: sec_documents::archive_url(row.cik, &row.accession, document),
+    })
 }
 
 // ── Python helpers ──────────────────────────────────────────────────────────────────────────
@@ -793,28 +785,45 @@ fn dimension_list(pairs: &[(String, String)], name_of: impl Fn(&str) -> Option<S
 
 // ── the component ───────────────────────────────────────────────────────────────────────────
 
-/// The component of `cik` at `pit_cutoff` from its filings, each with its document when the
-/// reader holds it (`build_segment_component`, module doc). Documents are read one at a time.
+/// The component of `cik` at `pit_cutoff` from its filings, each with its document or why the
+/// reader does not hold it (`build_segment_component`, module doc). Documents are read one at a
+/// time.
+///
+/// The failure line names each failed document's cause — `원문 수집/해석 실패 1/4건
+/// (0000320193-25-000079 SEC_DOCUMENT_TOO_LARGE)`: the reader's cause, or
+/// [`CAUSE_EXTRACT_PREFIX`] + the Python exception class of a document the parser or a record
+/// constructor refused. The Python line stops at `건` (its fetch errors were swallowed) — the
+/// second intentional divergence (`gen_segment_facts.py` marks it `FAILURE_CAUSES`).
 pub fn component<I>(cik: i64, pit_cutoff: &str, read: I) -> Component
 where
-    I: IntoIterator<Item = (Filing, Option<Document>)>,
+    I: IntoIterator<Item = (Filing, std::result::Result<Document, String>)>,
 {
     let mut filings: Vec<Filing> = Vec::new();
     let mut hashes: Vec<String> = Vec::new();
     let mut rows: Vec<Row> = Vec::new();
+    let mut causes: Vec<String> = Vec::new();
     let mut fetched = 0_usize;
     let mut failures = 0_usize;
     for (filing, document) in read {
         match document {
-            None => failures += 1,
-            Some(document) => {
+            Err(cause) => {
+                failures += 1;
+                causes.push(format!("{} {cause}", filing.accession));
+            }
+            Ok(document) => {
                 hashes.push(document.sha256.clone());
                 match extract(&document, &filing) {
                     Ok(found) => {
                         rows.extend(found);
                         fetched += 1;
                     }
-                    Err(_) => failures += 1,
+                    Err(raised) => {
+                        failures += 1;
+                        causes.push(format!(
+                            "{} {CAUSE_EXTRACT_PREFIX}{}",
+                            filing.accession, raised.class
+                        ));
+                    }
                 }
             }
         }
@@ -834,8 +843,9 @@ where
     let mut issues: Vec<String> = Vec::new();
     if failures > 0 {
         issues.push(format!(
-            "원문 수집/해석 실패 {failures}/{}건",
-            filings.len()
+            "원문 수집/해석 실패 {failures}/{}건 ({})",
+            filings.len(),
+            causes.join(", ")
         ));
     }
     if unavailable > 0 {
@@ -865,13 +875,87 @@ where
     }
 }
 
-/// The component of `request` with `read_document` the primary-document reader: `(cik,
-/// filing)` → the document, `None` when it does not hold it (a failed fetch). The filer is the
-/// ticker's CIK (`statements::us::ciks`, as the business section reads it), its filings
-/// `sec_filings.v1` ([`select`]).
-pub fn load_with<F>(lakes: Lakes<'_>, request: &Request, mut read_document: F) -> Component
+/// The component of filer `cik` at `cutoff_ns` (`pit_cutoff` its text) from its bucket's
+/// `sec_filings.v1` and `sec_filers.v1` rows, `read_document` answering each selected filing
+/// (`Err` = its cause):
+///
+/// * the filer's list never read by the cutoff (`SEC_FILER_NOT_READ`) — what was filed is unknown,
+///   not "nothing": UNSUPPORTED with that cause, no document asked for;
+/// * a list read that does not reach back over the four filings' window or is older than eight
+///   days before the cutoff (`SEC_LIST_WINDOW_SHORT`, `SEC_FILER_READ_STALE` —
+///   [`sec_documents::list_read`]): a later periodic report may be missing, so a LIVE component is
+///   STALE with the cause first in its `blank_reason`;
+/// * otherwise [`component`] of [`select`].
+pub fn assemble<F>(
+    cik: i64,
+    cutoff_ns: i64,
+    pit_cutoff: &str,
+    rows: &[FilingRow],
+    filers: &[FilerRow],
+    mut read_document: F,
+) -> Component
 where
-    F: FnMut(i64, &Filing) -> Option<Document>,
+    F: FnMut(i64, &Filing) -> std::result::Result<Document, String>,
+{
+    let chosen = sec_documents::latest(rows, cik, &FORMS, cutoff_ns, FILING_LIMIT);
+    let list = sec_documents::list_read(filers, cik, &chosen, FILING_LIMIT, cutoff_ns);
+    if list == WindowRead::NotRead {
+        return Component::unavailable(
+            KEY,
+            &format!(
+                "SEC 공시 목록이 {pit_cutoff} 시점까지 수집되지 않음 ({} — stock-filings sec-filings)",
+                sec_filings::CAUSE_NOT_READ
+            ),
+            false,
+        );
+    }
+    let filings: Vec<Filing> = chosen.into_iter().filter_map(filing_of).collect();
+    let mut built = component(
+        cik,
+        pit_cutoff,
+        filings.into_iter().map(|filing| {
+            let document = read_document(cik, &filing);
+            (filing, document)
+        }),
+    );
+    if let Some(cause) = list.cause()
+        && built.health == "LIVE"
+    {
+        built.health = "STALE";
+        built.blank_reason = Some(format!(
+            "SEC 공시 목록 {cause} — 더 최근 정기보고서가 빠졌을 수 있음 · {}",
+            built.blank_reason.unwrap_or_default()
+        ));
+    }
+    built
+}
+
+/// `reader`'s answer for `filing` of `cik`: the primary document, or the cause the reader kept
+/// ([`PrimaryReader::missing`] — `SEC_DOCUMENT_TOO_LARGE`, `SEC_DOCUMENT_HTTP_<n>`,
+/// `SEC_DOCUMENT_NOT_FETCHED` …).
+pub fn read_primary(
+    reader: &mut PrimaryReader<'_>,
+    cik: i64,
+    filing: &Filing,
+) -> std::result::Result<Document, String> {
+    reader.segment_document(cik, filing).ok_or_else(|| {
+        reader
+            .missing
+            .last()
+            .filter(|missed| missed.accession == filing.accession)
+            .map_or_else(
+                || sec_documents::CAUSE_NOT_FETCHED.to_string(),
+                |missed| missed.cause.clone(),
+            )
+    })
+}
+
+/// The component of `request` with `read_document` the primary-document reader (module doc,
+/// [`assemble`]). The filer is the ticker's CIK (`statements::us::ciks`, as the business section
+/// reads it).
+pub fn load_with<F>(lakes: Lakes<'_>, request: &Request, read_document: F) -> Component
+where
+    F: FnMut(i64, &Filing) -> std::result::Result<Document, String>,
 {
     let failed =
         || Component::unavailable(KEY, "segment_facts provider failed (LakeReadError)", true);
@@ -885,26 +969,30 @@ where
             false,
         );
     };
-    let bucket = crate::sec_filings::bucket_of(cik);
-    let Ok(rows) = crate::sec_filings::read_filings(lakes.analysis, bucket) else {
+    let bucket = sec_filings::bucket_of(cik);
+    let (Ok(rows), Ok(filers)) = (
+        sec_filings::read_filings(lakes.analysis, bucket),
+        sec_filings::read_filers(lakes.analysis, bucket),
+    ) else {
         return failed();
     };
-    let filings = select(&rows, cik, request.cutoff_ns);
-    component(
+    assemble(
         cik,
+        request.cutoff_ns,
         &request.pit_cutoff,
-        filings.into_iter().map(|filing| {
-            let document = read_document(cik, &filing);
-            (filing, document)
-        }),
+        &rows,
+        &filers,
+        read_document,
     )
 }
 
-/// The component the analysis assembles. The primary-document stage (`sec_filings` documents,
-/// T4.1-A) is not in the lake yet: [`NOT_ASSEMBLED`] until its reader is passed to
-/// [`load_with`] here — the one edit that turns the component on.
-pub fn load(_lakes: Lakes<'_>, _request: &Request) -> Component {
-    Component::unavailable(KEY, NOT_ASSEMBLED, false)
+/// The component the analysis assembles: [`load_with`] the `sec_documents.v1` primaries of the
+/// analysis lake ([`PrimaryReader`], each filer's year partitions and fetcher record read once).
+pub fn load(lakes: Lakes<'_>, request: &Request) -> Component {
+    let mut reader = PrimaryReader::new(lakes.analysis);
+    load_with(lakes, request, |cik, filing| {
+        read_primary(&mut reader, cik, filing)
+    })
 }
 
 #[cfg(test)]

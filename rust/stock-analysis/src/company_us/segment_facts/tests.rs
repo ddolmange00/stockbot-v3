@@ -281,13 +281,258 @@ fn empty_and_failed_components() {
     assert_eq!(none.health, "LIVE");
     assert_eq!(none.coverage, Some(0.0));
     assert!(none.records.is_empty() && none.revision.is_some());
-    let failed = component(7, "2026-05-02T00:00:00+00:00", vec![(filing(), None)]);
+    let failed = component(
+        7,
+        "2026-05-02T00:00:00+00:00",
+        vec![(filing(), Err("SEC_DOCUMENT_TOO_LARGE".to_string()))],
+    );
     assert_eq!(failed.health, "BROKEN");
     assert_eq!(failed.as_of, None);
     assert!(
         failed
             .blank_reason
             .as_deref()
-            .is_some_and(|r| r.starts_with("원문 수집/해석 실패 1/1건"))
+            .is_some_and(|r| r
+                .starts_with("원문 수집/해석 실패 1/1건 (0001-26-000001 SEC_DOCUMENT_TOO_LARGE)")),
+        "{:?}",
+        failed.blank_reason
+    );
+}
+
+struct TempLake(std::path::PathBuf);
+
+impl Drop for TempLake {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn temp_lake() -> TempLake {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("sa-segment-facts-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    TempLake(dir)
+}
+
+const NUMBERS: &[u8] =
+    include_bytes!("../../../tests/fixtures/segment_facts/documents/numbers.htm");
+const UNITS: &[u8] = include_bytes!("../../../tests/fixtures/segment_facts/documents/units.htm");
+
+/// Through the document stage (`sec_documents.v1` rows of two committed fixture documents and the
+/// fetcher's record) and its [`PrimaryReader`]: the held primaries give the component the same
+/// records as their bytes do; the 10-K the fetcher refused (too large) and the 10-Q never fetched
+/// are failures named with their causes; a stale list read makes it STALE; no list read at all is
+/// UNSUPPORTED without asking for a document.
+#[test]
+fn the_document_stage_feeds_the_component_and_names_what_it_lacks() {
+    use crate::sec_documents::{
+        CAUSE_NOT_FETCHED, CAUSE_TOO_LARGE, FilerRecord, FilingRecord, RECORD_SOURCE, RULE_VERSION,
+        Role, document_row, put, record_key,
+    };
+    let lake = temp_lake();
+    let cik = 1_234_567;
+    let at = |t: &str| {
+        chrono::DateTime::parse_from_rfc3339(t)
+            .expect("an instant")
+            .timestamp_nanos_opt()
+            .expect("in range")
+    };
+    let listed =
+        |accession: &str, form: &str, filed: &str, accepted: &str, document: &str| FilingRow {
+            cik,
+            accession: accession.to_string(),
+            form: form.to_string(),
+            filing_date: crate::time::parse_date(filed).expect("a day"),
+            report_date: None,
+            accepted_at_ns: Some(at(accepted)),
+            primary_document: Some(document.to_string()),
+            primary_doc_description: None,
+            items: None,
+            size: None,
+            is_xbrl: None,
+            is_inline_xbrl: None,
+            first_seen_ns: 1,
+            last_seen_ns: 1,
+            collected_at_ns: 1,
+        };
+    let numbers = listed(
+        "0001234567-26-000005",
+        "10-Q",
+        "2026-05-01",
+        "2026-05-01T12:00:00Z",
+        "acme-numbers.htm",
+    );
+    let units = listed(
+        "0001234567-26-000004",
+        "10-Q",
+        "2026-04-01",
+        "2026-04-01T12:00:00Z",
+        "acme-units.htm",
+    );
+    let large = listed(
+        "0001234567-26-000003",
+        "10-K",
+        "2026-02-20",
+        "2026-02-20T21:30:00Z",
+        "acme-20251231.htm",
+    );
+    let unfetched = listed(
+        "0001234567-25-000040",
+        "10-Q",
+        "2025-11-05",
+        "2025-11-05T21:00:00Z",
+        "acme-20250930.htm",
+    );
+    let fifth = listed(
+        "0001234567-25-000030",
+        "10-Q",
+        "2025-08-06",
+        "2025-08-06T21:00:00Z",
+        "acme-20250630.htm",
+    );
+    let held = vec![
+        document_row(
+            &numbers,
+            Role::Primary,
+            "acme-numbers.htm",
+            Some("10-Q"),
+            NUMBERS,
+            5,
+        )
+        .expect("a row"),
+        document_row(
+            &units,
+            Role::Primary,
+            "acme-units.htm",
+            Some("10-Q"),
+            UNITS,
+            5,
+        )
+        .expect("a row"),
+    ];
+    put(&lake.0, held, 10).expect("put");
+    let mut record = FilerRecord {
+        cik,
+        read_at_ns: 10,
+        rule_version: RULE_VERSION.to_owned(),
+        outcome: "PARTIAL".to_owned(),
+        filings: BTreeMap::new(),
+    };
+    record.filings.insert(
+        large.accession.clone(),
+        FilingRecord {
+            form: "10-K".to_owned(),
+            missing: BTreeMap::from([("acme-20251231.htm".to_owned(), CAUSE_TOO_LARGE.to_owned())]),
+            ..FilingRecord::default()
+        },
+    );
+    crate::provider_cache::put(
+        &lake.0,
+        vec![
+            crate::provider_cache::entry(
+                RECORD_SOURCE,
+                &record_key(cik),
+                serde_json::to_string(&record).expect("json"),
+                "test",
+                10,
+            )
+            .expect("an entry"),
+        ],
+        10,
+    )
+    .expect("the record");
+    let rows = vec![numbers, units, large, unfetched, fifth];
+    let cutoff = at("2026-05-02T00:00:00Z");
+    let pit = "2026-05-02T00:00:00+00:00";
+    let filer = FilerRow {
+        cik,
+        read_at_ns: at("2026-05-01T23:00:00Z"),
+        name: None,
+        sic: None,
+        sic_description: None,
+        entity_type: None,
+        category: None,
+        fiscal_year_end: None,
+        state_of_incorporation: None,
+        tickers: Vec::new(),
+        exchanges: Vec::new(),
+        recent_count: 5,
+        pages: 0,
+        pages_read: 0,
+        covered_from: Some(crate::time::parse_date("2025-01-01").expect("a day")),
+        history_complete: true,
+        collected_at_ns: 1,
+    };
+    let mut reader = PrimaryReader::new(&lake.0);
+    let built = assemble(
+        cik,
+        cutoff,
+        pit,
+        &rows,
+        std::slice::from_ref(&filer),
+        |cik, f| read_primary(&mut reader, cik, f),
+    );
+    let direct: Vec<(Filing, std::result::Result<Document, String>)> = select(&rows, cik, cutoff)
+        .into_iter()
+        .map(|f| {
+            let document = match f.accession.as_str() {
+                "0001234567-26-000005" => Ok(Document::from_bytes(NUMBERS)),
+                "0001234567-26-000004" => Ok(Document::from_bytes(UNITS)),
+                "0001234567-26-000003" => Err(CAUSE_TOO_LARGE.to_string()),
+                _ => Err(CAUSE_NOT_FETCHED.to_string()),
+            };
+            (f, document)
+        })
+        .collect();
+    assert_eq!(built, component(cik, pit, direct));
+    assert_eq!(
+        (built.health, built.coverage, built.records.len()),
+        ("LIVE", Some(0.5), 40)
+    );
+    assert!(
+        built.blank_reason.as_deref().is_some_and(|r| r.starts_with(
+            "원문 수집/해석 실패 2/4건 (0001234567-26-000003 SEC_DOCUMENT_TOO_LARGE, \
+             0001234567-25-000040 SEC_DOCUMENT_NOT_FETCHED)"
+        )),
+        "{:?}",
+        built.blank_reason
+    );
+    // A list read a month before the cutoff: a later report may be missing.
+    let stale = FilerRow {
+        read_at_ns: at("2026-04-01T00:00:00Z"),
+        ..filer.clone()
+    };
+    let mut reader = PrimaryReader::new(&lake.0);
+    let built = assemble(
+        cik,
+        cutoff,
+        pit,
+        &rows,
+        std::slice::from_ref(&stale),
+        |cik, f| read_primary(&mut reader, cik, f),
+    );
+    assert_eq!(built.health, "STALE");
+    assert!(
+        built
+            .blank_reason
+            .as_deref()
+            .is_some_and(|r| r.starts_with("SEC 공시 목록 SEC_FILER_READ_STALE")),
+        "{:?}",
+        built.blank_reason
+    );
+    // No list read by the cutoff: unknown, not empty — nothing is asked for.
+    let mut asked = 0;
+    let unknown = assemble(cik, cutoff, pit, &rows, &[], |_, _| {
+        asked += 1;
+        Err(String::new())
+    });
+    assert_eq!((unknown.health, asked), ("UNSUPPORTED", 0));
+    assert!(
+        unknown
+            .blank_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("SEC_FILER_NOT_READ"))
     );
 }

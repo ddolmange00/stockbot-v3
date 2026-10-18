@@ -27,8 +27,13 @@ One rule is run as the Rust producer has it, not as the Python wrote it (lead de
 currency unit is a measure in ``{http://www.xbrl.org/2003/iso4217}`` exactly — the Python
 ``re.fullmatch(r"\\{http://www.xbrl.org/2003/iso4217\\}[A-Z]{3}", …)`` leaves its dots unescaped. The
 extractor runs with that pattern escaped (``exact_iso4217``); a document or component whose output the
-original pattern changes carries ``divergence`` = ``ISO4217_EXACT_NAMESPACE`` with the Python's own
-output beside it.
+original pattern changes carries ``divergence`` (a component: ``divergences``) =
+``ISO4217_EXACT_NAMESPACE`` with the Python's own output beside it. A second one is applied to the
+component: its failure line names each failed document's cause (``원문 수집/해석 실패 1/4건
+(<accession> <cause>)`` — the Rust reader's cause, here ``SEC_DOCUMENT_NOT_FETCHED`` for a document
+the case does not hold, or ``XBRL_EXTRACT_<class>``); the Python swallowed its fetch errors and stops
+at ``건``. Such a component's ``divergences`` hold ``FAILURE_CAUSES`` with the Python's own
+``blank_reason``.
 
 Writes ``expected.json`` next to this file.
 """
@@ -64,6 +69,9 @@ DOCS = "rust/stock-analysis/tests/fixtures/segment_facts/documents"
 PY_ISO4217 = r"\{http://www.xbrl.org/2003/iso4217\}[A-Z]{3}"
 EXACT_ISO4217 = re.escape("{http://www.xbrl.org/2003/iso4217}") + "[A-Z]{3}"
 DIVERGENCE = "ISO4217_EXACT_NAMESPACE"
+FAILURE_CAUSES = "FAILURE_CAUSES"
+NOT_HELD = "SEC_DOCUMENT_NOT_FETCHED"  # the reader's cause of a document it does not hold
+EXTRACT_PREFIX = "XBRL_EXTRACT_"
 # The patch must find the pattern it replaces, or it would silently change nothing.
 assert PY_ISO4217 in inspect.getsource(sec_research.extract_segment_records)
 
@@ -233,15 +241,34 @@ def component_case(name: str, cik: int, cutoff: str, items: list[tuple[str | Non
     assert UsResearchComponent.from_dict(built.to_dict()) == built
     whole = built.to_dict()
     python = build(False).to_dict()
+    divergences = []
+    if python != whole:
+        divergences.append({"rule": DIVERGENCE,
+                            "python_component_sha256": hashlib.sha256(dumps(python).encode()).hexdigest()})
+    # The second intentional divergence: the failure line names each failed document's cause (the
+    # reader's — here NOT_HELD — or the extractor's exception class); the Python's stops at `건`.
+    causes = []
+    for document, meta in items:
+        if document is None:
+            causes.append(f"{meta['accession_number']} {NOT_HELD}")
+            continue
+        raised = extracted((ROOT / DOCS / document).read_bytes(), meta, exact=True)["raised"]
+        if raised is not None:
+            causes.append(f"{meta['accession_number']} {EXTRACT_PREFIX}{raised}")
+    if causes:
+        line = f"원문 수집/해석 실패 {len(causes)}/{len(items)}건"
+        assert whole["blank_reason"].count(line) == 1, whole["blank_reason"]
+        divergences.append({"rule": FAILURE_CAUSES, "python_blank_reason": whole["blank_reason"]})
+        whole["blank_reason"] = whole["blank_reason"].replace(line, f"{line} ({', '.join(causes)})")
     # The records are the documents' (pinned above); the head keeps the rest readable.
     head = {**whole, "records": [row["record_id"] for row in whole["records"]]}
     return {"name": name, "cik": cik, "pit_cutoff": cutoff,
-            "filings": [{"document": None if document is None else f"{DOCS}/{document}", "filing": meta}
+            "filings": [{"document": None if document is None else f"{DOCS}/{document}", "filing": meta,
+                         **({"cause": NOT_HELD} if document is None else {})}
                         for document, meta in items],
             "component_sha256": hashlib.sha256(dumps(whole).encode()).hexdigest(),
             "component_head": dumps(head),
-            **({"divergence": {"rule": DIVERGENCE, "python_component_sha256":
-                               hashlib.sha256(dumps(python).encode()).hexdigest()}} if python != whole else {})}
+            **({"divergences": divergences} if divergences else {})}
 
 
 def components() -> list[dict]:

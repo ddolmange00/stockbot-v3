@@ -217,14 +217,18 @@ fn real_sec_documents_give_the_python_events_and_records() {
 fn components_are_the_python_components() {
     for case in expected()["components"].as_array().expect("components") {
         let name = text(case, "name");
-        let read: Vec<(Filing, Option<Document>)> = case["filings"]
+        // A document the case does not hold carries the cause a reader would give.
+        let read: Vec<(Filing, Result<Document, String>)> = case["filings"]
             .as_array()
             .expect("filings")
             .iter()
             .map(|item| {
-                let document = item["document"].as_str().map(|path| {
-                    Document::from_bytes(&std::fs::read(root().join(path)).expect("document"))
-                });
+                let document = match item["document"].as_str() {
+                    Some(path) => Ok(Document::from_bytes(
+                        &std::fs::read(root().join(path)).expect("document"),
+                    )),
+                    None => Err(text(item, "cause").to_string()),
+                };
                 (filing_of(&item["filing"]), document)
             })
             .collect();
