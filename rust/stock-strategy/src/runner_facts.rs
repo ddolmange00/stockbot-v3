@@ -904,9 +904,11 @@ pub struct RunnerCandidateListDoc {
     /// Its entry machine's state: `WATCH` · `ARMED` (a watch row's only from an earlier session) ·
     /// `TRIGGERED` · `ORDER_PENDING`.
     pub entry_state: String,
-    /// `PREVIEW` (scored on what is known without a trigger) or `TRIGGER` (its trigger's card).
+    /// `PREVIEW` (scored on what is known without a trigger) or `TRIGGER` (its trigger's card) —
+    /// the runner writes `PREVIEW` only: no trigger card is kept for a row to state.
     pub score_basis: String,
-    /// The §1-1 screen: `PASS` or `UNJUDGED` (a FAIL never lists).
+    /// The §1-1 screen: `PASS` or `UNJUDGED` (a FAIL never lists) — `UNJUDGED` until the screen's
+    /// verdict is produced (T1.1).
     pub first_filter: String,
     /// Why the screen is unjudged; `None` on `PASS`.
     pub first_filter_reason: Option<String>,
