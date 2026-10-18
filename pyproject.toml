@@ -26,7 +26,6 @@ dependencies = [
     # Data
     "pandas>=2.0",
     "numpy>=1.26",
-    "yfinance>=0.2",
     # DAT-24c: Hoberg-Phillips VTNIC 릴리스 zip 의 Deflate64(압축 방식 9) 항목 — 표준 zipfile·Windows tar.exe 미지원.
     # cp312 win_amd64·macOS·manylinux 휠, LGPL-2.1+. 설치 = 리드(.venv · C:\stock\venv-desk).
     "inflate64>=1.0.4,<2",
@@ -140,7 +139,6 @@ module = [
     "finnhub.*",
     "mplfinance.*",
     "feedparser.*",
-    "yfinance.*",
     "ollama.*",
 ]
 ignore_missing_imports = true
