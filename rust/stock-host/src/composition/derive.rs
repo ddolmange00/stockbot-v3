@@ -981,6 +981,9 @@ pub struct Derivation {
     /// Per instrument, F4's adverse filings ([`Derivation::set_adverse_days`], FLOW-1018 §1-5);
     /// absent = none stated (F4 `EVENTS_UNSTATED`).
     adverse: BTreeMap<String, AdverseDays>,
+    /// Per instrument, F4's quality gate ([`Derivation::set_f4_quality`], FLOW-1018 §1-5 ②);
+    /// absent = not stated (F4 `QUALITY_UNSTATED`).
+    f4_quality: BTreeMap<String, bool>,
     /// Per instrument and session, its newest 20 known past sessions' cumulative regular
     /// profiles, or why none (`<code>:<why>`) ([`Derivation::set_tod_profiles`]).
     tod_profiles:
@@ -1496,6 +1499,7 @@ impl Derivation {
             event_anchors: BTreeMap::new(),
             event_unfed: BTreeMap::new(),
             adverse: BTreeMap::new(),
+            f4_quality: BTreeMap::new(),
             tod_profiles: BTreeMap::new(),
         })
     }
@@ -1568,6 +1572,21 @@ impl Derivation {
             self.adverse.remove(instrument);
         } else {
             self.adverse.insert(instrument.to_owned(), days);
+        }
+    }
+
+    /// FLOW-1018 §1-5 ② (T1.1): `instrument`'s F4 quality gate the setups judge reads
+    /// (`stock_analysis::scan_setups::f4_quality` — the junk filter passed and the cash quality,
+    /// the runner's reading of the instrument's `scrin_junk` and `scrin_story` runs); `None` = not
+    /// stated. The same again is nothing; another re-derives the instrument's day.
+    pub fn set_f4_quality(&mut self, instrument: &str, quality: Option<bool>) {
+        match quality {
+            Some(quality) => {
+                self.f4_quality.insert(instrument.to_owned(), quality);
+            }
+            None => {
+                self.f4_quality.remove(instrument);
+            }
         }
     }
 
@@ -2297,7 +2316,10 @@ impl Derivation {
                 0
             },
             if self.route(market, SETUPS).is_some() {
-                adverse_stamp(self.adverse.get(instrument))
+                f4_stamp(
+                    self.adverse.get(instrument),
+                    self.f4_quality.get(instrument).copied(),
+                )
             } else {
                 0
             },
@@ -2525,7 +2547,12 @@ impl Derivation {
             };
             let datum = match &unjudged {
                 Some(why) => setups_unjudged(window, market, why)?,
-                None => setups_datum(window, calendar, self.adverse.get(instrument))?,
+                None => setups_datum(
+                    window,
+                    calendar,
+                    self.adverse.get(instrument),
+                    self.f4_quality.get(instrument).copied(),
+                )?,
             };
             let available = read.available(read_stored, from, inputs.available_at_ns);
             let available = kernel
@@ -3972,17 +3999,21 @@ fn anchored_vwap_evidence(
 
 /// What a disclosure list says at `now_ns` for the daily key: the count
 /// knowable then, mixed with the latest knowable instant.
-/// The daily key's part of F4's adverse filings ([`Derivation::set_adverse_days`]): another list
-/// or coverage re-derives the day.
-fn adverse_stamp(adverse: Option<&AdverseDays>) -> u64 {
+/// The daily key's part of F4's context: its adverse filings ([`Derivation::set_adverse_days`])
+/// and its quality gate ([`Derivation::set_f4_quality`]) — another list, coverage or gate
+/// re-derives the day.
+fn f4_stamp(adverse: Option<&AdverseDays>, quality: Option<bool>) -> u64 {
     use std::hash::{Hash, Hasher};
-    let Some(adverse) = adverse else {
+    if adverse.is_none() && quality.is_none() {
         return 0;
-    };
+    }
     // The std hasher's keys are fixed: one list, one stamp, in every run.
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    adverse.days.hash(&mut hasher);
-    adverse.since.hash(&mut hasher);
+    if let Some(adverse) = adverse {
+        adverse.days.hash(&mut hasher);
+        adverse.since.hash(&mut hasher);
+    }
+    quality.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -4885,11 +4916,13 @@ fn setups_money_floor(market: MarketId) -> Option<f64> {
 /// setup facts, `SetupFired::candidate_shaped` (`READY`, within the timing's
 /// reach, not observe-only) — its lines, its detection instant and its flags. F4 reads the
 /// instrument's `adverse` filings (FLOW-1018 §1-5, `stock_analysis::scan_setups::f4_context` —
-/// the lake's one reading); its quality gate is not stated yet (the first filter's, T1.1).
+/// the lake's one reading) and its `quality` gate (§1-5 ②, the runner's
+/// `stock_analysis::scan_setups::f4_quality`; `None` = not stated).
 fn setups_datum(
     window: &[Bar],
     calendar: &dyn MarketCalendar,
     adverse: Option<&AdverseDays>,
+    quality: Option<bool>,
 ) -> Result<Datum> {
     let market = calendar.market();
     let judged = setups_day(window, market)?;
@@ -4906,7 +4939,7 @@ fn setups_datum(
     let context = stock_analysis::scan_setups::f4_context(
         adverse.map(|adverse| adverse.days.as_slice()),
         adverse.and_then(|adverse| adverse.since),
-        None,
+        quality,
         &days,
     );
     for hit in setups::scan_in(window, &days, setups_money_floor(market), &context) {

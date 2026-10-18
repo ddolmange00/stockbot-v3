@@ -2201,3 +2201,114 @@ fn story_inputs_are_pit() {
     let unknown = inputs.story_run(MarketId::Kr, "999999", at);
     assert_eq!(unknown.map_err(|(code, _)| code), Err("SYMBOL_UNRESOLVED"));
 }
+
+// ── the junk filter's verdicts (`plan/impl/FLOW-1018.md` §1-1, `scrin_junk`) ─────────────
+
+/// FLOW-1018 §1-1 (`junk_inputs_are_pit_by_available_date` on the runner's side): a `scrin_junk`
+/// run is read whole from its admission — its session, its rule version, each rule's verdict,
+/// cause by name (`stock_analysis::junk::JUNK_CAUSES`) and as-of; a `MISSING` verdict is not
+/// judged with its cause, a rule the run has no row of `ROW_ABSENT`, a cause row absent
+/// `CAUSE_NOT_IN_RUN`, a verdict not 1/0 `VALUE_NOT_A_FLAG` — nothing before the admission is
+/// knowable; and the filter leaves the instrument out on the rule that holds.
+#[test]
+fn junk_runs_are_read_whole_and_pit() {
+    use stock_analysis::junk::JUNK_RULE_CODE;
+    use stock_host::composition::junk_filter::{self, JunkVerdict};
+
+    let lake = Lake::new();
+    kr_status::list_tickers(&lake.canonical, &["005930"], kst("2025-01-02", 9, 0));
+    let cutoff = kst("2026-10-07", 6, 0);
+    let run = kst("2026-10-07", 6, 40);
+    let id = stock_analysis::adjust_check::master_lookup(&lake.canonical, MarketId::Kr, "kis")
+        .expect("the master")("005930", cutoff)
+    .expect("listed");
+    let fid = |name: &str| format!("scrin_junk__{name}");
+    let rows = vec![
+        OwnedFeature::qty(&id, cutoff, fid("session"), 20_261_006, run, "HEALTHY"),
+        OwnedFeature::qty(&id, cutoff, fid("rule"), JUNK_RULE_CODE, run, "HEALTHY"),
+        // J1 passes: a profitable year (20), read on the 08-14 statement.
+        OwnedFeature::qty(&id, cutoff, fid("j1"), 0, run, "HEALTHY"),
+        OwnedFeature::qty(&id, cutoff, fid("j1_cause"), 20, run, "HEALTHY"),
+        OwnedFeature::qty(&id, cutoff, fid("j1_as_of"), 20_260_814, run, "HEALTHY"),
+        // J2 states 2: no verdict.
+        OwnedFeature::qty(&id, cutoff, fid("j2"), 2, run, "HEALTHY"),
+        // J3 not judged: the filing feed starts inside the window (44).
+        OwnedFeature::missing(&id, cutoff, fid("j3"), "QTY", run),
+        OwnedFeature::qty(&id, cutoff, fid("j3_cause"), 44, run, "HEALTHY"),
+        // J4 passes without its cause row.
+        OwnedFeature::qty(&id, cutoff, fid("j4"), 0, run, "HEALTHY"),
+        // J8 holds: a penny (11).
+        OwnedFeature::qty(&id, cutoff, fid("j8"), 1, run, "HEALTHY"),
+        OwnedFeature::qty(&id, cutoff, fid("j8_cause"), 11, run, "HEALTHY"),
+        OwnedFeature::qty(&id, cutoff, fid("j8_as_of"), 20_261_006, run, "HEALTHY"),
+    ];
+    commit_features(
+        &lake.features,
+        rows,
+        |row| {
+            Ok(instrument_features_segment(
+                MarketId::Kr,
+                "scrin_junk",
+                &month_of(row.ts_ns)?,
+            ))
+        },
+        "fixture",
+        &["fixture".to_string()],
+        false,
+    )
+    .expect("junk rows");
+    let inputs = lake.inputs(kst("2026-10-07", 8, 0));
+    let at = run + FEATURE_ADMISSION_DELAY_NS;
+
+    let read = inputs.junk_run(MarketId::Kr, "005930", at).expect("a run");
+    assert_eq!(read.session, date("2026-10-06"));
+    assert_eq!(read.rule, Some(JUNK_RULE_CODE));
+    let rule = |n: usize| {
+        let rule = &read.rules[n - 1];
+        (rule.hit, rule.cause.as_str(), rule.as_of)
+    };
+    assert_eq!(
+        rule(1),
+        (Some(false), "PROFITABLE_YEAR", Some(date("2026-08-14")))
+    );
+    assert_eq!(rule(2), (None, "VALUE_NOT_A_FLAG", None));
+    assert_eq!(rule(3), (None, "WINDOW_SHORT", None));
+    assert_eq!(rule(4), (Some(false), "CAUSE_NOT_IN_RUN", None));
+    assert_eq!(rule(5), (None, "ROW_ABSENT", None));
+    assert_eq!(rule(8), (Some(true), "PENNY", Some(date("2026-10-06"))));
+
+    // The detection on 10-07's close reads the run of the session before.
+    let calendar = calendar();
+    let verdict = junk_filter::judge_at(
+        &inputs,
+        MarketId::Kr,
+        "005930",
+        (date("2026-10-07"), calendar.as_ref()),
+        at,
+    );
+    let JunkVerdict::Junk { code, detail } = &verdict else {
+        panic!("a penny is junk: {verdict:?}");
+    };
+    assert_eq!(*code, "JUNK_PENNY_OR_SPAC");
+    assert!(
+        detail.contains("J8 JUNK_PENNY_OR_SPAC (PENNY, as of 2026-10-06)"),
+        "{detail}"
+    );
+
+    let early = inputs.junk_run(MarketId::Kr, "005930", at - 1);
+    assert_eq!(early.map_err(|(code, _)| code), Err("JUNK_NOT_KNOWABLE"));
+    assert_eq!(
+        junk_filter::judge_at(
+            &inputs,
+            MarketId::Kr,
+            "005930",
+            (date("2026-10-07"), calendar.as_ref()),
+            at - 1,
+        )
+        .notes(),
+        ["JUNK_RUN_NOT_READ{why=JUNK_NOT_KNOWABLE}"],
+        "not knowable yet: admitted, the filter not judged"
+    );
+    let unknown = inputs.junk_run(MarketId::Kr, "999999", at);
+    assert_eq!(unknown.map_err(|(code, _)| code), Err("SYMBOL_UNRESOLVED"));
+}

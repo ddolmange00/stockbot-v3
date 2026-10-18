@@ -423,6 +423,20 @@ impl ScanFeeds {
     }
 }
 
+/// F4's quality gate (FLOW-1018 §1-5 ②, the one definition every producer states it by): the
+/// first filter passed — the junk filter's run read and no rule of it holds (rules not judged do
+/// not fail it: that is the first filter passed, `stock-host` `junk_filter::JunkVerdict::passed`)
+/// — and the cash quality (STRATEGY §3-2a: operating cash flow and operating profit over zero on
+/// the newest annual statement, the story run's `q_cash_quality`). A known failure of either
+/// decides it; otherwise a side not stated leaves it not stated (F4 `QUALITY_UNSTATED`).
+pub const fn f4_quality(junk_passed: Option<bool>, cash_quality: Option<bool>) -> Option<bool> {
+    match (junk_passed, cash_quality) {
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        (Some(true), Some(true)) => Some(true),
+        _ => None,
+    }
+}
+
 /// F4's context at the last session of `days` (`setups::ScanContext`, the lake's and the
 /// runner's one reading): the instrument's adverse days (`adverse`, receipt days `Date32`) when
 /// its feed is complete (`since`) over the F4 window — the [`setups::F4_EVENT_SESSIONS`]
@@ -1752,5 +1766,26 @@ mod tests {
         assert_eq!(feeds.context("B", &days).adverse_days, None);
         assert_eq!(feeds.context("C", &days).adverse_days, None);
         assert_eq!(feeds.context("C", &days).quality_ok, None);
+    }
+
+    /// FLOW-1018 §1-5 ②: F4's quality is the first filter passed and the cash quality — a known failure of either decides it, a side
+    /// not stated otherwise leaves it not stated.
+    #[test]
+    fn f4_quality_is_the_first_filter_and_the_cash_quality() {
+        assert_eq!(f4_quality(Some(true), Some(true)), Some(true));
+        assert_eq!(f4_quality(Some(false), None), Some(false), "junk decides");
+        assert_eq!(
+            f4_quality(None, Some(false)),
+            Some(false),
+            "no cash quality decides"
+        );
+        assert_eq!(f4_quality(Some(true), Some(false)), Some(false));
+        assert_eq!(f4_quality(Some(true), None), None);
+        assert_eq!(
+            f4_quality(None, Some(true)),
+            None,
+            "no junk run: not stated"
+        );
+        assert_eq!(f4_quality(None, None), None);
     }
 }

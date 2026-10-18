@@ -1,0 +1,161 @@
+# 잡주 하드 거르개(1차 필터 — plan/impl/FLOW-1018.md §1-1 T1.1, stock-analysis junk.rs 가 판정 · stock-host composition/junk_filter.rs 가 읽음).
+# 규칙 하나 = 독립 탈락 사유 하나(진입 조건 AND 사슬이 아님). 판정 불가 규칙은 통과로도 탈락으로도 세지 않는다 — 원인만 남는다.
+# 탈락은 새 발견과 관찰 요청만 막는다: 이미 보유한 lot 은 이 거르개로 청산하지 않는다(청산은 손절 · 무효화 · 악재 규칙).
+[owner]
+id = "junk"
+ko = "잡주 거르개"
+
+# ── 탈락(규칙 하나가 성립) ──
+
+[[reason]]
+code = "JUNK_LOSS_NO_GROWTH"
+ko = "잡주 거르개 — 최근 두 회계연도 연속 적자(영업이익 또는 영업현금흐름)이고 매출 성장이 20 % 미만"
+detail = "소형 성장주(매출이 20 % 넘게 느는 회사)는 적자여도 통과한다"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+
+[[reason]]
+code = "JUNK_CAPITAL_IMPAIRED"
+ko = "잡주 거르개 — 자본잠식(국장: 자본총계가 자본금 아래, 미장: 자본이 0 이하이면서 영업손실)"
+detail = "미장에서 자사주 매입으로 자본이 음수인 흑자 대형주는 통과한다"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+
+[[reason]]
+code = "JUNK_DILUTION_REPEAT"
+ko = "잡주 거르개 — 희석 반복(24개월 안 유상증자 · 전환사채 · 신주인수권부사채 · 교환사채 결정 3건 이상, 또는 주식 수 급증)"
+detail = "미장은 주식 수 1년 20 % 이상 증가, 또는 지분 공모 서식 3건 이상이면서 24개월 주식 수 10 % 이상 증가"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+
+[[reason]]
+code = "JUNK_DESIGNATION_HISTORY"
+ko = "잡주 거르개 — 12개월 안 관리 · 투자위험 · 투자경고 · 불성실공시법인 지정(미장: 상장 기준 미달 통지)"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+
+[[reason]]
+code = "JUNK_AUDIT"
+ko = "잡주 거르개 — 24개월 안 감사의견 한정 · 부적정 · 의견거절(미장: 이전 재무제표를 믿을 수 없다는 공시)"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+
+[[reason]]
+code = "JUNK_CONTROL_CHANGE"
+ko = "잡주 거르개 — 24개월 안 최대주주 변경 2회 이상(미장: 지배권 변경 공시)"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+
+[[reason]]
+code = "JUNK_LONG_DECAY"
+ko = "잡주 거르개 — 3년(756세션) 고점에서 54.3 % 넘게 빠졌고 영업이익이 전년보다 나아지지 않음"
+detail = "영업이익이 개선되는 회복주는 낙폭이 깊어도 통과한다"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+
+[[reason]]
+code = "JUNK_PENNY_OR_SPAC"
+ko = "잡주 거르개 — 동전주(국장 1,000원 · 미장 1달러 미만) 또는 기업인수목적회사(스팩)"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+
+# ── 판정 불가(통과로도 탈락으로도 세지 않음 — 원인 인자 cause = 생산기의 원인 이름) ──
+
+[[reason]]
+code = "JUNK_J1_UNJUDGED"
+ko = "적자 비성장 규칙을 판정하지 못함 — 원인 인자 참조(재무제표 없음 · 직전 연도 없음 · 값 빠짐 등)"
+kind = "unjudged"
+severity = "notice"
+measure = ["data_health"]
+args = { cause = "text" }
+
+[[reason]]
+code = "JUNK_J2_UNJUDGED"
+ko = "자본잠식 규칙을 판정하지 못함 — 원인 인자 참조"
+kind = "unjudged"
+severity = "notice"
+measure = ["data_health"]
+args = { cause = "text" }
+
+[[reason]]
+code = "JUNK_J3_UNJUDGED"
+ko = "희석 반복 규칙을 판정하지 못함 — 원인 인자 참조(공시 목록이 24개월을 덮지 못함 · 주식 수 이력 짧음 등)"
+kind = "unjudged"
+severity = "notice"
+measure = ["data_health"]
+args = { cause = "text" }
+
+[[reason]]
+code = "JUNK_J4_UNJUDGED"
+ko = "지정 이력 규칙을 판정하지 못함 — 원인 인자 참조(지정 이력 · 공시 목록 수집 전 등)"
+kind = "unjudged"
+severity = "notice"
+measure = ["data_health"]
+args = { cause = "text" }
+
+[[reason]]
+code = "JUNK_J5_UNJUDGED"
+ko = "감사 이상 규칙을 판정하지 못함 — 원인 인자 참조"
+kind = "unjudged"
+severity = "notice"
+measure = ["data_health"]
+args = { cause = "text" }
+
+[[reason]]
+code = "JUNK_J6_UNJUDGED"
+ko = "지배권 변경 규칙을 판정하지 못함 — 원인 인자 참조"
+kind = "unjudged"
+severity = "notice"
+measure = ["data_health"]
+args = { cause = "text" }
+
+[[reason]]
+code = "JUNK_J7_UNJUDGED"
+ko = "장기 열화 규칙을 판정하지 못함 — 원인 인자 참조(일봉 이력 짧음 · 가격 단절 등)"
+kind = "unjudged"
+severity = "notice"
+measure = ["data_health"]
+args = { cause = "text" }
+
+[[reason]]
+code = "JUNK_J8_UNJUDGED"
+ko = "동전주 · 스팩 규칙을 판정하지 못함 — 원인 인자 참조(일봉 없음 · 종목명 없음 등)"
+kind = "unjudged"
+severity = "notice"
+measure = ["data_health"]
+args = { cause = "text" }
+
+# ── 실행 전체를 읽지 못함(여덟 규칙 모두 판정 불가 — 통과로 세지 않고 원인을 남긴 채 들임) ──
+
+[[reason]]
+code = "JUNK_RUN_NOT_READ"
+ko = "잡주 판정 실행을 읽지 못함 — 여덟 규칙 모두 판정 불가"
+detail = "원인 인자: 특징 저장소 미지정 · 종목 코드 미해결 · 판단 시각까지 공개된 실행 없음 · 실행의 세션 값 해석 불가"
+kind = "unjudged"
+severity = "notice"
+measure = ["data_health"]
+args = { why = "text" }
+
+[[reason]]
+code = "JUNK_RUN_STALE"
+ko = "잡주 판정 실행이 오래됨(판정 세션의 직전 세션보다 앞) — 여덟 규칙 모두 판정 불가"
+kind = "unjudged"
+severity = "notice"
+measure = ["data_health"]
+args = { session = "date" }
+
+[[reason]]
+code = "JUNK_RULE_OTHER"
+ko = "잡주 판정 실행의 규칙 판이 러너의 판과 다름 — 그 판정은 쓰지 않음"
+kind = "unjudged"
+severity = "warn"
+measure = ["data_health"]
+args = { rule = "i64" }

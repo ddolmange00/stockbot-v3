@@ -457,6 +457,7 @@ use super::scan::{
     ScanOutput, ScanRuntime, ScanSnapshot, draft_for, fact_event_id, waits_for_entry,
 };
 use super::setup_priority::SetupPriorityTable;
+use super::junk_filter;
 use super::universe_gate::{GateInputs, UniverseExclusion, UniverseGate, completed_session};
 use super::us_universe_gate;
 use super::valuation::{
@@ -6702,6 +6703,37 @@ impl Runner {
         Ok(())
     }
 
+    /// FLOW-1018 §1-5 ② (T1.1): `instrument`'s F4 quality gate at `at_ns`
+    /// (`stock_analysis::scan_setups::f4_quality`) — the junk filter on the latest completed
+    /// session (`junk_filter::judge_at`: passed = its run read and no rule holds) and the cash
+    /// quality of the story run (`q_cash_quality`) of that session or the one before (the
+    /// junk filter's run rule, the same statements); `None` = not stated.
+    fn f4_quality(&self, market: MarketId, instrument: &str, at_ns: i64) -> Option<bool> {
+        let calendar = self.composition.boot.calendar(market);
+        let session = completed_session(calendar, at_ns)?;
+        let junk = junk_filter::judge_at(
+            &self.lake_inputs,
+            market,
+            instrument,
+            (session, calendar),
+            at_ns,
+        )
+        .passed();
+        let oldest =
+            super::liquidity_floor::previous_session(calendar, session).unwrap_or(session);
+        let cash = self
+            .lake_inputs
+            .story_run(market, instrument, at_ns)
+            .ok()
+            .filter(|run| run.session >= oldest)
+            .and_then(|run| match run.columns.get("q_cash_quality") {
+                Some(Ok(1.0)) => Some(true),
+                Some(Ok(0.0)) => Some(false),
+                _ => None,
+            });
+        stock_analysis::scan_setups::f4_quality(junk, cash)
+    }
+
     fn probe_daily(&mut self, now: Time, report: &mut TickReport) {
         if self
             .daily_probed_ns
@@ -6809,12 +6841,14 @@ impl Runner {
                         market,
                         now.unix_ns,
                     );
-                    adverse.push((id, days));
+                    let quality = self.f4_quality(market, &id, now.unix_ns);
+                    adverse.push((id, days, quality));
                 }
             }
             if let Some(derivation) = self.derivation.as_mut() {
-                for (id, days) in adverse {
+                for (id, days, quality) in adverse {
                     derivation.set_adverse_days(&id, days);
+                    derivation.set_f4_quality(&id, quality);
                 }
             }
         }
@@ -7680,7 +7714,7 @@ impl Runner {
             |market| completed_session(composition.boot.calendar(market), at_ns),
             |instrument, market, session| {
                 let calendar = composition.boot.calendar(market);
-                match market {
+                let floors = match market {
                     MarketId::Kr => {
                         let universe = kr_universe.get_or_insert_with(|| {
                             universe_of(sources, markets, derivation, MarketId::Kr)
@@ -7712,7 +7746,13 @@ impl Runner {
                             Some(code) => Err((code, us_universe_gate::detail(&reading, session))),
                         }
                     }
-                }
+                };
+                // FLOW-1018 §1-1 (T1.1): the junk filter, once the floors admit it.
+                floors.and_then(|()| {
+                    junk_filter::judge_at(lake, market, instrument, (session, calendar), at_ns)
+                        .exclusion()
+                        .map_or(Ok(()), Err)
+                })
             },
         );
         report.watch_excluded.extend(refused);
@@ -11442,12 +11482,33 @@ impl Runner {
                 .judge(&inputs, &instrument, session, at_ns)
             {
                 Ok(sessions) => {
+                    // FLOW-1018 §1-1 (T1.1): the junk filter, once the floors admit it.
+                    let junk = junk_filter::judge_at(
+                        inputs.lake,
+                        MarketId::Kr,
+                        &instrument,
+                        (session, inputs.calendar),
+                        at_ns,
+                    );
+                    if let Some((code, detail)) = junk.exclusion() {
+                        report.universe_excluded.push(UniverseExclusion {
+                            instrument,
+                            strategy,
+                            session,
+                            code,
+                            detail,
+                        });
+                        continue;
+                    }
                     report.universe_admitted.push(UniverseExclusion {
                         instrument,
                         strategy: strategy.clone(),
                         session,
                         code: "TURNOVER_MEAN_N",
-                        detail: format!("TURNOVER_MEAN_N:{sessions}"),
+                        detail: junk_filter::admitted_detail(
+                            format!("TURNOVER_MEAN_N:{sessions}"),
+                            &junk,
+                        ),
                     });
                     kept.push((signal, strategy));
                 }
@@ -11515,13 +11576,34 @@ impl Runner {
             );
             match us_universe_gate::exclusion_code(reading.verdict) {
                 None => {
+                    // FLOW-1018 §1-1 (T1.1): the junk filter, once the floors admit it.
+                    let junk = junk_filter::judge_at(
+                        &self.lake_inputs,
+                        MarketId::Us,
+                        &instrument,
+                        (session, calendar),
+                        at_ns,
+                    );
+                    if let Some((code, detail)) = junk.exclusion() {
+                        report.universe_excluded.push(UniverseExclusion {
+                            instrument,
+                            strategy,
+                            session,
+                            code,
+                            detail,
+                        });
+                        continue;
+                    }
                     // Judged on the mean of `n` sessions, as KR states it.
                     report.universe_admitted.push(UniverseExclusion {
                         instrument,
                         strategy: strategy.clone(),
                         session,
                         code: "TURNOVER_MEAN_N",
-                        detail: format!("TURNOVER_MEAN_N:{}", reading.known_sessions()),
+                        detail: junk_filter::admitted_detail(
+                            format!("TURNOVER_MEAN_N:{}", reading.known_sessions()),
+                            &junk,
+                        ),
                     });
                     kept.push((signal, strategy));
                 }
