@@ -54,11 +54,13 @@ when = "NOT playbook_lot AND breakeven_raise_ready"
 do = ["raise_stop(breakeven)"]
 code = "BREAKEVEN_ARM"
 
+# The V4 structural add is a system add: never on a person's lot (HUMAN_MANUAL with no playbook is
+# V4-managed - raises, breakeven and trail only; lead 10-18).
 [[row]]
 id = "v4"
 independent = true
 event = "bar"
-when = "NOT playbook_lot AND pyramid_enabled AND sleeve_swing AND adds_lt_max AND stop_ge_avg AND new_high_close_and_mark AND overheat_known AND overheat_clear AND add_qty_ge_1 AND projected_stop_lt_mark"
+when = "NOT playbook_lot AND NOT human_manual_lot AND pyramid_enabled AND sleeve_swing AND adds_lt_max AND stop_ge_avg AND new_high_close_and_mark AND overheat_known AND overheat_clear AND add_qty_ge_1 AND projected_stop_lt_mark"
 do = ["ask_add(STRUCTURAL)"]
 code = "PYRAMID"
 refusal_codes = { adds_lt_max = "max_adds_reached", stop_ge_avg = "stop_below_average", new_high_close_and_mark = "no_new_high", overheat_known = "overheat_unknown", overheat_clear = "overheated", add_qty_ge_1 = "pyramid_add_qty_below_one", projected_stop_lt_mark = "stop_not_below_price" }

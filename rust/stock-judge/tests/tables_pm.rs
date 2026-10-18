@@ -278,73 +278,81 @@ fn a_v4_tick_whose_raise_moves_the_stop_adds_nothing() {
 /// the add, once a filing, each refusal named; a trim that did not fill, an add already taken for
 /// the filing, or a reclaim judged before the trim's day asks nothing. A person's lot (lead 10-18:
 /// the system adds no risk to it) asks no add at all — a PB_PULL lot with F4 fired and its trim
-/// filled gets neither the absorption add nor a pyramid add, and records no refusal.
+/// filled gets neither the absorption add nor a pyramid add, and a person's lot with no playbook
+/// (V4-managed) no structural add; neither records a refusal.
 ///
-/// | atom | 0 | 1 | 2 | 3 | 4 | 5 person |
-/// |---|---|---|---|---|---|---|
-/// | playbook_lot | T | T | T | T | T | T |
-/// | human_manual_lot | F | F | F | F | F | T |
-/// | held_absorb_fired | T | T | T | T | T | T |
-/// | absorb_reclaim_after_trim | T | T | T | T | F | T |
-/// | adverse_trim_filled | T | T | F | T | T | T |
-/// | absorb_add_taken_for_filing | F | F | F | T | F | F |
-/// | adds_lt_pb_max | T | T | T | T | T | T |
-/// | absorb_add_price_gt_stop | T | T | T | T | T | T |
-/// | absorb_add_within_initial_r | T | F | T | T | T | T |
-/// | pyramid_enabled · sleeve_swing · pb_add_pullback_high_break · held_brk_setup_fired · the pyramid guard | — | — | — | — | — | T |
+/// | atom | 0 | 1 | 2 | 3 | 4 | 5 person | 6 person V4 |
+/// |---|---|---|---|---|---|---|---|
+/// | playbook_lot | T | T | T | T | T | T | F |
+/// | human_manual_lot | F | F | F | F | F | T | T |
+/// | held_absorb_fired | T | T | T | T | T | T | — |
+/// | absorb_reclaim_after_trim | T | T | T | T | F | T | — |
+/// | adverse_trim_filled | T | T | F | T | T | T | — |
+/// | absorb_add_taken_for_filing | F | F | F | T | F | F | — |
+/// | adds_lt_pb_max | T | T | T | T | T | T | — |
+/// | absorb_add_price_gt_stop | T | T | T | T | T | T | — |
+/// | absorb_add_within_initial_r | T | F | T | T | T | T | — |
+/// | pyramid_enabled · sleeve_swing · stop_ge_avg · overheat_known · add_qty_ge_1 · projected_stop_lt_mark | — | — | — | — | — | T | T |
+/// | pb_add_pullback_high_break · held_brk_setup_fired · the rest of the pyramid guard | — | — | — | — | — | T | — |
+/// | adds_lt_max · new_high_close_and_mark | — | — | — | — | — | — | T |
 #[test]
 fn the_absorption_add_follows_the_filled_trim_and_the_reclaim() {
     let catalogue = catalogue();
     let table = Table::<Pm>::load(PM, &catalogue, &Spelled).expect("pm");
-    let subjects: Vec<Subject<Pm>> = (0..6)
+    let subjects: Vec<Subject<Pm>> = (0..7)
         .map(|_| Subject {
             state: PmState::Live,
             event: Some("bar".to_owned()),
         })
         .collect();
-    // Subject 5's pyramid rows (b5_pull, b5_held_brk) would all hold but for the person's lot.
-    let person = "-----T";
+    // Subject 5's pyramid rows (b5_pull, b5_held_brk) and subject 6's structural add (v4) would
+    // all hold but for the person's lot.
+    let person = "-----T-";
+    let persons = "-----TT";
+    let v4 = "------T";
     let columns = ColumnInput::new(
-        6,
+        7,
         [
-            ("playbook_lot", pattern("TTTTTT")),
-            ("human_manual_lot", pattern("FFFFFT")),
-            ("held_absorb_fired", pattern("TTTTTT")),
-            ("absorb_reclaim_after_trim", pattern("TTTTFT")),
-            ("adverse_trim_filled", pattern("TTFTTT")),
-            ("absorb_add_taken_for_filing", pattern("FFFTFF")),
-            ("adds_lt_pb_max", pattern("TTTTTT")),
-            ("absorb_add_price_gt_stop", pattern("TTTTTT")),
-            ("absorb_add_within_initial_r", pattern("TFTTTT")),
-            ("pyramid_enabled", pattern(person)),
-            ("sleeve_swing", pattern(person)),
+            ("playbook_lot", pattern("TTTTTTF")),
+            ("human_manual_lot", pattern("FFFFFTT")),
+            ("held_absorb_fired", pattern("TTTTTT-")),
+            ("absorb_reclaim_after_trim", pattern("TTTTFT-")),
+            ("adverse_trim_filled", pattern("TTFTTT-")),
+            ("absorb_add_taken_for_filing", pattern("FFFTFF-")),
+            ("adds_lt_pb_max", pattern("TTTTTT-")),
+            ("absorb_add_price_gt_stop", pattern("TTTTTT-")),
+            ("absorb_add_within_initial_r", pattern("TFTTTT-")),
+            ("pyramid_enabled", pattern(persons)),
+            ("sleeve_swing", pattern(persons)),
+            ("stop_ge_avg", pattern(persons)),
+            ("overheat_known", pattern(persons)),
+            ("add_qty_ge_1", pattern(persons)),
+            ("projected_stop_lt_mark", pattern(persons)),
             ("pb_add_pullback_high_break", pattern(person)),
             ("held_brk_setup_fired", pattern(person)),
             ("pullback_high_broken", pattern(person)),
             ("tp1_guard_or_waived", pattern(person)),
             ("pullback_since_last_add_or_tp1", pattern(person)),
-            ("overheat_known", pattern(person)),
             ("price_clear_of_upper_limit", pattern(person)),
             ("room_over_stop", pattern(person)),
-            ("stop_ge_avg", pattern(person)),
             ("add_keeps_average_under_stop", pattern(person)),
-            ("add_qty_ge_1", pattern(person)),
-            ("projected_stop_lt_mark", pattern(person)),
+            ("adds_lt_max", pattern(v4)),
+            ("new_high_close_and_mark", pattern(v4)),
             (
                 "d1_close",
-                Column::Number(vec![None, None, None, None, None, num(100)]),
+                Column::Number(vec![None, None, None, None, None, num(100), num(100)]),
             ),
             (
                 "overheat_line",
-                Column::Number(vec![None, None, None, None, None, num(110)]),
+                Column::Number(vec![None, None, None, None, None, num(110), num(110)]),
             ),
             (
                 "tick_rvol",
-                Column::Number(vec![None, None, None, None, None, num(2)]),
+                Column::Number(vec![None, None, None, None, None, num(2), None]),
             ),
             (
                 "rvol_min",
-                Column::Number(vec![None, None, None, None, None, num(1)]),
+                Column::Number(vec![None, None, None, None, None, num(1), None]),
             ),
         ],
     )
@@ -365,7 +373,7 @@ fn the_absorption_add_follows_the_filled_trim_and_the_reclaim() {
             "absorb_add_over_initial_r".to_owned()
         )]
     );
-    for i in [2, 3, 4, 5] {
+    for i in [2, 3, 4, 5, 6] {
         assert!(independent_rows(&out[i]).is_empty(), "{i}");
         assert!(out[i].refusals.is_empty(), "{i}");
     }
