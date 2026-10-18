@@ -104,7 +104,9 @@
 //!      configured; after the close; --dry-run plans, no call)
 //! stock-filings sec-facts --data-root <data> --env-file <env> [--max-calls 6000] [--dry-run]
 //!     (RPT-N1: the SEC XBRL companyfacts of the US filers with a periodic report in the last
-//!      days' form index, never read, or stale -> analysis sec_facts.v1, one bucket commit at a
+//!      days' form index, never read, read under another kept tag set (the company analysis's
+//!      research tags — the first runs after a set changes re-read every filer), or stale ->
+//!      analysis sec_facts.v1, one bucket commit at a
 //!      time; at most --max-calls requests (the index days' too), paced with the Python SEC
 //!      client's shared lock; SEC_USER_AGENT from the env file, else this process's
 //!      environment, never printed; --dry-run plans from what the lake holds, no call — the index
