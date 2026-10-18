@@ -12,14 +12,19 @@
 //! * The reads say what the items cannot: no read by the cutoff → UNSUPPORTED ("not collected" is
 //!   not "no news"). The last read failed with no good read before it → BROKEN. The last good read
 //!   older than a day, or a failure after it → STALE, saying which.
-
-use std::collections::BTreeSet;
+//! * `news_activity` ([`crate::news_activity`], 정민님 2026-10-18 저녁 ②): the headlines of the
+//!   story's two news windows by tone ([`crate::news_tone`], English — the KR rule in English
+//!   words), counted over the days the reads cover (the screen's US rule: every item, each covered
+//!   day), the kept items' keys with their tone; its revision is a member of the evidence.
 
 use sha2::{Digest, Sha256};
 
-use crate::company_news::{EMPTY, ITEM, NewsRow, OK, read_month};
+use crate::company_news::{EMPTY, ITEM, NewsRow, OK, US, read_instrument};
+use crate::news_tone::{Lang, classify};
 use crate::py_compat::{PyDict, PyValue, isoformat_utc, py_strip};
-use crate::time::{date_label, date_of, date32};
+use crate::screen_sources::{TickerNews, news_entry};
+use crate::story_inputs as story;
+use crate::time::{date_label, date32};
 
 use super::{Evidence, Fail, Request};
 
@@ -31,29 +36,12 @@ pub const LOOKBACK_DAYS: i64 = 30;
 pub const MAX_FACTS: usize = 12;
 /// A good read older than this many days before the cutoff's day is STALE.
 const FRESH_DAYS: i32 = 1;
-const NS_PER_DAY: i64 = 86_400 * 1_000_000_000;
+/// `news_activity.sources`.
+pub const ACTIVITY_SOURCES: [&str; 1] = ["company_news"];
 
 /// `_digest`: sha256 of the parts joined by U+001F, the first 24 hex.
 pub fn digest(parts: &[&str]) -> String {
     hex::encode(Sha256::digest(parts.join("\u{1f}").as_bytes()))[..24].to_string()
-}
-
-fn month_of_ns(ns: i64) -> String {
-    chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(ns)
-        .format("%Y-%m")
-        .to_string()
-}
-
-/// The UTC months from `from_ns` to `to_ns` (`YYYY-MM`).
-fn months(from_ns: i64, to_ns: i64) -> Vec<String> {
-    let mut out: BTreeSet<String> = BTreeSet::new();
-    let mut at = from_ns;
-    while at <= to_ns {
-        out.insert(month_of_ns(at));
-        at += NS_PER_DAY;
-    }
-    out.insert(month_of_ns(to_ns));
-    out.into_iter().collect()
 }
 
 /// `NewsFact.to_dict()`.
@@ -67,9 +55,66 @@ fn fact(title: &str, published_at: &str, source: &str, url: &str, revision: &str
     PyValue::Dict(d)
 }
 
-/// The facts and evidence of `rows` (the ticker's rows of the window's months) at the request's
-/// cutoff (module doc).
-pub fn from_rows(request: &Request, rows: &[NewsRow]) -> std::result::Result<(Evidence, Vec<PyValue>), Fail> {
+/// The `news_activity` of `rows` (the ticker's rows of [`crate::news_activity::months`]) at the
+/// request's cutoff (module doc): its New York day's windows.
+pub fn activity(request: &Request, rows: &[NewsRow]) -> crate::news_activity::Activity {
+    let as_of = request.et_day();
+    let mut own = TickerNews::default();
+    for row in rows.iter().filter(|r| r.ticker == request.symbol) {
+        if let Some(entry) = news_entry(
+            row,
+            chrono_tz::America::New_York,
+            Lang::En,
+            request.cutoff_ns,
+        ) {
+            own.push(entry);
+        }
+    }
+    let newest = own
+        .reads
+        .iter()
+        .map(|(day, _)| *day)
+        .filter(|day| *day <= as_of)
+        .max();
+    let covered = story::covered_days(&own.reads, as_of);
+    let counts = story::day_counts(&own.published, &covered);
+    let tones = story::day_tones(&own.toned(), &covered)
+        .into_iter()
+        .map(|(day, counts)| (day, Some(counts)))
+        .collect();
+    let floor = story::news_window_start(as_of);
+    let kept: Vec<crate::news_activity::Item> = rows
+        .iter()
+        .filter(|r| r.ticker == request.symbol && r.row_kind == ITEM)
+        .filter(|r| r.available_at_ns <= request.cutoff_ns)
+        .filter_map(|r| {
+            let at = r.published_at_ns.filter(|at| *at <= request.cutoff_ns)?;
+            let day = crate::time::session_date(chrono_tz::America::New_York, at).map(date32)?;
+            (day >= floor).then(|| crate::news_activity::Item {
+                id: r.item_key.clone(),
+                published_ns: at,
+                verdict: classify(Lang::En, r.headline.as_deref().unwrap_or_default()),
+            })
+        })
+        .collect();
+    crate::news_activity::build(
+        &request.pit_cutoff,
+        &counts,
+        &tones,
+        newest,
+        as_of,
+        kept,
+        &ACTIVITY_SOURCES,
+        "us_news_activity_",
+    )
+}
+
+/// The facts, evidence and `news_activity` of `rows` (the ticker's rows of the window's months)
+/// at the request's cutoff (module doc).
+pub fn from_rows(
+    request: &Request,
+    rows: &[NewsRow],
+) -> std::result::Result<(Evidence, Vec<PyValue>, PyValue), Fail> {
     let end_day = request.et_day();
     let start_day = end_day - LOOKBACK_DAYS as i32;
     let mine = |r: &&NewsRow| r.ticker == request.symbol && r.available_at_ns <= request.cutoff_ns;
@@ -125,7 +170,11 @@ pub fn from_rows(request: &Request, rows: &[NewsRow]) -> std::result::Result<(Ev
         })
         .collect();
     items.sort_by(|a, b| {
-        (b.published_at_ns, b.provider_id, &b.item_key).cmp(&(a.published_at_ns, a.provider_id, &a.item_key))
+        (b.published_at_ns, b.provider_id, &b.item_key).cmp(&(
+            a.published_at_ns,
+            a.provider_id,
+            &a.item_key,
+        ))
     });
     let mut facts = Vec::new();
     let mut members = Vec::new();
@@ -160,8 +209,17 @@ pub fn from_rows(request: &Request, rows: &[NewsRow]) -> std::result::Result<(Ev
         digest(&members.iter().map(String::as_str).collect::<Vec<_>>())
     };
     if facts.is_empty() {
-        notes.insert(0, "Finnhub company-news 조회 창에 종목 뉴스 없음".to_string());
+        notes.insert(
+            0,
+            "Finnhub company-news 조회 창에 종목 뉴스 없음".to_string(),
+        );
     }
+    let activity = activity(request, rows);
+    if let Some(cause) = activity.blank {
+        notes.push(format!("뉴스 어조 수 일부 계산 안 됨({cause})"));
+    }
+    // The activity is pinned by the evidence: its revision is a member after the facts'.
+    members.push(activity.revision.clone());
     let evidence = Evidence::usable(
         "news",
         SOURCE,
@@ -172,32 +230,26 @@ pub fn from_rows(request: &Request, rows: &[NewsRow]) -> std::result::Result<(Ev
         Some(1.0),
         (!notes.is_empty()).then(|| notes.join(" · ")),
     );
-    Ok((evidence, facts))
+    Ok((evidence, facts, activity.payload))
 }
 
-/// The news section of `request` from the analysis lake (module doc).
-pub fn load(lakes: super::Lakes<'_>, request: &Request) -> (Evidence, Vec<PyValue>) {
-    let start = date_of(request.et_day() - LOOKBACK_DAYS as i32 - 1)
-        .and_then(|d| d.and_hms_opt(0, 0, 0))
-        .and_then(|d| d.and_utc().timestamp_nanos_opt())
-        .unwrap_or(request.cutoff_ns);
-    let mut rows = Vec::new();
-    for month in months(start, request.cutoff_ns) {
-        match read_month(lakes.analysis, &month) {
-            Ok(month_rows) => rows.extend(
-                month_rows
-                    .into_iter()
-                    .filter(|r| r.ticker == request.symbol),
-            ),
-            Err(error) => {
-                let fail: Fail = error.into();
-                return (fail.evidence("news", SOURCE), Vec::new());
-            }
+/// The news section of `request` from the analysis lake (module doc): the ticker's bucket of the
+/// months the activity's windows reach (they hold the facts' window).
+pub fn load(
+    lakes: super::Lakes<'_>,
+    request: &Request,
+) -> (Evidence, Vec<PyValue>, Option<PyValue>) {
+    let months = crate::news_activity::months(request.et_day());
+    let rows = match read_instrument(lakes.analysis, US, &request.symbol, &months) {
+        Ok(rows) => rows,
+        Err(error) => {
+            let fail: Fail = error.into();
+            return (fail.evidence("news", SOURCE), Vec::new(), None);
         }
-    }
+    };
     match from_rows(request, &rows) {
-        Ok(found) => found,
-        Err(fail) => (fail.evidence("news", SOURCE), Vec::new()),
+        Ok((evidence, facts, activity)) => (evidence, facts, Some(activity)),
+        Err(fail) => (fail.evidence("news", SOURCE), Vec::new(), None),
     }
 }
 
@@ -205,7 +257,13 @@ pub fn load(lakes: super::Lakes<'_>, request: &Request) -> (Evidence, Vec<PyValu
 mod tests {
     use super::*;
 
-    fn row(kind: &str, key: &str, at: i64, published: Option<i64>, status: Option<&str>) -> NewsRow {
+    fn row(
+        kind: &str,
+        key: &str,
+        at: i64,
+        published: Option<i64>,
+        status: Option<&str>,
+    ) -> NewsRow {
         NewsRow {
             market: "US".into(),
             row_kind: kind.into(),
@@ -243,23 +301,59 @@ mod tests {
             row("ITEM", "a", read_at, Some(1_792_000_000_000_000_000), None),
             row("ITEM", "b", read_at, Some(1_792_010_000_000_000_000), None),
             // received after the cutoff
-            row("ITEM", "c", 1_792_100_000_000_000_000, Some(1_792_010_000_000_000_000), None),
+            row(
+                "ITEM",
+                "c",
+                1_792_100_000_000_000_000,
+                Some(1_792_010_000_000_000_000),
+                None,
+            ),
         ];
-        let (evidence, facts) = from_rows(&request, &rows).expect("news");
+        let (evidence, facts, activity) = from_rows(&request, &rows).expect("news");
+        let activity = activity.as_dict().expect("activity");
+        assert_eq!(
+            activity.get("tone_rule"),
+            Some(&PyValue::Str(crate::news_tone::RULE.into()))
+        );
+        assert!(evidence.member_revisions.last().is_some_and(|r| {
+            Some(&PyValue::Str(r.clone())) == activity.get("source_revision")
+        }));
         assert_eq!(facts.len(), 2);
         let first = facts[0].as_dict().expect("dict");
-        assert_eq!(first.get("title").and_then(PyValue::as_str), Some("Apple does a thing"));
-        assert_eq!(first.get("source").and_then(PyValue::as_str), Some("finnhub"));
+        assert_eq!(
+            first.get("title").and_then(PyValue::as_str),
+            Some("Apple does a thing")
+        );
+        assert_eq!(
+            first.get("source").and_then(PyValue::as_str),
+            Some("finnhub")
+        );
         assert_eq!(
             first.get("published_at").and_then(PyValue::as_str),
             Some(isoformat_utc(1_792_010_000_000_000_000).as_str()),
             "newest first"
         );
-        assert_eq!(evidence.health, super::super::Health::Live, "read the day before");
+        assert_eq!(
+            evidence.health,
+            super::super::Health::Live,
+            "read the day before"
+        );
         // No read by the cutoff → not collected.
-        assert!(matches!(from_rows(&request, &rows[1..]), Err(Fail::Unavailable(_))));
+        assert!(matches!(
+            from_rows(&request, &rows[1..]),
+            Err(Fail::Unavailable(_))
+        ));
         // Only a failed read → broken.
-        let failed = vec![row("READ", "read|2026-10-14", read_at, None, Some("FAILED:HTTP_500"))];
-        assert_eq!(from_rows(&request, &failed).err(), Some(Fail::Broken("HTTP_500".into())));
+        let failed = vec![row(
+            "READ",
+            "read|2026-10-14",
+            read_at,
+            None,
+            Some("FAILED:HTTP_500"),
+        )];
+        assert_eq!(
+            from_rows(&request, &failed).err(),
+            Some(Fail::Broken("HTTP_500".into()))
+        );
     }
 }

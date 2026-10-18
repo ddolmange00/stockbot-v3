@@ -443,7 +443,7 @@ fn draft(request: &Request) -> Draft {
         news_row("ITEM", "n1", read_at, Some(1_792_000_000_000_000_000), "Apple raises its buyback"),
         news_row("ITEM", "n2", read_at, Some(1_791_900_000_000_000_000), " 애플, 신제품 발표 "),
     ];
-    let (news_evidence, news) =
+    let (news_evidence, news, news_activity) =
         stock_analysis::company_us::news::from_rows(request, &news_rows).expect("news");
     let mut rec_rows = Vec::new();
     for (i, period) in ["2026-08-01", "2026-09-01", "2026-10-01"].iter().enumerate() {
@@ -648,6 +648,7 @@ fn draft(request: &Request) -> Draft {
         supply_snapshot: None,
         short_interest: Some(short.payload),
         news,
+        news_activity: Some(news_activity),
         technicals: prices.technicals,
         consensus: Some(consensus.payload),
         investor_flow: None,

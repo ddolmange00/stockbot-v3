@@ -32,6 +32,7 @@ pub mod governance;
 pub mod identity;
 pub mod issuer;
 pub mod lake;
+pub mod news;
 pub mod price;
 pub mod short;
 
@@ -135,6 +136,8 @@ pub struct Batch {
     /// The tickers' kept KIS opinions ([`consensus::read_batch`]), or why the cache could not be
     /// read.
     pub opinions: std::result::Result<HashMap<String, consensus::Kept>, String>,
+    /// The filers' stored `scrin_news` days by master id ([`news`]), or why they could not be read.
+    pub news_counts: std::result::Result<crate::screen_sources::NewsCounts, String>,
 }
 
 impl Batch {
@@ -205,6 +208,15 @@ pub fn prepare(lakes: Lakes<'_>, symbols: &[String], cutoff_ns: i64) -> Batch {
         histories: HashMap::new(),
         opinions: consensus::read_batch(lakes.analysis, &symbols)
             .map_err(|_| "provider_cache kis opinions 읽기 실패(LakeReadError)".to_string()),
+        news_counts: crate::screen_sources::read_news_counts(
+            lakes.features,
+            crate::screen_inputs::Clock {
+                as_of: day,
+                cutoff_ns,
+                now_ns: cutoff_ns,
+            },
+        )
+        .map_err(|_| "features scrin_news 읽기 실패(LakeReadError)".to_string()),
         references,
         periods: Ok(HashMap::new()),
         kosdaq: crate::compute::index_cache_closes(&lakes.state.join("kosdaq_index_history.json"))
@@ -389,6 +401,9 @@ pub fn finish(request: &Request, draft: Draft) -> Result<Assembled> {
     content.set("supply_snapshot", opt(draft.supply_snapshot.clone()));
     content.set("short_interest", opt(draft.short_interest.clone()));
     content.set("news", list(&draft.news));
+    if let Some(activity) = &draft.news_activity {
+        content.set("news_activity", activity.clone());
+    }
     content.set("valuation", PyValue::Null);
     content.set("technicals", opt(draft.technicals.clone()));
     content.set("consensus", opt(draft.consensus.clone()));
@@ -450,6 +465,7 @@ pub fn empty_draft(request: &Request) -> Draft {
         supply_snapshot: None,
         short_interest: None,
         news: Vec::new(),
+        news_activity: None,
         technicals: None,
         consensus: None,
         investor_flow: None,
@@ -515,6 +531,11 @@ pub fn assemble_with(lakes: Lakes<'_>, request: &Request, batch: &Batch) -> Resu
         "business",
         business::SOURCE,
     );
+    let (news_evidence, news_activity) = settle(
+        news::load(lakes, request, batch, &filer),
+        "news",
+        news::SOURCE,
+    );
     let pending = |section: &'static str| Evidence::unsupported(section, NOT_ASSEMBLED);
     let draft = Draft {
         sections: vec![
@@ -523,7 +544,7 @@ pub fn assemble_with(lakes: Lakes<'_>, request: &Request, batch: &Batch) -> Resu
             funds.evidence,
             pending("disclosures"),
             prices.price_evidence,
-            pending("news"),
+            news_evidence,
             flows.supply_evidence,
             short_evidence,
             consensus_evidence,
@@ -545,6 +566,7 @@ pub fn assemble_with(lakes: Lakes<'_>, request: &Request, batch: &Batch) -> Resu
         supply_snapshot: flows.supply_payload,
         short_interest: short_payload,
         news: Vec::new(),
+        news_activity,
         technicals: prices.technicals,
         consensus: consensus_payload,
         investor_flow: flows.flow_payload,

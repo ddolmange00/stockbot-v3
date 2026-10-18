@@ -1,67 +1,48 @@
-//! `news` — KR news as daily counts and a burst only (lead 2026-10-18 item 1), never the articles:
-//! the Naver Search API terms (K1, `docs/research/2026-10-18-source-terms-addendum.md`) allow no
+//! `news` — KR news by content, never the articles (정민님 2026-10-18 저녁 ②; lead 2026-10-18 item
+//! 1): the Naver Search API terms (K1, `docs/research/2026-10-18-source-terms-addendum.md`) allow no
 //! lasting storage of an item and no AI input, so the stored document's `news` list stays empty
-//! ([`LIST_BLANK`]) and `news_activity` carries the counts; the desk reads the titles at view time
-//! from `company_news.v1` KR's 21-day window. The Python producer searched Naver on every analysis
-//! (`news_loader` → `build_naver_news_load`) and kept the articles — retired with it.
+//! ([`LIST_BLANK`]) and `news_activity` ([`crate::news_activity`]) carries the headlines' tone
+//! counts — 호재 · 악재 · 중립 by the code word list [`crate::news_tone`]; the desk reads the titles at
+//! view time from `company_news.v1` KR's 21-day window by the listed keys. The Python producer
+//! searched Naver on every analysis (`news_loader` → `build_naver_news_load`) and kept the
+//! articles — retired with it.
 //!
 //! * The company is the filer's ticker (a class share reads its issuer's news, as the Python
 //!   searched the issuer's DART name).
 //! * Reads: the ticker's `company_news.v1` KR `READ` rows received by the cutoff, over the news
-//!   window's months ([`crate::screen_sources::read_news`]'s reach). None → UNSUPPORTED (not
-//!   collected is not "no news"); the last failed with no good read before it → BROKEN; the last
-//!   good read older than the day before the cutoff's Seoul day, or a failure after it → STALE.
-//! * Counts: the stored `scrin_news` daily counts of the filer's master id (available by the
-//!   cutoff, [`crate::screen_sources::read_news_counts`]), plus — as the screen does
-//!   (`screen_inputs.rs`, news_surge KR) — the days of the last [`NAVER_ITEM_DAYS`] the reads
-//!   cover that no stored count holds, counted from the kept items. Then
-//!   [`crate::story_inputs::news_surge`] at the newest complete read: the same numbers the screen's
-//!   `ns_count_3d` / `ns_count_60d` / `ns_ratio` give at that cutoff.
-//! * `burst` = the ratio at or above [`BURST_THRESHOLD`]; a ratio that cannot be measured leaves
-//!   ratio and flag `None` with the story cause's name as `blank_reason` (`BASE_ZERO` keeps the
-//!   two counts).
-//! * `item_ids` = the newest [`MAX_ITEM_IDS`] kept item keys (published within
-//!   [`crate::company_news::KR_KEEP_DAYS`] of the cutoff, available and published by it) — keys
-//!   for the desk to find titles by, not text.
+//!   window's months. None → UNSUPPORTED (not collected is not "no news"); the last failed with no
+//!   good read before it → BROKEN; the last good read older than the day before the cutoff's Seoul
+//!   day, or a failure after it → STALE.
+//! * Days: the stored `scrin_news` days of the filer's master id (available by the cutoff,
+//!   [`crate::screen_sources::read_news_counts`]) and — as the screen does
+//!   ([`crate::screen_inputs::kr_news_days`], one rule) — the days of the last 21 the reads cover,
+//!   counted and toned from the held items. The windows, counts and tone are then the story's
+//!   `ns_*` at that cutoff.
+//! * `items` = the newest [`crate::news_activity::MAX_ITEMS`] held item keys (published within
+//!   [`crate::company_news::KR_KEEP_DAYS`] of the cutoff, available and published by it) with their
+//!   tone — keys for the desk to find titles by, not text.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use chrono_tz::Asia::Seoul;
 
 use crate::company_news::{EMPTY, ITEM, KR, NewsRow, OK, kr_expired, read_instrument};
-use crate::py_compat::{PyDict, PyValue};
-use crate::screen_sources::NAVER_ITEM_DAYS;
-use crate::story_inputs::{
-    self as story, NEWS_BASE_DAYS, NEWS_MAX_GAP_DAYS, NEWS_RECENT_DAYS, news_window_start,
-};
-use crate::time::{date_label, date_of, date32, session_date};
+use crate::news_activity::months;
+use crate::news_tone::{Lang, classify};
+use crate::screen_sources::{StoredNewsDay, TickerNews, news_entry};
+use crate::story_inputs::{self as story, news_window_start};
+use crate::time::date_label;
 
-use super::{Evidence, Fail, Loaded, Outcome, Request, compact_sorted, kst_day, revision};
+use super::{Evidence, Fail, Loaded, Outcome, Request, kst_day};
 
 /// The evidence source (the counts' feature set).
 pub const SOURCE: &str = "scrin_news";
 /// `news_activity.sources`: the counts and the reads / kept items.
 pub const SOURCES: [&str; 2] = ["scrin_news", "company_news"];
-/// The ratio at or above which the recent days are a burst [U] (lead to confirm; the story
-/// item's score runs from 1× to 4×).
-pub const BURST_THRESHOLD: f64 = 2.0;
-/// Item keys kept in `news_activity.item_ids` (one read lists at most 100 items).
-pub const MAX_ITEM_IDS: usize = 100;
 /// The empty `news` list's reason (module doc).
-pub const LIST_BLANK: &str = "국장 뉴스 기사(제목·링크)는 저장 문서에 두지 않음 — 네이버 검색 API 약관 K1(21일 보관·AI 입력 금지); 일별 건수·급증은 news_activity, 제목은 데스크가 company_news.v1 KR 21일 창에서 읽음";
+pub const LIST_BLANK: &str = "국장 뉴스 기사(제목·링크)는 저장 문서에 두지 않음 — 네이버 검색 API 약관 K1(21일 보관·AI 입력 금지); 제목 어조별 수(호재·악재·중립)는 news_activity, 제목은 데스크가 company_news.v1 KR 21일 창에서 읽음";
 /// A good read older than this many days before the cutoff's Seoul day is STALE.
 const FRESH_DAYS: i32 = 1;
-
-/// The UTC months (`YYYY-MM`) the reads of the news window at `as_of` can sit in (a read's
-/// receipt month, an item's publication month).
-pub fn months(as_of: i32) -> Vec<String> {
-    let from = news_window_start(as_of) - NEWS_MAX_GAP_DAYS - 2;
-    let out: BTreeSet<String> = (from..=as_of + 1)
-        .filter_map(date_of)
-        .map(|d| d.format("%Y-%m").to_string())
-        .collect();
-    out.into_iter().collect()
-}
 
 fn read_day(row: &NewsRow) -> Option<i32> {
     row.item_key
@@ -74,8 +55,8 @@ fn complete(row: &NewsRow) -> bool {
 }
 
 /// The section of `ticker` from its `rows` (its `company_news.v1` KR rows of [`months`]) and its
-/// stored daily `counts` (`scrin_news`, day → items) at the request's cutoff (module doc): the
-/// `news` evidence and the `news_activity` payload.
+/// stored `scrin_news` days at the request's cutoff (module doc): the `news` evidence and the
+/// `news_activity` payload.
 ///
 /// # Errors
 ///
@@ -84,7 +65,7 @@ pub fn from_parts(
     request: &Request,
     ticker: &str,
     rows: &[NewsRow],
-    counts: &BTreeMap<i32, i64>,
+    stored: &BTreeMap<i32, StoredNewsDay>,
 ) -> Outcome {
     let as_of = kst_day(request);
     let mine: Vec<&NewsRow> = rows
@@ -123,123 +104,70 @@ pub fn from_parts(
     }
     let stale = !notes.is_empty();
 
-    // The screen's KR counts: the stored ones, plus the covered days of the last 21 without one.
-    let windows: Vec<(i32, Option<i32>)> = reads
+    // The screen's rule: the reads and the held items as the screen reads them, then its days.
+    let mut own = TickerNews::default();
+    for row in &mine {
+        if let Some(entry) = news_entry(row, Seoul, Lang::Ko, request.cutoff_ns) {
+            own.push(entry);
+        }
+    }
+    let newest = own
+        .reads
         .iter()
-        .filter(|r| complete(r))
-        .filter_map(|r| read_day(r).map(|d| (d, r.window_from)))
-        .collect();
-    let newest = windows.iter().map(|(d, _)| *d).filter(|d| *d <= as_of).max();
-    let covered = story::covered_days(&windows, as_of);
-    let floor = as_of - (NAVER_ITEM_DAYS - 1);
-    let recent: BTreeSet<i32> = covered.range(floor..).copied().collect();
-    let items: Vec<&NewsRow> = mine
+        .map(|(day, _)| *day)
+        .filter(|day| *day <= as_of)
+        .max();
+    let covered = story::covered_days(&own.reads, as_of);
+    let (counts, tones, _) = crate::screen_inputs::kr_news_days(stored, &own, &covered, as_of);
+    let kept: Vec<crate::news_activity::Item> = mine
         .iter()
-        .copied()
         .filter(|r| r.row_kind == ITEM)
         .filter(|r| r.published_at_ns.is_some_and(|p| p <= request.cutoff_ns))
-        .collect();
-    let published: Vec<i32> = items
-        .iter()
-        .filter_map(|r| r.published_at_ns.and_then(|p| session_date(Seoul, p)))
-        .map(date32)
-        .collect();
-    let mut counts = counts.clone();
-    for (day, n) in story::day_counts(&published, &recent) {
-        counts.entry(day).or_insert(n);
-    }
-    let surge = story::news_surge(&counts, newest, as_of);
-
-    // The window the surge reads: the 63 days before the newest complete read.
-    let span = NEWS_RECENT_DAYS + NEWS_BASE_DAYS;
-    let (start, end) = match surge.as_of.or(newest) {
-        Some(n) => (n - span, n - 1),
-        None => (news_window_start(as_of), as_of - 1),
-    };
-    let daily: Vec<PyValue> = counts
-        .range(start..=end)
-        .map(|(day, n)| {
-            let mut d = PyDict::new();
-            d.set("date", date_label(*day));
-            d.set("items", *n);
-            PyValue::Dict(d)
+        .filter(|r| !kr_expired(r, request.cutoff_ns))
+        .map(|r| crate::news_activity::Item {
+            id: r.item_key.clone(),
+            published_ns: r.published_at_ns.unwrap_or_default(),
+            verdict: classify(Lang::Ko, r.headline.as_deref().unwrap_or_default()),
         })
         .collect();
-    let counted = daily.len();
-    let mut kept: Vec<&NewsRow> = items
-        .iter()
-        .copied()
-        .filter(|r| !kr_expired(r, request.cutoff_ns))
-        .collect();
-    kept.sort_by(|a, b| {
-        (b.published_at_ns, &b.item_key).cmp(&(a.published_at_ns, &a.item_key))
-    });
-    let mut ids: Vec<String> = Vec::new();
-    for row in kept {
-        if ids.len() == MAX_ITEM_IDS {
-            break;
-        }
-        if !ids.contains(&row.item_key) {
-            ids.push(row.item_key.clone());
-        }
-    }
-
-    let count = |r: &story::Reading<i64>| r.as_ref().ok().map_or(PyValue::Null, |n| PyValue::Int(*n));
-    let ratio = surge.ratio.as_ref().ok().copied();
-    let blank = surge.ratio.as_ref().err().map(|c| c.name());
-    let mut d = PyDict::new();
-    d.set("as_of", request.pit_cutoff.as_str());
-    d.set("source_revision", PyValue::Null);
-    d.set("window_start", date_label(start));
-    d.set("window_end", date_label(end));
-    d.set("daily_counts", PyValue::List(daily));
-    d.set("recent_days", i64::from(NEWS_RECENT_DAYS));
-    d.set("base_days", i64::from(NEWS_BASE_DAYS));
-    d.set("recent_count", count(&surge.count_3d));
-    d.set("base_count", count(&surge.count_60d));
-    d.set("burst_ratio", ratio.map_or(PyValue::Null, PyValue::Float));
-    d.set("burst_threshold", BURST_THRESHOLD);
-    d.set(
-        "burst",
-        ratio.map_or(PyValue::Null, |r| PyValue::Bool(r >= BURST_THRESHOLD)),
+    let activity = crate::news_activity::build(
+        &request.pit_cutoff,
+        &counts,
+        &tones,
+        newest,
+        as_of,
+        kept,
+        &SOURCES,
+        "kr_news_activity_",
     );
-    d.set("blank_reason", blank.map_or(PyValue::Null, PyValue::from));
-    d.set("item_ids", PyValue::str_list(&ids));
-    d.set(
-        "sources",
-        PyValue::str_list(&SOURCES.map(str::to_string)),
-    );
-    // The revision is of the content; the payload then carries it (the evidence pins it).
-    let rev = revision("kr_news_activity_", &compact_sorted(&PyValue::Dict(d.clone())));
-    d.set("source_revision", rev.as_str());
-    if let Some(cause) = blank {
-        notes.push(format!("급증 비 계산 안 됨({cause})"));
+    if let Some(cause) = activity.blank {
+        notes.push(format!("뉴스 어조 수 일부 계산 안 됨({cause})"));
     }
     notes.insert(0, LIST_BLANK.to_string());
     let evidence = Evidence::usable(
         "news",
         SOURCE,
-        rev.clone(),
-        vec![rev],
+        activity.revision.clone(),
+        vec![activity.revision.clone()],
         &request.pit_cutoff,
         stale,
-        Some((counted as f64 / f64::from(span)).min(1.0)),
+        Some(activity.coverage),
         Some(notes.join(" · ")),
     );
     Ok(Loaded {
         evidence,
-        payload: PyValue::Dict(d),
+        payload: activity.payload,
     })
 }
 
-/// The news section of `request` (module doc): the filer ticker's rows and the batch's counts.
+/// The news section of `request` (module doc): the filer ticker's rows and the batch's stored days.
 pub fn load(
     lakes: super::Lakes<'_>,
     request: &Request,
     batch: &super::Batch,
     filer: &super::issuer::Filer,
 ) -> Outcome {
-    let counts = match &batch.news_counts {
+    let stored = match &batch.news_counts {
         Ok(by) => batch
             .filer_ids
             .get(&filer.code)
@@ -250,12 +178,13 @@ pub fn load(
     };
     let rows = read_instrument(lakes.analysis, KR, &filer.code, &months(kst_day(request)))
         .map_err(Fail::from)?;
-    from_parts(request, &filer.code, &rows, &counts)
+    from_parts(request, &filer.code, &rows, &stored)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::py_compat::PyValue;
 
     const DAY_NS: i64 = 86_400_000_000_000;
 
@@ -297,14 +226,19 @@ mod tests {
     }
 
     fn read(d: i32, status: &str) -> NewsRow {
-        let mut r = row(crate::company_news::READ, &format!("read|{}", date_label(d)), noon(d));
+        let mut r = row(
+            crate::company_news::READ,
+            &format!("read|{}", date_label(d)),
+            noon(d),
+        );
         r.status = Some(status.to_string());
         r
     }
 
-    fn item(key: &str, published: i64) -> NewsRow {
+    fn item(key: &str, published: i64, headline: &str) -> NewsRow {
         let mut r = row(ITEM, key, published + 1);
         r.published_at_ns = Some(published);
+        r.headline = Some(headline.to_string());
         r
     }
 
@@ -312,32 +246,44 @@ mod tests {
         Request::new("005930", noon(d) + 3_600_000_000_000)
     }
 
-    /// Counts over the 63 days and the screen's fresh-day fill: the burst is the story's ratio.
+    fn stored_day(items: i64, good: i64, bad: i64) -> StoredNewsDay {
+        StoredNewsDay {
+            items: Some(items),
+            good: Some(good),
+            bad: Some(bad),
+            neutral: Some(items - good - bad),
+            tone_rule: Some(crate::news_tone::RULE_CODE),
+        }
+    }
+
+    /// Stored days over the 63 and the fresh days from the held items: the tone is the story's,
+    /// the window, the kept keys with their tone.
     #[test]
-    fn the_activity_is_the_screens_surge_with_the_window_and_the_kept_keys() {
+    fn the_activity_is_the_screens_tone_with_the_window_and_the_kept_keys() {
         let as_of = day("2026-10-15");
         let request = request_at(as_of);
-        let mut counts: BTreeMap<i32, i64> = BTreeMap::new();
+        let mut stored: BTreeMap<i32, StoredNewsDay> = BTreeMap::new();
         for d in (as_of - 70)..(as_of - 3) {
-            counts.insert(d, 1);
+            stored.insert(d, stored_day(1, 1, 0));
         }
-        // The last three days come from the kept items (no stored count yet): 3 + 2 + 1.
+        // The last three days come from the held items: 수주(호재), 급락 ×2(악재), 유상증자(악재).
         let mut rows = vec![read(as_of - 2, OK), read(as_of - 1, OK), read(as_of, OK)];
-        let mut n = 0;
-        for (d, k) in [(as_of - 3, 3), (as_of - 2, 2), (as_of - 1, 1)] {
-            for _ in 0..k {
-                n += 1;
-                rows.push(item(&format!("naver_{n:02}"), noon(d)));
-            }
-        }
-        // The first read's window reaches back three days.
+        rows.push(item(
+            "naver_01",
+            noon(as_of - 3),
+            "삼성전자 <b>수주</b> 소식",
+        ));
+        rows.push(item("naver_02", noon(as_of - 2), "삼성전자 급락"));
+        rows.push(item("naver_03", noon(as_of - 2), "삼성전자 주가 급락"));
+        rows.push(item("naver_04", noon(as_of - 1), "삼성전자 유상증자 결정"));
         rows[0].window_from = Some(as_of - 5);
-        let done = from_parts(&request, "005930", &rows, &counts).expect("loaded");
+        let done = from_parts(&request, "005930", &rows, &stored).expect("loaded");
         let d = done.payload.as_dict().expect("dict");
-        assert_eq!(d.get("recent_count"), Some(&PyValue::Int(6)));
-        assert_eq!(d.get("base_count"), Some(&PyValue::Int(60)));
-        assert_eq!(d.get("burst_ratio"), Some(&PyValue::Float(2.0)));
-        assert_eq!(d.get("burst"), Some(&PyValue::Bool(true)));
+        assert_eq!(d.get("recent_items"), Some(&PyValue::Int(4)));
+        assert_eq!(d.get("recent_good"), Some(&PyValue::Int(1)));
+        assert_eq!(d.get("recent_bad"), Some(&PyValue::Int(3)));
+        assert_eq!(d.get("tone"), Some(&PyValue::Str("BAD".to_string())));
+        assert_eq!(d.get("base_good"), Some(&PyValue::Int(60)));
         assert_eq!(d.get("blank_reason"), Some(&PyValue::Null));
         assert_eq!(
             d.get("window_start"),
@@ -347,12 +293,21 @@ mod tests {
             d.get("window_end"),
             Some(&PyValue::Str(date_label(as_of - 1)))
         );
-        let ids = d.get("item_ids").and_then(PyValue::as_list).expect("ids");
-        assert_eq!(ids.len(), 6);
-        assert_eq!(ids[0], PyValue::Str("naver_06".to_string()));
+        let items = d.get("items").and_then(PyValue::as_list).expect("items");
+        assert_eq!(items.len(), 4);
+        let first = items[0].as_dict().expect("item");
+        assert_eq!(first.get("id"), Some(&PyValue::Str("naver_04".to_string())));
+        assert_eq!(first.get("tone"), Some(&PyValue::Str("BAD".to_string())));
         assert_eq!(done.evidence.health, super::super::Health::Live);
         let rev = d.get("source_revision").expect("rev");
-        assert_eq!(Some(rev), done.evidence.revision.as_ref().map(|r| PyValue::Str(r.clone())).as_ref());
+        assert_eq!(
+            Some(rev),
+            done.evidence
+                .revision
+                .as_ref()
+                .map(|r| PyValue::Str(r.clone()))
+                .as_ref()
+        );
         assert!(
             done.evidence
                 .blank_reason
@@ -362,7 +317,7 @@ mod tests {
     }
 
     /// A short history states its cause; no read is UNSUPPORTED; only failures are BROKEN; an old
-    /// read is STALE; an item after the cutoff is not counted.
+    /// read is STALE; an item after the cutoff is not listed.
     #[test]
     fn what_cannot_be_measured_says_why() {
         let as_of = day("2026-10-15");
@@ -370,11 +325,14 @@ mod tests {
         let rows = vec![read(as_of, OK)];
         let done = from_parts(&request, "005930", &rows, &BTreeMap::new()).expect("loaded");
         let d = done.payload.as_dict().expect("dict");
+        // The recent three days are read (no item: NEUTRAL, 0 of each), the base is short.
         assert_eq!(
             d.get("blank_reason"),
             Some(&PyValue::Str("NEWS_COUNT_HISTORY_SHORT".to_string()))
         );
-        assert_eq!(d.get("burst"), Some(&PyValue::Null));
+        assert_eq!(d.get("recent_items"), Some(&PyValue::Int(0)));
+        assert_eq!(d.get("tone"), Some(&PyValue::Str("NEUTRAL".to_string())));
+        assert_eq!(d.get("base_items"), Some(&PyValue::Null));
         assert!(matches!(
             from_parts(&request, "005930", &[], &BTreeMap::new()),
             Err(Fail::Unavailable(_))
@@ -391,14 +349,17 @@ mod tests {
             done.payload.as_dict().and_then(|d| d.get("blank_reason")),
             Some(&PyValue::Str("READ_STALE".to_string()))
         );
-        let later = vec![read(as_of, OK), item("naver_late", request.cutoff_ns + 1)];
+        let later = vec![
+            read(as_of, OK),
+            item("naver_late", request.cutoff_ns + 1, "삼성전자 급등"),
+        ];
         let done = from_parts(&request, "005930", &later, &BTreeMap::new()).expect("loaded");
-        let ids = done
+        let items = done
             .payload
             .as_dict()
-            .and_then(|d| d.get("item_ids"))
+            .and_then(|d| d.get("items"))
             .and_then(PyValue::as_list)
-            .expect("ids");
-        assert!(ids.is_empty());
+            .expect("items");
+        assert!(items.is_empty());
     }
 }

@@ -57,6 +57,7 @@ pub mod knowledge;
 pub mod kr_etf_holdings;
 pub mod macro_window_feature;
 pub mod market_breadth;
+pub mod news_activity;
 pub mod news_tone;
 pub mod nport;
 pub mod nport_models;

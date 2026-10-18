@@ -66,6 +66,12 @@ def test_the_rust_document_parses_under_the_python_contract() -> None:
                  "derived_metrics", "governance", "credit_balance", "piotroski", "technicals"):
         assert getattr(analysis, name) is not None, name
     assert analysis.institutional_ownership is None and analysis.us_research is None
+    # KR news by content (정민님 2026-10-18 저녁 ②): no article in the document, the headline tone counts.
+    assert analysis.news == ()
+    assert analysis.news_activity is not None
+    assert analysis.news_activity.tone == "BAD"
+    assert (analysis.news_activity.recent_good, analysis.news_activity.recent_bad) == (1, 2)
+    assert [item.tone for item in analysis.news_activity.items] == ["BAD", "BAD", "GOOD"]
     assert analysis.valuation is None
     assert analysis.derived_metrics.preferred_spread is not None
     assert analysis.derived_metrics.market_cap is not None

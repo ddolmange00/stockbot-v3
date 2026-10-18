@@ -781,6 +781,73 @@ impl TickerNews {
             .zip(self.tones.iter().copied())
             .collect()
     }
+
+    /// Adds what one row says ([`news_entry`]).
+    pub fn push(&mut self, entry: NewsEntry) {
+        match entry {
+            NewsEntry::Read { day, from } => self.reads.push((day, from)),
+            NewsEntry::Item { day, tone } => {
+                self.published.push(day);
+                self.tones.push(tone);
+            }
+        }
+    }
+}
+
+/// What one `company_news.v1` row adds to its ticker's news ([`news_entry`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewsEntry {
+    /// A complete read (`OK` · `EMPTY`).
+    Read {
+        /// The read day.
+        day: i32,
+        /// The earliest publication day it asked.
+        from: Option<i32>,
+    },
+    /// An item published by the cutoff.
+    Item {
+        /// Its local publication day.
+        day: i32,
+        /// Its headline's tone.
+        tone: crate::news_tone::Tone,
+    },
+}
+
+/// What `row` adds at `cutoff_ns` — the screen's and the company analysis's one rule: a row
+/// received by the cutoff; a read when complete (`OK` · `EMPTY`), an item when published by the
+/// cutoff (its `tz` day, its headline read in `lang`); nothing else.
+pub fn news_entry(
+    row: &crate::company_news::NewsRow,
+    tz: chrono_tz::Tz,
+    lang: crate::news_tone::Lang,
+    cutoff_ns: i64,
+) -> Option<NewsEntry> {
+    if row.available_at_ns > cutoff_ns {
+        return None;
+    }
+    if row.is_read() {
+        let complete = matches!(
+            row.status.as_deref(),
+            Some(crate::company_news::OK | crate::company_news::EMPTY)
+        );
+        let day = row
+            .item_key
+            .strip_prefix("read|")
+            .and_then(|d| crate::time::parse_date(d).ok())?;
+        return complete.then_some(NewsEntry::Read {
+            day,
+            from: row.window_from,
+        });
+    }
+    let day = row
+        .published_at_ns
+        .filter(|ns| *ns <= cutoff_ns)
+        .and_then(|ns| session_date(tz, ns))
+        .map(date32)?;
+    Some(NewsEntry::Item {
+        day,
+        tone: crate::news_tone::tone(lang, row.headline.as_deref().unwrap_or_default()),
+    })
 }
 
 /// The news of a market.
@@ -813,39 +880,9 @@ pub fn read_news(analysis: &Path, market: MarketId, clock: Clock) -> Result<News
     for month in months {
         for row in crate::company_news::read_market_month(analysis, market.code(), &month)? {
             out.rows += 1;
-            if row.available_at_ns > clock.cutoff_ns {
-                continue;
+            if let Some(entry) = news_entry(&row, tz, lang, clock.cutoff_ns) {
+                out.by_ticker.entry(row.ticker).or_default().push(entry);
             }
-            if row.is_read() {
-                let complete = matches!(
-                    row.status.as_deref(),
-                    Some(crate::company_news::OK | crate::company_news::EMPTY)
-                );
-                let day = row
-                    .item_key
-                    .strip_prefix("read|")
-                    .and_then(|d| crate::time::parse_date(d).ok());
-                if let (true, Some(day)) = (complete, day) {
-                    out.by_ticker
-                        .entry(row.ticker)
-                        .or_default()
-                        .reads
-                        .push((day, row.window_from));
-                }
-                continue;
-            }
-            let Some(day) = row
-                .published_at_ns
-                .filter(|ns| *ns <= clock.cutoff_ns)
-                .and_then(|ns| session_date(tz, ns))
-                .map(date32)
-            else {
-                continue;
-            };
-            let tone = crate::news_tone::tone(lang, row.headline.as_deref().unwrap_or_default());
-            let own = out.by_ticker.entry(row.ticker).or_default();
-            own.published.push(day);
-            own.tones.push(tone);
         }
     }
     Ok(out)

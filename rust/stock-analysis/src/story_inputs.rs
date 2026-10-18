@@ -822,47 +822,68 @@ pub struct NewsTone {
     pub as_of: Option<i32>,
 }
 
+/// The two windows of [`news_surge`] at the newest complete read day `newest`, each summed on its
+/// own (`days` = counted day → its value, `None` = counted without it): a window needs every day
+/// counted (`READ_GAP`; `NEWS_COUNT_HISTORY_SHORT` when the days start inside it) and known
+/// (`unknown`); a stale or missing newest read decides both. Returns `(recent, base, newest)`.
+pub fn news_windows<T: Copy>(
+    days: &BTreeMap<i32, Option<T>>,
+    newest: Option<i32>,
+    as_of: i32,
+    unknown: Cause,
+    zero: T,
+    add: impl Fn(T, T) -> T,
+) -> (Reading<T>, Reading<T>, Option<i32>) {
+    let Some(newest) = newest.filter(|d| *d <= as_of) else {
+        return (Err(Cause::NotInCoverage), Err(Cause::NotInCoverage), None);
+    };
+    if newest < as_of - 1 {
+        return (Err(Cause::ReadStale), Err(Cause::ReadStale), Some(newest));
+    }
+    let recent_from = newest - NEWS_RECENT_DAYS;
+    let base_from = recent_from - NEWS_BASE_DAYS;
+    let window = |lo: i32, hi: i32| -> Reading<T> {
+        if days.keys().next().is_none_or(|first| *first > lo) {
+            return Err(Cause::NewsCountHistoryShort);
+        }
+        let mut sum = zero;
+        for day in lo..hi {
+            match days.get(&day) {
+                None => return Err(Cause::ReadGap),
+                Some(None) => return Err(unknown),
+                Some(Some(value)) => sum = add(sum, *value),
+            }
+        }
+        Ok(sum)
+    };
+    (
+        window(recent_from, newest),
+        window(base_from, recent_from),
+        Some(newest),
+    )
+}
+
 /// The news tone of one name from `days` (counted day → its headlines by tone, `None` = counted
 /// without its tone — a KR day counted before the tone was stored) and its newest complete read day
-/// `newest`: the windows of [`news_surge`], each read on its own — every day of a window counted
-/// (`READ_GAP`, `NEWS_COUNT_HISTORY_SHORT` when the counts start inside it) and toned
-/// (`NEWS_TONE_HISTORY_SHORT`), so the recent days' tone stands while the base is still short.
+/// `newest` ([`news_windows`]: each window on its own, a day without its tone
+/// `NEWS_TONE_HISTORY_SHORT`), so the recent days' tone stands while the base is still short.
 pub fn news_tone(
     days: &BTreeMap<i32, Option<ToneCounts>>,
     newest: Option<i32>,
     as_of: i32,
 ) -> NewsTone {
-    let missing = |cause: Cause, at: Option<i32>| NewsTone {
-        recent: Err(cause),
-        base: Err(cause),
-        as_of: at,
-    };
-    let Some(newest) = newest.filter(|d| *d <= as_of) else {
-        return missing(Cause::NotInCoverage, None);
-    };
-    if newest < as_of - 1 {
-        return missing(Cause::ReadStale, Some(newest));
-    }
-    let recent_from = newest - NEWS_RECENT_DAYS;
-    let base_from = recent_from - NEWS_BASE_DAYS;
-    let window = |lo: i32, hi: i32| -> Reading<ToneCounts> {
-        if days.keys().next().is_none_or(|first| *first > lo) {
-            return Err(Cause::NewsCountHistoryShort);
-        }
-        let mut sum = ToneCounts::default();
-        for day in lo..hi {
-            match days.get(&day) {
-                None => return Err(Cause::ReadGap),
-                Some(None) => return Err(Cause::NewsToneHistoryShort),
-                Some(Some(counts)) => sum = sum.plus(*counts),
-            }
-        }
-        Ok(sum)
-    };
+    let (recent, base, as_of) = news_windows(
+        days,
+        newest,
+        as_of,
+        Cause::NewsToneHistoryShort,
+        ToneCounts::default(),
+        ToneCounts::plus,
+    );
     NewsTone {
-        recent: window(recent_from, newest),
-        base: window(base_from, recent_from),
-        as_of: Some(newest),
+        recent,
+        base,
+        as_of,
     }
 }
 

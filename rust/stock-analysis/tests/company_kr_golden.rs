@@ -19,10 +19,12 @@ use stock_analysis::company_kr::issuer::Filer;
 use stock_analysis::company_kr::price::{self, Inputs, Peers, PreferredLane, ShareBlock};
 use stock_analysis::company_kr::short::{self, BalanceDay};
 use stock_analysis::company_kr::{
-    Draft, Evidence, NOT_ASSEMBLED, Request, business, consensus, finish, fundamentals,
+    Draft, Evidence, NOT_ASSEMBLED, Request, business, consensus, finish, fundamentals, news,
 };
+use stock_analysis::company_news::NewsRow;
 use stock_analysis::company_us::price::{DayBar, SessionCalendar};
 use stock_analysis::py_compat::{PyDict, PyValue};
+use stock_analysis::screen_sources::StoredNewsDay;
 use stock_analysis::staging::PeriodRow;
 use stock_data::screen::pyf::Ohlcv;
 
@@ -165,6 +167,80 @@ fn credit_row(deal: i32, balance: f64) -> Stored {
         row: PyValue::Dict(d),
         balance: (Some(balance), Some(0.36)),
     }
+}
+
+/// A `company_news.v1` KR row of 005930 received at `at`.
+fn news_row(kind: &str, key: &str, at: i64, published: Option<i64>, headline: &str) -> NewsRow {
+    NewsRow {
+        market: "KR".into(),
+        row_kind: kind.into(),
+        instrument_id: Some("KR-005930".into()),
+        ticker: "005930".into(),
+        name_queried: Some("삼성전자".into()),
+        item_key: key.into(),
+        provider_id: None,
+        published_at_ns: published,
+        headline: (!headline.is_empty()).then(|| headline.to_string()),
+        source: None,
+        url: Some(format!("https://news.example.com/{key}")),
+        summary: None,
+        category: None,
+        related: None,
+        window_from: None,
+        window_to: None,
+        items: None,
+        status: (kind == "READ").then(|| "OK".to_string()),
+        available_at_ns: at,
+        last_seen_ns: at,
+        source_id: stock_analysis::company_news::NAVER_SOURCE_ID.into(),
+        source_revision: stock_analysis::company_news::NAVER_SOURCE_REVISION.into(),
+        collected_at_ns: at,
+    }
+}
+
+/// The news section: 67 stored days (two headlines a day, one 호재) and the last three days'
+/// held items — 수주(호재) · 급락(악재) · 유상증자 결정(악재) — read the day of the cutoff.
+fn news_section(request: &Request) -> stock_analysis::company_us::Loaded {
+    const DAY: i64 = 86_400_000_000_000;
+    let as_of = day("2026-08-20");
+    // Seoul noon of a day (UTC ns).
+    let noon = |d: i32| i64::from(d) * DAY + 3 * 3_600_000_000_000;
+    let mut stored: BTreeMap<i32, StoredNewsDay> = BTreeMap::new();
+    for d in (as_of - 70)..(as_of - 3) {
+        stored.insert(
+            d,
+            StoredNewsDay {
+                items: Some(2),
+                good: Some(1),
+                bad: Some(0),
+                neutral: Some(1),
+                tone_rule: Some(stock_analysis::news_tone::RULE_CODE),
+            },
+        );
+    }
+    let read = |d: i32| {
+        news_row(
+            "READ",
+            &format!("read|{}", stock_analysis::time::date_label(d)),
+            noon(d),
+            None,
+            "",
+        )
+    };
+    let mut rows = vec![read(as_of - 2), read(as_of - 1), read(as_of)];
+    rows[0].window_from = Some(as_of - 5);
+    for (key, d, headline) in [
+        (
+            "naver_0001",
+            as_of - 3,
+            "삼성전자, 美 빅테크와 <b>공급계약</b> 체결",
+        ),
+        ("naver_0002", as_of - 2, "삼성전자 주가 급락…외국인 매도"),
+        ("naver_0003", as_of - 1, "삼성전자 계열사 유상증자 결정"),
+    ] {
+        rows.push(news_row("ITEM", key, noon(d) + 1, Some(noon(d)), headline));
+    }
+    news::from_parts(request, "005930", &rows, &stored).expect("news")
 }
 
 fn draft(request: &Request) -> Draft {
@@ -407,6 +483,7 @@ fn draft(request: &Request) -> Draft {
         &business::sentences(region),
         None,
     );
+    let news = news_section(request);
     Draft {
         sections: vec![
             id.evidence,
@@ -414,7 +491,7 @@ fn draft(request: &Request) -> Draft {
             funds.evidence,
             pending("disclosures"),
             prices.price_evidence,
-            pending("news"),
+            news.evidence,
             supply.evidence,
             short_interest.evidence,
             consensus.evidence,
@@ -432,6 +509,7 @@ fn draft(request: &Request) -> Draft {
         supply_snapshot: Some(supply.payload),
         short_interest: Some(short_interest.payload),
         news: Vec::new(),
+        news_activity: Some(news.payload),
         technicals: prices.technicals,
         consensus: Some(consensus.payload),
         investor_flow: Some(investor.payload),
@@ -487,10 +565,7 @@ fn the_document_of_a_fixed_draft_is_the_golden() {
         "005930.benchmark.json",
         &format!("{}\n", serde_json::to_string_pretty(&closes).expect("json")),
     );
-    assert_eq!(
-        done.not_assembled,
-        vec!["disclosures".to_string(), "news".to_string()]
-    );
+    assert_eq!(done.not_assembled, vec!["disclosures".to_string()]);
     let healthy = |section: &str| {
         done.health
             .iter()
@@ -501,6 +576,7 @@ fn the_document_of_a_fixed_draft_is_the_golden() {
         "business",
         "fundamentals",
         "price_bars",
+        "news",
         "ownership",
         "short",
         "consensus",
