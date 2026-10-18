@@ -428,6 +428,7 @@ use super::forecast_inputs::{
 };
 use super::gate_preview::{GatePreview, PREVIEW_MAX_PER_RUN, PreviewOutcome};
 use super::hot_set::CandidateHints;
+use super::junk_filter;
 use super::lake_daily::{LakeDailySource, RefusedRow};
 use super::lake_intraday::{self, IntradayHistory};
 use super::lake_tail::{LakeTailSource, TailPin, TailTape};
@@ -457,7 +458,6 @@ use super::scan::{
     ScanOutput, ScanRuntime, ScanSnapshot, draft_for, fact_event_id, waits_for_entry,
 };
 use super::setup_priority::SetupPriorityTable;
-use super::junk_filter;
 use super::universe_gate::{GateInputs, UniverseExclusion, UniverseGate, completed_session};
 use super::us_universe_gate;
 use super::valuation::{
@@ -6719,8 +6719,7 @@ impl Runner {
             at_ns,
         )
         .passed();
-        let oldest =
-            super::liquidity_floor::previous_session(calendar, session).unwrap_or(session);
+        let oldest = super::liquidity_floor::previous_session(calendar, session).unwrap_or(session);
         let cash = self
             .lake_inputs
             .story_run(market, instrument, at_ns)
@@ -10164,25 +10163,55 @@ impl Runner {
                 now_ns,
             );
             let id = record.id().as_str().to_owned();
+            // FLOW-1018 §1-1 / §1-3 (T1.1): the instrument's first-filter screen now — a holding
+            // junk rule takes the row off both lists (display only: the candidate keeps its life).
+            let screen = || {
+                let calendar = self.composition.boot.calendar(market);
+                completed_session(calendar, now_ns).map_or_else(
+                    || Ok(Some(super::candidate_lists::first_filter_unplaced())),
+                    |completed| {
+                        super::candidate_lists::first_filter(&junk_filter::judge_at(
+                            &self.lake_inputs,
+                            market,
+                            instrument,
+                            (completed, calendar),
+                            now_ns,
+                        ))
+                    },
+                )
+            };
             match (
                 place(record, session, now_ns),
                 record.scenario(),
                 record.entry(),
             ) {
-                (Ok((list, why)), Some(scenario), Some(entry)) => pass.members.push(Member {
-                    scores: self.list_previews.get(&id).map_or_else(
-                        || ListScores::blank(PREVIEW_NOT_COMPUTED),
-                        |held| held.scores.clone(),
-                    ),
-                    candidate_id: id,
-                    instrument_id: instrument.to_owned(),
-                    market: market.code().to_owned(),
-                    strategy_id: record.id().strategy_id().to_owned(),
-                    list,
-                    why,
-                    entry_state: entry_code(entry),
-                    scenario: (scenario.scenario_id().to_owned(), scenario.revision()),
-                }),
+                (Ok((list, why)), Some(scenario), Some(entry)) => match screen() {
+                    Ok(first_filter) => pass.members.push(Member {
+                        scores: self.list_previews.get(&id).map_or_else(
+                            || ListScores::blank(PREVIEW_NOT_COMPUTED),
+                            |held| held.scores.clone(),
+                        ),
+                        candidate_id: id,
+                        instrument_id: instrument.to_owned(),
+                        market: market.code().to_owned(),
+                        strategy_id: record.id().strategy_id().to_owned(),
+                        list,
+                        why,
+                        entry_state: entry_code(entry),
+                        scenario: (scenario.scenario_id().to_owned(), scenario.revision()),
+                        first_filter,
+                    }),
+                    Err(reason) => {
+                        pass.off.insert(
+                            id,
+                            Off {
+                                instrument_id: instrument.to_owned(),
+                                market: market.code().to_owned(),
+                                reason,
+                            },
+                        );
+                    }
+                },
                 (Ok(_), _, _) => {
                     pass.off.insert(
                         id,

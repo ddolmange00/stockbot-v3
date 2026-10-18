@@ -2323,9 +2323,10 @@ fn the_runner_facts_change_no_decision() {
                 ("PREVIEW", "UNJUDGED"),
                 "{doc:?}"
             );
+            // No junk run in the rig: the first filter is not judged, and says why (T1.1).
             assert_eq!(
                 doc.first_filter_reason.as_deref(),
-                Some("LISTS_SCREEN_VERDICT_NOT_PRODUCED")
+                Some("LISTS_FIRST_FILTER_UNJUDGED{why=JUNK_RUN_NOT_READ}")
             );
             assert_eq!(
                 doc.arm_distance_atr_blank_reason.as_deref(),

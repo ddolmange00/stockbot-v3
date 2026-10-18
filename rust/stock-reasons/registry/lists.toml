@@ -127,10 +127,20 @@ kind = "data_gap"
 severity = "info"
 
 [[reason]]
-code = "LISTS_SCREEN_VERDICT_NOT_PRODUCED"
-ko = "1차 필터 판정이 아직 생산되지 않음 — 통과로 보지 않고 미판정으로 둠"
-kind = "data_gap"
+code = "LISTS_FIRST_FILTER_UNJUDGED"
+ko = "1차 필터(잡주 거르개)를 판정하지 못함 — 통과로 보지 않고 미판정으로 둠"
+detail = "인자는 거르개가 판정하지 못한 까닭(판정 실행 없음 · 실행이 오래됨 · 규칙 판이 다름 · 세션을 정하지 못함)"
+kind = "unjudged"
 severity = "info"
+args = { why = "reason" }
+
+[[reason]]
+code = "LISTS_FIRST_FILTER_FAILED"
+ko = "1차 필터(잡주 거르개)에 걸려 목록에서 빠짐"
+detail = "인자는 성립한 잡주 규칙. 목록에서만 빠지고 후보 수명은 그대로다(1차 필터는 새 발견과 관찰 요청만 막는다)"
+kind = "record"
+severity = "info"
+args = { rule = "reason" }
 
 [[reason]]
 code = "LISTS_ARM_DISTANCE_NOT_STATED"
