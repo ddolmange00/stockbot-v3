@@ -41,6 +41,7 @@
   } from './reports';
   import ReportFactView from './ReportFactView.svelte';
   import { entriesText } from './view';
+  import { missingCapability } from '../analysis/view';
 
   let { market }: { market: BriefMarket } = $props();
 
@@ -231,7 +232,7 @@
                     <p class="sname">
                       <b>{say('reportKey', s.name, s.name)}</b>
                       {#if s.health && s.health !== 'VALID'}<span class="health">{say('status', s.health, s.health)}</span>{/if}
-                      {#if s.missing_capabilities.length}<Mark tone="muted" text="빠진 능력 {s.missing_capabilities.length}" label="빠진 능력" reason={s.missing_capabilities.join(' · ')} />{/if}
+                      {#if s.missing_capabilities.length}<Mark tone="muted" text="빠진 능력 {s.missing_capabilities.length}" label="빠진 능력" reason={s.missing_capabilities.map((c) => missingCapability(c).label).join(' · ')} />{/if}
                     </p>
                     {#if s.facts.length === 0 && !s.health}<p class="none">없음</p>{/if}
                     <div class="facts">
