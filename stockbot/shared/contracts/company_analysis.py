@@ -1805,27 +1805,47 @@ class RecommendationTrend:
     정직 표기한다(가짜 목표가를 지어내지 않는다 · 원칙 A). ``ConsensusOpinion`` 과 **별 축**이라
     같은 :class:`ConsensusSnapshot` 안에 둘이 공존할 수 있으나(현재는 시장별 배타 사용), 어느 쪽도
     다른 쪽을 대체하지 않는다.
+
+    원문에 없는 카운트는 0 이 아니라 ``None`` 이고, 그때 ``blank_reason`` 이 이유를 적는다(G2-T4
+    LOW 10 2026-10-19 — 0 으로 채우면 "그 분류 의견 없음"이라는 거짓 사실이 된다).
     """
 
     period: str            # YYYY-MM-DD (집계 월)
-    strong_buy: int
-    buy: int
-    hold: int
-    sell: int
-    strong_sell: int
+    strong_buy: int | None
+    buy: int | None
+    hold: int | None
+    sell: int | None
+    strong_sell: int | None
+    blank_reason: str | None = None  # null 카운트가 있으면 필수, 없으면 None
 
     def __post_init__(self) -> None:
         _calendar_date(self.period, "recommendation period")
+        missing = False
         for name in ("strong_buy", "buy", "hold", "sell", "strong_sell"):
             value = getattr(self, name)
+            if value is None:
+                missing = True
+                continue
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise CompanyAnalysisContractError(
                     f"recommendation {name} must be a non-negative integer"
                 )
+        _optional_text(self.blank_reason, "recommendation blank_reason")
+        if missing and self.blank_reason is None:
+            raise CompanyAnalysisContractError(
+                "recommendation counts left null need a blank_reason"
+            )
+        if not missing and self.blank_reason is not None:
+            raise CompanyAnalysisContractError(
+                "recommendation blank_reason requires a null count"
+            )
 
     @property
-    def total(self) -> int:
-        return self.strong_buy + self.buy + self.hold + self.sell + self.strong_sell
+    def total(self) -> int | None:
+        counts = (self.strong_buy, self.buy, self.hold, self.sell, self.strong_sell)
+        if any(count is None for count in counts):
+            return None
+        return sum(cast('int', count) for count in counts)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1835,6 +1855,7 @@ class RecommendationTrend:
             "hold": self.hold,
             "sell": self.sell,
             "strong_sell": self.strong_sell,
+            "blank_reason": self.blank_reason,
         }
 
     @classmethod
@@ -1845,6 +1866,7 @@ class RecommendationTrend:
             period=cast('str', raw.get("period")),
             strong_buy=cast('int', raw.get("strong_buy")), buy=cast('int', raw.get("buy")), hold=cast('int', raw.get("hold")),
             sell=cast('int', raw.get("sell")), strong_sell=cast('int', raw.get("strong_sell")),
+            blank_reason=cast('str | None', raw.get("blank_reason")),
         )
 
 

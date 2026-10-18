@@ -1175,6 +1175,28 @@ def test_recommendation_trend_must_be_newest_first_and_nonnegative() -> None:
                             hold=0, sell=0, strong_sell=0)
 
 
+def test_recommendation_trend_states_a_missing_count_as_null_with_its_reason() -> None:
+    """원문에 없는 카운트는 0 이 아니라 null + blank_reason(G2-T4 LOW 10) — 합계도 모른다."""
+    trend = RecommendationTrend(period="2026-08-01", strong_buy=13, buy=24, hold=14,
+                                sell=None, strong_sell=None,
+                                blank_reason="Finnhub recommendation 원문에 sell·strong_sell 카운트가 없음")
+    assert trend.total is None
+    assert RecommendationTrend.from_dict(trend.to_dict()) == trend
+    full = RecommendationTrend(period="2026-08-01", strong_buy=1, buy=1, hold=1, sell=0, strong_sell=0)
+    assert full.total == 3 and full.to_dict()["blank_reason"] is None
+    # An older document without the key reads as before.
+    legacy = {k: v for k, v in full.to_dict().items() if k != "blank_reason"}
+    assert RecommendationTrend.from_dict(legacy) == full
+    with pytest.raises(CompanyAnalysisContractError, match="need a blank_reason"):
+        RecommendationTrend(period="2026-08-01", strong_buy=1, buy=1, hold=1, sell=None, strong_sell=0)
+    with pytest.raises(CompanyAnalysisContractError, match="requires a null count"):
+        RecommendationTrend(period="2026-08-01", strong_buy=1, buy=1, hold=1, sell=0, strong_sell=0,
+                            blank_reason="x")
+    with pytest.raises(CompanyAnalysisContractError, match="non-empty string"):
+        RecommendationTrend(period="2026-08-01", strong_buy=1, buy=1, hold=1, sell=None, strong_sell=0,
+                            blank_reason=" ")
+
+
 def test_consensus_summary_refuses_to_average_stale_target_prices() -> None:
     """현대무벡스(319400) 실사고 형태 — NotRated 다수 + 낡은 목표가 2건.
 

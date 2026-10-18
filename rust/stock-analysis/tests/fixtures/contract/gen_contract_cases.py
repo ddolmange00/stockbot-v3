@@ -976,6 +976,16 @@ def consensus_cases() -> list[tuple[str, str, list[dict[str, Any]]]]:
         ("rec_count_negative", "dart_cash_derivation", [s(f"{c0}/recommendations", [{**rec, "buy": -1}])]),
         ("rec_count_bool", "dart_cash_derivation", [s(f"{c0}/recommendations", [{**rec, "hold": False}])]),
         ("rec_order", "dart_cash_derivation", [s(f"{c0}/recommendations", [rec, {**rec, "period": "2026-07-02"}])]),
+        ("rec_null_with_reason", "dart_cash_derivation",
+         [s(f"{c0}/recommendations", [{**rec, "sell": None, "blank_reason": "원문에 sell 카운트가 없음"}])]),
+        ("rec_absent_with_reason", "dart_cash_derivation",
+         [s(f"{c0}/recommendations", [{k: v for k, v in {**rec, "blank_reason": "원문에 hold 없음"}.items() if k != "hold"}])]),
+        ("rec_null_without_reason", "dart_cash_derivation", [s(f"{c0}/recommendations", [{**rec, "sell": None}])]),
+        ("rec_reason_without_null", "dart_cash_derivation", [s(f"{c0}/recommendations", [{**rec, "blank_reason": "x"}])]),
+        ("rec_reason_blank", "dart_cash_derivation",
+         [s(f"{c0}/recommendations", [{**rec, "sell": None, "blank_reason": " "}])]),
+        ("rec_reason_number", "dart_cash_derivation",
+         [s(f"{c0}/recommendations", [{**rec, "sell": None, "blank_reason": 3}])]),
         ("cons_unpinned", "dart_cash_derivation", [s(f"{c0}/source_revision", "rev:other")]),
     ]
 

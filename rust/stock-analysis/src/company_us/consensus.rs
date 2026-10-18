@@ -34,6 +34,14 @@ pub const FRESH_DAYS: i32 = 8;
 const NOTE: &str = "Finnhub 애널리스트 의견 집계(매수/보유/매도 카운트) · 증권사별 목표가는 무료 티어 부재 — 국장 컨센서스보다 밀도 낮음";
 const COUNTS: [&str; 5] = ["strong_buy", "buy", "hold", "sell", "strong_sell"];
 
+/// The `blank_reason` of a month whose `absent` counts Finnhub's answer did not state.
+fn absent_reason(absent: &[&str]) -> String {
+    format!(
+        "Finnhub recommendation 원문에 {} 카운트가 없음 — 0 으로 채우지 않음",
+        absent.join("·")
+    )
+}
+
 /// The consensus section from `rows` (the ticker's `consensus.v1` rows; module doc).
 pub fn from_rows(request: &Request, rows: &[crate::consensus::ConsensusRow]) -> Outcome {
     let known: Vec<_> = as_of(rows, request.cutoff_ns)
@@ -67,17 +75,31 @@ pub fn from_rows(request: &Request, rows: &[crate::consensus::ConsensusRow]) -> 
         ));
     };
     let latest = date_label(*latest);
-    let mut filled = false;
+    let mut blank = false;
     let trends: Vec<PyValue> = ordered
         .iter()
         .map(|(period, counts)| {
             let mut d = PyDict::new();
             d.set("period", date_label(*period));
+            let mut absent = Vec::new();
             for metric in COUNTS {
-                let count = counts.get(metric).copied();
-                filled |= count.is_none();
-                d.set(metric, PyValue::Int(count.unwrap_or(0).max(0)));
+                match counts.get(metric) {
+                    Some(count) => d.set(metric, PyValue::Int((*count).max(0))),
+                    None => {
+                        absent.push(metric);
+                        d.set(metric, PyValue::None);
+                    }
+                }
             }
+            blank |= !absent.is_empty();
+            d.set(
+                "blank_reason",
+                if absent.is_empty() {
+                    PyValue::None
+                } else {
+                    PyValue::from(absent_reason(&absent).as_str())
+                },
+            );
             PyValue::Dict(d)
         })
         .collect();
@@ -91,8 +113,11 @@ pub fn from_rows(request: &Request, rows: &[crate::consensus::ConsensusRow]) -> 
     );
     let end = request.et_day();
     let mut notes = vec![NOTE.to_string()];
-    if filled {
-        notes.push("일부 월의 카운트가 원문에 없어 0으로 채움(Python 파서 규칙)".to_string());
+    if blank {
+        notes.push(
+            "일부 월의 카운트가 Finnhub 원문에 없음 — 0 으로 채우지 않고 비움(그 달의 blank_reason)"
+                .to_string(),
+        );
     }
     let stale = observed < end - FRESH_DAYS;
     if stale {
@@ -192,20 +217,86 @@ mod tests {
         let request = Request::new("AAPL", 1_792_048_863_123_456_000);
         let mut rows = Vec::new();
         for metric in COUNTS {
-            rows.push(row("2026-09-01", metric, 3.0, "2026-10-10", 1_791_700_000_000_000_000));
-            rows.push(row("2026-10-01", metric, 4.0, "2026-10-10", 1_791_700_000_000_000_000));
+            rows.push(row(
+                "2026-09-01",
+                metric,
+                3.0,
+                "2026-10-10",
+                1_791_700_000_000_000_000,
+            ));
+            rows.push(row(
+                "2026-10-01",
+                metric,
+                4.0,
+                "2026-10-10",
+                1_791_700_000_000_000_000,
+            ));
             // a later read, received after the cutoff
-            rows.push(row("2026-10-01", metric, 9.0, "2026-10-16", 1_792_200_000_000_000_000));
+            rows.push(row(
+                "2026-10-01",
+                metric,
+                9.0,
+                "2026-10-16",
+                1_792_200_000_000_000_000,
+            ));
         }
         let loaded = from_rows(&request, &rows).expect("consensus");
         let snap = loaded.payload.as_dict().expect("dict");
-        assert_eq!(snap.get("latest_date").and_then(PyValue::as_str), Some("2026-10-01"));
-        let trends = snap.get("recommendations").and_then(PyValue::as_list).expect("list");
+        assert_eq!(
+            snap.get("latest_date").and_then(PyValue::as_str),
+            Some("2026-10-01")
+        );
+        let trends = snap
+            .get("recommendations")
+            .and_then(PyValue::as_list)
+            .expect("list");
         assert_eq!(trends.len(), 2);
         assert_eq!(
             trends[0].as_dict().and_then(|t| t.get("buy")).cloned(),
             Some(PyValue::Int(4))
         );
         assert_eq!(loaded.evidence.health, super::super::Health::Live);
+        assert_eq!(
+            trends[0]
+                .as_dict()
+                .and_then(|t| t.get("blank_reason"))
+                .cloned(),
+            Some(PyValue::None)
+        );
+    }
+
+    /// A count Finnhub's answer did not state is null with the month's `blank_reason`, never 0
+    /// (G2-T4 LOW 10); the snapshot's note says so.
+    #[test]
+    fn a_count_not_stated_is_null_with_its_reason() {
+        let request = Request::new("AAPL", 1_792_048_863_123_456_000);
+        let rows: Vec<_> = ["strong_buy", "buy", "hold"]
+            .iter()
+            .map(|metric| {
+                row(
+                    "2026-10-01",
+                    metric,
+                    4.0,
+                    "2026-10-10",
+                    1_791_700_000_000_000_000,
+                )
+            })
+            .collect();
+        let loaded = from_rows(&request, &rows).expect("consensus");
+        let snap = loaded.payload.as_dict().expect("dict");
+        let trend = snap
+            .get("recommendations")
+            .and_then(PyValue::as_list)
+            .and_then(|t| t[0].as_dict())
+            .expect("a month");
+        assert_eq!(trend.get("sell").cloned(), Some(PyValue::None));
+        assert_eq!(trend.get("strong_sell").cloned(), Some(PyValue::None));
+        assert_eq!(trend.get("hold").cloned(), Some(PyValue::Int(4)));
+        assert_eq!(
+            trend.get("blank_reason").and_then(PyValue::as_str),
+            Some(absent_reason(&["sell", "strong_sell"]).as_str())
+        );
+        let notes = format!("{:?}", snap.get("notes"));
+        assert!(notes.contains("0 으로 채우지 않고"), "{notes}");
     }
 }

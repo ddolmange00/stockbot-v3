@@ -76,6 +76,9 @@ fn record_of(row: &OfficialRow) -> Option<(String, String, PyValue, String)> {
     let period = crate::time::date_label(row.period?);
     let title = row.title.as_deref()?;
     let url = row.source_url.as_deref()?;
+    // A field the record does not state is no metric — never a made-up value (G2-T4 LOW 10:
+    // a product count of 0, a sponsor "None"); the note names it.
+    let mut absent: Vec<&str> = Vec::new();
     let (metrics, note) = match row.source.as_str() {
         CTGOV => {
             let nct = row.record_id.strip_prefix("ctgov:")?;
@@ -96,40 +99,51 @@ fn record_of(row: &OfficialRow) -> Option<(String, String, PyValue, String)> {
             if let Some(phases) = row.phases.as_deref().filter(|p| !p.is_empty()) {
                 metrics.push(metric("phases", "임상 단계", PyValue::from(phases), None));
             }
-            metrics.push(metric(
-                "lead_sponsor",
-                "책임 스폰서",
-                PyValue::from(row.sponsor.as_deref().unwrap_or("None")),
-                None,
-            ));
+            match row.sponsor.as_deref() {
+                Some(sponsor) => {
+                    metrics.push(metric(
+                        "lead_sponsor",
+                        "책임 스폰서",
+                        PyValue::from(sponsor),
+                        None,
+                    ));
+                }
+                None => absent.push("책임 스폰서"),
+            }
             (
                 metrics,
                 "책임 스폰서 정규화명이 회사명과 정확히 일치한 공개 임상시험입니다.",
             )
         }
-        OPENFDA => (
-            vec![
-                metric(
-                    "application_number",
-                    "신청번호",
-                    PyValue::from(row.application_number.as_deref()?),
-                    None,
-                ),
-                metric(
-                    "sponsor",
-                    "스폰서",
-                    PyValue::from(row.sponsor.as_deref().unwrap_or("None")),
-                    None,
-                ),
-                metric(
-                    "product_count",
-                    "제품 수",
-                    PyValue::Int(row.product_count.unwrap_or(0)),
-                    None,
-                ),
-            ],
-            "openFDA Drugs@FDA 신청 기록이며 의료 판단 자료가 아닙니다.",
-        ),
+        OPENFDA => {
+            let mut metrics = vec![metric(
+                "application_number",
+                "신청번호",
+                PyValue::from(row.application_number.as_deref()?),
+                None,
+            )];
+            match row.sponsor.as_deref() {
+                Some(sponsor) => {
+                    metrics.push(metric("sponsor", "스폰서", PyValue::from(sponsor), None))
+                }
+                None => absent.push("스폰서"),
+            }
+            match row.product_count {
+                Some(count) => {
+                    metrics.push(metric(
+                        "product_count",
+                        "제품 수",
+                        PyValue::Int(count),
+                        None,
+                    ));
+                }
+                None => absent.push("제품 수"),
+            }
+            (
+                metrics,
+                "openFDA Drugs@FDA 신청 기록이며 의료 판단 자료가 아닙니다.",
+            )
+        }
         _ => return None,
     };
     let fields: Vec<String> = metrics
@@ -145,6 +159,11 @@ fn record_of(row: &OfficialRow) -> Option<(String, String, PyValue, String)> {
         .collect();
     let digest_text = format!("{}:{period}:{}", row.record_id, fields.join(","));
     let kind = row.kind.as_deref()?;
+    let note = if absent.is_empty() {
+        note.to_string()
+    } else {
+        format!("{note} 원문에 {} 항목이 없어 비움.", absent.join("·"))
+    };
     Some((
         period.clone(),
         row.record_id.clone(),
@@ -155,7 +174,7 @@ fn record_of(row: &OfficialRow) -> Option<(String, String, PyValue, String)> {
             &period,
             url,
             metrics,
-            Some(note),
+            Some(&note),
         ),
         digest_text,
     ))
@@ -418,6 +437,30 @@ mod tests {
         ]
         .join("|");
         assert_eq!(c.revision, Some(revision("official_sector_", &expected)));
+    }
+
+    /// A field the record does not state is no metric (never a product count of 0 or a sponsor
+    /// "None" — G2-T4 LOW 10); the record's note names it.
+    #[test]
+    fn a_field_not_stated_is_no_metric_and_the_note_says_so() {
+        let request = Request::new("ACME", CUTOFF);
+        let before = CUTOFF - 3 * NS_PER_DAY;
+        let mut bare = application("NDA2", "2026-03-11", before);
+        bare.product_count = None;
+        bare.sponsor = None;
+        let rows = vec![bare, read(OPENFDA, OK, before)];
+        let c = from_rows(&request, Some("Health Care"), Some("Biotechnology"), &rows);
+        let text = crate::company_us::compact_sorted(&c.records[0]);
+        assert!(
+            !text.contains("product_count") && !text.contains("\"None\""),
+            "{text}"
+        );
+        assert!(
+            text.contains("원문에 스폰서·제품 수 항목이 없어 비움."),
+            "{text}"
+        );
+        let expected = "openfda:NDA2:2026-03-11:application_number=NDA2";
+        assert_eq!(c.revision, Some(revision("official_sector_", expected)));
     }
 
     /// The Python's gaps: a failed source with no record is BROKEN; a failed source beside records

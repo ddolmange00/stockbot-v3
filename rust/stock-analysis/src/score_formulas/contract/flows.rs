@@ -111,16 +111,30 @@ fn consensus_opinion(raw: &Value) -> Py<&str> {
     Ok(date)
 }
 
-/// `RecommendationTrend.from_dict` + `__post_init__` → its `period`.
+/// `RecommendationTrend.from_dict` + `__post_init__` → its `period`: a count is a non-negative
+/// integer or null (absent = null), a null count needs a `blank_reason` and a `blank_reason` a null
+/// count.
 fn recommendation(raw: &Value) -> Py<&str> {
     let doc = object(Some(raw), "recommendation trend must be an object")?;
     let period = calendar_date(doc.get("period"), "recommendation period")?;
+    let mut missing = false;
     for name in ["strong_buy", "buy", "hold", "sell", "strong_sell"] {
-        if !count_ok(doc.get(name)) {
-            return Err(ca(format!(
-                "recommendation {name} must be a non-negative integer"
-            )));
+        match doc.get(name) {
+            None | Some(Value::Null) => missing = true,
+            value if !count_ok(value) => {
+                return Err(ca(format!(
+                    "recommendation {name} must be a non-negative integer"
+                )));
+            }
+            _ => {}
         }
+    }
+    let reason = optional_text(doc.get("blank_reason"), "recommendation blank_reason")?;
+    if missing && reason.is_none() {
+        return Err(ca("recommendation counts left null need a blank_reason"));
+    }
+    if !missing && reason.is_some() {
+        return Err(ca("recommendation blank_reason requires a null count"));
     }
     Ok(period)
 }
