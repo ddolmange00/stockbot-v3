@@ -2,7 +2,7 @@
 //! the latest value of every `MKT:KR` / `MKT:US` feature (except the families no screen
 //! reads, counted in `latest_omitted` — `LATEST_OMITTED`) with its own clocks and an
 //! age verdict, plus a series for the daily gauges (VKOSPI, KOSPI, KOSDAQ, the KOSPI
-//! and CNN fear-greed indices, the KRX close counts of KOSPI advancers and decliners
+//! fear-greed index, the KRX close counts of KOSPI advancers and decliners
 //! and of its 52-week highs and lows) with two display statistics (change from the
 //! previous point, percentile rank within the window). A count (`QTY`) is served as
 //! its number (`value_raw` over `10^value_scale`), the way the latest entry states it.
@@ -25,7 +25,7 @@
 //! The age verdict is this reader's (the producer states quality, the reader judges
 //! age — `stock_domain::feature_rows`), from the row's own `ts_ns`, the moment the
 //! value describes, and every entry names its rule (`stale_rule`): the US values
-//! (CNN) are stale after 36 hours (`age`, `stale_after_minutes` = 2160). KR values
+//! are stale after 36 hours (`age`, `stale_after_minutes` = 2160). KR values
 //! follow the KRX sessions (`stock_data::calendar::session` boundaries) and carry no
 //! minutes — a pre-open expectation stands until the session opens on its own day
 //! (`kr_preopen`), and a session day is a weekday the
@@ -82,12 +82,11 @@ const MONTHS: u32 = 13;
 /// Points kept per series (about a year of sessions).
 const SERIES_POINTS: usize = 260;
 /// Features that carry a series.
-const SERIES_FEATURES: [&str; 9] = [
+const SERIES_FEATURES: [&str; 8] = [
     "kr_mkt_vkospi",
     "kr_mkt_kospi",
     "kr_mkt_kosdaq",
     "kr_mkt_fear_greed_kospi_daily",
-    "us_mkt_fear_greed_cnn",
     "kr_breadth_kospi_adv_close",
     "kr_breadth_kospi_dec_close",
     "kr_breadth_kospi_high52w_close",
@@ -107,8 +106,13 @@ const NS_PER_MINUTE: i64 = 60_000_000_000;
 /// terms forbid storing its data in a retrieval system (f1 2026-10-18,
 /// `docs/research/2026-10-18-free-source-terms.md`), VIX moves to KIS (`us_idx_vix_*`), and
 /// the rows kept until the owner decides on them are not read — nor counted, or a stopped
-/// collector would leave the US health PARTIAL for good.
-const LATEST_OMITTED: [(&str, &str, bool); 2] = [
+/// collector would leave the US health PARTIAL for good. The CNN Fear & Greed rows
+/// (`us_mkt_fear_greed_cnn` and its seven components) are retired the same way: CNN's terms
+/// (<https://www.cnn.com/terms> §3) allow downloads "for your personal use only" with "no
+/// copying" of downloaded material, which does not explicitly permit our automated use (lead
+/// 2026-10-18, `docs/research/2026-10-18-source-terms-addendum.md` C5); the collector is gone and
+/// the stored rows stay until the owner decides on them.
+const LATEST_OMITTED: [(&str, &str, bool); 3] = [
     (
         "cot_",
         "CFTC 미결제 포지션(주간) — 화면 소비자 없음, 응답 크기 예산 때문에 latest 에서 뺌 · health·as_of 계산에는 그대로 들어감",
@@ -117,6 +121,11 @@ const LATEST_OMITTED: [(&str, &str, bool); 2] = [
     (
         "cboe_",
         "Cboe 지수·풋콜 — 약관이 저장을 금지해 수집을 멈춤(VIX 는 KIS 해외지수로), 남은 행은 삭제 결정 전 보관만 · health·as_of 에 넣지 않음",
+        false,
+    ),
+    (
+        "us_mkt_fear_greed_cnn",
+        "CNN 공포·탐욕 — 약관(개인 용도만 · 복제 금지)이 자동 이용을 허락하지 않아 수집을 멈춤(2026-10-18), 남은 행은 삭제 결정 전 보관만 · health·as_of 에 넣지 않음",
         false,
     ),
 ];

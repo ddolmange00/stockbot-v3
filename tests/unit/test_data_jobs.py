@@ -269,7 +269,6 @@ def _collector(calls):
         ),
         ("krx", ["--provider", "krx", "--derive", "kr_fear_greed"], ["KRX_OPENAPI_KEY"]),
         ("ecos", ["--provider", "ecos", "--derive", "kr_fear_greed"], ["BOK_API_KEY"]),
-        ("cnn", ["--provider", "cnn"], []),
         (
             "kis_obs_kr",
             ["--provider", "kis_obs", "--set", "program_daily", "--set", "market_funds"],
@@ -366,8 +365,10 @@ def test_a_five_minute_kr_phase_skips_while_another_kr_phase_commits(in_process)
     state = in_process / "state"
     calls: list = []
     with _common.single_run(state, "market_context-KR"):
+    env = str(_env_file(in_process / "e.env", {"KIS_QUOTE_APP_KEY": "q"}))
         code = module.main(
-            ["--phase", "cnn", "--cwd", str(in_process), "--state-dir", str(state)],
+            ["--phase", "kis_obs_us", "--cwd", str(in_process), "--state-dir", str(state),
+             "--env-file", env],
             collector=_collector(calls),
         )
         assert code == 0 and len(calls) == 1     # US partition: its own lock
@@ -1080,7 +1081,8 @@ def test_a_commit_line_brings_its_manifest_into_the_log(in_process):
         return 0
 
     code = module.main(
-        ["--phase", "cnn", "--cwd", str(in_process), "--state-dir", str(state)],
+        ["--phase", "kis_obs_us", "--cwd", str(in_process), "--state-dir", str(state),
+         "--env-file", str(_env_file(in_process / "e.env", {"KIS_QUOTE_APP_KEY": "q"}))],
         collector=collector,
     )
     assert code == 0

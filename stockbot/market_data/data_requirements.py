@@ -50,14 +50,13 @@ STAGES: tuple[str, ...] = (STAGE_SCAN, STAGE_SCORE, STAGE_SCENARIO, STAGE_ENTRY,
 SOURCE_KIS = "KIS"
 SOURCE_KRX = "KRX"
 SOURCE_ECOS = "ECOS"
-SOURCE_CNN = "CNN"
 SOURCE_CFTC = "CFTC"
 SOURCE_DART = "DART"
 SOURCE_KOFIA = "KOFIA"
 SOURCE_DERIVED = "derived"
 SOURCE_RUNNER = "runner"
 SOURCES: frozenset[str] = frozenset({
-    SOURCE_KIS, SOURCE_KRX, SOURCE_ECOS, SOURCE_CNN, SOURCE_CFTC, SOURCE_DART,
+    SOURCE_KIS, SOURCE_KRX, SOURCE_ECOS, SOURCE_CFTC, SOURCE_DART,
     SOURCE_KOFIA, SOURCE_DERIVED, SOURCE_RUNNER,
 })
 
@@ -271,10 +270,6 @@ _US: tuple[DataAxis, ...] = (
         Evidence(EV_MARKET_FEATURE, ("us_breadth_member_count",)),
         note="lake US D1 → 시장 폭(us_breadth_*) — 화~토 07:45 KST(07:15 아틀라스 잠정치, 15분 간격 재시도 2) + 20:20 확정 재수집 "
         "연쇄 끝(us-daily-final.cmd — 바뀐 세션은 다음 patch 판본으로 재기록)",
-    ),
-    DataAxis(
-        "scan.us_fear_greed", STAGE_SCAN, _MARKET_CONTEXT, "STOCK Data market_context US cnn",
-        (_DESK, _BRIEF), FRESH_SESSION, SOURCE_CNN, "US", Evidence(EV_MARKET_FEATURE, ("us_mkt_fear_greed_cnn",)),
     ),
     DataAxis(
         "scan.us_kis_observe", STAGE_SCAN, _MARKET_CONTEXT, "STOCK Data market_context US kis_obs",

@@ -1,8 +1,8 @@
-"""DAT-22 — 시장 맥락 수집(KIS 시세·KRX·CNN) → lake `features` (`python/stockbot_io`).
+"""DAT-22 — 시장 맥락 수집(KIS 시세·KRX·ECOS) → lake `features` (`python/stockbot_io`).
 
 전부 오프라인(`httpx.MockTransport`)이다. 응답 값은 2026-09-24 실호출(시세 키)에서 줄여 옮겼다:
-KOSPI 폭 311/548/55/0/0 · KOSPI 7080.92 · VKOSPI 42.98 · 국고채10년 ETF 104,395원 · 장전 예상 종합 +2.00% ·
-CNN 34.69. 장중·장전 묶음은 거래일에만 값을 만들므로 요청일을 거래일 2026-09-23(수)으로 두고, 휴장
+KOSPI 폭 311/548/55/0/0 · KOSPI 7080.92 · VKOSPI 42.98 · 국고채10년 ETF 104,395원 · 장전 예상 종합 +2.00%.
+(CNN 공포·탐욕 provider 와 그 시험은 2026-10-18 에 뺐다 — 약관 부록 C5.) 장중·장전 묶음은 거래일에만 값을 만들므로 요청일을 거래일 2026-09-23(수)으로 두고, 휴장
 판정은 2026-09-24(추석)로 본다(`rust/stock-data/tests/golden_calendar.rs` 와 같은 사실).
 보는 것: ① KIS 클라이언트 — 시세 경로·TR 만, quote 키 네임스페이스 가드, 레거시와 같은 토큰 캐시
 재사용·저장 실패 기록, 재시도, 오류 문구에 비밀 없음 ② 수집기 — 휴장일·창 밖이면 시세 TR 0회, 모르는
@@ -43,7 +43,6 @@ from stockbot_io.providers.kis import (
 from stockbot_io.providers.kr.ecos_rates import EcosRatesProvider
 from stockbot_io.providers.kr.kis_market_context import OPEN_DAY, KisMarketContextProvider
 from stockbot_io.providers.kr.krx_market_context import KrxMarketContextProvider
-from stockbot_io.providers.us.cnn_fear_greed import CnnFearGreedProvider
 
 KST = timezone(timedelta(hours=9))
 BASE = "https://openapi.koreainvestment.com:9443"
@@ -1047,119 +1046,6 @@ def test_derive_without_history_writes_a_missing_index() -> None:
     assert any("3개 미만" in line for line in report.skipped)
 
 
-# ── CNN ──────────────────────────────────────────────────────────────────────
-
-
-def cnn_body(score: float = 34.6857142857143) -> dict[str, Any]:
-    body: dict[str, Any] = {
-        "fear_and_greed": {
-            "score": score,
-            "rating": "fear",
-            "timestamp": "2026-09-23T23:02:03+00:00",
-        },
-        "fear_and_greed_historical": {
-            "data": [
-                {"x": 1_790_035_200_000.0, "y": 27.31, "rating": "fear"},
-                {"x": 1_790_121_600_000.0, "y": 35.23, "rating": "fear"},
-                {"x": 1_790_204_523_000.0, "y": score, "rating": "fear"},
-            ]
-        },
-    }
-    for key in (
-        "market_momentum_sp500",
-        "stock_price_strength",
-        "stock_price_breadth",
-        "put_call_options",
-        "market_volatility_vix",
-        "junk_bond_demand",
-        "safe_haven_demand",
-    ):
-        body[key] = {"score": 31.8, "rating": "fear", "timestamp": 1_790_195_782_000.0, "data": []}
-    return body
-
-
-def cnn_http(body: dict[str, Any], seen: list[httpx.Request] | None = None) -> httpx.Client:
-    def handler(request: httpx.Request) -> httpx.Response:
-        if seen is not None:
-            seen.append(request)
-        return httpx.Response(200, json=body)
-
-    return httpx.Client(transport=httpx.MockTransport(handler))
-
-
-def test_cnn_index_history_and_components(tmp_path) -> None:
-    seen: list[httpx.Request] = []
-    received = ns(datetime(2026, 9, 24, 1, 0, tzinfo=UTC))
-    provider = CnnFearGreedProvider(cnn_http(cnn_body(), seen), now_ns=lambda: received)
-    report = provider.normalize_report(provider.fetch(RawRequest("US", "2026-09-24")))
-    assert (
-        "Mozilla" in seen[0].headers["User-Agent"]
-        and seen[0].headers["Referer"] == "https://www.cnn.com/"
-    )
-    index = [row for row in report.rows if row["feature_id"] == "us_mkt_fear_greed_cnn"]
-    assert [row["value"] for row in index] == [
-        27.31,
-        35.23,
-        34.6857142857143,
-    ]  # 마지막 점 = 현재값 한 번
-    assert index[-1]["ts_ns"] == 1_790_204_523 * 1_000_000_000
-    parts = [row for row in report.rows if row["feature_id"] != "us_mkt_fear_greed_cnn"]
-    assert len(parts) == 7 and {row["instrument_id"] for row in report.rows} == {"MKT:US"}
-
-    # CNN 시각이 수신보다 늦으면(시계 차이) 행을 만들지 않고 사유를 남긴다.
-    skewed = CnnFearGreedProvider(cnn_http(cnn_body()), now_ns=lambda: 1_790_200_000_000_000_000)
-    late = skewed.normalize_report(skewed.fetch(RawRequest("US", "2026-09-24")))
-    assert any("시계 차이" in line for line in late.skipped)
-
-
-def test_cnn_component_cnn_left_out_is_a_value_less_row_not_zero() -> None:
-    """CNN 이 구성을 빼고 보내면(score 0 + 원값 없음 · 구획 없음) 0 · HEALTHY 가 아니라 MISSING 행."""
-    body = cnn_body()
-    body["stock_price_strength"] = {
-        "score": 0,
-        "rating": "extreme fear",
-        "timestamp": 1_790_195_782_000.0,
-        "data": [],
-    }
-    del body["stock_price_breadth"]
-    body["put_call_options"] = {
-        "score": 0.0,
-        "rating": "extreme fear",
-        "timestamp": 1_790_195_782_000.0,
-        "data": [{"x": 1_790_195_782_000.0, "y": 0.61}],
-    }
-    received = ns(datetime(2026, 9, 24, 1, 0, tzinfo=UTC))
-    provider = CnnFearGreedProvider(cnn_http(body), now_ns=lambda: received)
-    report = provider.normalize_report(provider.fetch(RawRequest("US", "2026-09-24")))
-    by_id = {
-        row["feature_id"]: row
-        for row in report.rows
-        if row["feature_id"] != "us_mkt_fear_greed_cnn"
-    }
-    assert len(by_id) == 7
-    for tail, ts in (("strength", 1_790_195_782 * 10**9), ("breadth", 1_790_204_523 * 10**9)):
-        row = by_id[f"us_mkt_fear_greed_cnn_{tail}"]
-        assert (row["value"], row["quality"], row["sample_n"], row["ts_ns"]) == (
-            None,
-            "MISSING",
-            None,
-            ts,
-        )
-        assert any(
-            line.startswith(f"us_mkt_fear_greed_cnn_{tail}: CNN 구성 값 없음")
-            for line in report.skipped
-        )
-    # 원값이 있는 0 은 CNN 이 낸 점수 0 이다.
-    assert (
-        by_id["us_mkt_fear_greed_cnn_put_call"]["value"],
-        by_id["us_mkt_fear_greed_cnn_put_call"]["quality"],
-    ) == (0.0, "HEALTHY")
-    assert by_id["us_mkt_fear_greed_cnn_momentum"]["value"] == 31.8
-    assert [r["value"] for r in report.rows if r["feature_id"] == "us_mkt_fear_greed_cnn"][
-        -1
-    ] == 34.6857142857143
-
-
 # ── job ──────────────────────────────────────────────────────────────────────
 
 
@@ -1575,14 +1461,14 @@ def test_job_ecos_commits_rates_and_guards_the_key(tmp_path, capsys) -> None:
 def test_job_refuses_the_wrong_root_missing_keys_and_missing_cache(tmp_path, capsys) -> None:
     code, _ = run_job(
         tmp_path,
-        ["--provider", "cnn", "--lake-root", str(tmp_path / "lake" / "canonical")],
+        ["--provider", "ecos", "--lake-root", str(tmp_path / "lake" / "canonical")],
         Kis(),
         INTRADAY_NS,
         capsys,
     )
     assert code == job.EXIT_LAKE
     code, _ = run_job(
-        tmp_path, ["--provider", "cnn", "--lake-root", str(tmp_path / "features")], Kis(),
+        tmp_path, ["--provider", "ecos", "--lake-root", str(tmp_path / "features")], Kis(),
         INTRADAY_NS, capsys,
     )  # fmt: skip
     assert code == job.EXIT_LAKE  # …/features 라도 lake 아래가 아니면 거부

@@ -63,8 +63,6 @@ describe('ui.market_context.v1', () => {
     expect(fearGreedPart(data, 'KR', daily!, 'strength')?.value).toBeCloseTo(58.4);
     expect(fearGreedPart(data, 'KR', daily!, 'breadth')).toBeNull();
 
-    expect(fearGreedOf(env.data, 'US')?.value.value).toBeCloseTo(34.69);
-
     // 장중(11:57)에 멈춘 실시간 값은 같은 거래일(09-23) 종가가 들어오면 진다 — 비교는 개장 라벨이 아니라 그날 마감 순간.
     const sameDay = raw();
     sameDay.data.markets.KR.latest.kr_mkt_fear_greed_kospi_daily.ts = '2026-09-23T00:00:00.000000Z';
@@ -109,8 +107,10 @@ describe('ui.market_context.v1', () => {
     expect(vk.points.map(([, v]) => v)).toEqual([43.56, 42.99, 42.42]);
     expect(vk.change).toBeCloseTo(-0.57);
     expect(vk.percentile).toBeCloseTo(33.3);
-    expect(us.series.us_mkt_fear_greed_cnn.points).toHaveLength(3);
-    expect(Object.keys(us.latest)).toContain('us_mkt_fear_greed_cnn_safe_haven');
+    // 미장 CNN 공포·탐욕(2026-10-18 수집 중단 — 약관 부록 C5): 남은 행은 latest·시계열에 없고 latest_omitted 로만 센다.
+    expect(Object.keys(us.series)).toEqual([]);
+    expect(Object.keys(us.latest).some((key) => key.startsWith('us_mkt_fear_greed_cnn'))).toBe(false);
+    expect(us.latest_omitted.map((o) => [o.prefix, o.count])).toEqual([['us_mkt_fear_greed_cnn', 8]]);
   });
 
   it('나이 판정 규칙 이름은 서버가 준다 — 세션 규칙은 분이 없다(null)', () => {
@@ -118,8 +118,8 @@ describe('ui.market_context.v1', () => {
     expect(kr.latest.kr_mkt_fear_greed_kospi.stale_after_minutes).toBeNull();
     expect(kr.latest.kr_mkt_vkospi.stale_rule).toBe('kr_daily');
     expect(kr.latest.kr_preopen_kospi_exp_change_pct.stale_rule).toBe('kr_preopen');
-    expect(us.latest.us_mkt_fear_greed_cnn.stale_rule).toBe('age');
-    expect(us.latest.us_mkt_fear_greed_cnn.stale_after_minutes).toBe(2160);
+    expect(us.latest.us_idx_vix_ovrs_nmix_prpr.stale_rule).toBe('age');
+    expect(us.latest.us_idx_vix_ovrs_nmix_prpr.stale_after_minutes).toBe(2160);
   });
 
   it('모르는 value_kind · 비-boolean stale · 빠진 market_closed 는 계약 오류(0·기본값으로 채우지 않음)', () => {
@@ -127,7 +127,7 @@ describe('ui.market_context.v1', () => {
     badKind.data.markets.KR.latest.kr_mkt_vkospi.value_kind = 'PERCENT';
     expect(() => parseMarketContext(badKind)).toThrow(ContractError);
     const badStale = raw();
-    badStale.data.markets.US.latest.us_mkt_fear_greed_cnn.stale = 'no';
+    badStale.data.markets.US.latest.us_idx_vix_ovrs_nmix_prpr.stale = 'no';
     expect(() => parseMarketContext(badStale)).toThrow(ContractError);
     const noClosed = raw();
     delete noClosed.data.markets.KR.latest.kr_mkt_fear_greed_kospi.market_closed;

@@ -155,7 +155,7 @@ describe('공탐 구성 지표 — 없는 값은 0 막대가 아니다', () => {
   });
 
   it('값 null · 품질 MISSING · NaN = 공백, 서버가 HEALTHY 로 보낸 0 은 값 0(화면이 결측을 추측하지 않는다)', () => {
-    const base = fearGreedPart(mc, 'US', fearGreedOf(mc, 'US')!, 'strength')!;
+    const base = fearGreedPart(mc, 'KR', fearGreedOf(mc, 'KR')!, 'momentum')!;
     expect(componentCell({ ...base, value: null }).kind).toBe('gap');
     expect(componentCell({ ...base, value: Number.NaN }).kind).toBe('gap');
     const missing = componentCell({ ...base, quality: 'MISSING', value: 0 });

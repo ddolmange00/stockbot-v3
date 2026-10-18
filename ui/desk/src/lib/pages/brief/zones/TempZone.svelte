@@ -8,14 +8,16 @@
    * 시장 줄 끝의 게이지(누르면 마우스 옆 상세 팝오버) — 국장 = KOSPI 공포·탐욕(ui.market_context.v1 서버 산출 — 장중 실시간
    * `kr_mkt_fear_greed_kospi`, 실시간이 아직 없거나 멈춘 뒤면 더 늦은 거래일 종가 `…_daily`, market_context.ts fearGreedOf —
    * 2026-09-24 대표님 "실시간 공탐지수로 해야지 … 낮동안의 실시간으로도"), 그 아래 한 줄에 야간 심리(생산자
-   * KR_FEAR_GREED = 야간선물·토큰화 perp·VIX 합성, 누르면 P-08), 미장 = CNN 공포·탐욕(`us_mkt_fear_greed_cnn`). 나이·마감
-   * 판정은 서버 값 그대로.
+   * KR_FEAR_GREED = 야간선물·토큰화 perp·VIX 합성, 누르면 P-08). 나이·마감 판정은 서버 값 그대로. 미장 줄에는 게이지가 없다 —
+   * CNN 공포·탐욕(`us_mkt_fear_greed_cnn`)은 2026-10-18 리드 결정으로 수집을 뺐다 — CNN 약관(§3 — 내려받은 자료는 개인 용도만,
+   * 복제 금지)이 자동 이용을 허락하지 않음(약관 부록 C5). lake 에 남은 행은 그대로(owner 결정), 원천이 없는 항목은 화면에서
+   * 내린다(대표님 규칙) — 빈 게이지도 그리지 않는다.
    * 국장 시장 수준 값(ui.market_context.v1, DAT-22 — 2026-09-24 대표님 "국장정보만 들어갈거면 … 그냥 시장탭에 두면 되는거
    * 아니야?")도 이 줄에: VKOSPI = 게이지 앞 칸(미장 VIX 자리와 같은 결, 장중 실시간 또는 거래일 종가 + KIS 전일 대비율, 누르면 추이
    * 팝오버), KOSPI·KOSDAQ 칸 아래 = 시장 폭(상승·보합·하락 막대 + 상승·하락 종목 수, 나머지는 툴팁)과 장이 열리기 전(서버가 낡았다고
    * 보기 전)만 장전 예상 등락률. 수급 표는 국장 탭에서만 이 줄 오른쪽 D 칸으로 선다(TodayBoard — 2026-09-27 대표님 "수급은 국장만,
    * 시장과 수급을 한 줄에"). 통합·미장 탭에는 수급이 없다.
-   * 공탐 이름 = 국장 공탐지수 · 미장 공탐지수(2026-09-27 대표님 — 원천 CNN 은 상세 팝오버에만).
+   * 공탐 이름 = 국장 공탐지수(2026-09-27 대표님 — 원천은 상세 팝오버에만).
    * 낡은 값은 글자 "지연" 대신 시각 옆 호박 점 하나(사유·as-of 는 칸 툴팁 — §4.6 2026-09-27).
    * 등락 = 한국 관례 색(기준 없는 야간선물·perp 등락은 싣지 않음), 상태·시각은 자연어 한 줄(STALE 이면 "지연 · as-of").
    * 값이 바뀐 칸만 600ms 플래시. 누르면 P-08 지수 팝오버.
@@ -52,14 +54,12 @@
 
   /** 파생 → 그 기초 현물(생산자 key). */
   const UNDER: Readonly<Record<string, string>> = { KR_NIGHT_FUTURES: 'KOSPI', KR200_PERP: 'KOSPI' };
-  /** 시장 줄 끝 게이지의 생산자 key — 미장은 생산자가 없어 늘 계약 공백. */
-  const GAUGE_KEY: Readonly<Record<'KR' | 'US', string>> = { KR: 'KR_FEAR_GREED', US: 'US_FEAR_GREED' };
-  /** 시장 줄 끝 게이지 = lake 의 공포·탐욕(DAT-22) — 국장 KOSPI(서버 산출) · 미장 CNN. */
-  const GAUGE_LABEL: Readonly<Record<'KR' | 'US', string>> = { KR: '국장 공탐지수', US: '미장 공탐지수' };
-  const GAUGE_TIP: Readonly<Record<'KR' | 'US', string>> = {
-    KR: 'KOSPI 공포·탐욕 — 7지표(모멘텀 · 주가 강도 · 시장 폭 · 풋/콜 · 변동성 · 정크본드 수요 · 안전자산 수요), 장중 실시간 — 0 공포 · 100 탐욕. 누르면 출처·추이·구성',
-    US: '미장 공포·탐욕 — 0 공포 · 100 탐욕. 누르면 출처·추이·구성 7지표',
-  };
+  /** 국장 줄 끝 게이지 아래 야간 심리의 생산자 key(국장 줄에만 — 미장 줄에는 게이지가 없다). */
+  const GAUGE_KEY = 'KR_FEAR_GREED';
+  /** 국장 줄 끝 게이지 = lake 의 KOSPI 공포·탐욕(DAT-22, 서버 산출). 미장 CNN 게이지는 2026-10-18 에 내렸다(머리 주석). */
+  const GAUGE_LABEL = '국장 공탐지수';
+  const GAUGE_TIP =
+    'KOSPI 공포·탐욕 — 7지표(모멘텀 · 주가 강도 · 시장 폭 · 풋/콜 · 변동성 · 정크본드 수요 · 안전자산 수요), 장중 실시간 — 0 공포 · 100 탐욕. 누르면 출처·추이·구성';
   const mc = $derived(desk.marketContext.env?.data ?? null);
   /** 국장 보드 칸(생산자 key) → 시장 폭·장전 예상 보드. */
   const BOARD_OF: Readonly<Record<string, 'kospi' | 'kosdaq'>> = { KOSPI: 'kospi', KOSDAQ: 'kosdaq' };
@@ -80,9 +80,9 @@
       const keys = new Set(mine.map((it) => it.key));
       const isSub = (it: IndexItem) => Object.hasOwn(UNDER, it.key) && keys.has(UNDER[it.key]);
       const mains = mine
-        .filter((it) => it.key !== GAUGE_KEY[m] && !isSub(it))
+        .filter((it) => it.key !== GAUGE_KEY && !isSub(it))
         .map((item) => ({ item, subs: mine.filter((s) => isSub(s) && UNDER[s.key] === item.key) }));
-      return { market: m, mains, gauge: mine.find((it) => it.key === GAUGE_KEY[m]) ?? null };
+      return { market: m, mains, gauge: m === 'KR' ? (mine.find((it) => it.key === GAUGE_KEY) ?? null) : null };
     });
   });
 
@@ -154,9 +154,9 @@
   }
 
   /** 공포·탐욕 상세 = 누른 마우스 옆(2026-09-24 대표님). 키보드로 누르면(detail 0) 게이지 옆. */
-  function openFearGreed(event: MouseEvent, m: 'KR' | 'US') {
+  function openFearGreed(event: MouseEvent) {
     const point = event.detail > 0 ? { x: event.clientX, y: event.clientY } : null;
-    overlays.open('popover', { type: 'fearGreed', market: m }, { point, anchor: event.currentTarget as HTMLElement });
+    overlays.open('popover', { type: 'fearGreed', market: 'KR' }, { point, anchor: event.currentTarget as HTMLElement });
   }
 
   function openLake(event: MouseEvent, name: 'vkospi') {
@@ -190,9 +190,8 @@
     {#snippet children(_env)}
       <div class="line">
         {#each rows as row (row.market)}
-          {@const fg = mc ? fearGreedOf(mc, row.market) : null}
           {@const vk = row.market === 'KR' && mc ? lakeIndexOf(mc, 'vkospi') : null}
-          <div class="grp" style:--n={row.mains.length + 1 + (vk ? 1 : 0)}>
+          <div class="grp" style:--n={row.mains.length + (row.market === 'KR' ? 1 : 0) + (vk ? 1 : 0)}>
             <p class="gname">{MARKET_NAME[row.market]}</p>
             <div class="cells">
               {#each row.mains as { item: it, subs } (it.key)}
@@ -282,34 +281,37 @@
                   </button>
                 </div>
               {/if}
-              <div class="cell gauge-cell">
-                <span class="lbl" use:tip={GAUGE_TIP[row.market]}>{GAUGE_LABEL[row.market]}</span>
-                {#if fg}
-                  {@const fw = lakeWhen(fg)}
-                  <button
-                    type="button"
-                    class="gbtn"
-                    aria-label="{GAUGE_LABEL[row.market]} {fg.value.value ?? '—'} — 누르면 추이와 구성 7지표"
-                    aria-haspopup="dialog"
-                    onclick={(e) => openFearGreed(e, row.market)}
-                  >
-                    <FearGreedGauge score={fg.value.value} reason={fg.value.value === null ? '산출 지표가 모자라 값 없음' : null} dim={fg.value.stale} />
-                  </button>
-                  <span class="when">{#if fw.tone === 'warn'}<Mark tone="warn" reason={fw.full} />{/if}{fw.text}</span>
-                {:else}
-                  <FearGreedGauge score={null} reason="{GAUGE_LABEL[row.market]} 수집 기록 없음" />
-                  <span class="when"><Mark tone="muted" text="값 없음" label={GAUGE_LABEL[row.market]} reason="수집 기록 없음" /></span>
-                {/if}
-                {#if row.market === 'KR' && row.gauge}
-                  {@const g = row.gauge}
-                  {@const gw = when(g)}
-                  <button type="button" class="night" aria-label={describe(g)} use:tip={['생산자 야간 합성(야간선물·토큰화 perp·VIX 등가 평균)', gw.full, hint(g)].filter(Boolean).join(' · ')} onclick={(e) => open(e, g)}>
-                    <span class="nl">야간 심리</span>
-                    <span class="nv tnum">{g.value !== null ? level(g.value) : '—'}</span>
-                    <span class="swhen">{#if gw.tone === 'warn'}<Mark passive tone="warn" reason={gw.full} />{/if}{gw.text}</span>
-                  </button>
-                {/if}
-              </div>
+              {#if row.market === 'KR'}
+                {@const fg = mc ? fearGreedOf(mc, 'KR') : null}
+                <div class="cell gauge-cell">
+                  <span class="lbl" use:tip={GAUGE_TIP}>{GAUGE_LABEL}</span>
+                  {#if fg}
+                    {@const fw = lakeWhen(fg)}
+                    <button
+                      type="button"
+                      class="gbtn"
+                      aria-label="{GAUGE_LABEL} {fg.value.value ?? '—'} — 누르면 추이와 구성 7지표"
+                      aria-haspopup="dialog"
+                      onclick={(e) => openFearGreed(e)}
+                    >
+                      <FearGreedGauge score={fg.value.value} reason={fg.value.value === null ? '산출 지표가 모자라 값 없음' : null} dim={fg.value.stale} />
+                    </button>
+                    <span class="when">{#if fw.tone === 'warn'}<Mark tone="warn" reason={fw.full} />{/if}{fw.text}</span>
+                  {:else}
+                    <FearGreedGauge score={null} reason="{GAUGE_LABEL} 수집 기록 없음" />
+                    <span class="when"><Mark tone="muted" text="값 없음" label={GAUGE_LABEL} reason="수집 기록 없음" /></span>
+                  {/if}
+                  {#if row.gauge}
+                    {@const g = row.gauge}
+                    {@const gw = when(g)}
+                    <button type="button" class="night" aria-label={describe(g)} use:tip={['생산자 야간 합성(야간선물·토큰화 perp·VIX 등가 평균)', gw.full, hint(g)].filter(Boolean).join(' · ')} onclick={(e) => open(e, g)}>
+                      <span class="nl">야간 심리</span>
+                      <span class="nv tnum">{g.value !== null ? level(g.value) : '—'}</span>
+                      <span class="swhen">{#if gw.tone === 'warn'}<Mark passive tone="warn" reason={gw.full} />{/if}{gw.text}</span>
+                    </button>
+                  {/if}
+                </div>
+              {/if}
             </div>
           </div>
         {/each}
