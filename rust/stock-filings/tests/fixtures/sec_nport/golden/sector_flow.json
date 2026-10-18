@@ -1,0 +1,318 @@
+{
+  "as_of_ns": 1791389601000000000,
+  "computed": {
+    "available_at_ns": 1791389601000000000,
+    "computed_on": "2026-10-07",
+    "source_revision": "source=sec_nport/period=2026q3@1"
+  },
+  "coverage_gaps": [],
+  "lag": "가장 늦은 보고일 2026-07-31, 데이터셋 공개 2026-10-07. 보고일부터 공개까지 약 68일 늦은 자료입니다.",
+  "market": "US",
+  "missing": null,
+  "price_basis": "IMPLIED_NPORT_VALUE_PER_SHARE",
+  "price_basis_text": "각 펀드가 그 분기 보고에 적은 종목 가치 ÷ 주식 수(그 펀드 보고일의 N-PORT 평가)로 주식 수 변화의 값을 매긴다. 다 판 펀드는 그 종목의 분기 내재 가격(산 제출 Σ가치 ÷ Σ주식 수), 그것도 없으면 그 펀드의 직전 분기 가격.",
+  "quarters": [
+    {
+      "funds": 1,
+      "in_progress": false,
+      "panel_funds": 0,
+      "quarter": "2025q2"
+    },
+    {
+      "funds": 1,
+      "in_progress": false,
+      "panel_funds": 1,
+      "quarter": "2025q3"
+    },
+    {
+      "funds": 1,
+      "in_progress": false,
+      "panel_funds": 1,
+      "quarter": "2025q4"
+    },
+    {
+      "funds": 1,
+      "in_progress": false,
+      "panel_funds": 1,
+      "quarter": "2026q1"
+    },
+    {
+      "funds": 24,
+      "in_progress": false,
+      "panel_funds": 1,
+      "quarter": "2026q2"
+    },
+    {
+      "funds": 9,
+      "in_progress": true,
+      "panel_funds": 0,
+      "quarter": "2026q3"
+    }
+  ],
+  "schema": "ui.nport_sector_flow.v1",
+  "sectors": [
+    {
+      "name": "정보기술",
+      "points": [
+        {
+          "drivers": [],
+          "flow_pct": {
+            "detail": "the first quarter",
+            "missing": "NO_PREVIOUS_QUARTER"
+          },
+          "flow_usd": {
+            "detail": "the first quarter",
+            "missing": "NO_PREVIOUS_QUARTER"
+          },
+          "holders": 0,
+          "instruments": 0,
+          "panel_funds": 0,
+          "quarter": "2025q2",
+          "share": {
+            "detail": "no placed sector held value this quarter",
+            "missing": "NO_SECTOR_VALUE"
+          },
+          "share_change": {
+            "detail": "the first quarter",
+            "missing": "NO_PREVIOUS_QUARTER"
+          },
+          "unpriced": 0,
+          "value_change": {
+            "detail": "the first quarter",
+            "missing": "NO_PREVIOUS_QUARTER"
+          },
+          "value_usd": {
+            "n": 0,
+            "raw": null,
+            "scale": 0
+          }
+        },
+        {
+          "drivers": [],
+          "flow_pct": {
+            "detail": "no fund reported both the quarter and the one before",
+            "missing": "NO_PANEL"
+          },
+          "flow_usd": {
+            "detail": "no fund reported both the quarter and the one before",
+            "missing": "NO_PANEL"
+          },
+          "holders": 0,
+          "instruments": 0,
+          "panel_funds": 0,
+          "quarter": "2025q3",
+          "share": {
+            "detail": "no placed sector held value this quarter",
+            "missing": "NO_SECTOR_VALUE"
+          },
+          "share_change": {
+            "detail": "the sector held no value the quarter before",
+            "missing": "SECTOR_ABSENT_PREVIOUS"
+          },
+          "unpriced": 0,
+          "value_change": {
+            "detail": "the sector held no value the quarter before",
+            "missing": "SECTOR_ABSENT_PREVIOUS"
+          },
+          "value_usd": {
+            "n": 0,
+            "raw": null,
+            "scale": 0
+          }
+        },
+        {
+          "drivers": [],
+          "flow_pct": {
+            "detail": "no fund reported both the quarter and the one before",
+            "missing": "NO_PANEL"
+          },
+          "flow_usd": {
+            "detail": "no fund reported both the quarter and the one before",
+            "missing": "NO_PANEL"
+          },
+          "holders": 0,
+          "instruments": 0,
+          "panel_funds": 0,
+          "quarter": "2025q4",
+          "share": {
+            "detail": "no placed sector held value this quarter",
+            "missing": "NO_SECTOR_VALUE"
+          },
+          "share_change": {
+            "detail": "the sector held no value the quarter before",
+            "missing": "SECTOR_ABSENT_PREVIOUS"
+          },
+          "unpriced": 0,
+          "value_change": {
+            "detail": "the sector held no value the quarter before",
+            "missing": "SECTOR_ABSENT_PREVIOUS"
+          },
+          "value_usd": {
+            "n": 0,
+            "raw": null,
+            "scale": 0
+          }
+        },
+        {
+          "drivers": [],
+          "flow_pct": {
+            "detail": "no fund reported both the quarter and the one before",
+            "missing": "NO_PANEL"
+          },
+          "flow_usd": {
+            "detail": "no fund reported both the quarter and the one before",
+            "missing": "NO_PANEL"
+          },
+          "holders": 0,
+          "instruments": 0,
+          "panel_funds": 0,
+          "quarter": "2026q1",
+          "share": {
+            "detail": "no placed sector held value this quarter",
+            "missing": "NO_SECTOR_VALUE"
+          },
+          "share_change": {
+            "detail": "the sector held no value the quarter before",
+            "missing": "SECTOR_ABSENT_PREVIOUS"
+          },
+          "unpriced": 0,
+          "value_change": {
+            "detail": "the sector held no value the quarter before",
+            "missing": "SECTOR_ABSENT_PREVIOUS"
+          },
+          "value_usd": {
+            "n": 0,
+            "raw": null,
+            "scale": 0
+          }
+        },
+        {
+          "drivers": [],
+          "flow_pct": {
+            "detail": "the sector held no value the quarter before",
+            "missing": "SECTOR_ABSENT_PREVIOUS"
+          },
+          "flow_usd": {
+            "value": 0.0
+          },
+          "holders": 5,
+          "instruments": 1,
+          "panel_funds": 0,
+          "quarter": "2026q2",
+          "share": {
+            "value": 1.0
+          },
+          "share_change": {
+            "detail": "the sector held no value the quarter before",
+            "missing": "SECTOR_ABSENT_PREVIOUS"
+          },
+          "unpriced": 0,
+          "value_change": {
+            "detail": "the sector held no value the quarter before",
+            "missing": "SECTOR_ABSENT_PREVIOUS"
+          },
+          "value_usd": {
+            "n": 5,
+            "raw": 13213832106,
+            "scale": 2
+          }
+        },
+        {
+          "drivers": [],
+          "flow_pct": {
+            "detail": "no fund reported both the quarter and the one before",
+            "missing": "NO_PANEL"
+          },
+          "flow_usd": {
+            "detail": "no fund reported both the quarter and the one before",
+            "missing": "NO_PANEL"
+          },
+          "holders": 1,
+          "instruments": 1,
+          "panel_funds": 0,
+          "quarter": "2026q3",
+          "share": {
+            "value": 1.0
+          },
+          "share_change": {
+            "value": 0.0
+          },
+          "unpriced": 0,
+          "value_change": {
+            "value": {
+              "n": 6,
+              "raw": 93597359286,
+              "scale": 2
+            }
+          },
+          "value_usd": {
+            "n": 1,
+            "raw": 106811191392,
+            "scale": 2
+          }
+        }
+      ],
+      "sector": "TECH"
+    }
+  ],
+  "taxonomy": {
+    "file": "config/atlas_taxonomy.v1.json",
+    "version": "test"
+  },
+  "unmapped": [
+    {
+      "instruments": 5,
+      "quarter": "2025q2",
+      "value_usd": {
+        "n": 5,
+        "raw": 3387975139,
+        "scale": 2
+      }
+    },
+    {
+      "instruments": 5,
+      "quarter": "2025q3",
+      "value_usd": {
+        "n": 5,
+        "raw": 1601473978,
+        "scale": 2
+      }
+    },
+    {
+      "instruments": 5,
+      "quarter": "2025q4",
+      "value_usd": {
+        "n": 5,
+        "raw": 1342904087,
+        "scale": 2
+      }
+    },
+    {
+      "instruments": 5,
+      "quarter": "2026q1",
+      "value_usd": {
+        "n": 5,
+        "raw": 1641642769,
+        "scale": 2
+      }
+    },
+    {
+      "instruments": 573,
+      "quarter": "2026q2",
+      "value_usd": {
+        "n": 694,
+        "raw": 76927102578,
+        "scale": 1
+      }
+    },
+    {
+      "instruments": 195,
+      "quarter": "2026q3",
+      "value_usd": {
+        "n": 232,
+        "raw": 12182882056,
+        "scale": 0
+      }
+    }
+  ]
+}

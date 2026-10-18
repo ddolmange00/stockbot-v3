@@ -1,0 +1,298 @@
+{
+  "as_of_ns": 1791389601000000000,
+  "by_report_month": [
+    {
+      "holders": 2,
+      "report_month": "2026-05",
+      "shares": {
+        "n": 2,
+        "raw": 181353,
+        "scale": 0
+      },
+      "value_usd": {
+        "n": 2,
+        "raw": 8102307981,
+        "scale": 2
+      }
+    },
+    {
+      "holders": 3,
+      "report_month": "2026-06",
+      "shares": {
+        "n": 3,
+        "raw": 135315,
+        "scale": 0
+      },
+      "value_usd": {
+        "n": 3,
+        "raw": 5111524125,
+        "scale": 2
+      }
+    },
+    {
+      "holders": 1,
+      "report_month": "2026-07",
+      "shares": {
+        "n": 1,
+        "raw": 2743814,
+        "scale": 0
+      },
+      "value_usd": {
+        "n": 1,
+        "raw": 106811191392,
+        "scale": 2
+      }
+    }
+  ],
+  "coverage_gaps": [],
+  "funds": [
+    {
+      "current": {
+        "accession": "0001193125-26-404435",
+        "available_at_ns": 1791389601000000000,
+        "filing_date": "2026-09-28",
+        "holdings_n": 1,
+        "report_date": "2026-07-31",
+        "shares": {
+          "n": 1,
+          "raw": 2743814,
+          "scale": 0
+        },
+        "value_usd": {
+          "n": 1,
+          "raw": 106811191392,
+          "scale": 2
+        }
+      },
+      "fund_instrument_id": "US-900000387",
+      "holder_key": "S000027920",
+      "holder_name": "Direxion Daily Semiconductor Bull 3X Shares",
+      "pct_of_outstanding": {
+        "detail": "no shares outstanding as of the instant",
+        "missing": "SHARES_OUTSTANDING_UNKNOWN"
+      },
+      "previous": null,
+      "shares_change": null,
+      "status": "FIRST_SEEN",
+      "ticker": "SOXL",
+      "weight_in_fund": {
+        "value": 0.05493337574462521
+      }
+    },
+    {
+      "current": {
+        "accession": "0002000324-26-003273",
+        "available_at_ns": 1791389601000000000,
+        "filing_date": "2026-07-30",
+        "holdings_n": 1,
+        "report_date": "2026-05-31",
+        "shares": {
+          "n": 1,
+          "raw": 176985,
+          "scale": 0
+        },
+        "value_usd": {
+          "n": 1,
+          "raw": 7907158845,
+          "scale": 2
+        }
+      },
+      "fund_instrument_id": "US-900000373",
+      "holder_key": "S000016026",
+      "holder_name": "Nasdaq-100 Index Fund",
+      "pct_of_outstanding": {
+        "detail": "no shares outstanding as of the instant",
+        "missing": "SHARES_OUTSTANDING_UNKNOWN"
+      },
+      "previous": null,
+      "shares_change": null,
+      "status": "FIRST_SEEN",
+      "ticker": "NDXKX",
+      "weight_in_fund": {
+        "value": 0.03340134134207006
+      }
+    },
+    {
+      "current": {
+        "accession": "0000940400-26-033357",
+        "available_at_ns": 1791389601000000000,
+        "filing_date": "2026-08-24",
+        "holdings_n": 1,
+        "report_date": "2026-06-30",
+        "shares": {
+          "n": 1,
+          "raw": 125000,
+          "scale": 0
+        },
+        "value_usd": {
+          "n": 1,
+          "raw": 47218750,
+          "scale": 0
+        }
+      },
+      "fund_instrument_id": "US-900000320",
+      "holder_key": "S000000008",
+      "holder_name": "BNY Mellon Appreciation Fund, Inc.",
+      "pct_of_outstanding": {
+        "detail": "no shares outstanding as of the instant",
+        "missing": "SHARES_OUTSTANDING_UNKNOWN"
+      },
+      "previous": null,
+      "shares_change": null,
+      "status": "FIRST_SEEN",
+      "ticker": "DGAGX",
+      "weight_in_fund": {
+        "value": 0.025574464487919297
+      }
+    },
+    {
+      "current": {
+        "accession": "0001592900-26-004159",
+        "available_at_ns": 1791389601000000000,
+        "filing_date": "2026-08-26",
+        "holdings_n": 1,
+        "report_date": "2026-06-30",
+        "shares": {
+          "n": 1,
+          "raw": 9312,
+          "scale": 0
+        },
+        "value_usd": {
+          "n": 1,
+          "raw": 3517608,
+          "scale": 0
+        }
+      },
+      "fund_instrument_id": "US-900000390",
+      "holder_key": "S000078020",
+      "holder_name": "Strive 1000 Dividend Growth ETF",
+      "pct_of_outstanding": {
+        "detail": "no shares outstanding as of the instant",
+        "missing": "SHARES_OUTSTANDING_UNKNOWN"
+      },
+      "previous": null,
+      "shares_change": null,
+      "status": "FIRST_SEEN",
+      "ticker": "STXD",
+      "weight_in_fund": {
+        "value": 0.05234939833723673
+      }
+    },
+    {
+      "current": {
+        "accession": "0001193125-26-325507",
+        "available_at_ns": 1791389601000000000,
+        "filing_date": "2026-07-30",
+        "holdings_n": 1,
+        "report_date": "2026-05-31",
+        "shares": {
+          "n": 1,
+          "raw": 4368,
+          "scale": 0
+        },
+        "value_usd": {
+          "n": 1,
+          "raw": 195149136,
+          "scale": 2
+        }
+      },
+      "fund_instrument_id": "US-900000351",
+      "holder_key": "S000095808",
+      "holder_name": "Kurv High Income ETF",
+      "pct_of_outstanding": {
+        "detail": "no shares outstanding as of the instant",
+        "missing": "SHARES_OUTSTANDING_UNKNOWN"
+      },
+      "previous": null,
+      "shares_change": null,
+      "status": "FIRST_SEEN",
+      "ticker": "KYLD",
+      "weight_in_fund": {
+        "value": 0.04748569911166418
+      }
+    },
+    {
+      "current": {
+        "accession": "0001398344-26-015956",
+        "available_at_ns": 1791389601000000000,
+        "filing_date": "2026-08-28",
+        "holdings_n": 1,
+        "report_date": "2026-06-30",
+        "shares": {
+          "n": 1,
+          "raw": 1003,
+          "scale": 0
+        },
+        "value_usd": {
+          "n": 1,
+          "raw": 37888325,
+          "scale": 2
+        }
+      },
+      "fund_instrument_id": "US-900000340",
+      "holder_key": "S000005893",
+      "holder_name": "Guinness Atkinson Asia Focus Fund",
+      "pct_of_outstanding": {
+        "detail": "no shares outstanding as of the instant",
+        "missing": "SHARES_OUTSTANDING_UNKNOWN"
+      },
+      "previous": null,
+      "shares_change": null,
+      "status": "FIRST_SEEN",
+      "ticker": "IASMX",
+      "weight_in_fund": {
+        "value": 0.03167977327724578
+      }
+    }
+  ],
+  "funds_total": 6,
+  "instrument_id": "US-900000140",
+  "lag": "가장 늦은 보고일 2026-07-31, 데이터셋 공개 2026-10-07. 보고일부터 공개까지 약 68일 늦은 자료입니다.",
+  "market": "US",
+  "schema": "ui.nport_stock_holders.v1",
+  "shares_outstanding": {
+    "detail": "instrument_reference states no listed_shares for AVGO knowable as of the instant",
+    "missing": "SHARES_OUTSTANDING_UNKNOWN"
+  },
+  "summary": {
+    "changes": {
+      "added": 0,
+      "cut": 0,
+      "exited": 0,
+      "first_seen": 6,
+      "new": 0,
+      "unchanged": 0
+    },
+    "hhi": {
+      "value": 8088
+    },
+    "holders": 6,
+    "latest_available_at_ns": 1791389601000000000,
+    "net_shares_change": {
+      "n": 0,
+      "raw": null,
+      "scale": 0
+    },
+    "pct_of_outstanding": {
+      "detail": "no shares outstanding as of the instant",
+      "missing": "SHARES_OUTSTANDING_UNKNOWN"
+    },
+    "report_dates": {
+      "from": "2026-05-31",
+      "to": "2026-07-31"
+    },
+    "shares": {
+      "n": 6,
+      "raw": 3060482,
+      "scale": 0
+    },
+    "top10_share": {
+      "value": 1.0
+    },
+    "value_usd": {
+      "n": 6,
+      "raw": 120025023498,
+      "scale": 2
+    }
+  }
+}
