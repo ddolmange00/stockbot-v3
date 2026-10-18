@@ -7,7 +7,7 @@
         "code": "Technology",
         "connects": true,
         "kind": "SECTOR",
-        "name": "Technology",
+        "name": "정보기술",
         "name_status": "OK",
         "peer_count": 2,
         "top": [
@@ -29,7 +29,7 @@
         "code": "Semiconductors",
         "connects": true,
         "kind": "INDUSTRY",
-        "name": "Semiconductors",
+        "name": "반도체",
         "name_status": "OK",
         "peer_count": 0,
         "top": []
