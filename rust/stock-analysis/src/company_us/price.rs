@@ -72,14 +72,14 @@ pub const MAX_BARS: usize = 1_000;
 /// Calendar days read back from the cutoff (≥ [`MAX_BARS`] sessions).
 const HISTORY_DAYS: i64 = 1_500;
 /// The calendar named in the receipt (ASCII: it enters an `ensure_ascii` digest).
-pub const CALENDAR_SOURCE: &str =
-    "stock_data_calendar_us_rules:nyse_holidays+early_close_1300_et";
+pub const CALENDAR_SOURCE: &str = "stock_data_calendar_us_rules:nyse_holidays+early_close_1300_et";
 /// The benchmark lane.
 pub const BENCHMARK: &str = "SPY";
 /// The benchmark's label (`us_index_history.US_BENCHMARK_LABEL`).
 pub const BENCHMARK_LABEL: &str = "S&P500(SPY)";
 /// The basis note on the evidence.
-pub const BASIS_NOTE: &str = "가격 기준: lake 일봉 자본조정(분할·병합) — 배당 미조정(옛 KIS MODP=1 문서와 지표 값 다름)";
+pub const BASIS_NOTE: &str =
+    "가격 기준: lake 일봉 자본조정(분할·병합) — 배당 미조정(옛 KIS MODP=1 문서와 지표 값 다름)";
 
 const MA_WINDOWS: [usize; 5] = [5, 20, 60, 120, 240];
 const RANGE_WINDOW: usize = 252;
@@ -151,7 +151,11 @@ impl UsCalendar {
                 .earliest()?
                 .timestamp_nanos_opt()
         };
-        let close = if self.early(date) { at(13, 0)? } else { at(16, 0)? };
+        let close = if self.early(date) {
+            at(13, 0)?
+        } else {
+            at(16, 0)?
+        };
         Some((at(9, 30)?, close))
     }
 
@@ -727,7 +731,10 @@ pub fn complete_in<C: SessionCalendar + ?Sized>(
         "completed_at",
         text(ready.then(|| last_close.map(isoformat_utc)).flatten()),
     );
-    basis.set("included_count", if ready { included.len() as i64 } else { 0 });
+    basis.set(
+        "included_count",
+        if ready { included.len() as i64 } else { 0 },
+    );
     basis.set(
         "exclusions",
         PyValue::List(
@@ -786,7 +793,14 @@ pub fn quote(
     completed_at_ns: Option<i64>,
     minute: &mut dyn FnMut(i32, (i64, i64)) -> Option<(f64, i64)>,
 ) -> Option<Quote> {
-    quote_in(&US_VENUE, request, calendar, completed, completed_at_ns, minute)
+    quote_in(
+        &US_VENUE,
+        request,
+        calendar,
+        completed,
+        completed_at_ns,
+        minute,
+    )
 }
 
 /// [`quote`] at `venue` over `calendar`.
@@ -805,12 +819,13 @@ pub fn quote_in<C: SessionCalendar + ?Sized>(
     let last = calendar.last_completed(request.cutoff_ns, today);
     let newest = completed.last();
     // The last completed session's close: its D1 bar, else its last regular minute.
-    let session_close: Option<(f64, i64, &'static str)> = last.and_then(|(day, open, close)| {
-        match newest {
-            Some(bar) if bar.day == day => Some((bar.ohlcv.close, close, "lake_d1_completed_close")),
+    let session_close: Option<(f64, i64, &'static str)> =
+        last.and_then(|(day, open, close)| match newest {
+            Some(bar) if bar.day == day => {
+                Some((bar.ohlcv.close, close, "lake_d1_completed_close"))
+            }
             _ => minute(day, (open, close)).map(|(p, at)| (p, at, "lake_m1_regular_close")),
-        }
-    });
+        });
     let stale = match (last, newest) {
         (Some((day, _, _)), Some(bar)) if bar.day < day => Some(format!(
             "lake 일봉에 마지막 완료 세션 {} 없음 — 완료 봉은 {} 까지",
@@ -1020,7 +1035,9 @@ pub fn sections(
     notes.extend(completed.blank_reason.clone());
     notes.extend(quote.stale.clone());
     if let Some(n) = dropped {
-        notes.push(format!("계약에 맞지 않는 일봉 {n}개 제외(비유한·불가능한 고저)"));
+        notes.push(format!(
+            "계약에 맞지 않는 일봉 {n}개 제외(비유한·불가능한 고저)"
+        ));
     }
     if minute_failed {
         notes.push("lake 분봉을 읽지 못해 일봉 종가로 대체".to_string());
@@ -1093,13 +1110,12 @@ fn derived(request: &Request, completed: &Completed, price: f64) -> (Evidence, O
     };
     let rev = revision(
         "us_derived_",
-        &format!(
-            "{}|{id}|{}",
-            request.symbol,
-            PyValue::Float(price).py_str()
-        ),
+        &format!("{}|{id}|{}", request.symbol, PyValue::Float(price).py_str()),
     );
-    let reasons = [("market_cap", NO_MARKET_CAP), ("preferred_spread", NO_PREFERRED)];
+    let reasons = [
+        ("market_cap", NO_MARKET_CAP),
+        ("preferred_spread", NO_PREFERRED),
+    ];
     let mut d = PyDict::new();
     d.set("as_of", request.pit_cutoff.as_str());
     d.set("source_revision", rev.as_str());
@@ -1224,9 +1240,14 @@ pub fn technicals_in(
     let risk = if stock.len() < MARKET_RISK_MIN_OBS + 1 {
         None
     } else {
-        compute_market_risk_f64(&stock, &market, MARKET_RISK_WINDOW_DAYS, MARKET_RISK_MIN_OBS)
-            .ok()
-            .flatten()
+        compute_market_risk_f64(
+            &stock,
+            &market,
+            MARKET_RISK_WINDOW_DAYS,
+            MARKET_RISK_MIN_OBS,
+        )
+        .ok()
+        .flatten()
     };
     let label = |bucket: OverheadBucket| match bucket {
         OverheadBucket::Heavy => "HEAVY",
@@ -1312,16 +1333,30 @@ mod tests {
     #[test]
     fn the_session_calendar_knows_holidays_and_early_closes() {
         let mut calendar = UsCalendar::default();
-        assert_eq!(calendar.bounds(day("2026-07-03")), None, "Independence Day observed");
+        assert_eq!(
+            calendar.bounds(day("2026-07-03")),
+            None,
+            "Independence Day observed"
+        );
         let (open, close) = calendar.bounds(day("2026-11-27")).expect("session");
-        assert_eq!(close - open, (3 * 3_600 + 30 * 60) * NS, "early close 13:00");
+        assert_eq!(
+            close - open,
+            (3 * 3_600 + 30 * 60) * NS,
+            "early close 13:00"
+        );
         let (open, close) = calendar.bounds(day("2026-10-14")).expect("session");
         assert_eq!(isoformat_utc(open), "2026-10-14T13:30:00+00:00");
         assert_eq!(isoformat_utc(close), "2026-10-14T20:00:00+00:00");
         // 2026-10-15T15:00Z = 11:00 ET (REGULAR), 00:00 KST next day.
-        assert_eq!(expected_session(&mut calendar, 1_792_076_400_000_000_000), "REGULAR");
+        assert_eq!(
+            expected_session(&mut calendar, 1_792_076_400_000_000_000),
+            "REGULAR"
+        );
         // 2026-10-15T03:00Z = 12:00 KST on a US trading day: the KIS daytime venue.
-        assert_eq!(expected_session(&mut calendar, 1_792_033_200_000_000_000), "DAY");
+        assert_eq!(
+            expected_session(&mut calendar, 1_792_033_200_000_000_000),
+            "DAY"
+        );
     }
 
     #[test]
@@ -1333,14 +1368,26 @@ mod tests {
             bar("2026-10-15", 10.5, 11.0, 10.0, 10.8, 50.0),
         ];
         let mut calendar = UsCalendar::default();
-        let done = complete(&request, &mut calendar, &raw, "bars_000000000000000000000000", Some(0));
+        let done = complete(
+            &request,
+            &mut calendar,
+            &raw,
+            "bars_000000000000000000000000",
+            Some(0),
+        );
         assert_eq!(done.bars.len(), 1);
         let basis = done.basis.as_dict().expect("dict");
         assert_eq!(basis.get("status").and_then(PyValue::as_str), Some("READY"));
-        let exclusions = basis.get("exclusions").and_then(PyValue::as_list).expect("list");
+        let exclusions = basis
+            .get("exclusions")
+            .and_then(PyValue::as_list)
+            .expect("list");
         assert_eq!(exclusions.len(), 1);
         assert_eq!(
-            exclusions[0].as_dict().and_then(|e| e.get("reason")).and_then(PyValue::as_str),
+            exclusions[0]
+                .as_dict()
+                .and_then(|e| e.get("reason"))
+                .and_then(PyValue::as_str),
             Some("FORMING")
         );
         assert_eq!(
@@ -1351,16 +1398,34 @@ mod tests {
         let mut minutes = |d: i32, _: (i64, i64)| -> Option<(f64, i64)> {
             (d == day("2026-10-15")).then_some((10.9, 1_792_076_340_000_000_000))
         };
-        let q = quote(&request, &mut calendar, &done.bars, done.completed_at_ns, &mut minutes)
-            .expect("quote");
-        assert_eq!((q.price, q.status, q.session), (10.9, "REFERENCE", "REGULAR"));
+        let q = quote(
+            &request,
+            &mut calendar,
+            &done.bars,
+            done.completed_at_ns,
+            &mut minutes,
+        )
+        .expect("quote");
+        assert_eq!(
+            (q.price, q.status, q.session),
+            (10.9, "REFERENCE", "REGULAR")
+        );
         assert_eq!(q.regular_close, Some(10.5));
         assert_eq!(q.stale, None);
         // No minute yet → the last close, still a reference (never LIVE).
         let mut none = |_: i32, _: (i64, i64)| -> Option<(f64, i64)> { None };
-        let q = quote(&request, &mut calendar, &done.bars, done.completed_at_ns, &mut none)
-            .expect("quote");
-        assert_eq!((q.price, q.status, q.session), (10.5, "REFERENCE", "CLOSED_REFERENCE"));
+        let q = quote(
+            &request,
+            &mut calendar,
+            &done.bars,
+            done.completed_at_ns,
+            &mut none,
+        )
+        .expect("quote");
+        assert_eq!(
+            (q.price, q.status, q.session),
+            (10.5, "REFERENCE", "CLOSED_REFERENCE")
+        );
     }
 
     #[test]
@@ -1406,7 +1471,13 @@ mod tests {
             }
             date = date.succ_opt().expect("next");
         }
-        let done = complete(&request, &mut calendar, &raw, "bars_000000000000000000000000", Some(0));
+        let done = complete(
+            &request,
+            &mut calendar,
+            &raw,
+            "bars_000000000000000000000000",
+            Some(0),
+        );
         let price = done.bars.last().expect("bars").ohlcv.close;
         let t = technicals(&done, &BTreeMap::new(), price, &request).expect("technicals");
         let t = t.as_dict().expect("dict");

@@ -1416,7 +1416,9 @@ fn paper_orders_handed_to_an_operator_are_the_alerts_evidence() {
     let write_health = |stale: bool| {
         let document = serde_json::json!({"supervisor": {"health_stale": stale}, "snapshot": {}});
         std::fs::write(
-            health.join(stock_host::supervisor::health::file_name(ServiceKind::Execd)),
+            health.join(stock_host::supervisor::health::file_name(
+                ServiceKind::Execd,
+            )),
             document.to_string(),
         )
         .expect("health document");
@@ -1426,7 +1428,9 @@ fn paper_orders_handed_to_an_operator_are_the_alerts_evidence() {
             "schema": schema, "produced_at_ns": 1, "producer": "stock-execd:1", "venues": venues,
         });
         std::fs::write(
-            scratch.path().join(stock_host::shadow_config::PAPER_STATUS_FILE),
+            scratch
+                .path()
+                .join(stock_host::shadow_config::PAPER_STATUS_FILE),
             document.to_string(),
         )
         .expect("status file");
@@ -1460,9 +1464,17 @@ fn paper_orders_handed_to_an_operator_are_the_alerts_evidence() {
         schema,
         serde_json::json!([{"account_id": "KR-PAPER-1", "manual_intervention": []}]),
     );
-    assert_eq!(paper_manual_intervention(scratch.path()), None, "none listed");
+    assert_eq!(
+        paper_manual_intervention(scratch.path()),
+        None,
+        "none listed"
+    );
     write_status("paper_venue_status.v0", one.clone());
-    assert_eq!(paper_manual_intervention(scratch.path()), None, "another schema");
+    assert_eq!(
+        paper_manual_intervention(scratch.path()),
+        None,
+        "another schema"
+    );
     write_status(schema, one);
     write_health(true);
     assert_eq!(

@@ -479,7 +479,10 @@ fn push_rows(shared: &Shared, rows: impl IntoIterator<Item = TossOrderRow>) {
 pub fn client_fingerprint_of(env_file: &Path) -> Result<String, String> {
     let credentials = stock_broker_toss::config::TossCredentials::load(env_file)
         .map_err(|error| error.to_string())?;
-    Ok(stock_broker_toss::auth::fingerprint(credentials.client_id(), credentials.client_secret()))
+    Ok(stock_broker_toss::auth::fingerprint(
+        credentials.client_id(),
+        credentials.client_secret(),
+    ))
 }
 
 /// The production I/O (module doc).
@@ -1210,9 +1213,12 @@ mod tests {
         };
         let spec = conditional_spec(&stop).expect("a valid spec");
         let key = stock_broker_toss::request::ClientOrderId::new(&stop.client_order_id).unwrap();
-        let create =
-            stock_broker_toss::request::ConditionalOrderCreateRequest::new(&stop.symbol, &key, &spec)
-                .expect("a valid create");
+        let create = stock_broker_toss::request::ConditionalOrderCreateRequest::new(
+            &stop.symbol,
+            &key,
+            &spec,
+        )
+        .expect("a valid create");
         assert_eq!(create.body_json()["confirmHighValueOrder"], true);
         let modify =
             stock_broker_toss::request::ConditionalOrderModifyRequest::new(&spec).expect("modify");

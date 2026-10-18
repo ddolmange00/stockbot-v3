@@ -137,7 +137,8 @@ pub fn load(lakes: super::Lakes<'_>, request: &Request) -> (Evidence, PyValue) {
     };
     let id = resolve(&rows, &request.symbol, request.cutoff_ns);
     let name = id.name.clone().unwrap_or_default();
-    let (sector, industry, exchange, cap) = (id.sector, id.industry, id.exchange, id.market_cap_usd);
+    let (sector, industry, exchange, cap) =
+        (id.sector, id.industry, id.exchange, id.market_cap_usd);
     if name.is_empty() && sector.is_none() && cap.is_none() {
         return (
             Evidence::unsupported(

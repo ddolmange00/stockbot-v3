@@ -9,35 +9,42 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde_json::json;
-use stock_analysis::company_us::fundamentals::{period_dict, piotroski_dict};
 use stock_analysis::company_news::NewsRow;
-use stock_analysis::company_us::earnings::{self, CalendarRead};
-use stock_analysis::company_us::price::{self, DayBar, UsCalendar};
-use stock_analysis::consensus::{ConsensusRow, Kind};
-use stock_data::screen::pyf::Ohlcv;
 use stock_analysis::company_us::companyfacts::{CAPITAL_TAGS, Facts, not_kept};
+use stock_analysis::company_us::earnings::{self, CalendarRead};
+use stock_analysis::company_us::fundamentals::{period_dict, piotroski_dict};
+use stock_analysis::company_us::price::{self, DayBar, UsCalendar};
 use stock_analysis::company_us::research::{self, Component, nport_component_of};
 use stock_analysis::company_us::sec_list::Filing;
-use stock_analysis::company_us::short::{ShortInterestInputs, flow_from, interest_from};
 use stock_analysis::company_us::segment_facts::{self, Document};
+use stock_analysis::company_us::short::{ShortInterestInputs, flow_from, interest_from};
 use stock_analysis::company_us::{
     Draft, Evidence, NO_CREDIT_BALANCE, NO_INVESTOR_FLOW, NO_SUPPLY, Request, capital_quality,
     disclosures, equity_supply, finish, governance, identity, sector_official,
 };
+use stock_analysis::compute::piotroski_inputs;
+use stock_analysis::consensus::{ConsensusRow, Kind};
 use stock_analysis::filing_findings::Company;
+use stock_analysis::py_compat::PyValue;
+use stock_analysis::sec_13f::{FilingRow, HoldingRow, build};
 use stock_analysis::sec_facts::FactRow;
 use stock_analysis::sec_filings::WindowRead;
 use stock_analysis::sec_schedule13;
-use stock_analysis::compute::piotroski_inputs;
-use stock_analysis::py_compat::PyValue;
-use stock_analysis::sec_13f::{FilingRow, HoldingRow, build};
 use stock_analysis::staging::PeriodRow;
+use stock_data::screen::pyf::Ohlcv;
 
 fn day(text: &str) -> i32 {
     stock_analysis::time::parse_date(text).expect("date")
 }
 
-fn period(label: &str, kind: &str, year: i32, quarter: Option<i32>, revenue: f64, ni: f64) -> PeriodRow {
+fn period(
+    label: &str,
+    kind: &str,
+    year: i32,
+    quarter: Option<i32>,
+    revenue: f64,
+    ni: f64,
+) -> PeriodRow {
     let mut numbers = vec![None; 25];
     numbers[0] = Some(revenue);
     numbers[1] = Some(ni * 1.2);
@@ -61,15 +68,32 @@ fn period(label: &str, kind: &str, year: i32, quarter: Option<i32>, revenue: f64
         statement_scope: "CONSOLIDATED".to_string(),
         currency: "USD".to_string(),
         unit: 1,
-        income_basis: Some(if quarter.is_some() { "QUARTER_3M" } else { "ANNUAL" }.to_string()),
-        cash_flow_basis: Some(if quarter.is_some() { "QUARTER_3M" } else { "ANNUAL" }.to_string()),
+        income_basis: Some(
+            if quarter.is_some() {
+                "QUARTER_3M"
+            } else {
+                "ANNUAL"
+            }
+            .to_string(),
+        ),
+        cash_flow_basis: Some(
+            if quarter.is_some() {
+                "QUARTER_3M"
+            } else {
+                "ANNUAL"
+            }
+            .to_string(),
+        ),
         flow_receipt: None,
         cash_flow_derivation: None,
         coverage: 0.8,
         proxy_fields: Vec::new(),
         numbers,
         source_id: "sec_edgar_companyfacts".to_string(),
-        source_revision: format!("sec:320193:{year}:{}:filed=2026-01-30", quarter.map_or("FY".to_string(), |q| format!("Q{q}"))),
+        source_revision: format!(
+            "sec:320193:{year}:{}:filed=2026-01-30",
+            quarter.map_or("FY".to_string(), |q| format!("Q{q}"))
+        ),
         available_date: Some(day("2026-01-30")),
         ingested_at_ns: 0,
         quality: "HEALTHY".to_string(),
@@ -227,9 +251,24 @@ fn sec_fact(
 /// buybacks, the EPS denominators.
 fn facts_rows() -> Vec<FactRow> {
     let (fy25, fy24, q2) = (
-        ("2024-09-29", "2025-09-27", "2025-10-31", "0000320193-25-000079"),
-        ("2023-10-01", "2024-09-28", "2024-11-01", "0000320193-24-000123"),
-        ("2025-12-28", "2026-03-28", "2026-05-01", "0000320193-26-000013"),
+        (
+            "2024-09-29",
+            "2025-09-27",
+            "2025-10-31",
+            "0000320193-25-000079",
+        ),
+        (
+            "2023-10-01",
+            "2024-09-28",
+            "2024-11-01",
+            "0000320193-24-000123",
+        ),
+        (
+            "2025-12-28",
+            "2026-03-28",
+            "2026-05-01",
+            "0000320193-26-000013",
+        ),
     );
     let mut rows = Vec::new();
     for ((start, end, filed, accn), ni, rd, capex, buyback, basic, diluted) in [
@@ -242,8 +281,16 @@ fn facts_rows() -> Vec<FactRow> {
             ("ResearchAndDevelopmentExpense", "USD", rd),
             ("PaymentsToAcquirePropertyPlantAndEquipment", "USD", capex),
             ("PaymentsForRepurchaseOfCommonStock", "USD", buyback),
-            ("WeightedAverageNumberOfSharesOutstandingBasic", "shares", basic),
-            ("WeightedAverageNumberOfDilutedSharesOutstanding", "shares", diluted),
+            (
+                "WeightedAverageNumberOfSharesOutstandingBasic",
+                "shares",
+                basic,
+            ),
+            (
+                "WeightedAverageNumberOfDilutedSharesOutstanding",
+                "shares",
+                diluted,
+            ),
         ] {
             rows.push(sec_fact(tag, unit, start, end, value, filed, accn));
         }
@@ -307,11 +354,35 @@ fn draft(request: &Request) -> Draft {
     );
     // fundamentals + piotroski
     let rows = [
-        period("2025FY", "ANNUAL", 2025, None, 416_000_000_000.0, 112_000_000_000.0),
-        period("2024FY", "ANNUAL", 2024, None, 391_000_000_000.0, 93_700_000_000.0),
-        period("2026Q2", "QUARTERLY", 2026, Some(2), 94_000_000_000.0, 23_400_000_000.0),
+        period(
+            "2025FY",
+            "ANNUAL",
+            2025,
+            None,
+            416_000_000_000.0,
+            112_000_000_000.0,
+        ),
+        period(
+            "2024FY",
+            "ANNUAL",
+            2024,
+            None,
+            391_000_000_000.0,
+            93_700_000_000.0,
+        ),
+        period(
+            "2026Q2",
+            "QUARTERLY",
+            2026,
+            Some(2),
+            94_000_000_000.0,
+            23_400_000_000.0,
+        ),
     ];
-    let periods: Vec<PyValue> = rows.iter().map(|r| period_dict(r).expect("period")).collect();
+    let periods: Vec<PyValue> = rows
+        .iter()
+        .map(|r| period_dict(r).expect("period"))
+        .collect();
     let members: Vec<String> = rows.iter().map(|r| r.source_revision.clone()).collect();
     let fundamentals = Evidence::usable(
         "fundamentals",
@@ -371,7 +442,10 @@ fn draft(request: &Request) -> Draft {
         "institutional_ownership",
         stock_analysis::company_us::ownership::SOURCE,
         snapshot.source_revision.clone(),
-        vec![snapshot.source_revision.clone(), "sec_ftd:0123456789abcdef01234567".into()],
+        vec![
+            snapshot.source_revision.clone(),
+            "sec_ftd:0123456789abcdef01234567".into(),
+        ],
         &request.pit_cutoff,
         false,
         Some(1.0),
@@ -391,7 +465,13 @@ fn draft(request: &Request) -> Draft {
             denominator_date: "2026-07-18".into(),
         },
     );
-    let flow = flow_from(request, day("2026-10-14"), 2_100_000.5, 5_000_000.0, &mut vec!["Q".into(), "N".into()]);
+    let flow = flow_from(
+        request,
+        day("2026-10-14"),
+        2_100_000.5,
+        5_000_000.0,
+        &mut vec!["Q".into(), "N".into()],
+    );
     // us_research: FTD and N-PORT components (the other five below)
     let ftd = Component {
         key: "fails_to_deliver",
@@ -408,7 +488,12 @@ fn draft(request: &Request) -> Draft {
             "2026-09-29",
             research::FTD_PAGE,
             vec![
-                research::metric("quantity", "미결제 수량", PyValue::Int(1200), Some("shares")),
+                research::metric(
+                    "quantity",
+                    "미결제 수량",
+                    PyValue::Int(1200),
+                    Some("shares"),
+                ),
                 research::metric("price", "전일 종가", PyValue::Float(210.5), Some("USD")),
                 research::metric("cusip", "CUSIP", PyValue::from("037833100"), None),
             ],
@@ -440,14 +525,35 @@ fn draft(request: &Request) -> Draft {
     let read_at = 1_792_018_800_000_000_000;
     let news_rows = vec![
         news_row("READ", "read|2026-10-14", read_at, None, ""),
-        news_row("ITEM", "n1", read_at, Some(1_792_000_000_000_000_000), "Apple raises its buyback"),
-        news_row("ITEM", "n2", read_at, Some(1_791_900_000_000_000_000), " 애플, 신제품 발표 "),
+        news_row(
+            "ITEM",
+            "n1",
+            read_at,
+            Some(1_792_000_000_000_000_000),
+            "Apple raises its buyback",
+        ),
+        news_row(
+            "ITEM",
+            "n2",
+            read_at,
+            Some(1_791_900_000_000_000_000),
+            " 애플, 신제품 발표 ",
+        ),
     ];
     let (news_evidence, news, news_activity) =
         stock_analysis::company_us::news::from_rows(request, &news_rows).expect("news");
     let mut rec_rows = Vec::new();
-    for (i, period) in ["2026-08-01", "2026-09-01", "2026-10-01"].iter().enumerate() {
-        for (metric, base) in [("strong_buy", 12.0), ("buy", 20.0), ("hold", 8.0), ("sell", 1.0), ("strong_sell", 0.0)] {
+    for (i, period) in ["2026-08-01", "2026-09-01", "2026-10-01"]
+        .iter()
+        .enumerate()
+    {
+        for (metric, base) in [
+            ("strong_buy", 12.0),
+            ("buy", 20.0),
+            ("hold", 8.0),
+            ("sell", 1.0),
+            ("strong_sell", 0.0),
+        ] {
             rec_rows.push(rec_row(period, metric, base + i as f64));
         }
     }
@@ -482,7 +588,10 @@ fn draft(request: &Request) -> Draft {
     let history = earnings::history_from(
         request,
         &calendar,
-        prices.pinned.as_ref().map(|(id, bars)| (id.as_str(), bars.as_slice())),
+        prices
+            .pinned
+            .as_ref()
+            .map(|(id, bars)| (id.as_str(), bars.as_slice())),
     );
     assert_eq!(history.health, "LIVE");
     // capital_quality, equity_supply, sector_official, segment_facts
@@ -678,7 +787,11 @@ fn golden(name: &str, text: &str) {
     }
     let stored = std::fs::read_to_string(&path)
         .unwrap_or_else(|_| panic!("golden {name} (STOCK_ANALYSIS_UPDATE_GOLDEN=company_us)"));
-    assert_eq!(text.replace("\r\n", "\n"), stored.replace("\r\n", "\n"), "{name}");
+    assert_eq!(
+        text.replace("\r\n", "\n"),
+        stored.replace("\r\n", "\n"),
+        "{name}"
+    );
 }
 
 #[test]
@@ -703,17 +816,40 @@ fn the_document_of_a_fixed_draft_is_the_golden() {
     );
     assert!(!done.not_assembled.contains(&"price_bars".to_string()));
     assert!(!done.not_assembled.contains(&"disclosures".to_string()));
-    assert!(!done.not_assembled.contains(&"governance.major_holders".to_string()));
-    assert!(!done.not_assembled.contains(&"us_research.equity_supply".to_string()));
-    assert!(!done.not_assembled.contains(&"us_research.sector_official".to_string()));
+    assert!(
+        !done
+            .not_assembled
+            .contains(&"governance.major_holders".to_string())
+    );
+    assert!(
+        !done
+            .not_assembled
+            .contains(&"us_research.equity_supply".to_string())
+    );
+    assert!(
+        !done
+            .not_assembled
+            .contains(&"us_research.sector_official".to_string())
+    );
     // Until sec_facts keeps the EPS-denominator and repurchase-share tags (T4.1-A), governance and
     // capital_quality say they are pending.
     let tags_waiting = !not_kept(&CAPITAL_TAGS).is_empty();
-    assert_eq!(done.not_assembled.contains(&"governance".to_string()), tags_waiting);
+    assert_eq!(
+        done.not_assembled.contains(&"governance".to_string()),
+        tags_waiting
+    );
     assert!(!done.not_assembled.contains(&"business".to_string()));
     assert!(!done.not_assembled.contains(&"news".to_string()));
-    assert!(!done.not_assembled.contains(&"us_research.earnings_history".to_string()));
-    assert!(!done.not_assembled.contains(&"us_research.segment_facts".to_string()));
+    assert!(
+        !done
+            .not_assembled
+            .contains(&"us_research.earnings_history".to_string())
+    );
+    assert!(
+        !done
+            .not_assembled
+            .contains(&"us_research.segment_facts".to_string())
+    );
     // Every section and component of the draft is assembled once the capital tags are kept.
     assert_eq!(
         done.not_assembled.is_empty(),
@@ -721,6 +857,14 @@ fn the_document_of_a_fixed_draft_is_the_golden() {
         "{:?}",
         done.not_assembled
     );
-    assert!(!done.missing_capabilities.contains(&"ownership".to_string()), "13F present");
-    assert!(!done.missing_capabilities.contains(&"price_bars".to_string()), "completed through the last session");
+    assert!(
+        !done.missing_capabilities.contains(&"ownership".to_string()),
+        "13F present"
+    );
+    assert!(
+        !done
+            .missing_capabilities
+            .contains(&"price_bars".to_string()),
+        "completed through the last session"
+    );
 }

@@ -108,7 +108,10 @@ fn the_create_body_states_every_field_and_no_account() {
         confirm_high_value: None,
     };
     let body = order.body();
-    assert!(body.get("confirmHighValueOrder").is_none(), "sent only when stated");
+    assert!(
+        body.get("confirmHighValueOrder").is_none(),
+        "sent only when stated"
+    );
     assert_eq!(body["symbol"], "005930");
     assert_eq!(body["side"], "BUY");
     assert_eq!(body["orderType"], "LIMIT");

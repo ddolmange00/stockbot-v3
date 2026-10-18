@@ -97,7 +97,9 @@ pub fn from_tenk(request: &Request, cik: i64, record: &Value) -> Option<Loaded> 
         let index = i + 1;
         let revision = format!(
             "sec_business_{}",
-            &hex::encode(Sha256::digest(format!("{accession}|{index}|{excerpt}").as_bytes()))[..24]
+            &hex::encode(Sha256::digest(
+                format!("{accession}|{index}|{excerpt}").as_bytes()
+            ))[..24]
         );
         facts.push(fact(
             &format!("SEC 10-K Item 1 원문 발췌 {index}: {excerpt}"),
@@ -118,7 +120,10 @@ pub fn from_tenk(request: &Request, cik: i64, record: &Value) -> Option<Loaded> 
     let age_days = (request.cutoff_ns - accepted_ns) / NS_PER_DAY;
     let stale = age_days >= STALE_DAYS;
     let note = if stale {
-        format!("{NOTE} · 최신 보관 10-K 접수 {} ({age_days}일 전)", &filed_at[..10])
+        format!(
+            "{NOTE} · 최신 보관 10-K 접수 {} ({age_days}일 전)",
+            &filed_at[..10]
+        )
     } else {
         NOTE.to_string()
     };
@@ -234,10 +239,7 @@ fn tenk_records(
 }
 
 /// The newest profile read of the ticker by the cutoff (module doc).
-fn profile(
-    analysis: &std::path::Path,
-    request: &Request,
-) -> crate::error::Result<Option<Value>> {
+fn profile(analysis: &std::path::Path, request: &Request) -> crate::error::Result<Option<Value>> {
     let today = request.et_day();
     let keys: Vec<String> = (0..=PROFILE_DAYS)
         .map(|back| {
@@ -306,7 +308,9 @@ mod tests {
         );
         assert_eq!(
             first.get("source_url").and_then(PyValue::as_str),
-            Some("https://www.sec.gov/Archives/edgar/data/320193/000032019325000079/aapl-20250927.htm")
+            Some(
+                "https://www.sec.gov/Archives/edgar/data/320193/000032019325000079/aapl-20250927.htm"
+            )
         );
         assert_eq!(loaded.evidence.health, super::super::Health::Live);
         let profile = from_profile(
@@ -322,7 +326,9 @@ mod tests {
             .map(str::to_string);
         assert_eq!(
             text.as_deref(),
-            Some("Apple Inc — 산업 Technology · 거래소 NASDAQ NMS · 국가 US · 상장 1980-12-12 · https://www.apple.com/")
+            Some(
+                "Apple Inc — 산업 Technology · 거래소 NASDAQ NMS · 국가 US · 상장 1980-12-12 · https://www.apple.com/"
+            )
         );
         assert!(from_profile(&request, &json!({})).is_err());
     }

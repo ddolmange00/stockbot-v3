@@ -1370,7 +1370,9 @@ fn a_candidate_moves_one_write_at_a_time_and_closes_once() {
         scenario_revision: 2,
         ..reset.next()
     };
-    revised.update(&mut writer).expect("the scenario's next revision");
+    revised
+        .update(&mut writer)
+        .expect("the scenario's next revision");
     let history = |writer: &WriterConnection| -> Vec<(String, i64, i64, String)> {
         writer
             .read(|conn| {
@@ -1401,7 +1403,10 @@ fn a_candidate_moves_one_write_at_a_time_and_closes_once() {
         "UPDATE candidate_scenario_history SET revision = 9",
         "DELETE FROM candidate_scenario_history",
     ] {
-        assert_immutable(exec(&mut writer, statement, []), "candidate_scenario_history");
+        assert_immutable(
+            exec(&mut writer, statement, []),
+            "candidate_scenario_history",
+        );
     }
     let reset = revised;
 

@@ -3298,7 +3298,10 @@ fn broker_view(decl: Option<&BrokerViewDecl>) -> Result<()> {
         return Ok(());
     };
     let paths = [("env_file", &decl.env_file), ("salt_file", &decl.salt_file)];
-    let cache = decl.token_cache_dir.as_ref().map(|dir| ("token_cache_dir", dir));
+    let cache = decl
+        .token_cache_dir
+        .as_ref()
+        .map(|dir| ("token_cache_dir", dir));
     for (name, path) in paths.into_iter().chain(cache) {
         if !path.is_absolute() {
             return Err(refuse(format!(

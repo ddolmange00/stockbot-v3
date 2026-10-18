@@ -1888,7 +1888,9 @@ fn past_its_trade_date_a_balance_that_agrees_expires_the_remainder_and_keeps_the
         UnknownVerdict::Pending(_)
     ));
     // The clock the venue is asked on, not the world's (its lease is short).
-    let end = seated.day_end_ns(&kst_date(at)).expect("the trade date's end");
+    let end = seated
+        .day_end_ns(&kst_date(at))
+        .expect("the trade date's end");
     io.healthy(end + 1, 50_000_000, 4);
     let UnknownVerdict::Resolved(resolution) =
         seated.match_unknown(&attempt, &order, Some(&holding), end + 2)

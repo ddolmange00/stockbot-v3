@@ -50,9 +50,9 @@ pub const HISTORY_DAYS: i32 = 550;
 /// Past events kept (`fetch_earnings_history(limit=12)`).
 pub const HISTORY_LIMIT: usize = 12;
 const EVENTS_PAGE: &str = "https://finnhub.io/docs/api/earnings-calendar";
-const HISTORY_NOTE: &str =
-    "BMO는 발표일 직전 종가, AMC/시각불명은 발표일 종가를 기준으로 이후 완료 일봉 반응을 계산했습니다.";
-const NOT_READ: &str = "Finnhub 실적 캘린더 수집 기록이 컷오프 이전 14일 안에 없음(stock-filings finnhub-pass).";
+const HISTORY_NOTE: &str = "BMO는 발표일 직전 종가, AMC/시각불명은 발표일 종가를 기준으로 이후 완료 일봉 반응을 계산했습니다.";
+const NOT_READ: &str =
+    "Finnhub 실적 캘린더 수집 기록이 컷오프 이전 14일 안에 없음(stock-filings finnhub-pass).";
 
 /// One kept calendar read.
 #[derive(Clone, Debug)]
@@ -216,8 +216,11 @@ fn upcoming(event: &Event, request: &Request) -> bool {
         return day > today;
     }
     let minute = i64::from(
-        stock_data::calendar::session::local_minute(request.cutoff_ns, chrono_tz::America::New_York)
-            .minutes_since_midnight(),
+        stock_data::calendar::session::local_minute(
+            request.cutoff_ns,
+            chrono_tz::America::New_York,
+        )
+        .minutes_since_midnight(),
     );
     match event.hour.as_deref().map(str::to_lowercase).as_deref() {
         Some("bmo") => minute < 9 * 60 + 30,
@@ -241,7 +244,9 @@ pub fn upcoming_from(request: &Request, read: &CalendarRead) -> Outcome {
         .collect();
     let mut matches: Vec<&&Event> = window
         .iter()
-        .filter(|e| e.symbol.to_uppercase() == request.symbol && upcoming(e, request) && e.date <= end)
+        .filter(|e| {
+            e.symbol.to_uppercase() == request.symbol && upcoming(e, request) && e.date <= end
+        })
         .collect();
     matches.sort_by(|a, b| a.date.cmp(&b.date));
     let Some(event) = matches.first() else {
@@ -279,7 +284,10 @@ pub fn upcoming_from(request: &Request, read: &CalendarRead) -> Outcome {
     d.set("source_revision", rev.as_str());
     d.set("hour", hour.map_or(PyValue::Null, PyValue::Str));
     d.set("eps_estimate", eps.map_or(PyValue::Null, PyValue::Float));
-    d.set("revenue_estimate", revenue.map_or(PyValue::Null, PyValue::Float));
+    d.set(
+        "revenue_estimate",
+        revenue.map_or(PyValue::Null, PyValue::Float),
+    );
     let stale = read.stale(request);
     Ok(Loaded {
         evidence: Evidence::usable(
@@ -317,7 +325,10 @@ pub fn history_from(
         .into_iter()
         .filter(|e| start <= e.date && e.date <= end)
         .collect();
-    let foreign = rows.iter().filter(|e| e.symbol.to_uppercase() != request.symbol).count();
+    let foreign = rows
+        .iter()
+        .filter(|e| e.symbol.to_uppercase() != request.symbol)
+        .count();
     if malformed + foreign > 0 {
         return Component::unavailable(
             "earnings_history",
@@ -385,10 +396,19 @@ pub fn history_from(
         metrics.push(metric(
             "hour",
             "발표 시각",
-            PyValue::from(if hour.is_empty() { "unknown" } else { hour.as_str() }),
+            PyValue::from(if hour.is_empty() {
+                "unknown"
+            } else {
+                hour.as_str()
+            }),
             None,
         ));
-        metrics.push(metric("bar_revision", "가격봉 revision", PyValue::from(bar_set_id), None));
+        metrics.push(metric(
+            "bar_revision",
+            "가격봉 revision",
+            PyValue::from(bar_set_id),
+            None,
+        ));
         let id = format!("earnings:{}:{event}", row.symbol.to_uppercase());
         records.push(record(
             &id,
@@ -435,7 +455,10 @@ pub fn history_from(
 }
 
 /// The calendar read of `request` from the analysis lake, a failure as a section's.
-pub fn read_for(lakes: super::Lakes<'_>, request: &Request) -> std::result::Result<CalendarRead, Fail> {
+pub fn read_for(
+    lakes: super::Lakes<'_>,
+    request: &Request,
+) -> std::result::Result<CalendarRead, Fail> {
     match latest_read(lakes.analysis, request) {
         Ok(Some(read)) => Ok(read),
         Ok(None) => Err(Fail::Unavailable(NOT_READ.to_string())),
@@ -485,18 +508,33 @@ mod tests {
         let loaded = upcoming_from(&request, &calendar).expect("upcoming");
         let event = loaded.payload.as_dict().expect("dict");
         // 10-15 BMO is still ahead at 03:21 ET.
-        assert_eq!(event.get("event_date").and_then(PyValue::as_str), Some("2026-10-15"));
+        assert_eq!(
+            event.get("event_date").and_then(PyValue::as_str),
+            Some("2026-10-15")
+        );
         assert_eq!(event.get("hour").and_then(PyValue::as_str), Some("bmo"));
         let mut bars = Vec::new();
-        for (i, day) in ["2026-07-29", "2026-07-30", "2026-07-31", "2026-08-03"].iter().enumerate() {
+        for (i, day) in ["2026-07-29", "2026-07-30", "2026-07-31", "2026-08-03"]
+            .iter()
+            .enumerate()
+        {
             bars.push(DayBar {
                 day: parse_date(day).expect("day"),
-                ohlcv: Ohlcv { open: 10.0, high: 12.0, low: 9.0, close: 10.0 + i as f64, volume: 1.0 },
+                ohlcv: Ohlcv {
+                    open: 10.0,
+                    high: 12.0,
+                    low: 9.0,
+                    close: 10.0 + i as f64,
+                    volume: 1.0,
+                },
             });
         }
         let history = history_from(&request, &calendar, Some(("bars_x", &bars)));
         assert_eq!(history.health, "LIVE");
-        assert_eq!(history.record_ids, vec!["earnings:AAPL:2026-07-30".to_string()]);
+        assert_eq!(
+            history.record_ids,
+            vec!["earnings:AAPL:2026-07-30".to_string()]
+        );
         // AMC: from the day's close (11) to the next session's (12).
         let metrics = history.records[0]
             .as_dict()
@@ -512,6 +550,9 @@ mod tests {
         assert!((reaction - (12.0 / 11.0 - 1.0) * 100.0).abs() < 1e-12);
         // A row without a date fails the section, as the strict call did.
         let broken = read(json!([{"symbol": "AAPL"}]));
-        assert_eq!(upcoming_from(&request, &broken).err(), Some(Fail::Broken("ValueError".into())));
+        assert_eq!(
+            upcoming_from(&request, &broken).err(),
+            Some(Fail::Broken("ValueError".into()))
+        );
     }
 }

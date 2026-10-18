@@ -26,7 +26,7 @@ use stock_lake::reader::{StringEq, Verify, read_partition_where};
 use crate::feature_commit::month_of;
 use crate::nport_models::{SYMBOL_PROVIDER, shares_outstanding};
 use crate::py_compat::{PyDict, PyValue};
-use crate::time::{date32, date_label, date_of, day_start_ns, session_date};
+use crate::time::{date_label, date_of, date32, day_start_ns, session_date};
 
 use super::{Evidence, Fail, Loaded, Outcome, Request, revision};
 
@@ -171,7 +171,8 @@ pub fn interest(lakes: super::Lakes<'_>, request: &Request) -> Outcome {
                 .to_string(),
         ));
     };
-    let Some(shares) = shares_outstanding(lakes.analysis, &request.symbol, request.cutoff_ns)? else {
+    let Some(shares) = shares_outstanding(lakes.analysis, &request.symbol, request.cutoff_ns)?
+    else {
         return Err(Fail::Unavailable(
             "FINRA short-interest 비율 분모인 SEC 발행/가중평균 주식수 정본이 없음.".to_string(),
         ));
@@ -257,7 +258,10 @@ pub fn interest_from(request: &Request, inputs: &ShortInterestInputs) -> Loaded 
     d.set("source_revision", rev.as_str());
     d.set("short_ratio_pct", ratio);
     d.set("balance_qty", current);
-    d.set("rel_change_pct", change.map_or(PyValue::Null, PyValue::Float));
+    d.set(
+        "rel_change_pct",
+        change.map_or(PyValue::Null, PyValue::Float),
+    );
     d.set("cover_signal", false);
     d.set("surge_risk", false);
     d.set("ratio_denominator_qty", denominator);
@@ -274,14 +278,16 @@ pub fn interest_from(request: &Request, inputs: &ShortInterestInputs) -> Loaded 
 fn us_sessions(day: i32, n: usize) -> Vec<i32> {
     let mut out = Vec::new();
     let mut d = day;
-    let mut holidays: BTreeMap<i32, std::collections::BTreeSet<chrono::NaiveDate>> = BTreeMap::new();
+    let mut holidays: BTreeMap<i32, std::collections::BTreeSet<chrono::NaiveDate>> =
+        BTreeMap::new();
     while out.len() < n && d > day - 40 {
         if let Some(date) = date_of(d) {
             let weekend = matches!(date.weekday(), Weekday::Sat | Weekday::Sun);
             let closed = holidays
                 .entry(date.year())
                 .or_insert_with(|| {
-                    stock_data::calendar::us_rules::us_market_holidays(date.year()).unwrap_or_default()
+                    stock_data::calendar::us_rules::us_market_holidays(date.year())
+                        .unwrap_or_default()
                 })
                 .contains(&date);
             if !weekend && !closed {
@@ -350,7 +356,9 @@ pub fn flow_from(
         "finra_regsho_",
         &format!("{date}:{}:{}", repr(Some(short)), repr(Some(total))),
     );
-    let mut note = "FINRA TRF/ADF 공개거래만 포함하며 거래소 전체 공매도량이 아님; 대차잔고 원천은 없음".to_string();
+    let mut note =
+        "FINRA TRF/ADF 공개거래만 포함하며 거래소 전체 공매도량이 아님; 대차잔고 원천은 없음"
+            .to_string();
     if !facilities.is_empty() {
         note.push_str(&format!("; 보고 시설 {}", facilities.join(", ")));
     }

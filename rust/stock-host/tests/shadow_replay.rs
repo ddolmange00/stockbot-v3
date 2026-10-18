@@ -528,7 +528,10 @@ impl Observer {
 
     /// One field of a state document, as its JSON text (`null` when absent).
     fn field(state: &serde_json::Value, name: &str) -> String {
-        state.get(name).unwrap_or(&serde_json::Value::Null).to_string()
+        state
+            .get(name)
+            .unwrap_or(&serde_json::Value::Null)
+            .to_string()
     }
 
     fn step(&mut self, at: i64, tick: &TickReport) {

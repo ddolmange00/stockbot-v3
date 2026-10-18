@@ -72,13 +72,11 @@ impl Half {
         };
         let year = label[..4].parse().ok()?;
         let month = label[4..6].parse().ok()?;
-        (1..=12)
-            .contains(&month)
-            .then_some(Half {
-                year,
-                month,
-                second,
-            })
+        (1..=12).contains(&month).then_some(Half {
+            year,
+            month,
+            second,
+        })
     }
 
     /// The half an SEC file name states (`cnsfails202609a.zip`, any case), else `None`.
@@ -211,8 +209,7 @@ pub fn rows_of(batch: &RecordBatch) -> Result<Vec<BalanceRow>> {
             settlement_date: settled.value(i),
             quantity: quantity.value(i),
             description: opt_str(description, i).map(str::to_string),
-            price: opt_i64(price, i)
-                .zip(opt_i32(scale, i).and_then(|s| u8::try_from(s).ok())),
+            price: opt_i64(price, i).zip(opt_i32(scale, i).and_then(|s| u8::try_from(s).ok())),
             source_member: member.value(i).to_string(),
         })
         .collect())
@@ -492,10 +489,19 @@ mod tests {
         assert_eq!(Half::parse("202609a").map(|h| h.second), Some(false));
         assert_eq!(Half::parse("202613a"), None);
         assert_eq!(Half::of_file_name("cnsfails202609.zip"), None);
-        assert_eq!(half.first_day().map(date_label).as_deref(), Some("2026-09-16"));
-        assert_eq!(half.last_day().map(date_label).as_deref(), Some("2026-09-30"));
+        assert_eq!(
+            half.first_day().map(date_label).as_deref(),
+            Some("2026-09-16")
+        );
+        assert_eq!(
+            half.last_day().map(date_label).as_deref(),
+            Some("2026-09-30")
+        );
         let december = Half::parse("202612b").expect("half");
-        assert_eq!(december.last_day().map(date_label).as_deref(), Some("2026-12-31"));
+        assert_eq!(
+            december.last_day().map(date_label).as_deref(),
+            Some("2026-12-31")
+        );
         assert_eq!(partition(half), "market=US/half=202609b");
         assert_eq!(
             release_revision(half, "0c90519d0d0e959b86331c5f"),

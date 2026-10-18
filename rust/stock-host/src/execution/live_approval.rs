@@ -414,14 +414,23 @@ fn read_bindings(path: &Path) -> Result<Bindings, String> {
     let document: BindingsDocument = serde_json::from_slice(&bytes)
         .map_err(|error| format!("{} does not parse: {error}", path.display()))?;
     if document.schema != CREDENTIAL_BINDINGS_SCHEMA {
-        return Err(format!("{} is not {CREDENTIAL_BINDINGS_SCHEMA}", path.display()));
+        return Err(format!(
+            "{} is not {CREDENTIAL_BINDINGS_SCHEMA}",
+            path.display()
+        ));
     }
     let mut bindings = Bindings::new();
     for binding in document.bindings {
         let key = (binding.account_id, binding.command_id);
         let value = (binding.client_fingerprint, binding.bound_at_ns);
-        if bindings.insert(key, value.clone()).is_some_and(|held| held.0 != value.0) {
-            return Err(format!("{} binds one ON to two credentials", path.display()));
+        if bindings
+            .insert(key, value.clone())
+            .is_some_and(|held| held.0 != value.0)
+        {
+            return Err(format!(
+                "{} binds one ON to two credentials",
+                path.display()
+            ));
         }
     }
     Ok(bindings)
@@ -434,12 +443,14 @@ fn write_bindings(path: &Path, bindings: &Bindings) -> std::io::Result<()> {
         schema: CREDENTIAL_BINDINGS_SCHEMA.to_string(),
         bindings: bindings
             .iter()
-            .map(|((account_id, command_id), (fingerprint, at))| CredentialBinding {
-                account_id: account_id.clone(),
-                command_id: command_id.clone(),
-                client_fingerprint: fingerprint.clone(),
-                bound_at_ns: *at,
-            })
+            .map(
+                |((account_id, command_id), (fingerprint, at))| CredentialBinding {
+                    account_id: account_id.clone(),
+                    command_id: command_id.clone(),
+                    client_fingerprint: fingerprint.clone(),
+                    bound_at_ns: *at,
+                },
+            )
             .collect(),
     };
     let bytes = serde_json::to_vec_pretty(&document).map_err(std::io::Error::other)?;

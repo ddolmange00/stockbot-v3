@@ -258,7 +258,10 @@ impl ScenarioCoordinates {
 
     /// The same coordinates as a support scenario ([`SupportRevision`]): its cause one of the
     /// two, its codes non-blank, its definition's `E` positive and its depth at least 1.
-    pub fn with_support(self, support: SupportRevision) -> Result<ScenarioCoordinates, DomainError> {
+    pub fn with_support(
+        self,
+        support: SupportRevision,
+    ) -> Result<ScenarioCoordinates, DomainError> {
         let refuse = |reason: &str| DomainError::InvalidField {
             field: "scenario.coordinates.support".to_string(),
             reason: reason.to_string(),
@@ -274,7 +277,10 @@ impl ScenarioCoordinates {
         if support.depth == 0 {
             return Err(refuse("the depth counts from 1"));
         }
-        positive_price("scenario.coordinates.support.from_entry", support.from_entry)?;
+        positive_price(
+            "scenario.coordinates.support.from_entry",
+            support.from_entry,
+        )?;
         Ok(ScenarioCoordinates {
             support: Some(support),
             ..self

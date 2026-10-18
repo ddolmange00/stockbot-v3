@@ -1267,12 +1267,12 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             // token is the live execd's own principal — the one the command line
             // names and host_deployment.json pins (re-audit 1c).
             let identity = crate::live_config::live_identity(
-                live_sid
-                    .as_ref()
-                    .map(|(execd_sid, runtime_sid)| crate::live_config::DeclaredLiveIdentity {
+                live_sid.as_ref().map(|(execd_sid, runtime_sid)| {
+                    crate::live_config::DeclaredLiveIdentity {
                         execd_sid: execd_sid.as_str(),
                         runtime_sid: runtime_sid.as_str(),
-                    }),
+                    }
+                }),
                 deployment.live_identity_pin(),
             );
             if let Err(why) = &identity {

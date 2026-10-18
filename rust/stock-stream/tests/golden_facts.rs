@@ -246,7 +246,10 @@ fn a_us_rest_minute_is_read_at_the_quality_its_values_earn() {
         assert_eq!(contradicting.quality, Quality::Degraded);
         assert!(!contradicting.values.contains_key("turnover"));
     }
-    assert!(new.values.contains_key("turnover"), "an agreeing turnover is read");
+    assert!(
+        new.values.contains_key("turnover"),
+        "an agreeing turnover is read"
+    );
     // A DEGRADED S1 bar is the stream aggregator's outage mark: kept.
     assert_eq!(
         read(&row("US", SOURCE_ID, "DEGRADED", valid)).quality,

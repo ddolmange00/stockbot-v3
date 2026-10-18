@@ -1819,7 +1819,10 @@ fn v2_x_is_the_deepest_band_above_the_setup_x_within_the_cap() {
     ]);
     let inputs = kr_v2(px(50_012), px(40_000), Timing::LineCross, broken);
     let support = v2_run(&V2_BREAKOUT, A2_T2, &inputs).expect("a support scenario");
-    assert_eq!((support.playbook, support.variant), (Playbook::Pull, Variant::Pull));
+    assert_eq!(
+        (support.playbook, support.variant),
+        (Playbook::Pull, Variant::Pull)
+    );
     assert_eq!(support.x_source, XSource::Band { k: 2 });
     let facts = &support.scenario.facts;
     assert_eq!(
@@ -1897,7 +1900,12 @@ fn v2_next_support_revises_under_the_broken_x() {
     let attached = v2_run(
         &V2_BREAKOUT,
         A2_T2,
-        &kr_v2(px(50_012), px(47_750), Timing::LineCross, LevelInput::Absent),
+        &kr_v2(
+            px(50_012),
+            px(47_750),
+            Timing::LineCross,
+            LevelInput::Absent,
+        ),
     )
     .expect("the attach");
     assert!(

@@ -182,10 +182,17 @@ pub fn unescape(text: &str) -> String {
             };
             let digits: String = num[digits_at..]
                 .chars()
-                .take_while(|c| if hex { c.is_ascii_hexdigit() } else { c.is_ascii_digit() })
+                .take_while(|c| {
+                    if hex {
+                        c.is_ascii_hexdigit()
+                    } else {
+                        c.is_ascii_digit()
+                    }
+                })
                 .collect();
             if !digits.is_empty() {
-                let code = u32::from_str_radix(&digits, if hex { 16 } else { 10 }).unwrap_or(u32::MAX);
+                let code =
+                    u32::from_str_radix(&digits, if hex { 16 } else { 10 }).unwrap_or(u32::MAX);
                 let ch = cp1252(code).unwrap_or_else(|| {
                     if code == 0 || (0xD800..=0xDFFF).contains(&code) || code > 0x10FFFF {
                         '\u{fffd}'
@@ -281,7 +288,10 @@ pub fn plain_text(html: &str) -> String {
         }
         let closing = tag.starts_with("</");
         let name_at = if closing { 2 } else { 1 };
-        let starts_name = tag[name_at..].chars().next().is_some_and(|c| c.is_ascii_alphabetic());
+        let starts_name = tag[name_at..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic());
         if !starts_name {
             // Not a tag: a literal `<`.
             data.push('<');
@@ -324,7 +334,10 @@ pub fn plain_text(html: &str) -> String {
     flush(&mut data, &mut parts, hidden);
     // `str.splitlines()`, each line's `[ \t\f\v]+` → one space, stripped, empty lines dropped.
     let mut out = String::with_capacity(parts.len());
-    for line in parts.split(['\n', '\r', '\u{0b}', '\u{0c}', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2028}', '\u{2029}']) {
+    for line in parts.split([
+        '\n', '\r', '\u{0b}', '\u{0c}', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2028}',
+        '\u{2029}',
+    ]) {
         let mut collapsed = String::with_capacity(line.len());
         let mut space = false;
         for c in line.chars() {
@@ -465,7 +478,8 @@ mod tests {
 
     #[test]
     fn the_longest_item_1_and_the_sampled_excerpts() {
-        let body = "The Company designs phones. It sells them worldwide! Does it compete? Yes. ".repeat(40);
+        let body = "The Company designs phones. It sells them worldwide! Does it compete? Yes. "
+            .repeat(40);
         let text = format!(
             "Item 1. Business 3\nItem 1A. Risk Factors 9\nItem 1. Business\n{body}\nItem 1A. Risk Factors\nRisks."
         );

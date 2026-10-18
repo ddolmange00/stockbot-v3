@@ -55,7 +55,7 @@ use crate::error::{Result, invalid};
 use crate::nport::DecimalSum;
 use crate::py_compat::py_strip;
 use crate::table::{Cell, Table, column, opt_str};
-use crate::time::{date32, date_label};
+use crate::time::{date_label, date32};
 
 /// `source_id` of every filing row; the release revisions' prefix.
 pub const SOURCE_ID: &str = "sec_13f";
@@ -104,11 +104,7 @@ impl Window {
     /// The window of a [`Window::label`].
     pub fn parse(label: &str) -> Option<Window> {
         let (a, b) = label.split_once('_')?;
-        let day = |text: &str| {
-            NaiveDate::parse_from_str(text, "%Y-%m-%d")
-                .ok()
-                .map(date32)
-        };
+        let day = |text: &str| NaiveDate::parse_from_str(text, "%Y-%m-%d").ok().map(date32);
         let (start, end) = (day(a)?, day(b)?);
         (start <= end).then_some(Window { start, end })
     }
@@ -415,15 +411,16 @@ pub fn lineage(analysis: &Path, dataset: &str, partition: &str) -> Result<Option
 ///
 /// As [`lineage`].
 pub fn window_release(analysis: &Path, window: Window) -> Result<Option<String>> {
-    Ok(
-        lineage(analysis, SEC_13F_FILINGS_DATASET, &filings_partition(window))?.and_then(
-            |entries| {
-                entries
-                    .into_iter()
-                    .find(|e| e.starts_with(&format!("{SOURCE_ID}:")))
-            },
-        ),
-    )
+    Ok(lineage(
+        analysis,
+        SEC_13F_FILINGS_DATASET,
+        &filings_partition(window),
+    )?
+    .and_then(|entries| {
+        entries
+            .into_iter()
+            .find(|e| e.starts_with(&format!("{SOURCE_ID}:")))
+    }))
 }
 
 /// Whether `bucket` of `window` already holds `revision`'s rows (a resumed run skips it).
@@ -432,10 +429,12 @@ pub fn window_release(analysis: &Path, window: Window) -> Result<Option<String>>
 ///
 /// As [`lineage`].
 pub fn bucket_holds(analysis: &Path, window: Window, bucket: u32, revision: &str) -> Result<bool> {
-    Ok(
-        lineage(analysis, SEC_13F_HOLDINGS_DATASET, &holdings_partition(window, bucket))?
-            .is_some_and(|entries| entries.iter().any(|e| e == revision)),
-    )
+    Ok(lineage(
+        analysis,
+        SEC_13F_HOLDINGS_DATASET,
+        &holdings_partition(window, bucket),
+    )?
+    .is_some_and(|entries| entries.iter().any(|e| e == revision)))
 }
 
 /// Commits one bucket of `window`'s holdings (replacing the partition; the same content writes
@@ -547,7 +546,12 @@ pub struct WindowRead {
 /// buckets; a bucket the lineage names that is not committed, or whose rows carry another release.
 pub fn read_window(analysis: &Path, window: Window, cusip: &str) -> Result<WindowRead> {
     let partition = filings_partition(window);
-    let outcome = read_partition(analysis, SEC_13F_FILINGS_DATASET, &partition, Verify::Sha256)?;
+    let outcome = read_partition(
+        analysis,
+        SEC_13F_FILINGS_DATASET,
+        &partition,
+        Verify::Sha256,
+    )?;
     if let Some(q) = outcome.quarantined.first() {
         return Err(invalid(format!(
             "{SEC_13F_FILINGS_DATASET}/{partition}: {} did not verify ({})",
@@ -569,7 +573,11 @@ pub fn read_window(analysis: &Path, window: Window, cusip: &str) -> Result<Windo
     let mask = entries
         .iter()
         .find_map(|e| buckets_of_marker(e))
-        .ok_or_else(|| invalid(format!("{partition}: the lineage names no holdings buckets")))?;
+        .ok_or_else(|| {
+            invalid(format!(
+                "{partition}: the lineage names no holdings buckets"
+            ))
+        })?;
     let mut filings = Vec::new();
     for batch in &outcome.batches {
         filings.extend(filing_rows_of(batch)?);
@@ -767,8 +775,14 @@ pub fn ownership(analysis: &Path, cusip: &str, cutoff_ns: i64) -> Result<Ownersh
         (period + 1..=period + FILING_DEADLINE_DAYS)
             .all(|day| read.iter().any(|(window, _)| window.contains(day)))
     };
-    let (snapshot, withheld) =
-        build(&filings, &holdings, &target, cutoff_ns, &covered, &source_revision)?;
+    let (snapshot, withheld) = build(
+        &filings,
+        &holdings,
+        &target,
+        cutoff_ns,
+        &covered,
+        &source_revision,
+    )?;
     Ok(Ownership {
         snapshot,
         windows: read
@@ -853,7 +867,11 @@ pub fn build(
     // The index's join: a position counts when its report was filed by the cutoff day.
     let mut positions: HashMap<&str, (DecimalSum, DecimalSum)> = HashMap::new();
     for h in holdings {
-        if h.cusip != cusip || !filed.get(h.accession.as_str()).is_some_and(|d| *d <= cutoff_day) {
+        if h.cusip != cusip
+            || !filed
+                .get(h.accession.as_str())
+                .is_some_and(|d| *d <= cutoff_day)
+        {
             continue;
         }
         let entry = positions.entry(h.accession.as_str()).or_default();
@@ -885,8 +903,7 @@ pub fn build(
             .unwrap_or_default();
         let state = states.entry(r.report_period).or_default();
         state.last_filed = state.last_filed.max(r.filing_date);
-        let adds =
-            r.form_type == "13F-HR/A" && r.amendment_type.as_deref() == Some(NEW_HOLDINGS);
+        let adds = r.form_type == "13F-HR/A" && r.amendment_type.as_deref() == Some(NEW_HOLDINGS);
         let next = match (adds, state.by_cik.get(&r.manager_cik)) {
             (true, Some(old)) => {
                 let (mut s, mut v) = (old.shares, old.value);
@@ -1101,7 +1118,10 @@ mod tests {
         assert_eq!(window.label(), "2026-03-01_2026-05-31");
         assert_eq!(Window::parse(&window.label()), Some(window));
         assert_eq!(Window::of_file_name("2023q4_form13f.zip"), None);
-        assert_eq!(Window::of_file_name("01jun2026-31aug2026_form13f.csv"), None);
+        assert_eq!(
+            Window::of_file_name("01jun2026-31aug2026_form13f.csv"),
+            None
+        );
         assert_eq!(
             filings_partition(window),
             "market=US/window=2026-03-01_2026-05-31"
@@ -1110,7 +1130,10 @@ mod tests {
             release_revision(window, "05f4da8f526cd471a387af45661a8cb3"),
             "sec_13f:2026-03-01_2026-05-31:05f4da8f526cd471"
         );
-        assert_eq!(available_at_ns(day("2026-05-15")), cutoff("2026-05-16T00:00:00Z"));
+        assert_eq!(
+            available_at_ns(day("2026-05-15")),
+            cutoff("2026-05-16T00:00:00Z")
+        );
     }
 
     #[test]
@@ -1120,7 +1143,10 @@ mod tests {
         assert_eq!(marker, "sec_13f_buckets:80000021");
         assert_eq!(buckets_of_marker(&marker), Some(0x8000_0021));
         assert!(bucket_of("037833100") < BUCKETS);
-        assert_eq!(bucket_of("037833100"), bucket_of("037833100".to_lowercase().as_str()));
+        assert_eq!(
+            bucket_of("037833100"),
+            bucket_of("037833100".to_lowercase().as_str())
+        );
     }
 
     #[test]
@@ -1135,18 +1161,28 @@ mod tests {
     fn rows_round_trip_through_the_contracts() {
         let window = Window::parse("2026-03-01_2026-05-31").expect("window");
         let filings = vec![
-            filing("B", 2, "2026-03-31", "2026-05-14", "13F-HR/A", "NEW HOLDINGS"),
+            filing(
+                "B",
+                2,
+                "2026-03-31",
+                "2026-05-14",
+                "13F-HR/A",
+                "NEW HOLDINGS",
+            ),
             filing("A", 1, "2026-03-31", "2026-05-15", "13F-HR", ""),
         ];
-        let back = filing_rows_of(&filings_batch(window, "r", 7, &filings).expect("batch"))
-            .expect("rows");
+        let back =
+            filing_rows_of(&filings_batch(window, "r", 7, &filings).expect("batch")).expect("rows");
         assert_eq!(back, vec![filings[1].clone(), filings[0].clone()]);
         let rows = vec![holding("B", 5), holding("A", 7)];
-        let back = holding_rows_of(&holdings_batch(window, "r", &rows).expect("batch"))
-            .expect("rows");
+        let back =
+            holding_rows_of(&holdings_batch(window, "r", &rows).expect("batch")).expect("rows");
         assert_eq!(
             back,
-            vec![(rows[1].clone(), "r".to_string()), (rows[0].clone(), "r".to_string())]
+            vec![
+                (rows[1].clone(), "r".to_string()),
+                (rows[0].clone(), "r".to_string())
+            ]
         );
         let bad = filing("C", 0, "2026-03-31", "2026-05-15", "13F-HR", "");
         assert!(filings_batch(window, "r", 7, &[bad]).is_err());
@@ -1157,10 +1193,24 @@ mod tests {
     fn fixture() -> (Vec<FilingRow>, Vec<HoldingRow>) {
         let filings = vec![
             filing("A", 1, "2026-03-31", "2026-05-15", "13F-HR", ""),
-            filing("B", 1, "2026-03-31", "2026-05-20", "13F-HR/A", "RESTATEMENT"),
+            filing(
+                "B",
+                1,
+                "2026-03-31",
+                "2026-05-20",
+                "13F-HR/A",
+                "RESTATEMENT",
+            ),
             filing("C", 2, "2026-03-31", "2026-05-16", "13F-HR", ""),
             filing("D", 3, "2026-03-31", "2026-05-14", "13F-HR", ""),
-            filing("E", 3, "2026-03-31", "2026-05-21", "13F-HR/A", "NEW HOLDINGS"),
+            filing(
+                "E",
+                3,
+                "2026-03-31",
+                "2026-05-21",
+                "13F-HR/A",
+                "NEW HOLDINGS",
+            ),
             filing("F", 4, "2026-03-31", "2026-06-01", "13F-HR", ""),
         ];
         let holdings = vec![
@@ -1226,8 +1276,16 @@ mod tests {
         let mut filings = Vec::new();
         let mut holdings = Vec::new();
         for (period, filed, positions) in [
-            ("2025-12-31", "2026-02-15", vec![(1, 100), (2, 50), (3, 0), (4, 40)]),
-            ("2026-03-31", "2026-05-15", vec![(1, 150), (2, 0), (3, 20), (5, 30)]),
+            (
+                "2025-12-31",
+                "2026-02-15",
+                vec![(1, 100), (2, 50), (3, 0), (4, 40)],
+            ),
+            (
+                "2026-03-31",
+                "2026-05-15",
+                vec![(1, 150), (2, 0), (3, 20), (5, 30)],
+            ),
         ] {
             for (cik, shares) in positions {
                 let acc = format!("{cik:010}-{}", period.replace('-', ""));
@@ -1276,13 +1334,23 @@ mod tests {
         );
         assert_eq!(summary(&s.top_decreases), vec![(2, "EXITED", -50.0)]);
         assert_eq!(s.top_increases[1].shares_change_pct, None);
-        assert_eq!(s.previous_published_through.as_deref(), Some("2026-02-16T00:00:00+00:00"));
+        assert_eq!(
+            s.previous_published_through.as_deref(),
+            Some("2026-02-16T00:00:00+00:00")
+        );
     }
 
     #[test]
     fn an_incomplete_new_quarter_is_not_promoted() {
         let (mut filings, mut holdings) = qoq();
-        filings.push(filing("0000000001-20260630", 1, "2026-06-30", "2026-08-01", "13F-HR", ""));
+        filings.push(filing(
+            "0000000001-20260630",
+            1,
+            "2026-06-30",
+            "2026-08-01",
+            "13F-HR",
+            "",
+        ));
         holdings.push(holding("0000000001-20260630", 999));
         let (snapshot, _) = build(
             &filings,
@@ -1334,9 +1402,8 @@ mod tests {
         let (filings, holdings) = qoq();
         // Only the March–May window: the December quarter's deadline (Jan 1 – Feb 14) is not held.
         let window = Window::parse("2026-03-01_2026-05-31").expect("window");
-        let covered = |period: i32| {
-            (period + 1..=period + FILING_DEADLINE_DAYS).all(|d| window.contains(d))
-        };
+        let covered =
+            |period: i32| (period + 1..=period + FILING_DEADLINE_DAYS).all(|d| window.contains(d));
         let (snapshot, withheld) = build(
             &filings,
             &holdings,

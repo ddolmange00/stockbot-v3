@@ -30,7 +30,8 @@ use crate::sec_facts::Throttle;
 use crate::sec_nport::Stamps;
 
 /// The SEC's list of the files.
-pub const LISTING_URL: &str = "https://www.sec.gov/data-research/sec-markets-data/fails-deliver-data";
+pub const LISTING_URL: &str =
+    "https://www.sec.gov/data-research/sec-markets-data/fails-deliver-data";
 /// Half months a run keeps current: the newest listed (a year, the Python's `--limit 24`).
 pub const HALVES: usize = 24;
 
@@ -163,8 +164,8 @@ pub fn parse_member(name: &str, bytes: &[u8], parsed: &mut Parsed) {
 ///
 /// Not a zip, or a member that cannot be read.
 pub fn parse(bytes: &[u8]) -> Result<Parsed, String> {
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
-        .map_err(|_| "not a zip".to_string())?;
+    let mut archive =
+        zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|_| "not a zip".to_string())?;
     let mut names: Vec<(String, usize)> = (0..archive.len())
         .filter_map(|i| {
             let name = archive.name_for_index(i)?.to_string();

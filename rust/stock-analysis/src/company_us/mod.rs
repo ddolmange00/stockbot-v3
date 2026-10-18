@@ -300,7 +300,10 @@ impl Evidence {
             d.set("error_code", code.as_str());
         }
         if !self.member_revisions.is_empty() {
-            d.set("member_revisions", PyValue::str_list(&self.member_revisions));
+            d.set(
+                "member_revisions",
+                PyValue::str_list(&self.member_revisions),
+            );
         }
         PyValue::Dict(d)
     }
@@ -354,7 +357,11 @@ pub struct Loaded {
 }
 
 /// The outcome as (evidence, payload).
-pub fn settle(outcome: Outcome, section: &'static str, source: &str) -> (Evidence, Option<PyValue>) {
+pub fn settle(
+    outcome: Outcome,
+    section: &'static str,
+    source: &str,
+) -> (Evidence, Option<PyValue>) {
     match outcome {
         Ok(loaded) => (loaded.evidence, Some(loaded.payload)),
         Err(fail) => (fail.evidence(section, source), None),
@@ -612,7 +619,11 @@ pub fn finish(request: &Request, draft: Draft) -> Result<Assembled> {
         symbol: request.symbol.clone(),
         analysis_id,
         text,
-        health: draft.sections.iter().map(|e| (e.section, e.health)).collect(),
+        health: draft
+            .sections
+            .iter()
+            .map(|e| (e.section, e.health))
+            .collect(),
         not_assembled,
         missing_capabilities: missing,
         charts: draft.charts,
@@ -654,7 +665,11 @@ pub fn daily_book(
 ///
 /// [`finish`]'s.
 pub fn assemble(lakes: Lakes<'_>, request: &Request) -> Result<Assembled> {
-    let book = daily_book(lakes, std::slice::from_ref(&request.symbol), request.cutoff_ns);
+    let book = daily_book(
+        lakes,
+        std::slice::from_ref(&request.symbol),
+        request.cutoff_ns,
+    );
     assemble_with(lakes, request, &book)
 }
 
@@ -709,8 +724,11 @@ pub fn assemble_with(
     };
     let (business_evidence, business_payload) = settle(business, "business", business::SOURCE);
     let (news_evidence, news_items, news_activity) = news::load(lakes, request);
-    let (consensus_evidence, consensus_payload) =
-        settle(consensus::load(lakes, request), "consensus", consensus::SOURCE);
+    let (consensus_evidence, consensus_payload) = settle(
+        consensus::load(lakes, request),
+        "consensus",
+        consensus::SOURCE,
+    );
     // One calendar read: the upcoming event and the earnings history.
     let calendar = earnings::read_for(lakes, request);
     let (earnings_evidence, earnings_payload) = settle(
@@ -874,7 +892,11 @@ pub fn write(
     if let Some(row) = latest_row {
         let held = crate::charts::latest(analysis)?.into_iter().find(|p| {
             (p.market.as_str(), p.symbol.as_str(), p.interval.as_str())
-                == (row.market.as_str(), row.symbol.as_str(), row.interval.as_str())
+                == (
+                    row.market.as_str(),
+                    row.symbol.as_str(),
+                    row.interval.as_str(),
+                )
         });
         let downgrade = held.as_ref().is_some_and(|p| {
             p.bar_set_id != row.bar_set_id && row.bar_count * LATEST_DOWNGRADE_RATIO < p.bar_count
@@ -959,7 +981,16 @@ mod tests {
             .iter()
             .map(|(k, _)| k.as_str())
             .collect();
-        assert_eq!(&keys[..5], ["schema_version", "analysis_id", "revision", "pit_cutoff", "evidence"]);
+        assert_eq!(
+            &keys[..5],
+            [
+                "schema_version",
+                "analysis_id",
+                "revision",
+                "pit_cutoff",
+                "evidence"
+            ]
+        );
         assert_eq!(keys.last(), Some(&"missing_capabilities"));
         assert!(done.analysis_id.starts_with("analysis_") && done.analysis_id.len() == 33);
         // Every UNSUPPORTED section, then the identity gaps, then ownership, then the Piotroski code.
@@ -972,7 +1003,9 @@ mod tests {
         ]));
         // The same draft = the same document.
         assert_eq!(
-            finish(&request, draft(&request)).expect("again").analysis_id,
+            finish(&request, draft(&request))
+                .expect("again")
+                .analysis_id,
             done.analysis_id
         );
         let mut wrong = draft(&request);
@@ -1027,7 +1060,10 @@ mod tests {
             r#"{"as_of":"2026-10-15T00:00:00+00:00","coverage":1.0,"health":"LIVE","member_revisions":["r1"],"revision":"r1","section":"short","source":"src"}"#
         );
         let b = Evidence::broken("news", "finnhub", "LakeReadError");
-        assert_eq!(b.blank_reason.as_deref(), Some("news provider failed (LakeReadError)"));
+        assert_eq!(
+            b.blank_reason.as_deref(),
+            Some("news provider failed (LakeReadError)")
+        );
         assert_eq!(b.error_code.as_deref(), Some("PROVIDER_ERROR"));
     }
 }

@@ -53,7 +53,8 @@ pub fn period_dict(row: &PeriodRow) -> Result<PyValue, String> {
     d.set("fiscal_year", i64::from(row.fiscal_year));
     d.set(
         "fiscal_quarter",
-        row.fiscal_quarter.map_or(PyValue::Null, |q| PyValue::Int(i64::from(q))),
+        row.fiscal_quarter
+            .map_or(PyValue::Null, |q| PyValue::Int(i64::from(q))),
     );
     d.set("statement_scope", row.statement_scope.as_str());
     d.set("currency", row.currency.as_str());
@@ -62,7 +63,10 @@ pub fn period_dict(row: &PeriodRow) -> Result<PyValue, String> {
     d.set("coverage", row.coverage);
     d.set("proxy_fields", PyValue::str_list(&row.proxy_fields));
     d.set("income_basis", row.income_basis.clone().unwrap_or_default());
-    d.set("cash_flow_basis", row.cash_flow_basis.clone().unwrap_or_default());
+    d.set(
+        "cash_flow_basis",
+        row.cash_flow_basis.clone().unwrap_or_default(),
+    );
     for (name, receipt) in [
         ("cash_flow_derivation", &row.cash_flow_derivation),
         ("flow_receipt", &row.flow_receipt),
@@ -79,7 +83,12 @@ pub fn period_dict(row: &PeriodRow) -> Result<PyValue, String> {
 }
 
 fn cik_of(revision: &str) -> Option<u64> {
-    revision.strip_prefix("sec:")?.split(':').next()?.parse().ok()
+    revision
+        .strip_prefix("sec:")?
+        .split(':')
+        .next()?
+        .parse()
+        .ok()
 }
 
 /// `PiotroskiSnapshot.to_dict()` of a score.
@@ -88,7 +97,10 @@ pub fn piotroski_dict(score: &piotroski::Score) -> PyValue {
         .iter()
         .zip(score.criteria.iter())
         .map(|(name, met)| {
-            PyValue::List(vec![PyValue::from(*name), PyValue::Bool(met.unwrap_or(false))])
+            PyValue::List(vec![
+                PyValue::from(*name),
+                PyValue::Bool(met.unwrap_or(false)),
+            ])
         })
         .collect();
     let missing = piotroski::missing(score);
@@ -103,7 +115,10 @@ pub fn piotroski_dict(score: &piotroski::Score) -> PyValue {
     d.set("f_score", i64::from(score.f_score));
     d.set("coverage", i64::from(score.coverage));
     d.set("source", "financial_annual_pair");
-    d.set("fundamentals_revision", score.fundamentals_revision.as_str());
+    d.set(
+        "fundamentals_revision",
+        score.fundamentals_revision.as_str(),
+    );
     d.set("current_period", score.current_period.as_str());
     d.set("prior_period", score.prior_period.as_str());
     d.set("cfo_proxy_used", score.cfo_proxy_used);
@@ -161,9 +176,9 @@ pub fn load(lakes: super::Lakes<'_>, request: &Request) -> Fundamentals {
         "sec_financial_",
         &format!("{}|CIK{cik:010}|{}", request.symbol, members.join("|")),
     );
-    let coverage = crate::py_compat::py_sum(
-        &selected.iter().map(|r| r.coverage).collect::<Vec<_>>(),
-    ) / selected.len() as f64;
+    let coverage =
+        crate::py_compat::py_sum(&selected.iter().map(|r| r.coverage).collect::<Vec<_>>())
+            / selected.len() as f64;
     let evidence = Evidence::usable(
         "fundamentals",
         SOURCE,

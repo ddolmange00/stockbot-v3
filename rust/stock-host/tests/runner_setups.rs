@@ -776,8 +776,7 @@ fn confluence(instrument: &str, at: i64, bands: &[(u8, i64, i64, i64)]) -> Vec<N
             for &(k, ..) in bands {
                 fact.codes
                     .insert(format!("sup{k}_state"), "TESTED".to_owned());
-                fact.codes
-                    .insert(format!("sup{k}_tfs"), "D1+H1".to_owned());
+                fact.codes.insert(format!("sup{k}_tfs"), "D1+H1".to_owned());
             }
             fact
         })
@@ -2740,7 +2739,11 @@ fn an_x_broken_before_entry_revises_to_the_next_support() {
     assert!(coordinates.stop().is_some_and(|stop| stop.raw() < 8_950));
     let support = coordinates.support().expect("a support scenario");
     assert_eq!(
-        (support.cause.as_str(), support.playbook.as_str(), support.timing.as_str()),
+        (
+            support.cause.as_str(),
+            support.playbook.as_str(),
+            support.timing.as_str()
+        ),
         ("SCENARIO_NEXT_SUPPORT", "PB_PULL", "T4_LIMIT_AT_LINE")
     );
     assert_eq!((support.from_entry, support.depth), (price(ENTRY), 1));
@@ -3164,7 +3167,11 @@ fn t2_box_breakout_fills_and_exits_by_avg() {
     );
     // Lead 46 item 6: the BRK pair is carded on PB-BRK's table — its playbook, the rule, each
     // table row's weight — and the grade that admitted it is above D.
-    assert_eq!(numbers.get("score_playbook_pb_brk"), Some(&1), "{numbers:?}");
+    assert_eq!(
+        numbers.get("score_playbook_pb_brk"),
+        Some(&1),
+        "{numbers:?}"
+    );
     assert!(
         numbers.keys().any(|label| label.starts_with("score_w_")),
         "every table row's weight: {numbers:?}"

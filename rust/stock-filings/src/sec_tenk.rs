@@ -50,11 +50,13 @@ use std::sync::LazyLock;
 use chrono::NaiveDate;
 use regex::Regex;
 use serde_json::{Value, json};
+use stock_analysis::business_us::{
+    PARSER_REVISION as BUSINESS_PARSER, excerpts as business_excerpts,
+};
 use stock_analysis::customers_us::{
     PARSER_REVISION as CUSTOMER_FACTS_PARSER, concentration_facts, statements,
 };
 use stock_analysis::provider_cache::{CacheRow, entry, put};
-use stock_analysis::business_us::{PARSER_REVISION as BUSINESS_PARSER, excerpts as business_excerpts};
 use stock_analysis::risk_factors::{TENK_DAYS, item_1a};
 use stock_analysis::segments_us::{PARSER_REVISION as SEGMENT_FACTS_PARSER, ixbrl_facts};
 
@@ -86,13 +88,18 @@ pub const KEPT_HISTORY: usize = 8;
 /// [`KEPT_HISTORY`].
 pub fn kept_history(previous: Option<&Value>, entry: Option<Value>) -> Value {
     let mut out: Vec<Value> = Vec::new();
-    for item in entry
-        .into_iter()
-        .chain(previous.and_then(|p| p["kept"].as_array()).into_iter().flatten().cloned())
-    {
+    for item in entry.into_iter().chain(
+        previous
+            .and_then(|p| p["kept"].as_array())
+            .into_iter()
+            .flatten()
+            .cloned(),
+    ) {
         let accession = item["accession"].as_str().map(str::to_owned);
         if accession.is_some()
-            && !out.iter().any(|held| held["accession"].as_str() == accession.as_deref())
+            && !out
+                .iter()
+                .any(|held| held["accession"].as_str() == accession.as_deref())
         {
             out.push(item);
         }
@@ -473,7 +480,8 @@ pub async fn run(
             let named = json!({"cik": cik, "day": today.format("%Y-%m-%d").to_string(),
                 "accession": filing.accession, "form": filing.form, "filed": filed,
                 "accepted": filing.accepted});
-            let same = previous.filter(|p| p["accession"].as_str() == Some(filing.accession.as_str()));
+            let same =
+                previous.filter(|p| p["accession"].as_str() == Some(filing.accession.as_str()));
             let catch_up = scoped
                 && same.is_none_or(|p| p["business_parser"].as_str() != Some(BUSINESS_PARSER));
             if held.keys.contains(&key(*cik, &filing.accession)) && !catch_up {

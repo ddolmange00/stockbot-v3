@@ -45,7 +45,8 @@ use crate::sec_facts::Throttle;
 use crate::sec_nport::{Tsv, day_of, field, member_index};
 
 /// The SEC's list of the data sets.
-pub const LISTING_URL: &str = "https://www.sec.gov/data-research/sec-markets-data/form-13f-data-sets";
+pub const LISTING_URL: &str =
+    "https://www.sec.gov/data-research/sec-markets-data/form-13f-data-sets";
 /// Windows a run keeps current: the newest listed (a year; the snapshot compares two quarters).
 pub const WINDOWS: usize = 4;
 /// The source's state and scratch directory below `<data>/state/open_data`.
@@ -199,8 +200,14 @@ pub fn stage<R: std::io::Read + std::io::Seek>(
     let mut submission_columns = None;
     table(archive, "submission.tsv", |tsv, record| {
         let &mut [acc, kind, filing, report, cik] = submission_columns.get_or_insert_with(|| {
-            ["accession_number", "submissiontype", "filing_date", "periodofreport", "cik"]
-                .map(|name| column(tsv, name))
+            [
+                "accession_number",
+                "submissiontype",
+                "filing_date",
+                "periodofreport",
+                "cik",
+            ]
+            .map(|name| column(tsv, name))
         });
         let accession = py_strip(field(record, acc)).to_string();
         let form = py_strip(field(record, kind)).to_uppercase();
@@ -212,7 +219,10 @@ pub fn stage<R: std::io::Read + std::io::Seek>(
         if accession.is_empty() || !FORMS.contains(&form.as_str()) {
             return Ok(());
         }
-        let cik = py_strip(field(record, cik)).parse::<i64>().ok().filter(|c| *c > 0);
+        let cik = py_strip(field(record, cik))
+            .parse::<i64>()
+            .ok()
+            .filter(|c| *c > 0);
         let row = cik.map(|cik| {
             let (name, kind) = covers.get(&accession).cloned().unwrap_or_default();
             FilingRow {
@@ -254,20 +264,28 @@ pub fn stage<R: std::io::Read + std::io::Seek>(
     let mut info_columns = None;
     table(archive, "infotable.tsv", |tsv, record| {
         lines += 1;
-        let &mut [acc, cusip_at, kind, putcall, sshprnamt, value_at, issuer, title] = info_columns
-            .get_or_insert_with(|| {
-                [
-                    "accession_number",
-                    "cusip",
-                    "sshprnamttype",
-                    "putcall",
-                    "sshprnamt",
-                    "value",
-                    "nameofissuer",
-                    "titleofclass",
-                ]
-                .map(|name| column(tsv, name))
-            });
+        let &mut [
+            acc,
+            cusip_at,
+            kind,
+            putcall,
+            sshprnamt,
+            value_at,
+            issuer,
+            title,
+        ] = info_columns.get_or_insert_with(|| {
+            [
+                "accession_number",
+                "cusip",
+                "sshprnamttype",
+                "putcall",
+                "sshprnamt",
+                "value",
+                "nameofissuer",
+                "titleofclass",
+            ]
+            .map(|name| column(tsv, name))
+        });
         let at = |index: Option<usize>| field(record, index);
         let accession = py_strip(at(acc));
         if !known.contains(accession) {
@@ -356,7 +374,10 @@ pub fn bucket_rows(path: &Path) -> Result<(Vec<HoldingRow>, usize), String> {
         let (Some(shares), Some(shares_scale), Some(value), Some(value_scale)) =
             (number(4), scale(5), number(6), scale(7))
         else {
-            return Err(format!("{}: a line not staged by stage(): {line:?}", path.display()));
+            return Err(format!(
+                "{}: a line not staged by stage(): {line:?}",
+                path.display()
+            ));
         };
         lines.push(Line {
             cusip: parts[0],
@@ -654,7 +675,9 @@ async fn run_window(
     one.revision = Some(revision.clone());
     let scratch = cache.join(window.label());
     let result = (|| -> Result<(), (u8, String)> {
-        if window_release(analysis, window).map_err(|e| (3, e.to_string()))?.as_deref()
+        if window_release(analysis, window)
+            .map_err(|e| (3, e.to_string()))?
+            .as_deref()
             == Some(revision.as_str())
         {
             one.known_release = true;

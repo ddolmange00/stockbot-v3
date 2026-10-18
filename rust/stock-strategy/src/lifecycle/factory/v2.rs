@@ -455,9 +455,7 @@ fn v2_facts(
     };
     let cap_for = |x: Price| -> u32 {
         match structure_floor {
-            Some(floor) if i128::from(x.raw()) >= floor => {
-                cap_ppm.max(BREAKOUT_STOP_WIDTH_CAP_PPM)
-            }
+            Some(floor) if i128::from(x.raw()) >= floor => cap_ppm.max(BREAKOUT_STOP_WIDTH_CAP_PPM),
             _ => cap_ppm,
         }
     };
@@ -804,11 +802,11 @@ pub fn next_support_v2(
         .ok_or(FactoryRefusal::SetupNotLive {
             reason: "the package has no setup discovery rule",
         })?;
-    let (setup, _) = rule
-        .pair_of_scope(id.structural_scope())
-        .ok_or(FactoryRefusal::SetupNotLive {
-            reason: "the scope is no pair of the rule",
-        })?;
+    let (setup, _) =
+        rule.pair_of_scope(id.structural_scope())
+            .ok_or(FactoryRefusal::SetupNotLive {
+                reason: "the scope is no pair of the rule",
+            })?;
     let cap_ppm = params
         .stop_width_cap_ppm_for(setup, *timing, inputs.market)
         .ok_or(FactoryRefusal::NoHardStopCushion)?;

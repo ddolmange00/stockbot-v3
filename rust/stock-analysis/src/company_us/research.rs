@@ -43,7 +43,11 @@ pub const SOURCE: &str = "sec+finnhub+us_official_research_bundle";
 /// `(label, source, cadence)` of a component (`us_research_bundle._LABELS`).
 pub fn labels(key: &str) -> (&'static str, &'static str, &'static str) {
     match key {
-        "capital_quality" => ("자본배분·이익의 질", "SEC EDGAR companyfacts", "10-Q / 10-K"),
+        "capital_quality" => (
+            "자본배분·이익의 질",
+            "SEC EDGAR companyfacts",
+            "10-Q / 10-K",
+        ),
         "equity_supply" => ("희석·주식 공급 파이프라인", "SEC filings", "event-driven"),
         "segment_facts" => ("사업부·지역·제품 공시", "SEC inline XBRL", "10-Q / 10-K"),
         "earnings_history" => (
@@ -56,7 +60,11 @@ pub fn labels(key: &str) -> (&'static str, &'static str, &'static str) {
             "SEC Fails-to-Deliver",
             "semi-monthly publication",
         ),
-        "sector_official" => ("섹터 공식 데이터", "US official sector APIs", "source-specific"),
+        "sector_official" => (
+            "섹터 공식 데이터",
+            "US official sector APIs",
+            "source-specific",
+        ),
         _ => ("등록펀드 공개 보유", "SEC Form N-PORT", "quarterly bulk"),
     }
 }
@@ -157,7 +165,10 @@ impl Component {
         d.set("revision", text(&self.revision));
         d.set("records", PyValue::List(self.records.clone()));
         d.set("blank_reason", text(&self.blank_reason));
-        d.set("coverage", self.coverage.map_or(PyValue::Null, PyValue::Float));
+        d.set(
+            "coverage",
+            self.coverage.map_or(PyValue::Null, PyValue::Float),
+        );
         if !self.stopped_sources.is_empty() {
             d.set(
                 "stopped_sources",
@@ -212,8 +223,13 @@ pub const FTD_LIMIT: usize = 24;
 
 /// `fails_to_deliver` (module doc).
 pub fn fails_to_deliver(lakes: super::Lakes<'_>, request: &Request) -> Component {
-    let read = match symbol_balances(lakes.analysis, &request.symbol, request.cutoff_ns, 365, FTD_LIMIT)
-    {
+    let read = match symbol_balances(
+        lakes.analysis,
+        &request.symbol,
+        request.cutoff_ns,
+        365,
+        FTD_LIMIT,
+    ) {
         Ok(Some(read)) => read,
         Ok(None) => {
             return Component::unavailable(
@@ -243,9 +259,19 @@ pub fn fails_to_deliver(lakes: super::Lakes<'_>, request: &Request) -> Component
         )];
         if let Some(price) = row.price {
             let value = price.raw as f64 / 10_f64.powi(i32::from(price.scale));
-            metrics.push(metric("price", "전일 종가", PyValue::Float(value), Some("USD")));
+            metrics.push(metric(
+                "price",
+                "전일 종가",
+                PyValue::Float(value),
+                Some("USD"),
+            ));
         }
-        metrics.push(metric("cusip", "CUSIP", PyValue::from(row.cusip.as_str()), None));
+        metrics.push(metric(
+            "cusip",
+            "CUSIP",
+            PyValue::from(row.cusip.as_str()),
+            None,
+        ));
         records.push(record(
             &id,
             "FTD_BALANCE",
@@ -282,7 +308,8 @@ pub fn fails_to_deliver(lakes: super::Lakes<'_>, request: &Request) -> Component
 // ── registered funds (N-PORT) ───────────────────────────────────────────────────────────────
 
 /// The SEC page of the data sets.
-pub const NPORT_PAGE: &str = "https://www.sec.gov/data-research/sec-markets-data/form-n-port-data-sets";
+pub const NPORT_PAGE: &str =
+    "https://www.sec.gov/data-research/sec-markets-data/form-n-port-data-sets";
 /// Funds read (the summary counts all).
 pub const NPORT_READ_FUNDS: usize = 100;
 /// Positions a component lists.
@@ -337,7 +364,10 @@ fn nport_component(health: &'static str, blank_reason: Option<String>) -> Compon
 
 /// The component of a `ui.nport_stock_holders.v1` answer (the Python `component_of`).
 pub fn nport_component_of(holders: &Value, limit: usize, as_of_fallback: &str) -> Component {
-    let lag = holders.get("lag").and_then(Value::as_str).unwrap_or_default();
+    let lag = holders
+        .get("lag")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let gaps: Vec<&str> = holders
         .get("coverage_gaps")
         .and_then(Value::as_array)
@@ -389,19 +419,42 @@ pub fn nport_component_of(holders: &Value, limit: usize, as_of_fallback: &str) -
     let mut ids = Vec::new();
     for fund in held.into_iter().take(limit) {
         let now = &fund["current"];
-        let status = fund.get("status").and_then(Value::as_str).unwrap_or_default();
+        let status = fund
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let mut metrics = Vec::new();
         if let Some(v) = exact(&now["shares"]) {
-            metrics.push(metric("balance", "보고 수량", PyValue::Float(v), Some("shares")));
+            metrics.push(metric(
+                "balance",
+                "보고 수량",
+                PyValue::Float(v),
+                Some("shares"),
+            ));
         }
         if let Some(v) = exact(&now["value_usd"]) {
-            metrics.push(metric("value_usd", "보고 가치", PyValue::Float(v), Some("USD")));
+            metrics.push(metric(
+                "value_usd",
+                "보고 가치",
+                PyValue::Float(v),
+                Some("USD"),
+            ));
         }
         if let Some(v) = measured(&fund["weight_in_fund"]) {
-            metrics.push(metric("portfolio_pct", "펀드 내 비중", PyValue::Float(v * 100.0), Some("%")));
+            metrics.push(metric(
+                "portfolio_pct",
+                "펀드 내 비중",
+                PyValue::Float(v * 100.0),
+                Some("%"),
+            ));
         }
         if let Some(v) = measured(&fund["pct_of_outstanding"]) {
-            metrics.push(metric("stake_pct", "발행주식 대비", PyValue::Float(v * 100.0), Some("%")));
+            metrics.push(metric(
+                "stake_pct",
+                "발행주식 대비",
+                PyValue::Float(v * 100.0),
+                Some("%"),
+            ));
         }
         if let Some(v) = exact(&fund["shares_change"]) {
             metrics.push(metric(
@@ -417,15 +470,39 @@ pub fn nport_component_of(holders: &Value, limit: usize, as_of_fallback: &str) -
             PyValue::from(status_word(status)),
             None,
         ));
-        metrics.push(metric("match_basis", "연결 기준", PyValue::from("INSTRUMENT_ID"), None));
-        if let Some(filed) = now.get("filing_date").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        metrics.push(metric(
+            "match_basis",
+            "연결 기준",
+            PyValue::from("INSTRUMENT_ID"),
+            None,
+        ));
+        if let Some(filed) = now
+            .get("filing_date")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
             metrics.push(metric("filed_date", "제출일", PyValue::from(filed), None));
         }
-        if let Some(ticker) = fund.get("ticker").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            metrics.push(metric("fund_ticker", "펀드 티커", PyValue::from(ticker), None));
+        if let Some(ticker) = fund
+            .get("ticker")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        {
+            metrics.push(metric(
+                "fund_ticker",
+                "펀드 티커",
+                PyValue::from(ticker),
+                None,
+            ));
         }
-        let holder_key = fund.get("holder_key").and_then(Value::as_str).unwrap_or_default();
-        let accession = now.get("accession").and_then(Value::as_str).unwrap_or_default();
+        let holder_key = fund
+            .get("holder_key")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let accession = now
+            .get("accession")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let title = fund
             .get("holder_name")
             .and_then(Value::as_str)
@@ -437,7 +514,9 @@ pub fn nport_component_of(holders: &Value, limit: usize, as_of_fallback: &str) -
             &id,
             "REGISTERED_FUND_HOLDING",
             title,
-            now.get("report_date").and_then(Value::as_str).unwrap_or_default(),
+            now.get("report_date")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
             NPORT_PAGE,
             metrics,
             Some(crate::py_compat::py_strip(&note)),
@@ -536,9 +615,9 @@ pub fn load(
             "capital_quality" => super::capital_quality::component(lakes, request, inputs),
             "equity_supply" => super::equity_supply::component_of(request, inputs.sec),
             "segment_facts" => super::segment_facts::load(lakes, request),
-            "earnings_history" => earnings_history
-                .take()
-                .unwrap_or_else(|| Component::unavailable("earnings_history", NOT_ASSEMBLED, false)),
+            "earnings_history" => earnings_history.take().unwrap_or_else(|| {
+                Component::unavailable("earnings_history", NOT_ASSEMBLED, false)
+            }),
             other => Component::unavailable(other, NOT_ASSEMBLED, false),
         })
         .collect();
@@ -644,10 +723,20 @@ mod tests {
         let c = nport_component_of(&holders, 20, "2026-10-08T00:00:00+00:00");
         assert_eq!(c.health, "LIVE");
         assert_eq!(c.record_ids.len(), 2);
-        assert!(c.record_ids[0].ends_with(":S0000000B"), "largest value first");
-        assert_eq!(c.revision.as_deref(), Some("nport_contributions:2026-06-30@1791389601000000000"));
+        assert!(
+            c.record_ids[0].ends_with(":S0000000B"),
+            "largest value first"
+        );
+        assert_eq!(
+            c.revision.as_deref(),
+            Some("nport_contributions:2026-06-30@1791389601000000000")
+        );
         assert_eq!(c.coverage, Some(1.0));
-        let offline = nport_component_of(&json!({"lag": "none.", "summary": {}, "funds": []}), 20, "x");
+        let offline = nport_component_of(
+            &json!({"lag": "none.", "summary": {}, "funds": []}),
+            20,
+            "x",
+        );
         assert_eq!(offline.health, "OFFLINE");
     }
 

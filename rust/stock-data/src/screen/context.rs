@@ -267,7 +267,12 @@ pub fn value_area(bars: &[Ohlcv], price: f64, atr: f64) -> Option<ValueArea> {
     let mut running = vols[poc_i];
     while running < target && (lo_i > 0 || hi_i < n_bins - 1) {
         let up = if hi_i < n_bins - 1 {
-            vols[hi_i + 1] + if hi_i + 2 < n_bins { vols[hi_i + 2] } else { 0.0 }
+            vols[hi_i + 1]
+                + if hi_i + 2 < n_bins {
+                    vols[hi_i + 2]
+                } else {
+                    0.0
+                }
         } else {
             -1.0
         };

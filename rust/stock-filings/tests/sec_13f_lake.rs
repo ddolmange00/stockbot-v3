@@ -61,8 +61,15 @@ fn commit(lake: &Path, scratch: &Path, zip: &Path) -> (Window, String) {
     let window = Window::of_file_name(name).expect("window");
     let revision = stock_analysis::sec_13f::release_revision(window, &"ab".repeat(32));
     let mut one = staged(zip, &scratch.join(window.label()));
-    commit_window(lake, window, &revision, at("2026-10-15T00:00:00Z"), &mut one, false)
-        .expect("commit");
+    commit_window(
+        lake,
+        window,
+        &revision,
+        at("2026-10-15T00:00:00Z"),
+        &mut one,
+        false,
+    )
+    .expect("commit");
     (window, revision)
 }
 
@@ -154,7 +161,15 @@ fn ftd_balances_are_read_from_the_half_available_by_the_cutoff() {
     let half = Half::of_file_name("cnsfails202607a.zip").expect("half");
     let revision = stock_analysis::sec_ftd::release_revision(half, &"ef".repeat(32));
     let available = at("2026-07-20T00:00:00Z");
-    commit_half(&lake, half, &revision, available, available + 5, parsed.rows).expect("commit");
+    commit_half(
+        &lake,
+        half,
+        &revision,
+        available,
+        available + 5,
+        parsed.rows,
+    )
+    .expect("commit");
     assert_eq!(
         half_release(&lake, half).expect("release"),
         Some((revision, available))

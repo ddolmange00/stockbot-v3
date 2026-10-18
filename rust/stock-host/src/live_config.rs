@@ -665,7 +665,10 @@ pub fn live_opener(
         }
     };
     if let Err(why) = inputs {
-        return Box::new(RefusingLiveOpener(LiveOpenRefused::new(LIVE_INPUT_WRITABLE, why)));
+        return Box::new(RefusingLiveOpener(LiveOpenRefused::new(
+            LIVE_INPUT_WRITABLE,
+            why,
+        )));
     }
     #[cfg(feature = "toss-live")]
     {
@@ -869,7 +872,10 @@ fn execd_inputs(
             directory: false,
             optional,
         });
-        if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
             inputs.insert(LiveInput {
                 path: parent.to_path_buf(),
                 directory: true,
@@ -951,7 +957,9 @@ pub fn live_inputs_unwritable(
 pub fn directory_unwritable(dir: &Path, allowed: &[&str]) -> std::result::Result<(), String> {
     #[cfg(windows)]
     {
-        acl::judge(dir, acl::Judged::Directory, &|sid: &str| allowed.contains(&sid))
+        acl::judge(dir, acl::Judged::Directory, &|sid: &str| {
+            allowed.contains(&sid)
+        })
     }
     #[cfg(not(windows))]
     {
@@ -1037,7 +1045,9 @@ mod acl {
         let mut text: *mut u16 = null_mut();
         // SAFETY: `sid` points into a live security descriptor; `text` is writable.
         if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 || text.is_null() {
-            return Err(format!("{label}: a principal of its security cannot be named"));
+            return Err(format!(
+                "{label}: a principal of its security cannot be named"
+            ));
         }
         let _text = Local(text.cast());
         let mut len = 0;
@@ -1087,7 +1097,9 @@ mod acl {
             return Ok(());
         }
         if status != 0 {
-            return Err(format!("{label}: its security cannot be read (Windows error {status})"));
+            return Err(format!(
+                "{label}: its security cannot be read (Windows error {status})"
+            ));
         }
         let _descriptor = Local(descriptor);
         if owner.is_null() {
@@ -1101,7 +1113,9 @@ mod acl {
             ));
         }
         if dacl.is_null() {
-            return Err(format!("{label} has a NULL DACL: every principal has every access"));
+            return Err(format!(
+                "{label} has a NULL DACL: every principal has every access"
+            ));
         }
         // SAFETY: a non-null DACL inside the live descriptor.
         let count = unsafe { (*dacl).AceCount };
@@ -2457,8 +2471,8 @@ mod tests {
             token_cache_split(&opened, &us(Some(shared.clone())), fingerprint),
             Ok(())
         );
-        let split = token_cache_split(&opened, &us(Some(shared.join("other"))), fingerprint)
-            .unwrap_err();
+        let split =
+            token_cache_split(&opened, &us(Some(shared.join("other"))), fingerprint).unwrap_err();
         assert_eq!(split.code, LIVE_TOKEN_CACHE_SPLIT);
         assert!(split.detail.contains("KR-LIVE-1"), "{split:?}");
         assert!(token_cache_split(&opened, &us(None), fingerprint).is_err());
