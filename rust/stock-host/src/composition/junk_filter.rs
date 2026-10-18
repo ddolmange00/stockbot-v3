@@ -27,10 +27,15 @@
 //! the decision is read as well (the latest knowable is the reading, point in time at the
 //! decision). Anything older is the whole filter not judged.
 //!
-//! **Held lots**: the filter stands before a new discovery and a watch claim only — managing a
-//! held lot never reads it (an instrument that turns junk while held is left to the stop, the
-//! invalidation and the adverse rules: a first filter used as an exit rule would carry the
-//! exception into management).
+//! **A candidate that turns junk** after its discovery does not enter (lead 10-18: "잡주 거르개를
+//! 못 넘으면 등급 무관 진입 없음"): the planner's gate `g12j` (`JUNK_ENTRY_BLOCKED`,
+//! `plan::PlanMarket::junk` from `Runner::junk_holds`), triggers and starters alike; a filter not
+//! judged holds nothing.
+//!
+//! **Held lots**: the filter stands before a new discovery, a watch claim and an entry only —
+//! managing a held lot never reads it (an instrument that turns junk while held is left to the
+//! stop, the invalidation and the adverse rules: a first filter used as an exit rule would carry
+//! the exception into management).
 //!
 //! **F4's quality** (`stock_analysis::scan_setups::f4_quality`): the filter passed
 //! ([`JunkVerdict::passed`] — the run read, a rule judged at least, none holding) and the cash
