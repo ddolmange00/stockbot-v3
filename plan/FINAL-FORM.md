@@ -76,7 +76,7 @@
 | T2.2 | venue: ec25865d7 MED(행 없을 때도 원장 대조) · `reasons.v1.json` 새 코드 3 · LOW 3 · 빠진 시험(역분할·6/5·ambiguous+크기 모름·UNCHECKED·가격 ≤0·취소 실패·드라이버 배선) | 시험 · 레지스트리 생성물 | 병합(1a1b88ca7 — MED·사유 3·LOW·시험·seam·TP1 guard 백업 Single; PerLine = 토스 ON 실측) |
 | T2.3 | 모의 venue DISABLED + 보유 → 전용 경보·보호 경로(조용한 미집행 제거), 첫 1시간 행 4 보정 | 시험 · shadow_first_hour 판정 | 병합(ba455cfd0) — ACCUMULATE lot 공백은 T2.5 와 함께 |
 | T2.4 | `state\live-execd` 초기화 뒤 OFF 계좌 보호 매도 ApprovalMissing 해소 · ORPHAN 해제 경로 | 시험 · 리허설 항목 | 병합(ba455cfd0 — 브로커 관측 보유 증거, LIVE_HOLDING_UNPROVEN, 백업 행 초기화 제외는 deploy -Rollback 0b 가 이미 보장) |
-| T2.5 | 매도 주문 하나 규칙(익절 지정가 ↔ 손절 근처 즉시 체결 지정가 교체, 매도 가능 수량 충돌 방지) — 관리·venue·사람 명령 | 시험 · 보호 매도 확실성 불변식 | 진행(T2 coder — 대부분 이미 있음: 매도 하나·취소 먼저·익절 닿을 때만; 남음 = TP_ARM·NEAR_STOP_DISARM·보호 매도 호가 면제 확장·sell_slot) |
+| T2.5 | 매도 주문 하나 규칙(익절 지정가 ↔ 손절 근처 즉시 체결 지정가 교체, 매도 가능 수량 충돌 방지) — 관리·venue·사람 명령 | 시험 · 보호 매도 확실성 불변식 | 병합(659c0ef8d — 보호 매도 호가 면제 LIMIT·사람 가격 매도 = 보호 경로·TP_ARM/NEAR_STOP_DISARM·ui.sell_slot.v1; 맥 int19) |
 | T2.6 | 시장가 제거(사람 명령·미리보기 계약) · % 수량 서버 계산 | 계약 시험 · 데스크 계약(T3.1) | 병합(460914425 — 지정가만·% 수량 서버 계산·ui.order_preview.v2; 데스크 = T3.1 동시 설치) |
 | T2.7 | wk/af-e41fix·wk/af-sb54 판단·병합 | 병합 | 병합(리드 — 2672c19c5·e97194035; Python 판정은 G4 휠로) |
 | T2.8 | 8차 A 감사(브리프 `C:\Users\ddolm\.claude\jobs\3b6636ec\tmp\audit8a-brief.md`, PIN = 모든 트랙 병합 뒤 머리) → 수정 | 독립 safety-auditor 1회 · 지적 닫힘 | 대기 |
@@ -101,7 +101,7 @@
 | T4.3 | 84 미병합 2 병합 · 8f `sec_filings.v1` 스키마 + 수집기 · lake KNOWN/NO_ROW_RULES 재계산(`count_lake2.py`) | 병합 · 수 일치 | 병합(5bf2f5ed3 — sec_filings.v1·sec_filers.v1·수집기, lake 72/58; 설치 줄 6e-lead §3) |
 | T4.4 | 새 수집기: 시간대 수급(KIS TR 조사) · 대량체결 · 호가 잔량 변화 시계열 · 테마 바스켓(테마 ETF 편입, US N-PORT/ETF 보유·KR ETF PDF) · 매크로 노출 · 옵션 원천 조사(유료면 정민님 승인) | lake 데이터셋·행 규칙 · 수집 시험 | 대기 |
 | T4.5 | 스토리 점수 입력 특징(실적 성장·서프라이즈·중요 공시·뉴스 급증·테마/섹터 주도·기관/외국인 매집) — 특징 층 열 | 특징 레지스트리 · as-of 시험 | 병합(f580dbc84 — scrin_story 9항목 측정값·scrin_news KR 일별 건수; 정규화·가중 = b0 T1.3) — 맥 int9 |
-| T4.6 | 닫힌 종목 처리: M1 수집 'unsupported' → 폐지 분류 · US 유니버스 판본의 닫힌 종목 | 시험 · exit 4 상시화 해소 | 대기 |
+| T4.6 | 닫힌 종목 처리: M1 수집 'unsupported' → 폐지 분류 · US 유니버스 판본의 닫힌 종목 | 시험 · exit 4 상시화 해소 | 진행(10-18 coder wk/ff-t46 — 닫힌 종목 = 폐지 근거 분류, exit 4 = 진짜 이상만) |
 | T4.7 | af 이월 확인(`docs/research/handoff-20261018/af-carryover/`): E2-1 P1 d1_session unknown/superseded_gaps 가 refuse_session 으로 가는지 · E-X1 US MISSING 3,827 · SB-43 lake 실행(move real·rebackfill)이 실제로 돌았는지 — 판독 = stockbot-v3-82(f4a0d0922, t5.md §T4.7): E2-1 = 590c95123 로 고쳐짐(미설치), unknown/superseded 두 갈래 시험 없음 → 시험 1건 · E-X1 = 데이터 그대로·처리 코드 미설치(설치로 해소) · SB-43 = 기초 보정만 돔, 종가 단일가 이동·재백필 안 돎 → T4.9 | E2-1 갈래 시험 추가 | 판독 끝 · 시험 대기 |
 | T4.8 | 밸류 fixture 조립 절차: `SB6_NATIVE_VALUATION_FIXTURE_DIR` 는 %TEMP% 에 파일 4개만 내보내고 `valuation_input_cases.json`({"documents":[…]}) 조립 스크립트가 저장소에 없음(마지막 갱신 10-03, T5.3 목록 P1) → 조립 스크립트 또는 절차 문서 | G4 골든 단계에서 재현 가능 | 준비 끝(조립 스크립트 초안·절차 = T5.3 P1, G4 에서 실행) |
 | T4.9 | SB-43 설치 때 데이터 단계: KR 분봉 종가 단일가 이동(`move_closing_auction.py`) + 재백필 — 날짜 목록을 다시 만든다(af 의 plan.json·run.ps1 은 10-18 정리로 사라짐), 범위 = 08-20 ~ **설치일**(15:32 라벨 수정 576b4304 가 설치 전이라 그 뒤 분봉도 대상일 수 있음 — 행 판독으로 확정) | 날짜 목록 생성 스크립트 + 실행 명령을 6e-lead §3 설치 데이터 단계에 추가 | 준비 끝(설치 단계에서 실행) |
