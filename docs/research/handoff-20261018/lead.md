@@ -2,6 +2,29 @@
 
 > 실행 계획 = `plan/FINAL-FORM.md`(단위표 상태 열이 진행 표시). 이 파일은 리드만 들고 있는 상태(배정·병합 기록·열린 질문·T2 coder 작업)를 적는다. 빌드·설치 할 일 원장은 그대로 `docs/research/handoff-20261014/6e-lead.md` §2-9·§3·§0-000.
 
+## 0. 재개 지점 — 10-18 저녁 세션 마무리 (다음 리드 세션은 여기부터)
+
+**상태**: 정민님 요청으로 전원 정지(b0·f1·82 세션 + 리드 coder 전부, 작업 트리 전부 깨끗). 통합 머리 = `wk/33-tonight-base` **7b35c4cc2**(`C:\t\6e-int`, 미빌드 — 맥 int31 까지 전부 통과, 남은 실패 = Windows 전용 시험 38 · G4 재생성 항목). push·Windows 빌드·설치 없음. 맥 `~/orca/mac-slots/wt-n27` 깨끗·유휴, 디스크 여유 14 GiB(94 %) — 10 GiB 밑이면 target-n27 의 incremental·debug 캐시부터 정리.
+
+**병합 대기 가지(전부 미빌드, 작업 트리 깨끗 — 재개 첫 일)**
+- `wk/ff-t41us`(`C:\t\ff-t41us`, T4.1-B) 2: dc4f3b512(sector_official `stopped_sources[]` · segment_facts 실제 구획으로 골든 초안 · clippy 4 · sec_list '미상') · 27fd73634(단계 6 WIP: company-us --json 영수증 칸 · ownership.py --symbols-file/--fetch-only).
+- `wk/ff-t41kr`(`C:\t\ff-t41kr`, T4.1-KR) 9 ~ dd2d4de51(WIP — company_kr/news.rs, mod 줄 없음 = 컴파일 대상 아님) · 880d42d85(Python 계약 news_activity) · 0d1d892a1(clippy 5) · 3760628fc(모름/미상 → REPORTER_BLANK 등).
+- `wk/ff-t1`(`C:\t\ff-t1`, b0) ca91f743d(러너 목록 사유 20 = registry/lists.toml LISTS_*).
+- `wk/ff-t3`(`C:\t\ff-t3`, f1) 50c5c4def(WIP: C10 관심 원장 · 차트 로트별 손절선·VWAP/AVWAP/POC — 범례·앵커 미착수) · be94ac421(WIP: T3.6 캘린더 lists= · 로테이션 히트맵 · 셋업 성과판 서버).
+- `wk/6e-livex`(T2 coder) = 통합과 같음.
+
+**병합 뒤 맥 회차 줄**: workspace check · `STOCK_ANALYSIS_UPDATE_GOLDEN=company_us cargo test -p stock-analysis --test company_us_golden`(segment_facts LIVE) · `STOCK_ANALYSIS_UPDATE_GOLDEN=company_kr … --test company_kr_golden`(investor_flow 문구) · `cargo test -p stock-analysis --test scores_contract --test segment_facts_parity --lib -- company_us company_kr` · `STOCK_REASONS_UPDATE=1 cargo test -p stock-reasons --test document`(는 G4 R1 — 맥에선 확인만) · `cargo test -p stock-host --lib -- candidate_lists` · f1 새 골든(interest_list · alert_feed_kr/us · instrument_chart_kr/us · chart_daily_first_page · chart_unaffected_split_lane · minute_chart_unaffected_split_lane · sector_rotation_kr/us · setup_performance_kr/us/no_account · calendar lists) · clippy `--workspace --keep-going --exclude stock-py`. 그 뒤 Windows venv-dev 로 `pytest tests/unit/test_company_us_golden.py tests/unit/test_company_kr_golden.py`. 맥 사용법 = `C:\t\mac-slots\run-int14.sh` 를 sed 로 intN 복사 → bundle(`git -C C:\t\6e-int bundle create … refs/heads/wk/33-tonight-base`) → scp → nohup · 골든 가져오기 = `C:\t\mac-slots\fetch_goldens2.py intN`(**wt-n27 를 checkout 으로 되돌리기 전에** 가져올 것) · 새 골든 디렉터리는 tar 로.
+
+**재개 순서**
+1. 위 가지 병합 → 맥 회차 → 골든 커밋.
+2. **b0 — 정민님 10-18 익절·관리 결정 구현**(owner-decisions '익절·관리 = 셋업 × 종목 등급별 두 프로필 + 강한 저항대 판단'): 이미 구현된 TP1 guard·TP2 절반 매도·과열 조임을 단타/스윙 두 프로필로 다시 짬 · 종목 등급 S·A·B·C(스토리 점수 S, 문턱 = 리드가 정함) · 셋업 × 등급 표 · 약한 종목 모아가기 진입 안 함 · 승격 한 방향 · 강한 저항대 판단(돌파/거부/애매) · 재매수 대기 5거래일 · FLOW-1018 §1-6·§1-7 고침 · STRATEGY.md §7-1 과열 조임 '기본 끔' 줄도. 이어 T1.1 잡주 하드 거르개 · T1.9 · T1.10 · 목록 문서 옛 철자 4곳 · candidate 소유 THESIS_INVALIDATED 행.
+3. **f1** — CVD 창(owner-decisions 10-18: 구독 종목 = 실측 trade_flow.v1, 그 밖 = 근사(하위 분봉 양·음봉), 안 뜨는 경우 없게, 계산 = 백엔드) · 프로필(단타/스윙) 표시 · 저항대 판단 근거 · C10 마무리(수집기가 관심 목록 받는 길 = **(가) 데스크가 runtime-state 에 사본 — 리드 권고, 결정 남음**) · 차트 범례·앵커 · T3.6 데스크 성과판(S1 선정력 = 연구 트랙 계약 필요 — 소유 정할 것, 하네스 R 금지) · T3.7 세 목록 · KR NewsBlock(news_activity) · sector_official stopped_sources 읽기 · US 리서치 문장 쪼개기 제거.
+4. **T4.1 마무리**: B 단계 6 본체(US 분석 작업 → company-us, Python 생산자·고아 모듈 삭제, --sec-refill-before 가 lake_fundamental_periods 원천을 받게, Form 4 범위 = 분석 대상) · KR 공시 구획(filing_findings 재사용, 표제 보강·공급계약·잠정실적 파서) · 뉴스 배선(news_counts·finish·risks.rs) · dart-business II-1 개요 절단 + 보관본 1회 재수집 · kr_ssts/kr_loan 180일 end-date 페이지 · prune-news 설치 이후 저장분만 매일 · 작업 전환 + Python KR 생산자 삭제.
+5. **T2**: 추가 매수의 '주문 뒤' 위험 표시 — 러너에 포트 열린 위험 합계 없음(표면 truth::risk_budget_json = lot 1R 합), 추가는 lot 고정 1R 을 안 바꿈 → 정민님 답(A 확정 위험 변화 / B 표시 안 함) 뒤.
+6. G2 트랙별 독립 검수 → G3 T2.8 8차 A(범위 추가 = 이 파일 13:xx 'T2.8 8차 A 감사 범위 추가' + C11·RISK_R·문 확인 강제·비LIMIT 정정 거부) → G4(Windows 정적 점검·fmt → 빌드 1회 → 골든 → 재생 비교 P·L → 데이터 적재·백필 키 작업 → 상태 파일 이주 리허설 = 지금 사본 21→28 → 설치). 설치 줄 = 6e-lead §3.
+
+**정민님 답 대기**: ① 범위 고정 여부(리드 권고 = 진행 중 단위 + 10-18 익절·CVD 결정까지로 고정하고 관문으로) ② KR 뉴스 급증 문턱(코더 임시 2.0배) ③ 추가 매수 '주문 뒤' 위험 표시 A/B ④ 저장 데이터 항목(Cboe 행 · Yahoo 이관 US 일봉 · FINRA 계정 · Tiingo · 네이버 21일 넘은 항목 · nasdaqtrader 사본 · Massive 행 · KR 보드에서 빠진 6 종목 닫힘 반영 · BOK 선택).
+
 ## 1. 편성 (10-18 05:5x)
 - T1 매매 의미 = **stockbot-v3-b0** (xhigh) · T3 데스크 + T4.4 수집기 = **stockbot-v3-f1** (high) · T5 정리·문서·골든 = **stockbot-v3-82** (medium).
 - T2 안전·실행 · T4.1–T4.3 데이터·리포트 = 리드 coder 에이전트(Opus) — 리드가 직접 지시·병합.
