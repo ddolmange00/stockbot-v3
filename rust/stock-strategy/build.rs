@@ -12,8 +12,9 @@
 //!   two artifacts unable to drift apart.
 //!
 //! Field attributes keep that projection stable across the fields added after
-//! artifacts were pinned by digest: an absent `Discovery.policy_ref`, and an
-//! absent `Entry.price_tf` / `Entry.confirm_tf` (STR-32 WP2a), are omitted from
+//! artifacts were pinned by digest: an absent `Discovery.policy_ref`, an absent
+//! `Entry.price_tf` / `Entry.confirm_tf` (STR-32 WP2a), and an absent `Entry.t4_hold` /
+//! `Entry.t4_hold_zone_atr_ppm` (FLOW-1018 §1-9, the V6 round), are omitted from
 //! `strategy.spkg.json` rather than written as `null`, so a package that does
 //! not use them projects exactly as it did before they existed (its protobuf
 //! encoding needs no help: an absent optional field has no bytes).
@@ -35,6 +36,14 @@ fn main() -> Result<()> {
         )
         .field_attribute(
             ".stock.strategy.v1.Entry.confirm_tf",
+            "#[serde(skip_serializing_if = \"::core::option::Option::is_none\")]",
+        )
+        .field_attribute(
+            ".stock.strategy.v1.Entry.t4_hold",
+            "#[serde(skip_serializing_if = \"::core::option::Option::is_none\")]",
+        )
+        .field_attribute(
+            ".stock.strategy.v1.Entry.t4_hold_zone_atr_ppm",
             "#[serde(skip_serializing_if = \"::core::option::Option::is_none\")]",
         )
         .compile_protos(&["proto/stock_strategy.v1.proto"], &["proto"])
