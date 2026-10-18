@@ -11,3 +11,5 @@ tests/fixtures/fed_fomccalendars_2026_10_04.htm -text
 tests/fixtures/alpha_vantage_*.json -text
 # N-PORT legacy year partitions (relations source=sec_nport, period=2022/2023, copied from the live lake 2026-10-15) — stock-lake reads CURRENT and the manifest bytes (EOL normalization forbidden).
 rust/stock-filings/tests/fixtures/sec_nport/legacy_years/** -text
+# segment_facts parity fixtures — the expected JSON pins each document's sha256 and line/column locators (one document is CRLF on purpose).
+rust/stock-analysis/tests/fixtures/segment_facts/** -text
