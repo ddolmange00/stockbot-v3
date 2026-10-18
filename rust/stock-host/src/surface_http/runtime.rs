@@ -1003,6 +1003,21 @@ pub fn position_row(position: &Position, read: &InstrumentMap, names: &NameIndex
             .and_then(ManageMemory::entry_structure_lo)
             .map(fixed),
         "initial_stop": state.initial_stop().map(fixed),
+        // FLOW-1018 §1-7: the guarded half's stop (the reducer's `tp1_guard`) and the TP1 / TP2 lines
+        // the runner froze (`ManageMemory::tp_lines` — the accessor, never the raw sidecar).
+        "tp1_guard": state.tp1_guard().map(|guard| json!({
+            "qty": fixed(guard.qty()),
+            "line": fixed(guard.line()),
+            "order": guard.order().map(|order| order.as_str()),
+        })),
+        "tp_lines": memory.as_ref().ok().and_then(ManageMemory::tp_lines).map(|tp| json!({
+            "state": tp.state,
+            "tp1": tp.tp1.map(fixed),
+            "tp2": tp.tp2.map(fixed),
+            "tp1_basis": tp.tp1_basis,
+            "tp2_basis": tp.tp2_basis,
+            "covers_lot": tp.covers_lot,
+        })),
         "initial_risk_1r": fixed(state.initial_risk_1r()),
         "per_share_risk": state.per_share_risk().map(fixed),
         "mark": state.mark().map(fixed),
@@ -1348,6 +1363,19 @@ fn reason_position(row: &mut Value, position: &Position, memory_error: Option<&S
             ),
         },
         "stop" | "initial_stop" => blank::not_applicable("이 슬리브에는 손절가가 없음"),
+        "tp1_guard" => blank::not_applicable(
+            "TP1 절반 손절(guard) 없음 — TP1 전이거나 TP1 기계가 이 로트를 지키지 않음(Waived · Deferred)",
+        ),
+        "tp_lines" => match memory_error {
+            None => blank::not_applicable(
+                "TP1 · TP2 선 그리기 전 — 체결 뒤 첫 판정 봉 전이거나 플레이북 로트가 아님",
+            ),
+            Some(error) => blank::unjudgeable(
+                format!("러너 관리 기록(sidecar)을 ManageMemory 로 읽지 못함 — TP 선을 읽지 못함: {error}"),
+                "runtime.sqlite position_state sidecar_json",
+                "형식 오류",
+            ),
+        },
         "per_share_risk" if state.stop().is_none() => {
             blank::not_applicable("손절가 없음 — 1주 계획 손실 없음")
         }

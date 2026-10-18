@@ -3671,6 +3671,24 @@ const fn is_zero(value: &u32) -> bool {
     *value == 0
 }
 
+/// The lot's TP1 machine as the runner froze it ([`ManageMemory::tp_lines`], FLOW-1018 §1-7) — a
+/// read-only view for the desk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TpLinesView<'a> {
+    /// The `pm.tp1` state's spelling (`Set`, `Deferred`, `Guarded`, `Waived`).
+    pub state: &'a str,
+    /// TP1; `None` when the lines could not be drawn (Waived).
+    pub tp1: Option<Price>,
+    /// TP2 = locate(TP1): the guarded half's take-profit.
+    pub tp2: Option<Price>,
+    /// What TP1 stands on.
+    pub tp1_basis: Option<&'a str>,
+    /// What TP2 stands on.
+    pub tp2_basis: Option<&'a str>,
+    /// `PM_TP1_GUARD_COVERS_LOT` recorded: the lot is down to the guarded shares.
+    pub covers_lot: bool,
+}
+
 impl ManageMemory {
     /// Who opened the lot (§9-3, [`LotOrigin`]).
     pub const fn origin(&self) -> LotOrigin {
@@ -3681,6 +3699,19 @@ impl ManageMemory {
     /// lot without one.
     pub fn human_tp(&self) -> Option<Price> {
         self.human_tp.as_ref().map(|tp| tp.line)
+    }
+
+    /// The lot's TP1 / TP2 lines and the `pm.tp1` state (FLOW-1018 §1-7) — read only; `None` before
+    /// the lines are observed (the first actionable bar after the fill).
+    pub fn tp_lines(&self) -> Option<TpLinesView<'_>> {
+        self.tp.as_ref().map(|tp| TpLinesView {
+            state: &tp.state,
+            tp1: tp.tp1,
+            tp2: tp.tp2,
+            tp1_basis: tp.tp1_basis.as_deref(),
+            tp2_basis: tp.tp2_basis.as_deref(),
+            covers_lot: tp.covers_lot,
+        })
     }
 
     /// Whether the lot is a starter lot (`STRATEGY.md` §5-2): its entry is the
