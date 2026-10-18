@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bpText, deviationText, orderPreviewPath, parseOrderPreview, rateText, trimDecimal } from './orderPreview';
+import { bpText, deviationText, orderPreviewPath, parseOrderPreview, rateText, rText, trimDecimal } from './orderPreview';
 
 // 서버 `analysis/order_preview.rs` `read()` 의 v2 모양 — 빈 칸 사유는 {code,cause,text} 로 오고 가드가 문장으로 바꾼다.
 // 값이 null 인 칸에만 `<칸>_blank_reason` 이 붙는다(`blank::reason_nulls`).
@@ -263,6 +263,86 @@ describe('주문 미리보기(ui.order_preview.v2 — 지정가만)', () => {
     expect(deviationText({ ...base, bp: 120, ticks: 12, basis: 'BEST_BID', quote: '412.5000' })).toBe('매수 1호가 412.5보다 1.2% · 12틱 아래');
     expect(deviationText({ ...base, bp: 0, ticks: 0, needs_confirm: false, basis: 'BEST_BID', quote: '70000' })).toBe('매수 1호가 70000 그대로');
     expect(deviationText({ ...base, bp: 9000, ticks: 100000, ticks_capped: true, basis: 'BEST_ASK', quote: '1000' })).toContain('100000틱 이상');
+  });
+});
+
+describe('R 기준 수량(RISK_R, f67950068 — 미리보기에만)', () => {
+  const riskR = {
+    r_bp: 5000,
+    r_multiple: '0.5',
+    r_unit: {
+      amount: '200000',
+      currency: 'KRW',
+      package: 'HUMAN_MANUAL@1.0.0',
+      rate: { policy_id: 'SETUP_TYPE_RISK_TIERS_V1', policy_kind: 'SETUP_TYPE_TIERS', policy_name: '셋업 유형별 1R', rate_ppm: 10000, rate_bp: 100, basis_label: '기준(등급 B · 역할 전)', basis_text: '이 값은 진입의 실제 위험이 아님', known_policies: [] },
+      grade_step_applied: false,
+      sector_role_applied: false,
+    },
+    nav: { amount: '20000000', currency: 'KRW', source: 'RUNNER_CAPITAL_BASE', basis: 'MARK', as_of: '2026-10-18T00:30:00.000000Z', at_cost: 0 },
+    stop_line: '65000',
+    stop_distance: '5000',
+    loss_budget: '100000',
+    loss_at_stop: '100000',
+    loss_at_stop_r_bp: 5000,
+    loss_at_stop_nav_bp: 50,
+    fee_in_loss: false,
+    formula: '수량 = ⌊R × 1R ÷ (지정가 − 손절선)⌋',
+  };
+  const rSizing = { ...sizing, basis: 'RISK_R', pct_bp: null, r_bp: 5000, risk_r: riskR, qty: '20' };
+  it('1R · NAV 와 그 시각 · 손절선 거리 · 손실 한도 · 이 수량의 손실을 서버 값 그대로', () => {
+    const s = parseOrderPreview(envelope({ ...data, inputs: { ...data.inputs, qty_basis: 'RISK_R' }, sizing: rSizing })).data.sizing;
+    expect(s.basis).toBe('RISK_R');
+    expect(s.r_bp).toBe(5000);
+    expect(s.qty).toBe('20');
+    expect(s.risk_r?.r_unit).toMatchObject({ amount: '200000', package: 'HUMAN_MANUAL@1.0.0', grade_step_applied: false, sector_role_applied: false });
+    expect(s.risk_r?.r_unit?.rate.basis_label).toBe('기준(등급 B · 역할 전)');
+    expect(s.risk_r?.nav).toMatchObject({ amount: '20000000', source: 'RUNNER_CAPITAL_BASE', as_of: '2026-10-18T00:30:00.000000Z' });
+    expect([s.risk_r?.stop_distance, s.risk_r?.loss_budget, s.risk_r?.loss_at_stop, s.risk_r?.loss_at_stop_r_bp, s.risk_r?.loss_at_stop_nav_bp]).toEqual(['5000', '100000', '100000', 5000, 50]);
+    expect(s.risk_r?.fee_in_loss).toBe(false);
+  });
+  it('R 을 정하지 못하면 null 과 서버 사유(손절선 없음 · NAV 없음 …) — 0 으로 바꾸지 않음', () => {
+    const noStop = {
+      ...riskR,
+      stop_line: null,
+      stop_line_blank_reason: { code: 'NOT_APPLICABLE', cause: 'NO_STOP_LINE', text: 'R 기준 수량은 손절선(stop_line)이 있어야 함' },
+      stop_distance: null,
+      stop_distance_blank_reason: { code: 'NOT_APPLICABLE', cause: 'NO_STOP_LINE', text: 'R 기준 수량은 손절선(stop_line)이 있어야 함' },
+      loss_at_stop: null,
+      loss_at_stop_blank_reason: { code: 'NOT_APPLICABLE', cause: 'NO_STOP_LINE', text: 'R 기준 수량은 손절선(stop_line)이 있어야 함' },
+      loss_at_stop_r_bp: null,
+      loss_at_stop_nav_bp: null,
+      r_unit: null,
+      r_unit_blank_reason: { code: 'UNJUDGEABLE', cause: 'NAV_UNKNOWN', text: '러너가 이 계좌의 자본 기준을 게시하지 않음' },
+      nav: null,
+      nav_blank_reason: { code: 'UNJUDGEABLE', cause: 'NAV_UNKNOWN', text: '러너가 이 계좌의 자본 기준을 게시하지 않음' },
+    };
+    const s = parseOrderPreview(
+      envelope({ ...data, sizing: { ...rSizing, qty: null, qty_blank_reason: { code: 'NOT_APPLICABLE', cause: 'NO_STOP_LINE', text: 'R 기준 수량은 손절선(stop_line)이 있어야 함' }, risk_r: noStop } }),
+    ).data.sizing;
+    expect(s.qty).toBeNull();
+    expect(s.qty_blank_reason).toContain('손절선');
+    expect(s.risk_r?.r_unit).toBeNull();
+    expect(s.risk_r?.nav_blank_reason).toContain('자본 기준');
+    expect(s.risk_r?.loss_at_stop_r_bp).toBeNull();
+  });
+  it('다른 기준이면 risk_r 은 null 과 그 사유, 옛 응답(칸 없음)도 null', () => {
+    const plain = parseOrderPreview(envelope({ ...data, sizing: { ...sizing, r_bp: null, risk_r: null, risk_r_blank_reason: { code: 'NOT_APPLICABLE', text: 'qty_basis RISK_R 일 때만' } } })).data.sizing;
+    expect(plain.risk_r).toBeNull();
+    expect(plain.risk_r_blank_reason).toContain('RISK_R');
+    expect(parseOrderPreview(envelope(data)).data.sizing.risk_r).toBeNull();
+    expect(() => parseOrderPreview(envelope({ ...data, sizing: { ...rSizing, risk_r: { ...riskR, fee_in_loss: null } } }))).toThrow();
+  });
+  it('주소 — qty_basis=RISK_R · r_bp · stop_line 만(qty · pct_bp · amount 없음), 매수만, 1–100000', () => {
+    const path = orderPreviewPath({ market: 'KR', symbol: '005930', account: 'A', side: 'BUY', price: '70000', basis: 'RISK_R', r_bp: 5000, stop_line: '65000', qty: '9', pct_bp: 1000, amount: '1000' });
+    expect(path).toContain('qty_basis=RISK_R');
+    expect(path).toContain('r_bp=5000');
+    expect(path).toContain('stop_line=65000');
+    expect(path).not.toMatch(/[?&](qty|pct_bp|amount)=/);
+    expect(orderPreviewPath({ market: 'KR', symbol: '005930', account: 'A', side: 'SELL', price: '70000', basis: 'RISK_R', r_bp: 5000 })).not.toContain('qty_basis');
+    expect(orderPreviewPath({ market: 'KR', symbol: '005930', account: 'A', side: 'BUY', price: '70000', basis: 'RISK_R', r_bp: 100001 })).not.toContain('r_bp');
+    expect(rText(5000)).toBe('0.5R');
+    expect(rText(12500)).toBe('1.25R');
+    expect(rText(10000)).toBe('1R');
   });
 });
 

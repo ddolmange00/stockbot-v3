@@ -49,6 +49,7 @@
     STEP_MARKS_BP,
     bpText,
     deviationText,
+    rText,
     orderPreviewPath,
     parseOrderPreview,
     rateText,
@@ -58,7 +59,7 @@
     type SizingStep,
   } from './orderPreview';
   import { parseSellSlots, ppmText, sellSlotPath, tpReasonDetail, type SellSlotEnvelope } from '../../data/sellSlot';
-  import { kstStamp } from '../../format';
+  import { ago, kstStamp } from '../../format';
   import { now } from '../../now.svelte';
   import {
     LANE_NOTE,
@@ -69,6 +70,8 @@
     addRuleWhy,
     amountOk as amountFormatOk,
     reduceWhy,
+    rBpOf,
+    R_TEXT_WHY,
     bandWhy,
     entryRuleWhy,
     restingSellNote,
@@ -293,7 +296,8 @@
   // ── 칸 → 서버 칸 ──
   const instrumentId = $derived(instrumentIds.length === 1 ? instrumentIds[0] : null);
   const idWhy = $derived(instrumentIds.length > 1 ? `러너 종목 id 가 둘 이상(${instrumentIds.join(' · ')}) — 어느 것으로 살지 정할 수 없어 신규 매수 대상이 아님` : null);
-  const draft = $derived(orderDraft.draft());
+  const draftRaw = $derived(orderDraft.draft());
+  const rBp = $derived(orderDraft.basis === 'RISK_R' ? rBpOf(orderDraft.rText) : null);
   const tifs = $derived(acct ? tifChoices(acct.venue, market) : ['DAY' as const]);
   $effect(() => {
     if (!tifs.includes(orderDraft.tif)) orderDraft.tif = 'DAY';
@@ -318,10 +322,11 @@
       basis: exit ? null : orderDraft.basis,
       qty: !exit && /^\d+$/.test(qty) && Number(qty) > 0 ? qty : null,
       pct_bp: exit ? null : orderDraft.pctBp,
+      r_bp: exit || sell ? null : rBp,
       amount: !exit && amountFormatOk(market, orderDraft.amount) ? orderDraft.amount.trim() : null,
       position_id: sell ? (lot?.position_id ?? null) : null,
       playbook: entry ? orderDraft.playbook : null,
-      stop_line: entry && priceOk(orderDraft.stop) ? orderDraft.stop.trim() : null,
+      stop_line: entry ? (priceOk(orderDraft.stop) ? orderDraft.stop.trim() : null) : adding && orderDraft.basis === 'RISK_R' ? (lot?.stop ?? null) : null,
     };
   });
   const wantPath = $derived(previewQuery ? orderPreviewPath(previewQuery) : null);
@@ -376,6 +381,9 @@
   /** 지금 칸에 대한 서버 수량 답 — 확인 · 금액 재확인 판단은 이것으로만. */
   const szNow = $derived(fresh ? sz : null);
 
+  /** 서버로 보낼 칸 — R 기준이면 지금 칸에 대한 미리보기의 주 수(SHARES 로 나감). */
+  const draft = $derived(orderDraft.basis === 'RISK_R' ? { ...draftRaw, riskQty: szNow?.basis === 'RISK_R' ? szNow.qty : null } : draftRaw);
+
   /** 서버 거부 코드 → 사유 레지스트리 말 + 서버 문장(모르는 코드는 서버 문장만). */
   function refusalText(e: { code: string; message: string }): string {
     const t = term('orderRefusal', e.code);
@@ -415,6 +423,8 @@
 
   // ── 수량 세 칸(주 · 금액 · 가용 %) — 기준 칸은 사람 값, 나머지는 서버 답 ──
   const qtyShown = $derived(orderDraft.basis === 'SHARES' ? orderDraft.qty : (sz?.qty ?? ''));
+  /** R 칸 — 기준이 R 이면 사람 값, 아니면 비움(R 은 서버가 다른 기준에서 거꾸로 내지 않는다). */
+  const rShown = $derived(orderDraft.basis === 'RISK_R' ? orderDraft.rText : '');
   const amountShown = $derived(orderDraft.basis === 'AMOUNT' ? orderDraft.amount : trimDecimal((sell ? sz?.notional : sz?.cash_needed) ?? ''));
   const pctShown = $derived(orderDraft.basis === 'CASH_PCT' ? (orderDraft.pctBp ?? 0) : (sz?.pct_bp_effective ?? 0));
   const steps = $derived<SizingStep[]>(
@@ -521,7 +531,8 @@
     const send = new CommandSend(newCommandId(cmd.limits.id_prefix, Date.now(), Math.random));
     const verb = sell ? (built.kind === 'EXIT' ? '청산' : '줄이기') : adding ? '추가 매수' : '매수';
     const note = restingSellNote(acct.lane, orderDraft) ? RESTING_SELL_NOTE : null;
-    sends = [{ send, label: `${verb} · ${acct.account_id}`, note }, ...sends].slice(0, RECEIPTS);
+    const viaR = orderDraft.basis === 'RISK_R' && built.fields.qty ? ` · R ${orderDraft.rText} 로 정한 ${built.fields.qty}주(주 수로 보냄)` : '';
+    sends = [{ send, label: `${verb} · ${acct.account_id}${viaR}`, note }, ...sends].slice(0, RECEIPTS);
     pending = send;
     void send.send(token, {
       command_id: send.commandId,
@@ -791,10 +802,14 @@
 
         <!-- 3. 수량: 주 · 금액 · 가용 % — 기준 칸만 사람 값, 나머지는 서버 답. -->
         {#if !(sell && orderDraft.sellAll)}
-          <div class="qrow" class:stale={!fresh}>
+          <div class="qrow" class:r4={!sell} class:stale={!fresh}>
             <label class="fld" class:on={orderDraft.basis === 'SHARES'}>주<input class="num" inputmode="numeric" value={qtyShown} placeholder={orderDraft.basis === 'SHARES' ? '' : '서버 답'} oninput={(e) => orderDraft.typeQty(e.currentTarget.value)} /></label>
             <label class="fld" class:on={orderDraft.basis === 'AMOUNT'}>{sell ? '금액' : '금액(수수료 포함)'}<input class="num" inputmode="decimal" value={amountShown} placeholder={orderDraft.basis === 'AMOUNT' ? '' : '서버 답'} oninput={(e) => orderDraft.typeAmount(e.currentTarget.value)} /></label>
             <div class="fld" class:on={orderDraft.basis === 'CASH_PCT'}>{sell ? '매도 가능 %' : '가용 현금 %'}<b class="pct">{pctShown ? bpText(pctShown) : '—'}</b></div>
+            {#if !sell}
+              <!-- RISK_R(f67950068): 매수만 — 손절선까지 손실이 R × 1R 이하인 정수 주를 서버가 정한다. -->
+              <label class="fld" class:on={orderDraft.basis === 'RISK_R'} title="손절선까지 손실이 R × 1R 이하인 정수 주 — 서버가 정함(주문은 그 주 수로 나감)">R<input class="num" inputmode="decimal" value={rShown} placeholder="예 0.5" oninput={(e) => orderDraft.typeR(e.currentTarget.value)} /></label>
+            {/if}
           </div>
           <input
             class="slider"
@@ -868,11 +883,35 @@
         {:else if adding}
           <p class="sub">추가 매수 — 평단 아래도 되지만 그 로트의 손절(무효화선) 위에서만(러너 규칙). 손절 · 익절 · 관리 방식은 그 로트의 것 그대로이고, 사람의 추가 매수는 그 로트의 위험 예산을 늘린다</p>
         {/if}
-        {#if orderDraft.side === 'BUY' && !adding && orderDraft.stop.trim()}
-          <!-- 5. 위험 줄 — 서버 risk 칸이 아직 없다(화면은 손실을 계산하지 않는다). 리드 10-18: 칸은 "서버 값 대기", 코드 · 트랙은 툴팁. -->
-          <p class="pr" title="ui.order_preview.v2 risk(손절까지 손실 · NAV % · R) — T2 가 미리보기에 더함, T3 위험 단위"><span>손절까지 손실 · NAV · R</span><b>서버 값 대기</b></p>
-          <ContractGap field="주문 창 · 위험 줄(손절까지 손실 ₩ · NAV % · R)" reason="ui.order_preview.v2 에 risk 칸 없음 — T3 위험 단위(DESK-1018 §4.1 C1 risk: loss_at_stop · nav_bp · r_unit · r_multiple)" />
-          <ContractGap field="주문 창 · R 기준 수량(qty_basis RISK_R)" reason="서버가 RISK_R 를 거부 — 위험 단위(1R) 계산이 나온 뒤(T3)" />
+        {#if !sell && orderDraft.basis === 'RISK_R'}
+          <!-- 5. R 기준 — 서버 sizing.risk_r 그대로(1R · NAV 와 그 시각 · 손절까지 손실). 주문은 서버가 정한 주 수를 SHARES 로. -->
+          <div class="rbox" class:stale={!fresh} aria-label="R 기준 수량">
+            {#if rBp === null}
+              <p class="why">{R_TEXT_WHY}</p>
+            {:else if sz?.risk_r}
+              {@const rr = sz.risk_r}
+              <p class="pr" title={rr.r_unit?.rate.basis_text ?? null}>
+                <span>1R {rr.r_unit?.rate.basis_label ?? ''}</span><b>{rr.r_unit ? `${money(rr.r_unit.amount)} = NAV × ${rr.r_unit.rate.rate_bp !== null ? bpText(rr.r_unit.rate.rate_bp) : '비율'}` : reasonText(rr.r_unit_blank_reason)}</b>
+              </p>
+              {#if rr.r_unit}<p class="sub">{rr.r_unit.package}{rr.r_unit.rate.policy_name ? ` · ${rr.r_unit.rate.policy_name}` : ''} — 패키지 기준 비율(등급 단계 · 섹터 역할 미적용), 이 진입의 실제 위험이 아님</p>{/if}
+              <p class="pr"><span>NAV(러너 자본 기준)</span><b>{rr.nav ? money(rr.nav.amount) : reasonText(rr.nav_blank_reason)}</b></p>
+              {#if rr.nav}<p class="sub" class:warn={!rr.nav.as_of}>{rr.nav.as_of ? `${kstStamp(rr.nav.as_of, now.ms)} 게시 · ${ago(rr.nav.as_of, now.ms)} — 유효 기간 없음(나이 그대로)` : '게시 시각 없음'}{rr.nav.at_cost ? ` · 원가로 센 보유 ${rr.nav.at_cost}건` : ''}</p>{/if}
+              <p class="pr"><span>R {rr.r_multiple} → 손실 한도</span><b>{rr.loss_budget ? money(rr.loss_budget) : reasonText(rr.loss_budget_blank_reason)}</b></p>
+              <p class="pr"><span>손절선 {rr.stop_line ? decimalText(trimDecimal(rr.stop_line)) : '—'} · 1주당</span><b>{rr.stop_distance ? money(rr.stop_distance) : reasonText(rr.stop_distance_blank_reason ?? rr.stop_line_blank_reason)}</b></p>
+              <p class="pr" title={rr.formula}>
+                <span>이 수량의 손절까지 손실</span><b>{rr.loss_at_stop ? `${money(rr.loss_at_stop)}${rr.loss_at_stop_r_bp !== null ? ` · ${rText(rr.loss_at_stop_r_bp)}` : ''}${rr.loss_at_stop_nav_bp !== null ? ` · NAV ${bpText(rr.loss_at_stop_nav_bp)}` : ''}` : reasonText(rr.loss_at_stop_blank_reason)}</b>
+              </p>
+              {#if !rr.fee_in_loss}<p class="sub">손실에 수수료 · 세금 미포함</p>{/if}
+              {#if sz.qty}<p class="sub warn">주문은 {decimalText(sz.qty)}주(주 수)로 나감 — 서버 주문 문은 R 기준을 받지 않아 미리보기가 R 로 정한 주 수를 보낸다</p>{/if}
+            {:else if sz && fresh}
+              <p class="why">{reasonText(sz.risk_r_blank_reason ?? sz.qty_blank_reason)}</p>
+            {/if}
+            {#if adding}<p class="sub">손절선 = 이 로트의 지금 손절 {lot?.stop ?? '(장부에 없음 — 서버가 손절선 없음으로 거부)'}</p>{:else if !orderDraft.stop.trim()}<p class="sub">손절선 칸을 적으면 R 로 수량을 정한다</p>{/if}
+          </div>
+        {:else if orderDraft.side === 'BUY' && !adding && orderDraft.stop.trim()}
+          <!-- 위험 줄 — 다른 기준에는 서버 risk 칸이 아직 없다(화면은 손실을 계산하지 않는다). 리드 10-18: 칸은 "서버 값 대기", 코드 · 트랙은 툴팁. -->
+          <p class="pr" title="ui.order_preview.v2 risk(손절까지 손실 · NAV % · R) — T2 가 미리보기에 더함(지금은 R 기준 수량일 때만 sizing.risk_r)"><span>손절까지 손실 · NAV · R</span><b>서버 값 대기</b></p>
+          <ContractGap field="주문 창 · 위험 줄(손절까지 손실 ₩ · NAV % · R) — R 밖의 기준" reason="ui.order_preview.v2 에 risk 칸 없음 — RISK_R 일 때만 sizing.risk_r(DESK-1018 §4.1 C1 risk)" />
         {/if}
         {#if adding}
           <p class="pr" title="ui.order_preview.v2 risk.lot_budget — T2 가 미리보기에 더함"><span>위험 예산 지금 → 이 주문 뒤</span><b>서버 값 대기</b></p>
@@ -1193,6 +1232,17 @@
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, 0.9fr);
     gap: 6px;
     align-items: end;
+  }
+
+  .qrow.r4 {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, 0.9fr) minmax(0, 0.8fr);
+  }
+
+  .rbox {
+    display: grid;
+    gap: 2px;
+    border-top: 1px solid var(--line);
+    padding-top: 5px;
   }
 
   .pct {
