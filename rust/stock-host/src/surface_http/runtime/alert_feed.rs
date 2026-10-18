@@ -1355,7 +1355,7 @@ fn junk_health_line(note: &Option<Observation>) -> Value {
             "junk_filter",
             "MISSING",
             Some(
-                "잡주 거르개 판정 건강 기록이 이 기간에 없음 — 러너가 아직 세지 않았거나 이전 판(새 발견의 거르개 상태를 모름)"
+                "잡주 판정 실행 기록 없음 — 러너가 이 기간에 판정을 세지 않았거나 판정 기록 이전 판 러너"
                     .into(),
             ),
         ),
@@ -1372,7 +1372,13 @@ fn junk_health_line(note: &Option<Observation>) -> Value {
 /// census in the alert window — `null` with its reason when none was written — and the observation
 /// files' line.
 pub(crate) fn junk_health_block(state_dirs: &[PathBuf], now_ns: i64) -> Value {
-    let (notes, line) = revision_notes(state_dirs, now_ns - WINDOW_NS);
+    let (notes, mut line) = revision_notes(state_dirs, now_ns - WINDOW_NS);
+    // The line's sentence is the alert centre's (scenario revisions); here it is the census's.
+    if line["status"] == "MISSING" {
+        line["blank_reason"] = json!(
+            "러너 관측 기록 파일 없음 — 기록기가 아직 쓰지 않았거나 이 러너가 아님(거르개 판정 건강도 없음)"
+        );
+    }
     let mut markets = Map::new();
     for market in ["KR", "US"] {
         let value = junk_health_value(newest_junk_health(&notes, market).as_ref());
@@ -1382,7 +1388,7 @@ pub(crate) fn junk_health_block(state_dirs: &[PathBuf], now_ns: i64) -> Value {
             markets.insert(
                 format!("{market}_blank_reason"),
                 blank::not_ready(
-                    "잡주 거르개 판정 건강 기록이 최근 7일에 없음 — 러너가 아직 세지 않았거나 이전 판",
+                    "잡주 판정 실행 기록 없음(최근 7일) — 러너가 이 기간에 판정을 세지 않았거나 판정 기록 이전 판 러너",
                     None,
                     None,
                     "",
