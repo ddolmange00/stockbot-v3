@@ -794,6 +794,11 @@
         onchartretry={panelReload}
         onmark={openEvent}
         onclose={closeWorkspace}
+        market={mkt}
+        setups={dailySetups}
+        bars={daily?.bars ?? []}
+        selected={selectedSetup}
+        onpick={pickSetup}
       />
     {/if}
   {:else}

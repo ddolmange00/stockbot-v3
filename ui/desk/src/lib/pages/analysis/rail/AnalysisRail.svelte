@@ -8,15 +8,10 @@
   import type { Bar, BotEnvelope } from '../../../data/instrument';
   import type { LiveMessage } from '../../../data/live';
   import type { SetupItem, SetupOverlay } from '../../../data/setups';
-  import { say } from '../../../glossary';
-  import { tabPath } from '../../../nav';
-  import { router } from '../../../router.svelte';
   import { overlays } from '../../../shell/overlay.svelte';
-  import { tip } from '../../../shell/tooltip.svelte';
   import ManagementLines from '../ManagementLines.svelte';
   import OrderBookPanel from '../OrderBookPanel.svelte';
-  import { SETUP_STATE_SHORT, faded, itemKey, setupAge, setupBotCell, setupHeadLine, setupName } from '../setups';
-  import { numberText } from '../view';
+  import SetupList from './SetupList.svelte';
 
   let {
     market,
@@ -46,16 +41,11 @@
   const held = $derived((b?.positions ?? []).filter((p) => p.held !== false && Number(p.qty) > 0));
   const heldQty = $derived(held.reduce((n, p) => n + Number(p.qty), 0));
   const qty = new Intl.NumberFormat('ko-KR');
-  const items = $derived(setups?.items ?? null);
-  const head = $derived(setupHeadLine(setups, bars));
-  const autoHref = $derived(router.href(tabPath('auto', market === 'KR' ? 'kr' : 'us')));
 
   /** 호가 단계(정민님 10-19 — 5단, 펼치면 10단). 서버가 준 단계보다 많이 펼치지 않는다. */
   let deep = $state(false);
   const levels = $derived(live?.quote?.levels.length ?? 0);
   const depth = $derived(deep ? 10 : 5);
-
-  const lv = (v: number | null) => (v === null ? '—' : numberText(v));
 
   function openPosition(e: Event, id: string) {
     overlays.open('drawer', { type: 'runtimePosition', id }, { returnFocus: e.currentTarget as HTMLElement });
@@ -70,43 +60,7 @@
     </div>
   {/if}
 
-  <section class="blk" aria-label="셋업">
-    <div class="hd"><h2>셋업</h2>{#if items}<span class="meta tnum">{items.length}개</span>{/if}</div>
-    {#if head}<p class="judged" use:tip={head.tip ?? (items === null ? (setups?.blank_reason ?? null) : null)}>{head.text}</p>{/if}
-    {#if items === null}
-      <!-- 판정 못 한 원인이 머리 줄에 있으면 서버 문장은 그 툴팁(같은 사실을 두 번 쓰지 않는다). -->
-      {#if !setups?.last_unjudged}<p class="dim">{setups?.blank_reason ?? (setups === null ? '일봉 받는 중' : '셋업 계산 못 함')}</p>{/if}
-    {:else if items.length === 0}
-      <p class="dim">셋업 없음{setups?.lookback ? ` · 최근 ${setups.lookback}봉` : ''}</p>
-    {:else}
-      <ul class="list">
-        {#each items as item (itemKey(item))}
-          {@const on = itemKey(item) === selected}
-          {@const live_ = !faded(item)}
-          {@const cell = setupBotCell(item, setups?.runner_source ?? null)}
-          <li>
-            <button type="button" class="pick" class:on class:past={!live_} aria-pressed={on} onclick={() => onpick(item)}>
-              <span class="r1">
-                <span class="nm" use:tip={setupName(item)}>{say('setup', item.setup, item.setup)}</span>
-                <span class="st" class:live={live_} use:tip={say('setupState', item.state, item.state)}>{SETUP_STATE_SHORT[item.state]} <span class="code">{item.state}</span></span>
-                {#if setupAge(item)}<span class="age">{setupAge(item)}</span>{/if}
-              </span>
-              <span class="exh tnum">
-                <span class="tg e">E</span><span>{lv(item.entry)}</span>
-                <span class="tg x">X</span><span>{lv(item.invalidation)}</span>
-                <span class="tg h">H</span><span>{lv(item.hard_stop)}</span>
-              </span>
-              {#if item.entry_dist_atr !== null}<span class="dist tnum">진입선까지 {numberText(item.entry_dist_atr)} ATR</span>{/if}
-            </button>
-            <p class="bot">
-              <span class:on={cell.on} use:tip={cell.tip}>{cell.text}</span>
-              <a href={autoHref}>자동매매</a>
-            </p>
-          </li>
-        {/each}
-      </ul>
-    {/if}
-  </section>
+  <SetupList {market} {setups} {bars} {selected} {onpick} />
 
   <section class="blk" aria-label="호가">
     <div class="hd rule">
@@ -170,11 +124,6 @@
     color: var(--ink3);
   }
 
-  .judged {
-    margin: 2px 0 6px;
-    font-size: var(--fs-12);
-    color: var(--ink3);
-  }
 
   .alert h2 {
     color: var(--crit);
@@ -186,133 +135,27 @@
     overflow-wrap: anywhere;
   }
 
-  .list li {
-    padding: 4px 0 8px;
-    border-top: 1px solid var(--line);
-  }
 
   /* 셋업 줄 — 누르면 차트가 그 셋업 도형으로. 고른 줄 = 옅은 면(박스 아님). */
-  .pick {
-    display: block;
-    width: calc(100% + 20px);
-    margin: 0 -10px;
-    padding: 6px 10px;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--ink);
-    font: inherit;
-    text-align: left;
-    cursor: pointer;
-    transition: background-color var(--dur-hover) var(--ease);
-  }
 
-  .pick:hover {
-    background: var(--s1);
-  }
 
-  .pick.on {
-    background: var(--s2);
-  }
 
-  .pick.past {
-    color: var(--ink2);
-  }
 
-  .pick:focus-visible {
-    outline: 2px solid var(--pt);
-    outline-offset: 1px;
-  }
 
-  .r1 {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    min-width: 0;
-  }
 
-  .nm {
-    font-size: var(--fs-14);
-    font-weight: 600;
-    overflow-wrap: anywhere;
-  }
 
-  .st {
-    flex: none;
-    font-size: var(--fs-12);
-    font-weight: 600;
-    color: var(--ink3);
-  }
 
-  .st.live {
-    color: var(--pt);
-  }
 
-  .code {
-    font-family: var(--f-mono);
-    font-weight: 500;
-  }
 
-  .age {
-    flex: none;
-    margin-left: auto;
-    font-size: var(--fs-12);
-    color: var(--ink3);
-  }
 
-  .exh {
-    display: grid;
-    grid-template-columns: auto 1fr auto 1fr auto 1fr;
-    gap: 2px 6px;
-    margin-top: 4px;
-    font-family: var(--f-mono);
-    font-size: var(--fs-13);
-  }
 
-  .tg.e {
-    color: var(--pt);
-  }
 
-  .tg.x {
-    color: var(--ink2);
-  }
 
-  .tg.h {
-    color: var(--warn);
-  }
 
-  .dist {
-    display: block;
-    margin-top: 2px;
-    font-size: var(--fs-12);
-    color: var(--ink3);
-  }
 
-  .bot {
-    display: flex;
-    align-items: baseline;
-    gap: 6px;
-    padding: 0 10px 0 0;
-    font-size: var(--fs-13);
-    color: var(--ink3);
-  }
 
-  .bot .on {
-    font-weight: 600;
-    color: var(--pt);
-  }
 
-  .bot a {
-    flex: none;
-    margin-left: auto;
-    color: var(--ink3);
-    text-decoration: underline;
-    text-underline-offset: 3px;
-  }
 
-  .bot a:hover {
-    color: var(--ink);
-  }
 
   .deep {
     margin-left: auto;
@@ -354,15 +197,9 @@
   }
 
   .more:focus-visible,
-  .deep:focus-visible,
-  .bot a:focus-visible {
+  .deep:focus-visible {
     outline: 2px solid var(--pt);
     outline-offset: 1px;
   }
 
-  @media (prefers-reduced-motion: reduce) {
-    .pick {
-      transition: none;
-    }
-  }
 </style>
