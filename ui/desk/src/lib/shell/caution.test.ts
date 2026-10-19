@@ -211,6 +211,8 @@ describe('주의 띠에 올리는 항목(2026-10-14 D5 가)', () => {
   it('정보성·경고 경보 · 서버 건강 세부 · 조치 요청 · 값 미상은 띠 없이 상단 바(같은 목록)', () => {
     expect(onBand(item('alert', 'info'))).toBe(false);
     expect(onBand(item('alert', 'warning'))).toBe(false);
+    expect(onBand({ ...item('snapshot'), key: 'snapshot:FALLBACK' })).toBe(false);
+    expect(onBand({ ...item('snapshot'), key: 'snapshot:STALE' })).toBe(true);
     expect(onBand(item('server'))).toBe(false);
     expect(onBand(item('request', 'ACTION'))).toBe(false);
     expect(onBand(item('unknown'))).toBe(false);

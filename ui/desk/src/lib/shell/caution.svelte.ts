@@ -152,7 +152,9 @@ function unknownItems(data: SafetyData): CautionItem[] {
  * 항목을 지우지 않는다: 띠에 올릴지만 가른다.
  */
 export function onBand(item: CautionItem): boolean {
-  if (item.kind === 'connection' || item.kind === 'stream' || item.kind === 'snapshot') return true;
+  if (item.kind === 'connection' || item.kind === 'stream') return true;
+  // 화면 데이터 FALLBACK(대체 원천 사용 중 — 관심종목 가격이 마지막 관측값, 일부러 끈 축) = 정보성: 목록에만(정민님 10-19 "이거는 머지?").
+  if (item.kind === 'snapshot') return item.key !== 'snapshot:FALLBACK';
   return item.kind === 'alert' && item.severity === 'critical';
 }
 
