@@ -8,7 +8,7 @@ import { SETUP_PIVOT_LABELS, parseSetupOverlay } from '../../data/setups';
 import { SETUP_OVERLAY_KR } from '../../fixtures/setups';
 import { term } from '../../glossary';
 import { INDICATORS, legendRows } from './chartLegend';
-import { differs, dimmed, eligibilityText, excludedBy, excludedLabel, faded, focusIn, focused, gateNote, itemKey, runnerLevels, runnerNote, setupDraws, setupLegend, setupName, unjudgedText } from './setups';
+import { SETUP_STATE_SHORT, defaultSetupKey, differs, dimmed, setupAge, setupBotCell, setupHeadLine, eligibilityText, excludedBy, excludedLabel, faded, focusIn, focused, gateNote, itemKey, runnerLevels, runnerNote, setupDraws, setupLegend, setupName, unjudgedText } from './setups';
 
 const bar = (date: string): Bar => ({ date, open: '270000', high: '271000', low: '269000', close: '270000', volume: 0, turnover: null, quality: 'HEALTHY' });
 const bars = ['2026-08-27', '2026-08-28', '2026-08-31', '2026-09-01', '2026-09-02'].map(bar);
@@ -172,8 +172,9 @@ describe('셋업 검색에서 고른 셋업 강조', () => {
 });
 
 describe('지표 창 · 범례 줄', () => {
-  it('셋업은 구조 묶음 첫 줄, 차트 패턴은 "매매 규칙 아님"', () => {
-    const structure = INDICATORS.filter((d) => d.group === '구조').map((d) => d.key);
+  it('셋업은 지표 창 맨 위 묶음(셋업 · 구조)의 첫 줄, 차트 패턴은 "매매 규칙 아님"', () => {
+    expect(INDICATORS[0].key).toBe('setups');
+    const structure = INDICATORS.filter((d) => d.group === '셋업 · 구조').map((d) => d.key);
     expect(structure[0]).toBe('setups');
     expect(INDICATORS.find((d) => d.key === 'patterns')?.desc).toContain('매매 규칙 아님');
   });
@@ -184,5 +185,48 @@ describe('지표 창 · 범례 줄', () => {
     const row = rows.find((r) => r.key === 'setups');
     expect(row?.values).toHaveLength(3);
     expect(row?.values[0].text).toContain('박스 돌파');
+  });
+});
+
+describe('오른쪽 패널 셋업 줄(정민님 10-19)', () => {
+  it('상태 짧은 말 · 형성 n봉 전 — 서버 값 그대로', () => {
+    const items = ov().items!;
+    expect(items.map((i) => SETUP_STATE_SHORT[i.state])).toEqual(['대기', '무효', '만료']);
+    expect(setupAge(items[0])).toBe('형성 3봉 전');
+    expect(setupAge({ bars_since_formed: null, formed_at: '2026-08-28', start_clipped: true })).toBe('형성 2026-08-28(시작은 창 밖)');
+    expect(setupAge({ bars_since_formed: null, formed_at: null, start_clipped: false })).toBeNull();
+  });
+
+  it('처음 고르는 셋업 = 서버 순서의 첫 살아 있는 셋업, 모두 지나갔으면 첫 셋업, 없으면 null', () => {
+    const items = ov().items!;
+    expect(defaultSetupKey(items)).toBe(itemKey(items[0]));
+    expect(defaultSetupKey([items[1], items[2]])).toBe(itemKey(items[1]));
+    expect(defaultSetupKey([])).toBeNull();
+    expect(defaultSetupKey(null)).toBeNull();
+  });
+
+  it('봇 칸 — 러너 연결이 있으면 러너 상태, 없으면 러너 기록을 읽었을 때만 "봇 안 봄" + 서버 표지, 못 읽었으면 그 사유', () => {
+    const items = ov().items!;
+    const ready = { status: 'READY', blank_reason: null };
+    expect(setupBotCell(items[0], ready)).toMatchObject({ text: '봇 진입 감시', on: true });
+    const off = setupBotCell(items[1], ready);
+    expect(off.on).toBe(false);
+    expect(off.text.startsWith('봇 안 봄')).toBe(true);
+    expect(setupBotCell(items[1], { status: 'NOT_READY', blank_reason: '러너 DB 잠김' })).toMatchObject({ text: '러너 기록 못 읽음 · 러너 DB 잠김', on: false });
+    // 러너 기록을 못 읽으면 '안 봄'이라 말하지 않는다
+    expect(setupBotCell(items[2], { status: 'NOT_READY', blank_reason: null }).text).not.toContain('안 봄');
+    const mismatch = structuredClone(items[0]);
+    mismatch.runner!.chart_matches_runner = false;
+    expect(setupBotCell(mismatch, ready).text).toContain('차트 값이 러너 값과 다름');
+  });
+
+  it('머리 줄 — 판정한 날 · 뺀 봉의 날짜(받은 일봉 중 판정한 날 뒤) · 서버 문장은 툴팁', () => {
+    const o = ov();
+    o.judged_through = '2026-09-01';
+    o.excluded_tail = { code: 'REGULAR_VOLUME_UNKNOWN', bars: 1, text: '맨 뒤 1봉은 정규장 거래량이 아직 없어 셋업 판정에서 뺌' };
+    expect(setupHeadLine(o, bars)).toEqual({ text: '09-01 종가까지 판정 · 09-02 봉은 정규장 거래량 확정 뒤', tip: o.excluded_tail.text });
+    o.excluded_tail = null;
+    expect(setupHeadLine(o, bars)).toEqual({ text: '09-01 종가까지 판정', tip: null });
+    expect(setupHeadLine(null, bars)).toBeNull();
   });
 });

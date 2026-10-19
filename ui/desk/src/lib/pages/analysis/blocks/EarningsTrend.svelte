@@ -117,6 +117,7 @@
                   style:height="{h}%"
                   style:bottom={v !== null && v < 0 ? `${(b.neg ? 50 : 0) - h}%` : `${b.neg ? 50 : 0}%`}
                 ></span>
+                {#if v !== null}<span class="val tnum" class:last={i === shown.length - 1} style:bottom={v < 0 ? `${(b.neg ? 50 : 0) - h}%` : `calc(${(b.neg ? 50 : 0) + h}% + 2px)`} style:transform={v < 0 ? 'translate(-50%, 100%)' : 'translateX(-50%)'}>{cell(p, m.kind, m.key)}</span>{/if}
               </span>
             {/each}
           </div>
@@ -208,6 +209,7 @@
     align-items: stretch;
     gap: 6px;
     height: 96px;
+    margin-top: 16px;
     border-bottom: 1px solid var(--line2);
   }
 
@@ -222,12 +224,29 @@
     min-width: 0;
   }
 
+  /* 얇은 막대 + 값(정민님 10-19 시안 — 칸을 채우는 굵은 기둥 금지). */
   .bar {
     position: absolute;
-    left: 15%;
-    right: 15%;
+    left: 50%;
+    width: 8px;
+    transform: translateX(-50%);
     min-height: 1px;
     background: var(--ink3);
+  }
+
+  .val {
+    position: absolute;
+    left: 50%;
+    font-family: var(--f-mono);
+    font-size: 11px;
+    line-height: 1.2;
+    color: var(--ink2);
+    white-space: nowrap;
+  }
+
+  .val.last {
+    color: var(--ink);
+    font-weight: 600;
   }
 
   .bar.last {

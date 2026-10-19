@@ -111,13 +111,13 @@
               <th scope="col">셋업</th>
               <th scope="col">원형 · 플레이북</th>
               <th scope="col">버킷</th>
-              <th scope="col" class="num" use:tip={`윗줄 = 검색식 값(레이크) · 아랫줄 = 러너 시나리오 값(틱 반올림), 다른 칸은 굵게
+              <th scope="col" class="num" use:tip={`윗줄 = 검색식 값(레이크) · 아랫줄 = 러너 값(틱 반올림), 다른 칸은 굵게
 ${STOP_LINES.X.name}: ${STOP_LINES.X.note}
 ${STOP_LINES.H.name}: ${STOP_LINES.H.note}
 ${BEFORE_ENTRY}`}>진입 E / 무효선 X / 하드 손절 H</th>
               <th scope="col" class="num">진입선까지</th>
               <th scope="col" class="num">자본 순위</th>
-              <th scope="col">러너</th>
+              <th scope="col">봇 상태</th>
             </tr>
           </thead>
           <tbody>
@@ -135,7 +135,7 @@ ${BEFORE_ENTRY}`}>진입 E / 무효선 X / 하드 손절 H</th>
                 <td class="num tnum">
                   {v.levels}
                   {#if v.runnerLevels?.length}
-                    <span class="sub">러너 {#each v.runnerLevels as l, i (l.tag)}{i ? ' / ' : ''}{#if l.differs}<b class="diff" use:tip={`러너 ${l.tag} ${l.text} — 검색식 ${l.scan}과 다름(러너 시나리오는 틱 반올림 값)`}>{l.text}</b>{:else}{l.text}{/if}{/each}</span>
+                    <span class="sub">러너 {#each v.runnerLevels as l, i (l.tag)}{i ? ' / ' : ''}{#if l.differs}<b class="diff" use:tip={`러너 ${l.tag} ${l.text} — 검색식 ${l.scan}과 다름(러너 값은 틱 반올림)`}>{l.text}</b>{:else}{l.text}{/if}{/each}</span>
                   {:else if v.runnerLevelsBlank}
                     <span class="sub">{v.runnerLevelsBlank}</span>
                   {/if}

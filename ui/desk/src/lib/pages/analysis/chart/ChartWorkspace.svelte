@@ -11,6 +11,9 @@
   import type { Level, Mark, PlanBox } from '../CandleChart.svelte';
   import ChartPanel from '../ChartPanel.svelte';
   import SourceNote from '../SourceNote.svelte';
+  import SetupList from '../rail/SetupList.svelte';
+  import type { Bar } from '../../../data/instrument';
+  import type { SetupItem, SetupOverlay } from '../../../data/setups';
   import { field, kstShort, numberText } from '../view';
 
   let {
@@ -31,6 +34,11 @@
     onmark,
     onlevel,
     onclose,
+    market,
+    setups = null,
+    bars = [],
+    selected = null,
+    onpick,
   }: {
     /** 종목 이름 · 코드(머리 줄). */
     title: string;
@@ -48,8 +56,14 @@
     marks: readonly Mark[];
     onchartretry: () => void;
     onmark: (id: string) => void;
-    onlevel: (key: string | null) => void;
+    onlevel?: (key: string | null) => void;
     onclose: () => void;
+    market: 'KR' | 'US';
+    /** 셋업 목록(정민님 10-19 시안 — 작업면 오른쪽에도 셋업 → 고르면 도형). */
+    setups?: SetupOverlay | null;
+    bars?: readonly Bar[];
+    selected?: string | null;
+    onpick: (item: SetupItem) => void;
   } = $props();
 
   /** 기술지표 표 — 읽는 순서와 이름(값은 분석 정본 원값). */
@@ -105,10 +119,10 @@
   </header>
   <div class="body">
     <div class="main">
-      <ChartPanel env={chart} error={chartError} pending={chartPending} since={chartSince} {levels} {readingLevels} {planZones} {runnerZone} {marks} {tf} {ontf} height={chartHeight} onretry={onchartretry} {onmark} {onlevel} />
+      <ChartPanel env={chart} error={chartError} pending={chartPending} since={chartSince} {levels} {readingLevels} {planZones} {runnerZone} {marks} {tf} {ontf} height={chartHeight} onretry={onchartretry} {onmark} {onlevel} setupsInRail />
     </div>
-    <aside class="side" aria-label="기술지표">
-      <h3>기술지표</h3>
+    <aside class="side" aria-label="기술 지표 · 셋업">
+      <h3>기술 지표</h3>
       {#if techRows.length}
         <dl class="read">
           {#each techRows as r (r.label)}
@@ -127,11 +141,16 @@
       {:else}
         <Blank reason={body?.technicals.blank_reason ?? '기술지표 없음'} compact />
       {/if}
+      <div class="setups"><SetupList {market} {setups} {bars} {selected} {onpick} loaded={bars.length > 0} /></div>
     </aside>
   </div>
 </div>
 
 <style>
+  .setups {
+    margin-top: 18px;
+  }
+
   .ws {
     position: fixed;
     inset: 0;
@@ -143,7 +162,11 @@
   }
 
   @media (prefers-reduced-motion: no-preference) {
-    .ws {
+    .setups {
+    margin-top: 18px;
+  }
+
+  .ws {
       animation: ws-in var(--dur-modal) var(--ease);
     }
   }

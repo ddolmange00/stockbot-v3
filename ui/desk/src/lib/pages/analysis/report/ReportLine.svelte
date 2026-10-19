@@ -2,7 +2,7 @@
   /**
    * 한 절의 "리포트 줄"(결정 D1 가 — 종목분석 한 문서, 절마다 라이브 값 아래 리포트) — `ui.company_report.v1` 의 그 절만 그린다.
    *
-   * (a) 문장 순서대로: VIEW 는 머리 'LLM 의견 — 봇 판단과 무관' 한 번 + 기간(단기·중기·장기)·관점, POINT 는 번호 목록, 그 밖은 문단.
+   * (a) 문장 순서대로: VIEW 는 머리 'LLM 의견 · 매매 판단 아님' 한 번 + 기간(단기·중기·장기)·관점, POINT 는 번호 목록, 그 밖은 문단.
    *     확인 불가 문장은 '확인 불가 — …'(필요한 자료는 툴팁). 문장마다 근거 칩. 검사 실패(PASS 아님) 문장은 숨기지 않고 앞에
    *     '검증 실패 — {코드 말}'(세부는 툴팁).
    * (b) 이 절의 표 중 라이브 구획이 이미 그리는 것(`liveTables`)을 뺀 나머지와 빈 것의 원인 줄 — `tableParts`·SectionTables(절 값과
@@ -96,7 +96,7 @@
 
     {#if lead && groups.views.length > 0}
       <div class="views">
-        <p class="head">LLM 의견 — 봇 판단과 무관</p>
+        <p class="head">LLM 의견 · 매매 판단 아님</p>
         {#each groups.views as s, i (i)}
           {@const hz = s.horizon !== null ? reportSay('horizon', s.horizon) : null}
           {@const st = s.stance !== null ? reportSay('stance', s.stance) : null}

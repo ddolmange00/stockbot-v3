@@ -4,7 +4,7 @@
  */
 import { NO_REASON } from '../../blank';
 import type { Bar } from '../../data/instrument';
-import { setupKey, type SetupBoxRole, type SetupItem, type SetupLineRole, type SetupOverlay, type SetupRunner, type SetupRunnerGate } from '../../data/setups';
+import { setupKey, type RunnerSource, type SetupBoxRole, type SetupItem, type SetupLineRole, type SetupOverlay, type SetupRunner, type SetupRunnerGate } from '../../data/setups';
 import { say } from '../../glossary';
 import { numberText } from './view';
 
@@ -255,4 +255,72 @@ export function setupLegend(item: SetupItem): string {
 /** 차트·검색 공통 키 — 행에서 차트로 넘어갈 때 강조할 셋업. */
 export function itemKey(item: Pick<SetupItem, 'setup' | 'timing'>): string {
   return setupKey(item.setup, item.timing);
+}
+
+// ─────────────────────────────── 오른쪽 패널의 셋업 목록(정민님 10-19) ───────────────────────────────
+
+/** 상태 짧은 말 — 정민님 10-19 화면 용어(대기 · 진입 · 무효 · 만료). 서버 상태 코드는 곁에 그대로. */
+export const SETUP_STATE_SHORT: Readonly<Record<SetupItem['state'], string>> = { READY: '대기', TRIGGERED: '진입', INVALIDATED: '무효', EXPIRED: '만료' };
+
+/** 형성 시점 한 마디 — 서버 `bars_since_formed`(봉 수), 없으면 `formed_at`(봉 이름표), 둘 다 없으면 null. */
+export function setupAge(item: Pick<SetupItem, 'bars_since_formed' | 'formed_at' | 'start_clipped'>): string | null {
+  if (item.bars_since_formed !== null) return item.bars_since_formed === 0 ? '마지막 봉에 형성' : `형성 ${item.bars_since_formed}봉 전`;
+  if (item.formed_at) return `형성 ${item.formed_at}${item.start_clipped ? '(시작은 창 밖)' : ''}`;
+  return null;
+}
+
+/** 오른쪽 패널에서 처음 고를 셋업 — 서버 순서의 첫 살아 있는 셋업(대기 · 진입), 없으면 첫 셋업. 순서는 서버 그대로(다시 매기지 않는다). */
+export function defaultSetupKey(items: readonly SetupItem[] | null | undefined): string | null {
+  if (!items?.length) return null;
+  return itemKey(items.find((i) => !faded(i)) ?? items[0]);
+}
+
+/**
+ * 셋업 줄의 봇 칸(`봇 <상태> · <사유>`, 정민님 10-19) — 러너 연결(`runner`)이 있으면 러너의 진입 · 후보 상태(용어집), 없으면 러너 기록을
+ * 읽었을 때만(`runner_source.status = READY`) '봇 안 봄' + 서버 적격 표지 첫째, 못 읽었으면 그 사유. 화면은 상태를 만들지 않는다.
+ */
+export interface SetupBotCell {
+  text: string;
+  /** 러너가 이 셋업으로 후보를 열었는가(강조색). */
+  on: boolean;
+  tip: string | null;
+}
+
+export function setupBotCell(item: SetupItem, source: RunnerSource | null): SetupBotCell {
+  const r = item.runner;
+  if (r) {
+    const state = r.entry_state ? say('entryState', r.entry_state, r.entry_state) : r.candidate_state ? say('candidateState', r.candidate_state, r.candidate_state) : NO_REASON;
+    const why = r.chart_matches_runner === false ? '차트 값이 러너 값과 다름' : levelsBlankText(r);
+    return { text: `봇 ${state}${why ? ` · ${why}` : ''}`, on: true, tip: runnerNote(item) };
+  }
+  if (source === null) return { text: `봇 연결 — ${NO_REASON}`, on: false, tip: '이 서버는 러너 연결(runner_source)을 싣지 않음' };
+  if (source.status !== 'READY') return { text: `러너 기록 못 읽음 · ${source.blank_reason ?? say('runtimeSource', source.status, source.status)}`, on: false, tip: null };
+  const ex = excludedLabel(item.eligibility, item.runner_gate, 'setupEligibilityShort');
+  return { text: `봇 안 봄${ex ? ` · ${ex}` : ''}`, on: false, tip: eligibilityText(item.eligibility, item.eligibility_blank_reason, item.runner_gate, item.runner_gate_blank_reason) };
+}
+
+/** `YYYY-MM-DD` → `MM-DD`(다른 모양은 그대로). */
+const md = (d: string) => (/^\d{4}-\d{2}-\d{2}/.test(d) ? d.slice(5, 10) : d);
+
+/** 뺀 봉 코드의 짧은 말(서버 `excluded_tail.code`) — 서버 문장 전체는 툴팁. 모르는 코드는 코드 그대로. */
+const TAIL_SHORT: Readonly<Record<string, string>> = { REGULAR_VOLUME_UNKNOWN: '정규장 거래량 확정 뒤' };
+
+/**
+ * 셋업 머리 줄 — `10-16 종가까지 판정 · 10-19 봉은 정규장 거래량 확정 뒤`(서버 `judged_through` · `excluded_tail`). 뺀 봉의 날짜 = 받은
+ * 일봉 중 판정한 날 뒤의 봉(서버 봉 이름표). 판정 못 한 원인(`last_unjudged`)이 있으면 그 말. 아무것도 없으면 null. `tip` = 서버 문장.
+ */
+export function setupHeadLine(ov: SetupOverlay | null | undefined, bars: readonly Bar[]): { text: string; tip: string | null } | null {
+  if (!ov) return null;
+  const parts: string[] = [];
+  const through = ov.judged_through;
+  if (through) parts.push(`${md(through)} 종가까지 판정`);
+  const tail = ov.excluded_tail;
+  if (tail) {
+    const after = through ? bars.filter((b) => !b.time && b.date > through).map((b) => md(b.date)) : [];
+    const which = after.length ? `${after.join(' · ')} 봉은` : `맨 뒤 ${tail.bars ?? '—'}봉은`;
+    parts.push(`${which} ${TAIL_SHORT[tail.code] ?? tail.code}`);
+  }
+  const unjudged = unjudgedText(ov.last_unjudged);
+  if (unjudged) parts.push(unjudged);
+  return parts.length ? { text: parts.join(' · '), tip: tail?.text ?? null } : null;
 }

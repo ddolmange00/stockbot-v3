@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * 투자 요약 맨 위 리포트 상태 한 줄(plan/impl/COMPANY-REPORT.md §6 "진행 중이면 단계·대기 순번, 실패면 failure.code 문장, 오늘
-   * 예산 줄") — 'LLM 의견 — 봇 판단과 무관'을 한 번 말하고, 서버 값만 문장으로 옮긴다:
+   * 예산 줄") — 'LLM 의견 · 매매 판단 아님'을 한 번 말하고, 서버 값만 문장으로 옮긴다:
    * - 리포트 있음: "작성 MM.DD HH:mm · 모델 · 검사 n/m 통과"(툴팁 = 자료 기준 시각·비용·토큰), 갱신 가능이면 "작성 뒤 새 공시 n건 —
    *   갱신 가능"(툴팁 = 공시 목록) + [갱신].
    * - 대기·진행 중: 단계와 대기 순번(경과 시간), 작성기가 응답 없으면 그 원인.
@@ -142,7 +142,7 @@
 </script>
 
 <div class="rs" role="status">
-  <span class="llm">LLM 의견 — 봇 판단과 무관</span>
+  <span class="llm">LLM 의견 · 매매 판단 아님</span>
 
   {#if !d}
     {#if desk.fixture}

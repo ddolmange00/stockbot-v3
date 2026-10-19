@@ -7,7 +7,6 @@
   import type { ChartOverlays } from '../../../data/instrument';
   import { tip } from '../../../shell/tooltip.svelte';
   import { patternLegend } from '../patterns';
-  import { setupLegend } from '../setups';
   import { field, numberText } from '../view';
 
   let {
@@ -44,8 +43,7 @@
     const ph = num('prior_high');
     const pl = num('prior_low');
     if (ph !== null || pl !== null) out.push({ text: `전일 고 ${ph === null ? '—' : numberText(ph)} · 저 ${pl === null ? '—' : numberText(pl)}`, tip: null });
-    const setups = overlays?.setups?.items ?? [];
-    if (setups.length) out.push({ text: `분석용 셋업 ${setups.length}건`, tip: `${setups.map((s) => setupLegend(s)).join(' / ')} — 봇 후보가 아닌 분석용 판정` });
+    // 셋업은 오른쪽 패널(셋업 줄)과 차트 도형이 말한다 — 여기서 다시 세지 않는다(한 사실 한 곳, 정민님 10-19).
     return out;
   });
 </script>

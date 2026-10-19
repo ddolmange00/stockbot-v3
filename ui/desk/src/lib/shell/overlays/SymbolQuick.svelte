@@ -27,6 +27,10 @@
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import StaleChip from '../../widgets/state/StaleChip.svelte';
   import { overlays } from '../overlay.svelte';
+  import type { ChartOverlays } from '../../data/instrument';
+  import { tabPath } from '../../nav';
+  import { router } from '../../router.svelte';
+  import { SETUP_STATE_SHORT, defaultSetupKey, itemKey, setupAge, setupBotCell, setupName } from '../../pages/analysis/setups';
 
   let { market, code }: { market: RuntimeMarket; code: string } = $props();
 
@@ -41,6 +45,13 @@
   const snap = $derived(d?.header?.snapshot ?? null);
   const levels = $derived(d ? levelsOf(d.bot.card ? [d.bot.card] : [], d.bot.positions) : []);
   const lead = $derived(d?.lead_disclosure ?? null);
+  // 미니 차트의 셋업(정민님 10-19 시안 — 60일 차트 + 셋업 도형 + 봇 한 줄). 서버 순서의 첫 살아 있는 셋업 하나만 그린다.
+  const miniSetups = $derived(d?.mini.setups ?? null);
+  const setupKey = $derived(defaultSetupKey(miniSetups?.items));
+  const setupItem = $derived(miniSetups?.items?.find((i) => itemKey(i) === setupKey) ?? null);
+  /** 미니 차트가 그리는 겹침 — 셋업만(다른 겹침 칸은 비움, 미니 계약에 없다). */
+  const miniOverlays = $derived(miniSetups ? ({ setups: miniSetups, change_pct: [], ma: [], ema: [], avwap: [] } as unknown as ChartOverlays) : null);
+  const autoHref = $derived(router.href(tabPath('auto', market === 'KR' ? 'kr' : 'us')));
   const leadSteps = $derived(lead ? steps(lead.interpretation, lead.reaction).slice(1) : []);
 
   // 일봉 색인이 데워지는 중이면(§19) 잠시 뒤 다시 묻는다(20번까지).
@@ -100,7 +111,17 @@
 
   <section class="blk" aria-label="미니 차트">
     {#if d.mini.bars && d.mini.bars.length}
-      <CandleChart bars={d.mini.bars} {levels} height={150} interactive={false} initialSpan={60} label="{code} 최근 일봉 {d.mini.bars.length}개" />
+      <CandleChart bars={d.mini.bars} {levels} height={150} interactive={false} initialSpan={60} overlays={miniOverlays} show={{ setups: !!setupItem }} setupFocus={setupKey} label="{code} 최근 일봉 {d.mini.bars.length}개" />
+      {#if setupItem}
+        {@const cell = setupBotCell(setupItem, miniSetups?.runner_source ?? null)}
+        <p class="row setup">
+          <span class="st">{SETUP_STATE_SHORT[setupItem.state]} <span class="mono">{setupItem.state}</span></span>
+          <span>{setupName(setupItem)}</span>
+          <span class:on={cell.on}>{cell.text}</span>
+          <a class="ev" href={autoHref}>자동매매</a>
+          {#if setupAge(setupItem)}<span class="dim">{setupAge(setupItem)}</span>{/if}
+        </p>
+      {/if}
       <p class="dim tnum">일봉 {d.mini.bars.length}개 · 마지막 거래일 {d.mini.last_trade_date ?? '—'}{levels.length ? ' · 선 = 러너 레벨' : ''}</p>
       {#if d.mini.completeness === 'PARTIAL'}<p class="warn">{d.mini.completeness_blank_reason}</p>{/if}
     {:else}
@@ -123,9 +144,9 @@
         <span><Term domain="candidateState" code={c.state} />{#if c.entry_state} · <Term domain="entryState" code={c.entry_state} />{/if}</span>
         {#if c.scenario}<span class="tnum">진입 {decimalText(c.scenario.entry)}{c.scenario.stop ? ` · 손절 ${decimalText(c.scenario.stop)}` : ''}{c.scenario.target ? ` · 목표 ${decimalText(c.scenario.target)}` : ''}</span>{/if}
       </p>
-      {#if d.bot.scenario_cards_total_count > 1}<p class="dim">시나리오 {d.bot.scenario_cards_total_count}건 — 전부는 종목분석 시나리오 탭</p>{/if}
+      {#if d.bot.scenario_cards_total_count > 1}<p class="dim">러너 셋업 {d.bot.scenario_cards_total_count}건 — 전부는 자동매매</p>{/if}
     {:else}
-      <p class="dim">시나리오 — {reasonText(d.bot.scenario_blank_reason)}</p>
+      <p class="dim">러너 셋업 — {reasonText(d.bot.scenario_blank_reason)}</p>
     {/if}
     <p class="row">
       <span>열린 후보 {d.bot.open_count ?? '—'}</span>
@@ -218,6 +239,20 @@
     font-size: var(--fs-13);
     font-weight: 500;
     color: var(--ink3);
+  }
+
+  .setup {
+    font-size: var(--fs-13);
+  }
+
+  .setup .st {
+    font-weight: 600;
+    color: var(--pt);
+  }
+
+  .setup .on {
+    font-weight: 600;
+    color: var(--pt);
   }
 
   .row {

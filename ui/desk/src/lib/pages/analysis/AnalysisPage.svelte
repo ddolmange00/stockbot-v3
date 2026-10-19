@@ -74,14 +74,15 @@
   import { ReportTracker } from './report/report.svelte';
   import { requestLine } from './request';
   import { AnalysisRequestTracker } from './requestTracker.svelte';
-  import BotSection from './sections/BotSection.svelte';
   import LazySection from './sections/LazySection.svelte';
   import SectionIndex from './sections/SectionIndex.svelte';
   import { fundClassOf, isSectionId, LIVE_TABLES, SECTION_DEFS, sectionDef, sectionDomId, sectionsFor, type SectionId, type SectionNeed } from './sections/sections';
   import JudgeGrid from './JudgeGrid.svelte';
   import { setupFocus } from './setupFocus.svelte';
+  import { defaultSetupKey, focusIn } from './setups';
+  import type { SetupItem } from '../../data/setups';
   import SummaryPanel from './SummaryPanel.svelte';
-  import { ANALYSIS_KEY_LABELS, field, levelsOf, numberText, priceText, signedPct, slotOfLevel } from './view';
+  import { ANALYSIS_KEY_LABELS, field, levelsOf, numberText, priceText, signedPct } from './view';
 
   let { tab, market, symbol }: { tab: string; market: string | null; symbol: string | null } = $props();
 
@@ -331,7 +332,6 @@
   /** 근거 접힘(탭 밖, 탭 본문 아래) — 펼치면 그 본문을 받는다. 주소가 근거면 펼친다. */
   let evidOpen = $state(false);
   const botData = $derived(bot.state.env?.data ?? null);
-  const firstCard = $derived(botData?.scenario_cards[0] ?? null);
   const finBody = $derived.by(() => {
     const c = fin.state.env?.data.content ?? null;
     return c?.section === 'financials' ? c.body : null;
@@ -422,7 +422,18 @@
           })) ?? [])
       : [],
   );
-  let activeSlot = $state<string | null>(null);
+
+  // ── 셋업(정민님 10-19) — 오른쪽 패널의 셋업 줄을 고르면 차트가 그 셋업 도형으로. 일봉 겹침(`overlays.setups`)만 셋업을 싣는다.
+  const dailySetups = $derived(daily?.tf === 'D1' ? (daily.overlays?.setups ?? null) : null);
+  const focusTarget = $derived(setupFocus.of(mkt, symbol));
+  /** 그리는 셋업 — 고른 셋업이 이 겹침에 있으면 그것, 아니면 서버 순서의 첫 살아 있는 셋업(차트 칸과 같은 규칙). */
+  const selectedSetup = $derived(focusTarget && focusIn(dailySetups, focusTarget.key) ? focusTarget.key : defaultSetupKey(dailySetups?.items));
+  function pickSetup(item: SetupItem) {
+    if (!mkt || !symbol) return;
+    setupFocus.set(mkt, symbol, item);
+    // 셋업은 일봉 겹침 — 다른 봉 단위를 보고 있었으면 일봉으로.
+    if (tf !== 'D1') tf = 'D1';
+  }
 
   function openEvent(id: string) {
     if (mkt && symbol) overlays.open('modal', { type: 'instrumentEvent', market: mkt, symbol, id });
@@ -515,69 +526,45 @@
   {#snippet nav()}{/snippet}
   {#snippet lead()}
     {#if market && symbol}
-      <div class="sym" aria-label="선택한 종목" bind:this={symEl}>
-        <p class="name-line">
-          {#if displayName}
-            <span class="name">{displayName}</span>
-          {:else if ref === 'pending' && head.state.pending}
-            <Skeleton width="180px" height="26px" />
-          {:else}
-            <span class="name missing">{symbol}</span>
-          {/if}
-          <span class="code mono">{symbol}</span>
-          {#if mkt && symbol}<InterestHeart market={mkt} {symbol} />{/if}
-          {#if field(identity, 'corp_class')}<span class="exch"><Term domain="exchange" code={field(identity, 'corp_class') as string} /></span>{/if}
-          {#if headData?.instrument_class && headData.instrument_class !== 'STOCK'}
-            <span class="exch" use:tip={'심볼 마스터가 적은 종목 종류'}>{say('instrumentClass', headData.instrument_class, headData.instrument_class)}</span>
-          {/if}
-          {#if sectorName}
-            <button type="button" class="chip" onclick={openSector} use:tip={sectorName.tip}>{sectorName.text}</button>
-          {/if}
-          {#if industryName}<span class="alt" use:tip={industryName.tip}>{industryName.text}</span>{/if}
-          {#if ref !== 'pending' && ref && altName(ref)}<span class="alt">{altName(ref)}</span>{/if}
-          {#if ref === null && !displayName}<span class="note">{dictFailure ?? '종목 사전에 없음'}</span>{/if}
-        </p>
-        <p class="px-line">
+      <!-- 머리(정민님 10-19 시안): 이름 · ♥ · 코드·거래소 · 섹터 칩 · 업종 | 현재가 · 등락 · 기준 봉. 봇 이야기는 오른쪽 셋업 칸과 자동매매. -->
+      <header class="sym" aria-label="선택한 종목" bind:this={symEl}>
+        {#if displayName}
+          <h2 class="name">{displayName}</h2>
+        {:else if ref === 'pending' && head.state.pending}
+          <Skeleton width="180px" height="26px" />
+        {:else}
+          <h2 class="name missing">{symbol}</h2>
+        {/if}
+        {#if mkt && symbol}<InterestHeart market={mkt} {symbol} />{/if}
+        <span class="code mono">{symbol}{#if field(identity, 'corp_class')} · <Term domain="exchange" code={field(identity, 'corp_class') as string} />{/if}</span>
+        {#if headData?.instrument_class && headData.instrument_class !== 'STOCK'}
+          <span class="alt" use:tip={'심볼 마스터가 적은 종목 종류'}>{say('instrumentClass', headData.instrument_class, headData.instrument_class)}</span>
+        {/if}
+        {#if sectorName}
+          <button type="button" class="chip" onclick={openSector} use:tip={sectorName.tip}>{sectorName.text}</button>
+        {/if}
+        {#if industryName || (ref !== 'pending' && ref && altName(ref))}
+          <span class="alt">{#if industryName}<span use:tip={industryName.tip}>{industryName.text}</span>{/if}{#if industryName && ref !== 'pending' && ref && altName(ref)} · {/if}{#if ref !== 'pending' && ref && altName(ref)}{altName(ref)}{/if}</span>
+        {/if}
+        {#if ref === null && !displayName}<span class="note">{dictFailure ?? '종목 사전에 없음'}</span>{/if}
+        <span class="px-line">
           {#if liveQuote?.price}
-            <span class="px tnum" use:tip={'수집기가 KIS 에서 받은 현재가(실시간 보기) — 등락은 전일 종가 대비'}><RollText text={priceText(liveQuote.price)} dir={Math.sign(liveQuote.change_pct ?? 0)} flash /></span>
-            {#if closedChange}
-              {#if closedChange.pct !== null}<span class="chg tnum" class:up={closedChange.pct > 0} class:down={closedChange.pct < 0} use:tip={closedChange.why}>{signedPct(closedChange.pct)}</span>{/if}
-            {:else if liveQuote.change_pct !== null}
-              <span class="chg tnum" class:up={liveQuote.change_pct > 0} class:down={liveQuote.change_pct < 0}>{signedPct(liveQuote.change_pct)}</span>
-            {/if}
-            <span class="dim tnum" use:tip={closedChange?.pct === null ? closedChange.why : null}>{liveQuote.session ? SESSION_LABEL[liveQuote.session as Session] : '장 닫힘 · 마지막 체결'}{liveQuote.price_received_at ? ` · ${kstStamp(liveQuote.price_received_at, now.minute)}` : ''}</span>
-          {/if}
-          {#if lastBar && !liveQuote?.price}
-            <span class="px tnum">{priceText(lastBar.close)}</span>
+            {@const pct = closedChange ? closedChange.pct : liveQuote.change_pct}
+            <span class="px tnum" class:up={(pct ?? 0) > 0} class:down={(pct ?? 0) < 0} use:tip={'수집기 현재가 — 등락은 전일 종가 대비'}><RollText text={priceText(liveQuote.price)} dir={Math.sign(liveQuote.change_pct ?? 0)} flash /></span>
+            {#if pct !== null && pct !== undefined}<span class="chg tnum" class:up={pct > 0} class:down={pct < 0} use:tip={closedChange?.why ?? null}>{signedPct(pct)}</span>{/if}
+            <span class="dim tnum" use:tip={closedChange?.pct === null ? closedChange.why : null}>{liveQuote.session ? SESSION_LABEL[liveQuote.session as Session] : '장 닫힘'}{liveQuote.price_received_at ? ` · ${kstStamp(liveQuote.price_received_at, now.minute)}` : ''}{#if lastBar} · 일봉 {lastBar.date.slice(5, 10)}까지{/if}</span>
+          {:else if lastBar}
+            <span class="px tnum" class:up={(lastChange ?? 0) > 0} class:down={(lastChange ?? 0) < 0}>{priceText(lastBar.close)}</span>
             {#if lastChange !== null}<span class="chg tnum" class:up={lastChange > 0} class:down={lastChange < 0}>{signedPct(lastChange)}</span>{/if}
-            <span class="dim tnum">{lastBar.date.slice(5, 7)}.{lastBar.date.slice(8, 10)} 종가{#if field(overviewBody?.snapshot.value ?? null, 'price_currency')} · {field(overviewBody?.snapshot.value ?? null, 'price_currency')}{/if}</span>
+            <span class="dim tnum">{lastBar.date.slice(5, 10)} 종가{#if field(overviewBody?.snapshot.value ?? null, 'price_currency')} · {field(overviewBody?.snapshot.value ?? null, 'price_currency')}{/if}</span>
           {:else if headData && !headData.content && reqLine.kind === 'none'}
             <span class="dim">{headData.blank_reason ?? '분석 없음'}</span>
-          {:else if !lastBar && !liveQuote?.price && (head.state.pending || chart.state.pending)}
+          {:else if head.state.pending || chart.state.pending}
             <LoadingNote label="시세·1단 분석" since={head.state.since ?? chart.state.since} />
           {/if}
-          {#if lastBar && liveQuote?.price}<span class="dim tnum">일봉 {lastBar.date.slice(5, 7)}.{lastBar.date.slice(8, 10)}까지</span>{/if}
           <AnalysisRequestLine line={reqLine} busy={analysisRequest.busy} onretry={() => void analysisRequest.ask()} />
-          {#if botData?.current?.price}
-            {@const cur = botData.current}
-            <span class="dim tnum" class:warn={cur.stale === true} use:tip={cur.blank_reason ?? (cur.as_of ? `러너 기준가 ${kstStamp(cur.as_of, now.minute)}${cur.stale ? ' · 기준 시간 초과' : ''}` : null)}>러너 기준가 {cur.price ? priceText(cur.price) : '—'}</span>
-          {/if}
-          {#if botData}
-            {#if botData.tracked === false}
-              <span class="dim" use:tip={botData.tracked_blank_reason}>러너 유니버스 밖</span>
-            {:else if botData.runtime_source.status !== 'READY'}
-              <span class="dim" use:tip={botData.runtime_source.blank_reason}>러너 {say('runtimeSource', botData.runtime_source.status, botData.runtime_source.status)}</span>
-            {:else}
-              <span class="dim">
-                러너 시나리오 {#if firstCard}{firstCard.slot} · <Term domain="candidateState" code={firstCard.candidate.state} />{#if botData.scenario_cards_total_count > 1} 외 {botData.scenario_cards_total_count - 1}{/if}{:else}없음{/if}
-                · Shadow 보유 {botData.positions.length ? `${botData.positions.length}건` : '없음'}
-              </span>
-            {/if}
-          {:else if bot.state.error}
-            <span class="dim warn">러너 사실 — {describeError(bot.state.error)}</span>
-          {/if}
-        </p>
-      </div>
+        </span>
+      </header>
     {/if}
   {/snippet}
 
@@ -598,9 +585,6 @@
         <SummaryLines plan={planData} error={plan.error} pending={plan.pending} since={plan.since} onretry={() => plan.retry()} />
 
         <div class="chart">
-          <div class="chart-top">
-            <a class="big" href={router.href(analysisPath(mkt, symbol, 'chart'))}>차트 크게 ↗</a>
-          </div>
           <ChartPanel
             env={panel.env}
             error={panel.error}
@@ -616,10 +600,11 @@
             height={400}
             budget
             onretry={panelReload}
-            onlevel={(key) => (activeSlot = slotOfLevel(key))}
             onmark={openEvent}
             anchor={anchorTs}
             onanchor={(ts) => (anchor = ts === null ? null : { key: anchorKey, ts })}
+            bigHref={router.href(analysisPath(mkt, symbol, 'chart'))}
+            setupsInRail
           />
           {#if !chartPrefs.reading && panel.env?.data.tf === 'D1'}
             <ChartReadLine overlays={panel.env.data.overlays} technicals={tech} onread={() => setReading(true)} />
@@ -637,28 +622,9 @@
             <ReportStatus tracker={report} />
             {#if rep}
               <ReportCover report={rep} market={mkt} liveTables={LIVE_TABLES.cover ?? []} />
-            {:else if report.data}
-              <p class="dim">리포트를 받으면 이 절에 의견 · 핵심 포인트 · 적정가가, 아래 절마다 그 절의 리포트 줄이 붙는다. 지금 값은 각 절에.</p>
             {/if}
-            <h3 class="sub">지표 판정 <span class="dim">— 섹터 동료 · 자기 이력 대비, 판정은 생산자</span></h3>
+            <h3 class="sub">지표 판정</h3>
             <JudgeGrid body={overviewBody} />
-          </LazySection>
-          {:else if activeSection === 'bot'}
-          <LazySection id="bot" {onneed}>
-            <BotSection
-              market={mkt}
-              {symbol}
-              bot={bot.state.env}
-              error={bot.state.error}
-              pending={bot.state.pending}
-              onretry={() => botReq && bot.reload(botReq)}
-              plan={planData}
-              planError={plan.error}
-              planPending={plan.pending}
-              planSince={plan.since}
-              onplanretry={() => plan.retry()}
-              {activeSlot}
-            />
           </LazySection>
           {:else if activeSection === 'fundamentals'}
           <LazySection id="fundamentals" {onneed} folded={foldOf('fundamentals')}>
@@ -805,7 +771,7 @@
 
       <aside class="rail-col">
         <div class="rail-in">
-          <AnalysisRail market={mkt} {symbol} {live} bot={bot.state.env} {activeSlot} levels={botLevels} price={liveQuote?.price ?? lastBar?.close ?? null} />
+          <AnalysisRail market={mkt} {live} bot={bot.state.env} setups={dailySetups} bars={daily?.bars ?? []} selected={selectedSetup} onpick={pickSetup} loaded={daily?.tf === 'D1'} />
         </div>
       </aside>
     </div>
@@ -827,15 +793,19 @@
         {marks}
         onchartretry={panelReload}
         onmark={openEvent}
-        onlevel={(key) => (activeSlot = slotOfLevel(key))}
         onclose={closeWorkspace}
+        market={mkt}
+        setups={dailySetups}
+        bars={daily?.bars ?? []}
+        selected={selectedSetup}
+        onpick={pickSetup}
       />
     {/if}
   {:else}
     <div class="choose">
-      <p class="lead-q">어느 종목을 볼까요? 시장은 종목 데이터가 정합니다.</p>
       <button type="button" class="open" onclick={() => overlays.open('modal', { type: 'palette' })}>
-        종목 검색 열기 <kbd>/</kbd>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
+        종목 검색 <kbd>/</kbd>
       </button>
       {#if recentSymbols.length}
         <div class="recent">
@@ -861,18 +831,12 @@
 </PageFrame>
 
 <style>
+  /* 머리 한 줄(정민님 10-19 시안) — 이름 쪽은 왼쪽, 가격 쪽은 오른쪽 끝(좁으면 아래 줄로). */
   .sym {
-    display: grid;
-    gap: 4px;
-    min-width: 0;
-  }
-
-  .name-line {
     display: flex;
-    align-items: center;
     flex-wrap: wrap;
-    gap: 4px 12px;
-    min-height: 26px;
+    align-items: baseline;
+    gap: 6px 14px;
     min-width: 0;
   }
 
@@ -880,14 +844,14 @@
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
-    gap: 4px 12px;
-    min-height: 22px;
+    gap: 4px 10px;
+    margin-left: auto;
   }
 
   .name {
     font-size: var(--fs-20);
-    line-height: 26px;
-    font-weight: 600;
+    line-height: 28px;
+    font-weight: 700;
     color: var(--ink);
     overflow-wrap: anywhere;
   }
@@ -915,26 +879,37 @@
     color: var(--down);
   }
 
-  .exch,
   .alt {
     font-size: var(--fs-13);
     color: var(--ink2);
   }
 
+  /* 섹터 칩 — 면 칩(테두리 상자 아님), 누르면 섹터 퀵. */
   .chip {
-    padding: 1px 6px;
-    border: 1px solid var(--line2);
-    border-radius: var(--r-chip);
+    align-self: center;
+    padding: 1px 9px;
+    border: 0;
+    border-radius: 999px;
+    background: var(--s2);
+    font: inherit;
     font-size: var(--fs-13);
     color: var(--ink);
+    cursor: pointer;
+    transition: background-color var(--dur-hover) var(--ease);
   }
 
   .chip:hover {
-    border-color: var(--ink3);
+    background: var(--s3);
+  }
+
+  .chip:focus-visible {
+    outline: 2px solid var(--pt);
+    outline-offset: 2px;
   }
 
   .px {
-    font-size: var(--fs-18);
+    font-family: var(--f-mono);
+    font-size: var(--fs-24);
     font-weight: 600;
     color: var(--ink);
   }
@@ -942,10 +917,6 @@
   .dim {
     font-size: var(--fs-13);
     color: var(--ink3);
-  }
-
-  .warn {
-    color: var(--ink);
   }
 
   .note {
@@ -956,8 +927,8 @@
   /* 문서(왼쪽) + 레일(오른쪽, 페이지와 함께 올라감) — D2 C안. 좁으면 레일이 차트 아래로. */
   .doc {
     display: grid;
-    grid-template-columns: minmax(0, 8fr) minmax(0, 4fr);
-    gap: 0 var(--gutter);
+    grid-template-columns: minmax(0, 1fr) 320px;
+    gap: 0 20px;
     align-items: start;
   }
 
@@ -967,14 +938,16 @@
     min-width: 0;
   }
 
+  /* 오른쪽 패널(셋업 → 호가 → 관리)은 페이지와 함께 올라간다(정민님 10-19 — sticky 금지). 떠 있는 것은 주문 창뿐. 구획 = 1px 세로줄. */
   .rail-col {
     min-width: 0;
     align-self: stretch;
+    padding-left: 20px;
+    border-left: 1px solid var(--line);
   }
 
-  /* 레일(호가 · 시나리오 · 관리)은 페이지와 함께 올라간다(정민님 10-19 — 따라 내려오지 않게). 떠 있는 것은 주문 상자뿐. */
   .rail-in {
-    padding-top: 12px;
+    padding-top: 4px;
   }
 
   @media (max-width: 1100px) {
@@ -984,6 +957,9 @@
 
     .rail-col {
       order: 0;
+      padding: 16px 0 0;
+      border-left: 0;
+      border-top: 1px solid var(--line);
     }
   }
 
@@ -993,14 +969,6 @@
     min-width: 0;
   }
 
-  .chart-top {
-    display: flex;
-    justify-content: flex-end;
-    align-items: baseline;
-    gap: var(--sp-16);
-  }
-
-  .big,
   .more {
     font-size: var(--fs-13);
     color: var(--ink2);
@@ -1008,7 +976,6 @@
     text-underline-offset: 3px;
   }
 
-  .big:hover,
   .more:hover {
     color: var(--ink);
   }
@@ -1024,10 +991,6 @@
     font-size: var(--fs-15);
     font-weight: 600;
     color: var(--ink);
-  }
-
-  .sub .dim {
-    font-weight: 400;
   }
 
   /* 합친 절의 첫 부분 제목 — 절 제목 바로 아래라 위 여백 없이. 부분 사이(.part)는 스크롤 목표. */
@@ -1082,11 +1045,6 @@
     justify-items: start;
     gap: var(--sp-16);
     max-width: 72ch;
-  }
-
-  .lead-q {
-    font-size: var(--fs-18);
-    color: var(--ink);
   }
 
   .open {

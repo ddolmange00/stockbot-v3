@@ -26,14 +26,24 @@ export interface LegendRow {
   values: LegendValue[];
 }
 
-/** 지표 창의 묶음 — 트레이딩뷰 지표 창의 분류처럼 무엇을 그리는지로 나눈다. */
-export type IndicatorGroup = '가격선' | '레벨' | '구조' | '아래 칸';
+/** 지표 창의 묶음(정민님 10-19 확정 시안) — 무엇을 그리는지로 나눈다. 셋업 · 구조가 맨 위. */
+export type IndicatorGroup = '셋업 · 구조' | '가격대' | '추세 · 밴드' | '보조 지표';
+
+/** 묶음 순서와 그리는 자리. */
+export const INDICATOR_GROUPS: readonly { name: IndicatorGroup; place: string }[] = [
+  { name: '셋업 · 구조', place: '차트 위' },
+  { name: '가격대', place: '차트 위' },
+  { name: '추세 · 밴드', place: '차트 위' },
+  { name: '보조 지표', place: '아래 칸' },
+];
 
 export interface IndicatorDef {
   key: OverlayKey;
   label: string;
   group: IndicatorGroup;
-  /** 지표 창에서 이름 아래 한 줄 — 무엇을 그리고 어떻게 읽나(서버 규칙 이름 그대로). */
+  /** 지표 창 줄의 짧은 인자(창 길이 · 그리는 것) — 설명 문장은 `desc`(툴팁). */
+  param: string;
+  /** 무엇을 그리고 어떻게 읽나(서버 규칙 이름 그대로) — 지표 창에서는 툴팁. */
   desc: string;
 }
 
@@ -46,24 +56,24 @@ export interface IndicatorItem extends IndicatorDef {
 }
 
 export const INDICATORS: readonly IndicatorDef[] = [
-  { key: 'ma', label: '이동평균', group: '가격선', desc: '종가 단순 이동평균(서버 창)' },
-  { key: 'ema', label: '지수 이동평균', group: '가격선', desc: '최근 값에 더 무게를 둔 이동평균(8·14·21·55)' },
-  { key: 'bollinger', label: '볼린저 밴드', group: '가격선', desc: '20봉 평균 ± 표준편차 2' },
-  { key: 'range', label: '252세션 고저', group: '가격선', desc: '52주 최고·최저 수평선' },
-  { key: 'vwap', label: '세션 VWAP', group: '가격선', desc: '분봉 — 그 세션 첫 봉부터 거래량으로 가중한 평균가(러너의 장중 근거와 같은 계산)' },
-  { key: 'vwapBands', label: 'VWAP 띠', group: '가격선', desc: '분봉 — 세션 VWAP ± 거래량 가중 표준편차 1·2' },
-  { key: 'avwap', label: '앵커드 VWAP', group: '가격선', desc: '고른 날부터의 거래량 가중 평균가 — 갭 날 · 스윙 저점 · 52주 최고가 날 · 직접 고른 봉([앵커 고르기])' },
-  { key: 'zones', label: '지지·저항 존', group: '레벨', desc: '스윙·거래 군집으로 만든 띠 — 진할수록 근거가 많고, 점선은 이탈·역할 전환' },
-  { key: 'profile', label: '매물대', group: '레벨', desc: '가격대별 거래량 — 가장 진한 칸이 거래 집중 가격' },
-  { key: 'swings', label: '스윙 선', group: '레벨', desc: '가장 가까운 확정 스윙 고점·저점' },
-  { key: 'setups', label: '셋업', group: '구조', desc: '러너가 매매하는 셋업 — 최근 60봉을 레이크와 같은 규칙으로 판정해 진입선(E)·무효선 X(종가로 깨면 셋업 틀림 — 그날 청산)·하드 손절 H(X 아래, 장중 닿으면 즉시 청산)와 판정 기하, 마지막 판정 뒤 5봉으로 상태(일봉)' },
-  { key: 'patterns', label: '차트 패턴', group: '구조', desc: '삼각형·쐐기·채널 7종(일봉 스캔 검출기) — 매매 규칙 아님' },
-  { key: 'structure', label: '구조 표식', group: '구조', desc: 'BOS·CHoCH·스윕·추세선 돌파·동일 고저' },
-  { key: 'orderBlocks', label: '오더블록', group: '구조', desc: '큰 이탈 직전 반대 봉의 가격대(살아 있는 것만)' },
-  { key: 'fvg', label: 'FVG', group: '구조', desc: '세 봉 사이 가격 공백(살아 있는 것만, 일봉은 주봉 포함)' },
-  { key: 'rsi', label: 'RSI', group: '아래 칸', desc: '와일더 RSI 14 — 가격 아래 칸, 70·30 기준선' },
-  { key: 'macd', label: 'MACD', group: '아래 칸', desc: '12·26·9 — 선 · 시그널 · 막대(= MACD − 시그널), 가격 아래 칸' },
-  { key: 'cvd', label: 'CVD', group: '아래 칸', desc: '누적 거래량 델타(매수 − 매도 거래량) 캔들 — 채운 봉 = 실측(소켓 체결 기록), 속 빈 봉 = 근사(하위 봉 양봉 · 음봉), 기간마다 0부터' },
+  { key: 'setups', label: '셋업', group: '셋업 · 구조', param: 'E · X · H · 영역', desc: '러너가 매매하는 셋업 — 최근 60봉을 레이크와 같은 규칙으로 판정해 진입선(E)·무효선 X(종가로 깨면 셋업 틀림 — 그날 청산)·하드 손절 H(X 아래, 장중 닿으면 즉시 청산)와 판정 기하, 마지막 판정 뒤 5봉으로 상태(일봉)' },
+  { key: 'structure', label: '구조 표식', group: '셋업 · 구조', param: 'BOS · CHoCH', desc: 'BOS·CHoCH·스윕·추세선 돌파·동일 고저' },
+  { key: 'swings', label: '스윙 선', group: '셋업 · 구조', param: '확정 스윙', desc: '가장 가까운 확정 스윙 고점·저점' },
+  { key: 'patterns', label: '차트 패턴', group: '셋업 · 구조', param: '삼각 · 쐐기 · 채널', desc: '삼각형·쐐기·채널 7종(일봉 스캔 검출기) — 매매 규칙 아님' },
+  { key: 'profile', label: '매물대', group: '가격대', param: '가격대별 거래량', desc: '가격대별 거래량 — 가장 진한 칸이 거래 집중 가격' },
+  { key: 'zones', label: '지지·저항 존', group: '가격대', param: '스윙 · 거래 군집', desc: '스윙·거래 군집으로 만든 띠 — 진할수록 근거가 많고, 점선은 이탈·역할 전환' },
+  { key: 'orderBlocks', label: '오더블록', group: '가격대', param: '살아 있는 것', desc: '큰 이탈 직전 반대 봉의 가격대(살아 있는 것만)' },
+  { key: 'fvg', label: 'FVG', group: '가격대', param: '미체결 갭', desc: '세 봉 사이 가격 공백(살아 있는 것만, 일봉은 주봉 포함)' },
+  { key: 'range', label: '252세션 고저', group: '가격대', param: '252세션', desc: '52주 최고·최저 수평선' },
+  { key: 'ma', label: '이동평균', group: '추세 · 밴드', param: '서버 창', desc: '종가 단순 이동평균(서버 창)' },
+  { key: 'ema', label: '지수 이동평균', group: '추세 · 밴드', param: '8 · 14 · 21 · 55', desc: '최근 값에 더 무게를 둔 이동평균(8·14·21·55)' },
+  { key: 'bollinger', label: '볼린저 밴드', group: '추세 · 밴드', param: '20 · 2', desc: '20봉 평균 ± 표준편차 2' },
+  { key: 'vwap', label: '세션 VWAP', group: '추세 · 밴드', param: '세션 · 분봉', desc: '분봉 — 그 세션 첫 봉부터 거래량으로 가중한 평균가(러너의 장중 근거와 같은 계산)' },
+  { key: 'vwapBands', label: 'VWAP 띠', group: '추세 · 밴드', param: '± 1 · 2', desc: '분봉 — 세션 VWAP ± 거래량 가중 표준편차 1·2' },
+  { key: 'avwap', label: '앵커드 VWAP', group: '추세 · 밴드', param: '앵커', desc: '고른 날부터의 거래량 가중 평균가 — 갭 날 · 스윙 저점 · 52주 최고가 날 · 직접 고른 봉([앵커 VWAP])' },
+  { key: 'rsi', label: 'RSI', group: '보조 지표', param: '14', desc: '와일더 RSI 14 — 가격 아래 칸, 70·30 기준선' },
+  { key: 'macd', label: 'MACD', group: '보조 지표', param: '12 · 26 · 9', desc: '12·26·9 — 선 · 시그널 · 막대(= MACD − 시그널), 가격 아래 칸' },
+  { key: 'cvd', label: 'CVD', group: '보조 지표', param: '체결 누적', desc: '누적 거래량 델타(매수 − 매도 거래량) 캔들 — 채운 봉 = 실측(소켓 체결 기록), 속 빈 봉 = 근사(하위 봉 양봉 · 음봉), 기간마다 0부터' },
 ];
 
 /** 가격 아래 칸에 따로 그리는 지표 — 값은 그 칸 왼쪽 위 이름표에(가격 범례에 줄을 만들지 않는다). */

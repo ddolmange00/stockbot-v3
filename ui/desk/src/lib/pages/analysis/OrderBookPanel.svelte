@@ -19,7 +19,17 @@
   import { orderDraft } from './orderDraft.svelte';
   import { trimDecimal } from './orderPreview';
 
-  let { live, market }: { live: LiveMessage | null; /** 보는 종목의 시장 — 실시간 값이 아직 없어도 세션 줄을 그린다. */ market: 'KR' | 'US' } = $props();
+  let {
+    live,
+    market,
+    depth = 5,
+  }: {
+    live: LiveMessage | null;
+    /** 보는 종목의 시장 — 실시간 값이 아직 없어도 세션 줄을 그린다. */
+    market: 'KR' | 'US';
+    /** 보일 단계 수(정민님 10-19 — 5단, 펼치면 10단). 서버가 준 단계보다 많으면 준 만큼. */
+    depth?: number;
+  } = $props();
 
   /** 서버 세션 판정의 이 시장 줄 — 장이 닫혔으면 다음 전환 시각. 판정 불가면 null(추정하지 않음). */
   const closed = $derived.by(() => {
@@ -48,11 +58,21 @@
   const ladder = $derived<BookLevel[]>(
     q ? (q.levels.length ? q.levels : [{ bid: q.bid, bid_size: q.bid_size, ask: q.ask, ask_size: q.ask_size }]) : [],
   );
-  const asks = $derived(ladder.map((l, i) => ({ n: i + 1, price: l.ask, size: l.ask_size })).filter((r) => r.price !== null).reverse());
-  const bids = $derived(ladder.map((l, i) => ({ n: i + 1, price: l.bid, size: l.bid_size })).filter((r) => r.price !== null));
-  const max = $derived(Math.max(1, ...ladder.flatMap((l) => [l.bid_size ?? 0, l.ask_size ?? 0])));
+  const view = $derived(ladder.slice(0, Math.max(1, depth)));
+  const shown = $derived(view.length);
+  const asks = $derived(view.map((l, i) => ({ n: i + 1, price: l.ask, size: l.ask_size })).filter((r) => r.price !== null).reverse());
+  const bids = $derived(view.map((l, i) => ({ n: i + 1, price: l.bid, size: l.bid_size })).filter((r) => r.price !== null));
+  const max = $derived(Math.max(1, ...view.flatMap((l) => [l.bid_size ?? 0, l.ask_size ?? 0])));
+  /** 가격 색 = 서버 전일 종가 대비(증권사 호가창과 같은 읽기) — 전일 종가가 없으면 잉크. */
+  const prevClose = $derived(q?.prev_close !== null && q?.prev_close !== undefined ? Number(q.prev_close) : null);
+  function tone(price: string | null): string {
+    const p = Number(price);
+    if (price === null || prevClose === null || !Number.isFinite(p) || !Number.isFinite(prevClose)) return '';
+    return p > prevClose ? 'up' : p < prevClose ? 'down' : '';
+  }
+  /** 지금 체결가와 같은 호가 줄(테두리 표지). */
+  const isNow = (price: string | null) => price !== null && q?.price !== null && q?.price !== undefined && Number(price) === Number(q.price);
   const totals = $derived(q && q.total_bid_size !== null && q.total_ask_size !== null ? { bid: q.total_bid_size, ask: q.total_ask_size } : null);
-  const bidShare = $derived(totals && totals.bid + totals.ask > 0 ? totals.bid / (totals.bid + totals.ask) : null);
 
   // 바뀐 줄 플래시 — 이전 값과 다를 때만(첫 값·같은 값은 그대로). 키 = 쪽:단계.
   let flash = $state<Set<string>>(new Set());
@@ -74,43 +94,34 @@
 
 <div class="ob">
   {#if q && (asks.length || bids.length)}
-    <div class="ladder" role="table" aria-label="호가 {ladder.length}단계">
+    <div class="ladder" role="table" aria-label="호가 {shown}단계">
       {#each asks as r (`a${r.n}`)}
-        <div class="row ask" class:flash={flash.has(`a${r.n - 1}`)} class:top={r.n === 1} role="row">
-          <span class="lbl" role="cell">매도 {r.n}</span>
-          <span class="px tnum" role="cell"
-            >{#if pick}<button type="button" class="pick" aria-label="지정가를 {priceText(r.price)}로" onclick={() => choose(r.price)}
-                >{#if r.n === 1}<RollText text={priceText(r.price)} />{:else}{priceText(r.price)}{/if}</button
-              >{:else if r.n === 1}<RollText text={priceText(r.price)} />{:else}{priceText(r.price)}{/if}</span
-          >
-          <span class="bar" role="cell"><i style:width="{((r.size ?? 0) / max) * 100}%"></i></span>
-          <span class="sz tnum" role="cell">{sizeText(r.size)}</span>
+        {@const pct = ((r.size ?? 0) / max) * 100}
+        <div class="row ask" class:flash={flash.has(`a${r.n - 1}`)} role="row" aria-label="매도 {r.n}">
+          <span class="sz tnum" role="cell" style:--w="{pct}%">{sizeText(r.size)}</span>
+          <span class="px tnum {tone(r.price)}" class:cur={isNow(r.price)} role="cell">{@render priceCell(r.price, r.n === 1)}</span>
+          <span role="cell"></span>
         </div>
       {/each}
       {#each bids as r (`b${r.n}`)}
-        <div class="row bid" class:flash={flash.has(`b${r.n - 1}`)} class:top={r.n === 1} role="row">
-          <span class="lbl" role="cell">매수 {r.n}</span>
-          <span class="px tnum" role="cell"
-            >{#if pick}<button type="button" class="pick" aria-label="지정가를 {priceText(r.price)}로" onclick={() => choose(r.price)}
-                >{#if r.n === 1}<RollText text={priceText(r.price)} />{:else}{priceText(r.price)}{/if}</button
-              >{:else if r.n === 1}<RollText text={priceText(r.price)} />{:else}{priceText(r.price)}{/if}</span
-          >
-          <span class="bar" role="cell"><i style:width="{((r.size ?? 0) / max) * 100}%"></i></span>
-          <span class="sz tnum" role="cell">{sizeText(r.size)}</span>
+        {@const pct = ((r.size ?? 0) / max) * 100}
+        <div class="row bid" class:flash={flash.has(`b${r.n - 1}`)} role="row" aria-label="매수 {r.n}">
+          <span role="cell"></span>
+          <span class="px tnum {tone(r.price)}" class:cur={isNow(r.price)} role="cell">{@render priceCell(r.price, r.n === 1)}</span>
+          <span class="sz tnum" role="cell" style:--w="{pct}%">{sizeText(r.size)}</span>
         </div>
       {/each}
+      {#if totals}
+        <div class="row tot" role="row">
+          <span class="tnum down" role="cell">{qty.format(totals.ask)}</span>
+          <span class="tl" role="cell">총잔량</span>
+          <span class="tnum up" role="cell">{qty.format(totals.bid)}</span>
+        </div>
+      {/if}
     </div>
-    {#if totals}
-      <div class="tot" aria-label="총잔량 매도 {qty.format(totals.ask)} · 매수 {qty.format(totals.bid)}">
-        <span class="tnum down">매도 {qty.format(totals.ask)}</span>
-        <span class="split">{#if bidShare !== null}<i class="a" style:width="{(1 - bidShare) * 100}%"></i><i class="b" style:width="{bidShare * 100}%"></i>{/if}</span>
-        <span class="tnum up">매수 {qty.format(totals.bid)}</span>
-      </div>
+    {#if ladder.length === 1}
+      <p class="meta">{market === 'US' ? '미장 호가 원천 = 최우선 1단' : '최우선 1단(사다리 미수신)'}</p>
     {/if}
-    <p class="meta">
-      {w ? (TIER[w.tier] ?? w.tier) : '실시간 대기'}{q.book_received_at ? ` · 수신(조회) ${kstStamp(q.book_received_at, now.ms)}` : ''}{q.quoted_at ? ` · 거래소 호가 시각 ${kstStamp(q.quoted_at, now.ms)}` : ''}
-      {#if ladder.length === 1} · {market === 'US' ? '미장 호가 원천은 최우선 1단만 제공' : '최우선 1단계만(사다리 미수신)'}{:else} · 거래소 {ladder.length}단계{/if}
-    </p>
   {:else if closed && w?.state !== 'FAILING'}
     <p class="closed"><b>{closed.label}</b>{#if closed.next}<span> · {closed.next}</span>{/if}</p>
     {#if q?.price}
@@ -120,6 +131,12 @@
     <p class="meta">{w?.state === 'FAILING' ? `수집 실패 — ${w.detail ?? NO_REASON}` : (live?.watch_blank_reason ?? (w ? `${TIER[w.tier] ?? w.tier} — 호가 대기` : '실시간 대기'))}</p>
   {/if}
 </div>
+
+{#snippet priceCell(price: string | null, roll: boolean)}
+  {#if pick}<button type="button" class="pick" aria-label="지정가를 {priceText(price)}로" onclick={() => choose(price)}
+      >{#if roll}<RollText text={priceText(price)} />{:else}{priceText(price)}{/if}</button
+    >{:else if roll}<RollText text={priceText(price)} />{:else}{priceText(price)}{/if}
+{/snippet}
 
 <style>
   .ob {
@@ -151,44 +168,61 @@
     color: var(--ink);
   }
 
+  /* 증권사 호가창(정민님 10-19) — 매도 잔량 | 가격 | 매수 잔량, 잔량 막대는 칸 안 옅은 바탕(보이는 단계의 가장 큰 잔량 = 칸 폭). */
   .ladder {
     display: grid;
-    gap: 1px;
+    grid-template-columns: minmax(0, 1fr) 84px minmax(0, 1fr);
+    font-family: var(--f-mono);
+    font-size: var(--fs-13);
   }
 
   .row {
-    display: grid;
-    grid-template-columns: 44px auto minmax(0, 1fr) 72px;
-    align-items: center;
-    gap: 10px;
-    height: 24px;
-    padding: 0 6px;
-    border-radius: var(--r-chip);
-    transition: background var(--dur-flash) var(--ease);
+    display: contents;
   }
 
-  .row.top {
-    height: 30px;
-  }
-
-  /* 매도 1 과 매수 1 사이 = 스프레드 경계. */
-  .row.ask.top {
+  .row > span {
+    padding: 3px 0;
     border-bottom: 1px solid var(--line);
+    transition: background-color var(--dur-flash) var(--ease);
   }
 
-  .row.flash {
-    background: var(--s2);
+  .row.flash > span {
+    background-color: var(--s2);
     transition: none;
   }
 
-  .lbl {
-    font-size: var(--fs-12);
-    color: var(--ink3);
+  .sz {
+    color: var(--ink2);
+  }
+
+  .ask .sz {
+    padding-right: 6px;
+    text-align: right;
+    background: linear-gradient(to left, var(--down-soft) var(--w), transparent var(--w));
+  }
+
+  .bid .sz {
+    padding-left: 6px;
+    background: linear-gradient(to right, var(--up-soft) var(--w), transparent var(--w));
   }
 
   .px {
-    font-size: var(--fs-14);
-    font-weight: 500;
+    text-align: center;
+    color: var(--ink);
+  }
+
+  .px.up {
+    color: var(--up);
+  }
+
+  .px.down {
+    color: var(--down);
+  }
+
+  .px.cur {
+    font-weight: 600;
+    box-shadow: inset 0 0 0 1px var(--ink2);
+    border-radius: 3px;
   }
 
   /* 주문 창이 열린 동안 — 가격을 누르면 지정가로(글자 모양 그대로, 밑줄만). */
@@ -206,83 +240,30 @@
     text-decoration: underline;
   }
 
-  .ask .px {
-    color: var(--down);
+  .tot > span {
+    padding-top: 5px;
+    border-bottom: 0;
   }
 
-  .bid .px {
-    color: var(--up);
-  }
-
-  .top .px {
-    font-size: var(--fs-16);
-    font-weight: 600;
-  }
-
-  .bar {
-    height: 8px;
-    border-radius: 2px;
-    background: var(--s2);
-    overflow: hidden;
-  }
-
-  .ask .bar {
-    direction: rtl;
-  }
-
-  .bar i {
-    display: block;
-    height: 100%;
-    transition: width var(--dur-drawer) var(--ease);
-  }
-
-  .ask .bar i {
-    background: var(--down-soft);
-    box-shadow: inset 0 0 0 1px var(--down);
-  }
-
-  .bid .bar i {
-    background: var(--up-soft);
-    box-shadow: inset 0 0 0 1px var(--up);
-  }
-
-  .sz {
+  .tot > span:first-child {
+    padding-right: 6px;
     text-align: right;
-    font-size: var(--fs-13);
-    color: var(--ink2);
   }
 
-  .tot {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 10px;
-    padding: 0 6px;
+  .tot > span:last-child {
+    padding-left: 6px;
+  }
+
+  .tl {
+    text-align: center;
+    font-family: var(--f-sans);
     font-size: var(--fs-12);
+    color: var(--ink3);
   }
 
-  .split {
-    display: flex;
-    height: 6px;
-    border-radius: var(--r-chip);
-    background: var(--s2);
-    overflow: hidden;
-  }
-
-  .split i {
-    display: block;
-    height: 100%;
-    transition: width var(--dur-drawer) var(--ease);
-  }
-
-  .split .a {
-    background: var(--down);
-    opacity: 0.6;
-  }
-
-  .split .b {
-    background: var(--up);
-    opacity: 0.6;
+  .lbl {
+    font-size: var(--fs-12);
+    color: var(--ink3);
   }
 
   .up {
@@ -300,9 +281,7 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .row,
-    .bar i,
-    .split i {
+    .row > span {
       transition: none;
     }
   }

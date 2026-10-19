@@ -362,14 +362,26 @@ export interface SegmentPaint {
   extend: boolean;
   color: string;
   dashed: boolean;
+  /** 점선 무늬(px) — 주면 `dashed` 의 기본 무늬 대신. 셋업 X = [5, 4], H = [2, 3](정민님 10-19 시안). */
+  dash?: number[];
   width: number;
   label: string | null;
   ink: string;
 }
 
+/** 점(셋업 피벗 동그라미) — 봉 번호 · 값, 속은 면 색, 테두리는 선 색. */
+export interface DotPaint {
+  index: number;
+  level: number;
+  radius: number;
+  stroke: string;
+  fill: string;
+}
+
 /** 두 점 선분 — 서버 점을 그 자리에 잇고, 연장은 같은 기울기(수평선이면 수평)로 칸 오른쪽 끝까지. */
 export class SegmentLines extends Primitive {
   private items: SegmentPaint[] = [];
+  private dots: DotPaint[] = [];
   private font = '10px monospace';
   private labels = true;
 
@@ -377,8 +389,9 @@ export class SegmentLines extends Primitive {
     super('top');
   }
 
-  set(items: SegmentPaint[], font: string, labels: boolean): void {
+  set(items: SegmentPaint[], font: string, labels: boolean, dots: DotPaint[] = []): void {
     this.items = items;
+    this.dots = dots;
     this.font = font;
     this.labels = labels;
     this.update();
@@ -387,7 +400,7 @@ export class SegmentLines extends Primitive {
   protected paint(target: Target): void {
     const chart = this.chart;
     const series = this.series;
-    if (!chart || !series || this.items.length === 0) return;
+    if (!chart || !series || (this.items.length === 0 && this.dots.length === 0)) return;
     const ts = chart.timeScale();
     target.useMediaCoordinateSpace(({ context: ctx, mediaSize }) => {
       ctx.save();
@@ -409,7 +422,7 @@ export class SegmentLines extends Primitive {
         if (Math.max(x1, ex) < 0 || Math.min(x1, ex) > mediaSize.width) continue;
         ctx.strokeStyle = l.color;
         ctx.lineWidth = l.width;
-        ctx.setLineDash(l.dashed ? [4, 3] : []);
+        ctx.setLineDash(l.dash ?? (l.dashed ? [4, 3] : []));
         ctx.beginPath();
         ctx.moveTo(x1, y1);
         ctx.lineTo(ex, ey);
@@ -417,6 +430,18 @@ export class SegmentLines extends Primitive {
         if (this.labels && l.label) names.push({ y: ey - 7, x: Math.min(ex, mediaSize.width), text: l.label, ink: l.ink });
       }
       ctx.setLineDash([]);
+      for (const d of this.dots) {
+        const x = ts.logicalToCoordinate(d.index as never);
+        const y = series.priceToCoordinate(d.level);
+        if (x === null || y === null || x < -d.radius || x > mediaSize.width + d.radius) continue;
+        ctx.beginPath();
+        ctx.arc(x, y, d.radius, 0, Math.PI * 2);
+        ctx.fillStyle = d.fill;
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = d.stroke;
+        ctx.stroke();
+      }
       ctx.textBaseline = 'middle';
       ctx.textAlign = 'right';
       for (const n of stackLabels(names, 12, mediaSize.height)) {
