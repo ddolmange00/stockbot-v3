@@ -17,6 +17,7 @@
   import { tip } from '../../../shell/tooltip.svelte';
   import { cellNumber, moneyScale, scaledMoney, type MoneyScale } from './cellNumber';
   import EvidenceChip from './EvidenceChip.svelte';
+  import { splitRows } from './tableRows';
 
   let { table, evidence, market }: { table: ReportTableData; evidence: ReadonlyMap<string, ReportEvidence>; market: 'KR' | 'US' } = $props();
 
@@ -25,6 +26,8 @@
   let picked = $state<string | null>(null);
 
   const kind = $derived(renderOf(table.id, table.columns, table.rows));
+  /** 값 있는 행 · 값 없는 행 묶음(원인별 한 줄 — `tableRows.ts`). */
+  const split = $derived(splitRows(table, kind.render));
   const blank = $derived(table.blank ? causeView(table.blank) : null);
   const evidenceIds = $derived(table.rows.flatMap((r) => r.cells.flatMap((c) => (c.evidence_id === null ? [] : [c.evidence_id]))));
   const allAssumed = $derived(evidenceIds.length > 0 && evidenceIds.every((id) => evidence.get(id)?.grade === 'D'));
@@ -100,7 +103,15 @@
 
   function listing(): GridSpec {
     // 고객 · 공급사 관계 칸은 미장 10-K 원문 인용(~700자)까지 담는다 — 읽을 만한 폭으로 줄바꿈(말줄임 없음).
-    const quote = (_r: string, colId: string) => (table.id === 'relations' && colId === 'relation' ? 'quote' : '');
+    // 위험 요인(10-K Item 1A · 사업보고서)도 원문 발췌 — 구분 · 제목은 읽을 만한 폭, 출처 문서는 작게(정민님 10-19 "난잡하지 않게").
+    const quote = (_r: string, colId: string) =>
+      (table.id === 'relations' && colId === 'relation') || (table.id === 'risk_factors' && colId === 'excerpt')
+        ? 'quote'
+        : table.id === 'risk_factors' && (colId === 'category' || colId === 'title')
+          ? 'label'
+          : table.id === 'risk_factors' && colId === 'source'
+            ? 'src'
+            : '';
     return { header: true, rowLabel: !labelRepeats(), colLabel: (c) => c.label, colTip: () => null, colClass: plain, cellClass: quote, rowClass: plain };
   }
 
@@ -121,24 +132,23 @@
 
   const spec = $derived(specOf(kind.render));
 
-  /** 한 행의 칸 조각 — 같은 원인의 빈칸이 이어지면 한 조각(열 수만큼 걸침). 칸이 열보다 적으면 남는 열은 원인 있는 "칸 없음". */
-  type Segment = { cell: ReportCell; colId: string; span: number };
+  /** 한 행의 칸 — 칸이 열보다 적으면 남는 열은 원인 있는 "칸 없음". 빈칸은 '—'(원인은 툴팁 — 정민님 10-19, 칸마다 같은 말 금지). */
+  type Segment = { cell: ReportCell; colId: string };
 
   function segments(cells: ReportCell[]): Segment[] {
-    const out: Segment[] = [];
-    table.columns.forEach((col, i) => {
-      const c: ReportCell = cells[i] ?? {
+    return table.columns.map((col, i) => ({
+      cell: cells[i] ?? {
         evidence_id: null,
         blank: { code: 'CELL_ABSENT', detail: `칸 없음 — 열 ${table.columns.length}개에 칸 ${cells.length}개(묶음 표 모양 그대로)` },
-      };
-      const last = out[out.length - 1];
-      if (last && c.blank && last.cell.blank && last.cell.blank.code === c.blank.code && last.cell.blank.detail === c.blank.detail) {
-        last.span++;
-      } else {
-        out.push({ cell: c, colId: col.id, span: 1 });
-      }
-    });
-    return out;
+      },
+      colId: col.id,
+    }));
+  }
+
+  /** 묶음 줄의 툴팁 — 원인 설명 + 묶인 항목. */
+  function groupTip(g: { cause: { code: string; detail: string | null }; details: string[] }): string {
+    const why = causeView(g.cause);
+    return [why.tip, ...g.details].filter(Boolean).join(' · ');
   }
 
   function evidenceTip(e: ReportEvidence, drawn: string | null): string {
@@ -180,7 +190,7 @@
     <p class="gap"><span aria-hidden="true">○</span> <span class:unknown={!blank.known} use:tip={blank.tip}>{blank.text}</span></p>
   {:else if table.rows.length === 0}
     <p class="gap"><span aria-hidden="true">○</span> 해당 항목 없음 <span class="sub">— 입력은 있으나 이 표에 들어갈 항목이 없음</span></p>
-  {:else}
+  {:else if split.rows.length > 0}
     <div class="scroll">
       <table class="grid" class:stats={kind.render === 'STATS'} class:matrix={kind.render === 'MATRIX'}>
         {#if spec.header}
@@ -194,7 +204,7 @@
           </thead>
         {/if}
         <tbody>
-          {#each table.rows as row (row.id)}
+          {#each split.rows as row (row.id)}
             {@const scale = rowScale(row.id, row.cells)}
             <tr class={spec.rowClass(row.id)}>
               {#if spec.rowLabel}<th scope="row" class="rowh">{@render words(row.label, 'value')}{#if scale}<span class="unit">{scale.label}</span>{/if}</th>{/if}
@@ -208,7 +218,12 @@
     </div>
   {/if}
 
-  {#if table.note && !blank}<p class="note">{table.note}</p>{/if}
+  {#each split.empty as g (g.cause.code)}
+    {@const why = causeView(g.cause)}
+    <p class="gap"><span aria-hidden="true">○</span> <span use:tip={groupTip(g)}>값 없음 {g.labels.length}항목 · <span class:unknown={!why.known}>{why.text}</span></span></p>
+  {/each}
+
+  {#if table.note && !blank && split.rows.length > 0}<p class="note">{table.note}</p>{/if}
 
   {#if picked}
     <div class="pick" id="{uid}-pick" aria-live="polite">
@@ -236,8 +251,8 @@
   {@const k = cellKindOf(table.id, rowId, seg.colId)}
   {#if c.blank}
     {@const why = causeView(c.blank)}
-    <td class="cell blank {spec.cellClass(rowId, seg.colId)}" colspan={seg.span > 1 ? seg.span : undefined}>
-      <span class:unknown={!why.known} use:tip={why.tip}>{why.text}</span>
+    <td class="cell blank {spec.cellClass(rowId, seg.colId)}" class:num={k !== null ? numericKind(k, null) : kind.render !== 'LIST'}>
+      <span use:tip={why.tip && why.tip !== why.text ? `${why.text} — ${why.tip}` : why.text}>—</span>
     </td>
   {:else if c.evidence_id !== null}
     {@const id = c.evidence_id}
@@ -365,6 +380,18 @@
   .cell.quote .cv {
     display: block;
     max-width: 44em;
+  }
+
+  .cell.label {
+    min-width: 9em;
+    max-width: 16em;
+    line-height: 1.45;
+  }
+
+  .cell.src {
+    min-width: 8em;
+    font-size: var(--fs-12);
+    color: var(--ink3);
   }
 
   .stated {

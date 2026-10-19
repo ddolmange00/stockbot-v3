@@ -76,6 +76,7 @@ export const PAGES: readonly PageDef[] = [
       // 펀드(ETF · ETP)에만 있는 절(plan/UI.md §26.3) — 사업 자리에. 그 밖의 종목은 목차에 없고, 이 주소로 오면 옮길 절이 없어 머리에 머문다.
       { id: 'fund', label: 'ETF 구성' },
       { id: 'ownership', label: '수급·주주' },
+      { id: 'sector', label: '섹터' },
       { id: 'news', label: '공시·뉴스·일정' },
       { id: 'evidence', label: '근거' },
       { id: 'chart', label: '차트 크게' },

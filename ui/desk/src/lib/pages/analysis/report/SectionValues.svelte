@@ -19,6 +19,7 @@
     sectionId,
     market,
     liveTables = [],
+    columns = 2,
     onretry,
   }: {
     /** 이 절의 조회 상태(아직 묻지 않았으면 null). */
@@ -27,6 +28,8 @@
     market: 'KR' | 'US';
     /** 라이브 구획이 이미 그리는 표 id — 여기서는 그리지 않는다. */
     liveTables?: readonly string[];
+    /** 표 배치 칸 수(반 칸 블록 안이면 1). */
+    columns?: 1 | 2;
     onretry: () => void;
   } = $props();
 
@@ -46,7 +49,7 @@
   <div class="sv">
     <p class="head">지금 값 · {kstHm(view.as_of, now.minute)} 기준</p>
     {#if digest}<p class="digest" class:unknown={!digest.known} use:tip={digest.tip}>{digest.text}</p>{/if}
-    <SectionTables {parts} evidence={view.evidence} {market} />
+    <SectionTables {parts} evidence={view.evidence} {market} {columns} />
   </div>
 {/if}
 

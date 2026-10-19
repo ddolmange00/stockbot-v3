@@ -68,7 +68,8 @@
   import ReportCover from './report/ReportCover.svelte';
   import ReportLine from './report/ReportLine.svelte';
   import SectionValues from './report/SectionValues.svelte';
-  import { ReportDataTracker } from './report/reportData.svelte';
+  import { ReportDataTracker, sectionValues } from './report/reportData.svelte';
+  import ReportTable from './report/ReportTable.svelte';
   import ReportStatus from './report/ReportStatus.svelte';
   import { ReportTracker } from './report/report.svelte';
   import { requestLine } from './request';
@@ -134,6 +135,8 @@
     if (foldOf(id)) return;
     // 부분마다 지금 값 — 표지(투자 요약)는 리포트 문서의 절이라 빼고, 펀드면 회사 전용 부분(희석·오버행)도 뺀다.
     for (const p of sectionDef(id).parts) if (p.report !== 'cover' && !partFold(p.report)) values.need(mkt, symbol, p.report);
+    // 섹터 탭의 피어 비교 = 밸류에이션 절 값의 피어 표.
+    if (id === 'sector') values.need(mkt, symbol, 'valuation');
     const add = sectionDef(id).needs.filter((n) => !need[n]);
     if (!add.length) return;
     const next = { ...need };
@@ -183,6 +186,35 @@
   $effect(() => () => report.dispose());
   $effect(() => () => values.dispose());
   const rep = $derived(report.data?.report ?? null);
+
+  /** 리포트 재무상태표 · 이익의 질(절 값, 5개 연도)이 값으로 그리는 계정 → 위 재무제표 연간 보기에서 빼는 행(한 사실 한 곳). */
+  const STMT_SAME: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+    balance_sheet: { cash_and_equivalents: 'cash_and_equivalents', total_assets: 'total_assets', total_equity: 'total_equity' },
+    earnings_quality: { debt_ratio: 'debt_ratio_pct', current_ratio: 'current_ratio_pct' },
+  };
+  const stmtElsewhere = $derived.by(() => {
+    const out = new Set<string>();
+    const slot = values.slot(mkt, symbol, 'statements');
+    if (slot?.status !== 'ready') return out;
+    for (const [tableId, map] of Object.entries(STMT_SAME)) {
+      const t = slot.data.tables.get(tableId);
+      if (!t || t.blank) continue;
+      for (const r of t.rows) if (map[r.id] && r.cells.some((c) => c.evidence_id !== null)) out.add(map[r.id]);
+    }
+    return out;
+  });
+  /** 컨센서스 표(리포트 절 값 — 수정 추이 · 서프라이즈) 중 값이 하나라도 있는 것. 없으면 null(컨센서스 블록의 한 줄이 원인을 말한다). */
+  const CONSENSUS_TABLES = ['consensus_revisions', 'earnings_surprises'];
+  const consTables = $derived.by(() => {
+    const slot = values.slot(mkt, symbol, 'earnings');
+    if (slot?.status !== 'ready') return null;
+    const v = sectionValues(slot.data, 'earnings');
+    const tables = CONSENSUS_TABLES.flatMap((id) => {
+      const t = v.tables.get(id);
+      return t && !t.blank && t.rows.some((r) => r.cells.some((c) => c.evidence_id !== null)) ? [t] : [];
+    });
+    return tables.length ? { tables, evidence: v.evidence } : null;
+  });
 
   // 머리의 종가·등락도 일봉 겹침 값을 쓰므로 일봉은 늘 받는다(ETag 로 대부분 304).
   let tf = $state<ChartTf>('D1');
@@ -539,7 +571,7 @@
 {/snippet}
 
 {#snippet consensusPart(m: 'KR' | 'US')}
-  <!-- 컨센서스 = 밸류에이션 아래 작게(정민님 10-19). -->
+  <!-- 컨센서스 = 밸류에이션 아래 작게(정민님 10-19) — 컨센서스의 한 곳. 리포트 절 값의 수정 추이 · 서프라이즈 표는 값이 있을 때만 여기에. -->
   <div class="cons-small">
     <h3 class="sub fin-side">컨센서스</h3>
     {#if consBody}
@@ -547,13 +579,16 @@
     {:else}
       {@render bodyState(cons.state, cons.state.env?.data.content ? null : (cons.state.env?.data.blank_reason ?? null), '컨센서스', () => consReq && cons.reload(consReq))}
     {/if}
+    {#if consTables}
+      {#each consTables.tables as t (t.id)}<ReportTable table={t} evidence={consTables.evidence} market={m} />{/each}
+    {/if}
   </div>
 {/snippet}
 
-{#snippet partTail(reportId: string)}
+{#snippet partTail(reportId: string, columns: 1 | 2 = 2)}
   <!-- 합친 절의 한 부분 끝 — 그 리포트 절의 지금 값 · 리포트 줄(문장 · 근거 칩). -->
   {#if mkt}
-    <SectionValues values={values.slot(mkt, symbol, reportId)} sectionId={reportId} market={mkt} liveTables={LIVE_TABLES[reportId] ?? []} onretry={() => values.retry(mkt, symbol, reportId)} />
+    <SectionValues values={values.slot(mkt, symbol, reportId)} sectionId={reportId} market={mkt} liveTables={LIVE_TABLES[reportId] ?? []} {columns} onretry={() => values.retry(mkt, symbol, reportId)} />
     {#if rep}<ReportLine report={rep} sectionId={reportId} market={mkt} tables={false} />{/if}
   {/if}
 {/snippet}
@@ -673,13 +708,13 @@
               <ReportCover report={rep} market={mkt} liveTables={LIVE_TABLES.cover ?? []} />
             {/if}
             <h3 class="sub">지표 판정</h3>
-            <JudgeGrid body={overviewBody} />
+            <JudgeGrid body={overviewBody} pioHref={router.href(analysisPath(mkt, symbol, 'fundamentals'))} />
           </LazySection>
           {:else if activeSection === 'fundamentals'}
           <LazySection id="fundamentals" {onneed} folded={foldOf('fundamentals')}>
             <!-- 정민님 10-19: 1줄 실적 추이 | 피오트로스키 · 2줄 재무제표(약 60%) | 밸류에이션 위 · 컨센서스 아래(약 40%). 같은 숫자는 한 곳. -->
             {#if finBody}
-              <FinancialsPanel body={finBody} market={mkt}>
+              <FinancialsPanel body={finBody} market={mkt} elsewhere={stmtElsewhere}>
                 {#snippet aside()}
                   {@render valuationPart(mkt)}
                   {@render consensusPart(mkt)}
@@ -700,15 +735,20 @@
             </LazySection>
           {:else if activeSection === 'business'}
             <LazySection id="business" {onneed}>
-              <BusinessFacts overview={overviewBody} financials={finBody} />
+              <!-- 사업 개요 | 섹터 · 업종 줄 · 미국 리서치(정민님 10-19 "한 행에 두 가지"). 표(부문 · 고객 · 공급사)는 아래 한 줄 전체. -->
+              <div class="pair biz">
+              <div class="col"><BusinessFacts overview={overviewBody} financials={finBody} /></div>
+              <div class="col">
               {#if relBody}
                 <p class="line">
                   <span use:tip={sectorName?.tip ?? null}>{sectorName?.text ?? relBody.sector.sector ?? '섹터 없음'}</span>{#if industryName}<span use:tip={industryName.tip}> · {industryName.text}</span>{:else if relBody.sector.industry} · {relBody.sector.industry}{/if}
                   {#if relBody.sector.sector_rank !== null}<span class="dim"> · 섹터 안 시총 {relBody.sector.sector_rank} / {relBody.sector.sector_peer_count ?? '—'}{relBody.sector.rank_asof ? ` (${relBody.sector.rank_asof})` : ''}</span>{:else if relBody.sector.rank_blank_reason}<span class="dim" use:tip={relBody.sector.rank_blank_reason}> · 섹터 안 순위 없음</span>{/if}
-                  <a class="more" href={router.href(analysisPath(mkt, symbol, 'ownership'))}>섹터 안 자리 · 상대강도 →</a>
+                  <a class="more" href={router.href(analysisPath(mkt, symbol, 'sector'))}>섹터 안 자리 · 상대강도 →</a>
                 </p>
               {/if}
               {#if consBody}<UsResearchBlock body={consBody} market={mkt} />{/if}
+              </div>
+              </div>
               {@render partTail('business')}
             </LazySection>
           {:else if activeSection === 'ownership'}
@@ -728,22 +768,24 @@
             {:else}
               {@render bodyState(flow.state, flow.state.env?.data.content ? null : (flow.state.env?.data.blank_reason ?? null), '수급', () => flowReq && flow.reload(flowReq))}
             {/if}
-            <h3 class="sub">섹터 안 자리 · 상대강도</h3>
-            <SectorPlace market={mkt} {symbol} />
             {@render partTail('market')}
 
+            <!-- 주주 | 희석(정민님 10-19 "한 행에 두 가지") — 넓은 화면에서 나란히, 1100px 이하 위아래. -->
+            <div class="pair">
+            <div class="col">
             <h3 class="sub part" id="part-shareholder">주주환원·지배구조</h3>
             {#if flowBody}
               <OwnershipBlock body={flowBody} />
             {:else}
               {@render bodyState(flow.state, flow.state.env?.data.content ? null : (flow.state.env?.data.blank_reason ?? null), '지분 공시', () => flowReq && flow.reload(flowReq))}
             {/if}
-            <SectionValues values={values.slot(mkt, symbol, 'shareholder')} sectionId="shareholder" market={mkt} liveTables={LIVE_TABLES.shareholder ?? []} onretry={() => values.retry(mkt, symbol, 'shareholder')} />
+            <SectionValues values={values.slot(mkt, symbol, 'shareholder')} sectionId="shareholder" market={mkt} liveTables={LIVE_TABLES.shareholder ?? []} columns={1} onretry={() => values.retry(mkt, symbol, 'shareholder')} />
             <!-- 13F 기관 보유(위 절 값) 바로 아래 — 두 집계가 다르다는 한 문장으로 시작(§26.1). -->
             <FundHoldersBlock market={mkt} env={funds.state.env} error={funds.state.error} pending={funds.state.pending} since={funds.state.since} onretry={() => fundsReq && funds.reload(fundsReq)} />
             {#if rep}<ReportLine report={rep} sectionId="shareholder" market={mkt} tables={false} />{/if}
-
-            <h3 class="sub">희석·오버행</h3>
+            </div>
+            <div class="col">
+            <h3 class="sub part">희석·오버행</h3>
             {#if partFold('dilution')}
               <p class="dim">{partFold('dilution')}</p>
             {:else}
@@ -752,7 +794,35 @@
               {:else}
                 {@render bodyState(flow.state, flow.state.env?.data.content ? null : (flow.state.env?.data.blank_reason ?? null), '희석 공시', () => flowReq && flow.reload(flowReq))}
               {/if}
-              {@render partTail('dilution')}
+              {@render partTail('dilution', 1)}
+            {/if}
+            </div>
+            </div>
+          </LazySection>
+          {:else if activeSection === 'sector'}
+          <!-- 섹터(정민님 10-19 — 수급·주주에서 분리): 한 줄 자리 · 러너 섹터 상대강도 막대 | 섹터 안 자리 카드 · 피어 비교(밸류에이션 절 값의 피어 표 — 한 곳). -->
+          <LazySection id="sector" {onneed}>
+            <SectorPlace
+              market={mkt}
+              {symbol}
+              place={{
+                sector: relBody?.sector.sector ?? (typeof field(identity, 'sector') === 'string' ? (field(identity, 'sector') as string) : null),
+                sectorName: sectorName?.text ?? null,
+                industry: industryName?.text ?? relBody?.sector.industry ?? null,
+                rank: relBody?.sector.sector_rank ?? null,
+                of: relBody?.sector.sector_peer_count ?? null,
+              }}
+            />
+            {@const peerSlot = values.slot(mkt, symbol, 'valuation')}
+            {#if peerSlot?.status === 'ready'}
+              {@const peers = peerSlot.data.tables.get('peers')}
+              {#if peers}
+                <ReportTable table={peers} evidence={peerSlot.data.evidence} market={mkt} />
+              {:else}
+                <p class="dim">피어 비교 — 서버 응답에 피어 표가 없음(형식 결함으로 화면이 뺌)</p>
+              {/if}
+            {:else}
+              <SectionValues values={peerSlot} sectionId="valuation" market={mkt} liveTables={[]} onretry={() => values.retry(mkt, symbol, 'valuation')} />
             {/if}
           </LazySection>
           {:else if activeSection === 'news'}
@@ -1048,6 +1118,32 @@
 
   .sub.part {
     scroll-margin-top: calc(var(--masthead-h) + 52px);
+  }
+
+  /* 한 행에 두 블록(정민님 10-19) — 좁은 블록 둘을 나란히, 1100px 이하 위아래. 칸 안 블록은 위에서부터 자기 폭. */
+  .pair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 var(--gutter, 32px);
+    align-items: start;
+  }
+
+  .pair.biz {
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  }
+
+  .pair > .col {
+    display: grid;
+    align-content: start;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  @media (max-width: 1100px) {
+    .pair,
+    .pair.biz {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 
   /* 실적·밸류 오른쪽 칸(재무제표 옆) — 밸류에이션 위, 컨센서스 아래 작게(정민님 10-19). */

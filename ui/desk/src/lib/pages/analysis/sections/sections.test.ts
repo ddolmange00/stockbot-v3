@@ -20,9 +20,9 @@ describe('펀드 종목의 절', () => {
     expect(parts).toEqual(['earnings', 'statements', 'valuation', 'business', 'dilution']);
   });
 
-  it('탭 = 5 절(정민님 10-19 확정 시안 — 봇 판단 탭 없음) — 펀드는 사업 자리에 ETF 구성, 근거는 목차 밖', () => {
-    expect(sectionsFor(false).map((d) => d.label)).toEqual(['요약', '실적·밸류', '사업', '수급·주주', '공시·뉴스·일정']);
-    expect(sectionsFor(true).map((d) => d.id)).toEqual(['summary', 'fundamentals', 'fund', 'ownership', 'news']);
+  it('탭 = 6 절(정민님 10-19 확정 시안 — 봇 판단 탭 없음, 섹터는 수급·주주 다음) — 펀드는 사업 자리에 ETF 구성, 근거는 목차 밖', () => {
+    expect(sectionsFor(false).map((d) => d.label)).toEqual(['요약', '실적·밸류', '사업', '수급·주주', '섹터', '공시·뉴스·일정']);
+    expect(sectionsFor(true).map((d) => d.id)).toEqual(['summary', 'fundamentals', 'fund', 'ownership', 'sector', 'news']);
     expect(SECTION_DEFS.some((d) => (d.id as string) === 'bot')).toBe(false);
     expect(SECTION_DEFS.find((d) => d.id === 'evidence')?.hidden).toBe(true);
   });
@@ -34,6 +34,7 @@ describe('펀드 종목의 절', () => {
     expect(needs('fundamentals')).toEqual(['consensus', 'financials', 'report']);
     expect(needs('ownership')).toEqual(['flow', 'nport', 'relations', 'report']);
     expect(needs('news')).toEqual(['consensus', 'news', 'report']);
+    expect(needs('sector')).toEqual(['relations']);
   });
 
   it('머리 응답의 종류와 그 사유를 그대로 읽는다(사유 객체는 문장으로)', () => {

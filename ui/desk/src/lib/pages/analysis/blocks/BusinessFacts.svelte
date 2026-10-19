@@ -15,6 +15,11 @@
     return Array.isArray(v) ? (v as unknown[]) : [];
   });
   const text = (f: unknown) => String(field(f, 'text') ?? '');
+  /** 펼친 첫 문단 다음의 원문 — 사업 개요가 첫 사업 사실과 같은 글이면(미장 10-K Item 1 첫 발췌) 그 건은 다시 싣지 않는다(한 사실 한 곳). */
+  const rest = $derived.by(() => {
+    if (!summary) return facts.slice(1);
+    return facts.length && text(facts[0]).trim() === summary.trim() ? facts.slice(1) : facts;
+  });
 </script>
 
 {#if summary}
@@ -22,10 +27,10 @@
 {/if}
 {#if facts.length}
   {#if !summary}<p class="txt lead">{text(facts[0])}</p>{/if}
-  {#if facts.length > (summary ? 0 : 1)}
+  {#if rest.length}
     <details class="facts">
-      <summary>사업보고서 원문 {facts.length}건{summary ? '' : ' 중 나머지'}</summary>
-      {#each facts.slice(summary ? 0 : 1) as f, i (i)}
+      <summary>사업보고서 원문 {rest.length === facts.length ? `${facts.length}건` : `${facts.length}건 중 나머지 ${rest.length}건`}</summary>
+      {#each rest as f, i (i)}
         <p class="txt">{text(f)}</p>
       {/each}
     </details>

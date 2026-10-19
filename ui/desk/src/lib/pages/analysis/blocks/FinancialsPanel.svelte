@@ -22,7 +22,18 @@
   import EarningsBars from './EarningsBars.svelte';
   import PiotroskiBlock from './PiotroskiBlock.svelte';
 
-  let { body, market, aside }: { body: FinancialsBody; market: 'KR' | 'US'; aside?: Snippet } = $props();
+  let {
+    body,
+    market,
+    aside,
+    elsewhere = new Set<string>(),
+  }: {
+    body: FinancialsBody;
+    market: 'KR' | 'US';
+    aside?: Snippet;
+    /** 연간 보기에서 다른 표(리포트 재무상태표 · 이익의 질 — 5개 연도)가 값으로 그리는 계정 — 여기서는 빼고 한 곳에만(정민님 10-19). */
+    elsewhere?: ReadonlySet<string>;
+  } = $props();
 
   /** 분기 열 수(막대 · 표 같은 수). */
   const QUARTERS = 6;
@@ -62,10 +73,34 @@
   );
   const view = $derived<FinView>(viewOptions.some((o) => o.id === tableView) ? tableView : (viewOptions[0]?.id ?? 'ANNUAL'));
   const cols = $derived<PeriodCol[]>(view === 'ANNUAL' ? annual : view === 'QUARTER' ? quarters : ttm ? [ttm] : []);
+  const shownRows = $derived(view === 'ANNUAL' ? STATEMENT_ROWS.filter((r) => !elsewhere.has(r.key)) : STATEMENT_ROWS);
   const table = $derived(
-    STATEMENT_ROWS.map((r) => ({ r, cells: cols.map((c) => cellOf(view, c, r, group)) })).filter(({ cells }) => cells.some((x) => x.value !== null)),
+    shownRows.map((r) => ({ r, cells: cols.map((c) => cellOf(view, c, r, group)) })).filter(({ cells }) => cells.some((x) => x.value !== null)),
   );
-  const hidden = $derived(STATEMENT_ROWS.filter((r) => !table.some((t) => t.r.key === r.key) && cols.some((c) => cellOf(view, c, r, group).reason !== null)).map((r) => r.label));
+  const hidden = $derived(shownRows.filter((r) => !table.some((t) => t.r.key === r.key) && cols.some((c) => cellOf(view, c, r, group).reason !== null)).map((r) => r.label));
+  /**
+   * 맨 위 한 줄(정민님 10-19 "레포트처럼") — 가장 최근 연간 열의 매출(전년 대비) · 영업이익 · 순이익. 서버 값을 옮겨 잇기만(판정 없음).
+   */
+  const finding = $derived.by(() => {
+    const c = annual.at(-1);
+    if (!c) return null;
+    const row = (key: string) => STATEMENT_ROWS.find((r) => r.key === key);
+    const val = (key: string) => {
+      const r = row(key);
+      return r ? cellOf('ANNUAL', c, r, group).value : null;
+    };
+    const money = (key: string) => {
+      const v = val(key);
+      return v === null ? null : cellText('money', v, c.currency, c.unit);
+    };
+    const yoy = val('revenue_yoy_pct');
+    const parts = [
+      money('revenue') ? `매출 ${money('revenue')}${yoy !== null ? `(${yoy > 0 ? '+' : ''}${yoy.toFixed(1)}%)` : ''}` : null,
+      money('operating_profit') ? `영업이익 ${money('operating_profit')}` : null,
+      money('net_income') ? `순이익 ${money('net_income')}` : null,
+    ].filter((x): x is string => x !== null);
+    return parts.length ? `${c.label} ${parts.join(' · ')}` : null;
+  });
   const headTip = (c: PeriodCol) => [c.span, c.basis].filter(Boolean).join(' · ') || null;
 </script>
 
@@ -74,6 +109,7 @@
     <div class="tools"><Segmented label="범위·통화·단위" options={groupOptions} value={activeGroup} onchange={(v: string) => (pickedGroup = v)} /></div>
   {/if}
 
+  {#if finding}<h3 class="finding">{finding}</h3>{/if}
   <div class="row1">
     <section class="trend" aria-labelledby="fin-trend">
       <header>
@@ -149,6 +185,14 @@
 <style>
   .tools {
     margin-bottom: 8px;
+  }
+
+  .finding {
+    margin: 0 0 14px;
+    font-size: var(--fs-15);
+    font-weight: 600;
+    color: var(--ink);
+    text-wrap: balance;
   }
 
   header {
