@@ -1072,20 +1072,41 @@
       return best;
     };
     let held: Pick<ChartOptions, 'handleScroll' | 'handleScale'> | null = null;
+    // 주문 선 가까이에서 누른 손(정민님 10-19 "주문 창 열면 차트가 멈춤"): 예전에는 누르는 순간 선을 잡고 차트의 끌기 · 확대를 껐다 —
+    // 선이 지금가 근처(지정가 · 손절 · 익절)에 몰려 있어 차트를 끌려던 손이 선을 잡았고, 손을 뗀 기록을 놓치면 끄기가 남았다. 이제는
+    // 누른 뒤 처음 4px 움직임이 세로일 때만 선을 잡고(가로 = 차트 끌기 그대로), 잡은 동안만 끈다. 포인터를 잃어도 되돌린다.
+    let pressed: { key: string; x: number; y: number; id: number } | null = null;
+    const release = (id: number | null) => {
+      pressed = null;
+      if (!dragKey) return;
+      dragKey = null;
+      if (id !== null && box.hasPointerCapture(id)) box.releasePointerCapture(id);
+      if (held && chart) chart.applyOptions(held);
+      held = null;
+    };
     const down = (e: PointerEvent) => {
+      if (dragKey) return;
       const key = nearLine(localY(e));
-      if (!key || !chart) return;
-      dragKey = key;
-      e.stopPropagation();
-      e.preventDefault();
-      box.setPointerCapture(e.pointerId);
-      const o = chart.options();
-      held = { handleScroll: o.handleScroll, handleScale: o.handleScale };
-      chart.applyOptions({ handleScroll: false, handleScale: false });
+      pressed = key && chart ? { key, x: e.clientX, y: e.clientY, id: e.pointerId } : null;
     };
     const move = (e: PointerEvent) => {
       const y = localY(e);
+      if (pressed && !dragKey && chart) {
+        const dx = Math.abs(e.clientX - pressed.x);
+        const dy = Math.abs(e.clientY - pressed.y);
+        if (dx + dy >= 4) {
+          if (dy > dx) {
+            dragKey = pressed.key;
+            box.setPointerCapture(pressed.id);
+            const o = chart.options();
+            held = { handleScroll: o.handleScroll, handleScale: o.handleScale };
+            chart.applyOptions({ handleScroll: false, handleScale: false });
+          }
+          pressed = null;
+        }
+      }
       if (dragKey) {
+        e.preventDefault();
         e.stopPropagation();
         const p = candles?.coordinateToPrice(y);
         if (p !== null && p !== undefined && Number.isFinite(p)) onorderline?.(dragKey, p);
@@ -1094,17 +1115,13 @@
       const cursor = orderLines.length && nearLine(y) ? 'ns-resize' : '';
       if (box.style.cursor !== cursor) box.style.cursor = cursor;
     };
-    const up = (e: PointerEvent) => {
-      if (!dragKey) return;
-      dragKey = null;
-      if (box.hasPointerCapture(e.pointerId)) box.releasePointerCapture(e.pointerId);
-      if (held && chart) chart.applyOptions(held);
-      held = null;
-    };
+    const up = (e: PointerEvent) => release(e.pointerId);
+    const lost = () => release(null);
     box.addEventListener('pointerdown', down, true);
     box.addEventListener('pointermove', move, true);
     box.addEventListener('pointerup', up, true);
     box.addEventListener('pointercancel', up, true);
+    box.addEventListener('lostpointercapture', lost, true);
     applyData();
     applyOrderLines();
     return () => {
@@ -1113,6 +1130,7 @@
       box.removeEventListener('pointermove', move, true);
       box.removeEventListener('pointerup', up, true);
       box.removeEventListener('pointercancel', up, true);
+      box.removeEventListener('lostpointercapture', lost, true);
       orderPriceLines = [];
       cancelAnimationFrame(easeRaf);
       rangeEase = null;
