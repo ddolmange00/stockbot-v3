@@ -30,8 +30,8 @@
   }
 </script>
 
-<Popover {entry} label="{dayLabel(date)} 일정" width={340}>
-  <p class="head tnum">{dayLabel(date)}<span class="n">{rows.length}건</span></p>
+<Popover {entry} label="{dayLabel(date)} 일정" width={320}>
+  <p class="head tnum">{dayLabel(date)}<span class="n">일정 {rows.length}</span></p>
   {#if rows.length === 0}
     <p class="none">{desk.calendar.env ? '이 날 일정 없음' : '일정을 아직 받지 않음'}</p>
   {:else}
@@ -49,7 +49,7 @@
     </ul>
   {/if}
   <div class="foot">
-    <button type="button" class="more" onclick={more}>자세히 보기 →</button>
+    <button type="button" class="more" onclick={more}>자세히 →</button>
   </div>
 </Popover>
 

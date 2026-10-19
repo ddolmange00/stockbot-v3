@@ -55,21 +55,21 @@
 </div>
 
 <style>
+  /* TERDIEN 시안(MotionOverlay): 서랍은 오른쪽 끝에 붙은 판 — 머리 아래부터 바닥까지, 왼쪽 가는 선 + 그림자, 모서리 없음. */
   .drawer {
     position: fixed;
-    top: calc(var(--masthead-h) + 8px);
-    right: 8px;
-    bottom: 8px;
+    top: var(--masthead-h);
+    right: 0;
+    bottom: 0;
     z-index: var(--z-drawer);
-    width: min(var(--w), calc(100vw - 16px));
+    width: min(var(--w), 100vw);
     display: grid;
     grid-template-rows: auto minmax(0, 1fr) auto;
     background: var(--glass-strong);
     backdrop-filter: blur(20px) saturate(140%);
     -webkit-backdrop-filter: blur(20px) saturate(140%);
-    border: 1px solid var(--line2);
-    border-radius: var(--r-overlay);
-    box-shadow: var(--shadow-overlay);
+    border-left: 1px solid var(--line2);
+    box-shadow: -16px 0 40px -18px rgb(0 0 0 / 0.25);
     outline: none;
   }
 
@@ -103,7 +103,7 @@
   }
 
   h2 {
-    font-size: var(--fs-18);
+    font-size: var(--fs-16);
     font-weight: 600;
     color: var(--ink);
     line-height: 1.35;
@@ -152,7 +152,8 @@
       width: 100%;
       max-height: 85vh;
       border-radius: var(--r-overlay) var(--r-overlay) 0 0;
-      border-bottom: 0;
+      border-left: 0;
+      border-top: 1px solid var(--line2);
       padding-bottom: env(safe-area-inset-bottom, 0px);
     }
   }
