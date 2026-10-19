@@ -13,7 +13,7 @@
   import { describeError, type RuntimeTopicId } from '../../data/protocol';
   import { errorText, reasonText } from '../../blank';
   import type { CandidateRow, NoTradeReason, RuntimeMarket, TimelineRow } from '../../data/runtime';
-  import { ago, kstStamp } from '../../format';
+  import { ago, kstHm, kstStamp } from '../../format';
   import { say } from '../../glossary';
   import { now } from '../../now.svelte';
   import { overlays } from '../../shell/overlay.svelte';
@@ -219,9 +219,9 @@
             {@const v = d.valuation}
             <dl class="readout">
               <div>
-                <dt>오늘 실현</dt>
+                <dt>{tr ? '오늘 실현' : '누적 실현'}</dt>
                 <dd class="tnum dir-{decimalDirection(tr?.amount ?? null)}" use:tip={tr?.blank_reason ?? null}>{tr && tr.amount !== null ? moneyText(tr.amount, tr.currency ?? a.currency) : (tr ? '—' : moneyText(a.realized_pnl, a.currency))}</dd>
-                <dd class="s tnum">{tr ? (tr.sells !== null ? `매도 ${tr.sells}건` : '') : '누적'}</dd>
+                <dd class="s tnum">{tr && tr.sells !== null ? `매도 ${tr.sells}건` : ''}</dd>
               </div>
               <div>
                 <dt>평가</dt>
@@ -479,7 +479,7 @@
               <ol class="feed">
                 {#each tl.slice(0, timelineLimit) as r, i (`${r.kind}-${r.at}-${i}`)}
                   <li class="feed-row">
-                    <span class="t tnum" use:tip={kstStamp(r.at, now.minute)}>{kstStamp(r.at, now.minute).slice(-5)}</span>
+                    <span class="t tnum" use:tip={kstStamp(r.at, now.minute)}>{kstHm(r.at, now.minute).slice(-5)}</span>
                     <span class="fdot tone-{feedTone(r)}" aria-hidden="true"></span>
                     <span class="what">
                       {#if r.kind === 'CANDIDATE'}

@@ -156,7 +156,7 @@
       options={[
         { id: 'KR', label: '국장' },
         { id: 'US', label: '미장' },
-        { id: 'ALL', label: '통합' },
+        { id: 'ALL', label: '합산' },
       ]}
       value={scope}
       onchange={(id) => {

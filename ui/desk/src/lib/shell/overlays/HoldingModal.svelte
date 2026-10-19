@@ -81,7 +81,7 @@
   $effect(() => bot.set(symbol ? { kind: 'bot', market, symbol } : null));
   const judge = $derived((bot.state.env?.data.judge ?? []).filter((r) => r.entity_kind === 'LOT' && r.entity_id === id));
 
-  const title = $derived(`${name ?? symbol ?? p?.instrument_id ?? id}`);
+  const title = $derived(`보유 관리 · ${name ?? symbol ?? p?.instrument_id ?? id}`);
   const cur = $derived(p ? markCell(p.valuation?.mark ?? null, now.ms) : null);
   const pct = (bp: number | null) => (bp === null ? '—' : `${bp > 0 ? '+' : bp < 0 ? '−' : ''}${(Math.abs(bp) / 100).toFixed(2)} %`);
 
