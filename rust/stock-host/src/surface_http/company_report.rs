@@ -4,16 +4,17 @@
 //! |---|---|
 //! | `GET /api/v1/instrument/report?market=&symbol=[&report_id=]` | `ui.company_report.v1`: the engine's state and today's budget (from the worker's row and the usage ledger), the instrument's latest request (its stage, place in line, failure cause), the stored report (sections, tables, evidence, check, usage, whether it can be refreshed) and its earlier revisions |
 //! | `POST /api/v1/instrument/report` `{market, symbol}` | the same model after the request: `202` a new request (`CREATED`), `200` the active one (`MERGED`) |
-//! | `GET /api/v1/instrument/report-data?market=&symbol=&section=` | `ui.company_report_data.v1` (G15): a section's '지금 값' — the report's builder over the sections asked (`section`, comma-separated ids of the layout's ten), without the LLM: their tables in the layout, the evidence the tables cite, the inputs they read, as of the request |
+//! | `GET /api/v1/instrument/report-data?market=&symbol=&section=` | `ui.company_report_data.v1` (G15): a section's '지금 값' — the report's builder over the sections asked (`section`, comma-separated ids of the layout's ten), without the LLM: their tables in the layout, the evidence the tables cite, the inputs they read, as of the request — or, from the desk's kept read of the instrument, as of that read (at most 60 s old, invalidated by a new generation; `as_of` says which, `report::bundle::kept`) |
 //!
 //! The desk queues the report and reads it: the report is written by the separate `stock-surface
 //! report-worker`, which holds the LLM key; this process holds none (AGENTS §4). The POST is
 //! guarded as the analysis request is (loopback `Host`, `Origin`, `application/json`, the per-process
 //! `X-Desk-Token`, a body bound, a rate and a queue bound). The report is LLM opinion and never an
 //! input of the runner (AGENTS §3); its route computes nothing — every value is the worker's. The
-//! report data runs the worker's own builder (`report::bundle::build_sections`, keyless: lake and
-//! read-model reads only), reading only the sources the sections asked use — one computation,
-//! never a second one of the same numbers.
+//! report data runs the worker's own builder (`report::bundle::build_sections_kept`, keyless: lake
+//! and read-model reads only), reading only the sources the sections asked use — one computation,
+//! never a second one of the same numbers: an identical ask while one runs joins it, and the next
+//! asks of the same instrument are built from the kept read (desk saturation 2026-10-19).
 
 use std::cmp::Reverse;
 use std::collections::VecDeque;
@@ -591,11 +592,15 @@ async fn data_route(
     let root = state.company_reports.root.clone();
     let runtime = state.store.runtime_config().clone();
     let market = inst.market;
-    let built = super::blocking::reads()
-        .run("company_report_sections", move || {
+    // One of the instrument page's heavy reads (`blocking::heavy`); the same ask while one runs
+    // joins it (`blocking::Pool::run_shared`), and the sources come from the desk's kept read of
+    // the instrument when one serves (`report::bundle::kept`).
+    let key = (market, symbol.clone(), sections.clone());
+    let built = super::blocking::heavy()
+        .run_shared(data_flights(), key, "company_report_sections", move || {
             let now = now_us();
             let asked: Vec<&str> = sections.iter().map(String::as_str).collect();
-            crate::report::bundle::build_sections(
+            crate::report::bundle::build_sections_kept(
                 &root,
                 market,
                 &symbol,
@@ -632,15 +637,26 @@ async fn data_route(
             })
         })
         .await;
-    match built {
-        Ok(Ok(published)) => no_store(respond(&published, &headers)),
+    match built.as_deref() {
+        Ok(Ok(published)) => no_store(respond(published, &headers)),
         Ok(Err(message)) => json_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "REPORT_DATA_UNAVAILABLE",
-            &message,
+            message,
         ),
         Err(denied) => denied.response(),
     }
+}
+
+/// A report-data ask: market, symbol, the sections as asked.
+type DataKey = (&'static str, String, Vec<String>);
+
+/// The report-data asks computing now (`blocking::Pool::run_shared`).
+fn data_flights() -> &'static super::blocking::Flights<DataKey, Result<Published, String>> {
+    static FLIGHTS: std::sync::LazyLock<
+        super::blocking::Flights<DataKey, Result<Published, String>>,
+    > = std::sync::LazyLock::new(super::blocking::Flights::new);
+    &FLIGHTS
 }
 
 /// A POST body.

@@ -351,8 +351,44 @@ pub fn last<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
 /// One request-time read: the store, the query pairs and the request's clock.
 pub(super) type Reader = fn(&Store, &[(String, String)], i64) -> Answer;
 
+/// One normalized read request ([`read_model_in`]): the schema and the query pairs, stably sorted
+/// by name — the order of one name's values (whose last one counts, [`last`]) is kept.
+type ReadKey = (&'static str, &'static str, Vec<(String, String)>);
+
+/// The read requests computing now (`blocking::Pool::run_shared`).
+fn read_flights() -> &'static super::blocking::Flights<ReadKey, Result<Published, Refused>> {
+    static FLIGHTS: std::sync::LazyLock<
+        super::blocking::Flights<ReadKey, Result<Published, Refused>>,
+    > = std::sync::LazyLock::new(super::blocking::Flights::new);
+    &FLIGHTS
+}
+
 /// Reads off the async threads and answers with the §14 envelope.
 pub(super) async fn read_model(
+    state: AppState,
+    query: QueryPairs,
+    headers: HeaderMap,
+    kind: &'static str,
+    schema: &'static str,
+    read: Reader,
+) -> Response {
+    read_model_in(
+        super::blocking::reads(),
+        state,
+        query,
+        headers,
+        kind,
+        schema,
+        read,
+    )
+    .await
+}
+
+/// [`read_model`] in `pool` (the instrument page's heavy reads: `blocking::heavy`), identical
+/// concurrent requests sharing one computation (`blocking::Pool::run_shared`) — each answered
+/// with its own headers (`ETag`, encoding).
+pub(super) async fn read_model_in(
+    pool: &'static super::blocking::Pool,
     state: AppState,
     query: QueryPairs,
     headers: HeaderMap,
@@ -370,9 +406,12 @@ pub(super) async fn read_model(
             );
         }
     };
+    let mut normalized = pairs.clone();
+    normalized.sort_by(|a, b| a.0.cmp(&b.0));
+    let key = (kind, schema, normalized);
     let store = Arc::clone(&state.store);
-    let task = super::blocking::reads()
-        .run(schema, move || {
+    let task = pool
+        .run_shared(read_flights(), key, schema, move || {
             let now = now_us();
             read(&store, &pairs, now).map(|(data, files)| {
                 Published::build_kind(
@@ -387,19 +426,19 @@ pub(super) async fn read_model(
             })
         })
         .await;
-    match task {
-        Ok(Ok(published)) => respond(&published, &headers),
+    match task.as_deref() {
+        Ok(Ok(published)) => respond(published, &headers),
         Ok(Err(Refused::Invalid(code, message))) => {
-            json_error(StatusCode::UNPROCESSABLE_ENTITY, code, &message)
+            json_error(StatusCode::UNPROCESSABLE_ENTITY, code, message)
         }
         Ok(Err(Refused::NotFound(message))) => {
-            json_error(StatusCode::NOT_FOUND, "INSTRUMENT_NOT_FOUND", &message)
+            json_error(StatusCode::NOT_FOUND, "INSTRUMENT_NOT_FOUND", message)
         }
         Ok(Err(Refused::Unavailable(message))) => {
             let mut response = json_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "INSTRUMENT_READ_RETRY",
-                &message,
+                message,
             );
             response
                 .headers_mut()
@@ -415,7 +454,8 @@ async fn overview_route(
     query: QueryPairs,
     headers: HeaderMap,
 ) -> Response {
-    read_model(
+    read_model_in(
+        super::blocking::heavy(),
         state,
         query,
         headers,
@@ -490,7 +530,8 @@ async fn chart_route(
     query: QueryPairs,
     headers: HeaderMap,
 ) -> Response {
-    read_model(
+    read_model_in(
+        super::blocking::heavy(),
         state,
         query,
         headers,
