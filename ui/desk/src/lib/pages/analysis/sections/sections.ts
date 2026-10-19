@@ -1,8 +1,8 @@
 /**
  * 종목분석 절 목록(2026-10-14 개편, 명세 https://claude.ai/artifact/UpbAF6z6nDkY8Xj8bUehT2 — D1 가 · D2 C 승인 · 2026-10-19 정민님
  * 변경 1: 16 → 6, 비슷한 주제는 한 절로 — 내용은 그대로, 묶음만 바뀜).
- * 탭(2026-10-19 정민님 — 한 문서 대신 진짜 탭, 탭마다 그 절만): 요약 · 봇 판단 · 실적·밸류 · 사업(펀드 = ETF 구성) · 수급·주주 ·
- * 공시·뉴스·일정. 근거는 탭 밖, 탭 본문 아래 접힘.
+ * 탭(2026-10-19 정민님 — 한 문서 대신 진짜 탭, 탭마다 그 절만): 요약 · 실적·밸류 · 사업(펀드 = ETF 구성) · 수급·주주 ·
+ * 공시·뉴스·일정. 근거는 탭 밖, 탭 본문 아래 접힘. 봇 판단 탭은 없다(정민님 10-19 확정 시안 — 종목분석 = 종목 자체, 봇은 자동매매).
  * 절마다 어떤 조회 모델 본문을 읽는지(`needs` = 합친 옛 절 needs 의 합) — 그 탭이 열리면 그 본문만 받는다(첫 화면은
  * 머리·일봉·러너·계획만). `parts` = 그 절에 든 옛 절 — 리포트 절 id(`ui.company_report.v1` sections[].id) 그대로, 부분마다 리포트 줄 ·
  * 지금 값이 붙는다.
@@ -15,7 +15,7 @@ import type { InstrumentSection } from '../../../data/instrument';
  */
 export type SectionNeed = Exclude<InstrumentSection, 'overview'> | 'report' | 'nport' | 'fund';
 
-export type SectionId = 'summary' | 'bot' | 'fundamentals' | 'business' | 'fund' | 'ownership' | 'news' | 'evidence';
+export type SectionId = 'summary' | 'fundamentals' | 'business' | 'fund' | 'ownership' | 'news' | 'evidence';
 
 /** 합친 절의 한 부분(옛 절 하나) — `report` = 리포트 절 id, `company` = 회사에만 있는 항목(펀드면 이 부분만 한 줄로 접음). */
 export interface SectionPart {
@@ -40,7 +40,6 @@ export interface SectionDef {
 
 export const SECTION_DEFS: readonly SectionDef[] = [
   { id: 'summary', label: '요약', needs: ['report', 'consensus', 'financials'], parts: [{ report: 'cover', label: '투자 요약', company: false }], company: false },
-  { id: 'bot', label: '봇 판단', needs: [], parts: [], company: false },
   {
     id: 'fundamentals',
     label: '실적·밸류',

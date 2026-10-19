@@ -48,7 +48,7 @@
     marks: readonly Mark[];
     onchartretry: () => void;
     onmark: (id: string) => void;
-    onlevel: (key: string | null) => void;
+    onlevel?: (key: string | null) => void;
     onclose: () => void;
   } = $props();
 

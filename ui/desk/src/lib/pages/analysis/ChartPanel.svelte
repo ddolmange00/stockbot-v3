@@ -36,7 +36,7 @@
   import { overlayPrefs, toggleOverlay } from './overlayPrefs.svelte';
   import { setupFocus } from './setupFocus.svelte';
   import { say } from '../../glossary';
-  import { focusIn, unjudgedText } from './setups';
+  import { defaultSetupKey, focusIn, unjudgedText } from './setups';
   import SourceNote from './SourceNote.svelte';
   import type { BreakMark, StructureZone } from '../../data/instrument';
   import { kstShort, priceText } from './view';
@@ -62,6 +62,8 @@
     onmark,
     anchor = null,
     onanchor,
+    bigHref = null,
+    setupsInRail = false,
   }: {
     env: ChartEnvelope | null;
     error: FetchError | null;
@@ -88,6 +90,10 @@
     anchor?: number | null;
     /** 봉을 골랐거나(그 봉 `row_ts`) 지웠을 때(null) — 주는 부모만 [앵커 고르기]가 생긴다. */
     onanchor?: (ts: number | null) => void;
+    /** [차트 크게] 주소 — 주는 부모만 도구줄 끝에 링크가 생긴다. */
+    bigHref?: string | null;
+    /** 셋업 머리 줄(판정한 날 · 뺀 봉)을 옆 패널이 말한다 — 범례에서 다시 말하지 않는다(한 사실 한 곳). */
+    setupsInRail?: boolean;
   } = $props();
 
   const TF_LABEL: Record<string, string> = { D1: '일봉', M5: '5분', M1: '1분', W1: '주봉', MN1: '월봉' };
@@ -165,7 +171,11 @@
   const hasExtended = $derived(!!view?.sessions?.some((s) => s !== null && s !== 'REGULAR'));
   /** 셋업 검색 행에서 넘어온 강조(이 종목일 때만) — 그 셋업이 이 차트 겹침에 있을 때만 차트·범례에 건다. */
   const focus = $derived(data ? setupFocus.of(data.market, data.symbol) : null);
-  const focusKey = $derived(focus && focusIn(data?.overlays?.setups, focus.key) ? focus.key : null);
+  /**
+   * 그리는 셋업(정민님 10-19 — 셋업 줄을 고르면 그 셋업 도형으로 바뀐다): 고른 셋업이 이 겹침에 있으면 그것, 아니면 서버 순서의 첫 살아 있는
+   * 셋업(오른쪽 패널의 첫 선택과 같은 규칙 — `defaultSetupKey`).
+   */
+  const focusKey = $derived(focus && focusIn(data?.overlays?.setups, focus.key) ? focus.key : defaultSetupKey(data?.overlays?.setups?.items));
   const tvMode = $derived(data?.market === 'US' && chartPrefs.view === 'tv');
   const quote = $derived(live?.quote ?? null);
   const watchState = $derived(live?.watch ?? null);
@@ -209,6 +219,7 @@
   }
   const VENUE_LABEL: Record<string, string> = { J: 'KRX', UN: '통합(KRX+NXT)', NX: 'NXT', NAS: '나스닥', NYS: 'NYSE', AMS: 'AMEX', BAQ: '주간거래', BAY: '주간거래', BAA: '주간거래' };
   const TIER_LABEL: Record<string, string> = { WS: '실시간 소켓', REST: 'REST 2초', NONE: '대기' };
+  const qtyFmt = new Intl.NumberFormat('ko-KR');
   const ov = $derived(data?.overlays ?? null);
   const shownTfs = $derived(
     (data?.timeframes ?? [])
@@ -236,7 +247,6 @@
     pickNote = null;
     onanchor?.(ts);
   }
-  let tfOpen = $state(false);
   /** 범례 눈 단추로 잠깐 숨긴 겹침(이 화면만) — 지우기(×)는 설정에서 끈다. */
   let hidden = $state<ReadonlySet<OverlayKey>>(new Set());
 
@@ -253,7 +263,6 @@
   }
 
   function pickTf(t: ChartTf) {
-    tfOpen = false;
     ontf?.(t);
   }
 
@@ -319,8 +328,8 @@
 
   /** 겹침 예산 보기 — 첫 화면 차트이고 [차트 읽기]가 꺼져 있다. */
   const lean = $derived(budget && !chartPrefs.reading);
-  /** 예산 보기가 켜는 겹침(값이 있을 때만): 이동평균(20·60일 — 거르기는 차트) · 존(가장 가까운 둘). */
-  const LEAN_KEYS: ReadonlySet<OverlayKey> = new Set(['ma', 'zones']);
+  /** 예산 보기가 켜는 겹침(값이 있을 때만): 이동평균(20·60일 — 거르기는 차트) · 존(가장 가까운 둘) · 고른 셋업 도형(정민님 10-19). */
+  const LEAN_KEYS: ReadonlySet<OverlayKey> = new Set(['ma', 'zones', 'setups']);
   /** 켜져 있고 값이 있는 겹침(범례에 줄이 생긴다). */
   const enabled = $derived<OverlayShow>(Object.fromEntries(INDICATORS.map((d) => [d.key, (lean ? LEAN_KEYS.has(d.key) : overlayPrefs[d.key]) && !unavailable(d.key)])) as OverlayShow);
   /** 차트에 그리는 레벨 — 예산 보기면 봇 레벨만, 아니면 읽기 레벨까지(같은 가격대 이름은 한 표지로 합친다). */
@@ -351,7 +360,6 @@
     if (overlayPrefs[key] !== want) toggleOverlay(key);
   }
   const enabledCount = $derived(INDICATORS.filter((d) => enabled[d.key]).length);
-  const tfLabel = $derived(TF_LABEL[tf] ?? tf);
 
   /** 큰 하루 변동 표지 수(서버 `break_marks`) — 범례 글자만. */
   const pendingBreaks = $derived(data?.break_marks?.filter((m) => m.status === 'PENDING_VERIFICATION').length ?? 0);
@@ -412,26 +420,37 @@
   );
 </script>
 
+{#snippet liveLine()}
+  {#if live}
+    <p class="live tnum" aria-live="off">
+      <span class="rt"><i aria-hidden="true"></i>실시간</span>
+      {#if quote?.price}
+        <span class="px">{priceText(quote.price)}</span>
+        {#if quote.change !== null}<span class:up={(quote.change_pct ?? 0) > 0} class:down={(quote.change_pct ?? 0) < 0}>{signed(quote.change)}{quote.change_pct !== null ? ` (${quote.change_pct > 0 ? '+' : quote.change_pct < 0 ? '−' : ''}${Math.abs(quote.change_pct).toFixed(2)}%)` : ''}</span>{/if}
+        {#if quote.ask}<span><span class="dim">매도1</span> {priceText(quote.ask)}{#if quote.ask_size !== null} × {qtyFmt.format(quote.ask_size)}{/if}</span>{/if}
+        {#if quote.bid}<span><span class="dim">매수1</span> {priceText(quote.bid)}{#if quote.bid_size !== null} × {qtyFmt.format(quote.bid_size)}{/if}</span>{/if}
+      {/if}
+      {#if watchState}
+        <span class="dim">{watchState.session ? SESSION_LABEL[watchState.session as Session] : '장 닫힘'} · {VENUE_LABEL[watchState.venue ?? ''] ?? watchState.venue ?? '—'} · {TIER_LABEL[watchState.tier]}</span>
+        {#if quote?.price_received_at}<span class="dim">수신 {kstStamp(quote.price_received_at, now.minute)}</span>{/if}
+        {#if watchState.state === 'FAILING'}<span class="warn" use:tip={watchState.detail}>수집 실패 — {watchState.detail ?? NO_REASON}</span>{/if}
+        {#if watchState.state === 'STARTING'}<span class="dim">수집기가 받아 오는 중</span>{/if}
+      {:else}
+        <span class="dim">{live.watch_blank_reason ?? '실시간 대기'}</span>
+      {/if}
+    </p>
+  {:else if desk.liveError && data && desk.liveKey === `${data.market}/${data.symbol}`}
+    <p class="live dim">실시간 보기 불가 — {desk.liveError.message}</p>
+  {/if}
+{/snippet}
+
 <div class="panel" style:min-height={!data || data.bars?.length ? `${height + 64}px` : null}>
   {#if data}
     <div class="bar" role="toolbar" aria-label="차트 도구">
-      <div class="tfwrap">
-        <button type="button" class="tb" aria-haspopup="listbox" aria-expanded={tfOpen} onclick={() => (tfOpen = !tfOpen)}>
-          <b>{tfLabel}</b>
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
-        </button>
-        {#if tfOpen}
-          <ul class="menu" role="listbox" aria-label="봉 단위">
-            {#each shownTfs as t (t.tf)}
-              <li role="option" aria-selected={t.tf === tf}>
-                <button type="button" class="mi" class:on={t.tf === tf} disabled={!t.available} use:tip={!t.available ? t.blank_reason : null} onclick={() => pickTf(t.tf as ChartTf)}>
-                  <span>{TF_LABEL[t.tf] ?? t.tf}</span>
-                  {#if !t.available}<span class="mi-off">없음</span>{/if}
-                </button>
-              </li>
-            {/each}
-          </ul>
-        {/if}
+      <div class="seg tfs" role="group" aria-label="봉 단위">
+        {#each shownTfs as t (t.tf)}
+          <button type="button" class="tb" class:on={t.tf === tf} aria-pressed={t.tf === tf} disabled={!t.available} use:tip={!t.available ? t.blank_reason : null} onclick={() => pickTf(t.tf as ChartTf)}>{TF_LABEL[t.tf] ?? t.tf}</button>
+        {/each}
       </div>
       {#if !tvMode}
         <span class="sep" aria-hidden="true"></span>
@@ -445,7 +464,7 @@
         <button type="button" class="tb" class:on={chartPrefs.ext} aria-pressed={chartPrefs.ext} use:tip={'프리·애프터·주간거래 분봉(지난 거래일 = 분봉 백필, 오늘 = 수집기 REST 테이프·이 종목을 보는 동안 받은 것 — 러너 판단에는 들어가지 않는다)'} onclick={toggleExt}>장외 포함</button>
       {/if}
       {#if onanchor && !tvMode && show.avwap}
-        <button type="button" class="tb" class:on={picking} aria-pressed={picking} use:tip={'켠 뒤 차트의 봉을 누르면 그 봉부터의 앵커드 VWAP 을 서버가 그린다(일봉 · 분봉)'} onclick={() => ((picking = !picking), (pickNote = null))}>앵커 고르기</button>
+        <button type="button" class="tb" class:on={picking} aria-pressed={picking} use:tip={'켠 뒤 차트의 봉을 누르면 그 봉부터의 앵커드 VWAP 을 서버가 그린다(일봉 · 분봉)'} onclick={() => ((picking = !picking), (pickNote = null))}>앵커 VWAP</button>
         {#if anchor !== null}
           <button type="button" class="tb" use:tip={'고른 앵커를 지운다'} onclick={() => onanchor?.(null)}>앵커 지우기</button>
         {/if}
@@ -463,28 +482,13 @@
           <button type="button" class="tb" class:on={tvMode} aria-pressed={tvMode} use:tip={'TradingView 무료 위젯(보조 · 자체 데이터)'} onclick={() => setView('tv')}>TradingView</button>
         </div>
       {/if}
+      {#if bigHref}
+        <a class="tb big" href={bigHref}>차트 크게 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M7 17L17 7M9 7h8v8" /></svg></a>
+      {/if}
     </div>
-    {#if live}
-      <p class="live tnum" aria-live="off">
-        {#if quote?.price}
-          <span class="px">{priceText(quote.price)}</span>
-          {#if quote.change !== null}<span class:up={(quote.change_pct ?? 0) > 0} class:down={(quote.change_pct ?? 0) < 0}>{signed(quote.change)}{quote.change_pct !== null ? ` (${quote.change_pct > 0 ? '+' : quote.change_pct < 0 ? '−' : ''}${Math.abs(quote.change_pct).toFixed(2)}%)` : ''}</span>{/if}
-          {#if quote.bid && quote.ask}<span class="dim">매수 {priceText(quote.bid)} · 매도 {priceText(quote.ask)}</span>{/if}
-        {/if}
-        {#if watchState}
-          <span class="dim">{watchState.session ? SESSION_LABEL[watchState.session as Session] : '장 닫힘'} · {VENUE_LABEL[watchState.venue ?? ''] ?? watchState.venue ?? '—'} · {TIER_LABEL[watchState.tier]}</span>
-          {#if quote?.price_received_at}<span class="dim">수신 {kstStamp(quote.price_received_at, now.minute)}</span>{/if}
-          {#if watchState.state === 'FAILING'}<span class="warn" use:tip={watchState.detail}>수집 실패 — {watchState.detail ?? NO_REASON}</span>{/if}
-          {#if watchState.state === 'STARTING'}<span class="dim">수집기가 받아 오는 중</span>{/if}
-        {:else}
-          <span class="dim">{live.watch_blank_reason ?? '실시간 대기'}</span>
-        {/if}
-      </p>
-    {:else if desk.liveError && desk.liveKey === `${data.market}/${data.symbol}`}
-      <p class="live dim">실시간 보기 불가 — {desk.liveError.message}</p>
-    {/if}
     {#if tvMode}
       <TradingViewChart symbol={data.symbol} listing={live?.listing ?? null} interval={TV_INTERVAL[data.tf] ?? 'D'} {height} />
+      {@render liveLine()}
     {:else if view && view.bars.length}
       <CandleChart
         bind:legendOpen={() => chartPrefs.legend, (open) => setLegend(open)}
@@ -546,6 +550,7 @@
           {/if}
         {/snippet}
       </CandleChart>
+      {@render liveLine()}
       <IndicatorDialog bind:open={indicatorsOpen} items={indicatorItems} ontoggle={toggleIndicator} />
       <p class="legend">
         <!-- 존 설명 문단은 범례 툴팁으로(2026-10-14 개편, 명세 문제 3 — 서버 문장이 본문을 차지했다). -->
@@ -556,16 +561,13 @@
         {#if runnerZone && runnerZone.status !== 'READY'}<span class="lg"><StateMark tone="muted" label="러너 지지 존" reason={reasonText(runnerZone.blank_reason, runnerZone.status)} text="러너 지지 존 없음" /></span>{/if}
         {#if pendingBreaks}<span class="lg">● 검증 대기 {pendingBreaks}곳(원장이 설명하지 못하는 큰 하루 변동 — 자르지 않고 이어 그림)</span>{/if}
         {#if checkedBreaks}<span class="lg">● 검증됨 {checkedBreaks}곳(표식을 누르면 근거)</span>{/if}
-        {#if focus && data.tf === 'D1'}
-          <span class="lg">
-            셋업 검색에서 고른 셋업 — {focus.name}{focusKey ? (show.setups ? ' · 나머지 셋업은 흐리게' : ' · 셋업 겹침이 숨겨져 있음') : ' · 이 차트의 셋업 겹침에 없음'}
-            <button type="button" class="unfocus" onclick={() => setupFocus.clear()}>강조 해제</button>
-          </span>
+        {#if focus && data.tf === 'D1' && !focusIn(ov?.setups, focus.key)}
+          <span class="lg">고른 셋업 {focus.name} — 이 차트 겹침에 없음 <button type="button" class="unfocus" onclick={() => setupFocus.clear()}>지우기</button></span>
         {/if}
         {#if show.setups && ov?.setups?.runner_source && ov.setups.runner_source.status !== 'READY'}
           <span class="lg"><StateMark tone="muted" label="러너 기록" reason={reasonText(ov.setups.runner_source.blank_reason, ov.setups.runner_source.status)} text="셋업의 러너 연결·관문 결과 없음 — 러너 기록을 읽지 못함" /></span>
         {/if}
-        {#if show.setups && ov?.setups?.excluded_tail}
+        {#if show.setups && ov?.setups?.excluded_tail && !setupsInRail}
           <!-- 정규장 거래량이 아직 없는 맨 뒤 봉은 판정에서 뺌(서버 excluded_tail) — 판정한 마지막 날만 한 줄, 까닭은 서버 문장. -->
           <span class="lg" use:tip={ov.setups.excluded_tail.text ?? ov.setups.excluded_tail.code}>셋업 판정 {ov.setups.judged_through ?? '—'}까지 · 맨 뒤 {ov.setups.excluded_tail.bars ?? '—'}봉 제외</span>
         {/if}
@@ -661,11 +663,6 @@
     cursor: not-allowed;
   }
 
-  .tb b {
-    font-weight: 600;
-    color: var(--ink);
-  }
-
   .cnt {
     min-width: 18px;
     padding: 0 5px;
@@ -692,70 +689,17 @@
     gap: 2px;
   }
 
-  .tfwrap {
-    position: relative;
-  }
-
-  .menu {
-    position: absolute;
-    left: 0;
-    top: calc(100% + 4px);
-    z-index: var(--z-popover);
-    min-width: 140px;
-    margin: 0;
-    padding: 4px;
-    list-style: none;
-    background: var(--s1);
-    border: 1px solid var(--line2);
-    border-radius: 8px;
-    box-shadow: var(--shadow-overlay);
-    animation: drop var(--dur-drawer) var(--ease);
-  }
-
-  @keyframes drop {
-    from {
-      transform: translateY(-4px);
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .menu {
-      animation: none;
-    }
-  }
-
-  .mi {
-    width: 100%;
-    display: flex;
-    justify-content: space-between;
-    gap: 12px;
-    height: 34px;
-    padding: 0 10px;
-    border-radius: var(--r-panel);
-    font-size: var(--fs-13);
-    color: var(--ink2);
-    text-align: left;
-  }
-
-  .mi:hover:not(:disabled) {
-    background: var(--s2);
-    color: var(--ink);
-  }
-
-  .mi.on {
-    background: var(--s2);
-    color: var(--ink);
+  /* 봉 단위 = 펼친 단추 줄(정민님 10-19 시안 — 고른 단위 = 면 + 굵게). */
+  .tfs .tb.on {
+    background: var(--s3);
     font-weight: 600;
   }
 
-  .mi:disabled {
-    color: var(--ink3);
-    cursor: not-allowed;
+  .big {
+    text-decoration: none;
   }
 
-  .mi-off {
-    font-size: var(--fs-12);
-  }
+
 
   /* 범례 한 줄(차트 안) — 이름 · 인자 · 값, 올리면 숨기기·지우기. */
   .lr {
@@ -894,13 +838,37 @@
     background: transparent;
   }
 
+  /* 실시간 줄(차트 바로 아래, 정민님 10-19 시안) — 가격 · 매도1/매수1 · 세션 · 수신. */
   .live {
     display: flex;
     flex-wrap: wrap;
-    align-items: baseline;
-    gap: 2px 12px;
+    align-items: center;
+    gap: 4px 16px;
+    padding: 6px 0;
+    border-top: 1px solid var(--line);
+    font-family: var(--f-mono);
     font-size: var(--fs-13);
-    color: var(--ink2);
+    color: var(--ink);
+  }
+
+  .live .rt {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--f-sans);
+    color: var(--live);
+  }
+
+  .live .rt i {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+
+  .live > .dim,
+  .live .warn {
+    font-family: var(--f-sans);
   }
 
   .live .px {

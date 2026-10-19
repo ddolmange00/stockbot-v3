@@ -360,6 +360,7 @@
       line: v('--line', '#232325'),
       line2: v('--line2', '#313134'),
       bg: v('--bg', '#0b0b0c'),
+      s1: v('--s1', '#121213'),
       // 선·링 색(규약 ① --pt, 2026-10-12) — 진입·러너 선과 신호선. 면·글자에는 쓰지 않는다.
       accent: v('--pt', '#d97757'),
       ok: v('--ok', '#34d1a4'),
@@ -730,9 +731,13 @@
       `10px ${c.mono}`,
       interactive,
     );
-    // 셋업(STR-31) — 서버 상자·선을 그 자리에. 무효·만료는 흐리게, 러너가 이 셋업으로 연 후보면 진입선을 강조색으로.
-    // 셋업 검색에서 고른 셋업이 있으면 그 셋업만 또렷하게(진입선 굵게), 나머지는 흐리게.
-    const sd = show.setups && overlays ? setupDraws(overlays.setups, bars) : { boxes: [], lines: [], pivots: [] };
+    // 셋업(STR-31, 정민님 10-19 시안) — 서버 상자·선·피벗을 그 자리에. 고른 셋업(`setupFocus`)이 있으면 그 셋업만 그린다
+    // (셋업 줄을 고르면 도형이 바뀐다): 영역 = 옅은 강조 면(테두리 없음), E = 강조 실선, X = 잉크 점선, H = 경고 잔점선, 피벗 = 동그라미를
+    // 이은 선, 이름표 = 가격축 오른쪽 끝(아래 축 표지). 고른 셋업이 없으면(미니 차트) 모두 — 무효·만료는 흐리게.
+    const sdAll = show.setups && overlays ? setupDraws(overlays.setups, bars) : { boxes: [], lines: [], pivots: [] };
+    const mine = (x: { item: Parameters<typeof focused>[0] }) => setupFocus === null || focused(x.item, setupFocus);
+    const sd = { boxes: sdAll.boxes.filter(mine), lines: sdAll.lines.filter(mine), pivots: sdAll.pivots.filter(mine) };
+    const axisTags = setupFocus !== null;
     setupBoxLayer.set(
       sd.boxes.map((b) => {
         const dim = dimmed(b.item, setupFocus);
@@ -742,9 +747,9 @@
           open: false,
           lo: b.lo,
           hi: b.hi,
-          fill: alpha(c.ink2, dim ? 0.03 : 0.06),
-          edge: alpha(c.ink2, dim ? 0.3 : 0.55),
-          dashed: b.role === 'ZONE' || b.role === 'RANGE' || b.role === 'GAP',
+          fill: alpha(c.accent, dim ? 0.05 : 0.1),
+          edge: 'rgba(0,0,0,0)',
+          dashed: false,
           label: '',
           ink: alpha(c.ink2, 0.8),
         };
@@ -752,24 +757,46 @@
       `10px ${c.mono}`,
       interactive,
     );
+    const SETUP_LINE: Partial<Record<string, { color: string; dash: number[]; width: number }>> = {
+      ENTRY: { color: c.accent, dash: [], width: 1.5 },
+      INVALIDATION: { color: c.ink2, dash: [5, 4], width: 1 },
+      HARD_STOP: { color: c.warn, dash: [2, 3], width: 1 },
+    };
+    // 피벗을 봉 순서로 이은 선(셋업마다) — 서버 피벗 점 그대로.
+    const pivotRuns = new Map<unknown, typeof sd.pivots>();
+    for (const pv of sd.pivots) pivotRuns.set(pv.item, [...(pivotRuns.get(pv.item) ?? []), pv]);
+    const pivotLinks = [...pivotRuns.values()].flatMap((run) => {
+      const sorted = [...run].sort((x, y) => x.index - y.index);
+      return sorted.slice(1).map((pv, i) => {
+        const dim = dimmed(pv.item, setupFocus);
+        return { from: { index: sorted[i].index, level: sorted[i].price }, to: { index: pv.index, level: pv.price }, extend: false, color: alpha(c.accent, dim ? 0.25 : 0.6), dashed: false, width: 1, label: null, ink: c.accent };
+      });
+    });
     setupLineLayer.set(
-      sd.lines.map((l) => {
-        const dim = dimmed(l.item, setupFocus);
-        const runner = l.role === 'ENTRY' && l.item.runner !== null;
-        const base = l.role === 'HARD_STOP' ? c.warn : runner ? c.accent : l.role === 'ENTRY' ? c.ink : l.role === 'MA' || l.role === 'FIB' ? c.ink3 : c.ink2;
-        return {
-          from: l.from,
-          to: l.to,
-          extend: l.extend && !dim,
-          color: alpha(base, dim ? 0.35 : l.role === 'ENTRY' ? 0.9 : 0.7),
-          dashed: l.role === 'INVALIDATION' || l.role === 'HARD_STOP' || l.role === 'MA' || l.role === 'FIB',
-          width: l.role === 'ENTRY' ? (focused(l.item, setupFocus) ? 2 : 1.5) : 1,
-          label: dim ? null : l.label,
-          ink: alpha(base, 0.85),
-        };
-      }),
+      [
+        ...sd.lines.map((l) => {
+          const dim = dimmed(l.item, setupFocus);
+          const st = SETUP_LINE[l.role];
+          const base = st?.color ?? (l.role === 'MA' || l.role === 'FIB' ? c.ink3 : c.ink2);
+          // E/X/H 이름표는 가격축 표지로(한 사실 한 곳) — 고른 셋업이 없을 때만 선 끝에.
+          const tagged = st !== undefined && axisTags;
+          return {
+            from: l.from,
+            to: l.to,
+            extend: l.extend && !dim,
+            color: alpha(base, dim ? 0.35 : 0.95),
+            dashed: st ? st.dash.length > 0 : l.role === 'MA' || l.role === 'FIB',
+            ...(st ? { dash: st.dash } : {}),
+            width: st?.width ?? 1,
+            label: dim || tagged ? null : l.label,
+            ink: alpha(base, 0.9),
+          };
+        }),
+        ...pivotLinks,
+      ],
       `10px ${c.mono}`,
       interactive,
+      sd.pivots.map((pv) => ({ index: pv.index, level: pv.price, radius: 3, fill: c.s1, stroke: alpha(c.accent, dimmed(pv.item, setupFocus) ? 0.4 : 1) })),
     );
     // 지금 계획의 자리 — 서버 상자 그대로, 생긴 봉부터 현재까지 점선 테두리. 러너 지지 존은 실선(러너가 쓰는 값).
     planLayer.set(
@@ -813,6 +840,19 @@
     // 예산 보기: 축 표지는 봇 레벨(진입·손절·목표·평단)만 — 참고·패턴·다리·추격 선은 선만(이름은 마우스를 올린 판독 줄에서).
     // 손절선 가까움(near)은 흐린 표지라 축 표지를 달지 않는다(이름은 마우스를 올린 판독 줄에서).
     for (const l of levels) line(l.price, toneColor(c, l.tone), toneStyle(l.tone), l.label, l.tone !== 'near' && (!budget || BOT_TONES.has(l.tone)));
+    // 고른 셋업의 E/X/H 이름표 — 가격축 오른쪽 끝(`E 28,950`). 선은 위 셋업 선이 그리므로 축 표지만.
+    if (axisTags && interactive) {
+      const it = overlays?.setups?.items?.find((x) => focused(x, setupFocus));
+      if (it) {
+        const tag = (v: number | null, color: string, name: string) => {
+          if (v === null || !Number.isFinite(v)) return;
+          priceLines.push(candles!.createPriceLine({ price: v, color, lineWidth: 1, lineVisible: false, axisLabelVisible: true, axisLabelColor: color, axisLabelTextColor: '#ffffff', title: name }));
+        };
+        tag(it.entry, c.accent, 'E');
+        tag(it.invalidation, c.ink2, 'X');
+        tag(it.hard_stop, c.warn, 'H');
+      }
+    }
   }
 
   function applyMarkers() {
@@ -878,10 +918,14 @@
         });
       }
     }
-    // 셋업 피벗(서버 이름표) — 봉 아래 작은 원.
-    if (show.setups && overlays?.setups) {
-      for (const pv of setupDraws(overlays.setups, bars).pivots) {
-        out.push({ time: t[pv.index], position: 'belowBar', shape: 'circle', color: alpha(c.ink2, dimmed(pv.item, setupFocus) ? 0.4 : 0.8), size: 0.4, text: pv.label });
+    // 셋업 형성 봉(서버 `formed_at`) — 봉 아래 작은 삼각형(정민님 10-19 시안). 피벗 동그라미 · 이은 선은 셋업 선 칸이 그린다.
+    if (show.setups && overlays?.setups?.items) {
+      const index = new Map(bars.map((b, i) => [b.time ? `${b.date} ${b.time}` : b.date, i]));
+      for (const it of overlays.setups.items) {
+        if (setupFocus !== null && !focused(it, setupFocus)) continue;
+        const i = it.formed_at ? index.get(it.formed_at) : undefined;
+        if (i === undefined) continue;
+        out.push({ time: t[i], position: 'belowBar', shape: 'arrowUp', color: alpha(c.accent, dimmed(it, setupFocus) ? 0.4 : 1), size: 0.6 });
       }
     }
     // 가격 기준 단절(서버 `cuts`) — 그 뒤 첫 봉 위 경고색 사각 + "단절". 이 앞뒤 가격은 한 기준으로 이어지지 않는다.

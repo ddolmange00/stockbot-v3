@@ -20,9 +20,10 @@ describe('펀드 종목의 절', () => {
     expect(parts).toEqual(['earnings', 'statements', 'valuation', 'business', 'dilution']);
   });
 
-  it('목차 = 6 절(2026-10-19 변경 1) — 펀드는 사업 자리에 ETF 구성, 근거는 목차 밖', () => {
-    expect(sectionsFor(false).map((d) => d.label)).toEqual(['요약', '봇 판단', '실적·밸류', '사업', '수급·주주', '공시·뉴스·일정']);
-    expect(sectionsFor(true).map((d) => d.id)).toEqual(['summary', 'bot', 'fundamentals', 'fund', 'ownership', 'news']);
+  it('탭 = 5 절(정민님 10-19 확정 시안 — 봇 판단 탭 없음) — 펀드는 사업 자리에 ETF 구성, 근거는 목차 밖', () => {
+    expect(sectionsFor(false).map((d) => d.label)).toEqual(['요약', '실적·밸류', '사업', '수급·주주', '공시·뉴스·일정']);
+    expect(sectionsFor(true).map((d) => d.id)).toEqual(['summary', 'fundamentals', 'fund', 'ownership', 'news']);
+    expect(SECTION_DEFS.some((d) => (d.id as string) === 'bot')).toBe(false);
     expect(SECTION_DEFS.find((d) => d.id === 'evidence')?.hidden).toBe(true);
   });
 

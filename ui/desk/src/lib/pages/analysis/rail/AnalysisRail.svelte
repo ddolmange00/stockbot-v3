@@ -1,136 +1,178 @@
 <script lang="ts">
   /**
-   * 오른쪽 레일(2026-10-14 개편, D2 C안) — 첫 화면에서 차트 옆, 페이지와 함께 올라감(정민님 10-19 — 따라 내려오지 않게): 호가·체결 · 시나리오 · 관리
-   * (정민님 10-19 변경 3: 한 사실은 한 곳 — 시나리오 = 가격 사다리 + 상태 한 줄, 관리 = 보유 로트의 관리 칸. 손절선 · 수량 · 손익 ·
-   * 걸린 매도는 주문 상자의 보유 칸과 차트의 수량 이름표 선이 보이므로 레일에 다시 두지 않는다. 주문은 주문 상자 하나).
-   * 장중에 실적·공시를 읽으면서 호가와 봇 상태를 계속 본다(토스증권의 차트|호가 이웃 배치를 문서형 화면에 옮긴 것).
-   * 값은 서버 그대로: 호가 = 수집기 값(`/ws/v1` live.quote) + 서버 세션 판정, 봇 = `ui.runtime_instrument.v1`(러너 카드·보유),
-   * 봇 칸은 한 줄씩(시나리오 칸 · 후보 상태 · 진입 상태) — 카드 전부와 [시나리오 보기](분석용 요청)는 '봇 판단' 절(정본 한 곳).
-   * 화면은 판정·점수를 만들지 않는다.
-   * 보유가 공시 분류 '자동 청산 없는 동결'(corporate_action_unfollowed — 8f 공시 커널)에 걸리면 레일 맨 위에 그 사실과 원인을 보인다.
+   * 오른쪽 패널(정민님 10-19 확정 시안 — 스크롤 따라오지 않음): 셋업 → 호가(5단, 펼치면 10단) → 관리(보유 시).
+   * 셋업 = 일봉 차트 겹침 `overlays.setups`(서버 순서 그대로) — 줄마다 이름 · 상태 · 형성 · E/X/H · 진입선까지 · 봇 칸(러너 연결).
+   * 줄을 누르면 차트가 그 셋업 도형으로 바뀐다(`setupFocus`). 호가 = 수집기 값(`/ws/v1` live.quote), 관리 = `ui.runtime_instrument.v1` 보유 로트의 관리 칸.
+   * 화면은 상태 · 판정 · 순위를 만들지 않는다 — 값과 말은 서버 · 용어집.
    */
-  import type { BotEnvelope } from '../../../data/instrument';
+  import type { Bar, BotEnvelope } from '../../../data/instrument';
   import type { LiveMessage } from '../../../data/live';
+  import type { SetupItem, SetupOverlay } from '../../../data/setups';
   import { say } from '../../../glossary';
+  import { tabPath } from '../../../nav';
+  import { router } from '../../../router.svelte';
   import { overlays } from '../../../shell/overlay.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
-  import Term from '../../../widgets/Term.svelte';
-  import type { Level } from '../CandleChart.svelte';
   import ManagementLines from '../ManagementLines.svelte';
   import OrderBookPanel from '../OrderBookPanel.svelte';
-  import { analysisPath } from '../../../nav';
-  import { router } from '../../../router.svelte';
-  import RailLadder from './RailLadder.svelte';
+  import { SETUP_STATE_SHORT, faded, itemKey, setupAge, setupBotCell, setupHeadLine, setupName } from '../setups';
+  import { numberText } from '../view';
 
   let {
     market,
-    symbol,
     live = null,
     bot,
-    activeSlot = null,
+    setups = null,
+    bars = [],
+    selected = null,
+    onpick,
     unfollowed = null,
-    levels = [],
-    price = null,
   }: {
     market: 'KR' | 'US';
-    symbol: string;
     live?: LiveMessage | null;
     bot: BotEnvelope | null;
-    /** 차트의 레벨에 마우스가 올라간 시나리오 칸(카드 강조). */
-    activeSlot?: string | null;
+    /** 일봉 차트 겹침의 셋업 블록 — 일봉을 아직 못 받았거나 옛 서버면 null. */
+    setups?: SetupOverlay | null;
+    /** 그 일봉(뺀 봉의 날짜를 읽는다). */
+    bars?: readonly Bar[];
+    /** 차트에 그리는 셋업(`itemKey`). */
+    selected?: string | null;
+    onpick: (item: SetupItem) => void;
     /** 보유 중인데 공시가 '자동 청산 없는 동결'로 분류됐으면 그 공시 한 줄(제목·접수일) — 없으면 null. */
     unfollowed?: { title: string; filed_on: string | null } | null;
-    /** 차트에 그린 러너 · 보유 · 매도 자리 선(`levelsOf`) — 사다리. */
-    levels?: readonly Level[];
-    /** 지금 가격(수집기 실시간, 없으면 마지막 일봉 종가) — 사다리의 표지. */
-    price?: string | null;
   } = $props();
 
   const b = $derived(bot?.data ?? null);
-  const first = $derived(b?.scenario_cards[0] ?? null);
   const held = $derived((b?.positions ?? []).filter((p) => p.held !== false && Number(p.qty) > 0));
   const heldQty = $derived(held.reduce((n, p) => n + Number(p.qty), 0));
   const qty = new Intl.NumberFormat('ko-KR');
+  const items = $derived(setups?.items ?? null);
+  const head = $derived(setupHeadLine(setups, bars));
+  const autoHref = $derived(router.href(tabPath('auto', market === 'KR' ? 'kr' : 'us')));
+
+  /** 호가 단계(정민님 10-19 — 5단, 펼치면 10단). 서버가 준 단계보다 많이 펼치지 않는다. */
+  let deep = $state(false);
+  const levels = $derived(live?.quote?.levels.length ?? 0);
+  const depth = $derived(deep ? 10 : 5);
+
+  const lv = (v: number | null) => (v === null ? '—' : numberText(v));
 
   function openPosition(e: Event, id: string) {
     overlays.open('drawer', { type: 'runtimePosition', id }, { returnFocus: e.currentTarget as HTMLElement });
   }
 </script>
 
-<div class="rail" aria-label="호가 · 시나리오 · 관리">
+<div class="rail" aria-label="셋업 · 호가 · 관리">
   {#if unfollowed && held.length}
     <div class="blk alert" role="status">
-      <h2>보유 종목 동결 — 자동 청산 없음</h2>
+      <h2>보유 동결 · 자동 청산 없음</h2>
       <p>{unfollowed.title}{#if unfollowed.filed_on} · {unfollowed.filed_on}{/if}</p>
-      <p class="dim">신규 매수·불타기는 막히고 보유는 그대로 둡니다. 직접 판단이 필요합니다.</p>
     </div>
   {/if}
 
-  <div class="blk">
-    <h2>호가 · 체결</h2>
-    <OrderBookPanel {live} {market} />
-  </div>
-
-  <div class="blk">
-    <h2>시나리오{#if first} <span class="meta">· {first.slot}</span>{/if}</h2>
-    {#if b}
-      <RailLadder {levels} {price} />
-      <!-- 상태 한 줄(정민님 10-19 변경 3) — 카드 전부 · 다음 조건 · 판정은 '봇 판단' 절 한 곳. -->
-      {#if b.tracked === false}
-        <p class="line" use:tip={b.tracked_blank_reason}>러너 유니버스 밖 — 분석용 계산만</p>
-      {:else if b.runtime_source.status !== 'READY'}
-        <p class="line" use:tip={b.runtime_source.blank_reason}>러너 {say('runtimeSource', b.runtime_source.status, b.runtime_source.status)}</p>
-      {:else if first}
-        <p class="line" class:active={activeSlot === first.slot}>
-          <Term domain="candidateState" code={first.candidate.state} />{#if first.candidate.entry_state} · <Term domain="entryState" code={first.candidate.entry_state} />{/if}{#if b.scenario_cards_total_count > 1} <span class="dim">· 외 {b.scenario_cards_total_count - 1}</span>{/if}
-          <a class="more" href={router.href(analysisPath(market, symbol, 'bot'))}>봇 판단 →</a>
-        </p>
-      {:else}
-        <p class="line" use:tip={b.scenario_blank_reason}>러너 시나리오 없음 <a class="more" href={router.href(analysisPath(market, symbol, 'bot'))}>봇 판단 →</a></p>
-      {/if}
+  <section class="blk" aria-label="셋업">
+    <div class="hd"><h2>셋업</h2>{#if items}<span class="meta tnum">{items.length}개</span>{/if}</div>
+    {#if head}<p class="judged" use:tip={head.tip}>{head.text}</p>{/if}
+    {#if items === null}
+      <p class="dim">{setups?.blank_reason ?? (setups === null ? '일봉 받는 중' : '셋업 계산 못 함')}</p>
+    {:else if items.length === 0}
+      <p class="dim">셋업 없음{setups?.lookback ? ` · 최근 ${setups.lookback}봉` : ''}</p>
     {:else}
-      <p class="dim">러너 사실 받는 중</p>
+      <ul class="list">
+        {#each items as item (itemKey(item))}
+          {@const on = itemKey(item) === selected}
+          {@const live_ = !faded(item)}
+          {@const cell = setupBotCell(item, setups?.runner_source ?? null)}
+          <li>
+            <button type="button" class="pick" class:on class:past={!live_} aria-pressed={on} onclick={() => onpick(item)}>
+              <span class="r1">
+                <span class="nm" use:tip={setupName(item)}>{say('setup', item.setup, item.setup)}</span>
+                <span class="st" class:live={live_} use:tip={say('setupState', item.state, item.state)}>{SETUP_STATE_SHORT[item.state]} <span class="code">{item.state}</span></span>
+                {#if setupAge(item)}<span class="age">{setupAge(item)}</span>{/if}
+              </span>
+              <span class="exh tnum">
+                <span class="tg e">E</span><span>{lv(item.entry)}</span>
+                <span class="tg x">X</span><span>{lv(item.invalidation)}</span>
+                <span class="tg h">H</span><span>{lv(item.hard_stop)}</span>
+              </span>
+              {#if item.entry_dist_atr !== null}<span class="dist tnum">진입선까지 {numberText(item.entry_dist_atr)} ATR</span>{/if}
+            </button>
+            <p class="bot">
+              <span class:on={cell.on} use:tip={cell.tip}>{cell.text}</span>
+              <a href={autoHref}>자동매매</a>
+            </p>
+          </li>
+        {/each}
+      </ul>
     {/if}
-  </div>
+  </section>
 
-  <div class="blk">
-    <h2>관리{#if held.length} <span class="meta tnum">· {qty.format(heldQty)}주</span>{/if}</h2>
-    <!-- 손절선 · 수량 · 손익 · 걸린 매도는 주문 상자의 보유 칸과 차트의 수량 이름표 선 — 여기는 관리 칸만(변경 3: 한 사실은 한 곳). -->
+  <section class="blk" aria-label="호가">
+    <div class="hd rule">
+      <h2>호가</h2>
+      {#if levels > 1}<span class="meta tnum">{Math.min(depth, levels)}단</span>{/if}
+      {#if levels > 5}
+        <button type="button" class="deep" aria-expanded={deep} onclick={() => (deep = !deep)}>{deep ? '5단으로' : '10단 펼치기'}</button>
+      {/if}
+    </div>
+    <OrderBookPanel {live} {market} {depth} />
+  </section>
+
+  <section class="blk" aria-label="관리">
+    <div class="hd rule"><h2>관리</h2>{#if held.length}<span class="meta tnum">{qty.format(heldQty)}주</span>{/if}</div>
     {#if held.length}
       {#each held as p (p.position_id)}
         <ManagementLines lot={p} label={held.length > 1 ? `계좌 ${p.account_id} · 로트 ${p.lot_id}` : null} />
-        <button type="button" class="more lot" onclick={(e) => openPosition(e, p.position_id)}>로트 자세히 →</button>
+        <button type="button" class="more" onclick={(e) => openPosition(e, p.position_id)}>로트 자세히</button>
       {/each}
     {:else if b}
-      <p class="dim">보유 없음{b.closed_positions ? ` · 지난 보유 ${b.closed_positions}건` : ''}</p>
+      <p class="none">보유 없음{b.closed_positions ? ` · 지난 보유 ${b.closed_positions}건` : ''}</p>
+    {:else}
+      <p class="dim">러너 사실 받는 중</p>
     {/if}
-  </div>
+  </section>
 </div>
 
 <style>
   .rail {
     display: grid;
-    gap: 0;
+    gap: 20px;
     min-width: 0;
   }
 
   .blk {
     display: grid;
-    gap: 8px;
-    padding: 12px 0 14px;
-    border-top: 1px solid var(--line);
+    gap: 0;
     min-width: 0;
   }
 
-  .blk:first-child {
-    border-top: 0;
-    padding-top: 0;
+  .hd {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+
+  .hd.rule {
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--line);
   }
 
   h2 {
-    font-size: var(--fs-14);
-    font-weight: 600;
+    font-size: var(--fs-15);
+    font-weight: 700;
     color: var(--ink);
+  }
+
+  .meta {
+    font-family: var(--f-mono);
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .judged {
+    margin: 2px 0 6px;
+    font-size: var(--fs-12);
+    color: var(--ink3);
   }
 
   .alert h2 {
@@ -143,44 +185,183 @@
     overflow-wrap: anywhere;
   }
 
-  .line {
+  .list li {
+    padding: 4px 0 8px;
+    border-top: 1px solid var(--line);
+  }
+
+  /* 셋업 줄 — 누르면 차트가 그 셋업 도형으로. 고른 줄 = 옅은 면(박스 아님). */
+  .pick {
+    display: block;
+    width: calc(100% + 20px);
+    margin: 0 -10px;
+    padding: 6px 10px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color var(--dur-hover) var(--ease);
+  }
+
+  .pick:hover {
+    background: var(--s1);
+  }
+
+  .pick.on {
+    background: var(--s2);
+  }
+
+  .pick.past {
+    color: var(--ink2);
+  }
+
+  .pick:focus-visible {
+    outline: 2px solid var(--pt);
+    outline-offset: 1px;
+  }
+
+  .r1 {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .nm {
+    font-size: var(--fs-14);
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  .st {
+    flex: none;
+    font-size: var(--fs-12);
+    font-weight: 600;
+    color: var(--ink3);
+  }
+
+  .st.live {
+    color: var(--pt);
+  }
+
+  .code {
+    font-family: var(--f-mono);
+    font-weight: 500;
+  }
+
+  .age {
+    flex: none;
+    margin-left: auto;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .exh {
+    display: grid;
+    grid-template-columns: auto 1fr auto 1fr auto 1fr;
+    gap: 2px 6px;
+    margin-top: 4px;
+    font-family: var(--f-mono);
+    font-size: var(--fs-13);
+  }
+
+  .tg.e {
+    color: var(--pt);
+  }
+
+  .tg.x {
+    color: var(--ink2);
+  }
+
+  .tg.h {
+    color: var(--warn);
+  }
+
+  .dist {
+    display: block;
+    margin-top: 2px;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .bot {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    padding: 0 10px 0 0;
+    font-size: var(--fs-13);
+    color: var(--ink3);
+  }
+
+  .bot .on {
+    font-weight: 600;
+    color: var(--pt);
+  }
+
+  .bot a {
+    flex: none;
+    margin-left: auto;
+    color: var(--ink3);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .bot a:hover {
+    color: var(--ink);
+  }
+
+  .deep {
+    margin-left: auto;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-size: var(--fs-12);
+    color: var(--ink2);
+    cursor: pointer;
+  }
+
+  .deep:hover {
+    color: var(--ink);
+  }
+
+  .none {
+    padding-top: 6px;
     font-size: var(--fs-13);
     color: var(--ink2);
   }
 
   .dim {
+    padding-top: 6px;
     font-size: var(--fs-12);
     color: var(--ink3);
   }
 
-  .meta {
-    font-weight: 400;
-    color: var(--ink3);
-  }
-
-  .line.active {
-    color: var(--ink);
-  }
-
-  .line .more {
-    margin-left: 8px;
-  }
-
   .more {
+    justify-self: start;
+    min-height: 32px;
+    border: 0;
+    background: none;
+    font: inherit;
     font-size: var(--fs-13);
     color: var(--ink2);
     text-decoration: underline;
     text-underline-offset: 3px;
+    cursor: pointer;
   }
 
-  .lot {
-    justify-self: start;
-    min-height: 32px;
-    text-align: left;
-  }
-
-  .lot:focus-visible {
+  .more:focus-visible,
+  .deep:focus-visible,
+  .bot a:focus-visible {
     outline: 2px solid var(--pt);
     outline-offset: 1px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .pick {
+      transition: none;
+    }
   }
 </style>
