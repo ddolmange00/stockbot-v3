@@ -3,14 +3,14 @@
    * 리스크 예산(Z2 · P3, 2026-10-08 러너 진실 블록) — 서버 `risk_budget` 그대로. 사용 = 열린 로트의 동결 1R 합 ÷ 플래너 자본 기준(원가).
    * 막대 = 사용 %, 옆 표식 = 지금 손절 기준 위험(at_stop) · 커널 약정 위험(committed) — 셋을 더하지 않는다. 경고 기준선(heat 6%)은
    * 서버가 `DISPLAY_ONLY` 로 준 표시용 눈금일 뿐 판정이 아니다(넘어도 색을 바꾸지 않음, STR-22 차단 없음).
-   * `by` = 로트별 동결 1R 표(P3).
+   * `by` = 로트별 동결 1R 표(P3). `compact` = 자동매매 Z2 한 덩이(시안 10-19: 이름 · 값 한 줄 → 막대 → 보조 한 줄).
    */
   import type { RiskBudget } from '../../data/runtime';
   import { tip } from '../../shell/tooltip.svelte';
   import { decimalText, moneyText } from './view';
 
   /** `blank` = 값이 없을 때 서버가 밝힌 사유(러너 원천 미준비 · 계좌 없음 등). */
-  let { budget, by = false, blank = null }: { budget: RiskBudget | null; by?: boolean; blank?: string | null } = $props();
+  let { budget, by = false, compact = false, blank = null }: { budget: RiskBudget | null; by?: boolean; compact?: boolean; blank?: string | null } = $props();
 
   const pct = (bp: number | null) => (bp === null ? '—' : `${(bp / 100).toFixed(2)}%`);
   const scale = $derived(
@@ -19,7 +19,23 @@
   const at = (bp: number | null) => `${Math.min(100, ((bp ?? 0) / scale) * 100)}%`;
 </script>
 
-{#if budget}
+{#if budget && compact}
+  {@const b = budget}
+  <div class="rb compact">
+    <p class="ch">
+      <span class="k">위험 예산</span>
+      <span class="tnum mono">{b.used !== null ? moneyText(b.used, b.currency) : '—'} / {b.capital_base !== null ? moneyText(b.capital_base, b.currency) : '—'} · {pct(b.used_bp)}</span>
+    </p>
+    <div class="track" role="img" aria-label="리스크 예산 사용 {pct(b.used_bp)}, 경고 기준선 {pct(b.reference.heat_warning_bp)}(표시용)">
+      <span class="fill" style:width={at(b.used_bp)}></span>
+      {#if b.at_stop_risk_bp !== null}<span class="mark stop" style:left={at(b.at_stop_risk_bp)} use:tip={`지금 손절 기준 위험 ${pct(b.at_stop_risk_bp)}`}></span>{/if}
+      {#if b.reference.heat_warning_bp !== null}<span class="ref" style:left={at(b.reference.heat_warning_bp)} use:tip={b.reference.source}></span>{/if}
+    </div>
+    <p class="dim tnum" use:tip={b.blank_reason}>
+      손절 기준 {pct(b.at_stop_risk_bp)} · 약정 {pct(b.committed_risk_bp)}{#if b.reference.per_name_1r_bp !== null} · 종목당 1R {pct(b.reference.per_name_1r_bp)}{/if}{#if b.positions_without_1r > 0} · 1R 없는 로트 {b.positions_without_1r}{/if}
+    </p>
+  </div>
+{:else if budget}
   {@const b = budget}
   <div class="rb">
     <p class="head">
@@ -77,6 +93,38 @@
   .k {
     font-size: var(--fs-13);
     color: var(--ink2);
+  }
+
+  .rb.compact {
+    gap: 4px;
+  }
+
+  .ch {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    margin: 0;
+    font-size: var(--fs-12);
+  }
+
+  .compact .k {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .mono {
+    font-family: var(--f-mono);
+  }
+
+  .compact .track {
+    height: 6px;
+    border-radius: 3px;
+    background: var(--s3);
+  }
+
+  .compact .fill {
+    border-radius: 3px;
+    background: var(--ink);
   }
 
   .head b {

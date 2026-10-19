@@ -6,6 +6,7 @@
    * `observe` = 서버가 이 구획 값에 실어 보낸 권한 코드 — 판단 권한 0 이면 제목 옆에 관측 표지 하나(러너가 읽지 않는 연구·관측 구획,
    * desk ↔ runner parity 2). 모르는 코드·없는 코드면 표지 없음.
    * 제목 단계는 감싼 구획에서 이어받는다(문맥 `section-level`, 기본 2 — 2026-10-14 종목분석 한 문서: 절 안에 든 구획은 h3 · 작은 머리).
+   * `dense` = TERDIEN 시안(10-19 확정)의 촘촘한 구획 — 13px 제목 · 같은 줄 상태 · 위 선 뒤 10px. 다른 페이지는 기본 그대로.
    */
   import { getContext, setContext, type Snippet } from 'svelte';
   import { router } from '../../router.svelte';
@@ -19,6 +20,8 @@
     meta = null,
     action,
     observe = null,
+    dense = false,
+    tools,
     children,
   }: {
     id: string;
@@ -26,6 +29,9 @@
     meta?: { tone: Tone; text: string; tip?: string | null } | null;
     action?: { href: string; label: string };
     observe?: string | null;
+    dense?: boolean;
+    /** 머리 줄 오른쪽 끝 도구(보기 전환 등) — 있으면. */
+    tools?: Snippet;
     children: Snippet;
   } = $props();
 
@@ -34,7 +40,7 @@
   const tag = `h${Math.min(level, 6)}`;
 </script>
 
-<section class="zone" aria-labelledby="zone-{id}-t" data-zone={id}>
+<section class="zone" class:dense aria-labelledby="zone-{id}-t" data-zone={id}>
   <header class="zh">
     <div class="ttl">
       <svelte:element this={tag} id="zone-{id}-t" class="zt" class:sub={level > 2}>{title}</svelte:element>
@@ -44,6 +50,7 @@
       <span class="meta tone-{meta.tone}" use:tip={meta.tip ?? null}><span class="dot" aria-hidden="true"></span>{meta.text}</span>
     {/if}
     {#if action}<a class="act" href={router.href(action.href)}>{action.label}</a>{/if}
+    {#if tools}<div class="tools">{@render tools()}</div>{/if}
   </header>
   <div class="zb">{@render children()}</div>
 </section>
@@ -142,5 +149,49 @@
 
   .zb {
     min-width: 0;
+  }
+
+  .tools {
+    flex: none;
+    margin-left: auto;
+    align-self: center;
+  }
+
+  /* 시안 밀도 — 제목 13px · 상태는 제목 줄 기준선에 붙고 · 이동 링크는 오른쪽 끝. */
+  .zone.dense {
+    padding-top: 10px;
+  }
+
+  .dense .zh {
+    align-items: baseline;
+    column-gap: 12px;
+    margin-bottom: 6px;
+  }
+
+  .dense .zt,
+  .dense .zt.sub {
+    font-size: var(--fs-13);
+    font-weight: 600;
+    letter-spacing: 0;
+  }
+
+  .dense .meta {
+    flex: 0 1 auto;
+    padding-bottom: 0;
+  }
+
+  /* 뜻 없는(muted) 상태엔 점을 두지 않는다 — 점은 정상·주의 같은 의미가 있을 때만. */
+  .dense .meta.tone-muted .dot {
+    display: none;
+  }
+
+  .dense .meta.tone-warn .dot {
+    color: var(--warn);
+  }
+
+  .dense .act {
+    margin-left: auto;
+    padding-bottom: 0;
+    font-size: var(--fs-12);
   }
 </style>
