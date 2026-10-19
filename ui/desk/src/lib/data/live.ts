@@ -10,6 +10,10 @@ export type Session = (typeof SESSIONS)[number];
 
 /** 세션 한국어 이름(화면 음영·범례). */
 export const SESSION_LABEL: Readonly<Record<Session, string>> = { DAY: '주간거래', PRE: '프리마켓', REGULAR: '정규장', AFTER: '애프터마켓' };
+/** 수집기 시세 장소 코드(`watch.venue` · `quote.venue`) → 화면 이름. */
+export const VENUE_LABEL: Readonly<Record<string, string>> = { J: 'KRX', UN: '통합(KRX+NXT)', NX: 'NXT', NAS: '나스닥', NYS: 'NYSE', AMS: 'AMEX', BAQ: '주간거래', BAY: '주간거래', BAA: '주간거래' };
+/** 수집 경로(`watch.tier`) → 화면 이름. */
+export const TIER_LABEL: Readonly<Record<LiveWatch['tier'], string>> = { WS: '실시간 소켓', REST: 'REST 2초', NONE: '대기' };
 
 export interface LiveWatch {
   state: 'STARTING' | 'LIVE' | 'FAILING' | 'IDLE';

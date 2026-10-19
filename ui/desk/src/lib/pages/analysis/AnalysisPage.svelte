@@ -12,7 +12,8 @@
   import { tick, untrack } from 'svelte';
   import type { DictionaryEntry } from '../../data/contracts';
   import { desk, lookupSymbol, watchLive, type LookupResult } from '../../data/client.svelte';
-  import { SESSION_LABEL, type Session } from '../../data/live';
+  import { SESSION_LABEL, TIER_LABEL, VENUE_LABEL, type Session } from '../../data/live';
+  import { NO_REASON } from '../../blank';
   import { isMarket, type ChartTf, type InstrumentRequest, type InstrumentSection } from '../../data/instrument';
   import { currentError, describeError, type FetchError } from '../../data/protocol';
   import { kstStamp } from '../../format';
@@ -376,6 +377,36 @@
   });
   $effect(() => () => sellSlots.stop());
   const botLevels = $derived(botData ? levelsOf(botData.scenario_cards, botData.positions, chartSlots(sellSlots.env)) : []);
+  /**
+   * 머리 가격 앞 점(정민님 10-19 "가격 한 줄, 위에") — 색 = 수집기 상태: 받는 중(LIVE)이고 장이 열려 있으면 live, 수집 실패면 fail, 그 밖(받아 오는 중 ·
+   * 자리 없음 · 장 닫힘 · 실시간 없음)은 stale. 경로 · 수신 · 거래소 호가 시각 · 일봉 기준은 점 툴팁(보이는 줄 아님). 호가는 호가 칸에만.
+   */
+  const liveDot = $derived.by(() => {
+    const w = live?.watch ?? null;
+    const q = liveQuote;
+    const state = w?.state === 'FAILING' ? 'fail' : w?.state === 'LIVE' && q?.price && q.session !== null ? 'live' : 'stale';
+    const status = w
+      ? `${TIER_LABEL[w.tier] ?? w.tier} · ${w.state === 'LIVE' ? '받는 중' : w.state === 'STARTING' ? '수집기가 받아 오는 중' : w.state === 'FAILING' ? `수집 실패 — ${w.detail ?? NO_REASON}` : '대기'}`
+      : desk.liveError && desk.liveKey === `${mkt}/${symbol}`
+        ? `실시간 보기 불가 — ${desk.liveError.message}`
+        : (live?.watch_blank_reason ?? '실시간 대기');
+    const text = [
+      status,
+      q?.price_received_at ? `수신 ${kstStamp(q.price_received_at, now.minute)}` : null,
+      q?.quoted_at ? `거래소 호가 시각 ${kstStamp(q.quoted_at, now.minute)}` : null,
+      lastBar ? `일봉 ${lastBar.date.slice(5, 10)}까지` : null,
+    ]
+      .filter((l): l is string => l !== null)
+      .join(' · ');
+    return { state, text };
+  });
+  /** 머리 세션 글자 — '프리마켓 · 나스닥'(장소 = 수집기 watch, 없으면 시세의 장소). */
+  const sessionText = $derived.by(() => {
+    const q = liveQuote;
+    if (!q) return null;
+    const venue = live?.watch?.venue ?? q.venue;
+    return `${q.session ? SESSION_LABEL[q.session as Session] : '장 닫힘'}${venue ? ` · ${VENUE_LABEL[venue] ?? venue}` : ''}`;
+  });
   /** 위 머리(이름 · 가격 줄) — 목차가 화면 밖으로 나간 것을 보고 한 줄로 접는다. */
   let symEl = $state<HTMLElement | null>(null);
   /** 접힌 머리의 값 — 위 머리와 같은 값(실시간 현재가, 없으면 마지막 일봉 종가). */
@@ -541,7 +572,7 @@
   {#snippet nav()}{/snippet}
   {#snippet lead()}
     {#if market && symbol}
-      <!-- 머리(정민님 10-19 시안): 이름 · ♥ · 코드·거래소 · 섹터 칩 · 업종 | 현재가 · 등락 · 기준 봉. 봇 이야기는 오른쪽 셋업 칸과 자동매매. -->
+      <!-- 머리(정민님 10-19 시안): 이름 · ♥ · 가격 줄 · 코드·거래소 · 섹터 칩 · 업종. 봇 이야기는 오른쪽 셋업 칸과 자동매매. -->
       <header class="sym" aria-label="선택한 종목" bind:this={symEl}>
         {#if displayName}
           <h2 class="name">{displayName}</h2>
@@ -551,6 +582,25 @@
           <h2 class="name missing">{symbol}</h2>
         {/if}
         {#if mkt && symbol}<InterestHeart market={mkt} {symbol} />{/if}
+        <!-- 가격 한 줄(정민님 10-19, 증권사 머리처럼): 이름 옆 ● 현재가 · 등락 % · 세션 · 시각 — 한 번만. 점 = 실시간 상태, 툴팁 = 수신 · 호가 시각 · 일봉 기준. -->
+        <span class="px-line">
+          {#if liveQuote?.price}
+            {@const pct = closedChange ? closedChange.pct : liveQuote.change_pct}
+            <span class="dot {liveDot.state}" role="img" aria-label="실시간 상태 — {liveDot.text}" use:tip={liveDot.text}></span>
+            <span class="px tnum" class:up={(pct ?? 0) > 0} class:down={(pct ?? 0) < 0} use:tip={'수집기 현재가 — 등락은 전일 종가 대비'}><RollText text={priceText(liveQuote.price)} dir={Math.sign(liveQuote.change_pct ?? 0)} flash /></span>
+            {#if pct !== null && pct !== undefined}<span class="chg tnum" class:up={pct > 0} class:down={pct < 0} use:tip={closedChange?.why ?? null}>{signedPct(pct)}</span>{/if}
+            <span class="dim tnum" use:tip={closedChange?.pct === null ? closedChange.why : null}>{sessionText}{liveQuote.price_received_at ? ` · ${kstStamp(liveQuote.price_received_at, now.minute)}` : ''}</span>
+          {:else if lastBar}
+            <span class="dot {liveDot.state}" role="img" aria-label="실시간 상태 — {liveDot.text}" use:tip={liveDot.text}></span>
+            <span class="px tnum" class:up={(lastChange ?? 0) > 0} class:down={(lastChange ?? 0) < 0}>{priceText(lastBar.close)}</span>
+            {#if lastChange !== null}<span class="chg tnum" class:up={lastChange > 0} class:down={lastChange < 0}>{signedPct(lastChange)}</span>{/if}
+            <span class="dim tnum">{lastBar.date.slice(5, 10)} 종가{#if field(overviewBody?.snapshot.value ?? null, 'price_currency')} · {field(overviewBody?.snapshot.value ?? null, 'price_currency')}{/if}</span>
+          {:else if headData && !headData.content && reqLine.kind === 'none'}
+            <span class="dim">{headData.blank_reason ?? '분석 없음'}</span>
+          {:else if head.state.pending || chart.state.pending}
+            <LoadingNote label="시세·1단 분석" since={head.state.since ?? chart.state.since} />
+          {/if}
+        </span>
         <span class="code mono">{symbol}{#if field(identity, 'corp_class')} · <Term domain="exchange" code={field(identity, 'corp_class') as string} />{/if}</span>
         {#if headData?.instrument_class && headData.instrument_class !== 'STOCK'}
           <span class="alt" use:tip={'심볼 마스터가 적은 종목 종류'}>{say('instrumentClass', headData.instrument_class, headData.instrument_class)}</span>
@@ -562,23 +612,7 @@
           <span class="alt">{#if industryName}<span use:tip={industryName.tip}>{industryName.text}</span>{/if}{#if industryName && ref !== 'pending' && ref && altName(ref)} · {/if}{#if ref !== 'pending' && ref && altName(ref)}{altName(ref)}{/if}</span>
         {/if}
         {#if ref === null && !displayName}<span class="note">{dictFailure ?? '종목 사전에 없음'}</span>{/if}
-        <span class="px-line">
-          {#if liveQuote?.price}
-            {@const pct = closedChange ? closedChange.pct : liveQuote.change_pct}
-            <span class="px tnum" class:up={(pct ?? 0) > 0} class:down={(pct ?? 0) < 0} use:tip={'수집기 현재가 — 등락은 전일 종가 대비'}><RollText text={priceText(liveQuote.price)} dir={Math.sign(liveQuote.change_pct ?? 0)} flash /></span>
-            {#if pct !== null && pct !== undefined}<span class="chg tnum" class:up={pct > 0} class:down={pct < 0} use:tip={closedChange?.why ?? null}>{signedPct(pct)}</span>{/if}
-            <span class="dim tnum" use:tip={closedChange?.pct === null ? closedChange.why : null}>{liveQuote.session ? SESSION_LABEL[liveQuote.session as Session] : '장 닫힘'}{liveQuote.price_received_at ? ` · ${kstStamp(liveQuote.price_received_at, now.minute)}` : ''}{#if lastBar} · 일봉 {lastBar.date.slice(5, 10)}까지{/if}</span>
-          {:else if lastBar}
-            <span class="px tnum" class:up={(lastChange ?? 0) > 0} class:down={(lastChange ?? 0) < 0}>{priceText(lastBar.close)}</span>
-            {#if lastChange !== null}<span class="chg tnum" class:up={lastChange > 0} class:down={lastChange < 0}>{signedPct(lastChange)}</span>{/if}
-            <span class="dim tnum">{lastBar.date.slice(5, 10)} 종가{#if field(overviewBody?.snapshot.value ?? null, 'price_currency')} · {field(overviewBody?.snapshot.value ?? null, 'price_currency')}{/if}</span>
-          {:else if headData && !headData.content && reqLine.kind === 'none'}
-            <span class="dim">{headData.blank_reason ?? '분석 없음'}</span>
-          {:else if head.state.pending || chart.state.pending}
-            <LoadingNote label="시세·1단 분석" since={head.state.since ?? chart.state.since} />
-          {/if}
-          <AnalysisRequestLine line={reqLine} busy={analysisRequest.busy} onretry={() => void analysisRequest.ask()} />
-        </span>
+        <AnalysisRequestLine line={reqLine} busy={analysisRequest.busy} onretry={() => void analysisRequest.ask()} />
       </header>
     {/if}
   {/snippet}
@@ -843,7 +877,23 @@
     flex-wrap: wrap;
     align-items: baseline;
     gap: 4px 10px;
-    margin-left: auto;
+  }
+
+  /* 실시간 상태 점 — 색만 다르다(받는 중 = live, 그 밖 = 흐림, 수집 실패 = warn). */
+  .dot {
+    align-self: center;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ink3);
+  }
+
+  .dot.live {
+    background: var(--live);
+  }
+
+  .dot.fail {
+    background: var(--warn);
   }
 
   .name {

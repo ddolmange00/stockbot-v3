@@ -12,7 +12,7 @@
   import { desk } from '../../data/client.svelte';
   import type { BookLevel, LiveMessage } from '../../data/live';
   import { sessionRow } from '../../data/marketSession';
-  import { kstHm, kstStamp, sessionLabel } from '../../format';
+  import { kstHm, sessionLabel } from '../../format';
   import { now } from '../../now.svelte';
   import RollText from '../../widgets/RollText.svelte';
   import { priceText } from './view';
@@ -124,9 +124,7 @@
     {/if}
   {:else if closed && w?.state !== 'FAILING'}
     <p class="closed"><b>{closed.label}</b>{#if closed.next}<span> · {closed.next}</span>{/if}</p>
-    {#if q?.price}
-      <p class="last tnum"><span class="lbl">마지막 체결</span> <b>{priceText(q.price)}</b>{#if q.price_received_at}<span class="meta"> · 수신 {kstStamp(q.price_received_at, now.ms)}</span>{/if}</p>
-    {/if}
+    <!-- 마지막 체결가는 머리 가격 줄 한 곳(정민님 10-19 — 같은 가격 두 번 금지). -->
   {:else}
     <p class="meta">{w?.state === 'FAILING' ? `수집 실패 — ${w.detail ?? NO_REASON}` : (live?.watch_blank_reason ?? (w ? `${TIER[w.tier] ?? w.tier} — 호가 대기` : '실시간 대기'))}</p>
   {/if}
@@ -150,20 +148,6 @@
   }
 
   .closed b {
-    font-weight: 600;
-    color: var(--ink);
-  }
-
-  .last {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 2px 8px;
-    font-size: var(--fs-14);
-  }
-
-  .last b {
-    font-size: var(--fs-18);
     font-weight: 600;
     color: var(--ink);
   }
@@ -257,11 +241,6 @@
   .tl {
     text-align: center;
     font-family: var(--f-sans);
-    font-size: var(--fs-12);
-    color: var(--ink3);
-  }
-
-  .lbl {
     font-size: var(--fs-12);
     color: var(--ink3);
   }
