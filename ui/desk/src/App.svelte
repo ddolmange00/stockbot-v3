@@ -241,7 +241,11 @@
     const url = new URL(anchor.href, location.href);
     if (url.origin !== location.origin || /^\/(api|ws|assets)\//.test(url.pathname) || url.hash) return;
     event.preventDefault();
-    router.navigate(url.pathname);
+    // 시장 후보 링크는 제 시장 `?m=` · 셋업 칩 `?s=` 를 싣는다(그 밖의 쿼리는 라우터가 다시 만든다).
+    const keep = new URLSearchParams();
+    if (url.pathname.startsWith('/discover/')) for (const k of ['s', 'm']) if (url.searchParams.has(k)) keep.set(k, url.searchParams.get(k)!);
+    const qs = keep.toString();
+    router.navigate(qs ? `${url.pathname}?${qs}` : url.pathname);
   }
 
   function onVisibility() {

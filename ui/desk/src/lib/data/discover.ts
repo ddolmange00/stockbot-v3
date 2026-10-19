@@ -118,7 +118,7 @@ export interface CoreRow {
   flags: string[];
   blank_reasons: string[];
   blank_reason: string | null;
-  /** 검색식·태그 팩터 스크린 행만. */
+  /** 회사 순위(옛 검색식·태그) 팩터 스크린 행만. */
   axis_percentiles?: JsonObject | null;
   market_cap_usd?: number | null;
 }
