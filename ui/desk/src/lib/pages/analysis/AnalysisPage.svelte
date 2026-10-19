@@ -597,7 +597,8 @@
 {/snippet}
 
 {#snippet consensusPart(m: 'KR' | 'US')}
-  <!-- 컨센서스 = 밸류에이션 아래 작게(정민님 10-19) — 컨센서스의 한 곳. 리포트 절 값의 수정 추이 · 서프라이즈 표는 값이 있을 때만 여기에. -->
+  <!-- 컨센서스 = 밸류에이션 아래 작게(정민님 10-19) — 컨센서스의 한 곳. 리포트 절 값의 수정 추이 · 서프라이즈 표는 값이 있을 때만 이 블록
+       바로 아래 한 줄 전체(열이 많아 오른쪽 칸에 들지 않는다 — consensusTables). -->
   <div class="cons-small">
     <h3 class="sub fin-side">컨센서스</h3>
     {#if consBody}
@@ -605,10 +606,15 @@
     {:else}
       {@render bodyState(cons.state, cons.state.env?.data.content ? null : (cons.state.env?.data.blank_reason ?? null), '컨센서스', () => consReq && cons.reload(consReq))}
     {/if}
-    {#if consTables}
-      {#each consTables.tables as t (t.id)}<ReportTable table={t} evidence={consTables.evidence} market={m} />{/each}
-    {/if}
   </div>
+{/snippet}
+
+{#snippet consensusTables(m: 'KR' | 'US')}
+  {#if consTables}
+    <div class="cons-wide">
+      {#each consTables.tables as t (t.id)}<ReportTable table={t} evidence={consTables.evidence} market={m} />{/each}
+    </div>
+  {/if}
 {/snippet}
 
 {#snippet partTail(reportId: string, columns: 1 | 2 = 2)}
@@ -746,9 +752,11 @@
                   {@render consensusPart(mkt)}
                 {/snippet}
               </FinancialsPanel>
+              {@render consensusTables(mkt)}
             {:else}
               {@render bodyState(fin.state, fin.state.env?.data.content ? null : (fin.state.env?.data.blank_reason ?? null), '재무', () => finReq && fin.reload(finReq))}
               {@render consensusPart(mkt)}
+              {@render consensusTables(mkt)}
             {/if}
             {@render partTail('earnings')}
             {@render partTail('statements')}
@@ -1179,6 +1187,13 @@
 
   .cons-small {
     margin-top: 10px;
+  }
+
+  .cons-wide {
+    display: grid;
+    gap: 18px;
+    margin-top: 18px;
+    min-width: 0;
   }
 
   .cons-small .sub {
