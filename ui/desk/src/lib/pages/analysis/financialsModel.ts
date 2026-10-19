@@ -172,14 +172,44 @@ export function cellOf(view: FinView, c: PeriodCol, r: StatementRow, group: Fina
   return { value, reason: value === null ? blankText(c.row, r.key) : null, method: null };
 }
 
-/** 칸 글자 — 금액은 통화 표기(KRW 억 · 조, USD B · M), 단위가 1 이 아니면 원 숫자 ×단위, 비율 %, 배. `short` = 막대 위 이름표(통화 글자 없이 짧게). */
+/** 유효 숫자 셋, 소수 끝 0 없이("4.30" → "4.3"). 반올림이 1000 에 닿으면 null(윗 단위로). */
+function sig3(x: number): string | null {
+  const t = Number(x.toPrecision(3));
+  return t >= 1000 ? null : String(t);
+}
+
+/** 막대 이름표 금액 — 통화 글자 없이 짧게: USD 유효 숫자 셋 + T · B · M · K("216B" · "81.5B"), KRW 조는 유효 숫자 셋("4.3조"), 억은 정수("1,624억"). */
+export function shortMoney(value: number, currency: string | null): string {
+  const abs = Math.abs(value);
+  const sign = value < 0 ? '−' : '';
+  if (currency === 'KRW') {
+    if (Math.round(abs / 1e8) >= 10000) return `${sign}${sig3(abs / 1e12) ?? Math.round(abs / 1e12).toLocaleString('ko-KR')}조`;
+    if (abs >= 1e8) return `${sign}${Math.round(abs / 1e8).toLocaleString('ko-KR')}억`;
+    if (abs >= 1e4) return `${sign}${Math.round(abs / 1e4).toLocaleString('ko-KR')}만`;
+    return `${sign}${Math.round(abs).toLocaleString('ko-KR')}`;
+  }
+  if (currency === 'USD') {
+    const units = [[1e12, 'T'], [1e9, 'B'], [1e6, 'M'], [1e3, 'K']] as const;
+    for (let i = 0; i < units.length; i++) {
+      const [d, u] = units[i];
+      if (abs < d) continue;
+      const t = sig3(abs / d);
+      if (t !== null) return `${sign}${t}${u}`;
+      // 반올림이 1000 에 닿음 — 윗 단위 1(T 위는 없음).
+      return i === 0 ? `${sign}${Math.round(abs / d).toLocaleString('en-US')}T` : `${sign}1${units[i - 1][1]}`;
+    }
+    return `${sign}${sig3(abs) ?? Math.round(abs)}`;
+  }
+  return numberText(value);
+}
+
+/** 칸 글자 — 금액은 통화 표기(KRW 억 · 조, USD B · M), 단위가 1 이 아니면 원 숫자 ×단위, 비율 %, 배. `short` = 막대 위 이름표(shortMoney). */
 export function cellText(kind: CellKind, value: number | null, currency: string | null, unit: number | null, short = false): string {
   if (value === null) return '—';
   if (kind === 'money') {
     if (unit === null) return `${numberText(value)} · 단위 미확인`;
     if (unit !== 1) return `${numberText(value)} ×${unit}`;
-    const text = moneyText(value, currency);
-    return short ? text.replace(/ 원$/, '') : text;
+    return short ? shortMoney(value, currency) : moneyText(value, currency);
   }
   if (kind === 'pct') return `${value.toFixed(1)}%`;
   if (kind === 'x') return `${value.toFixed(1)}배`;

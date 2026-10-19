@@ -502,6 +502,23 @@
   }
 </script>
 
+{#snippet valuationPart(m: 'KR' | 'US')}
+  <h3 class="sub fin-side">밸류에이션</h3>
+  {#if finBody}<ValuationBlock body={finBody} market={m} />{/if}
+{/snippet}
+
+{#snippet consensusPart(m: 'KR' | 'US')}
+  <!-- 컨센서스 = 밸류에이션 아래 작게(정민님 10-19). -->
+  <div class="cons-small">
+    <h3 class="sub fin-side">컨센서스</h3>
+    {#if consBody}
+      <ConsensusBlock body={consBody} market={m} price={liveQuote?.price ?? lastBar?.close ?? null} compact />
+    {:else}
+      {@render bodyState(cons.state, cons.state.env?.data.content ? null : (cons.state.env?.data.blank_reason ?? null), '컨센서스', () => consReq && cons.reload(consReq))}
+    {/if}
+  </div>
+{/snippet}
+
 {#snippet partTail(reportId: string)}
   <!-- 합친 절의 한 부분 끝 — 그 리포트 절의 지금 값 · 리포트 줄(문장 · 근거 칩). -->
   {#if mkt}
@@ -626,33 +643,20 @@
           </LazySection>
           {:else if activeSection === 'fundamentals'}
           <LazySection id="fundamentals" {onneed} folded={foldOf('fundamentals')}>
-            <!-- 정민님 10-19: 1줄 실적 추이 | 피오트로스키 · 2줄 재무제표 표 하나(연간 · 분기 · TTM) · 3줄 컨센서스 | 밸류에이션. 같은 숫자는 한 곳. -->
+            <!-- 정민님 10-19: 1줄 실적 추이 | 피오트로스키 · 2줄 재무제표(약 60%) | 밸류에이션 위 · 컨센서스 아래(약 40%). 같은 숫자는 한 곳. -->
             {#if finBody}
-              <FinancialsPanel body={finBody} market={mkt} />
+              <FinancialsPanel body={finBody} market={mkt}>
+                {#snippet aside()}
+                  {@render valuationPart(mkt)}
+                  {@render consensusPart(mkt)}
+                {/snippet}
+              </FinancialsPanel>
             {:else}
               {@render bodyState(fin.state, fin.state.env?.data.content ? null : (fin.state.env?.data.blank_reason ?? null), '재무', () => finReq && fin.reload(finReq))}
+              {@render consensusPart(mkt)}
             {/if}
             {@render partTail('earnings')}
             {@render partTail('statements')}
-
-            <div class="duo">
-              <div>
-                <h3 class="sub">컨센서스</h3>
-                {#if consBody}
-                  <ConsensusBlock body={consBody} market={mkt} price={liveQuote?.price ?? lastBar?.close ?? null} />
-                {:else}
-                  {@render bodyState(cons.state, cons.state.env?.data.content ? null : (cons.state.env?.data.blank_reason ?? null), '컨센서스', () => consReq && cons.reload(consReq))}
-                {/if}
-              </div>
-              <div>
-                <h3 class="sub">밸류에이션</h3>
-                {#if finBody}
-                  <ValuationBlock body={finBody} market={mkt} />
-                {:else}
-                  {@render bodyState(fin.state, fin.state.env?.data.content ? null : (fin.state.env?.data.blank_reason ?? null), '밸류에이션', () => finReq && fin.reload(finReq))}
-                {/if}
-              </div>
-            </div>
             {@render partTail('valuation')}
           </LazySection>
           {:else if activeSection === 'fund'}
@@ -996,19 +1000,18 @@
     scroll-margin-top: calc(var(--masthead-h) + 52px);
   }
 
-  /* 실적·밸류 3줄 = 컨센서스 | 밸류에이션(정민님 10-19). 좁으면 위아래. */
-  .duo {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0 var(--gutter, 32px);
-    align-items: start;
-    border-top: 1px solid var(--line);
+  /* 실적·밸류 오른쪽 칸(재무제표 옆) — 밸류에이션 위, 컨센서스 아래 작게(정민님 10-19). */
+  .sub.fin-side {
+    margin-top: 14px;
   }
 
-  @media (max-width: 900px) {
-    .duo {
-      grid-template-columns: minmax(0, 1fr);
-    }
+  .cons-small {
+    margin-top: 10px;
+  }
+
+  .cons-small .sub {
+    font-size: var(--fs-13);
+    color: var(--ink2);
   }
 
   /* 밀도(정민님 10-19 "가로로 길게 꾸역꾸역 화면 채우기 금지") — 절 안의 표는 내용 폭까지만. */
