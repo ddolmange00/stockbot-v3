@@ -215,6 +215,7 @@
             </div>
             <p class="dim">비중 = 그 시장 계좌 NAV(그 통화 예수금 + 보유 평가) 대비</p>
           {/if}
+          <ContractGap field="계좌 현금 상세(주문 가능 · D+1 · D+2 · 미수 · 이자)" reason="ui.account.v1 cash 는 예수금 한 값뿐 — 결제 예정·주문 가능 계약 필요" />
           {#each gapsFor(d, ['live_quote']) as g (g.field)}<ContractGap field={GAP_LABEL[g.field] ?? g.field} reason={g.reason} compact />{/each}
         </AcctSection>
 
@@ -267,15 +268,31 @@
         <AcctSection id="acct-plan" title="계획 준수 — 진입 때 얼린 검토" meta={{ tone: 'muted', text: `${reviews.length}건` }}>
           {#if d.plan.blank_reason}<p class="blank">{d.plan.blank_reason}</p>{/if}
           {#if reviews.length === 0 && !d.plan.blank_reason}<p class="blank">이 시장의 진입 검토 기록 없음</p>{/if}
-          <ul class="rows">
-            {#each reviews as r, i (r.position_id ?? i)}
-              <li>
-                <span class="nm">{r.name ?? r.symbol ?? '—'}</span> <span class="code mono">{r.symbol ?? ''}</span>
-                <span class="dim">처음 본 시각 {r.first_seen_at ? kstStamp(r.first_seen_at, now.minute) : '—'} · 진입 {plainText(r.entry_qty)} @ {plainText(r.entry_avg)} · 추가 매수 {r.scale_in_count ?? '—'}회{#if r.entry_style} · 진입 방식 {r.entry_style}{/if}</span>
-                <span class="dim">얼린 매수 점수 {r.buy_score ?? '—'}{#if r.buy_score_grade} ({r.buy_score_grade}){/if}{#if r.buy_score_status} · {r.buy_score_status}{/if}{#if r.buy_score_frozen_at} · {kstStamp(r.buy_score_frozen_at, now.minute)}{/if} · 종목 점수 {r.stock_score ?? '—'}{#if r.stock_score_grade} ({r.stock_score_grade}){/if}</span>
-              </li>
-            {/each}
-          </ul>
+          {#if reviews.length}
+            <div class="tbl-wrap">
+              <table class="tbl">
+                <thead>
+                  <tr><th>이름</th><th>처음 본 시각</th><th class="num">진입 수량</th><th class="num">평단</th><th class="num">추가 매수</th><th>진입 방식</th><th class="num">얼린 매수 점수</th><th class="num">종목 점수</th></tr>
+                </thead>
+                <tbody>
+                  {#each reviews as r, i (r.position_id ?? i)}
+                    <tr>
+                      <td><span class="nm">{r.name ?? r.symbol ?? '—'}</span><span class="code mono">{r.symbol ?? ''}</span></td>
+                      <td class="tnum">{r.first_seen_at ? kstStamp(r.first_seen_at, now.minute) : '—'}</td>
+                      <td class="num tnum">{plainText(r.entry_qty)}</td>
+                      <td class="num tnum">{plainText(r.entry_avg)}</td>
+                      <td class="num tnum">{r.scale_in_count ?? '—'}</td>
+                      <td>{r.entry_style ?? '—'}</td>
+                      <td class="num tnum" use:tip={[r.buy_score_status, r.buy_score_frozen_at ? kstStamp(r.buy_score_frozen_at, now.minute) : null].filter(Boolean).join(' · ') || null}>{r.buy_score ?? '—'}{#if r.buy_score_grade}<span class="sub">{r.buy_score_grade}</span>{/if}</td>
+                      <td class="num tnum">{r.stock_score ?? '—'}{#if r.stock_score_grade}<span class="sub">{r.stock_score_grade}</span>{/if}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+          {/if}
+          <!-- TERDIEN 시안 계획 준수 표(셋업 · E 계획 대 실제 · 손절 계획 대 실제 · 청산 · 결과 · 지킴 판정 · 사유)는 계약에 없다. -->
+          <ContractGap field="계획 준수 표(셋업 · E 계획/실제 · 손절 계획/실제 · 청산 · 결과 · 지킴 판정 · 사유)" reason="ui.account.v1 plan 은 진입 때 얼린 검토(수량·평단·점수)만 — 계획 대 실제 비교 계약 필요" />
           {#each gapsFor(d, ['plan_review', 'advice']) as g (g.field)}<ContractGap field={GAP_LABEL[g.field] ?? g.field} reason={g.reason} compact />{/each}
         </AcctSection>
       {/if}
