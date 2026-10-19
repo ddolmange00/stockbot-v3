@@ -86,13 +86,13 @@
               <div><dt>상태</dt><dd><Term domain="candidateState" code={r.state} />{#if r.entry_state} · <Term domain="entryState" code={r.entry_state} />{/if}</dd></div>
               <div><dt>패키지 · 발견 축</dt><dd><span use:tip={`${r.strategy_id}@${r.strategy_version}`}><Term domain="strategy" code={r.strategy_id} /></span> · <Term domain="discoveryAxis" code={r.discovery_axis} /></dd></div>
               <div>
-                <dt>시나리오</dt>
+                <dt>셋업</dt>
                 <dd class="tnum">
                   {#if r.scenario}
-                    진입 {decimalText(r.scenario.entry)} · 손절 {r.scenario.stop ? decimalText(r.scenario.stop) : '—'} · 목표 {r.scenario.target ? decimalText(r.scenario.target) : '—'}
+                    E {decimalText(r.scenario.entry)} · H {r.scenario.stop ? decimalText(r.scenario.stop) : '—'} · 목표 {r.scenario.target ? decimalText(r.scenario.target) : '—'}
                     <span class="dim"> · {r.scenario.wait_label}</span>
                   {:else}
-                    <span class="dim">시나리오 없음 — 아직 <Term domain="candidateState" code={r.state} /> 단계</span>
+                    <span class="dim">셋업 전 — 아직 <Term domain="candidateState" code={r.state} /> 단계</span>
                   {/if}
                 </dd>
               </div>
@@ -100,7 +100,7 @@
               <div>
                 <dt>진입까지</dt>
                 <dd class="tnum">
-                  {#if r.distance}{@const dist = distanceCell(r.distance.entry, r.distance)}<span use:tip={dist.tip}>{dist.text}</span>{:else}<span class="dim">{r.scenario ? '이 조회 모델에는 러너 거리가 없음(세대 10 이전 러너)' : '시나리오가 없어 진입가 없음'}</span>{/if}
+                  {#if r.distance}{@const dist = distanceCell(r.distance.entry, r.distance)}<span use:tip={dist.tip}>{dist.text}</span>{:else}<span class="dim">{r.scenario ? '이 조회 모델에는 러너 거리가 없음(세대 10 이전 러너)' : '셋업 전 — E 없음'}</span>{/if}
                 </dd>
               </div>
               <div><dt>마지막 미진입</dt><dd><Term domain="noTrade" code={r.last_why_not} /></dd></div>

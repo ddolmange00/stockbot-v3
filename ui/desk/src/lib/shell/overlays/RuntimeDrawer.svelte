@@ -41,7 +41,8 @@
   import ThesisView from '../../pages/auto/ThesisView.svelte';
   import GateNow from '../../pages/auto/GateNow.svelte';
   import DecisionPath from '../../pages/auto/DecisionPath.svelte';
-  import StopLadder from '../../pages/auto/StopLadder.svelte';
+  import StopLadder from '../../pages/auto/StopLadder.svelte';
+
   import { managementLines } from '../../pages/analysis/management';
   import { overlays, type OverlayContent, type OverlayEntry } from '../overlay.svelte';
   import { tip } from '../tooltip.svelte';
@@ -61,7 +62,7 @@
 
   const title = $derived(
     content.type === 'runtimeCandidate'
-      ? '시나리오'
+      ? '셋업'
       : content.type === 'runtimePosition'
         ? '포지션'
         : content.type === 'runtimeLane'
@@ -180,14 +181,14 @@
     <DecisionPath {candidate} {market} />
     {#if c.scenario}
       {@const s = c.scenario}
-      <h3>시나리오 <span class="mono dim">{s.scenario_id} · 개정 {s.revision}</span></h3>
+      <h3>셋업 <span class="mono dim">{s.scenario_id} · 개정 {s.revision}</span></h3>
       <dl class="kv">
         {#if c.current}
           {@const cur = markCell(c.current, now.ms)}
           <div><dt>현재가(러너)</dt><dd class="tnum" use:tip={cur.tip}>{cur.text}{cur.stale ? ' · 낡음' : ''}</dd></div>
         {/if}
-        <div><dt>진입가</dt><dd class="tnum">{decimalText(s.entry)}{c.distance ? ` · 까지 ${distanceCell(c.distance.entry, c.distance).text}` : ''}</dd></div>
-        <div><dt>진입 · 무효선 · 손절</dt><dd><StopLadder entry={s.entry} x={s.structure_floor} h={s.stop} unit={c.market === 'US' ? ' USD' : '원'} />{#if c.distance?.stop}<span class="dim">현재가에서 H 까지 {distanceCell(c.distance.stop, c.distance).text}</span>{/if}</dd></div>
+        <div><dt>E 진입</dt><dd class="tnum">{decimalText(s.entry)}{c.distance ? ` · 까지 ${distanceCell(c.distance.entry, c.distance).text}` : ''}</dd></div>
+        <div><dt>E · X · H</dt><dd><StopLadder entry={s.entry} x={s.structure_floor} h={s.stop} unit={c.market === 'US' ? ' USD' : '원'} />{#if c.distance?.stop}<span class="dim">현재가에서 H 까지 {distanceCell(c.distance.stop, c.distance).text}</span>{/if}</dd></div>
         <div><dt>목표</dt><dd class="tnum">{s.target ? decimalText(s.target) : '—'}{c.distance?.target ? ` · 까지 ${distanceCell(c.distance.target, c.distance).text}` : ''}</dd></div>
         <div><dt>기다리는 것</dt><dd>{s.wait_label}</dd></div>
         <div><dt>만료</dt><dd class="tnum">{stamp(s.expiry_at)} · {untilText(s.expiry_at, now.minute)}</dd></div>
@@ -197,7 +198,7 @@
         <div><dt>정책 버전</dt><dd class="mono">{s.policy_version}</dd></div>
       </dl>
     {:else}
-      <p class="dim">시나리오 없음 — 아직 {say('candidateState', c.state, c.state)} 단계</p>
+      <p class="dim">셋업 전 — 아직 {say('candidateState', c.state, c.state)} 단계</p>
     {/if}
     {#if market}<GateNow {market} candidateId={c.candidate_id} />{/if}
     <CandidateRecord grade={candidate.candidate_grade} tags={candidate.tags} rank={candidate.capital_rank} {market} />
@@ -206,7 +207,7 @@
     <dl class="kv">
       <div><dt>발견</dt><dd class="tnum">{stamp(c.created_at)}</dd></div>
       <div><dt>관찰 시작</dt><dd class="tnum">{stamp(c.observing_at)}</dd></div>
-      <div><dt>시나리오 준비</dt><dd class="tnum">{stamp(c.ready_at)}</dd></div>
+      <div><dt>셋업 준비</dt><dd class="tnum">{stamp(c.ready_at)}</dd></div>
       <div><dt>종결</dt><dd class="tnum">{stamp(c.ended_at)}</dd></div>
       <div><dt>마지막 결정</dt><dd>{c.decision ? `${stamp(c.decision.at)} · ${c.decision.read}` : '—'}</dd></div>
       <div><dt>주문</dt><dd class="mono">{c.order ? `${c.order.intent_id} · ${stamp(c.order.at)}` : '—'}</dd></div>
@@ -299,7 +300,7 @@
       <div><dt>1R</dt><dd class="tnum">{decimalText(p.initial_risk_1r)}</dd></div>
       <div><dt>보호 기한</dt><dd class="tnum">{stamp(p.protection_due_at)}</dd></div>
       <div><dt>청산 주문</dt><dd class="tnum">{p.exit_orders}</dd></div>
-      <div><dt>시나리오</dt><dd class="mono" use:tip={sc.tip}>{sc.text}</dd></div>
+      <div><dt>셋업</dt><dd class="mono" use:tip={sc.tip}>{sc.text}</dd></div>
       <div><dt>진입 결정</dt><dd class="mono">{p.entry_decision_id}</dd></div>
       <div><dt>반영 커서 · 행 버전</dt><dd class="tnum">{p.applied_cursor} · {p.row_version}</dd></div>
       <div><dt>갱신</dt><dd class="tnum">{stamp(p.updated_at)}</dd></div>
@@ -421,28 +422,28 @@
   }
 
   .nm {
-    font-size: var(--fs-18);
-    font-weight: 600;
+    font-size: 17px;
+    font-weight: 700;
     color: var(--ink);
   }
 
   .sub {
-    font-size: var(--fs-13);
-    color: var(--ink2);
+    font-size: var(--fs-12);
+    color: var(--ink3);
     overflow-wrap: anywhere;
   }
 
   .dim {
     color: var(--ink3);
-    font-size: var(--fs-13);
+    font-size: var(--fs-12);
     overflow-wrap: anywhere;
   }
 
   h3 {
-    margin: 18px 0 8px;
-    padding-top: 12px;
+    margin: 12px 0 4px;
+    padding-top: 10px;
     border-top: 1px solid var(--line);
-    font-size: var(--fs-14);
+    font-size: var(--fs-13);
     font-weight: 600;
     color: var(--ink);
   }
@@ -454,14 +455,15 @@
 
   .kv div {
     display: grid;
-    grid-template-columns: 128px minmax(0, 1fr);
+    grid-template-columns: 112px minmax(0, 1fr);
     gap: 12px;
-    padding: 6px 0;
+    padding: 4px 0;
     border-bottom: 1px solid var(--line);
-    font-size: var(--fs-14);
+    font-size: var(--fs-13);
   }
 
   dt {
+    font-size: var(--fs-12);
     color: var(--ink3);
   }
 
