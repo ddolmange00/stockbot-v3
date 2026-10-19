@@ -71,7 +71,7 @@
   }
 </script>
 
-<Section id="rv-setup" title="셋업 성과판" meta={d ? { tone: 'muted', text: `${say('reviewScope', d.market)} · ${d.period.basis}` } : null}>
+<Section dense id="rv-setup" title="셋업 성과판" meta={d ? { tone: 'muted', text: `${say('reviewScope', d.market)} · ${d.period.basis}` } : null}>
   {#if error && d === null}
     <ErrorState {error} pending={loading} onretry={() => load(market, period)} />
   {:else if d === null}

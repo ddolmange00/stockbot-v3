@@ -16,7 +16,7 @@
   {#each l.steps as s, i (s.key)}
     <li class="step">
       <span class="name">{s.name}</span>
-      <span class="px tnum">{s.price !== null ? decimalText(s.price) : s.key === 'X' ? '이 시나리오에 없음(옛 모형)' : '—'}</span>
+      <span class="px tnum">{s.price !== null ? decimalText(s.price) : s.key === 'X' ? '이 셋업에 없음(옛 모형)' : '—'}</span>
       {#if s.key !== 'E'}<span class="note">{s.note}</span>{/if}
     </li>
     {#if i < l.gaps.length}

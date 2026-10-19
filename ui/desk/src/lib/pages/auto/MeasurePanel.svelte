@@ -110,7 +110,7 @@
   <span class="num tnum {dir(row.expectancy_r)}" data-k="기대값">{#if row.expectancy_r === null}<span class="dim" use:tip={row.expectancy_r_blank_reason ?? NO_REASON}>—</span>{:else}{r(row.expectancy_r)}{/if}</span>
 {/snippet}
 
-<Section id="rv-measure" title="목표 측정" meta={meta}>
+<Section dense id="rv-measure" title="목표 측정" meta={meta}>
   {#if error}
     <ErrorState {error} pending={loading} onretry={load} />
   {:else if loading && !d}
@@ -121,7 +121,7 @@
     <Absent what="목표 측정" reason={d.blank_reason} />
   {:else}
     <!-- 주간 수익 — 목표 밴드 -->
-    <h3>주간 수익 <span class="dim">— 목표 {d.weekly ? `${d.weekly.target_band_pct[0]}–${d.weekly.target_band_pct[1]} %` : ''} · 비용 후</span></h3>
+    <h3>주간 수익 <span class="dim">목표 {d.weekly ? `${d.weekly.target_band_pct[0]}–${d.weekly.target_band_pct[1]} %` : ''} · 비용 후</span></h3>
     {#if d.weekly === null}
       <Absent what="주간 수익" reason={d.blank_reason} />
     {:else if d.weekly.rows.length === 0}
@@ -142,10 +142,10 @@
         {/each}
       </ul>
     {/if}
-    {#if d.weekly}<p class="basis">{d.weekly.basis}</p>{/if}
+    {#if d.weekly}<p class="basis"><button type="button" class="bi" use:tip={d.weekly.basis}>근거</button></p>{/if}
 
     <!-- 큰 수익 몇 건의 몫 -->
-    <h3>큰 수익의 몫 <span class="dim">— 닫힌 lot 순실현에서 상위 1·3건</span></h3>
+    <h3>큰 수익의 몫 <span class="dim">상위 1 · 3건</span></h3>
     {#if d.winners === null}
       <Absent what="큰 수익의 몫" reason={d.blank_reason} />
     {:else}
@@ -175,11 +175,11 @@
           {/each}
         </ul>
       {/if}
-      <p class="basis">{d.winners.basis}</p>
+      <p class="basis"><button type="button" class="bi" use:tip={d.winners.basis}>근거</button></p>
     {/if}
 
     <!-- R 통계 -->
-    <h3>R 통계 <span class="dim">— 닫힌 스윙 lot, 1R 기준</span></h3>
+    <h3>R 통계 <span class="dim">닫힌 스윙 lot · 1R</span></h3>
     {#if d.r_stats === null}
       <Absent what="R 통계" reason={d.blank_reason} />
     {:else}
@@ -203,11 +203,11 @@
           {/each}
         {/if}
       </div>
-      <p class="basis">{rs.basis}</p>
+      <p class="basis"><button type="button" class="bi" use:tip={rs.basis}>근거</button></p>
     {/if}
 
     <!-- 재보정 — 잠금 -->
-    <h3>재보정 <span class="dim">— 잠금 · 칸마다 표본 {d.recalibration?.min_n ?? ''}건 이상이어야 열림</span></h3>
+    <h3>재보정 <span class="dim">잠금 · 칸마다 표본 {d.recalibration?.min_n ?? ''}건</span></h3>
     {#if d.recalibration === null}
       <Absent what="재보정" reason={d.blank_reason} />
     {:else}
@@ -229,11 +229,11 @@
         단계 상한 {#each rc.step_caps as cap, i (cap.confidence)}{#if i} · {/if}{say('measureConfidence', cap.confidence)} ±{cap.cap}{/each}
         · 등록된 재보정 탐색 <span class="tnum">{rc.searches}</span>
       </p>
-      <p class="basis">{rc.step_caps_source} · {rc.searches_basis}</p>
+      <p class="basis"><button type="button" class="bi" use:tip={`${rc.step_caps_source} · ${rc.searches_basis}`}>근거</button></p>
     {/if}
 
     <!-- 용량 — 기록 전용 -->
-    <h3>용량 <span class="dim">— 기록 전용, 사이징 불변</span></h3>
+    <h3>용량 <span class="dim">기록 전용</span></h3>
     {#if d.capacity === null}
       <Absent what="용량" reason={d.blank_reason} />
     {:else}
@@ -257,11 +257,11 @@
           {/each}
         </ul>
       {/if}
-      <p class="basis">{cap.basis}</p>
+      <p class="basis"><button type="button" class="bi" use:tip={cap.basis}>근거</button></p>
     {/if}
 
     <!-- 놓친 급등주(§16 B) — 분모 = 러너가 돈 세션의 급등 종목, 포착 = 그날 진입 또는 보유 -->
-    <h3>급등주 포착 <span class="dim">— 기준 {d.capture?.threshold_pct !== null && d.capture?.threshold_pct !== undefined ? `+${d.capture.threshold_pct} %` : ''} 이상 · 포착 = 진입·보유</span></h3>
+    <h3>급등주 포착 <span class="dim">기준 {d.capture?.threshold_pct !== null && d.capture?.threshold_pct !== undefined ? `+${d.capture.threshold_pct} %` : ''} 이상 · 포착 = 진입·보유</span></h3>
     {#if d.capture === null}
       <Absent what="급등주 포착" reason={d.blank_reason} />
     {:else if d.capture.cumulative === null}
@@ -307,7 +307,7 @@
           {/each}
         </ul>
       {/if}
-      <p class="basis">{d.capture.basis}{#if d.capture.rule} · 규칙 {d.capture.rule}{/if}</p>
+      <p class="basis"><button type="button" class="bi" use:tip={`${d.capture.basis}${d.capture.rule ? ` · 규칙 ${d.capture.rule}` : ''}`}>근거</button></p>
     {/if}
 
     {#if d.limits.length}
@@ -315,7 +315,7 @@
         {#each d.limits as l (l.code)}<li>{l.text}</li>{/each}
       </ul>
     {/if}
-    <p class="basis">규칙 {d.rule}{#if d.account_id} · 계좌 {d.account_id}{/if}{#if d.currency} · {d.currency}{/if}</p>
+    <p class="basis"><button type="button" class="bi" use:tip={`규칙 ${d.rule}${d.account_id ? ` · 계좌 ${d.account_id}` : ''}${d.currency ? ` · ${d.currency}` : ''}`}>근거</button></p>
   {/if}
 </Section>
 
@@ -433,5 +433,15 @@
       content: attr(data-k) ' ';
       color: var(--ink3);
     }
+  }
+
+  .bi {
+    padding: 0;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+    background: none;
+    border: 0;
+    border-bottom: 1px dotted var(--line2);
+    cursor: help;
   }
 </style>

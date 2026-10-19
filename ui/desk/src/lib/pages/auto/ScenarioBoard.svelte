@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * 시나리오 보드 — DESK-1018 §3.6 C7, 원천 `ui.scenario_board.v1`(요청 때 읽음, 시장 하나). 열린 로트와 시나리오 준비 후보 전부를 한 줄
+   * 셋업 보드(TERDIEN 시안 10-19, 옛 이름 시나리오 보드) — DESK-1018 §3.6 C7, 원천 `ui.scenario_board.v1`(요청 때 읽음, 시장 하나). 열린 로트와 시나리오 준비 후보 전부를 한 줄
    * 가격 사다리로: H ─ X ─ 다리 ─ E(평단) ─ 현재가 ─ 목표, 로트는 지지 · 지켜보는 띠를 옅게. 오른쪽 = 진입까지 %(서버 거리) · 남은
    * 수명 / R · 평가 손익. 가격 · 상태 · 거리는 서버 값이고 화면은 위치만 정한다(`scenarioBoard.ts`). 다음 조건 한 줄 · TP1 절반 손절선은
    * 생산자 전이라 그리지 않는다(서버 `gaps` — 시스템 › 계약 공백). 이름을 누르면 러너 서랍.
@@ -70,9 +70,9 @@
 {:else if !d}
   <SkLines lines={6} />
 {:else if d.blank_reason && d.rows.length === 0}
-  <Absent what="시나리오 보드" reason={d.blank_reason} {short} />
+  <Absent what="셋업 보드" reason={d.blank_reason} {short} />
 {:else if d.rows.length === 0}
-  <p class="blank">열린 로트도 시나리오 준비 후보도 없음</p>
+  <p class="blank">열린 로트도 셋업 대기도 없음</p>
 {:else}
   <p class="meta dim">로트 {d.lot_count} · 후보 {d.candidate_count} · {d.order}</p>
   <ul class="board">
@@ -83,7 +83,7 @@
         <div class="who">
           <button type="button" class="link nm" onclick={(e) => open(r, e)}>{r.name ?? r.symbol ?? r.instrument_id}</button>
           {#if r.symbol}<span class="code mono">{r.symbol}</span>{/if}
-          <span class="st">{r.kind === 'LOT' ? '보유' : '후보'} · {stateText(r)}</span>
+          <span class="st">{r.kind === 'LOT' ? '보유' : '셋업'} · {stateText(r)}</span>
         </div>
         {#if line && rows}
           <div class="line" use:tip={missing(r)} role="img" aria-label="{r.name ?? r.symbol ?? r.instrument_id} 가격 줄 — {line.marks.map((m) => `${m.label} ${decimalText(m.price)}`).join(', ')}">
@@ -103,7 +103,7 @@
         {/if}
         <div class="nums tnum">
           {#if r.kind === 'CANDIDATE'}
-            <span use:tip={r.distance?.blank_reason ?? '진입가까지 — 러너 기준가 대비(서버 bp)'}>진입까지 {bpText(r.distance?.entry?.distance_bp ?? null) ?? '—'}</span>
+            <span class="dist" use:tip={r.distance?.blank_reason ?? '진입가까지 — 러너 기준가 대비(서버 bp)'}>{bpText(r.distance?.entry?.distance_bp ?? null) ?? '—'}</span>
             <span class="dim">{untilText(r.expiry_at, now.ms)}</span>
           {:else}
             <span>R {rText(r.r_multiple_bp) ?? '—'}</span>
@@ -132,7 +132,7 @@
     grid-template-columns: minmax(9em, 14em) minmax(0, 1fr) minmax(7em, 9em);
     gap: 12px;
     align-items: center;
-    padding: 10px 0;
+    padding: 4px 0;
     border-bottom: 1px solid var(--line);
   }
 
@@ -184,11 +184,12 @@
     border-top: 1px solid var(--line);
   }
 
+  /* 영역 = 옅은 강조색(시안 --zone; 토큰이 생기기 전까지 강조색 10%). */
   .band {
     position: absolute;
-    top: 16px;
-    height: 12px;
-    background: color-mix(in srgb, var(--ink) 9%, transparent);
+    top: 14px;
+    height: 16px;
+    background: var(--zone, color-mix(in srgb, var(--pt) 10%, transparent));
   }
 
   .band.watch {
@@ -226,12 +227,38 @@
     top: 30px;
   }
 
-  .mk.e .tick,
+  /* 시안 셋업 보드 선: H = 주의색 잔점선 · X = 잉크2 점선 · E = 강조 실선 2px · 지금 = 아래 삼각형 */
+  .mk.h .tick {
+    border-left: 1.5px dotted var(--warn);
+  }
+
+  .mk.h .lb {
+    color: var(--warn);
+  }
+
+  .mk.x .tick {
+    border-left: 1.5px dashed var(--ink2);
+  }
+
+  .mk.x .lb {
+    color: var(--ink2);
+  }
+
+  .mk.e .tick {
+    top: 10px;
+    height: 24px;
+    border-left: 2px solid var(--pt);
+  }
+
+  .mk.e .lb {
+    color: var(--pt);
+    font-weight: 600;
+  }
+
   .mk.target .tick {
     border-left-color: var(--ink2);
   }
 
-  .mk.e .lb,
   .mk.target .lb {
     color: var(--ink2);
   }
@@ -254,9 +281,13 @@
   }
 
   .mk.mark .tick {
-    top: 12px;
-    height: 20px;
-    border-left: 2px solid var(--ink);
+    top: 23px;
+    height: 0;
+    width: 0;
+    border-left: 4.5px solid transparent;
+    border-right: 4.5px solid transparent;
+    border-bottom: 8px solid var(--ink);
+    transform: translateX(-4.5px);
   }
 
   .mk.mark .lb {
@@ -277,7 +308,11 @@
     display: grid;
     justify-items: end;
     gap: 2px;
-    font-size: var(--fs-13);
+    font: var(--fs-13) var(--f-mono);
+  }
+
+  .nums .dist {
+    font-weight: 600;
   }
 
   .dir-up {

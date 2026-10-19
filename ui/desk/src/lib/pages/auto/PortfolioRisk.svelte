@@ -110,8 +110,9 @@
 </script>
 
 <Section
+  dense
   id="pf-risk"
-  title="포트 위험 — 섹터 · 강약 · 베타 · 상관 · 오늘 손익"
+  title="포트 위험 · 섹터 · 베타 · 상관"
   meta={d?.summary.day_sessions ? { tone: 'muted', text: `오늘 = ${d.summary.day_sessions.session} · 기준 ${d.summary.day_sessions.base_session} 종가`, tip: d.rules.day } : null}
 >
   {#if error && !d}

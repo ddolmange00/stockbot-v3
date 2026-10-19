@@ -76,8 +76,10 @@
 
 <Drawer {entry} title="운용 상태">
   {#snippet subtitle()}
-    P-10 · ui.safety.v1 + 러너 원천
-    {#if safety.env}· 생성 {kstStamp(safety.env.generated_at, now.ms)}{/if}
+    {#if d}
+      <span class="sum">{d.mode ?? '모드 —'} · 진입 {d.entry ? yesNo(d.entry.paused, '정지', '개방', d.entry.blank_reason, true) : '—'} · KILL {d.kill ? yesNo(d.kill.active, '활성', '해제', d.kill.blank_reason, true) : '—'} · 주문 능력 {d.order_capability ?? '—'}</span>
+    {/if}
+    {#if safety.env}<span class="mono gen">{kstStamp(safety.env.generated_at, now.ms)}</span>{/if}
   {/snippet}
 
   {#if safety.kind === 'error'}
@@ -94,6 +96,7 @@
       </dl>
     {/if}
   {:else}
+    <h3 class="rt-h first">안전</h3>
     <dl class="kv">
       <div><dt>모드</dt><dd class="mono">{d.mode ?? '—'}</dd></div>
       <div><dt>env</dt><dd><span class="mono">{d.env ?? '—'}</span><span class="r">{' — '}{orderCapabilityNote(d).source}</span></dd></div>
@@ -170,7 +173,7 @@
   {/if}
 
   {#if rt}
-    <h3 class="rt-h">Rust 러너 · 감독기</h3>
+    <h3 class="rt-h">러너 · 감독</h3>
     {#if rt.runtime_source.status !== 'READY'}<p class="blank"><Term domain="runtimeSource" code={rt.runtime_source.status} /> — {reasonText(rt.runtime_source.blank_reason)}</p>{/if}
     <dl class="kv">
       {#each rt.supervisors as s (s.state_dir)}
@@ -209,8 +212,7 @@
     </dl>
   {/if}
 
-  <h3 class="rt-h">운영 명령</h3>
-  <p class="blank">허용 여부와 사유는 러너 상태 그대로 · 누르면 확인 창(사유 입력 · 밀어서 보내기)</p>
+  <h3 class="rt-h">명령</h3>
   {#each COMMAND_SCOPES as c (c.scope)}
     <h4 class="cmd-h">{c.word}</h4>
     <CommandBar scope={c.scope} owner="p10-{c.scope}" />
@@ -245,13 +247,24 @@
     grid-template-columns: 104px minmax(0, 1fr);
     align-items: center;
     gap: 12px;
-    min-height: 40px;
-    padding: 9px 0;
+    padding: 5px 0;
     border-bottom: 1px solid var(--line);
-    font-size: var(--fs-14);
+    font-size: var(--fs-13);
   }
 
   dt {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .sum {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .gen {
+    margin-left: 8px;
+    font-size: var(--fs-12);
     color: var(--ink3);
   }
 
@@ -270,22 +283,26 @@
   }
 
   .blank {
-    margin-top: 12px;
-    font-size: var(--fs-13);
-    color: var(--ink2);
+    margin-top: 8px;
+    font-size: var(--fs-12);
+    color: var(--ink3);
   }
 
   .cmd-h {
-    margin: 14px 0 6px;
-    font-size: var(--fs-13);
+    margin: 10px 0 4px;
+    font-size: var(--fs-12);
     font-weight: 600;
     color: var(--ink2);
   }
 
   .rt-h {
-    margin: 20px 0 8px;
-    font-size: var(--fs-14);
+    margin: 16px 0 4px;
+    font-size: var(--fs-13);
     font-weight: 600;
     color: var(--ink);
+  }
+
+  .rt-h.first {
+    margin-top: 0;
   }
 </style>

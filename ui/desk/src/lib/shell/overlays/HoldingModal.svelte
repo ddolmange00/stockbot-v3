@@ -81,7 +81,7 @@
   $effect(() => bot.set(symbol ? { kind: 'bot', market, symbol } : null));
   const judge = $derived((bot.state.env?.data.judge ?? []).filter((r) => r.entity_kind === 'LOT' && r.entity_id === id));
 
-  const title = $derived(`보유 관리 — ${name ?? symbol ?? p?.instrument_id ?? id}`);
+  const title = $derived(`보유 관리 · ${name ?? symbol ?? p?.instrument_id ?? id}`);
   const cur = $derived(p ? markCell(p.valuation?.mark ?? null, now.ms) : null);
   const pct = (bp: number | null) => (bp === null ? '—' : `${bp > 0 ? '+' : bp < 0 ? '−' : ''}${(Math.abs(bp) / 100).toFixed(2)} %`);
 
@@ -107,88 +107,117 @@
 <Modal {entry} {title}>
   {#snippet subtitle()}
     <span class="meta">
-      {#if symbol}<span class="mono">{market} {symbol}</span>{/if}
-      {#if p}<span><Term domain="sleeve" code={p.sleeve} /> · <Term domain="positionPhase" code={p.phase} /></span>{/if}
-      {#if status}<b use:tip={status.tip}>{status.text}</b>{/if}
+      {#if symbol}<span class="mono">{symbol}</span>{/if}
+      {#if p}
+        {@const prof = p.management?.profile ?? null}
+        <span>{#if prof}{say('setupFamily', prof.family, prof.family)} · {prof.undecided ? '미정' : say('tradeProfile', prof.profile, prof.profile)}{prof.grade ? ` × ${prof.grade}` : ''} · {/if}<Term domain="sleeve" code={p.sleeve} /> · <Term domain="positionPhase" code={p.phase} /> · {p.account_id}</span>
+      {/if}
     </span>
   {/snippet}
 
   <div class="hold">
     {#if p}
-      <section aria-label="로트">
-        <dl class="kv tnum">
-          <div><dt>수량 · 평단</dt><dd>{decimalText(p.qty)}주 · {decimalText(p.avg_price)}</dd></div>
-          <div><dt>현재</dt><dd class:stale={cur?.stale} use:tip={cur?.tip ?? null}>{cur?.text ?? '—'}</dd></div>
+      <!-- 머리 판독 한 줄 — 현재가 · 수량 · 평단 · 평가 · 1R, 아래 지금 상태(서버 판정 그대로) -->
+      <div class="head">
+        <dl class="kpi tnum">
+          <div><dt>현재가</dt><dd class="big" class:stale={cur?.stale} use:tip={cur?.tip ?? null}>{cur?.text ?? '—'}</dd></div>
+          <div><dt>수량</dt><dd>{decimalText(p.qty)}</dd></div>
+          <div><dt>평단</dt><dd>{decimalText(p.avg_price)}</dd></div>
           <div>
-            <dt>평가 손익</dt>
+            <dt>평가</dt>
             <dd class="dir-{decimalDirection(p.valuation?.unrealized_net ?? null)}" use:tip={p.valuation ? (p.valuation.blank_reason ?? `원가 대비 ${p.valuation.unrealized_gross ?? '—'} · 가정 청산 수수료 ${p.valuation.close_fee ?? '—'} 뺌`) : null}>
               {p.valuation?.unrealized_net ? decimalText(p.valuation.unrealized_net) : '—'} · {pct(p.valuation?.unrealized_net_bp_of_cost ?? null)} · {rText(p.valuation?.r_multiple_bp ?? null) ?? 'R —'}
             </dd>
           </div>
-          <div><dt>무효선 X(종가)</dt><dd use:tip={p.x === null ? p.x_blank_reason : null}>{p.x !== null ? decimalText(p.x) : '—'}</dd></div>
-          <div><dt>하드 손절 H(최초 → 지금)</dt><dd>{p.initial_stop ? decimalText(p.initial_stop) : '—'} → {p.stop ? decimalText(p.stop) : '—'}</dd></div>
           <div><dt>1R</dt><dd>{decimalText(p.initial_risk_1r)}</dd></div>
-          <div><dt>관리 기준가</dt><dd use:tip={'포지션 관리가 마지막으로 반영한 기준가(관리 입력 — 현재가와 다를 수 있음)'}>{p.mark ? decimalText(p.mark) : '—'}</dd></div>
         </dl>
+        {#if status}<p class="now" use:tip={status.tip}>{status.text}</p>{/if}
+      </div>
+
+      <section class="sec" aria-label="손절 줄">
+        <h3>손절 줄 <span class="dim">올리기만</span></h3>
+        <table class="tbl tnum">
+          <tbody>
+            <tr>
+              <td class="lbl h">H 손절</td>
+              <td class="num">{p.initial_stop ? decimalText(p.initial_stop) : '—'} → <b>{p.stop ? decimalText(p.stop) : '—'}</b></td>
+              <td class="dim">최초 → 지금</td>
+              <td></td>
+            </tr>
+            <tr>
+              <td class="lbl x">X 무효</td>
+              <td class="num" use:tip={p.x === null ? p.x_blank_reason : null}>{p.x !== null ? decimalText(p.x) : '—'}</td>
+              <td class="dim">종가 기준</td>
+              <td></td>
+            </tr>
+            {#if slot}
+              {#each myStops as s (s.kind)}
+                <tr>
+                  <td class="lbl">{say('sellSlotStopKind', s.kind, s.kind)}</td>
+                  <td class="num"><b>{decimalText(s.price)}</b> · {decimalText(s.qty)}주</td>
+                  <td class="dim" use:tip={s.distance_bp === null ? s.distance_bp_blank_reason : `매수 1호가 ${slot.bid?.price ?? '—'} 에서`}>{s.distance_bp === null ? '거리 없음' : `호가에서 ${pct(-s.distance_bp)}`}</td>
+                  <td>{#if s.near}<span class="warn">가까움</span>{/if}</td>
+                </tr>
+              {:else}
+                <tr><td colspan="4" class="dim">매도 자리에 이 로트의 손절선 없음</td></tr>
+              {/each}
+            {/if}
+          </tbody>
+        </table>
+        {#if !slot}
+          {#if slotsWhy}<p class="dim">{slotsWhy}</p>{:else}<SkLines lines={2} label="매도 자리" since={null} />{/if}
+        {/if}
+        <ContractGap field="손절선마다 나가면 손익 · R" reason="ui.sell_slot.v1 stops[] 에 at_line(손익 · 수수료 · R) 없음 — 정민님 10-19 변경 2, 백엔드 몫" compact />
+        <ContractGap field="다 나가면 손익(시드 대비 %)" reason="로트 행 · 매도 자리에 계좌 NAV 대비 손절 손실 칸 없음 — 주문 창의 같은 숫자는 새 주문 미리보기(ui.order_preview risk)에만" compact />
+        <ContractGap field="보유 관리 창 안 손절 · 익절 줄 편집(▲▼ · 수량 · 줄 더하기 · 적용)" reason="보유 로트의 손절 · 익절 줄을 바꾸는 쓰기 계약 없음 — 새 주문 · 정정은 주문 창(ui.order_preview · 명령 표면)만" compact />
       </section>
 
-      <section aria-label="손절선 · 매도 자리">
-        <h3>손절선 · 걸린 매도 · 익절선 <span class="dim">매도 자리(서버)</span></h3>
+      <section class="sec" aria-label="익절 줄 · 걸린 매도">
+        <h3>익절 줄 · 걸린 매도</h3>
         {#if slot}
-          <ul class="lines tnum">
-            {#each myStops as s (s.kind)}
-              <li>
-                <span class="k">{say('sellSlotStopKind', s.kind, s.kind)}</span>
-                <b>{decimalText(s.price)}</b> · {decimalText(s.qty)}주
-                <span class="dim" use:tip={s.distance_bp === null ? s.distance_bp_blank_reason : `매수 1호가 ${slot.bid?.price ?? '—'} 에서`}>{s.distance_bp === null ? '거리 없음' : `호가에서 ${pct(-s.distance_bp)}`}</span>
-                {#if s.near}<span class="warn">손절선 가까움</span>{/if}
-              </li>
-            {:else}
-              <li class="dim">이 로트의 손절선 없음</li>
-            {/each}
-          </ul>
-          <ContractGap field="손절선마다 나가면 손익 · R" reason="ui.sell_slot.v1 stops[] 에 at_line(손익 · 수수료 · R) 없음 — 정민님 10-19 변경 2, 백엔드 몫" compact />
-          <ContractGap field="다 나가면 손익(시드 대비 %)" reason="로트 행 · 매도 자리에 계좌 NAV 대비 손절 손실 칸 없음 — 주문 창의 같은 숫자는 새 주문 미리보기(ui.order_preview risk)에만" compact />
-          <p class="line">
-            <span class="k">걸린 매도</span>
-            {#if slot.order}
-              {say('sellSlotOrderKind', slot.order.kind, slot.order.kind)} · {slot.order.price ? decimalText(slot.order.price) : '시장가'} · {decimalText(slot.order.qty)}주{slot.order.filled !== '0' ? ` (체결 ${decimalText(slot.order.filled)}주)` : ''} · {say('sellSlotVenueState', slot.order.venue_state, slot.order.venue_state)}
-            {:else if slot.state === null}
-              <span class="dim">{slot.state_blank_reason ?? '걸린 주문을 읽지 못함'}</span>
-            {:else}
-              없음
-            {/if}
-          </p>
-          <ul class="lines tnum">
-            {#each myTps as t (t.kind)}
-              <li>
-                <span class="k">{say('sellSlotTpKind', t.kind, t.kind)}</span>
-                <b>{decimalText(t.line)}</b> · 닿으면 {decimalText(t.qty_on_touch)}주
-                <span class="dim">{t.status ? say('sellSlotTpStatus', t.status, t.status) : (t.status_blank_reason ?? '')}</span>
-              </li>
-            {/each}
-            {#if p.tp_lines?.tp2}<li><span class="k">TP2</span> <b>{decimalText(p.tp_lines.tp2)}</b> <span class="dim">그림만 — 강한 저항대 판단의 대상</span></li>{/if}
-          </ul>
+          <table class="tbl tnum">
+            <tbody>
+              {#each myTps as t (t.kind)}
+                <tr>
+                  <td class="lbl tp">{say('sellSlotTpKind', t.kind, t.kind)}</td>
+                  <td class="num"><b>{decimalText(t.line)}</b> · 닿으면 {decimalText(t.qty_on_touch)}주</td>
+                  <td class="dim">{t.status ? say('sellSlotTpStatus', t.status, t.status) : (t.status_blank_reason ?? '')}</td>
+                </tr>
+              {/each}
+              {#if p.tp_lines?.tp2}<tr><td class="lbl tp">TP2</td><td class="num"><b>{decimalText(p.tp_lines.tp2)}</b></td><td class="dim">강한 저항대 판단 대상</td></tr>{/if}
+              <tr>
+                <td class="lbl">걸린 매도</td>
+                <td class="num" colspan="2">
+                  {#if slot.order}
+                    {say('sellSlotOrderKind', slot.order.kind, slot.order.kind)} · {slot.order.price ? decimalText(slot.order.price) : '시장가'} · {decimalText(slot.order.qty)}주{slot.order.filled !== '0' ? ` (체결 ${decimalText(slot.order.filled)}주)` : ''} · {say('sellSlotVenueState', slot.order.venue_state, slot.order.venue_state)}
+                  {:else if slot.state === null}
+                    <span class="dim">{slot.state_blank_reason ?? '걸린 주문을 읽지 못함'}</span>
+                  {:else}
+                    <span class="dim">없음</span>
+                  {/if}
+                </td>
+              </tr>
+            </tbody>
+          </table>
         {:else if slotsWhy}
           <p class="dim">{slotsWhy}</p>
-        {:else}
-          <SkLines lines={2} label="매도 자리" since={null} />
         {/if}
       </section>
 
       {#if symbol}
-        <section aria-label="걸린 주문">
+        <section class="sec" aria-label="걸린 주문">
+          <h3>걸린 주문</h3>
           <HoldingWorkingOrders {market} account={p.account_id} instrument={p.instrument_id} {symbol} />
         </section>
       {/if}
 
-      <section aria-label="관리">
-        <h3>관리 <span class="dim">프로필 · 강한 저항대 · 급등 · 재매수 — 러너 기록 그대로</span></h3>
+      <section class="sec" aria-label="관리">
+        <h3>관리</h3>
         <ManagementLines lot={p} />
       </section>
 
-      <section aria-label="판단">
-        <h3>판단 층 — 이 로트 <span class="dim">강한 저항대 판정 · 기다리는 조건</span></h3>
+      <section class="sec" aria-label="판단 층">
+        <h3>판단 층</h3>
         {#if bot.state.env}
           <JudgeTable rows={judge} why={bot.state.env.data.judge_blank_reason} positions={[p]} />
         {:else if bot.state.error}
@@ -198,17 +227,17 @@
         {/if}
       </section>
 
-      <section aria-label="관리 기록">
-        <h3>관리 기록</h3>
+      <section class="sec" aria-label="관리 기록">
+        <h3>관리 기록 <span class="dim" use:tip={'포지션 관리가 마지막으로 반영한 기준가(관리 입력 — 현재가와 다를 수 있음)'}>관리 기준가 {p.mark ? decimalText(p.mark) : '—'}</span></h3>
         <ThesisView thesis={p.thesis} />
       </section>
 
       <p class="links">
         {#if symbol}
-          <a href={router.href(analysisPath(market, symbol))} onclick={toAnalysis}>종목분석 →</a>
-          <button type="button" onclick={toTicket}>주문 창 →</button>
+          <a href={router.href(analysisPath(market, symbol))} onclick={toAnalysis}>종목분석</a>
+          <button type="button" onclick={toTicket}>주문 창</button>
         {/if}
-        <button type="button" onclick={allRecords}>기록 전부(체결 · 근거 · 원문) →</button>
+        <button type="button" onclick={allRecords}>기록 전부</button>
       </p>
     {:else if posError}
       <p class="dim">로트를 읽지 못함 — {describeError(posError)}</p>
@@ -223,73 +252,107 @@
     display: flex;
     flex-wrap: wrap;
     gap: 4px 12px;
-    font-size: var(--fs-13);
-    color: var(--ink2);
-  }
-
-  .meta b {
-    color: var(--ink);
-  }
-
-  .hold {
-    display: grid;
-    gap: 18px;
-    min-width: 0;
-  }
-
-  section {
-    display: grid;
-    gap: 6px;
-    min-width: 0;
-  }
-
-  h3 {
-    font-size: var(--fs-14);
-    font-weight: 600;
-    color: var(--ink);
-  }
-
-  .kv {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr));
-    gap: 8px 20px;
-    margin: 0;
-  }
-
-  .kv div {
-    display: grid;
-    gap: 1px;
-  }
-
-  dt,
-  .k {
     font-size: var(--fs-12);
     color: var(--ink3);
   }
 
-  dd {
-    margin: 0;
-    font-size: var(--fs-14);
-    color: var(--ink);
-  }
-
-  .lines {
+  .hold {
     display: grid;
-    gap: 3px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
+    gap: 0;
+    min-width: 0;
     font-size: var(--fs-13);
   }
 
-  .lines li,
-  .line {
+  .head {
+    display: grid;
+    gap: 6px;
+    padding-bottom: 10px;
+  }
+
+  .kpi {
     display: flex;
     flex-wrap: wrap;
-    gap: 2px 8px;
     align-items: baseline;
-    font-size: var(--fs-13);
+    gap: 4px 22px;
+    margin: 0;
+  }
+
+  .kpi div {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+  }
+
+  .kpi dt {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .kpi dd {
+    margin: 0;
+    font-family: var(--f-mono);
     color: var(--ink);
+  }
+
+  .kpi dd.big {
+    font-size: var(--fs-16);
+    font-weight: 600;
+  }
+
+  .now {
+    font-weight: 600;
+    color: var(--pt);
+  }
+
+  .sec {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+    padding: 10px 0;
+    border-top: 1px solid var(--line);
+  }
+
+  h3 {
+    font-size: var(--fs-13);
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .tbl {
+    width: 100%;
+    border-collapse: collapse;
+  }
+
+  .tbl td {
+    padding: 4px 10px 4px 0;
+    border-bottom: 1px solid var(--line);
+    vertical-align: baseline;
+  }
+
+  .tbl tr:last-child td {
+    border-bottom: 0;
+  }
+
+  .tbl .num {
+    font-family: var(--f-mono);
+  }
+
+  .lbl {
+    width: 7em;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .lbl.h {
+    color: var(--warn);
+  }
+
+  .lbl.x {
+    color: var(--ink2);
+  }
+
+  .lbl.tp {
+    color: var(--pt);
   }
 
   .dim {
@@ -320,14 +383,22 @@
     display: flex;
     flex-wrap: wrap;
     gap: 8px 20px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
     font-size: var(--fs-13);
   }
 
   .links a,
   .links button {
-    min-height: 36px;
+    min-height: 32px;
     color: var(--ink2);
     text-decoration: underline;
+    text-decoration-color: var(--line2);
     text-underline-offset: 3px;
+  }
+
+  .links a::after,
+  .links button::after {
+    content: ' →';
   }
 </style>
