@@ -1,7 +1,8 @@
 /**
- * 로트의 줄(T2 계약 10-19 — 줄 기반 주문 창) — `ui.runtime_auto.v1` positions[] · `ui.runtime_position.v1` · `ui.sell_slot.v1` lots[] 의
- * 같은 `lines` 객체: 줄 수량 · 본절가 · 매수 차수(상태) · 손절 줄(바닥 · 손절/본절 · 줄마다 손익) · 익절 줄(걸림 · 기다림 · 손절 가까움) ·
- * 걸린 익절 번호 · 무효(종가, 판정) · 다 나가면. 값은 서버 그대로 — null 이면 그 칸의 `*_blank_reason`.
+ * 로트의 줄(T2 계약 10-19 — 줄 기반 주문 창) — `ui.runtime_position.v1` `position.lines` · `ui.sell_slot.v1` lots[] 의 같은 `lines`
+ * 객체(보유 목록 positions[] 에는 없음 — T2 35cbb9fce): 줄 수량 · 본절가 · 매수 차수(상태) · 손절 줄(바닥 · 손절/본절 · 줄마다 손익) · 익절 줄(걸림 · 기다림 · 손절 가까움) ·
+ * 걸린 익절 번호 · 무효(종가, 판정) · 다 나가면. 값은 서버 그대로 — null 이면 그 칸의 `*_blank_reason`. `lines` 자체가 null(수수료표 없음 ·
+ * 보유 진입 수수료 못 읽음)이면 옆의 `lines_blank_reason` — 일부만 있는 객체는 없다.
  */
 import { has, list, numOrNull, obj, oneOf, opt, str, strOrNull, type Obj } from './guard';
 import { decimal, decimalOrNull } from './runtime';
@@ -9,6 +10,8 @@ import { decimal, decimalOrNull } from './runtime';
 export const LEG_STATES = ['PLANNED', 'WORKING', 'FILLED', 'WITHDRAWN_BELOW_STOP', 'ENDED'] as const;
 export const STOP_LINE_STATES = ['STOP', 'BREAKEVEN'] as const;
 export const TP_LINE_STATUSES = ['RESTING', 'WAITING', 'NEAR_STOP', 'FILLED'] as const;
+/** 차수를 건 쪽 — 사람의 차수 · 시스템 사다리 칸(시스템 칸은 사람이 지우는 차수가 아님). */
+export const LEG_WHO = ['PERSON', 'SYSTEM'] as const;
 
 export interface Pnl3 {
   pnl: string | null;
@@ -22,6 +25,10 @@ export interface LineLeg {
   qty: string;
   filled: string;
   state: (typeof LEG_STATES)[number];
+  /** 그 전 서버 = null. */
+  who: (typeof LEG_WHO)[number] | null;
+  /** 세션 끝에 끝난 당일 차수가 다음 세션에 다시 걸림(PLANNED 와 함께). */
+  carried: boolean;
   intent_id: string | null;
   ended_cause: string | null;
 }
@@ -57,6 +64,8 @@ export interface LotLines {
   line_qty: string | null;
   breakeven_price: string | null;
   breakeven_price_blank_reason: string | null;
+  /** 본절가가 선 바탕 — HELD_AND_LEGS(보유 + 대기 차수). */
+  breakeven_basis: string | null;
   legs: LineLeg[];
   stop_lines: StopLineRow[];
   tp_lines: TpLineRow[];
@@ -91,6 +100,7 @@ export function parseLotLines(value: unknown, path: string): LotLines | null {
     line_qty: decimalOrNull(opt(o, 'line_qty'), `${path}.line_qty`),
     breakeven_price: decimalOrNull(opt(o, 'breakeven_price'), `${path}.breakeven_price`),
     breakeven_price_blank_reason: why(o, 'breakeven_price', path),
+    breakeven_basis: strOrNull(opt(o, 'breakeven_basis'), `${path}.breakeven_basis`),
     legs: many('legs', (v, p) => {
       const l = obj(v, p);
       return {
@@ -99,6 +109,8 @@ export function parseLotLines(value: unknown, path: string): LotLines | null {
         qty: decimal(has(l, 'qty', p), `${p}.qty`),
         filled: decimal(has(l, 'filled', p), `${p}.filled`),
         state: oneOf(has(l, 'state', p), `${p}.state`, LEG_STATES),
+        who: opt(l, 'who') === null ? null : oneOf(opt(l, 'who'), `${p}.who`, LEG_WHO),
+        carried: opt(l, 'carried') === true,
         intent_id: strOrNull(opt(l, 'intent_id'), `${p}.intent_id`),
         ended_cause: strOrNull(opt(l, 'ended_cause'), `${p}.ended_cause`),
       };

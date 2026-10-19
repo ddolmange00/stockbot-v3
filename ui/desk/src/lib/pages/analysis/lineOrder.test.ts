@@ -82,11 +82,13 @@ describe('블록 머리 경고(짧은 말만)', () => {
     expect(invalWarn('260000', legs)).toBe('차수보다 낮게');
     expect(invalWarn('257000', legs)).toBeNull();
     expect(invalWarn(null, legs)).toBeNull();
-    expect(tpWarn([L('276500', '20')], 30, false)).toBe('익절선 없는 10주');
-    expect(tpWarn([L('73400', '70')], 60, true)).toBe('보유보다 10주 많음');
-    expect(tpWarn([], 30, false)).toBeNull();
+    expect(tpWarn([L('276500', '20')], 30, '매수')).toBe('익절선 없는 10주');
+    expect(tpWarn([L('73400', '70')], 60, '보유')).toBe('보유보다 10주 많음');
+    expect(tpWarn([], 30, '매수')).toBeNull();
     expect(stopWarn([L('69100', '30'), L('70600', '30')], 60)).toBeNull();
     expect(stopWarn([L('69100', '30')], 60)).toBe('손절선 없는 30주');
+    // 대기 차수가 있으면 기준 = 줄 수량(보유 + 차수).
+    expect(stopWarn([L('69100', '60'), L('70600', '30')], 80, '보유+차수')).toBe('보유+차수보다 10주 많음');
   });
 });
 

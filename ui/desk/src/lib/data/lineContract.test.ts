@@ -9,9 +9,11 @@ import { parseTickTable, tickMove } from '../pages/analysis/orderPreview';
 const lines = {
   line_qty: '60',
   breakeven_price: '69720',
+  breakeven_basis: 'HELD_AND_LEGS',
   legs: [
-    { n: 1, price: '69500', qty: '30', filled: '30', state: 'FILLED', intent_id: 'i1', ended_cause: null },
-    { n: 2, price: '68800', qty: '30', filled: '0', state: 'PLANNED', intent_id: null, ended_cause: null },
+    { n: 1, price: '69500', qty: '30', filled: '30', state: 'FILLED', who: 'PERSON', carried: false, intent_id: 'i1', ended_cause: null },
+    { n: 2, price: '68800', qty: '30', filled: '0', state: 'PLANNED', who: 'PERSON', carried: true, intent_id: null, ended_cause: null },
+    { n: 3, price: '68000', qty: '10', filled: '0', state: 'PLANNED', who: 'SYSTEM', carried: false, intent_id: null, ended_cause: null },
   ],
   stop_lines: [
     { n: 1, price: '69100', qty: '30', floor: '69100', state: 'STOP', sells_now: false, selling: false, pnl_at_line: '-15000', pnl_at_line_nav_bp: -8, pnl_at_line_r_bp: -500 },
@@ -27,7 +29,12 @@ describe('로트 줄(lines)', () => {
   it('계약의 칸을 그대로 — 손절/본절 · 바닥 · 줄마다 손익 · 무효 판정 · 다 나가면', () => {
     const l = parseLotLines(lines, '$.lines');
     expect(l?.breakeven_price).toBe('69720');
-    expect(l?.legs.map((g) => g.state)).toEqual(['FILLED', 'PLANNED']);
+    expect(l?.breakeven_basis).toBe('HELD_AND_LEGS');
+    expect(l?.legs.map((g) => [g.state, g.who, g.carried])).toEqual([
+      ['FILLED', 'PERSON', false],
+      ['PLANNED', 'PERSON', true],
+      ['PLANNED', 'SYSTEM', false],
+    ]);
     expect(l?.stop_lines.map((s) => [s.state, s.floor, s.pnl_at_line_nav_bp])).toEqual([
       ['STOP', '69100', -8],
       ['BREAKEVEN', '70600', 12],
@@ -48,6 +55,7 @@ describe('로트 줄(lines)', () => {
 
   it('모르는 상태 어휘는 계약 위반', () => {
     expect(() => parseLotLines({ ...lines, stop_lines: [{ ...lines.stop_lines[0], state: 'TRAIL' }] }, '$.lines')).toThrow();
+    expect(() => parseLotLines({ ...lines, legs: [{ ...lines.legs[0], who: 'BOT' }] }, '$.lines')).toThrow();
   });
 });
 

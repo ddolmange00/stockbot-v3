@@ -342,6 +342,8 @@
   });
 
   // ── 서버 미리보기(호가 단위 · 제한폭 · 수수료 · 증권사 현금 · 추격 상한 · 수량) — 칸이 멈춘 뒤, 한 번에 하나 ──
+  const lineReady = (l: { price: string; qty: string }) => priceOk(l.price) && /^\d+$/.test(l.qty) && Number(l.qty) > 0;
+  const legsReady = $derived(orderDraft.legs.length > 0 && orderDraft.legs.map(cleanText).every(lineReady));
   const previewQuery = $derived.by((): OrderPreviewQuery | null => {
     const account = acct?.account_id;
     if (!account) return null;
@@ -367,12 +369,14 @@
       playbook: entry ? orderDraft.playbook : null,
       stop_line: entry && simple && priceOk(orderDraft.stop) ? orderDraft.stop.trim() : null,
       // 줄 기반(T2 계약 10-19) — 옛 한 주문 꼴이 아니면 차수 · 손절 줄 · 익절 줄 · 무효를 싣는다(서버가 risk.lines · 표 전체 문 판정).
-      ...(!sell && !simple
+      // 칠하던 줄(빈 가격 · 수량)은 싣지 않는다 — 서버는 `<가격>:<수량>` 이 아니면 422. 차수가 하나라도 덜 차면 줄 칸 전부 뺀다(손절 · 익절 ·
+      // 무효는 차수와 함께만).
+      ...(!sell && !simple && legsReady
         ? {
             legs: orderDraft.legs.map(cleanText),
-            stops: orderDraft.add ? [] : orderDraft.entryStops.map(cleanText),
-            tps: orderDraft.add ? [] : orderDraft.entryTps.map(cleanText),
-            invalidation: orderDraft.add ? null : orderDraft.buyInval,
+            stops: orderDraft.add ? [] : orderDraft.entryStops.map(cleanText).filter(lineReady),
+            tps: orderDraft.add ? [] : orderDraft.entryTps.map(cleanText).filter(lineReady),
+            invalidation: orderDraft.add || orderDraft.buyInval === null || !priceOk(orderDraft.buyInval.replace(/,/g, '').trim()) ? null : orderDraft.buyInval.replace(/,/g, '').trim(),
           }
         : {}),
     };
@@ -705,8 +709,20 @@
   const legTotal = $derived(totalQty(orderDraft.legs));
   const LANE_LABEL: Readonly<Record<string, string>> = { SHADOW: 'Shadow', PAPER: '모의', LIVE: '실거래' };
   const PLAYBOOK_SHORT: Readonly<Record<string, string>> = { none: '직접', PB_PULL: '눌림목', PB_BRK: '돌파' };
-  /** 고른 로트의 서버 줄(매도 자리 `lots[].lines`, T2 계약) — 그 전 서버는 null. */
-  const lotLinesNow = $derived(lot ? (mySlots.flatMap((s) => s.lots).find((l) => l.position_id === lot.position_id)?.lines ?? null) : null);
+  /** 고른 로트의 매도 자리 항목(`lots[]`, T2 계약) — 그 전 서버는 없음(undefined). */
+  const lotEntry = $derived(lot ? mySlots.flatMap((s) => s.lots).find((l) => l.position_id === lot.position_id) : undefined);
+  /** 고른 로트의 서버 줄 — 그 전 서버 · 줄을 못 낸 로트는 null. */
+  const lotLinesNow = $derived(lotEntry?.lines ?? null);
+  /** 새 서버가 이 로트의 줄을 내지 못한 까닭(수수료표 없음 · 보유 진입 수수료 못 읽음 등) — 줄 바꾸기를 막는다(매도 자리 행 수량은 TP1 guard 몫을 뺀 값이라 보낼 수 없음). */
+  const lotLinesWhy = $derived(lotEntry && !lotEntry.lines ? (lotEntry.lines_blank_reason ?? '로트 줄 없음') : null);
+  /** 손절 · 익절 줄이 덮는 수량 = 서버 `line_qty`(보유 + 대기 차수), 줄이 없으면 보유. */
+  const lineQty = $derived(lotLinesNow?.line_qty ? (qtyOf(trimDecimal(lotLinesNow.line_qty)) ?? lotQty) : lotQty);
+  const lineWord = $derived(lineQty > lotQty ? '보유+차수' : '보유');
+  /** 로트의 대기 차수(사람 · 시스템) — 시스템 사다리 칸은 사람의 차수로 세지 않는다. */
+  const lotWaiting = $derived.by(() => {
+    const open = (lotLinesNow?.legs ?? []).filter((g) => g.state === 'PLANNED' || g.state === 'WORKING');
+    return { person: open.filter((g) => g.who !== 'SYSTEM').length, system: open.filter((g) => g.who === 'SYSTEM').length, carried: open.filter((g) => g.carried).length };
+  });
 
   // ── 호가 단위(서버 tick_table) — 줄마다 ▲▼. 표가 없으면 꺼짐(가격은 직접). ──
   const tickTable = $derived(pv?.tick_table ?? null);
@@ -831,7 +847,7 @@
       stops: groups.has('stops') ? orderDraft.stops : null,
       tps: groups.has('tps') ? orderDraft.tps : null,
       invalidation: groups.has('inval') ? orderDraft.sellInval : undefined,
-      lineQty: lotLinesNow?.line_qty ? (qtyOf(trimDecimal(lotLinesNow.line_qty)) ?? lotQty) : lotQty,
+      lineQty,
     });
   });
   /** 옛 서버(LOT_LINES 없음)에서 바뀐 블록을 보낼 수 있는가 — 손절 한 줄 올림 · 익절 한 줄(로트 전부)만. */
@@ -849,6 +865,7 @@
   }
   const sellPending = $derived.by((): string | null => {
     if (lotLinesRow) {
+      if (lotLinesBuilt && lotLinesWhy) return `줄 못 읽음 — ${lotLinesWhy}`;
       if (lotLinesBuilt && !lotLinesBuilt.ok) return lotLinesBuilt.why;
       if (lotLinesBuilt && !lotLinesRow.allowed) return reasonText(lotLinesRow.blank_reason);
       return null;
@@ -995,7 +1012,7 @@
     }
     const ex = lotLinesNow?.exit_all ?? null;
     if (ex) return { stops: ex.stops ? { pnl: ex.stops.pnl, nav_bp: ex.stops.nav_bp, r: ex.stops.r_bp !== null ? rText(ex.stops.r_bp) : null } : null, tps: ex.tps, why: '' };
-    return { stops: null, tps: null, why: lotLinesNow ? reasonText(lotLinesNow.exit_all_blank_reason) : '로트 줄(lines)을 이 서버가 아직 내지 않음' };
+    return { stops: null, tps: null, why: lotLinesNow ? reasonText(lotLinesNow.exit_all_blank_reason) : (lotLinesWhy ?? '로트 줄(lines)을 이 서버가 아직 내지 않음') };
   });
   const signedMoney = (v: string | null) => (v === null ? '—' : `${v.trim().startsWith('-') ? '−' : '+'}${money(trimDecimal(v.trim().replace(/^-/, '')))}`);
   /** 보유 손절 블록 머리의 본절가(서버) — 수량 경고가 없을 때만. */
@@ -1076,7 +1093,7 @@
           <dl class="figs tnum">
             <dt>걸린 주문</dt>
             <dd>
-              {working.length ? `${working.length}건` : book ? '없음' : '—'}{#if lotLinesNow && lotLinesNow.legs.some((g) => g.state === 'PLANNED' || g.state === 'WORKING')}<span class="note"> · 차수 {lotLinesNow.legs.filter((g) => g.state === 'PLANNED' || g.state === 'WORKING').length}개 대기</span>{/if}
+              {working.length ? `${working.length}건` : book ? '없음' : '—'}{#if lotWaiting.person}<span class="note"> · 차수 {lotWaiting.person}개 대기{lotWaiting.carried ? ` (이월 ${lotWaiting.carried})` : ''}</span>{/if}{#if lotWaiting.system}<span class="note"> · 시스템 {lotWaiting.system}</span>{/if}
             </dd>
             <dt>손절 나가면</dt>
             <dd>
@@ -1178,7 +1195,7 @@
             </div>
 
             <div class="blk">
-              <p class="bh"><span class="lab tp">익절</span>{#if tpWarn(orderDraft.entryTps, legTotal, false)}<span class="warn">{tpWarn(orderDraft.entryTps, legTotal, false)}</span>{/if}</p>
+              <p class="bh"><span class="lab tp">익절</span>{#if tpWarn(orderDraft.entryTps, legTotal, '매수')}<span class="warn">{tpWarn(orderDraft.entryTps, legTotal, '매수')}</span>{/if}</p>
               {#each orderDraft.entryTps as l, i (i)}
                 <LineRow
                   label={`익절${orderDraft.entryTps.length > 1 ? i + 1 : ''}`}
@@ -1222,7 +1239,7 @@
           </div>
 
           <div class="blk sep">
-            <p class="bh"><span class="lab tp">익절</span>{#if orderDraft.relaidShown('tps')}<span class="warn">서버 줄 바뀜</span>{:else if tpWarn(orderDraft.tps, lotQty, true) ?? tpNearWhy}<span class="warn">{tpWarn(orderDraft.tps, lotQty, true) ?? tpNearWhy}</span>{/if}</p>
+            <p class="bh"><span class="lab tp">익절</span>{#if orderDraft.relaidShown('tps')}<span class="warn">서버 줄 바뀜</span>{:else if tpWarn(orderDraft.tps, lineQty, lineWord) ?? tpNearWhy}<span class="warn">{tpWarn(orderDraft.tps, lineQty, lineWord) ?? tpNearWhy}</span>{/if}</p>
             {#each orderDraft.tps as l, i (i)}
               <LineRow
                 label={`익절${orderDraft.tps.length > 1 ? i + 1 : ''}`}
@@ -1237,11 +1254,11 @@
                 ondel={() => (orderDraft.tps = removeLine(orderDraft.tps, i))}
               />
             {/each}
-            <div class="chips"><button type="button" class="add" disabled={orderDraft.tps.length >= MAX_TPS} onclick={() => (orderDraft.tps = addLine(orderDraft.tps, MAX_TPS, (last) => ({ price: last?.price ?? quote?.ask ?? '', qty: String(Math.max(0, lotQty - totalQty(orderDraft.tps))) })))}>+ 익절</button></div>
+            <div class="chips"><button type="button" class="add" disabled={orderDraft.tps.length >= MAX_TPS} onclick={() => (orderDraft.tps = addLine(orderDraft.tps, MAX_TPS, (last) => ({ price: last?.price ?? quote?.ask ?? '', qty: String(Math.max(0, lineQty - totalQty(orderDraft.tps))) })))}>+ 익절</button></div>
           </div>
 
           <div class="blk sep">
-            <p class="bh"><span class="lab stop">손절 · 본절</span>{#if orderDraft.relaidShown('stops')}<span class="warn">서버 줄 바뀜</span>{:else if stopWarn(orderDraft.stops, lotQty)}<span class="warn">{stopWarn(orderDraft.stops, lotQty)}</span>{:else if breakeven}<span class="note tnum">본절가 {breakeven}</span>{/if}</p>
+            <p class="bh"><span class="lab stop">손절 · 본절</span>{#if lotLinesWhy}<span class="warn" use:tip={lotLinesWhy}>줄 못 읽음</span>{:else if orderDraft.relaidShown('stops')}<span class="warn">서버 줄 바뀜</span>{:else if stopWarn(orderDraft.stops, lineQty, lineWord)}<span class="warn">{stopWarn(orderDraft.stops, lineQty, lineWord)}</span>{:else if breakeven}<span class="note tnum">본절가 {breakeven}</span>{/if}</p>
             {#each orderDraft.stops as l, i (i)}
               <LineRow
                 label={stopName(i, orderDraft.stops.length)}
@@ -1257,7 +1274,7 @@
                 ondel={orderDraft.stops.length > 1 ? () => (orderDraft.stops = removeLine(orderDraft.stops, i, 1)) : null}
               />
             {/each}
-            <div class="chips"><button type="button" class="add" disabled={orderDraft.stops.length >= MAX_STOPS} onclick={() => (orderDraft.stops = addLine(orderDraft.stops, MAX_STOPS, (last) => ({ price: last?.price ?? '', qty: String(Math.max(0, lotQty - totalQty(orderDraft.stops))), floor: null })))}>+ 손절</button></div>
+            <div class="chips"><button type="button" class="add" disabled={orderDraft.stops.length >= MAX_STOPS} onclick={() => (orderDraft.stops = addLine(orderDraft.stops, MAX_STOPS, (last) => ({ price: last?.price ?? '', qty: String(Math.max(0, lineQty - totalQty(orderDraft.stops))), floor: null })))}>+ 손절</button></div>
           </div>
 
           <div class="blk sep">

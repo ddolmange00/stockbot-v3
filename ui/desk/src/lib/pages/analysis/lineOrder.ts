@@ -128,15 +128,18 @@ export function invalWarn(inval: string | null, legs: readonly Line[]): string |
   return p !== null && low !== null && p >= low ? '차수보다 낮게' : null;
 }
 
-/** 익절 블록 머리 — 매수 탭은 매수 합계, 매도 탭은 보유와 견준 수량 차이. */
-export function tpWarn(tps: readonly Line[], base: number, held: boolean): string | null {
+/**
+ * 익절 블록 머리 — 매수 탭은 매수 합계, 매도 탭은 로트의 줄 수량(서버 `line_qty` = 보유 + 대기 차수)과 견준 수량 차이. `word` = 그 기준의
+ * 이름(매수 · 보유 · 보유+차수).
+ */
+export function tpWarn(tps: readonly Line[], base: number, word: string): string | null {
   if (!tps.length) return null;
-  return qtyGap(totalQty(tps), base, '익절선 없는', held ? '보유' : '매수');
+  return qtyGap(totalQty(tps), base, '익절선 없는', word);
 }
 
-/** 보유 손절 블록 머리 — 수량 차이(같으면 null — 본절가는 서버 값이 있으면 화면이 그 자리에). */
-export function stopWarn(stops: readonly Line[], held: number): string | null {
-  return qtyGap(totalQty(stops), held, '손절선 없는', '보유');
+/** 보유 손절 블록 머리 — 줄 수량과의 차이(같으면 null — 본절가는 서버 값이 있으면 화면이 그 자리에). */
+export function stopWarn(stops: readonly Line[], base: number, word = '보유'): string | null {
+  return qtyGap(totalQty(stops), base, '손절선 없는', word);
 }
 
 /** 같은 줄 목록인가(가격 · 수량 글자를 숫자로 견줌). */
