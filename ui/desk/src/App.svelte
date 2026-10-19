@@ -410,7 +410,11 @@
       grid-template-columns: minmax(0, 1fr);
     }
 
+    /* 폰: 페이지 칸이 화면보다 넓어지지 않게 — 넓은 표는 자기 가로 스크롤 상자(.tbl-wrap 등) 안에서만 민다. clip 은 스크롤
+       컨테이너를 만들지 않아 안쪽 sticky(서브탭 줄)가 그대로 붙는다. 넓은 내용이 화면 폭을 밀면 고정 탭 바도 따라 넓어지던 결함. */
     main {
+      max-width: 100vw;
+      overflow-x: clip;
       padding: var(--sp-16) var(--sp-16) calc(var(--tabbar-h) + 24px + env(safe-area-inset-bottom, 0px));
     }
 
