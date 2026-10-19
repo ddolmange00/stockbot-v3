@@ -837,7 +837,16 @@ fn judge_human_waits<'a>(
         };
         if !matches!(
             kind.as_deref(),
-            Some("Entry" | "Add" | "Cancel" | "Modify" | "StopRaise" | "TpLine" | "Protect")
+            Some(
+                "Entry"
+                    | "Add"
+                    | "Cancel"
+                    | "Modify"
+                    | "StopRaise"
+                    | "TpLine"
+                    | "LotLines"
+                    | "Protect"
+            )
         ) {
             refuse!("a tick holds back a person's order and protective handoffs only");
         }
@@ -896,15 +905,16 @@ fn judge_human<'a>(
         };
         if !matches!(
             kind.as_deref(),
-            Some("Entry" | "Add" | "Cancel" | "Modify" | "StopRaise" | "TpLine")
+            Some("Entry" | "Add" | "Cancel" | "Modify" | "StopRaise" | "TpLine" | "LotLines")
         ) {
             refuse!("a tick resolves a person's order handoffs only");
         }
         // APPLIED is what a command that sends no order resolves as — a stop raise, a
-        // take-profit line, and a person's correction of their take-profit's touch order that
-        // moved its line (§9-3, audit #5 HIGH-2).
+        // take-profit line, a lot's ticket lines (owner ticket design 2026-10-19), and a person's
+        // correction of their take-profit's touch order that moved its line (§9-3, audit #5
+        // HIGH-2).
         let applies = match kind.as_deref() {
-            Some("StopRaise" | "TpLine") => !matches!(
+            Some("StopRaise" | "TpLine" | "LotLines") => !matches!(
                 resolution.resolution,
                 HumanResolutionKind::Refused | HumanResolutionKind::Expiry
             ),

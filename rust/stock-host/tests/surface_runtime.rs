@@ -3044,6 +3044,20 @@ fn the_sell_slot_states_the_lots_stop_and_its_empty_slot() {
         slot["stops"][0]["near_blank_reason"]["code"],
         "NOT_APPLICABLE"
     );
+    // Owner ticket design 2026-10-19: every stop row states its floor and its state and P&L (or
+    // why not) — a lot without a person's lines has no line number — and the slot's lots carry
+    // their lines (or why not).
+    assert_eq!(slot["stops"][0]["floor"], "950");
+    assert_eq!(slot["stops"][0]["n"], Value::Null);
+    assert!(
+        slot["stops"][0]["state"].is_string() || slot["stops"][0]["state_blank_reason"].is_object(),
+        "{slot}"
+    );
+    assert_eq!(slot["lots"].as_array().map(Vec::len), Some(1), "{slot}");
+    assert!(
+        slot["lots"][0]["lines"].is_object() || slot["lots"][0]["lines_blank_reason"].is_object(),
+        "{slot}"
+    );
     assert_eq!(blank::reasonless_nulls(&data), Vec::<String>::new());
     let (market, _) = sell_slot::read(&fx.config, &ask(&[("market", "KR")]), NOW_US).unwrap();
     assert_eq!(

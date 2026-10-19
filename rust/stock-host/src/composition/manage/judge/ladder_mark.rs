@@ -22,7 +22,9 @@
 //! Nothing moves for a print of the old basis, a decided EXIT_BY_AVG or a capital action
 //! suspected (l0, l1); past the losing add, for a lot with no plan, a held entry, a lot not
 //! holding or frozen or still entering, a print that cannot be acted on, or one at or under the
-//! stop (l2n–l5) — protection is the exit machine's. A lot gone is not judged.
+//! stop (l2n–l5) — protection is the exit machine's. A print at or under the person's highest
+//! stop line folds their legs it came to (l5r · l5f · l5c, `LADDER_LEG_WITHDRAWN_BELOW_STOP`,
+//! lead int78). A lot gone is not judged.
 
 use stock_data::calendar::MarketCalendar;
 use stock_domain::human::ActionActor;
@@ -35,8 +37,8 @@ use stock_runtime::queue::PriorityClass;
 
 use super::super::{
     AddPrefix, Added, Cause, Decision, InstrumentGates, Judge, ManageError, ManageGates,
-    ManagedLot, Mark, Work, discard_rungs, discard_rungs_noted, fact_event_id, gates_of,
-    hold_evidenced, recaused, tape_error, want_cancel,
+    ManagedLot, Mark, TicketLines, Work, discard_rungs, discard_rungs_noted, fact_event_id,
+    gates_of, hold_evidenced, recaused, tape_error, want_cancel,
 };
 use super::effect::{self, Add, Under, add_details};
 use super::request::{AddKind, AddRequest};
@@ -105,16 +107,21 @@ pub(in crate::composition::manage) fn ladder_mark_tick(
     };
     let mut partial = Vec::new();
     let mut rearm = Vec::new();
+    let mut folded = Vec::new();
     for acted in &decided {
         for action in &acted.actions {
             match (action.verb, acted.rung, code(&action.args)) {
                 (Verb::Record, RungRef::Plan(index), "LADDER_LEG_PARTIAL") => partial.push(index),
+                (Verb::Record, RungRef::Plan(index), "LADDER_LEG_WITHDRAWN_BELOW_STOP") => {
+                    folded.push(index);
+                }
                 (Verb::RearmRung, RungRef::Plan(index), _) => rearm.push(index),
                 (other, ..) => return Err(not_acted(acted, other)),
             }
         }
     }
     effect::note_partial(lot, &partial)?;
+    note_folded(lot, &folded);
     effect::rearm(work, lot, &recaused(&leg, Cause::LadderRearm), &rearm)?;
 
     // ── mark: over the rungs the re-arm left ──
@@ -134,6 +141,7 @@ pub(in crate::composition::manage) fn ladder_mark_tick(
     let mut under_stop = Vec::new();
     let mut notes: Vec<(&str, Price)> = Vec::new();
     let mut discards = Vec::new();
+    let mut withdrawn = Vec::new();
     let mut asked = None;
     for acted in &decided {
         for action in &acted.actions {
@@ -150,6 +158,10 @@ pub(in crate::composition::manage) fn ladder_mark_tick(
                 }
                 (Verb::DiscardRung, RungRef::Plan(index), "LADDER_DISCARD") => {
                     discards.push(index);
+                }
+                // Lead int78: a person's leg the print came to at or under their highest line.
+                (Verb::DiscardRung, RungRef::Plan(index), "LADDER_LEG_WITHDRAWN_BELOW_STOP") => {
+                    withdrawn.push(index);
                 }
                 // l8's link states the prices the write-off was judged against.
                 (Verb::Emit, _, name) => {
@@ -185,6 +197,12 @@ pub(in crate::composition::manage) fn ladder_mark_tick(
         &notes,
     )?;
     discard_rungs(work, lot, &recaused(&leg, Cause::LadderDiscard), &discards)?;
+    discard_rungs(
+        work,
+        lot,
+        &recaused(&leg, Cause::LegWithdrawnBelowStop),
+        &withdrawn,
+    )?;
     let Some(index) = asked else {
         return Ok(());
     };
@@ -202,6 +220,13 @@ pub(in crate::composition::manage) fn ladder_mark_tick(
         context: judge.context(),
     };
     let details = add_details(lot, account, &under);
+    // Owner ticket design 2026-10-19: a person's leg goes as theirs, with its command's amount
+    // confirmation.
+    let person = lot.state.ladder().rung(index).and_then(|rung| {
+        lot.memory
+            .ticket()
+            .and_then(|ticket| ticket.legs.get(rung.id().as_str()).copied())
+    });
     let added = effect::add(
         work,
         lot,
@@ -218,6 +243,7 @@ pub(in crate::composition::manage) fn ladder_mark_tick(
             facts: leg.facts.clone(),
             source_seq: leg.source_seq,
             details,
+            person,
         },
         &under,
     )?;
@@ -239,6 +265,28 @@ pub(in crate::composition::manage) fn ladder_mark_tick(
         Added::NoBudget => {
             discard_rungs(work, lot, &recaused(&leg, Cause::LadderDiscard), &[index])
         }
+    }
+}
+
+/// The person's carried-over legs a print at or under their highest stop line came to (ladder
+/// l5r, lead int78): each marked withdrawn in the lot's ticket (`TicketLines::ended`), so its
+/// re-arm never lays it again (`leg_rearms`) and the desk shows it withdrawn below the stop.
+fn note_folded(lot: &mut ManagedLot, indexes: &[usize]) {
+    for &index in indexes {
+        let Some(id) = lot
+            .state
+            .ladder()
+            .rung(index)
+            .map(|rung| rung.id().to_string())
+        else {
+            continue;
+        };
+        lot.memory
+            .ticket
+            .get_or_insert_with(TicketLines::default)
+            .ended
+            .entry(id)
+            .or_insert_with(|| Cause::LegWithdrawnBelowStop.code().to_owned());
     }
 }
 

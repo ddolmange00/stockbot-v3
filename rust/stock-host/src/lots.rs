@@ -204,7 +204,8 @@ struct Planned {
 /// Every `position_state` row, converted in memory by `kind` (nothing written).
 fn plan(conn: &Connection, kind: Conversion) -> Result<Vec<Planned>, DomainError> {
     let mut stmt = conn.prepare(
-        "SELECT position_id, row_version, sidecar_json FROM position_state ORDER BY position_id",
+        "SELECT position_id, row_version, sidecar_json, state_json FROM position_state \
+         ORDER BY position_id",
     )?;
     let rows = stmt
         .query_map([], |r| {
@@ -212,12 +213,20 @@ fn plan(conn: &Connection, kind: Conversion) -> Result<Vec<Planned>, DomainError
                 r.get::<_, String>(0)?,
                 r.get::<_, i64>(1)?,
                 r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows
         .into_iter()
-        .map(|(position_id, row_version, sidecar)| {
+        .map(|(position_id, row_version, sidecar, state)| {
+            // The lot's stop in force (a rollback reads it for a person's stop lines, lead int75
+            // B): its book's own reader.
+            let stop = || {
+                serde_json::from_str::<stock_position::PositionState>(&state)
+                    .map(|state| state.stop())
+                    .map_err(|error| error.to_string())
+            };
             let conversion = serde_json::from_str::<Value>(&sidecar)
                 .map_err(|error| SidecarRefusal {
                     code: "SIDECAR_UNREADABLE",
@@ -225,7 +234,7 @@ fn plan(conn: &Connection, kind: Conversion) -> Result<Vec<Planned>, DomainError
                 })
                 .and_then(|stored| match kind {
                     Conversion::Migrate => convert_sidecar(&stored).map(Converted::from),
-                    Conversion::Rollback => rollback_sidecar(&stored).map(Converted::from),
+                    Conversion::Rollback => rollback_sidecar(&stored, stop()).map(Converted::from),
                 });
             Planned {
                 position_id,

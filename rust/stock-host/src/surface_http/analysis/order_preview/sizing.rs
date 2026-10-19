@@ -173,7 +173,7 @@ fn aligned(a: Fixed, b: Fixed) -> Result<(i128, i128), String> {
 }
 
 /// `a + b` at the finer scale.
-fn add(a: Fixed, b: Fixed) -> Result<Fixed, String> {
+pub(super) fn add(a: Fixed, b: Fixed) -> Result<Fixed, String> {
     let scale = a.scale().max(b.scale());
     let (a, b) = aligned(a, b)?;
     let raw = i64::try_from(a + b).map_err(|_| "amount out of range".to_string())?;
@@ -181,7 +181,7 @@ fn add(a: Fixed, b: Fixed) -> Result<Fixed, String> {
 }
 
 /// `price × qty` at the price's scale.
-fn times(price: Fixed, qty: i64) -> Result<Fixed, String> {
+pub(super) fn times(price: Fixed, qty: i64) -> Result<Fixed, String> {
     let raw = i128::from(price.raw()) * i128::from(qty);
     let raw = i64::try_from(raw).map_err(|_| "notional out of range".to_string())?;
     Fixed::new(raw, price.scale()).map_err(|error| error.to_string())
@@ -298,7 +298,7 @@ pub fn loss_at_stop(
 }
 
 /// `a − b` at the finer scale, signed.
-fn sub(a: Fixed, b: Fixed) -> Result<Fixed, String> {
+pub(super) fn sub(a: Fixed, b: Fixed) -> Result<Fixed, String> {
     let scale = a.scale().max(b.scale());
     let (a, b) = aligned(a, b)?;
     let raw = i64::try_from(a - b).map_err(|_| "amount out of range".to_string())?;

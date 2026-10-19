@@ -1845,6 +1845,36 @@ impl PlannedLadder {
         PlannedLadder::with_quantities(rungs, self.quantities)
     }
 
+    /// The plan a person's `ADD` in legs lays ([`crate::PositionEvent::HumanLegsPlanned`],
+    /// owner ticket design 2026-10-19): `legs` — each a `PLANNED` ladder leg — appended as the
+    /// next generation, the plan's quantities the person's from then on
+    /// ([`LadderQuantities::DeclaredRising`]: prices still strictly descend within the
+    /// generation), through the same geometry gate as [`PlannedLadder::new`]. Nothing is written
+    /// off: the reducer refuses it while the plan's own legs are planned or live.
+    pub(crate) fn with_person_legs(
+        &self,
+        legs: Vec<LadderRung>,
+    ) -> Result<PlannedLadder, PositionError> {
+        let generation = self
+            .generation()
+            .checked_add(1)
+            .ok_or(PositionError::Overflow("planned_ladder.generation"))?;
+        let mut rungs = self.rungs.clone();
+        for leg in legs {
+            if leg.kind != RungKind::Ladder
+                || leg.status != RungStatus::Planned
+                || leg.order.is_some()
+            {
+                return Err(PositionError::invalid_field(
+                    "planned_ladder.person_legs",
+                    "a person's legs are planned ladder legs",
+                ));
+            }
+            rungs.push(leg.in_generation(generation));
+        }
+        PlannedLadder::with_quantities(rungs, LadderQuantities::DeclaredRising)
+    }
+
     /// Every rung, in declaration order.
     pub fn rungs(&self) -> &[LadderRung] {
         &self.rungs
@@ -3187,6 +3217,20 @@ impl PositionState {
             let shares = match self.ladder.by_id(rung.id()) {
                 // Laid now: its whole request.
                 None => rung.planned_qty().raw(),
+                // A person's planned leg written off now: its whole request goes back; re-armed
+                // now, it takes it again (owner ticket design 2026-10-19).
+                Some((_, before))
+                    if before.status() == RungStatus::Planned
+                        && rung.status() == RungStatus::Discarded =>
+                {
+                    -rung.planned_qty().raw()
+                }
+                Some((_, before))
+                    if before.status() == RungStatus::Reaped
+                        && rung.status() == RungStatus::Planned =>
+                {
+                    rung.planned_qty().raw()
+                }
                 // Ended now: what it did not buy goes back.
                 Some((_, before)) if before.status().is_open() && !rung.status().is_open() => {
                     let bought = rung.filled_qty() - before.filled_qty();

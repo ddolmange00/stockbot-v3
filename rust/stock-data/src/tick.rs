@@ -158,6 +158,67 @@ fn us_tick_size(price: Price) -> Result<Fixed, KernelError> {
     })
 }
 
+/// One band of a market's tick grid as a table states it: every price at or above `from` (up to
+/// the next band's `from`) steps by `step` ([`tick_bands`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TickBand {
+    /// The band's lower bound, inclusive.
+    pub from: Price,
+    /// Its tick.
+    pub step: Fixed,
+}
+
+/// The tick grid of `market` as a table, lowest band first, at the market's price scale
+/// ([`MarketId::price_scale`]): the KRX 호가가격단위 (NXT quotes on the same grid) from 0, the SEC
+/// Rule 612 two bands ($0.0001 under $1, $0.01 at and above it) — the same two tables
+/// [`tick_size`] reads, restated by none (owner ticket design 2026-10-19: the desk's price
+/// steppers read it from the order preview).
+///
+/// # Errors
+///
+/// [`KernelError::Overflow`] / [`KernelError::Domain`] when a bound leaves `i64` at the scale.
+pub fn tick_bands(market: MarketId) -> Result<Vec<TickBand>, KernelError> {
+    let scale = market.price_scale();
+    let factor = pow10(scale)?;
+    let at = |raw: i64| -> Result<Fixed, KernelError> { Ok(Fixed::new(raw, scale)?) };
+    let mut out = Vec::new();
+    match market {
+        MarketId::Kr => {
+            let mut from = 0_i64;
+            for (upper_won, tick_won) in KR_STOCK_TICK_BANDS {
+                out.push(TickBand {
+                    from: at(from.checked_mul(factor).ok_or(KernelError::Overflow)?)?,
+                    step: at(tick_won.checked_mul(factor).ok_or(KernelError::Overflow)?)?,
+                });
+                if let Some(upper) = upper_won {
+                    from = upper;
+                }
+            }
+        }
+        MarketId::Us => {
+            let mut from = 0_i64;
+            for (upper_dollars, tick_decimals) in US_TICK_BANDS {
+                let headroom = scale.checked_sub(tick_decimals).ok_or_else(|| {
+                    KernelError::InvalidParameter {
+                        name: "scale",
+                        reason: format!(
+                            "scale {scale} cannot represent the 1e-{tick_decimals} US tick grid"
+                        ),
+                    }
+                })?;
+                out.push(TickBand {
+                    from: at(from.checked_mul(factor).ok_or(KernelError::Overflow)?)?,
+                    step: at(pow10(headroom)?)?,
+                });
+                if let Some(upper) = upper_dollars {
+                    from = upper;
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Whether `price_raw` (already at the comparison scale) is below a band's
 /// exclusive upper bound.
 ///

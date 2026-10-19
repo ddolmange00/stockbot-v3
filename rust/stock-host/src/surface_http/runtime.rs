@@ -4200,6 +4200,14 @@ pub fn position(
             evidence::insert_score_card(map, &tree, cut);
             // T1.7: a capital action moved the person's take-profit line or dropped a memory.
             evidence::insert_rebase_notes(map, conn, &position.position_id);
+            // Owner ticket design 2026-10-19: the lot's lines with their money — the sell slot's
+            // own builder (`analysis::order_preview::lines`). The positions list carries none (the
+            // held entry fee is a lot-journal replay per lot, too heavy for every poll).
+            let (lines, why) = position_lines(config, conn, &position, now_us);
+            map.insert("lines".into(), lines);
+            if !why.is_null() {
+                map.insert("lines_blank_reason".into(), why);
+            }
         }
         let market = opened.instruments.market(&position.instrument_id);
         return Ok((
@@ -4217,6 +4225,102 @@ pub fn position(
         ));
     }
     Err(Refused::NotFound(format!("포지션 {id} 없음")))
+}
+
+/// `ui.runtime_position.v1` `position.lines` (owner ticket design 2026-10-19): the lot's lines
+/// as the sell slot states them (`analysis::order_preview::lines::lot_lines`, its own builder) —
+/// a take-profit line's status from the lot's record alone (its order works, or it waits: the
+/// sell slot judges the bid and the slot) — or why none.
+fn position_lines(
+    config: &RuntimeConfig,
+    conn: &rusqlite::Connection,
+    position: &Position,
+    now_us: i64,
+) -> (Value, Value) {
+    use super::analysis::order_preview::lines;
+    use crate::composition::manage::{highest_stop_line, nearer_stop, tp_window};
+    let memory = match serde_json::from_value::<ManageMemory>(position.sidecar.clone()) {
+        Ok(memory) => memory,
+        Err(error) => {
+            return (
+                Value::Null,
+                blank::unjudgeable(
+                    format!("러너 관리 기록을 읽지 못함 — 줄을 보일 수 없음: {error}"),
+                    "runtime.sqlite position_state sidecar_json",
+                    "기록 해석 실패",
+                ),
+            );
+        }
+    };
+    let state = &position.state;
+    let market = memory.market();
+    let now_ns = now_us.saturating_mul(NANOS_PER_MICRO);
+    let shadow = super::outlook::shadow(config)
+        .ok()
+        .map(|(shadow, _)| shadow);
+    let fees = shadow
+        .as_ref()
+        .and_then(|shadow| shadow.order_fees(&position.account_id));
+    let fee_fn = fees.as_ref().map(lines::fee_fn);
+    let calendar = shadow
+        .as_ref()
+        .and_then(|shadow| shadow.market_calendar(market));
+    let unit = lines::Unit::read(conn, &position.account_id, market, now_ns);
+    let resting = memory.take_profit_working();
+    let stop_line = nearer_stop(
+        false,
+        highest_stop_line(&memory, state),
+        state.tp1_guard().map(|guard| guard.line()),
+    );
+    let tps = lines::tp_lines_of(&memory, state);
+    let nearest = tps.first().map(|line| line.price);
+    let tp_status = |_: usize, line: lines::Line, _: bool| -> lines::TpStatus {
+        let rests = resting.is_some_and(|(_, limit)| limit.is_none_or(|limit| limit == line.price));
+        if rests {
+            let window = tp_window(line.price, stop_line, memory.atr_at_entry());
+            return Ok((
+                "RESTING",
+                json!({
+                    "code": "DESK_TP_RESTS",
+                    "args": {"basis": window.basis.code(), "rest_from": fixed(window.rest_from)},
+                }),
+            ));
+        }
+        let cause = if nearest == Some(line.price) {
+            "NOT_RESTING"
+        } else {
+            "NOT_NEAREST"
+        };
+        Ok((
+            "WAITING",
+            json!({
+                "code": "PM_HUMAN_TP_WAITING",
+                "args": {
+                    "line": fixed(line.price),
+                    "nearest": fixed(nearest.unwrap_or(line.price)),
+                    "cause": cause,
+                },
+            }),
+        ))
+    };
+    let found = lines::lot_lines(&lines::LotIn {
+        state,
+        memory: &memory,
+        held_entry_fee: lines::held_entry_fee(conn, &position.account_id, &position.lot_id, state),
+        fee: fee_fn
+            .as_ref()
+            .map(|fee| fee as super::analysis::order_preview::sizing::FeeOf<'_>),
+        unit: &unit,
+        calendar: calendar
+            .as_deref()
+            .map(|calendar| calendar as &dyn stock_data::calendar::MarketCalendar),
+        now_ns,
+        tp_status: &tp_status,
+    });
+    match found {
+        Ok(cell) => (cell, Value::Null),
+        Err(why) => (Value::Null, why),
+    }
 }
 
 /// A candidate's record by id, for a position's `thesis` at request time:

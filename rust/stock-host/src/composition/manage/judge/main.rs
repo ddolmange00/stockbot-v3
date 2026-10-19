@@ -132,6 +132,7 @@ pub(in crate::composition::manage) fn main_tick(
             facts: facts.clone(),
             source_seq,
             details,
+            person: None,
         },
         &under,
     )?;

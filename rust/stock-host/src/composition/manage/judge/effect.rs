@@ -136,6 +136,10 @@ pub(super) struct Add<'d> {
     /// The detail a hold of the gate records, by the gate row that held it (the block an add
     /// block names: `add_gate`'s text).
     pub(super) details: Vec<(&'static str, String)>,
+    /// A person's leg (owner ticket design 2026-10-19, `TicketLines::legs`): `Some` with the
+    /// amount confirmation its command carried — its order goes as the person's (actor `HUMAN`)
+    /// carrying it; `None` for the system's.
+    pub(super) person: Option<bool>,
 }
 
 /// A raise compose chose.
@@ -311,12 +315,14 @@ pub(super) fn sell(
                 cancel_first(work, lot, first, reason == HoldReason::ProtectionOverdue)?;
             }
             // A protective sell waiting on a working one keeps the pair's take-profit touch
-            // order from going back in front of it (safety audit #6 LOW-1, `take_profit`).
-            if sell.request.class == SellClass::Protective
+            // order from going back in front of it (safety audit #6 LOW-1, `take_profit`); so
+            // does a decided exit the take-profit yields to (g17c, lead int75 A).
+            if (sell.request.class == SellClass::Protective
                 && matches!(
                     reason,
                     HoldReason::ExitWorking | HoldReason::ProtectionOverdue
-                )
+                ))
+                || first == Some(CancelReason::TpYieldsToExit)
             {
                 lot.memory.protect_waiting_ns = Some(under.now);
             }
@@ -511,13 +517,24 @@ pub(super) fn add(
     }
     let decision = Decision {
         cause: add.request.cause,
-        actor: ActionActor::Auto,
+        actor: if add.person.is_some() {
+            ActionActor::Human
+        } else {
+            ActionActor::Auto
+        },
         facts: add.facts,
         class: PriorityClass::Position,
         source_seq: add.source_seq,
         at_ns: under.now,
         account: under.account,
         context: under.context,
+    };
+    let terms = match add.person {
+        Some(high_value) => super::super::OrderTerms {
+            tif: super::super::OrderTerms::MACHINE.tif,
+            high_value,
+        },
+        None => super::super::OrderTerms::MACHINE,
     };
     emit_add(
         work,
@@ -527,7 +544,7 @@ pub(super) fn add(
         add.prefix,
         add.intent_id,
         add.evidence,
-        super::super::OrderTerms::MACHINE,
+        terms,
     )
 }
 
@@ -747,6 +764,7 @@ fn gate(
     under: &Under<'_>,
 ) -> Result<(Gated, Vec<Unknown>), ManageError> {
     let sell_working = work.sell_working(lot);
+    let take_profit_resting = work.take_profit_resting(lot);
     let human_sell_resting = work.human_sell_resting(lot);
     let human_buy_working = work.human_buy_working(lot);
     // §9-5 (8th audit I1-A, gate g4l): a live account's request is held when the live link's room
@@ -768,7 +786,16 @@ fn gate(
                 1
             } else if sell.class == SellClass::Protective {
                 let overdue = protection_overdue(lot, under.now);
-                match cancel_first_frames(work, lot, overdue) {
+                match cancel_first_frames(work, lot, CancelReason::ProtectCancelFirst, overdue) {
+                    0 => 0,
+                    cancels => cancels.saturating_add(1),
+                }
+            } else if take_profit_resting
+                && !matches!(sell.cause, Cause::HumanTp | Cause::Tp2TakeProfit)
+            {
+                // g17c (lead int75 A): a decided exit behind a resting take-profit asks it to
+                // cancel first, its own order following once answered — counted with it.
+                match cancel_first_frames(work, lot, CancelReason::TpYieldsToExit, false) {
                     0 => 0,
                     cancels => cancels.saturating_add(1),
                 }
@@ -798,6 +825,7 @@ fn gate(
             price,
             sell_working,
             human_sell_resting: human_sell_resting.is_some(),
+            take_profit_resting,
             human_buy_working: human_buy_working.is_some(),
             backoff: backoff.clone(),
             live_room,
@@ -1068,7 +1096,12 @@ fn exit(
 ) -> Result<(), ManageError> {
     let cause = sell.request.cause;
     lot.memory.last_hold = None;
-    if sell.request.class == SellClass::Protective {
+    // The sell waiting on a working one goes: the take-profit may rest again behind it (a
+    // protective sell's, and a decided exit's the take-profit yielded to — g17c); a take-profit's
+    // own touch order leaves the mark as it is.
+    if sell.request.class == SellClass::Protective
+        || !matches!(cause, Cause::HumanTp | Cause::Tp2TakeProfit)
+    {
         lot.memory.protect_waiting_ns = None;
     }
     let (actor, class) = match sell.issuer {
@@ -1101,15 +1134,17 @@ fn exit(
         Issuer::Machine | Issuer::Filing(_) | Issuer::HumanTp(_) => None,
     };
     if let Issuer::HumanTp(line) = &sell.issuer {
-        // A person's take-profit line touched (§9-3, audit #5 HIGH-2): the lot's whole quantity
-        // at the line for the day — withdrawn when the bid leaves the line (`take_profit`), and a
+        // A person's take-profit line touched (§9-3, audit #5 HIGH-2): the shares its watch asked
+        // — the nearest ticket line's own (owner ticket design 2026-10-19: a farther line's are
+        // never sold at the nearer price, int75), the lot's whole quantity with the single line —
+        // at the line for the day; withdrawn when the bid leaves the line (`take_profit`), and a
         // protective decision cancels it first (`cancel_first`).
         emit_exit(
             work,
             lot,
             &decision,
             &super::super::Sell {
-                qty: lot.state.qty(),
+                qty: sell.request.qty.unwrap_or(lot.state.qty()),
                 limit: Some(*line),
                 purpose: Purpose::Reduce,
                 registered: Purpose::Reduce,

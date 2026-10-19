@@ -44,7 +44,7 @@
 
 [table]
 machine = "gate"
-version = "gate.2026-10-19.4"
+version = "gate.2026-10-19.5"
 events = ["request", "entry_rejected"]
 params = ["market_stale_ns"]
 classes = ["class_protective", "class_discretionary", "class_reduce", "class_raise", "class_add", "class_pyramid", "class_entry", "class_starter"]
@@ -786,9 +786,21 @@ when = "class_add AND NOT class_pyramid AND sell_working AND venue_refuses_buy_b
 do = ["hold(EXIT_WORKING)"]
 code = "EXIT_WORKING"
 
-# Any other request waits for the working sell. A person's take-profit touch order works only
-# while the bid touches its line (STAGE-BOUNDARIES §9-3, audit #5 HIGH-2), so nothing waits
-# behind it for a session.
+# A discretionary exit or a reduce decided while the pair's working sell is a resting
+# take-profit (lead int75 A, safety recheck HIGH 10-19): a person's ticket line rests on Shadow
+# and paper whatever the bid, so a decided exit would wait behind it for the session. The
+# take-profit is asked to cancel first and the sell holds until the venue answers - as a
+# protective sell does (g17p) - then goes. A take-profit never withdraws another (it waits, g17).
+[[row]]
+id = "g17c"
+event = "request"
+when = "(class_discretionary OR class_reduce) AND take_profit_resting AND NOT request_is_take_profit"
+do = ["cancel(LADDER_TP_YIELDS_TO_EXIT)", "hold(EXIT_WORKING)"]
+code = "EXIT_WORKING"
+
+# Any other request waits for the working sell. A person's single take-profit line's touch
+# order works only while the bid touches its line (STAGE-BOUNDARIES §9-3, audit #5 HIGH-2), and
+# a decided exit withdraws a resting one first (g17c), so nothing waits behind it for a session.
 [[row]]
 id = "g17"
 event = "request"

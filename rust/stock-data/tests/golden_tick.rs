@@ -10,7 +10,7 @@
 //! is `$0.99995`, which needs scale 5 to exist at all and rounds up to `$1.00000`.
 
 use stock_data::error::KernelError;
-use stock_data::tick::{is_tick_aligned, round_to_market_tick, tick_size};
+use stock_data::tick::{is_tick_aligned, round_to_market_tick, tick_bands, tick_size};
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, RoundMode};
 
@@ -225,5 +225,49 @@ fn us_refuses_a_non_positive_price() {
             is_tick_aligned(MarketId::Us, price(raw, 4)),
             Err(KernelError::InvalidParameter { name: "price", .. })
         ));
+    }
+}
+
+/// The table the desk's price steppers read (owner ticket design 2026-10-19): the same bands
+/// `tick_size` reads, lowest first at the market's price scale, each band's step what
+/// `tick_size` gives at its lower bound.
+#[test]
+fn the_tick_table_is_the_grid_tick_size_reads() {
+    let kr: Vec<(i64, i64)> = tick_bands(MarketId::Kr)
+        .expect("KR table")
+        .iter()
+        .map(|band| (band.from.raw(), band.step.raw()))
+        .collect();
+    assert_eq!(
+        kr,
+        vec![
+            (0, 1),
+            (2_000, 5),
+            (5_000, 10),
+            (20_000, 50),
+            (50_000, 100),
+            (200_000, 500),
+            (500_000, 1_000),
+        ]
+    );
+    let us: Vec<(i64, u8, i64)> = tick_bands(MarketId::Us)
+        .expect("US table")
+        .iter()
+        .map(|band| (band.from.raw(), band.from.scale(), band.step.raw()))
+        .collect();
+    assert_eq!(us, vec![(0, 4, 1), (10_000, 4, 100)]);
+    for (market, scale) in [(MarketId::Kr, 0), (MarketId::Us, 4)] {
+        for band in tick_bands(market).expect("table") {
+            if band.from.raw() > 0 {
+                assert_eq!(
+                    tick_size(market, price(band.from.raw(), scale))
+                        .expect("positive")
+                        .raw(),
+                    band.step.raw(),
+                    "{market:?} from {}",
+                    band.from.raw()
+                );
+            }
+        }
     }
 }

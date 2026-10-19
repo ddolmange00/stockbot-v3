@@ -226,3 +226,15 @@ ko = "단타 급등 — 본절을 세운 뒤 보유의 3분의 1 익절(로트�
 kind = "decision"
 severity = "notice"
 measure = ["exit_attribution"]
+
+# 사람의 주문표(정민님 2026-10-19 확정 설계 · 리드 10-19) — 로트 손절선보다 위의 사람 손절선.
+
+[[reason]]
+code = "EXIT_HUMAN_STOP_LINE"
+ko = "사람의 위쪽 손절선 이탈 — 그 선의 수량만 보호 매도"
+detail = "로트 손절(가장 낮은 선)보다 위에 둔 사람의 손절선에 가격이 닿으면 닿은 선들의 수량만 판다(x3h) — 나머지는 아래 선과 로트 손절이 지킨다"
+kind = "decision"
+severity = "warn"
+measure = ["exit_attribution"]
+family = "protective"
+same_as = "pm:EXIT_HUMAN_STOP_LINE"

@@ -608,6 +608,71 @@ fn a_system_reduce_waits_out_its_backoff_and_a_persons_buy() {
     assert_ne!(chain_row(&out[2]), "g17b");
 }
 
+/// Lead int75 A (safety recheck HIGH, 10-19): a discretionary exit or a reduce decided while the
+/// pair's working sell is a resting take-profit asks it to cancel first and holds (g17c); a
+/// take-profit's own touch order never withdraws another (g17); a working sell that is no
+/// take-profit holds as before (g17).
+///
+/// | # | request | take-profit resting | a take-profit | row |
+/// |---|---|---|---|---|
+/// | 0 | D | T | F | g17c: cancel first, EXIT_WORKING |
+/// | 1 | R | T | F | g17c |
+/// | 2 | R | T | T | g17 |
+/// | 3 | D | F | F | g17 |
+#[test]
+fn a_decided_exit_withdraws_a_resting_take_profit_first() {
+    let catalogue = catalogue();
+    let gate = Table::<Gate>::load(GATE, &catalogue, &Spelled).expect("gate");
+    let subjects = (0..4)
+        .map(|_| Subject {
+            state: GateState::Requested,
+            event: Some("request".to_owned()),
+        })
+        .collect::<Vec<_>>();
+    let all = |code: &str| codes(&[Some(code), Some(code), Some(code), Some(code)]);
+    let columns = vec![
+        ("lot_open_or_reducing", pattern("TTTT")),
+        ("session_regular", pattern("TTTT")),
+        ("session_known", pattern("TTTT")),
+        ("manage_window", pattern("TTTT")),
+        ("matching_window", pattern("TTTT")),
+        ("decision_data_actionable", pattern("TTTT")),
+        ("market_event_age_ns", Column::Number(vec![num(1); 4])),
+        ("market_stale_ns", Column::Number(vec![num(900); 4])),
+        ("truth_state", all("MATCHED")),
+        ("quote_state", all("USABLE")),
+        ("vi_state", all("CLEAR")),
+        ("disclosure_gate", all("CLEAR")),
+        ("class_discretionary", pattern("TFFT")),
+        ("class_reduce", pattern("FTTF")),
+        ("class_add", pattern("FFFF")),
+        ("class_pyramid", pattern("FFFF")),
+        ("class_raise", pattern("FFFF")),
+        ("class_protective", pattern("FFFF")),
+        ("class_entry", pattern("FFFF")),
+        ("reissue_backoff_holds", pattern("FFFF")),
+        ("human_buy_working", pattern("FFFF")),
+        ("sell_working", pattern("TTTT")),
+        ("take_profit_resting", pattern("TTTF")),
+        ("request_is_take_profit", pattern("FFTF")),
+    ];
+    let input = MatrixInput {
+        columns: ColumnInput::new(4, columns).expect("columns"),
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &gate.predicates()).expect("atoms");
+    let out = decide_batch(&gate, &subjects, &atoms).expect("decided");
+    assert_eq!(chain_row(&out[0]), "g17c");
+    assert_eq!(
+        decision_actions(&out[0]),
+        ["Cancel(LADDER_TP_YIELDS_TO_EXIT)", "Hold(EXIT_WORKING)"]
+    );
+    assert_eq!(chain_row(&out[1]), "g17c");
+    assert_eq!(chain_row(&out[2]), "g17");
+    assert_eq!(decision_actions(&out[2]), ["Hold(EXIT_WORKING)"]);
+    assert_eq!(chain_row(&out[3]), "g17");
+}
+
 /// The draft's standing first (plan.rs standing, gate 1; plan_starters 1-2):
 ///
 /// | # | request | state | facts | row |

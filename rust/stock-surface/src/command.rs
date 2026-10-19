@@ -273,6 +273,14 @@ code_enum! {
         /// retire): a line management watches, never an order resting at the broker. It sells
         /// nothing by itself and adds no exposure, so a moved revision never refuses it.
         TpLine => "TP_LINE",
+        /// Replace a held lot's ticket lines in one batch (owner ticket design 2026-10-19; target
+        /// `POSITION`): its stop lines (each share's stop only rises), its take-profit lines and
+        /// its close-confirmed invalidation line — a section absent is unchanged, and the runtime
+        /// takes the whole batch or none of it. Stops rise, take-profits sell, and clearing the
+        /// invalidation line leaves every stop where it was, so whatever revision it lands on it
+        /// cannot make the position larger or its worst loss deeper than the operator's screen
+        /// showed: a moved revision never refuses it.
+        LotLines => "LOT_LINES",
     }
 }
 
@@ -303,7 +311,7 @@ pub enum HumanCommandKind {
 
 impl HumanCommandKind {
     /// Every command, in declaration order.
-    pub const ALL: [HumanCommandKind; 21] = [
+    pub const ALL: [HumanCommandKind; 22] = [
         HumanCommandKind::RiskIncreasing(RiskIncreasing::Add),
         HumanCommandKind::RiskIncreasing(RiskIncreasing::NewEntry),
         HumanCommandKind::RiskIncreasing(RiskIncreasing::KillRelease),
@@ -323,6 +331,7 @@ impl HumanCommandKind {
         HumanCommandKind::RiskReducing(RiskReducing::LiveDisable),
         HumanCommandKind::RiskReducing(RiskReducing::StopRaise),
         HumanCommandKind::RiskReducing(RiskReducing::TpLine),
+        HumanCommandKind::RiskReducing(RiskReducing::LotLines),
         HumanCommandKind::Neutral(NeutralCommand::Note),
         HumanCommandKind::Neutral(NeutralCommand::Acknowledge),
     ];
@@ -357,7 +366,8 @@ impl HumanCommandKind {
     /// [`RiskReducing::PauseNewRisk`], [`RiskReducing::LiveDisable`]) or takes the runtime out of service
     /// ([`RiskReducing::Drain`], [`RiskReducing::Stop`]) or asks for broker
     /// truth ([`RiskReducing::RequestReconcile`]) or raises a stop
-    /// ([`RiskReducing::StopRaise`]) or sets a take-profit line ([`RiskReducing::TpLine`]), and
+    /// ([`RiskReducing::StopRaise`]) or sets a take-profit line ([`RiskReducing::TpLine`]) or
+    /// replaces a lot's ticket lines, stops only rising ([`RiskReducing::LotLines`]), and
     /// none of them can make
     /// the position larger than the operator's stale screen showed, whichever
     /// revision the runtime applies it to. "가능한 범위" is the runtime's half:

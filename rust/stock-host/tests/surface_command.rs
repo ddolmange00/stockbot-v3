@@ -2470,6 +2470,99 @@ async fn a_lots_take_profit_line_is_a_brake_on_its_order_account() {
     running.stop().await.unwrap();
 }
 
+/// Owner ticket design 2026-10-19 (lead 10-19): a lot's ticket lines are one batch — a brake on
+/// that lot, on every order account's row, sent on a moved revision. The door hands on the
+/// sections as asked (the stop lines, the take-profit lines — `[]` removes them —, the
+/// invalidation line or `NONE`), refuses what no ticket can say (no section, too many lines, a
+/// single-line key beside them), and the batch is idempotent: the same id with the same body
+/// answers the first verdict and sends nothing again, with another body it is `409`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lots_ticket_lines_are_one_idempotent_batch_on_its_order_account() {
+    let fx = fixture("lot-lines", true);
+    let terms = LiveDeclared {
+        venue: "TOSS".into(),
+        declaration_sha256: "b".repeat(64),
+        cash_validity_ns: 60_000_000_000,
+    };
+    let running = serve_with(&fx, live_config(&fx, &terms), Ok(PRINCIPAL)).await;
+    let addr = running.addr;
+    let envelope = availability(addr).await;
+    let token = token(&envelope);
+    let row = live_row(&envelope, "LOT_LINES");
+    assert_eq!(
+        (&row["allowed"], &row["risk_class"]),
+        (&json!(true), &json!("RISK_REDUCING")),
+        "{row}"
+    );
+    let lines = |id: &str, payload: Value| {
+        json!({
+            "command_id": id, "kind": "LOT_LINES",
+            "target": {"kind": "POSITION", "id": "POS-1"},
+            "expected_revision": 9_999, "reason": "손절선 나눔", "account": LIVE_ACCOUNT,
+            "payload": payload,
+        })
+    };
+    for (id, payload, code) in [
+        ("desk-lln-00000001", json!({}), "DESK_ORDER_FIELD_MISSING"),
+        (
+            "desk-lln-00000002",
+            json!({"stop_lines": [
+                {"price": "65000", "qty": "1"}, {"price": "64000", "qty": "1"},
+                {"price": "63000", "qty": "1"}, {"price": "62000", "qty": "1"}]}),
+            "DESK_TICKET_LINES_INVALID",
+        ),
+        (
+            "desk-lln-00000003",
+            json!({"stop_lines": [{"price": "65000", "qty": "1.5"}]}),
+            "DESK_ORDER_FIELD_INVALID",
+        ),
+        (
+            "desk-lln-00000004",
+            json!({"tp": "82000", "tp_lines": []}),
+            "DESK_ORDER_FIELD_INVALID",
+        ),
+    ] {
+        let refused = post(addr, &token, &lines(id, payload)).await;
+        assert_eq!(
+            (refused.status, refused.code().as_str()),
+            (422, code),
+            "{id}"
+        );
+    }
+    assert_eq!(fx.door.calls.load(Ordering::SeqCst), 0);
+    let batch = lines(
+        "desk-lln-00000010",
+        json!({
+            "stop_lines": [{"price": "66000", "qty": "4"}, {"price": "64000", "qty": "6"}],
+            "tp_lines": [],
+            "invalidation_line": "NONE",
+        }),
+    );
+    let sent = post(addr, &token, &batch).await;
+    assert_eq!(sent.status, 202, "{}", String::from_utf8_lossy(&sent.body));
+    let receipt = settled(addr, "desk-lln-00000010").await;
+    assert_eq!(receipt["kind"], "LOT_LINES", "{receipt}");
+    let again = post(addr, &token, &batch).await;
+    assert_eq!(
+        again.status, 200,
+        "the same batch answers its first verdict"
+    );
+    assert_eq!(
+        fx.door.calls.load(Ordering::SeqCst),
+        1,
+        "and sends nothing again"
+    );
+    let mut other = batch.clone();
+    other["payload"]["invalidation_line"] = json!("63000");
+    let conflict = post(addr, &token, &other).await;
+    assert_eq!(
+        (conflict.status, conflict.code().as_str()),
+        (409, "COMMAND_ID_CONFLICT")
+    );
+    assert_eq!(fx.door.calls.load(Ordering::SeqCst), 1);
+    running.stop().await.unwrap();
+}
+
 fn approval_rows(state: &Path) -> i64 {
     Connection::open(state.join("human.sqlite"))
         .unwrap()

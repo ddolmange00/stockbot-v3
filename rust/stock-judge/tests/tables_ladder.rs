@@ -259,6 +259,72 @@ fn a_print_moves_the_legs_as_the_traced_rungs() {
 /// |---|---|---|---|---|---|---|
 /// | 0 | no ladder | entry | Working | mark | T | l3: withdrawn |
 /// | 1 | no ladder | entry | Working | mark | F | l2n |
+/// Lead int78 (10-19): a print at or under the person's highest stop line in force (their
+/// `stop`) folds every leg of theirs it came to — a planned one written off (l5f), a working one
+/// asked to cancel (l5c), a carried-over one marked never to be laid again (l5r) — while the
+/// system's leg under its stop only waits (l5).
+///
+/// | # | rung | state | event | the person's | rows |
+/// |---|---|---|---|---|---|
+/// | 0 | leg | Planned | mark | T | l5f: written off |
+/// | 1 | leg | Working | mark | T | l5c: cancel |
+/// | 2 | leg | Reaped | mark_rearm | T | l5r: marked |
+/// | 3 | leg | Planned | mark | F | l5: waits |
+#[test]
+fn a_print_at_the_persons_highest_line_folds_their_legs() {
+    let catalogue = catalogue();
+    let ladder = Table::<Ladder>::load(LADDER, &catalogue, &Spelled).expect("ladder");
+    let subjects = vec![
+        rung(RungState::Planned, "mark"),
+        rung(RungState::Working, "mark"),
+        rung(RungState::Reaped, "mark_rearm"),
+        rung(RungState::Planned, "mark"),
+    ];
+    let tick = input(
+        4,
+        vec![
+            ("rung_is_leg", pattern("TTTT")),
+            ("rung_is_pyramid", pattern("FFFF")),
+            ("rung_is_entry", pattern("FFFF")),
+            ("rung_is_main", pattern("FFFF")),
+            ("rung_is_persons_leg", pattern("TTTF")),
+            ("rung_is_persons_add", pattern("FFFF")),
+            ("lot_terminal", pattern("FFFF")),
+            ("mark_before_rebase", pattern("FFFF")),
+            ("x_exit_decided", pattern("FFFF")),
+            ("ca_suspect_active", pattern("FFFF")),
+            ("ladder_lot", pattern("TTTT")),
+            ("held_entry_withdrawal", pattern("FFFF")),
+            ("contradicted", pattern("FFFF")),
+            ("lot_open_or_reducing", pattern("TTTT")),
+            ("lot_holds_shares", pattern("TTTT")),
+            ("entry_is_live", pattern("FFFF")),
+            ("mark_actionable", pattern("TTTT")),
+            ("mark", whole(&[Some(97); 4])),
+            ("stop", whole(&[Some(97); 4])),
+            ("avg_price", whole(&[Some(100); 4])),
+            ("leg_trigger", whole(&[Some(99); 4])),
+        ],
+    );
+    let atoms = AtomMatrix::build(&catalogue, &tick, &ladder.predicates()).expect("atoms");
+    let out = decide_batch(&ladder, &subjects, &atoms).expect("decided");
+    let rows: Vec<String> = out.iter().map(chain_row).collect();
+    assert_eq!(rows, ["l5f", "l5c", "l5r", "l5"]);
+    assert_eq!(
+        chain_actions(&out[0]),
+        ["DiscardRung(LADDER_LEG_WITHDRAWN_BELOW_STOP)"]
+    );
+    assert_eq!(
+        chain_actions(&out[1]),
+        ["Cancel(LADDER_LEG_WITHDRAWN_BELOW_STOP)"]
+    );
+    assert_eq!(
+        chain_actions(&out[2]),
+        ["Record(LADDER_LEG_WITHDRAWN_BELOW_STOP)"]
+    );
+    assert!(chain_actions(&out[3]).is_empty(), "the system's leg waits");
+}
+
 #[test]
 fn a_single_t4_entry_the_hold_presses_is_withdrawn() {
     let catalogue = catalogue();

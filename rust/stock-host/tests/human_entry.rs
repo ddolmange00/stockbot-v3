@@ -61,6 +61,10 @@ fn limit_buy(instrument: &InstrumentId) -> EntryAsk<'_> {
         tif: TimeInForce::Day,
         stop_line: won(66_000),
         tp_line: None,
+        legs: &[],
+        stop_lines: &[],
+        tp_lines: &[],
+        invalidation: None,
         playbook: None,
         confirm_high_value: false,
         expires_at_ns: T0 + 60_000_000_000,
@@ -525,4 +529,98 @@ fn a_persons_take_profit_line_rides_on_the_entry_above_its_limit_on_the_grid() {
         assert_eq!(refused.code, human::HUMAN_ORDER_UNPLACEABLE);
         assert!(refused.cause.starts_with(code), "{line}: {refused:?}");
     }
+}
+
+/// Owner ticket design 2026-10-19: a ticket's later legs and lines become the lot's — the legs
+/// its planned rungs of the person's shares ([`human::HumanEntry::starter`], origin `Person`, the
+/// 1R every leg filled and stopped at the lowest line: 10 × 4,000 + 10 × 3,000 + 20 × 2,000),
+/// the lines and the legs that are the person's its ticket ([`human::HumanEntry::ticket`]) — and
+/// the runner refuses a leg off the tick grid and a leg at or under the highest stop line.
+#[test]
+fn a_tickets_legs_and_lines_become_the_lots_plan_and_ticket() {
+    use stock_host::composition::manage::LadderOrigin;
+    use stock_position::RungKind;
+    use stock_runtime::human::HumanLine;
+
+    let line = |price: i64, qty: i64| HumanLine {
+        price: won(price),
+        qty: Qty::new(qty, 0).expect("qty"),
+    };
+    let instrument = instrument();
+    let legs = [line(69_000, 10), line(68_000, 20)];
+    let stops = [line(67_000, 15), line(66_000, 25)];
+    let tps = [line(75_000, 20)];
+    let ask = EntryAsk {
+        legs: &legs,
+        stop_lines: &stops,
+        tp_lines: &tps,
+        invalidation: Some(won(66_500)),
+        ..limit_buy(&instrument)
+    };
+    let entry = place(&ask, ExecutionMode::Shadow, Err(QUOTE_ABSENT)).expect("placed");
+    let starter = entry.starter.as_ref().expect("the legs are the lot's plan");
+    assert_eq!(starter.budget_1r.raw(), 110_000);
+    assert_eq!(starter.origin, LadderOrigin::Person);
+    assert_eq!(
+        starter
+            .rungs
+            .iter()
+            .map(|rung| (
+                rung.id.as_str(),
+                rung.kind,
+                rung.price.raw(),
+                rung.qty.raw()
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            ("leg2", RungKind::Ladder, 69_000, 10),
+            ("leg3", RungKind::Ladder, 68_000, 20),
+        ]
+    );
+    let ticket = entry.ticket.as_ref().expect("the lot's ticket");
+    assert_eq!(
+        ticket
+            .stops
+            .iter()
+            .map(|line| (line.price.raw(), line.qty.raw()))
+            .collect::<Vec<_>>(),
+        vec![(67_000, 15), (66_000, 25)]
+    );
+    assert_eq!(ticket.tps.len(), 1);
+    assert_eq!(ticket.invalidation, Some(won(66_500)));
+    assert_eq!(
+        ticket.legs.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["leg2", "leg3"]
+    );
+    assert_eq!(
+        entry.plan.intents[0].qty().raw(),
+        10,
+        "the order is the first leg"
+    );
+
+    let off_grid = [line(69_050, 10)];
+    let refused = place(
+        &EntryAsk {
+            legs: &off_grid,
+            ..ask.clone()
+        },
+        ExecutionMode::Shadow,
+        Err(QUOTE_ABSENT),
+    )
+    .expect_err("off the grid");
+    assert!(
+        refused.cause.starts_with("EXEC_LINE_OFF_TICK"),
+        "{refused:?}"
+    );
+    let high = [line(68_000, 15), line(66_000, 25)];
+    let refused = place(
+        &EntryAsk {
+            stop_lines: &high,
+            ..ask.clone()
+        },
+        ExecutionMode::Shadow,
+        Err(QUOTE_ABSENT),
+    )
+    .expect_err("a leg at the highest line");
+    assert_eq!(refused.code, human::BELOW_INVALIDATION, "{refused:?}");
 }

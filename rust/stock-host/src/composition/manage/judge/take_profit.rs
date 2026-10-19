@@ -61,12 +61,12 @@
 
 use stock_data::calendar::{MarketCalendar, SessionState};
 use stock_domain::numeric::Price;
-use stock_position::{ExitReason, PositionPhase};
+use stock_position::{ExitReason, PositionPhase, RungKind, RungStatus};
 use stock_runtime::event::EventId;
 
 use super::super::{
-    CancelReason, Cause, InstrumentGates, Judge, ManageError, ManageGates, ManagedLot, QuoteState,
-    Work, gates_of, tape_error, want_cancel,
+    BP, CancelReason, Cause, InstrumentGates, Judge, LEG_ARMING_BAND_BP, ManageError, ManageGates,
+    ManagedLot, QuoteState, Work, gates_of, tape_error, want_cancel,
 };
 use super::effect::{self, Feed, Issuer, Sell, Under};
 use super::request::{SellClass, SellOrigin, SellRequest};
@@ -196,6 +196,28 @@ pub fn nearer_stop(guarded: bool, stop: Option<Price>, guard: Option<Price>) -> 
     }
 }
 
+/// Whether the price came to one of the person's planned legs of `lot` (owner ticket design
+/// 2026-10-19, `TicketLines::legs`): `bid` within [`LEG_ARMING_BAND_BP`] above it over the lot's
+/// stop, or under it — the leg would rest or go now, and the pair's one side at a time is the
+/// person's leg's. The system's own legs never take a person's sell away (gate `g17h`: they wait
+/// for it).
+fn leg_near(lot: &ManagedLot, bid: Price) -> bool {
+    let stop = lot.state.stop().map_or(0, |stop| stop.raw());
+    let Some(ticket) = lot.memory.ticket() else {
+        return false;
+    };
+    lot.state.ladder().rungs().iter().any(|rung| {
+        let trigger = rung.trigger_price();
+        rung.kind() == RungKind::Ladder
+            && rung.status() == RungStatus::Planned
+            && ticket.legs.contains_key(rung.id().as_str())
+            && trigger.scale() == bid.scale()
+            && trigger.raw() > stop
+            && i128::from(bid.raw()) * i128::from(BP)
+                <= i128::from(trigger.raw()) * i128::from(BP + LEG_ARMING_BAND_BP)
+    })
+}
+
 /// The clock's watch of `lot`'s take-profit line at `now` — a person's (module doc: TP2 is the
 /// strong-band judgment's).
 pub(in crate::composition::manage) fn tp_watch_tick(
@@ -230,10 +252,11 @@ fn watch(
         _ => None,
     };
     // The rest band (module doc): on the lot's entry ATR, else the touch rule; the nearer stop
-    // line under the lot's shares — the higher of its stop and the guard's line.
+    // line under the lot's shares — the higher of its stop (a person's highest stop line in force,
+    // owner ticket design 2026-10-19) and the guard's line.
     let stop_line = nearer_stop(
         false,
-        lot.state.stop(),
+        super::super::highest_stop_line(&lot.memory, &lot.state),
         lot.state.tp1_guard().map(|guard| guard.line()),
     );
     let window = tp_window(line, stop_line, lot.memory.atr_at_entry);
@@ -243,6 +266,16 @@ fn watch(
         .iter()
         .find(|(_, ticket)| ticket.cause == Cause::HumanTp && ticket.order.working())
         .map(|(intent, _)| intent.clone());
+    // Owner ticket design 2026-10-19 (lead decision 3): a ticket's take-profit lines are resting
+    // `LIMIT` sells — on Shadow and paper the nearest rests whatever the bid, under the one-sell
+    // rule; on a live account (the broker-side backup stop's venue) audit #5 HIGH-2's band holds:
+    // it rests only inside `TP_ARM` of the price. The single line of the older form (`tp_line`,
+    // `TP_LINE`) keeps that band on every venue. Near the stop it is withdrawn everywhere.
+    let single = lot
+        .memory
+        .ticket()
+        .is_none_or(|ticket| ticket.tps.is_empty());
+    let banded = account.live_caps.is_some() || single;
     if let Some(intent) = touching {
         match bid {
             None => want_cancel(work, lot, &intent, CancelReason::HumanTpUnquoted)?,
@@ -250,7 +283,13 @@ fn watch(
             Some(bid) if window.near(bid) => {
                 want_cancel(work, lot, &intent, CancelReason::HumanTpNearStop)?;
             }
-            Some(bid) if window.under(bid) => {
+            // Owner ticket design 2026-10-19: one side of the pair at a time — the take-profit
+            // yields to the lot's leg the price came to (g17h holds a buy beside a person's
+            // resting sell), so the leg goes.
+            Some(bid) if leg_near(lot, bid) => {
+                want_cancel(work, lot, &intent, CancelReason::HumanTpYieldsToLeg)?;
+            }
+            Some(bid) if banded && window.under(bid) => {
                 want_cancel(work, lot, &intent, CancelReason::HumanTpUntouched)?;
             }
             Some(_) => {}
@@ -261,7 +300,7 @@ fn watch(
         return Ok(());
     };
     if !account.order_capable
-        || window.under(bid)
+        || (banded && window.under(bid))
         || window.near(bid)
         || lot.memory.contradicted
         || lot.memory.x_exit.is_some()
@@ -277,6 +316,7 @@ fn watch(
             .values()
             .any(|ticket| ticket.order.working())
         || work.buy_working(lot)
+        || leg_near(lot, bid)
     {
         return Ok(());
     }
@@ -289,7 +329,8 @@ fn watch(
     if waits {
         return Ok(());
     }
-    let qty = lot.state.qty();
+    // The nearest line's shares (owner ticket design 2026-10-19), the lot's with the single line.
+    let qty = super::super::tp_touch_qty(lot);
     if let Ok(band) = instrument.price_band
         && band.upper.scale() == line.scale()
         && (line.raw() > band.upper.raw() || line.raw() < band.lower.raw())

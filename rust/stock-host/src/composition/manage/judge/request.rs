@@ -151,6 +151,9 @@ pub(in crate::composition::manage) struct RequestCtx<'a> {
     /// A person's sell of the lot's account and instrument rests (`Work::human_sell_resting`,
     /// §9-3, audit #5 HIGH-2).
     pub(super) human_sell_resting: bool,
+    /// The pair's working sell is a resting take-profit (`Work::take_profit_resting`, gate
+    /// `g17c`, lead int75 A).
+    pub(super) take_profit_resting: bool,
     /// A person's buy of the lot's account and instrument is live (`Work::human_buy_working`,
     /// lead decision 10, safety audit #7 F6).
     pub(super) human_buy_working: bool,
@@ -214,6 +217,7 @@ fn reads_print(sell: &SellRequest) -> bool {
                 | Cause::ZoneRejectTakeProfit
                 | Cause::AfterHoursBreach
                 | Cause::Tp1GuardStop
+                | Cause::HumanStopLine
                 | Cause::Tp1(stock_strategy::playbook::tp1::Tp1Mark::LineSell)
                 | Cause::BandRejectTakeProfit
                 | Cause::BandUnclearHalf
@@ -227,7 +231,10 @@ fn stop_breach(sell: &SellRequest) -> bool {
     sell.origin == SellOrigin::Decided
         && matches!(
             sell.cause,
-            Cause::Rule(Rule::ProtectiveStop) | Cause::AfterHoursBreach | Cause::Tp1GuardStop
+            Cause::Rule(Rule::ProtectiveStop)
+                | Cause::AfterHoursBreach
+                | Cause::Tp1GuardStop
+                | Cause::HumanStopLine
         )
 }
 
@@ -284,6 +291,14 @@ impl Family for RequestCtx<'_> {
             "lot_kill_engaged" => truth(|c, _| Ok(c.lot.state.kill() == KillState::Engaged)),
             "sell_working" => truth(|c, _| Ok(c.sell_working)),
             "human_sell_resting" => truth(|c, _| Ok(c.human_sell_resting)),
+            "take_profit_resting" => truth(|c, _| Ok(c.take_profit_resting)),
+            // A take-profit's own touch order (g17c never withdraws one take-profit for another).
+            "request_is_take_profit" => truth(|c, _| match &c.request {
+                Request::Sell(sell) => {
+                    Ok(matches!(sell.cause, Cause::HumanTp | Cause::Tp2TakeProfit))
+                }
+                Request::Raise(_) | Request::Add(_) => Ok(false),
+            }),
             "human_buy_working" => truth(|c, _| Ok(c.human_buy_working)),
             // FLOW-1018 §1-9 (g17t): the account's venue refuses the pair's buy beside its sell.
             "venue_refuses_buy_beside_sell" => truth(|c, _| Ok(c.account.opposite_buy_refused)),

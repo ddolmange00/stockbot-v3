@@ -215,6 +215,9 @@ impl Request {
 
 /// Only read/safety control traffic exists in this slice. There is no order
 /// submit variant, broker adapter, credential loader or live-mode switch.
+// A person's ticket (legs, stop and TP lines) makes `HumanHandoff` the largest variant; a frame is
+// built once per command and the execd evidence path matches through it, so it stays unboxed.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub enum Wire {

@@ -33,8 +33,8 @@ use stock_strategy::playbook::profile::TradeProfile;
 use super::super::{
     BreakoutBar, BreakoutMark, Cause, EXT_BREACH_ATR_PPM, Grid, InstrumentGates, ManagedLot,
     PmPackage, ProtectRequest, ZONE_APPROACH_ATR_PPM, ZONE_TP_MIN_STRENGTH_MILLI, ZoneBand,
-    ZoneMemory, before_rebase, deadline_passed, fixed_statistic, ladder_legs_done, lot_playbook,
-    lot_rule, playbook_risk, x_judged_on,
+    ZoneMemory, before_rebase, deadline_passed, fixed_statistic, human_line_above,
+    ladder_legs_done, lot_playbook, lot_rule, playbook_risk, x_judged_on,
 };
 use super::bar::{BarFacts, EMPTY_LADDER_FACTS};
 use super::close::CloseFacts;
@@ -511,7 +511,9 @@ impl Family for LotCtx<'_> {
             }),
             "x_confirmed" => truth(|c, _| {
                 let close = c.close()?;
-                let Some(policy) = c.package.invalidation else {
+                // A person's invalidation line's model, else the package's (owner ticket design
+                // 2026-10-19, `x_line`).
+                let Some((_, policy)) = super::super::x_line(c.lot, c.package) else {
                     return Ok(false);
                 };
                 Ok(c.lot.memory.x_confirm.is_some_and(|confirm| {
@@ -627,6 +629,15 @@ impl Family for LotCtx<'_> {
                         ticket.cause == Cause::Tp1GuardStop && ticket.order.working()
                     }))
             }),
+            // ── owner ticket design 2026-10-19: a person's higher stop lines (exit x3h) ──
+            "human_lines_set" => truth(|c, _| Ok(human_line_above(c.lot).is_some())),
+            "human_line_selling" => {
+                truth(|c, _| {
+                    Ok(c.lot.memory.exits.values().any(|ticket| {
+                        ticket.cause == Cause::HumanStopLine && ticket.order.working()
+                    }))
+                })
+            }
             "lot_qty_ge_2" => truth(|c, _| Ok(c.lot.state.qty().raw() >= 2)),
             "tp1_guard_blocked" => truth(|c, _| Ok(tp1_guard_blocker(c.lot).is_some())),
             // ── FLOW-1018 §1-7: the pyramid guard ('안전할 때만') ──
@@ -990,6 +1001,11 @@ impl Family for LotCtx<'_> {
                 c.lot.state.stop().ok_or_else(|| input_missing("package"))
             })),
             "avg_price" => Some(StateArm::Number(|c, _| Ok(c.lot.state.avg_price()))),
+            // Owner ticket design 2026-10-19: a person's highest stop line in force above the lot's
+            // stop (exit x3h's breach line).
+            "human_line" => Some(StateArm::Number(|c, _| {
+                human_line_above(c.lot).ok_or_else(|| input_missing("package"))
+            })),
             // FLOW-1018 §1-7: the TP1 guard's line (the reducer's) and the lot's TP1.
             "guard_line" => Some(StateArm::Number(|c, _| {
                 c.lot

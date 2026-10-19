@@ -406,7 +406,7 @@ impl DurableExecution {
                  LEFT JOIN human_handoff_resolutions r ON r.command_id=h.command_id \
                  WHERE r.command_id IS NULL \
                    AND json_extract(h.handoff_json, '$.kind') \
-                       IN ('Entry','Add','Cancel','Modify','StopRaise','TpLine') \
+                       IN ('Entry','Add','Cancel','Modify','StopRaise','TpLine','LotLines') \
                  ORDER BY h.rowid",
             )?;
             let rows = stmt

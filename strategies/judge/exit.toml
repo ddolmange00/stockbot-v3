@@ -15,7 +15,7 @@
 
 [table]
 machine = "exit"
-version = "exit.2026-10-19.1"
+version = "exit.2026-10-19.2"
 params = ["anticipatory_rvol_min"]
 events = ["bar", "mark", "ext", "clock", "close_window", "disclosure", "human", "d1_settled", "candidate_closed"]
 
@@ -65,6 +65,19 @@ event = ["bar", "mark"]
 when = "tp1_guard_set AND price_le_guard_line_raw AND lot_holds_shares AND NOT lot_exiting_or_terminal AND NOT accumulate_lot AND NOT price_suspected AND NOT tp1_guard_stop_selling"
 do = ["sell.guard"]
 code = "TP1_GUARD_STOP"
+
+# Owner ticket design 2026-10-19 (lead 10-19): a person's higher stop lines - a print at or under
+# the highest of their lines above the lot's stop sells the shares of every such line it reached
+# (at most what the lot holds; the host's stop_line_sale_qty), a protective partial sell as x3g
+# is, at the same price and touch. One sale at a time: not while a line's own sale works. The
+# lot's stop - the lowest line - is x3's, ranked first.
+[[row]]
+id = "x3h"
+protective = true
+event = ["bar", "mark"]
+when = "human_lines_set AND price_le_human_line_raw AND lot_holds_shares AND NOT lot_exiting_or_terminal AND NOT accumulate_lot AND NOT price_suspected AND NOT human_line_selling"
+do = ["sell.guard"]
+code = "EXIT_HUMAN_STOP_LINE"
 
 [[row]]
 id = "x4"

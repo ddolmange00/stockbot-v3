@@ -96,6 +96,7 @@ pub(super) use kill::kill_tick;
 pub(super) use ladder_mark::ladder_mark_tick;
 pub(super) use main::main_tick;
 pub(super) use mark::mark_tick;
+pub use rung::leg_rearms;
 pub(super) use take_profit::tp_watch_tick;
 pub use take_profit::{
     BandBasis, NEAR_STOP_DISARM_ATR_PPM, TP_ARM_ATR_PPM, TpWindow, near_stop_price, nearer_stop,

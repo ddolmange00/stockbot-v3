@@ -2570,3 +2570,357 @@ fn a_tp_line_is_handed_to_the_runner_at_a_moved_revision() {
         "nothing more handed off"
     );
 }
+
+/// Owner ticket design 2026-10-19 (lead 10-19): the `NEW_ENTRY` of a ticket — 10 shares at
+/// 70,000, then 10 at 69,000 and 20 at 68,000; stop lines 15 at 67,000 and 25 at 65,000;
+/// take-profit lines 20 at 75,000 and 10 at 80,000; an invalidation line at 66,000.
+fn ticket_fields() -> Vec<(&'static str, PayloadValue)> {
+    let mut fields: Vec<_> = entry_fields()
+        .into_iter()
+        .filter(|(key, _)| *key != "stop_line")
+        .collect();
+    fields.extend([
+        ("legs", PayloadValue::Count(3)),
+        ("leg_2_price", amount(69_000)),
+        ("leg_2_qty", amount(10)),
+        ("leg_3_price", amount(68_000)),
+        ("leg_3_qty", amount(20)),
+        ("stop_lines", PayloadValue::Count(2)),
+        ("stop_1_price", amount(65_000)),
+        ("stop_1_qty", amount(25)),
+        ("stop_2_price", amount(67_000)),
+        ("stop_2_qty", amount(15)),
+        ("tp_lines", PayloadValue::Count(2)),
+        ("tp_1_price", amount(80_000)),
+        ("tp_1_qty", amount(10)),
+        ("tp_2_price", amount(75_000)),
+        ("tp_2_qty", amount(20)),
+        ("invalidation", amount(66_000)),
+    ]);
+    fields
+}
+
+/// Owner ticket design 2026-10-19 (lead 10-19): a ticket's `NEW_ENTRY` is an `Entry` handoff with
+/// its legs and lines — the first leg the order itself, the lowest stop line its `stop_line` (the
+/// lot's stop: 1R, x3 and `BELOW_INVALIDATION` read it), the stop lines highest first and the
+/// take-profit lines lowest first — and each rule of the ticket refuses what breaks it, nothing
+/// handed off: legs strictly descending, every leg above the highest stop line, the stop lines'
+/// shares every leg's, the take-profit lines' at most that, the invalidation line between the
+/// lowest stop line and the first leg, one stop line on a playbook lot, one form of each line,
+/// no line past its count.
+#[test]
+fn a_ticket_entry_carries_its_legs_and_lines_and_each_rule_refuses() {
+    let line = |price: i64, qty: i64| stock_runtime::human::HumanLine {
+        price: Fixed::new(price, 0).unwrap(),
+        qty: Fixed::new(qty, 0).unwrap(),
+    };
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let mut runtime = temp.runtime(1);
+    let entry = order_command(
+        "ticket",
+        HumanCommandKind::RiskIncreasing(RiskIncreasing::NewEntry),
+        account_target(),
+        0,
+        &ticket_fields(),
+    );
+    let receipt = applied(&mut surface, &mut runtime, &entry, 3);
+    let Ok(HumanEffect::Handoff(HumanHandoff::Entry {
+        quantity,
+        order,
+        stop_line,
+        tp_line,
+        legs,
+        stop_lines,
+        tp_lines,
+        invalidation,
+        ..
+    })) = &receipt.result
+    else {
+        panic!("an Entry handoff: {receipt:?}");
+    };
+    assert_eq!(*quantity, Fixed::new(10, 0).unwrap());
+    assert_eq!(order.limit_price, Some(Fixed::new(70_000, 0).unwrap()));
+    assert_eq!(
+        *stop_line,
+        Fixed::new(65_000, 0).unwrap(),
+        "the lowest line is the lot's stop"
+    );
+    assert_eq!(*tp_line, None);
+    assert_eq!(*legs, vec![line(69_000, 10), line(68_000, 20)]);
+    assert_eq!(*stop_lines, vec![line(67_000, 15), line(65_000, 25)]);
+    assert_eq!(*tp_lines, vec![line(75_000, 20), line(80_000, 10)]);
+    assert_eq!(*invalidation, Some(Fixed::new(66_000, 0).unwrap()));
+
+    let refused = |id: &str, fields: Vec<(&'static str, PayloadValue)>| {
+        let temp = Temp::new();
+        let mut surface = temp.surface(1);
+        let mut runtime = temp.runtime(1);
+        let req = order_command(
+            id,
+            HumanCommandKind::RiskIncreasing(RiskIncreasing::NewEntry),
+            account_target(),
+            0,
+            &fields,
+        );
+        let receipt = applied(&mut surface, &mut runtime, &req, 3);
+        let rejection = receipt.result.expect_err(id);
+        assert_eq!(rejection.reason(), RejectReason::RuntimeRefused, "{id}");
+        assert_eq!(
+            count(&temp.db("runtime.sqlite"), "human_execution_handoffs"),
+            0,
+            "{id}"
+        );
+        rejection.detail().to_owned()
+    };
+    let with = |key: &'static str, value: PayloadValue| {
+        let mut fields: Vec<_> = ticket_fields()
+            .into_iter()
+            .filter(|(field, _)| *field != key)
+            .collect();
+        fields.push((key, value));
+        fields
+    };
+    for (id, fields, says) in [
+        (
+            "legs-up",
+            with("leg_2_price", amount(71_000)),
+            "EXEC_LEGS_NOT_DESCENDING",
+        ),
+        (
+            "leg-at-a-stop",
+            with("stop_2_price", amount(68_000)),
+            "BELOW_INVALIDATION",
+        ),
+        (
+            "stop-shares",
+            with("stop_1_qty", amount(24)),
+            "EXEC_LINE_QTY_MISMATCH",
+        ),
+        (
+            "tp-shares",
+            with("tp_2_qty", amount(31)),
+            "EXEC_TP_QTY_OVER",
+        ),
+        (
+            "invalidation-under",
+            with("invalidation", amount(65_000)),
+            "EXEC_INVALIDATION_OUT_OF_RANGE",
+        ),
+        (
+            "invalidation-over",
+            with("invalidation", amount(70_000)),
+            "EXEC_INVALIDATION_OUT_OF_RANGE",
+        ),
+        (
+            "playbook-two-stops",
+            with("playbook", word("PB_PULL")),
+            "EXEC_PLAYBOOK_ONE_STOP_LINE",
+        ),
+        ("both-stops", with("stop_line", amount(65_000)), "not both"),
+        ("both-tps", with("tp_line", amount(80_000)), "not both"),
+        (
+            "six-legs",
+            with("legs", PayloadValue::Count(6)),
+            "five legs",
+        ),
+        (
+            "line-past-count",
+            with("stop_lines", PayloadValue::Count(1)),
+            "past its count",
+        ),
+        (
+            "same-price",
+            with("stop_1_price", amount(67_000)),
+            "its own price",
+        ),
+    ] {
+        let detail = refused(id, fields);
+        assert!(detail.contains(says), "{id}: {detail}");
+    }
+}
+
+/// Owner ticket design 2026-10-19: an `ADD` buys in legs as an entry does — its later legs on the
+/// `Add` handoff, strictly below the leg before it (above the lot's stop lines is the runner's to
+/// judge against the lot as it is).
+#[test]
+fn an_add_buys_in_legs_as_an_entry_does() {
+    let add = |id: &str, entries: &[(&str, PayloadValue)]| {
+        let temp = Temp::new();
+        let mut surface = temp.surface(1);
+        let mut runtime = temp.runtime(1);
+        seed_position(&temp.db("runtime.sqlite"));
+        let req = order_command(
+            id,
+            HumanCommandKind::RiskIncreasing(RiskIncreasing::Add),
+            lot_target(),
+            1,
+            entries,
+        );
+        applied(&mut surface, &mut runtime, &req, 3).result
+    };
+    let fields = |second: i64| {
+        vec![
+            ("order_type", word("LIMIT")),
+            ("qty", amount(5)),
+            ("limit_price", amount(110)),
+            ("tif", word("DAY")),
+            ("legs", PayloadValue::Count(2)),
+            ("leg_2_price", amount(second)),
+            ("leg_2_qty", amount(3)),
+        ]
+    };
+    let Ok(HumanEffect::Handoff(HumanHandoff::Add { quantity, legs, .. })) =
+        add("add-legs", &fields(105))
+    else {
+        panic!("an Add handoff with its legs");
+    };
+    assert_eq!(quantity, Fixed::new(5, 0).unwrap());
+    assert_eq!(
+        legs,
+        vec![stock_runtime::human::HumanLine {
+            price: Fixed::new(105, 0).unwrap(),
+            qty: Fixed::new(3, 0).unwrap(),
+        }]
+    );
+    let refused = add("add-up", &fields(110)).unwrap_err();
+    assert!(
+        refused.detail().contains("EXEC_LEGS_NOT_DESCENDING"),
+        "{}",
+        refused.detail()
+    );
+}
+
+/// Owner ticket design 2026-10-19 (lead 10-19): a held lot's `LOT_LINES` is one `LotLines`
+/// handoff — its stop lines highest first, its take-profit lines (none removes them), its
+/// invalidation line set or cleared, each section absent left unchanged — taken at a moved
+/// revision as every brake is, and it moves no account control row. No section, a line count
+/// outside its range, the invalidation line both set and cleared, or a key it does not take is
+/// refused, nothing handed off.
+#[test]
+fn lot_lines_are_one_batch_handed_to_the_runner_at_a_moved_revision() {
+    use stock_runtime::human::{HumanLine, InvalidationEdit};
+
+    let lot_lines = |id: &str, revision: u64, entries: &[(&str, PayloadValue)]| {
+        let mut req = request(id, "KR", reducing(RiskReducing::LotLines), revision);
+        req.command = HumanCommand::new(
+            req.command.command_id().clone(),
+            auth().actor().clone(),
+            reducing(RiskReducing::LotLines),
+            EntityRef::new(EntityKind::Position, EntityId::new("lot").unwrap()).unwrap(),
+            revision,
+            now(1).unix_ns,
+            now(100).unix_ns,
+            payload(entries),
+        )
+        .unwrap();
+        req
+    };
+    let line = |price: i64, qty: i64| HumanLine {
+        price: Fixed::new(price, 0).unwrap(),
+        qty: Fixed::new(qty, 0).unwrap(),
+    };
+    let temp = Temp::new();
+    let mut surface = temp.surface(1);
+    let mut runtime = temp.runtime(1);
+    seed_position(&temp.db("runtime.sqlite"));
+    // The lot is at revision 1; the person's screen read 0.
+    let set = lot_lines(
+        "lines",
+        0,
+        &[
+            ("stop_lines", PayloadValue::Count(2)),
+            ("stop_1_price", amount(90)),
+            ("stop_1_qty", amount(6)),
+            ("stop_2_price", amount(95)),
+            ("stop_2_qty", amount(4)),
+            ("tp_lines", PayloadValue::Count(0)),
+            ("invalidation", amount(97)),
+        ],
+    );
+    let receipt = applied(&mut surface, &mut runtime, &set, 3);
+    let Ok(HumanEffect::Handoff(HumanHandoff::LotLines {
+        position,
+        stop_lines,
+        tp_lines,
+        invalidation,
+        ..
+    })) = &receipt.result
+    else {
+        panic!("a LotLines handoff: {receipt:?}");
+    };
+    assert_eq!(position.position_id, "lot");
+    assert_eq!(*stop_lines, Some(vec![line(95, 4), line(90, 6)]));
+    assert_eq!(*tp_lines, Some(Vec::new()), "none removes them");
+    assert_eq!(
+        *invalidation,
+        Some(InvalidationEdit::Set(Fixed::new(97, 0).unwrap()))
+    );
+    assert_eq!(receipt.control_after, None, "no control row moves");
+
+    let clear = lot_lines(
+        "clear",
+        1,
+        &[("invalidation_clear", PayloadValue::Count(1))],
+    );
+    let receipt = applied(&mut surface, &mut runtime, &clear, 4);
+    let Ok(HumanEffect::Handoff(HumanHandoff::LotLines {
+        stop_lines,
+        tp_lines,
+        invalidation,
+        ..
+    })) = &receipt.result
+    else {
+        panic!("a LotLines handoff: {receipt:?}");
+    };
+    assert_eq!(
+        (stop_lines, tp_lines, invalidation),
+        (&None, &None, &Some(InvalidationEdit::Clear)),
+        "the sections absent are unchanged"
+    );
+    let runtime_db = temp.db("runtime.sqlite");
+    assert_eq!(count(&runtime_db, "human_execution_handoffs"), 2);
+    assert_eq!(count(&runtime_db, "human_account_control"), 0);
+
+    // Lead decision 2 (10-19): the legs kept, alone a section.
+    let keep = lot_lines(
+        "keep",
+        1,
+        &[
+            ("keep_legs", PayloadValue::Count(1)),
+            ("keep_1_price", amount(95)),
+            ("keep_1_qty", amount(3)),
+        ],
+    );
+    let receipt = applied(&mut surface, &mut runtime, &keep, 4);
+    let Ok(HumanEffect::Handoff(HumanHandoff::LotLines { keep_legs, .. })) = &receipt.result else {
+        panic!("a LotLines handoff: {receipt:?}");
+    };
+    assert_eq!(*keep_legs, Some(vec![line(95, 3)]));
+    for (id, entries) in [
+        ("nothing", Vec::new()),
+        ("no-stop-line", vec![("stop_lines", PayloadValue::Count(0))]),
+        ("four-tps", vec![("tp_lines", PayloadValue::Count(4))]),
+        (
+            "set-and-clear",
+            vec![
+                ("invalidation", amount(97)),
+                ("invalidation_clear", PayloadValue::Count(1)),
+            ],
+        ),
+        (
+            "stray",
+            vec![("invalidation", amount(97)), ("qty", amount(1))],
+        ),
+    ] {
+        let req = lot_lines(id, 1, &entries);
+        let receipt = applied(&mut surface, &mut runtime, &req, 5);
+        let rejection = receipt.result.expect_err(id);
+        assert_eq!(rejection.reason(), RejectReason::RuntimeRefused, "{id}");
+    }
+    assert_eq!(
+        count(&runtime_db, "human_execution_handoffs"),
+        3,
+        "the legs kept is the third; nothing more handed off"
+    );
+}

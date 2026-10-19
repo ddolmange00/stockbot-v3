@@ -12,9 +12,10 @@
 //! |---|---|
 //! | `order` | the runtime's own reader of a pair's orders not ended (`service::durable::control::human_orders`, what an `ORDER_CANCEL` is judged on): the first working sell, else the first one cancelling or unresolved; `kind` by the cause management issued it under (`ManageMemory::exit_cause`) — `TAKE_PROFIT` (a person's line, `HUMAN_TP`), `TP2` (`PM_TP2_TAKE_PROFIT` — only a touch order an earlier binary left working: TP2 is sold at no more, see `auto_take_profit`), `PERSON` (a person's own priced sell), `SYSTEM_EXIT` (any other sell of the system: a stop, a protective or discretionary exit, a reduce — the strong-band take-profits included); `cause` the code it was issued under (`Cause::code`, e.g. `EXIT_BAND_REJECT_TAKE_PROFIT`), `who` its plan's actor |
 //! | `state` | `NONE` (no sell of ours) · `TP_LIMIT` (a take-profit rests) · `HUMAN_LIMIT` (a person's limit rests — the system never moves it; a protective sell cancels it first) · `EXITING` (a system sell works) · `SWITCHING` (a cancel of the sell is in flight) — never a state the runtime does not hold |
-//! | `take_profits[]` | each line a touch sells at (`judge::take_profit`): a person's line (`ManageMemory::human_tp`, `HUMAN_TP`) — the line, the shares a touch sells, the band (`basis` `ENTRY_ATR` · `TOUCH_FALLBACK`, `rest_from` = line − `TP_ARM`, `near_stop` = the nearer stop line + `NEAR_STOP_DISARM`, the `[U]` multipliers) and `status` `RESTING` · `WATCHING` with its `reason {code, args}`. TP2 is no row: since FLOW-1018 §1-7 '구현 10-18 — 프로필' (정민님 2026-10-18) it is drawn and recorded only, one of the strong bands the band judgment watches, never a touch order |
+//! | `take_profits[]` | each line a touch sells at (`judge::take_profit`): a person's line (`ManageMemory::human_tp`, `HUMAN_TP`, `n` 1) — the line, the shares a touch sells, the band (`basis` `ENTRY_ATR` · `TOUCH_FALLBACK`, `rest_from` = line − `TP_ARM`, `near_stop` = the nearer stop line + `NEAR_STOP_DISARM`, the `[U]` multipliers) and `status` `RESTING` · `WATCHING` with its `reason {code, args}`. A person's ticket's take-profit lines (owner ticket design 2026-10-19, lead decision 3) are one row each, `n` nearest first, `qty_on_touch` the line's shares: `RESTING` (its order works), `NEAR_STOP` (`DESK_TP_NEAR_STOP` — the bid near the highest stop line in force), else `WAITING` — the slot taken, no bid, a live account's band (`DESK_TP_UNDER_BAND` · `DESK_TP_IN_BAND`: on live a line rests only inside `TP_ARM`), or `PM_HUMAN_TP_WAITING` with `cause` `NOT_NEAREST` (one sell at a time: the nearest rests first) · `NEXT_CALL` (Shadow · paper: the runner places it at its next clock call whatever the bid; a gate that holds it records why on the lot). TP2 is no row: since FLOW-1018 §1-7 '구현 10-18 — 프로필' (정민님 2026-10-18) it is drawn and recorded only, one of the strong bands the band judgment watches, never a touch order |
 //! | `auto_take_profit` | where the system's own take-profit comes from (FLOW-1018 §1-7 '프로필', exit table `x11` · `x12` · `x13`): the strong-band judgment on the profile's completed bars — a confirmed rejection at a profit sells the whole lot (`x11`, tried again until it goes: `x11r`), a swing lot's first unclear verdict half (`x12`), a day lot's surge a third once its break-even stands (`x13`) — each a `MARKET` sell of the system decided on a bar, never a line resting in the slot; a person's lot is sold by none of them |
-//! | `stops[]` | `STRUCTURE` (the lot's stop, the shares the guard does not hold) and `TP1_HALF` (the guard's line and shares), each with its `near_stop` price, the bid's `distance_bp` to the line (`(bid − stop) × 10,000 ÷ bid`, truncated) and `near` (the bid at or under `near_stop`) — what the desk's near-stop alert and the 자동매매 holdings table read (정민님 10-19 변경 2) |
+//! | `stops[]` | `STRUCTURE` (the lot's stop, the shares the guard does not hold) and `TP1_HALF` (the guard's line and shares), each with its `near_stop` price, the bid's `distance_bp` to the line (`(bid − stop) × 10,000 ÷ bid`, truncated) and `near` (the bid at or under `near_stop`) — what the desk's near-stop alert and the 자동매매 holdings table read (정민님 10-19 변경 2). A person's ticket lot's stop lines in force are rows `LINE` with `n` (highest first; the lowest is the lot's stop, its shares less a guard's). Every row also states `floor` (its price — a line only rises), `state` (`STOP` · `BREAKEVEN` against the lot's break-even) and its P&L if it fills (`pnl_at_line` · `_nav_bp` · `_r_bp`: the shares its line covers — held and every buy still to come — on the `HELD_AND_LEGS` basis, `order_preview::lines`) |
+//! | `lots[]` | per lot of the slot, its `lines` (`order_preview::lines::lot_lines`: line shares, break-even, legs with their states, stop lines, take-profit lines with these statuses, the invalidation line, `exit_all`) — `null` with its cause when the lot's basis does not price |
 //! | `bid` | the collector's best bid with its instant, held to the deployment's quote tolerance as the runner's gates hold theirs — the band is compared with it here (`estimate: true`: the runner compares its own bid at its own clock call) |
 //!
 //! # A person's whole-lot sale: `REDUCE` 100 % against `EXIT` (lead T2.6 follow-up item 5)
@@ -64,15 +65,18 @@ use std::path::Path;
 
 use rusqlite::{Connection, ToSql};
 use serde_json::{Value, json};
+use stock_data::calendar::MarketCalendar;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
 use stock_runtime::human::{HumanOrderType, HumanSide};
 
+use super::order_preview::lines::{self, LotIn, TpStatus};
+use super::order_preview::sizing::FeeOf;
 use super::order_preview::{collector_quote, reservation};
 use super::{Instrument, last};
 use crate::composition::manage::{
     BandBasis, Cause, ManageMemory, NEAR_STOP_DISARM_ATR_PPM, TP_ARM_ATR_PPM, TpWindow,
-    near_stop_price, nearer_stop, tp_window,
+    highest_stop_line, line_qty, near_stop_price, nearer_stop, tp_window,
 };
 use crate::legacy_import::SourceStatus;
 use crate::legacy_import::py::rfc3339_micros;
@@ -98,6 +102,8 @@ pub const DESK_TP_NEAR_STOP: &str = "DESK_TP_NEAR_STOP";
 pub const DESK_TP_UNDER_BAND: &str = "DESK_TP_UNDER_BAND";
 /// The bid is inside the band: the runner places it at its next clock call.
 pub const DESK_TP_IN_BAND: &str = "DESK_TP_IN_BAND";
+/// A person's ticket's take-profit line waits its turn (module doc, `take_profits[]`).
+pub const PM_HUMAN_TP_WAITING: &str = "PM_HUMAN_TP_WAITING";
 
 /// A reason with its registered code and arguments.
 fn reason(code: &str, args: Value) -> Value {
@@ -325,17 +331,133 @@ fn status_of(
     )
 }
 
-/// A take-profit's row.
-fn take_profit_cell(tp: &Watched<'_>, status: &str, why: Value) -> Value {
+/// A take-profit's row; `n` its line's number, nearest first.
+fn take_profit_cell(tp: &Watched<'_>, n: usize, status: &str, why: Value) -> Value {
     json!({
         "kind": tp.kind,
         "position_id": tp.position_id,
+        "n": n,
         "line": fixed(tp.line),
         "qty_on_touch": fixed(tp.qty),
         "band": band_cell(&tp.window, tp.atr, tp.stop_line),
         "status": status,
         "reason": why,
     })
+}
+
+/// A ticket's take-profit line's status (module doc, `take_profits[]`; lead decision 3): its
+/// order works; a line behind the nearest waits its turn; the nearest is held by another sell of
+/// ours, by no bid, by the bid near the stop line, on a live account by its band — else the runner
+/// places it at its next clock call.
+fn ticket_tp_status(
+    tp: &Watched<'_>,
+    nearest: Price,
+    resting: bool,
+    other: Option<&str>,
+    bid: &Result<(Price, i64), Value>,
+    banded: bool,
+) -> (&'static str, Value) {
+    let waiting = |cause: &str| {
+        (
+            "WAITING",
+            reason(
+                PM_HUMAN_TP_WAITING,
+                json!({"line": fixed(tp.line), "nearest": fixed(nearest), "cause": cause}),
+            ),
+        )
+    };
+    if !resting && nearest != tp.line {
+        return waiting("NOT_NEAREST");
+    }
+    let (status, why) = status_of(tp, resting, other, bid);
+    match why["code"].as_str() {
+        Some(DESK_TP_RESTS) => (status, why),
+        Some(DESK_TP_NEAR_STOP) => ("NEAR_STOP", why),
+        Some(DESK_TP_UNDER_BAND | DESK_TP_IN_BAND) if !banded => waiting("NEXT_CALL"),
+        _ => ("WAITING", why),
+    }
+}
+
+/// A lot's take-profit rows (module doc, `take_profits[]`): `(n, line, status)` — a ticket's lines
+/// judged by [`ticket_tp_status`], the single line by [`status_of`].
+fn tp_view<'a>(
+    lot: &'a Position,
+    memory: &ManageMemory,
+    sells: &[(&HumanOrderRow, &'static str)],
+    bid: &Result<(Price, i64), Value>,
+    live: bool,
+) -> Vec<(usize, Watched<'a>, (&'static str, Value))> {
+    let state = &lot.state;
+    let atr = memory.atr_at_entry();
+    let resting = memory.take_profit_working();
+    // Its own order: a sell of its lot issued under its cause.
+    let mine = |row: &HumanOrderRow| {
+        row.order.position_id == lot.position_id
+            && memory.exit_cause(&row.order.intent_id) == Some(Cause::HumanTp)
+    };
+    let working = sells.iter().any(|(row, _)| row.order.working && mine(row));
+    let other = sells
+        .iter()
+        .find(|(row, _)| !mine(row))
+        .map(|(row, _)| row.order.intent_id.as_str());
+    let ticket = memory.ticket().filter(|ticket| !ticket.tps.is_empty());
+    let Some(ticket) = ticket else {
+        return watched(lot, memory)
+            .into_iter()
+            .map(|tp| {
+                let status = status_of(&tp, working, other, bid);
+                (1, tp, status)
+            })
+            .collect();
+    };
+    // The near-stop line of the ticket's take-profits: the highest stop line in force, or a
+    // guard's above it (the runtime's watch, `judge::take_profit`).
+    let stop_line = nearer_stop(
+        false,
+        highest_stop_line(memory, state),
+        state.tp1_guard().map(|guard| guard.line()),
+    );
+    let nearest = ticket.tps.first().map(|line| line.price);
+    ticket
+        .tps
+        .iter()
+        .enumerate()
+        .map(|(index, line)| {
+            // The shares a touch sells (the runtime's `tp_touch_qty`): the line's own, at most
+            // what the lot holds.
+            let held = state.qty();
+            let qty = if line.qty.scale() == held.scale() && line.qty.raw() < held.raw() {
+                line.qty
+            } else {
+                held
+            };
+            let tp = Watched {
+                kind: "HUMAN_TP",
+                position_id: &lot.position_id,
+                line: line.price,
+                qty,
+                window: tp_window(line.price, stop_line, atr),
+                atr,
+                stop_line,
+            };
+            let rests = working
+                && resting.is_some_and(|(_, limit)| limit.is_none_or(|limit| limit == line.price));
+            let status =
+                ticket_tp_status(&tp, nearest.unwrap_or(line.price), rests, other, bid, live);
+            (index + 1, tp, status)
+        })
+        .collect()
+}
+
+/// A `lines.tp_lines[]` status of a take-profit row's (the desk's line words, f1 `TP_LINE_STATUSES`):
+/// `WATCHING` near the stop is `NEAR_STOP`, otherwise `WAITING`.
+fn line_status((status, why): &(&'static str, Value)) -> (&'static str, Value) {
+    let status = match (*status, why["code"].as_str()) {
+        ("WATCHING", Some(DESK_TP_NEAR_STOP)) => "NEAR_STOP",
+        ("WATCHING", _) => "WAITING",
+        (status, _) => status,
+    };
+    (status, why.clone())
 }
 
 /// The take-profits a touch sells on `lot` (module doc, `take_profits[]`) — the line
@@ -415,17 +537,88 @@ fn distance_bp(bid: Price, stop: Price) -> Option<i64> {
     i64::try_from((b - s) * 10_000 / b).ok()
 }
 
-/// The stop lines of `lot` (module doc, `stops[]`), each with the bid's distance to it
-/// (`distance_bp`) and whether the bid is at or under its near-stop price (`near` — the comparison
-/// the desk's near-stop alert and the holdings table read, 정민님 10-19 변경 2).
-fn stops(lot: &Position, atr: Option<Price>, bid: &Result<(Price, i64), Value>) -> Vec<Value> {
+/// One stop row of a slot (module doc, `stops[]`): its kind, a ticket line's number, its price,
+/// its shares, and the shares its line covers for its P&L (held and every buy still to come).
+struct StopRow {
+    kind: &'static str,
+    n: Option<usize>,
+    price: Price,
+    qty: i64,
+    covered: i64,
+}
+
+/// The stop rows of `lot` (module doc, `stops[]`): a ticket lot's lines in force (`LINE`, the
+/// lowest less a guard's shares), else the lot's stop (`STRUCTURE`, the shares the guard does
+/// not hold); then the guard's line (`TP1_HALF`).
+fn stop_rows(lot: &Position, memory: Option<&ManageMemory>) -> Vec<StopRow> {
     let state = &lot.state;
     let guard = state.tp1_guard();
     let guarded = guard.map_or(0, |guard| guard.qty().raw());
+    let mut out = Vec::new();
+    match memory.filter(|memory| {
+        memory
+            .ticket()
+            .is_some_and(|ticket| !ticket.stops.is_empty())
+    }) {
+        Some(memory) => {
+            let lines = lines::stop_lines_of(memory, state);
+            let last = lines.len().saturating_sub(1);
+            for (index, line) in lines.iter().enumerate() {
+                let qty = if index == last {
+                    (line.qty - guarded).max(0)
+                } else {
+                    line.qty
+                };
+                out.push(StopRow {
+                    kind: "LINE",
+                    n: Some(index + 1),
+                    price: line.price,
+                    qty,
+                    covered: qty,
+                });
+            }
+        }
+        None => {
+            if let Some(stop) = state.stop() {
+                out.push(StopRow {
+                    kind: "STRUCTURE",
+                    n: None,
+                    price: stop,
+                    qty: state.qty().raw() - guarded,
+                    covered: (line_qty(state) - guarded).max(0),
+                });
+            }
+        }
+    }
+    if let Some(guard) = guard {
+        out.push(StopRow {
+            kind: "TP1_HALF",
+            n: None,
+            price: guard.line(),
+            qty: guarded,
+            covered: guarded,
+        });
+    }
+    out
+}
+
+/// The stop rows of `lot` (module doc, `stops[]`), each with the bid's distance to it
+/// (`distance_bp`) and whether the bid is at or under its near-stop price (`near` — the comparison
+/// the desk's near-stop alert and the holdings table read, 정민님 10-19 변경 2), its floor, its
+/// state against the break-even and its P&L if it fills (`money`, the rows' money cells in order).
+fn stops(
+    lot: &Position,
+    rows: &[StopRow],
+    money: Vec<serde_json::Map<String, Value>>,
+    atr: Option<Price>,
+    bid: &Result<(Price, i64), Value>,
+) -> Vec<Value> {
     let quote = bid.as_ref().ok().map(|(price, _)| *price);
     let bid_why = bid.as_ref().err().cloned();
     let mut out = Vec::new();
-    let mut row = |kind: &str, price: Price, qty: i64| {
+    let mut money = money.into_iter();
+    for stop in rows {
+        let (kind, price, qty) = (stop.kind, stop.price, stop.qty);
         let near_stop = near_stop_price(price, atr);
         let near = match (quote, near_stop) {
             (Some(quote), Some(line)) => same_scale(quote, line).map(|(q, l)| q <= l),
@@ -434,12 +627,17 @@ fn stops(lot: &Position, atr: Option<Price>, bid: &Result<(Price, i64), Value>) 
         let mut cell = json!({
             "kind": kind,
             "position_id": lot.position_id,
+            "n": stop.n,
             "price": fixed(price),
             "qty": qty.to_string(),
+            "floor": fixed(price),
             "near_stop": near_stop.map(fixed),
             "distance_bp": quote.and_then(|quote| distance_bp(quote, price)),
             "near": near,
         });
+        if let (Value::Object(map), Some(cells)) = (&mut cell, money.next()) {
+            map.extend(cells);
+        }
         let no_atr = || {
             blank::not_applicable(
                 "진입 때 일봉 ATR 없음 — 손절선 가까움 구간 없음(보호 매도의 취소 우선이 매도 자리를 비움)",
@@ -455,17 +653,12 @@ fn stops(lot: &Position, atr: Option<Price>, bid: &Result<(Price, i64), Value>) 
             })
         };
         blank::reason_nulls(&mut cell, |key| match key {
+            "n" => blank::not_applicable("사람의 손절 줄이 아님 — 로트 손절 · TP1 절반의 선"),
             "near_stop" => no_atr(),
             "near" if near_stop.is_none() => no_atr(),
             _ => no_bid(),
         });
         out.push(cell);
-    };
-    if let Some(stop) = state.stop() {
-        row("STRUCTURE", stop, state.qty().raw() - guarded);
-    }
-    if let Some(guard) = guard {
-        row("TP1_HALF", guard.line(), guarded);
     }
     out
 }
@@ -497,12 +690,28 @@ fn bid_of(
         .map_err(|(cause, why)| json!({"code": "UNJUDGEABLE", "cause": cause, "text": why}))
 }
 
+/// What a slot's money and leg cells read beside the runner's book (owner ticket design
+/// 2026-10-19, `order_preview::lines`).
+struct Money<'a> {
+    market: MarketId,
+    /// The account's fee of one fill; `None` = no schedule.
+    fee: Option<FeeOf<'a>>,
+    /// The account's 1R and NAV.
+    unit: &'a lines::Unit,
+    /// The market's calendar (a carried-over leg's re-arm).
+    calendar: Option<&'a dyn MarketCalendar>,
+    /// A live account: a ticket's take-profit rests only inside its band.
+    live: bool,
+    now_ns: i64,
+}
+
 /// One slot (module doc).
 fn slot(
     conn: &Connection,
     (account, instrument, symbol): (&str, &str, Option<&str>),
     lots: &[&Position],
     bid: &Result<(Price, i64), Value>,
+    money: &Money<'_>,
     defects: &mut Vec<Defect>,
 ) -> Value {
     let memories: BTreeMap<&str, Result<ManageMemory, String>> = lots
@@ -539,7 +748,27 @@ fn slot(
     let mut take_profits = Vec::new();
     let mut memory_errors = Vec::new();
     let mut lot_stops = Vec::new();
+    let mut lot_lines = Vec::new();
     for lot in lots {
+        // The lot's basis: the entry fee still on its held shares (the order preview's reader).
+        let held_entry_fee = lines::held_entry_fee(conn, account, &lot.lot_id, &lot.state);
+        let money_of = |rows: &[StopRow]| {
+            let covered: Vec<lines::Line> = rows
+                .iter()
+                .map(|row| lines::Line {
+                    price: row.price,
+                    qty: row.covered,
+                })
+                .collect();
+            lines::stop_row_money(
+                &lot.state,
+                held_entry_fee.clone(),
+                money.market,
+                &covered,
+                money.fee,
+                money.unit,
+            )
+        };
         let memory = match memories.get(lot.position_id.as_str()) {
             Some(Ok(memory)) => memory,
             Some(Err(error)) => {
@@ -549,27 +778,33 @@ fn slot(
                     key: lot.position_id.clone(),
                     reason: format!("sidecar_json 을 ManageMemory 로 읽지 못함 — {error}"),
                 });
-                lot_stops.extend(stops(lot, None, bid));
+                let rows = stop_rows(lot, None);
+                lot_stops.extend(stops(lot, &rows, money_of(&rows), None, bid));
+                lot_lines.push(json!({
+                    "position_id": lot.position_id,
+                    "lines": null,
+                    "lines_blank_reason": blank::error(
+                        "러너 로트 기록을 읽지 못해 줄을 말하지 못함",
+                        "runtime.sqlite position_state sidecar_json",
+                        error,
+                        None,
+                    ),
+                }));
                 continue;
             }
             None => continue,
         };
-        lot_stops.extend(stops(lot, memory.atr_at_entry(), bid));
-        for tp in watched(lot, memory) {
-            // Its own order: a sell of its lot issued under its cause.
-            let mine = |row: &HumanOrderRow| {
-                row.order.position_id == tp.position_id
-                    && memory.exit_cause(&row.order.intent_id) == Some(Cause::HumanTp)
-            };
-            let resting = classified
-                .iter()
-                .any(|(row, _)| row.order.working && mine(row));
-            let other = classified
-                .iter()
-                .find(|(row, _)| !mine(row))
-                .map(|(row, _)| row.order.intent_id.as_str());
-            let (status, why) = status_of(&tp, resting, other, bid);
-            let mut cell = take_profit_cell(&tp, status, why);
+        let rows = stop_rows(lot, Some(memory));
+        lot_stops.extend(stops(
+            lot,
+            &rows,
+            money_of(&rows),
+            memory.atr_at_entry(),
+            bid,
+        ));
+        let view = tp_view(lot, memory, &classified, bid, money.live);
+        for (n, tp, (status, why)) in &view {
+            let mut cell = take_profit_cell(tp, *n, status, why.clone());
             // The orders not read (G2-T3 M2): whether its order rests is not known — no status.
             if let (Some(why), Value::Object(map)) = (&orders_why, &mut cell) {
                 map.insert("status".into(), Value::Null);
@@ -579,6 +814,35 @@ fn slot(
             }
             take_profits.push(cell);
         }
+        let tp_status = |n: usize, _: lines::Line, _: bool| -> TpStatus {
+            if let Some(why) = &orders_why {
+                return Err(orders_unread(why));
+            }
+            view.iter()
+                .find(|(at, _, _)| *at == n)
+                .map(|(_, _, status)| line_status(status))
+                .ok_or_else(|| {
+                    blank::unjudgeable("이 익절 줄의 상태를 정하지 못함", "매도 자리", "줄 없음")
+                })
+        };
+        let found = lines::lot_lines(&LotIn {
+            state: &lot.state,
+            memory,
+            held_entry_fee: held_entry_fee.clone(),
+            fee: money.fee,
+            unit: money.unit,
+            calendar: money.calendar,
+            now_ns: money.now_ns,
+            tp_status: &tp_status,
+        });
+        lot_lines.push(match found {
+            Ok(cell) => json!({"position_id": lot.position_id, "lines": cell}),
+            Err(why) => json!({
+                "position_id": lot.position_id,
+                "lines": null,
+                "lines_blank_reason": why,
+            }),
+        });
     }
     // The orders not read: the slot's state, what a person's sell would do and the open count
     // stand on them — each null with that cause, never an empty slot.
@@ -603,6 +867,7 @@ fn slot(
             None,
         )),
         "stops": lot_stops,
+        "lots": lot_lines,
         "bid": bid.as_ref().ok().map(|(price, at)| json!({
             "price": fixed(*price),
             "observed_at": rfc3339_micros(at.div_euclid(1_000)),
@@ -678,9 +943,13 @@ pub fn read(config: &RuntimeConfig, pairs: &[(String, String)], now_us: i64) -> 
     let ids = instrument
         .as_ref()
         .map(|inst| opened.instruments.ids_of(inst.market, &inst.symbol));
-    let max_age_ns = super::super::outlook::shadow(config)
+    let shadow = super::super::outlook::shadow(config)
         .ok()
-        .map(|(shadow, _)| shadow.quote_max_age_ns());
+        .map(|(shadow, _)| shadow);
+    let max_age_ns = shadow.as_ref().map(|shadow| shadow.quote_max_age_ns());
+    let calendar = shadow
+        .as_ref()
+        .and_then(|shadow| shadow.market_calendar(market));
     let mut slots = Vec::new();
     let mut defects = Vec::new();
     for (dir, runtime, _) in &opened.deployments {
@@ -708,11 +977,28 @@ pub fn read(config: &RuntimeConfig, pairs: &[(String, String)], now_us: i64) -> 
                     "심볼 없음",
                 )),
             };
+            // The account's fee schedule and 1R (the order preview's), its market's calendar.
+            let fees = shadow
+                .as_ref()
+                .and_then(|shadow| shadow.order_fees(account));
+            let fee_fn = fees.as_ref().map(lines::fee_fn);
+            let unit = lines::Unit::read(&tx, account, market, now_ns);
+            let money = Money {
+                market,
+                fee: fee_fn.as_ref().map(|fee| fee as FeeOf<'_>),
+                unit: &unit,
+                calendar: calendar
+                    .as_deref()
+                    .map(|calendar| calendar as &dyn MarketCalendar),
+                live: opened.instruments.is_live(account),
+                now_ns,
+            };
             slots.push(slot(
                 &tx,
                 (account.as_str(), instrument.as_str(), symbol),
                 held,
                 &bid,
+                &money,
                 &mut defects,
             ));
         }
@@ -827,6 +1113,75 @@ mod tests {
         assert_eq!(
             status_of(&tp, false, None, &unknown).1["code"],
             DESK_TP_BID_UNKNOWN
+        );
+    }
+
+    /// A ticket's take-profit lines (owner ticket design 2026-10-19, lead decision 3): the nearest
+    /// rests whatever the bid on Shadow and paper — `WAITING` with `NEXT_CALL` until the runner
+    /// places it — and only inside its band on a live account; a line behind it waits its turn
+    /// (`NOT_NEAREST`, naming the nearest); near the stop it is `NEAR_STOP`; its own order working
+    /// is `RESTING`; another sell of ours holds the slot. The `lines` statuses read `WATCHING` as
+    /// `NEAR_STOP` or `WAITING`.
+    #[test]
+    fn a_tickets_take_profit_lines_rest_one_at_a_time() {
+        let tp = |line: i64| Watched {
+            kind: "HUMAN_TP",
+            position_id: "ACC:LOT",
+            line: px(line),
+            qty: stock_domain::numeric::Qty::new(10, 0).unwrap(),
+            window: tp_window(px(line), Some(px(1_400)), Some(px(30))),
+            atr: Some(px(30)),
+            stop_line: Some(px(1_400)),
+        };
+        let at = |raw: i64| Ok((px(raw), 1));
+        let near = tp(1_700);
+        let (status, why) = ticket_tp_status(&near, px(1_700), false, None, &at(1_600), false);
+        assert_eq!(
+            (status, why["code"].as_str(), why["args"]["cause"].as_str()),
+            ("WAITING", Some(PM_HUMAN_TP_WAITING), Some("NEXT_CALL"))
+        );
+        assert_eq!(
+            ticket_tp_status(&near, px(1_700), false, None, &at(1_600), true).1["code"],
+            DESK_TP_UNDER_BAND,
+            "a live account's band holds it"
+        );
+        let (status, why) = ticket_tp_status(&tp(1_800), px(1_700), false, None, &at(1_750), false);
+        assert_eq!(
+            (status, why["args"]["cause"].as_str()),
+            ("WAITING", Some("NOT_NEAREST"))
+        );
+        assert_eq!(why["args"]["nearest"], "1700");
+        assert_eq!(
+            ticket_tp_status(&near, px(1_700), false, None, &at(1_410), false).0,
+            "NEAR_STOP"
+        );
+        assert_eq!(
+            ticket_tp_status(&near, px(1_700), true, None, &at(1_600), false).0,
+            "RESTING"
+        );
+        let (status, why) = ticket_tp_status(
+            &near,
+            px(1_700),
+            false,
+            Some("pm:LOT:X:1"),
+            &at(1_600),
+            false,
+        );
+        assert_eq!(
+            (status, why["code"].as_str()),
+            ("WAITING", Some(DESK_TP_SLOT_TAKEN))
+        );
+        assert_eq!(
+            line_status(&("WATCHING", json!({"code": DESK_TP_NEAR_STOP}))).0,
+            "NEAR_STOP"
+        );
+        assert_eq!(
+            line_status(&("WATCHING", json!({"code": DESK_TP_UNDER_BAND}))).0,
+            "WAITING"
+        );
+        assert_eq!(
+            line_status(&("RESTING", json!({"code": DESK_TP_RESTS}))).0,
+            "RESTING"
         );
     }
 
