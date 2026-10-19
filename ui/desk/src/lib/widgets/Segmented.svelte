@@ -26,15 +26,16 @@
 </div>
 
 <style>
+  /* TERDIEN 시안 .seg — 테두리 없는 옅은 면(--s2) 위에 고른 칸만 밝은 면(--s1)이 미끄러진다. */
   .seg {
     position: relative;
     display: inline-grid;
     /* 1fr 칸은 가장 긴 이름 폭으로 모두 같아진다(선택 표시 폭 = 100% / n). */
-    grid-template-columns: repeat(var(--n), minmax(56px, 1fr));
+    grid-template-columns: repeat(var(--n), minmax(44px, 1fr));
+    gap: 2px;
     padding: 2px;
-    border: 1px solid var(--line2);
-    border-radius: var(--r-chip);
-    background: var(--bg);
+    border-radius: var(--r-ctl);
+    background: var(--s2);
   }
 
   .thumb {
@@ -42,19 +43,20 @@
     top: 2px;
     bottom: 2px;
     left: 2px;
-    width: calc((100% - 4px) / var(--n));
+    width: calc((100% - 4px - (var(--n) - 1) * 2px) / var(--n));
     border-radius: var(--r-chip);
-    background: var(--s3);
-    transform: translateX(calc(var(--i) * 100%));
-    transition: transform var(--dur-drawer) var(--ease);
+    background: var(--s1);
+    box-shadow: 0 0 0 1px var(--line);
+    transform: translateX(calc(var(--i) * (100% + 2px)));
+    transition: transform var(--dur-tab) var(--ease);
   }
 
   button {
     position: relative;
-    height: 28px;
-    padding: 0 12px;
+    height: 26px;
+    padding: 0 10px;
     border-radius: var(--r-chip);
-    font-size: var(--fs-14);
+    font-size: 12.5px;
     color: var(--ink2);
     white-space: nowrap;
     transition: color var(--dur-hover) var(--ease);
@@ -64,12 +66,9 @@
     color: var(--ink);
   }
 
-  /* 선택 = 색 + 굵기 + 밑줄(색에만 기대지 않는다 — §15 검수 반영). */
+  /* 선택 = 밝은 면 + 잉크 + 굵기(색에만 기대지 않는다 — §15 검수 반영). */
   button[aria-pressed='true'] {
     color: var(--ink);
     font-weight: 600;
-    text-decoration: underline;
-    text-decoration-thickness: 2px;
-    text-underline-offset: 5px;
   }
 </style>
