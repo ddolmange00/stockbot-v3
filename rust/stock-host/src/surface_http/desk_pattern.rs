@@ -277,6 +277,11 @@ pub(crate) fn desk_patterns(
             "bars": scan.excluded_tail,
         })
     };
+    block["excluded_tail_blank_reason"] = if scan.excluded_tail == 0 {
+        super::blank::not_applicable("마지막 봉까지 정규장 거래량이 있어 뺀 봉 없음")
+    } else {
+        Value::Null
+    };
     block["last_price"] = json!(text(last.close()));
     block["last_price_basis"] = json!("D1_CLOSE");
     let (Some(date), Some(detected_at_ns)) = (date, completed) else {
