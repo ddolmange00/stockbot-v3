@@ -42,13 +42,15 @@
   const graphTopic = $derived<AtlasTopicId>(market === 'KR' ? 'atlasGraphKr' : 'atlasGraphUs');
   const intradayTopic = $derived<AtlasTopicId>(market === 'KR' ? 'atlasIntradayKr' : 'atlasIntradayUs');
   $effect(() => {
-    if (view === 'map') return demandTopics('atlas-treemap', [graphTopic, intradayTopic]);
+    // 국장 시장 폭(요약 줄) = ui.market_context.v1 kr_breadth_* — 지도가 직접 세지 않는다.
+    if (view === 'map') return demandTopics('atlas-treemap', market === 'KR' ? [graphTopic, intradayTopic, 'marketContext'] : [graphTopic, intradayTopic]);
   });
   const gState = $derived(market === 'KR' ? desk.atlasGraphKr : desk.atlasGraphUs);
   const iState = $derived(market === 'KR' ? desk.atlasIntradayKr : desk.atlasIntradayUs);
 </script>
 
-<div class="views">
+{#snippet controls()}
+  <Segmented label="시장" options={MARKETS} value={market} onchange={(m) => (atlasSelection.market = m)} />
   <Segmented
     label="지도 보기"
     options={[
@@ -59,17 +61,18 @@
     value={view}
     onchange={(v) => pick(v as View)}
   />
-  {#if view === 'map' || view === 'rotation'}
-    <Segmented label="시장" options={MARKETS} value={market} onchange={(m) => (atlasSelection.market = m)} />
-  {/if}
-</div>
+{/snippet}
+
+{#if view === 'map' && !(gState.env?.data && gState.env.data.market === market)}
+  <div class="views">{@render controls()}</div>
+{/if}
 
 {#if view === 'flow'}
-  <FlowMap />
+  <FlowMap {controls} />
 {:else if view === 'rotation'}
-  <RotationHeatmap {market} />
+  <RotationHeatmap {market} {controls} />
 {:else if gState.env?.data && gState.env.data.market === market}
-  <TreemapView doc={gState.env.data} intraday={iState.env?.data ?? null} />
+  <TreemapView doc={gState.env.data} intraday={iState.env?.data ?? null} {controls} />
 {:else if gState.kind === 'error'}
   <ErrorState error={gState.error} retryAt={gState.retryAt} pending={false} />
 {:else}
@@ -80,7 +83,8 @@
   .views {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px 16px;
-    margin-bottom: 8px;
+    align-items: center;
+    gap: 10px 18px;
+    padding: 12px 0 10px;
   }
 </style>

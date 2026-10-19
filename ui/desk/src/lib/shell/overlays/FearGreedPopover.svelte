@@ -17,6 +17,7 @@
   import { componentCell, fearGreedOf, fearGreedPart, type FearGreedPick } from '../../data/market_context';
   import { kstDay, kstStamp, signed, tradeDay } from '../../format';
   import { now } from '../../now.svelte';
+  import FearGreedGauge from '../../widgets/FearGreedGauge.svelte';
   import Sparkline from '../../widgets/Sparkline.svelte';
   import Mark from '../../widgets/state/Mark.svelte';
   import StaleChip from '../../widgets/state/StaleChip.svelte';
@@ -80,19 +81,23 @@
   {#if pick && index && index.value !== null}
     <div class="head" class:dim={index.stale}>
       <span class="ttl">{spec.title}</span>
-      <span class="score tnum">{index.value.toFixed(1)}</span>
       <span class="at tnum">{when(pick)}</span>
       {#if index.stale}<StaleChip asOf={index.ts} asOfShown={false} />{/if}
+    </div>
+    <!-- 시안 OvPopovers: 반원 게이지 + 큰 점수(게이지 = 브리핑 시장판과 같은 부품 — 같은 서버 값). -->
+    <div class="gauge-row">
+      <span class="gauge"><FearGreedGauge score={index.value} dim={index.stale} /></span>
+      <span class="score tnum">{index.value.toFixed(1)}</span>
     </div>
     <p class="basis">{spec.source}{index.sample_n !== null ? ` · 산출 지표 ${index.sample_n}개 평균` : ''}</p>
     {#if series}
       <p class="stats tnum">
         <span class="sl">일별 종가</span>
         <span class:u={(series.change ?? 0) > 0} class:d={(series.change ?? 0) < 0}>
-          직전 거래일 대비 {series.change === null ? '—' : signed(series.change)}
+          직전 거래일 대비 {series.change === null ? '값 없음' : signed(series.change)}
         </span>
         <span use:tip={`서버 계산 — 창 ${series.window_points}${spec.unit} 중 마지막 값 이하 비율`}>
-          {series.window_points}{spec.unit} 중 백분위 {series.percentile === null ? '—' : series.percentile.toFixed(1)}
+          {series.window_points}{spec.unit} 중 백분위 {series.percentile === null ? '값 없음' : series.percentile.toFixed(1)}
         </span>
       </p>
       <div class="spark"><Sparkline points={series.points} height={44} label="{spec.title} 추이 {series.window_points}{spec.unit}" /></div>
@@ -112,7 +117,7 @@
           {:else}
             <!-- 없는 값 = 막대 없음(0 막대로 그리지 않는다) · 빈 원 표지 + 사유. -->
             <span class="cgap"><Mark tone="muted" text="값 없음" label={name} reason={c.reason} /></span>
-            <span class="cv tnum none">—</span>
+            <span class="cv tnum none"></span>
           {/if}
         </li>
       {/each}
@@ -127,6 +132,22 @@
 </Popover>
 
 <style>
+  .gauge-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 14px;
+    margin: 4px 0 6px;
+  }
+  .gauge {
+    display: block;
+    width: 150px;
+  }
+  .gauge-row .score {
+    font-family: var(--f-mono);
+    font-size: 30px;
+    font-weight: 600;
+    line-height: 1;
+  }
   .head {
     display: flex;
     flex-wrap: wrap;

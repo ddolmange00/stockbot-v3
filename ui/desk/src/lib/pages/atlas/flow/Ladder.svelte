@@ -83,7 +83,7 @@
       </li>
     {/each}
   </ol>
-  <p class="foot">{axes.fund ? '비중 변화 부호' : `${window}세션`} 색 기준 · 값은 서버 계산({axes.fund ? `비중 변화 %p · 가격 뺀 순매수 % · ${axes.fund.quarters[Math.round(axes.fund.t)] ?? ''}` : axes.rot ? `상대 추세·추세 변화 100 기준 · ${axes.rot.dates[Math.round(axes.rot.t)] ?? ''}` : '부모 대비 %p'}){axes.rot ? ' · 사분면 옆 = 그 사분면에 머문 거래일' : ''} · 한 번 누름 = 선택 · → = {view.level === 'FIELD' ? '종목분석' : '안으로'}</p>
+  <p class="foot">{axes.fund ? '비중 변화 부호' : `${window}세션`} 색 기준 · 값은 서버 계산({axes.fund ? `비중 변화 %p · 가격 뺀 순매수 % · ${axes.fund.quarters[Math.round(axes.fund.t)] ?? ''}` : axes.rot ? `상대 추세·추세 변화 100 기준 · ${axes.rot.dates[Math.round(axes.rot.t)] ?? ''}` : '부모 대비 %p'}){axes.rot ? ' · 사분면 옆 = 머문 거래일' : ''}</p>
 </div>
 
 <style>

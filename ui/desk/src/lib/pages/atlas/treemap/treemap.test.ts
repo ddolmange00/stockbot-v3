@@ -1,7 +1,8 @@
 /** 시장 지도 트리맵(DESK-1018 §3.2) — 칸 넓이 합 = 부모 넓이, 칸 겹침 0, 값 없음은 0 이 아님, 서버 값 그대로 색 값. */
 import { describe, expect, it } from 'vitest';
 import type { SectorGraphData } from '../../../data/atlas';
-import { bucketOf, colorOf, hit, intensity, layoutMarket, squarify, type Rect } from './treemap';
+import type { AtlasIntradayData } from '../../../data/atlasIntraday';
+import { bucketOf, buckets, colorOf, HEAD, hit, intensity, layoutMarket, SECTOR_GAP, sectorChange, sectorHead, sectorShare, squarify, type Rect } from './treemap';
 
 const area = (r: Rect) => r.w * r.h;
 const overlap = (a: Rect, b: Rect) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
@@ -88,5 +89,56 @@ describe('layoutMarket', () => {
     expect(bucketOf(-0.5)).toBe('flat');
     expect(bucketOf(7)).toBe('up3');
     expect(bucketOf(null)).toBeNull();
+  });
+});
+
+describe('섹터 구분(TERDIEN 10-19 — 미장 섹터 구분)', () => {
+  const rect = { x: 0, y: 0, w: 800, h: 500 };
+  const base = { size: 'mcap' as const, color: 'w20' as const, turnover: new Map(), today: new Map(), todayWhy: '', focus: null };
+
+  it('섹터 칸 사이에 바탕 틈이 있고, 종목 칸은 모두 자기 섹터 머리 띠 아래 안쪽에 놓인다', () => {
+    const l = layoutMarket(doc(), rect, base);
+    const sectors = l.cells.filter((c) => c.kind === 'sector');
+    for (let i = 0; i < sectors.length; i += 1)
+      for (let j = i + 1; j < sectors.length; j += 1) {
+        const a = sectors[i].rect;
+        const b = sectors[j].rect;
+        const gapX = Math.max(b.x - (a.x + a.w), a.x - (b.x + b.w));
+        const gapY = Math.max(b.y - (a.y + a.h), a.y - (b.y + b.h));
+        expect(Math.max(gapX, gapY)).toBeGreaterThanOrEqual(2 * SECTOR_GAP - 1e-6);
+      }
+    for (const s of l.cells.filter((c) => c.kind === 'stock')) {
+      const sec = sectors.find((x) => x.id === s.sector)!.rect;
+      expect(s.rect.x).toBeGreaterThanOrEqual(sec.x);
+      expect(s.rect.y).toBeGreaterThanOrEqual(sec.y + sectorHead(sec) - 1e-6);
+      expect(s.rect.x + s.rect.w).toBeLessThanOrEqual(sec.x + sec.w + 1e-6);
+      expect(s.rect.y + s.rect.h).toBeLessThanOrEqual(sec.y + sec.h + 1e-6);
+    }
+    expect(sectorHead(sectors[0].rect)).toBe(HEAD);
+  });
+
+  it('섹터 머리 값 = 서버 값 그대로(오늘 = 스윕 섹터 change_pct · 5/20 = rs return_pct) · 없으면 사유', () => {
+    const d = {
+      ...doc(),
+      sectors: [
+        { id: 'IT', name: '정보기술', share_of_parent_bp: 5843, share_blank_reason: null, rs: [{ window: 5, return_pct: -5.88, blank_reason: null }, { window: 20, return_pct: null, blank_reason: '기준일 봉 없음' }] },
+        { id: 'FIN', name: '금융', share_of_parent_bp: null, share_blank_reason: '시총 모름', rs: [] },
+      ],
+    } as unknown as SectorGraphData;
+    expect(sectorChange(d, 'IT', 'w5', null)).toEqual({ value: -5.88, why: null });
+    expect(sectorChange(d, 'IT', 'w20', null)).toEqual({ value: null, why: '기준일 봉 없음' });
+    expect(sectorChange(d, 'FIN', 'w5', null).value).toBeNull();
+    const intra = { blank_reason: '스윕 행 없음', sectors: [{ id: 'IT', change_pct: 1.07, blank_reason: null }, { id: 'FIN', change_pct: null, blank_reason: null }] } as unknown as AtlasIntradayData;
+    expect(sectorChange(d, 'IT', 'today', intra)).toEqual({ value: 1.07, why: null });
+    expect(sectorChange(d, 'FIN', 'today', intra)).toEqual({ value: null, why: '스윕 행 없음' });
+    expect(sectorShare(d, 'IT').value).toBeCloseTo(58.43, 6);
+    expect(sectorShare(d, 'FIN')).toEqual({ value: null, why: '시총 모름' });
+  });
+
+  it('범례 구간은 보기별 포화 폭(cap)의 ⅓·1 경계', () => {
+    expect(bucketOf(2, 8)).toBe('flat');
+    expect(bucketOf(5, 8)).toBe('up1');
+    expect(bucketOf(-9, 8)).toBe('dn3');
+    expect(buckets(15).map((b) => b.id)).toEqual(['dn3', 'dn1', 'flat', 'up1', 'up3']);
   });
 });

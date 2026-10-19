@@ -100,8 +100,8 @@ export function sceneOf(view: LevelView, axes: Axes, colorWindow: number, mcapUn
     });
   }
   const w = (q: 'LEAD' | 'WEAK' | 'LAG' | 'IMPR'): [string, string] => {
-    const t = quadrantWords(q, axes);
-    return [t.name, t.sub];
+    // 사분면 이름만(TERDIEN 10-19 설명 문장 금지) — 뜻풀이는 순위·상세의 툴팁에.
+    return [quadrantWords(q, axes).name, ''];
   };
   const names = axisWords(axes);
   return {

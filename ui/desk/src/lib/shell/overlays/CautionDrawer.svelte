@@ -1,20 +1,22 @@
 <script lang="ts">
   /**
-   * 주의 목록 드로어 — 주의 띠 "외 N건"·마스터 경보·요청 수에서 연다(§4.2·§4.3).
-   * ui.safety.v1 의 alerts · owner_requests · surface_snapshot · 값 미상 원문, ui.health.v1 표면 서버 상태,
-   * 변경 스트림 끊김, 조회 실패 관측만 적는다. 조치 요청 상세 모달(P-12)은 단계 6에서 연결한다.
+   * 주의 목록 드로어 — 주의 띠 "외 N건"·마스터 경보·요청 수에서 연다(§4.2·§4.3) · TERDIEN 시안 OvCaution(10-19).
+   * 요약 한 줄(종류별 수) → 묶음(연결 · 화면 서버 · 빈 값 · 경보 · 스냅숏 · 요청)마다 램프 머리 + 한 줄 항목(무엇 · 바로 가기 · 코드).
+   * 값 = ui.safety.v1 의 alerts · owner_requests · surface_snapshot · 값 미상 원문, ui.health.v1 표면 서버 상태, 변경 스트림 끊김, 조회 실패 관측.
+   * [확인]은 이 브라우저에만 기록(서버에 쓰지 않음). 요청 줄 → 시스템 › 요청·알림(P-12 는 거기서).
    */
-  import { reasonText } from '../../blank';
-  import Term from '../../widgets/Term.svelte';
   import { onMount } from 'svelte';
+  import { reasonText } from '../../blank';
   import { retryTopic } from '../../data/client.svelte';
   import { ago, kstStamp } from '../../format';
+  import { tabPath } from '../../nav';
   import { now } from '../../now.svelte';
-  import Blank from '../../widgets/state/Blank.svelte';
+  import { router } from '../../router.svelte';
   import Skeleton from '../../widgets/state/Skeleton.svelte';
+  import Term from '../../widgets/Term.svelte';
   import { caution, type CautionItem } from '../caution.svelte';
   import Drawer from '../Drawer.svelte';
-  import type { OverlayEntry } from '../overlay.svelte';
+  import { overlays, type OverlayEntry } from '../overlay.svelte';
 
   let { entry, focus }: { entry: OverlayEntry; focus: 'all' | 'requests' } = $props();
 
@@ -24,290 +26,243 @@
   const server = $derived(view.items.filter((i) => i.kind === 'server'));
   const snapshotItems = $derived(view.items.filter((i) => i.kind === 'snapshot'));
   const unknown = $derived(view.items.filter((i) => i.kind === 'unknown'));
+  const alerts = $derived(data?.alerts ?? []);
+  const reqs = $derived(data?.owner_requests?.items ?? []);
+  const snapLive = $derived(data?.surface_snapshot?.status === 'LIVE');
+  const total = $derived(connection.length + server.length + unknown.length + alerts.length + snapshotItems.length + reqs.length);
 
   let requestsEl = $state<HTMLElement | null>(null);
   onMount(() => {
     if (focus === 'requests') requestsEl?.scrollIntoView({ block: 'start' });
   });
+
+  function go(path: string) {
+    overlays.close(entry.id, false);
+    router.navigate(path);
+  }
 </script>
 
-<Drawer {entry} title="주의 목록">
+<Drawer {entry} title="주의">
   {#snippet subtitle()}
-    {#if view.status === 'unknown'}
-      안전 조회 모델 확인 중
-    {:else}
-      {view.items.length}건 · 미확인 {caution.unacked.length}건
-      {#if view.env}· 안전 상태 생성 {kstStamp(view.env.generated_at, now.ms)}{/if}
-    {/if}
+    {#if view.status === 'unknown'}안전 조회 모델 확인 중{:else if view.env}<span class="m">{kstStamp(view.env.generated_at, now.ms)}</span>{/if}
   {/snippet}
 
-  <!-- 폰에서는 주의 띠를 접고 마스터 경보(!)만 두므로, 띠의 [확인]을 여기서도 한다(PC 도 같은 동작). -->
-  {#if caution.lamp === 'blink'}
-    <p class="ackrow"><button type="button" class="ack" onclick={() => caution.acknowledge()}>모두 확인</button></p>
-  {/if}
+  <p class="sum">
+    <span class="lamp" class:warn={total > 0} class:blink={caution.lamp === 'blink'} aria-hidden="true"></span>
+    주의 <b class="m">{total}</b>
+    <span class="part">연결 <b class="m">{connection.length}</b> · 서버 <b class="m">{server.length}</b> · 빈 값 <b class="m">{unknown.length}</b> · 경보 <b class="m">{alerts.length}</b> · 스냅숏 <b class="m">{snapshotItems.length}</b> · 요청 <b class="m">{reqs.length}</b></span>
+    {#if caution.lamp === 'blink'}<button type="button" class="ack" onclick={() => caution.acknowledge()}>모두 확인</button>{/if}
+  </p>
+  {#if caution.unacked.length}<p class="note">미확인 {caution.unacked.length} · 확인은 이 브라우저에만 기록</p>{/if}
 
-  {#if connection.length}
-    <section>
-      <h3>연결</h3>
-      <ul>
-        {#each connection as c, i (`${c.key}:${i}`)}{@render itemRow(c)}{/each}
-      </ul>
-      {#if view.lastKnown}<p class="note">아래 항목은 마지막으로 받은 안전 조회 모델입니다.</p>{/if}
-    </section>
-  {/if}
+  {#if view.status !== 'unknown' || data}
+    {@render group('연결', connection.length, '연결 정상', 'warn')}
+    {#each connection as c, i (`${c.key}:${i}`)}{@render itemRow(c)}{/each}
+    {#if connection.length && view.lastKnown}<p class="note">아래는 마지막으로 받은 안전 조회 모델</p>{/if}
 
-  {#if server.length}
-    <section>
-      <h3>표면 서버</h3>
-      <ul>
-        {#each server as c, i (`${c.key}:${i}`)}{@render itemRow(c)}{/each}
-      </ul>
-    </section>
-  {/if}
+    {@render group('화면 서버', server.length, '화면 서버 정상', 'warn')}
+    {#each server as c, i (`${c.key}:${i}`)}{@render itemRow(c)}{/each}
 
-  {#if unknown.length}
-    <section>
-      <h3>값 없음(서버 null)</h3>
-      <ul>
-        {#each unknown as c, i (`${c.key}:${i}`)}{@render itemRow(c)}{/each}
-      </ul>
-    </section>
+    {@render group('빈 값', unknown.length, '서버 null 칸 없음', 'warn')}
+    {#each unknown as c, i (`${c.key}:${i}`)}{@render itemRow(c)}{/each}
   {/if}
 
   {#if !data && view.status === 'unknown'}
-    <!-- 로딩 골격 = 아래 세 절과 같은 제목·행 높이(§4.6) -->
-    {#each ['경보', '표면 스냅샷', '조치 요청'] as heading (heading)}
-      <section aria-busy="true">
-        <h3>{heading}</h3>
-        <ul>
-          <li class="row"><Skeleton width="42%" height="14px" /><Skeleton width="68%" height="12px" /></li>
-        </ul>
-      </section>
+    {#each ['경보', '스냅숏', '요청'] as heading (heading)}
+      <div class="gh" aria-busy="true"><span class="lamp" aria-hidden="true"></span>{heading}</div>
+      <div class="it"><Skeleton width="60%" height="13px" /></div>
     {/each}
   {/if}
 
   {#if data}
-    <section>
-      <h3>경보 <span class="n">{data.alerts.length}</span></h3>
-      {#if data.alerts.length}
-        <ul>
-          {#each data.alerts as a, i (`${a.code}:${i}`)}
-            <li class="row">
-              <span class="t">
-                <span class="code"><Term domain="alert" code={a.code} /></span>{#if a.severity}<span class="sev"><Term domain="alertSeverity" code={a.severity} /></span>{/if}
-                {#if a.onset}
-                  <span class="at tnum">발생 {kstStamp(a.onset, now.ms)} ({ago(a.onset, now.ms)}){a.onset_basis === 'FIRST_SEEN' ? ' · 처음 본 시각' : ''}</span>
-                {:else}
-                  <span class="at tnum">{a.as_of ? `${kstStamp(a.as_of, now.ms)} (${ago(a.as_of, now.ms)})` : '기준 시각 없음'}</span>
-                {/if}
-              </span>
-              <span class="d">{a.detail ?? '상세 없음'}</span>
-            </li>
-          {/each}
-        </ul>
-      {:else}
-        <p class="none">경보 0건</p>
-      {/if}
-    </section>
+    {@render group('경보', alerts.length, '경보 0', 'warn')}
+    {#each alerts as a, i (`${a.code}:${i}`)}
+      <div class="it">
+        <span class="lamp warn" aria-hidden="true"></span>
+        <span class="what">{a.detail ?? '상세 없음'}</span>
+        <span class="at m">{#if a.onset}{kstStamp(a.onset, now.ms)}{:else if a.as_of}{kstStamp(a.as_of, now.ms)}{/if}</span>
+        <span class="c"><Term domain="alert" code={a.code} />{#if a.severity} · <Term domain="alertSeverity" code={a.severity} />{/if}{#if a.onset} · {ago(a.onset, now.ms)}{a.onset_basis === 'FIRST_SEEN' ? ' · 처음 본 시각' : ''}{/if}</span>
+      </div>
+    {/each}
 
-    <section>
-      <h3>표면 스냅샷</h3>
-      {#if data.surface_snapshot}
-        <dl class="kv">
-          <div><dt>상태</dt><dd><Term domain="status" code={data.surface_snapshot.status} /></dd></div>
-          <div>
-            <dt>as-of</dt>
-            <dd class="tnum">
-              {#if data.surface_snapshot.as_of}{kstStamp(data.surface_snapshot.as_of, now.ms)} ({ago(data.surface_snapshot.as_of, now.ms)}){:else}—{/if}
-            </dd>
-          </div>
-          <div><dt>나이(생성 시)</dt><dd class="tnum">{data.surface_snapshot.age_sec ?? '—'}{data.surface_snapshot.age_sec !== null ? '초' : ''}</dd></div>
-        </dl>
-        {#if data.surface_snapshot.blank_reason}<Blank reason={data.surface_snapshot.blank_reason} compact />{/if}
-      {:else}
-        <Blank reason={data.blank_reason} compact />
-      {/if}
-      {#each snapshotItems as s, i (`${s.key}:${i}`)}<p class="note warn-t">{s.title}{s.detail ? ` — ${s.detail}` : ''}</p>{/each}
-    </section>
+    <div class="gh"><span class="lamp {snapLive ? 'ok' : 'warn'}" aria-hidden="true"></span>스냅숏<span class="m mu">{snapshotItems.length}</span></div>
+    {#if data.surface_snapshot}
+      <div class="it">
+        <span class="lamp {snapLive ? 'ok' : 'warn'}" aria-hidden="true"></span>
+        <span class="what"><Term domain="status" code={data.surface_snapshot.status} />{#if data.surface_snapshot.as_of} · {kstStamp(data.surface_snapshot.as_of, now.ms)}{/if}{#if data.surface_snapshot.age_sec !== null} · 생성 때 {data.surface_snapshot.age_sec}초{/if}</span>
+        {#if data.surface_snapshot.blank_reason && snapshotItems.length === 0}<span class="c">{data.surface_snapshot.blank_reason}</span>{/if}
+      </div>
+    {:else}
+      <div class="okline mu">{reasonText(data.blank_reason)}</div>
+    {/if}
+    {#each snapshotItems as s, i (`${s.key}:${i}`)}<div class="it"><span class="lamp warn" aria-hidden="true"></span><span class="what">{s.title}</span>{#if s.detail}<span class="c">{s.detail}</span>{/if}</div>{/each}
 
-    <section bind:this={requestsEl}>
-      <h3>
-        조치 요청
-        {#if data.owner_requests}
-          <span class="n">열림 {data.owner_requests.open ?? '—'} · 주의 {data.owner_requests.attention ?? '—'}</span>
-        {/if}
-      </h3>
-      {#if data.owner_requests === null}
-        <Blank reason={data.blank_reason} compact />
-      {:else if data.owner_requests.items.length}
-        <ul>
-          {#each data.owner_requests.items as r, i (`${r.id ?? '#'}:${i}`)}
-            <li class="row">
-              <span class="t">{r.title ?? `제목 없음 — ${reasonText(data.owner_requests.blank_reason)}`}</span>
-              <span class="d">
-                <span class="mono">{r.id ?? 'id 없음'}</span>
-                {#if r.severity}· <span class="mono">{r.severity}</span>{/if}
-                {#if r.since}· {kstStamp(r.since, now.ms)} 부터{/if}
-              </span>
-            </li>
-          {/each}
-        </ul>
-      {:else}
-        <p class="none">목록 0건{data.owner_requests.blank_reason ? ` — ${data.owner_requests.blank_reason}` : ''}</p>
-      {/if}
-    </section>
+    <div bind:this={requestsEl}>
+      {@render group('요청', reqs.length, '조치 요청 0', 'warn')}
+    </div>
+    {#if data.owner_requests === null}
+      <div class="okline mu">{reasonText(data.blank_reason)}</div>
+    {:else}
+      {#each reqs as r, i (`${r.id ?? '#'}:${i}`)}
+        <div class="it">
+          <span class="lamp warn" aria-hidden="true"></span>
+          <span class="what">{r.title ?? `제목 없음 — ${reasonText(data.owner_requests.blank_reason)}`}</span>
+          <button type="button" class="goto" onclick={() => go(tabPath('system', 'requests'))}>요청·알림 →</button>
+          <span class="c m">{r.id ?? 'id 없음'}{#if r.severity} · <Term domain="severity" code={r.severity} />{/if}{#if r.since} · {kstStamp(r.since, now.ms)}부터{/if}</span>
+        </div>
+      {/each}
+      {#if data.owner_requests.blank_reason && reqs.length === 0}<div class="okline mu">{data.owner_requests.blank_reason}</div>{/if}
+    {/if}
   {/if}
-
-  {#snippet footer()}
-    확인(주의 띠의 [확인])은 이 브라우저에만 기록됩니다 — 서버에 쓰지 않습니다. 조치 요청 상세(P-12)는 단계 6.
-  {/snippet}
 </Drawer>
 
-<!-- 연결·표면 서버·값 미상 행 — 다시 물을 수 있는 항목(안전 조회·health)은 [다시 시도] -->
+{#snippet group(name: string, n: number, okText: string, tone: 'warn' | 'ok' | 'muted')}
+  <div class="gh"><span class="lamp {n ? tone : 'ok'}" aria-hidden="true"></span>{name}<span class="m mu">{n}</span></div>
+  {#if n === 0}<div class="okline">{okText}</div>{/if}
+{/snippet}
+
+<!-- 연결·화면 서버·빈 값 행 — 다시 물을 수 있는 항목(안전 조회·health)은 [다시 시도] -->
 {#snippet itemRow(c: CautionItem)}
-  <li class="row warn">
-    <span class="t">
-      {c.title}
-      {#if c.retry}
-        {@const topic = c.retry}
-        <button type="button" class="retry" onclick={() => retryTopic(topic)}>다시 시도</button>
-      {/if}
-    </span>
-    <span class="d">{c.detail}</span>
-  </li>
+  <div class="it">
+    <span class="lamp warn" aria-hidden="true"></span>
+    <span class="what">{c.title}</span>
+    {#if c.retry}
+      {@const topic = c.retry}
+      <button type="button" class="goto" onclick={() => retryTopic(topic)}>다시 시도</button>
+    {/if}
+    {#if c.detail}<span class="c">{c.detail}</span>{/if}
+  </div>
 {/snippet}
 
 <style>
-  .ackrow {
-    display: flex;
-    justify-content: flex-end;
-    margin-bottom: 12px;
+  .m {
+    font-family: var(--f-mono);
+    font-variant-numeric: tabular-nums;
   }
-
-  .ack {
-    min-height: 40px;
-    padding: 0 14px;
-    border: 1px solid var(--warn);
-    border-radius: var(--r-chip);
-    font-size: var(--fs-13);
-    color: var(--ink);
-    background: var(--bg);
-  }
-
-  section + section {
-    margin-top: 24px;
-  }
-
-  h3 {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    font-size: var(--fs-14);
-    font-weight: 600;
-    color: var(--ink);
-    margin-bottom: 8px;
-  }
-
-  .n {
-    font-weight: 400;
-    font-size: var(--fs-13);
+  .mu {
     color: var(--ink3);
   }
-
-  ul {
-    border-top: 1px solid var(--line);
-  }
-
-  .row {
-    display: grid;
-    gap: 2px;
-    padding: 10px 0;
-    border-bottom: 1px solid var(--line);
-  }
-
-  .row.warn .t {
-    color: var(--ink);
-  }
-
-  .t {
+  .sum {
     display: flex;
     flex-wrap: wrap;
-    align-items: baseline;
-    gap: 8px;
-    font-size: var(--fs-14);
-    color: var(--ink);
+    align-items: center;
+    gap: 4px 10px;
+    margin: 0;
+    padding: 0 0 10px;
+    border-bottom: 1px solid var(--line);
+    font-size: 14px;
+    font-weight: 500;
   }
-
-  .d {
-    font-size: var(--fs-13);
+  .sum .part {
+    font-size: 13px;
+    font-weight: 400;
     color: var(--ink2);
-    overflow-wrap: anywhere;
   }
-
-  .code {
-    font-size: var(--fs-13);
-  }
-
-  .sev {
-    font-size: var(--fs-12);
+  .ack {
+    margin-left: auto;
+    height: 28px;
+    padding: 0 12px;
+    border: 1px solid var(--warn);
+    border-radius: 6px;
+    background: none;
+    font: inherit;
+    font-size: 13px;
     color: var(--ink);
+    cursor: pointer;
+  }
+  .lamp {
+    display: inline-block;
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--line2);
+  }
+  .lamp.ok {
+    background: var(--ok);
+  }
+  .lamp.warn {
+    background: var(--warn);
+  }
+  .lamp.blink {
+    animation: cd-blink 1.1s steps(2, jump-none) infinite;
+  }
+  @keyframes cd-blink {
+    50% {
+      opacity: 0.25;
+    }
+  }
+  .gh {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 14px;
+    padding: 0 0 6px;
+    border-bottom: 1px solid var(--line);
+    font-size: 13px;
     font-weight: 600;
   }
-
-  .at {
+  .gh .m {
     margin-left: auto;
-    font-size: var(--fs-12);
-    color: var(--ink3);
+    font-weight: 500;
   }
-
-  .retry {
-    margin-left: auto;
-    height: 26px;
-    padding: 0 10px;
-    border: 1px solid var(--line2);
-    border-radius: var(--r-chip);
-    font-size: var(--fs-13);
-    color: var(--ink);
-    transition: background var(--dur-hover) var(--ease);
+  .okline {
+    padding: 6px 0;
+    font-size: 12.5px;
+    color: var(--ink2);
+    border-bottom: 1px solid var(--line);
   }
-
-  .retry:hover {
-    background: var(--s2);
-  }
-
-  .none,
-  .note {
-    font-size: var(--fs-13);
-    color: var(--ink3);
-  }
-
-  .note {
-    margin-top: 8px;
-  }
-
-  .warn-t {
-    color: var(--ink);
-  }
-
-  .kv {
+  .it {
     display: grid;
-    gap: 4px;
-    margin: 0 0 8px;
-    font-size: var(--fs-14);
+    grid-template-columns: 8px minmax(0, 1fr) auto;
+    align-items: baseline;
+    gap: 2px 10px;
+    padding: 7px 0;
+    border-bottom: 1px solid var(--line);
+    font-size: 13px;
   }
-
-  .kv div {
-    display: grid;
-    grid-template-columns: 96px minmax(0, 1fr);
-    gap: 8px;
+  .it .what {
+    color: var(--ink);
+    overflow-wrap: anywhere;
   }
-
-  .kv dt {
+  .it .c {
+    grid-column: 2 / 4;
+    font-size: 12px;
+    color: var(--ink3);
+    overflow-wrap: anywhere;
+  }
+  .it .at {
+    font-size: 12px;
     color: var(--ink3);
   }
-
-  .kv dd {
-    margin: 0;
+  .goto {
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-size: 12.5px;
+    color: var(--ink2);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .goto:hover {
     color: var(--ink);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .goto:focus-visible,
+  .ack:focus-visible {
+    outline: 2px solid var(--pt);
+    outline-offset: 2px;
+  }
+  .note {
+    margin: 6px 0 0;
+    font-size: 12px;
+    color: var(--ink3);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .lamp.blink {
+      animation: none;
+    }
   }
 </style>

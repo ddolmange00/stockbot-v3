@@ -536,7 +536,8 @@ export class FlowEngine {
       n.a = 0;
     }
     const big: Big = { x: O.x, y: O.y, r: 0, col: pN ? pN.col : this.pal.ink3, inten: pN ? pN.inten : 0.3, a: 0, fillMul: 0.3 };
-    const T = { pack: 120, hold: 620, zoom: 460 };
+    // 나오기(packOut) = 시안 MotionMap: 고리 들어옴 440 → 풀기(묶음으로 접힘) 300 → 줌 아웃 380ms.
+    const T = { ring: 440, pack: 440, unpack: 300, hold: 740, zoom: 380 };
     const t0 = performance.now();
     let packA = 0;
     const tr: Trans = {
@@ -547,7 +548,7 @@ export class FlowEngine {
       step: (now) => {
         const e = (now - t0) / SLOW;
         innerL.axesA = 1 - easeCubic((e - 80) / 300);
-        const gr = easeIO((e - T.pack) / 380);
+        const gr = easeIO(e / T.ring);
         big.r = Rp * gr;
         big.a = gr;
         const z = easeIO((e - T.hold) / T.zoom);
@@ -563,7 +564,7 @@ export class FlowEngine {
         const fold = e > T.hold ? big.r / Rp : 1;
         for (const n of innerL.nodes) {
           const i = rank.get(n.it.key) ?? 0;
-          const m = easeIO((e - T.pack - i * 18) / 420);
+          const m = easeIO((e - T.pack - Math.min(i, 8) * 12) / (T.unpack - 96));
           n.ov = true;
           const px = lerp(n.x0, n.px, m);
           const py = lerp(n.y0, n.py, m);
@@ -573,7 +574,7 @@ export class FlowEngine {
           n.r = pr * fold;
           n.a = 1 - easeCubic((e - T.hold) / 240);
         }
-        packA = clamp((e - T.pack - 300) / 140) * (1 - clamp((e - T.hold) / 120));
+        packA = clamp((e - T.pack - T.unpack + 140) / 140) * (1 - clamp((e - T.hold) / 120));
         outerL.cam = e > T.hold ? { k, tx: cx - k * Pt.x, ty: cy - k * Pt.y } : { k: kStart, tx: O.x - kStart * Pt.x, ty: O.y - kStart * Pt.y };
         outerL.axesA = easeCubic((e - T.hold) / 360);
         for (const n of outerL.nodes) {
@@ -761,9 +762,9 @@ export class FlowEngine {
         c.fillText(t[0], x, P.t + pad - 4);
       } else {
         c.textBaseline = 'bottom';
-        c.fillText(t[0], x, P.b - pad - (narrow ? 0 : 17));
+        c.fillText(t[0], x, P.b - pad - (narrow || !t[1] ? 0 : 17));
       }
-      if (narrow) return;
+      if (narrow || !t[1]) return;
       c.font = `500 12px ${this.fonts.sans}`;
       c.fillStyle = rgba(pal.ink3, 1);
       if (top) {
