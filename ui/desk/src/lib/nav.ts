@@ -71,7 +71,6 @@ export const PAGES: readonly PageDef[] = [
     tabs: [
       { id: 'overview', label: '종목 머리' },
       { id: 'summary', label: '요약' },
-      { id: 'bot', label: '봇 판단' },
       { id: 'fundamentals', label: '실적·밸류' },
       { id: 'business', label: '사업' },
       // 펀드(ETF · ETP)에만 있는 절(plan/UI.md §26.3) — 사업 자리에. 그 밖의 종목은 목차에 없고, 이 주소로 오면 옮길 절이 없어 머리에 머문다.
@@ -153,7 +152,9 @@ export const LEGACY_ANALYSIS_TAB: Readonly<Record<string, string>> = {
   market: 'ownership',
   calendar: 'news',
   risks: 'news',
-  scenarios: 'bot',
+  // 2026-10-19 TERDIEN: 종목분석 = 종목 자체(봇 판단 절 없음 — 자동매매 몫). 옛 봇 판단·시나리오 주소는 요약으로.
+  scenarios: 'summary',
+  bot: 'summary',
   financials: 'fundamentals',
   flow: 'ownership',
   consensus: 'fundamentals',
