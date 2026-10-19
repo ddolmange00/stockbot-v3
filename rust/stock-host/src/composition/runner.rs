@@ -532,9 +532,11 @@ const DAILY_PREFIX: &str = "daily:";
 pub const DAILY_PROBE_NS: i64 = 60_000_000_000;
 
 /// Drains of one tick's derivation loop: facts derived from a view are
-/// drained in turn, and a view of a derived fact yields nothing new, so two
-/// rounds end it; a loop that runs past this many is a defect, not a burst.
-const DERIVE_ROUNDS: usize = 8;
+/// drained in turn. A view of a derived fact can derive again (a daily fact feeds the market's
+/// regime and breadth, which the grade reads), so a boot over the whole board runs a few rounds;
+/// past this many the loop stops for the tick and names what kept deriving
+/// (`DERIVATION_UNSETTLED`, [`Runner::drain_truth`]) — 8 stopped the 10-20 boot before it served.
+const DERIVE_ROUNDS: usize = 32;
 
 const MINUTE_NS: i64 = 60_000_000_000;
 /// How long before a market's regular open its intraday lanes are seeded
@@ -7311,7 +7313,8 @@ impl Runner {
     /// derivation that refuses changes nothing, and replays refuse alike.
     fn drain_truth(&mut self, at: Time, refusals: &mut Vec<String>) -> Result<Drained> {
         let mut drained = Drained::default();
-        for _ in 0..DERIVE_ROUNDS {
+        let mut last_routes: BTreeMap<String, usize> = BTreeMap::new();
+        for round in 0..DERIVE_ROUNDS {
             let views = self.composition.drain(at).map_err(composition)?;
             if views.is_empty() {
                 return Ok(drained);
@@ -7349,6 +7352,12 @@ impl Runner {
                 return Ok(drained);
             }
             let count = derived.len();
+            if round + 1 == DERIVE_ROUNDS {
+                last_routes = derived.iter().fold(BTreeMap::new(), |mut by, fact| {
+                    *by.entry(fact.route.clone()).or_insert(0usize) += 1;
+                    by
+                });
+            }
             if let Err(error) = self.composition.publish_derived(derived, at) {
                 refusals.push(format!(
                     "derive.publish: DERIVED_FACTS_REFUSED: {count} facts: {error}"
@@ -7357,9 +7366,14 @@ impl Runner {
             }
             drained.derived += count;
         }
-        Err(composition(format!(
-            "the derivation still yields facts after {DERIVE_ROUNDS} drains"
-        )))
+        // Still deriving after the bound (10-20 boot: the first boot whose facts were admitted
+        // stopped the runner here before it served). The facts of the last round are published and
+        // drain on the next tick; the routes that kept deriving are named so the cascade can be
+        // read, instead of the whole step failing.
+        refusals.push(format!(
+            "derive.drain: DERIVATION_UNSETTLED: still deriving after {DERIVE_ROUNDS} drains — last round by route {last_routes:?}"
+        ));
+        Ok(drained)
     }
 
     /// Preserve daily observations in computation history, even when latest
