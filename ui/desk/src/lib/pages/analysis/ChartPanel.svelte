@@ -335,7 +335,21 @@
       : key === 'patterns' ? (ov?.patterns?.role ?? null)
         : key === 'structure' || key === 'orderBlocks' || key === 'fvg' ? (ov?.structure?.role ?? null)
           : null;
-  const indicatorItems = $derived<IndicatorItem[]>(INDICATORS.map((d) => ({ ...d, on: overlayPrefs[d.key], off: unavailable(d.key), observe: roleOf(d.key) })));
+  /** 지표 창의 켬 표시 = 지금 차트가 그리는 것 — 예산 보기면 예산 겹침(이동평균 · 존), 아니면 고른 겹침. */
+  const indicatorItems = $derived<IndicatorItem[]>(INDICATORS.map((d) => ({ ...d, on: lean ? LEAN_KEYS.has(d.key) : overlayPrefs[d.key], off: unavailable(d.key), observe: roleOf(d.key) })));
+  /**
+   * 지표 창에서 하나를 켜고 끔. 예산 보기(첫 화면, [차트 읽기] 꺼짐)는 고른 겹침을 그리지 않으므로(정민님 10-19 "지표 안뜨는거 대다수"),
+   * 예산 보기에서 고르면 [차트 읽기]를 켜고 그 겹침을 창이 보이던 반대 상태로 둔다 — 누른 것이 바로 차트에 보인다.
+   */
+  function toggleIndicator(key: OverlayKey) {
+    if (!lean) {
+      toggleOverlay(key);
+      return;
+    }
+    const want = !LEAN_KEYS.has(key);
+    setReading(true);
+    if (overlayPrefs[key] !== want) toggleOverlay(key);
+  }
   const enabledCount = $derived(INDICATORS.filter((d) => enabled[d.key]).length);
   const tfLabel = $derived(TF_LABEL[tf] ?? tf);
 
@@ -532,7 +546,7 @@
           {/if}
         {/snippet}
       </CandleChart>
-      <IndicatorDialog bind:open={indicatorsOpen} items={indicatorItems} ontoggle={(k) => toggleOverlay(k)} />
+      <IndicatorDialog bind:open={indicatorsOpen} items={indicatorItems} ontoggle={toggleIndicator} />
       <p class="legend">
         <!-- 존 설명 문단은 범례 툴팁으로(2026-10-14 개편, 명세 문제 3 — 서버 문장이 본문을 차지했다). -->
         {#if show.zones && ov?.zones?.runner}<span class="lg nm" use:tip={ov.zones.runner}>{lean ? '가장 가까운 지지·저항 띠' : '지지·저항 존'} — 러너가 판정에 쓰지 않는 관측</span>{/if}
