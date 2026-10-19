@@ -119,7 +119,7 @@
 
 지금 살아 있는 기회는 무엇이고 왜인가
 
-서브탭: **후보**(기본) · 워치 · 관심 · 검색식·태그 · 셋업(2026-10-11, §5.3 셋업 검색) — 2026-10-18 DESK-1018 §3.7 세 목록(`ui.lists.v1`): 후보 = 봇의 오늘 후보 + 열린 후보, 워치 = 봇 워치, 관심 = 정민님 관심 원장(C10, 옛 `ui.watchlist.v1` 관심종목 대신)
+서브탭(2026-10-20 정민님 승인 개편): **셋업**(기본) · 관심 · 회사 순위. 셋업 = 일봉 셋업 표 + 러너 목록(`ui.lists.v1` 워치 · 후보)을 한 표로 — 칩 `전체 · 워치 · 후보 · 보유`(기본 후보 + 워치, 둘 다 0 이면 전체), 상태는 서버 칸으로만(러너 진입 ACTIVE = 보유, 러너 후보가 든 목록 블록 = 후보 · 워치, 그 밖 = 셋업만), 셋업 표에 없는 러너 목록 행도 제 상태로 같은 표에. 옛 후보 · 워치 탭 주소는 셋업의 그 칩으로 넘긴다. 장기 편입 후보(core)는 회사 순위의 팩터 스크린과 같은 값이라 없앴다. 관심 = 정민님 관심 원장(C10). 회사 순위 = 옛 검색식·태그(가치 · 품질 · 모멘텀으로 회사를 매긴 순위 — 러너는 읽지 않음)
 
 #### 4 · 종목분석
 
@@ -151,7 +151,7 @@
 |---|---|---|
 | 브리핑 | /brief · /brief/calendar · /brief/events · /brief/reports | 페이지 상단 [통합 · 국장 · 미장], 주소 `?m=kr\|us` |
 | 자동매매 | /auto/kr · /auto/us · /auto/portfolio · /auto/review | 서브탭이 곧 시장 |
-| 시장 후보 | /discover/candidates · /discover/botwatch · /discover/watch · /discover/screener · /discover/setups | [국장 218 · 미장 25] 카운트 토글 |
+| 시장 후보 | /discover/setups(?s=all·watch·candidate·held) · /discover/watch · /discover/screener (옛 /discover/candidates · /discover/botwatch → 셋업 칩) | [국장 218 · 미장 25] 카운트 토글 |
 | 종목분석 | /analysis/:market/:symbol/:tab | 종목이 시장을 정함(UI가 추정하지 않음) |
 | 계좌·시스템·지도 | /account · /system/:tab · /atlas/:tab | 화면별 토글 |
 
@@ -408,7 +408,7 @@
 
 데이터: `watchlist`, `watchlist_news`, `watchlist_disclosures`, `/api/watchlist/classifications`, `/api/stock/chart/latest`.
 
-#### 검색식·태그 — 태그 적중 · 팩터 스크린 · 꿀종목
+#### 회사 순위(옛 검색식·태그) — 태그 적중 · 팩터 스크린 · 꿀종목
 
 태그별 적중 한 줄 → 검증 본문은 복기·검증 R2로 이동. 팩터 스크린(가치·품질·모멘텀 가중, 빠진 축 명시)과 꿀종목 4조건은 별도 절로. 검색식 영수증(검색식마다 잡은 수·놓친 수·통과 사유)은 구 스캔 산출물이라 없앴다(③ 2026-10-14) — 한 후보의 검색식 13 답은 러너 후보 서랍(P-02).
 
@@ -1387,7 +1387,7 @@ hover 120ms · 드로어 180ms · 모달 240ms · 가격 플래시 600ms 감쇠
 |---|---|---|---|
 | `GET /api/v1/discover?market=KR\|US` | `ui.discover.v1` | 후보 서브탭 D1–D4 · 시장 드롭다운 수 · P-09 | `discover_kr` · `discover_us` |
 | `GET /api/v1/watchlist` | `ui.watchlist.v1` | 관심종목 서브탭(목록 ↔ 상세) | `watchlist` |
-| `GET /api/v1/screener` | `ui.screener.v1` | 검색식·태그 서브탭 | `screener` |
+| `GET /api/v1/screener` | `ui.screener.v1` | 회사 순위 서브탭 | `screener` |
 
 `market` 은 `KR`·`US` 만(그 밖 422). 선별·정렬 규칙은 아래에 적힌 것만 서버가 하고, 화면은 순서를 바꾸지 않는다(거르기는 빼기만 한다).
 
