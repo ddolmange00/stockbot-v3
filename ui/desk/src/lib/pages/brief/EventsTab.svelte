@@ -115,7 +115,11 @@
         return why === null ? `${k} ${scalarText(v)}` : `${k} — (${why})`;
       })
       .join(' · ');
+  import ContractGap from '../../widgets/state/ContractGap.svelte';
 </script>
+
+<!-- TERDIEN 시안 BRIEF §1-7: 공시·뉴스 호재/악재/중립 한 줄과 항목별 표지 — 이벤트 계약(ui.event_radar.v1)에 판정 필드가 없다. -->
+<ContractGap field="공시·뉴스 호재·악재·중립 판정과 건수(한 줄 + 항목 표지)" reason="ui.event_radar.v1 행에 호재/악재/중립 판정 없음(direction_risk 는 구조 없는 원문) — 판정 필드 계약 필요" />
 
 <div class="events">
   <!-- 막대의 줄바꿈은 데이터와 무관하다: 중요도 칩 묶음은 고정 기준 폭(넘치면 가로로 밀림), 원천 줄은 기준 폭 0(CLS 0). -->
@@ -344,13 +348,13 @@
   }
 
   .sel {
-    height: 30px;
-    padding: 0 8px;
+    height: 26px;
+    padding: 0 6px;
     border: 1px solid var(--line2);
-    border-radius: var(--r-chip);
+    border-radius: var(--r-ctl);
     background: var(--s1);
     color: var(--ink);
-    font-size: var(--fs-13);
+    font-size: 12.5px;
   }
 
   .own {

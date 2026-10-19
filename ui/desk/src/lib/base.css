@@ -1,4 +1,4 @@
-/* 전역 바탕 규칙 — 토큰(tokens.css)만 참조한다. */
+/* 전역 바탕 규칙 — 토큰(tokens.css)만 참조한다. 아래 `ds-*` = TERDIEN 시안의 공용 부품(표·표지·판독칸·요약 한 줄) — 트랙이 같은 모양을 다시 만들지 않게. */
 *,
 *::before,
 *::after {
@@ -16,7 +16,7 @@ body {
   min-width: 320px;
   background: var(--bg);
   color: var(--ink);
-  font: 400 var(--fs-15) / 1.6 var(--f-sans);
+  font: 400 var(--fs-body) / 1.5 var(--f-sans);
   font-feature-settings: 'tnum' 0;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
@@ -117,6 +117,151 @@ kbd {
 
 .down {
   color: var(--down);
+}
+
+/* ─── TERDIEN 공용 부품(시안 Main·Acct*·Brief* 의 .tb · .tag · .kv · .lk · 요약 줄) — 박스 없이 가는 줄과 여백만 ─── */
+
+/** 요약 한 줄 — 각 페이지 첫 줄 = 그 화면의 결론(BRIEF §1-5). 값은 서버 계약에서만. */
+.ds-lead {
+  margin: 12px 0 14px;
+  font-size: var(--fs-lead);
+  font-weight: 600;
+  line-height: 1.45;
+  color: var(--ink);
+  text-wrap: pretty;
+}
+
+/** 구획 머리 — h2 14px · 오른쪽 12px 흐린 메타 · 이동 링크. */
+.ds-zh {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+  min-width: 0;
+}
+
+.ds-zh h2,
+.ds-zh h3 {
+  font-size: var(--fs-h2);
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: 0;
+}
+
+.ds-zh .m {
+  font-size: var(--fs-aux);
+  color: var(--ink3);
+}
+
+/** 이동 링크(전체 →, 포트폴리오 →). */
+.ds-lk {
+  font-size: 12.5px;
+  color: var(--ink2);
+  white-space: nowrap;
+  transition: color var(--dur-hover) var(--ease);
+}
+
+.ds-lk:hover {
+  color: var(--pt);
+}
+
+/** 촘촘한 표 — 머리 12px 흐림 · 줄 13px · 가는 가로줄. 숫자 칸 = .r + .mono. */
+.ds-tb {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.ds-tb th {
+  font-weight: 500;
+  font-size: var(--fs-aux);
+  color: var(--ink3);
+  text-align: left;
+  padding: 0 10px 5px 0;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.ds-tb td {
+  padding: 5px 10px 5px 0;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.ds-tb tr:last-child td {
+  border-bottom: 0;
+}
+
+.ds-tb .r {
+  text-align: right;
+}
+
+.ds-tb th:last-child,
+.ds-tb td:last-child {
+  padding-right: 0;
+}
+
+.ds-tb.hover tbody tr:hover td {
+  background: var(--s2);
+}
+
+/** 표지(호재·악재·중립 · 일정 · 상태) — 작은 면 칩. 색은 의미에만. */
+.ds-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--r-tag);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--ink2);
+  background: var(--s2);
+}
+
+.ds-tag.up {
+  color: var(--up);
+  background: var(--up-soft);
+}
+
+.ds-tag.down {
+  color: var(--down);
+  background: var(--down-soft);
+}
+
+.ds-tag.pt {
+  color: var(--pt);
+  background: var(--zone);
+}
+
+.ds-tag.warn {
+  color: var(--warn);
+  background: var(--warn-soft);
+}
+
+/** 판독칸 — 라벨 12 흐림 · 값 17 고정폭 · 보조 12 고정폭. */
+.ds-kv {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ds-kv .k {
+  font-size: var(--fs-aux);
+  color: var(--ink3);
+}
+
+.ds-kv .v {
+  font: 600 17px / 1.3 var(--f-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.ds-kv .s {
+  font: 400 var(--fs-aux) / 1.4 var(--f-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink3);
 }
 
 /* 숨은 탭에서는 모든 CSS 애니메이션을 멈춘다(App 이 data-doc-hidden 을 붙인다). */

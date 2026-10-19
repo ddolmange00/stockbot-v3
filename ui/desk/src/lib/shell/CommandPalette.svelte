@@ -361,7 +361,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    height: 36px;
+    height: 44px;
     padding: 0 8px 0 12px;
     border-bottom: 1px solid var(--line);
     color: var(--ink2);
@@ -418,11 +418,11 @@
   input {
     flex: 1 1 auto;
     min-width: 0;
-    height: 34px;
+    height: 42px;
     border: 0;
     outline: none;
     background: transparent;
-    font-size: var(--fs-14);
+    font-size: var(--fs-15);
     color: var(--ink);
   }
 
@@ -431,7 +431,7 @@
   }
 
   input::placeholder {
-    color: var(--ink2);
+    color: var(--ink3);
   }
 
   .list {
@@ -478,19 +478,23 @@
   }
 
   .glabel {
-    padding: 6px 8px 4px;
-    font-size: var(--fs-12);
+    padding: 10px 12px 4px;
+    font-size: 11.5px;
     color: var(--ink3);
   }
 
   .opt {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: 12px;
-    min-height: var(--row-h);
-    padding: 8px 10px;
-    border-radius: var(--r-panel);
+    min-height: 36px;
+    padding: 0 12px;
+    border-radius: var(--r-ctl);
     cursor: pointer;
+  }
+
+  .opt:hover {
+    background: var(--s2);
   }
 
   .opt[aria-selected='true'] {
@@ -500,7 +504,7 @@
   .o-label {
     flex: 0 1 auto;
     min-width: 0;
-    font-size: var(--fs-15);
+    font-size: var(--fs-body);
     color: var(--ink);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -510,7 +514,7 @@
   .o-sub {
     flex: 1 1 auto;
     min-width: 0;
-    font-size: var(--fs-13);
+    font-size: var(--fs-12);
     color: var(--ink3);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -523,11 +527,11 @@
 
   .o-badge {
     flex: none;
-    font-size: var(--fs-12);
-    color: var(--ink2);
+    font: 400 10.5px / 16px var(--f-mono);
+    color: var(--ink3);
     border: 1px solid var(--line2);
     border-radius: var(--r-chip);
-    padding: 1px 6px;
+    padding: 0 5px;
   }
 
   .notice {
@@ -544,9 +548,9 @@
     flex-wrap: wrap;
     justify-content: space-between;
     gap: 4px 16px;
-    padding: 10px 16px;
+    padding: 8px 12px;
     border-top: 1px solid var(--line);
-    font-size: var(--fs-12);
+    font-size: 11.5px;
     color: var(--ink3);
   }
 

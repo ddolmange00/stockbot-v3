@@ -2,7 +2,7 @@
 <script lang="ts">
   /**
    * 앱 시작 화면 — plan/UI.md §4.1 (D5). 시각은 탐색 시작(performance.now() 0) 기준이다.
-   *   0ms 데스크와 같은 바탕(부팅 요청은 main.ts 에서 이미 병렬 시작) → 0–900ms "DDOL-X" 입자 수렴(ML-054: 육각 격자 샘플,
+   *   0ms 데스크와 같은 바탕(부팅 요청은 main.ts 에서 이미 병렬 시작) → 0–900ms "TERDIEN" 입자 수렴(ML-054: 육각 격자 샘플,
    *   스프링, 속도 = 색) → 600–1,500ms 부제 1회 해독(RW-SCRAMBLE: 글자당 50ms, 대문자·숫자만, 공백은 처음부터 공백)
    *   → 900–1,600ms 실제 점검 4줄(ML-073·019, 실패·지연은 호박색, 진행을 막지 않음)
    *   → 1,600–2,200ms 2겹 시차 커튼(ML-043)이 걷히며 본 화면 공개(서체 적용이 끝난 뒤, 최대 300ms 대기).
@@ -33,8 +33,8 @@
   const SUBTITLE = 'STOCK TRADING DESK';
   /** 해독 중 무작위 글자를 바꾸는 간격(시간 기준). */
   const CHURN_MS = 40;
-  const WORD = 'DDOL-X';
-  const FAMILY = '"DDOLX Mark", "JetBrains Mono", ui-monospace, monospace';
+  const WORD = 'TERDIEN';
+  const FAMILY = '"TERDIEN Mark", "JetBrains Mono", ui-monospace, monospace';
   const TARGET_POINTS = 1600;
   const BINS = 7;
   const EASE = 'cubic-bezier(0.22, 1, 0.36, 1)';
@@ -151,7 +151,7 @@
 
   async function loadMarkFont(): Promise<void> {
     try {
-      const fontFace = new FontFace('DDOLX Mark', `url(${markFontUrl}) format("woff2")`, { weight: '800' });
+      const fontFace = new FontFace('TERDIEN Mark', `url(${markFontUrl}) format("woff2")`, { weight: '800' });
       document.fonts.add(fontFace);
       await Promise.race([fontFace.load(), new Promise((r) => setTimeout(r, 450))]);
     } catch (e) {
@@ -415,7 +415,7 @@
   }
 </script>
 
-<section class="splash" bind:this={root} aria-label="DDOL-X 시작 점검">
+<section class="splash" bind:this={root} aria-label="TERDIEN 시작 점검">
   <div class="back" bind:this={back}></div>
   <div class="face" bind:this={face}>
     <div class="face-inner" bind:this={faceInner}>
@@ -491,8 +491,8 @@
 
   .sub {
     font: 500 clamp(12px, 1.3vw, 15px) / 1 var(--f-mono);
-    letter-spacing: 0.62em;
-    padding-left: 0.62em;
+    letter-spacing: 0.52em;
+    padding-left: 0.52em;
     color: var(--ink2);
     opacity: 0;
     transition: opacity 0.2s ease-out;

@@ -22,11 +22,12 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    height: 30px;
-    padding: 0 12px 0 8px;
-    border: 1px solid var(--line2);
-    border-radius: var(--r-chip);
-    font-size: var(--fs-13);
+    height: 26px;
+    padding: 0 10px 0 6px;
+    border: 1px solid transparent;
+    border-radius: var(--r-ctl);
+    background: var(--s2);
+    font-size: 12.5px;
     color: var(--ink2);
     white-space: nowrap;
     transition:
@@ -48,7 +49,7 @@
 
   .chip[aria-pressed='true'] {
     color: var(--ink);
-    background: var(--s3);
+    background: var(--s1);
     border-color: var(--line2);
     font-weight: 600;
   }
@@ -58,8 +59,10 @@
   }
 
   .pending {
-    padding: 0 12px;
+    padding: 0 10px;
+    border-color: var(--line2);
     border-style: dashed;
+    background: none;
     color: var(--ink3);
   }
 </style>

@@ -74,7 +74,7 @@ describe('실시간 지수 · 변동 사유', () => {
   it('사유 코드는 화면 말 — 모르는 것은 원문', () => {
     expect(reasonText('stale:7d')).toBe('7일 갱신 없음');
     expect(reasonText('maturation:MTF_ALIGNED,POCKET_PIVOT_DETECTED')).toBe('신호 성숙 · 다중시간프레임 정렬, 포켓 피벗');
-    expect(reasonText('pinned scenario valid_until elapsed')).toBe('고정 시나리오 유효 기한 지남');
+    expect(reasonText('pinned scenario valid_until elapsed')).toBe('고정 셋업 유효 기한 지남');
     expect(reasonText('new producer sentence')).toBe('new producer sentence');
     expect(reasonText(null)).toBe('—');
   });

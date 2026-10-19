@@ -10,27 +10,33 @@
   import { tip } from './tooltip.svelte';
 
   const zone = $derived(prefs.clockZone);
+  const other = $derived<'KST' | 'ET'>(zone === 'KST' ? 'ET' : 'KST');
 </script>
 
+<!-- 두 시간대를 한 줄에(TERDIEN 시안: "KST 10:42:18 ET 21:42") — 고른 시간대가 앞(초까지), 다른 쪽은 시:분. -->
 <button
   type="button"
   class="clock"
   onclick={() => prefs.toggleClockZone()}
-  aria-label="{zone} 시계 — 누르면 {zone === 'KST' ? 'ET' : 'KST'}로 전환"
-  use:tip={'브라우저 시계 기준. 누르면 KST ↔ ET'}
+  aria-label="{zone} 시계 — 누르면 {other} 먼저"
+  use:tip={'브라우저 시계 기준. 누르면 KST ↔ ET 순서'}
 >
   <span class="z" aria-hidden="true">{zone}</span>
   <span class="t tnum" aria-hidden="true">{clockText(zone, now.ms)}</span>
+  <span class="z" aria-hidden="true">{other}</span>
+  <span class="t2 tnum" aria-hidden="true">{clockText(other, now.ms).slice(0, 5)}</span>
 </button>
 
 <style>
   .clock {
     display: inline-flex;
     align-items: baseline;
-    gap: 6px;
+    gap: 5px;
     padding: 4px 6px;
     border-radius: var(--r-chip);
     white-space: nowrap;
+    font: 400 12.5px / 1 var(--f-mono);
+    font-variant-numeric: tabular-nums;
     transition: background var(--dur-hover) var(--ease);
   }
 
@@ -39,13 +45,16 @@
   }
 
   .z {
-    font-size: var(--fs-12);
     color: var(--ink3);
   }
 
   .t {
-    font: 500 var(--fs-13) / 1 var(--f-mono);
     color: var(--ink);
     min-width: 8ch;
+  }
+
+  .t2 {
+    color: var(--ink);
+    min-width: 5ch;
   }
 </style>

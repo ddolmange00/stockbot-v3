@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * DDOL-X 데스크 셸 — plan/UI.md §4. 스플래시 · 상단 바 · 주의 띠 · 레일(폰 = 하단 탭 바) · 오버레이 층 · 페이지(코드 분할).
+   * TERDIEN 데스크 셸 — plan/UI.md §4. 스플래시 · 상단 바 · 주의 띠 · 레일(폰 = 하단 탭 바) · 오버레이 층 · 페이지(코드 분할).
    *
    * 성능 게이트 훅(§14):
    * - `document.documentElement.dataset.deskReady = "1"` — 셸이 실데이터(FIXTURE 모드면 예제)로 첫 렌더를 마치고
@@ -340,9 +340,10 @@
     align-items: start;
   }
 
+  /* TERDIEN 시안 본문 여백(.main: 위 14 · 옆 28 · 아래 40). */
   main {
     min-width: 0;
-    padding: var(--sp-24) var(--sp-24) 48px;
+    padding: 14px 28px 40px;
     outline: none;
   }
 
@@ -358,7 +359,7 @@
   }
 
   .notfound a {
-    color: var(--accent);
+    color: var(--ink);
     text-decoration: underline;
     text-underline-offset: 3px;
   }
@@ -409,7 +410,11 @@
       grid-template-columns: minmax(0, 1fr);
     }
 
+    /* 폰: 페이지 칸이 화면보다 넓어지지 않게 — 넓은 표는 자기 가로 스크롤 상자(.tbl-wrap 등) 안에서만 민다. clip 은 스크롤
+       컨테이너를 만들지 않아 안쪽 sticky(서브탭 줄)가 그대로 붙는다. 넓은 내용이 화면 폭을 밀면 고정 탭 바도 따라 넓어지던 결함. */
     main {
+      max-width: 100vw;
+      overflow-x: clip;
       padding: var(--sp-16) var(--sp-16) calc(var(--tabbar-h) + 24px + env(safe-area-inset-bottom, 0px));
     }
 

@@ -62,8 +62,8 @@
     overflow-y: auto;
     padding: 12px;
     background: var(--s1);
-    border: 1px solid var(--line2);
-    border-radius: var(--r-panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
     box-shadow: var(--shadow-overlay);
     outline: none;
   }

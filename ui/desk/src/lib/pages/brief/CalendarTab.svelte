@@ -250,7 +250,7 @@
             onclick={() => pickDay(d)}
           >
             <span class="num tnum">{Number(d.slice(8, 10))}</span>
-            {#if d === today}<span class="tag">오늘</span>{/if}
+            {#if d === today}<span class="visually-hidden">오늘</span>{/if}
             {#if e}
               <span class="names">
                 {#each e.names as nm, j (j)}<span class="nm"><span class="kd k-{nm.kind === 'EARNINGS' ? 'earnings' : 'macro'}" aria-hidden="true"></span>{nm.text}</span>{/each}
@@ -452,9 +452,8 @@
   }
 
   .mt {
-    font-size: var(--fs-20);
+    font-size: var(--fs-h2);
     font-weight: 600;
-    letter-spacing: -0.01em;
     color: var(--ink);
   }
 
@@ -492,17 +491,15 @@
   .grid {
     display: grid;
     grid-template-columns: repeat(7, minmax(0, 1fr));
-    gap: 1px;
-    background: var(--line);
-    border-top: 1px solid var(--line);
-    border-bottom: 1px solid var(--line);
+    gap: 0;
   }
 
+  /* TERDIEN 시안 월 달력: 세로줄 없이 가로줄만 · 칸 66px · 날짜 12px 고정폭. */
   .wd {
-    padding: 8px 10px;
+    padding: 0 8px 4px 0;
     font-size: var(--fs-12);
     color: var(--ink3);
-    background: var(--bg);
+    border-bottom: 1px solid var(--line);
   }
 
   .wd.sun {
@@ -518,35 +515,30 @@
     display: grid;
     align-content: space-between;
     justify-items: start;
-    min-height: 76px;
-    padding: 8px 10px;
+    min-height: 66px;
+    padding: 4px 8px 4px 0;
     text-align: left;
-    background: var(--bg);
+    border-bottom: 1px solid var(--line);
     transition: background var(--dur-hover) var(--ease);
   }
 
   button.cell:hover {
-    background: var(--s1);
+    background: var(--s2);
   }
 
   .cell.sel {
     background: var(--s2);
   }
 
-  /* 선택 날짜 = 잉크 면(규약 ① --acc = 잉크) — 밑줄 2px 대신. */
-  .cell.sel .num {
-    background: var(--ink);
-    color: var(--bg);
-  }
-
   .num {
     display: inline-grid;
     place-items: center;
-    min-width: 26px;
-    height: 26px;
-    margin: -4px 0 0 -6px;
-    border-radius: 50%;
-    font: 500 var(--fs-14) / 1 var(--f-mono);
+    min-width: 22px;
+    height: 18px;
+    padding: 0 4px;
+    margin-left: -4px;
+    border-radius: var(--r-chip);
+    font: 400 var(--fs-12) / 1 var(--f-mono);
     color: var(--ink);
   }
 
@@ -557,9 +549,9 @@
 
   /* 오늘 = 굵기 700(규약 ① 의 유일한 700 자리) + 클레이 1px 링. 선택 날짜는 잉크 면(.cell.sel). */
   .cell.today .num {
-    box-shadow: inset 0 0 0 1px var(--pt);
-    color: var(--ink);
-    font-weight: 700;
+    background: var(--ink);
+    color: var(--bg);
+    font-weight: 600;
   }
 
   .tag {
@@ -612,7 +604,7 @@
   }
 
   .cell.blank {
-    background: var(--bg);
+    background: none;
   }
 
   .bar {

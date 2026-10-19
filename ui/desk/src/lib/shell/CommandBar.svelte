@@ -3,6 +3,7 @@
    * §22 운영 명령 단추 줄 — 자동매매 Z1(시장) · P-10 · 시스템(플랫폼). 단추마다 이름(사전) + 아래 한 줄 영향(COMMAND_EFFECT).
    * 켜짐·꺼짐과 꺼진 사유·주의 문장은 서버 `ui.human_command.v1` 값 그대로(러너 자신의 상태로 서버가 정한다).
    * 누르면 P-11 확인 모달이 열린다 — 이 줄 자체는 아무것도 보내지 않는다.
+   * `compact` = 한 줄 단추만(자동매매 Z1 운용 띠, TERDIEN 시안) — 영향·꺼진 사유·주의 문장은 단추 툴팁으로(같은 서버 값, 줄만 접음).
    */
   import { commandDesk } from '../data/commands.svelte';
   import { scopeOf, type CommandKind, type ScopeKey } from '../data/commands';
@@ -12,8 +13,14 @@
   import Mark from '../widgets/state/Mark.svelte';
   import Skeleton from '../widgets/state/Skeleton.svelte';
   import { overlays } from './overlay.svelte';
+  import { tip } from './tooltip.svelte';
 
-  let { scope, owner }: { scope: ScopeKey; owner: string } = $props();
+  let { scope, owner, compact = false }: { scope: ScopeKey; owner: string; compact?: boolean } = $props();
+
+  /** 압축 줄의 단추 툴팁 — 영향 한 줄 · 꺼진 사유 또는 서버 주의 문장(전문). */
+  function tipOf(item: Item): string {
+    return [COMMAND_EFFECT[item.kind] ?? null, item.why ?? (item.allowed ? item.notice : null)].filter((x): x is string => !!x).join(' · ');
+  }
 
   $effect(() => commandDesk.demand(`bar-${owner}`));
 
@@ -69,7 +76,7 @@
   }
 </script>
 
-<div class="bar" data-scope={scope}>
+<div class="bar" class:compact data-scope={scope}>
   {#if cs.kind === 'idle'}
     <!-- 단추 자리를 먼저 잡는다(명령 상태가 도착해도 아래 구획이 밀리지 않게 — §11 레이아웃 이동 0). -->
     <div class="sk-wrap">
@@ -81,7 +88,20 @@
       </ul>
     </div>
   {/if}
-  {#if offReason}<p class="note">{offReason}</p>{/if}
+  {#if offReason && (!compact || !items.length)}<p class="note">{offReason}</p>{/if}
+  {#if compact}
+    {#if items.length}
+      <ul class="cmds row" aria-label="운영 명령">
+        {#each items as item (item.key)}
+          <li>
+            <button type="button" class="cmd" aria-disabled={!item.allowed} onclick={(e) => open(item, e)} use:tip={tipOf(item) || null} aria-label={tipOf(item) ? `${say('humanCommand', item.kind)} — ${tipOf(item)}` : undefined}>
+              {say('humanCommand', item.kind)}
+            </button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  {:else}
   {#if shared && shared !== offReason}<p class="note"><Mark tone="muted" reason={shared} text={head(shared)} /></p>{/if}
   {#if sharedNotice}<p class="note"><Mark tone="warn" reason={sharedNotice} text={head(sharedNotice)} /></p>{/if}
   {#if items.length}
@@ -97,12 +117,27 @@
       {/each}
     </ul>
   {/if}
+  {/if}
 </div>
 
 <style>
   .bar {
     display: grid;
     gap: 8px;
+  }
+
+  /* 압축 — 한 줄 단추(높이 26 · 12.5px), 넘치면 다음 줄로. */
+  .cmds.row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .compact .cmd {
+    min-height: 26px;
+    padding: 0 10px;
+    border-radius: var(--r-ctl);
+    font-size: 12.5px;
   }
 
   .sk-wrap {

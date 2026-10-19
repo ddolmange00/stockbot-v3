@@ -102,17 +102,8 @@
 
 <header class="topbar">
   <div class="t1">
-    <a class="mark" href={router.href('/brief')} aria-label="DDOL-X — 브리핑으로">
-      <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
-        <circle cx="10" cy="10" r="2.1" />
-        <circle cx="10" cy="3.6" r="1.6" />
-        <circle cx="15.5" cy="6.8" r="1.6" />
-        <circle cx="15.5" cy="13.2" r="1.6" />
-        <circle cx="10" cy="16.4" r="1.6" />
-        <circle cx="4.5" cy="13.2" r="1.6" />
-        <circle cx="4.5" cy="6.8" r="1.6" />
-      </svg>
-      <span class="word">DDOL-X</span>
+    <a class="mark" href={router.href('/brief')} aria-label="TERDIEN — 브리핑으로">
+      <span class="word">TERDIEN</span>
     </a>
     <button
       type="button"
@@ -148,7 +139,7 @@
       aria-expanded={paletteOpen}
       aria-label="검색 — 종목·페이지 (/ 또는 Ctrl K)"
     >
-      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" stroke-width="1.5" /><path d="m10.4 10.4 3.4 3.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
+      <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2" /><path d="M20 20l-3.5-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></svg>
       <span class="ph">종목·페이지 검색</span>
       <span class="keys" aria-hidden="true"><kbd>/</kbd><kbd>Ctrl K</kbd></span>
     </button>
@@ -173,7 +164,7 @@
         {#if safety.kind === 'error'}
           <span class="m none">모드 —</span>
         {:else}
-          <Skeleton width="100%" height="12px" />
+          <Skeleton width="64px" height="10px" />
         {/if}
       {:else if data.mode === null}
         <!-- 모드를 모르면 빈 상자 대신 러너 상태(서버 runner.alive) + 주문 능력 — 2026-10-11 D5. 모드 미상 사유는 툴팁. -->
@@ -237,7 +228,7 @@
         <path d="M10 2.6a5 5 0 0 0-5 5v3.2l-1.4 2.5h12.8L15 10.8V7.6a5 5 0 0 0-5-5Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
         <path d="M8 15.6a2 2 0 0 0 4 0" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
       </svg>
-      <span class="count tnum" aria-hidden="true">{bellFailed.length ? '!' : unseen > 0 ? unseen : ''}</span>
+      {#if bellFailed.length || unseen > 0}<span class="count tnum" aria-hidden="true">{bellFailed.length ? '!' : unseen > 99 ? '99+' : unseen}</span>{/if}
     </button>
 
     <button
@@ -248,62 +239,25 @@
       use:tip={`마스터 경보 — ${lampText}`}
       aria-label="마스터 경보: {lampText} — 주의 목록 열기"
     >
-      <span class="bulb" aria-hidden="true">
-        {#if caution.lamp === 'blink' || caution.lamp === 'steady'}!{/if}
-      </span>
+      <span class="bulb" aria-hidden="true"></span>
     </button>
   </div>
 </header>
 
 <style>
-  .theme {
-    flex: none;
-    display: grid;
-    place-items: center;
-    width: 32px;
-    height: 32px;
-    color: var(--ink2);
-    border-radius: var(--r-chip);
-    transition:
-      color var(--dur-hover) var(--ease),
-      background var(--dur-hover) var(--ease);
-  }
-
-  .rail-toggle {
-    flex: none;
-    display: grid;
-    place-items: center;
-    width: 32px;
-    height: 32px;
-    color: var(--ink3);
-    border-radius: var(--r-chip);
-    transition:
-      color var(--dur-hover) var(--ease),
-      background var(--dur-hover) var(--ease);
-  }
-
-  .rail-toggle:hover {
-    color: var(--ink);
-    background: var(--s2);
-  }
-
-  .theme:hover {
-    color: var(--ink);
-    background: var(--s2);
-  }
-
+  /* TERDIEN 시안 상단 바(Main.dc.html .top): 높이 52 · 글자 마크 · 둥근 검색 캡슐 228 · 남은 폭 = 지수 테이프 · 오른쪽 12.5px 한 줄. */
   .topbar {
     display: grid;
-    /* 마크 칸은 내용 폭(마크 + 레일 단추) — 검색 캡슐이 그 바로 옆에 서고, 테이프가 남은 폭을 모두 쓴다(2026-09-27 대표님). */
-    grid-template-columns: auto minmax(160px, 220px) minmax(0, 1fr) auto;
+    grid-template-columns: auto 228px minmax(0, 1fr) auto;
     align-items: center;
-    gap: var(--gutter);
+    gap: 14px;
     height: var(--topbar-h);
-    padding: 0 var(--gutter);
+    padding: 0 14px;
     background: var(--glass);
     backdrop-filter: blur(16px) saturate(140%);
     -webkit-backdrop-filter: blur(16px) saturate(140%);
     border-bottom: 1px solid var(--line);
+    white-space: nowrap;
   }
 
   @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
@@ -330,7 +284,7 @@
   }
 
   .t1 {
-    gap: var(--sp-8);
+    gap: 4px;
   }
 
   .t3 {
@@ -338,27 +292,47 @@
   }
 
   .t4 {
-    gap: var(--sp-8);
+    gap: 8px;
     justify-content: flex-end;
+    font-size: 12.5px;
   }
 
   .mark {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    padding: 4px 6px 4px 2px;
+    height: 32px;
+    padding: 0 4px;
     border-radius: var(--r-chip);
     color: var(--ink);
   }
 
-  .mark svg {
-    fill: var(--ink);
-    flex: none;
+  .word {
+    font: 600 14px / 1 var(--f-mono);
+    letter-spacing: 0.08em;
   }
 
-  .word {
-    font: 600 var(--fs-15) / 1 var(--f-mono);
-    letter-spacing: 0.06em;
+  .rail-toggle,
+  .theme {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    color: var(--ink2);
+    border-radius: var(--r-ctl);
+    transition:
+      color var(--dur-hover) var(--ease),
+      background var(--dur-hover) var(--ease);
+  }
+
+  .rail-toggle {
+    color: var(--ink3);
+  }
+
+  .rail-toggle:hover,
+  .theme:hover {
+    color: var(--ink);
+    background: var(--s2);
   }
 
   .fixture {
@@ -371,17 +345,18 @@
     padding: 4px 6px;
   }
 
+  /* 검색 캡슐 — 둥근 알약(시안 .cap). 펼치면 SearchPanel 이 이 자리에서 640px 로 열린다(MotionPalette). */
   .search {
     display: flex;
     align-items: center;
     gap: 8px;
     width: 100%;
     min-width: 0;
-    height: 36px;
-    padding: 0 8px 0 12px;
+    height: 32px;
+    padding: 0 6px 0 12px;
     border: 1px solid var(--line2);
-    border-radius: var(--r-panel);
-    background: var(--s1);
+    border-radius: 999px;
+    background: transparent;
     color: var(--ink3);
     text-align: left;
     transition:
@@ -390,8 +365,11 @@
   }
 
   .search:hover {
-    border-color: var(--line2);
     background: var(--s2);
+  }
+
+  .search:active {
+    transform: scale(0.98);
   }
 
   /* 펼친 검색 패널이 캡슐 자리를 덮는 동안 캡슐은 숨긴다(닫히며 패널이 캡슐 모양으로 접히면 다시 보인다). */
@@ -401,7 +379,7 @@
 
   .search svg {
     flex: none;
-    color: var(--ink2);
+    color: var(--ink3);
   }
 
   .ph {
@@ -410,8 +388,8 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: var(--fs-14);
-    color: var(--ink2);
+    font-size: var(--fs-13);
+    color: var(--ink3);
   }
 
   .keys {
@@ -420,80 +398,69 @@
     gap: 4px;
   }
 
-  .req {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 30px;
-    padding: 0 8px;
+  .keys kbd {
+    font: 400 10.5px / 16px var(--f-mono);
+    padding: 0 5px;
     border: 1px solid var(--line2);
     border-radius: var(--r-chip);
-    background: var(--s1);
-    white-space: nowrap;
-    transition: background var(--dur-hover) var(--ease);
+    background: none;
+    color: var(--ink3);
   }
 
-  .mode:hover,
-  .req:hover {
-    background: var(--s2);
-  }
-
-  /* 상태 배지 — 상자 없는 글자(2026-10-11 D5). 폭 고정 — 로딩 골격 → 값으로 바뀌어도 옆 칸이 움직이지 않는다. */
+  /* 모드 배지(시안 .badge) — 면 --s3 · 고정폭 11px · 넓은 자간 · 맥박 점(고리 1→2.6, 2.4s). */
   .mode {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    height: 30px;
+    gap: 7px;
+    height: 22px;
     padding: 0 8px;
     border-radius: var(--r-chip);
+    background: var(--s3);
     white-space: nowrap;
     transition: background var(--dur-hover) var(--ease);
-    min-width: 168px;
   }
 
-  .ring {
-    flex: none;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    border: 1.5px solid var(--ink3);
+  .mode:hover {
+    background: var(--line2);
+  }
+
+  .m {
+    font: 600 11px / 1 var(--f-mono);
+    letter-spacing: 0.08em;
+    color: var(--ink);
+  }
+
+  /* 한글 상태 말은 고정폭이 아니라 본문 서체로. */
+  .m.none {
+    font: 500 var(--fs-12) / 1 var(--f-sans);
+    letter-spacing: 0;
+    color: var(--ink2);
+  }
+
+  .oc {
+    font: 500 11px / 1 var(--f-sans);
+    color: var(--ink2);
   }
 
   .mode .oc {
     flex: none;
   }
 
-  .req {
-    width: 72px;
-    justify-content: center;
-  }
-
-  .m {
-    font: 600 var(--fs-13) / 1 var(--f-mono);
-    letter-spacing: 0.04em;
-    color: var(--ink);
-  }
-
-  /* 한글 상태 말은 고정폭이 아니라 본문 서체로. */
-  .m.none {
-    font-family: var(--f-sans);
-    letter-spacing: 0;
-    font-weight: 500;
-    color: var(--ink3);
-  }
-
-  .oc {
-    font: 500 var(--fs-12) / 1 var(--f-sans);
-    color: var(--ink2);
+  .ring {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    border: 1.5px solid var(--ink3);
   }
 
   .pulse {
     position: relative;
-    width: 8px;
-    height: 8px;
+    flex: none;
+    width: 7px;
+    height: 7px;
     border-radius: 50%;
     background: var(--live);
-    flex: none;
   }
 
   .pulse::after {
@@ -501,40 +468,53 @@
     position: absolute;
     inset: 0;
     border-radius: 50%;
-    background: var(--live);
-    animation: pulse 2.4s var(--ease) infinite;
+    border: 1px solid var(--live);
+    animation: ring var(--dur-pulse) var(--ease) infinite;
   }
 
-  @keyframes pulse {
-    0% {
+  @keyframes ring {
+    from {
       transform: scale(1);
-      opacity: 0.55;
+      opacity: 0.9;
     }
-    70%,
-    100% {
+    to {
       transform: scale(2.6);
       opacity: 0;
     }
   }
 
+  /* 요청 n — 상자 없는 글자 단추(시안 .req). */
   .req {
-    font-size: var(--fs-13);
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 26px;
+    padding: 0 8px;
+    border-radius: var(--r-chip);
+    font-size: 12.5px;
     color: var(--ink2);
+    white-space: nowrap;
+    transition: background var(--dur-hover) var(--ease);
+  }
+
+  .req:hover {
+    background: var(--s2);
   }
 
   .req .tnum {
+    min-width: 1ch;
     font-family: var(--f-mono);
     color: var(--ink);
   }
 
-  /* 알림 센터 종 — 숫자 칸 폭 고정(값이 와도 옆 칸이 밀리지 않음, §4.6). 새 보유 보호가 있을 때만 경보 색. */
+  /* 알림 종 — 새 알림 수는 종 오른쪽 위 작은 원(시안). 새 보유 보호·조회 실패 = 주의 색. */
   .bell {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 32px;
     height: 32px;
-    padding: 0 6px;
-    border-radius: var(--r-chip);
+    border-radius: var(--r-ctl);
     color: var(--ink2);
     transition:
       color var(--dur-hover) var(--ease),
@@ -547,24 +527,31 @@
   }
 
   .bell .count {
-    min-width: 2ch;
-    font: 600 var(--fs-12) / 1 var(--f-mono);
-    color: var(--ink);
-    text-align: left;
+    position: absolute;
+    top: 3px;
+    right: 2px;
+    min-width: 14px;
+    height: 14px;
+    padding: 0 3px;
+    border-radius: 7px;
+    background: var(--up);
+    color: #fff;
+    font: 600 9.5px / 14px var(--f-mono);
+    text-align: center;
   }
 
-  .bell.protect,
   .bell.protect .count,
   .bell.failed .count {
-    color: var(--warn);
+    background: var(--warn);
   }
 
+  /* 마스터 경보 램프(시안 .lamp) — 8px 점: 미확인 = 주의 색 깜빡(1.1s) · 확인됨 = 주의 색 고정 · 정상 = 빈 원 · 확인 중 = 점선 원. */
   .lamp {
     display: inline-grid;
     place-items: center;
-    width: 32px;
+    width: 28px;
     height: 32px;
-    border-radius: 50%;
+    border-radius: var(--r-ctl);
     transition: background var(--dur-hover) var(--ease);
   }
 
@@ -573,14 +560,10 @@
   }
 
   .bulb {
-    display: grid;
-    place-items: center;
-    width: 16px;
-    height: 16px;
+    width: 8px;
+    height: 8px;
     border-radius: 50%;
     border: 1.5px solid var(--line2);
-    font: 600 11px / 1 var(--f-mono);
-    color: var(--bg);
   }
 
   [data-lamp='unknown'] .bulb {
@@ -594,12 +577,12 @@
   }
 
   [data-lamp='blink'] .bulb {
-    animation: blink 1.1s steps(1, end) infinite;
+    animation: blink var(--dur-lamp) steps(1, end) infinite;
   }
 
   @keyframes blink {
     50% {
-      opacity: 0.3;
+      opacity: 0.25;
     }
   }
 
@@ -613,10 +596,14 @@
     display: none;
   }
 
-  /* 단축키 표기는 아주 넓은 화면에서만 — 캡슐을 좁혀 테이프에 폭을 준다(2026-09-27). */
-  @media (max-width: 1600px) {
+  /* 단축키 표기는 넓은 화면에서만(시안 1440 = 보임) — 그보다 좁으면 캡슐을 좁혀 테이프에 폭을 준다. */
+  @media (max-width: 1360px) {
     .keys {
       display: none;
+    }
+
+    .topbar {
+      grid-template-columns: auto 176px minmax(0, 1fr) auto;
     }
   }
 
@@ -632,12 +619,13 @@
 
     .search {
       flex: none;
-      width: 36px;
+      width: 32px;
       padding: 0;
       justify-content: center;
     }
   }
 
+  /* 폰(시안 PhoneBrief): 위 줄 [마크 | 검색 | 모드·종·램프] 52px + 테이프 한 줄 40px. */
   @media (max-width: 760px) {
     .topbar {
       grid-template-columns: auto minmax(36px, 1fr) auto;
@@ -670,6 +658,7 @@
 
     .t4 {
       grid-area: t4;
+      gap: 2px;
     }
 
     .hide-sm,
@@ -678,34 +667,33 @@
       display: none;
     }
 
-    .mode {
-      min-width: 88px;
-      height: 40px;
+    /* 폰 검색 = 남은 폭 전부 쓰는 알약(시안 PhoneBrief). */
+    .search {
+      width: 100%;
+      height: 32px;
+      padding: 0 10px;
+      justify-content: flex-start;
+    }
+
+    .search .ph {
+      display: block;
+      font-size: var(--fs-12);
     }
 
     /* 손가락 누름 영역 40px 이상(2026-09-28 폰 점검). */
-    .search,
     .theme,
-    .lamp {
+    .lamp,
+    .bell {
       width: 40px;
       height: 40px;
     }
 
-    .bell {
-      height: 40px;
+    .mode {
+      height: 26px;
     }
 
     .mark {
-      min-width: 40px;
       min-height: 40px;
-      justify-content: center;
-    }
-  }
-
-  /* 아주 좁은 폰: 마크는 점 무늬만 남겨 FIXTURE 배지·검색·모드·경보가 한 줄에 들어가게 한다. */
-  @media (max-width: 400px) {
-    .word {
-      display: none;
     }
   }
 </style>

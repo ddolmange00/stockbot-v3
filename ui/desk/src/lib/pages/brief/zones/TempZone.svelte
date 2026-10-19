@@ -367,13 +367,7 @@
     align-content: start;
     gap: 2px;
     min-width: 0;
-    padding: 0 12px;
-    border-left: 1px solid var(--line);
-  }
-
-  .cell:first-child {
-    padding-left: 0;
-    border-left: 0;
+    padding: 0 18px 0 0;
   }
   .q {
     display: grid;
@@ -391,17 +385,16 @@
     min-height: 32px;
     font-size: var(--fs-12);
     line-height: 16px;
-    color: var(--ink2);
+    color: var(--ink3);
   }
 
   .val {
-    font: 500 22px / 1.15 var(--f-mono);
-    letter-spacing: -0.02em;
+    font: 600 15px / 1.3 var(--f-mono);
     color: var(--ink);
   }
 
   .chg {
-    font: 500 var(--fs-14) / 1.3 var(--f-mono);
+    font: 400 var(--fs-12) / 1.3 var(--f-mono);
   }
 
   .up {
