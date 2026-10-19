@@ -26,6 +26,7 @@
 
 pub mod chart;
 pub mod format;
+pub mod kept;
 pub mod sections;
 pub mod sources;
 
@@ -427,6 +428,65 @@ pub fn build_sections(
         sources::Needs::of(sections),
     )?;
     select(bundle, sections)
+}
+
+/// [`build_sections`] for the desk (`ui.company_report_data.v1`): the sources come from the
+/// desk's kept read of the instrument when one serves ([`kept`]: one read instant, invalidated by
+/// a new generation, bounded), else are read once — with the stage-1 snapshot the overview holds
+/// ([`sources::Sources::read_shared`]) — and kept. A bundle built from a kept read is as of that
+/// read's instant (`as_of`), never the ask's.
+///
+/// # Errors
+///
+/// As [`build_sections`].
+pub fn build_sections_kept(
+    root: &Path,
+    market: &str,
+    symbol: &str,
+    now_us: i64,
+    runtime: Option<&RuntimeConfig>,
+    sections: &[&str],
+) -> Result<Bundle, String> {
+    if sections.is_empty() {
+        return Err("절을 하나 이상 고를 것".to_owned());
+    }
+    if let Some(unknown) = sections
+        .iter()
+        .find(|id| stock_analysis::report::contract::section_title(id).is_none())
+    {
+        return Err(format!("모르는 절 {unknown:?}"));
+    }
+    let as_of_ns = now_us.saturating_mul(1_000);
+    let needs = sources::Needs::of(sections);
+    let cache = kept::global();
+    let print = kept::fingerprint(root, market, symbol, as_of_ns);
+    let read = match &print {
+        Some(print) => match cache.get(root, market, symbol, needs, print) {
+            kept::Lookup::Hit(read) => read,
+            kept::Lookup::Read(wider) => {
+                let read_at = std::time::Instant::now();
+                let read = std::sync::Arc::new(sources::Sources::read_shared(
+                    root, market, symbol, as_of_ns, runtime, wider,
+                )?);
+                cache.put(
+                    root,
+                    market,
+                    symbol,
+                    wider,
+                    print.clone(),
+                    read_at,
+                    std::sync::Arc::clone(&read),
+                );
+                read
+            }
+        },
+        None => std::sync::Arc::new(sources::Sources::read_shared(
+            root, market, symbol, as_of_ns, runtime, needs,
+        )?),
+    };
+    let mut builder = Builder::new(market, symbol, read.as_of_ns);
+    sections::fill(&mut builder, &read, root);
+    select(builder.finish()?, sections)
 }
 
 fn assemble(

@@ -1,9 +1,17 @@
 //! What one bundle reads (`plan/impl/COMPANY-REPORT.md` §2): every reader is called once per
-//! request without a process cache (the worker keeps nothing between requests), and every read
-//! that fails is kept as its cause, never as an empty value.
+//! build, and every read that fails is kept as its cause, never as an empty value.
+//!
+//! The report worker ([`Sources::read`]) keeps nothing between requests: it decodes the market's
+//! stage-1 snapshot itself. The desk ([`Sources::read_shared`], `ui.company_report_data.v1`) takes
+//! the snapshot from the process-wide `stock_analysis::read::UniverseCache` — the same one the
+//! overview already holds, keyed by the snapshot's date and committed generations — instead of
+//! decoding the whole market (every `fundamental_periods` row checked: US 36 MB of parquet) on
+//! every request (desk saturation 2026-10-19: one US `valuation` read 22 s idle, 17–27 s under
+//! load, and a concurrent herd of those decodes is what reached 4.3 GB).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use chrono::{Datelike, Duration, NaiveDate};
 use serde_json::{Map, Value, json};
@@ -629,6 +637,60 @@ impl Needs {
         }
         needs
     }
+
+    /// The flags, field by field.
+    fn fields(self) -> [bool; 17] {
+        [
+            self.series,
+            self.shares,
+            self.risk_free,
+            self.peers,
+            self.dividends,
+            self.pattern,
+            self.ksd,
+            self.kr_earnings,
+            self.statements,
+            self.consensus,
+            self.foreign,
+            self.ownership,
+            self.dilution,
+            self.risk_factors,
+            self.segments,
+            self.relations,
+            self.nport,
+        ]
+    }
+
+    /// Whether a read of `self` read every source `other` needs.
+    pub fn covers(self, other: Needs) -> bool {
+        self.fields()
+            .iter()
+            .zip(other.fields())
+            .all(|(have, want)| *have || !want)
+    }
+
+    /// Every source either reads.
+    pub fn union(self, other: Needs) -> Needs {
+        Needs {
+            series: self.series || other.series,
+            shares: self.shares || other.shares,
+            risk_free: self.risk_free || other.risk_free,
+            peers: self.peers || other.peers,
+            dividends: self.dividends || other.dividends,
+            pattern: self.pattern || other.pattern,
+            ksd: self.ksd || other.ksd,
+            kr_earnings: self.kr_earnings || other.kr_earnings,
+            statements: self.statements || other.statements,
+            consensus: self.consensus || other.consensus,
+            foreign: self.foreign || other.foreign,
+            ownership: self.ownership || other.ownership,
+            dilution: self.dilution || other.dilution,
+            risk_factors: self.risk_factors || other.risk_factors,
+            segments: self.segments || other.segments,
+            relations: self.relations || other.relations,
+            nport: self.nport || other.nport,
+        }
+    }
 }
 
 /// A source this build does not read ([`Needs`]).
@@ -783,7 +845,8 @@ fn date_of_ns(ns: i64) -> NaiveDate {
 
 impl Sources {
     /// Reads every source of `market:symbol` as of `as_of_ns`; `runtime` = the deployment the desk
-    /// pattern reads its packages, calendar and bands from.
+    /// pattern reads its packages, calendar and bands from. The stage-1 snapshot is decoded for
+    /// this read alone (the report worker keeps nothing between requests).
     pub fn read(
         root: &Path,
         market: &str,
@@ -792,9 +855,35 @@ impl Sources {
         runtime: Option<&RuntimeConfig>,
         needs: Needs,
     ) -> Result<Sources, String> {
+        Sources::read_with(root, market, symbol, as_of_ns, runtime, needs, false)
+    }
+
+    /// [`Sources::read`] with the stage-1 snapshot from the process-wide
+    /// `stock_analysis::read::UniverseCache` (the desk: the overview holds the same one).
+    pub fn read_shared(
+        root: &Path,
+        market: &str,
+        symbol: &str,
+        as_of_ns: i64,
+        runtime: Option<&RuntimeConfig>,
+        needs: Needs,
+    ) -> Result<Sources, String> {
+        Sources::read_with(root, market, symbol, as_of_ns, runtime, needs, true)
+    }
+
+    fn read_with(
+        root: &Path,
+        market: &str,
+        symbol: &str,
+        as_of_ns: i64,
+        runtime: Option<&RuntimeConfig>,
+        needs: Needs,
+        shared_stage1: bool,
+    ) -> Result<Sources, String> {
         let market_id = MarketId::from_code(market).map_err(|e| e.to_string())?;
         let lake = analysis_lake(root);
-        let (doc, doc_cutoff_ns, periods, snapshot) = read_document(&lake, market, symbol);
+        let (doc, doc_cutoff_ns, periods, snapshot) =
+            read_document(&lake, market, symbol, shared_stage1);
         // The sector and the board: what the lanes and the peers are chosen by.
         let (sector_key, board) = if needs.series || needs.peers {
             let mut refs = ReferenceBook::from_lake(lake.clone());
@@ -963,14 +1052,23 @@ type DocRead = (
     Result<Map<String, Value>, Cause>,
     Option<i64>,
     Vec<PeriodRow>,
-    Option<stock_analysis::read::Snapshot>,
+    Option<Arc<stock_analysis::read::Snapshot>>,
 );
 
-/// The deep document over stage 1, the deep cutoff, the stage-1 periods and the snapshot.
-fn read_document(lake: &Path, market: &str, symbol: &str) -> DocRead {
-    let snapshot = stock_analysis::read::Snapshot::load(lake, market)
-        .ok()
-        .flatten();
+/// The deep document over stage 1, the deep cutoff, the stage-1 periods and the snapshot —
+/// `shared` = the snapshot from the process-wide cache (module doc), else decoded here.
+fn read_document(lake: &Path, market: &str, symbol: &str, shared: bool) -> DocRead {
+    let snapshot = if shared {
+        stock_analysis::read::UniverseCache::global()
+            .snapshot(lake, market)
+            .ok()
+            .flatten()
+    } else {
+        stock_analysis::read::Snapshot::load(lake, market)
+            .ok()
+            .flatten()
+            .map(Arc::new)
+    };
     let stage1 = snapshot
         .as_ref()
         .and_then(|s| s.document(symbol).ok().flatten());

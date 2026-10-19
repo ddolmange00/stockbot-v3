@@ -173,7 +173,7 @@ use stock_strategy::swing_ladder::{
 };
 
 use super::analysis::chart::edge::{EdgeInput, edge_overlay};
-use super::analysis::{self, COMPOSITE_KIND, bot, chart, last, read_model};
+use super::analysis::{self, COMPOSITE_KIND, bot, chart, last, read_model_in};
 use super::blank;
 use super::outlook::{self, px_text, reason_word, zone_px};
 use super::runtime::read as runtime_db;
@@ -249,7 +249,8 @@ async fn plan_route(
     query: QueryPairs,
     headers: HeaderMap,
 ) -> Response {
-    read_model(
+    read_model_in(
+        super::blocking::heavy(),
         state,
         query,
         headers,

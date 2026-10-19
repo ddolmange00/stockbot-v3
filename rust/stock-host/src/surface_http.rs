@@ -295,6 +295,9 @@ pub async fn start_with_commands(
     .await
     .map_err(|error| ServeError::Io(std::io::Error::other(error.to_string())))?;
     let store = materializer.store();
+    // The readers the instrument page's first overview, plan and report data share, warmed on
+    // their own thread — the socket and every route do not wait for them.
+    analysis::spawn_warm_shared(Arc::clone(&store));
     let stop = Arc::new(AtomicBool::new(false));
     let importer = materializer.spawn(Arc::clone(&stop))?;
     let assets = Arc::new(server::Assets::new(config.assets));

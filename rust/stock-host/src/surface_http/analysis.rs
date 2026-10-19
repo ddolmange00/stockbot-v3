@@ -297,6 +297,60 @@ impl InstrumentReads {
     }
 }
 
+/// Warms, on its own thread, the process-wide readers the instrument page's first requests share
+/// (`serve` start; desk saturation 2026-10-19: the overview took 10.7 s and the plan 21.1 s right
+/// after a restart): the deployment (`outlook::shadow`, the plan's and the lists'), and per market
+/// the stage-1 snapshot (`stock_analysis::read::UniverseCache`, the overview's and the report
+/// data's) and the symbol master (`load_committed_cached`). Each is logged with its time, like the
+/// rotation warm-up; a refusal is only logged — the request path reads it again as before. Never
+/// blocks the caller.
+pub fn spawn_warm_shared(store: Arc<Store>) {
+    let spawned = std::thread::Builder::new()
+        .name("surface-shared-warm".into())
+        .spawn(move || {
+            let started = std::time::Instant::now();
+            match super::outlook::shadow(store.runtime_config()) {
+                Ok(_) => eprintln!(
+                    "stock-surface: deployment warmed in {} ms",
+                    started.elapsed().as_millis()
+                ),
+                Err(why) => eprintln!("stock-surface: deployment not warmed — {why}"),
+            }
+            let root = store.instrument().root().to_path_buf();
+            let lake = root.join("data").join(stock_analysis::ANALYSIS_LAKE);
+            let canonical = root.join("data").join(stock_analysis::CANONICAL_LAKE);
+            for (market, id) in [
+                ("KR", stock_domain::market::MarketId::Kr),
+                ("US", stock_domain::market::MarketId::Us),
+            ] {
+                let started = std::time::Instant::now();
+                match stock_analysis::read::UniverseCache::global().snapshot(&lake, market) {
+                    Ok(Some(_)) => eprintln!(
+                        "stock-surface: stage 1 {market} warmed in {} ms",
+                        started.elapsed().as_millis()
+                    ),
+                    Ok(None) => {
+                        eprintln!("stock-surface: stage 1 {market} not warmed (none committed)")
+                    }
+                    Err(why) => eprintln!("stock-surface: stage 1 {market} not warmed — {why}"),
+                }
+                let started = std::time::Instant::now();
+                match stock_symbol::arrow_io::load_committed_cached(&canonical, id) {
+                    Ok(_) => eprintln!(
+                        "stock-surface: symbol master {market} warmed in {} ms",
+                        started.elapsed().as_millis()
+                    ),
+                    Err(why) => {
+                        eprintln!("stock-surface: symbol master {market} not warmed — {why}")
+                    }
+                }
+            }
+        });
+    if let Err(why) = spawned {
+        eprintln!("stock-surface: shared readers not warmed — no thread: {why}");
+    }
+}
+
 /// A validated instrument request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Instrument {
@@ -351,8 +405,44 @@ pub fn last<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
 /// One request-time read: the store, the query pairs and the request's clock.
 pub(super) type Reader = fn(&Store, &[(String, String)], i64) -> Answer;
 
+/// One normalized read request ([`read_model_in`]): the schema and the query pairs, stably sorted
+/// by name — the order of one name's values (whose last one counts, [`last`]) is kept.
+type ReadKey = (&'static str, &'static str, Vec<(String, String)>);
+
+/// The read requests computing now (`blocking::Pool::run_shared`).
+fn read_flights() -> &'static super::blocking::Flights<ReadKey, Result<Published, Refused>> {
+    static FLIGHTS: std::sync::LazyLock<
+        super::blocking::Flights<ReadKey, Result<Published, Refused>>,
+    > = std::sync::LazyLock::new(super::blocking::Flights::new);
+    &FLIGHTS
+}
+
 /// Reads off the async threads and answers with the §14 envelope.
 pub(super) async fn read_model(
+    state: AppState,
+    query: QueryPairs,
+    headers: HeaderMap,
+    kind: &'static str,
+    schema: &'static str,
+    read: Reader,
+) -> Response {
+    read_model_in(
+        super::blocking::reads(),
+        state,
+        query,
+        headers,
+        kind,
+        schema,
+        read,
+    )
+    .await
+}
+
+/// [`read_model`] in `pool` (the instrument page's heavy reads: `blocking::heavy`), identical
+/// concurrent requests sharing one computation (`blocking::Pool::run_shared`) — each answered
+/// with its own headers (`ETag`, encoding).
+pub(super) async fn read_model_in(
+    pool: &'static super::blocking::Pool,
     state: AppState,
     query: QueryPairs,
     headers: HeaderMap,
@@ -370,9 +460,12 @@ pub(super) async fn read_model(
             );
         }
     };
+    let mut normalized = pairs.clone();
+    normalized.sort_by(|a, b| a.0.cmp(&b.0));
+    let key = (kind, schema, normalized);
     let store = Arc::clone(&state.store);
-    let task = super::blocking::reads()
-        .run(schema, move || {
+    let task = pool
+        .run_shared(read_flights(), key, schema, move || {
             let now = now_us();
             read(&store, &pairs, now).map(|(data, files)| {
                 Published::build_kind(
@@ -387,19 +480,19 @@ pub(super) async fn read_model(
             })
         })
         .await;
-    match task {
-        Ok(Ok(published)) => respond(&published, &headers),
+    match task.as_deref() {
+        Ok(Ok(published)) => respond(published, &headers),
         Ok(Err(Refused::Invalid(code, message))) => {
-            json_error(StatusCode::UNPROCESSABLE_ENTITY, code, &message)
+            json_error(StatusCode::UNPROCESSABLE_ENTITY, code, message)
         }
         Ok(Err(Refused::NotFound(message))) => {
-            json_error(StatusCode::NOT_FOUND, "INSTRUMENT_NOT_FOUND", &message)
+            json_error(StatusCode::NOT_FOUND, "INSTRUMENT_NOT_FOUND", message)
         }
         Ok(Err(Refused::Unavailable(message))) => {
             let mut response = json_error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "INSTRUMENT_READ_RETRY",
-                &message,
+                message,
             );
             response
                 .headers_mut()
@@ -415,7 +508,8 @@ async fn overview_route(
     query: QueryPairs,
     headers: HeaderMap,
 ) -> Response {
-    read_model(
+    read_model_in(
+        super::blocking::heavy(),
         state,
         query,
         headers,
@@ -490,7 +584,8 @@ async fn chart_route(
     query: QueryPairs,
     headers: HeaderMap,
 ) -> Response {
-    read_model(
+    read_model_in(
+        super::blocking::heavy(),
         state,
         query,
         headers,

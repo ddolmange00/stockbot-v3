@@ -2472,11 +2472,12 @@ async fn answer(
 ) -> Response {
     let store = Arc::clone(&state.store);
     let token = state.commands.token().to_string();
-    // A POST asks for a new outlook row: a write; a GET only reads.
+    // A POST asks for a new outlook row: a write; a GET only reads — one of the instrument
+    // page's heavy reads, apart from the light routes (`blocking::heavy`).
     let pool = if post {
         super::blocking::writes()
     } else {
-        super::blocking::reads()
+        super::blocking::heavy()
     };
     let task = pool
         .run(INSTRUMENT_OUTLOOK, move || {

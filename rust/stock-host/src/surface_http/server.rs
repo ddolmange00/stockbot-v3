@@ -1166,6 +1166,77 @@ where
     }
 }
 
+/// A runner read request: its schema and the query pairs, stably sorted by name (the order of one
+/// name's values, whose last one counts, is kept).
+type RuntimeKey = (&'static str, Vec<(String, String)>);
+
+/// The runner read requests computing now ([`runtime_read_shared`]).
+fn runtime_flights() -> &'static super::blocking::Flights<RuntimeKey, Result<Published, Refused>> {
+    static FLIGHTS: std::sync::LazyLock<
+        super::blocking::Flights<RuntimeKey, Result<Published, Refused>>,
+    > = std::sync::LazyLock::new(super::blocking::Flights::new);
+    &FLIGHTS
+}
+
+/// [`runtime_read_with`] where identical concurrent requests share one computation
+/// (`blocking::Pool::run_shared`) — `ui.lists.v1`, which every open desk polls: on 2026-10-19 24
+/// identical lists reads ran at once, 12–30 s each, and held every `reads` permit.
+async fn runtime_read_shared<F>(
+    state: AppState,
+    query: QueryPairs,
+    headers: HeaderMap,
+    schema: &'static str,
+    read: F,
+) -> Response
+where
+    F: FnOnce(&Store, &[(String, String)], i64) -> runtime::Answer + Send + 'static,
+{
+    let pairs = match query_pairs(query) {
+        Ok(pairs) => pairs,
+        Err(refusal) => return refusal.response(),
+    };
+    let mut normalized = pairs.clone();
+    normalized.sort_by(|a, b| a.0.cmp(&b.0));
+    let store = Arc::clone(&state.store);
+    let task = super::blocking::reads()
+        .run_shared(runtime_flights(), (schema, normalized), schema, move || {
+            let now = now_us();
+            read(&store, &pairs, now).map(|(data, files)| {
+                Published::build_kind(
+                    runtime::SOURCE_KIND,
+                    schema,
+                    &data,
+                    &files,
+                    now,
+                    String::new(),
+                    Effort::Dynamic,
+                )
+            })
+        })
+        .await;
+    match task.as_deref() {
+        Ok(Ok(published)) => respond(published, &headers),
+        Ok(Err(Refused::Invalid(code, message))) => {
+            json_error(StatusCode::UNPROCESSABLE_ENTITY, code, message)
+        }
+        Ok(Err(Refused::NotFound(message))) => {
+            json_error(StatusCode::NOT_FOUND, "RUNTIME_NOT_FOUND", message)
+        }
+        Ok(Err(Refused::Unavailable(message))) => {
+            let mut response = json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "RUNTIME_READ_RETRY",
+                message,
+            );
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+            response
+        }
+        Err(denied) => denied.response(),
+    }
+}
+
 async fn runtime_lane(
     State(state): State<AppState>,
     query: QueryPairs,
@@ -1445,7 +1516,7 @@ async fn lists_model(
     query: QueryPairs,
     headers: HeaderMap,
 ) -> Response {
-    runtime_read_with(
+    runtime_read_shared(
         state,
         query,
         headers,
