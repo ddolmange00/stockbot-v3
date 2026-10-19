@@ -182,6 +182,7 @@ function parseRisk(value: unknown, path: string): RiskBlock | null {
     stale: opt(o, 'stale') === true,
     stale_cause: causeText(opt(o, 'stale_cause'), `${path}.stale_cause`),
     formula: strOrNull(opt(o, 'formula'), `${path}.formula`),
+    lines: parseRiskLines(opt(o, 'lines'), `${path}.lines`),
   };
 }
 
@@ -275,6 +276,112 @@ function causeText(value: unknown, path: string): { cause: string | null; text: 
  * 매수의 손절까지 손실(서버 `risk`, 5be401b54) — 모든 수량 기준에서. 손절과 그 출처(`STOP_LINE` 신규 진입 · `LOT_STRUCTURAL_STOP` 추가
  * 매수의 로트 손절), 수량과 그 출처, 손실(매수 · 매도 수수료 · 세금 포함)과 NAV · 1R 대비. NAV 가 게시 규칙보다 오래면 `stale` 과 그 까닭.
  */
+/** 줄 하나의 손익(T2 계약 10-19, 서버 값) — 그 줄에서 나가면의 손익 · 시드(NAV) 대비 bp · R bp. */
+export interface LinePnl {
+  price: string;
+  qty: string;
+  pnl: string | null;
+  nav_bp: number | null;
+  r_bp: number | null;
+}
+
+/** 다 나가면 — 손절 줄 전부 · 익절 줄 전부의 합(서버). */
+export interface ExitAll {
+  stops: { pnl: string | null; nav_bp: number | null; r_bp: number | null } | null;
+  tps: { pnl: string | null; nav_bp: number | null; r_bp: number | null } | null;
+}
+
+/** 미리보기 `risk.lines`(줄 기반 주문 창 — 차수 · 손절 줄 · 익절 줄 · 다 나가면 · 본절가). 그 전 서버는 null. */
+export interface RiskLines {
+  legs: { price: string; qty: string; notional: string | null; fee: string | null }[];
+  stop_lines: LinePnl[];
+  tp_lines: LinePnl[];
+  exit_all: ExitAll | null;
+  breakeven_price: string | null;
+  breakeven_price_blank_reason: string | null;
+}
+
+/** 호가 단위 표(T2 계약) — 시장의 구간마다 `from` 이상이면 `step`. */
+export interface TickTable {
+  market: string;
+  bands: { from: string; step: string }[];
+}
+
+function parsePnl3(value: unknown, path: string): { pnl: string | null; nav_bp: number | null; r_bp: number | null } | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  return { pnl: decimalOrNull(opt(o, 'pnl'), `${path}.pnl`), nav_bp: numOrNull(opt(o, 'nav_bp'), `${path}.nav_bp`), r_bp: numOrNull(opt(o, 'r_bp'), `${path}.r_bp`) };
+}
+
+export function parseExitAll(value: unknown, path: string): ExitAll | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  return { stops: parsePnl3(opt(o, 'stops'), `${path}.stops`), tps: parsePnl3(opt(o, 'tps'), `${path}.tps`) };
+}
+
+function parseLinePnl(value: unknown, path: string): LinePnl {
+  const o = obj(value, path);
+  return {
+    price: decimal(has(o, 'price', path), `${path}.price`),
+    qty: decimal(has(o, 'qty', path), `${path}.qty`),
+    pnl: decimalOrNull(opt(o, 'pnl'), `${path}.pnl`),
+    nav_bp: numOrNull(opt(o, 'nav_bp'), `${path}.nav_bp`),
+    r_bp: numOrNull(opt(o, 'r_bp'), `${path}.r_bp`),
+  };
+}
+
+function parseRiskLines(value: unknown, path: string): RiskLines | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  const many = <T,>(k: string, f: (v: unknown, p: string) => T): T[] => {
+    const v = opt(o, k);
+    return v === null ? [] : list(v, `${path}.${k}`, f);
+  };
+  return {
+    legs: many('legs', (v, p) => {
+      const l = obj(v, p);
+      return { price: decimal(has(l, 'price', p), `${p}.price`), qty: decimal(has(l, 'qty', p), `${p}.qty`), notional: decimalOrNull(opt(l, 'notional'), `${p}.notional`), fee: decimalOrNull(opt(l, 'fee'), `${p}.fee`) };
+    }),
+    stop_lines: many('stop_lines', parseLinePnl),
+    tp_lines: many('tp_lines', parseLinePnl),
+    exit_all: parseExitAll(opt(o, 'exit_all'), `${path}.exit_all`),
+    breakeven_price: decimalOrNull(opt(o, 'breakeven_price'), `${path}.breakeven_price`),
+    breakeven_price_blank_reason: strOrNull(opt(o, 'breakeven_price_blank_reason'), `${path}.breakeven_price_blank_reason`),
+  };
+}
+
+export function parseTickTable(value: unknown, path: string): TickTable | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  return {
+    market: str(has(o, 'market', path), `${path}.market`),
+    bands: list(has(o, 'bands', path), `${path}.bands`, (v, p) => {
+      const b = obj(v, p);
+      return { from: decimal(has(b, 'from', p), `${p}.from`), step: decimal(has(b, 'step', p), `${p}.step`) };
+    }),
+  };
+}
+
+/**
+ * 표로 한 호가 옮긴 가격(10진 글) — 올림 = 지금 구간의 단위만큼, 내림 = 그 아래 구간 경계에 걸리면 아래 구간의 단위. 표가 없거나 가격이 아니면
+ * null. 서버 표를 읽어 옮길 뿐(단위를 만들지 않는다) — 소수 자리는 단위의 자리.
+ */
+export function tickMove(table: TickTable | null, price: string, dir: 1 | -1): string | null {
+  if (!table || !table.bands.length) return null;
+  const v = Number(price.replace(/,/g, ''));
+  if (!Number.isFinite(v) || v <= 0) return null;
+  const bands = table.bands.map((b) => ({ from: Number(b.from), step: Number(b.step), text: b.step })).sort((a, c) => a.from - c.from);
+  // 올림 = 이 가격이 든 구간(from ≤ 가격)의 단위, 내림 = 이 가격 아래 구간(from < 가격)의 단위 — 경계 가격은 아래 구간 단위로 내린다.
+  const pick = dir > 0 ? bands.filter((b) => b.from <= v) : bands.filter((b) => b.from < v);
+  const band = pick[pick.length - 1] ?? bands[0];
+  const digits = (band.text.split('.')[1] ?? '').replace(/0+$/, '').length;
+  // 단위 밖 가격은 단위로 맞춰 옮긴다 — 올림 = 이 가격보다 큰 가장 가까운 단위, 내림 = 작은 가장 가까운 단위.
+  const units = v / band.step;
+  const k = dir > 0 ? Math.floor(units + 1e-9) + 1 : Math.ceil(units - 1e-9) - 1;
+  const next = Math.round(k * band.step * 10 ** digits) / 10 ** digits;
+  return next > 0 ? next.toFixed(digits) : null;
+}
+
 export interface RiskBlock {
   /** 손실이 세는 것(정민님 10-18 ③) — `ORDER` 신규 = 이 주문, `LOT_AFTER_ADD` 추가 = 추가 뒤 로트 전체. 옛 서버면 null. */
   scope: (typeof RISK_SCOPES)[number] | null;
@@ -305,6 +412,8 @@ export interface RiskBlock {
   stale: boolean;
   stale_cause: { cause: string | null; text: string } | null;
   formula: string | null;
+  /** 줄 기반 주문 창(T2 계약 10-19) — 차수 · 손절 줄 · 익절 줄의 손익 · 다 나가면 · 본절가. 그 전 서버는 null. */
+  lines: RiskLines | null;
 }
 
 export interface PreviewBand {
@@ -450,6 +559,11 @@ export interface Sizing {
   deviation_confirm_required: boolean | null;
   deviation_confirm_required_blank_reason: string | null;
   sized_at: string | null;
+  /**
+   * 위험 R 의 합계(T2 계약 10-19 — 0.5R · 1R): 이 표의 차수 비율 · 손절 줄을 지킨 합계 수량과 차수마다 수량. 그 전 서버는 빈 목록,
+   * 정하지 못한 R 은 `total_qty` null 과 그 사유.
+   */
+  qty_at_r: { r_bp: number; total_qty: string | null; legs_qty: string[]; blank_reason: string | null }[];
 }
 
 export interface OrderPreview {
@@ -488,6 +602,8 @@ export interface OrderPreview {
   door_blank_reason: string | null;
   buying_power_rule: string;
   gaps: { field: string; reason: string }[];
+  /** 호가 단위 표(T2 계약 10-19) — 줄마다 ▲▼. 그 전 서버는 null. */
+  tick_table: TickTable | null;
 }
 
 /** 사유 칸 — 값이 null 일 때만 서버가 싣는다(`reason_nulls`), 있으면 그 문장. */
@@ -580,6 +696,7 @@ function parseData(value: unknown, path: string): OrderPreview {
     })(),
     door_blank_reason: why(o, 'door', path),
     buying_power_rule: str(has(o, 'buying_power_rule', path), `${path}.buying_power_rule`),
+    tick_table: parseTickTable(opt(o, 'tick_table'), `${path}.tick_table`),
     gaps: list(has(o, 'gaps', path), `${path}.gaps`, (g, p) => {
       const go = obj(g, p);
       return { field: str(has(go, 'field', p), `${p}.field`), reason: str(has(go, 'reason', p), `${p}.reason`) };
@@ -650,6 +767,20 @@ function parseSizing(value: unknown, path: string): Sizing {
     deviation_confirm_required: boolOrNull(opt(o, 'deviation_confirm_required'), `${path}.deviation_confirm_required`),
     deviation_confirm_required_blank_reason: why(o, 'deviation_confirm_required', path),
     sized_at: strOrNull(has(o, 'sized_at', path), `${path}.sized_at`),
+    qty_at_r: (() => {
+      const v = opt(o, 'qty_at_r');
+      if (v === null) return [];
+      return list(v, `${path}.qty_at_r`, (r, p) => {
+        const ro = obj(r, p);
+        const legs = opt(ro, 'legs_qty');
+        return {
+          r_bp: num(has(ro, 'r_bp', p), `${p}.r_bp`),
+          total_qty: decimalOrNull(opt(ro, 'total_qty'), `${p}.total_qty`),
+          legs_qty: legs === null ? [] : list(legs, `${p}.legs_qty`, (q, qp) => decimal(q, qp)),
+          blank_reason: strOrNull(opt(ro, 'total_qty_blank_reason'), `${p}.total_qty_blank_reason`),
+        };
+      });
+    })(),
   };
 }
 
@@ -851,6 +982,14 @@ export interface OrderPreviewQuery {
   /** 플레이북 매수(PB_PULL · PB_BRK)와 그 손절선 — 서버가 존과 무효선 X 를 미리 본다. */
   playbook?: string | null;
   stop_line?: string | null;
+  /**
+   * 줄 기반 주문 창(T2 계약 10-19) — 매수 차수 1–5 · 손절 줄 1–3 · 익절 줄 0–3 · 무효(종가). 실으면 서버가 `risk.lines`(줄마다 손익 ·
+   * 다 나가면 · 본절가)와 문 판정을 표 전체로 낸다. 차수를 실으면 `qty` 는 싣지 않는다(가격은 1차 — 호가 단위 · 수량 눈금의 기준).
+   */
+  legs?: { price: string; qty: string }[];
+  stops?: { price: string; qty: string }[];
+  tps?: { price: string; qty: string }[];
+  invalidation?: string | null;
 }
 
 /** 미리보기 주소 — 지정가만이라 `order_type` 은 싣지 않는다(서버 기본 = LIMIT). */
@@ -861,8 +1000,13 @@ export function orderPreviewPath(q: OrderPreviewQuery): string {
   if (!add && q.playbook && q.playbook !== 'none') p.set('playbook', q.playbook);
   if (!add && q.stop_line) p.set('stop_line', q.stop_line);
   if (q.price) p.set('price', q.price);
+  const lines = !!q.legs?.length;
   const basis = q.basis ?? (q.qty ? 'SHARES' : null);
-  if (basis === 'SHARES' && q.qty) p.set('qty', q.qty);
+  if (basis === 'SHARES' && q.qty && !lines) p.set('qty', q.qty);
+  for (const l of q.legs ?? []) p.append('leg', `${l.price}:${l.qty}`);
+  if (!add) for (const l of q.stops ?? []) p.append('stop', `${l.price}:${l.qty}`);
+  if (!add) for (const l of q.tps ?? []) p.append('tp', `${l.price}:${l.qty}`);
+  if (!add && q.invalidation) p.set('invalidation', q.invalidation);
   if (basis === 'AMOUNT' && q.amount) {
     p.set('qty_basis', 'AMOUNT');
     p.set('amount', q.amount);

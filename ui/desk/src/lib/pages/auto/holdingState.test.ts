@@ -16,6 +16,12 @@ const stop = (o: Partial<SlotStop>): SlotStop => ({
   distance_bp_blank_reason: null,
   near: false,
   near_blank_reason: null,
+  n: null,
+  state: null,
+  floor: null,
+  pnl_at_line: null,
+  pnl_at_line_nav_bp: null,
+  pnl_at_line_r_bp: null,
   ...o,
 });
 
@@ -33,6 +39,7 @@ const slot = (o: Partial<SellSlot>): SellSlot => ({
   take_profits: [],
   take_profits_blank_reason: null,
   stops: [stop({})],
+  lots: [],
   bid: { price: '72500', observed_at: null, estimate: true },
   bid_blank_reason: null,
   person_sell: null,

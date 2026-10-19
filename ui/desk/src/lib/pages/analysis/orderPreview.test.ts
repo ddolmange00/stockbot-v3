@@ -110,6 +110,21 @@ describe('주문 미리보기(ui.order_preview.v2 — 지정가만)', () => {
     expect(() => parseOrderPreview(envelope({ ...data, door: { verdict: 'MAYBE', code: null, text: '?', detail: null } }))).toThrow();
   });
 
+  it('위험 R 합계(sizing.qty_at_r, T2 계약 10-19) — 차수마다 수량 그대로, 그 전 서버는 빈 목록, 못 정한 R 은 사유', () => {
+    expect(parseOrderPreview(envelope(data)).data.sizing.qty_at_r).toEqual([]);
+    const sizing = {
+      ...(data.sizing as Record<string, unknown>),
+      qty_at_r: [
+        { r_bp: 5000, total_qty: '15', legs_qty: ['3', '6', '6'] },
+        { r_bp: 10000, total_qty: null, legs_qty: [], total_qty_blank_reason: 'NAV 지난 값' },
+      ],
+    };
+    const q = parseOrderPreview(envelope({ ...data, sizing })).data.sizing.qty_at_r;
+    expect(q[0]).toEqual({ r_bp: 5000, total_qty: '15', legs_qty: ['3', '6', '6'], blank_reason: null });
+    expect(q[1].total_qty).toBeNull();
+    expect(q[1].blank_reason).toBe('NAV 지난 값');
+  });
+
   it('응답의 주문 방식은 LIMIT 상수 — 다른 값이면 계약 위반', () => {
     expect(parseOrderPreview(envelope(data)).data.order_type).toBe('LIMIT');
     expect(() => parseOrderPreview(envelope({ ...data, order_type: 'MARKET' }))).toThrow();

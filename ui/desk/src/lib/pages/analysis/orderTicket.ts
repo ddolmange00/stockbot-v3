@@ -313,3 +313,142 @@ export function sameDecimal(a: string, b: string): boolean {
 export function tickStep(tick: Pick<PreviewTick, 'prev' | 'next'>, dir: 1 | -1): string | null {
   return dir > 0 ? tick.next : tick.prev;
 }
+
+// ── 줄 기반 주문 창(T2 계약 10-19) — NEW_ENTRY · ADD 의 차수 · 손절 줄 · 익절 줄 · 무효, LOT_LINES 의 줄 바꾸기 ──
+
+/** 줄 하나(가격 · 수량 글). */
+export interface LineText {
+  price: string;
+  qty: string;
+}
+
+const wholeQty = (t: string): number | null => (/^\d+$/.test(t.trim()) && Number(t) > 0 ? Number(t) : null);
+const cleanLine = (l: LineText) => ({ price: l.price.replace(/,/g, '').trim(), qty: l.qty.replace(/,/g, '').trim() });
+
+/** 줄 목록의 형식 — 가격 > 0, 수량 1주 이상 정수. 아니면 그 줄의 말. */
+function linesOk(lines: readonly LineText[], word: string): string | null {
+  for (const [i, l] of lines.entries()) {
+    const c = cleanLine(l);
+    if (positive(c.price) === null) return `${word}${lines.length > 1 ? i + 1 : ''} 가격 — 0보다 큰 수`.trim();
+    if (wholeQty(c.qty) === null) return `${word}${lines.length > 1 ? i + 1 : ''} 수량 — 1주 이상 정수`;
+  }
+  return null;
+}
+
+const sumQty = (lines: readonly LineText[]) => lines.reduce((n, l) => n + (wholeQty(cleanLine(l).qty) ?? 0), 0);
+
+/**
+ * 지금 서버의 옛 한 주문 꼴로 보낼 수 있는 매수인가 — 한 차수 · (신규면) 손절 한 줄(수량 = 차수) · 익절 0–1 줄(수량 = 차수) · 무효 없음.
+ * 그렇다면 `limit_price` + `qty` + `stop_line` + `tp_line`(옛 칸 — 새 서버도 한 차수로 받음), 아니면 줄 칸(`legs` · `stop_lines` …).
+ */
+export function simpleBuy(p: { add: boolean; legs: readonly LineText[]; stops: readonly LineText[]; tps: readonly LineText[]; invalidation: string | null }): boolean {
+  if (p.legs.length !== 1) return false;
+  if (p.add) return true;
+  const total = sumQty(p.legs);
+  if (p.stops.length !== 1 || sumQty(p.stops) !== total) return false;
+  if (p.tps.length > 1 || (p.tps.length === 1 && sumQty(p.tps) !== total)) return false;
+  return p.invalidation === null;
+}
+
+/**
+ * 줄 기반 매수의 칸(NEW_ENTRY · ADD). 화면은 형식과 계약의 단순한 줄 규칙만 먼저 말하고(차수 엄격히 내려감 · 손절 수량 합 = 차수 합 ·
+ * 익절 합 ≤ 합계 · 관리 로트는 손절 한 줄), 호가 단위 · 무효 범위 · 손절보다 위 같은 나머지는 서버 문이 거른다(거부 코드로 답함).
+ */
+export function lineBuyFieldsOf(p: {
+  market: Market;
+  venue: OrderAccount['venue'];
+  tif: Tif;
+  instrumentId: string | null;
+  add: boolean;
+  legs: readonly LineText[];
+  stops: readonly LineText[];
+  tps: readonly LineText[];
+  invalidation: string | null;
+  playbook: HumanPlaybook;
+  confirmHighValue: boolean;
+  confirmDeviation: boolean;
+}): Fields {
+  if (!tifChoices(p.venue, p.market).includes(p.tif)) return { ok: false, why: `${TIF_WORD[p.tif]} 조건은 이 거래처에서 받지 않음` };
+  if (p.legs.length < 1 || p.legs.length > 5) return { ok: false, why: '차수 1–5' };
+  const legBad = linesOk(p.legs, '');
+  if (legBad) return { ok: false, why: `차수 ${legBad.replace(/^ /, '')}` };
+  const legs = p.legs.map(cleanLine);
+  for (let i = 1; i < legs.length; i += 1) if (Number(legs[i].price) >= Number(legs[i - 1].price)) return { ok: false, why: '차수는 내려가게' };
+  const base: OrderFields = {
+    order_type: 'LIMIT',
+    tif: p.tif,
+    legs,
+    ...(p.confirmHighValue ? { confirm_high_value: true } : {}),
+    ...(SEND_CONFIRM_DEVIATION && p.confirmDeviation ? { confirm_deviation: true } : {}),
+  };
+  if (p.add) return { ok: true, kind: 'ADD', fields: base };
+  if (p.instrumentId === null) return { ok: false, why: '러너 종목 표에 이 종목이 없어 신규 매수 대상이 아님' };
+  if (p.stops.length < 1 || p.stops.length > 3) return { ok: false, why: '손절 1–3 줄' };
+  const stopBad = linesOk(p.stops, '손절');
+  if (stopBad) return { ok: false, why: stopBad };
+  if (sumQty(p.stops) !== sumQty(p.legs)) return { ok: false, why: '손절 수량 합 = 매수 합계' };
+  if (p.playbook !== 'none' && p.stops.length > 1) return { ok: false, why: '관리(눌림목 · 돌파) 로트는 손절 한 줄' };
+  if (p.tps.length > 3) return { ok: false, why: '익절 0–3 줄' };
+  const tpBad = linesOk(p.tps, '익절');
+  if (tpBad) return { ok: false, why: tpBad };
+  if (sumQty(p.tps) > sumQty(p.legs)) return { ok: false, why: '익절 수량 합 ≤ 매수 합계' };
+  const inval = p.invalidation === null ? null : p.invalidation.replace(/,/g, '').trim();
+  if (inval !== null && positive(inval) === null) return { ok: false, why: '무효 가격 — 0보다 큰 수' };
+  return {
+    ok: true,
+    kind: 'NEW_ENTRY',
+    fields: {
+      instrument_id: p.instrumentId,
+      side: 'BUY',
+      ...base,
+      stop_lines: p.stops.map(cleanLine),
+      ...(p.tps.length ? { tp_lines: p.tps.map(cleanLine) } : {}),
+      ...(inval !== null ? { invalidation_line: inval } : {}),
+      ...(p.playbook !== 'none' ? { playbook: p.playbook } : {}),
+    },
+  };
+}
+
+/**
+ * LOT_LINES 의 칸 — 바뀐 블록만(손절 줄 바꿈 · 익절 줄 바꿈[[] = 모두 지움] · 무효 가격 또는 `NONE`). 줄 수량 합 = 로트 줄 수량, 주당
+ * 올리기만은 서버 문이 거른다.
+ */
+export function lotLinesFieldsOf(p: { stops: readonly LineText[] | null; tps: readonly LineText[] | null; invalidation: string | null | undefined; lineQty: number }): { ok: true; fields: OrderFields } | { ok: false; why: string } {
+  const fields: OrderFields = {};
+  if (p.stops !== null) {
+    if (p.stops.length < 1 || p.stops.length > 3) return { ok: false, why: '손절 1–3 줄' };
+    const bad = linesOk(p.stops, '손절');
+    if (bad) return { ok: false, why: bad };
+    if (sumQty(p.stops) !== p.lineQty) return { ok: false, why: `손절 수량 합 = 보유 ${p.lineQty}주` };
+    fields.stop_lines = p.stops.map(cleanLine);
+  }
+  if (p.tps !== null) {
+    if (p.tps.length > 3) return { ok: false, why: '익절 0–3 줄' };
+    const bad = linesOk(p.tps, '익절');
+    if (bad) return { ok: false, why: bad };
+    if (sumQty(p.tps) > p.lineQty) return { ok: false, why: `익절 수량 합 ≤ 보유 ${p.lineQty}주` };
+    fields.tp_lines = p.tps.map(cleanLine);
+  }
+  if (p.invalidation !== undefined) {
+    const v = p.invalidation === null ? 'NONE' : p.invalidation.replace(/,/g, '').trim();
+    if (v !== 'NONE' && positive(v) === null) return { ok: false, why: '무효 가격 — 0보다 큰 수' };
+    fields.invalidation_line = v;
+  }
+  if (!Object.keys(fields).length) return { ok: false, why: '바꾼 줄 없음' };
+  return { ok: true, fields };
+}
+
+/** 실거래 금액 확인(줄 기반) — 미장은 늘, 국장은 차수 금액 합이 1억 원 이상이거나 읽지 못하면(옛 규칙과 같은 문턱). */
+export function needsAmountConfirmLines(lane: OrderAccount['lane'], market: Market, legs: readonly LineText[]): boolean {
+  if (lane !== 'LIVE') return false;
+  if (market !== 'KR') return true;
+  let sum = 0;
+  for (const l of legs) {
+    const c = cleanLine(l);
+    const p = positive(c.price);
+    const q = wholeQty(c.qty);
+    if (p === null || q === null) return true;
+    sum += p * q;
+  }
+  return sum >= HIGH_VALUE_KRW;
+}

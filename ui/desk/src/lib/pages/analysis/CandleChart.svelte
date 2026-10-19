@@ -32,8 +32,9 @@
     /**
      * held = 보유 로트의 러너 손절(끌면 올림 제안), raise = 올림 제안(러너가 확인하기 전까지 원래 선은 그대로).
      * tp-held = 걸린 사람의 익절 주문(U9, 끌면 옮김 제안), tp-move = 옮김 제안(러너가 옮기기 전까지 원래 선은 그대로).
+     * inval = 무효(종가) 줄(정민님 10-19 줄 기반 주문 창 — 종가로 깨면 로트 전부).
      */
-    tone: 'limit' | 'stop' | 'tp' | 'held' | 'raise' | 'tp-held' | 'tp-move';
+    tone: 'limit' | 'stop' | 'tp' | 'held' | 'raise' | 'tp-held' | 'tp-move' | 'inval';
   }
 
   /** 봉 위 핀(공시 등) — 날짜(거래일)로 붙는다. */
@@ -1152,7 +1153,7 @@
               ? c.accent
               : l.tone === 'tp-held'
                 ? c.ok
-                : l.tone === 'tp'
+                : l.tone === 'tp' || l.tone === 'inval'
                   ? c.ink2
                   : c.ink,
         lineWidth: 2,
@@ -1161,7 +1162,9 @@
             ? LineStyle.Solid
             : l.tone === 'held' || l.tone === 'tp-held'
               ? LineStyle.Dotted
-              : LineStyle.Dashed,
+              : l.tone === 'inval'
+                ? LineStyle.SparseDotted
+                : LineStyle.Dashed,
         axisLabelVisible: true,
         title: l.title,
       }),

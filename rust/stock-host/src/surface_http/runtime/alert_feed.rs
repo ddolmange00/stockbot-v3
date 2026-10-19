@@ -2392,6 +2392,16 @@ fn earnings_rows(
 // ── ① near the stop line (`ui.sell_slot.v1`, T2.5) ─────────────────────────────
 
 /// `a <= b` for two decimals of the read model (`fixed()` text), `None` when either does not read.
+/// A stop cell's key in the near-stop memory: its kind, a person's numbered line with its number
+/// (`LINE2`).
+fn line_key(stop: &Value) -> String {
+    let kind = stop["kind"].as_str().unwrap_or_default();
+    match stop["n"].as_u64() {
+        Some(n) if kind == "LINE" => format!("LINE{n}"),
+        _ => kind.to_string(),
+    }
+}
+
 fn at_or_below(a: &str, b: &str) -> Option<bool> {
     let parse = |text: &str| -> Option<(i128, usize)> {
         let (int, frac) = text.split_once('.').unwrap_or((text, ""));
@@ -2498,7 +2508,7 @@ fn near_stop_rows(
                         market.to_string(),
                         account.clone(),
                         stop["position_id"].as_str().unwrap_or_default().to_string(),
-                        stop["kind"].as_str().unwrap_or_default().to_string(),
+                        line_key(stop),
                     ));
                 }
             }
@@ -2512,7 +2522,8 @@ fn near_stop_rows(
         let estimate = slot["bid"]["estimate"].as_bool().unwrap_or(true);
         for stop in &stops {
             let position = stop["position_id"].as_str().unwrap_or_default().to_string();
-            let kind = stop["kind"].as_str().unwrap_or_default().to_string();
+            // A person's stop lines are numbered (T2 lines 10-19): `LINE` with `n` — each its own state.
+            let kind = line_key(stop);
             let key = (
                 market.to_string(),
                 account.clone(),
@@ -2525,7 +2536,9 @@ fn near_stop_rows(
                 no_band += 1;
                 continue;
             };
-            let Some(near) = at_or_below(bid, line) else {
+            // The model's own comparison (`near`, 정민님 10-19 변경 2 — the sell-slot cell), else the
+            // same rule here for a model without the cell.
+            let Some(near) = stop["near"].as_bool().or_else(|| at_or_below(bid, line)) else {
                 unknown_bid.push(format!(
                     "{} 매수 1호가 {bid} 와 근처선 {line} 을 견주지 못함",
                     symbol.as_deref().unwrap_or(&account)
@@ -2538,9 +2551,11 @@ fn near_stop_rows(
             }
             let at = observed_ns.unwrap_or(now_ns);
             let line_name = if kind == "TP1_HALF" {
-                "TP1 절반 손절선"
+                "TP1 절반 손절선".to_string()
+            } else if let Some(n) = kind.strip_prefix("LINE") {
+                format!("손절 줄{n}")
             } else {
-                "손절선"
+                "손절선".to_string()
             };
             let qty = stop["qty"].as_str().unwrap_or_default();
             let age = now_ns.saturating_sub(at).div_euclid(SECOND_NS);
@@ -3440,6 +3455,18 @@ mod tests {
         assert_eq!(at_or_below("x", "187.5"), None);
         assert_eq!(money("KR", "71250"), "71,250원");
         assert_eq!(money("US", "187.50"), "$187.50");
+    }
+
+    /// A person's numbered stop lines (T2 lines 10-19) are each their own near-stop state; the
+    /// other kinds keep their name.
+    #[test]
+    fn a_numbered_stop_line_is_its_own_state() {
+        assert_eq!(line_key(&json!({"kind": "LINE", "n": 2})), "LINE2");
+        assert_eq!(
+            line_key(&json!({"kind": "STRUCTURE", "n": null})),
+            "STRUCTURE"
+        );
+        assert_eq!(line_key(&json!({"kind": "TP1_HALF"})), "TP1_HALF");
     }
 
     #[test]
