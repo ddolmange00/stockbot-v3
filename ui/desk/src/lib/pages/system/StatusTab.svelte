@@ -384,7 +384,7 @@
     margin: 0;
     padding: 0;
     list-style: none;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: 1fr;
     gap: 6px 12px;
     font-size: 12px;
   }

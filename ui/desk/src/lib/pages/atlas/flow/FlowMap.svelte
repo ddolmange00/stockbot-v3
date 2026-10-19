@@ -1134,7 +1134,7 @@
     }
 
     .crumb.here .nm {
-      font-size: var(--fs-20);
+      font-size: 13px;
     }
   }
 </style>
