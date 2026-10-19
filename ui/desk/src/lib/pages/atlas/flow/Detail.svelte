@@ -193,7 +193,7 @@
           {/each}
           <dt>부모 안 비중</dt>
           <dd>{#if item.shareBp !== null}<span class="tnum">{shareText(item.shareBp)}</span>{:else}<span class="dim">{item.shareBlank ?? NO_REASON}</span>{/if}</dd>
-          <dt>사분면</dt><dd>{q ? `${quadrantWords(q, axes).name} — ${quadrantWords(q, axes).sub}${n !== null ? ` · ${n}거래일째` : ''}` : axes.rot ? '그 세션 서버 사분면 없음' : '두 창 값이 다 있어야 정해진다'}</dd>
+          <dt>사분면</dt><dd>{q ? `${quadrantWords(q, axes).name}${n !== null ? ` · ${n}거래일째` : ''}` : axes.rot ? '그 세션 서버 사분면 없음' : '두 창 값이 다 있어야 정해진다'}</dd>
           {#if item.spans.length}<dt>섹터 ETF 로 걸친 섹터</dt><dd>{item.spans.map(sectorName).join(' · ')}</dd>{/if}
         </dl>
       {:else}

@@ -761,9 +761,9 @@ export class FlowEngine {
         c.fillText(t[0], x, P.t + pad - 4);
       } else {
         c.textBaseline = 'bottom';
-        c.fillText(t[0], x, P.b - pad - (narrow ? 0 : 17));
+        c.fillText(t[0], x, P.b - pad - (narrow || !t[1] ? 0 : 17));
       }
-      if (narrow) return;
+      if (narrow || !t[1]) return;
       c.font = `500 12px ${this.fonts.sans}`;
       c.fillStyle = rgba(pal.ink3, 1);
       if (top) {

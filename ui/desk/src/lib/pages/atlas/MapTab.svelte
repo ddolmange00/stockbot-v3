@@ -50,9 +50,7 @@
 </script>
 
 {#snippet controls()}
-  {#if view === 'map' || view === 'rotation'}
-    <Segmented label="시장" options={MARKETS} value={market} onchange={(m) => (atlasSelection.market = m)} />
-  {/if}
+  <Segmented label="시장" options={MARKETS} value={market} onchange={(m) => (atlasSelection.market = m)} />
   <Segmented
     label="지도 보기"
     options={[
@@ -65,12 +63,12 @@
   />
 {/snippet}
 
-{#if view === 'flow' || (view === 'map' && !(gState.env?.data && gState.env.data.market === market))}
+{#if view === 'map' && !(gState.env?.data && gState.env.data.market === market)}
   <div class="views">{@render controls()}</div>
 {/if}
 
 {#if view === 'flow'}
-  <FlowMap />
+  <FlowMap {controls} />
 {:else if view === 'rotation'}
   <RotationHeatmap {market} {controls} />
 {:else if gState.env?.data && gState.env.data.market === market}
