@@ -109,16 +109,32 @@ impl RungCtx<'_> {
             .ok_or_else(|| input_missing("instrument"))
     }
 
-    /// The lot's stop.
+    /// The stop the rung is judged against: the lot's stop — for the person's own legs (a
+    /// ticket's, a person's add, a person's lot's entry; owner ticket design 2026-10-19, lead
+    /// int75 D) the highest stop line in force, the line `withdraw_legs_under` withdraws them at,
+    /// so a gap under a higher line never sends one marketable below it (rows l5, l8 and the
+    /// floor). A system rung keeps the lot's stop.
     fn stop(&self) -> Cell<Price> {
-        self.lot
-            .state
-            .stop()
-            .ok_or_else(|| input_missing("package"))
+        let lot = self.lot;
+        let persons = match self.rung {
+            RungRef::Plan(_) => self
+                .plan_rung()
+                .is_some_and(|rung| super::super::persons_rung(&lot.memory, rung)),
+            RungRef::Entry => {
+                lot.memory.origin == super::super::LotOrigin::Human
+                    || lot.state.pin().is_human_manual()
+            }
+        };
+        let stop = if persons {
+            super::super::highest_stop_line(&lot.memory, &lot.state)
+        } else {
+            lot.state.stop()
+        };
+        stop.ok_or_else(|| input_missing("package"))
     }
 
     /// The ladder's floor (정민님 X10): the structure line frozen at the entry or the stop, the
-    /// higher.
+    /// higher (the person's legs: the highest stop line in force).
     fn floor(&self) -> Cell<Price> {
         let stop = self.stop()?;
         let raw = self

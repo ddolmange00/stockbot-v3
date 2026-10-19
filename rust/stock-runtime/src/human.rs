@@ -863,9 +863,11 @@ fn effect(
         HumanCommandKind::RiskReducing(RiskReducing::TpLine) => {
             return tp_line(request, held(request, position)?);
         }
-        // Owner ticket design 2026-10-19: a held lot's lines in one batch, waived a moved
-        // revision as every reduction is; raise-only and the shares are the runner's to judge
-        // against the lot as it is.
+        // Owner ticket design 2026-10-19: a held lot's lines in one batch. A moved revision is
+        // waived (the agreed brake contract: the desk sends its sell-now first, then the lines on
+        // the moved revision); the stop section is re-checked by the runner against the live lot
+        // (raise-only per share, its shares); the take-profit and invalidation sections apply as
+        // sent (the runner checks their shape against the lot only: shares, grid, range).
         HumanCommandKind::RiskReducing(RiskReducing::LotLines) => {
             return lot_lines(request, held(request, position)?);
         }
@@ -1432,7 +1434,7 @@ fn stop_set(mut lines: Vec<HumanLine>) -> Result<Vec<HumanLine>, &'static str> {
     if lines.is_empty() || lines.len() > MAX_STOP_LINES {
         return Err("a lot keeps one to three stop lines");
     }
-    lines.sort_by(|a, b| b.price.raw().cmp(&a.price.raw()));
+    lines.sort_by_key(|line| std::cmp::Reverse(line.price.raw()));
     distinct(
         &lines,
         "each stop line is at its own price, at one price scale",
@@ -1446,7 +1448,7 @@ fn tp_set(mut lines: Vec<HumanLine>) -> Result<Vec<HumanLine>, &'static str> {
     if lines.len() > MAX_TP_LINES {
         return Err("a lot keeps at most three take-profit lines");
     }
-    lines.sort_by(|a, b| a.price.raw().cmp(&b.price.raw()));
+    lines.sort_by_key(|line| line.price.raw());
     distinct(
         &lines,
         "each take-profit line is at its own price, at one price scale",

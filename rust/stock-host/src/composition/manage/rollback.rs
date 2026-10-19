@@ -21,9 +21,9 @@
 //! | a working sell's cause `EXIT_BAND_UNCLEAR_HALF` · `EXIT_DAY_SURGE_PART` | `PM_TP2_TAKE_PROFIT` (the old build's partial take-profit) | its cause's name |
 //! | a recorded hold or a re-issue of a profile cause · a discretionary refusal's wait keyed by one | cleared | a hold's dedup mark, a wait's timer (transient) |
 //! | a frozen lot's freeze instant (`contradicted_at_ns`) · a sell's `frozen` mark (G3 8th safety recheck MED 1 and 3) | absent | nothing the old build reads: it holds a frozen lot's every decision until a reconciliation, as it did |
-//! | a person's ticket (`ticket`, owner ticket design 2026-10-19) | absent | the higher stop lines (the lot keeps its stop — the lowest line — for every share), the take-profit lines beyond the nearest (the single line, `human_tp`, stays at the nearest, for every share), the invalidation line, which planned legs are the person's |
+//! | a person's ticket (`ticket`, owner ticket design 2026-10-19) | absent — refused while a stop line in force stands above the lot's stop (`SIDECAR_ROLLBACK_STOP_LINES`, lead int75 B: dropping it would lower those shares' stop to the lot's; the operator raises the lot's stop to the highest line first, `STOP_RAISE`) | the take-profit lines beyond the nearest (the single line, `human_tp`, stays at the nearest, for every share), the invalidation line, which planned legs are the person's |
 //! | a working sell's cause `EXIT_HUMAN_STOP_LINE` (a higher stop line's sale) | `HUMAN_REDUCE` (the old build's person's protective partial sale) | its cause's name |
-//! | a cancel reason `LADDER_LEG_WITHDRAWN_BELOW_STOP` · `LADDER_HUMAN_TP_YIELDS_TO_LEG` | `PYRAMID_WITHDRAWS_PLAN` · `HUMAN_TP_UNTOUCHED` | its reason's name |
+//! | a cancel reason `LADDER_LEG_WITHDRAWN_BELOW_STOP` · `LADDER_HUMAN_TP_YIELDS_TO_LEG` · `LADDER_TP_YIELDS_TO_EXIT` | `PYRAMID_WITHDRAWS_PLAN` · `HUMAN_TP_UNTOUCHED` · `PROTECT_CANCEL_FIRST` | its reason's name |
 //!
 //! Then the document is scanned: any value the profile unit introduced left anywhere — a
 //! profile, band, exit or TP1 code, a field, a state — refuses the lot
@@ -36,6 +36,8 @@ use serde_json::Value;
 use stock_strategy::playbook::profile::ProfileMark;
 use stock_strategy::playbook::tp1::Tp1Mark;
 
+use stock_domain::numeric::Price;
+
 use super::sidecar::SidecarRefusal;
 use super::{CancelReason, Cause, HoldReason, ManageMemory};
 
@@ -45,6 +47,10 @@ pub const SIDECAR_ROLLED_BACK: &str = "ROLLED_BACK";
 pub const SIDECAR_NOTHING_TO_ROLL_BACK: &str = "NOTHING_TO_ROLL_BACK";
 /// A value the profile unit introduced is left after the changes: the lot is refused.
 pub const SIDECAR_ROLLBACK_LEFTOVER: &str = "SIDECAR_ROLLBACK_LEFTOVER";
+/// A person's stop line in force stands above the lot's stop (lead int75 B): the old build keeps
+/// one stop, so dropping the line would lower its shares' stop — the lot is refused until its
+/// stop is raised to the highest line (`STOP_RAISE`).
+pub const SIDECAR_ROLLBACK_STOP_LINES: &str = "SIDECAR_ROLLBACK_STOP_LINES";
 
 /// The memory fields the profile unit added, and the ticket's (owner ticket design 2026-10-19).
 const FIELDS: [&str; 6] = [
@@ -79,6 +85,7 @@ fn new_codes() -> BTreeSet<&'static str> {
     codes.insert(CancelReason::PartSaleWithdrawsBuy.code());
     codes.insert(CancelReason::LegWithdrawnBelowStop.code());
     codes.insert(CancelReason::HumanTpYieldsToLeg.code());
+    codes.insert(CancelReason::TpYieldsToExit.code());
     for cause in [
         Cause::BandRejectTakeProfit,
         Cause::BandUnclearHalf,
@@ -128,6 +135,8 @@ fn old_cancel_reason(reason: Option<CancelReason>) -> Option<CancelReason> {
         | CancelReason::PartSaleWithdrawsBuy
         | CancelReason::LegWithdrawnBelowStop => Some(CancelReason::PyramidWithdrawsPlan),
         CancelReason::HumanTpYieldsToLeg => Some(CancelReason::HumanTpUntouched),
+        // Lead int75 A: a take-profit withdrawn for a decided exit - the old build's cancel-first.
+        CancelReason::TpYieldsToExit => Some(CancelReason::ProtectCancelFirst),
         _ => None,
     }
 }
@@ -194,18 +203,57 @@ fn shape_leftovers(doc: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// One stored sidecar with the profile unit's state taken out (module doc).
+/// One stored sidecar with the profile unit's state taken out (module doc); `stop` = the lot's
+/// stop in force as its book states it (`position_state.state_json`), or why it does not read —
+/// read only when the lot keeps a person's stop lines.
 ///
 /// # Errors
 ///
-/// [`SidecarRefusal`]: a document that does not read (`SIDECAR_UNREADABLE`, `SIDECAR_SHAPE`), or
-/// one in which a value of the unit is left after the changes ([`SIDECAR_ROLLBACK_LEFTOVER`]).
-pub fn rollback_sidecar(stored: &Value) -> Result<SidecarRollback, SidecarRefusal> {
+/// [`SidecarRefusal`]: a document that does not read (`SIDECAR_UNREADABLE`, `SIDECAR_SHAPE`), one
+/// in which a value of the unit is left after the changes ([`SIDECAR_ROLLBACK_LEFTOVER`]), or one
+/// whose stop line in force stands above the lot's stop ([`SIDECAR_ROLLBACK_STOP_LINES`]).
+pub fn rollback_sidecar(
+    stored: &Value,
+    stop: Result<Option<Price>, String>,
+) -> Result<SidecarRollback, SidecarRefusal> {
     let mut memory: ManageMemory =
         serde_json::from_value(stored.clone()).map_err(|error| SidecarRefusal {
             code: "SIDECAR_UNREADABLE",
             detail: error.to_string(),
         })?;
+    // Lead int75 B (safety recheck MEDIUM): the old build keeps one stop for every share, so a
+    // higher stop line dropped would lower its shares' stop to the lot's — refused, named.
+    if let Some(ticket) = memory
+        .ticket
+        .as_ref()
+        .filter(|ticket| !ticket.stops.is_empty())
+    {
+        let stop = stop.map_err(|why| SidecarRefusal {
+            code: "SIDECAR_UNREADABLE",
+            detail: format!("state_json (the lot's stop, read for its stop lines): {why}"),
+        })?;
+        let above: Vec<String> = ticket
+            .stops
+            .iter()
+            .filter(|line| {
+                stop.is_none_or(|stop| {
+                    line.price.scale() != stop.scale() || line.price.raw() > stop.raw()
+                })
+            })
+            .map(|line| format!("{}x{}", line.price.raw(), line.qty.raw()))
+            .collect();
+        if !above.is_empty() {
+            return Err(SidecarRefusal {
+                code: SIDECAR_ROLLBACK_STOP_LINES,
+                detail: format!(
+                    "stop lines {} stand above the lot's stop {}: the build before keeps one stop - \
+                     raise the lot's stop to its highest line (STOP_RAISE), then roll back",
+                    above.join(","),
+                    stop.map_or_else(|| "-".to_owned(), |stop| stop.raw().to_string())
+                ),
+            });
+        }
+    }
     let mut changes = Vec::new();
     if memory.profile.take().is_some() {
         changes.push("profile dropped".to_owned());

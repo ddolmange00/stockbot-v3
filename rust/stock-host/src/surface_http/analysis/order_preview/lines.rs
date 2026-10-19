@@ -65,7 +65,7 @@ use stock_position::{LadderRung, PositionPhase, PositionState, RungStatus, Side}
 use super::sizing::{self, FeeOf, Refusal};
 use super::{RiskUnit, human_ir, package_refusal, refusal_blank, risk_unit_from, runner_nav};
 use crate::composition::manage::{
-    CancelReason, Cause, LotOrigin, ManageMemory, TicketLine, leg_rearms, line_qty,
+    CancelReason, Cause, LotOrigin, ManageMemory, TicketLine, leg_rearms, line_qty, persons_rung,
     stop_lines_in_force,
 };
 use crate::surface_http::blank;
@@ -550,7 +550,6 @@ struct Leg<'a> {
 
 /// The lot's legs: its entry and every rung, highest price first.
 fn legs_of<'a>(memory: &ManageMemory, state: &'a PositionState) -> Vec<Leg<'a>> {
-    let persons = memory.ticket().map(|ticket| &ticket.legs);
     let mut out = Vec::new();
     if let Some(entry) = state.entry() {
         out.push(Leg {
@@ -560,7 +559,7 @@ fn legs_of<'a>(memory: &ManageMemory, state: &'a PositionState) -> Vec<Leg<'a>> 
             status: entry.status(),
             intent: Some(entry.order_id().as_str().to_owned()),
             rung: None,
-            person: memory.origin() == LotOrigin::Human,
+            person: memory.origin() == LotOrigin::Human || state.pin().is_human_manual(),
         });
     }
     for rung in state.ladder().rungs() {
@@ -573,11 +572,10 @@ fn legs_of<'a>(memory: &ManageMemory, state: &'a PositionState) -> Vec<Leg<'a>> 
                 .order()
                 .map(|order| order.order_id().as_str().to_owned()),
             rung: Some(rung),
-            person: rung.human_risk().is_some()
-                || persons.is_some_and(|legs| legs.contains_key(rung.id().as_str())),
+            person: persons_rung(memory, rung),
         });
     }
-    out.sort_by(|a, b| b.price.raw().cmp(&a.price.raw()));
+    out.sort_by_key(|leg| std::cmp::Reverse(leg.price.raw()));
     out
 }
 

@@ -350,8 +350,8 @@ impl Query {
         let legs = ticket_lines("leg", stock_runtime::human::MAX_LEGS, "매수 차수")?;
         let mut stops = ticket_lines("stop", stock_runtime::human::MAX_STOP_LINES, "손절 줄")?;
         let mut tps = ticket_lines("tp", stock_runtime::human::MAX_TP_LINES, "익절 줄")?;
-        stops.sort_by(|a, b| b.price.raw().cmp(&a.price.raw()));
-        tps.sort_by(|a, b| a.price.raw().cmp(&b.price.raw()));
+        stops.sort_by_key(|line| std::cmp::Reverse(line.price.raw()));
+        tps.sort_by_key(|line| line.price.raw());
         let invalidation = last("invalidation")
             .map(|p| decimal(p, market.price_scale(), "invalidation"))
             .transpose()?;

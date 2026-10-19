@@ -693,8 +693,8 @@ mod sidecar;
 mod view;
 
 pub use rollback::{
-    SIDECAR_NOTHING_TO_ROLL_BACK, SIDECAR_ROLLBACK_LEFTOVER, SIDECAR_ROLLED_BACK, SidecarRollback,
-    rollback_sidecar,
+    SIDECAR_NOTHING_TO_ROLL_BACK, SIDECAR_ROLLBACK_LEFTOVER, SIDECAR_ROLLBACK_STOP_LINES,
+    SIDECAR_ROLLED_BACK, SidecarRollback, rollback_sidecar,
 };
 pub use sidecar::{
     SIDECAR_ALREADY_CONVERTED, SIDECAR_CONVERTED, SIDECAR_JUDGE, SIDECAR_LEGACY, SidecarConversion,
@@ -1579,11 +1579,17 @@ pub enum CancelReason {
     /// resting sell, gate `g17h`): withdrawn, and placed again once the leg is done.
     #[serde(rename = "LADDER_HUMAN_TP_YIELDS_TO_LEG")]
     HumanTpYieldsToLeg,
+    /// Lead int75 A (10-19, safety recheck HIGH): a discretionary exit or a reduce was decided while
+    /// the pair's working sell is a resting take-profit (a person's ticket line rests on Shadow and
+    /// paper whatever the bid): the take-profit is withdrawn first (gate `g17c`) and the decided
+    /// sell goes once the venue answers — never held behind it for the session.
+    #[serde(rename = "LADDER_TP_YIELDS_TO_EXIT")]
+    TpYieldsToExit,
 }
 
 impl CancelReason {
     /// Every reason, for the code a table row names.
-    pub const ALL: [CancelReason; 30] = [
+    pub const ALL: [CancelReason; 31] = [
         CancelReason::KillRestingBuy,
         CancelReason::DrainRestingBuy,
         CancelReason::ExitWithdrawsBuy,
@@ -1614,6 +1620,7 @@ impl CancelReason {
         CancelReason::PartSaleWithdrawsBuy,
         CancelReason::LegWithdrawnBelowStop,
         CancelReason::HumanTpYieldsToLeg,
+        CancelReason::TpYieldsToExit,
     ];
 
     /// Stable contract string: the `CancelRequest::reason` the runner sends.
@@ -1649,6 +1656,7 @@ impl CancelReason {
             CancelReason::PartSaleWithdrawsBuy => "LADDER_PART_SALE_WITHDRAWS_BUY",
             CancelReason::LegWithdrawnBelowStop => "LADDER_LEG_WITHDRAWN_BELOW_STOP",
             CancelReason::HumanTpYieldsToLeg => "LADDER_HUMAN_TP_YIELDS_TO_LEG",
+            CancelReason::TpYieldsToExit => "LADDER_TP_YIELDS_TO_EXIT",
         }
     }
 }
@@ -6486,6 +6494,20 @@ impl<'p> Work<'p> {
         })
     }
 
+    /// Whether the pair's working sell is a resting take-profit (gate `g17c`, lead int75 A): a
+    /// take-profit touch order of `lot`'s account and instrument works ([`take_profit_order`]) —
+    /// `lot` itself (out of the book) and every other lot.
+    fn take_profit_resting(&self, lot: &ManagedLot) -> bool {
+        let others = self.book.lots.values().filter(|other| {
+            other.position_id != lot.position_id
+                && other.account == lot.account
+                && other.instrument() == lot.instrument()
+        });
+        std::iter::once(lot)
+            .chain(others)
+            .any(|each| each.memory.exits.values().any(take_profit_order))
+    }
+
     /// Whether a sell of `lot`'s account and instrument is still working —
     /// `lot` itself (out of the book) and every other lot.
     fn sell_working(&self, lot: &ManagedLot) -> bool {
@@ -8578,10 +8600,21 @@ fn system_market_reduce(ticket: &ExitTicket) -> bool {
         && system_reduce(ticket.cause)
 }
 
-/// The sells [`cancel_first`] asks to cancel: every resting reduce ([`rests`]), and — past the
-/// protection deadline (`overdue`, gate `g17d`) — the system's working `MARKET` partial sale too
-/// ([`system_market_reduce`]).
-fn cancels_first(ticket: &ExitTicket, overdue: bool) -> bool {
+/// A take-profit's touch order working (lead int75 A): a person's take-profit line's
+/// (`HUMAN_TP`), or a TP2 touch order an earlier binary left working.
+fn take_profit_order(ticket: &ExitTicket) -> bool {
+    ticket.order.working() && matches!(ticket.cause, Cause::HumanTp | Cause::Tp2TakeProfit)
+}
+
+/// The sells [`cancel_first`] asks to cancel under `reason`: a decided exit's (gate `g17c`,
+/// [`CancelReason::TpYieldsToExit`]) only the resting take-profits ([`take_profit_order`]) — a
+/// person's own priced sell is never withdrawn for the system's discretionary exit; a protective
+/// sell's every resting reduce ([`rests`]), and — past the protection deadline (`overdue`, gate
+/// `g17d`) — the system's working `MARKET` partial sale too ([`system_market_reduce`]).
+fn cancels_first(ticket: &ExitTicket, reason: CancelReason, overdue: bool) -> bool {
+    if reason == CancelReason::TpYieldsToExit {
+        return take_profit_order(ticket);
+    }
     rests(ticket) || (overdue && system_market_reduce(ticket))
 }
 
@@ -8589,7 +8622,12 @@ fn cancels_first(ticket: &ExitTicket, overdue: bool) -> bool {
 /// g4l): one for each sell of the account and instrument it asks to cancel ([`cancels_first`]) —
 /// `lot` itself (out of the book) and every other lot — the venue holds with no attempt already
 /// sent; one not at the venue yet sends nothing now.
-fn cancel_first_frames(work: &Work<'_>, lot: &ManagedLot, overdue: bool) -> u64 {
+fn cancel_first_frames(
+    work: &Work<'_>,
+    lot: &ManagedLot,
+    reason: CancelReason,
+    overdue: bool,
+) -> u64 {
     let others = work.book.lots.values().filter(|other| {
         other.position_id != lot.position_id
             && other.account == lot.account
@@ -8599,7 +8637,9 @@ fn cancel_first_frames(work: &Work<'_>, lot: &ManagedLot, overdue: bool) -> u64 
         .chain(others)
         .flat_map(|each| each.memory.exits.values())
         .filter(|ticket| {
-            cancels_first(ticket, overdue) && !ticket.order.cancel_sent && ticket.order.at_venue()
+            cancels_first(ticket, reason, overdue)
+                && !ticket.order.cancel_sent
+                && ticket.order.at_venue()
         })
         .count();
     u64::try_from(frames).unwrap_or(u64::MAX)
@@ -8620,7 +8660,7 @@ fn cancel_first(
         each.memory
             .exits
             .iter()
-            .filter(|(_, ticket)| cancels_first(ticket, overdue))
+            .filter(|(_, ticket)| cancels_first(ticket, reason, overdue))
             .map(|(id, _)| id.clone())
             .collect()
     };
@@ -12034,7 +12074,27 @@ impl ManageMemory {
                     qty: Qty::new(kept, line.qty.scale()).ok()?,
                 })
             };
-            let stops: Option<Vec<TicketLine>> = ticket.stops.iter().map(moved).collect();
+            let mut stops: Option<Vec<TicketLine>> = ticket.stops.iter().map(moved).collect();
+            // Lead int75 C: the shares each line's flooring lost go to the highest line — the more
+            // protective side — never the lowest (`stop_lines_in_force` fits the rest).
+            if let Some(lines) = stops.as_mut() {
+                let sum = |lines: &[TicketLine]| {
+                    lines
+                        .iter()
+                        .fold(0_i64, |sum, line| sum.saturating_add(line.qty.raw()))
+                };
+                let after = sum(lines);
+                if let Ok((target, _)) = step.shares(sum(&ticket.stops))
+                    && target > after
+                    && let Some(first) = lines.first_mut()
+                    && let Ok(qty) = Qty::new(
+                        first.qty.raw().saturating_add(target - after),
+                        first.qty.scale(),
+                    )
+                {
+                    first.qty = qty;
+                }
+            }
             let tps: Option<Vec<TicketLine>> = ticket.tps.iter().map(moved).collect();
             let invalidation = match ticket.invalidation {
                 Some(line) => opt(line).map(Some),
@@ -14126,7 +14186,7 @@ fn human_tp_line(
             if let Some(first) = ticket.tps.first_mut() {
                 first.price = line;
             }
-            ticket.tps.sort_by(|a, b| a.price.raw().cmp(&b.price.raw()));
+            ticket.tps.sort_by_key(|line| line.price.raw());
             ticket.tps.first().map_or(line, |first| first.price)
         }
         Some(ticket) => {
@@ -14365,10 +14425,12 @@ fn lines_text(lines: &[TicketLine]) -> String {
         .join(",")
 }
 
-/// The lot's unfilled legs at or under its highest stop line in force withdrawn (owner ticket
-/// design 2026-10-19): a planned leg written off, a working leg — a ladder leg or a person's add
-/// — asked to cancel, and the entry's live remainder too: each would buy under a stop. Under
-/// `decision` (the raise's), cause `LADDER_LEG_WITHDRAWN_BELOW_STOP`; never re-armed.
+/// The person's unfilled legs at or under the lot's highest stop line in force withdrawn (owner
+/// ticket design 2026-10-19): a planned leg written off, a working leg — a ticket's leg or a
+/// person's add — asked to cancel, and a person's lot's entry remainder too: each would buy under
+/// a stop. Under `decision` (the raise's), cause `LADDER_LEG_WITHDRAWN_BELOW_STOP`; never
+/// re-armed. The person's ticket rule only (lead decision 10-19, int75): a system rung and the
+/// system's main entry keep the ladder's own rules (the fold in band, the `ADD_REFUSED` hold).
 fn withdraw_legs_under(
     work: &mut Work<'_>,
     lot: &mut ManagedLot,
@@ -14381,7 +14443,7 @@ fn withdraw_legs_under(
     let mut planned = Vec::new();
     let mut working = Vec::new();
     for (index, rung) in lot.state.ladder().rungs().iter().enumerate() {
-        if !under(rung.trigger_price()) {
+        if !under(rung.trigger_price()) || !persons_rung(&lot.memory, rung) {
             continue;
         }
         match rung.status() {
@@ -14397,11 +14459,12 @@ fn withdraw_legs_under(
             | RungStatus::Discarded => {}
         }
     }
-    if let Some(entry) = lot
-        .state
-        .entry()
-        .filter(|entry| entry.status() == RungStatus::Working && under(entry.limit_price()))
-    {
+    // A person's lot is its pin's (G3 8th safety recheck LOW 6): the sidecar's origin reads `AUTO`
+    // for a lot written before it was kept.
+    let persons_lot = lot.memory.origin == LotOrigin::Human || lot.state.pin().is_human_manual();
+    if let Some(entry) = lot.state.entry().filter(|entry| {
+        persons_lot && entry.status() == RungStatus::Working && under(entry.limit_price())
+    }) {
         working.push(entry.order_id().as_str().to_owned());
     }
     for intent in &working {
@@ -14413,6 +14476,17 @@ fn withdraw_legs_under(
         &recaused(decision, Cause::LegWithdrawnBelowStop),
         &planned,
     )
+}
+
+/// Whether `rung` is one of the person's own legs (owner ticket design 2026-10-19): a ticket's leg
+/// ([`TicketLines::legs`]) or a person's add (its per-share raise of the 1R rides on it) — the
+/// legs the ticket's rules act on; every other rung is the system's.
+pub fn persons_rung(memory: &ManageMemory, rung: &LadderRung) -> bool {
+    rung.human_risk().is_some()
+        || memory
+            .ticket
+            .as_ref()
+            .is_some_and(|ticket| ticket.legs.contains_key(rung.id().as_str()))
 }
 
 /// The close-confirmed line `lot` is judged on and its model (module doc, "Invalidation model";
@@ -14552,7 +14626,7 @@ fn human_lot_lines(
         None => current.clone(),
         Some(lines) => {
             let mut lines = lines.clone();
-            lines.sort_by(|a, b| b.price.raw().cmp(&a.price.raw()));
+            lines.sort_by_key(|line| std::cmp::Reverse(line.price.raw()));
             if off_scale(&lines) {
                 return refused(
                     "PRICE_SCALE",

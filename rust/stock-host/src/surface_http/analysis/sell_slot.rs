@@ -423,11 +423,19 @@ fn tp_view<'a>(
         .iter()
         .enumerate()
         .map(|(index, line)| {
+            // The shares a touch sells (the runtime's `tp_touch_qty`): the line's own, at most
+            // what the lot holds.
+            let held = state.qty();
+            let qty = if line.qty.scale() == held.scale() && line.qty.raw() < held.raw() {
+                line.qty
+            } else {
+                held
+            };
             let tp = Watched {
                 kind: "HUMAN_TP",
                 position_id: &lot.position_id,
                 line: line.price,
-                qty: line.qty,
+                qty,
                 window: tp_window(line.price, stop_line, atr),
                 atr,
                 stop_line,

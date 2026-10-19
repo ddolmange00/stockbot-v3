@@ -468,6 +468,45 @@ fn stored_by_the_profile_build(flat: &Value, legacy: &Value) -> Value {
     doc
 }
 
+/// Lead int75 B (safety recheck MEDIUM, 10-19): a lot keeping a person's stop line above its
+/// stop is refused by the rollback (`SIDECAR_ROLLBACK_STOP_LINES`, the lines named) — the build
+/// before keeps one stop, so the line's shares would fall back to the lot's; once the lot's stop
+/// is raised to the highest line, the ticket goes and the lot rolls back.
+#[test]
+fn rollback_refuses_a_stop_line_above_the_lots_stop() {
+    use stock_domain::numeric::Price;
+    use stock_host::composition::manage::{SIDECAR_ROLLBACK_STOP_LINES, rollback_sidecar};
+
+    let old = older("i-t", LadderStage::InitialRisk);
+    let memory: ManageMemory = serde_json::from_value(old).expect("reads");
+    let mut lined = serde_json::to_value(&memory).expect("writes");
+    let qty = |raw: i64| json!({ "raw": raw, "scale": 0 });
+    lined["ticket"] = json!({
+        "stops": [
+            { "price": price(68_000), "qty": qty(20) },
+            { "price": price(65_000), "qty": qty(20) },
+        ]
+    });
+    let stop = |raw: i64| Ok(Some(Price::new(raw, 0).expect("price")));
+    let refused = rollback_sidecar(&lined, stop(65_000)).expect_err("a line above the stop");
+    assert_eq!(
+        refused.code, SIDECAR_ROLLBACK_STOP_LINES,
+        "{}",
+        refused.detail
+    );
+    assert!(refused.detail.contains("68000x20"), "{}", refused.detail);
+    let raised = rollback_sidecar(&lined, stop(68_000)).expect("the stop raised: rolls back");
+    assert_eq!(raised.outcome, "ROLLED_BACK");
+    assert!(
+        raised
+            .document
+            .as_ref()
+            .is_some_and(|document| document.get("ticket").is_none()),
+        "{:?}",
+        raised.document
+    );
+}
+
 /// `rollback-memory`: a lot the profile build left with its profile, band episode, surge, rebuy
 /// watch and a band rejection's decided take-profit rolls back to exactly the document the build
 /// before it wrote for that lot (the old fixture through today's conversion) — the decided
@@ -513,7 +552,7 @@ fn rollback_takes_the_profile_units_state_out_to_the_build_before() {
         "BandRejected"
     );
 
-    let rolled = rollback_sidecar(&profiled).expect("rolls back");
+    let rolled = rollback_sidecar(&profiled, Ok(None)).expect("rolls back");
     assert_eq!(rolled.outcome, "ROLLED_BACK");
     assert_eq!(
         rolled.document.as_ref(),
@@ -544,7 +583,7 @@ fn rollback_takes_the_profile_units_state_out_to_the_build_before() {
     });
     let lined = stored_by_the_profile_build(&lined, &old);
     assert_eq!(lined["judge"]["machines"]["pm.tp1"]["state"], "Lined");
-    let waived = rollback_sidecar(&lined).expect("rolls back");
+    let waived = rollback_sidecar(&lined, Ok(None)).expect("rolls back");
     let document = waived.document.expect("a document");
     assert_eq!(document["judge"]["machines"]["pm.tp1"]["state"], "Waived");
     assert!(
@@ -556,13 +595,13 @@ fn rollback_takes_the_profile_units_state_out_to_the_build_before() {
     serde_json::from_value::<ManageMemory>(document).expect("reads back");
 
     assert_eq!(
-        rollback_sidecar(&before).expect("reads").outcome,
+        rollback_sidecar(&before, Ok(None)).expect("reads").outcome,
         "NOTHING_TO_ROLL_BACK"
     );
 
     let mut stray = profiled.clone();
     stray["last_mutation_link"] = json!("PM_PROFILE_SET");
-    let refused = rollback_sidecar(&stray).expect_err("a leftover");
+    let refused = rollback_sidecar(&stray, Ok(None)).expect_err("a leftover");
     assert_eq!(
         refused.code, SIDECAR_ROLLBACK_LEFTOVER,
         "{}",

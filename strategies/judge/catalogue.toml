@@ -1191,6 +1191,19 @@ owner = "de"
 note = "a person's buy of the lot's account and instrument is live at the broker - their ADD, their NEW_ENTRY, a part-filled one's remainder (lead decision 10, safety audit #7 F6): judgment state the host always has, never unknown"
 
 [[predicate]]
+name = "take_profit_resting"
+unknown = "skip"
+owner = "de"
+note = "the pair's working sell is a take-profit's touch order - a person's take-profit line (HUMAN_TP), or a TP2 touch order an earlier binary left working (Work::take_profit_resting, gate g17c, lead int75 A): judgment state the host always has, never unknown"
+
+[[predicate]]
+name = "request_is_take_profit"
+unknown = "skip"
+under_not = "judgment state the host always has (the request's cause): never unknown"
+owner = "de"
+note = "the request is a take-profit's own touch order (cause HUMAN_TP or PM_TP2_TAKE_PROFIT): g17c never withdraws one take-profit for another - judgment state the host always has, never unknown"
+
+[[predicate]]
 name = "human_sell_resting"
 unknown = "skip"
 owner = "de"

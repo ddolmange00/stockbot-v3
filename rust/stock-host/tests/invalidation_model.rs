@@ -2822,3 +2822,71 @@ fn lot_lines_keep_the_legs_they_name_and_withdraw_the_others() {
         "the lowest line gave leg 3's shares up"
     );
 }
+
+/// Lead int75 A (safety recheck HIGH, 10-19): a ticket's take-profit resting on Shadow never holds
+/// the lot's decided exit behind it. The close under the invalidation line decides the exit; the
+/// gate asks the take-profit to cancel first (`LADDER_TP_YIELDS_TO_EXIT`, g17c) and holds the exit
+/// with no second sell while the cancel is pending; once the venue answers, the next print sends
+/// the exit, the whole lot.
+#[test]
+fn a_resting_take_profit_yields_to_the_lots_decided_exit() {
+    let mut lot = Lot::ticket_filled(&ticket(vec![line(10_300, 30)], Some(9_900)));
+    let at = kst(10, 10, 0);
+    lot.quote(10_050, 10_060, at);
+    let first = lot.tick_clock(at);
+    let placed = take_profits(&first);
+    let [tp] = placed.as_slice() else {
+        panic!("one take-profit: {:?}", first.outputs);
+    };
+    let touch = tp.intents[0].intent_id().as_str().to_owned();
+    lot.ack(&touch, at + NS);
+
+    lot.quote(9_880, 9_890, kst(15, 22, 0));
+    let decided = lot.close(9_890, kst(15, 22, 0));
+    assert!(
+        decided.outputs.contains(&ManageOutput::Cancel {
+            position_id: lot.position_id.clone(),
+            intent_id: touch.clone(),
+            reason: CancelReason::TpYieldsToExit,
+        }),
+        "{:?}",
+        decided.outputs
+    );
+    assert_eq!(
+        sells(&decided),
+        0,
+        "held behind the cancel: {:?}",
+        decided.outputs
+    );
+    lot.quote(9_880, 9_885, kst(15, 22, 1));
+    let pending = lot.mark(9_885, kst(15, 22, 1));
+    assert_eq!(
+        sells(&pending),
+        0,
+        "no second sell while the cancel is pending"
+    );
+
+    // The venue answers the cancel: the next print sends the exit.
+    lot.expire(&touch, kst(15, 22, 2));
+    lot.quote(9_875, 9_880, kst(15, 22, 3));
+    let exit = lot.mark(9_880, kst(15, 22, 3));
+    let (cause, plan) = one_plan(&exit);
+    assert_eq!(cause, Cause::ExitByAvgStopLoss);
+    assert_eq!(plan.intents[0].qty(), shares(STARTER_QTY), "the whole lot");
+}
+
+/// Lead int75 D (10-19): the person's legs are judged against the highest stop line in force — a
+/// print under it (a gap past the legs, over the lot's stop) sends no leg marketable below the
+/// standing line beside its sale; the legs stay planned.
+#[test]
+fn a_gap_under_a_higher_stop_line_sends_no_leg_under_it() {
+    let mut lot = Lot::ticket_filled(&ticket(Vec::new(), None));
+    let gap = lot.mark(9_650, kst(10, 10, 0));
+    let buys = plans(&gap)
+        .iter()
+        .filter(|(_, plan)| plan.intents[0].side() == Side::Buy)
+        .count();
+    assert_eq!(buys, 0, "{:?}", gap.outputs);
+    assert_eq!(lot.rung("leg2"), RungStatus::Planned);
+    assert_eq!(lot.rung("leg3"), RungStatus::Planned);
+}

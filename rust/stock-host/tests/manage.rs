@@ -77,6 +77,9 @@ use stock_host::composition::manage::{
 use stock_host::composition::manage::{
     CORPORATE_ACTION_UNRESOLVED, CorporateFacts, CorporateWatch, LotActionRequest, SUSPECT_WAIT_NS,
 };
+use stock_host::composition::manage::{
+    LotLinesOutcome, LotLinesRequest, TicketLine, stop_lines_in_force,
+};
 use stock_host::composition::plan::LiveCaps;
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::composition::{BarStore, TruthView};
@@ -8042,6 +8045,70 @@ fn a_split_rebases_the_held_lot_once_and_protects_on_the_new_stop() {
     assert_eq!(
         sell(&only_plan(&breach).1),
         (Purpose::ProtectiveExit, 200, None)
+    );
+}
+
+/// Owner ticket design 2026-10-19 (lead int75 item 4, C): a capital action moves a person's
+/// ticket lines with the lot — a 1:10 reverse split moves every line's price ×10 and divides its
+/// shares, and the shares the flooring lost (55 → 5, 45 → 4: one of the ten) go to the highest
+/// line, the more protective side, never the lowest.
+#[test]
+fn a_reverse_split_moves_a_persons_ticket_lines_the_shortfall_on_the_highest() {
+    let (mut h, lot) = parity();
+    let line = |at: i64, qty: i64| TicketLine {
+        price: price(at),
+        qty: shares(qty),
+    };
+    let at = h.at(0, "11:00:00");
+    h.refresh(at);
+    let session = h.calendar.session_state(at).ok();
+    let request = LotLinesRequest {
+        command_id: "cmd-lines".to_owned(),
+        position_id: lot.position_id.clone(),
+        stops: Some(vec![line(1_450, 55), line(1_400, 45)]),
+        tps: Some(vec![line(1_700, 40), line(1_800, 50)]),
+        invalidation: None,
+        keep_legs: None,
+    };
+    let (batch, outcome) = h
+        .manage
+        .on_human_lot_lines(
+            &request,
+            session,
+            &h.calendar,
+            &h.gates,
+            &mut h.seq,
+            pit(at),
+        )
+        .expect("on_human_lot_lines");
+    h.absorb(&batch);
+    assert!(
+        matches!(outcome, LotLinesOutcome::Applied { .. }),
+        "{outcome:?}"
+    );
+    h.corporate(
+        kst(ex_day(), "08:00:00"),
+        known(vec![split_action(0, 1, 10)]),
+        None,
+        applied(),
+    );
+    assert_eq!(h.state(&lot).qty(), shares(10));
+    assert_eq!(h.state(&lot).stop(), Some(price(14_000)));
+    let ticket = h
+        .lot(&lot)
+        .memory()
+        .ticket()
+        .cloned()
+        .expect("the ticket moved");
+    assert_eq!(
+        ticket.stops,
+        vec![line(14_500, 6), line(14_000, 4)],
+        "the lost share on the highest line"
+    );
+    assert_eq!(ticket.tps, vec![line(17_000, 4), line(18_000, 5)]);
+    assert_eq!(
+        stop_lines_in_force(h.lot(&lot).memory(), h.state(&lot)),
+        vec![line(14_500, 6), line(14_000, 4)]
     );
 }
 
