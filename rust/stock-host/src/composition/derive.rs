@@ -1076,7 +1076,7 @@ impl ConfGen {
         // generation bumped each time, and the refold re-published itself on every drain —
         // 2,161 KR instruments for 32 rounds at the 10-20 boot (DERIVATION_UNSETTLED).
         type Keyed<'b> = BTreeMap<(&'b str, usize), (i64, i64, &'static str)>;
-        fn keyed(bands: &[(String, i64, i64, &'static str)]) -> Keyed<'_> {
+        fn keyed<'a>(bands: &'a [(String, i64, i64, &'static str)]) -> Keyed<'a> {
             let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
             bands
                 .iter()
