@@ -80,7 +80,7 @@
   const nodeName = $derived(new Map(nodes.map((n) => [n.id, n.name])));
 
   function lampAria(l: Lamp): string {
-    const t = l.tone === 'ok' ? '정상' : l.tone === 'warn' ? '주의' : l.tone === 'info' ? '값' : '모름';
+    const t = l.tone === 'ok' ? '정상' : l.tone === 'warn' ? '주의' : l.tone === 'info' ? '값' : '값 없음';
     return `${nodeName.get(l.node) ?? ''} ${l.label} ${t}${l.value ? ` ${l.value}` : ''}`;
   }
 
