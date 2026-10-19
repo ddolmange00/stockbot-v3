@@ -949,6 +949,17 @@ family = "cancel"
 legacy = true
 
 [[reason]]
+code = "LADDER_TP_YIELDS_TO_EXIT"
+same_as = "ladder:LADDER_TP_YIELDS_TO_EXIT"
+name_exempt = "취소 사유 철자(composition::manage CancelReason · g17c · 리드 10-19) — 형제 PROTECT_CANCEL_FIRST 처럼 관문 줄이 사다리의 취소 사유를 그대로 씀"
+ko = "결정된 청산 · 줄이기가 나가도록 걸린 익절 주문을 먼저 거둠 — 취소가 확인되면 그 매도가 나간다"
+detail = "한 종목에 우리 매도는 한 번에 하나. 모의 · Shadow 에서 사람 익절 줄은 가격과 상관없이 걸려 있으므로, 무효 줄 이탈 · 평단 기준 청산 · 공시 줄이기 같은 결정된 매도가 그 뒤에서 기다리지 않게 한다"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+family = "cancel"
+
+[[reason]]
 code = "EXT_SESSION_ORDER_UNSUPPORTED"
 same_as = "extended:EXT_SESSION_ORDER_UNSUPPORTED"
 ko = "연장 세션이지만 브로커가 주문을 받는 창 밖 — 보호 시한을 걸고 대기"

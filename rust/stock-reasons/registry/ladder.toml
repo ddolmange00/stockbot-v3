@@ -486,6 +486,7 @@ family = "cancel"
 
 [[reason]]
 code = "LADDER_TP_YIELDS_TO_EXIT"
+same_as = "gate:LADDER_TP_YIELDS_TO_EXIT"
 ko = "결정된 청산 · 줄이기가 나가도록 걸린 익절 주문을 먼저 거둠 — 취소가 확인되면 그 매도가 나간다"
 detail = "한 종목에 우리 매도는 한 번에 하나. 모의 · Shadow 에서 사람 익절 줄은 가격과 상관없이 걸려 있으므로, 무효 줄 이탈 · 평단 기준 청산 · 공시 줄이기 같은 결정된 매도가 그 뒤에서 기다리지 않게 한다"
 kind = "decision"
