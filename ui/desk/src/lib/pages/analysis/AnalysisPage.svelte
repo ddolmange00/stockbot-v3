@@ -771,7 +771,7 @@
 
       <aside class="rail-col">
         <div class="rail-in">
-          <AnalysisRail market={mkt} {live} bot={bot.state.env} setups={dailySetups} bars={daily?.bars ?? []} selected={selectedSetup} onpick={pickSetup} />
+          <AnalysisRail market={mkt} {live} bot={bot.state.env} setups={dailySetups} bars={daily?.bars ?? []} selected={selectedSetup} onpick={pickSetup} loaded={daily?.tf === 'D1'} />
         </div>
       </aside>
     </div>

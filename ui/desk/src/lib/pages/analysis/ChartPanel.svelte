@@ -12,6 +12,8 @@
    * 마지막가 · 봇 레벨(`levels` — 러너 시나리오·보유가 있을 때만 부모가 준다). [차트 읽기]를 켜면 지표 창에서 고른 겹침과
    * `readingLevels`(계획 자리·패턴 시나리오·참고 레벨)가 더해진다 — 고른 상태는 이 뷰어에 남는다.
    */
+  import { untrack } from 'svelte';
+  import { contractGaps } from '../../shell/gaps.svelte';
   import { NO_REASON, reasonText } from '../../blank';
   import { CHART_TFS, isIntradayTf, type ChartData, type ChartEnvelope, type ChartTf } from '../../data/instrument';
   import { desk, requestInstrument } from '../../data/client.svelte';
@@ -220,6 +222,11 @@
   const VENUE_LABEL: Record<string, string> = { J: 'KRX', UN: '통합(KRX+NXT)', NX: 'NXT', NAS: '나스닥', NYS: 'NYSE', AMS: 'AMEX', BAQ: '주간거래', BAY: '주간거래', BAA: '주간거래' };
   const TIER_LABEL: Record<string, string> = { WS: '실시간 소켓', REST: 'REST 2초', NONE: '대기' };
   const qtyFmt = new Intl.NumberFormat('ko-KR');
+  // 시안의 실시간 줄 '체결강도' — live.quote 계약에 없음(지어내지 않고 계약 공백 목록에).
+  $effect(() => {
+    if (!live?.quote?.price) return;
+    untrack(() => contractGaps.register('실시간 줄 체결강도', 'live.quote(ui 실시간 계약)에 체결강도 필드 없음'));
+  });
   const ov = $derived(data?.overlays ?? null);
   const shownTfs = $derived(
     (data?.timeframes ?? [])
@@ -433,6 +440,7 @@
       {#if watchState}
         <span class="dim">{watchState.session ? SESSION_LABEL[watchState.session as Session] : '장 닫힘'} · {VENUE_LABEL[watchState.venue ?? ''] ?? watchState.venue ?? '—'} · {TIER_LABEL[watchState.tier]}</span>
         {#if quote?.price_received_at}<span class="dim">수신 {kstStamp(quote.price_received_at, now.minute)}</span>{/if}
+      {#if quote?.quoted_at}<span class="dim">거래소 호가 시각 {kstStamp(quote.quoted_at, now.minute)}</span>{/if}
         {#if watchState.state === 'FAILING'}<span class="warn" use:tip={watchState.detail}>수집 실패 — {watchState.detail ?? NO_REASON}</span>{/if}
         {#if watchState.state === 'STARTING'}<span class="dim">수집기가 받아 오는 중</span>{/if}
       {:else}

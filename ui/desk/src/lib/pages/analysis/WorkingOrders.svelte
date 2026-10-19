@@ -201,7 +201,7 @@
     });
   }
 
-  // ── 한 번 눌러 확정하는 취소(정민님 10-19 "주문 넣고 취소가 없음") — Shadow · 모의 계좌: [취소] → [취소 확정] 한 번 더 누르면 바로
+  // ── 두 단계 취소(정민님 10-19 "주문 넣고 취소가 없음" · BRIEF §2) — Shadow · 모의 계좌: [취소] → [그대로] / [취소 확정]을 누르면 바로
   // `ORDER_CANCEL`(대상 ORDER · 계좌 revision · 사유 = 데스크 취소). 실거래 계좌는 밀어서 확정(아래 칸) 그대로. 거부는 서버 사유. ──
   const QUICK_REASON = '데스크 취소';
   let armed = $state<string | null>(null);
@@ -277,7 +277,13 @@
           {#if offer.ok}
             <div class="acts">
               {#if quick}
-                <button type="button" aria-pressed={armed === o.intent_id} onclick={() => quickCancel(o)} onblur={() => armed === o.intent_id && (armed = null)}>{armed === o.intent_id ? '취소 확정' : o.take_profit ? '이번 주문 취소' : '취소'}</button>
+                <!-- 두 단계(정민님 10-19 BRIEF §2): [취소] → [그대로] [취소 확정]. 실거래는 아래 밀어서 확정. -->
+                {#if armed === o.intent_id}
+                  <button type="button" class="keep" onclick={() => (armed = null)}>그대로</button>
+                  <button type="button" class="go" aria-label="{sideWord(o)} {o.qty ?? ''}주 취소 확정" onclick={() => quickCancel(o)}>취소 확정</button>
+                {:else}
+                  <button type="button" onclick={() => quickCancel(o)}>{o.take_profit ? '이번 주문 취소' : '취소'}</button>
+                {/if}
               {:else}
                 <button type="button" aria-pressed={pick?.intent === o.intent_id && pick.action === 'ORDER_CANCEL'} onclick={() => choose(o, 'ORDER_CANCEL')}>{o.take_profit ? '이번 주문 취소' : '취소'}</button>
               {/if}
@@ -442,6 +448,14 @@
     border-radius: 4px;
     padding: 1px 8px;
     cursor: pointer;
+  }
+
+  /* 취소 확정 = 하락(취소) 색 면, 그대로 = 기본 — 확정 단계가 한눈에. */
+  .acts button.go {
+    border-color: var(--down);
+    background: var(--down);
+    color: #fff;
+    font-weight: 600;
   }
 
   .acts button[aria-pressed='true'] {

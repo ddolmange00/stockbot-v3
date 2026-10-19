@@ -19,6 +19,7 @@
     bars = [],
     selected = null,
     onpick,
+    loaded = false,
   }: {
     market: 'KR' | 'US';
     /** 일봉 차트 겹침의 셋업 블록 — 일봉을 아직 못 받았거나 옛 서버면 null. */
@@ -28,6 +29,8 @@
     /** 차트에 그리는 셋업(`itemKey`). */
     selected?: string | null;
     onpick: (item: SetupItem) => void;
+    /** 일봉을 받았는가 — 받았는데 `setups` 가 null 이면 이 서버가 셋업 겹침을 싣지 않는 것(받는 중이 아님). */
+    loaded?: boolean;
   } = $props();
 
   const items = $derived(setups?.items ?? null);
@@ -41,7 +44,7 @@
     {#if head}<p class="judged" use:tip={head.tip ?? (items === null ? (setups?.blank_reason ?? null) : null)}>{head.text}</p>{/if}
     {#if items === null}
       <!-- 판정 못 한 원인이 머리 줄에 있으면 서버 문장은 그 툴팁(같은 사실을 두 번 쓰지 않는다). -->
-      {#if !setups?.last_unjudged}<p class="dim">{setups?.blank_reason ?? (setups === null ? '일봉 받는 중' : '셋업 계산 못 함')}</p>{/if}
+      {#if !setups?.last_unjudged}<p class="dim">{setups?.blank_reason ?? (setups === null ? (loaded ? '이 서버는 셋업 겹침(overlays.setups)을 싣지 않음' : '일봉 받는 중') : '셋업 계산 못 함')}</p>{/if}
     {:else if items.length === 0}
       <p class="dim">셋업 없음{setups?.lookback ? ` · 최근 ${setups.lookback}봉` : ''}</p>
     {:else}

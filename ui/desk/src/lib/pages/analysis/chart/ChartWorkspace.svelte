@@ -141,7 +141,7 @@
       {:else}
         <Blank reason={body?.technicals.blank_reason ?? '기술지표 없음'} compact />
       {/if}
-      <div class="setups"><SetupList {market} {setups} {bars} {selected} {onpick} /></div>
+      <div class="setups"><SetupList {market} {setups} {bars} {selected} {onpick} loaded={bars.length > 0} /></div>
     </aside>
   </div>
 </div>

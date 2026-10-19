@@ -12,6 +12,8 @@
   import ManagementLines from '../ManagementLines.svelte';
   import OrderBookPanel from '../OrderBookPanel.svelte';
   import SetupList from './SetupList.svelte';
+  import { contractGaps } from '../../../shell/gaps.svelte';
+  import { untrack } from 'svelte';
 
   let {
     market,
@@ -21,6 +23,7 @@
     bars = [],
     selected = null,
     onpick,
+    loaded = false,
     unfollowed = null,
   }: {
     market: 'KR' | 'US';
@@ -33,6 +36,8 @@
     /** 차트에 그리는 셋업(`itemKey`). */
     selected?: string | null;
     onpick: (item: SetupItem) => void;
+    /** 일봉을 받았는가(셋업 블록이 없을 때 받는 중인지 · 서버가 싣지 않는지 가른다). */
+    loaded?: boolean;
     /** 보유 중인데 공시가 '자동 청산 없는 동결'로 분류됐으면 그 공시 한 줄(제목·접수일) — 없으면 null. */
     unfollowed?: { title: string; filed_on: string | null } | null;
   } = $props();
@@ -41,6 +46,15 @@
   const held = $derived((b?.positions ?? []).filter((p) => p.held !== false && Number(p.qty) > 0));
   const heldQty = $derived(held.reduce((n, p) => n + Number(p.qty), 0));
   const qty = new Intl.NumberFormat('ko-KR');
+  // 시안에 있고 계약에 없는 칸(정민님 10-19 시안) — 화면에 지어내지 않고 계약 공백 목록에.
+  $effect(() => {
+    if (!setups?.items?.some((i) => i.runner)) return;
+    untrack(() => contractGaps.register('셋업 줄 봇 행동 문장(예: E 닿으면 매수)', 'overlays.setups[].runner 에 행동 문장 필드 없음 — 진입 · 후보 상태 용어만'));
+  });
+  $effect(() => {
+    if (!b || held.length) return;
+    untrack(() => contractGaps.register('관리 칸 계좌 조회 줄(Shadow · 모의 · 실계좌 조회 시각)', 'ui.runtime_instrument.v1 에 계좌별 조회 시각 없음'));
+  });
 
   /** 호가 단계(정민님 10-19 — 5단, 펼치면 10단). 서버가 준 단계보다 많이 펼치지 않는다. */
   let deep = $state(false);
@@ -60,7 +74,7 @@
     </div>
   {/if}
 
-  <SetupList {market} {setups} {bars} {selected} {onpick} />
+  <SetupList {market} {setups} {bars} {selected} {onpick} {loaded} />
 
   <section class="blk" aria-label="호가">
     <div class="hd rule">
