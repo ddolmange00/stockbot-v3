@@ -38,6 +38,16 @@
 
   const rule = $derived(desk.marketSession.env ? boardBasis(desk.marketSession.env.data).rule : DEFAULT_RULE);
 
+  /** 폰(≤760px, TERDIEN 시안 PhoneBrief): 세션 요약 문단은 접어 두고 첫 줄 요약 · 시장부터 — [펼치기]로 연다. */
+  const phoneQuery = window.matchMedia('(max-width: 760px)');
+  let phone = $state(phoneQuery.matches);
+  $effect(() => {
+    const on = (e: MediaQueryListEvent) => (phone = e.matches);
+    phoneQuery.addEventListener('change', on);
+    return () => phoneQuery.removeEventListener('change', on);
+  });
+  let summaryOpen = $state(false);
+
   /** 세션 규칙이 접은 야간·외부를 이 화면에서 펼쳤는가. */
   let nightOpen = $state(false);
   const cols = $derived(boardColumns(market));
@@ -73,7 +83,7 @@
 
 {#snippet zone(area: string)}
   <div class="z a-{area}" style:--i={order.indexOf(area)} style:order={order.indexOf(area)}>
-    {#if area === 'summary'}<SummaryZone {market} />
+    {#if area === 'summary'}<SummaryZone {market} folded={phone && !summaryOpen} ontoggle={phone ? () => (summaryOpen = !summaryOpen) : undefined} />
     {:else if area === 'side'}<HoldingsZone {market} />
     {:else if area === 'market'}<TempZone {market} />
     {:else if area === 'flows'}<FlowZone {market} />
