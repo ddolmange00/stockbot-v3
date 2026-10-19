@@ -25,6 +25,10 @@
 //! | `M1_CLOSE` | the lake's newest `M1` minute on a day after the judged one (`chart::last_lake_minute`) |
 //! | `D1_CLOSE` | the judged bar's close |
 //!
+//! The judged bar is the lane's last with a known regular-session volume (`last_bar_scan`): a KR
+//! evening's newest session, whose regular volume arrives the next morning, is left out and the
+//! block states it (`excluded_tail`: `{code: REGULAR_VOLUME_UNKNOWN, bars}`, null when none).
+//!
 //! `last_price_at_ns` is the chosen price's instant; `last_price_skipped` says why each higher
 //! basis was not taken (`<BASIS>_ABSENT`, `<BASIS>_NOT_NEWER`, `<BASIS>_FINER_THAN_LANE` — a
 //! price the D1 lane's scale cannot hold exactly — or the read's own code).
@@ -64,7 +68,7 @@ use super::analysis::chart::setups::LastBarScan;
 use super::scenario::ScenarioPackage;
 
 /// Rule version of this block (bump on any change of a step).
-pub const DESK_PATTERN_RULE: &str = "desk-pattern.2026-10-13.4";
+pub const DESK_PATTERN_RULE: &str = "desk-pattern.2026-10-19.5";
 /// The block's source: the instrument's own pattern, not a runner candidate.
 pub const DESK_PATTERN: &str = "DESK_PATTERN";
 
@@ -263,6 +267,21 @@ pub(crate) fn desk_patterns(
         _ => None,
     };
     block["as_of"] = json!(date.map(|date| date.to_string()));
+    // The lane's trailing bars the verdict left out (regular-session volume not known yet —
+    // `chart::setups::kernel_input`): `as_of` is then the last bar that has it.
+    block["excluded_tail"] = if scan.excluded_tail == 0 {
+        Value::Null
+    } else {
+        json!({
+            "code": super::analysis::chart::setups::REGULAR_VOLUME_UNKNOWN,
+            "bars": scan.excluded_tail,
+        })
+    };
+    block["excluded_tail_blank_reason"] = if scan.excluded_tail == 0 {
+        super::blank::not_applicable("마지막 봉까지 정규장 거래량이 있어 뺀 봉 없음")
+    } else {
+        Value::Null
+    };
     block["last_price"] = json!(text(last.close()));
     block["last_price_basis"] = json!("D1_CLOSE");
     let (Some(date), Some(detected_at_ns)) = (date, completed) else {
@@ -525,6 +544,7 @@ mod tests {
                         .unwrap()
                 })
                 .collect(),
+            excluded_tail: 0,
             f4: None,
             hits: Arc::new(hits),
         }

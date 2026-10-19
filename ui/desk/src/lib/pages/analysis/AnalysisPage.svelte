@@ -2,8 +2,8 @@
   /**
    * 종목분석(§5.4, 2026-10-14 개편 — 명세 https://claude.ai/artifact/UpbAF6z6nDkY8Xj8bUehT2, D1 가 · D2 C · D3 가 · D4 가 · D5 가 승인).
    * "이 종목은 지금 어떤 상태이고, 봇은 이 종목을 어떻게 보고 있나" — 탭 9개 대신 한 문서:
-   *   머리(이름 · 가격 · 봇 좌표) → 핵심 수치 띠 → 요약 3줄 → 차트(겹침 예산) | 오른쪽 고정 레일(호가·체결 · 봇 · 내 포지션)
-   *   → 절 목차(고정) → 절 13개(기업 리포트 절 순서 + 봇 판단 · 공시·뉴스 · 근거). 주소의 마지막 칸 = 그 절로 스크롤, `chart` = 차트 작업면.
+   *   머리(이름 · 가격 · 봇 좌표) → 핵심 수치 띠 → 요약 3줄 → 차트(겹침 예산) | 오른쪽 레일(호가·체결 · 봇 · 내 포지션 — 페이지와 함께 올라감)
+   *   → 절 탭(차트 바로 밑, 고정) → 지금 탭의 절 하나(2026-10-19 정민님 — 진짜 탭) → 근거 접힘. 주소의 마지막 칸 = 그 탭, `chart` = 차트 작업면.
    * 원천 = §19 조회 모델: 분석 정본(`ui.instrument_overview.v1`, 절마다 요청 — 절이 화면 가까이 올 때만) · lake 완료 일봉(`ui.instrument_chart.v1`) ·
    * 러너 사실(`ui.runtime_instrument.v1`) · 계획(`ui.symbol_plan.v1`) · 실시간(수집기). 시장은 주소(= 검색 결과의 analysis_market)가 정한다.
    * 화면은 값을 만들지 않는다: 없는 값은 서버 사유·공백 줄. 머리의 현재가·등락은 수집기 값(서버 10진 문자열, 등락 = 서버가 전일 종가로 계산)이고,
@@ -77,7 +77,7 @@
   import BotSection from './sections/BotSection.svelte';
   import LazySection from './sections/LazySection.svelte';
   import SectionIndex from './sections/SectionIndex.svelte';
-  import { fundClassOf, isSectionId, LIVE_TABLES, SECTION_DEFS, sectionDef, sectionDomId, type SectionId, type SectionNeed } from './sections/sections';
+  import { fundClassOf, isSectionId, LIVE_TABLES, SECTION_DEFS, sectionDef, sectionDomId, sectionsFor, type SectionId, type SectionNeed } from './sections/sections';
   import JudgeGrid from './JudgeGrid.svelte';
   import { setupFocus } from './setupFocus.svelte';
   import SummaryPanel from './SummaryPanel.svelte';
@@ -317,7 +317,18 @@
     if (!fundClass || !SECTION_DEFS.some((d) => d.parts.some((p) => p.report === reportId && p.company))) return null;
     return `${say('instrumentClass', fundClass, fundClass)} — 회사가 아니라 펀드라서 이 항목이 해당하지 않음(심볼 마스터가 적은 종류 기준)`;
   }
-  /** 근거 접힘(목차 밖, 문서 맨 아래) — 펼치면 그 본문을 받는다. 주소가 근거면 펼친다. */
+  /**
+   * 지금 탭(2026-10-19 정민님 — 진짜 탭: 그 절만 보인다) — 주소의 절이 이 종목의 탭이면 그것, 펀드의 '사업' 주소는 'ETF 구성',
+   * 그 밖(`overview` · `chart` · 근거 · 옛 주소)은 요약.
+   */
+  const activeSection = $derived.by<SectionId>(() => {
+    const tabs = sectionsFor(fundClass !== null);
+    const hit = tabs.find((d) => d.id === tab);
+    if (hit) return hit.id;
+    if (tab === 'business' && fundClass) return 'fund';
+    return 'summary';
+  });
+  /** 근거 접힘(탭 밖, 탭 본문 아래) — 펼치면 그 본문을 받는다. 주소가 근거면 펼친다. */
   let evidOpen = $state(false);
   const botData = $derived(bot.state.env?.data ?? null);
   const firstCard = $derived(botData?.scenario_cards[0] ?? null);
@@ -453,20 +464,17 @@
     }
   }
 
-  // ── 주소의 절로 이동(목차·옛 탭 주소·[봇 판단 →]) — 즉시(본문 스크롤 모션 없음, 지나는 절을 다 받지 않게). `chart` = 작업면, `overview` = 맨 위. ──
+  // ── 주소의 탭으로(탭 · 옛 주소 · [봇 판단 →]) — 그 절만 그린다(`activeSection`). 탭 줄이 화면 위로 지나갔으면 그 절 머리로 올리고,
+  // 근거는 펼쳐서 그 자리로. `chart` = 작업면, `overview` = 맨 위. ──
   function jump(id: SectionId) {
     if (id === 'evidence') evidOpen = true;
     onneed(id);
     tick().then(() => {
-      const el = document.getElementById(sectionDomId(id));
+      const el = document.getElementById(sectionDomId(id === 'evidence' ? id : activeSection));
       if (!el) return;
-      el.scrollIntoView({ block: 'start' });
-      // 위 절이 받아지며 자라면 한 번 바로잡는다.
-      setTimeout(() => {
-        const masthead = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--masthead-h')) || 0;
-        const off = el.getBoundingClientRect().top - masthead - 52;
-        if (Math.abs(off) > 4) el.scrollIntoView({ block: 'start' });
-      }, 600);
+      const masthead = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--masthead-h')) || 0;
+      const top = el.getBoundingClientRect().top;
+      if (id === 'evidence' || top < masthead + 52 || top > window.innerHeight) el.scrollIntoView({ block: 'start' });
     });
   }
   let lastTab: string | null = null;
@@ -618,11 +626,13 @@
           {/if}
         </div>
 
-        <SectionIndex market={mkt} {symbol} onjump={jump} head={foldedHead} watch={symEl} fund={fundClass !== null} />
+        <SectionIndex market={mkt} {symbol} onjump={jump} head={foldedHead} watch={symEl} fund={fundClass !== null} active={activeSection} />
 
         <div class="sections">
           <!-- 절은 종목마다 새로(절이 한 번만 묻는다 — 같은 페이지에서 종목을 바꾸면 화면에 있던 절도 새 종목 본문을 다시 묻게). -->
           {#key `${mkt}:${symbol}`}
+          <!-- 탭마다 그 절 하나만(2026-10-19 정민님) — 절은 탭이 열릴 때 그 본문을 받는다. -->
+          {#if activeSection === 'summary'}
           <LazySection id="summary" {onneed}>
             <ReportStatus tracker={report} />
             {#if rep}
@@ -633,7 +643,7 @@
             <h3 class="sub">지표 판정 <span class="dim">— 섹터 동료 · 자기 이력 대비, 판정은 생산자</span></h3>
             <JudgeGrid body={overviewBody} />
           </LazySection>
-
+          {:else if activeSection === 'bot'}
           <LazySection id="bot" {onneed}>
             <BotSection
               market={mkt}
@@ -650,7 +660,7 @@
               {activeSlot}
             />
           </LazySection>
-
+          {:else if activeSection === 'fundamentals'}
           <LazySection id="fundamentals" {onneed} folded={foldOf('fundamentals')}>
             <h3 class="sub first">실적</h3>
             {#if finBody}
@@ -684,13 +694,12 @@
             {/if}
             {@render partTail('valuation')}
           </LazySection>
-
-          {#if fundClass}
+          {:else if activeSection === 'fund'}
             <!-- 펀드(ETF · ETP)에만 — 사업 자리에: 구성 · 직전 보고 대비 · 다른 ETF 와 겹침(§26.3). -->
             <LazySection id="fund" {onneed}>
               <FundComposition market={mkt} {symbol} env={fundView.state.env} error={fundView.state.error} pending={fundView.state.pending} since={fundView.state.since} onretry={() => fundViewReq && fundView.reload(fundViewReq)} />
             </LazySection>
-          {:else}
+          {:else if activeSection === 'business'}
             <LazySection id="business" {onneed}>
               <BusinessFacts overview={overviewBody} financials={finBody} />
               {#if relBody}
@@ -703,8 +712,7 @@
               {#if consBody}<UsResearchBlock body={consBody} market={mkt} />{/if}
               {@render partTail('business')}
             </LazySection>
-          {/if}
-
+          {:else if activeSection === 'ownership'}
           <LazySection id="ownership" {onneed}>
             <h3 class="sub first">수급·시장</h3>
             {#if mkt}
@@ -749,7 +757,7 @@
               {@render partTail('dilution')}
             {/if}
           </LazySection>
-
+          {:else if activeSection === 'news'}
           <LazySection id="news" {onneed}>
             {#if newsBody}
               <NewsBlock body={newsBody} market={mkt} {symbol} marks={overviewBody?.disclosure_marks ?? []} chartFrom={daily?.bars?.[0]?.date ?? null} />
@@ -766,8 +774,9 @@
             <h3 class="sub">리스크</h3>
             {@render partTail('risks')}
           </LazySection>
+          {/if}
 
-          <!-- 근거(목차 밖 — 2026-10-19 변경 1): 맨 아래 접힘 하나. 펼칠 때 그 본문을 받는다. 절마다 리포트 줄의 근거 칩은 그대로. -->
+          <!-- 근거(탭 밖 — 2026-10-19 변경 1): 탭 본문 아래 접힘 하나. 펼칠 때 그 본문을 받는다. 절마다 리포트 줄의 근거 칩은 그대로. -->
           <details class="raw evid" id={sectionDomId('evidence')} data-section="evidence" bind:open={evidOpen} ontoggle={() => evidOpen && onneed('evidence')}>
             <summary>근거 — 산출 근거 · 원천 값 · 리서치 원문 · 화면 가드가 뺀 행</summary>
             {#if evidOpen}
@@ -944,7 +953,7 @@
     color: var(--ink3);
   }
 
-  /* 문서(왼쪽) + 고정 레일(오른쪽) — D2 C안. 좁으면 레일이 차트 아래로(고정 풀림). */
+  /* 문서(왼쪽) + 레일(오른쪽, 페이지와 함께 올라감) — D2 C안. 좁으면 레일이 차트 아래로. */
   .doc {
     display: grid;
     grid-template-columns: minmax(0, 8fr) minmax(0, 4fr);
@@ -963,13 +972,9 @@
     align-self: stretch;
   }
 
+  /* 레일(호가 · 시나리오 · 관리)은 페이지와 함께 올라간다(정민님 10-19 — 따라 내려오지 않게). 떠 있는 것은 주문 상자뿐. */
   .rail-in {
-    position: sticky;
-    top: calc(var(--masthead-h) + 12px);
-    max-height: calc(100vh - var(--masthead-h) - 24px);
-    overflow-y: auto;
     padding-top: 12px;
-    scrollbar-width: thin;
   }
 
   @media (max-width: 1100px) {
@@ -979,12 +984,6 @@
 
     .rail-col {
       order: 0;
-    }
-
-    .rail-in {
-      position: static;
-      max-height: none;
-      overflow: visible;
     }
   }
 

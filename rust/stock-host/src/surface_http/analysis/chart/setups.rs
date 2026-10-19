@@ -12,8 +12,18 @@
 //! [`LaneCuts`]; lead 46 C1-1 2026-10-13), so a verdict here is the verdict the lake and the
 //! runner state for the same bars. A bar short of them is not judged, and the block says why for
 //! the last bar (`last_unjudged`: `BARS_SHORT_FOR_SETUP:<n>/<need>`,
-//! `PRICE_BREAK_UNADJUSTED:<n>/<need>`, `SESSION_GAP_OVER_20D:<n>/<need>`). The lake's other
-//! gate is not applied: its liquidity floor (price, turnover) decides which lanes it publishes,
+//! `PRICE_BREAK_UNADJUSTED:<n>/<need>`, `SESSION_GAP_OVER_20D:<n>/<need>`).
+//!
+//! **Bars judged = the completed bars whose kernel volume is known** ([`kernel_input`], lead a2
+//! 2026-10-19): a KR session's regular-session volume reaches the lake the next morning
+//! (`regular_session_values`), so the evening's newest bar has none yet. The trailing bars without
+//! one are left out — the setups are judged through the last bar that has it (`judged_through`)
+//! and the block names the excluded tail (`excluded_tail`: code [`REGULAR_VOLUME_UNKNOWN`] — the
+//! runner's own code for the same fact, `composition::derive` — and the bar count); a bar without
+//! one **before** a known bar still refuses the whole block, as before. The runner's own setups
+//! fact is not read or changed here (it states `REGULAR_VOLUME_UNKNOWN` for such a session).
+//!
+//! The lake's other gate is not applied: its liquidity floor (price, turnover) decides which lanes it publishes,
 //! so the setups screen lists only lanes over the floor while a chart judges any lane — a setup
 //! can be drawn on a chart and be absent from the screen. A pair's **reference** is the latest `t` whose verdict holds it, so a live setup
 //! states the values the setups screen states for the same day; its lines, boxes and pivots are
@@ -126,7 +136,11 @@ use crate::surface_http::runtime::read::{Candidate, InstrumentMap, candidate_row
 use crate::surface_http::runtime::{RuntimeConfig, open_all};
 
 /// The `setups` overlay rule version (bump on any change of a window, a state rule or a field).
-pub const SETUPS_OVERLAY_RULE: &str = "chart-setups.2026-10-13.2";
+pub const SETUPS_OVERLAY_RULE: &str = "chart-setups.2026-10-19.3";
+/// The code of the trailing bars left out because their regular-session volume is not known yet
+/// (`excluded_tail.code`) — the runner's code for the same fact
+/// (`composition::derive::REGULAR_VOLUME_UNKNOWN`).
+pub const REGULAR_VOLUME_UNKNOWN: &str = "REGULAR_VOLUME_UNKNOWN";
 /// How many latest completed bars are judged.
 pub const SETUP_LOOKBACK: usize = 60;
 /// Bars after the reference a state is decided over — the runner's 5-trading-day queue
@@ -134,7 +148,7 @@ pub const SETUP_LOOKBACK: usize = 60;
 pub const STATE_SESSIONS: usize = 5;
 
 /// The `setups` overlay rule in words (the desk shows it as the source note).
-pub const SETUPS_RULE_TEXT: &str = "셋업(stock_data::screen::setups — 레이크 scan-setups 와 같은 판정) — 최근 완료 일봉 60개 각각을 \
+pub const SETUPS_RULE_TEXT: &str = "셋업(stock_data::screen::setups — 레이크 scan-setups 와 같은 판정) — 최근 완료 일봉 60개 각각을(정규장 거래량이 아직 없는 맨 뒤 봉은 빼고 — 판정한 마지막 날 = judged_through) \
     판정 봉으로 두고 레이크·러너와 같은 창(그 봉까지 최대 310봉, 보정 안 된 가격 단절·20일 넘는 공백 뒤 봉만, 60봉 이상)으로 판정 — \
     60봉이 안 되면 판정하지 않고 원인(BARS_SHORT_FOR_SETUP·PRICE_BREAK_UNADJUSTED·SESSION_GAP_OVER_20D:봉/필요)을 적음, \
     더 긴 이력이 필요한 셋업은 그 셋업만 빠짐. 레이크의 유동성 하한은 적용하지 않아 셋업 검색 표에 없는 종목에도 그려질 수 있음. 셋업마다 가장 최근에 성립한 봉의 판정 \
@@ -533,7 +547,8 @@ fn regular_book() -> &'static std::sync::Mutex<
 /// regular-session volume is divided by the bar's view multiplier exactly as the view divides a
 /// volume (`stock_data::adjust::view`, `multiplier.recip().apply(volume, 0, 0)`) — a split after
 /// the session would otherwise put a raw count among adjusted ones. `None` = a KR session from that
-/// date with no regular-session day (the setups are then not judged — never at the daily volume).
+/// date with no regular-session day — never judged at the daily volume: a trailing run of them is
+/// left out of the judged bars, one before a known day refuses the setups ([`kernel_input`]).
 /// `Err` = the days could not be read.
 pub(super) fn kernel_volume(
     lake: &std::path::Path,
@@ -597,56 +612,124 @@ pub(super) fn kernel_volume(
         .collect()
 }
 
+/// The setup kernels' input of a lane: the bars judged — the leading bars of the lane, each with
+/// its kernel volume — and how many trailing bars were left out because their regular-session
+/// volume is not known yet (module doc, "Bars judged").
+#[derive(Clone, Debug)]
+pub(crate) struct KernelInput {
+    /// The bars judged, the lane's first `bars.len()` bars.
+    pub bars: Vec<Bar>,
+    /// The lane's bars after them, left out ([`REGULAR_VOLUME_UNKNOWN`]); 0 = none.
+    pub excluded_tail: usize,
+}
+
+impl From<Vec<Bar>> for KernelInput {
+    /// Every bar judged, none left out.
+    fn from(bars: Vec<Bar>) -> Self {
+        Self {
+            bars,
+            excluded_tail: 0,
+        }
+    }
+}
+
 /// The setup kernels' bars of `series` (`kernel_volume` aligned with it, from the chart's
-/// [`super::EdgeInput`]): each row with its kernel volume, or why the setups are not judged — a
-/// bar whose regular-session volume is unknown. Without a stated kernel volume (a route that
-/// states none) the rows as they are.
+/// [`super::EdgeInput`]): each row with its kernel volume, the trailing rows whose
+/// regular-session volume is not known yet left out ([`KernelInput::excluded_tail`] — the
+/// evening's newest KR session before the next morning's `regular_session_values`), or why the
+/// setups are not judged — a bar with an unknown regular-session volume before a known one, or
+/// none known at all. Without a stated kernel volume (a route that states none) the rows as they
+/// are.
 pub(super) fn kernel_input(
     series: &[Row],
     scale: u8,
     kernel_volume: Option<&[Option<i64>]>,
-) -> Result<Vec<Bar>, String> {
+) -> Result<KernelInput, String> {
     let Some(volumes) = kernel_volume else {
-        return super::kernel_bars(series, scale);
+        return super::kernel_bars(series, scale).map(KernelInput::from);
     };
     if volumes.len() != series.len() {
         return Err("커널 거래량과 봉 수가 맞지 않음".to_string());
     }
-    let mut rows = series.to_vec();
+    let unknown = |index: usize| {
+        format!(
+            "정규장 거래량을 모르는 봉이 있음({}번째 봉) — 셋업을 판정하지 않음(정규장만 읽는 규칙, regular_session_values)",
+            index + 1
+        )
+    };
+    // The bars judged end at the last bar with a known volume; one after it is the tail.
+    let known = volumes
+        .iter()
+        .rposition(Option::is_some)
+        .map_or(0, |last| last + 1);
+    if known == 0 && !series.is_empty() {
+        return Err(unknown(0));
+    }
+    let mut rows = series[..known].to_vec();
     for (index, (row, volume)) in rows.iter_mut().zip(volumes).enumerate() {
         let Some(volume) = volume else {
-            return Err(format!(
-                "정규장 거래량을 모르는 봉이 있음({}번째 봉) — 셋업을 판정하지 않음(정규장만 읽는 규칙, regular_session_values)",
-                index + 1
-            ));
+            return Err(unknown(index));
         };
         row.volume = *volume;
     }
-    super::kernel_bars(&rows, scale)
+    super::kernel_bars(&rows, scale).map(|bars| KernelInput {
+        bars,
+        excluded_tail: series.len() - known,
+    })
 }
 
-/// The inputs both overlays read, or the blank that says why there are none.
+/// The judged bars, their days (the lane's `days` cut to them), the excluded tail, or the blank
+/// that says why there are none — the inputs both overlays read.
 fn inputs(
     tf: Tf,
-    kernel: Result<Vec<Bar>, String>,
+    kernel: Result<KernelInput, String>,
     days: Option<&[i32]>,
-) -> Result<(Vec<Bar>, &[i32]), Value> {
+) -> Result<(Vec<Bar>, &[i32], usize), Value> {
     if tf != Tf::D1 {
         return Err(blank("셋업은 일봉 차트에서만(판정 = 일봉 스캔 규칙)"));
     }
-    let bars = kernel.map_err(|why| blank(&format!("봉을 커널 입력으로 옮길 수 없음 — {why}")))?;
+    let KernelInput {
+        bars,
+        excluded_tail,
+    } = kernel.map_err(|why| blank(&format!("봉을 커널 입력으로 옮길 수 없음 — {why}")))?;
     let Some(days) = days else {
         return Err(blank(
             "거래일을 해석할 수 없는 봉이 있어 셋업을 판정하지 않음",
         ));
     };
-    if days.len() != bars.len() {
+    if days.len() != bars.len() + excluded_tail {
         return Err(blank("봉과 거래일 수가 맞지 않아 셋업을 판정하지 않음"));
     }
     if bars.is_empty() {
         return Err(blank("봉 없음"));
     }
-    Ok((bars, days))
+    let days = &days[..bars.len()];
+    Ok((bars, days, excluded_tail))
+}
+
+/// States the bars judged on a block: `judged_through` = the last judged bar's session, and the
+/// excluded tail (module doc, "Bars judged") — `{code, bars, text}`, or null with its reason.
+fn mark_judged(out: &mut Value, days: &[i32], excluded_tail: usize) {
+    let through = days
+        .last()
+        .and_then(|day| stock_analysis::time::date_of(*day))
+        .map(|date| date.to_string());
+    out["judged_through"] = json!(through);
+    if excluded_tail == 0 {
+        out["excluded_tail"] = Value::Null;
+        out["excluded_tail_blank_reason"] =
+            not_applicable("마지막 봉까지 정규장 거래량이 있어 뺀 봉 없음");
+    } else {
+        out["excluded_tail"] = json!({
+            "code": REGULAR_VOLUME_UNKNOWN,
+            "bars": excluded_tail,
+            "text": format!(
+                "맨 뒤 {excluded_tail}봉은 정규장 거래량(regular_session_values)이 아직 없어 셋업 판정에서 뺌 — {}까지 판정(다음 아침 수집 뒤 판정)",
+                through.as_deref().unwrap_or("—")
+            ),
+        });
+        out["excluded_tail_blank_reason"] = Value::Null;
+    }
 }
 
 /// Orders items: latest reference first, then the `SETUP_TIMINGS` order.
@@ -666,7 +749,7 @@ fn order(pair: &Pair) -> usize {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn setups_overlay(
     tf: Tf,
-    kernel: Result<Vec<Bar>, String>,
+    kernel: Result<KernelInput, String>,
     days: Option<&[i32]>,
     money_floor: Option<f64>,
     f4: Option<&F4Feed>,
@@ -675,7 +758,7 @@ pub(crate) fn setups_overlay(
     scale: u8,
     label: &dyn Fn(usize) -> Value,
 ) -> Value {
-    let (bars, days) = match inputs(tf, kernel, days) {
+    let (bars, days, excluded_tail) = match inputs(tf, kernel, days) {
         Ok(inputs) => inputs,
         Err(blank) => return blank,
     };
@@ -695,6 +778,7 @@ pub(crate) fn setups_overlay(
             last_unjudged.as_deref().unwrap_or_default()
         ));
         out["last_unjudged"] = json!(last_unjudged);
+        mark_judged(&mut out, days, excluded_tail);
         return out;
     }
     let judged_at = |t: usize| windows[t - first].is_ok();
@@ -774,7 +858,7 @@ pub(crate) fn setups_overlay(
         .iter()
         .map(|j| item(j, last, from, scale, label, false))
         .collect();
-    json!({
+    let mut out = json!({
         "rule_version": SETUP_RULE,
         "overlay_rule": SETUPS_OVERLAY_RULE,
         "lookback": SETUP_LOOKBACK,
@@ -783,7 +867,9 @@ pub(crate) fn setups_overlay(
         // SB-52: a judged last bar has no cause to name.
         "last_unjudged_blank_reason": last_unjudged.is_none().then(last_bar_judged),
         "blank_reason": null,
-    })
+    });
+    mark_judged(&mut out, days, excluded_tail);
+    out
 }
 
 /// Why `last_unjudged` is blank when the last bar was judged (SB-52).
@@ -797,7 +883,7 @@ fn last_bar_judged() -> Value {
 /// is null. `f4` = the instrument's adverse-filing feed, as in [`setups_overlay`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn last_bar_overlay(
-    kernel: Result<Vec<Bar>, String>,
+    kernel: Result<KernelInput, String>,
     days: Option<&[i32]>,
     money_floor: Option<f64>,
     f4: Option<&F4Feed>,
@@ -806,7 +892,7 @@ pub(crate) fn last_bar_overlay(
     scale: u8,
     label: &dyn Fn(usize) -> Value,
 ) -> Value {
-    let (bars, days) = match inputs(Tf::D1, kernel, days) {
+    let (bars, days, excluded_tail) = match inputs(Tf::D1, kernel, days) {
         Ok(inputs) => inputs,
         // The mini judges its last bar only, blank or not.
         Err(mut blank) => {
@@ -824,6 +910,7 @@ pub(crate) fn last_bar_overlay(
             ));
             out["lookback"] = json!(1);
             out["last_unjudged"] = json!(why.code());
+            mark_judged(&mut out, days, excluded_tail);
             return out;
         }
     };
@@ -847,7 +934,7 @@ pub(crate) fn last_bar_overlay(
             item(&judged, last, from, scale, label, true)
         })
         .collect();
-    json!({
+    let mut out = json!({
         "rule_version": SETUP_RULE,
         "overlay_rule": SETUPS_OVERLAY_RULE,
         "lookback": 1,
@@ -855,7 +942,9 @@ pub(crate) fn last_bar_overlay(
         "last_unjudged": null,
         "last_unjudged_blank_reason": last_bar_judged(),
         "blank_reason": null,
-    })
+    });
+    mark_judged(&mut out, days, excluded_tail);
+    out
 }
 
 /// The quick drawer's mini chart `setups` (`ui.symbol_quick.v1` `mini_chart.overlays.setups`,
@@ -1013,6 +1102,10 @@ pub(crate) struct LastBarScan {
     pub bars: Vec<Bar>,
     /// Their session dates (days since the epoch).
     pub days: Vec<i32>,
+    /// The lane's trailing bars after the judged bar left out because their regular-session
+    /// volume is not known yet ([`KernelInput::excluded_tail`]; 0 = the judged bar is the lane's
+    /// last).
+    pub excluded_tail: usize,
     /// F4's adverse-filing feed the verdict read ([`f4_feed`]); `None` = none.
     pub f4: Option<F4Feed>,
     /// The verdict ([`scan_cached`]).
@@ -1029,7 +1122,8 @@ impl LastBarScan {
 
 /// [`LastBarScan`] of `inst` with F4's feed as of `now_ns` ([`f4_feed`]), or why there is none:
 /// `(code, number, text)` — `D1_HISTORY_SHORT` (number = the bars held), `NO_LAKE_D1`,
-/// `KERNEL_INPUT` (the kernel cannot read the bars).
+/// `KERNEL_INPUT` (the kernel cannot read the bars). The judged bar is the last with a known
+/// regular-session volume ([`kernel_input`]; the bars after it = `excluded_tail`).
 pub(crate) fn last_bar_scan(
     reads: &InstrumentReads,
     inst: &Instrument,
@@ -1090,7 +1184,10 @@ pub(crate) fn last_bar_scan(
             "거래일을 해석할 수 없는 봉이 있어 셋업을 판정하지 않음".to_owned(),
         ));
     };
-    let bars = kernel_input(
+    let KernelInput {
+        bars,
+        excluded_tail,
+    } = kernel_input(
         &rows,
         scale,
         all_kernel_volume
@@ -1098,6 +1195,8 @@ pub(crate) fn last_bar_scan(
             .map(|volumes| &volumes[basis_from..]),
     )
     .map_err(|why| ("KERNEL_INPUT", 1, why))?;
+    // The judged bars' days: the trailing bars without a regular-session volume are left out.
+    let days = &days[..bars.len()];
     let cuts = basis
         .view
         .as_deref()
@@ -1106,7 +1205,7 @@ pub(crate) fn last_bar_scan(
         Some(cuts) => LaneCuts::View(cuts),
         None => LaneCuts::Stored { kr: market == "KR" },
     };
-    let w = window(&chart_segments(&bars, &days, &cuts), bars.len() - 1).map_err(|why| {
+    let w = window(&chart_segments(&bars, days, &cuts), bars.len() - 1).map_err(|why| {
         let bars = match why {
             SetupsUnjudged::BarsShort { bars }
             | SetupsUnjudged::PriceBreakUnadjusted { bars }
@@ -1132,6 +1231,7 @@ pub(crate) fn last_bar_scan(
     Ok(LastBarScan {
         bars: bars[w.clone()].to_vec(),
         days: days[w].to_vec(),
+        excluded_tail,
         f4,
         hits,
     })
@@ -1891,7 +1991,7 @@ mod tests {
         let (bars, days) = series(330, 0.3);
         let v = setups_overlay(
             Tf::D1,
-            Ok(bars.clone()),
+            Ok(KernelInput::from(bars.clone())),
             Some(days.as_slice()),
             None,
             None,
@@ -1923,7 +2023,7 @@ mod tests {
         }
         // The mini states the same verdict.
         let mini = last_bar_overlay(
-            Ok(bars),
+            Ok(KernelInput::from(bars)),
             Some(days.as_slice()),
             None,
             None,
@@ -1944,7 +2044,7 @@ mod tests {
         let after = [(days[250], CensorReason::PriceBreak)];
         let v = setups_overlay(
             Tf::D1,
-            Ok(bars.clone()),
+            Ok(KernelInput::from(bars.clone())),
             Some(days.as_slice()),
             None,
             None,
@@ -1963,7 +2063,7 @@ mod tests {
         assert_eq!(ready, lake.len(), "{v}");
         assert_eq!(v["last_unjudged"], Value::Null);
         let mini = last_bar_overlay(
-            Ok(bars.clone()),
+            Ok(KernelInput::from(bars.clone())),
             Some(days.as_slice()),
             None,
             None,
@@ -1977,7 +2077,7 @@ mod tests {
         let late = [(days[300], CensorReason::PriceBreak)];
         let v = setups_overlay(
             Tf::D1,
-            Ok(bars.clone()),
+            Ok(KernelInput::from(bars.clone())),
             Some(days.as_slice()),
             None,
             None,
@@ -1995,7 +2095,7 @@ mod tests {
                 .all(|i| i["judged_at"].as_str().is_none_or(|d| d < "d300"))
         );
         let mini = last_bar_overlay(
-            Ok(bars),
+            Ok(KernelInput::from(bars)),
             Some(days.as_slice()),
             None,
             None,
@@ -2014,7 +2114,7 @@ mod tests {
         let from = 325;
         let v = setups_overlay(
             Tf::D1,
-            Ok(bars),
+            Ok(KernelInput::from(bars)),
             Some(days.as_slice()),
             None,
             None,
@@ -2237,7 +2337,7 @@ mod tests {
         let overlay = |f4: Option<&F4Feed>| {
             setups_overlay(
                 Tf::D1,
-                Ok(bars.clone()),
+                Ok(KernelInput::from(bars.clone())),
                 Some(days.as_slice()),
                 None,
                 f4,
@@ -2249,7 +2349,7 @@ mod tests {
         };
         let mini = |f4: Option<&F4Feed>| {
             last_bar_overlay(
-                Ok(bars.clone()),
+                Ok(KernelInput::from(bars.clone())),
                 Some(days.as_slice()),
                 None,
                 f4,
@@ -2301,7 +2401,7 @@ mod tests {
         let (bars, days) = series(330, 0.3);
         let w = setups_overlay(
             Tf::W1,
-            Ok(bars.clone()),
+            Ok(KernelInput::from(bars.clone())),
             Some(days.as_slice()),
             None,
             None,
@@ -2314,7 +2414,7 @@ mod tests {
         assert!(w["blank_reason"].is_string());
         let no_days = setups_overlay(
             Tf::D1,
-            Ok(bars.clone()),
+            Ok(KernelInput::from(bars.clone())),
             None,
             None,
             None,
@@ -2326,7 +2426,7 @@ mod tests {
         assert_eq!(no_days["items"], Value::Null);
         let short = setups_overlay(
             Tf::D1,
-            Ok(bars[..59].to_vec()),
+            Ok(KernelInput::from(bars[..59].to_vec())),
             Some(&days[..59]),
             None,
             None,
@@ -2380,7 +2480,7 @@ mod tests {
         let overlay = median(&|| {
             std::hint::black_box(setups_overlay(
                 Tf::D1,
-                Ok(bars.clone()),
+                Ok(KernelInput::from(bars.clone())),
                 Some(days.as_slice()),
                 None,
                 None,
@@ -2392,7 +2492,7 @@ mod tests {
         });
         let mini = median(&|| {
             std::hint::black_box(last_bar_overlay(
-                Ok(bars.clone()),
+                Ok(KernelInput::from(bars.clone())),
                 Some(days.as_slice()),
                 None,
                 None,
@@ -2405,5 +2505,141 @@ mod tests {
         println!(
             "TIMING setups_overlay (330 bars, 60 judged) median {overlay} us; last_bar_overlay median {mini} us"
         );
+    }
+
+    /// A lane row at session `day` (a KR-style daily bar; the volume as stored).
+    fn lane_row(day: i64) -> Row {
+        let close = 10_000 + (day % 7) * 10;
+        Row {
+            ts_ns: day * 86_400_000_000_000,
+            open: close,
+            high: close + 50,
+            low: close - 50,
+            close,
+            volume: 9_999,
+            turnover_raw: super::super::NO_TURNOVER,
+            available_ns: (day + 1) * 86_400_000_000_000,
+            revision: 1,
+            scale: 0,
+            quality: 0,
+            source: super::super::NO_SOURCE,
+        }
+    }
+
+    #[test]
+    fn the_trailing_bars_without_a_regular_volume_are_left_out_and_counted() {
+        let rows: Vec<Row> = (0..5).map(lane_row).collect();
+        // The evening: the newest session has no regular-session volume yet.
+        let volumes = [Some(10), Some(11), Some(12), Some(13), None];
+        let input = kernel_input(&rows, 0, Some(&volumes)).unwrap();
+        assert_eq!(input.excluded_tail, 1);
+        assert_eq!(input.bars.len(), 4);
+        assert_eq!(
+            input.bars.iter().map(Bar::volume).collect::<Vec<_>>(),
+            [10, 11, 12, 13],
+            "the judged bars read the regular-session volume"
+        );
+        // Two sessions not collected yet: both left out.
+        let two = [Some(10), Some(11), Some(12), None, None];
+        assert_eq!(kernel_input(&rows, 0, Some(&two)).unwrap().excluded_tail, 2);
+        // Every volume known: nothing left out.
+        let all = [Some(10), Some(11), Some(12), Some(13), Some(14)];
+        let full = kernel_input(&rows, 0, Some(&all)).unwrap();
+        assert_eq!((full.bars.len(), full.excluded_tail), (5, 0));
+        // No stated kernel volume (a route that states none): the rows as they are.
+        let plain = kernel_input(&rows, 0, None).unwrap();
+        assert_eq!((plain.bars.len(), plain.excluded_tail), (5, 0));
+        assert!(plain.bars.iter().all(|bar| bar.volume() == 9_999));
+    }
+
+    #[test]
+    fn an_unknown_regular_volume_before_a_known_one_still_refuses() {
+        let rows: Vec<Row> = (0..5).map(lane_row).collect();
+        let gap = [Some(10), None, Some(12), Some(13), None];
+        let why = kernel_input(&rows, 0, Some(&gap)).unwrap_err();
+        assert!(why.contains("2번째 봉"), "{why}");
+        // None known at all (the regular-session book unreadable): refused, not "all tail".
+        let none = [None, None, None, None, None];
+        let why = kernel_input(&rows, 0, Some(&none)).unwrap_err();
+        assert!(why.contains("1번째 봉"), "{why}");
+        // A misaligned volume list is refused.
+        assert!(kernel_input(&rows, 0, Some(&[Some(1)])).is_err());
+    }
+
+    #[test]
+    fn the_overlay_judges_through_the_last_known_bar_and_names_the_tail() {
+        let (bars, days) = series(330, 0.3);
+        let judged = KernelInput {
+            bars: bars[..329].to_vec(),
+            excluded_tail: 1,
+        };
+        let v = setups_overlay(
+            Tf::D1,
+            Ok(judged),
+            Some(days.as_slice()),
+            None,
+            None,
+            &US,
+            0,
+            2,
+            &label,
+        );
+        // The same verdicts as a lane that ends at the judged bar.
+        let shorter = setups_overlay(
+            Tf::D1,
+            Ok(KernelInput::from(bars[..329].to_vec())),
+            Some(&days[..329]),
+            None,
+            None,
+            &US,
+            0,
+            2,
+            &label,
+        );
+        assert_eq!(v["items"], shorter["items"]);
+        let through = stock_analysis::time::date_of(days[328])
+            .unwrap()
+            .to_string();
+        assert_eq!(v["judged_through"], json!(through));
+        assert_eq!(v["excluded_tail"]["code"], REGULAR_VOLUME_UNKNOWN);
+        assert_eq!(v["excluded_tail"]["bars"], 1);
+        assert!(v["excluded_tail_blank_reason"].is_null());
+        assert!(shorter["excluded_tail"].is_null());
+        assert_eq!(
+            shorter["excluded_tail_blank_reason"]["code"],
+            "NOT_APPLICABLE"
+        );
+        // The mini chart: its last bar is the last judged one.
+        let mini = last_bar_overlay(
+            Ok(KernelInput {
+                bars: bars[..329].to_vec(),
+                excluded_tail: 1,
+            }),
+            Some(days.as_slice()),
+            None,
+            None,
+            &US,
+            270,
+            2,
+            &label,
+        );
+        assert_eq!(mini["judged_through"], json!(through));
+        assert_eq!(mini["excluded_tail"]["bars"], 1);
+        // Days that do not cover the judged bars and the tail are refused, as any misalignment.
+        let bad = setups_overlay(
+            Tf::D1,
+            Ok(KernelInput {
+                bars: bars[..329].to_vec(),
+                excluded_tail: 2,
+            }),
+            Some(days.as_slice()),
+            None,
+            None,
+            &US,
+            0,
+            2,
+            &label,
+        );
+        assert!(bad["items"].is_null());
     }
 }

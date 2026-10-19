@@ -1,12 +1,12 @@
 <script lang="ts">
   /**
-   * 절 목차(2026-10-14 개편 — 탭 줄 대신) — 머리(상단 바 · 주의 띠) 밑에 붙어 따라오고, 지금 읽는 절에 밑줄(클레이 선, 180ms 이동).
-   * 누르면 그 절의 주소로 간다(뒤로 가기 = 앞서 읽던 절). 같은 절을 다시 누르면 그 절 머리로 다시 올린다.
-   * 지금 절 = 화면 위쪽 띠(머리 아래 ~ 화면 40 %)에 들어온 마지막 절 — 스크롤마다 주소를 바꾸지 않는다(기록은 누를 때만).
+   * 절 탭(2026-10-19 정민님 — 한 문서 목차 대신 진짜 탭: 탭마다 그 절만 보인다) — 차트 바로 밑, 머리(상단 바 · 주의 띠) 밑에 붙어
+   * 따라오고, 지금 탭에 밑줄(클레이 선, 180ms 이동). 누르면 그 절의 주소로 간다(뒤로 가기 = 앞서 본 탭). 같은 탭을 다시 누르면 그 절
+   * 머리로 다시 올린다. 지금 탭 = 페이지가 주소로 정한 `active`.
    */
   import { analysisPath } from '../../../nav';
   import { router } from '../../../router.svelte';
-  import { sectionDomId, sectionsFor, type SectionId } from './sections';
+  import { sectionsFor, type SectionId } from './sections';
 
   let {
     market,
@@ -15,6 +15,7 @@
     head = null,
     watch = null,
     fund = false,
+    active,
   }: {
     market: string;
     symbol: string;
@@ -26,6 +27,8 @@
     watch?: HTMLElement | null;
     /** 펀드(ETF · ETP) 종목 — 펀드 전용 절(ETF 구성)까지 목차에(§26.3). */
     fund?: boolean;
+    /** 지금 보이는 절(주소가 정한 탭 — 페이지가 정한다). */
+    active: SectionId;
   } = $props();
   const defs = $derived(sectionsFor(fund));
 
@@ -42,7 +45,7 @@
     return () => io.disconnect();
   });
 
-  let current = $state<SectionId | null>(null);
+  const current = $derived<SectionId>(active);
   let list = $state<HTMLElement | null>(null);
   /** 밑줄 한 개 — 지금 절 링크의 자리·폭으로 옮겨 간다(transform · width 180ms, 모션 줄이기면 즉시). */
   let bar = $state<{ x: number; w: number } | null>(null);
@@ -62,32 +65,6 @@
     if (left < 0 || left + a.offsetWidth > ul.clientWidth) ul.scrollTo({ left: a.offsetLeft - 16 });
   });
 
-  $effect(() => {
-    // 종목이 바뀌면 절이 새로 그려진다(AnalysisPage 의 {#key}) — 새 절 요소를 다시 관측한다.
-    void `${market}:${symbol}`;
-    if (typeof IntersectionObserver === 'undefined') return;
-    const masthead = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--masthead-h')) || 0;
-    const seen = new Map<SectionId, boolean>();
-    const io = new IntersectionObserver(
-      (entries) => {
-        for (const e of entries) {
-          const id = (e.target as HTMLElement).dataset.section as SectionId | undefined;
-          if (id) seen.set(id, e.isIntersecting);
-        }
-        // 띠 안에 든 절 중 문서 순서로 마지막 — 짧은 절이 여럿 겹쳐도 아래로 읽어 가는 쪽을 따른다.
-        let last: SectionId | null = null;
-        for (const d of defs) if (seen.get(d.id)) last = d.id;
-        if (last !== null || entries.some((e) => e.isIntersecting)) current = last;
-      },
-      { rootMargin: `-${Math.round(masthead + 56)}px 0px -60% 0px` },
-    );
-    for (const d of defs) {
-      const el = document.getElementById(sectionDomId(d.id));
-      if (el) io.observe(el);
-    }
-    return () => io.disconnect();
-  });
-
   function go(e: MouseEvent, id: SectionId) {
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
@@ -97,7 +74,7 @@
   }
 </script>
 
-<nav class="idx" aria-label="종목분석 절 목차">
+<nav class="idx" aria-label="종목분석 절 탭">
   {#if folded && head}
     <p class="mini" aria-label="선택한 종목">
       <span class="mn">{head.name}</span>
@@ -108,7 +85,7 @@
   <ul bind:this={list}>
     {#each defs as d (d.id)}
       <li>
-        <a href={router.href(analysisPath(market, symbol, d.id))} data-id={d.id} aria-current={current === d.id ? 'location' : undefined} onclick={(e) => go(e, d.id)}>{d.label}</a>
+        <a href={router.href(analysisPath(market, symbol, d.id))} data-id={d.id} aria-current={current === d.id ? 'page' : undefined} onclick={(e) => go(e, d.id)}>{d.label}</a>
       </li>
     {/each}
     {#if bar}<li class="bar" aria-hidden="true" style:width="{bar.w}px" style:transform="translateX({bar.x}px)"></li>{/if}
@@ -197,7 +174,7 @@
     color: var(--ink);
   }
 
-  a[aria-current='location'] {
+  a[aria-current='page'] {
     color: var(--ink);
     font-weight: 600;
   }

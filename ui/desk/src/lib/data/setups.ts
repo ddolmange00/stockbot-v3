@@ -202,6 +202,17 @@ export interface SetupOverlay {
   lake_listing_blank_reason: string | null;
   /** 러너 기록을 읽었는가(블록 단위) — 옛 서버면 null. */
   runner_source: RunnerSource | null;
+  /** 판정한 마지막 봉의 거래일(서버 `judged_through`) — 옛 서버·판정 못 함이면 null. */
+  judged_through: string | null;
+  /** 정규장 거래량이 아직 없어 판정에서 뺀 맨 뒤 봉(서버 `excluded_tail`, 코드 `REGULAR_VOLUME_UNKNOWN`) — 뺀 봉이 없거나 옛 서버면 null. */
+  excluded_tail: SetupExcludedTail | null;
+}
+
+/** 판정에서 뺀 맨 뒤 봉 — 코드 · 봉 수 · 서버 문장. */
+export interface SetupExcludedTail {
+  code: string;
+  bars: number | null;
+  text: string | null;
 }
 
 function point(value: unknown, path: string): SetupPoint {
@@ -324,6 +335,19 @@ export function parseSetupOverlay(value: unknown, path: string): SetupOverlay | 
     items: items === null || items === undefined ? null : list(items, `${path}.items`, parseSetupItem),
     blank_reason: strOrNull(opt(o, 'blank_reason'), `${path}.blank_reason`),
     last_unjudged: strOrNull(opt(o, 'last_unjudged'), `${path}.last_unjudged`),
+    judged_through: strOrNull(opt(o, 'judged_through'), `${path}.judged_through`),
+    excluded_tail: excludedTail(opt(o, 'excluded_tail'), `${path}.excluded_tail`),
+  };
+}
+
+/** 판정에서 뺀 맨 뒤 봉(서버 `excluded_tail`) — 없거나 옛 서버면 null. */
+function excludedTail(value: unknown, path: string): SetupExcludedTail | null {
+  if (value === null || value === undefined) return null;
+  const t = obj(value, path);
+  return {
+    code: str(has(t, 'code', path), `${path}.code`),
+    bars: numOrNull(opt(t, 'bars'), `${path}.bars`),
+    text: strOrNull(opt(t, 'text'), `${path}.text`),
   };
 }
 

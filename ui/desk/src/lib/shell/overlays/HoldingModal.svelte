@@ -17,6 +17,7 @@
   import { now } from '../../now.svelte';
   import { router } from '../../router.svelte';
   import JudgeTable from '../../pages/analysis/blocks/JudgeTable.svelte';
+  import HoldingWorkingOrders from '../../pages/analysis/HoldingWorkingOrders.svelte';
   import ManagementLines from '../../pages/analysis/ManagementLines.svelte';
   import { orderDraft } from '../../pages/analysis/orderDraft.svelte';
   import { InstrumentQuery } from '../../pages/analysis/query.svelte';
@@ -174,6 +175,12 @@
           <SkLines lines={2} label="매도 자리" since={null} />
         {/if}
       </section>
+
+      {#if symbol}
+        <section aria-label="걸린 주문">
+          <HoldingWorkingOrders {market} account={p.account_id} instrument={p.instrument_id} {symbol} />
+        </section>
+      {/if}
 
       <section aria-label="관리">
         <h3>관리 <span class="dim">프로필 · 강한 저항대 · 급등 · 재매수 — 러너 기록 그대로</span></h3>

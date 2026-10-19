@@ -122,7 +122,6 @@
     type AutoscaleInfo,
     type CandlestickData,
     type ChartOptions,
-    type HistogramData,
     type IChartApi,
     type IPriceLine,
     type IRange,
@@ -139,6 +138,7 @@
   import { SESSION_LABEL, type Session } from '../../data/live';
   import { BREAK_LABEL, PERIOD_LABEL, breakLines, breakPlaces, clampWindow, cutMarks, decimals, periodSpan, periodsFor, type Period } from './chart';
   import { PatternLines, SegmentLines, SessionBands, VolumeProfile, ZoneBoxes, extendedRuns } from './chartPrimitives';
+  import { HtsCandleSeries, HtsVolumeSeries, type HtsCandle, type HtsCandleOptions, type HtsVolume } from './chartCandles';
   import { patternDraws, patternMarks } from './patterns';
   import { dimmed, focused, setupDraws } from './setups';
   import { structureAt, structureBoxes, structureLines, structureMarks, zoneEvidenceLines, type StructureBox } from './structure';
@@ -291,7 +291,7 @@
   }
 
   /** 거래량 칸 높이(px) — 가격 칸 높이 `height` 와 따로. */
-  const VOLUME_PANE = 88;
+  const VOLUME_PANE = 64;
   /** RSI·MACD 칸 높이(px). */
   const OSC_PANE = 84;
   let rsiSeries: ISeriesApi<'Line'> | null = null;
@@ -307,8 +307,9 @@
   let host: HTMLDivElement;
   let box: HTMLDivElement;
   let chart: IChartApi | null = null;
-  let candles: ISeriesApi<'Candlestick'> | null = null;
-  let volume: ISeriesApi<'Histogram'> | null = null;
+  /** 가격 봉 — 증권사 모양 사용자 시리즈(`chartCandles` — 가는 몸통 · 1px 꼬리 · 봉 사이 빈칸). */
+  let candles: ISeriesApi<'Custom', Time, HtsCandle | WhitespaceData<Time>, HtsCandleOptions> | null = null;
+  let volume: ISeriesApi<'Custom', Time, HtsVolume | WhitespaceData<Time>> | null = null;
   let maSeries = new Map<number, ISeriesApi<'Line'>>();
   let emaSeries = new Map<number, ISeriesApi<'Line'>>();
   let bbSeries: ISeriesApi<'Line'>[] = [];
@@ -449,30 +450,25 @@
   }
 
   // ── 데이터 ──
-  let held: { key: string | null; times: Time[]; candles: CandlestickData<Time>[]; sessions: string } = { key: null, times: [], candles: [], sessions: '' };
+  let held: { key: string | null; times: Time[]; candles: HtsCandle[]; sessions: string } = { key: null, times: [], candles: [], sessions: '' };
 
-  function candlePoint(b: Bar, time: Time, forming: boolean, c: ReturnType<typeof colors>): CandlestickData<Time> {
+  function candlePoint(b: Bar, time: Time, forming: boolean, c: ReturnType<typeof colors>): HtsCandle {
     const o = Number(b.open);
     const cl = Number(b.close);
-    const point: CandlestickData<Time> = { time, open: o, high: Number(b.high), low: Number(b.low), close: cl };
-    if (forming) {
-      // 형성 중인 봉 = 속을 비운 캔들.
-      const col = cl >= o ? c.up : c.down;
-      point.color = alpha(col, 0.12);
-      point.borderColor = col;
-      point.wickColor = col;
-    }
+    // `color` = 마지막 값 표지 색(상승 · 하락). 형성 중인 봉 = 속을 비운 캔들(`hollow`).
+    const point: HtsCandle = { time, open: o, high: Number(b.high), low: Number(b.low), close: cl, color: cl >= o ? c.up : c.down };
+    if (forming) point.hollow = true;
     return point;
   }
 
   /** 거래량을 모르는 봉(null)은 막대 없이 자리만 — 0 막대로 그리지 않는다. */
-  function volumePoint(b: Bar, time: Time, c: ReturnType<typeof colors>): HistogramData<Time> | WhitespaceData<Time> {
+  function volumePoint(b: Bar, time: Time, c: ReturnType<typeof colors>): HtsVolume | WhitespaceData<Time> {
     if (b.volume === null) return { time };
     return { time, value: b.volume, color: alpha(Number(b.close) >= Number(b.open) ? c.up : c.down, 0.35) };
   }
 
-  function sameCandle(a: CandlestickData<Time> | undefined, b: CandlestickData<Time> | undefined): boolean {
-    return !!a && !!b && a.time === b.time && a.open === b.open && a.high === b.high && a.low === b.low && a.close === b.close && a.color === b.color;
+  function sameCandle(a: HtsCandle | undefined, b: HtsCandle | undefined): boolean {
+    return !!a && !!b && a.time === b.time && a.open === b.open && a.high === b.high && a.low === b.low && a.close === b.close && a.color === b.color && !!a.hollow === !!b.hollow;
   }
 
   function showLast(span: number) {
@@ -999,7 +995,8 @@
         attributionLogo: true,
         panes: { separatorColor: c.line, separatorHoverColor: c.line2, enableResize: false },
       },
-      grid: { vertLines: { visible: false }, horzLines: { color: c.line } },
+      // 증권사 차트처럼 가로 · 세로 1px 격자(라이브러리가 장치 픽셀에 맞춰 긋는다).
+      grid: { vertLines: { color: c.line }, horzLines: { color: c.line } },
       rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.06, bottom: volumePane ? 0.04 : interactive ? 0.2 : 0.22 } },
       timeScale: {
         borderVisible: false,
@@ -1025,13 +1022,11 @@
         timeFormatter: (t: Time) => timeText(t),
       },
     });
-    candles = chart.addSeries(CandlestickSeries, {
+    candles = chart.addCustomSeries(new HtsCandleSeries(), {
       upColor: c.up,
       downColor: c.down,
-      borderUpColor: c.up,
-      borderDownColor: c.down,
-      wickUpColor: c.up,
-      wickDownColor: c.down,
+      upHollowFill: alpha(c.up, 0.12),
+      downHollowFill: alpha(c.down, 0.12),
       priceLineVisible: true,
       priceLineStyle: LineStyle.Dashed,
       priceLineColor: c.ink2,
@@ -1047,10 +1042,10 @@
     candles.attachPrimitive(profile);
     if (volumePane) {
       // 거래량 = 가격 아래 별도 칸(트레이딩뷰처럼) — 오른쪽 축에 거래량 눈금.
-      volume = chart.addSeries(HistogramSeries, { priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false }, 1);
+      volume = chart.addCustomSeries(new HtsVolumeSeries(), { priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false }, 1);
       chart.panes()[1]?.setHeight(VOLUME_PANE);
     } else {
-      volume = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
+      volume = chart.addCustomSeries(new HtsVolumeSeries(), { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
       chart.priceScale('vol').applyOptions({ scaleMargins: { top: interactive ? 0.84 : 0.86, bottom: 0 }, visible: false });
     }
     chart.subscribeCrosshairMove(onCrosshair);
@@ -1077,20 +1072,41 @@
       return best;
     };
     let held: Pick<ChartOptions, 'handleScroll' | 'handleScale'> | null = null;
+    // 주문 선 가까이에서 누른 손(정민님 10-19 "주문 창 열면 차트가 멈춤"): 예전에는 누르는 순간 선을 잡고 차트의 끌기 · 확대를 껐다 —
+    // 선이 지금가 근처(지정가 · 손절 · 익절)에 몰려 있어 차트를 끌려던 손이 선을 잡았고, 손을 뗀 기록을 놓치면 끄기가 남았다. 이제는
+    // 누른 뒤 처음 4px 움직임이 세로일 때만 선을 잡고(가로 = 차트 끌기 그대로), 잡은 동안만 끈다. 포인터를 잃어도 되돌린다.
+    let pressed: { key: string; x: number; y: number; id: number } | null = null;
+    const release = (id: number | null) => {
+      pressed = null;
+      if (!dragKey) return;
+      dragKey = null;
+      if (id !== null && box.hasPointerCapture(id)) box.releasePointerCapture(id);
+      if (held && chart) chart.applyOptions(held);
+      held = null;
+    };
     const down = (e: PointerEvent) => {
+      if (dragKey) return;
       const key = nearLine(localY(e));
-      if (!key || !chart) return;
-      dragKey = key;
-      e.stopPropagation();
-      e.preventDefault();
-      box.setPointerCapture(e.pointerId);
-      const o = chart.options();
-      held = { handleScroll: o.handleScroll, handleScale: o.handleScale };
-      chart.applyOptions({ handleScroll: false, handleScale: false });
+      pressed = key && chart ? { key, x: e.clientX, y: e.clientY, id: e.pointerId } : null;
     };
     const move = (e: PointerEvent) => {
       const y = localY(e);
+      if (pressed && !dragKey && chart) {
+        const dx = Math.abs(e.clientX - pressed.x);
+        const dy = Math.abs(e.clientY - pressed.y);
+        if (dx + dy >= 4) {
+          if (dy > dx) {
+            dragKey = pressed.key;
+            box.setPointerCapture(pressed.id);
+            const o = chart.options();
+            held = { handleScroll: o.handleScroll, handleScale: o.handleScale };
+            chart.applyOptions({ handleScroll: false, handleScale: false });
+          }
+          pressed = null;
+        }
+      }
       if (dragKey) {
+        e.preventDefault();
         e.stopPropagation();
         const p = candles?.coordinateToPrice(y);
         if (p !== null && p !== undefined && Number.isFinite(p)) onorderline?.(dragKey, p);
@@ -1099,17 +1115,13 @@
       const cursor = orderLines.length && nearLine(y) ? 'ns-resize' : '';
       if (box.style.cursor !== cursor) box.style.cursor = cursor;
     };
-    const up = (e: PointerEvent) => {
-      if (!dragKey) return;
-      dragKey = null;
-      if (box.hasPointerCapture(e.pointerId)) box.releasePointerCapture(e.pointerId);
-      if (held && chart) chart.applyOptions(held);
-      held = null;
-    };
+    const up = (e: PointerEvent) => release(e.pointerId);
+    const lost = () => release(null);
     box.addEventListener('pointerdown', down, true);
     box.addEventListener('pointermove', move, true);
     box.addEventListener('pointerup', up, true);
     box.addEventListener('pointercancel', up, true);
+    box.addEventListener('lostpointercapture', lost, true);
     applyData();
     applyOrderLines();
     return () => {
@@ -1118,6 +1130,7 @@
       box.removeEventListener('pointermove', move, true);
       box.removeEventListener('pointerup', up, true);
       box.removeEventListener('pointercancel', up, true);
+      box.removeEventListener('lostpointercapture', lost, true);
       orderPriceLines = [];
       cancelAnimationFrame(easeRaf);
       rangeEase = null;

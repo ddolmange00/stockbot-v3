@@ -1116,6 +1116,9 @@
           </dl>
         </section>
 
+        <!-- 걸린 주문과 취소 · 정정은 상자 위쪽(정민님 10-19 "주문 넣고 취소가 없음" — 맨 아래에 묻혀 있었다). 없으면 한 줄. -->
+        <WorkingOrders orders={working} {acct} {liveOn} {market} {symbol} band={pv?.band ?? null} loaded={book !== null} />
+
         <div class="tabs" role="tablist" aria-label="매수 매도">
           <button type="button" role="tab" class="buy" aria-selected={orderDraft.tab === 'buy'} onclick={() => orderDraft.pickTab('buy')}>매수</button>
           <button type="button" role="tab" class="sell" aria-selected={orderDraft.tab === 'sell'} onclick={() => orderDraft.pickTab('sell')}>매도</button>
@@ -1341,8 +1344,6 @@
             </div>
           {/if}
         {/each}
-
-        <WorkingOrders orders={working} {acct} {liveOn} {market} {symbol} band={pv?.band ?? null} loaded={book !== null} />
 
         <details class="more">
           <summary>수수료 · 증권사 · 체결 조건</summary>
