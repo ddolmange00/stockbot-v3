@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
-   * 자료실 서브탭 — plan/UI.md §5.7(브리핑 "리서치 탭"이 여기로 이동, §7), 원천 = §21 `ui.report_library.v1`.
-   * 리포트 목록(종목 리포트 · 전략 자료 · 미분류) · 받은 편지함 대기 수 · 리서치 라운지(로컬 모델 요약 — 원문 발췌는 싣지 않는다).
-   * 행 클릭 = P-13. [PDF 업로드]는 쓰기라 비활성 — §22 운영 명령 어휘(제동·해제)에 업로드가 없고 Rust 쓰기 경로도 없다.
+   * 자료실 서브탭 — plan/UI.md §5.7(브리핑 "리서치 탭"이 여기로 이동, §7) · TERDIEN 시안 AtlasLibrary(10-19), 원천 = §21 `ui.report_library.v1`.
+   * 요약 한 줄 → 종류 · 찾기 · [PDF 올리기] → 리포트 표(날짜 · 종류 · 증권사 · 종목 · 제목 · 목표가 · 의견 · 글자 수 · 요약). 행 = P-13.
+   * [PDF 올리기]는 쓰기라 비활성 — §22 운영 명령 어휘(제동·해제)에 업로드가 없고 Rust 쓰기 경로도 없다(받은 편지함 폴더에 넣으면 생산자가 처리).
    */
   import { NO_REASON, reasonText } from '../../blank';
   import { demandTopics, desk } from '../../data/client.svelte';
@@ -11,18 +11,17 @@
   import { now } from '../../now.svelte';
   import { overlays } from '../../shell/overlay.svelte';
   import { tip } from '../../shell/tooltip.svelte';
-  import ToggleChip from '../../widgets/ToggleChip.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Blank from '../../widgets/state/Blank.svelte';
+  import ContractGap from '../../widgets/state/ContractGap.svelte';
   import Term from '../../widgets/Term.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
 
   $effect(() => demandTopics('atlas-library', ['atlasLibrary']));
 
   let kind = $state<string | null>(null);
-
-  /** 있는 값만 ' · ' 로 이은 한 줄. */
-  const joined = (parts: (string | null | false)[]) => parts.filter((x): x is string => !!x).join(' · ');
+  let query = $state('');
+  const nf = new Intl.NumberFormat('ko-KR');
 </script>
 
 <div class="lib">
@@ -30,55 +29,67 @@
     {#snippet skeleton()}<SkLines lines={8} />{/snippet}
     {#snippet children(env)}
       {@const d = env.data}
-      {@const noBroker = d.items.filter((r) => r.broker === null).length}
-      {@const noTarget = d.items.filter((r) => r.target_price_krw === null).length}
-      <div class="head">
-        <p class="lead">
-          자료 <b class="tnum">{d.count.toLocaleString('ko-KR')}</b>건 ·
-          {#each Object.entries(d.counts) as [k, n], i (k)}{i ? ' · ' : ''}{say('docKind', k)} {n}{/each}
-          · 받은 편지함 대기 <span use:tip={d.inbox.blank_reason ?? `폴더 ${d.inbox.path}`}>{d.inbox.pending ?? reasonText(d.inbox.blank_reason)}</span>
-        </p>
-        <!-- 증권사·목표가가 없는 자료가 많아(기술신용평가 보고서 등) 행마다 '미상'을 되풀이하지 않고 여기서 한 번 센다. -->
-        {#if noBroker || noTarget}<p class="muted">증권사 값 없음 {noBroker}건 · 목표가 없음 {noTarget}건 — 행에는 있는 값만</p>{/if}
-        <button type="button" class="upload" aria-disabled="true" use:tip={'업로드 쓰기 경로 없음 — 운영 명령은 제동·해제뿐. 받은 편지함 폴더(data/inbox/reports)에 PDF 를 넣으면 리포트 처리 생산자가 돌 때 처리(대기 수 = 받은 편지함 대기)'}>PDF 업로드</button>
-      </div>
-      <div class="filters" role="group" aria-label="종류">
-        {#each Object.keys(d.counts) as k (k)}
-          <ToggleChip label={say('docKind', k)} pressed={kind === k} ontoggle={() => (kind = kind === k ? null : k)} />
-        {/each}
-      </div>
+      {@const q = query.trim().toLowerCase()}
+      {@const rows = d.items.filter(
+        (r) =>
+          (kind === null || r.doc_kind === kind) &&
+          (!q || [r.title, r.name, r.symbol, r.broker, r.source_file].some((x) => x && x.toLowerCase().includes(q))),
+      )}
+      <ContractGap field="자료실 › 쪽 수 · 색인 상태" reason="ui.report_library.v1 = 본문 글자 수만(쪽 수·색인 진행 칸 없음)" />
+      <ContractGap field="자료실 › 시장(국장·미장) 구분" reason="ui.report_library.v1 리포트 행에 시장 칸 없음" />
+
+      <p class="sum">
+        <span class="lamp" class:warn={d.status !== 'OK' || (d.inbox.pending ?? 0) > 0} aria-hidden="true"></span>
+        리포트 <b class="m">{nf.format(d.count)}</b>
+        <span class="part">{#each Object.entries(d.counts) as [k, n], i (k)}{i ? ' · ' : ''}{say('docKind', k)} <b class="m">{nf.format(n)}</b>{/each}</span>
+        <span class="part" use:tip={d.inbox.blank_reason ?? `폴더 ${d.inbox.path}`}>받은 편지함 대기 <b class="m">{d.inbox.pending ?? reasonText(d.inbox.blank_reason)}</b></span>
+      </p>
       {#if d.status !== 'OK'}<Blank reason={d.blank_reason} />{/if}
-      <ul class="rows">
-        {#each d.items.filter((r) => kind === null || r.doc_kind === kind) as r (r.file_sha256)}
-          <li>
-            <button type="button" onclick={(e) => overlays.open('drawer', { type: 'atlasItem', source: 'library', id: r.file_sha256 }, { returnFocus: e.currentTarget })}>
-              <span class="kind"><Term domain="docKind" code={r.doc_kind} /></span>
-              {#if r.symbol}
-                <!-- 종목이 맞으면 종목이 머리 — 문서 첫 줄(제목)은 '기업분석 | 2026.10.02' 같은 양식 글자가 많다. -->
-                <span class="title">{#if r.name}{r.name} <span class="mono code">{r.symbol}</span>{:else}<span class="mono">{r.symbol}</span>{/if}</span>
-              {:else}
-                <span class="title">{r.title ?? r.source_file}</span>
-              {/if}
-              <span class="meta">
-                {#if !r.symbol}<Term domain="symbolConfidence" code={r.symbol_confidence} /> · {/if}
-                {joined([
-                  r.symbol ? r.title : null,
-                  r.published_date ? `발간 ${r.published_date}` : null,
-                  r.broker,
-                  r.target_price_krw !== null ? `목표가 ${r.target_price_krw.toLocaleString('ko-KR')}원` : null,
-                  `등록 ${r.registered_at ? kstStamp(r.registered_at, now.ms) : (r.registered_at_blank_reason ?? '시각 없음')}`,
-                ])}
-              </span>
-              {#if r.summary}<span class="thesis">{r.summary.thesis}</span>{/if}
-            </button>
-          </li>
-        {/each}
-      </ul>
-      {#each d.cuts as c (c.list)}<p class="muted">전체 {c.total_count ?? `(${NO_REASON})`} 중 {c.shown}건 — 응답 상한으로 잘림</p>{/each}
+
+      <div class="ctl">
+        <div class="seg" role="group" aria-label="종류">
+          <button type="button" aria-pressed={kind === null} onclick={() => (kind = null)}>전체</button>
+          {#each Object.keys(d.counts) as k (k)}<button type="button" aria-pressed={kind === k} onclick={() => (kind = k)}>{say('docKind', k)}</button>{/each}
+        </div>
+        <label class="find">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
+          <span>찾기</span>
+          <input type="search" bind:value={query} placeholder="종목·증권사·제목" />
+        </label>
+        <button type="button" class="up-btn" aria-disabled="true" use:tip={`업로드 쓰기 경로 없음 — 받은 편지함 폴더(${d.inbox.path})에 PDF 를 넣으면 리포트 처리 생산자가 돌 때 처리`}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M5 20h14"></path></svg>PDF 올리기
+        </button>
+      </div>
+
+      <div class="tw">
+        <table class="t">
+          <thead><tr><th>발간</th><th>종류</th><th>증권사</th><th>종목</th><th>제목</th><th class="r">목표가</th><th>의견</th><th class="r">글자</th><th>등록</th></tr></thead>
+          <tbody>
+            {#each rows as r (r.file_sha256)}
+              <tr>
+                <td class="m" use:tip={r.published_date_blank_reason}>{r.published_date ?? ''}</td>
+                <td><Term domain="docKind" code={r.doc_kind} /></td>
+                <td class="i2" use:tip={r.broker_blank_reason}>{r.broker ?? ''}</td>
+                <td>{#if r.symbol}{r.name ?? r.symbol} <span class="m mu">{r.symbol}</span>{:else}<span class="mu"><Term domain="symbolConfidence" code={r.symbol_confidence} /></span>{/if}</td>
+                <td class="ttl">
+                  <button type="button" onclick={(e) => overlays.open('drawer', { type: 'atlasItem', source: 'library', id: r.file_sha256 }, { returnFocus: e.currentTarget })}>{r.title ?? r.source_file}</button>
+                  {#if r.summary}<span class="thesis">{r.summary.thesis}</span>{/if}
+                </td>
+                <td class="r m" use:tip={r.target_price_blank_reason}>{r.target_price_krw !== null ? `${nf.format(r.target_price_krw)}원` : ''}</td>
+                <td use:tip={r.opinion_blank_reason}>{#if r.opinion}<span class="op">{r.opinion}</span>{/if}</td>
+                <td class="r m" use:tip={r.text_blank_reason}>{r.full_text_chars !== null ? nf.format(r.full_text_chars) : ''}</td>
+                <td class="m mu">{r.registered_at ? kstStamp(r.registered_at, now.ms) : (r.registered_at_blank_reason ?? '')}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+      {#if rows.length === 0}<p class="mu note">맞는 리포트 없음</p>{/if}
+      {#each d.cuts as c (c.list)}<p class="mu note">전체 {c.total_count ?? `(${NO_REASON})`} 중 {c.shown}건 — 응답 상한</p>{/each}
       {#if d.broken.length}
-        <section aria-label="읽지 못한 기록">
-          <p class="k">읽지 못한 기록 {d.broken.length}건 — 목록에서 뺌(업로드는 남아 있을 수 있음)</p>
-          {#each d.broken as b, i (i)}<p class="muted">{b.file ?? '폴더'}: {b.reason}</p>{/each}
+        <section aria-label="읽지 못한 기록" class="broken">
+          <p class="note">읽지 못한 기록 {d.broken.length}건 — 목록에서 뺌</p>
+          {#each d.broken as b, i (i)}<p class="mu note">{b.file ?? '폴더'}: {b.reason}</p>{/each}
         </section>
       {/if}
     {/snippet}
@@ -88,105 +99,196 @@
 <style>
   .lib {
     display: grid;
-    gap: var(--sp-16);
     min-width: 0;
+    font-size: 13px;
   }
-
-  .head {
+  .sum {
     display: flex;
     flex-wrap: wrap;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 8px 16px;
+    align-items: center;
+    gap: 4px 12px;
+    margin: 0;
+    padding: 11px 0;
+    border-bottom: 1px solid var(--line);
+    font-size: 15px;
+    font-weight: 500;
   }
-
-  .lead {
-    font-size: var(--fs-15);
+  .sum .part {
+    font-size: 14px;
+    font-weight: 400;
+    color: var(--ink2);
+  }
+  .sum b {
     color: var(--ink);
   }
-
-  .upload {
-    padding: 4px 12px;
+  .lamp {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--ok);
+  }
+  .lamp.warn {
+    background: var(--warn);
+  }
+  .m {
+    font-family: var(--f-mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .mu {
+    color: var(--ink3);
+  }
+  .i2 {
+    color: var(--ink2);
+  }
+  .ctl {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 16px;
+    padding: 12px 0 10px;
+  }
+  .seg {
+    display: inline-flex;
+    flex-wrap: wrap;
+    padding: 2px;
+    border-radius: 7px;
+    background: var(--s2);
+  }
+  .seg button {
+    height: 28px;
+    padding: 0 11px;
+    border: 0;
+    border-radius: 5px;
+    background: none;
+    font: inherit;
+    font-size: 13px;
+    color: var(--ink2);
+    cursor: pointer;
+    transition: background var(--dur-hover, 120ms) var(--ease, ease);
+  }
+  .seg button[aria-pressed='true'] {
+    background: var(--s1);
+    color: var(--ink);
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
+  }
+  .find {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 10px;
     border: 1px solid var(--line2);
-    border-radius: var(--r-chip);
+    border-radius: 6px;
+    color: var(--ink3);
+    font-size: 12px;
+  }
+  .find input {
+    width: 180px;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-size: 13px;
+    color: var(--ink);
+    outline: none;
+  }
+  .find:focus-within {
+    outline: 2px solid var(--pt);
+    outline-offset: 2px;
+  }
+  .up-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    margin-left: auto;
+    padding: 0 12px;
+    border: 1px solid var(--line2);
+    border-radius: 6px;
+    background: none;
+    font: inherit;
     color: var(--ink3);
     cursor: not-allowed;
   }
-
-  .filters {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
+  .tw {
+    overflow-x: auto;
   }
-
-  .rows {
-    list-style: none;
-    padding: 0;
-    margin: 0;
-    display: grid;
-  }
-
-  .rows li {
-    border-top: 1px solid var(--line);
-  }
-
-  .rows button {
+  .t {
     width: 100%;
-    display: grid;
-    grid-template-columns: 96px minmax(0, 1fr);
-    column-gap: 12px;
-    row-gap: 2px;
+    border-collapse: collapse;
+  }
+  .t th {
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--line);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ink3);
     text-align: left;
-    padding: 8px 4px;
+    white-space: nowrap;
+  }
+  .t td {
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--line);
+    vertical-align: baseline;
+    white-space: nowrap;
+  }
+  .t th:first-child,
+  .t td:first-child {
+    padding-left: 0;
+  }
+  .t .r {
+    text-align: right;
+  }
+  .t tbody tr:hover td {
+    background: var(--s2);
+  }
+  .ttl {
+    white-space: normal !important;
+    min-width: 300px;
+  }
+  .ttl button {
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
     color: var(--ink);
-  }
-
-  .rows button:hover {
-    background: var(--s1);
-  }
-
-  .kind {
-    grid-row: span 3;
-    font-size: var(--fs-13);
-    color: var(--ink2);
-  }
-
-  .title {
-    font-weight: 600;
+    text-align: left;
+    cursor: pointer;
     overflow-wrap: anywhere;
   }
-
-  .meta {
-    font-size: var(--fs-13);
-    color: var(--ink3);
-    overflow-wrap: anywhere;
+  .ttl button:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
-
+  .ttl button:focus-visible,
+  .seg button:focus-visible,
+  .up-btn:focus-visible {
+    outline: 2px solid var(--pt);
+    outline-offset: 2px;
+  }
   .thesis {
-    font-size: var(--fs-13);
-    color: var(--ink2);
-    overflow-wrap: anywhere;
-  }
-
-  .k {
-    font-size: var(--fs-12);
-    color: var(--ink3);
-  }
-
-  .muted {
-    font-size: var(--fs-13);
+    display: block;
+    font-size: 12px;
     color: var(--ink3);
     overflow-wrap: anywhere;
   }
-
-  .code {
-    margin-left: 4px;
-    font-weight: 400;
-    color: var(--ink3);
+  .op {
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--s3);
+    font-size: 12px;
   }
-
-  .mono {
-    font-family: var(--f-mono);
-    font-size: 0.92em;
+  .note {
+    margin: 6px 0 0;
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+  .broken {
+    padding-top: 10px;
+  }
+  @media (max-width: 760px) {
+    .up-btn {
+      margin-left: 0;
+    }
   }
 </style>
