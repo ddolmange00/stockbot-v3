@@ -1,0 +1,78 @@
+<script lang="ts">
+  /**
+   * 재무제표 분기 · TTM 의 계산 근거(접기) — 생산자 비교(`comparison`)가 쓴 원 재무 묶음: 기간마다 통화 · 단위 · 기준, SEC 계정별 실제 기간과 파생
+   * 계산, 국장 누적 → 3개월 환산 입력. 표(재무제표 표 하나, FinancialsPanel)와 같은 숫자를 다시 싣지 않는다 — 원 입력만.
+   */
+  import type { FinancialComparison } from '../../data/financialComparison';
+  import { basisLabel, financialReason } from './financialView';
+  import { numberText } from './view';
+
+  let { comparison }: { comparison: FinancialComparison } = $props();
+  const inputValue = (input: Record<string, unknown>, field: string): number | null => {
+    const values = input.values;
+    const value = values && typeof values === 'object' ? (values as Record<string, unknown>)[field] : null;
+    return typeof value === 'number' && Number.isFinite(value) ? value : null;
+  };
+  const cumulativeInputs = (input: Record<string, unknown>): Record<string, unknown>[] => {
+    const receipt = input.cash_flow_derivation;
+    if (!receipt || typeof receipt !== 'object') return [];
+    const inputs = (receipt as Record<string, unknown>).inputs;
+    return Array.isArray(inputs) ? inputs.filter((row): row is Record<string, unknown> => !!row && typeof row === 'object' && !Array.isArray(row)) : [];
+  };
+  const originalAmount = (input: Record<string, unknown>, field: string): string => numberText(typeof input[field] === 'number' && Number.isFinite(input[field]) ? input[field] as number : null);
+  const metadataRows = (value: unknown): [string, Record<string, unknown>][] => value && typeof value === 'object' && !Array.isArray(value) ? Object.entries(value).filter((entry): entry is [string, Record<string, unknown>] => !!entry[1] && typeof entry[1] === 'object' && !Array.isArray(entry[1])) : [];
+  const flowName = (name: string): string => ({ revenue: '매출', operating_profit: '영업이익', net_income: '순이익', gross_profit: '매출총이익', operating_cash_flow: '영업현금흐름', capital_expenditure: '설비투자', eps: 'EPS', interest_paid: '현금 이자지급', free_cash_flow: 'FCF', interest_coverage: '영업이익 / 현금 이자지급 · 대리 계산', gross_margin_pct: '매출총이익률', revenue_yoy_pct: '매출 증가율', operating_profit_yoy_pct: '영업이익 증가율', net_income_yoy_pct: '순이익 증가율' } as Record<string, string>)[name] ?? name;
+</script>
+
+  <details class="proof">
+    <summary>계산에 사용한 원 재무 묶음 · {comparison.input_receipts.length}개 기간</summary>
+    {#each comparison.input_receipts as input, i (i)}
+      <div class="input">
+        <strong>{String(input.period ?? '기간 미확인')}</strong>
+        <p>{String(input.currency ?? '통화 미확인')} · 단위 {typeof input.unit === 'number' ? numberText(input.unit) : '미확인'} · 손익 {basisLabel(input.income_basis)} / 현금 {basisLabel(input.cash_flow_basis)}</p>
+        <p>영업현금 {numberText(inputValue(input, 'operating_cash_flow'))} · FCF {numberText(inputValue(input, 'free_cash_flow'))}</p>
+        <small class="revision" title={String(input.source_revision ?? '')}>원판본 {String(input.source_revision ?? '미확인')}</small>
+        {#if input.flow_receipt_source}
+          <details class="cumulative">
+            <summary>SEC 계정별 실제 기간 · 파생 계산 근거</summary>
+            {#each metadataRows(input.flow_periods) as [name, flow] (name)}
+              <div class="original"><strong>{flowName(name)} · {basisLabel(flow.basis)}</strong>
+                <p>{String(flow.start ?? '시작 미확인')} ~ {String(flow.end ?? '종료 미확인')} · 원 계정 값 {originalAmount(flow, 'value')}</p>
+                {#if flow.reason}<small>{financialReason(String(flow.reason))}</small>{/if}
+              </div>
+            {/each}
+            {#each metadataRows(input.flow_derivations) as [name, calculation] (name)}
+              <p>{flowName(name)}: {originalAmount(calculation, 'value')}{calculation.reason ? ` · ${financialReason(String(calculation.reason))}` : ''}</p>
+            {/each}
+            <small class="revision">원 SEC 입력 지문 {String((input.flow_receipt_source as Record<string, unknown>).sha256)}</small>
+            <small class="revision">원 입력 위치 {String((input.flow_receipt_source as Record<string, unknown>).path)}</small>
+            <p>원 공시 접수일은 당시 시스템 수신 시각의 증거가 아닙니다. 현금 이자지급액 대리 계산을 발생주의 이자비용 배율로 해석하지 않습니다.</p>
+          </details>
+        {/if}
+        {#if input.cash_flow_derivation}
+          <details class="cumulative">
+            <summary>3개월 환산에 사용한 원 누적 입력</summary>
+            {#each cumulativeInputs(input) as original, j (j)}
+              <div class="original">
+                <strong>{j === 0 ? '당기 누적' : '직전 누적'} · {String(original.period ?? '기간 미확인')}</strong>
+                <p>{String(original.currency ?? '통화 미확인')} · 단위 {typeof original.unit === 'number' ? numberText(original.unit) : '미확인'} · {basisLabel(original.cash_flow_basis)}</p>
+                <p>영업현금 {originalAmount(original, 'operating_cash_flow')} · FCF {originalAmount(original, 'free_cash_flow')} · 이자지급 {originalAmount(original, 'interest_paid')}</p>
+                <small class="revision">원판본 {String(original.source_revision ?? '미확인')}</small>
+                <small class="revision">원입력 내용 지문 {String(original.original_period_sha256 ?? '미확인')}</small>
+              </div>
+            {:else}<small>원 누적 입력 상세가 없습니다.</small>{/each}
+          </details>
+        {/if}
+      </div>
+    {/each}
+  </details>
+
+<style>
+  .proof { margin-top: var(--sp-16); font-size: 12px; }
+  .input { padding: 12px 0; border-bottom: 1px solid var(--line2); }
+  .input p { margin: 5px 0; color: var(--ink2); }
+  .input small { display: block; color: var(--ink3); }
+  .revision { overflow-wrap: anywhere; }
+  .cumulative { margin-top: 8px; }
+  .original { margin: 10px 0 10px 12px; }
+</style>
