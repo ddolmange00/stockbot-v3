@@ -279,3 +279,12 @@ def test_a_dry_run_has_no_lag_never_zero(tmp_path: Path, monkeypatch: pytest.Mon
     summary = done_summary(log)
     assert summary["commit_lag_ms"] == {"market=KR/period=2026": None}
     assert summary["commit_lag_max_ms"] is None
+
+
+def test_the_wrappers_env_file_is_accepted_and_unused() -> None:
+    # py-module.cmd appends --env-file to every job; refusing it made every evening and morning write exit 2
+    # before it logged (no regular_session_values partition was ever committed, lead a2 10-19).
+    args = job.build_parser().parse_args(
+        ["--lake-root", "lake", "--state-dir", "state", "--evening", "--env-file", r"env\trade.env"]
+    )
+    assert args.evening and args.env_file == r"env\trade.env"

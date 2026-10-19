@@ -129,6 +129,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="저녁 쓰기(M1 적재 직후): 그날 세션 하나를 분봉만으로 — REGULAR_MINUTES 만, daily_volume 은 비움",
     )
     parser.add_argument("--dry-run", action="store_true", help="병합까지만, 커밋 없음")
+    # py-module.cmd 가 모든 작업에 --env-file 을 붙인다 — 이 작업은 키를 읽지 않으므로 받아서 버린다
+    # (없으면 argparse 가 exit 2 로 거절해 저녁·아침 쓰기가 한 번도 커밋되지 않았다, 리드 a2 10-19).
+    parser.add_argument("--env-file", default=None, help=argparse.SUPPRESS)
     add_gc_arguments(parser)
     return parser
 
