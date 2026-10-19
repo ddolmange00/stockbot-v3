@@ -363,7 +363,7 @@ export function scenarioChanges(values: readonly unknown[]): ScenarioChange[] | 
     const r = rec(raw);
     if (!r) return null;
     const ids = [
-      text(r.scenario_id) && `시나리오 ${r.scenario_id}`,
+      text(r.scenario_id) && `셋업 ${r.scenario_id}`,
       text(r.candidate_id) && `후보 ${r.candidate_id}`,
       text(r.scenario_revision) && `개정 ${r.scenario_revision}`,
       text(r.request_id) && `요청 ${r.request_id}`,

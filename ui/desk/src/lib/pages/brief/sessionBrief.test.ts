@@ -71,7 +71,7 @@ describe('세션 요약 = 탭마다 그 시장의 브리핑', () => {
 
   it('옛 판 러너 사실(코드 열쇠 객체·목록)은 원문 JSON 이 아니라 글로', () => {
     const base: BriefFact = { fact_id: 'kr_runner.open_candidates', input: 'kr_runner', label: '살아 있는 후보(단계별)', value: null, unit: null, basis: 'OBSERVED', as_of: null, as_of_date: null, source: 'runtime.sqlite' };
-    expect(citation({ ...base, value: { OBSERVING: 2, SCENARIO_READY: 90 }, unit: '건' }).value).toBe('관찰 2건 · 시나리오 준비 90건');
+    expect(citation({ ...base, value: { OBSERVING: 2, SCENARIO_READY: 90 }, unit: '건' }).value).toBe('관찰 2건 · 셋업 준비 90건');
     expect(citation({ ...base, value: { OPEN: ['005930', '000660'] }, unit: null }).value).toBe('보유 005930, 000660');
     expect(citation({ ...base, value: { STRUCTURE_LOST: 1 }, unit: '건' }).value).toBe('구조 이탈 1건');
     expect(citation({ ...base, value: ['005930', '000660'], unit: null }).value).toBe('005930, 000660');
