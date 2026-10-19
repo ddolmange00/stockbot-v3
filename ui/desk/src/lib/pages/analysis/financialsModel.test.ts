@@ -76,6 +76,14 @@ describe('financials layout model', () => {
   it('cell text', () => {
     expect(cellText('money', 68.1e9, 'USD', 1)).toBe('$68.1B');
     expect(cellText('money', 79.1e12, 'KRW', 1, true)).toBe('79.1조');
+    expect(cellText('money', 216.3e9, 'USD', 1, true)).toBe('216B');
+    expect(cellText('money', 81.54e9, 'USD', 1, true)).toBe('81.5B');
+    expect(cellText('money', -1.2e9, 'USD', 1, true)).toBe('−1.2B');
+    expect(cellText('money', 999.7e9, 'USD', 1, true)).toBe('1T');
+    expect(cellText('money', 830e6, 'USD', 1, true)).toBe('830M');
+    expect(cellText('money', 4.3e12, 'KRW', 1, true)).toBe('4.3조');
+    expect(cellText('money', 162.4e9, 'KRW', 1, true)).toBe('1,624억');
+    expect(cellText('money', 9999.7e8, 'KRW', 1, true)).toBe('1조');
     expect(cellText('money', 5, 'KRW', 1000)).toBe('5 ×1000');
     expect(cellText('pct', 71.06, 'USD', 1)).toBe('71.1%');
     expect(cellText('money', null, 'USD', 1)).toBe('—');

@@ -10,7 +10,19 @@
   import SourceNote from '../SourceNote.svelte';
   import { field, kstShort, numberText } from '../view';
 
-  let { body, market, price = null }: { body: ConsensusBody; market: 'KR' | 'US'; /** 현재가(수집기 값, 없으면 마지막 일봉 종가 — 서버 10진 문자열). */ price?: string | null } = $props();
+  let {
+    body,
+    market,
+    price = null,
+    compact = false,
+  }: {
+    body: ConsensusBody;
+    market: 'KR' | 'US';
+    /** 현재가(수집기 값, 없으면 마지막 일봉 종가 — 서버 10진 문자열). */
+    price?: string | null;
+    /** 작은 칸(실적·밸류 오른쪽, 밸류에이션 아래 — 정민님 10-19): 글자 한 단 작게 · 줄 간격 좁게. 내용은 같다. */
+    compact?: boolean;
+  } = $props();
 
   /**
    * 목표가 범위 막대(2026-10-11 승인) — 최저–최고 위에 평균·중앙·현재가를 같은 눈금으로 찍는다. 값은 서버 값 그대로, 눈금 끝은
@@ -44,6 +56,7 @@
 
 </script>
 
+<div class="cb" class:compact>
 {#if c}
       {#if recs.length}
         <h3>추천 분포 <span class="dim">— 월별 애널리스트 수</span></h3>
@@ -115,8 +128,29 @@
 {:else}
   <p class="dim">컨센서스 없음{body.consensus.blank_reason ? ` — ${body.consensus.blank_reason}` : ''}</p>
 {/if}
+</div>
 
 <style>
+  /* 작은 칸 — 글자 한 단 · 줄 간격 좁게. */
+  .compact h3 {
+    margin-top: 8px;
+    font-size: var(--fs-12);
+  }
+
+  .compact dt,
+  .compact .ops li {
+    font-size: var(--fs-12);
+  }
+
+  .compact dd {
+    font-size: var(--fs-13);
+  }
+
+  .compact .read div,
+  .compact .ops li {
+    padding: 3px 0;
+  }
+
   h3 {
     margin-top: 12px;
     font-size: var(--fs-13);

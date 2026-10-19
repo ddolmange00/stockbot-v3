@@ -2,10 +2,12 @@
   /**
    * 실적·밸류 절 위 두 줄(정민님 10-19 "같은 숫자가 세 번 — 한 사실 한 곳, 피오트로스키 위로"):
    *   1줄 = 실적 추이(매출 · 영업이익 · 순이익 묶음 막대, [연간 · 분기]) | 피오트로스키 9항목(3×3).
-   *   2줄 = 재무제표 표 하나(행 = 계정, 열 = 기간, [연간 · 분기 · TTM]) — 옛 연간 표와 '최근 네 회계분기 · TTM' 표를 합쳤다.
+   *   2줄 = 재무제표 표 하나(행 = 계정, 열 = 기간, [연간 · 분기 · TTM]) — 옛 연간 표와 '최근 네 회계분기 · TTM' 표를 합쳤다 | `aside`
+   *         (부르는 쪽이 밸류에이션 · 컨센서스를 넣는다 — 정민님 10-19 "표 오른쪽이 텅 빔"). 1100px 이하면 위아래.
    * 기간 이름 = 회사 회계연도(FY2027 Q1) + 덮는 달력 달(26.02–04, 서버 영수증 날짜가 있을 때만). 빈칸 = '—', 서버 사유는 그 칸 툴팁.
    * 값은 서버 것만(financialsModel) — 비율·합계를 화면이 만들지 않는다.
    */
+  import type { Snippet } from 'svelte';
   import type { FinancialsBody } from '../../../data/instrument';
   import { parseFinancialComparison } from '../../../data/financialComparison';
   import { tip } from '../../../shell/tooltip.svelte';
@@ -20,7 +22,7 @@
   import EarningsBars from './EarningsBars.svelte';
   import PiotroskiBlock from './PiotroskiBlock.svelte';
 
-  let { body, market }: { body: FinancialsBody; market: 'KR' | 'US' } = $props();
+  let { body, market, aside }: { body: FinancialsBody; market: 'KR' | 'US'; aside?: Snippet } = $props();
 
   /** 분기 열 수(막대 · 표 같은 수). */
   const QUARTERS = 6;
@@ -88,6 +90,7 @@
     </section>
   </div>
 
+  <div class="row2">
   <section class="stmt" aria-labelledby="fin-stmt">
     <header>
       <h3 id="fin-stmt" class="sub">재무제표</h3>
@@ -136,8 +139,11 @@
     </p>
     {#if comparison && view !== 'ANNUAL'}<FinancialProof {comparison} />{/if}
   </section>
+  {#if aside}<div class="aside">{@render aside()}</div>{/if}
+  </div>
 {:else}
   <Blank reason={body.periods.blank_reason} compact />
+  {#if aside}<div class="aside alone">{@render aside()}</div>{/if}
 {/if}
 
 <style>
@@ -180,14 +186,34 @@
   }
 
   .row1 > section,
-  .stmt {
+  .stmt,
+  .aside {
     min-width: 0;
   }
 
-  .stmt {
+  /* 2줄 = 재무제표(약 60%) | 밸류에이션 · 컨센서스(약 40%). 좁으면 위아래. */
+  .row2 {
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    gap: 0 var(--gutter, 32px);
+    align-items: start;
     margin-top: 18px;
     padding-top: 2px;
     border-top: 1px solid var(--line);
+  }
+
+  .row2:not(:has(.aside)) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  @media (max-width: 1100px) {
+    .row2 {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .aside.alone {
+    margin-top: 12px;
   }
 
   .tbl {
@@ -196,7 +222,6 @@
   }
 
   table {
-    width: 100%;
     border-collapse: collapse;
     font-size: var(--fs-13);
   }

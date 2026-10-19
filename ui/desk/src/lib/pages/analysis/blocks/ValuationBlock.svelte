@@ -5,7 +5,7 @@
    * 재무상태표 자본 ÷ 주식 수 — 국장 상장주식 수 − 자기주식, 미장 SEC 유통주식 수).
    * - 배수 넷(PER · PBR · EPS · BPS)은 비어도 줄을 두고 기준이 낸 원인(`<칸>_blank_reason` — 1단 영수증 문장 · 심층 basis_gaps)을 그대로 적는다
    *   (적자의 PER 은 '해당 없음' 문장). 화면이 원인을 만들지 않는다.
-   * - 1단 분석이 밝힌 산출 기준(`per_basis` · `pbr_basis`)은 표 아래에. KIS 통상 PBR 은 참고 행(국장)이고 괴리 · 차이 표지는 생산자 값.
+   * - 1단 분석이 밝힌 산출 기준(`per_basis` · `pbr_basis`)은 출처 툴팁에(정민님 10-19 — 보이는 줄 아님). KIS 통상 PBR 은 참고 행(국장)이고 괴리 · 차이 표지는 생산자 값.
    * - 순부채(음수면 "순현금") · 이자보상은 값이 있을 때만(심층 분석이 채움). 지표별 입력·기간은 펼침.
    */
   import type { FinancialsBody } from '../../../data/instrument';
@@ -68,13 +68,17 @@
       </div>
     {/if}
   </dl>
-  {#if typeof val.per_basis === 'string' || typeof val.pbr_basis === 'string'}
-    <ul class="basis">
-      {#if typeof val.per_basis === 'string'}<li>PER = {val.per_basis}</li>{/if}
-      {#if typeof val.pbr_basis === 'string'}<li>PBR = {val.pbr_basis}</li>{/if}
-    </ul>
-  {/if}
-  <p class="legend"><SourceNote lines={[typeof val.as_of === 'string' ? `기준 ${kstShort(val.as_of)}` : null, sourceLine(val.pbr_source)]} /></p>
+  <!-- 산출식(PER = … · PBR = …)은 줄로 두지 않고 출처 툴팁에(정민님 10-19). -->
+  <p class="legend">
+    <SourceNote
+      lines={[
+        typeof val.as_of === 'string' ? `기준 ${kstShort(val.as_of)}` : null,
+        typeof val.per_basis === 'string' ? `PER = ${val.per_basis}` : null,
+        typeof val.pbr_basis === 'string' ? `PBR = ${val.pbr_basis}` : null,
+        sourceLine(val.pbr_source),
+      ]}
+    />
+  </p>
 {:else}
   <Blank reason={body.valuation.blank_reason} compact />
 {/if}
@@ -116,14 +120,6 @@
   .sub {
     font-size: var(--fs-12);
     color: var(--ink3);
-  }
-
-  .basis {
-    max-width: 560px;
-    margin: 6px 0 0;
-    padding-left: 16px;
-    font-size: var(--fs-12);
-    color: var(--ink2);
   }
 
   .legend {
