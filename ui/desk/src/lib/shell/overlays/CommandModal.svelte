@@ -71,9 +71,14 @@
   }
 </script>
 
-<Modal {entry} title={`운영 명령 — ${say('humanCommand', kind)}`}>
+<Modal {entry} title={`${say('humanCommand', kind)} · ${SCOPE_WORD[scope]}`}>
   {#snippet subtitle()}
-    P-11 · {SCOPE_WORD[scope]} · {step === 1 ? '1단 무엇을·왜' : '2단 영향 확인·보내기'}
+    {@const at = send.receipt ? 3 : step}
+    <ol class="steps" aria-label="단계">
+      {#each ['내용', '효과 · 확인', '영수증'] as label, i (label)}
+        <li class:on={at === i + 1} class:done={at > i + 1} aria-current={at === i + 1 ? 'step' : undefined}><span class="n">{i + 1}</span>{label}</li>
+      {/each}
+    </ol>
   {/snippet}
 
   {#if step === 1}
@@ -142,13 +147,57 @@
     display: grid;
     grid-template-columns: 104px minmax(0, 1fr);
     gap: 12px;
-    padding: 9px 0;
+    padding: 6px 0;
     border-bottom: 1px solid var(--line);
-    font-size: var(--fs-14);
+    font-size: var(--fs-13);
   }
 
   dt {
+    font-size: var(--fs-12);
     color: var(--ink3);
+  }
+
+  .steps {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .steps li {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .steps .n {
+    display: inline-grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    border: 1px solid var(--line2);
+    border-radius: 50%;
+    font: 600 10px/1 var(--f-mono);
+  }
+
+  .steps li.on {
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .steps li.on .n {
+    border-color: var(--ink);
+    background: var(--ink);
+    color: var(--bg);
+  }
+
+  .steps li.done .n {
+    border-color: var(--ink2);
+    color: var(--ink2);
   }
 
   dd {
