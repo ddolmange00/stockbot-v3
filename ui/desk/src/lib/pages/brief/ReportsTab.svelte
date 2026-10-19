@@ -371,14 +371,14 @@
   select,
   .pick {
     width: 136px;
-    height: 34px;
-    border-radius: var(--r-chip);
+    height: 28px;
+    border-radius: var(--r-ctl);
   }
 
   select {
     padding: 0 8px;
     font: inherit;
-    font-size: var(--fs-14);
+    font-size: 12.5px;
     color: var(--ink);
     background: var(--s1);
     border: 1px solid var(--line2);

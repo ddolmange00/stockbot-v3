@@ -348,13 +348,13 @@
   }
 
   .sel {
-    height: 30px;
-    padding: 0 8px;
+    height: 26px;
+    padding: 0 6px;
     border: 1px solid var(--line2);
-    border-radius: var(--r-chip);
+    border-radius: var(--r-ctl);
     background: var(--s1);
     color: var(--ink);
-    font-size: var(--fs-13);
+    font-size: 12.5px;
   }
 
   .own {
