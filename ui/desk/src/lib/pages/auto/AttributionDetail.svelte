@@ -42,7 +42,7 @@
   /** 깔때기 막대 — 후보 수 대비 너비(표시 비율, 값은 서버 건수). */
   const stages = $derived([
     { id: 'c', label: '후보', count: f.candidates, rate: null as number | null },
-    { id: 's', label: '시나리오 성립', count: f.scenario_ready, rate: f.conversion.scenario_bp },
+    { id: 's', label: '셋업 성립', count: f.scenario_ready, rate: f.conversion.scenario_bp },
     { id: 't', label: '트리거', count: f.triggered, rate: f.conversion.trigger_bp },
     { id: 'f', label: '체결', count: f.filled, rate: f.conversion.fill_bp },
   ]);
@@ -129,7 +129,7 @@
   <div class="two">
     <!-- 진입 깔때기 -->
     <section class="blk">
-      <h3>진입 깔때기 <span class="dim">— 후보 → 시나리오 → 트리거 → 체결</span></h3>
+      <h3>진입 깔때기 <span class="dim">— 후보 → 셋업 → 트리거 → 체결</span></h3>
       <ol class="funnel">
         {#each stages as s (s.id)}
           <li>

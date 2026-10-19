@@ -32,7 +32,7 @@
 {:else if !gates.data.preview}
   <p class="dim">{gates.data.blank_reason ?? '러너 게이트 미리보기 기준 기록 없음'}</p>
 {:else if !item}
-  <p class="dim">판정 대상 아님 — 러너는 진입을 기다리는 후보(시나리오 준비 · 관찰·대기)만 미리 본다 · {previewMeta(gates.data, stamp)}</p>
+  <p class="dim">판정 대상 아님 — 러너는 진입을 기다리는 후보(셋업 대기 · 관찰)만 미리 본다 · {previewMeta(gates.data, stamp)}</p>
 {:else}
   <p class="verdict" class:muted={item.verdict !== 'REFUSED' && item.verdict !== 'PASS'}>{gateShort(item)}</p>
   <ul class="lines">

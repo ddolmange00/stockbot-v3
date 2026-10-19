@@ -52,7 +52,7 @@
     {:else}
       <div class="tbl-wrap">
         <table class="tbl">
-          <thead><tr><th>종목</th><th>연 쪽</th><th class="num">수량</th><th class="num">평단</th><th>전략</th><th>시나리오</th><th>진입</th></tr></thead>
+          <thead><tr><th>종목</th><th>연 쪽</th><th class="num">수량</th><th class="num">평단</th><th>전략</th><th>셋업</th><th>진입</th></tr></thead>
           <tbody>
             {#each d.lots as l (l.position_id)}
               <tr>

@@ -175,14 +175,8 @@
       value={period}
       onchange={(id) => (period = id)}
     />
-  </div>
-
-  {#if error && a === null}
-    <ErrorState {error} pending={loading} onretry={load} />
-  {:else if a === null}
-    <SkLines lines={10} />
-  {:else}
-    <!-- 요약(맨 위) -->
+    {#if a}
+      <!-- 요약(맨 위) — 시장·기간 줄에 붙인 한 줄 -->
     {#if total}
       {@const p = total.performance}
       <p class="summary">
@@ -195,18 +189,27 @@
         <span class="sub">{periodText} · {a.period.basis}</span>
       </p>
     {/if}
+    {/if}
+  </div>
+
+  {#if error && a === null}
+    <ErrorState {error} pending={loading} onretry={load} />
+  {:else if a === null}
+    <SkLines lines={10} />
+  {:else}
     {#if a.blank_reason}<p class="note warn">{a.blank_reason}</p>{/if}
     {#if error}<ErrorState {error} pending={loading} onretry={load} compact />{/if}
 
     <!-- §16 목표 측정(주 10–30 %) — 시장 하나일 때, 요약 바로 아래(정민님 목표가 맨 위) -->
     {#if scope !== 'ALL'}
+      <ContractGap field="R 분포(구간별 청산 수 막대)" reason="ui.runtime_measure.v1 r_stats 는 표본 · 승률 · 평균 R · 손익비 · 기대값만 — 구간 분포 없음(시안 복기 R 분포)" compact />
       <MeasurePanel market={scope} />
       <!-- DESK-1018 C8 셋업 성과판 — 검색식 선정력(무작위 대비)과 계좌별 실체결을 따로 -->
       <SetupPerformanceBoard market={scope} {period} />
     {/if}
 
     <!-- 피드백 — 서버 판정 문장 -->
-    <Section id="rv-fb" title="피드백" meta={feedbackMeta(rows.flatMap((g) => g.verdicts))}>
+    <Section dense id="rv-fb" title="피드백" meta={feedbackMeta(rows.flatMap((g) => g.verdicts))}>
       {#if fired.length}
         <ul class="fb">
           {#each fired as { g, v } (g.key + v.code)}
@@ -223,14 +226,14 @@
     </Section>
 
     <!-- 전략·검출기 요약 -->
-    <Section id="rv-grp" title="전략·검출기별" meta={{ tone: 'muted', text: `${rows.length}개 묶음` }}>
+    <Section dense id="rv-grp" title="전략·검출기별" meta={{ tone: 'muted', text: `${rows.length}개 묶음` }}>
       {#if rows.length === 0}
         <p class="blank">이 기간에 후보·거래·미진입 기록 없음</p>
       {:else}
         <div class="grp">
           <div class="gr head" aria-hidden="true">
             <span>전략 · 진입 경로</span>
-            <span class="num">후보 → 시나리오 → 트리거 → 체결</span>
+            <span class="num">후보 → 셋업 → 트리거 → 체결</span>
             <span class="num">거래</span>
             <span class="num">승률</span>
             <span class="num">순 R 평균 · 중앙</span>
@@ -261,23 +264,24 @@
     </Section>
 
     {#if selected}
-      <Section id="rv-detail" title={groupName(selected)} meta={selected.market ? { tone: 'muted', text: say('reviewScope', selected.market) } : { tone: 'muted', text: '국장·미장 통합(R·건수만 합산, 금액은 통화별)' }}>
+      <Section dense id="rv-detail" title={groupName(selected)} meta={selected.market ? { tone: 'muted', text: say('reviewScope', selected.market) } : { tone: 'muted', text: '국장·미장 통합(R·건수만 합산, 금액은 통화별)' }}>
         <AttributionDetail group={selected} trades={tradesOf(a.trades, selected)} />
       </Section>
     {/if}
 
+    <div class="pair">
     <!-- U5 진입 반사실 — 시장 하나일 때(서버 entry_arms) -->
     {#if d && d.entry_arms}
       {@const ea = d.entry_arms}
       {@const warn = ea.totals.some((g) => g.comparisons.some((c) => c.verdict.status === 'FIRED' && c.verdict.severity === 'WARN'))}
-      <Section id="rv-arms" title="즉시 진입 · 현행 규칙 · 스타터만" meta={{ tone: warn ? 'warn' : 'muted', text: ea.rows ? `후보 ${ea.candidates}` : '기록 없음' }}>
+      <div class="half"><Section dense id="rv-arms" title="진입 팔 · 즉시 · 현행 · 스타터" meta={{ tone: warn ? 'warn' : 'muted', text: ea.rows ? `후보 ${ea.candidates}` : '기록 없음' }}>
         <EntryArms block={ea} />
-      </Section>
+      </Section></div>
     {/if}
 
     <!-- 검증 기록 — 시장 하나일 때(세 갈래 · trial · 세션) -->
     {#if d}
-      <Section id="rv-rec" title="검증 기록">
+      <div class="half"><Section dense id="rv-rec" title="검증 기록">
         <h3>세 갈래 모의 체결 <span class="dim">— execd 결과 · 대표값 = 현실</span></h3>
         {#if d.shadow_results === null}
           <Absent what="세 갈래 모의 체결" reason={d.shadow_results_blank_reason} short={absentLine} />
@@ -336,8 +340,9 @@
         <div class="gaps">
           <GapFold gaps={['R1', 'R2', 'R3', 'R4'].flatMap((z) => gapsIn(d.gaps, z))} noun="검증 항목" label={gapLabel} />
         </div>
-      </Section>
+      </Section></div>
     {/if}
+    </div>
 
     <div class="gaps">
       <GapFold gaps={a.gaps} noun="귀인 항목" label={gapLabel} />
@@ -361,25 +366,56 @@
   .rv {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: var(--sp-24);
+    gap: 18px;
     min-width: 0;
   }
 
   .controls {
     display: flex;
     flex-wrap: wrap;
-    gap: 10px 16px;
+    align-items: center;
+    gap: 8px 20px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--line);
   }
 
   .summary {
-    font-size: var(--fs-14);
-    color: var(--ink2);
+    flex: 1 1 420px;
+    min-width: 0;
+    font-size: var(--fs-13);
+    color: var(--ink);
     overflow-wrap: anywhere;
+  }
+
+  .summary .tnum {
+    font-family: var(--f-mono);
+    font-weight: 600;
   }
 
   .summary .sub {
     display: block;
     margin-top: 2px;
+    font-weight: 400;
+  }
+
+  .pair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px 28px;
+  }
+
+  .pair > :only-child {
+    grid-column: 1 / -1;
+  }
+
+  @media (max-width: 1100px) {
+    .pair {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .half {
+    min-width: 0;
   }
 
   .note.warn {
@@ -468,7 +504,7 @@
     gap: 4px 10px;
     align-items: baseline;
     width: 100%;
-    padding: 8px 6px;
+    padding: 6px 6px;
     margin: 0;
     background: none;
     border: 0;

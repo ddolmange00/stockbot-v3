@@ -310,7 +310,7 @@
         {@const rest = d.gaps.filter((g) => !isBrokerField(g.field))}
         <p class="source tone-{src.tone}" use:tip={src.tip}><span class="dot" aria-hidden="true"></span>{MARKET_WORD[d.market]} 러너 원천 · {src.text}{bookLoading ? ' · 다시 받는 중' : ''}</p>
 
-        <Section id="paper-venue" title="모의 venue 상태 · 현금" meta={{ tone: ctl.tone, text: ctl.text, tip: ctl.tip }}>
+        <Section dense id="paper-venue" title="모의 venue 상태 · 현금" meta={{ tone: ctl.tone, text: ctl.text, tip: ctl.tip }}>
           <p class="sub">
             계좌 {selected.account_id} · {venueWord(selected.venue_kind)}{#if selected.execution_mode} · 실행 모드 <Term domain="execMode" code={selected.execution_mode} />{/if}{#if modeSourceWord(selected.execution_mode_source)} (근거 {modeSourceWord(selected.execution_mode_source)}){/if}
           </p>
@@ -364,7 +364,7 @@
           {/if}
         </Section>
 
-        <Section id="paper-runner" title="러너 편입 · 장부 개설">
+        <Section dense id="paper-runner" title="러너 편입 · 장부 개설">
           {#if rm === null}
             <p class="dim">{runnerError ? `러너 모의 계좌 모델 조회 실패 · ${errorText(runnerError)}` : '러너 모의 계좌 모델 받는 중'}</p>
           {:else if selectedRunner === null}
@@ -393,12 +393,12 @@
           {/if}
         </Section>
 
-        <Section id="paper-book" title="보유 · 주문 · 체결">
+        <Section dense id="paper-book" title="보유 · 주문 · 체결">
           <ShadowBook {d} />
         </Section>
 
         {#if pm}
-          <Section id="paper-unknown" title="확인 필요 주문 · 대사 불일치">
+          <Section dense id="paper-unknown" title="확인 필요 주문 · 대사 불일치">
             <h3 class="first">확인 필요 주문</h3>
             {#if pm.unknown_orders === null}
               <p class="dim">{reasonText(pm.unknown_orders_blank_reason)}</p>
@@ -432,7 +432,7 @@
           </Section>
         {/if}
 
-        <Section id="paper-compare" title="Shadow 대비">
+        <Section dense id="paper-compare" title="Shadow 대비">
           {#if cmp === null}
             <p class="dim">{compareError ? `비교 모델 조회 실패 · ${errorText(compareError)}` : '비교 모델 받는 중'}</p>
           {:else if cmp.shadow === null}
@@ -500,13 +500,13 @@
               </div>
             {/if}
 
-            <h3>같은 시나리오 진입 체결가</h3>
+            <h3>같은 셋업 진입 체결가</h3>
             {#if cmp.entries === null || cmp.entries.length === 0}
-              <p class="dim">{cmp.entries === null ? reasonText(cmp.entries_blank_reason) : (cmp.entries_blank_reason ?? '같은 시나리오 진입 체결 없음')}</p>
+              <p class="dim">{cmp.entries === null ? reasonText(cmp.entries_blank_reason) : (cmp.entries_blank_reason ?? '같은 셋업 진입 체결 없음')}</p>
             {:else}
               <div class="tbl-wrap">
                 <table class="tbl" use:tip={cmp.definition.entries}>
-                  <thead><tr><th>종목 · 시나리오</th><th class="num">Shadow 평균가</th><th class="num">모의 평균가</th><th class="num">차이</th></tr></thead>
+                  <thead><tr><th>종목 · 셋업</th><th class="num">Shadow 평균가</th><th class="num">모의 평균가</th><th class="num">차이</th></tr></thead>
                   <tbody>
                     {#each cmp.entries as e (`${e.scenario_id}|${e.instrument_id}`)}
                       <tr>

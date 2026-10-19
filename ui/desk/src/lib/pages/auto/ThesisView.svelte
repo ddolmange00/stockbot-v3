@@ -29,7 +29,7 @@
   /** 재무장이 끝난 사유(§4-1, 러너 관리 기록 코드). */
   const REARM_OFF: Record<string, string> = {
     KILL: 'kill 이 걸렸던 로트 — 해제 뒤에도 다시 걸지 않음',
-    SCENARIO_CLOSED: '시나리오가 닫혀 다시 걸지 않음',
+    SCENARIO_CLOSED: '셋업이 닫혀 다시 걸지 않음',
   };
   const price = (v: string | null) => (v === null ? '—' : decimalText(v));
 </script>
@@ -83,7 +83,7 @@
         <dd>
           {#if s.state}<Term domain="candidateState" code={s.state} />{#if s.entry_state} · <Term domain="entryState" code={s.entry_state} />{/if}{#if s.terminal_reason} · <Term domain="terminal" code={s.terminal_reason} />{/if}{:else}<span class="dim">{s.blank_reason ?? '후보 기록 없음'}</span>{/if}
           {#if s.ended_at} · 종결 {kstStamp(s.ended_at, now.minute)}{/if}
-          <span class="dim tnum"> · 시나리오 판 {s.scenario_revision ?? '—'}(진입 때 {s.pinned_revision ?? '—'})</span>
+          <span class="dim tnum"> · 셋업 판 {s.scenario_revision ?? '—'}(진입 때 {s.pinned_revision ?? '—'})</span>
         </dd>
       </div>
     {/if}
