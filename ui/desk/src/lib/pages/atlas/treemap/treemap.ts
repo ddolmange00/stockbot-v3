@@ -40,10 +40,15 @@ export interface Layout {
   left_out: number;
 }
 
-/** 섹터·분야 머리 띠 높이(px) — 머리 아래에 자식 칸. */
-export const HEAD = 16;
+/** 섹터 머리 띠 높이(px) — 이름 · 등락 · 비중, 머리 아래에 자식 칸. 분야는 머리 없이 틈으로만 묶는다. */
+export const HEAD = 20;
 /** 칸 사이 틈(px). */
 export const GAP = 1;
+/** 섹터 바깥 틈(px) — 섹터 테두리(굵은 경계)가 바탕 위로 드러나는 폭. */
+export const SECTOR_GAP = 2;
+/** 머리 띠를 그릴 수 있는 섹터 최소 높이·폭(px) — 그보다 작으면 머리 없이 테두리만. */
+export const HEAD_MIN_H = HEAD + 14;
+export const HEAD_MIN_W = 36;
 
 function worst(row: number[], side: number, scale: number): number {
   let max = -Infinity;
@@ -94,6 +99,11 @@ export function squarify(values: readonly number[], rect: Rect): Rect[] {
     i = j;
   }
   return out;
+}
+
+/** 섹터 칸의 머리 띠 높이 — 작은 섹터는 0(테두리만). */
+export function sectorHead(r: Rect): number {
+  return r.h >= HEAD_MIN_H && r.w >= HEAD_MIN_W ? HEAD : GAP;
 }
 
 function inset(r: Rect, head: number): Rect {
@@ -174,20 +184,22 @@ export function layoutMarket(
   const cells: Cell[] = [];
   const sectorRects = squarify(sectors.map((s) => s.total), rect);
   sectors.forEach((s, si) => {
-    const sr = sectorRects[si];
-    if (!sr) return;
+    const outer = sectorRects[si];
+    if (!outer) return;
+    // 섹터 = 바탕 틈(SECTOR_GAP) 안의 테두리 칸 + 머리 띠 — 칸 색이 모두 회색(값 없음)이어도 섹터 경계가 보인다.
+    const sr = { x: outer.x + SECTOR_GAP, y: outer.y + SECTOR_GAP, w: Math.max(0, outer.w - 2 * SECTOR_GAP), h: Math.max(0, outer.h - 2 * SECTOR_GAP) };
     cells.push({ kind: 'sector', id: s.id, name: s.id === UNSECTORED ? '분류 없음' : (sectorName.get(s.id) ?? s.id), rect: sr, sector: s.id });
     const fields = [...s.fields.entries()]
       .map(([fi, members]) => ({ fi, members: members.sort((a, b) => b.size - a.size || doc.rows[a.row].code.localeCompare(doc.rows[b.row].code)), total: sum(members) }))
       .sort((a, b) => b.total - a.total || a.fi - b.fi);
-    const fieldRects = squarify(fields.map((f) => f.total), inset(sr, HEAD));
+    const fieldRects = squarify(fields.map((f) => f.total), inset(sr, sectorHead(sr)));
     fields.forEach((f, fj) => {
       const fr = fieldRects[fj];
       if (!fr) return;
       const field = doc.fields[f.fi];
       cells.push({ kind: 'field', id: field?.id ?? String(f.fi), name: field?.name ?? '', rect: fr, sector: s.id });
-      const head = fr.h > HEAD * 3 ? HEAD : 0;
-      const stockRects = squarify(f.members.map((m) => m.size), inset(fr, head));
+      // 분야는 머리 없이 1px 틈으로만 묶는다(종목 칸 틈과 겹쳐 분야 사이가 조금 더 넓다) — 이름은 큰 종목 칸 안 보조 글.
+      const stockRects = squarify(f.members.map((m) => m.size), { x: fr.x, y: fr.y, w: Math.max(0, fr.w - GAP), h: Math.max(0, fr.h - GAP) });
       f.members.forEach((m, mk) => {
         const r = stockRects[mk];
         if (!r) return;
@@ -206,18 +218,56 @@ export function intensity(value: number | null, cap = 3): number | null {
   return Math.max(-1, Math.min(1, value / cap));
 }
 
-/** 범례 구간(%) — 누르면 그 구간 칸을 숨긴다(TradingView 히트맵 범례 꼴). */
-export const BUCKETS: readonly { id: string; lo: number; hi: number; label: string }[] = [
-  { id: 'dn3', lo: -Infinity, hi: -3, label: '−3% 이하' },
-  { id: 'dn1', lo: -3, hi: -1, label: '−3 ~ −1%' },
-  { id: 'flat', lo: -1, hi: 1, label: '−1 ~ +1%' },
-  { id: 'up1', lo: 1, hi: 3, label: '+1 ~ +3%' },
-  { id: 'up3', lo: 3, hi: Infinity, label: '+3% 이상' },
-];
+/** 색 보기별 포화 폭(±%) — 오늘 3 · 5세션 8 · 20세션 15(창이 길수록 등락 폭이 커서 같은 색 세기를 맞춘다, 시안 AtlasMap). */
+export const CAP: Record<ColorBy, number> = { today: 3, w5: 8, w20: 15 };
 
-export function bucketOf(value: number | null): string | null {
-  if (value === null) return null;
-  return BUCKETS.find((b) => value >= b.lo && value < b.hi)?.id ?? (value >= 3 ? 'up3' : null);
+/** 범례 구간 — 포화 폭(cap)의 ⅓·1 경계. 누르면 그 구간 칸을 숨긴다(TradingView 히트맵 범례 꼴). */
+export const BUCKET_IDS = ['dn3', 'dn1', 'flat', 'up1', 'up3'] as const;
+
+export function buckets(cap = 3): { id: (typeof BUCKET_IDS)[number]; lo: number; hi: number; mid: number }[] {
+  const t = cap / 3;
+  return [
+    { id: 'dn3', lo: -Infinity, hi: -cap, mid: -cap },
+    { id: 'dn1', lo: -cap, hi: -t, mid: -(cap + t) / 2 },
+    { id: 'flat', lo: -t, hi: t, mid: 0 },
+    { id: 'up1', lo: t, hi: cap, mid: (cap + t) / 2 },
+    { id: 'up3', lo: cap, hi: Infinity, mid: cap },
+  ];
+}
+
+/** 옛 이름(±1 · ±3%) — 오늘 보기 구간. */
+export const BUCKETS = buckets(3);
+
+export function bucketOf(value: number | null, cap = 3): string | null {
+  if (value === null || !Number.isFinite(value)) return null;
+  return buckets(cap).find((b) => value >= b.lo && value < b.hi)?.id ?? null;
+}
+
+/** 섹터 머리 등락(%) — 서버 값 그대로: 오늘 = 장중 스윕 섹터 `change_pct`, 5·20세션 = 섹터 `rs[window].return_pct`. 없으면 null + 사유. */
+export function sectorChange(
+  doc: SectorGraphData,
+  sectorId: string,
+  by: ColorBy,
+  intraday: AtlasIntradayData | null,
+): { value: number | null; why: string | null } {
+  if (by === 'today') {
+    if (intraday === null) return { value: null, why: '장중 스윕 값을 아직 받지 못함' };
+    const s = intraday.sectors.find((x) => x.id === sectorId);
+    if (!s) return { value: null, why: '스윕에 이 섹터 행이 없음' };
+    return s.change_pct === null ? { value: null, why: s.blank_reason ?? intraday.blank_reason ?? '섹터 등락 없음' } : { value: s.change_pct, why: null };
+  }
+  const sector = doc.sectors.find((x) => x.id === sectorId);
+  const w = by === 'w5' ? 5 : 20;
+  const rs = sector?.rs.find((r) => r.window === w);
+  if (!rs) return { value: null, why: `서버가 ${w}세션 섹터 수익률을 싣지 않음` };
+  return rs.return_pct === null ? { value: null, why: rs.blank_reason ?? `${w}세션 섹터 수익률 없음` } : { value: rs.return_pct, why: null };
+}
+
+/** 섹터의 시장 안 비중(%) — 서버 `share_of_parent_bp` 그대로. */
+export function sectorShare(doc: SectorGraphData, sectorId: string): { value: number | null; why: string | null } {
+  const s = doc.sectors.find((x) => x.id === sectorId);
+  if (!s) return { value: null, why: null };
+  return s.share_of_parent_bp === null ? { value: null, why: s.share_blank_reason } : { value: s.share_of_parent_bp / 100, why: null };
 }
 
 /** 점이 든 가장 작은 칸(종목 → 분야 → 섹터 순). */
