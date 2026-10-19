@@ -1573,9 +1573,17 @@ type Key = (PathBuf, String);
 
 /// Decoded snapshots shared by requests, keyed by (lake root, market) and valid while the
 /// newest date and its generations are unchanged.
+///
+/// One decode at a time per key: a request that misses while another decodes the same market
+/// waits for it and takes its snapshot, and a snapshot that is no longer the newest is let go
+/// before the next is decoded — never a herd of whole-market decodes (the desk 2026-10-19: a
+/// US snapshot decodes 36 MB of period parquet, and concurrent decodes of it reached 4.3 GB
+/// before an allocation failed).
 #[derive(Debug, Default)]
 pub struct UniverseCache {
     held: Mutex<BTreeMap<Key, Arc<Snapshot>>>,
+    /// The decode gate of each key.
+    loading: Mutex<BTreeMap<Key, Arc<Mutex<()>>>>,
 }
 
 impl UniverseCache {
@@ -1588,19 +1596,33 @@ impl UniverseCache {
     /// The newest snapshot of `market` under the analysis lake `root` (`None` when stage 1
     /// never committed one). A failed read is an error for this request only.
     pub fn snapshot(&self, root: &Path, market: &str) -> Result<Option<Arc<Snapshot>>> {
-        let Some((date, generations)) = stage1_key(root, market)? else {
+        let Some(stage1) = stage1_key(root, market)? else {
             return Ok(None);
         };
         let key = (root.to_path_buf(), market.to_string());
-        {
-            let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(snapshot) = held.get(&key)
-                && snapshot.date == date
-                && snapshot.generations == generations
-            {
-                return Ok(Some(snapshot.clone()));
-            }
+        if let Some(snapshot) = self.held_at(&key, &stage1) {
+            return Ok(Some(snapshot));
         }
+        let gate = Arc::clone(
+            self.loading
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(key.clone())
+                .or_default(),
+        );
+        let _decoding = gate.lock().unwrap_or_else(PoisonError::into_inner);
+        // Another request may have decoded it while this one waited: the newest committed now.
+        let Some(stage1) = stage1_key(root, market)? else {
+            return Ok(None);
+        };
+        if let Some(snapshot) = self.held_at(&key, &stage1) {
+            return Ok(Some(snapshot));
+        }
+        // The held one is not the newest any more and is never served again.
+        self.held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&key);
         let Some(loaded) = Snapshot::load(root, market)? else {
             return Ok(None);
         };
@@ -1610,6 +1632,14 @@ impl UniverseCache {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(key, loaded.clone());
         Ok(Some(loaded))
+    }
+
+    /// The held snapshot of `key` when it is the one `stage1` names.
+    fn held_at(&self, key: &Key, stage1: &Stage1Key) -> Option<Arc<Snapshot>> {
+        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        held.get(key)
+            .filter(|snapshot| snapshot.date == stage1.0 && snapshot.generations == stage1.1)
+            .cloned()
     }
 }
 
