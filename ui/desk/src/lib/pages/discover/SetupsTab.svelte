@@ -3,8 +3,9 @@
    * 시장 후보 · 셋업(plan/UI.md §5.3 셋업 — STR-31 §6 `ui.setup_screen.v1` + DESK-1018 §3.7 러너 목록 `ui.lists.v1`). 정민님 2026-10-20 00:50
    * 승인: 옛 후보 · 워치 탭을 이 한 표로 — 셋업에서 워치 · 후보 · 보유까지 한 흐름.
    * - 맨 위 칩 `전체 · 워치 · 후보 · 보유`(표의 행을 상태별로 센 수) — 기본은 후보 + 워치(둘 다 0 이면 전체), 주소 `?s=`.
-   * - 상태는 서버 칸으로만(`setupsFlow.ts`): 러너 진입 ACTIVE = 보유, 러너 후보가 든 목록 블록 = 후보 · 워치, 그 밖 = 셋업만.
-   *   셋업 표에 없는 러너 목록 행도 제 상태로 같은 표에 든다(셋업 칸은 빈칸 + 까닭, 계약 공백 등록).
+   * - 상태는 서버 칸으로만(`setupsFlow.ts`): 러너 진입 ACTIVE = 보유, 러너 후보가 든 목록 블록 = 후보 · 워치, 목록 밖 러너의 열린 후보
+   *   (`ui.discover.v1` runner — 발견 · 관찰 · 셋업 준비) = 후보(칸 말 = 그 레인 이름, 리드 10-20), 그 밖 = 셋업만.
+   *   셋업 표에 없는 목록 행 · 열린 후보도 제 상태로 같은 표에 든다(셋업 칸은 빈칸 + 까닭, 계약 공백 등록).
    * - 거름 넷(셋업 · 타이밍 · 원형 · 버킷)은 서버가 건다. 정렬 = 보유 → 후보 → 워치 → 셋업만, 같은 상태 안은 서버 순서.
    * - 행 → 종목분석 차트(셋업 겹침 켬, 그 셋업 강조 — `setupFocus`), 러너 진입 상태 → 그 후보 서랍(P-02).
    *   박스 없는 무채색 표, 코드는 용어집 문장(말줄임 없음). 폰(≤760px)은 칩이 가로로 밀리고 표가 행 목록이 된다.
@@ -12,7 +13,9 @@
   import { untrack } from 'svelte';
   import type { DetailRequest } from '../../data/scenarioRequest';
   import type { DiscoverMarket } from '../../data/discover';
-  import { exposeLive } from '../../data/client.svelte';
+  import { demandTopics, desk, exposeLive } from '../../data/client.svelte';
+  import { reasonText } from '../../blank';
+  import { currentError } from '../../data/protocol';
   import { droppedToday, type ListMove } from '../../data/lists';
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
@@ -76,6 +79,19 @@
   const data = $derived(env?.data.market === market ? env.data : null);
   const lists = $derived(listsQuery.env[market]?.data ?? null);
   const listsError = $derived(listsQuery.error[market]);
+  // 러너의 열린 후보(발견 · 관찰 · 셋업 준비 — 리드 10-20: 열린 러너 후보는 모두 후보) — 그 시장 발굴 주제(`ui.discover.v1`).
+  $effect(() => demandTopics(`discover-${market}`, [market === 'KR' ? 'discoverKr' : 'discoverUs']));
+  const openTopic = $derived(market === 'KR' ? desk.discoverKr : desk.discoverUs);
+  const openRows = $derived(openTopic.env?.data.market === market ? openTopic.env.data.runner.rows : null);
+  /** 열린 후보를 못 받은 까닭 — 받는 중이면 null. */
+  const openBlank = $derived.by(() => {
+    const r = openTopic.env?.data.runner;
+    if (r && r.rows === null) return reasonText(r.blank_reason ?? r.runtime_source.blank_reason, r.runtime_source.status);
+    const err = currentError(openTopic);
+    if (!openTopic.env && err) return `러너 열린 후보를 받지 못함 — ${err.message}`;
+    return null;
+  });
+  const openSettled = $derived(openTopic.env !== null || currentError(openTopic) !== null);
   const summary = $derived(data ? summaryLine(data) : null);
   const active = $derived(activeFilters(filters));
   const runnerLine = $derived(data ? runnerSourceLine(data) : null);
@@ -95,18 +111,17 @@
   /** 러너 목록을 못 읽은 행의 칸 말 — 받는 중 · 읽지 못함(서버 사유). */
   const unread = $derived.by(() => {
     if (listsError) return { label: '목록 읽지 못함', tip: listsError };
-    if (lists) {
-      const reason = [lists.candidate, lists.watch].find((b) => b.items === null)?.blank_reason ?? null;
-      return { label: '목록 읽지 못함', tip: reason };
-    }
+    if (openBlank) return { label: '목록 읽지 못함', tip: openBlank };
+    const nullBlock = lists ? [lists.candidate, lists.watch].find((b) => b.items === null) : undefined;
+    if (nullBlock) return { label: '목록 읽지 못함', tip: nullBlock.blank_reason };
     return { label: '목록 받는 중', tip: null };
   });
 
-  const merged = $derived<FlowRow[]>(data ? sortRows(mergeRows(data, lists, !active)) : []);
+  const merged = $derived<FlowRow[]>(data ? sortRows(mergeRows(data, lists, openRows, !active)) : []);
   const counts = $derived(chipCounts(merged));
   const chips = $derived<Chip[]>(chosen ?? defaultChips(counts));
   /** 기본 칩은 러너 목록 답(또는 그 오류)이 온 뒤에 정한다 — 셋업 표만 먼저 오면 전체로 그렸다가 후보 + 워치로 접히지 않게. */
-  const settled = $derived(chosen !== null || lists !== null || listsError !== null);
+  const settled = $derived(chosen !== null || ((lists !== null || listsError !== null) && openSettled));
   const shown = $derived(filterByChips(merged, chips).map((r) => flowView(r, market, unread)));
   const listOnly = $derived(merged.some((r) => r.screen === null));
   /** 오늘 목록에서 빠진 종목(서버 이동 사유) — 그 목록 칩을 볼 때만 회색 줄로. */
@@ -254,7 +269,7 @@ ${BEFORE_ENTRY}`}>진입 E / 무효선 X / 하드 손절 H</th>
                       <span class="sub">{s.runnerLevelsBlank}</span>
                     {/if}
                   {:else}
-                    <span class="sub">러너 {v.listLevels}</span>
+                    <span class="sub" use:tip={v.listLevelsTip}>러너 {v.listLevels}</span>
                   {/if}
                 </td>
                 <td data-k="자본 순위" class="num tnum" use:tip={s ? (s.rank === '—' ? rankGap : null) : v.listOnlyTip}>{s ? s.rank : '—'}</td>
