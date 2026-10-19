@@ -249,3 +249,36 @@ export function priceBasisLine(basis: PriceBasis | null | undefined): string | n
   const head = basis.text ?? basis.code;
   return basis.blank_reason ? `${head} — ${basis.blank_reason}` : head;
 }
+
+/**
+ * 거래량 · CVD 축 글자 — 정수 주 수를 짧은 단위로(소수 없음). 국장 = 만 · 억 · 조, 미장 = K · M · B.
+ * 단위 안 자릿수는 세 자리 유효숫자까지(2.35억 · 235M), 1만(1K) 아래는 그대로.
+ */
+export function compactCount(v: number, kr: boolean): string {
+  if (!Number.isFinite(v)) return '';
+  const sign = v < 0 ? '−' : '';
+  const a = Math.abs(v);
+  const units: readonly (readonly [number, string])[] = kr
+    ? [[1e12, '조'], [1e8, '억'], [1e4, '만']]
+    : [[1e9, 'B'], [1e6, 'M'], [1e3, 'K']];
+  for (const [size, name] of units) {
+    if (a >= size) {
+      const n = a / size;
+      const digits = n >= 100 ? 0 : n >= 10 ? 1 : 2;
+      return `${sign}${Number(n.toFixed(digits)).toString()}${name}`;
+    }
+  }
+  return `${sign}${Math.round(a)}`;
+}
+
+/**
+ * MACD 축 자릿수 — 가격 자릿수(`priceDigits`) 이상, 값의 크기가 작으면 유효숫자 세 자리가 보이게 늘린다(최대 6).
+ * 값이 하나도 없으면 가격 자릿수.
+ */
+export function oscDecimals(series: readonly (readonly (number | null)[])[], priceDigits: number): number {
+  let top = 0;
+  for (const s of series) for (const v of s) if (v !== null && Number.isFinite(v)) top = Math.max(top, Math.abs(v));
+  if (top === 0) return priceDigits;
+  const need = top >= 100 ? 0 : top >= 10 ? 1 : top >= 1 ? 2 : Math.min(6, Math.ceil(-Math.log10(top)) + 2);
+  return Math.min(6, Math.max(priceDigits, need));
+}

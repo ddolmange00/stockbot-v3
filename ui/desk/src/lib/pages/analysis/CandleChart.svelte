@@ -136,7 +136,7 @@
   } from 'lightweight-charts';
   import type { Bar, BreakMark, ChartCut, ChartOverlays, VolumeBasis } from '../../data/instrument';
   import { SESSION_LABEL, type Session } from '../../data/live';
-  import { BREAK_LABEL, PERIOD_LABEL, breakLines, breakPlaces, clampWindow, cutMarks, decimals, periodSpan, periodsFor, type Period } from './chart';
+  import { BREAK_LABEL, PERIOD_LABEL, breakLines, breakPlaces, clampWindow, compactCount, cutMarks, decimals, oscDecimals, periodSpan, periodsFor, type Period } from './chart';
   import { PatternLines, SegmentLines, SessionBands, VolumeProfile, ZoneBoxes, extendedRuns } from './chartPrimitives';
   import { HtsCandleSeries, HtsVolumeSeries, type HtsCandle, type HtsCandleOptions, type HtsVolume } from './chartCandles';
   import { patternDraws, patternMarks } from './patterns';
@@ -161,6 +161,7 @@
     show = {},
     sessions = null,
     times = null,
+    market = null,
     formingLast = false,
     volumeBases = null,
     basisNames = null,
@@ -180,6 +181,7 @@
     onorderline,
     picking = false,
     onpick,
+    onplotright,
   }: {
     bars: readonly Bar[];
     levels?: readonly Level[];
@@ -198,6 +200,8 @@
     times?: readonly number[] | null;
     /** 분봉 축 글자의 시간대(IANA). */
     timezone?: string | null;
+    /** 시장(`KR` · `US`) — 거래량 · CVD 축 단위(만 · 억 / K · M). */
+    market?: string | null;
     /** 마지막 봉이 형성 중. */
     formingLast?: boolean;
     /** 봉마다 서버가 밝힌 거래량 기준 코드(분봉) — null = 서버가 밝히지 않은 봉. */
@@ -238,6 +242,8 @@
     /** 앵커 고르기(앵커드 VWAP) — 켜져 있으면 봉을 누를 때 공시 핀 대신 `onpick(봉 번호)` 를 부른다(부모가 그 봉의 row_ts 로 서버에 묻는다). */
     picking?: boolean;
     onpick?: (index: number) => void;
+    /** 차트 상자(가격축 포함)의 오른쪽 끝(화면 x) — 크기가 바뀔 때마다, 사라지면 null. 주문 창이 이 밖에 자리 잡는다. */
+    onplotright?: (owner: symbol, right: number | null) => void;
   } = $props();
 
   /**
@@ -290,18 +296,26 @@
     return Number.isFinite(n) ? n : null;
   }
 
-  /** 거래량 칸 높이(px) — 가격 칸 높이 `height` 와 따로. */
+  /** 거래량 칸 높이(px) — 가격 칸 높이 `height` 와 따로(가격 바로 아래 작은 칸). */
   const VOLUME_PANE = 64;
-  /** RSI·MACD 칸 높이(px). */
-  const OSC_PANE = 84;
+  /** RSI·MACD·CVD 칸 높이(px). */
+  const OSC_PANE = 92;
   let rsiSeries: ISeriesApi<'Line'> | null = null;
   let macdSeries: ISeriesApi<'Line' | 'Histogram'>[] = [];
   let cvdSeries: ISeriesApi<'Candlestick'> | null = null;
   const rsiOn = $derived(volumePane && !!show.rsi && !!overlays?.rsi);
   const macdOn = $derived(volumePane && !!show.macd && !!overlays?.macd);
-  const cvdOn = $derived(volumePane && !!show.cvd && !!overlays?.cvd);
+  // 값 있는 봉이 하나도 없는 CVD 는 칸을 만들지 않는다(빈 띠에 문장 금지, 정민님 10-19) — 까닭은 지표 창 줄의 툴팁(부모 `unavailable`).
+  const cvdOn = $derived(volumePane && !!show.cvd && !!overlays?.cvd && overlays.cvd.bars.some((b) => !!b?.candle));
   /** 가격 칸 아래 칸들의 합(거래량 + 켜진 RSI·MACD·CVD). */
   const lowerPanes = $derived((volumePane ? VOLUME_PANE : 0) + (rsiOn ? OSC_PANE : 0) + (macdOn ? OSC_PANE : 0) + (cvdOn ? OSC_PANE : 0));
+  type PaneSlots = { volume: number | null; rsi: number | null; macd: number | null; cvd: number | null };
+  /** 아래 칸 이름표 자리 — 라이브러리가 실제로 그린 칸의 위 끝(px, 차트 상자 기준). 재기 전엔 null(이름표 숨김). */
+  let paneTop = $state<PaneSlots>({ volume: null, rsi: null, macd: null, cvd: null });
+  /** 칸 번호(가격 = 0) — 지금 만든 칸 순서. */
+  let paneIndex: PaneSlots = { volume: null, rsi: null, macd: null, cvd: null };
+  /** 거래량 · CVD 축 단위 — 국장 = 만 · 억, 그 밖 = K · M. */
+  const krUnits = $derived(market === 'KR');
   /** CVD 값(주 수 — 정수, 부호). */
   const cvdFmt = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, signDisplay: 'exceptZero' });
   let host: HTMLDivElement;
@@ -552,31 +566,56 @@
     if (cvdSeries) chart.removeSeries(cvdSeries);
     cvdSeries = null;
     let pane = volumePane ? 2 : 1;
+    paneIndex = { volume: volumePane ? 1 : null, rsi: null, macd: null, cvd: null };
+    // 칸 위쪽은 이름표 줄(왼쪽 위)이 차지한다 — 선 · 막대가 이름표 밑으로 들어가지 않게 축 위 여백을 둔다.
+    const labelRoom = { top: 0.24, bottom: 0.06 };
     if (rsiOn && overlays?.rsi) {
-      rsiSeries = chart.addSeries(LineSeries, { color: c.ink2, lineWidth: 1, priceLineVisible: false, lastValueVisible: true, priceFormat: { type: 'price', precision: 1, minMove: 0.1 } }, pane);
+      // RSI = 0–100 고정 축(정수 눈금) · 30 · 70 기준선. 마지막 값 표지는 끈다(값은 칸 이름표에 — 눈금 글자를 가리지 않게).
+      rsiSeries = chart.addSeries(
+        LineSeries,
+        {
+          color: c.ink2,
+          lineWidth: 1,
+          priceLineVisible: false,
+          lastValueVisible: false,
+          priceFormat: { type: 'custom', minMove: 1, formatter: (v: number) => Math.round(v).toString() },
+          autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }),
+        },
+        pane,
+      );
       rsiSeries.setData(lineData(overlays.rsi.values, t));
+      rsiSeries.priceScale().applyOptions({ scaleMargins: { top: 0.2, bottom: 0.04 } });
       for (const level of [70, 30]) rsiSeries.createPriceLine({ price: level, color: c.line2, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false, title: '' });
-      chart.panes()[pane]?.setHeight(OSC_PANE);
+      paneIndex.rsi = pane;
       pane += 1;
     }
     if (macdOn && overlays?.macd) {
       const m = overlays.macd;
-      const hist = chart.addSeries(HistogramSeries, { priceLineVisible: false, lastValueVisible: false }, pane);
+      const dec = oscDecimals([m.macd, m.signal_line, m.histogram], digits);
+      const macdFmt = new Intl.NumberFormat('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec });
+      const macdFormat = { type: 'custom' as const, minMove: 10 ** -dec, formatter: (v: number) => macdFmt.format(v) };
+      const hist = chart.addSeries(HistogramSeries, { priceLineVisible: false, lastValueVisible: false, priceFormat: macdFormat }, pane);
       hist.setData(t.map((time, i) => {
         const v = m.histogram[i];
         return v === null || v === undefined || !Number.isFinite(v) ? { time } : { time, value: v, color: alpha(v >= 0 ? c.up : c.down, 0.45) };
       }));
-      const line = chart.addSeries(LineSeries, { color: c.ink, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false }, pane);
+      const line = chart.addSeries(LineSeries, { color: c.ink, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, priceFormat: macdFormat }, pane);
       line.setData(lineData(m.macd, t));
-      const sig = chart.addSeries(LineSeries, { color: c.accent, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false }, pane);
+      const sig = chart.addSeries(LineSeries, { color: c.accent, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, priceFormat: macdFormat }, pane);
       sig.setData(lineData(m.signal_line, t));
+      hist.priceScale().applyOptions({ scaleMargins: labelRoom });
       macdSeries = [hist, line, sig];
-      chart.panes()[pane]?.setHeight(OSC_PANE);
+      paneIndex.macd = pane;
       pane += 1;
     }
     if (cvdOn && overlays?.cvd) {
       const cv = overlays.cvd;
-      cvdSeries = chart.addSeries(CandlestickSeries, { upColor: c.up, downColor: c.down, borderVisible: true, wickVisible: true, priceLineVisible: false, lastValueVisible: true, priceFormat: { type: 'volume' } }, pane);
+      const kr = krUnits;
+      cvdSeries = chart.addSeries(
+        CandlestickSeries,
+        { upColor: c.up, downColor: c.down, borderVisible: true, wickVisible: true, priceLineVisible: false, lastValueVisible: false, priceFormat: { type: 'custom', minMove: 1, formatter: (v: number) => compactCount(v, kr) } },
+        pane,
+      );
       cvdSeries.setData(
         t.map((time, i): CandlestickData<Time> | WhitespaceData<Time> => {
           const b = cv.bars[i];
@@ -589,8 +628,47 @@
         }),
       );
       cvdSeries.createPriceLine({ price: 0, color: c.line2, lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false, title: '' });
-      chart.panes()[pane]?.setHeight(OSC_PANE);
+      cvdSeries.priceScale().applyOptions({ scaleMargins: labelRoom });
+      paneIndex.cvd = pane;
     }
+    sizePanes();
+  }
+
+  /**
+   * 칸 높이 — 칸마다 픽셀 높이를 늘이기 계수로 준다(가격 = `height`, 거래량 = VOLUME_PANE, 보조 = OSC_PANE). 계수는 비율이라
+   * 상자 높이가 바뀌어도(칸을 켜고 끔 · 창 크기) 칸끼리의 비가 지켜진다. 예전 `setHeight` 는 그 순간의 상자 높이로 계수를 셈해,
+   * 상자가 늘어난 뒤 칸이 밀려 이름표(고정 px 자리)와 어긋났다(정민님 10-19 — 거래량 막대가 RSI 이름표 칸에).
+   */
+  function sizePanes() {
+    if (!chart) return;
+    const panes = chart.panes();
+    panes[0]?.setStretchFactor(height);
+    for (let i = 1; i < panes.length; i++) panes[i].setStretchFactor(i === paneIndex.volume ? VOLUME_PANE : OSC_PANE);
+    measurePanes();
+  }
+
+  let measureFrame = 0;
+  /** 이 차트의 표(주문 창에 오른쪽 끝을 알릴 때). */
+  const plotOwner = Symbol('plot');
+  /** 이름표 자리 = 그린 칸의 실제 위 끝(라이브러리가 배치를 마친 다음 틀에서 잰다). */
+  function measurePanes() {
+    if (typeof requestAnimationFrame === 'undefined') return;
+    cancelAnimationFrame(measureFrame);
+    measureFrame = requestAnimationFrame(() => {
+      if (!chart || !box) return;
+      const panes = chart.panes();
+      const base = box.getBoundingClientRect().top;
+      const topOf = (i: number | null): number | null => {
+        if (i === null || !panes[i]) return null;
+        const el = panes[i].getHTMLElement();
+        if (el) return Math.round(el.getBoundingClientRect().top - base);
+        // 요소를 못 받으면 위 칸 높이 + 구분선 1px 씩을 더한다.
+        let y = 0;
+        for (let k = 0; k < i; k++) y += panes[k].getHeight() + 1;
+        return y;
+      };
+      paneTop = { volume: topOf(paneIndex.volume), rsi: topOf(paneIndex.rsi), macd: topOf(paneIndex.macd), cvd: topOf(paneIndex.cvd) };
+    });
   }
 
   function applyOverlays() {
@@ -1036,8 +1114,9 @@
         textColor: c.ink3,
         fontFamily: c.mono,
         fontSize: 12,
-        attributionLogo: true,
-        panes: { separatorColor: c.line, separatorHoverColor: c.line2, enableResize: false },
+        // 작업 차트(아래 칸 있음)는 로고 대신 출처 툴팁에 'TradingView Lightweight Charts' 표기(부모 ChartPanel) — 미니 차트는 로고 그대로.
+        attributionLogo: !volumePane,
+        panes: { separatorColor: c.line2, separatorHoverColor: c.line2, enableResize: false },
       },
       // 증권사 차트처럼 가로 · 세로 1px 격자(라이브러리가 장치 픽셀에 맞춰 긋는다).
       grid: { vertLines: { color: c.line }, horzLines: { color: c.line } },
@@ -1060,9 +1139,9 @@
       handleScroll: interactive ? { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false } : false,
       handleScale: interactive ? { mouseWheel: true, pinch: true, axisPressedMouseMove: true, axisDoubleClickReset: true } : false,
       kineticScroll: { touch: true, mouse: false },
+      // 가격 글자는 시리즈마다(`priceFormat`) — 차트 전체 `priceFormatter` 는 거래량 · RSI 칸 축까지 가격 자릿수로 덮었다(10-19).
       localization: {
         locale: 'ko-KR',
-        priceFormatter: (p: number) => fmt.format(p),
         timeFormatter: (t: Time) => timeText(t),
       },
     });
@@ -1086,8 +1165,15 @@
     candles.attachPrimitive(profile);
     if (volumePane) {
       // 거래량 = 가격 아래 별도 칸(트레이딩뷰처럼) — 오른쪽 축에 거래량 눈금.
-      volume = chart.addCustomSeries(new HtsVolumeSeries(), { priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false }, 1);
-      chart.panes()[1]?.setHeight(VOLUME_PANE);
+      // 축 = 짧은 정수 단위(2억 · 200M), 소수 없음. 위 여백 = 칸 이름표 줄.
+      volume = chart.addCustomSeries(
+        new HtsVolumeSeries(),
+        { priceFormat: { type: 'custom', minMove: 1, formatter: (v: number) => compactCount(v, krUnits) }, lastValueVisible: false, priceLineVisible: false },
+        1,
+      );
+      volume.priceScale().applyOptions({ scaleMargins: { top: 0.28, bottom: 0 } });
+      paneIndex.volume = 1;
+      sizePanes();
     } else {
       volume = chart.addCustomSeries(new HtsVolumeSeries(), { priceScaleId: 'vol', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false });
       chart.priceScale('vol').applyOptions({ scaleMargins: { top: interactive ? 0.84 : 0.86, bottom: 0 }, visible: false });
@@ -1095,7 +1181,11 @@
     chart.subscribeCrosshairMove(onCrosshair);
     chart.subscribeClick(onClick);
     chart.timeScale().subscribeVisibleLogicalRangeChange(onRange);
-    const ro = new ResizeObserver((entries) => (plotW = Math.floor(entries[0].contentRect.width)));
+    const ro = new ResizeObserver((entries) => {
+      plotW = Math.floor(entries[0].contentRect.width);
+      measurePanes();
+      onplotright?.(plotOwner, Math.round(box.getBoundingClientRect().right));
+    });
     ro.observe(box);
     // 두 번 누르기 = 처음 범위(마지막 initialSpan 봉).
     const reset = () => interactive && showLast(initialSpan);
@@ -1177,6 +1267,8 @@
       box.removeEventListener('lostpointercapture', lost, true);
       orderPriceLines = [];
       cancelAnimationFrame(easeRaf);
+      cancelAnimationFrame(measureFrame);
+      onplotright?.(plotOwner, null);
       rangeEase = null;
       ro.disconnect();
       chart?.remove();
@@ -1246,8 +1338,9 @@
   });
 
   $effect(() => {
-    chart?.applyOptions({ localization: { locale: 'ko-KR', priceFormatter: (p: number) => fmt.format(p), timeFormatter: (t: Time) => timeText(t) } });
-    candles?.applyOptions({ priceFormat: { type: 'price', precision: digits, minMove: 10 ** -digits } });
+    chart?.applyOptions({ localization: { locale: 'ko-KR', timeFormatter: (t: Time) => timeText(t) } });
+    const f = fmt;
+    candles?.applyOptions({ priceFormat: { type: 'custom', minMove: 10 ** -digits, formatter: (p: number) => f.format(p) } });
   });
 
   // ── 기간 단추 ──
@@ -1321,27 +1414,27 @@
         </div>
         {#if legendOpen}{@render legend(shownIndex)}{/if}
       </div>
-      {#if volumePane && shown}
-        <p class="vlg tnum" style:top="{height + 4}px">거래량 <b>{volumeText}</b>{#if shownBasis}<span class="basis">{shownBasis}</span>{/if}</p>
+      {#if volumePane && shown && paneTop.volume !== null}
+        <p class="vlg tnum" style:top="{paneTop.volume + 3}px">거래량 <b>{volumeText}</b>{#if shownBasis}<span class="basis">{shownBasis}</span>{/if}</p>
       {/if}
-      {#if rsiOn && overlays?.rsi}
+      {#if rsiOn && overlays?.rsi && paneTop.rsi !== null}
         {@const v = shownIndex !== null ? (overlays.rsi.values[shownIndex] ?? null) : null}
-        <p class="vlg tnum" style:top="{height + VOLUME_PANE + 4}px">RSI <span>{overlays.rsi.period}</span> <b>{v === null ? '—' : v.toFixed(1)}</b></p>
+        <p class="vlg tnum" style:top="{paneTop.rsi + 3}px">RSI <span>{overlays.rsi.period}</span> <b>{v === null ? '—' : v.toFixed(1)}</b></p>
       {/if}
-      {#if macdOn && overlays?.macd}
+      {#if macdOn && overlays?.macd && paneTop.macd !== null}
         {@const m = overlays.macd}
         {@const i = shownIndex}
-        <p class="vlg tnum" style:top="{height + VOLUME_PANE + (rsiOn ? OSC_PANE : 0) + 4}px">
+        <p class="vlg tnum" style:top="{paneTop.macd + 3}px">
           MACD <span>{m.fast} {m.slow} {m.signal}</span>
           <b>{i !== null && m.macd[i] !== null && m.macd[i] !== undefined ? fmt.format(m.macd[i] as number) : '—'}</b>
           <b class="sig">{i !== null && m.signal_line[i] !== null && m.signal_line[i] !== undefined ? fmt.format(m.signal_line[i] as number) : '—'}</b>
           <b class:up={(i !== null ? (m.histogram[i] ?? 0) : 0) > 0} class:down={(i !== null ? (m.histogram[i] ?? 0) : 0) < 0}>{i !== null && m.histogram[i] !== null && m.histogram[i] !== undefined ? fmt.format(m.histogram[i] as number) : '—'}</b>
         </p>
       {/if}
-      {#if cvdOn && overlays?.cvd}
+      {#if cvdOn && overlays?.cvd && paneTop.cvd !== null}
         {@const cv = overlays.cvd}
         {@const b = shownIndex !== null ? (cv.bars[shownIndex] ?? null) : null}
-        <p class="vlg tnum" style:top="{height + VOLUME_PANE + (rsiOn ? OSC_PANE : 0) + (macdOn ? OSC_PANE : 0) + 4}px">
+        <p class="vlg tnum" style:top="{paneTop.cvd + 3}px">
           CVD <span>{CVD_PERIOD_LABEL[cv.period] ?? cv.period}마다 0부터 · 속 빈 봉 = 근사</span>
           {#if b?.candle}
             <b class:up={b.candle[3] > b.candle[0]} class:down={b.candle[3] < b.candle[0]}>{cvdFmt.format(b.candle[3])}</b>
@@ -1518,10 +1611,10 @@
     transform: rotate(180deg);
   }
 
-  /* 거래량 칸 이름표 — 왼쪽 아래 차트 라이브러리 표기(필수)와 겹치지 않게 오른쪽으로 띄운다. */
+  /* 아래 칸 이름표 — 각 칸의 왼쪽 위(칸 위 끝은 그린 뒤 잰 값). 로고는 끄고 출처 툴팁에 표기. */
   .vlg {
     position: absolute;
-    left: 44px;
+    left: 6px;
     z-index: 2;
     display: flex;
     gap: 8px;

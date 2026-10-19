@@ -3,7 +3,7 @@
    * 장중 수급 패널(DESK-1018 §3.5 C6 — 종목분석 수급·시장 절 맨 위, 일별 투자자 수급 위). 서버 `ui.instrument_flow_intraday.v1` 그대로:
    * 요약 한 줄 → 투자자(국장: 외국계 창구 · 프로그램 순매수 선 + 추정 가집계 점 — 차수는 KIS 입력 구분 코드, 시각 = 처음 받은 시각) →
    * 체결강도 · 체결 주도 거래량(분) → 대량체결 테이프(시각 · 가격 · 수량 · 금액 · 주도 방향) → 10단 잔량 변화(합계 선 + 단별 증감 열지도).
-   * 미장은 같은 자리에 시장이 원천을 가진 것만 — 투자자 유형별은 "미지원", FINRA 공매도는 "원천 정지" 사유 그대로.
+   * 미장은 같은 자리에 시장이 원천을 가진 것만 — 투자자 유형별 구획은 그리지 않는다(원천이 없는 시장, 정민님 10-19), FINRA 공매도는 "원천 정지" 사유 그대로.
    * 체결 주도 방향(매수/매도)과 투자자 유형은 다른 축이라 다른 줄 · 이름표로 둔다(같은 색 축에 섞지 않음 — §1.4).
    * 프로그램 금액은 단위가 확인되지 않아 원문 숫자 + "단위 미확인"으로만(돈으로 보이지 않는다).
    * 화면이 하는 계산 = 선 · 막대 · 칸 좌표뿐(값 · 판정은 서버). 다시 받기 = 부모(AnalysisPage)의 15초 주기 조회.
@@ -125,7 +125,8 @@
     </p>
 
     <div class="blocks">
-      <!-- 투자자 -->
+      <!-- 투자자(국장만 — 미장은 투자자 유형별 원천이 없어 구획을 그리지 않는다) -->
+      {#if market === 'KR'}
       <div class="blk">
         <h4 class="bt">투자자 수급{#if d.investor.date}<span class="k"> · {d.investor.date}</span>{/if}{#if statusMark(d.investor.status, d.investor.status_reason)}<Mark reason={statusMark(d.investor.status, d.investor.status_reason) ?? ''} tone={d.investor.status === 'STALE' ? 'warn' : 'muted'} label="투자자 수급" />{/if}</h4>
         {#if d.investor.status === 'NOT_IN_MARKET'}
@@ -158,6 +159,7 @@
           {/if}
         {/if}
       </div>
+      {/if}
 
       <!-- 체결강도 -->
       <div class="blk">

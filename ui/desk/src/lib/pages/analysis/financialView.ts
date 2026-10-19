@@ -47,3 +47,94 @@ export function financialMethod(method: string | null): string {
     FISCAL_CALENDAR_PRIOR_YEAR: '전년 같은 회계 기간 대비 — 52·53주 회계연도라 끝 날짜가 며칠 다름' };
   return method === null ? '' : labels[method] ?? method;
 }
+
+/** 회계 기간 이름 — 연간 = `FY2026`, 분기 = `FY2027 Q1`(회사 회계연도 그대로 — 달력 달은 `monthsLabel`). */
+export function fiscalLabel(year: unknown, quarter: unknown): string {
+  const y = typeof year === 'number' && Number.isInteger(year) ? String(year) : '—';
+  return typeof quarter === 'number' && Number.isInteger(quarter) ? `FY${y} Q${quarter}` : `FY${y}`;
+}
+
+/** 서버가 그 기간 행에 실은 실제 보고 시작 · 끝(SEC 계정 영수증 `flow_receipt.fields.<계정>.start/end`). 없으면 null(국장 DART 행은 싣지 않음). */
+export interface PeriodSpan {
+  start: string | null;
+  end: string;
+}
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+export function periodSpan(row: FinancialPeriodRow | null | undefined): PeriodSpan | null {
+  const receipt = row?.flow_receipt;
+  const fields = receipt && typeof receipt === 'object' ? (receipt as FinancialPeriodRow).fields : null;
+  if (!fields || typeof fields !== 'object') return null;
+  for (const key of ['revenue', 'net_income', 'operating_profit', 'operating_cash_flow']) {
+    const f = (fields as FinancialPeriodRow)[key];
+    if (!f || typeof f !== 'object') continue;
+    const { start, end } = f as FinancialPeriodRow;
+    if (typeof end === 'string' && DATE.test(end)) return { start: typeof start === 'string' && DATE.test(start) ? start : null, end };
+  }
+  return null;
+}
+
+/** 하루 뒤(YYYY-MM-DD, UTC 달력 — 시각 없음). */
+function nextDay(date: string): string {
+  const [y, m, d] = date.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
+}
+
+/**
+ * 분기 하나의 실제 기간 — 그 분기 행이 있으면 그 행의 영수증, 4분기처럼 행이 없으면(연간 − 앞 세 분기로만 계산) 같은 회계연도 3분기 끝 다음 날 ~
+ * 연간 끝(둘 다 서버 영수증의 날짜). 못 정하면 null.
+ */
+export function quarterSpan(rows: readonly FinancialPeriodRow[], year: number, quarter: number): PeriodSpan | null {
+  const own = rows.find((r) => r.period_type === 'QUARTERLY' && r.fiscal_year === year && r.fiscal_quarter === quarter);
+  if (own) return periodSpan(own);
+  if (quarter !== 4) return null;
+  const annual = periodSpan(rows.find((r) => r.period_type === 'ANNUAL' && r.fiscal_year === year));
+  if (!annual) return null;
+  const q3 = periodSpan(rows.find((r) => r.period_type === 'QUARTERLY' && r.fiscal_year === year && r.fiscal_quarter === 3));
+  return { start: q3 ? nextDay(q3.end) : null, end: annual.end };
+}
+
+/**
+ * 기간이 덮는 달력 달 — `26.02–04`(같은 해) · `25.02–26.01`(해를 넘김). 52·53주 회계연도의 끝이 달 중간이면 그 기간이 대부분 덮는 달로
+ * (시작일이 16일 이후면 다음 달부터, 끝이 15일 전이면 앞 달까지). 시작을 모르면 끝 날짜만 `~26.01.25`.
+ */
+export function monthsLabel(span: PeriodSpan | null): string | null {
+  if (!span) return null;
+  const [ey, em, ed] = span.end.split('-').map(Number);
+  if (!span.start) return `~${String(ey).slice(2)}.${String(em).padStart(2, '0')}.${String(ed).padStart(2, '0')}`;
+  const [sy, sm, sd] = span.start.split('-').map(Number);
+  let fy = sy;
+  let fm = sm;
+  if (sd > 15) {
+    fm += 1;
+    if (fm > 12) {
+      fm = 1;
+      fy += 1;
+    }
+  }
+  let ty = ey;
+  let tm = em;
+  if (ed < 15) {
+    tm -= 1;
+    if (tm < 1) {
+      tm = 12;
+      ty -= 1;
+    }
+  }
+  const yy = (y: number) => String(y).slice(2);
+  const mm = (m: number) => String(m).padStart(2, '0');
+  if (fy === ty && fm === tm) return `${yy(fy)}.${mm(fm)}`;
+  return fy === ty ? `${yy(fy)}.${mm(fm)}–${mm(tm)}` : `${yy(fy)}.${mm(fm)}–${yy(ty)}.${mm(tm)}`;
+}
+
+/** 기간 툴팁의 실제 날짜 — `2026-01-26 ~ 2026-04-26`. */
+export function spanText(span: PeriodSpan | null): string | null {
+  return span ? `${span.start ?? '시작 미확인'} ~ ${span.end}` : null;
+}
+
+/** 서버 빈칸 사유(`<칸>_blank_reason` — 글자 또는 `{text}`) 글자. */
+export function blankText(row: FinancialPeriodRow | null | undefined, key: string): string | null {
+  const v = row?.[`${key}_blank_reason`];
+  if (typeof v === 'string' && v) return v;
+  if (v && typeof v === 'object' && typeof (v as FinancialPeriodRow).text === 'string') return (v as FinancialPeriodRow).text as string;
+  return null;
+}

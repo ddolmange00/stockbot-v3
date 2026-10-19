@@ -609,7 +609,7 @@
   function move(e: PointerEvent): void {
     if (!grab) return;
     const p = clampPos(e.clientX - grab.dx, e.clientY - grab.dy);
-    orderDraft.place(p.x, p.y);
+    orderDraft.place(p.x, p.y, viewW, viewH);
   }
   function up(): void {
     grab = null;
@@ -620,7 +620,7 @@
     e.preventDefault();
     const r = box.getBoundingClientRect();
     const p = clampPos(r.left + step[0] * NUDGE_PX, r.top + step[1] * NUDGE_PX);
-    orderDraft.place(p.x, p.y);
+    orderDraft.place(p.x, p.y, viewW, viewH);
   }
   let sheetFull = $state(false);
   let sheetGrab: { y: number } | null = null;
@@ -650,11 +650,41 @@
   }
   // 기억한 자리(D6 B) — 없으면 화면 오른쪽 아래. 펼치거나 접어 크기가 바뀌거나 화면을 줄였으면 상자 전체가 보이게 안으로 당긴다(저장값은
   // 그대로, 다음 끌기에 바뀐다).
+  // 차트 가격축을 덮지 않게(정민님 10-19 "주문 창이 차트 아래를 가림") — 작업 차트 상자의 오른쪽 끝(화면 x, 차트가 크기 바뀔 때마다 알림).
+  // 세로 스크롤로는 바뀌지 않는다.
+  const chartRight = $derived(orderDraft.chartRight);
+  /** 왼쪽 x 를 차트 오른쪽 끝 밖으로 민다(화면 안에 들어갈 때만 — 못 들어가면 화면 오른쪽 끝에 붙여 덮는 폭을 가장 작게). */
+  function besideChart(x: number): number {
+    if (chartRight === null || x >= chartRight + DOCK_GAP) return x;
+    return Math.round(Math.max(0, Math.min(chartRight + DOCK_GAP, viewW - boxW)));
+  }
+  /** 화면 가장자리 · 차트와의 띄움(px). */
+  const DOCK_GAP = 12;
+  // 기억한 자리(D6 B) — 없으면 화면 오른쪽 아래(차트 가격축 밖). 펼치거나 접어 크기가 바뀌거나 화면을 줄였으면 상자 전체가 보이게 안으로
+  // 당기고, 화면 크기가 기억할 때와 달라 차트 위에 오게 됐으면 차트 밖으로 민다(저장값은 그대로, 다음 끌기에 바뀐다). 끄는 동안은 손 그대로.
+  /** 차트 옆 빈자리가 이 폭 이상이면 상자를 그 폭으로 좁혀 차트 옆에 둔다(이름은 말줄임 대신 줄 안에서 줄어듦 — `.nm`). */
+  const MIN_FIT = 280;
+  const fit = $derived.by(() => {
+    if (chartRight === null) return null;
+    const room = Math.floor(viewW - chartRight - 2 * DOCK_GAP);
+    return room >= MIN_FIT ? room : null;
+  });
+  /** 자리 글(왼쪽 위) — 차트 옆(가격축 밖)에 놓이면 그 빈자리 폭으로 좁힌다. */
+  function placed(x: number, y: number): string {
+    const beside = fit !== null && chartRight !== null && x >= chartRight;
+    const w = beside && fit !== null ? Math.min(boxW, fit) : boxW;
+    const at = { x: Math.round(Math.max(0, Math.min(viewW - w, x))), y: Math.round(Math.max(0, Math.min(viewH - boxH, y))) };
+    return `left:${at.x}px;top:${at.y}px${beside ? `;max-width:${fit}px` : ''}`;
+  }
   const where = $derived.by(() => {
     const p = orderDraft.pos;
-    if (!p) return 'right:24px;bottom:24px';
-    const at = clampPos(p.x, p.y);
-    return `left:${at.x}px;top:${at.y}px`;
+    if (!p) {
+      if (!boxW || !boxH) return `right:${DOCK_GAP}px;bottom:${DOCK_GAP}px`;
+      const w = fit !== null ? Math.min(boxW, fit) : boxW;
+      return placed(besideChart(viewW - w - DOCK_GAP), viewH - boxH - DOCK_GAP);
+    }
+    const resized = p.vw === null || p.vh === null || p.vw !== viewW || p.vh !== viewH;
+    return placed(resized ? besideChart(p.x) : p.x, p.y);
   });
 
   // 접힌 상자의 보유 — 고른 계좌 장부의 이 종목 로트 수량 합(장부 값 그대로 더함). 못 말하면 까닭을.

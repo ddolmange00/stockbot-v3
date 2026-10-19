@@ -16,12 +16,21 @@ function rowsKey(lines: readonly Line[]): string {
 }
 const OPEN_KEY = 'desk.orderTicket.open';
 
-function readPos(): { x: number; y: number } | null {
+/** 기억한 상자 자리 — 왼쪽 위(px)와 그때의 화면 크기(옛 저장값 = null). 화면 크기가 달라지면 창이 차트 밖으로 다시 민다. */
+export interface DockPos {
+  x: number;
+  y: number;
+  vw: number | null;
+  vh: number | null;
+}
+
+function readPos(): DockPos | null {
   try {
     const raw = localStorage.getItem(POS_KEY);
     if (!raw) return null;
-    const v = JSON.parse(raw) as { x?: unknown; y?: unknown };
-    return typeof v.x === 'number' && typeof v.y === 'number' ? { x: v.x, y: v.y } : null;
+    const v = JSON.parse(raw) as { x?: unknown; y?: unknown; vw?: unknown; vh?: unknown };
+    if (typeof v.x !== 'number' || typeof v.y !== 'number') return null;
+    return { x: v.x, y: v.y, vw: typeof v.vw === 'number' ? v.vw : null, vh: typeof v.vh === 'number' ? v.vh : null };
   } catch {
     return null;
   }
@@ -77,7 +86,19 @@ class OrderDraftStore {
   /** 익절선 제안(차트에서 익절선을 끈 자리 · 주문 창에서 정하기) — 보내 러너가 적용하기 전까지 원래 선은 그대로. */
   tpMove = $state<{ position_id: string; price: string } | null>(null);
   /** 창의 자리(화면 왼쪽 위 기준 px) — 없으면 기본 자리. */
-  pos = $state<{ x: number; y: number } | null>(readPos());
+  pos = $state<DockPos | null>(readPos());
+  /** 작업 차트 상자의 오른쪽 끝(화면 x, 가격축 포함) — 차트가 알린다(`CandleChart` `onplotright`). 상자가 기본 자리에서 이 밖에 선다. 차트 없음 = null. */
+  chartRight = $state<number | null>(null);
+  /** 차트마다 마지막으로 알린 오른쪽 끝 — 새 차트가 먼저 서고 옛 차트가 늦게 지워져도 남은 차트의 값이 지켜진다. */
+  #plots = new Map<symbol, number>();
+
+  /** 작업 차트가 오른쪽 끝을 알린다(null = 그 차트가 사라짐). */
+  plotRight(owner: symbol, right: number | null): void {
+    if (right === null) this.#plots.delete(owner);
+    else this.#plots.set(owner, right);
+    const next = this.#plots.size ? Math.max(...this.#plots.values()) : null;
+    if (next !== this.chartRight) this.chartRight = next;
+  }
 
   draft(): Draft {
     return {
@@ -349,8 +370,8 @@ class OrderDraftStore {
     else if (key === 'tp') this.tp = text;
   }
 
-  place(x: number, y: number): void {
-    this.pos = { x, y };
+  place(x: number, y: number, vw: number | null = null, vh: number | null = null): void {
+    this.pos = { x, y, vw, vh };
     try {
       localStorage.setItem(POS_KEY, JSON.stringify(this.pos));
     } catch {

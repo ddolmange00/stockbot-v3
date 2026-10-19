@@ -34,11 +34,13 @@
     { key: 'institutional_ownership', title: '기관 보유' },
   ];
 
+  /** 국장에만 있는 수급 구획(투자자 유형별 · 신용) — 미장이면 비어 있는 것이 당연해 '없는 항목'에도 적지 않는다(정민님 10-19). */
+  const KR_ONLY: ReadonlySet<keyof FlowBody> = new Set(['supply_snapshot', 'investor_flow', 'credit_balance']);
   const isEmpty = (b: Block) => b.value === null || (Array.isArray(b.value) && b.value.length === 0) || (typeof b.value === 'object' && b.value !== null && Object.keys(b.value).length === 0);
   const present = $derived(BLOCKS.filter((x) => !isEmpty(body[x.key] as Block)));
   const absent = $derived([
-    ...(market === 'US' || !body.investor_daily ? [{ title: '종목 투자자 순매수(일별)', reason: body.investor_blank_reason }] : []),
-    ...BLOCKS.filter((x) => isEmpty(body[x.key] as Block)).map((x) => ({ title: x.title, reason: (body[x.key] as Block).blank_reason })),
+    ...(market === 'KR' && !body.investor_daily ? [{ title: '종목 투자자 순매수(일별)', reason: body.investor_blank_reason }] : []),
+    ...BLOCKS.filter((x) => isEmpty(body[x.key] as Block) && !(market === 'US' && KR_ONLY.has(x.key))).map((x) => ({ title: x.title, reason: (body[x.key] as Block).blank_reason })),
     ...(isEmpty(body.governance) ? [{ title: '지배구조·자본거래', reason: body.governance.blank_reason }] : []),
   ]);
 

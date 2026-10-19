@@ -38,14 +38,13 @@
   import ConsensusBlock from './blocks/ConsensusBlock.svelte';
   import DilutionBlock from './blocks/DilutionBlock.svelte';
   import EarningsDateBlock from './blocks/EarningsDateBlock.svelte';
-  import EarningsTrend from './blocks/EarningsTrend.svelte';
+  import FinancialsPanel from './blocks/FinancialsPanel.svelte';
   import EvidenceBlock from './blocks/EvidenceBlock.svelte';
   import FundComposition from './blocks/FundComposition.svelte';
   import FundHoldersBlock from './blocks/FundHoldersBlock.svelte';
   import MarketFlowBlock from './blocks/MarketFlowBlock.svelte';
   import NewsBlock from './blocks/NewsBlock.svelte';
   import OwnershipBlock from './blocks/OwnershipBlock.svelte';
-  import PiotroskiBlock from './blocks/PiotroskiBlock.svelte';
   import ResearchFold from './blocks/ResearchFold.svelte';
   import SectorPlace from './blocks/SectorPlace.svelte';
   import UsResearchBlock from './blocks/UsResearchBlock.svelte';
@@ -55,7 +54,6 @@
   import ChartPanel from './ChartPanel.svelte';
   import OrderTicket from './OrderTicket.svelte';
   import { chartPrefs, setReading } from './chartPrefs.svelte';
-  import FinancialComparison from './FinancialComparison.svelte';
   import FlowDays from './FlowDays.svelte';
   import FlowIntradayPanel from './FlowIntradayPanel.svelte';
   import { FLOW_INTRADAY_POLL_MS, FLOW_INTRADAY_IDLE_POLL_MS } from '../../data/flowIntraday';
@@ -628,36 +626,33 @@
           </LazySection>
           {:else if activeSection === 'fundamentals'}
           <LazySection id="fundamentals" {onneed} folded={foldOf('fundamentals')}>
-            <h3 class="sub first">실적</h3>
+            <!-- 정민님 10-19: 1줄 실적 추이 | 피오트로스키 · 2줄 재무제표 표 하나(연간 · 분기 · TTM) · 3줄 컨센서스 | 밸류에이션. 같은 숫자는 한 곳. -->
             {#if finBody}
-              <EarningsTrend body={finBody} market={mkt} />
+              <FinancialsPanel body={finBody} market={mkt} />
             {:else}
               {@render bodyState(fin.state, fin.state.env?.data.content ? null : (fin.state.env?.data.blank_reason ?? null), '재무', () => finReq && fin.reload(finReq))}
-            {/if}
-            <h3 class="sub">컨센서스</h3>
-            {#if consBody}
-              <ConsensusBlock body={consBody} market={mkt} price={liveQuote?.price ?? lastBar?.close ?? null} />
-            {:else}
-              {@render bodyState(cons.state, cons.state.env?.data.content ? null : (cons.state.env?.data.blank_reason ?? null), '컨센서스', () => consReq && cons.reload(consReq))}
             {/if}
             {@render partTail('earnings')}
-
-            <h3 class="sub">재무제표</h3>
-            {#if finBody}
-              <FinancialComparison block={finBody.comparison} />
-              <h3 class="sub">피오트로스키 9항목</h3>
-              <PiotroskiBlock body={finBody} />
-            {:else}
-              {@render bodyState(fin.state, fin.state.env?.data.content ? null : (fin.state.env?.data.blank_reason ?? null), '재무', () => finReq && fin.reload(finReq))}
-            {/if}
             {@render partTail('statements')}
 
-            <h3 class="sub">밸류에이션</h3>
-            {#if finBody}
-              <ValuationBlock body={finBody} market={mkt} />
-            {:else}
-              {@render bodyState(fin.state, fin.state.env?.data.content ? null : (fin.state.env?.data.blank_reason ?? null), '밸류에이션', () => finReq && fin.reload(finReq))}
-            {/if}
+            <div class="duo">
+              <div>
+                <h3 class="sub">컨센서스</h3>
+                {#if consBody}
+                  <ConsensusBlock body={consBody} market={mkt} price={liveQuote?.price ?? lastBar?.close ?? null} />
+                {:else}
+                  {@render bodyState(cons.state, cons.state.env?.data.content ? null : (cons.state.env?.data.blank_reason ?? null), '컨센서스', () => consReq && cons.reload(consReq))}
+                {/if}
+              </div>
+              <div>
+                <h3 class="sub">밸류에이션</h3>
+                {#if finBody}
+                  <ValuationBlock body={finBody} market={mkt} />
+                {:else}
+                  {@render bodyState(fin.state, fin.state.env?.data.content ? null : (fin.state.env?.data.blank_reason ?? null), '밸류에이션', () => finReq && fin.reload(finReq))}
+                {/if}
+              </div>
+            </div>
             {@render partTail('valuation')}
           </LazySection>
           {:else if activeSection === 'fund'}
@@ -685,11 +680,10 @@
               <FlowIntradayPanel market={mkt} env={flowNow.state.env} error={flowNow.state.error} pending={flowNow.state.pending} onretry={() => flowNowReq && flowNow.reload(flowNowReq)} />
             {/if}
             <SummaryPanel market={mkt} body={overviewBody} chart={daily} rows={['trend', 'position', 'flow']} source={false} />
+            <!-- 투자자 수급은 국장만(미장은 원천이 없는 항목 — 구획 · 안내 줄 모두 두지 않는다, 정민님 10-19). -->
             {#if mkt === 'KR'}
               <h3 class="sub">투자자 수급</h3>
               <FlowDays daily={flowBody?.investor_daily ?? null} blank={flowBody?.investor_blank_reason ?? null} />
-            {:else}
-              <p class="dim">이 시장에 없는 항목: 투자자별 수급(외국인·기관·개인 — 미국은 공개 원천 없음)</p>
             {/if}
             {#if flowBody}
               <MarketFlowBlock body={flowBody} market={mkt} funds={funds.state} onfunds={() => document.getElementById('part-shareholder')?.scrollIntoView({ block: 'start' })} />
@@ -1000,6 +994,21 @@
 
   .sub.part {
     scroll-margin-top: calc(var(--masthead-h) + 52px);
+  }
+
+  /* 실적·밸류 3줄 = 컨센서스 | 밸류에이션(정민님 10-19). 좁으면 위아래. */
+  .duo {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 var(--gutter, 32px);
+    align-items: start;
+    border-top: 1px solid var(--line);
+  }
+
+  @media (max-width: 900px) {
+    .duo {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 
   /* 밀도(정민님 10-19 "가로로 길게 꾸역꾸역 화면 채우기 금지") — 절 안의 표는 내용 폭까지만. */
