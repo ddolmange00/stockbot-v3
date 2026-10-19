@@ -1,0 +1,187 @@
+/*
+ * 시스템 페이지 공통 꼴(TERDIEN 시안 Sys* 10-19) — 박스 없이 얇은 가로줄 · 촘촘한 표 · 요약 한 줄 맨 위.
+ * 모든 선택자는 `.sys` 아래에만 걸린다(다른 페이지로 새지 않게).
+ */
+.sys {
+  display: grid;
+  gap: 0;
+  min-width: 0;
+  font-size: 13px;
+}
+.sys .m {
+  font-family: var(--f-mono);
+  font-variant-numeric: tabular-nums;
+}
+.sys .mu {
+  color: var(--ink3);
+}
+.sys .i2 {
+  color: var(--ink2);
+}
+.sys .ok {
+  color: var(--ok);
+}
+.sys .wn {
+  color: var(--warn);
+}
+.sys .sum {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin: 0;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 15px;
+  font-weight: 500;
+}
+.sys .sum .part {
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--ink2);
+}
+.sys .sum b {
+  font-weight: 600;
+  color: var(--ink);
+}
+.sys .dot {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--line2);
+  vertical-align: 0;
+}
+.sys .dot.ok {
+  background: var(--ok);
+}
+.sys .dot.warn {
+  background: var(--warn);
+}
+.sys .dot.crit {
+  background: var(--crit, var(--up));
+}
+.sys .dot.info {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--ink3);
+}
+.sys .dot.live {
+  background: var(--live);
+}
+.sys .dot.blink {
+  animation: sys-blink 1.1s steps(2, jump-none) infinite;
+}
+@keyframes sys-blink {
+  50% {
+    opacity: 0.25;
+  }
+}
+.sys .sec {
+  padding: 14px 0 6px;
+  min-width: 0;
+}
+.sys .sh {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.sys .sh .mu {
+  font-weight: 400;
+  font-size: 12px;
+}
+.sys .tw {
+  overflow-x: auto;
+}
+.sys .t {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.sys .t th {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink3);
+  text-align: left;
+  white-space: nowrap;
+}
+.sys .t td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+  vertical-align: baseline;
+}
+.sys .t td.wrap {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.sys .t tbody tr:hover td {
+  background: var(--s2);
+}
+.sys .t .r {
+  text-align: right;
+}
+.sys .t th:first-child,
+.sys .t td:first-child {
+  padding-left: 0;
+}
+.sys .cols {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 0 32px;
+}
+.sys .kv {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 16px;
+  margin: 0;
+  font-size: 13px;
+}
+.sys .kv dt {
+  color: var(--ink3);
+  white-space: nowrap;
+}
+.sys .kv dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sys .blank {
+  margin: 0;
+  padding: 4px 0;
+  font-size: 12px;
+  color: var(--ink3);
+}
+.sys .tog {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  color: var(--ink2);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.sys .tog:hover {
+  color: var(--ink);
+}
+.sys button:focus-visible,
+.sys a:focus-visible,
+.sys input:focus-visible,
+.sys select:focus-visible {
+  outline: 2px solid var(--pt);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sys .dot.blink {
+    animation: none;
+  }
+}
