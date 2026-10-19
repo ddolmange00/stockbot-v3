@@ -22,7 +22,7 @@
 
 [table]
 machine = "ladder"
-version = "ladder.2026-10-19.1"
+version = "ladder.2026-10-19.2"
 events = ["mark_rearm", "mark", "main_trigger", "main_sent", "pyramid_armed", "candidate_closed", "drain", "clock"]
 
 # ── a print (ladder_mark_step, ladder_step, rearm_legs) ─────────────────────────
@@ -72,6 +72,35 @@ when = "held_entry_withdrawal"
 id = "l4"
 event = ["mark_rearm", "mark"]
 when = "contradicted OR NOT lot_open_or_reducing OR NOT lot_holds_shares OR entry_is_live OR NOT mark_actionable"
+
+# Lead int78 (10-19, owner ticket design 2026-10-19): a print at or under the person's highest
+# stop line in force folds every leg of theirs the price came to that has not filled - never
+# sent under a standing line (their `stop` is that line), never kept to buy back what the line's
+# sale just sold. A planned leg is written off, a working one asked to cancel, a carried-over one
+# (reaped, waiting for its next session) marked so it is never laid again.
+[[row]]
+id = "l5r"
+state = ["Reaped"]
+event = "mark_rearm"
+when = "rung_is_persons_leg AND price_le_stop AND price_le_leg_level"
+do = ["record(LADDER_LEG_WITHDRAWN_BELOW_STOP)"]
+code = "LADDER_LEG_WITHDRAWN_BELOW_STOP"
+
+[[row]]
+id = "l5f"
+state = ["Planned"]
+event = "mark"
+when = "rung_is_persons_leg AND price_le_stop AND price_le_leg_level"
+do = ["discard_rung(LADDER_LEG_WITHDRAWN_BELOW_STOP)"]
+code = "LADDER_LEG_WITHDRAWN_BELOW_STOP"
+
+[[row]]
+id = "l5c"
+state = ["Working"]
+event = "mark"
+when = "rung_is_persons_leg AND price_le_stop AND price_le_leg_level"
+do = ["cancel(LADDER_LEG_WITHDRAWN_BELOW_STOP)"]
+code = "LADDER_LEG_WITHDRAWN_BELOW_STOP"
 
 [[row]]
 id = "l5"

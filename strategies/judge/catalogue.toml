@@ -1472,6 +1472,12 @@ owner = "de"
 note = "the subject is a pyramid add rung (RungKind::Pyramid)"
 
 [[predicate]]
+name = "rung_is_persons_leg"
+unknown = "skip"
+owner = "de"
+note = "the subject is one of the person's own legs - a ticket's leg or a person's add (manage::persons_rung: LadderRung::human_risk, TicketLines::legs; owner ticket design 2026-10-19): judged against the highest stop line in force and folded at or under it (lead int78)"
+
+[[predicate]]
 name = "rung_is_persons_add"
 unknown = "skip"
 under_not = "judgment state the host always has (the rung's own human_risk): never unknown"

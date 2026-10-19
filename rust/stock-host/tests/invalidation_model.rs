@@ -2875,9 +2875,10 @@ fn a_resting_take_profit_yields_to_the_lots_decided_exit() {
     assert_eq!(plan.intents[0].qty(), shares(STARTER_QTY), "the whole lot");
 }
 
-/// Lead int75 D (10-19): the person's legs are judged against the highest stop line in force — a
-/// print under it (a gap past the legs, over the lot's stop) sends no leg marketable below the
-/// standing line beside its sale; the legs stay planned.
+/// Lead int75 D and int78 (10-19): the person's legs are judged against the highest stop line in
+/// force — a print under it (a gap past the legs, over the lot's stop) sends no leg below the
+/// standing line beside its sale, and folds every leg it came to (`LADDER_LEG_WITHDRAWN_BELOW_STOP`,
+/// ladder l5f): none is kept to buy back what the line's sale sells.
 #[test]
 fn a_gap_under_a_higher_stop_line_sends_no_leg_under_it() {
     let mut lot = Lot::ticket_filled(&ticket(Vec::new(), None));
@@ -2887,6 +2888,15 @@ fn a_gap_under_a_higher_stop_line_sends_no_leg_under_it() {
         .filter(|(_, plan)| plan.intents[0].side() == Side::Buy)
         .count();
     assert_eq!(buys, 0, "{:?}", gap.outputs);
-    assert_eq!(lot.rung("leg2"), RungStatus::Planned);
-    assert_eq!(lot.rung("leg3"), RungStatus::Planned);
+    for leg in ["leg2", "leg3"] {
+        assert_eq!(lot.rung(leg), RungStatus::Discarded, "{leg}");
+        assert_eq!(
+            lot.memory()
+                .ticket()
+                .and_then(|ticket| ticket.ended.get(leg))
+                .map(String::as_str),
+            Some("LADDER_LEG_WITHDRAWN_BELOW_STOP"),
+            "{leg}"
+        );
+    }
 }

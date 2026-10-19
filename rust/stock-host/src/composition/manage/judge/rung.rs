@@ -204,8 +204,14 @@ pub fn leg_rearms(
         return Some(false);
     };
     // Over the highest stop line in force (owner ticket design 2026-10-19): a leg a person's
-    // raised line reached is never laid again.
-    if rung.kind() != RungKind::Ladder
+    // raised line reached is never laid again — nor one a print at or under that line folded
+    // while it waited (`TicketLines::ended`, ladder l5r, lead int78).
+    let folded = memory
+        .ticket
+        .as_ref()
+        .is_some_and(|ticket| ticket.ended.contains_key(rung.id().as_str()));
+    if folded
+        || rung.kind() != RungKind::Ladder
         || rung.status() != RungStatus::Reaped
         || rung.filled_qty() != 0
         || super::super::highest_stop_line(memory, state)
@@ -390,6 +396,11 @@ impl Family for RungCtx<'_> {
             "rung_is_persons_add" => truth(|c, _| {
                 Ok(c.plan_rung()
                     .is_some_and(|rung| rung.human_risk().is_some()))
+            }),
+            // Owner ticket design 2026-10-19 (lead int78): one of the person's own legs.
+            "rung_is_persons_leg" => truth(|c, _| {
+                Ok(c.plan_rung()
+                    .is_some_and(|rung| super::super::persons_rung(&c.lot.memory, rung)))
             }),
             "rung_is_entry" => truth(|c, _| Ok(c.rung == RungRef::Entry)),
             // FLOW-1018 §1-5 rule 4: an absorption add (the reducer rung's mark) — of the filing
