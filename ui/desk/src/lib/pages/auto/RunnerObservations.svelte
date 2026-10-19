@@ -97,7 +97,7 @@
   {/if}
 {/snippet}
 
-<Section id="{market}-zo" title="러너 관측 — 지금" {meta}>
+<Section dense id="{market}-zo" title="러너 관측" {meta}>
   {#if error && !data}
     <ErrorState {error} {pending} onretry={load} compact />
   {:else if !data}
@@ -132,7 +132,7 @@
 <style>
   .obs {
     display: grid;
-    gap: 10px;
+    gap: 0;
     min-width: 0;
   }
 
@@ -141,16 +141,19 @@
     grid-template-columns: minmax(96px, 9em) minmax(0, 1fr);
     column-gap: 12px;
     min-width: 0;
+    padding: 4px 0;
+    border-bottom: 1px solid var(--line);
   }
 
   dt {
-    font-size: var(--fs-13);
-    color: var(--ink2);
+    font-size: var(--fs-12);
+    color: var(--ink3);
   }
 
   dd {
     min-width: 0;
-    font-size: var(--fs-13);
+    margin: 0;
+    font-size: var(--fs-12);
   }
 
   .rows {

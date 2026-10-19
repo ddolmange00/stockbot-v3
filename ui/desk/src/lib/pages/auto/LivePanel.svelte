@@ -165,6 +165,7 @@
   <p class="quiet">실거래 계좌 — {reasonText(data.blank_reason)}</p>
 {:else if data || error}
   <Section
+    dense
     id="live-accounts"
     title="실거래 계좌"
     meta={error
@@ -197,17 +198,19 @@
           {@const disabling = sent?.kind === 'LIVE_DISABLE' ? sent : undefined}
           <li class:on={approval === 'ON'}>
             <div class="line">
-              <button type="button" class="name" aria-expanded={open === a.account_id} onclick={() => (open = open === a.account_id ? null : a.account_id)}>
-                <strong>{a.account_id}</strong> · 토스 · {MARKET_WORD[a.market]}
+              <button type="button" class="name" aria-expanded={open === a.account_id} aria-label="{a.account_id} 선결 · 장부 {open === a.account_id ? '접기' : '펼치기'}" onclick={() => (open = open === a.account_id ? null : a.account_id)}>
+                <svg class="chev" class:on={open === a.account_id} width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>
+                <strong>{MARKET_WORD[a.market]} 실거래</strong> <span class="mono id">{a.account_id}</span>
               </button>
-              <span class="state" class:warn={approval === 'UNREADABLE'} use:tip={a.approval_command_id ? `명령 ${a.approval_command_id}` : null}>
+              <span class="state" class:warn={approval === 'UNREADABLE'} class:st-on={approval === 'ON'} use:tip={a.approval_command_id ? `명령 ${a.approval_command_id}` : null}>
                 {APPROVAL_WORD[approval]}{#if a.approval_since} · {kstStamp(a.approval_since)}부터{/if}{#if a.approval_reason_code}<span class="warn"> · {prereqWord(a.approval_reason_code)}</span>{/if}
               </span>
-              <span class="pre" class:warn={blocked.length > 0}>전제 조건 {met}/{a.prerequisites.length}</span>
+              <span class="pre" class:warn={blocked.length > 0}>선결 <span class="mono">{met}/{a.prerequisites.length}</span></span>
+              {#if blocked.length > 0}<span class="left" use:tip={blocked.map((p) => prereqWord(p.code)).join(' · ')}>남은 선결 · {blocked.slice(0, 3).map((p) => prereqWord(p.code)).join(' · ')}{blocked.length > 3 ? ` 외 ${blocked.length - 3}` : ''}</span>{/if}
               {#if approval === 'ON'}
                 <button type="button" class="btn brake" aria-disabled={!disable.allowed || inFlight(disabling)} use:tip={disable.why} onclick={() => { if (disable.allowed && !inFlight(disabling)) fire(a, 'LIVE_DISABLE', OFF_REASON); }}>끄기</button>
               {:else}
-                <button type="button" class="btn" aria-disabled={!enable.allowed} aria-expanded={arming === a.account_id} use:tip={enable.why} onclick={() => { if (enable.allowed) arm(a); }}>켜기</button>
+                <button type="button" class="btn" aria-disabled={!enable.allowed} aria-expanded={arming === a.account_id} use:tip={enable.why} onclick={() => { if (enable.allowed) arm(a); }}><span class="sw" aria-hidden="true"><span></span></span>밀어서 켜기</button>
               {/if}
             </div>
             {#if !enable.allowed && approval !== 'ON' && enable.why}<p class="why">켜기 — {enable.why}</p>{/if}
@@ -219,7 +222,7 @@
 
             {#if arming === a.account_id && approval !== 'ON'}
               <div class="arm">
-                <p class="dim">켜면 이 계좌로 자동매매의 실주문이 나간다(1회 상한 {moneyText(a.order_notional_cap, a.currency)} · 하루 상한 {moneyText(a.daily_new_risk_cap, a.currency)}). 끌 때까지, 재시작에도 켜진 채로 남는다.</p>
+                <p class="dim tnum">1회 상한 {moneyText(a.order_notional_cap, a.currency)} · 하루 상한 {moneyText(a.daily_new_risk_cap, a.currency)} · 끌 때까지 유지(재시작 포함)</p>
                 <label class="reason"><span>사유 <em>(필수)</em></span><textarea bind:value={reason} rows="2" maxlength={cmd?.limits.reason_max_chars ?? 500}></textarea></label>
                 <SlideConfirm
                   label={`${a.account_id} 실거래 자동매매 켜기`}
@@ -324,8 +327,12 @@
   }
 
   .rows > li {
-    padding: var(--sp-8) 0;
+    padding: 4px 0;
     border-bottom: 1px solid var(--line);
+  }
+
+  .rows > li:first-child {
+    border-top: 1px solid var(--line);
   }
 
   .rows > li.on .state {
@@ -336,15 +343,56 @@
   .line {
     display: flex;
     flex-wrap: wrap;
-    align-items: baseline;
-    gap: var(--sp-8) var(--sp-16);
+    align-items: center;
+    gap: 4px 16px;
+    min-height: 36px;
     font-size: var(--fs-13);
   }
 
   .name {
     all: unset;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 13em;
     cursor: pointer;
     color: var(--ink);
+  }
+
+  .chev {
+    color: var(--ink3);
+    transition: transform var(--dur-hover) var(--ease);
+  }
+
+  .chev.on {
+    transform: rotate(90deg);
+  }
+
+  .id {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .left {
+    min-width: 0;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+    overflow-wrap: anywhere;
+  }
+
+  .state::before {
+    content: '';
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-right: 6px;
+    border-radius: 50%;
+    background: var(--ink3);
+    vertical-align: 1px;
+  }
+
+  .state.st-on::before {
+    background: var(--warn);
   }
 
   .name:focus-visible {
@@ -354,6 +402,7 @@
 
   .state,
   .pre {
+    font-size: var(--fs-12);
     color: var(--ink2);
   }
 
@@ -362,14 +411,42 @@
   }
 
   .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 30px;
     font: inherit;
     font-size: var(--fs-12);
     border: 1px solid var(--line2);
-    background: var(--s1);
+    background: none;
     color: var(--ink);
-    border-radius: 999px;
-    padding: 2px 12px;
+    border-radius: 6px;
+    padding: 0 12px;
     cursor: pointer;
+  }
+
+  .sw {
+    position: relative;
+    width: 22px;
+    height: 12px;
+    border-radius: 999px;
+    background: var(--s3);
+  }
+
+  .sw span {
+    position: absolute;
+    top: 1px;
+    left: 1px;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--ink3);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .chev {
+      transition: none;
+    }
   }
 
   .btn[aria-disabled='true'] {
