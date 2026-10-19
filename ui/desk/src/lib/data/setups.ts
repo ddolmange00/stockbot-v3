@@ -404,6 +404,8 @@ export interface SetupScreenData {
   /** `runner` = null — 러너 기록을 못 읽어 보유 여부를 모름(0건이 아님, 02 6c642ff3). */
   facets: { setup: SetupFacet[]; timing: SetupFacet[]; archetype: SetupFacet[]; bucket: SetupFacet[]; runner: SetupFacet[] | null };
   rows: SetupScreenRow[];
+  /** 서버가 행을 잘랐으면 자르기 전 행 수(`rows_total_count` + `rows_truncated`) — 다 실었거나 옛 서버면 null. */
+  rows_total_count: number | null;
   gaps: { field: string; reason: string }[];
 }
 
@@ -479,6 +481,7 @@ export function parseSetupScreen(raw: unknown): SetupScreenEnvelope {
           runner: runner(opt(r, 'runner'), `${p}.runner`),
         };
       }),
+      rows_total_count: opt(o, 'rows_truncated') === true ? numOrNull(opt(o, 'rows_total_count'), `${path}.rows_total_count`) : null,
       gaps: (() => {
         const g = opt(o, 'gaps');
         return g === null || g === undefined
