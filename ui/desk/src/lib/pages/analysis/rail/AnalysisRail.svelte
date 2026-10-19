@@ -1,6 +1,7 @@
 <script lang="ts">
   /**
-   * 오른쪽 패널(정민님 10-19 확정 시안 — 스크롤 따라오지 않음): 셋업 → 호가(5단, 펼치면 10단) → 관리(보유 시).
+   * 오른쪽 패널(정민님 10-19 확정 시안 — 스크롤 따라오지 않음): 호가(5단, 펼치면 10단 — 차트와 같은 높이에서 함께 보이게, 정민님 10-19) →
+   * 셋업 → 관리(보유 시). 좁은 화면(본문 아래로 쌓일 때)도 같은 순서.
    * 셋업 = 일봉 차트 겹침 `overlays.setups`(서버 순서 그대로) — 줄마다 이름 · 상태 · 형성 · E/X/H · 진입선까지 · 봇 칸(러너 연결).
    * 줄을 누르면 차트가 그 셋업 도형으로 바뀐다(`setupFocus`). 호가 = 수집기 값(`/ws/v1` live.quote), 관리 = `ui.runtime_instrument.v1` 보유 로트의 관리 칸.
    * 화면은 상태 · 판정 · 순위를 만들지 않는다 — 값과 말은 서버 · 용어집.
@@ -66,15 +67,13 @@
   }
 </script>
 
-<div class="rail" aria-label="셋업 · 호가 · 관리">
+<div class="rail" aria-label="호가 · 셋업 · 관리">
   {#if unfollowed && held.length}
     <div class="blk alert" role="status">
       <h2>보유 동결 · 자동 청산 없음</h2>
       <p>{unfollowed.title}{#if unfollowed.filed_on} · {unfollowed.filed_on}{/if}</p>
     </div>
   {/if}
-
-  <SetupList {market} {setups} {bars} {selected} {onpick} {loaded} />
 
   <section class="blk" aria-label="호가">
     <div class="hd rule">
@@ -86,6 +85,8 @@
     </div>
     <OrderBookPanel {live} {market} {depth} />
   </section>
+
+  <SetupList {market} {setups} {bars} {selected} {onpick} {loaded} />
 
   <section class="blk" aria-label="관리">
     <div class="hd rule"><h2>관리</h2>{#if held.length}<span class="meta tnum">{qty.format(heldQty)}주</span>{/if}</div>
