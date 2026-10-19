@@ -5,6 +5,7 @@
    * 0 근처 무채색의 연속 발산 색. 행 끝 = 5·20세션 누적 %p 와 순위 변화 화살표. 정렬 · 순위 · 값은 전부 서버 — 화면은 색 세기(표시 변환)와 배치만.
    * 빈 칸은 회색 + 서버 사유(0 으로 칠하지 않음). 요청 때 읽음(`requestJson`, 시장·자료가 바뀌면 다시).
    */
+  import type { Snippet } from 'svelte';
   import { fetchSectorRotation, cellReason, type RotationRow, type SectorRotationEnvelope } from '../../../data/sectorRotation';
   import type { AtlasMarket } from '../../../data/atlas';
   import { tip } from '../../../shell/tooltip.svelte';
@@ -13,7 +14,7 @@
   import Blank from '../../../widgets/state/Blank.svelte';
   import { intensity } from '../treemap/treemap';
 
-  let { market }: { market: AtlasMarket } = $props();
+  let { market, controls }: { market: AtlasMarket; controls?: Snippet } = $props();
 
   /** 색 포화 — 일별 칸 ±2%p, 5세션 묶음 ±5%p(표시 눈금 — 판정 아님). */
   const CAP_DAY = 2;
@@ -95,6 +96,20 @@
     return `${h}세션 누적 ${cum === null ? '—' : signed(cum, '%p')} · 순위 ${before} → ${now}(${h}세션 전 창 → 지금)`;
   }
 
+  /** 순위 오름·내림 상위 3 — 서버 5세션 순위 변화(rank_change_5) 그대로 정렬만(섹터 행만). */
+  const movers = $derived.by(() => {
+    const rows = (d?.rows ?? []).filter((r) => r.kind === 'SECTOR' && r.rank_change_5 !== null);
+    const up = rows.filter((r) => (r.rank_change_5 ?? 0) > 0).sort((a, b) => (b.rank_change_5 ?? 0) - (a.rank_change_5 ?? 0)).slice(0, 3);
+    const down = rows.filter((r) => (r.rank_change_5 ?? 0) < 0).sort((a, b) => (a.rank_change_5 ?? 0) - (b.rank_change_5 ?? 0)).slice(0, 3);
+    return { up, down };
+  });
+  const LEGEND = [-1, -0.66, -0.33, 0, 0.33, 0.66, 1];
+  const capOf = (m: 'day' | 'block') => (m === 'day' ? CAP_DAY : CAP_BLOCK);
+  const MOVER_GROUPS = [
+    { t: '순위 오름', key: 'up' as const, cls: 'up', none: '5세션 순위가 오른 섹터 없음' },
+    { t: '순위 내림', key: 'down' as const, cls: 'down', none: '5세션 순위가 내린 섹터 없음' },
+  ];
+
   /** 요약 한 줄 — 서버 순서(20세션 순위)의 맨 위·맨 아래 행을 그대로(화면이 다시 고르지 않음). */
   const summary = $derived.by(() => {
     if (!d || d.rows.length === 0) return null;
@@ -121,7 +136,7 @@
     {#if mode === 'day'}
       {#each r.cells as v, i (i)}
         {@const bg = fill(v, CAP_DAY)}
-        <span class="cell" class:none={v === null} class:ink={strong(v, CAP_DAY)} style:background={bg} role="cell" use:tip={dayTip(r, i)} aria-label={dayTip(r, i)}></span>
+        <span class="cell tnum" class:none={v === null} class:ink={strong(v, CAP_DAY)} style:background={bg} role="cell" use:tip={dayTip(r, i)} aria-label={dayTip(r, i)}>{v === null ? '' : v.toFixed(1)}</span>
       {/each}
     {:else}
       {#each r.blocks as b, j (b.from)}
@@ -129,8 +144,8 @@
         <span class="cell blk tnum" class:none={b.excess_pp === null} class:ink={strong(b.excess_pp, CAP_BLOCK)} style:background={bg} role="cell" use:tip={blockTip(r, j)}>{b.excess_pp === null ? '' : signed(b.excess_pp, '')}</span>
       {/each}
     {/if}
-    <span class="end tnum" role="cell" use:tip={rankTip(r, 5)}>{r.cum_5_pp === null ? '—' : signed(r.cum_5_pp, '')}<span class="ar {a5.cls}">{a5.glyph}</span></span>
-    <span class="end tnum" role="cell" use:tip={rankTip(r, 20)}>{r.cum_20_pp === null ? '—' : signed(r.cum_20_pp, '')}<span class="ar {a20.cls}">{a20.glyph}</span></span>
+    <span class="end tnum" role="cell" use:tip={rankTip(r, 5)}>{r.cum_5_pp === null ? '' : signed(r.cum_5_pp, '')}<span class="ar {a5.cls}">{a5.glyph}</span></span>
+    <span class="end tnum" role="cell" use:tip={rankTip(r, 20)}>{r.cum_20_pp === null ? '' : signed(r.cum_20_pp, '')}<span class="ar {a20.cls}">{a20.glyph}</span></span>
   </div>
   {#if r.kind === 'SECTOR' && open.has(r.id)}
     {#each r.fields as f (f.id)}{@render line(f, depth + 1)}{/each}
@@ -138,10 +153,13 @@
 {/snippet}
 
 <div class="rh">
+  <p class="sum"><span class="lamp" aria-hidden="true"></span>{market === 'KR' ? '국장' : '미장'} 로테이션{#if d && summary} · {summary}{:else if d} · {d.blank_reason ?? '순위 없음'}{/if}</p>
   <div class="bar">
+    {@render controls?.()}
+    <span class="lb">열</span>
     <Segmented label="열" options={[{ id: 'day', label: '일별' }, { id: 'block', label: '5세션 묶음' }]} value={mode} onchange={(id) => (mode = id as 'day' | 'block')} />
     {#if d}
-      <span class="note">기준 {d.benchmark.name ?? d.benchmark.instrument_id ?? '—'} · {d.as_of ?? '—'}까지 {d.axis.length}세션 · 가중 {d.weight_basis.rule === 'PIT_CAP' ? '그날 시총' : '지금 시총(표시 전용)'}</span>
+      <span class="note end-note">기준 {d.benchmark.name ?? d.benchmark.instrument_id ?? '기준 지수 없음'} · {d.as_of ?? '날짜 없음'}까지 {d.axis.length}세션 · 가중 {d.weight_basis.rule === 'PIT_CAP' ? '그날 시총' : '지금 시총(표시 전용)'}</span>
     {/if}
   </div>
 
@@ -150,7 +168,6 @@
   {:else if d.status === 'NOT_READY' || d.rows.length === 0}
     <Blank reason={d.blank_reason} />
   {:else}
-    {#if summary}<p class="summary">{summary}</p>{/if}
     <div class="scroll">
       <div class="grid" role="table" aria-label="섹터 로테이션 — 시장 대비 %p" style:--cols={cols}>
         <div class="row head" role="row">
@@ -170,6 +187,28 @@
         {#each d.rows as r (r.id)}{@render line(r, 0)}{/each}
       </div>
     </div>
+    <div class="legend">
+      <span class="m">−{capOf(mode)}%p</span>
+      {#each LEGEND as k (k)}<i style:background={fill(k * capOf(mode), capOf(mode)) ?? 'var(--s1)'}></i>{/each}
+      <span class="m">+{capOf(mode)}%p</span>
+      <span class="hatch" aria-hidden="true"></span><span>값 없음</span>
+    </div>
+    <div class="cols">
+      {#each MOVER_GROUPS as g (g.key)}
+        {@const rows = movers[g.key]}
+        <section aria-label={g.t}>
+          <h2 class="h2">{g.t} <span class="dim">5세션</span></h2>
+          {#if rows.length === 0}<p class="note">{g.none}</p>{/if}
+          <table class="t">
+            <tbody>
+              {#each rows as r (r.id)}
+                <tr use:tip={rankTip(r, 5)}><td>{r.name}</td><td class="r tnum {g.cls}">{arrow(r.rank_change_5).glyph}</td><td class="r tnum">{r.cum_5_pp === null ? '' : signed(r.cum_5_pp, '%p')}</td><td class="r tnum dim">{r.rank_5_before ?? '?'} → {r.rank_5 ?? '?'}위</td></tr>
+              {/each}
+            </tbody>
+          </table>
+        </section>
+      {/each}
+    </div>
     <p class="note" use:tip={d.rule}>
       칸 = 그 세션 묶음 수익률 − 시장 수익률(%p) · 정렬 = 20세션 순위(서버){#if d.unplaced.fields} · 선언 섹터가 없는 분야 {d.unplaced.fields}개(종목 {d.unplaced.members})는 행에 없음{/if}{#if d.weight_basis.note} · {d.weight_basis.note}{/if}
     </p>
@@ -188,6 +227,86 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 8px 16px;
+  }
+  .sum {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0;
+    padding: 11px 0;
+    border-bottom: 1px solid var(--line);
+    font-size: 15px;
+    font-weight: 500;
+  }
+  .lamp {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--pt);
+  }
+  .lb {
+    font-size: 12px;
+    color: var(--ink3);
+    margin-right: -10px;
+  }
+  .end-note {
+    margin-left: auto;
+    font-family: var(--f-mono);
+  }
+  .m {
+    font-family: var(--f-mono);
+  }
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px;
+    font-size: 12px;
+    color: var(--ink3);
+  }
+  .legend i {
+    display: block;
+    width: 26px;
+    height: 10px;
+  }
+  .legend .m:first-child {
+    margin-right: 4px;
+  }
+  .hatch {
+    width: 12px;
+    height: 10px;
+    margin: 0 4px 0 16px;
+    background: repeating-linear-gradient(135deg, var(--s1) 0 3px, var(--s2) 3px 6px);
+  }
+  .cols {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 0 32px;
+    padding-top: 8px;
+  }
+  .h2 {
+    margin: 0 0 6px;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .t {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  .t td {
+    padding: 5px 8px 5px 0;
+    border-bottom: 1px solid var(--line);
+    white-space: nowrap;
+  }
+  .t .r {
+    text-align: right;
+  }
+  .t .up {
+    color: var(--up);
+  }
+  .t .down {
+    color: var(--down);
   }
   .note,
   .dim {
@@ -210,7 +329,7 @@
   }
   .row {
     display: grid;
-    grid-template-columns: minmax(180px, 220px) repeat(var(--cols), minmax(22px, 1fr)) 76px 76px;
+    grid-template-columns: minmax(150px, 190px) repeat(var(--cols), minmax(34px, 1fr)) 84px 84px;
     gap: 1px;
     align-items: stretch;
   }
@@ -253,8 +372,23 @@
     color: var(--ink3);
   }
   .cell {
-    min-height: 22px;
+    min-height: 30px;
+    display: grid;
+    place-items: center;
+    font-family: var(--f-mono);
+    font-size: 10.5px;
+    color: var(--ink);
     background: var(--s1);
+    overflow: hidden;
+    outline: 1px solid transparent;
+    outline-offset: -1px;
+    transition: outline-color var(--dur-hover, 120ms);
+  }
+  .cell:hover {
+    outline-color: var(--ink);
+  }
+  .cell.ink {
+    color: #fff;
   }
   .cell.none {
     background: repeating-linear-gradient(135deg, var(--s1) 0 3px, var(--s2) 3px 6px);
@@ -266,7 +400,7 @@
     color: var(--ink);
   }
   .cell.blk.ink {
-    color: var(--bg);
+    color: #fff;
   }
   .hd {
     font-size: 11px;
@@ -303,7 +437,7 @@
 
   @media (max-width: 760px) {
     .row {
-      grid-template-columns: minmax(120px, 140px) repeat(var(--cols), minmax(14px, 1fr)) 64px 64px;
+      grid-template-columns: minmax(110px, 130px) repeat(var(--cols), minmax(30px, 1fr)) 70px 70px;
     }
   }
 </style>

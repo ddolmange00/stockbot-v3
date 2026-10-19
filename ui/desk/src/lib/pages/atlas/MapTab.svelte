@@ -65,14 +65,14 @@
   />
 {/snippet}
 
-{#if view !== 'map' || !(gState.env?.data && gState.env.data.market === market)}
+{#if view === 'flow' || (view === 'map' && !(gState.env?.data && gState.env.data.market === market))}
   <div class="views">{@render controls()}</div>
 {/if}
 
 {#if view === 'flow'}
   <FlowMap />
 {:else if view === 'rotation'}
-  <RotationHeatmap {market} />
+  <RotationHeatmap {market} {controls} />
 {:else if gState.env?.data && gState.env.data.market === market}
   <TreemapView doc={gState.env.data} intraday={iState.env?.data ?? null} {controls} />
 {:else if gState.kind === 'error'}
