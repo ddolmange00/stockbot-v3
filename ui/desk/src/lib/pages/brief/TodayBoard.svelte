@@ -15,6 +15,7 @@
   import { desk } from '../../data/client.svelte';
   import type { BriefMarket } from '../../router.svelte';
   import { DEFAULT_RULE, boardAreas, boardBasis, boardColumns } from './board';
+  import BriefLead from './BriefLead.svelte';
   import CandidateZone from './zones/CandidateZone.svelte';
   import EventsTopZone from './zones/EventsTopZone.svelte';
   import ExternalZone from './zones/ExternalZone.svelte';
@@ -44,6 +45,7 @@
   const order = $derived(boardAreas(market));
 </script>
 
+<BriefLead {market} />
 {#if settled}
 <div class="board" class:kr={market === 'KR'} class:us={market === 'US'}>
   <div class="col main">{#each cols.top.main as area (area)}{@render zone(area)}{/each}</div>
@@ -90,7 +92,7 @@
   .board {
     display: grid;
     grid-template-columns: minmax(0, 8fr) minmax(0, 4fr);
-    gap: 44px 48px;
+    gap: 0 40px;
     align-items: start;
     min-width: 0;
   }
@@ -102,7 +104,7 @@
   .col {
     display: flex;
     flex-direction: column;
-    gap: 44px;
+    gap: 0;
     min-width: 0;
   }
 
@@ -112,13 +114,13 @@
 
   /* 보드가 들어올 때 구획이 차례로 올라온다(45ms 간격 · 420ms) — 위치만 움직여, 애니메이션이 멈춘 탭에서도 내용은 처음부터 보인다. */
   .board:not(.ghost) .z {
-    animation: rise 420ms var(--ease) both;
-    animation-delay: calc(var(--i, 0) * 45ms);
+    animation: rise var(--dur-rise) var(--ease) both;
+    animation-delay: calc(var(--i, 0) * var(--stagger));
   }
 
   @keyframes rise {
     from {
-      transform: translateY(10px);
+      transform: translateY(var(--rise-y));
     }
   }
 
@@ -181,7 +183,7 @@
       display: flex;
       flex-direction: column;
       align-items: stretch;
-      gap: 36px;
+      gap: 0;
     }
 
     .col {

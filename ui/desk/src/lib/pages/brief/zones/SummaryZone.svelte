@@ -139,58 +139,66 @@
 
 <style>
   .phase {
-    margin-bottom: 16px;
+    margin-bottom: 12px;
   }
 
   /* 칸 폭을 다 쓴다(글 폭을 묶으면 오른쪽이 반쯤 빈다 — 2026-09-24 대표님). */
+  /* TERDIEN 시안 세션 요약: 문단 13.5px · 줄 1.7 · 문단마다 아래 가는 줄 · 넓으면 두 단. */
   .brief {
     display: grid;
-    gap: 14px;
+    gap: 0;
     margin: 0;
   }
 
   .para {
     display: grid;
-    grid-template-columns: 96px minmax(0, 1fr);
-    column-gap: 20px;
+    grid-template-columns: 84px minmax(0, 1fr);
+    column-gap: 14px;
     align-items: baseline;
+    padding: 8px 0 10px;
+    border-bottom: 1px solid var(--line);
   }
 
   dt {
-    font-size: var(--fs-13);
+    font-size: var(--fs-aux);
     color: var(--ink3);
   }
 
   dd {
     margin: 0;
-    font-size: var(--fs-16);
+    font-size: var(--fs-body);
     line-height: 1.7;
     color: var(--ink2);
     text-wrap: pretty;
   }
 
   .lead dd {
-    font-size: var(--fs-20);
+    font-size: 15px;
     line-height: 1.6;
-    font-weight: 500;
-    letter-spacing: -0.012em;
+    font-weight: 600;
     color: var(--ink);
   }
 
   .note dd {
-    font-size: var(--fs-14);
+    font-size: var(--fs-13);
     color: var(--ink3);
   }
 
   /* 넓은 칸 = 논지는 전폭, 나머지 문단은 두 단(높이를 낮게 — 2026-09-27 대표님 "넓고 짧게"). */
-  @container (min-width: 880px) {
+  @container (min-width: 640px) {
     .brief {
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      column-gap: 40px;
+      column-gap: 32px;
     }
 
     .para.lead {
       grid-column: 1 / -1;
+    }
+
+    /* 두 단에서는 라벨이 문단 위로 — 문단 폭을 라벨 칸에 뺏기지 않게. */
+    .para:not(.lead) {
+      grid-template-columns: minmax(0, 1fr);
+      row-gap: 2px;
     }
   }
 
@@ -258,17 +266,21 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 4px 12px;
-    margin-top: 20px;
+    margin-top: 12px;
     font-size: var(--fs-12);
     color: var(--ink3);
   }
 
   .ai {
-    font: 500 12px / 1 var(--f-mono);
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: var(--r-tag);
+    background: var(--s2);
+    font-size: 11px;
+    font-weight: 600;
     color: var(--ink2);
-    border: 1px solid var(--line2);
-    border-radius: 999px;
-    padding: 4px 9px;
   }
 
   @media (max-width: 760px) {
@@ -278,7 +290,7 @@
     }
 
     .lead dd {
-      font-size: var(--fs-18);
+      font-size: var(--fs-14);
     }
   }
 </style>

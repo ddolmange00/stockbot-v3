@@ -102,16 +102,16 @@ describe('보유(G) — 러너 원천 그대로, 없는 손익을 0 으로 만�
 });
 
 describe('보드 배치 — 수급은 국장 탭에서만', () => {
-  it('미장 탭에는 수급 영역이 없고, 국장 탭은 시장 바로 뒤(한 줄)', () => {
+  it('미장 탭에는 수급 영역이 없고, 국장 탭은 후보 바로 뒤(TERDIEN 시안 폰 순서)', () => {
     expect(boardAreas('US')).not.toContain('flows');
     const kr = boardAreas('KR');
-    expect(kr.indexOf('flows')).toBe(kr.indexOf('market') + 1);
+    expect(kr.indexOf('flows')).toBe(kr.indexOf('cands') + 1);
     expect(kr).toContain('night');
     expect(boardAreas('US')).not.toContain('night');
   });
 
-  it('봇 칸은 없고, 세션 요약 옆은 보유', () => {
-    for (const m of ['KR', 'US'] as const) expect(boardAreas(m).slice(0, 2)).toEqual(['summary', 'side']);
+  it('봇 칸은 없고, 한 열 순서는 요약 → 시장 → 보유(TERDIEN 시안 PhoneBrief)', () => {
+    for (const m of ['KR', 'US'] as const) expect(boardAreas(m).slice(0, 3)).toEqual(['summary', 'market', 'side']);
   });
 });
 

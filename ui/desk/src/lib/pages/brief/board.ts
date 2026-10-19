@@ -18,15 +18,15 @@ export interface ZoneDef {
 
 export const ZONES: Record<ZoneId, ZoneDef> = {
   A: { title: '시장', model: 'ui.index_strip.v1' },
-  B: { title: '시가 갭 예보', model: 'ui.briefing.v1 gap_forecast' },
+  B: { title: '시가 갭', model: 'ui.briefing.v1 gap_forecast' },
   // 2026-10-12 정민님: '섹터 강도'(국장 = 퇴역 생산자 동결본) → 시장 지도 장중(섹터 → 분야 → 종목).
   C: { title: '시장 지도', model: 'ui.atlas_intraday.v1' },
   D: { title: '수급', model: 'ui.sector_flow.v1 flows' },
   // 2026-09-27 대표님: 오늘 일정은 핵심 이벤트로 합치고(F), 그 자리에 이 달 달력(E), 봇 칸 대신 보유(G — 봇 상태는 상단 바).
-  E: { title: '일정 달력', model: 'ui.calendar.v1' },
+  E: { title: '일정', model: 'ui.calendar.v1' },
   F: { title: '핵심 이벤트', model: 'ui.event_radar.v1 top5 · ui.calendar.v1 오늘' },
   G: { title: '보유', model: 'ui.runtime_auto.v1 positions' },
-  H: { title: '후보', model: 'ui.candidate_row.v1 top5' },
+  H: { title: '후보 상위 5', model: 'ui.candidate_row.v1 top5' },
   I: { title: '세션 요약', model: 'ui.briefing.v1 session_summary' },
   J: { title: '야간·외부', model: 'ui.briefing.v1 external' },
 };
@@ -112,7 +112,8 @@ export function sessionMarket(basis: BoardBasis): BriefMarket | null {
  */
 export function boardAreas(market: BriefMarket): string[] {
   const kr = market === 'KR';
-  return ['summary', 'side', 'market', ...(kr ? ['flows'] : []), 'sectors', 'today', 'events', 'cands', 'gap', ...(kr ? ['night'] : [])];
+  // 좁은 화면(폰) 순서 = TERDIEN 시안 PhoneBrief: 요약 → 시장 → 보유 → 섹터 → 핵심 이벤트 → 시가 갭 → 후보 → 수급(국장) → 일정 → 야간(국장).
+  return ['summary', 'market', 'side', 'sectors', 'events', 'gap', 'cands', ...(kr ? ['flows'] : []), 'today', ...(kr ? ['night'] : [])];
 }
 
 /**
@@ -131,7 +132,8 @@ export function boardColumns(market: BriefMarket): BoardBands {
   return {
     top: { main: ['summary'], side: ['side', 'today'] },
     band: ['market'],
-    bottom: { main: ['sectors', 'events', 'gap'], side: ['cands', ...(kr ? ['flows', 'night'] : [])] },
+    // TERDIEN 시안(2026-10-19): 아래 왼쪽 = 시장 지도 · 핵심 이벤트, 오른쪽 = 시가 갭 · 후보 · 수급 · 야간·외부.
+    bottom: { main: ['sectors', 'events'], side: ['gap', 'cands', ...(kr ? ['flows', 'night'] : [])] },
   };
 }
 

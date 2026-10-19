@@ -157,11 +157,11 @@
     display: grid;
     justify-items: center;
     align-content: start;
-    gap: 3px;
-    height: 38px;
-    padding-top: 5px;
+    gap: 2px;
+    height: 30px;
+    padding-top: 4px;
     border-radius: var(--r-chip);
-    font-size: var(--fs-13);
+    font: 400 12px / 1.2 var(--f-mono);
     color: var(--ink2);
   }
 
@@ -174,23 +174,28 @@
     color: var(--ink3);
   }
 
-  /* 오늘 = 700(규약 ① 의 달력 오늘 한 자리) + 클레이 1px 링. */
+  /* 오늘 = 잉크 면 + 바탕색 글자(TERDIEN 시안 달력). */
   .cell.today {
-    box-shadow: inset 0 0 0 1px var(--pt);
-    color: var(--ink);
-    font-weight: 700;
+    background: var(--ink);
+    color: var(--bg);
+    font-weight: 600;
+  }
+
+  button.cell.today:hover {
+    background: var(--ink);
+    color: var(--bg);
   }
 
   .dots {
     display: flex;
-    gap: 3px;
-    height: 5px;
+    gap: 2px;
+    height: 4px;
   }
 
   .dot {
     display: inline-block;
-    width: 5px;
-    height: 5px;
+    width: 4px;
+    height: 4px;
     border-radius: 50%;
     background: var(--ink3);
   }

@@ -69,7 +69,7 @@
     align-content: start;
     min-width: 0;
     border-top: 1px solid var(--line);
-    padding-top: 14px;
+    padding: 12px 0 18px;
   }
 
   .zh {
@@ -79,7 +79,7 @@
     column-gap: 16px;
     row-gap: 4px;
     min-width: 0;
-    margin-bottom: 16px;
+    margin-bottom: 8px;
   }
 
   /* 제목은 줄어들 수 있다 — 긴 제목이 폰 화면 밖으로 밀려 나가지 않고 줄을 바꾼다(2026-09-28 폰 점검). */
@@ -91,10 +91,9 @@
   }
 
   h2 {
-    font-size: var(--fs-18);
+    font-size: var(--fs-h2);
     font-weight: 600;
-    line-height: 1.25;
-    letter-spacing: -0.01em;
+    line-height: 1.35;
     color: var(--ink);
     overflow-wrap: anywhere;
   }
@@ -146,7 +145,7 @@
   .fold {
     flex: none;
     padding-bottom: 2px;
-    font-size: var(--fs-13);
+    font-size: 12.5px;
     color: var(--ink2);
     white-space: nowrap;
     border-bottom: 1px solid transparent;
@@ -157,8 +156,7 @@
 
   .act:hover,
   .fold:hover {
-    color: var(--ink);
-    border-bottom-color: var(--line2);
+    color: var(--pt);
   }
 
   .zb {
