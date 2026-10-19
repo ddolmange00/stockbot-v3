@@ -21,7 +21,8 @@
   import RowDefects from '../brief/RowDefects.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
   import AccountCurve from './AccountCurve.svelte';
-  import Section from '../auto/Section.svelte';
+  import AcctSection from './AcctSection.svelte';
+  import Segmented from '../../widgets/Segmented.svelte';
   import type { Tone } from '../auto/view';
   import {
     CAPITAL_V1,
@@ -44,6 +45,7 @@
   const topic = $derived(desk.account);
 
   let period = $state<PeriodKey | 'all'>('all');
+  const PERIOD_OPTIONS = (['all', ...PERIODS] as const).map((p) => ({ id: p, label: PERIOD_WORD[p] }));
 
   const GAP_LABEL: Record<string, string> = {
     live_quote: '보유 종목 실시간 시세',
@@ -63,6 +65,33 @@
     return d.gaps.filter((g) => fields.includes(g.field));
   }
 
+  type LeadPart = { text: string; cls: string };
+
+  /**
+   * 요약 한 줄(합계 판독줄과 겹치지 않는 사실만 — 한 사실 한 곳): 시장 보유 수 · 오늘 기여 1위(서버 보유 행의 오늘 손익) · 손실 종목 수.
+   * 화면은 서버 값의 크기 비교·개수만 하고 새 판정을 만들지 않는다. 합산은 통화가 섞여 기여 비교를 하지 않는다.
+   */
+  function leadLine(d: AccountData, v: AccountView): LeadPart[] | null {
+    const rows = holdingsOf(d, v);
+    if (rows === null) return null;
+    const parts: LeadPart[] = [{ text: `${VIEW_WORD[v]} 보유 ${rows.length}`, cls: '' }];
+    if (v !== 'ALL') {
+      const top = rows
+        .map((h) => ({ h, n: Number(h.daily_pnl) }))
+        .filter((x) => Number.isFinite(x.n) && x.n !== 0)
+        .sort((x, y) => y.n - x.n)[0];
+      if (top) parts.push({ text: `오늘 기여 1위 ${top.h.name} ${signedAmount(top.h.daily_pnl, top.h.currency)}`, cls: `dir-${decimalDirection(top.h.daily_pnl)}` });
+    }
+    if (rows.length) parts.push({ text: `손실 ${rows.filter((h) => decimalDirection(h.pnl) === 'down').length}종목`, cls: '' });
+    return parts;
+  }
+
+  /** 비중 막대 폭 — 서버 비중(분수)을 그대로 %로(최대 100). */
+  function weightBar(w: string | null): string {
+    const n = w === null ? NaN : Number(w);
+    return Number.isFinite(n) ? `${Math.max(0, Math.min(100, n * 100)).toFixed(1)}%` : '0%';
+  }
+
   function rateTip(h: Holding): string {
     return `평가손익률 원값 ${h.pnl_rate} · 비용 뒤 ${fracPct(h.pnl_rate_after_cost)} · 오늘 ${fracPct(h.daily_rate)}`;
   }
@@ -73,11 +102,15 @@
   {#snippet children(env)}
     {@const d = env.data}
     {@const b = d.broker}
+    {@const lead = leadLine(d, view)}
     <div class="toss">
+      <!-- 첫 줄 = 이 화면의 결론(TERDIEN 시안 BRIEF §1-5) — 서버 합계·보유 행만 잇는다(새 판정 없음). -->
+      {#if lead}<p class="ds-lead">{#each lead as part, i (i)}{#if i > 0}<span class="sep" aria-hidden="true">{' · '}</span>{/if}<span class={part.cls}>{part.text}</span>{/each}</p>{/if}
       <!-- AC1 판독줄 — 동기화 상태가 맨 위(요약 먼저). -->
-      <Section
+      <AcctSection
         id="acct-readout"
-        title="Toss 실계좌 · 읽기 전용"
+        title="토스증권 · 읽기 전용"
+        rule={false}
         meta={{ tone: STATUS_TONE[b.status] ?? 'muted', text: `동기화 · ${b.observed_at ? `${kstStamp(b.observed_at, now.ms)} (${ago(b.observed_at, now.ms)})` : '관측 없음'}`, tip: b.snapshot_id ? `스냅샷 ${b.snapshot_id} · 신선 기준 ${b.stale_after_sec}초` : null }}
       >
         <p class="sync">
@@ -139,15 +172,15 @@
             {#if m.realized.blank_reason}<Mark text="실현" label="실현 손익" reason={m.realized.blank_reason} />{/if}
           </p>
         {/if}
-      </Section>
+      </AcctSection>
 
       {#if tab === 'holdings'}
         {@const rows = holdingsOf(d, view)}
-        <Section id="acct-curve" title="성장 곡선" meta={{ tone: 'muted', text: view === 'ALL' ? '원화 환산 · 표시용' : `${VIEW_WORD[view]} 계좌 · ${view === 'KR' ? '원' : 'USD'}` }}>
+        <AcctSection id="acct-curve" title="성장 곡선" meta={{ tone: 'muted', text: view === 'ALL' ? '원화 환산 · 표시용' : `${VIEW_WORD[view]} 계좌 · ${view === 'KR' ? '원' : 'USD'}` }}>
           <AccountCurve curve={d.curve} {view} gapReason={d.gaps.find((g) => g.field === 'per_market_curve')?.reason ?? null} />
-        </Section>
+        </AcctSection>
 
-        <Section id="acct-holdings" title="보유·현금" meta={{ tone: 'muted', text: '현재가 = 토스 관측 시각 값' }}>
+        <AcctSection id="acct-holdings" title="보유·현금" meta={{ tone: 'muted', text: '현재가 = 토스 관측 시각 값' }}>
           {#if rows === null}
             <p class="blank">{view === 'ALL' ? d.markets.KR.holdings_blank_reason : d.markets[view].holdings_blank_reason}</p>
           {:else if rows.length === 0}
@@ -156,7 +189,7 @@
             <div class="tbl-wrap">
               <table class="tbl">
                 <thead>
-                  <tr><th>종목</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">평가손익</th><th class="num">오늘</th><th class="num">비중</th></tr>
+                  <tr><th>이름</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">평가금액</th><th class="num">평가손익</th><th class="num">수익률</th><th class="num">오늘</th><th class="wcol">비중</th></tr>
                 </thead>
                 <tbody>
                   {#each rows as h (h.position_id)}
@@ -168,9 +201,13 @@
                       <td class="num tnum">{plainText(h.quantity)}</td>
                       <td class="num tnum">{plainText(h.avg_price)}</td>
                       <td class="num tnum">{plainText(h.last_price)}</td>
-                      <td class="num tnum dir-{decimalDirection(h.pnl)}" use:tip={rateTip(h)}>{signedAmount(h.pnl, h.currency)}<span class="sub">{fracPct(h.pnl_rate)}</span></td>
-                      <td class="num tnum dir-{decimalDirection(h.daily_pnl)}">{signedAmount(h.daily_pnl, h.currency)}</td>
-                      <td class="num tnum" use:tip={h.weight_blank_reason}>{h.weight !== null ? fracPct(h.weight).replace(/^\+/, '') : '—'}</td>
+                      <td class="num tnum">{amountText(h.market_value, h.currency)}</td>
+                      <td class="num tnum dir-{decimalDirection(h.pnl)}" use:tip={rateTip(h)}>{signedAmount(h.pnl, h.currency)}</td>
+                      <td class="num tnum dir-{decimalDirection(h.pnl)}">{fracPct(h.pnl_rate)}</td>
+                      <td class="num tnum dir-{decimalDirection(h.daily_pnl)}" use:tip={`오늘 ${fracPct(h.daily_rate)}`}>{signedAmount(h.daily_pnl, h.currency)}</td>
+                      <td class="wcol" use:tip={h.weight_blank_reason}>
+                        <span class="wbar"><span class="track" aria-hidden="true"><i style:width={weightBar(h.weight)}></i></span><span class="tnum wv">{h.weight !== null ? fracPct(h.weight).replace(/^\+/, '') : '—'}</span></span>
+                      </td>
                     </tr>
                   {/each}
                 </tbody>
@@ -179,7 +216,7 @@
             <p class="dim">비중 = 그 시장 계좌 NAV(그 통화 예수금 + 보유 평가) 대비</p>
           {/if}
           {#each gapsFor(d, ['live_quote']) as g (g.field)}<ContractGap field={GAP_LABEL[g.field] ?? g.field} reason={g.reason} compact />{/each}
-        </Section>
+        </AcctSection>
 
 
         {#if view === 'ALL' && d.other_holdings.length}
@@ -187,11 +224,9 @@
         {/if}
       {:else if tab === 'fills'}
         {@const rows = fillsOf(d, view, period)}
-        <Section id="acct-fills" title="체결" meta={{ tone: 'muted', text: `${rows.length}건 · 원장 전체 ${d.fills_total_count}건` }}>
-          <div class="chips" role="group" aria-label="기간">
-            {#each ['all', ...PERIODS] as const as p (p)}
-              <button type="button" class="chip" aria-pressed={period === p} onclick={() => (period = p)}>{PERIOD_WORD[p]}</button>
-            {/each}
+        <AcctSection id="acct-fills" title="체결" meta={{ tone: 'muted', text: `${rows.length}건 · 원장 전체 ${d.fills_total_count}건` }}>
+          <div class="chips">
+            <Segmented label="기간" options={PERIOD_OPTIONS} value={period} onchange={(p) => (period = p)} />
           </div>
           {#if d.fills_blank_reason}
             <p class="blank">{d.fills_blank_reason}</p>
@@ -226,10 +261,10 @@
             </div>
             {#if d.fills_truncated}<p class="dim">최근 {d.fills.length}건만 — 원장 전체 {d.fills_total_count}건</p>{/if}
           {/if}
-        </Section>
+        </AcctSection>
       {:else if tab === 'plan'}
         {@const reviews = d.plan.entry_reviews.filter((r) => view === 'ALL' || r.market === view)}
-        <Section id="acct-plan" title="계획 준수 — 진입 때 얼린 검토" meta={{ tone: 'muted', text: `${reviews.length}건` }}>
+        <AcctSection id="acct-plan" title="계획 준수 — 진입 때 얼린 검토" meta={{ tone: 'muted', text: `${reviews.length}건` }}>
           {#if d.plan.blank_reason}<p class="blank">{d.plan.blank_reason}</p>{/if}
           {#if reviews.length === 0 && !d.plan.blank_reason}<p class="blank">이 시장의 진입 검토 기록 없음</p>{/if}
           <ul class="rows">
@@ -242,7 +277,7 @@
             {/each}
           </ul>
           {#each gapsFor(d, ['plan_review', 'advice']) as g (g.field)}<ContractGap field={GAP_LABEL[g.field] ?? g.field} reason={g.reason} compact />{/each}
-        </Section>
+        </AcctSection>
       {/if}
 
       {#if d.row_defects.length}
@@ -259,13 +294,21 @@
 <style>
   .toss {
     display: grid;
-    gap: var(--sp-24);
+    gap: 0;
     min-width: 0;
   }
 
+  .ds-lead {
+    margin: 0 0 4px;
+  }
+
+  .sep {
+    color: var(--ink3);
+  }
+
   .sync {
-    font-size: var(--fs-14);
-    color: var(--ink2);
+    font-size: var(--fs-12);
+    color: var(--ink3);
     overflow-wrap: anywhere;
   }
 
@@ -275,37 +318,55 @@
     color: var(--ink2);
   }
 
+  /* 합계 판독줄(시안 .kv 6칸) — 위아래 가는 줄 사이 한 줄, 값 17px 고정폭. */
   .readout {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px 28px;
-    margin: 12px 0 8px;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    gap: 8px 24px;
+    margin: 10px 0 0;
+    padding: 12px 0 14px;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
   }
 
   .readout div {
     display: grid;
     gap: 2px;
+    min-width: 0;
   }
 
   .readout dt {
+    display: flex;
+    align-items: center;
+    gap: 4px;
     font-size: var(--fs-12);
     color: var(--ink3);
   }
 
   .readout dd {
     margin: 0;
-    font-size: var(--fs-16);
+    font: 600 17px / 1.3 var(--f-mono);
+    font-variant-numeric: tabular-nums;
     color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+
+  .readout.realized {
+    margin-top: 0;
+    border-top: 0;
+    padding-top: 10px;
   }
 
   .realized dd {
-    font-size: var(--fs-14);
+    font: 500 var(--fs-13) / 1.3 var(--f-mono);
   }
 
+  .readout dd.dir-up,
   .dir-up {
     color: var(--up);
   }
 
+  .readout dd.dir-down,
   .dir-down {
     color: var(--down);
   }
@@ -318,7 +379,7 @@
 
   .blank,
   .dim {
-    font-size: var(--fs-13);
+    font-size: var(--fs-12);
     color: var(--ink3);
     overflow-wrap: anywhere;
   }
@@ -327,14 +388,16 @@
     overflow-x: auto;
   }
 
+  /* 시안 .tb — 머리 12px 흐림 · 줄 13px · 위아래 6px · 올리면 면 --s2. */
   .tbl {
     width: 100%;
     border-collapse: collapse;
-    font-size: var(--fs-14);
+    font-size: 13px;
   }
 
   .tbl th {
-    padding: 0 8px 8px 0;
+    padding: 0 12px 5px 0;
+    border-bottom: 1px solid var(--line);
     font-size: var(--fs-12);
     font-weight: 500;
     color: var(--ink3);
@@ -343,13 +406,54 @@
   }
 
   .tbl td {
-    padding: 8px 8px 8px 0;
-    border-top: 1px solid var(--line);
+    padding: 6px 12px 6px 0;
+    border-bottom: 1px solid var(--line);
     vertical-align: top;
-    overflow-wrap: anywhere;
+    white-space: nowrap;
+  }
+
+  .tbl th:last-child,
+  .tbl td:last-child {
+    padding-right: 0;
+  }
+
+  .tbl tbody tr:hover td {
+    background: var(--s2);
   }
 
   .tbl .num {
+    text-align: right;
+    font-family: var(--f-mono);
+  }
+
+  .tbl td.wcol {
+    width: 150px;
+    vertical-align: middle;
+  }
+
+  .wbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .track {
+    flex: 1;
+    height: 6px;
+    border-radius: 1px;
+    background: var(--s3);
+    overflow: hidden;
+  }
+
+  .track i {
+    display: block;
+    height: 100%;
+    background: var(--ink2);
+  }
+
+  .wv {
+    width: 44px;
+    font: 400 12px / 1 var(--f-mono);
     text-align: right;
   }
 
@@ -365,12 +469,12 @@
   }
 
   button.nm:hover {
-    text-decoration: underline;
+    color: var(--pt);
   }
 
   .code {
     margin-left: 6px;
-    font-size: var(--fs-12);
+    font-size: 11px;
     color: var(--ink3);
   }
 
@@ -380,11 +484,18 @@
     color: var(--ink3);
   }
 
+  /* 표 안 보조 글자는 같은 줄 — 한 행 한 줄(시안 밀도). */
+  .tbl .sub {
+    display: inline;
+    margin-left: 6px;
+    font-size: 11px;
+  }
+
   .rows {
     display: grid;
-    gap: 8px;
+    gap: 0;
     padding: 0;
-    margin: 8px 0;
+    margin: 0;
     list-style: none;
     font-size: var(--fs-13);
     color: var(--ink2);
@@ -394,28 +505,12 @@
   .rows li {
     display: grid;
     gap: 2px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--line);
   }
 
   .chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-bottom: 12px;
-  }
-
-  .chip {
-    font-size: var(--fs-13);
-    color: var(--ink2);
-    background: none;
-    border: 1px solid var(--line);
-    border-radius: 999px;
-    padding: 3px 11px;
-    cursor: pointer;
-  }
-
-  .chip[aria-pressed='true'] {
-    color: var(--ink);
-    border-color: var(--ink2);
+    margin-bottom: 10px;
   }
 
   .marks {
@@ -428,14 +523,14 @@
     color: var(--ink3);
   }
 
-  .readout dt {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-  }
-
   .defects {
     font-size: var(--fs-12);
     color: var(--ink);
+  }
+
+  @media (max-width: 760px) {
+    .readout {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
   }
 </style>
