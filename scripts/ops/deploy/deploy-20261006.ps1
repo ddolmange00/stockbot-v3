@@ -3408,7 +3408,8 @@ function Step-I-DeskData {
 # again when step b turned it off. The rollback re-registers the archived XML.
 function Set-DeskDataTask($Task, [string]$Argument, [int]$Minutes, [string]$Description) {
     $want = "PT$($Minutes)M"
-    $action = New-ScheduledTaskAction -Execute $Launcher -Argument $Argument
+    # Not $action: Invoke-Change's own parameter $Action (a scriptblock) would shadow it inside the block (10-19 step i).
+    $taskAction = New-ScheduledTaskAction -Execute $Launcher -Argument $Argument
     $trigger = New-ScheduledTaskTrigger -Daily -At ([datetime]'2026-10-05T00:00:00')
     $repeat = New-ScheduledTaskTrigger -Once -At ([datetime]'2026-10-05T00:00:00') -RepetitionInterval (New-TimeSpan -Minutes $Minutes) -RepetitionDuration (New-TimeSpan -Hours 23 -Minutes 59)
     $trigger.Repetition = $repeat.Repetition
@@ -3419,7 +3420,7 @@ function Set-DeskDataTask($Task, [string]$Argument, [int]$Minutes, [string]$Desc
             Log "task $($Task.Name) already registered ($($existing.State))"
         } else {
             Invoke-Change "rewrite $($Task.Name): every $Minutes min, $Argument (was every $($existing.Triggers[0].Repetition.Interval), $($existing.Actions[0].Arguments))" {
-                Set-ScheduledTask -TaskPath $Task.Path -TaskName $Task.Name -Action $action -Trigger $trigger | Out-Null
+                Set-ScheduledTask -TaskPath $Task.Path -TaskName $Task.Name -Action $taskAction -Trigger $trigger | Out-Null
             }
         }
         if ($existing.State -eq 'Disabled') {
@@ -3432,7 +3433,7 @@ function Set-DeskDataTask($Task, [string]$Argument, [int]$Minutes, [string]$Desc
             $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -StartWhenAvailable
             $user = (New-Object System.Security.Principal.SecurityIdentifier($RuntimeSid)).Translate([System.Security.Principal.NTAccount]).Value
             $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive
-            Register-ScheduledTask -TaskPath $Task.Path -TaskName $Task.Name -Action $action -Trigger $trigger `
+            Register-ScheduledTask -TaskPath $Task.Path -TaskName $Task.Name -Action $taskAction -Trigger $trigger `
                 -Settings $settings -Principal $principal -Description $Description | Out-Null
         }
     }

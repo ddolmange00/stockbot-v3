@@ -281,7 +281,7 @@ $Specs = @(
           $NeedDataJob, (JobNeed 'kr_sector_indexes'))),
     (NewTask 'credit_balance' 'STOCK Data credit_balance KR' (Join-Path $Bin 'credit-balance.cmd') $MonFri @('17:40') 'PT30M' `
         'KIS credit balances of every KR instrument of the shadow config (stock-stream --credit-daily, ~2,850 calls at 8/s) -> credit_balance.v1' `
-        @((WrapperNeed 'credit-balance.cmd'), (Need (Join-Path $Bin 'stock-stream.exe') "this release's stock-stream.exe (--credit-daily, deploy step f)" 'credit-daily')) `
+        @((WrapperNeed 'credit-balance.cmd'), (Need (Join-Path $Bin 'stock-stream.exe') "this release's stock-stream.exe (--credit-daily, deploy step f; its schema name - the flag is compared as integers, no string in the image)" 'credit_balance.v1')) `
         'a second stock-stream.exe beside the collector for ~6 min: the standalone supervisor waits 60 s before restarting its collector while it runs (standalone.rs 370-379), and deploy step c would see it as a service image - keep installs clear of 17:40'),
     (NewTask 'kis_consensus' 'STOCK Data kis_consensus KR' (Join-Path $Bin 'kis-consensus.cmd') $EveryDay @('18:10') 'PT1H' `
         'KIS analysts opinions, both TRs (~5,400 calls at 5/s, ~18 min), then stock-analysis consensus --market KR --mode commit -> consensus.v1' `
