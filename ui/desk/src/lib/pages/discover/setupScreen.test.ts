@@ -130,9 +130,13 @@ describe('요청 · 견본 · 탭', () => {
     expect(t4.facets.timing.find((f) => f.value === 'T2')?.count).toBe(2);
   });
 
-  it('시장 후보 페이지에 셋업 탭', () => {
+  it('시장 후보 페이지 = 셋업(기본, 맨 앞) · 관심 · 회사 순위(2026-10-20 개편 — 옛 후보 · 워치 탭은 셋업의 칩)', () => {
     const discover = PAGES.find((p) => p.id === 'discover');
-    expect(discover?.tabs.map((t) => t.id)).toContain('setups');
+    expect(discover?.tabs.map((t) => [t.id, t.label])).toEqual([
+      ['setups', '셋업'],
+      ['watch', '관심'],
+      ['screener', '회사 순위'],
+    ]);
   });
 });
 

@@ -1,6 +1,6 @@
 /**
  * 주소 규칙 — plan/UI.md §3.
- *   /brief(/calendar|/events|/reports) · /auto/kr|us|portfolio|review · /discover/candidates|botwatch|watch|screener|setups
+ *   /brief(/calendar|/events|/reports) · /auto/kr|us|portfolio|review · /discover/setups(?s=칩)|watch|screener(옛 candidates · botwatch = 셋업 칩)
  *   /analysis/:market/:symbol/:절(13 + 요약 · 차트 크게, 옛 탭 주소는 절로 넘김) · /account(/fills|/plan) · /system/status|data|requests|logs
  *   /atlas/map|graph|knowledge|library · 흐름 지도 진입 /atlas/map/:market(/:섹터 이름) — 시장 KR|US, 이름은 브리핑 섹터(§5.7.2)
  * 종목분석의 시장은 종목 데이터(검색 결과의 analysis_market)가 정한다 — 라우터는 받은 값을 그대로 쓴다.
@@ -12,7 +12,7 @@
 import { tick } from 'svelte';
 import { reducedMotion } from './shell/motion';
 import type { FixtureVariant } from './data/protocol';
-import { LEGACY_ANALYSIS_TAB, PAGE_IDS, pageDef, isBareDefault, defaultTab, tabPath, type PageId } from './nav';
+import { LEGACY_ANALYSIS_TAB, LEGACY_DISCOVER_TAB, PAGE_IDS, pageDef, isBareDefault, defaultTab, tabPath, type PageId } from './nav';
 import { readString, writeString } from './storage';
 
 export type Route =
@@ -75,6 +75,12 @@ function decode(segment: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** 주소 → 경로와 제 쿼리(`?` 뒤, 없으면 빈 문자열). */
+function splitQuery(path: string): [string, string] {
+  const i = path.indexOf('?');
+  return i < 0 ? [path, ''] : [path.slice(0, i), path.slice(i + 1)];
 }
 
 /** 겹 `/` 를 하나로(`//brief` → `/brief`, `/auto//kr` → `/auto/kr`). */
@@ -142,6 +148,8 @@ export function parsePath(rawPath: string, memory: RouteMemory): Resolution {
   }
 
   if (seg.length === 1) return { redirect: tabPath(page, defaultTab(page)) };
+  // 옛 시장 후보 · 후보 / 워치 탭(2026-10-20 개편) — 셋업 탭의 그 칩으로.
+  if (page === 'discover' && seg.length === 2 && LEGACY_DISCOVER_TAB[seg[1]]) return { redirect: `/discover/${LEGACY_DISCOVER_TAB[seg[1]]}` };
   // 흐름 지도(§5.7.2): 시장과 (선택) 섹터 이름을 주소에 싣는다 — 새로고침·공유·뒤로 가기에도 같은 자리로 연다.
   if (page === 'atlas' && seg[1] === 'map' && (seg.length === 3 || seg.length === 4)) {
     const market = seg[2].toUpperCase();
@@ -183,9 +191,13 @@ class Router {
     });
   }
 
-  /** 앱 안 주소 — FIXTURE 모드(개발 빌드)의 `?fixtures=`, 브리핑이면 시장 `?m=`, 열린 드로어 `?d=`. */
-  private url(path: string, drawer: string | null = null): string {
-    const params = new URLSearchParams();
+  /**
+   * 앱 안 주소 — FIXTURE 모드(개발 빌드)의 `?fixtures=`, 브리핑이면 시장 `?m=`, 열린 드로어 `?d=`. `path` 가 제 쿼리를 들고 오면
+   * (셋업 칩 `/discover/setups?s=candidate`) 그 쿼리를 앞에 둔다.
+   */
+  private url(rawPath: string, drawer: string | null = null): string {
+    const [path, own] = splitQuery(rawPath);
+    const params = new URLSearchParams(own);
     if (this.fixture) params.set('fixtures', this.fixture);
     if (isBriefPath(path)) params.set('m', this.briefMarket.toLowerCase());
     if (drawer) params.set('d', drawer);
@@ -199,11 +211,12 @@ class Router {
   }
 
   navigate(rawPath: string, replace = false): void {
-    const path = normalizePath(rawPath);
+    const full = normalizePath(rawPath);
+    const [path, own] = splitQuery(full);
     const current = location.pathname;
     this.navigated = true;
-    if (path === current && !replace) return;
-    const url = this.href(path);
+    if (path === current && !own && !replace) return;
+    const url = this.href(full);
     if (replace) history.replaceState(null, '', url);
     else history.pushState(null, '', url);
     withTransition(() => this.resolve(path));
@@ -268,8 +281,14 @@ class Router {
     const resolved = parsePath(pathname, memory);
     if ('redirect' in resolved) {
       if (isBriefPath(resolved.redirect)) this.takeBriefMarket(params.get('m'));
-      history.replaceState(null, '', this.url(resolved.redirect, drawer));
-      this.resolve(resolved.redirect);
+      const [to, own] = splitQuery(resolved.redirect);
+      // 시장 후보 안의 이동(옛 탭 → 셋업 칩)은 시장 `?m=` 을 그대로 가져간다.
+      const keep = new URLSearchParams(own);
+      const m = params.get('m');
+      if (m && to.startsWith('/discover/') && !keep.has('m')) keep.set('m', m);
+      const qs = keep.toString();
+      history.replaceState(null, '', this.url(qs ? `${to}?${qs}` : to, drawer));
+      this.resolve(to);
       return;
     }
     const route = resolved.route;

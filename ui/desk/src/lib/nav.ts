@@ -1,5 +1,5 @@
 /**
- * 정보구조 — plan/UI.md §3 (페이지 7 · 서브탭 33 = 09-23 설계 31 + 모의투자 10-04 + 셋업 10-11, 레일 순서 = 하루 동선).
+ * 정보구조 — plan/UI.md §3 (페이지 7 · 레일 순서 = 하루 동선; 시장 후보 서브탭 = 셋업 · 관심 · 회사 순위, 2026-10-20 개편).
  * 이 파일은 이름·주소만 담는다. 서브탭별 명세는 각 페이지 청크에 있다(자리표시 페이지 = pages/<page>/spec.ts, 브리핑 = pages/brief/board.ts).
  */
 
@@ -52,12 +52,12 @@ export const PAGES: readonly PageDef[] = [
     key: '3',
     label: '시장 후보',
     short: '후보',
+    // 2026-10-20 정민님 승인: 셋업(셋업 → 워치 → 후보 → 보유 한 표) · 관심 · 회사 순위. 옛 후보 · 워치 탭은 셋업의 칩으로
+    // (LEGACY_DISCOVER_TAB), 장기 편입 후보(core)는 회사 순위의 팩터 스크린과 같은 값이라 없앴다.
     tabs: [
-      { id: 'candidates', label: '후보' },
-      { id: 'botwatch', label: '워치' },
-      { id: 'watch', label: '관심' },
-      { id: 'screener', label: '검색식·태그' },
       { id: 'setups', label: '셋업' },
+      { id: 'watch', label: '관심' },
+      { id: 'screener', label: '회사 순위' },
     ],
   },
   {
@@ -161,6 +161,19 @@ export const LEGACY_ANALYSIS_TAB: Readonly<Record<string, string>> = {
   consensus: 'fundamentals',
   relations: 'business',
 };
+
+/**
+ * 옛 시장 후보 탭 주소 → 셋업 탭과 그 칩(`?s=`). 옛 링크 · 북마크 · 저장된 마지막 주소가 같은 목록을 연다(2026-10-20 탭 개편).
+ */
+export const LEGACY_DISCOVER_TAB: Readonly<Record<string, string>> = {
+  candidates: 'setups?s=candidate',
+  botwatch: 'setups?s=watch',
+};
+
+/** 셋업 탭을 그 칩(· 시장)으로 여는 앱 안 주소(`chip` = `?s=` 값 — candidate · watch · held · all). */
+export function setupsPath(chip: 'candidate' | 'watch' | 'held' | 'all', market?: 'KR' | 'US'): string {
+  return `/discover/setups?s=${chip}${market ? `&m=${market.toLowerCase()}` : ''}`;
+}
 
 export function defaultTab(page: PageId): string {
   return pageDef(page).tabs[0].id;
