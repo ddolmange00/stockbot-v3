@@ -20,6 +20,7 @@
   import { now } from '../../now.svelte';
   import Term from '../../widgets/Term.svelte';
   import Blank from '../../widgets/state/Blank.svelte';
+  import ContractGap from '../../widgets/state/ContractGap.svelte';
   import Skeleton from '../../widgets/state/Skeleton.svelte';
   import { NOTIFY_LABEL, alertCentre } from '../alerts.svelte';
   import { caution } from '../caution.svelte';
@@ -30,6 +31,7 @@
   let { entry }: { entry: OverlayEntry } = $props();
 
   const TIER_MARK: Record<AlertTier, string> = { HOLDING_PROTECTION: '①', HOLDING_EVENT: '②', CANDIDATE: '③', INTEREST: '④' };
+  const TIER_NUM: Record<AlertTier, string> = { HOLDING_PROTECTION: '1', HOLDING_EVENT: '2', CANDIDATE: '3', INTEREST: '4' };
 
   const feeds = $derived(alertCentre.feeds);
   const groups = $derived(alertCentre.groups);
@@ -154,6 +156,9 @@
   {/snippet}
 
   <div class="feed">
+  <ContractGap field="알림 센터 › 안 읽은 원인 · 모두 읽음" reason="ui.alert_feed.v1 에 읽음 상태 칸 없음(본 시각은 이 브라우저에만)" />
+  <ContractGap field="알림 센터 › 화면 꺼진 동안 빠진 경보" reason="화면 꺼짐 구간 경보를 따로 싣는 계약 없음" />
+  <ContractGap field="알림 센터 › 운영 요청 [처리] · [반려]" reason="요청 원장 쓰기 계약 없음" />
   <!-- 시스템 경보는 주의 목록 소유 — 여기는 한 줄 요약과 링크만(두 목록을 섞지 않음). -->
   <p class="system">
     <span>시스템 경보 {caution.view.items.length}건{caution.unacked.length ? ` · 미확인 ${caution.unacked.length}건` : ''}</span>
@@ -163,7 +168,7 @@
   <section class="ops">
     <h3>
       운영
-      {#if requests}<span class="n">조치 요청 열림 {requests.open ?? '—'} · 주의 {requests.attention ?? '—'}</span>{/if}
+      {#if requests}<span class="n">조치 요청 열림 {requests.open ?? '?'} · 주의 {requests.attention ?? '?'}</span>{/if}
     </h3>
     {#if requests === null && desk.safety.env === null && desk.safety.kind !== 'error'}
       <p class="none">조치 요청 불러오는 중</p>
@@ -226,7 +231,7 @@
       {@const muted = all.filter((g) => g.muted)}
       <section class="tier" class:pin={t === 'HOLDING_PROTECTION'}>
         <h3>
-          {TIER_MARK[t]} {say('alertTier', t)}
+          <span class="tb tb-{t}" aria-hidden="true">{TIER_NUM[t]}</span>{say('alertTier', t)}
           <span class="n">{list.length}</span>
           {#if t === 'INTEREST'}
             <!-- C10: ④ 의 종목 = 열린 후보 · 요청한 종목 · 관심 목록(서버 sources 의 interest_list 줄) — 넣기 · 빼기 · 순서는 관심 목록 드로어. -->
@@ -243,7 +248,7 @@
           </ul>
         {:else}
           <!-- 조회 실패 시장이 있으면 '0건'이 아님(G2-T3 L1) — 받은 시장만의 수다. -->
-          <p class="none">{errors.length ? `받은 시장에서 최근 ${windowDays ?? '—'}일 이 단계 알림 없음 — ${errors.map((e) => e.market).join(' · ')} 알림은 조회 실패라 셀 수 없음` : `최근 ${windowDays ?? '—'}일 0건${sources.length ? ' — 위의 읽지 못한 원천은 빠져 있음' : ''}`}</p>
+          <p class="none okline">{#if errors.length}<span class="warn-t">{errors.map((e) => e.market).join(' · ')} 조회 실패 — 받은 시장만 0</span>{:else}<span class="okdot" aria-hidden="true"></span>최근 {windowDays ?? '?'}일 0{sources.length ? ' · 읽지 못한 원천 제외' : ''}{/if}</p>
         {/if}
         {#if muted.length}
           <button type="button" class="more" aria-expanded={openMuted.has(t)} onclick={() => toggleMuted(t)}>
@@ -259,14 +264,14 @@
     {/each}
 
     <section>
-      <h3>꺼 둔 알림 <span class="n">{mutes ? mutes.mutes.length : '—'}</span></h3>
+      <h3>끈 목록 <span class="n">{mutes ? mutes.mutes.length : '?'}</span></h3>
       {#if muteNote}<p class="cause warn-t">{muteNote}</p>{/if}
       {#if mutes === null}
         <p class="none">{muteNote ? '목록 없이 — 피드의 꺼짐 표시만' : '불러오는 중'}</p>
       {:else if mutes.ledger.status === 'UNREADABLE'}
         <p class="cause warn-t">끄기 기록을 읽지 못함 — 꺼 둔 알림도 모두 보임 · {mutes.ledger.blank_reason ?? ''}</p>
       {:else if mutes.mutes.length === 0}
-        <p class="none">꺼 둔 알림 없음 — 후보 · 관심 종목 알림은 줄마다 [끄기]</p>
+        <p class="none">꺼 둔 알림 없음</p>
       {:else}
         <ul>
           {#each mutes.mutes as m (`${m.market}:${m.symbol}:${m.tier}`)}
@@ -313,7 +318,6 @@
     >
       브라우저 알림 — {NOTIFY_LABEL[alertCentre.notify]}
     </button>
-    · 알림은 주문을 내지 않습니다. 본 시각은 이 브라우저에만 기록됩니다.
   {/snippet}
 </Drawer>
 
@@ -368,6 +372,44 @@
 {/snippet}
 
 <style>
+  /* 단계 표지(시안 OvAlert) — ① 보유 보호 = 상승색, ② 보유 사건 = 주의, ③ 후보 = 진회색, ④ 관심 = 옅은 회색. */
+  .tb {
+    display: inline-grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    margin-right: 6px;
+    border-radius: 50%;
+    font-size: 11px;
+    font-weight: 600;
+    color: #fff;
+    background: var(--ink3);
+  }
+  .tb-HOLDING_PROTECTION {
+    background: var(--up);
+  }
+  .tb-HOLDING_EVENT {
+    background: var(--warn);
+  }
+  .tb-CANDIDATE {
+    background: var(--ink2);
+  }
+  .tb-INTEREST {
+    background: var(--line2);
+    color: var(--ink);
+  }
+  .okline {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .okdot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ok);
+  }
+
   .acts {
     display: flex;
     flex-wrap: wrap;
