@@ -441,6 +441,9 @@ $GenerationSource = 'rust/stock-domain/src/sqlite.rs'
 $BaselineCommit = '813a9277'
 # C:\stock\bin\stack-watchdog.ps1 as installed 2026-09-29 10:21 (restart-budget rule).
 $OldWatchdogSha = '1823368953bf5e30117b880deb40edb4e62789079c19e94b194bc995cc1cff53'
+# Every watchdog an earlier install put there (step f replaces any of them; anything else is a hand edit): the 09-29
+# one, and the 2026-10-04 partial run's (31dcbb640, ASCII only) - installed since, sha of that commit's file.
+$KnownWatchdogShas = @($OldWatchdogSha, '668460ea6bb8f8462276725b63cbc080288302f99cea48f5dd20239bba3bc181')
 $TaskWatchdog = @{ Path = '\STOCK\'; Name = 'STOCK Stack watchdog' }
 $TaskRunner   = 'STOCK Rust runner'
 $TaskDeskSections = @{ Path = '\STOCK\'; Name = 'STOCK Data desk_sections' }
@@ -2092,7 +2095,7 @@ function Step-F-Install {
     # 2. watchdog script (the task is disabled, step b)
     $installedWd = Get-Sha (Join-Path $Bin 'stack-watchdog.ps1')
     $newWd = Get-Sha $NewWatchdog
-    Assert ($installedWd -eq $OldWatchdogSha -or $installedWd -eq $newWd) "C:\stock\bin\stack-watchdog.ps1 is neither the 09-29 version nor this one (sha $installedWd) - merge by hand"
+    Assert (($KnownWatchdogShas -contains $installedWd) -or $installedWd -eq $newWd) "C:\stock\bin\stack-watchdog.ps1 is neither an installed release's version (09-29, 10-04) nor this one (sha $installedWd) - merge by hand"
     [void](Copy-Verified $NewWatchdog (Join-Path $Bin 'stack-watchdog.ps1'))
     # 2b. STRATEGY 2's US universe, monthly (owner 2026-10-05): the release's us-universe.cmd, us-universe-refresh.ps1
     #     and us-universe-monthly.cmd beside us-universe.exe (installed in 1), then the task "STOCK US universe
