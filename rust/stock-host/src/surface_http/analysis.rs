@@ -297,6 +297,60 @@ impl InstrumentReads {
     }
 }
 
+/// Warms, on its own thread, the process-wide readers the instrument page's first requests share
+/// (`serve` start; desk saturation 2026-10-19: the overview took 10.7 s and the plan 21.1 s right
+/// after a restart): the deployment (`outlook::shadow`, the plan's and the lists'), and per market
+/// the stage-1 snapshot (`stock_analysis::read::UniverseCache`, the overview's and the report
+/// data's) and the symbol master (`load_committed_cached`). Each is logged with its time, like the
+/// rotation warm-up; a refusal is only logged — the request path reads it again as before. Never
+/// blocks the caller.
+pub fn spawn_warm_shared(store: Arc<Store>) {
+    let spawned = std::thread::Builder::new()
+        .name("surface-shared-warm".into())
+        .spawn(move || {
+            let started = std::time::Instant::now();
+            match super::outlook::shadow(store.runtime_config()) {
+                Ok(_) => eprintln!(
+                    "stock-surface: deployment warmed in {} ms",
+                    started.elapsed().as_millis()
+                ),
+                Err(why) => eprintln!("stock-surface: deployment not warmed — {why}"),
+            }
+            let root = store.instrument().root().to_path_buf();
+            let lake = root.join("data").join(stock_analysis::ANALYSIS_LAKE);
+            let canonical = root.join("data").join(stock_analysis::CANONICAL_LAKE);
+            for (market, id) in [
+                ("KR", stock_domain::market::MarketId::Kr),
+                ("US", stock_domain::market::MarketId::Us),
+            ] {
+                let started = std::time::Instant::now();
+                match stock_analysis::read::UniverseCache::global().snapshot(&lake, market) {
+                    Ok(Some(_)) => eprintln!(
+                        "stock-surface: stage 1 {market} warmed in {} ms",
+                        started.elapsed().as_millis()
+                    ),
+                    Ok(None) => {
+                        eprintln!("stock-surface: stage 1 {market} not warmed (none committed)")
+                    }
+                    Err(why) => eprintln!("stock-surface: stage 1 {market} not warmed — {why}"),
+                }
+                let started = std::time::Instant::now();
+                match stock_symbol::arrow_io::load_committed_cached(&canonical, id) {
+                    Ok(_) => eprintln!(
+                        "stock-surface: symbol master {market} warmed in {} ms",
+                        started.elapsed().as_millis()
+                    ),
+                    Err(why) => {
+                        eprintln!("stock-surface: symbol master {market} not warmed — {why}")
+                    }
+                }
+            }
+        });
+    if let Err(why) = spawned {
+        eprintln!("stock-surface: shared readers not warmed — no thread: {why}");
+    }
+}
+
 /// A validated instrument request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Instrument {
