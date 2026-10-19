@@ -551,7 +551,7 @@
         {/snippet}
       </CandleChart>
       {@render liveLine()}
-      <IndicatorDialog bind:open={indicatorsOpen} items={indicatorItems} ontoggle={toggleIndicator} />
+      <IndicatorDialog bind:open={indicatorsOpen} items={indicatorItems} ontoggle={toggleIndicator} context={`${data.symbol} · ${TF_LABEL[data.tf] ?? data.tf}`} />
       <p class="legend">
         <!-- 존 설명 문단은 범례 툴팁으로(2026-10-14 개편, 명세 문제 3 — 서버 문장이 본문을 차지했다). -->
         {#if show.zones && ov?.zones?.runner}<span class="lg nm" use:tip={ov.zones.runner}>{lean ? '가장 가까운 지지·저항 띠' : '지지·저항 존'} — 러너가 판정에 쓰지 않는 관측</span>{/if}

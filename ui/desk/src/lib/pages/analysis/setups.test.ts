@@ -172,8 +172,9 @@ describe('셋업 검색에서 고른 셋업 강조', () => {
 });
 
 describe('지표 창 · 범례 줄', () => {
-  it('셋업은 구조 묶음 첫 줄, 차트 패턴은 "매매 규칙 아님"', () => {
-    const structure = INDICATORS.filter((d) => d.group === '구조').map((d) => d.key);
+  it('셋업은 지표 창 맨 위 묶음(셋업 · 구조)의 첫 줄, 차트 패턴은 "매매 규칙 아님"', () => {
+    expect(INDICATORS[0].key).toBe('setups');
+    const structure = INDICATORS.filter((d) => d.group === '셋업 · 구조').map((d) => d.key);
     expect(structure[0]).toBe('setups');
     expect(INDICATORS.find((d) => d.key === 'patterns')?.desc).toContain('매매 규칙 아님');
   });
