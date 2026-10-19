@@ -685,11 +685,10 @@
               <FlowIntradayPanel market={mkt} env={flowNow.state.env} error={flowNow.state.error} pending={flowNow.state.pending} onretry={() => flowNowReq && flowNow.reload(flowNowReq)} />
             {/if}
             <SummaryPanel market={mkt} body={overviewBody} chart={daily} rows={['trend', 'position', 'flow']} source={false} />
+            <!-- 투자자 수급은 국장만(미장은 원천이 없는 항목 — 구획 · 안내 줄 모두 두지 않는다, 정민님 10-19). -->
             {#if mkt === 'KR'}
               <h3 class="sub">투자자 수급</h3>
               <FlowDays daily={flowBody?.investor_daily ?? null} blank={flowBody?.investor_blank_reason ?? null} />
-            {:else}
-              <p class="dim">이 시장에 없는 항목: 투자자별 수급(외국인·기관·개인 — 미국은 공개 원천 없음)</p>
             {/if}
             {#if flowBody}
               <MarketFlowBlock body={flowBody} market={mkt} funds={funds.state} onfunds={() => document.getElementById('part-shareholder')?.scrollIntoView({ block: 'start' })} />
