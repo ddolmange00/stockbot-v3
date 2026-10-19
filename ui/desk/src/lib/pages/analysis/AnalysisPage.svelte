@@ -187,6 +187,27 @@
   $effect(() => () => values.dispose());
   const rep = $derived(report.data?.report ?? null);
 
+  /**
+   * 절 머리의 갱신 표지(정민님 10-19 "왜 나왔다가 안 나왔다") — 다시 받는 동안 · 다시 받기 실패 · 본문 없는 응답에도 절은 직전 값을 그대로
+   * 그리고, 그 사실만 작은 표지로(사유는 툴팁). 절이 읽는 조회 본문(`needs`)과 그 절의 리포트 절 값을 본다.
+   */
+  function refreshMark(id: SectionId): { tone: 'ok' | 'warn'; text: string; tip?: string | null } | null {
+    const byNeed: Partial<Record<SectionNeed, InstrumentQuery<SectionReq>>> = { financials: fin, news, flow, consensus: cons, relations: rel, evidence: evid };
+    const qs = sectionDef(id).needs.flatMap((n) => (byNeed[n] ? [byNeed[n]] : []));
+    const slots = sectionDef(id).parts.flatMap((p) => {
+      const v = values.slot(mkt, symbol, p.report);
+      return v?.status === 'ready' ? [v] : [];
+    });
+    const failed = [
+      ...qs.flatMap((q) => (q.state.env && q.state.error ? [q.state.error.message] : [])),
+      ...slots.flatMap((v) => (v.status === 'ready' && v.refreshError ? [v.refreshError.message] : [])),
+    ];
+    if (failed.length) return { tone: 'warn', text: '갱신 실패 · 직전 값', tip: failed.join(' · ') };
+    const stale = qs.flatMap((q) => (q.state.env && q.state.stale ? [q.state.stale] : []));
+    if (stale.length) return { tone: 'ok', text: '갱신 중 · 직전 값', tip: stale.join(' · ') };
+    if (qs.some((q) => q.state.env && q.state.pending) || slots.some((v) => v.status === 'ready' && v.refreshing)) return { tone: 'ok', text: '갱신 중', tip: '새 값을 받는 중 — 받을 때까지 직전 값을 보임' };
+    return null;
+  }
   /** 리포트 재무상태표 · 이익의 질(절 값, 5개 연도)이 값으로 그리는 계정 → 위 재무제표 연간 보기에서 빼는 행(한 사실 한 곳). */
   const STMT_SAME: Readonly<Record<string, Readonly<Record<string, string>>>> = {
     balance_sheet: { cash_and_equivalents: 'cash_and_equivalents', total_assets: 'total_assets', total_equity: 'total_equity' },
@@ -272,6 +293,11 @@
       [evid, evidReq],
     ]);
     for (const [q, r] of reqs) if (r) q.reload(r);
+    // 리포트 절 값도 새 세대로 — 받은 값은 둔 채 다시 받는다(갱신 중 빈 절 금지).
+    untrack(() => {
+      const visible = sectionDef(activeSection).parts.map((p) => p.report).filter((r) => r !== 'cover');
+      values.refresh(mkt, symbol, activeSection === 'sector' ? [...visible, 'valuation'] : visible);
+    });
   });
   $effect(() => {
     const m = mkt;
@@ -702,7 +728,7 @@
           {#key `${mkt}:${symbol}`}
           <!-- 탭마다 그 절 하나만(2026-10-19 정민님) — 절은 탭이 열릴 때 그 본문을 받는다. -->
           {#if activeSection === 'summary'}
-          <LazySection id="summary" {onneed}>
+          <LazySection id="summary" {onneed} meta={refreshMark('summary')}>
             <ReportStatus tracker={report} />
             {#if rep}
               <ReportCover report={rep} market={mkt} liveTables={LIVE_TABLES.cover ?? []} />
@@ -711,7 +737,7 @@
             <JudgeGrid body={overviewBody} pioHref={router.href(analysisPath(mkt, symbol, 'fundamentals'))} />
           </LazySection>
           {:else if activeSection === 'fundamentals'}
-          <LazySection id="fundamentals" {onneed} folded={foldOf('fundamentals')}>
+          <LazySection id="fundamentals" {onneed} meta={refreshMark('fundamentals')} folded={foldOf('fundamentals')}>
             <!-- 정민님 10-19: 1줄 실적 추이 | 피오트로스키 · 2줄 재무제표(약 60%) | 밸류에이션 위 · 컨센서스 아래(약 40%). 같은 숫자는 한 곳. -->
             {#if finBody}
               <FinancialsPanel body={finBody} market={mkt} elsewhere={stmtElsewhere}>
@@ -734,7 +760,7 @@
               <FundComposition market={mkt} {symbol} env={fundView.state.env} error={fundView.state.error} pending={fundView.state.pending} since={fundView.state.since} onretry={() => fundViewReq && fundView.reload(fundViewReq)} />
             </LazySection>
           {:else if activeSection === 'business'}
-            <LazySection id="business" {onneed}>
+            <LazySection id="business" {onneed} meta={refreshMark('business')}>
               <!-- 사업 개요 | 섹터 · 업종 줄 · 미국 리서치(정민님 10-19 "한 행에 두 가지"). 표(부문 · 고객 · 공급사)는 아래 한 줄 전체. -->
               <div class="pair biz">
               <div class="col"><BusinessFacts overview={overviewBody} financials={finBody} /></div>
@@ -752,7 +778,7 @@
               {@render partTail('business')}
             </LazySection>
           {:else if activeSection === 'ownership'}
-          <LazySection id="ownership" {onneed}>
+          <LazySection id="ownership" {onneed} meta={refreshMark('ownership')}>
             <h3 class="sub first">수급·시장</h3>
             {#if mkt}
               <FlowIntradayPanel market={mkt} env={flowNow.state.env} error={flowNow.state.error} pending={flowNow.state.pending} onretry={() => flowNowReq && flowNow.reload(flowNowReq)} />
@@ -801,7 +827,7 @@
           </LazySection>
           {:else if activeSection === 'sector'}
           <!-- 섹터(정민님 10-19 — 수급·주주에서 분리): 한 줄 자리 · 러너 섹터 상대강도 막대 | 섹터 안 자리 카드 · 피어 비교(밸류에이션 절 값의 피어 표 — 한 곳). -->
-          <LazySection id="sector" {onneed}>
+          <LazySection id="sector" {onneed} meta={refreshMark('sector')}>
             <SectorPlace
               market={mkt}
               {symbol}
@@ -826,7 +852,7 @@
             {/if}
           </LazySection>
           {:else if activeSection === 'news'}
-          <LazySection id="news" {onneed}>
+          <LazySection id="news" {onneed} meta={refreshMark('news')}>
             {#if newsBody}
               <NewsBlock body={newsBody} market={mkt} {symbol} marks={overviewBody?.disclosure_marks ?? []} chartFrom={daily?.bars?.[0]?.date ?? null} />
             {:else}

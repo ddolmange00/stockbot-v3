@@ -47,7 +47,15 @@
   </p>
 {:else if view && parts && (!partsEmpty(parts) || digest)}
   <div class="sv">
-    <p class="head">지금 값 · {kstHm(view.as_of, now.minute)} 기준</p>
+    <p class="head">
+      지금 값 · {kstHm(view.as_of, now.minute)} 기준
+      {#if values?.status === 'ready' && values.refreshError}
+        <span class="mark" use:tip={`${values.refreshError.message} · 원 코드 ${values.refreshError.code} — 직전 값을 보임`}>· 갱신 실패</span>
+        <button type="button" class="act" onclick={onretry}>다시 시도</button>
+      {:else if values?.status === 'ready' && values.refreshing}
+        <span class="mark" use:tip={'새 분석 세대를 받는 중 — 받을 때까지 직전 값을 보임'}>· 갱신 중</span>
+      {/if}
+    </p>
     {#if digest}<p class="digest" class:unknown={!digest.known} use:tip={digest.tip}>{digest.text}</p>{/if}
     <SectionTables {parts} evidence={view.evidence} {market} {columns} />
   </div>
@@ -68,8 +76,16 @@
   }
 
   .head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 6px;
     font-size: var(--fs-12);
     color: var(--ink3);
+  }
+
+  .mark {
+    color: var(--ink2);
   }
 
   .digest {
