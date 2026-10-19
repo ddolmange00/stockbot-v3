@@ -47,7 +47,7 @@
         </dd>
       </div>
       <div class="row">
-        <dt>시나리오</dt>
+        <dt>셋업</dt>
         <dd>
           <b>{lines.scenario}</b>
           {#if d.s04?.scenario}
@@ -87,7 +87,7 @@
       {/if}
 
       {#if d.s04}
-        <h3 class="sub">스윙 돌파 시나리오(S04) <span class="dim">— 시장 후보 카드와 같은 계산</span></h3>
+        <h3 class="sub">스윙 돌파 셋업(S04) <span class="dim">— 시장 후보 카드와 같은 계산</span></h3>
         <ScenarioRequestView s={d.s04} {market} />
       {/if}
 

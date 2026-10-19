@@ -125,8 +125,8 @@
   {/if}
 {/snippet}
 
-<section class="judge" aria-label="봇 판단 표">
-  <h4>봇 판단 — 기계마다 지금 상태</h4>
+<section class="judge" aria-label="판단 층">
+  <h4>판단 층 — 기계마다 지금 상태</h4>
   {#if rows === null || groups.length === 0}
     <p class="dim">{why ?? '판단 층 행 없음'}</p>
   {:else}

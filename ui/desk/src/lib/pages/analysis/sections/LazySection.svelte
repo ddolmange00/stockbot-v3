@@ -5,7 +5,6 @@
    * 스크롤 목표는 이 요소(`sec-<id>`) — 머리(상단 바·주의 띠)와 절 목차 높이만큼 위를 비운다.
    */
   import type { Snippet } from 'svelte';
-  import Section from '../../auto/Section.svelte';
   import { sectionDef, sectionDomId, type SectionId } from './sections';
 
   let {
@@ -54,17 +53,48 @@
   });
 </script>
 
-<div class="sec" id={sectionDomId(id)} data-section={id} bind:this={el}>
-  <Section id={`a-${id}`} title={def.label} {observe} meta={meta && meta.tone !== 'muted' ? { tone: meta.tone, text: meta.text, tip: meta.tip ?? null } : null}>
-    {#if folded}<p class="fold">{folded}</p>{:else}{@render children()}{/if}
-  </Section>
-</div>
+<!-- 탭 이름이 이 절의 이름이다(정민님 10-19 시안 — 탭 바로 아래 내용, 제목 줄을 다시 두지 않는다). -->
+<section class="sec" id={sectionDomId(id)} data-section={id} aria-label={def.label} bind:this={el}>
+  {#if observe || (meta && meta.tone !== 'muted')}
+    <p class="meta">
+      {#if observe}<span>관측 · {observe}</span>{/if}
+      {#if meta && meta.tone !== 'muted'}<span class={meta.tone} title={meta.tip ?? undefined}>{meta.text}</span>{/if}
+    </p>
+  {/if}
+  {#if folded}<p class="fold">{folded}</p>{:else}{@render children()}{/if}
+</section>
 
 <style>
   .sec {
     min-width: 0;
     /* 절로 스크롤하면 머리(상단 바 · 주의 띠)와 고정 목차 아래에 제목이 온다. */
     scroll-margin-top: calc(var(--masthead-h) + 52px);
+  }
+
+  .sec {
+    display: grid;
+    align-content: start;
+    gap: 8px;
+    padding-top: 12px;
+  }
+
+  .meta {
+    display: flex;
+    gap: 12px;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .warn {
+    color: var(--warn);
+  }
+
+  .crit {
+    color: var(--crit);
+  }
+
+  .ok {
+    color: var(--ink2);
   }
 
   .fold {

@@ -72,9 +72,10 @@
 
   <section class="blk" aria-label="셋업">
     <div class="hd"><h2>셋업</h2>{#if items}<span class="meta tnum">{items.length}개</span>{/if}</div>
-    {#if head}<p class="judged" use:tip={head.tip}>{head.text}</p>{/if}
+    {#if head}<p class="judged" use:tip={head.tip ?? (items === null ? (setups?.blank_reason ?? null) : null)}>{head.text}</p>{/if}
     {#if items === null}
-      <p class="dim">{setups?.blank_reason ?? (setups === null ? '일봉 받는 중' : '셋업 계산 못 함')}</p>
+      <!-- 판정 못 한 원인이 머리 줄에 있으면 서버 문장은 그 툴팁(같은 사실을 두 번 쓰지 않는다). -->
+      {#if !setups?.last_unjudged}<p class="dim">{setups?.blank_reason ?? (setups === null ? '일봉 받는 중' : '셋업 계산 못 함')}</p>{/if}
     {:else if items.length === 0}
       <p class="dim">셋업 없음{setups?.lookback ? ` · 최근 ${setups.lookback}봉` : ''}</p>
     {:else}
