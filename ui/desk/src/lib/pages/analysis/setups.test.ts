@@ -77,7 +77,7 @@ describe('범례 · 이름', () => {
 
   it('러너 시나리오와 다르면 그렇다고 말한다', () => {
     const a2 = ov().items![0];
-    expect(runnerNote({ ...a2, runner: { ...a2.runner!, chart_matches_runner: false } })).toContain('차트 값이 러너 시나리오와 다름');
+    expect(runnerNote({ ...a2, runner: { ...a2.runner!, chart_matches_runner: false } })).toContain('차트 값이 봇 셋업 값과 다름');
     expect(runnerNote({ ...a2, runner: null })).toBeNull();
   });
 
