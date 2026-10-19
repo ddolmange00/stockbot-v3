@@ -215,19 +215,21 @@
               </ul>
             </div>
             {#if al.by_sleeve.length}
-              <table class="tbl sleeves">
-                <thead><tr><th>슬리브</th><th class="num">건</th><th class="num">비중</th><th class="num">원가</th></tr></thead>
-                <tbody>
-                  {#each al.by_sleeve as s (s.sleeve)}
-                    <tr>
-                      <td><Term domain="sleeve" code={s.sleeve} /></td>
-                      <td class="num tnum">{s.positions}</td>
-                      <td class="num"><span class="mbar" aria-hidden="true"><span style:width="{(s.share_bp ?? 0) / 100}%"></span></span><span class="tnum">{shareText(s.share_bp)}</span></td>
-                      <td class="num tnum">{decimalText(s.cost_basis)}</td>
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
+              <div class="tbl-wrap">
+                <table class="tbl sleeves">
+                  <thead><tr><th>슬리브</th><th class="num">건</th><th class="num">비중</th><th class="num">원가</th></tr></thead>
+                  <tbody>
+                    {#each al.by_sleeve as s (s.sleeve)}
+                      <tr>
+                        <td><Term domain="sleeve" code={s.sleeve} /></td>
+                        <td class="num tnum">{s.positions}</td>
+                        <td class="num"><span class="mbar" aria-hidden="true"><span style:width="{(s.share_bp ?? 0) / 100}%"></span></span><span class="tnum">{shareText(s.share_bp)}</span></td>
+                        <td class="num tnum">{decimalText(s.cost_basis)}</td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
             {/if}
           {:else}
             <Absent what="배분" reason={d.account_blank_reason} short={selShort} />
@@ -323,14 +325,16 @@
             {#if packages.members.length === 0}
               <p class="blank">배포된 전략 패키지 없음{packages.blank_reason ? ` — ${packages.blank_reason}` : ''}</p>
             {:else}
-              <table class="tbl">
-                <thead><tr><th>전략 패키지</th><th>버전</th><th>상태</th></tr></thead>
-                <tbody>
-                  {#each packages.members as m (m.state_dir + m.strategy_id)}
-                    <tr><td><Term domain="strategy" code={m.strategy_id} /></td><td class="mono dim">{m.version ?? `— ${reasonText(packages.blank_reason)}`}</td><td><Term domain="deploymentState" code={m.runtime_state} /></td></tr>
-                  {/each}
-                </tbody>
-              </table>
+              <div class="tbl-wrap">
+                <table class="tbl">
+                  <thead><tr><th>전략 패키지</th><th>버전</th><th>상태</th></tr></thead>
+                  <tbody>
+                    {#each packages.members as m (m.state_dir + m.strategy_id)}
+                      <tr><td><Term domain="strategy" code={m.strategy_id} /></td><td class="mono dim">{m.version ?? `— ${reasonText(packages.blank_reason)}`}</td><td><Term domain="deploymentState" code={m.runtime_state} /></td></tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
             {/if}
           {:else}
             <p class="blank">전략 패키지 — 러너 시스템 주제를 받는 중</p>

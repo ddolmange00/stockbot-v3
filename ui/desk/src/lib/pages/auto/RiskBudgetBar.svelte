@@ -56,19 +56,21 @@
     {#if b.positions_without_1r > 0}<p class="note">동결 1R 이 없는 로트 {b.positions_without_1r}건 — 사용 합에서 빠짐</p>{/if}
     {#if b.blank_reason}<p class="dim">{b.blank_reason}</p>{/if}
     {#if by && b.by_position.length}
-      <table class="tbl">
-        <thead><tr><th>로트</th><th class="num">동결 1R</th><th class="num">지금 손절 기준</th><th class="num">약정</th></tr></thead>
-        <tbody>
-          {#each b.by_position as r (r.position_id)}
-            <tr use:tip={r.blank_reason}>
-              <td class="mono">{r.instrument_id}</td>
-              <td class="num tnum">{r.frozen_1r !== null ? decimalText(r.frozen_1r) : '—'}</td>
-              <td class="num tnum">{r.at_stop_risk !== null ? decimalText(r.at_stop_risk) : '—'}</td>
-              <td class="num tnum">{r.committed_risk !== null ? decimalText(r.committed_risk) : '—'}</td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr><th>로트</th><th class="num">동결 1R</th><th class="num">지금 손절 기준</th><th class="num">약정</th></tr></thead>
+          <tbody>
+            {#each b.by_position as r (r.position_id)}
+              <tr use:tip={r.blank_reason}>
+                <td class="mono">{r.instrument_id}</td>
+                <td class="num tnum">{r.frozen_1r !== null ? decimalText(r.frozen_1r) : '—'}</td>
+                <td class="num tnum">{r.at_stop_risk !== null ? decimalText(r.at_stop_risk) : '—'}</td>
+                <td class="num tnum">{r.committed_risk !== null ? decimalText(r.committed_risk) : '—'}</td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
     {/if}
   </div>
 {:else}
@@ -171,6 +173,10 @@
 
   .note {
     color: var(--ink2);
+  }
+
+  .tbl-wrap {
+    overflow-x: auto;
   }
 
   .tbl {

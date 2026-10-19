@@ -415,42 +415,44 @@
                 <p class="blank">열린 포지션 없음</p>
               {:else}
                 <!-- 정민님 10-19 변경 2: 가로 스크롤 없는 한 줄 — 자세한 관리는 행을 누르면 보유 관리 창. -->
-                <table class="tbl hold">
-                  <thead><tr><th>이름</th><th>셋업</th><th>프로필 · 등급</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">손익</th><th class="num">가까운 손절까지</th><th>상태</th><th class="chev-h"><span class="vh">열기</span></th></tr></thead>
-                  <tbody>
-                    {#each d.positions as p (p.position_id)}
-                      {@const open = (e: Event) => overlays.open('modal', { type: 'holding', market, id: p.position_id, symbol: p.symbol, name: p.name }, { returnFocus: e.currentTarget as HTMLElement })}
-                      {@const cur = markCell(p.valuation?.mark ?? null, now.ms)}
-                      {@const prof = p.management?.profile ?? null}
-                      {@const slot = slotOf(heldSlots, p)}
-                      {@const nearest = nearestStop(slot, p.position_id, slotsWhy)}
-                      {@const st = holdingState(p, slot, nearest, slotsWhy)}
-                      {@const bp = p.valuation?.unrealized_net_bp_of_cost ?? null}
-                      <tr class="row click" onclick={open}>
-                        <td class="c-name"><button type="button" class="link nm" aria-haspopup="dialog" onclick={(e) => { e.stopPropagation(); open(e); }}>{candidateName(p)}</button>{#if p.symbol}<span class="code mono">{p.symbol}</span>{/if}</td>
-                        <td class="c-setup">{#if prof}{say('setupFamily', prof.family, prof.family)}{:else}<span class="dim" use:tip={p.management_blank_reason ?? '서버가 관리 칸을 싣지 않음(이전 판 서버)'}>—</span>{/if}</td>
-                        <td class="c-prof">
-                          {#if prof}
-                            {prof.undecided ? '미정' : say('tradeProfile', prof.profile, prof.profile)} · <span use:tip={prof.grade ? null : prof.grade_cause ? say('storyCause', prof.grade_cause, prof.grade_cause) : null}>{prof.grade ?? '등급 없음'}</span>
-                          {:else}<span class="dim" use:tip={p.management_blank_reason ?? '서버가 관리 칸을 싣지 않음(이전 판 서버)'}>—</span>{/if}
-                        </td>
-                        <td class="num tnum c-qty">{decimalText(p.qty)}{#if notHeld(p)}<span class="sub" use:tip={notHeldNote(p).tip}>{notHeldNote(p).short}</span>{/if}</td>
-                        <td class="num tnum c-avg" use:tip={notHeld(p) ? '체결 전 — 이 값은 진입 지정가(실제 평단 아님)' : null}>{decimalText(p.avg_price)}</td>
-                        <td class="num tnum c-now" class:stale={cur.stale} use:tip={cur.tip}>{cur.text}</td>
-                        <td class="num tnum c-pnl dir-{bp === null ? 'flat' : bp > 0 ? 'up' : bp < 0 ? 'down' : 'flat'}" use:tip={p.valuation ? (p.valuation.blank_reason ?? `수수료 뺀 평가 손익 ${p.valuation.unrealized_net ?? '—'} · ${rText(p.valuation.r_multiple_bp ?? null) ?? 'R —'}`) : null}>{bp === null ? '—' : `${bp > 0 ? '+' : bp < 0 ? '−' : ''}${(Math.abs(bp) / 100).toFixed(2)}%`}</td>
-                        <td class="num tnum c-stop" use:tip={nearest.why ?? (nearest.stop ? `${nearest.stop.price} · ${nearest.stop.qty}주 — 서버가 견준 매수 1호가에서` : null)}>
-                          {#if nearest.stop && nearest.stop.distance_bp !== null}
-                            <span class:warn={nearest.stop.near === true}>{nearest.stop.distance_bp < 0 ? '선 아래 ' : '−'}{(Math.abs(nearest.stop.distance_bp) / 100).toFixed(2)}%</span> <span class="sub-i">{say('sellSlotStopKind', nearest.stop.kind, nearest.stop.kind)} {decimalText(nearest.stop.price)}</span>
-                          {:else}
-                            <span class="dim">거리 없음</span>
-                          {/if}
-                        </td>
-                        <td class="c-state" class:warn-t={st.codes.includes('NEAR_STOP')} use:tip={st.tip}>{st.text}</td>
-                        <td class="chev" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6l6 6-6 6" /></svg></td>
-                      </tr>
-                    {/each}
-                  </tbody>
-                </table>
+                <div class="tbl-wrap">
+                  <table class="tbl hold">
+                    <thead><tr><th>이름</th><th>셋업</th><th>프로필 · 등급</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">손익</th><th class="num">가까운 손절까지</th><th>상태</th><th class="chev-h"><span class="vh">열기</span></th></tr></thead>
+                    <tbody>
+                      {#each d.positions as p (p.position_id)}
+                        {@const open = (e: Event) => overlays.open('modal', { type: 'holding', market, id: p.position_id, symbol: p.symbol, name: p.name }, { returnFocus: e.currentTarget as HTMLElement })}
+                        {@const cur = markCell(p.valuation?.mark ?? null, now.ms)}
+                        {@const prof = p.management?.profile ?? null}
+                        {@const slot = slotOf(heldSlots, p)}
+                        {@const nearest = nearestStop(slot, p.position_id, slotsWhy)}
+                        {@const st = holdingState(p, slot, nearest, slotsWhy)}
+                        {@const bp = p.valuation?.unrealized_net_bp_of_cost ?? null}
+                        <tr class="row click" onclick={open}>
+                          <td class="c-name"><button type="button" class="link nm" aria-haspopup="dialog" onclick={(e) => { e.stopPropagation(); open(e); }}>{candidateName(p)}</button>{#if p.symbol}<span class="code mono">{p.symbol}</span>{/if}</td>
+                          <td class="c-setup">{#if prof}{say('setupFamily', prof.family, prof.family)}{:else}<span class="dim" use:tip={p.management_blank_reason ?? '서버가 관리 칸을 싣지 않음(이전 판 서버)'}>—</span>{/if}</td>
+                          <td class="c-prof">
+                            {#if prof}
+                              {prof.undecided ? '미정' : say('tradeProfile', prof.profile, prof.profile)} · <span use:tip={prof.grade ? null : prof.grade_cause ? say('storyCause', prof.grade_cause, prof.grade_cause) : null}>{prof.grade ?? '등급 없음'}</span>
+                            {:else}<span class="dim" use:tip={p.management_blank_reason ?? '서버가 관리 칸을 싣지 않음(이전 판 서버)'}>—</span>{/if}
+                          </td>
+                          <td class="num tnum c-qty">{decimalText(p.qty)}{#if notHeld(p)}<span class="sub" use:tip={notHeldNote(p).tip}>{notHeldNote(p).short}</span>{/if}</td>
+                          <td class="num tnum c-avg" use:tip={notHeld(p) ? '체결 전 — 이 값은 진입 지정가(실제 평단 아님)' : null}>{decimalText(p.avg_price)}</td>
+                          <td class="num tnum c-now" class:stale={cur.stale} use:tip={cur.tip}>{cur.text}</td>
+                          <td class="num tnum c-pnl dir-{bp === null ? 'flat' : bp > 0 ? 'up' : bp < 0 ? 'down' : 'flat'}" use:tip={p.valuation ? (p.valuation.blank_reason ?? `수수료 뺀 평가 손익 ${p.valuation.unrealized_net ?? '—'} · ${rText(p.valuation.r_multiple_bp ?? null) ?? 'R —'}`) : null}>{bp === null ? '—' : `${bp > 0 ? '+' : bp < 0 ? '−' : ''}${(Math.abs(bp) / 100).toFixed(2)}%`}</td>
+                          <td class="num tnum c-stop" use:tip={nearest.why ?? (nearest.stop ? `${nearest.stop.price} · ${nearest.stop.qty}주 — 서버가 견준 매수 1호가에서` : null)}>
+                            {#if nearest.stop && nearest.stop.distance_bp !== null}
+                              <span class:warn={nearest.stop.near === true}>{nearest.stop.distance_bp < 0 ? '선 아래 ' : '−'}{(Math.abs(nearest.stop.distance_bp) / 100).toFixed(2)}%</span> <span class="sub-i">{say('sellSlotStopKind', nearest.stop.kind, nearest.stop.kind)} {decimalText(nearest.stop.price)}</span>
+                            {:else}
+                              <span class="dim">거리 없음</span>
+                            {/if}
+                          </td>
+                          <td class="c-state" class:warn-t={st.codes.includes('NEAR_STOP')} use:tip={st.tip}>{st.text}</td>
+                          <td class="chev" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6l6 6-6 6" /></svg></td>
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                </div>
               {/if}
               {#each [['unrealized_pnl', '손익(원·R)'], ['current_price', '현재가']] as [field, label] (field)}
                 {@const g = gapOf(d.gaps, field)}
@@ -513,20 +515,22 @@
               {#if d.tape.runs.length === 0}
                 <p class="blank">이 계좌의 결정 기록(run) 없음</p>
               {:else}
-                <table class="tbl runs">
-                  <thead><tr><th>run</th><th>재현</th><th class="num">링크</th><th>마지막</th><th>봉인</th></tr></thead>
-                  <tbody>
-                    {#each d.tape.runs as run (run.run_id)}
-                      <tr>
-                        <td class="mono">{run.run_id}</td>
-                        <td><Term domain="replayMode" code={run.replay_mode} /></td>
-                        <td class="num tnum">{run.link_count}</td>
-                        <td>{#if run.last_kind}<Term domain="tapeKind" code={run.last_kind} />{:else}<span class="dim">—</span>{/if}</td>
-                        <td class="tnum">{run.sealed_at ? kstStamp(run.sealed_at, now.minute) : '열림'}</td>
-                      </tr>
-                    {/each}
-                  </tbody>
-                </table>
+                <div class="tbl-wrap">
+                  <table class="tbl runs">
+                    <thead><tr><th>run</th><th>재현</th><th class="num">링크</th><th>마지막</th><th>봉인</th></tr></thead>
+                    <tbody>
+                      {#each d.tape.runs as run (run.run_id)}
+                        <tr>
+                          <td class="mono">{run.run_id}</td>
+                          <td><Term domain="replayMode" code={run.replay_mode} /></td>
+                          <td class="num tnum">{run.link_count}</td>
+                          <td>{#if run.last_kind}<Term domain="tapeKind" code={run.last_kind} />{:else}<span class="dim">—</span>{/if}</td>
+                          <td class="tnum">{run.sealed_at ? kstStamp(run.sealed_at, now.minute) : '열림'}</td>
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                </div>
               {/if}
             {:else}
               <Absent what="결정 기록" reason={d.account_blank_reason ?? '계좌 없음'} {short} />
