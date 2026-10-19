@@ -1847,13 +1847,23 @@ fn overlays(
     let Some(first) = series.first() else {
         return json!({"rule_version": OVERLAY_RULE, "rules": rule, "blank_reason": "봉 없음"});
     };
-    let scale = first.scale;
-    if series.iter().any(|r| r.scale != scale) {
-        return json!({
-            "rule_version": OVERLAY_RULE, "rules": rule,
-            "blank_reason": "봉마다 가격 자릿수(scale)가 달라 겹쳐 그릴 값을 내지 않음",
-        });
-    }
+    // A lane the lake holds at two scales (a US name that traded under $1, lead a2 10-20 IRWD) is
+    // read at its largest scale, as the lake's own analysis reads it (`stock-analysis`
+    // `compute::rescale`), so the overlays and the setups judge the bars the lake judged.
+    let scale = series.iter().map(|r| r.scale).max().unwrap_or(first.scale);
+    let lifted: Vec<Row>;
+    let series: &[Row] = if series.iter().any(|r| r.scale != scale) {
+        let Some(rows) = at_scale(series, scale) else {
+            return json!({
+                "rule_version": OVERLAY_RULE, "rules": rule,
+                "blank_reason": "봉 가격을 가장 큰 자릿수로 맞추다 범위를 넘음 — 겹쳐 그릴 값을 내지 않음",
+            });
+        };
+        lifted = rows;
+        &lifted
+    } else {
+        series
+    };
     let price = |raw: i64| Price::new(raw, scale).ok();
     let closes: Vec<Price> = series.iter().filter_map(|r| price(r.close)).collect();
     if closes.len() != series.len() {
@@ -2154,6 +2164,31 @@ fn volume_profile(series: &[Row], labels: &[String], from: usize, scale: u8, tf:
         _ => unstated("chart overlays.volume_profile", key),
     });
     profile
+}
+
+/// `series` with every price (and turnover) re-expressed at `scale` (no row above it; exact,
+/// `None` on overflow).
+fn at_scale(series: &[Row], scale: u8) -> Option<Vec<Row>> {
+    series
+        .iter()
+        .map(|r| {
+            let factor = 10i64.checked_pow(u32::from(scale.checked_sub(r.scale)?))?;
+            let lift = |raw: i64| raw.checked_mul(factor);
+            Some(Row {
+                open: lift(r.open)?,
+                high: lift(r.high)?,
+                low: lift(r.low)?,
+                close: lift(r.close)?,
+                turnover_raw: if r.turnover_raw == NO_TURNOVER {
+                    NO_TURNOVER
+                } else {
+                    lift(r.turnover_raw)?
+                },
+                scale,
+                ..*r
+            })
+        })
+        .collect()
 }
 
 fn kernel_bars(series: &[Row], scale: u8) -> Result<Vec<Bar>, String> {
@@ -5584,6 +5619,35 @@ mod completion_tests {
         assert_eq!(month.of("X").len(), rows.len());
         assert!(month.of("Y").is_empty());
         assert!(month.row_bytes() < rows.len() * std::mem::size_of::<Row>());
+    }
+
+    /// A lane the lake holds at two scales (a US name that traded under $1) draws the overlays of
+    /// the same lane at its largest scale — no blank (lead a2 10-20, IRWD).
+    #[test]
+    fn a_lane_at_two_scales_is_read_at_its_largest() {
+        let one: Vec<Row> = (0..132).map(|i| Row { scale: 2, ..row(i) }).collect();
+        let mut mixed = one.clone();
+        for r in &mut mixed[..60] {
+            *r = Row {
+                open: r.open / 10,
+                high: r.high / 10,
+                low: r.low / 10,
+                close: r.close / 10,
+                scale: 1,
+                ..*r
+            };
+        }
+        let labels: Vec<String> = (0..one.len()).map(|i| format!("bar-{i}")).collect();
+        let complete = vec![true; one.len()];
+        let lifted = at_scale(&mixed, 2).expect("lift");
+        assert!(lifted.iter().all(|r| r.scale == 2));
+        assert_eq!(lifted[0].close, one[0].close);
+        let want = completed_overlays(&one, &complete, 0, &labels, Tf::D1, "fixture", None, None);
+        let got = completed_overlays(&mixed, &complete, 0, &labels, Tf::D1, "fixture", None, None);
+        assert!(got.get("blank_reason").is_none_or(Value::is_null), "{got}");
+        for key in ["ma", "rsi", "bollinger"] {
+            assert_eq!(got[key], want[key], "{key}");
+        }
     }
 
     #[test]
