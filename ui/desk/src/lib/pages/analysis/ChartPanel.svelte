@@ -299,9 +299,13 @@
         return ov.rsi ? null : '이 응답에 RSI 없음(옛 서버)';
       case 'macd':
         return ov.macd ? null : '이 응답에 MACD 없음(옛 서버)';
-      case 'cvd':
-        // 값이 없어도 창은 띄운다(정민님 10-18 "안 뜨는 경우 없게") — 까닭은 창 이름표에 서버 문장으로.
-        return ov.cvd ? null : '이 응답에 CVD 없음(옛 서버)';
+      case 'cvd': {
+        // 값 있는 봉이 없으면 빈 칸을 그리지 않는다(정민님 10-19) — 까닭(서버 문장) 한 줄은 지표 창 줄의 툴팁으로.
+        const cv = ov.cvd;
+        if (!cv) return '이 응답에 CVD 없음(옛 서버)';
+        if (cv.bars.some((b) => !!b?.candle)) return null;
+        return cv.blank_reason ?? cv.bars.find((b) => b?.why)?.why ?? 'CVD 값 있는 봉 없음';
+      }
       case 'profile':
         return ov.volume_profile?.bins ? null : (ov.volume_profile?.blank_reason ?? '매물대 분포 없음');
       case 'swings':
@@ -381,6 +385,9 @@
   const sourceLines = $derived(
     data
       ? [
+          // 차트 아래 줄에 있던 존 · 러너 지지 존 사유(정민님 10-19 "잡음") — 출처 툴팁으로 접는다.
+          show.zones && ov?.zones?.runner ? `${lean ? '가장 가까운 지지·저항 띠' : '지지·저항 존'} — ${ov.zones.runner}` : null,
+          runnerZone && runnerZone.status !== 'READY' ? `러너 지지 존 없음 — ${reasonText(runnerZone.blank_reason, runnerZone.status)}` : null,
           data.tf === 'D1'
             ? `lake 완료 일봉 ${data.bar_count}봉`
             : data.rollup_rule
@@ -422,6 +429,8 @@
           ov?.input_basis?.analysis_link === 'NOT_LINKED'
             ? '독립 차트 입력 — 저장 분석·러너 판단 입력과 동일 판본 연결 미확인'
             : null,
+          // lightweight-charts 라이선스 표기(차트 안 로고 대신).
+          '차트: TradingView Lightweight Charts',
         ]
       : [],
   );
@@ -561,12 +570,10 @@
       {@render liveLine()}
       <IndicatorDialog bind:open={indicatorsOpen} items={indicatorItems} ontoggle={toggleIndicator} context={`${data.symbol} · ${TF_LABEL[data.tf] ?? data.tf}`} />
       <p class="legend">
-        <!-- 존 설명 문단은 범례 툴팁으로(2026-10-14 개편, 명세 문제 3 — 서버 문장이 본문을 차지했다). -->
-        {#if show.zones && ov?.zones?.runner}<span class="lg nm" use:tip={ov.zones.runner}>{lean ? '가장 가까운 지지·저항 띠' : '지지·저항 존'} — 러너가 판정에 쓰지 않는 관측</span>{/if}
+        <!-- 존 · 러너 지지 존 사유는 출처 툴팁으로(정민님 10-19). -->
         {#if drawnZones.some((z) => z.tone !== 'runner') && ov?.zones?.runner}<span class="lg"><i class="box"></i>계획 자리 상자(같은 존 계산)</span>{/if}
         {#if marks.length}<span class="lg">▼ 공시 접수일(같은 날 여럿이면 숫자)</span>{/if}
         {#if marks.some((m) => m.hard)}<span class="lg warn">▼ 경고색 = 러너 공시 규칙이 신규 매수 차단 · 보유 청산 · 불타기 동결을 거는 공시</span>{/if}
-        {#if runnerZone && runnerZone.status !== 'READY'}<span class="lg"><StateMark tone="muted" label="러너 지지 존" reason={reasonText(runnerZone.blank_reason, runnerZone.status)} text="러너 지지 존 없음" /></span>{/if}
         {#if pendingBreaks}<span class="lg">● 검증 대기 {pendingBreaks}곳(원장이 설명하지 못하는 큰 하루 변동 — 자르지 않고 이어 그림)</span>{/if}
         {#if checkedBreaks}<span class="lg">● 검증됨 {checkedBreaks}곳(표식을 누르면 근거)</span>{/if}
         {#if focus && data.tf === 'D1' && !focusIn(ov?.setups, focus.key)}
@@ -806,11 +813,6 @@
     gap: 2px 14px;
     font-size: var(--fs-12);
     color: var(--ink3);
-  }
-
-  .lg.nm {
-    text-decoration: underline dotted;
-    text-underline-offset: 3px;
   }
 
   .lg {

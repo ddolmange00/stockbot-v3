@@ -51,7 +51,8 @@ class CommandDesk {
 
   async refresh(): Promise<void> {
     if (desk.fixture) {
-      this.state = { kind: 'off', reason: '예제(FIXTURE) 모드 — 운영 명령은 실서버에서만' };
+      // 이미 꺼짐이면 다시 쓰지 않는다 — `demand` 를 부른 효과가 이 상태를 읽어, 매번 새 값을 쓰면 효과가 끝없이 다시 돈다.
+      if (this.state.kind !== 'off') this.state = { kind: 'off', reason: '예제(FIXTURE) 모드 — 운영 명령은 실서버에서만' };
       return;
     }
     if (this.loading) return;

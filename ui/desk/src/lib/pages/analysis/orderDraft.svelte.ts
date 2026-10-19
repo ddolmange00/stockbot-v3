@@ -16,12 +16,21 @@ function rowsKey(lines: readonly Line[]): string {
 }
 const OPEN_KEY = 'desk.orderTicket.open';
 
-function readPos(): { x: number; y: number } | null {
+/** 기억한 상자 자리 — 왼쪽 위(px)와 그때의 화면 크기(옛 저장값 = null). 화면 크기가 달라지면 창이 차트 밖으로 다시 민다. */
+export interface DockPos {
+  x: number;
+  y: number;
+  vw: number | null;
+  vh: number | null;
+}
+
+function readPos(): DockPos | null {
   try {
     const raw = localStorage.getItem(POS_KEY);
     if (!raw) return null;
-    const v = JSON.parse(raw) as { x?: unknown; y?: unknown };
-    return typeof v.x === 'number' && typeof v.y === 'number' ? { x: v.x, y: v.y } : null;
+    const v = JSON.parse(raw) as { x?: unknown; y?: unknown; vw?: unknown; vh?: unknown };
+    if (typeof v.x !== 'number' || typeof v.y !== 'number') return null;
+    return { x: v.x, y: v.y, vw: typeof v.vw === 'number' ? v.vw : null, vh: typeof v.vh === 'number' ? v.vh : null };
   } catch {
     return null;
   }
@@ -77,7 +86,7 @@ class OrderDraftStore {
   /** 익절선 제안(차트에서 익절선을 끈 자리 · 주문 창에서 정하기) — 보내 러너가 적용하기 전까지 원래 선은 그대로. */
   tpMove = $state<{ position_id: string; price: string } | null>(null);
   /** 창의 자리(화면 왼쪽 위 기준 px) — 없으면 기본 자리. */
-  pos = $state<{ x: number; y: number } | null>(readPos());
+  pos = $state<DockPos | null>(readPos());
 
   draft(): Draft {
     return {
@@ -349,8 +358,8 @@ class OrderDraftStore {
     else if (key === 'tp') this.tp = text;
   }
 
-  place(x: number, y: number): void {
-    this.pos = { x, y };
+  place(x: number, y: number, vw: number | null = null, vh: number | null = null): void {
+    this.pos = { x, y, vw, vh };
     try {
       localStorage.setItem(POS_KEY, JSON.stringify(this.pos));
     } catch {

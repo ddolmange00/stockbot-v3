@@ -3,7 +3,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { Bar, BreakMark } from '../../data/instrument';
-import { breakLines, breakPlaces, clampWindow, cutMarks, gestureAxis, panEnd, periodSpan, periodsFor, priceBasisLine, priceRange, zoomWindow } from './chart';
+import { breakLines, breakPlaces, clampWindow, compactCount, cutMarks, gestureAxis, panEnd, periodSpan, periodsFor, oscDecimals, priceBasisLine, priceRange, zoomWindow } from './chart';
 
 const bar = (date: string, time?: string): Bar => ({ date, open: '1', high: '1', low: '1', close: '1', volume: 0, turnover: null, quality: 'HEALTHY', ...(time ? { time } : {}) });
 
@@ -149,5 +149,21 @@ describe('가격 기준 단절 표식(서버 cuts → 봉 자리만)', () => {
     const basis = { code: 'UNREADABLE' as const, text: '가격 기준 미확인', policy: null, rule: null, as_of: null, lookahead_risk: null, migrated_volume_unverified: null, overlay_from: null, blank_reason: '원장 읽기 실패' };
     expect(priceBasisLine(basis)).toBe('가격 기준 미확인 — 원장 읽기 실패');
     expect(priceBasisLine(null)).toBeNull();
+  });
+});
+
+describe('sub-pane axis text (owner 10-19)', () => {
+  it('volume is a short integer unit, no decimals', () => {
+    expect(compactCount(200_000_000, true)).toBe('2억');
+    expect(compactCount(235_000_000, false)).toBe('235M');
+    expect(compactCount(12_340, true)).toBe('1.23만');
+    expect(compactCount(0, false)).toBe('0');
+    expect(compactCount(-4_500_000, false)).toBe('−4.5M');
+  });
+  it('MACD decimals follow price digits and grow for small values', () => {
+    expect(oscDecimals([[1500, -300, null]], 0)).toBe(0);
+    expect(oscDecimals([[3.4, -1.2]], 2)).toBe(2);
+    expect(oscDecimals([[0.0031, null]], 2)).toBe(5);
+    expect(oscDecimals([[null]], 2)).toBe(2);
   });
 });
