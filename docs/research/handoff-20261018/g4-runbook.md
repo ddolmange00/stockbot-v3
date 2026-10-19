@@ -245,7 +245,7 @@ SEC 는 합계 초당 10 이하·403/429 정지 공유, DART 키 하루 20,000 �
 8-4. **손 복사 · 교체(그 작업이 돌지 않을 때만 — 실행 중 .cmd 교체 금지, 메모 cmd-file-swap)**
    - `stock-filings.exe` → `C:\stock\bin\`(§0-3 (나)를 고른 경우).
    - `desk-serve.cmd`(데스크 정지 상태에서만, 6E:66) · `minute-kr-daily.cmd`·`minute-us.cmd`(설치본 09-28 판이 kr_regular_session_values·build_session_profiles 단계를 빠뜨림 + session_deltas 두 줄 — PIN 판에 이미 있음, 확인함; 6E:169 ④·T3:60) · `minute-kr-recheck.cmd`(새) · `analysis-scores.cmd`(새) · `desk-collect.cmd` · **`owner-requests.cmd` 는 새 stock-surface exe 와 같은 단계에**(옛 exe + 새 cmd = 게이트 닫힘 읽기, 새 exe + 옛 cmd = exit 64, 6E:157).
-   - `kr-morning-chain.cmd` 단계 4 뒤에 `call :step "4b options_chain" "%BIN%\data-job.cmd" options_chain --mode daily` — **PIN 판에 아직 없음**(확인함) → 리드가 저장소 판에 더해 커밋하거나 설치본만 편집(어느 쪽인지 정할 것, 6E:224 ③).
+   - `kr-morning-chain.cmd` 단계 4 뒤 `4b options_chain --mode daily` — **저장소 판에 넣음**(리드 10-19, 6E:224 ③ = 저장소 쪽) → `scripts\ops\bin\kr-morning-chain.cmd` 를 `C:\stock\bin\` 에 복사(아침 체인 08:15·08:40·09:20 이 돌지 않을 때). 첫 실행 전에 `data-job.cmd options_chain --mode backfill --dry-run`(t3.md:72).
    - `backfill_minute_bars.py` 와 stockcore 휠은 같은 단계(휠 없이 스크립트만 바뀌면 M1 작업 AttributeError, 6E:169 ①) — 본 트리 `<R>` + step f 휠이 한 번에 만족.
    - K1 일일 정리 경로 전환(6E:220): `C:\stock\tools\k1-purge\daily.ps1` 의 `$exe` → `C:\stock\bin\stock-analysis.exe`(PIN 의 stock-analysis 에 `purge-naver` 있음, 확인함 stock-analysis.rs:62) · `$repo` → `C:\Users\ddolm\orca\stockbot-v3`(§1-7 뒤 `scripts\ops\k1_purge_files.py` 가 생김). 그 전까지 `C:\t\k1-files` 지우지 말 것.
 8-5. **예약 작업** [정민님 — 예약 작업 등록, ST:11]
