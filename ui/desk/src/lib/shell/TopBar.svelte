@@ -667,8 +667,20 @@
       display: none;
     }
 
+    /* 폰 검색 = 남은 폭 전부 쓰는 알약(시안 PhoneBrief). */
+    .search {
+      width: 100%;
+      height: 32px;
+      padding: 0 10px;
+      justify-content: flex-start;
+    }
+
+    .search .ph {
+      display: block;
+      font-size: var(--fs-12);
+    }
+
     /* 손가락 누름 영역 40px 이상(2026-09-28 폰 점검). */
-    .search,
     .theme,
     .lamp,
     .bell {

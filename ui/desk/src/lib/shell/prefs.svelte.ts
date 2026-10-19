@@ -31,8 +31,13 @@ class Prefs {
   }
 
   cycleTheme(): void {
-    this.theme = this.theme === 'dark' ? 'light' : this.theme === 'light' ? 'system' : 'dark';
-    writeString('theme', this.theme === 'dark' ? null : this.theme);
+    this.setTheme(this.theme === 'dark' ? 'light' : this.theme === 'light' ? 'system' : 'dark');
+  }
+
+  /** 테마를 고른다. 저장값이 없으면 라이트이므로 다크도 값으로 남긴다(예전 다크 = 저장 지움 → 새로고침하면 라이트로 돌아가던 결함). */
+  setTheme(theme: ThemePref): void {
+    this.theme = theme;
+    writeString('theme', theme === 'light' ? null : theme);
     apply(this.theme, this.reduceMotion);
   }
 
