@@ -1,13 +1,12 @@
 <script lang="ts">
   /**
-   * 지수 팝오버(P-08) — ui.index_strip.v1 항목 필드를 원문(가공 없는 값)으로 보여 준다.
-   * 일봉 종가는 시각(as_of) 대신 거래일(trade_date)을, 야간선물·perp 의 등락은 등락 기준이 있을 때만 싣는다.
-   * 당일 분봉 미니 차트·전일 종가·선물 기준가·만기는 §14·§15 조회 모델에 필드가 없어 계약 공백 칸(단계 1 에서도 미연결).
-   * 국장 KOSPI · KOSPI200 야간선물 칸은 아래에 코스피200 옵션 체인 표(DESK-1018 §5.6, `K200Chain` — 한국거래소 통계정보)를 단다.
+   * 지수 팝오버(P-08) — TERDIEN 시안 OvPopovers(10-19): 머리(이름 · 값 · 변화 · 변화율, 한국 관례 색) → 기준 줄(거래일·as-of · 세션 · 상태 · 출처)
+   * → 국장 KOSPI · KOSPI200 야간선물은 코스피200 옵션 체인(`K200Chain` — 한국거래소 통계정보, DESK-1018 §5.6).
+   * 값은 ui.index_strip.v1 항목 그대로. 야간선물·perp 의 등락은 등락 기준이 있을 때만. 장중 미니 차트 · 전일 · 고가/저가는 지수 조회에 없어 계약 공백.
    */
   import { changeShown } from '../../data/contracts';
   import { desk } from '../../data/client.svelte';
-  import { ago, kstStamp } from '../../format';
+  import { ago, kstStamp, level, signed } from '../../format';
   import { now } from '../../now.svelte';
   import { say, term } from '../../glossary';
   import ContractGap from '../../widgets/state/ContractGap.svelte';
@@ -36,97 +35,79 @@
     const tail = parts.length > 1 ? parts[parts.length - 1] : null;
     return tail ? say('source', tail, tail) : null;
   });
+  const tone = $derived(item?.change === null || item?.change === undefined ? '' : item.change > 0 ? 'up' : item.change < 0 ? 'dn' : '');
 </script>
 
 <Popover {entry} label="지수 {item?.label ?? itemKey}">
   {#if item}
-    <p class="head">
-      <span class="lbl">{item.label}</span>
-      <span class="kind" use:tip={codeTip('indexKind', item.kind)}>{say('indexKind', item.kind, item.kind)}</span>
-      {#if item.market}<span class="kind">{MARKET[item.market] ?? item.market}</span>{/if}
-    </p>
-    <dl>
-      <div><dt>값</dt><dd class="mono">{item.value ?? '—'}</dd></div>
+    <div class="ph">
+      <b>{item.label}</b>
+      {#if item.value !== null}<span class="m val">{level(item.value)}</span>{:else}<span class="mu">{item.blank_label ?? item.blank_reason ?? '값 없음'}</span>{/if}
       {#if changeShown(item)}
-        <div><dt>변화</dt><dd class="mono">{item.change ?? '—'}</dd></div>
-        <div><dt>변화율(%)</dt><dd class="mono">{item.change_pct ?? '—'}</dd></div>
+        {#if item.change !== null || item.change_pct !== null}
+          <span class="m {tone}">{item.change !== null ? signed(item.change) : ''}{item.change_pct !== null ? ` ${signed(item.change_pct)}%` : ''}</span>
+        {/if}
       {:else}
-        <div><dt>등락</dt><dd>— 등락 기준 없음(기준 없는 숫자는 싣지 않음)</dd></div>
+        <span class="mu sm" use:tip={'등락 기준이 없는 숫자는 싣지 않음'}>등락 기준 없음</span>
       {/if}
-      <div><dt>등락 기준</dt><dd>{item.change_basis ?? '—'}</dd></div>
-      <div><dt>상태</dt><dd use:tip={codeTip('status', item.status)}>{say('status', item.status, item.status)}</dd></div>
-      {#if item.session}<div><dt>세션</dt><dd use:tip={codeTip('indexSession', item.session)}>{say('indexSession', item.session, item.session)}</dd></div>{/if}
-      {#if item.trade_date}
-        <div><dt>거래일</dt><dd class="tnum">{item.trade_date} 일봉 종가</dd></div>
-      {:else}
-        <div>
-          <dt>as-of</dt>
-          <dd class="tnum">{#if item.as_of}{kstStamp(item.as_of, now.ms)} ({ago(item.as_of, now.ms)}){:else}—{/if}</dd>
-        </div>
-      {/if}
-      <div><dt>출처</dt><dd use:tip={item.source ? `수집 경로 ${item.source}` : null}>{sourceName ?? (item.source ? '수집 경로 — 툴팁' : '—')}</dd></div>
-      {#if item.blank_reason}<div><dt>빈 값 사유</dt><dd>{item.blank_reason}</dd></div>{/if}
-    </dl>
+    </div>
+    <p class="basis">
+      <span use:tip={codeTip('indexKind', item.kind)}>{say('indexKind', item.kind, item.kind)}</span>
+      {#if item.market} · {MARKET[item.market] ?? item.market}{/if}
+      {#if item.session} · <span use:tip={codeTip('indexSession', item.session)}>{say('indexSession', item.session, item.session)}</span>{/if}
+      · <span use:tip={codeTip('status', item.status)}>{say('status', item.status, item.status)}</span>
+      · {#if item.trade_date}<span class="m">{item.trade_date}</span> 일봉 종가{:else if item.as_of}<span class="m">{kstStamp(item.as_of, now.ms)}</span> {ago(item.as_of, now.ms)}{:else}시각 값 없음{/if}
+      {#if sourceName || item.source} · <span use:tip={item.source ? `수집 경로 ${item.source}` : null}>{sourceName ?? '출처'}</span>{/if}
+    </p>
+    {#if changeShown(item) && item.change_basis}<p class="basis mu">등락 기준 {item.change_basis}</p>{/if}
+    {#if item.blank_reason && item.value !== null}<p class="basis mu">{item.blank_reason}</p>{/if}
   {:else}
-    <p class="gone">이 지수가 최신 지수 목록에 없습니다.</p>
+    <p class="mu basis">이 지수가 최신 지수 목록에 없음</p>
   {/if}
   {#if K200_ITEMS.has(itemKey)}<K200Chain />{/if}
-  <div class="gaps">
-    <ContractGap field="당일 분봉 미니 차트" reason="지수 시계열이 아직 없음" compact />
-    <ContractGap field="전일 종가 · 선물 기준가 · 만기" reason="지수 조회에 아직 없는 값" compact />
-  </div>
+  <ContractGap field="P-08 지수 › 장중 미니 차트" reason="지수 시계열이 아직 없음" />
+  <ContractGap field="P-08 지수 › 전일 · 고가 · 저가 · 선물 기준가 · 만기" reason="ui.index_strip.v1 에 없는 값" />
 </Popover>
 
 <style>
-  .head {
+  .ph {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
-    gap: 6px 8px;
-    margin-bottom: 8px;
+    gap: 4px 10px;
+    padding-bottom: 6px;
   }
-
-  .lbl {
+  .ph b {
+    font-size: 14px;
     font-weight: 600;
-    font-size: var(--fs-15);
   }
-
-  .kind {
-    font-size: var(--fs-12);
+  .m {
+    font-family: var(--f-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 12.5px;
+  }
+  .m.val {
+    font-size: 16px;
+    font-weight: 600;
+  }
+  .up {
+    color: var(--up);
+  }
+  .dn {
+    color: var(--down);
+  }
+  .mu {
     color: var(--ink3);
   }
-
-  dl {
-    display: grid;
+  .sm {
+    font-size: 12px;
+  }
+  .basis {
     margin: 0;
-  }
-
-  dl div {
-    display: grid;
-    grid-template-columns: 88px minmax(0, 1fr);
-    gap: 8px;
-    padding: 5px 0;
-    border-bottom: 1px solid var(--line);
-    font-size: var(--fs-13);
-  }
-
-  dt {
-    color: var(--ink3);
-  }
-
-  dd {
-    margin: 0;
+    padding: 4px 0;
+    border-top: 1px solid var(--line);
+    font-size: 12px;
+    color: var(--ink2);
     overflow-wrap: anywhere;
-  }
-
-  .gone {
-    font-size: var(--fs-12);
-    color: var(--ink3);
-  }
-
-  .gaps {
-    display: grid;
-    gap: 6px;
-    margin-top: 8px;
   }
 </style>

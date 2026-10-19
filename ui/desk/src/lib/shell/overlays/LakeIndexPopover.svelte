@@ -47,10 +47,10 @@
       <p class="stats tnum">
         <span class="sl">일별 종가</span>
         <span class:u={(series.change ?? 0) > 0} class:d={(series.change ?? 0) < 0}>
-          직전 거래일 대비 {series.change === null ? '—' : signed(series.change)}
+          직전 거래일 대비 {series.change === null ? '값 없음' : signed(series.change)}
         </span>
         <span use:tip={`서버 계산 — 창 ${series.window_points}거래일 중 마지막 값 이하 비율`}>
-          {series.window_points}거래일 중 백분위 {series.percentile === null ? '—' : series.percentile.toFixed(1)}
+          {series.window_points}거래일 중 백분위 {series.percentile === null ? '값 없음' : series.percentile.toFixed(1)}
         </span>
       </p>
       <div class="spark"><Sparkline points={series.points} height={44} label="{spec.title} 추이 {series.window_points}거래일" /></div>
