@@ -26,7 +26,7 @@ while($true){
              # PageFileUsage 단위 = KB -> GB 는 /1MB
              [pscustomobject]@{ n=$_.Name; gb=(($_.Group|Measure-Object PageFileUsage -Sum).Sum/1MB) }
            } | Sort-Object gb -Descending | Select-Object -First 3
-    $row = '{0},{1:N0},{2:N2},{3:N2},{4:N2},{5:N2},{6:N2},{7},{8},{9},{10}' -f `
+    $row = '{0},{1:F0},{2:N2},{3:N2},{4:N2},{5:N2},{6:N2},{7},{8},{9},{10}' -f `
       (Get-Date -Format 'yyyy-MM-ddTHH:mm:ss'),
       ((Get-Date)-$os.LastBootUpTime).TotalMinutes,
       $np, $pp,

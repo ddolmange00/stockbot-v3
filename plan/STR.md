@@ -1,5 +1,7 @@
 # plan/STR — 전략 배선 (`STRATEGY.md` 규칙 → Rust, 사다리 40 LIFECYCLE)
 
+> **보관(2026-10-18)**: 실행 계획 = `plan/FINAL-FORM.md` T1. 매매 의미는 `STRATEGY.md` · `plan/impl/STR-31-setups.md` · `plan/impl/STR-32-playbooks.md` · `plan/impl/TRADING-PIPELINE.md` 가 대신한다(STR-23 ACC 는 10-06 폐지). 이 문서의 STR-ID 는 코드 주석이 인용하는 근거로만 남는다.
+
 > 열린 항목만. 닫히면 지우고 `CHANGELOG.md` 한 줄. 레인 태그·사다리 정의 = `PLAN.md` 머리·§0-1. 설계 원문을 길이 때문에 요약하지 않는다 — 항목 아래 들여쓴 불릿이 단계 세부다(계획 페이지가 3단으로 읽는다).
 > 원칙: STR 항목은 Python 을 고치지 않고 S8 D(Rust position/capital/safety) 사양으로 흡수한다(IN-0011 §1-8, 이중 구현 금지). 현행 Python 은 S8 G 패리티 기준선으로만 남는다.
 

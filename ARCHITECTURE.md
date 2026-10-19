@@ -173,7 +173,7 @@ tests/
 |---|---|---|
 | `shared` | 공통 domain | contracts → `rust/stock-domain`(cross-process 계약만 `.proto`, Python 은 generated protobuf 또는 PyO3 type) · quant(등급·사이저·리스크 지표·슬리피지·귀속·limit reaper·setup geometry·numeric guard) → Rust + PyO3 · KIS(auth·transport·rate limiter·주문 파싱·휴일·세션) → Rust, parity 뒤 Python KIS 퇴역 · `atomic_json` = legacy importer 전용(신규 runtime 상태 저장 금지) |
 | `market_data` | DATA | bar_integrity·data_quality·resample·daily_indicators·regime·breadth·sector_rs·factor·event-window 시간 로직·KIS 라이브 스트림·1s→1m 집계 → Rust · 텍스트/뉴스 테마·semantic → Python CONTEXT 생산자 |
-| `markets/{kr,us}` | DATA | calendar·session·market-clock·tick·cost·eligibility·KIS 라이브·broker contract → Rust · DART/KRX/ECOS/관세청/Naver/SEC/EDGAR/FRED/Finnhub/yfinance/AAII/FINRA/AlphaVantage provider → Python(raw → normalize → Arrow schema → Parquet 까지, 판단 권한 0) |
+| `markets/{kr,us}` | DATA | calendar·session·market-clock·tick·cost·eligibility·KIS 라이브·broker contract → Rust · DART/KRX/ECOS/관세청/Naver/SEC/EDGAR/Treasury/연준 H.10/EIA/Census/Finnhub/AlphaVantage provider(FRED·yfinance·AAII 는 약관 퇴출, FINRA 는 수집 정지 — `docs/research/2026-10-18-source-terms-addendum.md`) → Python(raw → normalize → Arrow schema → Parquet 까지, 판단 권한 0) |
 | `structure` | SCANNER | 전부 Rust pure kernel |
 | `strategies` | SCANNER | matrix·engine_registry·entry_gate·catalog·ranking·`us_*` 공통 semantics → Rust Package Runtime. KR/US 전략 코드 복제 금지 — `MarketId` 와 market adapter 만 다르고 엔진은 하나 |
 | `scenario` | SCANNER | template·matcher·queue·intake·trade_plan·invalidation·rescenario·rescue → Rust · 자연어 thesis 저장/해석 → HUMAN/Python(Rust 는 구조화된 `ThesisImpact` 만 수신) |
@@ -199,7 +199,7 @@ tests/
 | | KR (`markets/kr` + 공통 단계) | US (`markets/us` + 공통 단계, `us_*` 모듈) |
 |---|---|---|
 | 세션 | 09:00~15:30 KST · 프리마켓 슬롯 06:30 | 22:30~05:00 KST(정규) · CLOSE→REGULAR 등록 |
-| 시세·주문 계약 | KIS paper + 시세 전용 키 | 스캔 시세 yfinance(일봉 원장 10년 백필) · 주문 계약 KIS 해외(미기동) |
+| 시세·주문 계약 | KIS paper + 시세 전용 키 | 일봉 원장 = KIS 원가 재구축(T4.11 — yfinance 이관 행은 Yahoo 약관 금지로 대조 통과 전까지만) · 주문 계약 KIS 해외(미기동) |
 | 고유 데이터 | 외국인·기관 수급, 공매도 잔고, 신용, DART, KRX | EDGAR(8-K·13F·FTD·N-PORT), breadth, 섹터(NASDAQ SSOT) |
 | 장부 | shadow book + core book + 통합 자본곡선 | us shadow book + us core book |
 
@@ -254,7 +254,7 @@ data/decisions/year=YYYY/month=MM/*.parquet · data/outcomes/…     판정·결
 data/strategy_registry/<id>/<version>/ · data/knowledge/ · data/archive/legacy_json/
 ```
 
-- `lake/features/features/` = 시장 범위 feature(`instrument_id` = `MKT:KR`·`MKT:US`, 파티션 `market=<M>/scope=MARKET/period=<ts_ns 의 UTC 달>`, `stock_domain::lake::market_features_partition`) — KIS·CNN 수집 job 이 쓰고 러너가 `MKT:<종목 시장>` 키로 읽는다. 행 규칙·추가만 허용 = `stock_domain::feature_rows`, 목록·시각 의미 = `plan/DAT.md` DAT-22. 종목 범위 feature(관측 전용, DAT-24) = `instrument_id` 가 symbol master 영구 id 이고 `feature_id` = `<set>__<이름>`, 파티션 `market=<M>/scope=INSTRUMENT/set=<set>/period=<ts_ns 의 UTC 달>`(`stock_domain::lake::instrument_features_partition`, 묶음 하나 = 수집기 하나).
+- `lake/features/features/` = 시장 범위 feature(`instrument_id` = `MKT:KR`·`MKT:US`, 파티션 `market=<M>/scope=MARKET/period=<ts_ns 의 UTC 달>`, `stock_domain::lake::market_features_partition`) — KIS·공공 원천(Treasury·연준 H.10·EIA) 수집 job 이 쓰고(CNN 은 약관 퇴출 — 54c3a6443, 저장 행은 latest·health 에서 뺌) 러너가 `MKT:<종목 시장>` 키로 읽는다. 행 규칙·추가만 허용 = `stock_domain::feature_rows`, 목록·시각 의미 = `plan/DAT.md` DAT-22. 종목 범위 feature(관측 전용, DAT-24) = `instrument_id` 가 symbol master 영구 id 이고 `feature_id` = `<set>__<이름>`, 파티션 `market=<M>/scope=INSTRUMENT/set=<set>/period=<ts_ns 의 UTC 달>`(`stock_domain::lake::instrument_features_partition`, 묶음 하나 = 수집기 하나).
 - Parquet 대상 = OHLCV·1s 봉·피처·candidate/scenario/decision/outcome 이력·측정·provider 스냅샷·공개 이벤트 이력. SQLite WAL 대상 = open position·open order·capital reservation·pending buy·strategy-instance ownership·idempotency key·runtime heartbeat·human command·kill switch·execution reconcile·lease.
 - 이관 = 기존 `observe` JSON/JSONL → converter → Parquet → row/schema/checksum 검증 → replay 표본 검증 → legacy read-only archive → 보존 기간 뒤 삭제. 새 runtime 은 migration 완료 후 `observe` JSON 을 쓰지 않는다. 경로 SSOT 는 현행 `stockbot/shared/paths.py` 에서 `rust/stock-domain` 으로 옮기되 두 곳에 동시에 두지 않는다. §6 보존·아카이브 계약(월간 요약·Drive)은 이 레이아웃 위에서 그대로.
 - 전략 버전 교체 [코드 — `stockctl packages`, `rust/stock-host/src/packages.rs`]: 배포 집합은 전략마다 패키지 하나라서 옛 버전에 열린 후보나 lot 이 있으면 새 버전 활성이 거부된다. lot 은 진입 때 버전으로 끝까지 관리되므로(`STRATEGY.md` §3-5) 옛 버전을 신규 중단(NO_NEW)한 뒤 소진을 기다린다. 열린 lot·작업 중 주문이 없고 후보만 남았으면 운영자가 옛 버전의 열린 후보를 후보 수명주기 전이로 `SUPERSEDED` 종료하고 새 버전의 등록 패키지에 잇는다(`stockctl packages supersede`, 결정자·시각과 함께 `runtime.sqlite` 세대 17 `candidate_supersession`) — 새 버전은 후보를 이어받지 않고 자기 발견으로 다시 찾는다.

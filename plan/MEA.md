@@ -1,5 +1,7 @@
 # plan/MEA — 측정 (사다리 70 VALIDATION ENGINE · 60 HUMAN)
 
+> **보관(2026-10-18)**: 실행 계획 = `plan/FINAL-FORM.md`(MEA 단위 없음). 측정 방향은 10-12 정민님 결정(백테스트 = 검색식 선정력만, `docs/research/2026-10-05-owner-decisions.md`)이 대신한다. MEA-ID 는 코드 주석이 인용하는 근거로만 남는다.
+
 > 열린 항목만. 닫히면 지우고 `CHANGELOG.md` 한 줄. 레인 태그·사다리 = `PLAN.md`. 설계 원문을 길이 때문에 요약하지 않는다.
 > 판정: `[100·C]` = 판단 정확성·리플레이 정직성·Human loop 원장(S4 하네스가 90 acceptance runner 가 되기 위해 필요). `[R]` = 알파·코호트 탐색 측정(100 이후 전략 튜닝 단계에서 수행).
 

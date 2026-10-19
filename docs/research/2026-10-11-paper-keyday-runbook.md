@@ -8,6 +8,22 @@
 > 계획 원문은 `plan/LIVE.md` LIVE-13(가동 절차·꺼둔 채 선언 절차)이다. 이 문서는 그 절차를 **이 PC 의 실제 배치**에 맞춰
 > 실행 순서로 옮기고, 거기서 어긋난 곳(§8)과 새로 찾은 위험(§9)을 적는다.
 
+## 0. 10-14 전송 켜기 순서 (리드 46 2026-10-13 15:5x 결정 — 아래 S5~S7·되돌리기의 `SUBMIT` 줄을 대신한다)
+
+- **전송 권한은 `deploy.toml` 의 `[[paper]] submit` 이 정한다**(SB-38, `rust/stock-broker-kis/src/config.rs`
+  `with_deployment_submit`). 키 파일의 `KIS_PAPER_SUBMIT` 값은 읽지 않는다(있으면 '배포가 정한다'는 경고만).
+  아래 표의 'env `KIS_PAPER_SUBMIT=1`/`0` + 재기동' 은 모두 '`[[paper]] submit = true`/`false` + 재기동' 으로 읽는다.
+- 정민님 조건 둘('1종목 시험 통과'·'통합 설치 통과') 중 첫째는 10-13 14:22 직접 왕복으로 충족(005930 매수 233,500 →
+  매도 233,000, 보유 0).
+- 순서:
+  1. 10-14 07:00 설치 — `[[paper]]` 는 `submit` 없이(= false).
+  2. 첫 1시간 점검에서 `C:\stock\state\paper_venue_status.json` `order_capability` OK 와 `notices_connected` true 확인.
+  3. 리드가 `C:\stock\etc\deploy.toml` `[[paper]]` 에 `submit = true` 를 넣고 'STOCK Ops shadow restart' 로 재기동 —
+     09:00 전. 메모리 사전 점검에 걸리면 08:50 까지 기다리고, 안 되면 보고하고 꺼 둔다.
+  4. 장 첫 주문의 체결과 일별 주문(`VTTC0081R`) 행은 리드가 확인한다(S7).
+- 10-14 10:05 `kis-paper-one-name` 시험은 필수가 아니다. 도구는 리허설에서 빌드해 둔다(설치 release 커밋과 같은 커밋 —
+  아니면 session revision pin mismatch).
+
 ## 1. 정민님이 할 일 (최소 단계)
 
 | # | 할 일 | 언제 | 막히면 보이는 것 |
@@ -62,12 +78,12 @@
 | S3 | 정민님 | 키 파일(§1 ③) — S2 전후 언제든 | 세션은 파일 존재만 확인(`Test-Path`), 값 안 읽음 | §1 ③ 의 `PAPER_ENV_*` |
 | S4 | 리드(1회성 예약 작업) | 읽기 전용 프로브 1회, **주문 0**: `C:\stock\bin\kis-paper-probe.exe --env-file C:/Users/ddolm/orca/stockbot-v3/env/kis-paper.env --token-cache C:/stock/state/kis-paper --ws-seconds 30` (`--token-cache` = `[[paper]].token_cache_dir` 과 같게 — execd 가 같은 토큰을 이어 씀, 토큰 파일 이름 = 앱키·시크릿 지문 `rust/stock-broker-kis/src/net/mod.rs:194,204`) | 출력 JSON(비밀 없음 `kis-paper-probe.rs:11-13`): `orders_sent` 0 · `submit_mode` `would_submit_only` · `token.ok` · `balance.ok`(`VTTC8434R`) · `buying_power.ok`(`VTTC8908R`, 시장가 구분 `ORD_DVSN=01`) · `daily_ccld.ok`(`VTTC0081R`, 오늘 행 0 정상) · `notice.ok`(`H0STCNI9`, 30초) · 잔고 보유 0 | 종료 코드 `2` = 인자·자격증명 거부(env 형식·금지 키) · `1` = 토큰 못 받음(키·시크릿 틀림·모의 키 아님·발급 한도) · `0` = 실행됨, 단계별 `ok:false` 를 본다(`kis-paper-probe.rs:18-19`). 잔고에 보유가 보이면 무보유 시작이 깨짐 → 정민님 결정 |
 | S5 | 정민님 승인 → 리드 | Shadow 기동(`SUBMIT=0` 그대로). 기동 절차 자체는 Shadow 준비표 소관(33, `docs/research/2026-10-11-shadow-readiness.md`). 모의 쪽은 execd 가 기동 때 env 파일을 한 번 읽는다 | `C:\stock\state\paper_venue_status.json`(`paper_venue_status.v1`): `state` `ENABLED` · `order_capability` false · `degraded` 에 "order submission is off (KIS_PAPER_SUBMIT=0): would-submit only"(`rust/stock-broker-kis/src/error.rs:145`) · `C:\stock\state\paper_account_status.json`: `KR-PAPER-1` `EXCLUDED` `PAPER_ACCOUNT_NOT_OPENED` ("the broker cash is DEGRADED: …") · stack 로그 `PAPER_VENUE_STATUS`·`PAPER_ACCOUNT_STATUS` 줄 · 데스크 모의투자 탭 같은 내용. 모의 intent 0 · 전송 0 · Shadow READY 그대로 | venue `DISABLED` + `PAPER_ENV_MISSING` · `PAPER_ENV_FORBIDDEN_KEY` · `PAPER_ENV_INVALID` · `PAPER_ISOLATION_REQUIRED`(예외 줄이 사라짐) · `PAPER_ORDER_FEATURE_ABSENT`(기본 빌드) · `PAPER_SERVICE_START_FAILED`(토큰·네트워크) · `PAPER_VENUE_REFUSED` · `PAPER_DUPLICATE_ACCOUNT`(`shadow_config.rs:907-927`). `ENABLED` 인데 `degraded` 에 "contest list NOT_READY: …"(→ `contest_lake_root` 확인) · "execution notices not connected"(→ HTS ID·웹소켓) · "cash STALE/MISSING …" (`kis_venue.rs:2411-2445`) |
-| S6 | 정민님 승인 → 리드 | env 파일의 `KIS_PAPER_SUBMIT=1` 만 바꿔 재기동: `stockctl stop C:/stock/state --namespace stockbot-shadow --runtime-sid <deploy.toml [identities].runtime_sid> --account KR-SHADOW-1 --config C:/stock/deploy/stockctl.toml`(설치 스크립트 `Stop-Stack` 과 같은 명령 `deploy-20261006.ps1:573-600`) → `schtasks /run /tn "STOCK Rust runner"`. 순서 = 감시기('STOCK Stack watchdog') 끄기 → 데스크 내리기 → 러너 기동 → SERVING·테이프 적체 0 → 데스크 올리기 → 감시기 켜기(execd 부팅 중 데스크 부하 = lease 실패 전례 2026-09-29; 감시기는 9120 이 내려가면 데스크를 되살린다). 설치 스크립트의 Shadow 단계(`-Step b,c,h,j,k`)가 같은 순서를 정본으로 갖고 있다(`deploy-20261006.ps1` 머리말) | venue `order_capability` true · `new_risk_ready` true(현금 HEALTHY·체결통보 연결·목록 OK) · 첫 HEALTHY 현금 + 신선한 잔고 보유 0 → 계좌 `OPEN` · `C:\stock\state\paper_account_openings.jsonl` 첫 줄(`paper_account_opening.v1`: `opening_cash` = 잔고 `VTTC8434R` 의 예수금총금액 `dnca_tot_amt` `kis_venue.rs:1860-1878`·`inquiry.rs:272-273`, TR·as_of·config sha) → **`opening_cash` raw 100000000 · scale 0 (1억 원)과 대조**(정민님 결정 10-10) · 다음 틱부터 모의 intent·`execution_broker_submits` 행 | `EXCLUDED` `PAPER_ACCOUNT_HOLDINGS_PRESENT`(보유 있음) · `PAPER_ACCOUNT_NOT_OPENED` 문장(`shadow_config.rs:3926-3991`): "execd has sent no broker cash …" / "the broker cash is STALE·MISSING·DEGRADED: …" / "holdings unconfirmed: no fresh balance answer" / "… quantity is unreadable" / "the broker states no deposit" / "the deposit is zero: the account is not funded"(대회 미신청 계좌·잘못된 계좌) · venue `degraded` "the paper account cannot take orders (40910000)"(계좌 해지·대회 종료 `kis_venue.rs:1761-1762`) · "the broker refused the access token" |
+| S6 | 정민님 승인 → 리드 | **(10-13 대체: §0 — `deploy.toml` `[[paper]] submit = true` + 'STOCK Ops shadow restart'. 아래 env 줄은 옛 절차)** env 파일의 `KIS_PAPER_SUBMIT=1` 만 바꿔 재기동: `stockctl stop C:/stock/state --namespace stockbot-shadow --runtime-sid <deploy.toml [identities].runtime_sid> --account KR-SHADOW-1 --config C:/stock/deploy/stockctl.toml`(설치 스크립트 `Stop-Stack` 과 같은 명령 `deploy-20261006.ps1:573-600`) → `schtasks /run /tn "STOCK Rust runner"`. 순서 = 감시기('STOCK Stack watchdog') 끄기 → 데스크 내리기 → 러너 기동 → SERVING·테이프 적체 0 → 데스크 올리기 → 감시기 켜기(execd 부팅 중 데스크 부하 = lease 실패 전례 2026-09-29; 감시기는 9120 이 내려가면 데스크를 되살린다). 설치 스크립트의 Shadow 단계(`-Step b,c,h,j,k`)가 같은 순서를 정본으로 갖고 있다(`deploy-20261006.ps1` 머리말) | venue `order_capability` true · `new_risk_ready` true(현금 HEALTHY·체결통보 연결·목록 OK) · 첫 HEALTHY 현금 + 신선한 잔고 보유 0 → 계좌 `OPEN` · `C:\stock\state\paper_account_openings.jsonl` 첫 줄(`paper_account_opening.v1`: `opening_cash` = 잔고 `VTTC8434R` 의 예수금총금액 `dnca_tot_amt` `kis_venue.rs:1860-1878`·`inquiry.rs:272-273`, TR·as_of·config sha) → **`opening_cash` raw 100000000 · scale 0 (1억 원)과 대조**(정민님 결정 10-10) · 다음 틱부터 모의 intent·`execution_broker_submits` 행 | `EXCLUDED` `PAPER_ACCOUNT_HOLDINGS_PRESENT`(보유 있음) · `PAPER_ACCOUNT_NOT_OPENED` 문장(`shadow_config.rs:3926-3991`): "execd has sent no broker cash …" / "the broker cash is STALE·MISSING·DEGRADED: …" / "holdings unconfirmed: no fresh balance answer" / "… quantity is unreadable" / "the broker states no deposit" / "the deposit is zero: the account is not funded"(대회 미신청 계좌·잘못된 계좌) · venue `degraded` "the paper account cannot take orders (40910000)"(계좌 해지·대회 종료 `kis_venue.rs:1761-1762`) · "the broker refused the access token" |
 | S7 | 리드 | 첫 주문들로 `[U]` 확인: 체결통보 매수/매도 코드(`SELN_BYOV_CLS`)·거부 코드(`RFUS_YN`)·취소 확인(`ACPT_YN`)·`ODNO` 0 채움과 일별 재시작·`KRX_FWDG_ORD_ORGNO` 고정 여부(`kis_venue.rs:49-60`, 프로브로는 주문이 없어 못 본다) | 첫 체결 뒤 `execution_broker_submits`·체결·잔고 대조가 맞음 · 데스크 모의투자 탭 수상 조건 추적 | 대조 불일치 = 그 종목 신규 위험 보류(기존 경로). 이상하면 `SUBMIT=0` |
 
 ### 되돌리기
 
-- **전송만 멈춤**: env `SUBMIT=0` + 재기동 → 열린 장부는 러너에 남고 신규 위험 `NOT_READY`, 전송 0(`plan/LIVE.md:34`).
+- **전송만 멈춤**: `deploy.toml` `[[paper]] submit = false`(10-13 전: env `SUBMIT=0`) + 재기동 → 열린 장부는 러너에 남고 신규 위험 `NOT_READY`, 전송 0(`plan/LIVE.md:34`).
   **주의**: 전송이 꺼지면 **보호 청산 주문도 브로커로 나가지 않는다** — `order_capable()` 이 `SUBMIT=0` 이면 모든 전송을 거절한다
   (`rust/stock-broker-kis/src/net/service.rs:338-346`). 보유가 있는 상태에서 `SUBMIT=0` 으로 내리면 그 보유는 봇이 지키지 못한다 —
   §6·§9 ⑤.
@@ -119,7 +135,7 @@ buying_power_probe = ["005930", 262_000]
 |---|---|
 | `env_file` | 이 PC 의 env 파일은 전부 저장소 `env/` 에 있다(`deploy.toml` `collector_env_file`·`[broker_view] env_file`), 템플릿도 "env/kis-paper.env 로 복사". `env/*.env` 는 git 제외(`.gitignore:19`). `C:/stock/env/` 는 **없다** |
 | `token_cache_dir` | 서비스 상태 폴더 `C:/stock/state`(`[paths] state_dir`) 아래. 없으면 토큰을 처음 쓸 때 만든다(`rust/stock-broker-kis/src/token.rs:252-253`). `C:/stock/data/` 는 **없다** |
-| `contest_lake_root` | `deploy.toml [paths] lake_root` 와 같은 값 — 대회 목록 파티션 `relations/source=krx_index/period=2026` 이 여기 있다(§5). 예시 값 `C:/stock/data/lake/canonical` 은 **없는 폴더** → 그대로 쓰면 execd·러너가 목록을 못 읽어 모의 신규 위험이 영구 `NOT_READY`(`kis_venue.rs:2549-2555`) |
+| `contest_lake_root` | `deploy.toml [paths] lake_root` 와 같은 값 — 대회 목록 파티션 `relations/source=krx_index/period=2026` 이 여기 있다(§5) — 2026-10-18 KRX 지수 홈페이지 수집기 삭제(약관, 1fb6f5c9e): 이 파티션은 저장분만 읽고 새로 쓰지 않음(KR 지수 편입 일반 = `source=kis_master_index`). 예시 값 `C:/stock/data/lake/canonical` 은 **없는 폴더** → 그대로 쓰면 execd·러너가 목록을 못 읽어 모의 신규 위험이 영구 `NOT_READY`(`kis_venue.rs:2549-2555`) |
 | `approved_by` | 모의 예외 줄과 같은 승인자 |
 | `cost_schedule`·`cost_effective_from` | 대회 비용표 버전 문자열이 코드와 같아야 한다(`kis_venue.rs:252`). 대회 시작 10-12(§5 규정 원문) |
 | 주기 6개 | `operator.example.toml:269-274` 값 그대로(전부 `[U]` 선언값). 모의 REST 초당 1건 — 갱신 한 번 = 2호출 |
