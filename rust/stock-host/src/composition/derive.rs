@@ -2014,10 +2014,40 @@ impl Datum {
         self
     }
 
+    /// A diagnostic sentence (what was read, left out or degraded — no guard compares it) kept
+    /// within the fact gate's code bound: one over it refused the whole derived batch it rode in
+    /// (10-19: `avwap_anchors` of four or more anchors, 117 ticks). See [`bounded_note`].
+    fn note(self, key: &str, text: &str) -> Datum {
+        let text = bounded_note(text);
+        self.code(key, &text)
+    }
+
     fn flag(mut self, key: &str, flag: bool) -> Datum {
         self.flags.insert(key.to_string(), flag);
         self
     }
+}
+
+/// `text` when it fits the fact gate's code bound ([`stock_stream::facts::MAX_TEXT_BYTES`]), else
+/// its head cut at a character boundary followed by ` …(+<n>B)` — the bytes left out, so a cut
+/// note says it was cut. A note holding both quote characters keeps the single ones only as `’`
+/// (the gate refuses a value no guard literal could spell).
+fn bounded_note(text: &str) -> Cow<'_, str> {
+    const TAIL_MAX: usize = " …(+99999999B)".len();
+    let limit = stock_stream::facts::MAX_TEXT_BYTES;
+    let text: Cow<'_, str> = if text.contains('\'') && text.contains('"') {
+        Cow::Owned(text.replace('\'', "’"))
+    } else {
+        Cow::Borrowed(text)
+    };
+    if text.len() <= limit {
+        return text;
+    }
+    let mut cut = limit - TAIL_MAX;
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    Cow::Owned(format!("{} …(+{}B)", &text[..cut], text.len() - cut))
 }
 
 // ── one view ─────────────────────────────────────────────────────────────────
@@ -3132,10 +3162,10 @@ impl Derivation {
             .value(CONF_AS_OF_NS, fixed(clocks.0, 0)?)
             .value(CONF_GENERATION, fixed(generation_value, 0)?);
         if let Some(history) = &held.history {
-            datum = datum.code(CONF_HISTORY, history);
+            datum = datum.note(CONF_HISTORY, history);
         }
         if !degraded.is_empty() {
-            datum = datum.code(CONF_DEGRADED, &degraded.join("; "));
+            datum = datum.note(CONF_DEGRADED, &degraded.join("; "));
         }
         if !held.anchors.is_empty() {
             let read: Vec<String> = held
@@ -3158,10 +3188,10 @@ impl Derivation {
                     )
                 })
                 .collect();
-            datum = datum.code(AVWAP_ANCHORS, &read.join(","));
+            datum = datum.note(AVWAP_ANCHORS, &read.join(","));
         }
         if !held.anchors_missing.is_empty() {
-            datum = datum.code(AVWAP_MISSING, &held.anchors_missing.join("; "));
+            datum = datum.note(AVWAP_MISSING, &held.anchors_missing.join("; "));
         }
         for (key, value) in codes {
             datum = datum.code(key, value);
@@ -3733,7 +3763,10 @@ impl Derivation {
                 .iter()
                 .map(|(code, detail)| format!("{code}: {detail}"))
                 .collect();
-            codes.push((INTRA_MISSING, missing.join("; ")));
+            codes.push((
+                INTRA_MISSING,
+                bounded_note(&missing.join("; ")).into_owned(),
+            ));
         }
         extra.extend(anchored_vwap_evidence(
             &held.anchors,
@@ -4276,7 +4309,7 @@ fn confluence_datum(
                 ready
             }
         }
-        (cause, _) => datum.code(VP_EVIDENCE, VP_NOT_READY).code(
+        (cause, _) => datum.code(VP_EVIDENCE, VP_NOT_READY).note(
             VP_EVIDENCE_CAUSE,
             cause
                 .as_deref()
@@ -4319,7 +4352,7 @@ fn confluence_datum(
             level_engine::HOLD_APPROACH_BARS + 1
         ));
     }
-    datum = datum.code(HOLD_EXCLUDED, &excluded.join(" · "));
+    datum = datum.note(HOLD_EXCLUDED, &excluded.join(" · "));
     for (k, band) in set
         .supports_nearest()
         .into_iter()
@@ -5273,4 +5306,137 @@ fn fixed(raw: i64, scale: u8) -> Result<Fixed> {
 
 fn contract(reason: impl Into<String>) -> CompositionError {
     CompositionError::Contract(reason.into())
+}
+
+#[cfg(test)]
+mod confluence_gate_tests {
+    use super::*;
+
+    /// A zone point at `raw` (scale 0) on D1, touched four times.
+    fn zone(raw: i64, atr: AtrValue, n: i64) -> Evidence {
+        let mut e = Evidence::point(
+            PivotTimeframe::D1,
+            EvidenceKind::Zone,
+            Price::new(raw, 0).expect("price"),
+            Some(atr),
+            Some(30),
+            format!("zone#{n}"),
+        );
+        e.touches = 4;
+        e.reaction_atr = Some(2.0);
+        e
+    }
+
+    /// The `STRUCTURE.CONFLUENCE` datum at its largest shape — five bands a side, one holding the
+    /// price, every hold term, a ready M5 profile, long diagnostics and the context `confluence`
+    /// adds (anchors, trend, slopes) — passes the fact gate. On 10-19 it did not (over 128 fields,
+    /// `avwap_anchors` over 256 bytes) and every derived batch holding one was refused: 349 ticks,
+    /// no setups facts, no candidates (lead a2 2026-10-20).
+    #[test]
+    fn the_largest_confluence_fact_passes_the_fact_gate() {
+        let atr = AtrValue::new(1_000.0, 0).expect("atr");
+        let price = Price::new(100_000, 0).expect("price");
+        let tick = tick_size(MarketId::Kr, price).expect("tick");
+        let evidence: Vec<Evidence> = (-6..=6)
+            .map(|k| zone(100_000 + k * 6_000, atr, k))
+            .collect();
+        let set = level_engine::build_bands(price, atr, tick, &evidence, BandWidth::PER_TF)
+            .expect("bands");
+        assert_eq!(
+            set.supports_nearest().len().min(CONF_BANDS_PER_SIDE),
+            CONF_BANDS_PER_SIDE
+        );
+        assert_eq!(
+            set.resistances_nearest().len().min(CONF_BANDS_PER_SIDE),
+            CONF_BANDS_PER_SIDE
+        );
+        assert!(!set.inside.is_empty(), "a band holds the price");
+        let vp = VpStatus {
+            bar_source: Some("M1+M5"),
+            sessions: 60,
+            window: 60,
+            off_basis: 3,
+            folded_m5: 40,
+            regular_m1: 20,
+            ..VpStatus::default()
+        };
+        let hold = level_engine::HoldInputs {
+            trend_quality: None,
+            approach_rvol: None,
+            momentum_atr: None,
+        };
+        let long = "가".repeat(200);
+        let mut datum = confluence_datum(&set, &evidence, &vp, &hold)
+            .expect("datum")
+            .value(CONF_AS_OF_NS, fixed(1, 0).expect("fixed"))
+            .value(CONF_GENERATION, fixed(1, 0).expect("fixed"))
+            .note(CONF_HISTORY, &long)
+            .note(CONF_DEGRADED, &long)
+            .note(
+                AVWAP_ANCHORS,
+                &(0..8)
+                    .map(|i| {
+                        format!("swing_low_{i}:2026-09-0{i} avwap_src=MIXED sums=12/20 proxy=8/20")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(","),
+            )
+            .note(AVWAP_MISSING, &long)
+            .code(INTRA_MISSING, &bounded_note(&long))
+            .code(TREND_D1, "HH_HL")
+            .code(TREND_W1, "HH_HL")
+            .value(
+                TREND_QUALITY,
+                fixed(500, CONF_STRENGTH_SCALE).expect("fixed"),
+            );
+        for label in [
+            "SMA5", "SMA20", "SMA60", "SMA120", "SMA200", "EMA20", "W1_SMA10", "W1_SMA30",
+        ] {
+            datum = datum.value(&trend_slope_key(label), fixed(1_000, 0).expect("fixed"));
+        }
+        let fields = datum.values.len() + datum.codes.len() + datum.flags.len();
+        assert!(
+            fields > 128,
+            "the largest shape is past the old bound ({fields})"
+        );
+        let fact = NormalizedFact {
+            provider: ProviderId::new("LAKE_D1").expect("provider"),
+            route: "kr-structure-confluence".into(),
+            instrument: "005930".into(),
+            market: MarketId::Kr,
+            occurred_at_ns: 1,
+            available_at_ns: 2,
+            ingested_at_ns: 3,
+            revision: 0,
+            quality: Quality::Healthy,
+            values: datum.values,
+            codes: datum.codes,
+            flags: datum.flags,
+        };
+        fact.validate(4)
+            .expect("the largest confluence fact passes the gate");
+        let anchors = &fact.codes[AVWAP_ANCHORS];
+        assert!(
+            anchors.len() <= stock_stream::facts::MAX_TEXT_BYTES,
+            "{}",
+            anchors.len()
+        );
+        assert!(
+            anchors.contains(" …(+"),
+            "a cut note says it was cut: {anchors}"
+        );
+    }
+
+    /// A note that fits is kept verbatim; one that does not is cut at a character boundary and
+    /// names the bytes left out.
+    #[test]
+    fn a_note_is_kept_or_cut_with_what_was_left_out() {
+        assert_eq!(bounded_note("짧은 문장"), "짧은 문장");
+        let long = "가".repeat(100);
+        let cut = bounded_note(&long);
+        assert!(cut.len() <= stock_stream::facts::MAX_TEXT_BYTES);
+        let left = long.len() - cut.split(" …(+").next().expect("head").len();
+        assert!(cut.ends_with(&format!(" …(+{left}B)")), "{cut}");
+        assert_eq!(bounded_note(r#"it's "x""#), r#"it’s "x""#);
+    }
 }

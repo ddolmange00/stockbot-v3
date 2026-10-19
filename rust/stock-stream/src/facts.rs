@@ -57,12 +57,15 @@ pub struct NormalizedFact {
     pub flags: BTreeMap<String, bool>,
 }
 
-/// Most named fields one fact may carry, across `values`, `codes` and `flags`.
-const MAX_FIELDS: usize = 128;
+/// Most named fields one fact may carry, across `values`, `codes` and `flags`. 256 (was 128,
+/// lead a2 2026-10-20): the runner's `STRUCTURE.CONFLUENCE` carries eleven bands of nine or ten
+/// keys plus the hold, profile, trend and anchor context (≈145 at its largest), and over the old
+/// bound every derived batch holding one was refused whole — 349 ticks on 10-19, no setups read.
+pub const MAX_FIELDS: usize = 256;
 /// Longest field name, in bytes.
 const MAX_NAME_BYTES: usize = 128;
 /// Longest route, instrument or code value, in bytes.
-const MAX_TEXT_BYTES: usize = 256;
+pub const MAX_TEXT_BYTES: usize = 256;
 
 impl NormalizedFact {
     /// Validate even typed/injected inputs before admitting them to truth.
@@ -74,7 +77,7 @@ impl NormalizedFact {
     ///
     /// The datum itself:
     ///
-    /// * at least one and at most 128 named fields across the three maps — a
+    /// * at least one and at most [`MAX_FIELDS`] named fields across the three maps — a
     ///   fact that states nothing is not an observation;
     /// * every name non-blank and at most 128 bytes, and in one map only;
     /// * every code value non-blank, at most 256 bytes, and spellable as a
@@ -93,7 +96,15 @@ impl NormalizedFact {
             || fields == 0
             || fields > MAX_FIELDS
         {
-            return Err("invalid normalized fact".into());
+            // Name the bound that failed: "invalid normalized fact" alone took a night to place.
+            return Err(format!(
+                "invalid normalized fact {} {}: fields={fields}/{MAX_FIELDS} route_bytes={} instrument_bytes={} occurred_at_ns={}",
+                self.route,
+                self.instrument,
+                self.route.len(),
+                self.instrument.len(),
+                self.occurred_at_ns
+            ));
         }
         let mut names = BTreeSet::new();
         for name in self
@@ -114,7 +125,12 @@ impl NormalizedFact {
                 || code.len() > MAX_TEXT_BYTES
                 || (code.contains('\'') && code.contains('"'))
             {
-                return Err(format!("code {name:?} is not a value a guard can compare"));
+                return Err(format!(
+                    "code {name:?} is not a value a guard can compare ({} {}: {}/{MAX_TEXT_BYTES} bytes)",
+                    self.route,
+                    self.instrument,
+                    code.len()
+                ));
             }
         }
         Pit4::new(

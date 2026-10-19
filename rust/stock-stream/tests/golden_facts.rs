@@ -352,18 +352,24 @@ fn codes_and_flags_pass_the_same_gate_as_numbers() {
     );
     refused(&categorical(|_| {}), "no field at all");
 
-    // 128 fields across the three maps, then one more.
+    // 256 fields across the three maps, then one more (was 128: the runner's confluence fact
+    // needs ≈145, lead a2 2026-10-20).
     let full = categorical(|f| {
-        for index in 0..64 {
+        for index in 0..128 {
             f.values
                 .insert(format!("v{index}"), Fixed::new(1, 0).expect("scale 0"));
             f.codes.insert(format!("c{index}"), "X".into());
         }
     });
-    ok(&full, "128 fields");
+    ok(&full, "256 fields");
     let mut over = full.clone();
     over.flags.insert("one_more".into(), true);
-    refused(&over, "129 fields");
+    refused(&over, "257 fields");
+    let why = over.validate(decision).expect_err("257 fields");
+    assert!(
+        why.contains("fields=257/256"),
+        "the refusal names the bound: {why}"
+    );
 
     // Names: 128 bytes pass, 129 and blank do not — in every map.
     let long = "n".repeat(128);
