@@ -25,6 +25,7 @@
   import { jsonText } from '../../pages/brief/view';
   import SkKeyValues from '../../widgets/skeleton/SkKeyValues.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
+  import ContractGap from '../../widgets/state/ContractGap.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import Skeleton from '../../widgets/state/Skeleton.svelte';
   import Modal from '../Modal.svelte';
@@ -32,6 +33,7 @@
   import type { OverlayEntry } from '../overlay.svelte';
 
   let { entry, source, id }: { entry: OverlayEntry; source: 'events' | 'calendar'; id: string } = $props();
+  const TONE_WORD = { GOOD: '호재', BAD: '악재', NEUTRAL: '중립' } as const;
 
   // 브리핑 밖에서 열려도 값이 오도록 열려 있는 동안 요구한다.
   $effect(() => demandTopics(`p06-${entry.id}`, [source === 'events' ? 'eventRadar' : 'calendar']));
@@ -120,6 +122,7 @@
   {#snippet subtitle()}
     <span class="meta">
       {#if ev}
+        {#if ev.tone}<span class="tone {ev.tone}" title={ev.tone_terms?.join(' · ') || undefined}>{TONE_WORD[ev.tone]}</span>{/if}
         <span class="chip">{EVENT_TYPE_LABEL[ev.type]}</span>
         {#if ev.market}<span class="mono">{ev.market}</span>{/if}
         <span class="tnum">{ev.at ? kstStamp(ev.at, now.ms) : (ev.date ?? '시각 없음')}</span>
@@ -132,7 +135,7 @@
         <span class="chip">{say('calendarKind', cal.kind, cal.kind)}</span>
         <span use:tip={term('calendarRegion', cal.market)?.known ? `원 코드 ${cal.market}` : null}>{say('calendarRegion', cal.market, cal.market)}</span>
         <span class="tnum">{cal.date}{cal.at ? ` ${kstHm(cal.at)} KST` : ''}</span>
-        {#if cal.importance}<span use:tip={importanceTip}>중요도 {say('importance', cal.importance, cal.importance)}</span>{:else}<span class="dim" use:tip={'계약 공백 — 생산자 중요도 미제공'}>중요도 —</span>{/if}
+        {#if cal.importance}<span use:tip={importanceTip}>중요도 {say('importance', cal.importance, cal.importance)}</span>{/if}
         {#if calPrevious}<span class="tnum">{calPrevious}</span>{/if}
 
       {:else}
@@ -142,6 +145,8 @@
   {/snippet}
 
   <div class="ev">
+    {#if ev && ev.tone === undefined}<ContractGap field="P-06 이벤트 › 호재·악재·중립 표지" reason="ui.event_radar.v1 사건 행에 제목 판정(tone) 칸 없음 — 종목분석 뉴스 탭만 실음" />{/if}
+    {#if cal && !cal.importance}<ContractGap field="P-06 일정 › 중요도" reason="생산자 중요도 미제공" />{/if}
     {#if ev}
       <EventDetail {ev} uid={entry.id} />
     {:else if cal}
@@ -276,6 +281,28 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 4px 8px;
+  }
+
+
+  /* 호재 · 악재 · 중립 표지(BRIEF §1.7 — 서버 판정만, 없으면 그리지 않음). */
+  .tone {
+    padding: 0 7px;
+    border-radius: 999px;
+    font-size: var(--fs-12);
+    font-weight: 600;
+    line-height: 1.6;
+  }
+  .tone.GOOD {
+    color: var(--up);
+    background: var(--up-soft);
+  }
+  .tone.BAD {
+    color: var(--down);
+    background: var(--down-soft);
+  }
+  .tone.NEUTRAL {
+    color: var(--ink2);
+    background: var(--s3);
   }
 
   .chip {
