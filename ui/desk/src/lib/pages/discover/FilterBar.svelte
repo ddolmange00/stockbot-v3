@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * 러너 후보 목록 위 거르기 드롭다운(§17, 2026-09-27 대표님 "필터 버튼이 쭉 배치돼 정신없다 → 후보 위쪽에 드롭다운").
+   * 러너 후보 목록 위 거르기 칩 줄(정민님 10-19 확정 시안 — 칸마다 라벨 한 줄, 고른 칩 = 잉크 면).
    * 시장 + 러너 행의 서버 값(상태 · 진입 단계 · 패키지 · 발견 축 · 등급 문서)을 칸마다 하나씩 고른다. 값 목록과 그 행 수는 지금 받은
    * 행을 세기만 한 것이고, 거르기는 행을 빼기만 한다(서버 순서 그대로). 값이 하나뿐인 칸은 그리지 않는다.
    */
@@ -81,85 +81,95 @@
   const active = $derived(FILTER_KEYS.filter((k) => current(k) !== '').length);
 </script>
 
+<!-- 칩 줄(정민님 10-19 확정 시안 — 칸마다 라벨 · 전체 · 값(행 수)). 폰은 접어 둔다. -->
 <div class="filters" role="group" aria-label="러너 후보 거르기">
-  <label class="f">
-    <span>시장</span>
-    <select value={market} onchange={(e) => onmarket((e.currentTarget as HTMLSelectElement).value as DiscoverMarket)}>
-      <option value="KR">{marketText('KR')}</option>
-      <option value="US">{marketText('US')}</option>
-    </select>
-  </label>
-  {#if shown.length}
-    <button type="button" class="toggle" aria-expanded={open} onclick={() => (open = !open)}>거르기{active ? ` ${active}` : ''} {open ? '접기' : '펼치기'}</button>
-  {/if}
+  <div class="fl" role="group" aria-label="시장">
+    <span class="lb">시장</span>
+    {#each ['KR', 'US'] as const as m (m)}
+      <button type="button" class="ch" aria-pressed={market === m} onclick={() => onmarket(m)}>{marketText(m)}</button>
+    {/each}
+    {#if shown.length}
+      <button type="button" class="toggle" aria-expanded={open} onclick={() => (open = !open)}>거르기{active ? ` ${active}` : ''}</button>
+    {/if}
+  </div>
   <div class="rest" class:collapsed={!open}>
     {#each shown as key (key)}
-      <label class="f" class:on={current(key) !== ''}>
-        <span>{LABEL[key]}</span>
-        <select value={current(key)} onchange={(e) => pick(key, (e.currentTarget as HTMLSelectElement).value)}>
-          <option value="">전체</option>
-          {#each options[key] as f (f.code ?? NULL_KEY)}
-            <option value={f.code ?? NULL_KEY}>{optionText(key, f)}</option>
-          {/each}
-        </select>
-      </label>
+      <div class="fl" role="group" aria-label={LABEL[key]}>
+        <span class="lb">{LABEL[key]}</span>
+        <button type="button" class="ch" aria-pressed={current(key) === ''} onclick={() => pick(key, '')}>전체</button>
+        {#each options[key] as f (f.code ?? NULL_KEY)}
+          {@const v = f.code ?? NULL_KEY}
+          <button type="button" class="ch" aria-pressed={current(key) === v} onclick={() => pick(key, current(key) === v ? '' : v)}>{optionText(key, f)}</button>
+        {/each}
+      </div>
     {/each}
     {#if active}
-      <button type="button" class="clear" onclick={() => onchange({})}>거르기 풀기</button>
+      <button type="button" class="clear" onclick={() => onchange({})}>필터 초기화</button>
     {/if}
   </div>
 </div>
 
 <style>
   .filters {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-end;
-    gap: 8px 14px;
+    display: grid;
+    gap: 4px;
   }
 
   .rest {
     display: contents;
   }
 
-  .toggle {
-    display: none;
+  .fl {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
   }
 
-  .f {
-    display: grid;
-    gap: 3px;
-    min-width: 0;
-  }
-
-  .f > span {
+  .lb {
+    width: 5.2em;
     font-size: var(--fs-12);
     color: var(--ink3);
   }
 
-  .f.on > span {
-    color: var(--ink);
-  }
-
-  select {
-    max-width: 15em;
+  .ch {
+    height: 26px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 999px;
+    background: none;
     font: inherit;
     font-size: var(--fs-13);
-    color: var(--ink);
-    background: var(--s1);
-    border: 1px solid var(--line2);
-    border-radius: var(--r-chip);
-    padding: 4px 6px;
+    color: var(--ink2);
+    cursor: pointer;
+    transition: background-color var(--dur-hover) var(--ease);
   }
 
-  .f.on select {
-    border-color: var(--line2);
-    background: var(--s3);
+  .ch:hover {
+    background: var(--s2);
+  }
+
+  .ch[aria-pressed='true'] {
+    background: var(--ink);
+    color: var(--bg);
     font-weight: 600;
   }
 
+  .ch:focus-visible,
+  .clear:focus-visible,
+  .toggle:focus-visible {
+    outline: 2px solid var(--pt);
+    outline-offset: 2px;
+  }
+
+  .toggle {
+    display: none;
+  }
+
   .clear {
+    justify-self: start;
     padding: 4px 0;
+    font: inherit;
     font-size: var(--fs-13);
     color: var(--ink2);
     background: none;
@@ -169,38 +179,34 @@
     text-underline-offset: 3px;
   }
 
-  @media (max-width: 640px) {
-    .filters {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
+  @media (max-width: 760px) {
     .toggle {
       display: block;
-      align-self: end;
-      padding: 5px 8px;
+      margin-left: auto;
+      height: 26px;
+      padding: 0 10px;
+      font: inherit;
       font-size: var(--fs-13);
       color: var(--ink2);
-      background: none;
-      border: 1px solid var(--line2);
-      border-radius: var(--r-chip);
+      background: var(--s2);
+      border: 0;
+      border-radius: 999px;
       cursor: pointer;
     }
 
     .rest {
       display: grid;
-      grid-column: 1 / -1;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 8px 14px;
+      gap: 4px;
     }
 
     .rest.collapsed {
       display: none;
     }
+  }
 
-    select {
-      max-width: none;
-      width: 100%;
+  @media (prefers-reduced-motion: reduce) {
+    .ch {
+      transition: none;
     }
   }
 </style>

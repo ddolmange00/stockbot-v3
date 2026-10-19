@@ -64,7 +64,7 @@
             {#if sc.entry_distance_bp !== null}<span class="dim">진입가는 마지막 종가 대비 {bpPct(sc.entry_distance_bp)}</span>{/if}
           </dd>
           <dt>목표·청산</dt>
-          <dd>{sc.target ? pxs(sc.target) : '목표가 없음 — 추적 청산'} <span class="dim small">(러너 시나리오 그대로)</span></dd>
+          <dd>{sc.target ? pxs(sc.target) : '목표가 없음 — 추적 청산'} <span class="dim small">(러너 셋업 값 그대로)</span></dd>
           <dt>유효기간</dt>
           <dd>{sc.expiry_at ? kstStamp(sc.expiry_at, now.minute) : '—'} <span class="dim small">(러너 후보 유효기간)</span></dd>
         {:else}

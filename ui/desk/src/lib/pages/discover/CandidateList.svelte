@@ -91,8 +91,8 @@
   }
 
   function entryTip(row: RunnerCandidateRow): string | null {
-    if (row.scenario) return `시나리오 ${row.scenario.scenario_id} · 개정 ${row.scenario.revision}`;
-    return `시나리오 없음 — 아직 ${say('candidateState', row.state, row.state)} 단계`;
+    if (row.scenario) return `셋업 ${row.scenario.scenario_id} · 개정 ${row.scenario.revision}`;
+    return `셋업 가격 없음 — 아직 ${say('candidateState', row.state, row.state)} 단계`;
   }
 </script>
 
@@ -112,10 +112,10 @@
     <div class="head" aria-hidden="true">
       <span>종목</span>
       <span>상태</span>
-      <span use:tip={'러너가 시나리오 평가 문서에 다시 적은 등급 — 등급 규칙이 없는 패키지는 화면·검색식 기록만'}>등급</span>
-      <span class="num">진입가</span>
+      <span use:tip={'러너가 셋업 평가 문서에 다시 적은 등급 — 등급 규칙이 없는 패키지는 화면·검색식 기록만'}>등급</span>
+      <span class="num">진입 E</span>
       <span class="num">현재가</span>
-      <span class="num" use:tip={'러너 기준가에서 시나리오 진입가까지(러너 표시 평가 값)'}>진입까지</span>
+      <span class="num" use:tip={'러너 기준가에서 셋업 진입가 E 까지(러너 표시 평가 값)'}>진입까지</span>
     </div>
   {/if}
   <div class="body" style:height="{win.total}px">
@@ -155,7 +155,7 @@
           <span class="px">
             <span class="c-entry num tnum" use:tip={entryTip(row)}><span class="lbl">{'진입 '}</span>{row.scenario ? decimalText(row.scenario.entry) : '—'}</span>
             <span class="c-cur num tnum" class:stale={cur.stale} use:tip={cur.tip}><span class="lbl">{'현재 '}</span>{cur.text}{#if cur.stale}<Mark reason="러너 기준가 낡음 — 마지막 시세 시각 이후 갱신 없음" passive />{/if}</span>
-            <span class="c-dist num tnum" use:tip={dist?.tip ?? (row.scenario ? (row.distance === null ? '이 조회 모델에는 러너 거리가 없음(세대 10 이전 러너)' : null) : '시나리오가 없어 진입가 없음')}><span class="lbl">{'진입까지 '}</span>{dist?.text ?? '—'}</span>
+            <span class="c-dist num tnum" use:tip={dist?.tip ?? (row.scenario ? (row.distance === null ? '이 조회 모델에는 러너 거리가 없음(세대 10 이전 러너)' : null) : '셋업 가격 전이라 진입가 없음')}><span class="lbl">{'진입까지 '}</span>{dist?.text ?? '—'}</span>
           </span>
         </button>
       {/each}

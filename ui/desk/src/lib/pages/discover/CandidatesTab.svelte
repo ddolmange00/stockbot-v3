@@ -56,6 +56,20 @@
       {@const src = r.runtime_source}
       {@const cut = d.cuts.find((c) => c.list.endsWith('.runner.rows')) ?? null}
 
+      <!-- 러너 한 줄(맨 위 결론 줄, 정민님 10-19 시안) — 열린 후보 수 · 역 건수 · 러너 기록 시각(원천 문제는 점 표지 + 툴팁). -->
+      <p class="status">
+        <span>러너 열린 후보 <b class="tnum">{countText(counts?.[market].runner ?? null)}</b></span>
+        {#if r.lanes}
+          {#each r.lanes.filter((l) => l.count > 0) as l (`${l.state}:${l.entry_state ?? ''}`)}
+            <span class="dim"><Term domain="candidateState" code={l.state} />{#if l.entry_state} · <Term domain="entryState" code={l.entry_state} />{/if} <span class="tnum">{l.count}</span></span>
+          {/each}
+        {/if}
+        {#if src.as_of}<span class="dim" use:tip={sourceLine(src).tip}>러너 기록 {kstStamp(src.as_of, now.minute)} ({ago(src.as_of, now.minute)})</span>{/if}
+        {#if src.status !== 'READY' || r.blank_reason}
+          <Mark reason={reasonText(r.blank_reason ?? src.blank_reason, src.status)} tone={src.status === 'READY' ? 'muted' : 'warn'} label="러너 원천" text={src.status === 'READY' ? null : '러너 준비 안 됨'} />
+        {/if}
+      </p>
+
       <div class="bar">
         <FilterBar
           {market}
@@ -77,20 +91,6 @@
 
       <!-- 오늘 후보(봇 등록부, DESK-1018 §3.7) — 시장 고르기는 위 줄 것. -->
       <BotListTab kind="CANDIDATE" toolbar={false} />
-
-      <!-- 러너 한 줄 — 열린 후보 수 · 역 건수 · 러너 기록 시각(원천 문제는 점 표지 + 툴팁). -->
-      <p class="status">
-        <span>러너 열린 후보 <b class="tnum">{countText(counts?.[market].runner ?? null)}</b></span>
-        {#if r.lanes}
-          {#each r.lanes.filter((l) => l.count > 0) as l (`${l.state}:${l.entry_state ?? ''}`)}
-            <span class="dim"><Term domain="candidateState" code={l.state} />{#if l.entry_state} · <Term domain="entryState" code={l.entry_state} />{/if} <span class="tnum">{l.count}</span></span>
-          {/each}
-        {/if}
-        {#if src.as_of}<span class="dim" use:tip={sourceLine(src).tip}>러너 기록 {kstStamp(src.as_of, now.minute)} ({ago(src.as_of, now.minute)})</span>{/if}
-        {#if src.status !== 'READY' || r.blank_reason}
-          <Mark reason={reasonText(r.blank_reason ?? src.blank_reason, src.status)} tone={src.status === 'READY' ? 'muted' : 'warn'} label="러너 원천" text={src.status === 'READY' ? null : '러너 준비 안 됨'} />
-        {/if}
-      </p>
 
       {#if shown}
         {#if shown.length === 0}
@@ -149,13 +149,17 @@
     font-size: var(--fs-13);
   }
 
+  /* 비교 단추 — 잉크 면(시안), 테두리 상자 아님. */
   .btn {
+    height: 30px;
+    padding: 0 14px;
+    border: 0;
+    border-radius: 6px;
+    background: var(--ink);
+    color: var(--bg);
+    font: inherit;
     font-size: var(--fs-13);
-    color: var(--ink);
-    background: var(--s2);
-    border: 1px solid var(--line2);
-    border-radius: var(--r-chip);
-    padding: 4px 10px;
+    font-weight: 600;
     cursor: pointer;
   }
 
@@ -187,19 +191,29 @@
     gap: 16px;
   }
 
+  /* 결론 줄(맨 위) — 열린 후보 수를 크게, 나머지는 1px 줄 사이 고정폭 한 줄. */
   .status {
     display: flex;
     flex-wrap: wrap;
-    align-items: center;
-    gap: 4px 14px;
+    align-items: baseline;
+    gap: 4px 16px;
     margin: 0;
+    padding: 6px 0;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
     font-size: var(--fs-13);
     color: var(--ink2);
   }
 
+  .status > span:first-child {
+    font-size: var(--fs-15);
+    font-weight: 700;
+    color: var(--ink);
+  }
+
   .status b {
     color: var(--ink);
-    font-weight: 600;
+    font-weight: 700;
   }
 
   .dim {
