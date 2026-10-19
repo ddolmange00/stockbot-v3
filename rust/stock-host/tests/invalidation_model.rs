@@ -2337,6 +2337,7 @@ fn ticket(tps: Vec<TicketLine>, invalidation: Option<i64>) -> TicketLines {
         tps,
         invalidation: invalidation.map(price),
         legs: BTreeMap::from([("leg2".to_owned(), false), ("leg3".to_owned(), false)]),
+        ended: BTreeMap::new(),
     }
 }
 
@@ -2525,6 +2526,14 @@ fn lot_lines_raise_every_share_and_withdraw_the_legs_under_the_highest_line() {
         "{raised:?}"
     );
     assert_eq!(lot.rung("leg3"), RungStatus::Discarded, "under the line");
+    // The desk's leg state reads why (`TicketLines::ended`): withdrawn under a stop line.
+    assert_eq!(
+        lot.memory()
+            .ticket()
+            .and_then(|ticket| ticket.ended.get("leg3"))
+            .map(String::as_str),
+        Some("LADDER_LEG_WITHDRAWN_BELOW_STOP")
+    );
     assert_eq!(lot.rung("leg2"), RungStatus::Planned, "over it");
     assert_eq!(line_qty(lot.state()), 101);
     assert_eq!(
@@ -2679,6 +2688,7 @@ fn an_adds_legs_are_planned_and_its_shares_join_the_lowest_line() {
         tps: Vec::new(),
         invalidation: None,
         legs: BTreeMap::new(),
+        ended: BTreeMap::new(),
     };
     let alone = StarterPlan {
         budget_1r: money(71 * 400),
@@ -2796,6 +2806,14 @@ fn lot_lines_keep_the_legs_they_name_and_withdraw_the_others() {
         lot.rung("leg3"),
         RungStatus::Discarded,
         "not kept: withdrawn"
+    );
+    assert_eq!(
+        lot.memory()
+            .ticket()
+            .and_then(|ticket| ticket.ended.get("leg3"))
+            .map(String::as_str),
+        Some("LADDER_LEG_WITHDRAWN_BY_PERSON"),
+        "the desk shows it ended by the person"
     );
     assert_eq!(line_qty(lot.state()), 101);
     assert_eq!(

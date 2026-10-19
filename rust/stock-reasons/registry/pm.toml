@@ -851,3 +851,12 @@ measure = ["pm_events"]
 family = "protective"
 same_as = "exit:EXIT_HUMAN_STOP_LINE"
 name_exempt = "청산 기계 원인 철자(composition::manage Cause::HumanStopLine, 주문표 설계 2026-10-19) — 형제 TP1_GUARD_STOP 과 같이 두 주인"
+
+[[reason]]
+code = "PM_HUMAN_TP_WAITING"
+ko = "익절 줄 차례를 기다림 — 매도는 계좌 · 종목마다 한 번에 하나라 가장 가까운 줄부터 걸림"
+detail = "더 가까운 익절 줄이 먼저 걸리고, 가장 가까운 줄은 모의 · Shadow 에서 가격과 상관없이 러너가 다음 판단 회차에 건다(막는 관문이 있으면 그 사유가 로트 보류 기록에, 손절 가까움 · 다른 매도 · 호가 사정은 매도 자리 칸에). 실거래는 거는 구간 안에서만 건다(주문표 설계 2026-10-19, 리드 결정 3)"
+kind = "wait"
+severity = "info"
+measure = []
+args = { cause = "text", line = "dec", nearest = "dec" }

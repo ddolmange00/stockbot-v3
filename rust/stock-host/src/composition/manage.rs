@@ -703,8 +703,8 @@ pub use sidecar::{
 pub use view::{FREEZE_CLEAR, FREEZE_FROZEN, FREEZE_MACHINE, LotFreeze, LotTraces, Trace};
 // T2.5: a take-profit's rest band, one declaration the desk's `sell_slot` reads too.
 pub use judge::{
-    BandBasis, NEAR_STOP_DISARM_ATR_PPM, TP_ARM_ATR_PPM, TpWindow, near_stop_price, nearer_stop,
-    tp_window,
+    BandBasis, NEAR_STOP_DISARM_ATR_PPM, TP_ARM_ATR_PPM, TpWindow, leg_rearms, near_stop_price,
+    nearer_stop, tp_window,
 };
 
 // ── constants ────────────────────────────────────────────────────────────────
@@ -3838,6 +3838,12 @@ pub struct TicketLines {
     /// (`confirm_high_value`) of the command that laid it — carried by its order when it goes.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub legs: BTreeMap<String, bool>,
+    /// The person's planned legs written off before any order went, by rung id, each with the
+    /// cause it was written off under (`Cause::code` — `LADDER_LEG_WITHDRAWN_BELOW_STOP`,
+    /// `LADDER_LEG_WITHDRAWN_BY_PERSON`, a kill's, an exit's …): the desk's leg state reads it (a
+    /// rung that sent an order keeps its cancel's reason on its buy track instead).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ended: BTreeMap<String, String>,
 }
 
 /// The shares a lot's stop lines cover (owner ticket design 2026-10-19): what it holds and every
@@ -12040,6 +12046,7 @@ impl ManageMemory {
                     tps,
                     invalidation,
                     legs: ticket.legs.clone(),
+                    ended: ticket.ended.clone(),
                 }),
                 _ => None,
             };
@@ -13717,6 +13724,15 @@ fn discard_rungs_noted(
             Quality::Healthy,
             &HoldPolicy,
         )?;
+        // Owner ticket design 2026-10-19: a person's planned leg written off keeps why (the
+        // desk's leg state, `TicketLines::ended`).
+        if let Some(ticket) = lot.memory.ticket.as_mut()
+            && ticket.legs.contains_key(rung.id().as_str())
+        {
+            ticket
+                .ended
+                .insert(rung.id().to_string(), decision.cause.code().to_owned());
+        }
     }
     for &(label, price) in notes {
         numeric.push(observation(label, price)?);

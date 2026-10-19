@@ -1359,8 +1359,15 @@ fn later_legs(
     let limit = order
         .limit_price
         .ok_or("a ticket's legs are LIMIT orders")?;
+    descending(limit, &later)?;
+    Ok(later)
+}
+
+/// A ticket's later legs at the first leg's (`limit`'s) price scale, each strictly below the leg
+/// before it.
+fn descending(limit: Fixed, later: &[HumanLine]) -> Result<(), &'static str> {
     let mut above = limit;
-    for leg in &later {
+    for leg in later {
         if leg.price.scale() != limit.scale() {
             return Err("a ticket's legs are at the order's price scale");
         }
@@ -1369,7 +1376,40 @@ fn later_legs(
         }
         above = leg.price;
     }
-    Ok(later)
+    Ok(())
+}
+
+/// A new entry's ticket judged as the runtime judges its `NEW_ENTRY` (owner ticket design
+/// 2026-10-19 — the order preview's door verdict on a draft reads this, never a copy): the first
+/// leg `limit` × `quantity`, the later legs descending, one to three stop lines, at most three
+/// take-profit lines, the optional invalidation line, a playbook's one stop line. `Err` is the
+/// runtime's refusal sentence (`<CODE>: …` where it names a registered code).
+///
+/// # Errors
+///
+/// What the runtime refuses the ticket for.
+pub fn ticket_verdict(
+    limit: Fixed,
+    quantity: Fixed,
+    later: &[HumanLine],
+    stop_lines: Vec<HumanLine>,
+    tp_lines: Vec<HumanLine>,
+    invalidation: Option<Fixed>,
+    playbook: bool,
+) -> Result<(), &'static str> {
+    if later.len() + 1 > MAX_LEGS {
+        return Err("a ticket buys in one to five legs");
+    }
+    descending(limit, later)?;
+    let total = ticket_total(quantity, later)?;
+    let stops = stop_set(stop_lines)?;
+    let tps = tp_set(tp_lines)?;
+    let order = HumanOrder {
+        order_type: HumanOrderType::Limit,
+        limit_price: Some(limit),
+        tif: HumanTif::Day,
+    };
+    ticket(order, later, total, &stops, &tps, invalidation, playbook)
 }
 
 /// Every share a ticket buys: the first leg's and the later legs'.
@@ -1475,7 +1515,7 @@ fn ticket(
         return Err("BELOW_INVALIDATION: every leg is above the highest stop line");
     }
     if tps.iter().any(|line| line.price.raw() <= limit.raw()) {
-        return Err("a take-profit line is above the first leg");
+        return Err("TP_NOT_ABOVE_ENTRY: a take-profit line is above the first leg");
     }
     if shares(tps).is_none_or(|sum| sum > total.raw()) {
         return Err("EXEC_TP_QTY_OVER: the take-profit lines' shares are at most every leg's");
@@ -1818,6 +1858,84 @@ mod tests {
         assert_eq!(
             tp_lines_or_one(&[], Some(fixed(80_000)), fixed(40)),
             vec![line(80_000, 40)]
+        );
+    }
+
+    /// The order preview's door verdict on a draft (owner ticket design 2026-10-19) is the
+    /// runtime's own: a sound ticket passes; legs out of order, stop shares that are not every
+    /// leg's, take-profit shares over them, a leg at the highest stop line, an invalidation line
+    /// outside its range and a playbook's second stop line are each refused by their code.
+    #[test]
+    fn a_drafts_ticket_is_judged_as_the_runtime_judges_its_entry() {
+        let verdict = |later: &[HumanLine], stops: Vec<HumanLine>, tps: Vec<HumanLine>| {
+            ticket_verdict(fixed(70_000), fixed(10), later, stops, tps, None, false)
+        };
+        let code = |result: Result<(), &'static str>| {
+            result
+                .err()
+                .and_then(|why| why.split(':').next())
+                .map(str::to_owned)
+        };
+        let legs = [line(69_000, 10), line(68_000, 10)];
+        assert_eq!(
+            verdict(
+                &legs,
+                vec![line(66_000, 20), line(67_000, 10)],
+                vec![line(72_000, 15)]
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            code(verdict(
+                &[line(68_000, 10), line(69_000, 10)],
+                vec![line(66_000, 30)],
+                Vec::new()
+            )),
+            Some("EXEC_LEGS_NOT_DESCENDING".to_owned())
+        );
+        assert_eq!(
+            code(verdict(&legs, vec![line(66_000, 29)], Vec::new())),
+            Some("EXEC_LINE_QTY_MISMATCH".to_owned())
+        );
+        assert_eq!(
+            code(verdict(
+                &legs,
+                vec![line(66_000, 30)],
+                vec![line(72_000, 31)]
+            )),
+            Some("EXEC_TP_QTY_OVER".to_owned())
+        );
+        assert_eq!(
+            code(verdict(
+                &legs,
+                vec![line(68_000, 10), line(66_000, 20)],
+                Vec::new()
+            )),
+            Some("BELOW_INVALIDATION".to_owned())
+        );
+        assert_eq!(
+            code(ticket_verdict(
+                fixed(70_000),
+                fixed(10),
+                &legs,
+                vec![line(66_000, 30)],
+                Vec::new(),
+                Some(fixed(65_000)),
+                false
+            )),
+            Some("EXEC_INVALIDATION_OUT_OF_RANGE".to_owned())
+        );
+        assert_eq!(
+            code(ticket_verdict(
+                fixed(70_000),
+                fixed(10),
+                &legs,
+                vec![line(67_000, 10), line(66_000, 20)],
+                Vec::new(),
+                None,
+                true
+            )),
+            Some("EXEC_PLAYBOOK_ONE_STOP_LINE".to_owned())
         );
     }
 }

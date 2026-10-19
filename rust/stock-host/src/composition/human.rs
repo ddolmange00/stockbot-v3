@@ -1220,6 +1220,7 @@ fn ticket_of(
         legs: (0..ask.legs.len())
             .map(|index| (format!("leg{}", index + 2), ask.confirm_high_value))
             .collect(),
+        ended: std::collections::BTreeMap::new(),
     });
     Ok((starter, ticket))
 }

@@ -44,6 +44,15 @@
 //! | `default_price` | the price the window starts its limit at: the filling side's best quote — a `BUY`'s best ask, a `SELL`'s best bid — the very quote `deviation` is measured against (the collector's, held to `quote_max_age_ns`), with its `side`, `basis`, `source` and `observed_at` |
 //! | `door` | the order door's verdict on this very request, by the runner's own rules (G2-T3 L5, lead decision — the desk judges none): a `BUY` at `price` — `composition::manage::pair_buy_refusal_of_rows` over the account's held lots of the instrument (`PROTECTION_DUE` · `LOT_EXITING` · `BELOW_INVALIDATION`, the function the runner refuses a person's buy with) and `composition::human::limit_in_band` over this answer's `band` (`LIMIT_ABOVE_UPPER_LIMIT` · `LIMIT_BELOW_LOWER_LIMIT`, preflight's check 10): `verdict` `ALLOWED` · `REFUSED` with the `code`, the sentence and the rule's own detail. A `SELL` reduces risk — the slot model (`ui.sell_slot.v1`) says what it meets; no price, or a book that does not read, is `null` with its cause |
 //! | `risk` | a `BUY`'s loss at its stop (lead T2.6 follow-up item 1): the stop and its `source` (`STOP_LINE` — a new entry's own; `LOT_STRUCTURAL_STOP` — an add's lot stop in force, `position_state`, the stop of every share of the lot: a TP1 guard protects part of the lot at its own line and is never room for an add, `stock_position::Tp1Guard`), the order's shares (`qty`, the request's or the basis's), and `scope` — what the loss counts (owner answer 2026-10-18 evening ③, "손절 나갔을 때 시드 대비 몇 %"): `ORDER` on a new entry, `loss_at_stop` = [`sizing::loss_at_stop`] of this order's shares (fees in: `fees.entry` · `fees.exit`); `LOT_AFTER_ADD` on an add, `loss_at_stop` = [`sizing::lot_loss_at_stop`] of the whole lot after it — the held shares at their exact cost (`position_state` `cost_basis`, fees out) and the entry fee still on them (the lot journal's `entry_fee_basis`, `execution_lot_events` replayed as the runner does), the add at its limit with its entry fee, every share's exit fee and tax at the lot stop (`fees.entry` = the held and the add's entry fees, `fees.exit` = every share's), signed (negative = a gain the stop has locked in), whatever the add's limit stands against the stop, with the lot's parts in `lot` (`null` on a new entry). In the account's currency, as bp of the NAV and of 1R, signed, rounded toward zero (`loss_at_stop_nav_bp` · `loss_at_stop_r_bp` · `loss_at_stop_r`) with the NAV and the 1R it is measured on — a NAV past the age rule is `stale` with its `stale_cause` (`NAV_STALE`), never silent; a lot whose book or journal does not read is its cause (`RUNTIME_UNREADABLE` · `LOT_UNKNOWN` · `NO_STOP_ACCUMULATE` · [`DESK_LOT_ENTRY_FEE_UNREAD`]), never a zero or a loss without the held fee. `RISK_R` keeps sizing the order's own shares (`sizing.risk_r`). A `SELL` has none (it reduces risk) |
+//! | `risk.lines` | a person's ticket (owner ticket design 2026-10-19, T2 contract §C — [`lines`]): the draft's legs (`leg=<price>:<qty>` repeated, the first being the order: `price`, no `qty`) with their notional and buy fee, every stop line (`stop=<price>:<qty>`, 1–3, the lowest the `risk` block's stop) and take-profit line (`tp=<price>:<qty>`, 0–3) with its P&L if it fills (fees and tax in, signed) as bp of the NAV and of 1R, `exit_all` (every stop line filled · every take-profit line filled) and the break-even price — on the `HELD_AND_LEGS` basis the held lot's `lines` read (`ui.sell_slot.v1`), so the figures before the buy are the lot's after it. An add (`position_id`) reads the lot's lines in force with its new shares on the lowest. The one-order form (`price` × `qty` with `stop_line`) is one leg and one line |
+//! | `sizing.qty_at_r` | for 0.5R and 1R ([`lines::QTY_AT_R_BP`]): the most shares whose every stop line filled loses at most that R × 1R, fees and tax in, split over the legs in their proportion (`legs_qty`, rounded down, every leg at least one share) — `null` with its cause (`total_qty_blank_reason`): no stop line, no 1R, a stale NAV, a `SELL` |
+//! | `tick_table` | the market's tick grid as a table (`stock_data::tick::tick_bands`, KRX 호가가격단위 — NXT quotes on it — and SEC Rule 612): `{market, bands: [{from, step}]}`, lowest first |
+//!
+//! `door` judges the whole ticket when it states one: the runtime's own verdict on a new entry's
+//! ticket (`stock_runtime::human::ticket_verdict` — legs descending, stop shares every leg's,
+//! take-profit shares at most theirs, every leg above the highest stop line, the invalidation
+//! line's range, a playbook's one stop line), every line on the tick grid (`EXEC_LINE_OFF_TICK`),
+//! every leg in today's band, and the held lots' rules at the lowest leg.
 //!
 //! A cell that cannot be stated is `null` with its cause — the band's are the runner's own codes
 //! (`NO_REFERENCE_CLOSE`, `CA_UNRESOLVED`, `REFERENCE_INVALID`, `NO_FIXED_LIMIT`). Buying power is
@@ -90,6 +99,7 @@ use stock_strategy::ir::NormalizedStrategyIr;
 use crate::surface_http::symbol_plan::{self, RiskRate, RiskRateGap};
 
 pub mod capacity;
+pub mod lines;
 pub mod sizing;
 
 use sizing::{Basis, Capacity, Refusal};
@@ -154,8 +164,18 @@ pub struct Query {
     position_id: Option<String>,
     /// The playbook a person's entry runs (`PB_PULL` · `PB_BRK`; absent or `none` = none).
     playbook: Option<HumanPlaybook>,
-    /// The entry's stop line, at the market's scale (a playbook's `X` must be above it).
+    /// The entry's stop line, at the market's scale (a playbook's `X` must be above it); with
+    /// stop lines, the lowest of them.
     stop_line: Option<Fixed>,
+    /// The ticket's legs (`leg=<price>:<qty>`, 1–5, owner ticket design 2026-10-19), the first
+    /// being the order itself (`price`, its shares the `qty`); empty = the one order.
+    legs: Vec<lines::Line>,
+    /// A new entry's stop lines (`stop=<price>:<qty>`, 1–3), highest first.
+    stops: Vec<lines::Line>,
+    /// A new entry's take-profit lines (`tp=<price>:<qty>`, 0–3), nearest first.
+    tps: Vec<lines::Line>,
+    /// A new entry's close-confirmed invalidation line (`invalidation=<price>`).
+    invalidation: Option<Fixed>,
 }
 
 /// `qty_basis` of a person's order as the window and the door spell it (DESK-1018 §4.1 C1):
@@ -298,10 +318,62 @@ impl Query {
             Some("SELL") => Side::Sell,
             _ => return Err(unprocessable("side 는 BUY 또는 SELL")),
         };
-        let price = last("price")
+        let mut price = last("price")
             .map(|p| decimal(p, market.price_scale(), "price"))
             .transpose()?;
-        let qty = last("qty").map(|q| decimal(q, 0, "qty")).transpose()?;
+        let mut qty = last("qty").map(|q| decimal(q, 0, "qty")).transpose()?;
+        // Owner ticket design 2026-10-19: the ticket's legs and lines, `<price>:<qty>` repeated.
+        let ticket_lines =
+            |key: &str, most: usize, what: &str| -> Result<Vec<lines::Line>, Refused> {
+                let found: Vec<&str> = pairs
+                    .iter()
+                    .filter(|(k, _)| k == key)
+                    .map(|(_, v)| v.trim())
+                    .filter(|v| !v.is_empty())
+                    .collect();
+                if found.len() > most {
+                    return Err(unprocessable(format!("{what}({key}=)는 {most}개까지")));
+                }
+                found
+                    .iter()
+                    .map(|text| {
+                        let (at, shares) = text.split_once(':').ok_or_else(|| {
+                            unprocessable(format!("{key}={text:?} — <가격>:<수량>"))
+                        })?;
+                        Ok(lines::Line {
+                            price: decimal(at.trim(), market.price_scale(), key)?,
+                            qty: decimal(shares.trim(), 0, key)?.raw(),
+                        })
+                    })
+                    .collect()
+            };
+        let legs = ticket_lines("leg", stock_runtime::human::MAX_LEGS, "매수 차수")?;
+        let mut stops = ticket_lines("stop", stock_runtime::human::MAX_STOP_LINES, "손절 줄")?;
+        let mut tps = ticket_lines("tp", stock_runtime::human::MAX_TP_LINES, "익절 줄")?;
+        stops.sort_by(|a, b| b.price.raw().cmp(&a.price.raw()));
+        tps.sort_by(|a, b| a.price.raw().cmp(&b.price.raw()));
+        let invalidation = last("invalidation")
+            .map(|p| decimal(p, market.price_scale(), "invalidation"))
+            .transpose()?;
+        if let Some(first) = legs.first() {
+            if side == Side::Sell {
+                return Err(unprocessable("매수 차수(leg)는 매수에만"));
+            }
+            if qty.is_some() {
+                return Err(unprocessable(
+                    "매수 차수(leg)를 보내면 수량은 차수마다 — qty 를 보내지 않음",
+                ));
+            }
+            if price.is_some_and(|price| price != first.price) {
+                return Err(unprocessable("price 는 1차 매수(첫 leg)의 가격"));
+            }
+            price = Some(first.price);
+        }
+        if legs.is_empty() && (!stops.is_empty() || !tps.is_empty() || invalidation.is_some()) {
+            return Err(unprocessable(
+                "손절 줄 · 익절 줄 · 무효 줄(stop · tp · invalidation)은 매수 차수(leg)와 함께",
+            ));
+        }
         match last("order_type") {
             None | Some("LIMIT") => {}
             Some("MARKET") => {
@@ -364,11 +436,16 @@ impl Query {
                 )));
             }
         };
-        let stop_line = last("stop_line")
+        let mut stop_line = last("stop_line")
             .map(|p| decimal(p, market.price_scale(), "stop_line"))
             .transpose()?;
         // An add (a BUY on a lot) is the door's ADD: its stop is the lot's, no playbook.
         if side == Side::Buy && position_id.is_some() {
+            if !stops.is_empty() || !tps.is_empty() || invalidation.is_some() {
+                return Err(unprocessable(
+                    "추가 매수의 손절 · 익절 · 무효 줄은 그 로트의 줄 — 로트의 줄 바꾸기로 고침",
+                ));
+            }
             if stop_line.is_some() {
                 return Err(unprocessable(
                     "추가 매수(BUY + position_id)의 손절은 그 로트의 손절 — stop_line 을 보내지 않음",
@@ -380,6 +457,26 @@ impl Query {
                 ));
             }
         }
+        if let Some(lowest) = stops.last() {
+            if stop_line.is_some() {
+                return Err(unprocessable(
+                    "손절은 한 줄(stop_line) 또는 여러 줄(stop) — 함께 보내지 않음",
+                ));
+            }
+            stop_line = Some(lowest.price);
+        }
+        // A ticket's first leg is the order: its shares when no basis sizes them.
+        let mut basis = basis;
+        if let Some(first) = legs.first()
+            && basis.is_none()
+            && r_bp.is_none()
+        {
+            basis = Some(Basis::Shares(first.qty));
+            qty = Some(
+                Fixed::new(first.qty, 0)
+                    .map_err(|error| unprocessable(format!("leg 수량 — {error}")))?,
+            );
+        }
         Ok(Query {
             account,
             side,
@@ -390,6 +487,10 @@ impl Query {
             position_id,
             playbook,
             stop_line,
+            legs,
+            stops,
+            tps,
+            invalidation,
         })
     }
 }
@@ -689,6 +790,342 @@ fn door_cell(
             verdict(code, text.to_string(), detail)
         }
     })
+}
+
+/// The Korean sentence of a ticket's refusal `code` (the door cell's `text`).
+fn ticket_refusal_text(code: &str) -> &'static str {
+    match code {
+        "EXEC_LEGS_NOT_DESCENDING" => "매수 차수 가격이 위에서 아래로 내려가지 않음 — 러너가 거부",
+        "EXEC_LINE_QTY_MISMATCH" => "손절 줄 수량의 합이 매수 차수 수량의 합과 다름 — 러너가 거부",
+        "EXEC_TP_QTY_OVER" => "익절 줄 수량의 합이 매수 차수 수량의 합보다 큼 — 러너가 거부",
+        "BELOW_INVALIDATION" => "매수 차수가 가장 높은 손절 줄 이하 — 러너가 거부",
+        "EXEC_INVALIDATION_OUT_OF_RANGE" => {
+            "무효 줄이 1차 매수가 아래 · 가장 낮은 손절 줄 위가 아님 — 러너가 거부"
+        }
+        "EXEC_PLAYBOOK_ONE_STOP_LINE" => "플레이북 로트는 손절 줄 하나 — 러너가 거부",
+        "EXEC_LINE_OFF_TICK" => "줄 가격이 호가 단위에 맞지 않음 — 러너가 거부",
+        "TP_NOT_ABOVE_ENTRY" => "익절 줄이 1차 매수가 위가 아님 — 러너가 거부",
+        "LIMIT_ABOVE_UPPER_LIMIT" => "매수 차수가 오늘 상한가 위 — 러너가 거부",
+        "LIMIT_BELOW_LOWER_LIMIT" => "매수 차수가 오늘 하한가 아래 — 러너가 거부",
+        _ => "주문표의 줄이 러너 규칙에 맞지 않음 — 러너가 거부",
+    }
+}
+
+/// A runtime refusal sentence's registered code (`<CODE>: …`), else the desk's own.
+fn ticket_code(why: &str) -> String {
+    why.split_once(':')
+        .map(|(code, _)| code.trim())
+        .filter(|code| {
+            !code.is_empty()
+                && code
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        })
+        .unwrap_or(crate::surface_http::command::DESK_TICKET_LINES_INVALID)
+        .to_string()
+}
+
+/// Ticket lines as the runtime's ([`stock_runtime::human::HumanLine`]); `None` = a line's shares
+/// that are not whole shares.
+fn to_human(all: &[lines::Line]) -> Option<Vec<stock_runtime::human::HumanLine>> {
+    all.iter()
+        .map(|line| {
+            Some(stock_runtime::human::HumanLine {
+                price: line.price,
+                qty: Fixed::new(line.qty, 0).ok()?,
+            })
+        })
+        .collect()
+}
+
+/// `door` over the whole ticket (module doc): the order's own verdict first, then — a ticket
+/// stated — the runtime's verdict on a new entry's lines, every line on the tick grid, every leg
+/// in today's band, and the held lots' rules at the lowest leg.
+fn ticket_door(
+    door: Result<Value, Value>,
+    q: &Query,
+    market: MarketId,
+    (state_dir, instruments): (Option<&Path>, &[String]),
+    band: Option<(Fixed, Fixed)>,
+) -> Result<Value, Value> {
+    let door = door?;
+    let simple =
+        q.legs.len() < 2 && q.stops.len() < 2 && q.tps.is_empty() && q.invalidation.is_none();
+    if simple || door["verdict"] != "ALLOWED" {
+        return Ok(door);
+    }
+    let refused = |code: String, detail: String| {
+        Ok(json!({
+            "verdict": "REFUSED",
+            "code": code,
+            "text": ticket_refusal_text(&code),
+            "detail": detail,
+            "judged": "TICKET",
+        }))
+    };
+    let (Some(first), Some(later)) = (q.legs.first(), q.legs.get(1..).and_then(to_human)) else {
+        return Ok(door);
+    };
+    if q.position_id.is_none() {
+        let (Some(stops), Some(tps), Some(quantity)) = (
+            to_human(&q.stops),
+            to_human(&q.tps),
+            Fixed::new(first.qty, 0).ok(),
+        ) else {
+            return refused(
+                crate::surface_http::command::DESK_TICKET_LINES_INVALID.to_string(),
+                "a line's shares do not read as whole shares".to_string(),
+            );
+        };
+        let stops = if stops.is_empty() {
+            // The one stop line of every share (`stop_line`).
+            let total = q.legs.iter().map(|leg| leg.qty).sum::<i64>();
+            match (q.stop_line, Fixed::new(total, 0)) {
+                (Some(line), Ok(qty)) => vec![stock_runtime::human::HumanLine { price: line, qty }],
+                _ => Vec::new(),
+            }
+        } else {
+            stops
+        };
+        if let Err(why) = stock_runtime::human::ticket_verdict(
+            first.price,
+            quantity,
+            &later,
+            stops,
+            tps,
+            q.invalidation,
+            q.playbook.is_some(),
+        ) {
+            return refused(ticket_code(why), why.to_string());
+        }
+    } else {
+        let mut above = first.price;
+        for leg in &q.legs[1..] {
+            if leg.price.raw() >= above.raw() {
+                return refused(
+                    "EXEC_LEGS_NOT_DESCENDING".to_string(),
+                    format!(
+                        "the leg {} is not below the leg before it",
+                        fixed(leg.price)
+                    ),
+                );
+            }
+            above = leg.price;
+        }
+    }
+    let priced = q
+        .legs
+        .iter()
+        .chain(&q.stops)
+        .chain(&q.tps)
+        .map(|line| line.price)
+        .chain(q.invalidation);
+    for price in priced {
+        if !stock_data::tick::is_tick_aligned(market, price).unwrap_or(false) {
+            return refused(
+                "EXEC_LINE_OFF_TICK".to_string(),
+                format!("{} is off the {} tick grid", fixed(price), market.code()),
+            );
+        }
+    }
+    for leg in &q.legs[1..] {
+        if let Err(refusal) = crate::composition::human::limit_in_band(
+            leg.price,
+            band.map(|(upper, lower)| stock_execution::preflight::PriceBand { lower, upper }),
+        ) {
+            return refused(refusal_cause(&refusal), refusal.cause);
+        }
+    }
+    let lowest = q.legs.last().map_or(first.price, |leg| leg.price);
+    let held = door_cell(
+        state_dir,
+        &q.account,
+        instruments,
+        Side::Buy,
+        Some(lowest),
+        band,
+    )?;
+    if held["verdict"] != "ALLOWED" {
+        let mut held = held;
+        held["judged"] = json!("TICKET");
+        return Ok(held);
+    }
+    let mut door = door;
+    door["judged"] = json!("TICKET");
+    Ok(door)
+}
+
+/// An add's lot as its draft starts from (module doc, `risk.lines`): its basis, its stop lines in
+/// force, its take-profit lines — or why none.
+fn lot_view(book: &LotBook) -> Result<(lines::Basis, Vec<lines::Line>, Vec<lines::Line>), Refusal> {
+    let (state, memory) = book.lines.as_ref().map_err(|why| {
+        (
+            "RUNTIME_UNREADABLE",
+            format!("러너 관리 기록(sidecar_json)을 읽지 못함 — {why}"),
+        )
+    })?;
+    let (held, stops, tps) = lines::lot_base(memory, state, book.held_entry_fee.clone());
+    if stops.is_empty() {
+        return Err((
+            NO_STOP_ACCUMULATE,
+            "로트에 손절 줄이 없음(축적 보유분) — 줄마다 손익이 없음".to_string(),
+        ));
+    }
+    Ok((held, stops, tps))
+}
+
+/// A `SELL`'s cause for the ticket's cells.
+fn sell_lines() -> Refusal {
+    (
+        sizing::DESK_RISK_R_BUY_ONLY,
+        "줄마다 손익과 R 수량은 매수(신규 진입 · 추가 매수)의 것 — 매도는 매도 자리 칸".to_string(),
+    )
+}
+
+/// The buy draft `risk.lines` reads (module doc): the ticket's legs — or the one order of the
+/// limit × its shares — over its stop and take-profit lines: a new entry's own (`stop`, else
+/// `stop_line` for every share), an add's lot's in force with the new shares on the lowest.
+fn draft_of<'a>(
+    q: &Query,
+    lot: Option<&Result<LotBook, Refusal>>,
+    qty_now: Option<i64>,
+    market: MarketId,
+    fee: Option<sizing::FeeOf<'a>>,
+    unit: &'a lines::Unit,
+) -> Result<lines::DraftIn<'a>, Refusal> {
+    if q.side == Side::Sell {
+        return Err(sell_lines());
+    }
+    let price = q.price.ok_or_else(|| {
+        (
+            sizing::PRICE_REQUIRED,
+            "지정가를 적으면 줄마다 손익을 셈".to_string(),
+        )
+    })?;
+    let legs = if q.legs.is_empty() {
+        let qty = qty_now.filter(|qty| *qty > 0).ok_or_else(|| {
+            (
+                sizing::QTY_ZERO_AT_BASIS,
+                "수량을 적거나 수량 기준(금액 · 비율 · R)이 주 수를 정하면 줄마다 손익을 셈"
+                    .to_string(),
+            )
+        })?;
+        vec![lines::Line { price, qty }]
+    } else {
+        q.legs.clone()
+    };
+    match lot {
+        None => {
+            let stops = if q.stops.is_empty() {
+                let line = q.stop_line.ok_or_else(|| {
+                    (
+                        sizing::NO_STOP_LINE,
+                        "손절선(stop_line · stop)을 적으면 줄마다 손익을 셈".to_string(),
+                    )
+                })?;
+                vec![lines::Line {
+                    price: line,
+                    qty: lines::shares(&legs),
+                }]
+            } else {
+                q.stops.clone()
+            };
+            Ok(lines::DraftIn {
+                market,
+                held: lines::Basis::draft(Vec::new())?,
+                legs,
+                stops,
+                tps: q.tps.clone(),
+                fee,
+                unit,
+            })
+        }
+        Some(Err(refusal)) => Err(refusal.clone()),
+        Some(Ok(book)) => {
+            let (held, mut stops, tps) = lot_view(book)?;
+            if let Some(lowest) = stops.last_mut() {
+                lowest.qty += lines::shares(&legs);
+            }
+            Ok(lines::DraftIn {
+                market,
+                held,
+                legs,
+                stops,
+                tps,
+                fee,
+                unit,
+            })
+        }
+    }
+}
+
+/// What `sizing.qty_at_r` sizes (module doc): the ticket's legs as weights — the one order's
+/// limit as one — over its stop lines as weights (an entry's `stop`, else `stop_line`), or an
+/// add's lot's lines in force its new shares join on the lowest (`true`, with their shares).
+fn r_draft_of<'a>(
+    q: &Query,
+    lot: Option<&Result<LotBook, Refusal>>,
+    market: MarketId,
+    fee: Option<sizing::FeeOf<'a>>,
+    unit: &'a lines::Unit,
+) -> Result<(lines::DraftIn<'a>, bool, i64), Refusal> {
+    if q.side == Side::Sell {
+        return Err(sell_lines());
+    }
+    let price = q.price.ok_or_else(|| {
+        (
+            sizing::PRICE_REQUIRED,
+            "지정가를 적으면 R 수량을 셈".to_string(),
+        )
+    })?;
+    let legs = if q.legs.is_empty() {
+        vec![lines::Line { price, qty: 1 }]
+    } else {
+        q.legs.clone()
+    };
+    match lot {
+        None => {
+            let stops = if q.stops.is_empty() {
+                let line = q.stop_line.ok_or_else(|| {
+                    (
+                        sizing::NO_STOP_LINE,
+                        "손절선(stop_line · stop)을 적으면 R 수량을 셈".to_string(),
+                    )
+                })?;
+                vec![lines::Line {
+                    price: line,
+                    qty: 1,
+                }]
+            } else {
+                q.stops.clone()
+            };
+            let draft = lines::DraftIn {
+                market,
+                held: lines::Basis::draft(Vec::new())?,
+                legs,
+                stops,
+                tps: Vec::new(),
+                fee,
+                unit,
+            };
+            Ok((draft, false, 0))
+        }
+        Some(Err(refusal)) => Err(refusal.clone()),
+        Some(Ok(book)) => {
+            let (held, stops, _) = lot_view(book)?;
+            let held_lines = lines::shares(&stops);
+            let draft = lines::DraftIn {
+                market,
+                held,
+                legs,
+                stops,
+                tps: Vec::new(),
+                fee,
+                unit,
+            };
+            Ok((draft, true, held_lines))
+        }
+    }
 }
 
 /// The account's lane and its execd status file, from the deployment's shadow config.
@@ -1576,6 +2013,15 @@ struct LotBook {
     /// The entry fee still on the held shares (`PositionLot::entry_fee_basis` of the lot journal),
     /// or why it is not read ([`DESK_LOT_ENTRY_FEE_UNREAD`]).
     held_entry_fee: Result<Fixed, Refusal>,
+    /// The runner's book of the lot and its record beside it (`risk.lines`: its pending legs, its
+    /// stop and take-profit lines), or why the record does not read.
+    lines: Result<
+        (
+            stock_position::PositionState,
+            crate::composition::manage::ManageMemory,
+        ),
+        String,
+    >,
 }
 
 /// What `RISK_R` reads ([`read`]): the multiple, the `BUY`'s stop and the 1R, or why not.
@@ -2020,15 +2466,15 @@ fn lot_stop(
             "러너 장부(runtime.sqlite) 읽기를 열지 못함 — {error}"
         ))
     })?;
-    let row: Option<(String, String)> = tx
+    let row: Option<(String, String, String)> = tx
         .query_row(
-            "SELECT lot_id, state_json FROM position_state WHERE position_id = ?1 AND account_id = ?2",
+            "SELECT lot_id, state_json, sidecar_json FROM position_state WHERE position_id = ?1 AND account_id = ?2",
             [lot, account],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()
         .map_err(|error| unreadable(format!("러너 로트(position_state)를 읽지 못함 — {error}")))?;
-    let Some((lot_id, state_json)) = row else {
+    let Some((lot_id, state_json, sidecar_json)) = row else {
         return Err((
             LOT_UNKNOWN,
             format!("러너 장부에 이 계좌의 로트 {lot} 가 없음 — 러너는 이 로트에 더 사지 않음"),
@@ -2063,12 +2509,19 @@ fn lot_stop(
         source: LOT_STRUCTURAL_STOP,
         position_id: Some(lot.to_string()),
     };
+    let memory = serde_json::from_str::<Value>(&sidecar_json)
+        .map_err(|error| error.to_string())
+        .and_then(|doc| {
+            serde_json::from_value::<crate::composition::manage::ManageMemory>(doc)
+                .map_err(|error| error.to_string())
+        });
     let book = LotBook {
         position_id: lot.to_string(),
         held_qty: state.qty().raw(),
         held_cost: state.cost_basis(),
         held_avg_price: state.avg_price(),
         held_entry_fee: held_entry_fee(&tx, account, &lot_id, instrument, state.qty().raw()),
+        lines: memory.map(|memory| (state.clone(), memory)),
     };
     Ok((stop, book))
 }
@@ -2482,6 +2935,8 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
         }
     });
     let fee = fee_at.as_ref().map(|fee| fee as sizing::FeeOf<'_>);
+    // The ticket's cells read it after the fee cell takes the name.
+    let line_fee = fee;
     // A BUY's stop, an add's lot and the account's 1R: the `risk` block's and RISK_R's (a SELL
     // reads none).
     let (stop, lot, unit) = if q.side == Side::Buy {
@@ -2602,6 +3057,49 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
         q.price,
         band_limits,
     );
+    // Owner ticket design 2026-10-19: the door's verdict on the whole ticket, `risk.lines`,
+    // `sizing.qty_at_r` and the tick table.
+    let door = ticket_door(door, &q, market, (state_dir.as_deref(), &ids), band_limits);
+    let line_unit = lines::Unit::of(&unit);
+    let qty_now = q.qty.map(|qty| qty.raw()).or(sized_qty);
+    let (risk_lines, risk_lines_why) =
+        match draft_of(&q, lot.as_ref(), qty_now, market, line_fee, &line_unit) {
+            Ok(draft) => (lines::risk_lines(&draft), Value::Null),
+            Err(refusal) => (Value::Null, refusal_blank(&refusal)),
+        };
+    let mut risk = risk;
+    if let Value::Object(map) = &mut risk {
+        map.insert("lines".into(), risk_lines);
+        if !risk_lines_why.is_null() {
+            map.insert("lines_blank_reason".into(), risk_lines_why);
+        }
+    }
+    let mut sizing_out = sizing_out;
+    sizing_out["qty_at_r"] = lines::qty_at_r(
+        r_draft_of(&q, lot.as_ref(), market, line_fee, &line_unit)
+            .as_ref()
+            .map(|(draft, joined, held)| (draft, *joined, *held)),
+    );
+    let (tick_table, tick_table_why) = match stock_data::tick::tick_bands(market) {
+        Ok(bands) => (
+            json!({
+                "market": market.code(),
+                "bands": bands
+                    .iter()
+                    .map(|band| json!({"from": fixed(band.from), "step": fixed(band.step)}))
+                    .collect::<Vec<_>>(),
+            }),
+            Value::Null,
+        ),
+        Err(error) => (
+            Value::Null,
+            blank::unjudgeable(
+                format!("호가 단위 표를 싣지 못함 — {error}"),
+                "호가 단위 표",
+                "표 거부",
+            ),
+        ),
+    };
     let mut files = Vec::new();
     files.extend(cash_file);
     files.extend(limits_file);
@@ -2614,6 +3112,10 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
         "position_id": q.position_id,
         "playbook": q.playbook.map(HumanPlaybook::code),
         "stop_line": q.stop_line.map(fixed),
+        "legs": lines::echo(&q.legs),
+        "stops": lines::echo(&q.stops),
+        "tps": lines::echo(&q.tps),
+        "invalidation": q.invalidation.map(fixed),
     });
     blank::reason_nulls(&mut inputs, |key| {
         blank::not_applicable(format!("요청에 {key} 없음"))
@@ -2627,6 +3129,8 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
         "inputs": inputs,
         "tick": tick,
         "tick_blank_reason": tick_why,
+        "tick_table": tick_table,
+        "tick_table_blank_reason": tick_table_why,
         "band": band,
         "band_blank_reason": band_why,
         "fee": fee,
@@ -3546,6 +4050,7 @@ mod tests {
             held_cost: won(700_000),
             held_avg_price: won(70_000),
             held_entry_fee: entry_fee,
+            lines: Err("the test's lot has no runner record".to_string()),
         })
     }
 
@@ -3845,5 +4350,124 @@ mod tests {
             Value::Null,
             "no KR row covers that day"
         );
+    }
+
+    /// Owner ticket design 2026-10-19 (T2 contract §C): a ticket's query — repeated
+    /// `leg=<price>:<qty>` (the first the order: its price the limit, its shares the quantity),
+    /// `stop=` (highest first, the lowest the stop line), `tp=` (nearest first), `invalidation=` —
+    /// and the shapes it refuses: a `qty` beside legs, a `price` other than the first leg's, lines
+    /// without legs, `stop` beside `stop_line`, an add's own lines, a malformed line, a sixth leg.
+    #[test]
+    fn a_tickets_query_states_its_legs_and_lines() {
+        let ticket = |extra: &[(&str, &str)]| {
+            let mut all = vec![("account", "KR-PAPER-1"), ("side", "BUY")];
+            all.extend_from_slice(extra);
+            Query::parse(MarketId::Kr, &pairs(&all))
+        };
+        let q = ticket(&[
+            ("leg", "70000:10"),
+            ("leg", "69000:10"),
+            ("stop", "66000:15"),
+            ("stop", "67000:5"),
+            ("tp", "76000:5"),
+            ("tp", "74000:10"),
+            ("invalidation", "68000"),
+        ])
+        .unwrap();
+        assert_eq!(q.price, Some(won(70_000)));
+        assert_eq!(q.qty, Some(won(10)));
+        assert_eq!(q.basis, Some(Basis::Shares(10)));
+        assert_eq!(q.legs.len(), 2);
+        assert_eq!(
+            q.stops
+                .iter()
+                .map(|line| line.price.raw())
+                .collect::<Vec<_>>(),
+            vec![67_000, 66_000]
+        );
+        assert_eq!(
+            q.stop_line,
+            Some(won(66_000)),
+            "the lowest line is the stop"
+        );
+        assert_eq!(
+            q.tps
+                .iter()
+                .map(|line| line.price.raw())
+                .collect::<Vec<_>>(),
+            vec![74_000, 76_000]
+        );
+        assert_eq!(q.invalidation, Some(won(68_000)));
+        assert!(ticket(&[("leg", "70000:10"), ("price", "70000")]).is_ok());
+        for refused in [
+            vec![("leg", "70000:10"), ("qty", "10")],
+            vec![("leg", "70000:10"), ("price", "70100")],
+            vec![("price", "70000"), ("qty", "10"), ("stop", "66000:10")],
+            vec![
+                ("leg", "70000:10"),
+                ("stop", "66000:10"),
+                ("stop_line", "66000"),
+            ],
+            vec![
+                ("leg", "70000:10"),
+                ("position_id", "KR-PAPER-1:LOT-1"),
+                ("stop", "66000:10"),
+            ],
+            vec![("leg", "70000")],
+            vec![("leg", "70000:1.5")],
+            vec![
+                ("leg", "70000:1"),
+                ("leg", "69000:1"),
+                ("leg", "68000:1"),
+                ("leg", "67000:1"),
+                ("leg", "66000:1"),
+                ("leg", "65000:1"),
+            ],
+        ] {
+            assert!(ticket(&refused).is_err(), "{refused:?}");
+        }
+    }
+
+    /// The door judges the whole ticket by the runtime's own rules (T2 contract §C): stop shares
+    /// that are not every leg's (`EXEC_LINE_QTY_MISMATCH`), a leg off the tick grid
+    /// (`EXEC_LINE_OFF_TICK`), each `judged: TICKET`; a sound ticket goes on to the held lots'
+    /// rules at its lowest leg (no book here: that cause); the one-order form is the order's verdict.
+    #[test]
+    fn the_door_judges_the_whole_ticket() {
+        let allowed =
+            || -> Result<Value, Value> { Ok(json!({"verdict": "ALLOWED", "code": null})) };
+        let judged = |extra: &[(&str, &str)]| {
+            let mut all = vec![("account", "KR-PAPER-1"), ("side", "BUY")];
+            all.extend_from_slice(extra);
+            let q = Query::parse(MarketId::Kr, &pairs(&all)).unwrap();
+            ticket_door(allowed(), &q, MarketId::Kr, (None, &[]), None)
+        };
+        let mismatch = judged(&[
+            ("leg", "70000:10"),
+            ("leg", "69000:10"),
+            ("stop", "66000:15"),
+        ])
+        .unwrap();
+        assert_eq!(mismatch["verdict"], "REFUSED");
+        assert_eq!(mismatch["code"], "EXEC_LINE_QTY_MISMATCH");
+        assert_eq!(mismatch["judged"], "TICKET");
+        let off_tick = judged(&[
+            ("leg", "70000:10"),
+            ("leg", "69050:10"),
+            ("stop", "66000:20"),
+        ])
+        .unwrap();
+        assert_eq!(off_tick["code"], "EXEC_LINE_OFF_TICK");
+        let sound = judged(&[
+            ("leg", "70000:10"),
+            ("leg", "69000:10"),
+            ("stop", "67000:5"),
+            ("stop", "66000:15"),
+            ("tp", "74000:10"),
+        ]);
+        assert_eq!(sound.unwrap_err()["cause"], "LIVE_NO_STATE_DIR");
+        let simple = judged(&[("price", "70000"), ("qty", "10"), ("stop_line", "66000")]).unwrap();
+        assert_eq!(simple["verdict"], "ALLOWED");
+        assert!(simple.get("judged").is_none(), "the order's own verdict");
     }
 }

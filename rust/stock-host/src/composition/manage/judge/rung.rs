@@ -154,47 +154,74 @@ impl RungCtx<'_> {
     /// (`LEG_WINDOW_CLOSED`, which stands in for the expiry whenever it ended).
     fn rearmable(&self) -> Cell<bool> {
         let lot = self.lot;
-        let (Some(rung), Some(ladder)) = (self.leg(), lot.memory.ladder.as_ref()) else {
+        let Some(rung) = self.leg() else {
             return Ok(false);
         };
-        // Over the highest stop line in force (owner ticket design 2026-10-19): a leg a person's
-        // raised line reached is never laid again.
-        if rung.status() != RungStatus::Reaped
-            || rung.filled_qty() != 0
-            || super::super::highest_stop_line(&lot.memory, &lot.state)
-                .is_some_and(|stop| rung.trigger_price().raw() <= stop.raw())
-        {
-            return Ok(false);
-        }
-        let Some(order) = rung.order() else {
-            return Ok(false);
-        };
-        let intent = order.order_id().as_str();
-        let Some(sent) = ladder.leg_sent_on.get(intent).copied() else {
-            return Ok(false);
-        };
-        let track = lot.memory.buys.get(intent);
-        let cancelled = track.is_some_and(|track| {
-            track.state == Some(OrderState::Cancelled) && track.cancel_wanted.is_none()
-        });
-        let withdrawn = track.is_some_and(|track| {
-            track.state == Some(OrderState::Cancelled)
-                && track.cancel_wanted == Some(CancelReason::LegWindowClosed)
-        });
-        let calendar = self
-            .scope
-            .calendar
-            .ok_or_else(|| input_missing("calendar"))?;
-        let at_session_end = match (
-            ladder.leg_ended_at.get(intent),
-            session_interval(Timeframe::D1, calendar, sent),
-        ) {
-            (Some(ended), Ok(Some(session))) => *ended >= session.end_ns,
-            _ => false,
-        };
-        let today = local_datetime(self.scope.now, market_tz(lot.market())).date_naive();
-        Ok(sent < today && ((cancelled && at_session_end) || withdrawn))
+        leg_rearms(
+            &lot.memory,
+            &lot.state,
+            rung,
+            lot.market(),
+            self.scope.calendar,
+            self.scope.now,
+        )
+        .ok_or_else(|| input_missing("calendar"))
     }
+}
+
+/// §4-1 재무장 of a ladder leg `rung` of a lot (the rule a rung's `rearmable` cell judges, one
+/// declaration — the desk's leg state reads it too, owner ticket design 2026-10-19: a person's
+/// unfilled leg carried over to the next session is shown planned, lead decision 2): the leg
+/// bought nothing, its trigger is over the highest stop line in force, it was sent on an earlier
+/// trading day than `now`'s, and its `DAY` order ended `CANCELLED` at or after that day's session
+/// completion with no cancel asked here, or was withdrawn before the closing call
+/// (`LEG_WINDOW_CLOSED`). `None` = the session had to be read and `calendar` is none.
+pub fn leg_rearms(
+    memory: &super::super::ManageMemory,
+    state: &stock_position::PositionState,
+    rung: &LadderRung,
+    market: stock_domain::market::MarketId,
+    calendar: Option<&dyn MarketCalendar>,
+    now: i64,
+) -> Option<bool> {
+    let Some(ladder) = memory.ladder.as_ref() else {
+        return Some(false);
+    };
+    // Over the highest stop line in force (owner ticket design 2026-10-19): a leg a person's
+    // raised line reached is never laid again.
+    if rung.kind() != RungKind::Ladder
+        || rung.status() != RungStatus::Reaped
+        || rung.filled_qty() != 0
+        || super::super::highest_stop_line(memory, state)
+            .is_some_and(|stop| rung.trigger_price().raw() <= stop.raw())
+    {
+        return Some(false);
+    }
+    let Some(order) = rung.order() else {
+        return Some(false);
+    };
+    let intent = order.order_id().as_str();
+    let Some(sent) = ladder.leg_sent_on.get(intent).copied() else {
+        return Some(false);
+    };
+    let track = memory.buys.get(intent);
+    let cancelled = track.is_some_and(|track| {
+        track.state == Some(OrderState::Cancelled) && track.cancel_wanted.is_none()
+    });
+    let withdrawn = track.is_some_and(|track| {
+        track.state == Some(OrderState::Cancelled)
+            && track.cancel_wanted == Some(CancelReason::LegWindowClosed)
+    });
+    let calendar = calendar?;
+    let at_session_end = match (
+        ladder.leg_ended_at.get(intent),
+        session_interval(Timeframe::D1, calendar, sent),
+    ) {
+        (Some(ended), Ok(Some(session))) => *ended >= session.end_ns,
+        _ => false,
+    };
+    let today = local_datetime(now, market_tz(market)).date_naive();
+    Some(sent < today && ((cancelled && at_session_end) || withdrawn))
 }
 
 /// The ladder machine's state of a rung's status.
