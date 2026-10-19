@@ -104,6 +104,8 @@ def probe_month(kis: KisQuoteClient, month: str) -> dict[str, Any]:
         "FID_MRKT_CLS_CODE": "CO",
         "FID_MTRT_CNT": month,
         "FID_MRKT_CLS_CODE1": "PO",
+        # Sent empty as KIS's own example does (open-trading-api display_board_callput.py) - left out, the 10-19 probe got OPSQ2001.
+        "FID_COND_MRKT_CLS_CODE": "",
     }
     result: dict[str, Any] = {"month": month, "tr": TR_ID}
     try:
