@@ -2,7 +2,7 @@
   /**
    * 종목분석(§5.4, 2026-10-14 개편 — 명세 https://claude.ai/artifact/UpbAF6z6nDkY8Xj8bUehT2, D1 가 · D2 C · D3 가 · D4 가 · D5 가 승인).
    * "이 종목은 지금 어떤 상태이고, 봇은 이 종목을 어떻게 보고 있나" — 탭 9개 대신 한 문서:
-   *   머리(이름 · 가격 · 봇 좌표) → 핵심 수치 띠 → 요약 3줄 → 차트(겹침 예산) | 오른쪽 고정 레일(호가·체결 · 봇 · 내 포지션)
+   *   머리(이름 · 가격 · 봇 좌표) → 핵심 수치 띠 → 요약 3줄 → 차트(겹침 예산) | 오른쪽 레일(호가·체결 · 봇 · 내 포지션 — 페이지와 함께 올라감)
    *   → 절 탭(차트 바로 밑, 고정) → 지금 탭의 절 하나(2026-10-19 정민님 — 진짜 탭) → 근거 접힘. 주소의 마지막 칸 = 그 탭, `chart` = 차트 작업면.
    * 원천 = §19 조회 모델: 분석 정본(`ui.instrument_overview.v1`, 절마다 요청 — 절이 화면 가까이 올 때만) · lake 완료 일봉(`ui.instrument_chart.v1`) ·
    * 러너 사실(`ui.runtime_instrument.v1`) · 계획(`ui.symbol_plan.v1`) · 실시간(수집기). 시장은 주소(= 검색 결과의 analysis_market)가 정한다.
@@ -953,7 +953,7 @@
     color: var(--ink3);
   }
 
-  /* 문서(왼쪽) + 고정 레일(오른쪽) — D2 C안. 좁으면 레일이 차트 아래로(고정 풀림). */
+  /* 문서(왼쪽) + 레일(오른쪽, 페이지와 함께 올라감) — D2 C안. 좁으면 레일이 차트 아래로. */
   .doc {
     display: grid;
     grid-template-columns: minmax(0, 8fr) minmax(0, 4fr);
@@ -972,13 +972,9 @@
     align-self: stretch;
   }
 
+  /* 레일(호가 · 시나리오 · 관리)은 페이지와 함께 올라간다(정민님 10-19 — 따라 내려오지 않게). 떠 있는 것은 주문 상자뿐. */
   .rail-in {
-    position: sticky;
-    top: calc(var(--masthead-h) + 12px);
-    max-height: calc(100vh - var(--masthead-h) - 24px);
-    overflow-y: auto;
     padding-top: 12px;
-    scrollbar-width: thin;
   }
 
   @media (max-width: 1100px) {
@@ -988,12 +984,6 @@
 
     .rail-col {
       order: 0;
-    }
-
-    .rail-in {
-      position: static;
-      max-height: none;
-      overflow: visible;
     }
   }
 
