@@ -158,17 +158,12 @@
   .macro {
     margin-bottom: var(--sp-24);
   }
+  /* TERDIEN 시안: 안쪽 스크롤 상자 없이 펼친다(K200 옵션 블록이 상자 밑에 숨지 않게). */
   .body {
-    height: 640px;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-  }
-  .rows {
-    max-height: 248px;
-    overflow-y: auto;
+    min-width: 0;
   }
   .mt {
-    font-size: var(--fs-15);
+    font-size: var(--fs-h2);
     margin: 0 0 var(--sp-8);
   }
   .summary {
