@@ -1038,9 +1038,15 @@ struct Instrument {
     /// The confluence's generation and the bands it was bumped on
     /// ([`CONF_GENERATION`]).
     conf_gen: Option<ConfGen>,
+    /// The bar and daily state the confluence was last re-folded on (`intraday_confluence`):
+    /// a view repeating them — the instrument's own derived fact drained back — folds nothing.
+    last_refold: Option<RefoldKey>,
     /// The latest daily setups judgment (module doc, "Intraday setups").
     setups_window: Option<Arc<SetupsWindow>>,
 }
+
+/// `(bar capability, occurred, revision, daily key)` of an intraday confluence re-fold.
+type RefoldKey = (&'static str, i64, u32, (u64, u64, u64, u64, u64, u64, u64));
 
 /// A confluence generation and the listed bands at its bump: `(id, lo, hi,
 /// state)` raw.
@@ -1064,18 +1070,35 @@ impl ConfGen {
                 bands: listed,
             };
         };
-        let ids = |bands: &[(String, i64, i64, &'static str)]| -> BTreeSet<String> {
-            bands.iter().map(|(id, ..)| id.clone()).collect()
+        // Two listed bands can share an id (both founded on a `D1:pivot:swing_high`): a band is
+        // keyed by its id and which of that id's bands it is, in list order. Compared against
+        // every same-id band, one band's edge "moved" to its namesake's on every call, the
+        // generation bumped each time, and the refold re-published itself on every drain —
+        // 2,161 KR instruments for 32 rounds at the 10-20 boot (DERIVATION_UNSETTLED).
+        type Keyed<'b> = BTreeMap<(&'b str, usize), (i64, i64, &'static str)>;
+        let keyed = |bands: &'_ [(String, i64, i64, &'static str)]| -> Keyed<'_> {
+            let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+            bands
+                .iter()
+                .map(|(id, lo, hi, state)| {
+                    let nth = seen.entry(id.as_str()).or_insert(0);
+                    let key = (id.as_str(), *nth);
+                    *nth += 1;
+                    (key, (*lo, *hi, *state))
+                })
+                .collect()
         };
-        let moved = listed.iter().any(|(id, lo, hi, state)| {
-            prior.bands.iter().any(|(was, was_lo, was_hi, was_state)| {
-                was == id
-                    && ((lo - was_lo).abs() >= edge
-                        || (hi - was_hi).abs() >= edge
-                        || (state != was_state && matches!(*state, "BROKEN" | "FLIPPED")))
+        let now = keyed(&listed);
+        let was = keyed(&prior.bands);
+        let moved = now.iter().any(|(key, (lo, hi, state))| {
+            was.get(key).is_some_and(|(was_lo, was_hi, was_state)| {
+                (lo - was_lo).abs() >= edge
+                    || (hi - was_hi).abs() >= edge
+                    || (state != was_state && matches!(*state, "BROKEN" | "FLIPPED"))
             })
         });
-        if moved || ids(&listed) != ids(&prior.bands) {
+        let same_ids = now.len() == was.len() && now.keys().all(|key| was.contains_key(key));
+        if moved || !same_ids {
             ConfGen {
                 generation: prior.generation + 1,
                 bands: listed,
@@ -1098,6 +1121,7 @@ impl Instrument {
             tiers: None,
             published: BTreeMap::new(),
             conf_gen: None,
+            last_refold: None,
             setups_window: None,
         }
     }
@@ -3662,6 +3686,13 @@ impl Derivation {
         {
             return Ok(());
         }
+        // The same bar on the same daily state folds to the same bands: a view that repeats them
+        // (the drain hands back the instrument's own published fact) has nothing new to fold.
+        let refold = (code, bar.occurred_at_ns, bar.revision, daily.key);
+        if state.last_refold == Some(refold) {
+            return Ok(());
+        }
+        state.last_refold = Some(refold);
         let scale = held.atr.price_scale();
         let close = bar
             .values
@@ -5311,6 +5342,32 @@ fn contract(reason: impl Into<String>) -> CompositionError {
 #[cfg(test)]
 mod confluence_gate_tests {
     use super::*;
+
+    /// The 10-20 boot cascade: two listed bands sharing an id are not a move of one onto the
+    /// other — the same list again keeps the generation, and a real move of either still bumps.
+    #[test]
+    fn bands_sharing_an_id_keep_their_generation() {
+        let band = |id: &str, lo: i64, hi: i64| (id.to_owned(), lo, hi, "INTACT");
+        let listed = vec![
+            band("D1:pivot:swing_high", 100, 110),
+            band("D1:pivot:swing_high", 200, 210),
+            band("W1:zone:z0", 300, 320),
+        ];
+        let first = ConfGen::next(None, listed.clone(), 5);
+        assert_eq!(first.generation, 1);
+        let again = ConfGen::next(Some(&first), listed.clone(), 5);
+        assert_eq!(again.generation, 1, "the same bands again are not news");
+        let mut moved = listed.clone();
+        moved[1].1 += 5;
+        assert_eq!(ConfGen::next(Some(&again), moved, 5).generation, 2);
+        let mut fewer = listed;
+        fewer.remove(1);
+        assert_eq!(
+            ConfGen::next(Some(&again), fewer, 5).generation,
+            2,
+            "a band gone bumps"
+        );
+    }
 
     /// A zone point at `raw` (scale 0) on D1, touched four times.
     fn zone(raw: i64, atr: AtrValue, n: i64) -> Evidence {
