@@ -345,10 +345,16 @@
       "overlays": {
         "setups": {
           "blank_reason": "BARS_SHORT_FOR_SETUP:3/60 — 가격 기준 단절(보정 안 된 끊김)·20일 넘는 공백 뒤 봉이 60봉 이상이어야 판정(레이크·러너와 같은 기준)",
+          "excluded_tail": null,
+          "excluded_tail_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "마지막 봉까지 정규장 거래량이 있어 뺀 봉 없음"
+          },
           "items": null,
+          "judged_through": "2026-09-02",
           "last_unjudged": "BARS_SHORT_FOR_SETUP:3/60",
           "lookback": 1,
-          "overlay_rule": "chart-setups.2026-10-13.2",
+          "overlay_rule": "chart-setups.2026-10-19.3",
           "rule_version": "scan-setups.2026-10-18.8"
         }
       },
