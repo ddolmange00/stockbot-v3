@@ -6503,6 +6503,27 @@
     },
     {
       "owner": "desk",
+      "code": "DESK_TICKET_LINES_INVALID",
+      "ko": "주문표의 분할 매수 · 손절선 · 익절선을 받지 못함",
+      "detail": "분할 매수는 1–5개(첫 다리가 그 주문의 가격과 수량 — 수량 기준 · 금액 · 비율과 함께 보내지 않음), 손절선은 1–3줄, 익절선은 3줄까지, 한 줄 형식과 여러 줄 형식을 함께 보내지 않음, 무효화 선 해제는 보유 로트의 선 바꾸기에서만",
+      "kind": "refuse",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "desk",
       "code": "DESK_ORDER_MODIFY_NOT_LIMIT",
       "ko": "걸린 지정가 주문만 정정함 — 시장가 주문이나 종류를 확인할 수 없는 주문은 취소한 뒤 새 지정가로",
       "detail": "정정은 취소 후 같은 종류의 재주문이라 시장가 주문을 정정하면 새 시장가 주문이 나간다(사람 주문은 지정가만, 정민님 2026-10-18 결정 8). 이 러너가 그 주문을 갖고 있지 않아 종류를 확인할 수 없을 때도 받지 않는다",
@@ -20210,6 +20231,320 @@
       "legacy": false
     },
     {
+      "owner": "exec",
+      "code": "EXEC_LEGS_NOT_DESCENDING",
+      "ko": "분할 매수 다리의 가격이 앞 다리보다 아래가 아님 — 주문을 받지 않음",
+      "detail": "첫 다리가 그 주문이고, 뒤 다리는 하나씩 앞 다리보다 낮은 가격이어야 한다",
+      "kind": "refuse",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "exec",
+      "code": "EXEC_PLAYBOOK_ONE_STOP_LINE",
+      "ko": "플레이북 로트의 손절선은 한 줄 — 여러 줄 손절을 받지 않음",
+      "detail": "플레이북을 고른 로트는 존 기계가 손절을 올리고 절반 보호선을 쓴다. 손절선을 여러 줄로 나누려면 플레이북 없이 사람이 관리한다",
+      "kind": "refuse",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "exec",
+      "code": "EXEC_LINE_QTY_MISMATCH",
+      "ko": "손절선들의 수량 합이 로트 수량과 다름 — 받지 않음",
+      "detail": "새 진입은 모든 다리의 수량 합, 보유 로트는 보유분과 아직 나갈 매수 다리를 더한 수량이 손절선들의 수량 합이어야 한다",
+      "kind": "refuse",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "exec",
+      "code": "EXEC_TP_QTY_OVER",
+      "ko": "익절선들의 수량 합이 로트 수량보다 많음 — 받지 않음",
+      "detail": "익절선들의 수량 합은 로트 수량 이하여야 한다",
+      "kind": "refuse",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "exec",
+      "code": "EXEC_INVALIDATION_OUT_OF_RANGE",
+      "ko": "무효화 선이 첫 다리 아래 · 가장 낮은 손절선 위가 아님 — 받지 않음",
+      "detail": "종가로 확인하는 무효화 선은 진입가보다 낮고 가장 낮은 손절선보다 높아야 판단할 것이 남는다",
+      "kind": "refuse",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "exec",
+      "code": "EXEC_STOP_LINE_LOWERED",
+      "ko": "새 손절선들이 어떤 주식의 손절을 낮춤 — 손절은 올리기만 됨",
+      "detail": "가격 높은 줄부터 수량을 쌓았을 때 모든 주식의 손절가가 지금과 같거나 높아야 한다. 높은 줄의 수량을 낮은 줄로 옮기는 것도 낮춤이다",
+      "kind": "refuse",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "exec",
+      "code": "EXEC_LINE_OFF_TICK",
+      "ko": "선의 가격이 호가 단위에 맞지 않음 — 받지 않음",
+      "detail": "익절선은 지정가 매도로 걸리므로 그 시장의 호가 단위 위에 있어야 한다",
+      "kind": "refuse",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "exec",
+      "code": "EXEC_LINES_UNCHANGED",
+      "ko": "새 선들이 지금 선들과 같음 — 바꾸지 않음",
+      "detail": "바뀐 것이 없다",
+      "kind": "refuse",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "exec",
+      "code": "EXEC_LINES_SET",
+      "ko": "사람의 주문표 선을 바꿈 — 손절선 · 익절선 · 무효화 선",
+      "detail": "원인 칸은 바꾼 묶음의 전과 뒤 — 올린 손절선 이하의 아직 안 산 매수 다리는 거둔다",
+      "kind": "record",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "pm_events"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "exec",
+      "code": "EXEC_TP_UNDER_STOP",
+      "ko": "익절선이 가장 높은 손절선 위가 아님 — 받지 않음",
+      "detail": "익절선은 지정가 매도로 걸리므로 그 로트의 가장 높은 손절선보다 위에 둔다",
+      "kind": "refuse",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "exec",
+      "code": "EXEC_LINES_REFUSED",
+      "ko": "사람의 주문표 선 바꾸기를 적용하지 않음",
+      "detail": "원인 칸이 그 까닭 — 손절을 낮춤 · 수량 합이 다름 · 호가 단위 · 플레이북 로트 · 매도 진행 중 · 로트 없음 등. 묶음 전체를 받지 않았고 로트는 그대로다",
+      "kind": "refuse",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "exec",
+      "code": "EXEC_LEG_UNKNOWN",
+      "ko": "남길 매수 다리가 그 로트의 아직 안 산 다리가 아님 — 받지 않음",
+      "detail": "선 바꾸기는 다리를 남기거나 거둘 뿐 새로 놓지 않는다 — 새 다리는 추가 매수로 놓는다",
+      "kind": "refuse",
+      "severity": "notice",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
       "owner": "exit",
       "code": "ADVERSE_DISCLOSURE",
       "ko": "악재 공시 — 전량 보호 매도",
@@ -20775,6 +21110,29 @@
       "args": [],
       "aliases": [],
       "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "exit",
+      "code": "EXIT_HUMAN_STOP_LINE",
+      "ko": "사람의 위쪽 손절선 이탈 — 그 선의 수량만 보호 매도",
+      "detail": "로트 손절(가장 낮은 선)보다 위에 둔 사람의 손절선에 가격이 닿으면 닿은 선들의 수량만 판다(x3h) — 나머지는 아래 선과 로트 손절이 지킨다",
+      "kind": "decision",
+      "severity": "warn",
+      "family": "protective",
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "exit_attribution"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": "pm:EXIT_HUMAN_STOP_LINE",
       "distinct": null,
       "markets": [],
       "market_note": null,
@@ -31400,6 +31758,29 @@
     },
     {
       "owner": "gate",
+      "code": "LADDER_TP_YIELDS_TO_EXIT",
+      "ko": "결정된 청산 · 줄이기가 나가도록 걸린 익절 주문을 먼저 거둠 — 취소가 확인되면 그 매도가 나간다",
+      "detail": "한 종목에 우리 매도는 한 번에 하나. 모의 · Shadow 에서 사람 익절 줄은 가격과 상관없이 걸려 있으므로, 무효 줄 이탈 · 평단 기준 청산 · 공시 줄이기 같은 결정된 매도가 그 뒤에서 기다리지 않게 한다",
+      "kind": "decision",
+      "severity": "info",
+      "family": "cancel",
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "pm_events"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": "ladder:LADDER_TP_YIELDS_TO_EXIT",
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "gate",
       "code": "EXT_SESSION_ORDER_UNSUPPORTED",
       "ko": "연장 세션이지만 브로커가 주문을 받는 창 밖 — 보호 시한을 걸고 대기",
       "detail": null,
@@ -34587,6 +34968,98 @@
       "code": "HUMAN_TP_RETIRED",
       "ko": "사람이 익절선을 해제해 나가 있던 익절 주문을 거둠",
       "detail": null,
+      "kind": "decision",
+      "severity": "info",
+      "family": "cancel",
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "pm_events"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "ladder",
+      "code": "LADDER_LEG_WITHDRAWN_BELOW_STOP",
+      "ko": "올린 손절선 이하의 아직 안 산 매수 다리를 거둠",
+      "detail": "사람이 손절선을 그 다리 가격 이상으로 올리면 그 다리는 손절선 아래에서 사게 된다 — 계획 다리는 지우고 걸린 주문은 취소하며, 다시 걸지 않는다",
+      "kind": "decision",
+      "severity": "info",
+      "family": "cancel",
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "pm_events"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "ladder",
+      "code": "LADDER_TP_YIELDS_TO_EXIT",
+      "ko": "결정된 청산 · 줄이기가 나가도록 걸린 익절 주문을 먼저 거둠 — 취소가 확인되면 그 매도가 나간다",
+      "detail": "한 종목에 우리 매도는 한 번에 하나. 모의 · Shadow 에서 사람 익절 줄은 가격과 상관없이 걸려 있으므로, 무효 줄 이탈 · 평단 기준 청산 · 공시 줄이기 같은 결정된 매도가 그 뒤에서 기다리지 않게 한다",
+      "kind": "decision",
+      "severity": "info",
+      "family": "cancel",
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "pm_events"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": "gate:LADDER_TP_YIELDS_TO_EXIT",
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "ladder",
+      "code": "LADDER_HUMAN_TP_YIELDS_TO_LEG",
+      "ko": "가격이 그 로트의 매수 다리에 다가와 익절 주문을 거둠 — 다리가 먼저 걸린다",
+      "detail": "한 종목에 사람의 매도와 매수가 동시에 걸리지 않는다. 다리가 체결되거나 끝나면 익절선이 다시 걸린다",
+      "kind": "decision",
+      "severity": "info",
+      "family": "cancel",
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "pm_events"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "ladder",
+      "code": "LADDER_LEG_WITHDRAWN_BY_PERSON",
+      "ko": "사람이 남기지 않은 아직 안 산 매수 다리를 거둠",
+      "detail": "선 바꾸기에서 빠진 다리는 계획이면 지우고 걸린 주문이면 취소하며, 다시 걸지 않는다",
       "kind": "decision",
       "severity": "info",
       "family": "cancel",
@@ -44854,6 +45327,63 @@
       ],
       "evidence": [],
       "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "pm",
+      "code": "EXIT_HUMAN_STOP_LINE",
+      "ko": "사람의 위쪽 손절선 이탈 — 그 선의 수량만 보호 매도",
+      "detail": "로트 손절(가장 낮은 선)보다 위에 둔 사람의 손절선에 가격이 닿으면 닿은 선들의 수량만 판다 — 나머지는 아래 선과 로트 손절이 지킨다",
+      "kind": "decision",
+      "severity": "warn",
+      "family": "protective",
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "pm_events"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": "exit:EXIT_HUMAN_STOP_LINE",
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "pm",
+      "code": "PM_HUMAN_TP_WAITING",
+      "ko": "익절 줄 차례를 기다림 — 매도는 계좌 · 종목마다 한 번에 하나라 가장 가까운 줄부터 걸림",
+      "detail": "더 가까운 익절 줄이 먼저 걸리고, 가장 가까운 줄은 모의 · Shadow 에서 가격과 상관없이 러너가 다음 판단 회차에 건다(막는 관문이 있으면 그 사유가 로트 보류 기록에, 손절 가까움 · 다른 매도 · 호가 사정은 매도 자리 칸에). 실거래는 거는 구간 안에서만 건다(주문표 설계 2026-10-19, 리드 결정 3)",
+      "kind": "wait",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [],
+      "evidence": [],
+      "args": [
+        {
+          "name": "cause",
+          "type": "text"
+        },
+        {
+          "name": "line",
+          "type": "dec"
+        },
+        {
+          "name": "nearest",
+          "type": "dec"
+        }
+      ],
       "aliases": [],
       "same_as": null,
       "distinct": null,

@@ -821,6 +821,12 @@
         "code": "NOT_APPLICABLE",
         "text": "이 로트의 결정 트리에 플레이북 손절 상향(pm_reason) 링크 없음 — 아직 상향 전이거나 플레이북 관리 로트가 아님"
       },
+      "lines": null,
+      "lines_blank_reason": {
+        "cause": "FEE_REFUSED",
+        "code": "UNJUDGEABLE",
+        "text": "이 계좌의 수수료 표를 이 빌드가 싣지 않음 — 수수료 · 세금을 넣은 손익은 적지 않음"
+      },
       "lot_id": "lot-kr-1",
       "management": {
         "band": null,
