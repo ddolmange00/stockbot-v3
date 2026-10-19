@@ -228,6 +228,7 @@
       {:else if pm?.contest}
         {@const c = pm.contest}
         {@const r = c.return}
+        <ContractGap field="대회 순위 · 참가자 수 · 순위 집계 시각" reason="ui.runtime_paper.v1 contest 에 순위 칸 없음(KIS 대회 순위 원천 미수집) — 시안 모의투자 머리" compact />
         <div class="headline">
           <span class="k">대회 수익률</span>
           {#if r.return_pct !== null}
@@ -310,7 +311,8 @@
         {@const rest = d.gaps.filter((g) => !isBrokerField(g.field))}
         <p class="source tone-{src.tone}" use:tip={src.tip}><span class="dot" aria-hidden="true"></span>{MARKET_WORD[d.market]} 러너 원천 · {src.text}{bookLoading ? ' · 다시 받는 중' : ''}</p>
 
-        <Section dense id="paper-venue" title="모의 venue 상태 · 현금" meta={{ tone: ctl.tone, text: ctl.text, tip: ctl.tip }}>
+        <div class="pgrid">
+        <div class="g6"><Section dense id="paper-venue" title="모의 venue 상태 · 현금" meta={{ tone: ctl.tone, text: ctl.text, tip: ctl.tip }}>
           <p class="sub">
             계좌 {selected.account_id} · {venueWord(selected.venue_kind)}{#if selected.execution_mode} · 실행 모드 <Term domain="execMode" code={selected.execution_mode} />{/if}{#if modeSourceWord(selected.execution_mode_source)} (근거 {modeSourceWord(selected.execution_mode_source)}){/if}
           </p>
@@ -362,9 +364,9 @@
           {:else}
             <p class="dim">{reasonText(d.account_blank_reason)}</p>
           {/if}
-        </Section>
+        </Section></div>
 
-        <Section dense id="paper-runner" title="러너 편입 · 장부 개설">
+        <div class="g6"><Section dense id="paper-runner" title="러너 편입 · 장부 개설">
           {#if rm === null}
             <p class="dim">{runnerError ? `러너 모의 계좌 모델 조회 실패 · ${errorText(runnerError)}` : '러너 모의 계좌 모델 받는 중'}</p>
           {:else if selectedRunner === null}
@@ -391,14 +393,14 @@
             {/if}
             <p class="dim">대회 목록 — {r.tradable_instruments !== null ? `배포 종목 중 ${r.tradable_instruments}종목` : reasonText(r.tradable_not_ready ?? r.blank_reason)}</p>
           {/if}
-        </Section>
+        </Section></div>
 
-        <Section dense id="paper-book" title="보유 · 주문 · 체결">
+        <div class="g7"><Section dense id="paper-book" title="보유 · 주문 · 체결">
           <ShadowBook {d} />
-        </Section>
+        </Section></div>
 
         {#if pm}
-          <Section dense id="paper-unknown" title="확인 필요 주문 · 대사 불일치">
+          <div class="g5"><Section dense id="paper-unknown" title="확인 필요 주문 · 대사 불일치">
             <h3 class="first">확인 필요 주문</h3>
             {#if pm.unknown_orders === null}
               <p class="dim">{reasonText(pm.unknown_orders_blank_reason)}</p>
@@ -429,10 +431,10 @@
                 {/each}
               </ul>
             {/if}
-          </Section>
+          </Section></div>
         {/if}
 
-        <Section dense id="paper-compare" title="Shadow 대비">
+        <div class="g12"><Section dense id="paper-compare" title="Shadow 대비">
           {#if cmp === null}
             <p class="dim">{compareError ? `비교 모델 조회 실패 · ${errorText(compareError)}` : '비교 모델 받는 중'}</p>
           {:else if cmp.shadow === null}
@@ -522,7 +524,8 @@
               {#if cmp.entries_blank_reason}<p class="dim">{cmp.entries_blank_reason}</p>{/if}
             {/if}
           {/if}
-        </Section>
+        </Section></div>
+        </div>
 
         {#if rest.length || pm?.gaps.length || rm?.gaps.length}
           <div class="gaps">
@@ -807,5 +810,42 @@
     background: none;
     border: 0;
     cursor: pointer;
+  }
+
+  .pgrid {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 18px 28px;
+  }
+
+  .pgrid > div {
+    min-width: 0;
+  }
+
+  .g5 {
+    grid-column: span 5;
+  }
+
+  .g6 {
+    grid-column: span 6;
+  }
+
+  .g7 {
+    grid-column: span 7;
+  }
+
+  .g12 {
+    grid-column: 1 / -1;
+  }
+
+  /* 확인 필요 구획이 없으면(모의 계좌 모델 없음) 장부가 전폭. */
+  .g7:has(+ .g12) {
+    grid-column: 1 / -1;
+  }
+
+  @media (max-width: 1100px) {
+    .pgrid > div {
+      grid-column: 1 / -1;
+    }
   }
 </style>
