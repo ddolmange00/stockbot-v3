@@ -201,6 +201,54 @@
     });
   }
 
+  // ── 한 번 눌러 확정하는 취소(정민님 10-19 "주문 넣고 취소가 없음") — Shadow · 모의 계좌: [취소] → [취소 확정] 한 번 더 누르면 바로
+  // `ORDER_CANCEL`(대상 ORDER · 계좌 revision · 사유 = 데스크 취소). 실거래 계좌는 밀어서 확정(아래 칸) 그대로. 거부는 서버 사유. ──
+  const QUICK_REASON = '데스크 취소';
+  let armed = $state<string | null>(null);
+  let quickWhy = $state<{ intent: string; why: string } | null>(null);
+  const quick = $derived(acct !== null && acct.lane !== 'LIVE');
+
+  /** 한 번 누름 취소를 보낼 수 있나 — 칸 확정과 같은 검사에서 사유 · 정정 칸만 뺀 것. */
+  function cancelGate(o: WorkingOrder): { ok: boolean; why: string | null } {
+    if (last && last.fired && !last.refused && !last.receipt?.settled && last.unknown !== 'unavailable' && last.unknown !== 'absent') {
+      return { ok: false, why: '앞 명령의 결과를 기다리는 중' };
+    }
+    const offer = offerOf(o, stateWord);
+    if (!offer.ok) return offer;
+    if (commandDesk.state.kind === 'off') return { ok: false, why: commandDesk.state.reason };
+    if (!cmd || !acct) return { ok: false, why: '명령 표면을 아직 읽지 못함' };
+    const row = acct.commands.find((c) => c.kind === 'ORDER_CANCEL');
+    if (!row) return { ok: false, why: acct.commands_blank_reason ?? '이 명령을 지금 내놓지 않음' };
+    if (!row.allowed) return { ok: false, why: reasonText(row.blank_reason) };
+    if (acct.revision === null) return { ok: false, why: `현재 revision 값 없음 — ${reasonText(acct.revision_blank_reason)}` };
+    if (!cmd.csrf_token) return { ok: false, why: reasonText(cmd.blank_reason) };
+    return { ok: true, why: null };
+  }
+
+  function quickCancel(o: WorkingOrder): void {
+    quickWhy = null;
+    if (armed !== o.intent_id) {
+      armed = o.intent_id;
+      return;
+    }
+    armed = null;
+    const g = cancelGate(o);
+    if (!g.ok || !acct || acct.revision === null || !cmd?.csrf_token) {
+      quickWhy = { intent: o.intent_id, why: g.why ?? '보낼 수 없음' };
+      return;
+    }
+    const send = new CommandSend(newCommandId(cmd.limits.id_prefix, Date.now(), Math.random));
+    sends = [{ send, label: `${o.take_profit ? '익절 주문 취소' : '취소'} · ${sideWord(o)} ${o.qty ?? ''}주 · ${acct.account_id}` }, ...sends].slice(0, RECEIPTS);
+    void send.send(cmd.csrf_token, {
+      command_id: send.commandId,
+      kind: 'ORDER_CANCEL',
+      target: { kind: 'ORDER', id: o.intent_id },
+      expected_revision: acct.revision,
+      reason: QUICK_REASON,
+      account: acct.account_id,
+    });
+  }
+
   function sideWord(o: WorkingOrder): string {
     return o.side === 'BUY' ? '매수' : o.side === 'SELL' ? '매도' : '주문';
   }
@@ -228,7 +276,11 @@
           </p>
           {#if offer.ok}
             <div class="acts">
-              <button type="button" aria-pressed={pick?.intent === o.intent_id && pick.action === 'ORDER_CANCEL'} onclick={() => choose(o, 'ORDER_CANCEL')}>{o.take_profit ? '이번 주문 취소' : '취소'}</button>
+              {#if quick}
+                <button type="button" aria-pressed={armed === o.intent_id} onclick={() => quickCancel(o)} onblur={() => armed === o.intent_id && (armed = null)}>{armed === o.intent_id ? '취소 확정' : o.take_profit ? '이번 주문 취소' : '취소'}</button>
+              {:else}
+                <button type="button" aria-pressed={pick?.intent === o.intent_id && pick.action === 'ORDER_CANCEL'} onclick={() => choose(o, 'ORDER_CANCEL')}>{o.take_profit ? '이번 주문 취소' : '취소'}</button>
+              {/if}
               {#if o.order_kind === 'LIMIT'}
                 <button type="button" aria-pressed={pick?.intent === o.intent_id && pick.action === 'ORDER_MODIFY'} onclick={() => choose(o, 'ORDER_MODIFY')}>{o.take_profit ? '가격 옮김' : '정정'}</button>
               {/if}
@@ -236,6 +288,7 @@
           {:else}
             <p class="dim">{offer.why}</p>
           {/if}
+          {#if quickWhy?.intent === o.intent_id}<p class="why">보내지 않음 — {quickWhy.why}</p>{/if}
         </li>
       {/each}
     </ul>
