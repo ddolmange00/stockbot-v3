@@ -60,21 +60,23 @@
 </button>
 
 <style>
-  /* 상자 없는 한 줄(2026-10-11 D5) — 폭 고정이라 값이 와도 옆 칸이 움직이지 않는다. */
+  /* 시안 .chip — 옅은 면 위 12px 한 줄(세션은 서버 값 그대로). 폭은 내용(최대 200px) — 골격 폭 96px. */
   .chip {
     display: inline-grid;
     align-content: center;
-    width: 150px;
-    height: 32px;
-    padding: 0 6px;
+    max-width: 200px;
+    min-width: 56px;
+    height: 22px;
+    padding: 0 7px;
     border-radius: var(--r-chip);
+    background: var(--s2);
     overflow: hidden;
     text-align: left;
     transition: background var(--dur-hover) var(--ease);
   }
 
   .chip:hover {
-    background: var(--s2);
+    background: var(--s3);
   }
 
   .chip.unknown {
@@ -83,11 +85,15 @@
 
   .ln,
   .one {
-    font: 500 var(--fs-12) / 1.15 var(--f-sans);
-    color: var(--ink);
+    font: 400 var(--fs-12) / 1.15 var(--f-sans);
+    color: var(--ink2);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .ln {
+    color: var(--ink);
   }
 
   .one {

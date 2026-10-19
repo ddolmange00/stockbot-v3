@@ -26,7 +26,7 @@
 <nav class="tabbar" aria-label="페이지(폰)">
   {#each SLOTS as id (id)}
     <a href={router.href(href(id))} aria-current={current === id ? 'page' : undefined} onclick={(e) => go(e, id)}>
-      <svg viewBox="0 0 20 20" width="22" height="22" aria-hidden="true"><path d={PAGE_ICON[id]} /></svg>
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d={PAGE_ICON[id]} /></svg>
       <span>{pageDef(id).short}</span>
     </a>
   {/each}
@@ -36,7 +36,7 @@
     aria-haspopup="dialog"
     onclick={(e) => overlays.open('drawer', { type: 'more' }, { returnFocus: e.currentTarget as HTMLElement })}
   >
-    <svg viewBox="0 0 20 20" width="22" height="22" aria-hidden="true"><path d={PAGE_ICON.more} /></svg>
+    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d={PAGE_ICON.more} /></svg>
     <span>더보기</span>
   </button>
 </nav>

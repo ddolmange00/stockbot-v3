@@ -33,7 +33,7 @@
             go(id);
           }}
         >
-          <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d={PAGE_ICON[id]} /></svg>
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d={PAGE_ICON[id]} /></svg>
           <span>{pageDef(id).label}</span>
           <span class="q">{pageDef(id).tabs.map((t) => t.label).join(' · ')}</span>
         </a>

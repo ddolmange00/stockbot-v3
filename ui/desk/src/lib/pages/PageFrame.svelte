@@ -107,9 +107,10 @@
 {/snippet}
 
 <style>
+  /* TERDIEN 시안 페이지 머리(.ph): 제목 19/700 · 서브탭 40px 13.5px · 밑줄 = 탭 전체 폭 2px 잉크 · 머리 아래 12px 뒤 요약 줄. */
   .page {
     display: grid;
-    gap: var(--sp-24);
+    gap: 12px;
     min-width: 0;
   }
 
@@ -127,8 +128,9 @@
   }
 
   h1 {
-    font: 600 var(--fs-24) / 1.25 var(--f-sans);
+    font: 700 var(--fs-h1) / 1.25 var(--f-sans);
     letter-spacing: -0.01em;
+    white-space: nowrap;
     color: var(--ink);
     outline: none;
   }
@@ -165,7 +167,7 @@
 
   .tabs ul {
     display: flex;
-    gap: 4px;
+    gap: 0;
     min-width: 0;
     overflow-x: auto;
     scrollbar-width: none;
@@ -179,10 +181,12 @@
   .tabs a,
   .tabs .off {
     position: relative;
-    display: block;
+    display: inline-flex;
+    align-items: center;
+    height: var(--subtab-h);
     white-space: nowrap;
-    padding: 8px 12px 12px;
-    font-size: var(--fs-15);
+    padding: 0 14px;
+    font-size: var(--fs-body);
     color: var(--ink2);
     border-radius: var(--r-chip) var(--r-chip) 0 0;
     transition:
@@ -192,7 +196,6 @@
 
   .tabs a:hover {
     color: var(--ink);
-    background: var(--s1);
   }
 
   .tabs a[aria-current='page'] {
@@ -204,11 +207,10 @@
   .tabs a[aria-current='page'] .ul {
     view-transition-name: subtab-underline;
     position: absolute;
-    left: 12px;
-    right: 12px;
-    bottom: -1px;
+    left: 0;
+    right: 0;
+    bottom: 0;
     height: 2px;
-    border-radius: 2px;
     background: var(--ink);
   }
 
@@ -223,13 +225,13 @@
     display: flex;
     flex-wrap: wrap;
     align-items: flex-end;
-    gap: 0 var(--sp-24);
+    gap: 0 28px;
     min-width: 0;
     border-bottom: 1px solid var(--line);
   }
 
   .row h1 {
-    padding-bottom: 10px;
+    padding-bottom: 9px;
   }
 
   .row .tabs {
@@ -239,7 +241,7 @@
 
   .lead {
     margin-left: auto;
-    padding-bottom: 8px;
+    padding-bottom: 7px;
   }
 
   .body {
@@ -276,12 +278,7 @@
 
     .tabs a,
     .tabs .off {
-      padding: 8px 10px 10px;
-    }
-
-    .tabs a[aria-current='page'] .ul {
-      left: 10px;
-      right: 10px;
+      padding: 0 10px;
     }
   }
 </style>

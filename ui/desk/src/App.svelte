@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * DDOL-X 데스크 셸 — plan/UI.md §4. 스플래시 · 상단 바 · 주의 띠 · 레일(폰 = 하단 탭 바) · 오버레이 층 · 페이지(코드 분할).
+   * TERDIEN 데스크 셸 — plan/UI.md §4. 스플래시 · 상단 바 · 주의 띠 · 레일(폰 = 하단 탭 바) · 오버레이 층 · 페이지(코드 분할).
    *
    * 성능 게이트 훅(§14):
    * - `document.documentElement.dataset.deskReady = "1"` — 셸이 실데이터(FIXTURE 모드면 예제)로 첫 렌더를 마치고
@@ -340,9 +340,10 @@
     align-items: start;
   }
 
+  /* TERDIEN 시안 본문 여백(.main: 위 14 · 옆 28 · 아래 40). */
   main {
     min-width: 0;
-    padding: var(--sp-24) var(--sp-24) 48px;
+    padding: 14px 28px 40px;
     outline: none;
   }
 
@@ -358,7 +359,7 @@
   }
 
   .notfound a {
-    color: var(--accent);
+    color: var(--ink);
     text-decoration: underline;
     text-underline-offset: 3px;
   }
