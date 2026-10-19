@@ -5,9 +5,9 @@
 
 ## 커서
 
-현재: **[2026-10-19 06:xx — 통합 머리 wk/33-tonight-base 574b3f3a8(C:	e-int; f1 f8d5c8c43·KR 46d969c6e·FreshState 삭제판 afb66d379·company 골든 병합). 남은 병합 = T1(71d628269 + int71 manage 시험 2 + 좁은 안전 재검수 A·B·C·D 수정 중). 정적 점검 2종 0. 실행 계획 = plan/FINAL-FORM.md · G4 = docs/research/handoff-20261018/g4-runbook.md.]**
-가동: **Shadow 정지(10-13 22:31~). 데스크·수집기·브로커 뷰 가동. 옛 Shadow 상태는 설치 step d 에서 삭제(-FreshState, 백업·되돌리기 없음 — 정민님 10-19). 모의 KR-PAPER-1 보유 0. 1회성: K200 옵션 탐침 10:05 · KR 연장 백필 21:30. 매일 05:20 k1_naver_purge(설치 뒤 3주 해제).**
-다음: **[T1 수정 병합 → 맥 회차(golden_interest_list 재생성 포함) → G4: 정적 점검·fmt → Windows 빌드 → Windows 전용·새 휠 시험 → 골든 → 재생 비교 P·L → 본 트리 병합 → 설치(-FreshState) → Shadow·모의 기동. 그 뒤 초점 = 종목 필터링→검색식→그레이딩→후보·시나리오→진입→관리(정민님 10-19).]**
+현재: **[2026-10-19 11:xx — 릴리스 후보 = 통합 wk/33-tonight-base 머리(C:\t\6e-int): T2 수동 주문표 서버 병합 d3727db4c(wk/6e-livex 7f25317e8 — 좁은 safety 재검수 A–D 수정 포함) · f1 줄 주문 창 병합 6eee54783(wk/ff-t3 60357ea9b) · 본 트리 문서 병합 90cc1e501 · 골든 int75·int79 · 아침 체인 4b options_chain d04e5bef7. 검증 = 맥 int75–int79(전체 컴파일 · stock-host 전체 · 골든 · vitest · svelte check · clippy · fmt) + Windows 전용 11묶음(probe79, 757+) + Windows clippy(probe77). 정적 점검 3종 0(lake 76/76 · 60/60).]**
+가동: **Shadow 정지(10-13 22:31~). 데스크·수집기·브로커 뷰 가동. 옛 Shadow 상태는 설치 step d 에서 삭제(-FreshState, 백업·되돌리기 없음 — 정민님 10-19). 모의 KR-PAPER-1 보유 0. 1회성: KR 연장 백필 21:30(f1 판독). 매일 05:20 k1_naver_purge(설치 뒤 3주 해제).**
+다음: **[본 트리 ff → 휠(C:\stock\wheels, stock-py 입력 바뀜) · 릴리스 빌드(본 트리 rust\target, 동시 1 — 단계 a 는 no-op) → 설치(정민님 관리자 PowerShell: -WhatIf → -StopDesk -FreshState -Stamp 20261019a) → 래퍼 복사 · register-g4-tasks.ps1 -Apply → Shadow·모의 기동 → 첫 1시간 점검 → T4.9 d 재백필(21:30 1회). 그 뒤 초점 = 종목 필터링→검색식→그레이딩→후보·시나리오→진입→관리(정민님 10-19).]**
 결정 대기: **정민님: 없음. 설치 때: [[live]] 선언 · 격리 계정 · 예약 작업 등록 · 킬/일시정지 상태 확인 · ON.**
 
 ## backlog 요약
