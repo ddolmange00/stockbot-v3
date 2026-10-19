@@ -12,16 +12,11 @@
    * 마지막가 · 봇 레벨(`levels` — 러너 시나리오·보유가 있을 때만 부모가 준다). [차트 읽기]를 켜면 지표 창에서 고른 겹침과
    * `readingLevels`(계획 자리·패턴 시나리오·참고 레벨)가 더해진다 — 고른 상태는 이 뷰어에 남는다.
    */
-  import { untrack } from 'svelte';
-  import { contractGaps } from '../../shell/gaps.svelte';
   import { NO_REASON, reasonText } from '../../blank';
   import { CHART_TFS, isIntradayTf, type ChartData, type ChartEnvelope, type ChartTf } from '../../data/instrument';
   import { desk, requestInstrument } from '../../data/client.svelte';
   import { appendOlder, sliceOlder } from './chartPages';
-  import { SESSION_LABEL, type Session } from '../../data/live';
   import type { FetchError } from '../../data/protocol';
-  import { kstStamp } from '../../format';
-  import { now } from '../../now.svelte';
   import StateMark from '../../widgets/state/Mark.svelte';
   import { chartPrefs, setLegend, setReading, setView, toggleExt } from './chartPrefs.svelte';
   import { withLive } from './liveChart';
@@ -179,8 +174,6 @@
    */
   const focusKey = $derived(focus && focusIn(data?.overlays?.setups, focus.key) ? focus.key : defaultSetupKey(data?.overlays?.setups?.items));
   const tvMode = $derived(data?.market === 'US' && chartPrefs.view === 'tv');
-  const quote = $derived(live?.quote ?? null);
-  const watchState = $derived(live?.watch ?? null);
 
   // 실시간이 서버 차트를 다시 받을 때: 처음 받은 캐시가 한꺼번에 왔다(reload) · 5분봉에 새 분이 들어왔다(묶기는 서버) ·
   // 1분봉 뒤에 붙인 봉이 30개를 넘었다(겹침 값을 서버에서 새로).
@@ -215,18 +208,7 @@
     if (refetchTimer) clearTimeout(refetchTimer);
   });
 
-  function signed(text: string | null): string {
-    if (text === null) return '';
-    return text.startsWith('-') ? `−${text.slice(1)}` : `+${text}`;
-  }
-  const VENUE_LABEL: Record<string, string> = { J: 'KRX', UN: '통합(KRX+NXT)', NX: 'NXT', NAS: '나스닥', NYS: 'NYSE', AMS: 'AMEX', BAQ: '주간거래', BAY: '주간거래', BAA: '주간거래' };
-  const TIER_LABEL: Record<string, string> = { WS: '실시간 소켓', REST: 'REST 2초', NONE: '대기' };
-  const qtyFmt = new Intl.NumberFormat('ko-KR');
-  // 시안의 실시간 줄 '체결강도' — live.quote 계약에 없음(지어내지 않고 계약 공백 목록에).
-  $effect(() => {
-    if (!live?.quote?.price) return;
-    untrack(() => contractGaps.register('실시간 줄 체결강도', 'live.quote(ui 실시간 계약)에 체결강도 필드 없음'));
-  });
+  // 실시간 줄(가격 · 매도1/매수1 · 세션 · 수신)은 없앴다 — 가격 · 등락 · 세션 · 시각은 종목분석 머리 한 곳, 호가는 호가 칸(정민님 10-19 "가격 한 줄, 위에").
   const ov = $derived(data?.overlays ?? null);
   const shownTfs = $derived(
     (data?.timeframes ?? [])
@@ -436,30 +418,6 @@
   );
 </script>
 
-{#snippet liveLine()}
-  {#if live}
-    <p class="live tnum" aria-live="off">
-      <span class="rt"><i aria-hidden="true"></i>실시간</span>
-      {#if quote?.price}
-        <span class="px">{priceText(quote.price)}</span>
-        {#if quote.change !== null}<span class:up={(quote.change_pct ?? 0) > 0} class:down={(quote.change_pct ?? 0) < 0}>{signed(quote.change)}{quote.change_pct !== null ? ` (${quote.change_pct > 0 ? '+' : quote.change_pct < 0 ? '−' : ''}${Math.abs(quote.change_pct).toFixed(2)}%)` : ''}</span>{/if}
-        {#if quote.ask}<span><span class="dim">매도1</span> {priceText(quote.ask)}{#if quote.ask_size !== null} × {qtyFmt.format(quote.ask_size)}{/if}</span>{/if}
-        {#if quote.bid}<span><span class="dim">매수1</span> {priceText(quote.bid)}{#if quote.bid_size !== null} × {qtyFmt.format(quote.bid_size)}{/if}</span>{/if}
-      {/if}
-      {#if watchState}
-        <span class="dim">{watchState.session ? SESSION_LABEL[watchState.session as Session] : '장 닫힘'} · {VENUE_LABEL[watchState.venue ?? ''] ?? watchState.venue ?? '—'} · {TIER_LABEL[watchState.tier]}</span>
-        {#if quote?.price_received_at}<span class="dim">수신 {kstStamp(quote.price_received_at, now.minute)}</span>{/if}
-      {#if quote?.quoted_at}<span class="dim">거래소 호가 시각 {kstStamp(quote.quoted_at, now.minute)}</span>{/if}
-        {#if watchState.state === 'FAILING'}<span class="warn" use:tip={watchState.detail}>수집 실패 — {watchState.detail ?? NO_REASON}</span>{/if}
-        {#if watchState.state === 'STARTING'}<span class="dim">수집기가 받아 오는 중</span>{/if}
-      {:else}
-        <span class="dim">{live.watch_blank_reason ?? '실시간 대기'}</span>
-      {/if}
-    </p>
-  {:else if desk.liveError && data && desk.liveKey === `${data.market}/${data.symbol}`}
-    <p class="live dim">실시간 보기 불가 — {desk.liveError.message}</p>
-  {/if}
-{/snippet}
 
 <div class="panel" style:min-height={!data || data.bars?.length ? `${height + 64}px` : null}>
   {#if data}
@@ -505,7 +463,6 @@
     </div>
     {#if tvMode}
       <TradingViewChart symbol={data.symbol} listing={live?.listing ?? null} interval={TV_INTERVAL[data.tf] ?? 'D'} {height} />
-      {@render liveLine()}
     {:else if view && view.bars.length}
       <CandleChart
         bind:legendOpen={() => chartPrefs.legend, (open) => setLegend(open)}
@@ -569,7 +526,6 @@
           {/if}
         {/snippet}
       </CandleChart>
-      {@render liveLine()}
       <IndicatorDialog bind:open={indicatorsOpen} items={indicatorItems} ontoggle={toggleIndicator} context={`${data.symbol} · ${TF_LABEL[data.tf] ?? data.tf}`} />
       <p class="legend">
         <!-- 존 · 러너 지지 존 사유는 출처 툴팁으로(정민님 10-19). -->
@@ -848,60 +804,6 @@
     height: 10px;
     border: 1px solid var(--ink2);
     background: transparent;
-  }
-
-  /* 실시간 줄(차트 바로 아래, 정민님 10-19 시안) — 가격 · 매도1/매수1 · 세션 · 수신. */
-  .live {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px 16px;
-    padding: 6px 0;
-    border-top: 1px solid var(--line);
-    font-family: var(--f-mono);
-    font-size: var(--fs-13);
-    color: var(--ink);
-  }
-
-  .live .rt {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-family: var(--f-sans);
-    color: var(--live);
-  }
-
-  .live .rt i {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: currentColor;
-  }
-
-  .live > .dim,
-  .live .warn {
-    font-family: var(--f-sans);
-  }
-
-  .live .px {
-    font-size: var(--fs-16, 16px);
-    color: var(--ink);
-  }
-
-  .live .up {
-    color: var(--up);
-  }
-
-  .live .down {
-    color: var(--down);
-  }
-
-  .live .dim {
-    color: var(--ink3);
-  }
-
-  .live .warn {
-    color: var(--ink);
   }
 
   .empty {
