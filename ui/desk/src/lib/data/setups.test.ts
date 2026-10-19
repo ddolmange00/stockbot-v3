@@ -62,6 +62,17 @@ describe('overlays.setups', () => {
     const blank = parseSetupOverlay({ rule_version: 'x', items: null, blank_reason: '일봉 아님' }, 'ov')!;
     expect(blank.items).toBeNull();
     expect(blank.blank_reason).toBe('일봉 아님');
+    expect(blank.judged_through).toBeNull();
+    expect(blank.excluded_tail).toBeNull();
+  });
+
+  it('정규장 거래량이 아직 없는 맨 뒤 봉 — 판정한 마지막 날과 뺀 봉(서버 값 그대로)', () => {
+    const wire = { ...structuredClone(SETUP_OVERLAY_KR), judged_through: '2026-10-16', excluded_tail: { code: 'REGULAR_VOLUME_UNKNOWN', bars: 1, text: '맨 뒤 1봉 …' }, excluded_tail_blank_reason: null };
+    const ov = parseSetupOverlay(wire, 'ov')!;
+    expect(ov.judged_through).toBe('2026-10-16');
+    expect(ov.excluded_tail).toEqual({ code: 'REGULAR_VOLUME_UNKNOWN', bars: 1, text: '맨 뒤 1봉 …' });
+    const none = parseSetupOverlay({ ...structuredClone(SETUP_OVERLAY_KR), judged_through: '2026-10-16', excluded_tail: null }, 'ov')!;
+    expect(none.excluded_tail).toBeNull();
   });
 
   it('모르는 상태·선 역할은 계약 위반', () => {

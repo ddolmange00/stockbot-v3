@@ -551,6 +551,10 @@
         {#if show.setups && ov?.setups?.runner_source && ov.setups.runner_source.status !== 'READY'}
           <span class="lg"><StateMark tone="muted" label="러너 기록" reason={reasonText(ov.setups.runner_source.blank_reason, ov.setups.runner_source.status)} text="셋업의 러너 연결·관문 결과 없음 — 러너 기록을 읽지 못함" /></span>
         {/if}
+        {#if show.setups && ov?.setups?.excluded_tail}
+          <!-- 정규장 거래량이 아직 없는 맨 뒤 봉은 판정에서 뺌(서버 excluded_tail) — 판정한 마지막 날만 한 줄, 까닭은 서버 문장. -->
+          <span class="lg" use:tip={ov.setups.excluded_tail.text ?? ov.setups.excluded_tail.code}>셋업 판정 {ov.setups.judged_through ?? '—'}까지 · 맨 뒤 {ov.setups.excluded_tail.bars ?? '—'}봉 제외</span>
+        {/if}
         {#if show.setups && ov?.setups?.lake_listing === 'BELOW_LIQUIDITY_FLOOR'}
           <span class="lg" use:tip={say('lakeListingDetail', 'BELOW_LIQUIDITY_FLOOR')}>{say('lakeListing', 'BELOW_LIQUIDITY_FLOOR')}</span>
         {/if}
