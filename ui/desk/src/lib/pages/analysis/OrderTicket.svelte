@@ -1478,8 +1478,8 @@
 
   .nm {
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    white-space: normal;
+    overflow-wrap: anywhere;
     color: var(--ink2);
   }
 
@@ -1629,8 +1629,8 @@
     font-size: var(--fs-16);
     font-weight: 700;
     color: var(--ink);
-    overflow: hidden;
-    text-overflow: ellipsis;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .nm .px {
