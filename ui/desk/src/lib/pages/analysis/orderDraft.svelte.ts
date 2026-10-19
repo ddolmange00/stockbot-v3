@@ -87,6 +87,18 @@ class OrderDraftStore {
   tpMove = $state<{ position_id: string; price: string } | null>(null);
   /** 창의 자리(화면 왼쪽 위 기준 px) — 없으면 기본 자리. */
   pos = $state<DockPos | null>(readPos());
+  /** 작업 차트 상자의 오른쪽 끝(화면 x, 가격축 포함) — 차트가 알린다(`CandleChart` `onplotright`). 상자가 기본 자리에서 이 밖에 선다. 차트 없음 = null. */
+  chartRight = $state<number | null>(null);
+  /** 차트마다 마지막으로 알린 오른쪽 끝 — 새 차트가 먼저 서고 옛 차트가 늦게 지워져도 남은 차트의 값이 지켜진다. */
+  #plots = new Map<symbol, number>();
+
+  /** 작업 차트가 오른쪽 끝을 알린다(null = 그 차트가 사라짐). */
+  plotRight(owner: symbol, right: number | null): void {
+    if (right === null) this.#plots.delete(owner);
+    else this.#plots.set(owner, right);
+    const next = this.#plots.size ? Math.max(...this.#plots.values()) : null;
+    if (next !== this.chartRight) this.chartRight = next;
+  }
 
   draft(): Draft {
     return {

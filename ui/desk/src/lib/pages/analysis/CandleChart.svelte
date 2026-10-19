@@ -161,7 +161,7 @@
     show = {},
     sessions = null,
     times = null,
-    timezone = null,
+    market = null,
     formingLast = false,
     volumeBases = null,
     basisNames = null,
@@ -181,6 +181,7 @@
     onorderline,
     picking = false,
     onpick,
+    onplotright,
   }: {
     bars: readonly Bar[];
     levels?: readonly Level[];
@@ -199,6 +200,8 @@
     times?: readonly number[] | null;
     /** 분봉 축 글자의 시간대(IANA). */
     timezone?: string | null;
+    /** 시장(`KR` · `US`) — 거래량 · CVD 축 단위(만 · 억 / K · M). */
+    market?: string | null;
     /** 마지막 봉이 형성 중. */
     formingLast?: boolean;
     /** 봉마다 서버가 밝힌 거래량 기준 코드(분봉) — null = 서버가 밝히지 않은 봉. */
@@ -239,6 +242,8 @@
     /** 앵커 고르기(앵커드 VWAP) — 켜져 있으면 봉을 누를 때 공시 핀 대신 `onpick(봉 번호)` 를 부른다(부모가 그 봉의 row_ts 로 서버에 묻는다). */
     picking?: boolean;
     onpick?: (index: number) => void;
+    /** 차트 상자(가격축 포함)의 오른쪽 끝(화면 x) — 크기가 바뀔 때마다, 사라지면 null. 주문 창이 이 밖에 자리 잡는다. */
+    onplotright?: (owner: symbol, right: number | null) => void;
   } = $props();
 
   /**
@@ -309,8 +314,8 @@
   let paneTop = $state<PaneSlots>({ volume: null, rsi: null, macd: null, cvd: null });
   /** 칸 번호(가격 = 0) — 지금 만든 칸 순서. */
   let paneIndex: PaneSlots = { volume: null, rsi: null, macd: null, cvd: null };
-  /** 거래량 · CVD 축 단위 — 국장(서울 시간대) = 만 · 억, 그 밖 = K · M. */
-  const krUnits = $derived(timezone === 'Asia/Seoul');
+  /** 거래량 · CVD 축 단위 — 국장 = 만 · 억, 그 밖 = K · M. */
+  const krUnits = $derived(market === 'KR');
   /** CVD 값(주 수 — 정수, 부호). */
   const cvdFmt = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0, signDisplay: 'exceptZero' });
   let host: HTMLDivElement;
@@ -643,6 +648,8 @@
   }
 
   let measureFrame = 0;
+  /** 이 차트의 표(주문 창에 오른쪽 끝을 알릴 때). */
+  const plotOwner = Symbol('plot');
   /** 이름표 자리 = 그린 칸의 실제 위 끝(라이브러리가 배치를 마친 다음 틀에서 잰다). */
   function measurePanes() {
     if (typeof requestAnimationFrame === 'undefined') return;
@@ -1177,6 +1184,7 @@
     const ro = new ResizeObserver((entries) => {
       plotW = Math.floor(entries[0].contentRect.width);
       measurePanes();
+      onplotright?.(plotOwner, Math.round(box.getBoundingClientRect().right));
     });
     ro.observe(box);
     // 두 번 누르기 = 처음 범위(마지막 initialSpan 봉).
@@ -1260,6 +1268,7 @@
       orderPriceLines = [];
       cancelAnimationFrame(easeRaf);
       cancelAnimationFrame(measureFrame);
+      onplotright?.(plotOwner, null);
       rangeEase = null;
       ro.disconnect();
       chart?.remove();
@@ -1394,8 +1403,7 @@
     {@render readoutLine()}
   {/if}
   <div class="plot" role="img" aria-label={label}>
-    <!-- data-dock-avoid = 주문 창이 기본 자리에서 피하는 작업 차트(가격축 포함). -->
-    <div class="box" class:interactive bind:this={box} style:height="{height + lowerPanes}px" data-dock-avoid={volumePane ? '' : undefined}></div>
+    <div class="box" class:interactive bind:this={box} style:height="{height + lowerPanes}px"></div>
     {#if interactive && legend}
       <div class="lgd tnum">
         <div class="lgh">

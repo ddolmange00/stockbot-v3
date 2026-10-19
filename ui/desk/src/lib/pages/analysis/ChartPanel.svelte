@@ -513,6 +513,7 @@
         sessions={view.sessions}
         times={view.times}
         timezone={data.timezone}
+        market={data.market}
         formingLast={view.formingLast}
         volumeBases={view.bases}
         basisNames={data.volume_bases}
@@ -537,6 +538,7 @@
         onorderline={(key, price) => orderDraft.drag(key, price)}
         {picking}
         onpick={pickAnchor}
+        onplotright={(owner, right) => orderDraft.plotRight(owner, right)}
       >
         {#snippet legend(index)}
           {#each legendRows(ov, enabled, index, MA_UNIT[data.tf] ?? '봉', focusKey) as row (row.key)}
