@@ -130,6 +130,7 @@ describe('셋업 표에 없는 러너 목록 행', () => {
       grade: '—',
       gradeTip: '미리보기 카드 계산 전',
       bucket: '—',
+      listOnlyTip: '일봉 셋업 표에 이 러너 후보의 행 없음',
       screen: null,
       listLevels: '71,000 / 69,000 / 68,500',
     });

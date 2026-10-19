@@ -161,6 +161,8 @@ export interface FlowRowView {
   gradeTip: string | null;
   kind: string;
   bucket: string;
+  /** 목록 행에서 셋업 표에만 있는 칸(원형 · 버킷 · 자본 순위 · 러너 관문)이 빈 까닭 — 셋업 표 행이면 null. */
+  listOnlyTip: string | null;
   /** 셋업 표 행의 화면 말(가격 · 순위 · 관문) — 목록 행이면 null. */
   screen: SetupRowView | null;
   /** 목록 행의 러너 E / X / H(서버 문자열) — 셋업 표 행이면 null. */
@@ -199,6 +201,7 @@ export function flowView(r: FlowRow, market: string, unread: { label: string; ti
     gradeTip,
     kind: sv ? sv.kind : l?.playbook ? say('playbook', l.playbook, l.playbook) : '—',
     bucket: sv ? sv.bucket : '—',
+    listOnlyTip: sv ? null : LIST_ONLY_TIP,
     screen: sv,
     listLevels: s || !l ? null : `${priceText(l.entry)} / ${priceText(l.structure_floor)} / ${priceText(l.stop)}`,
   };

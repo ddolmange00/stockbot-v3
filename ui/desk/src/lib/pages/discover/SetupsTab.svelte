@@ -105,11 +105,13 @@
   const merged = $derived<FlowRow[]>(data ? sortRows(mergeRows(data, lists, !active)) : []);
   const counts = $derived(chipCounts(merged));
   const chips = $derived<Chip[]>(chosen ?? defaultChips(counts));
+  /** 기본 칩은 러너 목록 답(또는 그 오류)이 온 뒤에 정한다 — 셋업 표만 먼저 오면 전체로 그렸다가 후보 + 워치로 접히지 않게. */
+  const settled = $derived(chosen !== null || lists !== null || listsError !== null);
   const shown = $derived(filterByChips(merged, chips).map((r) => flowView(r, market, unread)));
   const listOnly = $derived(merged.some((r) => r.screen === null));
   /** 오늘 목록에서 빠진 종목(서버 이동 사유) — 그 목록 칩을 볼 때만 회색 줄로. */
   const dropped = $derived.by(() => {
-    if (!lists?.moves || (!chips.includes('ALL') && !chips.includes('WATCH') && !chips.includes('CANDIDATE'))) return [];
+    if (active || !lists?.moves || (!chips.includes('ALL') && !chips.includes('WATCH') && !chips.includes('CANDIDATE'))) return [];
     const out: ListMove[] = [];
     if ((chips.includes('ALL') || chips.includes('CANDIDATE')) && lists.candidate.items) out.push(...droppedToday(lists.moves, 'CANDIDATE', lists.candidate.items));
     if ((chips.includes('ALL') || chips.includes('WATCH')) && lists.watch.items) out.push(...droppedToday(lists.moves, 'WATCH', lists.watch.items));
@@ -182,15 +184,15 @@
 
   <div class="chips" role="group" aria-label="상태">
     {#each CHIPS as c (c)}
-      <button type="button" class="chip" aria-pressed={chips.includes(c)} disabled={!data} onclick={() => press(c)} use:tip={chipTip(c)}>
-        {CHIP_LABEL[c]} <span class="tnum">{data ? chipCount(c) : '—'}</span>
+      <button type="button" class="chip" aria-pressed={settled && chips.includes(c)} disabled={!data || !settled} onclick={() => press(c)} use:tip={chipTip(c)}>
+        {CHIP_LABEL[c]} <span class="tnum">{data && settled ? chipCount(c) : '—'}</span>
       </button>
     {/each}
   </div>
 
   {#if q.state.error && !data}
     <ErrorState error={q.state.error} pending={q.state.pending} onretry={() => q.reload(req)} compact />
-  {:else if !data}
+  {:else if !data || !settled}
     <SkLines lines={4} />
   {:else}
     <ContractGap field={HELD_GAP.field} reason={HELD_GAP.reason} />
@@ -241,8 +243,8 @@ ${BEFORE_ENTRY}`}>진입 E / 무효선 X / 하드 손절 H</th>
                 </td>
                 <td data-k="진입선까지" class="num tnum" use:tip={v.distTip}>{v.dist}</td>
                 <td data-k="등급" use:tip={v.gradeTip}>{v.grade}</td>
-                <td data-k="원형 · 플레이북">{v.kind}</td>
-                <td data-k="버킷">{v.bucket}</td>
+                <td data-k="원형 · 플레이북" use:tip={v.kind === '—' ? v.listOnlyTip : null}>{v.kind}</td>
+                <td data-k="버킷" use:tip={v.listOnlyTip}>{v.bucket}</td>
                 <td data-k="E / X / H" class="num tnum">
                   {#if s}
                     {s.levels}
@@ -255,12 +257,12 @@ ${BEFORE_ENTRY}`}>진입 E / 무효선 X / 하드 손절 H</th>
                     <span class="sub">러너 {v.listLevels}</span>
                   {/if}
                 </td>
-                <td data-k="자본 순위" class="num tnum" use:tip={s && s.rank === '—' ? rankGap : null}>{s ? s.rank : '—'}</td>
+                <td data-k="자본 순위" class="num tnum" use:tip={s ? (s.rank === '—' ? rankGap : null) : v.listOnlyTip}>{s ? s.rank : '—'}</td>
                 <td data-k="러너 관문">
                   {#if s?.gateLine}
                     <span class="gate" use:tip={s.excludedTip}>{s.gateLine}</span>
                   {:else}
-                    <span class="dim" use:tip={s?.excludedTip ?? null}>—</span>
+                    <span class="dim" use:tip={s ? s.excludedTip : v.listOnlyTip}>—</span>
                   {/if}
                 </td>
               </tr>
