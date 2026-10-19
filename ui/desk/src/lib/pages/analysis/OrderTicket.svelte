@@ -2,7 +2,7 @@
   /**
    * 주문 창(STAGE-BOUNDARIES §9-6 · P-15 · DESK-1018 §3.1, 정민님 D6 B · D7 가 · D8 가) — 종목분석 위에 떠 있는 주문 상자(정민님
    * 10-19 변경 5: 주문을 여는 곳은 이 상자 하나 — 머리 · 차트 도구줄 · 오른쪽 열에 주문 단추 없음). 접힘 = 화면 오른쪽 아래에 붙은 작은
-   * 상자(손잡이 ⋮⋮ · 주문 · 종목 · 실시간 최우선 호가 · 고른 계좌의 보유 수량 · 펼침 표시), 누르면 그 자리에서 주문 창으로 펼쳐지고 접으면
+   * 상자(손잡이 ⋮⋮ · 주문 · 종목 · 고른 계좌의 보유 수량 · 펼침 표시 — 정민님 10-19: 호가는 접힌 상자에 없음, 호가 칸 · 펼친 창의 가격 자에), 누르면 그 자리에서 주문 창으로 펼쳐지고 접으면
    * 다시 상자로. PC 는 손잡이를 끌어 어디로든 옮기고(화면 안으로 묶음) 자리와 펼침을 이 브라우저에 기억한다. 폰(≤ 760px)은 접힘 =
    * 탭 바 위 작은 상자, 펼침 = 아래 시트(85vh, 손잡이를 위로 끌면 전체 · 아래로 끌면 접힘).
    *
@@ -662,7 +662,7 @@
   const DOCK_GAP = 12;
   // 기억한 자리(D6 B) — 없으면 화면 오른쪽 아래(차트 가격축 밖). 펼치거나 접어 크기가 바뀌거나 화면을 줄였으면 상자 전체가 보이게 안으로
   // 당기고, 화면 크기가 기억할 때와 달라 차트 위에 오게 됐으면 차트 밖으로 민다(저장값은 그대로, 다음 끌기에 바뀐다). 끄는 동안은 손 그대로.
-  /** 차트 옆 빈자리가 이 폭 이상이면 상자를 그 폭으로 좁혀 차트 옆에 둔다(이름은 말줄임 대신 줄 안에서 줄어듦 — `.nm`). */
+  /** 차트 옆 빈자리가 이 폭 이상이면 상자를 그 폭으로 좁혀 차트 옆에 둔다(이름은 말줄임 없이 낱말 사이에서 줄바꿈 — `.nm`). */
   const MIN_FIT = 280;
   const fit = $derived.by(() => {
     if (chartRight === null) return null;
@@ -1064,11 +1064,6 @@
       <button type="button" class="open" aria-expanded="false" onclick={() => orderDraft.openFor(market, symbol, prefill)}>
         <b class="word">주문</b>
         <span class="nm">{title}</span>
-        {#if quote?.ask || quote?.bid}
-          <span class="q tnum"><i>매도1</i> {quote?.ask ? decimalText(trimDecimal(quote.ask)) : '—'} <i>매수1</i> {quote?.bid ? decimalText(trimDecimal(quote.bid)) : '—'}</span>
-        {:else}
-          <span class="q dim" use:tip={'실시간 호가를 아직 받지 못함 — 호가판의 수집 상태를 본다'}>호가 대기</span>
-        {/if}
         <span class="held" use:tip={heldLine.why}>{heldLine.text}{#if openOrders.length} · 미체결 {openOrders.length}{/if}</span>
         <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 15l6-6 6 6" /></svg>
       </button>
@@ -1471,15 +1466,21 @@
   }
 
   .word {
+    flex: none;
     font-size: var(--fs-15);
     font-weight: 700;
     color: var(--ink);
   }
 
-  .nm {
-    min-width: 0;
+  /* 이름은 줄여 겹치지 않는다(정민님 10-19) — 가장 긴 낱말 폭 아래로는 줄지 않고(min-width auto), 넘치면 낱말 사이에서 줄바꿈. 말줄임 없음. 펼친 창 머리의 `.nm`(한 줄 flex · nowrap)이 여기까지 오지 않게 `.dock` 으로 좁힌다. */
+  .dock .nm {
+    display: block;
+    flex: 0 1 auto;
+    gap: 0;
     white-space: normal;
-    overflow-wrap: anywhere;
+    word-break: keep-all;
+    overflow-wrap: break-word;
+    line-height: 1.3;
     color: var(--ink2);
   }
 
@@ -1489,19 +1490,8 @@
     color: var(--ink3);
   }
 
-  .q {
-    font-family: var(--f-mono);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .q i {
-    font-style: normal;
-    font-family: var(--f-sans);
-    font-size: var(--fs-12);
-    color: var(--ink3);
-  }
-
   .held {
+    flex: none;
     font-size: var(--fs-12);
     color: var(--ink3);
   }
@@ -2006,17 +1996,13 @@
       padding-left: 10px;
     }
 
-    /* 접힌 상자 = 탭 바 위 오른쪽(기억한 PC 자리를 덮는다). 호가는 펼친 시트에서. */
+    /* 접힌 상자 = 탭 바 위 오른쪽(기억한 PC 자리를 덮는다). */
     .dock {
       left: auto !important;
       top: auto !important;
       right: 12px !important;
       bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px) + 12px) !important;
       padding: 0 4px 0 6px;
-    }
-
-    .dock .q {
-      display: none;
     }
   }
 
