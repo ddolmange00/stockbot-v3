@@ -16,7 +16,7 @@ use std::sync::Arc;
 use chrono::{Datelike, Duration, NaiveDate};
 use serde_json::{Map, Value, json};
 use stock_analysis::consensus::ConsensusRow;
-use stock_analysis::daily_view::{ViewSeries, read_daily_panel, view_series};
+use stock_analysis::daily_view::{ViewSeries, read_daily_lanes, view_series};
 use stock_analysis::dilution::DilutionRow;
 use stock_analysis::ownership::OwnershipRow;
 use stock_analysis::report::contract::Cause;
@@ -1162,7 +1162,12 @@ fn read_series(
 ) -> Result<SeriesRead, Cause> {
     let end = date_of_ns(as_of_ns);
     let start = end - Duration::days(HISTORY_DAYS);
-    let read = read_daily_panel(canonical, market, start, end, Some(wanted), Some(as_of_ns))
+    // Only the wanted lanes go through the session rule and the panel builder: the same bars,
+    // sources, coverage and generations as the whole-market `read_daily_panel` (the report reads
+    // none of its market-wide counts). 2026-10-20: the whole-market read of a US instrument took
+    // 9 s; verifying and decoding a month and keeping its rows takes 10–17 ms of each month's
+    // 70–290 ms.
+    let read = read_daily_lanes(canonical, market, start, end, &wanted, Some(as_of_ns))
         .map_err(|e| cause("BARS_UNREADABLE", format!("일봉 lake 를 읽지 못함 — {e}")))?;
     let raw_close: BTreeMap<NaiveDate, f64> = read
         .panel
