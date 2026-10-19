@@ -110,6 +110,48 @@ describe('ReportDataTracker', () => {
     expect(t.slot('KR', '000660', 'valuation')).toBeNull();
   });
 
+  it('새 세대로 다시 받는 동안 · 실패해도 값을 지우지 않는다(갱신 표지만) · 성공하면 바꿔 끼움', async () => {
+    let fail = false;
+    let calls = 0;
+    vi.stubGlobal('fetch', async (url: string) => {
+      calls++;
+      if (fail) return new Response(JSON.stringify({ error_code: 'BAD_INPUT', error: '절 이름이 계약 밖' }), { status: 422 });
+      const asked = new URL(url, 'http://desk').searchParams.get('section')!.split(',');
+      return new Response(JSON.stringify(answer(asked)), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+    const t = new ReportDataTracker();
+    t.need('KR', '005930', 'valuation');
+    t.need('KR', '005930', 'risks');
+    // 첫 부름이 `need` 보다 먼저여도 값이 오면 다시 그려진다(상태를 먼저 읽는 slot — 반응 의존).
+    await vi.waitFor(() => expect(t.slot('KR', '005930', 'valuation')?.status).toBe('ready'));
+    const first = t.slot('KR', '005930', 'valuation');
+    const data = first?.status === 'ready' ? first.data : null;
+
+    await vi.waitFor(() => expect(t.slot('KR', '005930', 'risks')?.status).toBe('ready'));
+    fail = true;
+    // 보이는 절(밸류에이션)만 값을 둔 채 다시 받고, 안 보이는 절(리스크)은 비워 탭이 열릴 때 새로.
+    t.refresh('KR', '005930', ['valuation']);
+    expect(t.slot('KR', '005930', 'risks')).toBeNull();
+    const during = t.slot('KR', '005930', 'valuation');
+    expect(during?.status).toBe('ready');
+    expect(during?.status === 'ready' && during.data).toBe(data);
+    expect(during?.status === 'ready' && typeof during.refreshing).toBe('number');
+    await vi.waitFor(() => {
+      const s2 = t.slot('KR', '005930', 'valuation');
+      expect(s2?.status === 'ready' && s2.refreshError?.code).toBe('BAD_INPUT');
+    });
+    const after = t.slot('KR', '005930', 'valuation');
+    expect(after?.status === 'ready' && after.data).toBe(data);
+
+    fail = false;
+    t.retry('KR', '005930', 'valuation');
+    await vi.waitFor(() => {
+      const s3 = t.slot('KR', '005930', 'valuation');
+      expect(s3?.status === 'ready' && !s3.refreshError && !s3.refreshing && s3.data !== data).toBe(true);
+    });
+    expect(calls).toBe(3);
+  });
+
   it('종목이 바뀌면 지난 종목의 진행 중 응답은 버린다', async () => {
     const seen: string[] = [];
     okFetch(seen);

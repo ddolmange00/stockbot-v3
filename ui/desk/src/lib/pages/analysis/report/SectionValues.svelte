@@ -19,6 +19,7 @@
     sectionId,
     market,
     liveTables = [],
+    columns = 2,
     onretry,
   }: {
     /** 이 절의 조회 상태(아직 묻지 않았으면 null). */
@@ -27,6 +28,8 @@
     market: 'KR' | 'US';
     /** 라이브 구획이 이미 그리는 표 id — 여기서는 그리지 않는다. */
     liveTables?: readonly string[];
+    /** 표 배치 칸 수(반 칸 블록 안이면 1). */
+    columns?: 1 | 2;
     onretry: () => void;
   } = $props();
 
@@ -44,9 +47,17 @@
   </p>
 {:else if view && parts && (!partsEmpty(parts) || digest)}
   <div class="sv">
-    <p class="head">지금 값 · {kstHm(view.as_of, now.minute)} 기준</p>
+    <p class="head">
+      지금 값 · {kstHm(view.as_of, now.minute)} 기준
+      {#if values?.status === 'ready' && values.refreshError}
+        <span class="mark" use:tip={`${values.refreshError.message} · 원 코드 ${values.refreshError.code} — 직전 값을 보임`}>· 갱신 실패</span>
+        <button type="button" class="act" onclick={onretry}>다시 시도</button>
+      {:else if values?.status === 'ready' && values.refreshing}
+        <span class="mark" use:tip={'새 분석 세대를 받는 중 — 받을 때까지 직전 값을 보임'}>· 갱신 중</span>
+      {/if}
+    </p>
     {#if digest}<p class="digest" class:unknown={!digest.known} use:tip={digest.tip}>{digest.text}</p>{/if}
-    <SectionTables {parts} evidence={view.evidence} {market} />
+    <SectionTables {parts} evidence={view.evidence} {market} {columns} />
   </div>
 {/if}
 
@@ -65,8 +76,16 @@
   }
 
   .head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 6px;
     font-size: var(--fs-12);
     color: var(--ink3);
+  }
+
+  .mark {
+    color: var(--ink2);
   }
 
   .digest {

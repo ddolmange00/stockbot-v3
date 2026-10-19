@@ -1,8 +1,8 @@
 /**
  * 종목분석 절 목록(2026-10-14 개편, 명세 https://claude.ai/artifact/UpbAF6z6nDkY8Xj8bUehT2 — D1 가 · D2 C 승인 · 2026-10-19 정민님
  * 변경 1: 16 → 6, 비슷한 주제는 한 절로 — 내용은 그대로, 묶음만 바뀜).
- * 탭(2026-10-19 정민님 — 한 문서 대신 진짜 탭, 탭마다 그 절만): 요약 · 실적·밸류 · 사업(펀드 = ETF 구성) · 수급·주주 ·
- * 공시·뉴스·일정. 근거는 탭 밖, 탭 본문 아래 접힘. 봇 판단 탭은 없다(정민님 10-19 확정 시안 — 종목분석 = 종목 자체, 봇은 자동매매).
+ * 탭(2026-10-19 정민님 — 한 문서 대신 진짜 탭, 탭마다 그 절만): 요약 · 실적·밸류 · 사업(펀드 = ETF 구성) · 수급·주주 · 섹터 ·
+ * 공시·뉴스·일정. 섹터(같은 날 정민님 — 수급·주주에서 분리) = 섹터 안 자리 · 러너 섹터 상대강도 · 피어 비교. 근거는 탭 밖, 탭 본문 아래 접힘. 봇 판단 탭은 없다(정민님 10-19 확정 시안 — 종목분석 = 종목 자체, 봇은 자동매매).
  * 절마다 어떤 조회 모델 본문을 읽는지(`needs` = 합친 옛 절 needs 의 합) — 그 탭이 열리면 그 본문만 받는다(첫 화면은
  * 머리·일봉·러너·계획만). `parts` = 그 절에 든 옛 절 — 리포트 절 id(`ui.company_report.v1` sections[].id) 그대로, 부분마다 리포트 줄 ·
  * 지금 값이 붙는다.
@@ -15,7 +15,7 @@ import type { InstrumentSection } from '../../../data/instrument';
  */
 export type SectionNeed = Exclude<InstrumentSection, 'overview'> | 'report' | 'nport' | 'fund';
 
-export type SectionId = 'summary' | 'fundamentals' | 'business' | 'fund' | 'ownership' | 'news' | 'evidence';
+export type SectionId = 'summary' | 'fundamentals' | 'business' | 'fund' | 'ownership' | 'sector' | 'news' | 'evidence';
 
 /** 합친 절의 한 부분(옛 절 하나) — `report` = 리포트 절 id, `company` = 회사에만 있는 항목(펀드면 이 부분만 한 줄로 접음). */
 export interface SectionPart {
@@ -64,6 +64,8 @@ export const SECTION_DEFS: readonly SectionDef[] = [
     ],
     company: false,
   },
+  // 섹터 안 자리 · 상대강도(지도·자료실 관계망과 같은 카드) · 피어 비교(밸류에이션 리포트 절의 피어 표 — 한 곳). 리포트 줄은 밸류에이션 부분이 든다.
+  { id: 'sector', label: '섹터', needs: ['relations'], parts: [], company: false },
   {
     id: 'news',
     label: '공시·뉴스·일정',
@@ -113,8 +115,11 @@ export function sectionDomId(id: SectionId): string {
  * `rust/stock-analysis/src/report/layout.rs` TABLES(8f). 문장과 근거 칩은 이 표와 관계없이 늘 보인다.
  */
 export const LIVE_TABLES: Readonly<Record<string, readonly string[]>> = {
-  // 연간·분기 손익 = 실적 추이(미니 차트 + 표). 컨센서스 수정 추이 · 서프라이즈 이력은 절 값.
-  earnings: ['earnings_annual', 'earnings_quarterly'],
+  // 연간·분기 손익 = 실적 추이(미니 차트 + 표). 컨센서스 수정 추이 · 서프라이즈 이력 = 오른쪽 컨센서스 한 곳(값이 있을 때만 표 — 정민님 10-19
+  // "컨센서스가 두 번").
+  earnings: ['earnings_annual', 'earnings_quarterly', 'consensus_revisions', 'earnings_surprises'],
+  // 배수의 기준(가격 · 주당 값 · 기간) = 오른쪽 밸류에이션 블록(같은 기준 G4 — 한 사실 한 곳). 피어 비교 = 섹터 탭.
+  valuation: ['valuation_basis', 'peers'],
   // 손익·현금흐름 = 최근 네 분기 · TTM 과 실적 표. 재무상태표 · 이익의 질은 절 값.
   statements: ['income_statement', 'cash_flow'],
   // 회사 개요 = 사업 개요 · 사업 사실 원문.

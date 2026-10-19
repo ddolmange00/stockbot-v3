@@ -6,6 +6,7 @@
    */
   import type { Snippet } from 'svelte';
   import { sectionDef, sectionDomId, type SectionId } from './sections';
+  import { tip } from '../../../shell/tooltip.svelte';
 
   let {
     id,
@@ -58,7 +59,7 @@
   {#if observe || (meta && meta.tone !== 'muted')}
     <p class="meta">
       {#if observe}<span>관측 · {observe}</span>{/if}
-      {#if meta && meta.tone !== 'muted'}<span class={meta.tone} title={meta.tip ?? undefined}>{meta.text}</span>{/if}
+      {#if meta && meta.tone !== 'muted'}<span class={meta.tone} use:tip={meta.tip ?? null}>{meta.text}</span>{/if}
     </p>
   {/if}
   {#if folded}<p class="fold">{folded}</p>{:else}{@render children()}{/if}

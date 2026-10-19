@@ -6,15 +6,56 @@
   import type { ReportEvidence } from '../../../data/companyReport';
   import { causeView, reportSay, reportTip } from '../../../glossary-report';
   import { tip } from '../../../shell/tooltip.svelte';
+  import { renderOf } from '../../../data/companyReportLayout';
   import ReportTable from './ReportTable.svelte';
   import type { TableParts } from './sectionTables';
+  import { wideTable } from './tableRows';
 
-  let { parts, evidence, market }: { parts: TableParts; evidence: ReadonlyMap<string, ReportEvidence>; market: 'KR' | 'US' } = $props();
+  let {
+    parts,
+    evidence,
+    market,
+    columns = 2,
+  }: {
+    parts: TableParts;
+    evidence: ReadonlyMap<string, ReportEvidence>;
+    market: 'KR' | 'US';
+    /** 표 배치 칸 수 — 이미 반 칸 블록 안이면 1(부르는 쪽이 정한다). */
+    columns?: 1 | 2;
+  } = $props();
+
+  /**
+   * 반 칸에 들어가지 않는 표(그 표의 실제 폭이 칸보다 넓음)는 한 줄 전체로 — 열 수 판정(`wideTable`)은 첫 배치, 이것은 그린 뒤 실제 폭으로 고친다.
+   * 넓힌 표는 창이 넓어져도 되돌리지 않는다(표가 칸 사이를 오가며 흔들리지 않게).
+   */
+  let grown = $state<ReadonlySet<string>>(new Set());
+  function measure(node: HTMLElement, id: string) {
+    const check = () => {
+      if (grown.has(id) || node.classList.contains('wide')) return;
+      const grid = node.parentElement;
+      if (!grid || getComputedStyle(grid).gridTemplateColumns.split(' ').length < 2) return;
+      const table = node.querySelector('table');
+      if (table && table.scrollWidth > node.clientWidth + 1) grown = new Set([...grown, id]);
+    };
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(check);
+    ro?.observe(node);
+    // 표 자체의 폭도 본다(글꼴 · 값이 늦게 와서 표만 넓어질 때 — 칸 폭은 그대로라 칸 관측만으로는 못 잡는다).
+    const table = node.querySelector('table');
+    if (table) ro?.observe(table);
+    check();
+    requestAnimationFrame(check);
+    return { destroy: () => ro?.disconnect() };
+  }
 </script>
 
-{#each parts.drawn as t (t.id)}
-  <ReportTable table={t} {evidence} {market} />
-{/each}
+<!-- 두 칸 배치(정민님 10-19 "한 행에 두 가지") — 좁은 표는 이웃과 한 줄, 열 많은 표 · 원문 인용은 한 줄 전체. 1100px 이하 한 칸. -->
+{#if parts.drawn.length}
+  <div class="tables" class:one={columns === 1}>
+    {#each parts.drawn as t (t.id)}
+      <div class="slot" class:wide={grown.has(t.id) || wideTable(t, renderOf(t.id, t.columns, t.rows).render)} use:measure={t.id}><ReportTable table={t} {evidence} {market} /></div>
+    {/each}
+  </div>
+{/if}
 
 {#if parts.gaps.length > 0 || parts.lost.length > 0 || parts.missingInputs.length > 0}
   <ul class="gaps">
@@ -37,6 +78,32 @@
 {/if}
 
 <style>
+  .tables {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-flow: row dense;
+    gap: 22px var(--gutter, 32px);
+    align-items: start;
+  }
+
+  .slot {
+    min-width: 0;
+  }
+
+  .wide {
+    grid-column: 1 / -1;
+  }
+
+  @media (max-width: 1100px) {
+    .tables {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  .tables.one {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .gaps {
     display: grid;
     gap: 2px;

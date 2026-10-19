@@ -11,13 +11,15 @@
   import SourceNote from './SourceNote.svelte';
   import { kstShort, metricValueText, numberText } from './view';
 
-  let { body }: { body: OverviewBody | null } = $props();
+  let { body, pioHref = null }: { body: OverviewBody | null; /** 실적·밸류 탭의 피오트로스키 9항목(3×3) 주소. */ pioHref?: string | null } = $props();
 
   /** 가격 위치 줄(수급·주주 탭)이 이미 그리는 지표 — 같은 사실을 두 번 그리지 않는다. */
   const ELSEWHERE = new Set(['drawdown_from_close_pct']);
   const evals = $derived(body?.metric_evaluations ?? null);
   const metrics = $derived((evals?.metrics ?? []).filter((m) => !ELSEWHERE.has(m.metric)));
   const gap = $derived(body?.gaps.find((g) => g.field === 'metric_evaluations')?.reason ?? null);
+  /** 피오트로스키 관측 점수(머리 응답 `piotroski` — 9항목 중 관측한 항목만 센 생산자 값). 비교 판정이 비어도 점수는 보인다. */
+  const pio = $derived(body?.piotroski && body.piotroski.f_score !== null && body.piotroski.coverage !== null ? body.piotroski : null);
   const label = (key: string): string => (key === 'piotroski_f_score' ? '피오트로스키' : key === 'revenue_yoy_pct' ? '매출 증가율(전년 대비)' : say('metric', key, key));
   const ready = (c: MetricComparison | null): c is MetricComparison => c !== null && c.status === 'READY' && c.position !== null;
   /** 섹터 판정 건수 — 생산자 판정 코드를 센 것(새 판정 아님). */
@@ -61,8 +63,12 @@
       {@const s = ready(m.sector) ? m.sector : null}
       {@const h = ready(m.self_history) ? m.self_history : null}
       <div class="tr" role="row">
-        <span class="td l" role="cell">{label(m.metric)}</span>
-        {#if m.value !== null}
+        <span class="td l" role="cell">{#if m.metric === 'piotroski_f_score' && pioHref}<a class="go" href={pioHref}>{label(m.metric)}</a>{:else}{label(m.metric)}{/if}</span>
+        {#if m.value === null && m.metric === 'piotroski_f_score' && pio}
+          <span class="td span" role="cell" use:tip={m.blank_reason ?? gap ?? null}
+            ><a class="go" href={pioHref ?? undefined}><b class="tnum">{pio.f_score}/{pio.coverage}</b> 충족 · 9항목 중 {pio.coverage} 관측</a></span
+          >
+        {:else if m.value !== null}
           <span class="td tnum v" role="cell">{metricValueText(m.value, m.unit)}</span>
           <span class="td tnum dim" role="cell">{s && s.median !== null ? metricValueText(s.median, m.unit) : ''}</span>
           <span class="td l pos" role="cell">
@@ -243,6 +249,21 @@
   .vd {
     margin-left: 6px;
     font-weight: 600;
+  }
+
+  a.go {
+    color: inherit;
+    text-decoration: underline dotted;
+    text-underline-offset: 3px;
+  }
+
+  a.go:hover {
+    color: var(--ink);
+  }
+
+  a.go b {
+    font-weight: 600;
+    color: var(--ink);
   }
 
   .src {
