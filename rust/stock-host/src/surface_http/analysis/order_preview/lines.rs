@@ -152,14 +152,19 @@ pub(in crate::surface_http) fn fee_fn(
     }
 }
 
-/// The entry fee still on a lot's `held` shares (the lot journal's, the order preview's reader),
-/// or why it is not read.
+/// The entry fee still on a lot's held shares (the lot journal's, the order preview's reader), or
+/// why it is not read. A lot holding nothing yet — its entry working, no fill — has none (the
+/// journal holds no lot before its first fill): its basis is its pending legs alone.
 pub(in crate::surface_http) fn held_entry_fee(
     conn: &Connection,
     account: &str,
     lot_id: &str,
     state: &PositionState,
 ) -> Result<Fixed, Refusal> {
+    if state.qty().raw() <= 0 {
+        return Fixed::new(0, state.cost_basis().scale())
+            .map_err(|error| refused(error.to_string()));
+    }
     super::held_entry_fee(
         conn,
         account,
@@ -1315,6 +1320,20 @@ mod tests {
         .unwrap();
         assert!(found.breakeven.raw() < 70_200, "{:?}", found.breakeven);
         assert_eq!(found.breakeven, px(69_200));
+        // A lot just sent — its entry working, nothing held — prices its pending legs alone.
+        let sent = Basis {
+            held_qty: 0,
+            held_cost: px(0),
+            held_entry_fee: Ok(px(0)),
+            pending: vec![line(70_000, 100), line(68_000, 100)],
+        };
+        let found = priced(MarketId::Kr, &sent, &[line(66_000, 200)], &[], Some(fee)).unwrap();
+        assert!(found.stops_total.raw() < 0, "{:?}", found.stops_total);
+        assert_eq!(
+            found.breakeven,
+            px(69_200),
+            "the same shares at the same cost"
+        );
     }
 
     /// Each line's P&L is its own fill against its part of the cost, the lowest stop line taking
