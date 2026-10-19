@@ -54,13 +54,13 @@
             {@const c = row.call}
             {@const p = row.put}
             <tr class:atm={row.atm}>
-              <td class="r tnum" use:tip={volTip(c)}>{#if c.close === null}<Mark reason={c.close_blank_reason ?? '값 없음'} tone="muted" label="콜 종가" text="—" />{:else}{n2(c.close)}{/if}</td>
-              <td class="r tnum">{#if c.open_interest === null}<Mark reason={c.open_interest_blank_reason ?? '값 없음'} tone="muted" label="콜 미결제" text="—" />{:else}{count(c.open_interest)}{/if}</td>
-              <td class="r tnum">{#if c.iv === null}<Mark reason={c.iv_blank_reason ?? '값 없음'} tone="muted" label="콜 IV" text="—" />{:else}{n2(c.iv)}{/if}</td>
+              <td class="r tnum" use:tip={volTip(c)}>{#if c.close === null}<Mark reason={c.close_blank_reason ?? '값 없음'} tone="muted" label="콜 종가" />{:else}{n2(c.close)}{/if}</td>
+              <td class="r tnum">{#if c.open_interest === null}<Mark reason={c.open_interest_blank_reason ?? '값 없음'} tone="muted" label="콜 미결제" />{:else}{count(c.open_interest)}{/if}</td>
+              <td class="r tnum">{#if c.iv === null}<Mark reason={c.iv_blank_reason ?? '값 없음'} tone="muted" label="콜 IV" />{:else}{n2(c.iv)}{/if}</td>
               <th scope="row" class="c tnum" use:tip={row.atm ? '등가격 — 그날 코스피 200 종가에 가장 가까운 행사가' : null}>{n2(row.strike)}</th>
-              <td class="r tnum">{#if p.iv === null}<Mark reason={p.iv_blank_reason ?? '값 없음'} tone="muted" label="풋 IV" text="—" />{:else}{n2(p.iv)}{/if}</td>
-              <td class="r tnum">{#if p.open_interest === null}<Mark reason={p.open_interest_blank_reason ?? '값 없음'} tone="muted" label="풋 미결제" text="—" />{:else}{count(p.open_interest)}{/if}</td>
-              <td class="r tnum" use:tip={volTip(p)}>{#if p.close === null}<Mark reason={p.close_blank_reason ?? '값 없음'} tone="muted" label="풋 종가" text="—" />{:else}{n2(p.close)}{/if}</td>
+              <td class="r tnum">{#if p.iv === null}<Mark reason={p.iv_blank_reason ?? '값 없음'} tone="muted" label="풋 IV" />{:else}{n2(p.iv)}{/if}</td>
+              <td class="r tnum">{#if p.open_interest === null}<Mark reason={p.open_interest_blank_reason ?? '값 없음'} tone="muted" label="풋 미결제" />{:else}{count(p.open_interest)}{/if}</td>
+              <td class="r tnum" use:tip={volTip(p)}>{#if p.close === null}<Mark reason={p.close_blank_reason ?? '값 없음'} tone="muted" label="풋 종가" />{:else}{n2(p.close)}{/if}</td>
             </tr>
           {/each}
         </tbody>
