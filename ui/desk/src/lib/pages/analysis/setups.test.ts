@@ -212,7 +212,7 @@ describe('오른쪽 패널 셋업 줄(정민님 10-19)', () => {
     const off = setupBotCell(items[1], ready);
     expect(off.on).toBe(false);
     expect(off.text.startsWith('봇 안 봄')).toBe(true);
-    expect(setupBotCell(items[1], { status: 'NOT_READY', blank_reason: '러너 DB 잠김' })).toMatchObject({ text: '봇 연결 모름 · 러너 DB 잠김', on: false });
+    expect(setupBotCell(items[1], { status: 'NOT_READY', blank_reason: '러너 DB 잠김' })).toMatchObject({ text: '러너 기록 못 읽음 · 러너 DB 잠김', on: false });
     // 러너 기록을 못 읽으면 '안 봄'이라 말하지 않는다
     expect(setupBotCell(items[2], { status: 'NOT_READY', blank_reason: null }).text).not.toContain('안 봄');
     const mismatch = structuredClone(items[0]);

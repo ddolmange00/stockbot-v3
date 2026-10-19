@@ -294,7 +294,7 @@ export function setupBotCell(item: SetupItem, source: RunnerSource | null): Setu
     return { text: `봇 ${state}${why ? ` · ${why}` : ''}`, on: true, tip: runnerNote(item) };
   }
   if (source === null) return { text: `봇 연결 — ${NO_REASON}`, on: false, tip: '이 서버는 러너 연결(runner_source)을 싣지 않음' };
-  if (source.status !== 'READY') return { text: `봇 연결 모름 · ${source.blank_reason ?? say('runtimeSource', source.status, source.status)}`, on: false, tip: null };
+  if (source.status !== 'READY') return { text: `러너 기록 못 읽음 · ${source.blank_reason ?? say('runtimeSource', source.status, source.status)}`, on: false, tip: null };
   const ex = excludedLabel(item.eligibility, item.runner_gate, 'setupEligibilityShort');
   return { text: `봇 안 봄${ex ? ` · ${ex}` : ''}`, on: false, tip: eligibilityText(item.eligibility, item.eligibility_blank_reason, item.runner_gate, item.runner_gate_blank_reason) };
 }
