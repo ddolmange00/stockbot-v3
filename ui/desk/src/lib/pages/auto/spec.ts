@@ -38,7 +38,7 @@ const MARKET_ZONES: ZoneSpec[] = [
     kind: '표',
     content: '종목 · 전략 · 진입 밴드 · 현재가 · 진입까지 % · 만료까지 · 가격 신선도 — [표 | 레이더]. WATCHING/READY 행만, 가상 스크롤',
     data: 'ui.scenario_detail.v1 목록형',
-    popup: '행/점 클릭 · 방향키·Enter → P-02 시나리오',
+    popup: '행/점 클릭 · 방향키·Enter → P-02 셋업',
   },
   {
     id: 'Z5',
@@ -125,7 +125,7 @@ export const AUTO: PageSpec = {
         name: '보유 목록',
         width: 8,
         kind: '표',
-        content: '종목 · 슬리브 · 비중 · 손익 · 논지 상태. "왜 들어갔나·어떤 시나리오였나"는 드로어에서',
+        content: '종목 · 슬리브 · 비중 · 손익 · 논지 상태. "왜 들어갔나·어떤 셋업이었나"는 드로어에서',
         data: 'ui.position_row.v1',
         popup: '행 → P-03',
       },

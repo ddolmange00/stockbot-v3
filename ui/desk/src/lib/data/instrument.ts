@@ -1860,7 +1860,7 @@ function parseBotData(o: Obj, path: string, defects: RowDefect[]): BotData {
     })(),
     judge_blank_reason:
       opt(o, 'judge') === undefined
-        ? '서버가 봇 판단 표를 싣지 않음(이전 판 서버)'
+        ? '서버가 판단 층 표를 싣지 않음(이전 판 서버)'
         : strOrNull(opt(o, 'judge_blank_reason') ?? null, `${path}.judge_blank_reason`),
     timeline: lenientList(has(o, 'timeline', path), `${path}.timeline`, parseTimelineRow, defects, looseId('candidate_id')),
     gaps: parseGaps(has(o, 'gaps', path), `${path}.gaps`),

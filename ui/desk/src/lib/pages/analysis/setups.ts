@@ -178,7 +178,7 @@ export function runnerNote(item: SetupItem): string | null {
   const r = item.runner;
   if (!r) return null;
   const state = r.entry_state ? say('entryState', r.entry_state, r.entry_state) : r.candidate_state ? say('candidateState', r.candidate_state, r.candidate_state) : `상태 — ${NO_REASON}`;
-  const mismatch = r.chart_matches_runner === false ? ' · 차트 값이 러너 시나리오와 다름' : '';
+  const mismatch = r.chart_matches_runner === false ? ' · 차트 값이 봇 셋업 값과 다름' : '';
   const diff = (runnerLevels(r, item) ?? [])
     .filter((l) => l.differs)
     .map((l) => ` · 러너 ${l.tag} ${numberText(Number(l.runner))}(검색식 ${numberText(Number(l.scan))})`)
