@@ -5361,9 +5361,9 @@ mod confluence_gate_tests {
             ..VpStatus::default()
         };
         let hold = level_engine::HoldInputs {
-            trend_quality: None,
-            approach_rvol: None,
-            momentum_atr: None,
+            trend_quality: Some(0.6),
+            approach_rvol: Some(1.4),
+            momentum_atr: Some(0.8),
         };
         let long = "가".repeat(200);
         let mut datum = confluence_datum(&set, &evidence, &vp, &hold)
