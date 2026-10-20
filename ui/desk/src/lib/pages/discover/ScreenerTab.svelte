@@ -25,7 +25,8 @@
   import RowDefects from '../brief/RowDefects.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
   import { discoverState as st } from './state.svelte';
-  import { countText, scoreText } from './view';
+  import { countText } from './view';
+  import ScreenerRankBoard from './ScreenerRankBoard.svelte';
 
   $effect(() => demandTopics('discover-screener', ['screener']));
 
@@ -42,13 +43,8 @@
     return o ? cellEntries(o) : [];
   }
 
-  // 팩터 스크린 표는 50행씩(2026-10-11 감사 — 2,418행을 한 번에 그려 페이지가 14,000px). 시장을 바꾸면 처음 50행부터.
-  const FACTOR_STEP = 50;
-  let factorLimit = $state(FACTOR_STEP);
+  // 팩터 스크린 행은 회사순위 판(섹터 묶음 · 묶음마다 10행씩, 처음엔 두 묶음만 펼침 — 2026-10-11 감사의 2,418행 한 번에 그리기 방지 그대로).
   let factorFor = '';
-  function factorRows<T>(market: string, rows: readonly T[]): readonly T[] {
-    return rows.slice(0, factorFor === market ? factorLimit : FACTOR_STEP);
-  }
   // 꿀종목 입력 표도 20행씩(행마다 조건 네 칸의 근거 문장이 길다).
   const GEM_STEP = 20;
   let gemLimit = $state(GEM_STEP);
@@ -56,7 +52,6 @@
     const m = st.screenerMarket;
     if (m !== factorFor) {
       factorFor = m;
-      factorLimit = FACTOR_STEP;
       gemLimit = GEM_STEP;
     }
   });
@@ -99,31 +94,6 @@
       {@const market = st.screenerMarket}
       {@const m = env.data.markets[market]}
       <div class="grid">
-        <!-- 태그 edge 한 줄 -->
-        <div class="wide">
-          <Section id="{market}-tags" title="태그 적중 한 줄" action={{ href: '/auto/review', label: '복기·검증 →' }}>
-            {#if m.tag_edge}
-              {@const t = m.tag_edge}
-              <p class="line">
-                {t.report_date ?? '—'} 리포트 · 태그 {countText(t.n_tags)}개(FDR 대상 {countText(t.n_tags_in_fdr_family)}) 중 유의 {countText(t.n_significant)}개
-                <span class="dim" use:tip={'생산자의 스크리닝 플래그 — 증명된 edge 가 아니다. 가중 자격 판정은 복기·검증에서.'}>· {t.fdr_method ?? '—'} q ≤ {t.fdr_level ?? '—'}</span>
-              </p>
-              {#if t.significant.length}
-                <ul class="tags">
-                  {#each t.significant as s, i (s.tag ?? i)}
-                    <li>
-                      <Term domain="tag" code={s.tag} />
-                      <span class="dim tnum">처치 {countText(s.treat_n)} · 적중 {share(s.pooled_treat_rate)} vs 대조 {share(s.pooled_control_rate)} · q {s.q_value === null ? '—' : nf3.format(s.q_value)}</span>
-                    </li>
-                  {/each}
-                </ul>
-              {/if}
-            {:else}
-              <p class="blank">{marketWord(market)} 태그 edge — {reasonText(m.tag_edge_blank_reason)}</p>
-            {/if}
-          </Section>
-        </div>
-
         <!-- 팩터 스크린 -->
         <div class="wide">
           <Section
@@ -150,39 +120,34 @@
                   {f.exclusion_reason_count > f.exclusion_top.length ? ` (사유 ${f.exclusion_reason_count}종 중)` : ''}
                 </p>
               {/if}
-              <div class="tbl-wrap">
-                <table class="tbl">
-                  <thead><tr><th class="num">#</th><th>종목</th><th>섹터</th><th class="num">복합</th><th class="num">가치</th><th class="num">품질</th><th class="num">모멘텀</th><th>표지 · 결측</th></tr></thead>
-                  <tbody>
-                    {#each factorRows(market, f.rows) as r, i (`${r.symbol}-${i}`)}
-                      {@const fam = r.family_scores ?? {}}
-                      <tr>
-                        <td class="num tnum dim">{r.position ?? '—'}</td>
-                        <td>
-                          <button type="button" class="link" onclick={(e) => r.symbol && overlays.open('drawer', { type: 'symbol', market, code: r.symbol }, { returnFocus: e.currentTarget })}>{r.name ?? r.symbol ?? '이름 없음'}</button>
-                          <span class="dim mono"> {r.symbol}</span>
-                        </td>
-                        <td>{r.sector ?? '—'}</td>
-                        <td class="num tnum">{scoreText(r.composite_score)}</td>
-                        <td class="num tnum">{scoreText(typeof fam.value === 'number' ? fam.value : null)}</td>
-                        <!-- 품질 팩터군 키 = 미장 quality · 국장 quality_proxy(생산자 이름이 시장마다 다름 — 국장 열이 늘 "—"이던 결함, 2026-10-11 감사). -->
-                        <td class="num tnum">{scoreText(typeof fam.quality === 'number' ? fam.quality : typeof fam.quality_proxy === 'number' ? fam.quality_proxy : null)}</td>
-                        <td class="num tnum">{scoreText(typeof fam.momentum === 'number' ? fam.momentum : null)}</td>
-                        <td class="dim">
-                          {#each r.flags as fl, j (fl)}{j > 0 ? ' · ' : ''}<Term domain="coreFlag" code={fl} />{/each}
-                          {#if r.blank_reasons.length}{r.flags.length ? ' · ' : ''}{#each r.blank_reasons as b, j (b)}{j > 0 ? ' · ' : ''}<Term domain="coreBlank" code={b} />{/each}{/if}
-                        </td>
-                      </tr>
-                    {/each}
-                  </tbody>
-                </table>
-              </div>
-              {#if f.rows.length > factorLimit}
-                <button type="button" class="more" onclick={() => (factorLimit += FACTOR_STEP)}>더 보기 · {f.rows.length - factorLimit}행 남음</button>
-              {/if}
-              <p class="note">복합 점수는 백분위 가중평균(0–100)이지 기대수익률이 아니다(생산자 문구). 표 순서 = 파일 순서.</p>
+              <ScreenerRankBoard {f} {market} />
             {:else}
               <p class="blank">{marketWord(market)} 팩터 스크린 — {reasonText(m.factor_screen_blank_reason)}</p>
+            {/if}
+          </Section>
+        </div>
+
+        <!-- 태그 edge 한 줄 -->
+        <div class="wide">
+          <Section id="{market}-tags" title="태그 적중 한 줄" action={{ href: '/auto/review', label: '복기·검증 →' }}>
+            {#if m.tag_edge}
+              {@const t = m.tag_edge}
+              <p class="line">
+                {t.report_date ?? '—'} 리포트 · 태그 {countText(t.n_tags)}개(FDR 대상 {countText(t.n_tags_in_fdr_family)}) 중 유의 {countText(t.n_significant)}개
+                <span class="dim" use:tip={'생산자의 스크리닝 플래그 — 증명된 edge 가 아니다. 가중 자격 판정은 복기·검증에서.'}>· {t.fdr_method ?? '—'} q ≤ {t.fdr_level ?? '—'}</span>
+              </p>
+              {#if t.significant.length}
+                <ul class="tags">
+                  {#each t.significant as s, i (s.tag ?? i)}
+                    <li>
+                      <Term domain="tag" code={s.tag} />
+                      <span class="dim tnum">처치 {countText(s.treat_n)} · 적중 {share(s.pooled_treat_rate)} vs 대조 {share(s.pooled_control_rate)} · q {s.q_value === null ? '—' : nf3.format(s.q_value)}</span>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
+            {:else}
+              <p class="blank">{marketWord(market)} 태그 edge — {reasonText(m.tag_edge_blank_reason)}</p>
             {/if}
           </Section>
         </div>
@@ -354,10 +319,6 @@
     border-top: 1px solid var(--line);
     vertical-align: top;
     overflow-wrap: anywhere;
-  }
-
-  .tbl .num {
-    text-align: right;
   }
 
   .gem-counts,
