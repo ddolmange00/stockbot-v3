@@ -10596,8 +10596,8 @@ impl Runner {
         // One first-filter verdict per instrument and pass: an instrument's candidates share it
         // (2026-10-20 the pass judged it once per candidate, ~3,600 a minute, up to 36 s).
         let mut screened: BTreeMap<
-            (MarketId, String),
-            Result<super::candidate_lists::FirstFilter, String>,
+            (&'static str, String),
+            std::result::Result<super::candidate_lists::FirstFilter, String>,
         > = BTreeMap::new();
         for record in self.scan.candidates().iter() {
             let instrument = record.id().instrument_id();
@@ -10614,7 +10614,7 @@ impl Runner {
             // junk rule takes the row off both lists (display only: the candidate keeps its life).
             let mut screen = || {
                 screened
-                    .entry((market, instrument.to_owned()))
+                    .entry((market.code(), instrument.to_owned()))
                     .or_insert_with(|| {
                         let calendar = self.composition.boot.calendar(market);
                         completed_session(calendar, now_ns).map_or_else(
