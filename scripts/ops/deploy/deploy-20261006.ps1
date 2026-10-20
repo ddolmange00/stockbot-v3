@@ -10,7 +10,7 @@
   One function per step, each checked before and after; the first failed check stops the run
   (nothing is rolled back automatically -- that is the lead's call: -Rollback).
 
-    a  build      cargo build --release (CARGO_BUILD_JOBS=2) of every installed binary; the release's stockcore
+    a  build      cargo build --release (CARGO_BUILD_JOBS=-BuildJobs, default 6) of every installed binary; the release's stockcore
                   wheel (reused from <WheelRoot>\<commit> when no stock-py build input differs from the release -
                   crates' tests/, benches/ and examples/ aside - the one venv-desk holds first; else built with
                   maturin into <WheelRoot>\<release>); desk dist into a staging dir; C:\stock\src checked out at the
@@ -212,6 +212,8 @@ param(
     [string]$StockRoot = 'C:\stock',
     [string]$Stamp = '20261019',
     [int]$StartTimeoutMs = 900000,
+    # cargo jobs of step a (RUNNER-LOOP-1020 E1; was a fixed 2).
+    [int]$BuildJobs = 6,
     # [supervisor] log_dir / log_max_bytes / log_keep written into deploy.toml when it names no log_dir (step f).
     [string]$StackLogDir = 'C:/stock/logs',
     [long]$StackLogMaxBytes = 67108864,
@@ -1594,7 +1596,10 @@ function Step-A-Build {
     if ($IsolatedDeclared) { Assert-IsolatedIdentity }
 
     $started = Get-Date
-    $env:CARGO_BUILD_JOBS = '2'
+    # Step c has made sure no stack process runs, so the build has the machine: the two release
+    # builds of stock-host (the --bins build, the paper execd) took 10m43s and 9m30s at two jobs
+    # (2026-10-20, RUNNER-LOOP-1020 E1). -BuildJobs lowers it when another session builds too.
+    $env:CARGO_BUILD_JOBS = "$BuildJobs"
     $env:CARGO_TARGET_DIR = $TargetDir
     $cargoArgs = @('build', '--release', '--locked', '--manifest-path', (Join-Path $Repo 'rust\Cargo.toml'))
     foreach ($p in $CargoPackages) { $cargoArgs += @('-p', $p) }
