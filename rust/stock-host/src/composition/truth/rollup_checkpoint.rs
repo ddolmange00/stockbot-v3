@@ -106,7 +106,7 @@ impl RuntimeComposition {
             .collect();
         Ok(RollupCheckpoint {
             schema: "rollup_checkpoint.v1".into(),
-            semantic_config_hash: self.boot.config.semantic_hash()?,
+            semantic_config_hash: self.semantic_hash()?,
             captured_at_ns: self.last_time.unix_ns,
             layout_hash: self.rollup_layout_hash()?,
             bars,
@@ -148,7 +148,7 @@ impl RuntimeComposition {
                 .as_ref()
                 .is_some_and(|weekly| !weekly.lanes.is_empty())
             || saved.schema != "rollup_checkpoint.v1"
-            || saved.semantic_config_hash != self.boot.config.semantic_hash()?
+            || saved.semantic_config_hash != self.semantic_hash()?
             || saved.layout_hash != self.rollup_layout_hash()?
             || saved.captured_at_ns < 0
             || saved.captured_at_ns > self.last_time.unix_ns

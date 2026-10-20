@@ -545,9 +545,23 @@ pub struct RuntimeComposition {
     /// [`LANE_FAULTS_KEPT`]; the rest counted in `lane_faults_dropped`.
     lane_faults: Vec<LaneFault>,
     lane_faults_dropped: usize,
+    /// [`RuntimeConfigSnapshot::semantic_hash`] of the boot's configuration, which never changes
+    /// after the boot: the hash clones and serializes the whole configuration, and every view
+    /// stated it once per binding — 2026-10-20 the drain of one tick took up to 20 s.
+    semantic_hash_memo: std::sync::OnceLock<String>,
 }
 
 impl RuntimeComposition {
+    /// The boot configuration's semantic hash, computed once ([`Self::semantic_hash_memo`]).
+    pub(super) fn semantic_hash(&self) -> Result<String> {
+        if let Some(hash) = self.semantic_hash_memo.get() {
+            return Ok(hash.clone());
+        }
+        let hash = self.boot.config.semantic_hash()?;
+        let _ = self.semantic_hash_memo.set(hash.clone());
+        Ok(hash)
+    }
+
     pub fn new(boot: BootInputs, now: Time) -> Result<Self> {
         if now.unix_ns < 0 || now.monotonic_ns < 0 {
             return Err(contract("invalid boot clock"));
@@ -570,6 +584,7 @@ impl RuntimeComposition {
             pending_coverage: BTreeMap::new(),
             lane_faults: Vec::new(),
             lane_faults_dropped: 0,
+            semantic_hash_memo: std::sync::OnceLock::new(),
         })
     }
 
@@ -1186,7 +1201,7 @@ impl RuntimeComposition {
         }
         Ok(Some(TruthLaneCheckpoint {
             schema: "truth_lane.v1".into(),
-            semantic_config_hash: self.boot.config.semantic_hash()?,
+            semantic_config_hash: self.semantic_hash()?,
             route: route.into(),
             instrument: instrument.into(),
             captured_at_ns: at,
@@ -1224,7 +1239,7 @@ impl RuntimeComposition {
                 "truth checkpoint restore requires a fresh composition and a valid delivery watermark",
             ));
         }
-        let expected = self.boot.config.semantic_hash()?;
+        let expected = self.semantic_hash()?;
         let mut staged = CommonTruth::default();
         let mut keys = BTreeSet::new();
         for row in saved {
@@ -1346,7 +1361,7 @@ impl RuntimeComposition {
         }
         let delta = TruthCheckpointDelta {
             schema: "truth_delta.v1".into(),
-            semantic_config_hash: self.boot.config.semantic_hash()?,
+            semantic_config_hash: self.semantic_hash()?,
             captured_at_ns: self.last_time.unix_ns,
             delivery_watermark: self.next_seq,
             clock_healthy: self.clock_healthy,
@@ -1363,7 +1378,7 @@ impl RuntimeComposition {
         if saved.tick_seq == 0
             || saved.journal_seq == 0
             || !saved.header.lanes.is_empty()
-            || saved.header.semantic_config_hash != self.boot.config.semantic_hash()?
+            || saved.header.semantic_config_hash != self.semantic_hash()?
             || saved.header.captured_at_ns > self.last_time.unix_ns
             || saved.lanes.iter().any(|lane| {
                 lane.captured_at_ns > saved.header.captured_at_ns
@@ -1388,7 +1403,7 @@ impl RuntimeComposition {
         if saved.captured_at_ns != self.last_time.unix_ns
             || saved.delivery_watermark != self.next_seq
             || saved.clock_healthy != self.clock_healthy
-            || saved.semantic_config_hash != self.boot.config.semantic_hash()?
+            || saved.semantic_config_hash != self.semantic_hash()?
         {
             return Ok(());
         }
@@ -2007,7 +2022,7 @@ impl RuntimeComposition {
             session: calendar.session_state(now_ns).ok(),
             calendar_revision: calendar.revision().to_string(),
             session_revision: self.boot.config.session_revision.clone(),
-            semantic_config_hash: self.boot.config.semantic_hash()?,
+            semantic_config_hash: self.semantic_hash()?,
             clock_healthy: self.clock_healthy,
             capabilities: BTreeMap::new(),
             facts: BTreeMap::new(),
@@ -2022,7 +2037,7 @@ impl RuntimeComposition {
         {
             let id = CapabilityId(binding.capability.clone());
             let (mut quality, mut observed, mut revision) =
-                (Quality::Missing, now_ns, self.boot.config.semantic_hash()?);
+                (Quality::Missing, now_ns, self.semantic_hash()?);
             let mut observations = 0;
             if let Some(lane) = self
                 .truth

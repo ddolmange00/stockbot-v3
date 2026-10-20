@@ -66,7 +66,7 @@ impl RuntimeComposition {
             .collect::<Result<Vec<_>>>()?;
         Ok(StreamCheckpoint {
             schema: "composition_stream.v1".into(),
-            semantic_config_hash: self.boot.config.semantic_hash()?,
+            semantic_config_hash: self.semantic_hash()?,
             captured_at_ns: self.last_time.unix_ns,
             pipelines,
         })
@@ -78,7 +78,7 @@ impl RuntimeComposition {
         if !self.queue.is_empty()
             || !self.pipelines.is_empty()
             || saved.schema != "composition_stream.v1"
-            || saved.semantic_config_hash != self.boot.config.semantic_hash()?
+            || saved.semantic_config_hash != self.semantic_hash()?
             || saved.captured_at_ns < 0
             || saved.captured_at_ns > self.last_time.unix_ns
         {

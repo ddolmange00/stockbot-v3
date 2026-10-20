@@ -2926,6 +2926,16 @@ pub struct Runner {
     sector_index_book: super::sector_index::SectorIndexBook,
     /// The US index ETFs the last tick read (`sector_index.rs`, lead 46 2026-10-13).
     us_sector_index_book: super::sector_index::SectorIndexBook,
+    /// [`Runner::sector_members`] of one market at one instant, read again by every account and
+    /// every caller of that instant: the walk covers the whole universe (2026-10-20 it ran per
+    /// account per tick inside `tick.plan.entries`).
+    sector_members_memo: std::sync::Mutex<
+        Option<(
+            MarketId,
+            i64,
+            Vec<stock_features::score_inputs::SectorMember>,
+        )>,
+    >,
     /// The intraday lanes' lake seeds (`lake_intraday.rs`): one per daily
     /// feed — its market and instruments, the lake root's minute history.
     /// Empty without a lake root.
@@ -3094,6 +3104,15 @@ fn elapsed(from: i64, to: i64) -> Option<u64> {
 
 /// Closes one OPS-15 tick stage ([`TickReport::stage_ns`]) at a fresh engine
 /// instant and opens the next at it.
+/// [`stage_mark`] on the wall clock (`Runner::tick`'s `wall` stages).
+fn wall_mark(from: &mut std::time::Instant, report: &mut TickReport, stage: &'static str) {
+    report.stage_ns.push((
+        stage,
+        u64::try_from(from.elapsed().as_nanos()).unwrap_or(u64::MAX),
+    ));
+    *from = std::time::Instant::now();
+}
+
 fn stage_mark(
     clock: &mut impl Clock,
     from: &mut i64,
@@ -4441,6 +4460,7 @@ impl Runner {
             us_rank_book: super::ranks::RankBook::no_source(MarketId::Us),
             sector_index_book: super::sector_index::SectorIndexBook::no_source(),
             us_sector_index_book: super::sector_index::SectorIndexBook::no_source(),
+            sector_members_memo: std::sync::Mutex::new(None),
             intraday_seeds,
             intraday_seeded: BTreeMap::new(),
             intraday_drain_due: false,
@@ -6296,6 +6316,9 @@ impl Runner {
         let exits_first = self.exits_first;
         let mut report = TickReport::new(now, exits_first);
         let mut stage_from = now.monotonic_ns;
+        // The same stages on the wall clock (`wall.<stage>`): the runner's clock is scripted in a
+        // replay, where the stages above read 0 (2026-10-20).
+        let mut wall = std::time::Instant::now();
         let tick_seq = self
             .tick_seq
             .checked_add(1)
@@ -6309,19 +6332,38 @@ impl Runner {
 
         // ① ② ③ inputs, journal, drain — the derivations included.
         self.probe_daily(now, &mut report);
+        wall_mark(&mut wall, &mut report, "wall.tick.inputs.probe_daily");
         self.seed_intraday_due(now, false)?;
+        wall_mark(&mut wall, &mut report, "wall.tick.inputs.seed");
         self.refresh_tails(now, &mut report);
+        wall_mark(&mut wall, &mut report, "wall.tick.inputs.tails");
         let applied = self.drain_inputs(now, budget, &mut report)?;
+        wall_mark(&mut wall, &mut report, "wall.tick.inputs.drain");
         // A seed's queued facts drain with the tick's own (`seed_intraday_due`).
         let drained = !applied.is_empty() || std::mem::take(&mut self.intraday_drain_due);
         let mut views = if drained {
             let truth = self.drain_truth(truth_time(now), &mut report.refusals)?;
             report.bar_refusals += truth.bar_refusals;
             report.derived = truth.derived;
+            for (name, ns) in [
+                ("wall.tick.inputs.truth.drain", truth.spent_ns[0]),
+                ("wall.tick.inputs.truth.observe", truth.spent_ns[1]),
+                ("wall.tick.inputs.truth.derive", truth.spent_ns[2]),
+                ("wall.tick.inputs.truth.publish", truth.spent_ns[3]),
+                (
+                    "wall.tick.inputs.truth.rounds_x1e6",
+                    truth.rounds as u128 * 1_000_000,
+                ),
+            ] {
+                report
+                    .stage_ns
+                    .push((name, u64::try_from(ns).unwrap_or(u64::MAX)));
+            }
             truth.views
         } else {
             Vec::new()
         };
+        wall_mark(&mut wall, &mut report, "wall.tick.inputs.truth");
         if drained {
             let refreshed =
                 self.refresh_daily_inputs(&applied, &views, truth_time(now), &mut report.refusals)?;
@@ -6329,11 +6371,13 @@ impl Runner {
             report.derived += refreshed.derived;
             views.extend(refreshed.views);
         }
+        wall_mark(&mut wall, &mut report, "wall.tick.inputs.refresh_daily");
         report.inputs = applied.len();
         report.views = views.len();
         let catching_up = self.catching_up()?;
         report.catching_up = catching_up;
         stage_mark(clock, &mut stage_from, &mut report, "tick.inputs")?;
+        wall_mark(&mut wall, &mut report, "wall.tick.inputs");
         // The tick takes decisions: not exits first, not catching up.
         let decides = !exits_first && !catching_up;
         let mut gathered = Gathered::default();
@@ -6364,6 +6408,7 @@ impl Runner {
         stage_from = events_mono;
         let (execution_cursor, filled) = self.execution(host, at, &mut gathered, &mut report)?;
         stage_mark(clock, &mut stage_from, &mut report, "tick.execution")?;
+        wall_mark(&mut wall, &mut report, "wall.tick.execution");
 
         // ④¼ a human protective handoff whose own TTL has passed stops holding its lot
         // (`HostService::expire_protect_handoffs`) — after the execution events, so a fill
@@ -6392,6 +6437,7 @@ impl Runner {
         self.state_live_room(host, &gathered)?;
         self.manage_step(host, &views, &reads, at, &mut gathered, &mut report)?;
         stage_mark(clock, &mut stage_from, &mut report, "tick.manage")?;
+        wall_mark(&mut wall, &mut report, "wall.tick.manage");
 
         // ⑥ decision inputs and the scan — the boot's views with the tick's
         // own at the first tick that decides (module doc, "Boot" step 6);
@@ -6436,6 +6482,7 @@ impl Runner {
             decisions = Some(InjectedWire::of(&injected));
             self.apply_injected(injected, at, &mut gathered, &mut drafts, &mut report);
             stage_mark(clock, &mut stage_from, &mut report, "tick.decision_inputs")?;
+            wall_mark(&mut wall, &mut report, "wall.tick.decision_inputs");
             match self.scan.on_timer(at, self.seq) {
                 Ok(outputs) => self.scan_outputs(outputs, &mut gathered, &mut drafts, &mut report),
                 Err(error) => report.refuse("scan.on_timer", error.code(), &error),
@@ -6464,6 +6511,7 @@ impl Runner {
                 }
             }
             stage_mark(clock, &mut stage_from, &mut report, "tick.scan")?;
+            wall_mark(&mut wall, &mut report, "wall.tick.scan");
             if !views.is_empty() {
                 report
                     .reaction_ns
@@ -6543,6 +6591,8 @@ impl Runner {
         plan_part(&mut report, "tick.plan.entries");
 
         stage_mark(clock, &mut stage_from, &mut report, "tick.plan")?;
+
+        wall_mark(&mut wall, &mut report, "wall.tick.plan");
         // The gate preview's accounts, before the commit takes the tick's
         // plans (`gate_preview.rs`).
         let preview = (decides && self.gate_preview_due(now.unix_ns))
@@ -6698,6 +6748,7 @@ impl Runner {
         let judged = std::mem::take(&mut report.junk_judged);
         report.junk_health = self.fold_junk_census(judged);
         stage_mark(clock, &mut stage_from, &mut report, "tick.commit")?;
+        wall_mark(&mut wall, &mut report, "wall.tick.commit");
         // ⑧½ the gate preview (`gate_preview.rs`): after the commit, which
         // cannot see it; a refused commit restored the scan — none then.
         if let Some(accounts) = preview
@@ -6705,10 +6756,12 @@ impl Runner {
         {
             report.gate_preview = Some(self.preview_gates(&views, &accounts, at));
             stage_mark(clock, &mut stage_from, &mut report, "tick.preview")?;
+            wall_mark(&mut wall, &mut report, "wall.tick.preview");
         }
         // ⑨ sessions over: seal and register trials.
         self.seal_runs(host, now, &mut report)?;
         stage_mark(clock, &mut stage_from, &mut report, "tick.seal")?;
+        wall_mark(&mut wall, &mut report, "wall.tick.seal");
         Ok(report)
     }
 
@@ -7330,14 +7383,20 @@ impl Runner {
         let mut drained = Drained::default();
         let mut last_routes: BTreeMap<String, usize> = BTreeMap::new();
         for round in 0..DERIVE_ROUNDS {
+            drained.rounds = round + 1;
+            let part = std::time::Instant::now();
             let views = self.composition.drain(at).map_err(composition)?;
+            drained.spent_ns[0] += part.elapsed().as_nanos();
             if views.is_empty() {
                 return Ok(drained);
             }
             let mut derived = Vec::new();
             for view in &views {
+                let part = std::time::Instant::now();
                 drained.bar_refusals += self.observe_view(view);
                 self.ensure_session_inputs(view, refusals);
+                drained.spent_ns[1] += part.elapsed().as_nanos();
+                let part = std::time::Instant::now();
                 if let Some(derivation) = self.derivation.as_mut() {
                     // The board the regime is read on, as of the view (SB-56,
                     // `derive_regime.rs` "Boards"), as the relative strength's (`rs_index`).
@@ -7361,6 +7420,7 @@ impl Runner {
                         )),
                     }
                 }
+                drained.spent_ns[2] += part.elapsed().as_nanos();
             }
             drained.views.extend(views);
             if derived.is_empty() {
@@ -7373,7 +7433,10 @@ impl Runner {
                     by
                 });
             }
-            if let Err(error) = self.composition.publish_derived(derived, at) {
+            let part = std::time::Instant::now();
+            let published = self.composition.publish_derived(derived, at);
+            drained.spent_ns[3] += part.elapsed().as_nanos();
+            if let Err(error) = published {
                 refusals.push(format!(
                     "derive.publish: DERIVED_FACTS_REFUSED: {count} facts: {error}"
                 ));
@@ -10192,7 +10255,19 @@ impl Runner {
             MarketId::Us => &self.us_rank_book,
         };
         sources.set_ranks(market, rank_view(ranks));
-        sources.set_sector_members(market, self.sector_members(market, ranks, now_ns));
+        let memo = self.sector_members_memo.lock().ok().and_then(|memo| {
+            memo.as_ref()
+                .filter(|(of, at, _)| *of == market && *at == now_ns)
+                .map(|(_, _, members)| members.clone())
+        });
+        let members = memo.unwrap_or_else(|| {
+            let members = self.sector_members(market, ranks, now_ns);
+            if let Ok(mut memo) = self.sector_members_memo.lock() {
+                *memo = Some((market, now_ns, members.clone()));
+            }
+            members
+        });
+        sources.set_sector_members(market, members);
         if market == MarketId::Kr {
             sources.set_kr_list_receipts(list_receipts(self.lake_inputs.kr_list_receipts(now_ns)));
         }
@@ -10518,6 +10593,12 @@ impl Runner {
         };
         self.refresh_list_previews(now_ns);
         let mut pass = ListsPass::default();
+        // One first-filter verdict per instrument and pass: an instrument's candidates share it
+        // (2026-10-20 the pass judged it once per candidate, ~3,600 a minute, up to 36 s).
+        let mut screened: BTreeMap<
+            (MarketId, String),
+            Result<super::candidate_lists::FirstFilter, String>,
+        > = BTreeMap::new();
         for record in self.scan.candidates().iter() {
             let instrument = record.id().instrument_id();
             let Some(market) = self.display_market(instrument) else {
@@ -10531,20 +10612,25 @@ impl Runner {
             let id = record.id().as_str().to_owned();
             // FLOW-1018 §1-1 / §1-3 (T1.1): the instrument's first-filter screen now — a holding
             // junk rule takes the row off both lists (display only: the candidate keeps its life).
-            let screen = || {
-                let calendar = self.composition.boot.calendar(market);
-                completed_session(calendar, now_ns).map_or_else(
-                    || Ok(super::candidate_lists::first_filter_unplaced()),
-                    |completed| {
-                        super::candidate_lists::first_filter(&junk_filter::judge_at(
-                            &self.lake_inputs,
-                            market,
-                            instrument,
-                            (completed, calendar),
-                            now_ns,
-                        ))
-                    },
-                )
+            let mut screen = || {
+                screened
+                    .entry((market, instrument.to_owned()))
+                    .or_insert_with(|| {
+                        let calendar = self.composition.boot.calendar(market);
+                        completed_session(calendar, now_ns).map_or_else(
+                            || Ok(super::candidate_lists::first_filter_unplaced()),
+                            |completed| {
+                                super::candidate_lists::first_filter(&junk_filter::judge_at(
+                                    &self.lake_inputs,
+                                    market,
+                                    instrument,
+                                    (completed, calendar),
+                                    now_ns,
+                                ))
+                            },
+                        )
+                    })
+                    .clone()
             };
             match (
                 place(record, session, now_ns),
@@ -16178,6 +16264,10 @@ struct Drained {
     views: Vec<TruthView>,
     derived: usize,
     bar_refusals: usize,
+    /// Wall time of [`Runner::drain_truth`]'s parts, ns: the composition's drains, the views'
+    /// observation, the derivations, the publications of what they derived; then the rounds.
+    spent_ns: [u128; 4],
+    rounds: usize,
 }
 
 /// The candidate records of the snapshot, by id.
