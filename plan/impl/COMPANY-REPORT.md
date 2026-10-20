@@ -292,9 +292,17 @@ R1 엔진·검사기·큐·저장·라우트·워커 + 묶음(있는 데이터·
 - 1·4·12주 뒤 코드가 채점: 기간 수익률(지수 대비) 부호 vs stance, FLIP 조건 충족 여부. 결과는 리포트 다음 판의 근거(`THS-*`)와 데스크 표.
 - 축 가중치(9-2)는 이 채점이 충분히 쌓인 뒤 측정으로 정한다 — 그 전 동일 가중 표시값 유지.
 
-### 9-7. 데이터 공백 원인 (조사 중 — 2026-10-20 005930 빈칸 13표)
+### 9-7. 데이터 공백 원인 (2026-10-20 005930 빈칸 13표, 조사 결과)
 
-(조사 결과로 채움: 빈칸 코드 → 생산자 → 예약·마지막 실행 → 원인 → 정형 API 여부 → 고칠 크기)
+| 원인 | 빈칸 | 조치 |
+|---|---|---|
+| **Rust DART 접속 불가**: 서버 = TLS 1.2 RSA 키교환만(openssl 실측), rustls 미지원 → `stock-filings` dart-* 전부 `*_TRANSPORT`(10-19·20, 호출당 ≈ 30 s, 작업이 받기 상한까지 소모) | segments · relations · major_holders · insider_trades · risk_factors · risk_disclosures(공시 목록) · dart-documents 본문 | 25deca45d `dart_client()` = native-tls(schannel), 정민님 승인 10-20 — 설치 뒤 각 작업 첫 실행으로 확인 |
+| `statements` 생산 = 결산월(`kis_value_master.fiscal_month`)이 10-20 08:17 처음 적재(전 종목 `without_fiscal_month`) | 손익·재무상태·현금흐름 세부 행(매출원가·capex…) | 10-20 22:20 생산 결과 확인(미확인) |
+| 생산 코드 없음 | KR 실적 서프라이즈(SURPRISE 는 US Finnhub 만) · 배당 이력(`alotMatter` 미호출, KSD 행 금액 없음) · 상장일 · 임직원 수(`empSttus`) | 코드 추가 |
+| 실제로 없음 | CB·BW·EB(삼성 2015 뒤 발행 없음) · 유상증자 · 보호예수 | 문구: '미수집' 과 '발행 없음' 구분 |
+| 묶음 진단 CLI 를 `--runtime-state`·`--shadow-config` 없이 돌림 | chart · chart_levels (진단 출력만; 워커 실행은 두 플래그 있음) | 없음 |
+
+공시 본문 크기(옛 Python `filing_documents.v1` KR 8,816건 표본, 태그 제거 글자 수 중앙값): 주요사항보고서 5.2k · 임원소유 1.5k · 대량보유 6.5k · 주총소집 14.5k · 반기 175k · 사업보고서 218k(최대 984k). 토큰 수는 미측정 — 9-5 비용 추정은 이 표본으로 다시 잰다.
 
 ### 9-8. 순서
 
