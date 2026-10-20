@@ -13469,6 +13469,25 @@ impl Runner {
                 let since = held.0;
                 if now_ns.saturating_sub(since) < TRUTH_HOLD_NS {
                     report.account_note(account, row.candidate_id(), "HELD_FOR_TRUTH", detail);
+                    // The trigger goes on the account's tape now, under the sequence this tick
+                    // issued it: the retry's plan hangs under it, and a link first written at a
+                    // later tick would carry a sequence that tick did not issue.
+                    if let Some(draft) = mine
+                        .iter()
+                        .find(|draft| &draft.candidate_id == row.candidate_id())
+                        && self
+                            .paper_truth_lapsed
+                            .get(&(account.to_owned(), row.candidate_id().as_str().to_owned()))
+                            .is_some_and(|(since, _)| *since == now_ns)
+                    {
+                        gathered.links.extend(
+                            draft
+                                .links
+                                .iter()
+                                .map(|link| (account.to_owned(), link.clone())),
+                        );
+                        gathered.accounts.insert(account.to_owned());
+                    }
                     continue;
                 }
             }
