@@ -14,7 +14,12 @@
   import OrderBookPanel from '../OrderBookPanel.svelte';
   import SetupList from './SetupList.svelte';
   import { contractGaps } from '../../../shell/gaps.svelte';
-  import { untrack } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
+  import type { FlowIntradayData } from '../../../data/flowIntraday';
+  import { kstHm } from '../../../format';
+  import { now } from '../../../now.svelte';
+  import { priceText } from '../view';
+  import { tip } from '../../../shell/tooltip.svelte';
 
   let {
     market,
@@ -26,6 +31,10 @@
     onpick,
     loaded = false,
     unfollowed = null,
+    bookHref = null,
+    flow = null,
+    scenario,
+    next,
   }: {
     market: 'KR' | 'US';
     live?: LiveMessage | null;
@@ -41,6 +50,14 @@
     loaded?: boolean;
     /** 보유 중인데 공시가 '자동 청산 없는 동결'로 분류됐으면 그 공시 한 줄(제목·접수일) — 없으면 null. */
     unfollowed?: { title: string; filed_on: string | null } | null;
+    /** v2 — 호가·체결 탭 주소(1호가 옆 [10단 호가 →]). 주면 호가 칸이 1호가 + 스프레드로 줄어든다. */
+    bookHref?: string | null;
+    /** 장중 수급(`ui.instrument_flow_intraday.v1`) — 오늘 수급 칸. */
+    flow?: FlowIntradayData | null;
+    /** 시나리오 칸(러너 계획 요약 — 부모의 SummaryLines). */
+    scenario?: Snippet;
+    /** 다음 일정 칸(부모의 일정 블록). */
+    next?: Snippet;
   } = $props();
 
   const b = $derived(bot?.data ?? null);
@@ -62,6 +79,33 @@
   const levels = $derived(live?.quote?.levels.length ?? 0);
   const depth = $derived(deep ? 10 : 5);
 
+  /** 1호가 스프레드 — 매도1 − 매수1(서버 두 값의 차) · 매수1 대비 %. 한쪽이 없으면 없음. */
+  const spread = $derived.by(() => {
+    const q = live?.quote;
+    const a = Number(q?.levels[0]?.ask ?? q?.ask);
+    const bd = Number(q?.levels[0]?.bid ?? q?.bid);
+    if (!q || !Number.isFinite(a) || !Number.isFinite(bd) || a <= 0 || bd <= 0) return null;
+    return { abs: a - bd, pct: ((a - bd) / bd) * 100 };
+  });
+  const sh = new Intl.NumberFormat('ko-KR', { signDisplay: 'exceptZero' });
+  /** 오늘 수급 줄 — 서버 장중 집계(수량, 주) 그대로. 값이 없으면 서버 사유. */
+  const flowRows = $derived.by(() => {
+    if (!flow) return [];
+    const s = flow.summary;
+    const est = flow.investor.estimate.at(-1) ?? null;
+    const why = (k: string) => s.reasons[k] ?? flow.investor.blank_reason ?? flow.investor.status_reason ?? '값 없음';
+    const rows: { n: string; v: number | null; why: string | null; tip: string | null }[] = [
+      { n: '외국계 창구', v: s.foreign_member_net_qty, why: s.foreign_member_net_qty === null ? why('foreign_member_net_qty') : null, tip: '외국계 증권사 회원사 순매수(수량)' },
+    ];
+    if (est) {
+      rows.push({ n: '외인 가집계', v: est.foreign_net_qty, why: est.foreign_net_qty === null ? '이 회차에 값 없음' : null, tip: '거래소 장중 투자자 가집계(수량)' });
+      rows.push({ n: '기관 가집계', v: est.institution_net_qty, why: est.institution_net_qty === null ? '이 회차에 값 없음' : null, tip: '거래소 장중 투자자 가집계(수량)' });
+    }
+    rows.push({ n: '프로그램', v: s.program_net_qty, why: s.program_net_qty === null ? why('program_net_qty') : null, tip: '프로그램 순매수(수량)' });
+    return rows;
+  });
+  const flowMax = $derived(Math.max(1, ...flowRows.map((r) => Math.abs(r.v ?? 0))));
+
   function openPosition(e: Event, id: string) {
     overlays.open('drawer', { type: 'runtimePosition', id }, { returnFocus: e.currentTarget as HTMLElement });
   }
@@ -75,6 +119,14 @@
     </div>
   {/if}
 
+  {#if bookHref}
+  <!-- v2(시안 V2StockChart): 1호가 + 스프레드, 10단은 호가·체결 탭. -->
+  <section class="blk" aria-label="1호가">
+    <div class="hd rule"><h2>1호가</h2><a class="lk" href={bookHref}>10단 호가 →</a></div>
+    <OrderBookPanel {live} {market} depth={1} />
+    {#if spread}<p class="kv tnum"><span class="k">스프레드</span><span>{priceText(String(spread.abs))}</span><span class="k">{spread.pct.toFixed(2)}%</span></p>{/if}
+  </section>
+  {:else}
   <section class="blk" aria-label="호가">
     <div class="hd rule">
       <h2>호가</h2>
@@ -85,8 +137,16 @@
     </div>
     <OrderBookPanel {live} {market} {depth} />
   </section>
+  {/if}
 
   <SetupList {market} {setups} {bars} {selected} {onpick} {loaded} />
+
+  {#if scenario}
+    <section class="blk" aria-label="시나리오">
+      <div class="hd rule"><h2>시나리오</h2><span class="meta">러너 계획 · E 진입 · X 무효 · H 손절</span></div>
+      {@render scenario()}
+    </section>
+  {/if}
 
   <section class="blk" aria-label="관리">
     <div class="hd rule"><h2>관리</h2>{#if held.length}<span class="meta tnum">{qty.format(heldQty)}주</span>{/if}</div>
@@ -101,6 +161,39 @@
       <p class="dim">러너 사실 받는 중</p>
     {/if}
   </section>
+
+  {#if bookHref}
+    <section class="blk" aria-label="오늘 수급">
+      <div class="hd rule"><h2>오늘 수급</h2>{#if flow?.investor.as_of}<span class="meta tnum">장중 {kstHm(flow.investor.as_of, now.ms)} · 수량(주)</span>{/if}</div>
+      {#if !flow}
+        <p class="dim">장중 수급 받는 중</p>
+      {:else if flow.market === 'US'}
+        <p class="none">미장 장중 투자자 수급 — 원천 없음(FINRA 약관으로 정지)</p>
+      {:else if !flowRows.length}
+        <p class="none">{flow.investor.blank_reason ?? flow.investor.status_reason ?? '장중 수급 값 없음'}</p>
+      {:else}
+        {#each flowRows as r (r.n)}
+          <div class="fl" use:tip={r.tip}>
+            <span class="fn">{r.n}</span>
+            {#if r.v !== null}
+              <span class="fb" aria-hidden="true"><i style:left={r.v >= 0 ? '50%' : `${50 - (Math.abs(r.v) / flowMax) * 50}%`} style:width="{(Math.abs(r.v) / flowMax) * 50}%" class:up={r.v > 0} class:down={r.v < 0}></i></span>
+              <span class="fv tnum" class:up={r.v > 0} class:down={r.v < 0}>{sh.format(r.v)}</span>
+            {:else}
+              <span class="fw">{r.why}</span>
+            {/if}
+          </div>
+        {/each}
+        {#if flow.investor.status !== 'LIVE' && flow.investor.status_reason}<p class="dim">{flow.investor.status_reason}</p>{/if}
+      {/if}
+    </section>
+  {/if}
+
+  {#if next}
+    <section class="blk" aria-label="다음 일정">
+      <div class="hd rule"><h2>다음 일정</h2></div>
+      {@render next()}
+    </section>
+  {/if}
 </div>
 
 <style>
@@ -171,6 +264,83 @@
 
 
 
+
+  .lk {
+    margin-left: auto;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+    text-decoration: none;
+  }
+
+  .lk:hover {
+    color: var(--pt);
+  }
+
+  .kv {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 0 16px;
+    padding: 5px 0;
+    font-size: var(--fs-14);
+  }
+
+  .kv .k {
+    color: var(--ink3);
+  }
+
+  .fl {
+    display: grid;
+    grid-template-columns: 84px minmax(0, 1fr) 96px;
+    gap: 10px;
+    align-items: center;
+    min-height: 28px;
+    font-size: var(--fs-14);
+  }
+
+  .fn {
+    color: var(--ink2);
+  }
+
+  .fb {
+    position: relative;
+    height: 8px;
+    background: linear-gradient(var(--line2), var(--line2)) 50% 0 / 1px 100% no-repeat;
+  }
+
+  .fb i {
+    position: absolute;
+    top: 0;
+    height: 8px;
+    opacity: 0.8;
+    background: var(--ink3);
+  }
+
+  .fb i.up {
+    background: var(--up);
+  }
+
+  .fb i.down {
+    background: var(--down);
+  }
+
+  .fv {
+    text-align: right;
+    font-family: var(--f-mono);
+  }
+
+  .fv.up {
+    color: var(--up);
+  }
+
+  .fv.down {
+    color: var(--down);
+  }
+
+  .fw {
+    grid-column: 2 / -1;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
 
   .deep {
     margin-left: auto;

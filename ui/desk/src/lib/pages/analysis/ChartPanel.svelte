@@ -39,6 +39,8 @@
   import { kstShort, priceText } from './view';
   import { mergeNearLevels } from './chartBudget';
   import { orderDraft } from './orderDraft.svelte';
+  import type { CalloutItem } from './chartV2Primitives';
+  import { loadDrawings, saveDrawings, type DrawTool, type Drawing, type LotEvent } from './chartV2';
 
   let {
     env,
@@ -62,6 +64,9 @@
     bigHref = null,
     onbig,
     setupsInRail = false,
+    v2 = false,
+    lotEvents = [],
+    countdown = null,
   }: {
     env: ChartEnvelope | null;
     error: FetchError | null;
@@ -94,9 +99,86 @@
     onbig?: () => void;
     /** 셋업 머리 줄(판정한 날 · 뺀 봉)을 옆 패널이 말한다 — 범례에서 다시 말하지 않는다(한 사실 한 곳). */
     setupsInRail?: boolean;
+    /**
+     * 종목분석 v2 차트 탭(2026-10-21 시안 V2StockChart) — 도구줄 = 봉 단위(일 · 주 · 월 · 5분 · 1분) + 묶음 켜고 끄기(지표 · 패턴 · 셋업 · 존 · 이벤트),
+     * 왼쪽 그리기 도구줄(그림은 종목마다 이 브라우저에), 아래 칸(거래량 · RSI · MACD · CVD)은 늘 — 칸마다 접기. 예산 보기 · [차트 읽기] 없음.
+     */
+    v2?: boolean;
+    /** 러너 로트의 체결 표식(`/runtime/position` fills — 사실만의 이름). 이벤트 묶음이 켜져 있을 때 봉 위 말풍선으로. */
+    lotEvents?: readonly LotEvent[];
+    /** 현재가 알약 둘째 줄(세션 남은 시간). */
+    countdown?: string | null;
   } = $props();
 
   const TF_LABEL: Record<string, string> = { D1: '일봉', M5: '5분', M1: '1분', W1: '주봉', MN1: '월봉' };
+  /** v2 봉 단위 탭 글자(시안). */
+  const TF_TAB: Record<string, string> = { D1: '일', W1: '주', MN1: '월', M5: '5분', M1: '1분' };
+
+  // ── v2 묶음 켜고 끄기(시안: 지표 · 패턴 · 셋업 · 존 · 이벤트) — 이 화면만. 묶음 밖 겹침(볼린저 · VWAP · 구조 …)은 [지표 설정] 창 그대로. ──
+  type Group = 'ind' | 'pat' | 'setup' | 'zone' | 'ev';
+  const GROUPS: readonly { key: Group; label: string; keys: readonly OverlayKey[] }[] = [
+    { key: 'ind', label: '지표', keys: ['ma', 'ema'] },
+    { key: 'pat', label: '패턴', keys: ['patterns'] },
+    { key: 'setup', label: '셋업', keys: ['setups'] },
+    { key: 'zone', label: '존', keys: ['zones'] },
+    { key: 'ev', label: '이벤트', keys: [] },
+  ];
+  const GROUP_OF = new Map<OverlayKey, Group>(GROUPS.flatMap((g) => g.keys.map((k) => [k, g.key] as const)));
+  /** v2 아래 칸 지표 — 켜고 끄기 대신 칸마다 접기(정민님: 칸 켜기 줄 없앰). */
+  const V2_PANES: ReadonlySet<OverlayKey> = new Set(['rsi', 'macd', 'cvd']);
+  let groups = $state<Record<Group, boolean>>({ ind: true, pat: true, setup: true, zone: true, ev: true });
+
+  // ── v2 그리기(종목마다 이 브라우저 localStorage — 되돌리기 · 다시 · 모두 지우기) ──
+  let tool = $state<DrawTool>('cross');
+  let magnet = $state(true);
+  let drawHidden = $state(false);
+  let drawings = $state.raw<Drawing[]>([]);
+  let undoStack = $state.raw<Drawing[][]>([]);
+  let redoStack = $state.raw<Drawing[][]>([]);
+  let saveFailed = $state(false);
+  const drawKey = $derived(env?.data ? `${env.data.market}/${env.data.symbol}` : null);
+  let drawFor: string | null = null;
+  $effect(() => {
+    const key = drawKey;
+    if (!v2 || key === drawFor) return;
+    drawFor = key;
+    drawings = key ? loadDrawings(key) : [];
+    undoStack = [];
+    redoStack = [];
+    tool = 'cross';
+  });
+  function commitDrawings(next: Drawing[]) {
+    undoStack = [...undoStack.slice(-49), drawings];
+    redoStack = [];
+    drawings = next;
+    if (drawKey) saveFailed = !saveDrawings(drawKey, next);
+  }
+  function undo() {
+    const prev = undoStack.at(-1);
+    if (!prev) return;
+    undoStack = undoStack.slice(0, -1);
+    redoStack = [...redoStack, drawings];
+    drawings = prev;
+    if (drawKey) saveFailed = !saveDrawings(drawKey, prev);
+  }
+  function redo() {
+    const next = redoStack.at(-1);
+    if (!next) return;
+    redoStack = redoStack.slice(0, -1);
+    undoStack = [...undoStack, drawings];
+    drawings = next;
+    if (drawKey) saveFailed = !saveDrawings(drawKey, next);
+  }
+  const TOOL_NOTE: Partial<Record<DrawTool, string>> = { trend: '추세선 · 차트에서 두 점을 누르세요', hline: '수평선 · 차트에서 한 점을 누르세요', rect: '사각형 · 두 꼭짓점을 누르세요', fib: '피보나치 되돌림 · 고점과 저점을 누르세요', text: '텍스트 · 적을 자리를 누르세요' };
+  const toolNote = $derived(TOOL_NOTE[tool] ? `${TOOL_NOTE[tool]}${magnet ? ' · 자석 켜짐(봉 시 · 고 · 저 · 종)' : ''}` : drawHidden && drawings.length ? `내 그림 ${drawings.length}개 숨김 · 눈 단추로 다시 표시` : null);
+  const TOOLS: readonly { key: DrawTool; label: string; d: string }[] = [
+    { key: 'cross', label: '십자선', d: 'M12 3v18M3 12h18' },
+    { key: 'trend', label: '추세선', d: 'M5 19L19 5M3.5 19a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0M17.5 5a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0-3 0' },
+    { key: 'hline', label: '수평선', d: 'M3 12h18M6 9v6' },
+    { key: 'rect', label: '사각형', d: 'M4 6h16v12H4z' },
+    { key: 'fib', label: '피보나치 되돌림', d: 'M3 5h18M3 10h18M3 14h18M3 19h18M6 19L18 5' },
+    { key: 'text', label: '텍스트', d: 'M5 7V5h14v2M12 5v14M9 19h6' },
+  ];
   /** 첫 쪽(서버 최신 봉) — 위 조회가 들고 있는 봉투. */
   const first = $derived(env?.data ?? null);
   const resetKey = $derived(first ? `${first.market}/${first.symbol}/${first.tf}/${chartPrefs.ext ? 'ext' : 'reg'}` : null);
@@ -177,6 +259,41 @@
    */
   const focusKey = $derived(focus && focusIn(data?.overlays?.setups, focus.key) ? focus.key : defaultSetupKey(data?.overlays?.setups?.items));
   const tvMode = $derived(data?.market === 'US' && chartPrefs.view === 'tv');
+
+  /** 로트 체결 → 봉 위 말풍선(시안 색 — 진입 초록 · 추가 매수 파랑 · 분할 청산 주황 · 최종 청산 빨강). 체결 시각이 든 봉, 없으면 뺀다. */
+  const LOT_STYLE: Record<LotEvent['kind'], [string, string]> = { entry: ['#bfeadc', '#0a5a47'], add: ['#d3e2ff', '#1c3d8c'], scale: ['#ffd8a8', '#7a3700'], exit: ['#e5484d', '#ffffff'] };
+  const callouts = $derived.by<CalloutItem[]>(() => {
+    const v = view;
+    if (!v2 || !v || !data || !lotEvents.length) return [];
+    const zone = data.timezone ?? (data.market === 'US' ? 'America/New_York' : 'Asia/Seoul');
+    let dayOf: Intl.DateTimeFormat;
+    try {
+      dayOf = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' });
+    } catch {
+      return [];
+    }
+    const intraday = !!v.times && v.times.length === v.bars.length && isIntradayTf(data.tf);
+    const out: CalloutItem[] = [];
+    for (const e of lotEvents) {
+      const ms = Date.parse(e.at);
+      if (!Number.isFinite(ms)) continue;
+      let idx = -1;
+      if (intraday && v.times) {
+        const ts = ms / 1000;
+        for (let i = v.times.length - 1; i >= 0; i--) if (v.times[i] <= ts) { idx = i; break; }
+      } else {
+        const day = dayOf.format(new Date(ms));
+        // 일봉 = 그 거래일 봉, 주 · 월봉 = 그 날이 든 봉(시작일이 그 날 이하인 마지막 봉).
+        for (let i = v.bars.length - 1; i >= 0; i--) if (v.bars[i].date <= day) { idx = i; break; }
+      }
+      if (idx < 0) continue;
+      const b = v.bars[idx];
+      const buy = e.kind === 'entry' || e.kind === 'add';
+      const [fill, ink] = LOT_STYLE[e.kind];
+      out.push({ key: `lot:${e.id}`, index: idx, price: Number(buy ? b.low : b.high), price2: Number(buy ? b.high : b.low), side: buy ? 'down' : 'up', text: `${e.label} ${priceText(String(e.price))}`, fill, ink, priority: 3 });
+    }
+    return out;
+  });
 
   // 실시간이 서버 차트를 다시 받을 때: 처음 받은 캐시가 한꺼번에 왔다(reload) · 5분봉에 새 분이 들어왔다(묶기는 서버) ·
   // 1분봉 뒤에 붙인 봉이 30개를 넘었다(겹침 값을 서버에서 새로).
@@ -323,11 +440,19 @@
   }
 
   /** 겹침 예산 보기 — 첫 화면 차트이고 [차트 읽기]가 꺼져 있다. */
-  const lean = $derived(budget && !chartPrefs.reading);
+  const lean = $derived(budget && !chartPrefs.reading && !v2);
   /** 예산 보기가 켜는 겹침(값이 있을 때만): 이동평균(20·60일 — 거르기는 차트) · 존(가장 가까운 둘) · 고른 셋업 도형(정민님 10-19). */
   const LEAN_KEYS: ReadonlySet<OverlayKey> = new Set(['ma', 'zones', 'setups']);
   /** 켜져 있고 값이 있는 겹침(범례에 줄이 생긴다). */
-  const enabled = $derived<OverlayShow>(Object.fromEntries(INDICATORS.map((d) => [d.key, (lean ? LEAN_KEYS.has(d.key) : overlayPrefs[d.key]) && !unavailable(d.key)])) as OverlayShow);
+  /** v2 — 묶음 겹침은 묶음 단추, 아래 칸 지표는 늘(칸마다 접기), 나머지는 지표 설정 창. */
+  function wanted(key: OverlayKey): boolean {
+    if (!v2) return lean ? LEAN_KEYS.has(key) : overlayPrefs[key];
+    const g = GROUP_OF.get(key);
+    if (g) return groups[g];
+    if (V2_PANES.has(key)) return true;
+    return overlayPrefs[key];
+  }
+  const enabled = $derived<OverlayShow>(Object.fromEntries(INDICATORS.map((d) => [d.key, wanted(d.key) && !unavailable(d.key)])) as OverlayShow);
   /** 차트에 그리는 레벨 — 예산 보기면 봇 레벨만, 아니면 읽기 레벨까지(같은 가격대 이름은 한 표지로 합친다). */
   const drawnLevels = $derived(lean ? levels : mergeNearLevels([...levels, ...readingLevels], data?.bars ?? null, height));
   /** 차트에 그리는 상자 — 예산 보기면 러너 지지 존(러너가 쓰는 값)만. */
@@ -341,12 +466,18 @@
         : key === 'structure' || key === 'orderBlocks' || key === 'fvg' ? (ov?.structure?.role ?? null)
           : null;
   /** 지표 창의 켬 표시 = 지금 차트가 그리는 것 — 예산 보기면 예산 겹침(이동평균 · 존), 아니면 고른 겹침. */
-  const indicatorItems = $derived<IndicatorItem[]>(INDICATORS.map((d) => ({ ...d, on: lean ? LEAN_KEYS.has(d.key) : overlayPrefs[d.key], off: unavailable(d.key), observe: roleOf(d.key) })));
+  const indicatorItems = $derived<IndicatorItem[]>(INDICATORS.map((d) => ({ ...d, on: wanted(d.key), off: unavailable(d.key), observe: roleOf(d.key) })));
   /**
    * 지표 창에서 하나를 켜고 끔. 예산 보기(첫 화면, [차트 읽기] 꺼짐)는 고른 겹침을 그리지 않으므로(정민님 10-19 "지표 안뜨는거 대다수"),
    * 예산 보기에서 고르면 [차트 읽기]를 켜고 그 겹침을 창이 보이던 반대 상태로 둔다 — 누른 것이 바로 차트에 보인다.
    */
   function toggleIndicator(key: OverlayKey) {
+    if (v2) {
+      const g = GROUP_OF.get(key);
+      if (g) groups = { ...groups, [g]: !groups[g] };
+      else if (!V2_PANES.has(key)) toggleOverlay(key);
+      return;
+    }
     if (!lean) {
       toggleOverlay(key);
       return;
@@ -356,6 +487,21 @@
     if (overlayPrefs[key] !== want) toggleOverlay(key);
   }
   const enabledCount = $derived(INDICATORS.filter((d) => enabled[d.key]).length);
+  /** v2 묶음 단추 옆 수 — 그 묶음이 지금 그리는 것의 수(서버 값의 개수). */
+  const groupCount = $derived.by<Record<Group, number>>(() => ({
+    ind: (ov?.ma.length ?? 0) + (ov?.ema.length ?? 0),
+    pat: ov?.patterns?.items?.length ?? 0,
+    setup: ov?.setups?.items?.length ?? 0,
+    zone: (ov?.zones?.supports.length ?? 0) + (ov?.zones?.resistances.length ?? 0) + (ov?.zones?.broken.length ?? 0),
+    ev: marks.length + callouts.length,
+  }));
+  /** v2 묶음이 꺼진 까닭(값이 없으면 단추를 끄고 툴팁에). */
+  function groupOff(g: Group): string | null {
+    if (g === 'ev') return marks.length + callouts.length ? null : data?.tf === 'D1' ? '이 종목 차트에 공시 핀 · 러너 체결 없음' : '공시 핀은 일봉에서 · 러너 체결 없음';
+    const keys = GROUPS.find((x) => x.key === g)?.keys ?? [];
+    const why = keys.map((k) => unavailable(k));
+    return why.every((w) => w !== null) ? why.filter(Boolean).join(' · ') : null;
+  }
 
   /** 큰 하루 변동 표지 수(서버 `break_marks`) — 범례 글자만. */
   const pendingBreaks = $derived(data?.break_marks?.filter((m) => m.status === 'PENDING_VERIFICATION').length ?? 0);
@@ -427,15 +573,23 @@
     <div class="bar" role="toolbar" aria-label="차트 도구">
       <div class="seg tfs" role="group" aria-label="봉 단위">
         {#each shownTfs as t (t.tf)}
-          <button type="button" class="tb" class:on={t.tf === tf} aria-pressed={t.tf === tf} disabled={!t.available} use:tip={!t.available ? t.blank_reason : null} onclick={() => pickTf(t.tf as ChartTf)}>{TF_LABEL[t.tf] ?? t.tf}</button>
+          <button type="button" class="tb" class:on={t.tf === tf} aria-pressed={t.tf === tf} disabled={!t.available} use:tip={!t.available ? t.blank_reason : null} onclick={() => pickTf(t.tf as ChartTf)}>{v2 ? (TF_TAB[t.tf] ?? t.tf) : (TF_LABEL[t.tf] ?? t.tf)}</button>
         {/each}
       </div>
+      {#if v2 && !tvMode}
+        <div class="groups" role="group" aria-label="겹쳐 그리기">
+          {#each GROUPS as g (g.key)}
+            {@const off = groupOff(g.key)}
+            <button type="button" class="tg g-{g.key}" aria-pressed={groups[g.key] && !off} disabled={!!off} use:tip={off} onclick={() => (groups = { ...groups, [g.key]: !groups[g.key] })}><i aria-hidden="true"></i>{g.label}{#if groups[g.key] && !off}<span class="n">{groupCount[g.key]}</span>{/if}</button>
+          {/each}
+        </div>
+      {/if}
       {#if !tvMode}
         <span class="sep" aria-hidden="true"></span>
         <button type="button" class="tb" disabled={!data.bars?.length} onclick={() => (indicatorsOpen = true)}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 18l5-6 4 3 7-9" /></svg>
-          지표
-          {#if enabledCount}<span class="cnt">{enabledCount}</span>{/if}
+          {v2 ? '지표 설정' : '지표'}
+          {#if enabledCount && !v2}<span class="cnt">{enabledCount}</span>{/if}
         </button>
       {/if}
       {#if intraday && !tvMode}
@@ -447,7 +601,7 @@
           <button type="button" class="tb" use:tip={'고른 앵커를 지운다'} onclick={() => onanchor?.(null)}>앵커 지우기</button>
         {/if}
       {/if}
-      {#if budget && !tvMode}
+      {#if budget && !tvMode && !v2}
         <button type="button" class="tb" class:on={chartPrefs.reading} aria-pressed={chartPrefs.reading} use:tip={'켜면 지표 창에서 고른 겹침 · 계획 자리 · 참고 레벨(거래 집중 · 가치 영역 · 매물대 · 전일 고저)을 더해 그린다. 끄면 봉 · 거래량 · 20·60일선 · 가장 가까운 지지·저항 · 봇 레벨만.'} onclick={() => setReading(!chartPrefs.reading)}>차트 읽기</button>
       {/if}
       <span class="grow"></span>
@@ -469,6 +623,30 @@
     {#if tvMode}
       <TradingViewChart symbol={data.symbol} listing={live?.listing ?? null} interval={TV_INTERVAL[data.tf] ?? 'D'} {height} />
     {:else if view && view.bars.length}
+      {#if v2 && toolNote}<p class="tnote">{toolNote}</p>{/if}
+      {#if v2 && saveFailed}<p class="warn">그림 저장 실패 — 이 브라우저의 저장소(localStorage)를 쓸 수 없음 · 이 화면에만 남음</p>{/if}
+      <div class="cwrap" class:v2>
+      {#if v2}
+        <div class="dtb" role="toolbar" aria-label="그리기 도구" aria-orientation="vertical">
+          <div class="dtg">
+            {#each TOOLS as t (t.key)}
+              <button type="button" class="dt" aria-label={t.label} aria-pressed={tool === t.key} use:tip={t.label} onclick={() => (tool = tool === t.key ? 'cross' : t.key)}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={t.d} /></svg></button>
+            {/each}
+          </div>
+          <div class="dtg">
+            <button type="button" class="dt" aria-label="자석 · 봉 시고저종에 붙이기" aria-pressed={magnet} use:tip={'자석 · 봉 시고저종에 붙이기'} onclick={() => (magnet = !magnet)}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h5v9a2 2 0 0 0 4 0V3h5v9a7 7 0 0 1-14 0zM5 7h5M14 7h5" /></svg></button>
+            <button type="button" class="dt" aria-label="내 그림 숨기기" aria-pressed={drawHidden} use:tip={'내 그림 숨기기'} onclick={() => (drawHidden = !drawHidden)}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0" /></svg></button>
+          </div>
+          <div class="dtg">
+            <button type="button" class="dt" aria-label="실행 취소" disabled={!undoStack.length} use:tip={'실행 취소'} onclick={undo}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" /></svg></button>
+            <button type="button" class="dt" aria-label="다시 실행" disabled={!redoStack.length} use:tip={'다시 실행'} onclick={redo}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 14l5-5-5-5M20 9H10a6 6 0 0 0 0 12h3" /></svg></button>
+          </div>
+          <div class="dtg">
+            <button type="button" class="dt" aria-label="내 그림 모두 지우기" disabled={!drawings.length} use:tip={drawings.length ? `내 그림 ${drawings.length}개 모두 지우기(실행 취소로 되돌림)` : '내 그림 없음'} onclick={() => commitDrawings([])}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg></button>
+          </div>
+        </div>
+      {/if}
+      <div class="cmain">
       <CandleChart
         bind:legendOpen={() => chartPrefs.legend, (open) => setLegend(open)}
         bars={view.bars}
@@ -486,7 +664,7 @@
         {resetKey}
         levels={drawnLevels}
         planZones={drawnZones}
-        {marks}
+        marks={v2 && !groups.ev ? [] : marks}
         {height}
         overlays={ov}
         {show}
@@ -501,6 +679,15 @@
         {picking}
         onpick={pickAnchor}
         onplotright={(owner, right) => orderDraft.plotRight(owner, right)}
+        {v2}
+        callouts={v2 && groups.ev ? callouts : []}
+        {countdown}
+        {tool}
+        {magnet}
+        {drawings}
+        drawingsHidden={drawHidden}
+        ondrawing={(d) => commitDrawings([...drawings, d])}
+        volumeNote={v2 ? '20일 평균 — 차트 응답에 없음(백엔드 후속)' : null}
       >
         {#snippet legend(index)}
           {#each legendRows(ov, enabled, index, MA_UNIT[data.tf] ?? '봉', focusKey) as row (row.key)}
@@ -531,6 +718,8 @@
           {/if}
         {/snippet}
       </CandleChart>
+      </div>
+      </div>
       <IndicatorDialog bind:open={indicatorsOpen} items={indicatorItems} ontoggle={toggleIndicator} context={`${data.symbol} · ${TF_LABEL[data.tf] ?? data.tf}`} />
       <p class="legend">
         <!-- 존 · 러너 지지 존 사유는 출처 툴팁으로(정민님 10-19). -->
@@ -821,6 +1010,144 @@
     font-size: var(--fs-12);
     color: var(--ink);
     overflow-wrap: anywhere;
+  }
+
+  /* v2 — 묶음 단추(알약) · 왼쪽 그리기 도구줄(시안 V2StockChart). */
+  .groups {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-left: 8px;
+  }
+
+  .tg {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 10px;
+    border-radius: 999px;
+    font-size: var(--fs-13);
+    color: var(--ink3);
+  }
+
+  .tg[aria-pressed='true'] {
+    background: var(--s3);
+    color: var(--ink);
+  }
+
+  .tg:hover:not(:disabled) {
+    color: var(--ink);
+  }
+
+  .tg:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .tg i {
+    display: inline-block;
+    width: 12px;
+    height: 2px;
+    border-radius: 1px;
+    background: var(--ink3);
+  }
+
+  .tg.g-ind i {
+    background: var(--ema-21);
+  }
+
+  .tg.g-pat i {
+    background: var(--warn);
+  }
+
+  .tg.g-setup i {
+    background: var(--pt);
+  }
+
+  .tg.g-zone i {
+    height: 8px;
+    background: color-mix(in srgb, var(--pt) 25%, transparent);
+  }
+
+  .tg.g-ev i {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--ok);
+  }
+
+  .tg .n {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cwrap.v2 {
+    display: flex;
+    gap: 6px;
+    align-items: flex-start;
+    min-width: 0;
+  }
+
+  .cmain {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .dtb {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 4px 0;
+  }
+
+  .dtg {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .dtg:last-child {
+    border-bottom: 0;
+  }
+
+  .dt {
+    width: 34px;
+    height: 32px;
+    display: grid;
+    place-items: center;
+    border-radius: 6px;
+    color: var(--ink2);
+  }
+
+  .dt:hover:not(:disabled) {
+    background: var(--s2);
+    color: var(--ink);
+  }
+
+  .dt[aria-pressed='true'] {
+    background: var(--s3);
+    color: var(--ink);
+  }
+
+  .dt:disabled {
+    color: var(--line2);
+    cursor: default;
+  }
+
+  .tnote {
+    font-size: var(--fs-13);
+    color: var(--ink3);
+  }
+
+  @media (max-width: 700px) {
+    .dtb {
+      display: none;
+    }
   }
 
   .older {
