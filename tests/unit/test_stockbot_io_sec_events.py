@@ -147,14 +147,17 @@ def test_amendment_link_only_with_same_batch_original(body):
     _, report = normalize(body)
     amendment = report.rows[1]
     assert amendment["source_event_id"] != report.rows[2]["source_event_id"]
-    assert amendment["supersedes"] == report.rows[2]["source_event_id"]
+    # An amendment is its own filing (revision 0, no lineage): the original goes in its payload.
+    assert amendment["supersedes"] is None and amendment["revision"] == 0
+    assert json.loads(amendment["payload_json"])["amends"] == report.rows[2]["source_event_id"]
     assert amendment["quality"] == "HEALTHY" and report.linked_amendments == 1
     _, report = normalize(without_original(body))
     assert report.rows[1]["supersedes"] is None
+    assert "amends" not in json.loads(report.rows[1]["payload_json"])
     assert report.rows[1]["quality"] == "DEGRADED" and report.degraded_rows == 1
     _, filtered = normalize(body, since="2026-04-02")
     assert filtered.excluded_since_rows == 2
-    assert filtered.rows[1]["supersedes"] is None
+    assert "amends" not in json.loads(filtered.rows[1]["payload_json"])
 
 
 def test_missing_user_agent_exit_two_no_request_or_write(body, tmp_path, monkeypatch, capsys):
@@ -198,24 +201,23 @@ def test_real_lake_round_trip_and_idempotent_rerun(body, tmp_path):
     assert all(json.loads(path.read_text())["committed"] for path in manifests)
 
 
-def test_linked_amendment_contract_conflict_is_explicit(body, tmp_path, capsys):
+def test_a_batch_with_a_linked_amendment_commits(body, tmp_path):
+    """2026-10-20: the amendment's original accession sat in ``supersedes`` with revision 0 and the
+    canonical contract refused the whole batch (every US disclosure poll exit 3 from 22:35, no fetch
+    receipt, every US entry held DISCLOSURE_UNKNOWN). The link is the payload's ``amends`` now."""
     _, report = normalize(body)
+    assert report.linked_amendments == 1
     partition = stockcore.canonical_partition("events", "2026-04-03", market="US", **SEC)
-    with pytest.raises(ValueError, match="supersedes"):
-        stockcore.lake_commit_rows(
-            str(tmp_path / "probe"),
-            "events",
-            partition,
-            report.rows,
-            writer_id="test.sec",
-            source_revisions=report.source_revisions,
-            expected_prev=0,
-        )
-    assert not (tmp_path / "probe").exists()
-    with client_for(body) as client:
-        assert main([*argv(tmp_path), "--commit"], client=client, now_ns=lambda: NOW) == 3
-    assert not (tmp_path / "lake").exists()
-    assert "PARTIAL" in capsys.readouterr().err
+    stockcore.lake_commit_rows(
+        str(tmp_path / "probe"),
+        "events",
+        partition,
+        report.rows,
+        writer_id="test.sec",
+        source_revisions=report.source_revisions,
+        expected_prev=0,
+    )
+    assert (tmp_path / "probe").exists()
 
 
 def test_unresolved_is_skipped_reported_never_marketwide(body, monkeypatch):

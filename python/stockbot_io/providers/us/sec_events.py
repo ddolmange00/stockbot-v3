@@ -220,7 +220,13 @@ class SecEventsProvider:
                 if instrument is None:
                     report.unresolved_rows += 1
                     continue
-                supersedes = None
+                # An amendment is its own filing (its own accession, revision 0): the original it
+                # amends goes in the payload as ``amends`` — ``supersedes`` is the revision lineage of
+                # one logical fact (Rust ``validate_revision``: revision 0 supersedes nothing). Putting
+                # the original's accession there made the whole batch refuse to commit (2026-10-20
+                # 22:35 on: every runner_inputs disclosures_us run exit 3, no sec_fetch_receipts, every
+                # US candidate held DATA_NOT_READY DISCLOSURE_UNKNOWN).
+                amends = None
                 if form.endswith("/A"):
                     # A matching report period is evidence; proximity alone is not.
                     originals = {
@@ -232,9 +238,10 @@ class SecEventsProvider:
                         and exact_ns(candidate["acceptanceDateTime"]) < available
                     }
                     if len(originals) == 1:
-                        supersedes = originals.pop()
+                        amends = originals.pop()
                         report.linked_amendments += 1
-                encoded = json.dumps(record, sort_keys=True, separators=(",", ":"))
+                stored = record if amends is None else {**record, "amends": amends}
+                encoded = json.dumps(stored, sort_keys=True, separators=(",", ":"))
                 kind = FORM_KINDS[form]
                 row = {
                     "event_id": f"sec_edgar:{accession}:{kind}:0",
@@ -249,11 +256,11 @@ class SecEventsProvider:
                     "availability_policy": "EXACT",
                     "ingested_at_ns": payload.fetched_at_ns,
                     "revision": 0,
-                    "supersedes": supersedes,
+                    "supersedes": None,
                     "payload_json": encoded,
                     "payload_sha256": hashlib.sha256(encoded.encode("utf-8")).hexdigest(),
                     "quality": "DEGRADED"
-                    if form.endswith("/A") and supersedes is None
+                    if form.endswith("/A") and amends is None
                     else "HEALTHY",
                 }
                 key = (self.provider_id, accession, kind)
