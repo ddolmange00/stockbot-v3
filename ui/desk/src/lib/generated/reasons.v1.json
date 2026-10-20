@@ -32187,6 +32187,82 @@
       "legacy": false
     },
     {
+      "owner": "gate",
+      "code": "SECTOR_HOLD_CAP",
+      "ko": "같은 섹터 종목 상한 — 한 계좌가 한 섹터에서 동시에 5종목까지만 보유하거나 매수함",
+      "detail": "보유분, 진행 중인 매수, 이번 판단에서 먼저 배정된 종목을 센다. 이미 센 종목에 더하는 매수는 막지 않고, 섹터를 모르는 종목은 세지도 막지도 않는다",
+      "kind": "refuse",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "entry_funnel"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "sector",
+          "type": "text?"
+        },
+        {
+          "name": "held",
+          "type": "u64?"
+        },
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "gate",
+      "code": "GATE_RANK_RESERVED",
+      "ko": "자본 순위 대기 — 순위가 더 높은 대기 후보들의 첫 매수 금액을 떼어 두면 현금이 모자람",
+      "detail": "순위는 카드 등급, 섹터 안 종합 점수(카드 점수 50 · 섹터 대비 3개월 상대강도 30 · 거래대금 20), 점수 순이다. 진입선 가까이에서 기다리는 위 후보만 첫 매수분을 잡아 두고, 그 후보가 멀어지거나 끝나거나 진입하면 풀린다",
+      "kind": "refuse",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "entry_funnel"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "rank",
+          "type": "u64?"
+        },
+        {
+          "name": "above",
+          "type": "u64?"
+        },
+        {
+          "name": "reserved",
+          "type": "u64?"
+        },
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
       "owner": "invalid",
       "code": "PM_INVALID_BRK_B2",
       "ko": "돌파 후속 없음 — 3거래일 안 피벗 위 강한 종가 없이 피벗 아래 종가, 돌파 띠 하단으로 손절 상향",
