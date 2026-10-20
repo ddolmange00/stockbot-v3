@@ -1557,8 +1557,15 @@ fn handshake_deadline_is_enforced_even_when_peer_never_sends_any_bytes() {
     let snapshot = host.tick(now(81), Vec::new(), false).unwrap();
     assert_eq!(snapshot.fault, Some("AWAITING_EXECUTION_HANDSHAKE"));
     let deadline = 1 + 80 * stock_host::service::HANDSHAKE_GRACE;
-    let snapshot = host.tick(now(deadline - 1), Vec::new(), false).unwrap();
-    assert_eq!(snapshot.fault, Some("AWAITING_EXECUTION_HANDSHAKE"));
+    // Ticks inside the lease's heartbeat (100) so only the peer deadline acts.
+    for time in (121..deadline).step_by(40).chain([deadline - 1]) {
+        let snapshot = host.tick(now(time), Vec::new(), false).unwrap();
+        assert_eq!(
+            snapshot.fault,
+            Some("AWAITING_EXECUTION_HANDSHAKE"),
+            "at {time}"
+        );
+    }
     let snapshot = host.tick(now(deadline), Vec::new(), false).unwrap();
     assert!(!snapshot.execution_connected);
     assert_eq!(snapshot.fault, Some("EXECUTION_PEER_TIMEOUT"));
