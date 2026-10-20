@@ -784,6 +784,10 @@ pub struct ScanRuntime {
     previews: HashMap<CandidateId, PreviewSource>,
     /// The judgment layer's tables: the entry machine decides each candidate ([`entry`]).
     judgment: Judgment,
+    /// The candidates the runner parks below the grade floor ([`ScanRuntime::set_parked`]): their
+    /// entries are not evaluated while parked (no arm, no trigger, no wait row); the TTL still
+    /// expires them ([`ScanRuntime::on_timer`]).
+    parked: std::collections::BTreeSet<String>,
 }
 
 impl ScanRuntime {
@@ -816,6 +820,7 @@ impl ScanRuntime {
             issued_seq: 0,
             families: BTreeMap::new(),
             previews: HashMap::new(),
+            parked: std::collections::BTreeSet::new(),
             judgment,
         })
     }
@@ -1354,6 +1359,13 @@ impl ScanRuntime {
         entry::hold_pressed(&context, &candidates)
     }
 
+    /// The candidates whose entries are not evaluated (정민님 2026-10-20 "A·B·C 등급까지만 — 왜 D
+    /// 까지 계산하나"): the runner's grade floor (`Runner::park_below_grade_floor`). Replaces the
+    /// set; an id that left it is evaluated again from the next view.
+    pub fn set_parked(&mut self, parked: std::collections::BTreeSet<String>) {
+        self.parked = parked;
+    }
+
     /// Plans every package with an open candidate on `view.instrument`,
     /// changing nothing.
     fn plan_view(
@@ -1365,6 +1377,9 @@ impl ScanRuntime {
     ) -> Result<Vec<PackagePlan>, ScanError> {
         let mut groups: BTreeMap<&str, Vec<&CandidateRecord>> = BTreeMap::new();
         for record in self.candidates.open_for_instrument(&view.instrument) {
+            if self.parked.contains(record.id().as_str()) {
+                continue;
+            }
             groups
                 .entry(record.id().strategy_id())
                 .or_default()

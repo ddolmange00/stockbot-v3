@@ -691,6 +691,42 @@ pub fn read_filings(lake: &Path, bucket: u32) -> Result<Vec<FilingRow>> {
     Ok(held_filings(lake, bucket)?.1)
 }
 
+/// The generation `CURRENT` names for one bucket's filings (`None` = nothing committed).
+///
+/// # Errors
+///
+/// `CURRENT` cannot be read.
+pub fn filings_generation(lake: &Path, bucket: u32) -> Result<Option<u64>> {
+    crate::ingest::committed_generation(lake, SEC_FILINGS_DATASET, &partition(bucket))
+}
+
+/// The generation `CURRENT` names for one bucket's filer reads (`None` = nothing committed).
+///
+/// # Errors
+///
+/// `CURRENT` cannot be read.
+pub fn filers_generation(lake: &Path, bucket: u32) -> Result<Option<u64>> {
+    crate::ingest::committed_generation(lake, SEC_FILERS_DATASET, &partition(bucket))
+}
+
+/// One bucket's filings with the generation they were read at (`(None, [])` = nothing committed).
+///
+/// # Errors
+///
+/// The partition cannot be read or did not verify.
+pub fn read_filings_held(lake: &Path, bucket: u32) -> Result<(Option<u64>, Vec<FilingRow>)> {
+    held_filings(lake, bucket)
+}
+
+/// One bucket's filer reads with the generation they were read at.
+///
+/// # Errors
+///
+/// The partition cannot be read or did not verify.
+pub fn read_filers_held(lake: &Path, bucket: u32) -> Result<(Option<u64>, Vec<FilerRow>)> {
+    held_filers(lake, bucket)
+}
+
 /// The current generation of one bucket's filings and its rows.
 fn held_filings(lake: &Path, bucket: u32) -> Result<(Option<u64>, Vec<FilingRow>)> {
     let Some((generation, batches)) =

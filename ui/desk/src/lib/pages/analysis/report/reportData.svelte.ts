@@ -56,6 +56,34 @@ export class ReportDataTracker {
     }, 0);
   }
 
+  /**
+   * 한 탭에 같이 보이는 절(`order` — 문서 순서) 가운데 앞 절이 이미 이 절과 같은 상태(받는 중 · 같은 실패)를 보이는가. 그러면 이 절은
+   * 그 줄을 다시 쓰지 않는다 — 한 요청으로 묶인 절들이 같은 실패를 절마다 되풀이하던 것(정민님 10-20 "지금 값을 받지 못함 — 20초 안에
+   * 응답이 없음"이 블록마다). 다른 실패(다른 코드 · 문장)는 제 줄을 그대로 쓴다.
+   */
+  echoes(market: 'KR' | 'US' | null, symbol: string | null, order: readonly string[], section: string): boolean {
+    const mine = this.slot(market, symbol, section);
+    if (!mine || mine.status === 'ready') return false;
+    for (const id of order) {
+      if (id === section) return false;
+      const s = this.slot(market, symbol, id);
+      if (!s || s.status !== mine.status) continue;
+      if (s.status === 'loading') return true;
+      if (s.status === 'failed' && mine.status === 'failed' && s.error.code === mine.error.code && s.error.message === mine.error.message) return true;
+    }
+    return false;
+  }
+
+  /** 실패한 절과 같은 실패를 보인 같은 탭의 절(`order`)을 한 번에 다시 묻는다(한 요청 묶음). */
+  retryAlike(market: 'KR' | 'US' | null, symbol: string | null, order: readonly string[], section: string): void {
+    const mine = this.slot(market, symbol, section);
+    if (mine?.status !== 'failed') return this.retry(market, symbol, section);
+    for (const id of order) {
+      const s = this.slot(market, symbol, id);
+      if (s?.status === 'failed' && s.error.code === mine.error.code && s.error.message === mine.error.message) this.retry(market, symbol, id);
+    }
+  }
+
   /** 실패한 절을 다시 묻는다(다시 받기에 실패한 절은 값을 둔 채 다시 받는다). */
   retry(market: 'KR' | 'US' | null, symbol: string | null, section: string): void {
     const s = this.slot(market, symbol, section);

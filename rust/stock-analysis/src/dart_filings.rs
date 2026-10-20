@@ -313,14 +313,34 @@ pub fn rows_of(batch: &RecordBatch) -> Result<Vec<FilingRow>> {
 ///
 /// The partition cannot be read or did not verify.
 pub fn read_month(lake: &Path, month: &str) -> Result<Vec<FilingRow>> {
-    let Some((_, batches)) = read_committed(lake, DART_FILINGS_DATASET, &partition(month))? else {
-        return Ok(Vec::new());
+    Ok(read_month_held(lake, month)?.1)
+}
+
+/// One month's rows with the generation they were read at (`(None, [])` = nothing committed).
+///
+/// # Errors
+///
+/// The partition cannot be read or did not verify.
+pub fn read_month_held(lake: &Path, month: &str) -> Result<(Option<u64>, Vec<FilingRow>)> {
+    let Some((generation, batches)) =
+        read_committed(lake, DART_FILINGS_DATASET, &partition(month))?
+    else {
+        return Ok((None, Vec::new()));
     };
     let mut out = Vec::new();
     for batch in &batches {
         out.extend(rows_of(batch)?);
     }
-    Ok(out)
+    Ok((Some(generation), out))
+}
+
+/// The generation `CURRENT` names for one month (`None` = nothing committed).
+///
+/// # Errors
+///
+/// `CURRENT` cannot be read.
+pub fn month_generation(lake: &Path, month: &str) -> Result<Option<u64>> {
+    crate::ingest::committed_generation(lake, DART_FILINGS_DATASET, &partition(month))
 }
 
 /// `held` with `fresh` merged in (module doc): a filing already held keeps its first read and

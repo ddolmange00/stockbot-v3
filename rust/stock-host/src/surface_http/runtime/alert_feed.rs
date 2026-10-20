@@ -161,13 +161,8 @@ pub const FOLD_WINDOW_NS: i64 = 10 * 60 * SECOND_NS;
 /// Rows a tier keeps, newest first (a bound, not a tuned figure): past it the oldest go and the
 /// tier's `cut` says how many.
 pub const TIER_ROW_CAP: usize = 100;
-/// How long one read of a lake filing list is reused: a filing reaches the feed at most this late
-/// after the collector wrote it (the collectors run every few minutes).
-pub const FILINGS_REUSE_NS: i64 = 60 * SECOND_NS;
-/// How long the SEC ticker → filer map (64 buckets of `sec_filers.v1`) is reused.
-pub const FILERS_REUSE_NS: i64 = 3_600 * SECOND_NS;
 /// How long one read of a symbol's news list is reused (the collectors read news daily).
-pub const NEWS_REUSE_NS: i64 = FILINGS_REUSE_NS;
+pub const NEWS_REUSE_NS: i64 = 60 * SECOND_NS;
 
 /// The four tiers (§3.4 "우선순위 4단"), in priority order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1459,12 +1454,24 @@ struct UsFiling {
 /// they could not be read; `None` = the list was never collected).
 type Reused<T> = (i64, i64, Result<Option<Arc<T>>, String>);
 
-/// The DART reads, by analysis lake.
-type KrCache = Mutex<HashMap<PathBuf, Reused<Vec<KrFiling>>>>;
-/// The SEC ticker maps, by analysis lake.
-type FilerCache = Mutex<HashMap<PathBuf, Reused<HashMap<String, i64>>>>;
+/// A lake list decoded at one committed generation (`CURRENT`; `None` = nothing committed) and
+/// kept until `CURRENT` names another: the rows a rule reads, every instant — the window
+/// (`since`, `now`) is applied when they are handed out, so a kept read answers exactly what a
+/// fresh read would. A read that failed is kept for its generation too (it would fail again).
+///
+/// 2026-10-20 22:24– (US session): the 64 SEC buckets (132 MB) were read, SHA-256 verified and
+/// decoded again every 60 s, so `ui.alert_feed.v1` took 12–27 s and `ui.lists.v1` 17–32 s on every
+/// poll and held the desk's read pool — the instrument page's first requests waited behind them
+/// past the desk's 10 s limit. The KR list was fast only because it was empty (no Rust DART
+/// read had ever connected).
+type Held<G, T> = (G, Result<Arc<T>, String>);
+
+/// The DART months, by analysis lake and month.
+type KrCache = Mutex<HashMap<(PathBuf, String), Held<Option<u64>, (bool, Vec<KrFiling>)>>>;
+/// The SEC filer reads (cik, read instant, tickers) of every bucket, by analysis lake.
+type FilerCache = Mutex<HashMap<PathBuf, Held<Vec<Option<u64>>, Vec<(i64, i64, Vec<String>)>>>>;
 /// The SEC filings buckets, by analysis lake and bucket.
-type BucketCache = Mutex<HashMap<(PathBuf, u32), Reused<Vec<UsFiling>>>>;
+type BucketCache = Mutex<HashMap<(PathBuf, u32), Held<Option<u64>, Vec<UsFiling>>>>;
 /// One symbol's news as the verdict reads it ([`tone_moves`]): each entry's receipt, its
 /// publication (an item's), and what it adds.
 type NewsEntries = Vec<(i64, Option<i64>, NewsEntry)>;
@@ -1489,6 +1496,33 @@ fn us_bucket_cache() -> &'static BucketCache {
 fn news_cache() -> &'static NewsCache {
     static CACHE: OnceLock<NewsCache> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The rows `cache` holds at `key` when they were decoded at `generation`, else `read()`
+/// (which returns the generation it read at) kept in their place.
+fn held_at<K: std::hash::Hash + Eq + Clone, G: PartialEq + Clone, T>(
+    cache: &Mutex<HashMap<K, Held<G, T>>>,
+    key: &K,
+    generation: G,
+    read: impl FnOnce() -> Result<(G, T), String>,
+) -> Result<Arc<T>, String> {
+    {
+        let held = cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((at, value)) = held.get(key)
+            && *at == generation
+        {
+            return value.clone();
+        }
+    }
+    let (at, value) = match read() {
+        Ok((at, rows)) => (at, Ok(Arc::new(rows))),
+        Err(why) => (generation, Err(why)),
+    };
+    cache
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(key.clone(), (at, value.clone()));
+    value
 }
 
 /// The held entry of `cache` at `key` when it is younger than `max_age` and starts at or before
@@ -1525,45 +1559,53 @@ fn kr_filings(analysis: &Path, since: i64, now: i64) -> Result<Option<Arc<Vec<Kr
     let tz = market_tz(stock_domain::market::MarketId::Kr);
     let from = local_datetime(since, tz).date_naive();
     let to = local_datetime(now, tz).date_naive();
-    reuse(
-        kr_cache(),
-        &analysis.to_path_buf(),
-        now,
-        since,
-        FILINGS_REUSE_NS,
-        || {
-            let mut rows = Vec::new();
-            let mut months_read = 0_usize;
-            for month in stock_analysis::dart_filings::months(from, to) {
-                let read = stock_analysis::dart_filings::read_month(analysis, &month)
+    let mut rows = Vec::new();
+    let mut months_read = 0_usize;
+    for month in stock_analysis::dart_filings::months(from, to) {
+        let generation = stock_analysis::dart_filings::month_generation(analysis, &month)
+            .map_err(|e| format!("dart_filings {month}: {e}"))?;
+        if generation.is_none() {
+            continue;
+        }
+        let kept = held_at(
+            kr_cache(),
+            &(analysis.to_path_buf(), month.clone()),
+            generation,
+            || {
+                let (at, read) = stock_analysis::dart_filings::read_month_held(analysis, &month)
                     .map_err(|e| format!("dart_filings {month}: {e}"))?;
-                if read.is_empty() {
-                    continue;
-                }
-                months_read += 1;
-                for row in read {
-                    if row.is_read() || row.available_at_ns < since || row.available_at_ns > now {
-                        continue;
-                    }
-                    let (Some(symbol), Some(title), Some(receipt)) =
-                        (row.stock_code, row.report_nm, row.rcept_no)
-                    else {
-                        continue;
-                    };
-                    if is_correction(&title) || !title_kept(&title) {
-                        continue;
-                    }
-                    rows.push(KrFiling {
-                        symbol,
-                        receipt,
-                        title,
-                        available_at_ns: row.available_at_ns,
-                    });
-                }
-            }
-            Ok((months_read > 0).then(|| Arc::new(rows)))
-        },
-    )
+                let read_any = !read.is_empty();
+                let kept: Vec<KrFiling> = read
+                    .into_iter()
+                    .filter(|row| !row.is_read())
+                    .filter_map(|row| {
+                        let (Some(symbol), Some(title), Some(receipt)) =
+                            (row.stock_code, row.report_nm, row.rcept_no)
+                        else {
+                            return None;
+                        };
+                        (!is_correction(&title) && title_kept(&title)).then_some(KrFiling {
+                            symbol,
+                            receipt,
+                            title,
+                            available_at_ns: row.available_at_ns,
+                        })
+                    })
+                    .collect();
+                Ok((at, (read_any, kept)))
+            },
+        )?;
+        let (read_any, list) = &*kept;
+        if *read_any {
+            months_read += 1;
+        }
+        rows.extend(
+            list.iter()
+                .filter(|f| since <= f.available_at_ns && f.available_at_ns <= now)
+                .cloned(),
+        );
+    }
+    Ok((months_read > 0).then(|| Arc::new(rows)))
 }
 
 /// Whether an SEC form's reading reduces (`classify_offering`, else `classify` — the F4 rule).
@@ -1577,46 +1619,53 @@ fn us_adverse(text: &str) -> bool {
 /// Ticker → CIK from every filer bucket's newest read (`sec_filers.v1`); `Ok(None)` = never
 /// collected.
 fn us_ciks(analysis: &Path, now: i64) -> Result<Option<Arc<HashMap<String, i64>>>, String> {
-    use stock_analysis::sec_filings::{BUCKETS, read_filers};
-    reuse(
+    use stock_analysis::sec_filings::{BUCKETS, filers_generation, read_filers_held};
+    let mut generations = Vec::with_capacity(BUCKETS as usize);
+    for bucket in 0..BUCKETS {
+        generations.push(
+            filers_generation(analysis, bucket)
+                .map_err(|e| format!("sec_filers {bucket:02}: {e}"))?,
+        );
+    }
+    let reads = held_at(
         us_filer_cache(),
         &analysis.to_path_buf(),
-        now,
-        i64::MIN,
-        FILERS_REUSE_NS,
+        generations,
         || {
-            let mut latest: HashMap<i64, (i64, Vec<String>)> = HashMap::new();
+            let mut at = Vec::with_capacity(BUCKETS as usize);
+            let mut rows = Vec::new();
             for bucket in 0..BUCKETS {
-                for read in read_filers(analysis, bucket)
-                    .map_err(|e| format!("sec_filers {bucket:02}: {e}"))?
-                {
-                    if read.read_at_ns > now {
-                        continue;
-                    }
-                    let newer = latest
-                        .get(&read.cik)
-                        .is_none_or(|(at, _)| *at < read.read_at_ns);
-                    if newer {
-                        latest.insert(read.cik, (read.read_at_ns, read.tickers));
-                    }
-                }
+                let (generation, read) = read_filers_held(analysis, bucket)
+                    .map_err(|e| format!("sec_filers {bucket:02}: {e}"))?;
+                at.push(generation);
+                rows.extend(read.into_iter().map(|r| (r.cik, r.read_at_ns, r.tickers)));
             }
-            if latest.is_empty() {
-                return Ok(None);
-            }
-            let mut stamped: HashMap<String, (i64, i64)> = HashMap::new();
-            for (cik, (at, tickers)) in latest {
-                for ticker in tickers {
-                    if stamped.get(&ticker).is_none_or(|(held, _)| *held < at) {
-                        stamped.insert(ticker, (at, cik));
-                    }
-                }
-            }
-            Ok(Some(Arc::new(
-                stamped.into_iter().map(|(t, (_, cik))| (t, cik)).collect(),
-            )))
+            Ok((at, rows))
         },
-    )
+    )?;
+    let mut latest: HashMap<i64, (i64, &Vec<String>)> = HashMap::new();
+    for (cik, read_at, tickers) in reads.iter() {
+        if *read_at > now {
+            continue;
+        }
+        if latest.get(cik).is_none_or(|(at, _)| at < read_at) {
+            latest.insert(*cik, (*read_at, tickers));
+        }
+    }
+    if latest.is_empty() {
+        return Ok(None);
+    }
+    let mut stamped: HashMap<String, (i64, i64)> = HashMap::new();
+    for (cik, (at, tickers)) in latest {
+        for ticker in tickers {
+            if stamped.get(ticker).is_none_or(|(held, _)| *held < at) {
+                stamped.insert(ticker.clone(), (at, cik));
+            }
+        }
+    }
+    Ok(Some(Arc::new(
+        stamped.into_iter().map(|(t, (_, cik))| (t, cik)).collect(),
+    )))
 }
 
 /// One SEC filings bucket's rows a rule reads (`sec_kept`, or adverse), knowable from `since`
@@ -1628,36 +1677,40 @@ fn us_bucket(
     now: i64,
 ) -> Result<Option<Arc<Vec<UsFiling>>>, String> {
     use stock_analysis::screen_sources::sec_kept;
-    reuse(
+    use stock_analysis::sec_filings::{filings_generation, read_filings_held};
+    let generation = filings_generation(analysis, bucket)
+        .map_err(|e| format!("sec_filings {bucket:02}: {e}"))?;
+    let kept = held_at(
         us_bucket_cache(),
         &(analysis.to_path_buf(), bucket),
-        now,
-        since,
-        FILINGS_REUSE_NS,
+        generation,
         || {
-            let read = stock_analysis::sec_filings::read_filings(analysis, bucket)
+            let (at, read) = read_filings_held(analysis, bucket)
                 .map_err(|e| format!("sec_filings {bucket:02}: {e}"))?;
             let rows = read
                 .into_iter()
                 .filter_map(|f| {
-                    let known = f.knowable_at_ns();
                     let text = f.form_items();
-                    (known >= since
-                        && known <= now
-                        && f.first_seen_ns <= now
-                        && (sec_kept(&text) || us_adverse(&text)))
-                    .then_some(UsFiling {
+                    (sec_kept(&text) || us_adverse(&text)).then(|| UsFiling {
                         cik: f.cik,
+                        knowable_at_ns: f.knowable_at_ns(),
                         accession: f.accession,
                         text,
-                        knowable_at_ns: known,
                         first_seen_ns: f.first_seen_ns,
                     })
                 })
                 .collect();
-            Ok(Some(Arc::new(rows)))
+            Ok((at, rows))
         },
-    )
+    )?;
+    Ok(Some(Arc::new(
+        kept.iter()
+            .filter(|f| {
+                f.knowable_at_ns >= since && f.knowable_at_ns <= now && f.first_seen_ns <= now
+            })
+            .cloned()
+            .collect(),
+    )))
 }
 
 /// ② adverse filings of `held` and ④ rule-read filings of `watched`, and the `sources` line.
@@ -2876,7 +2929,7 @@ pub const RECENT_FOR: Duration = Duration::from_secs(15);
 /// Each store file the feed reads that a write moves, with its modification time and length: the
 /// deployments' `runtime.sqlite` · `execution.sqlite` (and their `-wal`), the shadow configs, the
 /// desk's mute and interest ledgers (and their `-wal`). The lake filing lists keep their own
-/// reuse ([`FILINGS_REUSE_NS`]); the sell slots' bids are live and bounded by [`RECENT_FOR`].
+/// reads, per committed generation ([`held_at`]); the sell slots' bids are live and bounded by [`RECENT_FOR`].
 type Fingerprint = Vec<(PathBuf, Option<SystemTime>, u64)>;
 
 fn fingerprint(config: &RuntimeConfig, root: &Path) -> Fingerprint {

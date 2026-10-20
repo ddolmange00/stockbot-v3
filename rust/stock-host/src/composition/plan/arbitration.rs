@@ -1,8 +1,8 @@
 //! One account's tick in one capital order and one arbitration (A7, design appendix F;
 //! `strategies/judge/arbitration.toml`, lead 6e 10-14): the sized requests of both sides — the
 //! triggers' (`super::plan`'s stage) and the starters' (`super::plan_starters`') — in the capital
-//! order (grade, score, then the entry key), judged twice by the arbitration table with the
-//! kernel's allocation between:
+//! order (grade, the sector composite, score, then the entry key — `super::capital_order`),
+//! judged twice by the arbitration table with the kernel's allocation between:
 //!
 //! 1. per request in that order, one subject at a time: a starter of an instrument a trigger
 //!    requests this tick is superseded (`a0`, `STARTER_SUPERSEDED_BY_TRIGGER` — one request an

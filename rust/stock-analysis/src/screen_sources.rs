@@ -20,6 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use arrow::array::{Date32Array, Int64Array, StringArray, UInt32Array};
 use chrono::{Datelike, NaiveDate, Weekday};
@@ -1067,46 +1068,30 @@ pub fn sec_kept(text: &str) -> bool {
 ///
 /// An unreadable bucket.
 pub fn read_sec(analysis: &Path, clock: Clock, from_day: i32) -> Result<Option<SecBook>> {
-    let tz = market_tz("US")?;
+    let Some(held) = sec_decoded(analysis, from_day)? else {
+        return Ok(None);
+    };
     let mut out = SecBook::default();
-    let mut any = false;
-    for bucket in 0..crate::sec_filings::BUCKETS {
-        let reads = crate::sec_filings::read_filers(analysis, bucket)?;
-        let filings = crate::sec_filings::read_filings(analysis, bucket)?;
-        any |= !reads.is_empty() || !filings.is_empty();
-        for read in reads {
-            if read.read_at_ns > clock.cutoff_ns {
-                continue;
-            }
-            let newer = out
-                .latest
-                .get(&read.cik)
-                .is_none_or(|held| held.read_at_ns < read.read_at_ns);
-            if newer {
-                out.latest.insert(read.cik, read);
-            }
+    for read in &held.reads {
+        if read.read_at_ns > clock.cutoff_ns {
+            continue;
         }
-        for filing in filings {
-            let known = filing.knowable_at_ns();
-            if known > clock.cutoff_ns || filing.first_seen_ns > clock.cutoff_ns {
-                continue;
-            }
-            let Some(day) = session_date(tz, known).map(date32) else {
-                continue;
-            };
-            let text = filing.form_items();
-            if !(from_day..=clock.as_of).contains(&day) || !sec_kept(&text) {
-                continue;
-            }
-            out.filings.entry(filing.cik).or_default().push(SecFiling {
-                day,
-                accession: filing.accession,
-                text,
-            });
+        let newer = out
+            .latest
+            .get(&read.cik)
+            .is_none_or(|kept| kept.read_at_ns < read.read_at_ns);
+        if newer {
+            out.latest.insert(read.cik, read.clone());
         }
     }
-    if !any {
-        return Ok(None);
+    for f in &held.filings {
+        if f.known_ns > clock.cutoff_ns || f.first_seen_ns > clock.cutoff_ns {
+            continue;
+        }
+        if !(from_day..=clock.as_of).contains(&f.filing.day) {
+            continue;
+        }
+        out.filings.entry(f.cik).or_default().push(f.filing.clone());
     }
     let mut stamped: HashMap<String, i64> = HashMap::new();
     for (cik, read) in &out.latest {
@@ -1118,6 +1103,105 @@ pub fn read_sec(analysis: &Path, clock: Clock, from_day: i32) -> Result<Option<S
         }
     }
     Ok(Some(out))
+}
+
+/// One kept SEC filing of the decoded store ([`sec_decoded`]), before the cutoff is applied.
+struct HeldSecFiling {
+    cik: i64,
+    known_ns: i64,
+    first_seen_ns: i64,
+    filing: SecFiling,
+}
+
+/// The 64 buckets' filer reads and rule-read filings from `floor_day`, decoded at the generations
+/// `CURRENT` named (`gens`: per bucket `(filings, filers)`).
+struct SecDecoded {
+    gens: Vec<(Option<u64>, Option<u64>)>,
+    floor_day: i32,
+    reads: Vec<crate::sec_filings::FilerRow>,
+    filings: Vec<HeldSecFiling>,
+}
+
+/// The decoded SEC store of `analysis`, kept per committed generation: every bucket's `CURRENT`
+/// (a few bytes each) is compared, and only a moved generation (or a request reaching before the
+/// kept floor) decodes again — one decode at a time, a concurrent request waits for it. The cutoff
+/// and the window are applied by the reader ([`read_sec`]), so a kept store answers what a fresh
+/// read would. `None` when no bucket is committed.
+///
+/// 2026-10-20 (desk, US session): every first daily chart, quick drawer and plan of a US symbol
+/// decoded and SHA-256 verified the 64 buckets (138 MB, 3.81 M rows) to keep the handful of the
+/// symbol's 45-day window — 9–23 s each, several at once when a page opened (the F4 feed's cache
+/// was per symbol). The alert feed had the same cost (`alert_feed.rs` `held_at`, 42555d96f).
+fn sec_decoded(analysis: &Path, from_day: i32) -> Result<Option<Arc<SecDecoded>>> {
+    type Held = HashMap<std::path::PathBuf, Arc<SecDecoded>>;
+    static HELD: OnceLock<Mutex<Held>> = OnceLock::new();
+    static LOADING: Mutex<()> = Mutex::new(());
+    let mut gens = Vec::with_capacity(crate::sec_filings::BUCKETS as usize);
+    for bucket in 0..crate::sec_filings::BUCKETS {
+        gens.push((
+            crate::sec_filings::filings_generation(analysis, bucket)?,
+            crate::sec_filings::filers_generation(analysis, bucket)?,
+        ));
+    }
+    if gens.iter().all(|(f, r)| f.is_none() && r.is_none()) {
+        return Ok(None);
+    }
+    let held = HELD.get_or_init(|| Mutex::new(HashMap::new()));
+    let current = |held: &Mutex<Held>| {
+        held.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(analysis)
+            .filter(|kept| kept.gens == gens && kept.floor_day <= from_day)
+            .cloned()
+    };
+    if let Some(kept) = current(held) {
+        return Ok(Some(kept));
+    }
+    let _one = LOADING.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(kept) = current(held) {
+        return Ok(Some(kept));
+    }
+    let tz = market_tz("US")?;
+    let mut decoded = SecDecoded {
+        gens: Vec::with_capacity(gens.len()),
+        floor_day: from_day,
+        reads: Vec::new(),
+        filings: Vec::new(),
+    };
+    for bucket in 0..crate::sec_filings::BUCKETS {
+        let (filers_at, reads) = crate::sec_filings::read_filers_held(analysis, bucket)?;
+        let (filings_at, filings) = crate::sec_filings::read_filings_held(analysis, bucket)?;
+        decoded.gens.push((filings_at, filers_at));
+        decoded.reads.extend(reads);
+        for filing in filings {
+            let known = filing.knowable_at_ns();
+            let Some(day) = session_date(tz, known).map(date32) else {
+                continue;
+            };
+            if day < from_day {
+                continue;
+            }
+            let text = filing.form_items();
+            if !sec_kept(&text) {
+                continue;
+            }
+            decoded.filings.push(HeldSecFiling {
+                cik: filing.cik,
+                known_ns: known,
+                first_seen_ns: filing.first_seen_ns,
+                filing: SecFiling {
+                    day,
+                    accession: filing.accession,
+                    text,
+                },
+            });
+        }
+    }
+    let decoded = Arc::new(decoded);
+    held.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(analysis.to_path_buf(), Arc::clone(&decoded));
+    Ok(Some(decoded))
 }
 
 /// The 8-K 3.01 readings of the SEC events (`events` `source=sec_edgar`, `FILING_8K`'s
