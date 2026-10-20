@@ -45,6 +45,8 @@ $ErrorActionPreference = 'Stop'
 # $PSScriptRoot is empty in a Windows PowerShell 5.1 parameter default.
 if (-not $OpsDir) { $OpsDir = Split-Path -Parent $MyInvocation.MyCommand.Path }
 . (Join-Path $OpsDir 'ops-common.ps1')
+$watchdogOff = $false
+$stopTimedOut = $false
 $Steps = @('precheck', 'watchdog-off', 'runner-stop', 'inputs-off', 'logon-hold', 'watchdog-on', 'takeover')
 $run = New-OpsRun 'shadow-stop' '\STOCK\STOCK Ops shadow stop' $Steps $StateRoot $LogRoot 'stack'
 $busy = Enter-OpsLock $run
@@ -69,13 +71,14 @@ try {
     $current = 'watchdog-off'
     Set-OpsStep $run $current 'running'
     if ($PSCmdlet.ShouldProcess('\STOCK\STOCK Stack watchdog', 'disable')) { Disable-ScheduledTask -TaskPath '\STOCK\' -TaskName 'STOCK Stack watchdog' | Out-Null }
+    $watchdogOff = $true
     Set-OpsStep $run $current 'done'
 
     $current = 'runner-stop'
     Set-OpsStep $run $current 'running'
     if ($PSCmdlet.ShouldProcess("stockctl stop --account $Account", 'audited stop')) {
         $ok = Stop-ShadowStack $run @{ CoreNames = $CoreNames; RuntimeName = $RuntimeName; Ctl = $Ctl; CtlConfig = $CtlConfig; StateDir = $StateDir; Namespace = $Namespace; RuntimeSid = $sid; Account = $Account }
-        if (-not $ok) { throw 'the stack did not stop within twice its stop timeout + 60 s - the watchdog stays off; see the log' }
+        if (-not $ok) { $stopTimedOut = $true; throw 'the stack did not stop within twice its stop timeout + 60 s - the watchdog stays off; see the log' }
     }
     Set-OpsStep $run $current 'done'
 
@@ -116,6 +119,21 @@ try {
 } catch {
     $why = "$($_.Exception.Message)"
     try { if ((Get-OpsStep $run $current).state -ne 'failed') { Set-OpsStep $run $current 'failed' $why } } catch { }
+    # A stop the stack refused (2026-10-20 10:57: "host contract: human reply lost") leaves it serving: the
+    # watchdog goes back on instead of leaving a serving stack unwatched. Only a stop that timed out half way
+    # keeps it off (the watchdog would restart a stack that is coming down).
+    if ($watchdogOff -and -not $stopTimedOut -and $current -eq 'runner-stop' -and
+        @(Get-Process -Name $RuntimeName -ErrorAction SilentlyContinue).Count -gt 0) {
+        try {
+            if ($PSCmdlet.ShouldProcess('\STOCK\STOCK Stack watchdog', 'enable (the stop was refused; the stack still serves)')) {
+                Enable-ScheduledTask -TaskPath '\STOCK\' -TaskName 'STOCK Stack watchdog' | Out-Null
+            }
+            Set-OpsStep $run 'watchdog-on' 'done' 'the stop was refused and the stack still serves: the watchdog is back on'
+            $why = "$why (watchdog back on)"
+        } catch {
+            $why = "$why (the watchdog could not be enabled again: $($_.Exception.Message) - enable \STOCK\STOCK Stack watchdog by hand)"
+        }
+    }
     Complete-OpsRun $run 1 $why
     exit 1
 }

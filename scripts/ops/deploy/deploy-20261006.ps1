@@ -3279,7 +3279,12 @@ function Step-O-Packages {
 }
 
 function Step-H-Start {
-    Assert (@(Get-StackProcesses).Count -eq 0) 'a runner/desk process is already up'
+    # Step o's first boot exits just before h checks: 2026-10-20 20:42:51 (stamp 20261020g) h refused 2 s after
+    # o finished with nothing left up a minute later. Wait up to 60 s for those processes to be gone.
+    $deadline = (Get-Date).AddSeconds(60)
+    while (@(Get-StackProcesses).Count -gt 0 -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
+    $left = @(Get-StackProcesses)
+    Assert ($left.Count -eq 0) ("a runner/desk process is already up (after 60 s): " + (($left | ForEach-Object { "$($_.Name) pid $($_.Pid)" }) -join ', '))
     Assert-ExecdStateMoved
     # Owner decision 7: stockctl runs the isolated paper execd's task where it would spawn execd, and a task that does
     # not run refuses the boot (PAPER_EXECD_TASK_RUN_FAILED) - say so before the start (step p checks and registers it).
