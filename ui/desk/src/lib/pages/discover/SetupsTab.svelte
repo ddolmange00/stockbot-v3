@@ -74,7 +74,11 @@
   const q = new DetailQuery<SetupsRequest>();
   const req = $derived<SetupsRequest>({ kind: 'setups', market, ...filters });
   $effect(() => q.set(req));
-  $effect(() => listsQuery.follow(market));
+  // 추적 밖에서 — 목록 조회의 받는 중 표지 쓰기가 이 효과를 다시 깨우지 않게(효과는 시장에만 묶인다).
+  $effect(() => {
+    const m = market;
+    return untrack(() => listsQuery.follow(m));
+  });
 
   const env = $derived(q.state.env);
   const data = $derived(env?.data.market === market ? env.data : null);

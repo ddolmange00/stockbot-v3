@@ -25,7 +25,7 @@
   import Condition from '../../widgets/Condition.svelte';
   import RowDefects from '../brief/RowDefects.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
-  import type { Snippet } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import { portfolioPath } from '../../nav';
   import { router } from '../../router.svelte';
   import RiskBudgetBar from './RiskBudgetBar.svelte';
@@ -92,7 +92,11 @@
 
   // Z4 등급 칸 — 같은 후보 id 의 러너 목록 카드 등급(`ui.lists.v1`, 러너가 1분마다 게시 → 1분마다 읽음). 자동매매 모델의 대기 행은
   // 등급 칸이 없고(`ui.runtime_auto.v1`), 후보 서랍의 자본 결정 카드는 진입 전이면 없다 — 정민님 10-20 "미장은 등급이 왜 안 나와".
-  $effect(() => listsQuery.follow(market));
+  // 추적 밖에서 — 목록 조회의 받는 중 표지 쓰기가 이 효과를 다시 깨우지 않게(효과는 시장에만 묶인다).
+  $effect(() => {
+    const m = market;
+    return untrack(() => listsQuery.follow(m));
+  });
   const lists = $derived(listsQuery.env[market]?.data.market === market ? listsQuery.env[market]!.data : null);
   const gradeOf = (candidateId: string) => listGradeCell(lists, listsQuery.error[market], candidateId);
 
