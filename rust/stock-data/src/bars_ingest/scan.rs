@@ -182,8 +182,8 @@ pub fn provider_collections<S: AsRef<str>>(lineage: &[S]) -> BTreeSet<(String, S
 pub struct DayState {
     /// Stock bars are in the lake that session: a stock-source `coverage:` marker, or a stock row
     /// on a day no stock source collected without covering it (the benchmark's row and marker do not
-    /// count — a day holding only the benchmark must not skip the stock ingest). A day a run collected
-    /// from a non-benchmark source (its provider revision is in the lineage) but left without that
+    /// count, nor do the other indexes' — a day holding only index bars must not skip the stock
+    /// ingest). A day a run collected from a stock source (its provider revision is in the lineage) but left without that
     /// source's marker is partial — a KRX board that answered nothing (review E4-1) — and not
     /// present, so the next run takes it again. Rows without any provider revision of the day (the
     /// migrated history) stay present.
@@ -197,12 +197,21 @@ pub struct DayState {
 
 /// `day_states` over one partition: `collected` = the lineage's [`provider_collections`]; `days` =
 /// `(date_iso, the session's regular open)`; `expected` = the explicit universe (US); `bench` =
-/// `(instrument_id, (source_id, scope))` of the benchmark; `tz` = the market's zone.
+/// `(instrument_id, (source_id, scope))` of the benchmark; `indexes` = the market's other index
+/// instruments in the same shape (KR: the board benchmarks and the 46 sector indexes,
+/// `kr_sector_indexes.v1.json`); `tz` = the market's zone.
+///
+/// An index's rows, markers and collections are no stock evidence, like the benchmark's: the
+/// sector-index ingest writes one `coverage:D1:<day>:kis_index_daily:LISTED:1:<index>` marker per
+/// index into the month the stock ingest reads, and before `indexes` existed those markers read as
+/// stock coverage — 2026-10-20 08:15 the KR ingest skipped 2026-10-19 ("이미 있다") with no stock
+/// bar of it in the lake.
 ///
 /// A daily bar's identity is `(instrument, session date)` — a row of the session counts whatever
 /// its label (`ts_ns`): the migrated history labelled every KR session 09:00, the calendar labels a
 /// delayed-open session 10:00, and keying on the label read a held session as absent
 /// (`stock_lake::d1_session`). `days`' open is the label this run would write, not the key.
+#[allow(clippy::too_many_arguments)]
 pub fn day_states(
     rows: &[ScanRow<'_>],
     coverage: &super::markers::BarCoverage,
@@ -210,8 +219,25 @@ pub fn day_states(
     days: &[(String, i64)],
     expected: Option<&[String]>,
     bench: Option<(&str, (&str, &str))>,
+    indexes: &[(&str, (&str, &str))],
     tz: chrono_tz::Tz,
 ) -> Vec<DayState> {
+    let index_ids: HashSet<&str> = indexes.iter().map(|(id, _)| *id).collect();
+    // Index evidence (the benchmark's included): its markers and its sources.
+    let index_marker = |source: &str, scope: &str| {
+        bench
+            .iter()
+            .map(|(_, marker)| *marker)
+            .chain(indexes.iter().map(|(_, marker)| *marker))
+            .any(|(s, sc)| s == source && sc == scope)
+    };
+    let index_source = |source: &str| {
+        bench
+            .iter()
+            .map(|(_, (s, _))| *s)
+            .chain(indexes.iter().map(|(_, (s, _))| *s))
+            .any(|s| s == source)
+    };
     let mut day_of: HashMap<i64, String> = HashMap::new();
     let mut traded_by_day: HashMap<String, HashSet<&str>> = HashMap::new();
     for row in rows {
@@ -236,22 +262,23 @@ pub fn day_states(
             if let Some((id, _)) = bench {
                 traded.remove(id);
             }
+            traded.retain(|id| !index_ids.contains(id));
             let day_cover: Vec<&(String, String)> = coverage
                 .coverage
                 .iter()
                 .filter(|((tf, day), _)| tf == "D1" && day == date_iso)
                 .flat_map(|(_, sources)| sources.iter())
                 .collect();
-            let stock_cover = day_cover.iter().any(|(source, scope)| {
-                bench.is_none_or(|(_, (bs, bscope))| !(source == bs && scope == bscope))
-            });
-            // A non-benchmark source collected the day and left no marker of its own (review E4-1).
+            let stock_cover = day_cover
+                .iter()
+                .any(|(source, scope)| !index_marker(source, scope));
+            // A stock source collected the day and left no marker of its own (review E4-1).
             let uncovered_run =
                 collected
                     .iter()
                     .filter(|(day, _)| day == date_iso)
                     .any(|(_, source)| {
-                        bench.is_none_or(|(_, (bs, _))| source != bs)
+                        !index_source(source)
                             && !day_cover.iter().any(|(covered, _)| covered == source)
                     });
             let present = stock_cover || (!traded.is_empty() && !uncovered_run);
@@ -264,6 +291,7 @@ pub fn day_states(
                 .filter(|((_, _, instrument), status)| {
                     status == super::markers::BAR_STATUS_MISSING
                         && !traded.contains(instrument.as_str())
+                        && !index_ids.contains(instrument.as_str())
                 })
                 .map(|((_, _, instrument), _)| instrument.clone())
                 .collect();

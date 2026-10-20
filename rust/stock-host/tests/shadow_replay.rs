@@ -822,8 +822,7 @@ fn replay_a_shadow_session() {
     if let Some(daily) = runner_config.daily.as_mut() {
         daily.read_as_of_generations(as_of.clone());
     }
-    let mut runner =
-        Runner::boot(&mut runtime, runner_config, now).expect("the runner boots");
+    let mut runner = Runner::boot(&mut runtime, runner_config, now).expect("the runner boots");
     runner.place_instruments(runtime_config.instrument_markets());
     eprintln!("booted in {:?}", boot_started.elapsed());
     for read in as_of.lock().expect("as-of reads").iter() {

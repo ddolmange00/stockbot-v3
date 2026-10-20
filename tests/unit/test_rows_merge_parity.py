@@ -149,7 +149,15 @@ def test_day_states_match_the_original(lake) -> None:
         days = [date.fromisoformat(d) for d, _ts in case["days"]]
         bench = benches[case["benchmark"][0]] if case["benchmark"] else None
         states = ingest_daily.day_states(lake, case["market"], days, case["expected"], bench)
-        assert [[d.isoformat(), *states[d]] for d in days] == case["states"], case
+        want = [list(state) for state in case["states"]]
+        if case["market"] == "KR" and bench is None:
+            # The fixture's 2026-09-02 holds KOSPI's bar and marker only. The original read them as stock
+            # evidence when no benchmark was named; the wrapper now hands every KR index (the board
+            # benchmarks, the sector indexes) as index evidence, so the stock day is not present — the
+            # 2026-10-20 skip (`scan::day_states`, "indexes"). The kernel parity keeps the original
+            # (`golden_day_states.rs`, no indexes).
+            want[1][1] = False
+        assert [[d.isoformat(), *states[d]] for d in days] == want, case
 
 
 def test_held_bars_read_matches_the_original(lake) -> None:

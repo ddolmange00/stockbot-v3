@@ -368,14 +368,16 @@ fn fundamentals_merge<'py>(
 // ── daily-ingest partition reads ───────────────────────────────────────────
 
 /// `ingest_daily.py` `day_states`: `days` = `[(date_iso, the session's regular open ts_ns)]`;
-/// `expected` = the explicit universe; `benchmark` = `(instrument_id, source_id, scope)`. Returns
+/// `expected` = the explicit universe; `benchmark` = `(instrument_id, source_id, scope)`; `indexes` =
+/// the market's other index instruments in that shape (their rows and markers are no stock evidence,
+/// `scan::day_states`). Returns
 /// `[(present, missing, bench_present)]` in `days` order. Each month partition is read once, in Rust;
 /// an uncommitted one is `(False, [], False)` for its days. A day a stock source collected without
 /// its `coverage:` marker is not present (`scan::DayState::present`, review E4-1). As in the original, a quarantined file is
 /// not a refusal here — the job's commit path refuses it. A row counts for the session its label
 /// falls on in the market's zone, whatever the label (`scan::day_states`).
 #[pyfunction]
-#[pyo3(signature = (root, market, days, *, expected=None, benchmark=None))]
+#[pyo3(signature = (root, market, days, *, expected=None, benchmark=None, indexes=None))]
 fn bars_day_states(
     py: Python<'_>,
     root: &str,
@@ -383,6 +385,7 @@ fn bars_day_states(
     days: Vec<(String, i64)>,
     expected: Option<Vec<String>>,
     benchmark: Option<(String, String, String)>,
+    indexes: Option<Vec<(String, String, String)>>,
 ) -> PyResult<Vec<(bool, Vec<String>, bool)>> {
     let market_id =
         MarketId::from_code(market).map_err(|e| PyValueError::new_err(e.to_string()))?;
@@ -397,6 +400,11 @@ fn bars_day_states(
     let bench = benchmark
         .as_ref()
         .map(|(id, source, scope)| (id.as_str(), (source.as_str(), scope.as_str())));
+    let indexes: Vec<(&str, (&str, &str))> = indexes
+        .iter()
+        .flatten()
+        .map(|(id, source, scope)| (id.as_str(), (source.as_str(), scope.as_str())))
+        .collect();
     let mut out = vec![(false, Vec::new(), false); days.len()];
     for (partition, indices) in by_partition {
         let dir = layout::partition_dir(root_path, DATASET, &partition).map_err(lake_err)?;
@@ -439,6 +447,7 @@ fn bars_day_states(
             &wanted,
             expected.as_deref(),
             bench,
+            &indexes,
             stock_data::calendar::market_tz(market_id),
         );
         for (&i, state) in indices.iter().zip(states) {

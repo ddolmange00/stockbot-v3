@@ -42,6 +42,7 @@ fn a_session_held_under_another_label_is_present() {
         ],
         Some(&universe),
         None,
+        &[],
         market_tz(MarketId::Kr),
     );
     assert!(states[0].present, "the 09:00 row holds the session");
@@ -100,6 +101,7 @@ fn a_day_collected_without_its_marker_is_taken_again() {
             &days,
             None,
             bench,
+            &[],
             tz,
         )
         .iter()
@@ -132,6 +134,93 @@ fn a_day_collected_without_its_marker_is_taken_again() {
         .to_vec(),
         "markers, the scheme and the migrated lineage are not collections"
     );
+}
+
+/// 2026-10-20 08:15: the sector-index ingest had written its 46 `kis_index_daily` rows of
+/// 2026-10-19 and one `coverage:D1:2026-10-19:kis_index_daily:LISTED:1:<index>` marker per index
+/// into October; with only the benchmark (KOSPI) set aside those markers read as stock coverage and
+/// the KR stock ingest skipped the day ("이미 있다") with no stock bar of it in the lake. The other
+/// indexes' rows, markers and `MISSING` statuses are index evidence too: the day is not present
+/// until a stock source covers it, and the KRX day the next morning reads present as before.
+#[test]
+fn index_rows_and_markers_do_not_hold_a_stock_day() {
+    const OPEN: i64 = 1_792_368_000_000_000_000; // 2026-10-19 09:00 KST
+    const DAY: i64 = 86_400_000_000_000;
+    let row = |id, ts_ns, source_id| ScanRow {
+        instrument_id: id,
+        ts_ns,
+        price_scale: 2,
+        turnover: None,
+        quality: "HEALTHY",
+        source_id,
+        revision: 0,
+    };
+    let rows = [
+        row("KOSPI", OPEN, "kis_index_daily"),
+        row("KOSDAQ", OPEN, "kis_index_daily"),
+        row("KRIDX0005", OPEN, "kis_index_daily"),
+        row("KRIDX1006", OPEN, "kis_index_daily"),
+        row("005930", OPEN - 3 * DAY, "krx_openapi"), // 10-16, the last stock day
+    ];
+    let mut lineage: Vec<String> = [
+        "kis_index_daily:2026-10-19:index-daily:0001:20261019:aa",
+        "kis_index_daily:2026-10-19:index-daily:1001:20261019:bb",
+        "kis_index_daily:2026-10-19:index-daily:0005:20261019:cc",
+        "kis_index_daily:2026-10-19:index-daily:1006:20261019:dd",
+        "coverage:D1:2026-10-19:kis_index_daily:LISTED:1:k0001",
+        "coverage:D1:2026-10-19:kis_index_daily:LISTED:1:k1001",
+        "coverage:D1:2026-10-19:kis_index_daily:LISTED:1:k0005",
+        "coverage:D1:2026-10-19:kis_index_daily:LISTED:1:k1006",
+        "bar-status:D1:2026-10-19:MISSING:KRIDX1006",
+    ]
+    .map(str::to_string)
+    .to_vec();
+    lineage.sort();
+    let bench = Some(("KOSPI", ("kis_index_daily", "LISTED:1:k0001")));
+    let indexes = [
+        ("KOSDAQ", ("kis_index_daily", "LISTED:1:k1001")),
+        ("KRIDX0005", ("kis_index_daily", "LISTED:1:k0005")),
+        ("KRIDX1006", ("kis_index_daily", "LISTED:1:k1006")),
+    ];
+    let days = [("2026-10-19".to_string(), OPEN)];
+    let tz = market_tz(MarketId::Kr);
+    let read = |lineage: &[String], rows: &[ScanRow<'_>], indexes: &[(&str, (&str, &str))]| {
+        let coverage = bar_coverage_of(lineage).unwrap();
+        day_states(
+            rows,
+            &coverage,
+            &provider_collections(lineage),
+            &days,
+            None,
+            bench,
+            indexes,
+            tz,
+        )
+        .remove(0)
+    };
+    // Before `indexes`: the other indexes' markers read as stock coverage — the 2026-10-20 skip.
+    assert!(read(&lineage, &rows, &[]).present);
+    let state = read(&lineage, &rows, &indexes);
+    assert!(!state.present, "index bars alone do not hold the stock day");
+    assert!(state.bench_present);
+    assert!(
+        state.missing.is_empty(),
+        "an index MISSING status is no stock to refetch"
+    );
+    // The KRX boards land: the day is present.
+    let mut covered = lineage.clone();
+    covered.extend(
+        [
+            "krx_openapi:2026-10-19:sto/stk_bydd_trd:ee",
+            "krx_openapi:2026-10-19:sto/ksq_bydd_trd:ff",
+            "coverage:D1:2026-10-19:krx_openapi:ALL",
+        ]
+        .map(str::to_string),
+    );
+    covered.sort();
+    let mut with_stock = rows.to_vec();
+    with_stock.push(row("005930", OPEN, "krx_openapi"));
+    assert!(read(&covered, &with_stock, &indexes).present);
 }
 
 fn fixture() -> Value {
@@ -194,6 +283,7 @@ fn day_states_match_the_python_original() {
                     &[(date_iso.clone(), day[1].as_i64().unwrap())],
                     expected.as_deref(),
                     bench,
+                    &[],
                     market_tz(MarketId::from_code(market).unwrap()),
                 )[0];
                 (s.present, s.missing.clone(), s.bench_present)

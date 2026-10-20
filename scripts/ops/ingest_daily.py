@@ -92,6 +92,7 @@ from stockbot_io.universe import (  # noqa: E402
     UniverseError,
     load_benchmarks,
     load_board_benchmarks,
+    load_reference_indexes,
     load_universe,
     load_us_master_roster,
     restrict_to_master,
@@ -238,6 +239,23 @@ def _run_lock(path: Path, now_s: Callable[[], float]):
     raise RuntimeError(f"잠금을 잡지 못했다({path})")
 
 
+def _index_evidence(market: str, benchmark: Benchmark | None) -> list[tuple[str, str, str]]:
+    """그 시장의 다른 지수(보드 기준지수 · KR 섹터 지수 46) = ``(instrument_id, source, scope)`` — 그 행과
+    ``coverage:`` 표지는 종목 일봉의 증거가 아니다(Rust ``scan::day_states``). 섹터 지수 수집이 같은 달
+    파티션에 지수마다 표지를 남겨, 2026-10-20 08:15 종목 적재가 종목 봉 없는 10-19 를 "이미 있다"로 건너뛰었다."""
+    held = {benchmark.instrument_id} if benchmark is not None else set()
+    out: list[tuple[str, str, str]] = []
+    indexes = [b for b in load_board_benchmarks(DEFAULT_BENCHMARKS) if b.market == market]
+    if market == "KR":
+        indexes.extend(load_reference_indexes().values())
+    for index in indexes:
+        if index.instrument_id in held:
+            continue
+        held.add(index.instrument_id)
+        out.append((index.instrument_id, index.source, listed_scope([index.instrument_id])))
+    return out
+
+
 def day_states(
     lake_root: Path,
     market: str,
@@ -272,6 +290,7 @@ def day_states(
         [(day.isoformat(), session_open_ns(market, day.isoformat())) for day in days],
         expected=list(expected) if expected is not None else None,
         benchmark=bench,
+        indexes=_index_evidence(market, benchmark),
     )
     return {
         day: (present, list(missing), bench_present)
