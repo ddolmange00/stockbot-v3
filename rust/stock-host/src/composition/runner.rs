@@ -2811,6 +2811,9 @@ pub struct Runner {
     /// kept: a retry tick may bring none, and the Shadow account's hold (and its view) ends when
     /// that account plans the trigger.
     paper_truth_lapsed: BTreeMap<(String, String), (i64, Option<TruthView>)>,
+    /// The no-trade reasons already written today per candidate ([`Runner::dedupe_no_trades`]):
+    /// candidate → (the UTC day of the decisions, the reason keys written that day).
+    no_trade_seen: BTreeMap<String, (i64, BTreeSet<String>)>,
     /// How often a tick pumps the execution transport ([`MID_TICK_PUMP_EVERY`];
     /// [`Runner::set_mid_tick_pump_every`]).
     mid_tick_every: std::time::Duration,
@@ -4492,6 +4495,7 @@ impl Runner {
             human_claims: BTreeMap::new(),
             truth_holds: BTreeMap::new(),
             paper_truth_lapsed: BTreeMap::new(),
+            no_trade_seen: BTreeMap::new(),
             mid_tick_every: MID_TICK_PUMP_EVERY,
             entry_refusals: BTreeMap::new(),
             disclosure_exits: disclosure::ExitMemo::default(),
@@ -6730,6 +6734,7 @@ impl Runner {
         let openings = self.open_runs(&reads, &gathered, now)?;
         let carry = self.carry_state(execution_cursor, &openings);
         let carry_value = serde_json::to_value(&carry)?;
+        self.dedupe_no_trades(&mut gathered.no_trades, at.decision_at_ns());
         let (candidates, positions) = self.rows(&gathered)?;
         // The judgment layer's display of the held lots whose statement changed (design §14-2),
         // in the tick's own commit.
@@ -15529,6 +15534,47 @@ impl Runner {
             });
         }
         Ok((candidates, positions))
+    }
+
+    /// One no-trade row per candidate and reason per day (정민님 2026-10-20 "같은 후보, 사유는 한번만
+    /// 기록"): the planner writes a row at every refusal and releases the trigger, the scan
+    /// triggers again on the next tick, so one unchanged refusal wrote a row per tick — EXK 64 rows
+    /// in 25 min, 8,660 DATA_NOT_READY rows from 2,009 candidates on 2026-10-20 and `runtime.sqlite`
+    /// growing with them. A row is kept when its key — the reason codes and the missing condition
+    /// up to its first digit (the instants and amounts in it change every tick) — was not written
+    /// for the candidate on the decision's UTC day (a KR and a US session each lie in one UTC
+    /// day). Not restored: a restart may write one row again. The tick's own counts are not
+    /// touched; only the stored rows are.
+    fn dedupe_no_trades(&mut self, rows: &mut Vec<NoTradeRecord>, now_ns: i64) {
+        const DAY_NS: i64 = 86_400 * 1_000_000_000;
+        let today = now_ns.div_euclid(DAY_NS);
+        self.no_trade_seen.retain(|_, (day, _)| *day == today);
+        rows.retain(|row| {
+            let day = row.decided_at_ns().div_euclid(DAY_NS);
+            let mut key = row
+                .reasons()
+                .iter()
+                .map(|reason| reason.code())
+                .collect::<Vec<_>>()
+                .join(",");
+            if let Some(condition) = row.missing_condition() {
+                key.push('|');
+                key.extend(
+                    condition
+                        .chars()
+                        .take_while(|c| !c.is_ascii_digit())
+                        .take(160),
+                );
+            }
+            let seen = self
+                .no_trade_seen
+                .entry(row.candidate_id().as_str().to_owned())
+                .or_insert_with(|| (day, BTreeSet::new()));
+            if seen.0 != day {
+                *seen = (day, BTreeSet::new());
+            }
+            seen.1.insert(key)
+        });
     }
 
     fn commit_of(
