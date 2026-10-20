@@ -393,11 +393,7 @@ fn durable_error_kind(error: &DomainError) -> String {
         }
         other => {
             let debug = format!("{other:?}");
-            debug
-                .split(|c: char| c == '(' || c == '{' || c == ' ')
-                .next()
-                .unwrap_or("")
-                .to_owned()
+            debug.split(['(', '{', ' ']).next().unwrap_or("").to_owned()
         }
     }
 }

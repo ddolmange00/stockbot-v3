@@ -2750,6 +2750,10 @@ pub struct Runner {
     /// `rs_3m_vs_sector_pp`'s member returns (`Runner::rs_inputs`), keyed by
     /// member, window start and end, and the price basis' generation. A cache.
     rs_member_returns: std::sync::Mutex<RsMemberReturns>,
+    /// Each market's universe by sector — its members with a market cap, in universe order — at
+    /// one instant ([`Runner::sector_peer_map`], RUNNER-LOOP-1020 C2): every candidate's RS read
+    /// walked the whole universe for its sector's peers.
+    sector_peers_memo: std::sync::Mutex<BTreeMap<&'static str, (i64, SectorPeerMap)>>,
     /// Where a name's missing minute lane is explained (SB-47 part 2,
     /// `lane_cause.rs`); `None` = not set (tests, replays without a collector).
     lane_causes: Option<super::lane_cause::LaneCauseSources>,
@@ -3115,6 +3119,9 @@ fn elapsed(from: i64, to: i64) -> Option<u64> {
 
 /// Closes one OPS-15 tick stage ([`TickReport::stage_ns`]) at a fresh engine
 /// instant and opens the next at it.
+/// A market's universe by sector ([`Runner::sector_peer_map`]).
+type SectorPeerMap = std::sync::Arc<BTreeMap<String, Vec<(String, f64)>>>;
+
 /// How often a runner tick pumps the execution transport ([`Runner::tick_with_pump`]).
 pub const MID_TICK_PUMP_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -4472,6 +4479,7 @@ impl Runner {
             regular_read: regular_booted,
             market_events: BTreeMap::new(),
             rs_member_returns: std::sync::Mutex::new(BTreeMap::new()),
+            sector_peers_memo: std::sync::Mutex::new(BTreeMap::new()),
             lane_causes: None,
             universe_refresh: None,
             view_atr: BTreeMap::new(),
@@ -10944,6 +10952,39 @@ impl Runner {
     /// market RS reads ([`Runner::rs_index`]) with that index's `D1`, and its atlas sector's peers
     /// over its own RS window — each peer with a cap, its return on its adjusted series (cached per
     /// window and basis generation) — or why there are none.
+    /// `market`'s universe by sector at `now_ns`: each member with a sector and a market cap, in
+    /// universe order (the order the peers were read in before C2), computed once per market and
+    /// instant ([`Runner::sector_peers_memo`]).
+    fn sector_peer_map(&self, market: MarketId, now_ns: i64) -> SectorPeerMap {
+        if let Ok(memo) = self.sector_peers_memo.lock()
+            && let Some((at, map)) = memo.get(market.code())
+            && *at == now_ns
+        {
+            return map.clone();
+        }
+        let refs = self.grades.references();
+        let mut map: BTreeMap<String, Vec<(String, f64)>> = BTreeMap::new();
+        for peer in universe_of(
+            &self.sources,
+            &self.markets,
+            self.derivation.as_ref(),
+            market,
+        ) {
+            let Some(sector) = super::derive_grade::sector_of(refs, market, peer, now_ns) else {
+                continue;
+            };
+            let Some(cap) = super::derive_grade::market_cap_of(refs, market, peer, now_ns) else {
+                continue;
+            };
+            map.entry(sector).or_default().push((peer.to_owned(), cap));
+        }
+        let map = std::sync::Arc::new(map);
+        if let Ok(mut memo) = self.sector_peers_memo.lock() {
+            memo.insert(market.code(), (now_ns, map.clone()));
+        }
+        map
+    }
+
     fn rs_inputs(
         &self,
         market: MarketId,
@@ -10983,22 +11024,12 @@ impl Runner {
                 })?;
             let generation = basis.generation();
             let mut peers = Vec::new();
-            for peer in universe_of(
-                &self.sources,
-                &self.markets,
-                self.derivation.as_ref(),
-                market,
-            ) {
-                if peer == instrument
-                    || super::derive_grade::sector_of(refs, market, peer, now_ns).as_deref()
-                        != Some(sector.as_str())
-                {
+            let by_sector = self.sector_peer_map(market, now_ns);
+            for (peer, cap) in by_sector.get(sector.as_str()).into_iter().flatten() {
+                let (peer, cap) = (peer.as_str(), *cap);
+                if peer == instrument {
                     continue;
                 }
-                let Some(cap) = super::derive_grade::market_cap_of(refs, market, peer, now_ns)
-                else {
-                    continue;
-                };
                 let key = (peer.to_owned(), start, end, generation);
                 let cached = self
                     .rs_member_returns

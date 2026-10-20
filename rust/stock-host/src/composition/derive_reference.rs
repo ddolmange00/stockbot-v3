@@ -175,13 +175,52 @@ pub struct Sourced<T> {
     pub as_of: NaiveDate,
 }
 
+/// One source's `(knowable_ns, as_of)` pairs, sorted by instant, with the running maximum of
+/// `as_of`: the newest `as_of` knowable at an instant is one binary search — the same answer as
+/// the scan it replaces (the maximum over the knowable prefix, then the window floor; the floor
+/// keeps the prefix maximum or nothing). 2026-10-20 the scan ran per sector and market-cap
+/// reading, per universe peer, per candidate preview (RUNNER-LOOP-1020 C1).
+#[derive(Clone, Debug, Default)]
+struct Snapshots {
+    pairs: Vec<(i64, NaiveDate)>,
+    at: Vec<i64>,
+    newest: Vec<NaiveDate>,
+}
+
+impl Snapshots {
+    fn push(&mut self, pair: (i64, NaiveDate)) {
+        self.pairs.push(pair);
+    }
+
+    fn seal(&mut self) {
+        self.pairs.sort_unstable();
+        self.at = self.pairs.iter().map(|(at, _)| *at).collect();
+        self.newest = self
+            .pairs
+            .iter()
+            .scan(None::<NaiveDate>, |newest, (_, as_of)| {
+                let next = newest.map_or(*as_of, |held: NaiveDate| held.max(*as_of));
+                *newest = Some(next);
+                Some(next)
+            })
+            .collect();
+    }
+
+    /// The newest `as_of` among the pairs knowable at `now_ns`.
+    fn newest_by(&self, now_ns: i64) -> Option<NaiveDate> {
+        let known = self.at.partition_point(|at| *at <= now_ns);
+        known.checked_sub(1).map(|last| self.newest[last])
+    }
+}
+
 /// The reference rows of one market.
 #[derive(Clone, Debug, Default)]
 struct MarketRows {
     /// Instrument → its facts, by `(source, as_of, revision)`.
     facts: HashMap<String, Vec<ReferenceFact>>,
-    /// Source → `(knowable_ns, as_of)` of every fact, by `knowable_ns`.
-    snapshots: BTreeMap<ReferenceSource, Vec<(i64, NaiveDate)>>,
+    /// Source → its facts' knowable instants, ascending, with the newest `as_of` among the
+    /// facts knowable by each ([`Snapshots`]).
+    snapshots: BTreeMap<ReferenceSource, Snapshots>,
     /// Distinct knowable instants, ascending.
     instants: Vec<i64>,
 }
@@ -201,7 +240,7 @@ impl MarketRows {
             facts.sort_by_key(|fact| (fact.source, fact.as_of, fact.revision));
         }
         for list in out.snapshots.values_mut() {
-            list.sort_unstable();
+            list.seal();
         }
         out.instants.sort_unstable();
         out.instants.dedup();
@@ -413,11 +452,8 @@ impl ReferenceBook {
             .get(market.code())?
             .snapshots
             .get(&source)?
-            .iter()
-            .take_while(|(at, _)| *at <= now_ns)
-            .map(|(_, as_of)| *as_of)
+            .newest_by(now_ns)
             .filter(|as_of| *as_of >= floor)
-            .max()
     }
 
     /// The highest knowable revision of `instrument`'s `source` row on
@@ -564,5 +600,45 @@ mod tests {
             months(d("2025-11-30"), d("2026-02-01")),
             vec!["2025-11", "2025-12", "2026-01", "2026-02"]
         );
+    }
+
+    /// C1: the binary search answers what the scan it replaced answered — the newest knowable
+    /// `as_of`, then the window floor — at every instant over unordered, repeated pairs.
+    #[test]
+    fn the_snapshot_search_answers_what_the_scan_did() {
+        let base: NaiveDate = "2026-09-01".parse().expect("date");
+        let mut state: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let pairs: Vec<(i64, NaiveDate)> = (0..400)
+            .map(|_| {
+                let at = i64::try_from(next() % 1_000).unwrap();
+                let as_of = base + Duration::days(i64::try_from(next() % 60).unwrap());
+                (at, as_of)
+            })
+            .collect();
+        let mut snapshots = Snapshots::default();
+        for pair in &pairs {
+            snapshots.push(*pair);
+        }
+        snapshots.seal();
+        let mut sorted = pairs.clone();
+        sorted.sort_unstable();
+        for now in -1..1_002 {
+            for floor in [base, base + Duration::days(30), base + Duration::days(61)] {
+                let scanned = sorted
+                    .iter()
+                    .take_while(|(at, _)| *at <= now)
+                    .map(|(_, as_of)| *as_of)
+                    .filter(|as_of| *as_of >= floor)
+                    .max();
+                let searched = snapshots.newest_by(now).filter(|as_of| *as_of >= floor);
+                assert_eq!(searched, scanned, "at {now}, floor {floor}");
+            }
+        }
     }
 }

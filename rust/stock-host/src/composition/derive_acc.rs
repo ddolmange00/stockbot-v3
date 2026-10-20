@@ -456,6 +456,24 @@ impl BenchmarkGate {
             }
             return Ok((Vec::new(), step));
         };
+        // The held reading already stamped on this consumer: the fact would be the same datum,
+        // which `stamp` does not publish again — say so without building it (RUNNER-LOOP-1020
+        // B5: every view of every instrument built and stamped it).
+        if step.reading.is_none()
+            && consumer
+            && self
+                .consumers
+                .get(view.instrument.as_str())
+                .and_then(|held| held.published.get(BENCHMARK_GATE))
+                .is_some_and(|fact| {
+                    fact.occurred_at_ns == reading.key.0
+                        && fact.available_at_ns == reading.available_at_ns
+                        && fact.quality == reading.quality
+                })
+        {
+            step.consumers.push((view.instrument.clone(), market, None));
+            return Ok((Vec::new(), step));
+        }
         // A new bar reaches every instrument of the market seen so far; any
         // other view, its own instrument.
         let mut targets: BTreeSet<&str> = BTreeSet::new();
