@@ -117,7 +117,7 @@
   // ── v2 묶음 켜고 끄기(시안: 지표 · 패턴 · 셋업 · 존 · 이벤트) — 이 화면만. 묶음 밖 겹침(볼린저 · VWAP · 구조 …)은 [지표 설정] 창 그대로. ──
   type Group = 'ind' | 'pat' | 'setup' | 'zone' | 'ev';
   const GROUPS: readonly { key: Group; label: string; keys: readonly OverlayKey[] }[] = [
-    { key: 'ind', label: '지표', keys: ['ma', 'ema'] },
+    { key: 'ind', label: '지표', keys: ['ma', 'ema', 'range'] },
     { key: 'pat', label: '패턴', keys: ['patterns'] },
     { key: 'setup', label: '셋업', keys: ['setups'] },
     { key: 'zone', label: '존', keys: ['zones'] },
@@ -489,7 +489,7 @@
   const enabledCount = $derived(INDICATORS.filter((d) => enabled[d.key]).length);
   /** v2 묶음 단추 옆 수 — 그 묶음이 지금 그리는 것의 수(서버 값의 개수). */
   const groupCount = $derived.by<Record<Group, number>>(() => ({
-    ind: (ov?.ma.length ?? 0) + (ov?.ema.length ?? 0),
+    ind: (ov?.ma.length ?? 0) + (ov?.ema.length ?? 0) + (ov?.range_52w?.high ? 1 : 0),
     pat: ov?.patterns?.items?.length ?? 0,
     setup: ov?.setups?.items?.length ?? 0,
     zone: (ov?.zones?.supports.length ?? 0) + (ov?.zones?.resistances.length ?? 0) + (ov?.zones?.broken.length ?? 0),

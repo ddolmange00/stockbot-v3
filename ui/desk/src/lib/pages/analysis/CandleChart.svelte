@@ -1041,8 +1041,8 @@
     }
     const r52 = show.range ? overlays?.range_52w : null;
     if (r52) {
-      line(r52.high, c.ink2, LineStyle.SparseDotted, `252세션 고 ${r52.high !== null ? priceText(r52.high) : ''}`);
-      line(r52.low, c.ink2, LineStyle.SparseDotted, `252세션 저 ${r52.low !== null ? priceText(r52.low) : ''}`);
+      line(r52.high, c.ink2, LineStyle.SparseDotted, `252세션 고 ${r52.high !== null ? priceText(r52.high) : ''}`, true, v2);
+      line(r52.low, c.ink2, LineStyle.SparseDotted, `252세션 저 ${r52.low !== null ? priceText(r52.low) : ''}`, true, v2);
     }
     // 예산 보기: 축 표지는 봇 레벨(진입·손절·목표·평단)만 — 참고·패턴·다리·추격 선은 선만(이름은 마우스를 올린 판독 줄에서).
     // 손절선 가까움(near)은 흐린 표지라 축 표지를 달지 않는다(이름은 마우스를 올린 판독 줄에서).
