@@ -1,0 +1,182 @@
+/* 브리핑 · 오늘(v2) 구획이 같이 쓰는 표 · 표지 · 막대 — TERDIEN v2 시안(V2BriefPre · V2BriefLive)의 .tb · .tag · .lg 결.
+   상자 없이 가는 선 · 여백으로만 나눈다. 접두 tv- 로 다른 페이지와 겹치지 않게. */
+.tv-ox {
+  overflow-x: auto;
+  min-width: 0;
+}
+
+.tv-tb {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-14);
+}
+
+.tv-tb th {
+  font-weight: 500;
+  font-size: var(--fs-12);
+  color: var(--ink3);
+  text-align: left;
+  padding: 0 12px 6px 0;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.tv-tb td {
+  padding: 6px 12px 6px 0;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+  vertical-align: baseline;
+}
+
+.tv-tb tr:last-child td {
+  border-bottom: 0;
+}
+
+.tv-tb th:last-child,
+.tv-tb td:last-child {
+  padding-right: 0;
+}
+
+.tv-tb .r {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.tv-tb .wrap {
+  white-space: normal;
+}
+
+.tv-tb .name {
+  font-weight: 600;
+}
+
+.tv-tb .link {
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+}
+
+.tv-tb .link:hover {
+  color: var(--pt);
+}
+
+.tv-sub {
+  color: var(--ink2);
+  font-size: var(--fs-13);
+}
+
+.tv-mut {
+  color: var(--ink3);
+  font-size: var(--fs-12);
+}
+
+.tv-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: var(--fs-12);
+  font-weight: 500;
+  white-space: nowrap;
+  background: var(--s2);
+  color: var(--ink2);
+}
+
+.tv-tag.pt {
+  color: var(--pt);
+  background: var(--zone, rgb(201 100 66 / 0.1));
+}
+
+.tv-tag.strong {
+  color: var(--ink);
+  background: var(--s3);
+}
+
+/* 원인 한 줄 — 무엇이 없고 왜인지(정민님 10-13 "모르는 값 표기 금지 · 원인 명시"). */
+.tv-gap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: baseline;
+  margin: 8px 0 0;
+  font-size: var(--fs-13);
+  color: var(--ink2);
+}
+
+.tv-gap > .tv-tag {
+  flex: none;
+}
+
+.tv-lg {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-12);
+  color: var(--ink3);
+}
+
+.tv-lg i {
+  display: inline-block;
+  width: 10px;
+  height: 3px;
+  border-radius: 2px;
+}
+
+/* 0 가운데 막대(±범위) — 값 막대는 style 로 left · width. */
+.tv-bar {
+  position: relative;
+  display: block;
+  height: 10px;
+  min-width: 60px;
+}
+
+.tv-bar::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: -4px;
+  bottom: -4px;
+  width: 1px;
+  background: var(--line2);
+}
+
+.tv-bar > i {
+  position: absolute;
+  top: 0;
+  height: 10px;
+  border-radius: 1px;
+  opacity: 0.85;
+}
+
+.tv-bar > i.up {
+  background: var(--up);
+}
+
+.tv-bar > i.down {
+  background: var(--down);
+}
+
+.tv-kv {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 5px 16px;
+  margin: 0;
+  font-size: var(--fs-14);
+}
+
+.tv-kv dt {
+  color: var(--ink3);
+  white-space: nowrap;
+}
+
+.tv-kv dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}

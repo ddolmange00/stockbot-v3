@@ -1,0 +1,131 @@
+<script lang="ts">
+  /**
+   * P 자동매매 간단히(v2 장중, V2BriefLive) — 러너 원천 `ui.runtime_auto.v1`(시장마다) 그대로: 러너 상태 · 마지막 기록 시각 ·
+   * 후보 깔때기(열린 후보 → 셋업 준비 → 진입 조건 대기 → 진입 신호 → 주문 대기, 오늘 주문 · 체결) · 오늘 체결 매수/매도 ·
+   * 미진입 사유(많은 순 셋) · 보유 수. 자세한 화면은 자동매매(MarketDesk).
+   */
+  import { desk } from '../../../data/client.svelte';
+  import type { RuntimeAutoData } from '../../../data/runtime';
+  import { ago, kstStamp } from '../../../format';
+  import { say } from '../../../glossary';
+  import { now } from '../../../now.svelte';
+  import type { BriefMarket } from '../../../router.svelte';
+  import { tip } from '../../../shell/tooltip.svelte';
+  import Term from '../../../widgets/Term.svelte';
+  import SkLines from '../../../widgets/skeleton/SkLines.svelte';
+  import { V2_ZONES } from '../board';
+  import TopicBody from '../TopicBody.svelte';
+  import Zone from '../Zone.svelte';
+
+  let { market }: { market: BriefMarket } = $props();
+
+  const topic = $derived(market === 'KR' ? desk.runtimeAutoKr : desk.runtimeAutoUs);
+  const topicId = $derived(market === 'KR' ? 'runtimeAutoKr' : 'runtimeAutoUs');
+  const SHOWN = ['CANDIDATES', 'SCENARIO_READY', 'ARMED', 'TRIGGERED', 'ORDERS_WAITING'] as const;
+  const meta = $derived.by(() => {
+    const d = topic.env?.data;
+    if (!d) return V2_ZONES.P.model;
+    const s = d.runtime_source;
+    const at = s.as_of ? `${kstStamp(s.as_of, now.ms)} (${ago(s.as_of, now.ms)})` : (s.as_of_blank_reason ?? '기록 시각 없음');
+    return { tone: s.status === 'READY' ? ('ok' as const) : ('warn' as const), text: `${say('runtimeSource', s.status, s.status)} · ${at}`, tip: s.blank_reason ?? `러너 원천 ${s.status}` };
+  });
+  const stage = (d: RuntimeAutoData, id: string) => d.funnel?.stages.find((s) => s.stage === id) ?? null;
+  const topReasons = (d: RuntimeAutoData) => [...(d.no_trade?.counts ?? [])].sort((a, b) => b.count - a.count).slice(0, 3);
+</script>
+
+<Zone id="P" title={V2_ZONES.P.title} {meta} action={{ href: '/auto/setups', label: '자동매매 →' }}>
+  <TopicBody state={topic} topic={topicId}>
+    {#snippet skeleton()}<SkLines lines={5} />{/snippet}
+    {#snippet children(env)}
+      {@const d = env.data}
+      {#if d.funnel}
+        <div class="funnel" use:tip={d.funnel.rule}>
+          {#each SHOWN as id, i (id)}
+            {@const s = stage(d, id)}
+            <div class="st">
+              <span class="v tnum" class:pt={id === 'TRIGGERED' && (s?.count ?? 0) > 0} class:muted={s?.count === null || s === null} use:tip={s?.blank_reason ?? null}>{s?.count ?? '—'}</span>
+              <span class="k"><Term domain="runnerFunnel" code={id} /></span>
+            </div>
+            {#if i < SHOWN.length - 1}<span class="arr" aria-hidden="true">›</span>{/if}
+          {/each}
+        </div>
+      {:else}
+        <p class="tv-gap"><span class="tv-tag">원천 없음</span><span>후보 깔때기 — {d.candidates_blank_reason ?? '이 서버 응답에 funnel 칸 없음'}</span></p>
+      {/if}
+      <dl class="tv-kv kv">
+        <dt>오늘 체결</dt>
+        <dd use:tip={d.today?.fills_blank_reason ?? null}>{#if d.today?.fills}매수 {d.today.fills.buy} · 매도 {d.today.fills.sell}{:else}—{/if}</dd>
+        <dt>보유</dt>
+        <dd use:tip={d.positions === null ? d.positions_blank_reason : null}>{d.positions === null ? '목록을 읽지 못함' : `${d.positions.length}종목`}</dd>
+        <dt>미진입 사유</dt>
+        <dd class="reasons">
+          {#if d.no_trade === null}
+            <span class="tv-mut">기록을 읽지 못함</span>
+          {:else if d.no_trade.total === 0}
+            <span class="tv-mut">{d.no_trade.date ? `${d.no_trade.date.slice(5)} 미진입 없음` : '기록 없음'}</span>
+          {:else}
+            {#each topReasons(d) as c (c.reason)}<span class="rs"><Term domain="noTrade" code={c.reason} /> <span class="tnum">{c.count}</span></span>{/each}
+          {/if}
+        </dd>
+        {#if d.control?.kill.engaged || d.control?.paused}
+          <dt>제어</dt>
+          <dd class="warn">{d.control.kill.engaged ? `킬 켜짐${d.control.kill.reason ? ` — ${d.control.kill.reason}` : ''}` : '일시정지'}</dd>
+        {/if}
+      </dl>
+    {/snippet}
+  </TopicBody>
+</Zone>
+
+<style>
+  .funnel {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 6px 4px;
+    margin-bottom: 14px;
+  }
+
+  .st {
+    display: grid;
+    min-width: 52px;
+  }
+
+  .v {
+    font-family: var(--f-mono);
+    font-size: var(--fs-20);
+  }
+
+  .v.pt {
+    color: var(--pt);
+  }
+
+  .v.muted {
+    color: var(--ink3);
+  }
+
+  .k {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+    white-space: nowrap;
+  }
+
+  .arr {
+    color: var(--line2);
+    padding: 0 4px 18px;
+  }
+
+  .reasons {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 2px 12px;
+  }
+
+  .rs {
+    white-space: nowrap;
+  }
+
+  .warn {
+    color: var(--warn);
+  }
+</style>

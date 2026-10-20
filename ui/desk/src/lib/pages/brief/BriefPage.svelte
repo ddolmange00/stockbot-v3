@@ -1,10 +1,10 @@
 <script lang="ts">
   /**
    * 브리핑 — plan/UI.md §5.1 "오늘 시장은 어떤가, 무엇을 봐야 하나". 머리줄(시장 선택 · 세션 · 기준일) + 서브탭 7(2026-10-21 정보구조 v2):
-   * 오늘(옛 오늘 보드 위 + 세션 리포트 아래 — 장전 · 장중 · 장마감 단계 전환은 v2 2단계) · 시장 지도 · 관계망 · 흐름·회전(옛 지도·자료실) ·
+   * 오늘(옛 오늘 보드 + 세션 리포트 — 장전 · 장중 · 장마감은 고른 시장의 세션이 정하는 단계, TodayBoard) · 시장 지도 · 관계망 · 흐름·회전(옛 지도·자료실) ·
    * 매크로 · 캘린더(옛 '캘린더·매크로'를 나눔) · 이벤트.
    * 선택한 시장(`?m=` — 국장·미장, 통합 없음 2026-10-12)은 브리핑 서브탭이 함께 쓰고 화면이 거른다(요청은 다시 보내지 않는다, §15).
-   * 시장 지도 · 관계망 · 흐름·회전은 제 시장 선택(atlasSelection)을 아직 따로 가진다 — 브리핑 시장과 잇는 일은 v2 2단계.
+   * 시장 지도 · 관계망 · 흐름·회전도 브리핑 시장을 따른다(v2 2단계 — 제 시장 선택을 그리지 않고 atlasSelection.market 을 맞춘다).
    * 페이지가 열려 있는 동안 §15 주제를 Worker 에 요구한다(떠나면 요구 끝 — 마지막 값은 남는다). 봇 요약(ui.automation.v1)은 보드에서
    * 빠졌고(2026-09-27 — 봇 상태는 상단 바), 보유 칸이 러너 원천 두 시장(ui.runtime_auto.v1 KR·US)을 읽는다.
    */
@@ -23,7 +23,6 @@
   const MARKET_TABS = {
     calendar: () => import('./CalendarTab.svelte'),
     events: () => import('./EventsTab.svelte'),
-    reports: () => import('./ReportsTab.svelte'),
   } as const;
   const loadMap = () => import('../atlas/MapTab.svelte');
   const loadGraph = () => import('../atlas/focus/RelationFocus.svelte');
@@ -61,9 +60,9 @@
     {#await loadMap()}
       <SkLines lines={10} />
     {:then mod}
-      <!-- 시장 지도 = 트리맵, 흐름·회전 = 흐름 지도 · 섹터 로테이션(옛 시장 지도 서브탭의 보기 셋을 둘로 나눔). -->
+      <!-- 시장 지도 · 흐름·회전 = 같은 보기 셋(지도 · 흐름 · 로테이션 — v2 시안 V2BriefMap 의 보기 세그먼트), 탭은 처음 보기만 정한다. 시장 = 브리핑 시장. -->
       {#key tab}
-        <mod.default views={tab === 'map' ? ['map'] : ['flow', 'rotation']} />
+        <mod.default views={['map', 'flow', 'rotation']} initial={tab === 'map' ? 'map' : 'flow'} market={router.briefMarket} />
       {/key}
     {:catch e}
       {@render failed(e)}
@@ -72,7 +71,7 @@
     {#await loadGraph()}
       <SkLines lines={10} />
     {:then mod}
-      <mod.default />
+      <mod.default market={router.briefMarket} />
     {:catch e}
       {@render failed(e)}
     {/await}
@@ -85,29 +84,12 @@
       {@render failed(e)}
     {/await}
   {:else}
-    <div class="today">
-      <TodayBoard market={router.briefMarket} />
-      <!-- 옛 세션 리포트 탭(합침 — 장전 · 장중 · 장마감 배치는 v2 2단계). -->
-      {#await MARKET_TABS.reports()}
-        <SkLines lines={6} />
-      {:then mod}
-        <section id="brief-reports" aria-label="세션 리포트">
-          <mod.default market={router.briefMarket} />
-        </section>
-      {:catch e}
-        {@render failed(e)}
-      {/await}
-    </div>
+    <!-- 오늘 = 단계별 보드 + 그 단계의 세션 리포트(TodayBoard 안 — 옛 세션 리포트 탭을 합침). -->
+    <TodayBoard market={router.briefMarket} />
   {/if}
 </PageFrame>
 
 <style>
-  .today {
-    display: grid;
-    gap: var(--sp-24);
-    min-width: 0;
-  }
-
   .err {
     font-size: var(--fs-13);
     color: var(--ink2);

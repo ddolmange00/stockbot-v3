@@ -1,44 +1,69 @@
 <script lang="ts">
   /**
-   * 오늘 보드 — plan/UI.md §5.1. 편집형 고정 배치(이름 붙은 격자 영역, 2026-09-24 대표님 지시로 세션 요약이 맨 위):
-   *   세션 요약(넓고 낮게) | 보유 → 시장(한 줄 · 현물 아래 선물 · 국장 지수 아래 시장 폭 · VKOSPI 칸 · 공탐지수 게이지 → 상세
-   *   팝오버)[국장 탭: | 수급] → 섹터 강도 | 일정 달력 → 핵심 이벤트(오늘 일정 포함) | 후보 → 시가 갭 예보.
-   *   2026-09-27 대표님: 봇 칸 삭제(상단 바가 봇 상태) → 그 자리에 시장별 보유·평가 손익, 수급은 국장 탭에서만 시장과 한 줄,
-   *   오늘 일정은 핵심 이벤트로 합치고 그 자리에 작은 달력(날짜 아래 종류 색 점 → 날짜 팝오버).
-   *   시장 수준 lake 값(DAT-22)은 따로 구획을 두지 않고 시장판에 싣는다(2026-09-24 대표님).
-   * 야간·외부는 국장 종목(토큰화)만 다루므로 국장 탭에서만 보인다(2026-09-24 대표님).
-   * 박스로 가두지 않고 구획마다 위 가는 선과 여백으로 나눈다. 1100px 이하는 한 열(같은 순서).
-   * 세션(백엔드 값만)은 야간·외부를 펼칠지만 정한다(board.ts SESSION_RULES).
-   * 보드에 필요한 주제가 모두 도착(또는 오류로 확정)하면 골격 보드를 통째로 바꾼다 — 구획마다 골격 → 값으로 커지면 아래 구획이
-   * 밀리지만(§11 CLS 0), 새로 들어온 요소는 이동으로 세지 않으므로 요약을 자르지 않고 전문을 보일 수 있다.
+   * 브리핑 · 오늘(정보구조 v2, 2026-10-21 정민님 — 옛 오늘 보드 + 세션 리포트를 하나로). TERDIEN v2 시안 V2BriefPre · V2BriefLive.
+   * 단계(장전 · 장중 · 장마감)는 고른 시장의 백엔드 세션이 정하고(phase.ts — 거래소 달력 · 휴장 반영), 세그먼트로 바꿀 수 있다
+   * (탭 세션에만 기억 · 세션이 넘어가면 자동으로 돌아감). 단계마다 구획 배치가 다르다:
+   *   장전 · 장마감 = 요약 → 지수 → [방향 근거 · 시가 갭 · K200 옵션 | 야간·외부 · 후보 · 수급 · 보유] → 관심종목 현황 →
+   *                  [시장 지도(섹터) · 핵심 이벤트 | 일정 달력] → 세션 리포트(장전 / 장마감 — 시장폭 · 지수 · 섹터 · 수급 차트)
+   *   장중 = 요약 → 지수 → 집중 종목(진입선 근처) → [섹터 강도 · 보유 · 장중 급변 · 상위 · 새 후보 | 자동매매 · K200 옵션 · 핵심 이벤트]
+   *          → 세션 리포트(장중)
+   * 값은 전부 백엔드 것이고 구획은 자기 주제의 골격 · 오류를 스스로 그린다. 박스 없이 위 가는 선과 여백. 1100px 이하는 한 열.
    */
   import { desk } from '../../data/client.svelte';
+  import type { ReportKind } from '../../data/briefing';
+  import { currentError } from '../../data/protocol';
   import type { BriefMarket } from '../../router.svelte';
-  import { DEFAULT_RULE, boardAreas, boardBasis, boardColumns } from './board';
+  import Segmented from '../../widgets/Segmented.svelte';
+  import SkLines from '../../widgets/skeleton/SkLines.svelte';
+  import { listsQuery } from '../discover/listsQuery.svelte';
   import BriefLead from './BriefLead.svelte';
+  import { BRIEF_PHASES, PHASE_LABEL, marketPhase, readManual, writeManual, type BriefPhase } from './phase';
+  import './today.css';
+  import AutoZone from './zones/AutoZone.svelte';
   import CandidateZone from './zones/CandidateZone.svelte';
+  import DirectionZone from './zones/DirectionZone.svelte';
   import EventsTopZone from './zones/EventsTopZone.svelte';
   import ExternalZone from './zones/ExternalZone.svelte';
   import FlowZone from './zones/FlowZone.svelte';
+  import FocusZone from './zones/FocusZone.svelte';
+  import FreshZone from './zones/FreshZone.svelte';
   import GapZone from './zones/GapZone.svelte';
   import HoldingsZone from './zones/HoldingsZone.svelte';
-  import MonthZone from './zones/MonthZone.svelte';
+  import InterestZone from './zones/InterestZone.svelte';
   import MapZone from './zones/MapZone.svelte';
+  import MonthZone from './zones/MonthZone.svelte';
+  import MoversZone from './zones/MoversZone.svelte';
+  import OptionsZone from './zones/OptionsZone.svelte';
+  import SectorZone from './zones/SectorZone.svelte';
   import SummaryZone from './zones/SummaryZone.svelte';
   import TempZone from './zones/TempZone.svelte';
 
   let { market }: { market: BriefMarket } = $props();
 
-  /** 보드가 그리는 주제 — 값이 있거나 오류로 확정되면 도착. */
-  const settled = $derived(
-    [desk.briefing, desk.sectorFlow, desk.calendar, desk.eventRadar, desk.candidates, desk.indexStrip, desk.marketSession, desk.marketContext, desk.runtimeAutoKr, desk.runtimeAutoUs].every(
-      (t) => t.env !== null || t.kind === 'error',
-    ),
-  );
+  const ms = $derived(desk.marketSession.env?.data ?? null);
+  const pickAuto = $derived(marketPhase(ms, market, currentError(desk.marketSession)?.message ?? null));
+  const auto = $derived(pickAuto.auto);
+  let manual = $state<BriefPhase | null>(null);
+  // 시장 · 자동 단계가 바뀌면 그 시장의 수동 선택을 다시 읽는다(세션이 넘어갔으면 버려진다).
+  $effect(() => {
+    manual = readManual(market, auto);
+  });
+  const phase = $derived<BriefPhase>(manual ?? auto ?? 'pre');
+  function choose(p: BriefPhase) {
+    manual = p === auto ? null : p;
+    writeManual(market, manual, auto);
+  }
+  const PHASE_OPTIONS = BRIEF_PHASES.map((id) => ({ id, label: PHASE_LABEL[id] }));
+  const REPORT_KIND: Record<BriefPhase, ReportKind> = { pre: 'PREMARKET', live: 'INTRADAY', close: 'POSTMARKET' };
 
-  const rule = $derived(desk.marketSession.env ? boardBasis(desk.marketSession.env.data).rule : DEFAULT_RULE);
+  // 관심종목 현황 · 집중 종목 = 러너 세 목록(ui.lists.v1) — 이 화면이 열려 있는 동안 1분마다.
+  $effect(() => listsQuery.follow(market));
+  const lists = $derived(listsQuery.env[market]);
+  const listsError = $derived(listsQuery.error[market]);
 
-  /** 폰(≤760px, TERDIEN 시안 PhoneBrief): 세션 요약 문단은 접어 두고 첫 줄 요약 · 시장부터 — [펼치기]로 연다. */
+  const loadReports = () => import('./ReportsTab.svelte');
+
+  /** 폰(≤760px): 세션 요약 문단은 접어 두고 [펼치기]로 연다(TERDIEN 시안 PhoneBrief). */
   const phoneQuery = window.matchMedia('(max-width: 760px)');
   let phone = $state(phoneQuery.matches);
   $effect(() => {
@@ -47,157 +72,138 @@
     return () => phoneQuery.removeEventListener('change', on);
   });
   let summaryOpen = $state(false);
-
-  /** 세션 규칙이 접은 야간·외부를 이 화면에서 펼쳤는가. */
   let nightOpen = $state(false);
-  const cols = $derived(boardColumns(market));
-  /** 좁은 화면 한 열의 순서(= 등장 순서). */
-  const order = $derived(boardAreas(market));
+  const kr = $derived(market === 'KR');
 </script>
 
 <BriefLead {market} />
-{#if settled}
-<div class="board" class:kr={market === 'KR'} class:us={market === 'US'}>
-  <div class="col main">{#each cols.top.main as area (area)}{@render zone(area)}{/each}</div>
-  <div class="col side">{#each cols.top.side as area (area)}{@render zone(area)}{/each}</div>
-  <div class="col band">{#each cols.band as area (area)}{@render zone(area)}{/each}</div>
-  <div class="col main">{#each cols.bottom.main as area (area)}{@render zone(area)}{/each}</div>
-  <div class="col side">{#each cols.bottom.side as area (area)}{@render zone(area)}{/each}</div>
+
+<div class="phase">
+  <Segmented label="세션 단계" options={PHASE_OPTIONS} value={phase} onchange={choose} />
+  <span class="note" class:manual={manual !== null}>
+    {#if manual !== null}수동 · {PHASE_LABEL[manual]} 보는 중 — 자동이면 {auto ? PHASE_LABEL[auto] : '판정 불가'} · {/if}{pickAuto.note}
+  </span>
+  {#if manual !== null}<button type="button" class="back" onclick={() => choose(auto ?? 'pre')}>자동으로</button>{/if}
 </div>
-{:else}
-<div class="board ghost" class:kr={market === 'KR'} class:us={market === 'US'} aria-busy="true" aria-label="브리핑 불러오는 중">
-  {#each [[cols.top.main, 'main'], [cols.top.side, 'side'], [cols.band, 'band'], [cols.bottom.main, 'main'], [cols.bottom.side, 'side']] as [col, kind], c (c)}
-    <div class="col {kind}">
-      {#each col as area (area)}
-        <div class="g-{area}" style:order={order.indexOf(area)}>
-          <span class="g-rule"></span>
-          <span class="g-line w40"></span>
-          <span class="g-line w90"></span>
-          <span class="g-line w70"></span>
-        </div>
-      {/each}
+
+<div class="sum">
+  <SummaryZone {market} folded={phone && !summaryOpen} ontoggle={phone ? () => (summaryOpen = !summaryOpen) : undefined} />
+</div>
+<TempZone {market} />
+
+{#if phase === 'live'}
+  <FocusZone {market} env={lists} error={listsError} />
+  <div class="cols">
+    <div class="col l">
+      <SectorZone {market} />
+      <HoldingsZone {market} />
+      <MoversZone {market} />
+      <FreshZone {market} />
     </div>
-  {/each}
-</div>
+    <div class="col r">
+      <AutoZone {market} />
+      <OptionsZone {market} compact />
+      <EventsTopZone {market} />
+    </div>
+  </div>
+{:else}
+  <div class="cols">
+    <div class="col l">
+      <DirectionZone {market} {phase} />
+      {#if kr}<GapZone />{/if}
+      <OptionsZone {market} />
+    </div>
+    <div class="col r">
+      {#if kr}<ExternalZone folded={phase === 'close' && !nightOpen} ontoggle={phase === 'close' ? () => (nightOpen = !nightOpen) : undefined} />{/if}
+      <CandidateZone {market} />
+      {#if kr}<FlowZone {market} />{/if}
+      <HoldingsZone {market} />
+    </div>
+  </div>
+  <InterestZone {market} env={lists} error={listsError} />
+  <div class="cols">
+    <div class="col l">
+      <MapZone {market} />
+      <EventsTopZone {market} />
+    </div>
+    <div class="col r">
+      <MonthZone {market} />
+    </div>
+  </div>
 {/if}
 
-{#snippet zone(area: string)}
-  <div class="z a-{area}" style:--i={order.indexOf(area)} style:order={order.indexOf(area)}>
-    {#if area === 'summary'}<SummaryZone {market} folded={phone && !summaryOpen} ontoggle={phone ? () => (summaryOpen = !summaryOpen) : undefined} />
-    {:else if area === 'side'}<HoldingsZone {market} />
-    {:else if area === 'market'}<TempZone {market} />
-    {:else if area === 'flows'}<FlowZone {market} />
-    {:else if area === 'sectors'}<MapZone {market} />
-    {:else if area === 'today'}<MonthZone {market} />
-    {:else if area === 'events'}<EventsTopZone {market} />
-    {:else if area === 'cands'}<CandidateZone {market} />
-    {:else if area === 'gap'}<GapZone />
-    {:else if area === 'night'}<ExternalZone folded={rule.foldNight && !nightOpen} ontoggle={rule.foldNight ? () => (nightOpen = !nightOpen) : undefined} />
-    {/if}
-  </div>
-{/snippet}
+{#await loadReports()}
+  <SkLines lines={6} />
+{:then mod}
+  <section id="brief-reports" class="reports" aria-label="세션 리포트">
+    <mod.default {market} kind={REPORT_KIND[phase]} />
+  </section>
+{:catch e}
+  <p class="err">세션 리포트를 불러오지 못함 — {e instanceof Error ? e.message : String(e)}</p>
+{/await}
 
 <style>
-  /* 넓은 화면 = 두 열(왼쪽 8 · 오른쪽 4, 크립토 데스크와 같은 결) — 열마다 따로 쌓여 짧은 칸 아래가 비지 않는다. */
-  .board {
+  .phase {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 14px;
+    padding: 4px 0 8px;
+  }
+
+  .note {
+    font-size: var(--fs-13);
+    color: var(--ink3);
+  }
+
+  .note.manual {
+    color: var(--ink2);
+  }
+
+  .back {
+    font: inherit;
+    font-size: var(--fs-13);
+    color: var(--pt);
+    background: none;
+    border: 0;
+    padding: 0 6px;
+    height: 28px;
+    cursor: pointer;
+  }
+
+  .sum {
+    min-width: 0;
+  }
+
+  /* 넓은 화면 = 두 열(왼쪽 2 · 오른쪽 1, 시안 .colL · .colR) — 열마다 따로 쌓여 짧은 칸 아래가 비지 않는다. */
+  .cols {
     display: grid;
-    grid-template-columns: minmax(0, 8fr) minmax(0, 4fr);
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
     gap: 0 40px;
     align-items: start;
     min-width: 0;
   }
 
-  .col.band {
-    grid-column: 1 / -1;
-  }
-
   .col {
     display: flex;
     flex-direction: column;
-    gap: 0;
     min-width: 0;
   }
 
-  .col > div {
-    min-width: 0;
+  .reports {
+    margin-top: var(--sp-24);
   }
 
-  /* 보드가 들어올 때 구획이 차례로 올라온다(45ms 간격 · 420ms) — 위치만 움직여, 애니메이션이 멈춘 탭에서도 내용은 처음부터 보인다. */
-  .board:not(.ghost) .z {
-    animation: rise var(--dur-rise) var(--ease) both;
-    animation-delay: calc(var(--i, 0) * var(--stagger));
+  .err {
+    font-size: var(--fs-13);
+    color: var(--ink2);
   }
 
-  @keyframes rise {
-    from {
-      transform: translateY(var(--rise-y));
-    }
-  }
-
-  .ghost .col > div {
-    display: grid;
-    gap: 12px;
-    align-content: start;
-    min-height: 120px;
-  }
-
-  .g-rule {
-    display: block;
-    height: 1px;
-    background: var(--line);
-    margin-bottom: 8px;
-  }
-
-  .g-line {
-    display: block;
-    height: 12px;
-    border-radius: 2px;
-    background: linear-gradient(100deg, var(--s2) 30%, var(--s3) 50%, var(--s2) 70%);
-    background-size: 220% 100%;
-    animation: sweep 1.2s var(--ease) 1 both;
-  }
-
-  .w40 {
-    width: 40%;
-  }
-
-  .w70 {
-    width: 70%;
-  }
-
-  .w90 {
-    width: 90%;
-  }
-
-  @keyframes sweep {
-    from {
-      background-position: 120% 0;
-    }
-    to {
-      background-position: -20% 0;
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .g-line,
-    .board:not(.ghost) .z {
-      animation: none;
-    }
-  }
-
-  /* 좁은 화면 = 한 열 — 두 열 상자를 풀고(contents) 구획마다 정한 순서(boardAreas)로 쌓는다.
-     구획은 전폭으로 늘인다(stretch): 구획(.zone)은 container-type: inline-size 라 내용으로 폭을 잡지 않으므로,
-     넓은 화면용 align-items: start 가 남으면 열 방향 flex 에서 폭이 0 으로 줄어 글이 한 자씩 세로로 선다. */
   @media (max-width: 1100px) {
-    .board {
+    .cols {
       display: flex;
       flex-direction: column;
       align-items: stretch;
-      gap: 0;
-    }
-
-    .col {
-      display: contents;
     }
   }
 </style>

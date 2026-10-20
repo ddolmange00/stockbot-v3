@@ -8,6 +8,7 @@
    * 옆 칸 = AI 보조 해설(ui.briefing.v1 session_summary) — 이 리포트 옆에 붙일지는 서버 판정(본문 `ai.available`).
    * 날짜 목록은 색인이 준다(브라우저 달력으로 만들지 않음). 읽는 중에 새 리포트가 와도 읽던 리포트를 유지한다(reports.ts).
    */
+  import { untrack } from 'svelte';
   import { desk, requestFacts, requestReport } from '../../data/client.svelte';
   import { REPORT_KINDS, type ReportFact, type ReportKind, type SessionReportData, type SessionReportEnvelope } from '../../data/briefing';
   import { currentError, type FetchError } from '../../data/protocol';
@@ -43,7 +44,8 @@
   import { entriesText } from './view';
   import { missingCapabilities } from '../analysis/view';
 
-  let { market }: { market: BriefMarket } = $props();
+  /** `kind` = 브리핑 · 오늘의 단계(장전 · 장중 · 장마감)가 고른 리포트 종류 — 바뀔 때마다 그 종류로 맞춘다(안에서 다시 고를 수 있다). */
+  let { market, kind = null }: { market: BriefMarket; kind?: ReportKind | null } = $props();
 
   const KIND_LABEL: Record<ReportKind, string> = { PREMARKET: '장전', INTRADAY: '장중', POSTMARKET: '장마감' };
   const KINDS = REPORT_KINDS.map((id) => ({ id, label: KIND_LABEL[id] }));
@@ -56,6 +58,10 @@
   const indexFailed = $derived(index.env === null && currentError(index) !== null);
 
   let pick = $state<ReportPick>({ date: null, kind: null, sequence: null });
+  $effect(() => {
+    const k = kind;
+    if (k !== null) pick = { date: untrack(() => pick.date), kind: k, sequence: null };
+  });
   /** 마지막으로 본문을 받아 읽고 있는 리포트 — 새 리포트가 와도 이것을 유지한다. */
   let pin = $state<ReportPin | null>(null);
 

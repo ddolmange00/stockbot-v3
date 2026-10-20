@@ -52,6 +52,8 @@
   }
   const tenorText = (months: number) => (months < 12 ? `${months}개월` : `${months / 12}년`);
   const cellsOf = (s: MacroSection) => s.cells;
+  /** v2(2026-10-21 정민님): 섹터 ETF · 국장 업종 지수는 브리핑 › 오늘 › 장중 '섹터 강도'(SectorZone)로 옮겼다 — 여기서는 그리지 않는다. */
+  const MOVED: readonly string[] = ['SECTOR_ETF', 'KR_SECTOR'];
 </script>
 
 <section class="macro" aria-labelledby="macro-title">
@@ -60,7 +62,7 @@
   <div class="body">
   <TopicBody state={topic} topic="macroPanel">
     {#snippet skeleton()}
-      <SkTable caption="매크로 — 금리 · 환율·달러 · 변동성 · 원유 · 섹터 ETF · 업종 지수" columns={SK_COLUMNS} rows={8} />
+      <SkTable caption="매크로 — 금리 · 환율·달러 · 변동성 · 원유" columns={SK_COLUMNS} rows={8} />
     {/snippet}
     {#snippet children(env)}
       {@const data = env.data}
@@ -80,7 +82,7 @@
       </p>
 
       <div class="grid">
-        {#each data.sections as s (s.id)}
+        {#each data.sections.filter((x) => !MOVED.includes(x.id)) as s (s.id)}
           <div class="sec">
             <h3 class="st">{say('macroSection', s.id, s.id)}</h3>
             {#if s.cells.length === 0}

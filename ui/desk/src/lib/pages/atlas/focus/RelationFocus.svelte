@@ -7,6 +7,7 @@
    * 목록 줄 올림도 같은 강조 · 누름 = 그 종목으로 중심 이동(지나온 길은 위 줄) · 두 번 누름 = 종목분석. 모션 줄이기 = 즉시.
    * 점 크기 = 시총 제곱근(관계 종목 안 비교), 색·글자 = 20세션 수익률(서버 rows.ret[0]) 부호.
    */
+  import { untrack } from 'svelte';
   import { desk, demandTopics, requestRelations } from '../../../data/client.svelte';
   import type { AtlasMarket, RelationshipGraphData } from '../../../data/atlas';
   import { describeError, type AtlasTopicId } from '../../../data/protocol';
@@ -24,6 +25,8 @@
   ];
   /** 구역 짧은 이름(목록 첫 칸 · 무대 머리). */
   const KIND: Record<Zone, string> = { center: '중심', supplier: '공급사', customer: '고객', peer: '같은 분야', theme: '테마', near: '연계', cross: 'KR↔US 짝' };
+  /** 브리핑 시장(v2 — 주면 시장 선택을 그리지 않고 브리핑 머리의 국장 · 미장을 따른다). */
+  let { market: driven }: { market?: AtlasMarket } = $props();
   const market = $derived(atlasSelection.market);
   const graphTopic = $derived<AtlasTopicId>(market === 'KR' ? 'atlasGraphKr' : 'atlasGraphUs');
   $effect(() => demandTopics('atlas-focus', [graphTopic]));
@@ -33,6 +36,19 @@
   let rel = $state<RelationshipGraphData | null>(null);
   let error = $state<string | null>(null);
   let trail = $state<{ market: AtlasMarket; code: string; name: string }[]>([]);
+  // 브리핑 시장을 바꾸면 그 시장 관계망으로(중심 · 지나온 길 비움). 짝 종목을 눌러 다른 시장으로 건너가면 브리핑 시장도 따라간다.
+  $effect(() => {
+    const m = driven;
+    if (m === undefined || m === untrack(() => atlasSelection.market)) return;
+    atlasSelection.market = m;
+    centerCode = null;
+    trail = [];
+  });
+  $effect(() => {
+    const m = atlasSelection.market;
+    const d = untrack(() => driven);
+    if (d !== undefined && m !== d) router.setBriefMarket(m);
+  });
   let query = $state('');
   let hover = $state<string | null>(null);
 
@@ -119,7 +135,7 @@
   </p>
 
   <div class="bar">
-    <Segmented label="시장" options={MARKETS} value={market} onchange={(m) => { atlasSelection.market = m; centerCode = null; trail = []; }} />
+    {#if driven === undefined}<Segmented label="시장" options={MARKETS} value={market} onchange={(m) => { atlasSelection.market = m; centerCode = null; trail = []; }} />{/if}
     <label class="search">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
       <span class="sr">중심 종목 바꾸기</span>

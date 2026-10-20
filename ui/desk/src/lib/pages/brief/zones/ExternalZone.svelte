@@ -26,7 +26,7 @@
 
   let { folded, ontoggle }: { folded?: boolean; ontoggle?: () => void } = $props();
 
-  const ID: ZoneId = 'J';
+  const ID = 'J' satisfies ZoneId;
   const topic = $derived(desk.briefing);
   const meta = $derived.by((): ZoneLine | string => {
     const x = topic.env?.data.external;

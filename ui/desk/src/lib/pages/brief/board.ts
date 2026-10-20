@@ -6,7 +6,20 @@ import { reasonText } from '../../blank';
 import { sessionRow, type MarketSessionData } from '../../data/marketSession';
 import type { BriefMarket } from '../../router.svelte';
 
-export type ZoneId = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H' | 'I' | 'J';
+export type ZoneId = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H' | 'I' | 'J' | V2ZoneId;
+/** v2(2026-10-21) 단계별 오늘 화면에 새로 선 구획 — 머리 이름과 원천은 `V2_ZONES`. */
+export type V2ZoneId = 'K' | 'L' | 'M' | 'N' | 'O' | 'P' | 'Q' | 'R';
+
+export const V2_ZONES: Record<V2ZoneId, ZoneDef> = {
+  K: { title: '시장 방향 · 근거', model: 'ui.index_strip.v1 · ui.macro_panel.v1 · ui.market_context.v1' },
+  L: { title: 'K200 옵션', model: 'ui.macro_panel.v1 k200_options' },
+  M: { title: '관심종목 현황', model: 'ui.lists.v1 interest' },
+  N: { title: '섹터 강도', model: 'ui.macro_panel.v1 SECTOR_ETF · KR_SECTOR' },
+  O: { title: '집중 종목 · 진입선 근처', model: 'ui.lists.v1 candidate' },
+  P: { title: '자동매매', model: 'ui.runtime_auto.v1' },
+  Q: { title: '장중 급변 · 상위 종목', model: 'ui.atlas_intraday.v1' },
+  R: { title: '새로 올라온 후보', model: 'ui.alert_feed.v1 CANDIDATE' },
+};
 export type SessionKey = 'kr_pre' | 'kr_regular' | 'kr_post' | 'us_night';
 
 export interface ZoneDef {
@@ -16,7 +29,7 @@ export interface ZoneDef {
   model: string;
 }
 
-export const ZONES: Record<ZoneId, ZoneDef> = {
+export const ZONES: Record<Exclude<ZoneId, V2ZoneId>, ZoneDef> = {
   A: { title: '시장', model: 'ui.index_strip.v1' },
   B: { title: '시가 갭', model: 'ui.briefing.v1 gap_forecast' },
   // 2026-10-12 정민님: '섹터 강도'(국장 = 퇴역 생산자 동결본) → 시장 지도 장중(섹터 → 분야 → 종목).
