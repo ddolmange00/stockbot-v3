@@ -5618,26 +5618,29 @@ fn open_lots_are_not_resized_by_a_new_leader() {
     );
 }
 
-/// FLOW-1018 §1-4: the capital order is grade → role → score → entry key. Two S04 triggers of
-/// grade B and no score in one sector, the follower (RS 5) triggered first: the leader (RS 15)
-/// still takes the cash first — 2 000 000 free (8 000 000 held in another sector keeps the base
-/// 10 000 000) holds the leader's 187 × 10 300 and not the follower's 93 × 10 300 beside it.
+/// 정민님 2026-10-20: the capital order is grade → sector composite → score → entry key (the role
+/// sizes, it orders nothing). Two C2 T4 setup drafts (T-II, 1.25 %) of grade B in one sector at
+/// one card score and ADV, the follower (RS 3.5 against the sector) triggered first: the leader
+/// (RS 4, the higher RS percentile — composite 0.65 over 0.35) still takes the cash first — 3 000 000
+/// free (7 000 000 held in another sector keeps the base 10 000 000) holds the leader's 250 ×
+/// 10 000 and not the follower's 125 × 10 000 beside it; the follower first would have left the
+/// leader short.
 #[test]
-fn allocation_is_grade_then_role_then_score() {
+fn allocation_is_grade_then_sector_composite() {
     let at = at_default();
     let mut case = tiers_case(at);
     hold_in(
         &mut case,
-        2_000_000,
+        3_000_000,
         (
             "KRX:105560",
             SectorId::new("BANKS").expect("sector"),
-            8_000_000,
+            7_000_000,
         ),
         0.0,
     );
-    let weak = semis_trigger(&mut case, "KRX:000660", Some(5.0));
-    let strong = semis_trigger(&mut case, "KRX:005930", Some(15.0));
+    let weak = pull_trigger(&mut case, "KRX:000660", (17.0, 3.5), Some(1_000_000_000));
+    let strong = pull_trigger(&mut case, "KRX:005930", (16.0, 4.0), Some(1_000_000_000));
     let batch = case.ok();
     assert_eq!(
         allocation_order(&batch),
@@ -5646,4 +5649,337 @@ fn allocation_is_grade_then_role_then_score() {
             (entry_intent_id(&weak, at), false)
         ]
     );
+    let capital = numbers(capital_of(&batch, &strong, at));
+    assert_eq!(capital["sector_role_leader"], (1, 0));
+    assert_eq!(capital["qty"], (250, 0));
+    assert_eq!(capital["score_ppm"], (600_000, 6));
+    assert_eq!(capital["sector_composite_ppm"], (650_000, 6));
+}
+
+// ── 정민님 2026-10-20: the sector composite and the same-sector holding cap ───
+
+/// PB-PULL's score readings of `instrument`'s C2 T4 draft on [`BASE_GEOMETRY`] at `at`: its
+/// 3-month RS against the market `rs.0` %p and against its sector `rs.1` %p alone — the table's
+/// two RS rows weigh alike, so the card scores their mean (0..20 and 0..10 lines).
+fn pull_rs_score(at: i64, instrument: &str, rs: (f64, f64)) -> entry_gate::ScoreRaw {
+    entry_gate::ScoreRaw::of(
+        &entry_gate::ScoreAt {
+            market: MarketId::Kr,
+            instrument,
+            at,
+            entry: Some(price(BASE_GEOMETRY.entry)),
+            stop: BASE_GEOMETRY.stop.map(price),
+            playbook: Some(Playbook::Pull),
+        },
+        &[
+            (stock_strategy::playbook::score::RS_3M_VS_MARKET_PP, rs.0),
+            (stock_strategy::playbook::score::RS_3M_VS_SECTOR_PP, rs.1),
+        ],
+        &[],
+    )
+}
+
+/// A C2 T4 setup draft of `instrument` on [`BASE_GEOMETRY`] in [`semis`], carded on PB-PULL at its
+/// RS `rs` ([`pull_rs_score`]), its ADV `adv` (KRW; `None` = not known).
+fn pull_trigger(
+    case: &mut Case,
+    instrument: &str,
+    rs: (f64, f64),
+    adv: Option<i64>,
+) -> CandidateId {
+    let id = case.add_id(
+        setup_candidate(instrument, "C2_EMA21_PULLBACK", "T4"),
+        BASE_GEOMETRY,
+    );
+    let facts = case.facts(instrument);
+    facts.sector = Some(semis());
+    facts.adv_turnover = adv.map(money);
+    let at = case.at;
+    case.raw
+        .score
+        .insert(instrument.to_owned(), pull_rs_score(at, instrument, rs));
+    id
+}
+
+/// `id`'s capital link's number `label`.
+fn capital_number(batch: &PlanBatch, id: &CandidateId, at: i64, label: &str) -> (i128, u8) {
+    numbers(capital_of(batch, id, at))[label]
+}
+
+/// 정민님 2026-10-20: within a grade the sector composite orders the capital — card score 50 %, RS
+/// against the sector 30 %, ADV 20 %, each a percentile among the sector's drafts of the tick —
+/// not the score alone. Three grade-B setup drafts in one sector, cash for one (1 500 000 free,
+/// 8 500 000 held in another sector keeps the base 10 000 000: 100 × 10 000 each):
+///
+/// ```text
+///        RS mkt · sector   score    ADV    composite
+/// X      20   · 2          0.6000   1e9    0.5·1   + 0.3·0   + 0.2·0   = 0.50
+/// Z      16.5 · 3          0.5625   2e9    0.5·0   + 0.3·0.5 + 0.2·0.5 = 0.25
+/// Y      15   · 4          0.5750   3e9    0.5·0.5 + 0.3·1   + 0.2·1   = 0.75   ← the cash
+/// ```
+///
+/// Y triggered last and scores below X: the composite alone puts it first.
+#[test]
+fn the_sector_composite_orders_capital_within_a_grade() {
+    let at = at_default();
+    let mut case = setup_case(at);
+    hold_in(
+        &mut case,
+        1_500_000,
+        (
+            "KRX:105560",
+            SectorId::new("BANKS").expect("sector"),
+            8_500_000,
+        ),
+        0.0,
+    );
+    let x = pull_trigger(&mut case, "KRX:000660", (20.0, 2.0), Some(1_000_000_000));
+    let z = pull_trigger(&mut case, "KRX:042700", (16.5, 3.0), Some(2_000_000_000));
+    let y = pull_trigger(&mut case, "KRX:005930", (15.0, 4.0), Some(3_000_000_000));
+    let batch = case.ok();
+    assert_eq!(
+        allocation_order(&batch),
+        [
+            (entry_intent_id(&y, at), true),
+            (entry_intent_id(&x, at), false),
+            (entry_intent_id(&z, at), false),
+        ]
+    );
+    for (label, raw) in [
+        ("sector_composite_ppm", 750_000),
+        ("sector_composite_score_pct", 500_000),
+        ("sector_composite_rs_pct", 1_000_000),
+        ("sector_composite_adv_pct", 1_000_000),
+        ("score_ppm", 575_000),
+        ("qty", 100),
+    ] {
+        assert_eq!(capital_number(&batch, &y, at, label).0, raw, "{label}");
+    }
+    assert_eq!(
+        capital_number(&batch, &y, at, "sector_composite_contenders"),
+        (3, 0)
+    );
+    // With the cash for all three, each states its composite and its card.
+    let mut rich = case;
+    rich.account = account(10_000_000, 0, &[]);
+    let all = rich.ok();
+    for (id, composite, score) in [(&x, 500_000, 600_000), (&z, 250_000, 562_500)] {
+        assert_eq!(
+            capital_number(&all, id, at, "sector_composite_ppm"),
+            (composite, 6)
+        );
+        assert_eq!(capital_number(&all, id, at, "score_ppm"), (score, 6));
+    }
+}
+
+/// 정민님 2026-10-13 '등급 순' stays first: an A-grade card with the sector's lowest RS and ADV
+/// (composite 0.50) is arbitrated before the B-grade card whose composite is 0.75, and the two B
+/// cards go by their composite, not their entry key.
+///
+/// ```text
+///        RS mkt · sector   score        ADV    composite
+/// Z      10 · 7            0.60 (B)     2e9    0.25
+/// Y      10 · 8            0.65 (B)     3e9    0.75
+/// W      20 · 6            0.80 (A)     1e9    0.50
+/// ```
+#[test]
+fn the_grade_still_orders_before_the_sector_composite() {
+    let at = at_default();
+    let mut case = setup_case(at);
+    let z = pull_trigger(&mut case, "KRX:042700", (10.0, 7.0), Some(2_000_000_000));
+    let y = pull_trigger(&mut case, "KRX:000660", (10.0, 8.0), Some(3_000_000_000));
+    let w = pull_trigger(&mut case, "KRX:005930", (20.0, 6.0), Some(1_000_000_000));
+    let batch = case.ok();
+    assert_eq!(
+        allocation_order(&batch),
+        [
+            (entry_intent_id(&w, at), true),
+            (entry_intent_id(&y, at), true),
+            (entry_intent_id(&z, at), true),
+        ]
+    );
+    for (id, grade, score, composite) in [
+        (&w, "score_grade_a", 800_000, 500_000),
+        (&y, "score_grade_b", 650_000, 750_000),
+        (&z, "score_grade_b", 600_000, 250_000),
+    ] {
+        assert_eq!(capital_number(&batch, id, at, grade), (1, 0), "{id}");
+        assert_eq!(
+            capital_number(&batch, id, at, "score_ppm"),
+            (score, 6),
+            "{id}"
+        );
+        assert_eq!(
+            capital_number(&batch, id, at, "sector_composite_ppm"),
+            (composite, 6),
+            "{id}"
+        );
+    }
+}
+
+/// An input not known leaves the entry without a composite: it orders after the known ones of its
+/// grade — here though its card scores highest and it triggered first — its cause stated, and the
+/// known ones still rank among themselves. A draft without a card (S04 here: base grade B) is one.
+#[test]
+fn an_unknown_composite_input_orders_after_the_known() {
+    let at = at_default();
+    let mut case = setup_case(at);
+    let no_adv = pull_trigger(&mut case, "KRX:000660", (20.0, 2.0), None);
+    let no_card = semis_trigger(&mut case, "KRX:035420", None);
+    case.facts("KRX:035420").adv_turnover = Some(money(5_000_000_000));
+    let low = pull_trigger(&mut case, "KRX:042700", (16.5, 3.0), Some(1_000_000_000));
+    let high = pull_trigger(&mut case, "KRX:005930", (15.0, 4.0), Some(2_000_000_000));
+    let batch = case.ok();
+    assert_eq!(
+        allocation_order(&batch)
+            .into_iter()
+            .map(|(intent, _)| intent)
+            .collect::<Vec<_>>(),
+        // The unknown two by their score (the carded one first), then the entry key.
+        [&high, &low, &no_adv, &no_card].map(|id| entry_intent_id(id, at))
+    );
+    for (id, cause) in [
+        (&no_adv, "sector_composite_missing__ADV_UNKNOWN"),
+        (&no_card, "sector_composite_missing__SCORE_NO_CARD"),
+    ] {
+        let capital = numbers(capital_of(&batch, id, at));
+        assert_eq!(capital["sector_composite_unknown"], (1, 0), "{cause}");
+        assert_eq!(capital[cause], (1, 0), "{cause}");
+        assert!(!capital.contains_key("sector_composite_ppm"), "{capital:?}");
+    }
+    assert_eq!(
+        capital_number(&batch, &high, at, "sector_composite_contenders"),
+        (2, 0)
+    );
+    assert_eq!(
+        capital_number(&batch, &high, at, "sector_composite_ppm"),
+        (1_000_000, 6)
+    );
+    assert_eq!(
+        capital_number(&batch, &low, at, "sector_composite_ppm"),
+        (0, 6)
+    );
+}
+
+/// `count` instruments `KRX:9000<i>` held (100 000 each) or with a working BUY, in `sector` as
+/// the runner states them ([`PlanMarket::held_sectors`]); `None` = of no sector.
+fn hold_names(case: &mut Case, held: usize, working: usize, sector: Option<SectorId>) {
+    let names: Vec<String> = (0..held + working)
+        .map(|i| format!("KRX:9000{i:02}"))
+        .collect();
+    let positions: Vec<(&str, i64)> = names[..held]
+        .iter()
+        .map(|name| (name.as_str(), 100_000))
+        .collect();
+    case.account = account(10_000_000, 0, &positions);
+    for name in &names {
+        case.account.occupied_instruments.insert(name.clone());
+        if let Some(sector) = &sector {
+            case.market
+                .held_sectors
+                .insert(name.clone(), sector.clone());
+        }
+    }
+}
+
+/// 정민님 2026-10-20: at most 5 distinct instruments of one sector at once. Four held and one with a
+/// working BUY in the sector: a sixth name is refused `CAPITAL_DENY` by name before it is sized —
+/// `SECTOR_HOLD_CAP{sector=SEMIS,held=5}` — and the working BUY is what fills it (four held alone
+/// leave the seat).
+#[test]
+fn the_sector_hold_cap_refuses_a_sixth_name_a_working_buy_counting() {
+    let at = at_default();
+    let mut case = Case::new(at);
+    let id = semis_trigger(&mut case, "KRX:005930", None);
+    hold_names(&mut case, 4, 1, Some(semis()));
+    let row = assert_refused(&case, &id, NoTradeReason::CapitalDeny);
+    let condition = row.missing_condition().expect("condition");
+    assert!(
+        condition.starts_with("SECTOR_HOLD_CAP{sector=SEMIS,held=5}: "),
+        "{condition}"
+    );
+
+    // A sell frees a seat at once: four held, no working BUY — the entry takes the fifth.
+    let mut case = Case::new(at);
+    let id = semis_trigger(&mut case, "KRX:005930", None);
+    hold_names(&mut case, 4, 0, Some(semis()));
+    let batch = case.ok();
+    assert_eq!(intents(&batch), [entry_intent_id(&id, at)]);
+    assert_eq!(
+        numbers(capital_of(&batch, &id, at))["sector_hold_count"],
+        (4, 0)
+    );
+}
+
+/// The tick's own sizes count: four held, two new names in the sector — the first in the capital
+/// order takes the fifth seat, the second is refused; a name of another sector is not.
+#[test]
+fn the_sector_hold_cap_counts_the_batchs_earlier_sizes() {
+    let at = at_default();
+    let mut case = Case::new(at);
+    let first = semis_trigger(&mut case, "KRX:005930", None);
+    let sixth = semis_trigger(&mut case, "KRX:000660", None);
+    let other = case.add("KRX:105560", "BASE", BASE_GEOMETRY);
+    case.facts("KRX:105560").sector = Some(SectorId::new("BANKS").expect("sector"));
+    hold_names(&mut case, 4, 0, Some(semis()));
+    let batch = case.ok();
+    assert_eq!(
+        intents(&batch),
+        [entry_intent_id(&first, at), entry_intent_id(&other, at)]
+    );
+    assert!(
+        batch
+            .directives
+            .contains(&release(&sixth, NoTradeReason::CapitalDeny)),
+        "{:?}",
+        batch.directives
+    );
+    let condition = row_of(&batch, &sixth)
+        .missing_condition()
+        .expect("condition");
+    assert!(
+        condition.starts_with("SECTOR_HOLD_CAP{sector=SEMIS,held=5}: "),
+        "{condition}"
+    );
+}
+
+/// An add to a held name is never the cap's: with five held in the sector a new draft of one of
+/// them is the duplicate gate's (`INSTRUMENT_HELD` — an add is manage's path), never
+/// `SECTOR_HOLD_CAP`.
+#[test]
+fn the_sector_hold_cap_never_refuses_an_add_to_a_held_name() {
+    let at = at_default();
+    let mut case = Case::new(at);
+    hold_names(&mut case, 5, 0, Some(semis()));
+    let id = case.add("KRX:900000", "BASE", BASE_GEOMETRY);
+    case.facts("KRX:900000").sector = Some(semis());
+    let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
+    let condition = row.missing_condition().expect("condition");
+    assert!(condition.starts_with("INSTRUMENT_HELD"), "{condition}");
+    assert!(!condition.contains("SECTOR_HOLD_CAP"), "{condition}");
+}
+
+/// Never a block on what is not known: an entry of no sector beside five held in SEMIS is sized,
+/// stating that the cap could not be read for it; five held of no sector are not counted against
+/// a SEMIS entry, which states them.
+#[test]
+fn an_unclassified_sector_is_neither_counted_nor_capped() {
+    let at = at_default();
+    let mut case = Case::new(at);
+    let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    hold_names(&mut case, 5, 0, Some(semis()));
+    let batch = case.ok();
+    assert_eq!(intents(&batch), [entry_intent_id(&id, at)]);
+    let capital = numbers(capital_of(&batch, &id, at));
+    assert_eq!(capital["sector_hold_cap_unknown"], (1, 0));
+    assert_eq!(capital["sector_hold_cap_missing__SECTOR_UNKNOWN"], (1, 0));
+
+    let mut case = Case::new(at);
+    let id = semis_trigger(&mut case, "KRX:005930", None);
+    hold_names(&mut case, 5, 0, None);
+    let batch = case.ok();
+    assert_eq!(intents(&batch), [entry_intent_id(&id, at)]);
+    let capital = numbers(capital_of(&batch, &id, at));
+    assert_eq!(capital["sector_hold_uncounted"], (5, 0));
+    assert!(!capital.contains_key("sector_hold_count"), "{capital:?}");
 }
