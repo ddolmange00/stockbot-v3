@@ -70,7 +70,12 @@ interface Common {
 
 export interface ListRow extends Common {
   candidate_id: string;
-  symbol: string;
+  instrument_id: string;
+  /**
+   * 시장 기호 — 배포 설정 종목 지도에 없으면 서버가 null + `why.symbol`(`runtime/lists.rs` `list_row`). 엄격히 문자열만 받던 때는
+   * 그런 행 하나가 시장 전체 목록 응답을 '읽지 못함'으로 만들어 등급 · 상태가 다 비었다(10-20 미장).
+   */
+  symbol: string | null;
   name: string | null;
   strategy_id: string;
   list: (typeof LIST_KINDS)[number];
@@ -112,7 +117,9 @@ export interface InterestRow extends Common {
 export interface ListMove {
   at: string;
   candidate_id: string;
-  symbol: string;
+  instrument_id: string;
+  /** 시장 기호 — 종목 지도에서 빠진 옛 종목이면 서버가 null + 사유(목록 행과 같은 규칙). */
+  symbol: string | null;
   name: string | null;
   from_list: string;
   to_list: string;
@@ -219,7 +226,8 @@ function row(value: unknown, p: string): ListRow {
   const nn = (k: string) => numOrNull(opt(o, k), `${p}.${k}`);
   return {
     candidate_id: str(has(o, 'candidate_id', p), `${p}.candidate_id`),
-    symbol: str(has(o, 'symbol', p), `${p}.symbol`),
+    instrument_id: str(has(o, 'instrument_id', p), `${p}.instrument_id`),
+    symbol: sn('symbol'),
     name: sn('name'),
     strategy_id: str(has(o, 'strategy_id', p), `${p}.strategy_id`),
     list: oneOf(has(o, 'list', p), `${p}.list`, LIST_KINDS),
@@ -279,7 +287,8 @@ function move(m: unknown, mp: string): ListMove {
   return {
     at: str(has(x, 'at', mp), `${mp}.at`),
     candidate_id: str(has(x, 'candidate_id', mp), `${mp}.candidate_id`),
-    symbol: str(has(x, 'symbol', mp), `${mp}.symbol`),
+    instrument_id: str(has(x, 'instrument_id', mp), `${mp}.instrument_id`),
+    symbol: strOrNull(opt(x, 'symbol'), `${mp}.symbol`),
     name: strOrNull(opt(x, 'name'), `${mp}.name`),
     from_list: str(has(x, 'from_list', mp), `${mp}.from_list`),
     to_list: str(has(x, 'to_list', mp), `${mp}.to_list`),
@@ -332,10 +341,12 @@ export function bySymbol(rows: readonly ListRow[]): { symbol: string; name: stri
   const out: { symbol: string; name: string | null; rows: ListRow[] }[] = [];
   const at = new Map<string, number>();
   for (const r of rows) {
-    const i = at.get(r.symbol);
+    // 기호가 없는 행(종목 지도 밖)은 서버 종목 id 로 묶는다 — 다른 종목과 섞지 않는다.
+    const key = r.symbol ?? r.instrument_id;
+    const i = at.get(key);
     if (i === undefined) {
-      at.set(r.symbol, out.length);
-      out.push({ symbol: r.symbol, name: r.name, rows: [r] });
+      at.set(key, out.length);
+      out.push({ symbol: key, name: r.name, rows: [r] });
     } else out[i].rows.push(r);
   }
   return out;

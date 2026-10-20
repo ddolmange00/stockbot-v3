@@ -135,9 +135,9 @@
 
   // 보이는 러너 목록 종목을 수집기가 오늘 분봉으로 받게 알린다(수요 알림만 — 판정 · 주문과 무관, 관심 탭과 같은 길).
   $effect(() => {
-    const items = [...(lists?.candidate.items ?? []), ...(lists?.watch.items ?? [])];
-    if (!items.length) return;
-    return exposeLive('LIST', items.map((r) => ({ market, symbol: r.symbol })));
+    const symbols = [...(lists?.candidate.items ?? []), ...(lists?.watch.items ?? [])].flatMap((r) => (r.symbol ? [r.symbol] : []));
+    if (!symbols.length) return;
+    return exposeLive('LIST', symbols.map((symbol) => ({ market, symbol })));
   });
 
   function setMarket(m: DiscoverMarket) {
@@ -284,7 +284,7 @@ ${BEFORE_ENTRY}`}>진입 E / 무효선 X / 하드 손절 H</th>
             {/each}
             {#each dropped as m (m.candidate_id)}
               <tr class="gone">
-                <td class="who"><span class="nm">{m.name ?? m.symbol}</span><span class="code mono">{m.symbol}</span></td>
+                <td class="who"><span class="nm">{m.name ?? m.symbol ?? m.instrument_id}</span><span class="code mono">{m.symbol ?? m.instrument_id}</span></td>
                 <td colspan="9" class="why">오늘 {kstStamp(m.at, now.minute)} {m.from_list === 'WATCH' ? '워치' : '후보'}에서 빠짐 — {m.reason}</td>
               </tr>
             {/each}

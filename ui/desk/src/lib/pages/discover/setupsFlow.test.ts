@@ -33,6 +33,7 @@ const ID_003490 = '003490:S03S_SWING_PULLBACK_BUY@1.0.0:D1_SETUP_C5_H2_PULLBACK_
 function item(candidate_id: string, symbol: string, list: 'WATCH' | 'CANDIDATE', extra: Partial<ListRow> = {}): ListRow {
   return {
     candidate_id,
+    instrument_id: `KR:${symbol}`,
     symbol,
     name: null,
     strategy_id: 'S04_SWING_BREAKOUT',

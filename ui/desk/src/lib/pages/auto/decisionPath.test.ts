@@ -7,6 +7,7 @@ import { parseRuntimeCandidate, type RuntimeCandidateData, type TapeNumber } fro
 import type { GateItem } from '../../data/runtimeGates';
 import { fixtureRuntime } from '../../fixtures';
 import runtimeCandidateKr from '../../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_candidate_kr.json';
+import { say } from '../../glossary';
 import { GAPS, decisionPath, diffMs, latencyOf, msText, recordedOf } from './decisionPath';
 
 const golden = (): RuntimeCandidateData =>
@@ -100,21 +101,34 @@ describe('플레이북 · 무장 · 확인 조건', () => {
 
 describe('다음 판단을 막는 사실 — 서버가 내린 부정 판정만', () => {
   it('막는 것이 없으면 빈 목록 + 단일 필드 공백', () => {
-    const v = decisionPath(golden(), gate({ verdict: 'PASS' }));
+    const d = golden();
+    d.no_trades = [];
+    const v = decisionPath(d, gate({ verdict: 'PASS' }));
     expect(v.blockers).toEqual({ lines: [], gap: GAPS.blocked });
   });
 
-  it('게이트 거부 · why_not 표지(ENTRY_HELD) · 낡은 기준가 · 데이터 품질 · 종결', () => {
+  it('게이트 거부 · 최근 미진입 사유 · why_not 표지(같은 코드는 한 번) · 낡은 기준가 · 데이터 품질 · 종결 — 글자는 짧은 말, 사유는 툴팁', () => {
     const d = golden();
     d.candidate.last_why_not = 'ENTRY_HELD';
     d.no_trades[0].data_quality = 'DEGRADED';
     const lines = decisionPath(d, gate({ verdict: 'REFUSED', codes: ['GATE_2', 'STOP_TOO_WIDE', 'STOP_TOO_WIDE'], gate: '2', reason: 'STOP_TOO_WIDE' })).blockers.lines;
-    expect(lines[0]).toMatch(/^러너 게이트 지금 — /);
-    expect(lines).toContain('러너 마지막 미진입 표지 — 진입 신호가 나왔지만 진입 보류 조건(하락 압력)이 서서 대기');
-    expect(lines).toContain('최근 미진입 판정의 데이터 저하');
+    expect(lines[0].tip).toMatch(/^러너 게이트 미리보기/);
+    const texts = lines.map((l) => l.text);
+    // 미진입 사유는 판정 시각을 툴팁 머리로.
+    for (const code of d.no_trades[0].reasons) expect(lines.find((l) => l.tip === `마지막 미진입 판정 · 원 코드 ${code}`)?.at).toBe(d.no_trades[0].decided_at);
+    expect(texts).toContain('진입 신호가 나왔지만 진입 보류 조건(하락 압력)이 서서 대기');
+    expect(texts).toContain('판정 데이터 저하');
+    // 같은 코드가 미진입 사유와 why_not 표지에 다 있으면 한 줄.
+    d.candidate.last_why_not = d.no_trades[0].reasons[0];
+    const once = decisionPath(d, null).blockers.lines.filter((l) => l.text === say('noTrade', d.no_trades[0].reasons[0], d.no_trades[0].reasons[0]));
+    expect(once).toHaveLength(1);
     const closed = golden();
     closed.candidate.state = 'CLOSED';
-    expect(decisionPath(closed, null).blockers.lines[0]).toMatch(/^종결.* · 더 판단하지 않음$/);
+    const first = decisionPath(closed, null).blockers.lines[0];
+    expect(first.text).toMatch(/^종결/);
+    expect(first.tip).toMatch(/^더 판단하지 않음/);
+    // 종결 후보는 미진입 사유를 막는 것으로 세지 않는다.
+    expect(decisionPath(closed, null).blockers.lines.some((l) => l.tip?.startsWith('마지막 미진입 판정'))).toBe(false);
   });
 });
 
@@ -135,6 +149,7 @@ describe('기록만 한 값 — CAPITAL_DECISION 각인 그대로(거르지 않�
     const d = golden();
     const cap = d.decision_evidence.groups[0].links.find((l) => l.kind === 'CAPITAL_DECISION')!;
     cap.numbers = [num('rr_below_floor', '1'), num('spread_above_cap', '1')];
+    d.no_trades = [];
     expect(decisionPath(d, null).blockers.lines).toEqual([]);
   });
 });

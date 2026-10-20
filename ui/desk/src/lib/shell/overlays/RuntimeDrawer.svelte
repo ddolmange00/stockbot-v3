@@ -22,6 +22,7 @@
     type RuntimeNoTradeData,
     type RuntimePositionData,
   } from '../../data/runtime';
+  import { headClause } from '../../blank';
   import { kstStamp } from '../../format';
   import { say } from '../../glossary';
   import { analysisPath } from '../../nav';
@@ -160,7 +161,7 @@
 </script>
 
 <Drawer {entry} {title} width={560}>
-  {#snippet subtitle()}원천 러너 기록 · 요청 때 읽음 · 러너 상태 DB 읽기 전용{/snippet}
+  {#snippet subtitle()}<span use:tip={'요청 때 읽음 · 러너 상태 DB 읽기 전용'}>러너 기록</span>{/snippet}
 
   {#if error}
     <p class="err" role="status">{describeError(error)} <button type="button" class="retry" onclick={() => load(0)}>다시 시도</button></p>
@@ -175,8 +176,10 @@
     {@const compareKey = compareKeyOf(candidate)}
     <header class="head">
       <p class="nm">{nameOf(c)} {#if c.symbol}<span class="mono dim">{c.symbol}</span>{/if}</p>
-      <p class="sub"><Term domain="candidateState" code={c.state} />{#if c.entry_state} · <Term domain="entryState" code={c.entry_state} />{/if}{#if c.terminal_reason} · <Term domain="terminal" code={c.terminal_reason} />{/if} · {c.strategy_id}@{c.strategy_version} · <Term domain="horizon" code={c.horizon} /> · 발견 축 <Term domain="discoveryAxis" code={c.discovery_axis} /></p>
-      {#if c.blank_reason}<p class="dim">{c.blank_reason}</p>{/if}
+      <!-- 지금 상태(레인 · 진입 상태 · 종결 사유) 한 줄 — 판단 경로가 이 줄을 다시 쓰지 않는다. 패키지 · 기간 · 발견 축은 둘째 줄, 판 · 원 코드는 툴팁. -->
+      <p class="now"><Term domain="candidateState" code={c.state} />{#if c.entry_state}{' · '}<Term domain="entryState" code={c.entry_state} />{/if}{#if c.terminal_reason}{' · '}<Term domain="terminal" code={c.terminal_reason} />{/if}</p>
+      <p class="sub"><span use:tip={`${c.strategy_id}@${c.strategy_version}`}><Term domain="strategy" code={c.strategy_id} /></span>{' · '}<Term domain="horizon" code={c.horizon} />{' · 발견 '}<Term domain="discoveryAxis" code={c.discovery_axis} /></p>
+      {#if c.blank_reason}{@const b = headClause(c.blank_reason)}<p class="dim" use:tip={b.tip}>{b.head}</p>{/if}
     </header>
     <DecisionPath {candidate} {market} />
     {#if c.scenario}
@@ -218,7 +221,7 @@
     {#if candidate.no_trades.length === 0}<p class="dim">없음</p>{/if}
     <ul class="rows">
       {#each candidate.no_trades as r, i (i)}
-        <li>{stamp(r.decided_at)} · {#each r.reasons as reason, j (reason)}{j > 0 ? ' · ' : ''}<Term domain="noTrade" code={reason} />{/each} · <Term domain="counterfactual" code={r.counterfactual} /> · 데이터 <Term domain="dataQuality" code={r.data_quality} />{#if r.missing_condition} · 빠진 조건 <Condition text={r.missing_condition} />{/if}</li>
+        <li>{stamp(r.decided_at)} · {#each r.reasons as reason, j (reason)}{j > 0 ? ' · ' : ''}<Term domain="noTrade" code={reason} />{/each} · <Term domain="counterfactual" code={r.counterfactual} /> · 데이터 <Term domain="dataQuality" code={r.data_quality} />{#if r.missing_condition} · 빠진 조건 <Condition text={r.missing_condition} short />{/if}</li>
       {/each}
     </ul>
     <h3>결정 근거 {candidate.decision_evidence.link_count}</h3>
@@ -381,7 +384,7 @@
       {#each noTradeRows as r, i (i)}
         <li>
           <button type="button" class="link" onclick={(e) => openCandidate(r.candidate_id, e)}>{nameOf(r)}</button>
-          <span class="dim">{stamp(r.decided_at)} · {#each r.reasons as reason, j (reason)}{j > 0 ? ' · ' : ''}<Term domain="noTrade" code={reason} />{/each} · 데이터 <Term domain="dataQuality" code={r.data_quality} />{#if r.missing_condition} · 빠진 조건 <Condition text={r.missing_condition} />{/if}{#if r.outcome} · 사후 {rText(r.outcome.r_multiple_bp) ?? '—'} (수수료 전){/if}</span>
+          <span class="dim">{stamp(r.decided_at)} · {#each r.reasons as reason, j (reason)}{j > 0 ? ' · ' : ''}<Term domain="noTrade" code={reason} />{/each} · 데이터 <Term domain="dataQuality" code={r.data_quality} />{#if r.missing_condition} · 빠진 조건 <Condition text={r.missing_condition} short />{/if}{#if r.outcome} · 사후 {rText(r.outcome.r_multiple_bp) ?? '—'} (수수료 전){/if}</span>
         </li>
       {/each}
     </ul>
@@ -424,6 +427,11 @@
   .nm {
     font-size: 17px;
     font-weight: 700;
+    color: var(--ink);
+  }
+
+  .now {
+    font-size: var(--fs-14);
     color: var(--ink);
   }
 

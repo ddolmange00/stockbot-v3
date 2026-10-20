@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import type { Bar, ChartOverlays } from '../../data/instrument';
 import { SETUP_PIVOT_LABELS, parseSetupOverlay } from '../../data/setups';
 import { SETUP_OVERLAY_KR } from '../../fixtures/setups';
-import { term } from '../../glossary';
+import { say, term } from '../../glossary';
 import { INDICATORS, legendRows } from './chartLegend';
 import { SETUP_STATE_SHORT, defaultSetupKey, differs, dimmed, setupAge, setupBotCell, setupHeadLine, eligibilityText, excludedBy, excludedLabel, faded, focusIn, focused, gateNote, itemKey, runnerLevels, runnerNote, setupDraws, setupLegend, setupName, unjudgedText } from './setups';
 
@@ -212,7 +212,13 @@ describe('오른쪽 패널 셋업 줄(정민님 10-19)', () => {
     const off = setupBotCell(items[1], ready);
     expect(off.on).toBe(false);
     expect(off.text.startsWith('봇 안 봄')).toBe(true);
-    expect(setupBotCell(items[1], { status: 'NOT_READY', blank_reason: '러너 DB 잠김' })).toMatchObject({ text: '러너 기록 못 읽음 · 러너 DB 잠김', on: false });
+    expect(setupBotCell(items[1], { status: 'NOT_READY', blank_reason: '러너 DB 잠김' })).toMatchObject({ text: '러너 기록 못 읽음', on: false, tip: '러너 DB 잠김' });
+    // 러너 가격이 빈 까닭(레지스트리 문장)은 글자가 아니라 툴팁(정민님 10-20 — 줄마다 긴 문장 금지).
+    const blankLevels = structuredClone(items[0]);
+    blankLevels.runner!.levels_blank_reason = 'SCENARIO_NOT_BUILT';
+    const cell = setupBotCell(blankLevels, ready);
+    expect(cell.text).toBe('봇 진입 감시');
+    expect(cell.tip).toContain(say('runnerLevelsBlank', 'SCENARIO_NOT_BUILT', 'SCENARIO_NOT_BUILT'));
     // 러너 기록을 못 읽으면 '안 봄'이라 말하지 않는다
     expect(setupBotCell(items[2], { status: 'NOT_READY', blank_reason: null }).text).not.toContain('안 봄');
     const mismatch = structuredClone(items[0]);

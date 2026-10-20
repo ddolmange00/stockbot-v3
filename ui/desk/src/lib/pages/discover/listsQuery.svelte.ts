@@ -28,6 +28,16 @@ class ListsQuery {
     }
   }
 
+  /**
+   * 한 번 필요할 때(후보 서랍 등) — 받은 답이 `maxAgeMs` 안이거나 이미 받는 중이면 다시 묻지 않는다. 받은 시각은 응답의 `generated_at`.
+   */
+  ensure(market: Market, maxAgeMs = REFRESH_MS): void {
+    if (this.loading[market]) return;
+    const at = this.env[market]?.generated_at;
+    if (at && Date.now() - Date.parse(at) < maxAgeMs) return;
+    void this.load(market);
+  }
+
   /** 서브탭이 열려 있는 동안 — 지금 읽고 1분마다. 돌려준 함수가 멈춘다. */
   follow(market: Market): () => void {
     void this.load(market);
