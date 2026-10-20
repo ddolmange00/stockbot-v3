@@ -192,9 +192,12 @@
     return [...lists.candidate.items, ...lists.watch.items].filter((r) => r.grade === 'D').length;
   });
 
-  /** 미진입 사유 줄의 종목 — 그 사유가 마지막 판정의 첫 사유인 후보(서버 `by_candidate`, 후보마다 주된 사유 하나). 처음 셋 + 외 n. */
+  /**
+   * 미진입 사유 줄의 종목 — 지금 열린 후보 중 마지막 미진입 판정의 첫 사유가 그 사유인 것(서버 `by_candidate`, 후보마다 주된 사유 하나).
+   * 막대 수(그날 미진입 판정 수)와 기준이 다르다 — 이름 줄은 "지금 열린 후보의 마지막 판정"이라 수와 이름 개수가 다를 수 있다. 처음 셋 + 외 n.
+   */
   function namesFor(latest: readonly NoTradeLatest[], reason: NoTradeReason): { shown: NoTradeLatest[]; more: number } {
-    const all = latest.filter((r) => r.reasons[0] === reason);
+    const all = latest.filter((r) => r.open && r.reasons[0] === reason);
     return { shown: all.slice(0, 3), more: Math.max(0, all.length - 3) };
   }
 
@@ -431,7 +434,7 @@
 
         <!-- Z6 미진입 사유 -->
         <div class="z6">
-          <Section dense id="{market}-z6" title="미진입 사유" meta={d.no_trade ? { tone: 'muted', text: d.no_trade.date ? `${d.no_trade.date.slice(5)} 미진입 ${d.no_trade.total} · 후보마다 주된 사유 하나` : '기록 없음' } : null}>
+          <Section dense id="{market}-z6" title="미진입 사유" meta={d.no_trade ? { tone: 'muted', text: d.no_trade.date ? `${d.no_trade.date.slice(5)} 미진입 판정 ${d.no_trade.total} · 이름 = 지금 열린 후보의 마지막 판정` : '기록 없음' } : null}>
             {#if d.no_trade}
               {@const nt = d.no_trade}
               {#if nt.blank_reason}<p class="blank">{nt.blank_reason}</p>{/if}
