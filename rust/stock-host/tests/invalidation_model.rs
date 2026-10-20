@@ -626,6 +626,7 @@ fn trigger_plan(stop: i64, target: Option<i64>) -> PlanBatch {
             at: pit(at),
             frame_budget: 64,
             setup: SetupCapital::none(),
+            rank: None,
         },
         &GateInput {
             judgment: entry_gate::judgment(),
