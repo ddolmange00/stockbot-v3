@@ -43,6 +43,16 @@ export function readyText(have: number | null, need: number | null, unit = ''): 
   return have !== null && need !== null ? `준비 중 — ${have}/${need}${unit}` : `준비 중 — 진행도 ${NO_REASON}`;
 }
 
+/**
+ * 긴 서버 · 사전 문장(`머리 — 설명`)을 화면 한 칸에 — 머리말만 글자로, 문장 전체는 툴팁(정민님 10-20 "글만 덕지덕지"). 자르지 않고
+ * 구조(첫 ' — ')로 나눈다: 나눌 곳이 없으면 문장 그대로 · 툴팁 없음. 사실은 툴팁에 그대로 남는다.
+ */
+export function headClause(text: string | null | undefined): { head: string; tip: string | null } {
+  if (!text) return { head: '', tip: null };
+  const at = text.indexOf(' — ');
+  return at > 0 ? { head: text.slice(0, at), tip: text } : { head: text, tip: null };
+}
+
 /** 오류 — 원천 · 코드 · 메시지(서버 문장). */
 export function errorText(source: string | null, message: string | null): string {
   return `오류${source ? ` — ${source}` : ''}${message ? ` · ${message}` : ''}`;

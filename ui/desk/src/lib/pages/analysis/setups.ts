@@ -290,11 +290,13 @@ export function setupBotCell(item: SetupItem, source: RunnerSource | null): Setu
   const r = item.runner;
   if (r) {
     const state = r.entry_state ? say('entryState', r.entry_state, r.entry_state) : r.candidate_state ? say('candidateState', r.candidate_state, r.candidate_state) : NO_REASON;
-    const why = r.chart_matches_runner === false ? '차트 값이 러너 값과 다름' : levelsBlankText(r);
-    return { text: `봇 ${state}${why ? ` · ${why}` : ''}`, on: true, tip: runnerNote(item) };
+    // 정민님 10-20: 줄마다 '봇 관찰 · 러너 시나리오 전 — 러너 가격 아직 없음'은 길고 놀란다 — 가격이 빈 까닭(레지스트리 문장)은 툴팁
+    // (`runnerNote` 가 이미 싣는다). 차트 값과 러너 값이 다르다는 사실만 글자에 남긴다(차트가 그리는 값을 의심해야 하므로).
+    const mismatch = r.chart_matches_runner === false ? ' · 차트 값이 러너 값과 다름' : '';
+    return { text: `봇 ${state}${mismatch}`, on: true, tip: runnerNote(item) };
   }
-  if (source === null) return { text: `봇 연결 — ${NO_REASON}`, on: false, tip: '이 서버는 러너 연결(runner_source)을 싣지 않음' };
-  if (source.status !== 'READY') return { text: `러너 기록 못 읽음 · ${source.blank_reason ?? say('runtimeSource', source.status, source.status)}`, on: false, tip: null };
+  if (source === null) return { text: '봇 연결 칸 없음', on: false, tip: `이 서버는 러너 연결(runner_source)을 싣지 않음 — ${NO_REASON}` };
+  if (source.status !== 'READY') return { text: '러너 기록 못 읽음', on: false, tip: source.blank_reason ?? say('runtimeSource', source.status, source.status) };
   const ex = excludedLabel(item.eligibility, item.runner_gate, 'setupEligibilityShort');
   return { text: `봇 안 봄${ex ? ` · ${ex}` : ''}`, on: false, tip: eligibilityText(item.eligibility, item.eligibility_blank_reason, item.runner_gate, item.runner_gate_blank_reason) };
 }

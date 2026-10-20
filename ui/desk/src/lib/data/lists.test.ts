@@ -105,6 +105,21 @@ describe('ui.lists.v1', () => {
     expect(d.interest.items![0].why.on).toContain('러너 목록');
   });
 
+  it('종목 지도 밖 행 · 이동의 기호 null + 사유(runtime/lists.rs) — 응답 전체를 거부하지 않고 그 행만 기호 없음(10-20 미장 등급 공백)', () => {
+    const b = structuredClone(base) as unknown as Record<string, unknown> & { candidate: { items: Record<string, unknown>[] }; moves: Record<string, unknown>[] };
+    b.candidate.items[0].symbol = null;
+    b.candidate.items[0].instrument_id = 'KR:005930';
+    b.candidate.items[0].symbol_blank_reason = why('배포 설정 종목 지도에 이 종목의 시장 기호가 없음', 'UNJUDGEABLE');
+    b.moves[0].symbol = null;
+    b.moves[0].symbol_blank_reason = why('배포 설정 종목 지도에 이 종목의 시장 기호가 없음', 'UNJUDGEABLE');
+    const d = parseLists(envelope(b)).data;
+    expect(d.candidate.items![0]).toMatchObject({ symbol: null, instrument_id: 'KR:005930', grade: 'A' });
+    expect(d.candidate.items![0].why.symbol).toContain('종목 지도');
+    expect(d.moves![0]).toMatchObject({ symbol: null, instrument_id: '035720' });
+    // 기호 없는 행은 종목 id 로 따로 묶는다(다른 종목과 섞지 않음).
+    expect(bySymbol(d.candidate.items!).map((g) => [g.symbol, g.rows.length])).toEqual([['KR:005930', 1], ['005930', 1]]);
+  });
+
   it('같은 종목 두 패키지는 한 묶음 · 오늘 이 목록에서 빠진 것만(가장 새 이동)', () => {
     const d = parseLists(envelope(structuredClone(base))).data;
     expect(bySymbol(d.candidate.items!).map((g) => [g.symbol, g.rows.length])).toEqual([['005930', 2]]);

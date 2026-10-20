@@ -25,13 +25,20 @@
   const code = $derived(failureHead(error));
   /** 원인 코드는 툴팁으로만(화면 글자는 사용자 말). */
   const text = $derived(failureText(error));
-  const detail = $derived([error.status !== null ? `HTTP ${error.status}` : null, text !== error.message ? error.message : null, error.path || null].filter(Boolean).join(' · ') || null);
+  /**
+   * 머리말과 문장이 같은 말을 두 번 하는 종류(응답 없음 · 제한 시간 안에 응답이 없음, 정민님 10-20)는 머리말 하나만 — 문장 · 원문은 툴팁.
+   * 서버가 사유를 준 HTTP 오류는 그 사유가 사실이라 그대로 둔다.
+   */
+  const echo = $derived(error.kind === 'timeout' || error.kind === 'network' || error.kind === 'contract' || error.kind === 'parse');
+  const detail = $derived(
+    [echo ? text : null, error.status !== null ? `HTTP ${error.status}` : null, text !== error.message ? error.message : null, error.path || null].filter(Boolean).join(' · ') || null,
+  );
   const wait = $derived(retryAt !== null ? Math.max(0, Math.ceil((retryAt - now.ms) / 1000)) : null);
 </script>
 
 <div class="err" class:compact role="status">
   <span class="code" use:tip={detail}>{code}</span>
-  <span class="msg" use:tip={detail}>{text}</span>
+  {#if !echo}<span class="msg" use:tip={detail}>{text}</span>{/if}
   {#if pending}
     <span class="auto">다시 받는 중…</span>
   {:else if error.retrying && wait !== null}
@@ -55,14 +62,12 @@
 
   .compact {
     font-size: var(--fs-13);
-    flex-wrap: nowrap;
   }
 
+  /* 말줄임 금지 — 좁으면 줄을 바꾼다. */
   .compact .msg {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
     min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .code {

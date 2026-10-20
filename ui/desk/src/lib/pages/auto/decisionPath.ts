@@ -50,7 +50,17 @@ export interface DecisionPathView {
   latency: { value: Latency | null; gap: PathGap | null };
   /** 마지막 자본 결정(CAPITAL_DECISION)에 러너가 기록만 한 값 — 거르지 않은 관측이지 거절 사유가 아니다. 링크가 없으면 null. */
   recorded: { link_id: string; items: { label: string; value: string }[] } | null;
-  blockers: { lines: string[]; gap: PathGap };
+  blockers: { lines: Blocker[]; gap: PathGap };
+}
+
+/**
+ * 막는 사실 한 줄 — `text` = 짧은 상태 말(사전), `tip` = 서버 문장 · 원 코드 전체, `at` = 그 판정 시각(있으면 툴팁 머리에 — 화면이
+ * 분 단위로 적는다). 정민님 10-20 "글만 덕지덕지": 한 줄 = 짧은 말 하나, 긴 사유는 툴팁.
+ */
+export interface Blocker {
+  text: string;
+  tip: string | null;
+  at: string | null;
 }
 
 /** CAPITAL_DECISION numbers 중 기록만 하는 label(c2 2026-10-13) — 게이트가 아니라 측정용 각인. */
@@ -131,16 +141,26 @@ function latestNoTrade(rows: readonly NoTradeRow[]): NoTradeRow | null {
 }
 
 /**
- * 다음 판단을 막는 사실 — 서버가 스스로 내린 부정 판정만 옮긴다: 게이트 미리보기 거부·미리보기 안 됨, 러너의 마지막 why_not 표지,
- * 러너 기준가 낡음(서버 status), 최근 미진입 판정의 데이터 품질(정상 아님), 종결.
+ * 다음 판단을 막는 사실 — 서버가 스스로 내린 부정 판정만 옮긴다: 종결, 게이트 미리보기 거부·미리보기 안 됨, 최근 미진입 판정의 사유와
+ * 러너의 마지막 why_not 표지(같은 코드는 한 번), 러너 기준가 낡음(서버 status), 최근 미진입 판정의 데이터 품질(정상 아님).
+ * 보유(ACTIVE) · 종결 후보는 미진입 사유를 막는 것으로 세지 않는다(이미 들어갔거나 끝남).
  */
-function blockersOf(c: CandidateRow, last: NoTradeRow | null, gate: GateItem | null): string[] {
-  const out: string[] = [];
-  if (c.state === 'CLOSED') out.push(`종결${c.terminal_reason ? ` — ${say('terminal', c.terminal_reason, c.terminal_reason)}` : ''} · 더 판단하지 않음`);
-  if (gate && (gate.verdict === 'REFUSED' || gate.verdict === 'NOT_PREVIEWED')) out.push(`러너 게이트 지금 — ${gateShort(gate)}`);
-  if (c.last_why_not && c.entry_state !== 'ACTIVE') out.push(`러너 마지막 미진입 표지 — ${say('noTrade', c.last_why_not, c.last_why_not)}`);
-  if (c.current?.status === 'STALE') out.push(`러너 현재가 낡음${c.current.blank_reason ? ` — ${c.current.blank_reason}` : ''}`);
-  if (last && last.data_quality !== 'HEALTHY') out.push(`최근 미진입 판정의 데이터 ${say('dataQuality', last.data_quality, last.data_quality)}`);
+function blockersOf(c: CandidateRow, last: NoTradeRow | null, gate: GateItem | null): Blocker[] {
+  const out: Blocker[] = [];
+  if (c.state === 'CLOSED') {
+    out.push({ text: c.terminal_reason ? `종결 · ${say('terminal', c.terminal_reason, c.terminal_reason)}` : '종결', tip: `더 판단하지 않음${c.terminal_reason ? ` · 원 코드 ${c.terminal_reason}` : ''}`, at: c.ended_at });
+  }
+  if (gate && (gate.verdict === 'REFUSED' || gate.verdict === 'NOT_PREVIEWED')) out.push({ text: gateShort(gate), tip: `러너 게이트 미리보기(지금) — ${gate.codes.join(' · ')}`, at: gate.at });
+  const waiting = c.entry_state !== 'ACTIVE' && c.state !== 'CLOSED';
+  const codes = waiting && last ? [...last.reasons] : [];
+  for (const code of codes) out.push({ text: say('noTrade', code, code), tip: `마지막 미진입 판정 · 원 코드 ${code}`, at: last?.decided_at ?? null });
+  if (waiting && c.last_why_not && !codes.includes(c.last_why_not)) {
+    out.push({ text: say('noTrade', c.last_why_not, c.last_why_not), tip: `러너 마지막 미진입 표지 · 원 코드 ${c.last_why_not}`, at: null });
+  }
+  if (c.current?.status === 'STALE') out.push({ text: '현재가 낡음', tip: `러너 현재가 낡음${c.current.blank_reason ? ` — ${c.current.blank_reason}` : ''}`, at: null });
+  if (last && last.data_quality !== 'HEALTHY') {
+    out.push({ text: `판정 데이터 ${say('dataQuality', last.data_quality, last.data_quality)}`, tip: `최근 미진입 판정의 데이터 품질 · 원 코드 ${last.data_quality}`, at: last.decided_at });
+  }
   return out;
 }
 

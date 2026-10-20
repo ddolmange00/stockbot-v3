@@ -32,6 +32,7 @@
   import LoadingNote from '../../widgets/state/LoadingNote.svelte';
   import Skeleton from '../../widgets/state/Skeleton.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
+  import { failureText } from '../../data/progress';
   import ValueView from '../brief/ValueView.svelte';
   import PageFrame from '../PageFrame.svelte';
   import AnalysisRequestLine from './AnalysisRequestLine.svelte';
@@ -385,6 +386,8 @@
     if (tab === 'business' && fundClass) return 'fund';
     return 'summary';
   });
+  /** 지금 탭의 리포트 절(문서 순서) — 같은 받는 중 · 실패 줄은 앞 절 하나만 쓴다(`values.echoes`, 정민님 10-20). */
+  const tabParts = $derived(sectionDef(activeSection).parts.map((p) => p.report));
   /** 근거 접힘(탭 밖, 탭 본문 아래) — 펼치면 그 본문을 받는다. 주소가 근거면 펼친다. */
   let evidOpen = $state(false);
   const botData = $derived(bot.state.env?.data ?? null);
@@ -619,8 +622,19 @@
 {#snippet partTail(reportId: string, columns: 1 | 2 = 2)}
   <!-- 합친 절의 한 부분 끝 — 그 리포트 절의 지금 값 · 리포트 줄(문장 · 근거 칩). -->
   {#if mkt}
-    <SectionValues values={values.slot(mkt, symbol, reportId)} sectionId={reportId} market={mkt} liveTables={LIVE_TABLES[reportId] ?? []} {columns} onretry={() => values.retry(mkt, symbol, reportId)} />
+    <SectionValues values={values.slot(mkt, symbol, reportId)} sectionId={reportId} market={mkt} liveTables={LIVE_TABLES[reportId] ?? []} {columns} echo={values.echoes(mkt, symbol, tabParts, reportId)} onretry={() => values.retryAlike(mkt, symbol, tabParts, reportId)} />
     {#if rep}<ReportLine report={rep} sectionId={reportId} market={mkt} tables={false} />{/if}
+  {/if}
+{/snippet}
+
+{#snippet bodyEcho(q: { env: unknown; error: FetchError | null }, blank: string | null, first: string)}
+  <!-- 같은 탭에서 같은 응답(같은 요청)의 받는 중 · 실패 · 빈 본문을 앞 구획(`first`)이 이미 보임 — 여기서는 되풀이하지 않는다(정민님 10-20). -->
+  {#if q.error && !q.env}
+    <p class="dim" use:tip={`${first}과 같은 응답 — ${failureText(q.error)}`}>—</p>
+  {:else if q.env}
+    <p class="dim" use:tip={blank ? `${first}과 같은 응답 — ${blank}` : null}>—</p>
+  {:else}
+    <SkLines lines={3} />
   {/if}
 {/snippet}
 
@@ -810,9 +824,9 @@
             {#if flowBody}
               <OwnershipBlock body={flowBody} />
             {:else}
-              {@render bodyState(flow.state, flow.state.env?.data.content ? null : (flow.state.env?.data.blank_reason ?? null), '지분 공시', () => flowReq && flow.reload(flowReq))}
+              {@render bodyEcho(flow.state, flow.state.env?.data.content ? null : (flow.state.env?.data.blank_reason ?? null), '수급')}
             {/if}
-            <SectionValues values={values.slot(mkt, symbol, 'shareholder')} sectionId="shareholder" market={mkt} liveTables={LIVE_TABLES.shareholder ?? []} columns={1} onretry={() => values.retry(mkt, symbol, 'shareholder')} />
+            <SectionValues values={values.slot(mkt, symbol, 'shareholder')} sectionId="shareholder" market={mkt} liveTables={LIVE_TABLES.shareholder ?? []} columns={1} echo={values.echoes(mkt, symbol, tabParts, 'shareholder')} onretry={() => values.retryAlike(mkt, symbol, tabParts, 'shareholder')} />
             <!-- 13F 기관 보유(위 절 값) 바로 아래 — 두 집계가 다르다는 한 문장으로 시작(§26.1). -->
             <FundHoldersBlock market={mkt} env={funds.state.env} error={funds.state.error} pending={funds.state.pending} since={funds.state.since} onretry={() => fundsReq && funds.reload(fundsReq)} />
             {#if rep}<ReportLine report={rep} sectionId="shareholder" market={mkt} tables={false} />{/if}
@@ -825,7 +839,7 @@
               {#if flowBody}
                 <DilutionBlock body={flowBody} />
               {:else}
-                {@render bodyState(flow.state, flow.state.env?.data.content ? null : (flow.state.env?.data.blank_reason ?? null), '희석 공시', () => flowReq && flow.reload(flowReq))}
+                {@render bodyEcho(flow.state, flow.state.env?.data.content ? null : (flow.state.env?.data.blank_reason ?? null), '수급')}
               {/if}
               {@render partTail('dilution', 1)}
             {/if}

@@ -33,6 +33,8 @@
   import { holdingState, nearestStop, slotOf } from './holdingState';
   import { SellSlotTracker, chartSlots } from '../analysis/sellSlotChart.svelte';
   import { GatesNow } from './gatesNow.svelte';
+  import { listsQuery } from '../discover/listsQuery.svelte';
+  import { listGradeCell } from './listGrade';
   import { bpText, rText } from '../../data/valuation';
   import { closestEntry, closestStop } from './summary';
   import { MARKET_WORD, absentShort, controlLine, decimalDirection, decimalText, distanceCell, gapOf, heldCount, markCell, moneyText, sourceLine, stations, untilText, notHeld, notHeldNote, type Tone } from './view';
@@ -78,6 +80,12 @@
     void gatesBeat;
     gates.load(market);
   });
+
+  // Z4 등급 칸 — 같은 후보 id 의 러너 목록 카드 등급(`ui.lists.v1`, 러너가 1분마다 게시 → 1분마다 읽음). 자동매매 모델의 대기 행은
+  // 등급 칸이 없고(`ui.runtime_auto.v1`), 후보 서랍의 자본 결정 카드는 진입 전이면 없다 — 정민님 10-20 "미장은 등급이 왜 안 나와".
+  $effect(() => listsQuery.follow(market));
+  const lists = $derived(listsQuery.env[market]?.data.market === market ? listsQuery.env[market]!.data : null);
+  const gradeOf = (candidateId: string) => listGradeCell(lists, listsQuery.error[market], candidateId);
 
   // Z4 보기 — 표(대기 셋업) · 셋업 보드(DESK-1018 C7: 열린 로트 + 셋업 대기를 한 줄 가격 사다리로). 브라우저마다 기억(편의 상태).
   type Z4View = 'table' | 'board';
@@ -316,7 +324,7 @@
               {:else}
                 <div class="tbl-wrap">
                   <table class="tbl wait">
-                    <thead><tr><th>이름</th><th>셋업</th><th use:tip={'러너 계획기 게이트 0–5 가 지금 트리거되면 무엇이라 하는지 — Shadow 계좌 기준, 혼자, 중재·주문 전(러너 게이트 미리보기)'}>막힌 이유</th><th class="num">가격</th><th class="num">E 진입</th><th class="num">진입까지</th><th class="num">H 손절</th><th class="num">목표</th><th class="num">만료까지</th></tr></thead>
+                    <thead><tr><th>이름</th><th>셋업</th><th use:tip={'러너 계획기 게이트 0–5 가 지금 트리거되면 무엇이라 하는지 — Shadow 계좌 기준, 혼자, 중재·주문 전(러너 게이트 미리보기)'}>막힌 이유</th><th use:tip={'러너 목록 카드의 등급(트리거 전이면 미리보기) — 얼마나 크게 거는지(위험 단계), 진입 판정이 아님'}>등급</th><th class="num">가격</th><th class="num">E 진입</th><th class="num">진입까지</th><th class="num">H 손절</th><th class="num">목표</th><th class="num">만료까지</th></tr></thead>
                     <tbody>
                       {#each d.waiting as r (r.candidate_id)}
                         {@render waitingRow(r)}
@@ -343,7 +351,7 @@
                 </details>
               {/if}
             {:else}
-              <Absent what="대기" reason={d.candidates_blank_reason} {short} />
+              <Absent what="대기" reason={d.candidates_blank_reason} short={short ?? (d.lanes === null ? '파이프라인과 같은 까닭' : null)} />
             {/if}
           </Section>
         </div>
@@ -401,7 +409,7 @@
                 </details>
               {/if}
             {:else}
-              <Absent what="미진입" reason={d.candidates_blank_reason} {short} />
+              <Absent what="미진입" reason={d.candidates_blank_reason} short={short ?? (d.lanes === null ? '파이프라인과 같은 까닭' : d.waiting === null ? '대기와 같은 까닭' : null)} />
             {/if}
           </Section>
         </div>
@@ -561,12 +569,14 @@
   {@const cur = markCell(r.current, now.ms)}
   {@const toEntry = distanceCell(r.distance?.entry ?? null, r.distance)}
   {@const gate = gateCell(gates.data, gates.error, r.candidate_id, (at) => kstStamp(at, now.minute))}
+  {@const grade = gradeOf(r.candidate_id)}
   <tr class="row">
     <td class="c-name">
       <button type="button" class="link nm" onclick={open} use:tip={`${say('strategy', r.strategy_id, r.strategy_id)} · ${r.strategy_id}@${r.strategy_version}`}>{candidateName(r)}</button>{#if r.symbol}<span class="code mono">{r.symbol}</span>{/if}
     </td>
     <td class="c-setup">{#if r.family}<Term domain="family" code={r.family.family} />{:else}<Term domain="strategy" code={r.strategy_id} />{/if} <span class="sub-i"><Term domain="entryState" code={r.entry_state} /></span></td>
     <td class="gate c-gate" class:muted={gate.tone === 'muted'} use:tip={gate.tip}>{gate.text}{#if r.last_why_not}<span class="sub"><Term domain="noTrade" code={r.last_why_not} /></span>{/if}</td>
+    <td class="c-grade" class:muted={!grade.grade} use:tip={grade.tip}>{grade.text}</td>
     <td class="num tnum c-now" class:stale={cur.stale} use:tip={cur.tip}>{cur.text}</td>
     <td class="num tnum c-e e">{r.scenario ? decimalText(r.scenario.entry) : '—'}</td>
     <td class="num tnum c-dist dist" use:tip={toEntry.tip}>{toEntry.text}</td>
@@ -1020,6 +1030,15 @@
     color: var(--ink3);
   }
 
+  .tbl .c-grade {
+    font-weight: 600;
+  }
+
+  .tbl .c-grade.muted {
+    font-weight: 400;
+    color: var(--ink3);
+  }
+
   .row {
     transition: background var(--dur-hover) var(--ease);
   }
@@ -1380,7 +1399,7 @@
     }
 
     .tbl.hold td:not(.c-name, .c-pnl, .c-state, .c-stop),
-    .tbl.wait td:not(.c-name, .c-dist, .c-gate, .c-e) {
+    .tbl.wait td:not(.c-name, .c-dist, .c-gate, .c-e, .c-grade) {
       display: none;
     }
 

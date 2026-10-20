@@ -18,6 +18,8 @@
   import Absent from '../../widgets/state/Absent.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import { boardLine, labelRows } from './scenarioBoard';
+  import { listsQuery } from '../discover/listsQuery.svelte';
+  import { listGradeCell } from './listGrade';
   import { decimalDirection, decimalText, untilText } from './view';
 
   let { market, trigger, short = null }: { market: RuntimeMarket; trigger: string; short?: string | null } = $props();
@@ -45,6 +47,8 @@
   });
 
   const d = $derived(env !== null && env.data.market === market ? env.data : null);
+  // 셋업 후보의 등급 — 같은 후보 id 의 러너 목록 카드(`listGrade.ts`, 목록은 부모 MarketDesk 가 1분마다 읽는다).
+  const lists = $derived(listsQuery.env[market]?.data.market === market ? listsQuery.env[market]!.data : null);
   const legWord = (k: string) => say('judgeRungKind', k, k);
   const statusWord = (s: string) => say('rungStatus', s, s);
 
@@ -84,6 +88,10 @@
           <button type="button" class="link nm" onclick={(e) => open(r, e)}>{r.name ?? r.symbol ?? r.instrument_id}</button>
           {#if r.symbol}<span class="code mono">{r.symbol}</span>{/if}
           <span class="st">{r.kind === 'LOT' ? '보유' : '셋업'} · {stateText(r)}</span>
+          {#if r.kind === 'CANDIDATE'}
+            {@const g = listGradeCell(lists, listsQuery.error[market], r.id)}
+            {#if g.grade}<span class="st grade" use:tip={g.tip}>등급 {g.grade}</span>{/if}
+          {/if}
         </div>
         {#if line && rows}
           <div class="line" use:tip={missing(r)} role="img" aria-label="{r.name ?? r.symbol ?? r.instrument_id} 가격 줄 — {line.marks.map((m) => `${m.label} ${decimalText(m.price)}`).join(', ')}">
@@ -99,7 +107,7 @@
             {/each}
           </div>
         {:else}
-          <div class="line none dim" use:tip={missing(r)}>가격이 둘 미만 — 줄을 그릴 수 없음</div>
+          <div class="line none dim" use:tip={[missing(r), '가격이 둘 미만이라 줄을 그릴 수 없음'].filter(Boolean).join('\n')}>가격 줄 없음</div>
         {/if}
         <div class="nums tnum">
           {#if r.kind === 'CANDIDATE'}
@@ -155,6 +163,11 @@
   }
 
   .nm {
+    font-weight: 600;
+  }
+
+  .st.grade {
+    color: var(--ink);
     font-weight: 600;
   }
 

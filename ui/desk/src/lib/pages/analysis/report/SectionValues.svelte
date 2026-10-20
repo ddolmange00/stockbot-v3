@@ -20,6 +20,7 @@
     market,
     liveTables = [],
     columns = 2,
+    echo = false,
     onretry,
   }: {
     /** 이 절의 조회 상태(아직 묻지 않았으면 null). */
@@ -30,6 +31,8 @@
     liveTables?: readonly string[];
     /** 표 배치 칸 수(반 칸 블록 안이면 1). */
     columns?: 1 | 2;
+    /** 같은 탭의 앞 절이 이미 같은 받는 중 · 실패 줄을 보임 — 이 절은 그 줄을 쓰지 않는다(`ReportDataTracker.echoes`). */
+    echo?: boolean;
     onretry: () => void;
   } = $props();
 
@@ -38,11 +41,13 @@
   const digest = $derived(view?.digest ? digestLine(view.digest) : null);
 </script>
 
-{#if values?.status === 'loading'}
+{#if echo && (values?.status === 'loading' || values?.status === 'failed')}
+  <!-- 같은 탭 앞 절이 같은 줄을 이미 보임 — 한 번만. -->
+{:else if values?.status === 'loading'}
   <div class="sv"><LoadingNote label="지금 값" verb="계산 중" since={values.since} /></div>
 {:else if values?.status === 'failed'}
   <p class="sv err">
-    <span use:tip={`원 코드 ${values.error.code}`}>지금 값을 받지 못함 — {values.error.message}</span>
+    <span use:tip={`${values.error.message} · 원 코드 ${values.error.code}`}>지금 값 — {values.error.code === 'TIMEOUT' ? '응답 없음' : values.error.message}</span>
     <button type="button" class="act" onclick={onretry}>다시 시도</button>
   </p>
 {:else if view && parts && (!partsEmpty(parts) || digest)}
