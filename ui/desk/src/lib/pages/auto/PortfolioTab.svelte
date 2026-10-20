@@ -17,7 +17,7 @@
   import { tip } from '../../shell/tooltip.svelte';
   import { STOP_LINES } from './stopLadder';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
-  import Segmented from '../../widgets/Segmented.svelte';
+  import ToggleChip from '../../widgets/ToggleChip.svelte';
   import ContractGap from '../../widgets/state/ContractGap.svelte';
   import Sparkline from '../../widgets/Sparkline.svelte';
   import Absent from '../../widgets/state/Absent.svelte';
@@ -37,7 +37,8 @@
 
   $effect(() => demandTopics('auto-portfolio', ['runtimeAccountKr', 'runtimeAccountUs', 'runtimeSystem']));
 
-  let market = $state<RuntimeMarket>('KR');
+  /** 시장 = 자동매매 맨 위 한 곳의 선택(정보구조 v2) — 합산(서버 표시용 원화 환산)은 이 화면 안 켜고 끄는 칩. */
+  let { market }: { market: RuntimeMarket } = $props();
   let showCombined = $state(false);
   /** 서버의 표시용 합산(두 시장 계좌 모델에 같은 값이 실린다 — 국장 쪽을 읽는다). */
   const combined = $derived(desk.runtimeAccountKr.env?.data.combined ?? desk.runtimeAccountUs.env?.data.combined ?? null);
@@ -96,18 +97,7 @@
 <div class="pf" data-market={market}>
   <!-- 요약(맨 위) — 장부 판독: [국장 KRW · 미장 USD · 합산] + 고른 장부의 수 한 줄 -->
   <section class="p1" aria-label="장부 판독">
-    <Segmented
-      label="장부"
-      options={[{ id: 'KR', label: '국장 KRW' }, { id: 'US', label: '미장 USD' }, { id: 'ALL', label: '합산' }]}
-      value={showCombined ? 'ALL' : market}
-      onchange={(v: 'KR' | 'US' | 'ALL') => {
-        if (v === 'ALL') showCombined = true;
-        else {
-          market = v;
-          showCombined = false;
-        }
-      }}
-    />
+    <ToggleChip label="두 시장 합산(표시용)" pressed={showCombined} ontoggle={() => (showCombined = !showCombined)} />
     {#if showCombined}
       {#if combined}
         <dl class="readout" class:stale={combined.status !== 'LIVE'}>

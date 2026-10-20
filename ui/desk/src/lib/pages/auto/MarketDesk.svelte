@@ -12,7 +12,7 @@
   import { demandTopics, desk, exposeLive } from '../../data/client.svelte';
   import { describeError, type RuntimeTopicId } from '../../data/protocol';
   import { errorText, reasonText } from '../../blank';
-  import type { CandidateRow, NoTradeReason, RuntimeMarket, TimelineRow } from '../../data/runtime';
+  import type { CandidateRow, NoTradeLatest, NoTradeReason, RuntimeMarket, TimelineRow } from '../../data/runtime';
   import { ago, kstHm, kstStamp } from '../../format';
   import { say } from '../../glossary';
   import { now } from '../../now.svelte';
@@ -22,9 +22,14 @@
   import Absent from '../../widgets/state/Absent.svelte';
   import ContractGap from '../../widgets/state/ContractGap.svelte';
   import Term from '../../widgets/Term.svelte';
+  import Condition from '../../widgets/Condition.svelte';
   import RowDefects from '../brief/RowDefects.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
+  import type { Snippet } from 'svelte';
+  import { portfolioPath } from '../../nav';
+  import { router } from '../../router.svelte';
   import RiskBudgetBar from './RiskBudgetBar.svelte';
+  import SectorSeats from './SectorSeats.svelte';
   import RunnerObservations from './RunnerObservations.svelte';
   import Section from './Section.svelte';
   import ScenarioBoard from './ScenarioBoard.svelte';
@@ -39,7 +44,11 @@
   import { closestEntry, closestStop } from './summary';
   import { MARKET_WORD, absentShort, controlLine, decimalDirection, decimalText, distanceCell, gapOf, heldCount, markCell, moneyText, sourceLine, stations, untilText, notHeld, notHeldNote, type Tone } from './view';
 
-  let { market }: { market: RuntimeMarket } = $props();
+  /**
+   * `board` = 자동매매 › 셋업(정보구조 v2, 2026-10-21 시안 V2AutoSetups)이 진입선 근처 아래에 끼우는 셋업 보드(SetupsTab).
+   * 배치(v2): 요약 → 운용 상태 → 진행 단계 → 미진입 사유 · 섹터 → 진입선 근처 → 셋업 보드 → 오늘 판독 → 보유 · 타임라인 → 결정 기록 · 관찰.
+   */
+  let { market, board }: { market: RuntimeMarket; board?: Snippet } = $props();
 
   const topicId = $derived<RuntimeTopicId>(market === 'KR' ? 'runtimeAutoKr' : 'runtimeAutoUs');
   $effect(() => demandTopics(`auto-${market}`, [topicId, 'runtimeSystem']));
@@ -168,6 +177,29 @@
     return r.kind === 'CANDIDATE' ? 'pt' : 'muted';
   }
 
+  /** 진입선 근처 — 대기 행을 서버 거리(진입까지 bp, 절댓값) 가까운 순으로. 거리가 없는 행은 뒤(서버 순서 그대로). */
+  function byEntryDistance(rows: readonly CandidateRow[]): CandidateRow[] {
+    const key = (r: CandidateRow) => {
+      const bp = r.distance?.entry?.distance_bp;
+      return bp === null || bp === undefined ? Number.POSITIVE_INFINITY : Math.abs(bp);
+    };
+    return rows.map((r, i) => ({ r, i, k: key(r) })).sort((a, b) => a.k - b.k || a.i - b.i).map((x) => x.r);
+  }
+
+  /** 진행 단계 · D 등급 — 러너 목록 카드(`ui.lists.v1`)가 D 로 적은 후보 · 워치 행 수(서버 등급을 세기만 한다). 목록을 못 읽으면 null. */
+  const dGrade = $derived.by(() => {
+    if (!lists || lists.candidate.items === null || lists.watch.items === null) return null;
+    return [...lists.candidate.items, ...lists.watch.items].filter((r) => r.grade === 'D').length;
+  });
+
+  /** 미진입 사유 줄의 종목 — 그 사유가 마지막 판정의 첫 사유인 후보(서버 `by_candidate`, 후보마다 주된 사유 하나). 처음 셋 + 외 n. */
+  function namesFor(latest: readonly NoTradeLatest[], reason: NoTradeReason): { shown: NoTradeLatest[]; more: number } {
+    const all = latest.filter((r) => r.reasons[0] === reason);
+    return { shown: all.slice(0, 3), more: Math.max(0, all.length - 3) };
+  }
+
+  const stageCount = (f: { stages: { stage: string; count: number | null }[] } | null, stage: string) => f?.stages.find((s) => s.stage === stage)?.count ?? null;
+
   /** 그날 수가 많은 사유 둘(0 은 빼고) — 서버 수를 고르기만 한다. */
   function topReasons(reasons: { reason: NoTradeReason; count: number }[]): { reason: NoTradeReason; count: number }[] {
     return reasons.filter((r) => r.count > 0).sort((a, b) => b.count - a.count).slice(0, 2);
@@ -191,6 +223,14 @@
       <!-- 요약(맨 위) — 그 시장의 결론 한 줄: 진입 제어 · 가장 가까운 손절 · 가장 가까운 E(서버 거리) -->
       <p class="summary">
         <span class="tone-{control.tone}" use:tip={control.tip}>{MARKET_WORD[market]} {control.text}</span>
+        {#if d.funnel}
+          {@const f = d.funnel}
+          {#each [['CANDIDATES', '열린 후보'], ['TRIGGERED', '진입 신호'], ['ORDERS_WAITING', '주문 대기']] as [stage, word] (stage)}
+            {@const n = stageCount(f, stage)}
+            {#if n !== null}<span class="sep" aria-hidden="true">·</span><span>{word} <b class="tnum">{n}</b></span>{/if}
+          {/each}
+        {/if}
+        {#if d.today && d.today.no_trade_total !== null}<span class="sep" aria-hidden="true">·</span><span>오늘 미진입 <b class="tnum">{d.today.no_trade_total}</b></span>{/if}
         {#if stopNear}<span class="sep" aria-hidden="true">·</span><span class:warn={stopNear.near}>{stopNear.name} {stopNear.text}</span>{/if}
         {#if entryNear}<span class="sep" aria-hidden="true">·</span><span>{entryNear.name} {entryNear.text}</span>{/if}
       </p>
@@ -267,9 +307,40 @@
           {/each}
         </section>
 
-        <!-- Z3 파이프라인 노선도 -->
+        <!-- Z3 진행 단계 — 러너 깔때기(서버 단계 · 수) → 보유(포트폴리오로) · D 등급(러너 목록 카드). 레인별 · 종결은 접힘. -->
         <div class="z3">
-          <Section dense id="{market}-z3" title="파이프라인" meta={d.lanes ? { tone: 'muted', text: `열린 ${d.lanes.open_total} · 종결 ${d.lanes.closed_total}` } : null}>
+          <Section dense id="{market}-z3" title="진행 단계" meta={d.funnel ? { tone: 'muted', text: d.funnel.date ? `오늘 = 시장 현지 ${d.funnel.date}` : '지금 열린 것', tip: d.funnel.rule } : null}>
+            {#if d.funnel}
+              {@const f = d.funnel}
+              {@const top = Math.max(1, ...f.stages.map((s) => s.count ?? 0))}
+              <ol class="fun" aria-label="후보 진행 단계">
+                {#each f.stages as s (s.stage)}
+                  <li class="st" use:tip={s.blank_reason ?? (s.basis === 'TODAY' ? `시장 현지 ${f.date ?? '오늘'} 기준` : '지금 열린 것')}>
+                    <span class="lbl"><Term domain="runnerFunnel" code={s.stage} /></span>
+                    <span class="cnt tnum" class:muted={s.count === null}>{s.count ?? '—'}</span>
+                    <span class="bar" aria-hidden="true"><i style:width="{Math.max(2, ((s.count ?? 0) / top) * 100)}%"></i></span>
+                    <span class="sm">{s.count === null ? '값 없음' : s.basis === 'TODAY' ? '오늘' : '지금'}</span>
+                  </li>
+                {/each}
+                <li class="st">
+                  <a class="st-link" href={router.href(portfolioPath('shadow'))}>
+                    <span class="lbl">보유</span>
+                    <span class="cnt tnum">{d.positions ? heldCount(d.positions).split(' · ')[0] : '—'}</span>
+                    <span class="bar" aria-hidden="true"><i style:width="{Math.max(2, ((d.positions?.length ?? 0) / top) * 100)}%"></i></span>
+                    <span class="sm">포트폴리오 →</span>
+                  </a>
+                </li>
+                <li class="st d" use:tip={dGrade === null ? (listsQuery.error[market] ?? '러너 목록 받는 중') : '러너 목록 카드(후보 · 워치)가 D 로 적은 종목 수'}>
+                  <span class="lbl">D 등급</span>
+                  <span class="cnt tnum muted">{dGrade ?? '—'}</span>
+                  <span class="sm">러너 목록 카드</span>
+                </li>
+              </ol>
+            {:else}
+              <Absent what="깔때기" reason={d.candidates_blank_reason} {short} />
+            {/if}
+            <details class="fold">
+              <summary>레인별 · 종결{d.lanes ? ` · 열린 ${d.lanes.open_total} · 종결 ${d.lanes.closed_total}` : ''}</summary>
             {#if d.lanes}
               {@const all = stations(d.lanes)}
               <ol class="line" aria-label="열린 레인(커널 순서)">
@@ -296,24 +367,16 @@
             {:else}
               <Absent what="레인" reason={d.candidates_blank_reason} {short} />
             {/if}
-            {#if d.funnel}
-              {@const f = d.funnel}
-              <div class="side" use:tip={f.rule}>
-                <span class="side-k">깔때기</span>
-                {#each f.stages as s, i (s.stage)}
-                  <span class="f" use:tip={s.blank_reason ?? (s.basis === 'TODAY' ? `시장 현지 ${f.date ?? '오늘'}` : '지금 열린 것')}>{#if i > 0}<span class="arrow" aria-hidden="true">→</span>{/if}<Term domain="runnerFunnel" code={s.stage} /> <span class="tnum" class:muted={s.count === null}>{s.count ?? '—'}</span></span>
-                {/each}
-              </div>
-            {/if}
+            </details>
             <ContractGap field="파이프라인 역별 셋업 갈래 수(돌파 n · 눌림 n)" reason="ui.runtime_auto.v1 lanes 에 역별 셋업 갈래 분해 없음 — 시안 Z3 역 아래 줄" compact />
           </Section>
         </div>
 
         <!-- Z4 대기(셋업) -->
         <div class="z4">
-          <Section dense id="{market}-z4" title={z4View === 'board' ? '셋업 보드' : `대기${d.waiting ? ` ${d.waiting.length}` : ''}`} meta={z4View === 'table' && d.waiting ? { tone: 'muted', text: '만료 이른 순' } : null}>
+          <Section dense id="{market}-z4" title={`진입선 근처${d.waiting ? ` ${d.waiting.length}` : ''}`} meta={z4View === 'table' && d.waiting ? { tone: 'muted', text: '진입까지 가까운 순 · 서버 거리' } : { tone: 'muted', text: '가격 사다리' }}>
             {#snippet tools()}
-              <Segmented label="대기 보기" options={[{ id: 'table', label: '표' }, { id: 'board', label: '셋업 보드' }]} value={z4View} onchange={(v) => pickZ4(v as Z4View)} />
+              <Segmented label="진입선 근처 보기" options={[{ id: 'table', label: '표' }, { id: 'board', label: '가격 사다리' }]} value={z4View} onchange={(v) => pickZ4(v as Z4View)} />
             {/snippet}
             <ContractGap field="대기 머리 판정 기준(…종가까지 판정 · 오늘 봉은 정규장 거래량 확정 뒤)" reason="ui.runtime_auto.v1 waiting 에 judged_through · excluded_tail 없음(overlays.setups 에만 있음)" compact />
             {#if z4View === 'board'}
@@ -324,9 +387,9 @@
               {:else}
                 <div class="tbl-wrap">
                   <table class="tbl wait">
-                    <thead><tr><th>이름</th><th>셋업</th><th use:tip={'러너 계획기 게이트 0–5 가 지금 트리거되면 무엇이라 하는지 — Shadow 계좌 기준, 혼자, 중재·주문 전(러너 게이트 미리보기)'}>막힌 이유</th><th use:tip={'러너 목록 카드의 등급(트리거 전이면 미리보기) — 얼마나 크게 거는지(위험 단계), 진입 판정이 아님'}>등급</th><th class="num">가격</th><th class="num">E 진입</th><th class="num">진입까지</th><th class="num">H 손절</th><th class="num">목표</th><th class="num">만료까지</th></tr></thead>
+                    <thead><tr><th>이름</th><th>셋업</th><th use:tip={'러너 계획기 게이트 0–5 가 지금 트리거되면 무엇이라 하는지 — Shadow 계좌 기준, 혼자, 중재·주문 전(러너 게이트 미리보기)'}>막힌 이유</th><th use:tip={'러너 목록 카드의 등급(트리거 전이면 미리보기) — 얼마나 크게 거는지(위험 단계), 진입 판정이 아님'}>등급</th><th class="num">가격</th><th class="num">E 진입</th><th class="num">E까지</th><th class="num">H 손절</th><th class="num">목표</th><th class="num">만료까지</th></tr></thead>
                     <tbody>
-                      {#each d.waiting as r (r.candidate_id)}
+                      {#each byEntryDistance(d.waiting) as r (r.candidate_id)}
                         {@render waitingRow(r)}
                       {/each}
                     </tbody>
@@ -356,21 +419,37 @@
           </Section>
         </div>
 
-        <!-- Z6 왜 못 샀나 -->
+        {#if board}
+          <!-- 셋업 보드(v2) — 일봉 셋업 표 + 러너 목록(SetupsTab) -->
+          <div class="zb-board">{@render board()}</div>
+        {/if}
+
+        <!-- 섹터 · 보유(v2) — 미진입 사유 옆 -->
+        <div class="zsec">
+          <SectorSeats {market} trigger={topic.env?.snapshot_id ?? ''} latest={d.no_trade?.by_candidate ?? []} />
+        </div>
+
+        <!-- Z6 미진입 사유 -->
         <div class="z6">
-          <Section dense id="{market}-z6" title="왜 못 샀나" meta={d.no_trade ? { tone: 'muted', text: d.no_trade.date ? `${d.no_trade.date.slice(5)} 미진입 ${d.no_trade.total}` : '기록 없음' } : null}>
+          <Section dense id="{market}-z6" title="미진입 사유" meta={d.no_trade ? { tone: 'muted', text: d.no_trade.date ? `${d.no_trade.date.slice(5)} 미진입 ${d.no_trade.total} · 후보마다 주된 사유 하나` : '기록 없음' } : null}>
             {#if d.no_trade}
               {@const nt = d.no_trade}
               {#if nt.blank_reason}<p class="blank">{nt.blank_reason}</p>{/if}
               <ul class="bars">
-                {#each nt.counts as c (c.reason)}
+                {#each [...nt.counts].sort((a, b) => b.count - a.count) as c (c.reason)}
                   {@const openReason = (e: Event) => overlays.open('drawer', { type: 'runtimeNoTrade', market, reason: c.reason as NoTradeReason }, { returnFocus: e.currentTarget as HTMLElement })}
+                  {@const who = namesFor(nt.by_candidate, c.reason)}
                   <li>
-                    <button type="button" class="bar-row" onclick={openReason} disabled={nt.date === null}>
-                      <span class="bar-label"><span class="mono code-k">{c.reason}</span> <Term domain="noTrade" code={c.reason} /></span>
+                    <button type="button" class="bar-row" class:zero={c.count === 0} onclick={openReason} disabled={nt.date === null}>
+                      <span class="bar-label"><Term domain="noTrade" code={c.reason} /></span>
                       <span class="bar-n tnum">{c.count}</span>
                       <span class="bar-track" aria-hidden="true"><span class="bar" style:width="{(c.count / maxCount(nt.counts)) * 100}%"></span></span>
                     </button>
+                    {#if who.shown.length}
+                      <span class="who">
+                        {#each who.shown as r, j (r.candidate_id)}{j > 0 ? ' · ' : ''}<button type="button" class="link" onclick={(e) => openCandidate(r, e)}>{candidateName(r)}</button>{#if r.missing_condition} <span class="cond-s"><Condition text={r.missing_condition} short /></span>{/if}{/each}{#if who.more} · 외 {who.more}{/if}
+                      </span>
+                    {/if}
                   </li>
                 {/each}
               </ul>
@@ -562,6 +641,8 @@
       {/if}
     {/snippet}
   </TopicBody>
+  <!-- 러너 원천을 못 받는 동안에도 셋업 보드(일봉 셋업 표 — 다른 원천)는 보인다. -->
+  {#if board && !topic.env}{@render board()}{/if}
 </div>
 
 {#snippet waitingRow(r: CandidateRow)}
@@ -602,8 +683,15 @@
     flex-wrap: wrap;
     align-items: baseline;
     gap: 2px 8px;
-    font-size: var(--fs-14);
+    font-size: var(--fs-16);
+    font-weight: 500;
+    line-height: 1.55;
     color: var(--ink);
+  }
+
+  .summary b {
+    font-weight: 500;
+    font-family: var(--f-mono);
   }
 
   .summary .sep {
@@ -653,22 +741,181 @@
     gap: 16px 28px;
   }
 
+  /* v2 배치(시안 V2AutoSetups): 운용 상태 → 진행 단계 → 미진입 사유 · 섹터 → 진입선 근처 → 셋업 보드 → 오늘 판독 → 보유 · 타임라인 → 결정 기록 · 관찰. */
   .z1,
   .z2,
-  .z3 {
+  .z3,
+  .z4,
+  .zb-board {
     grid-column: span 12;
   }
 
-  .z4,
+  .z6,
+  .zsec {
+    grid-column: span 6;
+  }
+
   .z5,
   .z8 {
     grid-column: span 8;
   }
 
-  .z6,
   .z7,
   .zo {
     grid-column: span 4;
+  }
+
+  .z1 {
+    order: 1;
+  }
+  .z3 {
+    order: 2;
+  }
+  .z6 {
+    order: 3;
+  }
+  .zsec {
+    order: 4;
+  }
+  .z4 {
+    order: 5;
+  }
+  .zb-board {
+    order: 6;
+    min-width: 0;
+  }
+  .z2 {
+    order: 7;
+  }
+  .z5 {
+    order: 8;
+  }
+  .z7 {
+    order: 9;
+  }
+  .z8 {
+    order: 10;
+  }
+  .zo {
+    order: 11;
+  }
+
+  /* ── 진행 단계(시안 .fun) — 단계 이름 · 큰 수 · 4px 막대 · 기준 ── */
+  .fun {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 0;
+    padding: 0;
+    margin: 0;
+    list-style: none;
+  }
+
+  .st {
+    flex: 1 1 120px;
+    min-width: 0;
+  }
+
+  .st > :not(a),
+  .st-link {
+    display: block;
+  }
+
+  .st,
+  .st-link {
+    padding: 8px 12px;
+    border-radius: 8px;
+  }
+
+  .st:has(.st-link) {
+    padding: 0;
+  }
+
+  .st-link {
+    color: inherit;
+    text-decoration: none;
+  }
+
+  .st-link > span {
+    display: block;
+  }
+
+  .st-link:hover {
+    background: var(--s2);
+  }
+
+  .st.d {
+    margin-left: 8px;
+    padding-left: 20px;
+    border-left: 1px solid var(--line);
+    border-radius: 0;
+  }
+
+  .st .lbl {
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
+  .st .cnt {
+    font-family: var(--f-mono);
+    font-size: 28px;
+    font-weight: 500;
+    line-height: 1.15;
+  }
+
+  .st .cnt.muted {
+    color: var(--ink3);
+  }
+
+  .st .bar {
+    height: 4px;
+    margin: 4px 0 2px;
+    border-radius: 2px;
+    background: var(--s3);
+  }
+
+  .st .bar i {
+    display: block;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--ink2);
+  }
+
+  .st .sm {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .fold {
+    margin-top: 8px;
+    font-size: var(--fs-12);
+    color: var(--ink2);
+  }
+
+  .fold > summary {
+    cursor: pointer;
+    color: var(--ink3);
+  }
+
+  /* 미진입 사유 줄 아래 종목 이름(서버 by_candidate) · 빠진 조건 짧은 말 */
+  .who {
+    display: block;
+    margin: 2px 0 6px;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+    line-height: 1.5;
+  }
+
+  .who .link {
+    font-size: var(--fs-12);
+  }
+
+  .bar-row.zero {
+    color: var(--ink3);
+  }
+
+  .cond-s {
+    margin-left: 6px;
+    color: var(--warn);
   }
 
   @media (max-width: 1100px) {
@@ -948,15 +1195,6 @@
     color: var(--ink3);
   }
 
-  .side .arrow {
-    margin-right: 6px;
-    color: var(--ink3);
-  }
-
-  .side .muted {
-    color: var(--ink3);
-  }
-
   .side-btn,
   .link {
     padding: 0;
@@ -1164,10 +1402,6 @@
     overflow-wrap: anywhere;
   }
 
-  .code-k {
-    color: var(--ink2);
-  }
-
   .bar-n {
     font: var(--fs-12) var(--f-mono);
     text-align: right;
@@ -1324,22 +1558,10 @@
 
   /* ── 폰(≤760, 시안 PhoneAuto): 한 단 · 보유 → 대기 → 타임라인 순, 표 행은 두 줄 카드 ── */
   @media (max-width: 760px) {
-    .z5 {
-      order: 1;
-    }
-
-    .z4 {
-      order: 2;
-    }
-
-    .z7 {
-      order: 3;
-    }
-
-    .z6,
-    .z8,
-    .zo {
-      order: 4;
+    .st.d {
+      margin-left: 0;
+      padding-left: 12px;
+      border-left: 0;
     }
 
     .z1 {
