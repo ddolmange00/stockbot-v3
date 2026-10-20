@@ -4905,6 +4905,73 @@ fn paper_trigger(rig: &mut Rig, cash: Option<Quality>) -> TickReport {
     rig.tick(trigger_at())
 }
 
+/// `account`'s broker truth for the instrument, observed at `observed`, valid for `validity`.
+fn truth_of(rig: &mut Rig, account: &str, observed: i64, validity: i64) {
+    let observation = ReconcileObservation {
+        observation_id: format!("obs-{account}-{observed}"),
+        account_id: account.to_string(),
+        instrument_id: InstrumentId::new(INSTRUMENT).unwrap(),
+        observed_at_ns: observed,
+        valid_until_ns: observed + validity,
+        position_qty: Some(qty(0)),
+        orders: Vec::new(),
+        scope: ObservationScope::AllOrders,
+    };
+    rig.execd()
+        .reconcile_execution(observation, time(observed))
+        .expect("reconciled");
+    rig.pump(observed);
+    rig.execd()
+        .flush_truth_renewals(time(observed + NS))
+        .expect("renewals flushed");
+    rig.pump(observed + NS);
+}
+
+/// RUNNER-LOOP-1020 A4: a paper trigger its planner refused for lapsed broker truth is not
+/// refused once and for all — while the Shadow account holds the trigger for truth, the paper
+/// account judges it again at each tick (noted `HELD_FOR_TRUTH`, no row), and enters once fresh
+/// truth is on record, under the trigger's own intent id. 2026-10-20 every paper trigger was
+/// judged once and refused.
+#[test]
+fn a_paper_trigger_refused_for_lapsed_truth_is_judged_again_while_the_shadow_holds_it() {
+    let lake = lake();
+    let mut rig = Rig::with_paper(&lake.0, on_the_list());
+    rig.boot(day(8, 55, 0));
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        rig.tick(at);
+    }
+    let lapsed = trigger_at() - 2 * RECONCILE_VALIDITY_NS;
+    truth_of(&mut rig, ACCOUNT, lapsed, RECONCILE_VALIDITY_NS);
+    truth_of(&mut rig, PAPER, lapsed, RECONCILE_VALIDITY_NS);
+    rig.broker_cash(Quality::Healthy, OPENING, trigger_at() - NS / 2);
+    let trigger = rig.tick(trigger_at());
+    assert_eq!(
+        trigger.truth_holds, 1,
+        "the Shadow account holds: {trigger:?}"
+    );
+    assert!(
+        trigger
+            .receipt
+            .as_ref()
+            .is_none_or(|receipt| receipt.admitted.is_empty()),
+        "nothing enters on lapsed truth: {trigger:?}"
+    );
+    let notes = format!("{:?}", trigger.account_notes);
+    assert!(notes.contains("HELD_FOR_TRUTH"), "{notes}");
+    assert!(!notes.contains("NO_TRADE"), "{notes}");
+    let fresh = trigger_at() + NS;
+    truth_of(&mut rig, ACCOUNT, fresh, RECONCILE_VALIDITY_NS);
+    truth_of(&mut rig, PAPER, fresh, RECONCILE_VALIDITY_NS);
+    rig.broker_cash(Quality::Healthy, OPENING, fresh + NS);
+    let next = rig.tick(fresh + 2 * NS);
+    let receipt = next.receipt.as_ref().expect("the retry committed");
+    assert!(
+        receipt.admitted.contains(&paper_entry()),
+        "the paper account enters on fresh truth: {next:?}\n{}",
+        explain(&rig)
+    );
+}
+
 /// A scripted KIS paper broker: every send gets `outcome`.
 struct PaperBroker(stock_host::execution::BrokerSubmitOutcome);
 
