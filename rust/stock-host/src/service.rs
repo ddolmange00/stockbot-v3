@@ -378,9 +378,24 @@ pub struct Snapshot {
 struct LiveLink {
     connection_open: bool,
     peer_seen_mono: Option<i64>,
+    /// A frame of the peer arrived on the open connection ([`HANDSHAKE_GRACE`]).
+    peer_heard: bool,
     /// Why the link last went down, while it is down.
     fault: Option<&'static str>,
 }
+
+/// How many peer timeouts a newly opened connection waits for the peer's first
+/// frame. The opening side's Hello is a decision of its service loop, which a
+/// runner tick holds for 1.2–2 s; the pipe worker's keepalive covers a busy
+/// loop only once that loop has sent its first ping on the connection. With the
+/// plain timeout, execd dropped every connection whose Hello the runtime had
+/// not reached within 2 s (2026-10-20 10:22–10:40: 81 runtime-side closes, the
+/// runtime silent ≥ 2,019 ms on 90 % of them), broker truth was never renewed
+/// and every triggered entry was refused as `TRUTH_LAPSED`. Once a frame has
+/// arrived the plain timeout applies again, so a peer that falls silent
+/// mid-session is still dropped after one timeout; before the first frame no
+/// session exists and nothing can be in flight on the connection.
+pub const HANDSHAKE_GRACE: i64 = 5;
 
 /// Execd's Shadow driver failing tick after tick (lead 46 2026-10-13).
 ///
@@ -444,6 +459,10 @@ pub struct HostService {
     /// walking the file on the calling thread.
     integrity: Option<integrity::IntegrityHandle>,
     peer_seen_mono: Option<i64>,
+    /// A frame of the peer arrived on the open connection: the silence
+    /// timeout runs from then on; before it, the handshake's
+    /// [`HANDSHAKE_GRACE`].
+    peer_heard: bool,
     connection_open: bool,
     fenced: bool,
     fault: Option<&'static str>,
@@ -703,6 +722,7 @@ impl HostService {
             keeper,
             integrity: None,
             peer_seen_mono: None,
+            peer_heard: false,
             connection_open: false,
             fenced: false,
             fault: None,
@@ -1545,18 +1565,16 @@ impl HostService {
         }
         self.guard(now)?;
         if let Some(seen) = self.peer_seen_mono
-            && now.monotonic_ns - seen >= self.timeout_ns
+            && now.monotonic_ns - seen >= self.silence_limit(self.peer_heard)
         {
             self.disconnect(now, "EXECUTION_PEER_TIMEOUT")?;
         }
         // The live execd's link (§9-5) times out on its own: only its own
         // connection drops.
-        if self
-            .live_link
-            .as_ref()
-            .and_then(|link| link.peer_seen_mono)
-            .is_some_and(|seen| now.monotonic_ns - seen >= self.timeout_ns)
-        {
+        if self.live_link.as_ref().is_some_and(|link| {
+            link.peer_seen_mono
+                .is_some_and(|seen| now.monotonic_ns - seen >= self.silence_limit(link.peer_heard))
+        }) {
             self.disconnect_live(now, "EXECUTION_PEER_TIMEOUT");
         }
         // Also drives half-frame timeout when no bytes arrive.
@@ -1605,6 +1623,16 @@ impl HostService {
         Ok(self.snapshot())
     }
 
+    /// The silence an open connection is allowed: the peer timeout once a frame
+    /// of the peer has arrived on it, [`HANDSHAKE_GRACE`] timeouts before.
+    fn silence_limit(&self, heard: bool) -> i64 {
+        if heard {
+            self.timeout_ns
+        } else {
+            self.timeout_ns.saturating_mul(HANDSHAKE_GRACE)
+        }
+    }
+
     /// Called only for a newly authenticated local connection. Poison cannot
     /// be reset by supplying a late tail on the old connection.
     pub fn begin_connection(&mut self, now: Time) -> Result<Frame> {
@@ -1613,6 +1641,7 @@ impl HostService {
         self.decoder.reset();
         self.connection_open = true;
         self.peer_seen_mono = Some(now.monotonic_ns);
+        self.peer_heard = false;
         Wire::Hello {
             service: self.fsm.kind(),
             handshake: self.durable.handshake(),
@@ -1718,6 +1747,7 @@ impl HostService {
         if let Some(link) = self.live_link.as_mut() {
             link.connection_open = true;
             link.peer_seen_mono = Some(now.monotonic_ns);
+            link.peer_heard = false;
         }
         Wire::Hello {
             service: self.fsm.kind(),
@@ -1743,6 +1773,7 @@ impl HostService {
             && let Some(seen) = link.peer_seen_mono
         {
             link.peer_seen_mono = Some(seen.max(arrived_mono));
+            link.peer_heard = true;
         }
     }
 
@@ -1843,6 +1874,7 @@ impl HostService {
         };
         if let Some(link) = self.live_link.as_mut() {
             link.peer_seen_mono = Some(now.monotonic_ns);
+            link.peer_heard = true;
         }
         self.refresh_counts_or_fence()?;
         Ok(reply)
@@ -1861,6 +1893,7 @@ impl HostService {
         self.durable.disconnected_on(Link::Live, now.monotonic_ns);
         if let Some(link) = self.live_link.as_mut() {
             link.peer_seen_mono = None;
+            link.peer_heard = false;
             link.connection_open = false;
             link.fault = Some(reason);
         }
@@ -1921,6 +1954,7 @@ impl HostService {
         }
         if let Some(seen) = self.peer_seen_mono {
             self.peer_seen_mono = Some(seen.max(arrived_mono));
+            self.peer_heard = true;
         }
     }
 
@@ -2062,6 +2096,7 @@ impl HostService {
             }
         };
         self.peer_seen_mono = Some(now.monotonic_ns);
+        self.peer_heard = true;
         if self.fsm.kind() == ServiceKind::Runtime
             && self.fsm.state().accepts_readiness_observation()
         {
@@ -2557,6 +2592,7 @@ impl HostService {
     pub fn disconnect(&mut self, now: Time, reason: &'static str) -> Result<()> {
         self.durable.disconnected(now.monotonic_ns);
         self.peer_seen_mono = None;
+        self.peer_heard = false;
         self.connection_open = false;
         self.fault = Some(reason);
         self.withdraw_peer(now)

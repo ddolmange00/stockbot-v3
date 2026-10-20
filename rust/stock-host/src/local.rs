@@ -1894,7 +1894,13 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         let transport_started = transport_visit;
         if let Some(transport) = transport.as_mut() {
             // Bounded work per tick; no telemetry shares this channel or task.
-            for _ in 0..16 {
+            // Only events of the current connection (and a new connection's
+            // Connected) spend the bound: the leftovers of a dropped connection
+            // are discarded unread, and counting them held a new connection's
+            // Connected — so its Hello — behind them for whole runner ticks
+            // (2026-10-20, `service::HANDSHAKE_GRACE`).
+            let mut worked = 0;
+            while worked < 16 {
                 // A frame is taken off the pipe only while its reply and the
                 // ping still fit the command queue: the peer is then held
                 // back by the pipe itself instead of the queue overflowing.
@@ -1904,6 +1910,16 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                 let Ok(event) = transport.events.try_recv() else {
                     break;
                 };
+                let current = match &event {
+                    PipeEvent::Connected(_) => true,
+                    PipeEvent::Frame(epoch, _) | PipeEvent::Disconnected(epoch) => {
+                        generation == Some(*epoch)
+                    }
+                };
+                if !current {
+                    continue;
+                }
+                worked += 1;
                 // The pipe worker reads on its own thread, so this event may
                 // have been read after `now` was sampled — while this
                 // iteration sampled telemetry or the host. A frame is judged
@@ -1985,13 +2001,26 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         // The live execd's connection, the same protocol on its own session: a
         // refusal or a silence drops this connection alone.
         if let Some(live) = live_transport.as_mut() {
-            for _ in 0..16 {
+            // The bound as on the primary: a dropped connection's leftovers
+            // spend none of it.
+            let mut worked = 0;
+            while worked < 16 {
                 if live.commands.capacity() < 2 {
                     break;
                 }
                 let Ok(event) = live.events.try_recv() else {
                     break;
                 };
+                let current = match &event {
+                    PipeEvent::Connected(_) => true,
+                    PipeEvent::Frame(epoch, _) | PipeEvent::Disconnected(epoch) => {
+                        live_generation == Some(*epoch)
+                    }
+                };
+                if !current {
+                    continue;
+                }
+                worked += 1;
                 now = clock.sample()?;
                 match event {
                     PipeEvent::Connected(epoch) => {

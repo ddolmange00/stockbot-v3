@@ -1552,7 +1552,14 @@ fn handshake_deadline_is_enforced_even_when_peer_never_sends_any_bytes() {
     let dir = Temp::new();
     let mut host = dir.open(K::Runtime, 0);
     host.begin_connection(now(1)).unwrap();
+    // Before the peer's first frame the deadline is HANDSHAKE_GRACE timeouts
+    // (80 each), not one: a peer whose loop is busy gets to its Hello.
     let snapshot = host.tick(now(81), Vec::new(), false).unwrap();
+    assert_eq!(snapshot.fault, Some("AWAITING_EXECUTION_HANDSHAKE"));
+    let deadline = 1 + 80 * stock_host::service::HANDSHAKE_GRACE;
+    let snapshot = host.tick(now(deadline - 1), Vec::new(), false).unwrap();
+    assert_eq!(snapshot.fault, Some("AWAITING_EXECUTION_HANDSHAKE"));
+    let snapshot = host.tick(now(deadline), Vec::new(), false).unwrap();
     assert!(!snapshot.execution_connected);
     assert_eq!(snapshot.fault, Some("EXECUTION_PEER_TIMEOUT"));
     let hello = Wire::Hello {
@@ -1562,7 +1569,22 @@ fn handshake_deadline_is_enforced_even_when_peer_never_sends_any_bytes() {
     }
     .control_frame()
     .unwrap();
-    assert!(host.receive_frame(hello, now(82)).is_err());
+    assert!(host.receive_frame(hello, now(deadline + 1)).is_err());
+}
+
+/// Once the peer's first frame has arrived the plain timeout applies again: a
+/// peer silent for one timeout after its Hello is dropped, grace or not.
+#[test]
+fn after_the_peers_first_frame_silence_times_out_after_one_timeout() {
+    let dir = Temp::new();
+    let mut runtime = dir.open(K::Runtime, 0);
+    let mut execd = dir.open(K::Execd, 0);
+    connect(&mut runtime, &mut execd, 1);
+    let snapshot = runtime.tick(now(80), Vec::new(), false).unwrap();
+    assert_ne!(snapshot.fault, Some("EXECUTION_PEER_TIMEOUT"));
+    let snapshot = runtime.tick(now(81), Vec::new(), false).unwrap();
+    assert!(!snapshot.execution_connected);
+    assert_eq!(snapshot.fault, Some("EXECUTION_PEER_TIMEOUT"));
 }
 
 /// A frame the transport took off the connection while the loop was busy
