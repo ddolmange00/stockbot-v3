@@ -67,7 +67,14 @@
   function lookInGraph(sel: Selection) {
     atlasSelection.window = window;
     atlasSelection.basis = basis;
-    atlasSelection.lookAt(toKey(world, sel));
+    const key = toKey(world, sel);
+    // The relation view centres on `atlasSelection.market`/`code` (RelationFocus) — set them, not only the
+    // camera key: 2026-10-20 AMD's [그림에서 보기] opened the KR default (두산) because only `lookAt` ran.
+    if (key?.kind === 'node') atlasSelection.pick(key.market, key.code);
+    else if (key?.kind === 'field') {
+      atlasSelection.market = key.market;
+      atlasSelection.lookAt(key);
+    } else atlasSelection.lookAt(key);
     router.navigate('/atlas/graph');
   }
 </script>

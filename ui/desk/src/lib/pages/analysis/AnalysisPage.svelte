@@ -58,7 +58,6 @@
   import FlowDays from './FlowDays.svelte';
   import FlowIntradayPanel from './FlowIntradayPanel.svelte';
   import { FLOW_INTRADAY_POLL_MS, FLOW_INTRADAY_IDLE_POLL_MS } from '../../data/flowIntraday';
-  import KeyStats from './head/KeyStats.svelte';
   import SummaryLines from './head/SummaryLines.svelte';
   import { PlanTracker } from './plan.svelte';
   import { SellSlotTracker, chartSlots } from './sellSlotChart.svelte';
@@ -668,7 +667,8 @@
             <LoadingNote label="시세·1단 분석" since={head.state.since ?? chart.state.since} />
           {/if}
         </span>
-        <span class="code mono">{symbol}{#if field(identity, 'corp_class')} · <Term domain="exchange" code={field(identity, 'corp_class') as string} />{/if}</span>
+        <!-- 거래소는 가격 줄(세션 · 거래소)이 이미 말할 때 한 번만(정민님 10-20 "나스닥이 두 번") — 실시간 시세가 없을 때만 여기. -->
+        <span class="code mono">{symbol}{#if !sessionText && field(identity, 'corp_class')} · <Term domain="exchange" code={field(identity, 'corp_class') as string} />{/if}</span>
         {#if headData?.instrument_class && headData.instrument_class !== 'STOCK'}
           <span class="alt" use:tip={'심볼 마스터가 적은 종목 종류'}>{say('instrumentClass', headData.instrument_class, headData.instrument_class)}</span>
         {/if}
@@ -689,7 +689,6 @@
       {@const hs = head.state}
       {#if hs.error && !hs.env}<ErrorState error={hs.error} pending={hs.pending} onretry={() => headReq && head.reload(headReq)} />{/if}
       {#if headData && !headData.content}<Blank reason={headData.blank_reason} />{/if}
-      <KeyStats market={mkt} body={overviewBody} daily={daily?.tf === 'D1' ? daily : null} flow={flowBody} live={liveQuote} intraday={flowNow.state.env?.data ?? null} />
     {/if}
   {/snippet}
 

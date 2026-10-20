@@ -57,6 +57,17 @@ pub fn periods_partition(market: &str) -> String {
     format!("market={market}")
 }
 
+/// The generation `CURRENT` names for `dataset/partition` (`None` = nothing committed) — a few
+/// bytes, no data file opened: what a reader keeping a decoded generation compares against.
+///
+/// # Errors
+///
+/// The partition path is invalid or `CURRENT` cannot be read.
+pub fn committed_generation(root: &Path, dataset: &str, partition: &str) -> Result<Option<u64>> {
+    let dir = layout::partition_dir(root, dataset, partition)?;
+    Ok(layout::read_current(&dir)?)
+}
+
 /// Committed batches of a partition, or `None` when nothing is committed yet. A generation
 /// with a quarantined file is refused: merging onto a short snapshot would drop its rows.
 pub fn read_committed(
