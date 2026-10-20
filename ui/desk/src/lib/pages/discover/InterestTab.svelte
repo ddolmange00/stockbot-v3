@@ -5,6 +5,7 @@
    * 넣기는 종목분석 머리의 ♥ · 종목 검색, 순서 · 메모는 [관심 편집] 서랍(같은 원장 명령). 원장을 못 읽으면 목록을 "없음"으로 그리지 않고
    * 서버 사유를 적는다. 관심은 주문을 내지 않는다(알림 ④ · 수집 대상).
    */
+  import { untrack } from 'svelte';
   import type { InterestRow } from '../../data/lists';
   import { exposeLive } from '../../data/client.svelte';
   import { kstStamp, pct } from '../../format';
@@ -22,10 +23,14 @@
   import { listsQuery } from './listsQuery.svelte';
   import { discoverState as st } from './state.svelte';
 
-  $effect(() => listsQuery.follow(st.market));
+  // follow()는 load()가 `loading`을 읽고 쓴다 — 효과가 그 상태를 의존으로 잡지 않게(무한 갱신 effect_update_depth_exceeded, 10-21).
+  $effect(() => {
+    const m = st.market;
+    return untrack(() => listsQuery.follow(m));
+  });
   // 넣기 · 빼기는 원장 명령 문(토큰은 관심 목록 GET 이 준다).
   $effect(() => {
-    void il.load();
+    void untrack(() => il.load());
   });
 
   const d = $derived(listsQuery.env[st.market]?.data ?? null);
@@ -101,10 +106,10 @@
               {#if r.note}<span class="note">{r.note}</span>{/if}
             </span>
             <span class="num tnum" role="cell" use:tip={r.why.quote ?? null}>
-              {#if r.quote}{priceText(r.quote.price)} <span class:up={(r.quote.change_pct ?? 0) > 0} class:down={(r.quote.change_pct ?? 0) < 0}>{#if r.quote.change_pct === null}<span class="dim" use:tip={r.quote.change_pct_blank_reason}>—</span>{:else}{pct(r.quote.change_pct)}{/if}</span>{:else}—{/if}
+              {#if r.quote}{priceText(r.quote.price)} <span class:up={(r.quote.change_pct ?? 0) > 0} class:down={(r.quote.change_pct ?? 0) < 0}>{#if r.quote.change_pct === null}<span class="dim why">{r.quote.change_pct_blank_reason ?? '등락 없음'}</span>{:else}{pct(r.quote.change_pct)}{/if}</span>{:else}<span class="dim why">{r.why.quote ?? '시세 없음'}</span>{/if}
             </span>
-            <span role="cell" use:tip={r.latest_news ? stamp(r.latest_news.at) : (r.why.latest_news ?? null)}>{r.latest_news?.title ?? '—'}</span>
-            <span role="cell" use:tip={r.why.next_event ?? null}>{r.next_event ? `${r.next_event.date} ${say('calendarKind', r.next_event.kind, r.next_event.title ?? r.next_event.kind)}` : '—'}</span>
+            <span role="cell" use:tip={r.latest_news ? stamp(r.latest_news.at) : null}>{#if r.latest_news}{r.latest_news.title}{:else}<span class="dim why">{r.why.latest_news ?? '최근 공시 · 뉴스 없음'}</span>{/if}</span>
+            <span role="cell">{#if r.next_event}{r.next_event.date} {say('calendarKind', r.next_event.kind, r.next_event.title ?? r.next_event.kind)}{:else}<span class="dim why">{r.why.next_event ?? '예정된 일정 없음'}</span>{/if}</span>
             {#if r.on === null}<span role="cell" class="dim" use:tip={r.why.on ?? null}>봇 목록을 읽지 못함</span>{:else}<span role="cell">{r.on.length ? r.on.map((o) => ON_LABEL[o] ?? o).join(' · ') : '봇 목록 밖'}</span>{/if}
             <span role="cell"><button type="button" class="tb" disabled={busy === r.symbol} onclick={() => remove(r)}>빼기</button></span>
           </div>
@@ -115,6 +120,10 @@
 {/if}
 
 <style>
+  .why {
+    font-size: var(--fs-12);
+  }
+
   .bar {
     display: flex;
     flex-wrap: wrap;

@@ -21,8 +21,8 @@ describe('펀드 종목의 절', () => {
   });
 
   it('탭 = 6 절(정민님 10-19 확정 시안 — 봇 판단 탭 없음, 섹터는 수급·주주 다음) — 펀드는 사업 자리에 ETF 구성, 근거는 목차 밖', () => {
-    expect(sectionsFor(false).map((d) => d.label)).toEqual(['요약', '실적·밸류', '사업', '수급·주주', '섹터', '공시·뉴스·일정']);
-    expect(sectionsFor(true).map((d) => d.id)).toEqual(['summary', 'fundamentals', 'fund', 'ownership', 'sector', 'news']);
+    expect(sectionsFor(false).map((d) => d.label)).toEqual(['실적·밸류', '사업', '수급·주주', '섹터', '공시·뉴스·일정', '분석 리포트']);
+    expect(sectionsFor(true).map((d) => d.id)).toEqual(['fundamentals', 'fund', 'ownership', 'sector', 'news', 'summary']);
     expect(SECTION_DEFS.some((d) => (d.id as string) === 'bot')).toBe(false);
     expect(SECTION_DEFS.find((d) => d.id === 'evidence')?.hidden).toBe(true);
   });

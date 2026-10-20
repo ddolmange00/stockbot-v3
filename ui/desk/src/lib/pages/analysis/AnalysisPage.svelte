@@ -15,7 +15,10 @@
    */
   import { tick, untrack } from 'svelte';
   import type { DictionaryEntry } from '../../data/contracts';
-  import { desk, lookupSymbol, watchLive, type LookupResult } from '../../data/client.svelte';
+  import { desk, lookupSymbol, requestRuntime, watchLive, type LookupResult } from '../../data/client.svelte';
+  import type { RuntimePositionEnvelope } from '../../data/runtime';
+  import { sessionRow } from '../../data/marketSession';
+  import { countdownText, lotCallouts, msUntilLocal, type LotEvent } from './chartV2';
   import { SESSION_LABEL, TIER_LABEL, VENUE_LABEL, type Session } from '../../data/live';
   import { NO_REASON } from '../../blank';
   import { isMarket, type ChartTf, type InstrumentRequest, type InstrumentSection } from '../../data/instrument';
@@ -55,12 +58,10 @@
   import SectorPlace from './blocks/SectorPlace.svelte';
   import UsResearchBlock from './blocks/UsResearchBlock.svelte';
   import ValuationBlock from './blocks/ValuationBlock.svelte';
-  import ChartReadLine from './chart/ChartReadLine.svelte';
   import ChartWorkspace from './chart/ChartWorkspace.svelte';
   import ChartPanel from './ChartPanel.svelte';
-  import OrderBookPanel from './OrderBookPanel.svelte';
   import OrderTicket from './OrderTicket.svelte';
-  import { chartPrefs, setReading } from './chartPrefs.svelte';
+  import { chartPrefs } from './chartPrefs.svelte';
   import FlowDays from './FlowDays.svelte';
   import FlowIntradayPanel from './FlowIntradayPanel.svelte';
   import { FLOW_INTRADAY_POLL_MS, FLOW_INTRADAY_IDLE_POLL_MS } from '../../data/flowIntraday';
@@ -70,6 +71,8 @@
   import { deskPatternLevels, mergeLevels, planBoxes, planLevels, runnerZoneBox } from './planView';
   import { InstrumentQuery } from './query.svelte';
   import AnalysisRail from './rail/AnalysisRail.svelte';
+  import BookTab from './BookTab.svelte';
+  import InfoGlance from './InfoGlance.svelte';
   import ReportCover from './report/ReportCover.svelte';
   import ReportLine from './report/ReportLine.svelte';
   import SectionValues from './report/SectionValues.svelte';
@@ -591,6 +594,74 @@
   });
   /** 위 고정 탭(v2) — 주소 칸이 `chart` · `book` 이면 그 탭, 절이면 종목정보. */
   const top = $derived(analysisTop(tab));
+  // 차트 탭 오른쪽 '다음 일정' = 컨센서스 본문의 일정 블록 — 차트 탭이 열려 있을 때만 그 본문을 묻는다.
+  // 종목정보 한눈 요약 = 재무 · 수급 · 일정 본문 — 종목정보 탭이 열릴 때 묻는다.
+  $effect(() => {
+    if (!mkt || !symbol) return;
+    const want: SectionNeed[] = top === 'chart' ? ['consensus'] : top === 'info' ? ['financials', 'flow', 'consensus'] : [];
+    const add = want.filter((n) => !need[n]);
+    if (add.length) untrack(() => (need = { ...need, ...Object.fromEntries(add.map((n) => [n, true])) }));
+  });
+
+  // ── 러너 로트의 체결 표식(v2 차트 이벤트) — 러너 사실의 로트마다 `/runtime/position` 을 차트 탭이 보일 때만, 로트 · 수량이 바뀔 때 다시. ──
+  let lotEvents = $state.raw<LotEvent[]>([]);
+  let lotNote = $state<string | null>(null);
+  const lotKey = $derived(top === 'chart' && botData ? botData.positions.map((p) => `${p.position_id}:${p.qty}`).join(',') : '');
+  $effect(() => {
+    const key = lotKey;
+    const ids = untrack(() => botData?.positions.map((p) => p.position_id) ?? []);
+    if (!key || !ids.length) {
+      lotEvents = [];
+      lotNote = null;
+      return;
+    }
+    let alive = true;
+    Promise.all(ids.map((id) => requestRuntime({ kind: 'position', id }))).then((outs) => {
+      if (!alive) return;
+      const events: LotEvent[] = [];
+      const notes: string[] = [];
+      let undated = 0;
+      let unknownSide = 0;
+      for (const o of outs) {
+        if (o.kind !== 'ready') {
+          notes.push(`로트 체결을 받지 못함 — ${o.error.message}`);
+          continue;
+        }
+        const d = (o.env as RuntimePositionEnvelope).data;
+        if (!d.fills) {
+          if (d.fills_blank_reason) notes.push(`로트 체결 없음 — ${d.fills_blank_reason}`);
+          continue;
+        }
+        const got = lotCallouts(d.fills);
+        events.push(...got.events);
+        undated += got.undated;
+        unknownSide += got.unknownSide;
+      }
+      if (undated) notes.push(`체결 시각이 없는 체결 ${undated}건은 표식에서 뺌`);
+      if (unknownSide) notes.push(`매매 방향(BUY · SELL) 밖 체결 ${unknownSide}건은 표식에서 뺌`);
+      lotEvents = events;
+      lotNote = notes.length ? notes.join(' · ') : null;
+    });
+    return () => {
+      alive = false;
+    };
+  });
+
+  /** 현재가 알약 둘째 줄 — 시장 달력(`ui.market_session.v1`)의 지금 구간 끝까지 남은 시간. 장이 닫혔거나 구간을 모르면 없음. */
+  const countdown = $derived.by(() => {
+    const d = desk.marketSession.env?.data ?? null;
+    const row = d && mkt ? sessionRow(d, mkt) : null;
+    if (!row || row.status !== 'READY' || !row.state || row.state === 'CLOSED') return null;
+    const t = now.ms;
+    let best: number | null = null;
+    for (const p of row.phases) {
+      if (p.state !== row.state) continue;
+      const left = msUntilLocal(p.until, row.time_zone, t);
+      const started = msUntilLocal(p.from, row.time_zone, t) === null;
+      if (left !== null && started && (best === null || left < best)) best = left;
+    }
+    return countdownText(best);
+  });
   // 호가·체결 탭의 일별 투자자 수급은 수급·주주 절과 같은 본문(flow)을 쓴다 — 탭이 열리면 그 본문을 묻는다.
   $effect(() => {
     if (top === 'book' && mkt && symbol) untrack(() => onneed('ownership'));
@@ -730,8 +801,6 @@
     {#if top === 'chart'}
     <div class="doc">
       <div class="main">
-        <SummaryLines plan={planData} error={plan.error} pending={plan.pending} since={plan.since} onretry={() => plan.retry()} />
-
         <div class="chart">
           <ChartPanel
             env={panel.env}
@@ -745,8 +814,10 @@
             {marks}
             {tf}
             ontf={(next) => (tf = next)}
-            height={560}
-            budget
+            height={620}
+            v2
+            {lotEvents}
+            {countdown}
             onretry={panelReload}
             onmark={openEvent}
             anchor={anchorTs}
@@ -754,35 +825,44 @@
             onbig={() => (bigOpen = true)}
             setupsInRail
           />
-          {#if !chartPrefs.reading && panel.env?.data.tf === 'D1'}
-            <ChartReadLine overlays={panel.env.data.overlays} technicals={tech} onread={() => setReading(true)} />
-          {/if}
+          {#if lotNote}<p class="lotnote">{lotNote}</p>{/if}
         </div>
       </div>
       <aside class="rail-col">
         <div class="rail-in">
-          <AnalysisRail market={mkt} {live} bot={bot.state.env} setups={dailySetups} bars={daily?.bars ?? []} selected={selectedSetup} onpick={pickSetup} loaded={daily?.tf === 'D1'} />
+          <AnalysisRail market={mkt} {live} bot={bot.state.env} setups={dailySetups} bars={daily?.bars ?? []} selected={selectedSetup} onpick={pickSetup} loaded={daily?.tf === 'D1'} bookHref={router.href(analysisPath(mkt, symbol, 'book'))} flow={flowNow.state.env?.data ?? null}>
+            {#snippet scenario()}
+              <SummaryLines plan={planData} error={plan.error} pending={plan.pending} since={plan.since} onretry={() => plan.retry()} />
+            {/snippet}
+            {#snippet next()}
+              {#if consBody}
+                <EarningsDateBlock body={consBody} />
+              {:else}
+                {@render bodyState(cons.state, cons.state.env?.data.content ? null : (cons.state.env?.data.blank_reason ?? null), '일정', () => consReq && cons.reload(consReq))}
+              {/if}
+            {/snippet}
+          </AnalysisRail>
         </div>
       </aside>
     </div>
     {:else if top === 'book'}
-    <!-- 호가·체결(v2): 10단 호가(국장 — 미장은 수집기가 주는 단계까지) · 장중 투자자 수급 · 프로그램 · 일별 투자자 수급(국장). 배치는 v2 2단계. -->
-    <div class="book">
-      <section aria-labelledby="book-depth">
-        <h3 class="sub first" id="book-depth">호가</h3>
-        <OrderBookPanel {live} market={mkt} depth={10} />
-      </section>
-      <section aria-labelledby="book-flow">
-        <h3 class="sub first" id="book-flow">장중 수급 · 프로그램</h3>
-        <FlowIntradayPanel market={mkt} env={flowNow.state.env} error={flowNow.state.error} pending={flowNow.state.pending} onretry={() => flowNowReq && flowNow.reload(flowNowReq)} />
-        {#if mkt === 'KR'}
-          <h3 class="sub">투자자 수급(일별)</h3>
-          <FlowDays daily={flowBody?.investor_daily ?? null} blank={flowBody?.investor_blank_reason ?? null} />
-        {/if}
-      </section>
-    </div>
+    <!-- 호가·체결(v2 시안 V2StockBook): 10단 호가 · 시세 / 장중 수급 · 투자자 일별 · 프로그램 — BookTab. -->
+    <BookTab {live} market={mkt} flowEnv={flowNow.state.env} flowError={flowNow.state.error} flowPending={flowNow.state.pending} onflowretry={() => flowNowReq && flowNow.reload(flowNowReq)} daily={flowBody?.investor_daily ?? null} dailyBlank={flowBody?.investor_blank_reason ?? null} lastBar={lastBar} />
     {:else}
     <div class="main">
+        <!-- 한눈 요약(v2 시안 V2StockInfo) — 하위 탭 위, 넓은 화면 3열. 본문(재무 · 수급 · 일정)은 종목정보 탭이 열릴 때 받는다. -->
+        <InfoGlance
+          market={mkt}
+          fin={finBody}
+          flow={flowBody}
+          cons={consBody}
+          hrefs={{ fundamentals: router.href(analysisPath(mkt, symbol, 'fundamentals')), ownership: router.href(analysisPath(mkt, symbol, 'ownership')), news: router.href(analysisPath(mkt, symbol, 'news')), book: router.href(analysisPath(mkt, symbol, 'book')) }}
+        >
+          {#snippet pending(label: string)}
+            {@const q = label === '재무' ? fin.state : label === '일정' ? cons.state : flow.state}
+            {@render bodyState(q, q.env?.data.content ? null : (q.env?.data.blank_reason ?? null), label, () => (label === '재무' ? finReq && fin.reload(finReq) : label === '일정' ? consReq && cons.reload(consReq) : flowReq && flow.reload(flowReq)))}
+          {/snippet}
+        </InfoGlance>
         <SectionIndex market={mkt} {symbol} onjump={jump} head={foldedHead} watch={symEl} fund={fundClass !== null} active={activeSection} />
 
         <div class="sections">
@@ -1169,25 +1249,11 @@
     box-shadow: inset 0 -2px 0 var(--ink);
   }
 
-  .book {
-    display: grid;
-    grid-template-columns: minmax(280px, 420px) minmax(0, 1fr);
-    gap: var(--sp-16) var(--sp-24);
-    align-items: start;
-    min-width: 0;
-  }
-
-  @media (max-width: 1100px) {
-    .book {
-      grid-template-columns: minmax(0, 1fr);
-    }
-  }
-
   /* 문서(왼쪽) + 레일(오른쪽, 페이지와 함께 올라감) — D2 C안. 좁으면 레일이 차트 아래로. */
   .doc {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 320px;
-    gap: 0 20px;
+    grid-template-columns: minmax(0, 1fr) 300px;
+    gap: 0 24px;
     align-items: start;
   }
 
@@ -1226,6 +1292,11 @@
     display: grid;
     gap: 4px;
     min-width: 0;
+  }
+
+  .lotnote {
+    font-size: var(--fs-12);
+    color: var(--ink3);
   }
 
   .more {

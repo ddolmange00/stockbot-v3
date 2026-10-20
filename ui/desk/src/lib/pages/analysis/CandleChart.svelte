@@ -137,16 +137,18 @@
   import type { Bar, BreakMark, ChartCut, ChartOverlays, VolumeBasis } from '../../data/instrument';
   import { SESSION_LABEL, type Session } from '../../data/live';
   import { BREAK_LABEL, PERIOD_LABEL, breakLines, breakPlaces, clampWindow, compactCount, cutMarks, decimals, oscDecimals, periodSpan, periodsFor, type Period } from './chart';
-  import { PatternLines, SegmentLines, SessionBands, VolumeProfile, ZoneBoxes, extendedRuns } from './chartPrimitives';
+  import { PatternLines, SegmentLines, SessionBands, VolumeProfile, ZoneBoxes, extendedRuns, type ZoneBoxPaint } from './chartPrimitives';
   import { HtsCandleSeries, HtsVolumeSeries, type HtsCandle, type HtsCandleOptions, type HtsVolume } from './chartCandles';
-  import { patternDraws, patternMarks } from './patterns';
-  import { dimmed, focused, setupDraws } from './setups';
+  import { patternDraws, patternLabel, patternMarks } from './patterns';
+  import { dimmed, focused, itemKey, setupDraws, setupName } from './setups';
   import { structureAt, structureBoxes, structureLines, structureMarks, zoneEvidenceLines, type StructureBox } from './structure';
   import { priceText } from './view';
   import { qualityText } from '../../blank';
   import { reducedMotion } from '../../shell/motion';
   import { nearestZoneDraws, zoneAt, zoneDraws, zoneLines, type ZoneDraw } from './zones';
   import { edgeZoneLines } from './edge';
+  import { AxisPills, Callouts, Drawings, type AxisPillItem, type CalloutItem, type DrawingPaint } from './chartV2Primitives';
+  import { TOOL_POINTS, pointIndex, snapPrice, type DrawPoint, type DrawTool, type Drawing } from './chartV2';
 
   let {
     bars,
@@ -182,6 +184,15 @@
     picking = false,
     onpick,
     onplotright,
+    v2 = false,
+    callouts = [],
+    countdown = null,
+    tool = 'cross',
+    magnet = false,
+    drawings = [],
+    drawingsHidden = false,
+    ondrawing,
+    volumeNote = null,
   }: {
     bars: readonly Bar[];
     levels?: readonly Level[];
@@ -244,6 +255,26 @@
     onpick?: (index: number) => void;
     /** 차트 상자(가격축 포함)의 오른쪽 끝(화면 x) — 크기가 바뀔 때마다, 사라지면 null. 주문 창이 이 밖에 자리 잡는다. */
     onplotright?: (owner: symbol, right: number | null) => void;
+    /**
+     * 종목분석 v2 차트(2026-10-21 시안 V2StockChart) — 가격축 값 알약(이평 · E/X/H · 봇 레벨 · 현재가 + 남은 시간)을 겹치지 않게,
+     * 패턴 · 셋업 이름을 봉을 피한 말풍선으로, 존 = 여러 겹 반투명 상자, 고른 셋업 = E~H 옅은 띠, 아래 칸마다 머리(이름 · 값 · 접기).
+     */
+    v2?: boolean;
+    /** 차트 위 말풍선(부모가 주는 것 — 러너 보유 로트의 체결). 봉 번호 · 가격 기준. */
+    callouts?: readonly CalloutItem[];
+    /** 현재가 알약 둘째 줄 — 지금 세션이 끝날 때까지 남은 시간(부모가 시장 달력 구간으로 센다). 없으면 한 줄. */
+    countdown?: string | null;
+    /** 그리기 도구(v2) — cross = 그리지 않음. */
+    tool?: DrawTool;
+    /** 자석 — 누른 점의 가격을 그 봉의 시 · 고 · 저 · 종 가운데 가까운 값으로. */
+    magnet?: boolean;
+    /** 이 종목의 사용자 그림(부모가 저장소와 묶는다). */
+    drawings?: readonly Drawing[];
+    drawingsHidden?: boolean;
+    /** 그림 하나를 마쳤을 때 — 부모가 목록 · 되돌리기 · 저장을 맡는다. */
+    ondrawing?: (d: Drawing) => void;
+    /** 거래량 칸 머리의 덧말(서버가 주지 않는 20일 평균의 까닭 등). */
+    volumeNote?: string | null;
   } = $props();
 
   /**
@@ -303,12 +334,24 @@
   let rsiSeries: ISeriesApi<'Line'> | null = null;
   let macdSeries: ISeriesApi<'Line' | 'Histogram'>[] = [];
   let cvdSeries: ISeriesApi<'Candlestick'> | null = null;
-  const rsiOn = $derived(volumePane && !!show.rsi && !!overlays?.rsi);
-  const macdOn = $derived(volumePane && !!show.macd && !!overlays?.macd);
+  /** v2 아래 칸 접기(이 화면만) — 접은 칸은 만들지 않고, 머리만 차트 아래 줄에 남는다(다시 펼 수 있게). */
+  let folded = $state<{ volume: boolean; rsi: boolean; macd: boolean; cvd: boolean }>({ volume: false, rsi: false, macd: false, cvd: false });
+  function fold(k: 'volume' | 'rsi' | 'macd' | 'cvd') {
+    folded = { ...folded, [k]: !folded[k] };
+  }
+  const rsiAvail = $derived(volumePane && !!show.rsi && !!overlays?.rsi);
+  const macdAvail = $derived(volumePane && !!show.macd && !!overlays?.macd);
   // 값 있는 봉이 하나도 없는 CVD 는 칸을 만들지 않는다(빈 띠에 문장 금지, 정민님 10-19) — 까닭은 지표 창 줄의 툴팁(부모 `unavailable`).
-  const cvdOn = $derived(volumePane && !!show.cvd && !!overlays?.cvd && overlays.cvd.bars.some((b) => !!b?.candle));
-  /** 가격 칸 아래 칸들의 합(거래량 + 켜진 RSI·MACD·CVD). */
-  const lowerPanes = $derived((volumePane ? VOLUME_PANE : 0) + (rsiOn ? OSC_PANE : 0) + (macdOn ? OSC_PANE : 0) + (cvdOn ? OSC_PANE : 0));
+  const cvdAvail = $derived(volumePane && !!show.cvd && !!overlays?.cvd && overlays.cvd.bars.some((b) => !!b?.candle));
+  const rsiOn = $derived(rsiAvail && !(v2 && folded.rsi));
+  const macdOn = $derived(macdAvail && !(v2 && folded.macd));
+  const cvdOn = $derived(cvdAvail && !(v2 && folded.cvd));
+  const volumeOn = $derived(volumePane && !(v2 && folded.volume));
+  /** v2 칸 높이 — 가격 아래 칸을 시안 비율로(거래량 · 보조 칸이 조금 더 크다). */
+  const volH = $derived(v2 ? 110 : VOLUME_PANE);
+  const oscH = $derived(v2 ? 112 : OSC_PANE);
+  /** 가격 칸 아래 칸들의 합(거래량 + 켜진 RSI·MACD·CVD). 접은 거래량 칸은 1px(칸 순서를 지키려고 남긴다). */
+  const lowerPanes = $derived((volumePane ? (volumeOn ? volH : 1) : 0) + (rsiOn ? oscH : 0) + (macdOn ? oscH : 0) + (cvdOn ? oscH : 0));
   type PaneSlots = { volume: number | null; rsi: number | null; macd: number | null; cvd: number | null };
   /** 아래 칸 이름표 자리 — 라이브러리가 실제로 그린 칸의 위 끝(px, 차트 상자 기준). 재기 전엔 null(이름표 숨김). */
   let paneTop = $state<PaneSlots>({ volume: null, rsi: null, macd: null, cvd: null });
@@ -344,6 +387,13 @@
   const setupBoxLayer = new ZoneBoxes();
   /** 셋업 선(진입 E · 무효 X · 하드 손절 H · 위아래 · 이평) — E 는 글자색 실선, X 는 흐린 점선, H 는 경고색 점선. */
   const setupLineLayer = new SegmentLines();
+  /** v2 — 가격축 알약 · 말풍선 · 사용자 그림. */
+  const axisPills = new AxisPills();
+  const calloutLayer = new Callouts();
+  const drawLayer = new Drawings();
+  /** 그리는 중인 그림의 찍은 점(v2) · 지금 손 위치(미리보기). */
+  let drawPts: DrawPoint[] = [];
+  let drawHover: DrawPoint | null = null;
   let palette: ReturnType<typeof colors> | null = null;
   /** 지금 그린 존 상자(호버 판정용). */
   let zoneList: ZoneDraw[] = [];
@@ -385,6 +435,31 @@
       levelRes: v('--level-res', v('--crit', '#ff7a45')),
       mono: v('--f-mono', 'monospace'),
     };
+  }
+
+  /** 면 색 위 글자색 — 상대 휘도(sRGB)가 밝으면 짙은 글자, 어두우면 흰 글자. 모르는 형식 = 흰 글자. */
+  function textOn(color: string): string {
+    let r: number, g: number, b: number;
+    const hex = /^#([0-9a-f]{6})$/i.exec(color.trim());
+    const rgb = /^rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)/i.exec(color.trim());
+    if (hex) {
+      const n = parseInt(hex[1], 16);
+      [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    } else if (rgb) [r, g, b] = [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+    else return '#ffffff';
+    const lin = (v: number) => {
+      const s = v / 255;
+      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b) > 0.4 ? '#161615' : '#ffffff';
+  }
+
+  /** 레벨 이름 끝에 같은 가격이 붙어 있으면 뺀다(값 알약이 말한다) — '보유 평단 271,000' → '보유 평단'. */
+  function stripPrice(title: string, p: number): string {
+    const m = /^(.*?)[\s·]*([\d,]+(?:\.\d+)?)$/.exec(title);
+    if (!m || !m[1].trim()) return title;
+    const v = Number(m[2].replace(/,/g, ''));
+    return Number.isFinite(v) && Math.abs(v - p) < 1e-6 ? m[1].trim() : title;
   }
 
   /** 테마 토큰 색 하나(차트 선은 CSS var 를 못 받는다). */
@@ -519,6 +594,7 @@
         held = { key: resetKey, times: t, candles: next, sessions: sessionKey };
         if (sessionsMoved || n1 !== n0) applyBands();
         if (n1 !== n0) applyMarkers();
+        refreshPills();
         return;
       }
     }
@@ -574,11 +650,11 @@
       rsiSeries = chart.addSeries(
         LineSeries,
         {
-          color: c.ink2,
-          lineWidth: 1,
+          color: v2 ? cssColor('--ma-5', c.ink2) : c.ink2,
+          lineWidth: v2 ? 2 : 1,
           priceLineVisible: false,
-          lastValueVisible: false,
-          priceFormat: { type: 'custom', minMove: 1, formatter: (v: number) => Math.round(v).toString() },
+          lastValueVisible: v2,
+          priceFormat: { type: 'custom', minMove: v2 ? 0.1 : 1, formatter: (v: number) => (v2 && !Number.isInteger(Math.round(v * 10) / 10) ? v.toFixed(1) : Math.round(v).toString()) },
           autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }),
         },
         pane,
@@ -599,9 +675,9 @@
         const v = m.histogram[i];
         return v === null || v === undefined || !Number.isFinite(v) ? { time } : { time, value: v, color: alpha(v >= 0 ? c.up : c.down, 0.45) };
       }));
-      const line = chart.addSeries(LineSeries, { color: c.ink, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, priceFormat: macdFormat }, pane);
+      const line = chart.addSeries(LineSeries, { color: c.ink, lineWidth: 1, priceLineVisible: false, lastValueVisible: v2, crosshairMarkerVisible: false, priceFormat: macdFormat }, pane);
       line.setData(lineData(m.macd, t));
-      const sig = chart.addSeries(LineSeries, { color: c.accent, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, priceFormat: macdFormat }, pane);
+      const sig = chart.addSeries(LineSeries, { color: c.accent, lineWidth: 1, priceLineVisible: false, lastValueVisible: v2, crosshairMarkerVisible: false, priceFormat: macdFormat }, pane);
       sig.setData(lineData(m.signal_line, t));
       hist.priceScale().applyOptions({ scaleMargins: labelRoom });
       macdSeries = [hist, line, sig];
@@ -613,7 +689,7 @@
       const kr = krUnits;
       cvdSeries = chart.addSeries(
         CandlestickSeries,
-        { upColor: c.up, downColor: c.down, borderVisible: true, wickVisible: true, priceLineVisible: false, lastValueVisible: false, priceFormat: { type: 'custom', minMove: 1, formatter: (v: number) => compactCount(v, kr) } },
+        { upColor: c.up, downColor: c.down, borderVisible: true, wickVisible: true, priceLineVisible: false, lastValueVisible: v2, priceFormat: { type: 'custom', minMove: 1, formatter: (v: number) => compactCount(v, kr) } },
         pane,
       );
       cvdSeries.setData(
@@ -643,7 +719,8 @@
     if (!chart) return;
     const panes = chart.panes();
     panes[0]?.setStretchFactor(height);
-    for (let i = 1; i < panes.length; i++) panes[i].setStretchFactor(i === paneIndex.volume ? VOLUME_PANE : OSC_PANE);
+    for (let i = 1; i < panes.length; i++) panes[i].setStretchFactor(i === paneIndex.volume ? (volumeOn ? volH : 1) : oscH);
+    volume?.applyOptions({ visible: volumeOn || !volumePane });
     measurePanes();
   }
 
@@ -675,6 +752,11 @@
     if (!chart || !candles || !palette) return;
     const c = palette;
     const t = held.times;
+    /** v2 가격축 알약 · 말풍선(이번 그리기에서 모은 것). */
+    const pills: AxisPillItem[] = [];
+    const calls: CalloutItem[] = [];
+    const pillText = (v: number) => fmt.format(v);
+    const onWhite = (color: string) => textOn(color);
     // 이동평균 — 창마다 한 선(서버 값, 창이 차기 전은 비움).
     const wantMa = show.ma && overlays ? (budget ? overlays.ma.filter((m) => m.window === 20 || m.window === 60) : overlays.ma) : [];
     for (const [w, s] of maSeries) {
@@ -686,10 +768,14 @@
     for (const m of wantMa) {
       let s = maSeries.get(m.window);
       if (!s) {
-        s = chart.addSeries(LineSeries, { color: cssColor(`--ma-${m.window}`, c.ink2), lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+        s = chart.addSeries(LineSeries, { color: cssColor(`--ma-${m.window}`, c.ink2), lineWidth: v2 && m.window >= 60 ? 2 : 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
         maSeries.set(m.window, s);
       }
       s.setData(lineData(m.values, t));
+      if (v2 && m.last !== null && Number.isFinite(m.last)) {
+        const col = cssColor(`--ma-${m.window}`, c.ink2);
+        pills.push({ key: `ma${m.window}`, price: m.last, value: pillText(m.last), name: `SMA ${m.window}`, fill: col, ink: onWhite(col) });
+      }
     }
     // 지수 이동평균 — 단순 이동평균과 같은 방식, 창마다 한 선.
     const wantEma = show.ema && overlays ? overlays.ema : [];
@@ -702,10 +788,14 @@
     for (const m of wantEma) {
       let s = emaSeries.get(m.window);
       if (!s) {
-        s = chart.addSeries(LineSeries, { color: cssColor(`--ema-${m.window}`, c.ink2), lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+        s = chart.addSeries(LineSeries, { color: cssColor(`--ema-${m.window}`, c.ink2), lineWidth: v2 && m.window >= 55 ? 2 : 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
         emaSeries.set(m.window, s);
       }
       s.setData(lineData(m.values, t));
+      if (v2 && m.last !== null && Number.isFinite(m.last)) {
+        const col = cssColor(`--ema-${m.window}`, c.ink2);
+        pills.push({ key: `ema${m.window}`, price: m.last, value: pillText(m.last), name: `EMA ${m.window}`, fill: col, ink: onWhite(col) });
+      }
     }
     applyOscillators(t);
     // 볼린저 — 위·아래 점선, 가운데 가는 선.
@@ -753,11 +843,11 @@
     // 상자가 새로 그려지면 호버 판독은 다음 포인터 이동에서 다시 정한다(여기서 읽지 않는다 — 효과가 호버마다 다시 돌지 않게).
     hoverZone = null;
     zoneLayer.set(
-      zoneList.map((d) => {
+      zoneList.flatMap((d) => {
         // 예산 보기는 무채색 띠(빨강·파랑은 가격 방향 전용 — 지지·저항을 색으로 가르지 않는다), 이름은 띠 안 말.
         const base = budget ? c.ink2 : d.kind === 'support' ? c.levelSup : d.kind === 'resistance' ? c.levelRes : d.zone.origin === 'SWING_LOW' ? c.levelSup : c.levelRes;
         const broken = d.kind === 'broken';
-        return {
+        const box = {
           from: d.from,
           to: d.to,
           open: d.open,
@@ -769,6 +859,11 @@
           label: d.label,
           ink: alpha(base, broken ? 0.55 : 0.9),
         };
+        if (!v2 || broken) return [box];
+        // v2 — 여러 겹 반투명(시안): 같은 구간을 안쪽으로 두 번 좁혀 겹쳐 칠한다(가운데가 진해진다). 값은 서버 lo · hi 그대로.
+        const w = d.hi - d.lo;
+        const inner = (k: number) => ({ ...box, lo: d.lo + w * 0.2 * k, hi: d.hi - w * 0.2 * k, edge: 'rgba(0,0,0,0)', label: '', fill: alpha(base, d.alpha * 0.8) });
+        return [box, inner(1), inner(2)];
       }),
       `10px ${c.mono}`,
       interactive,
@@ -793,22 +888,32 @@
       interactive,
     );
     // 차트 패턴 — 형성 구간 음영·실선, 형성 뒤 점선 연장(이탈 = 진하게, 소멸 = 흐리게).
+    const pdraws = show.patterns && overlays ? patternDraws(overlays.patterns, bars) : [];
+    // v2 패턴 색 = 시안의 삼각수렴 황색(면은 옅게) — 강조 1색(클레이)과 상승·하락 색을 피한다.
+    const patInk = v2 ? cssColor('--warn', c.warn) : c.ink2;
     patternLayer.set(
-      (show.patterns && overlays ? patternDraws(overlays.patterns, bars) : []).map((d) => {
+      pdraws.map((d) => {
         const strong = d.pattern.state === 'BROKEN_UP' || d.pattern.state === 'BROKEN_DOWN';
         const faint = d.pattern.state === 'EXPIRED';
         return {
           upper: d.upper,
           lower: d.lower,
-          fill: alpha(c.ink2, faint ? 0.03 : 0.07),
-          edge: alpha(c.ink2, faint ? 0.35 : strong ? 0.85 : 0.6),
+          fill: alpha(patInk, faint ? 0.03 : v2 ? 0.1 : 0.07),
+          edge: alpha(patInk, faint ? 0.35 : strong ? 0.85 : v2 ? 0.8 : 0.6),
           label: d.label,
           ink: alpha(c.ink2, faint ? 0.55 : 0.9),
         };
       }),
       `10px ${c.mono}`,
-      interactive,
+      interactive && !v2,
     );
+    // v2 — 패턴 이름(사전 말 · 상태)은 말풍선으로: 형성 점의 아래 선 밑(봉을 피해서).
+    if (v2) {
+      for (const d of pdraws) {
+        const at = d.lower[1];
+        calls.push({ key: `pat:${d.pattern.code}:${at.index}`, index: Math.round((d.lower[0].index + at.index) / 2), price: (d.lower[0].level + at.level) / 2, side: 'down', text: patternLabel(d.pattern), fill: c.bg, ink: c.ink, edge: c.line2, priority: 1, plain: true });
+      }
+    }
     // 셋업(STR-31, 정민님 10-19 시안) — 서버 상자·선·피벗을 그 자리에. 고른 셋업(`setupFocus`)이 있으면 그 셋업만 그린다
     // (셋업 줄을 고르면 도형이 바뀐다): 영역 = 옅은 강조 면(테두리 없음), E = 강조 실선, X = 잉크 점선, H = 경고 잔점선, 피벗 = 동그라미를
     // 이은 선, 이름표 = 가격축 오른쪽 끝(아래 축 표지). 고른 셋업이 없으면(미니 차트) 모두 — 무효·만료는 흐리게.
@@ -816,8 +921,26 @@
     const mine = (x: { item: Parameters<typeof focused>[0] }) => setupFocus === null || focused(x.item, setupFocus);
     const sd = { boxes: sdAll.boxes.filter(mine), lines: sdAll.lines.filter(mine), pivots: sdAll.pivots.filter(mine) };
     const axisTags = setupFocus !== null;
+    // v2 — 고른 셋업의 E~H 옅은 띠(형성 봉부터 오른쪽 끝까지 · 시안 시나리오 띠) + 셋업 이름 말풍선(피벗 또는 상자 가운데).
+    const bandBoxes: ZoneBoxPaint[] = [];
+    if (v2 && show.setups && overlays?.setups?.items) {
+      const index = new Map(bars.map((b, i) => [b.time ? `${b.date} ${b.time}` : b.date, i]));
+      const items = overlays.setups.items.filter((it) => setupFocus === null || focused(it, setupFocus));
+      for (const it of items) {
+        const from = it.formed_at ? index.get(it.formed_at) : undefined;
+        if (setupFocus !== null && from !== undefined && it.entry !== null && it.hard_stop !== null && Number.isFinite(it.entry) && Number.isFinite(it.hard_stop)) {
+          bandBoxes.push({ from, to: bars.length - 1, open: true, lo: Math.min(it.entry, it.hard_stop), hi: Math.max(it.entry, it.hard_stop), fill: alpha(c.accent, 0.07), edge: 'rgba(0,0,0,0)', dashed: false, label: '', ink: c.accent });
+        }
+        const pv = sd.pivots.filter((p) => p.item === it).sort((a, b) => a.price - b.price)[0];
+        const bx = sd.boxes.find((b) => b.item === it);
+        const anchor = pv ? { index: pv.index, price: pv.price } : bx ? { index: Math.round((bx.from + bx.to) / 2), price: bx.lo } : from !== undefined ? { index: from, price: Number(bars[from]?.low) } : null;
+        if (!anchor || !Number.isFinite(anchor.price)) continue;
+        const text = `${setupName(it)}${it.entry !== null && Number.isFinite(it.entry) ? ` · E ${priceText(String(it.entry))}` : ''}`;
+        calls.push({ key: `setup:${itemKey(it)}`, index: anchor.index, price: anchor.price, side: 'down', text, fill: c.bg, ink: dimmed(it, setupFocus) ? c.ink3 : c.ink, edge: alpha(c.accent, 0.6), priority: 0.5, plain: true });
+      }
+    }
     setupBoxLayer.set(
-      sd.boxes.map((b) => {
+      [...bandBoxes, ...sd.boxes.map((b) => {
         const dim = dimmed(b.item, setupFocus);
         return {
           from: b.from,
@@ -831,7 +954,7 @@
           label: '',
           ink: alpha(c.ink2, 0.8),
         };
-      }),
+      })],
       `10px ${c.mono}`,
       interactive,
     );
@@ -900,9 +1023,15 @@
     // 수평선 — 스윙 지지·저항(옛 단일 선), 52주 고저, 서버 레벨.
     for (const l of priceLines) candles.removePriceLine(l);
     priceLines = [];
-    const line = (price: string | null, color: string, style: LineStyle, title: string, axis = true) => {
+    const line = (price: string | null, color: string, style: LineStyle, title: string, axis = true, muted = false) => {
       const p = Number(price);
       if (price === null || !Number.isFinite(p)) return;
+      // v2 — 축 표지는 겹치지 않는 알약으로(이름 알약 + 값 알약), 선만 라이브러리에.
+      if (v2) {
+        priceLines.push(candles!.createPriceLine({ price: p, color, lineWidth: 1, lineStyle: style, axisLabelVisible: false, title: '' }));
+        if (axis) pills.push({ key: `lv:${title}:${p}`, price: p, value: pillText(p), name: stripPrice(title, p), fill: muted ? c.s1 : color, ink: muted ? c.ink2 : onWhite(color) });
+        return;
+      }
       priceLines.push(candles!.createPriceLine({ price: p, color, lineWidth: 1, lineStyle: style, axisLabelVisible: interactive && axis, title: axis ? title : '' }));
     };
     const sw = show.swings ? overlays?.swings : null;
@@ -912,18 +1041,23 @@
     }
     const r52 = show.range ? overlays?.range_52w : null;
     if (r52) {
-      line(r52.high, c.ink2, LineStyle.SparseDotted, `252세션 고 ${r52.high !== null ? priceText(r52.high) : ''}`);
-      line(r52.low, c.ink2, LineStyle.SparseDotted, `252세션 저 ${r52.low !== null ? priceText(r52.low) : ''}`);
+      line(r52.high, c.ink2, LineStyle.SparseDotted, `252세션 고 ${r52.high !== null ? priceText(r52.high) : ''}`, true, v2);
+      line(r52.low, c.ink2, LineStyle.SparseDotted, `252세션 저 ${r52.low !== null ? priceText(r52.low) : ''}`, true, v2);
     }
     // 예산 보기: 축 표지는 봇 레벨(진입·손절·목표·평단)만 — 참고·패턴·다리·추격 선은 선만(이름은 마우스를 올린 판독 줄에서).
     // 손절선 가까움(near)은 흐린 표지라 축 표지를 달지 않는다(이름은 마우스를 올린 판독 줄에서).
-    for (const l of levels) line(l.price, toneColor(c, l.tone), toneStyle(l.tone), l.label, l.tone !== 'near' && (!budget || BOT_TONES.has(l.tone)));
+    // v2 — 참고 · 패턴 · 다리 · 추격 레벨도 이름 알약(흐린 면)을 단다: 선만 남으면 무엇인지 알 수 없다.
+    for (const l of levels) line(l.price, toneColor(c, l.tone), toneStyle(l.tone), l.label, l.tone !== 'near' && (v2 || !budget || BOT_TONES.has(l.tone)), v2 && !BOT_TONES.has(l.tone));
     // 고른 셋업의 E/X/H 이름표 — 가격축 오른쪽 끝(`E 28,950`). 선은 위 셋업 선이 그리므로 축 표지만.
     if (axisTags && interactive) {
       const it = overlays?.setups?.items?.find((x) => focused(x, setupFocus));
       if (it) {
         const tag = (v: number | null, color: string, name: string) => {
           if (v === null || !Number.isFinite(v)) return;
+          if (v2) {
+            pills.push({ key: `setup:${name}`, price: v, value: pillText(v), name: name === 'E' ? 'E 진입' : name === 'X' ? 'X 무효' : 'H 손절', fill: color, ink: '#ffffff' });
+            return;
+          }
           priceLines.push(candles!.createPriceLine({ price: v, color, lineWidth: 1, lineVisible: false, axisLabelVisible: true, axisLabelColor: color, axisLabelTextColor: '#ffffff', title: name }));
         };
         tag(it.entry, c.accent, 'E');
@@ -931,7 +1065,82 @@
         tag(it.hard_stop, c.warn, 'H');
       }
     }
+    if (v2) {
+      basePills = pills;
+      refreshPills();
+      const sans = cssColor('--f-sans', 'sans-serif');
+      calloutLayer.set([...calls, ...callouts], bars.map((b) => Number(b.high)), bars.map((b) => Number(b.low)), `500 13px ${sans}`, c.line2, (w, m) => axisPills.nameRects(w, m));
+    }
   }
+
+  /** v2 — 이평 · 레벨 알약(겹침 값이 바뀔 때 모은 것) + 현재가 알약(실시간 봉마다 · 남은 시간이 바뀔 때마다). */
+  let basePills: AxisPillItem[] = [];
+  function refreshPills() {
+    if (!v2 || !palette) return;
+    const c = palette;
+    const last = bars.at(-1);
+    const prev = bars.at(-2);
+    const out = [...basePills];
+    const close = Number(last?.close);
+    if (last && Number.isFinite(close)) {
+      const up = prev ? close >= Number(prev.close) : close >= Number(last.open);
+      out.push({ key: 'last', price: close, value: fmt.format(close), name: null, fill: up ? c.up : c.down, ink: '#ffffff', sub: countdown, main: true });
+      candles?.applyOptions({ priceLineColor: up ? c.up : c.down });
+    }
+    const sans = cssColor('--f-sans', 'sans-serif');
+    axisPills.set(out, `12px ${c.mono}`, `12px ${sans}`);
+  }
+
+  /** v2 — 저장된 그림 + 그리는 중인 그림(미리보기)을 지금 봉 번호로 옮겨 그린다. 이 봉 단위에 없는 시각은 가장 가까운 봉. */
+  /** 마지막으로 그림 칸에 그린 것이 있었나 — 그림이 없고 그릴 것도 없으면 실시간 봉마다 다시 그리지 않는다. */
+  let drewAny = false;
+  function applyDrawings() {
+    if (!v2 || !palette) return;
+    const busy = drawings.length > 0 || (tool !== 'cross' && drawPts.length > 0);
+    if (!busy && !drewAny) return;
+    const c = palette;
+    const dates = bars.map((b) => b.date);
+    const ts = times && times.length === bars.length ? times : null;
+    const paint = (d: { id: string; kind: Drawing['kind']; pts: readonly DrawPoint[]; text?: string }, preview: boolean): DrawingPaint | null => {
+      const pts: { index: number; price: number }[] = [];
+      for (const p of d.pts) {
+        const i = pointIndex(p, dates, ts);
+        if (i === null) return null;
+        pts.push({ index: i, price: p.p });
+      }
+      return { id: d.id, kind: d.kind, pts, ...(d.text ? { text: d.text } : {}), ...(preview ? { preview: true } : {}) };
+    };
+    const list = drawingsHidden ? [] : drawings.flatMap((d) => paint(d, false) ?? []);
+    if (tool !== 'cross' && drawPts.length && drawHover) {
+      const pts = [...drawPts, drawHover];
+      if (pts.length === TOOL_POINTS[tool]) {
+        const pv = paint({ id: 'preview', kind: tool, pts }, true);
+        if (pv) list.push(pv);
+      }
+    }
+    const sans = cssColor('--f-sans', 'sans-serif');
+    drawLayer.set(list, c.ink, c.accent, `13px ${sans}`, `11px ${c.mono}`, (p) => fmt.format(p));
+    drewAny = list.length > 0;
+  }
+
+  $effect(() => {
+    void [drawings, drawingsHidden, bars, times];
+    applyDrawings();
+  });
+
+  let toolWas: DrawTool = 'cross';
+  $effect(() => {
+    if (tool === toolWas) return;
+    toolWas = tool;
+    drawPts = [];
+    drawHover = null;
+    applyDrawings();
+  });
+
+  $effect(() => {
+    void countdown;
+    refreshPills();
+  });
 
   function applyMarkers() {
     if (!candles || !palette) return;
@@ -1058,6 +1267,10 @@
     const i = Math.round(param.logical);
     hover = i >= 0 && i < bars.length ? i : null;
     pointerX = param.point.x;
+    if (v2 && tool !== 'cross' && drawPts.length) {
+      drawHover = drawPoint(param);
+      applyDrawings();
+    }
     if ((zoneList.length || structList.length) && candles) {
       const p = candles.coordinateToPrice(param.point.y);
       hoverZone = p === null || !zoneList.length ? null : zoneAt(zoneList, i, p);
@@ -1079,8 +1292,41 @@
     }
   }
 
+  /** 손 위치 → 그림 점(v2) — 봉 번호는 가장 가까운 봉, 가격은 손 아래(자석이면 그 봉 시 · 고 · 저 · 종 중 가까운 값). */
+  function drawPoint(param: MouseEventParams<Time>): DrawPoint | null {
+    if (!candles || !param.point || param.logical === undefined || param.logical === null) return null;
+    const i = Math.max(0, Math.min(bars.length - 1, Math.round(param.logical)));
+    const bar = bars[i];
+    const raw = candles.coordinateToPrice(param.point.y);
+    if (!bar || raw === null || !Number.isFinite(raw)) return null;
+    return { d: bar.date, ts: times && times.length === bars.length ? (times[i] ?? null) : null, p: magnet ? snapPrice(raw, bar) : raw };
+  }
+
   function onClick(param: MouseEventParams<Time>) {
     if (param.logical === undefined || param.logical === null) return;
+    if (v2 && tool !== 'cross') {
+      const pt = drawPoint(param);
+      if (!pt) return;
+      drawPts = [...drawPts, pt];
+      if (drawPts.length >= TOOL_POINTS[tool]) {
+        let text: string | undefined;
+        if (tool === 'text') {
+          const typed = typeof window !== 'undefined' ? window.prompt('차트에 적을 글자') : null;
+          if (!typed || !typed.trim()) {
+            drawPts = [];
+            applyDrawings();
+            return;
+          }
+          text = typed.trim();
+        }
+        const done: Drawing = { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, kind: tool, pts: drawPts, ...(text ? { text } : {}) };
+        drawPts = [];
+        drawHover = null;
+        ondrawing?.(done);
+      }
+      applyDrawings();
+      return;
+    }
     const i = Math.round(param.logical);
     const bar = bars[i];
     if (!bar) return;
@@ -1151,9 +1397,9 @@
       upHollowFill: alpha(c.up, 0.12),
       downHollowFill: alpha(c.down, 0.12),
       priceLineVisible: true,
-      priceLineStyle: LineStyle.Dashed,
+      priceLineStyle: v2 ? LineStyle.Dotted : LineStyle.Dashed,
       priceLineColor: c.ink2,
-      lastValueVisible: true,
+      lastValueVisible: !v2,
     });
     candles.attachPrimitive(bands);
     candles.attachPrimitive(zoneLayer);
@@ -1163,12 +1409,17 @@
     candles.attachPrimitive(setupBoxLayer);
     candles.attachPrimitive(setupLineLayer);
     candles.attachPrimitive(profile);
+    if (v2) {
+      candles.attachPrimitive(calloutLayer);
+      candles.attachPrimitive(drawLayer);
+      candles.attachPrimitive(axisPills);
+    }
     if (volumePane) {
       // 거래량 = 가격 아래 별도 칸(트레이딩뷰처럼) — 오른쪽 축에 거래량 눈금.
       // 축 = 짧은 정수 단위(2억 · 200M), 소수 없음. 위 여백 = 칸 이름표 줄.
       volume = chart.addCustomSeries(
         new HtsVolumeSeries(),
-        { priceFormat: { type: 'custom', minMove: 1, formatter: (v: number) => compactCount(v, krUnits) }, lastValueVisible: false, priceLineVisible: false },
+        { priceFormat: { type: 'custom', minMove: 1, formatter: (v: number) => compactCount(v, krUnits) }, lastValueVisible: v2, priceLineVisible: false },
         1,
       );
       volume.priceScale().applyOptions({ scaleMargins: { top: 0.28, bottom: 0 } });
@@ -1332,7 +1583,7 @@
   });
 
   $effect(() => {
-    void [overlays, levels, planZones, marks, cuts, breakMarks, budget, show.ma, show.ema, show.bollinger, show.profile, show.swings, show.zones, show.range, show.structure, show.orderBlocks, show.fvg, show.patterns, show.setups, setupFocus, show.rsi, show.macd, show.cvd, show.vwap, show.vwapBands, show.avwap];
+    void [overlays, levels, planZones, marks, cuts, breakMarks, budget, callouts, rsiOn, macdOn, cvdOn, volumeOn, show.ma, show.ema, show.bollinger, show.profile, show.swings, show.zones, show.range, show.structure, show.orderBlocks, show.fvg, show.patterns, show.setups, setupFocus, show.rsi, show.macd, show.cvd, show.vwap, show.vwapBands, show.avwap];
     applyOverlays();
     applyMarkers();
   });
@@ -1414,18 +1665,18 @@
         </div>
         {#if legendOpen}{@render legend(shownIndex)}{/if}
       </div>
-      {#if volumePane && shown && paneTop.volume !== null}
-        <p class="vlg tnum" style:top="{paneTop.volume + 3}px">거래량 <b>{volumeText}</b>{#if shownBasis}<span class="basis">{shownBasis}</span>{/if}</p>
+      {#if volumePane && volumeOn && shown && paneTop.volume !== null}
+        <p class="vlg tnum" class:v2 style:top="{paneTop.volume + 3}px">{#if v2}{@render foldBtn('volume', '거래량')}{/if}거래량 <b>{volumeText}</b>{#if shownBasis}<span class="basis">{shownBasis}</span>{/if}{#if v2 && volumeNote}<span class="basis">{volumeNote}</span>{/if}</p>
       {/if}
       {#if rsiOn && overlays?.rsi && paneTop.rsi !== null}
         {@const v = shownIndex !== null ? (overlays.rsi.values[shownIndex] ?? null) : null}
-        <p class="vlg tnum" style:top="{paneTop.rsi + 3}px">RSI <span>{overlays.rsi.period}</span> <b>{v === null ? '—' : v.toFixed(1)}</b></p>
+        <p class="vlg tnum" class:v2 style:top="{paneTop.rsi + 3}px">{#if v2}{@render foldBtn('rsi', 'RSI')}{/if}RSI <span>{overlays.rsi.period}{v2 ? ' · 종가 · 70/30' : ''}</span> <b>{v === null ? '—' : v.toFixed(1)}</b></p>
       {/if}
       {#if macdOn && overlays?.macd && paneTop.macd !== null}
         {@const m = overlays.macd}
         {@const i = shownIndex}
-        <p class="vlg tnum" style:top="{paneTop.macd + 3}px">
-          MACD <span>{m.fast} {m.slow} {m.signal}</span>
+        <p class="vlg tnum" class:v2 style:top="{paneTop.macd + 3}px">
+          {#if v2}{@render foldBtn('macd', 'MACD')}{/if}MACD <span>{m.fast} {m.slow} {m.signal}</span>
           <b>{i !== null && m.macd[i] !== null && m.macd[i] !== undefined ? fmt.format(m.macd[i] as number) : '—'}</b>
           <b class="sig">{i !== null && m.signal_line[i] !== null && m.signal_line[i] !== undefined ? fmt.format(m.signal_line[i] as number) : '—'}</b>
           <b class:up={(i !== null ? (m.histogram[i] ?? 0) : 0) > 0} class:down={(i !== null ? (m.histogram[i] ?? 0) : 0) < 0}>{i !== null && m.histogram[i] !== null && m.histogram[i] !== undefined ? fmt.format(m.histogram[i] as number) : '—'}</b>
@@ -1434,8 +1685,8 @@
       {#if cvdOn && overlays?.cvd && paneTop.cvd !== null}
         {@const cv = overlays.cvd}
         {@const b = shownIndex !== null ? (cv.bars[shownIndex] ?? null) : null}
-        <p class="vlg tnum" style:top="{paneTop.cvd + 3}px">
-          CVD <span>{CVD_PERIOD_LABEL[cv.period] ?? cv.period}마다 0부터 · 속 빈 봉 = 근사</span>
+        <p class="vlg tnum" class:v2 style:top="{paneTop.cvd + 3}px">
+          {#if v2}{@render foldBtn('cvd', 'CVD')}{/if}CVD <span>{CVD_PERIOD_LABEL[cv.period] ?? cv.period}마다 0부터 · 속 빈 봉 = 근사</span>
           {#if b?.candle}
             <b class:up={b.candle[3] > b.candle[0]} class:down={b.candle[3] < b.candle[0]}>{cvdFmt.format(b.candle[3])}</b>
             <span>{b.basis ? (CVD_BASIS_LABEL[b.basis] ?? b.basis) : ''}{b.delta !== null ? ` · 이 봉 ${cvdFmt.format(b.delta)}` : ''}</span>
@@ -1477,8 +1728,22 @@
       </div>
     {/if}
   </div>
+  {#if v2 && (folded.volume || (folded.rsi && rsiAvail) || (folded.macd && macdAvail) || (folded.cvd && cvdAvail))}
+    <div class="folds" role="group" aria-label="접은 칸">
+      {#if volumePane && folded.volume}<span class="fh">{@render foldBtn('volume', '거래량')}거래량</span>{/if}
+      {#if folded.rsi && rsiAvail}<span class="fh">{@render foldBtn('rsi', 'RSI')}RSI {overlays?.rsi?.period ?? ''}</span>{/if}
+      {#if folded.macd && macdAvail}<span class="fh">{@render foldBtn('macd', 'MACD')}MACD</span>{/if}
+      {#if folded.cvd && cvdAvail}<span class="fh">{@render foldBtn('cvd', 'CVD')}CVD</span>{/if}
+    </div>
+  {/if}
   {#if interactive && legend}{@render periodRow()}{/if}
 </div>
+
+{#snippet foldBtn(k: 'volume' | 'rsi' | 'macd' | 'cvd', name: string)}
+  <button type="button" class="pfold" aria-expanded={!folded[k]} aria-label="{name} 칸 {folded[k] ? '펴기' : '접기'}" onclick={() => fold(k)}>
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={folded[k] ? 'M9 6l6 6-6 6' : 'M6 9l6 6 6-6'} /></svg>
+  </button>
+{/snippet}
 
 {#snippet periodRow()}
   {#if periods.length}
@@ -1622,6 +1887,44 @@
     font-size: var(--fs-12);
     color: var(--ink3);
     pointer-events: none;
+  }
+
+  /* v2 칸 머리 — 접기 단추만 누를 수 있다(칸 위 끌기 · 확대는 차트로). */
+  .vlg.v2 {
+    align-items: center;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
+  .pfold {
+    width: 22px;
+    height: 22px;
+    display: grid;
+    place-items: center;
+    border-radius: 4px;
+    color: var(--ink3);
+    pointer-events: auto;
+  }
+
+  .pfold:hover {
+    background: var(--s2);
+    color: var(--ink);
+  }
+
+  .folds {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 16px;
+    border-top: 1px solid var(--line2);
+    padding: 2px 0;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
+  .fh {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
   }
 
   .vlg b {

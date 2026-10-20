@@ -1,0 +1,270 @@
+<script lang="ts">
+  /**
+   * 종목분석 › 호가·체결(2026-10-21 정보구조 v2 · 시안 V2StockBook) — 윗줄: 10단 호가(국장 — 미장은 수집기가 주는 최우선 1단) · 시세,
+   * 아랫줄: 장중 수급(외국계 창구 · 프로그램 · 체결강도 · 대량체결 · 잔량 변화 — `ui.instrument_flow_intraday.v1`) · 투자자 일별 · 프로그램 매매.
+   * 값은 수집기 · 서버 그대로. 시안의 칸 중 계약에 없는 것(상 · 하한가, 전 체결 틱 목록, 프로그램 차익/비차익, 거래 비중, 회전율 · 전일 같은 시각 대비)은
+   * 그 자리에 까닭을 적는다(빈칸 · 대시 금지).
+   */
+  import type { Bar, InvestorDaily } from '../../data/instrument';
+  import type { FlowIntradayEnvelope } from '../../data/flowIntraday';
+  import type { LiveMessage } from '../../data/live';
+  import type { FetchError } from '../../data/protocol';
+  import { kstHm } from '../../format';
+  import { now } from '../../now.svelte';
+  import FlowDays from './FlowDays.svelte';
+  import FlowIntradayPanel from './FlowIntradayPanel.svelte';
+  import OrderBookPanel from './OrderBookPanel.svelte';
+  import { priceText } from './view';
+
+  let {
+    live,
+    market,
+    flowEnv,
+    flowError,
+    flowPending,
+    onflowretry,
+    daily = null,
+    dailyBlank = null,
+    lastBar = null,
+  }: {
+    live: LiveMessage | null;
+    market: 'KR' | 'US';
+    flowEnv: FlowIntradayEnvelope | null;
+    flowError: FetchError | null;
+    flowPending: boolean;
+    onflowretry: () => void;
+    /** 투자자 일별(수급 본문 `investor_daily`) — 국장만. */
+    daily?: InvestorDaily | null;
+    dailyBlank?: string | null;
+    /** 마지막 일봉(거래대금 — 수집기 시세에 거래대금 칸이 없어 오늘 봉이 적재됐을 때만). */
+    lastBar?: Bar | null;
+  } = $props();
+
+  const q = $derived(live?.quote ?? null);
+  const flow = $derived(flowEnv?.data ?? null);
+  const n = new Intl.NumberFormat('ko-KR');
+  const sn = new Intl.NumberFormat('ko-KR', { signDisplay: 'exceptZero' });
+  const totals = $derived(q && q.total_bid_size !== null && q.total_ask_size !== null ? { bid: q.total_bid_size, ask: q.total_ask_size } : null);
+  const tone = (v: string | null) => {
+    const p = Number(v);
+    const pc = Number(q?.prev_close);
+    if (v === null || !Number.isFinite(p) || !Number.isFinite(pc)) return '';
+    return p > pc ? 'up' : p < pc ? 'down' : '';
+  };
+  /** 시세 줄 — 값 또는 까닭. */
+  const quoteRows = $derived.by(() => {
+    const none = q ? null : (live?.watch_blank_reason ?? '실시간 시세 대기 — 수집기가 이 종목을 받는 중이 아님');
+    const row = (k: string, v: string | null, why: string, cls = '') => ({ k, v, why: v === null ? (none ?? why) : null, cls });
+    const today = lastBar && q?.quoted_at ? lastBar.date === q.quoted_at.slice(0, 10) : false;
+    return [
+      row('전일 종가', q?.prev_close ? priceText(q.prev_close) : null, '수집기 시세에 전일 종가 없음'),
+      row('시가', q?.day_open ? priceText(q.day_open) : null, '오늘 시가 미수신', tone(q?.day_open ?? null)),
+      row('고가', q?.day_high ? priceText(q.day_high) : null, '오늘 고가 미수신', tone(q?.day_high ?? null)),
+      row('저가', q?.day_low ? priceText(q.day_low) : null, '오늘 저가 미수신', tone(q?.day_low ?? null)),
+      row('거래량', q?.day_volume !== null && q?.day_volume !== undefined ? n.format(q.day_volume) : null, '오늘 거래량 미수신'),
+      row('거래대금', today && lastBar?.turnover ? `${n.format(Math.round(Number(lastBar.turnover) / 1e8))}억` : null, '수집기 시세에 거래대금 칸 없음 — 오늘 일봉 적재 뒤 보임'),
+      row('상한가 · 하한가', null, '계약 공백 — 수집기 시세에 가격 제한폭 없음(백엔드 후속)'),
+      row('회전율 · 전일 같은 시각 대비', null, '계약 공백 — 상장주식수 · 전일 분봉 누적 비교를 서버가 내지 않음(백엔드 후속)'),
+    ];
+  });
+  const cttr = $derived(flow?.strength.cttr_last ?? null);
+  /** 프로그램 매매 — 마지막 회차의 매수 · 매도 · 순매수(수량, 주). 차익/비차익 · 비중은 원천 없음. */
+  const prog = $derived(flow?.investor.program.at(-1) ?? null);
+</script>
+
+<div class="bk">
+  <div class="row">
+    <section class="z ladder" aria-labelledby="bk-depth">
+      <div class="zh"><h3 id="bk-depth">{market === 'KR' ? '10단 호가' : '호가'}</h3>{#if q?.book_received_at}<span class="m tnum">{q.source === 'KIS_WS' ? 'KIS 실시간' : 'KIS REST'} · {kstHm(q.book_received_at, now.ms)}</span>{/if}</div>
+      <OrderBookPanel {live} {market} depth={10} />
+      {#if totals}
+        <p class="sum tnum">
+          <span>매수 우위 <b class:up={totals.bid > totals.ask} class:down={totals.bid < totals.ask}>{sn.format(totals.bid - totals.ask)}</b></span>
+          <span>매수/매도 잔량 <b>{totals.ask ? (totals.bid / totals.ask).toFixed(2) : '—'}배</b></span>
+          {#if cttr}<span>체결강도 <b>{cttr}%</b></span>{/if}
+        </p>
+      {/if}
+    </section>
+
+    <section class="z quote" aria-labelledby="bk-quote">
+      <div class="zh"><h3 id="bk-quote">시세</h3>{#if q?.quoted_at}<span class="m tnum">거래소 {kstHm(q.quoted_at, now.ms)}</span>{/if}</div>
+      {#each quoteRows as r (r.k)}
+        <div class="kv">
+          <span class="k">{r.k}</span>
+          {#if r.v !== null}<span class="v tnum {r.cls}">{r.v}</span>{:else}<span class="why">{r.why}</span>{/if}
+        </div>
+      {/each}
+    </section>
+  </div>
+
+  <div class="row">
+    <section class="z wide" aria-label="장중 수급 · 체결">
+      <FlowIntradayPanel {market} env={flowEnv} error={flowError} pending={flowPending} onretry={onflowretry} />
+      <p class="note">체결 흐름은 대량체결만 — 전 체결 틱 목록은 라우트가 내지 않음(원천 trade_flow 는 초 단위 합, 백엔드 후속)</p>
+    </section>
+
+    <div class="side">
+      {#if market === 'KR'}
+        <section class="z" aria-labelledby="bk-days">
+          <div class="zh"><h3 id="bk-days">투자자 일별</h3><span class="m">외국인 · 기관 · 개인 순매수</span></div>
+          <FlowDays {daily} blank={dailyBlank} />
+        </section>
+      {/if}
+      <section class="z" aria-labelledby="bk-prog">
+        <div class="zh"><h3 id="bk-prog">프로그램 매매</h3>{#if prog}<span class="m tnum">{prog.time} · 수량(주)</span>{/if}</div>
+        {#if prog}
+          <table class="tb">
+            <thead><tr><th>구분</th><th class="r">매도</th><th class="r">매수</th><th class="r">순매수</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>합계</td>
+                <td class="r tnum">{prog.sell_qty !== null ? n.format(prog.sell_qty) : '값 없음'}</td>
+                <td class="r tnum">{prog.buy_qty !== null ? n.format(prog.buy_qty) : '값 없음'}</td>
+                <td class="r tnum" class:up={(prog.net_qty ?? 0) > 0} class:down={(prog.net_qty ?? 0) < 0}>{prog.net_qty !== null ? sn.format(prog.net_qty) : '값 없음'}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="note">차익 · 비차익 구분과 거래대금 대비 비중 — 원천 응답(FHPPG04650101)에 나눔 칸을 서버가 싣지 않음(백엔드 후속){#if prog.net_amount_raw} · 순매수 금액 원문 {prog.net_amount_raw}(단위 KIS 미표기){/if}</p>
+        {:else if flow}
+          <p class="note">{flow.investor.blank_reason ?? flow.investor.status_reason ?? (market === 'US' ? '미장 프로그램 매매 — 원천 없음' : '프로그램 매매 회차 없음')}</p>
+        {:else}
+          <p class="note">장중 수급 받는 중</p>
+        {/if}
+      </section>
+    </div>
+  </div>
+</div>
+
+<style>
+  .bk {
+    display: grid;
+    gap: var(--sp-8);
+    min-width: 0;
+  }
+
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 40px;
+    align-items: flex-start;
+  }
+
+  .z {
+    min-width: 0;
+    padding: 12px 0 16px;
+    border-top: 1px solid var(--line);
+  }
+
+  .ladder {
+    flex: 5 1 440px;
+  }
+
+  .quote {
+    flex: 3 1 300px;
+  }
+
+  .wide {
+    flex: 7 1 560px;
+  }
+
+  .side {
+    flex: 4 1 340px;
+    min-width: 0;
+    display: grid;
+  }
+
+  .zh {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 6px;
+  }
+
+  h3 {
+    margin: 0;
+    font-size: var(--fs-15);
+    font-weight: 600;
+  }
+
+  .m {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .sum {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 20px;
+    margin-top: 8px;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
+  .sum b {
+    font-weight: 500;
+    color: var(--ink);
+  }
+
+  .kv {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0 16px;
+    padding: 5px 0;
+    border-bottom: 1px solid var(--line);
+    font-size: var(--fs-14);
+    align-items: baseline;
+  }
+
+  .kv .k {
+    color: var(--ink3);
+  }
+
+  .v {
+    text-align: right;
+  }
+
+  .why {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+    text-align: right;
+  }
+
+  .tb {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--fs-14);
+  }
+
+  .tb th {
+    font-weight: 500;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+    text-align: left;
+    padding: 4px 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .tb td {
+    padding: 6px 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .r {
+    text-align: right;
+  }
+
+  .note {
+    margin-top: 8px;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .up {
+    color: var(--up);
+  }
+
+  .down {
+    color: var(--down);
+  }
+</style>
