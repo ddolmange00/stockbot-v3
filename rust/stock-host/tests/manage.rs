@@ -5676,8 +5676,9 @@ const ADD_BAR: [i64; 4] = [1_540, 1_544, 1_539, 1_542];
 /// The lot a machine adds to (K3 retired a `SWING_PM_V1` lot's grid pyramid — the pm table's
 /// only machine add of a non-playbook lot is the V4 row's, `strategies/judge/pm.toml` v4): a
 /// 1.4.0 ladder lot ([`ladder_lot`]: 100 at 1,500, stop 1,400, 1R 10,000) with every gate an
-/// entry passes open ([`open_gates`]: a 1-won book, 10,000,000 free, the 20 % notional cap of a
-/// 10,000,000 capital base, the lot's 150,000 committed), the daily geometry of a structural add
+/// entry passes open ([`open_gates`]: a 1-won book, 10,000,000 free, a 10,000,000 capital base
+/// and its 20 % notional cap — which no pyramid add reads, 정민님 2026-10-21 — the lot's 150,000
+/// committed), the daily geometry of a structural add
 /// ([`add_geometry`]) and the higher low's raise taken on [`RAISE_BAR`]: the stop
 /// 1,508 − ⌈0.3 × ATR 20⌉ = 1,502, at or above the 1,500 average. A bar of day 7 closing over the
 /// 1,535 swing high then asks the add (§7-1b): half the base, ⌊0.5 × 100⌋ = 50, at the close —
@@ -5699,8 +5700,9 @@ fn pyramid_lot(tag: &'static str) -> (Harness, Lot) {
 }
 
 /// Every add gate of `instrument` open: a 1-won book, 10,000,000 free, the
-/// 20 % notional cap of a 10,000,000 capital base, the lot's 150,000
-/// committed, no VI.
+/// 20 % notional cap of a 10,000,000 capital base (an absorption add's; a
+/// pyramid add is exempt, 정민님 2026-10-21), the lot's 150,000 committed,
+/// no VI.
 fn open_gates(h: &mut Harness, instrument: &str) {
     let account = h.account();
     account.cash_available = Some(Money::new(10_000_000, 0).expect("cash"));
@@ -5742,6 +5744,11 @@ fn rising_history(h: &mut Harness, instrument: &str) {
 
 /// The daily history's calendar: every weekday of 2026-07 … 2026-12.
 fn history_calendar() -> TradingDaySet {
+    history_calendar_of(MarketId::Kr)
+}
+
+/// [`history_calendar`] of `market`.
+fn history_calendar_of(market: MarketId) -> TradingDaySet {
     let start = NaiveDate::from_ymd_opt(2026, 7, 1).expect("date");
     let end = NaiveDate::from_ymd_opt(2026, 12, 31).expect("date");
     let open = start
@@ -5750,7 +5757,7 @@ fn history_calendar() -> TradingDaySet {
         .filter(|day| day.weekday().number_from_monday() <= 5)
         .collect();
     TradingDaySet::new(
-        MarketId::Kr,
+        market,
         open,
         Default::default(),
         Default::default(),
@@ -5909,36 +5916,23 @@ fn every_entry_gate_holds_an_add_and_a_protective_exit_is_never_held_by_them() {
         vec![(cause, HoldReason::QuoteUnusable)]
     );
     h.instrument(INSTRUMENT).quote = QuoteState::Usable;
-    // A spread wider than 50 bp of the mid holds nothing (정민님 결정 h: the
-    // add's link records it): the add goes on to the capital base, unknown.
+    // A spread wider than 50 bp of the mid holds nothing (정민님 결정 h: the add's link records
+    // it), nor do an unknown capital base or the instrument's notional cap already taken (불타기
+    // is exempt from the per-instrument cap, 정민님 2026-10-21): the add goes on to the cash —
+    // not the add's and its fee.
     h.instrument(INSTRUMENT).book = Some(book(1_600, 1_700));
     h.account().capital_base = None;
-    assert_eq!(
-        hold_of(&next(&mut h)),
-        vec![(cause, HoldReason::NotionalCap)]
-    );
-    h.instrument(INSTRUMENT).book = Some(book(1_699, 1_700));
-    // The capital base still unknown (the same hold, recorded once), then the
-    // cap already taken by the lot.
-    assert!(
-        hold_of(&next(&mut h)).is_empty(),
-        "the same hold again records nothing"
-    );
-    h.account().capital_base = Some(Money::new(10_000_000, 0).expect("base"));
     h.account().exposure_by_instrument.insert(
         INSTRUMENT.to_owned(),
         Money::new(2_000_000, 0).expect("held"),
     );
-    assert!(
-        hold_of(&next(&mut h)).is_empty(),
-        "the same hold again records nothing"
-    );
+    h.account().cash_available = Some(Money::new(10_000, 0).expect("cash"));
+    assert_eq!(hold_of(&next(&mut h)), vec![(cause, HoldReason::CashShort)]);
+    h.instrument(INSTRUMENT).book = Some(book(1_699, 1_700));
+    h.account().capital_base = Some(Money::new(10_000_000, 0).expect("base"));
     h.account()
         .exposure_by_instrument
         .insert(INSTRUMENT.to_owned(), Money::new(90_000, 0).expect("held"));
-    // Not the cash for the add and its fee.
-    h.account().cash_available = Some(Money::new(10_000, 0).expect("cash"));
-    assert_eq!(hold_of(&next(&mut h)), vec![(cause, HoldReason::CashShort)]);
     h.account().cash_available = Some(Money::new(10_000_000, 0).expect("cash"));
     // The account refuses new risk (kill, pause, clock, drain).
     h.account().new_risk_block = Some("paused".to_owned());
@@ -6348,12 +6342,13 @@ fn a_wide_spread_is_recorded_on_the_add_and_holds_nothing() {
     assert_eq!(number("spread_above_cap"), Some(1));
 }
 
-/// 정민님 X6 (2026-10-13): a ladder profile lot's ⑥.5 add is held to the
-/// profile's instrument cap — S03S 1.1.0's C3 `ladder_profile_notional_cap_pct`
-/// 30 % — not the account's per-instrument cap (§6 20 %); a package without a
-/// profile has none, and its lots keep the account's.
+/// 정민님 X6 (2026-10-13): a ladder profile lot's capped buys after the entry — a holding
+/// revision's legs and the absorption add; a pyramid add is exempt from every instrument cap
+/// (정민님 2026-10-21) — are held to the profile's instrument cap — S03S 1.1.0's C3
+/// `ladder_profile_notional_cap_pct` 30 % — not the account's per-instrument cap; a package
+/// without a profile has none, and its lots keep the account's.
 #[test]
-fn a_ladder_profile_package_caps_its_adds_at_the_profile_cap() {
+fn a_ladder_profile_package_caps_its_revised_legs_at_the_profile_cap() {
     let s03s = verified(
         &include_str!("../../../strategies/packages/S03S_SWING_PULLBACK_BUY/1.1.0/strategy.toml")
             .replace("\r\n", "\n"),
@@ -6368,6 +6363,95 @@ fn a_ladder_profile_package_caps_its_adds_at_the_profile_cap() {
         manage.profile_cap_ppm(&CANONICAL.compiled.package_hash),
         None
     );
+}
+
+/// 정민님 2026-10-21 "불타기는 예외 불타기는 30퍼 이상 보유 가능": a pyramid add is not held to
+/// the per-instrument notional cap. [`pyramid_lot`]'s instrument already commits all of its
+/// 20 % cap (2,000,000 of the 10,000,000 capital base) and the structural add still goes out at
+/// its full half of the base, 50 at 1,542 — the instrument past the cap; with the capital base
+/// unknown too there is nothing for it to be held to. The cap still holds a new entry and an
+/// entry's planned tranches (`tests/plan.rs` `the_notional_cap_is_thirty_percent_to_the_won`,
+/// `the_notional_cap_still_clips_after_the_tier`), a holding revision's legs and the absorption
+/// add (`AddCap::Held`).
+#[test]
+fn a_pyramid_add_takes_the_instrument_past_its_notional_cap() {
+    let (mut h, _lot) = pyramid_lot("PYR_OVER_CAP");
+    h.account().exposure_by_instrument.insert(
+        INSTRUMENT.to_owned(),
+        Money::new(2_000_000, 0).expect("held"),
+    );
+    let add = h.bar(7, 2, ADD_BAR);
+    let (cause, plan) = only_plan(&add);
+    assert_eq!(cause, Cause::Rule(Rule::Pyramid));
+    assert_eq!(order_of(&plan), (Side::Buy, 50, Some(1_542), Purpose::Add));
+
+    let (mut h, _lot) = pyramid_lot("PYR_NO_BASE");
+    h.account().capital_base = None;
+    h.account().per_instrument_cap_ppm = None;
+    let add = h.bar(7, 2, ADD_BAR);
+    let (cause, plan) = only_plan(&add);
+    assert_eq!(cause, Cause::Rule(Rule::Pyramid));
+    assert_eq!(order_of(&plan), (Side::Buy, 50, Some(1_542), Purpose::Add));
+}
+
+/// 정민님 2026-10-21 "미장 불타기 켜라": a US lot that is not a playbook lot (SB-75 had turned
+/// ⑥.5 on for a US playbook lot only) — `S04_SWING_BREAKOUT@1.4.0`'s structural ladder — takes
+/// the §7-1b add under the same conditions as [`pyramid_lot`]'s KR lot, in cents on the same raw
+/// numbers: 100 at $15.00, H $14.00; the daily higher low raises the stop to $15.02, then the
+/// close $15.42 over the $15.35 swing high asks half the base, 50 at $15.42, in the New York
+/// `REGULAR` session. A US instrument has no VI (`ViState::NotApplicable`, the runner's) and its
+/// instrument cap is not read.
+#[test]
+fn a_us_ladder_lot_takes_the_structural_add_as_a_kr_lot_does() {
+    let mut h = Harness::us(&LADDER);
+    let lot = h.open(
+        &LADDER,
+        Open {
+            instrument: US_INSTRUMENT,
+            structure_lo: Some(1_450),
+            ..Open::parity("US_PYR")
+        },
+    );
+    h.fill_entry(&lot);
+    h.bars = ladder_bars_of(MarketId::Us);
+    let account = h.account();
+    account.cash_available = Some(Money::new(1_000_000_000, 2).expect("cash"));
+    account.buy_commission = Some(Fixed::new(15, 5).expect("rate"));
+    account.capital_base = Some(Money::new(1_000_000_000, 2).expect("base"));
+    account.per_instrument_cap_ppm = Some(300_000);
+    account.exposure_by_instrument.insert(
+        US_INSTRUMENT.to_owned(),
+        Money::new(300_000_000, 2).expect("held: the whole 30 % cap"),
+    );
+    let gates = h.instrument(US_INSTRUMENT);
+    gates.vi = ViState::NotApplicable;
+    gates.book = Some(
+        stock_execution::PreflightQuote::new(
+            Price::new(1_649, 2).expect("bid"),
+            Price::new(1_650, 2).expect("ask"),
+            shares(100),
+            shares(100),
+            0,
+            Quality::Healthy,
+        )
+        .expect("book"),
+    );
+    add_geometry_of(&mut h, US_INSTRUMENT);
+    let us_bar = |index, ohlc| BarSpec {
+        instrument: US_INSTRUMENT,
+        ..BarSpec::at(7, index, ohlc)
+    };
+    let raise = h.bar_with(us_bar(1, RAISE_BAR));
+    assert_eq!(rung(&raise), Some(Rule::StructureBreakeven));
+    assert!(plans(&raise).is_empty(), "no add on the raise's tick");
+    assert_eq!(
+        h.state(&lot).stop(),
+        Some(Price::new(1_502, 2).expect("stop"))
+    );
+    let add = h.bar_with(us_bar(2, ADD_BAR));
+    let (cause, plan) = only_plan(&add);
+    assert_eq!(cause, Cause::Rule(Rule::Pyramid));
+    assert_eq!(order_of(&plan), (Side::Buy, 50, Some(1_542), Purpose::Add));
 }
 
 /// MUST-FIX 2 (2026-10-04 audit): a working add is withdrawn a minute before
@@ -7647,12 +7731,17 @@ fn ladder_lot(tag: &'static str) -> (Harness, Lot) {
 
 /// A ladder lot's bar store: M15 and H1 on the history calendar, its daily bars read.
 fn ladder_bars() -> BarStore {
+    ladder_bars_of(MarketId::Kr)
+}
+
+/// [`ladder_bars`] on `market`'s history calendar.
+fn ladder_bars_of(market: MarketId) -> BarStore {
     BarStore::from_capabilities(&capability::builtin())
         .with_capacity(Timeframe::M15, 512)
         .expect("M15 capacity")
         .with_capacity(Timeframe::H1, 70)
         .expect("H1 capacity")
-        .with_calendar(std::sync::Arc::new(history_calendar()))
+        .with_calendar(std::sync::Arc::new(history_calendar_of(market)))
         .expect("calendar")
 }
 
@@ -7676,16 +7765,30 @@ fn ladder_days_of(h: &mut Harness, instrument: &str, before: usize, after: &[[i6
         }
     }
     days.reverse();
+    // The bar ends at the venue's close (KR 15:30 KST, US 16:00 ET), at the venue's scale.
     let admit = |h: &mut Harness, date: NaiveDate, [low, high, close]: [i64; 3]| {
-        let at = kst(date, "15:30:00");
-        let bar = fact(
+        let ends = match h.venue.market {
+            MarketId::Kr => "15:30:00",
+            MarketId::Us => "16:00:00",
+        };
+        let at = DateTime::parse_from_rfc3339(&format!("{date}T{ends}{}", h.venue.offset))
+            .expect("instant")
+            .timestamp_nanos_opt()
+            .expect("in range");
+        let mut values = ohlcv([close, high, low, close]);
+        for key in ["open", "high", "low", "close"] {
+            let raw = values[key].raw();
+            values.insert(key.to_owned(), h.px(raw));
+        }
+        let mut bar = fact(
             "KRX",
             "kr-d1",
             instrument,
             (at, at + MINUTE),
-            ohlcv([close, high, low, close]),
+            values,
             Quality::Healthy,
         );
+        bar.market = h.venue.market;
         h.bars.admit(&d1, &bar, at + MINUTE).expect("daily bar");
     };
     for date in days {

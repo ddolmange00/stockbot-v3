@@ -87,8 +87,9 @@ pub(super) struct PyramidFacts {
     pub(super) off_scale: bool,
     /// The ADV clip leaves less than one share (g19q).
     pub(super) liquidity: bool,
-    /// The notional cap leaves less than one share or is unknown, or the capped add leaves no
-    /// stop below the new average (g19n).
+    /// The add leaves no stop below the new average, or — an absorption add only, a pyramid add
+    /// is exempt (정민님 2026-10-21) — the notional cap leaves less than one share or is unknown
+    /// (g19n).
     pub(super) notional_cap: bool,
     /// The sizing's arithmetic refused (g19r): this add alone holds.
     pub(super) sizing_refused: bool,

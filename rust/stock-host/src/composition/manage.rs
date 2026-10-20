@@ -530,8 +530,10 @@
 //! `floor(previous leg × 0.5)` — the first leg's base being every share the
 //! entry and the plan's rungs bought — and only when the stop it brings
 //! (`max(stop, tick_ceil(ceil((cost' − 1R)/qty')))`, on the market's tick grid
-//! rounded up, as the reducer raises it) stays below the new average. KR
-//! only: the US book runs the grid with ⑥.5 off (§7-1 US 관리). The add then
+//! rounded up, as the reducer raises it) stays below the new average. Both
+//! markets, by the same rules (정민님 2026-10-21 "미장 불타기 켜라", §7-1 US
+//! 관리): a US instrument has no VI ([`ViState::NotApplicable`] passes), its
+//! window is the US `REGULAR` session and its prices the US tick grid. The add then
 //! passes, in order: the manage window and actionable data; no sell working
 //! on the instrument; the new-risk gates of every add ([`add_gate`]: kill,
 //! pause, clock, drain, A11, stale truth, a market ≥ 15 min old, an unusable
@@ -544,9 +546,10 @@
 //! hold (정민님 결정 h, 2026-10-13); no add of the lot still live (the idempotent
 //! marker — the rung and its order in the lot's books, committed with the
 //! order in one tick); 1 % of ADV when known (`adv_absent` on the tape
-//! otherwise, as for an entry) and the per-instrument notional cap (30 % of
-//! the capital base — a ladder profile lot's own profile cap instead, C3
-//! 30 %, 정민님 X6 — what the instrument already commits counted); the
+//! otherwise, as for an entry) — **not** the per-instrument notional cap: 불타기
+//! may take the instrument past 30 % of the capital base (정민님 2026-10-21
+//! "불타기는 예외"; the absorption add and a holding revision's legs stay held
+//! to it — the account's 30 %, or a ladder profile lot's own, 정민님 X6); the
 //! account's free cash with the fee budget, **after every buy any call of the
 //! same decision instant reserved** (`TickCash` — one runner tick's calls
 //! share the cash read once per tick, so two adds of one bar cannot together
@@ -1800,12 +1803,15 @@ pub struct AccountGates {
     /// planned add reserves; `None` = unknown, no add.
     pub buy_commission: Option<Fixed>,
     /// `AccountSnapshot::capital_base` — `cash_available + pending + Σ held
-    /// notional` — the denominator of the per-instrument notional cap a
-    /// pyramid add is held to (`plan.rs` "Sizing"); `None` = unknown, no add.
+    /// notional` — the denominator of the per-instrument notional cap an
+    /// absorption add and a holding revision's legs are held to (`plan.rs`
+    /// "Sizing"; a pyramid add is exempt, 정민님 2026-10-21); `None` =
+    /// unknown, none of them.
     pub capital_base: Option<Money>,
     /// The per-instrument notional cap, ppm of [`AccountGates::capital_base`]
-    /// (`PlanPolicy::limits.per_instrument_ppm`, `STRATEGY.md` §6 30 %);
-    /// `None` = unknown, no add.
+    /// (`PlanPolicy::limits.per_instrument_ppm`, `STRATEGY.md` §6 30 %), of
+    /// an absorption add and a holding revision's legs — not of a pyramid add
+    /// (정민님 2026-10-21); `None` = unknown, none of them.
     pub per_instrument_cap_ppm: Option<u32>,
     /// What each instrument already commits: its open lots' cost plus its live
     /// buys' reservations (`CapitalView::deployed_by_instrument` +
@@ -13882,18 +13888,33 @@ struct SizedAdd {
     adv_cap_qty: Option<i64>,
 }
 
+/// Whether an add is held to the instrument's notional cap (`pyramid_size`).
+#[derive(Clone, Copy, Debug)]
+enum AddCap {
+    /// 불타기 — an add bought in profit, over the average (⑥.5, §7-1b, a playbook variant's or
+    /// the zone's add, the held setup signal's): exempt from the per-instrument cap (정민님
+    /// 2026-10-21 "불타기는 예외 불타기는 30퍼 이상 보유 가능"). Cash, 1 % of ADV and a live
+    /// account's caps still hold it.
+    Exempt,
+    /// The absorption add (FLOW-1018 §1-5 rule 4, the one system add under the average): held
+    /// to this cap in ppm of the capital base — the account's, or a ladder profile lot's own
+    /// (정민님 X6); `None` = unknown, which holds it.
+    Held(Option<u32>),
+}
+
 /// The lattice's add, held to the entry sizing caps (`plan.rs` "Sizing"):
-/// 1 % of ADV when known (absent: not clipped, as an entry), and the
-/// per-instrument notional cap `cap_ppm` over what the instrument already
-/// commits — the account's, or a ladder profile lot's own profile cap
-/// (정민님 X6). A cut add is judged again by the §7-1 stop rule — its stop
-/// below its new average — and the reducer judges it once more.
+/// 1 % of ADV when known (absent: not clipped, as an entry), and — an
+/// absorption add only ([`AddCap::Held`]) — the per-instrument notional cap
+/// over what the instrument already commits; a pyramid add is exempt from it
+/// ([`AddCap::Exempt`], 정민님 2026-10-21). A cut add is judged again by the
+/// §7-1 stop rule — its stop below its new average — and the reducer judges
+/// it once more.
 fn pyramid_size(
     lot: &ManagedLot,
     judge: &Judge,
     account: &AccountGates,
     add: &PyramidBar<'_>,
-    cap_ppm: Option<u32>,
+    cap: AddCap,
     live_shares: Option<i64>,
 ) -> Result<Sized, ManageError> {
     let limit = i128::from(add.limit.raw());
@@ -13913,18 +13934,25 @@ fn pyramid_size(
             )));
         }
     }
-    let (Some(base), Some(ppm)) = (account.capital_base, cap_ppm) else {
-        return Ok(Err((
-            HoldReason::NotionalCap,
-            "the capital base or the per-instrument cap is unknown".to_owned(),
-        )));
-    };
-    let cap = i128::from(base.raw()) * i128::from(ppm) / i128::from(PPM);
-    let held = account
-        .exposure_by_instrument
-        .get(lot.instrument())
-        .map_or(0, |money| i128::from(money.raw()));
-    qty = qty.min((cap - held).max(0) / limit);
+    let mut capped = None;
+    if let AddCap::Held(cap_ppm) = cap {
+        let (Some(base), Some(ppm)) = (account.capital_base, cap_ppm) else {
+            return Ok(Err((
+                HoldReason::NotionalCap,
+                "the capital base or the per-instrument cap is unknown".to_owned(),
+            )));
+        };
+        let cap = i128::from(base.raw()) * i128::from(ppm) / i128::from(PPM);
+        let held = account
+            .exposure_by_instrument
+            .get(lot.instrument())
+            .map_or(0, |money| i128::from(money.raw()));
+        qty = qty.min((cap - held).max(0) / limit);
+        capped = Some(format!(
+            "the notional cap {ppm} ppm of {} is {cap}, {held} held",
+            base.raw()
+        ));
+    }
     // §9-1: a live account's caps (`live_add_room`, at least one share here).
     if let Some(shares) = live_shares {
         qty = qty.min(i128::from(shares));
@@ -13932,10 +13960,7 @@ fn pyramid_size(
     if qty < 1 {
         return Ok(Err((
             HoldReason::NotionalCap,
-            format!(
-                "the notional cap {ppm} ppm of {} is {cap}, {held} held",
-                base.raw()
-            ),
+            capped.unwrap_or_else(|| "the live account's caps leave no share".to_owned()),
         )));
     }
     // The stop the add brings at the size it goes out at: the reducer's own
@@ -13972,7 +13997,7 @@ fn pyramid_size(
     if refused {
         return Ok(Err((
             HoldReason::NotionalCap,
-            format!("the capped add of {qty} leaves no stop below the new average"),
+            format!("the add of {qty} leaves no stop below the new average"),
         )));
     }
     let qty = i64::try_from(qty).map_err(|_| DomainError::NumericOverflow)?;

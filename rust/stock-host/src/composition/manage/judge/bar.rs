@@ -42,7 +42,6 @@
 
 use stock_data::calendar::{local_datetime, market_tz};
 use stock_domain::arrow_schema::Timeframe;
-use stock_domain::market::MarketId;
 use stock_domain::numeric::{Price, RoundMode};
 use stock_domain::quality::Quality;
 use stock_features::{DecisionPrice, Sources};
@@ -129,7 +128,9 @@ pub(in crate::composition::manage) struct BarFacts {
     pub(super) forecast: Forecast,
     /// The V4 structure (`ladder_facts`), on an actionable bar of a ladder package.
     pub(super) ladder: Option<LadderFacts>,
-    /// ⑥.5 on: KR, or a playbook ladder in either market (SB-75).
+    /// ⑥.5 on: every lot in either market (정민님 2026-10-21 "미장 불타기 켜라"; SB-75 had it
+    /// on for KR and a US playbook lot only) — the pm rows' `pyramid_enabled` then reads the
+    /// lot's pyramid book.
     pub(super) pyramid_on: bool,
     /// The lot's playbook variant, for a playbook lot.
     pub(super) playbook: Option<PlaybookFacts>,
@@ -781,10 +782,9 @@ pub(in crate::composition::manage) fn bar_tick(
         x_focus,
         forecast,
         ladder: ladder.as_ref().map(|(facts, _)| *facts),
-        pyramid_on: market == MarketId::Kr
-            || package
-                .ladder
-                .is_some_and(|spec| lot_rule(&spec, lot).is_some()),
+        // 정민님 2026-10-21 "미장 불타기 켜라": both markets, by the same rules (SB-75 had turned
+        // it on for a US playbook lot only).
+        pyramid_on: true,
         playbook,
         zone: zone_lanes,
         event_bar_end_ns: bar.provenance.occurred_at_ns,

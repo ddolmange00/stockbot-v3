@@ -814,7 +814,7 @@ note = "raise_candidate stages 1 / 1': break-even below the mark and (no daily h
 name = "pyramid_enabled"
 unknown = "skip"
 owner = "de"
-note = "market x package axis: the add rung is on (KR, or a playbook ladder in either market - SB-75) and the lot has a pyramid book"
+note = "the add rung is on (every lot in either market - owner 2026-10-21 'US pyramiding on'; SB-75 had KR and a US playbook ladder only) and the lot has a pyramid book"
 
 [[predicate]]
 name = "sleeve_swing"
@@ -2032,7 +2032,7 @@ note = "pyramid_size: the ADV 1 % clip leaves less than one share (Liquidity)"
 name = "pyramid_size_notional_cap"
 unknown = "skip"
 owner = "de"
-note = "pyramid_size: the instrument's notional cap (the account's, or a ladder profile's own) leaves less than one share, or the capital base is unknown (NotionalCap)"
+note = "pyramid_size: the add leaves no stop below the new average, or - the absorption add only, a pyramid add is exempt (owner 2026-10-21) - the instrument's notional cap (the account's, or a ladder profile's own) leaves less than one share or the capital base is unknown (NotionalCap)"
 
 [[predicate]]
 name = "pyramid_sizing_refused"
