@@ -156,7 +156,7 @@
         <span class="pick" aria-hidden="true"><Skeleton width="84px" height="12px" /></span>
       {/if}
     </label>
-    <Segmented label="리포트 종류" options={KINDS} value={view.kind} onchange={(k) => (pick = { date: view.date, kind: k, sequence: null })} />
+    {#if kind === null}<Segmented label="리포트 종류" options={KINDS} value={view.kind} onchange={(k) => (pick = { date: view.date, kind: k, sequence: null })} />{/if}
     <!-- 차수 칸은 늘 자리를 잡는다(차수가 하나 이하면 고를 것이 없어 잠김) — 색인이 온 뒤 막대 줄바꿈이 바뀌지 않는다(CLS 0). -->
     <label class="date">
       <span class="k">차수</span>

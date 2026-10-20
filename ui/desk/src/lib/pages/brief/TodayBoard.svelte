@@ -121,7 +121,9 @@
     </div>
     <div class="col r">
       {#if kr}<ExternalZone folded={phase === 'close' && !nightOpen} ontoggle={phase === 'close' ? () => (nightOpen = !nightOpen) : undefined} />{/if}
+      <AutoZone {market} />
       <CandidateZone {market} />
+      <p class="tv-gap"><span class="tv-tag">계약 공백</span><span>후보가 몰린 섹터 · 섹터 보유 상한(5종목) — 러너 후보 행에 섹터가 없고 상한 투영 계약이 없다</span></p>
       {#if kr}<FlowZone {market} />{/if}
       <HoldingsZone {market} />
     </div>
