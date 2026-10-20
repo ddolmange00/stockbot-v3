@@ -2803,8 +2803,10 @@ pub struct Runner {
     /// `(account, candidate)` → the first refusal's decision instant: judged again at each tick
     /// the Shadow account still holds the trigger (`truth_holds`), until [`TRUTH_HOLD_NS`] —
     /// RUNNER-LOOP-1020 A4 (2026-10-20 every paper trigger was refused once and never again).
-    /// Only a refusal is retried, so no order is ever sent twice.
-    paper_truth_lapsed: BTreeMap<(String, String), i64>,
+    /// Only a refusal is retried, so no order is ever sent twice. The view it was judged on is
+    /// kept: a retry tick may bring none, and the Shadow account's hold (and its view) ends when
+    /// that account plans the trigger.
+    paper_truth_lapsed: BTreeMap<(String, String), (i64, Option<TruthView>)>,
     /// How often a tick pumps the execution transport ([`MID_TICK_PUMP_EVERY`];
     /// [`Runner::set_mid_tick_pump_every`]).
     mid_tick_every: std::time::Duration,
@@ -12565,7 +12567,7 @@ impl Runner {
                     && !self
                         .paper_truth_lapsed
                         .get(&(account.clone(), candidate.as_str().to_owned()))
-                        .is_some_and(|since| now_ns.saturating_sub(*since) < TRUTH_HOLD_NS)
+                        .is_some_and(|(since, _)| now_ns.saturating_sub(*since) < TRUTH_HOLD_NS)
                 {
                     continue;
                 }
@@ -12631,7 +12633,17 @@ impl Runner {
                 let held_view: Option<TruthView> = self
                     .truth_holds
                     .get(draft.candidate_id.as_str())
-                    .and_then(|hold| hold.view.clone());
+                    .and_then(|hold| hold.view.clone())
+                    .or_else(|| {
+                        // A paper retry's own view (RUNNER-LOOP-1020 A4).
+                        (!shadow)
+                            .then(|| {
+                                self.paper_truth_lapsed
+                                    .get(&(account.clone(), draft.candidate_id.as_str().to_owned()))
+                                    .and_then(|(_, view)| view.clone())
+                            })
+                            .flatten()
+                    });
                 let Some(view) = last.get(instrument).copied().or(held_view.as_ref()) else {
                     continue;
                 };
@@ -13444,10 +13456,17 @@ impl Runner {
                 detail = format!("{detail}: {condition}");
             }
             if truth_lapsed(&row) {
-                let since = *self
+                let view = last
+                    .get(row.candidate_id().instrument_id())
+                    .map(|view| (*view).clone());
+                let held = self
                     .paper_truth_lapsed
                     .entry((account.to_owned(), row.candidate_id().as_str().to_owned()))
-                    .or_insert(now_ns);
+                    .or_insert((now_ns, None));
+                if let Some(view) = view {
+                    held.1 = Some(view);
+                }
+                let since = held.0;
                 if now_ns.saturating_sub(since) < TRUTH_HOLD_NS {
                     report.account_note(account, row.candidate_id(), "HELD_FOR_TRUTH", detail);
                     continue;
@@ -13456,7 +13475,7 @@ impl Runner {
             report.account_note(account, row.candidate_id(), "NO_TRADE", detail);
         }
         self.paper_truth_lapsed
-            .retain(|_, since| now_ns.saturating_sub(*since) < TRUTH_HOLD_NS);
+            .retain(|_, (since, _)| now_ns.saturating_sub(*since) < TRUTH_HOLD_NS);
         let mut dropped = BTreeSet::new();
         for plan in batch.plans {
             let Some(intent_id) = plan
