@@ -4941,8 +4941,9 @@ fn a_paper_trigger_refused_for_lapsed_truth_is_judged_again_while_the_shadow_hol
         rig.tick(at);
     }
     let lapsed = trigger_at() - 2 * RECONCILE_VALIDITY_NS;
+    // One account after the other: execd's clock never steps back.
     truth_of(&mut rig, ACCOUNT, lapsed, RECONCILE_VALIDITY_NS);
-    truth_of(&mut rig, PAPER, lapsed, RECONCILE_VALIDITY_NS);
+    truth_of(&mut rig, PAPER, lapsed + 2 * NS, RECONCILE_VALIDITY_NS);
     rig.broker_cash(Quality::Healthy, OPENING, trigger_at() - NS / 2);
     let trigger = rig.tick(trigger_at());
     assert_eq!(
@@ -4961,9 +4962,9 @@ fn a_paper_trigger_refused_for_lapsed_truth_is_judged_again_while_the_shadow_hol
     assert!(!notes.contains("NO_TRADE"), "{notes}");
     let fresh = trigger_at() + NS;
     truth_of(&mut rig, ACCOUNT, fresh, RECONCILE_VALIDITY_NS);
-    truth_of(&mut rig, PAPER, fresh, RECONCILE_VALIDITY_NS);
-    rig.broker_cash(Quality::Healthy, OPENING, fresh + NS);
-    let next = rig.tick(fresh + 2 * NS);
+    truth_of(&mut rig, PAPER, fresh + 2 * NS, RECONCILE_VALIDITY_NS);
+    rig.broker_cash(Quality::Healthy, OPENING, fresh + 4 * NS);
+    let next = rig.tick(fresh + 5 * NS);
     let receipt = next.receipt.as_ref().expect("the retry committed");
     assert!(
         receipt.admitted.contains(&paper_entry()),
