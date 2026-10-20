@@ -117,6 +117,7 @@ use stock_domain::error::DomainError;
 use stock_domain::sqlite::{self, LeaseClock, LeasePolicy, WriterId};
 use stock_host::clock_sync::{ClockSyncPolicy, ClockSyncVerdict};
 use stock_host::composition::hot_set::HotSetPublisher;
+use stock_host::composition::lake_daily::AsOfReads;
 use stock_host::composition::runner::{Runner, TickReport};
 use stock_host::deploy::OperatorFile;
 use stock_host::packages::{self, Member, PackageRef};
@@ -810,16 +811,33 @@ fn replay_a_shadow_session() {
         .expect("accounts");
     let budget = runtime_config.budget();
     let boot_started = std::time::Instant::now();
-    let mut runner = Runner::boot(
-        &mut runtime,
-        runtime_config
-            .runner_config("shadow-replay", now)
-            .expect("runner config"),
-        now,
-    )
-    .expect("the runner boots");
+    let mut runner_config = runtime_config
+        .runner_config("shadow-replay", now)
+        .expect("runner config");
+    // The daily history as it stood at `SHADOW_REPLAY_FROM`, not as the lake was rewritten
+    // since (`readiness_probe.rs`, "What the instant means"): under the commit clock a month the
+    // lake rewrote after the instant reads as nothing knowable at `CURRENT`, so a replay run after
+    // the evening's daily ingest would boot without that month's history.
+    let as_of: AsOfReads = AsOfReads::default();
+    if let Some(daily) = runner_config.daily.as_mut() {
+        daily.read_as_of_generations(as_of.clone());
+    }
+    let mut runner =
+        Runner::boot(&mut runtime, runner_config, now).expect("the runner boots");
     runner.place_instruments(runtime_config.instrument_markets());
     eprintln!("booted in {:?}", boot_started.elapsed());
+    for read in as_of.lock().expect("as-of reads").iter() {
+        eprintln!(
+            "daily as of the instant: {} {} CURRENT gen {} -> read gen {:?}{}",
+            read.market,
+            read.partition,
+            read.current_generation,
+            read.read_generation,
+            read.not_measured
+                .as_deref()
+                .map_or_else(String::new, |why| format!(" (not read: {why})"))
+        );
+    }
     let mut demand = HotSetPublisher::new(&state, "shadow-replay");
     let venue_config = ShadowConfig::load(&config_path, &sha256).expect("shadow config");
     let mut venue = ShadowExecd::new(venue_config, &execd, now)

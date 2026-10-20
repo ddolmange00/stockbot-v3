@@ -101,6 +101,26 @@ def test_monthly_regular_series_only_with_every_blank_reasoned():
     assert day.census["TDD_CLSPRC"] == 3
 
 
+def test_a_strike_from_1000_comes_with_a_thousands_comma():
+    """2026-10-13: the K200 crossed 1,000 and KRX named the strikes ``1,000.0`` — the name rule refused them
+    and the daily job stopped on that session every run since."""
+    monthly = "코스피200 옵션"
+    body = {"OutBlock_1": [
+        opt_row(monthly, "CALL", "코스피200 C 202611 1,000.0 (정규)"),
+        opt_row(monthly, "PUT", "코스피200 P 202611 1,347.5 (정규)"),
+        opt_row(monthly, "CALL", "코스피200 C 202611 1,000.0 (야간)"),
+        opt_row(monthly, "CALL", "코스피200 C 202611   997.5 (정규)"),
+    ]}  # fmt: skip
+    day = chain.parse_options(body, DAY)
+    assert [(s.right, s.strike_milli) for s in day.series] == [
+        ("CALL", 1_000_000), ("PUT", 1_347_500), ("CALL", 997_500)
+    ]  # fmt: skip
+    assert day.night_rows == 1
+    assert chain.series_id("202611", "PUT", 1_347_500) == "K200-202611-P-1347.5"
+    with pytest.raises(chain.ChainError):
+        chain.parse_options({"OutBlock_1": [opt_row(monthly, "CALL", "코스피200 C 202611 1,00.0 (정규)")]}, DAY)
+
+
 def test_rows_carry_the_rust_ids_one_scale_and_sorted_reasons():
     day = chain.parse_options(options_body(), DAY)
     underlying, names = chain.parse_k200_close(index_body(), DAY)

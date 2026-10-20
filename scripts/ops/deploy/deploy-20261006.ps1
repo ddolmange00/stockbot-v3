@@ -2114,7 +2114,9 @@ function Step-F-Install {
     #     KRX publishes, STRATEGY 12), the standalone collector / Toss reader supervisors' launchers and the second
     #     US D1 pass ("STOCK Ingest D1 US final", 20:20 KST - the 07:15 pass is mid after-hours, 2026-10-07) and the
     #     desk's Rust collection ("STOCK Data desk_collect", 2026-10-14).
-    foreach ($leaf in @('kr-morning-chain.cmd', 'collector-standalone.cmd', 'broker-view-standalone.cmd', 'register-collector-standalone.ps1', 'us-daily-final.cmd', 'desk-collect.cmd')) {
+    #     And the morning chain's step 8 (universe-stage.cmd calls universe-stage.ps1 beside it): the .cmd was
+    #     installed by hand without its .ps1, so every run since ended -196608 (PowerShell: -File not found).
+    foreach ($leaf in @('kr-morning-chain.cmd', 'collector-standalone.cmd', 'broker-view-standalone.cmd', 'register-collector-standalone.ps1', 'us-daily-final.cmd', 'desk-collect.cmd', 'universe-stage.cmd', 'universe-stage.ps1')) {
         [void](Copy-Verified (Join-Path $SrcTree ('scripts\ops\bin\' + $leaf)) (Join-Path (Join-Path $StockRoot 'bin') $leaf))
     }
     # 3. desk dist
