@@ -384,6 +384,24 @@ struct LiveLink {
     fault: Option<&'static str>,
 }
 
+/// A storage error's kind for the log: the variant's name, and for SQLite its own message (the
+/// engine's words — "database is locked", a constraint's name — never a field value).
+fn durable_error_kind(error: &DomainError) -> String {
+    match error {
+        DomainError::Sqlite(message) => {
+            format!("Sqlite: {}", message.chars().take(160).collect::<String>())
+        }
+        other => {
+            let debug = format!("{other:?}");
+            debug
+                .split(|c: char| c == '(' || c == '{' || c == ' ')
+                .next()
+                .unwrap_or("")
+                .to_owned()
+        }
+    }
+}
+
 /// Whether `frame` carries an execution event ([`Wire::ExecutionUpdate`]): what a transport
 /// pass inside a runner tick stops at (RUNNER-LOOP-1020 A2, `local.rs` `pump_primary`). Only the
 /// wire's tag is read; a frame that is not a wire at all is not one — the host judges it.
@@ -3005,7 +3023,20 @@ impl HostService {
     }
 
     fn storage_result<T>(&mut self, result: Result<T>) -> Result<T> {
-        if matches!(&result, Err(HostError::Domain(_))) {
+        if let Err(HostError::Domain(error)) = &result {
+            // Which storage error fenced the writer — the variant, and SQLite's own message
+            // (no field values): 2026-10-20 execd fenced DURABLE_STATE_FAILED twelve times and
+            // the exit line named only the code.
+            if !self.fenced {
+                eprintln!(
+                    "{}",
+                    serde_json::json!({
+                        "event": "DURABLE_STATE_FAILED",
+                        "service": format!("{:?}", self.fsm.kind()),
+                        "error": durable_error_kind(error),
+                    })
+                );
+            }
             self.fence("DURABLE_STATE_FAILED");
         }
         result
