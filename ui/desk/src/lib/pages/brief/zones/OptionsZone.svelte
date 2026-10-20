@@ -88,7 +88,7 @@
   });
 </script>
 
-<Zone id="L" title={compact ? 'K200 옵션 · 주요 행사가' : V2_ZONES.L.title} {meta}>
+<Zone id="L" title={market === 'US' ? '미장 옵션' : compact ? 'K200 옵션 · 주요 행사가' : V2_ZONES.L.title} meta={market === 'US' ? '원천 없음' : meta}>
   {#if market === 'US'}
     <p class="tv-gap"><span class="tv-tag">원천 없음</span><span>미장 옵션 — 허용된 무료 원천이 없다(유료만). 미장 변동성은 VIX(매크로).</span></p>
   {:else}

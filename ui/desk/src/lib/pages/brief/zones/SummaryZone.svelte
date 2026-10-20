@@ -26,14 +26,15 @@
   import type { ZoneLine } from '../view';
   import Zone from '../Zone.svelte';
 
-  let { market, folded, ontoggle }: { market: BriefMarket; folded?: boolean; ontoggle?: () => void } = $props();
+  /** `phase` = 브리핑 · 오늘 단계(v2) — 주면 이 구획의 단계 선택을 그리지 않고 그 단계 요약을 보인다(같은 선택이 두 번 서지 않게). */
+  let { market, folded, ontoggle, phase }: { market: BriefMarket; folded?: boolean; ontoggle?: () => void; phase?: BriefPhase } = $props();
 
   const ID: ZoneId = 'I';
   const topic = $derived(desk.briefing);
   /** 탭마다 고른 단계(null = 서버 기본 단계). 탭을 오가도 각자 기억한다. */
   let chosen = $state<Record<string, BriefPhase | null>>({ ALL: null, KR: null, US: null });
   const view = $derived(
-    topic.env ? summaryView(topic.env.data.session_briefs, market, chosen[marketCode(market)], (iso) => kstStamp(iso, now.ms)) : null,
+    topic.env ? summaryView(topic.env.data.session_briefs, market, phase ?? chosen[marketCode(market)], (iso) => kstStamp(iso, now.ms)) : null,
   );
 
   /** 제목 옆 한 줄 = 세션 머리 정보(서버 값) — 툴팁은 지연·해설 없음 사유와 이전·없는 원천의 이름. */
@@ -63,6 +64,7 @@
       {#if view}
         {@const code = marketCode(market)}
         {@const brief = view.entry?.brief ?? null}
+        {#if phase === undefined}
         <div class="phase">
           <Segmented
             label="브리핑 단계"
@@ -71,6 +73,7 @@
             onchange={(id: BriefPhase) => (chosen = { ...chosen, [code]: id })}
           />
         </div>
+        {/if}
         {#if !brief}
           <Blank reason={view.entry?.blank_reason ?? view.block.blank_reason} />
         {:else}

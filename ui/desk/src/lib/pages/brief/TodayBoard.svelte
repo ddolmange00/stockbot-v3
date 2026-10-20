@@ -9,6 +9,7 @@
    *          → 세션 리포트(장중)
    * 값은 전부 백엔드 것이고 구획은 자기 주제의 골격 · 오류를 스스로 그린다. 박스 없이 위 가는 선과 여백. 1100px 이하는 한 열.
    */
+  import { untrack } from 'svelte';
   import { desk } from '../../data/client.svelte';
   import type { ReportKind } from '../../data/briefing';
   import { currentError } from '../../data/protocol';
@@ -55,9 +56,14 @@
   }
   const PHASE_OPTIONS = BRIEF_PHASES.map((id) => ({ id, label: PHASE_LABEL[id] }));
   const REPORT_KIND: Record<BriefPhase, ReportKind> = { pre: 'PREMARKET', live: 'INTRADAY', close: 'POSTMARKET' };
+  const SUMMARY_PHASE: Record<BriefPhase, 'PRE' | 'INTRADAY' | 'CLOSE'> = { pre: 'PRE', live: 'INTRADAY', close: 'CLOSE' };
 
   // 관심종목 현황 · 집중 종목 = 러너 세 목록(ui.lists.v1) — 이 화면이 열려 있는 동안 1분마다.
-  $effect(() => listsQuery.follow(market));
+  // follow() 안의 load() 가 loading 을 읽고 쓰므로 추적 밖에서 부른다(안 그러면 효과가 자기 자신을 다시 깨워 무한 반복 — 10-21 실측).
+  $effect(() => {
+    const m = market;
+    return untrack(() => listsQuery.follow(m));
+  });
   const lists = $derived(listsQuery.env[market]);
   const listsError = $derived(listsQuery.error[market]);
 
@@ -81,13 +87,13 @@
 <div class="phase">
   <Segmented label="세션 단계" options={PHASE_OPTIONS} value={phase} onchange={choose} />
   <span class="note" class:manual={manual !== null}>
-    {#if manual !== null}수동 · {PHASE_LABEL[manual]} 보는 중 — 자동이면 {auto ? PHASE_LABEL[auto] : '판정 불가'} · {/if}{pickAuto.note}
+    {manual !== null ? '수동' : auto !== null ? '자동' : '자동 판정 불가'} · {pickAuto.note}
   </span>
   {#if manual !== null}<button type="button" class="back" onclick={() => choose(auto ?? 'pre')}>자동으로</button>{/if}
 </div>
 
 <div class="sum">
-  <SummaryZone {market} folded={phone && !summaryOpen} ontoggle={phone ? () => (summaryOpen = !summaryOpen) : undefined} />
+  <SummaryZone {market} phase={SUMMARY_PHASE[phase]} folded={phone && !summaryOpen} ontoggle={phone ? () => (summaryOpen = !summaryOpen) : undefined} />
 </div>
 <TempZone {market} />
 

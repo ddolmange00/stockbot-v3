@@ -191,7 +191,8 @@
       <div class="line">
         {#each rows as row (row.market)}
           {@const vk = row.market === 'KR' && mc ? lakeIndexOf(mc, 'vkospi') : null}
-          <div class="grp" style:--n={row.mains.length + (row.market === 'KR' ? 1 : 0) + (vk ? 1 : 0)}>
+          {@const k200 = row.market === 'KR' ? (desk.macroPanel.env?.data.k200_options ?? null) : null}
+          <div class="grp" style:--n={row.mains.length + (row.market === 'KR' ? 1 : 0) + (vk ? 1 : 0) + (k200 ? 1 : 0)}>
             <p class="gname">{MARKET_NAME[row.market]}</p>
             <div class="cells">
               {#each row.mains as { item: it, subs } (it.key)}
@@ -254,6 +255,17 @@
                   {/each}
                 </div>
               {/each}
+              {#if k200}
+                <!-- v2(정민님 "코스피 · 코스닥 · K200"): 지수 띠(ui.index_strip.v1)에 K200 현물 항목이 없어 옵션 체인의 기초 종가(KRX 일별 확정)를 보인다. -->
+                <div class="cell">
+                  <span class="q" use:tip={`KOSPI 200 — 지수 띠에 실시간 항목 없음(ui.index_strip.v1 항목 10에 K200 현물 없음) · 값은 K200 옵션 체인의 기초 종가 · ${k200.attribution}`}>
+                    <span class="lbl">KOSPI 200</span>
+                    <span class="val tnum">{k200.underlying !== null ? level(k200.underlying) : '—'}</span>
+                    <span class="chg tnum none">{k200.underlying !== null ? '실시간 없음' : (k200.underlying_blank_reason ?? '종가 없음')}</span>
+                    <span class="when">{k200.session ? `${tradeDay(k200.session)} 확정 종가` : (k200.session_blank_reason ?? '기준일 없음')}</span>
+                  </span>
+                </div>
+              {/if}
               {#if vk && vk.value.value !== null}
                 {@const vw = lakeWhen(vk)}
                 {@const vc = vk.change?.value ?? null}
