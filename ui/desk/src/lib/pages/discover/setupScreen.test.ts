@@ -130,12 +130,12 @@ describe('요청 · 견본 · 탭', () => {
     expect(t4.facets.timing.find((f) => f.value === 'T2')?.count).toBe(2);
   });
 
-  it('시장 후보 페이지 = 셋업(기본, 맨 앞) · 관심 · 회사 순위(2026-10-20 개편 — 옛 후보 · 워치 탭은 셋업의 칩)', () => {
-    const discover = PAGES.find((p) => p.id === 'discover');
-    expect(discover?.tabs.map((t) => [t.id, t.label])).toEqual([
-      ['setups', '셋업'],
-      ['watch', '관심'],
-      ['screener', '회사 순위'],
+  it('옛 시장 후보 서브탭의 자리(2026-10-21 정보구조 v2) — 셋업 = 자동매매 첫 탭, 관심 · 회사 순위 = 종목 하위', () => {
+    expect(PAGES.find((p) => p.id === 'auto')?.tabs[0]).toEqual({ id: 'setups', label: '셋업' });
+    expect(PAGES.find((p) => p.id === 'stock')?.tabs.map((t) => [t.id, t.label])).toEqual([
+      ['analysis', '종목분석'],
+      ['watch', '관심종목'],
+      ['screener', '회사순위'],
     ]);
   });
 });

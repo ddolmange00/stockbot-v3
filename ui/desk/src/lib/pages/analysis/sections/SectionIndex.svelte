@@ -69,7 +69,7 @@
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
     const path = analysisPath(market, symbol, id);
-    if (router.route.kind === 'page' && router.route.page === 'analysis' && router.route.tab === id) onjump(id);
+    if (router.route.kind === 'page' && router.route.page === 'stock' && router.route.tab === id) onjump(id);
     else router.navigate(path);
   }
 </script>
@@ -95,7 +95,8 @@
 <style>
   .idx {
     position: sticky;
-    top: var(--masthead-h);
+    /* 종목분석 v2: 위 고정 탭(--analysis-tabs-h) 밑에 이어 붙는다. */
+    top: calc(var(--masthead-h) + var(--analysis-tabs-h, 0px));
     z-index: 5;
     background: var(--bg);
     border-bottom: 1px solid var(--line);

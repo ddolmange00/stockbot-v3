@@ -51,7 +51,7 @@
   }
 </script>
 
-<Zone id={ID} title={ZONES[ID].title} {meta} {folded} {ontoggle} action={{ href: '/brief/reports', label: '원문 보기 →' }}>
+<Zone id={ID} title={ZONES[ID].title} {meta} {folded} {ontoggle} action={{ href: '/brief', label: '원문 보기 →' }}>
   {#snippet lead()}<BriefBasis />{/snippet}
   <TopicBody state={topic} topic="briefing">
     {#snippet skeleton()}

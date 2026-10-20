@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * 캘린더·매크로(§5.1 · §15) — 위: 월 달력(일요일 시작 · 날짜마다 건수 · 오늘 표시 · 달 넘기기, 2026-09-24 대표님 "일정은 날짜
+   * 캘린더(§5.1 · §15 — 2026-10-21 정보구조 v2: 매크로 패널은 브리핑 · 매크로 탭으로 나눔) — 위: 월 달력(일요일 시작 · 날짜마다 건수 · 오늘 표시 · 달 넘기기, 2026-09-24 대표님 "일정은 날짜
    * 카드가 아니라 달력으로" — 누르면 그 날 목록), 아래: 그 날의 시각순 목록(서버 순서). 보이는 달 밖 행은 "이 달 밖 〈n〉건" +
    * [전체 목록]으로 닿는다(지난 발표의 결과·해석까지 — §15 화면 규칙(검수 반영)).
    * 필터 = 시장(머리줄) · 실적만. 중요도 = 일정 해석 생산자의 선언 규칙 값(§24 — 행 제목 옆 칩), 한 행도 없으면 계약 공백 칸.
@@ -31,7 +31,6 @@
   import { calendarInterp, calendarTitle, kstHm, withUnit } from './calendar';
   import { calendarFocus } from './calendarFocus.svelte';
   import { monthDiff } from './month';
-  import MacroPanel from './MacroPanel.svelte';
   import Region from './Region.svelte';
   import RowDefects from './RowDefects.svelte';
   import TopicBody from './TopicBody.svelte';
@@ -217,9 +216,6 @@
   }
 
 </script>
-
-<!-- DESK-1018 §3.5 C5 — 매크로 패널은 캘린더 위 구획(UI.md §3 "지수·선물·환율·변동성 = 브리핑"). -->
-<MacroPanel />
 
 <div class="cal">
   <section aria-labelledby="cal-month" class="month">

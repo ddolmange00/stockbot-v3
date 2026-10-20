@@ -87,7 +87,7 @@
     overlays.close(entry.id, false);
     // 관계망이 이 종목을 선택하고 그 분야로 카메라를 옮긴다(§21.2).
     if (market === 'KR' || market === 'US') atlasSelection.pick(market, code);
-    router.navigate('/atlas/graph');
+    router.navigate('/brief/graph');
   }
 </script>
 

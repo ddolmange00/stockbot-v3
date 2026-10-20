@@ -75,7 +75,7 @@
       atlasSelection.market = key.market;
       atlasSelection.lookAt(key);
     } else atlasSelection.lookAt(key);
-    router.navigate('/atlas/graph');
+    router.navigate('/brief/graph');
   }
 </script>
 

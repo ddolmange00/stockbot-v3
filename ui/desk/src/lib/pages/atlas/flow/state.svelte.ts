@@ -1,6 +1,6 @@
 /**
  * 흐름 지도 화면 상태 — 화면 상태일 뿐 값이 아니다(단계·선택·보기·창). 시장은 지도·관계망과 같은 `atlasSelection.market`.
- * 다른 화면(브리핑 섹터 구역·섹터 퀵)은 `flowState.open()` 으로 자리를 맡기고 `/atlas/map` 으로 간다 — 지도가 받으면 한 번 쓴다.
+ * 다른 화면(브리핑 섹터 구역·섹터 퀵)은 `flowState.open()` 으로 자리를 맡기고 `/brief/flow` 로 간다 — 지도가 받으면 한 번 쓴다.
  */
 import type { AtlasMarket } from '../../../data/atlas';
 import { ROOT, type FlowPath, type SortKey } from './model';

@@ -28,7 +28,7 @@
   import StaleChip from '../../widgets/state/StaleChip.svelte';
   import { overlays } from '../overlay.svelte';
   import type { ChartOverlays } from '../../data/instrument';
-  import { tabPath } from '../../nav';
+  import { autoSetupsPath } from '../../nav';
   import { router } from '../../router.svelte';
   import { SETUP_STATE_SHORT, defaultSetupKey, itemKey, setupAge, setupBotCell, setupName } from '../../pages/analysis/setups';
 
@@ -51,7 +51,7 @@
   const setupItem = $derived(miniSetups?.items?.find((i) => itemKey(i) === setupKey) ?? null);
   /** 미니 차트가 그리는 겹침 — 셋업만(다른 겹침 칸은 비움, 미니 계약에 없다). */
   const miniOverlays = $derived(miniSetups ? ({ setups: miniSetups, change_pct: [], ma: [], ema: [], avwap: [] } as unknown as ChartOverlays) : null);
-  const autoHref = $derived(router.href(tabPath('auto', market === 'KR' ? 'kr' : 'us')));
+  const autoHref = $derived(router.href(autoSetupsPath(market)));
   const leadSteps = $derived(lead ? steps(lead.interpretation, lead.reaction).slice(1) : []);
 
   // 일봉 색인이 데워지는 중이면(§19) 잠시 뒤 다시 묻는다(20번까지).

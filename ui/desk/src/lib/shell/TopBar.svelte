@@ -102,7 +102,7 @@
 
 <header class="topbar">
   <div class="t1">
-    <a class="mark" href={router.href('/brief')} aria-label="TERDIEN — 브리핑으로">
+    <a class="mark" href={router.href('/brief')} aria-label="TERDIEN STOCK TRADING DESK — 브리핑으로">
       <span class="word">TERDIEN</span>
     </a>
     <button

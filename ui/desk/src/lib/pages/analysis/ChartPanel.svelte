@@ -60,6 +60,7 @@
     anchor = null,
     onanchor,
     bigHref = null,
+    onbig,
     setupsInRail = false,
   }: {
     env: ChartEnvelope | null;
@@ -89,6 +90,8 @@
     onanchor?: (ts: number | null) => void;
     /** [차트 크게] 주소 — 주는 부모만 도구줄 끝에 링크가 생긴다. */
     bigHref?: string | null;
+    /** [차트 크게] 단추 — 주소 없이 작업면을 여는 부모(종목분석 v2 차트 탭)만. 주소(bigHref)가 있으면 링크가 먼저. */
+    onbig?: () => void;
     /** 셋업 머리 줄(판정한 날 · 뺀 봉)을 옆 패널이 말한다 — 범례에서 다시 말하지 않는다(한 사실 한 곳). */
     setupsInRail?: boolean;
   } = $props();
@@ -459,6 +462,8 @@
       {/if}
       {#if bigHref}
         <a class="tb big" href={bigHref}>차트 크게 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M7 17L17 7M9 7h8v8" /></svg></a>
+      {:else if onbig}
+        <button type="button" class="tb big" onclick={onbig}>차트 크게 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M7 17L17 7M9 7h8v8" /></svg></button>
       {/if}
     </div>
     {#if tvMode}

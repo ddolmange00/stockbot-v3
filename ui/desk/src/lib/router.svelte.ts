@@ -1,18 +1,20 @@
 /**
- * 주소 규칙 — plan/UI.md §3.
- *   /brief(/calendar|/events|/reports) · /auto/kr|us|portfolio|review · /discover/setups(?s=칩)|watch|screener(옛 candidates · botwatch = 셋업 칩)
- *   /analysis/:market/:symbol/:절(13 + 요약 · 차트 크게, 옛 탭 주소는 절로 넘김) · /account(/fills|/plan) · /system/status|data|requests|logs
- *   /atlas/map|graph|knowledge|library · 흐름 지도 진입 /atlas/map/:market(/:섹터 이름) — 시장 KR|US, 이름은 브리핑 섹터(§5.7.2)
+ * 주소 규칙 — plan/UI.md §3(2026-10-21 정보구조 v2).
+ *   /brief(/map|/graph|/flow|/macro|/calendar|/events) · 흐름 지도 진입 /brief/flow/:market(/:섹터 이름) — 시장 KR|US, 이름은 브리핑 섹터(§5.7.2)
+ *   /auto/setups(?s=칩&m=시장)|portfolio(?a=shadow|paper|toss&t=holdings|fills|plan)|review
+ *   /analysis/:market/:symbol/:칸(차트 chart · 호가·체결 book · 종목정보 절, 옛 칸 주소는 새 칸으로 넘김) · /stock/watch|screener
+ *   /system/status|data|requests|logs|gaps · /library
+ *   옛 주소(/discover/* · /account/* · /atlas/* · /brief/reports · /auto/kr|us|paper)는 새 자리로 넘긴다(`legacyRedirect`).
  * 종목분석의 시장은 종목 데이터(검색 결과의 analysis_market)가 정한다 — 라우터는 받은 값을 그대로 쓴다.
  * 개발 빌드의 `?fixtures=` 는 앱 안 이동에서 유지되고, `?d=` 는 열린 드로어(§4.5)를 기록한다.
- * 브리핑의 시장 선택은 `?m=kr|us`(없으면 통합) — 네 서브탭이 함께 쓰고, 브리핑으로 가는 앱 안 주소에 붙는다.
+ * 브리핑의 시장 선택은 `?m=kr|us` — 브리핑 서브탭이 함께 쓰고, 브리핑으로 가는 앱 안 주소에 붙는다.
  * `//` 로 시작하거나 겹 `/` 가 든 주소는 한 번 정규화한다(그대로 기록하면 다른 출처 주소가 되어 부팅이 멈춘다).
  * 저장해 둔 마지막 주소는 쓰기 전에 검증한다(손상된 값이 영구 빈 화면을 만들지 않게).
  */
 import { tick } from 'svelte';
 import { reducedMotion } from './shell/motion';
 import type { FixtureVariant } from './data/protocol';
-import { LEGACY_ANALYSIS_TAB, LEGACY_DISCOVER_TAB, PAGE_IDS, pageDef, isBareDefault, defaultTab, tabPath, type PageId } from './nav';
+import { KEPT_QUERY, LEGACY_ANALYSIS_TAB, LEGACY_DISCOVER_TAB, PAGE_IDS, pageDef, isAnalysisTab, isBareDefault, defaultTab, portfolioPath, tabPath, type PageId } from './nav';
 import { readString, writeString } from './storage';
 
 export type Route =
@@ -95,6 +97,47 @@ export function validStoredPath(value: string | null): string | null {
   return /^\/(?!\/)[^\s\\?#]*$/.test(value) ? value : null;
 }
 
+/**
+ * 옛 페이지(v2 전) 주소 → 새 자리(2026-10-21 정보구조 v2). 시장 후보 · 계좌 · 지도·자료실은 페이지가 없어졌고, 브리핑 · 자동매매의
+ * 옛 서브탭 일부는 합쳐졌다. 옛 링크 · 북마크 · 저장된 마지막 주소가 같은 내용을 연다. `null` = 옛 주소가 아님.
+ */
+function legacyRedirect(seg: readonly string[]): string | null {
+  const [head, sub] = seg;
+  if (head === 'discover') {
+    if (seg.length === 1) return '/auto/setups';
+    if (seg.length !== 2) return null;
+    if (sub === 'setups') return '/auto/setups';
+    if (LEGACY_DISCOVER_TAB[sub]) return `/auto/${LEGACY_DISCOVER_TAB[sub]}`;
+    if (sub === 'watch' || sub === 'screener') return `/stock/${sub}`;
+    return null;
+  }
+  if (head === 'account') {
+    if (seg.length === 1 || (seg.length === 2 && sub === 'holdings')) return portfolioPath('toss');
+    if (seg.length === 2 && (sub === 'fills' || sub === 'plan')) return portfolioPath('toss', sub);
+    return null;
+  }
+  if (head === 'atlas') {
+    if (seg.length === 1) return '/brief/map';
+    if (sub === 'map') {
+      // 흐름 지도 진입(시장 · 섹터 이름이 든 주소, §5.7.2)은 흐름·회전 탭으로, 맨 지도는 시장 지도 탭으로.
+      if (seg.length === 2) return '/brief/map';
+      if (seg.length === 3 || seg.length === 4) return `/brief/flow/${seg.slice(2).join('/')}`;
+      return null;
+    }
+    if (seg.length !== 2) return null;
+    if (sub === 'graph') return '/brief/graph';
+    if (sub === 'knowledge' || sub === 'library') return '/library';
+    return null;
+  }
+  if (head === 'brief' && seg.length === 2 && sub === 'reports') return '/brief';
+  if (head === 'auto' && seg.length === 2) {
+    if (sub === 'kr' || sub === 'us') return `/auto/setups?m=${sub}`;
+    if (sub === 'paper') return portfolioPath('paper');
+  }
+  if (head === 'stock' && seg.length === 2 && sub === 'analysis') return '/analysis';
+  return null;
+}
+
 /** 순수 함수: 경로 → 화면 또는 이동할 주소. */
 export function parsePath(rawPath: string, memory: RouteMemory): Resolution {
   const normalized = normalizePath(rawPath);
@@ -109,10 +152,12 @@ export function parsePath(rawPath: string, memory: RouteMemory): Resolution {
   }
   const seg = path.split('/').filter(Boolean);
   const head = seg[0];
-  if (!isPageId(head)) return { route: { kind: 'notfound', path } };
-  const page = head;
+  const moved = legacyRedirect(seg);
+  if (moved) return { redirect: moved };
 
-  if (page === 'analysis') {
+  // 종목 · 종목분석 — 주소는 `/analysis/:시장/:종목/:칸` 그대로(v2 전과 같은 주소), 칸 = 차트 · 호가·체결 · 종목정보 절.
+  if (head === 'analysis') {
+    const page: PageId = 'stock';
     if (seg.length === 1) {
       const lastAnalysis = validStoredPath(memory.lastAnalysis);
       if (lastAnalysis) {
@@ -120,21 +165,38 @@ export function parsePath(rawPath: string, memory: RouteMemory): Resolution {
         if ('route' in resolved && resolved.route.kind === 'page' && resolved.route.symbol) {
           return { redirect: lastAnalysis };
         }
-        // 개편 전 탭 주소로 저장된 마지막 종목 — 옮겨 간 절 주소로 한 번 넘긴다.
+        // 개편 전 탭 주소로 저장된 마지막 종목 — 옮겨 간 칸 주소로 한 번 넘긴다.
         if ('redirect' in resolved && resolved.redirect.startsWith('/analysis/')) return { redirect: resolved.redirect };
       }
-      return { route: { kind: 'page', page, tab: 'overview', market: null, symbol: null } };
+      return { route: { kind: 'page', page, tab: 'chart', market: null, symbol: null } };
     }
-    if (seg.length === 3) return { redirect: `${path}/overview` };
+    if (seg.length === 3) return { redirect: `${path}/chart` };
     if (seg.length !== 4) return { route: { kind: 'notfound', path } };
     const market = decode(seg[1]);
     const symbol = decode(seg[2]);
     const tab = seg[3];
-    // 2026-10-14 전 탭 주소(재무·수급·컨센서스·관계·시나리오)는 그 내용이 옮겨 간 절로 넘긴다 — 옛 링크·저장된 마지막 주소가 그대로 열린다.
-    const moved = LEGACY_ANALYSIS_TAB[tab];
-    if (market && symbol && moved) return { redirect: `/analysis/${seg[1]}/${seg[2]}/${moved}` };
-    if (!market || !symbol || !hasTab(page, tab)) return { route: { kind: 'notfound', path } };
+    // 옛 칸 주소(종목 머리 · 재무 · 수급 · 컨센서스 · 관계 · 시나리오)는 그 내용이 옮겨 간 칸으로 넘긴다.
+    const legacy = LEGACY_ANALYSIS_TAB[tab];
+    if (market && symbol && legacy) return { redirect: `/analysis/${seg[1]}/${seg[2]}/${legacy}` };
+    if (!market || !symbol || !isAnalysisTab(tab)) return { route: { kind: 'notfound', path } };
     return { route: { kind: 'page', page, tab, market, symbol } };
+  }
+  if (!isPageId(head)) return { route: { kind: 'notfound', path } };
+  const page = head;
+  if (page === 'stock') {
+    if (seg.length === 1) return { redirect: '/analysis' };
+    if (seg.length === 2 && (seg[1] === 'watch' || seg[1] === 'screener')) return { route: { kind: 'page', page, tab: seg[1], market: null, symbol: null } };
+    return { route: { kind: 'notfound', path } };
+  }
+
+  // 흐름·회전(§5.7.2 흐름 지도 진입): 시장과 (선택) 섹터 이름을 주소에 싣는다 — 새로고침·공유·뒤로 가기에도 같은 자리로 연다.
+  if (page === 'brief' && seg[1] === 'flow' && (seg.length === 3 || seg.length === 4)) {
+    const market = seg[2].toUpperCase();
+    const name = seg.length === 4 ? decode(seg[3]) : null;
+    if ((market === 'KR' || market === 'US') && (seg.length === 3 || name)) {
+      return { route: { kind: 'page', page, tab: 'flow', market, symbol: name } };
+    }
+    return { route: { kind: 'notfound', path } };
   }
 
   if (isBareDefault(page)) {
@@ -148,17 +210,6 @@ export function parsePath(rawPath: string, memory: RouteMemory): Resolution {
   }
 
   if (seg.length === 1) return { redirect: tabPath(page, defaultTab(page)) };
-  // 옛 시장 후보 · 후보 / 워치 탭(2026-10-20 개편) — 셋업 탭의 그 칩으로.
-  if (page === 'discover' && seg.length === 2 && LEGACY_DISCOVER_TAB[seg[1]]) return { redirect: `/discover/${LEGACY_DISCOVER_TAB[seg[1]]}` };
-  // 흐름 지도(§5.7.2): 시장과 (선택) 섹터 이름을 주소에 싣는다 — 새로고침·공유·뒤로 가기에도 같은 자리로 연다.
-  if (page === 'atlas' && seg[1] === 'map' && (seg.length === 3 || seg.length === 4)) {
-    const market = seg[2].toUpperCase();
-    const name = seg.length === 4 ? decode(seg[3]) : null;
-    if ((market === 'KR' || market === 'US') && (seg.length === 3 || name)) {
-      return { route: { kind: 'page', page, tab: 'map', market, symbol: name } };
-    }
-    return { route: { kind: 'notfound', path } };
-  }
   if (seg.length === 2 && hasTab(page, seg[1])) {
     return { route: { kind: 'page', page, tab: seg[1], market: null, symbol: null } };
   }
@@ -193,7 +244,7 @@ class Router {
 
   /**
    * 앱 안 주소 — FIXTURE 모드(개발 빌드)의 `?fixtures=`, 브리핑이면 시장 `?m=`, 열린 드로어 `?d=`. `path` 가 제 쿼리를 들고 오면
-   * (셋업 칩 `/discover/setups?s=candidate`) 그 쿼리를 앞에 둔다.
+   * (셋업 칩 `/auto/setups?s=candidate`) 그 쿼리를 앞에 둔다.
    */
   private url(rawPath: string, drawer: string | null = null): string {
     const [path, own] = splitQuery(rawPath);
@@ -224,7 +275,7 @@ class Router {
 
   /** 페이지로 이동: 그 페이지에서 마지막으로 본 서브탭, 없으면 기본 서브탭. */
   gotoPage(page: PageId): void {
-    this.navigate(this.lastByPage.get(page) ?? (page === 'analysis' ? '/analysis' : tabPath(page, defaultTab(page))));
+    this.navigate(this.lastByPage.get(page) ?? (page === 'stock' ? '/analysis' : tabPath(page, defaultTab(page))));
   }
 
   /** `?d=` 갱신(히스토리를 늘리지 않는다). */
@@ -282,10 +333,9 @@ class Router {
     if ('redirect' in resolved) {
       if (isBriefPath(resolved.redirect)) this.takeBriefMarket(params.get('m'));
       const [to, own] = splitQuery(resolved.redirect);
-      // 시장 후보 안의 이동(옛 탭 → 셋업 칩)은 시장 `?m=` 을 그대로 가져간다.
+      // 자동매매 · 종목 안의 이동(옛 시장 후보 · 계좌 주소 → 셋업 칩 · 포트폴리오 계좌)은 원래 주소의 쿼리(`?s=` · `?m=` · `?a=` · `?t=`)를 가져간다.
       const keep = new URLSearchParams(own);
-      const m = params.get('m');
-      if (m && to.startsWith('/discover/') && !keep.has('m')) keep.set('m', m);
+      if (to.startsWith('/auto/') || to.startsWith('/stock/')) for (const k of KEPT_QUERY) if (params.has(k) && !keep.has(k)) keep.set(k, params.get(k)!);
       const qs = keep.toString();
       history.replaceState(null, '', this.url(qs ? `${to}?${qs}` : to, drawer));
       this.resolve(to);
@@ -306,9 +356,9 @@ class Router {
     this.drawer = drawer;
     if (route.kind === 'page') {
       const path = location.pathname;
-      this.lastByPage.set(route.page, route.page === 'analysis' && !route.symbol ? '/analysis' : path);
+      this.lastByPage.set(route.page, route.page === 'stock' && route.symbol === null && route.tab === 'chart' ? '/analysis' : path);
       writeString('lastPath', path);
-      if (route.page === 'analysis' && route.symbol) writeString('lastAnalysis', path);
+      if (route.page === 'stock' && route.symbol) writeString('lastAnalysis', path);
     }
   }
 }

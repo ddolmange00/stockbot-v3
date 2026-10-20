@@ -105,7 +105,7 @@
     const term = q.trim().toLowerCase();
     const out: Option[] = [];
     for (const p of PAGES) {
-      const pagePath = p.id === 'analysis' ? '/analysis' : tabPath(p.id, p.tabs[0].id);
+      const pagePath = tabPath(p.id, p.tabs[0].id);
       const pageHit = !term || p.label.toLowerCase().includes(term) || p.id.includes(term);
       if (pageHit) {
         out.push({
@@ -117,7 +117,7 @@
           run: () => openPath(pagePath, p.label),
         });
       }
-      if (!term || p.id === 'analysis') continue;
+      if (!term || p.tabs.length < 2) continue;
       for (const t of p.tabs) {
         if (t.label.toLowerCase().includes(term) || t.id.includes(term)) {
           const path = tabPath(p.id, t.id);

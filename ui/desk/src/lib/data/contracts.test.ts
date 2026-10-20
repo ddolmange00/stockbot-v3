@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { fixtureSearch, fixtureTopic } from '../fixtures/index';
-import { PAGES, analysisPath, setupsPath, tabPath } from '../nav';
+import { ANALYSIS_TABS, PAGES, analysisPath, analysisTop, autoSetupsPath, portfolioPath, setupsPath, tabPath } from '../nav';
 import { normalizePath, parsePath, validStoredPath } from '../router.svelte';
 import {
   ContractError,
@@ -355,51 +355,113 @@ describe('주소 규칙(§3)', () => {
     return r.route;
   };
 
-  it('nav.ts 의 서브탭은 7 페이지 · 34 개(브리핑 4 · 자동매매 5 · 발굴 3[셋업 · 관심 · 회사 순위 — 2026-10-20 정민님 개편] · 종목분석 절 10(2026-10-19 정민님 변경 1 — 16 → 6 절, TERDIEN 시안에서 봇 판단 절 제외 + 같은 날 섹터 절 분리 + 맨 위 · ETF 구성 · 근거 · 차트 작업면) · 계좌 3 · 시스템 5 · 지도 4 — 종목분석은 2026-10-14 한 문서의 절 430cfa7d5 · ETF 구성 15064c68d)이고 모두 주소로 열린다', () => {
-    expect(PAGES.length).toBe(7);
-    expect(PAGES.map((p) => p.tabs.length)).toEqual([4, 5, 3, 10, 3, 5, 4]);
-    expect(PAGES.reduce((n, p) => n + p.tabs.length, 0)).toBe(34);
+  it('nav.ts 는 5 페이지 · 서브탭 19 개(2026-10-21 정보구조 v2 — 브리핑 7 · 자동매매 3 · 종목 3 · 시스템 5 · 자료실 1)이고 모두 주소로 열린다', () => {
+    expect(PAGES.map((p) => p.id)).toEqual(['brief', 'auto', 'stock', 'system', 'library']);
+    expect(PAGES.map((p) => p.key)).toEqual(['1', '2', '3', '4', '5']);
+    expect(PAGES.map((p) => p.tabs.length)).toEqual([7, 3, 3, 5, 1]);
+    expect(PAGES.find((p) => p.id === 'brief')?.tabs.map((t) => t.label)).toEqual(['오늘', '시장 지도', '관계망', '흐름·회전', '매크로', '캘린더', '이벤트']);
+    expect(PAGES.find((p) => p.id === 'auto')?.tabs.map((t) => t.label)).toEqual(['셋업', '포트폴리오', '복기·검증']);
+    expect(PAGES.find((p) => p.id === 'stock')?.tabs.map((t) => t.label)).toEqual(['종목분석', '관심종목', '회사순위']);
     for (const p of PAGES) {
       for (const t of p.tabs) {
-        const r =
-          p.id === 'analysis' ? parsePath(analysisPath('KR', '005930', t.id), memory) : parsePath(tabPath(p.id, t.id), memory);
+        const r = parsePath(tabPath(p.id, t.id), memory);
         const resolved = 'route' in r ? r : parsePath(r.redirect, memory);
-        expect('route' in resolved && resolved.route.kind === 'page' && resolved.route.tab === t.id).toBe(true);
+        expect('route' in resolved && resolved.route.kind === 'page' && resolved.route.page === p.id).toBe(true);
+        // 종목분석 서브탭 = `/analysis`(마지막 종목, 없으면 고르기 화면 — 주소 칸은 차트)
+        if ('route' in resolved && resolved.route.kind === 'page') expect(resolved.route.tab).toBe(p.id === 'stock' && t.id === 'analysis' ? 'chart' : t.id);
       }
     }
   });
 
+  it('종목분석 주소 칸 = 차트 · 호가·체결 · 종목정보 절(v2 고정 탭)', () => {
+    expect(ANALYSIS_TABS.map((t) => t.label)).toEqual(['차트', '호가·체결', '종목정보']);
+    for (const tab of ['chart', 'book', 'summary', 'fundamentals', 'business', 'fund', 'ownership', 'sector', 'news', 'evidence']) {
+      expect(route(`/analysis/KR/005930/${tab}`)).toEqual({ kind: 'page', page: 'stock', tab, market: 'KR', symbol: '005930' });
+    }
+    expect(analysisTop('chart')).toBe('chart');
+    expect(analysisTop('book')).toBe('book');
+    expect(analysisTop('fundamentals')).toBe('info');
+    expect(analysisPath('KR', '005930')).toBe('/analysis/KR/005930/chart');
+    expect(analysisPath('KR', '005930', 'info')).toBe('/analysis/KR/005930/summary');
+    expect(route('/stock/watch')).toEqual({ kind: 'page', page: 'stock', tab: 'watch', market: null, symbol: null });
+    expect(route('/stock/screener')).toEqual({ kind: 'page', page: 'stock', tab: 'screener', market: null, symbol: null });
+    expect(parsePath('/stock', memory)).toEqual({ redirect: '/analysis' });
+    expect(parsePath('/stock/analysis', memory)).toEqual({ redirect: '/analysis' });
+    expect(route('/stock/nope').kind).toBe('notfound');
+  });
+
   it('기본 서브탭 이동', () => {
     expect(parsePath('/', memory)).toEqual({ redirect: '/brief' });
-    expect(parsePath('/auto', memory)).toEqual({ redirect: '/auto/kr' });
+    expect(parsePath('/auto', memory)).toEqual({ redirect: '/auto/setups' });
     expect(parsePath('/brief/today', memory)).toEqual({ redirect: '/brief' });
-    expect(parsePath('/analysis/US/NVDA', memory)).toEqual({ redirect: '/analysis/US/NVDA/overview' });
-    // 시장 후보의 기본 = 셋업(2026-10-20)
-    expect(parsePath('/discover', memory)).toEqual({ redirect: '/discover/setups' });
+    expect(parsePath('/library/library', memory)).toEqual({ redirect: '/library' });
+    expect(route('/library')).toMatchObject({ kind: 'page', page: 'library', tab: 'library' });
+    expect(parsePath('/analysis/US/NVDA', memory)).toEqual({ redirect: '/analysis/US/NVDA/chart' });
+    expect(setupsPath('candidate', 'KR')).toBe('/auto/setups?s=candidate&m=kr');
+    expect(setupsPath('watch')).toBe('/auto/setups?s=watch');
+    expect(autoSetupsPath('US')).toBe('/auto/setups?m=us');
+    expect(portfolioPath('shadow')).toBe('/auto/portfolio');
+    expect(portfolioPath('toss', 'fills')).toBe('/auto/portfolio?a=toss&t=fills');
   });
 
-  it('옛 시장 후보 · 후보 / 워치 탭 주소는 셋업의 그 칩으로(2026-10-20 개편 — 옛 링크 · 북마크 · 저장된 마지막 주소)', () => {
-    expect(parsePath('/discover/candidates', memory)).toEqual({ redirect: '/discover/setups?s=candidate' });
-    expect(parsePath('/discover/botwatch', memory)).toEqual({ redirect: '/discover/setups?s=watch' });
-    expect(parsePath('/discover/candidates/', memory)).toEqual({ redirect: '/discover/setups?s=candidate' });
-    // 저장된 마지막 주소가 옛 탭이면 그 주소로(다음 해석이 칩으로 넘긴다)
-    expect(parsePath('/', { lastPath: '/discover/botwatch', lastAnalysis: null })).toEqual({ redirect: '/discover/botwatch' });
-    expect(route('/discover/setups')).toMatchObject({ page: 'discover', tab: 'setups' });
-    expect(route('/discover/screener')).toMatchObject({ page: 'discover', tab: 'screener' });
+  it('v2 전 주소는 새 자리로 넘긴다(옛 링크 · 북마크 · 저장된 마지막 주소 — 2026-10-21 정보구조 v2)', () => {
+    const moved: [string, string][] = [
+      // 시장 후보 → 자동매매 · 셋업 / 종목 · 관심종목 · 회사순위
+      ['/discover', '/auto/setups'],
+      ['/discover/setups', '/auto/setups'],
+      ['/discover/candidates', '/auto/setups?s=candidate'],
+      ['/discover/candidates/', '/auto/setups?s=candidate'],
+      ['/discover/botwatch', '/auto/setups?s=watch'],
+      ['/discover/watch', '/stock/watch'],
+      ['/discover/screener', '/stock/screener'],
+      // 계좌 → 자동매매 · 포트폴리오 · 실계좌
+      ['/account', '/auto/portfolio?a=toss'],
+      ['/account/holdings', '/auto/portfolio?a=toss'],
+      ['/account/fills', '/auto/portfolio?a=toss&t=fills'],
+      ['/account/plan', '/auto/portfolio?a=toss&t=plan'],
+      // 자동매매 옛 탭
+      ['/auto/kr', '/auto/setups?m=kr'],
+      ['/auto/us', '/auto/setups?m=us'],
+      ['/auto/paper', '/auto/portfolio?a=paper'],
+      // 지도·자료실 → 브리핑 · 자료실
+      ['/atlas', '/brief/map'],
+      ['/atlas/map', '/brief/map'],
+      ['/atlas/map/KR', '/brief/flow/KR'],
+      ['/atlas/graph', '/brief/graph'],
+      ['/atlas/knowledge', '/library'],
+      ['/atlas/library', '/library'],
+      // 세션 리포트 → 브리핑 · 오늘
+      ['/brief/reports', '/brief'],
+      // 종목 머리 → 차트 탭
+      ['/analysis/KR/005930/overview', '/analysis/KR/005930/chart'],
+    ];
+    for (const [from, to] of moved) expect(parsePath(from, memory)).toEqual({ redirect: to });
+    // 넘긴 곳은 모두 화면으로 열린다
+    for (const [, to] of moved) {
+      const r = parsePath(to.split('?')[0], memory);
+      const resolved = 'route' in r ? r : parsePath(r.redirect, memory);
+      expect('route' in resolved && resolved.route.kind === 'page').toBe(true);
+    }
     expect(parsePath('/discover/nope', memory)).toEqual({ route: { kind: 'notfound', path: '/discover/nope' } });
-    expect(setupsPath('candidate', 'KR')).toBe('/discover/setups?s=candidate&m=kr');
-    expect(setupsPath('watch')).toBe('/discover/setups?s=watch');
+    expect(parsePath('/account/nope', memory)).toEqual({ route: { kind: 'notfound', path: '/account/nope' } });
+    // 저장된 마지막 주소가 옛 주소면 그 주소로(다음 해석이 새 자리로 넘긴다)
+    expect(parsePath('/', { lastPath: '/discover/botwatch', lastAnalysis: null })).toEqual({ redirect: '/discover/botwatch' });
+    expect(route('/auto/setups')).toMatchObject({ page: 'auto', tab: 'setups' });
+    expect(route('/auto/portfolio')).toMatchObject({ page: 'auto', tab: 'portfolio' });
   });
 
-  it('개편 전 종목분석 탭 주소는 옮겨 간 절로 한 번에 넘긴다(2026-10-14 탭 · 2026-10-19 16 절)', () => {
+  it('개편 전 종목분석 탭 주소는 옮겨 간 칸으로 한 번에 넘긴다(2026-10-14 탭 · 2026-10-19 16 절 · 2026-10-21 v2)', () => {
     expect(parsePath('/analysis/KR/005930/financials', memory)).toEqual({ redirect: '/analysis/KR/005930/fundamentals' });
     expect(parsePath('/analysis/KR/005930/consensus', memory)).toEqual({ redirect: '/analysis/KR/005930/fundamentals' });
     expect(parsePath('/analysis/KR/005930/flow', memory)).toEqual({ redirect: '/analysis/KR/005930/ownership' });
     expect(parsePath('/analysis/US/BRK.B/relations', memory)).toEqual({ redirect: '/analysis/US/BRK.B/business' });
     expect(parsePath('/analysis/US/NVDA/scenarios', memory)).toEqual({ redirect: '/analysis/US/NVDA/summary' });
     expect(parsePath('/analysis/US/NVDA/bot', memory)).toEqual({ redirect: '/analysis/US/NVDA/summary' });
+    expect(parsePath('/analysis/US/NVDA/info', memory)).toEqual({ redirect: '/analysis/US/NVDA/summary' });
     expect(analysisPath('KR', '005930', 'financials')).toBe('/analysis/KR/005930/fundamentals');
+    expect(analysisPath('KR', '005930', 'overview')).toBe('/analysis/KR/005930/chart');
     expect(parsePath('/analysis', { lastPath: null, lastAnalysis: '/analysis/KR/005930/flow' })).toEqual({ redirect: '/analysis/KR/005930/ownership' });
+    expect(parsePath('/analysis', { lastPath: null, lastAnalysis: '/analysis/KR/005930/overview' })).toEqual({ redirect: '/analysis/KR/005930/chart' });
     const moved: [string, string][] = [
       ['cover', 'summary'],
       ['earnings', 'fundamentals'],
@@ -412,12 +474,13 @@ describe('주소 규칙(§3)', () => {
       ['risks', 'news'],
     ];
     for (const [from, to] of moved) expect(parsePath(`/analysis/KR/005930/${from}`, memory)).toEqual({ redirect: `/analysis/KR/005930/${to}` });
-    expect(route('/analysis/KR/005930/evidence')).toMatchObject({ kind: 'page', page: 'analysis', tab: 'evidence' });
-    expect(route('/analysis/KR/005930/chart')).toMatchObject({ kind: 'page', page: 'analysis', tab: 'chart' });
+    expect(route('/analysis/KR/005930/evidence')).toMatchObject({ kind: 'page', page: 'stock', tab: 'evidence' });
+    expect(route('/analysis/KR/005930/chart')).toMatchObject({ kind: 'page', page: 'stock', tab: 'chart' });
+    expect(route('/analysis/KR/005930/nope').kind).toBe('notfound');
   });
 
   it('종목 없는 종목분석과 없는 주소', () => {
-    expect(route('/analysis')).toEqual({ kind: 'page', page: 'analysis', tab: 'overview', market: null, symbol: null });
+    expect(route('/analysis')).toEqual({ kind: 'page', page: 'stock', tab: 'chart', market: null, symbol: null });
     expect(route('/auto/xx').kind).toBe('notfound');
     expect(route('/nope').kind).toBe('notfound');
   });
@@ -427,7 +490,7 @@ describe('주소 규칙(§3)', () => {
     expect(normalizePath('/auto//kr')).toBe('/auto/kr');
     expect(normalizePath('//evil.example/x')).toBe('/evil.example/x');
     expect(route('//brief')).toMatchObject({ kind: 'page', page: 'brief', tab: 'today' });
-    expect(route('/auto//us')).toMatchObject({ kind: 'page', page: 'auto', tab: 'us' });
+    expect(route('/auto//review')).toMatchObject({ kind: 'page', page: 'auto', tab: 'review' });
   });
 
   it('저장된 마지막 주소는 검증한 뒤에만 쓴다', () => {
@@ -438,7 +501,7 @@ describe('주소 규칙(§3)', () => {
     expect(validStoredPath('/analysis/US/BRK.B/overview')).toBe('/analysis/US/BRK.B/overview');
     expect(validStoredPath('//evil.example')).toBeNull();
     expect(parsePath('/analysis', { lastPath: null, lastAnalysis: '//evil.example/x' })).toEqual({
-      route: { kind: 'page', page: 'analysis', tab: 'overview', market: null, symbol: null },
+      route: { kind: 'page', page: 'stock', tab: 'chart', market: null, symbol: null },
     });
   });
 });

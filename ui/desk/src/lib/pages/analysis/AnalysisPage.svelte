@@ -6,6 +6,10 @@
    *   → 절 탭(차트 바로 밑, 고정) → 지금 탭의 절 하나(2026-10-19 정민님 — 진짜 탭) → 근거 접힘. 주소의 마지막 칸 = 그 탭, `chart` = 차트 작업면.
    * 원천 = §19 조회 모델: 분석 정본(`ui.instrument_overview.v1`, 절마다 요청 — 절이 화면 가까이 올 때만) · lake 완료 일봉(`ui.instrument_chart.v1`) ·
    * 러너 사실(`ui.runtime_instrument.v1`) · 계획(`ui.symbol_plan.v1`) · 실시간(수집기). 시장은 주소(= 검색 결과의 analysis_market)가 정한다.
+   * 2026-10-21 정보구조 v2(종목 · 종목분석): 맨 위 고정 탭 [차트 · 호가·체결 · 종목정보](스크롤해도 머리 밑에 붙어 따라온다) → 기본정보 한 줄
+   * (이름 · ♥ · 현재가 · 등락 · 세션 · 수신 시각 · 섹터 칩) → 그 탭. 차트 = 차트 크게 + 오른쪽 레일(호가 · 셋업 · 관리), 호가·체결 = 10단 호가 ·
+   * 장중 투자자 수급 · 프로그램, 종목정보 = 절 목차 + 지금 절(요약 · 실적·밸류 · 사업/ETF 구성 · 수급·주주 · 섹터 · 공시·뉴스·일정) + 근거.
+   * 주소 칸 = `chart` · `book` · 절 id(nav.ts ANALYSIS_TABS). 차트 작업면(전체 화면)은 차트의 [크게]가 연다(주소 없음). 화면 재설계는 v2 2단계.
    * 화면은 값을 만들지 않는다: 없는 값은 서버 사유·공백 줄. 머리의 현재가·등락은 수집기 값(서버 10진 문자열, 등락 = 서버가 전일 종가로 계산)이고,
    * 없으면 마지막 일봉 종가다. 닫힌 장에서 서버 등락이 0 이면(직전 세션이 아니라 오늘 기준) 0.00% 를 그리지 않는다(명세 문제 15).
    */
@@ -18,7 +22,7 @@
   import { currentError, describeError, type FetchError } from '../../data/protocol';
   import { kstStamp } from '../../format';
   import { say } from '../../glossary';
-  import { analysisPath } from '../../nav';
+  import { ANALYSIS_TABS, analysisPath, analysisTop, tabPath } from '../../nav';
   import { now } from '../../now.svelte';
   import { router } from '../../router.svelte';
   import InterestHeart from '../../shell/InterestHeart.svelte';
@@ -54,6 +58,7 @@
   import ChartReadLine from './chart/ChartReadLine.svelte';
   import ChartWorkspace from './chart/ChartWorkspace.svelte';
   import ChartPanel from './ChartPanel.svelte';
+  import OrderBookPanel from './OrderBookPanel.svelte';
   import OrderTicket from './OrderTicket.svelte';
   import { chartPrefs, setReading } from './chartPrefs.svelte';
   import FlowDays from './FlowDays.svelte';
@@ -538,10 +543,6 @@
   });
   const recentSymbols = $derived(recent.symbols());
 
-  function tabHref(t: string): string | null {
-    return market && symbol ? analysisPath(market, symbol, t) : null;
-  }
-
   /** 머리 분류 이름(G10) — 백엔드 한국어 이름(국장 = KIS 이름, 미장 = 선언 매핑), 없으면 생산자 분류 원문과 그 이유(툴팁). */
   function className(key: 'sector' | 'industry'): { text: string; tip: string | null } | null {
     const raw = field(identity, key);
@@ -585,11 +586,23 @@
     const first = lastTab === null;
     lastTab = key;
     if (isSectionId(t)) untrack(() => jump(t));
-    else if (t === 'overview' && !first) window.scrollTo({ top: 0 });
+    else if (!first) window.scrollTo({ top: 0 });
   });
-  const workspaceOpen = $derived(tab === 'chart' && !!mkt && !!symbol);
+  /** 위 고정 탭(v2) — 주소 칸이 `chart` · `book` 이면 그 탭, 절이면 종목정보. */
+  const top = $derived(analysisTop(tab));
+  // 호가·체결 탭의 일별 투자자 수급은 수급·주주 절과 같은 본문(flow)을 쓴다 — 탭이 열리면 그 본문을 묻는다.
+  $effect(() => {
+    if (top === 'book' && mkt && symbol) untrack(() => onneed('ownership'));
+  });
+  /** 차트 작업면(전체 화면) — v2 에서 주소 `chart` 는 차트 탭이므로 작업면은 주소 없이 [크게]로 연다. 종목이 바뀌면 닫는다. */
+  let bigOpen = $state(false);
+  $effect(() => {
+    void `${market}/${symbol}`;
+    bigOpen = false;
+  });
+  const workspaceOpen = $derived(bigOpen && !!mkt && !!symbol);
   function closeWorkspace() {
-    if (market && symbol) router.navigate(analysisPath(market, symbol, 'overview'), true);
+    bigOpen = false;
   }
 </script>
 
@@ -648,9 +661,18 @@
   {/if}
 {/snippet}
 
-<PageFrame page="analysis" {tab} {tabHref}>
-  {#snippet nav()}{/snippet}
-  {#snippet lead()}
+<PageFrame page="stock" tab="analysis" tabHref={(t) => tabPath('stock', t)}>
+  <div class="ana">
+    {#if mkt && symbol}
+      <!-- 위 고정 탭(v2): 스크롤해도 머리(상단 바 · 주의 띠) 밑에 붙어 따라온다. 주소가 있는 이동이라 링크 목록(aria-current). -->
+      <nav class="atabs" aria-label="종목분석 탭">
+        <ul>
+          {#each ANALYSIS_TABS as t (t.id)}
+            <li><a href={router.href(analysisPath(mkt, symbol, t.id))} aria-current={t.id === top ? 'page' : undefined}>{t.label}</a></li>
+          {/each}
+        </ul>
+      </nav>
+    {/if}
     {#if market && symbol}
       <!-- 머리(정민님 10-19 시안): 이름 · ♥ · 가격 줄 · 코드·거래소 · 섹터 칩 · 업종. 봇 이야기는 오른쪽 셋업 칸과 자동매매. -->
       <header class="sym" aria-label="선택한 종목" bind:this={symEl}>
@@ -696,19 +718,15 @@
         <AnalysisRequestLine line={reqLine} busy={analysisRequest.busy} onretry={() => void analysisRequest.ask()} />
       </header>
     {/if}
-  {/snippet}
-
-  {#snippet above()}
     {#if mkt && symbol}
       {@const hs = head.state}
       {#if hs.error && !hs.env}<ErrorState error={hs.error} pending={hs.pending} onretry={() => headReq && head.reload(headReq)} />{/if}
       {#if headData && !headData.content}<Blank reason={headData.blank_reason} />{/if}
     {/if}
-  {/snippet}
-
   {#if market && symbol && !valid}
     <Blank reason="시장 {market} — 종목분석은 국장(KR)·미장(US)만(주소의 시장 값이 러너 어휘가 아님)" />
   {:else if mkt && symbol}
+    {#if top === 'chart'}
     <div class="doc">
       <div class="main">
         <SummaryLines plan={planData} error={plan.error} pending={plan.pending} since={plan.since} onretry={() => plan.retry()} />
@@ -726,20 +744,44 @@
             {marks}
             {tf}
             ontf={(next) => (tf = next)}
-            height={400}
+            height={560}
             budget
             onretry={panelReload}
             onmark={openEvent}
             anchor={anchorTs}
             onanchor={(ts) => (anchor = ts === null ? null : { key: anchorKey, ts })}
-            bigHref={router.href(analysisPath(mkt, symbol, 'chart'))}
+            onbig={() => (bigOpen = true)}
             setupsInRail
           />
           {#if !chartPrefs.reading && panel.env?.data.tf === 'D1'}
             <ChartReadLine overlays={panel.env.data.overlays} technicals={tech} onread={() => setReading(true)} />
           {/if}
         </div>
-
+      </div>
+      <aside class="rail-col">
+        <div class="rail-in">
+          <AnalysisRail market={mkt} {live} bot={bot.state.env} setups={dailySetups} bars={daily?.bars ?? []} selected={selectedSetup} onpick={pickSetup} loaded={daily?.tf === 'D1'} />
+        </div>
+      </aside>
+    </div>
+    {:else if top === 'book'}
+    <!-- 호가·체결(v2): 10단 호가(국장 — 미장은 수집기가 주는 단계까지) · 장중 투자자 수급 · 프로그램 · 일별 투자자 수급(국장). 배치는 v2 2단계. -->
+    <div class="book">
+      <section aria-labelledby="book-depth">
+        <h3 class="sub first" id="book-depth">호가</h3>
+        <OrderBookPanel {live} market={mkt} depth={10} />
+      </section>
+      <section aria-labelledby="book-flow">
+        <h3 class="sub first" id="book-flow">장중 수급 · 프로그램</h3>
+        <FlowIntradayPanel market={mkt} env={flowNow.state.env} error={flowNow.state.error} pending={flowNow.state.pending} onretry={() => flowNowReq && flowNow.reload(flowNowReq)} />
+        {#if mkt === 'KR'}
+          <h3 class="sub">투자자 수급(일별)</h3>
+          <FlowDays daily={flowBody?.investor_daily ?? null} blank={flowBody?.investor_blank_reason ?? null} />
+        {/if}
+      </section>
+    </div>
+    {:else}
+    <div class="main">
         <SectionIndex market={mkt} {symbol} onjump={jump} head={foldedHead} watch={symEl} fund={fundClass !== null} active={activeSection} />
 
         <div class="sections">
@@ -916,15 +958,8 @@
           </details>
           {/key}
         </div>
-      </div>
-
-      <aside class="rail-col">
-        <div class="rail-in">
-          <AnalysisRail market={mkt} {live} bot={bot.state.env} setups={dailySetups} bars={daily?.bars ?? []} selected={selectedSetup} onpick={pickSetup} loaded={daily?.tf === 'D1'} />
-        </div>
-      </aside>
     </div>
-
+    {/if}
     {#if workspaceOpen}
       <ChartWorkspace
         title={`${displayName ?? symbol} ${symbol}`}
@@ -974,6 +1009,7 @@
       {/if}
     </div>
   {/if}
+  </div>
   {#if mkt && symbol}
     <OrderTicket market={mkt} {symbol} name={displayName} prefill={orderPrefill} instrumentIds={botData?.instrument_ids ?? []} quote={liveQuote ? { price: liveQuote.price, bid: liveQuote.bid, ask: liveQuote.ask } : null} change={liveQuote?.change_pct ?? null} />
   {/if}
@@ -1087,6 +1123,63 @@
   .note {
     font-size: var(--fs-13);
     color: var(--ink3);
+  }
+
+  /* v2 종목분석 몸통 — 고정 탭 높이를 절 목차(SectionIndex, 역시 머리 밑에 붙는다)가 이어 붙도록 넘긴다. */
+  .ana {
+    --analysis-tabs-h: 44px;
+    display: grid;
+    gap: var(--sp-16);
+    min-width: 0;
+  }
+
+  /* 위 고정 탭(v2): 머리 밑에 붙어 따라온다. 구획은 아래 가는 선 하나, 고른 탭 = 잉크 600 + 2px 밑줄(PageFrame 서브탭과 같은 말). */
+  .atabs {
+    position: sticky;
+    top: var(--masthead-h);
+    z-index: 6;
+    height: var(--analysis-tabs-h);
+    background: var(--bg);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .atabs ul {
+    display: flex;
+    height: 100%;
+  }
+
+  .atabs a {
+    display: inline-flex;
+    align-items: center;
+    height: 100%;
+    padding: 0 14px;
+    font-size: var(--fs-body);
+    white-space: nowrap;
+    color: var(--ink2);
+  }
+
+  .atabs a:hover {
+    color: var(--ink);
+  }
+
+  .atabs a[aria-current='page'] {
+    color: var(--ink);
+    font-weight: 600;
+    box-shadow: inset 0 -2px 0 var(--ink);
+  }
+
+  .book {
+    display: grid;
+    grid-template-columns: minmax(280px, 420px) minmax(0, 1fr);
+    gap: var(--sp-16) var(--sp-24);
+    align-items: start;
+    min-width: 0;
+  }
+
+  @media (max-width: 1100px) {
+    .book {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 
   /* 문서(왼쪽) + 레일(오른쪽, 페이지와 함께 올라감) — D2 C안. 좁으면 레일이 차트 아래로. */

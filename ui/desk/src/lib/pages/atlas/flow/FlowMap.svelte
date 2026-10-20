@@ -89,11 +89,11 @@
   const doc = $derived<SectorGraphData | null>(gState.env?.data ?? null);
   const map = $derived<MarketMapData | null>(mState.env?.data ?? null);
 
-  // 주소로 온 자리(/atlas/map/:market(/:이름) — 브리핑 섹터 구역·섹터 퀵, §5.7.2) → 한 번 맡긴다.
+  // 주소로 온 자리(/brief/flow/:market(/:이름) — 브리핑 섹터 구역·섹터 퀵, §5.7.2 · 옛 /atlas/map/:market) → 한 번 맡긴다.
   let lastEntry = '';
   $effect(() => {
     const r = router.route;
-    if (r.kind !== 'page' || r.page !== 'atlas' || r.tab !== 'map' || (r.market !== 'KR' && r.market !== 'US')) return;
+    if (r.kind !== 'page' || r.page !== 'brief' || r.tab !== 'flow' || (r.market !== 'KR' && r.market !== 'US')) return;
     const k = `${r.market}|${r.symbol ?? ''}`;
     if (k === lastEntry) return;
     lastEntry = k;

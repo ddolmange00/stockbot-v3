@@ -1,9 +1,10 @@
 /**
- * 정보구조 — plan/UI.md §3 (페이지 7 · 레일 순서 = 하루 동선; 시장 후보 서브탭 = 셋업 · 관심 · 회사 순위, 2026-10-20 개편).
+ * 정보구조 — plan/UI.md §3. 2026-10-21 정민님 승인 v2: 상위 메뉴 5 = 브리핑 · 자동매매 · 종목 · 시스템 · 자료실(레일 순서 = 숫자키 1–5).
  * 이 파일은 이름·주소만 담는다. 서브탭별 명세는 각 페이지 청크에 있다(자리표시 페이지 = pages/<page>/spec.ts, 브리핑 = pages/brief/board.ts).
+ * 옛 페이지(시장 후보 · 계좌 · 지도·자료실)의 주소는 라우터가 새 자리로 넘긴다(router.svelte.ts `legacyRedirect`).
  */
 
-export const PAGE_IDS = ['brief', 'auto', 'discover', 'analysis', 'account', 'system', 'atlas'] as const;
+export const PAGE_IDS = ['brief', 'auto', 'stock', 'system', 'library'] as const;
 export type PageId = (typeof PAGE_IDS)[number];
 
 export interface TabDef {
@@ -13,7 +14,7 @@ export interface TabDef {
 
 export interface PageDef {
   id: PageId;
-  /** 숫자키 1–7 */
+  /** 숫자키 1–5 */
   key: string;
   label: string;
   /** 폰 하단 탭 바에 쓰는 짧은 이름 */
@@ -27,11 +28,16 @@ export const PAGES: readonly PageDef[] = [
     key: '1',
     label: '브리핑',
     short: '브리핑',
+    // v2: 오늘 = 옛 오늘 보드 + 세션 리포트(장전 · 장중 · 장마감은 오늘 안의 단계). 시장 지도 · 관계망 · 흐름·회전은 옛 지도·자료실에서,
+    // 캘린더 · 매크로는 옛 '캘린더·매크로' 한 탭을 나눴다.
     tabs: [
-      { id: 'today', label: '오늘 보드' },
-      { id: 'calendar', label: '캘린더·매크로' },
+      { id: 'today', label: '오늘' },
+      { id: 'map', label: '시장 지도' },
+      { id: 'graph', label: '관계망' },
+      { id: 'flow', label: '흐름·회전' },
+      { id: 'macro', label: '매크로' },
+      { id: 'calendar', label: '캘린더' },
       { id: 'events', label: '이벤트' },
-      { id: 'reports', label: '세션 리포트' },
     ],
   },
   {
@@ -39,63 +45,29 @@ export const PAGES: readonly PageDef[] = [
     key: '2',
     label: '자동매매',
     short: '자동매매',
-    tabs: [
-      { id: 'kr', label: '국장' },
-      { id: 'us', label: '미장' },
-      { id: 'portfolio', label: '포트폴리오' },
-      { id: 'review', label: '복기·검증' },
-      { id: 'paper', label: '모의투자' },
-    ],
-  },
-  {
-    id: 'discover',
-    key: '3',
-    label: '시장 후보',
-    short: '후보',
-    // 2026-10-20 정민님 승인: 셋업(셋업 → 워치 → 후보 → 보유 한 표) · 관심 · 회사 순위. 옛 후보 · 워치 탭은 셋업의 칩으로
-    // (LEGACY_DISCOVER_TAB), 장기 편입 후보(core)는 회사 순위의 팩터 스크린과 같은 값이라 없앴다.
+    // v2: 셋업 = 옛 시장 후보 셋업 + 자동매매 국장 · 미장, 포트폴리오 = 섀도우 · 모의투자 · 실계좌(TOSS, 옛 계좌 페이지) — 안쪽 선택은 `?a=`.
     tabs: [
       { id: 'setups', label: '셋업' },
-      { id: 'watch', label: '관심' },
-      { id: 'screener', label: '회사 순위' },
+      { id: 'portfolio', label: '포트폴리오' },
+      { id: 'review', label: '복기·검증' },
     ],
   },
   {
-    id: 'analysis',
-    key: '4',
-    label: '종목분석',
-    short: '분석',
-    // 2026-10-14 개편(D1·D2 승인): 탭이 아니라 한 문서의 절. 2026-10-19 정민님 변경 1 — 16 → 6 절(pages/analysis/sections/sections.ts).
-    // 주소의 마지막 칸은 그 절로 스크롤할 자리다. `overview` = 맨 위(종목 머리), `evidence` = 맨 아래 접힌 근거(목차 밖),
-    // `chart` 는 절이 아니라 차트 작업면(전체 화면 — 차트의 크게 단추)을 연다.
+    id: 'stock',
+    key: '3',
+    label: '종목',
+    short: '종목',
+    // v2: 종목분석(주소 `/analysis/:시장/:종목/:칸` 그대로) · 관심종목(옛 시장 후보 · 관심) · 회사순위(옛 시장 후보 · 회사 순위).
+    // 종목분석 안의 고정 탭(차트 · 호가·체결 · 종목정보)은 ANALYSIS_TABS, 종목정보 하위 절은 pages/analysis/sections/sections.ts.
     tabs: [
-      { id: 'overview', label: '종목 머리' },
-      { id: 'summary', label: '요약' },
-      { id: 'fundamentals', label: '실적·밸류' },
-      { id: 'business', label: '사업' },
-      // 펀드(ETF · ETP)에만 있는 절(plan/UI.md §26.3) — 사업 자리에. 그 밖의 종목은 목차에 없고, 이 주소로 오면 옮길 절이 없어 머리에 머문다.
-      { id: 'fund', label: 'ETF 구성' },
-      { id: 'ownership', label: '수급·주주' },
-      { id: 'sector', label: '섹터' },
-      { id: 'news', label: '공시·뉴스·일정' },
-      { id: 'evidence', label: '근거' },
-      { id: 'chart', label: '차트 크게' },
-    ],
-  },
-  {
-    id: 'account',
-    key: '5',
-    label: '계좌',
-    short: '계좌',
-    tabs: [
-      { id: 'holdings', label: '보유·현금' },
-      { id: 'fills', label: '체결' },
-      { id: 'plan', label: '계획 준수' },
+      { id: 'analysis', label: '종목분석' },
+      { id: 'watch', label: '관심종목' },
+      { id: 'screener', label: '회사순위' },
     ],
   },
   {
     id: 'system',
-    key: '6',
+    key: '4',
     label: '시스템',
     short: '시스템',
     tabs: [
@@ -107,16 +79,12 @@ export const PAGES: readonly PageDef[] = [
     ],
   },
   {
-    id: 'atlas',
-    key: '7',
-    label: '지도·자료실',
-    short: '지도',
-    tabs: [
-      { id: 'map', label: '시장 지도' },
-      { id: 'graph', label: '관계망' },
-      { id: 'knowledge', label: '지식' },
-      { id: 'library', label: '자료실' },
-    ],
+    id: 'library',
+    key: '5',
+    label: '자료실',
+    short: '자료실',
+    // v2: 옛 지식 + 자료실을 한 화면에(차이가 없음 — 정민님). 탭이 하나라 서브탭 줄은 그리지 않는다(PageFrame).
+    tabs: [{ id: 'library', label: '자료실' }],
   },
 ];
 
@@ -126,24 +94,51 @@ export function pageDef(id: PageId): PageDef {
   return def;
 }
 
-/** 기본 서브탭이 페이지 주소 자체인 페이지(§3 주소 규칙: /brief, /account). */
-const BARE_DEFAULT: Partial<Record<PageId, string>> = { brief: 'today', account: 'holdings' };
+/** 기본 서브탭이 페이지 주소 자체인 페이지(§3 주소 규칙: /brief, /library). */
+const BARE_DEFAULT: Partial<Record<PageId, string>> = { brief: 'today', library: 'library' };
 
-/** 서브탭 주소. 종목분석은 종목이 있어야 하므로 analysisPath 를 쓴다. */
+/** 서브탭 주소. 종목분석은 종목이 있어야 하므로 analysisPath 를 쓴다(`tabPath('stock', 'analysis')` = `/analysis` — 마지막 종목). */
 export function tabPath(page: PageId, tab: string): string {
+  if (page === 'stock' && tab === 'analysis') return '/analysis';
   if (BARE_DEFAULT[page] === tab) return `/${page}`;
   return `/${page}/${tab}`;
 }
 
-export function analysisPath(market: string, symbol: string, tab = 'overview'): string {
+/**
+ * 종목분석 위 고정 탭(v2): 차트 · 호가·체결 · 종목정보. 주소 `/analysis/:시장/:종목/:칸` 의 칸 = `chart` · `book` · 종목정보 절 id.
+ */
+export const ANALYSIS_TABS = [
+  { id: 'chart', label: '차트' },
+  { id: 'book', label: '호가·체결' },
+  { id: 'info', label: '종목정보' },
+] as const;
+export type AnalysisTop = (typeof ANALYSIS_TABS)[number]['id'];
+
+/** 종목정보 하위 절(주소 칸) — pages/analysis/sections/sections.ts 의 절 id 와 같다. */
+export const INFO_SECTIONS = ['summary', 'fundamentals', 'business', 'fund', 'ownership', 'sector', 'news', 'evidence'] as const;
+
+/** 주소 칸 → 위 고정 탭. */
+export function analysisTop(tab: string): AnalysisTop {
+  return tab === 'chart' || tab === 'book' ? tab : 'info';
+}
+
+/** 종목분석 주소의 마지막 칸으로 받는 값인지(차트 · 호가·체결 · 종목정보 절). */
+export function isAnalysisTab(tab: string): boolean {
+  return tab === 'chart' || tab === 'book' || (INFO_SECTIONS as readonly string[]).includes(tab);
+}
+
+export function analysisPath(market: string, symbol: string, tab = 'chart'): string {
   return `/analysis/${encodeURIComponent(market)}/${encodeURIComponent(symbol)}/${LEGACY_ANALYSIS_TAB[tab] ?? tab}`;
 }
 
 /**
- * 옛 종목분석 주소 → 지금 절. 옛 링크·저장된 마지막 주소·북마크가 그 내용을 든 절로 열리게(라우터가 이 표로 한 번에 넘긴다).
- * 2026-10-19 16 절 → 6 절(정민님 변경 1) · 2026-10-14 전 탭(컨센서스는 실적 안, 관계·섹터는 사업 안 — 명세 전수 대응표).
+ * 옛 종목분석 주소 → 지금 칸. 옛 링크·저장된 마지막 주소·북마크가 그 내용을 든 칸으로 열리게(라우터가 이 표로 한 번에 넘긴다).
+ * 2026-10-21 v2: 종목 머리(`overview`) = 기본 탭 차트, `info` = 종목정보 첫 절(요약). 2026-10-19 16 절 → 6 절(정민님 변경 1) ·
+ * 2026-10-14 전 탭(컨센서스는 실적 안, 관계·섹터는 사업 안 — 명세 전수 대응표).
  */
 export const LEGACY_ANALYSIS_TAB: Readonly<Record<string, string>> = {
+  overview: 'chart',
+  info: 'summary',
   cover: 'summary',
   earnings: 'fundamentals',
   statements: 'fundamentals',
@@ -172,8 +167,35 @@ export const LEGACY_DISCOVER_TAB: Readonly<Record<string, string>> = {
 
 /** 셋업 탭을 그 칩(· 시장)으로 여는 앱 안 주소(`chip` = `?s=` 값 — candidate · watch · held · all). */
 export function setupsPath(chip: 'candidate' | 'watch' | 'held' | 'all', market?: 'KR' | 'US'): string {
-  return `/discover/setups?s=${chip}${market ? `&m=${market.toLowerCase()}` : ''}`;
+  return `/auto/setups?s=${chip}${market ? `&m=${market.toLowerCase()}` : ''}`;
 }
+
+/** 자동매매 · 셋업을 그 시장으로 여는 앱 안 주소(옛 자동매매 국장 · 미장 탭 자리). */
+export function autoSetupsPath(market: 'KR' | 'US'): string {
+  return `/auto/setups?m=${market.toLowerCase()}`;
+}
+
+/** 자동매매 · 포트폴리오 안쪽 계좌(`?a=`): 섀도우(기본) · 모의투자 · 실계좌(TOSS — 옛 계좌 페이지, 안쪽 `?t=` 보유·현금 · 체결 · 계획 준수). */
+export const PORTFOLIO_ACCOUNTS = [
+  { id: 'shadow', label: '섀도우' },
+  { id: 'paper', label: '모의투자' },
+  { id: 'toss', label: '실계좌(TOSS)' },
+] as const;
+export type PortfolioAccount = (typeof PORTFOLIO_ACCOUNTS)[number]['id'];
+export const TOSS_TABS = [
+  { id: 'holdings', label: '보유·현금' },
+  { id: 'fills', label: '체결' },
+  { id: 'plan', label: '계획 준수' },
+] as const;
+
+/** 포트폴리오를 그 계좌(· 실계좌 안쪽 탭)로 여는 앱 안 주소. */
+export function portfolioPath(account: PortfolioAccount, toss?: string): string {
+  if (account === 'shadow') return '/auto/portfolio';
+  return `/auto/portfolio?a=${account}${account === 'toss' && toss && toss !== 'holdings' ? `&t=${toss}` : ''}`;
+}
+
+/** 앱 안 링크 · 옛 주소 이동에서 그대로 가져가는 쿼리(셋업 칩 `s` · 시장 `m` · 포트폴리오 계좌 `a` · 실계좌 탭 `t`). */
+export const KEPT_QUERY = ['s', 'm', 'a', 't'] as const;
 
 export function defaultTab(page: PageId): string {
   return pageDef(page).tabs[0].id;

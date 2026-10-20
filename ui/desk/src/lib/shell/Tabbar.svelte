@@ -1,19 +1,18 @@
 <script lang="ts">
   /**
-   * 폰(≤760px) 하단 탭 바 5칸 — 브리핑 · 자동매매 · 후보 · 분석 · 더보기(§4.4, ML-060 폰 재구성).
-   * 더보기 = 아래 시트(계좌 · 시스템 · 지도·자료실 · 검색 · 데이터 신선도).
+   * 폰(≤760px) 하단 탭 바 6칸 — 상위 메뉴 다섯(브리핑 · 자동매매 · 종목 · 시스템 · 자료실, 2026-10-21 정보구조 v2) · 더보기.
+   * 더보기 = 아래 시트(검색 · 테마 · 모션 줄이기 · 데이터 신선도).
    */
-  import { defaultTab, pageDef, tabPath, type PageId } from '../nav';
+  import { PAGES, defaultTab, pageDef, tabPath, type PageId } from '../nav';
   import { router } from '../router.svelte';
   import { PAGE_ICON } from './icons';
   import { overlays } from './overlay.svelte';
 
-  const SLOTS: PageId[] = ['brief', 'auto', 'discover', 'analysis'];
+  const SLOTS: readonly PageId[] = PAGES.map((p) => p.id);
   const current = $derived(router.route.kind === 'page' ? router.route.page : null);
-  const inMore = $derived(current === 'account' || current === 'system' || current === 'atlas');
 
   function href(id: PageId): string {
-    return id === 'analysis' ? '/analysis' : tabPath(id, defaultTab(id));
+    return tabPath(id, defaultTab(id));
   }
 
   function go(event: MouseEvent, id: PageId) {
@@ -32,7 +31,6 @@
   {/each}
   <button
     type="button"
-    class:on={inMore}
     aria-haspopup="dialog"
     onclick={(e) => overlays.open('drawer', { type: 'more' }, { returnFocus: e.currentTarget as HTMLElement })}
   >
@@ -54,7 +52,7 @@
       bottom: 0;
       z-index: var(--z-tabbar);
       display: grid;
-      grid-template-columns: repeat(5, minmax(0, 1fr));
+      grid-template-columns: repeat(6, minmax(0, 1fr));
       height: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px));
       padding-bottom: env(safe-area-inset-bottom, 0px);
       background: var(--glass-strong);
@@ -82,8 +80,7 @@
     color: var(--ink2);
   }
 
-  a[aria-current='page'],
-  button.on {
+  a[aria-current='page'] {
     color: var(--ink);
     font-weight: 600;
   }

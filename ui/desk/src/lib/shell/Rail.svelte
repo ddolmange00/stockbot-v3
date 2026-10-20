@@ -38,7 +38,7 @@
   const fresh = $derived(freshness(desk.safety, desk.ws));
 
   function pageHref(id: PageId): string {
-    return id === 'analysis' ? '/analysis' : tabPath(id, defaultTab(id));
+    return tabPath(id, defaultTab(id));
   }
 
   function go(event: MouseEvent, id: PageId) {

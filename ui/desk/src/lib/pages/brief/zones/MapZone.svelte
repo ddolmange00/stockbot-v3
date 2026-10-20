@@ -96,7 +96,7 @@
   }
 </script>
 
-<Zone id={ID} title={ZONES[ID].title} {meta} {folded} {ontoggle} action={{ href: `/atlas/map/${market}`, label: '지도 열기 →' }}>
+<Zone id={ID} title={ZONES[ID].title} {meta} {folded} {ontoggle} action={{ href: '/brief/map', label: '지도 열기 →' }}>
   <TopicBody state={topic} topic={topicId}>
     {#snippet skeleton()}<SkBars groups={[{ label: market === 'KR' ? '국장 섹터' : '미장 섹터', rows: MAP_SHAPE[market] }]} />{/snippet}
     {#snippet children(env)}

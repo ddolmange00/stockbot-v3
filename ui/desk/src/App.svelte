@@ -12,7 +12,7 @@
   import { loadShellFonts } from './lib/fonts';
   import { kstDay } from './lib/format';
   import { registryStatus } from './lib/reasons.svelte';
-  import { PAGES, analysisPath, pageDef, tabPath, type PageId } from './lib/nav';
+  import { KEPT_QUERY, PAGES, pageDef, tabPath, type PageId } from './lib/nav';
   import { router, type Route } from './lib/router.svelte';
   import Annunciator from './lib/shell/Annunciator.svelte';
   import { bootLines, type SplashVariant } from './lib/shell/boot';
@@ -40,11 +40,9 @@
   const LOADERS: Record<PageId, () => Promise<{ default: Component<PageProps> }>> = {
     brief: () => import('./lib/pages/brief/BriefPage.svelte'),
     auto: () => import('./lib/pages/auto/AutoPage.svelte'),
-    discover: () => import('./lib/pages/discover/DiscoverPage.svelte'),
-    analysis: () => import('./lib/pages/analysis/AnalysisPage.svelte'),
-    account: () => import('./lib/pages/account/AccountPage.svelte'),
+    stock: () => import('./lib/pages/stock/StockPage.svelte'),
     system: () => import('./lib/pages/system/SystemPage.svelte'),
-    atlas: () => import('./lib/pages/atlas/AtlasPage.svelte'),
+    library: () => import('./lib/pages/library/LibraryPage.svelte'),
   };
   const loaded = new Map<PageId, Component<PageProps>>();
 
@@ -179,7 +177,7 @@
     });
   });
 
-  // ─── 키보드: 1–7 페이지 · [ ] 서브탭 · / 와 Ctrl K 검색 · Esc 닫기. 어떤 단축키도 쓰기를 실행하지 않는다 ───
+  // ─── 키보드: 1–5 페이지 · [ ] 서브탭 · / 와 Ctrl K 검색 · Esc 닫기. 어떤 단축키도 쓰기를 실행하지 않는다 ───
   function openPalette() {
     if (overlays.has('palette')) {
       document.getElementById('palette-input')?.focus();
@@ -192,12 +190,11 @@
     const r = router.route;
     if (r.kind !== 'page') return;
     const tabs = pageDef(r.page).tabs;
-    const i = tabs.findIndex((t) => t.id === r.tab);
+    // 종목분석의 주소 칸(차트 · 호가·체결 · 종목정보 절)은 서브탭 '종목분석' 하나다 — 그 서브탭 주소 `/analysis` 는 마지막 종목을 연다.
+    const current = r.page === 'stock' && r.tab !== 'watch' && r.tab !== 'screener' ? 'analysis' : r.tab;
+    const i = tabs.findIndex((t) => t.id === current);
     const next = tabs[(i + dir + tabs.length) % tabs.length];
-    if (r.page === 'analysis') {
-      if (r.market && r.symbol) router.navigate(analysisPath(r.market, r.symbol, next.id));
-      return;
-    }
+    if (next.id === current) return;
     router.navigate(tabPath(r.page, next.id));
   }
 
@@ -218,7 +215,7 @@
       return;
     }
     if (editable || mod || event.altKey || event.isComposing || overlays.modal) return;
-    const digit = /^(?:Digit|Numpad)([1-7])$/.exec(code)?.[1] ?? (/^[1-7]$/.test(event.key) ? event.key : null);
+    const digit = /^(?:Digit|Numpad)([1-5])$/.exec(code)?.[1] ?? (/^[1-5]$/.test(event.key) ? event.key : null);
     if ((code === 'Slash' && !event.shiftKey) || event.key === '/') {
       event.preventDefault();
       openPalette();
@@ -241,9 +238,10 @@
     const url = new URL(anchor.href, location.href);
     if (url.origin !== location.origin || /^\/(api|ws|assets)\//.test(url.pathname) || url.hash) return;
     event.preventDefault();
-    // 시장 후보 링크는 제 시장 `?m=` · 셋업 칩 `?s=` 를 싣는다(그 밖의 쿼리는 라우터가 다시 만든다).
+    // 자동매매 · 종목 링크(옛 시장 후보 · 계좌 주소 포함)는 셋업 칩 `?s=` · 시장 `?m=` · 포트폴리오 계좌 `?a=` · 실계좌 탭 `?t=` 를 싣는다
+    // (그 밖의 쿼리는 라우터가 다시 만든다).
     const keep = new URLSearchParams();
-    if (url.pathname.startsWith('/discover/')) for (const k of ['s', 'm']) if (url.searchParams.has(k)) keep.set(k, url.searchParams.get(k)!);
+    if (/^\/(auto|stock|discover|account)\//.test(url.pathname)) for (const k of KEPT_QUERY) if (url.searchParams.has(k)) keep.set(k, url.searchParams.get(k)!);
     const qs = keep.toString();
     router.navigate(qs ? `${url.pathname}?${qs}` : url.pathname);
   }

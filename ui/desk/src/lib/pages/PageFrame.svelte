@@ -90,6 +90,8 @@
 </section>
 
 {#snippet tabs()}
+  <!-- 탭이 하나뿐인 페이지(자료실)는 서브탭 줄을 그리지 않는다. -->
+  {#if def.tabs.length > 1}
   <nav class="tabs" class:below={!!above} aria-label="{def.label} 서브탭" bind:this={nav}>
     <ul>
       {#each def.tabs as t (t.id)}
@@ -104,6 +106,7 @@
       {/each}
     </ul>
   </nav>
+  {/if}
 {/snippet}
 
 <style>

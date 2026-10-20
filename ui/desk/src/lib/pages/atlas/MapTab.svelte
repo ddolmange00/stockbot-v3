@@ -3,6 +3,7 @@
    * 시장 지도 서브탭 — 보기 셋: **지도**(트리맵, 기본 — DESK-1018 §3.2, 정민님 2026-10-18 결정 9) · **흐름**(흐름 지도 — plan/UI.md §5.7.1,
    * 2026-10-08 대표님 지시, 그대로 남김: 10-07 "구획 하나도 빼지 않는다") · **로테이션**(섹터 로테이션 히트맵 — DESK-1018 §3.6 C9′
    * `ui.sector_rotation.v1`). 고른 보기는 브라우저에만 기억(보기 설정).
+   * 2026-10-21 정보구조 v2: 브리핑 · 시장 지도 탭 = 지도만(`views=['map']`), 브리핑 · 흐름·회전 탭 = 흐름 · 로테이션. 보기가 하나면 보기 선택을 그리지 않는다.
    */
   import { demandTopics, desk } from '../../data/client.svelte';
   import type { AtlasTopicId } from '../../data/protocol';
@@ -15,13 +16,17 @@
   import TreemapView from './treemap/TreemapView.svelte';
 
   type View = 'map' | 'flow' | 'rotation';
+  let { views = ['map', 'flow', 'rotation'] }: { views?: readonly View[] } = $props();
+  const VIEW_LABEL: Record<View, string> = { map: '지도', flow: '흐름', rotation: '로테이션' };
   const KEY = 'ddolx.atlas.mapView';
+  /** 기억한 보기 — 이 자리에서 고를 수 없는 보기면 첫 보기(시장 지도 탭이 흐름으로 열리지 않게). */
   function load(): View {
     try {
       const kept = localStorage.getItem(KEY);
-      return kept === 'flow' || kept === 'rotation' ? kept : 'map';
+      const v: View = kept === 'flow' || kept === 'rotation' ? kept : 'map';
+      return views.includes(v) ? v : views[0];
     } catch {
-      return 'map';
+      return views[0];
     }
   }
   let view = $state<View>(load());
@@ -51,16 +56,9 @@
 
 {#snippet controls()}
   <Segmented label="시장" options={MARKETS} value={market} onchange={(m) => (atlasSelection.market = m)} />
-  <Segmented
-    label="지도 보기"
-    options={[
-      { id: 'map', label: '지도' },
-      { id: 'flow', label: '흐름' },
-      { id: 'rotation', label: '로테이션' },
-    ]}
-    value={view}
-    onchange={(v) => pick(v as View)}
-  />
+  {#if views.length > 1}
+    <Segmented label="지도 보기" options={views.map((id) => ({ id, label: VIEW_LABEL[id] }))} value={view} onchange={(v) => pick(v as View)} />
+  {/if}
 {/snippet}
 
 {#if view === 'map' && !(gState.env?.data && gState.env.data.market === market)}

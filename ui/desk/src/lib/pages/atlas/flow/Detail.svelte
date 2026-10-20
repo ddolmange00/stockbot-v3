@@ -272,7 +272,7 @@
         {/if}
         <div class="acts">
           <button type="button" onclick={(e) => overlays.open('drawer', { type: 'symbol', market: doc.market, code: row.code }, { returnFocus: e.currentTarget })}>빠른 보기</button>
-          <a href={router.href(tabPath('atlas', 'graph'))} onclick={() => atlasSelection.pick(doc.market, row.code)}>관계망에서 보기</a>
+          <a href={router.href(tabPath('brief', 'graph'))} onclick={() => atlasSelection.pick(doc.market, row.code)}>관계망에서 보기</a>
           <a class="pri" href={router.href(analysisPath(doc.market, row.code))}>종목분석 →</a>
           {#if !sel}<button type="button" onclick={() => onjump(pathOfRow(doc, target.row ?? 0), `I:${row.code}`)}>흐름 지도에서 보기</button>{/if}
         </div>
