@@ -1366,6 +1366,12 @@ impl ScanRuntime {
         self.parked = parked;
     }
 
+    /// Whether the grade floor parks `candidate` ([`ScanRuntime::set_parked`]): the standing
+    /// capital rank leaves it out (`runner/rank.rs`).
+    pub(crate) fn is_parked(&self, candidate: &str) -> bool {
+        self.parked.contains(candidate)
+    }
+
     /// Plans every package with an open candidate on `view.instrument`,
     /// changing nothing.
     fn plan_view(
