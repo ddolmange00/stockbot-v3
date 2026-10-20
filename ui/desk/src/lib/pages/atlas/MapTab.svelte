@@ -12,6 +12,7 @@
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import FlowMap from './flow/FlowMap.svelte';
   import RotationHeatmap from './rotation/RotationHeatmap.svelte';
+  import { router } from '../../router.svelte';
   import { atlasSelection } from './selection.svelte';
   import TreemapView from './treemap/TreemapView.svelte';
 
@@ -19,8 +20,10 @@
   let { views = ['map', 'flow', 'rotation'] }: { views?: readonly View[] } = $props();
   const VIEW_LABEL: Record<View, string> = { map: '지도', flow: '흐름', rotation: '로테이션' };
   const KEY = 'ddolx.atlas.mapView';
-  /** 기억한 보기 — 이 자리에서 고를 수 없는 보기면 첫 보기(시장 지도 탭이 흐름으로 열리지 않게). */
+  /** 기억한 보기 — 이 자리에서 고를 수 없는 보기면 첫 보기(시장 지도 탭이 흐름으로 열리지 않게). 흐름 지도 진입 주소(/brief/flow/:시장)면 흐름. */
   function load(): View {
+    const r = router.route;
+    if (views.includes('flow') && r.kind === 'page' && r.page === 'brief' && r.tab === 'flow' && r.market) return 'flow';
     try {
       const kept = localStorage.getItem(KEY);
       const v: View = kept === 'flow' || kept === 'rotation' ? kept : 'map';

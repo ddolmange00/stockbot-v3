@@ -69,7 +69,7 @@
   .sec {
     min-width: 0;
     /* 절로 스크롤하면 머리(상단 바 · 주의 띠)와 고정 목차 아래에 제목이 온다. */
-    scroll-margin-top: calc(var(--masthead-h) + 52px);
+    scroll-margin-top: calc(var(--masthead-h) + var(--analysis-tabs-h, 0px) + 52px);
   }
 
   .sec {

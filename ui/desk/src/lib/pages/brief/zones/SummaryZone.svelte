@@ -51,7 +51,8 @@
   }
 </script>
 
-<Zone id={ID} title={ZONES[ID].title} {meta} {folded} {ontoggle} action={{ href: '/brief', label: '원문 보기 →' }}>
+<!-- v2: 세션 리포트 원문은 같은 오늘 화면 아래에 이어 붙어 있다(옛 '원문 보기 →' 탭 이동 없음 — 배치는 v2 2단계). -->
+<Zone id={ID} title={ZONES[ID].title} {meta} {folded} {ontoggle}>
   {#snippet lead()}<BriefBasis />{/snippet}
   <TopicBody state={topic} topic="briefing">
     {#snippet skeleton()}

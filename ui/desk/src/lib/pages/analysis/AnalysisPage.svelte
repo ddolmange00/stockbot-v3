@@ -573,7 +573,8 @@
     tick().then(() => {
       const el = document.getElementById(sectionDomId(id === 'evidence' ? id : activeSection));
       if (!el) return;
-      const masthead = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--masthead-h')) || 0;
+      // 머리 + 위 고정 탭(v2) + 절 목차 밑에 절 머리가 보이게.
+      const masthead = (parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--masthead-h')) || 0) + (parseFloat(getComputedStyle(el).getPropertyValue('--analysis-tabs-h')) || 0);
       const top = el.getBoundingClientRect().top;
       if (id === 'evidence' || top < masthead + 52 || top > window.innerHeight) el.scrollIntoView({ block: 'start' });
     });
@@ -1257,7 +1258,7 @@
   }
 
   .sub.part {
-    scroll-margin-top: calc(var(--masthead-h) + 52px);
+    scroll-margin-top: calc(var(--masthead-h) + var(--analysis-tabs-h, 0px) + 52px);
   }
 
   /* 한 행에 두 블록(정민님 10-19) — 좁은 블록 둘을 나란히, 1100px 이하 위아래. 칸 안 블록은 위에서부터 자기 폭. */
@@ -1314,7 +1315,7 @@
   }
 
   .evid {
-    scroll-margin-top: calc(var(--masthead-h) + 52px);
+    scroll-margin-top: calc(var(--masthead-h) + var(--analysis-tabs-h, 0px) + 52px);
   }
 
   .evid > summary {
