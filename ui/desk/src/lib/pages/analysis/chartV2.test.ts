@@ -52,9 +52,12 @@ describe('로트 체결 표식 — 사실만', () => {
       f('2', 'BUY', '5', '2026-10-02T01:00:00Z'),
       f('4', 'SELL', '10', '2026-10-04T01:00:00Z'),
       f('5', 'BUY', '3', null),
+      f('6', 'HOLD', '3', '2026-10-05T01:00:00Z'),
     ]);
     expect(events.map((e) => e.label)).toEqual(['진입', '추가 매수', '분할 청산', '최종 청산']);
     expect(undated).toBe(1);
+    // 서버 side 어휘(BUY · SELL) 밖의 값은 매도로 치지 않고 뺀다.
+    expect(lotCallouts([f('7', 'HOLD', '1', '2026-10-05T01:00:00Z')]).unknownSide).toBe(1);
   });
 });
 

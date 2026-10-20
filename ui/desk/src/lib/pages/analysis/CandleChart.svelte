@@ -1092,8 +1092,12 @@
   }
 
   /** v2 — 저장된 그림 + 그리는 중인 그림(미리보기)을 지금 봉 번호로 옮겨 그린다. 이 봉 단위에 없는 시각은 가장 가까운 봉. */
+  /** 마지막으로 그림 칸에 그린 것이 있었나 — 그림이 없고 그릴 것도 없으면 실시간 봉마다 다시 그리지 않는다. */
+  let drewAny = false;
   function applyDrawings() {
     if (!v2 || !palette) return;
+    const busy = drawings.length > 0 || (tool !== 'cross' && drawPts.length > 0);
+    if (!busy && !drewAny) return;
     const c = palette;
     const dates = bars.map((b) => b.date);
     const ts = times && times.length === bars.length ? times : null;
@@ -1116,6 +1120,7 @@
     }
     const sans = cssColor('--f-sans', 'sans-serif');
     drawLayer.set(list, c.ink, c.accent, `13px ${sans}`, `11px ${c.mono}`, (p) => fmt.format(p));
+    drewAny = list.length > 0;
   }
 
   $effect(() => {

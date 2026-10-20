@@ -136,17 +136,22 @@ export interface LotEvent {
   at: string;
 }
 
-/** 체결 → 표식(시각 순). 시각 없는 체결은 빼고 그 수를 돌려준다(화면이 "시각 없는 체결 n건"을 말한다). */
-export function lotCallouts(fills: readonly LotFill[]): { events: LotEvent[]; undated: number } {
+/** 체결 → 표식(시각 순). 시각 없는 체결은 빼고 그 수를 돌려준다(화면이 "시각 없는 체결 n건"을 말한다). 매매 방향 = 서버 `side`(BUY · SELL — 용어집 side), 그 밖의 값은 빼고 센다. */
+export function lotCallouts(fills: readonly LotFill[]): { events: LotEvent[]; undated: number; unknownSide: number } {
   const dated = fills.filter((f) => f.occurred_at !== null).sort((a, b) => (a.occurred_at as string).localeCompare(b.occurred_at as string));
   const events: LotEvent[] = [];
   let held = 0;
   let bought = false;
+  let unknownSide = 0;
   for (const f of dated) {
+    if (f.side !== 'BUY' && f.side !== 'SELL') {
+      unknownSide += 1;
+      continue;
+    }
     const q = Number(f.qty);
     const p = Number(f.price);
     if (!Number.isFinite(q) || !Number.isFinite(p)) continue;
-    const buy = /^(BUY|B|BID|LONG)$/i.test(f.side);
+    const buy = f.side === 'BUY';
     let kind: LotEventKind;
     if (buy) {
       kind = bought && held > 0 ? 'add' : 'entry';
@@ -162,7 +167,7 @@ export function lotCallouts(fills: readonly LotFill[]): { events: LotEvent[]; un
     }
     events.push({ id: f.fill_id, kind, label: LOT_EVENT_LABEL[kind], price: p, qty: q, at: f.occurred_at as string });
   }
-  return { events, undated: fills.length - dated.length };
+  return { events, undated: fills.length - dated.length, unknownSide };
 }
 
 // ── 사용자 그림 ──

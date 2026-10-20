@@ -222,7 +222,7 @@
 
   h2 {
     font-size: var(--fs-15);
-    font-weight: 700;
+    font-weight: 600;
     color: var(--ink);
   }
 

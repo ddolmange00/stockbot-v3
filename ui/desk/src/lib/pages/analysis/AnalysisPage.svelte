@@ -621,6 +621,7 @@
       const events: LotEvent[] = [];
       const notes: string[] = [];
       let undated = 0;
+      let unknownSide = 0;
       for (const o of outs) {
         if (o.kind !== 'ready') {
           notes.push(`로트 체결을 받지 못함 — ${o.error.message}`);
@@ -634,8 +635,10 @@
         const got = lotCallouts(d.fills);
         events.push(...got.events);
         undated += got.undated;
+        unknownSide += got.unknownSide;
       }
       if (undated) notes.push(`체결 시각이 없는 체결 ${undated}건은 표식에서 뺌`);
+      if (unknownSide) notes.push(`매매 방향(BUY · SELL) 밖 체결 ${unknownSide}건은 표식에서 뺌`);
       lotEvents = events;
       lotNote = notes.length ? notes.join(' · ') : null;
     });

@@ -261,10 +261,12 @@
   const tvMode = $derived(data?.market === 'US' && chartPrefs.view === 'tv');
 
   /** 로트 체결 → 봉 위 말풍선(시안 색 — 진입 초록 · 추가 매수 파랑 · 분할 청산 주황 · 최종 청산 빨강). 체결 시각이 든 봉, 없으면 뺀다. */
+  const NO_CALLOUTS: readonly CalloutItem[] = [];
   const LOT_STYLE: Record<LotEvent['kind'], [string, string]> = { entry: ['#bfeadc', '#0a5a47'], add: ['#d3e2ff', '#1c3d8c'], scale: ['#ffd8a8', '#7a3700'], exit: ['#e5484d', '#ffffff'] };
-  const callouts = $derived.by<CalloutItem[]>(() => {
-    const v = view;
-    if (!v2 || !v || !data || !lotEvents.length) return [];
+  // 실시간 봉은 뒤에 붙기만 하므로 봉 번호는 서버 쪽(`data`)으로 — 시세가 올 때마다 겹침을 다시 그리지 않게(빈 목록은 같은 상수).
+  const callouts = $derived.by<readonly CalloutItem[]>(() => {
+    const v = data;
+    if (!v2 || !v || !lotEvents.length) return NO_CALLOUTS;
     const zone = data.timezone ?? (data.market === 'US' ? 'America/New_York' : 'Asia/Seoul');
     let dayOf: Intl.DateTimeFormat;
     try {
@@ -272,22 +274,24 @@
     } catch {
       return [];
     }
-    const intraday = !!v.times && v.times.length === v.bars.length && isIntradayTf(data.tf);
+    const bars = v.bars ?? [];
+    const times = v.row_ts && v.row_ts.length === bars.length ? v.row_ts : null;
+    const intraday = !!times && isIntradayTf(v.tf);
     const out: CalloutItem[] = [];
     for (const e of lotEvents) {
       const ms = Date.parse(e.at);
       if (!Number.isFinite(ms)) continue;
       let idx = -1;
-      if (intraday && v.times) {
+      if (intraday && times) {
         const ts = ms / 1000;
-        for (let i = v.times.length - 1; i >= 0; i--) if (v.times[i] <= ts) { idx = i; break; }
+        for (let i = times.length - 1; i >= 0; i--) if (times[i] <= ts) { idx = i; break; }
       } else {
         const day = dayOf.format(new Date(ms));
         // 일봉 = 그 거래일 봉, 주 · 월봉 = 그 날이 든 봉(시작일이 그 날 이하인 마지막 봉).
-        for (let i = v.bars.length - 1; i >= 0; i--) if (v.bars[i].date <= day) { idx = i; break; }
+        for (let i = bars.length - 1; i >= 0; i--) if (bars[i].date <= day) { idx = i; break; }
       }
       if (idx < 0) continue;
-      const b = v.bars[idx];
+      const b = bars[idx];
       const buy = e.kind === 'entry' || e.kind === 'add';
       const [fill, ink] = LOT_STYLE[e.kind];
       out.push({ key: `lot:${e.id}`, index: idx, price: Number(buy ? b.low : b.high), price2: Number(buy ? b.high : b.low), side: buy ? 'down' : 'up', text: `${e.label} ${priceText(String(e.price))}`, fill, ink, priority: 3 });
@@ -466,7 +470,8 @@
         : key === 'structure' || key === 'orderBlocks' || key === 'fvg' ? (ov?.structure?.role ?? null)
           : null;
   /** 지표 창의 켬 표시 = 지금 차트가 그리는 것 — 예산 보기면 예산 겹침(이동평균 · 존), 아니면 고른 겹침. */
-  const indicatorItems = $derived<IndicatorItem[]>(INDICATORS.map((d) => ({ ...d, on: wanted(d.key), off: unavailable(d.key), observe: roleOf(d.key) })));
+  // v2 — 아래 칸 지표(RSI · MACD · CVD)는 늘 있고 칸마다 접기라 지표 설정 창에서 뺀다(눌러도 바뀌지 않는 줄을 두지 않게).
+  const indicatorItems = $derived<IndicatorItem[]>(INDICATORS.filter((d) => !v2 || !V2_PANES.has(d.key)).map((d) => ({ ...d, on: wanted(d.key), off: unavailable(d.key), observe: roleOf(d.key) })));
   /**
    * 지표 창에서 하나를 켜고 끔. 예산 보기(첫 화면, [차트 읽기] 꺼짐)는 고른 겹침을 그리지 않으므로(정민님 10-19 "지표 안뜨는거 대다수"),
    * 예산 보기에서 고르면 [차트 읽기]를 켜고 그 겹침을 창이 보이던 반대 상태로 둔다 — 누른 것이 바로 차트에 보인다.
@@ -680,7 +685,7 @@
         onpick={pickAnchor}
         onplotright={(owner, right) => orderDraft.plotRight(owner, right)}
         {v2}
-        callouts={v2 && groups.ev ? callouts : []}
+        callouts={v2 && groups.ev ? callouts : NO_CALLOUTS}
         {countdown}
         {tool}
         {magnet}
