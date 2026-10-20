@@ -437,6 +437,31 @@
     };
   }
 
+  /** 면 색 위 글자색 — 상대 휘도(sRGB)가 밝으면 짙은 글자, 어두우면 흰 글자. 모르는 형식 = 흰 글자. */
+  function textOn(color: string): string {
+    let r: number, g: number, b: number;
+    const hex = /^#([0-9a-f]{6})$/i.exec(color.trim());
+    const rgb = /^rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)/i.exec(color.trim());
+    if (hex) {
+      const n = parseInt(hex[1], 16);
+      [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    } else if (rgb) [r, g, b] = [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+    else return '#ffffff';
+    const lin = (v: number) => {
+      const s = v / 255;
+      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b) > 0.4 ? '#161615' : '#ffffff';
+  }
+
+  /** 레벨 이름 끝에 같은 가격이 붙어 있으면 뺀다(값 알약이 말한다) — '보유 평단 271,000' → '보유 평단'. */
+  function stripPrice(title: string, p: number): string {
+    const m = /^(.*?)[\s·]*([\d,]+(?:\.\d+)?)$/.exec(title);
+    if (!m || !m[1].trim()) return title;
+    const v = Number(m[2].replace(/,/g, ''));
+    return Number.isFinite(v) && Math.abs(v - p) < 1e-6 ? m[1].trim() : title;
+  }
+
   /** 테마 토큰 색 하나(차트 선은 CSS var 를 못 받는다). */
   function cssColor(name: string, fallback: string): string {
     return getComputedStyle(host).getPropertyValue(name).trim() || fallback;
@@ -731,7 +756,7 @@
     const pills: AxisPillItem[] = [];
     const calls: CalloutItem[] = [];
     const pillText = (v: number) => fmt.format(v);
-    const onWhite = (color: string) => (/^#(?:f|e|d|c)/i.test(color) ? '#161615' : '#ffffff');
+    const onWhite = (color: string) => textOn(color);
     // 이동평균 — 창마다 한 선(서버 값, 창이 차기 전은 비움).
     const wantMa = show.ma && overlays ? (budget ? overlays.ma.filter((m) => m.window === 20 || m.window === 60) : overlays.ma) : [];
     for (const [w, s] of maSeries) {
@@ -998,13 +1023,13 @@
     // 수평선 — 스윙 지지·저항(옛 단일 선), 52주 고저, 서버 레벨.
     for (const l of priceLines) candles.removePriceLine(l);
     priceLines = [];
-    const line = (price: string | null, color: string, style: LineStyle, title: string, axis = true) => {
+    const line = (price: string | null, color: string, style: LineStyle, title: string, axis = true, muted = false) => {
       const p = Number(price);
       if (price === null || !Number.isFinite(p)) return;
       // v2 — 축 표지는 겹치지 않는 알약으로(이름 알약 + 값 알약), 선만 라이브러리에.
       if (v2) {
         priceLines.push(candles!.createPriceLine({ price: p, color, lineWidth: 1, lineStyle: style, axisLabelVisible: false, title: '' }));
-        if (axis) pills.push({ key: `lv:${title}:${p}`, price: p, value: pillText(p), name: title, fill: color, ink: onWhite(color) });
+        if (axis) pills.push({ key: `lv:${title}:${p}`, price: p, value: pillText(p), name: stripPrice(title, p), fill: muted ? c.s1 : color, ink: muted ? c.ink2 : onWhite(color) });
         return;
       }
       priceLines.push(candles!.createPriceLine({ price: p, color, lineWidth: 1, lineStyle: style, axisLabelVisible: interactive && axis, title: axis ? title : '' }));
@@ -1021,7 +1046,8 @@
     }
     // 예산 보기: 축 표지는 봇 레벨(진입·손절·목표·평단)만 — 참고·패턴·다리·추격 선은 선만(이름은 마우스를 올린 판독 줄에서).
     // 손절선 가까움(near)은 흐린 표지라 축 표지를 달지 않는다(이름은 마우스를 올린 판독 줄에서).
-    for (const l of levels) line(l.price, toneColor(c, l.tone), toneStyle(l.tone), l.label, l.tone !== 'near' && ((!budget && !v2) || BOT_TONES.has(l.tone)));
+    // v2 — 참고 · 패턴 · 다리 · 추격 레벨도 이름 알약(흐린 면)을 단다: 선만 남으면 무엇인지 알 수 없다.
+    for (const l of levels) line(l.price, toneColor(c, l.tone), toneStyle(l.tone), l.label, l.tone !== 'near' && (v2 || !budget || BOT_TONES.has(l.tone)), v2 && !BOT_TONES.has(l.tone));
     // 고른 셋업의 E/X/H 이름표 — 가격축 오른쪽 끝(`E 28,950`). 선은 위 셋업 선이 그리므로 축 표지만.
     if (axisTags && interactive) {
       const it = overlays?.setups?.items?.find((x) => focused(x, setupFocus));

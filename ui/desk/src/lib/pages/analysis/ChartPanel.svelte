@@ -605,6 +605,7 @@
         <button type="button" class="tb" class:on={chartPrefs.reading} aria-pressed={chartPrefs.reading} use:tip={'켜면 지표 창에서 고른 겹침 · 계획 자리 · 참고 레벨(거래 집중 · 가치 영역 · 매물대 · 전일 고저)을 더해 그린다. 끄면 봉 · 거래량 · 20·60일선 · 가장 가까운 지지·저항 · 봇 레벨만.'} onclick={() => setReading(!chartPrefs.reading)}>차트 읽기</button>
       {/if}
       <span class="grow"></span>
+      {#if v2 && toolNote}<span class="older">{toolNote}</span>{/if}
       {#if pending}<LoadingNote label={TF_LABEL[tf] ?? null} {since} />{/if}
       {#if olderBusy}<span class="older">지난 {pageUnit(data.tf)} 받는 중</span>{/if}
       {#if pickNote}<span class="older">{pickNote}</span>{:else if picking}<span class="older">앵커로 쓸 봉을 누르세요</span>{/if}
@@ -623,7 +624,6 @@
     {#if tvMode}
       <TradingViewChart symbol={data.symbol} listing={live?.listing ?? null} interval={TV_INTERVAL[data.tf] ?? 'D'} {height} />
     {:else if view && view.bars.length}
-      {#if v2 && toolNote}<p class="tnote">{toolNote}</p>{/if}
       {#if v2 && saveFailed}<p class="warn">그림 저장 실패 — 이 브라우저의 저장소(localStorage)를 쓸 수 없음 · 이 화면에만 남음</p>{/if}
       <div class="cwrap" class:v2>
       {#if v2}
@@ -1137,11 +1137,6 @@
   .dt:disabled {
     color: var(--line2);
     cursor: default;
-  }
-
-  .tnote {
-    font-size: var(--fs-13);
-    color: var(--ink3);
   }
 
   @media (max-width: 700px) {

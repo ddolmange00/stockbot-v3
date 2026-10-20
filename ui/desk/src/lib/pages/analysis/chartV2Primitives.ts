@@ -49,6 +49,9 @@ function roundRect(ctx: Ctx, x: number, y: number, w: number, h: number, r: numb
   ctx.closePath();
 }
 
+/** 이름 알약을 그리는 가장 좁은 가격 칸 폭(px). */
+const NAME_MIN_WIDTH = 560;
+
 /** 가격축 알약 하나 — 가격, 축 위 값 글자, 이름(없으면 이름 알약 없음), 색, 글자색, 둘째 줄(현재가의 남은 시간). */
 export interface AxisPillItem {
   key: string;
@@ -123,6 +126,11 @@ export class AxisPills extends Base {
       ctx.font = this.nameFont;
       ctx.textBaseline = 'middle';
       ctx.textAlign = 'center';
+      // 좁은 칸(폰)에서는 이름 알약이 봉을 덮는다 — 값 알약만(이름은 범례에).
+      if (mediaSize.width < NAME_MIN_WIDTH) {
+        ctx.restore();
+        return;
+      }
       for (const p of this.laid) {
         if (!p.name) continue;
         const w = Math.ceil(ctx.measureText(p.name).width) + 12;
@@ -141,6 +149,7 @@ export class AxisPills extends Base {
 
   /** 이름 알약이 차지한 자리(말풍선이 피한다) — 마지막 그리기 기준, 칸 폭이 필요하다. */
   nameRects(width: number, measure: (s: string) => number): Rect[] {
+    if (width < NAME_MIN_WIDTH) return [];
     return this.laid.filter((p) => p.name).map((p) => {
       const w = Math.ceil(measure(p.name as string)) + 12;
       return { x: width - w - 6, y: p.top - 3, w: w + 8, h: p.h + 6 };
