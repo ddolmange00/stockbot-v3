@@ -39,7 +39,8 @@ export interface SectionDef {
 }
 
 export const SECTION_DEFS: readonly SectionDef[] = [
-  { id: 'summary', label: '요약', needs: ['report', 'consensus', 'financials'], parts: [{ report: 'cover', label: '투자 요약', company: false }], company: false },
+  // v2(시안 V2StockInfo): 요약 = '분석 리포트'(LLM 기업 리포트 · 지표 판정 — 리포트는 [리포트 받기]로만), 하위 탭 맨 끝. 주소 id 는 그대로(nav.ts INFO_SECTIONS).
+  { id: 'summary', label: '분석 리포트', needs: ['report', 'consensus', 'financials'], parts: [{ report: 'cover', label: '투자 요약', company: false }], company: false },
   {
     id: 'fundamentals',
     label: '실적·밸류',
@@ -82,9 +83,10 @@ export const SECTION_DEFS: readonly SectionDef[] = [
 /** 펀드 화면을 여는 종목 종류(심볼 마스터 `InstrumentClass`, plan/UI.md §26.0) — ETN 은 채권형 증권이라 구성이 없어 넣지 않는다. */
 export const FUND_CLASSES: readonly string[] = ['ETF', 'ETP'];
 
-/** 이 종목의 목차 절(문서 순서) — 펀드면 사업 자리에 ETF 구성, 아니면 ETF 구성 없이. 근거(목차 밖)는 빠진다. */
+/** 이 종목의 하위 탭(문서 순서, 분석 리포트 = 맨 끝 — v2 시안) — 펀드면 사업 자리에 ETF 구성, 아니면 ETF 구성 없이. 근거(목차 밖)는 빠진다. */
 export function sectionsFor(fund: boolean): readonly SectionDef[] {
-  return SECTION_DEFS.filter((d) => !d.hidden && (fund ? d.id !== 'business' : !d.fundOnly));
+  const shown = SECTION_DEFS.filter((d) => !d.hidden && (fund ? d.id !== 'business' : !d.fundOnly));
+  return [...shown.filter((d) => d.id !== 'summary'), ...shown.filter((d) => d.id === 'summary')];
 }
 
 /** 머리의 `instrument_class` 가 펀드면 그 코드, 아니거나 미상이면 null(미상은 보통 종목 화면 — 접지 않는다). */

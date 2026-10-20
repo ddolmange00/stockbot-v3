@@ -72,6 +72,7 @@
   import { InstrumentQuery } from './query.svelte';
   import AnalysisRail from './rail/AnalysisRail.svelte';
   import BookTab from './BookTab.svelte';
+  import InfoGlance from './InfoGlance.svelte';
   import ReportCover from './report/ReportCover.svelte';
   import ReportLine from './report/ReportLine.svelte';
   import SectionValues from './report/SectionValues.svelte';
@@ -594,8 +595,12 @@
   /** 위 고정 탭(v2) — 주소 칸이 `chart` · `book` 이면 그 탭, 절이면 종목정보. */
   const top = $derived(analysisTop(tab));
   // 차트 탭 오른쪽 '다음 일정' = 컨센서스 본문의 일정 블록 — 차트 탭이 열려 있을 때만 그 본문을 묻는다.
+  // 종목정보 한눈 요약 = 재무 · 수급 · 일정 본문 — 종목정보 탭이 열릴 때 묻는다.
   $effect(() => {
-    if (top === 'chart' && mkt && symbol && !need.consensus) untrack(() => (need = { ...need, consensus: true }));
+    if (!mkt || !symbol) return;
+    const want: SectionNeed[] = top === 'chart' ? ['consensus'] : top === 'info' ? ['financials', 'flow', 'consensus'] : [];
+    const add = want.filter((n) => !need[n]);
+    if (add.length) untrack(() => (need = { ...need, ...Object.fromEntries(add.map((n) => [n, true])) }));
   });
 
   // ── 러너 로트의 체결 표식(v2 차트 이벤트) — 러너 사실의 로트마다 `/runtime/position` 을 차트 탭이 보일 때만, 로트 · 수량이 바뀔 때 다시. ──
@@ -842,6 +847,19 @@
     <BookTab {live} market={mkt} flowEnv={flowNow.state.env} flowError={flowNow.state.error} flowPending={flowNow.state.pending} onflowretry={() => flowNowReq && flowNow.reload(flowNowReq)} daily={flowBody?.investor_daily ?? null} dailyBlank={flowBody?.investor_blank_reason ?? null} lastBar={lastBar} />
     {:else}
     <div class="main">
+        <!-- 한눈 요약(v2 시안 V2StockInfo) — 하위 탭 위, 넓은 화면 3열. 본문(재무 · 수급 · 일정)은 종목정보 탭이 열릴 때 받는다. -->
+        <InfoGlance
+          market={mkt}
+          fin={finBody}
+          flow={flowBody}
+          cons={consBody}
+          hrefs={{ fundamentals: router.href(analysisPath(mkt, symbol, 'fundamentals')), ownership: router.href(analysisPath(mkt, symbol, 'ownership')), news: router.href(analysisPath(mkt, symbol, 'news')), book: router.href(analysisPath(mkt, symbol, 'book')) }}
+        >
+          {#snippet pending(label: string)}
+            {@const q = label === '재무' ? fin.state : label === '일정' ? cons.state : flow.state}
+            {@render bodyState(q, q.env?.data.content ? null : (q.env?.data.blank_reason ?? null), label, () => (label === '재무' ? finReq && fin.reload(finReq) : label === '일정' ? consReq && cons.reload(consReq) : flowReq && flow.reload(flowReq)))}
+          {/snippet}
+        </InfoGlance>
         <SectionIndex market={mkt} {symbol} onjump={jump} head={foldedHead} watch={symEl} fund={fundClass !== null} active={activeSection} />
 
         <div class="sections">
