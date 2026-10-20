@@ -898,7 +898,7 @@ fn healthy_fact<'v>(view: &'v TruthView, capability: &str) -> Option<&'v Normali
     view.capabilities
         .get(&id)
         .filter(|state| state.quality == Quality::Healthy)?;
-    view.facts.get(&id)
+    view.facts.get(&id).map(AsRef::as_ref)
 }
 
 /// The view's setups (module doc, "Setup rules"), a fault for what cannot be

@@ -165,20 +165,25 @@ pub mod windows {
     /// execution pipe's keepalive still covers (`local.rs` `KEEPALIVE_COVER`,
     /// 10 s), and the command stays recoverable in `human.sqlite` for the
     /// console's next run.
-    pub const LOOP_REPLY_WAIT: Duration = Duration::from_secs(7);
+    ///
+    /// 20 s since RUNNER-LOOP-1020 (2026-10-20): a pass of the loop reached 17 s with ~200
+    /// candidates waiting (offline replay of that morning, the fixed build) and STOP went
+    /// unanswered at 7 s against 30 s passes the same morning — the command stayed recoverable
+    /// and applied minutes later. It is a wait for the loop, not a safety bound.
+    pub const LOOP_REPLY_WAIT: Duration = Duration::from_secs(20);
     /// The console's bound on one exchange: its request written, the loop's
     /// answer ([`LOOP_REPLY_WAIT`]) and the reply written back
     /// ([`IO_DEADLINE`]), with a second to spare for its own write, so the
     /// listener gives up first. A new command is two exchanges (Inspect,
     /// Apply), so a command over the slowest answered tick, with nothing else
-    /// pending to recover first, stays inside the desk's 30 s `stock-human`
+    /// pending to recover first, stays inside the desk's 55 s `stock-human`
     /// run (`surface_http::command` `DOOR_TIMEOUT`), which kills a console
     /// that overruns it and leaves its ledger lease held.
-    pub const EXCHANGE_DEADLINE: Duration = Duration::from_secs(10);
+    pub const EXCHANGE_DEADLINE: Duration = Duration::from_secs(24);
     const _: () = assert!(
         EXCHANGE_DEADLINE.as_millis() > LOOP_REPLY_WAIT.as_millis() + IO_DEADLINE.as_millis()
     );
-    const _: () = assert!(2 * EXCHANGE_DEADLINE.as_secs() < 30);
+    const _: () = assert!(2 * EXCHANGE_DEADLINE.as_secs() < 55);
     /// 20 ms apart: the whole IO_DEADLINE, then the endpoint is declared dead.
     const REBIND_ATTEMPTS: u32 = 100;
     #[derive(Clone)]

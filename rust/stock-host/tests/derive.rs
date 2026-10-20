@@ -45,6 +45,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{Datelike, NaiveDate};
@@ -290,7 +291,7 @@ fn intraday_checkpoint_preserves_minute_tail_corrections_and_source_selection() 
         fact.available_at_ns = fact.occurred_at_ns + 2 * NS + i64::from(revision) * NS;
         fact.ingested_at_ns = fact.available_at_ns;
         TruthView {
-            facts: BTreeMap::from([(CapabilityId("OHLCV.M1".into()), fact.clone())]),
+            facts: BTreeMap::from([(CapabilityId("OHLCV.M1".into()), Arc::new(fact.clone()))]),
             ..view(MarketId::Kr, FLOW, fact.ingested_at_ns, vec![])
         }
     };
@@ -953,7 +954,7 @@ fn view(market: MarketId, instrument: &str, at_ns: i64, facts: Vec<NormalizedFac
                     .find(|(route, _, _)| *route == fact.route)
                     .map(|(_, capability, _)| *capability)
                     .expect("a fixture route");
-                (CapabilityId(capability.to_string()), fact)
+                (CapabilityId(capability.to_string()), Arc::new(fact))
             })
             .collect(),
     }
@@ -2389,11 +2390,11 @@ fn confluence_is_the_level_engine_over_the_lanes_and_refolds_each_hour() {
         let mut quarter_view = view(MarketId::Kr, RECT, end + 2 * NS, vec![]);
         quarter_view
             .facts
-            .insert(CapabilityId("OHLCV.M15".into()), quarter);
+            .insert(CapabilityId("OHLCV.M15".into()), Arc::new(quarter));
         if end == kst(quarter_day, 10, 0) {
             quarter_view.facts.insert(
                 CapabilityId("OHLCV.H1".into()),
-                ranged_hour(RECT, end, 9_000, 10),
+                Arc::new(ranged_hour(RECT, end, 9_000, 10)),
             );
         }
         assert!(
@@ -3685,7 +3686,7 @@ fn with_the_minute_tape_the_session_activity_accumulates_its_minutes_not_the_pri
         let fact = minute(start);
         let at = fact.ingested_at_ns;
         let seen = TruthView {
-            facts: BTreeMap::from([(CapabilityId("OHLCV.M1".to_string()), fact.clone())]),
+            facts: BTreeMap::from([(CapabilityId("OHLCV.M1".to_string()), Arc::new(fact.clone()))]),
             ..view(MarketId::Kr, FLOW, at, Vec::new())
         };
         let out = derivation.on_view(&seen, &world.bars).expect("derived");
@@ -5046,7 +5047,7 @@ fn intraday_setups_judge_the_window_with_the_sessions_bar_so_far() {
         let mut quarter_view = view(MarketId::Kr, MOM, end + 2 * NS, vec![]);
         quarter_view
             .facts
-            .insert(CapabilityId("OHLCV.M15".into()), bar);
+            .insert(CapabilityId("OHLCV.M15".into()), Arc::new(bar));
         assert!(
             world
                 .bars

@@ -2362,7 +2362,12 @@ fn age_of(
         }
     }
     if activity {
-        match activity_is_current(view.facts.get(capability), calendar, view.market, now) {
+        match activity_is_current(
+            view.facts.get(capability).map(AsRef::as_ref),
+            calendar,
+            view.market,
+            now,
+        ) {
             None => return Age::Unknown,
             Some(false) => return Age::PriorSession,
             Some(true) => {}

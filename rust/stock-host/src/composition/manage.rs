@@ -7475,6 +7475,7 @@ fn observe_tp_lines(
     let fact = view
         .facts
         .get(&CapabilityId(STRUCTURE_CONFLUENCE.to_owned()))
+        .map(AsRef::as_ref)
         .filter(|fact| {
             actionable(fact.quality) && fact.occurred_at_ns <= now && fact.available_at_ns <= now
         });
@@ -15669,7 +15670,7 @@ mod tests {
             semantic_config_hash: "h".to_owned(),
             clock_healthy: true,
             capabilities: BTreeMap::new(),
-            facts: BTreeMap::from([(CapabilityId(SETUPS.to_owned()), fact)]),
+            facts: BTreeMap::from([(CapabilityId(SETUPS.to_owned()), std::sync::Arc::new(fact))]),
             tape: None,
         };
         let judged = view(fact.clone());

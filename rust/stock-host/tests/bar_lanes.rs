@@ -426,7 +426,7 @@ impl World {
         let mut seen = BTreeMap::new();
         for view in &self.views {
             if let Some(fact) = view.facts.get(&id) {
-                seen.insert((fact.occurred_at_ns, fact.revision), fact.clone());
+                seen.insert((fact.occurred_at_ns, fact.revision), (**fact).clone());
             }
         }
         seen

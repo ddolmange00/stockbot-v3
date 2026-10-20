@@ -905,7 +905,7 @@ fn a_degraded_datum_is_served_degraded_and_a_stale_marked_one_is_not_served() {
     send(&mut rt, degraded.clone(), 3);
     let view = rt.view(Market::Kr, "KRX:005930", 0, start() + 3).unwrap();
     assert_eq!(view.capabilities[&id].quality, Quality::Degraded);
-    assert_eq!(view.facts.get(&id), Some(&degraded));
+    assert_eq!(view.facts.get(&id).map(AsRef::as_ref), Some(&degraded));
 
     send(&mut rt, fact("kr-bars", "KIS_WS", 4, 102), 4);
     assert_eq!(quality(&rt, "OHLCV.S1", 4), Quality::Healthy);

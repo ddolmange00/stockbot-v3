@@ -446,7 +446,7 @@ fn confluence_view(quality: Quality, bands: &[(&str, i64, i64)]) -> TruthView {
                 observations: 1,
             },
         )]),
-        facts: BTreeMap::from([(id, fact)]),
+        facts: BTreeMap::from([(id, std::sync::Arc::new(fact))]),
     }
 }
 

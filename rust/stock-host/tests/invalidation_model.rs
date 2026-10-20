@@ -1722,7 +1722,10 @@ fn bar_full(
         clock_healthy: true,
         tape: None,
         capabilities,
-        facts,
+        facts: facts
+            .into_iter()
+            .map(|(id, fact)| (id, std::sync::Arc::new(fact)))
+            .collect(),
     };
     let batch = lot
         .manage

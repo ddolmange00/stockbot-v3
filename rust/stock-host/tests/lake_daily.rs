@@ -904,7 +904,7 @@ impl Weekly {
         self.views
             .iter()
             .filter_map(|view| view.facts.get(&id))
-            .map(|fact| ((fact.occurred_at_ns, fact.revision), fact.clone()))
+            .map(|fact| ((fact.occurred_at_ns, fact.revision), (**fact).clone()))
             .collect()
     }
 }

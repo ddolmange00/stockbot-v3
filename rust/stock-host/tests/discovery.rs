@@ -337,7 +337,9 @@ impl Market {
             facts: self
                 .facts
                 .iter()
-                .map(|(capability, (fact, _))| (capability.clone(), fact.clone()))
+                .map(|(capability, (fact, _))| {
+                    (capability.clone(), std::sync::Arc::new(fact.clone()))
+                })
                 .collect(),
         }
     }

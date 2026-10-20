@@ -80,11 +80,11 @@ fn stop(sid: &str, account: &str) -> HumanRequest {
 
 /// The ordering the deadlines are designed around: the console waits longer
 /// than the listener waits for the loop plus the reply's write, and a new
-/// command (Inspect + Apply) fits the desk's 30 s console run.
+/// command (Inspect + Apply) fits the desk's 55 s console run.
 #[test]
 fn the_console_outwaits_the_listener_and_a_command_fits_the_desk_run() {
     assert!(EXCHANGE_DEADLINE > LOOP_REPLY_WAIT + IO_DEADLINE);
-    assert!(EXCHANGE_DEADLINE * 2 < Duration::from_secs(30));
+    assert!(EXCHANGE_DEADLINE * 2 < Duration::from_secs(55));
     // Longer than a tick spending ~5 s in one stage, the measured case.
     assert!(LOOP_REPLY_WAIT > Duration::from_secs(5));
 }

@@ -1185,7 +1185,10 @@ impl Harness {
             clock_healthy: true,
             tape: None,
             capabilities,
-            facts,
+            facts: facts
+                .into_iter()
+                .map(|(id, fact)| (id, std::sync::Arc::new(fact)))
+                .collect(),
         };
         self.refresh(decision);
         self.manage.on_bar(

@@ -1748,9 +1748,11 @@ impl Derivation {
             Timeframe::M1 => MINUTES,
             _ => PRINTS,
         };
-        view.tape
-            .as_ref()
-            .or_else(|| view.facts.get(&CapabilityId(capability.to_string())))
+        view.tape.as_ref().or_else(|| {
+            view.facts
+                .get(&CapabilityId(capability.to_string()))
+                .map(AsRef::as_ref)
+        })
     }
 
     /// Whether `instrument`'s `session` has its inputs

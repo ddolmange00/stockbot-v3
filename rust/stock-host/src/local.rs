@@ -1658,6 +1658,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     // The live execd's connection (§9-5), beside the primary's.
     let mut live_transport = live_transport;
     let mut live_generation = None;
+    let mut live_parked: Option<PipeEvent> = None;
     let mut live_sent_through = 0;
     let mut live_last_ping = now.monotonic_ns;
     let mut sent_through = 0;
@@ -1920,84 +1921,23 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         }
         // The live execd's connection, the same protocol on its own session: a
         // refusal or a silence drops this connection alone.
-        if let Some(live) = live_transport.as_mut() {
-            // The bound as on the primary: a dropped connection's leftovers
-            // spend none of it.
-            let visit_until = Instant::now() + TRANSPORT_VISIT_BUDGET;
-            while Instant::now() < visit_until {
-                if live.commands.capacity() < 2 {
-                    break;
-                }
-                let Ok(event) = live.events.try_recv() else {
-                    break;
-                };
-                let current = match &event {
-                    PipeEvent::Connected(_) => true,
-                    PipeEvent::Frame(epoch, _) | PipeEvent::Disconnected(epoch) => {
-                        live_generation == Some(*epoch)
-                    }
-                };
-                if !current {
-                    continue;
-                }
-                now = clock.sample()?;
-                match event {
-                    PipeEvent::Connected(epoch) => {
-                        live_generation = Some(epoch);
-                        live_sent_through = 0;
-                        let hello = host.begin_live_connection(now)?;
-                        live.send(epoch, hello)?;
-                        live.ping(epoch, host.live_ping()?)?;
-                    }
-                    PipeEvent::Frame(epoch, frame) if live_generation == Some(epoch) => {
-                        match host.receive_live_frame(frame, now) {
-                            Ok(Some(reply)) => live.send(epoch, reply)?,
-                            Ok(None) => {}
-                            Err(error) => {
-                                eprintln!(
-                                    "{}",
-                                    serde_json::json!({
-                                        "event": "EXECUTION_FRAME_REFUSED", "link": "LIVE",
-                                        "epoch": epoch, "code": code(&error),
-                                        "detail": error.to_string(),
-                                    })
-                                );
-                                live.close(epoch, "EXECUTION_PROTOCOL_REJECTED", loop_gap_ms)?;
-                                live_generation = None;
-                            }
-                        }
-                    }
-                    PipeEvent::Disconnected(epoch) if live_generation == Some(epoch) => {
-                        host.disconnect_live(now, "EXECUTION_PEER_UNAVAILABLE");
-                        live_generation = None;
-                    }
-                    _ => {}
-                }
-            }
-            if let Some(epoch) = live_generation {
-                if host.live_connected() {
-                    for frame in host
-                        .replay_live(now)?
-                        .into_iter()
-                        .filter(|f| f.header().seq > live_sent_through)
-                        .take(live.commands.capacity().saturating_sub(2).min(8))
-                        .collect::<Vec<_>>()
-                    {
-                        let seq = frame.header().seq;
-                        live.send(epoch, frame)?;
-                        live_sent_through = seq;
-                    }
-                    if now.monotonic_ns - live_last_ping >= IPC_TIMEOUT_NS / 4
-                        && live.commands.capacity() > 0
-                    {
-                        live.ping(epoch, host.live_ping()?)?;
-                        live_last_ping = now.monotonic_ns;
-                    }
-                } else if let Some(reason @ "EXECUTION_PEER_TIMEOUT") = host.live_fault() {
-                    live.close(epoch, reason, loop_gap_ms)?;
-                    live_generation = None;
-                }
-            }
+        if let Some(live) = live_transport.as_mut()
+            && let Some(at) = pump_live(
+                &mut PrimaryLink {
+                    transport: live,
+                    generation: &mut live_generation,
+                    sent_through: &mut live_sent_through,
+                    last_ping: &mut live_last_ping,
+                    parked: &mut live_parked,
+                },
+                &mut host,
+                &mut clock,
+                TRANSPORT_VISIT_BUDGET,
+                false,
+                loop_gap_ms,
+            )?
+        {
+            now = at;
         }
         slow_section(kind, "transport", transport_started);
         loop_stage(&mut telemetry, "loop.transport", transport_started);
@@ -2032,22 +1972,28 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                 &mut host,
                 &mut clock,
                 *budget,
-                &mut |host: &mut HostService, clock: &mut dyn Clock| match transport.as_mut() {
-                    Some(transport) => pump_primary(
-                        &mut PrimaryLink {
-                            transport,
-                            generation: &mut generation,
-                            sent_through: &mut sent_through,
-                            last_ping: &mut last_ping,
-                            parked: &mut parked,
+                &mut |host: &mut HostService, clock: &mut dyn Clock| {
+                    pump_links(
+                        &mut Links {
+                            primary: transport.as_mut(),
+                            primary_state: (
+                                &mut generation,
+                                &mut sent_through,
+                                &mut last_ping,
+                                &mut parked,
+                            ),
+                            live: live_transport.as_mut(),
+                            live_state: (
+                                &mut live_generation,
+                                &mut live_sent_through,
+                                &mut live_last_ping,
+                                &mut live_parked,
+                            ),
                         },
                         host,
                         clock,
-                        MID_TICK_TRANSPORT_BUDGET,
                         true,
-                        0,
-                    ),
-                    None => Ok(None),
+                    )
                 },
             );
             slow_step("runner_tick", tick_started);
@@ -2103,24 +2049,28 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                         // a pass of tens of seconds (the first one after a boot) left execd's
                         // reconnect unanswered.
                         let between: &mut Pump<'_> =
-                            &mut |host: &mut HostService, clock: &mut dyn Clock| match transport
-                                .as_mut()
-                            {
-                                Some(transport) => pump_primary(
-                                    &mut PrimaryLink {
-                                        transport,
-                                        generation: &mut generation,
-                                        sent_through: &mut sent_through,
-                                        last_ping: &mut last_ping,
-                                        parked: &mut parked,
+                            &mut |host: &mut HostService, clock: &mut dyn Clock| {
+                                pump_links(
+                                    &mut Links {
+                                        primary: transport.as_mut(),
+                                        primary_state: (
+                                            &mut generation,
+                                            &mut sent_through,
+                                            &mut last_ping,
+                                            &mut parked,
+                                        ),
+                                        live: live_transport.as_mut(),
+                                        live_state: (
+                                            &mut live_generation,
+                                            &mut live_sent_through,
+                                            &mut live_last_ping,
+                                            &mut live_parked,
+                                        ),
                                     },
                                     host,
                                     clock,
-                                    MID_TICK_TRANSPORT_BUDGET,
                                     false,
-                                    0,
-                                ),
-                                None => Ok(None),
+                                )
                             };
                         for line in display.step_with_pump(
                             runner,
@@ -2919,6 +2869,179 @@ fn pump_primary(
                 *link.last_ping = now.monotonic_ns;
             }
         } else if let Some(reason @ "EXECUTION_PEER_TIMEOUT") = host.snapshot().fault {
+            link.transport.close(epoch, reason, loop_gap_ms)?;
+            *link.generation = None;
+        }
+    }
+    Ok(Some(now))
+}
+
+/// The state a link's passes share besides its worker: generation, sent-through, last ping,
+/// parked event ([`PrimaryLink`]).
+type LinkState<'a> = (
+    &'a mut Option<u64>,
+    &'a mut u64,
+    &'a mut i64,
+    &'a mut Option<PipeEvent>,
+);
+
+/// Both execution links as a pump inside a runner tick or between display passes takes them
+/// ([`pump_links`]).
+struct Links<'a> {
+    primary: Option<&'a mut PipeWorker>,
+    primary_state: LinkState<'a>,
+    live: Option<&'a mut PipeWorker>,
+    live_state: LinkState<'a>,
+}
+
+/// One pump of both links within [`MID_TICK_TRANSPORT_BUDGET`] each (RUNNER-LOOP-1020 A2):
+/// the primary first, then the live execd's; the latest instant either handed the host.
+fn pump_links(
+    links: &mut Links<'_>,
+    host: &mut HostService,
+    clock: &mut dyn Clock,
+    mid_tick: bool,
+) -> Result<Option<Time>> {
+    let mut latest: Option<Time> = None;
+    let mut later = |at: Option<Time>| {
+        if let Some(at) = at
+            && latest.is_none_or(|held| at.monotonic_ns > held.monotonic_ns)
+        {
+            latest = Some(at);
+        }
+    };
+    if let Some(transport) = links.primary.as_deref_mut() {
+        let (generation, sent_through, last_ping, parked) = &mut links.primary_state;
+        later(pump_primary(
+            &mut PrimaryLink {
+                transport,
+                generation,
+                sent_through,
+                last_ping,
+                parked,
+            },
+            host,
+            clock,
+            MID_TICK_TRANSPORT_BUDGET,
+            mid_tick,
+            0,
+        )?);
+    }
+    if let Some(transport) = links.live.as_deref_mut() {
+        let (generation, sent_through, last_ping, parked) = &mut links.live_state;
+        later(pump_live(
+            &mut PrimaryLink {
+                transport,
+                generation,
+                sent_through,
+                last_ping,
+                parked,
+            },
+            host,
+            clock,
+            MID_TICK_TRANSPORT_BUDGET,
+            mid_tick,
+            0,
+        )?);
+    }
+    Ok(latest)
+}
+
+/// [`pump_primary`] on the live execd's link (§9-5): its own session, Hello, frames, replay and
+/// ping; a refusal or a silence drops this connection alone. Pumped inside a tick and between
+/// display passes as the primary is (RUNNER-LOOP-1020 A2).
+fn pump_live(
+    link: &mut PrimaryLink<'_>,
+    host: &mut HostService,
+    clock: &mut dyn Clock,
+    budget: Duration,
+    mid_tick: bool,
+    loop_gap_ms: u64,
+) -> Result<Option<Time>> {
+    let mut now = clock.sample()?;
+    let until = Instant::now() + budget;
+    while Instant::now() < until {
+        if link.transport.commands.capacity() < 2 {
+            break;
+        }
+        let event = match link.parked.take() {
+            Some(event) => event,
+            None => match link.transport.events.try_recv() {
+                Ok(event) => event,
+                Err(_) => break,
+            },
+        };
+        let current = match &event {
+            PipeEvent::Connected(_) => true,
+            PipeEvent::Frame(epoch, _) | PipeEvent::Disconnected(epoch) => {
+                *link.generation == Some(*epoch)
+            }
+        };
+        if !current {
+            continue;
+        }
+        if mid_tick
+            && let PipeEvent::Frame(_, frame) = &event
+            && crate::service::carries_execution_update(frame)
+        {
+            *link.parked = Some(event);
+            break;
+        }
+        now = clock.sample()?;
+        match event {
+            PipeEvent::Connected(epoch) => {
+                *link.generation = Some(epoch);
+                *link.sent_through = 0;
+                let hello = host.begin_live_connection(now)?;
+                link.transport.send(epoch, hello)?;
+                link.transport.ping(epoch, host.live_ping()?)?;
+            }
+            PipeEvent::Frame(epoch, frame) if *link.generation == Some(epoch) => {
+                match host.receive_live_frame(frame, now) {
+                    Ok(Some(reply)) => link.transport.send(epoch, reply)?,
+                    Ok(None) => {}
+                    Err(error) => {
+                        eprintln!(
+                            "{}",
+                            serde_json::json!({
+                                "event": "EXECUTION_FRAME_REFUSED", "link": "LIVE",
+                                "epoch": epoch, "code": code(&error),
+                                "detail": error.to_string(),
+                            })
+                        );
+                        link.transport
+                            .close(epoch, "EXECUTION_PROTOCOL_REJECTED", loop_gap_ms)?;
+                        *link.generation = None;
+                    }
+                }
+            }
+            PipeEvent::Disconnected(epoch) if *link.generation == Some(epoch) => {
+                host.disconnect_live(now, "EXECUTION_PEER_UNAVAILABLE");
+                *link.generation = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(epoch) = *link.generation {
+        if host.live_connected() {
+            for frame in host
+                .replay_live(now)?
+                .into_iter()
+                .filter(|f| f.header().seq > *link.sent_through)
+                .take(link.transport.commands.capacity().saturating_sub(2).min(8))
+                .collect::<Vec<_>>()
+            {
+                let seq = frame.header().seq;
+                link.transport.send(epoch, frame)?;
+                *link.sent_through = seq;
+            }
+            if now.monotonic_ns - *link.last_ping >= IPC_TIMEOUT_NS / 4
+                && link.transport.commands.capacity() > 0
+            {
+                link.transport.ping(epoch, host.live_ping()?)?;
+                *link.last_ping = now.monotonic_ns;
+            }
+        } else if let Some(reason @ "EXECUTION_PEER_TIMEOUT") = host.live_fault() {
             link.transport.close(epoch, reason, loop_gap_ms)?;
             *link.generation = None;
         }

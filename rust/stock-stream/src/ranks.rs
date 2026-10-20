@@ -43,8 +43,9 @@
 //! filled its page, one ask per band. Ranks `1..=n` stay the base's own lines in KIS's order (so a
 //! rank read today means the same); the bands' names not already listed follow from `n + 1`,
 //! ordered by the list's sort key ([`RankList::sort_key`] — the key every probe answer and lake
-//! snapshot is ordered by: KR volume `acml_vol`, KR change rate **`lwpr_vrss_prpr_rate`** (the rise
-//! from the day's low, `fid_prc_cls_code 0`), US `rate` / `tamt`). `US_UP` has no price parameter:
+//! snapshot is ordered by: KR volume `acml_vol`, KR change rate **`prdy_ctrt`** (against the
+//! previous close, `fid_prc_cls_code 1` — `0` ordered by the rise from the day's low until
+//! 2026-10-20), US `rate` / `tamt`). `US_UP` has no price parameter:
 //! it stays one page an exchange, its truncation stated.
 //!
 //! The depth that is exact ([`RankDepth::exact_depth`]): every band whose page did not fill was
@@ -323,7 +324,10 @@ impl RankList {
                 ("fid_cond_scr_div_code", "20170"),
                 ("fid_rank_sort_cls_code", "0"),
                 ("fid_input_cnt_1", "0"),
-                ("fid_prc_cls_code", "0"),
+                // 1 = against the previous close (`prdy_ctrt`); 0 ordered by the rise from the
+                // day's low — a name down 15 % on the day sat among the top risers (probe
+                // 2026-10-20 after the close, RUNNER-LOOP-1020 D5).
+                ("fid_prc_cls_code", "1"),
                 ("fid_input_price_1", ""),
                 ("fid_input_price_2", ""),
                 ("fid_vol_cnt", ""),
@@ -394,12 +398,13 @@ impl RankList {
     }
 
     /// The value an answer's lines are ordered by, descending — measured on the 2026-10-13 probe's
-    /// first lines (KR) and the features lake's 2026-10 snapshots (US). The change-rate list as
-    /// asked (`fid_prc_cls_code 0`) is ordered by the rise from the day's low, not `prdy_ctrt`.
+    /// first lines (KR) and the features lake's 2026-10 snapshots (US). The change-rate list is
+    /// asked `fid_prc_cls_code 1`: ordered by `prdy_ctrt`, the change against the previous close
+    /// (2026-10-20 probe; `0` ordered by the rise from the day's low).
     pub const fn sort_key(self) -> &'static str {
         match self {
             RankList::Volume => "acml_vol",
-            RankList::Fluct => "lwpr_vrss_prpr_rate",
+            RankList::Fluct => "prdy_ctrt",
             RankList::Power => "tday_rltv",
             RankList::UsUp => "rate",
             RankList::UsAmount => "tamt",

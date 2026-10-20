@@ -56,7 +56,7 @@ struct ConflictLatch {
 
 struct Lane {
     health: Orchestrator,
-    samples: BTreeMap<ProviderId, NormalizedFact>,
+    samples: BTreeMap<ProviderId, Arc<NormalizedFact>>,
     /// Each sample's revision digest, computed when the sample is admitted: a view states it
     /// for every binding and every drained fact builds a view (RUNNER-LOOP-1020 B1 — the
     /// serialization and hash ran per binding per view).
@@ -282,6 +282,20 @@ const fn clock_of(clock: Clock, occurred_ns: i64, available_ns: i64, ingested_ns
 }
 
 /// Read-only decision input. Never a provider response or dashboard snapshot.
+/// [`TruthView::facts`] serialized as the facts themselves (the share is not part of the
+/// document).
+fn serialize_shared_facts<S: serde::Serializer>(
+    facts: &BTreeMap<CapabilityId, Arc<NormalizedFact>>,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    use serde::ser::SerializeMap;
+    let mut map = serializer.serialize_map(Some(facts.len()))?;
+    for (id, fact) in facts {
+        map.serialize_entry(id, fact.as_ref())?;
+    }
+    map.end()
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct TruthView {
     pub market: MarketId,
@@ -294,7 +308,11 @@ pub struct TruthView {
     pub semantic_config_hash: String,
     pub clock_healthy: bool,
     pub capabilities: BTreeMap<CapabilityId, RuntimeCapability>,
-    pub facts: BTreeMap<CapabilityId, NormalizedFact>,
+    /// Shared with common truth's samples (RUNNER-LOOP-1020 B8): each drained fact builds a view
+    /// for every binding, and a deep copy of every served fact per view (a confluence fact holds
+    /// over a hundred fields) was the drain's largest cost.
+    #[serde(serialize_with = "serialize_shared_facts")]
+    pub facts: BTreeMap<CapabilityId, Arc<NormalizedFact>>,
     /// The bar lanes' tape fact (the market's `OHLCV.S1` or `OHLCV.M1`,
     /// [`RuntimeComposition::lane_source`]) this view was drained for,
     /// whether or not its lane serves it yet: what the tape's roll-ups read
@@ -1215,7 +1233,7 @@ impl RuntimeComposition {
                 .transpose()?,
             samples: lane
                 .into_iter()
-                .flat_map(|lane| lane.samples.values().cloned())
+                .flat_map(|lane| lane.samples.values().map(|sample| (**sample).clone()))
                 .collect(),
             pressure_after: lane.and_then(|lane| lane.pressure_after),
             observations: lane
@@ -1297,7 +1315,7 @@ impl RuntimeComposition {
                 lane.health.health(&sample.provider)?;
                 if lane
                     .samples
-                    .insert(sample.provider.clone(), sample.clone())
+                    .insert(sample.provider.clone(), Arc::new(sample.clone()))
                     .is_some()
                 {
                     return Err(contract("truth checkpoint repeats a serving provider"));
@@ -1848,7 +1866,7 @@ impl RuntimeComposition {
             let tape = tape.then(|| fact.clone());
             lane.digests
                 .insert(fact.provider.clone(), digest(&serde_json::to_vec(&fact)?));
-            lane.samples.insert(fact.provider.clone(), fact);
+            lane.samples.insert(fact.provider.clone(), Arc::new(fact));
             let mut view = self.view(market, &instrument, seq, now.unix_ns)?;
             view.tape = tape;
             views.push(view);
@@ -2101,9 +2119,9 @@ impl RuntimeComposition {
                     }
                     revision = match lane.digests.get(provider) {
                         Some(held) => held.clone(),
-                        None => digest(&serde_json::to_vec(fact)?),
+                        None => digest(&serde_json::to_vec(fact.as_ref())?),
                     };
-                    view.facts.insert(id.clone(), fact.clone());
+                    view.facts.insert(id.clone(), Arc::clone(fact));
                 } else {
                     quality = worse_of(quality, Quality::Missing);
                 }

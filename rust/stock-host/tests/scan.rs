@@ -3821,7 +3821,11 @@ impl Desk {
                     )
                 })
                 .collect(),
-            facts: self.facts.clone(),
+            facts: self
+                .facts
+                .iter()
+                .map(|(capability, fact)| (capability.clone(), std::sync::Arc::new(fact.clone())))
+                .collect(),
         }
     }
 

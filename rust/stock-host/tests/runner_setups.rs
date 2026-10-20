@@ -1764,7 +1764,7 @@ fn activity(rig: &mut Rig, instrument: &str, at: i64) -> NormalizedFact {
         .expect("a view");
     view.facts
         .get(&CapabilityId(SESSION_ACTIVITY.into()))
-        .cloned()
+        .map(|fact| (**fact).clone())
         .expect("the session activity is derived")
 }
 

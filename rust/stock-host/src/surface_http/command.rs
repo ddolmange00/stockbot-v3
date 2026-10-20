@@ -152,7 +152,9 @@ pub const DESK_ORDER_MODIFY_NOT_LIMIT: &str = "DESK_ORDER_MODIFY_NOT_LIMIT";
 pub const DESK_TICKET_LINES_INVALID: &str = "DESK_TICKET_LINES_INVALID";
 /// How long one `stock-human` run may take before it is stopped.
 #[cfg(windows)]
-const DOOR_TIMEOUT: Duration = Duration::from_secs(30);
+/// Two exchanges of `human_ipc` `EXCHANGE_DEADLINE` (24 s) and a margin, inside the command's
+/// minute of authority ([`COMMAND_TTL_NS`]) — RUNNER-LOOP-1020.
+const DOOR_TIMEOUT: Duration = Duration::from_secs(55);
 /// Door answers and failures kept for their receipts.
 const KEPT: usize = 64;
 
