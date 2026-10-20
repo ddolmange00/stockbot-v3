@@ -1521,6 +1521,8 @@ pub struct TickReport {
     /// Triggers held `TRIGGERED` after the tick, waiting for fresh broker
     /// truth ([`TRUTH_HOLD_NS`]): judged again next tick, no row yet.
     pub truth_holds: usize,
+    /// Ready candidates parked below the grade floor this tick (`Runner::park_below_grade_floor`).
+    pub grade_parked: usize,
     /// A restated daily feed still held facts due at the boot's instant after
     /// this tick's inputs: the tick decided nothing (module doc, "Boot" step
     /// 6).
@@ -1722,6 +1724,7 @@ impl TickReport {
             boot_views: 0,
             followup_views: 0,
             truth_holds: 0,
+            grade_parked: 0,
             catching_up: false,
             bar_refusals: 0,
             scan_outputs: 0,
@@ -6604,6 +6607,10 @@ impl Runner {
                 Ok(outputs) => self.scan_outputs(outputs, &mut gathered, &mut drafts, &mut report),
                 Err(error) => report.refuse("scan.on_timer", error.code(), &error),
             }
+            // FLOW-1018 §1-3: what the candidates' previews read of the views — noted before the
+            // scan, so the grade floor reads this tick's facts.
+            self.note_list_views(&decided);
+            self.park_below_grade_floor(at.decision_at_ns(), &mut report);
             let mut seq = self.seq;
             match self.scan.on_views(&decided, &self.bars, &mut seq, at) {
                 Ok(outputs) => {
@@ -6612,9 +6619,6 @@ impl Runner {
                 }
                 Err(error) => report.refuse("scan.on_views", error.code(), &error),
             }
-            // FLOW-1018 §1-3: what the watched candidates' previews read of the views (display
-            // only; the display pass computes them).
-            self.note_list_views(&decided);
             // Owed at the next deciding tick: the instruments whose
             // candidates turned `OBSERVING` now.
             turned_observing = self.observing_instruments(Some(at.decision_at_ns()));
@@ -10632,6 +10636,30 @@ impl Runner {
         self.story_source(&mut sources, market, instrument, now_ns);
         self.score_market_sources(&mut sources, market, now_ns);
         sources
+    }
+
+    /// The grade floor (정민님 2026-10-20 "미장도 A,B,C 등급까지만 — 왜 D 등급까지 포함되어서
+    /// 계산되는거지?"): a ready candidate whose preview card (`plan::preview_card`, what is known
+    /// without a trigger) grades D on a known score is parked — the scan does not evaluate its
+    /// entry ([`super::scan::ScanRuntime::set_parked`]) — until a later preview (its scenario's
+    /// revision, its last `D1` bar or its story session moved) grades it C or better. The planner
+    /// refuses a D card at the trigger anyway (`enters()`, `below_threshold`); the floor stops the
+    /// per-tick work and the refusal rows before it. A D for lack of any known row (`score_ppm`
+    /// none) is not parked: that is missing data, shown as such, not a grade. The previews are
+    /// the display's cache, computed here only where their key moved (the display pass then finds
+    /// them current), on this tick's views — a replay of the same inputs parks the same ones.
+    fn park_below_grade_floor(&mut self, now_ns: i64, report: &mut TickReport) {
+        self.refresh_list_previews(now_ns);
+        let parked: BTreeSet<String> = self
+            .list_previews
+            .iter()
+            .filter(|(_, preview)| {
+                preview.scores.grade.as_deref() == Some("D") && preview.scores.c.is_ok()
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        report.grade_parked = parked.len();
+        self.scan.set_parked(parked);
     }
 
     /// FLOW-1018 §1-3 (T1.3b): the preview scores of the scan's ready candidates, each on its
