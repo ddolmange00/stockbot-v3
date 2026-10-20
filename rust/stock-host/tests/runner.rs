@@ -4965,7 +4965,11 @@ fn a_paper_trigger_refused_for_lapsed_truth_is_judged_again_while_the_shadow_hol
     truth_of(&mut rig, PAPER, fresh + 2 * NS, RECONCILE_VALIDITY_NS);
     rig.broker_cash(Quality::Healthy, OPENING, fresh + 4 * NS);
     let next = rig.tick(fresh + 5 * NS);
-    let receipt = next.receipt.as_ref().expect("the retry committed");
+    let receipt = next
+        .receipt
+        .as_ref()
+        .unwrap_or_else(|| panic!("the retry committed nothing: {next:?}
+{}", explain(&rig)));
     assert!(
         receipt.admitted.contains(&paper_entry()),
         "the paper account enters on fresh truth: {next:?}\n{}",
