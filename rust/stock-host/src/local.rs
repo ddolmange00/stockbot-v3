@@ -41,7 +41,7 @@ use stock_runtime::lifecycle::{
 };
 use tokio::sync::mpsc;
 
-use crate::composition::runner::{Runner, TickBudget};
+use crate::composition::runner::{Pump, Runner, TickBudget};
 use crate::composition::{BootInputs, RuntimeComposition, RuntimeInput};
 use crate::cutover::Deployment;
 use crate::live_config::{
@@ -2099,7 +2099,35 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                     if let Some(display) = display.as_mut() {
                         let at = clock.sample()?;
                         let display_started = Instant::now();
-                        for line in display.step(runner, &mut host, at) {
+                        // The primary link pumped between the passes (RUNNER-LOOP-1020 A2):
+                        // a pass of tens of seconds (the first one after a boot) left execd's
+                        // reconnect unanswered.
+                        let between: &mut Pump<'_> =
+                            &mut |host: &mut HostService, clock: &mut dyn Clock| match transport
+                                .as_mut()
+                            {
+                                Some(transport) => pump_primary(
+                                    &mut PrimaryLink {
+                                        transport,
+                                        generation: &mut generation,
+                                        sent_through: &mut sent_through,
+                                        last_ping: &mut last_ping,
+                                        parked: &mut parked,
+                                    },
+                                    host,
+                                    clock,
+                                    MID_TICK_TRANSPORT_BUDGET,
+                                    false,
+                                    0,
+                                ),
+                                None => Ok(None),
+                            };
+                        for line in display.step_with_pump(
+                            runner,
+                            &mut host,
+                            at,
+                            Some((&mut clock as &mut dyn Clock, between)),
+                        ) {
                             eprintln!("{line}");
                         }
                         slow_step("display", display_started);

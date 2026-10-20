@@ -1066,6 +1066,25 @@ pub fn refused_plan(
     })
 }
 
+/// One pump between [`DisplayPublisher::step_with_pump`]'s passes: the instant the next pass
+/// runs at moves to the pump's when it is later; a failed pump is a line, never the step's end.
+fn pump_between(
+    between: &mut Option<(&mut dyn crate::service::Clock, &mut super::runner::Pump<'_>)>,
+    host: &mut crate::service::HostService,
+    now: &mut crate::service::Time,
+    log: &mut Vec<String>,
+) {
+    let Some((clock, pump)) = between.as_mut() else {
+        return;
+    };
+    match pump(host, &mut **clock) {
+        Ok(Some(at)) if at.monotonic_ns > now.monotonic_ns => *now = at,
+        Ok(_) => {}
+        Err(error) => log
+            .push(json!({"event": "DISPLAY_PUMP_FAILED", "detail": error.to_string()}).to_string()),
+    }
+}
+
 // ── the publisher ────────────────────────────────────────────────────────────
 
 /// When the runtime restates its display facts — the heartbeat row, the
@@ -1196,15 +1215,30 @@ impl DisplayPublisher {
         host: &mut crate::service::HostService,
         now: crate::service::Time,
     ) -> Vec<String> {
+        self.step_with_pump(runner, host, now, None)
+    }
+
+    /// [`DisplayPublisher::step`] with the execution transport pumped between its passes
+    /// (RUNNER-LOOP-1020 A2): 2026-10-20 one step held the service loop 90 s right after a boot
+    /// and execd timed the runtime out nine times. Each pass after a pump runs at the pump's
+    /// instant (the host refuses a monotonic step back); a pass itself is not interrupted.
+    pub fn step_with_pump(
+        &mut self,
+        runner: &mut super::runner::Runner,
+        host: &mut crate::service::HostService,
+        now: crate::service::Time,
+        mut between: Option<(&mut dyn crate::service::Clock, &mut super::runner::Pump<'_>)>,
+    ) -> Vec<String> {
+        let mut now = now;
         let mut log = Vec::new();
         let snapshot = host.snapshot();
         if snapshot.fenced {
             return log;
         }
-        let due = |at: Option<i64>, every: i64| {
+        let due = |now: crate::service::Time, at: Option<i64>, every: i64| {
             at.is_none_or(|at| now.monotonic_ns.saturating_sub(at) >= every)
         };
-        if due(self.heartbeat_at, HEARTBEAT_INTERVAL_NS)
+        if due(now, self.heartbeat_at, HEARTBEAT_INTERVAL_NS)
             || self.phase != Some(snapshot.lifecycle_state)
         {
             let next = self.sequence.saturating_add(1);
@@ -1215,7 +1249,7 @@ impl DisplayPublisher {
                 self.phase = Some(snapshot.lifecycle_state);
             }
         }
-        if due(self.valued_at, PUBLISH_INTERVAL_NS) {
+        if due(now, self.valued_at, PUBLISH_INTERVAL_NS) {
             self.valued_at = Some(now.monotonic_ns);
             self.pass_started = Some(std::time::Instant::now());
             let valued = runner.valuation(host, now);
@@ -1259,8 +1293,9 @@ impl DisplayPublisher {
             });
             self.settle("valuation", outcome, &mut log);
             self.timed("valuation", &mut log);
+            pump_between(&mut between, host, &mut now, &mut log);
         }
-        if due(self.labeled_at, LABEL_INTERVAL_NS) {
+        if due(now, self.labeled_at, LABEL_INTERVAL_NS) {
             self.labeled_at = Some(now.monotonic_ns);
             self.pass_started = Some(std::time::Instant::now());
             let outcome = runner.forward_labels(host, now.unix_ns).and_then(|pass| {
@@ -1278,8 +1313,9 @@ impl DisplayPublisher {
             });
             self.settle("labels", outcome, &mut log);
             self.timed("labels", &mut log);
+            pump_between(&mut between, host, &mut now, &mut log);
         }
-        if self.arms && due(self.armed_at, super::counterfactual::ARMS_INTERVAL_NS) {
+        if self.arms && due(now, self.armed_at, super::counterfactual::ARMS_INTERVAL_NS) {
             self.armed_at = Some(now.monotonic_ns);
             self.pass_started = Some(std::time::Instant::now());
             let outcome = runner
@@ -1300,8 +1336,9 @@ impl DisplayPublisher {
                 });
             self.settle("arms", outcome, &mut log);
             self.timed("arms", &mut log);
+            pump_between(&mut between, host, &mut now, &mut log);
         }
-        if self.tags && due(self.tagged_at, super::candidate_tags::TAGS_INTERVAL_NS) {
+        if self.tags && due(now, self.tagged_at, super::candidate_tags::TAGS_INTERVAL_NS) {
             self.tagged_at = Some(now.monotonic_ns);
             self.pass_started = Some(std::time::Instant::now());
             let outcome = runner
@@ -1324,8 +1361,15 @@ impl DisplayPublisher {
                 });
             self.settle("tags", outcome, &mut log);
             self.timed("tags", &mut log);
+            pump_between(&mut between, host, &mut now, &mut log);
         }
-        if self.facts && due(self.facts_at, super::runner_facts::RUNNER_FACTS_INTERVAL_NS) {
+        if self.facts
+            && due(
+                now,
+                self.facts_at,
+                super::runner_facts::RUNNER_FACTS_INTERVAL_NS,
+            )
+        {
             self.facts_at = Some(now.monotonic_ns);
             self.pass_started = Some(std::time::Instant::now());
             let pass = runner.runner_facts(now.unix_ns);
@@ -1403,12 +1447,20 @@ impl DisplayPublisher {
                 }
             }
             self.timed("facts", &mut log);
+            pump_between(&mut between, host, &mut now, &mut log);
         }
-        if self.facts && due(self.listed_at, super::candidate_lists::LISTS_INTERVAL_NS) {
+        if self.facts
+            && due(
+                now,
+                self.listed_at,
+                super::candidate_lists::LISTS_INTERVAL_NS,
+            )
+        {
             self.listed_at = Some(now.monotonic_ns);
             self.pass_started = Some(std::time::Instant::now());
             self.publish_lists(runner, host, now.unix_ns, &mut log);
             self.timed("lists", &mut log);
+            pump_between(&mut between, host, &mut now, &mut log);
         }
         log
     }
