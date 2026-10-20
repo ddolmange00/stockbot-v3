@@ -106,10 +106,10 @@
               {#if r.note}<span class="note">{r.note}</span>{/if}
             </span>
             <span class="num tnum" role="cell" use:tip={r.why.quote ?? null}>
-              {#if r.quote}{priceText(r.quote.price)} <span class:up={(r.quote.change_pct ?? 0) > 0} class:down={(r.quote.change_pct ?? 0) < 0}>{#if r.quote.change_pct === null}<span class="dim" use:tip={r.quote.change_pct_blank_reason}>—</span>{:else}{pct(r.quote.change_pct)}{/if}</span>{:else}—{/if}
+              {#if r.quote}{priceText(r.quote.price)} <span class:up={(r.quote.change_pct ?? 0) > 0} class:down={(r.quote.change_pct ?? 0) < 0}>{#if r.quote.change_pct === null}<span class="dim why">{r.quote.change_pct_blank_reason ?? '등락 없음'}</span>{:else}{pct(r.quote.change_pct)}{/if}</span>{:else}<span class="dim why">{r.why.quote ?? '시세 없음'}</span>{/if}
             </span>
-            <span role="cell" use:tip={r.latest_news ? stamp(r.latest_news.at) : (r.why.latest_news ?? null)}>{r.latest_news?.title ?? '—'}</span>
-            <span role="cell" use:tip={r.why.next_event ?? null}>{r.next_event ? `${r.next_event.date} ${say('calendarKind', r.next_event.kind, r.next_event.title ?? r.next_event.kind)}` : '—'}</span>
+            <span role="cell" use:tip={r.latest_news ? stamp(r.latest_news.at) : null}>{#if r.latest_news}{r.latest_news.title}{:else}<span class="dim why">{r.why.latest_news ?? '최근 공시 · 뉴스 없음'}</span>{/if}</span>
+            <span role="cell">{#if r.next_event}{r.next_event.date} {say('calendarKind', r.next_event.kind, r.next_event.title ?? r.next_event.kind)}{:else}<span class="dim why">{r.why.next_event ?? '예정된 일정 없음'}</span>{/if}</span>
             {#if r.on === null}<span role="cell" class="dim" use:tip={r.why.on ?? null}>봇 목록을 읽지 못함</span>{:else}<span role="cell">{r.on.length ? r.on.map((o) => ON_LABEL[o] ?? o).join(' · ') : '봇 목록 밖'}</span>{/if}
             <span role="cell"><button type="button" class="tb" disabled={busy === r.symbol} onclick={() => remove(r)}>빼기</button></span>
           </div>
@@ -120,6 +120,10 @@
 {/if}
 
 <style>
+  .why {
+    font-size: var(--fs-12);
+  }
+
   .bar {
     display: flex;
     flex-wrap: wrap;
