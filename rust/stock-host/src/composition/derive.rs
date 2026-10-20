@@ -1041,12 +1041,39 @@ struct Instrument {
     /// The bar and daily state the confluence was last re-folded on (`intraday_confluence`):
     /// a view repeating them — the instrument's own derived fact drained back — folds nothing.
     last_refold: Option<RefoldKey>,
+    /// The inputs of the last intraday tiers read ([`Derivation::intraday_tiers`]).
+    last_tiers: Option<TiersKey>,
+    /// The inputs of the last intraday setups judgment ([`Derivation::intraday_setups`]).
+    last_setups: Option<SetupsKey>,
     /// The latest daily setups judgment (module doc, "Intraday setups").
     setups_window: Option<Arc<SetupsWindow>>,
 }
 
 /// `(bar capability, occurred, revision, daily key)` of an intraday confluence re-fold.
 type RefoldKey = (&'static str, i64, u32, (u64, u64, u64, u64, u64, u64, u64));
+
+/// What an intraday tiers read depends on (RUNNER-LOOP-1020 B4): the bar it reads (capability,
+/// end, revision), the `H1` and `M15` lanes' generations (any bar of either, a revision
+/// included), the daily key (the held long tiers are the daily's). The same inputs give the same
+/// datum, which `publish` would not publish again — the read is skipped instead of repeated on
+/// every view the instrument drains (each derived fact's view carries the bar).
+type TiersKey = (&'static str, i64, u32, u64, u64, Option<DailyKey>);
+
+/// What an intraday setups judgment depends on (B4): the `M15` bar (end, revision), the lane's
+/// generation, the held daily window (its read set and session), the daily key (the ex-date
+/// cut), and the session's time-of-day profile as held (absent, refused, or how many).
+type SetupsKey = (
+    i64,
+    u32,
+    u64,
+    [u8; 32],
+    chrono::NaiveDate,
+    Option<DailyKey>,
+    Option<usize>,
+);
+
+/// [`Daily::key`]'s type.
+type DailyKey = (u64, u64, u64, u64, u64, u64, u64);
 
 /// A confluence generation and the listed bands at its bump: `(id, lo, hi,
 /// state)` raw.
@@ -1122,6 +1149,8 @@ impl Instrument {
             published: BTreeMap::new(),
             conf_gen: None,
             last_refold: None,
+            last_tiers: None,
+            last_setups: None,
             setups_window: None,
         }
     }
@@ -3400,6 +3429,21 @@ impl Derivation {
         let Some(held) = state.setups_window.clone() else {
             return Ok(());
         };
+        let judged_on = (
+            bar.occurred_at_ns,
+            bar.revision,
+            bars.generation(&view.instrument, Timeframe::M15),
+            held.read_set,
+            held.day,
+            state.daily.map(|daily| daily.key),
+            self.tod_profiles
+                .get(&(view.instrument.clone(), today))
+                .map(|held| held.as_ref().map_or(0, Vec::len)),
+        );
+        if state.last_setups == Some(judged_on) {
+            return Ok(());
+        }
+        state.last_setups = Some(judged_on);
         let mut clocks = (
             end_ns,
             bar.available_at_ns.max(held.available_at_ns),
@@ -3614,10 +3658,11 @@ impl Derivation {
         if self.route(view.market, TIERS).is_none() {
             return Ok(());
         }
-        let Some(bar) = [QUARTERS, HOURS]
-            .into_iter()
-            .find_map(|code| view.facts.get(&CapabilityId(code.to_string())))
-        else {
+        let Some((code, bar)) = [QUARTERS, HOURS].into_iter().find_map(|code| {
+            view.facts
+                .get(&CapabilityId(code.to_string()))
+                .map(|fact| (code, fact))
+        }) else {
             return Ok(());
         };
         if !matches!(bar.quality, Quality::Healthy | Quality::Degraded) {
@@ -3632,6 +3677,18 @@ impl Derivation {
         {
             return Ok(());
         }
+        let read = (
+            code,
+            bar.occurred_at_ns,
+            bar.revision,
+            bars.generation(&view.instrument, Timeframe::H1),
+            bars.generation(&view.instrument, Timeframe::M15),
+            Some(daily.key),
+        );
+        if state.last_tiers == Some(read) {
+            return Ok(());
+        }
+        state.last_tiers = Some(read);
         let at = TiersAt {
             through_ns: bar.occurred_at_ns,
             clocks: (

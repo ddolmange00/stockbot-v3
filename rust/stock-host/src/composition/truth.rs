@@ -57,6 +57,10 @@ struct ConflictLatch {
 struct Lane {
     health: Orchestrator,
     samples: BTreeMap<ProviderId, NormalizedFact>,
+    /// Each sample's revision digest, computed when the sample is admitted: a view states it
+    /// for every binding and every drained fact builds a view (RUNNER-LOOP-1020 B1 — the
+    /// serialization and hash ran per binding per view).
+    digests: BTreeMap<ProviderId, String>,
     pressure_after: Option<u64>,
     observations: BTreeMap<ProviderId, u32>,
     conflict: Option<ConflictLatch>,
@@ -1161,6 +1165,7 @@ impl RuntimeComposition {
         Ok(Lane {
             health,
             samples: BTreeMap::new(),
+            digests: BTreeMap::new(),
             pressure_after: None,
             observations: BTreeMap::new(),
             conflict: None,
@@ -1297,6 +1302,10 @@ impl RuntimeComposition {
                 {
                     return Err(contract("truth checkpoint repeats a serving provider"));
                 }
+                lane.digests.insert(
+                    sample.provider.clone(),
+                    digest(&serde_json::to_vec(sample)?),
+                );
             }
             for provider in row.observations.keys() {
                 if !lane.samples.contains_key(provider) {
@@ -1837,6 +1846,8 @@ impl RuntimeComposition {
                 *count = count.saturating_add(1);
             }
             let tape = tape.then(|| fact.clone());
+            lane.digests
+                .insert(fact.provider.clone(), digest(&serde_json::to_vec(&fact)?));
             lane.samples.insert(fact.provider.clone(), fact);
             let mut view = self.view(market, &instrument, seq, now.unix_ns)?;
             view.tape = tape;
@@ -2088,7 +2099,10 @@ impl RuntimeComposition {
                     } else if !within_freshness(calendar, binding, observed, now_ns) {
                         quality = worse_of(quality, Quality::Stale);
                     }
-                    revision = digest(&serde_json::to_vec(fact)?);
+                    revision = match lane.digests.get(provider) {
+                        Some(held) => held.clone(),
+                        None => digest(&serde_json::to_vec(fact)?),
+                    };
                     view.facts.insert(id.clone(), fact.clone());
                 } else {
                     quality = worse_of(quality, Quality::Missing);
