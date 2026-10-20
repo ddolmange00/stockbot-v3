@@ -3806,3 +3806,75 @@ fn a_missing_m1_leaves_only_that_candidate_unjudged() {
         explain(&rig)
     );
 }
+
+// ── the standing capital rank (정민님 2026-10-21) ────────────────────────────
+
+/// C4 on [`OTHER`] on its own lines — `E` 9,800 · `X` 9,400 · `H` 9,200: the 09:15 bar's 9,950
+/// is above its band (9,353, 9,898], so it waits 150 won above its line, within its scenario's
+/// ATR (the cushion `X − H` over the package's `hard_stop_cushion_atr`).
+const C4_OTHER: Pick =
+    Pick::s03s(OTHER, "C4_SUPPORT_ZONE", Timing::LimitAtLine).lines(9_800, 9_400, 9_200);
+
+/// 정민님 2026-10-21 "미리 순위를 정해둬야지", end to end through the Shadow runner: two C4
+/// candidates, [`OTHER`]'s ranked first. At 09:15 only [`INSTRUMENT`]'s bar is in its band: it
+/// triggers while the better one waits near its line, and its capital link states its rank (2),
+/// the one holder above it and that holder's first tranche set aside — the runner's own sizing
+/// of the waiting candidate. At 09:30 [`OTHER`]'s bar comes into its band: it triggers ranked
+/// first with nothing above it, and its request is the very first tranche that was held for it.
+#[test]
+fn a_better_ranked_candidate_near_its_line_holds_its_first_tranche_until_it_triggers() {
+    // The better one prints before 09:30: new risk stops on a market event 15 minutes old.
+    let lake = lake_with(&[print_on(OTHER, day(9, 29, 30), 9_850)]);
+    let fixture = Fixture::s03s(&[C4, C4_OTHER]).taping(vec![m15(
+        OTHER,
+        day(9, 30, 0),
+        [9_950, 9_960, 9_840, 9_850],
+    )]);
+    let mut rig = Rig::new(&lake.0, fixture);
+    morning(&mut rig);
+    let low = candidate();
+    let high = C4_OTHER.candidate();
+
+    let first = rig.tick(day(9, 15, 1));
+    assert_eq!(
+        admitted_all(&first),
+        [format!("buy:{low}@{}", day(9, 15, 1))],
+        "{}",
+        explain(&rig)
+    );
+    assert_eq!(rig.entry_of(&high), Some(EntryState::Watch));
+    let (_, ranked) = capital_link(&rig, &low, day(9, 15, 1));
+    assert_eq!(ranked["standing_rank"], 2, "{ranked:?}");
+    assert_eq!(ranked["standing_holders_above"], 1, "{ranked:?}");
+    let reserved = ranked["reserved_above"];
+    assert!(reserved > 0, "{ranked:?}");
+    assert_eq!(ranked["cash_after_rank"], OPENING - reserved, "{ranked:?}");
+    assert!(
+        ranked["requested"] <= OPENING - reserved,
+        "the request fitted the cash the hold left"
+    );
+
+    // The better one's bar in its band: its truth answered again, it triggers first.
+    rig.pump(day(9, 15, 1) + 100 * MS);
+    // An unchanged answer is a renewal: flushed a second after it.
+    rig.reconcile_on(OTHER, 0, day(9, 29, 0));
+    rig.execd()
+        .flush_truth_renewals(time(day(9, 29, 1)))
+        .expect("renewals flushed");
+    rig.pump(day(9, 29, 1));
+    let second = rig.tick(day(9, 30, 1));
+    assert_eq!(
+        admitted_all(&second),
+        [format!("buy:{high}@{}", day(9, 30, 1))],
+        "{}",
+        explain(&rig)
+    );
+    let (_, own) = capital_link(&rig, &high, day(9, 30, 1));
+    assert_eq!(own["standing_rank"], 1, "{own:?}");
+    assert_eq!(own["standing_holders_above"], 0, "{own:?}");
+    assert_eq!(
+        own["requested"], reserved,
+        "what it held is what its trigger requests: its first tranche"
+    );
+    assert!(own["planned_notional"] > own["requested"], "{own:?}");
+}

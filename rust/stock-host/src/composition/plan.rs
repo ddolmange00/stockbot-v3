@@ -66,6 +66,7 @@
 //! | 5 | ADV 1 % leaves below one share (a spread above 50 bp of the mid is stamped `spread_above_cap`, not refused — decision h) | `LIQUIDITY_DENY` |
 //! | 5 | the notional cap leaves below one share | `CAPITAL_DENY` (policy) |
 //! | 5 | a new instrument of a sector in which the account already holds, is buying or sized earlier this tick [`SECTOR_HOLD_CAP`] distinct instruments (`SECTOR_HOLD_CAP{sector=…,held=…}`, before the size; an instrument of no sector is not capped) | `CAPITAL_DENY` (policy) |
+//! | 5 | the standing rank ([`PlanInput::rank`], after the size): better-ranked candidates waiting near their lines hold first tranches and the request does not fit the free cash less the tick's earlier requests and those holds (`GATE_RANK_RESERVED{rank=…,above=…,reserved=…}`, "Capital priority") | `CAPITAL_DENY` + `COMPETING_OPPORTUNITY` (policy) naming the best holder |
 //! | 4T | `TARGET_WEIGHT`: no decided `HIDDEN_GEM.GRADE` | `DATA_NOT_READY` |
 //! | 4T | `TARGET_WEIGHT`: the limit cannot be placed; grade `C`; the tranche sizes below one share (`CAPITAL_DENY`), ADV 1 % leaves below one share (`LIQUIDITY_DENY`), the 10 % name cap or the 40 % sum of names above 5 % leaves none (`CAPITAL_DENY`) — see "ACCUMULATE sizing" | as named |
 //! | 4T | `TARGET_WEIGHT` sized: `ACCUMULATE_UNMANAGED` — no ACCUMULATE lot management exists yet, so the sized tranche is stated and not ordered | `SAFETY_DENY` |
@@ -154,7 +155,7 @@
 //! preregistered order until measured, with a concurrency cap per setup
 //! (`plan/impl/STR-31-setups.md` §5; [`SetupCapital`], the deployment's pinned
 //! `stockbot_setup_priority.v1` table and the account's lots by pair scope).
-//! Within one tick — across ticks the earlier trigger still wins — drafts are
+//! Within one tick drafts are
 //! judged and arbitrated in the capital order — by the playbook card's grade, then the sector
 //! composite (정민님 2026-10-20, `role`: the card's score, the 3-month RS against the sector and
 //! the ADV, each a percentile within the sector among the tick's drafts, weighted 50 · 30 · 20 %
@@ -175,6 +176,24 @@
 //! `setup_cap_reached` = 1 when the pair's open lots already reach its row's
 //! `max_concurrent` ([`DEFAULT_SETUP_CAP`] without a row) — a record, not a
 //! refusal. Starters ([`plan_starters`]) follow the same order.
+//!
+//! **Across ticks the standing rank decides** (정민님 2026-10-21 "몇분에 걸쳐 흩어져 신호가
+//! 들어와도 … 미리 순위를 정해둬야지"; `plan/rank.rs`, the runner's `runner/rank.rs`): the account's
+//! ready candidates are ranked beforehand in the same order — grade, the sector composite among
+//! the table's candidates of the sector, the score, then the candidate id (no entry key exists
+//! before a trigger) — and a trigger may use only the free cash left after the tick's earlier
+//! requests and the first tranches the better-ranked candidates still waiting near their entry
+//! lines hold ([`RankTable`], [`RankHold`]: the planner's own gate-4/5 sizing of each, legs 2–3
+//! never reserved — `hold_request`). The holds of the tick's own drafts are the batch's (its
+//! arbitration is the one above), and a holder on an instrument the account holds or buys, or
+//! past the seats [`SECTOR_HOLD_CAP`] leaves its sector, holds nothing. A request that does not
+//! fit is refused at gate 5 after its size — `CAPITAL_DENY` + `COMPETING_OPPORTUNITY` naming the
+//! best holder, `GATE_RANK_RESERVED{rank=…,above=…,reserved=…}` — and released, so it fires again
+//! once a hold frees (the holder leaves reach, closes, expires, is invalidated or enters). A
+//! granted draft the table ranks states `standing_rank`, `standing_holders_above`,
+//! `reserved_above` and `cash_after_rank` on its capital link (`capital_rank` is the setup
+//! table's row, above). The tick's earlier requests count at their request, before the
+//! arbitration — a request the kernel then denies is still counted: never a hold given away.
 //!
 //! # Sizing
 //!
@@ -487,8 +506,10 @@ use crate::execution::{AllocationCommit, BrokerTruthStamp, CapitalView, Executio
 
 pub(in crate::composition) mod arbitration;
 pub(in crate::composition) mod gate;
+mod rank;
 mod role;
 
+pub use rank::{RANK_RESERVED, RankEntry, RankHold, RankInput, RankTable, standing_order};
 pub use role::SECTOR_HOLD_CAP;
 
 pub use super::manage::judge::Judgment;
@@ -1569,6 +1590,11 @@ pub struct PlanInput<'a> {
     /// The setup packages' capital order for this account (module doc,
     /// "Capital priority").
     pub setup: SetupCapital<'a>,
+    /// The account's standing capital rank (module doc, "Capital priority"; 정민님 2026-10-21):
+    /// a draft whose request does not fit the cash the better-ranked candidates waiting near their
+    /// entry lines leave is refused `GATE_RANK_RESERVED`. `None` = no table: every draft is judged
+    /// as before it (a preview, a replay without one).
+    pub rank: Option<&'a RankTable>,
 }
 
 /// What the gate table reads beside the planner's input (module doc, "The
@@ -2336,9 +2362,8 @@ fn tick_roles(
     starters: Option<&StarterInput<'_>>,
     gates: &GateInput<'_>,
     seq: u64,
-    daily: &Cell<i128>,
+    tick: Room<'_>,
     composites: &role::Composites,
-    book: &RefCell<role::SectorBook>,
 ) -> Result<role::Roles, PlanError> {
     let tiers = |active: &ActiveSet, candidate: &CandidateId| {
         active
@@ -2372,11 +2397,13 @@ fn tick_roles(
         return Ok(role::Roles::new());
     }
     let unranked = role::Roles::new();
-    let probe = Cell::new(daily.get());
-    let seats = RefCell::new(book.borrow().clone());
+    let probe = Cell::new(tick.daily.get());
+    let seats = RefCell::new(tick.book.borrow().clone());
+    let cash = tick.rank.cloned();
     let room = Room {
         daily: &probe,
         book: &seats,
+        rank: cash.as_ref(),
     };
     let trigger = triggers
         .map(|input| {
@@ -2538,6 +2565,9 @@ pub(crate) struct Refusal {
     pub(crate) quality: Quality,
     /// `CODE: why` — the row's `missing_condition`.
     pub(crate) condition: String,
+    /// The candidate that holds the capital, when another one does (the standing rank's
+    /// refusal, `GATE_RANK_RESERVED`): the row adds `COMPETING_OPPORTUNITY` naming it.
+    pub(crate) competing: Option<Box<CandidateId>>,
 }
 
 impl Refusal {
@@ -2547,6 +2577,17 @@ impl Refusal {
             reason,
             quality,
             condition,
+            competing: None,
+        }
+    }
+
+    /// The reason its trigger is released with: `COMPETING_OPPORTUNITY` when another candidate
+    /// holds the capital (as an arbitration's refusal, `capital_row`), else its own.
+    fn release_reason(&self) -> NoTradeReason {
+        if self.competing.is_some() {
+            NoTradeReason::CompetingOpportunity
+        } else {
+            self.reason
         }
     }
 }
@@ -2742,6 +2783,97 @@ impl TriggerStage<'_> {
 struct Room<'r> {
     daily: &'r Cell<i128>,
     book: &'r RefCell<role::SectorBook>,
+    /// The standing rank's room ([`RankRoom`]); `None` without a table.
+    rank: Option<&'r RankRoom<'r>>,
+}
+
+/// The standing rank as a tick's stages read it (module doc, "Capital priority"): the account's
+/// table, the candidates of the tick's own drafts (both sides — their holds are the batch's, which
+/// keeps its arbitration), and the account's free cash less what the tick's earlier requests ask,
+/// in the capital order. Cloned for a probe, so the probe takes no cash.
+#[derive(Clone)]
+struct RankRoom<'r> {
+    table: &'r RankTable,
+    tick: BTreeSet<String>,
+    cash: Cell<i128>,
+}
+
+/// What the standing rank made of a sized request ([`rank_check`]).
+struct Ranked {
+    above: rank::Above,
+    /// The cash the request was judged against.
+    cash_after: i128,
+}
+
+/// The standing rank's check of `entry`'s sized request of `requested` (module doc, "Capital
+/// priority"): refused when better-ranked candidates waiting near their entry lines hold
+/// anything and the request does not fit the cash they and the tick's earlier requests leave;
+/// `None` when the table does not rank the draft (nothing to judge, nothing stated).
+fn rank_check(
+    entry: &Prepared<'_>,
+    requested: i128,
+    account: &PlanAccount,
+    room: Room<'_>,
+) -> Result<Option<Ranked>, Refusal> {
+    let Some(rank) = room.rank else {
+        return Ok(None);
+    };
+    let held = |instrument: &str| {
+        account.occupied_instruments.contains(instrument)
+            || account
+                .snapshot
+                .positions()
+                .iter()
+                .any(|position| position.instrument().as_str() == instrument)
+    };
+    let Some(above) = rank.table.reserved_above(
+        (entry.draft.candidate_id.as_str(), entry.instrument.as_str()),
+        &rank.tick,
+        &held,
+        &room.book.borrow(),
+    ) else {
+        return Ok(None);
+    };
+    let cash = rank.cash.get();
+    let cash_after = cash.saturating_sub(above.reserved);
+    if above.holders > 0 && requested > cash_after {
+        let mut refusal = entry.refusal(
+            Gate::Liquidity,
+            NoTradeReason::CapitalDeny,
+            rank::condition(&above, cash, requested),
+        );
+        refusal.competing = above.first.clone().map(Box::new);
+        return Err(refusal);
+    }
+    Ok(Some(Ranked { above, cash_after }))
+}
+
+/// The standing rank of `sized`'s request (gate 5, after the size — [`rank_check`]): the
+/// refusal, or the request with its numbers on the capital link.
+fn ranked_request(
+    entry: &Prepared<'_>,
+    mut sized: Sized,
+    account: &PlanAccount,
+    room: Room<'_>,
+) -> Result<Sized, Refusal> {
+    let requested = sized.requested;
+    if let Some(ranked) = rank_check(entry, i128::from(requested.raw()), account, room)? {
+        rank::record(
+            &ranked.above,
+            ranked.cash_after,
+            requested.scale(),
+            &mut sized.evidence,
+        );
+    }
+    Ok(sized)
+}
+
+/// A request of `requested` stands: the tick's later requests find its cash taken.
+fn take_cash(requested: Money, room: Room<'_>) {
+    if let Some(rank) = room.rank {
+        rank.cash
+            .set(rank.cash.get().saturating_sub(i128::from(requested.raw())));
+    }
 }
 
 /// The tick's triggers past gate 0 (module doc, "Gates"), with the batch's capital base.
@@ -2811,10 +2943,14 @@ fn trigger_stage<'a>(
             };
             match trigger_size(entry, usable, input, base, card, role)? {
                 Ok(sized) => live_clip(entry, sized, input.policy, room.daily).map(|clipped| {
-                    clipped.map(|mut sized| {
-                        seat.record(&mut sized.evidence);
-                        sized
-                    })
+                    // The standing rank (정민님 2026-10-21): the cash the better-ranked waiting
+                    // candidates hold is not this request's.
+                    clipped
+                        .and_then(|sized| ranked_request(entry, sized, account, room))
+                        .map(|mut sized| {
+                            seat.record(&mut sized.evidence);
+                            sized
+                        })
                 }),
                 Err(refusal) => Ok(Err(refusal)),
             }
@@ -2825,6 +2961,7 @@ fn trigger_stage<'a>(
                     entry.draft.candidate_id.clone(),
                 );
                 take_seat(entry, room.book);
+                take_cash(sized.requested, room);
                 if let Some(composite) = composites.get(&entry.intent_id) {
                     composite.record(&mut sized.evidence);
                 }
@@ -2912,12 +3049,32 @@ fn plan_sides(
         (None, Some(input)) => sector_book(input.account, &[input.market], []),
         (None, None) => role::SectorBook::default(),
     });
-    // FLOW-1018 §1-4: the sector roles, before either side is staged.
-    let roles = tick_roles(triggers, starters, gates, *seq, &daily, &composites, &book)?;
+    // The standing rank (정민님 2026-10-21): the triggers' table, the tick's own candidates of
+    // both sides, the account's free cash.
+    let rank = triggers.and_then(|input| input.rank).map(|table| RankRoom {
+        table,
+        tick: triggers
+            .into_iter()
+            .flat_map(|input| input.drafts.iter().map(|draft| &draft.candidate_id))
+            .chain(starters.into_iter().flat_map(|input| {
+                input
+                    .starters
+                    .iter()
+                    .map(|starter| &starter.draft.candidate_id)
+            }))
+            .map(|candidate| candidate.as_str().to_owned())
+            .collect(),
+        cash: Cell::new(triggers.map_or(0, |input| {
+            i128::from(input.account.snapshot.cash_available().raw())
+        })),
+    });
     let room = Room {
         daily: &daily,
         book: &book,
+        rank: rank.as_ref(),
     };
+    // FLOW-1018 §1-4: the sector roles, before either side is staged.
+    let roles = tick_roles(triggers, starters, gates, *seq, room, &composites)?;
     let trigger = match (triggers, trigger_drafted) {
         (Some(input), Some(drafted)) => {
             trigger_stage(input, drafted, gates, room, (&roles, &composites))?
@@ -3117,7 +3274,7 @@ fn finish_triggers(
             }),
             Outcome::Refused(refusal, marker) => {
                 let row = policy_row(entry, at, &refusal, evidence(entry))?;
-                release(&mut batch, entry, row, (refusal.reason, marker));
+                release(&mut batch, entry, row, (refusal.release_reason(), marker));
             }
             Outcome::Defect(refusal, code) => {
                 batch
@@ -3310,6 +3467,24 @@ fn prepare<'a>(
     sources: &Sources,
     seq: u64,
 ) -> Result<Prepared<'a>, PlanError> {
+    prepare_with(draft, input, Card::Read(sources), seq)
+}
+
+/// Where [`prepare_with`] takes the draft's playbook card from.
+enum Card<'s> {
+    /// Read now from the gate table's sources ([`card_of`]) — every trigger and preview.
+    Read(&'s Sources),
+    /// Given: a waiting candidate's preview card ([`HoldCard`], the standing rank's hold).
+    Given(Box<Option<PlaybookCard>>),
+}
+
+/// [`prepare`] with the card from `card`.
+fn prepare_with<'a>(
+    draft: &'a EntryIntentDraft,
+    input: &PlanInput<'a>,
+    card: Card<'_>,
+    seq: u64,
+) -> Result<Prepared<'a>, PlanError> {
     let now = input.at.decision_at_ns();
     let candidate = &draft.candidate_id;
     let malformed = |reason: String| PlanError::Draft {
@@ -3411,9 +3586,10 @@ fn prepare<'a>(
         setup.timing = timing;
     }
     // STR-32 §0-2: the playbook card, for a draft the planner can size.
-    let card = match &usable {
-        Ok(_) => card_of(draft, &compiled.frozen.ir, input, sources, now)?,
-        Err(_) => None,
+    let card = match (&usable, card) {
+        (Ok(_), Card::Read(sources)) => card_of(draft, &compiled.frozen.ir, input, sources, now)?,
+        (Ok(_), Card::Given(card)) => *card,
+        (Err(_), _) => None,
     };
     Ok(Prepared {
         draft,
@@ -4981,11 +5157,25 @@ fn card_of(
     )
 }
 
+/// A waiting candidate's preview card as the planner sizes with it (the standing rank's hold,
+/// [`hold_request`]): [`preview_card`]'s card with its supply's evidence, kept by the runner
+/// beside the display's scores so a hold is sized without reading the card again.
+#[derive(Clone)]
+pub(crate) struct HoldCard(Option<PlaybookCard>);
+
+impl HoldCard {
+    /// The score card (`None` = the playbook has no table).
+    pub(crate) fn score(&self) -> Option<&ScoreCard> {
+        self.0.as_ref().map(|card| &card.card)
+    }
+}
+
 /// FLOW-1018 §1-3 (T1.3b): a watched candidate's card before any trigger (`C_preview`) — the
 /// card a draft of it would get ([`card_on`]: its scenario's `E` and `H`, its detection), read
 /// from `sources` as the caller hands them: the runner's preview hands no intraday lane, so those
-/// rows are unknown and leave both sums (the score's own rule — no second scorer). `None` for a
-/// record with no scenario or a playbook with no table.
+/// rows are unknown and leave both sums (the score's own rule — no second scorer) — kept whole
+/// ([`HoldCard`]: the display's scores and the standing rank's hold read the one card). No card
+/// for a record with no scenario or a playbook with no table.
 ///
 /// # Errors
 ///
@@ -4996,19 +5186,95 @@ pub(in crate::composition) fn preview_card(
     market: MarketId,
     sources: &Sources,
     now: i64,
-) -> Result<Option<ScoreCard>, PlanError> {
+) -> Result<HoldCard, PlanError> {
     let Some(scenario) = record.scenario() else {
-        return Ok(None);
+        return Ok(HoldCard(None));
     };
     let detected_ns = Some(record.created().occurred_at_ns());
-    Ok(card_on(
+    Ok(HoldCard(card_on(
         (record.id(), scenario.coordinates(), detected_ns),
         ir,
         market,
         sources,
         now,
-    )?
-    .map(|card| card.card))
+    )?))
+}
+
+/// What a waiting candidate would request were its entry to trigger now — the standing rank's
+/// hold (module doc, "Capital priority"; 정민님 2026-10-21): `draft` (the scan's `draft_for` over
+/// its latest waiting decision, keyed below `seq`) through gate 0 and the planner's own gate-4/5
+/// sizing ([`trigger_size`], the full sector role: one draft has no contest), its card the
+/// preview's (`card`, no intraday rows). Gates 2–3 — the account's, the session's, the quote's,
+/// the broker truth's — are not judged: they stop a trigger now, not the candidate's claim on
+/// cash. The money is the first tranche's request alone (legs 2–3 are never reserved, 정민님
+/// 2026-10-12); the chase limit is placed from `E` as a trigger's is — no quote is read. Pure:
+/// nothing written, no sequence value taken.
+///
+/// `Ok(Err(cause))` = it holds nothing: `RANK_FACTS_UNUSABLE` (gate 3's package or facts rows),
+/// `RANK_NOT_RISK_BASED` (ACCUMULATE is refused unmanaged), `RANK_NO_STOP`, `RANK_CARD_REFUSED`
+/// (its card is under the entry threshold or unscored — it would not enter), `RANK_SIZE_REFUSED`
+/// (gates 4–5 refuse it).
+///
+/// # Errors
+///
+/// What would refuse [`plan`]'s whole batch: gate 0.
+pub(crate) fn hold_request(
+    draft: &EntryIntentDraft,
+    card: &HoldCard,
+    input: &PlanInput<'_>,
+    seq: u64,
+) -> Result<Result<Money, &'static str>, PlanError> {
+    hold_request_with(draft, Card::Given(Box::new(card.0.clone())), input, seq)
+}
+
+/// [`hold_request`] with the card a trigger would read now from `gates`' sources — the one
+/// sizing path, for a reader that holds no preview card (the planner's tests).
+///
+/// # Errors
+///
+/// What would refuse [`plan`]'s whole batch: gate 0.
+pub fn hold_request_on(
+    draft: &EntryIntentDraft,
+    input: &PlanInput<'_>,
+    gates: &GateInput<'_>,
+    seq: u64,
+) -> Result<Result<Money, &'static str>, PlanError> {
+    hold_request_with(draft, Card::Read(gates.sources), input, seq)
+}
+
+fn hold_request_with(
+    draft: &EntryIntentDraft,
+    card: Card<'_>,
+    input: &PlanInput<'_>,
+    seq: u64,
+) -> Result<Result<Money, &'static str>, PlanError> {
+    let base = batch_checks(input)?;
+    let entry = prepare_with(draft, input, card, seq)?;
+    let Ok(usable) = entry.usable.as_ref() else {
+        return Ok(Err("RANK_FACTS_UNUSABLE"));
+    };
+    if !matches!(usable.sizing, Sizing::Risk { .. }) {
+        return Ok(Err("RANK_NOT_RISK_BASED"));
+    }
+    if entry.draft.scenario.coordinates().stop().is_none() {
+        return Ok(Err("RANK_NO_STOP"));
+    }
+    if below_threshold(&entry, entry.card.as_ref()).is_some() {
+        return Ok(Err("RANK_CARD_REFUSED"));
+    }
+    Ok(
+        match trigger_size(
+            &entry,
+            usable,
+            input,
+            base,
+            entry.card.as_ref(),
+            role::Role::ALONE,
+        )? {
+            Ok(sized) => Ok(sized.requested),
+            Err(_) => Err("RANK_SIZE_REFUSED"),
+        },
+    )
 }
 
 /// The card of `candidate` on `coordinates`, detected at `detected_ns` ([`card_of`],
@@ -6245,6 +6511,8 @@ fn starter_drafts<'a>(
         at,
         frame_budget,
         setup: input.setup,
+        // The starters' standing rank is the tick's (`RankRoom`, from the triggers' input).
+        rank: None,
     };
     let mut prepared = Vec::with_capacity(starters.len());
     let mut seen = BTreeSet::new();
@@ -6354,7 +6622,10 @@ fn starter_stage<'a>(
                     )? {
                         Ok(mut result) => {
                             let planned = result.sized.qty;
-                            match live_clip(entry, result.sized, policy, room.daily)? {
+                            match live_clip(entry, result.sized, policy, room.daily)?.and_then(
+                                // The standing rank, as a trigger's (정민님 2026-10-21).
+                                |sized| ranked_request(entry, sized, account, room),
+                            ) {
                                 Ok(sized) => {
                                     // A clipped starter's legs follow it (`clip_plan_legs`), and its
                                     // claim is the plan it now is.
@@ -6406,6 +6677,7 @@ fn starter_stage<'a>(
             gate::Decided::Sized(mut result) => {
                 claimed.insert(entry.instrument.as_str().to_owned(), candidate.clone());
                 take_seat(entry, room.book);
+                take_cash(result.sized.requested, room);
                 if let Some(composite) = composites.get(&entry.intent_id) {
                     composite.record(&mut result.sized.evidence);
                 }
@@ -7627,15 +7899,20 @@ fn policy_row(
     refusal: &Refusal,
     evidence: Vec<String>,
 ) -> Result<NoTradeRecord, PlanError> {
+    let mut reasons = vec![refusal.reason];
+    if refusal.competing.is_some() && refusal.reason != NoTradeReason::CompetingOpportunity {
+        reasons.push(NoTradeReason::CompetingOpportunity);
+    }
     let mut draft = row_draft(
         entry,
         at,
         Counterfactual::Policy,
-        vec![refusal.reason],
+        reasons,
         refusal.quality,
         evidence,
     );
     draft.missing_condition = Some(refusal.condition.clone());
+    draft.competing_opportunity = refusal.competing.as_deref().cloned();
     NoTradeRecord::new(draft).map_err(internal)
 }
 

@@ -41,10 +41,11 @@ use stock_host::composition::manage::LadderOrigin;
 use stock_host::composition::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CAPITAL_BASE_AT_COST, CandidateDirective,
     DesignationGate, GateInput, InstrumentFacts, JunkHold, LiveCaps, MAX_STOP_WIDTH_BP, MacroDial,
-    MarkedHolding, PlanAccount, PlanBatch, PlanError, PlanInput, PlanMarket, PlanPolicy, RebuyGate,
-    SETUP_TYPE_RISK_TIERS_V1, SetupCapital, SizingContext, SkippedDraft, StarterBatch,
-    StarterDraft, StarterInput, Statistic, UNCLASSIFIED_SECTOR, entry_intent_id, entry_lot_id,
-    plan, plan_together, rank_of, starter_draft, starter_intent_id, takes_starter,
+    MarkedHolding, PlanAccount, PlanBatch, PlanError, PlanInput, PlanMarket, PlanPolicy, RankEntry,
+    RankHold, RankInput, RankTable, RebuyGate, SETUP_TYPE_RISK_TIERS_V1, SetupCapital,
+    SizingContext, SkippedDraft, StarterBatch, StarterDraft, StarterInput, Statistic,
+    UNCLASSIFIED_SECTOR, entry_intent_id, entry_lot_id, hold_request_on, plan, plan_together,
+    rank_of, standing_order, starter_draft, starter_intent_id, takes_starter,
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::composition::setup_priority::{PriorityRow, PriorityStatus, SetupPriorityTable};
@@ -536,6 +537,8 @@ struct Case {
     /// The VI, A16 and A11 answers a case states beside its facts' verdicts, and the score
     /// readings it states (`support/entry_gate.rs`).
     raw: entry_gate::Raw,
+    /// The account's standing capital rank (none by default).
+    rank: Option<RankTable>,
 }
 
 impl Case {
@@ -559,6 +562,7 @@ impl Case {
             setup_table: None,
             setup_open: BTreeMap::new(),
             raw: entry_gate::Raw::default(),
+            rank: None,
         }
     }
 
@@ -690,7 +694,28 @@ impl Case {
                 table: self.setup_table.as_ref(),
                 open: &self.setup_open,
             },
+            rank: self.rank.as_ref(),
         }
+    }
+
+    /// The standing rank's hold of `draft` (`plan::hold_request_on`): the first tranche its
+    /// trigger would request now, on the case's account and facts.
+    fn hold(&self, draft: &EntryIntentDraft) -> Result<Money, &'static str> {
+        let sources = entry_gate::sources(
+            &self.account,
+            &self.market,
+            self.policy.quote_max_age_ns,
+            self.at,
+            &self.raw(),
+        );
+        let gates = GateInput {
+            judgment: entry_gate::judgment(),
+            sources: &sources,
+            holds: None,
+        };
+        let candidates = self.registry();
+        hold_request_on(draft, &self.input(&[], &candidates), &gates, self.seq)
+            .expect("gate 0 passes")
     }
 
     /// Plans, and hands back the cursor after the batch.
@@ -5982,4 +6007,340 @@ fn an_unclassified_sector_is_neither_counted_nor_capped() {
     let capital = numbers(capital_of(&batch, &id, at));
     assert_eq!(capital["sector_hold_uncounted"], (5, 0));
     assert!(!capital.contains_key("sector_hold_count"), "{capital:?}");
+}
+
+// ── the standing capital rank (정민님 2026-10-21) ────────────────────────────
+
+/// What the base trigger requests on a 10 000 000 base: 62 at 10 300 and its fee budget of 157.
+const BASE_REQUESTED: i128 = 62 * 10_300 + 157;
+
+/// A table entry of `candidate` (no sector) holding `hold`.
+fn ranked(candidate: &CandidateId, hold: RankHold) -> RankEntry {
+    RankEntry {
+        candidate: candidate.clone(),
+        sector: None,
+        hold,
+    }
+}
+
+/// 1 000 000 KRW free — cash for one base trigger — on a 10 000 000 base (9 000 000 held
+/// elsewhere), so the size is the base case's.
+fn cash_for_one(case: &mut Case) {
+    case.account = account(1_000_000, 0, &[("KRX:999999", 9_000_000)]);
+}
+
+/// 정민님 2026-10-21 "미리 순위를 정해둬야지": a lower-ranked trigger may use only the cash left after
+/// the first tranches of the better-ranked candidates waiting near their lines. The better one
+/// holds 638 757 of 1 000 000 free: the lower one's request of 638 757 does not fit the 361 243
+/// left — refused `CAPITAL_DENY` + `COMPETING_OPPORTUNITY` naming the holder, its trigger released
+/// so it fires again when the cash frees.
+#[test]
+fn a_lower_ranked_trigger_is_refused_while_a_better_one_waits_near_its_line() {
+    let at = at_default();
+    let mut case = Case::new(at);
+    let low = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    let high = candidate("KRX:000660", "BASE");
+    cash_for_one(&mut case);
+    case.rank = Some(RankTable::new(vec![
+        ranked(&high, RankHold::Holds(BASE_REQUESTED)),
+        ranked(&low, RankHold::Clear("RANK_IN_TICK")),
+    ]));
+    let batch = case.ok();
+    assert!(batch.plans.is_empty(), "{:?}", intents(&batch));
+    assert_eq!(
+        batch.directives,
+        [release(&low, NoTradeReason::CompetingOpportunity)]
+    );
+    let row = row_of(&batch, &low);
+    assert_eq!(row.counterfactual(), Counterfactual::Policy);
+    assert_eq!(
+        row.reasons(),
+        [
+            NoTradeReason::CapitalDeny,
+            NoTradeReason::CompetingOpportunity
+        ]
+    );
+    assert_eq!(row.competing_opportunity(), Some(&high));
+    let condition = row.missing_condition().expect("condition");
+    assert!(
+        condition.starts_with("GATE_RANK_RESERVED{rank=2,above=1,reserved=638757}: "),
+        "{condition}"
+    );
+    // The code reads in the reason registry's text form.
+    let code = condition.split(':').next().expect("code");
+    assert!(
+        stock_reasons::ReasonRef::parse_text(stock_reasons::Owner::Gate, code).is_some(),
+        "{code}"
+    );
+}
+
+/// The hold is released as the better one leaves: out of reach (or closed — gone from the
+/// table) the lower trigger is admitted on the next tick, its capital link stating its rank,
+/// the holds above it (none) and the cash it was judged against; and when the better one
+/// triggers itself the cash is its.
+#[test]
+fn a_hold_released_admits_the_lower_trigger_and_a_better_trigger_takes_its_cash() {
+    let at = at_default();
+    for table in [
+        vec![
+            ranked(
+                &candidate("KRX:000660", "BASE"),
+                RankHold::Clear("RANK_OUT_OF_REACH"),
+            ),
+            ranked(
+                &candidate("KRX:005930", "BASE"),
+                RankHold::Clear("RANK_IN_TICK"),
+            ),
+        ],
+        vec![ranked(
+            &candidate("KRX:005930", "BASE"),
+            RankHold::Clear("RANK_IN_TICK"),
+        )],
+    ] {
+        let mut case = Case::new(at);
+        let low = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+        cash_for_one(&mut case);
+        let rank = i128::try_from(table.len()).expect("rank");
+        case.rank = Some(RankTable::new(table));
+        let batch = case.ok();
+        assert_eq!(intents(&batch), [entry_intent_id(&low, at)]);
+        let capital = numbers(capital_of(&batch, &low, at));
+        assert_eq!(capital["standing_rank"], (rank, 0));
+        assert_eq!(capital["standing_holders_above"], (0, 0));
+        assert_eq!(capital["reserved_above"], (0, 0));
+        assert_eq!(capital["cash_after_rank"], (1_000_000, 0));
+    }
+
+    // The better one triggers: its own hold is the batch's, nothing above it.
+    let mut case = Case::new(at);
+    let high = case.add("KRX:000660", "BASE", BASE_GEOMETRY);
+    cash_for_one(&mut case);
+    case.rank = Some(RankTable::new(vec![
+        ranked(&high, RankHold::Holds(BASE_REQUESTED)),
+        ranked(
+            &candidate("KRX:005930", "BASE"),
+            RankHold::Clear("RANK_OUT_OF_REACH"),
+        ),
+    ]));
+    let batch = case.ok();
+    assert_eq!(intents(&batch), [entry_intent_id(&high, at)]);
+    assert_eq!(capital_number(&batch, &high, at, "standing_rank"), (1, 0));
+}
+
+/// A hold is the first tranche alone (정민님 2026-10-12: legs 2–3 are never pre-reserved): a C4
+/// support-zone ladder that plans 102 shares (998 580) holds what its trigger requests — 34 at
+/// `E` and the fee, 340 084 — by the planner's own sizing.
+#[test]
+fn a_hold_is_the_first_tranches_request_alone() {
+    let at = at_default();
+    let mut case = setup_case(at);
+    let c4 = case.add_at_floor(
+        setup_candidate("KRX:005930", "C4_SUPPORT_ZONE", "T4"),
+        Geometry {
+            entry: 10_000,
+            stop: Some(9_300),
+            target: None,
+        },
+        Some(9_500),
+    );
+    let draft = case.drafts[0].clone();
+    assert_eq!(case.hold(&draft), Ok(money(340_084)));
+    let batch = case.ok();
+    let capital = numbers(capital_of(&batch, &c4, at));
+    assert_eq!(capital["requested"], (340_084, 0));
+    assert_eq!(capital["planned_notional"], (998_580, 0));
+
+    // A stopless ACC tranche is not RISK_BASED: it holds nothing (it is refused unmanaged).
+    let mut case = Case::new(at);
+    case.activate_acc(None);
+    case.add_id(acc_candidate("KRX:005930"), STOPLESS);
+    let draft = case.drafts[0].clone();
+    assert_eq!(case.hold(&draft), Err("RANK_NOT_RISK_BASED"));
+}
+
+/// A holder the sector cap would refuse holds nothing: five SEMIS names held, a better-ranked
+/// SEMIS candidate's hold is dropped and the lower BANKS trigger is admitted; with four held the
+/// sector has one seat, so of two SEMIS holders only the first's hold counts.
+#[test]
+fn a_holder_the_sector_cap_refuses_holds_nothing() {
+    let at = at_default();
+    let semis_holder = |instrument: &str, hold: i128| RankEntry {
+        candidate: candidate(instrument, "BASE"),
+        sector: Some(semis()),
+        hold: RankHold::Holds(hold),
+    };
+    for (held, holds) in [(5, 0), (4, 1)] {
+        let mut case = Case::new(at);
+        hold_names(&mut case, held, 0, Some(semis()));
+        let low = case.add("KRX:105560", "BASE", BASE_GEOMETRY);
+        case.facts("KRX:105560").sector = Some(SectorId::new("BANKS").expect("sector"));
+        case.rank = Some(RankTable::new(vec![
+            semis_holder("KRX:005930", 1_000),
+            semis_holder("KRX:000660", 2_000),
+            ranked(&low, RankHold::Clear("RANK_IN_TICK")),
+        ]));
+        let batch = case.ok();
+        assert_eq!(intents(&batch), [entry_intent_id(&low, at)]);
+        let capital = numbers(capital_of(&batch, &low, at));
+        assert_eq!(capital["standing_rank"], (3, 0));
+        assert_eq!(capital["standing_holders_above"], (holds, 0), "{held} held");
+        assert_eq!(
+            capital["reserved_above"],
+            (if holds == 0 { 0 } else { 1_000 }, 0),
+            "{held} held"
+        );
+    }
+
+    // A holder on an instrument the account holds or buys holds nothing either.
+    let mut case = Case::new(at);
+    let low = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    cash_for_one(&mut case);
+    case.rank = Some(RankTable::new(vec![
+        ranked(
+            &candidate("KRX:999999", "BASE"),
+            RankHold::Holds(BASE_REQUESTED),
+        ),
+        ranked(&low, RankHold::Clear("RANK_IN_TICK")),
+    ]));
+    assert_eq!(intents(&case.ok()), [entry_intent_id(&low, at)]);
+}
+
+/// The standing order is the planner's capital order over the ready candidates: grade first;
+/// within a grade the sector composite among the table's candidates of the sector, an entry
+/// with an input unknown after the known ones of its grade (whatever its score), then the
+/// score; the candidate id breaks what is left.
+#[test]
+fn the_standing_order_is_grade_then_composite_with_unknown_inputs_last_in_their_grade() {
+    let input =
+        |candidate: &'static str, grade: &'static str, score: u32, rs: Option<f64>| RankInput {
+            candidate,
+            sector: "SEMIS",
+            grade: Some(grade),
+            score: Ok(score),
+            rs: rs.ok_or_else(|| stock_features::score_inputs::Missing {
+                code: "RS_UNKNOWN",
+                value: 1,
+                detail: String::new(),
+            }),
+            adv: Ok(1_000_000),
+        };
+    let inputs = [
+        input("b-strong", "B", 700_000, Some(10.0)),
+        input("b-unknown", "B", 950_000, None),
+        input("a-weak", "A", 600_000, Some(1.0)),
+        input("b-weak", "B", 650_000, Some(2.0)),
+        input("c-strong", "C", 900_000, Some(20.0)),
+        input("b-tie-2", "B", 620_000, None),
+    ];
+    let order: Vec<&str> = standing_order(&inputs, UNCLASSIFIED_SECTOR)
+        .into_iter()
+        .map(|index| inputs[index].candidate)
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "a-weak",
+            "b-strong",
+            "b-weak",
+            "b-unknown",
+            "b-tie-2",
+            "c-strong"
+        ]
+    );
+    // No card is the base grade B; ties go by the candidate id.
+    let tied = [
+        RankInput {
+            grade: None,
+            ..input("z", "B", 700_000, Some(1.0))
+        },
+        input("y", "B", 700_000, Some(1.0)),
+    ];
+    let order: Vec<&str> = standing_order(&tied, UNCLASSIFIED_SECTOR)
+        .into_iter()
+        .map(|index| tied[index].candidate)
+        .collect();
+    assert_eq!(order, ["y", "z"]);
+}
+
+/// Within one tick the arbitration is today's: two drafts of the tick both in the table hold
+/// nothing against each other — the batch plans as it does without a table.
+#[test]
+fn the_ticks_own_drafts_keep_todays_arbitration() {
+    let at = at_default();
+    let build = |rank: bool| {
+        let mut case = Case::new(at);
+        let first = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+        let second = case.add("KRX:000660", "BASE", BASE_GEOMETRY);
+        cash_for_one(&mut case);
+        if rank {
+            case.rank = Some(RankTable::new(vec![
+                ranked(&second, RankHold::Holds(BASE_REQUESTED)),
+                ranked(&first, RankHold::Holds(BASE_REQUESTED)),
+            ]));
+        }
+        (case.ok(), first, second)
+    };
+    let (without, first, second) = build(false);
+    let (with, ..) = build(true);
+    assert_eq!(intents(&with), intents(&without));
+    assert_eq!(with.directives, without.directives);
+    assert_eq!(intents(&with), [entry_intent_id(&first, at)]);
+    assert_eq!(
+        row_of(&with, &second).reasons(),
+        row_of(&without, &second).reasons()
+    );
+}
+
+/// The standing rank's cost at the scale of 10-20's burst: 250 ranked candidates ordered once,
+/// and a 100-draft batch judged against a 250-entry table — printed for the report, the order
+/// held under a bound far above what a tick spends.
+#[test]
+fn the_standing_rank_costs_little_at_250_candidates() {
+    let names: Vec<String> = (0..250).map(|i| format!("KRX:{i:06}")).collect();
+    let sectors = ["SEMIS", "BANKS", "AUTOS", "BIO", "SHIP"];
+    let inputs: Vec<RankInput<'_>> = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| RankInput {
+            candidate: name.as_str(),
+            sector: sectors[i % sectors.len()],
+            grade: Some(["A", "B", "C"][i % 3]),
+            score: Ok(u32::try_from(500_000 + i * 1_000).expect("score")),
+            rs: Ok(f64::from(u32::try_from(i % 17).expect("rs"))),
+            adv: Ok(i64::try_from(1_000_000 + i * 10).expect("adv")),
+        })
+        .collect();
+    let started = std::time::Instant::now();
+    let order = standing_order(&inputs, UNCLASSIFIED_SECTOR);
+    let ordered = started.elapsed();
+    assert_eq!(order.len(), 250);
+
+    let at = at_default();
+    let mut case = Case::new(at);
+    let mut without = Case::new(at);
+    for i in 0..100 {
+        case.add(&format!("KRX:{i:06}"), "BASE", BASE_GEOMETRY);
+        without.add(&format!("KRX:{i:06}"), "BASE", BASE_GEOMETRY);
+    }
+    case.rank = Some(RankTable::new(
+        order
+            .iter()
+            .map(|&index| ranked(&candidate(&names[index], "BASE"), RankHold::Holds(1_000)))
+            .collect(),
+    ));
+    let started = std::time::Instant::now();
+    let ranked_batch = case.ok();
+    let with_rank = started.elapsed();
+    let started = std::time::Instant::now();
+    let plain = without.ok();
+    let plain_time = started.elapsed();
+    println!(
+        "standing rank: order of 250 in {ordered:?}; a 100-draft batch {with_rank:?} with the \
+         table, {plain_time:?} without"
+    );
+    assert!(!ranked_batch.plans.is_empty() && !plain.plans.is_empty());
+    assert!(
+        ordered < std::time::Duration::from_millis(50),
+        "{ordered:?}"
+    );
 }

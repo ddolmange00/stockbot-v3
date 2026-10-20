@@ -2723,6 +2723,13 @@ pub struct Runner {
     /// — what the display pass computes the previews on, so no card is computed on the decision
     /// path ([`Runner::note_list_views`]).
     list_view_facts: BTreeMap<String, (MarketId, Sources)>,
+    /// The standing capital rank's inputs (정민님 2026-10-21, `runner/rank.rs`): each ready
+    /// candidate's preview card kept whole, its sector, RS and ADV, and its planner facts —
+    /// computed with its preview, on the same key. Not carried: refilled as the previews are.
+    rank_basis: BTreeMap<String, rank::RankBasis>,
+    /// Each account's standing order and its holds' sizing, kept while their inputs stand
+    /// (`runner/rank.rs`).
+    rank_cache: std::sync::Mutex<rank::RankCache>,
     execution_cursor: u64,
     runs: BTreeMap<String, RunState>,
     /// The latest Family per instrument, mirrored from what the scan took.
@@ -4472,6 +4479,8 @@ impl Runner {
             lot_freezes: BTreeMap::new(),
             list_previews: BTreeMap::new(),
             list_view_facts: BTreeMap::new(),
+            rank_basis: BTreeMap::new(),
+            rank_cache: std::sync::Mutex::new(rank::RankCache::default()),
             execution_cursor,
             runs: BTreeMap::new(),
             families: families_of(&state),
@@ -10346,10 +10355,33 @@ impl Runner {
         now_ns: i64,
         quote: Option<PreflightQuote>,
     ) -> InstrumentFacts {
-        let market = view.market;
+        let mut facts = self.facts_at(view.market, instrument, scale, family, now_ns, quote);
+        facts.session = view.session;
+        facts.hidden_gem_grade = decided_grade(view);
+        facts.zones = confluence_zones(view);
+        facts
+    }
+
+    /// [`Runner::facts_with`] without a view: the session is the calendar's at `now_ns`, no
+    /// `HIDDEN_GEM.GRADE`, no confluence bands (`zones` = `NO_VIEW`) — what the standing rank's
+    /// hold sizes with (`runner/rank.rs`; none of the three moves a `RISK_BASED` size).
+    fn facts_at(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        scale: u8,
+        family: Option<Family>,
+        now_ns: i64,
+        quote: Option<PreflightQuote>,
+    ) -> InstrumentFacts {
         InstrumentFacts {
             market,
-            session: view.session,
+            session: self
+                .composition
+                .boot
+                .calendar(market)
+                .session_state(now_ns)
+                .ok(),
             session_after_lead: self
                 .composition
                 .boot
@@ -10361,13 +10393,13 @@ impl Runner {
             adv_turnover: self.adv_turnover(market, instrument, scale, now_ns),
             sector: self.sector_of(market, instrument, now_ns),
             family,
-            hidden_gem_grade: decided_grade(view),
+            hidden_gem_grade: None,
             sizing: self.sizing_context(market, instrument, scale, now_ns),
             macro_window: self.macro_dial(market, now_ns),
             price_band: self.price_band(market, instrument, now_ns),
             // Set by the caller that reads the book (`instrument_facts`).
             broker_band: None,
-            zones: confluence_zones(view),
+            zones: Err("NO_VIEW"),
         }
     }
 
@@ -10690,6 +10722,10 @@ impl Runner {
                 .list_previews
                 .get(record.id().as_str())
                 .is_some_and(|held| held.key == key)
+                && self
+                    .rank_basis
+                    .get(record.id().as_str())
+                    .is_some_and(|held| held.key == key)
             {
                 continue;
             }
@@ -10701,6 +10737,7 @@ impl Runner {
                     member.verified.compiled.frozen.ir.identity.version
                         == record.id().strategy_version()
                 });
+            let mut basis = None;
             let scores = match member {
                 None => ListScores::blank(super::candidate_lists::PACKAGE_VERSION_NOT_ACTIVE),
                 Some(member) => {
@@ -10712,14 +10749,39 @@ impl Runner {
                         &sources,
                         now_ns,
                     ) {
-                        Ok(card) => ListScores::of(card.as_ref()),
+                        Ok(card) => {
+                            let scores = ListScores::of(card.score());
+                            // The standing rank's inputs, on the same key (정민님 2026-10-21).
+                            basis = Some(self.rank_basis_of(
+                                (*market, instrument, scale),
+                                card,
+                                &sources,
+                                key,
+                                now_ns,
+                            ));
+                            scores
+                        }
                         Err(_) => ListScores::blank(super::candidate_lists::PREVIEW_SUPPLY_REFUSED),
                     }
                 }
             };
-            fresh.push((record.id().as_str().to_owned(), ListPreview { key, scores }));
+            fresh.push((
+                record.id().as_str().to_owned(),
+                ListPreview { key, scores },
+                basis,
+            ));
         }
-        self.list_previews.extend(fresh);
+        for (id, preview, basis) in fresh {
+            match basis {
+                Some(basis) => {
+                    self.rank_basis.insert(id.clone(), basis);
+                }
+                None => {
+                    self.rank_basis.remove(&id);
+                }
+            }
+            self.list_previews.insert(id, preview);
+        }
         let (open, instruments): (BTreeSet<String>, BTreeSet<String>) = self
             .scan
             .candidates()
@@ -10733,6 +10795,7 @@ impl Runner {
             })
             .unzip();
         self.list_previews.retain(|id, _| open.contains(id));
+        self.rank_basis.retain(|id, _| open.contains(id));
         self.list_view_facts
             .retain(|instrument, _| instruments.contains(instrument));
     }
@@ -12864,6 +12927,26 @@ impl Runner {
                         table: self.setup_priority.as_ref(),
                         open: &open,
                     };
+                    // The account's standing capital rank (정민님 2026-10-21, `runner/rank.rs`).
+                    let tick: BTreeSet<String> = mine
+                        .iter()
+                        .map(|draft| draft.candidate_id.as_str().to_owned())
+                        .chain(
+                            starters
+                                .iter()
+                                .map(|starter| starter.draft.candidate_id.as_str().to_owned()),
+                        )
+                        .collect();
+                    let rank = self.rank_table(&rank::RankFor {
+                        account: &account,
+                        market,
+                        planned: &planned,
+                        policy: &policy,
+                        mode: read.mode,
+                        at,
+                        open: &open,
+                        tick: &tick,
+                    });
                     plan_together(
                         &PlanInput {
                             drafts: &mine,
@@ -12876,6 +12959,7 @@ impl Runner {
                             at,
                             frame_budget: room,
                             setup,
+                            rank: Some(&rank),
                         },
                         &StarterInput {
                             starters: &starters,
@@ -13456,6 +13540,8 @@ impl Runner {
                 table: self.setup_priority.as_ref(),
                 open,
             },
+            // A preview judges one draft alone: no standing rank.
+            rank: None,
         };
         let gates = GateInput {
             judgment: self.scan.judgment(),
@@ -17172,6 +17258,8 @@ fn frozen_sell_ceiling(
     };
     Ok(held.saturating_sub(others).max(0))
 }
+
+mod rank;
 
 #[cfg(test)]
 mod frozen_ceiling {
