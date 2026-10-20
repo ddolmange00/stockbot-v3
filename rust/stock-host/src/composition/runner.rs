@@ -2799,6 +2799,15 @@ pub struct Runner {
     /// [`TRUTH_HOLD_NS`] passed ([`Runner::hold_for_truth`]). Not restored: a
     /// restart releases every unplanned trigger (`release_unplanned`).
     truth_holds: BTreeMap<String, TruthHold>,
+    /// A paper account's triggers its planner refused for lapsed broker truth (`TRUTH_LAPSED`),
+    /// `(account, candidate)` → the first refusal's decision instant: judged again at each tick
+    /// the Shadow account still holds the trigger (`truth_holds`), until [`TRUTH_HOLD_NS`] —
+    /// RUNNER-LOOP-1020 A4 (2026-10-20 every paper trigger was refused once and never again).
+    /// Only a refusal is retried, so no order is ever sent twice.
+    paper_truth_lapsed: BTreeMap<(String, String), i64>,
+    /// How often a tick pumps the execution transport ([`MID_TICK_PUMP_EVERY`];
+    /// [`Runner::set_mid_tick_pump_every`]).
+    mid_tick_every: std::time::Duration,
     /// Review C X2: candidate id → the market-local date its entry was
     /// refused (`CandidateMove::EntryRefused`). That day its triggers go back
     /// to `WATCH` unplanned and it takes no starter (STR-31 §4 "fires again
@@ -3104,6 +3113,66 @@ fn elapsed(from: i64, to: i64) -> Option<u64> {
 
 /// Closes one OPS-15 tick stage ([`TickReport::stage_ns`]) at a fresh engine
 /// instant and opens the next at it.
+/// How often a runner tick pumps the execution transport ([`Runner::tick_with_pump`]).
+pub const MID_TICK_PUMP_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The execution transport's pump a runner tick calls ([`Runner::tick_with_pump`]): it takes the
+/// host and the tick's clock, samples the clock for each frame it hands the host, and returns
+/// the last instant it used (`None` = it handed the host nothing). It never applies an
+/// `ExecutionUpdate` — the tick has read the execution events already; those wait for the
+/// loop's own transport visit.
+pub type Pump<'a> = dyn FnMut(&mut HostService, &mut dyn Clock) -> Result<Option<Time>> + 'a;
+
+/// One stretch of a tick that pumps: the host and clock lent to [`Pump`], at most once per
+/// [`MID_TICK_PUMP_EVERY`], and the latest instant the host was handed.
+struct MidTick<'p, 'a, 'h, 'c> {
+    pump: &'p mut Pump<'a>,
+    host: &'h mut HostService,
+    clock: &'c mut dyn Clock,
+    host_now: Time,
+    every: std::time::Duration,
+    last: std::time::Instant,
+}
+
+impl<'p, 'a, 'h, 'c> MidTick<'p, 'a, 'h, 'c> {
+    fn new(
+        pump: &'p mut Pump<'a>,
+        host: &'h mut HostService,
+        clock: &'c mut dyn Clock,
+        host_now: Time,
+        every: std::time::Duration,
+    ) -> Self {
+        Self {
+            pump,
+            host,
+            clock,
+            host_now,
+            every,
+            last: std::time::Instant::now(),
+        }
+    }
+
+    fn pump(&mut self) -> Result<()> {
+        if self.last.elapsed() < self.every {
+            return Ok(());
+        }
+        self.last = std::time::Instant::now();
+        if let Some(at) = (self.pump)(self.host, self.clock)?
+            && at.monotonic_ns > self.host_now.monotonic_ns
+        {
+            self.host_now = at;
+        }
+        Ok(())
+    }
+}
+
+/// A planner refusal for broker truth that was on record and has lapsed (`plan::truth_condition`
+/// `TRUTH_LAPSED`) — the one refusal a paper account judges again (RUNNER-LOOP-1020 A4).
+fn truth_lapsed(row: &stock_runtime::no_trade::NoTradeRecord) -> bool {
+    row.missing_condition()
+        .is_some_and(|condition| condition.starts_with("TRUTH_LAPSED"))
+}
+
 /// [`stage_mark`] on the wall clock (`Runner::tick`'s `wall` stages).
 fn wall_mark(from: &mut std::time::Instant, report: &mut TickReport, stage: &'static str) {
     report.stage_ns.push((
@@ -4412,6 +4481,8 @@ impl Runner {
             band_statements: BTreeMap::new(),
             human_claims: BTreeMap::new(),
             truth_holds: BTreeMap::new(),
+            paper_truth_lapsed: BTreeMap::new(),
+            mid_tick_every: MID_TICK_PUMP_EVERY,
             entry_refusals: BTreeMap::new(),
             disclosure_exits: disclosure::ExitMemo::default(),
             critical,
@@ -4569,7 +4640,7 @@ impl Runner {
                     }
                 }
                 if drained {
-                    let observed = self.drain_truth(at, &mut reported)?;
+                    let observed = self.drain_truth(at, &mut reported, &mut || Ok(()))?;
                     self.refresh_daily_inputs(&inputs, &observed.views, at, &mut reported)?;
                 }
             }
@@ -4611,13 +4682,13 @@ impl Runner {
             if drained {
                 return Err(composition("a drained queue refused a daily fact again"));
             }
-            self.drain_truth(at, &mut refused)?;
+            self.drain_truth(at, &mut refused, &mut || Ok(()))?;
             drained = true;
             for fact in returned.into_iter().rev() {
                 queue.push_front(RuntimeInput::Fact { fact });
             }
         }
-        self.drain_truth(at, &mut refused)?;
+        self.drain_truth(at, &mut refused, &mut || Ok(()))?;
         for (market, generation) in generations {
             self.unrecorded
                 .entry(market)
@@ -6302,6 +6373,30 @@ impl Runner {
         clock: &mut impl Clock,
         budget: TickBudget,
     ) -> Result<TickReport> {
+        self.tick_with_pump(host, clock, budget, &mut |_, _| Ok(None))
+    }
+
+    /// [`Runner::tick`] with the execution transport pumped inside it (RUNNER-LOOP-1020 A2):
+    /// `pump` takes the frames execd sent — acknowledges them, applies broker truth, answers
+    /// pings — at about [`MID_TICK_PUMP_EVERY`] between the derivations of `drain_truth` and the
+    /// accounts and candidates of the planner, and returns the instant it last handed the host.
+    /// The tick's decision instant never moves (PIT, replay); the host calls after a pump are made
+    /// at that pump's instant or later — the host refuses a monotonic step back. 2026-10-20 a
+    /// 20–40 s tick left truth queued until it had lapsed and execd stalled on unacknowledged
+    /// frames: every paper trigger was refused `TRUTH_LAPSED`.
+    /// How often [`Runner::tick_with_pump`] calls its pump ([`MID_TICK_PUMP_EVERY`] unless
+    /// set): a test sets zero to pump at every point a tick offers.
+    pub fn set_mid_tick_pump_every(&mut self, every: std::time::Duration) {
+        self.mid_tick_every = every;
+    }
+
+    pub fn tick_with_pump(
+        &mut self,
+        host: &mut HostService,
+        clock: &mut impl Clock,
+        budget: TickBudget,
+        pump: &mut Pump<'_>,
+    ) -> Result<TickReport> {
         if budget.inputs == 0 || budget.inputs > self.queue_capacity {
             return Err(HostError::Contract(
                 "a tick applies 1..=queue_capacity inputs",
@@ -6341,8 +6436,16 @@ impl Runner {
         wall_mark(&mut wall, &mut report, "wall.tick.inputs.drain");
         // A seed's queued facts drain with the tick's own (`seed_intraday_due`).
         let drained = !applied.is_empty() || std::mem::take(&mut self.intraday_drain_due);
+        // The host's instant: the tick's until a pump hands the host a later one.
+        let mut host_now = now;
         let mut views = if drained {
-            let truth = self.drain_truth(truth_time(now), &mut report.refusals)?;
+            let truth = {
+                let mut mid = MidTick::new(pump, host, clock, host_now, self.mid_tick_every);
+                let truth =
+                    self.drain_truth(truth_time(now), &mut report.refusals, &mut || mid.pump())?;
+                host_now = mid.host_now;
+                truth
+            };
             report.bar_refusals += truth.bar_refusals;
             report.derived = truth.derived;
             for (name, ns) in [
@@ -6574,6 +6677,7 @@ impl Runner {
         // triggers, then the starters of the candidates still waiting.
         if decides || !drafts.is_empty() {
             let rooms = self.rooms(host, &gathered)?;
+            let mut mid = MidTick::new(pump, host, clock, host_now, self.mid_tick_every);
             self.plan_entries(
                 &Entries {
                     drafts: &drafts,
@@ -6586,7 +6690,9 @@ impl Runner {
                 at,
                 &mut gathered,
                 &mut report,
+                &mut || mid.pump(),
             )?;
+            host_now = mid.host_now;
         }
         plan_part(&mut report, "tick.plan.entries");
 
@@ -6661,13 +6767,13 @@ impl Runner {
             // Each plan is handed off in its account's mode: a paper account's
             // `PAPER`, every other the runner's (module doc, "Paper accounts").
             let committed = if self.accounts.iter().all(Account::is_shadow) {
-                host.commit_tick(commit, self.mode, now, CrashPoint::None)
+                host.commit_tick(commit, self.mode, host_now, CrashPoint::None)
             } else {
                 host.commit_tick_with_modes(
                     commit,
                     self.mode,
                     &self.account_modes(),
-                    now,
+                    host_now,
                     CrashPoint::None,
                 )
             };
@@ -6759,7 +6865,7 @@ impl Runner {
             wall_mark(&mut wall, &mut report, "wall.tick.preview");
         }
         // ⑨ sessions over: seal and register trials.
-        self.seal_runs(host, now, &mut report)?;
+        self.seal_runs(host, host_now, &mut report)?;
         stage_mark(clock, &mut stage_from, &mut report, "tick.seal")?;
         wall_mark(&mut wall, &mut report, "wall.tick.seal");
         Ok(report)
@@ -7379,7 +7485,12 @@ impl Runner {
     /// `derive.rs`). The derivation's refusal of a view, and a refused
     /// publication, are reported in `refusals` and the drain goes on: a
     /// derivation that refuses changes nothing, and replays refuse alike.
-    fn drain_truth(&mut self, at: Time, refusals: &mut Vec<String>) -> Result<Drained> {
+    fn drain_truth(
+        &mut self,
+        at: Time,
+        refusals: &mut Vec<String>,
+        mid: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<Drained> {
         let mut drained = Drained::default();
         let mut last_routes: BTreeMap<String, usize> = BTreeMap::new();
         for round in 0..DERIVE_ROUNDS {
@@ -7392,6 +7503,7 @@ impl Runner {
             }
             let mut derived = Vec::new();
             for view in &views {
+                mid()?;
                 let part = std::time::Instant::now();
                 drained.bar_refusals += self.observe_view(view);
                 self.ensure_session_inputs(view, refusals);
@@ -7548,7 +7660,7 @@ impl Runner {
             ));
             return Ok(refreshed);
         }
-        let mut drained = self.drain_truth(at, refusals)?;
+        let mut drained = self.drain_truth(at, refusals, &mut || Ok(()))?;
         drained.bar_refusals += refreshed.bar_refusals;
         drained.derived += count;
         Ok(drained)
@@ -12377,6 +12489,7 @@ impl Runner {
         at: Pit4,
         gathered: &mut Gathered,
         report: &mut TickReport,
+        mid: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
         let last = last_views(views);
         let now_ns = at.decision_at_ns();
@@ -12425,6 +12538,7 @@ impl Runner {
             part = std::time::Instant::now();
         };
         for read in reads {
+            mid()?;
             lap(3, &mut spent_ns);
             let account = read.key.account_id().to_owned();
             let market = read.key.market();
@@ -12448,6 +12562,10 @@ impl Runner {
                         .truth_holds
                         .get(candidate.as_str())
                         .is_some_and(|hold| hold.since_ns < now_ns)
+                    && !self
+                        .paper_truth_lapsed
+                        .get(&(account.clone(), candidate.as_str().to_owned()))
+                        .is_some_and(|since| now_ns.saturating_sub(*since) < TRUTH_HOLD_NS)
                 {
                     continue;
                 }
@@ -12573,6 +12691,7 @@ impl Runner {
                 report,
                 &mut facts,
                 &mut sources,
+                mid,
             )?;
             lap(1, &mut spent_ns);
             if mine.is_empty() && starters.is_empty() {
@@ -13306,14 +13425,38 @@ impl Runner {
                 format!("{}: {}", skipped.code, skipped.detail),
             );
         }
+        let now_ns = at.decision_at_ns();
+        for draft in mine {
+            // Judged now: a lapse is kept below, anything else ends the retry.
+            let key = (account.to_owned(), draft.candidate_id.as_str().to_owned());
+            if !batch
+                .no_trades
+                .iter()
+                .any(|row| row.candidate_id() == &draft.candidate_id && truth_lapsed(row))
+            {
+                self.paper_truth_lapsed.remove(&key);
+            }
+        }
         for row in batch.no_trades {
             let reasons: Vec<&str> = row.reasons().iter().map(|reason| reason.code()).collect();
             let mut detail = reasons.join(",");
             if let Some(condition) = row.missing_condition() {
                 detail = format!("{detail}: {condition}");
             }
+            if truth_lapsed(&row) {
+                let since = *self
+                    .paper_truth_lapsed
+                    .entry((account.to_owned(), row.candidate_id().as_str().to_owned()))
+                    .or_insert(now_ns);
+                if now_ns.saturating_sub(since) < TRUTH_HOLD_NS {
+                    report.account_note(account, row.candidate_id(), "HELD_FOR_TRUTH", detail);
+                    continue;
+                }
+            }
             report.account_note(account, row.candidate_id(), "NO_TRADE", detail);
         }
+        self.paper_truth_lapsed
+            .retain(|_, since| now_ns.saturating_sub(*since) < TRUTH_HOLD_NS);
         let mut dropped = BTreeSet::new();
         for plan in batch.plans {
             let Some(intent_id) = plan
@@ -13655,6 +13798,7 @@ impl Runner {
         report: &mut TickReport,
         facts: &mut PlanMarket,
         sources: &mut Sources,
+        mid: &mut dyn FnMut() -> Result<()>,
     ) -> Result<(Vec<StarterDraft>, BTreeSet<String>)> {
         let key = &read.key;
         let shadow = read.is_shadow();
@@ -13699,6 +13843,7 @@ impl Runner {
             .filter_map(|record| Some((record.id().clone(), record.scenario()?.clone())))
             .collect();
         for (candidate, scenario) in records {
+            mid()?;
             let instrument = candidate.instrument_id();
             let Some(view) = last.get(instrument) else {
                 continue;

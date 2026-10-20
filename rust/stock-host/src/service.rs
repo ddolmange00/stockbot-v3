@@ -384,6 +384,18 @@ struct LiveLink {
     fault: Option<&'static str>,
 }
 
+/// Whether `frame` carries an execution event ([`Wire::ExecutionUpdate`]): what a transport
+/// pass inside a runner tick stops at (RUNNER-LOOP-1020 A2, `local.rs` `pump_primary`). Only the
+/// wire's tag is read; a frame that is not a wire at all is not one — the host judges it.
+pub fn carries_execution_update(frame: &Frame) -> bool {
+    #[derive(Deserialize)]
+    struct Tag {
+        #[serde(rename = "type")]
+        kind: String,
+    }
+    serde_json::from_slice::<Tag>(frame.payload()).is_ok_and(|tag| tag.kind == "EXECUTION_UPDATE")
+}
+
 /// How many peer timeouts a newly opened connection waits for the peer's first
 /// frame. The opening side's Hello is a decision of its service loop, which a
 /// runner tick holds for 1.2–2 s; the pipe worker's keepalive covers a busy

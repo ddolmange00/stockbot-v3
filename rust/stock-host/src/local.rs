@@ -61,6 +61,13 @@ const TICK: Duration = Duration::from_millis(50);
 /// execd's is it with `live_config::LIVE_SESSION_SUFFIX`.
 pub const DEFAULT_SESSION_ID: &str = "stock-host.execution.v1";
 const IPC_TIMEOUT_NS: i64 = 2_000_000_000;
+
+/// How long one transport visit may take events off a connection (RUNNER-LOOP-1020 A1): every
+/// event that arrives while the loop is away is taken at the next visit, within this bound.
+const TRANSPORT_VISIT_BUDGET: Duration = Duration::from_millis(200);
+
+/// How long one pump inside a runner tick may take events off the primary link (A2).
+const MID_TICK_TRANSPORT_BUDGET: Duration = Duration::from_millis(50);
 /// IMP-90 §11: soak metrics every 1~5 minutes; the lower bound is taken. The
 /// external clock measurement runs on the same cadence
 /// (`clock_sync::MEASUREMENT_INTERVAL_NS`).
@@ -1647,6 +1654,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
     tokio::pin!(signal);
     let mut transport = transport;
     let mut generation = None;
+    let mut parked: Option<PipeEvent> = None;
     // The live execd's connection (§9-5), beside the primary's.
     let mut live_transport = live_transport;
     let mut live_generation = None;
@@ -1892,119 +1900,31 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
         let loop_gap_ms = transport_visit.elapsed().as_millis() as u64;
         transport_visit = Instant::now();
         let transport_started = transport_visit;
-        if let Some(transport) = transport.as_mut() {
-            // Bounded work per tick; no telemetry shares this channel or task.
-            // Only events of the current connection (and a new connection's
-            // Connected) spend the bound: the leftovers of a dropped connection
-            // are discarded unread, and counting them held a new connection's
-            // Connected — so its Hello — behind them for whole runner ticks
-            // (2026-10-20, `service::HANDSHAKE_GRACE`).
-            let mut worked = 0;
-            while worked < 16 {
-                // A frame is taken off the pipe only while its reply and the
-                // ping still fit the command queue: the peer is then held
-                // back by the pipe itself instead of the queue overflowing.
-                if transport.commands.capacity() < 2 {
-                    break;
-                }
-                let Ok(event) = transport.events.try_recv() else {
-                    break;
-                };
-                let current = match &event {
-                    PipeEvent::Connected(_) => true,
-                    PipeEvent::Frame(epoch, _) | PipeEvent::Disconnected(epoch) => {
-                        generation == Some(*epoch)
-                    }
-                };
-                if !current {
-                    continue;
-                }
-                worked += 1;
-                // The pipe worker reads on its own thread, so this event may
-                // have been read after `now` was sampled — while this
-                // iteration sampled telemetry or the host. A frame is judged
-                // at an instant after it was read: a reconcile observed after
-                // the stale `now` would otherwise read as evidence from the
-                // future ("invalid reconcile evidence") and fence the writer.
-                // Everything after this block runs at the fresh instant too
-                // (the host refuses a monotonic step back).
-                now = clock.sample()?;
-                match event {
-                    PipeEvent::Connected(epoch) => {
-                        generation = Some(epoch);
-                        sent_through = 0;
-                        let hello = host.begin_connection(now)?;
-                        transport.send(epoch, hello)?;
-                        // Behind the Hello, so the peer holds this session
-                        // before it reads the ping; it also arms the worker's
-                        // keepalive from the connection's first instant, not
-                        // from a first ping a busy loop may not get to send.
-                        transport.ping(epoch, host.ping()?)?;
-                    }
-                    PipeEvent::Frame(epoch, frame) if generation == Some(epoch) => {
-                        match host.receive_frame(frame, now) {
-                            Ok(Some(reply)) => transport.send(epoch, reply)?,
-                            Ok(None) => {}
-                            Err(error) => {
-                                // Which refusal: a frame of a connection the
-                                // host already dropped reads "isolated" here.
-                                eprintln!(
-                                    "{}",
-                                    serde_json::json!({
-                                        "event": "EXECUTION_FRAME_REFUSED", "epoch": epoch,
-                                        "code": code(&error), "detail": error.to_string(),
-                                    })
-                                );
-                                transport.close(
-                                    epoch,
-                                    "EXECUTION_PROTOCOL_REJECTED",
-                                    loop_gap_ms,
-                                )?;
-                                host.disconnect(now, "EXECUTION_PROTOCOL_REJECTED")?;
-                                generation = None;
-                            }
-                        }
-                    }
-                    PipeEvent::Disconnected(epoch) if generation == Some(epoch) => {
-                        host.disconnect(now, "EXECUTION_PEER_UNAVAILABLE")?;
-                        generation = None;
-                    }
-                    _ => {}
-                }
-            }
-            if let Some(epoch) = generation {
-                if host.snapshot().execution_connected {
-                    for frame in host
-                        .replay(now)?
-                        .into_iter()
-                        .filter(|f| f.header().seq > sent_through)
-                        .take(transport.commands.capacity().saturating_sub(2).min(8))
-                        .collect::<Vec<_>>()
-                    {
-                        let seq = frame.header().seq;
-                        transport.send(epoch, frame)?;
-                        sent_through = seq;
-                    }
-                    // Only into room: a ping skipped now is sent next step.
-                    if now.monotonic_ns - last_ping >= IPC_TIMEOUT_NS / 4
-                        && transport.commands.capacity() > 0
-                    {
-                        transport.ping(epoch, host.ping()?)?;
-                        last_ping = now.monotonic_ns;
-                    }
-                } else if let Some(reason @ "EXECUTION_PEER_TIMEOUT") = host.snapshot().fault {
-                    transport.close(epoch, reason, loop_gap_ms)?;
-                    generation = None;
-                }
-            }
+        if let Some(transport) = transport.as_mut()
+            && let Some(at) = pump_primary(
+                &mut PrimaryLink {
+                    transport,
+                    generation: &mut generation,
+                    sent_through: &mut sent_through,
+                    last_ping: &mut last_ping,
+                    parked: &mut parked,
+                },
+                &mut host,
+                &mut clock,
+                TRANSPORT_VISIT_BUDGET,
+                false,
+                loop_gap_ms,
+            )?
+        {
+            now = at;
         }
         // The live execd's connection, the same protocol on its own session: a
         // refusal or a silence drops this connection alone.
         if let Some(live) = live_transport.as_mut() {
             // The bound as on the primary: a dropped connection's leftovers
             // spend none of it.
-            let mut worked = 0;
-            while worked < 16 {
+            let visit_until = Instant::now() + TRANSPORT_VISIT_BUDGET;
+            while Instant::now() < visit_until {
                 if live.commands.capacity() < 2 {
                     break;
                 }
@@ -2020,7 +1940,6 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                 if !current {
                     continue;
                 }
-                worked += 1;
                 now = clock.sample()?;
                 match event {
                     PipeEvent::Connected(epoch) => {
@@ -2106,7 +2025,31 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                 }
             }
             let tick_started = Instant::now();
-            let ticked = runner.tick(&mut host, &mut clock, *budget);
+            // The primary execution link pumped inside the tick (RUNNER-LOOP-1020 A2): acks,
+            // broker truth and pings keep flowing while the tick runs; the live link waits for
+            // the next visit.
+            let ticked = runner.tick_with_pump(
+                &mut host,
+                &mut clock,
+                *budget,
+                &mut |host: &mut HostService, clock: &mut dyn Clock| match transport.as_mut() {
+                    Some(transport) => pump_primary(
+                        &mut PrimaryLink {
+                            transport,
+                            generation: &mut generation,
+                            sent_through: &mut sent_through,
+                            last_ping: &mut last_ping,
+                            parked: &mut parked,
+                        },
+                        host,
+                        clock,
+                        MID_TICK_TRANSPORT_BUDGET,
+                        true,
+                        0,
+                    ),
+                    None => Ok(None),
+                },
+            );
             slow_step("runner_tick", tick_started);
             loop_stage(&mut telemetry, "loop.runner_tick", tick_started);
             // Safety audit #7 F3: how the tick ended is what the live
@@ -2825,6 +2768,134 @@ fn pipe_worker(
     _: Option<String>,
 ) -> Result<PipeWorker> {
     Err(HostError::Contract("named pipes require Windows"))
+}
+
+/// The primary execution link's state the transport passes share ([`pump_primary`]).
+struct PrimaryLink<'a> {
+    transport: &'a mut PipeWorker,
+    generation: &'a mut Option<u64>,
+    sent_through: &'a mut u64,
+    last_ping: &'a mut i64,
+    /// An execution event a pass inside a runner tick left for the loop's own visit.
+    parked: &'a mut Option<PipeEvent>,
+}
+
+/// One pass over the primary execution link: the events execd sent, within `budget` (a wall-clock
+/// bound, RUNNER-LOOP-1020 A1 — sixteen events a visit, execd's pings among them, left truth
+/// queued behind a slow loop until it had lapsed), each judged at a fresh instant of `clock`;
+/// then the replay of unacknowledged frames, the ping and the peer timeout. `mid_tick` (a runner
+/// tick's pump, A2) stops at an execution event and parks it: the tick has read the execution
+/// events already, and frames apply in sequence. Only events of the current connection (and a
+/// new connection's `Connected`) are judged; a dropped connection's leftovers are discarded.
+/// Returns the last instant the host was handed — the caller's host calls after the pass are
+/// made at that instant or later (the host refuses a monotonic step back).
+fn pump_primary(
+    link: &mut PrimaryLink<'_>,
+    host: &mut HostService,
+    clock: &mut dyn Clock,
+    budget: Duration,
+    mid_tick: bool,
+    loop_gap_ms: u64,
+) -> Result<Option<Time>> {
+    let mut now = clock.sample()?;
+    let until = Instant::now() + budget;
+    while Instant::now() < until {
+        // A frame is taken off the pipe only while its reply and the ping still fit the command
+        // queue: the peer is then held back by the pipe itself instead of the queue overflowing.
+        if link.transport.commands.capacity() < 2 {
+            break;
+        }
+        let event = match link.parked.take() {
+            Some(event) => event,
+            None => match link.transport.events.try_recv() {
+                Ok(event) => event,
+                Err(_) => break,
+            },
+        };
+        let current = match &event {
+            PipeEvent::Connected(_) => true,
+            PipeEvent::Frame(epoch, _) | PipeEvent::Disconnected(epoch) => {
+                *link.generation == Some(*epoch)
+            }
+        };
+        if !current {
+            continue;
+        }
+        if mid_tick
+            && let PipeEvent::Frame(_, frame) = &event
+            && crate::service::carries_execution_update(frame)
+        {
+            *link.parked = Some(event);
+            break;
+        }
+        // The pipe worker reads on its own thread, so this event may have been read after `now`
+        // was sampled: a reconcile observed after a stale `now` would read as evidence from the
+        // future ("invalid reconcile evidence") and fence the writer.
+        now = clock.sample()?;
+        match event {
+            PipeEvent::Connected(epoch) => {
+                *link.generation = Some(epoch);
+                *link.sent_through = 0;
+                let hello = host.begin_connection(now)?;
+                link.transport.send(epoch, hello)?;
+                // Behind the Hello, so the peer holds this session before it reads the ping; it
+                // also arms the worker's keepalive from the connection's first instant.
+                link.transport.ping(epoch, host.ping()?)?;
+            }
+            PipeEvent::Frame(epoch, frame) if *link.generation == Some(epoch) => {
+                match host.receive_frame(frame, now) {
+                    Ok(Some(reply)) => link.transport.send(epoch, reply)?,
+                    Ok(None) => {}
+                    Err(error) => {
+                        // Which refusal: a frame of a connection the host already dropped
+                        // reads "isolated" here.
+                        eprintln!(
+                            "{}",
+                            serde_json::json!({
+                                "event": "EXECUTION_FRAME_REFUSED", "epoch": epoch,
+                                "code": code(&error), "detail": error.to_string(),
+                            })
+                        );
+                        link.transport
+                            .close(epoch, "EXECUTION_PROTOCOL_REJECTED", loop_gap_ms)?;
+                        host.disconnect(now, "EXECUTION_PROTOCOL_REJECTED")?;
+                        *link.generation = None;
+                    }
+                }
+            }
+            PipeEvent::Disconnected(epoch) if *link.generation == Some(epoch) => {
+                host.disconnect(now, "EXECUTION_PEER_UNAVAILABLE")?;
+                *link.generation = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(epoch) = *link.generation {
+        if host.snapshot().execution_connected {
+            for frame in host
+                .replay(now)?
+                .into_iter()
+                .filter(|f| f.header().seq > *link.sent_through)
+                .take(link.transport.commands.capacity().saturating_sub(2).min(8))
+                .collect::<Vec<_>>()
+            {
+                let seq = frame.header().seq;
+                link.transport.send(epoch, frame)?;
+                *link.sent_through = seq;
+            }
+            // Only into room: a ping skipped now is sent next pass.
+            if now.monotonic_ns - *link.last_ping >= IPC_TIMEOUT_NS / 4
+                && link.transport.commands.capacity() > 0
+            {
+                link.transport.ping(epoch, host.ping()?)?;
+                *link.last_ping = now.monotonic_ns;
+            }
+        } else if let Some(reason @ "EXECUTION_PEER_TIMEOUT") = host.snapshot().fault {
+            link.transport.close(epoch, reason, loop_gap_ms)?;
+            *link.generation = None;
+        }
+    }
+    Ok(Some(now))
 }
 
 /// The execution pipe's worker, on its own OS thread and Tokio runtime.

@@ -2724,6 +2724,84 @@ fn no_trade_rows(rig: &Rig, code: &str) -> Vec<String> {
     ))
 }
 
+/// RUNNER-LOOP-1020 A2: the execution transport pumped inside a tick. Execd answers the
+/// instrument's truth while the trigger tick runs, observed after the tick's decision instant:
+/// the pump applies and acknowledges it, the tick's later host calls run at the pump's instant
+/// (no `MONOTONIC_REGRESSION` fence) and commit, the decision does not read truth from after its
+/// instant (the trigger waits, held) — and the next tick, past that instant, enters on it.
+#[test]
+fn truth_pumped_inside_a_tick_commits_unfenced_and_serves_the_next_tick() {
+    let lake = lake();
+    let mut rig = Rig::new(&lake.0);
+    rig.boot(day(8, 55, 0));
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        rig.tick(at);
+    }
+    let trigger = day(9, 15, 1);
+    let observed = trigger + NS / 2;
+    let pumped_at = observed + NS;
+    rig.runner()
+        .set_mid_tick_pump_every(std::time::Duration::ZERO);
+    rig.clock.0 = time(trigger);
+    let mut pumps = 0;
+    let report = {
+        let runtime = rig.runtime.as_mut().expect("runtime");
+        let execd = rig.execd.as_mut().expect("execd");
+        let runner = rig.runner.as_mut().expect("runner");
+        runner
+            .tick_with_pump(
+                runtime,
+                &mut rig.clock,
+                TickBudget { inputs: BUDGET },
+                &mut |host: &mut HostService, _clock: &mut dyn Clock| {
+                    pumps += 1;
+                    if pumps == 1 {
+                        let observation = ReconcileObservation {
+                            observation_id: format!("obs-{observed}"),
+                            account_id: ACCOUNT.to_string(),
+                            instrument_id: InstrumentId::new(INSTRUMENT).unwrap(),
+                            observed_at_ns: observed,
+                            valid_until_ns: observed + RECONCILE_VALIDITY_NS,
+                            position_qty: Some(qty(0)),
+                            orders: Vec::new(),
+                            scope: ObservationScope::AllOrders,
+                        };
+                        execd.reconcile_execution(observation, time(observed))?;
+                        execd.flush_truth_renewals(time(pumped_at))?;
+                    }
+                    let now = time(pumped_at);
+                    for frame in execd.replay(now)? {
+                        if let Some(ack) = host.receive_frame(frame, now)? {
+                            execd.receive_frame(ack, now)?;
+                        }
+                    }
+                    Ok(Some(now))
+                },
+            )
+            .expect("the trigger tick commits after its pumps")
+    };
+    assert!(pumps > 0, "the tick never pumped");
+    assert!(
+        !rig.runtime().snapshot().fenced,
+        "a pump's later instant fenced the host"
+    );
+    assert_eq!(
+        report.entries, 0,
+        "truth observed after the decision instant is not read by it: {report:#?}"
+    );
+    assert_eq!(
+        report.truth_holds, 1,
+        "the trigger waits for truth: {report:#?}"
+    );
+    let next = rig
+        .tick_with(pumped_at + NS, BUDGET)
+        .expect("the next tick");
+    assert_eq!(
+        next.entries, 1,
+        "the next tick enters on the pumped truth: {next:#?}"
+    );
+}
+
 /// The boundary a slow tick reaches: execd restates a quiet pair every
 /// `RECONCILE_INTERVAL_NS` (5 s) and the answer counts for
 /// `RECONCILE_VALIDITY_NS` (15 s), so a decision that reads it a slow tick
