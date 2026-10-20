@@ -60,7 +60,6 @@
   import ValuationBlock from './blocks/ValuationBlock.svelte';
   import ChartWorkspace from './chart/ChartWorkspace.svelte';
   import ChartPanel from './ChartPanel.svelte';
-  import OrderBookPanel from './OrderBookPanel.svelte';
   import OrderTicket from './OrderTicket.svelte';
   import { chartPrefs } from './chartPrefs.svelte';
   import FlowDays from './FlowDays.svelte';
@@ -72,6 +71,7 @@
   import { deskPatternLevels, mergeLevels, planBoxes, planLevels, runnerZoneBox } from './planView';
   import { InstrumentQuery } from './query.svelte';
   import AnalysisRail from './rail/AnalysisRail.svelte';
+  import BookTab from './BookTab.svelte';
   import ReportCover from './report/ReportCover.svelte';
   import ReportLine from './report/ReportLine.svelte';
   import SectionValues from './report/SectionValues.svelte';
@@ -838,21 +838,8 @@
       </aside>
     </div>
     {:else if top === 'book'}
-    <!-- 호가·체결(v2): 10단 호가(국장 — 미장은 수집기가 주는 단계까지) · 장중 투자자 수급 · 프로그램 · 일별 투자자 수급(국장). 배치는 v2 2단계. -->
-    <div class="book">
-      <section aria-labelledby="book-depth">
-        <h3 class="sub first" id="book-depth">호가</h3>
-        <OrderBookPanel {live} market={mkt} depth={10} />
-      </section>
-      <section aria-labelledby="book-flow">
-        <h3 class="sub first" id="book-flow">장중 수급 · 프로그램</h3>
-        <FlowIntradayPanel market={mkt} env={flowNow.state.env} error={flowNow.state.error} pending={flowNow.state.pending} onretry={() => flowNowReq && flowNow.reload(flowNowReq)} />
-        {#if mkt === 'KR'}
-          <h3 class="sub">투자자 수급(일별)</h3>
-          <FlowDays daily={flowBody?.investor_daily ?? null} blank={flowBody?.investor_blank_reason ?? null} />
-        {/if}
-      </section>
-    </div>
+    <!-- 호가·체결(v2 시안 V2StockBook): 10단 호가 · 시세 / 장중 수급 · 투자자 일별 · 프로그램 — BookTab. -->
+    <BookTab {live} market={mkt} flowEnv={flowNow.state.env} flowError={flowNow.state.error} flowPending={flowNow.state.pending} onflowretry={() => flowNowReq && flowNow.reload(flowNowReq)} daily={flowBody?.investor_daily ?? null} dailyBlank={flowBody?.investor_blank_reason ?? null} lastBar={lastBar} />
     {:else}
     <div class="main">
         <SectionIndex market={mkt} {symbol} onjump={jump} head={foldedHead} watch={symEl} fund={fundClass !== null} active={activeSection} />
@@ -1239,20 +1226,6 @@
     color: var(--ink);
     font-weight: 600;
     box-shadow: inset 0 -2px 0 var(--ink);
-  }
-
-  .book {
-    display: grid;
-    grid-template-columns: minmax(280px, 420px) minmax(0, 1fr);
-    gap: var(--sp-16) var(--sp-24);
-    align-items: start;
-    min-width: 0;
-  }
-
-  @media (max-width: 1100px) {
-    .book {
-      grid-template-columns: minmax(0, 1fr);
-    }
   }
 
   /* 문서(왼쪽) + 레일(오른쪽, 페이지와 함께 올라감) — D2 C안. 좁으면 레일이 차트 아래로. */
