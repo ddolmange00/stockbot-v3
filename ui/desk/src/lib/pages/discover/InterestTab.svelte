@@ -5,6 +5,7 @@
    * 넣기는 종목분석 머리의 ♥ · 종목 검색, 순서 · 메모는 [관심 편집] 서랍(같은 원장 명령). 원장을 못 읽으면 목록을 "없음"으로 그리지 않고
    * 서버 사유를 적는다. 관심은 주문을 내지 않는다(알림 ④ · 수집 대상).
    */
+  import { untrack } from 'svelte';
   import type { InterestRow } from '../../data/lists';
   import { exposeLive } from '../../data/client.svelte';
   import { kstStamp, pct } from '../../format';
@@ -22,10 +23,14 @@
   import { listsQuery } from './listsQuery.svelte';
   import { discoverState as st } from './state.svelte';
 
-  $effect(() => listsQuery.follow(st.market));
+  // follow()는 load()가 `loading`을 읽고 쓴다 — 효과가 그 상태를 의존으로 잡지 않게(무한 갱신 effect_update_depth_exceeded, 10-21).
+  $effect(() => {
+    const m = st.market;
+    return untrack(() => listsQuery.follow(m));
+  });
   // 넣기 · 빼기는 원장 명령 문(토큰은 관심 목록 GET 이 준다).
   $effect(() => {
-    void il.load();
+    void untrack(() => il.load());
   });
 
   const d = $derived(listsQuery.env[st.market]?.data ?? null);
