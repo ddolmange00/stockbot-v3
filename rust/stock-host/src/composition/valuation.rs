@@ -117,6 +117,9 @@ pub const PUBLISH_INTERVAL_NS: i64 = 5_000_000_000;
 pub const HEARTBEAT_INTERVAL_NS: i64 = 1_000_000_000;
 /// How often unlabelled No-Trade records are examined (engine ns).
 pub const LABEL_INTERVAL_NS: i64 = 60_000_000_000;
+
+/// A display pass at least this long is named in the log ([`DisplayPublisher::timed`]).
+pub const SLOW_PASS_MS: u128 = 300;
 /// The No-Trade forward outcome generator (module doc).
 pub const OUTCOME_GENERATOR_VERSION: &str = "no_trade_forward_d1.v1";
 /// Daily sessions after the decision's own session a refused plan is followed.
@@ -1110,6 +1113,8 @@ pub struct DisplayPublisher {
     lists_rows: Option<Vec<stock_strategy::runner_facts::RunnerCandidateListDoc>>,
     listed_at: Option<i64>,
     faults: BTreeMap<&'static str, String>,
+    /// When the pass under way began ([`DisplayPublisher::timed`]).
+    pass_started: Option<std::time::Instant>,
 }
 
 impl DisplayPublisher {
@@ -1136,6 +1141,7 @@ impl DisplayPublisher {
             lists_rows: None,
             listed_at: None,
             faults: BTreeMap::new(),
+            pass_started: None,
         }
     }
 
@@ -1211,6 +1217,7 @@ impl DisplayPublisher {
         }
         if due(self.valued_at, PUBLISH_INTERVAL_NS) {
             self.valued_at = Some(now.monotonic_ns);
+            self.pass_started = Some(std::time::Instant::now());
             let valued = runner.valuation(host, now);
             let outcome = valued.and_then(|valuation| {
                 host.publish_valuation(&valuation)?;
@@ -1251,9 +1258,11 @@ impl DisplayPublisher {
                 }))
             });
             self.settle("valuation", outcome, &mut log);
+            self.timed("valuation", &mut log);
         }
         if due(self.labeled_at, LABEL_INTERVAL_NS) {
             self.labeled_at = Some(now.monotonic_ns);
+            self.pass_started = Some(std::time::Instant::now());
             let outcome = runner.forward_labels(host, now.unix_ns).and_then(|pass| {
                 let written = host.record_no_trade_outcomes(&pass.labels)?;
                 Ok((written > 0).then(|| {
@@ -1268,9 +1277,11 @@ impl DisplayPublisher {
                 }))
             });
             self.settle("labels", outcome, &mut log);
+            self.timed("labels", &mut log);
         }
         if self.arms && due(self.armed_at, super::counterfactual::ARMS_INTERVAL_NS) {
             self.armed_at = Some(now.monotonic_ns);
+            self.pass_started = Some(std::time::Instant::now());
             let outcome = runner
                 .counterfactual_arms(host, now.unix_ns)
                 .and_then(|pass| {
@@ -1288,9 +1299,11 @@ impl DisplayPublisher {
                     }))
                 });
             self.settle("arms", outcome, &mut log);
+            self.timed("arms", &mut log);
         }
         if self.tags && due(self.tagged_at, super::candidate_tags::TAGS_INTERVAL_NS) {
             self.tagged_at = Some(now.monotonic_ns);
+            self.pass_started = Some(std::time::Instant::now());
             let outcome = runner
                 .candidate_tags(host, now.unix_ns)
                 .and_then(|pass| {
@@ -1310,9 +1323,11 @@ impl DisplayPublisher {
                     }))
                 });
             self.settle("tags", outcome, &mut log);
+            self.timed("tags", &mut log);
         }
         if self.facts && due(self.facts_at, super::runner_facts::RUNNER_FACTS_INTERVAL_NS) {
             self.facts_at = Some(now.monotonic_ns);
+            self.pass_started = Some(std::time::Instant::now());
             let pass = runner.runner_facts(now.unix_ns);
             let sections: Vec<&super::runner_facts::SectionPublication> = pass
                 .sections
@@ -1387,12 +1402,26 @@ impl DisplayPublisher {
                     }
                 }
             }
+            self.timed("facts", &mut log);
         }
         if self.facts && due(self.listed_at, super::candidate_lists::LISTS_INTERVAL_NS) {
             self.listed_at = Some(now.monotonic_ns);
+            self.pass_started = Some(std::time::Instant::now());
             self.publish_lists(runner, host, now.unix_ns, &mut log);
+            self.timed("lists", &mut log);
         }
         log
+    }
+
+    /// A pass of this step that held the service loop at least [`SLOW_PASS_MS`]: one line naming
+    /// it (2026-10-20 one step of these passes held the loop 285 s, and the step did not say which).
+    fn timed(&mut self, pass: &'static str, log: &mut Vec<String>) {
+        if let Some(started) = self.pass_started.take() {
+            let ms = started.elapsed().as_millis();
+            if ms >= SLOW_PASS_MS {
+                log.push(json!({"event": "DISPLAY_PASS_SLOW", "pass": pass, "ms": ms}).to_string());
+            }
+        }
     }
 
     /// FLOW-1018 §1-3 (T1.3b): the runner's watch and candidate lists, published when a row or a

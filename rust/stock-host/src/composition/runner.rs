@@ -13626,16 +13626,6 @@ impl Runner {
             let Ok(price) = Price::new(close.raw(), close.scale()) else {
                 continue;
             };
-            // The §3-3 grade and the §5-2 source axis (doc above).
-            let hidden_gem = decided_grade(view);
-            let graded = self.candidate_grade(&candidate, &scenario, hidden_gem, now_ns);
-            let grade = graded
-                .as_ref()
-                .and_then(CandidateGradeReport::starter_grade);
-            let source_eligible = graded
-                .as_ref()
-                .and_then(|r| r.source_eligible)
-                .or((hidden_gem == Some(stock_strategy::accumulate::Grade::A)).then_some(true));
             let family = self
                 .families
                 .get(instrument)
@@ -13663,6 +13653,19 @@ impl Runner {
             if !eligible.eligible {
                 continue;
             }
+            // The grade and the source are recorded, never gates (decision h): read only for a
+            // candidate inside its band — 2026-10-20 every waiting candidate was graded every tick
+            // before this check, ~200 screens a tick (`tick.plan.entries.starters` 3.5 s).
+            // The §3-3 grade and the §5-2 source axis (doc above).
+            let hidden_gem = decided_grade(view);
+            let graded = self.candidate_grade(&candidate, &scenario, hidden_gem, now_ns);
+            let grade = graded
+                .as_ref()
+                .and_then(CandidateGradeReport::starter_grade);
+            let source_eligible = graded
+                .as_ref()
+                .and_then(|r| r.source_eligible)
+                .or((hidden_gem == Some(stock_strategy::accumulate::Grade::A)).then_some(true));
             let Ok(print_id) = fact_event_id(print) else {
                 continue;
             };

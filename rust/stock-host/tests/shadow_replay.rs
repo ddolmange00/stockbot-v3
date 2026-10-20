@@ -831,6 +831,16 @@ fn replay_a_shadow_session() {
     let mut runner_ms: Vec<u128> = Vec::new();
     let mut venue_ms: Vec<u128> = Vec::new();
     let mut pump_ms: Vec<u128> = Vec::new();
+    // The desk's display passes, as the service loop runs them after each tick (`local.rs`).
+    let mut display = stock_host::composition::valuation::DisplayPublisher::new(0);
+    let mut display_ms: Vec<u128> = Vec::new();
+    // The runner's own stages per step (`TickReport::stage_ns`, `tick.plan.*` included), ms.
+    let mut stage_ms: BTreeMap<&'static str, Vec<u128>> = BTreeMap::new();
+    // `SHADOW_REPLAY_MAX_WALL_S`: stop stepping after this much wall time — a measurement of a
+    // slow build need not replay the whole window.
+    let max_wall = std::env::var("SHADOW_REPLAY_MAX_WALL_S")
+        .ok()
+        .map(|s| std::time::Duration::from_secs(s.parse().expect("SHADOW_REPLAY_MAX_WALL_S")));
     let mut next_progress = from + 3_600 * NS;
     let mut at = from;
     let mut clock = Script(now);
@@ -848,6 +858,19 @@ fn replay_a_shadow_session() {
             .tick(&mut runtime, &mut clock, budget)
             .unwrap_or_else(|error| panic!("runner tick at {at}: {error:?}"));
         runner_ms.push(part.elapsed().as_millis());
+        let part = std::time::Instant::now();
+        for line in display.step(&mut runner, &mut runtime, now) {
+            if line.contains("DISPLAY_PASS_SLOW") {
+                eprintln!("at {at}: {line}");
+            }
+        }
+        display_ms.push(part.elapsed().as_millis());
+        for &(stage, ns) in &tick.stage_ns {
+            stage_ms
+                .entry(stage)
+                .or_default()
+                .push(u128::from(ns) / 1_000_000);
+        }
         if let Some(reason) = demand.publish(&runner, at) {
             eprintln!("{reason}");
         }
@@ -910,13 +933,31 @@ fn replay_a_shadow_session() {
             writeln!(file, "{line}").expect("report line");
         }
         at += step;
+        if max_wall.is_some_and(|max| started.elapsed() >= max) {
+            eprintln!("stopped at {at}: SHADOW_REPLAY_MAX_WALL_S reached");
+            break;
+        }
     }
     if let Some(observer) = observer.take() {
         observer.finish();
     }
     eprintln!("replayed in {:?}: {totals:?}", started.elapsed());
+    for (stage, samples) in &mut stage_ms {
+        samples.sort_unstable();
+        let n = samples.len().max(1);
+        let pick = |q: usize| samples.get((n * q / 1000).min(n - 1)).copied().unwrap_or(0);
+        eprintln!(
+            "stage {stage} ms: n {} p50 {} p99 {} max {} sum {}",
+            samples.len(),
+            pick(500),
+            pick(990),
+            samples.last().copied().unwrap_or(0),
+            samples.iter().sum::<u128>()
+        );
+    }
     for (label, samples) in [
         ("runner", &mut runner_ms),
+        ("display", &mut display_ms),
         ("venue", &mut venue_ms),
         ("pump", &mut pump_ms),
     ] {
