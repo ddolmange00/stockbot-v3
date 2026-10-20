@@ -280,6 +280,12 @@ const ARG_LABEL: Readonly<Record<string, string>> = {
   atoms: '조건',
   name: '이름',
   number: '번호',
+  // 계획기 5관문 — 섹터 보유 상한 SECTOR_HOLD_CAP{sector,held} · 자본 순위 GATE_RANK_RESERVED{rank,above,reserved}(정민님 2026-10-20 · 10-21).
+  sector: '섹터',
+  held: '보유 · 매수 중',
+  rank: '순위',
+  above: '위 후보',
+  reserved: '떼어 둔 금액',
 };
 
 /**

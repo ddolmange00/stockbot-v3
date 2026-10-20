@@ -55,6 +55,8 @@
   import ShadowBook from './ShadowBook.svelte';
   import { MARKET_WORD, controlLine, decimalDirection, decimalText, moneyText, sourceLine } from './view';
 
+  let { market }: { market: RuntimeMarket } = $props();
+
   $effect(() => demandTopics('auto-paper', ['runtimeAccountKr', 'runtimeAccountUs']));
 
   /** 계정 모델의 브로커 자리(1단계) — 2단계부터 값은 `ui.runtime_paper.v1` 이 싣는다. */
@@ -110,13 +112,16 @@
   const loaded = $derived(MARKETS.every((m) => lists[m] !== null || listErrors[m] !== null) && (runnerModel !== null || runnerError !== null));
   const known = $derived(MARKETS.map((m) => lists[m]?.accounts ?? []));
   const missingList = $derived(MARKETS.filter((m) => lists[m] !== null && lists[m]?.accounts === null));
-  const paper = $derived(paperAccounts(known));
+  /** 시장 = 자동매매 맨 위 한 곳의 선택(정보구조 v2) — 그 시장의 KIS 모의투자 계좌만. 다른 시장 계좌는 수만 알린다. */
+  const paperAll = $derived(paperAccounts(known));
+  const paper = $derived(paperAll.filter((a) => a.market === market));
+  const otherMarket = $derived(paperAll.filter((a) => a.market !== market));
   const undetermined = $derived(undeterminedAccounts(known));
   const selected = $derived<VenueAccount | null>(paper.find((a) => accountKey(a) === chosen) ?? paper[0] ?? null);
   /** 러너 상태 파일 투영(서버 판정 그대로) · 고른 계좌의 러너 줄 · 계좌 목록에 모의투자로 없는 러너 · 선언 계좌. */
   const rm = $derived(runnerModel?.data ?? null);
   const selectedRunner = $derived<RunnerAccount | null>(selected ? runnerRow(rm, selected) : null);
-  const unlisted = $derived(unlistedRunnerAccounts(rm, paper));
+  const unlisted = $derived(unlistedRunnerAccounts(rm, paperAll).filter((r) => r.market === null || r.market === market));
 
   /** 고른 계좌의 세 응답(장부 · 모의 모델 · 비교)을 함께 다시 읽는다 — 늦게 온 이전 계좌 응답은 버린다. */
   function loadAccount(account: VenueAccount) {
@@ -218,7 +223,14 @@
     <!-- 요약(맨 위): 대회 수익률 · 수상 조건 4개 -->
     <div class="summary">
       {#if paper.length === 0}
-        {#if rm}
+        {#if paperAll.length > 0}
+          <!-- 다른 시장에는 모의 계좌가 있다 — 이 시장이 비는 까닭은 서버 계좌 목록 그대로(계좌 등록은 운영 승인 사항). -->
+          <p class="lead">{MARKET_WORD[market]} 모의투자 계좌 없음</p>
+          <p class="dim">
+            {#if lists[market]?.accounts}서버 {MARKET_WORD[market]} 계좌 목록 {lists[market]?.accounts?.length ?? 0}개 중 KIS 모의투자 계좌 없음{:else if listErrors[market]}{MARKET_WORD[market]} 계좌 목록 조회 실패 · {errorText(listErrors[market]!)}{:else}{MARKET_WORD[market]} 계좌 목록을 서버가 싣지 않음{/if}
+            · 다른 시장 모의 계좌 {otherMarket.map((a) => `${MARKET_WORD[a.market]} ${a.account_id}`).join(', ')}
+          </p>
+        {:else if rm}
           <p class="lead"><Term domain="paperDeclaration" code={rm.status} /></p>
           {#if rm.blank_reason}<p class="dim">{rm.blank_reason}</p>{/if}
         {:else if runnerError}

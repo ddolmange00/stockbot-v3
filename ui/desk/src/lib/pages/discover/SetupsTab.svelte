@@ -9,6 +9,8 @@
    * - 거름 넷(셋업 · 타이밍 · 원형 · 버킷)은 서버가 건다. 정렬 = 보유 → 후보 → 워치 → 셋업만, 같은 상태 안은 서버 순서.
    * - 행 → 종목분석 차트(셋업 겹침 켬, 그 셋업 강조 — `setupFocus`), 러너 진입 상태 → 그 후보 서랍(P-02).
    *   박스 없는 무채색 표, 코드는 용어집 문장(말줄임 없음). 폰(≤760px)은 칩이 가로로 밀리고 표가 행 목록이 된다.
+   * - 2026-10-21 정보구조 v2: 자동매매 › 셋업의 '셋업 보드' — 시장(국장 · 미장)은 페이지 맨 위 한 곳(AutoPage)이 정한다(이 표는 따른다).
+   *   자본 순위 칸은 서버가 값을 싣는 행이 있을 때만(오늘 밤 미전송 — 화면이 순위를 만들지 않고, 빈 까닭은 표 아래 서버 공백 줄).
    */
   import { untrack } from 'svelte';
   import type { DetailRequest } from '../../data/scenarioRequest';
@@ -22,7 +24,6 @@
   import { router } from '../../router.svelte';
   import { overlays } from '../../shell/overlay.svelte';
   import { tip } from '../../shell/tooltip.svelte';
-  import Segmented from '../../widgets/Segmented.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import ContractGap from '../../widgets/state/ContractGap.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
@@ -73,7 +74,11 @@
   const q = new DetailQuery<SetupsRequest>();
   const req = $derived<SetupsRequest>({ kind: 'setups', market, ...filters });
   $effect(() => q.set(req));
-  $effect(() => listsQuery.follow(market));
+  // 추적 밖에서 — 목록 조회의 받는 중 표지 쓰기가 이 효과를 다시 깨우지 않게(효과는 시장에만 묶인다).
+  $effect(() => {
+    const m = market;
+    return untrack(() => listsQuery.follow(m));
+  });
 
   const env = $derived(q.state.env);
   const data = $derived(env?.data.market === market ? env.data : null);
@@ -96,6 +101,8 @@
   const active = $derived(activeFilters(filters));
   const runnerLine = $derived(data ? runnerSourceLine(data) : null);
   const rankGap = $derived(data?.gaps.filter((g) => g.field === 'capital_rank').map((g) => g.reason).join('\n') || null);
+  /** 자본 순위 칸 — 서버가 순위를 실은 행이 하나라도 있을 때만 연다(없으면 칸 없이 서버 공백 줄만). */
+  const rankServed = $derived(data?.rows.some((r) => r.capital_rank !== null) ?? false);
   const meta = $derived.by(() => {
     if (!data) return null;
     const parts = [
@@ -140,11 +147,6 @@
     return exposeLive('LIST', symbols.map((symbol) => ({ market, symbol })));
   });
 
-  function setMarket(m: DiscoverMarket) {
-    st.setMarket(m);
-    filters = { ...NO_FILTERS };
-  }
-
   function setFilter(key: FilterKey, value: string) {
     filters = { ...filters, [key]: value || null };
   }
@@ -173,17 +175,8 @@
   const chipTip = (c: Chip) => (c === 'ALL' && data?.rows_total_count ? `서버가 셋업 표를 앞 ${data.rows.length}행으로 자름(전체 ${data.rows_total_count}행)` : (c === 'WATCH' || c === 'CANDIDATE') && listsError ? listsError : null);
 </script>
 
-<Section id="setups" title="셋업" {meta}>
+<Section dense id="setups" title="셋업 보드" {meta}>
   <div class="bar">
-    <Segmented
-      label="시장"
-      options={[
-        { id: 'KR', label: '국장' },
-        { id: 'US', label: '미장' },
-      ]}
-      value={market}
-      onchange={(m: DiscoverMarket) => setMarket(m)}
-    />
     {#each FILTERS as f (f.key)}
       <label class="pick">
         <span class="k">{f.label}</span>
@@ -239,7 +232,7 @@
 ${STOP_LINES.X.name}: ${STOP_LINES.X.note}
 ${STOP_LINES.H.name}: ${STOP_LINES.H.note}
 ${BEFORE_ENTRY}`}>진입 E / 무효선 X / 하드 손절 H</th>
-              <th scope="col" class="num">자본 순위</th>
+              {#if rankServed}<th scope="col" class="num">자본 순위</th>{/if}
               <th scope="col">러너 관문</th>
             </tr>
           </thead>
@@ -272,7 +265,7 @@ ${BEFORE_ENTRY}`}>진입 E / 무효선 X / 하드 손절 H</th>
                     <span class="sub" use:tip={v.listLevelsTip}>러너 {v.listLevels}</span>
                   {/if}
                 </td>
-                <td data-k="자본 순위" class="num tnum" use:tip={s ? (s.rank === '—' ? rankGap : null) : v.listOnlyTip}>{s ? s.rank : '—'}</td>
+                {#if rankServed}<td data-k="자본 순위" class="num tnum" use:tip={s ? (s.rank === '—' ? rankGap : null) : v.listOnlyTip}>{s ? s.rank : '—'}</td>{/if}
                 <td data-k="러너 관문">
                   {#if s?.gateLine}
                     <span class="gate" use:tip={s.excludedTip}>{s.gateLine}</span>
@@ -285,7 +278,7 @@ ${BEFORE_ENTRY}`}>진입 E / 무효선 X / 하드 손절 H</th>
             {#each dropped as m (m.candidate_id)}
               <tr class="gone">
                 <td class="who"><span class="nm">{m.name ?? m.symbol ?? m.instrument_id}</span><span class="code mono">{m.symbol ?? m.instrument_id}</span></td>
-                <td colspan="9" class="why">오늘 {kstStamp(m.at, now.minute)} {m.from_list === 'WATCH' ? '워치' : '후보'}에서 빠짐 — {m.reason}</td>
+                <td colspan={rankServed ? 9 : 8} class="why">오늘 {kstStamp(m.at, now.minute)} {m.from_list === 'WATCH' ? '워치' : '후보'}에서 빠짐 — {m.reason}</td>
               </tr>
             {/each}
           </tbody>
