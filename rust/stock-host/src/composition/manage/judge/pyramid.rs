@@ -5,8 +5,9 @@
 //!
 //! The bar's price reaches the reducer first, in the manage window and of actionable quality (the
 //! clock, and the mark the add's in-profit check reads). The add is sized before the gate — the
-//! entry caps (`pyramid_size`: 1 % of ADV when known, the instrument's notional cap — the
-//! account's, or a ladder profile lot's own, 정민님 X6) and the account's free cash after the
+//! entry caps (`pyramid_size`: 1 % of ADV when known; the instrument's notional cap — the
+//! account's, or a ladder profile lot's own, 정민님 X6 — holds the absorption add only, a pyramid
+//! add is exempt, 정민님 2026-10-21) and the account's free cash after the
 //! call's buys (`cash_short`) — unless its limit is off the account's money scale, which holds it
 //! first. A sizing whose arithmetic refuses holds this add alone (g19r, `ADD_REFUSED` with the
 //! refusal): never the call, never the lot's other decisions. The gate's A chain with the
@@ -29,10 +30,11 @@ use stock_runtime::queue::PriorityClass;
 use stock_runtime::tape::NumericObservation;
 
 use super::super::{
-    AccountGates, AddPrefix, Added, BP, Cause, Decision, HoldEvidence, HoldReason, Judge, LiveRoom,
-    ManageError, ManagedLot, PmPackage, PyramidBar, SizedAdd, Work, actionable, cash_short,
-    discard_rungs, emit_add, feed_price, fixed_statistic, freeze_exempts, hold_evidenced,
-    live_add_room, observation, pyramid_size, recaused, sizing_error_code, tape_error, want_cancel,
+    AccountGates, AddCap, AddPrefix, Added, BP, Cause, Decision, HoldEvidence, HoldReason, Judge,
+    LiveRoom, ManageError, ManagedLot, PmPackage, PyramidBar, SizedAdd, Work, actionable,
+    cash_short, discard_rungs, emit_add, feed_price, fixed_statistic, freeze_exempts,
+    hold_evidenced, live_add_room, observation, pyramid_size, recaused, sizing_error_code,
+    tape_error, want_cancel,
 };
 use super::effect::{self, AddGated, Under, add_details};
 use super::lanes_unread;
@@ -42,8 +44,9 @@ use crate::composition::plan::spread_refusal;
 
 const EVENT: &str = "pyramid_armed";
 
-/// The notional cap an instrument's adds and revised legs are held to (정민님 X6): a ladder
-/// profile lot's own profile cap (C3 30 %), every other lot's the account's (§6 30 %).
+/// The notional cap an instrument's absorption add and revised legs are held to (정민님 X6): a
+/// ladder profile lot's own profile cap (C3 30 %), every other lot's the account's (§6 30 %). A
+/// pyramid add is exempt (정민님 2026-10-21, [`AddCap::Exempt`]).
 pub(super) fn instrument_cap_ppm(
     package: &PmPackage,
     lot: &ManagedLot,
@@ -93,7 +96,13 @@ pub(in crate::composition::manage) fn pyramid_add(
 
     // ── sized before the gate ──
     let off_scale = add.limit.scale() != account.money_scale;
-    let cap_ppm = instrument_cap_ppm(work.package(lot)?, lot, account);
+    // 정민님 2026-10-21: 불타기 is exempt from the per-instrument cap; the absorption add — the one
+    // system add under the average — stays held to it.
+    let cap = if add.absorb.is_some() {
+        AddCap::Held(instrument_cap_ppm(work.package(lot)?, lot, account))
+    } else {
+        AddCap::Exempt
+    };
     let mut refusal = None;
     // §9-1 (lead 6e 10-14): a live account's caps hold the add's shares before it is sized
     // (`live_add_room`, its projected stop then the clipped add's); under one share its sizing
@@ -118,7 +127,7 @@ pub(in crate::composition::manage) fn pyramid_add(
     let sizing = if off_scale || refusal.is_some() {
         None
     } else {
-        match pyramid_size(lot, judge, account, add, cap_ppm, live_shares) {
+        match pyramid_size(lot, judge, account, add, cap, live_shares) {
             Ok(sizing) => Some(sizing),
             Err(error) => {
                 refusal = Some((sizing_error_code(&error), error.to_string()));

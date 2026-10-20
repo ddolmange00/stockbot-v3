@@ -3348,8 +3348,9 @@ fn add_block(blocks: &mut BTreeMap<String, String>, instrument: &str, why: &str)
 /// `AccountSnapshot::capital_base` of the capital view — `cash_available +
 /// hard_reserved + Σ holdings`, each holding at its market value where
 /// `marks` has one, else at cost (lead 46 2026-10-13) — the planner's
-/// denominator (`PlanAccount::from_view_marked`), for a pyramid add's
-/// notional cap. `None` when the view cannot be stated as a snapshot.
+/// denominator (`PlanAccount::from_view_marked`), for the notional cap of an
+/// absorption add and a holding revision's legs (a pyramid add is exempt,
+/// 정민님 2026-10-21). `None` when the view cannot be stated as a snapshot.
 fn capital_base(view: &CapitalView, marks: &BTreeMap<String, MarkedHolding>) -> Option<Money> {
     let mut positions = Vec::with_capacity(view.deployed_by_instrument.len());
     for (instrument, cost) in &view.deployed_by_instrument {
@@ -3421,7 +3422,8 @@ fn capital_base_doc(
 
 /// What each instrument already commits: its open lots' cost plus its live
 /// buys' reservations. `None` when the view's figures cannot be summed — the
-/// capital base is then unknown too, and an add holds.
+/// capital base is then unknown too, and a capped add (the absorption add, a
+/// holding revision's legs) holds.
 fn exposure_by_instrument(view: &CapitalView) -> Option<BTreeMap<String, Money>> {
     let mut exposure: BTreeMap<String, Money> = view.deployed_by_instrument.clone();
     for (instrument, pending) in &view.pending_buy_by_instrument {
