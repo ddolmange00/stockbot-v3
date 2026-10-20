@@ -6471,6 +6471,17 @@ impl Runner {
             }
         }
 
+        // The parts of `tick.plan`, each its own stage (`tick.plan.*`, a wall-clock span beside
+        // the stage marks, never the runner's clock): 2026-10-20 `tick.plan` alone held the loop
+        // 20–36 s once ~200 candidates waited, and the stage did not say which part.
+        let mut part = std::time::Instant::now();
+        let mut plan_part = |report: &mut TickReport, name: &'static str| {
+            report.stage_ns.push((
+                name,
+                u64::try_from(part.elapsed().as_nanos()).unwrap_or(u64::MAX),
+            ));
+            part = std::time::Instant::now();
+        };
         // The triggers held for fresh broker truth are judged again, as they
         // were drafted (lead 46 2026-10-13).
         if decides {
@@ -6483,6 +6494,7 @@ impl Runner {
         // (ordered, released) never decides whether a paper account sees it.
         let triggered = (decides && self.accounts.iter().any(|account| !account.is_shadow()))
             .then(|| self.scan.candidates().clone());
+        plan_part(&mut report, "tick.plan.holds_clone");
 
         // ⑥½ starter lots (`STRATEGY.md` §5-2): a scenario that ended takes its
         // plan with it, and a trigger of a candidate with an open starter lot
@@ -6492,6 +6504,7 @@ impl Runner {
             self.state_live_room(host, &gathered)?;
             mains = self.starter_lots(host, &reads, &drafts, at, &mut gathered, &mut report)?;
         }
+        plan_part(&mut report, "tick.plan.starter_lots");
 
         // ⑥¾ a person's orders (§9-3): placed before the planner's entries, which then plan in
         // the cash, the daily room and the frames they left; every one resolved in this commit.
@@ -6507,6 +6520,7 @@ impl Runner {
             &mut gathered,
             &mut report,
         )?;
+        plan_part(&mut report, "tick.plan.human");
 
         // ⑦ one planner batch per account, in the room the exits left — the
         // triggers, then the starters of the candidates still waiting.
@@ -6526,6 +6540,7 @@ impl Runner {
                 &mut report,
             )?;
         }
+        plan_part(&mut report, "tick.plan.entries");
 
         stage_mark(clock, &mut stage_from, &mut report, "tick.plan")?;
         // The gate preview's accounts, before the commit takes the tick's
@@ -12315,7 +12330,16 @@ impl Runner {
         }
         // The held triggers a Shadow batch judged this tick (`hold_for_truth`).
         let mut judged_holds: BTreeSet<String> = BTreeSet::new();
+        // `tick.plan.entries`' parts over every account (`Runner::tick`'s `tick.plan.*`):
+        // the drafts' facts, the starters, the one arbitration, the rest.
+        let mut spent_ns = [0_u128; 4];
+        let mut part = std::time::Instant::now();
+        let mut lap = |slot: usize, spent: &mut [u128; 4]| {
+            spent[slot] += part.elapsed().as_nanos();
+            part = std::time::Instant::now();
+        };
         for read in reads {
+            lap(3, &mut spent_ns);
             let account = read.key.account_id().to_owned();
             let market = read.key.market();
             let shadow = read.is_shadow();
@@ -12452,6 +12476,7 @@ impl Runner {
                     .instruments
                     .insert(instrument.to_owned(), instrument_facts);
             }
+            lap(0, &mut spent_ns);
             // The account's starters, drafted before its one arbitration (they take sequence
             // values; lead 6e A7).
             let (starters, started) = self.starter_drafts(
@@ -12463,6 +12488,7 @@ impl Runner {
                 &mut facts,
                 &mut sources,
             )?;
+            lap(1, &mut spent_ns);
             if mine.is_empty() && starters.is_empty() {
                 continue;
             }
@@ -12547,6 +12573,7 @@ impl Runner {
             }
             // The room the account's link has left (`Rooms`).
             let room = *rooms.of(&account);
+            lap(3, &mut spent_ns);
             // One capital order and one arbitration over the account's triggers and starters
             // (`plan::plan_together`, lead 6e A7).
             let planned =
@@ -12587,6 +12614,7 @@ impl Runner {
                     )
                     .map(|batches| (batches, seq))
                 });
+            lap(2, &mut spent_ns);
             let (batch, starts) = match planned {
                 Ok((batches, seq)) => {
                     self.seq = seq;
@@ -12763,7 +12791,18 @@ impl Runner {
             );
             self.apply_starters(read, starts, &last, at, gathered, report)?;
         }
+        lap(3, &mut spent_ns);
         self.end_unjudged_holds(&judged_holds, at, report);
+        for (name, ns) in [
+            ("tick.plan.entries.facts", spent_ns[0]),
+            ("tick.plan.entries.starters", spent_ns[1]),
+            ("tick.plan.entries.together", spent_ns[2]),
+            ("tick.plan.entries.rest", spent_ns[3]),
+        ] {
+            report
+                .stage_ns
+                .push((name, u64::try_from(ns).unwrap_or(u64::MAX)));
+        }
         Ok(())
     }
 
