@@ -34,7 +34,9 @@ encoding_rs = { workspace = true }
 chrono = { workspace = true }
 chrono-tz = { workspace = true }
 # `query`: the fetchers' `RequestBuilder::query` (reqwest 0.13 puts it behind this feature).
-reqwest = { workspace = true, features = ["query"] }
+# `native-tls`: the OpenDART calls use the OS TLS (`bin/stock-filings.rs` `dart_client`) — the server takes only
+# TLS 1.2 RSA key exchange, which rustls does not implement (owner approved 2026-10-20).
+reqwest = { workspace = true, features = ["query", "native-tls"] }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

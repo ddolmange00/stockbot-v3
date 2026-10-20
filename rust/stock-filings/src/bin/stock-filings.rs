@@ -845,6 +845,17 @@ fn scoped_flags(
     })
 }
 
+/// The HTTP client of every OpenDART call: the OS TLS (Windows schannel), not rustls. opendart.fss.or.kr
+/// accepts only TLS 1.2 with RSA key exchange (AES128-GCM-SHA256 / AES256-GCM-SHA384; every ECDHE suite
+/// and TLS 1.3 refused — measured with openssl s_client 2026-10-20), which rustls does not implement:
+/// before this every Rust DART call failed `*_TRANSPORT` (10-19 and 10-20, every subcommand).
+fn dart_client(timeout: Duration) -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .tls_backend_native()
+        .build()
+}
+
 /// `dart-ownership` (module doc, `stock_filings::dart_ownership`).
 fn dart_ownership(args: impl Iterator<Item = String>) -> ExitCode {
     use stock_filings::dart_ownership::{held, plan, run};
@@ -929,7 +940,7 @@ fn dart_ownership(args: impl Iterator<Item = String>) -> ExitCode {
         Ok(runtime) => runtime,
         Err(code) => return code,
     };
-    let Ok(client) = reqwest::Client::builder().timeout(TIMEOUT).build() else {
+    let Ok(client) = dart_client(TIMEOUT) else {
         return source_error("DISCLOSURE_HTTP_CLIENT");
     };
     match runtime.block_on(run(&lake, &client, key, &asks, flags.max_calls, now_ns)) {
@@ -1031,7 +1042,7 @@ fn dart_company(args: impl Iterator<Item = String>) -> ExitCode {
         Ok(runtime) => runtime,
         Err(code) => return code,
     };
-    let Ok(client) = reqwest::Client::builder().timeout(TIMEOUT).build() else {
+    let Ok(client) = dart_client(TIMEOUT) else {
         return source_error("DISCLOSURE_HTTP_CLIENT");
     };
     match runtime.block_on(run(&lake, &client, key, &asks, flags.max_calls, now_ns)) {
@@ -1129,7 +1140,7 @@ fn dart_dilution(args: impl Iterator<Item = String>) -> ExitCode {
         Ok(runtime) => runtime,
         Err(code) => return code,
     };
-    let Ok(client) = reqwest::Client::builder().timeout(TIMEOUT).build() else {
+    let Ok(client) = dart_client(TIMEOUT) else {
         return source_error("DISCLOSURE_HTTP_CLIENT");
     };
     let today = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(now)
@@ -1386,7 +1397,7 @@ fn dart_filings(mut args: impl Iterator<Item = String>) -> ExitCode {
         Ok(runtime) => runtime,
         Err(code) => return code,
     };
-    let Ok(client) = reqwest::Client::builder().timeout(TIMEOUT).build() else {
+    let Ok(client) = dart_client(TIMEOUT) else {
         return source_error("DISCLOSURE_HTTP_CLIENT");
     };
     match runtime.block_on(run(
@@ -1521,7 +1532,7 @@ fn dart_business(mut args: impl Iterator<Item = String>) -> ExitCode {
         Ok(runtime) => runtime,
         Err(code) => return code,
     };
-    let Ok(client) = reqwest::Client::builder().timeout(TIMEOUT).build() else {
+    let Ok(client) = dart_client(TIMEOUT) else {
         return source_error("DISCLOSURE_HTTP_CLIENT");
     };
     let today = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(now)
@@ -1654,7 +1665,7 @@ fn dart_documents(args: impl Iterator<Item = String>) -> ExitCode {
         Ok(runtime) => runtime,
         Err(code) => return code,
     };
-    let Ok(client) = reqwest::Client::builder().timeout(TIMEOUT).build() else {
+    let Ok(client) = dart_client(TIMEOUT) else {
         return source_error("DISCLOSURE_HTTP_CLIENT");
     };
     match runtime.block_on(run(
@@ -1760,7 +1771,7 @@ fn dart_risk(args: impl Iterator<Item = String>) -> ExitCode {
         Ok(runtime) => runtime,
         Err(code) => return code,
     };
-    let Ok(client) = reqwest::Client::builder().timeout(TIMEOUT).build() else {
+    let Ok(client) = dart_client(TIMEOUT) else {
         return source_error("DISCLOSURE_HTTP_CLIENT");
     };
     let today = chrono::DateTime::<chrono::Utc>::from_timestamp_nanos(now)
@@ -2842,7 +2853,7 @@ fn dart_statements(mut args: impl Iterator<Item = String>) -> ExitCode {
         Ok(runtime) => runtime,
         Err(code) => return code,
     };
-    let Ok(client) = reqwest::Client::builder().timeout(TIMEOUT).build() else {
+    let Ok(client) = dart_client(TIMEOUT) else {
         return source_error("DISCLOSURE_HTTP_CLIENT");
     };
     let outcome = runtime.block_on(run(&lake, &client, key, &asks, max_calls, now_ns));
@@ -2972,10 +2983,7 @@ fn ir_notices(mut args: impl Iterator<Item = String>) -> ExitCode {
         Ok(runtime) => runtime,
         Err(code) => return code,
     };
-    let Ok(client) = reqwest::Client::builder()
-        .timeout(Duration::from_secs(60))
-        .build()
-    else {
+    let Ok(client) = dart_client(Duration::from_secs(60)) else {
         return source_error("DISCLOSURE_HTTP_CLIENT");
     };
     let mut events = Vec::new();
@@ -3951,5 +3959,32 @@ mod tests {
             sec_user_agent_from(None, |_| Some("A\r\nX: y".to_owned())),
             None
         );
+    }
+
+    /// The OpenDART handshake over [`dart_client`] (network, no key). Without a key the server
+    /// answers with redirects to its error page — an HTTP answer, so the TLS handshake completed.
+    /// Before the OS TLS every call failed in the handshake (rustls has no RSA key exchange, the only
+    /// kind the server takes). `cargo test -p stock-filings --bin stock-filings -- --ignored dart_client`.
+    #[test]
+    #[ignore = "network: opendart.fss.or.kr"]
+    fn dart_client_completes_the_opendart_handshake() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let client = super::dart_client(std::time::Duration::from_secs(30)).expect("client");
+        let answer = runtime.block_on(async {
+            client
+                .get("https://opendart.fss.or.kr/api/list.json")
+                .send()
+                .await
+        });
+        match answer {
+            Ok(response) => assert!(response.status().is_success(), "HTTP {}", response.status()),
+            Err(error) => assert!(
+                error.is_redirect(),
+                "not an HTTP answer (connect/TLS failure): {error:?}"
+            ),
+        }
     }
 }
