@@ -65,6 +65,7 @@
 //! | 4 | the 1R budget sizes below one share | `CAPITAL_DENY` (policy) |
 //! | 5 | ADV 1 % leaves below one share (a spread above 50 bp of the mid is stamped `spread_above_cap`, not refused — decision h) | `LIQUIDITY_DENY` |
 //! | 5 | the notional cap leaves below one share | `CAPITAL_DENY` (policy) |
+//! | 5 | a new instrument of a sector in which the account already holds, is buying or sized earlier this tick [`SECTOR_HOLD_CAP`] distinct instruments (`SECTOR_HOLD_CAP{sector=…,held=…}`, before the size; an instrument of no sector is not capped) | `CAPITAL_DENY` (policy) |
 //! | 4T | `TARGET_WEIGHT`: no decided `HIDDEN_GEM.GRADE` | `DATA_NOT_READY` |
 //! | 4T | `TARGET_WEIGHT`: the limit cannot be placed; grade `C`; the tranche sizes below one share (`CAPITAL_DENY`), ADV 1 % leaves below one share (`LIQUIDITY_DENY`), the 10 % name cap or the 40 % sum of names above 5 % leaves none (`CAPITAL_DENY`) — see "ACCUMULATE sizing" | as named |
 //! | 4T | `TARGET_WEIGHT` sized: `ACCUMULATE_UNMANAGED` — no ACCUMULATE lot management exists yet, so the sized tranche is stated and not ordered | `SAFETY_DENY` |
@@ -154,11 +155,16 @@
 //! (`plan/impl/STR-31-setups.md` §5; [`SetupCapital`], the deployment's pinned
 //! `stockbot_setup_priority.v1` table and the account's lots by pair scope).
 //! Within one tick — across ticks the earlier trigger still wins — drafts are
-//! judged and arbitrated in the capital order — by the playbook card's grade, the sector role
-//! of an entry the setup-type table sizes (FLOW-1018 §1-4, `role`: a leader or a neutral entry
-//! before a follower), then the score across every draft (`capital_order`), then the entry key
-//! (lead 46 L5: no setup-first class and no table rank in the order; the row is stated on the
-//! capital link). `arbitrate` orders by key
+//! judged and arbitrated in the capital order — by the playbook card's grade, then the sector
+//! composite (정민님 2026-10-20, `role`: the card's score, the 3-month RS against the sector and
+//! the ADV, each a percentile within the sector among the tick's drafts, weighted 50 · 30 · 20 %
+//! [U]; an entry with an input unknown after the known ones of its grade, its cause stated), then
+//! the score across every draft (`capital_order`), then the entry key (lead 46 L5: no
+//! setup-first class and no table rank in the order; the row is stated on the capital link). The
+//! sector role (FLOW-1018 §1-4) sizes an entry; it orders nothing. An account holds at most
+//! [`SECTOR_HOLD_CAP`] distinct instruments of one sector — held, with a working BUY or sized
+//! earlier in the tick (gate 5, `SECTOR_HOLD_CAP{sector=…,held=…}`, `CAPITAL_DENY`; an
+//! unclassified sector is not capped). `arbitrate` orders by key
 //! alone, so a batch with a setup draft, or one the grade put out of entry-key order, is
 //! arbitrated under keys minted from the cursor in that order; any other keeps its entry keys
 //! (the batch it always was). There is no per-pair concurrency cap
@@ -411,7 +417,7 @@
 //! the scan's registry.
 
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Datelike, NaiveDate};
@@ -482,6 +488,8 @@ use crate::execution::{AllocationCommit, BrokerTruthStamp, CapitalView, Executio
 pub(in crate::composition) mod arbitration;
 pub(in crate::composition) mod gate;
 mod role;
+
+pub use role::SECTOR_HOLD_CAP;
 
 pub use super::manage::judge::Judgment;
 
@@ -2156,27 +2164,157 @@ fn grade_order(entry: &Prepared<'_>) -> (u8, std::cmp::Reverse<u32>, bool) {
     )
 }
 
-/// The capital order's key (module doc, "Capital priority"; FLOW-1018 §1-4): the grade, then the
-/// sector role of an entry the setup-type table sizes ([`role::Role::rank`]: a leader or a neutral
-/// entry before a follower; a flat-rate entry has none), then the score — the entry key breaks
-/// what is left.
+/// The capital order's key (module doc, "Capital priority"; 정민님 2026-10-20): the grade, then the
+/// sector composite ([`role::Composite::order`]: a known one before an unknown one, the higher
+/// first — a tick of one draft has none), then the score (what orders the drafts whose composite
+/// is not known, as before it) — the entry key breaks what is left. The sector role sizes; it
+/// orders nothing.
 fn capital_order(
     entry: &Prepared<'_>,
-    roles: &role::Roles,
-) -> (u8, u8, std::cmp::Reverse<u32>, bool) {
+    composites: &role::Composites,
+) -> (
+    u8,
+    bool,
+    std::cmp::Reverse<u32>,
+    std::cmp::Reverse<u32>,
+    bool,
+) {
     let (grade, score, unscored) = grade_order(entry);
-    let tiers = matches!(
-        &entry.usable,
-        Ok(usable) if matches!(usable.sizing, Sizing::Risk { budget: RiskBudget::SetupTypeTiers })
-    );
-    let role = if tiers {
-        roles
-            .get(entry.draft.candidate_id.as_str())
-            .map_or(0, |role| role.rank())
-    } else {
-        0
+    let (unknown, composite) = composites
+        .get(&entry.intent_id)
+        .map_or((true, std::cmp::Reverse(0)), |composite| composite.order());
+    (grade, unknown, composite, score, unscored)
+}
+
+/// The tick's drafts of both sides as the sector composite reads them ([`role::composites`]):
+/// each one's sector (its facts'), its card's score, its RS against its sector (read as the role
+/// reads it) and its ADV (the liquidity gate's).
+fn tick_composites(
+    triggers: Option<(&PlanInput<'_>, &[Prepared<'_>])>,
+    starters: Option<(&StarterInput<'_>, &[(&StarterDraft, Prepared<'_>)])>,
+    gates: &GateInput<'_>,
+) -> role::Composites {
+    let mut entries: Vec<(&Prepared<'_>, &PlanMarket, &PlanAccount, i64)> = Vec::new();
+    if let Some((input, prepared)) = triggers {
+        let now = input.at.decision_at_ns();
+        entries.extend(
+            prepared
+                .iter()
+                .map(|entry| (entry, input.market, input.account, now)),
+        );
+    }
+    if let Some((input, prepared)) = starters {
+        let now = input.at.decision_at_ns();
+        entries.extend(
+            prepared
+                .iter()
+                .map(|(_, entry)| (entry, input.market, input.account, now)),
+        );
+    }
+    if entries.len() < 2 {
+        return role::Composites::new();
+    }
+    let ranked: Vec<role::Ranked<'_>> = entries
+        .iter()
+        .map(|&(entry, market, account, now)| {
+            let instrument = entry.instrument.as_str();
+            let facts = market.instruments.get(instrument);
+            let sector = facts
+                .and_then(|facts| facts.sector.as_ref())
+                .map_or(UNCLASSIFIED_SECTOR, SectorId::as_str);
+            let score = match &entry.card {
+                None => Err(("SCORE_NO_CARD", 1)),
+                Some(card) => card.card.score_ppm.ok_or(("SCORE_UNSCORED", 1)),
+            };
+            let scale = account.snapshot.scale();
+            let adv = match facts.map(|facts| facts.adv_turnover) {
+                None => Err(("FACTS_MISSING", 1)),
+                Some(None) => Err(("ADV_UNKNOWN", 1)),
+                Some(Some(adv)) if adv.scale() != scale => Err(("ADV_SCALE_MISMATCH", 1)),
+                Some(Some(adv)) if adv.raw() < 0 => Err(("ADV_NEGATIVE", 1)),
+                Some(Some(adv)) => Ok(adv.raw()),
+            };
+            role::Ranked {
+                intent: entry.intent_id.as_str(),
+                sector,
+                score,
+                rs: stock_features::score_supply::rs_3m_vs_sector_of(
+                    gates.sources,
+                    account.account.market(),
+                    instrument,
+                    now,
+                ),
+                adv,
+            }
+        })
+        .collect();
+    role::composites(&ranked, UNCLASSIFIED_SECTOR)
+}
+
+/// The account's instruments held (an open lot) or with a working BUY, counted by sector for the
+/// same-sector cap ([`role::SectorBook`]): a held position's sector its bucket's, else the
+/// runner's (`PlanMarket::held_sectors`, as the role reads it), else the instrument's facts'
+/// (`markets`, in order); none = unclassified, not counted. `claimed` adds the instruments sized
+/// earlier in the reader's batch (a preview's).
+fn sector_book<'c>(
+    account: &PlanAccount,
+    markets: &[&PlanMarket],
+    claimed: impl IntoIterator<Item = &'c str>,
+) -> role::SectorBook {
+    let sector_of = |instrument: &str| -> Option<SectorId> {
+        markets.iter().find_map(|market| {
+            market
+                .instruments
+                .get(instrument)
+                .and_then(|facts| facts.sector.clone())
+                .or_else(|| market.held_sectors.get(instrument).cloned())
+        })
     };
-    (grade, role, score, unscored)
+    let mut book = role::SectorBook::default();
+    for position in account.snapshot.positions() {
+        let instrument = position.instrument().as_str();
+        let sector = if position.sector().as_str() == UNCLASSIFIED_SECTOR {
+            sector_of(instrument)
+        } else {
+            Some(position.sector().clone())
+        };
+        book.hold(instrument, sector.as_ref());
+    }
+    for instrument in &account.occupied_instruments {
+        book.hold(instrument, sector_of(instrument).as_ref());
+    }
+    for instrument in claimed {
+        book.hold(instrument, sector_of(instrument).as_ref());
+    }
+    book
+}
+
+/// The same-sector cap ahead of `entry`'s sizing (gate 5, module doc): the refusal when its
+/// sector is full, else its seat — `sized` records it and, once its request stands, takes it.
+fn sector_seat(
+    entry: &Prepared<'_>,
+    usable: &Usable<'_>,
+    book: &RefCell<role::SectorBook>,
+) -> Result<role::Seat, Refusal> {
+    let seat = book
+        .borrow()
+        .seat(entry.instrument.as_str(), usable.facts.sector.as_ref());
+    match seat.refusal() {
+        Some(condition) => {
+            Err(entry.refusal(Gate::Liquidity, NoTradeReason::CapitalDeny, condition))
+        }
+        None => Ok(seat),
+    }
+}
+
+/// `entry`'s request stands: its instrument takes its sector's seat for the rest of the tick.
+fn take_seat(entry: &Prepared<'_>, book: &RefCell<role::SectorBook>) {
+    let sector = entry
+        .usable
+        .as_ref()
+        .ok()
+        .and_then(|usable| usable.facts.sector.as_ref());
+    book.borrow_mut().take(entry.instrument.as_str(), sector);
 }
 
 /// An entry's sector role in `roles`; one the probe did not rank is [`role::Role::UNRANKED`].
@@ -2189,15 +2327,18 @@ fn role_of(entry: &Prepared<'_>, roles: &role::Roles) -> role::Role {
 
 /// FLOW-1018 §1-4: the sector roles of the tick's entries ([`role`]) — only when a package of the
 /// tick sizes by the setup-type table; else none, and every stage runs as it always did. A probe
-/// of both sides at the full role — its own claims, a copy of the day's room, nothing kept — names
-/// the entries that pass the gates and the sizing; with the account's open lots they contend, each
-/// read by [`stock_features::score_supply::rs_3m_vs_sector_of`].
+/// of both sides at the full role in the capital order (`composites`) — its own claims, a copy of
+/// the day's room and of the sector seats (`book`), nothing kept — names the entries that pass the
+/// gates and the sizing; with the account's open lots they contend, each read by
+/// [`stock_features::score_supply::rs_3m_vs_sector_of`].
 fn tick_roles(
     triggers: Option<&PlanInput<'_>>,
     starters: Option<&StarterInput<'_>>,
     gates: &GateInput<'_>,
     seq: u64,
     daily: &Cell<i128>,
+    composites: &role::Composites,
+    book: &RefCell<role::SectorBook>,
 ) -> Result<role::Roles, PlanError> {
     let tiers = |active: &ActiveSet, candidate: &CandidateId| {
         active
@@ -2232,11 +2373,22 @@ fn tick_roles(
     }
     let unranked = role::Roles::new();
     let probe = Cell::new(daily.get());
+    let seats = RefCell::new(book.borrow().clone());
+    let room = Room {
+        daily: &probe,
+        book: &seats,
+    };
     let trigger = triggers
-        .map(|input| trigger_stage(input, gates, seq, &probe, &unranked))
+        .map(|input| {
+            let drafts = trigger_drafts(input, gates, seq)?;
+            trigger_stage(input, drafts, gates, room, (&unranked, composites))
+        })
         .transpose()?;
     let starter = starters
-        .map(|input| starter_stage(input, gates, seq, &probe, &unranked))
+        .map(|input| {
+            let drafts = starter_drafts(input, gates, seq)?;
+            starter_stage(input, drafts, gates, room, (&unranked, composites))
+        })
         .transpose()?;
     let market = account.account.market();
     let now = at.decision_at_ns();
@@ -2411,8 +2563,9 @@ pub(crate) enum Gate {
     Instrument,
     /// 4: the price, the stop, reward/risk or the 1R budget.
     Size,
-    /// 5: the spread, the ADV participation, the notional cap or a setup
-    /// pair's concurrency cap.
+    /// 5: the spread, the ADV participation, the notional cap, a setup
+    /// pair's concurrency cap or the account's same-sector holding cap
+    /// ([`SECTOR_HOLD_CAP`]).
     Liquidity,
     /// 4T: `TARGET_WEIGHT` sizing.
     TargetWeight,
@@ -2582,26 +2735,25 @@ impl TriggerStage<'_> {
     }
 }
 
-/// Gate 0 and gates 1–5 of the tick's triggers (module doc, "Gates").
-fn trigger_stage<'a>(
+/// What a stage's requests take from as they are sized, in the capital order: a live account's
+/// room of the day (`live_clip`) and the account's sector seats (`sector_seat`) — the one of the
+/// tick, both sides' (the triggers first), or a probe's copy.
+#[derive(Clone, Copy)]
+struct Room<'r> {
+    daily: &'r Cell<i128>,
+    book: &'r RefCell<role::SectorBook>,
+}
+
+/// The tick's triggers past gate 0 (module doc, "Gates"), with the batch's capital base.
+fn trigger_drafts<'a>(
     input: &PlanInput<'a>,
     gates: &GateInput<'_>,
     seq: u64,
-    daily: &Cell<i128>,
-    roles: &role::Roles,
-) -> Result<TriggerStage<'a>, PlanError> {
-    let PlanInput {
-        drafts,
-        account,
-        at,
-        ..
-    } = *input;
+) -> Result<(i64, Vec<Prepared<'a>>), PlanError> {
     let base = batch_checks(input)?;
-    let now = at.decision_at_ns();
-
-    let mut prepared = Vec::with_capacity(drafts.len());
+    let mut prepared = Vec::with_capacity(input.drafts.len());
     let mut seen = BTreeSet::new();
-    for draft in drafts {
+    for draft in input.drafts {
         if !seen.insert(draft.candidate_id.as_str()) {
             return Err(PlanError::Draft {
                 candidate: draft.candidate_id.as_str().to_string(),
@@ -2610,11 +2762,25 @@ fn trigger_stage<'a>(
         }
         prepared.push(prepare(draft, input, gates.sources, seq)?);
     }
-    // The capital order (module doc, "Capital priority"): grade, the sector role, score, then
-    // the entry key (lead 46 L5, FLOW-1018 §1-4).
+    Ok((base, prepared))
+}
+
+/// Gates 1–5 of the tick's triggers past gate 0 ([`trigger_drafts`]; module doc, "Gates"), in the
+/// capital order of `composites`, sized at their `roles`.
+fn trigger_stage<'a>(
+    input: &PlanInput<'a>,
+    (base, mut prepared): (i64, Vec<Prepared<'a>>),
+    gates: &GateInput<'_>,
+    room: Room<'_>,
+    (roles, composites): (&role::Roles, &role::Composites),
+) -> Result<TriggerStage<'a>, PlanError> {
+    let PlanInput { account, at, .. } = *input;
+    let now = at.decision_at_ns();
+    // The capital order (module doc, "Capital priority"): grade, the sector composite, score,
+    // then the entry key (lead 46 L5, 정민님 2026-10-20).
     prepared.sort_by(|left, right| {
-        capital_order(left, roles)
-            .cmp(&capital_order(right, roles))
+        capital_order(left, composites)
+            .cmp(&capital_order(right, composites))
             .then_with(|| left.entry_key.cmp(&right.entry_key))
     });
     let mut keys = BTreeSet::new();
@@ -2638,16 +2804,30 @@ fn trigger_stage<'a>(
         };
         let role = role_of(entry, roles);
         let outcome = match gate::decide(request, gates, |usable, card| {
+            // Gate 5's sector seats, before the size takes any room (정민님 2026-10-20).
+            let seat = match sector_seat(entry, usable, room.book) {
+                Ok(seat) => seat,
+                Err(refusal) => return Ok(Err(refusal)),
+            };
             match trigger_size(entry, usable, input, base, card, role)? {
-                Ok(sized) => live_clip(entry, sized, input.policy, daily),
+                Ok(sized) => live_clip(entry, sized, input.policy, room.daily).map(|clipped| {
+                    clipped.map(|mut sized| {
+                        seat.record(&mut sized.evidence);
+                        sized
+                    })
+                }),
                 Err(refusal) => Ok(Err(refusal)),
             }
         })? {
-            gate::Decided::Sized(sized) => {
+            gate::Decided::Sized(mut sized) => {
                 claimed.insert(
                     entry.instrument.as_str().to_string(),
                     entry.draft.candidate_id.clone(),
                 );
+                take_seat(entry, room.book);
+                if let Some(composite) = composites.get(&entry.intent_id) {
+                    composite.record(&mut sized.evidence);
+                }
                 Outcome::Request(Box::new(sized))
             }
             gate::Decided::Stopped(outcome) => outcome,
@@ -2697,18 +2877,61 @@ fn plan_sides(
             .and_then(|policy| policy.live_caps.as_ref())
             .map_or(i128::MAX, |caps| i128::from(caps.daily_left.raw())),
     );
+    // Both sides past gate 0, and the sector composite over all of them (정민님 2026-10-20): one
+    // capital order for the probe, each stage and the arbitration.
+    let trigger_drafted = triggers
+        .map(|input| trigger_drafts(input, gates, *seq))
+        .transpose()?;
+    let starter_drafted = starters
+        .map(|input| starter_drafts(input, gates, *seq))
+        .transpose()?;
+    let composites = tick_composites(
+        triggers.zip(
+            trigger_drafted
+                .as_ref()
+                .map(|(_, prepared)| prepared.as_slice()),
+        ),
+        starters.zip(
+            starter_drafted
+                .as_ref()
+                .map(|drafted| drafted.prepared.as_slice()),
+        ),
+        gates,
+    );
+    // The account's sector seats (정민님 2026-10-20): both sides take from the one, the triggers
+    // first, as the day's room.
+    let book = RefCell::new(match (triggers, starters) {
+        (Some(input), other) => sector_book(
+            input.account,
+            &[Some(input.market), other.map(|input| input.market)]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>(),
+            [],
+        ),
+        (None, Some(input)) => sector_book(input.account, &[input.market], []),
+        (None, None) => role::SectorBook::default(),
+    });
     // FLOW-1018 §1-4: the sector roles, before either side is staged.
-    let roles = tick_roles(triggers, starters, gates, *seq, &daily)?;
-    let trigger = match triggers {
-        Some(input) => trigger_stage(input, gates, *seq, &daily, &roles)?,
-        None => TriggerStage {
+    let roles = tick_roles(triggers, starters, gates, *seq, &daily, &composites, &book)?;
+    let room = Room {
+        daily: &daily,
+        book: &book,
+    };
+    let trigger = match (triggers, trigger_drafted) {
+        (Some(input), Some(drafted)) => {
+            trigger_stage(input, drafted, gates, room, (&roles, &composites))?
+        }
+        _ => TriggerStage {
             prepared: Vec::new(),
             outcomes: Vec::new(),
         },
     };
-    let starter = match starters {
-        Some(input) => starter_stage(input, gates, *seq, &daily, &roles)?,
-        None => StarterStage::default(),
+    let starter = match (starters, starter_drafted) {
+        (Some(input), Some(drafted)) => {
+            starter_stage(input, drafted, gates, room, (&roles, &composites))?
+        }
+        _ => StarterStage::default(),
     };
     // The account, its limits, its budget and the instant: both sides' one.
     let (account, limits, frame_budget, at) = match (triggers, starters) {
@@ -2729,7 +2952,7 @@ fn plan_sides(
     let now = at.decision_at_ns();
 
     // Gate 6: one arbitration over every sized request of both sides, in the
-    // capital order (grade, the sector role, score, then the entry key), held to the outbox's
+    // capital order (grade, the sector composite, score, then the entry key), held to the outbox's
     // frame budget. `arbitrate` orders by key alone, so a batch either side
     // would mint for — a setup draft, a grade out of entry-key order — or one
     // both sides request in is arbitrated under keys minted in the capital
@@ -2750,8 +2973,8 @@ fn plan_sides(
             order.push((StageSide::Starter(position), &starter.prepared[*index].1));
         }
         order.sort_by(|left, right| {
-            capital_order(left.1, &roles)
-                .cmp(&capital_order(right.1, &roles))
+            capital_order(left.1, &composites)
+                .cmp(&capital_order(right.1, &composites))
                 .then_with(|| left.1.entry_key.cmp(&right.1.entry_key))
         });
         let minting =
@@ -3573,9 +3796,24 @@ pub(crate) fn judge_one(
         kind: gate::Kind::Trigger,
         standing: None,
     };
+    // The account's sector seats, and the reader's batch's earlier claims beside (정민님 2026-10-20).
+    let book = RefCell::new(sector_book(
+        input.account,
+        &[input.market],
+        claimed.keys().map(String::as_str),
+    ));
     match gate::decide(request, gates, |usable, card| {
+        let seat = match sector_seat(&entry, usable, &book) {
+            Ok(seat) => seat,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
         // One draft alone has no sector contest: its role is not ranked (the full share).
-        trigger_size(&entry, usable, input, base, card, role::Role::ALONE)
+        trigger_size(&entry, usable, input, base, card, role::Role::ALONE).map(|sized| {
+            sized.map(|mut sized| {
+                seat.record(&mut sized.evidence);
+                sized
+            })
+        })
     })? {
         gate::Decided::Sized(sized) => Ok(Ok(sized)),
         gate::Decided::Stopped(Outcome::Refused(refusal, _) | Outcome::Defect(refusal, _)) => {
@@ -5961,15 +6199,20 @@ impl StarterStage<'_> {
     }
 }
 
-/// Gate 0 and the starter rows of the gate table for the tick's starters
-/// ([`plan_starters`]).
-fn starter_stage<'a>(
+/// The tick's starters past gate 0 ([`starter_drafts`]): the batch's capital base, the planner's
+/// input the gates read them in, and each starter with its prepared draft.
+struct StarterDrafted<'a> {
+    base: i64,
+    plan_input: PlanInput<'a>,
+    prepared: Vec<(&'a StarterDraft, Prepared<'a>)>,
+}
+
+/// Gate 0 for the tick's starters ([`plan_starters`]).
+fn starter_drafts<'a>(
     input: &StarterInput<'a>,
     gates: &GateInput<'_>,
     seq: u64,
-    daily: &Cell<i128>,
-    roles: &role::Roles,
-) -> Result<StarterStage<'a>, PlanError> {
+) -> Result<StarterDrafted<'a>, PlanError> {
     let StarterInput {
         starters,
         candidates,
@@ -5978,7 +6221,6 @@ fn starter_stage<'a>(
         mode,
         at,
         frame_budget,
-        started,
         ..
     } = *input;
     if !hands_off(mode) {
@@ -5991,7 +6233,6 @@ fn starter_stage<'a>(
             account.account.market().code()
         )));
     }
-    let now = at.decision_at_ns();
     let base = account.snapshot.capital_base().map_err(internal)?.raw();
     let plan_input = PlanInput {
         drafts: &[],
@@ -6005,8 +6246,7 @@ fn starter_stage<'a>(
         frame_budget,
         setup: input.setup,
     };
-
-    let mut stage = StarterStage::default();
+    let mut prepared = Vec::with_capacity(starters.len());
     let mut seen = BTreeSet::new();
     for starter in starters {
         let candidate = &starter.draft.candidate_id;
@@ -6016,15 +6256,49 @@ fn starter_stage<'a>(
                 reason: "two starters for one candidate".to_owned(),
             });
         }
-        stage.prepared.push((
+        prepared.push((
             starter,
             prepare_starter(starter, &plan_input, gates.sources, seq)?,
         ));
     }
+    Ok(StarterDrafted {
+        base,
+        plan_input,
+        prepared,
+    })
+}
+
+/// The starter rows of the gate table for the tick's starters past gate 0 ([`starter_drafts`]),
+/// in the capital order of `composites`, sized at their `roles`.
+fn starter_stage<'a>(
+    input: &StarterInput<'a>,
+    drafted: StarterDrafted<'a>,
+    gates: &GateInput<'_>,
+    room: Room<'_>,
+    (roles, composites): (&role::Roles, &role::Composites),
+) -> Result<StarterStage<'a>, PlanError> {
+    let StarterInput {
+        candidates,
+        account,
+        policy,
+        at,
+        started,
+        ..
+    } = *input;
+    let now = at.decision_at_ns();
+    let StarterDrafted {
+        base,
+        plan_input,
+        prepared,
+    } = drafted;
+    let mut stage = StarterStage {
+        prepared,
+        ..StarterStage::default()
+    };
     // The capital order, as the triggers' (module doc, "Capital priority").
     stage.prepared.sort_by(|left, right| {
-        capital_order(&left.1, roles)
-            .cmp(&capital_order(&right.1, roles))
+        capital_order(&left.1, composites)
+            .cmp(&capital_order(&right.1, composites))
             .then_with(|| left.1.entry_key.cmp(&right.1.entry_key))
     });
 
@@ -6058,67 +6332,83 @@ fn starter_stage<'a>(
             }),
         };
         let role = role_of(entry, roles);
-        let decided = gate::decide(request, gates, |usable, _| match usable.sizing {
-            Sizing::Risk { budget } => {
-                let stop =
-                    entry.draft.scenario.coordinates().stop().ok_or_else(|| {
+        let decided = gate::decide(request, gates, |usable, _| {
+            // Gate 5's sector seats, before the size takes any room (정민님 2026-10-20).
+            let seat = match sector_seat(entry, usable, room.book) {
+                Ok(seat) => seat,
+                Err(refusal) => return Ok(Err(refusal)),
+            };
+            let judged = match usable.sizing {
+                Sizing::Risk { budget } => {
+                    let stop = entry.draft.scenario.coordinates().stop().ok_or_else(|| {
                         internal("a RISK_BASED starter passed gate 3 without a stop")
                     })?;
-                match size_starter(
-                    entry,
-                    starter,
-                    usable,
-                    &plan_input,
-                    base,
-                    stop,
-                    (budget, role),
-                )? {
-                    Ok(mut result) => {
-                        let planned = result.sized.qty;
-                        match live_clip(entry, result.sized, policy, daily)? {
-                            Ok(sized) => {
-                                // A clipped starter's legs follow it (`clip_plan_legs`), and its
-                                // claim is the plan it now is.
-                                if sized.qty < planned {
-                                    let legs = clip_plan_legs(&mut result.starter, sized.qty)?;
-                                    result.conditional_claim = result
-                                        .starter
-                                        .rungs
-                                        .iter()
-                                        .map(|rung| {
-                                            i128::from(rung.qty.raw())
-                                                * i128::from(rung.price.raw())
-                                        })
-                                        .sum();
-                                    result.sized = sized;
-                                    if legs > 0 {
-                                        result.sized.evidence.push((
-                                            "live_cap_legs_clipped".into(),
-                                            legs,
-                                            0,
-                                        ));
+                    match size_starter(
+                        entry,
+                        starter,
+                        usable,
+                        &plan_input,
+                        base,
+                        stop,
+                        (budget, role),
+                    )? {
+                        Ok(mut result) => {
+                            let planned = result.sized.qty;
+                            match live_clip(entry, result.sized, policy, room.daily)? {
+                                Ok(sized) => {
+                                    // A clipped starter's legs follow it (`clip_plan_legs`), and its
+                                    // claim is the plan it now is.
+                                    if sized.qty < planned {
+                                        let legs = clip_plan_legs(&mut result.starter, sized.qty)?;
+                                        result.conditional_claim = result
+                                            .starter
+                                            .rungs
+                                            .iter()
+                                            .map(|rung| {
+                                                i128::from(rung.qty.raw())
+                                                    * i128::from(rung.price.raw())
+                                            })
+                                            .sum();
+                                        result.sized = sized;
+                                        if legs > 0 {
+                                            result.sized.evidence.push((
+                                                "live_cap_legs_clipped".into(),
+                                                legs,
+                                                0,
+                                            ));
+                                        }
+                                    } else {
+                                        result.sized = sized;
                                     }
-                                } else {
-                                    result.sized = sized;
+                                    Ok(Ok(result))
                                 }
-                                Ok(Ok(result))
+                                Err(refusal) => Ok(Err(refusal)),
                             }
-                            Err(refusal) => Ok(Err(refusal)),
                         }
+                        Err(refusal) => Ok(Err(refusal)),
                     }
-                    Err(refusal) => Ok(Err(refusal)),
                 }
-            }
-            // Unreachable from the runner (`plans_starter`): the tag's words, at the sizing.
-            Sizing::TargetWeight { .. } => Ok(Err(entry.refusal(
-                Gate::Size,
-                NoTradeReason::SafetyDeny,
-                "a starter is RISK_BASED".to_owned(),
-            ))),
+                // Unreachable from the runner (`plans_starter`): the tag's words, at the sizing.
+                Sizing::TargetWeight { .. } => Ok(Err(entry.refusal(
+                    Gate::Size,
+                    NoTradeReason::SafetyDeny,
+                    "a starter is RISK_BASED".to_owned(),
+                ))),
+            };
+            judged.map(|sized| {
+                sized.map(|mut result| {
+                    seat.record(&mut result.sized.evidence);
+                    result
+                })
+            })
         })?;
         match decided {
-            gate::Decided::Sized(result) => {
+            gate::Decided::Sized(mut result) => {
                 claimed.insert(entry.instrument.as_str().to_owned(), candidate.clone());
+                take_seat(entry, room.book);
+                if let Some(composite) = composites.get(&entry.intent_id) {
+                    composite.record(&mut result.sized.evidence);
+                }
                 stage.sized.push((index, result));
             }
             gate::Decided::Stopped(Outcome::Skip(skipped, _)) => {
