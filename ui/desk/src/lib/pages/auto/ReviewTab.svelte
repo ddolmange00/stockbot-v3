@@ -429,10 +429,6 @@
     overflow-wrap: anywhere;
   }
 
-  .sub.head {
-    color: var(--ink2);
-  }
-
   .fb,
   .gates,
   .rows {
@@ -552,10 +548,6 @@
 
   .badge.sample {
     color: var(--ink3);
-  }
-
-  .nm {
-    font-weight: 500;
   }
 
   .link {
