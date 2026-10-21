@@ -1094,6 +1094,20 @@ pub enum UnknownVerdict {
     ManualIntervention(String),
 }
 
+/// What [`KisPaperVenue::sealed_average`] says of a sealed BUY whose broker row counted shares
+/// and stated no average its lot could be priced by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SealedAverage {
+    /// The broker states the average: the order's own answer restated with it
+    /// (`HostService::restate_sealed_average`).
+    Restate(BrokerResolution),
+    /// Not yet: the answer that may state it is still to come.
+    Waiting(String),
+    /// No broker answer states it, or one contradicts the sealed record: the runner's lot stays
+    /// escalated (`RECONCILE_UNREPRESENTABLE`) for an operator, with why. Never a price made up.
+    Unpriced(String),
+}
+
 /// The paper venue's own readiness, apart from every other venue's
 /// (`IMP-60` §8 conditions stay Shadow's: a paper venue's fault never drops
 /// the Shadow venue's READY).
@@ -1265,6 +1279,10 @@ pub struct KisPaperVenue {
     /// The market calendar a `DAY` order's end is judged by
     /// ([`KisPaperVenue::with_calendar`]); `None` = the trade date's end.
     calendar: Option<Arc<dyn MarketCalendar + Send + Sync>>,
+    /// Sealed BUYs waiting for an average ([`KisPaperVenue::sealed_average`]), by intent: when
+    /// this venue first asked (a balance read for one must postdate it), and the last
+    /// `Unpriced` reason said of it (said once, not every tick).
+    sealed: BTreeMap<String, (i64, Option<String>)>,
 }
 
 impl std::fmt::Debug for KisPaperVenue {
@@ -1358,6 +1376,7 @@ impl KisPaperVenue {
             cancel_unsent: BTreeMap::new(),
             faults: BTreeMap::new(),
             calendar: None,
+            sealed: BTreeMap::new(),
         })
     }
 
@@ -2996,6 +3015,254 @@ impl KisPaperVenue {
                 self.paper_market().balance_tr()
             ),
         })
+    }
+
+    /// The average of a **sealed** BUY of this account whose broker row counted its shares
+    /// with none its lot could be priced by (`HostService::sealed_without_average`; US-PAPER-1
+    /// TNL/KBR/MPC/GFL 2026-10-21, an off-grid `ft_ccld_unpr3` read as none). Asked on every
+    /// pass — at boot and after — until it is answered; nothing in the venue's memory decides
+    /// whether to ask (`sealed` only dates the question and quiets a repeated reason).
+    ///
+    /// 1. The order's own daily-order row (`VTTC0081R` `avg_prvs` KR, `VTTS3035R`
+    ///    `ft_ccld_unpr3` US — each account's own TR through its own `io`), the average rounded
+    ///    against the account ([`average_price`]). The row must count exactly the record's
+    ///    shares: fewer is an older answer (asked again), more is a divergence.
+    /// 2. Only when the row states none: the broker balance's `pchs_avg_pric` of the
+    ///    instrument (`VTTC8434R` KR, `VTTS3012R` US), under SB-48 3(b)'s terms for reading a
+    ///    balance against execd's book ([`KisPaperVenue::balance_verdict`]) plus the one that
+    ///    makes a holding's average this order's: the balance answered after the question and
+    ///    within [`KisPaperVenueConfig::cash_max_age_ns`], nothing sent or filled on the
+    ///    instrument since it, no order of the pair working, this order the pair's only one
+    ///    with a fill, and the broker holding exactly the shares execd's book and this order
+    ///    hold, in one row stating its average. Otherwise `Unpriced` — a cost is never made up.
+    ///
+    /// The restatement carries the record's own state, broker id, cumulative and cancelled:
+    /// only the average is the evidence's. While working orders of this account wait for
+    /// their rows the question waits (the account's daily-order answer holds one date at a
+    /// time, and theirs are the orders still trading).
+    pub fn sealed_average(
+        &mut self,
+        order: &OrderIntent,
+        record: &OrderRecord,
+        holding: Option<&BookHolding>,
+        now_ns: i64,
+    ) -> SealedAverage {
+        let intent = order.intent_id().to_string();
+        let unpriced = |why: String| SealedAverage::Unpriced(why);
+        if order.account_id() != self.config.account_id {
+            return unpriced("the order is another account's".into());
+        }
+        if !record.state().is_terminal() || order.side() != Side::Buy {
+            return unpriced("only a sealed BUY is priced from the broker's answers".into());
+        }
+        let Some(broker_id) = record.order_id().map(|id| id.as_str().to_string()) else {
+            return unpriced("the sealed order has no broker id".into());
+        };
+        let Some((trade_date, odno)) = split_broker_order_id(&broker_id) else {
+            return unpriced(format!("{broker_id} is not a KIS paper order id"));
+        };
+        let asked_ns = self
+            .sealed
+            .entry(intent.clone())
+            .or_insert((now_ns, None))
+            .0;
+        if !self.row_needs.is_empty() {
+            return SealedAverage::Waiting(
+                "working orders' broker rows are asked first (the daily-order answer holds one \
+                 date)"
+                    .into(),
+            );
+        }
+        let filled = record.cumulative_filled().raw();
+        let market = self.paper_market();
+        self.ask_ccld(&trade_date, now_ns);
+        let Some(rows) = self.rows_after(&trade_date, i64::MIN, now_ns) else {
+            return SealedAverage::Waiting(format!(
+                "waiting for the broker's daily-order rows of {trade_date}"
+            ));
+        };
+        let row_said = match rows.iter().find(|row| row.odno_key == odno_key(&odno)) {
+            Some(row) => {
+                let Ok(counted) = i64::try_from(row.tot_ccld_qty) else {
+                    return unpriced("the broker's row counts a cumulative out of range".into());
+                };
+                if counted < filled {
+                    return SealedAverage::Waiting(
+                        "the broker's row is behind the sealed record: asked again".into(),
+                    );
+                }
+                if counted > filled {
+                    return unpriced(format!(
+                        "the broker's row ({} {trade_date} ODNO {odno}) counts {counted} shares, \
+                         the sealed record {filled}: a divergence an operator reconciles",
+                        market.order_rows_tr()
+                    ));
+                }
+                if let Some(average) = row
+                    .avg_prvs
+                    .and_then(|avg| average_price(self.config.market, avg, Side::Buy))
+                {
+                    let raw = row.avg_prvs.map(|avg| avg.to_string()).unwrap_or_default();
+                    return self.sealed_restatement(
+                        &intent,
+                        record,
+                        average,
+                        row.org_no.clone(),
+                        format!(
+                            "the broker's daily-order row ({} {trade_date} ODNO {odno}): \
+                             {filled} filled at an average of {raw}, rounded against the account",
+                            market.order_rows_tr()
+                        ),
+                    );
+                }
+                format!(
+                    "the broker's row ({} {trade_date} ODNO {odno}) states no average",
+                    market.order_rows_tr()
+                )
+            }
+            None => format!(
+                "the broker's rows of {trade_date} ({}) do not list ODNO {odno}",
+                market.order_rows_tr()
+            ),
+        };
+        match self.held_average(order, record, holding, asked_ns, now_ns) {
+            Ok((average, evidence)) => self.sealed_restatement(
+                &intent,
+                record,
+                average,
+                None,
+                format!("{row_said}; {evidence}"),
+            ),
+            Err(Ok(wait)) => SealedAverage::Waiting(format!("{row_said}; {wait}")),
+            Err(Err(why)) => unpriced(format!("{row_said}; {why}")),
+        }
+    }
+
+    /// Whether `reason` is new for `intent` (said once, then again only when it changes).
+    pub fn note_sealed_unpriced(&mut self, intent: &str, reason: &str) -> bool {
+        match self.sealed.get_mut(intent) {
+            Some((_, said)) if said.as_deref() == Some(reason) => false,
+            Some((_, said)) => {
+                *said = Some(reason.to_string());
+                true
+            }
+            None => true,
+        }
+    }
+
+    fn sealed_restatement(
+        &mut self,
+        intent: &str,
+        record: &OrderRecord,
+        average: Price,
+        org_no: Option<String>,
+        evidence: String,
+    ) -> SealedAverage {
+        self.sealed.remove(intent);
+        SealedAverage::Restate(BrokerResolution {
+            broker_order_id: record.order_id().cloned(),
+            observed: record.state(),
+            cumulative_filled: record.cumulative_filled(),
+            avg_fill_price: Some(average),
+            cancelled: Some(record.cancelled()),
+            broker_org_no: org_no,
+            evidence,
+        })
+    }
+
+    /// The balance's `pchs_avg_pric` of `order`'s instrument when it can only be this order's
+    /// ([`KisPaperVenue::sealed_average`] 2.): `Ok((average, evidence))`, `Err(Ok(why))` to
+    /// wait, `Err(Err(why))` when it is not this order's average.
+    fn held_average(
+        &self,
+        order: &OrderIntent,
+        record: &OrderRecord,
+        holding: Option<&BookHolding>,
+        asked_ns: i64,
+        now_ns: i64,
+    ) -> Result<(Price, String), Result<String, String>> {
+        let wait = |why: &str| Err(Ok(why.to_string()));
+        let refuse = |why: String| Err(Err(why));
+        let intent = order.intent_id();
+        let filled = record.cumulative_filled().raw();
+        let Some(holding) = holding else {
+            return wait("execd's book of the pair was not read");
+        };
+        let Some(expected) = holding.qty else {
+            return refuse("a share action of the pair cannot be placed or read".into());
+        };
+        if !holding.working.is_empty() {
+            return wait("an order of the pair works at the broker");
+        }
+        if !matches!(holding.filled.as_slice(), [only] if only == intent) {
+            return refuse(format!(
+                "{} orders of the pair filled: the holding's average is not this order's alone",
+                holding.filled.len()
+            ));
+        }
+        if expected != filled {
+            return refuse(format!(
+                "execd's book holds {expected} shares of the pair, the order {filled}: the \
+                 holding's average is not this order's alone"
+            ));
+        }
+        let cache = self.io.account_cache();
+        let Some(balance) = cache
+            .balance
+            .filter(|balance| balance.at_ns > asked_ns && balance.at_ns <= now_ns)
+        else {
+            return wait("no balance answer newer than the question");
+        };
+        if now_ns.saturating_sub(balance.at_ns) > self.config.cash_max_age_ns {
+            return wait("the balance answer is past its age");
+        }
+        let instrument = order.instrument_id();
+        if self
+            .activity
+            .get(instrument.as_str())
+            .is_some_and(|at| *at >= balance.at_ns)
+        {
+            return wait("the instrument moved after the balance");
+        }
+        let Ok(product) = self.product(instrument) else {
+            return refuse("the order's product code is not declared".into());
+        };
+        let rows: Vec<_> = balance
+            .value
+            .holdings
+            .iter()
+            .filter(|row| row.pdno.trim() == product)
+            .collect();
+        let at = balance.at_ns;
+        let tr = self.paper_market().balance_tr();
+        let [row] = rows.as_slice() else {
+            return refuse(format!(
+                "the balance ({tr} at {at}) has {} rows of the instrument, not one",
+                rows.len()
+            ));
+        };
+        let held = row.hldg_qty.and_then(|qty| i64::try_from(qty).ok());
+        if held != Some(filled) {
+            return refuse(format!(
+                "the balance ({tr} at {at}) holds {held:?} shares, the order {filled}: the \
+                 holding's average is not this order's alone"
+            ));
+        }
+        let Some(raw) = row.pchs_avg_pric else {
+            return refuse(format!("the balance ({tr} at {at}) states no pchs_avg_pric"));
+        };
+        let Some(average) = average_price(self.config.market, raw, Side::Buy) else {
+            return refuse(format!(
+                "the balance's pchs_avg_pric ({raw}) is not a price of the market"
+            ));
+        };
+        Ok((
+            average,
+            format!(
+                "the broker's balance ({tr} at {at}): {filled} shares, the pair's only fill, \
+                 pchs_avg_pric {raw}, rounded against the account"
+            ),
+        ))
     }
 
     fn wait_or_escalate(

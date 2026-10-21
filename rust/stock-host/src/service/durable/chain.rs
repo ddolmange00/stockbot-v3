@@ -3371,6 +3371,83 @@ impl DurableExecution {
         )
     }
 
+    /// Execd: restates a **sealed** `PAPER` BUY's own answer with the broker's average —
+    /// the recovery of an order whose broker row counted its shares with no average
+    /// (US-PAPER-1 TNL/KBR/MPC/GFL 2026-10-21: an off-grid `ft_ccld_unpr3` read as none). The
+    /// runner's lot could not take that answer (`manage::reconciled_truth` prices the shares
+    /// it did not count by the broker's average, `IMP-CODE-RULES` §10) and stayed in
+    /// `UNKNOWN_RECOVERY` with no shares, outside stop and exit management, while the lot
+    /// journal held them.
+    ///
+    /// One `ReconcileResolved` restating the record's own state, broker id, cumulative and
+    /// cancelled — only the average is the evidence's. A sealed order with shares nobody named
+    /// takes exactly that answer and moves nothing (`stock_execution` `attribute_only`: no
+    /// `SettleFill`/`UnattributedFill`, so no lot step and no second booking on either file);
+    /// the runner reads the average off the event and prices the lot as it would have.
+    /// Judged before the write, as [`Self::resolve_broker_row`] is.
+    pub fn restate_sealed_average(
+        &mut self,
+        id: &str,
+        resolution: &BrokerResolution,
+        now: Time,
+    ) -> Result<()> {
+        self.owner(ServiceKind::Execd)?;
+        let (request, record) = self.writer.read(|conn| chain::load(conn, id))?;
+        if !request.mode.submits_to_broker()
+            || !record.state().is_terminal()
+            || record.unattributed_filled().raw() <= 0
+            || request.order.side() != stock_position::Side::Buy
+        {
+            return Err(HostError::Contract(
+                "only a sealed PAPER or live BUY with shares a broker row counted is restated \
+                 with an average",
+            ));
+        }
+        let Some(average) = resolution.avg_fill_price else {
+            return Err(HostError::Contract("a restatement without an average"));
+        };
+        if resolution.observed != record.state()
+            || resolution.cumulative_filled != record.cumulative_filled()
+            || resolution
+                .broker_order_id
+                .as_ref()
+                .is_some_and(|named| Some(named) != record.order_id())
+        {
+            return Err(HostError::Contract(
+                "the evidence restates another order than the sealed one",
+            ));
+        }
+        let event = OrderEvent::ReconcileResolved {
+            observed: record.state(),
+            order_id: record.order_id().cloned(),
+            cumulative_filled: record.cumulative_filled(),
+            avg_fill_price: Some(average),
+            observed_cancelled: Some(record.cancelled()),
+            counted_fill_ids: None,
+        };
+        let next = stock_execution::reduce_order(&record, &event).map_err(|_| {
+            HostError::Contract("the sealed order does not take the restatement")
+        })?;
+        if next.effects.iter().any(|effect| {
+            matches!(
+                effect,
+                stock_execution::ExecutionEffect::SettleFill { .. }
+                    | stock_execution::ExecutionEffect::UnattributedFill { .. }
+            )
+        }) {
+            return Err(HostError::Contract(
+                "a restatement must move no share of a sealed order",
+            ));
+        }
+        self.event(
+            &format!("{id}:broker-average:{}", record.revision()),
+            id,
+            event,
+            now,
+            CrashPoint::None,
+        )
+    }
+
     /// Execd: holds a working `PAPER` order in `UNKNOWN_RECOVERY` because
     /// what became of it at the broker cannot be established (a `DAY` order
     /// past its session whose broker row never came): every reservation stays
@@ -3582,6 +3659,7 @@ impl DurableExecution {
         let mut held = 0_i64;
         let mut timed: Vec<(i64, i64)> = Vec::with_capacity(rows.len());
         let mut working = Vec::new();
+        let mut filled_orders = Vec::new();
         let mut market = None;
         for (id, submitted) in &rows {
             let (request, record) = self.writer.read(|conn| chain::load(conn, id))?;
@@ -3591,6 +3669,9 @@ impl DurableExecution {
                 working.push(id.clone());
             }
             let filled = record.cumulative_filled().raw();
+            if filled > 0 {
+                filled_orders.push(id.clone());
+            }
             let signed = if request.order.side() == stock_position::Side::Buy {
                 filled
             } else {
@@ -3624,7 +3705,72 @@ impl DurableExecution {
             qty,
             working,
             cancel_open,
+            filled: filled_orders,
         })
+    }
+
+    /// Execd: `account`'s sealed BUYs that wait for an average — terminal, with shares a broker
+    /// row counted that no fill id named (`unattributed_filled`), whose **latest**
+    /// `ReconcileResolved` stated a cumulative and no average
+    /// ([`Self::restate_sealed_average`]). Derived from the durable rows alone, so the question
+    /// ends with its answer: once a restatement with an average is written it is the latest, and
+    /// the order is not listed again — by any process, after any restart.
+    pub fn sealed_without_average(&self, account: &str) -> Result<Vec<BookedOrder>> {
+        self.owner(ServiceKind::Execd)?;
+        Ok(self.writer.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT i.intent_id, o.submitted_at_ns FROM execution_intents i \
+                 JOIN orders o ON o.order_id=i.intent_id \
+                 WHERE i.account_id=?1 AND o.side='BUY' \
+                   AND o.state IN ('FILLED','CANCELLED') \
+                   AND CAST(json_extract(i.record_json,'$.unattributed_filled.raw') AS INTEGER) > 0 \
+                 ORDER BY i.intent_id",
+            )?;
+            let rows = stmt
+                .query_map(params![account], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let mut out = Vec::new();
+            for (id, submitted_at_ns) in rows {
+                let latest: Option<String> = conn
+                    .query_row(
+                        "SELECT event_json FROM execution_events WHERE intent_id=?1 \
+                         AND json_type(event_json,'$.event.ReconcileResolved') IS 'object' \
+                         ORDER BY causal_seq DESC LIMIT 1",
+                        [&id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let Some(latest) = latest else {
+                    continue;
+                };
+                let update: ExecutionUpdate = chain::decode(&latest)?;
+                let OrderEvent::ReconcileResolved {
+                    avg_fill_price: None,
+                    cumulative_filled,
+                    ..
+                } = update.event
+                else {
+                    continue;
+                };
+                if cumulative_filled.raw() <= 0 {
+                    continue;
+                }
+                let (handoff, record) = chain::load(conn, &id)?;
+                if !handoff.mode.submits_to_broker() {
+                    continue;
+                }
+                let allocator = chain::allocator(conn, &handoff, &record)?;
+                out.push(BookedOrder {
+                    handoff,
+                    record,
+                    allocator,
+                    submitted_at_ns,
+                });
+            }
+            Ok(out)
+        })?)
     }
 
     /// Execd: one order as [`Self::execution_book`] states it, when execd holds it.
@@ -3862,6 +4008,28 @@ impl crate::service::HostService {
         let result = self.durable.resolve_broker_row(intent_id, resolution, now);
         self.storage_result(result)?;
         self.refresh_counts_or_fence()
+    }
+
+    /// Execd only: restates a sealed `PAPER` BUY's answer with the broker's average
+    /// (`DurableExecution::restate_sealed_average`).
+    pub fn restate_sealed_average(
+        &mut self,
+        intent_id: &str,
+        resolution: &BrokerResolution,
+        now: Time,
+    ) -> Result<()> {
+        self.guard(now)?;
+        let result = self
+            .durable
+            .restate_sealed_average(intent_id, resolution, now);
+        self.storage_result(result)?;
+        self.refresh_counts_or_fence()
+    }
+
+    /// Execd only: the sealed BUYs of `account` that wait for an average
+    /// (`DurableExecution::sealed_without_average`). Read-only.
+    pub fn sealed_without_average(&self, account: &str) -> Result<Vec<BookedOrder>> {
+        self.durable.sealed_without_average(account)
     }
 
     /// Execd only: holds a working `PAPER` order in `UNKNOWN_RECOVERY`

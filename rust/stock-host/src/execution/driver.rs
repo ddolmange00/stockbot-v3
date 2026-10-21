@@ -193,7 +193,8 @@ use stock_domain::numeric::Money;
 use stock_execution::{FillAllocator, OrderEvent, OrderIntent, OrderRecord};
 
 use super::kis_venue::{
-    KisPaperVenue, PaperPreflight, PaperVenueStatus, UnknownVerdict, WorkingVerdict,
+    KisPaperVenue, PaperPreflight, PaperVenueStatus, SealedAverage, UnknownVerdict,
+    WorkingVerdict,
 };
 use super::market_feed::{FeedAdvance, FeedError, ShadowMarketFeed};
 use super::toss_venue::{
@@ -399,6 +400,10 @@ pub struct BookHolding {
     /// The order asked about has a cancel attempt still open: a cancel was
     /// sent and its answer never came.
     pub cancel_open: bool,
+    /// The pair's orders with a share filled (either side), in intent order:
+    /// a holding's broker average is one order's only when that order is the
+    /// only one here (`KisPaperVenue::sealed_average`).
+    pub filled: Vec<String>,
 }
 
 /// Most intents one tick drives.
@@ -681,6 +686,14 @@ pub struct PaperTickReport {
     /// state, a cash observation execd refused): the venue is degraded, the
     /// tick went on.
     pub faults: Vec<String>,
+    /// Sealed BUYs restated with the broker's average their lots wait for
+    /// (`HostService::restate_sealed_average`). Left out when zero.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub sealed_priced: usize,
+    /// Sealed BUYs no broker answer prices, with why — said when the reason
+    /// is new (`KisPaperVenue::note_sealed_unpriced`). Left out when empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sealed_unpriced: Vec<String>,
 }
 
 impl PaperTickReport {
@@ -703,6 +716,8 @@ impl PaperTickReport {
             || self.rows_resolved > 0
             || !self.held_unknown.is_empty()
             || !self.faults.is_empty()
+            || self.sealed_priced > 0
+            || !self.sealed_unpriced.is_empty()
     }
 }
 
@@ -2477,6 +2492,7 @@ impl ExecdDriver {
                     _ => {}
                 }
             }
+            self.paper_sealed(host, now, paper, &account, &mut tick)?;
             let cash = self.papers[paper].venue.cash_observation(now.unix_ns);
             if self.papers[paper].venue.cash_due(&cash) {
                 match host.publish_broker_cash(cash.clone(), now) {
@@ -2620,6 +2636,59 @@ impl ExecdDriver {
                 }
                 Err(error) => return Err(error.into()),
             },
+        }
+        Ok(())
+    }
+
+    /// The account's sealed BUYs whose lots wait for the broker's average
+    /// (`HostService::sealed_without_average`), asked on every pass — at boot
+    /// and after — until answered: each is restated with the average the
+    /// venue finds (`KisPaperVenue::sealed_average`), which the runner's lot
+    /// takes as the answer it could not price (its shares, cost and candidate
+    /// move as on a fill). The question is execd's durable record, so a
+    /// restart asks it again; once answered it is not listed.
+    fn paper_sealed(
+        &mut self,
+        host: &mut HostService,
+        now: Time,
+        paper: usize,
+        account: &str,
+        tick: &mut PaperTickReport,
+    ) -> Result<(), DriverError> {
+        for order in host.sealed_without_average(account)? {
+            let intent = order.handoff.order.intent_id();
+            let holding = host.book_holding(
+                account,
+                order.handoff.order.instrument_id().as_str(),
+                intent,
+                now,
+            )?;
+            let venue = &mut self.papers[paper].venue;
+            match venue.sealed_average(
+                &order.handoff.order,
+                &order.record,
+                Some(&holding),
+                now.unix_ns,
+            ) {
+                SealedAverage::Restate(resolution) => {
+                    match host.restate_sealed_average(intent, &resolution, now) {
+                        Ok(()) => {
+                            tick.sealed_priced += 1;
+                            self.touch(&order.handoff.order);
+                        }
+                        Err(HostError::Contract(reason)) => {
+                            tick.events_refused.push(format!("{intent}: {reason}"));
+                        }
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                SealedAverage::Waiting(_) => tick.rows_waiting += 1,
+                SealedAverage::Unpriced(reason) => {
+                    if venue.note_sealed_unpriced(intent, &reason) {
+                        tick.sealed_unpriced.push(format!("{intent}: {reason}"));
+                    }
+                }
+            }
         }
         Ok(())
     }
