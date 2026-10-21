@@ -142,7 +142,8 @@ HALF_2026 = [
         "CF",
         "ifrs-full_CashFlowsFromUsedInOperatingActivities",
         thstrm_amount="600",
-        frmtrm_amount="-",
+        # DART's interim layout: the prior-year cumulative is in the quarter column only.
+        frmtrm_q_amount="450",
     ),
     fs_row("BS", "ifrs-full_Equity", thstrm_amount="5,400", frmtrm_amount="5,000"),
     fs_row(
@@ -311,8 +312,8 @@ def test_kr_snapshot_carries_dated_facts_and_complete_spans(tmp_path, monkeypatc
     # TTM = FY2025 + H1 2026 - H1 2025.
     assert fin["operating_income_ttm"] == 1000 + 700 - 500
     assert fin["net_income_ttm"] == 800 + 550 - 400
-    # The prior-year cash-flow YTD is "-" (absent): the TTM is unknown, never a zero.
-    assert fin["operating_cash_flow_ttm"] is None
+    # Cash flow TTM = FY2025 + H1 2026 - H1 2025 (the interim prior from frmtrm_q_amount).
+    assert fin["operating_cash_flow_ttm"] == 900 + 600 - 450
     # 2026-10-21 definitions: the owners' TTM and equity, the year-ago equity from the half a year
     # earlier (not the prior year-end), and the lease liabilities.
     assert fin["net_income_owners_ttm"] == 760 + 520 - 380

@@ -9,7 +9,9 @@
 * 손익(``IS``·``CIS``): ``thstrm_amount`` = 당기(분기·반기 보고서는 **3개월**), ``thstrm_add_amount`` = 당기
   누적, ``frmtrm_q_amount`` = 전년 같은 3개월, ``frmtrm_add_amount`` = 전년 같은 누적. 1분기는 누적 = 3개월
   (누적 칸이 비면 3개월 칸).
-* 현금흐름(``CF``): 분기·반기도 누적만 — ``thstrm_amount`` = 당기 누적, ``frmtrm_amount`` = 전년 같은 누적.
+* 현금흐름(``CF``): 분기·반기도 누적만 — ``thstrm_amount`` = 당기 누적. 전년 값의 칸은 **보고서 종류마다 다르다**
+  (2026-10-21 캐시 실측: 반기 보고서 2,750건 중 2,719건이 ``frmtrm_q_amount`` 만 채우고 ``frmtrm_q_nm`` = "제 N 기
+  반기", 3분기도 같음): 분기·반기 = ``frmtrm_q_amount``(전년 같은 누적), 사업보고서 = ``frmtrm_amount``(전기 연간).
 * 재무상태(``BS``): ``thstrm_amount`` = 기말, ``frmtrm_amount`` = 전기 말(사업보고서면 1년 전).
 
 TTM = 사업보고서면 그 연간 값, 분기·반기면 ``직전 연간 + 당기 누적 - 전년 누적``. 분기 EPS = 분기·반기
@@ -135,9 +137,15 @@ class Report:
         return value
 
     def cash_flow(self, *, prior: bool) -> int | None:
+        """영업현금흐름 누적. ``prior`` = 전년 값 — 분기·반기는 ``frmtrm_q_amount``(전년 같은 누적), 사업보고서는
+        ``frmtrm_amount``(전기 연간)(module doc)."""
         row = self.find(ACCOUNTS["operating_cash_flow"], ("CF",))
-        return (
-            None if row is None else _amount(row.get("frmtrm_amount" if prior else "thstrm_amount"))
+        if row is None:
+            return None
+        if not prior:
+            return _amount(row.get("thstrm_amount"))
+        return _amount(
+            row.get("frmtrm_amount" if self.reprt_code == REPRT_ANNUAL else "frmtrm_q_amount")
         )
 
     def balance(self, metric: str, *, prior: bool = False) -> int | None:

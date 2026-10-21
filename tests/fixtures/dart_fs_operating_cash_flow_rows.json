@@ -1,0 +1,17 @@
+{
+  "_source": "Two operating-cash-flow rows copied verbatim from the producer's DART fnlttSinglAcntAll cache (data/state/acc_inputs/cache/KR/dart_fs/<rcept_no>.json, 2026-10-21) of one company (corp_code 01236532, CFS): its 2026 half-year report and its 2025 annual report. Only the CF operating row of each is kept.",
+  "half_2026": {
+    "rcept_no": "20260807000056",
+    "reprt_code": "11012",
+    "bsns_year": "2026",
+    "basis": "CFS",
+    "row": {"rcept_no": "20260807000056", "reprt_code": "11012", "bsns_year": "2026", "corp_code": "01236532", "sj_div": "CF", "sj_nm": "현금흐름표", "account_id": "ifrs-full_CashFlowsFromUsedInOperatingActivities", "account_nm": "영업활동현금흐름", "thstrm_nm": "제 10 기 반기", "thstrm_amount": "15764954918", "frmtrm_q_nm": "제 9 기 반기", "frmtrm_q_amount": "9498689370", "ord": "28", "currency": "KRW"}
+  },
+  "annual_2025": {
+    "rcept_no": "20260313001171",
+    "reprt_code": "11011",
+    "bsns_year": "2025",
+    "basis": "CFS",
+    "row": {"rcept_no": "20260313001171", "reprt_code": "11011", "bsns_year": "2025", "corp_code": "01236532", "sj_div": "CF", "sj_nm": "현금흐름표", "account_id": "ifrs-full_CashFlowsFromUsedInOperatingActivities", "account_nm": "영업활동현금흐름", "thstrm_nm": "제 9 기", "thstrm_amount": "-276516042", "frmtrm_nm": "제 8 기", "frmtrm_amount": "6093209135", "bfefrmtrm_nm": "제 7 기", "bfefrmtrm_amount": "-1274168973", "ord": "34", "currency": "KRW"}
+  }
+}
