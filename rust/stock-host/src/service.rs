@@ -2220,6 +2220,60 @@ impl HostService {
         Ok(id)
     }
 
+    /// Runtime: hands off `plan` as a broker order that already happened
+    /// (`crate::paper_adopt`, `IntentHandoff::adopted`): capital is reserved and
+    /// the intent registered as [`HostService::submit_execution_plan`] does, but
+    /// no new-risk gate stands before it — clock, kill, pause, broker truth: the
+    /// broker already holds what it bought. Execd records `adopted` instead of
+    /// sending ([`HostService::apply_adopted`]). A `PAPER` plan only.
+    pub fn submit_adopted_plan(
+        &mut self,
+        plan: ExecutionPlan,
+        adopted: crate::execution::AdoptedOrder,
+        now: Time,
+    ) -> Result<String> {
+        self.guard(now)?;
+        if self.fsm.state() == ServiceState::Draining {
+            return Err(HostError::Contract("service is draining"));
+        }
+        let result = self.durable.submit_adopted(
+            plan,
+            stock_domain::exec_mode::ExecutionMode::Paper,
+            adopted,
+            now,
+        );
+        let id = self.storage_result(result)?;
+        self.refresh_counts_or_fence()?;
+        Ok(id)
+    }
+
+    /// Execd: records an adopted order's broker events in place of a send
+    /// (`DurableExecution::apply_adopted`); a second call records nothing new.
+    pub fn apply_adopted(&mut self, intent_id: &str, now: Time) -> Result<()> {
+        self.guard(now)?;
+        let result = self.durable.apply_adopted(intent_id, now);
+        self.storage_result(result)?;
+        self.refresh_counts_or_fence()
+    }
+
+    /// Releases the writer lease of a process that ran no loop — an offline
+    /// operator command over a stopped platform (`crate::paper_adopt`), which
+    /// leaves no order working — so the platform's next boot claims the file at
+    /// once. The service takes no further call.
+    pub fn release_offline(&mut self, now: Time) -> Result<()> {
+        self.guard(now)?;
+        if let Some(mut keeper) = self.keeper.take() {
+            keeper.stop_and_join();
+        }
+        if let Some(mut monitor) = self.integrity.take() {
+            monitor.stop_and_join();
+        }
+        let result = self.durable.release();
+        self.storage_result(result)?;
+        self.fenced = true;
+        Ok(())
+    }
+
     /// Execd-only adapter driver. This interface has no physical submit method.
     pub fn drive_execution(
         &mut self,

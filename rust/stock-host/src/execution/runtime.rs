@@ -138,13 +138,18 @@ pub(crate) fn admission(
     }
     if order.side() == Side::Buy {
         let (kill, paused) = crate::service::durable::control::kill_view(conn, order.account_id());
-        if kill.blocks_new_risk()
-            || !fresh(
-                conn,
-                order.account_id(),
-                order.instrument_id().as_str(),
-                now,
-            )?
+        // An adopted order (`IntentHandoff::adopted`) is no new risk: the broker already holds
+        // what it bought, so no kill, pause or broker-truth gate stands before its record — the
+        // next reconcile judges the pair against the broker.
+        let adopted = handoff.adopted.is_some();
+        if !adopted
+            && (kill.blocks_new_risk()
+                || !fresh(
+                    conn,
+                    order.account_id(),
+                    order.instrument_id().as_str(),
+                    now,
+                )?)
         {
             return Ok(Admission::Refuse(
                 "new risk requires fresh reconcile and disengaged kill",
@@ -161,7 +166,7 @@ pub(crate) fn admission(
             .split('@')
             .next()
             == Some(stock_domain::package::HUMAN_MANUAL_STRATEGY_ID);
-        if paused && !person {
+        if paused && !person && !adopted {
             return Ok(Admission::Refuse("new risk is paused for this account"));
         }
         let Ok((_, amount)) = buy_reservation(handoff) else {

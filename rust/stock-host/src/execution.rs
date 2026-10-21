@@ -187,7 +187,79 @@ pub struct IntentHandoff {
     pub plan: ExecutionPlan,
     pub order: OrderIntent,
     pub mode: ExecutionMode,
+    /// A broker order that already happened, entered by an operator
+    /// (`crate::paper_adopt`): execd never sends it — it records the broker's
+    /// declared answer and fills ([`AdoptedOrder`]). Absent from every other
+    /// handoff's document, so each one on file reads and hashes as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adopted: Option<AdoptedOrder>,
 }
+
+/// What the broker did with an order this platform never sent (`crate::paper_adopt`, owner
+/// 2026-10-21): its order number as the venue names it, and every fill with the broker's own
+/// instant. Execd turns it into the order's events (`PreflightPassed` with
+/// [`ADOPTED_BROKER_ORDER`], `Submitted`, `Ack`, each `Fill`) in place of a send.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdoptedOrder {
+    /// The venue's order id (`kis-paper:<yyyymmdd>:<ODNO>`).
+    pub broker_order_id: stock_position::OrderId,
+    /// The broker branch that took it (`KRX_FWDG_ORD_ORGNO`), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broker_org_no: Option<String>,
+    /// When the broker took it (wall ns).
+    pub submitted_at_ns: i64,
+    /// Every fill, in time order; together the whole order.
+    pub fills: Vec<AdoptedFill>,
+}
+
+impl AdoptedOrder {
+    /// A `PAPER` order only; fills that are the whole order, each above zero at its scale, on
+    /// or after the order's instant; a non-negative fee.
+    fn validate(&self, order: &OrderIntent, mode: ExecutionMode) -> Result<()> {
+        if mode != ExecutionMode::Paper {
+            return Err(invalid("only a PAPER order is adopted"));
+        }
+        let mut total = 0_i64;
+        for fill in &self.fills {
+            if fill.qty.scale() != order.qty().scale()
+                || fill.qty.raw() <= 0
+                || fill.price.raw() <= 0
+                || fill.fee.raw() < 0
+                || fill.at_ns < self.submitted_at_ns
+            {
+                return Err(invalid("an adopted fill is not a fill of the order"));
+            }
+            total = total
+                .checked_add(fill.qty.raw())
+                .ok_or_else(|| invalid("adopted fills overflow"))?;
+        }
+        if self.fills.is_empty() || total != order.qty().raw() || self.submitted_at_ns <= 0 {
+            return Err(invalid("adopted fills are not the whole order"));
+        }
+        Ok(())
+    }
+}
+
+/// One fill of an [`AdoptedOrder`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdoptedFill {
+    /// The fill's id.
+    pub fill_id: stock_position::FillId,
+    /// Shares.
+    pub qty: stock_domain::numeric::Qty,
+    /// Price.
+    pub price: Price,
+    /// Fee charged on it (the account's cost schedule).
+    pub fee: Money,
+    /// When it filled (wall ns).
+    pub at_ns: i64,
+}
+
+/// The warning an adopted order's `PreflightPassed` carries: nothing was checked or sent here,
+/// the order is the broker's record.
+pub const ADOPTED_BROKER_ORDER: &str = "ADOPTED_BROKER_ORDER";
 impl IntentHandoff {
     /// The plan and the order agree, and the mode is one this build drives:
     /// the three counterfactual modes, `PAPER` — sent to a broker's simulated
@@ -211,6 +283,9 @@ impl IntentHandoff {
             )
         {
             return Err(invalid("handoff mismatch or broker write mode disabled"));
+        }
+        if let Some(adopted) = &self.adopted {
+            adopted.validate(&self.order, self.mode)?;
         }
         Ok(())
     }

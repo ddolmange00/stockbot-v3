@@ -641,11 +641,35 @@ impl DurableExecution {
         now: Time,
         fault: CrashPoint,
     ) -> Result<String> {
+        self.submit_handoff(plan, mode, None, now, fault)
+    }
+
+    /// [`Self::submit_plan`] of a plan whose order the broker already holds
+    /// (`IntentHandoff::adopted`, `crate::paper_adopt`).
+    pub fn submit_adopted(
+        &mut self,
+        plan: ExecutionPlan,
+        mode: ExecutionMode,
+        adopted: crate::execution::AdoptedOrder,
+        now: Time,
+    ) -> Result<String> {
+        self.submit_handoff(plan, mode, Some(adopted), now, CrashPoint::None)
+    }
+
+    fn submit_handoff(
+        &mut self,
+        plan: ExecutionPlan,
+        mode: ExecutionMode,
+        adopted: Option<crate::execution::AdoptedOrder>,
+        now: Time,
+        fault: CrashPoint,
+    ) -> Result<String> {
         self.owner(ServiceKind::Runtime)?;
         let request = IntentHandoff {
             order: plan.order()?,
             plan,
             mode,
+            adopted,
         };
         // A live mode goes out only in `LIMITED_LIVE` for an account the
         // deployment declares live (`declare_live_accounts`, STAGE-BOUNDARIES
@@ -743,6 +767,35 @@ impl DurableExecution {
         now: Time,
         fault: CrashPoint,
     ) -> Result<()> {
+        self.event_full_at(
+            id,
+            intent,
+            event,
+            preflight,
+            seal,
+            settle,
+            now.unix_ns,
+            now,
+            fault,
+        )
+    }
+
+    /// [`Self::event_full`] of an event that happened at `occurred_at_ns` — not
+    /// at `now`, the instant it is recorded: an adopted order's broker events
+    /// ([`Self::apply_adopted`]).
+    #[allow(clippy::too_many_arguments)]
+    fn event_full_at(
+        &mut self,
+        id: &str,
+        intent: &str,
+        event: OrderEvent,
+        preflight: Option<crate::execution::PreflightRecord>,
+        seal: Option<&ArmResults>,
+        settle: Option<&BrokerSettle>,
+        occurred_at_ns: i64,
+        now: Time,
+        fault: CrashPoint,
+    ) -> Result<()> {
         self.owner(ServiceKind::Execd)?;
         // Semantic retries use the original revision/time, not the state now
         // reached by this event. Changed facts under that id are a conflict.
@@ -773,7 +826,7 @@ impl DurableExecution {
             intent_id: intent.into(),
             expected_revision: record.revision(),
             event,
-            occurred_at_ns: now.unix_ns,
+            occurred_at_ns,
             preflight,
         };
         self.enqueue_chain(
@@ -2371,6 +2424,10 @@ impl DurableExecution {
         }
         self.advance_cancel(id, now)?;
         let (request, record) = self.writer.read(|conn| chain::load(conn, id))?;
+        // An adopted order is never sent: the broker's declared record is its answer.
+        if request.adopted.is_some() {
+            return self.apply_adopted(id, now);
+        }
         if !broker.venue().takes(request.mode) {
             return Err(HostError::Contract(
                 "the broker venue does not take this order's mode",
@@ -2607,6 +2664,70 @@ impl DurableExecution {
         let outcome = broker.submit(&request.order, now.unix_ns);
         chain::crash(fault, CrashPoint::AfterAdapter)?;
         self.apply_submit(id, venue, outcome, Some(permit), now)
+    }
+
+    /// Execd: an adopted order's events (`IntentHandoff::adopted`,
+    /// `crate::paper_adopt`) in place of a send — `PreflightPassed` (warning
+    /// [`crate::execution::ADOPTED_BROKER_ORDER`]), `Submitted` with the
+    /// broker's order id and `Ack` at the broker's instant, then each `Fill` at
+    /// its own. Each event has a fixed id, so a second call — after a stop
+    /// half way, or on a sealed order — records only what is missing. Nothing
+    /// is sent and no venue is asked.
+    pub fn apply_adopted(&mut self, id: &str, now: Time) -> Result<()> {
+        self.owner(ServiceKind::Execd)?;
+        let (request, _) = self.writer.read(|conn| chain::load(conn, id))?;
+        let Some(adopted) = request.adopted.clone() else {
+            return Err(HostError::Contract("the order is not an adopted one"));
+        };
+        let at = adopted.submitted_at_ns;
+        let permit = crate::execution::PreflightRecord {
+            warnings: vec![crate::execution::ADOPTED_BROKER_ORDER.to_owned()],
+            needs_operator: false,
+        };
+        let mut events = vec![
+            (
+                format!("{id}:adopted:preflight"),
+                OrderEvent::PreflightPassed,
+                Some(permit.clone()),
+                at,
+            ),
+            (
+                format!("{id}:adopted:submit"),
+                OrderEvent::Submitted {
+                    order_id: adopted.broker_order_id.clone(),
+                },
+                Some(permit),
+                at,
+            ),
+            (format!("{id}:adopted:ack"), OrderEvent::Ack, None, at),
+        ];
+        for fill in &adopted.fills {
+            events.push((
+                format!("{id}:adopted:fill:{}", fill.fill_id.as_str()),
+                OrderEvent::Fill {
+                    fill_id: fill.fill_id.clone(),
+                    qty: fill.qty,
+                    price: fill.price,
+                    fee: fill.fee,
+                },
+                None,
+                fill.at_ns,
+            ));
+        }
+        for (event_id, event, preflight, occurred_at_ns) in events {
+            self.event_full_at(
+                &event_id,
+                id,
+                event,
+                preflight,
+                None,
+                None,
+                occurred_at_ns,
+                now,
+                CrashPoint::None,
+            )?;
+        }
+        Ok(())
     }
 
     /// Turns the one send's answer into the order's next event, resolving the

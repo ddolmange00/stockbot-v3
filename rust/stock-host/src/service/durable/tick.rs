@@ -357,6 +357,7 @@ impl DurableExecution {
                 })?,
                 plan: plan.clone(),
                 mode: plan_mode,
+                adopted: None,
             };
             handoff
                 .validate()
