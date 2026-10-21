@@ -1,4 +1,4 @@
-"""Official macro schedules (BLS ICS, BEA release dates), BLS actuals and model nowcasts.
+"""Official macro schedules (BLS ICS, BEA release dates, Census), BLS and Census actuals and model nowcasts.
 
 The parser boundary is intentionally pure.  Network collection is bounded, host-allowlisted and
 injectable so tests and read-only probes never need credentials or persistent production paths.
@@ -20,9 +20,11 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, tzinfo
+from email.utils import parsedate_to_datetime
 from html import unescape as html_unescape
 from typing import Any
 from urllib.parse import urlparse
+from xml.etree import ElementTree
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
@@ -117,6 +119,27 @@ _CENSUS_ROW = re.compile(
     r'<td[^>]*sorttable_customkey="(?P<key>\d{12})"[^>]*>[^<]*</td>\s*'
     r'<td[^>]*>[^<]*</td>\s*<td[^>]*>(?P<period>[^<]*)</td>',
     re.S,
+)
+# Census 발표값(실제치) — Economic Briefing Room RSS(무키 공개 · 2026-10-21 실측: 200 · 10.9 KB · 지표 18개, 지표마다
+# 최신 발표 1건).  항목 = ``guid``(지표) · ``pubDate``(발표 시각, RFC 2822 + 동부 오프셋 = PIT 의 기준) · 설명 끝의
+# ``<월 연도>: ±x.x % Change`` (이번 달) 와 ``<전월> (r): ±x.x % Change`` (수정된 전월) — 별표(*)·도(°)는 통계적 유의성
+# 표지라 값에서 뗀다.  Census Data API(api.census.gov)는 2026-10-21 현재 키 없는 요청을 ``missing_key.html`` 로 돌려보내고
+# (키 = 새 계정 = owner 승인 사항) 통째 내려받기(econ_getzippedfile)는 400 이라, 키 없이 닿는 공식 발표 원천은 이 피드다.
+# 피드는 최신 발표만 실으므로 매일 수집이 그날 발표를 그 일정 행에 붙이고, 원장(MacroReleaseStore)이 붙은 값을 접어 보존한다.
+_CENSUS_INDICATOR_FEED_URL = "https://www.census.gov/economic-indicators/indicator.xml"
+_CENSUS_ACTUAL_SOURCE = "CENSUS_ECONOMIC_BRIEFING_ROOM"
+# 피드 guid → 우리 kind(정확 일치, 요청 범위 셋).  셋 다 Census 가 머리 숫자로 싣는 전월 대비 % 변화다.
+_CENSUS_FEED_KINDS: dict[str, str] = {
+    "retail_sales": "RETAIL_SALES",
+    "durable_goods": "DURABLE_GOODS",
+    "housing_starts": "HOUSING_STARTS",
+}
+_MONTHS = {name: number for number, name in enumerate(
+    ("january", "february", "march", "april", "may", "june", "july", "august", "september",
+     "october", "november", "december"), start=1)}
+_CENSUS_CHANGE = re.compile(
+    r"(?P<month>[A-Za-z]+) (?P<year>\d{4})(?: \((?P<mark>[a-z])\))?:\s*"
+    r"(?P<value>[+-]?\d+(?:\.\d+)?)\s*[*\u00b0]?\s*% Change"
 )
 _ET = ZoneInfo("America/New_York")
 _BEA_PAST_WINDOW_DAYS = 30
@@ -388,6 +411,15 @@ def parse_bea_release_dates(payload: object) -> tuple[list[dict[str, Any]], dict
 
 
 
+def _census_period(text: str) -> str | None:
+    """Census 목록의 대상 기간 — ``<월> <연도>`` 는 원장의 ``YYYY-MM``(BLS·발표값 묶음과 같은 꼴: 같은 발표를 일정만 다시
+    수집해도 접힌 실제치의 기간을 바꾸지 않는다), 그 밖의 꼴은 공백만 정리해 그대로."""
+    cleaned = re.sub(r"\s+", " ", text).strip()
+    parts = cleaned.split(" ")
+    month = _census_month(*parts) if len(parts) == 2 else None
+    return month or cleaned or None
+
+
 def parse_census_calendar(text: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Census 경제지표 발표일정 HTML 목록 → (일정 행, 파싱 통계).  네트워크 0 · 순수.
 
@@ -418,7 +450,7 @@ def parse_census_calendar(text: str) -> tuple[list[dict[str, Any]], dict[str, An
             "kind": kind,
             "country": "US",
             "scheduled_at_utc": _zulu(local.astimezone(UTC)),
-            "data_period": re.sub(r"\s+", " ", html_unescape(m.group("period")).strip()) or None,
+            "data_period": _census_period(html_unescape(m.group("period"))),
             "source_type": "FACT",
             "schedule_source": "CENSUS",
             "source_url": _CENSUS_SOURCE_URL,
@@ -433,6 +465,55 @@ def parse_census_calendar(text: str) -> tuple[list[dict[str, Any]], dict[str, An
         "malformed_date_count": malformed,
     }
     return ordered, stats
+
+
+def _census_month(month: str, year: str) -> str | None:
+    number = _MONTHS.get(month.strip().lower())
+    return f"{int(year):04d}-{number:02d}" if number and year.isdigit() else None
+
+
+def parse_census_indicator_feed(text: str) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    """Census Economic Briefing Room RSS → (kind → 최신 발표값, 파싱 통계).  네트워크 0 · 순수.
+
+    추적 지표(:data:`_CENSUS_FEED_KINDS`)마다 발표 시각(``pubDate``, UTC 로) · 대상 월 · 전월 대비 % 변화 · 수정된 전월과
+    그 값.  발표 시각이나 이번 달 변화가 읽히지 않는 항목은 값을 짓지 않고 ``unreadable`` 로 센다.
+    """
+    root = ElementTree.fromstring(text)
+    out: dict[str, dict[str, Any]] = {}
+    unreadable: list[str] = []
+    items = root.findall("./channel/item")
+    for item in items:
+        guid = (item.findtext("guid") or "").strip()
+        kind = _CENSUS_FEED_KINDS.get(guid)
+        if kind is None:
+            continue
+        try:
+            published = parsedate_to_datetime((item.findtext("pubDate") or "").strip())
+        except (TypeError, ValueError):
+            published = None
+        changes = list(_CENSUS_CHANGE.finditer(item.findtext("description") or ""))
+        current = changes[0] if changes else None
+        period = _census_month(current.group("month"), current.group("year")) if current else None
+        if published is None or published.tzinfo is None or current is None or period is None:
+            unreadable.append(guid)
+            continue
+        previous = changes[1] if len(changes) > 1 else None
+        previous_period = _census_month(previous.group("month"), previous.group("year")) if previous else None
+        out[kind] = {
+            "guid": guid,
+            "released_at_utc": _zulu(published),
+            "data_period": period,
+            "actual": float(current.group("value")) + 0.0,  # "-0.0" → 0.0
+            "previous_period": previous_period,
+            "previous": float(previous.group("value")) if previous and previous_period else None,
+        }
+    stats = {
+        "item_count": len(items),
+        "tracked_indicator_count": len(_CENSUS_FEED_KINDS),
+        "read": sorted(out),
+        "unreadable": sorted(unreadable),
+    }
+    return out, stats
 
 
 # Cleveland Fed 월간 차트의 시리즈명 → 우리 kind.  PCE 계열은 BEA 축이라 actual 시계열이 아직
@@ -675,6 +756,50 @@ def attach_bls_actuals(
     return out
 
 
+def attach_census_actuals(
+    rows: Iterable[Mapping[str, Any]],
+    feed: Mapping[str, Mapping[str, Any]],
+    *,
+    now: datetime,
+) -> list[dict[str, Any]]:
+    """Census 일정 행에 그 발표의 값을 붙인다 — 같은 kind 이고 발표 시각(``pubDate``)의 동부 날짜가 일정 날짜와 같으며
+    발표 시각이 ``now`` 이전인 행에만.  일정 행의 대상 기간이 피드의 달과 다르면 붙이지 않는다(다른 발표의 값을 짓지 않는다).
+    """
+    out: list[dict[str, Any]] = []
+    cutoff = now.astimezone(UTC) if now.tzinfo is not None else now.replace(tzinfo=UTC)
+    for source in rows:
+        row = dict(source)
+        release = feed.get(str(row.get("kind") or "")) if row.get("schedule_source") == "CENSUS" else None
+        scheduled = _instant(row.get("scheduled_at_utc"))
+        released = _instant(release.get("released_at_utc")) if release else None
+        if (
+            release is None or scheduled is None or released is None or released > cutoff
+            or released.astimezone(_ET).date() != scheduled.astimezone(_ET).date()
+        ):
+            out.append(row)
+            continue
+        stated = row.get("data_period")
+        if stated and stated != release["data_period"]:
+            out.append(row)
+            continue
+        row.update({
+            "actual": release["actual"],
+            "unit": "%",
+            "data_period": release["data_period"],
+            "released_at_utc": release["released_at_utc"],
+            "actual_source": _CENSUS_ACTUAL_SOURCE,
+            "actual_series_id": release["guid"],
+            "actual_calculation": "MOM_PERCENT",
+            # 발표 시점의 머리 숫자(속보치) — BLS 의 현재 공식 시계열 값과 다른 기준이라 이름을 나눈다.
+            "actual_basis": "RELEASE_HEADLINE",
+            "actual_previous_current_series": release["previous"],
+            "actual_previous_period": release["previous_period"],
+            "quality": "OFFICIAL_RELEASE_HEADLINE",
+        })
+        out.append(row)
+    return out
+
+
 def _bounded_text(value: object, config: MacroSourceConfig) -> str:
     if not isinstance(value, str):
         raise ValueError("macro source response must be text")
@@ -797,6 +922,9 @@ def collect_macro_releases(
                 "row_count": 0,
             })
     census_hash: str | None = None
+    census_feed: dict[str, dict[str, Any]] | None = None
+    census_feed_hash: str | None = None
+    census_feed_stats: dict[str, Any] = {}
     if config.include_census_schedule:
         try:
             pages = [_CENSUS_CALENDAR_URL, _CENSUS_CALENDAR_YEAR_URL.format(year=now.astimezone(_ET).year)]
@@ -818,6 +946,20 @@ def collect_macro_releases(
             ]
             census_stats["outside_window_count"] = len(by_id) - len(in_window)
             official.extend(in_window)
+            if in_window:
+                try:
+                    feed_text = _bounded_text(fetch(_CENSUS_INDICATOR_FEED_URL), config)
+                    census_feed_hash = hashlib.sha256(feed_text.encode()).hexdigest()
+                    census_feed, census_feed_stats = parse_census_indicator_feed(feed_text)
+                except Exception as exc:
+                    raw_receipts.append({
+                        "source": _CENSUS_ACTUAL_SOURCE,
+                        "captured_at_utc": captured_at,
+                        "status": "ERROR",
+                        "error_code": "SOURCE_FETCH_OR_PARSE_ERROR",
+                        "error_type": type(exc).__name__,
+                        "row_count": 0,
+                    })
             source_status["CENSUS"] = "OK" if in_window else "PARSED_NONE"
             receipt = {
                 "source": "CENSUS",
@@ -895,6 +1037,18 @@ def collect_macro_releases(
             "raw_sha256": actual_hash,
             **({"reason": "NO_RELEASED_TRACKED_ACTUALS"} if not actual_count else {}),
         })
+    if census_feed is not None:
+        rows = attach_census_actuals(rows, census_feed, now=now)
+        census_actuals = sum(row.get("actual_source") == _CENSUS_ACTUAL_SOURCE for row in rows)
+        raw_receipts.append({
+            "source": _CENSUS_ACTUAL_SOURCE,
+            "captured_at_utc": captured_at,
+            "status": "OK" if census_actuals else "PARSED_NONE",
+            "row_count": census_actuals,
+            "raw_sha256": census_feed_hash,
+            "parse_stats": census_feed_stats,
+            **({"reason": "NO_RELEASED_TRACKED_ACTUALS"} if not census_actuals else {}),
+        })
     if nowcasts:
         rows = attach_model_nowcasts(rows, nowcasts, captured_at_utc=captured_at, raw_sha256=nowcast_hash)
     for row in rows:
@@ -913,6 +1067,7 @@ def collect_macro_releases(
                 f"{raw_hash or ''}::{actual_hash or ''}"
                 + (f":{bea_hash}" if bea_hash else "")
                 + (f":census:{census_hash}" if census_hash else "")
+                + (f":census_actual:{census_feed_hash}" if census_feed_hash else "")
                 + (f":model:{nowcast_hash}" if nowcast_hash else "")
             ).encode()
         ).hexdigest()
@@ -929,6 +1084,7 @@ __all__ = [
     "SOURCE_TYPES",
     "MacroSourceConfig",
     "attach_bls_actuals",
+    "attach_census_actuals",
     "attach_model_nowcasts",
     "collect_macro_releases",
     "parse_bea_release_dates",
@@ -936,5 +1092,6 @@ __all__ = [
     "parse_bls_calendar_detail",
     "parse_bls_series",
     "parse_census_calendar",
+    "parse_census_indicator_feed",
     "parse_cleveland_nowcast_month",
 ]

@@ -656,3 +656,34 @@ fn a_normalized_collision_stays_unresolved() {
     assert_eq!(super::loose_key("Amazon.com, Inc."), "AMAZON");
     assert_eq!(name_key("AMAZON COM INC"), "AMAZONCOM");
 }
+
+/// The filers map to their instruments by the reference's CIKs alone — the `sec_company_tickers`
+/// rows hold no name (2026-10-21: every one of 102,601, so every 10-K was `unmapped`) — and are
+/// named by SEC's own name when it is held; a filer without one still maps, but no counterparty
+/// resolves to it.
+#[test]
+fn filers_map_by_cik_and_are_named_by_sec() {
+    let ciks: std::collections::BTreeMap<String, i64> = [
+        ("WMT".to_owned(), 104_169),
+        ("GOOG".to_owned(), 1_652_044),
+        ("GOOGL".to_owned(), 1_652_044),
+        ("NOPE".to_owned(), 7),
+    ]
+    .into_iter()
+    .collect();
+    let names: std::collections::HashMap<i64, String> =
+        [(104_169, "Walmart Inc.".to_owned())].into_iter().collect();
+    let (of_cik, rows) = super::filer_rows(&ciks, &names, |ticker| {
+        (ticker != "NOPE").then(|| format!("US:{ticker}"))
+    });
+    assert_eq!(of_cik[&104_169], ["US:WMT"]);
+    assert_eq!(of_cik[&1_652_044], ["US:GOOG", "US:GOOGL"]);
+    assert!(!of_cik.contains_key(&7));
+    let registry = Registry::with_tickers(rows);
+    assert_eq!(
+        registry.resolve("Walmart, Inc."),
+        Resolved::Filer(104_169, vec!["US:WMT".to_owned()], super::RESOLVED_EXACT)
+    );
+    assert_eq!(registry.resolve("Alphabet Inc."), Resolved::Unknown(0));
+    assert_eq!(registry.tickers(1_652_044), ["GOOG", "GOOGL"]);
+}

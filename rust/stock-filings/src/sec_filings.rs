@@ -28,7 +28,8 @@
 //!   started past the deadline; a filer a cap stops between its pages keeps what it read (its
 //!   coverage says how far — the next run asks it again as shallow).
 //! * Pace: the shared [`crate::sec_facts::Throttle`] (SEC's fair-access 10 requests a second,
-//!   one budget with every SEC client of this user); a 403 or 429 stops the run.
+//!   one budget with every SEC client of this user); a refusal
+//!   ([`crate::sec_facts::refused`]) stops the run.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -40,7 +41,7 @@ use stock_analysis::sec_filings::{
     pages_needed,
 };
 
-use crate::sec_facts::{Throttle, get, index_url, parse_index_forms};
+use crate::sec_facts::{Throttle, get, index_url, parse_index_forms, refused};
 use crate::sec_form4::SUBMISSIONS_URL;
 
 /// The window the list is read back to, in New York days (24 months and a day — FLOW-1018 §1-1
@@ -269,7 +270,7 @@ async fn answer(
             }
         }
         Ok((404, _)) => Answer::NotFound,
-        Ok((403 | 429, _)) => Answer::Stop("SEC_RATE_REFUSED"),
+        Ok((status, ref body)) if refused(status, body) => Answer::Stop("SEC_RATE_REFUSED"),
         Ok(_) => Answer::Failed("status"),
         Err(why) => Answer::Failed(why),
     }

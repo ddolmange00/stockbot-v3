@@ -209,7 +209,7 @@ pub async fn fetch_document(
         ))
         .send()
         .await
-        .map_err(|_| "DISCLOSURE_DART_DOCUMENT_TRANSPORT".to_owned())?;
+        .map_err(transport_failure)?;
     let status = response.status();
     if !status.is_success() {
         return Err(format!(
@@ -221,7 +221,15 @@ pub async fn fetch_document(
         .bytes()
         .await
         .map(|bytes| bytes.to_vec())
-        .map_err(|_| "DISCLOSURE_DART_DOCUMENT_TRANSPORT".to_owned())
+        .map_err(transport_failure)
+}
+
+/// A `document.xml` request without an HTTP answer: logged ([`crate::transport::log`]), counted
+/// as `DISCLOSURE_DART_DOCUMENT_TRANSPORT`.
+fn transport_failure(error: reqwest::Error) -> String {
+    const CODE: &str = "DISCLOSURE_DART_DOCUMENT_TRANSPORT";
+    crate::transport::log(CODE, error);
+    CODE.to_owned()
 }
 
 /// How a document file's bytes were read as text.

@@ -71,7 +71,9 @@ def run_step(command: list[str], step: str, log) -> int:
             check=False,
             timeout=TIMEOUTS[step],
         )
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
+        for line in rd.timed_out_lines(exc):
+            log(line)
         log(f"{step}: 시간 초과({TIMEOUTS[step]}s)")
         return -1
     except OSError as exc:
