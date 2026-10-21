@@ -1337,6 +1337,101 @@ fn a_vi_call_takes_the_order_and_fills_it_at_the_calls_match() {
     }
 }
 
+/// FIX-1021 A3 (정민님 2026-10-21 "시나리오 세우고 주문 걸어두는거"): a regular-session `DAY` limit
+/// sent in the pre-open order window the feed states (`note_pre_open_window`) passes the gate —
+/// the tape's last point is the pre-open's, which alone is no open session — rests, and fills at
+/// the opening auction's single price when the open is at or under its limit, its whole quantity
+/// at the open (not its limit). A limit under the open rests on past the auction; the same send
+/// with no window stated is refused `SESSION_CLOSED`.
+#[test]
+fn a_limit_sent_before_the_open_rests_and_fills_at_the_opening_auction() {
+    use stock_host::execution::extended_hours::ExtendedWindow;
+    use stock_execution::OrderSession;
+    let window = ExtendedWindow {
+        session: OrderSession::Regular,
+        date: chrono::NaiveDate::from_ymd_opt(2023, 11, 14).unwrap(),
+        open_ns: i64::MIN / 2,
+        close_ns: i64::MAX / 2,
+    };
+    let auction = |at: i64| {
+        vec![
+            phase(at, SessionPhase::PreOpen, None),
+            phase(at + 1, SessionPhase::OpeningAuction, Some(995)),
+            regular(at + 2, 1_000, 1_010, 10_000, Quality::Healthy),
+        ]
+    };
+
+    let mut world = World::new();
+    let mut adapter = shadow_adapter();
+    adapter.note_pre_open_window(Some(window));
+    let (id, result) = run_buy(
+        &mut world,
+        &mut adapter,
+        "int-pre-open",
+        SHARES,
+        Some(price(PRICE)),
+        auction,
+    );
+    result.unwrap();
+    let events = world.events(&id);
+    assert!(
+        events.iter().all(|event| !event.contains("PreflightDenied")),
+        "{events:?}"
+    );
+    assert_eq!(world.order_state(&id), "FILLED", "{events:?}");
+    assert_eq!(
+        world
+            .fills(&id)
+            .iter()
+            .map(|fill| (fill.1, fill.2))
+            .collect::<Vec<_>>(),
+        [(SHARES, 995)],
+        "the whole order at the open"
+    );
+
+    let mut world = World::new();
+    let mut adapter = shadow_adapter();
+    adapter.note_pre_open_window(Some(window));
+    let (id, result) = run_buy(
+        &mut world,
+        &mut adapter,
+        "int-under-open",
+        SHARES,
+        Some(price(990)),
+        auction,
+    );
+    result.unwrap();
+    assert!(world.fills(&id).is_empty(), "under the open: no auction fill");
+    assert!(
+        !world
+            .events(&id)
+            .iter()
+            .any(|event| event.contains("PreflightDenied")),
+        "it rests"
+    );
+
+    let mut world = World::new();
+    let mut adapter = shadow_adapter();
+    let (id, result) = run_buy(
+        &mut world,
+        &mut adapter,
+        "int-no-window",
+        SHARES,
+        Some(price(PRICE)),
+        auction,
+    );
+    result.unwrap();
+    assert_eq!(world.order_state(&id), "REJECTED");
+    assert!(
+        world
+            .events(&id)
+            .iter()
+            .any(|event| event.contains("SESSION_CLOSED")),
+        "{:?}",
+        world.events(&id)
+    );
+}
+
 /// `IMP-80` §7: a `DAY` order still resting when the session ends dies. The
 /// order ledger has no `EXPIRED` state, so the expiry is stated as the venue
 /// killing the remainder — and never as a fill nobody saw.

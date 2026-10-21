@@ -5155,6 +5155,9 @@ impl ExecutionAdapter for LivePreflight<'_> {
                 .map(|intent| intent.strategy_id().as_str()),
             handoff.order.side() == Side::Buy,
             handoff.order.session(),
+            // A live order goes in the session it is for: no pre-open send (FIX-1021 A3 is the
+            // Shadow and paper accounts' — live is the owner's approval, AGENTS §2).
+            false,
             now_ns,
         )?;
         let broker = BrokerSnapshot::new(

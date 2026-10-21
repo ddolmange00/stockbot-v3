@@ -1522,6 +1522,9 @@ pub struct TickReport {
     pub truth_holds: usize,
     /// Ready candidates parked below the grade floor this tick (`Runner::park_below_grade_floor`).
     pub grade_parked: usize,
+    /// The planning pass of each market in its entry window this tick (FIX-1021 A3,
+    /// `runner/resting.rs`): its resting seats, its planned scenarios, its drafts.
+    pub resting: Vec<RestingPass>,
     /// A restated daily feed still held facts due at the boot's instant after
     /// this tick's inputs: the tick decided nothing (module doc, "Boot" step
     /// 6).
@@ -1724,6 +1727,7 @@ impl TickReport {
             followup_views: 0,
             truth_holds: 0,
             grade_parked: 0,
+            resting: Vec::new(),
             catching_up: false,
             bar_refusals: 0,
             scan_outputs: 0,
@@ -2812,14 +2816,16 @@ pub struct Runner {
     /// [`TRUTH_HOLD_NS`] passed ([`Runner::hold_for_truth`]). Not restored: a
     /// restart releases every unplanned trigger (`release_unplanned`).
     truth_holds: BTreeMap<String, TruthHold>,
-    /// A paper account's triggers its planner refused for lapsed broker truth (`TRUTH_LAPSED`),
-    /// `(account, candidate)` → the first refusal's decision instant: judged again at each tick
-    /// the Shadow account still holds the trigger (`truth_holds`), until [`TRUTH_HOLD_NS`] —
-    /// RUNNER-LOOP-1020 A4 (2026-10-20 every paper trigger was refused once and never again).
-    /// Only a refusal is retried, so no order is ever sent twice. The view it was judged on is
-    /// kept: a retry tick may bring none, and the Shadow account's hold (and its view) ends when
-    /// that account plans the trigger.
-    paper_truth_lapsed: BTreeMap<(String, String), (i64, Option<TruthView>)>,
+    /// The planning pass's settings (FIX-1021 A3, `runner/resting.rs`;
+    /// [`Runner::set_resting_policy`]).
+    resting_policy: RestingPolicy,
+    /// What each account's planner judged of the pass's candidates, by session and scenario
+    /// revision (`runner/resting.rs`, "When"). Not restored: a restart judges each once more —
+    /// the ledger holds one order per instrument whatever is judged again.
+    pass_seen: resting::PassSeen,
+    /// The pass's drafts of this tick, by entry decision (`PositionPin::entry_decision_id`), with
+    /// the accounts that plan each (FIX-1021 A8: one account's draft is no other's).
+    pass_accounts: BTreeMap<String, BTreeSet<String>>,
     /// The no-trade reasons already written today per candidate ([`Runner::dedupe_no_trades`]):
     /// candidate → (the UTC day of the decisions, the reason keys written that day).
     no_trade_seen: BTreeMap<String, (i64, BTreeSet<String>)>,
@@ -3180,13 +3186,6 @@ impl<'p, 'a, 'h, 'c> MidTick<'p, 'a, 'h, 'c> {
         }
         Ok(())
     }
-}
-
-/// A planner refusal for broker truth that was on record and has lapsed (`plan::truth_condition`
-/// `TRUTH_LAPSED`) — the one refusal a paper account judges again (RUNNER-LOOP-1020 A4).
-fn truth_lapsed(row: &stock_runtime::no_trade::NoTradeRecord) -> bool {
-    row.missing_condition()
-        .is_some_and(|condition| condition.starts_with("TRUTH_LAPSED"))
 }
 
 /// [`stage_mark`] on the wall clock (`Runner::tick`'s `wall` stages).
@@ -4502,7 +4501,9 @@ impl Runner {
             band_statements: BTreeMap::new(),
             human_claims: BTreeMap::new(),
             truth_holds: BTreeMap::new(),
-            paper_truth_lapsed: BTreeMap::new(),
+            resting_policy: RestingPolicy::default(),
+            pass_seen: resting::PassSeen::new(),
+            pass_accounts: BTreeMap::new(),
             no_trade_seen: BTreeMap::new(),
             mid_tick_every: MID_TICK_PUMP_EVERY,
             disclosure_exits: disclosure::ExitMemo::default(),
@@ -6411,6 +6412,12 @@ impl Runner {
         self.mid_tick_every = every;
     }
 
+    /// The planning pass's settings (FIX-1021 A3, `runner/resting.rs`): the deploy's
+    /// `runner.resting`, [`RestingPolicy::default`] until set.
+    pub fn set_resting_policy(&mut self, policy: RestingPolicy) {
+        self.resting_policy = policy;
+    }
+
     pub fn tick_with_pump(
         &mut self,
         host: &mut HostService,
@@ -6655,6 +6662,32 @@ impl Runner {
             ));
             part = std::time::Instant::now();
         };
+        // FIX-1021 A3: the planning pass — the resting limits placed ahead in the market's entry
+        // window, each judged once a session and revision per account (`runner/resting.rs`). A
+        // draft's instrument that brought no view this tick (the pre-open) is planned on the view
+        // common truth states of it now.
+        if decides {
+            let drafted: BTreeSet<String> = drafts
+                .iter()
+                .map(|draft| draft.candidate_id.as_str().to_owned())
+                .collect();
+            let placed = self.resting_pass(&reads, at, &drafted, &mut report);
+            for draft in &placed {
+                let instrument = draft.candidate_id.instrument_id();
+                if views.iter().any(|view| view.instrument == instrument) {
+                    continue;
+                }
+                if let Some(&market) = self.markets.get(instrument) {
+                    views.push(
+                        self.composition
+                            .view(market, instrument, 0, now.unix_ns)
+                            .map_err(composition)?,
+                    );
+                }
+            }
+            drafts.extend(placed);
+        }
+        plan_part(&mut report, "tick.plan.resting");
         // The triggers held for fresh broker truth are judged again, as they
         // were drafted (lead 46 2026-10-13).
         if decides {
@@ -12612,19 +12645,19 @@ impl Runner {
                 {
                     continue;
                 }
+                // A pass draft is the accounts' it names (FIX-1021 A8, `runner/resting.rs`).
+                if self
+                    .pass_accounts
+                    .get(draft.pin.entry_decision_id())
+                    .is_some_and(|accounts| !accounts.contains(&account))
+                {
+                    continue;
+                }
                 // A trigger held for the Shadow account's broker truth since an
                 // earlier tick (`hold_for_truth`) was a paper account's draft
-                // at that tick already: judged once, never again.
-                if !shadow
-                    && self
-                        .truth_holds
-                        .get(candidate.as_str())
-                        .is_some_and(|hold| hold.since_ns < now_ns)
-                    && !self
-                        .paper_truth_lapsed
-                        .get(&(account.clone(), candidate.as_str().to_owned()))
-                        .is_some_and(|(since, _)| now_ns.saturating_sub(*since) < TRUTH_HOLD_NS)
-                {
+                // at that tick already: judged once, never again — its own
+                // retry is the planning pass's (`Runner::mark_pass_judged`).
+                if !shadow && draft_decided_at(draft).is_some_and(|decided| decided < now_ns) {
                     continue;
                 }
                 if !shadow
@@ -12689,17 +12722,7 @@ impl Runner {
                 let held_view: Option<TruthView> = self
                     .truth_holds
                     .get(draft.candidate_id.as_str())
-                    .and_then(|hold| hold.view.clone())
-                    .or_else(|| {
-                        // A paper retry's own view (RUNNER-LOOP-1020 A4).
-                        (!shadow)
-                            .then(|| {
-                                self.paper_truth_lapsed
-                                    .get(&(account.clone(), draft.candidate_id.as_str().to_owned()))
-                                    .and_then(|(_, view)| view.clone())
-                            })
-                            .flatten()
-                    });
+                    .and_then(|hold| hold.view.clone());
                 let Some(view) = last.get(instrument).copied().or(held_view.as_ref()) else {
                     continue;
                 };
@@ -12944,6 +12967,18 @@ impl Runner {
             };
             let left = rooms.of(&account);
             *left = left.saturating_sub(batch.plans.len() + starts.grants.len());
+            // What the account's planner judged of the planning pass's drafts (FIX-1021 A3/A8).
+            let refusals: Vec<(String, String)> = batch
+                .no_trades
+                .iter()
+                .map(|row| {
+                    (
+                        row.candidate_id().as_str().to_owned(),
+                        row.missing_condition().unwrap_or_default().to_owned(),
+                    )
+                })
+                .collect();
+            self.mark_pass_judged(&account, market, &mine, &refusals, now_ns);
             // One arbitration, one commit (on the triggers' batch when a trigger requested).
             gathered.allocations.extend(batch.allocation.clone());
             gathered.allocations.extend(starts.allocation.clone());
@@ -13516,64 +13551,14 @@ impl Runner {
                 format!("{}: {}", skipped.code, skipped.detail),
             );
         }
-        let now_ns = at.decision_at_ns();
-        for draft in mine {
-            // Judged now: a lapse is kept below, anything else ends the retry.
-            let key = (account.to_owned(), draft.candidate_id.as_str().to_owned());
-            if !batch
-                .no_trades
-                .iter()
-                .any(|row| row.candidate_id() == &draft.candidate_id && truth_lapsed(row))
-            {
-                self.paper_truth_lapsed.remove(&key);
-            }
-        }
         for row in batch.no_trades {
             let reasons: Vec<&str> = row.reasons().iter().map(|reason| reason.code()).collect();
             let mut detail = reasons.join(",");
             if let Some(condition) = row.missing_condition() {
                 detail = format!("{detail}: {condition}");
             }
-            if truth_lapsed(&row) {
-                let view = last
-                    .get(row.candidate_id().instrument_id())
-                    .map(|view| (*view).clone());
-                let held = self
-                    .paper_truth_lapsed
-                    .entry((account.to_owned(), row.candidate_id().as_str().to_owned()))
-                    .or_insert((now_ns, None));
-                if let Some(view) = view {
-                    held.1 = Some(view);
-                }
-                let since = held.0;
-                if now_ns.saturating_sub(since) < TRUTH_HOLD_NS {
-                    report.account_note(account, row.candidate_id(), "HELD_FOR_TRUTH", detail);
-                    // The trigger goes on the account's tape now, under the sequence this tick
-                    // issued it: the retry's plan hangs under it, and a link first written at a
-                    // later tick would carry a sequence that tick did not issue.
-                    if let Some(draft) = mine
-                        .iter()
-                        .find(|draft| &draft.candidate_id == row.candidate_id())
-                        && self
-                            .paper_truth_lapsed
-                            .get(&(account.to_owned(), row.candidate_id().as_str().to_owned()))
-                            .is_some_and(|(since, _)| *since == now_ns)
-                    {
-                        gathered.links.extend(
-                            draft
-                                .links
-                                .iter()
-                                .map(|link| (account.to_owned(), link.clone())),
-                        );
-                        gathered.accounts.insert(account.to_owned());
-                    }
-                    continue;
-                }
-            }
             report.account_note(account, row.candidate_id(), "NO_TRADE", detail);
         }
-        self.paper_truth_lapsed
-            .retain(|_, (since, _)| now_ns.saturating_sub(*since) < TRUTH_HOLD_NS);
         let mut dropped = BTreeSet::new();
         for plan in batch.plans {
             let Some(intent_id) = plan
@@ -17187,6 +17172,10 @@ fn frozen_sell_ceiling(
 }
 
 mod rank;
+mod resting;
+pub use resting::{
+    PLAN_PER_SECTOR, RESTING_GRADES, RESTING_PER_SECTOR, RestingPass, RestingPolicy,
+};
 
 #[cfg(test)]
 mod frozen_ceiling {

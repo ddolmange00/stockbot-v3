@@ -1613,6 +1613,46 @@ pub struct GateInput<'a> {
     pub holds: Option<&'a BTreeMap<String, HeldTrigger>>,
 }
 
+/// How an entry reaches the venue (FIX-1021 §2-2, 정민님 2026-10-21 "시나리오 세우고 주문
+/// 걸어두는거"): one kind per trigger rule, decided from the rule, never per tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EntryKind {
+    /// A `DAY` limit at `E` placed ahead by the planning pass (`runner/resting.rs`) — at the
+    /// pre-open for the opening auction, and when the scenario is made or revised — and left to
+    /// the exchange: pull-limit, pull-reclaim, reversal, retest, breakout-pullback.
+    Resting,
+    /// A limit at `E × (1 + cap)` sent the moment a print touches `E`: breakout.
+    BreakoutTouch,
+}
+
+/// The [`EntryKind`] of a trigger rule's spelling (`pull-limit`, `pull-reclaim`, `reversal`,
+/// `retest`, `breakout-pullback`, `breakout`); `None` for a rule that is neither — an event's or
+/// a momentum's, which the scan's own trigger enters.
+pub(crate) fn entry_kind_of(rule: &str) -> Option<EntryKind> {
+    Some(match rule {
+        "pull-limit" | "pull-reclaim" | "reversal" | "retest" | "breakout-pullback" => {
+            EntryKind::Resting
+        }
+        "breakout" => EntryKind::BreakoutTouch,
+        _ => return None,
+    })
+}
+
+impl EntryKind {
+    /// The kind of a candidate whose card is scored on `playbook` (the feature layer's own
+    /// definition of the trigger, `Prepared::playbook`), through [`entry_kind_of`]'s table.
+    pub(crate) fn of_playbook(playbook: Playbook) -> Option<EntryKind> {
+        entry_kind_of(match playbook {
+            Playbook::Pull => "pull-limit",
+            Playbook::Rev => "reversal",
+            Playbook::Ret => "retest",
+            Playbook::BrkPb => "breakout-pullback",
+            Playbook::Brk => "breakout",
+            Playbook::Evt | Playbook::Mom => return None,
+        })
+    }
+}
+
 /// A trigger the runner holds for its broker truth ([`PlanBatch::held`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HeldTrigger {
@@ -2924,7 +2964,7 @@ fn trigger_stage<'a>(
             input,
             claimed: &claimed,
             kind: gate::Kind::Trigger,
-            standing: standing(entry, input.candidates, account, now),
+            standing: standing(entry, input.candidates, account, input.mode, now),
         };
         let role = role_of(entry, roles);
         let outcome = match gate::decide(request, gates, |usable, card| {
@@ -3769,12 +3809,25 @@ const STARTER_INELIGIBLE: &str = "STARTER_INELIGIBLE";
 /// A starter refused at a gate: the record's reason and condition follow.
 const STARTER_REFUSED: &str = "STARTER_REFUSED";
 
+/// Whether an account of `mode` keeps its own book of a candidate's entry: a paper or a live
+/// account (`PAPER`, `LIMITED_LIVE`) plans on its own ledger and moves no candidate — the
+/// candidate's entry state is the Shadow account's (FIX-1021 A8: one account's order or refusal
+/// never decides whether another plans).
+const fn own_book(mode: ExecutionMode) -> bool {
+    matches!(mode, ExecutionMode::Paper | ExecutionMode::LimitedLive)
+}
+
 /// Whether the candidate's record is still the draft's trigger; `None` = it
-/// is, and the intent is not registered: plan it.
+/// is, and the intent is not registered: plan it. An account that keeps its
+/// own book ([`own_book`]) reads the record's scenario, floor and expiry, never
+/// its entry state: the Shadow account's order or release of the candidate is
+/// no answer of its own (FIX-1021 A8) — its one order per instrument is its
+/// ledger's (`INSTRUMENT_HELD`, `INSTRUMENT_WORKING`).
 fn standing(
     entry: &Prepared<'_>,
     candidates: &CandidateRegistry,
     account: &PlanAccount,
+    mode: ExecutionMode,
     now: i64,
 ) -> Option<Standing> {
     let candidate = &entry.draft.candidate_id;
@@ -3801,6 +3854,7 @@ fn standing(
         );
     }
     match record.entry() {
+        _ if own_book(mode) => {}
         // A draft of an earlier tick (a trigger held for its broker truth)
         // is the record's trigger only at the instant it was decided.
         Some(EntryState::Triggered)

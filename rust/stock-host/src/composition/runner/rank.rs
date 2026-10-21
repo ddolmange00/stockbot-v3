@@ -95,6 +95,44 @@ pub(super) struct RankFor<'a> {
     pub(super) tick: &'a BTreeSet<String>,
 }
 
+impl RankBasis {
+    /// The standing order's input of the candidate `candidate` this basis is of, its ADV read at
+    /// the money scale `scale` (`plan::standing_order`): the one input the standing rank and the
+    /// planning pass (`runner/resting.rs`) order by.
+    pub(super) fn input<'a>(&'a self, candidate: &'a str, scale: u8) -> RankInput<'a> {
+        let card = self.card.score();
+        RankInput {
+            candidate,
+            sector: self.sector_key(),
+            grade: card.map(|card| card.grade.code()),
+            score: match card {
+                None => Err(("SCORE_NO_CARD", 1)),
+                Some(card) => card.score_ppm.ok_or(("SCORE_UNSCORED", 1)),
+            },
+            rs: self.rs.clone(),
+            adv: match self.adv {
+                None => Err(("ADV_UNKNOWN", 1)),
+                Some(adv) if adv.scale() != scale => Err(("ADV_SCALE_MISMATCH", 1)),
+                Some(adv) if adv.raw() < 0 => Err(("ADV_NEGATIVE", 1)),
+                Some(adv) => Ok(adv.raw()),
+            },
+        }
+    }
+
+    /// Its sector's key: the sector, or [`UNCLASSIFIED_SECTOR`] — one bucket, under the same
+    /// caps.
+    pub(super) fn sector_key(&self) -> &str {
+        self.sector
+            .as_ref()
+            .map_or(UNCLASSIFIED_SECTOR, SectorId::as_str)
+    }
+
+    /// The playbook its preview card is scored on (`None` = no card).
+    pub(super) fn playbook(&self) -> Option<stock_strategy::playbook::Playbook> {
+        self.card.score().map(|card| card.playbook)
+    }
+}
+
 impl Runner {
     /// The standing rank's inputs of a ready candidate on `instrument` (module doc): its preview
     /// `card`, its sector, its RS off the preview's `sources`, its ADV and its facts at `now_ns`.
@@ -178,28 +216,7 @@ impl Runner {
             _ => {
                 let inputs: Vec<RankInput<'_>> = members
                     .iter()
-                    .map(|(record, basis)| {
-                        let card = basis.card.score();
-                        RankInput {
-                            candidate: record.id().as_str(),
-                            sector: basis
-                                .sector
-                                .as_ref()
-                                .map_or(UNCLASSIFIED_SECTOR, SectorId::as_str),
-                            grade: card.map(|card| card.grade.code()),
-                            score: match card {
-                                None => Err(("SCORE_NO_CARD", 1)),
-                                Some(card) => card.score_ppm.ok_or(("SCORE_UNSCORED", 1)),
-                            },
-                            rs: basis.rs.clone(),
-                            adv: match basis.adv {
-                                None => Err(("ADV_UNKNOWN", 1)),
-                                Some(adv) if adv.scale() != scale => Err(("ADV_SCALE_MISMATCH", 1)),
-                                Some(adv) if adv.raw() < 0 => Err(("ADV_NEGATIVE", 1)),
-                                Some(adv) => Ok(adv.raw()),
-                            },
-                        }
-                    })
+                    .map(|(record, basis)| basis.input(record.id().as_str(), scale))
                     .collect();
                 let order: Vec<String> = standing_order(&inputs, UNCLASSIFIED_SECTOR)
                     .into_iter()

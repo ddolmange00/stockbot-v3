@@ -3316,6 +3316,8 @@ impl ExecutionAdapter for PaperPreflight<'_> {
                 .map(|intent| intent.strategy_id().as_str()),
             handoff.order.side() == Side::Buy,
             handoff.order.session(),
+            // FIX-1021 A3: KIS takes the day's regular-session limits from 08:30.
+            super::shadow_adapter::rests_for_the_open(&handoff.order),
             now_ns,
         )?;
         let broker = BrokerSnapshot::new(

@@ -146,6 +146,16 @@
 //! switch turns it off without a rebuild while its cost on live data is
 //! measured. `deploy init` writes the key only when the operator file names it.
 //!
+//! # The planning pass
+//!
+//! `runner.resting` (optional, `{ "grades": ["A", "B"], "plan_per_sector": 5,
+//! "resting_per_sector": 3 }`; FIX-1021 A3, 정민님 2026-10-21) is the planning pass's selection
+//! (`composition::runner::RestingPolicy`): the list grades it places, and per sector the
+//! best-ranked candidates that keep a planned scenario and the best of those that rest a limit.
+//! Absent = those defaults; a grade outside `A`–`D`, none, or more resting than planned is
+//! refused. `deploy init` writes the key only when the operator file names it: one setting widens
+//! the pass without a rebuild.
+//!
 //! # The universe's session
 //!
 //! `runner.universe_as_of` (optional, `{"KR": "YYYY-MM-DD", …}`; C1-4, lead 46
@@ -440,8 +450,9 @@ use crate::composition::quotes::LakeQuotes;
 use crate::composition::regime_basis::RegimeBasisTable;
 use crate::composition::runner::{
     DailyBackfill, DailyFeed, DailyWarmup, Derivations, LakeFeed, LaneDeclaration, NoQuotes,
-    PinnedBoot, QuoteSource, Runner, RunnerAccount, RunnerConfig, RunnerLiveAccount,
-    RunnerPaperAccount, TailFeed, TickBudget, TickReport, TrialProvenance, contest_tradable,
+    PinnedBoot, QuoteSource, RestingPolicy, Runner, RunnerAccount, RunnerConfig,
+    RunnerLiveAccount, RunnerPaperAccount, TailFeed, TickBudget, TickReport, TrialProvenance,
+    contest_tradable,
 };
 use crate::composition::setup_priority::SetupPriorityTable;
 use crate::composition::{BarStore, BootInputs, IngestClock, RuntimeComposition, SourceProvenance};
@@ -580,6 +591,21 @@ struct RunnerDecl {
     /// "The universe's session"); absent = not stated.
     #[serde(default)]
     universe_as_of: BTreeMap<String, NaiveDate>,
+    /// The planning pass's selection (module doc, "The planning pass"); absent = the defaults.
+    #[serde(default)]
+    resting: Option<RestingDecl>,
+}
+
+/// `runner.resting` (module doc, "The planning pass").
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RestingDecl {
+    /// The list grades the pass places.
+    pub grades: Vec<String>,
+    /// Per sector, the candidates that keep a planned scenario.
+    pub plan_per_sector: usize,
+    /// Per sector, the candidates that rest a limit.
+    pub resting_per_sector: usize,
 }
 
 /// The longest gate preview interval a file may state, seconds (module doc,
@@ -1516,6 +1542,8 @@ pub struct ShadowConfig {
     /// universe's session").
     /// Keyed by market code (`MarketId` is not `Ord`).
     universe_as_of: BTreeMap<&'static str, NaiveDate>,
+    /// The planning pass's selection (module doc, "The planning pass").
+    resting: RestingPolicy,
     /// One per market, in market order.
     venues: Vec<VenueConfig>,
     /// The paper venues (module doc, "Paper venues"), as declared.
@@ -2255,6 +2283,15 @@ impl ShadowConfig {
             };
             universe_as_of.insert(market.code(), *day);
         }
+        let resting = match &runner.resting {
+            None => RestingPolicy::default(),
+            Some(decl) => RestingPolicy::new(
+                decl.grades.iter().cloned(),
+                decl.plan_per_sector,
+                decl.resting_per_sector,
+            )
+            .map_err(|why| composition(format!("shadow config: {why}")))?,
+        };
         let gate_preview_every_ns = match runner.gate_preview_every_s {
             None => Some(PREVIEW_EVERY_NS),
             Some(0) => None,
@@ -2364,6 +2401,7 @@ impl ShadowConfig {
             quotes,
             gate_preview_every_ns,
             universe_as_of,
+            resting,
             venues,
             paper,
             live,
@@ -2787,6 +2825,11 @@ impl ShadowConfig {
     /// universe's session"); empty when the file states none.
     pub fn universe_as_of(&self) -> &BTreeMap<&'static str, NaiveDate> {
         &self.universe_as_of
+    }
+
+    /// The planning pass's selection (module doc, "The planning pass").
+    pub fn resting_policy(&self) -> &RestingPolicy {
+        &self.resting
     }
 
     /// The collector's lake root and bucket count the runner's book is read

@@ -1,0 +1,477 @@
+//! The planning pass (FIX-1021 A3, 정민님 2026-10-21 "애초에 시나리오 세우고 주문 걸어두는거
+//! 아니야?" · "그냥 지정가 걸어두면 사지는거 아니냐"): an entry whose kind rests
+//! (`plan::EntryKind::Resting` — pull-limit, pull-reclaim, reversal, retest, breakout-pullback)
+//! is placed ahead as a `DAY` limit at its scenario's `E` and left to the exchange; nothing
+//! re-decides it per tick.
+//!
+//! # When
+//!
+//! On every deciding tick inside its market's entry window — the pre-open order window
+//! (`extended_hours::pre_open_window`: KR from 08:30, the US pre-market; the limit rests for the
+//! opening auction) and the regular session until a minute before its end — each candidate is
+//! judged once per session and scenario revision per account ([`PassSeen`]): the first tick of the
+//! window is the day's batch, a scenario made or revised later is judged the tick it appears. A
+//! `DAY` limit dies with its session (the clock withdraws it a minute before the close,
+//! `ENTRY_WINDOW_CLOSED`, and the candidate goes back to `WATCH`): the next session's batch places
+//! it again while its scenario lives. A refusal waits for the next session or revision — except
+//! the account's broker truth or its link's room (`TRUTH_*`, `OUTBOX_BACKPRESSURE`) and an account
+//! not ready, which the next tick judges again (`Runner::mark_pass_judged`).
+//!
+//! # Which (정민님 2026-10-21 "C까지 하니까 종목수가 너무 많아지는 것 같다", the sector caps)
+//!
+//! The market's open candidates waiting for or at their entry (`WATCH`, `ARMED`, `TRIGGERED`,
+//! `ORDER_PENDING` — a filled one frees its seat), not parked below the grade floor, whose list
+//! grade is one [`RestingPolicy::grades`] names (A and B by default; the list preview's grade, the
+//! desk's), whose card's playbook rests, ranked by the standing order (`plan::standing_order`:
+//! grade, the sector composite, the score — the one the standing capital rank orders by), are
+//! taken sector by sector (an unclassified name is one `UNCLASSIFIED` bucket under the same caps):
+//! the best [`RestingPolicy::plan_per_sector`] keep a planned scenario, and of those the best
+//! [`RestingPolicy::resting_per_sector`] rest a limit. Ranks below wait with their scenario and no
+//! order; one is promoted at a later batch when a resting seat frees (the candidate above it
+//! filled, invalidated or expired). A candidate whose instrument showed no view in this process
+//! has no list preview yet and is not placed (`RESTING_NO_PREVIEW`). The pass selects; it adds no
+//! gate on the order's path — the planner judges every draft as any trigger.
+//!
+//! # How
+//!
+//! The draft is the trigger the entry machine would make now (`ScanRuntime::resting_draft`: the
+//! candidate's latest waiting decision's read set, decided at the tick), the record moved to
+//! `TRIGGERED` when the Shadow account plans it, so capital's calls follow as for any trigger.
+//! Each account plans its own (FIX-1021 A8): a paper account whose Shadow account ordered, or
+//! refused, the same candidate plans it on its own ledger (`plan::own_book`), drafted for it alone
+//! ([`Runner::pass_accounts`]); one account's refusal never holds the other's.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::NaiveDate;
+use serde::Serialize;
+use stock_data::calendar::{MarketCalendar, SessionState};
+use stock_domain::entry::EntryState;
+use stock_domain::market::MarketId;
+use stock_domain::time::Pit4;
+
+use super::super::plan::{ENTRY_CLOSE_LEAD_NS, EntryKind, standing_order};
+use super::super::scan::EntryIntentDraft;
+use super::{AccountRead, Runner, TickReport, local_date};
+
+/// The planning pass's settings (module doc, "Which"): the deploy's `runner.resting`
+/// (`shadow_config.rs`), one setting to widen without a rebuild.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RestingPolicy {
+    /// The list grades the pass places, `A` … `D`.
+    pub grades: BTreeSet<String>,
+    /// Per sector, the best-ranked candidates that keep a planned scenario.
+    pub plan_per_sector: usize,
+    /// Per sector, the best-ranked of those that rest a limit.
+    pub resting_per_sector: usize,
+}
+
+/// The grades the pass places by default (정민님 2026-10-21: A and B).
+pub const RESTING_GRADES: [&str; 2] = ["A", "B"];
+/// The candidates per sector that keep a planned scenario by default.
+pub const PLAN_PER_SECTOR: usize = 5;
+/// The candidates per sector that rest a limit by default.
+pub const RESTING_PER_SECTOR: usize = 3;
+
+impl Default for RestingPolicy {
+    fn default() -> RestingPolicy {
+        RestingPolicy {
+            grades: RESTING_GRADES.iter().map(|grade| (*grade).to_owned()).collect(),
+            plan_per_sector: PLAN_PER_SECTOR,
+            resting_per_sector: RESTING_PER_SECTOR,
+        }
+    }
+}
+
+impl RestingPolicy {
+    /// A policy of `grades` (each `A`, `B`, `C` or `D`, at least one) with `resting_per_sector`
+    /// resting limits among `plan_per_sector` planned scenarios per sector.
+    ///
+    /// # Errors
+    ///
+    /// A grade outside `A`–`D`, none, or more resting than planned.
+    pub fn new(
+        grades: impl IntoIterator<Item = String>,
+        plan_per_sector: usize,
+        resting_per_sector: usize,
+    ) -> Result<RestingPolicy, String> {
+        let grades: BTreeSet<String> = grades.into_iter().collect();
+        if grades.is_empty() {
+            return Err("runner.resting.grades names no grade".to_owned());
+        }
+        if let Some(grade) = grades
+            .iter()
+            .find(|grade| !matches!(grade.as_str(), "A" | "B" | "C" | "D"))
+        {
+            return Err(format!("runner.resting.grades: {grade} is no grade (A-D)"));
+        }
+        if resting_per_sector > plan_per_sector {
+            return Err(format!(
+                "runner.resting: {resting_per_sector} resting per sector over {plan_per_sector} \
+                 planned"
+            ));
+        }
+        Ok(RestingPolicy {
+            grades,
+            plan_per_sector,
+            resting_per_sector,
+        })
+    }
+}
+
+/// What the pass made of one market this tick ([`TickReport::resting`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct RestingPass {
+    /// The market's code.
+    pub market: &'static str,
+    /// The candidates in a resting seat, best first.
+    pub resting: Vec<String>,
+    /// The candidates planned without an order (ranks past the resting seats, within the plan).
+    pub planned: Vec<String>,
+    /// The drafts the pass made this tick.
+    pub drafted: usize,
+    /// Candidates the pass could not judge, with why (`RESTING_NO_PREVIEW`, a draft's refusal).
+    pub skipped: Vec<(String, String)>,
+}
+
+/// `(account, candidate)` → the session date and scenario revision the account judged it for.
+pub(super) type PassSeen = BTreeMap<(String, String), (NaiveDate, u32)>;
+
+/// Whether `calendar`'s market takes an entry at `now_ns` (module doc, "When"): its pre-open
+/// order window, or the regular session a minute from its end.
+pub(super) fn entry_window(calendar: &dyn MarketCalendar, now_ns: i64) -> bool {
+    if crate::execution::extended_hours::in_pre_open_window(calendar, now_ns) {
+        return true;
+    }
+    calendar.session_state(now_ns).ok() == Some(SessionState::Regular)
+        && calendar
+            .session_state(now_ns.saturating_add(ENTRY_CLOSE_LEAD_NS))
+            .ok()
+            == Some(SessionState::Regular)
+}
+
+/// Whether a candidate of list grade `grade` whose card is scored on `playbook` is one the pass
+/// places under `policy` (module doc, "Which"): a grade the policy names, a playbook that rests.
+pub(super) fn eligible(
+    grade: Option<&str>,
+    playbook: Option<stock_strategy::playbook::Playbook>,
+    policy: &RestingPolicy,
+) -> bool {
+    grade.is_some_and(|grade| policy.grades.contains(grade))
+        && playbook
+            .and_then(EntryKind::of_playbook)
+            .is_some_and(|kind| kind == EntryKind::Resting)
+}
+
+/// A ranked candidate's seat in its sector (module doc, "Which").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Seat {
+    /// It rests a limit.
+    Resting,
+    /// It keeps its scenario, no order.
+    Planned,
+    /// Past the plan.
+    Out,
+}
+
+/// The seats of `sectors` — the ranked candidates' sector keys, best first — under `policy`:
+/// per sector the first [`RestingPolicy::resting_per_sector`] rest, the next up to
+/// [`RestingPolicy::plan_per_sector`] are planned, the rest are out.
+pub(super) fn seats<'a>(
+    sectors: impl IntoIterator<Item = &'a str>,
+    policy: &RestingPolicy,
+) -> Vec<Seat> {
+    let mut taken: BTreeMap<&str, usize> = BTreeMap::new();
+    sectors
+        .into_iter()
+        .map(|sector| {
+            let place = taken.entry(sector).or_insert(0);
+            let seat = if *place < policy.resting_per_sector {
+                Seat::Resting
+            } else if *place < policy.plan_per_sector {
+                Seat::Planned
+            } else {
+                Seat::Out
+            };
+            *place += 1;
+            seat
+        })
+        .collect()
+}
+
+/// One ranked candidate of a market's pass.
+struct Ranked {
+    id: stock_domain::candidate::CandidateId,
+    sector: String,
+    revision: u32,
+    entry: Option<EntryState>,
+}
+
+impl Runner {
+    /// The planning pass of the tick (module doc): the drafts of the resting limits placed now,
+    /// each planned by the accounts [`Runner::pass_accounts`] names for it (by its entry
+    /// decision). A candidate the scan triggered this tick (`drafted`) keeps its seat and is the
+    /// scan's draft's.
+    pub(super) fn resting_pass(
+        &mut self,
+        reads: &[AccountRead],
+        at: Pit4,
+        drafted: &BTreeSet<String>,
+        report: &mut TickReport,
+    ) -> Vec<EntryIntentDraft> {
+        let now = at.decision_at_ns();
+        self.pass_accounts.clear();
+        let mut drafts = Vec::new();
+        let markets: BTreeSet<MarketId> = reads.iter().map(|read| read.key.market()).collect();
+        for market in markets {
+            if !entry_window(self.composition.boot.calendar(market), now) {
+                continue;
+            }
+            let date = local_date(market, now);
+            // The accounts of the market that take new risk now; a past session's marks leave.
+            let accounts: Vec<(String, bool)> = reads
+                .iter()
+                .filter(|read| read.key.market() == market && read.new_risk.is_ok())
+                .map(|read| (read.key.account_id().to_owned(), read.is_shadow()))
+                .collect();
+            self.pass_seen.retain(|(account, _), (day, _)| {
+                *day >= date || !accounts.iter().any(|(held, _)| held == account)
+            });
+            let mut pass = RestingPass {
+                market: market.code(),
+                ..RestingPass::default()
+            };
+            let ranked = self.resting_rank(market, &mut pass);
+            let placed = seats(
+                ranked.iter().map(|ranked| ranked.sector.as_str()),
+                &self.resting_policy,
+            );
+            for (ranked, seat) in ranked.iter().zip(placed) {
+                let id = ranked.id.as_str().to_owned();
+                match seat {
+                    Seat::Out => continue,
+                    Seat::Planned => {
+                        pass.planned.push(id);
+                        continue;
+                    }
+                    Seat::Resting => pass.resting.push(id.clone()),
+                }
+                if drafted.contains(&id) {
+                    continue;
+                }
+                let waiting = matches!(ranked.entry, Some(EntryState::Watch | EntryState::Armed));
+                let mut needs: BTreeSet<String> = BTreeSet::new();
+                let mut trigger = false;
+                for (account, shadow) in &accounts {
+                    if self.pass_seen.get(&(account.clone(), id.clone()))
+                        == Some(&(date, ranked.revision))
+                    {
+                        continue;
+                    }
+                    if *shadow {
+                        // The Shadow account plans a candidate that waits; one it ordered or
+                        // holds at its trigger is its own already.
+                        if !waiting {
+                            continue;
+                        }
+                        trigger = true;
+                    } else if !self.tradable(account, ranked.id.instrument_id()) {
+                        continue;
+                    }
+                    needs.insert(account.clone());
+                }
+                if needs.is_empty() {
+                    continue;
+                }
+                match self.scan.resting_draft(&ranked.id, at, self.seq, trigger) {
+                    Ok((draft, last)) => {
+                        self.seq = last;
+                        self.pass_accounts
+                            .insert(draft.pin.entry_decision_id().to_owned(), needs);
+                        drafts.push(draft);
+                        pass.drafted += 1;
+                    }
+                    Err(error) => pass.skipped.push((id, format!("{}: {error}", error.code()))),
+                }
+            }
+            report.resting.push(pass);
+        }
+        drafts
+    }
+
+    /// The market's candidates the pass ranks (module doc, "Which"), in the standing order.
+    fn resting_rank(&self, market: MarketId, pass: &mut RestingPass) -> Vec<Ranked> {
+        let mut members = Vec::new();
+        for record in self.scan.candidates().iter() {
+            let id = record.id();
+            if !record.is_open()
+                || record.state() != stock_domain::candidate::CandidateState::ScenarioReady
+                || !matches!(
+                    record.entry(),
+                    Some(
+                        EntryState::Watch
+                            | EntryState::Armed
+                            | EntryState::Triggered
+                            | EntryState::OrderPending
+                    )
+                )
+                || self.markets.get(id.instrument_id()) != Some(&market)
+                || self.scan.is_parked(id.as_str())
+            {
+                continue;
+            }
+            let Some(scenario) = record.scenario() else {
+                continue;
+            };
+            let (Some(preview), Some(basis)) = (
+                self.list_previews.get(id.as_str()),
+                self.rank_basis.get(id.as_str()),
+            ) else {
+                pass.skipped
+                    .push((id.as_str().to_owned(), "RESTING_NO_PREVIEW".to_owned()));
+                continue;
+            };
+            if !eligible(
+                preview.scores.grade.as_deref(),
+                basis.playbook(),
+                &self.resting_policy,
+            ) {
+                continue;
+            }
+            members.push((record, scenario, basis));
+        }
+        let inputs: Vec<_> = members
+            .iter()
+            .map(|(record, scenario, basis)| {
+                basis.input(record.id().as_str(), scenario.coordinates().entry().scale())
+            })
+            .collect();
+        standing_order(&inputs, super::super::plan::UNCLASSIFIED_SECTOR)
+            .into_iter()
+            .map(|index| {
+                let (record, scenario, basis) = &members[index];
+                Ranked {
+                    id: record.id().clone(),
+                    sector: basis.sector_key().to_owned(),
+                    revision: scenario.revision(),
+                    entry: record.entry(),
+                }
+            })
+            .collect()
+    }
+
+    /// Marks what `account`'s batch judged of the tick's drafts (module doc, "When"): a pass
+    /// draft it planned and the planner decided — granted, refused, held for its truth — is
+    /// judged for its session and revision; a refusal for the account's broker truth or its
+    /// link's room (`TRUTH_*`, `OUTBOX_BACKPRESSURE`) is judged again next tick, whatever drafted
+    /// it.
+    pub(super) fn mark_pass_judged(
+        &mut self,
+        account: &str,
+        market: MarketId,
+        drafts: &[EntryIntentDraft],
+        refusals: &[(String, String)],
+        now_ns: i64,
+    ) {
+        let date = local_date(market, now_ns);
+        let again: BTreeSet<&str> = refusals
+            .iter()
+            .filter(|(_, condition)| {
+                condition.starts_with("TRUTH_") || condition.starts_with("OUTBOX_BACKPRESSURE")
+            })
+            .map(|(candidate, _)| candidate.as_str())
+            .collect();
+        for candidate in &again {
+            self.pass_seen
+                .remove(&(account.to_owned(), (*candidate).to_owned()));
+        }
+        for draft in drafts {
+            let candidate = draft.candidate_id.as_str();
+            if again.contains(candidate)
+                || !self
+                    .pass_accounts
+                    .get(draft.pin.entry_decision_id())
+                    .is_some_and(|accounts| accounts.contains(account))
+            {
+                continue;
+            }
+            self.pass_seen.insert(
+                (account.to_owned(), candidate.to_owned()),
+                (date, draft.scenario.revision()),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use stock_strategy::playbook::Playbook;
+
+    use super::*;
+
+    /// 정민님 2026-10-21 (A3 "섹터 상한"): seven A/B names of one sector, ranked → the best five
+    /// keep a scenario and the best three of them rest a limit; another sector and the
+    /// unclassified bucket each count their own seats under the same caps.
+    #[test]
+    fn seven_names_of_one_sector_plan_five_and_rest_three() {
+        let policy = RestingPolicy::default();
+        let sectors = [
+            "SEMIS", "SEMIS", "BANKS", "SEMIS", "SEMIS", "UNCLASSIFIED", "SEMIS", "SEMIS", "SEMIS",
+        ];
+        let placed = seats(sectors, &policy);
+        let of = |sector: &str| -> Vec<Seat> {
+            sectors
+                .iter()
+                .zip(&placed)
+                .filter(|(held, _)| **held == sector)
+                .map(|(_, seat)| *seat)
+                .collect()
+        };
+        assert_eq!(
+            of("SEMIS"),
+            [
+                Seat::Resting,
+                Seat::Resting,
+                Seat::Resting,
+                Seat::Planned,
+                Seat::Planned,
+                Seat::Out,
+                Seat::Out
+            ]
+        );
+        assert_eq!(of("BANKS"), [Seat::Resting]);
+        assert_eq!(of("UNCLASSIFIED"), [Seat::Resting]);
+        let wider = RestingPolicy::new(["A".to_owned()], 2, 1).unwrap();
+        assert_eq!(
+            seats(["SEMIS", "SEMIS", "SEMIS"], &wider),
+            [Seat::Resting, Seat::Planned, Seat::Out]
+        );
+    }
+
+    /// The lead's A/B rule (2026-10-21): the same resting scenario graded C or D places no order,
+    /// graded A or B one; the grades are the policy's, one setting to widen. A playbook that does
+    /// not rest (a breakout, an event, momentum) is never the pass's.
+    #[test]
+    fn only_a_and_b_rest_by_default_and_the_policy_widens_it() {
+        let policy = RestingPolicy::default();
+        for (grade, placed) in [("A", true), ("B", true), ("C", false), ("D", false)] {
+            assert_eq!(
+                eligible(Some(grade), Some(Playbook::Pull), &policy),
+                placed,
+                "{grade}"
+            );
+        }
+        assert!(!eligible(None, Some(Playbook::Pull), &policy), "no grade");
+        for playbook in [Playbook::Pull, Playbook::Rev, Playbook::Ret, Playbook::BrkPb] {
+            assert!(eligible(Some("B"), Some(playbook), &policy), "{playbook:?}");
+        }
+        for playbook in [Playbook::Brk, Playbook::Evt, Playbook::Mom] {
+            assert!(!eligible(Some("A"), Some(playbook), &policy), "{playbook:?}");
+        }
+        let wider = RestingPolicy::new(["A", "B", "C"].map(str::to_owned), 5, 3).unwrap();
+        assert!(eligible(Some("C"), Some(Playbook::Pull), &wider));
+        assert!(RestingPolicy::new(Vec::new(), 5, 3).is_err());
+        assert!(RestingPolicy::new(["E".to_owned()], 5, 3).is_err());
+        assert!(RestingPolicy::new(["A".to_owned()], 3, 5).is_err());
+    }
+}

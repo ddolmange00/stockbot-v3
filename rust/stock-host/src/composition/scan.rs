@@ -1246,6 +1246,71 @@ impl ScanRuntime {
         Ok(releases.into_iter().map(|(id, _)| id).collect())
     }
 
+    /// FIX-1021 A3, the planning pass (`runner/resting.rs`): the entry draft of `candidate`'s
+    /// resting limit at `at` — its scenario's `E`, drafted from its latest waiting decision's
+    /// read set as the gate preview drafts it ([`PreviewSource`], decided at `at`), its items
+    /// keyed from `seq + 1` — and, when `trigger`, the record moved `WATCH → ARMED → TRIGGERED`
+    /// (`ARMED → TRIGGERED`) at `at`, as the entry machine's own trigger moves it, so capital's
+    /// calls follow as for any trigger. Without `trigger` (an account that keeps its own book,
+    /// the record moved by another's: A8) the registry is untouched. Returns the draft and the
+    /// last sequence value its items took.
+    ///
+    /// # Errors
+    ///
+    /// `ORPHAN_CANDIDATE` for a package no longer loaded; `NO_WAITING_DECISION` (a
+    /// [`ScanError::RowRefused`]) before the candidate's first waiting decision of this process;
+    /// the registry's refusals of the moves; the draft's own ([`draft_for`]).
+    pub(crate) fn resting_draft(
+        &mut self,
+        candidate: &CandidateId,
+        at: Pit4,
+        seq: u64,
+        trigger: bool,
+    ) -> Result<(EntryIntentDraft, u64), ScanError> {
+        self.check_seq(seq)?;
+        let package = self.package_of(candidate)?;
+        let record = self
+            .candidates
+            .get(candidate)
+            .ok_or_else(|| ScanError::OrphanCandidate {
+                candidate_id: candidate.as_str().to_string(),
+            })?;
+        let scenario = record
+            .scenario()
+            .ok_or(ScanError::Internal("a resting draft without its scenario"))?;
+        let source = self.previews.get(candidate).ok_or_else(|| {
+            ScanError::RowRefused(format!("NO_WAITING_DECISION: {candidate}"))
+        })?;
+        let now = at.decision_at_ns();
+        let (draft, last) = draft_for(
+            record,
+            scenario,
+            &DraftSource {
+                decided_at_ns: now,
+                ..source.draft_source(&package.abi)
+            },
+            seq,
+        )
+        .map_err(|failure| match failure {
+            PlanFailure::Package(why) => ScanError::RowRefused(why),
+            PlanFailure::Fatal(error) => error,
+        })?;
+        if trigger {
+            if record.entry() == Some(EntryState::Watch) {
+                self.candidates
+                    .apply_entry_move(candidate, EntryState::Watch, EntryState::Armed, now)?;
+            }
+            self.candidates.apply_entry_move(
+                candidate,
+                EntryState::Armed,
+                EntryState::Triggered,
+                now,
+            )?;
+        }
+        self.issued_seq = self.issued_seq.max(last);
+        Ok((draft, last))
+    }
+
     /// `TRIGGERED → WATCH` (module doc, "After the trigger"): capital's call
     /// after it refused the entry. `reason` becomes the why_not marker the
     /// scan's rows are deduplicated on. `CandidateRegistry::release_trigger`,

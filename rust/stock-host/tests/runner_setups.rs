@@ -78,8 +78,8 @@ use stock_host::composition::discovery::DiscoveryPlanner;
 use stock_host::composition::gate_preview::{GatePreview, PREVIEW_EVERY_NS, PreviewOutcome};
 use stock_host::composition::runner::{
     DailyBackfill, DailyFeed, DecisionInputs, Derivations, JsonlDecisionInputs, LakeFeed,
-    NamedSource, PinnedBoot, QuoteSource, Runner, RunnerAccount, RunnerConfig, TickBudget,
-    TickReport, TrialProvenance,
+    NamedSource, PinnedBoot, QuoteSource, RestingPolicy, Runner, RunnerAccount, RunnerConfig,
+    TickBudget, TickReport, TrialProvenance,
 };
 use stock_host::composition::setup_priority::SetupPriorityTable;
 use stock_host::composition::vi::ViState;
@@ -1931,6 +1931,104 @@ fn t4_support_zone_rests_at_entry_and_rearms() {
     assert_eq!(numbers["limit"], ENTRY);
     assert_eq!(numbers["x_line"], FLOOR);
     assert_eq!(numbers["qty"], shares, "the plan of the frozen E, X, H");
+}
+
+/// The planning pass over every grade: what the fixture's card grades the pair is not what these
+/// tests rest on (the A/B default is `runner/resting.rs`'s unit test).
+fn every_grade() -> RestingPolicy {
+    RestingPolicy::new(["A", "B", "C", "D"].map(str::to_owned), 5, 3).expect("a policy")
+}
+
+/// FIX-1021 A3 (정민님 2026-10-21 "애초에 시나리오 세우고 주문 걸어두는거 아니야?"): the planning
+/// pass rests the C4 pair's first tranche as a `DAY` limit at `E` in the pre-open order window —
+/// 08:31, no `M15` bar of the day yet, no trigger — and judges it once: the next tick of the window
+/// places nothing more. The close ends the `DAY` order, the candidate waits again, and the next
+/// session's pre-open places it again: one order a session, never two. Before the window
+/// (08:26, NXT's pre-market) nothing is placed.
+#[test]
+fn the_planning_pass_rests_the_entry_at_e_before_the_open_each_session() {
+    let lake = lake_with(&[]);
+    let mut rig = Rig::new(&lake.0, Fixture::s03s(&[C4]));
+    rig.boot(day(8, 25, 0));
+    rig.runner().set_resting_policy(every_grade());
+    let early = rig.tick(day(8, 26, 0));
+    assert!(admitted_all(&early).is_empty(), "{:?}", early.resting);
+    rig.reconcile_flat(day(8, 30, 30));
+    let at = day(8, 31, 0);
+    let report = rig.tick(at);
+    let entry = admitted(&report).unwrap_or_else(|| {
+        panic!(
+            "no resting entry: {:?}\n{report:?}\n{}",
+            report.resting,
+            explain(&rig)
+        )
+    });
+    assert_eq!(entry, format!("buy:{}@{at}", candidate()));
+    assert_eq!(report.resting[0].resting, [candidate().as_str().to_owned()]);
+    rig.pump(at + 100 * MS);
+    let numbers = capital_numbers(&rig, at);
+    assert_eq!(numbers["limit"], ENTRY, "rests at E");
+    assert_eq!(rig.entry(), Some(EntryState::OrderPending));
+
+    // Judged once: the window's next tick places nothing more.
+    let again = rig.tick(day(8, 32, 0));
+    assert!(admitted_all(&again).is_empty(), "{again:?}");
+
+    // The venue takes it; the close ends the DAY order.
+    let mut venue = Resting::until(day(15, 30, 0));
+    rig.drive(&entry, &mut venue, at + 200 * MS);
+    assert_eq!(rig.order_state(&entry), OrderState::Ack);
+    rig.drive(&entry, &mut venue, day(15, 30, 0));
+    assert_eq!(rig.order_state(&entry), OrderState::Cancelled);
+    rig.tick(day(15, 30, 1));
+    assert_eq!(rig.entry(), Some(EntryState::Watch), "{}", explain(&rig));
+    dart_snapshot(&lake.0.join("acc_inputs"), "2026-09-22");
+
+    // The next session's pre-open places it again.
+    rig.reconcile_flat(next_day(8, 30, 30));
+    let next = rig.tick(next_day(8, 31, 0));
+    assert_eq!(
+        admitted_all(&next),
+        [format!("buy:{}@{}", candidate(), next_day(8, 31, 0))],
+        "{:?}\n{}",
+        next.resting,
+        explain(&rig)
+    );
+}
+
+/// FIX-1021 A3 (정민님 2026-10-21 "E 근처에서 그냥 무효화 조건 있는지만 판단"): the resting entry
+/// placed before the open, nothing bought, meets a print at its hard stop (`H` 9,300 — 9,290 at
+/// 09:20): the tick asks the entry to cancel (one cancel, never a sell — the lot holds nothing to
+/// protect) and closes the candidate, so no later pass places it again.
+#[test]
+fn a_resting_entry_at_its_hard_stop_is_withdrawn_and_its_candidate_closes() {
+    let lake = lake_with(&[print(day(9, 20, 0), STOP - 10)]);
+    let mut rig = Rig::new(&lake.0, Fixture::s03s(&[C4]));
+    rig.boot(day(8, 25, 0));
+    rig.runner().set_resting_policy(every_grade());
+    rig.tick(day(8, 26, 0));
+    rig.reconcile_flat(day(8, 30, 30));
+    let at = day(8, 31, 0);
+    let entry = admitted(&rig.tick(at)).unwrap_or_else(|| panic!("{}", explain(&rig)));
+    rig.pump(at + 100 * MS);
+    let mut venue = Resting::until(day(15, 30, 0));
+    rig.drive(&entry, &mut venue, at + 200 * MS);
+    assert_eq!(rig.order_state(&entry), OrderState::Ack);
+    for tick in [day(9, 0, 1), day(9, 15, 1)] {
+        let report = rig.tick(tick);
+        assert_eq!(report.cancels, 0, "{report:?}");
+    }
+    rig.reconcile_on(INSTRUMENT, 0, day(9, 19, 30));
+    let breached = rig.tick(day(9, 20, 1));
+    assert_eq!(breached.cancels, 1, "{breached:?}\n{}", explain(&rig));
+    assert!(admitted_all(&breached).is_empty(), "no sell, no new entry");
+    let closed = rig
+        .runner()
+        .scan()
+        .candidates()
+        .get(&candidate())
+        .is_some_and(|record| !record.is_open());
+    assert!(closed, "{}", explain(&rig));
 }
 
 // ── the ladder's legs ───────────────────────────────────────────────────────

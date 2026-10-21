@@ -1861,7 +1861,7 @@ fn new_risk_enters_in_the_regular_session_and_its_pre_open_window() {
             );
         }
     }
-    let (case, id) = run(at_default(), None);
+    let (case, id) = run(at_default(), None, false);
     let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
     assert!(
         row.missing_condition()
@@ -3362,6 +3362,54 @@ fn a_draft_its_record_no_longer_backs_is_skipped() {
         case.run_with(&case.drafts, &registry).unwrap().0.skipped
     };
     assert_eq!(skipped[0].code, "STALE_DRAFT");
+}
+
+/// FIX-1021 A8: a paper account keeps its own book — its draft stands on the candidate's
+/// scenario, floor and expiry, never on the entry state the Shadow account moved it to. The
+/// Shadow account's order of the same candidate (`ORDER_PENDING` under the Shadow intent) or its
+/// refusal (back at `WATCH`) leaves the paper account's limit planned, under the paper account's
+/// own intent; the Shadow account itself skips the draft as before.
+#[test]
+fn a_paper_account_plans_its_own_limit_whatever_the_shadow_account_did() {
+    let at = at_default();
+    let run = |mode: ExecutionMode, edit: &dyn Fn(&mut CandidateRecordWire, &CandidateId)| {
+        let mut case = Case::new(at);
+        let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+        case.mode = mode;
+        edit(&mut case.records[0], &id);
+        case.run().unwrap().0
+    };
+    let shadow_ordered = |record: &mut CandidateRecordWire, id: &CandidateId| {
+        record.entry = Some(EntryState::OrderPending);
+        record.order = Some(OrderMark {
+            intent_id: entry_intent_id(id, at),
+            at_ns: at,
+        });
+    };
+    let shadow_refused = |record: &mut CandidateRecordWire, _: &CandidateId| {
+        record.entry = Some(EntryState::Watch);
+    };
+    for (what, edit) in [
+        (
+            "ordered",
+            &shadow_ordered as &dyn Fn(&mut CandidateRecordWire, &CandidateId),
+        ),
+        ("refused", &shadow_refused),
+    ] {
+        let paper = run(ExecutionMode::Paper, edit);
+        assert_eq!(paper.plans.len(), 1, "{what}: {:?}", paper.skipped);
+        assert!(
+            paper.plans[0].intents[0]
+                .intent_id()
+                .as_str()
+                .ends_with(&format!("#{ACCOUNT}")),
+            "{what}: the paper account's own intent, {}",
+            paper.plans[0].intents[0].intent_id()
+        );
+        let shadow = run(ExecutionMode::Shadow, edit);
+        assert!(shadow.plans.is_empty(), "{what}");
+        assert_eq!(shadow.skipped.len(), 1, "{what}");
+    }
 }
 
 /// Every refused trigger writes its row. Releasing a refused trigger stores

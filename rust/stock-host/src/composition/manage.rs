@@ -1510,6 +1510,11 @@ pub enum CancelReason {
     /// nothing filled returns the candidate to `WATCH`. Never a sell.
     #[serde(rename = "ENTRY_UNFILLED_CANCELLED")]
     EntryUnfilledCancelled,
+    /// FIX-1021 A3: the lot's resting entry, nothing bought yet, is withdrawn when a print
+    /// reaches its hard stop `H` — the scenario is dead ([`CandidateMove::Invalidated`]); never a
+    /// sell, and a lot holding shares is the exit table's (③).
+    #[serde(rename = "LADDER_ENTRY_INVALIDATED")]
+    EntryInvalidated,
     /// A scoped kill (lead 46 2026-10-13) — the lot's strategy or instrument —
     /// withdraws the lot's resting buys, as the account's kill does
     /// (`KILL_RESTING_BUY`); its sells keep working.
@@ -1592,7 +1597,7 @@ pub enum CancelReason {
 
 impl CancelReason {
     /// Every reason, for the code a table row names.
-    pub const ALL: [CancelReason; 31] = [
+    pub const ALL: [CancelReason; 32] = [
         CancelReason::KillRestingBuy,
         CancelReason::DrainRestingBuy,
         CancelReason::ExitWithdrawsBuy,
@@ -1608,6 +1613,7 @@ impl CancelReason {
         CancelReason::EntryViHalt,
         CancelReason::LegWindowClosed,
         CancelReason::EntryUnfilledCancelled,
+        CancelReason::EntryInvalidated,
         CancelReason::KillScopeRestingBuy,
         CancelReason::HumanCancel,
         CancelReason::HumanModify,
@@ -1644,6 +1650,7 @@ impl CancelReason {
             CancelReason::EntryViHalt => "ENTRY_VI_HALT",
             CancelReason::LegWindowClosed => "LEG_WINDOW_CLOSED",
             CancelReason::EntryUnfilledCancelled => "ENTRY_UNFILLED_CANCELLED",
+            CancelReason::EntryInvalidated => "LADDER_ENTRY_INVALIDATED",
             CancelReason::KillScopeRestingBuy => "KILL_SCOPE_RESTING_BUY",
             CancelReason::HumanCancel => "HUMAN_CANCEL",
             CancelReason::HumanModify => "HUMAN_MODIFY",
@@ -8545,6 +8552,42 @@ fn want_cancel(
         mark.system = Some(reason);
     }
     Ok(())
+}
+
+/// FIX-1021 A3 (정민님 2026-10-21 "E 근처에서 그냥 무효화 조건 있는지만 판단하고 없으면 그냥
+/// 냅두고"): a lot whose own entry rests at the venue with nothing bought yet, at a print at or
+/// under its hard stop `H`, asks the entry to cancel (`LADDER_ENTRY_INVALIDATED`) and — the
+/// Shadow account's lot — closes its candidate: the scenario is dead, and no next planning pass
+/// places it again. `true` when it did; a lot holding a share, an entry not working, a print off
+/// the stop's grid, or a lot without a stop is left to the machines (`false`). A protective exit
+/// is never touched: there is none on a lot that holds nothing.
+fn withdraw_invalidated_entry(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    price: Price,
+) -> Result<bool, ManageError> {
+    if lot.state.qty().raw() != 0 || lot.memory.entry.filled {
+        return Ok(false);
+    }
+    let working = lot
+        .state
+        .entry()
+        .is_some_and(|entry| entry.status() == RungStatus::Working);
+    let Some(stop) = lot.state.initial_stop() else {
+        return Ok(false);
+    };
+    if !working || stop.scale() != price.scale() || price.raw() > stop.raw() {
+        return Ok(false);
+    }
+    let intent = lot.memory.entry.intent_id.clone();
+    want_cancel(work, lot, &intent, CancelReason::EntryInvalidated)?;
+    if moves_candidate(lot) {
+        work.output(ManageOutput::Candidate(CandidateMove::Invalidated {
+            candidate: lot.memory.candidate_id.clone(),
+            cause: CancelReason::EntryInvalidated.code(),
+        }));
+    }
+    Ok(true)
 }
 
 /// The cancels a transition asks for: every `ReapRung` and `CancelEntry`.
