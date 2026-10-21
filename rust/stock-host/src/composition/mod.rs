@@ -16,6 +16,7 @@ pub mod derive_regime;
 pub mod derive_tiers;
 pub mod disclosure;
 pub mod discovery;
+pub mod entry_accel;
 pub mod extended_tape;
 pub mod forecast_inputs;
 pub mod gate_preview;

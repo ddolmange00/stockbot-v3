@@ -2428,10 +2428,8 @@ fn c3_ladder_1_2_2_fixed_at_discovery() {
     );
     assert_eq!(numbers["ladder_notional_capped"], 1);
     assert_eq!(numbers["final_mult"], 1_000_000, "no axis scales L");
-    // STR-31 v1.15-b (lead 46): the fixture's session activity has no RVOL
-    // baseline, so the hold was not judged — stated, never read as "no
-    // pressure" — and the entry was not blocked by it.
-    assert_eq!(numbers["setup_hold_unjudged"], 1, "{numbers:?}");
+    // FIX-1021 §2-3: the T4 entry hold is gone — the fire notes none.
+    assert!(!numbers.contains_key("setup_hold_unjudged"), "{numbers:?}");
     assert!(!numbers.contains_key("setup_press"), "{numbers:?}");
     let shares = numbers["qty"];
     let leg_shares = numbers["planned_qty"] - shares;
@@ -2493,20 +2491,14 @@ fn c3_ladder_1_2_2_fixed_at_discovery() {
     );
 }
 
-/// STR-31 v1.15-b 'T4 entry hold' (정민님 13:5x "그 시점 판단 정확히"; lead 46):
-/// C3 on its own lines (E 9 800, X 9 400, H 9 200: ATR 400 read back from the
-/// cushion, the approach zone E + 1 ATR = 10 200), so the fixture's 09:15 bar
-/// (close 9 950) does not fire it. The hold counts the session's completed
-/// `M15` bars that began at or after ready (09:02): a three-fall pressure needs
-/// four. On the session's pace (RVOL decided, over 1.5) the closes of the bars
-/// ending 09:30 … 10:15 fall 9 945 → 9 930 → 9 910 → 9 880: the last fires the
-/// T4 band (≤ 9 898) and is the third fall inside the zone — the hold keeps
-/// leg 1 back, and the held fire reaches the tape as the no-trade row the
-/// offline `HOLD_OFF` measurement reads (`NOT setup_hold`, its instant). The
-/// 10:30 bar rises without a new low: it releases the hold and leg 1 goes at
-/// E, the fire's notes stating neither a press nor an unjudged hold.
+/// FIX-1021 §2-3 (정민님 2026-10-21 O4: "15분봉 3개를 쳐 보면 45분 뒤에나 매수가 되는건데 그러면
+/// 또 다 놓치지"): the T4 entry hold is gone. C3 on its own lines (E 9 800, X 9 400, H 9 200: ATR
+/// 400 read back from the cushion) on the tape that pressed the old hold — on the session's pace
+/// the closes of the bars ending 09:30 … 10:15 fall 9 945 → 9 930 → 9 910 → 9 880 inside E + 1 ATR
+/// — fires the moment the T4 band does (the 10:15 bar, ≤ 9 898): leg 1 goes at E then, not after a
+/// release bar, and the fire notes no hold. (A published version's `NOT setup_hold` reads `TRUE`.)
 #[test]
-fn c3_hold_on_pressure_then_release() {
+fn c3_falling_closes_no_longer_hold_leg_1() {
     let c3 = Pick::s03s(INSTRUMENT, "C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine)
         .lines(9_800, 9_400, 9_200);
     let lake = lake_with(&[
@@ -2514,7 +2506,6 @@ fn c3_hold_on_pressure_then_release() {
         print(day(9, 44, 0), 9_930),
         print(day(9, 59, 0), 9_910),
         print(day(10, 14, 0), 9_880),
-        print(day(10, 29, 0), 9_895),
     ]);
     paced(&lake.0);
     let tape = vec![
@@ -2522,7 +2513,6 @@ fn c3_hold_on_pressure_then_release() {
         m15(INSTRUMENT, day(9, 45, 0), [9_945, 9_950, 9_925, 9_930]),
         m15(INSTRUMENT, day(10, 0, 0), [9_930, 9_935, 9_900, 9_910]),
         m15(INSTRUMENT, day(10, 15, 0), [9_910, 9_915, 9_870, 9_880]),
-        m15(INSTRUMENT, day(10, 30, 0), [9_880, 9_900, 9_872, 9_895]),
     ];
     let mut rig = Rig::new(&lake.0, Fixture::s03s(&[c3]).taping(tape));
     morning(&mut rig);
@@ -2534,36 +2524,11 @@ fn c3_hold_on_pressure_then_release() {
         );
     }
     rig.renew_flat(day(10, 14, 59));
-    let held_at = day(10, 15, 1);
-    let held = rig.tick(held_at);
-    assert!(
-        admitted_all(&held).is_empty(),
-        "the pressure holds leg 1: {held:?}
-{}",
-        explain(&rig)
-    );
-    // The morning already waited ENTRY_NOT_TRIGGERED: the held fire writes
-    // its row all the same (marker ENTRY_HELD).
-    let rows = conditions(&rig, &c3.candidate());
-    assert!(
-        rows.iter().any(|(reasons, condition, at)| *at == held_at
-            && reasons.iter().any(|reason| reason == "ENTRY_NOT_TRIGGERED")
-            && condition.contains("setup_hold")),
-        "the held fire's row: {rows:?}"
-    );
-    let marker = rig
-        .runner()
-        .scan()
-        .candidates()
-        .get(&c3.candidate())
-        .and_then(|record| record.last_why_not().map(str::to_owned));
-    assert_eq!(marker.as_deref(), Some("ENTRY_HELD"));
-    rig.renew_flat(day(10, 29, 59));
-    let at = day(10, 30, 1);
-    let released = rig.tick(at);
-    let entry = admitted(&released).unwrap_or_else(|| {
+    let at = day(10, 15, 1);
+    let fired = rig.tick(at);
+    let entry = admitted(&fired).unwrap_or_else(|| {
         panic!(
-            "released, leg 1 goes: {released:?}
+            "the falling closes hold nothing, leg 1 goes: {fired:?}
 {}",
             explain(&rig)
         )

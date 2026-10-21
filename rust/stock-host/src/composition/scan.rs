@@ -91,7 +91,10 @@
 //!   regular open of the decision instant's local date. Every other lane — an
 //!   intraday primary or context lane included — and daily and slower facts
 //!   take the plain session-time age, so the only morning wait is the trigger
-//!   lane's first bar. No calendar for the market, a day the calendar does
+//!   lane's first bar — and only for a package that requires it: the setup
+//!   packages declare their intraday lanes optional (FIX-1021 §2-5, 2026-10-21:
+//!   a limit resting at `E` needs no minute bar), so their entries never wait
+//!   on one. No calendar for the market, a day the calendar does
 //!   not know, or an instant after the decision instant: no age.
 //! * **quality** — the view's quality, worsened: `STALE` past
 //!   `max_staleness_ms` or from before the decision's session, `MISSING`
@@ -116,8 +119,7 @@
 //! |---|---|---|
 //! | bar field (`OHLCV.<trigger_tf>`) | the identifier's field of the latest completed bar in the [`BarStore`] (`open` `high` `low` `close` at the price scale, `volume` at scale 0, `turnover` at the price scale) — only when that bar is the view's own fact for the capability (same interval end and revision) and the lane holds the requirement's `warmup_bars` | the capability's judged quality, worsened by the bar's own quality |
 //! | candidate-scoped (`OHLCV.<trigger_tf>`) | `BOOL`, the same latest completed bar against the candidate's own frozen trigger `T` (`scenario.coordinates().entry()`), by `stock_data::structure::breakout_geometry`: `level_respect` = `close >= T × 1.001`, `resistance_break` = `close >= T`, `trigger_level_break_intraday` = `touched && close < T × 0.995`, touched = a completed bar that began at or after the candidate's `ready_at_ns` has `high >= T` | as a bar field |
-//! | T4 entry hold (`setup_hold`, STR-31 v1.15-b) | `BOOL`: the hold acts (a ladder profile with `entry_hold = ON` governs the pair in the view's market) ∧ the feature layer's `setup_hold_pressure` (`setup_entry::hold_pressure` over the session's completed trigger bars after ready) ∧ its session `tick_rvol` ≥ the package's `anticipatory_rvol_min`; every other pair, and any of the three unknown, `FALSE` — never missing, so a C3 entry is never blocked by an unknown | as a bar field |
-//! | setup pair (`OHLCV.<trigger_tf>`: `setup_arm` `setup_fire` `setup_needs_rvol` `setup_x_broken`), `PB-MOM` (`mom_arm` `mom_fire` `mom_x_broken`) | `BOOL`, the feature layer's kernel cell of the candidate (`stock_features`: the pair's entry kernel, `plan/impl/STR-31-setups.md` §4, or the playbook trigger table, STR-32 — over its `E`/`X`/`H`, ready, the detection, the price, trigger, confirmation and `D1` lanes and the market's sessions; [`entry`]); a cell the layer cannot give is `MISSING`; a configuration the package cannot trade on refuses it | as a bar field; `setup_needs_rvol`, a constant of the pair, `HEALTHY` |
+//! | setup pair (`OHLCV.D1`: `setup_arm` `setup_fire` `setup_needs_rvol` `setup_x_broken`; FIX-1021 §2-5 — no intraday lane is the entry's required capability), `PB-MOM` (`OHLCV.<price_tf>`: `mom_arm` `mom_fire` `mom_x_broken`) | `BOOL`, the feature layer's kernel cell of the candidate (`stock_features`: the pair's entry kernel, `plan/impl/STR-31-setups.md` §4, or the playbook trigger table, STR-32 / FIX-1021 §2-2 — over its `E`/`X`/`H`, ready, the detection, the price and `D1` lanes and the market's sessions; [`entry`]); a cell the layer cannot give is `MISSING`; a configuration the package cannot trade on refuses it. `setup_hold` (retired with the T4 entry hold, FIX-1021 §2-3) is `FALSE` for a published version that still reads it | as a bar field; `setup_needs_rvol`, a constant of the pair, and `setup_hold`, `HEALTHY` |
 //! | any other | the view's fact datum keyed by the identifier (`values` → `NUMBER`, `codes` → `CODE`, `flags` → `BOOL`); for a capability exactly one identifier binds to (every `FEATURE.*`), the fact's datum when the fact carries exactly one | the capability's judged quality |
 //!
 //! * A slot without a value is `MISSING`, never `HEALTHY`: a missing fact or
@@ -151,7 +153,7 @@
 //! | TTL | `NoTrade` `EXPIRED`, `CandidateClosed` | `CLOSED` `HORIZON_EXPIRED` |
 //! | a required capability blocked | `NoTrade` `DATA_NOT_READY` (condition `blocked required capabilities: <id>=<QUALITY>, …`) | unchanged |
 //! | a guard undecidable (the machine's data wait) | `NoTrade` `DATA_NOT_READY` (condition `undecidable inputs: <input>=<QUALITY>, …`) | entry unchanged |
-//! | a guard false (`w_wait`, `a_disarm`, `a_wait`; a fire the T4 hold or the chase cap keeps back under its own marker, `ENTRY_HELD` / `ENTRY_CHASE_EXCEEDED`) | `NoTrade` `ENTRY_NOT_TRIGGERED` (condition = the false guard) | entry per the entry machine |
+//! | a guard false (`w_wait`, `a_disarm`, `a_wait`; a fire the chase cap keeps back under its own marker, `ENTRY_CHASE_EXCEEDED`) | `NoTrade` `ENTRY_NOT_TRIGGERED` (condition = the false guard) | entry per the entry machine |
 //! | an arm or trigger, Family allowed | an arm: `Armed` (its tape link), and the same atoms are decided again from `ARMED`; a trigger: `EntryIntent` | `ARMED` / `TRIGGERED` |
 //! | an arm or trigger, no Family fact and `UNRESOLVED` not eligible | `NoTrade` `DATA_NOT_READY` (condition `family=UNRESOLVED`) | unchanged |
 //! | an arm or trigger, Family not eligible | `NoTrade` `FAMILY_MISMATCH` | unchanged |
@@ -399,13 +401,6 @@ pub(in crate::composition) mod scenario;
 /// could not decide, so the first row after recovery is written again. Not a
 /// §15 code: no row ever carries it.
 const PACKAGE_NOT_READY_MARK: &str = "PACKAGE_NOT_READY";
-/// The why_not marker of a candidate whose T4 fire the entry hold keeps back
-/// (STR-31 v1.15-b): its own marker so the held fire writes its no-trade row
-/// (`ENTRY_NOT_TRIGGERED`, the condition naming `setup_hold`) — the offline
-/// `HOLD_OFF` measurement's material — even after a morning's ordinary wait,
-/// and the release writes one again.
-const ENTRY_HELD_MARK: &str = "ENTRY_HELD";
-
 /// The why-not marker of a fire the playbook kernel's chase cap held back (CODEMAP A9,
 /// `playbook_entry` `chase_exceeded`): its own, so the row is written when the cap starts to
 /// hold the fire — `ENTRY_NOT_TRIGGERED` is the row's reason.
@@ -430,18 +425,14 @@ const SETUP_ARM: &str = "setup_arm";
 const SETUP_FIRE: &str = "setup_fire";
 const SETUP_NEEDS_RVOL: &str = "setup_needs_rvol";
 const SETUP_X_BROKEN: &str = "setup_x_broken";
+/// Retired with the T4 entry hold (FIX-1021 §2-3, 2026-10-21): a published version's guard still
+/// reads it, `FALSE` ([`entry::kernel_slot`]).
 const SETUP_HOLD: &str = "setup_hold";
-/// The note a T4 fire carries when the hold's bar half and RVOL pressed
-/// (whatever the profile — observe only outside one).
-pub(crate) const SETUP_PRESS: &str = "setup_press";
 
 /// 정민님 §19 ④: the note of a fire whose candidate waited on the watch list (its why_not
 /// marker `WATCH_BELOW_THRESHOLD`, which the trigger clears): the planner states it on the
 /// capital link of a card that cleared the score on this rescore.
 pub(crate) const WATCH_PROMOTED_ON_RESCORE: &str = "watch_promoted_on_rescore";
-/// The note a T4 fire carries when the session RVOL was undecided: the hold
-/// was not judged, which is not "no pressure" (AGENTS.md §3).
-pub(crate) const SETUP_HOLD_UNJUDGED: &str = "setup_hold_unjudged";
 const SETUP_INPUTS: [&str; 5] = [
     SETUP_ARM,
     SETUP_FIRE,
@@ -477,10 +468,9 @@ pub struct EntryIntentDraft {
     /// next (module doc, "Tape links"): `assemble_paths(&links)` is
     /// `[decision]`.
     pub links: Vec<TapeLink>,
-    /// What the scan noted of the decision beside its guard (STR-31 v1.15-b:
-    /// a T4 fire's `setup_press` / `setup_hold_unjudged` = 1); the planner
-    /// states them on the request's `CAPITAL_DECISION` link. Empty for every
-    /// other decision.
+    /// What the scan noted of the decision beside its guard (a fire promoted from the watch
+    /// list, the entry kernel's records); the planner states them on the request's
+    /// `CAPITAL_DECISION` link.
     pub notes: Vec<(&'static str, i128)>,
 }
 
@@ -1333,30 +1323,11 @@ impl ScanRuntime {
         self.apply_plans(planned, at, seq, cursor)
     }
 
-    /// STR-31 v1.15-b (lead 46): whether an open candidate on
-    /// `view.instrument` of a pair a ladder profile with `entry_hold = ON`
-    /// governs is held at the view — a pressure bar not yet released and a
-    /// decided session RVOL at or above the package's bar
-    /// ([`entry::hold_pressed`]: the feature layer's `setup_hold_pressure` and RVOL).
-    /// The runner hands it to the next management step, which withdraws the
-    /// instrument's unfilled leg-1 order (`manage.rs` `withdraw_held_entry`).
-    /// Reads only: changes nothing.
-    pub fn entry_hold_pressed(&self, view: &TruthView, bars: &BarStore, at: Pit4) -> bool {
-        let context = Context {
-            view,
-            bars,
-            calendar: bars.calendar(view.market),
-            at,
-            families: &self.families,
-        };
-        let candidates: Vec<(&Package, &CandidateRecord)> = self
-            .candidates
-            .open_for_instrument(&view.instrument)
-            .into_iter()
-            .filter(|record| record.scenario().is_some())
-            .filter_map(|record| Some((self.package_of(record.id()).ok()?, record)))
-            .collect();
-        entry::hold_pressed(&context, &candidates)
+    /// Retired with the T4 entry hold (FIX-1021 §2-3, 2026-10-21): no candidate is held, so no
+    /// view presses. The runner's `entry_holds` wiring that asks it (`runner.rs`, outside this
+    /// change) goes with this function and `InstrumentGates::entry_hold`.
+    pub fn entry_hold_pressed(&self, _: &TruthView, _: &BarStore, _: Pit4) -> bool {
+        false
     }
 
     /// The candidates whose entries are not evaluated (정민님 2026-10-20 "A·B·C 등급까지만 — 왜 D
@@ -1725,8 +1696,8 @@ enum CandidatePlan {
 /// How a decision ends.
 enum Finish {
     /// `row` is `Some` exactly when `marker` differs from the candidate's
-    /// marker; `marker` is the wait's no-trade code, or [`ENTRY_HELD_MARK`]
-    /// for a held fire (the row itself carries the reason) — prefixed
+    /// marker; `marker` is the wait's no-trade code, or [`ENTRY_CHASE_MARK`]
+    /// for a fire the chase cap held back (the row itself carries the reason) — prefixed
     /// `WATCH_BELOW_THRESHOLD:` (or `WATCH_STORY_WEAK:`) while the candidate waits on the watch list
     /// ([`watching`]).
     Wait {
@@ -2021,7 +1992,7 @@ fn wait(
     )
 }
 
-/// [`wait`] under `marker` ([`ENTRY_HELD_MARK`] for a held fire): the row
+/// [`wait`] under `marker` ([`ENTRY_CHASE_MARK`] for a chased fire): the row
 /// only when `marker` differs from the candidate's.
 #[allow(clippy::too_many_arguments)]
 fn marked_wait(
@@ -2936,9 +2907,7 @@ fn expiry_row(
 
 // ── entry intents and tape links ─────────────────────────────────────────────
 
-/// The draft of a trigger: `records` the entry kernel's, `(press, unjudged)` the T4 hold's notes
-/// ([`entry`]: the pressure with the session RVOL at the floor, the RVOL undecided).
-#[allow(clippy::too_many_arguments)]
+/// The draft of a trigger: `records` the entry kernel's.
 fn entry_intent(
     package: &Package,
     record: &CandidateRecord,
@@ -2947,7 +2916,6 @@ fn entry_intent(
     context: &Context<'_>,
     cursor: &mut u64,
     records: &[playbook_entry::Record],
-    (press, unjudged): (bool, bool),
 ) -> Result<EntryIntentDraft, PlanFailure> {
     let source = DraftSource {
         strategy_id: package.ir.identity.strategy_id.as_str(),
@@ -2965,12 +2933,6 @@ fn entry_intent(
     // §19 ④: read before the trigger clears the marker.
     if watching(record) {
         draft.notes.push((WATCH_PROMOTED_ON_RESCORE, 1));
-    }
-    if press {
-        draft.notes.push((SETUP_PRESS, 1));
-    }
-    if unjudged {
-        draft.notes.push((SETUP_HOLD_UNJUDGED, 1));
     }
     // CODEMAP A9: the playbook entry kernel's records of the fire (`close_location_ppm`,
     // `brk_pb`, `volume_climax`, …) — recorded on the decision, never a filter.

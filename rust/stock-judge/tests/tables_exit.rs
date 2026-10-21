@@ -378,7 +378,6 @@ fn the_starter_exit_is_wanted_until_a_sell_owns_the_way_out() {
             ("ladder_lot", pattern("TTTTTT")),
             ("lot_exiting_or_terminal", pattern("FFFFTT")),
             ("ca_suspect_active", pattern("FFFTFF")),
-            ("held_entry_withdrawal", pattern("FFFFFF")),
         ],
     )
     .expect("columns");

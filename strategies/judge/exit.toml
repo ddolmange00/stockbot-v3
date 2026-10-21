@@ -122,7 +122,7 @@ id = "x6"
 independent = true
 state = ["StarterExitWanted"]
 event = "mark"
-when = "NOT lot_exiting_or_terminal AND NOT ca_suspect_active AND NOT held_entry_withdrawal"
+when = "NOT lot_exiting_or_terminal AND NOT ca_suspect_active"
 do = ["sell.discretionary(THESIS_INVALIDATED)"]
 code = "THESIS_INVALIDATED"
 

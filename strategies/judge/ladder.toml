@@ -22,7 +22,7 @@
 
 [table]
 machine = "ladder"
-version = "ladder.2026-10-19.2"
+version = "ladder.2026-10-21.1"
 events = ["mark_rearm", "mark", "main_trigger", "main_sent", "pyramid_armed", "candidate_closed", "drain", "clock"]
 
 # ── a print (ladder_mark_step, ladder_step, rearm_legs) ─────────────────────────
@@ -48,25 +48,12 @@ when = "rung_is_pyramid AND NOT rung_is_persons_add AND mark_actionable AND mark
 do = ["cancel(ADD_OUT_OF_PROFIT)"]
 code = "ADD_OUT_OF_PROFIT"
 
-# l3 withdraws a resting entry the T4 hold presses: a profile lot's leg 1, and (FLOW-1018 §1-9,
-# lead 10-19) a single T4 entry its package's [entry] t4_hold holds - a lot with no ladder, so
-# the row stands before l2n.
-[[row]]
-id = "l3"
-event = "mark"
-when = "rung_is_entry AND held_entry_withdrawal"
-do = ["cancel(ENTRY_HOLD_WITHDRAWN)"]
-code = "ENTRY_HOLD_WITHDRAWN"
-
+# l3 / l3n (the T4 entry hold's withdrawal of a resting entry, ENTRY_HOLD_WITHDRAWN) are gone with
+# the hold (FIX-1021 §2-3, 2026-10-21): a fast fall re-prices leg 1 instead (entry_accel.rs).
 [[row]]
 id = "l2n"
 event = ["mark_rearm", "mark"]
 when = "NOT ladder_lot"
-
-[[row]]
-id = "l3n"
-event = ["mark_rearm", "mark"]
-when = "held_entry_withdrawal"
 
 [[row]]
 id = "l4"

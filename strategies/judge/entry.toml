@@ -12,13 +12,14 @@
 # (the draft, its three links and records) for ARMED -> TRIGGERED. The family gate refuses
 # only what would arm or trigger. A wait is written when its marker changes (marked_wait, the
 # effector); a wait of an X-model candidate may also weaken the scenario (scenario s7).
+# FIX-1021 (2026-10-21): the T4 entry hold and its ENTRY_HELD rows are gone - a resting entry
+# waits at E on the exchange, a fast fall re-prices leg 1 (stock-host composition/entry_accel.rs).
 # States: Watch - Armed - Triggered - OrderPending - Active (stock_domain EntryState).
 
 [table]
 machine = "entry"
-version = "entry.2026-10-14.1"
+version = "entry.2026-10-21.1"
 events = ["scan"]
-params = ["anticipatory_rvol_min"]
 
 [[row]]
 id = "blocked"
@@ -38,14 +39,6 @@ do = ["record(THESIS_INVALIDATED)", "candidate.close(THESIS_INVALIDATED)"]
 code = "THESIS_INVALIDATED"
 
 # ── WATCH ───────────────────────────────────────────────────────────────────────────
-
-[[row]]
-id = "w_held"
-state = ["Watch"]
-event = "scan"
-when = "NOT entry_can_arm AND entry_fire_held"
-do = ["record(ENTRY_HELD)"]
-code = "ENTRY_HELD"
 
 [[row]]
 id = "w_chase"
@@ -89,15 +82,6 @@ next = "Armed"
 # ── ARMED ───────────────────────────────────────────────────────────────────────────
 
 [[row]]
-id = "a_held"
-state = ["Armed"]
-event = "scan"
-when = "NOT entry_can_arm AND entry_fire_held"
-next = "Watch"
-do = ["record(ENTRY_HELD)"]
-code = "ENTRY_HELD"
-
-[[row]]
 id = "a_chase"
 state = ["Armed"]
 event = "scan"
@@ -114,14 +98,6 @@ when = "NOT entry_can_arm"
 next = "Watch"
 do = ["record(ENTRY_NOT_TRIGGERED)"]
 code = "ENTRY_NOT_TRIGGERED"
-
-[[row]]
-id = "a_held_armed"
-state = ["Armed"]
-event = "scan"
-when = "NOT entry_can_trigger AND entry_fire_held"
-do = ["record(ENTRY_HELD)"]
-code = "ENTRY_HELD"
 
 [[row]]
 id = "a_chase_armed"
