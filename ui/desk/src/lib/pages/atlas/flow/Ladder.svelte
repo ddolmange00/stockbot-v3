@@ -2,6 +2,8 @@
   /**
    * 흐름 지도 순위 — 지금 단계 항목을 서버 값으로 정렬(값의 순서일 뿐 점수 아님). 옛 시장 지도의 "업종 범례"를 대신한다.
    * 한 번 누름 = 선택(그래프와 같은 선택) · → = 안으로(종목이면 종목분석). 종목 단계는 전부 싣는다(그래프는 시총 큰 일부만).
+   * 종목 단계의 '걸친 섹터' 열 = 서버 `spans`(섹터 ETF 편입으로 걸친 다른 선언 섹터) + 거르개 [걸친 종목만] — 2026-10-21 옛 '여러 섹터에
+   * 걸친 종목' 보기를 이 열로 옮겼다(걸친 종목이 없는 단계면 열도 거르개도 없다).
    */
   import { mcapText } from '../view';
   import { axisWords, coordBlank, coords, coordText, quadrantAt, quadrantWords, shareText, streakAt, type Axes, type FlowItem, type LevelView, type SortKey } from './model';
@@ -15,9 +17,12 @@
     sort,
     mcapUnit,
     botCodes,
+    sectorName,
+    spansOnly,
     onsort,
     onselect,
     ondive,
+    onspans,
   }: {
     view: LevelView;
     items: FlowItem[];
@@ -27,10 +32,19 @@
     sort: SortKey;
     mcapUnit: string;
     botCodes: ReadonlySet<string>;
+    /** 섹터 id → 이름(서버 `sectors`). */
+    sectorName: (id: string) => string;
+    spansOnly: boolean;
     onsort: (s: SortKey) => void;
     onselect: (key: string) => void;
     ondive: (key: string) => void;
+    onspans: (on: boolean) => void;
   } = $props();
+
+  /** 걸친 종목이 있는 단계인가(종목 단계만 `spans` 가 찬다). */
+  const spanCount = $derived(view.level === 'FIELD' ? items.filter((it) => it.spans.length > 0).length : 0);
+  const withSpans = $derived(spanCount > 0);
+  const shown = $derived(withSpans && spansOnly ? items.filter((it) => it.spans.length > 0) : items);
 
   const KIND = { MARKET: '섹터', SECTOR: '분야', FIELD: '종목' } as const;
   const words = $derived(axisWords(axes));
@@ -60,24 +74,31 @@
       </select>
     </label>
   </div>
-  <div class="cols" aria-hidden="true"><span></span><span>이름</span><span>{words.x}</span><span>{words.y}</span><span>사분면</span><span></span></div>
+  {#if withSpans}
+    <label class="only">
+      <input type="checkbox" checked={spansOnly} onchange={(e) => onspans((e.currentTarget as HTMLInputElement).checked)} />
+      여러 섹터에 걸친 종목만 <span class="tnum">{spanCount}</span>
+    </label>
+  {/if}
+  <div class="cols" class:spans={withSpans} aria-hidden="true"><span></span><span>이름</span><span>{words.x}</span><span>{words.y}</span><span>사분면</span>{#if withSpans}<span>걸친 섹터</span>{/if}<span></span></div>
   <ol bind:this={list}>
-    {#each items as it, i (it.key)}
+    {#each shown as it, i (it.key)}
       {@const c = coords(it, axes)}
       {@const q = quadrantAt(it, axes)}
       {@const n = streakAt(it, axes)}
       <li data-key={it.key} aria-current={it.key === sel}>
-        <button type="button" class="row" onclick={() => onselect(it.key)}>
+        <button type="button" class="row" class:spans={withSpans} onclick={() => onselect(it.key)}>
           <span class="rk tnum">{i + 1}</span>
           <span class="nm">
             <b>{it.name}</b>
             <small>
-              {#if it.code}<span class="mono">{it.code}</span> · {/if}{it.shareBp !== null ? `비중 ${shareText(it.shareBp)}` : (mcapText(it.mcap, mcapUnit) ?? '시총 없음')}{it.count !== null ? ` · ${it.count.toLocaleString('ko-KR')}종목` : ''}{it.code && botCodes.has(it.code) ? ' · 후보·보유' : ''}{it.spans.length ? ` · 걸침 ${it.spans.length}` : ''}
+              {#if it.code}<span class="mono">{it.code}</span> · {/if}{it.shareBp !== null ? `비중 ${shareText(it.shareBp)}` : (mcapText(it.mcap, mcapUnit) ?? '시총 없음')}{it.count !== null ? ` · ${it.count.toLocaleString('ko-KR')}종목` : ''}{it.code && botCodes.has(it.code) ? ' · 후보·보유' : ''}
             </small>
           </span>
           <span class="v tnum tone-{tone(c.x)}" title={coordBlank(it, axes, 'x') ?? undefined}>{coordText(c.x, axes) ?? '—'}</span>
           <span class="v tnum tone-{tone(c.y)}" title={coordBlank(it, axes, 'y') ?? undefined}>{coordText(c.y, axes, 'y') ?? '—'}</span>
           <span class="q q-{q ?? 'none'}" title={n !== null ? `${n}거래일째` : undefined}>{q ? quadrantWords(q, axes).name : '—'}{#if n !== null}<small class="tnum">{n}일</small>{/if}</span>
+          {#if withSpans}<span class="sp">{it.spans.map(sectorName).join(' · ')}</span>{/if}
         </button>
         <button type="button" class="go" aria-label="{it.name} {it.kind === 'INSTRUMENT' ? '종목분석' : '안으로'}" onclick={() => ondive(it.key)}>→</button>
       </li>
@@ -137,8 +158,31 @@
     color: var(--ink3);
   }
 
+  .cols.spans,
+  .row.spans {
+    grid-template-columns: 18px minmax(0, 1fr) 58px 58px 38px minmax(64px, 0.7fr);
+  }
+
   .cols span:nth-child(n + 3) {
     text-align: right;
+  }
+
+  .cols.spans span:nth-child(6) {
+    text-align: left;
+  }
+
+  .only {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
+  .sp {
+    font-size: var(--fs-12);
+    color: var(--ink2);
+    overflow-wrap: anywhere;
   }
 
   ol {

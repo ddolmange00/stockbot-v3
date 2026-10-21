@@ -12,20 +12,15 @@ import {
   quadrantAt,
   seriesAt,
   streakAt,
-  bridgeRows,
-  centerCandidates,
   coords,
   decomposition,
   drawable,
   findRows,
   levelView,
-  missingKinds,
   pathOfName,
   pathOfRow,
   quadrantOf,
-  relationsOf,
   ROOT,
-  rowVs,
   sortItems,
   summarize,
   validPath,
@@ -170,8 +165,6 @@ describe('흐름 지도 단계', () => {
     expect(at5(0)).toEqual({ window: 5, ret: 1.2, vs: -0.4, blank: null, rank: null });
     expect(at5(1)?.blank).toBe('기준일 봉 없음');
     expect(at5(2)).toEqual({ window: 5, ret: null, vs: null, blank: '이 창 값 없음', rank: null });
-    expect(rowVs(doc5.rows[0], 5, 'vs_sector')).toBe(0.1);
-    expect(rowVs(doc5.rows[0], 60, 'vs_field')).toBe(0.3);
   });
 
   it('섹터·분야 비중은 서버 share_of_parent_bp 와 사유 그대로(§21.3 I), 이전 서버면 null', () => {
@@ -243,37 +236,6 @@ describe('수익 분해 = 서버 조각 나열', () => {
     const d = decomposition(doc, { sector: 'IT', field: 0, row: 2 }, 20);
     expect(d.rows[3]).toMatchObject({ value: null, blank: '기준일 봉 없음' });
     expect(d.total.value).toBeNull();
-  });
-});
-
-describe('걸친 종목 · 관계', () => {
-  it('걸친 종목 = spans 가 있는 행, 범위에 따라 거른다', () => {
-    expect(bridgeRows(doc, ROOT).map((b) => b.code)).toEqual(['035420', '005930']);
-    expect(bridgeRows(doc, { sector: 'FIN', field: null }).map((b) => b.code)).toEqual(['035420', '005930']);
-    expect(bridgeRows(doc, { sector: 'IT', field: 1 }).map((b) => b.code)).toEqual(['035420']);
-    expect(bridgeRows(doc, ROOT)[1]).toMatchObject({ home: 'IT', spans: ['FIN'] });
-  });
-
-  it('관계 = 같은 분야 동종(시총 순) + 서버 선, 공급·고객은 서버 사유 그대로', () => {
-    const r = relationsOf(doc, 0);
-    expect(r.peers.map((i) => doc.rows[i].code)).toEqual(['000660', '042700']);
-    expect(r.edges).toHaveLength(1);
-    expect(r.edges[0]).toMatchObject({ kind: 'SAME_ISSUER', row: null });
-    // 공급·고객은 따로 — a = 파는 쪽 기준으로 가운데(005930)에서 본 공급사·고객, 같은 상대 두 선은 하나로(양쪽 공시).
-    expect(r.supply.map((x) => [x.other.code, x.side, x.disclosedBy, x.provenance])).toEqual([
-      ['105560', 'customer', 'center', 'THIRD_PARTY_EXTRACTION'], // 시총 300
-      ['000660', 'supplier', 'both', 'THIRD_PARTY_EXTRACTION'], // 시총 250
-    ]);
-    // 반대편에서 보면 방향이 뒤집힌다.
-    expect(relationsOf(doc, 1).supply.map((x) => [x.other.code, x.side])).toEqual([['005930', 'customer']]);
-    expect(missingKinds(doc, ['SUPPLY_CHAIN', 'CUSTOMER', 'SAME_ISSUER'])).toEqual([
-      { kind: 'SUPPLY_CHAIN', label: '공급망', reason: '공시 원문에서 공급 관계를 뽑는 생산자가 없음' },
-    ]);
-  });
-
-  it('가운데 후보 = 범위 안 시총 큰 순', () => {
-    expect(centerCandidates(doc, ROOT, 3).map((i) => doc.rows[i].code)).toEqual(['005930', '105560', '000660']);
-    expect(centerCandidates(doc, { sector: 'IT', field: null }).map((i) => doc.rows[i].code)).toEqual(['005930', '000660', '035420', '042700']);
   });
 });
 

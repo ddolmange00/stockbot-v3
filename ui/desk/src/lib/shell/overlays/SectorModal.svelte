@@ -92,7 +92,7 @@
   /** 흐름 지도(§5.7.2)로 — 국장은 섹터 이름이 지도 분야·섹터 이름과 글자가 같으면 그 단계로 연다(짐작해 잇지 않음). */
   function openMap() {
     overlays.close(entry.id, false);
-    router.navigate(market === 'KR' ? `/brief/flow/KR/${encodeURIComponent(sector)}` : `/brief/flow/${market === 'US' ? 'US' : 'KR'}`);
+    router.navigate(market === 'KR' ? `/brief/map/KR/${encodeURIComponent(sector)}?view=flow` : `/brief/map/${market === 'US' ? 'US' : 'KR'}?view=flow`);
   }
 </script>
 

@@ -10,6 +10,9 @@
    * 순매수 ÷ 직전 분기 섹터 가치 %, 원 넓이 = 그 분기 섹터 보유 가치, 색 = 비중 변화 부호, 꼬리 · 재생 = 분기. 섹터 안 · 못 받음 · 국장 =
    * 창 차이로 그리고 사유 한 줄. 사분면은 두 부호를 말로 옮길 뿐(판정 이름 없음).
    * 옛 시장 지도의 구획은 §5.7.1 표대로 모두 옮겼다(요약 수치·출처·검색·선택 종목 패널·연결 기준·형식 결함·러너 원천).
+   * 2026-10-21(정민님 "흐름·회전 탭이 왜 또 있지"): 브리핑 › 시장 지도의 흐름 보기 하나로. 표시 전환 = [회전 산점도 · 일별 히트맵 · 분기 펀드]
+   * (일별 히트맵 = `RotationHeatmap`, 섹터 · 분야 단계만). 안쪽 탭 둘은 지웠다 — 공급·경쟁 관계 = 종목을 고르면 아래 상세의 [관계망에서 보기],
+   * 여러 섹터에 걸친 종목 = 순위 목록의 '걸친 섹터' 열 · 거르개.
    */
   import { NO_REASON, reasonText } from '../../../blank';
   import { demandTopics, desk, requestRotation } from '../../../data/client.svelte';
@@ -34,7 +37,6 @@
   import RunnerSectors from '../RunnerSectors.svelte';
   import { atlasSelection } from '../selection.svelte';
   import { mcapText } from '../view';
-  import BridgeView from './BridgeView.svelte';
   import Detail from './Detail.svelte';
   import FlowCanvas from './FlowCanvas.svelte';
   import Ladder from './Ladder.svelte';
@@ -43,7 +45,6 @@
     attachRotation,
     axisWindows,
     axisWords,
-    bridgeRows,
     coordBlank,
     coords,
     coordText,
@@ -66,10 +67,10 @@
     type FlowPath,
     type FundSeries,
   } from './model';
-  import RelView from './RelView.svelte';
+  import RotationHeatmap from '../rotation/RotationHeatmap.svelte';
   import { untrack, type Snippet } from 'svelte';
   import { DRAW_LIMIT, sceneOf, type SceneBuild } from './scene';
-  import { flowState, type FlowView } from './state.svelte';
+  import { flowState, type FlowBasis } from './state.svelte';
 
   const MARKETS = [
     { id: 'KR', label: '국장' },
@@ -89,11 +90,11 @@
   const doc = $derived<SectorGraphData | null>(gState.env?.data ?? null);
   const map = $derived<MarketMapData | null>(mState.env?.data ?? null);
 
-  // 주소로 온 자리(/brief/flow/:market(/:이름) — 브리핑 섹터 구역·섹터 퀵, §5.7.2 · 옛 /atlas/map/:market) → 한 번 맡긴다.
+  // 주소로 온 자리(/brief/map/:market(/:이름)?view=flow — 브리핑 섹터 구역·섹터 퀵, §5.7.2 · 옛 /brief/flow · /atlas/map/:market) → 한 번 맡긴다.
   let lastEntry = '';
   $effect(() => {
     const r = router.route;
-    if (r.kind !== 'page' || r.page !== 'brief' || r.tab !== 'flow' || (r.market !== 'KR' && r.market !== 'US')) return;
+    if (r.kind !== 'page' || r.page !== 'brief' || r.tab !== 'map' || (r.market !== 'KR' && r.market !== 'US')) return;
     const k = `${r.market}|${r.symbol ?? ''}`;
     if (k === lastEntry) return;
     lastEntry = k;
@@ -131,6 +132,11 @@
   });
 
   const path = $derived<FlowPath>(doc ? validPath(doc, flowState.path) : ROOT);
+  /** 일별 히트맵은 섹터 · 분야 행만 있다 — 종목 단계(분야 안)에서는 회전 산점도로 그린다. */
+  const heatOk = $derived(path.field === null);
+  const useHeat = $derived(flowState.basis === 'heatmap' && heatOk);
+  /** 산점도가 쓰는 축(히트맵을 골랐지만 종목 단계면 회전). */
+  const scatter = $derived<'rotation' | 'fund'>(flowState.basis === 'fund' ? 'fund' : 'rotation');
   const axesW = $derived(doc ? axisWindows(doc) : { long: 60, short: 20 });
   const windows = $derived(doc ? windowsOf(doc) : [20, 60]);
   const win = $derived(windows.includes(flowState.window) ? flowState.window : axesW.short);
@@ -146,13 +152,13 @@
   const rotKey = $derived(rotReq && doc ? `${rotReq.market}|${doc.as_of ?? ''}|${rotReq.parent.kind}:${'id' in rotReq.parent ? rotReq.parent.id : ''}` : null);
   let rotCache = $state<Record<string, RotationOutcome | 'pending'>>({});
   $effect(() => {
-    if (flowState.basis !== 'rotation' || !rotReq || !rotKey || rotCache[rotKey]) return;
+    if (scatter !== 'rotation' || useHeat || !rotReq || !rotKey || rotCache[rotKey]) return;
     const key = rotKey;
     rotCache = { ...rotCache, [key]: 'pending' };
     void requestRotation(rotReq).then((o) => (rotCache = { ...rotCache, [key]: o }));
   });
   const rotOutcome = $derived(rotKey ? rotCache[rotKey] : undefined);
-  const rotPending = $derived(flowState.basis === 'rotation' && (rotOutcome === undefined || rotOutcome === 'pending'));
+  const rotPending = $derived(scatter === 'rotation' && !useHeat && (rotOutcome === undefined || rotOutcome === 'pending'));
   const rot = $derived<RotationData | null>(rotOutcome && rotOutcome !== 'pending' && rotOutcome.kind === 'ready' && rotOutcome.env.data.status === 'READY' ? rotOutcome.env.data : null);
   /** 칸 값이 null 일 때 — 문서가 준비 안 됐으면 그 사유·상태, 준비됐으면 서버 blank_reason(없으면 사유 없음). */
   const docReason = (d: SectorGraphData) => reasonText(d.status === 'READY' ? null : d.blank_reason, d.status === 'READY' ? null : d.status);
@@ -164,11 +170,11 @@
   });
   /** 회전을 보이지 못한 사유(창 보기로 돌아감). */
   const rotFail = $derived.by((): string | null => {
-    if (flowState.basis !== 'rotation' || !rotOutcome || rotOutcome === 'pending') return null;
+    if (scatter !== 'rotation' || !rotOutcome || rotOutcome === 'pending') return null;
     if (rotOutcome.kind === 'error') return describeError(rotOutcome.error);
     return rotOutcome.env.data.status === 'READY' ? null : (rotOutcome.env.data.blank_reason ?? '회전 문서가 NOT_READY');
   });
-  const useRot = $derived(flowState.basis === 'rotation' && rot !== null);
+  const useRot = $derived(scatter === 'rotation' && rot !== null);
 
   // ── 분기 펀드 포지셔닝(§26.4) — 시장 단계(섹터)만, 축을 고를 때 한 번(시장마다 한 벌 — 섹터 상세 · 브리핑 모달과 나눠 씀). 국장은 생산 전. ──
   $effect(() => {
@@ -301,7 +307,6 @@
   const sorted = $derived(view ? sortItems(view.items, flowState.sort, axes) : []);
   const order = $derived(sorted.filter((it) => build?.scene.items.some((s) => s.key === it.key)).map((it) => it.key));
   const summary = $derived(view ? summarize(view, axes) : null);
-  const bridges = $derived(doc ? bridgeRows(doc, path) : []);
 
   // 전환 요청 — 단계가 바뀔 때만(seq). 값이 새로 오면 그대로 바꾼다.
   let motion = $state<{ how: 'in' | 'out' | 'morph' | 'none'; key: string | null; seq: number }>({ how: 'in', key: null, seq: 0 });
@@ -344,8 +349,6 @@
   function setMarket(m: AtlasMarket): void {
     if (m === market) return;
     atlasSelection.market = m;
-    flowState.peek = null;
-    flowState.relCenter = null;
     go(ROOT, null, 'in');
   }
 
@@ -355,8 +358,6 @@
     const m = market;
     untrack(() => {
       if (seenMarket !== null && seenMarket !== m) {
-        flowState.peek = null;
-        flowState.relCenter = null;
         go(ROOT, null, 'in');
       }
       seenMarket = m;
@@ -365,7 +366,7 @@
 
   // Esc = 위로(입력 칸 밖에서).
   function onKey(e: KeyboardEvent): void {
-    if (e.key !== 'Escape' || flowState.view !== 'flow') return;
+    if (e.key !== 'Escape' || useHeat) return;
     const t = e.target as HTMLElement | null;
     if (t?.closest('input, textarea, [role=dialog]')) return;
     if (path.sector === null) return;
@@ -379,7 +380,7 @@
   function pick(row: number): void {
     if (!doc) return;
     const r = doc.rows[row];
-    flowState.view = 'flow';
+    if (flowState.basis === 'heatmap') flowState.basis = 'rotation';
     go(pathOfRow(doc, row), `I:${r.code}`, 'none');
     query = '';
   }
@@ -445,18 +446,38 @@
     return it.kind === 'SECTOR' ? '분야 보기' : it.kind === 'FIELD' ? '종목 보기' : '종목분석';
   }
 
-  const TABS: { id: FlowView; label: string }[] = [
-    { id: 'flow', label: '흐름 지도' },
-    { id: 'bridge', label: '여러 섹터에 걸친 종목' },
-    { id: 'rel', label: '공급·경쟁 관계' },
-  ];
+  /** 흐름의 표시 전환 — 일별 히트맵은 섹터 · 분야 단계에서만 고를 수 있다. */
+  const BASES = $derived<{ id: FlowBasis; label: string }[]>([
+    { id: 'rotation', label: '회전 산점도' },
+    ...(heatOk ? [{ id: 'heatmap' as const, label: '일별 히트맵' }] : []),
+    { id: 'fund', label: '분기 펀드' },
+  ]);
+  const basisShown = $derived<FlowBasis>(flowState.basis === 'heatmap' && !heatOk ? 'rotation' : flowState.basis);
+  const sectorName = (id: string) => doc?.sectors.find((x) => x.id === id)?.name ?? id;
 </script>
+
+{#snippet flowControls()}
+  {#if controls}{@render controls()}{:else}<Segmented label="시장" options={MARKETS} value={market} onchange={setMarket} />{/if}
+  <Segmented
+    label="표시"
+    options={BASES}
+    value={basisShown}
+    onchange={(v) => {
+      stopPlay();
+      flowState.t = null;
+      flowState.basis = v;
+    }}
+  />
+{/snippet}
 
 <svelte:window onkeydown={onKey} />
 
 <div class="flow">
   {#if !doc && gState.kind === 'error'}
     <ErrorState error={gState.error} retryAt={gState.retryAt} pending={false} />
+  {:else if useHeat}
+    <!-- 일별 히트맵(표시 전환) — 섹터 행 · 분야 펼침, 요약은 히트맵 맨 위 한 줄. 들어와 있던 섹터는 펼친 채로. -->
+    {#key `${market}|${path.sector ?? ''}`}<RotationHeatmap {market} focus={path.sector} controls={flowControls} />{/key}
   {:else if !doc || !view || !display || !summary}
     <div class="sk"><SkLines lines={10} /></div>
   {:else}
@@ -505,21 +526,7 @@
         {/if}
       </nav>
       <div class="controls">
-        {#if controls}{@render controls()}{:else}<Segmented label="시장" options={MARKETS} value={market} onchange={setMarket} />{/if}
-        <Segmented
-          label="축"
-          options={[
-            { id: 'rotation', label: '상대 추세 회전' },
-            { id: 'windows', label: `${axesW.long}·${axesW.short}세션 차이` },
-            { id: 'fund', label: '분기 펀드 포지셔닝' },
-          ]}
-          value={flowState.basis}
-          onchange={(v) => {
-            stopPlay();
-            flowState.t = null;
-            flowState.basis = v as 'rotation' | 'windows' | 'fund';
-          }}
-        />
+        {@render flowControls()}
         <Segmented label={useRot ? '순위 창' : '색·순위 창'} options={windows.map((w) => ({ id: String(w), label: `${w}세션` }))} value={String(win)} onchange={(v) => (flowState.window = Number(v))} />
         <label class="search">
           <span class="sr">종목 찾기</span>
@@ -563,25 +570,10 @@
 
     <div class="work">
       <section class="stage" aria-label="흐름 지도">
-        <div class="tabs" role="tablist" aria-label="보기">
-          {#each TABS as t (t.id)}
-            <button type="button" role="tab" aria-selected={flowState.view === t.id} onclick={() => (flowState.view = t.id)}>
-              {t.label}{#if t.id === 'bridge'}<span class="cnt tnum">{bridges.length}</span>{/if}
-            </button>
-          {/each}
-        </div>
         <div class="views">
-          <div class="pane" class:off={flowState.view !== 'flow'}>
-            <FlowCanvas scene={display.build.scene} motion={display.motion} sel={flowState.sel} {order} {tipFor} {diveLabel} onselect={select} ondive={dive} />
-          </div>
-          {#if flowState.view === 'bridge'}
-            <div class="pane over"><BridgeView {doc} {path} rows={bridges} window={win} onpeek={(c) => (flowState.peek = c)} onopen={(row) => { flowState.view = 'flow'; go(pathOfRow(doc, row), `I:${doc.rows[row].code}`, 'none'); }} /></div>
-          {:else if flowState.view === 'rel'}
-            <div class="pane over"><RelView {doc} {path} window={win} onpeek={(c) => (flowState.peek = c)} onopen={(row) => { flowState.view = 'flow'; go(pathOfRow(doc, row), `I:${doc.rows[row].code}`, 'none'); }} /></div>
-          {/if}
+          <FlowCanvas scene={display.build.scene} motion={display.motion} sel={flowState.sel} {order} {tipFor} {diveLabel} onselect={select} ondive={dive} />
         </div>
 
-        {#if flowState.view === 'flow'}
           <div class="under">
             {#if useRot && rot}
               <div class="scrub">
@@ -640,7 +632,6 @@
             {#if display.build.unplaced.length}
               <p class="dim" use:tip={display.build.unplaced.map((u) => `${u.name}: ${coordBlank(u, axes, 'y') ?? coordBlank(u, axes, 'x') ?? '값 없음'}`).join('\n')}>{useFund ? '분기 펀드 포지셔닝 값이 없어' : useRot ? '상대 추세 값이 없어' : '창 값이 없어'} 그림에 못 올림 {display.build.unplaced.length} — {display.build.unplaced.slice(0, 6).map((u) => u.name).join(', ')}{display.build.unplaced.length > 6 ? ' 외' : ''}</p>
             {/if}
-            {#if !useRot && !useFund}<ContractGap field="꼬리·지난 시점 재생·사분면 체류 일수" reason={flowState.basis === 'rotation' ? '상대 추세 회전을 받지 못함(위 사유)' : flowState.basis === 'fund' ? '분기 펀드 포지셔닝을 그리지 못함(위 사유)' : '창 차이 보기 — 꼬리·재생은 상대 추세 회전 보기에서'} compact />{/if}
             {#if !windows.includes(5)}<ContractGap field="5세션 창" reason="서버 창이 20·60세션뿐(이전 판 서버)" compact />{/if}
             {#if view.level !== 'FIELD' && doc.share_coverage === null}<ContractGap field="{view.parent.name} 안 비중 %" reason="섹터·분야 단계 부모 안 비중을 싣지 않는 이전 판 서버 — 원 넓이는 서버 시총 합" compact />{/if}
             <p class="legend">
@@ -654,7 +645,6 @@
               {#if view.level === 'FIELD'}<span>점선 고리 = 봇 후보·보유</span><span>둘레 점 = 걸친 섹터 수</span>{/if}<span>▶ = 그림 범위 밖</span>
             </p>
           </div>
-        {/if}
 
         <div class="sources">
           <p>
@@ -695,13 +685,13 @@
       </section>
 
       <aside class="ladder-col">
-        <Ladder {view} items={sorted} {axes} window={win} sel={flowState.sel} sort={flowState.sort} mcapUnit={doc.mcap_unit} {botCodes} onsort={(s) => (flowState.sort = s)} onselect={select} ondive={dive} />
+        <Ladder {view} items={sorted} {axes} window={win} sel={flowState.sel} sort={flowState.sort} mcapUnit={doc.mcap_unit} {botCodes} {sectorName} spansOnly={flowState.spansOnly} onsort={(s) => (flowState.sort = s)} onselect={select} ondive={dive} onspans={(on) => (flowState.spansOnly = on)} />
       </aside>
     </div>
 
     {#if doc.rs_runner}<RunnerSectors block={doc.rs_runner} />{/if}
 
-    <Detail {doc} {map} {path} {view} {axes} window={win} sel={flowState.view === 'flow' ? selItem : null} peek={flowState.view === 'flow' ? null : flowState.peek} onjump={(p, key) => { flowState.view = 'flow'; go(p, key, 'none'); }} />
+    <Detail {doc} {map} {path} {view} {axes} window={win} sel={selItem} />
     </div>
   {/if}
 </div>
@@ -864,60 +854,9 @@
     min-width: 0;
   }
 
-  .tabs {
-    display: flex;
-    gap: 20px;
-    border-bottom: 1px solid var(--line);
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  .tabs button {
-    position: relative;
-    height: 36px;
-    font-size: var(--fs-14);
-    color: var(--ink3);
-    white-space: nowrap;
-  }
-
-  .tabs button[aria-selected='true'] {
-    color: var(--ink);
-    font-weight: 600;
-  }
-
-  .tabs button[aria-selected='true']::after {
-    content: '';
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: -1px;
-    height: 2px;
-    background: var(--ink);
-  }
-
-  .cnt {
-    margin-left: 5px;
-    font-size: var(--fs-12);
-    color: var(--ink3);
-  }
-
   .views {
     position: relative;
     height: clamp(440px, calc(100vh - 360px), 660px);
-  }
-
-  .pane {
-    position: absolute;
-    inset: 0;
-  }
-
-  .pane.off {
-    visibility: hidden;
-  }
-
-  .pane.over {
-    background: var(--bg);
-    overflow: auto;
   }
 
   .under,

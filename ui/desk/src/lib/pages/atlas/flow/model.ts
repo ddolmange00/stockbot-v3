@@ -8,7 +8,7 @@
  * 부모 안 비중(§21.3 I)은 단계마다 서버 `share_of_parent_bp` 그대로 — 이전 서버면 종목만(`w_field_bp`).
  * 5세션 창(§21.3 E)은 서버가 싣는 대로(종목 행 `w5`) — 이전 서버면 그 창이 없다.
  */
-import type { AtlasMarket, GraphEdge, GraphGroupRs, GraphRow, SectorGraphData } from '../../../data/atlas';
+import type { AtlasMarket, GraphGroupRs, GraphRow, SectorGraphData } from '../../../data/atlas';
 import type { RotationData, RotationGap } from '../../../data/atlasRotation';
 import { pctText } from '../graph';
 
@@ -175,12 +175,6 @@ function pairAt<T>(pair: readonly [T, T] | null, window: number): T | null {
   if (!pair) return null;
   const i = PAIR_WINDOWS.indexOf(window as 20 | 60);
   return i < 0 ? null : pair[i];
-}
-
-/** 종목 행의 그 창 부모 대비 %p(서버) — 분야 대비 · 섹터 대비. 창 5 는 `w5`. */
-export function rowVs(row: GraphRow, window: number, basis: 'vs_field' | 'vs_sector'): number | null {
-  if (window === 5) return row.w5 ? row.w5[basis] : null;
-  return pairAt(row[basis], window);
 }
 
 function rowWindow(doc: SectorGraphData, row: GraphRow, window: number): WindowValue {
@@ -493,133 +487,6 @@ export function decomposition(
     total = { label: row.name, value: v.ret, blank: v.blank };
   }
   return { rows, total };
-}
-
-/** 여러 섹터에 걸친 종목 한 줄 — 자기 분야의 섹터 + 섹터 ETF 편입으로 걸친 섹터(서버 `spans`). */
-export interface BridgeRow {
-  row: number;
-  code: string;
-  name: string;
-  mcap: number | null;
-  /** 자기 분야의 섹터 id(없으면 null). */
-  home: string | null;
-  field: number;
-  spans: string[];
-}
-
-/** 지금 단계 범위에서 걸친 종목 — 시장 = 전부 · 섹터 = 그 섹터가 자기 섹터이거나 걸친 섹터 · 분야 = 그 분야. 걸친 섹터 많은 순 → 시총 순. */
-export function bridgeRows(doc: SectorGraphData, path: FlowPath): BridgeRow[] {
-  const out: BridgeRow[] = [];
-  doc.rows.forEach((r, i) => {
-    const spans = r.spans ?? [];
-    if (!spans.length) return;
-    const home = doc.fields[r.field]?.sector ?? null;
-    if (path.field !== null) {
-      if (r.field !== path.field) return;
-    } else if (path.sector !== null) {
-      if (home !== path.sector && !spans.includes(path.sector)) return;
-    }
-    out.push({ row: i, code: r.code, name: r.name, mcap: r.mcap, home, field: r.field, spans });
-  });
-  return out.sort((a, b) => b.spans.length - a.spans.length || (b.mcap ?? -1) - (a.mcap ?? -1) || a.code.localeCompare(b.code));
-}
-
-/** 관계 보기 가운데 후보 — 지금 단계 범위의 시총 큰 종목(값의 순서). */
-export function centerCandidates(doc: SectorGraphData, path: FlowPath, limit = 10): number[] {
-  const idx: number[] = [];
-  doc.rows.forEach((r, i) => {
-    if (path.field !== null && r.field !== path.field) return;
-    if (path.field === null && path.sector !== null && doc.fields[r.field]?.sector !== path.sector) return;
-    idx.push(i);
-  });
-  return idx.sort((a, b) => (doc.rows[b].mcap ?? -1) - (doc.rows[a].mcap ?? -1) || doc.rows[a].code.localeCompare(doc.rows[b].code)).slice(0, limit);
-}
-
-export interface SupplyLink {
-  /** 상대 종목 행(이 지도에 있으면). */
-  row: number | null;
-  other: { market: AtlasMarket; code: string; name: string | null };
-  /** 상대가 가운데 기업의 공급사인가 · 고객인가. */
-  side: 'supplier' | 'customer';
-  /** 누가 밝혔나 — 가운데 기업 · 상대 · 둘 다(서버 `disclosed_by` 를 가운데 기준으로 읽음). */
-  disclosedBy: 'center' | 'other' | 'both';
-  provenance: string | null;
-  quality: string | null;
-  period: string | null;
-  basis: string | null;
-}
-
-export interface Relations {
-  center: number;
-  /** 같은 분야 종목(시총 큰 순, 자기 제외). */
-  peers: number[];
-  peersTotal: number;
-  /** 같은 발행사·연계 자산(서버 선). */
-  edges: { kind: GraphEdge['kind']; other: { market: AtlasMarket; code: string; name: string | null }; basis: string | null; evidence_url: string | null; review_state: string | null; row: number | null }[];
-  /** 공급·고객(서버 선 — 미장 제3자 언어모델 추출). 상대마다 하나(두 쪽이 다 밝혔으면 `both`), 시총 큰 순. */
-  supply: SupplyLink[];
-}
-
-export function relationsOf(doc: SectorGraphData, center: number, peerLimit = 8): Relations {
-  const c = doc.rows[center];
-  const same = doc.rows
-    .map((r, i) => ({ r, i }))
-    .filter(({ r, i }) => r.field === c.field && i !== center)
-    .sort((a, b) => (b.r.mcap ?? -1) - (a.r.mcap ?? -1) || a.r.code.localeCompare(b.r.code));
-  const byCode = new Map(doc.rows.map((r, i) => [r.code, i]));
-  const touching = doc.edges.filter((e) => (e.a.market === doc.market && e.a.code === c.code) || (e.b.market === doc.market && e.b.code === c.code));
-  const supplyMap = new Map<string, SupplyLink>();
-  for (const e of touching) {
-    if (e.kind !== 'SUPPLY_CHAIN' && e.kind !== 'CUSTOMER') continue;
-    // a = 파는 쪽, b = 사는 쪽. 가운데가 b 면 상대는 공급사, a 면 상대는 고객.
-    const centerIsA = e.a.market === doc.market && e.a.code === c.code;
-    const other = centerIsA ? e.b : e.a;
-    const side: SupplyLink['side'] = centerIsA ? 'customer' : 'supplier';
-    const by: SupplyLink['disclosedBy'] = e.disclosed_by === null ? 'other' : (e.disclosed_by === 'a') === centerIsA ? 'center' : 'other';
-    const key = `${side}|${other.market}:${other.code}`;
-    const held = supplyMap.get(key);
-    if (held) {
-      if (held.disclosedBy !== by) held.disclosedBy = 'both';
-      continue;
-    }
-    supplyMap.set(key, {
-      row: other.market === doc.market ? (byCode.get(other.code) ?? null) : null,
-      other,
-      side,
-      disclosedBy: by,
-      provenance: e.provenance,
-      quality: e.quality,
-      period: e.period,
-      basis: e.basis,
-    });
-  }
-  const supply = [...supplyMap.values()].sort((x, y) => (y.row !== null ? (doc.rows[y.row].mcap ?? -1) : -1) - (x.row !== null ? (doc.rows[x.row].mcap ?? -1) : -1) || x.other.code.localeCompare(y.other.code));
-  const edges = touching
-    .filter((e) => e.kind === 'SAME_ISSUER' || e.kind === 'LINKED')
-    .map((e) => {
-      const other = e.a.market === doc.market && e.a.code === c.code ? e.b : e.a;
-      return {
-        kind: e.kind,
-        other,
-        basis: e.basis,
-        evidence_url: e.evidence_url,
-        review_state: e.review_state,
-        row: other.market === doc.market ? (byCode.get(other.code) ?? null) : null,
-      };
-    });
-  return { center, peers: same.slice(0, peerLimit).map((x) => x.i), peersTotal: same.length, edges, supply };
-}
-
-/** 공급·고객처럼 생산자가 없는 관계선 — 서버 `edge_kinds` 의 상태·사유 그대로. */
-export function missingKinds(doc: SectorGraphData, kinds: readonly string[]): { kind: string; label: string; reason: string }[] {
-  return doc.edge_kinds
-    .filter((k) => kinds.includes(k.kind))
-    .map((k) => {
-      const m = k.markets.find((x) => x.market === doc.market) ?? null;
-      if (m && m.status === 'OK') return null;
-      return { kind: k.kind, label: k.label, reason: m?.blank_reason ?? `${k.label} — ${m?.status ?? '상태 없음'}` };
-    })
-    .filter((x): x is { kind: string; label: string; reason: string } => x !== null);
 }
 
 /** 검색 — 이름·코드에 글자가 든 종목 행(서버 순서, 최대 `limit`). */

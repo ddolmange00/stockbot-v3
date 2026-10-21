@@ -107,13 +107,17 @@
 
 오늘 시장은 어떤가, 무엇을 봐야 하나
 
-서브탭: **오늘 보드**(기본) · 캘린더·매크로 · 이벤트 · 세션 리포트
+서브탭(2026-10-21 정보구조 v2 · FIX-1021 B3): **오늘**(기본) · 시장 지도 · 관계망 · 매크로 · 캘린더 · 이벤트.
+시장 지도 = 보기 둘 [지도 · 흐름](주소 `?view=map|flow`, 브라우저 저장 한 열쇠). 흐름 = 흐름 지도 하나, 표시 전환 [회전 산점도 · 일별 히트맵 · 분기 펀드]
+(일별 히트맵 = 섹터 로테이션, 섹터 · 분야 단계만 · 분기 펀드 = 시장 단계만). 옛 흐름·회전 탭(같은 지도를 두 탭이 마운트)은 지웠고 `/brief/flow(/:시장(/:이름))` 는
+`/brief/map(/:시장(/:이름))?view=flow` 로 넘긴다. 흐름 지도 안쪽 탭도 지웠다 — 공급·경쟁 관계 = 종목 선택 → 상세 [관계망에서 보기](관계망이 그 종목 중심),
+여러 섹터에 걸친 종목 = 순위 목록의 '걸친 섹터' 열 + [걸친 종목만] 거르개(종목 단계).
 
 #### 2 · 자동매매
 
 봇이 지금 무엇을 하고, 돈은 어디에 있나
 
-서브탭: **국장**(기본) · 미장 · 포트폴리오 · 복기·검증
+서브탭(v2): **셋업**(기본) · 포트폴리오 · 복기·검증. 시장 [국장 · 미장]은 페이지 맨 위 한 곳.
 
 #### 3 · 시장 후보
 
@@ -149,7 +153,7 @@
 
 | 페이지 | 주소 | 시장 선택 |
 |---|---|---|
-| 브리핑 | /brief · /brief/calendar · /brief/events · /brief/reports | 페이지 상단 [통합 · 국장 · 미장], 주소 `?m=kr\|us` |
+| 브리핑 | /brief · /brief/map(?view=map·flow, 흐름 진입 /brief/map/:시장(/:이름)) · /brief/graph · /brief/macro · /brief/calendar · /brief/events (옛 /brief/flow → 시장 지도 흐름 · /brief/reports → 오늘) | 페이지 상단 [국장 · 미장], 주소 `?m=kr\|us` |
 | 자동매매 | /auto/kr · /auto/us · /auto/portfolio · /auto/review | 서브탭이 곧 시장 |
 | 시장 후보 | /discover/setups(?s=all·watch·candidate·held) · /discover/watch · /discover/screener (옛 /discover/candidates · /discover/botwatch → 셋업 칩) | [국장 218 · 미장 25] 카운트 토글 |
 | 종목분석 | /analysis/:market/:symbol/:tab | 종목이 시장을 정함(UI가 추정하지 않음) |

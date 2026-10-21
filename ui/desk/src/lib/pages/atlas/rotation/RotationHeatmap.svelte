@@ -1,11 +1,12 @@
 <script lang="ts">
   /**
-   * 로테이션 히트맵(DESK-1018 §3.6 · C9′ `ui.sector_rotation.v1`) — 시장 지도의 세 번째 보기 [지도 · 흐름 · 로테이션].
+   * 로테이션 히트맵(DESK-1018 §3.6 · C9′ `ui.sector_rotation.v1`) — 시장 지도 › 흐름의 표시 전환 [회전 산점도 · 일별 히트맵 · 분기 펀드]
+   * 중 일별 히트맵(섹터 · 분야 단계만 — 종목 행은 없다, 2026-10-21 흐름·회전 탭 합침).
    * 행 = 섹터(누르면 그 섹터의 분야가 펼쳐짐), 열 = 최근 세션(머리 [일별 · 5세션 묶음]), 칸 = 그 세션 시장 대비 %p — 한국 관례 빨강 위 · 파랑 아래,
    * 0 근처 무채색의 연속 발산 색. 행 끝 = 5·20세션 누적 %p 와 순위 변화 화살표. 정렬 · 순위 · 값은 전부 서버 — 화면은 색 세기(표시 변환)와 배치만.
    * 빈 칸은 회색 + 서버 사유(0 으로 칠하지 않음). 요청 때 읽음(`requestJson`, 시장·자료가 바뀌면 다시).
    */
-  import type { Snippet } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import { fetchSectorRotation, cellReason, type RotationRow, type SectorRotationEnvelope } from '../../../data/sectorRotation';
   import type { AtlasMarket } from '../../../data/atlas';
   import { tip } from '../../../shell/tooltip.svelte';
@@ -14,14 +15,23 @@
   import Blank from '../../../widgets/state/Blank.svelte';
   import { intensity } from '../treemap/treemap';
 
-  let { market, controls }: { market: AtlasMarket; controls?: Snippet } = $props();
+  let {
+    market,
+    focus = null,
+    controls,
+  }: {
+    market: AtlasMarket;
+    /** 흐름 지도에서 들어와 있던 섹터 id — 그 섹터의 분야를 펼친 채로 연다(섹터 · 분야 단계). */
+    focus?: string | null;
+    controls?: Snippet;
+  } = $props();
 
   /** 색 포화 — 일별 칸 ±2%p, 5세션 묶음 ±5%p(표시 눈금 — 판정 아님). */
   const CAP_DAY = 2;
   const CAP_BLOCK = 5;
 
   let mode = $state<'day' | 'block'>('day');
-  let open = $state<Set<string>>(new Set());
+  let open = $state<Set<string>>(new Set(untrack(() => (focus ? [focus] : []))));
   let env = $state.raw<SectorRotationEnvelope | null>(null);
   let error = $state<string | null>(null);
   let seq = 0;
