@@ -57,6 +57,18 @@ KIS_QUOTE_NAMES = (
 )
 
 
+def timed_out_lines(exc: BaseException) -> list[str]:
+    """시간 초과로 끊긴 하위 명령이 그때까지 낸 출력(stdout 다음 stderr)의 줄 — 끊긴 회차도 왜 느렸는지(통신 실패 원문 등)가
+    job 로그에 남는다(10-19·10-20 DART 작업은 7,200 s 초과로 출력이 통째로 버려졌다)."""
+    lines: list[str] = []
+    for part in (getattr(exc, "stdout", None), getattr(exc, "stderr", None)):
+        if isinstance(part, bytes):
+            part = part.decode("utf-8", errors="replace")
+        if part:
+            lines.extend(part.splitlines())
+    return lines
+
+
 def default_data_root() -> Path:
     return REPO / "data"
 

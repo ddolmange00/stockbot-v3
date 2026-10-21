@@ -21,7 +21,8 @@
 //! * Pace: SEC's fair-access 10 requests a second is one budget with the Python SEC client's —
 //!   every request first takes [`Throttle`], the same lock and last-request file
 //!   (`stockbot.markets.us.sources.sec_edgar_client._SecRequestThrottle`), so the two never
-//!   together exceed it. A 403 or 429 stops the run.
+//!   together exceed it. A refusal ([`refused`]: a 429, or a 403 that is not the archive's
+//!   missing-object answer) stops the run.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write as _;
@@ -362,7 +363,7 @@ pub enum Answer {
     Facts(Value),
     /// SEC has no facts for the filer (404).
     NoData,
-    /// SEC refused the pace (403 · 429): stop.
+    /// SEC refused the client ([`refused`]): stop.
     Stop(&'static str),
     /// Anything else: not read (asked again next run).
     Failed(&'static str),
@@ -382,15 +383,33 @@ pub async fn get(
         .send()
         .await
         .map_err(|e| {
-            if e.is_timeout() {
-                "timeout"
-            } else {
-                "transport"
-            }
+            let why = if e.is_timeout() { "timeout" } else { "transport" };
+            crate::transport::log("SEC_TRANSPORT", e);
+            why
         })?;
     let status = response.status().as_u16();
-    let body = response.bytes().await.map_err(|_| "body")?;
+    let body = response.bytes().await.map_err(|e| {
+        crate::transport::log("SEC_TRANSPORT", e);
+        "body"
+    })?;
     Ok((status, body.to_vec()))
+}
+
+/// Whether an answer of `status` with `body` is SEC refusing this client — its pace or its
+/// User-Agent (the run stops): a 429, or a 403 other than the archive's answer for a file that is
+/// not there. `www.sec.gov/Archives` answers a missing object — a daily form index not yet
+/// published (the evening's), a weekend day, a document that is gone — with **403** and the
+/// storage's XML `<Code>AccessDenied</Code>` (measured 2026-10-21: `form.20261021.idx` at 04:00
+/// New York and `form.20261018.idx`, a Sunday, both 403 AccessDenied; `form.20261020.idx` 200),
+/// while a refusal is SEC's HTML page ("Undeclared Automated Tool", "Request Rate Threshold
+/// Exceeded"). Before this a market-wide `sec-10k` run at 19:30 New York asked today's index
+/// first and stopped at its first request (`SEC_RATE_REFUSED`, 10-19 and 10-20).
+pub fn refused(status: u16, body: &[u8]) -> bool {
+    match status {
+        429 => true,
+        403 => !String::from_utf8_lossy(body).contains("<Code>AccessDenied</Code>"),
+        _ => false,
+    }
 }
 
 /// One filer's `companyfacts`.
@@ -407,7 +426,7 @@ pub async fn ask(
             Err(_) => Answer::Failed("json"),
         },
         Ok((404, _)) => Answer::NoData,
-        Ok((403 | 429, _)) => Answer::Stop("SEC_RATE_REFUSED"),
+        Ok((status, ref body)) if refused(status, body) => Answer::Stop("SEC_RATE_REFUSED"),
         Ok(_) => Answer::Failed("status"),
         Err(why) => Answer::Failed(why),
     }
@@ -609,7 +628,7 @@ mod tests {
 
     use chrono::NaiveDate;
 
-    use super::{Ask, Read, Throttle, Why, filers, index_url, parse_index, plan};
+    use super::{Ask, Read, Throttle, Why, filers, index_url, parse_index, plan, refused};
 
     fn day(text: &str) -> NaiveDate {
         NaiveDate::parse_from_str(text, "%Y-%m-%d").expect("a date")
@@ -639,6 +658,22 @@ SC 13G      SOME HOLDER                                                   765432
             index_url(day("2026-10-13")),
             "https://www.sec.gov/Archives/edgar/daily-index/2026/QTR4/form.20261013.idx"
         );
+    }
+
+    /// The archive's missing-object answer (an unpublished or weekend daily index — the storage's
+    /// XML, as measured 2026-10-21) is no refusal; SEC's refusal page and a 429 are; other
+    /// statuses are not.
+    #[test]
+    fn only_a_refusal_stops_a_run() {
+        let missing = br#"<?xml version="1.0" encoding="UTF-8"?>
+<Error><Code>AccessDenied</Code><Message>Access Denied</Message><RequestId>PS01M8X8016T299Y</RequestId></Error>"#;
+        let page = b"<!DOCTYPE html><html><head><title>SEC.gov | Your Request Originates from an             Undeclared Automated Tool</title></head></html>";
+        assert!(!refused(403, missing));
+        assert!(refused(403, page));
+        assert!(refused(403, b""));
+        assert!(refused(429, missing));
+        assert!(!refused(404, b""));
+        assert!(!refused(200, page));
     }
 
     /// New reports first, then the never read, the stale and the no-data retries; a read on the

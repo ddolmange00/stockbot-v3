@@ -91,8 +91,9 @@ async fn fetch(client: &reqwest::Client, key: &str, corp: &str) -> Answer {
         }
         let response = match client.get(URL).query(&query).send().await {
             Ok(response) => response,
-            Err(_) => {
+            Err(error) => {
                 last = "DISCLOSURE_DART_COMPANY_TRANSPORT".to_owned();
+                crate::transport::log(&last, error);
                 continue;
             }
         };
@@ -109,7 +110,10 @@ async fn fetch(client: &reqwest::Client, key: &str, corp: &str) -> Answer {
         }
         match response.text().await {
             Ok(body) => return read_company(&body),
-            Err(_) => last = "DISCLOSURE_DART_COMPANY_TRANSPORT".to_owned(),
+            Err(error) => {
+                last = "DISCLOSURE_DART_COMPANY_TRANSPORT".to_owned();
+                crate::transport::log(&last, error);
+            }
         }
     }
     Answer::Failed(last)

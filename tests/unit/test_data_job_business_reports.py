@@ -87,3 +87,19 @@ def test_the_us_run_fetches_every_10k_then_produces_the_us_ledgers(job):
     assert calls[0][-2:] == ["--max-mb", "3000"]
     for produce in calls[1:]:
         assert produce[2:] == ["--market", "US", "--data-root", str(tmp_path / "data"), "--mode", "commit"]
+
+
+def test_a_timed_out_fetch_keeps_what_it_printed(job, monkeypatch):
+    module, calls, _codes, argv, tmp_path = job
+    line = "DISCLOSURE_DART_STATEMENTS_TRANSPORT kind=tls: error sending request: handshake failure"
+
+    def timing_out(command, **kwargs):
+        calls.append(list(command))
+        if command[1] == "dart-business":
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"], output="", stderr=line + "\n")
+        return subprocess.CompletedProcess(command, 0, stdout="{}\n", stderr="")
+
+    monkeypatch.setattr(module.subprocess, "run", timing_out)
+    assert module.main(argv) == module.rd.EXIT_PARTIAL
+    logged = "".join(p.read_text(encoding="utf-8") for p in (tmp_path / "data" / "state" / "logs").rglob("*.log"))
+    assert line in logged and "fetch: 시간 초과(7200s)" in logged

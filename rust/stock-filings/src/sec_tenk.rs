@@ -41,13 +41,13 @@
 //! * Caps per run: `max_calls` requests and `max_bytes` received (the index, submissions,
 //!   documents, headers); a filer not reached waits for the next run, a filer the caps cut short
 //!   leaves no ask.
-//! * Pace: the shared [`crate::sec_facts::Throttle`]; a 403 or 429 stops the run.
+//! * Pace: the shared [`crate::sec_facts::Throttle`]; a refusal ([`crate::sec_facts::refused`]) stops the run.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::LazyLock;
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use regex::Regex;
 use serde_json::{Value, json};
 use stock_analysis::business_us::{
@@ -60,7 +60,7 @@ use stock_analysis::provider_cache::{CacheRow, entry, put};
 use stock_analysis::risk_factors::{TENK_DAYS, item_1a};
 use stock_analysis::segments_us::{PARSER_REVISION as SEGMENT_FACTS_PARSER, ixbrl_facts};
 
-use crate::sec_facts::{Throttle, get, index_url, parse_index};
+use crate::sec_facts::{Throttle, get, index_url, parse_index, refused};
 use crate::sec_form4::{ARCHIVE_URL, Listed, SUBMISSIONS_URL, listed_forms, older_pages};
 
 /// The forms read.
@@ -307,7 +307,7 @@ enum Fetched {
     Body(Vec<u8>),
     /// Another status, or a transport failure (counted).
     Failed,
-    /// The run stops (a cap, a 403 or 429).
+    /// The run stops (a cap, a refusal).
     Stop,
 }
 
@@ -359,7 +359,7 @@ pub async fn run(
                 run.bytes += body.len() as u64;
                 Fetched::Body(body)
             }
-            Ok((403 | 429, _)) => {
+            Ok((status, ref body)) if refused(status, body) => {
                 run.stopped = Some("SEC_RATE_REFUSED");
                 Fetched::Stop
             }
@@ -380,6 +380,9 @@ pub async fn run(
         let mut filings = Vec::new();
         for back in 0..INDEX_DAYS {
             let day = today - chrono::Duration::days(back);
+            if matches!(day.weekday(), chrono::Weekday::Sat | chrono::Weekday::Sun) {
+                continue;
+            }
             match fetch(
                 &mut run,
                 client,

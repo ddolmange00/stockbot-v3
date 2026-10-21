@@ -404,7 +404,8 @@ pub async fn run(
                         Err(why) => *run.failed.entry(why).or_default() += 1,
                     }
                 }
-                Err(_) => {
+                Err(error) => {
+                    crate::transport::log("CORPCODE_TRANSPORT", error);
                     *run.failed
                         .entry("CORPCODE_TRANSPORT".to_owned())
                         .or_default() += 1;
@@ -415,7 +416,8 @@ pub async fn run(
                     .entry(format!("CORPCODE_HTTP_{}", response.status().as_u16()))
                     .or_default() += 1;
             }
-            Err(_) => {
+            Err(error) => {
+                crate::transport::log("CORPCODE_TRANSPORT", error);
                 *run.failed
                     .entry("CORPCODE_TRANSPORT".to_owned())
                     .or_default() += 1;

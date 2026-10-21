@@ -25,7 +25,8 @@
 //! * Caps per run: `max_calls` requests and `max_bytes` received, none started past the deadline;
 //!   a filer a cap stops keeps what it read (its record says what is left).
 //! * Pace: the shared [`crate::sec_facts::Throttle`] (SEC's fair-access 10 requests a second, one
-//!   budget with every SEC client of this user); a 403 or 429 stops the run.
+//!   budget with every SEC client of this user); a refusal ([`crate::sec_facts::refused`])
+//!   stops the run.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -42,13 +43,14 @@ use stock_analysis::sec_filings::{
 };
 use stock_analysis::sec_schedule13::{self, PARSER_REVISION, Schedule13Row, row_of};
 
-use crate::sec_facts::{Throttle, get};
+use crate::sec_facts::{Throttle, get, refused};
 use crate::sec_filings::Limits;
 
 /// The provider-cache writer of the records.
 pub const WRITER: &str = "stock_filings_sec_documents";
-/// The statuses that say the file is not there (counted apart from the failures).
-pub const NOT_THERE: [u16; 2] = [404, 410];
+/// The statuses that say the file is not there (counted apart from the failures) — 403 being the
+/// archive's missing-object answer once [`refused`] said it is no refusal.
+pub const NOT_THERE: [u16; 3] = [403, 404, 410];
 /// A record's outcome: every wanted file kept (and every Schedule 13D/G parsed).
 pub const OUTCOME_COMPLETE: &str = "COMPLETE";
 /// A record's outcome: a wanted file missing, or the run stopped before it.
@@ -117,7 +119,7 @@ enum Fetched {
     Body(Vec<u8>),
     /// Not kept, with the cause recorded for it.
     Missing(String),
-    /// The run stops (a cap, a 403 or 429).
+    /// The run stops (a cap, a refusal).
     Stop,
 }
 
@@ -146,7 +148,7 @@ async fn fetch(
                 Fetched::Body(body)
             }
         }
-        Ok((403 | 429, _)) => {
+        Ok((status, ref body)) if refused(status, body) => {
             run.stopped = Some("SEC_RATE_REFUSED");
             Fetched::Stop
         }

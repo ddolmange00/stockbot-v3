@@ -290,8 +290,9 @@ pub(crate) async fn ask(
         }
         let response = match client.get(url).query(query).send().await {
             Ok(response) => response,
-            Err(_) => {
+            Err(error) => {
                 last = "DISCLOSURE_DART_STATEMENTS_TRANSPORT".to_owned();
+                crate::transport::log(&last, error);
                 continue;
             }
         };
@@ -311,7 +312,10 @@ pub(crate) async fn ask(
         }
         match response.text().await {
             Ok(body) => return read_answer(&body, report),
-            Err(_) => last = "DISCLOSURE_DART_STATEMENTS_TRANSPORT".to_owned(),
+            Err(error) => {
+                last = "DISCLOSURE_DART_STATEMENTS_TRANSPORT".to_owned();
+                crate::transport::log(&last, error);
+            }
         }
     }
     Answer::Failed(last)
