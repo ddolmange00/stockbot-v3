@@ -88,7 +88,7 @@ describe('생산자 골든은 §17 가드를 통과한다(두 시장 같은 깊�
     expect(Object.keys(kr)).toEqual(['market', 'counts', 'runner', 'core', 'gaps', 'row_defects', 'cuts']);
   });
 
-  it('관심종목 · 검색식 — 퇴역 생산자는 null + 사유, 검색식 탭은 영수증 없이 태그 edge · 팩터 스크린', () => {
+  it('관심종목 · 종목 발굴 — 퇴역 생산자는 null + 사유, 화면은 태그 edge 한 줄 + 종목 발굴 표 하나', () => {
     // 관심종목 목록은 퇴역 생산자(구 Python) — 행·건수 null + 사유(러너 후보가 어디 있는지), 구획 상태도 퇴역.
     const w = parseWatchlist(raw('watchlist')).data;
     expect(w.rows).toBeNull();
@@ -96,24 +96,39 @@ describe('생산자 골든은 §17 가드를 통과한다(두 시장 같은 깊�
     expect(w.rows_blank_reason).toContain('러너 블록');
     expect(w.state.health).toBe('RETIRED_PRODUCER');
     const s = parseScreener(raw('screener')).data;
-    expect(Object.keys(s.markets.KR)).toEqual(['tag_edge', 'tag_edge_blank_reason', 'factor_screen', 'factor_screen_blank_reason', 'hidden_gem', 'hidden_gem_blank_reason']);
+    // FIX-1021 B5: 꿀종목 · 회사순위 두 절이 아니라 서버가 합친 표 하나.
+    expect(Object.keys(s.markets.KR)).toEqual(['tag_edge', 'tag_edge_blank_reason', 'discover', 'discover_blank_reason']);
     expect(s.markets.KR.tag_edge?.significant.length).toBe(1);
-    expect(s.markets.US.factor_screen?.rows.length).toBe(2);
   });
 
-  it('꿀종목 4조건 = 서버 커널 판정 그대로 · 등급 없음은 null · 미장 스냅샷 없음은 사유', () => {
+  it('종목 발굴 = 서버 커널 판정 · 그룹 · 근거 그대로 — 등급 없음은 null, 판정 불가는 서버 한 줄', () => {
     const s = parseScreener(raw('screener')).data;
-    const g = s.markets.KR.hidden_gem!;
-    expect(g.decision_date).toBe('2026-09-23');
-    expect(g.counts.undecided).toBe(1);
-    expect(g.rows[0]).toMatchObject({ code: '005930', grade: null, met: 1 });
-    expect(g.rows[0].conditions.catalyst.verdict).toBe('MET');
-    expect(g.rows[0].conditions.chart.notes[0]).toContain('러너가 완료 일봉으로 판정');
-    // 정민님 위임 결정 2026-10-21: 정의가 정해져 결정 대기 목록은 보내지 않는다.
-    expect(raw('screener').data.markets.KR.hidden_gem).not.toHaveProperty('open_rulings');
-    expect(g.unsupported.map(([k]) => k)).toEqual(['holdings']);
-    expect(s.markets.US.hidden_gem).toBeNull();
-    expect(s.markets.US.hidden_gem_blank_reason).toContain('ingest_acc_inputs --market US');
+    const d = s.markets.KR.discover!;
+    expect(d.hidden_gem?.decision_date).toBe('2026-09-23');
+    expect(d.hidden_gem?.as_of_date).toBe('2026-09-22');
+    expect(d.core_screen).toBeNull();
+    const r = d.rows.find((x) => x.code === '005930')!;
+    expect(r).toMatchObject({ grade: null, groups: ['HIDDEN_GEM', 'QUALITY', 'CATALYST'], catalyst_kinds: ['BUYBACK', 'FLOW_STREAK'] });
+    expect(r.conditions?.quality.verdict).toBe('MET');
+    // 충족 조건의 근거 = 값 · 원천 · 기준일(① = 정기보고서 기말).
+    for (const p of r.conditions!.quality.parts) {
+      expect(p.verdict).toBe('MET');
+      expect(p.value).not.toBe('');
+      expect(p.source).toContain('dart_openapi');
+      expect(p.as_of).toBe('2026-06-30');
+    }
+    expect(r.reasons.grade).toContain('등급 미정');
+    expect(d.undecided.line.startsWith('판정 불가 ')).toBe(true);
+    expect(raw('screener').data.markets.KR.discover).not.toHaveProperty('open_rulings');
+    // 미장: 스냅샷 없음은 사유, 팩터 상위 행만(생산자 원값 실음).
+    const us = s.markets.US.discover!;
+    expect(us.hidden_gem).toBeNull();
+    expect(us.hidden_gem_blank_reason).toContain('ingest_acc_inputs --market US');
+    expect(us.rows.length).toBeGreaterThan(0);
+    for (const row of us.rows) {
+      expect(row.groups).toEqual(['FACTOR_TOP']);
+      expect(row.factor?.axis_values).not.toBeNull();
+    }
   });
 
   it('WS 주제 이름 = 서버 topic', () => {

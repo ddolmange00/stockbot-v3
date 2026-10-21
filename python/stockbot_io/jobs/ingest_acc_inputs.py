@@ -21,11 +21,14 @@ KR (원천 → 입력):
   전년 같은 정기보고서 — 1년 전 자본)의 ``fnlttSinglAcntAll``(연결 먼저) → TTM·대차·분기 EPS·지배주주 순이익과
   지분·리스부채 (`providers/kr/dart_statements.py`, 2026-10-21 정의).
 * ② 커버리지 증거 — KIS 투자의견(``FHKST663300C0``, 200일) 날짜. 2026-10-21 정의(정민님 위임 결정): 커버리지 =
-  투자의견을 낸 리포트, 그 원장이 센서스 — 조회가 성공하면 ``census`` = 조회 구간. 보유율 = ``UNSUPPORTED``(종목별
-  기관 보유 지분의 공개 원천 없음 — 외국인 보유율만 있다).
+  투자의견을 낸 리포트, 그 원장이 센서스 — 조회가 성공하면 ``census`` = 조회 구간. ② 거래대금(2026-10-21 리드 결정
+  [U], 옛 '기관 보유율' 대체 — 그 원천은 없었다) = 분석 lake 의 core 스크린(as-of 이하 최근 거래일, 생성 시각 ≤ 실행
+  시각) 행의 ``median_turnover_krw`` 와 같은 ``sector`` 행들의 중앙값(``turnover``, 판정은 호스트 커널).
 * ③ 자사주 — DART 주요사항보고(``B``, 100일)의 직접 취득 결정 + ``tsstkAqDecsn`` 목적·기간 · 내부자 — 지분공시
   (``D``)의 임원·주요주주 소유보고 날짜 · 수급 — 정본 ``investor_flows``(DAT-29, ``--canonical-lake``, 기본 =
-  ``<state>/../lake/canonical``)의 외국인·기관 순매수 수량, LIVE 시점 한 번 읽기(61일 창, 덮인 연속 구간만) · 실적 발표 —
+  ``<state>/../lake/canonical``)의 외국인·기관 순매수 수량·금액(``net_value``), LIVE 시점 한 번 읽기(61일 창, 덮인 연속
+  구간만) + 레코드마다 그날까지 완료 일봉 20개의 평균 거래대금(``avg_traded_value_20d``, canonical ``bars`` D1
+  ``turnover`` — ③ 연속에 세는 날의 1 % 하한 분모 [U]) · 실적 발표 —
   정기보고서 제출일 + 거래소 공시(``I``)의 영업(잠정)실적 날짜(발표 전 저장한 영업이익 컨센서스 원천이 아직
   없다 — KIS 투자의견은 목표가뿐 → ``operating_income``·``operating_income_consensus`` = ``null``).
 * §7-2 논지 무효화(대표님 확정 2026-09-27)의 공시 목록 — 주요사항보고(``B``)·거래소 공시(``I``)의 제목 그대로
@@ -40,9 +43,9 @@ KR 우선주·종류주(대표님 결정 2026-10-06 — 유니버스에서 빼�
 ``buybacks`` 는 발행사 코드를 적은 ``MISSING`` 이다. 연결 근거는 ``sources`` 의 ``krx_isin_issuer_link`` 항목(연결 표
 전부 · 상장 이력 판본). 발행사가 이 스냅샷에 없거나 이력 문서가 없으면 연결하지 않는다(러너는 "모름").
 
-US: ① SEC ``companyfacts`` · ③ 내부자 = EDGAR Form 4 제출일 · 실적 발표 = 8-K 2.02·10-Q·10-K 제출일.
-② 커버리지·보유율, ③ 자사주·수급, 논지 무효화 공시 목록은 원천이 없어 ``UNSUPPORTED``(사유 = 어떤 원천이
-있어야 하는가).
+US: ① SEC ``companyfacts`` · ③ 내부자 = EDGAR Form 4 제출일 · 실적 발표 = 8-K 2.02·10-Q·10-K 제출일 · ② 거래대금 =
+KR 과 같은 구조(core 스크린 US 행의 ``median_dollar_volume_usd``). ② 커버리지, ③ 자사주·수급, 논지 무효화 공시 목록은
+원천이 없어 ``UNSUPPORTED``(사유 = 어떤 원천이 있어야 하는가).
 
 공시 목록은 날짜별 캐시(``<state>/acc_inputs/cache/<MARKET>/…``) — 접수가 닫힌 날은 한 번만 받는다. 재무제표·
 자사주 세부도 접수번호별 캐시.
@@ -61,7 +64,9 @@ import contextlib
 import copy
 import hashlib
 import json
+import math
 import os
+import statistics
 import sys
 import time
 from collections import defaultdict
@@ -169,6 +174,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="수급(investor_flows)을 읽을 canonical lake. 기본 = --state-dir 가 `…/state` 이면 그 옆 `…/lake/canonical`",
     )
     parser.add_argument(
+        "--analysis-lake",
+        help="② 거래대금의 core 스크린을 읽을 분석 lake. 기본 = --state-dir 가 `…/state` 이면 그 옆 `…/lake/analysis`",
+    )
+    parser.add_argument(
         "--no-json",
         action="store_true",
         help="JSON 파일을 쓰지 않는다 — 러너가 lake 에서 읽게 바뀐 뒤(`stock_analysis::acc_inputs`)",
@@ -208,14 +217,22 @@ def read_flow_window(
     )
 
 
-def flow_blocks(window: Mapping[str, Any], codes: Sequence[str]) -> dict[str, dict[str, Any]]:
+def flow_blocks(
+    window: Mapping[str, Any],
+    codes: Sequence[str],
+    averages: Mapping[str, Mapping[str, int | None]] | None = None,
+) -> dict[str, dict[str, Any]]:
     """창 → 종목마다 ``flows`` 블록(DAT-29 ②).
 
     레코드 = 그 종목의 가장 최근 아는 세션(행 또는 거래 없음)부터 거슬러 아는 세션이 끊기지 않는 구간(모름 = 아직 적재
     안 됐거나 그 세션을 쓴 수집이 이 종목을 묻지 않았다 — 0 이 아니다). 거래 없음(``NO_TRADE`` = 세션을 덮은 수집이 그 달
     이 종목을 추적했는데 행이 없다) → 순매수 0(KIS 응답도 그날은 0 이었다). 한 군의 원천 칸이 비면 그 세션에서 구간을
     끊는다. 품질 = 정정 revision 이 있거나 구간이 창의 마지막 세션에 닿지 않으면 DEGRADED.
+
+    레코드 금액 = 그 군의 ``net_value``(원, 원천 칸이 비면 ``None`` — 0 이 아니다), ``avg_traded_value_20d`` =
+    ``averages[종목][세션]``(:func:`traded_value_averages`, 없으면 ``None``).
     """
+    averages = averages or {}
     sessions: list[str] = list(window["sessions"])
     out: dict[str, dict[str, Any]] = {}
     for code in codes:
@@ -232,10 +249,21 @@ def flow_blocks(window: Mapping[str, Any], codes: Sequence[str]) -> dict[str, di
             start -= 1
         records: list[dict[str, Any]] = []
         revised = False
+        average_of = averages.get(code) or {}
         for i in range(start, end + 1):
             cell = cells[i]
+            average = average_of.get(sessions[i])
             if cell == "NO_TRADE":
-                records.append({"date": sessions[i], "foreign": 0, "institution": 0})
+                records.append(
+                    {
+                        "date": sessions[i],
+                        "foreign": 0,
+                        "institution": 0,
+                        "foreign_value": 0,
+                        "institution_value": 0,
+                        "avg_traded_value_20d": average,
+                    }
+                )
                 continue
             groups = cell["groups"]
             foreign, institution = groups["foreign"]["net_qty"], groups["institution"]["net_qty"]
@@ -243,7 +271,16 @@ def flow_blocks(window: Mapping[str, Any], codes: Sequence[str]) -> dict[str, di
                 records = []  # 원천이 비운 칸 — 그 앞은 이어진 구간이 아니다
                 continue
             revised = revised or int(cell["revision"]) > 0
-            records.append({"date": sessions[i], "foreign": foreign, "institution": institution})
+            records.append(
+                {
+                    "date": sessions[i],
+                    "foreign": foreign,
+                    "institution": institution,
+                    "foreign_value": groups["foreign"].get("net_value"),
+                    "institution_value": groups["institution"].get("net_value"),
+                    "avg_traded_value_20d": average,
+                }
+            )
         if not records:
             out[code] = missing("investor_flows: 이어진 구간 없음(원천 칸이 빈 세션)")
             continue
@@ -252,6 +289,167 @@ def flow_blocks(window: Mapping[str, Any], codes: Sequence[str]) -> dict[str, di
             records[0]["date"], records[-1]["date"], records, "DEGRADED" if degraded else "HEALTHY"
         )
     return out
+
+
+#: ③ 연속에 세는 날의 금액 하한 분모 = 그날까지 완료 일봉 이만큼의 평균 거래대금(module doc).
+AVG_TURNOVER_SESSIONS = 20
+
+
+def read_turnover_panel(
+    root: Path, market: str, start: date, end: date, codes: list[str], known_at_ns: int
+) -> dict[str, Any]:
+    """canonical ``bars`` D1 의 ``turnover`` 열(`stockcore.bars_daily_panel`) — 시험이 바꿔 끼운다."""
+    import stockcore
+
+    return stockcore.bars_daily_panel(
+        str(root), market, start.isoformat(), end.isoformat(), symbols=codes, known_at_ns=known_at_ns
+    )
+
+
+def traded_value_averages(
+    panel: Mapping[str, Any], sessions: Sequence[str]
+) -> dict[str, dict[str, int | None]]:
+    """종목 → 세션(``YYYY-MM-DD``) → 그 세션까지(포함) 완료 일봉 :data:`AVG_TURNOVER_SESSIONS` 개의 평균 거래대금(원,
+    반올림). 그 20개 중 하나라도 거래대금이 비었거나 20개가 안 되면 ``None``(0 이 아니다)."""
+    out: dict[str, dict[str, int | None]] = {}
+    for code, lane in (panel.get("bars") or {}).items():
+        days = [f"{d[:4]}-{d[4:6]}-{d[6:8]}" for d in lane.get("days") or []]
+        values = list(lane.get("turnover") or [])
+        by_session: dict[str, int | None] = {}
+        upto = 0
+        for session in sessions:
+            while upto < len(days) and days[upto] <= session:
+                upto += 1
+            window = values[max(0, upto - AVG_TURNOVER_SESSIONS) : upto]
+            ok = len(window) == AVG_TURNOVER_SESSIONS and all(
+                isinstance(v, (int, float)) and math.isfinite(v) and v >= 0 for v in window
+            )
+            by_session[session] = round(sum(window) / AVG_TURNOVER_SESSIONS) if ok else None
+        out[str(code)] = by_session
+    return out
+
+
+#: ② 거래대금(2026-10-21 리드 결정 [U]) — 시장마다 core 스크린 행의 종목 중앙 거래대금 열과 통화.
+TURNOVER_COLUMNS = {"KR": ("median_turnover_krw", "KRW"), "US": ("median_dollar_volume_usd", "USD")}
+
+
+def read_core_screen(root: Path, market: str, as_of: date, now_ns: int) -> dict[str, Any] | None:
+    """as-of 이하 거래일의 가장 최근 core 스크린 문서(생성 시각 ≤ ``now_ns``) — 시험이 바꿔 끼운다."""
+    import stockcore
+
+    days = [d for d in stockcore.core_screen_dates(str(root), market) if d <= as_of.isoformat()]
+    for day in reversed(days):
+        text = stockcore.core_screen_get(str(root), market, day)
+        if text is None:
+            continue
+        doc = json.loads(text)
+        try:
+            made_ns = int(datetime.fromisoformat(str(doc.get("generated_at_utc"))).timestamp() * 1e9)
+        except ValueError:
+            continue
+        if made_ns <= now_ns:
+            return doc
+    return None
+
+
+def turnover_blocks(
+    doc: Mapping[str, Any] | None, codes: Sequence[str], market: str, why_absent: str
+) -> dict[str, dict[str, Any]]:
+    """core 스크린 문서 → 종목마다 ② ``turnover`` 블록: 그 종목의 중앙 거래대금과 같은 ``sector`` 행들(값 있는 행)의
+    중앙값. 스크린이 없거나 행·업종·값이 없으면 ``MISSING``(사유) — 판정은 호스트 커널."""
+    column, currency = TURNOVER_COLUMNS[market]
+    if doc is None:
+        return {code: missing(why_absent) for code in codes}
+    trading_date = str(doc.get("trading_date"))
+    by_sector: dict[str, list[float]] = defaultdict(list)
+    of: dict[str, tuple[str, Any]] = {}
+    for row in doc.get("rows") or []:
+        symbol = str(row.get("symbol") or "").strip()
+        sector = str(row.get("sector") or "").strip()
+        value = row.get(column)
+        of[symbol] = (sector, value)
+        if sector and isinstance(value, (int, float)) and math.isfinite(value) and value >= 0:
+            by_sector[sector].append(float(value))
+    medians = {sector: statistics.median(values) for sector, values in by_sector.items()}
+    out: dict[str, dict[str, Any]] = {}
+    for code in codes:
+        if code not in of:
+            out[code] = missing(
+                f"core 스크린 {trading_date} 순위 행에 없음(스크린 제외 종목 — 사유는 그 스크린의 제외 사유 집계)"
+            )
+            continue
+        sector, value = of[code]
+        if not sector:
+            out[code] = missing(f"core 스크린 {trading_date} 행에 업종 없음")
+        elif not (isinstance(value, (int, float)) and math.isfinite(value) and value >= 0):
+            out[code] = missing(f"core 스크린 {trading_date} 행에 {column} 없음")
+        else:
+            out[code] = present(
+                "HEALTHY",
+                value=round(value),
+                currency=currency,
+                sector=sector,
+                sector_median=round(medians[sector]),
+                sector_size=len(by_sector[sector]),
+                trading_date=trading_date,
+                source=f"core_screen_rows.{column}",
+            )
+    return out
+
+
+def analysis_root_of(args: argparse.Namespace) -> Path | None:
+    """core 스크린을 읽을 분석 lake: ``--analysis-lake``, 또는 기본 `data/state` 옆 `data/lake/analysis`."""
+    if args.analysis_lake:
+        return Path(args.analysis_lake)
+    state = Path(args.state_dir)
+    return state.parent / "lake" / "analysis" if state.name == "state" else None
+
+
+def turnover_of(
+    args: argparse.Namespace, market: str, as_of: date, now_ns: int, codes: Sequence[str]
+) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+    """② ``turnover`` 블록과 그 원천 항목(``sources``)."""
+    root = analysis_root_of(args)
+    doc: dict[str, Any] | None = None
+    if root is None:
+        why = "분석 lake 없음 — core 스크린을 읽지 못함(--analysis-lake)"
+    else:
+        try:
+            doc = read_core_screen(root, market, as_of, now_ns)
+            why = f"core 스크린 없음 — {as_of} 이하 거래일의 {market} 스크린이 분석 lake 에 없다"
+        except (ImportError, RuntimeError, ValueError, OSError) as exc:
+            why = f"core 스크린 읽기 실패: {type(exc).__name__}: {exc}"
+    blocks = turnover_blocks(doc, codes, market, why)
+    source = {
+        "source_id": "core_screen",
+        "status": "OK" if doc is not None else "MISSING",
+        "detail": (
+            f"{market} core 스크린 {doc.get('trading_date')} · 행 {len(doc.get('rows') or [])}"
+            if doc is not None
+            else why
+        ),
+        "complete_from": None,
+        "revision": str(doc.get("generated_at_utc")) if doc is not None else None,
+    }
+    return blocks, source
+
+
+def _averages(
+    root: Path, sessions: Sequence[str], codes: list[str], now_ns: int, log: Callable[[str], None]
+) -> tuple[dict[str, dict[str, int | None]], str | None]:
+    """③ 금액 하한의 분모(:func:`traded_value_averages`) — D1 을 못 읽으면 빈 표(레코드 평균 ``None``)와 사유."""
+    if not sessions:
+        return {}, None
+    first = date.fromisoformat(sessions[0]) - timedelta(days=45)
+    try:
+        panel = read_turnover_panel(
+            root, "KR", first, date.fromisoformat(sessions[-1]), codes, now_ns
+        )
+    except (ImportError, RuntimeError, ValueError, OSError) as exc:
+        reason = f"D1 거래대금 읽기 실패: {type(exc).__name__}: {exc}"
+        log(f"[{JOB}] {reason}")
+        return {}, reason
+    return traded_value_averages(panel, sessions), None
 
 
 def lake_root_of(args: argparse.Namespace) -> Path | None:
@@ -549,9 +747,12 @@ def run_kr(
     else:
         try:
             window = read_flow_window(flow_root, flow_sessions, now_ns(), list(codes))
-            flows_of = flow_blocks(window, codes)
+            averages, average_reason = _averages(flow_root, flow_sessions, list(codes), now_ns(), log)
+            flows_of = flow_blocks(window, codes, averages)
             flow_partitions = list(window.get("partitions") or [])
             flow_reason = None
+            if average_reason:
+                failures["turnover_avg"] = len(codes)
         except (RuntimeError, ValueError, OSError) as exc:
             flows_of = {code: missing(f"investor_flows 읽기 실패: {exc}") for code in codes}
             flow_reason = f"investor_flows 읽기 실패: {type(exc).__name__}"
@@ -708,6 +909,10 @@ def run_kr(
     )
     link = _link_source(listing_history, as_of, instruments, wanted)
     link_lists = link.pop("_log", None)
+    # ② turnover is a security's own (a preferred share's too): every listed code, after the link.
+    turnover, turnover_source = turnover_of(args, "KR", as_of, now_ns(), sorted(instruments))
+    for code, block in turnover.items():
+        instruments[code]["turnover"] = block
     log(
         f"[{JOB}] KR 종목 {len(codes)} · DART 호출 {dart.calls} · 실패 {dict(failures)}"
         + (f" · {kis_reason}" if kis_reason else "")
@@ -734,7 +939,8 @@ def run_kr(
             "source_id": "investor_flows",
             "status": "MISSING" if flow_reason else "OK",
             "detail": flow_reason
-            or f"canonical investor_flows LIVE · 파티션 {[name for name, _gen in flow_partitions]}",
+            or f"canonical investor_flows LIVE · 파티션 {[name for name, _gen in flow_partitions]}"
+            + (" · 20거래일 평균 거래대금 읽기 실패" if failures["turnover_avg"] else ""),
             "complete_from": flow_sessions[0] if flow_sessions else None,
             "revision": _digest([f"{name}@{gen}" for name, gen in flow_partitions])
             if flow_partitions
@@ -750,13 +956,9 @@ def run_kr(
             "revision": None,
         },
         link,
+        turnover_source,
     ]
-    defaults = {
-        "holdings": unsupported(
-            "기관 보유율 원천 없음 — 종목별 기관 보유 지분의 공개 일별 원천이 없다(외국인 보유율만 KIS·KRX)"
-        ),
-    }
-    return sources, defaults, instruments
+    return sources, {}, instruments
 
 
 # ── US ──────────────────────────────────────────────────────────────────────
@@ -786,6 +988,9 @@ def run_us(
     failures: dict[str, int] = defaultdict(int)
     unmapped: list[str] = []
     instruments: dict[str, dict[str, Any]] = {}
+    turnover, turnover_source = turnover_of(
+        args, "US", as_of, now_ns(), [m.instrument_id for m in members]
+    )
     for member in members:
         known = tickers.get(sec_symbol(member.symbol))
         if known is None:
@@ -795,10 +1000,11 @@ def run_us(
                 "financials": missing(reason),
                 "insider": missing(reason),
                 "earnings": missing(reason),
+                "turnover": turnover[member.instrument_id],
             }
             continue
         cik, _ = known
-        entry: dict[str, Any] = {}
+        entry: dict[str, Any] = {"turnover": turnover[member.instrument_id]}
         try:
             body, _ = fetch_facts(sec, cik)
             entry["financials"] = us_financials(body, as_of)
@@ -863,13 +1069,11 @@ def run_us(
             "complete_from": window_from.isoformat(),
             "revision": None,
         },
+        turnover_source,
     ]
     defaults = {
         "coverage": unsupported(
             "미장 증권사 리포트 센서스 원천 없음 — 애널리스트 커버리지 수(예: 유료 컨센서스·Finnhub 추천 추이)가 있어야 한다"
-        ),
-        "holdings": unsupported(
-            "미장 기관 보유율 원천 없음 — 13F 집계(분기·지연) 또는 유료 보유 데이터가 있어야 한다"
         ),
         "buybacks": unsupported(
             "미장 자사주 매입의 구조화 공시 원천 없음 — 10-Q Item 2 표 파싱이 있어야 한다"

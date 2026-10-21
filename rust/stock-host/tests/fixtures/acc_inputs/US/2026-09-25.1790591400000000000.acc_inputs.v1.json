@@ -17,10 +17,6 @@
   "flows": {
    "reason": "미장에는 투자자 유형별(외국인·기관) 일별 순매수 공표가 없다",
    "status": "UNSUPPORTED"
-  },
-  "holdings": {
-   "reason": "미장 기관 보유율 원천 없음 — 13F 집계(분기·지연) 또는 유료 보유 데이터가 있어야 한다",
-   "status": "UNSUPPORTED"
   }
  },
  "instruments": {
@@ -35,6 +31,10 @@
    },
    "insider": {
     "reason": "SEC 티커표에 CIK 없음",
+    "status": "MISSING"
+   },
+   "turnover": {
+    "reason": "core 스크린 2026-09-24 순위 행에 없음(스크린 제외 종목 — 사유는 그 스크린의 제외 사유 집계)",
     "status": "MISSING"
    }
   },
@@ -99,6 +99,17 @@
      "2026-09-10"
     ],
     "status": "PRESENT"
+   },
+   "turnover": {
+    "currency": "USD",
+    "quality": "HEALTHY",
+    "sector": "Technology",
+    "sector_median": 8000000,
+    "sector_size": 2,
+    "source": "core_screen_rows.median_dollar_volume_usd",
+    "status": "PRESENT",
+    "trading_date": "2026-09-24",
+    "value": 7000000
    }
   }
  },
@@ -122,6 +133,13 @@
    "detail": "실패 0",
    "revision": null,
    "source_id": "sec_submissions",
+   "status": "OK"
+  },
+  {
+   "complete_from": null,
+   "detail": "US core 스크린 2026-09-24 · 행 2",
+   "revision": "2026-09-24T23:30:00+00:00",
+   "source_id": "core_screen",
    "status": "OK"
   }
  ]

@@ -67,3 +67,19 @@ def test_unfinished_facts_skip_the_screen(tmp_path: Path, monkeypatch: pytest.Mo
     assert code == rd.EXIT_PARTIAL
     assert calls and "--refresh-date" in calls[0]
     assert "ARGS" not in _log(tmp_path)
+
+
+def test_a_kr_refusal_keeps_the_screens_reason_in_the_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """2026-10-20 08:19/09:23: KR rc=1 twice and the log held only "rc=1" — the reason (the F2 price-lag gate)
+    went to stdout. The screen's own lines are kept now."""
+
+    def refusing(argv: list[str]) -> int:
+        print("가격 캐시 마지막 거래일 20261016 이 밸류 마스터 기준일 20261020 보다 거래일 2일 뒤처졌다")
+        return 1
+
+    monkeypatch.setattr(core_screen, "_script_main", lambda name: refusing)
+    code = core_screen.main(["--market", "KR", "--data-root", str(tmp_path)], now=_NOW)
+    assert code == rd.EXIT_SOURCE
+    log = next((tmp_path / "state" / "logs" / "core_screen").glob("KR-*.log")).read_text(encoding="utf-8")
+    assert "run_core_screen: 가격 캐시 마지막 거래일 20261016" in log
+    assert "run_core_screen rc=1" in log

@@ -968,7 +968,8 @@ impl Materializer {
             );
         }
         self.lake.refresh(now_us);
-        self.discover_files.refresh(&self.root);
+        self.discover_files
+            .refresh(&self.root, &self.facts.runtime, now_us);
         // The runner adapter (plan/UI.md §16): read-only, every tick; with a
         // deployment named, `runner` is the Rust runner's. The §17 models join
         // the scan export with it.

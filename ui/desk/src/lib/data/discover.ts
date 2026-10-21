@@ -4,8 +4,9 @@
  * - `ui.discover.v1`(시장 하나) = 러너의 열린 후보(`runner`, §16 어댑터 — 행마다 러너가 다시 적은 `candidate_grade`) · 토글 수 ·
  *   장기 편입 후보(core) · 공백. 구 Python 표시 스캔(국장 2026-10-03 동결본 · 미장 STR-25 S4)은 원천이 아니다(③, 리드 6e
  *   2026-10-14) — 스캔 머리·깔때기·스캔 행·면·러너 조인은 계약에 없다(`source.kind = "RUNTIME"`).
- * - `ui.watchlist.v1`(퇴역 관심종목의 뉴스·공시 머리 + 러너 사실) · `ui.screener.v1`(태그 edge · 팩터 스크린 · 꿀종목 — 검색식
- *   영수증은 퇴역 스캔의 산출물이라 없다. 검색식 통과·탈락 지점은 러너 기록 `ui.runtime_candidate.v1` 에).
+ * - `ui.watchlist.v1`(퇴역 관심종목의 뉴스·공시 머리 + 러너 사실) · `ui.screener.v1`(태그 edge · 종목 발굴 표 하나 — 꿀종목
+ *   커널 판정과 팩터 스크린을 서버가 합친 것(FIX-1021 B5). 검색식 영수증은 퇴역 스캔의 산출물이라 없다. 검색식 통과·탈락 지점은
+ *   러너 기록 `ui.runtime_candidate.v1` 에).
  * - §14–§16 규칙 그대로: 모르는 값은 `null` + 사유(가드는 null 을 0·빈 목록으로 바꾸지 않는다), 시각은 RFC3339 UTC, 날짜는
  *   "YYYY-MM-DD", 행 결함은 그 행만 뺀다(`lenientList`).
  * - 관심종목 행의 `runner` 는 `null`(러너 원천을 못 읽음 — 모름)과 `[]`(러너가 이 종목을 후보로 들고 있지 않음)가 다르다.
@@ -118,14 +119,11 @@ export interface CoreRow {
   flags: string[];
   blank_reasons: string[];
   blank_reason: string | null;
-  /** 회사 순위(옛 검색식·태그) 팩터 스크린 행만. */
-  axis_percentiles?: JsonObject | null;
-  market_cap_usd?: number | null;
 }
 
 function parseCoreRow(value: unknown, path: string): CoreRow {
   const o = obj(value, path);
-  const row: CoreRow = {
+  return {
     position: intOrNull(has(o, 'position', path), `${path}.position`),
     symbol: strOrNull(has(o, 'symbol', path), `${path}.symbol`),
     name: strOrNull(has(o, 'name', path), `${path}.name`),
@@ -136,9 +134,6 @@ function parseCoreRow(value: unknown, path: string): CoreRow {
     blank_reasons: strList(has(o, 'blank_reasons', path), `${path}.blank_reasons`),
     blank_reason: blankReasonRequired(o, path),
   };
-  if (Object.hasOwn(o, 'axis_percentiles')) row.axis_percentiles = jsonObjectOrNull(o.axis_percentiles, `${path}.axis_percentiles`);
-  if (Object.hasOwn(o, 'market_cap_usd')) row.market_cap_usd = numOrNull(o.market_cap_usd, `${path}.market_cap_usd`);
-  return row;
 }
 
 export interface CoreBlock {
@@ -388,85 +383,215 @@ export interface TagEdge {
   blank_reason: string | null;
 }
 
-export interface FactorScreen {
-  market: string | null;
-  trading_date: string | null;
-  generated_at: string | null;
-  universe_count: number | null;
-  ranked_count: number | null;
-  top_n: number | null;
-  weights: JsonObject | null;
-  design_weight_covered: number | null;
-  missing_design_axes: string[] | null;
-  realized_axis_exposure: JsonObject | null;
-  exclusion_top: { reason: string; count: number | null }[];
-  exclusion_reason_count: number;
-  rows: CoreRow[];
-  file: string;
-  blank_reason: string | null;
+/** 조건 하나의 부분(백엔드 커널 `accumulate::Part` — 화면은 옮기기만): 값 · 원천 · 기준일. */
+export interface GemPart {
+  id: string;
+  part: string;
+  verdict: string;
+  value: string;
+  inputs: string[];
+  source: string;
+  /** 원천이 덮는 마지막 날 — 없으면 서버가 키를 빼서 보낸다(null 아님). */
+  as_of: string | null;
 }
 
-/** 한 조건의 판정(백엔드 커널 — 화면은 옮기기만) — `MET | NOT_MET | UNKNOWN` + 사유 문장. */
-export interface GemReading {
+/** 한 조건: 충족이면 충족시킨 부분들(근거), 아니면 미충족·판정 불가 부분들. */
+export interface GemCell {
   verdict: string;
-  notes: string[];
+  parts: GemPart[];
 }
 
 export const GEM_CONDITIONS = ['quality', 'neglect', 'catalyst', 'chart'] as const;
 export type GemCondition = (typeof GEM_CONDITIONS)[number];
 
-/** 꿀종목(HIDDEN_GEM, 전략 §3-2) 입력 스냅샷과 커널 판정(계약 §17 보강 — `markets.<M>.hidden_gem`). */
-export interface HiddenGem {
-  snapshot: { id: string; as_of_date: string | null; produced_at: string | null; instruments: number | null };
-  decision_date: string | null;
+/** 종목 발굴 그룹(서버 코드 그대로 — `discover::GROUPS`). */
+export const DISCOVER_GROUPS = ['HIDDEN_GEM', 'QUALITY', 'CATALYST', 'FACTOR_TOP'] as const;
+
+/** 팩터 스크린 칸: 순위 · 점수 · 생산자 원값(팩터 상위 행만 축 값·백분위 전부). */
+export interface FactorCell {
+  position: number | null;
+  composite_score: number | null;
+  trading_date: string | null;
+  flags: string[];
+  close: number | null;
+  close_date: string | null;
+  fiscal_period_end: string | null;
+  /** 국장 억원 · 미장 USD — 시장에 없는 칸은 undefined. */
+  market_cap_100m?: number | null;
+  market_cap_usd?: number | null;
+  median_turnover_krw?: number | null;
+  median_dollar_volume_usd?: number | null;
+  family_scores: JsonObject | null;
+  axis_values: JsonObject | null;
+  axis_percentiles: JsonObject | null;
+}
+
+export interface DiscoverRow {
+  code: string;
+  name: string | null;
+  sector: string | null;
+  groups: string[];
+  catalyst_kinds: string[];
+  /** 커널 등급(A·B·C) — 판정 안 된 조건이 바꿀 수 있으면 null. */
+  grade: string | null;
+  met: number | null;
+  unknown: number | null;
+  conditions: Record<GemCondition, GemCell> | null;
+  factor: FactorCell | null;
+  /** 칸 사유(서버 문장) — 키 = 칸 이름. */
+  reasons: Record<string, string>;
+}
+
+/** `markets.<M>.discover` — 꿀종목 판정과 팩터 스크린을 서버가 합친 종목 발굴 표. */
+export interface DiscoverTable {
+  hidden_gem: { id: string; as_of_date: string | null; produced_at: string | null; instruments: number | null; decision_date: string | null } | null;
+  hidden_gem_blank_reason: string | null;
+  core_screen: {
+    trading_date: string | null;
+    generated_at: string | null;
+    universe_count: number | null;
+    ranked_count: number | null;
+    weights: JsonObject | null;
+    design_weight_covered: number | null;
+    missing_design_axes: string[] | null;
+    exclusion_top: { reason: string; count: number | null }[];
+    file: string;
+  } | null;
+  core_screen_blank_reason: string | null;
+  chart_batch: { status: string; judged_on: string | null; instruments: number | null; reason: string | null; failures: string[] };
+  factor_top: number | null;
   sources: { source_id: string; status: string | null; detail: string | null }[];
   unsupported: [string, string][];
-  counts: {
-    instruments: number | null;
-    grades: [string, number][];
-    undecided: number | null;
-    met_any: number | null;
-    conditions: Record<GemCondition, [string, number][]>;
-  };
-  rows: { code: string; name: string | null; grade: string | null; met: number | null; unknown: number | null; conditions: Record<GemCondition, GemReading> }[];
-  rows_total: number | null;
   refused_files: { file: string; reason: string }[];
+  counts: { listed: number | null; rows: number | null; groups: [string, number][]; grades: [string, number][]; decided_none: number | null };
+  undecided: { count: number | null; top_input: string | null; top_input_words: string | null; top_input_count: number | null; line: string };
+  rows: DiscoverRow[];
+  rows_truncated: boolean;
+  rows_total_count: number | null;
 }
 
 export interface ScreenerMarket {
   tag_edge: TagEdge | null;
   tag_edge_blank_reason: string | null;
-  factor_screen: FactorScreen | null;
-  factor_screen_blank_reason: string | null;
-  /** 서버 반영 전 응답이면 null(사유도 null). */
-  hidden_gem: HiddenGem | null;
-  hidden_gem_blank_reason: string | null;
+  discover: DiscoverTable | null;
+  discover_blank_reason: string | null;
 }
 
 function countPairs(value: unknown, path: string): [string, number][] {
   return Object.entries(obj(value, path)).map(([k, v]) => [k, intOrNull(v, `${path}.${k}`) ?? 0]);
 }
 
-function parseGemReading(value: unknown, path: string): GemReading {
+function parseGemPart(value: unknown, path: string): GemPart {
   const o = obj(value, path);
-  return { verdict: str(has(o, 'verdict', path), `${path}.verdict`), notes: strList(has(o, 'notes', path), `${path}.notes`) };
+  return {
+    id: str(has(o, 'id', path), `${path}.id`),
+    part: str(has(o, 'part', path), `${path}.part`),
+    verdict: str(has(o, 'verdict', path), `${path}.verdict`),
+    value: str(has(o, 'value', path), `${path}.value`),
+    inputs: strList(has(o, 'inputs', path), `${path}.inputs`),
+    source: str(has(o, 'source', path), `${path}.source`),
+    as_of: dateOrNull(opt(o, 'as_of'), `${path}.as_of`),
+  };
 }
 
-function parseHiddenGem(g: Obj, p: string, defects: RowDefect[]): HiddenGem {
-  const snap = obj(has(g, 'snapshot', p), `${p}.snapshot`);
-  const counts = obj(has(g, 'counts', p), `${p}.counts`);
-  const conds = obj(has(counts, 'conditions', `${p}.counts`), `${p}.counts.conditions`);
-  const conditionCounts = {} as Record<GemCondition, [string, number][]>;
-  for (const c of GEM_CONDITIONS) conditionCounts[c] = countPairs(has(conds, c, `${p}.counts.conditions`), `${p}.counts.conditions.${c}`);
+function parseGemCell(value: unknown, path: string): GemCell {
+  const o = obj(value, path);
+  return { verdict: str(has(o, 'verdict', path), `${path}.verdict`), parts: list(has(o, 'parts', path), `${path}.parts`, parseGemPart) };
+}
+
+function parseFactorCell(f: Obj, p: string): FactorCell {
+  const cell: FactorCell = {
+    position: intOrNull(has(f, 'position', p), `${p}.position`),
+    composite_score: numOrNull(has(f, 'composite_score', p), `${p}.composite_score`),
+    trading_date: dateOrNull(has(f, 'trading_date', p), `${p}.trading_date`),
+    flags: strList(has(f, 'flags', p), `${p}.flags`),
+    close: numOrNull(has(f, 'close', p), `${p}.close`),
+    close_date: strOrNull(has(f, 'close_date', p), `${p}.close_date`),
+    fiscal_period_end: strOrNull(has(f, 'fiscal_period_end', p), `${p}.fiscal_period_end`),
+    family_scores: jsonObjectOrNull(opt(f, 'family_scores'), `${p}.family_scores`),
+    axis_values: jsonObjectOrNull(opt(f, 'axis_values'), `${p}.axis_values`),
+    axis_percentiles: jsonObjectOrNull(opt(f, 'axis_percentiles'), `${p}.axis_percentiles`),
+  };
+  for (const k of ['market_cap_100m', 'market_cap_usd', 'median_turnover_krw', 'median_dollar_volume_usd'] as const) {
+    if (Object.hasOwn(f, k)) cell[k] = numOrNull(f[k], `${p}.${k}`);
+  }
+  return cell;
+}
+
+/** 행의 `<칸>_blank_reason` 문장들(응답 입구에서 이미 문장). */
+function rowReasons(o: Obj, path: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(o)) {
+    if (k.endsWith('_blank_reason') && v !== null) out[k.slice(0, -'_blank_reason'.length)] = str(v, `${path}.${k}`);
+  }
+  return out;
+}
+
+function parseDiscoverRow(value: unknown, path: string): DiscoverRow {
+  const o = obj(value, path);
+  const co = has(o, 'conditions', path);
+  let conditions: Record<GemCondition, GemCell> | null = null;
+  if (co !== null) {
+    const c = obj(co, `${path}.conditions`);
+    conditions = {} as Record<GemCondition, GemCell>;
+    for (const k of GEM_CONDITIONS) conditions[k] = parseGemCell(has(c, k, `${path}.conditions`), `${path}.conditions.${k}`);
+  }
   return {
-    snapshot: {
-      id: str(has(snap, 'id', `${p}.snapshot`), `${p}.snapshot.id`),
-      as_of_date: dateOrNull(has(snap, 'as_of_date', `${p}.snapshot`), `${p}.snapshot.as_of_date`),
-      produced_at: timeOrNull(has(snap, 'produced_at', `${p}.snapshot`), `${p}.snapshot.produced_at`),
-      instruments: intOrNull(has(snap, 'instruments', `${p}.snapshot`), `${p}.snapshot.instruments`),
+    code: str(has(o, 'code', path), `${path}.code`),
+    name: strOrNull(has(o, 'name', path), `${path}.name`),
+    sector: strOrNull(has(o, 'sector', path), `${path}.sector`),
+    groups: strList(has(o, 'groups', path), `${path}.groups`),
+    catalyst_kinds: strList(has(o, 'catalyst_kinds', path), `${path}.catalyst_kinds`),
+    grade: strOrNull(has(o, 'grade', path), `${path}.grade`),
+    met: intOrNull(has(o, 'met', path), `${path}.met`),
+    unknown: intOrNull(has(o, 'unknown', path), `${path}.unknown`),
+    conditions,
+    factor: nullableObj(has(o, 'factor', path), `${path}.factor`, parseFactorCell),
+    reasons: rowReasons(o, path),
+  };
+}
+
+function parseDiscoverTable(d: Obj, p: string, defects: RowDefect[]): DiscoverTable {
+  const counts = obj(has(d, 'counts', p), `${p}.counts`);
+  const und = obj(has(d, 'undecided', p), `${p}.undecided`);
+  const chart = obj(has(d, 'chart_batch', p), `${p}.chart_batch`);
+  const rows = has(d, 'rows', p);
+  return {
+    hidden_gem: nullableObj(has(d, 'hidden_gem', p), `${p}.hidden_gem`, (g, gp) => ({
+      id: str(has(g, 'id', gp), `${gp}.id`),
+      as_of_date: dateOrNull(has(g, 'as_of_date', gp), `${gp}.as_of_date`),
+      produced_at: timeOrNull(has(g, 'produced_at', gp), `${gp}.produced_at`),
+      instruments: intOrNull(has(g, 'instruments', gp), `${gp}.instruments`),
+      decision_date: dateOrNull(has(g, 'decision_date', gp), `${gp}.decision_date`),
+    })),
+    hidden_gem_blank_reason: strOrNull(opt(d, 'hidden_gem_blank_reason'), `${p}.hidden_gem_blank_reason`),
+    core_screen: nullableObj(has(d, 'core_screen', p), `${p}.core_screen`, (c, cp) => ({
+      trading_date: dateOrNull(has(c, 'trading_date', cp), `${cp}.trading_date`),
+      generated_at: timeOrNull(has(c, 'generated_at', cp), `${cp}.generated_at`),
+      universe_count: intOrNull(has(c, 'universe_count', cp), `${cp}.universe_count`),
+      ranked_count: intOrNull(has(c, 'ranked_count', cp), `${cp}.ranked_count`),
+      weights: jsonObjectOrNull(has(c, 'weights', cp), `${cp}.weights`),
+      design_weight_covered: numOrNull(has(c, 'design_weight_covered', cp), `${cp}.design_weight_covered`),
+      missing_design_axes: strListOrNull(has(c, 'missing_design_axes', cp), `${cp}.missing_design_axes`),
+      exclusion_top:
+        has(c, 'exclusion_top', cp) === null
+          ? []
+          : list(c.exclusion_top, `${cp}.exclusion_top`, (x, xp) => {
+              const xo = obj(x, xp);
+              return { reason: str(has(xo, 'reason', xp), `${xp}.reason`), count: intOrNull(has(xo, 'count', xp), `${xp}.count`) };
+            }),
+      file: str(has(c, 'file', cp), `${cp}.file`),
+    })),
+    core_screen_blank_reason: strOrNull(opt(d, 'core_screen_blank_reason'), `${p}.core_screen_blank_reason`),
+    chart_batch: {
+      status: str(has(chart, 'status', `${p}.chart_batch`), `${p}.chart_batch.status`),
+      judged_on: dateOrNull(has(chart, 'judged_on', `${p}.chart_batch`), `${p}.chart_batch.judged_on`),
+      instruments: intOrNull(has(chart, 'instruments', `${p}.chart_batch`), `${p}.chart_batch.instruments`),
+      reason: strOrNull(opt(chart, 'reason') ?? opt(chart, 'judged_on_blank_reason'), `${p}.chart_batch.reason`),
+      failures: opt(chart, 'failures') === null ? [] : strList(chart.failures, `${p}.chart_batch.failures`),
     },
-    decision_date: dateOrNull(has(g, 'decision_date', p), `${p}.decision_date`),
-    sources: list(has(g, 'sources', p), `${p}.sources`, (x, xp) => {
+    factor_top: intOrNull(has(d, 'factor_top', p), `${p}.factor_top`),
+    sources: list(has(d, 'sources', p), `${p}.sources`, (x, xp) => {
       const xo = obj(x, xp);
       return {
         source_id: str(has(xo, 'source_id', xp), `${xp}.source_id`),
@@ -474,39 +599,29 @@ function parseHiddenGem(g: Obj, p: string, defects: RowDefect[]): HiddenGem {
         detail: strOrNull(has(xo, 'detail', xp), `${xp}.detail`),
       };
     }),
-    unsupported: Object.entries(obj(has(g, 'unsupported', p), `${p}.unsupported`)).map(([k, v]) => [k, str(v, `${p}.unsupported.${k}`)]),
-    counts: {
-      instruments: intOrNull(has(counts, 'instruments', `${p}.counts`), `${p}.counts.instruments`),
-      grades: countPairs(has(counts, 'grades', `${p}.counts`), `${p}.counts.grades`),
-      undecided: intOrNull(has(counts, 'undecided', `${p}.counts`), `${p}.counts.undecided`),
-      met_any: intOrNull(has(counts, 'met_any', `${p}.counts`), `${p}.counts.met_any`),
-      conditions: conditionCounts,
-    },
-    rows: lenientList(
-      has(g, 'rows', p),
-      `${p}.rows`,
-      (x, xp) => {
-        const xo = obj(x, xp);
-        const co = obj(has(xo, 'conditions', xp), `${xp}.conditions`);
-        const conditions = {} as Record<GemCondition, GemReading>;
-        for (const c of GEM_CONDITIONS) conditions[c] = parseGemReading(has(co, c, `${xp}.conditions`), `${xp}.conditions.${c}`);
-        return {
-          code: str(has(xo, 'code', xp), `${xp}.code`),
-          name: strOrNull(has(xo, 'name', xp), `${xp}.name`),
-          grade: strOrNull(has(xo, 'grade', xp), `${xp}.grade`),
-          met: intOrNull(has(xo, 'met', xp), `${xp}.met`),
-          unknown: intOrNull(has(xo, 'unknown', xp), `${xp}.unknown`),
-          conditions,
-        };
-      },
-      defects,
-      looseId('code'),
-    ),
-    rows_total: intOrNull(has(g, 'rows_total', p), `${p}.rows_total`),
-    refused_files: list(has(g, 'refused_files', p), `${p}.refused_files`, (x, xp) => {
+    unsupported: Object.entries(obj(has(d, 'unsupported', p), `${p}.unsupported`)).map(([k, v]) => [k, str(v, `${p}.unsupported.${k}`)]),
+    refused_files: list(has(d, 'refused_files', p), `${p}.refused_files`, (x, xp) => {
       const xo = obj(x, xp);
       return { file: str(has(xo, 'file', xp), `${xp}.file`), reason: str(has(xo, 'reason', xp), `${xp}.reason`) };
     }),
+    counts: {
+      listed: intOrNull(has(counts, 'listed', `${p}.counts`), `${p}.counts.listed`),
+      rows: intOrNull(has(counts, 'rows', `${p}.counts`), `${p}.counts.rows`),
+      groups: countPairs(has(counts, 'groups', `${p}.counts`), `${p}.counts.groups`),
+      grades: countPairs(has(counts, 'grades', `${p}.counts`), `${p}.counts.grades`),
+      decided_none: intOrNull(has(counts, 'decided_none', `${p}.counts`), `${p}.counts.decided_none`),
+    },
+    undecided: {
+      count: intOrNull(has(und, 'count', `${p}.undecided`), `${p}.undecided.count`),
+      top_input: strOrNull(has(und, 'top_input', `${p}.undecided`), `${p}.undecided.top_input`),
+      top_input_words: strOrNull(has(und, 'top_input_words', `${p}.undecided`), `${p}.undecided.top_input_words`),
+      top_input_count: intOrNull(has(und, 'top_input_count', `${p}.undecided`), `${p}.undecided.top_input_count`),
+      line: str(has(und, 'line', `${p}.undecided`), `${p}.undecided.line`),
+    },
+    rows: lenientList(rows, `${p}.rows`, parseDiscoverRow, defects, looseId('code')),
+    // 1 MB 봉투가 행을 잘랐으면 서버가 남긴 표지(envelope fit) — 화면은 잘림을 숨기지 않는다.
+    rows_truncated: opt(d, 'rows_truncated') === true,
+    rows_total_count: intOrNull(opt(d, 'rows_total_count'), `${p}.rows_total_count`),
   };
 }
 
@@ -544,29 +659,8 @@ function parseScreenerMarket(o: Obj, path: string, defects: RowDefect[]): Screen
       blank_reason: blankReasonRequired(t, p),
     })),
     tag_edge_blank_reason: strOrNull(has(o, 'tag_edge_blank_reason', path), `${path}.tag_edge_blank_reason`),
-    factor_screen: nullableObj(has(o, 'factor_screen', path), `${path}.factor_screen`, (f, p) => ({
-      market: strOrNull(has(f, 'market', p), `${p}.market`),
-      trading_date: strOrNull(has(f, 'trading_date', p), `${p}.trading_date`),
-      generated_at: timeOrNull(has(f, 'generated_at', p), `${p}.generated_at`),
-      universe_count: intOrNull(has(f, 'universe_count', p), `${p}.universe_count`),
-      ranked_count: intOrNull(has(f, 'ranked_count', p), `${p}.ranked_count`),
-      top_n: intOrNull(has(f, 'top_n', p), `${p}.top_n`),
-      weights: jsonObjectOrNull(has(f, 'weights', p), `${p}.weights`),
-      design_weight_covered: numOrNull(has(f, 'design_weight_covered', p), `${p}.design_weight_covered`),
-      missing_design_axes: strListOrNull(has(f, 'missing_design_axes', p), `${p}.missing_design_axes`),
-      realized_axis_exposure: jsonObjectOrNull(has(f, 'realized_axis_exposure', p), `${p}.realized_axis_exposure`),
-      exclusion_top: list(has(f, 'exclusion_top', p), `${p}.exclusion_top`, (x, xp) => {
-        const xo = obj(x, xp);
-        return { reason: str(has(xo, 'reason', xp), `${xp}.reason`), count: intOrNull(has(xo, 'count', xp), `${xp}.count`) };
-      }),
-      exclusion_reason_count: intOrNull(has(f, 'exclusion_reason_count', p), `${p}.exclusion_reason_count`) ?? 0,
-      rows: lenientList(has(f, 'rows', p), `${p}.rows`, parseCoreRow, defects, looseId('symbol')),
-      file: str(has(f, 'file', p), `${p}.file`),
-      blank_reason: blankReasonRequired(f, p),
-    })),
-    factor_screen_blank_reason: strOrNull(has(o, 'factor_screen_blank_reason', path), `${path}.factor_screen_blank_reason`),
-    hidden_gem: nullableObj(opt(o, 'hidden_gem'), `${path}.hidden_gem`, (g, p) => parseHiddenGem(g, p, defects)),
-    hidden_gem_blank_reason: strOrNull(opt(o, 'hidden_gem_blank_reason'), `${path}.hidden_gem_blank_reason`),
+    discover: nullableObj(has(o, 'discover', path), `${path}.discover`, (d, p) => parseDiscoverTable(d, p, defects)),
+    discover_blank_reason: strOrNull(has(o, 'discover_blank_reason', path), `${path}.discover_blank_reason`),
   };
 }
 

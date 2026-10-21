@@ -30,9 +30,9 @@
 //! | ① 순차입금 | 총차입금(단기차입금·유동성장기차입금·장기차입금·사채·유동성사채) **+ 리스부채(유동·비유동)** − 현금및현금성자산 − 단기금융상품; 분모 = 자본총계(연결) | 국내 신용평가 3사의 총차입금 정의(K-IFRS 1116 시행 2019 이후 리스부채 포함)와 증권사 순차입금비율 관행. 단기금융상품 미보고 = 0(순차입금을 키우는 쪽 — 거짓 충족 없음). 차입금은 DART 표준 계정 id 로 찾은 값(회사 고유 계정은 읽지 않음) |
 //! | ① ROE | **지배주주 순이익(최근 4분기) / 평균 지배주주지분**, 평균 = (기말 + 1년 전 같은 시점) / 2 | FnGuide·증권사 ROE(지배) 관행. 분자가 4분기 합이므로 분모도 같은 12개월의 양 끝 평균. 별도(OFS) 재무제표는 비지배지분이 없어 지배 = 전체 |
 //! | ② 리포트 0건 | 커버리지 = **투자의견(목표가)을 낸 증권사 리포트**; 센서스 = KIS 종목투자의견 원장(`FHKST663300C0`)이 조회한 구간 전체 | 컨센서스 집계(FnGuide 커버리지 수)가 세는 것도 의견 낸 증권사다. 대표님 리포트 인박스는 부재의 증거가 아니다. 응답 상한 100행은 리포트가 *있는* 종목만 자르므로(그 종목은 이미 미충족) 0건 판정에 영향 없음 |
-//! | ② 보유율 | 외국인·기관 합산 보유율 하위 절반(정의 그대로) | 종목별 기관 보유율의 공개 일별 원천이 없다 — 입력이 없으면 그 사실을 적은 판정 불가로 남긴다(외국인만으로 바꾸면 전략 의미가 바뀜) |
+//! | ② 거래대금 하위 절반 [U] | **같은 섹터 안 중앙 거래대금 하위 절반**: 그 종목의 중앙 거래대금 < 같은 섹터(core 스크린 업종) 종목들의 중앙 거래대금의 중앙값(엄격 미만). 원천 = 생산자가 실은 core 스크린 행(`median_turnover_krw` · 미장 `median_dollar_volume_usd`)과 그 거래일 | 리드 결정 2026-10-21([U] — 정민님 확인 전 초기값): 종목별 기관 보유율의 공개 일별 원천이 없어 옛 조건(외국인·기관 합산 보유율 하위 절반)은 어떤 종목도 판정할 수 없었다(A·B 등급 구조적 불가). 그 조건은 삭제하고 '관심 밖'을 시장이 실제로 거래하는 양(같은 섹터 대비)으로 잰다 |
 //! | ③ 자사주 관측 창 | **취득 기간 안**: 판정일 ≤ 공시된 취득 종료일(종료일 미기재 = 공시일 + 3개월) | §3-2 괄호 "취득 완료 기한 3개월 = 관측 창" 그대로 — 회사가 실제로 장에서 사는 기간. 직접취득 결정 후 3개월 안 취득(자본시장법 시행령 §176의2). 목적에 임직원 보상 문구가 있으면 불인정, 그 외 목적은 인정 |
-//! | ③ 외국인/기관 연속 | **어느 한쪽이라도** 5거래일 연속 순매수(수량 > 0). 연속은 통째로 센다 — 창(최근 60일) 안 세션을 하나라도 포함한 연속이면 창 밖에서 시작한 날도 길이에 넣는다 | "/" = 또는. 소형주에는 외국인·기관 동반 매수가 드물다(레거시 `combined_streak` 동반 조건은 이 정의에 포함됨). 연속 일수는 세션 연속이라는 사실 자체이므로 창 경계에서 끊지 않는다 |
+//! | ③ 외국인/기관 연속 | **어느 한쪽이라도** 5거래일 연속 순매수. 연속에 세는 날 = 그날 그쪽 순매수 **금액 ≥ 그 종목 20거래일 평균 거래대금의 1 %** [U](20거래일 = 그날까지의 완료 일봉 20개, 생산자가 레코드마다 싣는다). 연속은 통째로 센다 — 창(최근 60일) 안 세션을 하나라도 포함한 연속이면 창 밖에서 시작한 날도 길이에 넣는다 | "/" = 또는. 소형주에는 외국인·기관 동반 매수가 드물다(레거시 `combined_streak` 동반 조건은 이 정의에 포함됨). 금액 하한 = 리드 결정 2026-10-21([U]): 하루 +14주 같은 잡음 순매수를 연속에 세지 않는다. 금액·평균이 없는 날은 센 경우와 안 센 경우를 둘 다 보고 답이 같을 때만 판정 |
 //! | ③ 내부자 순매수 | 임원·주요주주 소유보고 중 **장내매수 − 장내매도 수량 > 0**(증여·상속·스톡옵션 행사·신주 배정 제외) | 내부자 거래 연구의 표준(Lakonishok–Lee 2001, Cohen–Malloy–Pomorski 2012 — 장내 거래만). DART `elestock` 은 사유 없이 증감만 주므로 창 안 보고가 있으면 "사유별 수량 미수집"을 적은 판정 불가 |
 //! | ③ 실적 서프라이즈 | 잠정·확정 실적 **영업이익이 발표 전 마지막 컨센서스 대비 +10% 이상** | 국내 증권가 관행(컨센서스 ±10% = 어닝 서프라이즈/쇼크). 컨센서스는 발표 전 저장된 값만(PIT). 저장된 실적 컨센서스가 없으면 그 발표마다 "발표 전 컨센서스 없음" |
 //!
@@ -40,6 +40,14 @@
 //! 80-session box, [`chart`]); it is judged from completed daily bars by the
 //! caller and handed to [`evaluate`]. The same ruling fixed the thesis
 //! invalidation ([`thesis`]) and the weekly tranche cadence ([`tranche`]).
+//!
+//! # Evidence
+//!
+//! Every reading lists each of its parts ([`Part`]), met or not: a stable id,
+//! the verdict, the observed value in words (never blank), the inputs read,
+//! the kind of record it rests on and the date that record runs through. A
+//! reader shows these; it computes none. `Reading::notes` keeps the
+//! `part: value` line of each part not met (the thesis reason reads them).
 //!
 //! # The grade
 //!
@@ -80,6 +88,10 @@ pub const COVERAGE_WINDOW_MONTHS: u32 = 6;
 pub const BUYBACK_PERIOD_MONTHS: u32 = 3;
 /// ③ "외국인/기관 순매수 streak ≥ 5일".
 pub const FLOW_STREAK_DAYS: usize = 5;
+/// ③ a session counts in a streak only when that side's net buying is at
+/// least this % of the instrument's 20-session average traded value [U]
+/// (module doc).
+pub const FLOW_MIN_PERCENT_OF_AVG_VALUE: i128 = 1;
 /// ① "분기 EPS YoY ≥ +25%".
 pub const EPS_YOY_MIN_PERCENT: i128 = 25;
 /// ① "ROE ≥ 17%".
@@ -146,29 +158,86 @@ impl Verdict {
     }
 }
 
-/// A verdict and why — every `NotMet` and `Unknown` part names itself.
+/// One part of a condition and what it rests on (module doc, "Evidence").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Part {
+    /// Stable id (`quality.operating_income`, `neglect.reports`,
+    /// `catalyst.flow_streak`, …).
+    pub id: String,
+    /// The part as the canon words it.
+    pub part: String,
+    pub verdict: Verdict,
+    /// The observed value in words — never blank.
+    pub value: String,
+    /// The snapshot inputs read (`financials`, `coverage`, `turnover`,
+    /// `buybacks`, `insider`, `flows`, `earnings`, `bars.d1`).
+    pub inputs: Vec<String>,
+    /// The kind of record the value rests on.
+    pub source: String,
+    /// The last day that record covers, when it has one.
+    pub as_of: Option<NaiveDate>,
+}
+
+impl Part {
+    /// A part with its id, words, verdict and value; no input, source or date yet.
+    pub fn new(id: &str, part: &str, verdict: Verdict, value: impl Into<String>) -> Part {
+        Part {
+            id: id.to_string(),
+            part: part.to_string(),
+            verdict,
+            value: value.into(),
+            inputs: Vec::new(),
+            source: String::new(),
+            as_of: None,
+        }
+    }
+
+    /// The inputs read and the record kind.
+    pub fn from(mut self, inputs: &[&str], source: &str) -> Part {
+        self.inputs = inputs.iter().map(|s| (*s).to_string()).collect();
+        self.source = source.to_string();
+        self
+    }
+
+    /// The last day the record covers.
+    pub fn as_of(mut self, day: Option<NaiveDate>) -> Part {
+        self.as_of = day;
+        self
+    }
+}
+
+/// A verdict and its parts — every part, met or not, with its value.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Reading {
     pub verdict: Verdict,
-    /// One line per part that is not met or not known, `part: why`.
+    /// One line per part that is not met or not known, `part: value`.
     pub notes: Vec<String>,
+    /// Every part, met or not (module doc, "Evidence").
+    pub parts: Vec<Part>,
 }
 
 impl Reading {
-    /// A reading with no note yet.
+    /// A reading with no part yet.
     pub fn new(verdict: Verdict) -> Reading {
         Reading {
             verdict,
             notes: Vec::new(),
+            parts: Vec::new(),
         }
     }
 
-    /// Adds `part: why` when `verdict` is not met.
-    pub fn note(mut self, verdict: Verdict, part: &str, why: impl Into<String>) -> Reading {
-        if verdict != Verdict::Met {
-            self.notes.push(format!("{part}: {}", why.into()));
+    /// Adds a part; one not met also adds its `part: value` note.
+    pub fn with(mut self, part: Part) -> Reading {
+        if part.verdict != Verdict::Met {
+            self.notes.push(format!("{}: {}", part.part, part.value));
         }
+        self.parts.push(part);
         self
+    }
+
+    /// Adds a part named only by its words, with `why` as its value.
+    pub fn note(self, verdict: Verdict, part: &str, why: impl Into<String>) -> Reading {
+        self.with(Part::new(part, part, verdict, why))
     }
 }
 
@@ -243,11 +312,23 @@ pub struct Coverage {
     pub quality: Quality,
 }
 
-/// ② holdings: whether foreign + institutional ownership is in the market's
-/// bottom half.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Holdings {
-    pub bottom_half: bool,
+/// ② turnover [U]: the instrument's median daily traded value and its
+/// sector's (module doc), as the producer read them off one core screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Turnover {
+    /// The instrument's median daily traded value, whole currency units.
+    pub value: i64,
+    pub currency: String,
+    /// The core screen's sector of the instrument.
+    pub sector: String,
+    /// The median of the sector's instruments' median traded values.
+    pub sector_median: i64,
+    /// Instruments of the sector with a traded value.
+    pub sector_size: u32,
+    /// The core screen's trading date.
+    pub trading_date: NaiveDate,
+    /// The column read (`core_screen_rows.median_turnover_krw`, …).
+    pub source: String,
     pub quality: Quality,
 }
 
@@ -273,12 +354,17 @@ pub struct Feed<T> {
     pub quality: Quality,
 }
 
-/// One session's net buying, in shares.
+/// One session's net buying: shares, the amounts and the instrument's
+/// 20-session average traded value through that session (amounts in whole
+/// currency units; `None` = not carried).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FlowDay {
     pub date: NaiveDate,
     pub foreign: i64,
     pub institution: i64,
+    pub foreign_value: Option<i64>,
+    pub institution_value: Option<i64>,
+    pub avg_traded_value_20d: Option<i64>,
 }
 
 /// One earnings release: the operating income it reported and the consensus
@@ -309,7 +395,7 @@ pub struct Catalyst {
 pub struct HiddenGemInputs {
     pub financials: Input<Financials>,
     pub coverage: Input<Coverage>,
-    pub holdings: Input<Holdings>,
+    pub turnover: Input<Turnover>,
     pub catalyst: Catalyst,
     /// Disclosure titles — the §7-1 ⑤ block list of the thesis
     /// ([`thesis::thesis`]).
@@ -378,8 +464,8 @@ pub fn evaluate(inputs: &HiddenGemInputs, chart: &Reading, day: DecisionDay) -> 
     if let Input::Present(c) = &inputs.coverage {
         worst(c.quality);
     }
-    if let Input::Present(h) = &inputs.holdings {
-        worst(h.quality);
+    if let Input::Present(t) = &inputs.turnover {
+        worst(t.quality);
     }
     for q in [
         feed_quality(&inputs.catalyst.buybacks),
@@ -393,7 +479,7 @@ pub fn evaluate(inputs: &HiddenGemInputs, chart: &Reading, day: DecisionDay) -> 
         worst(q);
     }
     let quality_condition = quality_condition(&inputs.financials);
-    let neglect = neglect(&inputs.coverage, &inputs.holdings, day);
+    let neglect = neglect(&inputs.coverage, &inputs.turnover, day);
     let catalyst = catalyst(&inputs.catalyst, day);
     let chart = chart.clone();
     let verdicts = [
@@ -458,13 +544,13 @@ pub const fn rank(quality: Quality) -> u8 {
 /// "영업이익·영업현금흐름 양수 ∧ 순차입금/자본 < 1 ∧ (분기 EPS YoY ≥ +25% 또는
 /// ROE ≥ 17%)".
 fn quality_condition(input: &Input<Financials>) -> Reading {
+    const SOURCE: &str = "정기보고서 재무제표(최근 4분기 · 기말)";
     let f = match input {
         Input::Present(f) => f,
         other => {
-            return Reading::new(Verdict::Unknown).note(
-                Verdict::Unknown,
-                "재무",
-                other.why().to_string(),
+            return Reading::new(Verdict::Unknown).with(
+                Part::new("quality.financials", "재무", Verdict::Unknown, other.why())
+                    .from(&["financials"], SOURCE),
             );
         }
     };
@@ -476,29 +562,40 @@ fn quality_condition(input: &Input<Financials>) -> Reading {
     let (roe, roe_why) = roe(f);
     let growth = eps.or(roe);
     let verdict = oi.and(ocf).and(leverage).and(growth);
+    let part = |id: &str, words: &str, verdict: Verdict, value: String| {
+        Part::new(id, words, verdict, value).from(&["financials"], SOURCE)
+    };
     Reading::new(verdict)
-        .note(
-            oi,
+        .with(part(
+            "quality.operating_income",
             "영업이익(최근 4분기) > 0",
-            describe(f.operating_income_ttm),
-        )
-        .note(
-            ocf,
+            oi,
+            describe("영업이익", f.operating_income_ttm),
+        ))
+        .with(part(
+            "quality.operating_cash_flow",
             "영업현금흐름(최근 4분기) > 0",
-            describe(f.operating_cash_flow_ttm),
-        )
-        .note(leverage, "순차입금/자본 < 1", leverage_why)
-        .note(
-            growth,
+            ocf,
+            describe("영업현금흐름", f.operating_cash_flow_ttm),
+        ))
+        .with(part(
+            "quality.leverage",
+            "순차입금/자본 < 1",
+            leverage,
+            leverage_why,
+        ))
+        .with(part(
+            "quality.growth",
             "분기 EPS 전년비 ≥ +25% 또는 ROE ≥ 17%",
+            growth,
             format!("EPS {eps_why} · ROE {roe_why}"),
-        )
+        ))
 }
 
-fn describe(value: Option<i64>) -> String {
+fn describe(what: &str, value: Option<i64>) -> String {
     match value {
-        Some(v) => format!("값 {v}"),
-        None => "보고되지 않음".to_string(),
+        Some(v) => format!("{what} {v}"),
+        None => format!("{what} 보고되지 않음"),
     }
 }
 
@@ -552,7 +649,12 @@ fn leverage(f: &Financials) -> (Verdict, String) {
             if let Some(liabilities) = f.total_liabilities
                 && i128::from(liabilities) - cash - investments < equity
             {
-                return (Verdict::Met, String::new());
+                return (
+                    Verdict::Met,
+                    format!(
+                        "리스부채 입력 없음 — 부채총계 {liabilities} − 현금 {cash} − 단기금융상품 {investments}(순차입금의 상한) < 자본총계 {equity}"
+                    ),
+                );
             }
             (
                 Verdict::Unknown,
@@ -656,8 +758,9 @@ fn decimal(value: Fixed) -> String {
 
 // ── ② neglect ───────────────────────────────────────────────────────────────
 
-/// "최근 6개월 증권사 리포트 0건 ∧ 기관 보유 낮음(외국인·기관 합산 보유율 하위 절반)".
-fn neglect(coverage: &Input<Coverage>, holdings: &Input<Holdings>, day: DecisionDay) -> Reading {
+/// "최근 6개월 증권사 리포트 0건 ∧ 같은 섹터 안 중앙 거래대금 하위 절반" [U]
+/// (module doc — the 2026-10-21 lead decision replaced the holdings part).
+fn neglect(coverage: &Input<Coverage>, turnover: &Input<Turnover>, day: DecisionDay) -> Reading {
     let decision = day.date;
     let start = months_before(decision, COVERAGE_WINDOW_MONTHS);
     let reports = match coverage {
@@ -667,15 +770,24 @@ fn neglect(coverage: &Input<Coverage>, holdings: &Input<Holdings>, day: Decision
                 .iter()
                 .filter(|day| start.is_some_and(|start| **day >= start) && **day < decision)
                 .count();
+            let census = c.census.map(|(_, through)| through);
             if seen > 0 {
                 (
                     Verdict::NotMet,
                     format!("{} 이후 리포트 {seen}건", fmt_day(start)),
+                    census,
                 )
-            } else if c.census.zip(start).is_some_and(|((from, through), start)| {
-                from <= start && through >= day.previous_session
-            }) {
-                (Verdict::Met, String::new())
+            } else if let Some((from, through)) = c
+                .census
+                .filter(|(from, through)| {
+                    start.is_some_and(|start| *from <= start) && *through >= day.previous_session
+                })
+            {
+                (
+                    Verdict::Met,
+                    format!("리포트 0건 — 투자의견 원장 {from} ~ {through} 전수 조회"),
+                    census,
+                )
             } else {
                 (
                     Verdict::Unknown,
@@ -690,18 +802,59 @@ fn neglect(coverage: &Input<Coverage>, holdings: &Input<Holdings>, day: Decision
                             day.previous_session
                         ),
                     },
+                    census,
                 )
             }
         }
-        other => (Verdict::Unknown, other.why().to_string()),
+        other => (Verdict::Unknown, other.why().to_string(), None),
     };
-    let held = match holdings {
-        Input::Present(h) => (Verdict::of(h.bottom_half), "하위 절반이 아님".to_string()),
-        other => (Verdict::Unknown, other.why().to_string()),
+    let (traded, traded_why, traded_as_of, traded_source) = match turnover {
+        Input::Present(t) => {
+            let below = t.value < t.sector_median;
+            (
+                Verdict::of(below),
+                format!(
+                    "중앙 거래대금 {} {} {} 섹터 '{}' {}종목 중앙값 {} {}",
+                    t.value,
+                    t.currency,
+                    if below { "<" } else { "≥" },
+                    t.sector,
+                    t.sector_size,
+                    t.sector_median,
+                    t.currency
+                ),
+                Some(t.trading_date),
+                t.source.clone(),
+            )
+        }
+        other => (
+            Verdict::Unknown,
+            other.why().to_string(),
+            None,
+            "core 스크린 행".to_string(),
+        ),
     };
-    Reading::new(reports.0.and(held.0))
-        .note(reports.0, "최근 6개월 리포트 0건", reports.1)
-        .note(held.0, "외국인·기관 보유율 하위 절반", held.1)
+    Reading::new(reports.0.and(traded))
+        .with(
+            Part::new(
+                "neglect.reports",
+                "최근 6개월 리포트 0건",
+                reports.0,
+                reports.1,
+            )
+            .from(&["coverage"], "증권사 투자의견 원장")
+            .as_of(reports.2),
+        )
+        .with(
+            Part::new(
+                "neglect.turnover",
+                "같은 섹터 안 중앙 거래대금 하위 절반",
+                traded,
+                traded_why,
+            )
+            .from(&["turnover"], &traded_source)
+            .as_of(traded_as_of),
+        )
 }
 
 // ── ③ catalyst ──────────────────────────────────────────────────────────────
@@ -716,10 +869,44 @@ fn catalyst(inputs: &Catalyst, day: DecisionDay) -> Reading {
     let earnings = earnings(&inputs.earnings, day, window);
     let verdict = buyback.0.or(insider.0).or(flow.0).or(earnings.0);
     Reading::new(verdict)
-        .note(buyback.0, "자사주 직접취득", buyback.1)
-        .note(insider.0, "내부자 순매수", insider.1)
-        .note(flow.0, "외국인/기관 순매수 연속 ≥ 5일", flow.1)
-        .note(earnings.0, "실적 서프라이즈", earnings.1)
+        .with(
+            Part::new("catalyst.buyback", "자사주 직접취득", buyback.0, buyback.1)
+                .from(&["buybacks"], "자기주식 취득 결정 공시")
+                .as_of(feed_through(&inputs.buybacks)),
+        )
+        .with(
+            Part::new("catalyst.insider", "내부자 순매수", insider.0, insider.1)
+                .from(&["insider"], "임원·주요주주 소유 보고")
+                .as_of(feed_through(&inputs.insider)),
+        )
+        .with(
+            Part::new(
+                "catalyst.flow_streak",
+                "외국인/기관 순매수 연속 ≥ 5일",
+                flow.0,
+                flow.1,
+            )
+            .from(&["flows"], "투자자별 순매수(수량·금액) · 20거래일 평균 거래대금")
+            .as_of(feed_through(&inputs.flows)),
+        )
+        .with(
+            Part::new(
+                "catalyst.earnings_surprise",
+                "실적 서프라이즈",
+                earnings.0,
+                earnings.1,
+            )
+            .from(&["earnings"], "실적 발표 · 발표 전 컨센서스")
+            .as_of(feed_through(&inputs.earnings)),
+        )
+}
+
+/// The last day a present feed covers.
+fn feed_through<T>(input: &Input<Feed<T>>) -> Option<NaiveDate> {
+    match input {
+        Input::Present(feed) => Some(feed.complete_through),
+        _ => None,
+    }
 }
 
 /// Whether `feed` holds every record from `start` through the last trading
@@ -780,6 +967,12 @@ fn buyback(input: &Input<Feed<Buyback>>, day: DecisionDay) -> (Verdict, String) 
                 Verdict::NotMet => "종료",
                 Verdict::Unknown => "날짜 계산 불가",
             }
+        ));
+    }
+    if why.is_empty() {
+        why.push(format!(
+            "직접취득 결정 공시 없음(공시 목록 {} ~ {})",
+            feed.complete_from, feed.complete_through
         ));
     }
     if verdict == Verdict::NotMet && !covers(feed, period_start, day) {
@@ -846,8 +1039,26 @@ fn insider(
     }
 }
 
-/// Either side's net buying (shares > 0) on [`FLOW_STREAK_DAYS`] consecutive
-/// sessions, the run counted whole and touching the window (module doc).
+/// Whether one side's session counts in a streak [U] (module doc): net buying
+/// in shares and an amount of at least [`FLOW_MIN_PERCENT_OF_AVG_VALUE`] % of
+/// the session's 20-session average traded value. A buying session without
+/// the amount or the average is `Unknown`.
+fn counts(qty: i64, value: Option<i64>, average: Option<i64>) -> Verdict {
+    if qty <= 0 {
+        return Verdict::NotMet;
+    }
+    match (value, average) {
+        (Some(value), Some(average)) => Verdict::of(
+            value > 0 && 100 * i128::from(value) >= FLOW_MIN_PERCENT_OF_AVG_VALUE * i128::from(average),
+        ),
+        _ => Verdict::Unknown,
+    }
+}
+
+/// Either side's qualifying net buying ([`counts`]) on [`FLOW_STREAK_DAYS`]
+/// consecutive sessions, the run counted whole and touching the window
+/// (module doc). A session whose amount or average is not carried is read both
+/// ways; the part is decided only where both readings agree.
 fn flow(
     input: &Input<Feed<FlowDay>>,
     day: DecisionDay,
@@ -862,15 +1073,44 @@ fn flow(
         return (Verdict::Unknown, "창을 정할 수 없음".to_string());
     };
     let days: Vec<&FlowDay> = feed.records.iter().filter(|d| d.date < decision).collect();
-    let foreign = longest(&days, start, |d| d.foreign > 0);
-    let institution = longest(&days, start, |d| d.institution > 0);
+    let foreign_day =
+        |d: &FlowDay| counts(d.foreign, d.foreign_value, d.avg_traded_value_20d);
+    let institution_day =
+        |d: &FlowDay| counts(d.institution, d.institution_value, d.avg_traded_value_20d);
+    // Sure = an unread session does not count; open = it does.
+    let foreign = longest(&days, start, |d| foreign_day(d) == Verdict::Met);
+    let institution = longest(&days, start, |d| institution_day(d) == Verdict::Met);
+    let foreign_open = longest(&days, start, |d| foreign_day(d) != Verdict::NotMet);
+    let institution_open = longest(&days, start, |d| institution_day(d) != Verdict::NotMet);
+    let unread = days
+        .iter()
+        .filter(|d| {
+            d.date >= start
+                && (foreign_day(d) == Verdict::Unknown || institution_day(d) == Verdict::Unknown)
+        })
+        .count();
     let best = foreign.0.max(institution.0);
     let lines = format!(
-        "외국인 최장 {}거래일 · 기관 최장 {}거래일",
-        foreign.0, institution.0
+        "순매수 금액 ≥ 20거래일 평균 거래대금 {FLOW_MIN_PERCENT_OF_AVG_VALUE}%인 날만 — 외국인 최장 {}거래일 · 기관 최장 {}거래일{}",
+        foreign.0,
+        institution.0,
+        if unread > 0 {
+            format!(
+                " (금액·평균 미기재 순매수일 {unread}일 — 세면 외국인 {} · 기관 {})",
+                foreign_open.0, institution_open.0
+            )
+        } else {
+            String::new()
+        }
     );
     if best >= FLOW_STREAK_DAYS {
-        return (Verdict::Met, String::new());
+        return (Verdict::Met, lines);
+    }
+    if foreign_open.0.max(institution_open.0) >= FLOW_STREAK_DAYS {
+        return (
+            Verdict::Unknown,
+            format!("순매수 금액 또는 20거래일 평균 거래대금이 없는 날이 연속을 가름 — {lines}"),
+        );
     }
     if !covers(feed, window, day) {
         return (
@@ -878,7 +1118,7 @@ fn flow(
             format!("{} — {lines}", incomplete("수급 이력", feed)),
         );
     }
-    if foreign.1 || institution.1 {
+    if foreign_open.1 || institution_open.1 {
         return (
             Verdict::Unknown,
             format!(
@@ -965,6 +1205,12 @@ fn earnings(
             }
         };
         verdict = verdict.or(this);
+    }
+    if why.is_empty() {
+        why.push(format!(
+            "창 안 실적 발표 없음(발표 목록 {} ~ {})",
+            feed.complete_from, feed.complete_through
+        ));
     }
     if verdict == Verdict::NotMet && !covers(feed, window, day) {
         verdict = Verdict::Unknown;

@@ -10,7 +10,7 @@ use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
 use stock_strategy::accumulate::{
     self, Buyback, Catalyst, Coverage, DecisionDay, Evaluation, Feed, Financials, FlowDay, Grade,
-    HiddenGemInputs, Holdings, Input, Reading, Release, Verdict,
+    HiddenGemInputs, Input, Reading, Release, Turnover, Verdict,
 };
 
 /// ④ as a caller with too few bars hands it in: unknown.
@@ -94,10 +94,15 @@ fn flows(from: &str, n: usize, net: impl Fn(usize) -> (i64, i64)) -> Vec<FlowDay
     while out.len() < n {
         if chrono::Datelike::weekday(&date).num_days_from_monday() < 5 {
             let (foreign, institution) = net(out.len());
+            // Price 1,000 and a 20-session average traded value of 100,000: one
+            // share bought is exactly the 1 % amount floor (module doc).
             out.push(FlowDay {
                 date,
                 foreign,
                 institution,
+                foreign_value: Some(foreign * 1_000),
+                institution_value: Some(institution * 1_000),
+                avg_traded_value_20d: Some(100_000),
             });
         }
         date = date.succ_opt().expect("next");
@@ -113,7 +118,7 @@ fn inputs(financials: Financials, catalyst: Catalyst) -> HiddenGemInputs {
             census: None,
             quality: Quality::Healthy,
         }),
-        holdings: Input::Unsupported("no source".into()),
+        turnover: Input::Unsupported("no source".into()),
         catalyst,
         disclosures: Input::Missing("not produced".into()),
     }
@@ -280,13 +285,27 @@ fn growth_is_eps_yoy_over_a_positive_base_or_owners_roe_on_average_equity() {
 
 // ── ② ───────────────────────────────────────────────────────────────────────
 
+/// A turnover of `value` against a sector median of 1,000.
+fn turnover(value: i64) -> Input<Turnover> {
+    Input::Present(Turnover {
+        value,
+        currency: "KRW".into(),
+        sector: "전기·전자".into(),
+        sector_median: 1_000,
+        sector_size: 40,
+        trading_date: day(PREVIOUS),
+        source: "core_screen_rows.median_turnover_krw".into(),
+        quality: Quality::Healthy,
+    })
+}
+
 #[test]
 fn neglect_reads_the_opinion_ledger_span_as_the_census() {
     let d = on_d();
-    let with = |coverage: Coverage, holdings: Input<Holdings>| {
+    let with = |coverage: Coverage, traded: Input<Turnover>| {
         let mut i = inputs(strong(), quiet());
         i.coverage = Input::Present(coverage);
-        i.holdings = holdings;
+        i.turnover = traded;
         evaluate(&i, d).neglect
     };
     let reports = |dates: &[&str], census: Option<&str>| Coverage {
@@ -294,10 +313,7 @@ fn neglect_reads_the_opinion_ledger_span_as_the_census() {
         census: census.map(|from| (day(from), day(PREVIOUS))),
         quality: Quality::Healthy,
     };
-    let bottom = Input::Present(Holdings {
-        bottom_half: true,
-        quality: Quality::Healthy,
-    });
+    let bottom = turnover(999);
     // A report inside the six months (2026-03-28 ..= 2026-09-27) → not met.
     assert_eq!(
         with(reports(&["2026-03-28"], None), bottom.clone()).verdict,
@@ -313,10 +329,20 @@ fn neglect_reads_the_opinion_ledger_span_as_the_census() {
         "조회 구간이 이 스냅샷에 없음"
     ));
     // Zero reports over a ledger span covering the window → met.
-    assert_eq!(
-        with(reports(&[], Some("2026-03-12")), bottom.clone()).verdict,
-        Verdict::Met
-    );
+    let met = with(reports(&[], Some("2026-03-12")), bottom.clone());
+    assert_eq!(met.verdict, Verdict::Met);
+    // Every part carries its evidence, met parts included.
+    let part = |r: &Reading, id: &str| r.parts.iter().find(|p| p.id == id).cloned().expect(id);
+    let reports_part = part(&met, "neglect.reports");
+    assert_eq!(reports_part.verdict, Verdict::Met);
+    assert!(reports_part.value.contains("2026-03-12 ~ 2026-09-25"), "{reports_part:?}");
+    assert_eq!(reports_part.as_of, Some(day(PREVIOUS)));
+    let traded = part(&met, "neglect.turnover");
+    assert_eq!(traded.verdict, Verdict::Met);
+    assert!(traded.value.contains("999 KRW < 섹터 '전기·전자' 40종목 중앙값 1000 KRW"), "{traded:?}");
+    assert_eq!(traded.source, "core_screen_rows.median_turnover_krw");
+    assert_eq!(traded.as_of, Some(day(PREVIOUS)));
+    assert!(met.notes.is_empty(), "a met reading has no note line");
     let short = with(reports(&[], Some("2026-05-01")), bottom);
     assert_eq!(short.verdict, Verdict::Unknown);
     assert!(noted(
@@ -324,16 +350,20 @@ fn neglect_reads_the_opinion_ledger_span_as_the_census() {
         "최근 6개월 리포트 0건",
         "2026-05-01 ~ 2026-09-25 만 조회"
     ));
-    // Holdings with no source: the conjunction stays unknown, the reason named.
-    let no_holdings = with(
+    // [U] bottom half = strictly below the sector median: at the median it is not.
+    let at_median = with(reports(&[], Some("2026-01-01")), turnover(1_000));
+    assert_eq!(at_median.verdict, Verdict::NotMet);
+    assert!(noted(&at_median, "같은 섹터 안 중앙 거래대금 하위 절반", "1000 KRW ≥"));
+    // No turnover input: the conjunction stays unknown, the reason named.
+    let no_turnover = with(
         reports(&[], Some("2026-01-01")),
-        Input::Unsupported("기관 보유율 원천 없음".into()),
+        Input::Missing("core 스크린 순위 행에 없음".into()),
     );
-    assert_eq!(no_holdings.verdict, Verdict::Unknown);
+    assert_eq!(no_turnover.verdict, Verdict::Unknown);
     assert!(noted(
-        &no_holdings,
-        "외국인·기관 보유율 하위 절반",
-        "기관 보유율 원천 없음"
+        &no_turnover,
+        "같은 섹터 안 중앙 거래대금 하위 절반",
+        "core 스크린 순위 행에 없음"
     ));
 }
 
@@ -487,6 +517,46 @@ fn a_flow_streak_is_five_sessions_of_either_side_counted_whole() {
 }
 
 #[test]
+fn a_streak_session_needs_one_percent_of_the_average_traded_value() {
+    let with = |rows: Vec<FlowDay>| catalyst_with(|c| c.flows = feed("2026-06-01", rows));
+    let last_five = |value: Option<i64>, average: Option<i64>| {
+        let mut rows = flows("2026-06-01", 85, |i| if i >= 80 { (14, -1) } else { (-1, -1) });
+        for row in rows.iter_mut().skip(80) {
+            row.foreign_value = value;
+            row.avg_traded_value_20d = average;
+        }
+        rows
+    };
+    // 14 shares worth 999 against an average of 100,000: under 1 % — noise, not a streak.
+    let noise = with(last_five(Some(999), Some(100_000)));
+    assert_eq!(noise.verdict, Verdict::NotMet);
+    assert!(noted(&noise, "외국인/기관", "외국인 최장 0거래일"), "{noise:?}");
+    // 1,000 = exactly 1 %: counts.
+    assert_eq!(with(last_five(Some(1_000), Some(100_000))).verdict, Verdict::Met);
+    // The amount not carried: read both ways, the answers differ → unknown, named.
+    let open = with(last_five(None, Some(100_000)));
+    assert_eq!(open.verdict, Verdict::Unknown);
+    assert!(noted(&open, "외국인/기관", "금액·평균 미기재 순매수일 5일"), "{open:?}");
+    // A met streak states its lengths (evidence of a met part).
+    let met = with(last_five(Some(5_000), Some(100_000)));
+    let part = met.parts.iter().find(|p| p.id == "catalyst.flow_streak").expect("part");
+    assert_eq!(part.verdict, Verdict::Met);
+    assert!(part.value.contains("외국인 최장 5거래일"), "{part:?}");
+}
+
+#[test]
+fn every_catalyst_part_states_a_value() {
+    let quiet = catalyst_with(|_| {});
+    assert_eq!(quiet.parts.len(), 4);
+    for part in &quiet.parts {
+        assert!(!part.value.trim().is_empty(), "{part:?}");
+        assert!(!part.source.is_empty() && !part.inputs.is_empty(), "{part:?}");
+        assert_eq!(part.as_of, Some(day(PREVIOUS)), "{part:?}");
+    }
+    assert!(quiet.notes.iter().all(|n| !n.trim_end().ends_with(':')), "{:?}", quiet.notes);
+}
+
+#[test]
 fn insider_reports_name_the_missing_trade_reason_and_a_surprise_is_ten_percent() {
     let open = catalyst_with(|c| c.insider = feed("2026-01-01", vec![day("2026-09-01")]));
     assert_eq!(open.verdict, Verdict::Unknown);
@@ -570,7 +640,7 @@ fn the_grade_is_published_only_where_the_unknowns_cannot_change_it() {
     let nothing = HiddenGemInputs {
         financials: Input::Missing("not produced".into()),
         coverage: Input::Missing("not produced".into()),
-        holdings: Input::Missing("not produced".into()),
+        turnover: Input::Missing("not produced".into()),
         catalyst: Catalyst {
             buybacks: Input::Missing("not produced".into()),
             insider: Input::Missing("not produced".into()),
@@ -582,7 +652,7 @@ fn the_grade_is_published_only_where_the_unknowns_cannot_change_it() {
     let e = evaluate(&nothing, d);
     assert_eq!((e.met, e.unknown, e.grade), (0, 4, None));
 
-    // ① ② ③ met (a census, bottom-half holdings, a joint streak): with ④
+    // ① ② ③ met (a census, a bottom-half turnover, a joint streak): with ④
     // unknown the grade is A or B — none published — but "≥ 3" is decided.
     let mut met = inputs(
         strong(),
@@ -603,10 +673,7 @@ fn the_grade_is_published_only_where_the_unknowns_cannot_change_it() {
         census: Some((day("2026-01-01"), day(PREVIOUS))),
         quality: Quality::Degraded,
     });
-    met.holdings = Input::Present(Holdings {
-        bottom_half: true,
-        quality: Quality::Healthy,
-    });
+    met.turnover = turnover(400);
     let e = evaluate(&met, d);
     assert_eq!((e.met, e.unknown, e.grade), (3, 1, None));
     assert_eq!(e.at_least_three, Some(true));

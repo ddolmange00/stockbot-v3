@@ -19,7 +19,7 @@
 //!   "producer": {"job": "stockbot_io.jobs.ingest_acc_inputs", "version": "1.0.0"},
 //!   "sources": [{"source_id": "dart_list", "status": "OK", "detail": "…",
 //!                "complete_from": "2026-03-01", "revision": "sha256:…"}],
-//!   "defaults": {"holdings": {"status": "UNSUPPORTED", "reason": "…"}},
+//!   "defaults": {"coverage": {"status": "UNSUPPORTED", "reason": "…"}},
 //!   "instruments": {
 //!     "005930": {
 //!       "financials": {"status": "PRESENT", "quality": "HEALTHY", "source_id": "…",
@@ -37,6 +37,10 @@
 //!                    "report_dates": ["2026-05-02"],
 //!                    "census": {"complete_from": "2026-03-09", "complete_through": "2026-09-25"},
 //!                    "sources": ["kis_invest_opinion"]},
+//!       "turnover": {"status": "PRESENT", "quality": "HEALTHY", "value": 1200000000,
+//!                    "currency": "KRW", "sector": "전기·전자", "sector_median": 3400000000,
+//!                    "sector_size": 152, "trading_date": "2026-09-24",
+//!                    "source": "core_screen_rows.median_turnover_krw"},
 //!       "buybacks": {"status": "PRESENT", "quality": "HEALTHY", "complete_from": "2026-03-01",
 //!                    "complete_through": "2026-09-25",
 //!                    "records": [{"disclosed": "2026-08-01", "acquisition_end": "2026-10-31",
@@ -45,7 +49,9 @@
 //!                   "complete_through": "2026-09-25", "records": ["2026-08-02"]},
 //!       "flows": {"status": "PRESENT", "quality": "HEALTHY", "complete_from": "2026-07-01",
 //!                 "complete_through": "2026-09-25",
-//!                 "records": [{"date": "2026-09-25", "foreign": 10, "institution": -5}]},
+//!                 "records": [{"date": "2026-09-25", "foreign": 10, "institution": -5,
+//!                              "foreign_value": 700000, "institution_value": -350000,
+//!                              "avg_traded_value_20d": 52000000}]},
 //!       "earnings": {"status": "PRESENT", "quality": "HEALTHY", "complete_from": "2026-03-01",
 //!                    "complete_through": "2026-09-25",
 //!                    "records": [{"date": "2026-08-14", "operating_income": null,
@@ -74,7 +80,15 @@
 //! `versus_estimate` is accepted only as `null` (every producer wrote `null`).
 //! `disclosures` (the §7-2 thesis block list, 대표님 확정
 //! 2026-09-27) holds every disclosure title filed in its span, dates within it.
-//! Unknown fields are refused, so a producer change cannot pass silently.
+//! `turnover` (② since the 2026-10-21 lead decision [U]) is the instrument's
+//! median traded value and its sector's median off one core screen; a flow
+//! record's `foreign_value`, `institution_value` (net amounts) and
+//! `avg_traded_value_20d` may be absent — a snapshot written before the
+//! producer carried them; absent is "not stated", never 0. The retired
+//! `holdings` input (② before 2026-10-21; every producer wrote it
+//! `UNSUPPORTED`) is accepted and not read, so the snapshots on disk stay
+//! readable. Any other unknown field is refused, so a producer change cannot
+//! pass silently.
 //!
 //! # Which snapshot a decision reads
 //!
@@ -105,8 +119,8 @@ use stock_domain::numeric::Fixed;
 use stock_domain::quality::Quality;
 use stock_strategy::accumulate::thesis::Disclosure;
 use stock_strategy::accumulate::{
-    Buyback, Catalyst, Coverage, Feed, Financials, FlowDay, HiddenGemInputs, Holdings, Input,
-    Release,
+    Buyback, Catalyst, Coverage, Feed, Financials, FlowDay, HiddenGemInputs, Input, Release,
+    Turnover,
 };
 
 /// `schema` of a snapshot file.
@@ -175,7 +189,7 @@ impl AccSnapshot {
                 HiddenGemInputs {
                     financials: Input::Missing(missing()),
                     coverage: Input::Missing(missing()),
-                    holdings: Input::Missing(missing()),
+                    turnover: Input::Missing(missing()),
                     catalyst: Catalyst {
                         buybacks: Input::Missing(missing()),
                         insider: Input::Missing(missing()),
@@ -240,7 +254,7 @@ impl AccSnapshot {
             Ok(HiddenGemInputs {
                 financials: pick(&entry.financials, &defaults.financials, financials)?,
                 coverage: pick(&entry.coverage, &defaults.coverage, coverage)?,
-                holdings: pick(&entry.holdings, &defaults.holdings, holdings)?,
+                turnover: pick(&entry.turnover, &defaults.turnover, turnover)?,
                 catalyst: Catalyst {
                     buybacks: pick(&entry.buybacks, &defaults.buybacks, buybacks)?,
                     insider: pick(&entry.insider, &defaults.insider, insider)?,
@@ -463,7 +477,10 @@ struct InstrumentWire {
     #[serde(default)]
     coverage: Option<InputWire<CoverageWire>>,
     #[serde(default)]
-    holdings: Option<InputWire<HoldingsWire>>,
+    turnover: Option<InputWire<TurnoverWire>>,
+    /// Retired 2026-10-21 (module doc): accepted, never read.
+    #[serde(default, rename = "holdings")]
+    _holdings: Option<serde::de::IgnoredAny>,
     #[serde(default)]
     buybacks: Option<InputWire<FeedWire<BuybackWire>>>,
     #[serde(default)]
@@ -554,9 +571,15 @@ struct SpanWire {
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct HoldingsWire {
+struct TurnoverWire {
     quality: String,
-    bottom_half: bool,
+    value: i64,
+    currency: String,
+    sector: String,
+    sector_median: i64,
+    sector_size: u32,
+    trading_date: NaiveDate,
+    source: String,
 }
 
 #[derive(Clone, Deserialize)]
@@ -589,7 +612,7 @@ impl Stated for CoverageWire {
     }
 }
 
-impl Stated for HoldingsWire {
+impl Stated for TurnoverWire {
     fn quality(&self) -> &str {
         &self.quality
     }
@@ -617,6 +640,12 @@ struct FlowWire {
     date: NaiveDate,
     foreign: i64,
     institution: i64,
+    #[serde(default)]
+    foreign_value: Option<i64>,
+    #[serde(default)]
+    institution_value: Option<i64>,
+    #[serde(default)]
+    avg_traded_value_20d: Option<i64>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -718,9 +747,21 @@ fn coverage(w: CoverageWire, quality: Quality) -> Result<Coverage, String> {
     })
 }
 
-fn holdings(w: HoldingsWire, quality: Quality) -> Result<Holdings, String> {
-    Ok(Holdings {
-        bottom_half: w.bottom_half,
+fn turnover(w: TurnoverWire, quality: Quality) -> Result<Turnover, String> {
+    if w.sector.trim().is_empty() || w.currency.trim().is_empty() || w.source.trim().is_empty() {
+        return Err("turnover names no sector, currency or source".into());
+    }
+    if w.value < 0 || w.sector_median < 0 || w.sector_size == 0 {
+        return Err("turnover is negative or its sector is empty".into());
+    }
+    Ok(Turnover {
+        value: w.value,
+        currency: w.currency,
+        sector: w.sector,
+        sector_median: w.sector_median,
+        sector_size: w.sector_size,
+        trading_date: w.trading_date,
+        source: w.source,
         quality,
     })
 }
@@ -762,6 +803,9 @@ fn flows(w: FeedWire<FlowWire>, quality: Quality) -> Result<Feed<FlowDay>, Strin
             date: r.date,
             foreign: r.foreign,
             institution: r.institution,
+            foreign_value: r.foreign_value,
+            institution_value: r.institution_value,
+            avg_traded_value_20d: r.avg_traded_value_20d,
         })
         .collect();
     if records.windows(2).any(|pair| pair[0].date >= pair[1].date) {

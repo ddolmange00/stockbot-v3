@@ -390,7 +390,9 @@ fn build(repo: &LegacyRepo, config: &RuntimeConfig) -> Built {
     let view = View::new(&ctx, &names);
     let read = RuntimeRead::poll(config, now_a());
     let mut files = DiscoverFiles::default();
-    files.refresh(repo.root());
+    files.refresh(repo.root(), config, now_a());
+    // The ④ batch runs on its own thread: read the settled screen.
+    assert!(files.charts.settle(std::time::Duration::from_secs(300)));
     Built {
         kr: discover::discover(&view, &read, &files, "KR"),
         us: discover::discover(&view, &read, &files, "US"),
@@ -550,54 +552,79 @@ fn golden_discover_models_are_the_runners_list() {
     );
 
     // The screener: no receipts block (they were the retired scan's), the
-    // significant tags only, the US factor screen.
+    // significant tags only, one 종목 발굴 table per market (FIX-1021 B5) —
+    // no separate factor or hidden-gem block.
     for market in ["KR", "US"] {
-        assert!(screener["markets"][market].get("receipts").is_none());
+        let m = &screener["markets"][market];
+        assert!(m.get("receipts").is_none());
+        assert!(m.get("factor_screen").is_none() && m.get("hidden_gem").is_none());
     }
     let edge = &screener["markets"]["KR"]["tag_edge"];
     assert_eq!(edge["significant"].as_array().unwrap().len(), 1);
     assert_eq!(edge["report_date"], "2026-09-22");
     assert!(screener["markets"]["US"]["tag_edge"].is_null());
-    assert_eq!(
-        screener["markets"]["US"]["factor_screen"]["exclusion_top"][0],
-        json!({"reason": "family_missing:value", "count": 2408})
-    );
-    assert!(screener["markets"]["KR"]["factor_screen"].is_null());
 
-    // HIDDEN_GEM (§3-2) as the kernel judges the producer's snapshot, for the
-    // day after its as-of: ① unknown (no TTM cash flow), ② not met (a broker
-    // opinion in six months), ③ met (a direct buyback whose acquisition
-    // runs), ④ unknown (judged by the runner from daily bars, not on this
-    // screen) — no grade.
-    let gem = &screener["markets"]["KR"]["hidden_gem"];
-    assert_eq!(gem["decision_date"], "2026-09-23");
-    assert_eq!(gem["snapshot"]["as_of_date"], "2026-09-22");
-    assert_eq!(gem["counts"]["undecided"], 1);
-    assert_eq!(gem["counts"]["met_any"], 1);
-    let samsung = &gem["rows"][0];
-    assert_eq!(samsung["code"], "005930");
-    assert_eq!(samsung["grade"], Value::Null);
-    assert_eq!(samsung["conditions"]["catalyst"]["verdict"], "MET");
-    assert_eq!(samsung["conditions"]["neglect"]["verdict"], "NOT_MET");
-    assert_eq!(samsung["conditions"]["quality"]["verdict"], "UNKNOWN");
-    assert_eq!(samsung["conditions"]["chart"]["verdict"], "UNKNOWN");
-    assert!(
-        samsung["conditions"]["chart"]["notes"][0]
-            .as_str()
-            .unwrap()
-            .contains("러너가 완료 일봉으로 판정")
+    // KR: the HIDDEN_GEM snapshot judged for the day after its as-of (no KR
+    // core screen in the fixture): ① met (the interim cash-flow TTM), ② not
+    // met (a broker opinion in six months), ③ met (a direct buyback whose
+    // acquisition runs, an institutional streak) → 꿀종목 · 실적·재무 우량 · 촉매, no grade
+    // while ④ is open.
+    let kr = &screener["markets"]["KR"]["discover"];
+    assert_eq!(kr["hidden_gem"]["decision_date"], "2026-09-23");
+    assert_eq!(kr["hidden_gem"]["as_of_date"], "2026-09-22");
+    assert!(kr["core_screen"].is_null());
+    let samsung = kr["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["code"] == "005930")
+        .expect("005930 stands in a group");
+    assert_eq!(
+        samsung["groups"],
+        json!(["HIDDEN_GEM", "QUALITY", "CATALYST"])
     );
-    // 정민님 위임 결정 2026-10-21: the definitions are decided — no list of
-    // open owner rulings is sent.
-    assert!(gem.get("open_rulings").is_none());
-    assert!(gem["unsupported"]["holdings"].as_str().is_some());
-    assert!(screener["markets"]["US"]["hidden_gem"].is_null());
+    // The buyback runs; the institution side bought 5 shares (5,000 = 1 % of the
+    // 500,000 average traded value) on every session — a streak that counts.
+    assert_eq!(samsung["catalyst_kinds"], json!(["BUYBACK", "FLOW_STREAK"]));
+    assert_eq!(samsung["grade"], Value::Null);
+    assert_eq!(samsung["conditions"]["quality"]["verdict"], "MET");
+    assert_eq!(samsung["conditions"]["neglect"]["verdict"], "NOT_MET");
+    assert_eq!(samsung["conditions"]["catalyst"]["verdict"], "MET");
+    assert_eq!(samsung["conditions"]["chart"]["verdict"], "UNKNOWN");
+    // A met condition carries the parts that meet it, each with value, source and as-of.
+    let quality = samsung["conditions"]["quality"]["parts"].as_array().unwrap();
+    assert_eq!(quality.len(), 4);
+    for part in quality {
+        assert_eq!(part["verdict"], "MET");
+        assert!(!part["value"].as_str().unwrap().is_empty(), "{part}");
+        assert!(part["source"].as_str().unwrap().contains("dart_openapi"), "{part}");
+        assert_eq!(part["as_of"], "2026-06-30");
+    }
+    let buyback = &samsung["conditions"]["catalyst"]["parts"][0];
+    assert_eq!(buyback["id"], "catalyst.buyback");
+    assert!(buyback["value"].as_str().unwrap().contains("2026-08-20 공시"));
+    // Every instrument the table does not list is counted, with the line.
+    assert!(kr["undecided"]["line"].as_str().unwrap().starts_with("판정 불가 "));
+    assert!(kr.get("open_rulings").is_none());
+    // The US: no snapshot, the factor screen alone — 팩터 상위 rows, the
+    // producer's raw values on each.
+    let us = &screener["markets"]["US"]["discover"];
+    assert!(us["hidden_gem"].is_null());
     assert!(
-        screener["markets"]["US"]["hidden_gem_blank_reason"]
+        us["hidden_gem_blank_reason"]["text"]
             .as_str()
             .unwrap()
             .contains("ingest_acc_inputs --market US")
     );
+    assert_eq!(
+        us["core_screen"]["exclusion_top"][0],
+        json!({"reason": "family_missing:value", "count": 2408})
+    );
+    for row in us["rows"].as_array().unwrap() {
+        assert_eq!(row["groups"], json!(["FACTOR_TOP"]), "{row}");
+        assert!(row["factor"]["position"].as_i64().unwrap() <= discover::FACTOR_TOP);
+        assert!(row["factor"].get("axis_values").is_some());
+    }
 }
 
 /// Without a runner deployment the runner block is unknown (`null` + reason),

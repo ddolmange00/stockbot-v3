@@ -820,6 +820,37 @@ pub(crate) fn chart_of(
     Ok((accumulate::chart::chart_condition(lane), quality))
 }
 
+/// ④ of each of `instruments` from the same completed daily bars and the same
+/// [`chart_of`] the runner grades with, every part dated by the instrument's
+/// latest completed bar in `market`'s local date — the screen's one batch per
+/// daily-bar generation (`surface_http::hidden_gem::ChartBook`), so a screen
+/// never re-judges per request and never judges differently from the runner.
+pub fn chart_batch<'a>(
+    bars: &BarStore,
+    market: MarketId,
+    instruments: impl IntoIterator<Item = &'a str>,
+    now: i64,
+) -> Result<BTreeMap<String, (accumulate::Reading, Quality)>> {
+    let mut out = BTreeMap::new();
+    for instrument in instruments {
+        let (mut reading, quality) = chart_of(bars, instrument, now)?;
+        if let Some(latest) = bars.latest_completed(instrument, Timeframe::D1) {
+            let date = local_date(market, latest.bar.ts_ns());
+            for part in &mut reading.parts {
+                part.as_of = part.as_of.or(Some(date));
+            }
+        }
+        // A part `chart_of` named only in words (no bars, not yet knowable)
+        // still names the input it lacks.
+        for part in reading.parts.iter_mut().filter(|p| p.inputs.is_empty()) {
+            part.inputs = vec!["bars.d1".to_string()];
+            part.source = "완료 일봉".to_string();
+        }
+        out.insert(instrument.to_string(), (reading, quality));
+    }
+    Ok(out)
+}
+
 /// One instrument's grade fact (module doc).
 fn grade_fact(
     (snapshot, now_ns, date, chart_available): (&Arc<AccSnapshot>, i64, NaiveDate, i64),
