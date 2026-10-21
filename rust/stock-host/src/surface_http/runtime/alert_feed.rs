@@ -543,7 +543,11 @@ fn tape_links(
          CROSS JOIN decision_tape_link l ON l.run_id = r.run_id AND l.link_id >= ?1{} \
          WHERE substr(l.link_id, 1, length(?1)) = ?1 \
            AND (r.opened_at_ns >= ?2 OR s.sealed_at_ns IS NULL OR s.sealed_at_ns >= ?2)",
-        if end.is_some() { " AND l.link_id < ?3" } else { "" }
+        if end.is_some() {
+            " AND l.link_id < ?3"
+        } else {
+            ""
+        }
     ))?;
     let head = format!("{kind}:");
     let pick = |r: &rusqlite::Row<'_>| {
@@ -917,7 +921,7 @@ fn runner_rows(
             ),
             _ => continue,
         };
-        let found = position_of(&account, lot);
+        let found = position_of(account, lot);
         let Some((position_id, instrument_id)) = found else {
             out.defects.push(read::Defect {
                 table: "decision_tape_link",

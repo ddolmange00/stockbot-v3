@@ -1552,13 +1552,13 @@ impl RunGraph {
         }
     }
 
-    /// `from` and every link above it.
+    /// `from` and every link above it (a parent precedes its child in the run, so the walk ends;
+    /// it is bounded by the run's size all the same).
     fn above(&self, from: u32, out: &mut BTreeSet<u32>) {
         let mut at = Some(from);
-        while let Some(link) = at {
-            if !out.insert(link) {
-                break;
-            }
+        for _ in 0..=self.ids.len() {
+            let Some(link) = at else { break };
+            out.insert(link);
             at = self.parent[link as usize];
         }
     }
@@ -1582,7 +1582,11 @@ pub(crate) fn links_with_prefix(conn: &Connection, prefix: &str) -> Sql<Vec<(Str
         "SELECT r.run_id, l.link_id FROM decision_run r CROSS JOIN decision_tape_link l \
          ON l.run_id = r.run_id AND l.link_id >= ?1{} \
          WHERE substr(l.link_id, 1, length(?1)) = ?1",
-        if end.is_some() { " AND l.link_id < ?2" } else { "" }
+        if end.is_some() {
+            " AND l.link_id < ?2"
+        } else {
+            ""
+        }
     );
     let mut stmt = conn.prepare(&sql)?;
     let pick = |r: &rusqlite::Row<'_>| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?));
@@ -1612,7 +1616,9 @@ impl<'c> TapeGraphs<'c> {
 
     fn account_of(&mut self, run_id: &str) -> Sql<Option<String>> {
         if self.accounts.is_none() {
-            let mut stmt = self.conn.prepare("SELECT run_id, account_id FROM decision_run")?;
+            let mut stmt = self
+                .conn
+                .prepare("SELECT run_id, account_id FROM decision_run")?;
             let runs = stmt
                 .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
                 .collect::<Sql<BTreeMap<_, _>>>()?;
@@ -2504,7 +2510,14 @@ mod tests {
     fn a_no_trade_window_reads_keys_first_and_the_chosen_rows_by_rowid() {
         let conn = no_trade_db();
         // Inserted out of decision order: the order is the decision's, not the insert's.
-        for (id, at) in [("B", 30), ("A", 10), ("C", 30), ("A", 20), ("D", 5), ("A", 40)] {
+        for (id, at) in [
+            ("B", 30),
+            ("A", 10),
+            ("C", 30),
+            ("A", 20),
+            ("D", 5),
+            ("A", 40),
+        ] {
             conn.execute(
                 "INSERT INTO no_trade_record VALUES (?1, ?2, 'POLICY_COUNTERFACTUAL', 'HEALTHY', ?3)",
                 params![
@@ -2530,7 +2543,10 @@ mod tests {
             .collect();
         assert_eq!(got, [("B", 30), ("C", 30), ("A", 20)]);
         assert!(defects.is_empty());
-        let sql = no_trade_sql("WHERE r.decided_at_ns >= ?1 AND r.decided_at_ns < ?2", 10_000);
+        let sql = no_trade_sql(
+            "WHERE r.decided_at_ns >= ?1 AND r.decided_at_ns < ?2",
+            10_000,
+        );
         let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
         let plan: Vec<String> = stmt
             .query_map(params![0_i64, i64::MAX], |r| r.get::<_, String>(3))
@@ -2562,7 +2578,12 @@ mod tests {
              INSERT INTO decision_run VALUES ('r1', 'KR-SHADOW-1'), ('r2', 'KR-PAPER-1');",
         )
         .unwrap();
-        let link = |run: &str, id: &str, parent: Option<&str>, after: Option<&str>, kind: &str, seq: i64| {
+        let link = |run: &str,
+                    id: &str,
+                    parent: Option<&str>,
+                    after: Option<&str>,
+                    kind: &str,
+                    seq: i64| {
             conn.execute(
                 "INSERT INTO decision_tape_link VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 0, ?2, '{}', '[]')",
                 params![run, id, parent, after, kind, seq],
@@ -2572,15 +2593,71 @@ mod tests {
         let root = "CANDIDATE_TRANSITION:KR:1@100";
         link("r1", root, None, None, "CANDIDATE_TRANSITION", 1);
         // A longer candidate id is not this candidate's root.
-        link("r1", "CANDIDATE_TRANSITION:KR:1@100x", None, None, "CANDIDATE_TRANSITION", 2);
-        link("r1", "SCENARIO_REVISION:S1", Some(root), None, "SCENARIO_REVISION", 3);
-        link("r1", "ENTRY_PM_INTENT:E1", Some("SCENARIO_REVISION:S1"), None, "ENTRY_PM_INTENT", 4);
-        link("r1", "ORDER_INTENT:O1", Some("ENTRY_PM_INTENT:E1"), None, "ORDER_INTENT", 5);
-        link("r1", "SCENARIO_REVISION:S2", Some(root), Some("SCENARIO_REVISION:S1"), "SCENARIO_REVISION", 6);
-        link("r1", "ENTRY_PM_INTENT:pm:E1", Some("SCENARIO_REVISION:S1"), None, "ENTRY_PM_INTENT", 7);
+        link(
+            "r1",
+            "CANDIDATE_TRANSITION:KR:1@100x",
+            None,
+            None,
+            "CANDIDATE_TRANSITION",
+            2,
+        );
+        link(
+            "r1",
+            "SCENARIO_REVISION:S1",
+            Some(root),
+            None,
+            "SCENARIO_REVISION",
+            3,
+        );
+        link(
+            "r1",
+            "ENTRY_PM_INTENT:E1",
+            Some("SCENARIO_REVISION:S1"),
+            None,
+            "ENTRY_PM_INTENT",
+            4,
+        );
+        link(
+            "r1",
+            "ORDER_INTENT:O1",
+            Some("ENTRY_PM_INTENT:E1"),
+            None,
+            "ORDER_INTENT",
+            5,
+        );
+        link(
+            "r1",
+            "SCENARIO_REVISION:S2",
+            Some(root),
+            Some("SCENARIO_REVISION:S1"),
+            "SCENARIO_REVISION",
+            6,
+        );
+        link(
+            "r1",
+            "ENTRY_PM_INTENT:pm:E1",
+            Some("SCENARIO_REVISION:S1"),
+            None,
+            "ENTRY_PM_INTENT",
+            7,
+        );
         // Another account's run holds the same entry id: not this account's tree.
-        link("r2", "CANDIDATE_TRANSITION:KR:9@1", None, None, "CANDIDATE_TRANSITION", 1);
-        link("r2", "ENTRY_PM_INTENT:E1", Some("CANDIDATE_TRANSITION:KR:9@1"), None, "ENTRY_PM_INTENT", 2);
+        link(
+            "r2",
+            "CANDIDATE_TRANSITION:KR:9@1",
+            None,
+            None,
+            "CANDIDATE_TRANSITION",
+            1,
+        );
+        link(
+            "r2",
+            "ENTRY_PM_INTENT:E1",
+            Some("CANDIDATE_TRANSITION:KR:9@1"),
+            None,
+            "ENTRY_PM_INTENT",
+            2,
+        );
         let ids = |rows: &[TapeRow]| rows.iter().map(|r| r.link_id.clone()).collect::<Vec<_>>();
         let mut graphs = TapeGraphs::new(&conn);
         let (candidate, cut) = graphs.tree(TreeAnchor::Candidate("KR:1")).unwrap();
@@ -2622,7 +2699,13 @@ mod tests {
                 account_id: "KR-PAPER-1",
             })
             .unwrap();
-        assert_eq!(ids(&paper), ["ENTRY_PM_INTENT:E1", "CANDIDATE_TRANSITION:KR:9@1"]);
-        assert!(paper.iter().all(|r| r.item.is_err()), "an item that is not a StepItem says so");
+        assert_eq!(
+            ids(&paper),
+            ["ENTRY_PM_INTENT:E1", "CANDIDATE_TRANSITION:KR:9@1"]
+        );
+        assert!(
+            paper.iter().all(|r| r.item.is_err()),
+            "an item that is not a StepItem says so"
+        );
     }
 }

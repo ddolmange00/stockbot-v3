@@ -235,7 +235,8 @@ where
             if slot.flight.is_none()
                 && let Some(work) = work.take()
             {
-                slot.flight = Some(self.start(pool, route, key.clone(), version.clone(), keep, work));
+                slot.flight =
+                    Some(self.start(pool, route, key.clone(), version.clone(), keep, work));
             }
             return Step::Answer(value, Served::Stale);
         }
@@ -539,7 +540,13 @@ mod tests {
             .get(pool(), "t", 1, FRESH, || version(1, 0), |v| *v >= 0, || -1)
             .await;
         assert_eq!(*busy.0.ok().unwrap(), -1);
-        while cache.slots.lock().unwrap().get(&1).is_some_and(|s| s.flight.is_some()) {
+        while cache
+            .slots
+            .lock()
+            .unwrap()
+            .get(&1)
+            .is_some_and(|s| s.flight.is_some())
+        {
             tokio::task::yield_now().await;
         }
         assert!(cache.peek(&1).is_none());
@@ -549,9 +556,23 @@ mod tests {
         assert_eq!((*ok.0.ok().unwrap(), ok.1), (5, Served::Computed));
         for key in 2..5 {
             let _ = cache
-                .get(pool(), "t", key, FRESH, || version(1, 0), |_| true, move || 0)
+                .get(
+                    pool(),
+                    "t",
+                    key,
+                    FRESH,
+                    || version(1, 0),
+                    |_| true,
+                    move || 0,
+                )
                 .await;
-            while cache.slots.lock().unwrap().values().any(|s| s.flight.is_some()) {
+            while cache
+                .slots
+                .lock()
+                .unwrap()
+                .values()
+                .any(|s| s.flight.is_some())
+            {
                 tokio::task::yield_now().await;
             }
         }
