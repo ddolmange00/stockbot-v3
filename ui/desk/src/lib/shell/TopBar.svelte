@@ -151,8 +151,7 @@
 
   <div class="t4">
     {#if desk.staleReads.length}
-      <span class="stale-reads" use:tip={desk.staleReads.map((r) => `${r.path.replace(/^\/api\/v1\/runtime\//, '')} — ${r.line}`).join('
-')}>
+      <span class="stale-reads" use:tip={desk.staleReads.map((r) => `${r.path.replace(/^\/api\/v1\/runtime\//, '')} — ${r.line}`).join(String.fromCharCode(10))}>
         오래된 값 {desk.staleReads.length}
       </span>
     {/if}
