@@ -21,6 +21,9 @@
        \STOCK\STOCK Ops desk restart    -> ops-desk.ps1 -Mode restart
        \STOCK\STOCK Ops desk stop       -> ops-desk.ps1 -Mode stop
        \STOCK\STOCK Ops first hour      -> ops-first-hour.ps1
+       \STOCK\STOCK Ops install         -> ops-install.ps1 (정민님 2026-10-21: the lead runs installs without an
+                                          elevated prompt; it reads C:\stock\state\ops\install-request.json and
+                                          runs the REPOSITORY's deploy script - see that script's trust line)
      The commander center only runs them (schtasks /run /tn); no argument reaches them.
 
   Left as it was (the residual risk the lead knows): the restart runs C:\stock\bin\stockctl.exe and the deploy
@@ -67,6 +70,7 @@ $files = @(
     @{ From = (Join-Path $Source 'ops-shadow-stop.ps1'); To = 'ops-shadow-stop.ps1' },
     @{ From = (Join-Path $Source 'ops-desk.ps1'); To = 'ops-desk.ps1' },
     @{ From = (Join-Path $Source 'ops-first-hour.ps1'); To = 'ops-first-hour.ps1' },
+    @{ From = (Join-Path $Source 'ops-install.ps1'); To = 'ops-install.ps1' },
     @{ From = (Join-Path $Repo 'scripts\ops\shadow_first_hour.ps1'); To = 'shadow_first_hour.ps1' },
     @{ From = (Join-Path $Repo 'scripts\ops\deploy\deploy-20261006.ps1'); To = 'deploy\deploy-20261006.ps1' },
     @{ From = (Join-Path $Repo 'scripts\ops\deploy\package-set.ps1'); To = 'deploy\package-set.ps1' },
@@ -101,7 +105,8 @@ $tasks = @(
     @{ Name = 'STOCK Ops desk start'; Script = 'ops-desk.ps1'; Args = '-Mode start'; Limit = (New-TimeSpan -Minutes 15) },
     @{ Name = 'STOCK Ops desk restart'; Script = 'ops-desk.ps1'; Args = '-Mode restart'; Limit = (New-TimeSpan -Minutes 15) },
     @{ Name = 'STOCK Ops desk stop'; Script = 'ops-desk.ps1'; Args = '-Mode stop'; Limit = (New-TimeSpan -Minutes 15) },
-    @{ Name = 'STOCK Ops first hour'; Script = 'ops-first-hour.ps1'; Args = ''; Limit = (New-TimeSpan -Minutes 20) }
+    @{ Name = 'STOCK Ops first hour'; Script = 'ops-first-hour.ps1'; Args = ''; Limit = (New-TimeSpan -Minutes 20) },
+    @{ Name = 'STOCK Ops install'; Script = 'ops-install.ps1'; Args = ''; Limit = (New-TimeSpan -Hours 4) }
 )
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
 foreach ($t in $tasks) {
@@ -113,4 +118,4 @@ foreach ($t in $tasks) {
         "{0}: {1}, RunLevel {2}, triggers {3}" -f $t.Name, $got.State, $got.Principal.RunLevel, @($got.Triggers | Where-Object { $_ }).Count
     }
 }
-'done - the commander center may now run these seven tasks'
+'done - the commander center may now run these eight tasks'
