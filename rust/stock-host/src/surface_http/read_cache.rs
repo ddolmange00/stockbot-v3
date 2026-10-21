@@ -292,14 +292,8 @@ where
             if slot.flight.is_none()
                 && let Some(work) = work.take()
             {
-                slot.flight = Some(self.start(
-                    pool,
-                    route,
-                    key.clone(),
-                    version.clone(),
-                    refused,
-                    work,
-                ));
+                slot.flight =
+                    Some(self.start(pool, route, key.clone(), version.clone(), refused, work));
             }
             let staleness = Staleness {
                 age,
@@ -747,7 +741,6 @@ mod tests {
         );
     }
 
-
     /// The owner's ledgers moved: the request waits for the recomputation and gets the new answer.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_owner_write_is_waited_for() {
@@ -767,7 +760,15 @@ mod tests {
     async fn an_unkept_answer_is_recomputed_and_the_cap_holds() {
         let cache: Arc<ReadCache<u32, i32>> = Arc::new(ReadCache::new(2));
         let busy = cache
-            .get(pool(), "t", 1, FRESH, || version(1, 0), |v| (*v < 0).then(|| "busy".to_string()), || -1)
+            .get(
+                pool(),
+                "t",
+                1,
+                FRESH,
+                || version(1, 0),
+                |v| (*v < 0).then(|| "busy".to_string()),
+                || -1,
+            )
             .await;
         assert_eq!(*busy.0.ok().unwrap(), -1);
         while cache
@@ -781,7 +782,15 @@ mod tests {
         }
         assert!(cache.peek(&1).is_none());
         let ok = cache
-            .get(pool(), "t", 1, FRESH, || version(1, 0), |v| (*v < 0).then(|| "busy".to_string()), || 5)
+            .get(
+                pool(),
+                "t",
+                1,
+                FRESH,
+                || version(1, 0),
+                |v| (*v < 0).then(|| "busy".to_string()),
+                || 5,
+            )
             .await;
         assert_eq!((*ok.0.ok().unwrap(), ok.1), (5, Served::Computed));
         for key in 2..5 {

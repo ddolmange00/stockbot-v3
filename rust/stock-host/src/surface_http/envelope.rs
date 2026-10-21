@@ -315,7 +315,9 @@ pub fn fit(data: &mut Value, budget: usize) -> bool {
         // every list when only small ones are left.
         let large: Vec<&Cuttable> = lists
             .iter()
-            .filter(|cut| cut.items.len() > 1 && cut.prefix_bytes(cut.items.len()) >= FIT_MIN_LIST_BYTES)
+            .filter(|cut| {
+                cut.items.len() > 1 && cut.prefix_bytes(cut.items.len()) >= FIT_MIN_LIST_BYTES
+            })
             .collect();
         let reducible: Vec<&Cuttable> = if large.is_empty() {
             lists.iter().filter(|cut| cut.items.len() > 1).collect()

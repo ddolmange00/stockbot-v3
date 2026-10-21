@@ -33,6 +33,7 @@ pub mod alert_feed;
 pub mod attribution;
 pub mod display;
 pub mod evidence;
+pub mod focus;
 pub mod gate;
 pub mod gates;
 pub mod holding_events;
@@ -2707,6 +2708,9 @@ pub fn auto_for(
                     .map(|(_, facts)| *facts)
             };
             let now_ns = read.now_ns();
+            // 정민님 2026-10-22: only the rows near their line (or working) in full, the rest
+            // counted by why (`focus`) — the US list held 1,729 and was cut silently.
+            let focus = focus::Focus::read(&read.config.state_dirs, now_ns);
             let rows: Vec<Value> = waiting
                 .iter()
                 .map(|c| {
@@ -2717,7 +2721,7 @@ pub fn auto_for(
                     row
                 })
                 .collect();
-            capped(&mut data, "waiting", rows, LIST_CAP);
+            focus::insert(&mut data, "waiting", rows, &focus, LIST_CAP);
             let observing: Vec<Value> = open
                 .iter()
                 .filter(|(c, _)| matches!(c.record.state.code(), "DISCOVERED" | "OBSERVING"))
@@ -2730,7 +2734,7 @@ pub fn auto_for(
                     row
                 })
                 .collect();
-            capped(&mut data, "observing", observing, LIST_CAP);
+            focus::insert(&mut data, "observing", observing, &focus, LIST_CAP);
             data.insert("no_trade".into(), no_trade_json(read, market, names));
             data.insert("candidates_blank_reason".into(), Value::Null);
         }
