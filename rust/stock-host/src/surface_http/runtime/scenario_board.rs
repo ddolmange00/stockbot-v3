@@ -433,7 +433,10 @@ mod tests {
         assert_eq!(lot_line(&row, Vec::new())["legs"], json!([]));
         // A held lot has no entry distance — said, not left bare.
         assert!(line["entry_distance"].is_null());
-        assert_eq!(line["entry_distance_blank_reason"]["code"], "NOT_APPLICABLE");
+        assert_eq!(
+            line["entry_distance_blank_reason"]["code"],
+            "NOT_APPLICABLE"
+        );
     }
 
     #[test]
@@ -464,7 +467,10 @@ mod tests {
         let line = lot_line(&row, Vec::new());
         assert_eq!(line["entry_distance"]["price"], "23.5300");
         assert_eq!(line["entry_distance"]["distance_bp"], -58);
-        assert_eq!(line["entry_distance"]["basis"], "LEVEL_MINUS_MARK_BP_OF_MARK");
+        assert_eq!(
+            line["entry_distance"]["basis"],
+            "LEVEL_MINUS_MARK_BP_OF_MARK"
+        );
         assert!(line.get("entry_distance_blank_reason").is_none());
         // Without a mark: blank, and why.
         row["valuation"]["mark"] = Value::Null;
