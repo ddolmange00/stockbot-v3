@@ -8,11 +8,7 @@ import type {
   CalendarEnvelope,
   CandidateEnvelope,
   EventRadarEnvelope,
-  ReportFactsEnvelope,
-  ReportKind,
   SectorFlowEnvelope,
-  SessionReportEnvelope,
-  SessionReportIndexEnvelope,
 } from './briefing';
 import type {
   DictionaryEntry,
@@ -69,7 +65,6 @@ export const TOPICS = {
   automation: { path: '/api/v1/automation/summary', schema: SCHEMA.automation, ws: 'automation' },
   /** §15 검수 반영: top5 와 full 은 topic 을 나눈다(`candidates_top5` · `candidates_full`) — 보드는 top5 만. */
   candidates: { path: '/api/v1/candidates?view=top5', schema: SCHEMA.candidates, ws: 'candidates_top5' },
-  sessionReports: { path: '/api/v1/briefing/reports', schema: SCHEMA.sessionReportIndex, ws: 'session_reports' },
   /** DAT-22 시장 맥락 — lake 의 시장 범위 feature(시장 폭 · VKOSPI · 장전 예상 · KOSPI 공포·탐욕). */
   marketContext: { path: '/api/v1/market-context', schema: SCHEMA.marketContext, ws: 'market_context' },
   /** DESK-1018 C5 매크로 패널 — 금리 · 환율·달러 · 변동성 · 원유 · 섹터 ETF · 업종 지수(서버 틱마다 물질화, 바뀌면 WS invalidate). */
@@ -111,7 +106,7 @@ export const TOPICS = {
 } as const satisfies Record<string, { path: string; schema: SchemaName; ws: string | null }>;
 
 /** 브리핑 페이지 주제(§15) — 네 서브탭이 같이 쓴다(오늘 보드 합계 전송 ≈ 31KB). */
-export const BRIEF_TOPICS = ['briefing', 'sectorFlow', 'calendar', 'eventRadar', 'automation', 'candidates', 'sessionReports', 'marketContext', 'macroPanel'] as const;
+export const BRIEF_TOPICS = ['briefing', 'sectorFlow', 'calendar', 'eventRadar', 'automation', 'candidates', 'marketContext', 'macroPanel'] as const;
 export type BriefTopicId = (typeof BRIEF_TOPICS)[number];
 
 /** §16 러너 원천 주제 — 자동매매·계좌·시스템 페이지(와 P-10)가 열려 있는 동안만 받는다. */
@@ -143,13 +138,6 @@ export type AtlasTopicId = (typeof ATLAS_TOPICS)[number];
 /** 요구가 있을 때만 받는 주제(셸 주제는 늘 받는다). */
 export type DemandTopicId = BriefTopicId | RuntimeTopicId | DiscoverTopicId | Stage6TopicId | AtlasTopicId;
 export const DEMAND_TOPICS: readonly DemandTopicId[] = [...BRIEF_TOPICS, ...RUNTIME_TOPICS, ...DISCOVER_TOPICS, ...STAGE6_TOPICS, ...ATLAS_TOPICS];
-
-export const REPORT_PATH = '/api/v1/briefing/report';
-export const REPORT_FACTS_PATH = '/api/v1/briefing/report/facts';
-/** facts 페이지 한 번의 상한(§15 limit ≤ 200 — 서버가 강제). */
-export const FACTS_PAGE_LIMIT = 200;
-/** [더보기] 한 번에 받는 값 수 = 서버 facts 기본 limit(§15 구현 반영 "limit 기본 50") = 본문 목록 상한 50. */
-export const FACTS_PAGE_SIZE = 50;
 
 /** 모든 GET 의 제한 시간(§15 화면 규칙 — 넘으면 오류 + 재시도, 화면이 멈춘 채 기다리지 않는다). */
 export const REQUEST_TIMEOUT_MS = 10_000;
@@ -188,7 +176,6 @@ export interface TopicEnvelopes {
   eventRadar: EventRadarEnvelope;
   automation: AutomationEnvelope;
   candidates: CandidateEnvelope;
-  sessionReports: SessionReportIndexEnvelope;
   marketContext: MarketContextEnvelope;
   macroPanel: MacroPanelEnvelope;
   runtimeAutoKr: RuntimeAutoEnvelope;
@@ -312,30 +299,10 @@ export type SearchOutcome =
   | { kind: 'ready'; env: SymbolSearchEnvelope; ms: number }
   | { kind: 'error'; error: FetchError };
 
-/** 세션 리포트 본문 요청(날짜·종류, sequence 없으면 그 날·종류의 마지막). */
-export interface ReportRequest {
-  date: string;
-  kind: ReportKind;
-  sequence: number | null;
-}
-
-/** 목록 값 페이지 요청(50행 넘는 사실 목록의 나머지). */
-export interface FactsRequest {
-  date: string;
-  kind: ReportKind;
-  sequence: number;
-  section: string;
-  label: string;
-  offset: number;
-  limit: number;
-}
-
-export type ReportOutcome = { kind: 'ready'; env: SessionReportEnvelope } | { kind: 'error'; error: FetchError };
 /** §16 요청 때 읽는 러너 모델(P-02·03·04·05) 한 번. */
 export type RuntimeOutcome = { kind: 'ready'; env: RuntimeDetailEnvelope } | { kind: 'error'; error: FetchError };
 /** §19 종목분석 조회 모델(요청 때 읽음) 한 번. */
 export type InstrumentOutcome = { kind: 'ready'; env: InstrumentEnvelope } | { kind: 'error'; error: FetchError };
-export type FactsOutcome = { kind: 'ready'; env: ReportFactsEnvelope } | { kind: 'error'; error: FetchError };
 /** 요청형 조회(시나리오 · 셋업 검색) 한 번. */
 export type DetailOutcome = { kind: 'ready'; env: DetailEnvelope } | { kind: 'error'; error: FetchError };
 /** §21 관계망 한 번(요청 때 만든다). */
@@ -357,8 +324,6 @@ export type ToWorker =
   | { t: 'warm-dictionary' }
   | { t: 'search'; id: number; q: string; limit: number }
   | { t: 'lookup'; id: number; market: string; code: string }
-  | { t: 'report'; id: number; req: ReportRequest }
-  | { t: 'facts'; id: number; req: FactsRequest }
   | { t: 'runtime'; id: number; req: RuntimeRequest }
   | { t: 'instrument'; id: number; req: InstrumentRequest }
   | { t: 'detail'; id: number; req: DetailRequest }
@@ -383,7 +348,6 @@ export type FromWorker =
   | { t: 'eventRadar'; state: TopicWire<EventRadarEnvelope> }
   | { t: 'automation'; state: TopicWire<AutomationEnvelope> }
   | { t: 'candidates'; state: TopicWire<CandidateEnvelope> }
-  | { t: 'sessionReports'; state: TopicWire<SessionReportIndexEnvelope> }
   | { t: 'marketContext'; state: TopicWire<MarketContextEnvelope> }
   | { t: 'macroPanel'; state: TopicWire<MacroPanelEnvelope> }
   | { t: 'runtimeAutoKr'; state: TopicWire<RuntimeAutoEnvelope> }
@@ -413,8 +377,6 @@ export type FromWorker =
   | { t: 'ws'; state: WsState }
   | { t: 'search'; id: number; outcome: SearchOutcome }
   | { t: 'lookup'; id: number; ref: DictionaryEntry | null; dictionary: 'ready' | 'unavailable' }
-  | { t: 'report'; id: number; outcome: ReportOutcome }
-  | { t: 'facts'; id: number; outcome: FactsOutcome }
   | { t: 'runtime'; id: number; outcome: RuntimeOutcome }
   | { t: 'instrument'; id: number; outcome: InstrumentOutcome }
   | { t: 'detail'; id: number; outcome: DetailOutcome }
@@ -425,26 +387,6 @@ export type FromWorker =
   | { t: 'live'; msg: LiveMessage }
   | { t: 'liveError'; error: LiveError }
   | { t: 'log'; level: 'warn' | 'error'; message: string };
-
-/** 리포트 본문 주소(쿼리 순서 고정 — 캐시 키로도 쓴다). */
-export function reportPath(req: ReportRequest): string {
-  const q = new URLSearchParams({ date: req.date, kind: req.kind });
-  if (req.sequence !== null) q.set('sequence', String(req.sequence));
-  return `${REPORT_PATH}?${q.toString()}`;
-}
-
-export function factsPath(req: FactsRequest): string {
-  const q = new URLSearchParams({
-    date: req.date,
-    kind: req.kind,
-    sequence: String(req.sequence),
-    section: req.section,
-    label: req.label,
-    offset: String(req.offset),
-    limit: String(Math.min(req.limit, FACTS_PAGE_LIMIT)),
-  });
-  return `${REPORT_FACTS_PATH}?${q.toString()}`;
-}
 
 /** 오류 한 줄: "HTTP 404 · 경로 없음 · HTML 응답 …" 또는 "네트워크 오류 — …". */
 export function describeError(error: FetchError): string {
@@ -462,7 +404,13 @@ export function isRetryableStatus(status: number): boolean {
   return status >= 500 || status === 408 || status === 429;
 }
 
-/** `/ws/v1` invalidate 의 topic(§14 safety·index_strip·symbols · §15 briefing·sector_flow·calendar·event_radar·automation·candidates_top5·session_reports · DAT-22 market_context) → 주제. 모르면 null. */
+/**
+ * 서버가 알리지만 데스크가 받지 않는 주제 — invalidate 가 와도 다시 받을 것이 없다(모르는 주제처럼 전 주제 재조회로 번지지 않게).
+ * session_reports = 지난 세션 리포트 색인(2026-10-21 정민님 지시로 브리핑에서 뺐다 — 서버 hub 에는 아직 주제가 있다).
+ */
+export const IGNORED_WS_TOPICS: readonly string[] = ['session_reports'];
+
+/** `/ws/v1` invalidate 의 topic(§14 safety·index_strip·symbols · §15 briefing·sector_flow·calendar·event_radar·automation·candidates_top5 · DAT-22 market_context) → 주제. 모르면 null. */
 export function topicForWs(topic: string): TopicId | null {
   for (const id of TOPIC_IDS) if (TOPICS[id].ws === topic) return id;
   return null;
@@ -487,6 +435,7 @@ export function planWsMessage(
   if (msg.type === 'hello') return { refetch: 'all', seq: msg.seq, reason: 'hello' };
   if (lastSeq === null || msg.seq !== lastSeq + 1) return { refetch: 'all', seq: msg.seq, reason: 'gap' };
   const topic = topicForWs(msg.topic);
+  if (topic === null && IGNORED_WS_TOPICS.includes(msg.topic)) return { refetch: 'none', seq: msg.seq };
   if (topic === null) return { refetch: 'all', seq: msg.seq, reason: 'unknown-topic' };
   if (currentSnapshot(topic) === msg.snapshot_id) return { refetch: 'none', seq: msg.seq };
   return { refetch: 'one', topic, seq: msg.seq };

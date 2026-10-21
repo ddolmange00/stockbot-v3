@@ -60,10 +60,11 @@ now_a · now_b)을 §14 봉투에 싸서 쓴다(`source.kind = "FIXTURE"`). 운�
 ## 브리핑 (§5.1 · §15 조회 모델 배선)
 
 - 주제(§15): `ui.briefing.v1` · `ui.sector_flow.v1` · `ui.calendar.v1` · `ui.event_radar.v1` · `ui.automation.v1`(요약) ·
-  `ui.candidate_row.v1`(`view=top5`) · `ui.session_report_index.v1` — WS topic `briefing`·`sector_flow`·`calendar`·`event_radar`·
-  `automation`·`candidates_top5`(top5·full 은 topic 이 나뉨)·`session_reports`. 브리핑 페이지가 열려 있는 동안만 Worker 에 요구한다(`demandTopics` — P-06·P-07 이
+  `ui.candidate_row.v1`(`view=top5`) — WS topic `briefing`·`sector_flow`·`calendar`·`event_radar`·
+  `automation`·`candidates_top5`(top5·full 은 topic 이 나뉨). 브리핑 페이지가 열려 있는 동안만 Worker 에 요구한다(`demandTopics` — P-06·P-07 이
   브리핑 밖에서 열려도 자기 주제를 요구). 요구가 끝나면 invalidate 는 건너뛰고, 다시 요구되면 조건부 GET 으로 재검증.
-  세션 리포트 본문(`/api/v1/briefing/report`)·목록 값 페이지(`…/report/facts`)는 주제가 아니라 요청 한 번(본문 최근 8건 ETag 캐시).
+  지난 세션 리포트(색인 `/api/v1/briefing/reports` · 본문 `…/report` · 목록 값 `…/report/facts`)는 2026-10-21 정민님 지시로 화면에서 뺐다 —
+  요청하지 않고, 서버가 보내는 `session_reports` invalidate 는 받지 않는 주제로 넘긴다(`IGNORED_WS_TOPICS`).
 - 가드(`data/briefing.ts`, 공통 부품 `data/guard.ts`): §15 필드 + 생산자(`rust/stock-host/src/surface_http/briefing.rs`)가 싣는 모양.
   구획 상태 `state{status, health, error_code, as_of, as_of_date, as_of_basis, blank_reason}` 는 칸 머리 한 줄로(`EXPORT_CUTOFF` =
   "export 시각 기준", 나이는 `as_of` 로 화면이 계산, 날짜뿐이면 "기준일 …"). 원천이 여럿인 칸(E 캘린더 `sources` · F 이벤트
@@ -145,9 +146,8 @@ now_a · now_b)을 §14 봉투에 싸서 쓴다(`source.kind = "FIXTURE"`). 운�
   계약 공백. 개발 빌드 전용 `window.__deskDev.overlays` 로 모달을 id 로 바로 열 수 있다(확인 스크립트용).
 - 접근성: 툴팁에만 있는 사유·출처도 키보드로 닿는다(`tip` 이 포커스를 못 받는 요소에 tabindex 를 붙임 — 문구가 있는 동안만).
   모달 포커스 가둠은 `summary` 를 포함한다. 눌림·선택은 색만이 아니라 체크(필터 칩) · 밑줄(세그먼트 · 달력의 고른 날)로도 보인다.
-- FIXTURE 모드: 브리핑 주제 7개 = 생산자 골든 now_a(`briefing`·`sector_flow`·`calendar`·`event_radar`·`automation`·
-  `candidates_top5`·`session_report_index`), 리포트 본문 = `session_report_intraday_latest`(2026-09-23 장중 2차), facts =
-  `session_report_facts_page`(한 구간). now_b 골든은 후보 전체 목록뿐이라 `?fixtures=b` 의 브리핑 주제와 골든 밖 리포트·facts 요청은
+- FIXTURE 모드: 브리핑 주제 = 생산자 골든 now_a(`briefing`·`sector_flow`·`calendar`·`event_radar`·`automation`·
+  `candidates_top5`·`market_context`). now_b 골든은 후보 전체 목록뿐이라 `?fixtures=b` 의 브리핑 주제는
   "FIXTURE 골든 없음 — …" 오류로 그린다(예제를 지어내지 않음). 생산자 골든 테스트가 기계마다 달라 고정하지 않은 자리표시
   (`<book mtime>` · `<file size>`)는 null(값 미상)로 싼다. vitest(`data/briefing.test.ts`)도 같은 골든으로 가드를 돌린다.
   `&fixtureDelay=<ms>`(FIXTURE 모드에서만, 최대 10초)는 브리핑 주제 예제를 그만큼 늦게 준다 — 골격(400ms 뒤 보임) → 값 전환의

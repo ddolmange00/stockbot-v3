@@ -328,6 +328,13 @@ describe('WS 재조회 계획', () => {
     const plan = planWsMessage(3, { type: 'invalidate', topic: 'ui.safety.v1', snapshot_id: 'c'.repeat(16), seq: 4 }, none);
     expect(plan).toEqual({ refetch: 'all', seq: 4, reason: 'unknown-topic' });
   });
+
+  it('받지 않기로 한 서버 주제(지난 세션 리포트 색인)는 아무것도 다시 받지 않는다(seq 만 넘긴다)', () => {
+    expect(topicForWs('session_reports')).toBeNull();
+    expect(planWsMessage(3, { type: 'invalidate', topic: 'session_reports', snapshot_id: 'd'.repeat(16), seq: 4 }, none)).toEqual({ refetch: 'none', seq: 4 });
+    // seq 가 건너뛰면 그 주제여도 전 주제 재조회(놓친 다른 알림을 메운다)
+    expect(planWsMessage(3, { type: 'invalidate', topic: 'session_reports', snapshot_id: 'd'.repeat(16), seq: 5 }, none)).toEqual({ refetch: 'all', seq: 5, reason: 'gap' });
+  });
 });
 
 describe('재시도 규칙', () => {

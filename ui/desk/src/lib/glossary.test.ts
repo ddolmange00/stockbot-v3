@@ -2,7 +2,7 @@
  * 코드 → 화면 말 사전 — 아는 코드는 한국어, 모르는 코드는 원문 그대로(숨기지 않는다), `KIND:detail` 은 앞부분만 옮긴다.
  */
 import { describe, expect, it } from 'vitest';
-import { codeText, codeTip, REPORT_KEY_LABELS, say, term } from './glossary';
+import { codeText, codeTip, say, term } from './glossary';
 
 describe('term · say', () => {
   it('아는 코드 = 한국어 + 원 코드 보존', () => {
@@ -93,10 +93,5 @@ describe('codeText — 뜻 모를 자리의 값 코드', () => {
     expect(codeText('KOSPI')).toBeNull();
     expect(codeText('stale')).toBeNull();
     expect(codeText('원문 문장')).toBeNull();
-  });
-
-  it('세션 리포트 키 이름표는 사전의 reportKey 와 같은 객체', () => {
-    expect(REPORT_KEY_LABELS.market_context).toBe('시장 맥락');
-    expect(REPORT_KEY_LABELS.is_leading).toBe('선도');
   });
 });
