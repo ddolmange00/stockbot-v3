@@ -34,8 +34,9 @@
 //!   its scenario will freeze, [`CandidateHints::setup_line`]);
 //! * the price — the freshest completed close the runner holds: its minute
 //!   tape's `M1`, else its package's price lane (`entry.price_timeframe()`),
-//!   else (an `OBSERVING` candidate only) the latest daily close
-//!   (`Runner::bars().latest_completed`);
+//!   else the latest daily close (`Runner::bars().latest_completed`) — so a
+//!   ready candidate states its distance before the open too, when its limit
+//!   rests and no minute of the day has completed;
 //! * the ATR — the instrument's latest `HEALTHY` `FEATURE.atr_14`
 //!   ([`CandidateHints::atr`], `Runner::demand_hints`).
 //!
@@ -424,18 +425,13 @@ pub fn demand_with(
         let instrument = record.id().instrument_id().to_string();
         let lane = price_lanes.get(record.id().strategy_id()).copied();
         // The freshest completed close the runner holds (HOT proximity A-1 2, lead 46 2026-10-13):
-        // the minute tape's, else the price lane's, else — for an observing candidate — the
-        // daily's.
-        let freshest = |daily: bool| {
+        // the minute tape's, else the price lane's, else the daily's — before the open (FIX-1021
+        // §2-5: the limits rest from the pre-open) a ready candidate has no minute of the day, and
+        // without a close it would take no socket at the open.
+        let freshest = || {
             latest_close(&instrument, Timeframe::M1)
                 .or_else(|| lane.and_then(|lane| latest_close(&instrument, lane)))
-                .or_else(|| {
-                    if daily {
-                        latest_close(&instrument, Timeframe::D1)
-                    } else {
-                        None
-                    }
-                })
+                .or_else(|| latest_close(&instrument, Timeframe::D1))
         };
         let reason = match (record.state(), record.entry()) {
             (CandidateState::Discovered | CandidateState::Closed, _) => continue,
@@ -458,14 +454,14 @@ pub fn demand_with(
                 line: record
                     .scenario()
                     .map(|scenario| scenario.coordinates().entry()),
-                close: freshest(false),
+                close: freshest(),
             },
-            // No scenario yet: the line its judged day published, from the freshest close,
-            // else the latest daily close (module doc, "Distance to the line").
+            // No scenario yet: the line its judged day published (module doc, "Distance to the
+            // line").
             (DemandReason::EntryNearCandidate, _) => Proximity {
                 tier: Some(PRIORITY_OBSERVING),
                 line: known.setup_line,
-                close: freshest(true),
+                close: freshest(),
             },
             _ => Proximity::default(),
         };
@@ -748,10 +744,10 @@ mod tests {
     }
 
     /// FIX-1021 A7 (10-21 KR: 555 claims on ~403 names, 80 wire units): 400 candidates of which
-    /// 60 are within one ATR of `E`, and 5 held names. The socket carries the 5 held names on book
-    /// + trade (two units each) and the 60 within one ATR on the trade feed alone (one unit each)
-    /// — 70 units; none beyond one ATR, those REST only. With 100 within one ATR the 70 nearest
-    /// fill the 80 units exactly.
+    /// 60 are within one ATR of `E`, and 5 held names. The socket carries the 5 held names on the
+    /// book and the trade feed (two units each) and the 60 within one ATR on the trade feed alone
+    /// (one unit each), 70 units; none beyond one ATR, those REST only. With 100 within one ATR
+    /// the 70 nearest fill the 80 units exactly.
     #[test]
     fn the_socket_is_the_held_names_then_the_nearest_within_one_atr() {
         let build = |within: i64| -> Vec<HotDemandEntry> {

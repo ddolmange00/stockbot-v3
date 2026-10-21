@@ -3274,8 +3274,10 @@ fn the_hot_demand_follows_the_candidate_and_then_its_lot() {
 
 /// `hot_set` "Distance to the line" (FIX-1021 §2-5, 정민님 2026-10-21): a ready candidate is one
 /// claim class whatever its package's starter — `ENTRY_NEAR_CANDIDATE`, ranked by its distance to
-/// `E` in ATR from the freshest close — and keeps the instant it began waiting; within one ATR it
-/// reaches the socket, beyond it, or with no close, it rides the REST tape.
+/// `E` in ATR from the freshest close (the minute tape's, else the daily's: before the open, when
+/// its limit rests, the distance is stated from the last daily close) — and keeps the instant it
+/// began waiting; within one ATR it reaches the socket, beyond it, or with no close, it rides the
+/// REST tape.
 #[test]
 fn a_ready_candidate_states_its_distance_to_its_entry_whatever_its_starter() {
     use stock_host::composition::hot_set::{CandidateHints, atr_milli, demand_with};
@@ -3304,7 +3306,9 @@ fn a_ready_candidate_states_its_distance_to_its_entry_whatever_its_starter() {
     // An ATR of 2 % of E: 1 % below E is half an ATR, 3 % below one and a half.
     #[allow(clippy::cast_precision_loss)]
     let atr = entry.raw() as f64 / 50.0;
-    let build = |starter: Option<u32>, close: Option<Price>| -> Vec<HotDemandEntry> {
+    let build_with = |starter: Option<u32>,
+                      close: &dyn Fn(Timeframe) -> Option<Price>|
+     -> Vec<HotDemandEntry> {
         let hints = |record: &stock_strategy::lifecycle::CandidateRecord| CandidateHints {
             starter,
             atr: Some(atr),
@@ -3314,7 +3318,7 @@ fn a_ready_candidate_states_its_distance_to_its_entry_whatever_its_starter() {
             runner.scan(),
             runner.manage(),
             &|instrument| runner.instrument_market(instrument),
-            &|_, _| close,
+            &|_, timeframe| close(timeframe),
             &hints,
             day(9, 2, 0),
             &mut BTreeMap::new(),
@@ -3324,6 +3328,7 @@ fn a_ready_candidate_states_its_distance_to_its_entry_whatever_its_starter() {
         assert_eq!(entries.len(), 1, "{entries:?}");
         entries
     };
+    let build = |starter: Option<u32>, close: Option<Price>| build_with(starter, &|_| close);
 
     let near = build(Some(300), at(-1));
     assert_eq!(
@@ -3345,6 +3350,11 @@ fn a_ready_candidate_states_its_distance_to_its_entry_whatever_its_starter() {
     assert_eq!(far[0].reason, DemandReason::EntryNearCandidate);
     assert!(far[0].distance_atr_milli.is_some_and(|milli| milli > 1_000));
     assert!(!far[0].socket(), "one and a half ATR: REST only");
+
+    // Before the open: only the last daily close is known; the distance is stated from it.
+    let pre_open = build_with(None, &|timeframe| at(-1).filter(|_| timeframe == Timeframe::D1));
+    assert_eq!(pre_open[0].distance_atr_milli, expected);
+    assert!(pre_open[0].socket(), "the resting limit's name is on the socket at the open");
 
     let blind = build(None, None);
     assert_eq!(blind[0].distance_atr_milli, None);
