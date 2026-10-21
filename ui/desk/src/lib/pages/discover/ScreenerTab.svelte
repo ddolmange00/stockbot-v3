@@ -214,10 +214,6 @@
               {:else}
                 <p class="note">조건을 하나라도 충족한 종목 없음</p>
               {/if}
-              <p class="line">대표님 결정이 필요한 항목(결정 전까지 모든 해석이 같은 답일 때만 판정)</p>
-              <ul class="rulings">
-                {#each g.open_rulings as o (o.part)}<li><span class="nm">{o.part}</span> {o.ruling}</li>{/each}
-              </ul>
               {#if g.refused_files.length}
                 <p class="note warn">읽지 않은 스냅샷 파일 {#each g.refused_files as f, i (f.file)}{i > 0 ? ' · ' : ''}{f.file}: {f.reason}{/each}</p>
               {/if}
@@ -321,8 +317,7 @@
     overflow-wrap: anywhere;
   }
 
-  .gem-counts,
-  .rulings {
+  .gem-counts {
     display: grid;
     gap: 2px;
     padding: 0;
@@ -336,10 +331,6 @@
     display: grid;
     grid-template-columns: 7em minmax(0, 1fr);
     gap: 12px;
-  }
-
-  .rulings .nm {
-    color: var(--ink);
   }
 
   .why-line {

@@ -24,7 +24,10 @@
     "status": "PRESENT"
    },
    "coverage": {
-    "census": null,
+    "census": {
+     "complete_from": "2026-03-09",
+     "complete_through": "2026-09-25"
+    },
     "quality": "HEALTHY",
     "report_dates": [
      "2026-08-01"
@@ -69,11 +72,13 @@
     "records": [
      {
       "date": "2026-07-28",
-      "versus_estimate": null
+      "operating_income": null,
+      "operating_income_consensus": null
      },
      {
       "date": "2026-08-14",
-      "versus_estimate": null
+      "operating_income": null,
+      "operating_income_consensus": null
      }
     ],
     "status": "PRESENT"
@@ -92,11 +97,15 @@
      "scale": 0
     },
     "equity": 5400,
-    "equity_year_ago": null,
+    "equity_owners": 5100,
+    "equity_owners_year_ago": 4600,
+    "equity_year_ago": 4900,
     "filings": [
      "20260814000002"
     ],
     "interest_bearing_debt": 1000,
+    "lease_liabilities": 200,
+    "net_income_owners_ttm": 900,
     "net_income_ttm": 950,
     "operating_cash_flow_ttm": null,
     "operating_income_ttm": 1200,

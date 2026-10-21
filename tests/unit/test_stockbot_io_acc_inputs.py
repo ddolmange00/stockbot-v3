@@ -78,6 +78,7 @@ def listing(rcept: str, report: str, day: str) -> dict:
 LISTS = {
     "A": [
         listing("20250314000001", "사업보고서 (2024.12)", "20250314"),
+        listing("20250814000008", "반기보고서 (2025.06)", "20250814"),
         listing("20260316000001", "사업보고서 (2025.12)", "20260316"),
         listing("20260814000002", "반기보고서 (2026.06)", "20260814"),
     ],
@@ -100,6 +101,7 @@ def fs_row(sj: str, account: str, **amounts: str) -> dict:
 ANNUAL_2025 = [
     fs_row("IS", "dart_OperatingIncomeLoss", thstrm_amount="1,000"),
     fs_row("IS", "ifrs-full_ProfitLoss", thstrm_amount="800"),
+    fs_row("IS", "ifrs-full_ProfitLossAttributableToOwnersOfParent", thstrm_amount="760"),
     fs_row(
         "CF",
         "ifrs-full_CashFlowsFromUsedInOperatingActivities",
@@ -126,6 +128,14 @@ HALF_2026 = [
         frmtrm_add_amount="400",
     ),
     fs_row(
+        "IS",
+        "ifrs-full_ProfitLossAttributableToOwnersOfParent",
+        thstrm_amount="280",
+        thstrm_add_amount="520",
+        frmtrm_q_amount="190",
+        frmtrm_add_amount="380",
+    ),
+    fs_row(
         "IS", "ifrs-full_BasicEarningsLossPerShare", thstrm_amount="1,250", frmtrm_q_amount="1,000"
     ),
     fs_row(
@@ -135,10 +145,23 @@ HALF_2026 = [
         frmtrm_amount="-",
     ),
     fs_row("BS", "ifrs-full_Equity", thstrm_amount="5,400", frmtrm_amount="5,000"),
+    fs_row(
+        "BS", "ifrs-full_EquityAttributableToOwnersOfParent", thstrm_amount="5,100", frmtrm_amount="4,700"
+    ),
     fs_row("BS", "ifrs-full_Liabilities", thstrm_amount="3,000"),
+    # 유동리스부채 + 리스부채(비유동 자리) = 200.
+    fs_row("BS", "ifrs-full_CurrentLeaseLiabilities", thstrm_amount="50"),
+    fs_row("BS", "ifrs-full_LeaseLiabilities", thstrm_amount="150"),
     fs_row("BS", "ifrs-full_CashAndCashEquivalents", thstrm_amount="1,000"),
     fs_row("BS", "ifrs-full_ShortTermBorrowings", thstrm_amount="700"),
     fs_row("BS", "dart_BondsIssued", thstrm_amount="300"),
+]
+#: The same half a year earlier — only its period-end equity is read (1년 전 자본).
+HALF_2025 = [
+    fs_row("BS", "ifrs-full_Equity", thstrm_amount="4,900", frmtrm_amount="4,600"),
+    fs_row(
+        "BS", "ifrs-full_EquityAttributableToOwnersOfParent", thstrm_amount="4,600", frmtrm_amount="4,300"
+    ),
 ]
 
 
@@ -201,7 +224,11 @@ class KrServer:
                 )
             if url.path.endswith("fnlttSinglAcntAll.json"):
                 assert query["fs_div"] == "CFS"
-                table = {("2025", "11011"): ANNUAL_2025, ("2026", "11012"): HALF_2026}
+                table = {
+                    ("2025", "11011"): ANNUAL_2025,
+                    ("2026", "11012"): HALF_2026,
+                    ("2025", "11012"): HALF_2025,
+                }
                 rows = table.get((query["bsns_year"], query["reprt_code"]))
                 if rows is None:
                     return httpx.Response(200, json={"status": "013"})
@@ -286,8 +313,13 @@ def test_kr_snapshot_carries_dated_facts_and_complete_spans(tmp_path, monkeypatc
     assert fin["net_income_ttm"] == 800 + 550 - 400
     # The prior-year cash-flow YTD is "-" (absent): the TTM is unknown, never a zero.
     assert fin["operating_cash_flow_ttm"] is None
-    assert (fin["equity"], fin["equity_year_ago"]) == (5400, None)
+    # 2026-10-21 definitions: the owners' TTM and equity, the year-ago equity from the half a year
+    # earlier (not the prior year-end), and the lease liabilities.
+    assert fin["net_income_owners_ttm"] == 760 + 520 - 380
+    assert (fin["equity"], fin["equity_year_ago"]) == (5400, 4900)
+    assert (fin["equity_owners"], fin["equity_owners_year_ago"]) == (5100, 4600)
     assert fin["interest_bearing_debt"] == 1000
+    assert fin["lease_liabilities"] == 200
     assert fin["eps_quarter"] == {"raw": 1250, "scale": 0}
     assert fin["eps_quarter_year_ago"] == {"raw": 1000, "scale": 0}
     assert (fin["period_end"], fin["available_date"]) == ("2026-06-30", "2026-08-14")
@@ -304,7 +336,10 @@ def test_kr_snapshot_carries_dated_facts_and_complete_spans(tmp_path, monkeypatc
     assert (buybacks["complete_from"], buybacks["complete_through"]) == ("2026-06-17", "2026-09-25")
     assert entry["insider"]["records"] == ["2026-09-01"]
     assert [r["date"] for r in entry["earnings"]["records"]] == ["2026-07-28", "2026-08-14"]
-    assert all(r["versus_estimate"] is None for r in entry["earnings"]["records"])
+    assert all(
+        r["operating_income"] is None and r["operating_income_consensus"] is None
+        for r in entry["earnings"]["records"]
+    ), "no consensus stored before a release yet — null, never 0"
     # The thesis block list: B and I titles verbatim inside the span — the host judges them.
     disclosures = entry["disclosures"]
     assert (disclosures["complete_from"], disclosures["complete_through"]) == (
@@ -337,9 +372,12 @@ def test_kr_snapshot_carries_dated_facts_and_complete_spans(tmp_path, monkeypatc
     assert not any("FHPTJ04160001" in call for call in server.calls), server.calls
     src = {s["source_id"]: s for s in doc["sources"]}
     assert src["investor_flows"]["status"] == "OK" and src["investor_flows"]["revision"]
-    assert (
-        entry["coverage"]["report_dates"] == ["2026-08-01"] and entry["coverage"]["census"] is None
-    )
+    # The opinion ledger is the coverage census over the span it answered (as_of − 200 days).
+    assert entry["coverage"]["report_dates"] == ["2026-08-01"]
+    assert entry["coverage"]["census"] == {
+        "complete_from": "2026-03-09",
+        "complete_through": "2026-09-25",
+    }
     assert DART_KEY not in json.dumps(doc)
 
     # A second run the same evening: closed days come from the cache, statements too.
@@ -465,8 +503,11 @@ def test_a_preferred_takes_its_issuers_disclosures_with_the_link_stated(tmp_path
     [link] = [s for s in doc["sources"] if s["source_id"] == "krx_isin_issuer_link"]
     assert link["status"] == "PARTIAL"  # 0220WL's issuer is not in this snapshot
     assert link["revision"] == "2026-09-02:fixture"
-    assert "표본 2026-09-01" in link["detail"]
-    assert "005935<005930" in link["detail"] and "['0220WL']" in link["detail"]
+    # The screen line is the counts; the lists are in the job log, not the payload.
+    assert link["detail"] == "우선주 연결 1 · 발행사 미확인 1 · 발행사 보통주 불명 0 (KRX 표본 2026-09-01)"
+    assert "_log" not in link
+    log = "".join(p.read_text(encoding="utf-8") for p in (tmp_path / "logs").rglob("*.log"))
+    assert "005935<005930" in log and "['0220WL']" in log
     # Delisted before the sample: no link, no entry.
     assert "005937" not in doc["instruments"]
 
@@ -591,6 +632,14 @@ def facts_body() -> dict:
                         ]
                     }
                 },
+                # Operating leases as one total tag (no current / noncurrent split).
+                "OperatingLeaseLiability": {
+                    "units": {
+                        "USD": [
+                            fact(None, "2026-06-30", 120, "10-Q", "2026-08-01", "0001-26-000002")
+                        ]
+                    }
+                },
                 "EarningsPerShareBasic": {
                     "units": {
                         "USD/shares": [
@@ -700,7 +749,11 @@ def test_us_snapshot_from_companyfacts_and_submissions(tmp_path):
     assert fin["basis"] == "US_GAAP" and fin["period_end"] == "2026-06-30"
     assert fin["operating_income_ttm"] == 1200 and fin["operating_cash_flow_ttm"] == 1050
     assert (fin["equity"], fin["equity_year_ago"]) == (5400, 5000)
+    # US-GAAP NetIncomeLoss / StockholdersEquity are the parent's already.
+    assert (fin["equity_owners"], fin["equity_owners_year_ago"]) == (5400, 5000)
+    assert fin["net_income_owners_ttm"] == fin["net_income_ttm"]
     assert fin["interest_bearing_debt"] == 700
+    assert fin["lease_liabilities"] == 120
     assert fin["eps_quarter"] == {"raw": 125, "scale": 2} and fin["eps_quarter_year_ago"] == {
         "raw": 1,
         "scale": 0,

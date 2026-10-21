@@ -11,6 +11,9 @@
 * 분기 EPS: 최신 기간이 분기(10-Q)면 그 3개월(80~100일) ``EarningsPerShareBasic`` 과 1년 전 같은 3개월.
 * 이자부 부채 하한 = 찾은 ``LongTermDebtNoncurrent``·``LongTermDebtCurrent``·``ShortTermBorrowings``·
   ``CommercialPaper`` 합(없으면 ``LongTermDebt``), 하나도 없으면 0.
+* 2026-10-21 정의(정민님 위임 결정, ``rust/stock-strategy/src/accumulate.rs`` 모듈 문서 · ``STRATEGY.md`` §3-2 —
+  국장과 같은 깊이): 리스부채(ASC 842) = 운용·금융 리스 각각 유동 + 비유동(둘 다 없으면 그 합계 태그), 없으면 0.
+  지배주주 = US-GAAP ``NetIncomeLoss``·``StockholdersEquity`` 가 이미 모회사 귀속분이라 같은 값.
 """
 
 from __future__ import annotations
@@ -39,6 +42,19 @@ TAGS = {
     "short_term_investments": ("ShortTermInvestments", "MarketableSecuritiesCurrent"),
     "eps": ("EarningsPerShareBasic",),
 }
+#: (current, noncurrent, total) per lease kind (ASC 842).
+LEASE_TAGS = (
+    (
+        "OperatingLeaseLiabilityCurrent",
+        "OperatingLeaseLiabilityNoncurrent",
+        "OperatingLeaseLiability",
+    ),
+    (
+        "FinanceLeaseLiabilityCurrent",
+        "FinanceLeaseLiabilityNoncurrent",
+        "FinanceLeaseLiability",
+    ),
+)
 DEBT_TAGS = (
     "LongTermDebtNoncurrent",
     "LongTermDebtCurrent",
@@ -161,6 +177,16 @@ def financials_input(body: Mapping[str, Any], as_of: date) -> dict[str, Any]:
     else:
         debt_floor = sum(part for part in debt_parts if part is not None and part > 0)
 
+    lease = 0
+    for current_tag, noncurrent_tag, total_tag in LEASE_TAGS:
+        current = instant((current_tag,), latest_end)
+        noncurrent = instant((noncurrent_tag,), latest_end)
+        if current is None and noncurrent is None:
+            total = instant((total_tag,), latest_end)
+            lease += total if total is not None and total > 0 else 0
+        else:
+            lease += sum(part for part in (current, noncurrent) if part is not None and part > 0)
+
     eps_now = eps_then = None
     if interim:
         eps_rows = _latest_by_period(_facts(body, TAGS["eps"], "USD/shares", as_of))
@@ -199,12 +225,16 @@ def financials_input(body: Mapping[str, Any], as_of: date) -> dict[str, Any]:
         operating_income_ttm=ttm(TAGS["operating_income"]),
         operating_cash_flow_ttm=ttm(TAGS["operating_cash_flow"]),
         net_income_ttm=ttm(TAGS["net_income"]),
+        net_income_owners_ttm=ttm(TAGS["net_income"]),
         equity=instant(TAGS["equity"], latest_end),
         equity_year_ago=instant(TAGS["equity"], _year_back(latest_end)),
+        equity_owners=instant(TAGS["equity"], latest_end),
+        equity_owners_year_ago=instant(TAGS["equity"], _year_back(latest_end)),
         total_liabilities=instant(TAGS["liabilities"], latest_end),
         cash=instant(TAGS["cash"], latest_end),
         short_term_investments=instant(TAGS["short_term_investments"], latest_end),
         interest_bearing_debt=debt_floor,
+        lease_liabilities=lease,
         eps_quarter=exact_eps(eps_now),
         eps_quarter_year_ago=exact_eps(eps_then),
     )

@@ -109,7 +109,8 @@ describe('생산자 골든은 §17 가드를 통과한다(두 시장 같은 깊�
     expect(g.rows[0]).toMatchObject({ code: '005930', grade: null, met: 1 });
     expect(g.rows[0].conditions.catalyst.verdict).toBe('MET');
     expect(g.rows[0].conditions.chart.notes[0]).toContain('러너가 완료 일봉으로 판정');
-    expect(g.open_rulings.length).toBe(7);
+    // 정민님 위임 결정 2026-10-21: 정의가 정해져 결정 대기 목록은 보내지 않는다.
+    expect(raw('screener').data.markets.KR.hidden_gem).not.toHaveProperty('open_rulings');
     expect(g.unsupported.map(([k]) => k)).toEqual(['holdings']);
     expect(s.markets.US.hidden_gem).toBeNull();
     expect(s.markets.US.hidden_gem_blank_reason).toContain('ingest_acc_inputs --market US');

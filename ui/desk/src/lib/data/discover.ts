@@ -430,7 +430,6 @@ export interface HiddenGem {
   };
   rows: { code: string; name: string | null; grade: string | null; met: number | null; unknown: number | null; conditions: Record<GemCondition, GemReading> }[];
   rows_total: number | null;
-  open_rulings: { part: string; ruling: string }[];
   refused_files: { file: string; reason: string }[];
 }
 
@@ -504,10 +503,6 @@ function parseHiddenGem(g: Obj, p: string, defects: RowDefect[]): HiddenGem {
       looseId('code'),
     ),
     rows_total: intOrNull(has(g, 'rows_total', p), `${p}.rows_total`),
-    open_rulings: list(has(g, 'open_rulings', p), `${p}.open_rulings`, (x, xp) => {
-      const xo = obj(x, xp);
-      return { part: str(has(xo, 'part', xp), `${xp}.part`), ruling: str(has(xo, 'ruling', xp), `${xp}.ruling`) };
-    }),
     refused_files: list(has(g, 'refused_files', p), `${p}.refused_files`, (x, xp) => {
       const xo = obj(x, xp);
       return { file: str(has(xo, 'file', xp), `${xp}.file`), reason: str(has(xo, 'reason', xp), `${xp}.reason`) };

@@ -1871,21 +1871,94 @@ fn computed_gaps(extras: &InstrumentExtras) -> Vec<Value> {
     }
 }
 
-/// One projection of the pinned analysis flow for both summary and flow tabs. A newer
-/// side-file is a separate observation and cannot replace the facts of this analysis.
-fn analysis_flow(
-    doc: &Doc<'_>,
-    inst: &Instrument,
-    extras: &InstrumentExtras,
-) -> (Value, Value, Option<String>) {
-    let Some(series) = doc.get("investor_flow").filter(|_| inst.market == "KR") else {
-        return (
-            extras.investor_latest.clone(),
-            extras.investor_daily.clone(),
-            extras.investor_reason.clone(),
-        );
+/// The investor flow the summary and flow tabs show ([`analysis_flow`]).
+struct FlowPick {
+    /// `investor_latest` / `investor_daily`, or `null`.
+    latest: Value,
+    daily: Value,
+    /// Why the two are `null`.
+    reason: Option<String>,
+    /// Whether they are the analysis' own settled rows (else the canonical dataset's).
+    from_analysis: bool,
+    /// The last session of the analysis' own settled rows, when its copy is valid — the
+    /// flow tab cuts the analysis' `investor_flow` block there.
+    analysis_through: Option<String>,
+    /// Why the analysis' copy was refused, when it was.
+    analysis_reason: Option<String>,
+}
+
+/// The investor flow both tabs show: the **fresher** of the analysis' pinned settled rows
+/// ([`analysis_settled_flow`]) and the canonical `investor_flows` dataset read LIVE at the
+/// request (`refdata::instrument_extras` — rows available by the request instant only).
+///
+/// The company analysis runs before the morning KR D1 ingest, so its copy is at least one
+/// session behind the dataset most of the day (2026-10-21: the desk showed 10-16 while the
+/// dataset held 10-20). The dataset wins when its last session is at or after the analysis'
+/// (on the same session it adds the decomposed groups and its own stats); the analysis' copy
+/// is kept when it is newer or the dataset has none. Each is labelled as itself — the
+/// analysis' rows with `analysis_id`·`analysis_basis`, the dataset's with `source:
+/// investor_flows` — and `through_session` is the session shown.
+fn analysis_flow(doc: &Doc<'_>, inst: &Instrument, extras: &InstrumentExtras) -> FlowPick {
+    let dataset = |analysis_through: Option<String>, analysis_reason: Option<String>| FlowPick {
+        latest: extras.investor_latest.clone(),
+        daily: extras.investor_daily.clone(),
+        reason: extras.investor_reason.clone(),
+        from_analysis: false,
+        analysis_through,
+        analysis_reason,
     };
-    let refused = |reason: &str| (Value::Null, Value::Null, Some(reason.to_owned()));
+    let Some(series) = doc.get("investor_flow").filter(|_| inst.market == "KR") else {
+        return dataset(None, None);
+    };
+    let dataset_through = extras
+        .investor_daily
+        .get("through_session")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    match analysis_settled_flow(doc, series, extras) {
+        Ok((latest, daily)) => {
+            let own = daily
+                .get("through_session")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let fresher = dataset_through
+                .as_deref()
+                .zip(own.as_deref())
+                .is_some_and(|(dataset, own)| dataset >= own);
+            if fresher {
+                dataset(own, None)
+            } else {
+                FlowPick {
+                    latest,
+                    daily,
+                    reason: None,
+                    from_analysis: true,
+                    analysis_through: own,
+                    analysis_reason: None,
+                }
+            }
+        }
+        Err(why) if dataset_through.is_some() => dataset(None, Some(why)),
+        Err(why) => FlowPick {
+            latest: Value::Null,
+            daily: Value::Null,
+            reason: Some(why.clone()),
+            from_analysis: false,
+            analysis_through: None,
+            analysis_reason: Some(why),
+        },
+    }
+}
+
+/// The analysis' own settled investor rows (`investor_flow` of a KR analysis): pinned to the
+/// evidence revision, available by the analysis' `pit_cutoff`, sessions before the as-of
+/// day only (a same-day row has no settlement receipt). -> (latest, daily) or why refused.
+fn analysis_settled_flow(
+    doc: &Doc<'_>,
+    series: &Value,
+    extras: &InstrumentExtras,
+) -> Result<(Value, Value), String> {
+    let refused = |reason: &str| Err(reason.to_owned());
     let Some(source) = series.as_object() else {
         return refused("분석 정본의 일별 수급 형식 오류");
     };
@@ -1990,7 +2063,7 @@ fn analysis_flow(
     };
     head.insert("stats".into(), stats);
     head.insert("stats_blank_reason".into(), json!(why));
-    (Value::Object(latest), Value::Object(head), None)
+    Ok((Value::Object(latest), Value::Object(head)))
 }
 
 fn overview_body(
@@ -2001,7 +2074,11 @@ fn overview_body(
     extras: &InstrumentExtras,
     semantic: Option<&SemanticOverlay>,
 ) -> Value {
-    let (investor_latest, _, investor_reason) = analysis_flow(doc, inst, extras);
+    let FlowPick {
+        latest: investor_latest,
+        reason: investor_reason,
+        ..
+    } = analysis_flow(doc, inst, extras);
     let disclosures =
         disclosure_items_assessed(doc, inst, name, name_why, semantic, &extras.horizon);
     let marks: Vec<Value> = disclosures
@@ -2535,10 +2612,13 @@ pub fn body_joined(
             json!({"disclosures": d, "news": n, "news_activity": activity})
         }
         Section::Flow => {
-            let (_, daily, reason) = analysis_flow(doc, inst, extras);
+            let pick = analysis_flow(doc, inst, extras);
+            let (daily, reason) = (pick.daily, pick.reason);
             let mut flow = doc.block("investor_flow", "investor_flow");
             if inst.market == "KR" && doc.get("investor_flow").is_some() {
-                if let Some(through) = daily.get("through_session").and_then(Value::as_str) {
+                // The analysis' own block, cut at its own settled rows whichever source
+                // `investor_daily` shows.
+                if let Some(through) = pick.analysis_through.as_deref() {
                     if let Some(rows) = flow["value"]["rows"].as_array_mut() {
                         rows.retain(|row| {
                             row.get("date")
@@ -2546,13 +2626,23 @@ pub fn body_joined(
                                 .is_some_and(|date| date <= through)
                         });
                     }
-                    flow["note"] = json!(
-                        "이 분석의 기준 이전 거래일 자료 — 당일 정산 확인이 없는 행은 별도 관찰"
-                    );
+                    flow["note"] = if pick.from_analysis {
+                        json!(
+                            "이 분석의 기준 이전 거래일 자료 — 당일 정산 확인이 없는 행은 별도 관찰"
+                        )
+                    } else {
+                        json!(format!(
+                            "이 분석이 읽은 수급({through} 까지) — 투자자 일별은 더 최신인 정본 수급(investor_flows, {} 까지)",
+                            daily
+                                .get("through_session")
+                                .and_then(Value::as_str)
+                                .unwrap_or(through)
+                        ))
+                    };
                     drop_filled(&mut flow);
                 } else {
                     flow["value"] = Value::Null;
-                    flow["blank_reason"] = json!(reason);
+                    flow["blank_reason"] = json!(pick.analysis_reason.or_else(|| reason.clone()));
                 }
             }
             let mut estimate = extras.investor_estimate.clone();

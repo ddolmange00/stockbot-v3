@@ -46,11 +46,13 @@
     "records": [
      {
       "date": "2026-07-30",
-      "versus_estimate": null
+      "operating_income": null,
+      "operating_income_consensus": null
      },
      {
       "date": "2026-08-01",
-      "versus_estimate": null
+      "operating_income": null,
+      "operating_income_consensus": null
      }
     ],
     "status": "PRESENT"
@@ -69,12 +71,16 @@
      "scale": 0
     },
     "equity": 5400,
+    "equity_owners": 5400,
+    "equity_owners_year_ago": 5000,
     "equity_year_ago": 5000,
     "filings": [
      "0001-26-000001",
      "0001-26-000002"
     ],
     "interest_bearing_debt": 700,
+    "lease_liabilities": 120,
+    "net_income_owners_ttm": 950,
     "net_income_ttm": 950,
     "operating_cash_flow_ttm": 1050,
     "operating_income_ttm": 1200,
