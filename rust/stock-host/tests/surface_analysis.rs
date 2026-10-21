@@ -1093,15 +1093,15 @@ fn the_fresher_investor_flow_source_is_shown_with_its_own_labels() {
         (overview, flow)
     };
 
-    // The analysis' settled rows end 2026-08-31 (09-01 is its own as-of day): the dataset's
-    // 2026-09-02 is newer.
+    // Every analysis here is as of 2026-09-23 (after the fixture's own, so it is the one read).
+    // Its settled rows end 2026-08-31: the dataset's 2026-09-02 is newer.
     let (overview, flow) = read(
         "analysis-flow-older",
         analysis_with_flow(
             "analysis_older_flow",
-            "2026-09-01T01:00:00+00:00",
+            "2026-09-23T01:00:00+00:00",
             "settled-flow-r1",
-            rows(&["2026-08-28", "2026-08-31", "2026-09-01"]),
+            rows(&["2026-08-28", "2026-08-31"]),
         ),
     );
     let daily = &flow["body"]["investor_daily"];
@@ -1118,6 +1118,7 @@ fn the_fresher_investor_flow_source_is_shown_with_its_own_labels() {
     assert_eq!(latest["foreign_net_value"], 14_700_000_000_i64);
     // The analysis' own block: its settled rows only, saying which source the panel shows.
     let block = &flow["body"]["investor_flow"];
+    assert!(block["value"]["rows"].is_array(), "{block}");
     assert_eq!(
         block["value"]["rows"].as_array().unwrap().len(),
         2,
@@ -1134,7 +1135,7 @@ fn the_fresher_investor_flow_source_is_shown_with_its_own_labels() {
         "analysis-flow-same",
         analysis_with_flow(
             "analysis_same_flow",
-            "2026-09-03T01:00:00+00:00",
+            "2026-09-23T01:00:00+00:00",
             "settled-flow-r1",
             rows(&["2026-09-01", "2026-09-02"]),
         ),
@@ -1151,7 +1152,7 @@ fn the_fresher_investor_flow_source_is_shown_with_its_own_labels() {
         "analysis-flow-refused",
         analysis_with_flow(
             "analysis_refused_flow",
-            "2026-09-03T01:00:00+00:00",
+            "2026-09-23T01:00:00+00:00",
             "another-revision",
             rows(&["2026-09-01", "2026-09-02"]),
         ),

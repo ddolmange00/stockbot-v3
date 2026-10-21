@@ -516,7 +516,10 @@ fn leverage(f: &Financials) -> (Verdict, String) {
     };
     if equity <= 0 {
         // A ratio over no positive equity is not "< 1".
-        return (Verdict::NotMet, format!("자본총계 {equity} — 자본잠식"));
+        return (
+            Verdict::NotMet,
+            format!("자본총계 {equity} ≤ 0(완전자본잠식)"),
+        );
     }
     let Some(debt) = f.interest_bearing_debt else {
         return (Verdict::Unknown, "차입금·사채 보고 없음".to_string());
@@ -824,10 +827,15 @@ fn insider(
         .filter(|day| window.is_some_and(|start| **day >= start) && **day < decision)
         .collect();
     if let (Some(first), Some(last)) = (seen.first(), seen.last()) {
+        let dates = if first == last {
+            first.to_string()
+        } else {
+            format!("{first} ~ {last}")
+        };
         (
             Verdict::Unknown,
             format!(
-                "창 안 임원·주요주주 소유보고 {}건({first} ~ {last}) — 변동 사유별 수량(장내매수·장내매도) 미수집",
+                "창 안 임원·주요주주 소유보고 {}건({dates}) — 변동 사유별 수량(장내매수·장내매도) 미수집",
                 seen.len()
             ),
         )
