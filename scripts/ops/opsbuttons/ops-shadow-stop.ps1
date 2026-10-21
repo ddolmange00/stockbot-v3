@@ -33,7 +33,7 @@ param(
     [string]$CtlConfig = 'C:/stock/deploy/stockctl.toml',
     [string]$StateDir = 'C:/stock/state',
     [string]$Namespace = 'stockbot-shadow',
-    [string]$Account = 'KR-SHADOW-1',
+    [string]$Account = 'KR-PAPER-1',
     [string]$StackBoot = 'C:\stock\bin\stack-boot.cmd',
     [string]$Python = 'C:\stock\venv-desk\Scripts\python.exe',
     [string]$ShadowConfig = 'C:\stock\deploy\shadow_config.json',

@@ -237,7 +237,7 @@ param(
     # Human pipe identity for `stockctl stop` (stockctl.toml / deploy.toml [identities]).
     [string]$Namespace = 'stockbot-shadow',
     [string]$RuntimeSid = 'S-1-5-21-1367474777-677569335-3138092759-1001',
-    [string]$Account = 'KR-SHADOW-1',
+    [string]$Account = 'KR-PAPER-1',
     # Step f, before deploy init: the D1 history the S04 grade reads (2-F). -SkipHistory leaves deploy.toml's
     # daily_history_from, calendar, KR universe window and analysis_lake as they are.
     [switch]$SkipHistory,

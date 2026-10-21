@@ -55,7 +55,7 @@ param(
     [string]$Python = 'C:\stock\venv-desk\Scripts\python.exe',
     [string]$ShadowConfig = 'C:\stock\deploy\shadow_config.json',
     [string]$Namespace = 'stockbot-shadow',
-    [string]$Account = 'KR-SHADOW-1',
+    [string]$Account = 'KR-PAPER-1',
     [string]$StackLog = 'C:\stock\logs\stack.log',
     [string[]]$CoreNames = @('stockctl', 'stock-runtime', 'stock-execd'),
     [string]$RuntimeName = 'stock-runtime',
