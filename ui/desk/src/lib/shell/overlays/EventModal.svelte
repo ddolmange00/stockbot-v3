@@ -207,7 +207,7 @@
         <SkLines lines={2} />
       {:else if readingState?.kind === 'error'}
         {#if readingState.error.kind === 'not_found'}
-          <p class="dim">발표 해석 없음 — {readingState.error.message}</p>
+          <p class="dim" use:tip={readingState.error.message}>발표 해석 없음 — {readingState.error.status === 404 ? '마지막 달력 빌드에 이 행의 발표 해석이 없음' : readingState.error.message}</p>
         {:else}
           <ErrorState error={readingState.error} retryAt={null} pending={false} onretry={() => cal && loadReading(cal.id)} />
         {/if}
