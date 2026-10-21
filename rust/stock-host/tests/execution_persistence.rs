@@ -349,6 +349,17 @@ fn converge(fault: CrashPoint) -> (bool, BTreeMap<String, String>) {
         "{fault:?}"
     );
     assert_eq!(world.local_qty(), 10, "{fault:?}");
+    // A listing that names its fills books them named, each at its own price,
+    // never as an unnamed step (`DurableExecution::name_observed_fills`): the
+    // venue counts one lot revision per fill, and so must the lot journal.
+    assert_eq!(
+        world.count(
+            K::Runtime,
+            "SELECT count(*) FROM execution_lot_events WHERE fill_id LIKE 'unnamed:%'"
+        ),
+        0,
+        "{fault:?}"
+    );
     let projection = world.projection();
     // The comparison below is only worth making if the projection is populated.
     assert!(projection["positions"].contains("lot-1"), "{fault:?}");

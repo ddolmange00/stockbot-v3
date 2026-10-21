@@ -126,6 +126,15 @@ pub struct NoticeStatus {
     pub foreign: u64,
     /// The last failure (fixed reason).
     pub last_error: Option<Stamped<String>>,
+    /// Why [`NoticeStatus::continuous_since_ns`] last restarted, and when: an
+    /// undecodable line (its fixed reason — counts and codes, never frame
+    /// content), a buffer overflow, a second subscribe acknowledgement inside
+    /// one session, or the end of a session. A break while the socket stays
+    /// connected was visible only as a moved `continuous_since_ns`
+    /// (2026-10-21: the first paper order's notices broke continuity twice
+    /// and nothing said why); `last_error` is also the approval's and the
+    /// session end's, so it cannot carry this.
+    pub last_break: Option<Stamped<String>>,
     /// KIS refused the latest subscribe (`rt_cd != "0"`): its code and
     /// message. Cleared by the next accepted subscribe. A refusal is followed
     /// by the server dropping the socket, so `last_error` alone would end up
@@ -701,6 +710,116 @@ async fn refresh(shared: &Shared, client: &mut KisPaperClient, config: &ServiceC
 /// may have been missed.
 fn break_continuity(status: &mut NoticeStatus, reason: String, at_ns: i64) {
     status.continuous_since_ns = status.connected.then_some(at_ns);
+    status.last_break = Some(Stamped {
+        value: reason.clone(),
+        at_ns,
+    });
+    status.last_error = Some(Stamped {
+        value: reason,
+        at_ns,
+    });
+}
+
+/// Applies one event of a running notice session to the channel's state and
+/// the undrained notices: the accepted subscription starts continuity, a
+/// refusal is kept past the drop that follows it (`refused_here`), a notice of
+/// another account is counted and dropped ([`ours`]), and every event after
+/// which a notice may have been lost restarts continuity with its reason
+/// ([`NoticeStatus::last_break`]).
+fn note_session_event(
+    status: &mut NoticeStatus,
+    notices: &mut VecDeque<StampedNotice>,
+    refused_here: &mut Option<String>,
+    cano: &SecretString,
+    event: SessionEvent,
+    at_ns: i64,
+) {
+    match event {
+        SessionEvent::Subscribed {
+            accepted,
+            msg_cd,
+            msg,
+        } => {
+            if accepted && status.connected {
+                // KIS acknowledged a subscription this session already
+                // holds. Nothing says no notice was lost around it, so it
+                // restarts continuity like any other doubt — with its code,
+                // so it can be told apart from an undecodable line.
+                break_continuity(
+                    status,
+                    format!(
+                        "a second subscribe acknowledgement in one session ({})",
+                        msg_cd.as_deref().unwrap_or("-")
+                    ),
+                    at_ns,
+                );
+                status.refused = None;
+                *refused_here = None;
+                return;
+            }
+            status.connected = accepted;
+            if accepted {
+                status.sessions += 1;
+                status.continuous_since_ns = Some(at_ns);
+                status.refused = None;
+                *refused_here = None;
+            } else {
+                let refusal = NoticeRefusal {
+                    msg_cd,
+                    msg: msg.as_deref().map(bounded_msg),
+                };
+                let reason = format!("subscription refused ({})", refusal.describe());
+                *refused_here = Some(reason.clone());
+                status.refused = Some(Stamped {
+                    value: refusal,
+                    at_ns,
+                });
+                break_continuity(status, reason, at_ns);
+            }
+        }
+        SessionEvent::Notice(notice) if !ours(&notice, cano) => {
+            status.foreign += 1;
+        }
+        SessionEvent::Notice(notice) => {
+            if notices.len() >= MAX_BUFFERED_NOTICES {
+                notices.pop_front();
+                break_continuity(status, "notice buffer overflow".to_string(), at_ns);
+            }
+            notices.push_back(StampedNotice {
+                notice: *notice,
+                received_at_ns: at_ns,
+            });
+        }
+        SessionEvent::Undecodable(reason) => {
+            status.undecodable += 1;
+            break_continuity(
+                status,
+                format!("an undecodable notice line: {reason}"),
+                at_ns,
+            );
+        }
+    }
+}
+
+/// The end of a notice session (`ended`, a fixed reason; a refusal earlier in
+/// the session leads it): the channel is down and continuity is gone until the
+/// next accepted subscription.
+fn note_session_end(
+    status: &mut NoticeStatus,
+    refused_here: Option<String>,
+    ended: String,
+    at_ns: i64,
+) {
+    status.connected = false;
+    status.continuous_since_ns = None;
+    let reason = match refused_here {
+        Some(refusal) => format!("{refusal}; then {ended}"),
+        None => ended,
+    };
+    status.last_break = Some(Stamped {
+        value: format!("the session ended: {reason}"),
+        at_ns,
+    });
     status.last_error = Some(Stamped {
         value: reason,
         at_ns,
@@ -752,73 +871,29 @@ async fn notice_loop(
             let ended = run_session(&url, &approval, &hts_id, &shared.stop, |event| {
                 let at_ns = now_ns();
                 let mut state = lock(&shared.state);
-                match event {
-                    SessionEvent::Subscribed {
-                        accepted,
-                        msg_cd,
-                        msg,
-                    } => {
-                        state.status.connected = accepted;
-                        if accepted {
-                            state.status.sessions += 1;
-                            state.status.continuous_since_ns = Some(at_ns);
-                            state.status.refused = None;
-                            refused_here = None;
-                        } else {
-                            let refusal = NoticeRefusal {
-                                msg_cd,
-                                msg: msg.as_deref().map(bounded_msg),
-                            };
-                            let reason = format!("subscription refused ({})", refusal.describe());
-                            refused_here = Some(reason.clone());
-                            state.status.refused = Some(Stamped {
-                                value: refusal,
-                                at_ns,
-                            });
-                            break_continuity(&mut state.status, reason, at_ns);
-                        }
-                    }
-                    SessionEvent::Notice(notice) if !ours(&notice, &cano) => {
-                        state.status.foreign += 1;
-                    }
-                    SessionEvent::Notice(notice) => {
-                        if state.notices.len() >= MAX_BUFFERED_NOTICES {
-                            state.notices.pop_front();
-                            break_continuity(
-                                &mut state.status,
-                                "notice buffer overflow".to_string(),
-                                at_ns,
-                            );
-                        }
-                        state.notices.push_back(StampedNotice {
-                            notice: *notice,
-                            received_at_ns: at_ns,
-                        });
-                    }
-                    SessionEvent::Undecodable(reason) => {
-                        state.status.undecodable += 1;
-                        break_continuity(&mut state.status, reason, at_ns);
-                    }
-                }
+                let state = &mut *state;
+                note_session_event(
+                    &mut state.status,
+                    &mut state.notices,
+                    &mut refused_here,
+                    &cano,
+                    event,
+                    at_ns,
+                );
             })
             .await;
             let at_ns = now_ns();
             let mut state = lock(&shared.state);
-            state.status.connected = false;
-            state.status.continuous_since_ns = None;
             let ended = match ended {
-                Ok(SessionEnd::Stopped) => return,
+                Ok(SessionEnd::Stopped) => {
+                    state.status.connected = false;
+                    state.status.continuous_since_ns = None;
+                    return;
+                }
                 Ok(SessionEnd::ClosedByServer) => "closed by the server".to_string(),
                 Err(error) => error.to_string(),
             };
-            let reason = match refused_here {
-                Some(refusal) => format!("{refusal}; then {ended}"),
-                None => ended,
-            };
-            state.status.last_error = Some(Stamped {
-                value: reason,
-                at_ns,
-            });
+            note_session_end(&mut state.status, refused_here, ended, at_ns);
         }
         tokio::time::sleep(backoff).await;
     }
@@ -826,9 +901,162 @@ async fn notice_loop(
 
 #[cfg(test)]
 mod tests {
-    use super::ours;
+    use std::collections::VecDeque;
+
+    use super::{
+        NoticeStatus, SessionEvent, StampedNotice, note_session_end, note_session_event, ours,
+    };
     use crate::notice::{ExecutionNotice, NoticeKind};
     use crate::secret::SecretString;
+
+    fn accepted() -> SessionEvent {
+        SessionEvent::Subscribed {
+            accepted: true,
+            msg_cd: Some("OPSP0000".to_string()),
+            msg: Some("SUBSCRIBE SUCCESS".to_string()),
+        }
+    }
+
+    /// 2026-10-21: the first paper order's notices moved
+    /// `continuous_since_ns` while the socket stayed connected, and nothing
+    /// recorded why. Each in-session break now names its cause, and the
+    /// session's end does not erase a break the caller has not seen.
+    #[test]
+    fn a_break_while_connected_names_its_cause() {
+        let cano = SecretString::new("50123456").expect("cano");
+        let mut status = NoticeStatus::default();
+        let mut notices: VecDeque<StampedNotice> = VecDeque::new();
+        let mut refused = None;
+        let mut feed = |status: &mut NoticeStatus, event, at_ns| {
+            note_session_event(status, &mut notices, &mut refused, &cano, event, at_ns);
+        };
+        feed(&mut status, accepted(), 100);
+        assert!(status.connected);
+        assert_eq!(status.continuous_since_ns, Some(100));
+        assert_eq!(status.sessions, 1);
+        assert!(
+            status.last_break.is_none(),
+            "the first subscription is no break"
+        );
+
+        feed(
+            &mut status,
+            SessionEvent::Undecodable("notice: 23 fields for 1 record(s) of 26".to_string()),
+            200,
+        );
+        assert!(
+            status.connected,
+            "an undecodable line does not drop the socket"
+        );
+        assert_eq!(status.continuous_since_ns, Some(200));
+        assert_eq!(status.undecodable, 1);
+        let broke = status.last_break.clone().expect("named");
+        assert_eq!(broke.at_ns, 200);
+        assert_eq!(
+            broke.value,
+            "an undecodable notice line: notice: 23 fields for 1 record(s) of 26"
+        );
+
+        // A second acknowledgement inside the session: told apart by its code.
+        feed(&mut status, accepted(), 300);
+        assert_eq!(status.continuous_since_ns, Some(300));
+        assert_eq!(status.sessions, 1, "not a new session");
+        assert_eq!(
+            status.last_break.as_ref().map(|b| b.value.as_str()),
+            Some("a second subscribe acknowledgement in one session (OPSP0000)")
+        );
+
+        note_session_end(
+            &mut status,
+            None,
+            "websocket: receiving (protocol reset without closing handshake)".to_string(),
+            400,
+        );
+        assert!(!status.connected && status.continuous_since_ns.is_none());
+        assert_eq!(
+            status.last_break.as_ref().map(|b| b.value.as_str()),
+            Some(
+                "the session ended: websocket: receiving (protocol reset without closing handshake)"
+            )
+        );
+        assert_eq!(
+            status.last_error.as_ref().map(|e| e.value.as_str()),
+            Some("websocket: receiving (protocol reset without closing handshake)")
+        );
+
+        // The next session starts continuity again; the break stays named.
+        feed(&mut status, accepted(), 500);
+        assert_eq!(status.sessions, 2);
+        assert_eq!(status.continuous_since_ns, Some(500));
+        assert_eq!(status.last_break.as_ref().map(|b| b.at_ns), Some(400));
+    }
+
+    /// A refused subscribe leads the drop that follows it, in `last_error`
+    /// and in the break.
+    #[test]
+    fn a_refusal_leads_the_session_end() {
+        let cano = SecretString::new("50123456").expect("cano");
+        let mut status = NoticeStatus::default();
+        let mut notices: VecDeque<StampedNotice> = VecDeque::new();
+        let mut refused = None;
+        note_session_event(
+            &mut status,
+            &mut notices,
+            &mut refused,
+            &cano,
+            SessionEvent::Subscribed {
+                accepted: false,
+                msg_cd: Some("OPSP0017".to_string()),
+                msg: Some("ERROR : htsid가잘못되었습니다".to_string()),
+            },
+            10,
+        );
+        assert!(!status.connected && status.continuous_since_ns.is_none());
+        assert!(status.refused.is_some());
+        note_session_end(&mut status, refused, "closed by the server".to_string(), 20);
+        let expected = "subscription refused (OPSP0017: ERROR : htsid가잘못되었습니다); then closed by the server";
+        assert_eq!(
+            status.last_error.as_ref().map(|e| e.value.as_str()),
+            Some(expected)
+        );
+        assert_eq!(
+            status.last_break.as_ref().map(|b| b.value.clone()),
+            Some(format!("the session ended: {expected}"))
+        );
+    }
+
+    /// Our notices are kept in arrival order; another account's are counted
+    /// and dropped, and neither breaks continuity.
+    #[test]
+    fn notices_are_kept_or_counted_without_a_break() {
+        let cano = SecretString::new("50123456").expect("cano");
+        let mut status = NoticeStatus::default();
+        let mut notices: VecDeque<StampedNotice> = VecDeque::new();
+        let mut refused = None;
+        note_session_event(
+            &mut status,
+            &mut notices,
+            &mut refused,
+            &cano,
+            accepted(),
+            1,
+        );
+        for (at, account) in [(2, "5012345601"), (3, "50999999")] {
+            note_session_event(
+                &mut status,
+                &mut notices,
+                &mut refused,
+                &cano,
+                SessionEvent::Notice(Box::new(notice(Some(account)))),
+                at,
+            );
+        }
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].received_at_ns, 2);
+        assert_eq!(status.foreign, 1);
+        assert_eq!(status.continuous_since_ns, Some(1));
+        assert!(status.last_break.is_none());
+    }
 
     fn notice(account: Option<&str>) -> ExecutionNotice {
         ExecutionNotice {

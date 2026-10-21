@@ -564,6 +564,66 @@ impl FillAllocator {
     }
 }
 
+impl FillAllocator {
+    /// Every fill id this allocator divided, in id order: the fills that moved
+    /// the order's lots — named fills and unnamed steps alike, each once.
+    pub fn applied_fill_ids(&self) -> impl Iterator<Item = &FillId> {
+        self.applied.keys()
+    }
+
+    /// Shares this allocator booked under unnamed-step ids
+    /// ([`unnamed_fill_id`]) of its own order: what the order's broker rows
+    /// counted that no fill id named when they were counted.
+    pub fn unnamed_booked_raw(&self) -> i64 {
+        self.applied
+            .iter()
+            .filter(|(fill_id, _)| is_unnamed_fill_id(fill_id))
+            .flat_map(|(_, rows)| rows.iter())
+            .map(|row| row.allocated_qty.raw())
+            .sum()
+    }
+}
+
+/// Prefix of the fill id an **unnamed cumulative step** is booked under: shares
+/// a broker row counted for *our* order (it names the order's broker id) that
+/// no fill id named — a daily-order row or an order row restating a cumulative
+/// after a gap in the notice channel (`ExecutionEffect::UnattributedFill`).
+///
+/// The row names the order, and `STRATEGY.md` §14 attributes a fill by broker
+/// order id, so those shares are this order's and enter its lots — once, here.
+/// A fill id that later names some of them (`ExecutionEffect::AttributeFill`)
+/// is provenance only and moves no lot (IN-0053). No broker writes this prefix:
+/// a named fill carrying it is refused by the order reducer.
+pub const UNNAMED_FILL_PREFIX: &str = "unnamed:";
+
+/// The deterministic id of the unnamed step that brought `order`'s cumulative
+/// to `cumulative_after`: `unnamed:<order>:<cumulative_after>`. A cumulative
+/// only grows, so one order never books two steps under one id, and a replay
+/// of the same answer lands on the same id.
+///
+/// # Errors
+///
+/// [`AttributionError::ScaleMismatch`] for a fractional cumulative.
+pub fn unnamed_fill_id(order: &OrderId, cumulative_after: Qty) -> Result<FillId, AttributionError> {
+    if cumulative_after.scale() != 0 {
+        return Err(AttributionError::ScaleMismatch("unnamed.cumulative_after"));
+    }
+    FillId::new(format!(
+        "{UNNAMED_FILL_PREFIX}{}:{}",
+        order.as_str(),
+        cumulative_after.raw()
+    ))
+    .map_err(|_| AttributionError::InvalidField {
+        field: "unnamed.fill_id",
+        reason: "must not be blank",
+    })
+}
+
+/// Whether `fill_id` is an unnamed step's ([`UNNAMED_FILL_PREFIX`]).
+pub fn is_unnamed_fill_id(fill_id: &FillId) -> bool {
+    fill_id.as_str().starts_with(UNNAMED_FILL_PREFIX)
+}
+
 /// Attributes a single, complete fill against an executed allocation.
 ///
 /// A thin wrapper over [`FillAllocator`] for the common one-fill case; the

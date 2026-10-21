@@ -446,7 +446,7 @@ use crate::composition::runner::{
 use crate::composition::setup_priority::SetupPriorityTable;
 use crate::composition::{BarStore, BootInputs, IngestClock, RuntimeComposition, SourceProvenance};
 use crate::execution::driver::{
-    BookedOrder, DriverError, DriverReport, ExecdDriver, RECONCILE_INTERVAL_NS,
+    BookedOrder, DriverError, DriverReport, ExecdDriver, PaperTickReport, RECONCILE_INTERVAL_NS,
     RECONCILE_VALIDITY_NS, ReconcileTier, ShadowAccountConfig,
 };
 use crate::execution::kis_venue::{
@@ -4481,7 +4481,9 @@ struct ExecdSummaryLine<'a> {
 ///
 /// * `SHADOW_EXECD_TICK` — the whole [`DriverReport`] — when the step acted:
 ///   a drive other than a poll the venue answered with nothing, a fill, a
-///   refused drive, a restore or a session-close marker.
+///   refused drive, a restore, a session-close marker, or a paper venue that
+///   acted ([`PaperTickReport::acted`]: an event taken or refused, a notice
+///   it could not use, a row restatement).
 /// * `SHADOW_EXECD_STATE` when one of [`ExecdLevels`] sets in, naming it and
 ///   what the step said about it.
 ///
@@ -4520,7 +4522,8 @@ impl ExecdLog {
             || !report.refused.is_empty()
             || report.restored > 0
             || report.restored_orders > 0
-            || report.feed.markers > 0;
+            || report.feed.markers > 0
+            || report.paper.iter().any(PaperTickReport::acted);
         if acted {
             lines.push(serde_json::to_string(&ExecdLine {
                 event: "SHADOW_EXECD_TICK",

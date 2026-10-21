@@ -684,6 +684,29 @@ pub struct PaperTickReport {
     pub faults: Vec<String>,
 }
 
+impl PaperTickReport {
+    /// Whether the venue did or met something an operator must be able to
+    /// read back: a broker event taken or left (with why), a notice it could
+    /// not use, an orphan or a repeat, an ambiguous send resolved or handed
+    /// over, a working order restated from its row or held, a fault. Waiting
+    /// (`rows_waiting`, `unknown_pending`) is routine and is not. On
+    /// 2026-10-21 none of these reached the log: the first paper order's
+    /// notices produced no fill and nothing said whether one was refused or
+    /// unusable.
+    pub fn acted(&self) -> bool {
+        self.events_applied > 0
+            || !self.events_refused.is_empty()
+            || self.orphans > 0
+            || self.duplicates > 0
+            || !self.anomalies.is_empty()
+            || self.unknown_resolved > 0
+            || !self.unknown_manual.is_empty()
+            || self.rows_resolved > 0
+            || !self.held_unknown.is_empty()
+            || !self.faults.is_empty()
+    }
+}
+
 impl DriverReport {
     /// Whether any truth was handed back this tick.
     pub fn reconcile_run(&self) -> bool {
