@@ -2823,12 +2823,37 @@ fn allocation_order(batch: &PlanBatch) -> Vec<(String, bool)> {
         .collect()
 }
 
-/// An S04 trigger of KRX:005930 and a starter of KRX:000660 on 1 000 000 of
-/// cash, the starter added before or after the trigger (its entry key earlier
-/// or later): the trigger, the starter and the tick's batches.
+/// The starter of KRX:000660's whole plan on a 10 000 000 base (정민님 2026-10-22): its request
+/// (its shares at its reservation price and the fee budget) and its planned main entry and legs.
+fn starter_whole(at: i64) -> i64 {
+    let mut case = starter_case(at);
+    let draft = case.add_starter(candidate("KRX:000660", "BASE"));
+    let (_, starts) = case.together(&[draft]);
+    let [grant] = starts.grants.as_slice() else {
+        panic!("the starter alone is granted: {:?}", starts.skipped);
+    };
+    let intent = &grant.plan.intents[0];
+    let requested =
+        intent.qty().raw() * grant.plan.reservation_price.raw() + grant.plan.fee_budget.raw();
+    let plan: i64 = grant
+        .starter
+        .rungs
+        .iter()
+        .map(|rung| rung.qty.raw() * rung.price.raw())
+        .sum();
+    requested + plan
+}
+
+/// An S04 trigger of KRX:005930 and a starter of KRX:000660 on cash for the starter's whole plan
+/// alone ([`starter_whole`] — the trigger's 638 757 alone fits too, not both), the starter added
+/// before or after the trigger (its entry key earlier or later): the trigger, the starter and the
+/// tick's batches.
 fn contest(at: i64, starter_first: bool) -> (CandidateId, CandidateId, PlanBatch, StarterBatch) {
     let mut case = starter_case(at);
-    case.account = account(1_000_000, 0, &[("KRX:999999", 9_000_000)]);
+    // A margin of 1 000 under the trigger's 638 757: the starter's whole plan fits, not both.
+    let cash = starter_whole(at) + 1_000;
+    assert!(cash > 638_757, "the trigger alone fits");
+    case.account = account(cash, 0, &[("KRX:999999", 10_000_000 - cash)]);
     let starter = candidate("KRX:000660", "BASE");
     let mut starters = Vec::new();
     if starter_first {
@@ -2932,8 +2957,9 @@ fn one_ticks_triggers_and_starters_share_one_capital_order() {
     assert_eq!(allocation.record.grants.len(), 1);
     assert!(plans.defects.is_empty() && starts.defects.is_empty());
 
-    // Two instruments, cash for one, the cards equal. The starter's entry key the earlier:
-    // the starter takes the cash, the trigger lost to it.
+    // Two instruments, cash for one whole plan, the cards equal. The starter's entry key the
+    // earlier: the starter's whole plan takes the cash (정민님 2026-10-22), the trigger lost to
+    // it before the arbitration — `GATE_PLAN_UNFUNDED`, the starter its competing opportunity.
     let (trigger, starter, plans, starts) = contest(at, true);
     let [grant] = starts.grants.as_slice() else {
         panic!("one starter granted, got {:?}", starts.skipped);
@@ -2948,49 +2974,43 @@ fn one_ticks_triggers_and_starters_share_one_capital_order() {
         vec![release(&trigger, NoTradeReason::CompetingOpportunity)]
     );
     let row = row_of(&plans, &trigger);
-    assert_eq!(
-        row.reasons(),
-        [
-            NoTradeReason::CapitalDeny,
-            NoTradeReason::CompetingOpportunity
-        ]
-    );
+    assert_eq!(row.reasons()[0], NoTradeReason::CapitalDeny);
     assert_eq!(row.competing_opportunity(), Some(&starter));
-    assert_eq!(
-        row.capital_denial().unwrap().reason_code(),
-        "INSUFFICIENT_CASH"
+    let condition = row.missing_condition().expect("condition");
+    assert!(
+        condition.starts_with("GATE_PLAN_UNFUNDED{plan=638757,cash="),
+        "{condition}"
     );
-    // One allocation of both sides, in the capital order, on the triggers' batch.
-    assert_eq!(
-        allocation_order(&plans),
-        [
-            (starter_intent_id(&starter, at), true),
-            (entry_intent_id(&trigger, at), false)
-        ]
-    );
-    assert!(starts.allocation.is_none());
+    // The arbitration is the starter's alone, on the starters' batch.
+    assert!(plans.allocation.is_none());
+    let allocation = starts
+        .allocation
+        .as_ref()
+        .expect("the starters' allocation");
+    assert_eq!(allocation.record.grants.len(), 1);
     assert!(plans.defects.is_empty() && starts.defects.is_empty());
 
-    // The trigger's entry key the earlier: the trigger takes the cash, the starter is
-    // refused for it.
+    // The trigger's entry key the earlier: the trigger takes its cash, the starter's whole plan
+    // does not fit what it left — refused before the arbitration.
     let (trigger, starter, plans, starts) = contest(at, false);
     assert_eq!(intents(&plans), [entry_intent_id(&trigger, at)]);
     assert_eq!(plans.directives, vec![ordered(&trigger, at)]);
     assert!(starts.grants.is_empty() && starts.links.is_empty());
-    assert_eq!(
-        starts.skipped,
-        vec![SkippedDraft {
-            candidate: starter.clone(),
-            code: "STARTER_REFUSED",
-            detail: "CAPITAL_DENY: INSUFFICIENT_CASH".to_string(),
-        }]
+    let [skipped] = starts.skipped.as_slice() else {
+        panic!("one starter skipped, got {:?}", starts.skipped);
+    };
+    assert_eq!(skipped.candidate, starter);
+    assert_eq!(skipped.code, "STARTER_REFUSED");
+    assert!(
+        skipped
+            .detail
+            .starts_with("CAPITAL_DENY: GATE_PLAN_UNFUNDED{plan="),
+        "{}",
+        skipped.detail
     );
     assert_eq!(
         allocation_order(&plans),
-        [
-            (entry_intent_id(&trigger, at), true),
-            (starter_intent_id(&starter, at), false)
-        ]
+        [(entry_intent_id(&trigger, at), true)]
     );
     assert!(starts.allocation.is_none());
     assert!(plans.defects.is_empty() && starts.defects.is_empty());

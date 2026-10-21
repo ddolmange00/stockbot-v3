@@ -2863,15 +2863,14 @@ struct Ranked {
     cash_after: i128,
 }
 
-/// The whole-plan check of `entry`'s sized request of `requested` with `plan` more planned
-/// beyond it (module doc, "Capital priority"; 정민님 2026-10-22 "진입할 때 추가매수 물량까지
-/// 계산"): the request plus its plan's main entry and ladder legs must fit the account's free cash
-/// — net of the open lots' plan reservation — less the tick's earlier requests' whole plans and,
-/// where the table ranks the draft, the whole plans better-ranked candidates waiting near their
-/// entry lines hold. Refused `GATE_RANK_RESERVED` when those holders take the room,
-/// `GATE_PLAN_UNFUNDED` when a plan — the request's or an earlier one's of the tick — leaves it
-/// short; first tranches alone contending for one tick's cash are gate 6's, as before. `None`
-/// when the table does not rank the draft (no rank to state).
+/// The standing rank's check of `entry`'s sized request of `requested` with `plan` more planned
+/// beyond it (module doc, "Capital priority"; 정민님 2026-10-21, whole plans 2026-10-22 "진입할 때
+/// 추가매수 물량까지 계산"): refused `GATE_RANK_RESERVED` when better-ranked candidates waiting
+/// near their entry lines hold anything and the request with its plan does not fit the cash —
+/// net of the open lots' plan reservation — they and the tick's earlier requests (their whole
+/// plans) leave. Whether the account's cash holds the whole plan at all is judged in the capital
+/// order before gate 6 ([`unfunded_in_order`]). `None` when the table does not rank the draft
+/// (nothing to judge, nothing stated).
 fn rank_check(
     entry: &Prepared<'_>,
     (requested, plan): (i128, i128),
@@ -2912,14 +2911,70 @@ fn rank_check(
         refusal.competing = above.first.clone().map(Box::new);
         return Err(refusal);
     }
-    if (plan > 0 || plans > 0) && full > cash_after {
-        return Err(entry.refusal(
-            Gate::Liquidity,
-            NoTradeReason::CapitalDeny,
-            rank::unfunded(requested, plan, cash_after),
-        ));
-    }
     Ok(above.map(|above| Ranked { above, cash_after }))
+}
+
+/// The whole plans in the capital order (정민님 2026-10-22 "진입할 때 추가매수 물량까지 계산";
+/// module doc, "Capital priority"): walking `order` — both sides' sized requests, best first —
+/// each request's first tranche and the plan beyond it (a setup ladder's legs, a starter's main
+/// entry and legs) take the account's free cash (net of the open lots' plan reservation, the
+/// runner's `plan_reserve`); a request whose whole plan does not fit what the better ones left is
+/// refused `GATE_PLAN_UNFUNDED` before gate 6 — when it or a better one plans beyond its first
+/// tranche (first tranches alone contend at gate 6, as before). A starter a trigger of its
+/// instrument supersedes takes nothing. A refusal names the best request that stands as its
+/// competing opportunity, so the refused trigger is released and fires again when cash frees.
+/// Returns the refused, removed from `order`.
+fn unfunded_in_order(
+    order: &mut Vec<(StageSide, &Prepared<'_>)>,
+    trigger: &TriggerStage<'_>,
+    starter: &StarterStage<'_>,
+    cash: i128,
+) -> Vec<(StageSide, Refusal)> {
+    let triggered: BTreeSet<&str> = order
+        .iter()
+        .filter(|(side, _)| matches!(side, StageSide::Trigger(_)))
+        .map(|(_, entry)| entry.instrument.as_str())
+        .collect();
+    let mut room = cash;
+    let mut planned: i128 = 0;
+    let mut refused = Vec::new();
+    let mut best: Option<CandidateId> = None;
+    order.retain(|&(side, entry)| {
+        let (requested, plan) = match side {
+            StageSide::Trigger(index) => match &trigger.outcomes[index] {
+                Outcome::Request(sized) => (i128::from(sized.requested.raw()), plan_beyond(sized)),
+                _ => return true,
+            },
+            StageSide::Starter(position) => {
+                if triggered.contains(entry.instrument.as_str()) {
+                    return true;
+                }
+                let result = &starter.sized[position].1;
+                (
+                    i128::from(result.sized.requested.raw()),
+                    result.conditional_claim,
+                )
+            }
+        };
+        let whole = requested.saturating_add(plan);
+        if (plan > 0 || planned > 0) && whole > room {
+            let mut refusal = entry.refusal(
+                Gate::Liquidity,
+                NoTradeReason::CapitalDeny,
+                rank::unfunded(requested, plan, room),
+            );
+            refusal.competing = best.clone().map(Box::new);
+            refused.push((side, refusal));
+            return false;
+        }
+        room = room.saturating_sub(whole);
+        planned = planned.saturating_add(plan);
+        if best.is_none() {
+            best = Some(entry.draft.candidate_id.clone());
+        }
+        true
+    });
+    refused
 }
 
 /// The money a sized trigger plans beyond its first tranche: its setup ladder's legs
@@ -3182,7 +3237,7 @@ fn plan_sides(
     };
     // FLOW-1018 §1-4: the sector roles, before either side is staged.
     let roles = tick_roles(triggers, starters, gates, *seq, room, &composites)?;
-    let trigger = match (triggers, trigger_drafted) {
+    let mut trigger = match (triggers, trigger_drafted) {
         (Some(input), Some(drafted)) => {
             trigger_stage(input, drafted, gates, room, (&roles, &composites))?
         }
@@ -3191,7 +3246,7 @@ fn plan_sides(
             outcomes: Vec::new(),
         },
     };
-    let starter = match (starters, starter_drafted) {
+    let mut starter = match (starters, starter_drafted) {
         (Some(input), Some(drafted)) => {
             starter_stage(input, drafted, gates, room, (&roles, &composites))?
         }
@@ -3224,6 +3279,7 @@ fn plan_sides(
     // (정민님 2026-10-13 03:0x): the pair's cap and open count are recorded on
     // the link (`setup_numbers`); the account limits alone arbitrate.
     let mut cursor = *seq;
+    let mut unfunded: Vec<(StageSide, Refusal)> = Vec::new();
     let (arbitrated, triggered) = {
         let mut order: Vec<(StageSide, &Prepared<'_>)> = Vec::new();
         for (index, (entry, outcome)) in trigger.prepared.iter().zip(&trigger.outcomes).enumerate()
@@ -3232,7 +3288,6 @@ fn plan_sides(
                 order.push((StageSide::Trigger(index), entry));
             }
         }
-        let triggered = !order.is_empty();
         for (position, (index, _)) in starter.sized.iter().enumerate() {
             order.push((StageSide::Starter(position), &starter.prepared[*index].1));
         }
@@ -3241,6 +3296,16 @@ fn plan_sides(
                 .cmp(&capital_order(right.1, &composites))
                 .then_with(|| left.1.entry_key.cmp(&right.1.entry_key))
         });
+        // The whole plans, in the capital order (정민님 2026-10-22).
+        unfunded = unfunded_in_order(
+            &mut order,
+            &trigger,
+            &starter,
+            i128::from(account.snapshot.cash_available().raw()),
+        );
+        let triggered = order
+            .iter()
+            .any(|(side, _)| matches!(side, StageSide::Trigger(_)));
         let minting =
             trigger.mints() || starter.mints() || (triggered && !starter.sized.is_empty());
         let mut joint = Vec::with_capacity(order.len());
@@ -3293,6 +3358,29 @@ fn plan_sides(
         };
         (arbitrated, triggered)
     };
+    // The requests whose whole plan the cash does not hold: refused, never arbitrated.
+    let mut dropped: Vec<usize> = Vec::new();
+    for (side, refusal) in unfunded {
+        match side {
+            StageSide::Trigger(index) => {
+                trigger.outcomes[index] = Outcome::Refused(refusal, None);
+            }
+            StageSide::Starter(position) => {
+                let index = starter.sized[position].0;
+                skip_starter(
+                    &mut starter.batch,
+                    &starter.prepared[index].1,
+                    STARTER_REFUSED,
+                    describe(&refusal),
+                );
+                dropped.push(position);
+            }
+        }
+    }
+    dropped.sort_unstable();
+    for position in dropped.into_iter().rev() {
+        starter.sized.remove(position);
+    }
 
     let mut plans = match triggers {
         Some(input) => finish_triggers(input, trigger, &arbitrated, &mut cursor)?,
