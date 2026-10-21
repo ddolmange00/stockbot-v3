@@ -1950,18 +1950,6 @@ fn every_grade() -> RestingPolicy {
 fn first_admitted(rig: &mut Rig, ticks: &[i64]) -> Option<(i64, String, TickReport)> {
     for &at in ticks {
         let report = rig.tick(at);
-        eprintln!(
-            "DIAG {at}: resting={:?} entries={} holds={} truth_holds={} refusals={:?} not_ready={:?} skipped={:?} refused={:?} notes={:?}",
-            report.resting,
-            report.entries,
-            report.holds,
-            report.truth_holds,
-            report.refusals,
-            report.account_not_ready,
-            report.skipped,
-            report.refused,
-            report.account_notes
-        );
         if let Some(entry) = admitted(&report) {
             return Some((at, entry, report));
         }
