@@ -518,10 +518,10 @@
     transition: background var(--dur-hover) var(--ease);
   }
 
-  /* 폰: 테이프 줄(40px)을 꽉 채워 누름 영역 40px. */
+  /* 폰: 테이프 줄(34px, 2026-10-21 밀도)을 꽉 채워 누름 영역 34px. */
   @media (max-width: 760px) {
     .item {
-      height: 40px;
+      height: 34px;
     }
   }
 

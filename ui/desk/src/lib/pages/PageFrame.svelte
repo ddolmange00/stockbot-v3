@@ -257,8 +257,24 @@
   }
 
   @media (max-width: 760px) {
+    .page {
+      gap: 8px;
+    }
+
+    .head {
+      gap: 8px;
+    }
+
     h1 {
-      font-size: var(--fs-20);
+      font-size: var(--fs-h1);
+    }
+
+    .above {
+      margin-top: 0;
+    }
+
+    .tabs.below {
+      margin-top: 8px;
     }
 
     /* 폰: 한 줄 머리의 제목은 화면에서 숨긴다(하단 탭 바가 페이지를 말한다) — 포커스·스크린리더용으로는 남긴다(D2). */
@@ -281,7 +297,12 @@
 
     .tabs a,
     .tabs .off {
-      padding: 0 10px;
+      padding: 0 9px;
+      font-size: var(--fs-13);
+    }
+
+    .lead {
+      padding-bottom: 5px;
     }
   }
 </style>

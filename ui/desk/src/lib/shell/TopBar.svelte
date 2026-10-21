@@ -640,7 +640,7 @@
 
     .t1 {
       grid-area: t1;
-      height: 52px;
+      height: 44px;
     }
 
     .t2 {
@@ -650,7 +650,7 @@
 
     .t3 {
       grid-area: t3;
-      height: 40px;
+      height: 34px;
       border-top: 1px solid var(--line);
       margin: 0 -12px;
       padding: 0 8px;
@@ -670,7 +670,7 @@
     /* 폰 검색 = 남은 폭 전부 쓰는 알약(시안 PhoneBrief). */
     .search {
       width: 100%;
-      height: 32px;
+      height: 30px;
       padding: 0 10px;
       justify-content: flex-start;
     }
@@ -680,20 +680,31 @@
       font-size: var(--fs-12);
     }
 
-    /* 손가락 누름 영역 40px 이상(2026-09-28 폰 점검). */
+    /* 손가락 누름 영역 36px(2026-09-28 폰 점검 40 → 2026-10-21 밀도 — 머리 높이 44 에 맞춤). */
     .theme,
     .lamp,
     .bell {
-      width: 40px;
-      height: 40px;
+      width: 36px;
+      height: 36px;
     }
 
     .mode {
-      height: 26px;
+      height: 24px;
+      gap: 5px;
+      padding: 0 6px;
+    }
+
+    .m.none {
+      font-size: 11.5px;
     }
 
     .mark {
-      min-height: 40px;
+      min-height: 36px;
+    }
+
+    .word {
+      font-size: 13px;
+      letter-spacing: 0.06em;
     }
   }
 </style>

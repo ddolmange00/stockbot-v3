@@ -1,0 +1,138 @@
+/*
+ * 폰 전용 밀도 층(≤ 760px — 데스크의 폰 경계와 같은 값). 정민님 2026-10-21 "모바일 페이지화면 … 글자 줄이던가 밀도 높히던가 깔끔하게".
+ * 데스크 폭(> 760px)은 이 파일의 어떤 규칙도 받지 않는다. 크기 토큰을 한 곳에서 줄여 모든 페이지가 함께 촘촘해지고,
+ * 구조가 바뀌어야 하는 곳(표 → 줄 쌓기)은 각 컴포넌트의 폰 규칙이 맡는다.
+ * 기준: 본문 14 · 표 13 · 보조 12 · 구획 제목 15 · 줄 간격 1.4 · 여백 8/12.
+ */
+@media (max-width: 760px) {
+  :root {
+    --fs-body: 14px;
+    --fs-aux: 12px;
+    --fs-h1: 17px;
+    --fs-h2: 14px;
+    --fs-lead: 14px;
+    --fs-15: 14px;
+    --fs-16: 15px;
+    --fs-18: 15px;
+    --fs-20: 17px;
+    --fs-24: 20px;
+    --fs-32: 26px;
+
+    --sp-16: 12px;
+    --sp-24: 16px;
+    --sp-32: 20px;
+    --gutter: 12px;
+
+    --subtab-h: 36px;
+    --topbar-h: 44px;
+    --tabbar-h: 54px;
+  }
+
+  body {
+    line-height: 1.4;
+  }
+
+  .ds-lead {
+    margin: 8px 0 10px;
+    line-height: 1.4;
+  }
+
+  .ds-zh {
+    gap: 8px;
+    margin-bottom: 6px;
+    flex-wrap: wrap;
+  }
+
+  .ds-tb th {
+    padding: 0 8px 4px 0;
+  }
+
+  .ds-tb td {
+    padding: 4px 8px 4px 0;
+  }
+
+  .ds-kv .v {
+    font-size: 15px;
+  }
+
+  /* 넓은 표의 폰 모양 — 표에 class="m-stack" · 칸에 data-l="칸 이름". 한 행 = 한 묶음: 첫 칸(이름)이 한 줄, 나머지 칸은 "칸 이름 값" 으로
+     이어 붙여 줄을 바꾼다. 가로 스크롤 상자도, 한 글자씩 접히는 좁은 칸도 만들지 않는다. 인라인 min-width 를 덮는다. */
+  table.m-stack {
+    min-width: 0 !important;
+  }
+
+  table.m-stack,
+  table.m-stack tbody {
+    display: block;
+  }
+
+  table.m-stack thead {
+    display: none;
+  }
+
+  table.m-stack tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 12px;
+    padding: 7px 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  table.m-stack tr:last-child {
+    border-bottom: 0;
+  }
+
+  table.m-stack td,
+  table.m-stack tbody th {
+    display: block;
+    min-width: 0 !important;
+    width: auto !important;
+    padding: 0 !important;
+    border: 0 !important;
+    white-space: normal !important;
+    overflow-wrap: anywhere;
+    text-align: left;
+  }
+
+  table.m-stack tr > :first-child {
+    flex: 1 0 100%;
+  }
+
+  /* :has() 를 모르는 브라우저는 이 규칙만 버리고 위 규칙(첫 칸 한 줄)은 남는다 — 쉼표로 묶지 않는다. */
+  table.m-stack tr:has(.m-lead) > :first-child {
+    flex: 0 1 auto;
+  }
+
+  table.m-stack .m-lead {
+    flex: 1 0 100%;
+  }
+
+  /* 첫 칸이 이름이 아닌 표(체결 시각 먼저) — 이름 칸에 m-lead 를 주면 그 칸이 묶음 맨 위 줄이 된다. */
+  table.m-stack .m-lead {
+    order: -1;
+  }
+
+  table.m-stack [data-l]::before {
+    content: attr(data-l);
+    margin-right: 4px;
+    font-size: 11.5px;
+    font-weight: 400;
+    color: var(--ink3);
+  }
+
+  /* 줄 끝에 붙일 값(점수 · 등급) — 첫 칸 줄 오른쪽 대신 묶음의 맨 끝 오른쪽. */
+  table.m-stack .m-end {
+    margin-left: auto;
+  }
+
+  /* 칸이 화면에 들어가는 표 — 데스크용 인라인 min-width 만 푼다(가로 스크롤 상자 대신). */
+  table.m-fit {
+    min-width: 0 !important;
+  }
+
+  /* 폰에서 뺄 장식 칸(막대 · 눈금) — 같은 값이 옆 칸에 숫자로 있을 때만. */
+  .m-hide {
+    display: none !important;
+  }
+}

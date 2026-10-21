@@ -180,6 +180,34 @@
   outline-offset: 2px;
   border-radius: 4px;
 }
+/* 폰(≤ 760px): 요약 줄 14 · 구획 위 10px · 표 칸 옆 여백 6. 넓은 표는 제 가로 스크롤 상자(.tw) 안에서만 민다. */
+@media (max-width: 760px) {
+  .sys .sum {
+    padding: 8px 0;
+    font-size: 14px;
+  }
+  .sys .sum .part {
+    font-size: 13px;
+  }
+  .sys .sec {
+    padding: 10px 0 4px;
+  }
+  .sys .sh {
+    margin-bottom: 6px;
+  }
+  .sys .t th {
+    padding: 3px 6px;
+  }
+  .sys .t td {
+    padding: 4px 6px;
+  }
+  .sys .cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sys .kv {
+    gap: 3px 12px;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .sys .dot.blink {
     animation: none;

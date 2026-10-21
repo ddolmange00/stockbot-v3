@@ -1738,6 +1738,17 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     momentum: '모멘텀',
     price_yield: '가격 수익률',
     quality_non_price: '가격 무관 품질',
+    // 축 백분위의 축 이름(stockbot/shared/contracts/core_screen.py AXIS_* · US_AXIS_*) — 회사순위 근거 상세.
+    earnings_yield: '이익수익률(E/P)',
+    sales_yield: '매출수익률(S/P)',
+    book_to_price: '주가순자산 역수(B/P)',
+    roe_pct: '자기자본이익률(ROE)',
+    operating_yield: '영업이익수익률(OP/P)',
+    momentum_12_7: '12-7개월 모멘텀',
+    earnings_yield_ttm: '최근 4분기 이익수익률(E/P)',
+    gross_profit_to_assets: '총자산 대비 매출총이익(GP/A)',
+    operating_cash_flow_to_assets: '총자산 대비 영업현금흐름',
+    momentum_12_1: '12-1개월 모멘텀',
   },
   // core 스크린 행 표지 — 값은 있지만 그대로 믿으면 안 되는 이유(stockbot/shared/contracts/core_screen.py FLAG_*).
   coreFlag: {

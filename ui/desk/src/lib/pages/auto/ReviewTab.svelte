@@ -282,11 +282,11 @@
     <!-- 검증 기록 — 시장 하나일 때(세 갈래 · trial · 세션) -->
     {#if d}
       <div class="half"><Section dense id="rv-rec" title="검증 기록">
-        <h3>세 갈래 모의 체결 <span class="dim">— execd 결과 · 대표값 = 현실</span></h3>
+        <h3>세 갈래 모의 체결 <span class="dim">— 집행기 결과 · 대표값 = 현실</span></h3>
         {#if d.shadow_results === null}
           <Absent what="세 갈래 모의 체결" reason={d.shadow_results_blank_reason} short={absentLine} />
         {:else if d.shadow_results.rows.length === 0}
-          <p class="blank">세 갈래 결과 없음 — 이 계좌에 execd 가 가격을 매긴 주문이 아직 없음</p>
+          <p class="blank">세 갈래 결과 없음 — 이 계좌에 집행기가 가격을 매긴 주문이 아직 없음</p>
         {:else}
           <ul class="rows">
             {#each d.shadow_results.rows as s (s.intent_id)}

@@ -2001,8 +2001,13 @@
       left: auto !important;
       top: auto !important;
       right: 12px !important;
-      bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px) + 12px) !important;
+      bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px) + 10px) !important;
       padding: 0 4px 0 6px;
+    }
+
+    .open {
+      gap: 8px;
+      min-height: 38px;
     }
   }
 

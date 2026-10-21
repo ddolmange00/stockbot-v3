@@ -152,7 +152,7 @@
             </div>
           {/if}
         {/if}
-        <p class="tv-gap"><span class="tv-tag">계약 공백</span><span>맥스페인 · IV 스큐(풋25Δ−콜25Δ) · 미결제 전일 대비 · 미결제 풋/콜 20일 · 장중 체인(실시간 벽 이동) — 서버 계산 · 장중 옵션 수집이 없다{compact ? ' · 그림은 전 거래일 확정 체인' : ''}</span></p>
+        <p class="tv-gap"><span class="tv-tag">계약 공백</span><span>맥스페인 · IV 스큐(풋25Δ−콜25Δ) · 미결제 전일 대비 · 미결제 풋/콜 20일 · 장중 체인(실시간 벽 이동) — 서버 계산 · 장중 수집 아직 없음{compact ? ' · 그림은 전 거래일 확정 체인' : ''}</span></p>
         {#if compact}<p class="tv-mut src">{k.attribution}</p>{/if}
       {/snippet}
     </TopicBody>

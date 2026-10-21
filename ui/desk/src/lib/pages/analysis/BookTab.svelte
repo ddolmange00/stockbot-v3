@@ -63,8 +63,8 @@
       row('저가', q?.day_low ? priceText(q.day_low) : null, '오늘 저가 미수신', tone(q?.day_low ?? null)),
       row('거래량', q?.day_volume !== null && q?.day_volume !== undefined ? n.format(q.day_volume) : null, '오늘 거래량 미수신'),
       row('거래대금', today && lastBar?.turnover ? `${n.format(Math.round(Number(lastBar.turnover) / 1e8))}억` : null, '수집기 시세에 거래대금 칸 없음 — 오늘 일봉 적재 뒤 보임'),
-      row('상한가 · 하한가', null, '계약 공백 — 수집기 시세에 가격 제한폭 없음(백엔드 후속)'),
-      row('회전율 · 전일 같은 시각 대비', null, '계약 공백 — 상장주식수 · 전일 분봉 누적 비교를 서버가 내지 않음(백엔드 후속)'),
+      row('상한가 · 하한가', null, '제한폭 미제공'),
+      row('회전율 · 전일 같은 시각 대비', null, '미제공'),
     ];
   });
   const cttr = $derived(flow?.strength.cttr_last ?? null);
@@ -100,7 +100,7 @@
   <div class="row">
     <section class="z wide" aria-label="장중 수급 · 체결">
       <FlowIntradayPanel {market} env={flowEnv} error={flowError} pending={flowPending} onretry={onflowretry} />
-      <p class="note">체결 흐름은 대량체결만 — 전 체결 틱 목록은 라우트가 내지 않음(원천 trade_flow 는 초 단위 합, 백엔드 후속)</p>
+      <p class="note">체결 목록 미제공 · 대량체결만</p>
     </section>
 
     <div class="side">
@@ -124,7 +124,7 @@
               </tr>
             </tbody>
           </table>
-          <p class="note">차익 · 비차익 구분과 거래대금 대비 비중 — 원천 응답(FHPPG04650101)에 나눔 칸을 서버가 싣지 않음(백엔드 후속){#if prog.net_amount_raw} · 순매수 금액 원문 {prog.net_amount_raw}(단위 KIS 미표기){/if}</p>
+          <p class="note">차익 · 비차익 구분 · 거래대금 비중 미제공{#if prog.net_amount_raw} · 순매수 금액 {prog.net_amount_raw}(단위 미표기){/if}</p>
         {:else if flow}
           <p class="note">{flow.investor.blank_reason ?? flow.investor.status_reason ?? (market === 'US' ? '미장 프로그램 매매 — 원천 없음' : '프로그램 매매 회차 없음')}</p>
         {:else}
@@ -266,5 +266,39 @@
 
   .down {
     color: var(--down);
+  }
+
+  /* 폰: 구획은 위 선 뒤 8px · 줄 13px — 호가 사다리 · 시세 · 수급이 한 화면에 더 들어오게. */
+  @media (max-width: 760px) {
+    .row {
+      gap: 0;
+    }
+
+    .z {
+      flex-basis: 100%;
+      padding: 8px 0 10px;
+    }
+
+    h3 {
+      font-size: var(--fs-14);
+    }
+
+    .kv {
+      padding: 4px 0;
+      font-size: var(--fs-13);
+    }
+
+    .tb {
+      font-size: var(--fs-13);
+    }
+
+    .tb td {
+      padding: 4px 0;
+    }
+
+    .sum {
+      gap: 2px 14px;
+      font-size: var(--fs-12);
+    }
   }
 </style>

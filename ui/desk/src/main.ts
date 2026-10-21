@@ -8,6 +8,7 @@ import '@fontsource/jetbrains-mono/latin-600.css';
 import 'pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css';
 import './lib/tokens.css';
 import './lib/base.css';
+import './lib/mobile.css';
 import { mount } from 'svelte';
 import App from './App.svelte';
 import { startData } from './lib/data/client.svelte';

@@ -188,7 +188,7 @@
         {#if d.large_prints.blank_reason}
           <Blank reason={d.large_prints.blank_reason} compact />
         {:else if d.large_prints.rows.length === 0}
-          <p class="dim">이 세션 대량체결 0건(규칙 위) — 소켓 종목</p>
+          <p class="dim">이 세션 대량체결 0건</p>
         {:else}
           <table class="tape">
             <thead><tr><th>시각</th><th class="r">가격</th><th class="r">수량</th><th class="r">금액</th><th>주도</th></tr></thead>

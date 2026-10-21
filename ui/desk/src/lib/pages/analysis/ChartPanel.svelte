@@ -598,7 +598,7 @@
         </button>
       {/if}
       {#if intraday && !tvMode}
-        <button type="button" class="tb" class:on={chartPrefs.ext} aria-pressed={chartPrefs.ext} use:tip={'프리·애프터·주간거래 분봉(지난 거래일 = 분봉 백필, 오늘 = 수집기 REST 테이프·이 종목을 보는 동안 받은 것 — 러너 판단에는 들어가지 않는다)'} onclick={toggleExt}>장외 포함</button>
+        <button type="button" class="tb" class:on={chartPrefs.ext} aria-pressed={chartPrefs.ext} use:tip={'프리·애프터·주간거래 분봉(지난 거래일 = 분봉 백필, 오늘 = 수집기가 이 종목을 보는 동안 받은 것 — 러너 판단에는 들어가지 않는다)'} onclick={toggleExt}>장외 포함</button>
       {/if}
       {#if onanchor && !tvMode && show.avwap}
         <button type="button" class="tb" class:on={picking} aria-pressed={picking} use:tip={'켠 뒤 차트의 봉을 누르면 그 봉부터의 앵커드 VWAP 을 서버가 그린다(일봉 · 분봉)'} onclick={() => ((picking = !picking), (pickNote = null))}>앵커 VWAP</button>
@@ -692,7 +692,7 @@
         {drawings}
         drawingsHidden={drawHidden}
         ondrawing={(d) => commitDrawings([...drawings, d])}
-        volumeNote={v2 ? '20일 평균 — 차트 응답에 없음(백엔드 후속)' : null}
+        volumeNote={v2 ? '20일 평균 미제공' : null}
       >
         {#snippet legend(index)}
           {#each legendRows(ov, enabled, index, MA_UNIT[data.tf] ?? '봉', focusKey) as row (row.key)}

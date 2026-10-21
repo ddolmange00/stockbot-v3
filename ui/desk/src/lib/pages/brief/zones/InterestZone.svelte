@@ -50,7 +50,7 @@
     <p class="tv-mut">{d.interest.ledger.blank_reason ?? '관심에 넣은 종목 없음 — 종목분석 머리의 ♥ 로 넣는다'}</p>
   {:else}
     <div class="tv-ox">
-      <table class="tv-tb" style="min-width: 860px">
+      <table class="tv-tb m-stack" style="min-width: 860px">
         <thead><tr><th>종목</th><th class="r">현재가</th><th class="r">등락률</th><th>최신 공시 · 뉴스</th><th>다음 일정</th><th>셋업 현황</th></tr></thead>
         <tbody>
           {#each items as r (r.symbol)}
@@ -68,7 +68,7 @@
                   <span class="tv-mut" use:tip={r.why.latest_news ?? null}>최근 없음</span>
                 {/if}
               </td>
-              <td class="tv-sub" use:tip={r.why.next_event ?? null}>{r.next_event ? `${r.next_event.date} ${say('calendarKind', r.next_event.kind, r.next_event.title ?? r.next_event.kind)}` : '—'}</td>
+              <td class="tv-sub" data-l="다음 일정" use:tip={r.why.next_event ?? null}>{r.next_event ? `${r.next_event.date} ${say('calendarKind', r.next_event.kind, r.next_event.title ?? r.next_event.kind)}` : '—'}</td>
               <td class="wrap" style="min-width: 220px">
                 {#if r.on === null}
                   <span class="tv-mut" use:tip={r.why.on ?? null}>봇 목록을 읽지 못함</span>
@@ -90,7 +90,7 @@
         </tbody>
       </table>
     </div>
-    <p class="tv-gap"><span class="tv-tag">계약 공백</span><span>뉴스 · 공시의 호재 · 악재 판정 — 관심 행(ui.lists.v1)은 가장 새 한 줄의 제목만 싣는다(판정은 이벤트 탭)</span></p>
+    <p class="tv-gap"><span class="tv-tag">계약 공백</span><span>호재 · 악재 판정은 이벤트 탭 — 관심 행은 최신 제목만</span></p>
   {/if}
 </Zone>
 

@@ -104,13 +104,13 @@
         <p class="dim">러너 장부와 토스 모두 이 시장 보유 없음</p>
       {:else}
         <div class="tbl-wrap">
-          <table class="tbl">
+          <table class="tbl m-stack">
             <thead><tr><th>종목</th><th>러너 장부</th><th>토스</th><th>맞춤</th><th>예비 손절</th></tr></thead>
             <tbody>
               {#each d.holdings as h (h.symbol ?? h.instrument_id)}
                 <tr>
                   <td><span class="nm">{h.name ?? h.symbol ?? h.instrument_id}</span>{#if h.symbol}<span class="code mono">{h.symbol}</span>{/if}</td>
-                  <td>
+                  <td data-l="러너 장부">
                     {#if h.book_qty}
                       <span class="tnum">{decimalText(h.book_qty)}주</span>
                       <ul class="lots" aria-label="로트">
@@ -130,7 +130,7 @@
                       <span class="dim">{reasonText(h.reasons.book_qty)}</span>
                     {/if}
                   </td>
-                  <td>
+                  <td data-l="토스">
                     {#if h.broker}
                       <span class="tnum">{h.broker.quantity ? `${decimalText(h.broker.quantity)}주` : '—'}{#if h.broker.avg_price} @ {decimalText(h.broker.avg_price)}{/if}</span>
                       {#if h.broker.pnl_after_cost}<span class="dim"> · 토스 평가 손익 <span class="tnum">{money(h.broker.pnl_after_cost)}</span></span>{/if}
@@ -138,7 +138,7 @@
                       <span class="dim">{reasonText(h.reasons.broker)}</span>
                     {/if}
                   </td>
-                  <td>
+                  <td data-l="맞춤">
                     <span class:warn={HOLDING_DIFFERS.has(h.agreement)}><Term domain="holdingAgreement" code={h.agreement} /></span>
                     {#if h.agreement_reason}<span class="dim"> — {h.agreement_reason}</span>{/if}
                     {#if h.agreement === 'BROKER_ONLY'}<span class="dim"> — 토스 앱에서 직접 산 몫일 수 있음(러너가 관리하지 않음)</span>{/if}
@@ -146,7 +146,7 @@
                       <p class="warn small">집행 대조 · <Term domain="reconcileState" code={r.state} /> · {stamp(r.opened_at)}<span class="dim"> — {r.detail}</span></p>
                     {/each}
                   </td>
-                  <td>
+                  <td data-l="예비 손절">
                     {#if h.backup_stop}
                       {@const s = h.backup_stop}
                       <span class:warn={s.state === 'UNKNOWN'}><Term domain="backupState" code={s.state} /></span> · 발동가 <span class="tnum">{decimalText(s.trigger)}</span> · {decimalText(s.qty)}주 · {s.expire_date}까지
@@ -176,29 +176,29 @@
         <p class="dim">실거래 집행 장부에 이 계좌 주문 없음</p>
       {:else}
         <div class="tbl-wrap">
-          <table class="tbl">
+          <table class="tbl m-stack">
             <thead><tr><th>시각</th><th>종목</th><th>구분</th><th class="num">수량 · 체결</th><th class="num">가격</th><th>집행</th><th>토스</th><th>맞춤</th><th class="num">수수료 · 세금</th></tr></thead>
             <tbody>
               {#each d.orders as o (o.order_id)}
                 <tr class:working={o.working}>
                   <td class="tnum">{stamp(o.updated_at)}</td>
-                  <td>{o.name ?? o.symbol ?? o.instrument_id}</td>
+                  <td class="m-lead">{o.name ?? o.symbol ?? o.instrument_id}</td>
                   <td><Term domain="side" code={o.side} /></td>
-                  <td class="num tnum">{decimalText(o.qty)} · {decimalText(o.filled_qty)}</td>
-                  <td class="num tnum">{o.limit_price ? decimalText(o.limit_price) : '시장가'}</td>
+                  <td class="num tnum" data-l="수량 · 체결">{decimalText(o.qty)} · {decimalText(o.filled_qty)}</td>
+                  <td class="num tnum" data-l="가격">{o.limit_price ? decimalText(o.limit_price) : '시장가'}</td>
                   <td><Term domain="orderState" code={o.state} /></td>
-                  <td>
+                  <td data-l="토스">
                     {#if o.broker}
                       <Term domain="tossOrder" code={o.broker.status} />{#if o.broker.filled_quantity} · 체결 <span class="tnum">{decimalText(o.broker.filled_quantity)}</span>{/if}
                     {:else}
                       <span class="dim">{reasonText(o.reasons.broker)}</span>
                     {/if}
                   </td>
-                  <td>
+                  <td data-l="맞춤">
                     <span class:warn={ORDER_DIFFERS.has(o.agreement)}><Term domain="orderAgreement" code={o.agreement} /></span>
                     {#if o.agreement_reason}<span class="dim"> — {o.agreement_reason}</span>{/if}
                   </td>
-                  <td class="num tnum">
+                  <td class="num tnum" data-l="수수료 · 세금">
                     <span use:tip={`장부 = 계좌 수수료표 ${d.fee_schedule}`}>{o.booked_fee ? decimalText(o.booked_fee) : '—'}</span>
                     {#if o.broker && (o.broker.commission || o.broker.tax)}
                       <span class:warn={o.fee_differs === true}> · 토스 {o.broker.commission ? decimalText(o.broker.commission) : '—'} + {o.broker.tax ? decimalText(o.broker.tax) : '—'}{#if o.fee_differs === true} 다름{/if}</span>
@@ -219,17 +219,17 @@
         <p class="dim">체결 없음</p>
       {:else}
         <div class="tbl-wrap">
-          <table class="tbl">
+          <table class="tbl m-stack">
             <thead><tr><th>시각</th><th>종목</th><th>구분</th><th class="num">수량</th><th class="num">가격</th><th class="num">장부 수수료</th><th>귀속</th></tr></thead>
             <tbody>
               {#each d.fills as f (f.fill_id)}
                 <tr>
                   <td class="tnum">{stamp(f.occurred_at)}</td>
-                  <td>{f.name ?? f.symbol ?? f.instrument_id}</td>
+                  <td class="m-lead">{f.name ?? f.symbol ?? f.instrument_id}</td>
                   <td><Term domain="side" code={f.side} /></td>
-                  <td class="num tnum">{decimalText(f.qty)}</td>
-                  <td class="num tnum">{decimalText(f.price)}</td>
-                  <td class="num tnum">{decimalText(f.fee)}</td>
+                  <td class="num tnum" data-l="수량">{decimalText(f.qty)}</td>
+                  <td class="num tnum" data-l="가격">{decimalText(f.price)}</td>
+                  <td class="num tnum" data-l="장부 수수료">{decimalText(f.fee)}</td>
                   <td><Term domain="attribution" code={f.attribution} /></td>
                 </tr>
               {/each}
