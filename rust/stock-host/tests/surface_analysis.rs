@@ -1047,6 +1047,127 @@ fn overview_and_flow_use_the_pinned_analysis_rows_even_when_side_source_is_absen
     assert_eq!(doc["investor_flow"]["rows"].as_array().unwrap().len(), 3);
 }
 
+/// A KR analysis of 005930 whose pinned settled investor rows are `rows`, as of `as_of` (also
+/// its `pit_cutoff`); `revision` is the evidence the analysis pins (`settled-flow-r1` = its own).
+fn analysis_with_flow(id: &str, as_of: &str, revision: &str, rows: Value) -> String {
+    let raw = std::fs::read_to_string(sources().join("company_analysis/KR_005930.json")).unwrap();
+    let mut doc: Value = serde_json::from_str(&raw).unwrap();
+    doc["analysis_id"] = json!(id);
+    doc["pit_cutoff"] = json!(as_of);
+    doc["evidence"]["sections"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "section": "investor_flow", "source": "FHPTJ04160001", "health": "LIVE",
+            "as_of": as_of, "revision": revision
+        }));
+    doc["investor_flow"] = json!({
+        "as_of": as_of, "source_revision": "settled-flow-r1",
+        "source": "FHPTJ04160001", "decomposed": false, "value_unit": "KIS_TR_PBMN", "qty_unit": "SHARES",
+        "rows": rows,
+    });
+    doc.to_string()
+}
+
+/// 2026-10-21 (투자자 일별 stuck on 10-16): the analysis runs before the morning D1 ingest, so
+/// the canonical dataset (fixture: through 2026-09-02) is the fresher source whenever its last
+/// session is at or after the analysis' own — shown with its own labels, the analysis' block
+/// still cut at the analysis' settled rows.
+#[test]
+fn the_fresher_investor_flow_source_is_shown_with_its_own_labels() {
+    let rows = |dates: &[&str]| {
+        Value::Array(
+            dates
+                .iter()
+                .map(|d| json!({"date": d, "foreign_net_qty": 7, "institution_net_qty": 8}))
+                .collect(),
+        )
+    };
+    let read = |tag: &str, text: String| {
+        let fx = fixture(tag);
+        let root = fx.repo.root();
+        store_analysis(root, "KR", text);
+        let (overview, _) =
+            overview::read(root, &fx.names, &kr_samsung(), Section::Overview).unwrap();
+        let (flow, _) = overview::read(root, &fx.names, &kr_samsung(), Section::Flow).unwrap();
+        (overview, flow)
+    };
+
+    // The analysis' settled rows end 2026-08-31 (09-01 is its own as-of day): the dataset's
+    // 2026-09-02 is newer.
+    let (overview, flow) = read(
+        "analysis-flow-older",
+        analysis_with_flow(
+            "analysis_older_flow",
+            "2026-09-01T01:00:00+00:00",
+            "settled-flow-r1",
+            rows(&["2026-08-28", "2026-08-31", "2026-09-01"]),
+        ),
+    );
+    let daily = &flow["body"]["investor_daily"];
+    assert_eq!(daily["source"], "investor_flows", "{daily}");
+    assert_eq!(daily["through_session"], "2026-09-02");
+    assert!(daily.get("analysis_basis").is_none());
+    assert!(
+        daily["stats"].is_object(),
+        "the dataset's own stats: {daily}"
+    );
+    let latest = &overview["body"]["investor_latest"];
+    assert_eq!(latest["date"], "2026-09-02");
+    assert_eq!(latest["source"], "investor_flows");
+    assert_eq!(latest["foreign_net_value"], 14_700_000_000_i64);
+    // The analysis' own block: its settled rows only, saying which source the panel shows.
+    let block = &flow["body"]["investor_flow"];
+    assert_eq!(
+        block["value"]["rows"].as_array().unwrap().len(),
+        2,
+        "{block}"
+    );
+    let note = block["note"].as_str().unwrap();
+    assert!(
+        note.contains("2026-08-31") && note.contains("investor_flows, 2026-09-02"),
+        "{note}"
+    );
+
+    // Same last session (2026-09-02): the dataset, which adds the decomposed groups and stats.
+    let (_, flow) = read(
+        "analysis-flow-same",
+        analysis_with_flow(
+            "analysis_same_flow",
+            "2026-09-03T01:00:00+00:00",
+            "settled-flow-r1",
+            rows(&["2026-09-01", "2026-09-02"]),
+        ),
+    );
+    assert_eq!(flow["body"]["investor_daily"]["source"], "investor_flows");
+    assert_eq!(
+        flow["body"]["investor_daily"]["through_session"],
+        "2026-09-02"
+    );
+
+    // The analysis' copy refused (its revision is not the evidence it pins): the dataset is
+    // still shown; the analysis' block is blank with the analysis' own reason.
+    let (_, flow) = read(
+        "analysis-flow-refused",
+        analysis_with_flow(
+            "analysis_refused_flow",
+            "2026-09-03T01:00:00+00:00",
+            "another-revision",
+            rows(&["2026-09-01", "2026-09-02"]),
+        ),
+    );
+    assert_eq!(flow["body"]["investor_daily"]["source"], "investor_flows");
+    let block = &flow["body"]["investor_flow"];
+    assert!(block["value"].is_null(), "{block}");
+    assert!(
+        block["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("원천 판본"),
+        "{block}"
+    );
+}
+
 #[test]
 fn golden_instrument_models_for_both_markets() {
     let fx = fixture("analysis-golden");
