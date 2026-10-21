@@ -6588,6 +6588,8 @@ mod paper_audit {
         io.healthy(sec(1), 50_000_000, 0);
         let config = KisPaperVenueConfig {
             account_id: PAPER.to_string(),
+            market: stock_domain::market::MarketId::Kr,
+            exchanges: std::collections::BTreeMap::new(),
             authority: stock_execution::PaperVenueAuthority::new(
                 stock_execution::PaperVenue::KisPaper,
                 PAPER,
@@ -6613,7 +6615,8 @@ mod paper_audit {
             .collect(),
         )
         .unwrap();
-        let mut venue = KisPaperVenue::new(config, Box::new(io.clone()), Ok(universe)).unwrap();
+        let mut venue =
+            KisPaperVenue::new(config, Box::new(io.clone()), Some(Ok(universe))).unwrap();
         for (id, code) in [(INSTRUMENT, "005930"), (OTHER, "000660")] {
             venue
                 .declare_symbol(

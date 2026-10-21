@@ -131,3 +131,121 @@ fn an_unknown_sell_goes_to_an_operator_after_a_minute_and_a_buy_keeps_its_window
         30 * 1_000_000_000
     );
 }
+
+#[test]
+fn us_trade_dates_and_instants_are_new_york_local_with_daylight_saving() {
+    let utc = |y, m, d, h, min| {
+        chrono::NaiveDate::from_ymd_opt(y, m, d)
+            .unwrap()
+            .and_hms_opt(h, min, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_nanos_opt()
+            .unwrap()
+    };
+    // 2026-10-21 03:30 UTC = 23:30 EDT on 10-20; 13:30 UTC = 09:30 EDT.
+    assert_eq!(market_date(MarketId::Us, utc(2026, 10, 21, 3, 30)), "20261020");
+    assert_eq!(market_date(MarketId::Us, utc(2026, 10, 21, 13, 30)), "20261021");
+    assert_eq!(
+        market_instant(MarketId::Us, "20261021", "093000"),
+        Some(utc(2026, 10, 21, 13, 30))
+    );
+    // After the fall back (2026-11-01): 09:30 EST = 14:30 UTC.
+    assert_eq!(
+        market_instant(MarketId::Us, "20261102", "093000"),
+        Some(utc(2026, 11, 2, 14, 30))
+    );
+    // A local date ends at the next local midnight.
+    assert_eq!(
+        market_date_end_ns(MarketId::Us, "20261021"),
+        Some(utc(2026, 10, 22, 4, 0))
+    );
+    // KR is unchanged.
+    assert_eq!(
+        market_date(MarketId::Kr, utc(2026, 10, 21, 3, 30)),
+        kst_date(utc(2026, 10, 21, 3, 30))
+    );
+}
+
+#[test]
+fn the_us_paper_cost_schedule_is_the_us_rates_under_its_own_version() {
+    let costs = PaperCostSchedule::kis_paper_us_2026("2026-10-21").unwrap();
+    let FeeSchedule::Us(model) = costs.schedule() else {
+        panic!("a US schedule");
+    };
+    let base = UsCostModel::default_2026().unwrap();
+    assert_eq!(model.version().as_str(), US_PAPER_COST_VERSION);
+    assert_eq!(model.version().as_str(), "US-KIS-PAPER-2026");
+    assert_eq!(model.effective_from(), "2026-10-21");
+    assert_eq!(model.commission_rate(), base.commission_rate());
+    assert_eq!(model.sec_fee_rate(), base.sec_fee_rate());
+    assert_eq!(model.taf_per_share(), base.taf_per_share());
+    assert_eq!(model.taf_cap_per_trade(), base.taf_cap_per_trade());
+    assert_eq!(model.slippage_rate().raw(), 0);
+    // Never fee-free: a $100 × 10 buy pays the 0.25% commission.
+    let fee = costs
+        .fill_fee(
+            Side::Buy,
+            Price::new(1_000_000, 4).unwrap(),
+            Qty::new(10, 0).unwrap(),
+            4,
+        )
+        .unwrap();
+    assert!(fee.raw() > 0);
+    assert!(PaperCostSchedule::kis_paper_us_2026("2026/10/21").is_err());
+}
+
+#[test]
+fn us_prices_are_read_exactly_at_four_places() {
+    let read = |raw: &str| market_price(MarketId::Us, KisDecimal::parse(raw).unwrap());
+    assert_eq!(read("187.2300").map(|p| (p.raw(), p.scale())), Some((1_872_300, 4)));
+    assert_eq!(read("0.1234").map(|p| p.raw()), Some(1_234));
+    assert_eq!(read("187.23005"), None);
+    assert_eq!(read("0"), None);
+    assert_eq!(
+        market_price(MarketId::Kr, KisDecimal::parse("72600").unwrap()).map(|p| p.raw()),
+        Some(72_600)
+    );
+}
+
+#[test]
+fn a_us_order_row_states_its_cumulative_and_never_a_cancel_or_refusal() {
+    let row = |pairs: &[(&'static str, &str)]| DailyCcldRow {
+        fields: pairs
+            .iter()
+            .map(|(name, value)| (*name, (*value).to_string()))
+            .collect(),
+    };
+    let full = row(&[
+        ("odno", "0030138295"),
+        ("orgn_odno", ""),
+        ("pdno", "AAPL"),
+        ("sll_buy_dvsn_cd", "02"),
+        ("ft_ord_qty", "3"),
+        ("ft_ccld_qty", "2"),
+        ("ft_ccld_unpr3", "187.2300"),
+        ("ord_tmd", "093512"),
+        ("ord_gno_brno", "01790"),
+        ("rjct_rson", "some text"),
+    ]);
+    let order = CcldOrder::of_market(MarketId::Us, &full).unwrap();
+    assert_eq!(order.odno_key, odno_key("30138295"));
+    assert_eq!(order.orig_odno_key, "0");
+    assert_eq!((order.ord_qty, order.tot_ccld_qty), (3, 2));
+    assert_eq!(order.pdno, "AAPL");
+    assert_eq!(order.org_no.as_deref(), Some("01790"));
+    assert_eq!(order.avg_prvs, KisDecimal::parse("187.23"));
+    assert_eq!(order.cncl_yn, "");
+    assert_eq!(order.rjct_qty, None);
+    // A row without the US quantities is no row (the KR names do not stand
+    // in for them).
+    let kr_named = row(&[
+        ("odno", "1"),
+        ("pdno", "AAPL"),
+        ("sll_buy_dvsn_cd", "02"),
+        ("ord_qty", "3"),
+        ("tot_ccld_qty", "0"),
+        ("ord_tmd", "093512"),
+    ]);
+    assert!(CcldOrder::of_market(MarketId::Us, &kr_named).is_none());
+}

@@ -6,18 +6,23 @@
 //! the account number on the wire and look for it everywhere else.
 #![allow(dead_code)]
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use stock_broker_kis::config::PaperAccount;
-use stock_broker_kis::inquiry::{BalanceSummary, BuyingPower, DailyCcldRow, Holding};
+use stock_broker_kis::inquiry::{
+    BalanceSummary, BuyingPower, DailyCcldRow, Holding, UsBuyingPower, UsCashRow, UsPresentBalance,
+};
 use stock_broker_kis::net::service::{
     AccountCache, LateAnswer, NoticeStatus, SendAnswer, Stamped, StampedNotice,
 };
 use stock_broker_kis::net::{Balance, DailyCcld};
 use stock_broker_kis::notice::{ExecutionNotice, NoticeKind};
-use stock_broker_kis::order::{CashOrder, RvseCnclOrder, cash_order_request, rvsecncl_request};
+use stock_broker_kis::order::{
+    CashOrder, RvseCnclOrder, UsCancelOrder, UsOrder, cash_order_request, rvsecncl_request,
+    us_cancel_request, us_order_request,
+};
 use stock_broker_kis::value::KisDecimal;
 use stock_domain::instrument::{InstrumentId, VenueSymbol};
 use stock_domain::market::MarketId;
@@ -44,6 +49,11 @@ pub struct IoState {
     pub answers: VecDeque<SendAnswer>,
     pub rvse_sent: Vec<String>,
     pub rvse_answers: VecDeque<SendAnswer>,
+    /// Every US order sent, `(TR id, body)` (`answers` answers them too).
+    pub us_sent: Vec<(String, String)>,
+    /// Every US cancel sent, `(TR id, body)` (`rvse_answers` answers them
+    /// too).
+    pub us_cancel_sent: Vec<(String, String)>,
     pub cache: AccountCache,
     pub notices: Vec<StampedNotice>,
     pub status: NoticeStatus,
@@ -87,6 +97,43 @@ impl FakeIo {
         };
     }
 
+    /// A healthy US broker as of `at_ns`: `orderable` USD to spend
+    /// (`VTTS3007R`), `deposit` USD on deposit (`VTRP6504R`), the notice
+    /// channel continuous since `0`, `held` shares of `symbol` on the
+    /// balance.
+    pub fn healthy_us(&self, at_ns: i64, orderable: &str, deposit: &str, symbol: &str, held: u64) {
+        self.healthy(at_ns, 0, 0);
+        let mut state = self.state();
+        state.cache.buying_power = None;
+        state.cache.us_buying_power = Some(Stamped {
+            value: us_buying_power(orderable),
+            at_ns,
+        });
+        state.cache.us_present_balance = Some(Stamped {
+            value: us_present_balance(deposit),
+            at_ns,
+        });
+        let mut balance = balance(0, 0);
+        balance.summary = None;
+        if held > 0 {
+            balance.holdings.push(Holding {
+                pdno: symbol.to_string(),
+                name: symbol.to_string(),
+                hldg_qty: Some(held),
+                ord_psbl_qty: Some(held),
+                thdt_buy_qty: None,
+                thdt_sll_qty: None,
+                pchs_avg_pric: None,
+                prpr: None,
+                evlu_amt: None,
+            });
+        }
+        state.cache.balance = Some(Stamped {
+            value: balance,
+            at_ns,
+        });
+    }
+
     pub fn push_answer(&self, answer: SendAnswer) {
         self.state().answers.push_back(answer);
     }
@@ -122,6 +169,32 @@ impl PaperBrokerIo for FakeIo {
             .to_string();
         let mut state = self.state();
         state.rvse_sent.push(body);
+        state
+            .rvse_answers
+            .pop_front()
+            .unwrap_or(SendAnswer::Withdrawn { request: 0 })
+    }
+
+    fn submit_us(&mut self, order: UsOrder, _wait: Duration) -> SendAnswer {
+        let account = PaperAccount::new(PAPER_CANO, "01").unwrap();
+        let request = us_order_request(&account, &order).unwrap();
+        let mut state = self.state();
+        state
+            .us_sent
+            .push((request.tr_id().to_string(), request.body().to_string()));
+        state
+            .answers
+            .pop_front()
+            .unwrap_or(SendAnswer::Withdrawn { request: 0 })
+    }
+
+    fn submit_us_cancel(&mut self, order: UsCancelOrder, _wait: Duration) -> SendAnswer {
+        let account = PaperAccount::new(PAPER_CANO, "01").unwrap();
+        let request = us_cancel_request(&account, &order).unwrap();
+        let mut state = self.state();
+        state
+            .us_cancel_sent
+            .push((request.tr_id().to_string(), request.body().to_string()));
         state
             .rvse_answers
             .pop_front()
@@ -169,6 +242,37 @@ pub fn buying_power(orderable: i64) -> BuyingPower {
         max_buy_qty: None,
         psbl_qty_calc_unpr: None,
         msg_cd: "20310000".to_string(),
+    }
+}
+
+/// A US buying-power answer of `orderable` USD.
+pub fn us_buying_power(orderable: &str) -> UsBuyingPower {
+    UsBuyingPower {
+        tr_crcy_cd: "USD".to_string(),
+        ord_psbl_frcr_amt: Some(decimal(orderable)),
+        ovrs_ord_psbl_amt: None,
+        frcr_ord_psbl_amt1: None,
+        max_ord_psbl_qty: None,
+        ovrs_max_ord_psbl_qty: None,
+        ord_psbl_qty: None,
+        exrt: None,
+        msg_cd: "0".to_string(),
+    }
+}
+
+/// A US present balance of `deposit` USD on deposit.
+pub fn us_present_balance(deposit: &str) -> UsPresentBalance {
+    UsPresentBalance {
+        pages: 1,
+        holdings: Vec::new(),
+        cash: vec![UsCashRow {
+            crcy_cd: "USD".to_string(),
+            frcr_dncl_amt_2: Some(decimal(deposit)),
+            frcr_drwg_psbl_amt_1: None,
+            frcr_buy_amt_smtl: None,
+            frcr_sll_amt_smtl: None,
+        }],
+        msg_cd: "0".to_string(),
     }
 }
 
@@ -261,7 +365,48 @@ fn notice(
         order_price: None,
         exchange_code: "1".to_string(),
         cntg_isnm40: String::new(),
+        filled_price_alt: None,
     }
+}
+
+/// A US fill notice (`H0GSCNI9`) of order `odno` on `symbol`: `price` as
+/// `CNTG_UNPR`, `alt` as `CNTG_UNPR12`.
+pub fn us_fill_notice(
+    odno: &str,
+    symbol: &str,
+    side_code: &str,
+    qty: u64,
+    price: Option<&str>,
+    alt: Option<&str>,
+) -> ExecutionNotice {
+    let mut notice = notice(
+        NoticeKind::Fill,
+        odno,
+        "",
+        side_code,
+        price.map(|price| (qty, price)),
+        "093512",
+        Some(qty),
+        "2",
+        "0",
+    );
+    notice.symbol = symbol.to_string();
+    notice.filled_qty = Some(qty);
+    notice.filled_price_alt = alt.map(decimal);
+    notice
+}
+
+/// A US cancel confirmation (`H0GSCNI9`) of the cancel `cancel_odno` of
+/// `orig` for `qty` shares of `symbol`.
+pub fn us_cancel_confirmed(
+    cancel_odno: &str,
+    orig: &str,
+    symbol: &str,
+    qty: u64,
+) -> ExecutionNotice {
+    let mut notice = cancel_confirmed(cancel_odno, orig, qty);
+    notice.symbol = symbol.to_string();
+    notice
 }
 
 /// A fill notice of a BUY order `odno`.
@@ -343,6 +488,8 @@ pub fn paper_venue_with(
     io.state().submit_off = !submit;
     let config = KisPaperVenueConfig {
         account_id: account.to_string(),
+        market: MarketId::Kr,
+        exchanges: BTreeMap::new(),
         authority: PaperVenueAuthority::new(PaperVenue::KisPaper, account, submit, Some("owner")),
         lot_size: 1,
         money_scale: 0,
@@ -352,12 +499,54 @@ pub fn paper_venue_with(
         unknown_escalate_after_ns: 600_000_000_000,
         costs: PaperCostSchedule::kis_contest_2026("2026-09-01").unwrap(),
     };
-    let mut venue = KisPaperVenue::new(config, Box::new(io.clone()), universe).unwrap();
+    let mut venue = KisPaperVenue::new(config, Box::new(io.clone()), Some(universe)).unwrap();
     venue
         .declare_symbol(
             &InstrumentId::new("KR:005930").unwrap(),
             VenueSymbol::new(MarketId::Kr, "005930", 0, None).unwrap(),
         )
         .unwrap();
+    venue
+}
+
+/// The US paper venue's config for `account`: no contest, `exchanges` the
+/// instrument → `NASD`/`NYSE`/`AMEX` map, USD at scale 4.
+pub fn us_config(account: &str, exchanges: &[(&str, &str)]) -> KisPaperVenueConfig {
+    KisPaperVenueConfig {
+        account_id: account.to_string(),
+        market: MarketId::Us,
+        exchanges: exchanges
+            .iter()
+            .map(|(instrument, exchange)| ((*instrument).to_string(), (*exchange).to_string()))
+            .collect(),
+        authority: PaperVenueAuthority::new(PaperVenue::KisPaper, account, true, Some("owner")),
+        lot_size: 1,
+        money_scale: 4,
+        submit_wait: Duration::from_secs(1),
+        cash_max_age_ns: 30_000_000_000,
+        cash_validity_ns: 60_000_000_000,
+        unknown_escalate_after_ns: 600_000_000_000,
+        costs: PaperCostSchedule::kis_paper_us_2026("2026-10-01").unwrap(),
+    }
+}
+
+/// A US paper venue for `account` over `io` ([`us_config`]), each of
+/// `symbols` declared as `US:<symbol>`.
+pub fn us_paper_venue(
+    io: &FakeIo,
+    account: &str,
+    exchanges: &[(&str, &str)],
+    symbols: &[&str],
+) -> KisPaperVenue {
+    let config = us_config(account, exchanges);
+    let mut venue = KisPaperVenue::new(config, Box::new(io.clone()), None).unwrap();
+    for symbol in symbols {
+        venue
+            .declare_symbol(
+                &InstrumentId::new(format!("US:{symbol}")).unwrap(),
+                VenueSymbol::new(MarketId::Us, *symbol, 0, None).unwrap(),
+            )
+            .unwrap();
+    }
     venue
 }

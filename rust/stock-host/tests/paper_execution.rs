@@ -2144,6 +2144,8 @@ fn an_order_the_venue_cannot_express_is_refused_for_good_and_named() {
     let venue = KisPaperVenue::new(
         stock_host::execution::kis_venue::KisPaperVenueConfig {
             account_id: ACCOUNT_KR.to_string(),
+            market: stock_domain::market::MarketId::Kr,
+            exchanges: std::collections::BTreeMap::new(),
             authority: PaperVenueAuthority::new(
                 PaperVenue::KisPaper,
                 ACCOUNT_KR,
@@ -2162,7 +2164,7 @@ fn an_order_the_venue_cannot_express_is_refused_for_good_and_named() {
             .unwrap(),
         },
         Box::new(io),
-        Ok(universe("005930")),
+        Some(Ok(universe("005930"))),
     )
     .unwrap();
     for purpose in [Purpose::ProtectiveExit, Purpose::Exit] {

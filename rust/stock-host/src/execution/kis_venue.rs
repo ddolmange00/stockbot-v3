@@ -2,6 +2,36 @@
 //! orders really sent to KIS's simulated venue, zero real money (owner
 //! approval 2026-10-04).
 //!
+//! # One venue, two markets
+//!
+//! A paper account is one market's ([`KisPaperVenueConfig::market`]): the KR
+//! account (KRX cash equity, `order-cash`, `H0STCNI9`) or the US account
+//! (NASD/NYSE/AMEX, the overseas `order`, `H0GSCNI9`), each with its own app
+//! key, env file and broker service. Everything below holds for both; where
+//! the market changes a rule it says so:
+//!
+//! * the trade date of a broker order id is the market's local date (KST, or
+//!   New York — a US session spans KST midnight), and a `DAY` order's end is
+//!   its own session's;
+//! * a US order is always a limit (paper takes `ORD_DVSN` `00` only): a
+//!   `MARKET` `SELL` is sent as the marketable limit the Shadow venue states
+//!   for it (`shadow_adapter::us_marketable_sell_limit`, 30 bp under the
+//!   plan's reservation price, which [`BrokerAdapter::admit_planned`] hands
+//!   the venue), a `MARKET` `BUY` and the extended sessions are refused by
+//!   name; the exchange (`OVRS_EXCG_CD`) is the deployment's per-instrument
+//!   declaration ([`KisPaperVenueConfig::exchanges`]) — an instrument without
+//!   one is refused (`VENUE_SYMBOL_UNKNOWN`), never guessed;
+//! * a US cancel needs no branch number;
+//! * the US account has no contest: every declared instrument of the market
+//!   may take new risk (the `universe` of [`KisPaperVenue::new`] is `None`);
+//! * a US fill's price is read exactly at the price scale
+//!   ([`US_PRICE_SCALE`], `ExecutionNotice::us_fill_price`), never rounded;
+//! * the US cash is `VTTS3007R`'s `ord_psbl_frcr_amt` (buying power) and
+//!   `VTRP6504R`'s USD `frcr_dncl_amt_2` (deposit), the holdings `VTTS3012R`
+//!   of the three exchanges (whole only when all three answered), the order
+//!   rows `VTTS3035R` — their response field names are `[U]` until the US
+//!   probe runs (`kis-paper-probe --market US`).
+//!
 //! # What lives here, and what does not
 //!
 //! [`KisPaperVenue`] is the [`BrokerAdapter`] `DurableExecution::drive_broker`
@@ -79,25 +109,26 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
 use stock_broker_kis::config::PaperAccount;
 use stock_broker_kis::inquiry::DailyCcldRow;
+use stock_broker_kis::market::{OverseasExchange, PaperMarket};
 use stock_broker_kis::net::service::{
     AccountCache, LateAnswer, NoticeStatus, PaperService, SendAnswer, StampedNotice,
 };
 use stock_broker_kis::notice::{ExecutionNotice, NoticeKind};
 use stock_broker_kis::order::{
     CashOrder, OrderOutcome, OrderPrice, OrderSide, Pdno, RvseCnclAction, RvseCnclOrder,
-    RvseCnclQty, cash_order_request,
+    RvseCnclQty, UsCancelOrder, UsOrder, UsSymbol, cash_order_request, us_order_request,
 };
-use stock_broker_kis::tr;
 use stock_broker_kis::value::KisDecimal;
 use stock_data::calendar::MarketCalendar;
-use stock_data::cost::{CostModelVersion, KrCostModel};
+use stock_data::calendar::session::{local_datetime, market_tz};
+use stock_data::cost::{CostModelVersion, KrCostModel, UsCostModel};
 use stock_data::resample::session_interval;
 use stock_domain::error::DomainError;
 use stock_domain::execution::OrderState;
@@ -209,6 +240,10 @@ pub trait PaperBrokerIo {
     fn submit_cash(&mut self, order: CashOrder, wait: Duration) -> SendAnswer;
     /// Sends one revise/cancel (never resent by the I/O).
     fn submit_rvsecncl(&mut self, order: RvseCnclOrder, wait: Duration) -> SendAnswer;
+    /// Sends one US limit order (never resent by the I/O).
+    fn submit_us(&mut self, order: UsOrder, wait: Duration) -> SendAnswer;
+    /// Sends one US cancel (never resent by the I/O).
+    fn submit_us_cancel(&mut self, order: UsCancelOrder, wait: Duration) -> SendAnswer;
     /// The newest account answers.
     fn account_cache(&self) -> AccountCache;
     /// Notices received since the last drain.
@@ -217,7 +252,8 @@ pub trait PaperBrokerIo {
     fn notice_status(&self) -> NoticeStatus;
     /// Send answers that arrived after their waiter gave up.
     fn take_late_answers(&mut self) -> Vec<LateAnswer>;
-    /// Asks for the daily orders of `trade_date` (`YYYYMMDD`).
+    /// Asks for the daily orders of `trade_date` (`YYYYMMDD`, the market's
+    /// local date).
     fn request_daily_ccld(&mut self, trade_date: &str);
     /// Whether this build of the I/O can send an order at all (`Err` with
     /// why when it cannot — a binary built without the order sender).
@@ -237,6 +273,14 @@ impl PaperBrokerIo for PaperService {
 
     fn submit_rvsecncl(&mut self, order: RvseCnclOrder, wait: Duration) -> SendAnswer {
         PaperService::submit_rvsecncl(self, order, wait)
+    }
+
+    fn submit_us(&mut self, order: UsOrder, wait: Duration) -> SendAnswer {
+        PaperService::submit_us(self, order, wait)
+    }
+
+    fn submit_us_cancel(&mut self, order: UsCancelOrder, wait: Duration) -> SendAnswer {
+        PaperService::submit_us_cancel(self, order, wait)
     }
 
     fn account_cache(&self) -> AccountCache {
@@ -303,6 +347,45 @@ impl PaperCostSchedule {
         })
     }
 
+    /// The US paper account's schedule: the US Shadow schedule's rates
+    /// (`UsCostModel::default_2026`, `US-CASH-2026-04`: commission `0.25%`
+    /// both sides, SEC fee and TAF on the sell — read from it, not restated)
+    /// under its own version `US-KIS-PAPER-2026`, with no slippage term (the
+    /// fill price is the broker's, as in [`PaperCostSchedule::kis_contest_2026`]).
+    /// `[U]`: KIS has not stated what its paper US account charges; the live
+    /// schedule is the honest prior, never a fee-free one. `effective_from`
+    /// is a declared input.
+    ///
+    /// # Errors
+    ///
+    /// [`DomainError::InvalidField`] for an `effective_from` that is not ISO
+    /// `YYYY-MM-DD`.
+    pub fn kis_paper_us_2026(effective_from: &str) -> Result<PaperCostSchedule, DomainError> {
+        let refuse = |reason: String| DomainError::InvalidField {
+            field: "paper_cost_schedule".to_string(),
+            reason,
+        };
+        let base = UsCostModel::default_2026().map_err(|e| refuse(e.to_string()))?;
+        let model = UsCostModel::new(
+            CostModelVersion::new(US_PAPER_COST_VERSION).map_err(|e| refuse(e.to_string()))?,
+            effective_from,
+            base.commission_rate(),
+            base.sec_fee_rate(),
+            base.taf_per_share(),
+            base.taf_cap_per_trade(),
+            Fixed::new(0, 0)?,
+        )
+        .map_err(|e| refuse(e.to_string()))?;
+        Ok(PaperCostSchedule {
+            schedule: FeeSchedule::Us(model),
+            source: format!(
+                "KIS 모의투자 해외주식 수수료 [U] — 미장 Shadow 수수료표 {} 의 요율을 그대로 \
+                 사용(수수료 0.25% 양방향, 매도 SEC fee·TAF)",
+                base.version().as_str()
+            ),
+        })
+    }
+
     /// The schedule.
     pub const fn schedule(&self) -> &FeeSchedule {
         &self.schedule
@@ -335,6 +418,10 @@ impl PaperCostSchedule {
         fee_at_scale(exact, money_scale)
     }
 }
+
+/// The version tag of the US paper cost schedule
+/// ([`PaperCostSchedule::kis_paper_us_2026`]).
+pub const US_PAPER_COST_VERSION: &str = "US-KIS-PAPER-2026";
 
 // ───────────────────────────────────────────────────────────── the contest list
 
@@ -652,6 +739,48 @@ fn kst_instant(trade_date: &str, hhmmss: &str) -> Option<i64> {
     (local - 9 * 3_600).checked_mul(1_000_000_000)
 }
 
+/// The price scale a US paper fill, row average or limit is read at: four
+/// places, the finer band of the US tick grid (`$0.0001` under `$1`).
+pub const US_PRICE_SCALE: u8 = 4;
+
+/// The trade date (`YYYYMMDD`) of a wall instant in `market`'s own zone: KST
+/// for KR ([`kst_date`]), New York (daylight saving included) for US — the
+/// date the US order rows are asked by (`VTTS3035R` "현지시각 기준").
+pub fn market_date(market: MarketId, at_ns: i64) -> String {
+    match market {
+        MarketId::Kr => kst_date(at_ns),
+        MarketId::Us => local_datetime(at_ns, market_tz(market))
+            .date_naive()
+            .format("%Y%m%d")
+            .to_string(),
+    }
+}
+
+/// The wall instant of `HHMMSS` on `market`'s local date `YYYYMMDD`; `None`
+/// for a malformed one or a local time daylight saving skips.
+fn market_instant(market: MarketId, trade_date: &str, hhmmss: &str) -> Option<i64> {
+    use chrono::TimeZone;
+    match market {
+        MarketId::Kr => kst_instant(trade_date, hhmmss),
+        MarketId::Us => {
+            let date = chrono::NaiveDate::parse_from_str(trade_date, "%Y%m%d").ok()?;
+            let time = chrono::NaiveTime::parse_from_str(hhmmss, "%H%M%S").ok()?;
+            market_tz(market)
+                .from_local_datetime(&date.and_time(time))
+                .earliest()?
+                .timestamp_nanos_opt()
+        }
+    }
+}
+
+/// The wall instant `market`'s local date `YYYYMMDD` ends (the next local
+/// midnight): the bound of a `DAY` order's end when no calendar says better.
+fn market_date_end_ns(market: MarketId, trade_date: &str) -> Option<i64> {
+    let date = chrono::NaiveDate::parse_from_str(trade_date, "%Y%m%d").ok()?;
+    let next = date.succ_opt()?;
+    market_instant(market, &next.format("%Y%m%d").to_string(), "000000")
+}
+
 /// The wall instant the KST trade date `YYYYMMDD` ends (the next day's
 /// 00:00 KST): the bound a venue handed no calendar
 /// ([`KisPaperVenue::with_calendar`]) judges a `DAY` order's end by. KRX
@@ -732,6 +861,17 @@ fn won_price(value: KisDecimal) -> Option<Price> {
     Price::new(value.whole()?, 0).ok().filter(|p| p.raw() > 0)
 }
 
+/// A broker price of `market` as `Price`: whole won (scale 0) for KR, exact
+/// at [`US_PRICE_SCALE`] for US — `None` for anything else, never rounded.
+fn market_price(market: MarketId, value: KisDecimal) -> Option<Price> {
+    match market {
+        MarketId::Kr => won_price(value),
+        MarketId::Us => Price::new(value.units_at(US_PRICE_SCALE)?, US_PRICE_SCALE)
+            .ok()
+            .filter(|p| p.raw() > 0),
+    }
+}
+
 /// Whole won of a domain price, or `None` for a fraction.
 fn whole_won(price: Price) -> Option<u64> {
     let factor = 10_i64.checked_pow(u32::from(price.scale()))?;
@@ -768,11 +908,18 @@ fn ambiguous_stage(stage: stock_broker_kis::order::AmbiguousStage) -> String {
 pub struct KisPaperVenueConfig {
     /// The internal account label the venue trades (never the broker number).
     pub account_id: String,
+    /// The account's market: KR (KRX cash equity) or US (NASD/NYSE/AMEX).
+    pub market: MarketId,
+    /// The US exchange each instrument is ordered on: instrument id
+    /// (`US:AAPL`) → `NASD`/`NYSE`/`AMEX` (the deployment's
+    /// `instruments[].exchange`). Empty for KR. A US instrument absent here
+    /// is refused (`VENUE_SYMBOL_UNKNOWN`), never routed by guess.
+    pub exchanges: BTreeMap<String, String>,
     /// The paper-venue authority the deployment's env loader made for it.
     pub authority: PaperVenueAuthority,
-    /// The broker's lot (1 share for KRX cash equity).
+    /// The broker's lot (1 share for KRX and US cash equity).
     pub lot_size: i64,
-    /// The scale of the account's money (0 for KRW).
+    /// The scale of the account's money (0 for KRW, 4 for USD).
     pub money_scale: u8,
     /// How long the driver waits for a send's answer (`[U]`).
     pub submit_wait: Duration,
@@ -840,7 +987,17 @@ struct PaperOrder {
     odno: String,
     /// `KRX_FWDG_ORD_ORGNO`, once an answer or a notice stated it.
     org_no: Option<String>,
-    price: OrderPrice,
+    /// The KR order's pricing, which its cancel restates; `None` for a US
+    /// order (its cancel states `"0"`).
+    price: Option<OrderPrice>,
+}
+
+/// An order in its market's KIS body: order-cash (KR) or the overseas order
+/// (US).
+#[derive(Clone, Debug)]
+enum BrokerOrder {
+    Kr(CashOrder),
+    Us(UsOrder),
 }
 
 /// A cancel the venue sent and the broker has not answered for good.
@@ -1014,7 +1171,16 @@ pub const PAPER_HOLDINGS_UNPROTECTED: &str = "PAPER_HOLDINGS_UNPROTECTED";
 pub struct KisPaperVenue {
     config: KisPaperVenueConfig,
     io: Box<dyn PaperBrokerIo + Send>,
-    universe: Result<ContestUniverse, String>,
+    /// The contest's tradable list: `None` = no contest (every declared
+    /// instrument of the market may take new risk), `Some(Err)` = a contest
+    /// whose list could not be read (new risk `NOT_READY`).
+    universe: Option<Result<ContestUniverse, String>>,
+    /// [`KisPaperVenueConfig::exchanges`], parsed.
+    exchanges: BTreeMap<String, OverseasExchange>,
+    /// The plan's reservation price of each intent [`BrokerAdapter::admit_planned`]
+    /// saw: the reference a US `MARKET` `SELL`'s marketable limit is taken
+    /// under. Behind a lock because admission reads the venue shared.
+    reference_prices: Mutex<BTreeMap<String, Price>>,
     symbols: BTreeMap<String, VenueSymbol>,
     /// Broker identity → order, keyed by `(trade date, ODNO without zeros)`.
     orders: BTreeMap<(String, String), PaperOrder>,
@@ -1080,17 +1246,21 @@ impl std::fmt::Debug for KisPaperVenue {
 
 impl KisPaperVenue {
     /// A venue for `config.account_id` over `io`, trading the contest list
-    /// `universe` (an `Err` holds paper new risk `NOT_READY` with its reason).
+    /// `universe`: `None` = the account has no contest (the US account) and
+    /// every declared instrument of its market may take new risk;
+    /// `Some(Err)` holds paper new risk `NOT_READY` with its reason;
+    /// `Some(Ok)` limits new risk to the list (the KR contest).
     ///
     /// # Errors
     ///
     /// [`DomainError::InvalidField`] for a blank account, an authority for
-    /// another account or venue, a lot below one share, or non-positive
-    /// ages.
+    /// another account or venue, a lot below one share, non-positive ages, an
+    /// exchange other than `NASD`/`NYSE`/`AMEX`, exchanges declared for a KR
+    /// account, or a cost schedule of another market.
     pub fn new(
         config: KisPaperVenueConfig,
         io: Box<dyn PaperBrokerIo + Send>,
-        universe: Result<ContestUniverse, String>,
+        universe: Option<Result<ContestUniverse, String>>,
     ) -> Result<KisPaperVenue, DomainError> {
         let refuse = |reason: &str| DomainError::InvalidField {
             field: "kis_paper_venue".to_string(),
@@ -1111,10 +1281,27 @@ impl KisPaperVenue {
         {
             return Err(refuse("lot size and every age must be positive"));
         }
+        if config.costs.schedule().market() != config.market {
+            return Err(refuse("the cost schedule is another market's"));
+        }
+        if config.market == MarketId::Kr && !config.exchanges.is_empty() {
+            return Err(refuse("a KR paper account declares no US exchange"));
+        }
+        let mut exchanges = BTreeMap::new();
+        for (instrument, code) in &config.exchanges {
+            let exchange = OverseasExchange::parse(code.trim()).ok_or_else(|| {
+                refuse(&format!(
+                    "{instrument}: exchange {code:?} is not NASD, NYSE or AMEX"
+                ))
+            })?;
+            exchanges.insert(instrument.clone(), exchange);
+        }
         Ok(KisPaperVenue {
             config,
             io,
             universe,
+            exchanges,
+            reference_prices: Mutex::new(BTreeMap::new()),
             symbols: BTreeMap::new(),
             orders: BTreeMap::new(),
             by_intent: BTreeMap::new(),
@@ -1174,8 +1361,15 @@ impl KisPaperVenue {
     /// * without one, or for a date the calendar does not know as a session,
     ///   the date's end ([`date_end_ns`]) — a later bound, never an earlier
     ///   one.
+    ///
+    /// For the US account the trade date is New York's: with a calendar, the
+    /// session's completion plus [`PAPER_DAY_AFTER_CLOSE_NS`] (no contest
+    /// floor); without one, the New York date's end.
     pub fn day_end_ns(&self, trade_date: &str) -> Option<i64> {
-        let fallback = date_end_ns(trade_date);
+        let fallback = match self.config.market {
+            MarketId::Kr => date_end_ns(trade_date),
+            MarketId::Us => market_date_end_ns(MarketId::Us, trade_date),
+        };
         let Some(calendar) = &self.calendar else {
             return fallback;
         };
@@ -1189,13 +1383,24 @@ impl KisPaperVenue {
         ) else {
             return fallback;
         };
-        let floor = kst_instant(trade_date, PAPER_DAY_END_FLOOR_HHMMSS)?;
-        Some(
-            session
-                .end_ns
-                .saturating_add(PAPER_DAY_AFTER_CLOSE_NS)
-                .max(floor),
-        )
+        let end = session.end_ns.saturating_add(PAPER_DAY_AFTER_CLOSE_NS);
+        match self.config.market {
+            MarketId::Kr => Some(end.max(kst_instant(trade_date, PAPER_DAY_END_FLOOR_HHMMSS)?)),
+            MarketId::Us => Some(end),
+        }
+    }
+
+    /// The trade date of a wall instant in the account's market
+    /// ([`market_date`]).
+    pub fn trade_date(&self, at_ns: i64) -> String {
+        market_date(self.config.market, at_ns)
+    }
+
+    fn paper_market(&self) -> PaperMarket {
+        match self.config.market {
+            MarketId::Kr => PaperMarket::Kr,
+            MarketId::Us => PaperMarket::Us,
+        }
     }
 
     /// The account.
@@ -1203,9 +1408,9 @@ impl KisPaperVenue {
         &self.config.account_id
     }
 
-    /// The paper account's market: KRX cash equity.
+    /// The paper account's market.
     pub const fn market(&self) -> MarketId {
-        MarketId::Kr
+        self.config.market
     }
 
     /// The paper-venue authority execd drives this account's orders on.
@@ -1218,8 +1423,9 @@ impl KisPaperVenue {
         self.config.lot_size
     }
 
-    /// Declares the KRX code one instrument trades under. Never parsed out
-    /// of the instrument id.
+    /// Declares the symbol one instrument trades under (a KRX code, or a US
+    /// ticker as the listing master spells it — `BRK.B`, sent as KIS's
+    /// `BRK/B`). Never parsed out of the instrument id.
     ///
     /// # Errors
     ///
@@ -1229,19 +1435,52 @@ impl KisPaperVenue {
         instrument: &InstrumentId,
         symbol: VenueSymbol,
     ) -> Result<(), DomainError> {
-        if symbol.market() != MarketId::Kr {
+        if symbol.market() != self.config.market {
             return Err(DomainError::InvalidField {
                 field: "kis_paper_venue.symbol".to_string(),
-                reason: format!("{} is not a KR symbol", symbol.symbol()),
+                reason: format!(
+                    "{} is not a {} symbol",
+                    symbol.symbol(),
+                    self.config.market.code()
+                ),
             });
         }
         self.symbols.insert(instrument.as_str().to_string(), symbol);
         Ok(())
     }
 
-    /// Whether a KRX code is declared for `instrument`.
+    /// Whether a symbol is declared for `instrument`.
     pub fn symbol_declared(&self, instrument: &InstrumentId) -> bool {
         self.symbols.contains_key(instrument.as_str())
+    }
+
+    /// The US exchange declared for `instrument`.
+    fn exchange(&self, instrument: &InstrumentId) -> Result<OverseasExchange, String> {
+        self.exchanges.get(instrument.as_str()).copied().ok_or_else(|| {
+            format!(
+                "no US exchange (OVRS_EXCG_CD NASD/NYSE/AMEX) declared for {}",
+                instrument.as_str()
+            )
+        })
+    }
+
+    /// The US symbol of `instrument` as KIS spells it (`BRK.B` → `BRK/B`).
+    fn us_symbol(&self, instrument: &InstrumentId) -> Result<UsSymbol, String> {
+        let symbol = self
+            .symbols
+            .get(instrument.as_str())
+            .ok_or_else(|| format!("no US symbol declared for {}", instrument.as_str()))?;
+        UsSymbol::new(&stock_provider::kis::symbols::to_kis_us(symbol.symbol()))
+            .map_err(|error| error.to_string())
+    }
+
+    /// The product code the broker states `instrument` by in its balances,
+    /// rows and notices: the KRX code, or the US symbol in KIS spelling.
+    fn product(&self, instrument: &InstrumentId) -> Result<String, String> {
+        match self.config.market {
+            MarketId::Kr => self.pdno(instrument, None).map(|p| p.as_str().to_string()),
+            MarketId::Us => self.us_symbol(instrument).map(|s| s.as_str().to_string()),
+        }
     }
 
     fn pdno(&self, instrument: &InstrumentId, at_ns: Option<i64>) -> Result<Pdno, String> {
@@ -1255,6 +1494,64 @@ impl KisPaperVenue {
             return Err(format!("{} is not the code at {at_ns}", symbol.symbol()));
         }
         Pdno::new(symbol.symbol()).map_err(|error| error.to_string())
+    }
+
+    /// The KIS order for `order`, in the account's market's body
+    /// ([`KisPaperVenue::cash_order`] KR, [`KisPaperVenue::us_order`] US).
+    fn broker_order(&self, order: &OrderIntent) -> Result<BrokerOrder, String> {
+        match self.config.market {
+            MarketId::Kr => self.cash_order(order).map(BrokerOrder::Kr),
+            MarketId::Us => self.us_order(order).map(BrokerOrder::Us),
+        }
+    }
+
+    /// The US limit for `order` (module doc): exchange, KIS symbol, side,
+    /// whole shares, and a limit on the US tick grid — a `LIMIT`'s own, or a
+    /// `MARKET` `SELL`'s marketable limit under the plan's reservation price
+    /// ([`BrokerAdapter::admit_planned`]). Regular session and `DAY` only; a
+    /// `MARKET` `BUY` has no paper code.
+    fn us_order(&self, order: &OrderIntent) -> Result<UsOrder, String> {
+        if order.tif() != TimeInForce::Day {
+            return Err(format!("{} has no KIS overseas order code", order.tif().code()));
+        }
+        if order.qty().scale() != 0 || order.qty().raw() <= 0 {
+            return Err("the quantity must be whole, positive shares".to_string());
+        }
+        if !order.session().is_regular() {
+            return Err(format!(
+                "EXT_SESSION_ORDER_UNSUPPORTED: the KIS paper US account takes regular-session \
+                 orders only, not {}",
+                order.session().code()
+            ));
+        }
+        let limit = match (order.kind(), order.limit_price(), order.side()) {
+            (OrderKind::Limit, Some(limit), _) => limit,
+            (OrderKind::Limit, None, _) => return Err("a LIMIT order has no limit price".into()),
+            (OrderKind::Market, _, Side::Sell) => {
+                let reference = self
+                    .reference_prices
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(order.intent_id())
+                    .copied()
+                    .ok_or("a US market sell has no reservation price to take its limit under")?;
+                super::shadow_adapter::us_marketable_sell_limit(reference)
+                    .map_err(|error| error.to_string())?
+            }
+            (OrderKind::Market, _, Side::Buy) => {
+                return Err(
+                    "the KIS paper US account has no market buy (ORD_DVSN 00 only)".to_string(),
+                );
+            }
+        };
+        let text = super::shadow_adapter::kis_us_price(limit).map_err(|error| error.to_string())?;
+        Ok(UsOrder {
+            exchange: self.exchange(order.instrument_id())?,
+            symbol: self.us_symbol(order.instrument_id())?,
+            side: side_of(order),
+            qty: u64::try_from(order.qty().raw()).map_err(|_| "quantity out of range")?,
+            limit: KisDecimal::parse(&text).ok_or("the US limit is not a decimal")?,
+        })
     }
 
     /// The KIS order for `order`: product, side, whole shares, and a limit
@@ -1310,12 +1607,14 @@ impl KisPaperVenue {
         {
             return Err(format!("{broker_order_id} is already another intent's"));
         }
-        let price = match (order.session(), order.kind(), order.limit_price()) {
-            (_, OrderKind::Limit, Some(limit)) => OrderPrice::Limit {
+        let price = match (self.config.market, order.session(), order.kind(), order.limit_price())
+        {
+            (MarketId::Us, ..) => None,
+            (MarketId::Kr, _, OrderKind::Limit, Some(limit)) => Some(OrderPrice::Limit {
                 won: whole_won(limit).unwrap_or(0),
-            },
-            (OrderSession::KrxAfterMarket, _, _) => OrderPrice::AfterMarketBest,
-            _ => OrderPrice::Market,
+            }),
+            (MarketId::Kr, OrderSession::KrxAfterMarket, _, _) => Some(OrderPrice::AfterMarketBest),
+            (MarketId::Kr, ..) => Some(OrderPrice::Market),
         };
         let org_no = self.orders.get(&key).and_then(|held| held.org_no.clone());
         self.orders.insert(
@@ -1334,7 +1633,7 @@ impl KisPaperVenue {
             .into_iter()
             .partition(|stamped| {
                 (
-                    kst_date(stamped.received_at_ns),
+                    market_date(self.config.market, stamped.received_at_ns),
                     odno_key(&stamped.notice.order_no),
                 ) == key
             });
@@ -1469,6 +1768,10 @@ impl KisPaperVenue {
             .collect();
         self.manual
             .retain(|intent, _| !sealed.contains(intent.as_str()));
+        self.reference_prices
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|intent, _| !sealed.contains(intent.as_str()));
     }
 
     /// Registers that `intent_id` at `revision` needs a row received after
@@ -1519,7 +1822,7 @@ impl KisPaperVenue {
                     .1
                     .rows
                     .iter()
-                    .filter_map(CcldOrder::of)
+                    .filter_map(|row| CcldOrder::of_market(self.config.market, row))
                     .collect()
             })
     }
@@ -1693,12 +1996,26 @@ impl KisPaperVenue {
         anomalies: &mut Vec<String>,
     ) {
         let notice = &stamped.notice;
-        let key = (kst_date(stamped.received_at_ns), odno_key(&notice.order_no));
+        let key = (self.trade_date(stamped.received_at_ns), odno_key(&notice.order_no));
         let Some(order) = self.orders.get(&key).cloned() else {
             return;
         };
-        let (Some(qty), Some(price)) = (notice.filled_qty, notice.filled_price.and_then(won_price))
-        else {
+        let price = match self.config.market {
+            MarketId::Kr => notice.filled_price.and_then(won_price),
+            // `CNTG_UNPR` or `CNTG_UNPR12`, whichever is exact (`[U]`, module
+            // doc); two that disagree are an anomaly, never a guess.
+            MarketId::Us => match notice.us_fill_price(US_PRICE_SCALE) {
+                Ok(units) => Price::new(units, US_PRICE_SCALE).ok(),
+                Err(reason) => {
+                    anomalies.push(format!(
+                        "a fill notice of {} without a usable price: {reason}",
+                        order.intent_id
+                    ));
+                    return;
+                }
+            },
+        };
+        let (Some(qty), Some(price)) = (notice.filled_qty, price) else {
             anomalies.push(format!(
                 "a fill notice of {} without a whole quantity and price",
                 order.intent_id
@@ -1823,14 +2140,14 @@ impl KisPaperVenue {
                 // nothing to learn about the branch
             } else if let Some(order) = self
                 .orders
-                .get_mut(&(kst_date(stamped.received_at_ns), odno_key(&notice.order_no)))
+                .get_mut(&(self.trade_date(stamped.received_at_ns), odno_key(&notice.order_no)))
                 && order.org_no.is_none()
             {
                 order.org_no = Some(notice.branch_no.trim().to_string());
             }
             match notice.kind {
                 NoticeKind::Fill => {
-                    let key = (kst_date(stamped.received_at_ns), odno_key(&notice.order_no));
+                    let key = (self.trade_date(stamped.received_at_ns), odno_key(&notice.order_no));
                     if self.orders.contains_key(&key) {
                         self.fill_of(&stamped, &mut poll.fills, &mut poll.anomalies);
                     } else {
@@ -1887,7 +2204,7 @@ impl KisPaperVenue {
         } else if refused {
             // A refusal of an order the broker had answered for: the order is
             // dead at the broker.
-            let key = (kst_date(stamped.received_at_ns), odno_key(&receipt.odno));
+            let key = (self.trade_date(stamped.received_at_ns), odno_key(&receipt.odno));
             if let Some(order) = self.orders.get(&key) {
                 poll.refusals.push((
                     order.intent_id.clone(),
@@ -1978,7 +2295,7 @@ impl KisPaperVenue {
         };
         let snapshot = CapitalAccountSnapshot::new(
             &self.config.account_id,
-            MarketId::Kr,
+            self.config.market,
             Money::new(available, scale)?,
             Money::new(reserved, scale)?,
             0,
@@ -2010,27 +2327,37 @@ impl KisPaperVenue {
     }
 
     /// What the account can spend, for the runner (`Wire::BrokerCash`) and
-    /// for preflight: the buying-power answer (`VTTC8908R` `ord_psbl_cash`),
-    /// the deposit from the balance (`dnca_tot_amt`), the age and validity.
-    /// An answer received after `now_ns` is not used yet; a missing answer is
-    /// `MISSING` with no figure, never a zero.
+    /// for preflight: the buying-power answer (KR `VTTC8908R`
+    /// `ord_psbl_cash`, US `VTTS3007R` `ord_psbl_frcr_amt`), the deposit (KR
+    /// the balance's `dnca_tot_amt`, US the present balance's USD
+    /// `frcr_dncl_amt_2`), the age and validity. A figure is read exactly at
+    /// the account's money scale or not at all. An answer received after
+    /// `now_ns` is not used yet; a missing answer is `MISSING` with no figure,
+    /// never a zero.
     pub fn cash_observation(&self, now_ns: i64) -> BrokerCashObservation {
         let cache = self.io.account_cache();
         let scale = self.config.money_scale;
+        let market = self.paper_market();
         let money = |value: KisDecimal| {
             value
-                .whole()
-                .and_then(|won| Money::new(won, 0).ok())
-                .and_then(|won| won.normalize_to(scale).ok())
-                .filter(|won| won.raw() >= 0)
+                .units_at(scale)
+                .and_then(|raw| Money::new(raw, scale).ok())
+                .filter(|money| money.raw() >= 0)
         };
-        let deposit = cache
-            .balance
-            .as_ref()
-            .filter(|balance| balance.at_ns <= now_ns)
-            .and_then(|balance| balance.value.summary.as_ref())
-            .and_then(|summary| summary.dnca_tot_amt)
-            .and_then(money);
+        let deposit = match market {
+            PaperMarket::Kr => cache
+                .balance
+                .as_ref()
+                .filter(|balance| balance.at_ns <= now_ns)
+                .and_then(|balance| balance.value.summary.as_ref())
+                .and_then(|summary| summary.dnca_tot_amt),
+            PaperMarket::Us => cache
+                .us_present_balance
+                .as_ref()
+                .filter(|present| present.at_ns <= now_ns)
+                .and_then(|present| present.value.usd_deposit()),
+        }
+        .and_then(money);
         // The holdings the same balance answer states, only while it is fresh:
         // a count of rows holding a positive quantity, `None` when a row's
         // quantity is unreadable (never counted as none held).
@@ -2042,7 +2369,7 @@ impl KisPaperVenue {
                     && now_ns.saturating_sub(balance.at_ns) <= self.config.cash_max_age_ns
             })
             .map(|balance| BrokerBalanceFacts {
-                source_tr: tr::TR_INQUIRE_BALANCE.to_string(),
+                source_tr: market.balance_tr().to_string(),
                 as_of_ns: balance.at_ns,
                 held_instruments: balance.value.holdings.iter().try_fold(0_u32, |held, row| {
                     match row.hldg_qty {
@@ -2052,10 +2379,21 @@ impl KisPaperVenue {
                     }
                 }),
             });
-        let power = cache
-            .buying_power
-            .as_ref()
-            .filter(|power| power.at_ns <= now_ns);
+        // (when it arrived, the orderable figure, its field's name)
+        let power: Option<(i64, Option<KisDecimal>, &str)> = match market {
+            PaperMarket::Kr => cache
+                .buying_power
+                .as_ref()
+                .map(|power| (power.at_ns, power.value.ord_psbl_cash, "ord_psbl_cash")),
+            PaperMarket::Us => cache.us_buying_power.as_ref().map(|power| {
+                (
+                    power.at_ns,
+                    power.value.ord_psbl_frcr_amt,
+                    "ord_psbl_frcr_amt",
+                )
+            }),
+        }
+        .filter(|(at_ns, _, _)| *at_ns <= now_ns);
         let (orderable, as_of, mut quality, mut reason) = match power {
             None => (
                 None,
@@ -2063,20 +2401,20 @@ impl KisPaperVenue {
                 Quality::Missing,
                 Some("no buying-power answer yet".to_string()),
             ),
-            Some(power) => match power.value.ord_psbl_cash.and_then(money) {
+            Some((at_ns, figure, field)) => match figure.and_then(money) {
                 None => (
                     None,
-                    Some(power.at_ns),
+                    Some(at_ns),
                     Quality::Missing,
-                    Some("ord_psbl_cash absent or unreadable".to_string()),
+                    Some(format!("{field} absent or unreadable")),
                 ),
-                Some(cash) if now_ns.saturating_sub(power.at_ns) > self.config.cash_max_age_ns => (
+                Some(cash) if now_ns.saturating_sub(at_ns) > self.config.cash_max_age_ns => (
                     Some(cash),
-                    Some(power.at_ns),
+                    Some(at_ns),
                     Quality::Stale,
                     Some("the buying-power answer is older than the venue's tolerance".to_string()),
                 ),
-                Some(cash) => (Some(cash), Some(power.at_ns), Quality::Healthy, None),
+                Some(cash) => (Some(cash), Some(at_ns), Quality::Healthy, None),
             },
         };
         if let Err(blocked) = self.order_capability()
@@ -2093,14 +2431,14 @@ impl KisPaperVenue {
         };
         BrokerCashObservation {
             account_id: self.config.account_id.clone(),
-            market: MarketId::Kr,
+            market: self.config.market,
             venue: PaperVenue::KisPaper.code().to_string(),
             orderable_cash: orderable,
             deposit,
             as_of_ns: as_of,
             observed_at_ns: now_ns,
             valid_until_ns,
-            source_tr: tr::TR_INQUIRE_PSBL_ORDER.to_string(),
+            source_tr: market.buying_power_tr().to_string(),
             quality,
             reason,
             balance,
@@ -2173,12 +2511,12 @@ impl KisPaperVenue {
         {
             return None;
         }
-        let pdno = self.pdno(instrument, None).ok()?;
+        let product = self.product(instrument).ok()?;
         let held = balance
             .value
             .holdings
             .iter()
-            .filter(|holding| holding.pdno.trim() == pdno.as_str())
+            .filter(|holding| holding.pdno.trim() == product)
             .map(|holding| holding.hldg_qty)
             .try_fold(0_u64, |total, qty| total.checked_add(qty?))?;
         let held = Qty::new(i64::try_from(held).ok()?, 0).ok()?;
@@ -2246,7 +2584,7 @@ impl KisPaperVenue {
         // minute; a buy keeps the deployment's window.
         let window_ns =
             unknown_escalate_window(intent.side(), self.config.unknown_escalate_after_ns);
-        let trade_date = kst_date(attempt.attempt_at_ns);
+        let trade_date = self.trade_date(attempt.attempt_at_ns);
 
         // A known broker id (an accepted send a restart left unknown, or an
         // order a hold put back here): its own row.
@@ -2347,9 +2685,9 @@ impl KisPaperVenue {
             };
         }
 
-        let Ok(pdno) = self.pdno(intent.instrument_id(), None) else {
+        let Ok(product) = self.product(intent.instrument_id()) else {
             return UnknownVerdict::ManualIntervention(
-                "the order's KRX code is not declared".to_string(),
+                "the order's product code is not declared".to_string(),
             );
         };
         let qty = u64::try_from(intent.qty().raw()).unwrap_or(0);
@@ -2362,12 +2700,12 @@ impl KisPaperVenue {
         // ODNO (without zeros) → (ODNO as stated, a receipt refused it).
         let mut candidates: BTreeMap<String, (String, bool)> = BTreeMap::new();
         for receipt in &self.receipts {
-            if (receipt.pdno == pdno.as_str() || receipt.pdno == format!("A{}", pdno.as_str()))
+            if (receipt.pdno == product || receipt.pdno == format!("A{product}"))
                 && receipt.side_code == side
                 && receipt.order_qty == Some(qty)
                 && receipt.orig_odno.trim_start_matches('0').is_empty()
                 && (from..=until).contains(&receipt.received_at_ns)
-                && kst_date(receipt.received_at_ns) == trade_date
+                && self.trade_date(receipt.received_at_ns) == trade_date
                 && !bound.contains(&odno_key(&receipt.odno))
             {
                 let entry = candidates
@@ -2377,11 +2715,14 @@ impl KisPaperVenue {
             }
         }
         for row in &rows {
-            if row.pdno == pdno.as_str()
+            // A US row's `ord_tmd` is read as New York time (`[U]`): read
+            // wrong, no row falls in the window and the send waits for an
+            // operator — never a false match.
+            if row.pdno == product
                 && row.side_code == side
                 && row.ord_qty == qty
                 && row.orig_odno_key == "0"
-                && kst_instant(&trade_date, &row.ord_tmd)
+                && market_instant(self.config.market, &trade_date, &row.ord_tmd)
                     .is_some_and(|at| (from..=until).contains(&at))
                 && !bound.contains(&row.odno_key)
             {
@@ -2514,14 +2855,14 @@ impl KisPaperVenue {
         {
             return not("the instrument moved after the balance");
         }
-        let Ok(pdno) = self.pdno(instrument, None) else {
-            return not("the order's KRX code is not declared");
+        let Ok(product) = self.product(instrument) else {
+            return not("the order's product code is not declared");
         };
         let Some(held) = balance
             .value
             .holdings
             .iter()
-            .filter(|row| row.pdno.trim() == pdno.as_str())
+            .filter(|row| row.pdno.trim() == product)
             .map(|row| row.hldg_qty)
             .try_fold(0_u64, |total, qty| total.checked_add(qty?))
             .and_then(|held| i64::try_from(held).ok())
@@ -2574,8 +2915,9 @@ impl KisPaperVenue {
             cancelled,
             broker_org_no: None,
             evidence: format!(
-                "the broker's balance (VTTC8434R at {at}): {held} shares, as execd's book holds \
-                 — nothing moved unheard; {why}"
+                "the broker's balance ({} at {at}): {held} shares, as execd's book holds — \
+                 nothing moved unheard; {why}",
+                self.paper_market().balance_tr()
             ),
         })
     }
@@ -2715,7 +3057,9 @@ impl KisPaperVenue {
             broker_order_id: Some(id),
             observed,
             cumulative_filled: filled,
-            avg_fill_price: row.avg_prvs.and_then(won_price),
+            avg_fill_price: row
+                .avg_prvs
+                .and_then(|avg| market_price(self.config.market, avg)),
             cancelled,
             broker_org_no: row.org_no.clone(),
             evidence: format!("the broker's daily-order row (cumulative, no fill identity): {why}"),
@@ -2775,7 +3119,7 @@ impl KisPaperVenue {
                     .unwrap_or_default()
             ));
         }
-        if let Err(reason) = &self.universe {
+        if let Some(Err(reason)) = &self.universe {
             degraded.push(format!("contest list NOT_READY: {reason}"));
         }
         if self.gap_pending() {
@@ -2812,7 +3156,11 @@ impl KisPaperVenue {
             order_capability: capability.is_ok(),
             new_risk_ready: degraded.is_empty(),
             degraded,
-            universe_generation: self.universe.as_ref().ok().map(ContestUniverse::generation),
+            universe_generation: self
+                .universe
+                .as_ref()
+                .and_then(|universe| universe.as_ref().ok())
+                .map(ContestUniverse::generation),
             manual_intervention: self.manual.keys().cloned().collect(),
             broker_cash: self.published.clone(),
             notices_connected: Some(notices.connected),
@@ -2849,6 +3197,44 @@ struct CcldOrder {
 }
 
 impl CcldOrder {
+    /// A row of `market`'s order rows (`VTTC0081R` KR, `VTTS3035R` US).
+    fn of_market(market: MarketId, row: &DailyCcldRow) -> Option<CcldOrder> {
+        match market {
+            MarketId::Kr => CcldOrder::of(row),
+            MarketId::Us => CcldOrder::of_us(row),
+        }
+    }
+
+    /// A US order row (`stock_broker_kis::inquiry::US_CCNL_ROW_FIELDS`, names
+    /// `[U]`): `ft_ord_qty` ordered, `ft_ccld_qty` the cumulative fill,
+    /// `ft_ccld_unpr3` its average. Neither a refusal nor a cancel is
+    /// inferred from a row (no `rjct_qty`/`cncl_yn` column; `rjct_rson`'s
+    /// paper values are `[U]`): a refusal is the order answer's or the
+    /// notice's, a cancel the notice's confirmation, a `DAY` order's end its
+    /// session's.
+    fn of_us(row: &DailyCcldRow) -> Option<CcldOrder> {
+        let field = |name: &str| row.fields.get(name).map(|value| value.trim().to_string());
+        let count =
+            |name: &str| field(name).and_then(|value| stock_broker_kis::value::parse_count(&value));
+        let odno = field("odno")?;
+        let ord_qty = count("ft_ord_qty")?;
+        let tot_ccld_qty = count("ft_ccld_qty")?;
+        Some(CcldOrder {
+            odno_key: odno_key(&odno),
+            orig_odno_key: odno_key(&field("orgn_odno").unwrap_or_default()),
+            odno,
+            pdno: field("pdno")?,
+            side_code: field("sll_buy_dvsn_cd")?,
+            ord_qty,
+            ord_tmd: field("ord_tmd")?,
+            tot_ccld_qty,
+            cncl_yn: String::new(),
+            avg_prvs: field("ft_ccld_unpr3").and_then(|value| KisDecimal::parse(&value)),
+            org_no: field("ord_gno_brno").filter(|value| !value.is_empty()),
+            rjct_qty: None,
+        })
+    }
+
     fn of(row: &DailyCcldRow) -> Option<CcldOrder> {
         let field = |name: &str| row.fields.get(name).map(|value| value.trim().to_string());
         let count =
@@ -2910,32 +3296,65 @@ impl BrokerAdapter for KisPaperVenue {
                 return Err(VenueDeny::new(
                     "VENUE_SYMBOL_UNKNOWN",
                     format!(
-                        "no KRX code declared for {}: the exit cannot be sent, an operator \
+                        "no product code declared for {}: the exit cannot be sent, an operator \
                          decides",
                         order.instrument_id().as_str()
                     ),
                     true,
                 ));
             }
+            // A US exit with no exchange to send it on: the same — refused
+            // outright, an operator asked, never routed by guess.
+            if self.config.market == MarketId::Us
+                && let Err(reason) = self.exchange(order.instrument_id())
+            {
+                return Err(VenueDeny::new(
+                    "VENUE_SYMBOL_UNKNOWN",
+                    format!("{reason}: the exit cannot be sent, an operator decides"),
+                    true,
+                ));
+            }
             return Ok(());
         }
-        let universe = self.universe.as_ref().map_err(|reason| {
+        let product = self
+            .product(order.instrument_id())
+            .map_err(|reason| VenueDeny::new("VENUE_SYMBOL_UNKNOWN", reason, false))?;
+        if self.config.market == MarketId::Us {
+            self.exchange(order.instrument_id())
+                .map_err(|reason| VenueDeny::new("VENUE_SYMBOL_UNKNOWN", reason, false))?;
+            // New risk the paper overseas order cannot state: a market buy
+            // (`ORD_DVSN` `00` limit only) or an extended-session order.
+            if order.kind() == OrderKind::Market || !order.session().is_regular() {
+                return Err(VenueDeny::new(
+                    "VENUE_ORDER_UNSUPPORTED",
+                    format!(
+                        "the KIS paper US account takes regular-session limits only, not a {} \
+                         {} {}",
+                        order.session().code(),
+                        order.kind().code(),
+                        if order.side() == Side::Buy { "BUY" } else { "SELL" }
+                    ),
+                    false,
+                ));
+            }
+        }
+        // No contest: every instrument of the account's market is tradable.
+        let Some(universe) = &self.universe else {
+            return Ok(());
+        };
+        let universe = universe.as_ref().map_err(|reason| {
             VenueDeny::new(
                 "VENUE_UNIVERSE_NOT_READY",
                 format!("the contest's tradable list is not readable: {reason}"),
                 false,
             )
         })?;
-        let pdno = self
-            .pdno(order.instrument_id(), None)
-            .map_err(|reason| VenueDeny::new("VENUE_SYMBOL_UNKNOWN", reason, false))?;
-        if !universe.contains(pdno.as_str()) {
+        if !universe.contains(&product) {
             return Err(VenueDeny::new(
                 "VENUE_INSTRUMENT_NOT_ELIGIBLE",
                 format!(
-                    "{} ({}) is not on the {} tradable list (generation {})",
+                    "{} ({product}) is not on the {} tradable list (generation {})",
                     order.instrument_id().as_str(),
-                    pdno.as_str(),
                     universe.contest_id(),
                     universe.generation()
                 ),
@@ -2945,12 +3364,36 @@ impl BrokerAdapter for KisPaperVenue {
         Ok(())
     }
 
+    /// [`BrokerAdapter::admit`], keeping the plan's reservation price: the
+    /// reference a US `MARKET` `SELL`'s marketable limit is taken under
+    /// ([`KisPaperVenue::us_order`]), as the Shadow venue takes it
+    /// (`shadow_adapter::us_marketable_sell_limit` of the same price). The
+    /// plan is durable, so a re-drive states the same limit.
+    fn admit_planned(
+        &self,
+        order: &OrderIntent,
+        purpose: Purpose,
+        reservation_price: Option<Price>,
+    ) -> Result<(), VenueDeny> {
+        self.admit(order, purpose)?;
+        if let Some(price) = reservation_price {
+            self.reference_prices
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(order.intent_id().to_string(), price);
+        }
+        Ok(())
+    }
+
     fn payload(&mut self, order: &OrderIntent) -> Result<Value, String> {
-        let cash = self.cash_order(order)?;
         // The real body's own builder, on a placeholder account whose two
         // fields are then masked: the payload is the request field for field.
         let placeholder = PaperAccount::new("00000000", "00").map_err(|e| e.to_string())?;
-        let request = cash_order_request(&placeholder, &cash).map_err(|e| e.to_string())?;
+        let request = match self.broker_order(order)? {
+            BrokerOrder::Kr(cash) => cash_order_request(&placeholder, &cash),
+            BrokerOrder::Us(us) => us_order_request(&placeholder, &us),
+        }
+        .map_err(|e| e.to_string())?;
         let mut body: Value = serde_json::from_str(request.body()).map_err(|e| e.to_string())?;
         let object = body
             .as_object_mut()
@@ -2966,12 +3409,15 @@ impl BrokerAdapter for KisPaperVenue {
     }
 
     fn submit(&mut self, order: &OrderIntent, now_ns: i64) -> BrokerSubmitOutcome {
-        let cash = match self.cash_order(order) {
-            Ok(cash) => cash,
+        let broker_order = match self.broker_order(order) {
+            Ok(broker_order) => broker_order,
             Err(reason) => return BrokerSubmitOutcome::NotSent { reason },
         };
-        let trade_date = kst_date(now_ns);
-        let answer = self.io.submit_cash(cash, self.config.submit_wait);
+        let trade_date = self.trade_date(now_ns);
+        let answer = match broker_order {
+            BrokerOrder::Kr(cash) => self.io.submit_cash(cash, self.config.submit_wait),
+            BrokerOrder::Us(us) => self.io.submit_us(us, self.config.submit_wait),
+        };
         if matches!(answer, SendAnswer::Withdrawn { .. }) {
             // Proven: the I/O gave the request up before starting it and
             // never sends it (`SendAnswer::Withdrawn`). The proof is this
@@ -3173,52 +3619,45 @@ impl KisPaperVenue {
                 reason: "the venue does not know the order".to_string(),
             };
         };
-        // The branch: the accepted answer's (on file, seated back after a
-        // restart), a notice's, or the broker's daily-order row of the order.
-        let org_no = match order.org_no.clone() {
-            Some(org_no) => org_no,
-            None => {
-                let from_rows = self.rows_after(&key.0, i64::MIN, now_ns).and_then(|rows| {
-                    rows.into_iter()
-                        .find(|row| row.odno_key == key.1)
-                        .and_then(|row| row.org_no)
-                });
-                match from_rows {
-                    Some(org_no) => {
-                        if let Some(held) = self.orders.get_mut(&key) {
-                            held.org_no = Some(org_no.clone());
-                        }
-                        org_no
-                    }
-                    None => {
-                        self.ask_ccld(&key.0, now_ns);
-                        return BrokerCancelOutcome::NotSent {
-                            reason: "the order's branch number (KRX_FWDG_ORD_ORGNO) is not known"
-                                .to_string(),
-                        };
-                    }
-                }
-            }
-        };
         let Ok(remaining) = u64::try_from(record.remaining().raw()) else {
             return BrokerCancelOutcome::NotSent {
                 reason: "the remainder is out of range".to_string(),
             };
         };
-        if remaining == 0 {
-            return BrokerCancelOutcome::Answered(Vec::new());
-        }
-        self.activity
-            .insert(order.instrument.as_str().to_string(), now_ns);
-        let request = RvseCnclOrder {
-            org_no,
-            orig_odno: order.odno.clone(),
-            action: RvseCnclAction::Cancel {
-                original: order.price,
+        let answer = match self.config.market {
+            MarketId::Kr => match self.kr_cancel(&key, &order, remaining, now_ns) {
+                Ok(Some(answer)) => answer,
+                Ok(None) => return BrokerCancelOutcome::Answered(Vec::new()),
+                Err(outcome) => return outcome,
             },
-            qty: RvseCnclQty::AllRemaining { qty: remaining },
+            // The overseas cancel names no branch: exchange, symbol, the
+            // original `ODNO` and the remainder (`RVSE_CNCL_DVSN_CD` `02`,
+            // `OVRS_ORD_UNPR` `0`).
+            MarketId::Us => {
+                if remaining == 0 {
+                    return BrokerCancelOutcome::Answered(Vec::new());
+                }
+                let (exchange, symbol) = match (
+                    self.exchange(&order.instrument),
+                    self.us_symbol(&order.instrument),
+                ) {
+                    (Ok(exchange), Ok(symbol)) => (exchange, symbol),
+                    (Err(reason), _) | (_, Err(reason)) => {
+                        return BrokerCancelOutcome::NotSent { reason };
+                    }
+                };
+                self.activity
+                    .insert(order.instrument.as_str().to_string(), now_ns);
+                let request = UsCancelOrder {
+                    exchange,
+                    symbol,
+                    orig_odno: order.odno.clone(),
+                    qty: remaining,
+                };
+                self.io.submit_us_cancel(request, self.config.submit_wait)
+            }
         };
-        match self.io.submit_rvsecncl(request, self.config.submit_wait) {
+        match answer {
             SendAnswer::Withdrawn { .. } | SendAnswer::Answered { answer: Err(_), .. } => {
                 BrokerCancelOutcome::NotSent {
                     reason: "the cancel request did not leave".to_string(),
@@ -3261,6 +3700,61 @@ impl KisPaperVenue {
             }
         }
     }
+
+    /// The KR cancel of [`KisPaperVenue::cancel_once`]: `Ok(None)` for nothing
+    /// left to cancel, `Err` for a cancel that cannot be named yet.
+    fn kr_cancel(
+        &mut self,
+        key: &(String, String),
+        order: &PaperOrder,
+        remaining: u64,
+        now_ns: i64,
+    ) -> Result<Option<SendAnswer>, BrokerCancelOutcome> {
+        // The branch: the accepted answer's (on file, seated back after a
+        // restart), a notice's, or the broker's daily-order row of the order.
+        let org_no = match order.org_no.clone() {
+            Some(org_no) => org_no,
+            None => {
+                let from_rows = self.rows_after(&key.0, i64::MIN, now_ns).and_then(|rows| {
+                    rows.into_iter()
+                        .find(|row| row.odno_key == key.1)
+                        .and_then(|row| row.org_no)
+                });
+                match from_rows {
+                    Some(org_no) => {
+                        if let Some(held) = self.orders.get_mut(key) {
+                            held.org_no = Some(org_no.clone());
+                        }
+                        org_no
+                    }
+                    None => {
+                        self.ask_ccld(&key.0, now_ns);
+                        return Err(BrokerCancelOutcome::NotSent {
+                            reason: "the order's branch number (KRX_FWDG_ORD_ORGNO) is not known"
+                                .to_string(),
+                        });
+                    }
+                }
+            }
+        };
+        if remaining == 0 {
+            return Ok(None);
+        }
+        self.activity
+            .insert(order.instrument.as_str().to_string(), now_ns);
+        let request = RvseCnclOrder {
+            org_no,
+            orig_odno: order.odno.clone(),
+            action: RvseCnclAction::Cancel {
+                // A KR order's pricing is always on file (`PaperOrder::price`).
+                original: order.price.ok_or_else(|| BrokerCancelOutcome::NotSent {
+                    reason: "the venue could not name the order's pricing".to_string(),
+                })?,
+            },
+            qty: RvseCnclQty::AllRemaining { qty: remaining },
+        };
+        Ok(Some(self.io.submit_rvsecncl(request, self.config.submit_wait)))
+    }
 }
 
 // ───────────────────────────────────────────────────────────── preflight view
@@ -3301,8 +3795,12 @@ impl ExecutionAdapter for PaperPreflight<'_> {
         handoff: &IntentHandoff,
         now_ns: i64,
     ) -> Result<PreflightInput, String> {
-        if handoff.account().market() != MarketId::Kr || self.tape.market() != MarketId::Kr {
-            return Err("a KIS paper order is a KRX order priced on the KR tape".to_string());
+        if handoff.account().market() != self.tape.market() {
+            return Err(format!(
+                "a KIS paper order of a {} account is priced on its own market's tape, not {}'s",
+                handoff.account().market().code(),
+                self.tape.market().code()
+            ));
         }
         // The paper account's own kill switch (check 1), not the Shadow
         // account's that shares this tape.
