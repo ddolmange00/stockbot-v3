@@ -642,8 +642,12 @@ export interface CalendarRow {
    * reaction_quality, policy_version}` · `numbers{actual, consensus, surprise, previous_initial, previous_revised, unit}` ·
    * `reactions[{axis, label, basis, windows[{minutes, change_pct}], gap}]` · `facts[]` · AI 해석(`summary` · `key_points` · `explanation`,
    * 라벨 "AI 해석 — 매매 판단 아님"). 구조 값 그대로 — 문자열로 합치지 않는다.
+   * 게시 목록(`GET /api/v1/calendar`)은 이 칸을 행에서 빼고 `has_release_reading` 만 싣는다(FIX-1021 B8) — 값은
+   * `GET /api/v1/calendar/reading?id=`(`ui.calendar_reading.v1`, [`parseCalendarReading`]). 생산자 골든(압축 전)은 행에 그대로 있다.
    */
   release_reading?: JsonObject | null;
+  /** 게시 목록이 발표 해석을 따로 둔 행인가(압축 전 행은 null — 해석이 있으면 `release_reading` 에 그대로). */
+  has_release_reading: boolean | null;
   expected: {
     survey_consensus: unknown;
     consensus_source: unknown;
@@ -682,6 +686,8 @@ export interface CalendarData {
   row_defects: RowDefect[];
   /** 응답 1MB 상한으로 잘린 목록(서버 `<키>_truncated` · `<키>_total_count`). */
   list_cuts: ListCut[];
+  /** 상한에 맞추려 오래된 쪽부터 뺀 지난 일정 수(서버 `rows_past_trimmed` — 다가올 일정은 자르지 않는다), 없으면 null. */
+  rows_past_trimmed: number | null;
 }
 
 export type CalendarEnvelope = Envelope<typeof SCHEMA.calendar, CalendarData>;
@@ -710,6 +716,7 @@ function parseCalendarRow(value: unknown, path: string): CalendarRow {
     importance_rule: jsonObjectOrNull(opt(o, 'importance_rule'), `${path}.importance_rule`),
     expectation_source: jsonObjectOrNull(opt(o, 'expectation_source'), `${path}.expectation_source`),
     release_reading: releaseReading,
+    has_release_reading: boolOrNull(opt(o, 'has_release_reading') ?? null, `${path}.has_release_reading`),
     expected: nullableObj(opt(o, 'expected'), `${path}.expected`, (e, p) => ({
       survey_consensus: opt(e, 'survey_consensus'),
       consensus_source: opt(e, 'consensus_source'),
@@ -767,8 +774,52 @@ function nestedStates(sources: JsonObject | null, path: string, sink: RowDefect[
   return out;
 }
 
+const DICT_ID = /^[0-9a-f]{12}$/;
+const REASON_CELL = /_blank_reason$/;
+const isPlain = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * 게시 달력의 사전 두 개를 행으로 되돌린다(FIX-1021 B8 `calendar_lists::compact`) — 사유 칸의 사전 id(12자리 hex 문자열,
+ * `data.blank_reasons`) → 사유 객체, 행 `source_id`(`data.source_dictionary`) → `source` 블록. 그 뒤는 압축 전 모양과 같아
+ * 응답 입구(`normalizeReasons`)와 행 가드를 그대로 쓴다. 사전이 없는 응답(생산자 골든 · 압축 전)은 손대지 않는다.
+ * 사전에 없는 id 는 계약 위반 — 화면이 짐작하지 않는다.
+ */
+export function expandCalendar(raw: unknown): unknown {
+  if (!isPlain(raw) || !isPlain(raw.data)) return raw;
+  const d = raw.data;
+  if (!Object.hasOwn(d, 'blank_reasons') && !Object.hasOwn(d, 'source_dictionary')) return raw;
+  const reasons = Object.hasOwn(d, 'blank_reasons') ? d.blank_reasons : {};
+  const sources = Object.hasOwn(d, 'source_dictionary') ? d.source_dictionary : {};
+  if (!isPlain(reasons)) fail('$.data.blank_reasons', '사유 사전 객체', reasons);
+  if (!isPlain(sources)) fail('$.data.source_dictionary', '출처 사전 객체', sources);
+  const walk = (v: unknown, path: string): unknown => {
+    if (Array.isArray(v)) return v.map((x, i) => walk(x, `${path}[${i}]`));
+    if (!isPlain(v)) return v;
+    const out: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(v)) {
+      if (REASON_CELL.test(k) && typeof x === 'string' && DICT_ID.test(x)) {
+        if (!Object.hasOwn(reasons, x)) fail(`${path}.${k}`, '사유 사전(blank_reasons)에 있는 id', x);
+        out[k] = reasons[x];
+      } else {
+        out[k] = walk(x, `${path}.${k}`);
+      }
+    }
+    return out;
+  };
+  const rows = Array.isArray(d.rows)
+    ? d.rows.map((row, i) => {
+        if (!isPlain(row) || !Object.hasOwn(row, 'source_id')) return walk(row, `$.data.rows[${i}]`);
+        const { source_id: id, ...rest } = row;
+        if (typeof id !== 'string' || !Object.hasOwn(sources, id)) fail(`$.data.rows[${i}].source_id`, '출처 사전(source_dictionary)에 있는 id', id);
+        return walk({ ...rest, source: sources[id] }, `$.data.rows[${i}]`);
+      })
+    : d.rows;
+  const { blank_reasons: _r, source_dictionary: _s, ...data } = d;
+  return { ...raw, data: { ...data, rows } };
+}
+
 export function parseCalendar(raw: unknown): CalendarEnvelope {
-  return parseEnvelope(raw, SCHEMA.calendar, (d, p) => {
+  return parseEnvelope(expandCalendar(raw), SCHEMA.calendar, (d, p) => {
     const o = obj(d, p);
     const sources = jsonObjectOrNull(opt(o, 'sources'), `${p}.sources`);
     const defects: RowDefect[] = [];
@@ -783,6 +834,32 @@ export function parseCalendar(raw: unknown): CalendarEnvelope {
       blank_reason: blankReasonOptional(o, p),
       row_defects: defects,
       list_cuts: cuts,
+      rows_past_trimmed: intOrNull(opt(o, 'rows_past_trimmed') ?? null, `${p}.rows_past_trimmed`),
+    };
+  });
+}
+
+/** `ui.calendar_reading.v1` — 달력 한 행의 발표 해석(`GET /api/v1/calendar/reading?id=`, FIX-1021 B8). */
+export const CALENDAR_READING_SCHEMA = 'ui.calendar_reading.v1' as const;
+
+export interface CalendarReadingData {
+  id: string;
+  /** 행의 `release_reading` 과 같은 구조(형식 미정 — JSON 그대로, 경제 읽기만 가드). 없으면 null + 사유. */
+  release_reading: JsonObject | null;
+  release_reading_blank_reason: string | null;
+}
+
+export type CalendarReadingEnvelope = Envelope<typeof CALENDAR_READING_SCHEMA, CalendarReadingData>;
+
+export function parseCalendarReading(raw: unknown): CalendarReadingEnvelope {
+  return parseEnvelope(raw, CALENDAR_READING_SCHEMA, (d, p) => {
+    const o = obj(d, p);
+    const reading = jsonObjectOrNull(has(o, 'release_reading', p), `${p}.release_reading`);
+    if (reading) parseMacroEconomicReading(reading.economic_reading, `${p}.release_reading.economic_reading`);
+    return {
+      id: idString(has(o, 'id', p), `${p}.id`),
+      release_reading: reading,
+      release_reading_blank_reason: strOrNull(opt(o, 'release_reading_blank_reason') ?? null, `${p}.release_reading_blank_reason`),
     };
   });
 }

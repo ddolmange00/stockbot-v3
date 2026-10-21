@@ -367,7 +367,7 @@
               </table>
             </div>
           {/if}
-          <RowDefects defects={env.data.row_defects} cuts={env.data.list_cuts} />
+          <RowDefects defects={env.data.row_defects} cuts={env.data.list_cuts} pastTrimmed={env.data.rows_past_trimmed} />
         {/snippet}
       </TopicBody>
     </Region>

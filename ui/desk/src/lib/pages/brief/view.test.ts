@@ -53,6 +53,7 @@ function cal(patch: Partial<CalendarRow> & Pick<CalendarRow, 'id' | 'date'>): Ca
     reaction: null,
     earnings: null,
     source: null,
+    has_release_reading: null,
     blank_reason: null,
     ...patch,
   };
