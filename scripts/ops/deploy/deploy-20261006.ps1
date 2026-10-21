@@ -528,11 +528,17 @@ function Invoke-Change([string]$What, [scriptblock]$Action) {
 function Invoke-Native([string]$FilePath, [string[]]$ArgumentList = @(), [string]$OutFile = '') {
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
+    # Our binaries write UTF-8. PowerShell decodes a native program's output with the console's encoding
+    # (cp949 here): 2026-10-21 `stockctl health --json` carried Korean text (stock-stream's investor_interest
+    # cut) and the mis-decoded string broke the JSON - steps h and i read the serving stack as down.
+    $encoding = $null
+    try { $encoding = [Console]::OutputEncoding; [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch { $encoding = $null }
     try {
         $lines = @(& $FilePath @ArgumentList 2>&1 | ForEach-Object { "$_" })
         $code = $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $previous
+        if ($encoding) { try { [Console]::OutputEncoding = $encoding } catch { } }
     }
     if ($OutFile) { [System.IO.File]::WriteAllText($OutFile, ($lines -join "`r`n") + "`r`n", $Utf8NoBom) }
     return [pscustomobject]@{ ExitCode = $code; Lines = $lines; Text = ($lines -join "`n") }
