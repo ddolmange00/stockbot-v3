@@ -3717,7 +3717,8 @@ fn timing_one_candidates_gate_preview() {
 /// for [`INSTRUMENT`] only at 09:14 and 09:15. Before then — from the session's open, with no M15
 /// and no M1 bar of the session — neither candidate is `DATA_NOT_READY`: each is judged on its
 /// scenario and the D1 lane, and fires (the limit at `E` needs no minute bar); [`OTHER`], which
-/// never gets an M1 bar, fires as [`INSTRUMENT`] does. No row of either says `DATA_NOT_READY`.
+/// never gets an M1 bar, fires as [`INSTRUMENT`] does. No row of either says `DATA_NOT_READY`, and
+/// neither waits `ENTRY_NOT_TRIGGERED` (what capital then makes of the trigger is the planner's).
 #[test]
 fn a_resting_entry_needs_no_intraday_bar() {
     let version = "1.4.0";
@@ -3743,14 +3744,20 @@ fn a_resting_entry_needs_no_intraday_bar() {
     let lake = lake_with(&[]);
     let mut rig = Rig::new(&lake.0, fixture);
     rig.boot(day(8, 55, 0));
+    rig.reconcile_flat(day(8, 59, 59));
     for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
         rig.tick(at);
     }
     for pick in [with_m1, without_m1] {
-        assert_ne!(
-            rig.entry_of(&pick.candidate()),
-            Some(EntryState::Watch),
-            "{} fired before any minute bar of the session\n{}",
+        let why = rig
+            .runner()
+            .scan()
+            .candidates()
+            .get(&pick.candidate())
+            .and_then(|record| record.last_why_not().map(str::to_owned));
+        assert!(
+            !matches!(why.as_deref(), Some("DATA_NOT_READY" | "ENTRY_NOT_TRIGGERED")),
+            "{} fired before any minute bar of the session: {why:?}\n{}",
             pick.instrument,
             explain(&rig)
         );
