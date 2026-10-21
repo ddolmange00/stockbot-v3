@@ -114,6 +114,20 @@
 //! demanded instrument, whether it is subscribed and if not why — what does
 //! not fit is recorded, never dropped in silence.
 //!
+//! # Commits off the loop
+//!
+//! The loop forwards frames and hands every due unit to a commit lane
+//! (`crate::commit_lane`): one writer thread per dataset group (`bars_s1` with the
+//! socket's coverage, `quotes` with flow and large prints and the tape's books,
+//! `bars_rest` with its extended, NXT and coverage datasets, and one each for VI,
+//! rankings, industry indexes and intraday investors), each fed by a bounded
+//! channel and coalescing what queued for one partition into one full rewrite.
+//! A writer failure ends the window with its error, as an on-loop commit did; at
+//! the window's end every lane commits what it was handed and is joined before
+//! the held lane gets the market back. The snapshot is published on the poll
+//! tick and on `HEALTH`, not per frame, and its change detection reads no clock;
+//! `feeds` and `writers` show each socket's hand-over and each lane's queue.
+//!
 //! # Lake gc
 //!
 //! Every commit is a snapshot generation of its partition's day, so the
@@ -150,8 +164,13 @@ use stock_feed::alloc::{Demand, DemandReason, KIS_WS_SUBSCRIPTION_CAP_DEFAULT};
 use stock_feed::sequence::SeqState;
 use tokio::sync::{mpsc, watch};
 
+use crate::commit_lane::{
+    LANE_CAPACITY, Lane, QuoteJob, SLOT_BARS, SLOT_EXT, SLOT_TAPE_BOOKS, SocketJob, SocketWriter,
+    TapeWriter, WriterView, investor_lane_writer, rank_lane_writer, sector_index_lane_writer,
+    vi_lane_writer,
+};
 use crate::config::{EnvFile, SessionSpec, StreamCredentials};
-use crate::coverage::{CoverageTracker, CoverageWriter};
+use crate::coverage::{COVERAGE_COMMIT_EVERY_NS, CoverageTracker, CoverageWriter};
 use crate::error::StreamError;
 use crate::held_lane::{HeldLaneConfig, HeldLaneInput, HeldLaneView, LaneGates, held_targets};
 use crate::hot::{BookFeed, HotConfig, HotSet, HotUpdate, UsVenue, is_krx_short_code};
@@ -590,6 +609,25 @@ pub struct SessionKeyView {
     pub wire: WireView,
 }
 
+/// One websocket session's hand-over to the loop (`crate::commit_lane`): how much it forwarded,
+/// how often it had to wait for the loop, how much waits now, and the newest exchange time the
+/// loop has processed from it. Instants, not ages: a reader ages them against its own clock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct SocketFeedView {
+    /// The session's index (the key it runs on).
+    pub session: usize,
+    /// Market-data frames the session handed over, this connection.
+    pub frames_forwarded: u64,
+    /// Hand-overs that found the loop's channel full and waited, this connection.
+    pub backpressure_waits: u64,
+    /// Events waiting in the channel for the loop now.
+    pub queued_events: usize,
+    /// The newest market event time the loop processed from this session, Unix ns.
+    pub newest_event_ns: Option<i64>,
+    /// When the loop processed this session's last frame, Unix ns.
+    pub last_frame_ns: Option<i64>,
+}
+
 fn is_zero(value: &usize) -> bool {
     *value == 0
 }
@@ -704,6 +742,11 @@ pub struct CollectorSnapshot {
     /// The held lane (`crate::held_lane`): the extended-session minutes of the lots and working
     /// orders of a market whose window is not open; `None` without `--rest-tape`.
     pub held_lane: Option<HeldLaneView>,
+    /// Per websocket session of the active window (`SocketFeedView`); empty outside a window.
+    pub feeds: Vec<SocketFeedView>,
+    /// The active window's commit lanes (`crate::commit_lane`): queue depth, last and longest
+    /// commit, waits on a full queue; empty outside a window.
+    pub writers: Vec<WriterView>,
     /// Last failure, safe to show.
     pub fault: Option<String>,
 }
@@ -870,6 +913,130 @@ struct Collector {
     gc_task: Option<tokio::task::JoinHandle<()>>,
     /// Set on a stop: a running pass ends at its next chunk.
     gc_cancel: Arc<AtomicBool>,
+    /// Per session of the active window: the newest market event time processed from it and
+    /// when its last frame was processed (`SocketFeedView`).
+    socket_marks: Vec<(Option<i64>, Option<i64>)>,
+    /// Per session of the active window, from the last `note_wire`.
+    feeds: Vec<SocketFeedView>,
+    /// The active window's commit lanes, from the last poll tick.
+    writers: Vec<WriterView>,
+}
+
+/// The window's commit lanes (`crate::commit_lane`); a `None` lane = no lake, or a dry run.
+/// Declared after the held lane's claim in `serve`, so an early return joins (and flushes) every
+/// lane before the claim goes back.
+#[derive(Default)]
+struct WindowLanes {
+    socket: Option<Lane<SocketJob>>,
+    quotes: Option<Lane<QuoteJob>>,
+    tape: Option<Lane<crate::tape::TapeBatch>>,
+    vi: Option<Lane<Vec<ViCommitUnit>>>,
+    ranks: Option<Lane<Vec<RankCommitUnit>>>,
+    sector_indexes: Option<Lane<Vec<SectorIndexCommitUnit>>>,
+    investors: Option<Lane<Vec<InvestorCommitUnit>>>,
+}
+
+fn lane_view<J: Send + 'static>(lane: Option<&Lane<J>>, views: &mut Vec<WriterView>) {
+    if let Some(lane) = lane {
+        views.push(lane.view());
+    }
+}
+
+fn lane_rows<J: Send + 'static>(lane: Option<&Lane<J>>, slot: usize) -> u64 {
+    lane.map_or(0, |lane| lane.stats().rows(slot))
+}
+
+fn lane_fault<J: Send + 'static>(lane: Option<&Lane<J>>) -> Option<StreamError> {
+    lane.and_then(Lane::take_fault)
+}
+
+fn close_lane<J: Send + 'static>(lane: Option<&mut Lane<J>>, first: &mut Option<StreamError>) {
+    if let Some(lane) = lane
+        && let Err(error) = lane.close()
+    {
+        tracing::error!(lane = lane.name(), code = error.code(), "commit lane: {error}");
+        if first.is_none() {
+            *first = Some(error);
+        }
+    }
+}
+
+impl WindowLanes {
+    fn views(&self) -> Vec<WriterView> {
+        let mut views = Vec::new();
+        lane_view(self.socket.as_ref(), &mut views);
+        lane_view(self.quotes.as_ref(), &mut views);
+        lane_view(self.tape.as_ref(), &mut views);
+        lane_view(self.vi.as_ref(), &mut views);
+        lane_view(self.ranks.as_ref(), &mut views);
+        lane_view(self.sector_indexes.as_ref(), &mut views);
+        lane_view(self.investors.as_ref(), &mut views);
+        views
+    }
+
+    /// The failure a lane stored (what its fault announcement was about).
+    fn take_fault(&self) -> Option<StreamError> {
+        lane_fault(self.socket.as_ref())
+            .or_else(|| lane_fault(self.quotes.as_ref()))
+            .or_else(|| lane_fault(self.tape.as_ref()))
+            .or_else(|| lane_fault(self.vi.as_ref()))
+            .or_else(|| lane_fault(self.ranks.as_ref()))
+            .or_else(|| lane_fault(self.sector_indexes.as_ref()))
+            .or_else(|| lane_fault(self.investors.as_ref()))
+    }
+
+    /// Closes every lane: each commits what it was handed, then is joined. Blocks (call it
+    /// under `block_in_place`). The first failure is returned; all lanes are closed regardless.
+    fn close(&mut self) -> Result<(), StreamError> {
+        let mut first = None;
+        close_lane(self.tape.as_mut(), &mut first);
+        close_lane(self.socket.as_mut(), &mut first);
+        close_lane(self.quotes.as_mut(), &mut first);
+        close_lane(self.vi.as_mut(), &mut first);
+        close_lane(self.ranks.as_mut(), &mut first);
+        close_lane(self.sector_indexes.as_mut(), &mut first);
+        close_lane(self.investors.as_mut(), &mut first);
+        first.map_or(Ok(()), Err)
+    }
+}
+
+/// The window's row counters at its start: the snapshot's totals are these plus the lanes'.
+#[derive(Clone, Copy, Debug, Default)]
+struct LaneBase {
+    rows: u64,
+    quotes: u64,
+    tape: u64,
+    tape_ext: u64,
+    tape_quotes: u64,
+    vi: u64,
+    ranks: u64,
+    sector_indexes: u64,
+    investors: u64,
+}
+
+/// Hands `units` to `lane`; without a lane (no lake, a dry run) nothing is written, as before.
+async fn submit_units<U: Send + 'static>(
+    lane: Option<&Lane<Vec<U>>>,
+    units: Vec<U>,
+) -> Result<(), StreamError> {
+    match lane {
+        Some(lane) if !units.is_empty() => lane.send(units).await,
+        _ => Ok(()),
+    }
+}
+
+/// The next lane failure announced; never ready while none is.
+async fn next_fault(faults: &mut mpsc::UnboundedReceiver<&'static str>) -> &'static str {
+    match faults.recv().await {
+        Some(name) => name,
+        None => std::future::pending().await,
+    }
+}
+
+/// `CoverageWriter::due` on the loop's side: `force`, or [`COVERAGE_COMMIT_EVERY_NS`] since the
+/// last coverage handed to the lane.
+fn coverage_due(last_ns: Option<i64>, now_ns: i64, force: bool) -> bool {
+    force || last_ns.is_none_or(|last| now_ns.saturating_sub(last) >= COVERAGE_COMMIT_EVERY_NS)
 }
 
 /// A lake gc pass due for a served session.
@@ -958,7 +1125,9 @@ impl Collector {
             .collect()
     }
 
-    fn snapshot(&self) -> CollectorSnapshot {
+    /// The snapshot, its placement ages measured at `now_ns` (`None` = no ages: what the change
+    /// detection compares, so the clock alone never makes a document new).
+    fn snapshot_at(&self, now_ns: Option<i64>) -> CollectorSnapshot {
         let state = collector_state(StateInputs {
             in_window: self.session.is_some(),
             calendar_unknown: !self.plan.unknown.is_empty(),
@@ -1016,7 +1185,7 @@ impl Collector {
             hot_placement: crate::placement::with_tape(
                 &self.placements,
                 self.tape_view.as_ref(),
-                crate::wall_clock_ns().ok(),
+                now_ns,
             ),
             tape: self.tape_view.clone(),
             tape_rows_committed: self.tape_rows_committed,
@@ -1052,6 +1221,8 @@ impl Collector {
                 }
                 view
             }),
+            feeds: self.feeds.clone(),
+            writers: self.writers.clone(),
             fault: self.fault.clone(),
         }
     }
@@ -1258,15 +1429,20 @@ impl Collector {
         tier_view(&hot.demands, self.tape_view.as_ref())
     }
 
-    /// Prints the snapshot when it changed, or always when asked.
+    /// Prints the snapshot when it changed, or always when asked. "Changed" is judged on the
+    /// document without its clock (`snapshot_at(None)`): ages alone never make it new. Inside a
+    /// window it is called on the poll tick and on `HEALTH`, never per frame.
     fn publish(&mut self, asked: bool) -> Result<(), StreamError> {
         use std::io::Write;
-        let document =
-            serde_json::to_string(&self.snapshot()).map_err(|_| StreamError::Config {
+        let render = |snapshot: &CollectorSnapshot| {
+            serde_json::to_string(snapshot).map_err(|_| StreamError::Config {
                 field: "snapshot",
                 reason: "could not be serialized".to_string(),
-            })?;
-        if asked || self.printed.as_deref() != Some(document.as_str()) {
+            })
+        };
+        let unclocked = render(&self.snapshot_at(None))?;
+        if asked || self.printed.as_deref() != Some(unclocked.as_str()) {
+            let document = render(&self.snapshot_at(crate::wall_clock_ns().ok()))?;
             let mut stdout = std::io::stdout().lock();
             writeln!(stdout, "{document}")
                 .and_then(|()| stdout.flush())
@@ -1274,7 +1450,97 @@ impl Collector {
                     path: "<stdout>".to_string(),
                     kind: error.kind().to_string(),
                 })?;
-            self.printed = Some(document);
+            self.printed = Some(unclocked);
+        }
+        Ok(())
+    }
+
+    /// The snapshot's row totals and lane views from the window's lanes.
+    fn sync_lanes(&mut self, lanes: &WindowLanes, base: &LaneBase) {
+        self.rows_committed = base.rows + lane_rows(lanes.socket.as_ref(), SLOT_BARS);
+        self.quote_rows_committed = base.quotes + lane_rows(lanes.quotes.as_ref(), SLOT_BARS);
+        self.tape_rows_committed = base.tape + lane_rows(lanes.tape.as_ref(), SLOT_BARS);
+        self.tape_ext_rows_committed = base.tape_ext + lane_rows(lanes.tape.as_ref(), SLOT_EXT);
+        self.tape_quote_rows_committed =
+            base.tape_quotes + lane_rows(lanes.quotes.as_ref(), SLOT_TAPE_BOOKS);
+        self.vi_rows_committed = base.vi + lane_rows(lanes.vi.as_ref(), SLOT_BARS);
+        self.rank_rows_committed = base.ranks + lane_rows(lanes.ranks.as_ref(), SLOT_BARS);
+        self.sector_index_rows_committed =
+            base.sector_indexes + lane_rows(lanes.sector_indexes.as_ref(), SLOT_BARS);
+        self.investor_rows_committed =
+            base.investors + lane_rows(lanes.investors.as_ref(), SLOT_BARS);
+        self.writers = lanes.views();
+    }
+
+    /// Hands the pipeline's due units to the socket and quote lanes; without lanes (no lake, a
+    /// dry run) says what would have been written, as before.
+    async fn submit_socket(
+        &self,
+        pipeline: &mut Pipeline,
+        lanes: &WindowLanes,
+        now_ns: i64,
+        force: bool,
+    ) -> Result<(), StreamError> {
+        let dry_run = self.options.dry_run;
+        let units = pipeline.take_ready(now_ns, force)?;
+        match &lanes.socket {
+            Some(lane) if !units.is_empty() => lane.send(SocketJob::Bars(units)).await?,
+            Some(_) => {}
+            None => commit_bars(pipeline, None, dry_run, &units)?,
+        }
+        let quotes = pipeline.take_ready_quotes(now_ns, force)?;
+        let flow = pipeline.take_ready_flow(now_ns, force)?;
+        let large = pipeline.take_ready_large(now_ns, force)?;
+        match &lanes.quotes {
+            Some(lane) => {
+                if !quotes.is_empty() {
+                    lane.send(QuoteJob::Quotes(quotes)).await?;
+                }
+                if !flow.is_empty() {
+                    lane.send(QuoteJob::Flow(flow)).await?;
+                }
+                if !large.is_empty() {
+                    lane.send(QuoteJob::Large(large)).await?;
+                }
+            }
+            None => {
+                commit_quotes(pipeline, None, dry_run, &quotes)?;
+                commit_flow(None, dry_run, &flow)?;
+                commit_large_prints(None, dry_run, &large)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Hands one REST tape batch over: its books to the quote lane, the rest to the tape lane
+    /// (which commits the coverage after the bars). Without a tape lane, what a dry run says.
+    async fn submit_tape(
+        &self,
+        lanes: &WindowLanes,
+        mut batch: crate::tape::TapeBatch,
+    ) -> Result<(), StreamError> {
+        let Some(lane) = &lanes.tape else {
+            commit_tape_batch(
+                TapeWriters {
+                    bars: None,
+                    ext_bars: None,
+                    nxt_bars: None,
+                    coverage: None,
+                    quotes: None,
+                },
+                self.options.dry_run,
+                &batch,
+            )?;
+            return Ok(());
+        };
+        let books = std::mem::take(&mut batch.quotes);
+        if let Some(quotes) = &lanes.quotes
+            && !books.is_empty()
+        {
+            quotes.send(QuoteJob::TapeBooks(books)).await?;
+        }
+        if !batch.is_empty() {
+            lane.send(batch).await?;
         }
         Ok(())
     }
@@ -1697,94 +1963,6 @@ impl Collector {
         })
     }
 
-    /// Commits one VI sweep's units through `writer`; returns the rows
-    /// committed. A dry run (or no lake) writes and counts nothing.
-    fn commit_vi(
-        &self,
-        writer: Option<&mut ViWriter>,
-        units: &[ViCommitUnit],
-    ) -> Result<u64, StreamError> {
-        let mut rows = 0_u64;
-        if let Some(writer) = writer
-            && !self.options.dry_run
-        {
-            for unit in units {
-                tokio::task::block_in_place(|| writer.commit(unit))?;
-                rows += unit.rows.len() as u64;
-            }
-        }
-        Ok(rows)
-    }
-
-    /// Commits one ranking sweep's units through `writer`; returns the rows
-    /// committed. A dry run (or no lake) writes and counts nothing.
-    fn commit_ranks(
-        &self,
-        writer: Option<&mut RankWriter>,
-        units: &[RankCommitUnit],
-    ) -> Result<u64, StreamError> {
-        let mut rows = 0_u64;
-        if let Some(writer) = writer
-            && !self.options.dry_run
-        {
-            for unit in units {
-                tokio::task::block_in_place(|| writer.commit(unit))?;
-                rows += unit.rows.len() as u64;
-            }
-        }
-        Ok(rows)
-    }
-
-    /// Commits one intraday investor sweep's units through `writer` (DESK-1018 §5.1); returns
-    /// the rows committed. A dry run (or no lake) writes and counts nothing.
-    fn commit_investors(
-        &self,
-        writer: Option<&mut InvestorIntradayWriter>,
-        units: &[InvestorCommitUnit],
-    ) -> Result<u64, StreamError> {
-        let mut rows = 0_u64;
-        if let Some(writer) = writer
-            && !self.options.dry_run
-        {
-            for unit in units {
-                tokio::task::block_in_place(|| writer.commit(unit))?;
-                rows += unit.rows.len() as u64;
-            }
-        }
-        Ok(rows)
-    }
-
-    /// Commits one industry index sweep's units through `writer` (SB-64); returns
-    /// the rows committed. A dry run (or no lake) writes and counts nothing.
-    fn commit_sector_indexes(
-        &self,
-        writer: Option<&mut SectorIndexWriter>,
-        units: &[SectorIndexCommitUnit],
-    ) -> Result<u64, StreamError> {
-        let mut rows = 0_u64;
-        if let Some(writer) = writer
-            && !self.options.dry_run
-        {
-            for unit in units {
-                tokio::task::block_in_place(|| writer.commit(unit))?;
-                rows += unit.rows.len() as u64;
-            }
-        }
-        Ok(rows)
-    }
-
-    /// Commits one tape batch: regular and extended-session bars into the
-    /// tape's two datasets, books through the session's one quote writer.
-    /// Returns the rows committed; a dry run (or no lake) writes and counts
-    /// nothing.
-    fn commit_tape(
-        &self,
-        writers: TapeWriters<'_>,
-        batch: &crate::tape::TapeBatch,
-    ) -> Result<TapeCommitted, StreamError> {
-        commit_tape_batch(writers, self.options.dry_run, batch)
-    }
-
     /// Opens the websocket session of key `index` over `targets`.
     fn connect(&self, index: usize, targets: Vec<Subscription>) -> Result<Link, StreamError> {
         let credentials = &self.credentials[index];
@@ -1847,6 +2025,26 @@ impl Collector {
             now_ns >= window.start_ns + lead && now_ns < window.end_ns - lag
         });
         self.feed_stale = trading && matches!(pipeline.sequence_state(), SeqState::Stale { .. });
+        self.feeds = links
+            .iter()
+            .enumerate()
+            .map(|(session, link)| {
+                let (newest_event_ns, last_frame_ns) =
+                    self.socket_marks.get(session).copied().unwrap_or_default();
+                let mut view = SocketFeedView {
+                    session,
+                    newest_event_ns,
+                    last_frame_ns,
+                    ..SocketFeedView::default()
+                };
+                if let Some(link) = link {
+                    view.frames_forwarded = link.metrics.frames_forwarded();
+                    view.backpressure_waits = link.metrics.backpressure_waits();
+                    view.queued_events = link.events.len();
+                }
+                view
+            })
+            .collect();
     }
 
     /// The pin authority lake gc consults (`crate::lake_gc`).
@@ -1925,33 +2123,6 @@ impl Collector {
         }
     }
 
-    fn commit(
-        &self,
-        pipeline: &mut Pipeline,
-        writer: Option<&mut LakeWriter>,
-        quote_writer: Option<&mut QuoteWriter>,
-        now_ns: i64,
-        force: bool,
-    ) -> Result<(), StreamError> {
-        let units = pipeline.take_ready(now_ns, force)?;
-        commit_bars(pipeline, writer, self.options.dry_run, &units)?;
-        let units = pipeline.take_ready_quotes(now_ns, force)?;
-        let flow = pipeline.take_ready_flow(now_ns, force)?;
-        let large = pipeline.take_ready_large(now_ns, force)?;
-        match quote_writer {
-            Some(writer) => {
-                commit_quotes(pipeline, Some(&mut *writer), self.options.dry_run, &units)?;
-                commit_flow(Some(&mut *writer), self.options.dry_run, &flow)?;
-                commit_large_prints(Some(writer), self.options.dry_run, &large)
-            }
-            None => {
-                commit_quotes(pipeline, None, self.options.dry_run, &units)?;
-                commit_flow(None, self.options.dry_run, &flow)?;
-                commit_large_prints(None, self.options.dry_run, &large)
-            }
-        }
-    }
-
     /// Serves one window until it ends or a stop arrives.
     async fn serve(
         &mut self,
@@ -1980,7 +2151,7 @@ impl Collector {
             ..PipelineConfig::for_session(spec.clone())
         })?;
         let writer_id = format!("stock-stream-{}", std::process::id());
-        let (mut writer, mut quote_writer) = match (&self.options.lake_root, self.options.dry_run) {
+        let (writer, quote_writer) = match (&self.options.lake_root, self.options.dry_run) {
             (Some(root), false) => (
                 Some(LakeWriter::new(root.clone(), writer_id.clone())),
                 persist_quotes.then(|| QuoteWriter::new(root.clone(), writer_id)),
@@ -1996,8 +2167,18 @@ impl Collector {
             HOT_COOLDOWN_NS,
         )?
         .with_hysteresis(HOT_URGENCY_HYSTERESIS);
-        let base_rows = self.rows_committed;
-        let base_quotes = self.quote_rows_committed;
+        let base = LaneBase {
+            rows: self.rows_committed,
+            quotes: self.quote_rows_committed,
+            tape: self.tape_rows_committed,
+            tape_ext: self.tape_ext_rows_committed,
+            tape_quotes: self.tape_quote_rows_committed,
+            vi: self.vi_rows_committed,
+            ranks: self.rank_rows_committed,
+            sector_indexes: self.sector_index_rows_committed,
+            investors: self.investor_rows_committed,
+        };
+        self.socket_marks = vec![(None, None); keys];
         self.session = Some(window.clone());
         self.session_failed = false;
         let now = wall_clock_ns()?;
@@ -2029,7 +2210,7 @@ impl Collector {
             }
             None => None,
         };
-        let mut tape_writer = match (&self.options.lake_root, self.options.dry_run) {
+        let tape_writer = match (&self.options.lake_root, self.options.dry_run) {
             (Some(root), false) if self.options.rest_tape.is_some() => {
                 Some(LakeWriter::for_dataset(
                     root.clone(),
@@ -2042,7 +2223,7 @@ impl Collector {
         };
         // The tape's extended-session minutes: a dataset of their own, one
         // writer (`crate::tape` module doc, "Extended sessions").
-        let mut tape_ext_writer = match (&self.options.lake_root, self.options.dry_run) {
+        let tape_ext_writer = match (&self.options.lake_root, self.options.dry_run) {
             (Some(root), false) if self.options.rest_tape.is_some() => {
                 Some(LakeWriter::for_dataset(
                     root.clone(),
@@ -2055,7 +2236,7 @@ impl Collector {
         };
         // What the tape received (`crate::rest_coverage`, `bars_rest_coverage`): committed after
         // each batch's bars.
-        let mut tape_coverage_writer = match (&self.options.lake_root, self.options.dry_run) {
+        let tape_coverage_writer = match (&self.options.lake_root, self.options.dry_run) {
             (Some(root), false) if self.options.rest_tape.is_some() => {
                 Some(RestCoverageWriter::new(
                     root.clone(),
@@ -2065,7 +2246,7 @@ impl Collector {
             _ => None,
         };
         // KR NXT pre-/after-market minutes (`crate::nxt`, `bars_nxt`): the tape's third dataset.
-        let mut tape_nxt_writer = match (&self.options.lake_root, self.options.dry_run) {
+        let tape_nxt_writer = match (&self.options.lake_root, self.options.dry_run) {
             (Some(root), false) if self.options.rest_tape.is_some() && market == MarketId::Kr => {
                 Some(LakeWriter::for_dataset(
                     root.clone(),
@@ -2076,7 +2257,7 @@ impl Collector {
             }
             _ => None,
         };
-        let mut vi_writer = match (&self.options.lake_root, self.options.dry_run) {
+        let vi_writer = match (&self.options.lake_root, self.options.dry_run) {
             (Some(root), false) if self.options.rest_tape.is_some() && market == MarketId::Kr => {
                 Some(ViWriter::new(
                     root.clone(),
@@ -2085,7 +2266,7 @@ impl Collector {
             }
             _ => None,
         };
-        let mut rank_writer = match (&self.options.lake_root, self.options.dry_run) {
+        let rank_writer = match (&self.options.lake_root, self.options.dry_run) {
             (Some(root), false)
                 if self.options.rest_tape.is_some()
                     && self
@@ -2102,7 +2283,7 @@ impl Collector {
             _ => None,
         };
         // The index poll's writer (SB-64): every REST-tape window, KR and US.
-        let mut sector_index_writer = match (&self.options.lake_root, self.options.dry_run) {
+        let sector_index_writer = match (&self.options.lake_root, self.options.dry_run) {
             (Some(root), false) if self.options.rest_tape.is_some() => {
                 Some(SectorIndexWriter::new(
                     root.clone(),
@@ -2112,7 +2293,7 @@ impl Collector {
             _ => None,
         };
         // The intraday investor poll's writer (DESK-1018 §5.1): every REST-tape window (KR polls).
-        let mut investor_writer = match (&self.options.lake_root, self.options.dry_run) {
+        let investor_writer = match (&self.options.lake_root, self.options.dry_run) {
             (Some(root), false) if self.options.rest_tape.is_some() => {
                 Some(InvestorIntradayWriter::new(
                     root.clone(),
@@ -2124,7 +2305,7 @@ impl Collector {
         // What the socket covered (`crate::coverage`, SB-47): intervals from
         // the session's acknowledgements, proof from the pipeline's prints.
         let mut coverage = CoverageTracker::new(market.code());
-        let mut coverage_writer = match (&self.options.lake_root, self.options.dry_run) {
+        let coverage_writer = match (&self.options.lake_root, self.options.dry_run) {
             (Some(root), false) => Some(CoverageWriter::new(
                 root.clone(),
                 format!("stock-stream-coverage-{}", std::process::id()),
@@ -2133,6 +2314,81 @@ impl Collector {
         };
         // An interval closed since the last coverage commit: commit at once.
         let mut coverage_closed = false;
+        let mut coverage_last_ns: Option<i64> = None;
+        // The window's commits, off the loop (`crate::commit_lane`). Declared after the held
+        // lane's claim: on any return every lane commits what it holds and is joined before the
+        // claim goes back.
+        let (fault_tx, mut faults) = mpsc::unbounded_channel::<&'static str>();
+        let mut lanes = WindowLanes::default();
+        if let (Some(bars), Some(coverage)) = (writer, coverage_writer) {
+            lanes.socket = Some(Lane::spawn(
+                "bars_s1",
+                SocketWriter {
+                    bars,
+                    coverage,
+                    market,
+                    date_iso: spec.date_iso().to_string(),
+                },
+                LANE_CAPACITY,
+                fault_tx.clone(),
+            )?);
+        }
+        if let Some(quote_writer) = quote_writer {
+            lanes.quotes = Some(Lane::spawn(
+                "quotes",
+                quote_writer,
+                LANE_CAPACITY,
+                fault_tx.clone(),
+            )?);
+        }
+        if let (Some(bars), Some(ext_bars), Some(coverage)) =
+            (tape_writer, tape_ext_writer, tape_coverage_writer)
+        {
+            lanes.tape = Some(Lane::spawn(
+                "bars_rest",
+                TapeWriter {
+                    bars,
+                    ext_bars,
+                    nxt_bars: tape_nxt_writer,
+                    coverage,
+                },
+                LANE_CAPACITY,
+                fault_tx.clone(),
+            )?);
+        }
+        if let Some(writer) = vi_writer {
+            lanes.vi = Some(Lane::spawn(
+                "vi",
+                vi_lane_writer(writer),
+                LANE_CAPACITY,
+                fault_tx.clone(),
+            )?);
+        }
+        if let Some(writer) = rank_writer {
+            lanes.ranks = Some(Lane::spawn(
+                "ranks",
+                rank_lane_writer(writer),
+                LANE_CAPACITY,
+                fault_tx.clone(),
+            )?);
+        }
+        if let Some(writer) = sector_index_writer {
+            lanes.sector_indexes = Some(Lane::spawn(
+                "sector_indexes",
+                sector_index_lane_writer(writer),
+                LANE_CAPACITY,
+                fault_tx.clone(),
+            )?);
+        }
+        if let Some(writer) = investor_writer {
+            lanes.investors = Some(Lane::spawn(
+                "investor_intraday",
+                investor_lane_writer(writer),
+                LANE_CAPACITY,
+                fault_tx.clone(),
+            )?);
+        }
+        drop(fault_tx);
         let mut tape = match &self.options.rest_tape {
             Some(config) => Some(self.start_tape(&spec, config)?),
             None => None,
@@ -2142,12 +2398,6 @@ impl Collector {
             link.input
                 .send_modify(|input| input.window_api = Some(tape.api.clone()));
         }
-        let base_tape_rows = self.tape_rows_committed;
-        let base_tape_ext_rows = self.tape_ext_rows_committed;
-        let base_tape_quotes = self.tape_quote_rows_committed;
-        let mut tape_rows = 0_u64;
-        let mut tape_ext_rows = 0_u64;
-        let mut tape_quotes = 0_u64;
         self.note_wire(&links, &pipeline, now);
         self.publish(false)?;
 
@@ -2176,53 +2426,38 @@ impl Collector {
                     }
                     Some(Control::Stop | Control::Closed) | None => break Served::Stop,
                 },
+                // A writer that cannot write is data loss: fatal, as an on-loop commit was.
+                name = next_fault(&mut faults) => {
+                    let error = lanes.take_fault().unwrap_or_else(|| StreamError::Config {
+                        field: "commit lane",
+                        reason: format!("{name} writer stopped"),
+                    });
+                    tracing::error!(lane = name, code = error.code(), "commit lane failed: {error}");
+                    return Err(error);
+                }
                 (from, event) = next_event_any(&mut links) => (from, event),
                 tape_event = next_tape(&mut tape) => {
                     match tape_event {
-                        Some(TapeEvent::Rows(batch)) => {
-                            let committed = self.commit_tape(
-                                TapeWriters {
-                                    bars: tape_writer.as_mut(),
-                                    ext_bars: tape_ext_writer.as_mut(),
-                                    nxt_bars: tape_nxt_writer.as_mut(),
-                                    coverage: tape_coverage_writer.as_mut(),
-                                    quotes: quote_writer.as_mut(),
-                                },
-                                &batch,
-                            )?;
-                            tape_rows += committed.bars;
-                            tape_ext_rows += committed.ext_bars;
-                            tape_quotes += committed.books;
-                            self.tape_rows_committed = base_tape_rows + tape_rows;
-                            self.tape_ext_rows_committed = base_tape_ext_rows + tape_ext_rows;
-                            self.tape_quote_rows_committed = base_tape_quotes + tape_quotes;
-                        }
+                        Some(TapeEvent::Rows(batch)) => self.submit_tape(&lanes, batch).await?,
                         Some(TapeEvent::View(view)) => {
                             self.tape_views.insert(view.key, *view);
                             let views: Vec<&TapeView> = self.tape_views.values().collect();
                             self.tape_view = crate::tape::merge_views(&views);
                         }
-                        Some(TapeEvent::Vi(units)) => {
-                            let rows = self.commit_vi(vi_writer.as_mut(), &units)?;
-                            self.vi_rows_committed += rows;
-                        }
+                        Some(TapeEvent::Vi(units)) => submit_units(lanes.vi.as_ref(), units).await?,
                         Some(TapeEvent::ViView(view)) => self.vi_view = Some(view),
                         Some(TapeEvent::Ranks(units)) => {
-                            let rows = self.commit_ranks(rank_writer.as_mut(), &units)?;
-                            self.rank_rows_committed += rows;
+                            submit_units(lanes.ranks.as_ref(), units).await?;
                         }
                         Some(TapeEvent::RanksView(view)) => self.rank_view = Some(view),
                         Some(TapeEvent::SectorIndexes(units)) => {
-                            let rows = self
-                                .commit_sector_indexes(sector_index_writer.as_mut(), &units)?;
-                            self.sector_index_rows_committed += rows;
+                            submit_units(lanes.sector_indexes.as_ref(), units).await?;
                         }
                         Some(TapeEvent::SectorIndexesView(view)) => {
                             self.sector_index_view = Some(view);
                         }
                         Some(TapeEvent::InvestorIntraday(units)) => {
-                            let rows = self.commit_investors(investor_writer.as_mut(), &units)?;
-                            self.investor_rows_committed += rows;
+                            submit_units(lanes.investors.as_ref(), units).await?;
                         }
                         Some(TapeEvent::InvestorIntradayView(view)) => {
                             self.investor_view = Some(view);
@@ -2246,7 +2481,6 @@ impl Collector {
                             }
                         }
                     }
-                    self.publish(false)?;
                     continue;
                 }
                 index = retry_any(&retry_at) => {
@@ -2290,6 +2524,7 @@ impl Collector {
                     }
                     pipeline.on_idle(now)?;
                     self.note_wire(&links, &pipeline, now);
+                    self.sync_lanes(&lanes, &base);
                     self.publish(false)?;
                     continue;
                 }
@@ -2304,8 +2539,8 @@ impl Collector {
                         frames = counters.frames,
                         records = counters.records,
                         bars_finalized = counters.bars_finalized,
-                        rows_committed = counters.rows_committed,
-                        quote_rows_committed = counters.quote_rows_committed,
+                        rows_committed = lane_rows(lanes.socket.as_ref(), SLOT_BARS),
+                        quote_rows_committed = lane_rows(lanes.quotes.as_ref(), SLOT_BARS),
                         control_rejected = counters.control_rejected,
                         held = self.wire.held,
                         pending = self.wire.pending,
@@ -2347,10 +2582,16 @@ impl Collector {
                     let before: Vec<(&'static str, i64)> = pipeline.tr_alive_through().collect();
                     let _ = pipeline.on_frame(frame.as_str(), now)?;
                     self.forward_prints(market, &pipeline);
+                    let mut newest: Option<i64> = None;
                     for (tr, alive) in pipeline.tr_alive_through() {
                         if !before.contains(&(tr, alive)) {
                             coverage.print_seen(from, tr, alive);
+                            newest = newest.max(Some(alive));
                         }
+                    }
+                    if let Some(mark) = self.socket_marks.get_mut(from) {
+                        mark.0 = mark.0.max(newest);
+                        mark.1 = Some(now);
                     }
                 }
                 Some(SessionEvent::Acknowledged {
@@ -2393,27 +2634,21 @@ impl Collector {
                 Some(SessionEvent::Heartbeat) => pipeline.on_transport_keepalive(now)?,
                 Some(SessionEvent::Connected | SessionEvent::Requested { .. }) => {}
             }
-            self.commit(
-                &mut pipeline,
-                writer.as_mut(),
-                quote_writer.as_mut(),
-                now,
-                false,
-            )?;
-            if let Some(coverage_writer) = coverage_writer.as_mut()
-                && coverage_writer.due(now, coverage_closed)
+            // Handed over, not committed here (`crate::commit_lane`); the poll tick publishes.
+            self.submit_socket(&mut pipeline, &lanes, now, false).await?;
+            if let Some(lane) = &lanes.socket
+                && coverage_due(coverage_last_ns, now, coverage_closed)
             {
-                let rows = coverage.rows(now);
-                let buckets = pipeline.bucket_count();
-                tokio::task::block_in_place(|| {
-                    coverage_writer.commit(market, spec.date_iso(), buckets, &rows, now)
-                })?;
+                lane.send(SocketJob::Coverage {
+                    rows: coverage.rows(now),
+                    buckets: pipeline.bucket_count(),
+                    now_ns: now,
+                })
+                .await?;
+                coverage_last_ns = Some(now);
                 coverage_closed = false;
             }
-            self.rows_committed = base_rows + pipeline.counters().rows_committed;
-            self.quote_rows_committed = base_quotes + pipeline.counters().quote_rows_committed;
             self.note_wire(&links, &pipeline, now);
-            self.publish(false)?;
         };
 
         // The tape's last rows first, then the socket's.
@@ -2424,37 +2659,14 @@ impl Collector {
             } = ended;
             while let Some(event) = events.recv().await {
                 match event {
-                    TapeEvent::Rows(batch) => {
-                        let committed = self.commit_tape(
-                            TapeWriters {
-                                bars: tape_writer.as_mut(),
-                                ext_bars: tape_ext_writer.as_mut(),
-                                nxt_bars: tape_nxt_writer.as_mut(),
-                                coverage: tape_coverage_writer.as_mut(),
-                                quotes: quote_writer.as_mut(),
-                            },
-                            &batch,
-                        )?;
-                        tape_rows += committed.bars;
-                        tape_ext_rows += committed.ext_bars;
-                        tape_quotes += committed.books;
-                    }
-                    TapeEvent::Vi(units) => {
-                        let rows = self.commit_vi(vi_writer.as_mut(), &units)?;
-                        self.vi_rows_committed += rows;
-                    }
-                    TapeEvent::Ranks(units) => {
-                        let rows = self.commit_ranks(rank_writer.as_mut(), &units)?;
-                        self.rank_rows_committed += rows;
-                    }
+                    TapeEvent::Rows(batch) => self.submit_tape(&lanes, batch).await?,
+                    TapeEvent::Vi(units) => submit_units(lanes.vi.as_ref(), units).await?,
+                    TapeEvent::Ranks(units) => submit_units(lanes.ranks.as_ref(), units).await?,
                     TapeEvent::SectorIndexes(units) => {
-                        let rows =
-                            self.commit_sector_indexes(sector_index_writer.as_mut(), &units)?;
-                        self.sector_index_rows_committed += rows;
+                        submit_units(lanes.sector_indexes.as_ref(), units).await?;
                     }
                     TapeEvent::InvestorIntraday(units) => {
-                        let rows = self.commit_investors(investor_writer.as_mut(), &units)?;
-                        self.investor_rows_committed += rows;
+                        submit_units(lanes.investors.as_ref(), units).await?;
                     }
                     TapeEvent::View(_)
                     | TapeEvent::ViView(_)
@@ -2466,9 +2678,6 @@ impl Collector {
             if let Ok(Err(error)) = handle.await {
                 tracing::error!(code = error.code(), "REST tape ended: {error}");
             }
-            self.tape_rows_committed = base_tape_rows + tape_rows;
-            self.tape_ext_rows_committed = base_tape_ext_rows + tape_ext_rows;
-            self.tape_quote_rows_committed = base_tape_quotes + tape_quotes;
         }
         // The window is over or a stop arrived: close the socket, then close
         // the open second and write what is held, so the tail of the session
@@ -2486,23 +2695,21 @@ impl Collector {
         }
         let now = wall_clock_ns()?;
         pipeline.close_bars_until(now, now)?;
-        self.commit(
-            &mut pipeline,
-            writer.as_mut(),
-            quote_writer.as_mut(),
-            now,
-            true,
-        )?;
+        self.submit_socket(&mut pipeline, &lanes, now, true).await?;
         coverage.all_ended(now);
-        if let Some(coverage_writer) = coverage_writer.as_mut() {
-            let rows = coverage.rows(now);
-            let buckets = pipeline.bucket_count();
-            tokio::task::block_in_place(|| {
-                coverage_writer.commit(market, spec.date_iso(), buckets, &rows, now)
-            })?;
+        if let Some(lane) = &lanes.socket {
+            lane.send(SocketJob::Coverage {
+                rows: coverage.rows(now),
+                buckets: pipeline.bucket_count(),
+                now_ns: now,
+            })
+            .await?;
         }
-        self.rows_committed = base_rows + pipeline.counters().rows_committed;
-        self.quote_rows_committed = base_quotes + pipeline.counters().quote_rows_committed;
+        // Every lane commits everything it was handed and is joined before the market goes back
+        // to the held lane: a stop loses no rows, and a writer failure stays fatal.
+        let closed = tokio::task::block_in_place(|| lanes.close());
+        self.sync_lanes(&lanes, &base);
+        closed?;
         // Every commit of the window is done: the market goes back to the held lane, which
         // calls on its own client again.
         if let Some(link) = &self.held_lane {
@@ -2533,8 +2740,8 @@ impl Collector {
         tracing::info!(
             market = market.code(),
             date = %window.date_iso(),
-            rows_committed = pipeline.counters().rows_committed,
-            quote_rows_committed = pipeline.counters().quote_rows_committed,
+            rows_committed = self.rows_committed.saturating_sub(base.rows),
+            quote_rows_committed = self.quote_rows_committed.saturating_sub(base.quotes),
             "session window closed"
         );
         self.tell_ws_held(market, Vec::new());
@@ -2552,6 +2759,9 @@ impl Collector {
         self.session_failed = false;
         self.wire = WireView::default();
         self.session_wires = Vec::new();
+        self.socket_marks = Vec::new();
+        self.feeds = Vec::new();
+        self.writers = Vec::new();
         self.unplaced = 0;
         self.feed_stale = false;
         Ok(outcome)
@@ -3282,6 +3492,9 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
         gc_pending: Vec::new(),
         gc_task: None,
         gc_cancel: Arc::new(AtomicBool::new(false)),
+        socket_marks: Vec::new(),
+        feeds: Vec::new(),
+        writers: Vec::new(),
     };
     loop {
         let now = wall_clock_ns()?;

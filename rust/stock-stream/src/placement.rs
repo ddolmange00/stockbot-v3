@@ -11,6 +11,7 @@
 //! | `tape_slot` | its place in the tape's last cycle (`crate::tape::LaneMark`): `HEAD`, `TAIL k/n` (polled in the tail window, k-th stalest of n), `TAIL_WAIT k/n`, `BACKFILL`, `BACKFILL_WAIT`, `EXTENDED`; `None` off the tape |
 //! | `tape_age_ms` | how old its newest regular minute bar on the tape is at the snapshot (now − that bar's end); `None` off the tape or before its first bar (HOT proximity A-1 7, lead 46 2026-10-13) |
 //! | `tape_seen_age_ms` | how old the newest complete minute the tape has seen is, a no-trade minute included (`LaneMark::last_seen_end_ns`): younger than `tape_age_ms` by a minute or more = it traded nothing since its last bar; a live lane only |
+//! | `tape_last_bar_end_ns` · `tape_last_seen_end_ns` | the two instants the ages above are measured from, Unix ns: the collector's change detection renders the snapshot without its clock, so a reader that wants an age now computes it from these |
 //! | `tape_paged_back_to_ns` | a backfilling lane's paging position (`LaneMark::paged_back_to_ns`): the earliest minute start its pages reached, Unix ns; it writes no minute until it reaches the open; `None` off the tape, before its first page, or live |
 //! | `tape_received_through_ns` | a lane backfilling after a gap — a live lane away past the page cap (`LaneMark::gap_after_ns`): received from the open through this end, Unix ns; no newer minute is written until it is live again, so its last bar's age is no quiet market |
 //!
@@ -46,6 +47,12 @@ pub struct Placement {
     pub tape_age_ms: Option<i64>,
     /// The age of the newest complete minute the tape has seen, ms (module doc).
     pub tape_seen_age_ms: Option<i64>,
+    /// The end of its newest tape bar, Unix ns: `tape_age_ms` without the snapshot's clock, so a
+    /// reader ages it against its own (the collector's change detection reads no clock).
+    pub tape_last_bar_end_ns: Option<i64>,
+    /// The end of the newest complete minute the tape has seen, Unix ns (`tape_seen_age_ms`
+    /// without the clock).
+    pub tape_last_seen_end_ns: Option<i64>,
     /// A backfilling lane's paging position, Unix ns (module doc).
     pub tape_paged_back_to_ns: Option<i64>,
     /// A lane backfilling after a gap: received from the open through this end, Unix ns
@@ -81,6 +88,8 @@ pub fn with_tape(
                     .and_then(|mark| mark.last_seen_end_ns)
                     .zip(now_ns)
                     .map(|(end, now)| now.saturating_sub(end) / 1_000_000),
+                tape_last_bar_end_ns: mark.and_then(|mark| mark.last_bar_end_ns),
+                tape_last_seen_end_ns: mark.and_then(|mark| mark.last_seen_end_ns),
                 tape_paged_back_to_ns: mark.and_then(|mark| mark.paged_back_to_ns),
                 tape_received_through_ns: mark.and_then(|mark| mark.gap_after_ns),
                 ..placement.clone()
@@ -166,6 +175,8 @@ pub fn placements(demands: &[Demand], update: &HotUpdate, tape: &[TapeTarget]) -
                 tape_slot: None,
                 tape_age_ms: None,
                 tape_seen_age_ms: None,
+                tape_last_bar_end_ns: None,
+                tape_last_seen_end_ns: None,
                 tape_paged_back_to_ns: None,
                 tape_received_through_ns: None,
             }
