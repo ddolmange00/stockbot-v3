@@ -14,8 +14,9 @@
 //!   revise/cancel — a cancel or a sell ahead of any buy still queued), a
 //!   queued query (a notice approval key, a daily-orders page set), then —
 //!   when [`ServiceConfig::refresh_every`] has passed — one account refresh
-//!   (balance, then buying power), whose answers are kept as the
-//!   [`AccountCache`] the caller reads. The caller's per-instrument questions
+//!   (KR: balance, then buying power; US: the balance of NASD, NYSE and AMEX,
+//!   the present balance, then buying power — [`ServiceConfig::market`]),
+//!   whose answers are kept as the [`AccountCache`] the caller reads. The caller's per-instrument questions
 //!   are answered from that cache; they never become KIS calls.
 //!
 //!   A query never holds an order past one call: between the pages of a
@@ -55,10 +56,14 @@ use tokio::sync::{Notify, oneshot};
 
 use crate::config::{PaperCredentials, SubmitMode};
 use crate::error::{KisError, bounded_msg};
-use crate::inquiry::BuyingPower;
+use crate::inquiry::{BuyingPower, UsBuyingPower, UsPresentBalance};
+use crate::market::{OverseasExchange, PaperMarket};
 use crate::notice::{ApprovalKey, ExecutionNotice};
-use crate::order::{CashOrder, OrderOutcome, Pdno, RvseCnclOrder};
+use crate::order::{
+    CashOrder, OrderOutcome, Pdno, RvseCnclOrder, UsCancelOrder, UsOrder, UsSymbol,
+};
 use crate::secret::SecretString;
+use crate::value::KisDecimal;
 use crate::{host, wall_clock_ns};
 
 use super::notice::{SessionEnd, SessionEvent, run_session};
@@ -76,15 +81,96 @@ pub const MAX_BUFFERED_NOTICES: usize = 10_000;
 /// Declared inputs of the service. Nothing defaults them.
 #[derive(Clone, Debug)]
 pub struct ServiceConfig {
+    /// The account's market: its client's queries, orders and notice TR
+    /// ([`crate::net::KisPaperClient::with_market`]).
+    pub market: PaperMarket,
     /// How often the account cache is refreshed when no order waits (`[U]`:
-    /// paper allows one REST call a second; a refresh is two calls).
+    /// paper allows one REST call a second; a KR refresh is two calls, a US
+    /// one five — three balances, the present balance, the buying power).
     pub refresh_every: Duration,
-    /// The product and price the buying-power query (`VTTC8908R`) is asked
-    /// with; `None` asks no buying power at all. Whether paper's
-    /// `ord_psbl_cash` depends on them is `[U]` until a probe runs.
-    pub buying_power_probe: Option<(Pdno, u64)>,
+    /// The product and price the buying-power query (`VTTC8908R` KR,
+    /// `VTTS3007R` US) is asked with; `None` asks no buying power at all.
+    /// Whether paper's figure depends on them is `[U]` until a probe runs.
+    pub buying_power_probe: Option<BuyingPowerProbe>,
     /// Pause before a notice reconnect.
     pub notice_backoff: Duration,
+}
+
+/// The product and price a buying-power query is asked with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BuyingPowerProbe {
+    /// KR: a KRX code at whole 원.
+    Kr {
+        /// `PDNO`.
+        pdno: Pdno,
+        /// `ORD_UNPR`, whole 원.
+        won: u64,
+    },
+    /// US: a symbol on its exchange at a dollar price.
+    Us {
+        /// `OVRS_EXCG_CD`.
+        exchange: OverseasExchange,
+        /// `ITEM_CD`, KIS spelling.
+        symbol: UsSymbol,
+        /// `OVRS_ORD_UNPR`, dollars.
+        price: KisDecimal,
+    },
+}
+
+impl BuyingPowerProbe {
+    /// The deployment's `buying_power_probe = (code, price)` for `market`:
+    /// KR `("005930", 70000)` — a KRX code at whole 원; US `("NASD:AAPL",
+    /// 1_500_000)` — `EXCHANGE:SYMBOL` (KIS spelling, `BRK/B`) at a price at
+    /// money scale `money_scale` (4: `1_500_000` = `$150.0000`).
+    ///
+    /// # Errors
+    ///
+    /// [`KisError::InvalidRequest`] for a code of the wrong shape, an
+    /// exchange other than NASD/NYSE/AMEX, or a zero price.
+    pub fn parse(
+        market: PaperMarket,
+        code: &str,
+        price: u64,
+        money_scale: u8,
+    ) -> Result<BuyingPowerProbe, KisError> {
+        let invalid = |reason: &str| KisError::InvalidRequest {
+            field: "buying_power_probe",
+            reason: reason.to_string(),
+        };
+        if price == 0 {
+            return Err(invalid("the price must be positive"));
+        }
+        match market {
+            PaperMarket::Kr => Ok(BuyingPowerProbe::Kr {
+                pdno: Pdno::new(code)?,
+                won: price,
+            }),
+            PaperMarket::Us => {
+                let (exchange, symbol) = code
+                    .split_once(':')
+                    .ok_or_else(|| invalid("a US probe is EXCHANGE:SYMBOL (NASD:AAPL)"))?;
+                let exchange = OverseasExchange::parse(exchange)
+                    .ok_or_else(|| invalid("the exchange must be NASD, NYSE or AMEX"))?;
+                let units =
+                    i64::try_from(price).map_err(|_| invalid("the price is out of range"))?;
+                let price = KisDecimal::from_units(units, money_scale)
+                    .ok_or_else(|| invalid("the money scale is out of range"))?;
+                Ok(BuyingPowerProbe::Us {
+                    exchange,
+                    symbol: UsSymbol::new(symbol)?,
+                    price,
+                })
+            }
+        }
+    }
+
+    /// The market whose account the probe is asked on.
+    pub const fn market(&self) -> PaperMarket {
+        match self {
+            BuyingPowerProbe::Kr { .. } => PaperMarket::Kr,
+            BuyingPowerProbe::Us { .. } => PaperMarket::Us,
+        }
+    }
 }
 
 /// A value and the wall instant (ns) it was received at.
@@ -101,8 +187,12 @@ pub struct Stamped<T> {
 pub struct AccountCache {
     /// 주식잔고조회, every page.
     pub balance: Option<Stamped<Balance>>,
-    /// 매수가능조회 for the configured probe.
+    /// 매수가능조회 for the configured probe (KR account).
     pub buying_power: Option<Stamped<BuyingPower>>,
+    /// 해외주식 매수가능금액조회 for the configured probe (US account).
+    pub us_buying_power: Option<Stamped<UsBuyingPower>>,
+    /// 해외주식 체결기준현재잔고 — the USD deposit (US account).
+    pub us_present_balance: Option<Stamped<UsPresentBalance>>,
     /// 주식일별주문체결조회 for one trade date (`YYYYMMDD`), the latest asked.
     pub daily_ccld: Option<Stamped<(String, DailyCcld)>>,
     /// The last query failure (fixed reason, no account identity).
@@ -229,6 +319,8 @@ struct Ticket {
 enum OrderKind {
     Cash(CashOrder),
     RvseCncl(RvseCnclOrder),
+    Us(UsOrder),
+    UsCancel(UsCancelOrder),
 }
 
 impl OrderKind {
@@ -236,7 +328,8 @@ impl OrderKind {
     fn urgent(&self) -> bool {
         match self {
             OrderKind::Cash(order) => order.side == crate::order::OrderSide::Sell,
-            OrderKind::RvseCncl(_) => true,
+            OrderKind::Us(order) => order.side == crate::order::OrderSide::Sell,
+            OrderKind::RvseCncl(_) | OrderKind::UsCancel(_) => true,
         }
     }
 }
@@ -309,7 +402,7 @@ impl PaperService {
         token_cache_dir: Option<&Path>,
         config: ServiceConfig,
     ) -> Result<PaperService, KisError> {
-        let client = KisPaperClient::new(credentials, token_cache_dir)?;
+        let client = KisPaperClient::new(credentials, token_cache_dir)?.with_market(config.market);
         PaperService::spawn(client, credentials.hts_id().cloned(), config)
     }
 
@@ -318,6 +411,17 @@ impl PaperService {
         hts_id: Option<SecretString>,
         config: ServiceConfig,
     ) -> Result<PaperService, KisError> {
+        if client.market() != config.market
+            || config
+                .buying_power_probe
+                .as_ref()
+                .is_some_and(|probe| probe.market() != config.market)
+        {
+            return Err(KisError::InvalidRequest {
+                field: "market",
+                reason: "the client, the probe and the service name different markets".to_string(),
+            });
+        }
         let mut client = client;
         let shared = Arc::new(Shared {
             state: Mutex::new(State::default()),
@@ -388,6 +492,18 @@ impl PaperService {
     /// Sends one revise/cancel and waits at most `wait` (module doc).
     pub fn submit_rvsecncl(&self, order: RvseCnclOrder, wait: Duration) -> SendAnswer {
         self.send(OrderKind::RvseCncl(order), wait)
+    }
+
+    /// Sends one US limit order and waits at most `wait` (module doc). On a
+    /// KR account it is refused before anything leaves.
+    pub fn submit_us(&self, order: UsOrder, wait: Duration) -> SendAnswer {
+        self.send(OrderKind::Us(order), wait)
+    }
+
+    /// Sends one US cancel and waits at most `wait` (module doc). On a KR
+    /// account it is refused before anything leaves.
+    pub fn submit_us_cancel(&self, order: UsCancelOrder, wait: Duration) -> SendAnswer {
+        self.send(OrderKind::UsCancel(order), wait)
     }
 
     fn send(&self, kind: OrderKind, wait: Duration) -> SendAnswer {
@@ -515,11 +631,13 @@ async fn run(
     config: ServiceConfig,
 ) {
     let cano = client.account().cano().clone();
+    let market = client.market();
     let notices = hts_id.map(|hts_id| {
         tokio::spawn(notice_loop(
             shared.clone(),
             hts_id,
             cano,
+            market,
             config.notice_backoff,
         ))
     });
@@ -624,6 +742,8 @@ async fn send_order(client: &mut KisPaperClient, kind: &OrderKind) -> Result<Ord
         Ok(mut sender) => match kind {
             OrderKind::Cash(order) => sender.submit_cash_order(order).await,
             OrderKind::RvseCncl(order) => sender.submit_rvsecncl(order).await,
+            OrderKind::Us(order) => sender.submit_us_order(order).await,
+            OrderKind::UsCancel(order) => sender.submit_us_cancel(order).await,
         },
     }
     .map_err(|error| error.to_string())
@@ -656,7 +776,10 @@ fn deliver(shared: &Shared, job: &OrderJob, answer: Result<OrderOutcome, String>
 }
 
 /// One account refresh; `false` when an order preempted it (it is then
-/// started over right after the order, module doc).
+/// started over right after the order, module doc). A failed answer keeps the
+/// previous one in the cache (a US balance is whole only when NASD, NYSE and
+/// AMEX all answered, `KisPaperClient::inquire_us_balance`), its error in
+/// `last_error`.
 async fn refresh(shared: &Shared, client: &mut KisPaperClient, config: &ServiceConfig) -> bool {
     let balance = client.inquire_balance().await;
     let at_ns = now_ns();
@@ -678,23 +801,56 @@ async fn refresh(shared: &Shared, client: &mut KisPaperClient, config: &ServiceC
             }
         }
     }
-    // An order that arrived meanwhile goes before the second query.
+    // An order that arrived meanwhile goes before the next query.
     if order_waiting(shared) {
         return false;
     }
-    let Some((pdno, price)) = &config.buying_power_probe else {
-        return true;
-    };
-    let power = client.inquire_buying_power(pdno, *price).await;
+    if config.market == PaperMarket::Us {
+        let present = client.inquire_us_present_balance().await;
+        if !keep(shared, present, |cache, value| {
+            cache.us_present_balance = Some(value);
+        }) {
+            return false;
+        }
+        if order_waiting(shared) {
+            return false;
+        }
+    }
+    match &config.buying_power_probe {
+        None => true,
+        Some(BuyingPowerProbe::Kr { pdno, won }) => {
+            let power = client.inquire_buying_power(pdno, *won).await;
+            keep(shared, power, |cache, value| {
+                cache.buying_power = Some(value)
+            })
+        }
+        Some(BuyingPowerProbe::Us {
+            exchange,
+            symbol,
+            price,
+        }) => {
+            let power = client
+                .inquire_us_buying_power(*exchange, symbol, *price)
+                .await;
+            keep(shared, power, |cache, value| {
+                cache.us_buying_power = Some(value);
+            })
+        }
+    }
+}
+
+/// Puts one query's answer in the cache (`put`), or its error in
+/// `last_error` (the previous answer stays); `false` when an order preempted
+/// it.
+fn keep<T>(
+    shared: &Shared,
+    answer: Result<T, KisError>,
+    put: impl FnOnce(&mut AccountCache, Stamped<T>),
+) -> bool {
     let at_ns = now_ns();
     let mut state = lock(&shared.state);
-    match power {
-        Ok(power) => {
-            state.cache.buying_power = Some(Stamped {
-                value: power,
-                at_ns,
-            });
-        }
+    match answer {
+        Ok(value) => put(&mut state.cache, Stamped { value, at_ns }),
         Err(KisError::Preempted { .. }) => return false,
         Err(error) => {
             state.cache.last_error = Some(Stamped {
@@ -843,6 +999,7 @@ async fn notice_loop(
     shared: Arc<Shared>,
     hts_id: SecretString,
     cano: SecretString,
+    market: PaperMarket,
     backoff: Duration,
 ) {
     loop {
@@ -868,7 +1025,7 @@ async fn notice_loop(
             // A refusal in this session: kept in `last_error` past the drop
             // that follows it.
             let mut refused_here: Option<String> = None;
-            let ended = run_session(&url, &approval, &hts_id, &shared.stop, |event| {
+            let ended = run_session(&url, &approval, &hts_id, market, &shared.stop, |event| {
                 let at_ns = now_ns();
                 let mut state = lock(&shared.state);
                 let state = &mut *state;
@@ -1073,6 +1230,7 @@ mod tests {
             symbol: "005930".to_string(),
             filled_qty: Some(1),
             filled_price: None,
+            filled_price_alt: None,
             fill_time: String::new(),
             refused_code: String::new(),
             accept_code: String::new(),

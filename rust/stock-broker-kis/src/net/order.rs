@@ -18,9 +18,11 @@
 
 use crate::config::SubmitMode;
 use crate::error::KisError;
+use crate::market::PaperMarket;
 use crate::order::{
-    AmbiguousStage, CashOrder, OrderOutcome, OrderRequest, RvseCnclOrder, cash_order_request,
-    classify_order_response, rvsecncl_request,
+    AmbiguousStage, CashOrder, OrderOutcome, OrderRequest, RvseCnclOrder, UsCancelOrder, UsOrder,
+    cash_order_request, classify_order_response, rvsecncl_request, us_cancel_request,
+    us_order_request,
 };
 
 use super::KisPaperClient;
@@ -50,6 +52,7 @@ impl<'a> KisPaperOrderSender<'a> {
     ///
     /// Pre-send refusals only (module doc).
     pub async fn submit_cash_order(&mut self, order: &CashOrder) -> Result<OrderOutcome, KisError> {
+        self.client.require_market(PaperMarket::Kr, "order-cash")?;
         let request = cash_order_request(self.client.account(), order)?;
         self.post(&request).await
     }
@@ -63,7 +66,36 @@ impl<'a> KisPaperOrderSender<'a> {
         &mut self,
         order: &RvseCnclOrder,
     ) -> Result<OrderOutcome, KisError> {
+        self.client
+            .require_market(PaperMarket::Kr, "order-rvsecncl")?;
         let request = rvsecncl_request(self.client.account(), order)?;
+        self.post(&request).await
+    }
+
+    /// Sends one US limit order (the US account only).
+    ///
+    /// # Errors
+    ///
+    /// Pre-send refusals only (module doc), and a KR account.
+    pub async fn submit_us_order(&mut self, order: &UsOrder) -> Result<OrderOutcome, KisError> {
+        self.client
+            .require_market(PaperMarket::Us, "overseas order")?;
+        let request = us_order_request(self.client.account(), order)?;
+        self.post(&request).await
+    }
+
+    /// Sends one US cancel (the US account only).
+    ///
+    /// # Errors
+    ///
+    /// Pre-send refusals only (module doc), and a KR account.
+    pub async fn submit_us_cancel(
+        &mut self,
+        order: &UsCancelOrder,
+    ) -> Result<OrderOutcome, KisError> {
+        self.client
+            .require_market(PaperMarket::Us, "overseas order-rvsecncl")?;
+        let request = us_cancel_request(self.client.account(), order)?;
         self.post(&request).await
     }
 

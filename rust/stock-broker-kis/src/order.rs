@@ -1,8 +1,11 @@
 //! Order request bodies and the classification of KIS's answer.
 //!
 //! Pure: nothing here sends. The POST itself is `net::order` (feature
-//! `order`), which calls [`cash_order_request`] / [`rvsecncl_request`] and
-//! hands the reply to [`classify_order_response`].
+//! `order`), which calls [`cash_order_request`] / [`rvsecncl_request`] (KR) or
+//! [`us_order_request`] / [`us_cancel_request`] (US) and hands the reply to
+//! [`classify_order_response`] — one reading for both markets: the overseas
+//! answer's `output` carries the same `KRX_FWDG_ORD_ORGNO`/`ODNO`/`ORD_TMD`
+//! (`[U]` until the first paper US order answers).
 //!
 //! # The bodies
 //!
@@ -35,7 +38,9 @@ use serde_json::Value;
 
 use crate::config::PaperAccount;
 use crate::error::{KisError, bounded_msg};
+use crate::market::OverseasExchange;
 use crate::tr;
+use crate::value::KisDecimal;
 
 /// `ORD_DVSN` 지정가 (`legacy/Sample01/kis_domstk.py:54`).
 pub const ORD_DVSN_LIMIT: &str = "00";
@@ -390,6 +395,205 @@ pub fn rvsecncl_request(
     })
 }
 
+// ───────────────────────────────────────────── the US (overseas) paper order
+//
+// `examples_llm/overseas_stock/order/order.py` and
+// `order_rvsecncl/order_rvsecncl.py` (commit `2077773a`, `tr` module doc).
+// Paper takes `ORD_DVSN` `00` 지정가 only on both US TR ids (`order.py:58`): a
+// US paper order is always a limit. A market sell is stated by the caller as a
+// marketable limit (`stock-host` `US_MARKET_SELL_AGGRESSION_BP`); a market buy
+// has no code. 정정 (`RVSE_CNCL_DVSN_CD` `01`, `order_rvsecncl.py:50`) is the
+// order-amend primitive a resting-limit re-price needs; it is not built here —
+// only the cancel `02` is.
+
+/// `SLL_TYPE` of a US sell (`order.py:144`); a buy sends it blank (`:127`).
+pub const US_SLL_TYPE_SELL: &str = "00";
+/// `ORD_SVR_DVSN_CD`: `"0"` (Default) (`order.py:57`, `order_rvsecncl.py:54`).
+pub const US_ORD_SVR_DVSN_CD: &str = "0";
+/// `OVRS_ORD_UNPR` of a cancel: `"0"` (`order_rvsecncl.py:52`).
+pub const US_CANCEL_ORD_UNPR: &str = "0";
+/// The largest number of decimals `OVRS_ORD_UNPR` holds ("23.8",
+/// `inquire_psamount.py` `ovrs_ord_unpr`).
+pub const US_PRICE_MAX_SCALE: u8 = 8;
+
+impl OrderSide {
+    /// The paper US order TR id (NASD/NYSE/AMEX).
+    pub const fn us_tr_id(self) -> &'static str {
+        match self {
+            OrderSide::Buy => tr::TR_US_ORDER_BUY,
+            OrderSide::Sell => tr::TR_US_ORDER_SELL,
+        }
+    }
+}
+
+/// A US product code as KIS spells it (`PDNO`/`ITEM_CD`): `AAPL`, `BRK/B`
+/// (the caller converts the listing master's `BRK.B`). One to sixteen ASCII
+/// capitals, digits, `/`, `.` or `-`, starting with a capital or a digit.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct UsSymbol(String);
+
+impl UsSymbol {
+    /// Checks the shape.
+    ///
+    /// # Errors
+    ///
+    /// [`KisError::InvalidRequest`] for anything else.
+    pub fn new(code: &str) -> Result<UsSymbol, KisError> {
+        let ok = (1..=16).contains(&code.len())
+            && code
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            && code
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b"/.-".contains(&b));
+        if !ok {
+            return Err(KisError::InvalidRequest {
+                field: "PDNO",
+                reason: "must be a US symbol in KIS spelling (capitals, digits, / . -)".to_string(),
+            });
+        }
+        Ok(UsSymbol(code.to_string()))
+    }
+
+    /// The code.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// One US limit order (paper takes no other kind).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsOrder {
+    /// `OVRS_EXCG_CD`.
+    pub exchange: OverseasExchange,
+    /// `PDNO`.
+    pub symbol: UsSymbol,
+    /// Buy or sell.
+    pub side: OrderSide,
+    /// Whole shares; must be positive.
+    pub qty: u64,
+    /// `OVRS_ORD_UNPR`, in dollars, written as given (`"145.25"`, `"0.5123"`):
+    /// positive, at most [`US_PRICE_MAX_SCALE`] decimals. The tick grid is the
+    /// caller's.
+    pub limit: KisDecimal,
+}
+
+/// A cancel of one working US order (`RVSE_CNCL_DVSN_CD` `02`). Needs no
+/// branch number, unlike the KR cancel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsCancelOrder {
+    /// `OVRS_EXCG_CD` of the original order.
+    pub exchange: OverseasExchange,
+    /// `PDNO` of the original order.
+    pub symbol: UsSymbol,
+    /// `ORGN_ODNO`: the original `ODNO`.
+    pub orig_odno: String,
+    /// Shares to cancel (the remainder).
+    pub qty: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+struct UsOrderBody<'a> {
+    cano: &'a str,
+    acnt_prdt_cd: &'a str,
+    ovrs_excg_cd: &'a str,
+    pdno: &'a str,
+    ord_qty: String,
+    ovrs_ord_unpr: String,
+    ctac_tlno: &'a str,
+    mgco_aptm_odno: &'a str,
+    sll_type: &'a str,
+    ord_svr_dvsn_cd: &'a str,
+    ord_dvsn: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+struct UsCancelBody<'a> {
+    cano: &'a str,
+    acnt_prdt_cd: &'a str,
+    ovrs_excg_cd: &'a str,
+    pdno: &'a str,
+    orgn_odno: &'a str,
+    rvse_cncl_dvsn_cd: &'a str,
+    ord_qty: String,
+    ovrs_ord_unpr: &'a str,
+    mgco_aptm_odno: &'a str,
+    ord_svr_dvsn_cd: &'a str,
+}
+
+/// The overseas `order` request for `order` on `account`: the eleven keys of
+/// the official body in its order, every one always present
+/// (`order.py:156-168`), `ORD_DVSN` `00`.
+///
+/// # Errors
+///
+/// [`KisError::InvalidRequest`] for a zero quantity or a limit that is not
+/// positive or has more than [`US_PRICE_MAX_SCALE`] decimals.
+pub fn us_order_request(account: &PaperAccount, order: &UsOrder) -> Result<OrderRequest, KisError> {
+    if order.limit.units() <= 0 || order.limit.scale() > US_PRICE_MAX_SCALE {
+        return Err(KisError::InvalidRequest {
+            field: "OVRS_ORD_UNPR",
+            reason: "a US limit must be positive with at most 8 decimals".to_string(),
+        });
+    }
+    let body = UsOrderBody {
+        cano: account.cano().expose(),
+        acnt_prdt_cd: account.product_code(),
+        ovrs_excg_cd: order.exchange.code(),
+        pdno: order.symbol.as_str(),
+        ord_qty: positive_qty(order.qty)?,
+        ovrs_ord_unpr: order.limit.to_string(),
+        ctac_tlno: "",
+        mgco_aptm_odno: "",
+        sll_type: match order.side {
+            OrderSide::Sell => US_SLL_TYPE_SELL,
+            OrderSide::Buy => "",
+        },
+        ord_svr_dvsn_cd: US_ORD_SVR_DVSN_CD,
+        ord_dvsn: ORD_DVSN_LIMIT,
+    };
+    Ok(OrderRequest {
+        path: tr::US_ORDER_PATH,
+        tr_id: order.side.us_tr_id(),
+        body: serialize_body(&body)?,
+    })
+}
+
+/// The overseas `order-rvsecncl` cancel for `order` on `account`: the ten keys
+/// of the official body in its order (`order_rvsecncl.py:110-121`), `02`
+/// 취소, price `"0"`.
+///
+/// # Errors
+///
+/// [`KisError::InvalidRequest`] for a blank or non-numeric order number or a
+/// zero quantity.
+pub fn us_cancel_request(
+    account: &PaperAccount,
+    order: &UsCancelOrder,
+) -> Result<OrderRequest, KisError> {
+    digits_field(&order.orig_odno, "ORGN_ODNO")?;
+    let body = UsCancelBody {
+        cano: account.cano().expose(),
+        acnt_prdt_cd: account.product_code(),
+        ovrs_excg_cd: order.exchange.code(),
+        pdno: order.symbol.as_str(),
+        orgn_odno: &order.orig_odno,
+        rvse_cncl_dvsn_cd: RVSE_CNCL_CANCEL,
+        ord_qty: positive_qty(order.qty)?,
+        ovrs_ord_unpr: US_CANCEL_ORD_UNPR,
+        mgco_aptm_odno: "",
+        ord_svr_dvsn_cd: US_ORD_SVR_DVSN_CD,
+    };
+    Ok(OrderRequest {
+        path: tr::US_ORDER_RVSECNCL_PATH,
+        tr_id: tr::TR_US_ORDER_RVSECNCL,
+        body: serialize_body(&body)?,
+    })
+}
+
 /// Where an order's fate became unknowable.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -716,6 +920,102 @@ mod tests {
             qty: RvseCnclQty::Partial { qty: 1 },
         };
         assert!(rvsecncl_request(&account(), &blank_org).is_err());
+    }
+
+    fn aapl() -> UsSymbol {
+        UsSymbol::new("AAPL").expect("symbol")
+    }
+
+    #[test]
+    fn us_buy_body_is_the_eleven_official_keys_in_order() {
+        let request = us_order_request(
+            &account(),
+            &UsOrder {
+                exchange: OverseasExchange::Nasd,
+                symbol: aapl(),
+                side: OrderSide::Buy,
+                qty: 2,
+                limit: KisDecimal::parse("145.25").expect("limit"),
+            },
+        )
+        .expect("request");
+        assert_eq!(request.path(), "/uapi/overseas-stock/v1/trading/order");
+        assert_eq!(request.tr_id(), "VTTT1002U");
+        assert_eq!(
+            request.body(),
+            r#"{"CANO":"50123456","ACNT_PRDT_CD":"01","OVRS_EXCG_CD":"NASD","PDNO":"AAPL","ORD_QTY":"2","OVRS_ORD_UNPR":"145.25","CTAC_TLNO":"","MGCO_APTM_ODNO":"","SLL_TYPE":"","ORD_SVR_DVSN_CD":"0","ORD_DVSN":"00"}"#
+        );
+        assert!(!format!("{request:?}").contains("50123456"));
+    }
+
+    #[test]
+    fn us_sell_body_sends_sll_type_00_under_vttt1006u() {
+        let request = us_order_request(
+            &account(),
+            &UsOrder {
+                exchange: OverseasExchange::Nyse,
+                symbol: UsSymbol::new("BRK/B").expect("class share"),
+                side: OrderSide::Sell,
+                qty: 1,
+                limit: KisDecimal::parse("0.5123").expect("limit"),
+            },
+        )
+        .expect("request");
+        assert_eq!(request.tr_id(), "VTTT1006U");
+        assert_eq!(
+            request.body(),
+            r#"{"CANO":"50123456","ACNT_PRDT_CD":"01","OVRS_EXCG_CD":"NYSE","PDNO":"BRK/B","ORD_QTY":"1","OVRS_ORD_UNPR":"0.5123","CTAC_TLNO":"","MGCO_APTM_ODNO":"","SLL_TYPE":"00","ORD_SVR_DVSN_CD":"0","ORD_DVSN":"00"}"#
+        );
+    }
+
+    #[test]
+    fn us_cancel_body_is_the_ten_official_keys_and_needs_no_branch() {
+        let request = us_cancel_request(
+            &account(),
+            &UsCancelOrder {
+                exchange: OverseasExchange::Amex,
+                symbol: UsSymbol::new("SPY").expect("symbol"),
+                orig_odno: "0030135009".to_string(),
+                qty: 3,
+            },
+        )
+        .expect("request");
+        assert_eq!(
+            request.path(),
+            "/uapi/overseas-stock/v1/trading/order-rvsecncl"
+        );
+        assert_eq!(request.tr_id(), "VTTT1004U");
+        assert_eq!(
+            request.body(),
+            r#"{"CANO":"50123456","ACNT_PRDT_CD":"01","OVRS_EXCG_CD":"AMEX","PDNO":"SPY","ORGN_ODNO":"0030135009","RVSE_CNCL_DVSN_CD":"02","ORD_QTY":"3","OVRS_ORD_UNPR":"0","MGCO_APTM_ODNO":"","ORD_SVR_DVSN_CD":"0"}"#
+        );
+        let blank = UsCancelOrder {
+            exchange: OverseasExchange::Amex,
+            symbol: UsSymbol::new("SPY").expect("symbol"),
+            orig_odno: String::new(),
+            qty: 3,
+        };
+        assert!(us_cancel_request(&account(), &blank).is_err());
+    }
+
+    #[test]
+    fn invalid_us_orders_are_refused_before_a_body_exists() {
+        let order = |qty, limit: &str| UsOrder {
+            exchange: OverseasExchange::Nasd,
+            symbol: aapl(),
+            side: OrderSide::Buy,
+            qty,
+            limit: KisDecimal::parse(limit).expect("limit"),
+        };
+        assert!(us_order_request(&account(), &order(0, "1.00")).is_err());
+        assert!(us_order_request(&account(), &order(1, "0")).is_err());
+        assert!(us_order_request(&account(), &order(1, "-1.00")).is_err());
+        assert!(us_order_request(&account(), &order(1, "1.123456789")).is_err());
+        for bad in ["", "aapl", "/A", "AAPL B", "ABCDEFGHIJKLMNOPQ", "AA_PL"] {
+            assert!(UsSymbol::new(bad).is_err(), "{bad}");
+        }
+        UsSymbol::new("BF.B").expect("dot");
+        UsSymbol::new("1A").expect("digit first");
     }
 
     #[test]

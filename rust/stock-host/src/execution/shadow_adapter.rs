@@ -1921,7 +1921,7 @@ fn kis_price(price: Price) -> Result<String, DomainError> {
 /// band's own decimals, so the text is exact
 /// (`stockbot/execution/us_kis_order_client.py:48-52`). A price off the tick
 /// grid is refused rather than rounded.
-fn kis_us_price(price: Price) -> Result<String, DomainError> {
+pub(crate) fn kis_us_price(price: Price) -> Result<String, DomainError> {
     let aligned = stock_data::tick::is_tick_aligned(MarketId::Us, price)
         .map_err(|error| refuse("payload.OVRS_ORD_UNPR", error.to_string()))?;
     if !aligned {
@@ -1957,7 +1957,7 @@ fn kis_us_price(price: Price) -> Result<String, DomainError> {
 /// The marketable limit a US `MARKET` `SELL` is stated at
 /// ([`US_MARKET_SELL_AGGRESSION_BP`]): `reference × (1 − 30 bp)`, floored onto
 /// the exact grid of the finer band, then up onto the tick grid.
-fn us_marketable_sell_limit(reference: Price) -> Result<Price, DomainError> {
+pub(crate) fn us_marketable_sell_limit(reference: Price) -> Result<Price, DomainError> {
     if reference.raw() <= 0 {
         return Err(refuse(
             "payload.OVRS_ORD_UNPR",

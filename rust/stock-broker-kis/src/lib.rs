@@ -1,5 +1,7 @@
-//! KIS 모의투자(paper) broker client: KR cash orders, account queries and the
-//! execution-notice websocket, for the paper account only.
+//! KIS 모의투자(paper) broker client: KR cash orders and US (overseas) limit
+//! orders, account queries and the execution-notice websocket, for the paper
+//! accounts only — one account per market ([`market::PaperMarket`]), each with
+//! its own app key, env file and client.
 //!
 //! # What this crate is allowed to reach
 //!
@@ -38,6 +40,7 @@ pub mod config;
 pub mod error;
 pub mod host;
 pub mod inquiry;
+pub mod market;
 pub mod notice;
 pub mod order;
 pub mod pacing;

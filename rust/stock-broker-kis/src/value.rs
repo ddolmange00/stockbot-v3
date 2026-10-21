@@ -76,6 +76,26 @@ impl KisDecimal {
         let divisor = 10_i64.checked_pow(u32::from(self.scale))?;
         (self.units % divisor == 0).then_some(self.units / divisor)
     }
+
+    /// `units / 10^scale`, built from a fixed-point figure (a US price at the
+    /// account's money scale). `None` past [`MAX_SCALE`].
+    pub fn from_units(units: i64, scale: u8) -> Option<KisDecimal> {
+        (scale <= MAX_SCALE).then_some(KisDecimal { units, scale })
+    }
+
+    /// The mantissa at `scale` when the value is exact there
+    /// (`"145.2500"` at 2 → `14525`, `"145.25"` at 4 → `1452500`);
+    /// `None` when digits past `scale` are not zero (`"1.23456"` at 4) or the
+    /// result leaves `i64`. Never rounds.
+    pub fn units_at(self, scale: u8) -> Option<i64> {
+        if scale >= self.scale {
+            let factor = 10_i64.checked_pow(u32::from(scale - self.scale))?;
+            self.units.checked_mul(factor)
+        } else {
+            let divisor = 10_i64.checked_pow(u32::from(self.scale - scale))?;
+            (self.units % divisor == 0).then_some(self.units / divisor)
+        }
+    }
 }
 
 impl fmt::Display for KisDecimal {
@@ -142,5 +162,24 @@ mod tests {
         assert_eq!(parse_count("-1"), None);
         assert_eq!(parse_count(""), None);
         assert_eq!(parse_count("1.5"), None);
+    }
+
+    #[test]
+    fn exact_rescaling_never_rounds() {
+        let usd = KisDecimal::parse("1234.5600").expect("usd");
+        assert_eq!(usd.units_at(4), Some(12_345_600));
+        assert_eq!(usd.units_at(2), Some(123_456));
+        assert_eq!(usd.units_at(1), None);
+        assert_eq!(
+            KisDecimal::parse("1234.56000001").expect("x").units_at(4),
+            None
+        );
+        assert_eq!(
+            KisDecimal::parse("145").expect("x").units_at(4),
+            Some(1_450_000)
+        );
+        let built = KisDecimal::from_units(1_452_500, 4).expect("built");
+        assert_eq!(built.to_string(), "145.2500");
+        assert_eq!(KisDecimal::from_units(1, 19), None);
     }
 }

@@ -36,13 +36,15 @@ use crate::config::{PaperAccount, PaperCredentials, SubmitMode};
 use crate::error::{KisError, bounded_msg};
 use crate::inquiry::{
     self, BalancePage, BalanceSummary, BuyingPower, Continuation, DailyCcldRow, DailyCcldSummary,
-    Holding, MAX_PAGES, QueryRequest,
+    Holding, MAX_PAGES, QueryRequest, UsBuyingPower, UsPresentBalance,
 };
+use crate::market::{OverseasExchange, PaperMarket};
 use crate::notice::{ApprovalKey, approval_request_body, parse_approval_response};
-use crate::order::{MSG_RATE_LIMITED, MSG_TOKEN_EXPIRED, Pdno};
+use crate::order::{MSG_RATE_LIMITED, MSG_TOKEN_EXPIRED, Pdno, UsSymbol};
 use crate::pacing::{CallKind, Decision, Observed, PAPER_MIN_INTERVAL, Pacer, decide};
 use crate::secret::SecretString;
 use crate::token::{self, AccessToken};
+use crate::value::KisDecimal;
 use crate::{host, tr, wall_clock_ns};
 
 /// Per-request timeout.
@@ -94,6 +96,9 @@ pub struct KisPaperClient {
     app_key: SecretString,
     app_secret: SecretString,
     account: PaperAccount,
+    /// The account's market: which order bodies, queries and notice TR the
+    /// client uses ([`KisPaperClient::with_market`]).
+    market: PaperMarket,
     submit: SubmitMode,
     fingerprint: String,
     cache: Option<PathBuf>,
@@ -112,6 +117,7 @@ impl std::fmt::Debug for KisPaperClient {
         f.debug_struct("KisPaperClient")
             .field("base", &self.base)
             .field("account", &self.account)
+            .field("market", &self.market)
             .field("submit", &self.submit)
             .field("token_cache", &self.cache.is_some())
             .field("stats", &self.stats)
@@ -200,6 +206,7 @@ impl KisPaperClient {
             app_key: credentials.app_key().clone(),
             app_secret: credentials.app_secret().clone(),
             account: credentials.account().clone(),
+            market: PaperMarket::Kr,
             submit: credentials.submit(),
             cache: token_cache_dir.map(|dir| token::cache_path(dir, &fingerprint)),
             fingerprint,
@@ -209,6 +216,41 @@ impl KisPaperClient {
             pacer: Pacer::new(interval),
             stats: ClientStats::default(),
             preempt: None,
+        })
+    }
+
+    /// The same client for `market`'s paper account (the KR account unless
+    /// said otherwise): the credentials are that account's own env file, and
+    /// the market picks the order bodies, the queries and the notice TR. The
+    /// token cache is per app key, so the two accounts never share a token.
+    #[must_use]
+    pub fn with_market(mut self, market: PaperMarket) -> KisPaperClient {
+        self.market = market;
+        self
+    }
+
+    /// The account's market.
+    pub const fn market(&self) -> PaperMarket {
+        self.market
+    }
+
+    /// Refuses a call of `market`'s alone on another market's account: a KR
+    /// query or order never goes out under the US account, nor the reverse.
+    pub(crate) fn require_market(
+        &self,
+        market: PaperMarket,
+        what: &'static str,
+    ) -> Result<(), KisError> {
+        if self.market == market {
+            return Ok(());
+        }
+        Err(KisError::InvalidRequest {
+            field: what,
+            reason: format!(
+                "a {} call on the {} paper account",
+                market.code(),
+                self.market.code()
+            ),
         })
     }
 
@@ -502,13 +544,19 @@ impl KisPaperClient {
         }
     }
 
-    /// 주식잔고조회, every page.
+    /// The account's whole balance, every page: KR 주식잔고조회; US 해외주식
+    /// 잔고 of NASD, NYSE and AMEX in turn — on paper `NASD` is 나스닥 only,
+    /// so the picture is whole only when all three answered
+    /// ([`KisPaperClient::inquire_us_balance`]).
     ///
     /// # Errors
     ///
     /// Any [`KisError`] of the GET, [`KisError::Shape`] for a malformed page and
     /// [`KisError::TooManyPages`] past [`MAX_PAGES`].
     pub async fn inquire_balance(&mut self) -> Result<Balance, KisError> {
+        if self.market == PaperMarket::Us {
+            return self.inquire_us_balance().await;
+        }
         let mut page: Option<Continuation> = None;
         let mut out = Balance::default();
         loop {
@@ -537,6 +585,7 @@ impl KisPaperClient {
         out: &mut Balance,
         page: Option<&Continuation>,
     ) -> Result<Option<Continuation>, KisError> {
+        self.require_market(PaperMarket::Kr, "VTTC8434R")?;
         if out.pages == MAX_PAGES {
             return Err(KisError::TooManyPages {
                 tr_id: tr::TR_INQUIRE_BALANCE,
@@ -566,6 +615,7 @@ impl KisPaperClient {
         pdno: &Pdno,
         ord_unpr: u64,
     ) -> Result<BuyingPower, KisError> {
+        self.require_market(PaperMarket::Kr, "VTTC8908R")?;
         let request = inquiry::psbl_order_request(&self.account, pdno, ord_unpr);
         let reply = self.get(&request, "").await?;
         inquiry::parse_buying_power(&reply.body)
@@ -596,7 +646,10 @@ impl KisPaperClient {
         Ok(self.get(&request, "").await?.body)
     }
 
-    /// 주식일별주문체결조회 (within three months), every page.
+    /// The account's order rows of `start..=end`, every page: KR
+    /// 주식일별주문체결조회 (within three months, KST dates); US 해외주식
+    /// 주문체결내역 (`VTTS3035R`, the market's local dates) — the rows keep
+    /// their own TR's field names ([`inquiry::US_CCNL_ROW_FIELDS`]).
     ///
     /// # Errors
     ///
@@ -607,6 +660,9 @@ impl KisPaperClient {
         start: &str,
         end: &str,
     ) -> Result<DailyCcld, KisError> {
+        if self.market == PaperMarket::Us {
+            return self.inquire_us_ccnl(start, end).await;
+        }
         let mut page: Option<Continuation> = None;
         let mut out = DailyCcld::default();
         loop {
@@ -633,6 +689,175 @@ impl KisPaperClient {
             }
             out.msg_cd = parsed.msg_cd;
             page = Continuation::next(reply.tr_cont.as_deref(), &reply.body);
+            if page.is_none() {
+                return Ok(out);
+            }
+        }
+    }
+
+    /// 해외주식 잔고 (`VTTS3012R`) of NASD, NYSE and AMEX, every page of each,
+    /// merged into one [`Balance`] (no `summary`: the US cash is the present
+    /// balance's and the buying power's). Whole or nothing: any exchange's
+    /// failure, a preemption between calls, or one symbol listed under two
+    /// exchanges (a row the exchange filter could not place,
+    /// [`inquiry::row_exchange_matches`]) is an `Err`, and the caller keeps its
+    /// previous picture.
+    ///
+    /// # Errors
+    ///
+    /// As [`KisPaperClient::inquire_balance`]; [`KisError::Shape`] for a symbol
+    /// under two exchanges.
+    pub async fn inquire_us_balance(&mut self) -> Result<Balance, KisError> {
+        let tr_id = tr::TR_US_INQUIRE_BALANCE;
+        let mut out = Balance::default();
+        let mut listed: std::collections::BTreeMap<String, OverseasExchange> =
+            std::collections::BTreeMap::new();
+        for exchange in OverseasExchange::ALL {
+            if out.pages > 0 && self.preempted() {
+                return Err(KisError::Preempted { tr_id });
+            }
+            let one = self.inquire_us_balance_of(exchange).await?;
+            out.pages += one.pages;
+            for holding in one.holdings {
+                if let Some(other) = listed.insert(holding.pdno.clone(), exchange)
+                    && other != exchange
+                {
+                    return Err(KisError::Shape {
+                        tr_id,
+                        reason: format!(
+                            "{} is listed under {} and {}",
+                            holding.pdno,
+                            other.code(),
+                            exchange.code()
+                        ),
+                    });
+                }
+                out.holdings.push(holding);
+            }
+            out.msg_cd = one.msg_cd;
+            out.last_tr_cont = one.last_tr_cont;
+        }
+        Ok(out)
+    }
+
+    /// 해외주식 잔고 (`VTTS3012R`) of one exchange, every page — the rows
+    /// whose own exchange is another dropped ([`inquiry::parse_us_balance`]).
+    /// Part of a picture only: execd reads [`KisPaperClient::inquire_us_balance`].
+    ///
+    /// # Errors
+    ///
+    /// Any [`KisError`] of the GET, [`KisError::Shape`] and
+    /// [`KisError::TooManyPages`].
+    pub async fn inquire_us_balance_of(
+        &mut self,
+        exchange: OverseasExchange,
+    ) -> Result<Balance, KisError> {
+        let tr_id = tr::TR_US_INQUIRE_BALANCE;
+        self.require_market(PaperMarket::Us, tr_id)?;
+        let mut out = Balance::default();
+        let mut page: Option<Continuation> = None;
+        loop {
+            if out.pages > 0 && self.preempted() {
+                return Err(KisError::Preempted { tr_id });
+            }
+            if out.pages == MAX_PAGES {
+                return Err(KisError::TooManyPages {
+                    tr_id,
+                    max_pages: MAX_PAGES,
+                });
+            }
+            let request = inquiry::us_balance_request(&self.account, exchange, page.as_ref());
+            let reply = self
+                .get(&request, inquiry::request_tr_cont(page.as_ref()))
+                .await?;
+            let parsed = inquiry::parse_us_balance(&reply.body, exchange)?;
+            out.pages += 1;
+            out.holdings.extend(parsed.holdings);
+            out.msg_cd = parsed.msg_cd;
+            out.last_tr_cont = reply.tr_cont.clone();
+            page = Continuation::next_200(reply.tr_cont.as_deref(), &reply.body);
+            if page.is_none() {
+                return Ok(out);
+            }
+        }
+    }
+
+    /// 해외주식 체결기준현재잔고 (`VTRP6504R`), USD, every page: the USD deposit
+    /// ([`UsPresentBalance::usd_deposit`]) and a second statement of the
+    /// holdings.
+    ///
+    /// # Errors
+    ///
+    /// Any [`KisError`] of the GET, [`KisError::Shape`] and
+    /// [`KisError::TooManyPages`].
+    pub async fn inquire_us_present_balance(&mut self) -> Result<UsPresentBalance, KisError> {
+        let tr_id = tr::TR_US_INQUIRE_PRESENT_BALANCE;
+        self.require_market(PaperMarket::Us, tr_id)?;
+        let mut out = UsPresentBalance::default();
+        let mut tr_cont = "";
+        loop {
+            if out.pages > 0 && self.preempted() {
+                return Err(KisError::Preempted { tr_id });
+            }
+            if out.pages == MAX_PAGES {
+                return Err(KisError::TooManyPages {
+                    tr_id,
+                    max_pages: MAX_PAGES,
+                });
+            }
+            let request = inquiry::us_present_balance_request(&self.account);
+            let reply = self.get(&request, tr_cont).await?;
+            inquiry::parse_us_present_balance(&reply.body, &mut out)?;
+            if !matches!(reply.tr_cont.as_deref().map(str::trim), Some("M" | "F")) {
+                return Ok(out);
+            }
+            tr_cont = "N";
+        }
+    }
+
+    /// 해외주식 매수가능금액조회 (`VTTS3007R`) for `symbol` on `exchange` at
+    /// `price` dollars.
+    ///
+    /// # Errors
+    ///
+    /// Any [`KisError`] of the GET and [`KisError::Shape`].
+    pub async fn inquire_us_buying_power(
+        &mut self,
+        exchange: OverseasExchange,
+        symbol: &UsSymbol,
+        price: KisDecimal,
+    ) -> Result<UsBuyingPower, KisError> {
+        self.require_market(PaperMarket::Us, tr::TR_US_INQUIRE_PSAMOUNT)?;
+        let request = inquiry::us_psamount_request(&self.account, exchange, symbol, price);
+        let reply = self.get(&request, "").await?;
+        inquiry::parse_us_buying_power(&reply.body)
+    }
+
+    /// 해외주식 주문체결내역 (`VTTS3035R`) of the local dates `start..=end`,
+    /// every page.
+    async fn inquire_us_ccnl(&mut self, start: &str, end: &str) -> Result<DailyCcld, KisError> {
+        let tr_id = tr::TR_US_INQUIRE_CCNL;
+        let mut page: Option<Continuation> = None;
+        let mut out = DailyCcld::default();
+        loop {
+            if out.pages > 0 && self.preempted() {
+                return Err(KisError::Preempted { tr_id });
+            }
+            if out.pages == MAX_PAGES {
+                return Err(KisError::TooManyPages {
+                    tr_id,
+                    max_pages: MAX_PAGES,
+                });
+            }
+            let request = inquiry::us_ccnl_request(&self.account, start, end, page.as_ref())?;
+            let reply = self
+                .get(&request, inquiry::request_tr_cont(page.as_ref()))
+                .await?;
+            let parsed = inquiry::parse_us_ccnl(&reply.body)?;
+            out.pages += 1;
+            out.rows.extend(parsed.rows);
+            out.msg_cd = parsed.msg_cd;
+            page = Continuation::next_200(reply.tr_cont.as_deref(), &reply.body);
             if page.is_none() {
                 return Ok(out);
             }

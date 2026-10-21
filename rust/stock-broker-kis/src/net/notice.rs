@@ -1,5 +1,6 @@
 //! The execution-notice websocket (feature `net`): one connection, one
-//! `H0STCNI9` subscription.
+//! subscription of the account's notice TR (`H0STCNI9` KR, `H0GSCNI9` US —
+//! [`PaperMarket::notice_tr`]); the paper websocket host is the same for both.
 //!
 //! [`watch_notices`] is the probe's observation tool — a bounded watch window,
 //! no reconnect, no backpressure channel. [`run_session`] is the session execd
@@ -20,6 +21,7 @@ use tokio_tungstenite::tungstenite::{Bytes, Error as WsError, Message};
 
 use crate::error::KisError;
 use crate::host;
+use crate::market::PaperMarket;
 use crate::notice::{
     ApprovalKey, ControlFrame, ExecutionNotice, NoticeCipher, is_data_frame, parse_control_frame,
     parse_data_frame, subscribe_message,
@@ -154,7 +156,7 @@ pub async fn watch_notices(
     let approval = client.approval_key().await?;
     let url = host::paper_notice_ws_url();
     host::check_paper_ws_url(&url)?;
-    watch_at(&url, &approval, hts_id, window).await
+    watch_at(&url, &approval, hts_id, client.market(), window).await
 }
 
 /// The socket part of [`watch_notices`], against an already checked URL.
@@ -162,6 +164,7 @@ pub(crate) async fn watch_at(
     url: &str,
     approval: &ApprovalKey,
     hts_id: &SecretString,
+    market: PaperMarket,
     window: Duration,
 ) -> Result<NoticeWatch, KisError> {
     let (socket, _) = timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(url))
@@ -173,7 +176,7 @@ pub(crate) async fn watch_at(
             stage: "connect failed",
         })?;
     let (mut sink, mut stream) = socket.split();
-    sink.send(Message::text(subscribe_message(approval, hts_id)))
+    sink.send(Message::text(subscribe_message(approval, hts_id, market)))
         .await
         .map_err(|_| KisError::WebSocket {
             stage: "sending the subscribe message",
@@ -229,7 +232,7 @@ pub(crate) async fn watch_at(
                 let raw = text.as_str();
                 if is_data_frame(raw) {
                     watch.last_frame = seen("data");
-                    match parse_data_frame(raw, cipher.as_ref()) {
+                    match parse_data_frame(raw, cipher.as_ref(), market) {
                         Ok(notices) => watch.notices.extend(notices),
                         Err(error) => note_undecodable(&mut watch, &error),
                     }
@@ -326,7 +329,7 @@ pub enum SessionEnd {
 pub const SESSION_POLL: Duration = Duration::from_millis(500);
 
 /// One supervised execution-notice session for execd: connects to the paper
-/// notice socket, subscribes `H0STCNI9` for `hts_id`, answers keepalives, and
+/// notice socket, subscribes `market`'s notice TR for `hts_id`, answers keepalives, and
 /// reports every acknowledgement, notice and undecodable line to `on_event`
 /// until the server closes the socket or `stop` is raised. No reconnect here:
 /// the caller supervises (and records the gap a reconnect leaves).
@@ -341,11 +344,12 @@ pub async fn run_session(
     url: &str,
     approval: &ApprovalKey,
     hts_id: &SecretString,
+    market: PaperMarket,
     stop: &std::sync::atomic::AtomicBool,
     mut on_event: impl FnMut(SessionEvent),
 ) -> Result<SessionEnd, KisError> {
     host::check_paper_ws_url(url)?;
-    session_at(url, approval, hts_id, stop, &mut on_event).await
+    session_at(url, approval, hts_id, market, stop, &mut on_event).await
 }
 
 /// The socket part of [`run_session`], against an already checked URL.
@@ -353,6 +357,7 @@ pub(crate) async fn session_at(
     url: &str,
     approval: &ApprovalKey,
     hts_id: &SecretString,
+    market: PaperMarket,
     stop: &std::sync::atomic::AtomicBool,
     on_event: &mut impl FnMut(SessionEvent),
 ) -> Result<SessionEnd, KisError> {
@@ -366,7 +371,7 @@ pub(crate) async fn session_at(
             stage: "connect failed",
         })?;
     let (mut sink, mut stream) = socket.split();
-    sink.send(Message::text(subscribe_message(approval, hts_id)))
+    sink.send(Message::text(subscribe_message(approval, hts_id, market)))
         .await
         .map_err(|_| KisError::WebSocket {
             stage: "sending the subscribe message",
@@ -391,7 +396,7 @@ pub(crate) async fn session_at(
             Message::Text(text) => {
                 let raw = text.as_str();
                 if is_data_frame(raw) {
-                    match parse_data_frame(raw, cipher.as_ref()) {
+                    match parse_data_frame(raw, cipher.as_ref(), market) {
                         Ok(notices) => {
                             for notice in notices {
                                 on_event(SessionEvent::Notice(Box::new(notice)));

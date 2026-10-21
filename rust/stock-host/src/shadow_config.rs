@@ -1436,16 +1436,24 @@ impl PaperBrokerOpener for KisPaperOpener {
             None => self.credentials(declared)?,
         };
         let credentials = deployment_credentials(credentials, declared);
+        let market = match declared.market {
+            MarketId::Kr => stock_broker_kis::market::PaperMarket::Kr,
+            MarketId::Us => stock_broker_kis::market::PaperMarket::Us,
+        };
         let buying_power_probe = match &declared.buying_power_probe {
-            Some((code, price)) => Some((
-                stock_broker_kis::order::Pdno::new(code).map_err(|error| {
-                    PaperOpenRefused::new(PAPER_VENUE_REFUSED, error.to_string())
-                })?,
-                *price,
-            )),
+            Some((code, price)) => Some(
+                stock_broker_kis::net::service::BuyingPowerProbe::parse(
+                    market,
+                    code,
+                    *price,
+                    declared.market.price_scale(),
+                )
+                .map_err(|error| PaperOpenRefused::new(PAPER_VENUE_REFUSED, error.to_string()))?,
+            ),
             None => None,
         };
         let config = ServiceConfig {
+            market,
             refresh_every: std::time::Duration::from_millis(declared.refresh_every_ms),
             buying_power_probe,
             notice_backoff: std::time::Duration::from_millis(declared.notice_backoff_ms),

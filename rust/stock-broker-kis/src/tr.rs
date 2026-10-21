@@ -80,12 +80,69 @@ pub const TOKEN_PATH: &str = "/oauth2/tokenP";
 /// Websocket approval key — `examples_llm/kis_auth.py:487`.
 pub const APPROVAL_PATH: &str = "/oauth2/Approval";
 
+// ───────────────────────────────────────────── the US (overseas) paper account
+//
+// Repository `koreainvestment/open-trading-api`, commit `2077773a` (read
+// 2026-10-21), paths relative to `examples_llm/overseas_stock/`. Same rule as
+// above: only TRs found there have a constant. 미체결내역 (`inquire-nccs`,
+// `TTTS3018R`) has **no** paper TR and is absent; the US equivalent of KR's
+// daily-order rows is 주문체결내역 (`inquire-ccnl`).
+
+/// 해외주식 주문 [v1_해외주식-001] — `order/order.py:25`.
+pub const US_ORDER_PATH: &str = "/uapi/overseas-stock/v1/trading/order";
+/// Paper US **buy** (NASD/NYSE/AMEX) — `order/order.py:113` (`TTTT1002U`,
+/// "[모의투자] VTTT1002U"; the code turns `T` into `V` for `demo`, `:151`).
+pub const TR_US_ORDER_BUY: &str = "VTTT1002U";
+/// Paper US **sell** — what KIS's own code sends: `order/order.py:130`
+/// `TTTT1006U` with the first letter replaced by `V` (`:151`). `[U]`: the
+/// line's comment and the `ord_dvsn` docstring name `VTTT1001U` instead; the
+/// first paper sell settles which one the paper server takes.
+pub const TR_US_ORDER_SELL: &str = "VTTT1006U";
+/// The paper US sell id the example's comment names (`order/order.py:130`,
+/// `:58`) — not sent; kept so the `[U]` above is checkable.
+pub const TR_US_ORDER_SELL_DOCSTRING: &str = "VTTT1001U";
+
+/// 해외주식 정정취소주문 [v1_해외주식-003] — `order_rvsecncl/order_rvsecncl.py:23`.
+pub const US_ORDER_RVSECNCL_PATH: &str = "/uapi/overseas-stock/v1/trading/order-rvsecncl";
+/// Paper US revise/cancel — `order_rvsecncl/order_rvsecncl.py:106`.
+pub const TR_US_ORDER_RVSECNCL: &str = "VTTT1004U";
+
+/// 해외주식 잔고 [v1_해외주식-006] — `inquire_balance/inquire_balance.py:25`.
+/// On paper `OVRS_EXCG_CD` `NASD` is 나스닥 only (`:49`, "[모의] NASD : 나스닥
+/// NYSE : 뉴욕 AMEX : 아멕스"), so a whole US picture is three calls.
+pub const US_INQUIRE_BALANCE_PATH: &str = "/uapi/overseas-stock/v1/trading/inquire-balance";
+/// Paper US balance — `inquire_balance/inquire_balance.py:98`; paging by
+/// `ctx_area_fk200`/`ctx_area_nk200` (`:156-158`).
+pub const TR_US_INQUIRE_BALANCE: &str = "VTTS3012R";
+
+/// 해외주식 매수가능금액조회 [v1_해외주식-014] — `inquire_psamount/inquire_psamount.py:26`.
+pub const US_INQUIRE_PSAMOUNT_PATH: &str = "/uapi/overseas-stock/v1/trading/inquire-psamount";
+/// Paper US buying power — `inquire_psamount/inquire_psamount.py:96`.
+pub const TR_US_INQUIRE_PSAMOUNT: &str = "VTTS3007R";
+
+/// 해외주식 체결기준현재잔고 [v1_해외주식-008] —
+/// `inquire_present_balance/inquire_present_balance.py:26`.
+pub const US_INQUIRE_PRESENT_BALANCE_PATH: &str =
+    "/uapi/overseas-stock/v1/trading/inquire-present-balance";
+/// Paper US present balance — `inquire_present_balance.py:108`.
+pub const TR_US_INQUIRE_PRESENT_BALANCE: &str = "VTRP6504R";
+
+/// 해외주식 주문체결내역 [v1_해외주식-007] — `inquire_ccnl/inquire_ccnl.py:25`.
+/// Dates are the market's local dates (`:58-59`, "현지시각 기준").
+pub const US_INQUIRE_CCNL_PATH: &str = "/uapi/overseas-stock/v1/trading/inquire-ccnl";
+/// Paper US order/fill rows — `inquire_ccnl/inquire_ccnl.py:131`.
+pub const TR_US_INQUIRE_CCNL: &str = "VTTS3035R";
+
+/// 해외주식 실시간체결통보 [실시간-009], paper — `ccnl_notice/ccnl_notice.py:51-54`
+/// (`H0GSCNI0` real, `H0GSCNI9` demo).
+pub const TR_NOTICE_US_PAPER: &str = "H0GSCNI9";
+
 /// Every TR id this crate may put in a `tr_id` header. A paper TR id starts
 /// with `V` (orders and account queries) or `H0` (the realtime notice); the
 /// two quotations, [`TR_INQUIRE_ASKING_PRICE`] and [`TR_INQUIRE_PRICE`], are
 /// account-less and the same on both hosts. The tests pin that no real-environment account or order id
 /// (`T…`, `C…`) is in the set.
-pub const ALL_TR_IDS: [&str; 10] = [
+pub const ALL_TR_IDS: [&str; 18] = [
     TR_ORDER_CASH_BUY,
     TR_ORDER_CASH_SELL,
     TR_ORDER_RVSECNCL,
@@ -96,6 +153,14 @@ pub const ALL_TR_IDS: [&str; 10] = [
     TR_NOTICE_PAPER,
     TR_INQUIRE_ASKING_PRICE,
     TR_INQUIRE_PRICE,
+    TR_US_ORDER_BUY,
+    TR_US_ORDER_SELL,
+    TR_US_ORDER_RVSECNCL,
+    TR_US_INQUIRE_BALANCE,
+    TR_US_INQUIRE_PSAMOUNT,
+    TR_US_INQUIRE_PRESENT_BALANCE,
+    TR_US_INQUIRE_CCNL,
+    TR_NOTICE_US_PAPER,
 ];
 
 #[cfg(test)]
@@ -108,12 +173,26 @@ mod tests {
             assert!(
                 tr.starts_with('V')
                     || tr == TR_NOTICE_PAPER
+                    || tr == TR_NOTICE_US_PAPER
                     || tr == TR_INQUIRE_ASKING_PRICE
                     || tr == TR_INQUIRE_PRICE,
                 "{tr} is not a paper TR id"
             );
         }
-        assert!(!ALL_TR_IDS.contains(&"TTTC0012U"));
-        assert!(!ALL_TR_IDS.contains(&"H0STCNI0"));
+        for real in [
+            "TTTC0012U",
+            "H0STCNI0",
+            "TTTT1002U",
+            "TTTT1006U",
+            "TTTT1004U",
+            "TTTS3012R",
+            "TTTS3007R",
+            "CTRP6504R",
+            "TTTS3035R",
+            "H0GSCNI0",
+            TR_US_ORDER_SELL_DOCSTRING,
+        ] {
+            assert!(!ALL_TR_IDS.contains(&real), "{real}");
+        }
     }
 }
