@@ -333,18 +333,20 @@ pub struct ValueMaster {
     pub caps: BTreeMap<String, i64>,
 }
 
-/// `_VALUE_ROW_FIELDS` length.
+/// The fewest `_VALUE_ROW_FIELDS` a row carries: the cap is field 2, and the producer appends
+/// fields (`settle_month`, 13th since 7d1d32dce 2026-10-14). An exact-length rule dropped every
+/// row from then on and blanked every KR cap on the desk for a week.
 const VALUE_ROW_FIELDS: usize = 12;
 
-/// Parses the KIS value master (`load_value_master_cache`: a row of another
-/// length is omitted; a cap that is not an integer is `None`).
+/// Parses the KIS value master (`load_value_master_cache`: a row shorter than
+/// [`VALUE_ROW_FIELDS`] is omitted; a cap that is not an integer is `None`).
 pub fn parse_value_master(bytes: &[u8]) -> Result<ValueMaster, String> {
     let document: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     let (object, rows) = kis_envelope(&document, "rows")?;
     let caps = rows
         .iter()
         .filter_map(|(code, row)| {
-            let fields = row.as_array().filter(|f| f.len() == VALUE_ROW_FIELDS)?;
+            let fields = row.as_array().filter(|f| f.len() >= VALUE_ROW_FIELDS)?;
             let cap = fields[2].as_i64().filter(|_| !fields[2].is_boolean())?;
             Some((code.clone(), cap))
         })
@@ -733,6 +735,19 @@ pub fn parse_links(bytes: &[u8]) -> Result<Links, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The producer appends fields (13 since `settle_month`, 2026-10-14); the cap stays field 2.
+    #[test]
+    fn a_value_row_with_appended_fields_keeps_its_cap() {
+        let bytes = br#"{"version":1,"asof":"20261021","fetched_at_utc":"x","rows":{
+            "000020":["A","KOSPI",1527,"20260630",6,0.2,3.5,0.28,4.49,4.69,6865.7,[],12],
+            "000040":["B","KOSPI",900,"20260630",6,0.2,3.5,0.28,4.49,4.69,6865.7,[]],
+            "000050":["C","KOSPI",800]}}"#;
+        let master = parse_value_master(bytes).unwrap();
+        assert_eq!(master.caps.get("000020"), Some(&1527));
+        assert_eq!(master.caps.get("000040"), Some(&900));
+        assert_eq!(master.caps.get("000050"), None, "a short row is omitted");
+    }
 
     #[test]
     fn the_kr_axis_is_the_middle_classification_else_the_large_one() {
