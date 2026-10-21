@@ -3723,6 +3723,12 @@ impl DurableExecution {
                  WHERE i.account_id=?1 AND o.side='BUY' \
                    AND o.state IN ('FILLED','CANCELLED') \
                    AND CAST(json_extract(i.record_json,'$.unattributed_filled.raw') AS INTEGER) > 0 \
+                   AND IFNULL((SELECT json_type(e.event_json, \
+                                 '$.event.ReconcileResolved.avg_fill_price') \
+                               FROM execution_events e WHERE e.intent_id=i.intent_id \
+                                 AND json_type(e.event_json,'$.event.ReconcileResolved') \
+                                     IS 'object' \
+                               ORDER BY e.causal_seq DESC LIMIT 1), 'null') = 'null' \
                  ORDER BY i.intent_id",
             )?;
             let rows = stmt

@@ -2654,6 +2654,9 @@ impl ExecdDriver {
         account: &str,
         tick: &mut PaperTickReport,
     ) -> Result<(), DriverError> {
+        if !self.papers[paper].venue.sealed_due(now.unix_ns) {
+            return Ok(());
+        }
         for order in host.sealed_without_average(account)? {
             let intent = order.handoff.order.intent_id();
             let holding = host.book_holding(

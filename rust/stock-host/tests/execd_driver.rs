@@ -6139,7 +6139,9 @@ mod paper_audit {
         let db = rig.db(kind);
         let mut stmt = db
             .prepare(
-                "SELECT json_extract(event_json,'$.event.ReconcileResolved.avg_fill_price')                  FROM execution_events WHERE intent_id=?1 AND event_id LIKE ?2                  ORDER BY causal_seq",
+                "SELECT json_extract(event_json,'$.event.ReconcileResolved.avg_fill_price') \
+                 FROM execution_events WHERE intent_id=?1 AND event_id LIKE ?2 \
+                 ORDER BY causal_seq",
             )
             .unwrap();
         stmt.query_map([intent, &format!("{intent}:broker-average:%")], |r| {
@@ -6197,6 +6199,33 @@ mod paper_audit {
         );
         assert_eq!(rig.order_state("paper-sealed"), "FILLED");
         assert_eq!(paper_lot_events(&rig), booked, "no second booking");
+        // The runner's input (`manage.on_execution`, `runner::execution_fact`): the sealed
+        // order's own answer with the average — `FILLED`, every share, nothing remaining — the
+        // fact `starter_ladder`'s recovery tests feed the lot.
+        let records = rig.runtime().execution_events_after(0, 1_024).unwrap();
+        let restated: Vec<_> = records
+            .iter()
+            .filter(|record| record.event_id.contains(":broker-average:"))
+            .collect();
+        let [record] = restated.as_slice() else {
+            panic!("one restatement reaches the runner: {restated:?}");
+        };
+        assert_eq!(record.intent_id, "paper-sealed");
+        assert_eq!(record.state, stock_domain::execution::OrderState::Filled);
+        assert_eq!(record.cumulative_filled.raw(), SHARES);
+        assert_eq!(record.remaining.raw(), 0);
+        let stock_execution::OrderEvent::ReconcileResolved {
+            observed,
+            cumulative_filled,
+            avg_fill_price: Some(average),
+            ..
+        } = &record.event
+        else {
+            panic!("a priced answer: {:?}", record.event);
+        };
+        assert_eq!(*observed, stock_domain::execution::OrderState::Filled);
+        assert_eq!(cumulative_filled.raw(), SHARES);
+        assert_eq!((average.raw(), average.scale()), (69_934, 0));
         assert_eq!(unnamed_and_held(&rig, K::Runtime, "paper-sealed"), counted);
 
         let report = rig.tick(&mut driver, sec(45));

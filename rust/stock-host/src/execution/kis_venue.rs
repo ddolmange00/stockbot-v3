@@ -1283,6 +1283,9 @@ pub struct KisPaperVenue {
     /// this venue first asked (a balance read for one must postdate it), and the last
     /// `Unpriced` reason said of it (said once, not every tick).
     sealed: BTreeMap<String, (i64, Option<String>)>,
+    /// When the sealed BUYs waiting for an average were last listed
+    /// ([`KisPaperVenue::sealed_due`]).
+    sealed_swept: Option<i64>,
 }
 
 impl std::fmt::Debug for KisPaperVenue {
@@ -1377,6 +1380,7 @@ impl KisPaperVenue {
             faults: BTreeMap::new(),
             calendar: None,
             sealed: BTreeMap::new(),
+            sealed_swept: None,
         })
     }
 
@@ -3037,9 +3041,10 @@ impl KisPaperVenue {
     ///    hold, in one row stating its average. Otherwise `Unpriced` — a cost is never made up.
     ///
     /// The restatement carries the record's own state, broker id, cumulative and cancelled:
-    /// only the average is the evidence's. While working orders of this account wait for
-    /// their rows the question waits (the account's daily-order answer holds one date at a
-    /// time, and theirs are the orders still trading).
+    /// only the average is the evidence's. The account's daily-order answer holds one date at
+    /// a time: while working orders ask for today's rows, the dates take turns (each asked at
+    /// most every [`DAILY_CCLD_REFRESH_NS`], a request already queued not queued twice) — a
+    /// sealed order is never made to wait for a session's orders to end.
     pub fn sealed_average(
         &mut self,
         order: &OrderIntent,
@@ -3066,13 +3071,6 @@ impl KisPaperVenue {
             .entry(intent.clone())
             .or_insert((now_ns, None))
             .0;
-        if !self.row_needs.is_empty() {
-            return SealedAverage::Waiting(
-                "working orders' broker rows are asked first (the daily-order answer holds one \
-                 date)"
-                    .into(),
-            );
-        }
         let filled = record.cumulative_filled().raw();
         let market = self.paper_market();
         self.ask_ccld(&trade_date, now_ns);
@@ -3136,6 +3134,18 @@ impl KisPaperVenue {
             Err(Ok(wait)) => SealedAverage::Waiting(format!("{row_said}; {wait}")),
             Err(Err(why)) => unpriced(format!("{row_said}; {why}")),
         }
+    }
+
+    /// Whether the sealed BUYs waiting for an average are due to be listed again: every
+    /// [`DAILY_CCLD_REFRESH_NS`] (the first pass at once), the cadence their rows are asked at.
+    pub fn sealed_due(&mut self, now_ns: i64) -> bool {
+        let due = self
+            .sealed_swept
+            .is_none_or(|at| now_ns.saturating_sub(at) >= DAILY_CCLD_REFRESH_NS);
+        if due {
+            self.sealed_swept = Some(now_ns);
+        }
+        due
     }
 
     /// Whether `reason` is new for `intent` (said once, then again only when it changes).
