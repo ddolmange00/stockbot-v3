@@ -4134,61 +4134,6 @@ fn a_quiet_rest_book_is_fresh_from_its_query_and_stale_past_it() {
     );
 }
 
-/// The desk's review model (`plan/UI.md` §17) reads the three arms execd
-/// persisted for an order's life through `ShadowTradeResult`: one row per
-/// intent, the REALISTIC arm marked as the headline and equal to the ledger's
-/// fill.
-#[test]
-fn the_review_model_reads_the_three_arms_execd_persisted() {
-    let mut rig = Rig::new();
-    commit_rows(
-        &rig.lake,
-        &s1_partition(INSTRUMENT),
-        (0..10).map(|s| flat(INSTRUMENT, s)).collect(),
-    );
-    let mut driver = driver(&rig.lake);
-    rig.tick(&mut driver, sec(1) + 500_000_000);
-    rig.enter(&instrument(), &["int-review"], PRICE + 100);
-    rig.tick(&mut driver, sec(5) + 500_000_000);
-    rig.tick(&mut driver, sec(7) + 500_000_000);
-    assert_eq!(rig.order_state("int-review"), "FILLED");
-    let fills = rig.fills("int-review");
-
-    let config = stock_host::surface_http::runtime::RuntimeConfig {
-        state_dirs: vec![rig.dir.0.clone()],
-        shadow_configs: Vec::new(),
-    };
-    let (data, _) = stock_host::surface_http::runtime::review::review(
-        &config,
-        &stock_host::surface_http::briefing::NameIndex::default(),
-        Some("KR"),
-        rig.now().unix_ns / 1_000,
-    )
-    .unwrap();
-    let rows = data["shadow_results"]["rows"].as_array().unwrap();
-    assert_eq!(rows.len(), 1, "{}", data["shadow_results"]);
-    let row = &rows[0];
-    assert_eq!(row["intent_id"], "int-review");
-    assert_eq!(row["instrument_id"], INSTRUMENT);
-    assert_eq!(row["side"], "BUY");
-    let arms: Vec<&str> = row["arms"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|a| a["arm"].as_str().unwrap())
-        .collect();
-    assert_eq!(arms, ["IDEAL", "REALISTIC", "STRESSED"]);
-    let headline = &row["arms"][1];
-    assert_eq!(headline["headline"], true);
-    assert_eq!(headline["filled_qty"], fills[0].1.to_string());
-    assert_eq!(headline["avg_fill"], fills[0].2.to_string());
-    assert!(
-        data["row_defects"].as_array().unwrap().is_empty(),
-        "{}",
-        data["row_defects"]
-    );
-}
-
 // ── truth renewals (OPS-2, 2026-10-03) ─────────────────────────────────────
 
 /// One pair's stored truth, every column: what the runtime must hold after a

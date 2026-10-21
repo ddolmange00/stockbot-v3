@@ -293,7 +293,7 @@ pub fn setup_performance_with(
         })
     });
     let mut fills = json!({
-        "basis": "실체결 원장 — 러너 계좌마다 체결·청산된 로트(Shadow · 모의 · 실거래 따로). 일봉 하네스 R 이 아님",
+        "basis": "실체결 원장 — 러너 계좌마다 체결·청산된 로트(모의 · 실거래 따로). 일봉 하네스 R 이 아님",
         "r_basis": R_BASIS,
         "sample_gate": {"required": kernel::R_SAMPLE_MIN, "rule": kernel::VERDICT_RULE},
         "accounts": accounts,

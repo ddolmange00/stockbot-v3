@@ -1649,66 +1649,57 @@ fn venue_of<'v>(data: &'v Value, account: &str) -> &'v Value {
         .unwrap_or_else(|| panic!("{account} not in {}", data["accounts"]))
 }
 
-/// Two accounts in KR (the Shadow deployment's and a paper deployment's):
-/// no request fails, the default stays the Shadow account with the same book
-/// as when it was alone, `account=` reads only the named account, and an
-/// unknown account is not found.
+/// Two accounts in KR (the fixture's deployment's and a paper deployment's):
+/// no request fails. Without a paper declaration the market has no default
+/// (two undeclared accounts — `account=` names one) and both are listed; with
+/// the paper account declared it is the default (정민님 2026-10-21 — no Shadow
+/// account) and the listing is the declared accounts; `account=` reads only
+/// the named account, and an unknown account is not found.
 #[test]
-fn a_second_account_in_a_market_leaves_the_shadow_default_and_is_named_by_account() {
+fn the_declared_paper_account_is_the_default_and_account_names_another() {
     let fx = fixture();
     let names = &fx.names;
     let alone = RuntimeRead::poll(&fx.config, NOW_US);
     let alone_auto = runtime::auto(&alone, "KR", names);
     let alone_account = runtime::account(&alone, "KR", names);
     assert_eq!(alone_auto.data["account_id"], ACCOUNT_KR);
-    let shadow = venue_of(&alone_auto.data, ACCOUNT_KR);
-    assert_eq!(shadow["venue_kind"], "SHADOW");
-    assert_eq!(shadow["execution_mode"], "SHADOW");
-    assert_eq!(alone_auto.data["broker"], Value::Null);
 
     let paper = paper_deployment("PAPER");
     let mut config = fx.config.clone();
     config.state_dirs.push(paper.dir.0.clone());
-    let read = RuntimeRead::poll(&config, NOW_US);
 
-    // Default: the Shadow account, READY, the same book; both accounts listed.
+    // Undeclared: two accounts, no default, both listed.
+    let read = RuntimeRead::poll(&config, NOW_US);
+    let auto = runtime::auto(&read, "KR", names);
+    assert!(auto.data["account_id"].is_null(), "{}", auto.data);
+    assert_eq!(auto.data["accounts"].as_array().unwrap().len(), 2);
+    let listed = venue_of(&auto.data, PAPER_ACCOUNT);
+    assert_eq!(listed["venue_kind"], "KIS_PAPER");
+    assert_eq!(listed["execution_mode"], "PAPER");
+    assert_eq!(listed["execution_mode_source"], "RUNTIME_HEARTBEAT");
+
+    // Declared: the paper account is the default and the only one listed.
+    config
+        .shadow_configs
+        .push(paper_shadow_config(&paper.dir.0, 60_000));
+    let read = RuntimeRead::poll(&config, NOW_US);
     let auto = runtime::auto(&read, "KR", names);
     assert_eq!(
         auto.data["runtime_source"]["status"], "READY",
         "{}",
         auto.data["runtime_source"]
     );
-    assert_eq!(auto.data["account_id"], ACCOUNT_KR);
-    for key in [
-        "account",
-        "control",
-        "positions",
-        "valuation",
-        "today",
-        "tape",
-    ] {
-        assert_eq!(auto.data[key], alone_auto.data[key], "{key}");
-    }
-    assert_eq!(auto.data["gaps"], alone_auto.data["gaps"]);
-    assert_eq!(auto.data["accounts"].as_array().unwrap().len(), 2);
-    let listed = venue_of(&auto.data, PAPER_ACCOUNT);
-    assert_eq!(listed["venue_kind"], "KIS_PAPER");
-    assert_eq!(listed["execution_mode"], "PAPER");
-    assert_eq!(listed["execution_mode_source"], "RUNTIME_HEARTBEAT");
-    assert_eq!(venue_of(&auto.data, ACCOUNT_KR)["venue_kind"], "SHADOW");
+    assert_eq!(auto.data["account_id"], PAPER_ACCOUNT);
+    assert_eq!(auto.data["positions"], json!([]));
+    let accounts: Vec<&str> = auto.data["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|a| a["account_id"].as_str())
+        .collect();
+    assert_eq!(accounts, [PAPER_ACCOUNT]);
     let account = runtime::account(&read, "KR", names);
-    assert_eq!(account.data["account_id"], ACCOUNT_KR);
-    for key in [
-        "account",
-        "lots",
-        "orders",
-        "fills",
-        "reservations",
-        "gaps",
-        "combined",
-    ] {
-        assert_eq!(account.data[key], alone_account.data[key], "{key}");
-    }
+    assert_eq!(account.data["account_id"], PAPER_ACCOUNT);
     // The US market is untouched by a KR account.
     assert_eq!(
         runtime::auto(&read, "US", names).data["account_id"],
@@ -1723,14 +1714,10 @@ fn a_second_account_in_a_market_leaves_the_shadow_default_and_is_named_by_accoun
     assert_eq!(
         data["positions"],
         json!([]),
-        "the Shadow position is not the paper account's"
+        "the fixture account's position is not the paper account's"
     );
     assert_eq!(data["runtime_source"]["status"], "READY");
-    assert_eq!(
-        data["broker"],
-        json!({"broker_cash": null, "broker_cash_as_of": null, "broker_order_id": null,
-               "unknown_orders": null, "reconcile_divergence": null})
-    );
+    assert!(data["broker"].is_object(), "{}", data["broker"]);
     let gap_fields: Vec<&str> = data["gaps"]
         .as_array()
         .unwrap()
@@ -1755,15 +1742,7 @@ fn a_second_account_in_a_market_leaves_the_shadow_default_and_is_named_by_accoun
     assert_eq!(data["fills"], json!([]));
     assert_eq!(data["combined"], Value::Null);
     assert!(data["combined_blank_reason"].is_string());
-    assert!(
-        !data["gaps"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|g| g["field"] == "broker_account"),
-        "a paper account is not called a Shadow book"
-    );
-    // account= naming the Shadow account is the default's book, read on request.
+    // account= naming the fixture's account reads its own book, as alone.
     let (data, _) =
         runtime::account_named(&config, names, Some("KR"), Some(ACCOUNT_KR), NOW_US).unwrap();
     assert_eq!(data["lots"], alone_account.data["lots"]);
@@ -1784,13 +1763,13 @@ fn a_second_account_in_a_market_leaves_the_shadow_default_and_is_named_by_accoun
     drop(paper);
 
     // A mode string outside the vocabulary is UNKNOWN with the raw string, and
-    // it never becomes the default.
+    // two undeclared accounts leave no default.
     let odd = paper_deployment("YOLO");
     let mut config = fx.config.clone();
     config.state_dirs.push(odd.dir.0.clone());
     let read = RuntimeRead::poll(&config, NOW_US);
     let auto = runtime::auto(&read, "KR", names);
-    assert_eq!(auto.data["account_id"], ACCOUNT_KR);
+    assert!(auto.data["account_id"].is_null(), "{}", auto.data);
     let listed = venue_of(&auto.data, PAPER_ACCOUNT);
     assert_eq!(listed["venue_kind"], "UNKNOWN");
     assert_eq!(listed["execution_mode"], "YOLO");
@@ -1798,8 +1777,9 @@ fn a_second_account_in_a_market_leaves_the_shadow_default_and_is_named_by_accoun
 }
 
 /// Two KR accounts in one deployment: the process-wide heartbeat mode is not
-/// pinned on either; the one with SHADOW orders is the default, the other is
-/// UNKNOWN with the reason.
+/// pinned on either (the one without orders is UNKNOWN with the reason), and
+/// without a paper declaration neither is the default; named, the
+/// undetermined account is not presented as a Shadow book.
 #[test]
 fn a_heartbeat_mode_is_not_spread_over_two_accounts_of_one_deployment() {
     let mut fx = fixture();
@@ -1807,7 +1787,14 @@ fn a_heartbeat_mode_is_not_spread_over_two_accounts_of_one_deployment() {
         .initialize(&stock_execution::AccountKey::new("KR-ACCT-2", MarketId::Kr).unwrap());
     let read = RuntimeRead::poll(&fx.config, NOW_US);
     let auto = runtime::auto(&read, "KR", &fx.names);
-    assert_eq!(auto.data["account_id"], ACCOUNT_KR);
+    assert!(auto.data["account_id"].is_null(), "{}", auto.data);
+    assert!(
+        auto.data["broker_blank_reason"]
+            .as_str()
+            .is_some_and(|why| why.contains("account=")),
+        "{}",
+        auto.data
+    );
     let first = venue_of(&auto.data, ACCOUNT_KR);
     assert_eq!(
         (
@@ -1826,9 +1813,7 @@ fn a_heartbeat_mode_is_not_spread_over_two_accounts_of_one_deployment() {
             .contains("귀속할 수 없고"),
         "{second}"
     );
-    // The default model of the market still reads as the Shadow book …
-    assert_eq!(auto.data["broker"], Value::Null);
-    // … and the undetermined account, named, is not presented as one.
+    // The undetermined account, named, is not presented as a Shadow book.
     let (data, _) =
         runtime::account_named(&fx.config, &fx.names, Some("KR"), Some("KR-ACCT-2"), NOW_US)
             .unwrap();
@@ -2007,12 +1992,12 @@ fn write_status(
     assert_eq!(file.step(statuses, true, at), None);
 }
 
-/// `ui.runtime_paper.v1` and `ui.runtime_venue_compare.v1` over a Shadow
-/// deployment and a paper deployment: execd's status file (absent, fresh,
-/// stale, DISABLED), broker cash, unknown orders, divergence, the contest
-/// conditions over planted broker fills, and the Shadow comparison.
+/// `ui.runtime_paper.v1` over the fixture's deployment and a paper
+/// deployment: execd's status file (absent, fresh, stale, DISABLED), broker
+/// cash, unknown orders, divergence and the contest conditions over planted
+/// broker fills.
 #[test]
-fn the_paper_models_read_execds_status_the_fills_and_the_shadow_book() {
+fn the_paper_model_reads_execds_status_and_the_fills() {
     let fx = fixture();
     let names = &fx.names;
     let paper = paper_deployment("PAPER");
@@ -2310,57 +2295,12 @@ fn the_paper_models_read_execds_status_the_fills_and_the_shadow_book() {
             .contains("DISABLED")
     );
 
-    // The Shadow comparison: the same scenario's entry price, holdings by side.
-    let (cmp, _) =
-        runtime::paper::venue_compare_for(&config, names, Some("KR"), Some(PAPER_ACCOUNT), NOW_US)
-            .unwrap();
-    paper_golden(
-        "runtime_venue_compare_kr",
-        runtime::paper::venue_compare_for(&config, names, Some("KR"), Some(PAPER_ACCOUNT), NOW_US),
-        &fx.world.dir.0,
-        &paper.dir.0,
-    );
-    assert_eq!(cmp["account_id"], PAPER_ACCOUNT);
-    assert_eq!(cmp["paper"]["account_id"], PAPER_ACCOUNT);
-    assert_eq!(cmp["shadow"]["account_id"], ACCOUNT_KR, "{cmp}");
-    assert_eq!(cmp["shadow_blank_reason"], Value::Null);
-    reasoned("runtime_venue_compare_kr", &cmp);
-    let entries = cmp["entries"].as_array().unwrap();
-    assert_eq!(entries.len(), 1, "{}", cmp["entries"]);
-    assert_eq!(entries[0]["scenario_id"], shadow_scenario.as_str());
-    // (10 × (p+30) + 20 × (p+60)) / 30 − p = 50.
-    assert_eq!(entries[0]["price_diff"], "50.0000");
-    assert_eq!(entries[0]["paper"]["fills"], 2);
-    let shadow_held = cmp["holdings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|h| h["instrument_id"] == shadow_instrument.as_str())
-        .unwrap();
-    assert_eq!(shadow_held["presence"], "SHADOW_ONLY");
-    assert_eq!(shadow_held["paper_qty"], Value::Null);
-    assert!(cmp["shadow"]["fills_today"]["fills"].is_i64());
-    assert!(cmp["fills_today_diff"]["value"].is_i64());
-    if cmp["paper"]["nav"]["value"].is_null() {
-        assert_eq!(
-            cmp["nav_diff"]["value"],
-            Value::Null,
-            "never a zero difference"
-        );
-        assert!(cmp["nav_diff"]["blank_reason"].is_string());
-    }
-    // The Shadow account named: no other Shadow account to set beside it.
-    let (cmp, _) =
-        runtime::paper::venue_compare_for(&config, names, Some("KR"), Some(ACCOUNT_KR), NOW_US)
-            .unwrap();
-    assert_eq!(cmp["shadow"], Value::Null);
-    assert!(cmp["shadow_blank_reason"].is_string());
     assert!(matches!(
         runtime::paper::paper_for(&config, names, Some("KR"), Some("NOPE"), NOW_US),
         Err(runtime::Refused::NotFound(_))
     ));
     assert!(matches!(
-        runtime::paper::venue_compare_for(&config, names, Some("KR"), Some(""), NOW_US),
+        runtime::paper::paper_for(&config, names, Some("KR"), Some(""), NOW_US),
         Err(runtime::Refused::Invalid("INVALID_ACCOUNT", _))
     ));
     drop(paper);
@@ -2690,8 +2630,9 @@ fn the_paper_accounts_model_reads_the_runners_status_file() {
 /// The deployed layout: the paper account beside the Shadow account in one
 /// runtime. Before its first order the heartbeat cannot be pinned on it, so
 /// only the `shadow_config.v1` `paper[]` declaration says it is the KIS paper
-/// venue; the Shadow default is unchanged, the paper models read it, and an
-/// order of another mode contradicts the declaration.
+/// venue and the default account (정민님 2026-10-21 — no Shadow account), the
+/// paper model reads it, and an order of another mode contradicts the
+/// declaration.
 #[test]
 fn a_declared_paper_account_in_the_shadow_deployment_is_the_paper_venue() {
     let mut fx = fixture();
@@ -2704,31 +2645,27 @@ fn a_declared_paper_account_in_the_shadow_deployment_is_the_paper_venue() {
     let auto = runtime::auto(&read, "KR", names);
     assert_eq!(venue_of(&auto.data, PAPER_ACCOUNT)["venue_kind"], "UNKNOWN");
 
-    // Declared: KIS_PAPER by the declaration; the Shadow default stays.
+    // Declared: KIS_PAPER by the declaration, the default and the only one listed.
     let mut config = fx.config.clone();
     config
         .shadow_configs
         .push(paper_shadow_config(&fx.world.dir.0, 60_000));
     let read = RuntimeRead::poll(&config, NOW_US);
     let auto = runtime::auto(&read, "KR", names);
-    assert_eq!(auto.data["account_id"], ACCOUNT_KR);
+    assert_eq!(auto.data["account_id"], PAPER_ACCOUNT);
     let listed = venue_of(&auto.data, PAPER_ACCOUNT);
     assert_eq!(listed["venue_kind"], "KIS_PAPER", "{listed}");
     assert_eq!(listed["execution_mode"], "PAPER");
     assert_eq!(listed["execution_mode_source"], "SHADOW_CONFIG");
-    assert_eq!(venue_of(&auto.data, ACCOUNT_KR)["venue_kind"], "SHADOW");
+    assert_eq!(auto.data["accounts"].as_array().unwrap().len(), 1);
     let (portfolio, _) =
         runtime::review::portfolio_for(&config, names, Some("KR"), None, NOW_US).unwrap();
-    assert_eq!(portfolio["account"]["account_id"], ACCOUNT_KR);
+    assert_eq!(portfolio["account"]["account_id"], PAPER_ACCOUNT);
     let (data, _) =
         runtime::paper::paper_for(&config, names, Some("KR"), Some(PAPER_ACCOUNT), NOW_US).unwrap();
     assert_eq!(data["venue_kind"], "KIS_PAPER");
     assert_eq!(data["venue"]["status"], "NOT_REPORTED");
     assert_eq!(data["contest"]["contest_id"], "hantoo_mtb_2026", "{data}");
-    let (cmp, _) =
-        runtime::paper::venue_compare_for(&config, names, Some("KR"), Some(PAPER_ACCOUNT), NOW_US)
-            .unwrap();
-    assert_eq!(cmp["shadow"]["account_id"], ACCOUNT_KR);
 
     // An order of another mode on the declared account: UNKNOWN with why.
     {
@@ -2855,10 +2792,7 @@ async fn the_server_serves_runner_models_as_runtime_source() {
         .await;
         assert_eq!(status, 422);
     }
-    for (route, schema) in [
-        ("paper", "ui.runtime_paper.v1"),
-        ("venue-compare", "ui.runtime_venue_compare.v1"),
-    ] {
+    for (route, schema) in [("paper", "ui.runtime_paper.v1")] {
         let (status, body) = get(
             addr,
             &format!("/api/v1/runtime/{route}?market=KR&account={ACCOUNT_KR}"),

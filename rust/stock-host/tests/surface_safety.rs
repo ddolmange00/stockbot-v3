@@ -204,9 +204,10 @@ fn kill_and_pause_are_the_runners_rows_per_account() {
 
     // KR killed (the runner's reason and actor), US paused with the kill off.
     assert_eq!(data["kill"]["source"], "RUST_RUNTIME");
-    // One account per market: each is its market's Shadow account (the headline's scope).
-    assert_eq!(data["kill"]["scope"], "SHADOW");
-    assert_eq!(data["entry"]["scope"], "SHADOW");
+    // One account per market and no order account declared: each is its market's default
+    // account (the headline's scope).
+    assert_eq!(data["kill"]["scope"], "ORDER_ACCOUNTS");
+    assert_eq!(data["entry"]["scope"], "ORDER_ACCOUNTS");
     assert_eq!(data["kill"]["other_venues"], json!([]));
     assert_eq!(data["kill"]["active"], true, "{}", data["kill"]);
     let kr = account(&data["kill"], "KR");
@@ -336,10 +337,11 @@ fn an_unread_runner_is_unknown_never_off() {
 }
 
 /// A second account of a market (a KIS paper account in the same database) is never
-/// folded into the Shadow headline: with no single Shadow account the headline is
-/// unknown with the reason, and the killed account keeps its own row and alert code.
+/// folded into the headline: with no paper declaration and two accounts the market has no
+/// default account, the headline is unknown with the reason, and the killed account keeps
+/// its own row and alert code.
 #[test]
-fn a_second_account_is_not_folded_into_the_shadow_headline() {
+fn a_second_undeclared_account_is_not_folded_into_the_headline() {
     let temp = Temp::new();
     let mut runtime = controlled(&temp);
     runtime
@@ -358,22 +360,25 @@ fn a_second_account_is_not_folded_into_the_shadow_headline() {
     apply_runtime(&mut safety, &read);
     reasoned(&safety);
     let kill = &safety.data["kill"];
-    // KR has two accounts and neither venue is stated: no KR Shadow account can be
-    // named, so the headline is not a merge of the two — it is unknown, and says why.
+    // KR has two accounts and no paper declaration: no KR default account can be named,
+    // so the headline is not a merge of the two — it is unknown, and says why.
     assert_eq!(kill["active"], Value::Null, "{kill}");
     assert!(
-        kill["blank_reason"].as_str().unwrap().contains("Shadow"),
+        kill["blank_reason"]
+            .as_str()
+            .unwrap()
+            .contains("모의 계좌를 정할 수 없음"),
         "{kill}"
     );
     for id in ["KR", "KR-PAPER-1"] {
         let row = account(kill, id);
-        assert_eq!(row["shadow"], false, "{id}");
+        assert_eq!(row["order_account"], false, "{id}");
         assert_eq!(row["venue_kind"], "UNKNOWN", "{id}");
     }
-    assert_eq!(account(kill, "US")["shadow"], true);
+    assert_eq!(account(kill, "US")["order_account"], true);
     assert_eq!(kill["other_venues"][0]["venue_kind"], "UNKNOWN");
     assert_eq!(kill["other_venues"][0]["active"], true);
-    // The killed KR account's alert names its venue, not the market's Shadow headline.
+    // The killed KR account's alert names its venue, not the headline.
     assert!(codes(&safety).contains(&"KILL_SWITCH_ON:KR:UNKNOWN".to_string()));
     assert!(codes(&safety).contains(&"ENTRY_PAUSED:US".to_string()));
 }

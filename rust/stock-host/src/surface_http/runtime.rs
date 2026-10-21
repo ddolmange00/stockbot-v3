@@ -1,5 +1,5 @@
 //! Runner-source read models (`plan/UI.md` §16, `source.kind = "RUNTIME"`):
-//! the Rust Shadow runner's state, read through [`read`] — never written.
+//! the Rust runner's state, read through [`read`] — never written.
 //!
 //! | model | route | built |
 //! |---|---|---|
@@ -11,7 +11,7 @@
 //! | `ui.lists.v1` | `/api/v1/lists?market=` | request time ([`lists`] — the owner's interest list, the runner's watch and candidate lists and today's moves between them in one read, DESK-1018 C9) |
 //! | `ui.runtime_observations.v1` | `/api/v1/runtime/observations?market=[&days=]` | request time ([`observations`] — the runner's tick-only observations, `runner_observations.v1`) |
 //! | `ui.runtime_gates.v1` | `/api/v1/runtime/gates?market=` | request time ([`gates`] — the runner's gate preview now, `GATE_PREVIEW` rows of `runner_observations.v1`) |
-//! | `ui.runtime_paper.v1` · `ui.runtime_venue_compare.v1` · `ui.runtime_paper_accounts.v1` | `/api/v1/runtime/paper?market=&account=` · `/api/v1/runtime/venue-compare?market=&account=` · `/api/v1/runtime/paper-accounts` | request time ([`paper`]) |
+//! | `ui.runtime_paper.v1` · `ui.runtime_paper_accounts.v1` | `/api/v1/runtime/paper?market=&account=` · `/api/v1/runtime/paper-accounts` | request time ([`paper`]) |
 //! | `ui.runtime_live_accounts.v1` | `/api/v1/runtime/live-accounts` | request time ([`live`] — the declared live accounts and the live execd's status: ON, the six ON prerequisites, the venue) |
 //! | `ui.runtime_live_book.v1` | `/api/v1/runtime/live-book?account=` | request time ([`live_book`] — one live account's holdings by lot with each lot's book, its execd's orders and fills, Toss's side of each, the backup stops, the runner's P&L; where the two sides disagree, both) |
 //! | `ui.runtime_lane.v1` · `ui.runtime_candidate.v1` · `ui.runtime_position.v1` · `ui.runtime_no_trade.v1` | request time | [`lane`], [`candidate`], [`position`], [`no_trade`] |
@@ -22,9 +22,12 @@
 //! runner does not persist is a `gaps[]` entry, and a section whose source
 //! could not be read is `null` with its reason (never an empty list or a 0).
 //! Capital is per market: a market model carries that market's account rows
-//! only — by default its Shadow account; `accounts[]` lists every account of
-//! the market with the venue its stored facts state ([`RuntimeRead::venue`]),
-//! and `account=` selects another (e.g. a KIS paper account).
+//! only — by default its paper account (the first declared `paper` account
+//! of the market; there is no Shadow account, 정민님 2026-10-21); `accounts[]`
+//! lists the market's declared order accounts (every account of the market
+//! when the deployment declares none) with the venue its stored facts state
+//! ([`RuntimeRead::venue`]), and `account=` selects another (e.g. a live
+//! account).
 
 pub mod alert_feed;
 pub mod attribution;
@@ -613,11 +616,13 @@ impl RuntimeRead {
     /// why there is none.
     ///
     /// `named` = the request's `account=` (that account of `market`, or why
-    /// not). Without it the market's Shadow account: the only account of the
-    /// market unless its venue is known to be another (a market with one
-    /// account reads as it always did), else the one account whose venue is
-    /// `SHADOW` — several accounts never refuse the model, they leave the
-    /// choice to `account=` when no single Shadow account stands out.
+    /// not). Without it the market's paper account (정민님 2026-10-21 — no
+    /// Shadow account): the first `paper` account the deployment declares for
+    /// the market ([`InstrumentMap::paper`] order) that a deployment holds;
+    /// with no paper declaration, the market's only account that is not a
+    /// declared live one (a deployment that declares nothing reads its one
+    /// account as it always did). Several undeclared accounts never refuse the
+    /// model, they leave the choice to `account=`.
     pub fn select_account(
         &self,
         market: &str,
@@ -630,59 +635,66 @@ impl RuntimeRead {
                 .find(|(_, a)| a.account_id == id)
                 .ok_or_else(|| format!("{} 계좌 {id} 없음", market_word(market)));
         }
+        let paper = self.instruments.paper.iter().find_map(|decl| {
+            found
+                .iter()
+                .copied()
+                .find(|(_, a)| a.account_id == decl.account_id)
+        });
+        if let Some(paper) = paper {
+            return Ok(paper);
+        }
         let listed = |rows: &[(usize, &read::Account)]| {
             rows.iter()
                 .map(|(index, a)| format!("{}({})", a.account_id, self.venue(*index, a).kind))
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        match found.as_slice() {
-            [] => Err(format!(
-                "{} Shadow 계좌가 열린 러너 배포 없음",
+        let undeclared: Vec<(usize, &read::Account)> = found
+            .iter()
+            .copied()
+            .filter(|(_, a)| !self.instruments.is_live(&a.account_id))
+            .collect();
+        match undeclared.as_slice() {
+            [one] => Ok(*one),
+            [] if found.is_empty() => Err(format!(
+                "{} 모의 계좌가 열린 러너 배포 없음",
                 market_word(market)
             )),
-            [(index, account)] => match self.venue(*index, account).kind {
-                "SHADOW" | "UNKNOWN" => Ok((*index, account)),
-                _ => Err(format!(
-                    "{} Shadow 계좌 없음 — 이 시장 계좌는 {} 뿐, account= 로 지정",
-                    market_word(market),
-                    listed(&found)
-                )),
-            },
-            _ => {
-                let shadow: Vec<(usize, &read::Account)> = found
-                    .iter()
-                    .copied()
-                    .filter(|(index, a)| self.venue(*index, a).kind == "SHADOW")
-                    .collect();
-                match shadow.as_slice() {
-                    [one] => Ok(*one),
-                    [] => Err(format!(
-                        "{} Shadow 계좌를 정할 수 없음 — 계좌 {}; account= 로 지정",
-                        market_word(market),
-                        listed(&found)
-                    )),
-                    _ => Err(format!(
-                        "{} Shadow 계좌가 여럿 — {}; account= 로 지정",
-                        market_word(market),
-                        listed(&shadow)
-                    )),
-                }
-            }
+            [] => Err(format!(
+                "{} 모의 계좌 없음 — 이 시장 계좌는 실거래 {} 뿐, account= 로 지정",
+                market_word(market),
+                listed(&found)
+            )),
+            _ => Err(format!(
+                "{} 모의 계좌를 정할 수 없음 — 배포 설정에 모의 선언 없음, 계좌 {}; account= 로 지정",
+                market_word(market),
+                listed(&found)
+            )),
         }
     }
 
-    /// The market's default (Shadow) account ([`RuntimeRead::select_account`]).
+    /// The market's default (paper) account ([`RuntimeRead::select_account`]).
     fn account_of(&self, market: &str) -> Result<(usize, &read::Account), String> {
         self.select_account(market, None)
     }
 
-    /// `accounts[]` of a market model: every account of `market` with what
-    /// the stored facts say it trades through.
+    /// `accounts[]` of a market model: the declared order accounts of
+    /// `market` (`paper` · `live` — a retired Shadow account's rows stay in the
+    /// runtime's tables and are not listed), or every account of the market
+    /// when the deployment declares none, with what the stored facts say it
+    /// trades through.
     fn accounts_json(&self, market: &str) -> Value {
+        let found = self.market_accounts(market);
+        let declared = |a: &read::Account| {
+            self.instruments.paper_decl(&a.account_id).is_some()
+                || self.instruments.is_live(&a.account_id)
+        };
+        let any_declared = found.iter().any(|(_, a)| declared(a));
         Value::Array(
-            self.market_accounts(market)
+            found
                 .into_iter()
+                .filter(|(_, a)| !any_declared || declared(a))
                 .map(|(index, account)| {
                     let venue = self.venue(index, account);
                     json!({
@@ -2610,13 +2622,13 @@ fn tape_json(read: &RuntimeRead, scope: &MarketScope<'_>) -> Value {
     json!({"issued_seq": facts.issued_seq, "runs": runs})
 }
 
-/// `ui.runtime_auto.v1` for `market` and its Shadow account.
+/// `ui.runtime_auto.v1` for `market` and its default (paper) account.
 pub fn auto(read: &RuntimeRead, market: &str, names: &NameIndex) -> ModelOutput {
     auto_for(read, market, None, names)
 }
 
 /// `ui.runtime_auto.v1` for `market` and the account `pick` (`None` = the
-/// market's Shadow account, [`RuntimeRead::select_account`]). The
+/// market's default (paper) account, [`RuntimeRead::select_account`]). The
 /// candidates, lanes and no-trade records are the market's (the runtime keeps
 /// no account on a candidate); the account, control, positions, today, the
 /// timeline's fills and the tape are the selected account's.
@@ -2897,9 +2909,9 @@ pub fn account_with_fx(
 
 /// `ui.runtime_account.v1` for `market` and the account `pick`
 /// ([`auto_for`]). With `fx` (the market's default account only) `combined`
-/// is the display-only KR+US sum of the two Shadow accounts; a picked
+/// is the display-only KR+US sum of the two markets' default accounts; a picked
 /// account's model carries no sum (`fx` · `combined` `null`, the reason in
-/// `combined_blank_reason`) — that sum is the Shadow books', not this
+/// `combined_blank_reason`) — that sum is the default accounts', not this
 /// account's.
 fn account_model(
     read: &RuntimeRead,
@@ -3159,7 +3171,7 @@ fn account_model(
             data.insert(
                 "combined_blank_reason".into(),
                 Value::from(
-                    "계좌 지정 조회 — 국장+미장 표시용 합산은 두 시장 Shadow 계좌의 것이라 기본 조회(account 없이)에만 실음",
+                    "계좌 지정 조회 — 국장+미장 표시용 합산은 두 시장 기본(모의) 계좌의 것이라 기본 조회(account 없이)에만 실음",
                 ),
             );
         }

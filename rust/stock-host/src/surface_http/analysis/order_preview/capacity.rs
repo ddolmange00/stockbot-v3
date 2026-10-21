@@ -4,10 +4,13 @@
 //!
 //! | side · lane | capacity | source |
 //! |---|---|---|
-//! | `BUY` · Shadow | the runtime ledger's free cash (`execution_accounts.cash_raw` — not reserved, not deployed, not open fee basis: preflight check 11's) | [`SHADOW_LEDGER_CASH`] |
 //! | `BUY` · paper · live | the orderable cash its execd last published (its status file, the preview's `broker_cash`), only while `usable_now` — else [`CASH_STALE`] | [`EXECD_BROKER_CASH`] |
-//! | `SELL` · Shadow · paper | the book's holding — the lot's shares (or every lot of the instrument) in an open phase — less the sells of ours not ended on it (ordered less filled: working, cancelling, unknown all hold shares) | [`BOOK_HOLDING_LESS_WORKING_SELLS`] |
+//! | `SELL` · paper | the book's holding — the lot's shares (or every lot of the instrument) in an open phase — less the sells of ours not ended on it (ordered less filled: working, cancelling, unknown all hold shares) | [`BOOK_HOLDING_LESS_WORKING_SELLS`] |
 //! | `SELL` · live | the smaller of that and Toss's own `sellable_quantity` as the broker view last read it — a broker view that is stale or did not read the symbol is [`SELLABLE_UNKNOWN`] | [`BOOK_AND_TOSS_SELLABLE`] |
+//!
+//! Preflight check 11's cap on every lane is the runtime ledger's free cash
+//! (`execution_accounts.cash_raw` — not reserved, not deployed, not open fee basis), [`ledger`],
+//! source [`LEDGER_CASH`].
 //!
 //! Every read is read-only and fails closed: a file or row that does not read is the capacity's
 //! cause, never zero.
@@ -26,18 +29,18 @@ use crate::legacy_import::py::rfc3339_micros;
 use crate::surface_http::materializer::Store;
 use crate::surface_http::runtime::read::{self as runtime_read, InstrumentMap};
 
-/// `BUY` · Shadow: the runtime ledger's free cash.
-pub const SHADOW_LEDGER_CASH: &str = "SHADOW_LEDGER_CASH";
+/// The runtime ledger's free cash (preflight check 11's cap, [`ledger`]).
+pub const LEDGER_CASH: &str = "LEDGER_CASH";
 /// `BUY` · paper · live: the orderable cash the execd last published.
 pub const EXECD_BROKER_CASH: &str = "EXECD_BROKER_CASH";
-/// `SELL` · Shadow · paper: the book's holding less our sells not ended.
+/// `SELL` · paper: the book's holding less our sells not ended.
 pub const BOOK_HOLDING_LESS_WORKING_SELLS: &str = "BOOK_HOLDING_LESS_WORKING_SELLS";
 /// `SELL` · live: the smaller of the book's and Toss's sellable quantity.
 pub const BOOK_AND_TOSS_SELLABLE: &str = "BOOK_AND_TOSS_SELLABLE";
 
 /// What [`read`] reads for.
 pub struct Ask<'a> {
-    /// `SHADOW` · `PAPER` · `LIVE`.
+    /// `PAPER` · `LIVE`.
     pub lane: &'a str,
     /// The order account.
     pub account: &'a str,
@@ -94,10 +97,6 @@ pub fn read(
 ) -> Result<Capacity, Refusal> {
     let now = rfc3339_micros(now_ns.div_euclid(1_000));
     match (ask.side, ask.lane) {
-        (Side::Buy, "SHADOW") => {
-            let conn = runtime(state_dir).map_err(|why| (CASH_UNKNOWN, why))?;
-            ledger_cash(&conn, ask.account, now).map_err(|why| (CASH_UNKNOWN, why))
-        }
         (Side::Buy, lane) => {
             let (cell, why, _) =
                 super::broker_cash(store, lane, ask.account, ask.currency(), now_ns);
@@ -160,7 +159,7 @@ fn runtime(state_dir: &Path) -> Result<Connection, String> {
     })
 }
 
-/// The Shadow ledger's free cash of `account`.
+/// The runtime ledger's free cash of `account`.
 fn ledger_cash(conn: &Connection, account: &str, now: Option<String>) -> Result<Capacity, String> {
     let row = conn
         .query_row(
@@ -182,7 +181,7 @@ fn ledger_cash(conn: &Connection, account: &str, now: Option<String>) -> Result<
     Ok(Capacity {
         amount: Fixed::new(raw, scale).map_err(|error| error.to_string())?,
         unit: if currency == "KRW" { "KRW" } else { "USD" },
-        source: SHADOW_LEDGER_CASH,
+        source: LEDGER_CASH,
         as_of: now,
     })
 }

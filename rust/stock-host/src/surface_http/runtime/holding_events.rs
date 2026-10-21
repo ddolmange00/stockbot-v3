@@ -188,7 +188,7 @@ fn read_home(
     });
     let not_serving = match &heartbeat {
         None => {
-            Some("runtime_heartbeat 행 없음 — Shadow 러너가 이 폴더에서 기동된 적 없음".to_string())
+            Some("runtime_heartbeat 행 없음 — 러너가 이 폴더에서 기동된 적 없음".to_string())
         }
         Some(h) if now_ns.saturating_sub(h.sent_at_ns) > HEARTBEAT_STALE_AFTER_NS => Some(format!(
             "러너 heartbeat 가 {} 이후 멈춤(기준 {}초) — 러너 미가동, 마지막 장부를 오늘의 보유로 쓰지 않음",

@@ -594,7 +594,6 @@ fn golden_portfolio_and_review_for_both_markets() {
     assert_eq!(us["data"]["sessions"]["rows"], json!([]));
     assert_eq!(us["data"]["attribution"]["reconciled"], true);
     assert_eq!(us_review["data"]["closed_trades"], json!([]));
-    assert_eq!(us_review["data"]["shadow_results"]["rows"], json!([]));
     assert_eq!(us_review["data"]["trials"]["rows"], json!([]));
 
     // Every zone that still misses a producer names it. P1 misses none since
@@ -675,7 +674,7 @@ fn an_unconfigured_or_unknown_market_is_said_not_emptied() {
     assert!(data["holdings"].is_null() && data["sessions"].is_null());
     assert!(data["blank_reason"].is_string());
     let (data, _) = review::review(&empty, &names, Some("US"), NOW_US).unwrap();
-    assert!(data["closed_trades"].is_null() && data["shadow_results"].is_null());
+    assert!(data["closed_trades"].is_null() && data["sessions"].is_null());
     assert!(data["blank_reason"].is_string());
     assert!(matches!(
         review::review(&empty, &names, Some("JP"), NOW_US),
@@ -823,14 +822,26 @@ async fn the_server_serves_portfolio_and_review_as_runtime_source() {
     running.stop().await.unwrap();
 }
 
-/// A paper (모의투자) account opened beside a market's Shadow account never
-/// empties the portfolio and review tabs: the default is the market's one
-/// account whose orders say `SHADOW` (the account models' rule,
-/// `RuntimeRead::select_account`), `account=` names another, and a market
-/// whose accounts do not single out a Shadow one says so instead of guessing.
+/// The default account of the portfolio and review tabs is the market's
+/// declared paper (모의투자) account (정민님 2026-10-21 — no Shadow account; the
+/// account models' rule, `RuntimeRead::select_account`), `account=` names
+/// another, and a market with several accounts but no paper declaration says
+/// so instead of guessing.
 #[test]
-fn a_paper_account_beside_the_shadow_one_leaves_the_shadow_account_the_default() {
+fn the_declared_paper_account_is_the_default_and_account_names_another() {
     let mut fx = fixture();
+    let declared = fx.world.dir.0.join("paper_shadow_config.json");
+    std::fs::write(
+        &declared,
+        serde_json::to_vec_pretty(&json!({
+            "schema": "shadow_config.v1",
+            "instruments": [],
+            "paper": [{"account_id": "KR-PAPER-1", "market": "KR"}],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fx.config.shadow_configs.push(declared);
     let now = fx.world.tick();
     let paper_kr =
         stock_execution::AccountKey::new("KR-PAPER-1", stock_domain::market::MarketId::Kr).unwrap();
@@ -845,20 +856,15 @@ fn a_paper_account_beside_the_shadow_one_leaves_the_shadow_account_the_default()
         .initialize_execution_account(&paper_us, Money::new(1_500_000, 2).unwrap(), now)
         .unwrap();
 
-    // KR: the Shadow account's orders say SHADOW, the paper account has none.
+    // KR: the declared paper account is the default; `account=` names the other.
     let (data, _) = review::portfolio(&fx.config, &fx.names, Some("KR"), NOW_US).unwrap();
-    assert_eq!(data["account"]["account_id"], ACCOUNT_KR, "{data}");
-    let (data, _) = review::review(&fx.config, &fx.names, Some("KR"), NOW_US).unwrap();
-    assert_eq!(data["account_id"], ACCOUNT_KR, "{data}");
-    let (data, _) = review::portfolio_for(
-        &fx.config,
-        &fx.names,
-        Some("KR"),
-        Some("KR-PAPER-1"),
-        NOW_US,
-    )
-    .unwrap();
     assert_eq!(data["account"]["account_id"], "KR-PAPER-1", "{data}");
+    let (data, _) = review::review(&fx.config, &fx.names, Some("KR"), NOW_US).unwrap();
+    assert_eq!(data["account_id"], "KR-PAPER-1", "{data}");
+    let (data, _) =
+        review::portfolio_for(&fx.config, &fx.names, Some("KR"), Some(ACCOUNT_KR), NOW_US)
+            .unwrap();
+    assert_eq!(data["account"]["account_id"], ACCOUNT_KR, "{data}");
     // `account=` as the account models take it: unknown is nothing by that
     // id (404), blank is out of contract (422).
     for read in [review::review_for, review::portfolio_for] {
@@ -874,8 +880,8 @@ fn a_paper_account_beside_the_shadow_one_leaves_the_shadow_account_the_default()
         ));
     }
 
-    // US: neither account has an order and the heartbeat cannot be pinned
-    // on one of two — no default, and the reason says how to name one.
+    // US: two accounts and no paper declaration — no default, and the reason
+    // says how to name one.
     let (data, _) = review::portfolio(&fx.config, &fx.names, Some("US"), NOW_US).unwrap();
     assert!(data["account"].is_null(), "{data}");
     assert!(

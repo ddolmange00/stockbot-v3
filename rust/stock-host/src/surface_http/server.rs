@@ -42,7 +42,6 @@
 //! | `GET /api/v1/runtime/alert-feed?market=KR\|US` | `ui.alert_feed.v1` — the desk alert centre: the market's state transitions of the last seven days derived from the runner's stores and the lake's filing lists (protective sells, holding events, candidate moves, interest filings), ×N folded and in four tiers, read on request and polled by the desk shell — no `/ws/v1` topic ([`super::runtime::alert_feed`], DESK-1018 C4) |
 //! | `GET /api/v1/lists?market=KR\|US` | `ui.lists.v1` — the desk's three lists in one read: the owner's interest list (the desk ledger, its state), the runner's watch and today's candidate lists (`runner_candidate_lists` generation 28: scores and the registry's reasons, the scenario's E / X / H, the distance to entry and stop, the expiry), today's moves between them, and per symbol the alert centre's latest alert, the KRX designation, the quote, the newest filing and the next earnings date, read on request ([`super::runtime::lists`], DESK-1018 C9) |
 //! | `GET /api/v1/runtime/paper?market=KR\|US&account=` | `ui.runtime_paper.v1` — a paper (모의투자) account's venue status, broker cash, unknown orders, reconcile divergence and contest conditions, read on request (blank `422`, unknown `404`; [`super::runtime::paper`]) |
-//! | `GET /api/v1/runtime/venue-compare?market=KR\|US&account=` | `ui.runtime_venue_compare.v1` — the market's Shadow account beside the named paper account, read on request (same `account=` rule) |
 //! | `GET /api/v1/runtime/live-book?account=` | `ui.runtime_live_book.v1` — one declared live account's book: holdings by lot (each lot's economic book and whether a person acted on an auto lot) beside Toss's position, the live execd's orders and fills beside Toss's row of each order (status, filled, commission, tax), its unresolved reconcile rows, the backup stops and their outcomes, the runner's realized and unrealized P&L at the declared fee schedule; agreement per holding and order, never one side picked, read on request ([`super::runtime::live_book`]) |
 //! | `GET /api/v1/runtime/live-accounts` | `ui.runtime_live_accounts.v1` — every live account the deployment declares with the live execd's status: the venue, the account's ON and the command it rests on, the six ON prerequisites as execd states them, new-risk readiness, broker cash, backup stops, or "실거래 계좌 미선언", read on request ([`super::runtime::live`]) |
 //! | `GET /api/v1/runtime/paper-accounts` | `ui.runtime_paper_accounts.v1` — every paper account the runner's `paper_account_status.json` states or the deployment declares (`OPEN`/`EXCLUDED` and why, the opening record, whether the runtime now beating wrote the file), or "모의 계좌 미선언", read on request |
@@ -199,7 +198,6 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/runtime/alert-feed", get(runtime_alert_feed))
         .route("/api/v1/lists", get(lists_model))
         .route("/api/v1/runtime/paper", get(runtime_paper))
-        .route("/api/v1/runtime/venue-compare", get(runtime_venue_compare))
         .route(
             "/api/v1/runtime/paper-accounts",
             get(runtime_paper_accounts),
@@ -1646,29 +1644,6 @@ async fn runtime_live_book(
                 store.runtime_config(),
                 &store.names(),
                 store.repo_root(),
-                last(pairs, "account"),
-                now,
-            )
-        },
-    )
-    .await
-}
-
-async fn runtime_venue_compare(
-    State(state): State<AppState>,
-    query: QueryPairs,
-    headers: HeaderMap,
-) -> Response {
-    runtime_read(
-        state,
-        query,
-        headers,
-        runtime::paper::RUNTIME_VENUE_COMPARE,
-        |config, names, pairs, now| {
-            runtime::paper::venue_compare_for(
-                config,
-                names,
-                last(pairs, "market"),
                 last(pairs, "account"),
                 now,
             )

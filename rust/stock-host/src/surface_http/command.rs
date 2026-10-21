@@ -19,14 +19,22 @@
 //!   recorded), actor binding and the runtime's own refusal are the
 //!   `stock-surface` kernel's and the runtime's — this module re-implements
 //!   none of them and reports what the ledger wrote.
-//! * **Brakes, their two manual releases, a live account's ON / OFF and a
-//!   person's orders on the order accounts (§9-3 / §9-6) only.**
-//!   [`OFFERED`] is five risk-reducing kinds (engage the kill switch, pause new
-//!   risk, request a reconcile, drain, stop), the two risk-increasing manual
+//! * **Each order account's 자동매매 ON / OFF, the platform's shutdowns and a
+//!   person's orders on the order accounts (§9-3 / §9-6) only.** The order
+//!   accounts are the deployment's declared `paper` (KIS 모의투자) and `live`
+//!   (Toss) accounts the pipe serves — there is no Shadow account (정민님
+//!   2026-10-21). [`OFFERED`] is four risk-reducing kinds (pause new risk,
+//!   request a reconcile, drain, stop), the two risk-increasing manual
 //!   releases `STRATEGY.md` §8 asks for (`KILL_RELEASE`, `RESUME_NEW_RISK`),
 //!   and a declared live account's ON and OFF (`STAGE-BOUNDARIES.md` §9-2):
 //!   `LIVE_ENABLE`, a risk increase, and `LIVE_DISABLE`, a brake — both
-//!   addressed to a `[[live]]` account the pipe serves, never a market's. A
+//!   addressed to a `[[live]]` account the pipe serves. An account's one
+//!   switch (정민님 2026-10-21) is OFF = `PAUSE_NEW_RISK` (a live account's
+//!   `LIVE_DISABLE`), ON = `KILL_RELEASE` while its kill is engaged, then
+//!   `RESUME_NEW_RISK` (a live account's `LIVE_ENABLE` while it is OFF) —
+//!   `RESUME_NEW_RISK` is offered whether or not the account is paused, since
+//!   it also acknowledges the runtime's daily loss hold. The kill switch itself
+//!   is engaged by the runtime and `stockctl` only, never from the desk. A
 //!   risk increase carries all five `IMP-60` §4 axes (the operator's read of
 //!   the revision, that revision, the operator's confirmation, the approval,
 //!   and — attached by `stock-human` from the OS — the authenticated actor) and
@@ -158,7 +166,6 @@ const DOOR_TIMEOUT: Duration = Duration::from_secs(55);
 /// Door answers and failures kept for their receipts.
 const KEPT: usize = 64;
 
-const KILL_ACTIVATE: HumanCommandKind = HumanCommandKind::RiskReducing(RiskReducing::KillActivate);
 const PAUSE_NEW_RISK: HumanCommandKind = HumanCommandKind::RiskReducing(RiskReducing::PauseNewRisk);
 const REQUEST_RECONCILE: HumanCommandKind =
     HumanCommandKind::RiskReducing(RiskReducing::RequestReconcile);
@@ -182,13 +189,13 @@ const ADD: HumanCommandKind = HumanCommandKind::RiskIncreasing(RiskIncreasing::A
 const REDUCE: HumanCommandKind = HumanCommandKind::RiskReducing(RiskReducing::Reduce);
 const EXIT: HumanCommandKind = HumanCommandKind::RiskReducing(RiskReducing::Exit);
 
-/// The only kinds a POST may name: five brakes, the two manual releases, a
+/// The only kinds a POST may name: four brakes (never the kill switch — the
+/// runtime's and `stockctl`'s, 정민님 2026-10-21), the two manual releases, a
 /// live account's ON / OFF and a person's orders — a held lot's stop raise,
 /// take-profit line and ticket lines, the cancel / correction of their order, a
 /// new entry, an add, a reduction and an exit (IMP-60 §4 — the risk increases
 /// with every axis, the brakes with an actor).
-pub const OFFERED: [HumanCommandKind; 18] = [
-    KILL_ACTIVATE,
+pub const OFFERED: [HumanCommandKind; 17] = [
     PAUSE_NEW_RISK,
     REQUEST_RECONCILE,
     DRAIN,
@@ -210,6 +217,13 @@ pub const OFFERED: [HumanCommandKind; 18] = [
 
 /// The two manual releases [`OFFERED`] holds.
 const RELEASES: [HumanCommandKind; 2] = [KILL_RELEASE, RESUME_NEW_RISK];
+
+/// The rows of an order account's 자동매매 switch (정민님 2026-10-21): OFF
+/// (`PAUSE_NEW_RISK`), ON (`KILL_RELEASE` while the kill is engaged, then
+/// `RESUME_NEW_RISK`), and the reconcile request — on every order account; a
+/// live account adds its [`LIVE_SWITCHES`].
+const ACCOUNT_SWITCH: [HumanCommandKind; 4] =
+    [PAUSE_NEW_RISK, RESUME_NEW_RISK, KILL_RELEASE, REQUEST_RECONCILE];
 
 /// Every risk-increasing kind [`OFFERED`] holds — sent only against the
 /// revision the operator saw, with all five axes.
@@ -261,21 +275,19 @@ pub struct CommandConfig {
     pub runtime_sid: String,
     /// `--human-sid`: the only principal the pipe accepts.
     pub operator_sid: String,
-    /// Every `--human-account`: the accounts the pipe serves (one per market and
-    /// one per `[[paper]]` account, sorted). A market command names its
-    /// market's account; DRAIN/STOP are platform-wide and are recorded under
-    /// the first market's ([`CommandConfig::platform_account`]).
+    /// Every `--human-account`: the accounts the pipe serves (sorted). An
+    /// account command names one of them; DRAIN/STOP are platform-wide and are
+    /// recorded under [`CommandConfig::platform_account`].
     pub accounts: Vec<String>,
-    /// `(market, account_id)` — each market's account as the deployment
-    /// declares it (`shadow_config.v1` `accounts`, the runtime's
-    /// `--shadow-config`), kept only where the pipe serves the account. A
-    /// market command is addressed to this account and judged on it alone.
-    pub markets: Vec<(String, String)>,
-    /// Why `markets` is empty or short, when it is.
-    pub markets_blank_reason: Option<String>,
-    /// Every account a desk order may name (`shadow_config.v1` `accounts`,
-    /// `paper`, `live`), kept where the pipe serves it (STAGE-BOUNDARIES §9-6;
-    /// the brakes stay [`Self::markets`]'s).
+    /// Why `order_accounts` is empty or a served account is not one of them,
+    /// when that is so.
+    pub order_accounts_blank_reason: Option<String>,
+    /// Every account the desk may name — the deployment's declared `paper`
+    /// (KIS 모의투자) then `live` (Toss) accounts (`shadow_config.v1`, the
+    /// runtime's `--shadow-config`), in declaration order, kept where the pipe
+    /// serves them (STAGE-BOUNDARIES §9-6). Each carries its own 자동매매 switch,
+    /// judged on that account alone; a market's primary account is its first
+    /// `PAPER` one.
     pub order_accounts: Vec<OrderAccount>,
     /// `stock-human.exe`.
     pub human_exe: PathBuf,
@@ -337,7 +349,7 @@ impl CommandConfig {
                 stockctl.display()
             ));
         }
-        let (markets, order_accounts, markets_blank_reason) = match flag("--shadow-config") {
+        let (order_accounts, order_accounts_blank_reason) = match flag("--shadow-config") {
             Ok(path) => {
                 let path = PathBuf::from(path);
                 let path = if path.is_relative() {
@@ -345,13 +357,12 @@ impl CommandConfig {
                 } else {
                     path
                 };
-                deployment_markets(&path, &accounts)?
+                deployment_accounts(&path, &accounts)?
             }
             Err(why) => (
                 Vec::new(),
-                Vec::new(),
                 Some(format!(
-                    "배포 설정 인자(--shadow-config)가 없어 시장 계좌를 읽지 않음(첫 부팅 설정일 수 있음) — {why}"
+                    "배포 설정 인자(--shadow-config)가 없어 주문 계좌를 읽지 않음(첫 부팅 설정일 수 있음) — {why}"
                 )),
             ),
         };
@@ -361,19 +372,10 @@ impl CommandConfig {
             runtime_sid: flag("--runtime-sid")?,
             operator_sid: flag("--human-sid")?,
             accounts,
-            markets,
-            markets_blank_reason,
+            order_accounts_blank_reason,
             order_accounts,
             human_exe,
         })
-    }
-
-    /// The account the deployment declares for `market`, if the pipe serves it.
-    fn market_account(&self, market: &str) -> Option<&str> {
-        self.markets
-            .iter()
-            .find(|(m, _)| m == market)
-            .map(|(_, a)| a.as_str())
     }
 
     /// The `LIVE` order account `account` — declared under `live` and served
@@ -390,66 +392,46 @@ impl CommandConfig {
     }
 
     /// The accounts a desk POST of `kind` may name — the `SYSTEM` target's id,
-    /// or a lot's or an order's `account`: a live account's ON / OFF its `LIVE`
-    /// order accounts, and the markets' (whose ON / OFF the gate then refuses
-    /// with the sentence that a market's account is no live account,
-    /// [`Gate::live_block`]); a lot's or an order's kind ([`ON_ORDER_ACCOUNTS`])
-    /// every order account (§9-6); the brakes and the releases
-    /// [`Self::desk_targets`] alone (a `[[paper]]` account's are `stockctl`'s).
+    /// or a lot's or an order's `account`: a lot's or an order's kind
+    /// ([`ON_ORDER_ACCOUNTS`]) every order account (§9-6); every other kind
+    /// [`Self::desk_targets`] (a live ON / OFF named on a paper account is then
+    /// refused by the gate with its own sentence, [`Gate::live_block`], never as
+    /// a malformed target).
     fn addressable(&self, kind: HumanCommandKind) -> Vec<String> {
-        let order_accounts = |live_only: bool| {
+        if ON_ORDER_ACCOUNTS.contains(&kind) {
             self.order_accounts
                 .iter()
-                .filter(|o| !live_only || o.lane == "LIVE")
                 .map(|o| o.account_id.clone())
-                .collect::<Vec<_>>()
-        };
-        if LIVE_SWITCHES.contains(&kind) {
-            let mut accounts = self.desk_targets();
-            for live in order_accounts(true) {
-                if !accounts.contains(&live) {
-                    accounts.push(live);
-                }
-            }
-            accounts
-        } else if ON_ORDER_ACCOUNTS.contains(&kind) {
-            order_accounts(false)
+                .collect()
         } else {
             self.desk_targets()
         }
     }
 
-    /// The market whose declared account is `account`.
-    fn market_of(&self, account: &str) -> Option<&str> {
-        self.markets
-            .iter()
-            .find(|(_, a)| a == account)
-            .map(|(m, _)| m.as_str())
-    }
-
     /// The account DRAIN/STOP are recorded under (they act on the whole
-    /// runtime whichever served account they name): the first market's, so a
-    /// served `[[paper]]` account that sorts first is never the address of a
-    /// platform shutdown; any served account when no market is known.
+    /// runtime whichever served account they name): the first order account
+    /// (a paper one when any is declared); any served account when none is.
     fn platform_account(&self) -> Option<&str> {
-        self.markets
-            .first()
-            .map(|(_, account)| account.as_str())
+        self.order_accounts
+            .iter()
+            .find(|o| o.lane == "PAPER")
+            .or_else(|| self.order_accounts.first())
+            .map(|o| o.account_id.as_str())
             .or_else(|| self.accounts.first().map(String::as_str))
     }
 
-    /// The accounts a desk command may name: each market's declared account
-    /// — a served `[[paper]]` account is `stockctl`'s alone (its brakes, and its
-    /// release only with `--confirm`, 정민님's call: AGENTS.md §2) — or every
-    /// served account while no market is known (a first-boot configuration,
-    /// which declares no paper account).
+    /// The accounts a desk command may name: every declared order account —
+    /// its 자동매매 switch is the desk's, paper and live alike (정민님
+    /// 2026-10-21, reversing the 10-11 "paper brakes are `stockctl`'s only") —
+    /// or every served account while none is declared (a first-boot
+    /// configuration).
     pub fn desk_targets(&self) -> Vec<String> {
-        if self.markets.is_empty() {
+        if self.order_accounts.is_empty() {
             return self.accounts.clone();
         }
-        self.markets
+        self.order_accounts
             .iter()
-            .map(|(_, account)| account.clone())
+            .map(|o| o.account_id.clone())
             .collect()
     }
 
@@ -465,11 +447,10 @@ impl CommandConfig {
 /// One account a desk order may name, as the deployment declares it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OrderAccount {
-    /// `SHADOW` (the market's account, `accounts`), `PAPER` (a KIS 모의투자
-    /// account, `paper`) or `LIVE` (a Toss account, `live` — OFF until its
-    /// `LIVE_ENABLE`).
+    /// `PAPER` (a KIS 모의투자 account, `paper`) or `LIVE` (a Toss account,
+    /// `live` — OFF until its `LIVE_ENABLE`).
     pub lane: &'static str,
-    /// `SHADOW` · `KIS_PAPER` · `TOSS`.
+    /// `KIS_PAPER` · `TOSS`.
     pub venue: &'static str,
     /// `KR` · `US`.
     pub market: String,
@@ -508,60 +489,26 @@ fn live_terms_of(entry: &Value) -> Result<crate::live_on::LiveDeclared, String> 
     })
 }
 
-/// `(market, account_id)` pairs, every served order account, and why a served
-/// account has no market.
-type DeploymentMarkets = (Vec<(String, String)>, Vec<OrderAccount>, Option<String>);
+/// Every served order account, and why a served account is none.
+type DeploymentAccounts = (Vec<OrderAccount>, Option<String>);
 
-/// `(market, account_id)` of `shadow_config.v1` `accounts`, kept where the pipe
-/// serves the account, and why any served account has no market. A served
-/// account the file declares under `paper` (a KIS 모의투자 account, `plan/LIVE.md`
-/// LIVE-13) is known, not unmapped: its brakes are `stockctl`'s
-/// (`stockctl kill|pause|release|resume`), never a market command here.
+/// The order accounts of `shadow_config.v1` — its `paper` (KIS 모의투자,
+/// `plan/LIVE.md` LIVE-13) then its `live` (Toss) entries, in declaration
+/// order, kept where the pipe serves the account — and why any served account
+/// is none of them. The file's `accounts` (the retired Shadow accounts) are
+/// not read: the desk has no Shadow account (정민님 2026-10-21).
 ///
 /// # Errors
 ///
-/// The file cannot be read or is not JSON, an entry lacks its market or id, or
-/// a market is declared twice.
-fn deployment_markets(path: &Path, served: &[String]) -> Result<DeploymentMarkets, String> {
+/// The file cannot be read or is not JSON.
+fn deployment_accounts(path: &Path, served: &[String]) -> Result<DeploymentAccounts, String> {
     let text =
         std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let document: Value =
         serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
-    let entries = document
-        .get("accounts")
-        .and_then(Value::as_array)
-        .ok_or_else(|| format!("{}: accounts 목록 없음", path.display()))?;
-    let mut markets: Vec<(String, String)> = Vec::new();
-    for entry in entries {
-        let (Some(market), Some(account)) = (
-            entry.get("market").and_then(Value::as_str),
-            entry.get("account_id").and_then(Value::as_str),
-        ) else {
-            return Err(format!(
-                "{}: accounts 항목에 market·account_id 가 없음",
-                path.display()
-            ));
-        };
-        if markets.iter().any(|(m, _)| m == market) {
-            return Err(format!("{}: 시장 {market} 계좌가 둘 이상", path.display()));
-        }
-        if served.iter().any(|a| a == account) {
-            markets.push((market.to_string(), account.to_string()));
-        }
-    }
-    // The order accounts: each market's Shadow account, then the paper and the
-    // live ones the pipe serves (deploy.rs: the pipe serves each live account
-    // after the paper ones), each with its declared market.
-    let mut order_accounts: Vec<OrderAccount> = markets
-        .iter()
-        .map(|(market, account)| OrderAccount {
-            lane: "SHADOW",
-            venue: "SHADOW",
-            market: market.clone(),
-            account_id: account.clone(),
-            live_terms: None,
-        })
-        .collect();
+    // deploy.rs: the pipe serves each live account after the paper ones, each
+    // with its declared market.
+    let mut order_accounts: Vec<OrderAccount> = Vec::new();
     for (list, lane, venue) in [("paper", "PAPER", "KIS_PAPER"), ("live", "LIVE", "TOSS")] {
         for entry in document
             .get(list)
@@ -588,32 +535,29 @@ fn deployment_markets(path: &Path, served: &[String]) -> Result<DeploymentMarket
             }
         }
     }
-    let paper: Vec<&str> = document
-        .get("paper")
-        .and_then(Value::as_array)
-        .map(|entries| {
-            entries
-                .iter()
-                .filter_map(|entry| entry.get("account_id").and_then(Value::as_str))
-                .collect()
-        })
-        .unwrap_or_default();
     let unmapped: Vec<&str> = served
         .iter()
-        .filter(|a| {
-            !markets.iter().any(|(_, m)| m == *a)
-                && !paper.contains(&a.as_str())
-                && !order_accounts.iter().any(|o| o.account_id == a.as_str())
-        })
+        .filter(|a| !order_accounts.iter().any(|o| o.account_id == a.as_str()))
         .map(String::as_str)
         .collect();
-    let reason = (!unmapped.is_empty()).then(|| {
-        format!(
-            "러너 명령 통로 계좌 {} 가 배포 설정(shadow_config)의 시장 계좌가 아님",
-            unmapped.join(", ")
-        )
-    });
-    Ok((markets, order_accounts, reason))
+    let reason = if order_accounts.is_empty() {
+        Some(format!(
+            "배포 설정(shadow_config)에 러너 명령 통로가 받는 주문 계좌(모의 · 실거래 선언)가 없음{}",
+            if unmapped.is_empty() {
+                String::new()
+            } else {
+                format!(" — 통로 계좌 {}", unmapped.join(", "))
+            }
+        ))
+    } else {
+        (!unmapped.is_empty()).then(|| {
+            format!(
+                "러너 명령 통로 계좌 {} 는 배포 설정(shadow_config)의 주문 계좌(모의 · 실거래)가 아님 — 데스크에 보이지 않음",
+                unmapped.join(", ")
+            )
+        })
+    };
+    Ok((order_accounts, reason))
 }
 
 /// Takes `--stockctl-config <path>` out of the `serve` arguments (the rest
@@ -1235,14 +1179,6 @@ impl Block {
     }
 }
 
-fn market_word(market: &str) -> &str {
-    match market {
-        "KR" => "국장",
-        "US" => "미장",
-        other => other,
-    }
-}
-
 /// The surface's reading of the runtime's health, as a sentence when it is not
 /// "running" — a notice on a brake, never its block: stale health, a
 /// supervisor fault or an unreadable database are exactly when a brake is
@@ -1282,8 +1218,10 @@ fn runtime_notice(now: &Now) -> Option<String> {
 /// can confirm: the runtime's rows read now and readable, the runtime running
 /// and not shutting down, and, for a release, the state the runtime itself
 /// accepts it in (`service/durable/control.rs`: a release only under an
-/// engaged kill; a resume only under a pause with the kill off — a kill
-/// release keeps the pause the kill carried).
+/// engaged kill; a resume only with the kill off — a kill release keeps the
+/// pause the kill carried). A resume is offered paused or not: the ON of an
+/// account's switch also acknowledges the runtime's daily loss hold
+/// (`DAILY_LOSS_LIMIT`, 정민님 2026-10-21), which is no pause.
 fn release_block(kind: HumanCommandKind, account: &str, now: &Now) -> Option<Block> {
     let what = match kind {
         LIVE_ENABLE => "실거래 켜기",
@@ -1335,20 +1273,18 @@ fn release_block(kind: HumanCommandKind, account: &str, now: &Now) -> Option<Blo
             "러너가 종료 절차 중(수명 상태 {state}) — {what} 없음"
         )));
     }
-    let (kill_engaged, paused) = match view {
+    let kill_engaged = matches!(
+        view,
         ControlView::Read {
-            kill_engaged,
-            paused,
+            kill_engaged: true,
             ..
-        } => (*kill_engaged, *paused),
-        ControlView::Absent | ControlView::Unreadable(_) => (false, false),
-    };
+        }
+    );
     let refused = match kind {
         KILL_RELEASE if !kill_engaged => Some("긴급 차단(킬)이 켜져 있지 않음"),
         RESUME_NEW_RISK if kill_engaged => {
             Some("긴급 차단(킬)이 켜져 있음 — 먼저 킬 해제, 그다음 재개")
         }
-        RESUME_NEW_RISK if !paused => Some("신규 진입이 일시정지돼 있지 않음"),
         _ => None,
     };
     refused.map(|reason| Block::NotAllowed(reason.to_string()))
@@ -1366,9 +1302,10 @@ fn supervisor_block(now: &Now) -> Option<Block> {
 }
 
 impl Gate {
-    /// The block of `kind` against the pipe account in `now` (`None` = it may
-    /// be sent). `market` is the market scope a market command is shown under.
-    fn block(&self, kind: HumanCommandKind, market: Option<&str>, now: &Now) -> Option<Block> {
+    /// The block of an account switch row ([`ACCOUNT_SWITCH`]) on `account`,
+    /// or of a platform shutdown (`DRAIN`, `STOP` — `account` `None`), in
+    /// `now` (`None` = it may be sent).
+    fn block(&self, kind: HumanCommandKind, account: Option<&str>, now: &Now) -> Option<Block> {
         if let Some(off) = self.off() {
             return Some(Block::NotAllowed(off));
         }
@@ -1382,39 +1319,34 @@ impl Gate {
         if LIVE_SWITCHES.contains(&kind) {
             // Judged on the live account itself ([`Gate::live_block`]).
             return Some(Block::NotAllowed(
-                "실거래 켜기 · 끄기는 실거래 계좌 줄에서 — 시장 계좌 명령이 아님".to_string(),
+                "실거래 켜기 · 끄기는 실거래 계좌 줄에서".to_string(),
             ));
         }
         if ON_ORDER_ACCOUNTS.contains(&kind) {
             // Judged on the order account that holds the lot ([`Gate::order_block`]).
             return Some(Block::NotAllowed(
-                "보유 로트 · 주문 명령은 그 주문 계좌 줄에서 — 시장 계좌 명령이 아님".to_string(),
+                "보유 로트 · 주문 명령은 그 주문 계좌 줄에서".to_string(),
             ));
         }
-        // The market's account is the deployment's (shadow_config accounts
-        // ∩ --human-account), never guessed from runtime rows; every check
+        // The account is one the deployment declares (shadow_config paper ·
+        // live ∩ --human-account), never guessed from runtime rows; every check
         // below is on that one account.
-        let account = match market {
-            None => None,
-            Some(market) => match setup.config.market_account(market) {
-                Some(account) => Some(account),
-                None => {
-                    return Some(Block::NotAllowed(format!(
-                        "{} 계좌가 배포에 없음 — {}",
-                        market_word(market),
-                        setup
-                            .config
-                            .markets_blank_reason
-                            .as_deref()
-                            .unwrap_or("shadow_config 의 계좌 중 러너 명령 통로(--human-account)가 받는 것이 없음")
-                    )));
-                }
-            },
-        };
+        if let Some(account) = account
+            && !setup.config.desk_targets().iter().any(|a| a == account)
+        {
+            return Some(Block::NotAllowed(format!(
+                "계좌 {account} 는 배포가 선언한 주문 계좌가 아님 — {}",
+                setup
+                    .config
+                    .order_accounts_blank_reason
+                    .as_deref()
+                    .unwrap_or("러너 명령 통로(--human-account)가 받는 모의 · 실거래 계좌만")
+            )));
+        }
         if RELEASES.contains(&kind) {
             return match account {
                 Some(account) => release_block(kind, account, now),
-                None => Some(Block::NotAllowed("시장 계좌가 정해지지 않음".to_string())),
+                None => Some(Block::NotAllowed("계좌가 정해지지 않음".to_string())),
             };
         }
         if matches!(kind, DRAIN | STOP) {
@@ -1452,13 +1384,11 @@ impl Gate {
                 "{UNREADABLE_SAYS} — 이 명령도 러너가 거부함: {why}"
             ))),
             Some(ControlView::Read {
-                kill_engaged,
                 paused,
                 reconcile_requested,
                 ..
             }) => {
                 let already = match kind {
-                    KILL_ACTIVATE if *kill_engaged => Some("이미 켜져 있음"),
                     PAUSE_NEW_RISK if *paused => Some("이미 일시정지(킬이 켜지면 함께 정지)"),
                     REQUEST_RECONCILE if *reconcile_requested => {
                         Some("앞선 대사 요청이 아직 처리 전")
@@ -1470,27 +1400,29 @@ impl Gate {
         }
     }
 
+    /// The rows of `kinds` on `account` (an account's switch) or on the
+    /// platform (`None`: the shutdowns).
     fn command_rows(
         &self,
         kinds: &[HumanCommandKind],
-        market: Option<&str>,
+        account: Option<&str>,
         now: &Now,
     ) -> Vec<Value> {
         let health = runtime_notice(now);
         kinds
             .iter()
             .map(|kind| {
-                let block = self.block(*kind, market, now);
+                let block = self.block(*kind, account, now);
                 // A release is only offered on a runtime confirmed running, so
                 // the health notice belongs to the brakes and shutdowns.
-                let paused = market
-                    .and_then(|m| self.setup.as_ref()?.config.market_account(m))
+                let paused = account
                     .and_then(|account| now.control(account))
                     .is_some_and(|view| matches!(view, ControlView::Read { paused: true, .. }));
                 let notice = if *kind == KILL_RELEASE {
-                    // control.rs: a release keeps the pause the kill carried.
+                    // control.rs: a release keeps the pause the kill carried —
+                    // the switch's ON sends the resume after it.
                     (block.is_none() && paused).then(|| {
-                        "킬이 함께 건 일시정지는 남는다 — 신규 진입은 '신규 진입 재개'까지 해야 다시 열린다"
+                        "킬이 함께 건 일시정지는 남는다 — 자동매매 ON 은 킬 해제 뒤 재개까지 보낸다"
                             .to_string()
                     })
                 } else if RELEASES.contains(kind) {
@@ -1675,46 +1607,10 @@ impl Gate {
                 (_, reason) => (Value::Null, reason.clone()),
             }
         };
-        let mut scopes: Vec<Value> = ["KR", "US"]
-            .iter()
-            .map(|market| {
-                let account = config.market_account(market);
-                let (rev, rev_blank) = revision(account);
-                let mut scope = json!({
-                    "scope": "MARKET",
-                    "market": market,
-                    "account_id": account,
-                    "target": account.map(|a| json!({"kind": EntityKind::System.code(), "id": a})),
-                    "revision": rev,
-                    "revision_blank_reason": rev_blank,
-                    "control": control_value(account.and_then(|a| now.control(a))),
-                    "commands": self.command_rows(&[PAUSE_NEW_RISK, RESUME_NEW_RISK, KILL_ACTIVATE, KILL_RELEASE, REQUEST_RECONCILE], Some(market), &now),
-                    "gaps": [],
-                });
-                // SB-52: no account for the market, or the runtime's rows unread.
-                blank::reason_nulls(&mut scope, |_| match (account, &now.db_reason) {
-                    (None, _) => blank::unjudgeable(
-                        format!("배포 설정에 {market} 계좌가 없음 — 명령 대상 없음"),
-                        "배포 설정 계좌",
-                        "계좌 없음",
-                    ),
-                    (Some(_), Some(why)) => blank::error(
-                        "러너 제어 기록을 읽지 못함",
-                        "runtime.sqlite kill_switch · human_account_control",
-                        why,
-                        None,
-                    ),
-                    (Some(_), None) => blank::unjudgeable(
-                        "러너 제어 판독에 이 계좌가 없음 — 러너가 이 계좌를 다루지 않음",
-                        "runtime.sqlite human_account_control",
-                        "행 없음",
-                    ),
-                });
-                scope
-            })
-            .collect();
+        // The platform's shutdowns only: every account's switch is on its own
+        // order account row below (정민님 2026-10-21 — no market scope).
         let (rev, rev_blank) = revision(Some(platform));
-        scopes.push(json!({
+        let scopes = vec![json!({
             "scope": "PLATFORM",
             "market": null,
             "market_blank_reason": blank::not_applicable("플랫폼 범위 — 시장 없음"),
@@ -1728,22 +1624,21 @@ impl Gate {
             ),
             "commands": self.command_rows(&[DRAIN, STOP], None, &now),
             "gaps": [],
-        }));
-        // The popup's accounts (§9-6): each order account with the revision a
-        // command against it is compared with, its control and the person's
+        })];
+        // Each order account (§9-6) with the revision a command against it is
+        // compared with, its control, its 자동매매 switch and the person's
         // orders it takes.
         let order_accounts: Vec<Value> = config
             .order_accounts
             .iter()
             .map(|o| {
                 let (rev, rev_blank) = revision(Some(&o.account_id));
-                // A live account's ON / OFF, then a person's orders every
-                // order account takes.
-                let mut commands = if o.lane == "LIVE" {
-                    self.live_rows(&o.account_id, &now)
-                } else {
-                    Vec::new()
-                };
+                // The account's switch, a live account's ON / OFF, then a
+                // person's orders every order account takes.
+                let mut commands = self.command_rows(&ACCOUNT_SWITCH, Some(&o.account_id), &now);
+                if o.lane == "LIVE" {
+                    commands.extend(self.live_rows(&o.account_id, &now));
+                }
                 commands.extend(self.order_rows(&o.account_id, &now));
                 let mut row = json!({
                     "lane": o.lane,
@@ -1842,8 +1737,8 @@ impl Gate {
             "order_accounts_blank_reason": config
                 .order_accounts
                 .is_empty()
-                .then(|| config.markets_blank_reason.clone().unwrap_or_else(|| {
-                    "배포 설정에 주문 계좌가 없음 — 러너 명령 통로가 받는 계좌가 시장 · 모의 · 실거래 선언에 없음".to_string()
+                .then(|| config.order_accounts_blank_reason.clone().unwrap_or_else(|| {
+                    "배포 설정에 주문 계좌가 없음 — 러너 명령 통로가 받는 계좌가 모의 · 실거래 선언에 없음".to_string()
                 })),
             "recent": recent,
             "recent_blank_reason": recent_blank,
@@ -3623,9 +3518,11 @@ impl Gate {
         let now_ns = now_us().saturating_mul(1_000);
         let now = read_now(config, now_ns);
         let account = asked.account().to_string();
-        // A market command's account must be the one the deployment declares
-        // for a market; `block` then judges that same account.
+        // An order's market is its order account's; an account's switch and the
+        // platform's shutdowns carry no order fields, and `block` judges the
+        // named account itself (addressable already held it to a declared one).
         let market = match kind {
+            _ if ACCOUNT_SWITCH.contains(&kind) => None,
             DRAIN | STOP => None,
             // A live account's ON / OFF names the live account; its market is
             // the one it is declared on.
@@ -3659,15 +3556,13 @@ impl Gate {
                         )
                     })?,
             ),
-            _ => Some(config.market_of(&account).ok_or_else(|| {
-                Refused(
+            _ => {
+                return Err(Refused(
                     StatusCode::CONFLICT,
                     "NOT_ALLOWED",
-                    format!(
-                        "계좌 {account} 는 배포가 선언한 시장 계좌가 아님 — 킬·일시정지·대사·해제는 시장 계좌에만"
-                    ),
-                )
-            })?),
+                    format!("데스크가 보내지 않는 명령 {}", kind.code()),
+                ));
+            }
         };
         // The order's fields, judged before the runtime's allowance: a body no
         // venue could read is refused as such, not reported as not running.
@@ -3679,8 +3574,10 @@ impl Gate {
             self.live_block(kind, &account, &now)
         } else if ON_ORDER_ACCOUNTS.contains(&kind) {
             self.order_block(kind, &account, &now)
+        } else if matches!(kind, DRAIN | STOP) {
+            self.block(kind, None, &now)
         } else {
-            self.block(kind, market, &now)
+            self.block(kind, Some(&account), &now)
         };
         if let Some(block) = block {
             let status = match block {
@@ -4255,11 +4152,11 @@ mod tests {
             "DESK_ORDER_FIELD_INVALID"
         );
         assert_eq!(
-            refused("KILL_ACTIVATE", "KR", json!({"qty": "1"})),
+            refused("PAUSE_NEW_RISK", "KR", json!({"qty": "1"})),
             "DESK_PAYLOAD_NOT_ACCEPTED"
         );
         assert!(
-            order_payload("KILL_ACTIVATE", "KR", None)
+            order_payload("PAUSE_NEW_RISK", "KR", None)
                 .unwrap()
                 .is_empty()
         );
@@ -4576,7 +4473,7 @@ mod tests {
             capacity: SizedCapacity {
                 amount: "1000000".into(),
                 unit: "KRW".into(),
-                source: capacity::SHADOW_LEDGER_CASH.into(),
+                source: capacity::LEDGER_CASH.into(),
                 as_of: None,
             },
             cash_needed: Some("490074".into()),
@@ -4650,7 +4547,7 @@ mod tests {
             kind: "NEW_ENTRY".into(),
             target: Target {
                 kind: "SYSTEM".into(),
-                id: "KR-SHADOW-1".into(),
+                id: "KR-PAPER-1".into(),
             },
             expected_revision: 1,
             reason: "50 % 매수".into(),
@@ -4665,9 +4562,11 @@ mod tests {
         assert_eq!(back.sized.as_ref().map(|s| s.qty.as_str()), Some("7"));
     }
 
-    /// Each kind names its own accounts: the brakes and releases the markets'
-    /// (a paper account's are `stockctl`'s), a live ON / OFF the live accounts
-    /// and the markets', a held lot's stop raise every order account.
+    /// Each kind names its own accounts: every kind the declared order accounts
+    /// (paper and live alike — 정민님 2026-10-21, no Shadow account); a live
+    /// ON / OFF named on a paper account is the gate's refusal (409), never a
+    /// malformed target. A served account no declaration names is none of
+    /// them; without any declaration every served account is.
     #[test]
     fn each_kind_names_its_own_accounts() {
         let order = |lane: &'static str, venue: &'static str, id: &str| OrderAccount {
@@ -4677,7 +4576,7 @@ mod tests {
             account_id: id.into(),
             live_terms: None,
         };
-        let config = CommandConfig {
+        let mut config = CommandConfig {
             state_dir: PathBuf::from("state"),
             namespace: "test".into(),
             runtime_sid: "S-1-5-21-R".into(),
@@ -4685,37 +4584,31 @@ mod tests {
             accounts: vec![
                 "KR-LIVE-1".into(),
                 "KR-PAPER-1".into(),
-                "KR-SHADOW-1".into(),
+                "KR-RETIRED-0".into(),
             ],
-            markets: vec![("KR".into(), "KR-SHADOW-1".into())],
-            markets_blank_reason: None,
+            order_accounts_blank_reason: None,
             order_accounts: vec![
-                order("SHADOW", "SHADOW", "KR-SHADOW-1"),
                 order("PAPER", "KIS_PAPER", "KR-PAPER-1"),
                 order("LIVE", "TOSS", "KR-LIVE-1"),
             ],
             human_exe: PathBuf::from("stock-human.exe"),
         };
         let names = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
-        assert_eq!(config.addressable(KILL_ACTIVATE), names(&["KR-SHADOW-1"]));
-        assert_eq!(config.addressable(KILL_RELEASE), names(&["KR-SHADOW-1"]));
-        // A market's account is nameable: the gate refuses its ON / OFF with its
-        // own sentence (409), never as a malformed target.
-        assert_eq!(
-            config.addressable(LIVE_ENABLE),
-            names(&["KR-SHADOW-1", "KR-LIVE-1"])
-        );
-        assert_eq!(
-            config.addressable(LIVE_DISABLE),
-            names(&["KR-SHADOW-1", "KR-LIVE-1"])
-        );
-        for kind in ON_ORDER_ACCOUNTS {
+        for kind in OFFERED {
             assert_eq!(
                 config.addressable(kind),
-                names(&["KR-SHADOW-1", "KR-PAPER-1", "KR-LIVE-1"]),
+                names(&["KR-PAPER-1", "KR-LIVE-1"]),
                 "{kind}"
             );
         }
+        assert_eq!(config.platform_account(), Some("KR-PAPER-1"));
+        config.order_accounts.clear();
+        assert_eq!(
+            config.addressable(PAUSE_NEW_RISK),
+            names(&["KR-LIVE-1", "KR-PAPER-1", "KR-RETIRED-0"])
+        );
+        assert!(config.addressable(STOP_RAISE).is_empty());
+        assert_eq!(config.platform_account(), Some("KR-LIVE-1"));
     }
 
     #[test]

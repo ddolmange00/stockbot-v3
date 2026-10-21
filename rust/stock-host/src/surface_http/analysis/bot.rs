@@ -356,7 +356,7 @@ fn gaps() -> Vec<Value> {
         ),
         gap(
             "manual_position",
-            "실계좌(Toss) 보유 — 계좌 조회 모델(ui.account.v1)이 따로 보임 · 이 러너 모델은 Shadow 장부만(종목 단위 합류 없음)",
+            "실계좌(Toss) 보유 — 계좌 조회 모델(ui.account.v1)이 따로 보임 · 이 러너 모델은 러너 장부만(종목 단위 합류 없음)",
         ),
     ]
 }

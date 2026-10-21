@@ -1,8 +1,8 @@
 //! Portfolio and review read models (`plan/UI.md` §18, `source.kind =
-//! "RUNTIME"`): the Shadow book's capital, sessions and attribution for
-//! 자동매매 · 포트폴리오, and the closed trades, decision outcomes, three-arm
-//! Shadow results, sealed decision runs and trial registry for 자동매매 ·
-//! 복기·검증. Both are read on request, one market at a time.
+//! "RUNTIME"`): an order account's capital, sessions and attribution for
+//! 자동매매 · 포트폴리오, and the closed trades, decision outcomes, sealed
+//! decision runs and trial registry for 자동매매 · 복기·검증. Both are read on
+//! request, one market at a time.
 //!
 //! | model | route |
 //! |---|---|
@@ -13,7 +13,7 @@
 //! own types: a lot's realized P&L is the execution kernel's `LotLedger`
 //! replayed from `execution_lot_events` exactly as the runtime rebuilds it
 //! ([`crate::execution::books`]), a sealed run's books are the tape kernel's
-//! `TerminalAccounting`, an arm result is `ShadowTradeResult`. A holding's
+//! `TerminalAccounting`. A holding's
 //! price and unrealized P&L are the runner's own display valuation
 //! (generation 10, [`super::display`]); the closed-lot aggregates (win rate,
 //! average and median R, profit factor) and the sealed curve's drawdown are
@@ -31,7 +31,6 @@ use serde_json::{Value, json};
 use stock_domain::instrument::InstrumentId;
 use stock_domain::numeric::Fixed;
 use stock_execution::performance::{self, Amount, ClosedLot};
-use stock_execution::shadow::ShadowTradeResult;
 use stock_position::PositionState;
 use stock_runtime::tape::{CapitalOpening, TerminalAccounting};
 
@@ -57,8 +56,6 @@ pub const NAV_CAP: usize = 1_000;
 pub const CLOSED_CAP: usize = 200;
 /// Instruments the attribution table carries.
 pub const ATTRIBUTION_CAP: usize = 200;
-/// Intents whose three arm results the review carries, newest first.
-pub const SHADOW_INTENTS: usize = 50;
 /// Registered trials the review carries, newest first.
 pub const TRIAL_CAP: usize = 100;
 /// Labelled no-trade outcomes the review lists, newest first.
@@ -73,7 +70,7 @@ fn gap(zone: &str, field: &str, reason: &str) -> Value {
 /// Why a legacy desk item has no runner producer (the `reason` of its gap;
 /// the desk names the item itself).
 fn legacy(route: &str) -> String {
-    format!("legacy `{route}` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음")
+    format!("legacy `{route}` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음")
 }
 
 /// `(zone, field, reason)`: the reason says why, never what (the field is
@@ -175,16 +172,6 @@ fn review_gaps() -> Vec<Value> {
 
 /// Per instrument: closed lots, open lots, realized P&L, fees.
 type Tally = (usize, usize, Sum, Sum);
-/// `(intent, instrument, simulated_at_ns, side, mode, market_path_hash, payload_hash)`.
-type IntentSql = (
-    String,
-    String,
-    i64,
-    Option<String>,
-    Option<String>,
-    String,
-    String,
-);
 /// `(trial_spec_hash, execution_spec_hash, trial_id, holdout_id,
 /// label_generator_version, label_price_basis, recorded_at_ns, spec_json)`.
 type TrialSql = (
@@ -371,8 +358,8 @@ fn venue_of(
 
 /// Every account of `market` across the deployments, each with the deployment holding it and
 /// what its stored facts say it trades through ([`venue_of`] — the rule [`home_for`] picks the
-/// default account by): the setup board's accounts (`ui.setup_performance.v1`, Shadow · paper ·
-/// live apart).
+/// default account by): the setup board's accounts (`ui.setup_performance.v1`, paper · live
+/// apart).
 pub(super) fn homes<'o>(
     opened: &'o Opened,
     market: &str,
@@ -409,11 +396,11 @@ pub(super) fn homes<'o>(
 /// The account a model shows and the deployment holding it, or why there is
 /// none — the default-account rule of the account models
 /// (`RuntimeRead::select_account`): `named` (the request's `account=`) is
-/// that account of `market` (blank `422`, unknown `404`); without it a market with one account shows it
-/// unless its venue is known to be another than Shadow, and a market with
-/// several shows its one `SHADOW` account — a paper account beside it never
-/// empties the tabs, and when no single Shadow account stands out the reason
-/// says to name one with `account=`.
+/// that account of `market` (blank `422`, unknown `404`); without it the
+/// market's paper account — the first `paper` account the deployment declares
+/// for the market that a deployment holds (정민님 2026-10-21, no Shadow
+/// account) — else the market's only account that is not a declared live one;
+/// several undeclared accounts leave the choice to `account=`, with the reason.
 pub(super) fn home_for<'o>(
     opened: &'o Opened,
     market: &str,
@@ -477,43 +464,39 @@ pub(super) fn home_for<'o>(
             .join(", ")
     };
     let all: Vec<(usize, &'static str)> = kinds.iter().copied().enumerate().collect();
-    let pick = match all.as_slice() {
-        [] => {
+    let paper = opened.instruments.paper.iter().find_map(|decl| {
+        found
+            .iter()
+            .position(|(home, _)| home.account.account_id == decl.account_id)
+    });
+    if let Some(index) = paper {
+        return Ok(Ok(found.swap_remove(index).0));
+    }
+    let undeclared: Vec<(usize, &'static str)> = all
+        .iter()
+        .copied()
+        .filter(|(index, _)| !opened.instruments.is_live(&found[*index].0.account.account_id))
+        .collect();
+    let pick = match undeclared.as_slice() {
+        [(index, _)] => *index,
+        [] if all.is_empty() => {
             return Ok(Err(not_ready(&opened.files).unwrap_or_else(|| {
-                format!("{} Shadow 계좌가 열린 러너 배포 없음", market_word(market))
+                format!("{} 모의 계좌가 열린 러너 배포 없음", market_word(market))
             })));
         }
-        [(index, "SHADOW" | "UNKNOWN")] => *index,
-        [_] => {
+        [] => {
             return Ok(Err(format!(
-                "{} Shadow 계좌 없음 — 이 시장 계좌는 {} 뿐, account= 로 지정",
+                "{} 모의 계좌 없음 — 이 시장 계좌는 실거래 {} 뿐, account= 로 지정",
                 market_word(market),
                 listed(&all)
             )));
         }
         _ => {
-            let shadow: Vec<(usize, &'static str)> = all
-                .iter()
-                .copied()
-                .filter(|(_, kind)| *kind == "SHADOW")
-                .collect();
-            match shadow.as_slice() {
-                [(index, _)] => *index,
-                [] => {
-                    return Ok(Err(format!(
-                        "{} Shadow 계좌를 정할 수 없음 — 계좌 {}; account= 로 지정",
-                        market_word(market),
-                        listed(&all)
-                    )));
-                }
-                _ => {
-                    return Ok(Err(format!(
-                        "{} Shadow 계좌가 여럿 — {}; account= 로 지정",
-                        market_word(market),
-                        listed(&shadow)
-                    )));
-                }
-            }
+            return Ok(Err(format!(
+                "{} 모의 계좌를 정할 수 없음 — 배포 설정에 모의 선언 없음, 계좌 {}; account= 로 지정",
+                market_word(market),
+                listed(&all)
+            )));
         }
     };
     Ok(Ok(found.swap_remove(pick).0))
@@ -1451,7 +1434,6 @@ pub fn review_for(
                     "market": market, "account_id": null, "currency": null,
                     "closed_trades": null, "closed_trades_total_count": null,
                     "outcomes": outcomes, "entry_arms": entry_arms,
-                    "shadow_results": null, "shadow_results_blank_reason": reason,
                     "sessions": null, "trials": null, "performance": null,
                     "gaps": review_gaps(), "row_defects": defects_json(&defects),
                     "blank_reason": reason,
@@ -1516,24 +1498,6 @@ pub fn review_for(
     let trials = trials_json(&tx, &account.account_id, &mut defects).map_err(sql_refused)?;
     tx.finish().map_err(sql_refused)?;
 
-    let (shadow, shadow_reason) = match home.execution {
-        Some(exec) => (
-            shadow_json(
-                exec,
-                &account.account_id,
-                &opened.instruments,
-                names,
-                &mut defects,
-            )
-            .map_err(sql_refused)?,
-            None,
-        ),
-        None => (
-            Value::Null,
-            Some(format!("{}을 읽지 못함", read::db_text(read::EXECUTION_DB))),
-        ),
-    };
-
     Ok((
         json!({
             "market": market,
@@ -1543,8 +1507,6 @@ pub fn review_for(
             "closed_trades_total_count": closed_total,
             "outcomes": outcomes,
             "entry_arms": entry_arms,
-            "shadow_results": shadow,
-            "shadow_results_blank_reason": shadow_reason,
             "sessions": sessions,
             "trials": trials,
             "performance": performance,
@@ -2057,106 +2019,6 @@ fn entry_arms_json(
         );
     }
     Ok(summary)
-}
-
-/// The newest `SHADOW_INTENTS` intents of the account with their three arms
-/// (`execution_shadow_results`, read through `ShadowTradeResult`).
-fn shadow_json(
-    conn: &Connection,
-    account_id: &str,
-    instruments: &InstrumentMap,
-    names: &NameIndex,
-    defects: &mut Vec<Defect>,
-) -> rusqlite::Result<Value> {
-    let tx = conn.unchecked_transaction()?;
-    let total: i64 = tx.query_row(
-        "SELECT count(DISTINCT s.intent_id) FROM execution_shadow_results s \
-         JOIN execution_intents i ON i.intent_id = s.intent_id WHERE i.account_id = ?1",
-        [account_id],
-        |r| r.get(0),
-    )?;
-    let intents: Vec<IntentSql> = {
-        let mut stmt = tx.prepare(&format!(
-            "SELECT s.intent_id, i.instrument_id, max(s.simulated_at_ns), \
-             (SELECT o.side FROM orders o WHERE o.intent_id = s.intent_id ORDER BY o.order_id LIMIT 1), \
-             (SELECT w.mode FROM execution_would_submits w WHERE w.intent_id = s.intent_id), \
-             max(s.market_path_hash), max(s.payload_hash) \
-             FROM execution_shadow_results s JOIN execution_intents i ON i.intent_id = s.intent_id \
-             WHERE i.account_id = ?1 GROUP BY s.intent_id, i.instrument_id \
-             ORDER BY max(s.simulated_at_ns) DESC, s.intent_id LIMIT {SHADOW_INTENTS}"
-        ))?;
-        stmt.query_map([account_id], |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-                r.get(6)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<_>>()?
-    };
-    let mut rows = Vec::new();
-    for (intent_id, instrument, simulated, side, mode, path_hash, payload_hash) in intents {
-        let mut stmt = tx.prepare(
-            "SELECT arm, headline, result_json FROM execution_shadow_results WHERE intent_id = ?1 \
-             ORDER BY CASE arm WHEN 'IDEAL' THEN 0 WHEN 'REALISTIC' THEN 1 ELSE 2 END",
-        )?;
-        let arms: Vec<(String, i64, String)> = stmt
-            .query_map(params![intent_id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        let mut decision: Option<String> = None;
-        let mut out = Vec::new();
-        for (arm, headline, body) in arms {
-            match serde_json::from_str::<ShadowTradeResult>(&body) {
-                Ok(result) => {
-                    decision.get_or_insert_with(|| result.decision_id().to_string());
-                    out.push(json!({
-                        "arm": result.arm().code(),
-                        "headline": headline == 1,
-                        "fill_model_version": result.fill_model_version(),
-                        "cost_model_version": result.cost_model_version(),
-                        "filled_qty": read::fixed(result.filled_qty()),
-                        "avg_fill": result.avg_fill().map(read::fixed),
-                        "fees": read::fixed(result.fees()),
-                        "pnl": read::fixed(result.pnl()),
-                        "mfe": read::fixed(result.mfe()),
-                        "mae": read::fixed(result.mae()),
-                        "precision_tier": result.precision_tier().code(),
-                        "evidence_refs": result.evidence_refs(),
-                    }));
-                }
-                Err(error) => defects.push(Defect {
-                    table: "execution_shadow_results",
-                    key: format!("{intent_id}/{arm}"),
-                    reason: format!("ShadowTradeResult 로 읽을 수 없음 — {error}"),
-                }),
-            }
-        }
-        let symbol = instruments.symbol(&instrument);
-        let (name, reason) = named(names, instruments.market(&instrument), symbol);
-        rows.push(json!({
-            "intent_id": intent_id,
-            "decision_id": decision,
-            "instrument_id": instrument,
-            "symbol": symbol,
-            "name": name,
-            "side": side,
-            "mode": mode,
-            "simulated_at": at_ns(simulated),
-            "market_path_hash": path_hash,
-            "payload_hash": payload_hash,
-            "arms": out,
-            "blank_reason": reason,
-        }));
-    }
-    tx.finish()?;
-    let total = usize::try_from(total).unwrap_or(0);
-    Ok(json!({"rows": rows, "total_count": total, "truncated": total > SHADOW_INTENTS}))
 }
 
 /// Trials the runner registered for this account's runs
