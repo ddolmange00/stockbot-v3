@@ -3,11 +3,12 @@
    * 자동매매 › 셋업 = 오늘 후보 한 표(FIX-1021 B4 — 정민님 10-21 "셋업보드랑 진입선 근처를 굳이 왜 나눈거냐 … 타임라인도 왜 따로 … 열에다가
    * 표시해주면 될 거를"). 옛 진입선 근처(Z4) · 셋업 보드 · 보유(Z5) · 타임라인(Z7) 넷을 이 표 하나로 합쳤다. 원천 셋 — 일봉 셋업 표
    * `ui.setup_screen.v1` · 러너 목록 `ui.lists.v1`(워치 · 후보) · 러너의 열린 후보 `ui.discover.v1` runner(현재가 · 진입가 거리 · 시나리오) —
-   * 을 러너 후보 id 로 이어 **한 후보 = 한 줄**(`setupsFlow.ts`).
+   * 을 러너 후보 id 로 이어 후보마다 한 행, 표에는 **한 종목 = 한 줄**(`setupsFlow.ts` groupBySymbol — 정민님 10-22: 같은 종목이 셋업마다
+   * 여러 줄이던 것을 하나로). 줄의 칸 = 그 종목의 대표 셋업(가장 앞 묶음), 같은 종목의 셋업 전부는 줄 펼침 안에 셋업마다 한 줄.
    * - 열: 등급 · 셋업 · 상태(러너 진입 상태 한 뜻 — 대기 · 무장 · 발화 · 보유) · E · X · H · 현재가 · E까지(서버 단위) · 막힌 이유
    *   (`ui.runtime_gates.v1` 그 후보) · 최근(마지막 걸음 시각). 값이 없는 칸은 비운다(화면이 값을 만들지 않는다).
-   * - 행 펼침 = 그 후보의 가격 사다리(`ui.scenario_board.v1` 의 그 행 — 시장마다 한 번 요청) + 세부(원형 · 버킷 · 자본 순위 · 러너 관문 ·
-   *   목표 · 만료) + 그 후보의 타임라인(러너 사실 — `ui.runtime_auto.v1` timeline 에서 그 후보 id).
+   * - 행 펼침 = (셋업이 둘 이상이면) 그 종목의 셋업 목록 + 대표 후보의 가격 사다리(`ui.scenario_board.v1` 의 그 행 — 시장마다 한 번 요청)
+   *   + 세부(원형 · 버킷 · 자본 순위 · 러너 관문 · 목표 · 만료) + 그 종목 후보들의 타임라인(러너 사실 — `ui.runtime_auto.v1` timeline).
    * - 칩 `전체 · 워치 · 후보`(러너 목록 블록 — 기본 후보 + 워치) · `보유 n →` = 포트폴리오(보유 자세히는 포트폴리오에만). 주소 `?s=`.
    * - 거름 넷(셋업 · 타이밍 · 원형 · 버킷)은 서버가 건다. 시장(국장 · 미장)은 페이지 맨 위 한 곳(AutoPage).
    */
@@ -53,6 +54,7 @@
     filterByChips,
     flowTarget,
     flowView,
+    groupBySymbol,
     mergeRows,
     pressChip,
     sortRows,
@@ -152,7 +154,10 @@
   const chips = $derived<Chip[]>(chosen ?? defaultChips(counts));
   /** 기본 칩은 러너 목록 답(또는 그 오류)이 온 뒤에 정한다 — 셋업 표만 먼저 오면 전체로 그렸다가 후보 + 워치로 접히지 않게. */
   const settled = $derived(chosen !== null || ((lists !== null || listsError !== null) && openSettled));
-  const shown = $derived<FlowRowView[]>(filterByChips(merged, chips).map((r) => flowView(r, market, unread, now.minute)));
+  /** 한 종목 = 한 줄 — `views[0]` = 대표 셋업(줄의 칸), 나머지 = 같은 종목의 다른 셋업(펼침 안). */
+  const shown = $derived<{ key: string; views: FlowRowView[] }[]>(
+    groupBySymbol(filterByChips(merged, chips)).map((g) => ({ key: g.key, views: g.rows.map((r) => flowView(r, market, unread, now.minute)) })),
+  );
   const listOnly = $derived(merged.some((r) => r.screen === null));
   /** 오늘 목록에서 빠진 종목(서버 이동 사유) — 그 목록 칩을 볼 때만 회색 줄로. */
   const dropped = $derived.by(() => {
@@ -229,11 +234,15 @@
   });
   const boardRow = (id: string | null): BoardCandidate | null =>
     id && board?.market === market ? ((board.rows.find((r) => r.kind === 'CANDIDATE' && r.id === id) as BoardCandidate | undefined) ?? null) : null;
-  /** 그 후보의 러너 사실(새 것 먼저 — 서버 순서). 체결은 서버가 후보 id 를 실은 것만. */
-  const factsOf = (id: string | null): TimelineRow[] => (id && timeline ? timeline.filter((t) => t.candidate_id === id) : []);
+  /** 그 종목 후보들의 러너 사실(새 것 먼저 — 서버 순서). 체결은 서버가 후보 id 를 실은 것만. */
+  const factsOf = (views: readonly FlowRowView[]): TimelineRow[] => {
+    const ids = new Set(views.map((v) => v.candidateId).filter((x): x is string => x !== null));
+    return ids.size && timeline ? timeline.filter((t) => t.candidate_id !== null && ids.has(t.candidate_id)) : [];
+  };
 
-  const chipCount = (c: Chip) => (c === 'ALL' ? allCountText(counts.ALL, data?.rows_total_count ?? null) : String(counts[c]));
-  const chipTip = (c: Chip) => (c === 'ALL' && data?.rows_total_count ? `서버가 셋업 표를 앞 ${data.rows.length}행으로 자름(전체 ${data.rows_total_count}행)` : (c === 'WATCH' || c === 'CANDIDATE') && listsError ? listsError : null);
+  const truncated = $derived(data?.rows_total_count != null && data.rows_total_count > data.rows.length);
+  const chipCount = (c: Chip) => (c === 'ALL' ? allCountText(counts.ALL, truncated) : String(counts[c]));
+  const chipTip = (c: Chip) => (c === 'ALL' && truncated && data ? `종목 수 — 서버가 셋업 표를 앞 ${data.rows.length}행으로 자름(전체 ${data.rows_total_count}행), 잘린 행의 종목은 세지 못함` : c === 'ALL' ? '종목 수(한 종목 = 한 줄)' : (c === 'WATCH' || c === 'CANDIDATE') && listsError ? listsError : null);
   const COLS = 12;
 </script>
 
@@ -302,12 +311,13 @@
             </tr>
           </thead>
           <tbody>
-            {#each shown as v (v.key)}
-              {@const isOpen = open.has(v.key)}
+            {#each shown as g (g.key)}
+              {@const v = g.views[0]}
+              {@const isOpen = open.has(g.key)}
               {@const gate = v.candidateId ? gateCell(gates.data, gates.error, v.candidateId, (at) => kstStamp(at, now.minute)) : null}
               <tr class="row" class:on={isOpen}>
                 <td class="ex">
-                  <button type="button" class="exp" aria-expanded={isOpen} aria-label="{v.name} 펼치기" onclick={() => toggle(v.key)}>
+                  <button type="button" class="exp" aria-expanded={isOpen} aria-label="{v.name} 펼치기" onclick={() => toggle(g.key)}>
                     <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>
                   </button>
                 </td>
@@ -316,7 +326,10 @@
                   {#if v.code}<span class="code mono">{v.code}</span>{/if}
                 </td>
                 <td data-k="등급" class="grade" use:tip={v.grade.tip}>{v.grade.text}</td>
-                <td data-k="셋업" use:tip={v.setup.tip}><span class="setup">{v.setup.text}</span>{#if v.setup.sub}<span class="sub">{v.setup.sub}</span>{/if}</td>
+                <td data-k="셋업" use:tip={v.setup.tip}>
+                  <span class="setup">{v.setup.text}</span>{#if v.setup.sub}<span class="sub">{v.setup.sub}</span>{/if}
+                  {#if g.views.length > 1}<button type="button" class="more-setups" aria-expanded={isOpen} onclick={() => toggle(g.key)}>외 셋업 {g.views.length - 1}</button>{/if}
+                </td>
                 <td data-k="상태">
                   {#if v.state.code === 'ACTIVE'}
                     <a class="state on" href={router.href(portfolioPath('paper'))} use:tip={'보유 — 자세히는 포트폴리오'}>{v.state.text} →</a>
@@ -336,10 +349,38 @@
               </tr>
               {#if isOpen}
                 {@const br = boardRow(v.candidateId)}
-                {@const facts = factsOf(v.candidateId)}
+                {@const facts = factsOf(g.views)}
                 <tr class="more">
                   <td colspan={COLS}>
                     <div class="exp-body">
+                      {#if g.views.length > 1}
+                        <table class="setups" aria-label="{v.name} 셋업 {g.views.length}개">
+                          <thead>
+                            <tr><th>셋업</th><th>등급</th><th>상태</th><th class="num">E</th><th class="num">X</th><th class="num">H</th><th class="num">E까지</th><th>막힌 이유</th></tr>
+                          </thead>
+                          <tbody>
+                            {#each g.views as s, i (s.key)}
+                              {@const sg = s.candidateId ? gateCell(gates.data, gates.error, s.candidateId, (at) => kstStamp(at, now.minute)) : null}
+                              <tr class:lead={i === 0}>
+                                <td data-k="셋업" use:tip={s.setup.tip}>{s.setup.text}{#if s.setup.sub}<span class="sub">{s.setup.sub}</span>{/if}</td>
+                                <td data-k="등급" class="grade" use:tip={s.grade.tip}>{s.grade.text}</td>
+                                <td data-k="상태">
+                                  {#if s.candidateId && s.state.text}
+                                    <button type="button" class="state link" class:on={s.state.code !== null} onclick={(e) => openRunner(e, s.candidateId)} use:tip={s.state.tip ?? '후보 기록'}>{s.state.text}</button>
+                                  {:else}
+                                    <span class="state" use:tip={s.state.tip}>{s.state.text}</span>
+                                  {/if}
+                                </td>
+                                <td data-k="E" class="num tnum" class:diff={s.e.differs} use:tip={s.e.tip}>{s.e.text}</td>
+                                <td data-k="X" class="num tnum" class:diff={s.x.differs} use:tip={s.x.tip}>{s.x.text}</td>
+                                <td data-k="H" class="num tnum" class:diff={s.h.differs} use:tip={s.h.tip}>{s.h.text}</td>
+                                <td data-k="E까지" class="num tnum dist" use:tip={s.dist.tip}>{s.dist.text}</td>
+                                <td data-k="막힌 이유" class="gate" class:muted={sg?.tone === 'muted'} use:tip={sg?.tip ?? null}>{sg && sg.text !== '—' ? sg.text : ''}</td>
+                              </tr>
+                            {/each}
+                          </tbody>
+                        </table>
+                      {/if}
                       {#if br}
                         <ScenarioBoard row={br} />
                       {:else if v.candidateId && !board && !boardError}
@@ -574,6 +615,42 @@
     color: var(--ink);
   }
 
+  /* 같은 종목의 다른 셋업 수 — 누르면 줄 펼침(셋업 목록). 박스 없이 작은 밑줄 글자. */
+  .more-setups {
+    display: block;
+    margin-top: 2px;
+    padding: 0;
+    font: inherit;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+    background: none;
+    border: 0;
+    cursor: pointer;
+    text-decoration: underline;
+    text-decoration-color: var(--line2);
+    text-underline-offset: 3px;
+  }
+
+  .more-setups:hover {
+    color: var(--ink);
+  }
+
+  /* 펼침 안 셋업 목록 — 대표 셋업(줄의 칸) 줄을 굵게. */
+  .setups {
+    width: auto;
+    font-size: var(--fs-13);
+  }
+
+  table.setups th,
+  table.setups td {
+    padding: 4px 16px 4px 0;
+    background: transparent;
+  }
+
+  .setups tr.lead td:first-child {
+    font-weight: 600;
+  }
+
   .sub {
     display: block;
     font-size: var(--fs-12);
@@ -755,8 +832,32 @@
       text-align: left;
     }
 
+    /* 펼치기 단추는 줄 오른쪽 위에(폰에서도 같은 종목의 셋업 목록을 연다). */
+    tr.row {
+      position: relative;
+    }
+
     td.ex {
+      position: absolute;
+      top: 8px;
+      right: 0;
+      width: auto;
+    }
+
+    td.who {
+      padding-right: 28px;
+    }
+
+    .setups thead {
       display: none;
+    }
+
+    .setups tr {
+      grid-template-columns: 1fr 1fr 1fr;
+    }
+
+    .setups td:first-child {
+      grid-column: 1 / -1;
     }
 
     td.who,

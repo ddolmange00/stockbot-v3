@@ -2,13 +2,13 @@
   /**
    * 러너 장부 — plan/UI.md §16 `ui.runtime_account.v1` 그대로(주문 계좌의 러너 쪽 기록 · 브로커 원장 아님). 러너가 믿는 장부의
    * 예약 · 대기 매수 · 주문 · 체결 원문을 그린다(값을 만들지 않는다). 자본은 시장별로만 — 한 번에 한 계좌. (옛 이름 ShadowBook —
-   * Shadow 계좌는 퇴역, 정민님 2026-10-21.)
+   * Shadow 계좌는 퇴역, 정민님 2026-10-21.) 보유 로트는 위 보유 · 주문 표(PortfolioTab) 한 곳에만 있다 — 정민님 10-22 "같은 보유를
+   * 다시 보이는 표"를 뺐다. 여기는 주문 · 체결 기록만.
    */
   import type { BookRow, RuntimeAccountData } from '../../data/runtime';
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
   import Term from '../../widgets/Term.svelte';
-  import LotOrigin from '../../shell/LotOrigin.svelte';
   import RowDefects from '../brief/RowDefects.svelte';
   import { decimalText } from './view';
   import { NO_REASON, reasonText } from '../../blank';
@@ -33,8 +33,8 @@
     return typeof name === 'string' ? name : typeof symbol === 'string' ? symbol : cell(row, 'instrument_id');
   }
 
-  /** 장부·체결 원천이 모두 없으면 네 칸이 같은 사유를 되풀이한다 — 한 줄로 접는다(plan/UI.md §25 D1). */
-  const allAbsent = $derived(d.lots === null && d.reservations === null && d.fills === null && d.orders === null);
+  /** 장부·체결 원천이 모두 없으면 세 칸이 같은 사유를 되풀이한다 — 한 줄로 접는다(plan/UI.md §25 D1). */
+  const allAbsent = $derived(d.reservations === null && d.fills === null && d.orders === null);
   const absentReason = $derived(
     [...new Set([d.book_blank_reason, d.execution_blank_reason].filter((r): r is string => !!r))].join(' · ') || NO_REASON,
   );
@@ -42,34 +42,8 @@
 
 <div class="book">
   {#if allAbsent}
-    <p class="blank">보유 로트 · 예약 · 체결 · 주문 없음 — {absentReason}</p>
+    <p class="blank">예약 · 체결 · 주문 기록 없음 — {absentReason}</p>
   {:else}
-    <h3>보유 로트</h3>
-    {#if d.lots === null}
-      <p class="blank">{reasonText(d.book_blank_reason)}</p>
-    {:else if d.lots.length === 0}
-      <p class="blank">보유 로트 없음</p>
-    {:else}
-      <div class="tbl-wrap">
-        <table class="tbl m-stack">
-          <thead><tr><th>종목</th><th>연 쪽</th><th class="num">수량</th><th class="num">평단</th><th>전략</th><th>셋업</th><th>진입</th></tr></thead>
-          <tbody>
-            {#each d.lots as l (l.position_id)}
-              <tr>
-                <td><span class="nm">{l.name ?? l.symbol ?? l.instrument_id}</span>{#if l.symbol}<span class="code mono">{l.symbol}</span>{/if}</td>
-                <td><LotOrigin origin={l.origin} why={l.origin_blank_reason} /></td>
-                <td class="num tnum" data-l="수량">{decimalText(l.qty)}</td>
-                <td class="num tnum" data-l="평단">{decimalText(l.avg_price)}</td>
-                <td>{l.strategy} <span class="dim">{l.package_version}</span></td>
-                <td class="mono dim">{l.scenario_id} · {l.scenario_revision}</td>
-                <td class="tnum" data-l="진입">{l.opened_at ? kstStamp(l.opened_at, now.minute) : '—'}</td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
-    {/if}
-
     <h3>예약 · 대기 매수 · 러너가 믿는 주문</h3>
     {#if d.reservations === null}
       <p class="blank">{reasonText(d.book_blank_reason)}</p>
@@ -147,8 +121,7 @@
     margin-top: 0;
   }
 
-  .blank,
-  .dim {
+  .blank {
     font-size: var(--fs-13);
     color: var(--ink3);
     overflow-wrap: anywhere;
@@ -182,16 +155,6 @@
 
   .tbl .num {
     text-align: right;
-  }
-
-  .nm {
-    font-weight: 500;
-  }
-
-  .code {
-    margin-left: 6px;
-    font-size: var(--fs-12);
-    color: var(--ink3);
   }
 
   .rows {

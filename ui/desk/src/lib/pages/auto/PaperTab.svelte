@@ -3,7 +3,7 @@
    * 자동매매 · 모의투자 — 2026-10-04 대표님 "자동매매 페이지 안에 탭 하나 신설해서 모의투자 현황 볼 수 있게".
    * 1단계: 계좌 선택형 조회(§16 `ui.runtime_account.v1` `accounts[]` 에서 서버가 KIS 모의투자로 정한 계좌, 장부는 `?account=`).
    * 2단계(DESK2): 맨 위 = 대회 수익률 · 수상 조건 4개(`ui.runtime_paper.v1` `contest`), 그 아래 모의 venue 상태 · 브로커 현금,
-   * 장부(LedgerBook), 확인 필요 주문 · 대사 불일치. (Shadow 대비 비교는 Shadow 계좌 퇴역으로 없앴다 — 정민님 2026-10-21.)
+   * 주문 · 체결 기록(LedgerBook — 보유 로트는 위 보유 · 주문 표 한 곳에만), 확인 필요 주문 · 대사 불일치. (Shadow 대비 비교는 Shadow 계좌 퇴역으로 없앴다 — 정민님 2026-10-21.)
    * 러너 쪽(LIVE-13 후속): 러너 상태 파일 `paper_account_status.json` 투영(`ui.runtime_paper_accounts.v1`) — 계좌가 없을 때의
    * "모의 계좌 미선언"과 그 사유, 계좌마다 러너 편입 · 제외와 사유, 장부 개설 기록. 계좌 목록이 KIS 모의투자로 싣지 않은 러너 · 선언
    * 계좌도 숨기지 않는다(데스크와 자동매매가 어긋나는 자리).
@@ -390,7 +390,7 @@
           {/if}
         </Section></div>
 
-        <div class="g7"><Section dense id="paper-book" title="보유 · 주문 · 체결">
+        <div class="g7"><Section dense id="paper-book" title="주문 · 체결 기록">
           <LedgerBook {d} />
         </Section></div>
 

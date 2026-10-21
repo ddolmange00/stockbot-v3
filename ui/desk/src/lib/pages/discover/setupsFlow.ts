@@ -1,7 +1,9 @@
 /**
  * 자동매매 › 셋업 = 오늘 후보 한 표(FIX-1021 B4 — 정민님 10-21 "셋업보드랑 진입선 근처를 굳이 왜 나눈거냐 … 타임라인도 왜 따로 … 열에다가
  * 표시해주면 될 거를"). 일봉 셋업 표(`ui.setup_screen.v1`), 러너 목록(`ui.lists.v1` 워치 · 후보), 러너의 열린 후보(`ui.discover.v1` runner —
- * 모든 열린 레인, 러너 표시 평가의 현재가 · 진입가 거리 포함)를 후보 id 로 이어 **한 러너 후보 = 한 줄**로 만든다. 순수 함수.
+ * 모든 열린 레인, 러너 표시 평가의 현재가 · 진입가 거리 포함)를 후보 id 로 이어 한 러너 후보 = 한 행(`FlowRow`)으로 만들고, 표에는
+ * **한 종목 = 한 줄**(`groupBySymbol` — 정민님 10-22 "같은 종목이 셋업마다 여러 줄"): 대표 행(가장 앞 묶음 · 서버 순서) 하나가 줄의 칸을 채우고,
+ * 같은 종목의 다른 셋업은 줄 펼침 안에 셋업마다 한 줄. 칩 건수도 종목 수. 순수 함수.
  *
  * 줄의 묶음(칩)은 서버 칸으로만 정한다(화면이 거리 · 버킷으로 판정하지 않는다), 앞 규칙이 먼저:
  * - 보유 = 그 러너 후보의 진입 기계가 `ACTIVE`(셋업 행 `runner.entry_state` · 목록 행 · 열린 후보 행 중 하나, 로트가 열림) — 보유 자세히는 포트폴리오.
@@ -118,11 +120,41 @@ export function sortRows(rows: readonly FlowRow[]): FlowRow[] {
   return [...rows].sort((a, b) => RANK[a.state] - RANK[b.state] || a.order - b.order);
 }
 
-/** 칩 건수 — 표에 든 행을 묶음별로 센다(전체 = 모든 행). 보유 = 포트폴리오로 가는 칩의 수. */
+/** 행의 종목 — 종목 코드(세 원천이 같은 글자로 싣는 칸), 없으면 원천의 종목 id, 다 없으면 행 열쇠. */
+export function symbolOf(r: FlowRow): string {
+  return r.screen?.symbol ?? r.list?.symbol ?? r.runner?.symbol ?? r.screen?.instrument_id ?? r.list?.instrument_id ?? r.runner?.instrument_id ?? r.key;
+}
+
+/** 칩 건수 — 종목 수(한 종목 = 한 줄): 전체 = 표의 종목, 워치 · 후보 · 보유 = 그 묶음의 행이 하나라도 있는 종목. 보유 = 포트폴리오로 가는 칩의 수. */
 export function chipCounts(rows: readonly FlowRow[]): Record<Chip | 'HELD', number> {
-  const c: Record<Chip | 'HELD', number> = { ALL: rows.length, WATCH: 0, CANDIDATE: 0, HELD: 0 };
-  for (const r of rows) if (r.state === 'WATCH' || r.state === 'CANDIDATE' || r.state === 'HELD') c[r.state] += 1;
-  return c;
+  const sets: Record<Chip | 'HELD', Set<string>> = { ALL: new Set(), WATCH: new Set(), CANDIDATE: new Set(), HELD: new Set() };
+  for (const r of rows) {
+    const sym = symbolOf(r);
+    sets.ALL.add(sym);
+    if (r.state === 'WATCH' || r.state === 'CANDIDATE' || r.state === 'HELD') sets[r.state].add(sym);
+  }
+  return { ALL: sets.ALL.size, WATCH: sets.WATCH.size, CANDIDATE: sets.CANDIDATE.size, HELD: sets.HELD.size };
+}
+
+/** 한 종목의 줄 — `rows[0]` = 대표 행(줄의 칸), 나머지 = 같은 종목의 다른 셋업(펼침 안). */
+export interface FlowGroup {
+  key: string;
+  rows: FlowRow[];
+}
+
+/**
+ * 같은 종목의 행을 한 줄로. 입력 순서(`sortRows` 뒤 — 보유 → 후보 → 워치 → …, 같은 묶음 안은 서버 순서)를 지킨다: 줄 순서 = 그 종목의
+ * 첫 행 자리, 줄 안의 행 순서 = 입력 순서(대표 = 가장 앞 행).
+ */
+export function groupBySymbol(rows: readonly FlowRow[]): FlowGroup[] {
+  const by = new Map<string, FlowGroup>();
+  for (const r of rows) {
+    const sym = symbolOf(r);
+    const g = by.get(sym);
+    if (g) g.rows.push(r);
+    else by.set(sym, { key: `g:${sym}`, rows: [r] });
+  }
+  return [...by.values()];
 }
 
 /** 기본 칩 — 후보나 워치가 하나라도 있으면 둘을 함께, 아니면 전체. */
@@ -346,8 +378,8 @@ export function flowTarget(v: Pick<FlowRowView, 'candidateId'>): Extract<Overlay
   return v.candidateId ? { type: 'runtimeCandidate', id: v.candidateId } : null;
 }
 
-/** 전체 칩 건수 말 — 서버가 행을 잘랐으면 `보인 수/서버 수`. */
+/** 전체 칩 건수 말 — 종목 수, 서버가 셋업 표 행을 잘랐으면 뒤에 `+`(잘린 행의 종목은 셀 수 없다 — 단위가 행이라 나눠 적지 않는다). */
 const nf2 = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 2 });
-export function allCountText(shown: number, total: number | null): string {
-  return total !== null && total > shown ? `${nf2.format(shown)}/${nf2.format(total)}` : nf2.format(shown);
+export function allCountText(symbols: number, truncated: boolean): string {
+  return `${nf2.format(symbols)}${truncated ? '+' : ''}`;
 }

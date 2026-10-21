@@ -4,6 +4,10 @@
  * 국장 = 로트 2(사다리 다리 둘 · 존 지켜봄 / 사다리 없음 · 존 기록 없음) · 후보 3(ARMED · WATCH · TRIGGERED, 만료 이른 순 — 하나는 X 없음).
  * 미장 = 열린 것 없음.
  */
+
+/** 보유 로트의 진입까지 거리 — 체결 전 로트만(서버 사유 객체 모양, 입구에서 문장으로). */
+const HELD_NO_DISTANCE = { code: 'NOT_APPLICABLE', text: '보유 중인 로트 — 진입 지정가까지의 거리는 체결 전 로트만' };
+
 const mark = (price: string) => ({
   price,
   source: 'BOOK_MID',
@@ -46,6 +50,8 @@ const kr = {
         { kind: 'LADDER', price: '206000', qty: '3', status: 'PLANNED', generation: 0 },
         { kind: 'LADDER', price: '204000', qty: '3', status: 'PLANNED', generation: 0 },
       ],
+      entry_distance: null,
+      entry_distance_blank_reason: HELD_NO_DISTANCE,
       tp1_guard: null,
       tp1_guard_blank_reason: { code: 'NOT_APPLICABLE', text: 'TP1 절반 손절(guard) 없음 — TP1 전이거나 TP1 기계가 이 로트를 지키지 않음(Waived · Deferred)' },
       tp_lines: { state: 'Set', tp1: '219500', tp2: '226000', tp1_basis: 'STRONG_BAND', tp2_basis: 'SWING_HIGH', covers_lot: false },
@@ -67,6 +73,8 @@ const kr = {
       zone: null,
       zone_blank_reason: { code: 'NOT_APPLICABLE', text: '존 기계 기록 없음' },
       legs: [],
+      entry_distance: null,
+      entry_distance_blank_reason: HELD_NO_DISTANCE,
       tp1_guard: { qty: '15', line: '71000', order: null, order_blank_reason: { code: 'NOT_APPLICABLE', text: 'guard 몫의 보호 매도 없음 — guard 선 이탈 전(이탈하면 TP1_GUARD_STOP)' } },
       tp_lines: { state: 'Guarded', tp1: '71500', tp2: '74200', tp1_basis: 'BAND', tp2_basis: 'ATR_CAP', covers_lot: false },
     },

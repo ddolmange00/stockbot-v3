@@ -22,6 +22,15 @@
 //! reducer's) and its TP1 / TP2 lines (`tp_lines`, the runner's frozen `pm.tp1` machine) as
 //! `position_row` states them.
 //!
+//! The one value this board computes: a lot not held yet (its entry order resting, `held = false`)
+//! states how far its entry limit (the lot's `avg_price` until the first fill) stands from the
+//! runner's mark — `entry_distance{price, distance_bp, basis}`, `(limit − mark) × 10,000 ÷ mark`
+//! floored, the runner's own `LEVEL_MINUS_MARK_BP_OF_MARK` for a candidate's entry (the runner
+//! publishes no distance for a lot). A held lot has none (`NOT_APPLICABLE`).
+//!
+//! `rows=LOT` (or `CANDIDATE`) keeps one kind only — the 자동매매 holdings table reads the lots
+//! (their legs and entry distance) without the market's every open scenario.
+//!
 //! Not on the board yet, said in `gaps`: the next condition's code (T1.6 / T1.7 — the runner
 //! publishes none).
 
@@ -30,7 +39,8 @@ use serde_json::{Value, json};
 use super::display::{self, Display};
 use super::read::{self, Defect};
 use super::{
-    Answer, NANOS_PER_MICRO, candidate_row, check_market, open_all, position_row, sql_refused,
+    Answer, NANOS_PER_MICRO, Refused, candidate_row, check_market, open_all, position_row,
+    sql_refused,
 };
 use crate::surface_http::blank;
 use crate::surface_http::briefing::NameIndex;
@@ -141,8 +151,65 @@ fn candidate_line(row: &Value) -> Value {
     line
 }
 
+/// `(level − mark) × 10,000 ÷ mark`, floored (the runner's `LEVEL_MINUS_MARK_BP_OF_MARK`): how far
+/// `level` stands from `mark` in basis points of the mark. `None` without a positive mark or for a
+/// value that is not a plain decimal.
+fn bp_of_mark(level: &str, mark: &str) -> Option<i64> {
+    let (l, ls) = display::parse_decimal(level)?;
+    let (m, ms) = display::parse_decimal(mark)?;
+    let scale = ls.max(ms);
+    let widen =
+        |raw: i128, from: u8| raw.checked_mul(10_i128.checked_pow(u32::from(scale - from))?);
+    let (l, m) = (widen(l, ls)?, widen(m, ms)?);
+    if m <= 0 {
+        return None;
+    }
+    i64::try_from(l.checked_sub(m)?.checked_mul(10_000)?.div_euclid(m)).ok()
+}
+
+/// A lot's `entry_distance` and, when it has none, why (module doc).
+fn entry_distance(row: &Value) -> (Value, Value) {
+    if row["held"] != Value::Bool(false) {
+        return (
+            Value::Null,
+            blank::not_applicable("보유 중인 로트 — 진입 지정가까지의 거리는 체결 전 로트만"),
+        );
+    }
+    let limit = row["avg_price"].as_str();
+    let mark = row["valuation"]["mark"]["price"].as_str();
+    match (limit, mark) {
+        (Some(limit), Some(mark)) => match bp_of_mark(limit, mark) {
+            Some(bp) => (
+                json!({"price": limit, "distance_bp": bp, "basis": "LEVEL_MINUS_MARK_BP_OF_MARK"}),
+                Value::Null,
+            ),
+            None => (
+                Value::Null,
+                blank::unjudgeable(
+                    format!("지정가 {limit} · 기준가 {mark} 로 거리를 잴 수 없음"),
+                    "러너 표시 평가",
+                    "값 이상",
+                ),
+            ),
+        },
+        (None, _) => (
+            Value::Null,
+            blank::unjudgeable(
+                "로트에 진입 지정가(평단 칸) 없음",
+                "runtime.sqlite position_state",
+                "값 없음",
+            ),
+        ),
+        (_, None) => (
+            Value::Null,
+            blank::unjudgeable("러너 표시 평가의 기준가 없음", "러너 표시 평가", "값 없음"),
+        ),
+    }
+}
+
 fn lot_line(row: &Value, legs: Vec<Value>) -> Value {
     let zone = &row["zone"];
+    let (distance, distance_why) = entry_distance(row);
     let mut line = json!({
         "kind": "LOT",
         "id": row["position_id"],
@@ -170,11 +237,13 @@ fn lot_line(row: &Value, legs: Vec<Value>) -> Value {
             Value::Null
         },
         "legs": legs,
+        "entry_distance": distance,
         "tp1_guard": row["tp1_guard"],
         "tp_lines": row["tp_lines"],
     });
     let zone_why = row["zone_blank_reason"].clone();
     blank::reason_nulls(&mut line, |key: &str| match key {
+        "entry_distance" => distance_why.clone(),
         "zone" if !zone_why.is_null() => zone_why.clone(),
         "zone" => blank::not_applicable("존 기계 기록 없음"),
         "current" => {
@@ -191,14 +260,29 @@ fn lot_line(row: &Value, legs: Vec<Value>) -> Value {
     line
 }
 
-/// `ui.scenario_board.v1` of `market` at `now_us`.
+/// Which rows `rows=` keeps: `(lots, candidates)` — absent = both.
+fn kinds(rows: Option<&str>) -> Result<(bool, bool), Refused> {
+    match rows {
+        None => Ok((true, true)),
+        Some("LOT") => Ok((true, false)),
+        Some("CANDIDATE") => Ok((false, true)),
+        Some(_) => Err(Refused::Invalid(
+            "INVALID_ROWS",
+            "rows 는 LOT 또는 CANDIDATE(없으면 둘 다)".into(),
+        )),
+    }
+}
+
+/// `ui.scenario_board.v1` of `market` at `now_us` — `rows` keeps one kind (module doc).
 pub fn read(
     config: &super::RuntimeConfig,
     names: &NameIndex,
     market: Option<&str>,
+    rows: Option<&str>,
     now_us: i64,
 ) -> Answer {
     let market = check_market(market)?;
+    let (want_lots, want_candidates) = kinds(rows)?;
     let opened = open_all(config);
     let now_ns = now_us.saturating_mul(NANOS_PER_MICRO);
     let mut defects: Vec<Defect> = Vec::new();
@@ -209,7 +293,12 @@ pub fn read(
         let tx = conn.unchecked_transaction().map_err(sql_refused)?;
         let shown = read::display_facts(&tx, &mut defects).map_err(sql_refused)?;
         let shown = Display::from_display(&shown, now_ns);
-        for c in read::lane_rows(&tx, "SCENARIO_READY", None, &mut defects).map_err(sql_refused)? {
+        let scenarios = if want_candidates {
+            read::lane_rows(&tx, "SCENARIO_READY", None, &mut defects).map_err(sql_refused)?
+        } else {
+            Vec::new()
+        };
+        for c in scenarios {
             if opened.instruments.market(&c.instrument_id) != Some(market) {
                 continue;
             }
@@ -229,16 +318,20 @@ pub fn read(
                 candidate_line(&row),
             ));
         }
-        let positions = read::position_rows(
-            &tx,
-            &format!(
-                "SELECT {} FROM position_state WHERE json_extract(state_json, '$.phase') IS NOT 'CLOSED' ORDER BY updated_at_ns DESC, position_id",
-                read::POSITION_COLUMNS
-            ),
-            &[],
-            &mut defects,
-        )
-        .map_err(sql_refused)?;
+        let positions = if want_lots {
+            read::position_rows(
+                &tx,
+                &format!(
+                    "SELECT {} FROM position_state WHERE json_extract(state_json, '$.phase') IS NOT 'CLOSED' ORDER BY updated_at_ns DESC, position_id",
+                    read::POSITION_COLUMNS
+                ),
+                &[],
+                &mut defects,
+            )
+            .map_err(sql_refused)?
+        } else {
+            Vec::new()
+        };
         for p in positions {
             if opened.instruments.market(&p.instrument_id) != Some(market) {
                 continue;
@@ -338,5 +431,59 @@ mod tests {
         assert_eq!(line["tp_lines_blank_reason"], "TP1 · TP2 선 그리기 전");
         // No ladder = no legs (an empty list, not a blank).
         assert_eq!(lot_line(&row, Vec::new())["legs"], json!([]));
+        // A held lot has no entry distance — said, not left bare.
+        assert!(line["entry_distance"].is_null());
+        assert_eq!(
+            line["entry_distance_blank_reason"]["code"],
+            "NOT_APPLICABLE"
+        );
+    }
+
+    #[test]
+    fn the_entry_distance_floors_like_the_runners_candidate_distance() {
+        // The runner's published candidate distances (US board 2026-10-22): APA 49.85 vs mark
+        // 50.125 = -55, BTE 5.45 vs 5.405 = 83, KBR 37.15 vs 37.175 = -7, MPC 470.99 vs 473.18 = -47.
+        assert_eq!(bp_of_mark("49.8500", "50.1250"), Some(-55));
+        assert_eq!(bp_of_mark("5.4500", "5.4050"), Some(83));
+        assert_eq!(bp_of_mark("37.1500", "37.1750"), Some(-7));
+        assert_eq!(bp_of_mark("470.9900", "473.1800"), Some(-47));
+        assert_eq!(bp_of_mark("197400", "197400"), Some(0));
+        assert_eq!(bp_of_mark("100", "0"), None);
+        assert_eq!(bp_of_mark("1e3", "100"), None);
+    }
+
+    #[test]
+    fn a_lot_waiting_for_its_entry_states_how_far_the_limit_is() {
+        let mut row = json!({
+            "position_id": "acct:lot2", "account_id": "acct", "instrument_id": "WDS",
+            "symbol": "WDS", "name": "우드사이드", "strategy": "S04", "phase": "OPEN", "held": false,
+            "qty": "0", "avg_price": "23.5300", "x": "22.3600", "stop": "22.1200",
+            "initial_stop": "22.1200",
+            "valuation": {"mark": {"price": "23.6650"}, "unrealized_net": null, "r_multiple_bp": null},
+            "zone": null, "zone_blank_reason": "보유 수량 0",
+            "tp1_guard": null, "tp1_guard_blank_reason": "TP1 전",
+            "tp_lines": null, "tp_lines_blank_reason": "TP1 · TP2 선 그리기 전",
+        });
+        let line = lot_line(&row, Vec::new());
+        assert_eq!(line["entry_distance"]["price"], "23.5300");
+        assert_eq!(line["entry_distance"]["distance_bp"], -58);
+        assert_eq!(
+            line["entry_distance"]["basis"],
+            "LEVEL_MINUS_MARK_BP_OF_MARK"
+        );
+        assert!(line.get("entry_distance_blank_reason").is_none());
+        // Without a mark: blank, and why.
+        row["valuation"]["mark"] = Value::Null;
+        let line = lot_line(&row, Vec::new());
+        assert!(line["entry_distance"].is_null());
+        assert_eq!(line["entry_distance_blank_reason"]["code"], "UNJUDGEABLE");
+    }
+
+    #[test]
+    fn rows_keeps_one_kind_or_refuses() {
+        assert_eq!(kinds(None).ok(), Some((true, true)));
+        assert_eq!(kinds(Some("LOT")).ok(), Some((true, false)));
+        assert_eq!(kinds(Some("CANDIDATE")).ok(), Some((false, true)));
+        assert!(kinds(Some("lots")).is_err());
     }
 }
