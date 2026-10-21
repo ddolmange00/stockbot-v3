@@ -237,10 +237,19 @@ fn a_broker_average_off_the_grid_is_rounded_against_the_account() {
         avg(MarketId::Us, "145.25000000", Side::Buy),
         Some((1_452_500, 4))
     );
-    assert_eq!(avg(MarketId::Kr, "69900.0000", Side::Sell), Some((69_900, 0)));
+    assert_eq!(
+        avg(MarketId::Kr, "69900.0000", Side::Sell),
+        Some((69_900, 0))
+    );
     // A won fraction: up for a buy, down for a sell.
-    assert_eq!(avg(MarketId::Kr, "69933.3333", Side::Buy), Some((69_934, 0)));
-    assert_eq!(avg(MarketId::Kr, "69933.3333", Side::Sell), Some((69_933, 0)));
+    assert_eq!(
+        avg(MarketId::Kr, "69933.3333", Side::Buy),
+        Some((69_934, 0))
+    );
+    assert_eq!(
+        avg(MarketId::Kr, "69933.3333", Side::Sell),
+        Some((69_933, 0))
+    );
     // No average is still none: zero, a sub-grid sell that floors to zero, negative.
     assert_eq!(avg(MarketId::Us, "0.00000000", Side::Buy), None);
     assert_eq!(avg(MarketId::Us, "0.00004", Side::Sell), None);

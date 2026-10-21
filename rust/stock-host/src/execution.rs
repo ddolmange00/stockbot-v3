@@ -41,8 +41,8 @@ pub(crate) use execd::*;
 pub use kill_source::{
     KILL_SOURCE_UNREADABLE, KillRead, KillSource, NoKillSource, RuntimeKillReader,
 };
-pub use runtime::{LotActionOutcome, unnamed_step_instants};
 pub(crate) use runtime::*;
+pub use runtime::{LotActionOutcome, unnamed_step_instants};
 pub(crate) use shadow_adapter::fee_at_scale;
 pub use shadow_adapter::{
     AccountObservation, ArmResults, BookReconcile, KIS_ORD_DVSN_LIMIT, KIS_ORD_DVSN_MARKET,

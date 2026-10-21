@@ -2430,14 +2430,18 @@ impl KisPaperVenue {
                         None => None,
                     }
                 }),
-                // KR `VTTC8434R` `output2[0].tot_evlu_amt`; the US balance (`VTTS3012R`)
-                // has no summary here (`parse_us_balance`) and no total is read for it.
-                total_eval: balance
-                    .value
-                    .summary
-                    .as_ref()
-                    .and_then(|summary| summary.tot_evlu_amt)
-                    .and_then(money),
+                // KR `VTTC8434R` `output2[0].tot_evlu_amt` (the domestic account's own
+                // answer). The US account's balance (`VTTS3012R`, its own app key) states no
+                // total this venue reads (`[U]`): none, never a domestic field.
+                total_eval: match market {
+                    PaperMarket::Kr => balance
+                        .value
+                        .summary
+                        .as_ref()
+                        .and_then(|summary| summary.tot_evlu_amt)
+                        .and_then(money),
+                    PaperMarket::Us => None,
+                },
             });
         // (when it arrived, the orderable figure, its field's name)
         let power: Option<(i64, Option<KisDecimal>, &str)> = match market {
@@ -3129,9 +3133,9 @@ impl KisPaperVenue {
             broker_order_id: Some(id),
             observed,
             cumulative_filled: filled,
-            avg_fill_price: row.avg_prvs.and_then(|avg| {
-                average_price(self.config.market, avg, order.handoff.order.side())
-            }),
+            avg_fill_price: row
+                .avg_prvs
+                .and_then(|avg| average_price(self.config.market, avg, order.handoff.order.side())),
             cancelled,
             broker_org_no: row.org_no.clone(),
             evidence: format!("the broker's daily-order row (cumulative, no fill identity): {why}"),

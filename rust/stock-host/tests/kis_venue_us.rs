@@ -469,7 +469,20 @@ fn us_cash_is_read_from_the_us_answers_in_dollars_at_four_places() {
     let deposit = cash.deposit.unwrap();
     assert_eq!((deposit.raw(), deposit.scale()), (100_005_000, 4));
     assert_eq!(cash.source_tr, "VTTS3007R");
-    assert_eq!(cash.balance.unwrap().source_tr, "VTTS3012R");
+    assert_eq!(cash.balance.clone().unwrap().source_tr, "VTTS3012R");
+    // The contest return's 총평가금액 is the domestic account's `tot_evlu_amt`: the US
+    // account states none — not even when its cached balance carries a domestic-shaped
+    // summary (the KR account's answers are another app key's, never this one's).
+    assert_eq!(cash.balance.unwrap().total_eval, None);
+    {
+        let mut state = io.state();
+        let balance = state.cache.balance.as_mut().expect("the US balance");
+        let mut summary = paper::balance(0, 0).summary.expect("a summary");
+        summary.tot_evlu_amt = Some(paper::decimal("100403728"));
+        balance.value.summary = Some(summary);
+    }
+    let cash = venue.cash_observation(AT + 1_000_000_000);
+    assert_eq!(cash.balance.unwrap().total_eval, None);
 
     // No US buying-power answer: MISSING, never a zero — a KR answer does not
     // stand in for it.

@@ -2151,6 +2151,41 @@ mod tests {
         assert_eq!(none["trading_days"]["value"], 0);
     }
 
+    /// Each account's broker cash states its own balance's total: the KR account's
+    /// `tot_evlu_amt` (`VTTC8434R`), the US account (another app key, `VTTS3012R`) none —
+    /// with why, never a figure of the other account's.
+    #[test]
+    fn each_accounts_cash_states_its_own_balances_total() {
+        let entry = |market: &str, tr: &str, total: Option<i64>| {
+            let mut balance = json!({"source_tr": tr, "as_of_ns": 1_000, "held_instruments": 1});
+            if let Some(total) = total {
+                balance["total_eval"] = json!({"raw": total, "scale": 0});
+            }
+            json!({"state": "ENABLED", "broker_cash": {
+                "account_id": format!("{market}-PAPER-1"), "market": market, "venue": "KIS_PAPER",
+                "orderable_cash": {"raw": 1, "scale": 0}, "deposit": {"raw": 2, "scale": 0},
+                "as_of_ns": 1_000, "observed_at_ns": 1_000, "valid_until_ns": 9_000,
+                "source_tr": "X", "quality": "HEALTHY", "balance": balance}})
+        };
+        let kr = entry("KR", "VTTC8434R", Some(99_990_000));
+        let (cash, why) = broker_cash_of(Some(&kr), "-", false, "모의 venue 가", "f", "KRW", 2_000);
+        assert_eq!(why, None);
+        assert_eq!(cash["total_eval"], "99990000");
+        assert_eq!(cash["total_eval_source_tr"], "VTTC8434R");
+        assert_eq!(cash["total_eval_blank_reason"], Value::Null);
+        let us = entry("US", "VTTS3012R", None);
+        let (cash, _) = broker_cash_of(Some(&us), "-", false, "모의 venue 가", "f", "USD", 2_000);
+        assert_eq!(cash["total_eval"], Value::Null);
+        assert!(
+            cash["total_eval_blank_reason"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("VTTS3012R"),
+            "{cash}"
+        );
+        assert!(crate::surface_http::blank::reasonless_nulls(&cash).is_empty(), "{cash}");
+    }
+
     #[test]
     fn the_return_is_the_brokers_total_and_states_its_inputs() {
         // KR-PAPER-1 on 2026-10-21: 068270 bought for 7.5 M, 예수금 not yet net of it.
