@@ -2127,6 +2127,32 @@ static V2_PULLBACK: LazyLock<NormalizedStrategyIr> = LazyLock::new(|| {
     ))
 });
 
+/// 정민님 2026-10-22 (MPC): a D1 pullback's X is a support zone of its own timeframe or higher —
+/// an H1-only band is never its X. sup3 (47,000, H1 only) would be the deepest band within the
+/// 8 % cap (X ⌊46,765⌋₅₀ = 46,750); it is passed over for sup2 (D1+H1): X 47,750, H 47,250. The
+/// provenance names the band and its timeframes.
+#[test]
+fn v2_pullback_x_is_a_band_of_its_own_timeframe() {
+    let h1_only = LevelBand {
+        tfs: "H1".to_owned(),
+        ..band(3, 47_000, 47_400, 3_000, BandState::Tested)
+    };
+    let levels = LevelInput::Bands(vec![
+        band(2, 48_000, 48_400, 1_500, BandState::Tested),
+        h1_only,
+        band(4, 45_000, 45_300, 2_000, BandState::Flipped),
+    ]);
+    let inputs = kr_v2(px(50_000), px(44_000), Timing::LimitAtLine, levels);
+    let v2 = v2_run(&V2_PULLBACK, "D1_SETUP_C4_SUPPORT_ZONE_T4", &inputs).expect("a scenario");
+    assert_eq!(v2.x_source, XSource::Band { k: 2 });
+    assert_eq!(v2.scenario.provenance.support_zone, "sup2:D1+H1");
+    let facts = &v2.scenario.facts;
+    assert_eq!(
+        (facts.structure_floor, facts.stop_price),
+        (Some(px(47_750)), Some(px(47_250)))
+    );
+}
+
 /// A C4 T4 pullback (8 % cap): X walks up the bands to sup2 (sup4 11.5 %,
 /// sup3 8.5 % wide), X = 47,750, H = 47,250; the legs are the usable bands
 /// between X and E = 50,000 less the 500 gap — sup2's top 48,400 alone, frozen
