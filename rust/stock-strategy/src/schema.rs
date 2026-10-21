@@ -27,9 +27,9 @@ use toml::Value;
 
 use crate::error::CompileError;
 use crate::ir::{
-    OpenSection, ParsedSource, RawCapabilityRequirement, RawCapitalPolicy, RawCoordinates,
-    RawDataContract, RawDiscovery, RawEntry, RawIdentity, RawInvalidation, RawPackage, RawScenario,
-    RawUnknownPolicy,
+    EntryAccel, OpenSection, ParsedSource, RawCapabilityRequirement, RawCapitalPolicy,
+    RawCoordinates, RawDataContract, RawDiscovery, RawEntry, RawIdentity, RawInvalidation,
+    RawPackage, RawScenario, RawUnknownPolicy,
 };
 use crate::policy_params::EntryHold;
 
@@ -111,6 +111,9 @@ pub const ENTRY_KEYS: &[&str] = &[
     "confirm_tf",
     "t4_hold",
     "t4_hold_zone_atr",
+    "accel_drop_atr",
+    "accel_window_s",
+    "accel_turnover_x",
 ];
 /// `capital_policy` is a tagged `oneOf`; each branch declares its own keys.
 pub const CAPITAL_RISK_BASED_KEYS: &[&str] = &[
@@ -327,7 +330,58 @@ fn entry(table: &toml::Table) -> Result<RawEntry, CompileError> {
         confirm_tf: optional_enum(table, SECTION, "confirm_tf", Timeframe::from_code)?,
         t4_hold: optional_hold(table, SECTION)?,
         t4_hold_zone_atr_ppm: hold_zone(table, SECTION)?,
+        accel: accel(table, SECTION)?,
     })
+}
+
+/// `entry.accel_drop_atr` · `accel_window_s` · `accel_turnover_x` (FIX-1021 §2-3): one
+/// declaration — all three or none. The fall is an ATR multiple `0 < v <= 10` and the turnover a
+/// multiple `0 < v <= 100`, read exactly as ppm (`policy_params` "Exact values"); the window whole
+/// seconds `1..=3600`.
+fn accel(table: &toml::Table, section: &str) -> Result<Option<EntryAccel>, CompileError> {
+    const DROP: &str = "accel_drop_atr";
+    const WINDOW: &str = "accel_window_s";
+    const TURNOVER: &str = "accel_turnover_x";
+    let declared = (table.get(DROP), table.get(WINDOW), table.get(TURNOVER));
+    let (drop, window, turnover) = match declared {
+        (None, None, None) => return Ok(None),
+        (Some(drop), Some(window), Some(turnover)) => (drop, window, turnover),
+        _ => {
+            return Err(CompileError::DefaultExpansionAmbiguous(
+                "entry.accel_drop_atr, entry.accel_window_s and entry.accel_turnover_x are \
+                 declared together or not at all"
+                    .to_owned(),
+            ));
+        }
+    };
+    let window_s = window
+        .as_integer()
+        .filter(|seconds| (1..=3_600).contains(seconds))
+        .and_then(|seconds| u32::try_from(seconds).ok())
+        .ok_or_else(|| {
+            invalid_value(
+                section,
+                WINDOW.to_owned(),
+                window,
+                "type = integer, 1 <= value <= 3600",
+            )
+        })?;
+    Ok(Some(EntryAccel {
+        drop_atr_ppm: accel_ppm(section, DROP, drop, crate::policy_params::MAX_ATR_PPM)?,
+        window_s,
+        turnover_x_ppm: accel_ppm(section, TURNOVER, turnover, 100 * crate::policy_params::PPM)?,
+    }))
+}
+
+/// An `entry.accel_*` multiple read exactly as ppm, `0 < ppm <= maximum`.
+fn accel_ppm(section: &str, field: &str, value: &Value, maximum: u32) -> Result<u32, CompileError> {
+    let ppm = crate::policy_params::exact_ppm(value)
+        .map_err(|fault| invalid_value(section, field.to_owned(), value, fault))?;
+    if ppm == 0 || ppm > maximum {
+        let constraint = format!("0 < value <= {}", maximum / crate::policy_params::PPM);
+        return Err(invalid_value(section, field.to_owned(), value, &constraint));
+    }
+    Ok(ppm)
 }
 
 /// `entry.t4_hold` (FLOW-1018 §1-9): `ON` or `OBSERVE`.

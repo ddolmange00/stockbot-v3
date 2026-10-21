@@ -2,19 +2,19 @@
 //! table (stock-strategy lifecycle/entry.rs at 96f3731d4, gone with step_entry: state ×
 //! classify's outcome) checked cell by cell over every guard verdict of every state — WATCH and
 //! ARMED as the kernel stepped them, TRIGGERED, ORDER_PENDING and ACTIVE the default row (the
-//! kernel's NOT_STEPPABLE: no move) — then the markers (the T4 hold, the chase cap), the family
-//! gate before an arm or a trigger, and the blocked capabilities.
+//! kernel's NOT_STEPPABLE: no move) — then the chase cap's marker, the family gate before an arm
+//! or a trigger, and the blocked capabilities.
 
 mod common;
 
 use std::collections::BTreeMap;
 
-use common::{Spelled, catalogue, chain_row, num, truths};
+use common::{Spelled, catalogue, chain_row, truths};
 use stock_judge::machines::{Entry, EntryState};
 use stock_judge::{
     AtomMatrix, ComposeOrder, Machine, MatrixInput, Outcome, Subject, Table, decide_batch,
 };
-use stock_strategy::eval::{Column, ColumnInput};
+use stock_strategy::eval::ColumnInput;
 
 const ENTRY: &str = include_str!("../../../strategies/judge/entry.toml");
 
@@ -125,14 +125,14 @@ fn every_cell_of_the_kernel_table_decides_the_same() {
     }
 }
 
-/// | # | state | arm | trigger | held | chased | family | row |
-/// |---|---|---|---|---|---|---|---|
-/// | 0 | Watch | F | — | T | — | — | w_held |
-/// | 1 | Armed | F | — | — | T | — | a_chase → Watch |
-/// | 2 | Armed | T | F | T | — | — | a_held_armed |
-/// | 3 | Watch | T | F | — | — | mismatch | w_family |
-/// | 4 | Armed | T | T | — | — | unresolved | a_family_unresolved |
-/// | 5 | Watch | — | — | — | — | — | blocked capabilities: undecided at `blocked` |
+/// | # | state | arm | trigger | chased | family | row |
+/// |---|---|---|---|---|---|---|
+/// | 0 | Watch | F | — | T | — | w_chase |
+/// | 1 | Armed | F | — | T | — | a_chase → Watch |
+/// | 2 | Armed | T | F | T | — | a_chase_armed |
+/// | 3 | Watch | T | F | — | mismatch | w_family |
+/// | 4 | Armed | T | T | — | unresolved | a_family_unresolved |
+/// | 5 | Watch | — | — | — | — | blocked capabilities: undecided at `blocked` |
 #[test]
 fn markers_the_family_gate_and_blocked_capabilities_follow_the_traced_entries() {
     let catalogue = catalogue();
@@ -162,12 +162,7 @@ fn markers_the_family_gate_and_blocked_capabilities_follow_the_traced_entries() 
                 ("entry_invalidate", truths(&[f, f, f, f, f, f])),
                 ("entry_can_arm", truths(&[f, f, t, t, t, t])),
                 ("entry_can_trigger", truths(&[None, None, f, f, t, t])),
-                ("setup_fire", truths(&[t, f, t, f, f, f])),
-                ("entry_hold_acts", truths(&[t; 6])),
-                ("setup_hold_pressure", truths(&[t; 6])),
-                ("tick_rvol", Column::Number(vec![num(2); 6])),
-                ("anticipatory_rvol_min", Column::Number(vec![num(1); 6])),
-                ("entry_chase_exceeded", truths(&[f, t, f, f, f, f])),
+                ("entry_chase_exceeded", truths(&[t, t, t, f, f, f])),
                 ("entry_family_mismatch", truths(&[f, f, f, t, f, f])),
                 ("entry_family_unresolved", truths(&[f, f, f, f, t, f])),
             ],
@@ -181,9 +176,9 @@ fn markers_the_family_gate_and_blocked_capabilities_follow_the_traced_entries() 
     assert_eq!(
         rows,
         [
-            "w_held",
+            "w_chase",
             "a_chase",
-            "a_held_armed",
+            "a_chase_armed",
             "w_family",
             "a_family_unresolved",
             "UNJUDGED:blocked"

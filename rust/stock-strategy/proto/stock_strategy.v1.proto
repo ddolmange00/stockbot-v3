@@ -133,6 +133,18 @@ message Entry {
   optional string t4_hold = 8;
   // FLOW-1018 §1-9: the hold's approach zone above E, D1 ATR in ppm; present with t4_hold.
   optional uint32 t4_hold_zone_atr_ppm = 9;
+  // FIX-1021 §2-3: the acceleration re-price of leg 1; absent = none.
+  optional EntryAccel accel = 10;
+}
+
+// FIX-1021 §2-3: `[entry] accel_drop_atr` · `accel_window_s` · `accel_turnover_x`.
+message EntryAccel {
+  // The fall within the window, D1 ATR in ppm.
+  uint32 drop_atr_ppm = 1;
+  // The window, seconds.
+  uint32 window_s = 2;
+  // The window's turnover over the same time of day's average, in ppm.
+  uint32 turnover_x_ppm = 3;
 }
 
 // `[capital_policy] kind = "RISK_BASED"`.

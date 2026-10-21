@@ -389,6 +389,7 @@ fn expand_entry(package: &ResolvedPackage) -> Result<NormalizedEntry, CompileErr
         confirm_tf: raw.confirm_tf,
         t4_hold: raw.t4_hold,
         t4_hold_zone_atr_ppm: raw.t4_hold_zone_atr_ppm,
+        accel: raw.accel,
     })
 }
 

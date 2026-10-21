@@ -55,11 +55,6 @@ pub mod params {
     /// The package's hard-stop cushion in ATR, ppm (`hard_stop_cushion_atr_ppm`): the scenario's
     /// ATR is `(X − H)·10⁶ / cushion`.
     pub const CUSHION_PPM: &str = "cushion_ppm";
-    /// The governing T4 hold's zone in ATR, ppm — the package's `entry.t4_hold_zone_atr`
-    /// (FLOW-1018 §1-9) or a `SWING_PM_V5` profile's `hold_zone_atr_ppm`; 10⁶ where none governs.
-    pub const ZONE_PPM: &str = "zone_ppm";
-    /// The run of lower closes a T4 pressure bar ends (`anticipatory_confirm_bars`).
-    pub const FALLING_CLOSES: &str = "falling_closes";
     /// The rule's chase cap in bp (its entry archetype's `cap_bp`, 0 without one). The layer
     /// takes 0 for a resting limit's table, as the scan does.
     pub const CHASE_BP: &str = "chase_bp";
@@ -206,8 +201,10 @@ pub struct SubjectAnchors {
     /// The price the decision event carries (`mark`, `mark_raw`, `mark_actionable`) — one per
     /// event, so the host states it per subject.
     pub decision_price: Option<DecisionPrice>,
-    /// The scenario's confirmation timeframe.
-    pub confirm_tf: Option<Timeframe>,
+    /// A candidate's latest live print on its `E`'s scale (the host's `OHLCV.S1` of the view, of a
+    /// quality it may decide on): the playbook table's PB-BRK fires on it (FIX-1021 §2-2);
+    /// `None` = none held.
+    pub live_print: Option<stock_data::structure::playbook_entry::Tick>,
     /// The scenario's trigger timeframe.
     pub trigger_tf: Option<Timeframe>,
     /// The end of the bar a bar-close decision event is of, UTC ns (`trigger_close` reads that

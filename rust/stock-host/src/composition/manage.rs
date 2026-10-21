@@ -1467,10 +1467,8 @@ pub enum CancelReason {
     /// average with no print for `ADD_OUT_OF_PROFIT` to see.
     #[serde(rename = "ADD_VI_HALT")]
     AddViHalt,
-    /// STR-31 v1.15-b (lead 46): a ladder profile's leg 1 still resting with
-    /// nothing bought is withdrawn while the T4 entry hold presses; its
-    /// unfilled end returns the candidate to `WATCH`, and the scan fires it
-    /// again only after a release bar under the `E × 1.01` re-check.
+    /// STR-31 v1.15-b (lead 46), retired with the T4 entry hold (FIX-1021 §2-3, 2026-10-21):
+    /// no ladder row asks it any more; the records that carry it still read.
     #[serde(rename = "ENTRY_HOLD_WITHDRAWN")]
     EntryHoldWithdrawn,
     /// `STRATEGY.md` §4-1 약화 · §7-1c "warn = 감자·유증 → 불타기 동결": a
@@ -1841,9 +1839,8 @@ pub struct InstrumentGates {
     pub adv_turnover: Option<Money>,
     /// The instrument's volatility-interruption state (KRX VI) at the instant.
     pub vi: ViState,
-    /// STR-31 v1.15-b: the T4 entry hold presses on the instrument (the
-    /// latest scan of its view, `Scan::entry_hold_pressed`) — a ladder
-    /// profile lot's unfilled leg 1 is withdrawn (ladder l3).
+    /// Retired with the T4 entry hold (FIX-1021 §2-3, 2026-10-21): no judgment reads it — the
+    /// runner's `entry_holds` wiring (`Scan::entry_hold_pressed`, always false) goes with it.
     pub entry_hold: bool,
     /// `STRATEGY.md` §4-1 약화 · §7-1c: a 감자 or 유증 filing since the entry
     /// of the instrument's lot (`disclosure.rs` `ExitMemo::freeze_trigger`).
@@ -2827,25 +2824,6 @@ struct PmPackage {
     /// `SWING_PM_V4`'s structure reading (`STRATEGY.md` §7, PLAN STR-28);
     /// `None` = the package manages by an earlier grid.
     ladder: Option<LadderSpec>,
-    /// FLOW-1018 §1-9 (lead 10-19): the package's discovery rule when its `[entry] t4_hold` is
-    /// `ON` — a pressed hold withdraws a T4 entry already resting as it does a profile's leg 1
-    /// ([`t4_held_entry`]); `None` without that hold.
-    t4_hold_rule: Option<DiscoveryRule>,
-}
-
-/// FLOW-1018 §1-9 (lead 10-19): whether `lot`'s entry is one its package's `[entry] t4_hold = ON`
-/// holds — its candidate's pair rests at its line (T4), or its scenario was a support's, which
-/// rests at its line too (TRADING-PIPELINE §7-3) — so the hold's pressure withdraws it when it
-/// is already resting (`held_entry_withdrawal`, `ENTRY_HOLD_WITHDRAWN`), as a profile's leg 1.
-fn t4_held_entry(package: &PmPackage, lot: &ManagedLot) -> bool {
-    package.t4_hold_rule.is_some_and(|rule| {
-        lot.memory.support_playbook.is_some()
-            || rule
-                .pair_of_scope(lot.memory.candidate_id.structural_scope())
-                .is_some_and(|(_, timing)| {
-                    timing == stock_data::screen::setups::Timing::LimitAtLine
-                })
-    })
 }
 
 /// How a `SWING_PM_V4` package reads structure ([`ladder_facts`]).
@@ -3103,9 +3081,6 @@ fn load(package: &VerifiedPackage) -> Result<PmPackage, ManageError> {
         focus,
         invalidation,
         ladder,
-        t4_hold_rule: (ir.entry.t4_hold == Some(stock_strategy::policy_params::EntryHold::On))
-            .then(|| ir.discovery.policy_ref.as_ref().and_then(DiscoveryRule::of))
-            .flatten(),
     })
 }
 

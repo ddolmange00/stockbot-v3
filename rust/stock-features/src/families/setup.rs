@@ -1,44 +1,36 @@
-//! A candidate's entry kernels (the scan's `setup_slot`, `playbook_verdict`, `mom_slot` and
-//! `hold_verdict`). One kernel run per subject: arm, fire, the chase record and the explanation
-//! read the same verdict. Each column reads the lane its scan input binds on
-//! (`registry::inputs::bind_entry`): arm and fire the price lane (`SetupContext::price_tf`), the
-//! hold and the X break the trigger lane (`SubjectAnchors::trigger_tf`).
+//! A candidate's entry kernels (the scan's `setup_slot`, `playbook_verdict` and `mom_slot`). One
+//! kernel run per subject: arm, fire, the chase record and the explanation read the same verdict.
+//! The kernels read the lanes they name; the guard slot binds on `OHLCV.D1`
+//! (`registry::inputs::bind_entry`, FIX-1021 §2-5: no intraday lane is a required capability of
+//! an entry).
 //!
 //! * `setup_arm` / `setup_fire` — a SetupV2 package's playbook trigger table
-//!   (`playbook_entry::decide`) on the price lane and, for a reclaim or a retest, the confirmation
-//!   lane (`confirm_tf`, else M5; from the session's open or ready, whichever is later).
-//!   Otherwise the STR-31 timing kernel (`setup_entry::arm_fire`) on the price lane; a
-//!   signal-bar timing reads the lane since ready instead. The table's rule is the support's
-//!   playbook, else the pair's. A PB-BRK pair whose breakout a D1 close confirmed
-//!   (`after_breakout_now`, no support) trades as PB-BRK-PB. The chase cap is the package's
-//!   (`params::CHASE_BP`), 0 on a resting limit.
+//!   (`playbook_entry::decide`) on the price lane (`SetupContext::price_tf`) and the candidate's
+//!   live print (`SubjectAnchors::live_print`): a resting rule (PB-PULL, PB-RET, PB-REV,
+//!   PB-BRK-PB) decides with or without them — its limit rests at `E` — and PB-BRK reads them for
+//!   the session's print at `E`. Otherwise the STR-31 timing kernel
+//!   (`setup_entry::arm_fire`) on the price lane; a signal-bar timing reads the lane since ready
+//!   instead. The table's rule is the support's playbook, else the pair's. A PB-BRK pair whose
+//!   breakout a D1 close confirmed (`after_breakout_now`, no support) trades as PB-BRK-PB. The
+//!   chase cap is the package's (`params::CHASE_BP`) on a marketable rule, 0 on a resting one.
 //! * `mom_arm` / `mom_fire` — PB-MOM (`Rule::Mom`): a completed price-lane bar begun at or after
 //!   the anchor's bar closed at or over `E` (the arm and the fire of one table run, the fire held
 //!   back past the chase cap). The anchor's bar is its observation less one price bar; the
 //!   detection is ready, since a momentum anchor has no setup detection.
 //! * `mom_x_broken` — `setup_entry::x_broken` on the price lane cut at ready (its bars begun at or
 //!   after ready — the scan's `mom_slot`, lead 6e 2026-10-14: "ready 이후 X 이탈", a bar before
-//!   ready is no ground) and D1. Unlike `setup_x_broken`, no M15 lane is merged in: the lane
-//!   covers ready only with a bar begun at ready.
+//!   ready is no ground) and D1, on the daily-and-intraday ground: the lane covers ready only with
+//!   a bar begun at ready.
 //! * `entry_chase_exceeded` — the subject's entry verdict (PB-MOM's for a momentum anchor, else the
 //!   setup kernel's) held the fire back for the chase cap (`chase_exceeded`). The timing kernel
 //!   records none.
-//! * `setup_hold_pressure` — the T4 entry hold's pressure (`setup_entry::hold_pressure`) on the
-//!   trigger lane — a lane finer than M15 on the completed M15 lane, its run in those bars
-//!   (`setup_entry::hold_lane`: the window is time, FLOW-1018 §1-9) — since the session's open
-//!   or ready, for a resting limit (another timing is
-//!   false) whether or not the hold acts: the scan's `hold_verdict` computes it either way, and a
-//!   pressure on a fire the hold does not hold back is the `SETUP_PRESS` note (de, 2026-10-14).
-//!   Whether the hold acts (the package's `entry.t4_hold = ON` on a T4 pair, FLOW-1018 §1-9, or a
-//!   `SWING_PM_V5` profile's `entry_hold = ON`) and the RVOL floor are the definition's. The zone
-//!   is `(X − H)·zone / cushion` (`params::ZONE_PPM`: the governing hold's, 10⁶ where none
-//!   governs); a package without the ladder grammar states none — its input
-//!   missing, as the scan gives no verdict there.
-//! * `setup_x_broken` — `setup_entry::x_broken` on the trigger lane since ready and D1. An M1 lane
-//!   reads as the M15 lane, then the M1 bars after its last.
+//! * `setup_x_broken` — `setup_entry::x_broken` on the daily ground (FIX-1021 §2-1): a D1 close
+//!   under `X` less the buffer or a D1 low at `H` since ready, or a price-lane low at `H` since
+//!   ready (the live price against `H`; the trigger lane where the package states no price lane).
+//!   An unbroken `X` needs the D1 lane only.
 //!
-//! An X break the bars cannot decide (no break, and a lane not reaching back to ready) names the
-//! lane that does not: `INPUT_PARTIAL{bars_d1}` or the trigger lane's.
+//! An X break the bars cannot decide names the lane that does not reach back to ready:
+//! `INPUT_PARTIAL{bars_d1}` or the price lane's.
 //!
 //! The ATR the table reads is the scenario's: `(X − H)·10⁶ / cushion_ppm`, truncated. The
 //! package's warmup is the scan's readiness alone (each `OHLCV.<TF>` requirement's `warmup_bars`
@@ -50,7 +42,7 @@ use stock_data::bar::Bar;
 use stock_data::resample::fixed_width_ns;
 use stock_data::screen::setups::Timing;
 use stock_data::structure::playbook_entry::{self, Lanes, Lines, Record, Rule};
-use stock_data::structure::setup_entry::{self, Held, Scenario, SessionPosition};
+use stock_data::structure::setup_entry::{self, Ground, Held, Scenario, SessionPosition};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::numeric::Price;
 use stock_strategy::playbook::Playbook;
@@ -108,11 +100,13 @@ fn timing(setup: &SetupContext) -> Result<Timing, Gap> {
     setup.timing().ok_or(Gap::Undefined("no_setup_pair"))
 }
 
-/// The scenario's trigger timeframe: the lane the hold and the X break bind on.
-fn trigger_tf(subject: &Subject) -> Result<Timeframe, Gap> {
+/// The lane a setup's X break reads the live price on: its price lane, else the scenario's
+/// trigger lane.
+fn price_lane(subject: &Subject) -> Result<Timeframe, Gap> {
     subject
-        .anchors
-        .trigger_tf
+        .setup
+        .map(|setup| setup.price_tf)
+        .or(subject.anchors.trigger_tf)
         .ok_or(Gap::Undefined("no_trigger_tf"))
 }
 
@@ -244,8 +238,7 @@ fn lines(
 fn table_rule(ctx: &Ctx<'_>, i: usize, setup: &SetupContext, timing: Timing) -> Result<Rule, Gap> {
     let support = setup.support.map(|(playbook, _)| playbook);
     Ok(match support.or(setup.pair_playbook()) {
-        Some(Playbook::Pull) if timing == Timing::LimitAtLine => Rule::PullLimit,
-        Some(Playbook::Pull) => Rule::PullReclaim,
+        Some(Playbook::Pull | Playbook::Ret | Playbook::Rev) => Rule::Resting,
         Some(Playbook::Brk | Playbook::BrkPb)
             if support.is_none()
                 && setup.pair_playbook() == Some(Playbook::Brk)
@@ -254,8 +247,6 @@ fn table_rule(ctx: &Ctx<'_>, i: usize, setup: &SetupContext, timing: Timing) -> 
             Rule::BrkPb
         }
         Some(Playbook::Brk | Playbook::BrkPb) => Rule::Brk,
-        Some(Playbook::Ret) => Rule::Ret,
-        Some(Playbook::Rev) => Rule::Rev,
         Some(Playbook::Evt) => Rule::Evt(timing),
         Some(Playbook::Mom) | None => return Err(Gap::Undefined("no_setup_playbook")),
     })
@@ -283,7 +274,6 @@ fn setup_now(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Memoised {
     let setup = context(subject)?;
     let timing = timing(&setup)?;
     let scenario = scenario(subject)?;
-    let price = lane_bars(ctx, subject, setup.price_tf)?;
     let d1 = lane_bars(ctx, subject, Timeframe::D1)?;
     let session = session_position(ctx, subject, scenario.ready_at_ns)?;
     if setup.setup_v2 {
@@ -292,32 +282,29 @@ fn setup_now(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Memoised {
             .anchors
             .detected_ns
             .ok_or(Gap::Undefined("no_detection"))?;
-        let chase_bp = if timing == Timing::LimitAtLine {
-            0
-        } else {
+        // A resting limit needs no intraday lane (module doc): an absent one reads empty.
+        let price = match lane_bars(ctx, subject, setup.price_tf) {
+            Ok(price) => price,
+            Err(_) if !rule.marketable() => Vec::new(),
+            Err(gap) => return Err(gap),
+        };
+        let chase_bp = if rule.marketable() {
             param_u32(subject, params::CHASE_BP)?
+        } else {
+            0
         };
         let lines = lines(subject, &scenario, detected, chase_bp)?;
-        // Only a reclaim or a retest reads the confirmation lane.
-        let confirm = match rule {
-            Rule::PullReclaim | Rule::Rev | Rule::BrkPb | Rule::Ret => lane_bars(
-                ctx,
-                subject,
-                subject.anchors.confirm_tf.unwrap_or(Timeframe::M5),
-            )?,
-            _ => Vec::new(),
-        };
-        let since = session.map_or(i64::MAX, |s| s.open_ns.max(scenario.ready_at_ns));
         let lanes = Lanes {
             price: &price,
-            confirm: &confirm[confirm.partition_point(|bar| bar.ts_ns() < since)..],
             d1: &d1,
             session,
+            tick: subject.anchors.live_print,
         };
         return playbook_entry::decide(rule, &lines, &lanes)
             .map(|verdict| verdict.map(from_table))
             .map_err(|_| Gap::Undefined("playbook_entry_refused"));
     }
+    let price = lane_bars(ctx, subject, setup.price_tf)?;
     let trigger = if timing == Timing::SignalBar {
         since_ready(ctx, subject, setup.price_tf, price)?
     } else {
@@ -367,9 +354,9 @@ fn mom_now(ctx: &Ctx<'_>, subject: &Subject) -> Memoised {
     )?;
     let lanes = Lanes {
         price: &price,
-        confirm: &[],
         d1: &d1,
         session,
+        tick: None,
     };
     let rule = Rule::Mom {
         anchor_bar_ns: observed - width,
@@ -430,7 +417,7 @@ fn mom_x(ctx: &Ctx<'_>, subject: &Subject) -> Result<Value, Gap> {
         d1: &d1,
         session: session_position(ctx, subject, scenario.ready_at_ns)?,
     };
-    x_verdict(&scenario, &held, setup.price_tf)
+    x_verdict(&scenario, &held, setup.price_tf, Ground::DailyAndIntraday)
 }
 
 /// `entry_chase_exceeded` (module doc).
@@ -445,56 +432,6 @@ pub(super) fn entry_chase_exceeded(ctx: &Ctx<'_>, i: usize, subject: &Subject) -
     })
 }
 
-/// `setup_hold_pressure` (module doc).
-pub(super) fn setup_hold_pressure(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
-    hold_pressure(ctx, subject).map_err(|gap| gap.cause("setup_hold_pressure"))
-}
-
-fn hold_pressure(ctx: &Ctx<'_>, subject: &Subject) -> Result<Value, Gap> {
-    let setup = context(subject)?;
-    let timing = timing(&setup)?;
-    if timing != Timing::LimitAtLine {
-        return Ok(Value::Bool(false));
-    }
-    let scenario = scenario(subject)?;
-    let cushion_ppm = param(subject, params::CUSHION_PPM)?;
-    let zone_ppm = param(subject, params::ZONE_PPM)?;
-    let falling = param_u32(subject, params::FALLING_CLOSES)?;
-    let x = i128::from(scenario.invalidation.raw());
-    let h = i128::from(scenario.hard_stop.raw());
-    if cushion_ppm == 0 || x <= h {
-        return Ok(Value::Bool(false));
-    }
-    let zone = i64::try_from((x - h) * i128::from(zone_ppm) / i128::from(cushion_ppm))
-        .ok()
-        .and_then(|raw| Price::new(raw, scenario.invalidation.scale()).ok())
-        .ok_or(Gap::Undefined("zone_out_of_range"))?;
-    // FLOW-1018 §1-9 (lead 10-19): the window is time — a trigger lane finer than the hold bar
-    // is judged on the completed M15 lane, its run in those bars (`setup_entry::hold_lane`).
-    let trigger = trigger_tf(subject)?;
-    let minutes = fixed_width_ns(trigger)
-        .and_then(|ns| u32::try_from(ns / 60_000_000_000).ok())
-        .filter(|minutes| *minutes > 0)
-        .ok_or(Gap::Undefined("hold_lane_not_intraday"))?;
-    let (width, falling) = setup_entry::hold_lane(minutes, falling);
-    let lane_tf = if width == minutes {
-        trigger
-    } else {
-        Timeframe::M15
-    };
-    let lane = lane_bars(ctx, subject, lane_tf)?;
-    let bars: Vec<Bar> = match session_position(ctx, subject, scenario.ready_at_ns)? {
-        Some(session) => {
-            let from = session.open_ns.max(scenario.ready_at_ns);
-            lane.into_iter().filter(|bar| bar.ts_ns() >= from).collect()
-        }
-        None => Vec::new(),
-    };
-    setup_entry::hold_pressure(&scenario, falling, zone, &bars)
-        .map(Value::Bool)
-        .map_err(|_| Gap::Undefined("setup_hold_refused"))
-}
-
 /// `setup_x_broken` (module doc).
 pub(super) fn setup_x_broken(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell {
     x_broken(ctx, subject).map_err(|gap| gap.cause("setup_x_broken"))
@@ -502,31 +439,36 @@ pub(super) fn setup_x_broken(ctx: &Ctx<'_>, _: usize, subject: &Subject) -> Cell
 
 fn x_broken(ctx: &Ctx<'_>, subject: &Subject) -> Result<Value, Gap> {
     let scenario = scenario(subject)?;
-    let timeframe = trigger_tf(subject)?;
-    let lane = lane_bars(ctx, subject, timeframe)?;
-    let trigger = since_ready(ctx, subject, timeframe, lane)?;
+    let timeframe = price_lane(subject)?;
+    // The live price against H is a reading: an absent lane reads empty (module doc).
+    let price = lane_bars(ctx, subject, timeframe).unwrap_or_default();
     let d1 = lane_bars(ctx, subject, Timeframe::D1)?;
     let held = Held {
-        trigger: &trigger,
+        trigger: &price,
         d1: &d1,
         session: session_position(ctx, subject, scenario.ready_at_ns)?,
     };
-    x_verdict(&scenario, &held, timeframe)
+    x_verdict(&scenario, &held, timeframe, Ground::Daily)
 }
 
-/// `setup_entry::x_broken`'s answer; undecided, the lane that does not reach back to ready
-/// (`trigger_tf` names the trigger lane).
-fn x_verdict(scenario: &Scenario, held: &Held<'_>, trigger_tf: Timeframe) -> Result<Value, Gap> {
+/// `setup_entry::x_broken`'s answer on `ground`; undecided, the lane that does not reach back to
+/// ready (`intraday` names the intraday lane).
+fn x_verdict(
+    scenario: &Scenario,
+    held: &Held<'_>,
+    intraday: Timeframe,
+    ground: Ground,
+) -> Result<Value, Gap> {
     let reaches = |bars: &[Bar]| {
         bars.first()
             .is_some_and(|oldest| oldest.ts_ns() <= scenario.ready_at_ns)
     };
-    match setup_entry::x_broken(scenario, held)
+    match setup_entry::x_broken(scenario, held, ground)
         .map_err(|_| Gap::Undefined("setup_entry_refused"))?
     {
         Some(broken) => Ok(Value::Bool(broken)),
         None if !reaches(held.d1) => Err(Gap::Cause(partial("bars_d1"))),
-        None => Err(Gap::Cause(partial(&lane_input(trigger_tf)))),
+        None => Err(Gap::Cause(partial(&lane_input(intraday)))),
     }
 }
 
@@ -657,8 +599,9 @@ mod tests {
         truths.iter().copied().map(Ok).collect()
     }
 
-    /// One PB-BRK table run feeds arm, fire, the chase column and the explanation: a close over E
-    /// fires; one past `E × 1.01` arms but is held back, recorded `chase_exceeded`.
+    /// One PB-BRK table run feeds arm, fire, the chase column and the explanation: a print at E in
+    /// the session fires (FIX-1021 §2-2: the bar's high, not its close); a latest close past
+    /// `E × 1.01` arms but is held back, recorded `chase_exceeded`.
     #[test]
     fn one_table_run_feeds_arm_fire_the_chase_and_the_record() {
         let mut sources = market(&["000001", "000002"]);
@@ -695,41 +638,75 @@ mod tests {
         );
     }
 
-    /// A D1 close over E after the detection makes the PB-BRK pair PB-BRK-PB: the table reads the
-    /// confirmation lane (none = its input missing; no touch of `E + ATR/2` = armed, not fired).
+    /// A D1 close over E after the detection makes the PB-BRK pair PB-BRK-PB, which rests its
+    /// limit at E (FIX-1021 §2-2): no confirmation lane, no band touch — it fires on the D1 lane.
     #[test]
-    fn a_confirmed_breakout_trades_by_the_pullback_rule() {
+    fn a_confirmed_breakout_rests_its_limit_at_e() {
         let mut sources = market(&["000001", "000002"]);
         for instrument in ["000001", "000002"] {
             let mut d1 = flat_days(10, 9_800);
             d1[7].0 = bar(7 * DAY, 9_800, 10_110, 9_790, 10_100, 1_000);
             sources.set_bars(MarketId::Kr, instrument, Timeframe::D1, d1);
-            sources.set_bars(
-                MarketId::Kr,
-                instrument,
-                Timeframe::M1,
-                today(MIN, &[10_050]),
-            );
         }
-        sources.set_bars(
-            MarketId::Kr,
-            "000002",
-            Timeframe::M5,
-            today(5 * MIN, &[10_400, 10_400]),
-        );
+        sources.set_bars(MarketId::Kr, "000002", Timeframe::M1, today(MIN, &[10_400]));
         let subjects = [candidate("000001", brk()), candidate("000002", brk())];
         let supplied = supply(sources, &["setup_arm", "setup_fire"], &subjects);
-        assert_eq!(
-            truths(&supplied, "setup_fire", 2),
-            [Err("INPUT_MISSING{input=bars_m5}".to_owned()), Ok(false)]
-        );
-        assert_eq!(truths(&supplied, "setup_arm", 2)[1], Ok(true));
+        assert_eq!(truths(&supplied, "setup_fire", 2), ok(&[true, true]));
+        assert_eq!(truths(&supplied, "setup_arm", 2), ok(&[true, true]));
         assert_eq!(
             supplied
                 .explanation(1)
                 .and_then(|explanation| explanation.entry_records.clone()),
             Some(vec![("brk_pb", 1)])
         );
+    }
+
+    /// FIX-1021 §2-2 · A6: a pullback rests its limit at E whatever its timing — with no intraday
+    /// lane at all it fires (09:00, before any bar), and a price under X less the buffer holds it.
+    #[test]
+    fn a_pullback_rests_without_an_intraday_lane() {
+        let mut sources = market(&["000001", "000002", "000003"]);
+        sources.set_bars(MarketId::Kr, "000002", Timeframe::M1, today(MIN, &[9_400]));
+        let pull = |pair: (&'static str, Timing)| SetupContext {
+            pair: Some(pair),
+            ..brk()
+        };
+        let subjects = [
+            candidate("000001", pull(("C4_SUPPORT_ZONE", Timing::LimitAtLine))),
+            candidate("000002", pull(("C4_SUPPORT_ZONE", Timing::LimitAtLine))),
+            candidate("000003", pull(("C5_H2_PULLBACK", Timing::SignalBar))),
+        ];
+        let supplied = supply(sources, &["setup_arm", "setup_fire"], &subjects);
+        assert_eq!(truths(&supplied, "setup_fire", 3), ok(&[true, false, true]));
+        assert_eq!(truths(&supplied, "setup_arm", 3), ok(&[true, false, true]));
+    }
+
+    /// FIX-1021 §2-2: the candidate's live print fires PB-BRK — a print at E in the session, the
+    /// minute it is in not yet complete — and a print under E does not.
+    #[test]
+    fn the_live_print_fires_a_breakout() {
+        use stock_data::structure::playbook_entry::Tick;
+        let mut sources = market(&["000001", "000002"]);
+        for instrument in ["000001", "000002"] {
+            sources.set_bars(
+                MarketId::Kr,
+                instrument,
+                Timeframe::M1,
+                today(MIN, &[9_900, 9_950]),
+            );
+        }
+        let printed = |instrument: &str, high: i64| {
+            let mut subject = candidate(instrument, brk());
+            subject.anchors.live_print = Some(Tick {
+                at_ns: NOW - 1_000_000_000,
+                high: p(high),
+                close: p(high - 5),
+            });
+            subject
+        };
+        let subjects = [printed("000001", 10_010), printed("000002", 9_990)];
+        let supplied = supply(sources, &["setup_fire"], &subjects);
+        assert_eq!(truths(&supplied, "setup_fire", 2), ok(&[true, false]));
     }
 
     /// No sessions cannot place the instant: the sessions are an input.
@@ -831,89 +808,24 @@ mod tests {
         );
     }
 
-    /// The T4 hold presses on falling trigger closes in the zone over E at the line, whether or not
-    /// the hold acts (the definition's); another timing is false, a package stating no zone its
-    /// input missing.
+    /// FIX-1021 §2-1: a D1 close under X less the buffer since ready breaks X, and so does a
+    /// price-lane low at H; an unbroken X needs only the D1 lane — no M15 lane, no M1 lane.
     #[test]
-    fn the_entry_hold_presses_at_the_line_whether_or_not_it_acts() {
-        let mut sources = market(&["000001"]);
-        sources.set_bars(
-            MarketId::Kr,
-            "000001",
-            Timeframe::M15,
-            today(15 * MIN, &[10_300, 10_200, 10_100]),
-        );
-        let held = |setup: SetupContext| {
-            let mut subject = candidate("000001", setup);
-            subject
-                .params
-                .extend([(params::ZONE_PPM, 1_000_000), (params::FALLING_CLOSES, 2)]);
-            subject
-        };
-        let ladderless = candidate("000001", pull_limit());
-        let subjects = [held(pull_limit()), held(brk()), ladderless];
-        let supplied = supply(sources, &["setup_hold_pressure"], &subjects);
-        assert_eq!(
-            truths(&supplied, "setup_hold_pressure", 3),
-            [
-                Ok(true),
-                Ok(false),
-                Err("INPUT_MISSING{input=package}".to_owned())
-            ]
-        );
-    }
-
-    /// FLOW-1018 §1-9 (lead 10-19): the hold's window is time — an M1 package's run of 45 closes
-    /// (45 minutes) is judged as three closes on the completed M15 lane: three falling M15 closes
-    /// press it; an M1 lane's own falling closes do not stand in for the M15 lane it lacks.
-    #[test]
-    fn an_m1_packages_hold_reads_the_m15_lane_for_the_same_minutes() {
-        let closes = [10_400, 10_300, 10_200, 10_100];
-        let mut sources = market(&["000001", "000002"]);
-        sources.set_bars(
-            MarketId::Kr,
-            "000001",
-            Timeframe::M15,
-            today(15 * MIN, &closes),
-        );
-        sources.set_bars(MarketId::Kr, "000002", Timeframe::M1, today(MIN, &closes));
-        let m1 = |instrument: &str| {
-            let mut subject = candidate(instrument, pull_limit());
-            subject.anchors.trigger_tf = Some(Timeframe::M1);
-            subject
-                .params
-                .extend([(params::ZONE_PPM, 1_000_000), (params::FALLING_CLOSES, 45)]);
-            subject
-        };
-        let subjects = [m1("000001"), m1("000002")];
-        let supplied = supply(sources, &["setup_hold_pressure"], &subjects);
-        let got = truths(&supplied, "setup_hold_pressure", 2);
-        assert_eq!(got[0], Ok(true), "{got:?}");
-        assert!(got[1].is_err(), "{got:?}");
-    }
-
-    /// A D1 close under X less the buffer since ready breaks X; a trigger lane that does not reach
-    /// back to ready cannot say it held.
-    #[test]
-    fn x_breaks_on_a_d1_close_and_an_unbroken_x_needs_the_whole_window() {
-        let mut sources = market(&["000001", "000002"]);
+    fn x_breaks_on_a_d1_close_or_a_low_at_h_and_holds_on_the_d1_lane() {
+        let mut sources = market(&["000001", "000002", "000003"]);
         let mut d1 = flat_days(10, 9_800);
         d1[7].0 = bar(7 * DAY, 9_800, 9_810, 9_390, 9_400, 1_000);
         sources.set_bars(MarketId::Kr, "000001", Timeframe::D1, d1);
-        for instrument in ["000001", "000002"] {
-            sources.set_bars(
-                MarketId::Kr,
-                instrument,
-                Timeframe::M15,
-                today(15 * MIN, &[9_900]),
-            );
-        }
-        let subjects = [candidate("000001", brk()), candidate("000002", brk())];
+        sources.set_bars(MarketId::Kr, "000003", Timeframe::M1, today(MIN, &[9_010]));
+        let subjects = [
+            candidate("000001", brk()),
+            candidate("000002", brk()),
+            candidate("000003", brk()),
+        ];
         let supplied = supply(sources, &["setup_x_broken"], &subjects);
         assert_eq!(
-            truths(&supplied, "setup_x_broken", 2),
-            [Ok(true), Err("INPUT_PARTIAL{input=bars_m15}".to_owned())],
-            "the M15 trigger lane does not reach back to ready"
+            truths(&supplied, "setup_x_broken", 3),
+            ok(&[true, false, true])
         );
     }
 

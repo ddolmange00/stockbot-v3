@@ -5,18 +5,19 @@
 //!
 //! ```text
 //! subjects   one per candidate (subject): the scenario's E, X, H, ready and the detection, the
-//!            pair and its support, the momentum anchor, the package's parameters
+//!            pair and its support, the momentum anchor, the package's parameters, the view's
+//!            live print (live_print: OHLCV.S1, what a breakout fires on)
 //! supply     the feature layer over the view's lanes (candidate_sources): the setup and
-//!            momentum kernels (setup_arm, setup_fire, setup_x_broken, setup_hold_pressure,
-//!            mom_arm, mom_fire, mom_x_broken), the session RVOL, the chase record
+//!            momentum kernels (setup_arm, setup_fire, setup_x_broken, mom_arm, mom_fire,
+//!            mom_x_broken), the chase record
 //! guards     each candidate's three guards on its EvalInput (super::assemble: a bar field, a
 //!            fact, the breakout geometry, the kernels' cells through kernel_slot) →
 //!            evaluate_entry; a refusal is that candidate's data wait (EVAL_REFUSED), never
 //!            a verdict
 //! machine    the entry table over the verdicts (entry_invalidate, entry_can_arm,
 //!            entry_can_trigger: an undecidable verdict holds the row, the data wait), the
-//!            readiness (entry_required_ready), the markers (entry_fire_held,
-//!            entry_chase_exceeded) and the Family gate (entry_family_mismatch,
+//!            readiness (entry_required_ready), the chase marker (entry_chase_exceeded) and
+//!            the Family gate (entry_family_mismatch,
 //!            entry_family_unresolved); an arm is decided again from ARMED on the same atoms
 //! effector  the moves, the arm's link, the row or the draft, the weakening (plan_one)
 //! ```
@@ -38,20 +39,16 @@
 
 use std::collections::BTreeMap;
 
-use stock_data::screen::setups::Timing;
-use stock_data::structure::playbook_entry::Record;
+use stock_data::structure::playbook_entry::{Record, Tick};
 use stock_data::structure::setup_entry;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::candidate::CandidateId;
 use stock_domain::entry::EntryState;
 use stock_domain::market::MarketId;
-use stock_domain::numeric::Fixed;
+use stock_domain::numeric::Price;
 use stock_domain::quality::Quality;
 use stock_domain::scenario::ScenarioCoordinates;
-use stock_features::{
-    AsOf, FeatureLayer, SessionActivity, SetupContext, Sources, Subject, SubjectAnchors, params,
-};
-use stock_judge::columns::{input_missing, input_unsupported};
+use stock_features::{SessionActivity, SetupContext, Sources, Subject, SubjectAnchors, params};
 use stock_judge::machines::{Entry, EntryState as Step};
 use stock_judge::{Cell, Decisions, Machine, Outcome};
 use stock_provider::orchestrator::health::worse_of;
@@ -60,7 +57,7 @@ use stock_strategy::eval::{EntryDecision, EvalError, InputSlot, Value, Verdict, 
 use stock_strategy::ir::{NormalizedCapabilityRequirement, NormalizedStrategyIr};
 use stock_strategy::lifecycle::{CandidateRecord, ScenarioFactory};
 use stock_strategy::playbook::{self, Playbook};
-use stock_strategy::policy_params::{EntryHold, PositionPolicyParams, SwingLadderParams};
+use stock_strategy::policy_params::PositionPolicyParams;
 use stock_strategy::registry::capability::CapabilityId;
 use stock_strategy::registry::policy::{DiscoveryKind, DiscoveryRule};
 
@@ -71,9 +68,9 @@ use super::super::manage::judge::{
 use super::super::manage::session_activity;
 use super::super::runner::feature_sessions;
 use super::{
-    CandidatePlan, Context, ENTRY_CHASE_MARK, ENTRY_HELD_MARK, Finish, Guards, Judgement, MOM_ARM,
-    MOM_FIRE, MOM_INPUTS, MOM_X_BROKEN, Package, PlanFailure, PreviewSource, ReadSet, SETUP_ARM,
-    SETUP_FIRE, SETUP_HOLD, SETUP_INPUTS, SETUP_NEEDS_RVOL, SETUP_X_BROKEN, ScanError, arm_link,
+    CandidatePlan, Context, ENTRY_CHASE_MARK, Finish, Guards, Judgement, MOM_ARM, MOM_FIRE,
+    MOM_INPUTS, MOM_X_BROKEN, Package, PlanFailure, PreviewSource, ReadSet, SETUP_ARM, SETUP_FIRE,
+    SETUP_HOLD, SETUP_INPUTS, SETUP_NEEDS_RVOL, SETUP_X_BROKEN, ScanError, arm_link,
     completed_lane, entry_intent, false_guard, family_refusal, invalidation_guard, marked_wait,
     missing, no_trade, own_bar, refused, undecidable_condition, undecidable_quality, wait,
     watch_dropped, weakened_link,
@@ -81,29 +78,24 @@ use super::{
 
 /// The feature layer's columns the guards' slots read beyond what the table reads
 /// ([`judge::Family::features`]) — each kernel identifier is its column's name.
-const KERNEL_COLUMNS: [&str; 8] = [
+const KERNEL_COLUMNS: [&str; 6] = [
     SETUP_ARM,
     SETUP_FIRE,
     SETUP_X_BROKEN,
-    PRESSURE,
     MOM_ARM,
     MOM_FIRE,
     MOM_X_BROKEN,
-    TICK_RVOL_COLUMN,
 ];
-/// The T4 hold's pressure (`setup_entry::hold_pressure`), whether the hold acts or not.
-const PRESSURE: &str = "setup_hold_pressure";
-/// The session RVOL column.
-const TICK_RVOL_COLUMN: &str = "tick_rvol";
 /// One day, ns: the sessions reach back to one at or before the earliest ready.
 const DAY_NS: i64 = 86_400_000_000_000;
+/// The live prints' capability (the tape's one-second bar common truth serves).
+const PRINTS: &str = "OHLCV.S1";
 
 /// The entry table's rows the scan acts on.
 const BLOCKED: &str = "blocked";
 const INVALIDATE: &str = "invalidate";
 const ARM: &str = "w_arm";
 const TRIGGER: &str = "a_trigger";
-const HELD: [&str; 3] = ["w_held", "a_held", "a_held_armed"];
 const CHASED: [&str; 3] = ["w_chase", "a_chase", "a_chase_armed"];
 const NOT_TRIGGERED: [&str; 3] = ["w_wait", "a_disarm", "a_wait"];
 const FAMILY: [&str; 4] = [
@@ -138,10 +130,6 @@ pub(in crate::composition) struct CandidateCtx {
     blocked: Option<String>,
     /// The Family gate on the view.
     family: FamilyRead,
-    /// [`Hold::acts`].
-    hold_acts: bool,
-    /// The package's `anticipatory_rvol_min` (a `SWING_LADDER` package's), ppm.
-    rvol_min_ppm: Option<u32>,
 }
 
 impl judge::Family for CandidateCtx {
@@ -172,23 +160,12 @@ impl judge::Family for CandidateCtx {
         }
     }
 
-    fn state(name: &str) -> Option<StateArm<Self>> {
-        match name {
-            // The T4 hold acts for the candidate (`entry_fire_held` reads it).
-            "entry_hold_acts" => Some(StateArm::Truth(|c, _| Ok(c.hold_acts))),
-            _ => None,
-        }
+    fn state(_: &str) -> Option<StateArm<Self>> {
+        None
     }
 
-    fn param(name: &str) -> Option<Number<Self>> {
-        match name {
-            // The T4 hold's RVOL floor: the package's (`anticipatory_rvol_min_ppm`).
-            "anticipatory_rvol_min" => judge::number(|c, _| {
-                let ppm = c.rvol_min_ppm.ok_or_else(|| input_missing("package"))?;
-                Fixed::new(i64::from(ppm), 6).map_err(|_| input_unsupported("package"))
-            }),
-            _ => None,
-        }
+    fn param(_: &str) -> Option<Number<Self>> {
+        None
     }
 }
 
@@ -236,8 +213,6 @@ pub(super) fn subject(
     let coordinates = record.scenario().map(|scenario| scenario.coordinates());
     let rule = rule_of(package);
     let setup = setup_context(ir, scope, coordinates);
-    let pair = setup.pair;
-    let timing = setup.timing();
     let position = stock_strategy::position_policy_params(ir).ok();
     let mut values = BTreeMap::new();
     if let Some(model) = position
@@ -251,20 +226,6 @@ pub(super) fn subject(
         values.insert(
             params::CUSHION_PPM,
             i64::from(model.hard_stop_cushion_atr_ppm()),
-        );
-    }
-    if let Some(PositionPolicyParams::Ladder(ladder)) = &position {
-        // The governing T4 hold's zone, 1 ATR outside one (hold_verdict).
-        let hold = pair
-            .zip(timing)
-            .and_then(|((setup, _), timing)| t4_hold(ir, ladder, (setup, timing), market));
-        values.insert(
-            params::ZONE_PPM,
-            hold.map_or(1_000_000, |(_, zone)| i64::from(zone)),
-        );
-        values.insert(
-            params::FALLING_CLOSES,
-            i64::from(ladder.anticipatory_confirm_bars()),
         );
     }
     values.insert(
@@ -282,7 +243,6 @@ pub(super) fn subject(
             h: coordinates.and_then(|coordinates| coordinates.stop()),
             ready_ns: record.ready_at_ns(),
             detected_ns: Some(record.created().occurred_at_ns()),
-            confirm_tf: ir.entry.confirm_tf,
             trigger_tf: Some(ir.entry.trigger_tf),
             ..SubjectAnchors::default()
         },
@@ -320,95 +280,9 @@ pub(in crate::composition) fn setup_context(
     }
 }
 
-/// The T4 entry hold of one candidate (`plan/impl/STR-31-setups.md` v1.15-b §4; the tag's
-/// `hold_of` / `hold_verdict` preconditions): its pair's timing — the support's first — is the
-/// resting limit, in a `SWING_LADDER` package with a cushion, over a ready scenario whose `X` is
-/// over its `H`.
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Hold {
-    /// The pressure is judged for the candidate: what a fire notes (`SETUP_PRESS`,
-    /// `SETUP_HOLD_UNJUDGED`).
-    judged: bool,
-    /// A T4 hold that is `ON` governs the pair in the view's market ([`t4_hold`]): the pressure
-    /// holds the fire back (`entry_hold_acts`); else it is only noted.
-    acts: bool,
-}
-
-/// The T4 entry hold governing `(setup, timing)` in `market` under the package `ir` and its
-/// ladder body, with its approach zone above `E` (ppm of D1 ATR): the package's `[entry]
-/// t4_hold` on every T4 pair in both markets (FLOW-1018 §1-9, '좋은 자리 대기'), else a
-/// `SWING_PM_V5` profile's own hold on the pairs it governs; `None` = no hold governs the pair
-/// (the pressure is only noted). The compiler lets only one of the two be declared.
-fn t4_hold(
-    ir: &NormalizedStrategyIr,
-    ladder: &SwingLadderParams,
-    (setup, timing): (&str, Timing),
-    market: MarketId,
-) -> Option<(EntryHold, u32)> {
-    if let (Some(hold), Some(zone)) = (ir.entry.t4_hold, ir.entry.t4_hold_zone_atr_ppm) {
-        return (timing == Timing::LimitAtLine).then_some((hold, zone));
-    }
-    let profile = ladder
-        .profile()
-        .filter(|profile| profile.governs(setup, timing, market))?;
-    Some((profile.entry_hold()?, profile.hold_zone_atr_ppm()?))
-}
-
-fn hold_of(package: &Package, record: &CandidateRecord, market: MarketId) -> Hold {
-    let Some(rule) = rule_of(package) else {
-        return Hold::default();
-    };
-    let Some((setup, pair_timing)) = rule.pair_of_scope(record.id().structural_scope()) else {
-        return Hold::default();
-    };
-    let Some(scenario) = record.scenario() else {
-        return Hold::default();
-    };
-    let coordinates = scenario.coordinates();
-    let timing = playbook::support_of(coordinates).map_or(pair_timing, |(_, timing)| timing);
-    if timing != Timing::LimitAtLine {
-        return Hold::default();
-    }
-    let Ok(PositionPolicyParams::Ladder(ladder)) =
-        stock_strategy::position_policy_params(&package.ir)
-    else {
-        return Hold::default();
-    };
-    let (Some(x), Some(h)) = (coordinates.structure_floor(), coordinates.stop()) else {
-        return Hold::default();
-    };
-    if record.ready_at_ns().is_none()
-        || ladder.v3().hard_stop_cushion_atr_ppm() == 0
-        || x.raw() <= h.raw()
-    {
-        return Hold::default();
-    }
-    let acts = t4_hold(&package.ir, &ladder, (setup, timing), market)
-        .is_some_and(|(hold, _)| hold == EntryHold::On);
-    Hold { judged: true, acts }
-}
-
-/// The package's RVOL floor of the T4 hold, ppm: a `SWING_LADDER` package's
-/// `anticipatory_rvol_min`.
-fn rvol_min_ppm(package: &Package) -> Option<u32> {
-    match stock_strategy::position_policy_params(&package.ir) {
-        Ok(PositionPolicyParams::Ladder(ladder)) => Some(ladder.anticipatory_rvol_min_ppm()),
-        _ => None,
-    }
-}
-
-/// The session RVOL at or over the floor (the catalogue's `rvol_session_ge_anticipatory_min`,
-/// for the guard slot and the notes the table does not read); `None` = either unknown.
-fn rvol_at_least(row: &FeatureRow<'_>, floor_ppm: Option<u32>) -> Option<bool> {
-    let rvol = row.number(TICK_RVOL_COLUMN)?;
-    let floor = floor_ppm?;
-    let scale = 10_i128.checked_pow(u32::from(rvol.scale()))?;
-    Some(i128::from(rvol.raw()) * 1_000_000 >= i128::from(floor) * scale)
-}
-
 /// What the feature layer reads for the view's candidates (module doc): when the package's
-/// guards read a kernel (`lanes`), their instrument's completed lanes — each candidate's price,
-/// trigger and confirmation lane, `M15`, `M5` and `D1` — as the tag's kernels read them
+/// guards read a kernel (`lanes`), their instrument's completed lanes — each candidate's price
+/// and trigger lane, `M15` and `D1` — as the tag's kernels read them
 /// (`super::completed_lane`: empty while warming up, reaching a refused session, or the store
 /// cannot serve it); the session's activity; the market's sessions back to one at or before the
 /// earliest ready (`runner::feature_sessions`). No calendar: no sessions, no activity — the
@@ -424,11 +298,10 @@ pub(super) fn candidate_sources(
     let now = context.at.decision_at_ns();
     let mut sources = Sources::default();
     if lanes {
-        let mut timeframes = vec![Timeframe::D1, Timeframe::M15, Timeframe::M5];
+        let mut timeframes = vec![Timeframe::D1, Timeframe::M15];
         for subject in subjects {
             let own = [
                 subject.anchors.trigger_tf,
-                subject.anchors.confirm_tf,
                 subject.setup.map(|setup| setup.price_tf),
             ];
             for timeframe in own.into_iter().flatten() {
@@ -475,6 +348,22 @@ pub(super) fn candidate_sources(
     sources
 }
 
+/// The view's latest live print (`OHLCV.S1`) on `entry`'s scale, when its quality may be decided
+/// on (`HEALTHY`, `DEGRADED`): what the playbook table's PB-BRK fires on without waiting for its
+/// minute to complete (FIX-1021 §2-2). `None` without one.
+fn live_print(context: &Context<'_>, entry: Price) -> Option<Tick> {
+    let fact = context.view.facts.get(&CapabilityId(PRINTS.to_owned()))?;
+    if !matches!(fact.quality, Quality::Healthy | Quality::Degraded) {
+        return None;
+    }
+    let on_scale = |key: &str| fact.values.get(key)?.normalize_to(entry.scale()).ok();
+    Some(Tick {
+        at_ns: fact.occurred_at_ns,
+        high: on_scale("high")?,
+        close: on_scale("close")?,
+    })
+}
+
 // ── the guard slots ────────────────────────────────────────────────────────────────────────
 
 /// What a candidate's kernel slots read of the feature layer ([`kernel_slot`]).
@@ -483,19 +372,15 @@ pub(super) struct Kernels<'a> {
     row: FeatureRow<'a>,
     /// The entry verdict's records (`SubjectExplanation::entry_records`).
     records: &'a [Record],
-    /// Its T4 hold.
-    hold: Hold,
-    /// The package's RVOL floor, ppm.
-    rvol_min_ppm: Option<u32>,
 }
 
 /// A setup pair's or a `PB-MOM` candidate's guard input (`super`'s module doc, "Guard inputs"):
 /// the feature layer's kernel cell for the candidate behind the tag's gates, in the tag's order —
 /// a configuration the package cannot trade on refuses it (module doc), a view whose own bar the
 /// bound lane does not hold is `MISSING`, and a cell the feature layer could not give — the bars
-/// cannot decide, a kernel refused the candidate's numbers — is `MISSING`. The T4 hold
-/// (`setup_hold`) is the hold acting ∧ the pressure ∧ the session RVOL at the package's floor,
-/// any of them unknown `FALSE` — never missing, so an unknown never holds a C3 entry back.
+/// cannot decide, a kernel refused the candidate's numbers — is `MISSING`. `setup_hold` is
+/// retired with the T4 entry hold (FIX-1021 §2-3, 2026-10-21): a published version's guard still
+/// reads it, `FALSE` and `HEALTHY` — `NOT setup_hold` never holds an entry back.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn kernel_slot(
     package: &Package,
@@ -540,6 +425,12 @@ pub(super) fn kernel_slot(
         if identifier == SETUP_NEEDS_RVOL {
             return Ok(InputSlot {
                 value: Some(Value::Bool(setup_entry::needs_rvol(timing))),
+                quality: Quality::Healthy,
+            });
+        }
+        if identifier == SETUP_HOLD {
+            return Ok(InputSlot {
+                value: Some(Value::Bool(false)),
                 quality: Quality::Healthy,
             });
         }
@@ -607,16 +498,7 @@ pub(super) fn kernel_slot(
             ));
         }
     }
-    let value = if identifier == SETUP_HOLD {
-        Some(
-            kernels.hold.acts
-                && kernels.row.truth(PRESSURE) == Some(true)
-                && rvol_at_least(&kernels.row, kernels.rvol_min_ppm) == Some(true),
-        )
-    } else {
-        kernels.row.truth(identifier)
-    };
-    let Some(value) = value else {
+    let Some(value) = kernels.row.truth(identifier) else {
         return Ok(missing());
     };
     // CODEMAP A9: the table's records ride on the fire (a V2 setup's, PB-MOM's).
@@ -626,42 +508,6 @@ pub(super) fn kernel_slot(
     Ok(InputSlot {
         value: Some(Value::Bool(value)),
         quality: worse_of(quality, latest.provenance.quality),
-    })
-}
-
-/// Whether the T4 hold of any of `candidates` acts and is pressed on the view
-/// (`super::ScanRuntime::entry_hold_pressed`): the pressure with the session RVOL at its
-/// package's floor; what the feature layer cannot give is no pressure.
-pub(super) fn hold_pressed(
-    context: &Context<'_>,
-    candidates: &[(&Package, &CandidateRecord)],
-) -> bool {
-    let market = context.view.market;
-    let instrument = context.view.instrument.as_str();
-    let acting: Vec<(&Package, &CandidateRecord)> = candidates
-        .iter()
-        .copied()
-        .filter(|(package, record)| hold_of(package, record, market).acts)
-        .collect();
-    if acting.is_empty() {
-        return false;
-    }
-    let subjects: Vec<Subject> = acting
-        .iter()
-        .map(|(package, record)| subject(package, record, market, instrument))
-        .collect();
-    let sources = candidate_sources(context, true, &subjects);
-    let Ok(supply) = FeatureLayer::new(sources).supply(
-        &[PRESSURE, TICK_RVOL_COLUMN],
-        &subjects,
-        AsOf::at(context.at.decision_at_ns()),
-    ) else {
-        return false;
-    };
-    acting.iter().enumerate().any(|(index, (package, _))| {
-        let row = judge::row_of(&supply, index);
-        row.truth(PRESSURE) == Some(true)
-            && rvol_at_least(&row, rvol_min_ppm(package)) == Some(true)
     })
 }
 
@@ -695,14 +541,16 @@ pub(super) fn plan_decisions(
     let market = context.view.market;
     let instrument = context.view.instrument.as_str();
     let blocked = blocked(&read.judgement)?;
-    let rvol_min_ppm = rvol_min_ppm(package);
-    let holds: Vec<Hold> = records
-        .iter()
-        .map(|record| hold_of(package, record, market))
-        .collect();
     let subjects: Vec<Subject> = records
         .iter()
-        .map(|record| subject(package, record, market, instrument))
+        .map(|record| {
+            let mut subject = subject(package, record, market, instrument);
+            subject.anchors.live_print = subject
+                .anchors
+                .entry_e
+                .and_then(|entry| live_print(context, entry));
+            subject
+        })
         .collect();
     let lanes = guards.bindings.keys().any(|identifier| {
         SETUP_INPUTS.contains(&identifier.as_str()) || MOM_INPUTS.contains(&identifier.as_str())
@@ -722,8 +570,6 @@ pub(super) fn plan_decisions(
                 .explanation(index)
                 .and_then(|explanation| explanation.entry_records.as_deref())
                 .unwrap_or_default(),
-            hold: holds[index],
-            rvol_min_ppm,
         };
         let (input, slot_quality, read_records) =
             super::assemble(package, guards, record, context, &read.judgement, &kernels)?;
@@ -748,8 +594,7 @@ pub(super) fn plan_decisions(
     let ctxs: Vec<CandidateCtx> = subjects
         .into_iter()
         .zip(&evaluated)
-        .zip(&holds)
-        .map(|((subject, evaluated), hold)| CandidateCtx {
+        .map(|(subject, evaluated)| CandidateCtx {
             subject,
             decision: evaluated.as_ref().map_or_else(
                 || Err(NOT_EVALUATED.to_owned()),
@@ -757,8 +602,6 @@ pub(super) fn plan_decisions(
             ),
             blocked: blocked.as_ref().map(|(_, condition)| condition.clone()),
             family,
-            hold_acts: hold.acts,
-            rvol_min_ppm,
         })
         .collect();
     let judged = judge::matrix_over(judgment, Entry::ID, ENTRY_EVENT, &ctxs, supply)
@@ -802,7 +645,6 @@ pub(super) fn plan_decisions(
     let mut weakened = super::scenario::weakened(judgment, package, waiting, context)?.into_iter();
     let mut plans = Vec::with_capacity(records.len());
     for (index, record) in records.iter().enumerate() {
-        let notes = hold_notes(&judged, index, holds[index], rvol_min_ppm);
         let weakened = waits[index] && weakened.next().unwrap_or(false);
         let plan = plan_one(
             package,
@@ -814,7 +656,6 @@ pub(super) fn plan_decisions(
             blocked.as_ref(),
             evaluated[index].as_ref(),
             (&first[index], second.as_ref().map(|second| &second[index])),
-            notes,
             weakened,
         )?;
         plans.push((record.id().clone(), plan));
@@ -840,7 +681,7 @@ fn ends_in_wait(first: &Decisions<Entry>, second: Option<&Decisions<Entry>>) -> 
         Outcome::Unjudged { .. } => true,
         Outcome::Decided(row) => {
             let row = row.row.as_str();
-            HELD.contains(&row) || CHASED.contains(&row) || NOT_TRIGGERED.contains(&row)
+            CHASED.contains(&row) || NOT_TRIGGERED.contains(&row)
         }
     };
     match &first.chain {
@@ -891,24 +732,6 @@ fn decide(
         .map_err(|error| PlanFailure::Fatal(ScanError::Judgment(error.to_string())))
 }
 
-/// What a fire notes of its T4 hold (`super::entry_intent`): the pressure with the session RVOL
-/// at the floor (`SETUP_PRESS` — a hold that acts held such a fire back, so this is a hold that
-/// does not), the RVOL undecided (`SETUP_HOLD_UNJUDGED`).
-fn hold_notes(
-    judged: &Judged,
-    index: usize,
-    hold: Hold,
-    rvol_min_ppm: Option<u32>,
-) -> (bool, bool) {
-    if !hold.judged {
-        return (false, false);
-    }
-    let row = judged.row(index);
-    let press =
-        row.truth(PRESSURE) == Some(true) && rvol_at_least(&row, rvol_min_ppm) == Some(true);
-    (press, row.number(TICK_RVOL_COLUMN).is_none())
-}
-
 /// One candidate's decisions planned (`super`'s results table): the moves, the arm's link, the
 /// row or the draft, the weakening and the gate preview — the tag's `plan_decision`, its steps
 /// the table's moves.
@@ -923,7 +746,6 @@ fn plan_one(
     blocked: Option<&(Quality, String)>,
     evaluated: Option<&Evaluated>,
     (first, second): (&Decisions<Entry>, Option<&Decisions<Entry>>),
-    notes: (bool, bool),
     weakened: bool,
 ) -> Result<CandidatePlan, PlanFailure> {
     let now = context.at.decision_at_ns();
@@ -1045,15 +867,12 @@ fn plan_one(
                         context,
                         cursor,
                         &evaluated.records,
-                        notes,
                     )?))
                 }
                 name => {
-                    // A fire the T4 hold keeps back, or the chase cap: its own marker, so its row
-                    // is written (CODEMAP A9); the kernel's records ride on the condition.
-                    let marker = if HELD.contains(&name) {
-                        Some(ENTRY_HELD_MARK)
-                    } else if CHASED.contains(&name) {
+                    // A fire the chase cap keeps back: its own marker, so its row is written
+                    // (CODEMAP A9); the kernel's records ride on the condition.
+                    let marker = if CHASED.contains(&name) {
                         Some(ENTRY_CHASE_MARK)
                     } else if NOT_TRIGGERED.contains(&name) {
                         None
@@ -1160,102 +979,4 @@ fn internal(what: &'static str) -> PlanFailure {
 /// The judgment layer refused a matrix: the scan cannot go on.
 fn judged_error(error: super::super::manage::ManageError) -> PlanFailure {
     PlanFailure::Fatal(ScanError::Judgment(error.to_string()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The repository's `id@version`, compiled.
-    fn ir(id: &str, version: &str) -> NormalizedStrategyIr {
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join(format!("strategies/packages/{id}/{version}/strategy.toml"));
-        let source = std::fs::read_to_string(&path)
-            .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
-            .replace("\r\n", "\n");
-        let context = stock_strategy::ir::CompileContext::builtin(
-            "0.1.0",
-            "0.1.0",
-            1_758_400_000_000_000_000,
-        )
-        .expect("the builtin registries build");
-        stock_strategy::compile(&source, &context)
-            .unwrap_or_else(|error| panic!("{id}@{version}: {} {error}", error.code()))
-            .frozen
-            .ir
-    }
-
-    fn ladder(ir: &NormalizedStrategyIr) -> SwingLadderParams {
-        match stock_strategy::position_policy_params(ir).expect("the position policy") {
-            PositionPolicyParams::Ladder(ladder) => ladder,
-            other => panic!("a ladder body, not {other:?}"),
-        }
-    }
-
-    const ON: Option<(EntryHold, u32)> = Some((EntryHold::On, 1_000_000));
-
-    /// FLOW-1018 §1-9 rule 2 ('좋은 자리 대기'): the package entry's `t4_hold` holds every T4 pair in
-    /// both markets — S03S 1.3.0's six (all profile pairs, `SWING_PM_V6`) and S04R 1.2.0's two (no
-    /// profile, `SWING_PM_V4`) — never a pair of another timing; a `SWING_PM_V5` version still holds
-    /// by its own profile, in its profile's market only (S03S 1.2.1: C3 in KR, not in the US); a
-    /// version that declares neither holds nothing (S04R 1.1.1).
-    #[test]
-    fn t4_hold_applies_to_every_t4_pair_in_both_markets() {
-        let markets = [MarketId::Kr, MarketId::Us];
-        let v6 = ir("S03S_SWING_PULLBACK_BUY", "1.3.0");
-        let body = ladder(&v6);
-        for pair in [
-            "C2_EMA10_PULLBACK",
-            "C2_EMA21_PULLBACK",
-            "C3_SMA50_FIRST_TOUCH",
-            "C4_SUPPORT_ZONE",
-            "D1_BOX_BOTTOM",
-            "D2_CONFLUENCE_ZONE",
-        ] {
-            for market in markets {
-                assert_eq!(
-                    t4_hold(&v6, &body, (pair, Timing::LimitAtLine), market),
-                    ON,
-                    "{pair} {market:?}"
-                );
-            }
-        }
-        assert_eq!(
-            t4_hold(
-                &v6,
-                &body,
-                ("C5_H2_PULLBACK", Timing::SignalBar),
-                MarketId::Us
-            ),
-            None
-        );
-        let retest = ir("S04_SWING_RETEST", "1.2.0");
-        let body = ladder(&retest);
-        for pair in ["B1_PIVOT_RETEST", "B2_FLIP_RETEST"] {
-            for market in markets {
-                assert_eq!(
-                    t4_hold(&retest, &body, (pair, Timing::LimitAtLine), market),
-                    ON,
-                    "{pair} {market:?}"
-                );
-            }
-        }
-        let v5 = ir("S03S_SWING_PULLBACK_BUY", "1.2.1");
-        let body = ladder(&v5);
-        let c3 = ("C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine);
-        assert_eq!(t4_hold(&v5, &body, c3, MarketId::Kr), ON);
-        assert_eq!(t4_hold(&v5, &body, c3, MarketId::Us), None);
-        let before = ir("S04_SWING_RETEST", "1.1.1");
-        let body = ladder(&before);
-        assert_eq!(
-            t4_hold(
-                &before,
-                &body,
-                ("B1_PIVOT_RETEST", Timing::LimitAtLine),
-                MarketId::Kr
-            ),
-            None
-        );
-    }
 }

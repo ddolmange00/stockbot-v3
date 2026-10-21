@@ -341,20 +341,6 @@ owner = "8f"
 note = "the setup kernel's fire (PE::decide on V2 packages, SE::arm_fire otherwise; scan setup_slot T1-T6)"
 
 [[value]]
-name = "setup_hold_pressure"
-kind = "feature"
-type = "bool"
-owner = "8f"
-note = "SE::hold_pressure (T4): the trigger's hold pressure, before the RVOL floor - whether the hold acts or not (8f 968d35ea1)"
-
-[[value]]
-name = "entry_hold_acts"
-kind = "state"
-type = "bool"
-owner = "de"
-note = "the candidate's T4 pair (its support's timing first) in a SWING_LADDER package whose ladder profile governs it in the market with entry_hold = ON (hold_verdict's acts): the pressure holds the fire back; outside it the pressure is only noted (SETUP_PRESS)"
-
-[[value]]
 name = "trail_close"
 kind = "feature"
 type = "number"
@@ -1573,13 +1559,6 @@ owner = "de"
 note = "a ladder-profile lot (STR-31: profile_leg_ttl_sessions)"
 
 [[predicate]]
-name = "held_entry_withdrawal"
-unknown = "skip"
-under_not = "judgment state the host always has (the lot's entry, its profile and the scan's entry hold): never unknown"
-owner = "de"
-note = "a lot holding no share, its entry order open, the T4 entry hold pressing - a ladder-profile lot's leg 1, or (FLOW-1018 §1-9, lead 10-19) a T4 entry its package's [entry] t4_hold holds (withdraw_held_entry)"
-
-[[predicate]]
 name = "entry_is_live"
 unknown = "skip"
 owner = "de"
@@ -2282,13 +2261,6 @@ name = "entry_can_trigger"
 unknown = "hold"
 owner = "de"
 note = "the package's can_trigger guard on the view"
-
-[[predicate]]
-name = "entry_fire_held"
-definition = "setup_fire AND entry_hold_acts AND setup_hold_pressure AND tick_rvol >= anticipatory_rvol_min"
-unknown = "skip"
-owner = "de"
-note = "the setup fired and the T4 entry hold keeps it back: a hold that acts, hold pressure with the session RVOL at the anticipatory floor (ENTRY_HELD marker; the scan's setup_hold slot)"
 
 [[predicate]]
 name = "entry_chase_exceeded"

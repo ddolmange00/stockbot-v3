@@ -10,8 +10,9 @@ use stock_data::error::KernelError;
 use stock_data::screen::setups::Timing;
 use stock_data::structure::breakout_geometry::LEVEL_BUFFER_BP;
 use stock_data::structure::setup_entry::{
-    ArmFire, Held, SETUP_ENTRY_RULE, Scenario, SessionPosition, T1_RANGE_NS, T1_WINDOW_END_NS,
-    T4_BAND_BP, arm_fire, needs_rvol, t1_fire, t3_fire, t4_fire, t5_fire, t6_fire, x_broken,
+    ArmFire, Ground, Held, SETUP_ENTRY_RULE, Scenario, SessionPosition, T1_RANGE_NS,
+    T1_WINDOW_END_NS, T4_BAND_BP, arm_fire, needs_rvol, t1_fire, t3_fire, t4_fire, t5_fire,
+    t6_fire, x_broken,
 };
 use stock_domain::numeric::{Fixed, Price};
 
@@ -74,7 +75,7 @@ fn held<'a>(trigger: &'a [Bar], d1: &'a [Bar], session: Option<SessionPosition>)
 
 #[test]
 fn rule_and_constants() {
-    assert_eq!(SETUP_ENTRY_RULE, "setup-entry.2026-10-11.1");
+    assert_eq!(SETUP_ENTRY_RULE, "setup-entry.2026-10-21.1");
     // T4's band is the pullback band (100 bp, the host's LEG_ARMING_BAND_BP); T2 arms on the
     // breakout geometry's 10 bp clean break.
     assert_eq!(T4_BAND_BP, 100);
@@ -334,7 +335,9 @@ fn x_broken_on_a_daily_close_under_x_or_a_low_at_h_since_ready() {
     let daily = |close: i64| [judged, ohlc(OPEN, close, close, close, close)];
     let quiet = bar(READY - MIN, 9_600, 9_500, 9_550);
     let s = scenario();
-    let broken = |trigger: &[Bar], d1: &[Bar]| x_broken(&s, &held(trigger, d1, session(1)));
+    let broken = |trigger: &[Bar], d1: &[Bar]| {
+        x_broken(&s, &held(trigger, d1, session(1)), Ground::DailyAndIntraday)
+    };
     assert_eq!(broken(&[quiet], &[judged]), Ok(Some(false)));
     assert_eq!(broken(&[quiet], &daily(8_954)), Ok(Some(true)));
     assert_eq!(broken(&[quiet], &daily(8_955)), Ok(Some(false)));
@@ -350,6 +353,25 @@ fn x_broken_on_a_daily_close_under_x_or_a_low_at_h_since_ready() {
     assert_eq!(broken(&[over_h], &[judged]), Ok(None));
     assert_eq!(broken(&[at_h], &[judged]), Ok(Some(true)));
     assert_eq!(broken(&[quiet], &[]), Ok(None));
+    // A completed day since ready that traded at H breaks on the D1 lane alone.
+    let touched = [judged, ohlc(OPEN, 9_200, 9_300, 8_500, 9_100)];
+    assert_eq!(broken(&[], &touched), Ok(Some(true)));
+}
+
+/// FIX-1021 §2-1: a setup candidate's resting limit needs no intraday lane — on the daily ground
+/// an unbroken X is known from the D1 lane alone, and an intraday low at H still breaks it.
+#[test]
+fn x_broken_on_the_daily_ground_needs_no_intraday_lane() {
+    let judged = ohlc(OPEN - DAY, 9_100, 9_200, 8_800, 8_900);
+    let s = scenario();
+    let daily =
+        |trigger: &[Bar], d1: &[Bar]| x_broken(&s, &held(trigger, d1, session(1)), Ground::Daily);
+    assert_eq!(daily(&[], &[judged]), Ok(Some(false)));
+    let over_h = bar(OPEN + MIN, 9_000, 8_501, 8_600);
+    let at_h = bar(OPEN + MIN, 9_000, 8_500, 8_600);
+    assert_eq!(daily(&[over_h], &[judged]), Ok(Some(false)));
+    assert_eq!(daily(&[at_h], &[judged]), Ok(Some(true)));
+    assert_eq!(daily(&[], &[]), Ok(None), "no D1 lane cannot say X held");
 }
 
 #[test]
@@ -413,7 +435,7 @@ fn malformed_inputs_are_refused() {
                 "{timing:?}: {got:?}"
             );
         }
-        let got = x_broken(&s, &held(&lane, &[], session(1)));
+        let got = x_broken(&s, &held(&lane, &[], session(1)), Ground::Daily);
         assert!(
             matches!(&got, Err(KernelError::InvalidParameter { name: n, .. }) if *n == name),
             "x_broken: {got:?}"

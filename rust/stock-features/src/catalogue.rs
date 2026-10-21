@@ -459,7 +459,7 @@ pub const CATALOGUE: &[ColumnSpec] = &[
         Kernel,
         "bars_trigger",
         &["after_breakout_now"],
-        "the setup kernel's arm (PE::decide on V2 packages, SE::arm_fire otherwise) on the price lane",
+        "the setup kernel's arm (PE::decide on V2 packages - a resting limit at E decides without an intraday bar - SE::arm_fire otherwise) on the price lane",
     ),
     col(
         "setup_fire",
@@ -478,20 +478,12 @@ pub const CATALOGUE: &[ColumnSpec] = &[
         "the entry verdict (PB-MOM's, else the setup table's) held its fire back for the chase cap",
     ),
     col(
-        "setup_hold_pressure",
-        Bool,
-        Kernel,
-        "bars_trigger",
-        &[],
-        "SE::hold_pressure (T4, the profile's entry hold on); the RVOL floor is the definition's",
-    ),
-    col(
         "setup_x_broken",
         Bool,
         Kernel,
         "bars_d1",
         &[],
-        "SE::x_broken: since ready a D1 close under X less the buffer, or a trigger-lane low at or under H",
+        "SE::x_broken (daily ground): since ready a D1 close under X less the buffer or a D1 low at H, or a price-lane low at or under H",
     ),
     col(
         "x_close_broken_since_ready",

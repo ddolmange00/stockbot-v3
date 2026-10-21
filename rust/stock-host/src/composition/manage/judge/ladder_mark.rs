@@ -1,5 +1,5 @@
 //! A print for one lot's rungs (preservation map C.6–C.7 `ladder_mark_step`, `ladder_step`,
-//! `rearm_legs`, `note_partial_legs`, `withdraw_losing_add`, `withdraw_held_entry`): the ladder
+//! `rearm_legs`, `note_partial_legs`, `withdraw_losing_add`): the ladder
 //! machine twice on the print, each rung a subject.
 //!
 //! * `mark_rearm` — an X-model leg whose `DAY` order expired unfilled, or that was withdrawn
@@ -9,9 +9,7 @@
 //!   instead (l6p, `ladder_leg_partial`).
 //! * `mark` — over the rungs as the re-arm left them: a working pyramid add of the system's at or
 //!   under the lot's average is asked to cancel (l2, `ADD_OUT_OF_PROFIT`; a person's add is theirs
-//!   below the average, lead 6e 10-15); a ladder profile lot holding no share
-//!   whose entry still works is withdrawn while the T4 entry hold presses (l3,
-//!   `ENTRY_HOLD_WITHDRAWN`); a leg the stop rose to is folded (l8, `LADDER_UNDER_STOP`, its link
+//!   below the average, lead 6e 10-15); a leg the stop rose to is folded (l8, `LADDER_UNDER_STOP`, its link
 //!   noting the stop and the average); a leg the price traded through at or under the floor is
 //!   written off, no fill invented (l10); the first leg left asks its add — traded through over
 //!   the floor (l9: it goes out at its own price, marketable) or within the arming band above it
@@ -20,9 +18,8 @@
 //!   1R left, the leg is written off.
 //!
 //! Nothing moves for a print of the old basis, a decided EXIT_BY_AVG or a capital action
-//! suspected (l0, l1); past the losing add, for a lot with no plan, a held entry, a lot not
-//! holding or frozen or still entering, a print that cannot be acted on, or one at or under the
-//! stop (l2n–l5) — protection is the exit machine's. A print at or under the person's highest
+//! suspected (l0, l1); past the losing add, for a lot with no plan, a lot not holding or frozen
+//! or still entering, a print that cannot be acted on, or one at or under the stop (l2n–l5) — protection is the exit machine's. A print at or under the person's highest
 //! stop line folds their legs it came to (l5r · l5f · l5c, `LADDER_LEG_WITHDRAWN_BELOW_STOP`,
 //! lead int78). A lot gone is not judged.
 

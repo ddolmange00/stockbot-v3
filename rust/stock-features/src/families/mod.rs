@@ -223,7 +223,6 @@ pub(crate) fn make(name: &str, ctx: &Ctx<'_>, subjects: &[Subject]) -> Option<Ve
         "mom_fire" => setup::mom_fire,
         "mom_x_broken" => setup::mom_x_broken,
         "entry_chase_exceeded" => setup::entry_chase_exceeded,
-        "setup_hold_pressure" => setup::setup_hold_pressure,
         "setup_x_broken" => setup::setup_x_broken,
         "score_table" => score::score_table,
         "score_known" => score::score_known,

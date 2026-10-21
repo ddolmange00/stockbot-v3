@@ -743,11 +743,12 @@ fn entry(can_arm: &str, can_trigger: &str, invalidate: Option<&str>) -> Normaliz
         confirm_tf: None,
         t4_hold: None,
         t4_hold_zone_atr_ppm: None,
+        accel: None,
     }
 }
 
-/// The guards compiled as a package declaring the M15 bars and the session
-/// activity would have them.
+/// The guards compiled as a package declaring the D1 bars (every setup rule's, the lane the
+/// setup kernels bind on — FIX-1021 §2-5), the M15 bars and the session activity would have them.
 fn programs(entry: &NormalizedEntry) -> EntryPrograms {
     let registry = capability::builtin();
     let context = EvalContext {
@@ -755,6 +756,7 @@ fn programs(entry: &NormalizedEntry) -> EntryPrograms {
         trigger_tf: Timeframe::M15,
         registry: &registry,
         declared: BTreeSet::from([
+            CapabilityId("OHLCV.D1".to_owned()),
             CapabilityId("OHLCV.M15".to_owned()),
             CapabilityId("SESSION.ACTIVITY".to_owned()),
         ]),

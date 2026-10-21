@@ -1,9 +1,10 @@
 //! Confirmation kernels of the playbooks (`plan/impl/STR-32-playbooks.md` §2, rule
 //! [`CONFIRM_RULE`]): the lower-timeframe conditions a playbook waits for after its arm —
-//! [`reclaim`] (PB-PULL · PB-RET · PB-REV), [`higher_low`] (PM-PULL's break-even step),
+//! [`reclaim`] (a held zone's reclaim), [`higher_low`] (PM-PULL's break-even step),
 //! [`failed_breakout`] (PB-BRK's stop: an M15 close under the buffered pivot **and** the breakout
-//! bar's low broken, STR-32 v0.5 — `.2`), [`retest_hold`] (PB-BRK's missed-breakout entry) and
-//! [`volume_climax`] (PB-REV). Pure: no clock, no calendar, no resampling, no I/O.
+//! bar's low broken, STR-32 v0.5 — `.2`) and [`volume_climax`]. The entries no longer wait on a
+//! confirmation (FIX-1021 §2-2, `.2026-10-21.1`: the retest hold is gone — PB-RET rests its limit
+//! at the level, `structure::playbook_entry`). Pure: no clock, no calendar, no resampling, no I/O.
 //!
 //! **Input (every kernel).** `bars` = the caller's **completed** confirmation-timeframe bars (M5
 //! for the four playbooks, M15 for PM-PULL — the runner's own bar lane, its one definition; the
@@ -35,7 +36,6 @@
 //! | [`reclaim`] | `t ≥ 1`, `low[t] > low[t−1]` (a higher low) and `close[t] > high[t−1]` (a close over the previous high) | `close < band_low × (1 − b)`, before `t` or on it |
 //! | [`higher_low`] | `t ≥ 1`, `low[t−1]` the lowest low of `bars[..t]` and `low[t] > low[t−1]` | — |
 //! | [`failed_breakout`] | `close[t] < pivot × (1 − b)` and some `low` of `bars[..=t]` under the breakout bar's low (the failure is the verdict) | — |
-//! | [`retest_hold`] | a bar of `bars[..=t]` traded at or under `pivot × (1 + touch)` (the retest), and bar `t` closed over the pivot and over its open (a bullish hold) | `close < pivot × (1 − b)`, before `t` or on it |
 //! | [`volume_climax`] | bar `t`'s volume is at or over the `rank`-th largest of `bars[..=t]` with at least `min_bars` bars read — asked of one bar (`at`) | — |
 //!
 //! The thresholds (`b`, `touch`, the climax rank) are the packages' (`[U]`, §7); the kernels take
@@ -49,7 +49,7 @@ use crate::bar::{Bar, check_series};
 use crate::error::KernelError;
 
 /// Rule version of this module (bump on any change of a rule).
-pub const CONFIRM_RULE: &str = "confirm.2026-10-13.2";
+pub const CONFIRM_RULE: &str = "confirm.2026-10-21.1";
 
 /// Basis points per unit (`10 000 bp = 100 %`).
 const BP_PER_UNIT: i64 = 10_000;
@@ -158,44 +158,6 @@ pub fn failed_breakout(
         let [low, line] = scaled(bar.low(), &under_low)?;
         broke_low |= low < line;
         if broke_low && close_under(bar, &floor)? {
-            return Ok(Decision::Confirmed(verdict(bars, index)));
-        }
-    }
-    Ok(Decision::NotYet)
-}
-
-/// PB-BRK's missed-breakout entry: after a retest of the pivot (a low at or under `pivot × (1 +
-/// touch)`), a bullish bar closing over the pivot — unless a close under `pivot × (1 − buffer)`
-/// failed the breakout first. `bars` start after the missed entry (the caller's instant).
-pub fn retest_hold(
-    bars: &[Bar],
-    pivot: Price,
-    touch_bp: u32,
-    buffer_bp: u32,
-) -> Result<Decision, KernelError> {
-    check_series(bars)?;
-    let floor = level_times(pivot, "pivot", BP_PER_UNIT - buffer(buffer_bp)?)?;
-    let reach = level_times(
-        pivot,
-        "pivot",
-        BP_PER_UNIT
-            .checked_add(i64::from(touch_bp))
-            .ok_or(KernelError::Overflow)?,
-    )?;
-    let at_pivot = level_times(pivot, "pivot", BP_PER_UNIT)?;
-    if bars.is_empty() {
-        return Ok(Decision::Unknown(Unknown::NoBars));
-    }
-    let mut retested = false;
-    for (index, bar) in bars.iter().enumerate() {
-        if close_under(bar, &floor)? {
-            return Ok(Decision::Invalidated(verdict(bars, index)));
-        }
-        let [low, reach_at] = scaled(bar.low(), &reach)?;
-        retested |= low <= reach_at;
-        let [close, pivot_at] = scaled(bar.close(), &at_pivot)?;
-        let [close_again, open] = common([bar.close(), bar.open()])?;
-        if retested && close > pivot_at && close_again > open {
             return Ok(Decision::Confirmed(verdict(bars, index)));
         }
     }
@@ -427,31 +389,6 @@ mod tests {
             Ok(Decision::NotYet)
         );
         assert!(failed_breakout(&b, p(1000), 50, p(0)).is_err());
-    }
-
-    #[test]
-    fn a_retest_hold_is_a_touch_then_a_bullish_close_over_the_pivot() {
-        // Above the pivot, a dip to 1003 (≤ 1000 × 1.005), then a bullish close over it.
-        let b = bars(&[
-            (1030, 1035, 1020, 1025, 1),
-            (1025, 1026, 1003, 1006, 1),
-            (1006, 1015, 1004, 1012, 1),
-        ]);
-        assert_eq!(
-            retest_hold(&b, p(1000), 50, 50),
-            Ok(Decision::Confirmed(Verdict {
-                at_ns: 2 * M5,
-                index: 2
-            }))
-        );
-        // A bullish bar before any retest does not confirm.
-        assert_eq!(retest_hold(&b[..1], p(1000), 50, 50), Ok(Decision::NotYet));
-        // A close under 995 first fails it.
-        let failed = bars(&[(1010, 1011, 990, 994, 1), (994, 1010, 994, 1008, 1)]);
-        assert_eq!(
-            retest_hold(&failed, p(1000), 50, 50),
-            Ok(Decision::Invalidated(Verdict { at_ns: 0, index: 0 }))
-        );
     }
 
     #[test]

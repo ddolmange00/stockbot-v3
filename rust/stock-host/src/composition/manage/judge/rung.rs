@@ -498,20 +498,6 @@ impl Family for RungCtx<'_> {
             "ca_suspect_active" => truth(|c, _| Ok(c.lot.memory.ca_suspect_since.is_some())),
             "ladder_lot" => truth(|c, _| Ok(c.lot.memory.ladder.is_some())),
             "profile_lot" => truth(|c, _| Ok(c.profile())),
-            // STR-31 v1.15-b (lead 46): a profile lot holding no share yet whose entry still
-            // works, while the T4 entry hold presses.
-            // FLOW-1018 §1-9 (lead 10-19): a T4 entry its package's t4_hold holds too — a
-            // single entry's, the lot no ladder.
-            "held_entry_withdrawal" => truth(|c, _| {
-                let held = c.profile()
-                    || c.scope
-                        .package
-                        .is_some_and(|package| super::super::t4_held_entry(package, c.lot));
-                Ok(c.instrument()?.entry_hold
-                    && held
-                    && c.lot.state.qty().raw() <= 0
-                    && c.lot.state.entry_is_live())
-            }),
             // §4-1 재무장 only while the scenario is valid: no EXIT_BY_AVG decided, the latest
             // closing judgement not broken, no kill engaged, no §7-1c warn freeze, no unknown
             // buy (SB-50: a re-arm is a new buy), the re-arm latch on.

@@ -236,6 +236,24 @@
           "exclusiveMinimum": 0,
           "maximum": 10
         },
+        "accel_drop_atr": {
+          "description": "FIX-1021 §2-3 하락 가속 → 더 좋은 자리: 최근 accel_window_s 초 하락폭이 D1 ATR 의 이 배수 이상 [U], 0 < v ≤ 10, 백만분의 일까지. accel_window_s · accel_turnover_x 와 함께 선언. 1차 지정가를 아래 구조 레벨(없으면 E − 0.5 ATR)로 정정(수량·총 1R 그대로).",
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 10
+        },
+        "accel_window_s": {
+          "description": "FIX-1021 §2-3: 하락 가속을 재는 창(초) [U], 1..=3600. accel_drop_atr 와 함께 선언.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600
+        },
+        "accel_turnover_x": {
+          "description": "FIX-1021 §2-3: 그 창의 거래대금이 같은 시간대 평균의 이 배수 이상 [U], 0 < v ≤ 100, 백만분의 일까지. accel_drop_atr 와 함께 선언.",
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 100
+        },
         "eligible_families": {
           "description": "선언 시 Entry 직전 현재 Primary Family 가 이 집합에 있어야 한다. 미선언이면 Family 게이트 없음. UNRESOLVED 는 명시 포함할 때만 허용.",
           "type": "array",
