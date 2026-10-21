@@ -352,6 +352,8 @@ impl Family for RequestCtx<'_> {
             }),
             "session_known" => truth(|c, _| Ok(c.session.is_some())),
             "session_regular" => truth(|c, _| Ok(c.session == Some(SessionState::Regular))),
+            // An entry's pre-open order window (FIX-1021 A3): no held lot's request reads it.
+            "pre_open_orders" => truth(|_, _| Ok(false)),
             "add_window_open" => truth(|c, _| {
                 Ok(c.session == Some(SessionState::Regular) && add_window_open(c.calendar, c.now))
             }),
@@ -426,7 +428,6 @@ impl Family for RequestCtx<'_> {
             | "instrument_working"
             | "intent_registered"
             | "kill_scope_engaged"
-            | "refused_today"
             | "risk_budget_unsupported"
             | "risk_sizing"
             | "scenario_has_stop"

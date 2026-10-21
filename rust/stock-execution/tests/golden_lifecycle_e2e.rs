@@ -1504,8 +1504,11 @@ fn e2e_10_capital_insufficient_reserves_nothing() {
 // ── 11 — stale market data ───────────────────────────────────────────────────
 
 /// The three §17 tiers on one instrument: 5 minutes warns, 15 minutes stops new
-/// risk, 30 minutes escalates — and the protective exit passes every one of
-/// them, because an exit blocked by an entry gate is the failure §18 forbids.
+/// risk sent at the market, 30 minutes escalates a discretionary exit — and the
+/// protective exit passes every one of them, because an exit blocked by an entry
+/// gate is the failure §18 forbids. A buy `LIMIT` resting at its own price (an
+/// entry placed ahead of the open, a planned add) reads no tier at all (FIX-1021
+/// §2-4): yesterday's close is the newest market event before the pre-open.
 #[test]
 fn e2e_11_stale_market_blocks_new_risk_not_protection() {
     let buy_batch = solo(
@@ -1534,30 +1537,28 @@ fn e2e_11_stale_market_blocks_new_risk_not_protection() {
         ..Gate::healthy()
     };
 
-    // 5 minutes — the warn tier. Both sides pass; the buy carries the warning.
-    let warn = at(5).permit(&view(&buy, Purpose::Add, ExecutionMode::Shadow));
-    assert!(warn.warnings.contains(&Warn::StaleWarn));
+    // The resting buy LIMIT passes every tier, carrying nothing (FIX-1021 §2-4).
+    for minutes in [5, 15, 30, 17 * 60] {
+        let resting = at(minutes).permit(&view(&buy, Purpose::Add, ExecutionMode::Shadow));
+        assert!(resting.warnings.is_empty(), "{minutes}: {:?}", resting.warnings);
+    }
 
-    // 15 minutes — the new-risk tier.
-    let deny = at(15).deny(&view(&buy, Purpose::Add, ExecutionMode::Shadow));
-    assert_eq!(deny.reason, DenyReason::MarketStale);
-    assert_eq!(
-        deny.reason.check(),
-        Some(stock_execution::preflight::CheckId::MarketFreshness)
-    );
-    assert!(
-        !deny.escalate,
-        "15 minutes stops entries; it does not page anyone"
-    );
+    // 5 minutes — the warn tier: a discretionary exit carries the warning.
+    let warn = at(5).permit(&view(&sell, Purpose::Exit, ExecutionMode::Shadow));
+    assert!(warn.warnings.contains(&Warn::StaleWarn));
 
     let protective = at(15).permit(&view(&sell, Purpose::ProtectiveExit, ExecutionMode::Shadow));
     assert!(protective.warnings.contains(&Warn::StaleWarn));
     assert!(protective.warnings.contains(&Warn::ProtectiveOverride));
     assert!(!protective.needs_operator(), "not yet the escalation tier");
 
-    // 30 minutes — everything but the protection fallback escalates.
-    let escalated = at(30).deny(&view(&buy, Purpose::Add, ExecutionMode::Shadow));
+    // 30 minutes — everything but the protection fallback and a resting buy escalates.
+    let escalated = at(30).deny(&view(&sell, Purpose::Exit, ExecutionMode::Shadow));
     assert_eq!(escalated.reason, DenyReason::MarketStale);
+    assert_eq!(
+        escalated.reason.check(),
+        Some(stock_execution::preflight::CheckId::MarketFreshness)
+    );
     assert!(escalated.escalate, "30 minutes is an operator matter");
     let still_protective =
         at(30).permit(&view(&sell, Purpose::ProtectiveExit, ExecutionMode::Shadow));
@@ -1568,10 +1569,10 @@ fn e2e_11_stale_market_blocks_new_risk_not_protection() {
     );
     assert!(still_protective.needs_operator());
 
-    // A discretionary exit is not the protection fallback: it stops at 30.
+    // A planned reduce is not the protection fallback either: it stops at 30.
     assert_eq!(
         at(30)
-            .deny(&view(&sell, Purpose::Exit, ExecutionMode::Shadow))
+            .deny(&view(&sell, Purpose::Reduce, ExecutionMode::Shadow))
             .reason,
         DenyReason::MarketStale
     );

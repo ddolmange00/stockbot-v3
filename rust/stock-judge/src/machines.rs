@@ -161,10 +161,6 @@ machine!(
         Requested,
         /// A trigger held for its broker truth.
         HeldTruth,
-        /// A trigger held for its quote.
-        HeldQuote,
-        /// The venue refused the lot's own entry this session.
-        RefusedToday,
     ]
 );
 

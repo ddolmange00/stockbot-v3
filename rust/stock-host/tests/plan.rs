@@ -455,6 +455,7 @@ fn facts(at: i64) -> InstrumentFacts {
         market: MarketId::Kr,
         session: Some(SessionState::Regular),
         session_after_lead: Some(SessionState::Regular),
+        pre_open_orders: false,
         last_market_event_ns: Some(at - NS),
         quote: Some(quote(at)),
         adv_turnover: None,
@@ -1812,38 +1813,51 @@ fn a_scoped_kill_refuses_only_the_drafts_of_its_scope() {
 
 // ── the instrument gates ────────────────────────────────────────────────────
 
-/// New risk only in the regular session, read off the KR calendar table:
-/// 08:59:59 is the opening auction, 09:00:00 and 15:19:59 are regular,
+/// New risk in the regular session and its pre-open order window (FIX-1021 A3: KRX takes the
+/// day's orders from 08:30 — the runner states it, `InstrumentFacts::pre_open_orders`), read off
+/// the KR calendar table: 08:20 (NXT's pre-market, before the window) is refused, 08:31 and
+/// 08:59:59 (the opening call) rest a DAY limit for the open, 09:00:00 and 15:19:59 are regular,
 /// 15:20:00 is the closing auction; a calendar with no verdict refuses.
 #[test]
-fn new_risk_enters_only_in_the_regular_session() {
+fn new_risk_enters_in_the_regular_session_and_its_pre_open_window() {
     let session = |at: i64| {
         let market = MarketId::Kr;
         session_state_at(market, local_minute(at, market_tz(market)), true, false)
     };
-    let run = |at: i64, verdict: Option<SessionState>| {
+    let run = |at: i64, verdict: Option<SessionState>, window: bool| {
         let mut case = Case::new(at);
         let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
         case.facts("KRX:005930").session = verdict;
+        case.facts("KRX:005930").pre_open_orders = window;
         (case, id)
     };
-    for (h, m, s, admitted) in [
-        (8, 59, 59, false),
-        (9, 0, 0, true),
-        (15, 19, 59, true),
-        (15, 20, 0, false),
+    for (h, m, s, window, admitted) in [
+        (8, 20, 0, false, false),
+        (8, 31, 0, true, true),
+        (8, 59, 59, true, true),
+        (9, 0, 0, false, true),
+        (15, 19, 59, false, true),
+        (15, 20, 0, false, false),
     ] {
         let at = kst(h, m, s);
-        let (case, id) = run(at, Some(session(at)));
+        let (case, id) = run(at, Some(session(at)), window);
         if admitted {
-            assert_eq!(session(at), SessionState::Regular);
-            assert_eq!(case.ok().plans.len(), 1, "{h:02}:{m:02}:{s:02}");
+            assert_eq!(
+                session(at) == SessionState::Regular,
+                !window,
+                "{h:02}:{m:02}:{s:02}"
+            );
+            let batch = case.ok();
+            assert_eq!(batch.plans.len(), 1, "{h:02}:{m:02}:{s:02}");
+            assert_eq!(batch.plans[0].tif, TimeInForce::Day);
         } else {
             let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
             assert!(
                 row.missing_condition()
                     .unwrap()
-                    .contains("new risk only in REGULAR")
+                    .contains("new risk in REGULAR or its pre-open order window only"),
+                "{:?}",
+                row.missing_condition()
             );
         }
     }
@@ -2216,49 +2230,14 @@ fn the_designation_hard_gate_refuses_new_risk() {
     );
 }
 
-/// The market event's age: 15 minutes less one nanosecond passes, 15
-/// minutes is `DATA_NOT_READY` / `STALE`; none observed or one from the
-/// future is `MISSING`.
+/// FIX-1021 §2-4 (정민님 2026-10-21 "그냥 지정가 걸어두면 사지는거 아니냐"): an entry is a DAY
+/// limit resting at its line, so nothing of the live tape decides it — no quote, a quote past the
+/// venue's tolerance, unhealthy or from the future, no market event, one 20 minutes old or from
+/// the future, a VI in force, resuming or unknown: each plans the same order at the full limit,
+/// no row written and nothing stamped unobserved.
 #[test]
-fn a_market_fifteen_minutes_old_is_not_ready() {
+fn an_entry_plans_without_a_live_quote_vi_or_market_event() {
     let at = at_default();
-    let run = |event: Option<i64>| {
-        let mut case = Case::new(at);
-        let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
-        case.facts("KRX:005930").last_market_event_ns = event;
-        (case, id)
-    };
-    let (fresh, _) = run(Some(at - 15 * MINUTE + 1));
-    assert_eq!(fresh.ok().plans.len(), 1);
-    for (event, quality) in [
-        (Some(at - 15 * MINUTE), Quality::Stale),
-        (None, Quality::Missing),
-        (Some(at + 1), Quality::Missing),
-    ] {
-        let (case, id) = run(event);
-        let row = assert_refused(&case, &id, NoTradeReason::DataNotReady);
-        assert_eq!(row.data_quality(), quality, "{event:?}");
-    }
-}
-
-/// A quote is required outside replay: absent, not `HEALTHY` or from the
-/// future is `DATA_NOT_READY`. A replay without a quote passes, stamped
-/// `spread_unobserved`.
-#[test]
-fn a_quote_is_required_except_in_replay() {
-    let at = at_default();
-    let run = |quote: Option<PreflightQuote>, mode: ExecutionMode| {
-        let mut case = Case::new(at);
-        let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
-        case.facts("KRX:005930").quote = quote;
-        case.mode = mode;
-        (case, id)
-    };
-    let (case, id) = run(None, ExecutionMode::Shadow);
-    let row = assert_refused(&case, &id, NoTradeReason::DataNotReady);
-    assert_eq!(row.data_quality(), Quality::Missing);
-    let (case, id) = run(None, ExecutionMode::LiveDryRun);
-    assert_refused(&case, &id, NoTradeReason::DataNotReady);
     let degraded = PreflightQuote::new(
         price(10_000),
         price(10_010),
@@ -2268,201 +2247,142 @@ fn a_quote_is_required_except_in_replay() {
         Quality::Degraded,
     )
     .unwrap();
-    let (case, id) = run(Some(degraded), ExecutionMode::Shadow);
-    let row = assert_refused(&case, &id, NoTradeReason::DataNotReady);
-    assert_eq!(row.data_quality(), Quality::Degraded);
-    let (case, id) = run(Some(quote_as_of(at + 1)), ExecutionMode::Shadow);
-    assert_refused(&case, &id, NoTradeReason::DataNotReady);
-
-    let (replay, _) = run(None, ExecutionMode::Replay);
-    let batch = replay.ok();
-    assert_eq!(batch.plans.len(), 1);
-    assert_eq!(
-        numbers(capital_links(&batch)[0])["spread_unobserved"],
-        (1, 0)
-    );
-    let (with_quote, _) = run(Some(quote(at)), ExecutionMode::Replay);
-    assert!(!numbers(capital_links(&with_quote.ok())[0]).contains_key("spread_unobserved"));
-}
-
-/// `STRATEGY.md` §5-1 X-3 (`composition/vi.rs`): a trigger in a VI
-/// single-price call is held `SAFETY_DENY` `VI_ACTIVE` and released to
-/// `WATCH`; within 60 s of the latest instant the VI may have ended it is held
-/// `VI_RESUME_HOLD`; at 60 s it plans exactly as without a VI — at the full
-/// chase limit. Nothing reshapes it: the chase demotion's VI axis ("상방 VI
-/// 최근 관측" → QUEUE at the trigger) used the legacy window, the same 60 s
-/// (`watcher._chase_demoted` `vi_recent` = `ViResumeTracker.cleared_recently`
-/// over `vi_resume_hold_sec`), so every trigger it would demote is already
-/// held here. An unknown state is `DATA_NOT_READY` `VI_UNKNOWN`, never clear —
-/// except a replay with no VI recorded at all, which plans stamped
-/// `vi_unobserved`; a recorded VI holds a replay too.
-#[test]
-fn a_vi_holds_the_trigger_until_sixty_seconds_after_it_ends() {
-    let at = at_default();
-    let run = |vi: ViState, mode: ExecutionMode| {
+    type Edit = (&'static str, Box<dyn Fn(&mut Case)>);
+    let edits: Vec<Edit> = vec![
+        ("no quote", Box::new(|c| c.facts("KRX:005930").quote = None)),
+        (
+            "a quote past the tolerance",
+            Box::new(move |c| {
+                c.facts("KRX:005930").quote = Some(quote_as_of(at - QUOTE_TOLERANCE - 1));
+            }),
+        ),
+        (
+            "a degraded quote",
+            Box::new(move |c| c.facts("KRX:005930").quote = Some(degraded)),
+        ),
+        (
+            "a quote from the future",
+            Box::new(move |c| c.facts("KRX:005930").quote = Some(quote_as_of(at + 1))),
+        ),
+        (
+            "no market event",
+            Box::new(|c| c.facts("KRX:005930").last_market_event_ns = None),
+        ),
+        (
+            "a market event 20 minutes old",
+            Box::new(move |c| c.facts("KRX:005930").last_market_event_ns = Some(at - 20 * MINUTE)),
+        ),
+        (
+            "a market event from the future",
+            Box::new(move |c| c.facts("KRX:005930").last_market_event_ns = Some(at + 1)),
+        ),
+        (
+            "a VI in force",
+            Box::new(|c| c.set_vi("KRX:005930", ViState::Active)),
+        ),
+        (
+            "a VI resuming",
+            Box::new(move |c| {
+                c.set_vi(
+                    "KRX:005930",
+                    ViState::Clear {
+                        last_active_ns: Some(at - NS),
+                    },
+                );
+            }),
+        ),
+        (
+            "a VI unknown",
+            Box::new(|c| {
+                c.set_vi(
+                    "KRX:005930",
+                    ViState::Unknown {
+                        why: ViUnknown::NoObservation,
+                    },
+                );
+            }),
+        ),
+        (
+            "all of them at once",
+            Box::new(move |c| {
+                c.facts("KRX:005930").quote = None;
+                c.facts("KRX:005930").last_market_event_ns = Some(at - 20 * MINUTE);
+                c.set_vi(
+                    "KRX:005930",
+                    ViState::Unknown {
+                        why: ViUnknown::Stale,
+                    },
+                );
+            }),
+        ),
+    ];
+    for (what, edit) in edits {
         let mut case = Case::new(at);
-        let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
-        case.set_vi("KRX:005930", vi);
-        case.mode = mode;
-        (case, id)
-    };
-    let condition = |row: &NoTradeRecord| row.missing_condition().unwrap().to_owned();
-
-    let (case, id) = run(ViState::Active, ExecutionMode::Shadow);
-    let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
-    assert!(
-        condition(&row).starts_with("VI_ACTIVE: "),
-        "{}",
-        condition(&row)
-    );
-
-    let ended = at - 60 * NS + 1;
-    let (case, id) = run(
-        ViState::Clear {
-            last_active_ns: Some(ended),
-        },
-        ExecutionMode::Shadow,
-    );
-    let row = assert_refused(&case, &id, NoTradeReason::SafetyDeny);
-    assert!(
-        condition(&row).starts_with(&format!(
-            "VI_RESUME_HOLD: a VI may have been in force until {ended}"
-        )),
-        "{}",
-        condition(&row)
-    );
-
-    let (case, _) = run(
-        ViState::Clear {
-            last_active_ns: Some(at - 60 * NS),
-        },
-        ExecutionMode::Shadow,
-    );
-    let batch = case.ok();
-    assert_eq!(batch.plans.len(), 1, "60 s after the VI: the entry goes");
-    assert_eq!(
-        batch.plans[0].intents[0].limit(),
-        Some(price(10_300)),
-        "the full chase limit (entry 10 000 × 1.03): not demoted to the trigger"
-    );
-    assert!(!numbers(capital_links(&batch)[0]).contains_key("vi_unobserved"));
-
-    for why in [
-        ViUnknown::NoSource,
-        ViUnknown::NoObservation,
-        ViUnknown::Stale,
-        ViUnknown::Unreadable,
-        ViUnknown::LakeUnreadable,
-    ] {
-        let (case, id) = run(ViState::Unknown { why }, ExecutionMode::Shadow);
-        let row = assert_refused(&case, &id, NoTradeReason::DataNotReady);
-        assert!(
-            condition(&row).starts_with(&format!("VI_UNKNOWN: {}", why.code())),
-            "{}",
-            condition(&row)
+        case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+        edit(&mut case);
+        let batch = case.ok();
+        assert_eq!(batch.plans.len(), 1, "{what}");
+        assert!(batch.no_trades.is_empty(), "{what}: {:?}", batch.no_trades);
+        assert_eq!(
+            batch.plans[0].intents[0].limit(),
+            Some(price(10_300)),
+            "{what}: the full limit (entry 10 000 × 1.03)"
         );
-        assert_eq!(row.data_quality(), Quality::Missing);
+        let numbers = numbers(capital_links(&batch)[0]);
+        assert!(!numbers.contains_key("spread_unobserved"), "{what}");
+        assert!(!numbers.contains_key("vi_unobserved"), "{what}");
     }
-
-    let (replay, _) = run(
-        ViState::Unknown {
-            why: ViUnknown::NoObservation,
-        },
-        ExecutionMode::Replay,
-    );
-    let batch = replay.ok();
-    assert_eq!(batch.plans.len(), 1);
-    assert_eq!(numbers(capital_links(&batch)[0])["vi_unobserved"], (1, 0));
-    let (case, id) = run(
-        ViState::Unknown {
-            why: ViUnknown::Stale,
-        },
-        ExecutionMode::Replay,
-    );
-    assert_refused(&case, &id, NoTradeReason::DataNotReady);
-    let (case, id) = run(ViState::Active, ExecutionMode::Replay);
-    assert_refused(&case, &id, NoTradeReason::SafetyDeny);
-
-    let (case, _) = run(ViState::NotApplicable, ExecutionMode::Shadow);
-    assert_eq!(case.ok().plans.len(), 1, "a market without VI plans");
 }
 
-/// The quote is held to the policy's tolerance — the one the venue's
-/// preflight applies (check 13), so an order preflight would refuse for its
-/// quote's age is never granted: a quote exactly 60 s old plans, one
-/// nanosecond older is `DATA_NOT_READY` / `STALE`. The tolerance is the
-/// policy's: under 10 s a 30-second-old quote refuses.
+/// What still refuses that same entry on that same dead tape (FIX-1021 §2-4, the order's safety
+/// set): the kill, broker truth not on record, the instrument already held, the cash short.
 #[test]
-fn a_quote_older_than_the_venue_tolerance_is_not_ready() {
+fn the_safety_set_still_refuses_an_entry_on_a_dead_tape() {
     let at = at_default();
-    let run = |as_of: i64, tolerance: i64| {
+    let dead = || {
         let mut case = Case::new(at);
         let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
-        case.facts("KRX:005930").quote = Some(quote_as_of(as_of));
-        case.policy = PlanPolicy::v1(kr_fees(), tolerance).expect("policy");
+        case.facts("KRX:005930").quote = None;
+        case.facts("KRX:005930").last_market_event_ns = Some(at - 20 * MINUTE);
+        case.set_vi(
+            "KRX:005930",
+            ViState::Unknown {
+                why: ViUnknown::NoObservation,
+            },
+        );
         (case, id)
     };
-    let (edge, _) = run(at - QUOTE_TOLERANCE, QUOTE_TOLERANCE);
-    assert_eq!(edge.ok().plans.len(), 1);
+    let (mut killed, id) = dead();
+    killed.account.kill = KillView::Engaged;
+    let row = assert_refused(&killed, &id, NoTradeReason::SafetyDeny);
+    assert!(row.missing_condition().unwrap().contains("ENGAGED"));
 
-    let (stale, id) = run(at - QUOTE_TOLERANCE - 1, QUOTE_TOLERANCE);
-    let row = assert_refused(&stale, &id, NoTradeReason::DataNotReady);
-    assert_eq!(row.data_quality(), Quality::Stale);
-    assert_eq!(
-        row.missing_condition(),
-        Some("QUOTE_STALE: quote 60000000001ns old, the venue's preflight accepts 60000000000ns")
-    );
-
-    let (tight, id) = run(at - 30 * NS, 10 * NS);
-    let row = assert_refused(&tight, &id, NoTradeReason::DataNotReady);
-    assert_eq!(row.data_quality(), Quality::Stale);
-}
-
-/// Owner decision 2026-10-08 ("REST 호가 신선도 기준 = 조회 시각 기준으로
-/// 변경"): the tolerance judges a quote's freshness clock (`as_of_ns`), not its
-/// book's event time. A REST snapshot (`LakeQuotes`: freshness = the query's
-/// receipt, event = the book's last change) of a book quiet for ten minutes
-/// but queried a second ago plans; the same snapshot queried one nanosecond
-/// past the tolerance is `DATA_NOT_READY` / `STALE`, with the same budget; and
-/// a book that cannot have changed after it was seen is refused outright.
-#[test]
-fn a_rest_snapshot_is_judged_on_its_query_not_its_last_change() {
-    let at = at_default();
-    let quiet_since = at - 600 * NS;
-    let run = |queried: i64| {
-        let mut case = Case::new(at);
-        let id = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
-        let snapshot = quote_as_of(queried)
-            .with_event_at(quiet_since)
-            .expect("a book seen after its last change");
-        assert_eq!(snapshot.event_at_ns(), quiet_since);
-        case.facts("KRX:005930").quote = Some(snapshot);
-        (case, id)
-    };
-    let (fresh, _) = run(at - NS);
-    assert_eq!(fresh.ok().plans.len(), 1, "queried a second ago: plans");
-
-    let (edge, _) = run(at - QUOTE_TOLERANCE);
-    assert_eq!(edge.ok().plans.len(), 1);
-
-    let (stale, id) = run(at - QUOTE_TOLERANCE - 1);
-    let row = assert_refused(&stale, &id, NoTradeReason::DataNotReady);
-    assert_eq!(row.data_quality(), Quality::Stale);
-    assert_eq!(
-        row.missing_condition(),
-        Some("QUOTE_STALE: quote 60000000001ns old, the venue's preflight accepts 60000000000ns")
-    );
-
-    // A streamed book ten minutes quiet: its event time is its freshness.
-    let mut socket = Case::new(at);
-    let id = socket.add("KRX:005930", "BASE", BASE_GEOMETRY);
-    socket.facts("KRX:005930").quote = Some(quote_as_of(quiet_since));
-    let row = assert_refused(&socket, &id, NoTradeReason::DataNotReady);
-    assert_eq!(row.data_quality(), Quality::Stale);
-
+    let (mut untrue, id) = dead();
+    untrue.raw.fresh.clear();
+    let row = assert_refused(&untrue, &id, NoTradeReason::SafetyDeny);
     assert!(
-        quote_as_of(at - NS).with_event_at(at).is_err(),
-        "an event after the observation is no book"
+        row.missing_condition().unwrap().starts_with("TRUTH_MISSING"),
+        "{:?}",
+        row.missing_condition()
+    );
+
+    let (mut held, id) = dead();
+    held.account = account(10_000_000, 0, &[("KRX:005930", 1_000_000)]);
+    let row = assert_refused(&held, &id, NoTradeReason::SafetyDeny);
+    assert!(row.missing_condition().unwrap().contains("already held"));
+
+    let (mut poor, id) = dead();
+    poor.account = account(1_000, 0, &[]);
+    assert_eq!(poor.ok().plans.len(), 0, "cash for no share");
+    let (batch, _) = poor.run().unwrap();
+    assert!(
+        batch
+            .no_trades
+            .iter()
+            .any(|row| row.candidate_id() == &id
+                && row.reasons().contains(&NoTradeReason::CapitalDeny)),
+        "{:?}",
+        batch.no_trades
     );
 }
 

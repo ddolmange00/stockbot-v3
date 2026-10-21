@@ -13,13 +13,27 @@
 # event unseen) stops the request the same way, its cause kept. No true row: the request
 # passes.
 #
+# FIX-1021 §2-4 (정민님 2026-10-21 "주문넣는데 뭔 개지랄을 다 떨어"): an entry is a resting DAY limit
+# planned once per session - the planning pass, at the pre-open and when its scenario is made or
+# revised - so an entry's rows are the order's safety set alone: the account (kill, pause,
+# draining, scope), the package and the facts, the session (the regular session or its pre-open
+# order window), broker truth's state, the instrument (held, working - UNKNOWN included -, taken
+# earlier in the batch, no stop), A11, A16 (halt and designations), and the sizing (cash, the
+# tick grid, the band, a limit over its stop, a 1R of one share); the selection - the score, a
+# weak story's ladder, the rebuy watch, the junk filter, the sector seats and the standing rank -
+# is judged where the entry is planned: the planning pass for a resting limit, the touch of `E` for
+# a breakout (composition/plan.rs EntryKind). The quote's age and health, the
+# market event's age, VI (unknown, resuming, in force) and the session's refusal latch are no
+# entry's rows: a resting limit needs no live quote, the exchange runs its own VI call, and a
+# refusal waits for the next planning pass, never the day.
+#
 # Every gate is an AND, so one order changes no pass or hold - only which code is left when two
 # hold at once (map I). Side effects kept: a protective request held for a working sell first
 # asks the working reduce limits of the account and instrument to cancel (cancel_first); the
 # price a held request read still reaches the reducer where an order could have gone (the
 # effector's price feed: within matching, and of actionable quality or one that arms - the
-# deadline arms there, as today); a trigger refused for truth or quote is held (HeldTruth /
-# HeldQuote) and judged again for TRUTH_HOLD_NS.
+# deadline arms there, as today); a trigger refused for broker truth is held (HeldTruth) and
+# judged again for TRUTH_HOLD_NS.
 #
 # Not here: the reducer's dry run of a leg or main add and the free cash it then needs
 # (emit_add - the effector maps the reducer's refusal to the same codes: NoAddQuantity writes a
@@ -28,59 +42,35 @@
 # trigger of the tick (the arbitration machine's a0, A7 - an entry taken earlier in its own side's
 # batch is g12t, the tag's gate 3, a trigger's among the triggers, a starter's among the starters);
 # the request's evidence
-# stamps (spread_unobserved, vi_unobserved, designation_unobserved, rr_below_floor,
+# stamps (designation_unobserved, rr_below_floor,
 # spread_above_cap - the effector writes them on the request's link). A pyramid that reaches
 # g19w or passes fires the ladder's pyramid_armed (its plan leaves first).
 #
 # An entry's rows keep the tag's order (lead 6e 10-14): the account (kill, paused, clock, then
 # draining: g8be before g8de), its scope, the package and the facts, then the session (g5e after
 # g10g), the truth, the instrument (held, working, taken earlier this tick, no stop), A11, A16,
-# the market event, the quote, VI, the score, the sizing - so two refusals at once leave the
-# tag's code.
+# the score, the sizing - so two refusals at once leave the tag's code.
 #
-# States (an entry request's, kept by candidate): Requested - HeldTruth - HeldQuote -
-# RefusedToday (the venue refused the lot's own entry this session: the trigger is not planned
-# again until the next one; review C X2). A manage request is judged fresh, Requested.
+# States (an entry request's, kept by candidate): Requested - HeldTruth. A manage request is
+# judged fresh, Requested.
 
 [table]
 machine = "gate"
-version = "gate.2026-10-19.5"
-events = ["request", "entry_rejected"]
+version = "gate.2026-10-21.1"
+events = ["request"]
 params = ["market_stale_ns"]
 classes = ["class_protective", "class_discretionary", "class_reduce", "class_raise", "class_add", "class_pyramid", "class_entry", "class_starter"]
 sell_classes = ["class_protective", "class_discretionary", "class_reduce"]
 protective_classes = ["class_protective"]
 new_risk_blocks = ["draining", "new_risk_blocked", "lot_kill_engaged", "kill_scope_engaged"]
 
-# ── the session's refusal latch (review C X2) ─────────────────────────────────
-
-[[row]]
-id = "t0r"
-event = "entry_rejected"
-when = "TRUE"
-next = "RefusedToday"
-
-[[row]]
-id = "t0s"
-state = ["RefusedToday"]
-event = "request"
-when = "class_starter AND refused_today"
-
-[[row]]
-id = "t0"
-state = ["RefusedToday"]
-event = "request"
-when = "class_entry AND refused_today"
-do = ["candidate.release_trigger(ENTRY_REFUSED_THIS_SESSION)"]
-code = "ENTRY_REFUSED_THIS_SESSION"
-
 # ── 0 the draft still stands (plan.rs standing, gate 1; plan_starters 1-2): a skip writes no
-# no-trade row and moves nothing - its code is the skip's; a trigger held for its truth or quote
+# no-trade row and moves nothing - its code is the skip's; a trigger held for its truth
 # whose draft no longer stands is released TRUTH_HOLD_ENDED (hold_for_truth) ──────────────────
 
 [[row]]
 id = "g0h"
-state = ["HeldTruth", "HeldQuote"]
+state = ["HeldTruth"]
 event = "request"
 when = "class_entry AND NOT class_starter AND (draft_stale OR draft_already_ordered OR draft_expired)"
 next = "Requested"
@@ -376,7 +366,7 @@ code = "SESSION_CLOSING"
 [[row]]
 id = "g5e2"
 event = "request"
-when = "class_entry AND session_known AND NOT session_regular"
+when = "class_entry AND session_known AND NOT session_regular AND NOT pre_open_orders"
 next = "Requested"
 do = ["record(SESSION_NOT_REGULAR)"]
 code = "SESSION_NOT_REGULAR"
@@ -610,21 +600,13 @@ next = "Requested"
 do = ["record(DESIGNATION_UNKNOWN)"]
 code = "DESIGNATION_UNKNOWN"
 
-# ── 14 the market event (D R 30 min, A E 15 min: the column's key) ─────────────
+# ── 14 the market event (D R 30 min, A 15 min: the column's key; no entry's row, FIX-1021) ─
 
 [[row]]
 id = "g14"
 event = "request"
 when = "(class_discretionary OR class_reduce OR class_add) AND NOT market_fresh"
 do = ["hold(STALE_ESCALATION)"]
-code = "STALE_ESCALATION"
-
-[[row]]
-id = "g14e"
-event = "request"
-when = "class_entry AND NOT market_fresh"
-next = "Requested"
-do = ["record(STALE_ESCALATION)"]
 code = "STALE_ESCALATION"
 
 # ── 15 the quote (D needs one usable; R and A refuse an unusable one; a pyramid needs a book) ─
@@ -650,45 +632,7 @@ when = "class_pyramid AND NOT quote_present AND NOT unquoted_adds"
 do = ["hold(QUOTE_UNUSABLE)"]
 code = "QUOTE_UNUSABLE"
 
-[[row]]
-id = "g15h"
-event = "request"
-when = "class_entry AND NOT class_starter AND quote_hold_cause AND NOT (quote_absent AND replay_mode) AND entry_hold_window_open"
-next = "HeldQuote"
-
-[[row]]
-id = "g15e1"
-event = "request"
-when = "class_entry AND quote_absent AND NOT replay_mode"
-next = "Requested"
-do = ["record(QUOTE_ABSENT)"]
-code = "QUOTE_ABSENT"
-
-[[row]]
-id = "g15e2"
-event = "request"
-when = "class_entry AND quote_ahead"
-next = "Requested"
-do = ["record(QUOTE_AHEAD)"]
-code = "QUOTE_AHEAD"
-
-[[row]]
-id = "g15e3"
-event = "request"
-when = "class_entry AND quote_stale"
-next = "Requested"
-do = ["record(QUOTE_STALE)"]
-code = "QUOTE_STALE"
-
-[[row]]
-id = "g15e4"
-event = "request"
-when = "class_entry AND quote_unhealthy"
-next = "Requested"
-do = ["record(QUOTE_UNHEALTHY)"]
-code = "QUOTE_UNHEALTHY"
-
-# ── 16 VI (X-3) ─────────────────────────────────────────────────────────────────
+# ── 16 VI (X-3: a held lot's add; no entry's row, FIX-1021) ───────────────────────
 
 [[row]]
 id = "g16a"
@@ -702,30 +646,6 @@ id = "g16u"
 event = "request"
 when = "class_add AND vi_unknown"
 do = ["hold(VI_UNKNOWN)"]
-code = "VI_UNKNOWN"
-
-[[row]]
-id = "g16e1"
-event = "request"
-when = "class_entry AND vi_active"
-next = "Requested"
-do = ["record(VI_ACTIVE)"]
-code = "VI_ACTIVE"
-
-[[row]]
-id = "g16e2"
-event = "request"
-when = "class_entry AND vi_recent"
-next = "Requested"
-do = ["record(VI_RESUME_HOLD)"]
-code = "VI_RESUME_HOLD"
-
-[[row]]
-id = "g16e3"
-event = "request"
-when = "class_entry AND vi_unknown AND NOT (replay_mode AND vi_unobserved)"
-next = "Requested"
-do = ["record(VI_UNKNOWN)"]
 code = "VI_UNKNOWN"
 
 # ── 17 a working sell (P asks the working reduce limits to cancel first; a human
@@ -972,7 +892,7 @@ when = "class_protective AND request_stop_breach AND pm_no_positive_r"
 
 [[row]]
 id = "pass"
-state = ["HeldTruth", "HeldQuote", "RefusedToday"]
+state = ["HeldTruth"]
 event = "request"
 when = "class_entry"
 next = "Requested"

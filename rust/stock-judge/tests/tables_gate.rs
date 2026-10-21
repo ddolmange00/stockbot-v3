@@ -3,9 +3,9 @@
 //! first) or outside matching; a discretionary sell without a usable quote; a reduce with no
 //! quote passing; a pyramid with no book; a leg in the VI resume; unread truth leaving the
 //! request undecided; the ledger's silent wait with its escalation; a raise outside the manage
-//! window; entries held for truth (a starter never), refused once the hold ran out or for a
-//! quote from the future, passing from a held state, refused for the session after the venue
-//! refused, a replay passing without a quote.
+//! window; entries held for truth (a starter never), refused once the hold ran out, passing from
+//! a held state, passing whatever their quote, VI and market event say (FIX-1021 §2-4: no entry
+//! row reads them), in the regular session or its pre-open order window.
 
 mod common;
 
@@ -76,12 +76,12 @@ fn the_gate_table_loads_ranks_nothing_and_has_no_unreachable_row() {
 /// | 8 | S | Requested | request | outside the manage window | g5s: SESSION_CLOSED |
 /// | 9 | E | Requested | request | truth LAPSED, hold open | g11h → HeldTruth |
 /// | 10 | E | HeldTruth | request | truth LAPSED, hold ran out | g11e1: TRUTH_LAPSED → Requested |
-/// | 11 | E | Requested | request | quote AHEAD | g15e2: QUOTE_AHEAD |
+/// | 11 | E | Requested | request | quote AHEAD | passes (no entry row reads the quote) |
 /// | 12 | E starter | Requested | request | truth LAPSED | g11e1 (a starter is never held) |
-/// | 13 | E | HeldQuote | request | all clear | pass → Requested |
-/// | 14 | E | RefusedToday | request | refused this session | t0: released |
-/// | 15 | E | Requested | entry_rejected | — | t0r → RefusedToday |
-/// | 16 | E replay | Requested | request | quote ABSENT | passes |
+/// | 13 | E | HeldTruth | request | all clear | pass → Requested |
+/// | 14 | E | Requested | request | VI ACTIVE | passes (no entry row reads VI) |
+/// | 15 | E | Requested | request | market event 20 min old | passes (nor the market event) |
+/// | 16 | E | Requested | request | quote ABSENT, not a replay | passes |
 #[test]
 fn every_class_stops_at_its_gate_as_traced() {
     let catalogue = catalogue();
@@ -100,24 +100,16 @@ fn every_class_stops_at_its_gate_as_traced() {
         GateState::HeldTruth,
         GateState::Requested,
         GateState::Requested,
-        GateState::HeldQuote,
-        GateState::RefusedToday,
+        GateState::HeldTruth,
+        GateState::Requested,
         GateState::Requested,
         GateState::Requested,
     ];
     let subjects = states
         .iter()
-        .enumerate()
-        .map(|(index, state)| Subject {
+        .map(|state| Subject {
             state: *state,
-            event: Some(
-                if index == 15 {
-                    "entry_rejected"
-                } else {
-                    "request"
-                }
-                .to_owned(),
-            ),
+            event: Some("request".to_owned()),
         })
         .collect::<Vec<_>>();
     let matched = Some("MATCHED");
@@ -145,13 +137,15 @@ fn every_class_stops_at_its_gate_as_traced() {
         ("entry_hold_window_open", pattern("FFFFFFFFF TFFTTFFF")),
         ("risk_sizing", pattern("TTTTTTTTT TTTTTTTT")),
         ("scenario_has_stop", pattern("TTTTTTTTT TTTTTTTT")),
-        ("market_event_age_ns", Column::Number(vec![num(1); 17])),
+        (
+            "market_event_age_ns",
+            Column::Number((0..17).map(|i| num(if i == 15 { 1_200 } else { 1 })).collect()),
+        ),
         ("market_stale_ns", Column::Number(vec![num(900); 17])),
-        ("replay_mode", pattern("FFFFFFFFF FFFFFFFT")),
+        ("replay_mode", pattern("FFFFFFFFF FFFFFFFF")),
         ("sell_working", pattern("TFFFFFFFF FFFFFFFF")),
         ("ledger_lt_qty", pattern("FFFFFFFTF FFFFFFFF")),
         ("ledger_le_zero", pattern("FFFFFFFTF FFFFFFFF")),
-        ("refused_today", pattern("FFFFFFFFF FFFFFTFF")),
         // A11 read clear for every subject (2e28e2e4c: disclosure_blocked / _unknown are defined
         // over this code; unread, they hold new risk - g13a / g13ea).
         ("disclosure_gate", codes(&[clear; 17])),
@@ -199,9 +193,7 @@ fn every_class_stops_at_its_gate_as_traced() {
                 clear,
                 clear,
                 clear,
-                clear,
-                clear,
-                clear,
+                Some("ACTIVE"),
                 clear,
                 clear,
             ]),
@@ -229,11 +221,11 @@ fn every_class_stops_at_its_gate_as_traced() {
             "g5s",
             "g11h",
             "g11e1",
-            "g15e2",
+            "default",
             "g11e1",
             "pass",
-            "t0",
-            "t0r",
+            "default",
+            "default",
             "default"
         ]
     );
@@ -248,13 +240,50 @@ fn every_class_stops_at_its_gate_as_traced() {
     assert!(decision_actions(&out[9]).is_empty());
     assert_eq!(next(&out[10]), Some(GateState::Requested));
     assert_eq!(decision_actions(&out[10]), ["Record(TRUTH_LAPSED)"]);
-    assert_eq!(decision_actions(&out[11]), ["Record(QUOTE_AHEAD)"]);
     assert_eq!(next(&out[13]), Some(GateState::Requested));
-    assert_eq!(
-        decision_actions(&out[14]),
-        ["ReleaseTrigger(ENTRY_REFUSED_THIS_SESSION)"]
-    );
-    assert_eq!(next(&out[15]), Some(GateState::RefusedToday));
+}
+
+/// FIX-1021 A3: an entry goes in the regular session and in its pre-open order window (KR from
+/// 08:30, the US pre-market — the resting limit for the coming session); outside both, and with
+/// the session closing, it is refused.
+///
+/// | # | regular | pre-open orders | a minute on regular | row |
+/// |---|---|---|---|---|
+/// | 0 | F | T | F | passes |
+/// | 1 | F | F | F | g5e2: SESSION_NOT_REGULAR |
+/// | 2 | T | F | T | passes |
+/// | 3 | T | F | F | g5e1: SESSION_CLOSING |
+#[test]
+fn an_entry_goes_in_the_regular_session_and_its_pre_open_window() {
+    let catalogue = catalogue();
+    let gate = Table::<Gate>::load(GATE, &catalogue, &Spelled).expect("gate");
+    let subjects = (0..4)
+        .map(|_| Subject {
+            state: GateState::Requested,
+            event: Some("request".to_owned()),
+        })
+        .collect::<Vec<_>>();
+    let all = |code: &str| codes(&[Some(code); 4]);
+    let columns = vec![
+        ("class_entry", pattern("TTTT")),
+        ("session_known", pattern("TTTT")),
+        ("session_regular", pattern("FFTT")),
+        ("pre_open_orders", pattern("TFFF")),
+        ("add_window_open", pattern("FFTF")),
+        ("risk_sizing", pattern("TTTT")),
+        ("scenario_has_stop", pattern("TTTT")),
+        ("truth_state", all("MATCHED")),
+        ("disclosure_gate", all("CLEAR")),
+    ];
+    let input = MatrixInput {
+        columns: ColumnInput::new(4, columns).expect("columns"),
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &gate.predicates()).expect("atoms");
+    let out = decide_batch(&gate, &subjects, &atoms).expect("decided");
+    let rows: Vec<String> = out.iter().map(chain_row).collect();
+    assert_eq!(rows, ["default", "g5e2", "default", "g5e1"]);
+    assert_eq!(decision_actions(&out[1]), ["Record(SESSION_NOT_REGULAR)"]);
 }
 
 /// §9-5 (lead 6e 10-14): a live account's frames held while the live execd's outbox takes none
@@ -681,7 +710,7 @@ fn a_decided_exit_withdraws_a_resting_take_profit_first() {
 /// | 1 | trigger | Requested | the draft went stale | g0a: skipped STALE_DRAFT |
 /// | 2 | trigger | Requested | its intent registered | g0r: only marked ordered |
 /// | 3 | starter | Requested | starter_standing refuses | g0s1: STARTER_STALE |
-/// | 4 | trigger | HeldQuote | its intent registered | g0r: marked ordered, the hold dropped |
+/// | 4 | trigger | HeldTruth | its intent registered | g0r: marked ordered, the hold dropped |
 #[test]
 fn a_draft_that_no_longer_stands_is_skipped_first() {
     let catalogue = catalogue();
@@ -691,7 +720,7 @@ fn a_draft_that_no_longer_stands_is_skipped_first() {
         GateState::Requested,
         GateState::Requested,
         GateState::Requested,
-        GateState::HeldQuote,
+        GateState::HeldTruth,
     ]
     .iter()
     .map(|state| Subject {

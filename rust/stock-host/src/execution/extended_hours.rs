@@ -134,6 +134,40 @@ pub fn window(
     })
 }
 
+/// When KRX starts taking orders for the day's regular session, KST local minutes: the
+/// pre-open call (장전 동시호가) from 08:30 — an order placed then joins the 09:00 opening auction.
+const KRX_PRE_OPEN_ORDERS: u32 = 8 * 60 + 30;
+
+/// FIX-1021 A3 (정민님 2026-10-21 "시나리오 세우고 주문 걸어두는거"): the window before `date`'s
+/// regular open in which the broker takes a `DAY` limit for that regular session — KR from 08:30
+/// (the KRX pre-open call), the US from the pre-market's open (KIS takes a regular-session order
+/// there) — to the regular open. The order rests for the opening auction; it is a regular-session
+/// order ([`OrderSession::Regular`]), its deadline the session's end. `None` on a date that does not
+/// trade (or that the calendar does not cover).
+pub fn pre_open_window(calendar: &dyn MarketCalendar, date: NaiveDate) -> Option<ExtendedWindow> {
+    let market = calendar.market();
+    if calendar.is_open_day(date) != Some(true) {
+        return None;
+    }
+    let hours = calendar.session_hours(date).ok()?;
+    let open = match market {
+        MarketId::Kr => KRX_PRE_OPEN_ORDERS,
+        MarketId::Us => u32::from(hours.pre_open.minutes_since_midnight()),
+    };
+    Some(ExtendedWindow {
+        session: OrderSession::Regular,
+        date,
+        open_ns: at(market, date, open)?,
+        close_ns: at(market, date, u32::from(hours.regular_open.minutes_since_midnight()))?,
+    })
+}
+
+/// Whether `at_ns` lies in its date's [`pre_open_window`].
+pub fn in_pre_open_window(calendar: &dyn MarketCalendar, at_ns: i64) -> bool {
+    let date = local_datetime(at_ns, market_tz(calendar.market())).date_naive();
+    pre_open_window(calendar, date).is_some_and(|window| window.contains(at_ns))
+}
+
 /// The extended session whose window holds `at_ns`, if any.
 pub fn window_at(calendar: &dyn MarketCalendar, at_ns: i64) -> Option<ExtendedWindow> {
     let market = calendar.market();
@@ -228,5 +262,33 @@ mod tests {
         );
         // 19:00 ET (08:00 KST): no broker window.
         assert_eq!(window_at(&calendar, et(summer, 19 * 60)), None);
+        // FIX-1021 A3: a regular-session DAY limit is taken from the pre-market's open.
+        let ahead = pre_open_window(&calendar, summer).unwrap();
+        assert_eq!(ahead.session, OrderSession::Regular);
+        assert_eq!(
+            (ahead.open_ns, ahead.close_ns),
+            (et(summer, 4 * 60), et(summer, 9 * 60 + 30))
+        );
+    }
+
+    /// FIX-1021 A3: KRX takes the day's regular-session orders from 08:30 (the pre-open call)
+    /// until the 09:00 open, on a trading day only.
+    #[test]
+    fn the_krx_pre_open_order_window_is_08_30_to_the_open() {
+        let monday = NaiveDate::from_ymd_opt(2026, 10, 12).unwrap();
+        let sunday = NaiveDate::from_ymd_opt(2026, 10, 11).unwrap();
+        let calendar =
+            TradingDaySet::kr(BTreeSet::from([monday]), (sunday, monday), "fixture").unwrap();
+        let ahead = pre_open_window(&calendar, monday).unwrap();
+        assert_eq!(ahead.session, OrderSession::Regular);
+        assert_eq!(
+            (ahead.open_ns, ahead.close_ns),
+            (kst(monday, 8, 30), kst(monday, 9, 0))
+        );
+        assert!(!in_pre_open_window(&calendar, kst(monday, 8, 29)));
+        assert!(in_pre_open_window(&calendar, kst(monday, 8, 30)));
+        assert!(in_pre_open_window(&calendar, kst(monday, 8, 59)));
+        assert!(!in_pre_open_window(&calendar, kst(monday, 9, 0)));
+        assert_eq!(pre_open_window(&calendar, sunday), None);
     }
 }

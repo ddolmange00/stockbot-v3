@@ -41,16 +41,23 @@
 //! | 1 | `KILL` | new risk while the kill switch is engaged (§17) |
 //! | 2 | `ACCOUNT_TRUTH` | a snapshot for another account (always), or account truth that is not `HEALTHY` (all but the protection fallback) |
 //! | 3 | `POSITION_TRUTH` | an order on an instrument whose ownership blocks new risk, and **every** order — protective exits included — when there is no position truth at all (§18, `STRATEGY.md` §14) |
-//! | 4 | `RECONCILE_STATE` | an order on an instrument whose open orders are not reconciled (`STRATEGY.md` §14 "UNKNOWN 에서 재발사 금지") |
+//! | 4 | `RECONCILE_STATE` | an order on an instrument whose open orders are not reconciled (`STRATEGY.md` §14 "UNKNOWN 에서 재발사 금지"), or whose broker truth is past its age ([`PositionTruth::stale`], `TRUTH_STALE`) — the protection fallback excepted |
 //! | 5 | `MODE_APPROVAL` | a live mode without approval evidence for its account (an order adding no risk on a held live lot excepted); a `PAPER` intent without a paper-venue authority for its account |
 //! | 6 | `SESSION_CAPABILITY` | a closed session or a broker that cannot take orders |
 //! | 7 | `INSTRUMENT_STATUS` | a halted instrument, or one whose status is unknown |
-//! | 8 | `MARKET_FRESHNESS` | unusable market quality, and the §17 stale tiers |
+//! | 8 | `MARKET_FRESHNESS` | unusable market quality, and the §17 stale tiers — never a resting new-risk `LIMIT` ([`PreflightIntent::is_resting_new_risk`]) |
 //! | 9 | `QTY_POSITIVE` | a zero or negative quantity |
 //! | 10 | `TICK_LOT` | a quantity off the lot grid, a price off the tick grid, a `LIMIT` outside the session's daily price limits when they are known ([`PriceBand`]) — never a protective exit |
 //! | 11 | `BUYING_POWER` | a buy larger than uncommitted cash |
 //! | 12 | `POSITION_REVISION` | an intent built on a superseded revision of a lot it names (of the account, when it names none) |
-//! | 13 | `QUOTE_FRESHNESS` | a missing, stale or unhealthy quote where one is required — except under a protective `SELL` of either order type, which passes carrying the quote's state |
+//! | 13 | `QUOTE_FRESHNESS` | a missing, stale or unhealthy quote where one is required — except under a protective `SELL` of either order type, which passes carrying the quote's state, and a resting new-risk `LIMIT`, which reads no quote |
+//!
+//! FIX-1021 §2-4 (정민님 2026-10-21 "주문넣는데 뭔 개지랄을 다 떨어"): a buy `LIMIT` — an entry
+//! placed ahead at its line, a planned add — rests at its own price and fills only at or under
+//! it, so the market's and the quote's age say nothing about where it may trade: checks 8 and 13
+//! do not judge it. Every check of the order's safety — the kill, the account and its broker
+//! truth's state and age, the mode, the session, a halt, the grids and the band, the cash, the
+//! revision — still does.
 //!
 //! Checks 3 and 4 sit next to check 2 because all three ask the same question —
 //! *is our picture of this account and this position true enough to trade on?*
@@ -205,6 +212,9 @@ code_enum! {
         /// This instrument's open orders are not reconciled
         /// (`STRATEGY.md` §14 "UNKNOWN 에서 재발사 금지").
         ReconcilePending => "RECONCILE_PENDING",
+        /// The instrument's broker truth is past the age that admits new risk, or there is
+        /// none ([`PositionTruth::stale`]): every order but the protection fallback.
+        TruthStale => "TRUTH_STALE",
         /// A live execution mode without complete approval evidence.
         ApprovalMissing => "APPROVAL_MISSING",
         /// A `PAPER` intent without a complete [`PaperVenueAuthority`] for its
@@ -269,7 +279,7 @@ impl DenyReason {
             DenyReason::OwnershipBlocked | DenyReason::PositionTruthMissing => {
                 CheckId::PositionTruth
             }
-            DenyReason::ReconcilePending => CheckId::ReconcileState,
+            DenyReason::ReconcilePending | DenyReason::TruthStale => CheckId::ReconcileState,
             DenyReason::ApprovalMissing | DenyReason::PaperAuthorityMissing => {
                 CheckId::ModeApproval
             }
@@ -708,6 +718,13 @@ impl PreflightIntent {
         matches!(self.side, Side::Buy) || self.purpose.is_new_risk()
     }
 
+    /// Whether this order is a new-risk `LIMIT` that rests at its own price — an entry placed
+    /// ahead at its line, a planned add (FIX-1021 §2-4): the market's and the quote's age do not
+    /// judge it (checks 8 and 13), its limit bounds every fill.
+    pub const fn is_resting_new_risk(&self) -> bool {
+        self.adds_risk() && matches!(self.kind, PreflightOrderKind::Limit)
+    }
+
     /// Whether this order is the protective fallback path of §17.
     ///
     /// Only [`Purpose::ProtectiveExit`] qualifies: a discretionary `Exit` and a
@@ -836,6 +853,9 @@ pub struct PositionTruth {
     protective_allowed: bool,
     reconcile_state: Option<ReconcileState>,
     as_of_ns: i64,
+    /// The broker's answer is past the age that admits new risk, or there is none
+    /// ([`PositionTruth::stale`]).
+    stale: bool,
 }
 
 impl PositionTruth {
@@ -871,7 +891,24 @@ impl PositionTruth {
             protective_allowed,
             reconcile_state,
             as_of_ns,
+            stale: false,
         })
+    }
+
+    /// The same truth whose broker answer no longer admits new risk — older than its age, from
+    /// a clock gone ahead, or none on record (`stock_features::truth_admits_new_risk`, FIX-1021
+    /// A1): check 4 refuses every order but the allowed protective exit (`TRUTH_STALE`). Said
+    /// as broker truth's age, never as an ownership block.
+    pub const fn stale(self) -> PositionTruth {
+        PositionTruth {
+            stale: true,
+            ..self
+        }
+    }
+
+    /// Whether the broker answer is past its age ([`PositionTruth::stale`]).
+    pub const fn is_stale(&self) -> bool {
+        self.stale
     }
 
     /// The same truth carrying the reconciliation state of this instrument's
@@ -887,6 +924,7 @@ impl PositionTruth {
             protective_allowed: self.protective_allowed,
             reconcile_state: Some(state),
             as_of_ns: self.as_of_ns,
+            stale: self.stale,
         }
     }
 
@@ -1813,6 +1851,10 @@ fn check_position_truth(
 /// [`ReconcileState::ManualInterventionRequired`] denies with `escalate` set:
 /// the state's own definition is that automation has given up and a human must
 /// act, so a refusal that nobody is told about would be the wrong shape.
+///
+/// The state first, then the answer's age (FIX-1021 A2): a state that passes on
+/// an answer past its age ([`PositionTruth::stale`]) refuses every order but the
+/// allowed protective exit, `TRUTH_STALE` — the same carve-out.
 fn check_reconcile_state(
     intent: &PreflightIntent,
     truth: Option<&PositionTruth>,
@@ -1821,19 +1863,18 @@ fn check_reconcile_state(
     let Some(truth) = truth else {
         return Ok(());
     };
-    let Some(state) = truth.reconcile_state() else {
-        return Ok(());
-    };
-    match state {
-        ReconcileState::Matched => Ok(()),
-        ReconcileState::Lagging | ReconcileState::DivergedKnown => {
+    let protected = intent.is_protective() && truth.protective_allowed();
+    match truth.reconcile_state() {
+        None | Some(ReconcileState::Matched) => {}
+        Some(ReconcileState::Lagging | ReconcileState::DivergedKnown) => {
             push_once(warnings, Warn::ReconcileLagging);
-            Ok(())
         }
-        ReconcileState::DivergedUnknown
-        | ReconcileState::Recovering
-        | ReconcileState::ManualInterventionRequired => {
-            if intent.is_protective() && truth.protective_allowed() {
+        Some(
+            state @ (ReconcileState::DivergedUnknown
+            | ReconcileState::Recovering
+            | ReconcileState::ManualInterventionRequired),
+        ) => {
+            if protected {
                 push_once(warnings, Warn::ProtectiveOverride);
                 return Ok(());
             }
@@ -1845,13 +1886,30 @@ fn check_reconcile_state(
                 intent.side().code(),
                 intent.purpose().code()
             );
-            Err(if state == ReconcileState::ManualInterventionRequired {
+            return Err(if state == ReconcileState::ManualInterventionRequired {
                 PreflightDeny::escalating(DenyReason::ReconcilePending, detail)
             } else {
                 PreflightDeny::new(DenyReason::ReconcilePending, detail)
-            })
+            });
         }
     }
+    if truth.is_stale() {
+        if protected {
+            push_once(warnings, Warn::ProtectiveOverride);
+            return Ok(());
+        }
+        return Err(PreflightDeny::new(
+            DenyReason::TruthStale,
+            format!(
+                "{}'s broker truth as of {} is past its age; {} {} may not be fired on it",
+                intent.instrument(),
+                truth.as_of_ns(),
+                intent.side().code(),
+                intent.purpose().code()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Check 5 — execution mode crossed with approval evidence (`STRATEGY.md` §14).
@@ -2011,6 +2069,10 @@ fn check_market_freshness(
     now: PreflightClock,
     warnings: &mut Vec<Warn>,
 ) -> Result<(), PreflightDeny> {
+    // FIX-1021 §2-4: a resting new-risk LIMIT is judged by its own price, not the market's age.
+    if intent.is_resting_new_risk() {
+        return Ok(());
+    }
     let protective = intent.is_protective();
 
     match market.quality() {
@@ -2390,6 +2452,10 @@ fn check_quote_freshness(
     now: PreflightClock,
     warnings: &mut Vec<Warn>,
 ) -> Result<(), PreflightDeny> {
+    // FIX-1021 §2-4: a resting new-risk LIMIT reads no quote.
+    if intent.is_resting_new_risk() {
+        return Ok(());
+    }
     let exempt = intent.quote_exempt();
 
     let Some(quote) = quote else {

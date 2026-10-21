@@ -272,6 +272,7 @@ fn facts(at: i64, quote: Option<PreflightQuote>) -> InstrumentFacts {
         market: MarketId::Kr,
         session: Some(SessionState::Regular),
         session_after_lead: Some(SessionState::Regular),
+        pre_open_orders: false,
         last_market_event_ns: Some(at - NS),
         quote,
         adv_turnover: None,

@@ -1786,6 +1786,13 @@ owner = "de"
 note = "the session is REGULAR now"
 
 [[predicate]]
+name = "pre_open_orders"
+unknown = "skip"
+under_not = "an unknown window is none: an entry outside the regular session is refused (SESSION_NOT_REGULAR)"
+owner = "de"
+note = "the market takes a DAY limit for its coming regular session now, before the open (FIX-1021 A3: KR from 08:30, the US pre-market; extended_hours::pre_open_window)"
+
+[[predicate]]
 name = "session_known"
 unknown = "skip"
 under_not = "judgment state the host always has (the calendar has a verdict or not): never unknown"
@@ -1890,12 +1897,6 @@ name = "facts_adv_negative"
 unknown = "skip"
 owner = "de"
 note = "the ADV is negative (usability, CONFLICTED)"
-
-[[predicate]]
-name = "refused_today"
-unknown = "skip"
-owner = "de"
-note = "the RefusedToday state's date is the market's local date now (entry_refusals)"
 
 [[predicate]]
 name = "draft_stale"
@@ -2156,38 +2157,6 @@ owner = "de"
 note = "a quote on record"
 
 [[predicate]]
-name = "quote_absent"
-definition = "quote_state == 'ABSENT'"
-unknown = "skip"
-under_not = "an unknown quote is no hold cause either (quote_hold_cause false): the row cannot hold on it"
-owner = "de"
-
-[[predicate]]
-name = "quote_ahead"
-definition = "quote_state == 'AHEAD'"
-unknown = "skip"
-owner = "de"
-
-[[predicate]]
-name = "quote_stale"
-definition = "quote_state == 'STALE'"
-unknown = "skip"
-owner = "de"
-
-[[predicate]]
-name = "quote_unhealthy"
-definition = "quote_state == 'UNHEALTHY'"
-unknown = "skip"
-owner = "de"
-
-[[predicate]]
-name = "quote_hold_cause"
-definition = "quote_state == 'ABSENT' OR quote_state == 'STALE' OR quote_state == 'UNHEALTHY'"
-unknown = "skip"
-owner = "de"
-note = "a trigger refused for this quote is held and judged again (QUOTE_HOLD_CODES) - never AHEAD"
-
-[[predicate]]
 name = "vi_active"
 definition = "vi_state == 'ACTIVE'"
 unknown = "skip"
@@ -2237,14 +2206,6 @@ unknown = "skip"
 under_not = "an unknown designation state counts as observed: the replay exemption is not taken and designation_unknown refuses it"
 owner = "de"
 note = "no designation observation at all (DesignationGate::Unknown { observed: false }): a replay passes it, as plan.rs gate 3 and the runner's add blocks do"
-
-[[predicate]]
-name = "vi_unobserved"
-definition = "vi_state == 'NO_SOURCE' OR vi_state == 'NO_OBSERVATION'"
-unknown = "skip"
-under_not = "an unknown VI state counts as observed: the replay exemption is not taken and vi_unknown refuses it"
-owner = "de"
-note = "no VI recorded at all (a replay passes it, vi_unobserved)"
 
 [[predicate]]
 name = "market_fresh"

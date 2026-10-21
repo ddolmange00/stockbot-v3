@@ -52,15 +52,11 @@
 //! | 2 | account: kill `ENGAGED`/`UNREADABLE`, new risk paused, clock health, draining | `SAFETY_DENY` |
 //! | 3 | package: a capital policy other than `RISK_BASED` or `TARGET_WEIGHT` (`UNSUPPORTED_CAPITAL_POLICY`), a risk budget with no rate (`UNSUPPORTED_RISK_BUDGET`), an accumulation plan other than [`ACCUMULATION_PLANS`] (`UNSUPPORTED_ACCUMULATION_PLAN`) | `SAFETY_DENY` |
 //! | 3 | facts: none for the instrument (`MISSING`), another market's (`MARKET_MISMATCH`, `UNSUPPORTED`), scenario prices or ADV off the account's money scale (`SCALE_MISMATCH`, `UNSUPPORTED`), a negative ADV (`CONFLICTED`) | `DATA_NOT_READY` |
-//! | 3 | instrument: session not `REGULAR` or unknown; broker truth not `MATCHED` and valid; held (`INSTRUMENT_HELD`), with a working BUY (`INSTRUMENT_WORKING`), or sized earlier in the batch (`INSTRUMENT_TAKEN` — arbitration may still refuse that one); no price stop (`RISK_BASED` only — ACCUMULATE has none, §7-2) | `SAFETY_DENY` |
+//! | 3 | instrument: session neither `REGULAR` nor its pre-open order window ([`InstrumentFacts::pre_open_orders`], FIX-1021 A3), or unknown; broker truth not `MATCHED` within five minutes (`stock_features::truth_admits_new_risk`); held (`INSTRUMENT_HELD`), with a working BUY (`INSTRUMENT_WORKING`), or sized earlier in the batch (`INSTRUMENT_TAKEN` — arbitration may still refuse that one); no price stop (`RISK_BASED` only — ACCUMULATE has none, §7-2) | `SAFETY_DENY` |
 //! | 3 | A11 공시 하드블록 (`disclosure.rs`, every package — `STRATEGY.md` §5-1 applies the HARD_GATE to ACCUMULATE too): a block-grade DART filing in the 90 days before the decision date (`DISCLOSURE_BLOCK`) | `SAFETY_DENY` |
 //! | 3 | A11's input cannot show the window clear — no admissible snapshot, the instrument unlisted, the feed short (`DISCLOSURE_UNKNOWN`; a market without the rule, US, passes) | `DATA_NOT_READY` |
 //! | 3 | `STRATEGY.md` §2 종목 상태 · §5-1 A16 (`runner_inputs.rs`, every package): a KRX HARD designation — 관리 · 투자위험 · 투자경고 · 거래정지 · 정리매매 — in the instrument's `kr_status` observation of the decision's date (`DESIGNATION_BLOCK`) | `SAFETY_DENY` |
 //! | 3 | A16's input cannot decide — no observation of the date, a field missing, a code outside the table (`DESIGNATION_UNKNOWN`; a market without a designation source, US, passes) — except a replay with no observation at all, which records `designation_unobserved` and passes | `DATA_NOT_READY` |
-//! | 3 | market event unseen, from the future, or ≥ 15 min old | `DATA_NOT_READY` |
-//! | 3 | quote absent, from the future, older than the policy's quote tolerance (`STALE`), or not `HEALTHY` — except a replay without a quote, which records `spread_unobserved` and passes | `DATA_NOT_READY` |
-//! | 3 | `STRATEGY.md` §5-1 X-3 (`vi.rs`): a KRX VI single-price call in force (`VI_ACTIVE`), or one that may have ended less than 60 s ago (`VI_RESUME_HOLD`) | `SAFETY_DENY` |
-//! | 3 | X-3's input cannot show the instrument clear: no VI row, the newest older than 30 s, an unreadable answer or partition (`VI_UNKNOWN`; a market without VI, US, passes) — except a replay with no VI recorded at all, which records `vi_unobserved` and passes | `DATA_NOT_READY` |
 //! | 4 | the chase limit cannot be placed; the limit is not above the stop; the stop is wider than 8 % of the limit (`STOP_TOO_WIDE`) — a `SWING_PM_V3` package's width is the §4-1 rule ("§4-1 invalidation model"); reward/risk below 1.5 is stamped `rr_below_floor`, not refused (decision h) | `SAFETY_DENY` |
 //! | 4 | the 1R budget sizes below one share | `CAPITAL_DENY` (policy) |
 //! | 5 | ADV 1 % leaves below one share (a spread above 50 bp of the mid is stamped `spread_above_cap`, not refused — decision h) | `LIQUIDITY_DENY` |
@@ -79,11 +75,12 @@
 //! `E`, decided by the one interpreter ([`gate`]) in this order — this
 //! module's checks are the rows' host predicates and word their records; the
 //! feature layer's state columns decide broker truth, A11, A16, the market
-//! event, the quote and VI ([`GateInput::sources`]). The session's refusal
-//! latch (`t0`, review C X2) is decided before any account plans (the
-//! runner, `gate::refused_this_session`); a Shadow batch's broker-truth and
-//! quote refusals within [`TRUTH_HOLD_NS`] of the first are held
-//! ([`PlanBatch::held`], [`GateInput::holds`]) instead of written. A defect
+//! event, the quote and VI ([`GateInput::sources`]) — FIX-1021 §2-4: an entry's
+//! rows are the order's safety set and its selection, never the quote's or the
+//! market event's age or VI (a resting limit needs none of them), and no
+//! session latch (a refusal waits for the next planning pass); a Shadow
+//! batch's broker-truth refusals within [`TRUTH_HOLD_NS`] of the first are
+//! held ([`PlanBatch::held`], [`GateInput::holds`]) instead of written. A defect
 //! of the gate on one draft — the table decided what the planner cannot
 //! apply — refuses that draft alone (`PLAN_GATE_DEFECT`,
 //! [`PlanBatch::defects`]); the batch plans on (§7 F-7). The state columns'
@@ -292,8 +289,6 @@
 //! | multiplier clamp | 0.25 … 2.0 | `STRATEGY.md` §5-3 |
 //! | participation | 1 % of ADV | `STRATEGY.md` §6 참여율 |
 //! | spread | 50 bp of the mid, stamped only (decision h) | `WAVE2_CONTRACT` §6; mid basis = `stock_provider::quote::SPREAD_BASIS` |
-//! | stale market | ≥ 15 min | `stock_execution::ENTRY_BLOCK_TIER_NS`; `STRATEGY.md` §8 |
-//! | stale quote | above [`PlanPolicy::quote_max_age_ns`] | the venue's preflight check 13 (`StaleThresholds::quote_ns`) |
 //! | notional cap | 30 % of capital (`per_instrument_ppm` 300 000) | `STRATEGY.md` §6 (정민님 2026-10-13 "전 종목 30%") |
 //! | sector · pending | 1 000 000 ppm (non-binding) | `STRATEGY.md` §6 경고선 |
 //!
@@ -402,7 +397,7 @@
 //!
 //! | link | item id | `priority_class` | numbers |
 //! |---|---|---|---|
-//! | `CAPITAL_DECISION` | `capital:<candidate>@<at>` | `SCENARIO` → P2 | `qty` `limit` `requested` `granted` `budget_1r` `final_mult` · the known §5-3 axes and `macro_mult` · `adv_cap_qty` or `adv_absent` · `spread_unobserved` · `spread_above_cap` `spread_bp` · `rr_below_floor` · `size_mult_recorded_only` · `vi_unobserved` · `designation_unobserved` · the axes' inputs or `<axis>_not_ready` ("Sizing") · a starter's `conditional_claim` `supports_below` `planned_rungs_main` `planned_rungs_ladder` and, with no supports, `supports_absent_<why>` |
+//! | `CAPITAL_DECISION` | `capital:<candidate>@<at>` | `SCENARIO` → P2 | `qty` `limit` `requested` `granted` `budget_1r` `final_mult` · the known §5-3 axes and `macro_mult` · `adv_cap_qty` or `adv_absent` · `spread_above_cap` `spread_bp` · `rr_below_floor` · `size_mult_recorded_only` · `designation_unobserved` · the axes' inputs or `<axis>_not_ready` ("Sizing") · a starter's `conditional_claim` `supports_below` `planned_rungs_main` `planned_rungs_ladder` and, with no supports, `supports_absent_<why>` |
 //! | `ORDER_INTENT` | the plan's intent id — the id `ExecutionPlan::order` submits under, by which `commit_tick` pairs the plan with its link | `EXECUTION` → P1 | `qty` `limit` `fee_budget` |
 //!
 //! The allocation commits as `allocation:<input_digest>`, decided at `at`: the
@@ -1146,6 +1141,11 @@ pub struct InstrumentFacts {
     /// (`None` = no verdict): a regular session ending inside it holds new
     /// entries (`SESSION_CLOSING`).
     pub session_after_lead: Option<SessionState>,
+    /// FIX-1021 A3: the market takes a `DAY` limit for its coming regular
+    /// session now, before the open (KR from 08:30, the US pre-market —
+    /// `execution::extended_hours::pre_open_window`): an entry planned then
+    /// rests for the opening auction. `false` in and after the session.
+    pub pre_open_orders: bool,
     /// The latest execution-critical market event
     /// (`TruthView::execution_market_event_ns`); `None` = none observed.
     pub last_market_event_ns: Option<i64>,
@@ -1608,19 +1608,17 @@ pub struct GateInput<'a> {
     /// instrument its quote, last market event, KRX VI and designation and
     /// disclosures — read where its [`InstrumentFacts`] were.
     pub sources: &'a Sources,
-    /// The triggers the runner holds for their broker truth or quote, by
-    /// candidate; `None` = this batch holds nothing (a paper account, the
+    /// The triggers the runner holds for their broker truth, by candidate; `None` = this batch holds nothing (a paper account, the
     /// gate preview): a refusal is written as the tag wrote it.
     pub holds: Option<&'a BTreeMap<String, HeldTrigger>>,
 }
 
-/// A trigger the runner holds for its broker truth or quote
-/// ([`PlanBatch::held`]).
+/// A trigger the runner holds for its broker truth ([`PlanBatch::held`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HeldTrigger {
     /// The decision instant of its first hold.
     pub since_ns: i64,
-    /// The gate state it waits in (`HeldTruth`, `HeldQuote`).
+    /// The gate state it waits in (`HeldTruth`).
     pub state: GateState,
 }
 
@@ -1713,8 +1711,8 @@ pub struct PlanBatch {
     /// by the plan's intent id: the runner opens the plan's lot with them
     /// (`EntryOpening::starter`, [`LadderOrigin::Setup`]).
     pub setup_ladders: BTreeMap<String, StarterPlan>,
-    /// Triggers held for their broker truth or quote (the gate table's `g11h`,
-    /// `g15h`), with the state each waits in: no row, no move — the runner
+    /// Triggers held for their broker truth (the gate table's `g11h`), with
+    /// the state each waits in: no row, no move — the runner
     /// judges them again ([`GateInput::holds`]), in draft order.
     pub held: Vec<(CandidateId, GateState)>,
     /// Held triggers whose draft no longer stands (`g0h`), with the marker the
@@ -2657,15 +2655,9 @@ pub(crate) struct Sized {
     pub(crate) loss: Money,
     /// The ADV cap in shares; `None` = no ADV, not clipped.
     pub(crate) adv_cap_qty: Option<i64>,
-    /// A replay without a quote passed the quote gate unobserved: the gate's `quote_absent` over
-    /// the layer's `quote_state`, stamped as `vi_unobserved` is.
-    pub(crate) spread_unobserved: bool,
-    /// A replay with no VI recorded passed the X-3 gate unobserved: the gate's
-    /// `vi_unobserved` over the layer's `vi_state`, stamped by the gate (`gate::decide`).
-    pub(crate) vi_unobserved: bool,
     /// A replay with no designation recorded passed the A16 gate unobserved: the gate's
-    /// `designation_unobserved` over the layer's `designation_state`, stamped as
-    /// `vi_unobserved` is.
+    /// `designation_unobserved` over the layer's `designation_state`, stamped by the gate
+    /// (`gate::decide`).
     pub(crate) designation_unobserved: bool,
     /// What the §5-3 axes and the §9 dial read (`ContextAxes::evidence`).
     pub(crate) evidence: Vec<(Cow<'static, str>, i128, u8)>,
@@ -3868,9 +3860,8 @@ fn standing(
     None
 }
 
-/// The market event's quality at `now`: the draft's quality, every refusal's
-/// (the gate's `g14e` refuses it on the feature layer's `market_event_age_ns`
-/// and words it from there, `gate.rs`).
+/// The market event's quality at `now`: the label of the draft's refusal rows
+/// (`data_quality`) — no entry row refuses on it (FIX-1021 §2-4).
 fn event_quality(last_event_ns: Option<i64>, now: i64) -> Quality {
     let Some(last) = last_event_ns else {
         return Quality::Missing;
@@ -3885,11 +3876,10 @@ fn event_quality(last_event_ns: Option<i64>, now: i64) -> Quality {
     }
 }
 
-/// The quote's quality at `now` — preflight check 13's order for an order
-/// that is not a protective exit: age first, then quality. A replay without a
+/// The quote's quality at `now` — age first, then quality. A replay without a
 /// quote is `HEALTHY` with nothing to use: the spread is not observed. The
-/// draft's quality, every refusal's (the gate's `g15*` refuse it on the
-/// feature layer's `quote_state` and word it from there, `gate.rs`).
+/// label of the draft's refusal rows (`data_quality`) — no entry row refuses on
+/// it (FIX-1021 §2-4: a resting limit needs no live quote).
 fn quote_quality(quote: Option<PreflightQuote>, input: &PlanInput<'_>, now: i64) -> Quality {
     let Some(quote) = quote else {
         return if input.mode == ExecutionMode::Replay {
@@ -4105,8 +4095,10 @@ fn session_refusal(entry: &Prepared<'_>, facts: &InstrumentFacts, now: i64) -> O
             )
         }
         Some(SessionState::Regular) => return None,
+        // FIX-1021 A3: a resting limit for the coming session, placed in its pre-open window.
+        Some(_) if facts.pre_open_orders => return None,
         Some(session) => format!(
-            "session {}: new risk only in REGULAR (KR 09:00-15:20, US 09:30-16:00)",
+            "session {}: new risk in REGULAR or its pre-open order window only (KR 08:30-15:20, US 04:00-16:00 ET)",
             session.code()
         ),
         None => format!("the calendar has no session verdict at {now}"),
@@ -4696,8 +4688,6 @@ fn size_tiered(
         fee_budget,
         adv_cap_qty,
         // The gate stamps the replay's exemptions its row took (`gate::decide`).
-        spread_unobserved: false,
-        vi_unobserved: false,
         designation_unobserved: false,
         ladder: None,
     }))
@@ -4886,8 +4876,6 @@ fn size_setup_ladder(
             .map(|order_cap| i64::try_from(order_cap / line_raw).map_err(internal))
             .transpose()?,
         // The gate stamps the replay's exemptions its row took (`gate::decide`).
-        spread_unobserved: false,
-        vi_unobserved: false,
         designation_unobserved: false,
         ladder: Some(Box::new(LadderSized {
             plan: StarterPlan {
@@ -5090,8 +5078,6 @@ fn size_profile_ladder(
             .map(|order_cap| i64::try_from(order_cap / line_raw).map_err(internal))
             .transpose()?,
         // The gate stamps the replay's exemptions its row took (`gate::decide`).
-        spread_unobserved: false,
-        vi_unobserved: false,
         designation_unobserved: false,
         ladder: Some(Box::new(LadderSized {
             plan: StarterPlan {
@@ -7389,8 +7375,6 @@ fn size_starter_tiered(
             fee_budget,
             adv_cap_qty,
             // The gate stamps the replay's exemptions its row took (`gate::decide`).
-            spread_unobserved: false,
-            vi_unobserved: false,
             designation_unobserved: false,
             ladder: None,
         },
@@ -7649,8 +7633,6 @@ fn size_starter_x(
                 .map(|order_cap| i64::try_from(order_cap / limit_raw).map_err(internal))
                 .transpose()?,
             // The gate stamps the replay's exemptions its row took (`gate::decide`).
-            spread_unobserved: false,
-            vi_unobserved: false,
             designation_unobserved: false,
             ladder: None,
         },
@@ -7744,12 +7726,6 @@ fn capital_link(
         Some(cap) => number("adv_cap_qty", i128::from(cap), 0)?,
         None => number("adv_absent", 1, 0)?,
     });
-    if sized.spread_unobserved {
-        numbers.push(number("spread_unobserved", 1, 0)?);
-    }
-    if sized.vi_unobserved {
-        numbers.push(number("vi_unobserved", 1, 0)?);
-    }
     if sized.designation_unobserved {
         numbers.push(number("designation_unobserved", 1, 0)?);
     }

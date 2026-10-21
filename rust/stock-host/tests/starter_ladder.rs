@@ -276,6 +276,7 @@ fn facts(at: i64) -> InstrumentFacts {
         market: MarketId::Kr,
         session: Some(SessionState::Regular),
         session_after_lead: Some(SessionState::Regular),
+        pre_open_orders: false,
         last_market_event_ns: Some(at - NS),
         quote: Some(book(at)),
         adv_turnover: None,
@@ -652,21 +653,17 @@ fn the_new_risk_gates_hold_the_starter() {
     assert_eq!(code, "STARTER_REFUSED");
     assert!(detail.contains("DISCLOSURE_UNKNOWN"), "{detail}");
 
-    // `STRATEGY.md` §5-1 X-3: a VI in force, and a VI state nobody knows.
-    for (vi, expected) in [
-        (ViState::Active, "SAFETY_DENY: VI_ACTIVE"),
-        (
-            ViState::Unknown {
-                why: ViUnknown::Stale,
-            },
-            "DATA_NOT_READY: VI_UNKNOWN: VI_STALE",
-        ),
+    // FIX-1021 §2-4: VI is no entry's gate — a VI in force, or a VI state nobody knows, plans
+    // the starter's limit all the same (the exchange runs its own call).
+    for vi in [
+        ViState::Active,
+        ViState::Unknown {
+            why: ViUnknown::Stale,
+        },
     ] {
         let mut starter = Starter::new();
         starter.vi = Some(vi);
-        let (code, detail) = starter.skipped();
-        assert_eq!(code, "STARTER_REFUSED");
-        assert!(detail.starts_with(expected), "{detail}");
+        let _ = starter.granted();
     }
 }
 

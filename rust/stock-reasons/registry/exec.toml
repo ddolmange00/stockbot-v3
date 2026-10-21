@@ -96,6 +96,15 @@ family = "refusal"
 legacy = true
 
 [[reason]]
+code = "TRUTH_STALE"
+ko = "이 종목 증권사 대조 답이 5분보다 오래됐거나 없음 — 신규 주문 안 냄(보호 매도는 보냄)"
+kind = "refuse"
+severity = "notice"
+measure = ["ops_alert"]
+family = "refusal"
+name_exempt = "집행 사전 점검 거부 철자(시세 낡음 · 호가 낡음과 같은 꼴) — 보유 소유 차단과 나눠 대조 나이를 말함(FIX-1021)"
+
+[[reason]]
 code = "APPROVAL_MISSING"
 ko = "실거래 모드인데 승인 근거가 완전하지 않음"
 kind = "refuse"

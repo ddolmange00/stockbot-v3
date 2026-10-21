@@ -440,7 +440,6 @@ use super::manage::{
     QuoteState, ViState, ViUnknown, entry_atr, in_close_confirm_span, last_readable_end,
     readable_bars,
 };
-use super::plan::gate::{PLAN_GATE_DEFECT, entry_rejected, refused_this_session};
 use super::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CandidateDirective, DesignationGate, GateInput,
     HeldTrigger, InstrumentFacts, LiveCaps, MacroDial, MarkedHolding, PlanAccount, PlanBatch,
@@ -2827,11 +2826,6 @@ pub struct Runner {
     /// How often a tick pumps the execution transport ([`MID_TICK_PUMP_EVERY`];
     /// [`Runner::set_mid_tick_pump_every`]).
     mid_tick_every: std::time::Duration,
-    /// Review C X2: candidate id → the market-local date its entry was
-    /// refused (`CandidateMove::EntryRefused`). That day its triggers go back
-    /// to `WATCH` unplanned and it takes no starter (STR-31 §4 "fires again
-    /// next session"). Not restored: a restart the same day may try once more.
-    entry_refusals: BTreeMap<String, NaiveDate>,
     /// The §7-1c freeze verdict of each open lot, per admissible snapshot and date
     /// (`disclosure.rs`).
     disclosure_exits: disclosure::ExitMemo,
@@ -4511,7 +4505,6 @@ impl Runner {
             paper_truth_lapsed: BTreeMap::new(),
             no_trade_seen: BTreeMap::new(),
             mid_tick_every: MID_TICK_PUMP_EVERY,
-            entry_refusals: BTreeMap::new(),
             disclosure_exits: disclosure::ExitMemo::default(),
             critical,
             closes: carry.session_closes.clone(),
@@ -10390,6 +10383,10 @@ impl Runner {
                 .calendar(market)
                 .session_state(now_ns.saturating_add(super::plan::ENTRY_CLOSE_LEAD_NS))
                 .ok(),
+            pre_open_orders: crate::execution::extended_hours::in_pre_open_window(
+                self.composition.boot.calendar(market),
+                now_ns,
+            ),
             last_market_event_ns: self.market_events.get(instrument).copied(),
             quote,
             adv_turnover: self.adv_turnover(market, instrument, scale, now_ns),
@@ -12028,32 +12025,6 @@ impl Runner {
                         Err(error) => report.refuse("scan.close_candidate", error.code(), &error),
                     }
                 }
-                // Review C X2: the candidate waits for the next session — the state
-                // the gate's `t0r` leaves it in (`entry_refusals`, by session).
-                ManageOutput::Candidate(CandidateMove::EntryRefused { candidate }) => {
-                    if let Some(&market) = self.markets.get(candidate.instrument_id()) {
-                        match entry_rejected(
-                            self.scan.judgment(),
-                            &candidate,
-                            market,
-                            at.decision_at_ns(),
-                        ) {
-                            Ok(GateState::RefusedToday) => {
-                                let today = local_date(market, at.decision_at_ns());
-                                self.entry_refusals.retain(|_, day| *day >= today);
-                                self.entry_refusals
-                                    .insert(candidate.as_str().to_owned(), today);
-                            }
-                            Ok(_) => {}
-                            // That candidate's alone, said (§7 F-7): no latch.
-                            Err(defect) => report.refuse(
-                                "plan.gate",
-                                PLAN_GATE_DEFECT,
-                                format!("{candidate}: {defect}"),
-                            ),
-                        }
-                    }
-                }
                 ManageOutput::Closed { position_id } => report.closed.push(position_id),
                 ManageOutput::Focus(note) => report.focus.push(note),
             }
@@ -12586,16 +12557,6 @@ impl Runner {
         self.account_of(*market)
     }
 
-    /// Review C X2: whether `candidate`'s entry was refused in the session of
-    /// `now_ns` (its market's local date, `entry_refusals`).
-    fn refused_today(&self, candidate: &CandidateId, now_ns: i64) -> bool {
-        self.markets
-            .get(candidate.instrument_id())
-            .is_some_and(|&market| {
-                self.entry_refusals.get(candidate.as_str()) == Some(&local_date(market, now_ns))
-            })
-    }
-
     /// Step ⑦: one planner batch per account over the tick's triggers, held
     /// to the room management's frames left on the account's link ([`Rooms`],
     /// `PlanInput::frame_budget`: the planner refuses what does not fit
@@ -12625,39 +12586,6 @@ impl Runner {
         let last = last_views(views);
         let now_ns = at.decision_at_ns();
         let mut rooms = rooms;
-        // Review C X2: a candidate whose entry was refused this session is not
-        // entered again before the next one (STR-31 §4 "fires again next
-        // session"): in its gate state `RefusedToday`, the gate's latch (`t0`)
-        // releases its trigger unplanned, once, before any account plans.
-        let mut latched: Vec<(CandidateId, MarketId)> = Vec::new();
-        for draft in entries.drafts {
-            let candidate = &draft.candidate_id;
-            if !self.refused_today(candidate, now_ns)
-                || latched.iter().any(|(held, _)| held == candidate)
-            {
-                continue;
-            }
-            if let Some(&market) = self.markets.get(candidate.instrument_id()) {
-                latched.push((candidate.clone(), market));
-            }
-        }
-        let mut refused: BTreeSet<String> = BTreeSet::new();
-        for (candidate, decided) in refused_this_session(self.scan.judgment(), &latched, now_ns) {
-            refused.insert(candidate.as_str().to_owned());
-            // A defect of the latch is that candidate's alone (§7 F-7): said, and its
-            // trigger released under the defect — it is not planned this tick either way.
-            let marker = decided.unwrap_or_else(|defect| {
-                report.refuse(
-                    "plan.gate",
-                    PLAN_GATE_DEFECT,
-                    format!("{candidate}: {defect}"),
-                );
-                PLAN_GATE_DEFECT.to_owned()
-            });
-            if let Err(error) = self.scan.release_trigger(&candidate, &marker, at) {
-                report.refuse("scan.release_trigger", error.code(), &error);
-            }
-        }
         // The held triggers a Shadow batch judged this tick (`hold_for_truth`).
         let mut judged_holds: BTreeSet<String> = BTreeSet::new();
         // `tick.plan.entries`' parts over every account (`Runner::tick`'s `tick.plan.*`):
@@ -12677,8 +12605,7 @@ impl Runner {
             let mut mine: Vec<EntryIntentDraft> = Vec::new();
             for draft in entries.drafts {
                 let candidate = &draft.candidate_id;
-                if refused.contains(candidate.as_str())
-                    || self.markets.get(candidate.instrument_id()) != Some(&market)
+                if self.markets.get(candidate.instrument_id()) != Some(&market)
                     || entries
                         .mains
                         .contains(&(account.clone(), candidate.as_str().to_owned()))
@@ -14011,8 +13938,6 @@ impl Runner {
                 record.is_open()
                     && matches!(record.entry(), Some(EntryState::Watch | EntryState::Armed))
                     && !started.contains(record.id().as_str())
-                    // Review C X2: a refused starter waits for the next session.
-                    && !self.refused_today(record.id(), now_ns)
                     && self.markets.get(record.id().instrument_id()) == Some(&market)
                     && (shadow || self.tradable(&account, record.id().instrument_id()))
                     && self
