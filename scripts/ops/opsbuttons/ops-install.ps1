@@ -10,6 +10,9 @@
     commit            the release, 40 lower-case hex - must be the repository's HEAD at the run
     steps             optional, e.g. "c,d,e,f,g,p,o,h,i,j,k,m,n,l" - letters a-p only; absent = the full install
     start_timeout_ms  optional, 600000..3600000 (default 2400000: a boot took 1,707 s on 10-21)
+    fresh_state       optional true: -FreshState (the runner's and execd's databases deleted in step d)
+    fresh_state_holding_approval  optional, with fresh_state: who approved a fresh state over a paper holding and
+                      when ('<who> <YYYY-MM-DD>', ASCII) - passed as -FreshStateHoldingApproval
   Everything else is fixed here (-StopDesk -ShadowStart, the wheel venvs, maturin): nothing else in the request is read.
   The request is taken (renamed to install-request.<stamp>.<time>.json) before the install starts, so one request
   runs once. Status: C:\stock\state\ops\install.json (stock_install_status.v1: RUNNING / OK / FAILED / REFUSED, the
@@ -76,6 +79,17 @@ if ($req.PSObject.Properties.Name -contains 'start_timeout_ms' -and $req.start_t
     $timeout = [int64]$req.start_timeout_ms
     if ($timeout -lt 600000 -or $timeout -gt 3600000) { Refuse "start_timeout_ms $timeout is outside 600000..3600000" }
 }
+$fresh = $false
+if ($req.PSObject.Properties.Name -contains 'fresh_state' -and $req.fresh_state) {
+    if ($req.fresh_state -isnot [bool]) { Refuse "fresh_state must be true or false" }
+    $fresh = $true
+}
+$approval = ''
+if ($req.PSObject.Properties.Name -contains 'fresh_state_holding_approval' -and $req.fresh_state_holding_approval) {
+    if (-not $fresh) { Refuse "fresh_state_holding_approval without fresh_state" }
+    $approval = [string]$req.fresh_state_holding_approval
+    if ($approval -cnotmatch '^[A-Za-z0-9 ._-]{3,80} 20\d\d-\d\d-\d\d$') { Refuse "fresh_state_holding_approval '$approval' is not '<who> <YYYY-MM-DD>' (ASCII)" }
+}
 $taken = Join-Path $StateRoot ('install-request.{0}.{1}.json' -f $stamp, (Get-Date).ToString('yyyyMMdd-HHmmss'))
 Move-Item -LiteralPath $requestPath -Destination $taken
 Say "request taken -> $taken"
@@ -87,7 +101,9 @@ $argList = @{
     WheelVenvs = $WheelVenvs; Maturin = $Maturin
 }
 if ($steps.Count -gt 0) { $argList.Step = $steps }
-Say ("deploy {0} -Stamp {1} -Step {2} -StartTimeoutMs {3}" -f $deploy, $stamp, ($(if ($steps) { $steps -join ',' } else { '(full)' })), $timeout)
+if ($fresh) { $argList.FreshState = $true }
+if ($approval) { $argList.FreshStateHoldingApproval = $approval }
+Say ("deploy {0} -Stamp {1} -Step {2} -StartTimeoutMs {3} -FreshState:{4} approval '{5}'" -f $deploy, $stamp, ($(if ($steps) { $steps -join ',' } else { '(full)' })), $timeout, $fresh, $approval)
 Save-Status
 $code = 1
 try {

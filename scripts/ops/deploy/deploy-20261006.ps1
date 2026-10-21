@@ -302,13 +302,11 @@ param(
     # FINAL-FORM): SWING_PM_V6 S03S / S06 / S09 1.3.0, the T4 hold S04R / S08 1.2.0, the setup-type risk tiers S04
     # 1.7.0 / S07 / S10 1.2.0 / S11 1.1.0, and the new S12 / S13 / S14 1.0.0. Release FIX-1021 (owner 2026-10-21):
     # resting limits at E, no setup hold, M15 optional - S04 1.8.0, S04R 1.3.0, S03S / S06 / S09 1.4.0, S10 1.3.0,
-    # S12 1.1.0. Install 20261021d stopped in o: S04 1.7.0 owns the KR paper lot 068270 and four US-SHADOW-1 lots,
-    # S12 1.0.0 one US-SHADOW-1 lot - so S04 stays 1.7.0 and S12 1.0.0 (their new setup_hold reads FALSE for a
-    # published version that still names it) until those lots are gone; the rest take their FIX-1021 versions.
-    [string[]]$PackageSet = @('S03S_SWING_PULLBACK_BUY@1.4.0', 'S04_SWING_BREAKOUT@1.7.0', 'S04_SWING_RETEST@1.3.0',
+    # S12 1.1.0 (installed on a fresh state 2026-10-22: no lot of an older version to drain).
+    [string[]]$PackageSet = @('S03S_SWING_PULLBACK_BUY@1.4.0', 'S04_SWING_BREAKOUT@1.8.0', 'S04_SWING_RETEST@1.3.0',
                               'S06_SWING_TREND_FOLLOW@1.4.0', 'S07_EVENT_GAP_FILL@1.2.0', 'S08_EVENT_CONTINUATION@1.2.0',
                               'S09_VALUE_PULLBACK_BUY@1.4.0', 'S10_WYCKOFF_SPRING@1.3.0', 'S11_INTRADAY_MOMENTUM@1.1.0',
-                              'S12_STRUCTURE_PULLBACK@1.0.0', 'S13_EARLY_UPTREND@1.0.0', 'S14_ADVERSE_ABSORB@1.0.0',
+                              'S12_STRUCTURE_PULLBACK@1.1.0', 'S13_EARLY_UPTREND@1.0.0', 'S14_ADVERSE_ABSORB@1.0.0',
                               'HUMAN_MANUAL@1.0.0'),
     # Step o, the path before 2026-10-11: either one given = a set of that one package (owner decision 2026-10-06:
     # S04 1.4.0, the no-holding-time structural ladder - PLAN STR-28); not with -PackageSet.
@@ -339,7 +337,11 @@ param(
     # Step d deletes the runner's and execd's state (receipt: names, sizes, generations, times) and backs up the rest as
     # always; g skips the warm; o's first boot makes the databases at the release's generation; -Rollback refuses (the
     # old state is gone). See "Fresh state" in .DESCRIPTION.
-    [switch]$FreshState
+    [switch]$FreshState,
+    # -FreshState while a paper account holds a position or a working order (owner 2026-10-21: wipe the bot DB, with
+    # KR-PAPER-1 holding 068270): who approved and when, recorded in the receipt; the holding stays at the broker
+    # with no record until it is entered again. Without it such a fresh state is refused.
+    [string]$FreshStateHoldingApproval = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -1946,7 +1948,11 @@ function Invoke-FreshStateDelete {
         Assert (-not (Test-Path -LiteralPath $LiveExecdState)) "fresh state REFUSED: $LiveExecdState exists - the live execd's book is linked to this runtime and is real money; a fresh state does not touch it (resolve by hand, or keep the state)"
         Assert (Test-Path -LiteralPath $PaperHoldingScript) "fresh state REFUSED: $PaperHoldingScript is missing - the paper holdings cannot be read"
         $paper = Get-PaperHoldingReason $State $VenvPy (Join-Path $DeployDir 'shadow_config.json')
-        Assert (-not $paper) "fresh state REFUSED: $paper - a paper position or order would stay at the broker with its record deleted"
+        if ($paper -and $FreshStateHoldingApproval.Trim()) {
+            Log ("WARNING fresh state with a paper holding ({0}) - approved: {1}; the position stays at the broker with no record until it is entered again" -f $paper, $FreshStateHoldingApproval.Trim())
+        } else {
+            Assert (-not $paper) "fresh state REFUSED: $paper - a paper position or order would stay at the broker with its record deleted (-FreshStateHoldingApproval '<who> <date>' when the owner decided it)"
+        }
         $control = Get-FreshStateControlReason (Join-Path $State 'runtime.sqlite')
         Assert (-not $control) "fresh state REFUSED: $control"
         Log 'fresh state: no stack process, no paper holding or working order, no kill or pause engaged'
@@ -1959,6 +1965,8 @@ function Invoke-FreshStateDelete {
             stamp = $Stamp
             state_dir = [System.IO.Path]::GetFullPath($State)
             decided = 'owner decision 2026-10-19: the install starts the Shadow state anew; the old state is deleted, not backed up'
+            paper_holding = $(if ($paper) { [string]$paper } else { $null })
+            paper_holding_approved = $(if ($paper) { $FreshStateHoldingApproval.Trim() } else { $null })
             status = 'DELETING'
             started_at = (Get-Date).ToString('s')
             finished_at = $null
