@@ -473,6 +473,9 @@ pub struct Store {
     wake: (Mutex<bool>, Condvar),
     /// The runner read models kept between requests (FIX-1021 B1, [`super::read_cache`]).
     runtime_answers: Arc<RuntimeAnswers>,
+    /// The calendar rows' release readings of the last calendar build (FIX-1021 B8): the list
+    /// leaves them to `GET /api/v1/calendar/reading`.
+    calendar_readings: RwLock<Arc<super::calendar_lists::Readings>>,
 }
 
 fn read<T>(slot: &RwLock<Arc<T>>) -> Arc<T> {
@@ -539,7 +542,14 @@ impl Store {
             last_request_us: AtomicI64::new(0),
             wake: (Mutex::new(false), Condvar::new()),
             runtime_answers: Arc::new(ReadCache::new(RUNTIME_KEYS)),
+            calendar_readings: RwLock::new(Arc::new(super::calendar_lists::Readings::new())),
         }
+    }
+
+    /// One calendar row's release reading as the last calendar build read it (`None` = no row
+    /// of that id carried one).
+    pub fn calendar_reading(&self, id: &str) -> Option<Value> {
+        read(&self.calendar_readings).get(id).cloned()
     }
 
     /// The runner read models kept between requests ([`super::read_cache`]).
@@ -1022,30 +1032,31 @@ impl Materializer {
         // the break verification counts the data model reads (one reader, one parse).
         self.system.poll(now_us);
         let break_counts = system_ext::break_verification_brief(&self.system);
+        let mut readings = None;
         let (mut built, onsets, ai) = {
             let ctx = Context::with_memory(&self.importer, &OsProcessQuery, now_us, &self.onsets);
             let view = View::new(&ctx, &self.names)
                 .with_semantic(&semantic)
                 .with_break_verification(&break_counts);
+            let calendar = if steady_due {
+                let (calendar, read) = super::calendar_lists::calendar(
+                    &view,
+                    &super::calendar_lists::Members::of(
+                        &runtime_read,
+                        super::calendar_lists::interest_members(&self.root),
+                    ),
+                );
+                readings = Some(read);
+                calendar
+            } else {
+                steady_kept(Model::Calendar)
+            };
             let mut built: Vec<(Model, ModelOutput)> = vec![
                 (Model::Safety, models::safety(&ctx)),
                 (Model::IndexStrip, models::index_strip(&ctx, &self.lake)),
                 (Model::Briefing, briefing::briefing(&view)),
                 (Model::SectorFlow, briefing::sector_flow(&view)),
-                (
-                    Model::Calendar,
-                    if steady_due {
-                        super::calendar_lists::calendar(
-                            &view,
-                            &super::calendar_lists::Members::of(
-                                &runtime_read,
-                                super::calendar_lists::interest_members(&self.root),
-                            ),
-                        )
-                    } else {
-                        steady_kept(Model::Calendar)
-                    },
-                ),
+                (Model::Calendar, calendar),
                 (
                     Model::EventRadar,
                     if steady_due {
@@ -1085,6 +1096,9 @@ impl Materializer {
             (built, ctx.memory.clone(), briefing::ai_date(&view))
         };
         self.onsets = onsets;
+        if let Some(readings) = readings {
+            write(&self.store.calendar_readings, readings);
+        }
         if steady_due {
             self.steady = (
                 now_us,

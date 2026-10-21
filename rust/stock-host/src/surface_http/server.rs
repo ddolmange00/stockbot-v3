@@ -11,6 +11,7 @@
 //! | `GET /api/v1/sector-flow` | `ui.sector_flow.v1` |
 //! | `GET /api/v1/market-context` | `ui.market_context.v1` |
 //! | `GET /api/v1/macro-panel` | `ui.macro_panel.v1` — the briefing's macro panel: rates and the Treasury curve, USD/KRW and the Fed H.10 dollar and currencies, VIX · VKOSPI · the K200 put/call ratio, WTI · Brent, QQQ and the sector SPDRs, the KR industry indexes; each cell value, change, twenty-point line, source, as-of, cadence and age, the items with no allowed source listed in `omitted` — materialized each tick from the market-context reader, the atlas tree's D1 closes and the map sweep, `/ws/v1` topic `macro_panel` ([`super::macro_panel`], DESK-1018 C5) |
+//! | `GET /api/v1/calendar/reading?id=` | `ui.calendar_reading.v1` — one calendar row's release reading, which the list leaves out (`has_release_reading`; [`super::calendar_lists::compact`], FIX-1021 B8); unknown id `404` |
 //! | `GET /api/v1/calendar[?lists=HELD,INTEREST,…]` | `ui.calendar.v1` — with `lists=` the published calendar narrowed to those lists as its own snapshot ([`super::calendar_lists`], DESK-1018 C9; malformed `422`, unreadable `503`) |
 //! | `GET /api/v1/market-session` | `ui.market_session.v1` — both markets' session from the boot calendars, computed on request ([`super::market_session`]) |
 //! | `GET /api/v1/events` | `ui.event_radar.v1` |
@@ -164,6 +165,7 @@ pub fn router(state: AppState) -> Router {
             get(instrument_flow_intraday),
         )
         .route("/api/v1/calendar", get(calendar))
+        .route("/api/v1/calendar/reading", get(calendar_reading))
         .route("/api/v1/events", get(events))
         .route("/api/v1/automation/summary", get(automation))
         .route("/api/v1/candidates", get(candidates))
@@ -601,6 +603,46 @@ async fn candidates(
         }
     };
     respond(&state.store.model(model), &headers)
+}
+
+/// `ui.calendar_reading.v1` — one calendar row's release reading (`?id=` the row id), which the
+/// calendar list leaves out ([`super::calendar_lists::compact`], FIX-1021 B8): `{id,
+/// release_reading, release_reading_blank_reason?}` as the last calendar build read it; a row id
+/// the build had no reading for is `404`, a missing `id` `422`.
+async fn calendar_reading(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    let pairs = match query_pairs(query) {
+        Ok(pairs) => pairs,
+        Err(refusal) => return refusal.response(),
+    };
+    let Some(id) = last(&pairs, "id").filter(|id| !id.trim().is_empty()) else {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "INVALID_ID",
+            "id 는 달력 행 id(ui.calendar.v1 rows[].id)",
+        );
+    };
+    match state.store.calendar_reading(id) {
+        Some(data) => respond(
+            &Published::build(
+                super::calendar_lists::CALENDAR_READING,
+                &data,
+                &[],
+                now_us(),
+                String::new(),
+                Effort::Dynamic,
+            ),
+            &headers,
+        ),
+        None => json_error(
+            StatusCode::NOT_FOUND,
+            "CALENDAR_READING_NOT_FOUND",
+            "마지막 달력 빌드에 이 id 의 발표 해석 행이 없음",
+        ),
+    }
 }
 
 /// The market model a `?market=KR|US` request names (`422` otherwise).
