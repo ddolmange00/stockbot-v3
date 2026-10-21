@@ -129,6 +129,8 @@ use chrono::{Days, NaiveDate, TimeZone};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 use stock_analysis::news_tone::{Tone, ToneCounts};
+
+use super::super::analysis::overview::disclosure_tone;
 use stock_analysis::screen_sources::NewsEntry;
 use stock_analysis::story_inputs::{NEWS_MAX_GAP_DAYS, NEWS_RECENT_DAYS};
 use stock_data::calendar::{local_datetime, market_tz};
@@ -407,6 +409,10 @@ struct Row {
     strategy: Option<String>,
     /// The runner's own words kept beside the sentence (shown as evidence, not as the line).
     detail: Option<String>,
+    /// A filing's 호재 · 악재 · 중립 (`GOOD` · `BAD` · `NEUTRAL`): the runner's disclosure kernel's
+    /// severity sign on it ([`super::super::analysis::overview::disclosure_tone`], the instrument
+    /// page's `tone`) — `FILING` · `ADVERSE_FILING` rows only (FIX-1021 B6 (b)).
+    tone: Option<&'static str>,
 }
 
 impl Row {
@@ -813,6 +819,7 @@ fn runner_rows(
                     link: position_of(&order.account_id, lot)
                         .map_or(Link::Symbol, |(id, _)| Link::Position(id.clone())),
                     strategy: None,
+                    tone: None,
                     detail: None,
                 });
             }
@@ -865,6 +872,7 @@ fn runner_rows(
                     link: position_of(&order.account_id, lot)
                         .map_or(Link::Symbol, |(id, _)| Link::Position(id.clone())),
                     strategy: None,
+                    tone: None,
                     detail: None,
                 });
             }
@@ -950,6 +958,7 @@ fn runner_rows(
             source_id: item_id.clone(),
             link: Link::Position(position_id.clone()),
             strategy: None,
+            tone: None,
             detail: None,
         });
     }
@@ -992,6 +1001,7 @@ fn runner_rows(
                 source_id: format!("{action_id}#{revision}"),
                 link: Link::Symbol,
                 strategy: None,
+                tone: None,
                 detail: None,
             });
         }
@@ -1059,6 +1069,7 @@ fn candidate_rows(
             source_id: item_id.clone(),
             link: Link::Candidate(candidate.to_string()),
             strategy: Some(strategy),
+            tone: None,
             detail: None,
         });
     }
@@ -1097,6 +1108,7 @@ fn candidate_rows(
             source_id: candidate.clone(),
             link: Link::Candidate(candidate),
             strategy: Some(strategy),
+            tone: None,
             detail: None,
         });
     }
@@ -1216,6 +1228,7 @@ fn list_move_rows(
             source_id: format!("{}@{}", event.candidate_id, event.at_ns),
             link: Link::Candidate(event.candidate_id.clone()),
             strategy,
+            tone: None,
             detail: Some(format!("목록 {} → {}", event.from_list, event.to_list)),
         });
     }
@@ -1778,7 +1791,8 @@ fn filing_rows(
                at: i64,
                basis: &'static str,
                observed: i64,
-               text: String| Row {
+               text: String,
+               tone: Option<&'static str>| Row {
         kind,
         state: state.clone(),
         instrument_id: None,
@@ -1797,6 +1811,7 @@ fn filing_rows(
         source_id: state,
         link: Link::Symbol,
         strategy: None,
+        tone,
         detail: None,
     };
     let line = match market {
@@ -1823,6 +1838,7 @@ fn filing_rows(
                                 AT_FILING_LISTED,
                                 f.available_at_ns,
                                 format!("악재 공시 · {}", f.title),
+                                Some(disclosure_tone(&f.title).code()),
                             ));
                         }
                     } else if watched.contains(&f.symbol) {
@@ -1834,6 +1850,7 @@ fn filing_rows(
                             AT_FILING_LISTED,
                             f.available_at_ns,
                             format!("공시 · {}", f.title),
+                            Some(disclosure_tone(&f.title).code()),
                         ));
                     }
                 }
@@ -1890,6 +1907,7 @@ fn filing_rows(
                                                 AT_FILING_ACCEPTED,
                                                 f.first_seen_ns,
                                                 format!("악재 공시 · {}", f.text),
+                                                Some(disclosure_tone(&f.text).code()),
                                             ));
                                         }
                                     } else {
@@ -1901,6 +1919,7 @@ fn filing_rows(
                                             AT_FILING_ACCEPTED,
                                             f.first_seen_ns,
                                             format!("공시 · {}", f.text),
+                                            Some(disclosure_tone(&f.text).code()),
                                         ));
                                     }
                                 }
@@ -2191,6 +2210,7 @@ fn news_rows(
                 source_id: format!("{symbol}:{state}"),
                 link: Link::Symbol,
                 strategy: None,
+                tone: None,
                 detail: Some(format!(
                     "{window_from} ~ {window_to} 기사 제목을 정해 둔 말 사전으로 읽은 수(호재가 악재보다 많으면 호재) · 그다음 날 뉴스 수집 기준"
                 )),
@@ -2460,6 +2480,7 @@ fn earnings_rows(
                 source_id: format!("{symbol}@{date}"),
                 link: Link::Symbol,
                 strategy: None,
+                tone: None,
                 detail: None,
             });
         }
@@ -2682,6 +2703,7 @@ fn near_stop_rows(
                 source_id: format!("{position}#{kind}"),
                 link: Link::Position(position.clone()),
                 strategy: None,
+                tone: None,
                 detail: Some(format!(
                     "매수 1호가 {}{}",
                     match (&observed, observed_ns) {
@@ -2911,6 +2933,9 @@ fn row_json(row: &Row, market: &str, names: &NameIndex) -> Value {
     if let (Some(reason), Value::Object(map)) = (name_reason, &mut out) {
         map.insert("name_blank_reason".into(), Value::String(reason));
     }
+    if let (Some(tone), Value::Object(map)) = (tone, &mut out) {
+        map.insert("tone".into(), Value::String(tone.to_string()));
+    }
     let source = row.source;
     let observed = row.observed_ns;
     blank::reason_nulls(&mut out, |key| match key {
@@ -3080,6 +3105,7 @@ pub fn feed(
                 source_id: format!("{candidate}#{revision}"),
                 link: Link::Candidate(candidate),
                 strategy: None,
+                tone: None,
                 detail: Some(detail),
             });
         }
@@ -3307,6 +3333,7 @@ mod tests {
             source_id: state.to_string(),
             link: Link::Symbol,
             strategy: None,
+            tone: None,
             detail: None,
         }
     }

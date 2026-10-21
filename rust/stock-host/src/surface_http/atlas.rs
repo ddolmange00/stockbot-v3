@@ -99,16 +99,45 @@ pub const FIELD_PAGE: (usize, usize) = (30, 100);
 /// Members of one group a depth-2 answer carries (cap descending, then code).
 pub const PEER_CAP: usize = 20;
 /// The map's row columns, in order.
-pub const COLUMNS: [&str; 11] = [
-    "code", "name", "board", "sector", "industry", "fund", "mcap", "x", "y", "r", "bot",
+pub const COLUMNS: [&str; 13] = [
+    "code",
+    "name",
+    "board",
+    "sector",
+    "industry",
+    "fund",
+    "mcap",
+    "x",
+    "y",
+    "r",
+    "bot",
+    "close_change_bp",
+    "close_date",
 ];
+
+/// How a row's `close_change_bp` is made (`day_change.rule`, FIX-1021 B6 (a)).
+pub const DAY_CHANGE_RULE: &str = "종목 등락 = 레이크 일봉(D1)의 마지막 두 완료 종가(지금 알 수 있는 것 · 건강한 최신 개정)의 변화율(bp) — 그 마지막 종가의 날짜가 close_date. 원가 종가라 분할·병합일은 그 비율이 섞임. 장 중에는 장중 스윕(ui.atlas_intraday.v1 stocks[].change_bp, 상태 LIVE)이 같은 종목의 오늘 등락";
+
+/// The last completed session's change of one instrument: the last two knowable closes of
+/// `rows` at `now_ns` (`lake::usable_closes`), in basis points, and the last one's date.
+fn close_change(rows: Option<&Vec<lake::DailyClose>>, now_ns: i64) -> Option<(i64, u32)> {
+    let (closes, _) = lake::usable_closes(rows?, now_ns);
+    let mut newest = closes.iter().rev();
+    let (date, last) = newest.next()?;
+    let (_, previous) = newest.next()?;
+    if *previous <= 0.0 {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let bp = ((last / previous - 1.0) * 10_000.0).round() as i64;
+    Some((bp, *date))
+}
 
 const UNASSIGNED: &str = "UNASSIGNED";
 
 /// The contract gaps both markets state (same fields, same sentences).
 fn gaps() -> Vec<Value> {
     [
-        ("day_change", "오늘 등락 — 전 종목 등락을 내는 생산자가 없음(수집기는 관심 종목만 받고, 일봉 등락 값은 게시되지 않음)"),
         ("market_transmission", "시장 반응 전파 강도 — 일봉 원장 기반 전파를 산출하는 생산자가 없음"),
         ("theme_exposure", "테마·키워드 노출도 — 테마 분류 생산자가 없음"),
         ("instrument_capability", "종목별 데이터 능력 상태 — 러너가 종목 단위로 게시하지 않음(서비스 단위 누락 목록은 시스템 페이지)"),
@@ -1477,10 +1506,10 @@ impl Atlas {
         };
         let mut tick = AtlasTick::default();
         if map_changed("KR") {
-            tick.map_kr = Some(map_model(&index, "KR"));
+            tick.map_kr = Some(map_model(&index, "KR", now_ns));
         }
         if map_changed("US") {
-            tick.map_us = Some(map_model(&index, "US"));
+            tick.map_us = Some(map_model(&index, "US", now_ns));
         }
         if first || knowledge_changed {
             let (data, files) = self.knowledge.model(names);
@@ -1619,9 +1648,11 @@ fn bot_state_json(state: &BotState) -> Value {
     })
 }
 
-/// `ui.market_map.v1` of `market`.
-fn map_model(index: &AtlasIndex, market: &str) -> ModelOutput {
+/// `ui.market_map.v1` of `market` at `now_ns` (the closes knowable then).
+fn map_model(index: &AtlasIndex, market: &str, now_ns: i64) -> ModelOutput {
     let graph: &MarketGraph = if market == "KR" { &index.kr } else { &index.us };
+    let series = index.tree.series.get(market);
+    let mut change_known = 0_usize;
     let bot = index.bot(market);
     // Distinct runner states, as a table the rows point into.
     let mut states: Vec<Value> = Vec::new();
@@ -1648,6 +1679,8 @@ fn map_model(index: &AtlasIndex, market: &str) -> ModelOutput {
                 .per_code
                 .get(&node.code)
                 .and_then(|state| state_of.get(&bot_state_json(state).to_string()).copied());
+            let change = close_change(series.and_then(|s| s.get(&node.code)), now_ns);
+            change_known += usize::from(change.is_some());
             json!([
                 node.code,
                 node.name,
@@ -1660,6 +1693,8 @@ fn map_model(index: &AtlasIndex, market: &str) -> ModelOutput {
                 p.map(|p| p.y),
                 p.map(|p| p.r),
                 bot_index,
+                change.map(|(bp, _)| bp),
+                change.map(|(_, date)| lake::date_text(date)),
             ])
         })
         .collect();
@@ -1691,8 +1726,15 @@ fn map_model(index: &AtlasIndex, market: &str) -> ModelOutput {
             "sectors": graph.sectors.len(),
             "sector_assigned": graph.nodes.iter().filter(|n| graph.sectors[n.sector].connects).count(),
             "mcap_known": graph.nodes.iter().filter(|n| n.cap.is_some()).count(),
+            "close_change_known": change_known,
         },
         "mcap_unit": graph.mcap_unit,
+        "day_change": {
+            "basis": "D1_LAST_TWO_COMPLETED_CLOSES",
+            "unit": "bp",
+            "rule": DAY_CHANGE_RULE,
+            "live": "ui.atlas_intraday.v1",
+        },
         "layout": {"scale": layout::SCALE as i64, "bounds": graph.layout.bounds},
         "sectors": graph.sectors.iter().enumerate().map(|(i, g)| group_json(&graph.nodes, g, graph.layout.groups.get(i).copied())).collect::<Vec<_>>(),
         "industries": graph.industries.iter().map(|g| group_json(&graph.nodes, g, None)).collect::<Vec<_>>(),

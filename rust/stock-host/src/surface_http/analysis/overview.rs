@@ -904,6 +904,16 @@ fn kernel_tone(kernel: &Value) -> Option<stock_analysis::news_tone::Tone> {
     Some(stock_analysis::news_tone::Tone::of_severity(severity))
 }
 
+/// A filing's 호재 · 악재 · 중립 from its text (a DART title, an SEC `form:items` line): the
+/// kernel's reading ([`kernel_reading`]'s classification — 8-K item lists first) and its
+/// severity sign — the one rule the instrument page's disclosure `tone` and the alert centre's
+/// filing rows share (FIX-1021 B6 (b)).
+pub(crate) fn disclosure_tone(text: &str) -> stock_analysis::news_tone::Tone {
+    let reading = stock_strategy::disclosure::classify_8k(text)
+        .unwrap_or_else(|| stock_strategy::disclosure::classify(text));
+    stock_analysis::news_tone::Tone::of_severity(reading.severity)
+}
+
 /// The disclosures' 호재 · 악재 · 중립 counts over the news verdict's recent window (정민님 2026-10-19
 /// 변경 4: "공시 호재 2 · 악재 0 · 중립 1  뉴스 호재 4 · 악재 1 · 중립 6" on one line) — the days
 /// `news_activity` counts its recent headlines on (`recent_days` days through `window_end`), so the
