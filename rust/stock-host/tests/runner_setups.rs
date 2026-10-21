@@ -3756,7 +3756,10 @@ fn a_resting_entry_needs_no_intraday_bar() {
             .get(&pick.candidate())
             .and_then(|record| record.last_why_not().map(str::to_owned));
         assert!(
-            !matches!(why.as_deref(), Some("DATA_NOT_READY" | "ENTRY_NOT_TRIGGERED")),
+            !matches!(
+                why.as_deref(),
+                Some("DATA_NOT_READY" | "ENTRY_NOT_TRIGGERED")
+            ),
             "{} fired before any minute bar of the session: {why:?}\n{}",
             pick.instrument,
             explain(&rig)
