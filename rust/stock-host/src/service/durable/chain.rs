@@ -767,7 +767,17 @@ impl DurableExecution {
         now: Time,
         fault: CrashPoint,
     ) -> Result<()> {
-        self.event_full_at(id, intent, event, preflight, seal, settle, now.unix_ns, now, fault)
+        self.event_full_at(
+            id,
+            intent,
+            event,
+            preflight,
+            seal,
+            settle,
+            now.unix_ns,
+            now,
+            fault,
+        )
     }
 
     /// [`Self::event_full`] of an event that happened at `occurred_at_ns` — not
@@ -2675,7 +2685,12 @@ impl DurableExecution {
             needs_operator: false,
         };
         let mut events = vec![
-            (format!("{id}:adopted:preflight"), OrderEvent::PreflightPassed, Some(permit.clone()), at),
+            (
+                format!("{id}:adopted:preflight"),
+                OrderEvent::PreflightPassed,
+                Some(permit.clone()),
+                at,
+            ),
             (
                 format!("{id}:adopted:submit"),
                 OrderEvent::Submitted {

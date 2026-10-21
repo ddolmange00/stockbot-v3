@@ -64,7 +64,9 @@ fn time(at: i64) -> Time {
 }
 
 fn repo(path: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(path)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(path)
 }
 
 /// A state as the first boot after the wipe leaves it: both files, the deployed set with
@@ -81,8 +83,15 @@ fn fresh_state() -> State {
     let state = temp.0.join("state");
     let execd = temp.0.join("state").join("paper-execd");
     for (dir, kind) in [(&state, ServiceKind::Runtime), (&execd, ServiceKind::Execd)] {
-        let mut host = HostService::open(dir, kind, SESSION, time(T0 - 600 * NS), LeasePolicy::DEFAULT, 60 * NS)
-            .expect("first boot opens");
+        let mut host = HostService::open(
+            dir,
+            kind,
+            SESSION,
+            time(T0 - 600 * NS),
+            LeasePolicy::DEFAULT,
+            60 * NS,
+        )
+        .expect("first boot opens");
         host.release_offline(time(T0 - 599 * NS)).expect("released");
     }
     packages::register(
@@ -153,7 +162,13 @@ fn footprint(state: &State) -> Vec<i64> {
     ] {
         counts.push(count(&runtime, &format!("SELECT count(*) FROM {table}")));
     }
-    for table in ["orders", "fills", "execution_events", "execution_truth", "ipc_outbox"] {
+    for table in [
+        "orders",
+        "fills",
+        "execution_events",
+        "execution_truth",
+        "ipc_outbox",
+    ] {
         counts.push(count(&execd, &format!("SELECT count(*) FROM {table}")));
     }
     counts
@@ -161,14 +176,32 @@ fn footprint(state: &State) -> Vec<i64> {
 
 /// Both services back up, linked, as the next boot links them.
 fn reopen(state: &State, at: i64) -> (HostService, HostService) {
-    let mut runtime = HostService::open(&state.state, ServiceKind::Runtime, SESSION, time(at), LeasePolicy::DEFAULT, 60 * NS)
-        .expect("runtime reopens");
-    let mut execd = HostService::open(&state.execd, ServiceKind::Execd, SESSION, time(at), LeasePolicy::DEFAULT, 60 * NS)
-        .expect("execd reopens");
+    let mut runtime = HostService::open(
+        &state.state,
+        ServiceKind::Runtime,
+        SESSION,
+        time(at),
+        LeasePolicy::DEFAULT,
+        60 * NS,
+    )
+    .expect("runtime reopens");
+    let mut execd = HostService::open(
+        &state.execd,
+        ServiceKind::Execd,
+        SESSION,
+        time(at),
+        LeasePolicy::DEFAULT,
+        60 * NS,
+    )
+    .expect("execd reopens");
     let hello_runtime = runtime.begin_connection(time(at)).expect("hello");
     let hello_execd = execd.begin_connection(time(at)).expect("hello");
-    runtime.receive_frame(hello_execd, time(at)).expect("handshake");
-    execd.receive_frame(hello_runtime, time(at)).expect("handshake");
+    runtime
+        .receive_frame(hello_execd, time(at))
+        .expect("handshake");
+    execd
+        .receive_frame(hello_runtime, time(at))
+        .expect("handshake");
     (runtime, execd)
 }
 
@@ -205,7 +238,13 @@ fn the_two_trades_land_in_both_ledgers_and_the_open_lot_is_managed_at_its_stop()
     assert!(!report.check);
     assert_eq!(report.opened_with, Some(100_000_000));
     assert_eq!(report.lots.len(), 2);
-    assert!(report.lots.iter().flat_map(|lot| &lot.orders).all(|order| order.outcome == "ADOPTED"));
+    assert!(
+        report
+            .lots
+            .iter()
+            .flat_map(|lot| &lot.orders)
+            .all(|order| order.outcome == "ADOPTED")
+    );
     assert_eq!(report.lots[0].managed, "CLOSED_NONE");
     assert_eq!(report.lots[1].managed, "WRITTEN");
 
@@ -220,7 +259,16 @@ fn the_two_trades_land_in_both_ledgers_and_the_open_lot_is_managed_at_its_stop()
         .expect("query");
     let rows: Vec<(String, String, String, i64, String, i64, i64, i64)> = stmt
         .query_map([ACCOUNT], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+            ))
         })
         .expect("rows")
         .collect::<Result<_, _>>()
@@ -234,9 +282,36 @@ fn the_two_trades_land_in_both_ledgers_and_the_open_lot_is_managed_at_its_stop()
     assert_eq!(
         rows,
         vec![
-            ("kis-paper:20261013:0000034922".into(), "FILLED".into(), "PAPER".into(), at("2026-10-13T14:22:05+09:00"), "BUY".into(), 1, 233_500, at("2026-10-13T14:22:05+09:00")),
-            ("kis-paper:20261013:0000034930".into(), "FILLED".into(), "PAPER".into(), at("2026-10-13T14:22:11+09:00"), "SELL".into(), 1, 233_000, at("2026-10-13T14:22:11+09:00")),
-            ("kis-paper:20261021:0000028937".into(), "FILLED".into(), "PAPER".into(), at("2026-10-21T12:42:48+09:00"), "BUY".into(), 38, 197_518, at("2026-10-21T12:43:08+09:00")),
+            (
+                "kis-paper:20261013:0000034922".into(),
+                "FILLED".into(),
+                "PAPER".into(),
+                at("2026-10-13T14:22:05+09:00"),
+                "BUY".into(),
+                1,
+                233_500,
+                at("2026-10-13T14:22:05+09:00")
+            ),
+            (
+                "kis-paper:20261013:0000034930".into(),
+                "FILLED".into(),
+                "PAPER".into(),
+                at("2026-10-13T14:22:11+09:00"),
+                "SELL".into(),
+                1,
+                233_000,
+                at("2026-10-13T14:22:11+09:00")
+            ),
+            (
+                "kis-paper:20261021:0000028937".into(),
+                "FILLED".into(),
+                "PAPER".into(),
+                at("2026-10-21T12:42:48+09:00"),
+                "BUY".into(),
+                38,
+                197_518,
+                at("2026-10-21T12:43:08+09:00")
+            ),
         ]
     );
     assert_eq!(
@@ -244,18 +319,24 @@ fn the_two_trades_land_in_both_ledgers_and_the_open_lot_is_managed_at_its_stop()
         0,
         "nothing was sent"
     );
-    assert_eq!(count(&execd, "SELECT count(*) FROM execution_would_submits"), 0);
+    assert_eq!(
+        count(&execd, "SELECT count(*) FROM execution_would_submits"),
+        0
+    );
 
     // The runtime's ledger: 068270 held 38 at 197,518, the round trip's loss realized.
     let execd_file = state.execd.join("execution.sqlite");
     let (mut runtime, mut execd_host) = reopen(&state, T0 + 60 * NS);
-    let account = stock_execution::AccountKey::new(ACCOUNT, stock_domain::market::MarketId::Kr).expect("account");
+    let account = stock_execution::AccountKey::new(ACCOUNT, stock_domain::market::MarketId::Kr)
+        .expect("account");
     let lots = runtime.open_lots(&account).expect("lots");
     assert_eq!(lots.len(), 1);
     assert_eq!(lots[0].instrument_id.as_str(), "068270");
     assert_eq!(lots[0].qty.raw(), 38);
     assert_eq!(lots[0].avg_cost.raw(), 197_518);
-    let view = runtime.capital_view(&account, time(T0 + 60 * NS)).expect("view");
+    let view = runtime
+        .capital_view(&account, time(T0 + 60 * NS))
+        .expect("view");
     assert_eq!(view.opening.raw(), 100_000_000);
     assert_eq!(view.hard_reserved.raw(), 0, "every reservation settled");
     // 005930: −500, buy fee ⌈233,500 × 0.0140527 %⌉ = 33, sell fee + 0.20 % tax ⌈32.74 + 466⌉ = 499.
@@ -305,17 +386,36 @@ fn the_two_trades_land_in_both_ledgers_and_the_open_lot_is_managed_at_its_stop()
     assert_eq!(lot.applied_cursor, last);
 
     // The broker's 38 matches; another figure is a divergence, never forced.
-    assert_eq!(observe(&mut execd_host, &execd_file, "068270", 38, T0 + 61 * NS), "MATCHED");
-    assert_eq!(observe(&mut execd_host, &execd_file, "005930", 0, T0 + 62 * NS), "MATCHED");
-    assert_ne!(observe(&mut execd_host, &execd_file, "068270", 37, T0 + 63 * NS), "MATCHED");
-    runtime.release_offline(time(T0 + 70 * NS)).expect("release");
-    execd_host.release_offline(time(T0 + 70 * NS)).expect("release");
+    assert_eq!(
+        observe(&mut execd_host, &execd_file, "068270", 38, T0 + 61 * NS),
+        "MATCHED"
+    );
+    assert_eq!(
+        observe(&mut execd_host, &execd_file, "005930", 0, T0 + 62 * NS),
+        "MATCHED"
+    );
+    assert_ne!(
+        observe(&mut execd_host, &execd_file, "068270", 37, T0 + 63 * NS),
+        "MATCHED"
+    );
+    runtime
+        .release_offline(time(T0 + 70 * NS))
+        .expect("release");
+    execd_host
+        .release_offline(time(T0 + 70 * NS))
+        .expect("release");
 
     // A second run finds everything and writes nothing.
     let before = footprint(&state);
     let again = paper_adopt::adopt(&request(&state, false), T0 + 120 * NS).expect("again");
     assert_eq!(again.opened_with, None);
-    assert!(again.lots.iter().flat_map(|lot| &lot.orders).all(|order| order.outcome == "ALREADY_ADOPTED"));
+    assert!(
+        again
+            .lots
+            .iter()
+            .flat_map(|lot| &lot.orders)
+            .all(|order| order.outcome == "ALREADY_ADOPTED")
+    );
     assert_eq!(again.lots[1].managed, "PRESENT");
     assert_eq!(footprint(&state), before);
 }
@@ -350,9 +450,22 @@ fn a_non_paper_account_is_refused_before_anything_opens() {
 #[test]
 fn a_balance_answer_other_than_the_file_is_reported_and_nothing_adopted() {
     let state = fresh_state();
-    let mut execd = HostService::open(&state.execd, ServiceKind::Execd, SESSION, time(T0 - 60 * NS), LeasePolicy::DEFAULT, 60 * NS)
-        .expect("execd");
-    observe(&mut execd, &state.execd.join("execution.sqlite"), "068270", 37, T0 - 60 * NS);
+    let mut execd = HostService::open(
+        &state.execd,
+        ServiceKind::Execd,
+        SESSION,
+        time(T0 - 60 * NS),
+        LeasePolicy::DEFAULT,
+        60 * NS,
+    )
+    .expect("execd");
+    observe(
+        &mut execd,
+        &state.execd.join("execution.sqlite"),
+        "068270",
+        37,
+        T0 - 60 * NS,
+    );
     execd.release_offline(time(T0 - 59 * NS)).expect("release");
     let before = footprint(&state);
     let refused = paper_adopt::adopt(&request(&state, false), T0).expect_err("refused");

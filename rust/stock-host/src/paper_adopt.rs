@@ -280,7 +280,14 @@ pub fn adopt(request: &AdoptRequest, at_ns: i64) -> Result<AdoptReport, AdoptErr
     let paper = paper_decl(&request.shadow_config, &file.account_id)?;
     validate(&file)?;
     if !request.check {
-        return run(&request.state_dir, &request.execd_dir, &file, &paper, false, at_ns);
+        return run(
+            &request.state_dir,
+            &request.execd_dir,
+            &file,
+            &paper,
+            false,
+            at_ns,
+        );
     }
     let scratch = std::env::temp_dir().join(format!(
         "stock-paper-adopt-{}-{}",
@@ -318,15 +325,15 @@ fn rehearse(
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
         .map_err(|e| AdoptError::Storage(format!("{}: {e}", source.display())))?;
-        src.backup(rusqlite::DatabaseName::Main, dir.join(name), None)
+        src.execute("VACUUM INTO ?1", [dir.join(name).to_string_lossy().as_ref()])
             .map_err(|e| AdoptError::Storage(format!("copy {}: {e}", source.display())))?;
     }
     run(&runtime, &execd, file, paper, true, at_ns)
 }
 
 fn read_file(path: &Path) -> Result<AdoptFile, AdoptError> {
-    let bytes = std::fs::read(path)
-        .map_err(|e| AdoptError::File(format!("{}: {e}", path.display())))?;
+    let bytes =
+        std::fs::read(path).map_err(|e| AdoptError::File(format!("{}: {e}", path.display())))?;
     let file: AdoptFile = serde_json::from_slice(&bytes)
         .map_err(|e| AdoptError::File(format!("{}: {e}", path.display())))?;
     if file.schema != ADOPT_SCHEMA {
@@ -347,8 +354,8 @@ struct PaperDecl {
 }
 
 fn paper_decl(path: &Path, account: &str) -> Result<PaperDecl, AdoptError> {
-    let bytes = std::fs::read(path)
-        .map_err(|e| AdoptError::File(format!("{}: {e}", path.display())))?;
+    let bytes =
+        std::fs::read(path).map_err(|e| AdoptError::File(format!("{}: {e}", path.display())))?;
     let document: Value = serde_json::from_slice(&bytes)
         .map_err(|e| AdoptError::File(format!("{}: {e}", path.display())))?;
     let live = document
@@ -426,27 +433,40 @@ fn validate(file: &AdoptFile) -> Result<(), AdoptError> {
     for lot in &file.lots {
         InstrumentId::new(lot.instrument_id.clone())
             .map_err(|e| AdoptError::File(format!("{}: {e}", lot.instrument_id)))?;
-        for (side, order) in std::iter::once(("BUY", &lot.buy)).chain(lot.sell.iter().map(|s| ("SELL", s))) {
+        for (side, order) in
+            std::iter::once(("BUY", &lot.buy)).chain(lot.sell.iter().map(|s| ("SELL", s)))
+        {
             let name = format!("{} {side} {}", lot.instrument_id, order.odno);
             if order.odno.trim().is_empty() || !odnos.insert(order.odno.trim().to_owned()) {
                 return bad(format!("{name}: an ODNO is given once and not blank"));
             }
             let submitted = instant(&order.submitted_at)?;
             let total: i64 = order.fills.iter().map(|fill| fill.qty).sum();
-            if order.qty <= 0 || order.limit_price <= 0 || order.fills.is_empty() || total != order.qty {
+            if order.qty <= 0
+                || order.limit_price <= 0
+                || order.fills.is_empty()
+                || total != order.qty
+            {
                 return bad(format!("{name}: fills are the whole order, above zero"));
             }
             for fill in &order.fills {
                 if fill.qty <= 0 || fill.price <= 0 || instant(&fill.at)? < submitted {
-                    return bad(format!("{name}: a fill is above zero, at or after the order"));
+                    return bad(format!(
+                        "{name}: a fill is above zero, at or after the order"
+                    ));
                 }
             }
         }
         if lot.stop <= 0 || lot.stop >= lot.buy.limit_price {
-            return bad(format!("{}: the stop is below the buy's limit", lot.instrument_id));
+            return bad(format!(
+                "{}: the stop is below the buy's limit",
+                lot.instrument_id
+            ));
         }
         if let Some(sell) = &lot.sell {
-            if sell.qty != lot.buy.qty || instant(&sell.submitted_at)? < instant(&lot.buy.submitted_at)? {
+            if sell.qty != lot.buy.qty
+                || instant(&sell.submitted_at)? < instant(&lot.buy.submitted_at)?
+            {
                 return bad(format!(
                     "{}: the sell closes the whole lot, after the buy",
                     lot.instrument_id
@@ -474,19 +494,31 @@ impl Clock {
     }
 }
 
-fn pump(runtime: &mut HostService, execd: &mut HostService, clock: &Clock) -> Result<(), AdoptError> {
+fn pump(
+    runtime: &mut HostService,
+    execd: &mut HostService,
+    clock: &Clock,
+) -> Result<(), AdoptError> {
     for _ in 0..256 {
         let now = clock.now();
         let mut moved = false;
         for frame in runtime.replay(now).map_err(host("runtime replay"))? {
             moved = true;
-            if let Some(ack) = execd.receive_frame(frame, now).map_err(host("execd receive"))? {
-                runtime.receive_frame(ack, now).map_err(host("runtime ack"))?;
+            if let Some(ack) = execd
+                .receive_frame(frame, now)
+                .map_err(host("execd receive"))?
+            {
+                runtime
+                    .receive_frame(ack, now)
+                    .map_err(host("runtime ack"))?;
             }
         }
         for frame in execd.replay(now).map_err(host("execd replay"))? {
             moved = true;
-            if let Some(ack) = runtime.receive_frame(frame, now).map_err(host("runtime receive"))? {
+            if let Some(ack) = runtime
+                .receive_frame(frame, now)
+                .map_err(host("runtime receive"))?
+            {
                 execd.receive_frame(ack, now).map_err(host("execd ack"))?;
             }
         }
@@ -494,19 +526,31 @@ fn pump(runtime: &mut HostService, execd: &mut HostService, clock: &Clock) -> Re
             return Ok(());
         }
     }
-    Err(AdoptError::Refused("execution frames never settled".to_owned()))
+    Err(AdoptError::Refused(
+        "execution frames never settled".to_owned(),
+    ))
 }
 
 /// The broker's quantity of each pair execd holds a balance answer for.
-fn broker_quantities(execd_dir: &Path, account: &str) -> Result<BTreeMap<String, (i64, i64)>, AdoptError> {
+fn broker_quantities(
+    execd_dir: &Path,
+    account: &str,
+) -> Result<BTreeMap<String, (i64, i64)>, AdoptError> {
     let path = execd_dir.join("execution.sqlite");
-    let conn = rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|e| AdoptError::Storage(format!("{}: {e}", path.display())))?;
+    let conn =
+        rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|e| AdoptError::Storage(format!("{}: {e}", path.display())))?;
     let mut stmt = conn
         .prepare("SELECT instrument_id, evidence_json, observed_at_ns FROM execution_truth WHERE account_id=?1")
         .map_err(|e| AdoptError::Storage(e.to_string()))?;
     let rows = stmt
-        .query_map([account], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))
+        .query_map([account], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })
         .map_err(|e| AdoptError::Storage(e.to_string()))?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|e| AdoptError::Storage(e.to_string()))?;
@@ -530,7 +574,10 @@ fn run(
     check: bool,
     at_ns: i64,
 ) -> Result<AdoptReport, AdoptError> {
-    for path in [state_dir.join("runtime.sqlite"), execd_dir.join("execution.sqlite")] {
+    for path in [
+        state_dir.join("runtime.sqlite"),
+        execd_dir.join("execution.sqlite"),
+    ] {
         if !path.is_file() {
             return Err(AdoptError::Refused(format!(
                 "{} does not exist: adopt runs over a state the platform booted once",
@@ -567,7 +614,15 @@ fn run(
             return Err(host("execd open")(error));
         }
     };
-    let result = adopt_open(&mut runtime, &mut execd, file, paper, &observed, check, &clock);
+    let result = adopt_open(
+        &mut runtime,
+        &mut execd,
+        file,
+        paper,
+        &observed,
+        check,
+        &clock,
+    );
     let released = runtime
         .release_offline(clock.now())
         .and_then(|()| execd.release_offline(clock.now()));
@@ -587,10 +642,16 @@ fn adopt_open(
     clock: &Clock,
 ) -> Result<AdoptReport, AdoptError> {
     let now = clock.now();
-    let hello_runtime = runtime.begin_connection(now).map_err(host("runtime connect"))?;
+    let hello_runtime = runtime
+        .begin_connection(now)
+        .map_err(host("runtime connect"))?;
     let hello_execd = execd.begin_connection(now).map_err(host("execd connect"))?;
-    runtime.receive_frame(hello_execd, now).map_err(host("runtime handshake"))?;
-    execd.receive_frame(hello_runtime, now).map_err(host("execd handshake"))?;
+    runtime
+        .receive_frame(hello_execd, now)
+        .map_err(host("runtime handshake"))?;
+    execd
+        .receive_frame(hello_runtime, now)
+        .map_err(host("execd handshake"))?;
     pump(runtime, execd, clock)?;
 
     let account = AccountKey::new(file.account_id.clone(), paper.market)
@@ -601,7 +662,10 @@ fn adopt_open(
     // The ledger as the fresh state left it: a held instrument keeps it shut.
     let before = match runtime.capital_view(&account, clock.now()) {
         Ok(view) => {
-            if file.opening_cash.is_some_and(|cash| cash != view.opening.raw()) {
+            if file
+                .opening_cash
+                .is_some_and(|cash| cash != view.opening.raw())
+            {
                 return Err(AdoptError::Refused(format!(
                     "the ledger of {} is open on {}, the file says {}",
                     file.account_id,
@@ -623,7 +687,9 @@ fn adopt_open(
         .members
         .get(HUMAN_MANUAL)
         .filter(|member| member.runtime_state == RuntimeState::Active)
-        .ok_or_else(|| AdoptError::Refused("HUMAN_MANUAL is not ACTIVE in the deployed set".to_owned()))?;
+        .ok_or_else(|| {
+            AdoptError::Refused("HUMAN_MANUAL is not ACTIVE in the deployed set".to_owned())
+        })?;
     let costs = PaperCostSchedule::kis_contest_2026(&paper.cost_effective_from)
         .map_err(|e| AdoptError::File(format!("cost schedule: {e}")))?;
     let terms = Terms {
@@ -640,14 +706,17 @@ fn adopt_open(
     let registered: BTreeSet<String> = match &before {
         Some(view) => {
             for lot in runtime.open_lots(&account).map_err(host("open lots"))? {
-                *expected.entry(lot.instrument_id.as_str().to_owned()).or_default() += lot.qty.raw();
+                *expected
+                    .entry(lot.instrument_id.as_str().to_owned())
+                    .or_default() += lot.qty.raw();
             }
             view.registered_intents.clone()
         }
         None => BTreeSet::new(),
     };
     for lot in &file.lots {
-        let (entry, _) = terms.entry(lot, before.as_ref().map_or(0, |view| view.account_revision))?;
+        let (entry, _) =
+            terms.entry(lot, before.as_ref().map_or(0, |view| view.account_revision))?;
         if lot.sell.is_none() && !registered.contains(entry.plan.intents[0].intent_id().as_str()) {
             *expected.entry(lot.instrument_id.clone()).or_default() += lot.buy.qty;
         }
@@ -702,7 +771,11 @@ fn adopt_open(
 
     // The runner's lots, to commit an open lot's managed state.
     let state = runtime.runner_state().map_err(host("runner state"))?;
-    let stored: BTreeSet<String> = state.positions.iter().map(|p| p.position_id.clone()).collect();
+    let stored: BTreeSet<String> = state
+        .positions
+        .iter()
+        .map(|p| p.position_id.clone())
+        .collect();
     let mut manage = ManageRuntime::new([&member.verified])
         .map_err(|e| AdoptError::Refused(format!("manage: {e}")))?;
     let mut positions = Vec::new();
@@ -731,13 +804,25 @@ fn adopt_open(
         let managed = match &lot.sell {
             Some(sell_decl) => {
                 let sell = adopted_order(sell_decl, Side::Sell, &costs, scale)?;
-                let sell_intent = format!("adopt-sell:{}#{}", sell.broker_order_id.as_str(), file.account_id);
+                let sell_intent = format!(
+                    "adopt-sell:{}#{}",
+                    sell.broker_order_id.as_str(),
+                    file.account_id
+                );
                 let view = runtime
                     .capital_view(&account, clock.now())
                     .map_err(host("ledger read"))?;
                 let sold = view.registered_intents.contains(&sell_intent);
                 if !sold {
-                    let plan = sell_plan(&entry.plan, intent, &sell_intent, sell_decl, &view, &costs, scale)?;
+                    let plan = sell_plan(
+                        &entry.plan,
+                        intent,
+                        &sell_intent,
+                        sell_decl,
+                        &view,
+                        &costs,
+                        scale,
+                    )?;
                     runtime
                         .submit_adopted_plan(plan, sell.clone(), clock.now())
                         .map_err(host(&format!("{} sell", lot.instrument_id)))?;
@@ -783,9 +868,9 @@ fn adopt_open(
                     )
                     .map_err(|e| AdoptError::Refused(format!("{}: lot: {e}", lot.instrument_id)))?;
                 let facts = facts_of(runtime, &buy_intent)?;
-                manage
-                    .on_execution(&facts, &mut seq)
-                    .map_err(|e| AdoptError::Refused(format!("{}: fills: {e}", lot.instrument_id)))?;
+                manage.on_execution(&facts, &mut seq).map_err(|e| {
+                    AdoptError::Refused(format!("{}: fills: {e}", lot.instrument_id))
+                })?;
                 let managed = manage.lot(&position_id).ok_or_else(|| {
                     AdoptError::Refused(format!("{position_id}: the lot did not open"))
                 })?;
@@ -871,7 +956,8 @@ impl Terms<'_> {
     fn entry(&self, lot: &AdoptLot, revision: u64) -> Result<(human::HumanEntry, u64), AdoptError> {
         let bad = |e: String| AdoptError::File(e);
         let price = |raw: i64| Price::new(raw, self.scale).map_err(|e| bad(e.to_string()));
-        let instrument = InstrumentId::new(lot.instrument_id.clone()).map_err(|e| bad(e.to_string()))?;
+        let instrument =
+            InstrumentId::new(lot.instrument_id.clone()).map_err(|e| bad(e.to_string()))?;
         let submitted = instant(&lot.buy.submitted_at)?;
         let command = format!("adopt:{}", lot.buy.odno.trim());
         let ask = EntryAsk {
@@ -965,12 +1051,21 @@ fn adopted_order(
     })
 }
 
-fn order_report(side: &'static str, intent: &str, order: &AdoptedOrder, registered: bool) -> OrderReport {
+fn order_report(
+    side: &'static str,
+    intent: &str,
+    order: &AdoptedOrder,
+    registered: bool,
+) -> OrderReport {
     OrderReport {
         side,
         intent_id: intent.to_owned(),
         broker_order_id: order.broker_order_id.as_str().to_owned(),
-        outcome: if registered { "ALREADY_ADOPTED" } else { "ADOPTED" },
+        outcome: if registered {
+            "ALREADY_ADOPTED"
+        } else {
+            "ADOPTED"
+        },
         fills: order
             .fills
             .iter()
