@@ -10,11 +10,13 @@ from stockbot.market_data.macro_release_store import MACRO_FOLD_POLICY_VERSION, 
 from stockbot.markets.us.sources.official_macro_releases import (
     MacroSourceConfig,
     attach_bls_actuals,
+    attach_census_actuals,
     collect_macro_releases,
     parse_bls_calendar,
     parse_bls_calendar_detail,
     parse_bls_series,
     parse_census_calendar,
+    parse_census_indicator_feed,
 )
 from stockbot.shared.contracts.macro_actual import ACTUAL_RECEIPT_FIELDS
 
@@ -716,8 +718,9 @@ def test_census_schedule_is_off_by_default_windowed_and_isolated() -> None:
     assert not any(row["event_id"].startswith("US:CENSUS:") for row in off_rows)
 
     on_rows, receipts = collect_macro_releases(now, MacroSourceConfig(fetch_text=fetch, include_census_schedule=True))
-    # 최신 연도 목록 + 올해 목록 두 쪽(같은 행은 하나로).
-    assert sum("census.gov" in url for url in fetched) == 2
+    # 최신 연도 목록 + 올해 목록 두 쪽(같은 행은 하나로) + 발표값 피드 하나.
+    assert sum("census.gov" in url for url in fetched) == 3
+    assert any(url.endswith("economic-indicators/indicator.xml") for url in fetched)
     assert any(url.endswith("calendar-listview-2026.html") for url in fetched)
     ids = {row["event_id"] for row in on_rows}
     assert {"US:CENSUS:RETAIL_SALES:2026-09-16", "US:CENSUS:NEW_HOME_SALES:2026-12-24"} <= ids
@@ -735,3 +738,140 @@ def test_census_schedule_is_off_by_default_windowed_and_isolated() -> None:
     assert [row["event_id"] for row in rows] == ["US:BLS:CPI:2026-09-10"]
     receipt = next(r for r in receipts if r.get("source") == "CENSUS")
     assert receipt["status"] == "ERROR" and receipt["error_type"] == "TimeoutError"
+
+
+# Census Economic Briefing Room RSS 의 실측 모양(2026-10-21 indicator.xml 에서 넷만 — 추적 셋과 추적 밖 하나).  유의성 표지
+# (* · °)와 "-0.0" 이 그대로 있다.
+_CENSUS_FEED = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>U.S. Census Bureau Economic Briefing Room</title>
+    <pubDate>Tue, 20 Oct 2026 16:00:09 -0400</pubDate>
+    <item>
+      <title>New Residential Construction</title>
+      <description><![CDATA[Privately-owned housing starts in September 2026 were at a seasonally adjusted annual rate of 1,221,000.  This is 5.2 percent (+/- 11.8%)* below the revised August 2026 estimate of 1,288,000.<p><br>September 2026: -5.2* % Change<br>August 2026 (r): -5.9* % Change<br></p>]]></description>
+      <guid isPermaLink="false">housing_starts</guid>
+      <pubDate>Tue, 20 Oct 2026 08:30:00 -0400</pubDate>
+    </item>
+    <item>
+      <title>Manufacturing and Trade Inventories and Sales</title>
+      <description><![CDATA[U.S. total business end-of-month inventories for August 2026 were $2,818.8 billion, up 0.4 percent (+/- 0.1 percent) from last month.<p><br>August 2026: +0.4 % Change in Inventories<br>July 2026 (r): +0.9 % Change in Inventories<br></p>]]></description>
+      <guid isPermaLink="false">business_sales</guid>
+      <pubDate>Thu, 15 Oct 2026 10:00:00 -0400</pubDate>
+    </item>
+    <item>
+      <title>Advance Monthly Sales for Retail and Food Services</title>
+      <description><![CDATA[U.S. retail and food services sales for September 2026 were $745.0 billion, up 0.8 percent (+/-0.4 percent) from the previous month.<p><br>September 2026: +0.8 % Change<br>August 2026 (r): +1.3 % Change<br></p>]]></description>
+      <guid isPermaLink="false">retail_sales</guid>
+      <pubDate>Thu, 15 Oct 2026 08:30:00 -0400</pubDate>
+    </item>
+    <item>
+      <title>Advance Monthly Manufacturers' Shipments, Inventories, and Orders</title>
+      <description><![CDATA[New orders for manufactured durable goods in August, down following two consecutive monthly increases, decreased $0.1 billion or virtually unchanged to $338.6 billion.<p><br>August 2026: -0.0° % Change<br>July 2026 (r): +0.9° % Change<br></p>]]></description>
+      <guid isPermaLink="false">durable_goods</guid>
+      <pubDate>Fri, 25 Sep 2026 08:30:00 -0400</pubDate>
+    </item>
+  </channel>
+</rss>"""
+
+# 같은 날 Census 일정 목록(2026 달력)의 그 세 행 — 발표 날짜·동부 시각·대상 기간.
+_CENSUS_RELEASES_HTML = """
+<table><tr height="20">
+   <td height="20"><a href="/retail">Advance Monthly Sales for Retail and Food Services</a></td>
+   <td sorttable_customkey="202610150830">October 15, 2026</td>
+   <td>8:30 AM</td>
+   <td>September 2026</td>
+</tr>
+<tr height="20">
+   <td height="20"><a href="/construction/nrc">New Residential Construction (Building Permits, Housing Starts, and Housing Completions)</a></td>
+   <td sorttable_customkey="202610200830">October 20, 2026</td>
+   <td>8:30 AM</td>
+   <td>September 2026</td>
+</tr>
+<tr height="20">
+   <td height="20"><a href="/m3">Advance Report on Durable Goods--Manufacturers' Shipments, Inventories, and Orders</a></td>
+   <td sorttable_customkey="202609250830">September 25, 2026</td>
+   <td>8:30 AM</td>
+   <td>August 2026</td>
+</tr>
+<tr height="20">
+   <td height="20"><a href="/m3">Advance Report on Durable Goods--Manufacturers' Shipments, Inventories, and Orders</a></td>
+   <td sorttable_customkey="202610270830">October 27, 2026</td>
+   <td>8:30 AM</td>
+   <td>September 2026</td>
+</tr></table>
+"""
+
+
+def test_census_feed_reads_each_tracked_release() -> None:
+    feed, stats = parse_census_indicator_feed(_CENSUS_FEED)
+    assert feed["HOUSING_STARTS"] == {
+        "guid": "housing_starts", "released_at_utc": "2026-10-20T12:30:00Z", "data_period": "2026-09",
+        "actual": -5.2, "previous_period": "2026-08", "previous": -5.9,
+    }
+    assert feed["RETAIL_SALES"]["actual"] == 0.8 and feed["RETAIL_SALES"]["previous"] == 1.3
+    durable = feed["DURABLE_GOODS"]
+    assert (durable["data_period"], durable["previous_period"], durable["previous"]) == ("2026-08", "2026-07", 0.9)
+    assert durable["actual"] == 0.0 and str(durable["actual"]) == "0.0"   # "-0.0" 은 0
+    assert stats == {"item_count": 4, "tracked_indicator_count": 3,
+                     "read": ["DURABLE_GOODS", "HOUSING_STARTS", "RETAIL_SALES"], "unreadable": []}
+
+
+def test_census_actuals_attach_to_their_release_only_after_publication() -> None:
+    rows, _ = parse_census_calendar(_CENSUS_RELEASES_HTML)
+    feed, _ = parse_census_indicator_feed(_CENSUS_FEED)
+    # 10-20 08:00 ET: 소매판매(10-15)·내구재(9-25)는 발표됨, 주택착공(10-20 08:30)은 아직 — 값 없음.
+    before = {r["event_id"]: r for r in attach_census_actuals(rows, feed, now=datetime(2026, 10, 20, 12, 0, tzinfo=UTC))}
+    retail = before["US:CENSUS:RETAIL_SALES:2026-10-15"]
+    assert {key: retail[key] for key in ACTUAL_RECEIPT_FIELDS} == {
+        "event_id": "US:CENSUS:RETAIL_SALES:2026-10-15", "kind": "RETAIL_SALES", "country": "US",
+        "actual": 0.8, "unit": "%", "data_period": "2026-09", "released_at_utc": "2026-10-15T12:30:00Z",
+        "actual_source": "CENSUS_ECONOMIC_BRIEFING_ROOM", "actual_series_id": "retail_sales",
+        "actual_calculation": "MOM_PERCENT", "actual_basis": "RELEASE_HEADLINE",
+        "actual_previous_current_series": 1.3, "actual_previous_period": "2026-08",
+    }
+    assert retail["quality"] == "OFFICIAL_RELEASE_HEADLINE"
+    assert before["US:CENSUS:DURABLE_GOODS:2026-09-25"]["actual"] == 0.0
+    assert "actual" not in before["US:CENSUS:HOUSING_STARTS:2026-10-20"]
+    # 다음 내구재(10-27)에는 지난 발표(9-25)의 값을 붙이지 않는다.
+    assert "actual" not in before["US:CENSUS:DURABLE_GOODS:2026-10-27"]
+    after = {r["event_id"]: r for r in attach_census_actuals(rows, feed, now=datetime(2026, 10, 20, 12, 31, tzinfo=UTC))}
+    assert after["US:CENSUS:HOUSING_STARTS:2026-10-20"]["actual"] == -5.2
+    # 일정 행의 대상 기간이 피드의 달과 다르면 붙이지 않는다.
+    shifted = [dict(row, data_period="August 2026") for row in rows if row["kind"] == "RETAIL_SALES"]
+    assert "actual" not in attach_census_actuals(shifted, feed, now=datetime(2026, 10, 21, tzinfo=UTC))[0]
+
+
+def test_census_actuals_reach_the_ledger_with_their_receipt(tmp_path) -> None:
+    ics = _calendar("BEGIN:VEVENT", "DTSTART:20261113T133000Z", "SUMMARY:Consumer Price Index", "END:VEVENT")
+
+    def fetch(url: str) -> str:
+        if url.endswith("indicator.xml"):
+            return _CENSUS_FEED
+        return _CENSUS_RELEASES_HTML if "census.gov" in url else ics
+
+    now = datetime(2026, 10, 21, 8, 0, tzinfo=UTC)
+    rows, receipts = collect_macro_releases(now, MacroSourceConfig(fetch_text=fetch, include_census_schedule=True))
+    by_id = {row["event_id"]: row for row in rows}
+    assert by_id["US:CENSUS:HOUSING_STARTS:2026-10-20"]["actual"] == -5.2
+    assert by_id["US:CENSUS:RETAIL_SALES:2026-10-15"]["source_status"] == "LIVE_OK"
+    receipt = next(r for r in receipts if r.get("source") == "CENSUS_ECONOMIC_BRIEFING_ROOM")
+    assert receipt["status"] == "OK" and receipt["row_count"] == 3
+    assert receipt["raw_sha256"] == hashlib.sha256(_CENSUS_FEED.encode()).hexdigest()
+    store = MacroReleaseStore(tmp_path / "macro_releases.sqlite3")
+    store.capture(rows, receipts)
+    kept = {row["event_id"]: row for row in store.latest(None, None)}
+    assert kept["US:CENSUS:HOUSING_STARTS:2026-10-20"]["actual"] == -5.2
+    assert kept["US:CENSUS:HOUSING_STARTS:2026-10-20"]["actual_source"] == "CENSUS_ECONOMIC_BRIEFING_ROOM"
+
+    def feed_down(url: str) -> str:
+        if url.endswith("indicator.xml"):
+            raise TimeoutError("no route")
+        return fetch(url)
+
+    rows, receipts = collect_macro_releases(now, MacroSourceConfig(fetch_text=feed_down, include_census_schedule=True))
+    assert not any(row.get("actual_source") == "CENSUS_ECONOMIC_BRIEFING_ROOM" for row in rows)
+    assert next(r for r in receipts if r.get("source") == "CENSUS")["status"] == "OK"   # 일정은 그대로
+    failed = next(r for r in receipts if r.get("source") == "CENSUS_ECONOMIC_BRIEFING_ROOM")
+    assert failed["status"] == "ERROR" and failed["error_type"] == "TimeoutError"
+
