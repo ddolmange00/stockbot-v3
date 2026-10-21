@@ -194,4 +194,25 @@
     padding-bottom: 0;
     font-size: var(--fs-12);
   }
+
+  /* 폰 밀도(mobile.css 와 같은 경계) — 위 선 뒤 10px · 머리 아래 8px. */
+  @media (max-width: 760px) {
+    .zone {
+      padding-top: 10px;
+    }
+
+    .zh {
+      column-gap: 10px;
+      margin-bottom: 8px;
+    }
+
+    .meta {
+      flex-basis: 160px;
+      line-height: 16px;
+    }
+
+    .act {
+      font-size: var(--fs-12);
+    }
+  }
 </style>

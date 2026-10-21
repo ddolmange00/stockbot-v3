@@ -521,7 +521,7 @@
   /* 폰: 테이프 줄(40px)을 꽉 채워 누름 영역 40px. */
   @media (max-width: 760px) {
     .item {
-      height: 40px;
+      height: 34px;
     }
   }
 

@@ -1,0 +1,66 @@
+/*
+ * 폰 전용 밀도 층(≤ 760px — 데스크의 폰 경계와 같은 값). 정민님 2026-10-21 "모바일 페이지화면 … 글자 줄이던가 밀도 높히던가 깔끔하게".
+ * 데스크 폭(> 760px)은 이 파일의 어떤 규칙도 받지 않는다. 크기 토큰을 한 곳에서 줄여 모든 페이지가 함께 촘촘해지고,
+ * 구조가 바뀌어야 하는 곳(표 → 줄 쌓기)은 각 컴포넌트의 폰 규칙이 맡는다.
+ * 기준: 본문 14 · 표 13 · 보조 12 · 구획 제목 15 · 줄 간격 1.4 · 여백 8/12.
+ */
+@media (max-width: 760px) {
+  :root {
+    --fs-body: 14px;
+    --fs-aux: 12px;
+    --fs-h1: 17px;
+    --fs-h2: 14px;
+    --fs-lead: 14px;
+    --fs-15: 14px;
+    --fs-16: 15px;
+    --fs-18: 15px;
+    --fs-20: 17px;
+    --fs-24: 20px;
+    --fs-32: 26px;
+
+    --sp-16: 12px;
+    --sp-24: 16px;
+    --sp-32: 20px;
+    --gutter: 12px;
+
+    --subtab-h: 36px;
+    --topbar-h: 44px;
+    --tabbar-h: 54px;
+  }
+
+  body {
+    line-height: 1.4;
+  }
+
+  .ds-lead {
+    margin: 8px 0 10px;
+    line-height: 1.4;
+  }
+
+  .ds-zh {
+    gap: 8px;
+    margin-bottom: 6px;
+    flex-wrap: wrap;
+  }
+
+  .ds-tb th {
+    padding: 0 8px 4px 0;
+  }
+
+  .ds-tb td {
+    padding: 4px 8px 4px 0;
+  }
+
+  .ds-kv .v {
+    font-size: 15px;
+  }
+
+  /* 긴 보조 문장은 두 줄에서 접는다(눌러서 펼치는 값이 아닌 곳만 — 주 값·사유 코드에는 쓰지 않는다). */
+  .m-clamp {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+  }
+}

@@ -417,7 +417,12 @@
     main {
       max-width: 100vw;
       overflow-x: clip;
-      padding: var(--sp-16) var(--sp-16) calc(var(--tabbar-h) + 24px + env(safe-area-inset-bottom, 0px));
+      padding: 10px 12px calc(var(--tabbar-h) + 24px + env(safe-area-inset-bottom, 0px));
+    }
+
+    /* 접힌 주문 상자(탭 바 위에 떠 있는 알약, OrderTicket .dock)가 있으면 그 높이만큼 더 내려 마지막 줄이 가려지지 않게. */
+    main:has(:global(.dock)) {
+      padding-bottom: calc(var(--tabbar-h) + 84px + env(safe-area-inset-bottom, 0px));
     }
 
     .skel-grid {
