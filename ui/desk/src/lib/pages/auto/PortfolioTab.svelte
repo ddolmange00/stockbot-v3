@@ -218,15 +218,15 @@
                   <th class="num">수량</th>
                   <th class="num" use:tip={'보유 = 평단, 체결 전 = 진입 지정가'}>평단 · 지정가</th>
                   <th class="num" use:tip={'러너 기준가 — 밑 글자는 그 값의 나이'}>현재가</th>
-                  <th class="num" use:tip={'러너 표시 평가 — 가정 청산 수수료를 뺀 값'}>평가손익</th>
-                  <th class="num" use:tip={'원가 대비(청산 수수료 뺌) — 체결 전 로트는 진입 지정가까지 거리'}>수익률</th>
+                  <th class="num" use:tip={'러너 표시 평가 — 진입 수수료와 가정 청산 수수료를 뺀 값'}>평가손익</th>
+                  <th class="num" use:tip={'원가(평단 × 수량) 대비, 진입 · 가정 청산 수수료 뺌 — 체결 전 로트는 진입 지정가까지 거리'}>수익률</th>
                   <th class="num" use:tip={riskData?.rules.strength ?? null}>오늘</th>
                   <th class="num" use:tip={riskData?.rules.strength ?? null}>지수 대비</th>
                   <th class="num" use:tip={riskData?.rules.strength ?? null}>섹터 대비</th>
                   <th class="num" use:tip={riskData?.rules.beta ?? null}>베타</th>
                   <th class="num" use:tip={'걸린 손절 — 최초 손절 · 무효선 · 상향 사유는 툴팁'}>손절</th>
                   <th use:tip={'남은 사다리 다리 · 불타기 · 본진입(계획 · 걸림)과 익절선'}>다음 주문</th>
-                  <th class="num" use:tip={'평가 비중(평가액 ÷ NAV)'}>비중</th>
+                  <th class="num" use:tip={riskData?.rules.sector ?? '평가 비중 — 평가액 ÷ 평가된 보유 합'}>비중</th>
                 </tr>
               </thead>
               <tbody>
@@ -238,13 +238,13 @@
                     </td>
                     <td class="st st-{l.status.tone}" data-l="상태" use:tip={l.status.tip}>{l.status.text}</td>
                     <td class="num tnum" class:empty={!l.qty.text} data-l="수량" use:tip={l.qty.tip}>{l.qty.text}</td>
-                    <td class="num tnum" data-l={l.price.limit ? '지정가' : '평단'} use:tip={l.price.tip}>{l.price.text}{#if l.price.limit}<span class="sub">지정가</span>{/if}</td>
+                    <td class="num tnum" data-l={l.price.limit ? '지정가' : '평단'} use:tip={l.price.tip}>{l.price.text}{#if l.price.limit}<span class="sub lbl">지정가</span>{/if}</td>
                     <td class="num tnum" class:stale={l.mark.stale} class:empty={!l.mark.text} data-l="현재가" use:tip={l.mark.tip}>{l.mark.text}{#if l.mark.age}<span class="sub">{l.mark.age}</span>{/if}</td>
                     {#if l.held}
                       <td class="num tnum dir-{l.pnl.dir}" class:empty={!l.pnl.text} data-l="평가손익" use:tip={l.pnl.tip}>{l.pnl.text}</td>
                       <td class="num tnum dir-{l.pnlPct.dir}" class:empty={!l.pnlPct.text} data-l="수익률" use:tip={l.pnlPct.tip}>{l.pnlPct.text}</td>
                     {:else}
-                      <td class="num tnum gap" colspan="2" class:empty={!l.entryGap?.text} data-l="진입까지" use:tip={l.entryGap?.tip ?? null}>{#if l.entryGap?.text}<span class="k">진입까지</span> {l.entryGap.text}{/if}</td>
+                      <td class="num tnum gap" colspan="2" class:empty={!l.entryGap?.text} data-l="진입까지" use:tip={l.entryGap?.tip ?? null}>{#if l.entryGap?.text}<span class="k lbl">진입까지</span> {l.entryGap.text}{/if}</td>
                     {/if}
                     <td class="num tnum dir-{l.today.dir}" class:empty={!l.today.text && !l.today.sub} data-l="오늘" use:tip={l.today.tip}>{l.today.text}{#if l.today.sub}<span class="sub">{l.today.sub}</span>{/if}</td>
                     <td class="num tnum dir-{l.vsIndex.dir}" class:empty={!l.vsIndex.text} data-l="지수 대비" use:tip={l.vsIndex.tip}>{l.vsIndex.text}</td>
@@ -601,6 +601,11 @@
 
     .hold .ln + .ln::before {
       content: ' · ';
+    }
+
+    /* 칸 이름(data-l)이 이미 앞에 붙는다 — 칸 안의 같은 말은 숨긴다. */
+    .hold .lbl {
+      display: none;
     }
   }
 

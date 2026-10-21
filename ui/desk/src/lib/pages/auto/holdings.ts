@@ -1,9 +1,11 @@
 /**
  * 자동매매 › 포트폴리오의 보유 · 주문 한 표(정민님 10-22 — "보유 · 주문 표가 셋으로 나뉘어 같은 종목을 되풀이", 계좌마다 표 하나).
  * 원천 셋을 로트(`position_id`) 한 줄로 잇는다 — 값은 서버 것 그대로, 여기서는 줄을 잇고 칸 글자를 고를 뿐이다:
- * - `ui.runtime_portfolio.v1` holdings — 로트 · 수량 · 평단(체결 전이면 진입 지정가) · 러너 기준가 · 평가손익 · 수익률(원가 대비, 청산 수수료 뺌) ·
+ * - `ui.runtime_portfolio.v1` holdings — 로트 · 수량 · 평단(체결 전이면 진입 지정가) · 러너 기준가 · 평가손익 · 수익률(원가 = 평단 × 수량 대비,
+ *   진입 수수료와 가정 청산 수수료를 뺀 값) ·
  *   손절 · 무효선 · 손절 상향 · 익절선.
- * - `ui.portfolio_risk.v1` holdings — 종목(`instrument_id`)의 평가 비중 · 오늘 % · 지수 대비 · 섹터 대비 · 베타 · 오늘 손익(기여). 한 종목에
+ * - `ui.portfolio_risk.v1` holdings — 종목(`instrument_id`)의 평가 비중(평가액 ÷ 평가된 보유 합) · 오늘 % · 지수 대비 · 섹터 대비 · 베타 ·
+ *   오늘 손익(기여). 한 종목에
  *   로트가 여럿이면 첫 보유 로트 줄에만(같은 사실을 두 번 보이지 않는다).
  * - `ui.scenario_board.v1?rows=LOT` — 로트의 다음 주문(계획 · 걸린 사다리 다리 · 불타기 · 본진입)과 체결 전 로트의 진입 지정가까지 거리(서버 bp).
  * 체결 전 로트(서버 `held = false`)는 손익 칸을 비운다 — 수량 0 인 로트에 평가가 실려 와도 보이지 않는다(그 값은 보유가 아니다).
@@ -174,7 +176,7 @@ function riskCells(r: RiskHolding | null, whyNone: string, d: PortfolioRiskData 
     },
     weight: {
       text: r.weight_bp !== null ? shareText(r.weight_bp) : '',
-      tip: r.weight_bp === null ? (r.weight_bp_blank_reason ?? NO_REASON) : `평가 비중(평가액 ${priceText(String(r.market_value))} ÷ NAV)`,
+      tip: r.weight_bp === null ? (r.weight_bp_blank_reason ?? NO_REASON) : `평가 비중 — 평가액 ${priceText(String(r.market_value))} ÷ 평가된 보유 합`,
     },
     weightBp: r.weight_bp,
   };
@@ -217,13 +219,13 @@ export function holdingLines(
         ? {
             text: plus(v.unrealized_net),
             dir: decimalDirection(v.unrealized_net),
-            tip: [`평가손익 ${v.unrealized_net}(서버 값)`, v.unrealized_gross ? `수수료 전 ${plus(v.unrealized_gross)}` : null, v.close_fee ? `가정 청산 수수료 ${priceText(v.close_fee)} 뺌` : null].filter(Boolean).join(' · '),
+            tip: [`평가손익 ${v.unrealized_net}(서버 값 — 진입 수수료와 가정 청산 수수료를 뺌)`, v.unrealized_gross ? `수수료 전 ${plus(v.unrealized_gross)}` : null, v.close_fee ? `가정 청산 수수료 ${priceText(v.close_fee)}` : null].filter(Boolean).join(' · '),
           }
         : { ...EMPTY_DIR, tip: v?.blank_reason ?? '러너가 이 로트의 평가를 게시하지 않음' };
     const pnlPct: DirCell = !held
       ? EMPTY_DIR
       : v && v.unrealized_net_bp_of_cost !== null
-        ? { text: bpText(v.unrealized_net_bp_of_cost) ?? '', dir: numDir(v.unrealized_net_bp_of_cost), tip: `원가(평단 × 수량 + 매수 수수료) 대비 · 청산 수수료 뺌${v.r_multiple_bp !== null ? ` · R ${signed(v.r_multiple_bp / 100)}` : ''}` }
+        ? { text: bpText(v.unrealized_net_bp_of_cost) ?? '', dir: numDir(v.unrealized_net_bp_of_cost), tip: `원가(평단 × 수량) 대비 · 진입 수수료와 가정 청산 수수료를 뺀 손익${v.r_multiple_bp !== null ? ` · R ${signed(v.r_multiple_bp / 100)}` : ''}` }
         : { ...EMPTY_DIR, tip: v?.blank_reason ?? v?.r_blank_reason ?? '러너가 이 로트의 평가를 게시하지 않음' };
     const entryGap: Cell | null = held
       ? null
