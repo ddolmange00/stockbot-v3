@@ -234,7 +234,10 @@ fn a_us_order_row_states_its_cumulative_and_never_a_cancel_or_refusal() {
     assert_eq!((order.ord_qty, order.tot_ccld_qty), (3, 2));
     assert_eq!(order.pdno, "AAPL");
     assert_eq!(order.org_no.as_deref(), Some("01790"));
-    assert_eq!(order.avg_prvs, KisDecimal::parse("187.23"));
+    assert_eq!(
+        order.avg_prvs.and_then(|avg| avg.units_at(US_PRICE_SCALE)),
+        Some(1_872_300)
+    );
     assert_eq!(order.cncl_yn, "");
     assert_eq!(order.rjct_qty, None);
     // A row without the US quantities is no row (the KR names do not stand
