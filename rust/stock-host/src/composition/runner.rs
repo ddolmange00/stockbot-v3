@@ -4862,6 +4862,22 @@ impl Runner {
             let Some(draft) = drafts.iter().find(|draft| &draft.candidate_id == candidate) else {
                 continue;
             };
+            // FIX-1021 A3: a planning-pass draft is not held — its decision is the pass's own, never
+            // recorded while it waits, so a re-injected copy would name a parent its run never
+            // recorded. It goes back to waiting and the pass drafts it afresh on a later tick.
+            if draft
+                .notes
+                .iter()
+                .any(|(note, _)| *note == super::plan::RESTING_DRAFT)
+            {
+                self.truth_holds.remove(candidate.as_str());
+                self.pass_seen
+                    .retain(|(_, seen), _| seen.as_str() != candidate.as_str());
+                if let Err(error) = self.scan.release_trigger(candidate, TRUTH_HOLD_ENDED, at) {
+                    report.refuse("scan.release_trigger", error.code(), &error);
+                }
+                continue;
+            }
             let previous = self.truth_holds.get(candidate.as_str());
             let since_ns = previous.map_or(now_ns, |hold| hold.since_ns);
             let view = views
