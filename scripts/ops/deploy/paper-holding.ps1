@@ -12,7 +12,10 @@
 # status file that cannot be read, or a database that cannot be read refuses.
 # Holdings: open_positions rows with qty_raw <> 0 (a closed lot keeps its row at zero shares, packages.rs OPEN_LOTS)
 # and open_orders rows not FILLED / CANCELLED / REJECTED (sealed orders keep their rows; UNKNOWN_RECOVERY counts as
-# working), read from runtime.sqlite with mode=ro by the given python (outside the repository).
+# working), read from runtime.sqlite with mode=ro by the given python (outside the repository). The broker's own
+# answer counts too: an execution_truth row whose position_qty is not zero is a holding even with no lot - 2026-10-21
+# KR-PAPER-1 held 38 shares 068270 filled through daily-order reconciliation alone (unattributed, no lot), and the
+# open_positions reading alone said "no holding".
 # Returns the reason to refuse, or $null.
 function Get-PaperHoldingReason([string]$StateDirWin, [string]$Python, [string]$ShadowConfig) {
     try { $cfg = [System.IO.File]::ReadAllText($ShadowConfig) | ConvertFrom-Json }
@@ -44,6 +47,9 @@ acc = [$list]
 q = ",".join("?" * len(acc))
 pos = c.execute(f"SELECT account_id, count(*) FROM open_positions WHERE account_id IN ({q}) AND qty_raw <> 0 GROUP BY 1", acc).fetchall()
 odr = c.execute(f"SELECT account_id, count(*) FROM open_orders WHERE account_id IN ({q}) AND state NOT IN ('FILLED', 'CANCELLED', 'REJECTED') GROUP BY 1", acc).fetchall()
+brk = c.execute(f"SELECT account_id, count(*) FROM execution_truth WHERE account_id IN ({q}) AND COALESCE(json_extract(evidence_json, '$.position_qty.raw'), 0) <> 0 GROUP BY 1", acc).fetchall()
+seen = {a for a, _ in pos}
+pos = pos + [[a, n] for a, n in brk if a not in seen]
 print(json.dumps({"positions": pos, "orders": odr}))
 "@
     try {
