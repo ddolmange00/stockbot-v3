@@ -140,6 +140,8 @@ export interface OptionExpiry {
   max_oi_put: OptionMaxOi;
   put_call_volume: OptionRatio;
   put_call_oi: OptionRatio;
+  /** 콜 미결제 합이 적어 비율 표본이 적은 월물(서버 표지 — 계산은 그대로). 표지를 싣지 않는 이전 서버면 null. */
+  thin_sample: boolean | null;
 }
 
 /** 체인 표의 한 옆 칸. 그날 KRX 행이 없으면 `listed = false`. */
@@ -350,6 +352,7 @@ export function parseK200Options(value: unknown, path: string): K200Options {
         max_oi_put: maxOi(has(e, 'max_oi_put', p), `${p}.max_oi_put`),
         put_call_volume: ratio(has(e, 'put_call_volume', p), `${p}.put_call_volume`),
         put_call_oi: ratio(has(e, 'put_call_oi', p), `${p}.put_call_oi`),
+        thin_sample: boolOrNull(opt(e, 'thin_sample') ?? null, `${p}.thin_sample`),
       };
     }),
     chains: list(has(o, 'chains', path), `${path}.chains`, (v, p) => {

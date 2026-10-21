@@ -1,15 +1,18 @@
 <script lang="ts">
   /**
-   * K200 옵션 구획(DESK-1018 §3.5 C5 · §5.6) — 매크로 패널 안. KRX 일별 월물 정규장의 풋/콜(거래량 · 미결제약정) 한 줄 → 월물별 표
-   * (등가격 행사가 · 콜/풋 내재변동성 · 최대 미결제 행사가 · 월물 풋/콜) → 출처 "한국거래소 통계정보"(KRX 약관 제10조③ — 이 값을 보이는
-   * 화면마다). 계산은 서버(`surface_http/options_chain.rs`) — 화면은 숫자 표기와 배치만, 새 판정 없음. 값이 없으면 "—" + 사유 점.
+   * K200 옵션 구획(DESK-1018 §3.5 C5 · §5.6 · FIX-1021 B7 — 정민님 10-21 "옵션은 왜 그냥 표만 띡 나오냐") — 매크로 패널 · 브리핑 옵션 구역 안.
+   * 위에서부터: 기준 · 코스피 200 · 풋/콜(거래량 · 미결제) 한 줄 → 근월 행사가별 미결제 막대(콜 위 · 풋 아래, 등가격 표지) · 등가격 IV
+   * 기간구조 선(콜 실선 · 풋 점선) → 월물 표(등가격 · 콜/풋 IV — 빈 칸은 서버 사유 문장 · 최대 미결제 행사가와 그 수량 · 풋/콜 미결제,
+   * 표본 적은 월물 표지) → 출처 "한국거래소 통계정보"(KRX 약관 제10조③ — 이 값을 보이는 화면마다). 값 · 판정은 서버
+   * (`surface_http/options_chain.rs`), 화면은 막대 높이 · 선 자리(`k200View.ts`)와 표기만. 옛 '미결제 상위 행사가' 표(K200OiTop)는 막대가 대신한다.
    */
-  import { expiryText, type K200Options, type OptionMaxOi, type OptionRatio } from '../../data/macroPanel';
+  import { expiryText, type K200Options, type OptionRatio } from '../../data/macroPanel';
   import { kstStamp } from '../../format';
   import { say } from '../../glossary';
   import { now } from '../../now.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import Mark from '../../widgets/state/Mark.svelte';
+  import { ivBlank, ivTerm, oiBars } from './k200View';
 
   let { k, rule = null }: { k: K200Options; rule?: string | null } = $props();
 
@@ -18,13 +21,18 @@
   const count = (v: number) => v.toLocaleString('ko-KR');
   const ratioTip = (r: OptionRatio, what: string) =>
     `풋 ${what} ${count(r.put)} ÷ 콜 ${what} ${count(r.call)}${r.rows_without_value > 0 ? ` · 값이 빈 행 ${r.rows_without_value}개는 더하지 않음` : ''}`;
-  const oiTip = (m: OptionMaxOi) => (m.open_interest === null ? null : `미결제약정 ${count(m.open_interest)}계약`);
   /** 한 줄 요약의 두 비율(거래량 · 미결제약정) — 서버 값 그대로. */
   const ratios = $derived([
     { what: '거래량', r: k.put_call_volume, why: k.put_call_volume_blank_reason },
     { what: '미결제', r: k.put_call_oi, why: k.put_call_oi_blank_reason },
   ]);
   const staleReason = $derived(`${k.session ?? '기준일 없음'} 값 — ${say('macroStaleRule', k.stale_rule, k.stale_rule ?? '판정 규칙 없음')}`);
+  const front = $derived(k.chains[0] ?? null);
+  const bars = $derived(oiBars(front));
+  const term = $derived(ivTerm(k.expiries));
+  const short = (expiry: string) => `${Number(expiry.slice(4, 6))}월물`;
+  const barTip = (b: { strike: number; call: number | null; put: number | null; callWhy: string | null; putWhy: string | null; atm: boolean }) =>
+    `행사가 ${strike(b.strike)}${b.atm ? ' · 등가격' : ''}\n콜 미결제 ${b.call === null ? (b.callWhy ?? '값 없음') : `${count(b.call)}계약`}\n풋 미결제 ${b.put === null ? (b.putWhy ?? '값 없음') : `${count(b.put)}계약`}`;
 </script>
 
 <div class="k200">
@@ -52,6 +60,55 @@
         </span>
       {/each}
     </p>
+
+    <div class="charts">
+      <figure class="oi" aria-label="근월 행사가별 미결제약정">
+        <figcaption>
+          <span class="cap">{front ? `${expiryText(front.expiry)} 행사가별 미결제` : '근월 행사가별 미결제'}</span>
+          <span class="leg"><i class="sw call" aria-hidden="true"></i>콜 위 <i class="sw put" aria-hidden="true"></i>풋 아래 <i class="sw atm" aria-hidden="true"></i>등가격</span>
+        </figcaption>
+        {#if bars && bars.max !== null}
+          <div class="scale tnum"><span>막대 끝 = {count(bars.max)}계약(이 월물 최대)</span></div>
+          <div class="bars" style:--n={bars.bars.length} role="img" aria-label="콜 · 풋 미결제약정, 행사가 {strike(bars.bars[0].strike)}–{strike(bars.bars[bars.bars.length - 1].strike)}">
+            {#each bars.bars as b, i (b.strike)}
+              <div class="col" class:atm={b.atm} use:tip={barTip(b)}>
+                <span class="up">{#if b.callH !== null}<i class="bar call" style:height="{Math.max(1, b.callH * 100)}%"></i>{/if}</span>
+                <span class="mid" aria-hidden="true"></span>
+                <span class="dn">{#if b.putH !== null}<i class="bar put" style:height="{Math.max(1, b.putH * 100)}%"></i>{/if}</span>
+                <span class="lb tnum">{b.atm || i % bars.labelEvery === 0 ? strike(b.strike) : ''}</span>
+              </div>
+            {/each}
+          </div>
+        {:else}
+          <p class="dim">{front?.rows_blank_reason ?? (front ? '행사가 미결제 값 없음' : '근월 체인 없음')}</p>
+        {/if}
+      </figure>
+
+      <figure class="term" aria-label="등가격 내재변동성 기간구조">
+        <figcaption>
+          <span class="cap">등가격 IV 기간구조</span>
+          <span class="leg"><i class="ln call" aria-hidden="true"></i>콜 <i class="ln put" aria-hidden="true"></i>풋</span>
+        </figcaption>
+        {#if term}
+          <div class="plot">
+            <span class="yl hi tnum">{n2(term.hi)}</span>
+            <span class="yl lo tnum">{n2(term.lo)}</span>
+            <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="월물별 등가격 콜 · 풋 IV — {term.points.map((p) => `${short(p.expiry)} 콜 ${p.call === null ? '없음' : n2(p.call)} 풋 ${p.put === null ? '없음' : n2(p.put)}`).join(', ')}">
+              <path class="call" d={term.callPath} vector-effect="non-scaling-stroke" />
+              <path class="put" d={term.putPath} vector-effect="non-scaling-stroke" />
+            </svg>
+            {#each term.points as p (p.expiry)}
+              {#if p.callY !== null}<span class="dot call" style:left="{p.x * 100}%" style:top="{100 - p.callY * 100}%" use:tip={`${expiryText(p.expiry)} 콜 IV ${n2(p.call ?? 0)}`}></span>{/if}
+              {#if p.putY !== null}<span class="dot put" style:left="{p.x * 100}%" style:top="{100 - p.putY * 100}%" use:tip={`${expiryText(p.expiry)} 풋 IV ${n2(p.put ?? 0)}`}></span>{/if}
+            {/each}
+          </div>
+          <div class="xl tnum">{#each term.points as p (p.expiry)}<span style:left="{p.x * 100}%">{short(p.expiry)}</span>{/each}</div>
+        {:else}
+          <p class="dim">IV 값이 둘 미만 — 선을 그릴 수 없음(빈 까닭은 아래 표)</p>
+        {/if}
+      </figure>
+    </div>
+
     {#if k.expiries.length > 0}
       <div class="rows">
         <table>
@@ -68,24 +125,25 @@
           </thead>
           <tbody>
             {#each k.expiries as e (e.expiry)}
+              {@const iv = ivBlank(e)}
               <tr>
-                <th scope="row">{expiryText(e.expiry)}</th>
+                <th scope="row">{expiryText(e.expiry)}{#if e.thin_sample}<span class="thin" use:tip={'콜 미결제 합이 적은 월물 — 풋/콜 비율은 서버가 그대로 계산했지만 표본이 적다'}>표본 적음</span>{/if}</th>
                 <td class="r tnum">
                   {#if e.atm_strike === null}<Mark reason={e.atm_strike_blank_reason ?? '등가격 없음'} tone="muted" label="등가격 행사가" text="—" />{:else}{strike(e.atm_strike)}{/if}
                 </td>
-                <td class="r tnum">
-                  {#if e.call_iv === null}<Mark reason={e.call_iv_blank_reason ?? '값 없음'} tone="muted" label="콜 IV" text="—" />{:else}{n2(e.call_iv)}{/if}
-                </td>
-                <td class="r tnum">
-                  {#if e.put_iv === null}<Mark reason={e.put_iv_blank_reason ?? '값 없음'} tone="muted" label="풋 IV" text="—" />{:else}{n2(e.put_iv)}{/if}
-                </td>
+                {#if iv.both !== null}
+                  <td class="why" colspan="2">{iv.both}</td>
+                {:else}
+                  <td class="r tnum" class:why={iv.call !== null}>{iv.call ?? n2(e.call_iv ?? 0)}</td>
+                  <td class="r tnum" class:why={iv.put !== null}>{iv.put ?? n2(e.put_iv ?? 0)}</td>
+                {/if}
                 {#each [e.max_oi_call, e.max_oi_put] as m, i (i)}
-                  <td class="r tnum" use:tip={oiTip(m)}>
-                    {#if m.strike === null}<Mark reason={m.strike_blank_reason ?? '미결제 없음'} tone="muted" label="최대 미결제 행사가" text="—" />{:else}{strike(m.strike)}{/if}
+                  <td class="r tnum">
+                    {#if m.strike === null}<Mark reason={m.strike_blank_reason ?? '미결제 없음'} tone="muted" label="최대 미결제 행사가" text="—" />{:else}{strike(m.strike)}{#if m.open_interest !== null}<span class="qty"> · {count(m.open_interest)}계약</span>{/if}{/if}
                   </td>
                 {/each}
                 <td class="r tnum" use:tip={e.put_call_oi.value === null ? null : ratioTip(e.put_call_oi, '미결제')}>
-                  {#if e.put_call_oi.value === null}<Mark reason={e.put_call_oi.value_blank_reason ?? '비율 없음'} tone="muted" label="풋/콜 미결제" text="—" />{:else}{n2(e.put_call_oi.value)}{/if}
+                  {#if e.put_call_oi.value === null}<Mark reason={e.put_call_oi.value_blank_reason ?? '비율 없음'} tone="muted" label="풋/콜 미결제" text="—" />{:else}<span class:dim={e.thin_sample === true}>{n2(e.put_call_oi.value)}</span>{/if}
                 </td>
               </tr>
             {/each}
@@ -126,6 +184,205 @@
     color: var(--ink3);
     font-size: var(--fs-12);
   }
+
+  /* 그림 둘 — 넓으면 나란히(막대 3 : 선 2), 좁으면 위아래. 상자 없이 캡션 + 가는 기준선만. */
+  .charts {
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    gap: var(--sp-16) var(--sp-24);
+    margin: 0 0 var(--sp-16);
+  }
+  figure {
+    margin: 0;
+    min-width: 0;
+  }
+  figcaption {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 4px 12px;
+    margin-bottom: var(--sp-8);
+    font-size: var(--fs-12);
+    color: var(--ink2);
+  }
+  .cap {
+    color: var(--ink);
+  }
+  .leg {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--ink3);
+  }
+  .sw {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
+  }
+  .sw.call {
+    background: var(--ink2);
+  }
+  .sw.put {
+    background: var(--ink3);
+    opacity: 0.55;
+  }
+  .sw.atm {
+    width: 2px;
+    background: var(--pt);
+  }
+  .ln {
+    display: inline-block;
+    width: 14px;
+    height: 0;
+    border-top: 1.5px solid var(--ink);
+  }
+  .ln.put {
+    border-top-style: dashed;
+    border-top-color: var(--ink2);
+  }
+
+  /* 행사가별 미결제 — 가운데 기준선 위 = 콜, 아래 = 풋(같은 눈금), 등가격 열은 강조색 세로선. */
+  .scale {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+    margin-bottom: 2px;
+  }
+  .bars {
+    display: grid;
+    grid-template-columns: repeat(var(--n), minmax(6px, 1fr));
+    gap: 2px;
+    height: 168px;
+    padding-bottom: 18px;
+  }
+  .col {
+    position: relative;
+    display: grid;
+    grid-template-rows: 1fr 1px 1fr;
+    min-width: 0;
+  }
+  .col:hover {
+    background: var(--s1);
+  }
+  .col.atm::before {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    background: var(--pt);
+    opacity: 0.7;
+  }
+  .up,
+  .dn {
+    position: relative;
+    display: flex;
+    justify-content: center;
+  }
+  .up {
+    align-items: flex-end;
+  }
+  .dn {
+    align-items: flex-start;
+  }
+  .mid {
+    background: var(--line2);
+  }
+  .bar {
+    display: block;
+    width: 70%;
+    min-width: 3px;
+  }
+  .bar.call {
+    background: var(--ink2);
+    border-radius: 2px 2px 0 0;
+  }
+  .bar.put {
+    background: var(--ink3);
+    opacity: 0.55;
+    border-radius: 0 0 2px 2px;
+  }
+  .lb {
+    position: absolute;
+    left: 50%;
+    bottom: -18px;
+    transform: translateX(-50%);
+    font-size: 11px;
+    color: var(--ink3);
+    white-space: nowrap;
+  }
+  .col.atm .lb {
+    color: var(--ink);
+  }
+
+  /* IV 기간구조 — 0–100 상자에 선, 점 · 이름표는 같은 자리의 HTML(글자가 늘어나지 않게). */
+  .plot {
+    position: relative;
+    height: 132px;
+    margin-left: 44px;
+    border-left: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+  }
+  .plot svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+  }
+  .plot path {
+    fill: none;
+    stroke-width: 1.5;
+  }
+  .plot path.call {
+    stroke: var(--ink);
+  }
+  .plot path.put {
+    stroke: var(--ink2);
+    stroke-dasharray: 4 3;
+  }
+  .dot {
+    position: absolute;
+    width: 7px;
+    height: 7px;
+    margin: -3.5px 0 0 -3.5px;
+    border-radius: 50%;
+  }
+  .dot.call {
+    background: var(--ink);
+  }
+  .dot.put {
+    background: var(--bg);
+    border: 1.5px solid var(--ink2);
+  }
+  .yl {
+    position: absolute;
+    left: -44px;
+    width: 40px;
+    text-align: right;
+    font-size: 11px;
+    color: var(--ink3);
+  }
+  .yl.hi {
+    top: -6px;
+  }
+  .yl.lo {
+    bottom: -6px;
+  }
+  .xl {
+    position: relative;
+    height: 16px;
+    margin: 4px 0 0 44px;
+  }
+  .xl span {
+    position: absolute;
+    transform: translateX(-50%);
+    font-size: 11px;
+    color: var(--ink3);
+    white-space: nowrap;
+  }
+
   .rows {
     overflow-x: auto;
   }
@@ -151,6 +408,21 @@
     padding: 3px var(--sp-4);
     white-space: nowrap;
   }
+  td.why {
+    white-space: normal;
+    max-width: 32ch;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+    text-align: left;
+  }
+  .qty {
+    color: var(--ink3);
+  }
+  .thin {
+    margin-left: 6px;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
   .r {
     text-align: right;
   }
@@ -160,5 +432,11 @@
 
   .note.warn {
     color: var(--warn);
+  }
+
+  @media (max-width: 900px) {
+    .charts {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 </style>

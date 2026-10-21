@@ -107,6 +107,7 @@ export const K200_OPTIONS = {
       max_oi_put: { strike: 745, open_interest: 1200 },
       put_call_volume: ratioOf(310, 150),
       put_call_oi: ratioOf(1600, 6900),
+      thin_sample: false,
     },
     {
       expiry: '202612',
@@ -118,6 +119,8 @@ export const K200_OPTIONS = {
       max_oi_put: { strike: 745, open_interest: 500 },
       put_call_volume: ratioOf(40, 20),
       put_call_oi: ratioOf(500, 100),
+      // 콜 미결제 합이 적은 월물 — 서버 표본 적음 표지(FIX-1021 B7) 견본.
+      thin_sample: true,
     },
   ],
   chains: [

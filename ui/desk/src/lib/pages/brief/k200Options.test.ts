@@ -1,0 +1,96 @@
+/**
+ * K200 옵션 구획(FIX-1021 B7 — "옵션은 왜 그냥 표만 띡 나오냐") — 손 견본을 계약 가드로 읽어 서버 렌더(`svelte/server`)로 그린다.
+ * 근월 행사가별 미결제 막대(콜 · 풋) · 등가격 IV 기간구조 선 · 월물 표의 최대 미결제 행사가와 수량 · 빈 IV 의 서버 사유 · 표본 적은 월물 표지.
+ */
+import { describe, expect, it } from 'vitest';
+import { render } from 'svelte/server';
+import { fixtureTopic } from '../../fixtures/index';
+import { parseMacroPanel, type K200Options } from '../../data/macroPanel';
+import K200OptionsBlock from './K200OptionsBlock.svelte';
+import { ivBlank, ivTerm, oiBars } from './k200View';
+
+type Loose = Record<string, any>;
+const raw = (): Loose => structuredClone(fixtureTopic('a', 'macroPanel')) as Loose;
+const k200 = (r: Loose = raw()): K200Options => parseMacroPanel(r).data.k200_options;
+const html = (k: K200Options) => render(K200OptionsBlock, { props: { k } }).body;
+const text = (h: string) => h.replace(/<!--[^>]*-->/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+
+describe('K200 옵션 그림 배치(k200View)', () => {
+  it('근월 막대 = 행사가마다 콜 · 풋 미결제, 높이는 두 옆 통틀은 최댓값 대비, 빈 값은 막대 없음', () => {
+    const b = oiBars(k200().chains[0])!;
+    expect(b.max).toBe(3000);
+    expect(b.bars.map((x) => x.strike)).toEqual([745, 747.5, 750]);
+    expect(b.bars[1]).toMatchObject({ atm: true, call: 3000, callH: 1, put: 400 });
+    expect(b.bars[0].putH).toBeCloseTo(0.4);
+    // 상장되지 않은 풋 옆 — 0 막대가 아니라 막대 없음.
+    expect(b.bars[2]).toMatchObject({ put: null, putH: null });
+  });
+
+  it('체인 행이 없는 월물은 막대 없음(호출자가 서버 사유)', () => {
+    expect(oiBars(k200().chains[1])).toBeNull();
+    expect(oiBars(null)).toBeNull();
+  });
+
+  it('IV 기간구조 = 월물 순 콜 · 풋 선, 빈 값에서 끊긴다', () => {
+    const t = ivTerm(k200().expiries)!;
+    expect(t.points.map((p) => [p.expiry, p.call, p.put])).toEqual([
+      ['202611', 19.8, null],
+      ['202612', 21, 23],
+    ]);
+    expect(t.lo).toBe(19.8);
+    expect(t.hi).toBe(23);
+    expect(t.callPath).toMatch(/^M6\.00 100\.00L94\.00 /);
+    // 풋은 첫 월물이 비어 점 하나(선 시작만).
+    expect(t.putPath).toBe('M94.00 0.00');
+  });
+
+  it('빈 IV — 콜 · 풋 사유가 같으면 한 문장, 다르면 칸마다', () => {
+    const [nov] = k200().expiries;
+    expect(ivBlank(nov)).toEqual({ both: null, call: null, put: 'KRX 가 0 으로 줌 — 옵션 가격·변동성의 0 은 값이 아님' });
+    const both = { ...nov, call_iv: null, call_iv_blank_reason: '체결 없음 — 자리값 IV', put_iv: null, put_iv_blank_reason: '체결 없음 — 자리값 IV' };
+    expect(ivBlank(both)).toEqual({ both: '체결 없음 — 자리값 IV', call: null, put: null });
+  });
+});
+
+describe('K200OptionsBlock 렌더', () => {
+  it('근월 막대 · IV 기간구조 · 월물 표가 함께 — 표만 띡 나오지 않는다', () => {
+    const out = html(k200());
+    const body = text(out);
+    expect(out).toMatch(/class="bars[ "]/);
+    expect((out.match(/class="col[ "]/g) ?? []).length).toBe(3);
+    expect((out.match(/class="bar call[ "]/g) ?? []).length).toBe(3);
+    expect((out.match(/class="bar put[ "]/g) ?? []).length).toBe(2);
+    expect(body).toContain('2026년 11월물 행사가별 미결제');
+    expect(out).toContain('등가격 IV 기간구조');
+    expect(out).toMatch(/<path class="call[^"]*" d="M6\.00 100\.00L94\.00/);
+    expect(out).toContain('<table');
+  });
+
+  it('최대 미결제 행사가와 그 수량을 표에 함께 보인다', () => {
+    const body = text(html(k200()));
+    expect(body).toContain('747.5 · 3,000계약');
+    expect(body).toContain('745.0 · 1,200계약');
+  });
+
+  it('빈 IV 칸은 서버 사유 문장을 보인다(— 점만이 아님)', () => {
+    const body = text(html(k200()));
+    expect(body).toContain('KRX 가 0 으로 줌 — 옵션 가격·변동성의 0 은 값이 아님');
+  });
+
+  it('표본 적은 월물(서버 thin_sample)은 표지 — 이전 서버(표지 없음)면 아무것도 없다', () => {
+    expect(text(html(k200()))).toContain('2026년 12월물 표본 적음');
+    const r = raw();
+    for (const e of r.data.k200_options.expiries) delete e.thin_sample;
+    const k = k200(r);
+    expect(k.expiries.map((e) => e.thin_sample)).toEqual([null, null]);
+    expect(text(html(k))).not.toContain('표본 적음');
+  });
+
+  it('근월 체인 행이 없으면 막대 대신 서버 사유', () => {
+    const r = raw();
+    r.data.k200_options.chains = [r.data.k200_options.chains[1]];
+    const body = text(html(k200(r)));
+    expect(body).toContain('행사가를 지어내지 않음');
+    expect(body).not.toContain('막대 끝');
+  });
+});
