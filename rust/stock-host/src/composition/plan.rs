@@ -5227,9 +5227,13 @@ fn size_profile_ladder(
         ("ladder_profile_loss", loss, scale),
         ("ladder_profile_unit", plan.unit, scale),
     ];
-    for (label, weight) in ["ladder_weight_leg1", "ladder_weight_leg2", "ladder_weight_leg3"]
-        .into_iter()
-        .zip(&weights)
+    for (label, weight) in [
+        "ladder_weight_leg1",
+        "ladder_weight_leg2",
+        "ladder_weight_leg3",
+    ]
+    .into_iter()
+    .zip(&weights)
     {
         numbers.push((label, i128::from(*weight), 0));
     }

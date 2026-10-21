@@ -397,7 +397,9 @@ pub(super) fn ladder_leg_reached(lot: &ManagedLot, to: Price) -> Option<Price> {
     if avg.scale() != to.scale() || avg.raw() <= 0 {
         return Some(lowest);
     }
-    let bps = i128::from(stock_strategy::playbook::pm::round_trip_cost_bps(lot.market()));
+    let bps = i128::from(stock_strategy::playbook::pm::round_trip_cost_bps(
+        lot.market(),
+    ));
     let avg = i128::from(avg.raw());
     let breakeven = avg + (avg * bps + 9_999) / 10_000;
     (i128::from(to.raw()) < breakeven).then_some(lowest)
