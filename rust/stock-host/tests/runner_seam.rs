@@ -310,7 +310,8 @@ fn resting_buy(world: &mut World, intent: &str, lot: &str, adapter: &mut ScriptA
 /// MATCHED answer observed 0.0-1.9 s after the decision instant - a confirmation that
 /// lands during a tick replaces the row the tick began under. A MATCHED answer observed
 /// after the instant still admits (up to a minute ahead); one observed further ahead, or
-/// whose window closed before the instant, does not.
+/// older than five minutes at the instant (`stock_features::TRUTH_MAX_AGE_NS`), does not -
+/// the answer's own 15 s validity is no longer judged to the second.
 #[test]
 fn a_matched_answer_observed_just_after_the_decision_instant_is_fresh() {
     let mut world = World::new();
@@ -347,8 +348,15 @@ fn a_matched_answer_observed_just_after_the_decision_instant_is_fresh() {
         "an answer stamped more than a minute ahead of the decision does not admit"
     );
     assert!(
-        !fresh_at(&mut world, observed.unix_ns + 2_000_000_000),
-        "the answer's window (1 s) closed before the instant"
+        fresh_at(&mut world, observed.unix_ns + 2_000_000_000),
+        "two seconds past the answer's own validity still admits"
+    );
+    assert!(
+        !fresh_at(
+            &mut world,
+            observed.unix_ns + stock_features::TRUTH_MAX_AGE_NS + 1_000_000_000
+        ),
+        "an answer older than five minutes does not admit"
     );
 }
 

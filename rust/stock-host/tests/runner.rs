@@ -2814,7 +2814,8 @@ fn truth_pumped_inside_a_tick_commits_unfenced_and_serves_the_next_tick() {
 /// record it is `TRUTH_MISSING`; an answer valid at the decision enters.
 #[test]
 fn lapsed_or_missing_broker_truth_holds_the_trigger_then_refuses_it_and_says_which() {
-    let observed = day(9, 14, 40);
+    // Older than `TRUTH_MAX_AGE_NS` (five minutes) at the trigger: the reconcile loop went quiet.
+    let observed = day(9, 9, 0);
     let (_lake, mut rig, trigger, rows) =
         trigger_on_truth(Some((observed, RECONCILE_VALIDITY_NS)), "TRUTH_LAPSED");
     assert_eq!(trigger.entries, 0, "a lapsed answer admits no new risk");
@@ -2862,7 +2863,7 @@ fn lapsed_or_missing_broker_truth_holds_the_trigger_then_refuses_it_and_says_whi
 #[test]
 fn a_trigger_held_for_truth_enters_once_a_fresh_answer_arrives() {
     let (_lake, mut rig, trigger, _) = trigger_on_truth(
-        Some((day(9, 14, 40), RECONCILE_VALIDITY_NS)),
+        Some((day(9, 9, 0), RECONCILE_VALIDITY_NS)),
         "TRUTH_LAPSED",
     );
     assert_eq!((trigger.entries, trigger.truth_holds), (0, 1));

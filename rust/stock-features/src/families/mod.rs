@@ -18,6 +18,7 @@ mod session;
 mod setup;
 mod starter;
 mod states;
+pub use states::{TRUTH_AHEAD_NS, TRUTH_MAX_AGE_NS, truth_admits_new_risk};
 mod trend;
 mod volatility;
 pub mod volume;

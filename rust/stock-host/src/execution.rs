@@ -955,7 +955,10 @@ pub(crate) fn live_fills(
     }
     Ok(Some((scale, fills)))
 }
+/// Whether the pair's broker truth admits new risk at `now` (`stock_features::truth_admits_new_risk`):
+/// the commit admission and execd's drive judge the same rule as the planner.
 pub(crate) fn fresh(conn: &Connection, account: &str, instrument: &str, now: i64) -> Result<bool> {
-    Ok(conn.query_row("SELECT state='MATCHED' AND observed_at_ns <= ?3 AND valid_until_ns >= ?3 FROM execution_truth WHERE account_id=?1 AND instrument_id=?2",
-        rusqlite::params![account,instrument,now], |r| r.get(0)).optional()?.unwrap_or(false))
+    let row: Option<(String, i64)> = conn.query_row("SELECT state, observed_at_ns FROM execution_truth WHERE account_id=?1 AND instrument_id=?2",
+        rusqlite::params![account,instrument], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    Ok(row.is_some_and(|(state, observed_at_ns)| stock_features::truth_admits_new_risk(&state, observed_at_ns, now)))
 }

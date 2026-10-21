@@ -3,8 +3,9 @@
 //! — Replay passing an absent quote or an unobserved designation — the definition's too).
 //!
 //! * `truth_state` — the broker reconciliation row of the supply's account × the instrument (the
-//!   host's `plan.rs` `truth_condition` and the fresh set of `CapitalView`): `MATCHED` inside
-//!   `observed ≤ now ≤ valid_until` (both ends), a `MATCHED` row outside it `LAPSED`,
+//!   host's `plan.rs` `truth_condition` and the fresh set of `CapitalView`): `MATCHED` when
+//!   [`truth_admits_new_risk`] (stamped at most a minute after now, at most five minutes old), a
+//!   `MATCHED` row outside it `LAPSED`,
 //!   `DIVERGED_UNKNOWN` → `DIVERGED`, `RECOVERING`, any other state `UNREADABLE`, no row `MISSING`;
 //!   a view read without rows is no state.
 //! * `quote_state` — the runner's quote (`plan.rs` `quote_state`, decided future → age →
@@ -41,6 +42,28 @@ pub const VI_MAX_AGE_NS: i64 = 30_000_000_000;
 /// `VI_RESUME_HOLD_NS`) — the `RESUMING` span, the column key's parameter.
 pub const VI_RESUME_NS: i64 = 60_000_000_000;
 
+/// A `MATCHED` broker answer stamped up to this long after the decision instant still admits
+/// new risk: the truth table keeps each pair's latest answer only, so a renewal landing during a
+/// tick replaces the one the tick began under (2026-10-21: every afternoon `TRUTH_LAPSED` was
+/// MATCHED and stamped 0–1.9 s after its decision). The bound keeps a clock gone forward out.
+pub const TRUTH_AHEAD_NS: i64 = 60_000_000_000;
+
+/// How old a `MATCHED` broker answer may be and still admit new risk. Truth guards against a
+/// fill or manual trade the ledger never saw; a divergence turns the row `DIVERGED_UNKNOWN` /
+/// `RECOVERING` at once (blocks at any age) and the ledger's own working orders (UNKNOWN
+/// included) block the instrument, so the age only has to catch a reconcile loop that stopped
+/// answering — five minutes, not the 15 s answer validity judged to the second (owner
+/// 2026-10-21: no precise-time comparisons on the entry path).
+pub const TRUTH_MAX_AGE_NS: i64 = 300_000_000_000;
+
+/// Whether a broker answer admits new risk at `now_ns` — the one rule the planner's truth
+/// column, the runtime's capital view, its commit admission and execd's drive all use.
+pub fn truth_admits_new_risk(state: &str, observed_at_ns: i64, now_ns: i64) -> bool {
+    state == "MATCHED"
+        && observed_at_ns <= now_ns.saturating_add(TRUTH_AHEAD_NS)
+        && now_ns <= observed_at_ns.saturating_add(TRUTH_MAX_AGE_NS)
+}
+
 fn code(text: &str) -> Cell {
     Ok(Value::Code(text.to_owned()))
 }
@@ -57,9 +80,7 @@ pub(super) fn truth_state(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
         return code("MISSING");
     };
     let state = match stamp.state.as_str() {
-        "MATCHED" if stamp.observed_ns <= ctx.as_of && ctx.as_of <= stamp.valid_until_ns => {
-            "MATCHED"
-        }
+        "MATCHED" if truth_admits_new_risk("MATCHED", stamp.observed_ns, ctx.as_of) => "MATCHED",
         "MATCHED" => "LAPSED",
         "DIVERGED_UNKNOWN" => "DIVERGED",
         "RECOVERING" => "RECOVERING",
@@ -248,6 +269,7 @@ mod tests {
     use stock_strategy::eval::Column;
 
     use super::super::fixtures::lot;
+    use super::TRUTH_MAX_AGE_NS;
     use crate::anchors::Subject;
     use crate::catalogue::spec;
     use crate::sources::{
@@ -311,7 +333,11 @@ mod tests {
         };
         sources.set_broker_truth([
             (MarketId::Kr, "A".to_owned(), stamp("MATCHED", 50, 100)),
-            (MarketId::Kr, "B".to_owned(), stamp("MATCHED", 50, 99)),
+            (
+                MarketId::Kr,
+                "B".to_owned(),
+                stamp("MATCHED", 99 - TRUTH_MAX_AGE_NS, 100 - TRUTH_MAX_AGE_NS),
+            ),
             (
                 MarketId::Kr,
                 "C".to_owned(),

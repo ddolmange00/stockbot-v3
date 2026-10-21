@@ -68,6 +68,7 @@ pub use anchors::{
 };
 pub use catalogue::{CATALOGUE, ColumnKind, ColumnSpec, NumberScale, Provision, spec};
 pub use families::invalid::PULLBACK_WINDOW;
+pub use families::{TRUTH_AHEAD_NS, TRUTH_MAX_AGE_NS, truth_admits_new_risk};
 pub use families::volume;
 pub use plan::plan;
 pub use score_supply::{ScoreSupply, score_supply};
