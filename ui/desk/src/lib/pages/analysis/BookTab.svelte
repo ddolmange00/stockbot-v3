@@ -100,7 +100,7 @@
   <div class="row">
     <section class="z wide" aria-label="장중 수급 · 체결">
       <FlowIntradayPanel {market} env={flowEnv} error={flowError} pending={flowPending} onretry={onflowretry} />
-      <p class="note">체결 흐름은 대량체결만 — 전 체결 틱 목록은 라우트가 내지 않음(원천 trade_flow 는 초 단위 합, 백엔드 후속)</p>
+      <p class="note">체결 목록 미제공 · 대량체결만</p>
     </section>
 
     <div class="side">

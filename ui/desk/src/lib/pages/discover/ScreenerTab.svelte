@@ -190,14 +190,14 @@
                     <tbody>
                       {#each g.rows.slice(0, gemLimit) as r (r.code)}
                         <tr>
-                          <td>
+                          <td class="who">
                             <button type="button" class="link" onclick={(e) => overlays.open('drawer', { type: 'symbol', market, code: r.code }, { returnFocus: e.currentTarget })}>{r.name ?? r.code}</button>
                             <span class="dim mono"> {r.code}</span>
                           </td>
-                          <td>{r.grade ?? '미정'}</td>
+                          <td class="grade" data-l="등급">{r.grade ?? '미정'}</td>
                           {#each GEM_CONDITIONS as c (c)}
                             {@const x = r.conditions[c]}
-                            <td>
+                            <td class="cond" data-l={GEM_LABEL[c]}>
                               <span class:ok={x.verdict === 'MET'}>{say('gemVerdict', x.verdict, x.verdict)}</span>
                               {#if x.notes.length}<span class="why-line">{x.notes.join(' · ')}</span>{/if}
                             </td>
@@ -366,5 +366,109 @@
   .link:hover {
     text-decoration: underline;
     text-underline-offset: 3px;
+  }
+
+  /* 폰(≤ 760px): 꿀종목 표는 가로로 밀지 않고 종목마다 [이름 · 등급] / 조건 네 칸(2 × 2, 칸 이름은 칸 위에)으로 쌓는다. */
+  @media (max-width: 760px) {
+    .screener {
+      gap: 10px;
+    }
+
+    .grid {
+      row-gap: 20px;
+    }
+
+    .line {
+      font-size: var(--fs-13);
+      line-height: 1.4;
+      margin-bottom: 4px;
+    }
+
+    .note,
+    .blank {
+      font-size: var(--fs-12);
+      line-height: 1.4;
+    }
+
+    .tags {
+      font-size: var(--fs-13);
+    }
+
+    .gem-counts,
+    .rulings {
+      font-size: var(--fs-12);
+      line-height: 1.4;
+    }
+
+    .gem-counts li {
+      grid-template-columns: 4.5em minmax(0, 1fr);
+      gap: 8px;
+    }
+
+    .tbl-wrap {
+      overflow-x: visible;
+      margin-top: 4px;
+    }
+
+    .tbl {
+      min-width: 0;
+      font-size: var(--fs-13);
+    }
+
+    .tbl thead {
+      display: none;
+    }
+
+    .tbl tbody,
+    .tbl tr {
+      display: block;
+    }
+
+    .tbl tr {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 4px 12px;
+      padding: 8px 0;
+      border-top: 1px solid var(--line);
+    }
+
+    .tbl td {
+      display: block;
+      padding: 0;
+      border-top: 0;
+      min-width: 0;
+    }
+
+    .tbl td.grade {
+      text-align: right;
+      font-weight: 600;
+    }
+
+    .tbl td.grade::before {
+      content: attr(data-l) ' ';
+      font-weight: 400;
+      font-size: var(--fs-12);
+      color: var(--ink3);
+    }
+
+    .tbl td.cond::before {
+      content: attr(data-l);
+      display: block;
+      font-size: 11.5px;
+      color: var(--ink3);
+    }
+
+    .why-line {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 3;
+      line-clamp: 3;
+      overflow: hidden;
+      line-height: 1.35;
+    }
+
+    .more {
+      margin-top: 6px;
+    }
   }
 </style>
