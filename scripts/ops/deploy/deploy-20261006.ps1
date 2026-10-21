@@ -1753,6 +1753,30 @@ function Step-C-NoProcesses {
         if (-not $WhatIfPreference) { Start-Sleep -Seconds 3 }
     }
     $left = @(Get-StackProcesses)
+    # An install that starts the runner again (-ShadowStart) takes a serving stack down itself, through the audited
+    # stop (owner 2026-10-21: the lead runs installs end to end). A paper account's position or working order keeps
+    # the ops buttons' refusal (Get-PaperHoldingReason: a stop halts its protective exits) - except a position alone
+    # (no working order) while its market is shut, when no protective exit could fill anyway: the KR paper venue
+    # outside 08:00-20:00 KST on a weekday (NXT's day), or a weekend. Anything unread still refuses.
+    if ($left.Count -gt 0 -and $ShadowStart) {
+        $holding = if (Get-Command Get-PaperHoldingReason -ErrorAction SilentlyContinue) {
+            Get-PaperHoldingReason $State $VenvPy (Join-Path $DeployDir 'shadow_config.json')
+        } else { "missing $PaperHoldingScript - not stopping blind" }
+        if ($holding) {
+            $kst = [System.TimeZoneInfo]::ConvertTimeBySystemTimeZoneId((Get-Date).ToUniversalTime(), 'Korea Standard Time')
+            $weekend = $kst.DayOfWeek -eq [DayOfWeek]::Saturday -or $kst.DayOfWeek -eq [DayOfWeek]::Sunday
+            $krShut = $weekend -or $kst.Hour -lt 8 -or $kst.Hour -ge 20
+            $positionOnly = ($holding -match 'positions: KR-[A-Za-z0-9_-]+ x\d+(, KR-[A-Za-z0-9_-]+ x\d+)*; working orders: none') -or
+                            ($holding -match '^paper account\(s\) KR-[A-Za-z0-9_-]+(, KR-[A-Za-z0-9_-]+)*: the broker shows holdings')
+            Assert ($positionOnly -and $krShut) ("the runner is serving and a paper account holds risk; the install stops it only for a KR position alone while KR is shut (weekday 20:00-08:00 KST, weekend) - now {0:yyyy-MM-dd HH:mm} KST: {1}" -f $kst, $holding)
+            Log ("paper position kept across the stop - KR is shut ({0:yyyy-MM-dd HH:mm} KST): {1}" -f $kst, $holding)
+        }
+        $stopMs = 120000
+        $hit = [regex]::Match([System.IO.File]::ReadAllText('C:\stock\deploy\stockctl.toml'), '(?m)^stop_timeout_ms\s*=\s*(\d+)')
+        if ($hit.Success) { $stopMs = [int64]$hit.Groups[1].Value }
+        Assert (Stop-Stack ([int](2 * $stopMs / 1000 + 60))) 'the audited stop did not take the stack down'
+        $left = @(Get-StackProcesses)
+    }
     $jobs = @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
         Where-Object { $_.CommandLine -and $_.CommandLine -match 'desk_sections|session_brief' })
     $list = (@($left | ForEach-Object { "$($_.Name)#$($_.Pid) $($_.CommandLine)" }) + @($jobs | ForEach-Object { "python#$($_.ProcessId) $($_.CommandLine)" })) -join "`n  "
@@ -2289,6 +2313,16 @@ function Step-F-Install {
         $rows = Get-HealthRows
         Assert ($rows -match 'stockctl\.json') "the new stockctl cannot read its config: $rows"
         Log "shadow_config sha256 $shadowSha"
+    }
+    # The ops buttons run pinned copies in the admin-only C:\stock\bin\ops (register-ops-tasks.ps1); refresh them from
+    # this release, elevated as this run is (owner 2026-10-21: the lead installs without an admin prompt). Without it
+    # the shadow stop button kept the paper-holding check that missed a reconciled-only position.
+    $opsRegister = Join-Path $Repo 'scripts\ops\opsbuttons\register-ops-tasks.ps1'
+    if ((Test-Path -LiteralPath 'C:\stock\bin\ops') -and (Test-Path -LiteralPath $opsRegister)) {
+        Invoke-Change "refresh the ops buttons' pinned copies ($opsRegister -CopyOnly)" {
+            $out = & $opsRegister -CopyOnly 2>&1 | Out-String
+            Log ("ops copies: " + $out.Trim())
+        }
     }
     Set-DeployState 'bundle' $bundleFwd
 }

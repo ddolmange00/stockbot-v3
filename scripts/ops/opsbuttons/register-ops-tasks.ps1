@@ -36,7 +36,10 @@ param(
     [string]$Repo = 'C:\Users\ddolm\orca\stockbot-v3',
     [string]$OpsDir = 'C:\stock\bin\ops',
     [string]$InstalledWatchdog = 'C:\stock\bin\stack-watchdog.ps1',
-    [string]$InstalledStandalone = 'C:\stock\bin\register-collector-standalone.ps1'
+    [string]$InstalledStandalone = 'C:\stock\bin\register-collector-standalone.ps1',
+    # Refresh the pinned copies and the manifest only - no task is registered again (the deploy script's step f
+    # runs this elevated after it installs, so the buttons run the release's scripts; owner 2026-10-21).
+    [switch]$CopyOnly
 )
 $ErrorActionPreference = 'Stop'
 if (-not $Source) { $Source = Split-Path -Parent $MyInvocation.MyCommand.Path }
@@ -88,11 +91,16 @@ foreach ($f in $files) {
     if ($PSCmdlet.ShouldProcess($to, "copy $($f.From)")) {
         Copy-Item -LiteralPath $f.From -Destination $to -Force
     }
-    $manifest.files += [ordered]@{ file = $f.To; from = $f.From; sha256 = (Get-FileHash -LiteralPath $f.From -Algorithm SHA256).Hash }
+    # .NET directly: Get-FileHash is not always loadable in Windows PowerShell 5.1 (module autoload, -WhatIf).
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $digest = ([System.BitConverter]::ToString($sha.ComputeHash([System.IO.File]::ReadAllBytes($f.From)))).Replace('-', '') } finally { $sha.Dispose() }
+    $manifest.files += [ordered]@{ file = $f.To; from = $f.From; sha256 = $digest }
 }
 if ($PSCmdlet.ShouldProcess((Join-Path $OpsDir 'manifest.json'), 'write')) {
     [System.IO.File]::WriteAllText((Join-Path $OpsDir 'manifest.json'), ($manifest | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
 }
+
+if ($CopyOnly) { 'pinned copies refreshed (tasks left as registered)'; return }
 
 # 3. the tasks
 $ps = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
