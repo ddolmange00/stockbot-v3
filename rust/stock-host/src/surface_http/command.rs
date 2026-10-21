@@ -222,8 +222,12 @@ const RELEASES: [HumanCommandKind; 2] = [KILL_RELEASE, RESUME_NEW_RISK];
 /// (`PAUSE_NEW_RISK`), ON (`KILL_RELEASE` while the kill is engaged, then
 /// `RESUME_NEW_RISK`), and the reconcile request — on every order account; a
 /// live account adds its [`LIVE_SWITCHES`].
-const ACCOUNT_SWITCH: [HumanCommandKind; 4] =
-    [PAUSE_NEW_RISK, RESUME_NEW_RISK, KILL_RELEASE, REQUEST_RECONCILE];
+const ACCOUNT_SWITCH: [HumanCommandKind; 4] = [
+    PAUSE_NEW_RISK,
+    RESUME_NEW_RISK,
+    KILL_RELEASE,
+    REQUEST_RECONCILE,
+];
 
 /// Every risk-increasing kind [`OFFERED`] holds — sent only against the
 /// revision the operator saw, with all five axes.

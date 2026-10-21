@@ -475,7 +475,11 @@ pub(super) fn home_for<'o>(
     let undeclared: Vec<(usize, &'static str)> = all
         .iter()
         .copied()
-        .filter(|(index, _)| !opened.instruments.is_live(&found[*index].0.account.account_id))
+        .filter(|(index, _)| {
+            !opened
+                .instruments
+                .is_live(&found[*index].0.account.account_id)
+        })
         .collect();
     let pick = match undeclared.as_slice() {
         [(index, _)] => *index,

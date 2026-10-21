@@ -274,11 +274,9 @@ impl<'a> Controls<'a> {
     fn of(read: &'a RuntimeRead) -> Controls<'a> {
         let mut accounts = Vec::new();
         let mut unread = Vec::new();
-        let declared = |id: &str| {
-            read.instruments.paper_decl(id).is_some() || read.instruments.is_live(id)
-        };
-        let any_declared =
-            !read.instruments.paper.is_empty() || !read.instruments.live.is_empty();
+        let declared =
+            |id: &str| read.instruments.paper_decl(id).is_some() || read.instruments.is_live(id);
+        let any_declared = !read.instruments.paper.is_empty() || !read.instruments.live.is_empty();
         let mut defaults: BTreeSet<(usize, &str)> = BTreeSet::new();
         let mut no_default = Vec::new();
         for market in runtime::MARKETS.iter().filter(|_| !any_declared) {

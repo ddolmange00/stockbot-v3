@@ -862,8 +862,7 @@ fn the_declared_paper_account_is_the_default_and_account_names_another() {
     let (data, _) = review::review(&fx.config, &fx.names, Some("KR"), NOW_US).unwrap();
     assert_eq!(data["account_id"], "KR-PAPER-1", "{data}");
     let (data, _) =
-        review::portfolio_for(&fx.config, &fx.names, Some("KR"), Some(ACCOUNT_KR), NOW_US)
-            .unwrap();
+        review::portfolio_for(&fx.config, &fx.names, Some("KR"), Some(ACCOUNT_KR), NOW_US).unwrap();
     assert_eq!(data["account"]["account_id"], ACCOUNT_KR, "{data}");
     // `account=` as the account models take it: unknown is nothing by that
     // id (404), blank is out of contract (422).

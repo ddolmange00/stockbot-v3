@@ -1381,9 +1381,7 @@ fn broker_limits(
     if lane != "LIVE" {
         return (
             Value::Null,
-            blank::not_applicable(
-                "토스 실거래 계좌만 — 모의는 KIS 모의 서버의 규칙",
-            ),
+            blank::not_applicable("토스 실거래 계좌만 — 모의는 KIS 모의 서버의 규칙"),
             None,
         );
     }

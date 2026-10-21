@@ -702,7 +702,11 @@ async fn the_desk_is_told_what_the_runtime_allows_and_why_not() {
     assert_eq!(token(&envelope).len(), 64);
     assert_eq!(data["platform"]["runtime_alive"], true);
     assert_eq!(data["platform"]["supervisor_live"], true);
-    assert_eq!(data["scopes"].as_array().unwrap().len(), 1, "the platform only");
+    assert_eq!(
+        data["scopes"].as_array().unwrap().len(),
+        1,
+        "the platform only"
+    );
     let kr = &data["order_accounts"][0];
     assert_eq!(kr["market"], "KR");
     assert_eq!(kr["lane"], "PAPER");
@@ -1248,7 +1252,12 @@ async fn a_brake_is_forwarded_whatever_the_health_says_and_a_shutdown_needs_the_
         &command("desk-down-00000001", "PAUSE_NEW_RISK", 0, "멈춤 확인"),
     )
     .await;
-    assert_eq!(pause.status, 202, "{}", String::from_utf8_lossy(&pause.body));
+    assert_eq!(
+        pause.status,
+        202,
+        "{}",
+        String::from_utf8_lossy(&pause.body)
+    );
     let receipt = settled(addr, "desk-down-00000001").await;
     assert_eq!(receipt["phase"], "FAILED");
     assert_eq!(receipt["door_error"], "human runtime pipe unavailable");
@@ -1660,7 +1669,10 @@ async fn the_desk_switches_a_paper_account_off_and_on_but_never_kills_it() {
     )
     .await;
     assert_eq!(off.status, 202, "{}", String::from_utf8_lossy(&off.body));
-    assert_eq!(settled(addr, "desk-paper-00000002").await["phase"], "APPLIED");
+    assert_eq!(
+        settled(addr, "desk-paper-00000002").await["phase"],
+        "APPLIED"
+    );
     engage_kill(&fx, "stockctl-paper-00000003", PIPE_ACCOUNT, 1);
     fx.publish_health(true);
     let envelope = availability(addr).await;
@@ -1670,7 +1682,12 @@ async fn the_desk_switches_a_paper_account_off_and_on_but_never_kills_it() {
     let release = post(
         addr,
         &token,
-        &command("desk-paper-00000004", "KILL_RELEASE", revision, "자동매매 ON"),
+        &command(
+            "desk-paper-00000004",
+            "KILL_RELEASE",
+            revision,
+            "자동매매 ON",
+        ),
     )
     .await;
     assert_eq!(
@@ -1679,7 +1696,10 @@ async fn the_desk_switches_a_paper_account_off_and_on_but_never_kills_it() {
         "{}",
         String::from_utf8_lossy(&release.body)
     );
-    assert_eq!(settled(addr, "desk-paper-00000004").await["phase"], "APPLIED");
+    assert_eq!(
+        settled(addr, "desk-paper-00000004").await["phase"],
+        "APPLIED"
+    );
     let resume = post(
         addr,
         &token,
@@ -1691,8 +1711,16 @@ async fn the_desk_switches_a_paper_account_off_and_on_but_never_kills_it() {
         ),
     )
     .await;
-    assert_eq!(resume.status, 202, "{}", String::from_utf8_lossy(&resume.body));
-    assert_eq!(settled(addr, "desk-paper-00000005").await["phase"], "APPLIED");
+    assert_eq!(
+        resume.status,
+        202,
+        "{}",
+        String::from_utf8_lossy(&resume.body)
+    );
+    assert_eq!(
+        settled(addr, "desk-paper-00000005").await["phase"],
+        "APPLIED"
+    );
     let (_, engaged, paused) = control_row(&fx);
     assert_eq!((engaged, paused), (0, 0));
     running.stop().await.unwrap();
