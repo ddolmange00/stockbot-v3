@@ -311,7 +311,7 @@ fn a_print_at_the_persons_highest_line_folds_their_legs() {
 /// | 7 | pyramid | Working | drain | — | l16 |
 /// | 8 | leg | Working | clock | warn freeze | w1 |
 /// | 9 | entry | Working | clock | warn freeze, window open | — (the entry is not frozen) |
-/// | 10 | main | Working | clock | window open, VI in force | w3b |
+/// | 10 | main | Working | clock | window open, VI in force | default (FIX-1021: VI withdraws no entry) |
 /// | 11 | leg | Working | clock | session unknown | w4 |
 /// | 12 | pyramid | Working | clock | window open, VI resuming (not clear) | w2b |
 /// | 13 | pyramid (absorption add) | Working | clock | warn freeze, window open | — (FLOW-1018 §1-5: the freeze does not withdraw it) |
@@ -374,7 +374,7 @@ fn the_main_the_plan_withdrawals_and_the_clock_follow_the_traced_rungs() {
     assert_eq!(
         rows,
         [
-            "l12", "l13w", "default", "p1", "p2", "p3", "l14", "l16", "w1", "default", "w3b", "w4",
+            "l12", "l13w", "default", "p1", "p2", "p3", "l14", "l16", "w1", "default", "default", "w4",
             "w2b", "default"
         ]
     );

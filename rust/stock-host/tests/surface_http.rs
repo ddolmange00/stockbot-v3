@@ -242,7 +242,8 @@ async fn read_models_carry_the_envelope_and_answer_304() {
     assert_eq!(health["data"]["sources"].as_array().unwrap().len(), 13);
     // 21 through §17/§18 + §20 account · data_health · log_tail + §21 atlas (4)
     // + §21.1 sector tree + §21.2 sector graph (2) + the map's intraday (2, memo 2026-10-12).
-    assert_eq!(health["data"]["read_models"].as_array().unwrap().len(), 34);
+    // FIX-1021 B6: ui.watchlist.v1 deleted with its producer.
+    assert_eq!(health["data"]["read_models"].as_array().unwrap().len(), 33);
     assert_eq!(health["data"]["assets"]["status"], "MISSING");
     assert_eq!(health["data"]["importer"]["alive"], true);
     assert_eq!(health["data"]["importer"]["blank_reason"], Value::Null);
@@ -382,9 +383,8 @@ async fn briefing_routes_serve_their_read_models() {
     assert_eq!(body["schema"], "ui.session_report.v1");
     assert_eq!(body["data"]["sequence"], 2);
     assert_eq!(body["data"]["sections"][1]["facts"][0]["truncated"], true);
-    // Whether the AI commentary belongs beside it is the server's verdict (§15 review).
-    assert_eq!(body["data"]["ai"]["kst_date"], "2026-09-23");
-    assert_eq!(body["data"]["ai"]["available"], true);
+    // The AI commentary block went with its retired producer (FIX-1021 B6).
+    assert!(body["data"].get("ai").is_none());
     assert_eq!(
         body["source"]["files"][0]["path"],
         "data/state/market_briefs/2026-09-23/INTRADAY/0002_brief_20260923_intraday_2.json"
@@ -808,7 +808,6 @@ async fn websocket_says_hello_then_invalidates_on_change() {
             "runtime_system",
             "discover_kr",
             "discover_us",
-            "watchlist",
             "screener",
             "atlas_map_kr",
             "atlas_map_us",

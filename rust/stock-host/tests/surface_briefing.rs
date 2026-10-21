@@ -1359,15 +1359,11 @@ fn rule_sentences_are_not_carried_in_any_response() {
         analysis["headline"] = json!(flow_sentence);
     });
     let built = build(&imported_at(&repo, now_a()), now_a());
-    let analysis = &built.sector_flow.data["analysis"];
-    assert!(analysis.get("headline").is_none());
-    assert!(analysis.get("highlights").is_none());
-    let row = &analysis["rows"][0];
-    assert!(row.get("interpretation").is_none());
-    assert_eq!(row["signal"], "PRICE_FLOW_CONFIRMATION");
-    assert_eq!(row["direction"], "강세 확인");
-    assert_eq!(row["return_pct"], 1.0);
-    assert_eq!(row["market"], "KR");
+    // The sector flow's retired analysis block is gone with its producer (FIX-1021 B6).
+    assert!(built.sector_flow.data.get("analysis").is_none());
+    assert!(!serde_json::to_string(&built.sector_flow.data)
+        .unwrap()
+        .contains(flow_sentence));
     assert_eq!(
         event(&built, "FIGURE:p-medium")["reaction"]["confirmation"],
         "POSITIVE_CONFIRMED"

@@ -1824,7 +1824,8 @@ fn connections_are_producer_memberships_only() {
     );
     // The US map carries the cross-market link too, the orphan not.
     assert_eq!(us["links"].as_array().unwrap().len(), 1);
-    // No score, strength or day change exists anywhere; the gaps say so.
+    // No score, strength or correlation exists anywhere; the day change is built from the
+    // closes (FIX-1021 B6 (a)), so it is no gap any more.
     let text = serde_json::to_string(kr).unwrap();
     for word in ["strength", "score", "correlation", "change_pct"] {
         assert!(!text.contains(word), "{word} in the map");
@@ -1835,7 +1836,7 @@ fn connections_are_producer_memberships_only() {
         .iter()
         .map(|g| g["field"].as_str().unwrap())
         .collect();
-    assert!(gaps.contains(&"day_change") && gaps.contains(&"business_relations"));
+    assert!(!gaps.contains(&"day_change"), "{gaps:?}");
 }
 
 /// P-01 "관계 상위 3" (`ui.symbol_quick.v1.relations`, plan/UI.md §19/§21):

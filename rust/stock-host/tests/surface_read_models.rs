@@ -183,9 +183,22 @@ fn freshness_and_alerts_match_python_at_both_clocks_and_offline() {
             python_freshness(&expected["surface"][tag]["freshness"]),
             "freshness {tag}"
         );
+        // The Python reader's FALLBACK_IN_USE alerts are dropped on the Rust side (FIX-1021 B6:
+        // the FALLBACK level and its alerts went with the retired producers).
+        let python_alerts: Vec<Value> = expected["surface"][tag]["alerts"]
+            .as_array()
+            .expect("python alerts")
+            .iter()
+            .filter(|alert| {
+                !alert["code"]
+                    .as_str()
+                    .is_some_and(|code| code.starts_with("FALLBACK_IN_USE"))
+            })
+            .cloned()
+            .collect();
         assert_eq!(
             alerts_json(&derive_alerts(&snapshot, &freshness)),
-            expected["surface"][tag]["alerts"],
+            Value::Array(python_alerts),
             "alerts {tag}"
         );
     }

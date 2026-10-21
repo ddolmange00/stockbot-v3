@@ -1719,7 +1719,8 @@ fn resting_entry_stays_through_vi() {
     let mut lot = Lot::starter_filled();
     let _main = rest_main(&mut lot, kst(11, 0, 0));
     set_vi(&mut lot, ViState::Active);
-    let halted = clock(&mut lot, kst(11, 1, 0));
+    // Inside the main's 10 s unfilled window (a breakout main chases above E).
+    let halted = clock(&mut lot, kst(11, 0, 5));
     assert!(cancels(&halted).is_empty(), "{:?}", halted.outputs);
 }
 
