@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * 종목 — 2026-10-21 정보구조 v2: 종목분석(기본 — 주소 `/analysis/:시장/:종목/:칸`, AnalysisPage) · 관심종목(`/stock/watch` — 옛 시장 후보 · 관심)
-   * · 회사순위(`/stock/screener` — 옛 시장 후보 · 회사 순위, `ui.screener.v1` 팩터 스크린 — 러너는 읽지 않음). 두 목록의 시장 선택은
+   * · 종목 발굴(`/stock/screener` — 옛 꿀종목 + 회사순위 한 표, `ui.screener.v1` discover — 러너는 읽지 않음). 두 목록의 시장 선택은
    * 시장 후보 상태(discoverState)를 그대로 쓴다. 두 목록은 처음 열 때 받는다(종목분석 청크를 키우지 않게). 화면 재설계는 v2 2단계.
    */
   import { tabPath } from '../../nav';

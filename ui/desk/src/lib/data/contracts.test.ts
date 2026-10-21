@@ -368,7 +368,7 @@ describe('주소 규칙(§3)', () => {
     expect(PAGES.map((p) => p.tabs.length)).toEqual([7, 3, 3, 5, 1]);
     expect(PAGES.find((p) => p.id === 'brief')?.tabs.map((t) => t.label)).toEqual(['오늘', '시장 지도', '관계망', '흐름·회전', '매크로', '캘린더', '이벤트']);
     expect(PAGES.find((p) => p.id === 'auto')?.tabs.map((t) => t.label)).toEqual(['셋업', '포트폴리오', '복기·검증']);
-    expect(PAGES.find((p) => p.id === 'stock')?.tabs.map((t) => t.label)).toEqual(['종목분석', '관심종목', '회사순위']);
+    expect(PAGES.find((p) => p.id === 'stock')?.tabs.map((t) => t.label)).toEqual(['종목분석', '관심종목', '종목 발굴']);
     for (const p of PAGES) {
       for (const t of p.tabs) {
         const r = parsePath(tabPath(p.id, t.id), memory);
@@ -413,7 +413,7 @@ describe('주소 규칙(§3)', () => {
 
   it('v2 전 주소는 새 자리로 넘긴다(옛 링크 · 북마크 · 저장된 마지막 주소 — 2026-10-21 정보구조 v2)', () => {
     const moved: [string, string][] = [
-      // 시장 후보 → 자동매매 · 셋업 / 종목 · 관심종목 · 회사순위
+      // 시장 후보 → 자동매매 · 셋업 / 종목 · 관심종목 · 종목 발굴
       ['/discover', '/auto/setups'],
       ['/discover/setups', '/auto/setups'],
       ['/discover/candidates', '/auto/setups?s=candidate'],

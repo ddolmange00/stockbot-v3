@@ -135,7 +135,7 @@ describe('요청 · 견본 · 탭', () => {
     expect(PAGES.find((p) => p.id === 'stock')?.tabs.map((t) => [t.id, t.label])).toEqual([
       ['analysis', '종목분석'],
       ['watch', '관심종목'],
-      ['screener', '회사순위'],
+      ['screener', '종목 발굴'],
     ]);
   });
 });
