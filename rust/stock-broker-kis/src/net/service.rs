@@ -792,7 +792,11 @@ fn note_session_event(
         }
         SessionEvent::Undecodable(reason) => {
             status.undecodable += 1;
-            break_continuity(status, format!("an undecodable notice line: {reason}"), at_ns);
+            break_continuity(
+                status,
+                format!("an undecodable notice line: {reason}"),
+                at_ns,
+            );
         }
     }
 }
@@ -930,14 +934,20 @@ mod tests {
         assert!(status.connected);
         assert_eq!(status.continuous_since_ns, Some(100));
         assert_eq!(status.sessions, 1);
-        assert!(status.last_break.is_none(), "the first subscription is no break");
+        assert!(
+            status.last_break.is_none(),
+            "the first subscription is no break"
+        );
 
         feed(
             &mut status,
             SessionEvent::Undecodable("notice: 23 fields for 1 record(s) of 26".to_string()),
             200,
         );
-        assert!(status.connected, "an undecodable line does not drop the socket");
+        assert!(
+            status.connected,
+            "an undecodable line does not drop the socket"
+        );
         assert_eq!(status.continuous_since_ns, Some(200));
         assert_eq!(status.undecodable, 1);
         let broke = status.last_break.clone().expect("named");
@@ -965,7 +975,9 @@ mod tests {
         assert!(!status.connected && status.continuous_since_ns.is_none());
         assert_eq!(
             status.last_break.as_ref().map(|b| b.value.as_str()),
-            Some("the session ended: websocket: receiving (protocol reset without closing handshake)")
+            Some(
+                "the session ended: websocket: receiving (protocol reset without closing handshake)"
+            )
         );
         assert_eq!(
             status.last_error.as_ref().map(|e| e.value.as_str()),
@@ -1003,7 +1015,10 @@ mod tests {
         assert!(status.refused.is_some());
         note_session_end(&mut status, refused, "closed by the server".to_string(), 20);
         let expected = "subscription refused (OPSP0017: ERROR : htsid가잘못되었습니다); then closed by the server";
-        assert_eq!(status.last_error.as_ref().map(|e| e.value.as_str()), Some(expected));
+        assert_eq!(
+            status.last_error.as_ref().map(|e| e.value.as_str()),
+            Some(expected)
+        );
         assert_eq!(
             status.last_break.as_ref().map(|b| b.value.clone()),
             Some(format!("the session ended: {expected}"))
@@ -1018,7 +1033,14 @@ mod tests {
         let mut status = NoticeStatus::default();
         let mut notices: VecDeque<StampedNotice> = VecDeque::new();
         let mut refused = None;
-        note_session_event(&mut status, &mut notices, &mut refused, &cano, accepted(), 1);
+        note_session_event(
+            &mut status,
+            &mut notices,
+            &mut refused,
+            &cano,
+            accepted(),
+            1,
+        );
         for (at, account) in [(2, "5012345601"), (3, "50999999")] {
             note_session_event(
                 &mut status,
