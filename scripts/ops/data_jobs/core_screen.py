@@ -29,7 +29,9 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
+import io
 import sys
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -41,6 +43,8 @@ from screen_inputs import DEFAULT_COMPUTE_BIN, run_compute
 
 JOB = "core_screen"
 FACTS_MAX_SECONDS = 5400
+#: The last lines of the KR screen's own output kept in the job log (its reason on a refusal).
+CHILD_LINES = 20
 
 
 def _script_main(name: str) -> Callable[[list[str]], int]:
@@ -56,15 +60,22 @@ def _script_main(name: str) -> Callable[[list[str]], int]:
 def run_kr(args: argparse.Namespace, data_root: Path, log: Callable[[str], None]) -> int:
     if args.refresh_prices:
         log("--refresh-prices 는 퇴역했다(per-date JSON 원장 없음 — 일봉 = lake KR D1) · 무시")
-    rc = _script_main("run_core_screen")([
-        "--state-dir", str(data_root / "state"),
-        "--observe-dir", str(data_root / "observe"),
-        "--learning-dir", str(data_root / "learning"),
-        "--lake-root", str(data_root / "lake" / "canonical"),
-        "--analysis-root", str(data_root / "lake" / "analysis"),
-        "--market", "KR",
-        "--print-top", "0",
-    ])
+    # The screen says why it refused only on stdout (F2 price-lag gate, missing masters …): keep
+    # those lines in this job's log, not just the rc (2026-10-20 KR rc=1 twice with no reason kept).
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        rc = _script_main("run_core_screen")([
+            "--state-dir", str(data_root / "state"),
+            "--observe-dir", str(data_root / "observe"),
+            "--learning-dir", str(data_root / "learning"),
+            "--lake-root", str(data_root / "lake" / "canonical"),
+            "--analysis-root", str(data_root / "lake" / "analysis"),
+            "--market", "KR",
+            "--print-top", "0",
+        ])
+    for line in out.getvalue().splitlines()[-CHILD_LINES:]:
+        if line.strip():
+            log(f"run_core_screen: {line.rstrip()[:400]}")
     log(f"run_core_screen rc={rc}")
     return rd.EXIT_OK if rc == 0 else rd.EXIT_SOURCE
 
