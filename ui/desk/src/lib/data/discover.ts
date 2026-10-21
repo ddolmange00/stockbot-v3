@@ -4,15 +4,14 @@
  * - `ui.discover.v1`(시장 하나) = 러너의 열린 후보(`runner`, §16 어댑터 — 행마다 러너가 다시 적은 `candidate_grade`) · 토글 수 ·
  *   장기 편입 후보(core) · 공백. 구 Python 표시 스캔(국장 2026-10-03 동결본 · 미장 STR-25 S4)은 원천이 아니다(③, 리드 6e
  *   2026-10-14) — 스캔 머리·깔때기·스캔 행·면·러너 조인은 계약에 없다(`source.kind = "RUNTIME"`).
- * - `ui.watchlist.v1`(퇴역 관심종목의 뉴스·공시 머리 + 러너 사실) · `ui.screener.v1`(태그 edge · 팩터 스크린 · 꿀종목 — 검색식
- *   영수증은 퇴역 스캔의 산출물이라 없다. 검색식 통과·탈락 지점은 러너 기록 `ui.runtime_candidate.v1` 에).
+ * - `ui.screener.v1`(태그 edge · 팩터 스크린 · 꿀종목 — 검색식 영수증은 퇴역 스캔의 산출물이라 없다. 검색식 통과·탈락 지점은
+ *   러너 기록 `ui.runtime_candidate.v1` 에). 퇴역한 관심종목 모델 `ui.watchlist.v1` 은 서버와 함께 지웠다(FIX-1021 B6 — 관심 목록은
+ *   C10 원장 `ui.interest_list.v1`).
  * - §14–§16 규칙 그대로: 모르는 값은 `null` + 사유(가드는 null 을 0·빈 목록으로 바꾸지 않는다), 시각은 RFC3339 UTC, 날짜는
  *   "YYYY-MM-DD", 행 결함은 그 행만 뺀다(`lenientList`).
- * - 관심종목 행의 `runner` 는 `null`(러너 원천을 못 읽음 — 모름)과 `[]`(러너가 이 종목을 후보로 들고 있지 않음)가 다르다.
  */
 import {
   blankReasonRequired,
-  boolOrNull,
   dateOrNull,
   has,
   intOrNull,
@@ -36,13 +35,10 @@ import {
   type Obj,
   type RowDefect,
 } from './guard';
-import { parseState, type SectionState } from './briefing';
-import { parseDistance, parseMark, type DistanceBlock, type MarkBlock } from './valuation';
 import { parseRunnerCandidateRow, parseRunnerLanes, parseRuntimeSource, type RunnerCandidateRow, type RunnerLane, type RuntimeSource } from './runtime';
 
 export const DISCOVER_SCHEMA = {
   discover: 'ui.discover.v1',
-  watchlist: 'ui.watchlist.v1',
   screener: 'ui.screener.v1',
 } as const;
 
@@ -69,40 +65,6 @@ function parseGaps(value: unknown, path: string): Gap[] {
   return list(value, path, (g, p) => {
     const o = obj(g, p);
     return { field: str(has(o, 'field', p), `${p}.field`), reason: str(has(o, 'reason', p), `${p}.reason`) };
-  });
-}
-
-/** 러너가 같은 종목에 대해 가진 사실(§17 관심종목 행 `runner[]`). */
-export interface RunnerJoin {
-  candidate_id: string;
-  state: string;
-  entry_state: string | null;
-  strategy_id: string;
-  discovery_axis: string;
-  last_why_not: string | null;
-  wait_label: string | null;
-  expiry_at: string | null;
-  /** 러너 기준가와 시나리오 거리(세대 10 표시 평가) — 옛 모델이면 null. */
-  current: MarkBlock | null;
-  distance: DistanceBlock | null;
-}
-
-function parseRunnerJoins(value: unknown, path: string): RunnerJoin[] | null {
-  if (value === null) return null;
-  return list(value, path, (v, p) => {
-    const o = obj(v, p);
-    return {
-      candidate_id: str(has(o, 'candidate_id', p), `${p}.candidate_id`),
-      state: str(has(o, 'state', p), `${p}.state`),
-      entry_state: strOrNull(has(o, 'entry_state', p), `${p}.entry_state`),
-      strategy_id: str(has(o, 'strategy_id', p), `${p}.strategy_id`),
-      discovery_axis: str(has(o, 'discovery_axis', p), `${p}.discovery_axis`),
-      last_why_not: strOrNull(has(o, 'last_why_not', p), `${p}.last_why_not`),
-      wait_label: strOrNull(has(o, 'wait_label', p), `${p}.wait_label`),
-      expiry_at: timeOrNull(has(o, 'expiry_at', p), `${p}.expiry_at`),
-      current: parseMark(opt(o, 'current'), `${p}.current`),
-      distance: parseDistance(opt(o, 'distance'), `${p}.distance`),
-    };
   });
 }
 
@@ -218,159 +180,6 @@ function parseDiscoverData(value: unknown, path: string): DiscoverData {
 
 export function parseDiscover(raw: unknown): DiscoverEnvelope {
   return parseEnvelope(raw, DISCOVER_SCHEMA.discover, parseDiscoverData);
-}
-
-// ─────────────────────────────── ui.watchlist.v1 ───────────────────────────────
-
-export interface WatchNews {
-  title: string | null;
-  url: string | null;
-  published_at: string | null;
-  source: string | null;
-  blank_reason: string | null;
-}
-
-export interface WatchDisclosure {
-  event_id: string | null;
-  title: string | null;
-  filed_date: string | null;
-  accepted_at: string | null;
-  category_label: string | null;
-  importance: string | null;
-  risk_level: string | null;
-  document_status: string | null;
-  url: string | null;
-  blank_reason: string | null;
-}
-
-export interface WatchRow {
-  symbol: string | null;
-  name: string | null;
-  market: DiscoverMarket | null;
-  active: boolean | null;
-  registered_at: string | null;
-  last_seen: string | null;
-  registration_source: string | null;
-  registration: { kind: string | null; codes: string[]; text: string | null };
-  classification: string | null;
-  action_state: string | null;
-  scan_strategy: string | null;
-  price: { current: number | null; change_pct: number | null; as_of: string | null; stale: boolean | null; basis: string | null };
-  news: WatchNews[];
-  news_count: number;
-  disclosures: WatchDisclosure[];
-  disclosure_count: number;
-  runner: RunnerJoin[] | null;
-  blank_reason: string | null;
-}
-
-function parseWatchRow(value: unknown, path: string): WatchRow {
-  const o = obj(value, path);
-  const reg = obj(has(o, 'registration', path), `${path}.registration`);
-  const rgp = `${path}.registration`;
-  const price = obj(has(o, 'price', path), `${path}.price`);
-  const pp = `${path}.price`;
-  const market = has(o, 'market', path);
-  return {
-    symbol: strOrNull(has(o, 'symbol', path), `${path}.symbol`),
-    name: strOrNull(has(o, 'name', path), `${path}.name`),
-    market: market === null ? null : oneOf(market, `${path}.market`, DISCOVER_MARKETS),
-    active: boolOrNull(has(o, 'active', path), `${path}.active`),
-    registered_at: dateOrNull(has(o, 'registered_at', path), `${path}.registered_at`),
-    last_seen: dateOrNull(has(o, 'last_seen', path), `${path}.last_seen`),
-    registration_source: strOrNull(has(o, 'registration_source', path), `${path}.registration_source`),
-    registration: {
-      kind: strOrNull(has(reg, 'kind', rgp), `${rgp}.kind`),
-      codes: strList(has(reg, 'codes', rgp), `${rgp}.codes`),
-      text: strOrNull(has(reg, 'text', rgp), `${rgp}.text`),
-    },
-    classification: strOrNull(has(o, 'classification', path), `${path}.classification`),
-    action_state: strOrNull(has(o, 'action_state', path), `${path}.action_state`),
-    scan_strategy: strOrNull(has(o, 'scan_strategy', path), `${path}.scan_strategy`),
-    price: {
-      current: numOrNull(has(price, 'current', pp), `${pp}.current`),
-      change_pct: numOrNull(has(price, 'change_pct', pp), `${pp}.change_pct`),
-      as_of: timeOrNull(has(price, 'as_of', pp), `${pp}.as_of`),
-      stale: boolOrNull(has(price, 'stale', pp), `${pp}.stale`),
-      basis: strOrNull(has(price, 'basis', pp), `${pp}.basis`),
-    },
-    news: list(has(o, 'news', path), `${path}.news`, (n, np) => {
-      const no = obj(n, np);
-      return {
-        title: strOrNull(has(no, 'title', np), `${np}.title`),
-        url: strOrNull(has(no, 'url', np), `${np}.url`),
-        published_at: timeOrNull(has(no, 'published_at', np), `${np}.published_at`),
-        source: strOrNull(has(no, 'source', np), `${np}.source`),
-        blank_reason: blankReasonRequired(no, np),
-      };
-    }),
-    news_count: intOrNull(has(o, 'news_count', path), `${path}.news_count`) ?? 0,
-    disclosures: list(has(o, 'disclosures', path), `${path}.disclosures`, (d, dp) => {
-      const dO = obj(d, dp);
-      return {
-        event_id: strOrNull(has(dO, 'event_id', dp), `${dp}.event_id`),
-        title: strOrNull(has(dO, 'title', dp), `${dp}.title`),
-        filed_date: dateOrNull(has(dO, 'filed_date', dp), `${dp}.filed_date`),
-        accepted_at: timeOrNull(has(dO, 'accepted_at', dp), `${dp}.accepted_at`),
-        category_label: strOrNull(has(dO, 'category_label', dp), `${dp}.category_label`),
-        importance: strOrNull(has(dO, 'importance', dp), `${dp}.importance`),
-        risk_level: strOrNull(has(dO, 'risk_level', dp), `${dp}.risk_level`),
-        document_status: strOrNull(has(dO, 'document_status', dp), `${dp}.document_status`),
-        url: strOrNull(has(dO, 'url', dp), `${dp}.url`),
-        blank_reason: blankReasonRequired(dO, dp),
-      };
-    }),
-    disclosure_count: intOrNull(has(o, 'disclosure_count', path), `${path}.disclosure_count`) ?? 0,
-    runner: parseRunnerJoins(has(o, 'runner', path), `${path}.runner`),
-    blank_reason: blankReasonRequired(o, path),
-  };
-}
-
-export interface WatchlistData {
-  state: SectionState;
-  news: { state: SectionState; generated_at: string | null; source: string | null; failed_symbols: number | null; blank_reason: string | null };
-  disclosures: { state: SectionState };
-  counts: { KR: number; US: number; unknown: number } | null;
-  rows: WatchRow[] | null;
-  /** rows 가 null 인 사유(서버 — 관심종목 생산자 퇴역 · 러너 후보는 어디에). 옛 생산자는 null. */
-  rows_blank_reason: string | null;
-  runner_join_blank_reason: string | null;
-  gaps: Gap[];
-  row_defects: RowDefect[];
-}
-
-export type WatchlistEnvelope = Envelope<typeof DISCOVER_SCHEMA.watchlist, WatchlistData>;
-
-export function parseWatchlist(raw: unknown): WatchlistEnvelope {
-  return parseEnvelope(raw, DISCOVER_SCHEMA.watchlist, (value, path) => {
-    const o = obj(value, path);
-    const defects: RowDefect[] = [];
-    const news = obj(has(o, 'news', path), `${path}.news`);
-    const np = `${path}.news`;
-    const counts = has(o, 'counts', path);
-    const rows = has(o, 'rows', path);
-    return {
-      state: parseState(has(o, 'state', path), `${path}.state`),
-      news: {
-        state: parseState(has(news, 'state', np), `${np}.state`),
-        generated_at: timeOrNull(has(news, 'generated_at', np), `${np}.generated_at`),
-        source: strOrNull(has(news, 'source', np), `${np}.source`),
-        failed_symbols: intOrNull(has(news, 'failed_symbols', np), `${np}.failed_symbols`),
-        blank_reason: blankReasonRequired(news, np),
-      },
-      disclosures: { state: parseState(has(obj(has(o, 'disclosures', path), `${path}.disclosures`), 'state', `${path}.disclosures`), `${path}.disclosures.state`) },
-      counts: nullableObj(counts, `${path}.counts`, (c, cp) => ({
-        KR: intOrNull(has(c, 'KR', cp), `${cp}.KR`) ?? 0,
-        US: intOrNull(has(c, 'US', cp), `${cp}.US`) ?? 0,
-        unknown: intOrNull(has(c, 'unknown', cp), `${cp}.unknown`) ?? 0,
-      })),
-      rows: rows === null ? null : lenientList(rows, `${path}.rows`, parseWatchRow, defects, looseId('symbol')),
-      rows_blank_reason: strOrNull(opt(o, 'rows_blank_reason'), `${path}.rows_blank_reason`),
-      runner_join_blank_reason: strOrNull(has(o, 'runner_join_blank_reason', path), `${path}.runner_join_blank_reason`),
-      gaps: parseGaps(has(o, 'gaps', path), `${path}.gaps`),
-      row_defects: defects,
-    };
-  });
 }
 
 // ─────────────────────────────── ui.screener.v1 ───────────────────────────────

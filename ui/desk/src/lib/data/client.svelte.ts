@@ -3,7 +3,7 @@
  * 여기서는 값을 만들지 않는다. 받은 봉투를 그대로 두고, 화면은 그 필드만 그린다.
  */
 import { untrack } from 'svelte';
-import type { DiscoverEnvelope, ScreenerEnvelope, WatchlistEnvelope } from './discover';
+import type { DiscoverEnvelope, ScreenerEnvelope } from './discover';
 import type { ExposeSource, ExposedItem } from './expose';
 import type { RotationRequest } from './atlasRotation';
 import type { AtlasIntradayEnvelope } from './atlasIntraday';
@@ -81,7 +81,6 @@ class DeskData {
   /** §17 시장 후보 — 시장 후보 페이지가 열려 있는 동안 갱신(떠나도 마지막 값은 남는다). */
   discoverKr = $state.raw<TopicState<DiscoverEnvelope>>(IDLE);
   discoverUs = $state.raw<TopicState<DiscoverEnvelope>>(IDLE);
-  watchlist = $state.raw<TopicState<WatchlistEnvelope>>(IDLE);
   screener = $state.raw<TopicState<ScreenerEnvelope>>(IDLE);
   /** §20 단계 6 — Toss 실계좌 · 시스템 데이터 · 로그 꼬리(계좌·시스템 페이지가 열려 있는 동안 갱신). */
   account = $state.raw<TopicState<AccountEnvelope>>(IDLE);
@@ -204,9 +203,6 @@ function handle(message: FromWorker): void {
       break;
     case 'discoverUs':
       desk.discoverUs = mergeTopic(desk.discoverUs, message.state);
-      break;
-    case 'watchlist':
-      desk.watchlist = mergeTopic(desk.watchlist, message.state);
       break;
     case 'screener':
       desk.screener = mergeTopic(desk.screener, message.state);
@@ -373,7 +369,6 @@ function workerFailed(reason: string): void {
   desk.runtimeSystem = { kind: 'error', env: desk.runtimeSystem.env, error, at, retryAt: null };
   desk.discoverKr = { kind: 'error', env: desk.discoverKr.env, error, at, retryAt: null };
   desk.discoverUs = { kind: 'error', env: desk.discoverUs.env, error, at, retryAt: null };
-  desk.watchlist = { kind: 'error', env: desk.watchlist.env, error, at, retryAt: null };
   desk.screener = { kind: 'error', env: desk.screener.env, error, at, retryAt: null };
   desk.account = { kind: 'error', env: desk.account.env, error, at, retryAt: null };
   desk.systemData = { kind: 'error', env: desk.systemData.env, error, at, retryAt: null };

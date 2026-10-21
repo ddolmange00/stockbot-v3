@@ -56,7 +56,6 @@ export const SCHEMA = {
   runtimeAccount: 'ui.runtime_account.v1',
   runtimeHealth: 'ui.runtime_health.v1',
   discover: 'ui.discover.v1',
-  watchlist: 'ui.watchlist.v1',
   screener: 'ui.screener.v1',
   account: 'ui.account.v1',
   dataHealth: 'ui.data_health.v1',
