@@ -30,10 +30,13 @@
 //! order; one is promoted at a later batch when a resting seat frees (the candidate above it
 //! filled, invalidated or expired). A candidate whose instrument showed no view in this process
 //! has no list preview yet and is not placed ([`RestingPass::no_preview`]). The pass selects; it
-//! adds no gate on the order's path — the planner judges every draft as any trigger. The pass is a
-//! resting kind's one way in: a trigger the scan made this tick of a candidate whose playbook
-//! rests but that holds no resting seat (graded out, or past the seats) is released unplanned
-//! ([`RESTING_UNSEATED`]), so neither a grade C nor a sixth name of a sector enters by the scan.
+//! adds no gate on the order's path — the planner judges every draft as any trigger, and a trigger
+//! the scan made itself is planned as it always was, seat or none (the lead 2026-10-21: the caps
+//! are the pass's, no new gate in the order path). The pass names such a trigger of a resting
+//! playbook without a resting seat (graded out, or past the seats) in
+//! [`RestingPass::unseated`] and lets it be: until the scan stops firing
+//! resting kinds (the entry rules' A4/A6), a grade C or a sixth name of a sector can still enter
+//! by an intraday trigger, the path that was there before the pass.
 //!
 //! # How
 //!
@@ -138,14 +141,10 @@ pub struct RestingPass {
     /// Candidates with no list preview yet (no view of their instrument in this process): not
     /// judged.
     pub no_preview: usize,
-    /// Scan triggers of a resting playbook without a resting seat, released unplanned
-    /// ([`RESTING_UNSEATED`]).
+    /// Scan triggers of a resting playbook without a resting seat: named, planned as the scan
+    /// made them (module doc, "Which").
     pub unseated: Vec<String>,
 }
-
-/// The why_not marker of a scan trigger the pass released unplanned: its candidate's playbook
-/// rests and it holds no resting seat (module doc, "Which").
-pub const RESTING_UNSEATED: &str = "CANDIDATE_RESTING_UNSEATED";
 
 /// `(account, candidate)` → the session date and scenario revision the account judged it for.
 pub(super) type PassSeen = BTreeMap<(String, String), (NaiveDate, u32)>;
@@ -224,9 +223,9 @@ impl Runner {
     /// The planning pass of the tick (module doc): the drafts of the resting limits placed now,
     /// each planned by the accounts [`Runner::pass_accounts`] names for it (by its entry
     /// decision), added to `drafts` — the scan's triggers of the tick. A candidate the scan
-    /// triggered keeps its seat and is the scan's draft's; one of a resting playbook without a
-    /// seat is taken out of `drafts` and released unplanned ([`RESTING_UNSEATED`]). Returns how
-    /// many drafts it appended (the last of `drafts`).
+    /// triggered is the scan's draft's, seat or none; one of a resting playbook without a seat is
+    /// named in [`RestingPass::unseated`] and left in `drafts`. Returns how many drafts it
+    /// appended (the last of `drafts`).
     pub(super) fn resting_pass(
         &mut self,
         reads: &[AccountRead],
@@ -241,7 +240,6 @@ impl Runner {
             .map(|draft| draft.candidate_id.as_str().to_owned())
             .collect();
         let mut placed_drafts = Vec::new();
-        let mut unseated: BTreeSet<String> = BTreeSet::new();
         let mut markets: Vec<MarketId> = Vec::new();
         for read in reads {
             let market = read.key.market();
@@ -333,25 +331,8 @@ impl Runner {
                     Err(error) => pass.skipped.push((id, format!("{}: {error}", error.code()))),
                 }
             }
-            pass.unseated = local.iter().cloned().collect();
-            unseated.extend(local);
+            pass.unseated = local.into_iter().collect();
             report.resting.push(pass);
-        }
-        // The scan's triggers without a seat leave unplanned (module doc, "Which").
-        drafts.retain(|draft| !unseated.contains(draft.candidate_id.as_str()));
-        for id in &unseated {
-            let Some(candidate) = self
-                .scan
-                .candidates()
-                .iter()
-                .find(|record| record.id().as_str() == id.as_str())
-                .map(|record| record.id().clone())
-            else {
-                continue;
-            };
-            if let Err(error) = self.scan.release_trigger(&candidate, RESTING_UNSEATED, at) {
-                report.refuse("scan.release_trigger", error.code(), &error);
-            }
         }
         let placed = placed_drafts.len();
         drafts.extend(placed_drafts);

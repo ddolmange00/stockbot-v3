@@ -1094,11 +1094,13 @@ fn the_tape_holds_only_knowable_seconds_in_order_and_never_fills_a_gap() {
     assert_eq!(report.partitions.len(), 1, "the partition was read once");
     assert_eq!(feed.last_point_ns(&instrument()), None);
 
-    // Its boundary instant: second 0 is on the tape, second 1 is not.
+    // Its boundary instant: second 0 is on the tape, second 1 is not — its four points and,
+    // second 0 being the session's opening second, its opening auction (FIX-1021 A3).
     let report = feed
         .advance(&mut venue, at(sec(0) + KNOWABLE_AFTER_NS))
         .unwrap();
-    assert_eq!((report.bars_released, report.points_admitted), (1, 4));
+    assert_eq!((report.bars_released, report.points_admitted), (1, 5));
+    assert_eq!(report.auctions, 1);
     assert!(
         report.partitions.is_empty(),
         "an unchanged generation is not re-read"
@@ -1150,7 +1152,8 @@ fn a_bar_stamped_knowable_inside_its_own_second_still_waits_for_the_second_to_en
     let report = feed.advance(&mut venue, at(sec(1) - 1)).unwrap();
     assert_eq!(report.points_admitted, 0);
     let report = feed.advance(&mut venue, at(sec(1))).unwrap();
-    assert_eq!(report.points_admitted, 4);
+    // Its four points and the opening auction before them (FIX-1021 A3).
+    assert_eq!(report.points_admitted, 5);
 }
 
 /// A correction committed after its second is on the tape is counted and not
@@ -1392,7 +1395,9 @@ fn a_point_without_hints_is_counted_and_a_point_with_history_carries_them() {
     );
     feed.register(instrument());
     let bare = feed.advance(&mut venue, at).unwrap();
-    assert_eq!((bare.points_admitted, bare.hints_missing), (8, 8));
+    // Eight points and the opening auction (FIX-1021 A3), which carries no volume to hint
+    // and is not counted as a point without one.
+    assert_eq!((bare.points_admitted, bare.hints_missing), (9, 8));
 
     let rig = Rig::new();
     commit_rows(
@@ -1408,7 +1413,7 @@ fn a_point_without_hints_is_counted_and_a_point_with_history_carries_them() {
     );
     feed.register(instrument());
     let hinted = feed.advance(&mut venue, at).unwrap();
-    assert_eq!((hinted.points_admitted, hinted.hints_missing), (8, 0));
+    assert_eq!((hinted.points_admitted, hinted.hints_missing), (9, 0));
     // What was read, S1 first: the partition and the generation the tape came
     // from, then the D1 months the hints came from.
     let pins = feed.provenance();
@@ -1455,7 +1460,8 @@ fn an_unreadable_partition_is_reported_once_and_the_rest_of_the_tape_moves_on() 
         unix_ns,
     };
     let report = feed.advance(&mut venue, at(sec(3))).unwrap();
-    assert_eq!(report.points_admitted, 8, "INSTRUMENT's tape moved on");
+    // Eight points and the opening auction (FIX-1021 A3).
+    assert_eq!(report.points_admitted, 9, "INSTRUMENT's tape moved on");
     assert_eq!(report.hints_missing, 8, "a month it cannot read: no hint");
     let s1 = report
         .degraded
@@ -1514,7 +1520,8 @@ fn the_first_tick_reconciles_every_watched_pair_and_new_risk_becomes_admissible(
         report.reconciled[0].observation_id,
         format!("shadow-reconcile:{ACCOUNT}:{INSTRUMENT}:{}:0", sec(2))
     );
-    assert_eq!(report.points_admitted(), 4, "second 0 only");
+    // Second 0's four points and its opening auction (FIX-1021 A3).
+    assert_eq!(report.points_admitted(), 5, "second 0 only");
     assert_eq!(rig.truth(K::Execd, INSTRUMENT).as_deref(), Some("MATCHED"));
     assert_eq!(
         rig.truth(K::Runtime, INSTRUMENT).as_deref(),
@@ -2121,8 +2128,10 @@ fn admissible(rig: &mut Rig, instrument: &str) -> bool {
 /// ordered or near entry on it — is never restated, however many intervals
 /// pass, so new risk on it stays refused; the runner's demand brings it into
 /// the scope, it is restated at the next tick and new risk becomes admissible.
-/// Once the demand leaves it, it is restated no more and its truth lapses at
-/// the end of its last answer's validity: the gate refuses again.
+/// Once the demand leaves it, it is restated no more and its truth lapses
+/// five minutes after its last answer (`stock_features::TRUTH_MAX_AGE_NS`,
+/// FIX-1021 A1 — no longer the answer's 15 s validity): the gate refuses
+/// again.
 #[test]
 fn only_the_reconcile_scope_is_restated_and_new_risk_needs_it() {
     let mut rig = Rig::new();
@@ -2158,12 +2167,14 @@ fn only_the_reconcile_scope_is_restated_and_new_risk_needs_it() {
     assert_eq!(driver.set_demand([]), 0);
     let report = rig.tick(&mut driver, sec(31));
     assert_eq!((report.reconcile_scope, report.reconciled.len()), (0, 0));
-    rig.to(sec(26) + RECONCILE_VALIDITY_NS - 1);
+    rig.to(sec(26) + RECONCILE_VALIDITY_NS + 1);
     assert!(
         admissible(&mut rig, INSTRUMENT),
-        "valid to its last instant"
+        "past the answer's validity, inside the age the rule allows"
     );
-    rig.to(sec(26) + RECONCILE_VALIDITY_NS + 1);
+    rig.to(sec(26) + stock_features::TRUTH_MAX_AGE_NS - 1);
+    assert!(admissible(&mut rig, INSTRUMENT), "admits to its last instant");
+    rig.to(sec(26) + stock_features::TRUTH_MAX_AGE_NS + 1);
     assert!(!admissible(&mut rig, INSTRUMENT), "lapsed: refused again");
 }
 
@@ -2259,9 +2270,9 @@ fn an_intent_on_a_lapsed_pair_is_driven_on_truth_made_at_its_request() {
         vec!["int-late".to_string()]
     );
     // The demand moves on before execd gets to the intent, and the truth the
-    // runtime admitted it on lapses.
+    // runtime admitted it on lapses (older than `TRUTH_MAX_AGE_NS`, FIX-1021 A1).
     driver.set_demand([]);
-    let at = sec(2) + RECONCILE_VALIDITY_NS + SECOND;
+    let at = sec(2) + stock_features::TRUTH_MAX_AGE_NS + SECOND;
     let now = rig.to(at);
     assert!(
         !rig.execd()
@@ -6995,9 +7006,13 @@ mod vi_tape {
     /// Taken before the feed read VI (`76e51b63…` under `realistic_fill.v2`);
     /// the only change since is the fill rule id the arms carry
     /// (`realistic_fill.v3`, the VI single-price call), so the tape, arms and
-    /// fills are otherwise byte for byte the pre-VI ones.
+    /// fills are otherwise byte for byte the pre-VI ones. FIX-1021 A3 then laid
+    /// the opening auction one nanosecond before second 0 (`f98a99e4…`): the
+    /// "open" tick's report counts it (`auctions`, `points_admitted`), and the
+    /// entry, sent at second 2, never meets it — its arms and fills are the
+    /// same.
     const CLEAR_VI_WITNESS: &str =
-        "95ea95f21fc5fb97688a1dac497b5a86bdb79054cf8dd71ef3105d085b28518d";
+        "f98a99e4378a94dc65031ef53660c0864ea537350fb7f3df460d1940c731cffc";
 
     /// A VI lane that states no VI leaves the venue's tape, the three arms,
     /// the fills and every report byte for byte what they were before the
@@ -7159,11 +7174,13 @@ mod vi_tape {
     /// A VI lane that is not known is neither a call nor a clear state: the
     /// points keep the calendar's phase, so a working order keeps trading,
     /// and their quality says so — `STALE` once the poll fell silent for more
-    /// than 30 s, `MISSING` with no answer today. New risk is refused there
-    /// (`MARKET_QUALITY_NOT_HEALTHY`) and a protective exit passes
-    /// (`PROTECTIVE_OVERRIDE`) and fills on the continuous print.
+    /// than 30 s, `MISSING` with no answer today. A protective exit passes
+    /// (`PROTECTIVE_OVERRIDE`) and fills on the continuous print; a new-risk
+    /// `LIMIT` entry is no longer held for the lane (FIX-1021 A2, 정민님
+    /// 2026-10-21: VI is no entry check — preflight check 8 is not judged for
+    /// a resting new-risk limit) and goes to the venue.
     #[test]
-    fn an_unknown_vi_lane_refuses_new_risk_and_lets_a_stop_loss_trade() {
+    fn an_unknown_vi_lane_holds_no_limit_entry_and_lets_a_stop_loss_trade() {
         let run = |answers: Vec<ViRow>| {
             let rig = Rig::new();
             commit_rows(&rig.lake, &s1_partition(INSTRUMENT), tape_through(60));
@@ -7197,27 +7214,22 @@ mod vi_tape {
         );
         rig.enter(&instrument(), &["int-late"], LIMIT);
         rig.tick(&mut driver, sec(48) + 500_000_000);
-        assert_eq!(rig.order_state("int-late"), "REJECTED");
+        assert_eq!(rig.order_state("int-late"), "ACK");
         let events = rig.events("int-late");
         assert!(
-            events.iter().any(
-                |event| event.contains("MARKET_QUALITY_NOT_HEALTHY") && event.contains("STALE")
-            ),
+            events.iter().all(|event| !event.contains("PreflightDenied")),
             "{events:?}"
         );
 
-        // No answer today: the first entry is refused.
+        // No answer today: the first entry goes to the venue all the same.
         let (mut rig, mut driver) = run(Vec::new());
         rig.tick(&mut driver, sec(2));
         rig.enter(&instrument(), &["int-lot"], LIMIT);
         rig.tick(&mut driver, sec(5) + 500_000_000);
-        assert_eq!(rig.order_state("int-lot"), "REJECTED");
+        assert_ne!(rig.order_state("int-lot"), "REJECTED");
         let events = rig.events("int-lot");
         assert!(
-            events
-                .iter()
-                .any(|event| event.contains("MARKET_QUALITY_NOT_HEALTHY")
-                    && event.contains("MISSING")),
+            events.iter().all(|event| !event.contains("PreflightDenied")),
             "{events:?}"
         );
     }
