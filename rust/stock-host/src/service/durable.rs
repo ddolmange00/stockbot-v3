@@ -317,6 +317,26 @@ impl DurableExecution {
             share_actions: None,
             live_accounts: BTreeSet::new(),
         };
+        {
+            // Shares broker rows counted before 2026-10-21 got no lot (lead D3):
+            // booked once, idempotently, before anything reads the lots — the
+            // runtime's lots and both files' allocators.
+            let lots = kind == ServiceKind::Runtime;
+            let backlog = host
+                .writer
+                .write_transaction(|tx| crate::execution::book_unnamed_backlog(tx, lots))?;
+            if !backlog.booked.is_empty() || !backlog.refused.is_empty() {
+                eprintln!(
+                    "{}",
+                    serde_json::json!({
+                        "event": "UNNAMED_LOTS_BOOKED",
+                        "service": kind.code(),
+                        "booked": backlog.booked,
+                        "refused": backlog.refused,
+                    })
+                );
+            }
+        }
         host.recover_chain(now)?;
         if host.unacked_on(Link::Primary)? > MAX_UNACKED {
             return Err(HostError::Contract("recovered outbox exceeds host bound"));

@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use super::*;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use stock_domain::numeric::{Money, Price, Qty};
 use stock_execution::{
     AllocationRule, Arm, BrokerFill, ExecutionEffect, FillAllocator, OrderRecord,
     ShadowTradeResult, reduce_order,
@@ -76,6 +77,133 @@ pub(crate) struct Applied {
     pub record: OrderRecord,
     pub allocator: Option<FillAllocator>,
     pub effects: Vec<ExecutionEffect>,
+    /// The fills that move lots, in effect order, each with the price it moves
+    /// them at ([`lot_fills`]).
+    pub lot_fills: Vec<(FillId, Price)>,
+}
+
+/// One share enters a lot exactly once (IN-0053, lead D1/D2 2026-10-21):
+///
+/// | effect | lots |
+/// |---|---|
+/// | `SettleFill` | the named fill, at its own price |
+/// | `UnattributedFill` | the order's unnamed step ([`unnamed_step`]): a broker row that names this order counted shares no fill id named, and they are this order's (`STRATEGY.md` §14 attributes by broker order id) |
+/// | `AttributeFill` | none — a fill id now names shares a step already booked; provenance only |
+///
+/// Before 2026-10-21 the unnamed step booked nothing and `AttributeFill`
+/// opened the lot instead, so shares a broker row alone counted (the KIS
+/// paper daily-order restatement, which never names a fill) had no lot at
+/// all: no protective sell could be admitted against them.
+fn lot_fill(
+    request: &IntentHandoff,
+    before: &OrderRecord,
+    after: &OrderRecord,
+    effect: &ExecutionEffect,
+) -> Result<Option<BrokerFill>> {
+    match effect {
+        ExecutionEffect::SettleFill { fill_id, .. } => Ok(Some(broker_fill(after, fill_id)?)),
+        ExecutionEffect::UnattributedFill { qty } => unnamed_step(request, before, after, *qty),
+        _ => Ok(None),
+    }
+}
+
+/// The unnamed step `qty` that brought `after`'s cumulative up from
+/// `before`'s, as a [`BrokerFill`] under its deterministic id
+/// ([`stock_execution::unnamed_fill_id`]): `None` while the order has no
+/// broker id (nothing names it, so nothing attributes it — the pair's truth
+/// stays divergent and says so).
+///
+/// * price — the step's own cost from the broker's average: the order's
+///   notional after the step less the one before (`adopt_broker_average`
+///   states `avg × cumulative`), over the step's shares, rounded **against**
+///   the account (up for a buy, down for a sell). Without both notionals —
+///   an answer with no average — the order's own bound: its limit, else the
+///   plan's reservation price. A bound, not a fill price; the step's id says
+///   it is unnamed.
+/// * fee — the plan's fee budget, pro rata over the order's cumulative
+///   ([`budget_fee`]): the broker states no fee for a row's cumulative.
+pub(crate) fn unnamed_step(
+    request: &IntentHandoff,
+    before: &OrderRecord,
+    after: &OrderRecord,
+    qty: Qty,
+) -> Result<Option<BrokerFill>> {
+    let Some(order_id) = after.order_id().cloned() else {
+        return Ok(None);
+    };
+    if qty.scale() != 0 || qty.raw() <= 0 {
+        return Err(invalid("an unnamed step must be whole, positive shares"));
+    }
+    let cumulative = after.cumulative_filled();
+    let fill_id = stock_execution::unnamed_fill_id(&order_id, cumulative).map_err(invalid)?;
+    let before_notional = if before.cumulative_filled().raw() == 0 {
+        Some(0)
+    } else {
+        before.filled_notional().map(|money| money.raw())
+    };
+    let side = request.order.side();
+    let price = step_price(
+        request,
+        before_notional,
+        after.filled_notional(),
+        qty.raw(),
+        side,
+    )?;
+    let fee = budget_fee(request, cumulative.raw() - qty.raw(), cumulative.raw())?;
+    Ok(Some(BrokerFill {
+        fill_id,
+        order_id,
+        side,
+        qty,
+        price,
+        fee,
+    }))
+}
+
+/// A step's per-share price from the notional it added (module rule in
+/// [`unnamed_step`]), or the order's bound.
+pub(crate) fn step_price(
+    request: &IntentHandoff,
+    before: Option<i64>,
+    after: Option<Money>,
+    qty: i64,
+    side: stock_position::Side,
+) -> Result<Price> {
+    let scale = request.plan.reservation_price.scale();
+    if let (Some(before), Some(after)) = (before, after)
+        && after.scale() == scale
+        && let Some(added) = after.raw().checked_sub(before)
+        && added > 0
+    {
+        let per_share = match side {
+            stock_position::Side::Buy => (added + qty - 1) / qty,
+            stock_position::Side::Sell => added / qty,
+        };
+        if per_share > 0 {
+            return Price::new(per_share, scale);
+        }
+    }
+    Ok(request
+        .order
+        .limit_price()
+        .unwrap_or(request.plan.reservation_price))
+}
+
+/// The plan's fee budget for the order's shares `from..to` of its
+/// cumulative: `ceil(budget × to / qty) − ceil(budget × from / qty)`, so the
+/// steps of one order sum to at most the budget and never drift.
+pub(crate) fn budget_fee(request: &IntentHandoff, from: i64, to: i64) -> Result<Money> {
+    let budget = request.plan.fee_budget;
+    let total = i128::from(request.order.qty().raw());
+    if total <= 0 || from < 0 || to < from || i128::from(to) > total {
+        return Err(invalid("an unnamed step outside its order"));
+    }
+    let at = |shares: i64| -> i128 {
+        let scaled = i128::from(budget.raw()) * i128::from(shares);
+        (scaled + total - 1) / total
+    };
+    let fee = i64::try_from(at(to) - at(from)).map_err(|_| invalid("fee overflow"))?;
+    Money::new(fee, budget.scale())
 }
 
 pub(crate) fn apply_event(
@@ -105,18 +233,17 @@ pub(crate) fn apply_event(
     }
     let next = reduce_order(&record, &update.event).map_err(invalid)?;
     let mut allocator = allocator(tx, &request, &next.next)?;
+    let mut lot_fills = Vec::new();
     for effect in &next.effects {
-        let fill_id = match effect {
-            ExecutionEffect::SettleFill { fill_id, .. }
-            | ExecutionEffect::AttributeFill { fill_id, .. } => fill_id,
-            _ => continue,
+        let Some(fill) = lot_fill(&request, &record, &next.next, effect)? else {
+            continue;
         };
-        let fill = broker_fill(&next.next, fill_id)?;
         allocator
             .as_mut()
             .ok_or_else(|| invalid("fill before order identity"))?
             .allocate(&fill, request.order.limit_price(), AllocationRule::ProRata)
             .map_err(invalid)?;
+        lot_fills.push((fill.fill_id, fill.price));
     }
     tx.execute("INSERT INTO execution_events(event_id,intent_id,event_json,occurred_at_ns) VALUES (?1,?2,?3,?4)",
         params![update.event_id,update.intent_id,body,update.occurred_at_ns])?;
@@ -127,6 +254,7 @@ pub(crate) fn apply_event(
         record: next.next,
         allocator,
         effects: next.effects,
+        lot_fills,
     }))
 }
 

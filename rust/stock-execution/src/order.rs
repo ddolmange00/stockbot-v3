@@ -1690,6 +1690,15 @@ fn apply_fill(
     fill: &FillId,
     facts: FillFacts,
 ) -> Result<Transition<OrderRecord, ExecutionEffect>, ExecutionError> {
+    // An unnamed step's id is this crate's, never a broker's
+    // ([`crate::attribution::UNNAMED_FILL_PREFIX`]): a named fill carrying it
+    // would book the same shares a second time under the step's own name.
+    if crate::attribution::is_unnamed_fill_id(fill) {
+        return Err(ExecutionError::invalid_field(
+            "fill.fill_id",
+            "the unnamed-step prefix is reserved for shares a broker row counted",
+        ));
+    }
     let qty = facts.qty();
     let price = facts.price();
     // An order fill always states its fee ([`FillFacts::new`]). Refused

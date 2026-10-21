@@ -5,9 +5,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::collections::{BTreeMap, BTreeSet};
 use stock_domain::error::DomainError;
 use stock_domain::numeric::Qty;
-use stock_execution::{
-    CorporateActionApplied, ExecutionEffect, FillAllocator, LotError, LotId, LotLedger,
-};
+use stock_execution::{CorporateActionApplied, FillAllocator, LotError, LotId, LotLedger};
 use stock_position::capital::{Reservation, ReservationClass, SagaState};
 use stock_position::{FillId, QtyFactor, Side};
 use stock_runtime::human::HumanHandoff;
@@ -698,11 +696,157 @@ pub(crate) fn resolve_protect_handoffs(
     Ok(())
 }
 
-pub(crate) fn runtime_event(tx: &Transaction<'_>, update: &ExecutionUpdate) -> Result<()> {
-    let Some(applied) = apply_event(tx, update)? else {
-        return Ok(());
+/// What [`book_unnamed_backlog`] did at one open: the intents whose unnamed
+/// shares it booked, and the ones it could not (with why) — left exactly as
+/// they were, their pair's truth divergent and saying so.
+#[derive(Debug, Default)]
+pub(crate) struct UnnamedBacklog {
+    pub booked: Vec<String>,
+    pub refused: Vec<String>,
+}
+
+/// Books the lots of shares a broker row counted before 2026-10-21 — when
+/// an unnamed step booked nothing (lead D3): every order whose record holds
+/// `unattributed_filled` and whose allocator booked no unnamed step gets one
+/// step for its whole unnamed quantity, under the deterministic id
+/// `unnamed:<order>:<cumulative>` ([`stock_execution::unnamed_fill_id`]),
+/// priced from what the record's notional holds beyond its named fills
+/// (`storage::step_price`) and charged its share of the plan's fee budget
+/// (`storage::budget_fee`), at the instant of the order's last event. The
+/// reservation, the account and the pair's truth are restated as an
+/// execution event would restate them.
+///
+/// Idempotent: a booked order's allocator carries the step, so a second open
+/// finds nothing to do and writes nothing. Each order runs inside its own
+/// savepoint, and one that cannot be booked (its allocator, its lots or its
+/// reservation refuse the step) is rolled back alone and reported — the open
+/// goes on. Runs at every open of either file (`DurableExecution::open`),
+/// before the chain is recovered: on execd's (`lots = false`) only the
+/// allocator takes the step — execd states lot revisions from it
+/// (`lot_revisions`), and the two files must count the step alike or the
+/// lot's next exit is refused `STALE_POSITION_REVISION`.
+pub(crate) fn book_unnamed_backlog(tx: &Transaction<'_>, lots: bool) -> Result<UnnamedBacklog> {
+    let ids: Vec<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT intent_id FROM execution_intents              WHERE CAST(json_extract(record_json,'$.unattributed_filled.raw') AS INTEGER) > 0              ORDER BY intent_id",
+        )?;
+        stmt.query_map([], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<_, _>>()?
     };
-    let request = &applied.handoff;
+    let mut backlog = UnnamedBacklog::default();
+    for id in ids {
+        tx.execute_batch("SAVEPOINT unnamed_backlog")?;
+        match book_unnamed_order(tx, &id, lots) {
+            Ok(true) => {
+                tx.execute_batch("RELEASE unnamed_backlog")?;
+                backlog.booked.push(id);
+            }
+            Ok(false) => tx.execute_batch("RELEASE unnamed_backlog")?,
+            Err(error) => {
+                tx.execute_batch("ROLLBACK TO unnamed_backlog; RELEASE unnamed_backlog")?;
+                backlog.refused.push(format!("{id}: {error}"));
+            }
+        }
+    }
+    Ok(backlog)
+}
+
+/// One order of [`book_unnamed_backlog`]: `Ok(false)` when there is nothing
+/// to book.
+fn book_unnamed_order(tx: &Transaction<'_>, id: &str, lots: bool) -> Result<bool> {
+    let (request, record) = load(tx, id)?;
+    let unnamed = record.unattributed_filled();
+    if unnamed.raw() <= 0 {
+        return Ok(false);
+    }
+    let Some(order_id) = record.order_id().cloned() else {
+        return Err(invalid("no broker order id names the unnamed shares"));
+    };
+    let Some(mut allocator) = allocator(tx, &request, &record)? else {
+        return Err(invalid("no allocator for the order"));
+    };
+    if allocator.unnamed_booked_raw() > 0 {
+        return Ok(false);
+    }
+    let order = &request.order;
+    let cumulative = record.cumulative_filled();
+    let mut named_notional: i64 = 0;
+    for fill_id in record.fills().ids() {
+        let facts = record
+            .fills()
+            .get(fill_id)
+            .ok_or_else(|| invalid("a named fill lost its facts"))?;
+        named_notional = facts
+            .qty()
+            .raw()
+            .checked_mul(facts.price().raw())
+            .and_then(|added| named_notional.checked_add(added))
+            .ok_or_else(|| invalid("notional overflow"))?;
+    }
+    let price = step_price(
+        &request,
+        Some(named_notional),
+        record.filled_notional(),
+        unnamed.raw(),
+        order.side(),
+    )?;
+    let fee = budget_fee(&request, cumulative.raw() - unnamed.raw(), cumulative.raw())?;
+    let fill = stock_execution::BrokerFill {
+        fill_id: stock_execution::unnamed_fill_id(&order_id, cumulative).map_err(invalid)?,
+        order_id,
+        side: order.side(),
+        qty: unnamed,
+        price,
+        fee,
+    };
+    allocator
+        .allocate(
+            &fill,
+            order.limit_price(),
+            stock_execution::AllocationRule::ProRata,
+        )
+        .map_err(invalid)?;
+    let at_ns: i64 = tx.query_row(
+        "SELECT COALESCE(max(occurred_at_ns),0) FROM execution_events WHERE intent_id=?1",
+        [id],
+        |r| r.get(0),
+    )?;
+    tx.execute(
+        "UPDATE execution_intents SET allocator_json=?2 WHERE intent_id=?1",
+        params![id, json(&allocator)?],
+    )?;
+    if !lots {
+        return Ok(true);
+    }
+    book_lot_fills(
+        tx,
+        &request,
+        &allocator,
+        &[(fill.fill_id, fill.price)],
+        at_ns,
+    )?;
+    if order.side() == Side::Buy {
+        update_reservation(tx, &request, &record)?;
+    }
+    revalue_account(tx, order.account_id())?;
+    invalidate_truth(tx, order.account_id(), order.instrument_id().as_str())?;
+    Ok(true)
+}
+
+/// Books `lot_fills` (`storage::Applied::lot_fills`: named fills and unnamed
+/// steps, each once) into the pair's lots through `allocator`, journals each in
+/// `execution_lot_events`, and restates the `open_positions` row of every lot
+/// they moved at `at_ns`.
+pub(crate) fn book_lot_fills(
+    tx: &Transaction<'_>,
+    request: &IntentHandoff,
+    allocator: &FillAllocator,
+    lot_fills: &[(FillId, Price)],
+    at_ns: i64,
+) -> Result<()> {
+    if lot_fills.is_empty() {
+        return Ok(());
+    }
     let order = &request.order;
     let mut books = books(tx, order.account_id(), order.instrument_id())?;
     // How many of this event's fills each lot took. A lot's `state_revision`
@@ -711,32 +855,23 @@ pub(crate) fn runtime_event(tx: &Transaction<'_>, update: &ExecutionUpdate) -> R
     // so an event that fills nothing, or fills another lot, leaves the row
     // exactly as it was.
     let mut touched: BTreeMap<LotId, i64> = BTreeMap::new();
-    for effect in &applied.effects {
-        if let ExecutionEffect::SettleFill { fill_id, .. }
-        | ExecutionEffect::AttributeFill { fill_id, .. } = effect
+    for (fill_id, price) in lot_fills {
+        apply_lots(
+            &mut books,
+            order.instrument_id(),
+            allocator,
+            fill_id,
+            *price,
+        )?;
+        for lot in allocator
+            .applied(fill_id)
+            .ok_or_else(|| invalid("missing durable allocation"))?
+            .iter()
+            .filter_map(|allocation| allocation.lot_id())
         {
-            let fill = broker_fill(&applied.record, fill_id)?;
-            let allocator = applied
-                .allocator
-                .as_ref()
-                .ok_or_else(|| invalid("allocation missing"))?;
-            apply_lots(
-                &mut books,
-                order.instrument_id(),
-                allocator,
-                fill_id,
-                fill.price,
-            )?;
-            for lot in allocator
-                .applied(fill_id)
-                .ok_or_else(|| invalid("missing durable allocation"))?
-                .iter()
-                .filter_map(|allocation| allocation.lot_id())
-            {
-                *touched.entry(lot.clone()).or_default() += 1;
-            }
-            tx.execute("INSERT INTO execution_lot_events(account_id,instrument_id,fill_id,allocator_json,price_raw,price_scale) VALUES (?1,?2,?3,?4,?5,?6)",params![order.account_id(),order.instrument_id().as_str(),fill_id.as_str(),json(allocator)?,fill.price.raw(),fill.price.scale()])?;
+            *touched.entry(lot.clone()).or_default() += 1;
         }
+        tx.execute("INSERT INTO execution_lot_events(account_id,instrument_id,fill_id,allocator_json,price_raw,price_scale) VALUES (?1,?2,?3,?4,?5,?6)",params![order.account_id(),order.instrument_id().as_str(),fill_id.as_str(),json(allocator)?,price.raw(),price.scale()])?;
     }
     for ledger in books.values() {
         for lot in ledger.lots() {
@@ -752,12 +887,32 @@ pub(crate) fn runtime_event(tx: &Transaction<'_>, update: &ExecutionUpdate) -> R
             // (`GPT-AUTO-CHECK-0056` P0-3). The unqualified name on the right
             // of the upsert is the stored row; `excluded` is the new one.
             tx.execute("INSERT INTO open_positions VALUES (?1,?2,?3,?4,?5,0,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?16,?17) ON CONFLICT(position_id) DO UPDATE SET qty_raw=excluded.qty_raw,avg_price_raw=excluded.avg_price_raw,updated_at_ns=excluded.updated_at_ns,state_revision=open_positions.state_revision+?17",
-                params![id,order.account_id(),request.account().market().code(),order.instrument_id().as_str(),lot.qty().raw(),lot.avg_cost().raw(),lot.avg_cost().scale(),pin.management_owner_strategy(),pin.strategy_package_id(),pin.package_hash(),pin.package_version(),pin.scenario_id(),pin.originating_scenario_revision(),pin.position_policy_version(),pin.entry_decision_id(),update.occurred_at_ns,fills])?;
-            tx.execute("INSERT INTO strategy_instance_ownership VALUES (?1,?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(lot_id) DO NOTHING",params![id,order.account_id(),order.instrument_id().as_str(),pin.management_owner_strategy(),pin.scenario_id(),pin.originating_scenario_revision(),update.occurred_at_ns])?;
+                params![id,order.account_id(),request.account().market().code(),order.instrument_id().as_str(),lot.qty().raw(),lot.avg_cost().raw(),lot.avg_cost().scale(),pin.management_owner_strategy(),pin.strategy_package_id(),pin.package_hash(),pin.package_version(),pin.scenario_id(),pin.originating_scenario_revision(),pin.position_policy_version(),pin.entry_decision_id(),at_ns,fills])?;
+            tx.execute("INSERT INTO strategy_instance_ownership VALUES (?1,?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(lot_id) DO NOTHING",params![id,order.account_id(),order.instrument_id().as_str(),pin.management_owner_strategy(),pin.scenario_id(),pin.originating_scenario_revision(),at_ns])?;
         }
     }
+    Ok(())
+}
+
+pub(crate) fn runtime_event(tx: &Transaction<'_>, update: &ExecutionUpdate) -> Result<()> {
+    let Some(applied) = apply_event(tx, update)? else {
+        return Ok(());
+    };
+    let request = &applied.handoff;
+    let order = &request.order;
+    if let Some(allocator) = applied.allocator.as_ref() {
+        book_lot_fills(
+            tx,
+            request,
+            allocator,
+            &applied.lot_fills,
+            update.occurred_at_ns,
+        )?;
+    } else if !applied.lot_fills.is_empty() {
+        return Err(invalid("allocation missing"));
+    }
     if order.side() == Side::Buy {
-        update_reservation(tx, &applied)?;
+        update_reservation(tx, &applied.handoff, &applied.record)?;
     }
     tx.execute(
         "UPDATE open_orders SET state=?2,updated_at_ns=?3 WHERE intent_id=?1",
@@ -771,11 +926,12 @@ pub(crate) fn runtime_event(tx: &Transaction<'_>, update: &ExecutionUpdate) -> R
         "DELETE FROM pending_buys WHERE intent_id=?1",
         [order.intent_id()],
     )?;
-    // A lot only shrinks on a fill, so a fill is the only execution event that
-    // can discharge a protective handoff. The handoff that asked for this
-    // reduction stops holding the lot before any later protective command is
-    // judged (`GPT-AUTO-CHECK-0056` P0-2).
-    if let OrderEvent::Fill { fill_id, .. } = &update.event {
+    // A lot only shrinks on a fill — a named one, or an unnamed step a broker
+    // row counted — so those are the only execution events that can discharge
+    // a protective handoff. The handoff that asked for this reduction stops
+    // holding the lot before any later protective command is judged
+    // (`GPT-AUTO-CHECK-0056` P0-2).
+    if let Some((fill_id, _)) = applied.lot_fills.first() {
         resolve_protect_handoffs(
             tx,
             order.account_id(),
@@ -787,22 +943,30 @@ pub(crate) fn runtime_event(tx: &Transaction<'_>, update: &ExecutionUpdate) -> R
     invalidate_truth(tx, order.account_id(), order.instrument_id().as_str())
 }
 
-fn update_reservation(tx: &Transaction<'_>, applied: &Applied) -> Result<()> {
-    let order = &applied.handoff.order;
+/// Moves the BUY reservation of `handoff`'s order to what `record` says.
+///
+/// Every share the order's cumulative counts is committed — a named fill and
+/// an unnamed step a broker row counted alike, since both are booked in the
+/// order's lots (`storage::lot_fill`) — and only the working remainder stays
+/// reserved. Before 2026-10-21 unnamed shares stayed reserved (and lot-less)
+/// until a fill id named them, which on a venue whose rows never name a fill
+/// was forever. While the order is in `UNKNOWN_RECOVERY` the reservation is
+/// held in its recovery lock at the same split.
+fn update_reservation(
+    tx: &Transaction<'_>,
+    handoff: &IntentHandoff,
+    record: &OrderRecord,
+) -> Result<()> {
+    let order = &handoff.order;
     let mut reservation: Reservation = decode(&tx.query_row(
         "SELECT reservation_json FROM execution_reservations WHERE intent_id=?1",
         [order.intent_id()],
         |r| r.get::<_, String>(0),
     )?)?;
-    let record = &applied.record;
     use stock_domain::execution::OrderState as S;
-    let named = record.fills().total_qty_raw().map_err(invalid)?;
-    let locked = record
-        .remaining()
-        .raw()
-        .checked_add(record.unattributed_filled().raw())
-        .ok_or_else(|| invalid("reservation overflow"))?;
-    if matches!(record.state(), S::UnknownRecovery) || record.unattributed_filled().raw() > 0 {
+    let named = record.cumulative_filled().raw();
+    let locked = record.remaining().raw();
+    if matches!(record.state(), S::UnknownRecovery) {
         if reservation.saga() == SagaState::Prepared {
             reservation = reservation
                 .transition(SagaState::Submitting)
@@ -860,10 +1024,12 @@ fn update_reservation(tx: &Transaction<'_>, applied: &Applied) -> Result<()> {
                 .map_err(invalid)?;
         }
     }
-    let fee = if record.state().is_terminal() && record.unattributed_filled().raw() == 0 {
+    // A sealed order's fees are in its lots: each named fill's own, and each
+    // unnamed step's share of the budget (`storage::budget_fee`).
+    let fee = if record.state().is_terminal() {
         0
     } else {
-        applied.handoff.plan.fee_budget.raw()
+        handoff.plan.fee_budget.raw()
     };
     let amount = reservation
         .hard_reserved_notional()
@@ -1037,8 +1203,11 @@ pub(crate) fn runtime_truth(
         .collect::<std::result::Result<Vec<_>, _>>()?;
     for id in &ids {
         let (_, record) = load(tx, id)?;
-        matched &= record.unattributed_filled().raw() == 0
-            && record.pending_attribution().is_empty()
+        // Shares a broker row counted without a fill id are the order's own
+        // and sit in its lots (`storage::lot_fill`), so they agree with the
+        // broker like any other; a fill held for attribution, or an order in
+        // recovery, does not.
+        matched &= record.pending_attribution().is_empty()
             && record.state() != stock_domain::execution::OrderState::UnknownRecovery;
         // An order preflight refused never reached the venue (no broker order
         // id, nothing filled): no listing names it, so it is judged like one
@@ -1062,9 +1231,7 @@ pub(crate) fn runtime_truth(
             });
             // Same rule as execd: a sealed order is expected to be absent from an
             // open-order listing and only from that listing.
-            let sealed = record.state().is_terminal()
-                && record.unattributed_filled().raw() == 0
-                && record.pending_attribution().is_empty();
+            let sealed = record.state().is_terminal() && record.pending_attribution().is_empty();
             matched &= present || (sealed && observation.scope == ObservationScope::OpenOrders);
         }
     }

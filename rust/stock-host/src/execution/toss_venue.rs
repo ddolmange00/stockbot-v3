@@ -48,8 +48,11 @@
 //! coalesced multi-price jump after a gap, a record holding unattributed
 //! shares — the order is restated from its row through
 //! `HostService::resolve_broker_row` ([`TossLiveVenue::check_working`]), which
-//! names no fill: the shares are `UNKNOWN_RECONCILED` and new risk on the pair
-//! waits. That is the honest cost of a gap, never the normal path.
+//! names no fill: the row names the order, so its shares are the order's and
+//! enter its lots as an unnamed step (`storage::lot_fill`, lead D1/D4
+//! 2026-10-21) — a protective sell finds them — and a fill id that names them
+//! later moves no lot. That is the honest cost of a gap (the step's price is
+//! the row's average), never the normal path.
 //!
 //! # UNKNOWN (§9-4)
 //!

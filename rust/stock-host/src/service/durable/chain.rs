@@ -858,7 +858,59 @@ impl DurableExecution {
             }
             return Err(HostError::Contract("unknown order requires reconciliation"));
         }
-        self.event_sealing(id, intent, event, seal, now, fault)
+        let named_fill = matches!(event, OrderEvent::Fill { .. });
+        self.event_sealing(id, intent, event, seal, now, fault)?;
+        if named_fill {
+            self.attribute_sealed(intent, now)?;
+        }
+        Ok(())
+    }
+
+    /// A named fill that reached a **sealed** order over shares its broker
+    /// row counted without a name is held (`OrderRecord::pending_attribution`)
+    /// and nothing else answers for it: no venue restates a sealed order. Its
+    /// cumulative is final — nothing of it works at the broker any more — so
+    /// every fill of the order, this late one included, is among the shares
+    /// that cumulative counts. The order is restated to itself with those fills
+    /// named (`counted_fill_ids` = applied ∪ held): the reducer's
+    /// attribution-only rule promotes them (`AttributeFill`, provenance only —
+    /// the shares already sit in the order's lots), and the pair's truth can
+    /// match again. Evidence the reducer refuses is left held, as before.
+    fn attribute_sealed(&mut self, intent: &str, now: Time) -> Result<()> {
+        let (_, record) = self.writer.read(|conn| chain::load(conn, intent))?;
+        if !record.state().is_terminal() || record.pending_attribution().is_empty() {
+            return Ok(());
+        }
+        let event = OrderEvent::ReconcileResolved {
+            observed: record.state(),
+            order_id: record.order_id().cloned(),
+            cumulative_filled: record.cumulative_filled(),
+            avg_fill_price: record.avg_fill_price(),
+            observed_cancelled: Some(record.cancelled()),
+            counted_fill_ids: Some(Self::counted_with_held(&record)),
+        };
+        if stock_execution::reduce_order(&record, &event).is_err() {
+            return Ok(());
+        }
+        self.event(
+            &format!("{intent}:attribute-sealed:{}", record.revision()),
+            intent,
+            event,
+            now,
+            CrashPoint::None,
+        )
+    }
+
+    /// Every fill id `record` applied or holds: what a broker answer received
+    /// after the record's last revision counts (module rule on
+    /// [`Self::broker_resolved`]).
+    fn counted_with_held(record: &stock_execution::OrderRecord) -> Vec<stock_position::FillId> {
+        record
+            .fills()
+            .ids()
+            .chain(record.pending_attribution().ids())
+            .cloned()
+            .collect()
     }
 
     pub fn drive(
@@ -1679,10 +1731,12 @@ impl DurableExecution {
                 }
                 // A sealed order is expected to be absent from an open-order listing;
                 // its absence from a complete listing, or any working order's absence,
-                // is the broker disagreeing with the book.
-                let sealed = record.state().is_terminal()
-                    && record.unattributed_filled().raw() == 0
-                    && record.pending_attribution().is_empty();
+                // is the broker disagreeing with the book. Shares its broker row
+                // counted without a fill id are its own (they sit in its lots), so
+                // they seal it like named ones; a fill still held for attribution
+                // does not.
+                let sealed =
+                    record.state().is_terminal() && record.pending_attribution().is_empty();
                 if sealed && observation.scope == ObservationScope::OpenOrders {
                     // Its durable fills are still part of what the broker's position
                     // must add up to (GPT-0055): absence from the listing is not
@@ -2943,17 +2997,31 @@ impl DurableExecution {
     }
 
     /// The `ReconcileResolved` a broker resolution states: what the broker
-    /// says became of the order, with no fill identity (`counted_fill_ids:
-    /// None` — a REST cumulative or a refusal notice never claims to name the
-    /// fills, `plan/S8.md` D ④-c).
-    fn broker_resolved(resolution: &BrokerResolution) -> OrderEvent {
+    /// says became of the order.
+    ///
+    /// A REST cumulative or a refusal notice never names a fill
+    /// (`plan/S8.md` D ④-c), so with nothing held the answer carries no fill
+    /// identity (`counted_fill_ids: None`). With fills **held** for
+    /// attribution it names them with the applied ones: every venue
+    /// resolution is built from evidence received after the question the
+    /// venue registered at the record's current revision (`kis_venue`
+    /// `need`/`rows_after`, `toss_venue` `need`), so after every held fill
+    /// arrived, and a broker's cumulative counts every execution before its
+    /// own snapshot — a fill whose notice we already held among them. Without
+    /// this a fill held over shares a row counted (a notice late behind a gap)
+    /// stayed held for good, and the pair's truth with it.
+    fn broker_resolved(
+        resolution: &BrokerResolution,
+        record: &stock_execution::OrderRecord,
+    ) -> OrderEvent {
         OrderEvent::ReconcileResolved {
             observed: resolution.observed,
             order_id: resolution.broker_order_id.clone(),
             cumulative_filled: resolution.cumulative_filled,
             avg_fill_price: resolution.avg_fill_price,
             observed_cancelled: resolution.cancelled,
-            counted_fill_ids: None,
+            counted_fill_ids: (!record.pending_attribution().is_empty())
+                .then(|| Self::counted_with_held(record)),
         }
     }
 
@@ -2976,7 +3044,7 @@ impl DurableExecution {
                 "only a PAPER or live order in UNKNOWN_RECOVERY is resolved from broker evidence",
             ));
         }
-        let event = Self::broker_resolved(resolution);
+        let event = Self::broker_resolved(resolution, &record);
         // OPS-15: counted before either refusal below can return — broker
         // evidence naming another order than the one on record is a
         // duplicate order whatever happens to the evidence next.
@@ -3034,7 +3102,7 @@ impl DurableExecution {
         let query = OrderEvent::Unknown {
             reason: format!("broker daily-order reconciliation: {}", resolution.evidence),
         };
-        let event = Self::broker_resolved(resolution);
+        let event = Self::broker_resolved(resolution, &record);
         let held = stock_execution::reduce_order(&record, &query)
             .map_err(|_| HostError::Contract("the order cannot await broker reconciliation"))?;
         stock_execution::reduce_order(&held.next, &event).map_err(|_| {
@@ -3360,7 +3428,10 @@ impl DurableExecution {
     /// `account` — the lot revisions a paper venue's account answer states
     /// (`stock_execution::CapitalAccountSnapshot::with_lot_revisions`). The
     /// broker knows no lots, so on a paper account this is execd's own book,
-    /// not the broker's.
+    /// not the broker's. A fill counts when it moved the lot: every fill id the
+    /// allocator divided — a named fill or an unnamed step a broker row
+    /// counted — the runtime's `state_revision` rule (`book_lot_fills`); a
+    /// fill only named later (`AttributeFill`) moved nothing.
     pub fn lot_revisions(&self, account: &str) -> Result<BTreeMap<LotId, u64>> {
         self.owner(ServiceKind::Execd)?;
         Ok(self.writer.read(|conn| {
@@ -3377,7 +3448,7 @@ impl DurableExecution {
                 let Some(allocator) = chain::allocator(conn, &handoff, &record)? else {
                     continue;
                 };
-                for fill_id in record.fills().ids() {
+                for fill_id in allocator.applied_fill_ids() {
                     for row in allocator.applied(fill_id).unwrap_or_default() {
                         if let Some(lot) = row.lot_id() {
                             *lots.entry(lot.clone()).or_default() += 1;

@@ -641,6 +641,30 @@ fn a_channel_gap_never_steps_fills_from_a_row_that_may_have_skipped_some() {
         panic!("expected a restatement from the row");
     };
     assert_eq!(resolution.cumulative_filled, qty(4));
+    // Lead D4 (2026-10-21): the row names this order, so the 4 shares it
+    // counted are the order's and enter its lots — once, as an unnamed step —
+    // where a protective sell can find them.
+    let now = world.tick();
+    world
+        .execd()
+        .resolve_broker_row(&id, &resolution, now)
+        .unwrap();
+    world.pump();
+    assert_eq!(world.order_state(&id), "PARTIAL");
+    let held: i64 = world
+        .db(K::Runtime)
+        .query_row(
+            "SELECT COALESCE(sum(qty_raw),0) FROM open_positions WHERE account_id=?1",
+            [ACCOUNT_KR],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(held, 4);
+    let steps = world.count(
+        K::Runtime,
+        "SELECT count(*) FROM execution_lot_events WHERE fill_id LIKE 'unnamed:%:4'",
+    );
+    assert_eq!(steps, 1);
 }
 
 // ── UNKNOWN: the key inside the window, the lists past it, never a resend ──

@@ -90,8 +90,8 @@ pub mod reconcile;
 pub mod shadow;
 
 pub use attribution::{
-    AllocationRule, AttributionError, BrokerFill, FillAllocator, VirtualFillAllocation,
-    allocate_fill,
+    AllocationRule, AttributionError, BrokerFill, FillAllocator, UNNAMED_FILL_PREFIX,
+    VirtualFillAllocation, allocate_fill, is_unnamed_fill_id, unnamed_fill_id,
 };
 pub use broker_error::{
     BROKER_ERROR_TAXONOMY_VERSION, BrokerAction, BrokerErrorClass, BrokerErrorTaxonomyIdentity,

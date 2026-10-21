@@ -871,14 +871,37 @@ fn replay_intent(
         if !wanted.contains(&seq) {
             continue;
         }
+        // The lots each event moved (`storage::lot_fill`): a settled fill's
+        // own rows; an unnamed step's, under its deterministic id, when the
+        // journal booked it under that id (a record the 2026-10-21 boot
+        // backfill booked carries one step for its whole unnamed quantity);
+        // an attribution names shares already booked and moved none — except
+        // on a journal written before 2026-10-21, where it opened the lot, so
+        // its rows are read when they exist.
         let mut allocations = Vec::new();
         for effect in &next.effects {
-            let (ExecutionEffect::SettleFill { fill_id, .. }
-            | ExecutionEffect::AttributeFill { fill_id, .. }) = effect
-            else {
-                continue;
-            };
-            allocations.extend(lot_attribution(conn, order.account_id(), fill_id)?);
+            match effect {
+                ExecutionEffect::SettleFill { fill_id, .. } => {
+                    allocations.extend(lot_attribution(conn, order.account_id(), fill_id)?);
+                }
+                ExecutionEffect::AttributeFill { fill_id, .. } => {
+                    if lot_journaled(conn, order.account_id(), fill_id)? {
+                        allocations.extend(lot_attribution(conn, order.account_id(), fill_id)?);
+                    }
+                }
+                ExecutionEffect::UnattributedFill { .. } => {
+                    let Some(order_id) = record.order_id() else {
+                        continue;
+                    };
+                    let step =
+                        stock_execution::unnamed_fill_id(order_id, record.cumulative_filled())
+                            .map_err(chain::invalid)?;
+                    if lot_journaled(conn, order.account_id(), &step)? {
+                        allocations.extend(lot_attribution(conn, order.account_id(), &step)?);
+                    }
+                }
+                _ => {}
+            }
         }
         found.insert(
             seq,
@@ -905,6 +928,19 @@ fn replay_intent(
         );
     }
     Ok(())
+}
+
+/// Whether the durable lot journal holds a row for `fill_id`.
+fn lot_journaled(
+    conn: &Connection,
+    account: &str,
+    fill_id: &FillId,
+) -> std::result::Result<bool, DomainError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM execution_lot_events WHERE account_id=?1 AND fill_id=?2)",
+        params![account, fill_id.as_str()],
+        |r| r.get(0),
+    )?)
 }
 
 /// How the durable lot journal attributed one fill.

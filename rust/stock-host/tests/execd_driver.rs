@@ -481,6 +481,31 @@ impl Rig {
         self.open_execd();
     }
 
+    /// Drops both services, runs `between` over the closed directory, and
+    /// opens the runtime and execd again — a restart of the whole stack.
+    fn restart_stack(&mut self, between: impl FnOnce(&Path)) {
+        drop(self.execd.take());
+        drop(self.runtime.take());
+        between(&self.dir.0);
+        let now = self.step();
+        let mut runtime =
+            HostService::open(&self.dir.0, K::Runtime, "execd-golden", now, lease(), 8_000)
+                .unwrap();
+        runtime.note_clock_sync(
+            Ok(ClockSyncVerdict {
+                source: "127.0.0.1:123".to_string(),
+                offset_ns: 0,
+                rtt_ns: 1,
+                measured_mono_ns: now.monotonic_ns,
+                measured_unix_ns: now.unix_ns,
+            }),
+            &clock_policy(),
+            now,
+        );
+        self.runtime = Some(runtime);
+        self.open_execd();
+    }
+
     fn now(&self) -> Time {
         Time {
             monotonic_ns: self.unix_ns - mono_origin(),
@@ -5897,6 +5922,520 @@ mod paper_audit {
                 .iter()
                 .all(|reason| !reason.contains("notice channel")),
             "{status:?}"
+        );
+    }
+
+    // ── shares a broker row counted: their lots (lead D1–D5, 2026-10-21) ────
+    //
+    // 2026-10-21 KR-PAPER-1 bought 38 068270 that only the daily-order rows
+    // counted (the notices broke continuity): the order sealed `FILLED` with
+    // `unattributed_filled` 38 and no lot, so no protective sell could be
+    // admitted and the pair's truth stayed `DIVERGED_UNKNOWN`. A row that
+    // names our order attributes its cumulative to that order: the shares
+    // enter its lots once, as an unnamed step, and a fill id that names them
+    // later moves no lot.
+
+    /// The runtime's lots of the paper account: `(position, qty, avg)`.
+    fn paper_lots(rig: &Rig) -> Vec<(String, i64, i64)> {
+        let db = rig.db(K::Runtime);
+        let mut stmt = db
+            .prepare(
+                "SELECT position_id,qty_raw,avg_price_raw FROM open_positions \
+                 WHERE account_id=?1 ORDER BY position_id",
+            )
+            .unwrap();
+        stmt.query_map([PAPER], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    /// The lot journal of the paper account: `(fill id, price)` in order.
+    fn paper_lot_events(rig: &Rig) -> Vec<(String, i64)> {
+        let db = rig.db(K::Runtime);
+        let mut stmt = db
+            .prepare(
+                "SELECT fill_id,price_raw FROM execution_lot_events \
+                 WHERE account_id=?1 ORDER BY causal_seq",
+            )
+            .unwrap();
+        stmt.query_map([PAPER], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    /// The broker order id execd holds for `intent`.
+    fn broker_id(rig: &Rig, intent: &str) -> String {
+        rig.db(K::Execd)
+            .query_row(
+                "SELECT broker_order_id FROM orders WHERE order_id=?1",
+                [intent],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// `(unattributed, held)` shares of `intent`'s record on `kind`'s side.
+    fn unnamed_and_held(rig: &Rig, kind: K, intent: &str) -> (i64, usize) {
+        let record: String = rig
+            .db(kind)
+            .query_row(
+                "SELECT record_json FROM execution_intents WHERE intent_id=?1",
+                [intent],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let record: serde_json::Value = serde_json::from_str(&record).unwrap();
+        (
+            record["unattributed_filled"]["raw"].as_i64().unwrap(),
+            record["pending_attribution"].as_array().map_or(0, Vec::len),
+        )
+    }
+
+    /// The paper pair's truth on `kind`'s side.
+    fn paper_truth(rig: &Rig, kind: K) -> Option<String> {
+        rig.db(kind)
+            .query_row(
+                "SELECT state FROM execution_truth WHERE account_id=?1 AND instrument_id=?2",
+                [PAPER, INSTRUMENT],
+                |r| r.get(0),
+            )
+            .ok()
+    }
+
+    /// A break in the notice channel at `sec(10)` while `intent` works, then
+    /// the broker's row of it stating `filled` shares, received after the
+    /// break closed — the 2026-10-21 path.
+    fn restated_by_row(
+        rig: &mut Rig,
+        io: &paper::FakeIo,
+        driver: &mut ExecdDriver,
+        odno: &'static str,
+        filled: &'static str,
+    ) {
+        io.state().status.continuous_since_ns = Some(sec(10));
+        rig.tick(driver, sec(11));
+        rows_at(io, sec(11) + 1, vec![row(odno, filled, &[])]);
+        rig.tick(driver, sec(16));
+    }
+
+    /// Ticks until the paper pair's truth is `MATCHED` on both sides (the
+    /// broker holding `held` shares), at most a minute.
+    fn until_matched(
+        rig: &mut Rig,
+        io: &paper::FakeIo,
+        driver: &mut ExecdDriver,
+        from: i64,
+        held: u64,
+    ) {
+        for second in 0..60 {
+            io.healthy(sec(from + second), 50_000_000, held);
+            rig.tick(driver, sec(from + second) + 1);
+            if paper_truth(rig, K::Runtime).as_deref() == Some("MATCHED")
+                && paper_truth(rig, K::Execd).as_deref() == Some("MATCHED")
+            {
+                return;
+            }
+        }
+        panic!(
+            "the paper pair never matched: runtime {:?}, execd {:?}",
+            paper_truth(rig, K::Runtime),
+            paper_truth(rig, K::Execd)
+        );
+    }
+
+    /// D1 + D5: a BUY only its broker row counted opens its lot at the row's
+    /// average, under the step's deterministic id; the reservation is
+    /// committed, the pair matches the broker, and the lot's protective
+    /// stop is admitted.
+    #[test]
+    fn a_row_counted_buy_opens_its_lot_and_its_stop_is_admitted() {
+        let (mut rig, io, mut driver) = acked("paper-row", "0000032601", Some("00950"));
+        restated_by_row(&mut rig, &io, &mut driver, "0000032601", "10");
+        assert_eq!(rig.order_state("paper-row"), "FILLED");
+        assert!(rig.fills("paper-row").is_empty(), "no notice named a fill");
+        assert_eq!(unnamed_and_held(&rig, K::Runtime, "paper-row"), (SHARES, 0));
+        let step = format!("unnamed:{}:{SHARES}", broker_id(&rig, "paper-row"));
+        assert_eq!(paper_lot_events(&rig), vec![(step, 69_900)]);
+        assert_eq!(
+            paper_lots(&rig),
+            vec![(format!("{PAPER}:lot-paper-row"), SHARES, 69_900)]
+        );
+        assert_eq!(paper_reserved(&rig), 0, "every counted share is committed");
+        until_matched(
+            &mut rig,
+            &io,
+            &mut driver,
+            20,
+            u64::try_from(SHARES).unwrap(),
+        );
+
+        let lot = "lot-paper-row";
+        let revision = revision_of(&rig, PAPER);
+        let position = rig.lot_revision_on(PAPER, lot);
+        let now = rig.step();
+        rig.runtime()
+            .submit_execution_plan(
+                exit_on(
+                    &paper_kr(),
+                    "paper-row-stop",
+                    lot,
+                    SHARES,
+                    None,
+                    revision,
+                    position,
+                ),
+                ExecutionMode::Paper,
+                now,
+                CrashPoint::None,
+            )
+            .expect("a protective stop on a row-counted lot is admitted");
+        rig.pump();
+        io.push_answer(accepted("0000032602", Some("00950")));
+        rig.tick(&mut driver, sec(90));
+        assert_eq!(
+            rig.order_state("paper-row-stop"),
+            "ACK",
+            "{:?}",
+            events_of(&rig, "paper-row-stop")
+        );
+    }
+
+    /// GPT-AUTO-CHECK-0007's 60 → 80 case at the venue: 4 named, the row
+    /// counts 6 (2 unnamed, booked once), then the notice of those 2 arrives
+    /// late. It is held, the next row names it, and the lots hold 6 — never 8.
+    #[test]
+    fn a_late_notice_of_row_counted_shares_moves_no_lot() {
+        let (mut rig, io, mut driver) = acked("paper-late", "0000032611", Some("00950"));
+        io.push_notice(
+            paper::fill_notice("0000032611", 4, "69900", "090010"),
+            sec(5),
+        );
+        rig.tick(&mut driver, sec(6));
+        assert_eq!(filled(&rig, "paper-late"), 4);
+        restated_by_row(&mut rig, &io, &mut driver, "0000032611", "6");
+        assert_eq!(filled(&rig, "paper-late"), 6);
+        assert_eq!(unnamed_and_held(&rig, K::Runtime, "paper-late"), (2, 0));
+        assert_eq!(paper_lots(&rig)[0].1, 6);
+
+        io.push_notice(
+            paper::fill_notice("0000032611", 2, "69900", "090020"),
+            sec(17),
+        );
+        rig.tick(&mut driver, sec(18));
+        assert_eq!(rig.order_state("paper-late"), "UNKNOWN_RECOVERY");
+        assert_eq!(unnamed_and_held(&rig, K::Runtime, "paper-late").1, 1);
+        assert_eq!(paper_lots(&rig)[0].1, 6, "a held fill moves no lot");
+        rig.tick(&mut driver, sec(19));
+        rows_at(&io, sec(19) + 1, vec![row("0000032611", "6", &[])]);
+        rig.tick(&mut driver, sec(25));
+        assert_eq!(rig.order_state("paper-late"), "PARTIAL");
+        assert_eq!(filled(&rig, "paper-late"), 6);
+        assert_eq!(
+            unnamed_and_held(&rig, K::Runtime, "paper-late"),
+            (0, 0),
+            "the row named the held fill: {:?}",
+            events_of(&rig, "paper-late")
+        );
+        assert_eq!(paper_lots(&rig)[0].1, 6, "the lots hold 6, never 8");
+        let journal = paper_lot_events(&rig);
+        assert_eq!(
+            journal.len(),
+            2,
+            "the named 4 and the unnamed 2: {journal:?}"
+        );
+        assert!(journal[1].0.starts_with("unnamed:"), "{journal:?}");
+    }
+
+    /// A row counts part of the order, a notice brings the rest: the notice
+    /// arrives over unnamed shares, so it is held; the row that counts the
+    /// whole order names it, and the lots hold the order once.
+    #[test]
+    fn a_partial_row_then_a_notice_for_the_rest_books_the_order_once() {
+        let (mut rig, io, mut driver) = acked("paper-rest", "0000032621", Some("00950"));
+        restated_by_row(&mut rig, &io, &mut driver, "0000032621", "4");
+        assert_eq!(rig.order_state("paper-rest"), "PARTIAL");
+        assert_eq!(paper_lots(&rig)[0].1, 4);
+
+        io.push_notice(
+            paper::fill_notice("0000032621", 6, "69900", "090030"),
+            sec(17),
+        );
+        rig.tick(&mut driver, sec(18));
+        assert_eq!(paper_lots(&rig)[0].1, 4, "a held fill moves no lot");
+        rig.tick(&mut driver, sec(19));
+        rows_at(&io, sec(19) + 1, vec![row("0000032621", "10", &[])]);
+        rig.tick(&mut driver, sec(25));
+        assert_eq!(rig.order_state("paper-rest"), "FILLED");
+        assert_eq!(unnamed_and_held(&rig, K::Runtime, "paper-rest").1, 0);
+        assert_eq!(paper_lots(&rig)[0].1, SHARES, "the order, once");
+        let total: i64 = paper_lots(&rig).iter().map(|lot| lot.1).sum();
+        assert_eq!(total, SHARES);
+        assert_eq!(paper_reserved(&rig), 0);
+        until_matched(
+            &mut rig,
+            &io,
+            &mut driver,
+            30,
+            u64::try_from(SHARES).unwrap(),
+        );
+    }
+
+    /// A notice that arrives after the row sealed the order `FILLED`: a
+    /// sealed order's cumulative is final, so the notice is among the shares
+    /// it counts — it is named at once (`attribute_sealed`) and moves no lot.
+    #[test]
+    fn a_notice_after_the_row_sealed_the_order_is_named_and_moves_no_lot() {
+        let (mut rig, io, mut driver) = acked("paper-sealed", "0000032631", Some("00950"));
+        restated_by_row(&mut rig, &io, &mut driver, "0000032631", "10");
+        assert_eq!(rig.order_state("paper-sealed"), "FILLED");
+        io.push_notice(
+            paper::fill_notice("0000032631", 10, "69900", "090040"),
+            sec(17),
+        );
+        rig.tick(&mut driver, sec(18));
+        assert_eq!(rig.order_state("paper-sealed"), "FILLED");
+        for kind in [K::Execd, K::Runtime] {
+            assert_eq!(
+                unnamed_and_held(&rig, kind, "paper-sealed"),
+                (0, 0),
+                "{kind:?}: {:?}",
+                events_of(&rig, "paper-sealed")
+            );
+        }
+        assert_eq!(paper_lots(&rig)[0].1, SHARES);
+        assert_eq!(
+            paper_lot_events(&rig).len(),
+            1,
+            "one step, no second booking"
+        );
+        until_matched(
+            &mut rig,
+            &io,
+            &mut driver,
+            20,
+            u64::try_from(SHARES).unwrap(),
+        );
+    }
+
+    /// Restart replay: the lots a row booked are the lot journal's, so a
+    /// stack restart reads the same lots and books nothing again.
+    #[test]
+    fn a_restart_reads_the_row_counted_lots_and_books_nothing_again() {
+        let (mut rig, io, mut driver) = acked("paper-replay", "0000032641", Some("00950"));
+        restated_by_row(&mut rig, &io, &mut driver, "0000032641", "10");
+        let lots = paper_lots(&rig);
+        let journal = paper_lot_events(&rig);
+        let capital = paper_reserved(&rig);
+        drop(driver);
+        rig.restart_stack(|_| {});
+        rig.pump();
+        assert_eq!(paper_lots(&rig), lots);
+        assert_eq!(paper_lot_events(&rig), journal);
+        assert_eq!(paper_reserved(&rig), capital);
+    }
+
+    /// The SELL side of the same path: a protective exit only its broker row
+    /// counted (the notices broke while it worked) reduces its lot through the
+    /// unnamed step — the shares leave the book once, and the lot is flat.
+    #[test]
+    fn a_row_counted_exit_reduces_its_lot_once() {
+        let (mut rig, io, mut driver) = acked("paper-exit-row", "0000032661", Some("00950"));
+        io.push_notice(
+            paper::fill_notice(
+                "0000032661",
+                u64::try_from(SHARES).unwrap(),
+                "69900",
+                "090010",
+            ),
+            sec(5),
+        );
+        rig.tick(&mut driver, sec(6));
+        assert_eq!(rig.order_state("paper-exit-row"), "FILLED");
+        until_matched(
+            &mut rig,
+            &io,
+            &mut driver,
+            7,
+            u64::try_from(SHARES).unwrap(),
+        );
+        let lot = "lot-paper-exit-row";
+        let revision = revision_of(&rig, PAPER);
+        let position = rig.lot_revision_on(PAPER, lot);
+        let now = rig.step();
+        rig.runtime()
+            .submit_execution_plan(
+                exit_on(
+                    &paper_kr(),
+                    "paper-exit-row-stop",
+                    lot,
+                    SHARES,
+                    None,
+                    revision,
+                    position,
+                ),
+                ExecutionMode::Paper,
+                now,
+                CrashPoint::None,
+            )
+            .unwrap();
+        rig.pump();
+        io.push_answer(accepted("0000032662", Some("00950")));
+        rig.tick(&mut driver, sec(80));
+        assert_eq!(
+            rig.order_state("paper-exit-row-stop"),
+            "ACK",
+            "{:?}",
+            events_of(&rig, "paper-exit-row-stop")
+        );
+        io.state().status.continuous_since_ns = Some(sec(85));
+        rig.tick(&mut driver, sec(86));
+        rows_at(
+            &io,
+            sec(86) + 1,
+            vec![
+                row("0000032661", "10", &[]),
+                row("0000032662", "10", &[("sll_buy_dvsn_cd", "01")]),
+            ],
+        );
+        rig.tick(&mut driver, sec(92));
+        assert_eq!(rig.order_state("paper-exit-row-stop"), "FILLED");
+        let lots = paper_lots(&rig);
+        assert_eq!(lots.len(), 1);
+        assert_eq!(
+            (lots[0].0.as_str(), lots[0].1),
+            (format!("{PAPER}:{lot}").as_str(), 0)
+        );
+        let journal = paper_lot_events(&rig);
+        assert_eq!(
+            journal.len(),
+            2,
+            "the buy's fill and the exit's step: {journal:?}"
+        );
+        assert_eq!(
+            journal[1].0,
+            format!(
+                "unnamed:{}:{SHARES}",
+                broker_id(&rig, "paper-exit-row-stop")
+            )
+        );
+    }
+
+    /// D3: a record from before 2026-10-21 — shares a row counted, no lot, no
+    /// unnamed step in its allocator — gets its lot at the next open, once:
+    /// one step for its whole unnamed quantity at the price its notional
+    /// holds, and a second open books nothing.
+    #[test]
+    fn a_runtime_open_books_the_lot_of_an_old_row_counted_order_once() {
+        let (mut rig, io, mut driver) = acked("paper-old", "0000032651", Some("00950"));
+        restated_by_row(&mut rig, &io, &mut driver, "0000032651", "10");
+        let lots = paper_lots(&rig);
+        let journal = paper_lot_events(&rig);
+        drop(driver);
+        // The shape the release before this one left: no lot journal row, no
+        // open_positions row, no allocator.
+        rig.restart_stack(|dir| {
+            let db = Connection::open(dir.join("runtime.sqlite")).unwrap();
+            db.execute_batch(
+                "DELETE FROM execution_lot_events; DELETE FROM open_positions; \
+                 DELETE FROM strategy_instance_ownership; \
+                 UPDATE execution_intents SET allocator_json=NULL WHERE intent_id='paper-old';",
+            )
+            .unwrap();
+            // The reservation as the old release held it (KR-PAPER-1 068270
+            // on 2026-10-21): every unnamed share still locked in recovery.
+            let held: String = db
+                .query_row(
+                    "SELECT reservation_json FROM execution_reservations WHERE intent_id='paper-old'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let mut held: serde_json::Value = serde_json::from_str(&held).unwrap();
+            held["saga"] = "RECOVERY_LOCK".into();
+            held["reserved_qty"]["raw"] = SHARES.into();
+            held["committed_qty"]["raw"] = 0.into();
+            let unit = held["unit_price"]["raw"].as_i64().unwrap();
+            db.execute(
+                "UPDATE execution_reservations SET reservation_json=?1,fee_reserved_raw=?2                  WHERE intent_id='paper-old'",
+                rusqlite::params![held.to_string(), FEE_BUDGET],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE capital_reservations SET amount_raw=?1,state='RECOVERY_LOCK'                  WHERE reservation_id='paper-old'",
+                [SHARES * unit + FEE_BUDGET],
+            )
+            .unwrap();
+            let db = Connection::open(dir.join("execution.sqlite")).unwrap();
+            db.execute_batch(
+                "UPDATE execution_intents SET allocator_json=NULL WHERE intent_id='paper-old';",
+            )
+            .unwrap();
+        });
+        rig.pump();
+        assert_eq!(paper_lots(&rig), lots, "the lot, as the live path books it");
+        assert_eq!(paper_lot_events(&rig), journal);
+        assert_eq!(
+            paper_reserved(&rig),
+            0,
+            "the recovery lock is settled: committed"
+        );
+        let execd_allocator: String = rig
+            .db(K::Execd)
+            .query_row(
+                "SELECT allocator_json FROM execution_intents WHERE intent_id='paper-old'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(execd_allocator.contains(&journal[0].0), "{execd_allocator}");
+        rig.restart_stack(|_| {});
+        rig.pump();
+        assert_eq!(
+            paper_lot_events(&rig),
+            journal,
+            "a second open books nothing"
+        );
+
+        // The 2026-10-21 position's way out: its stop is admitted and sent —
+        // execd counts the step in the lot's revision as the runtime does.
+        let mut driver = paper_driver(&rig, &io);
+        until_matched(
+            &mut rig,
+            &io,
+            &mut driver,
+            20,
+            u64::try_from(SHARES).unwrap(),
+        );
+        let lot = "lot-paper-old";
+        let revision = revision_of(&rig, PAPER);
+        let position = rig.lot_revision_on(PAPER, lot);
+        let now = rig.step();
+        rig.runtime()
+            .submit_execution_plan(
+                exit_on(
+                    &paper_kr(),
+                    "paper-old-stop",
+                    lot,
+                    SHARES,
+                    None,
+                    revision,
+                    position,
+                ),
+                ExecutionMode::Paper,
+                now,
+                CrashPoint::None,
+            )
+            .expect("the backfilled lot's stop is admitted");
+        rig.pump();
+        io.push_answer(accepted("0000032652", Some("00950")));
+        rig.tick(&mut driver, sec(90));
+        assert_eq!(
+            rig.order_state("paper-old-stop"),
+            "ACK",
+            "{:?}",
+            events_of(&rig, "paper-old-stop")
         );
     }
 
