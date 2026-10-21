@@ -217,7 +217,7 @@ pub fn block(view: &View<'_>, book: &AccInputBook, market: &str) -> (Value, Valu
     for (name, why) in [
         ("financials", reason_of(&defaults.financials)),
         ("coverage", reason_of(&defaults.coverage)),
-        ("holdings", reason_of(&defaults.holdings)),
+        ("turnover", reason_of(&defaults.turnover)),
         ("buybacks", reason_of(&defaults.catalyst.buybacks)),
         ("insider", reason_of(&defaults.catalyst.insider)),
         ("flows", reason_of(&defaults.catalyst.flows)),

@@ -167,10 +167,51 @@ HALF_2025 = [
 
 
 def flow_cell(foreign: int | None, institution: int | None = 5, revision: int = 0) -> dict:
-    return {
-        "revision": revision,
-        "groups": {"foreign": {"net_qty": foreign}, "institution": {"net_qty": institution}},
-    }
+    """Net shares and, at a price of 1,000, the net amounts (a blank share cell blanks its amount)."""
+
+    def group(qty: int | None) -> dict:
+        return {"net_qty": qty, "net_value": None if qty is None else qty * 1_000}
+
+    return {"revision": revision, "groups": {"foreign": group(foreign), "institution": group(institution)}}
+
+
+def turnover_panel(root, market, start, end, codes, known_at_ns):
+    """canonical D1 turnover: every weekday 500,000 (the 20-session average of every session)."""
+    days = []
+    day = start
+    while day <= end:
+        if day.weekday() < 5:
+            days.append(day.strftime("%Y%m%d"))
+        day += timedelta(days=1)
+    return {"bars": {code: {"days": days, "turnover": [500_000.0] * len(days)} for code in codes}}
+
+
+#: The core screen the ② turnover reads (rows of one sector + another sector).
+CORE_SCREEN = {
+    "schema": "core_screen.v1",
+    "market": "KR",
+    "trading_date": "2026-09-24",
+    "generated_at_utc": "2026-09-24T23:30:00+00:00",
+    "rows": [
+        {"symbol": "005930", "sector": "전기·전자", "median_turnover_krw": 1.0e9},
+        {"symbol": "000660", "sector": "전기·전자", "median_turnover_krw": 3.0e9},
+        {"symbol": "066570", "sector": "전기·전자", "median_turnover_krw": 5.0e9},
+        {"symbol": "035420", "sector": "서비스업", "median_turnover_krw": 9.0e9},
+    ],
+}
+
+
+def core_screen(root, market, as_of, now_ns):
+    if market == "US":
+        return {
+            **CORE_SCREEN,
+            "market": "US",
+            "rows": [
+                {"symbol": "ZZA", "sector": "Technology", "median_dollar_volume_usd": 7.0e6},
+                {"symbol": "ZZB", "sector": "Technology", "median_dollar_volume_usd": 9.0e6},
+            ],
+        }
+    return CORE_SCREEN
 
 
 def flow_window(root, sessions_iso, cutoff_ns, tickers):
@@ -284,6 +325,8 @@ def export_fixture(root: Path, market: str) -> None:
 
 def test_kr_snapshot_carries_dated_facts_and_complete_spans(tmp_path, monkeypatch):
     monkeypatch.setattr(ingest_acc_inputs, "read_flow_window", flow_window)
+    monkeypatch.setattr(ingest_acc_inputs, "read_turnover_panel", turnover_panel)
+    monkeypatch.setattr(ingest_acc_inputs, "read_core_screen", core_screen)
     server = KrServer()
     code = ingest_acc_inputs.main(
         [
@@ -293,6 +336,8 @@ def test_kr_snapshot_carries_dated_facts_and_complete_spans(tmp_path, monkeypatc
             str(tmp_path),
             "--canonical-lake",
             str(tmp_path / "canonical"),
+            "--analysis-lake",
+            str(tmp_path / "analysis"),
         ],
         client=httpx.Client(transport=httpx.MockTransport(server)),
         now_ns=lambda: NOW_KR,
@@ -305,8 +350,21 @@ def test_kr_snapshot_carries_dated_facts_and_complete_spans(tmp_path, monkeypatc
     assert doc["schema"] == "acc_inputs.v1" and doc["as_of_date"] == "2026-09-25"
     assert doc["as_of_ns"] == int(datetime(2026, 9, 25, 15, 30, tzinfo=KST).timestamp() * 1e9)
     assert doc["produced_at_ns"] == NOW_KR
-    assert doc["defaults"]["holdings"]["status"] == "UNSUPPORTED"
+    assert doc["defaults"] == {}, "② holdings retired 2026-10-21 (lead decision [U])"
     entry = doc["instruments"]["005930"]
+    # ② turnover: its median traded value and the sector's median (1e9, 3e9, 5e9 → 3e9).
+    assert entry["turnover"] == {
+        "status": "PRESENT",
+        "quality": "HEALTHY",
+        "value": 1_000_000_000,
+        "currency": "KRW",
+        "sector": "전기·전자",
+        "sector_median": 3_000_000_000,
+        "sector_size": 3,
+        "trading_date": "2026-09-24",
+        "source": "core_screen_rows.median_turnover_krw",
+    }
+    assert {s["source_id"]: s["status"] for s in doc["sources"]}["core_screen"] == "OK"
     fin = entry["financials"]
     assert fin["status"] == "PRESENT" and fin["basis"] == "CFS"
     # TTM = FY2025 + H1 2026 - H1 2025.
@@ -368,7 +426,15 @@ def test_kr_snapshot_carries_dated_facts_and_complete_spans(tmp_path, monkeypatc
     flows = entry["flows"]
     assert flows["complete_through"] == "2026-09-25"
     assert flows["complete_from"] <= "2026-07-27", "the window reaches past the 60-day window"
-    assert flows["records"][-1] == {"date": "2026-09-25", "foreign": 10, "institution": 5}
+    # ③ amounts and the 20-session average traded value through the session ([U] 1 % floor).
+    assert flows["records"][-1] == {
+        "date": "2026-09-25",
+        "foreign": 10,
+        "institution": 5,
+        "foreign_value": 10_000,
+        "institution_value": 5_000,
+        "avg_traded_value_20d": 500_000,
+    }
     # Flows come from the canonical dataset (DAT-29), never a per-code KIS call.
     assert not any("FHPTJ04160001" in call for call in server.calls), server.calls
     src = {s["source_id"]: s for s in doc["sources"]}
@@ -707,7 +773,7 @@ def us_server(calls: list[str]):
     return httpx.MockTransport(handler)
 
 
-def test_us_snapshot_from_companyfacts_and_submissions(tmp_path):
+def test_us_snapshot_from_companyfacts_and_submissions(tmp_path, monkeypatch):
     universe = tmp_path / "universe.json"
     universe.write_text(
         json.dumps(
@@ -726,8 +792,18 @@ def test_us_snapshot_from_companyfacts_and_submissions(tmp_path):
         encoding="utf-8",
     )
     calls: list[str] = []
+    monkeypatch.setattr(ingest_acc_inputs, "read_core_screen", core_screen)
     code = ingest_acc_inputs.main(
-        ["--market", "US", "--state-dir", str(tmp_path), "--universe", str(universe)],
+        [
+            "--market",
+            "US",
+            "--state-dir",
+            str(tmp_path),
+            "--universe",
+            str(universe),
+            "--analysis-lake",
+            str(tmp_path / "analysis"),
+        ],
         client=httpx.Client(transport=us_server(calls)),
         now_ns=lambda: NOW_US,
         environ={"SEC_USER_AGENT": AGENT},
@@ -741,7 +817,6 @@ def test_us_snapshot_from_companyfacts_and_submissions(tmp_path):
     )
     assert {key: value["status"] for key, value in doc["defaults"].items()} == {
         "coverage": "UNSUPPORTED",
-        "holdings": "UNSUPPORTED",
         "buybacks": "UNSUPPORTED",
         "flows": "UNSUPPORTED",
         "disclosures": "UNSUPPORTED",
@@ -763,6 +838,47 @@ def test_us_snapshot_from_companyfacts_and_submissions(tmp_path):
     assert entry["insider"]["records"] == ["2026-09-10"], "the March Form 4 is before the window"
     assert [r["date"] for r in entry["earnings"]["records"]] == ["2026-07-30", "2026-08-01"]
     assert doc["instruments"]["NOCIK"]["financials"]["status"] == "MISSING"
+    # ② turnover: the same structure as KR, in dollars (US parity).
+    assert entry["turnover"]["value"] == 7_000_000 and entry["turnover"]["currency"] == "USD"
+    assert entry["turnover"]["sector_median"] == 8_000_000
+    assert entry["turnover"]["source"] == "core_screen_rows.median_dollar_volume_usd"
+    assert doc["instruments"]["NOCIK"]["turnover"]["status"] == "MISSING"
+
+
+def test_turnover_blocks_name_what_is_missing():
+    blocks = ingest_acc_inputs.turnover_blocks(
+        {
+            "trading_date": "2026-09-24",
+            "rows": [
+                {"symbol": "A", "sector": "", "median_turnover_krw": 1.0},
+                {"symbol": "B", "sector": "S", "median_turnover_krw": None},
+                {"symbol": "C", "sector": "S", "median_turnover_krw": 4.0},
+            ],
+        },
+        ["A", "B", "C", "D"],
+        "KR",
+        "no screen",
+    )
+    assert "업종 없음" in blocks["A"]["reason"]
+    assert "median_turnover_krw 없음" in blocks["B"]["reason"]
+    assert (blocks["C"]["value"], blocks["C"]["sector_median"], blocks["C"]["sector_size"]) == (4, 4, 1)
+    assert "순위 행에 없음" in blocks["D"]["reason"]
+    assert ingest_acc_inputs.turnover_blocks(None, ["A"], "KR", "no screen")["A"] == {
+        "status": "MISSING",
+        "reason": "no screen",
+    }
+
+
+def test_the_twenty_session_average_needs_twenty_known_turnovers():
+    days = [f"202609{d:02d}" for d in range(1, 23)]
+    turnover = [100.0] * 22
+    turnover[1] = None
+    averages = ingest_acc_inputs.traded_value_averages(
+        {"bars": {"X": {"days": days, "turnover": turnover}}},
+        ["2026-09-20", "2026-09-21", "2026-09-22"],
+    )
+    # Through 09-20: 20 bars but one blank → None. Through 09-22: bars 3..22 all known → 100.
+    assert averages["X"] == {"2026-09-20": None, "2026-09-21": None, "2026-09-22": 100}
 
 
 def test_classifiers_and_parsers():
@@ -936,7 +1052,15 @@ def test_flow_blocks_read_a_window_honestly():
         "2026-09-25",
         "HEALTHY",
     )
-    assert one["records"][2] == {"date": "2026-09-23", "foreign": 0, "institution": 0}
+    assert one["records"][2] == {
+        "date": "2026-09-23",
+        "foreign": 0,
+        "institution": 0,
+        "foreign_value": 0,
+        "institution_value": 0,
+        "avg_traded_value_20d": None,
+    }
+    assert one["records"][0]["foreign_value"] == 1_000
     two = blocks["000002"]
     assert (two["complete_through"], two["quality"]) == ("2026-09-24", "DEGRADED")
     assert blocks["000003"]["complete_from"] == "2026-09-23"

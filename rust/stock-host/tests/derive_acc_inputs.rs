@@ -527,9 +527,10 @@ fn a_new_date_regrades_every_instrument_seen() {
 }
 
 /// The producer's own KR and US snapshots parse and grade: the KR name is
-/// undecided (① has no TTM cash flow, ③ a qualifying buyback is met, ② has a
-/// report), every US name undecided (no coverage, holdings, buyback or flow
-/// source). No grade either way, and each says so.
+/// undecided (① met — the interim cash-flow TTM read from `frmtrm_q_amount`,
+/// ③ met, ② has a report, ④ unknown: two met, one open), every US name
+/// undecided (no coverage, buyback or flow source; ②'s turnover is read). No
+/// grade either way, and each says so.
 #[test]
 fn the_producer_snapshots_parse_and_grade_in_both_markets() {
     let (_, kr) = producer_file("KR");
@@ -551,15 +552,15 @@ fn the_producer_snapshots_parse_and_grade_in_both_markets() {
     let facts = world.view(MarketId::Kr, "005930", kr_at.max(kst(2026, 9, 28, 8, 0)));
     let samsung = of(&facts, "kr-grade", "005930").expect("a fact");
     assert_eq!(samsung.quality, Quality::Missing);
-    assert_eq!(samsung.codes[COND_QUALITY], "UNKNOWN");
+    assert_eq!(samsung.codes[COND_QUALITY], "MET");
     assert_eq!(samsung.codes[COND_NEGLECT], "NOT_MET");
     assert_eq!(samsung.codes[COND_CATALYST], "MET");
     assert_eq!(samsung.codes[AT_LEAST_THREE], "UNKNOWN");
-    // The producer's block list holds a halt lifted (no block): with ① unknown
-    // the thesis is not decided.
+    // The producer's block list holds a halt lifted (no block) over a complete
+    // 90 days, ① and ③ met: the thesis is intact.
     let thesis = of(&facts, "kr-thesis", "005930").expect("a thesis fact");
-    assert_eq!(thesis.codes[THESIS_REASON], "UNDECIDED");
-    assert_eq!(thesis.quality, Quality::Missing);
+    assert_eq!(thesis.codes[THESIS_REASON], "INTACT");
+    assert_eq!(thesis.flags.get(THESIS_INVALIDATION_FLAG), Some(&false));
     let facts = world.view(MarketId::Us, "ZZA", us_at.max(et(2026, 9, 28, 9, 0)));
     let zeta = of(&facts, "us-grade", "ZZA").expect("a fact");
     assert_eq!(zeta.quality, Quality::Missing);

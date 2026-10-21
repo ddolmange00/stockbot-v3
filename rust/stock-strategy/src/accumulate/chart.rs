@@ -26,7 +26,7 @@ use stock_data::bar::Bar;
 use stock_data::structure::breakout::rectangle_facts;
 use stock_domain::numeric::Fixed;
 
-use super::{Reading, Verdict};
+use super::{Part, Reading, Verdict};
 
 /// `ma_fast`.
 pub const MA_FAST: usize = 50;
@@ -62,31 +62,71 @@ pub fn chart_condition(d1: &[Bar]) -> Reading {
             ),
         );
     }
-    let trend = match trend_template(d1) {
-        Ok(trend) => trend,
+    let facts = match trend_facts(d1) {
+        Ok(facts) => facts,
         Err(why) => {
             return Reading::new(Verdict::Unknown).note(Verdict::Unknown, "차트", why);
         }
     };
+    let trend = facts.trend;
     let boxed = base_box(d1);
     let verdict = trend
         .aligned
         .and(trend.rising)
         .and(trend.near_high)
         .and(boxed.0);
+    // The window's last session date is the caller's to state (it knows the market's zone).
+    let part = |id: &str, words: &str, verdict: Verdict, value: String| {
+        Part::new(id, words, verdict, value).from(&["bars.d1"], "완료 일봉 252개")
+    };
+    let px = |raw: i128| facts.price(raw);
+    let drop_pct = if facts.high > 0 {
+        (facts.high - facts.close) as f64 * 100.0 / facts.high as f64
+    } else {
+        0.0
+    };
     Reading::new(verdict)
-        .note(trend.aligned, "SMA50 > SMA150 > SMA200", "정배열 아님")
-        .note(
-            trend.rising,
+        .with(part(
+            "chart.aligned",
+            "SMA50 > SMA150 > SMA200",
+            trend.aligned,
+            format!(
+                "SMA50 {:.2} · SMA150 {:.2} · SMA200 {:.2}",
+                facts.sma50(),
+                facts.sma150(),
+                facts.sma200()
+            ),
+        ))
+        .with(part(
+            "chart.rising",
             "SMA200 상승(22거래일)",
-            "22거래일 전 SMA200 보다 크지 않음",
-        )
-        .note(
-            trend.near_high,
+            trend.rising,
+            format!(
+                "SMA200 {:.2} vs 22거래일 전 {:.2}",
+                facts.sma200(),
+                facts.sma200_prev()
+            ),
+        ))
+        .with(part(
+            "chart.near_high",
             "52주 고가 −25% 이내",
-            "52주 고가에서 25% 넘게 떨어져 있음",
-        )
-        .note(boxed.0, "80거래일 박스", boxed.1)
+            trend.near_high,
+            format!(
+                "종가 {} · 52주 고가 {} · 고가 대비 −{drop_pct:.1}%",
+                px(facts.close),
+                px(facts.high)
+            ),
+        ))
+        .with(part(
+            "chart.box",
+            "80거래일 박스",
+            boxed.0,
+            if boxed.1.is_empty() {
+                "최근 80거래일에 상·하단 레일 박스(폭 4–35%, 터치 교대)".to_string()
+            } else {
+                boxed.1
+            },
+        ))
 }
 
 /// The three trend-template parts the ruling names.

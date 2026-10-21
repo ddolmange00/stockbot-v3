@@ -469,7 +469,7 @@ fn inputs(disclosures: Input<Feed<Disclosure>>) -> HiddenGemInputs {
             census: None,
             quality: Quality::Healthy,
         }),
-        holdings: Input::Unsupported("no source".into()),
+        turnover: Input::Unsupported("no source".into()),
         catalyst: Catalyst {
             buybacks: feed(
                 "2026-01-01",
@@ -566,6 +566,9 @@ fn a_financial_or_catalyst_condition_turning_not_met_invalidates() {
                 date,
                 foreign: -1,
                 institution: -1,
+                foreign_value: Some(-1_000),
+                institution_value: Some(-1_000),
+                avg_traded_value_20d: Some(100_000),
             });
         }
         date = date.succ_opt().expect("next");
