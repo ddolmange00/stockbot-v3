@@ -385,8 +385,7 @@
       font-size: var(--fs-13);
     }
 
-    .gem-counts,
-    .rulings {
+    .gem-counts {
       font-size: var(--fs-12);
       line-height: 1.4;
     }
