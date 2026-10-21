@@ -36,7 +36,7 @@
 //! | `GET /api/v1/runtime/portfolio?market=KR\|US[&account=]` | `ui.runtime_portfolio.v1` (plan/UI.md §18), read on request; the market's Shadow account, or with `account=` that account (blank `422`, unknown `404`) |
 //! | `GET /api/v1/runtime/review?market=KR\|US[&account=]` | `ui.runtime_review.v1` (plan/UI.md §18), read on request (same `account=` rule) |
 //! | `GET /api/v1/runtime/measure?market=KR\|US[&account=]` | `ui.runtime_measure.v1` — the §16 goal measurements (weekly return against the 10–30 % band, the largest winners' share, R by week and axis, the locked recalibration cells, the capacity record; [`super::runtime::measure`]), read on request (same `account=` rule) |
-//! | `GET /api/v1/runtime/scenario-board?market=KR\|US` | `ui.scenario_board.v1` — every open scenario and open lot of the market's Shadow deployments in one read: E/X/H/target, mark and distance, entry state, wait label and expiry for a scenario; average, X, the stop in force, zone and ladder for a lot (DESK-1018 C7, [`super::runtime::scenario_board`]) |
+//! | `GET /api/v1/runtime/scenario-board?market=KR\|US[&rows=LOT\|CANDIDATE]` | `ui.scenario_board.v1` — every open scenario and open lot of the market's Shadow deployments in one read: E/X/H/target, mark and distance, entry state, wait label and expiry for a scenario; average, X, the stop in force, zone, ladder and (not held yet) the entry limit's distance for a lot; `rows=` keeps one kind (DESK-1018 C7, [`super::runtime::scenario_board`]) |
 //! | `GET /api/v1/runtime/setup-performance?market=KR\|US[&period=]` | `ui.setup_performance.v1` — search-formula selection power first (a contract gap until a measured artifact exists), then the fills ledger by account and entry path ([`super::runtime::setup_performance`], DESK-1018 C8) |
 //! | `GET /api/v1/runtime/portfolio-risk?market=KR\|US[&account=]` | `ui.portfolio_risk.v1` — the account's holdings as one book: sector exposure, portfolio beta and beta-adjusted exposure, pairwise correlation, and today's P&L per fill (the brokers' 일간 손익), read on request (same `account=` rule; [`super::runtime::portfolio_risk`], DESK-1018 C3) |
 //! | `GET /api/v1/runtime/alert-feed?market=KR\|US` | `ui.alert_feed.v1` — the desk alert centre: the market's state transitions of the last seven days derived from the runner's stores and the lake's filing lists (protective sells, holding events, candidate moves, interest filings), ×N folded and in four tiers, read on request and polled by the desk shell — no `/ws/v1` topic ([`super::runtime::alert_feed`], DESK-1018 C4) |
@@ -1472,7 +1472,13 @@ async fn runtime_scenario_board(
         headers,
         runtime::scenario_board::SCENARIO_BOARD,
         |config, names, pairs, now| {
-            runtime::scenario_board::read(config, names, last(pairs, "market"), now)
+            runtime::scenario_board::read(
+                config,
+                names,
+                last(pairs, "market"),
+                last(pairs, "rows"),
+                now,
+            )
         },
     )
     .await
