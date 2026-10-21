@@ -270,6 +270,14 @@ pub fn drafts(
             *skipped.entry("RECORD").or_default() += 1;
             continue;
         };
+        // A member whose local name is only the suffix (`us-gaap:SegmentMember`, `x:Member`) has
+        // no display name: the ledger refuses a blank `segment_name` (10-20 a run failed whole
+        // on `rows[8950]`), so the fact is counted and left out.
+        let segment_name = member_name(member);
+        if segment_name.trim().is_empty() {
+            *skipped.entry("SEGMENT_NAME_BLANK").or_default() += 1;
+            continue;
+        }
         let attrs = json!({
             "context": fact["context"],
             "consolidation": fact["consolidation"],
@@ -295,7 +303,7 @@ pub fn drafts(
                 basis: "XBRL_DIMENSION",
                 axis: axis.to_owned(),
                 member_raw: member.to_owned(),
-                segment_name: member_name(member),
+                segment_name: segment_name.clone(),
                 metric_id: concept.to_owned(),
                 value,
                 currency: currency.to_owned(),

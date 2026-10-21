@@ -117,3 +117,25 @@ fn a_kept_10k_becomes_figures() {
     );
     assert_eq!(crate::time::date_label(first.fiscal_end), "2025-09-27");
 }
+
+/// A member whose local name is only the suffix has no display name: that fact is counted
+/// (`SEGMENT_NAME_BLANK`) and left out, the others kept — the ledger refuses a blank
+/// `segment_name` and one such fact failed the whole 2026-10-20 run (`rows[8950]`).
+#[test]
+fn a_member_without_a_name_is_counted_not_kept() {
+    let fact = |member: &str| {
+        json!({"concept": "us-gaap:Revenues", "axis": "us-gaap:StatementBusinessSegmentsAxis",
+            "member": member, "start": "2024-10-01", "end": "2025-09-27",
+            "measure": "iso4217:USD", "text": "1,000", "scale": "6", "format": "ixt:num-dot-decimal"})
+    };
+    let record = json!({"accession": "0000000001-25-000001", "form": "10-K",
+        "filed": "2025-10-31", "accepted": "2025-10-31T06:01:26.000Z",
+        "segment_facts": [fact("us-gaap:SegmentMember"), fact("x:Member"), fact("x:CloudSegmentMember")]});
+    assert_eq!(member_name("us-gaap:SegmentMember"), "");
+    let (figures, skipped) = drafts(&record, &["US-000000001".to_owned()], 7);
+    assert_eq!(skipped.get("SEGMENT_NAME_BLANK"), Some(&2));
+    assert_eq!(
+        figures.iter().map(|f| f.segment_name.as_str()).collect::<Vec<_>>(),
+        ["Cloud"]
+    );
+}
