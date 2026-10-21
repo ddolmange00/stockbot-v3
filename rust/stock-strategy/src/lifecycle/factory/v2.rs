@@ -477,7 +477,22 @@ fn v2_facts(
     )?;
     let (x, x_source) = match lines.variant {
         Variant::Pull | Variant::Brk => {
-            band_x(inputs, entry, setup_x, buffer_bps, lane, &within_cap)?
+            // A pullback's X is a support zone of its own timeframe or higher (정민님 2026-10-22,
+            // MPC: a thinner lower-timeframe zone put X 0.16 ATR under E) — never an H1-only band
+            // under a D1 setup. A breakout keeps every band.
+            let min_rank = match lines.variant {
+                Variant::Pull => scope_tf_rank(structural_scope),
+                _ => 0,
+            };
+            band_x(
+                inputs,
+                entry,
+                setup_x,
+                buffer_bps,
+                lane,
+                min_rank,
+                &within_cap,
+            )?
         }
         Variant::BrkPb => {
             let half = AtrValue::new(
@@ -996,18 +1011,25 @@ fn usable_bands(
 
 /// The band rule (module doc): the deepest usable band whose `lo × (1 − b)`
 /// keeps the hard stop within the cap; otherwise the pair's `X`.
+///
+/// `min_rank`: the least timeframe rank ([`tf_rank`]) a band must carry among its `tfs` to set
+/// `X` — a pullback's own timeframe ([`scope_tf_rank`]); `0` = every band.
 fn band_x(
     inputs: &V2Inputs,
     entry: Price,
     setup_x: Price,
     buffer_bps: u32,
     lane: u8,
+    min_rank: u8,
     within_cap: &dyn Fn(Price) -> Result<Option<(Price, Price)>, FactoryRefusal>,
 ) -> Result<(Price, XSource), FactoryRefusal> {
     let LevelInput::Bands(bands) = &inputs.levels else {
         return Ok((setup_x, XSource::Setup));
     };
     for (lo, _, band) in usable_bands(inputs.market, bands, setup_x, entry, lane)? {
+        if band_tf_rank(&band.tfs) < min_rank {
+            continue;
+        }
         let x = under_buffer(inputs.market, lo, buffer_bps, lane)?;
         if x.raw() <= setup_x.raw() || x.raw() >= entry.raw() {
             continue;
@@ -1017,6 +1039,34 @@ fn band_x(
         }
     }
     Ok((setup_x, XSource::Setup))
+}
+
+/// A timeframe code's rank, finer to coarser (`M1` 1 … `H1` 6, `D1` 8, `W1` 9, `MN` 10); an
+/// unknown code is 0.
+pub fn tf_rank(code: &str) -> u8 {
+    match code.trim() {
+        "M1" => 1,
+        "M3" => 2,
+        "M5" => 3,
+        "M15" => 4,
+        "M30" => 5,
+        "H1" => 6,
+        "H4" => 7,
+        "D1" => 8,
+        "W1" => 9,
+        "MN" | "MN1" => 10,
+        _ => 0,
+    }
+}
+
+/// A setup scope's own timeframe rank: its prefix (`D1_SETUP_C8_FVG_FILL_T4` → `D1`); 0 = none.
+pub fn scope_tf_rank(scope: &str) -> u8 {
+    scope.split('_').next().map_or(0, tf_rank)
+}
+
+/// A band's coarsest timeframe rank over its `tfs` (`W1+D1+H1` → `W1`); 0 = none stated.
+pub fn band_tf_rank(tfs: &str) -> u8 {
+    tfs.split('+').map(tf_rank).max().unwrap_or(0)
 }
 
 /// The tfs of band `k` (the provenance's `support_zone`).

@@ -344,6 +344,17 @@ pub fn rollback_sidecar(
             super::judge::RAISE_OVER_PRICE_KEY
         ));
     }
+    // 2026-10-22: the ladder-leg raise guard's episode mark is the unit's too.
+    if memory
+        .unjudged
+        .remove(super::judge::RAISE_THROUGH_LEG_KEY)
+        .is_some()
+    {
+        changes.push(format!(
+            "the raise guard's mark {} cleared",
+            super::judge::RAISE_THROUGH_LEG_KEY
+        ));
+    }
     // LOW ⑥: a TP1 line sale's retry latch is the unit's (its state became Waived above).
     if let Some(tp) = memory.tp.as_mut()
         && tp.line_sale

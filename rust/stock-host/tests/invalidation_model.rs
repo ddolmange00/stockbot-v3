@@ -728,6 +728,7 @@ impl Lot {
                     playbook: None,
                     take_profit: None,
                     ticket: person.map(|(_, ticket)| ticket),
+                    stop: None,
                 },
                 &calendar,
                 &mut seq,

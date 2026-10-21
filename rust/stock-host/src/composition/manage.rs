@@ -1912,6 +1912,11 @@ pub struct EntryOpening<'a> {
     /// lines (the lowest the scenario's stop), take-profit lines, invalidation line and the
     /// plan's rungs that are theirs. `None` for every other entry.
     pub ticket: Option<&'a TicketLines>,
+    /// The hard stop the plan was sized on when the initial-stop floor (정민님 2026-10-22,
+    /// `plan::PlanBatch::entry_stops`) put it under the scenario's stop: the lot opens with it.
+    /// Kept only strictly under the scenario's stop, above zero and below the limit, at the
+    /// limit's scale (the floor only widens before the entry); `None` = the scenario's stop.
+    pub stop: Option<Price>,
 }
 
 /// A lot's plan beyond its entry: the frozen 1R of the whole plan — not the
@@ -9791,9 +9796,19 @@ fn open_lot(
         }
     }
     let coordinates = draft.scenario.coordinates();
-    let stop = coordinates
+    let scenario_stop = coordinates
         .stop()
         .ok_or_else(|| refuse("a SWING entry carries the scenario's stop"))?;
+    // The plan's floored stop, never above the scenario's (a person's ticket keeps the scenario's).
+    let stop = opening
+        .stop
+        .filter(|stop| {
+            opening.ticket.is_none()
+                && stop.scale() == scenario_stop.scale()
+                && 0 < stop.raw()
+                && stop.raw() < scenario_stop.raw()
+        })
+        .unwrap_or(scenario_stop);
     let scale = limit.scale();
     for (field, price) in [
         ("stop", Some(stop)),

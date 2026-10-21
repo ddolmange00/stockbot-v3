@@ -486,6 +486,7 @@ fn held_us_lot() -> Held {
                 playbook: None,
                 take_profit: None,
                 ticket: None,
+                stop: None,
             },
             &calendar,
             &mut seq,

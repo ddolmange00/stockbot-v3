@@ -1116,7 +1116,11 @@ fn profile_ladder_at(
         .ok_or(LadderRefusal::Tick)?
         / denominator;
     let total_weight: i128 = weights.iter().sum();
-    let a_notional = input.notional_cap.max(0) / total_weight;
+    // The notional cap is shared over every declared leg (lead 2026-10-22): a leg the gap or the
+    // geometry dropped does not hand its money to the legs left — a lone leg 1 takes its own
+    // share `w₁ / Σw` of the cap, never the whole cap.
+    let declared_weight: i128 = input.weights.iter().map(|&w| i128::from(w)).sum();
+    let a_notional = input.notional_cap.max(0) / declared_weight.max(total_weight);
     let a_cash = input.cash.map(|cash| cash.max(0) / total_weight);
     let a_capped = a_risk.min(a_notional);
     let unit = a_cash.map_or(a_capped, |cash| a_capped.min(cash));
@@ -1172,6 +1176,132 @@ fn profile_ladder_at(
 /// Millionths in one, as `i128` (the profile's ATR gap).
 const PPM_I128: i128 = 1_000_000;
 
+/// The initial-stop floor, in D1 ATR (ppm): a new plan's hard stop is at least this far under its
+/// entry — `H = min(X − cushion, E − k × ATR)` (정민님 2026-10-22, lead decision `k = 1.0`). The
+/// structure stop of a thin zone sat 0.66 ATR under `E` (MPC, US-PAPER-1 10-21): risk sizing then
+/// bought the whole notional cap against a stop inside the day's noise.
+pub const INITIAL_STOP_FLOOR_ATR_PPM: u32 = 1_000_000;
+
+/// Which rule set a new plan's hard stop ([`initial_stop`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum InitialStopRule {
+    /// The scenario's structure stop `X − cushion` — already at least the floor under `E`.
+    Structure,
+    /// The floor `E − k × ATR`, under the structure stop.
+    AtrFloor,
+    /// The floor held to the stop-width cap (`E × (1 − cap)`, on the tick grid up), still under
+    /// the structure stop.
+    AtrFloorCapped,
+}
+
+impl InitialStopRule {
+    pub const fn code(self) -> &'static str {
+        match self {
+            InitialStopRule::Structure => "STRUCTURE",
+            InitialStopRule::AtrFloor => "ATR_FLOOR",
+            InitialStopRule::AtrFloorCapped => "ATR_FLOOR_CAPPED",
+        }
+    }
+
+    /// The record's number for the rule (`initial_stop_rule`): 0, 1, 2.
+    pub const fn ordinal(self) -> i128 {
+        match self {
+            InitialStopRule::Structure => 0,
+            InitialStopRule::AtrFloor => 1,
+            InitialStopRule::AtrFloorCapped => 2,
+        }
+    }
+}
+
+/// A new plan's hard stop ([`initial_stop`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct InitialStop {
+    /// The stop the plan is sized on and the lot opens with; never above the structure stop.
+    pub stop: Price,
+    /// Which rule set it.
+    pub rule: InitialStopRule,
+    /// The D1 ATR read back from the scenario's cushion (raw, the price scale).
+    pub atr: i128,
+    /// `(E − stop) / ATR`, ppm — the stop's distance in ATR, for the stop-out-by-distance
+    /// measurement.
+    pub distance_atr_ppm: i128,
+}
+
+/// The hard stop of a new plan (정민님 2026-10-22, [`INITIAL_STOP_FLOOR_ATR_PPM`]): the structure
+/// stop `structure_stop` (`X − ⌈cushion × ATR⌉`, the factory's), or — when that sits nearer to
+/// `entry` than `floor_atr_ppm` of the ATR — `E − ⌈k × ATR⌉` down onto the tick grid. The ATR is
+/// the scenario's, read back from its cushion: `(X − H) × 10⁶ ÷ cushion_ppm` (as the planner's
+/// leg gap reads it). With `width_cap_ppm` the floor is held to `E − ⌊cap × E⌋` (up onto the tick
+/// grid) — the floor only widens a stop the package's cap already admitted, never past the cap.
+/// The result is never above `structure_stop`: it widens before the entry only.
+///
+/// # Errors
+///
+/// [`LadderRefusal::Geometry`] unless `0 < H < X < E` at one scale and `cushion_ppm > 0`;
+/// [`LadderRefusal::Tick`] when a price cannot go onto the tick grid.
+pub fn initial_stop(
+    market: MarketId,
+    entry: Price,
+    invalidation: Price,
+    structure_stop: Price,
+    cushion_ppm: u32,
+    floor_atr_ppm: u32,
+    width_cap_ppm: Option<u32>,
+) -> Result<InitialStop, LadderRefusal> {
+    let scale = entry.scale();
+    let e = i128::from(entry.raw());
+    let x = i128::from(invalidation.raw());
+    let h = i128::from(structure_stop.raw());
+    if invalidation.scale() != scale
+        || structure_stop.scale() != scale
+        || !(0 < h && h < x && x < e)
+        || cushion_ppm == 0
+    {
+        return Err(LadderRefusal::Geometry);
+    }
+    let atr = (x - h) * PPM_I128 / i128::from(cushion_ppm);
+    if atr <= 0 {
+        return Err(LadderRefusal::Geometry);
+    }
+    let distance = |stop: i128| (e - stop) * PPM_I128 / atr;
+    let structure = InitialStop {
+        stop: structure_stop,
+        rule: InitialStopRule::Structure,
+        atr,
+        distance_atr_ppm: distance(h),
+    };
+    // ⌈k × ATR⌉, then the floor down onto the tick grid (the factory's rounding of `H`).
+    let delta = (atr * i128::from(floor_atr_ppm) + PPM_I128 - 1) / PPM_I128;
+    let on_grid = |raw: i128, mode: RoundMode| -> Result<Price, LadderRefusal> {
+        let raw = i64::try_from(raw).map_err(|_| LadderRefusal::Tick)?;
+        let price = Price::new(raw, scale).map_err(|_| LadderRefusal::Tick)?;
+        round_to_market_tick(market, price, mode).map_err(|_| LadderRefusal::Tick)
+    };
+    if e - delta <= 0 {
+        // A floor at or under zero: the structure stop stands (it is above zero).
+        return Ok(structure);
+    }
+    let mut floor = on_grid(e - delta, RoundMode::Down)?;
+    let mut rule = InitialStopRule::AtrFloor;
+    if let Some(cap_ppm) = width_cap_ppm {
+        let lowest = e - e * i128::from(cap_ppm) / PPM_I128;
+        if lowest > 0 && i128::from(floor.raw()) < lowest {
+            floor = on_grid(lowest, RoundMode::Up)?;
+            rule = InitialStopRule::AtrFloorCapped;
+        }
+    }
+    let floor_raw = i128::from(floor.raw());
+    if floor_raw <= 0 || floor_raw >= h {
+        return Ok(structure);
+    }
+    Ok(InitialStop {
+        stop: floor,
+        rule,
+        atr,
+        distance_atr_ppm: distance(floor_raw),
+    })
+}
+
 /// The main entry's (leg 1) planned shares: what the 1R left after
 /// `committed_risk` buys at `limit` above `stop`, within `notional_room` of
 /// the notional cap (raw money). Zero when nothing is left.
@@ -1194,4 +1324,208 @@ pub fn main_leg_qty(
     i64::try_from(by_risk.min(by_cap))
         .unwrap_or(i64::MAX)
         .max(0)
+}
+
+#[cfg(test)]
+mod initial_stop_tests {
+    use super::*;
+
+    fn usd(raw: i64) -> Price {
+        Price::new(raw, 4).expect("a dollar price")
+    }
+
+    fn won(raw: i64) -> Price {
+        Price::new(raw, 0).expect("a won price")
+    }
+
+    /// MPC, US-PAPER-1 10-21: E 470.99, X 468.42, H 460.46 (X − 0.5 × 15.92). The structure stop
+    /// sat 0.66 ATR under E; the floor puts it at E − 1 ATR = 455.07.
+    #[test]
+    fn mpc_structure_stop_inside_one_atr_is_floored() {
+        let stop = initial_stop(
+            MarketId::Us,
+            usd(4_709_900),
+            usd(4_684_200),
+            usd(4_604_600),
+            500_000,
+            INITIAL_STOP_FLOOR_ATR_PPM,
+            Some(300_000),
+        )
+        .expect("a stop");
+        assert_eq!(stop.atr, 159_200);
+        assert_eq!(stop.stop, usd(4_550_700));
+        assert_eq!(stop.rule, InitialStopRule::AtrFloor);
+        assert_eq!(stop.distance_atr_ppm, 1_000_000);
+    }
+
+    /// WDS-like: the structure stop already 2.9 ATR under E — it stands, never raised.
+    #[test]
+    fn a_wider_structure_stop_stands() {
+        // ATR 0.53: X − H = 0.265 → H = X − 0.2650; E − H = 2.9 ATR = 1.537.
+        let (e, x, h) = (235_300, 220_580, 217_930);
+        let stop = initial_stop(
+            MarketId::Us,
+            usd(e),
+            usd(x),
+            usd(h),
+            500_000,
+            INITIAL_STOP_FLOOR_ATR_PPM,
+            Some(300_000),
+        )
+        .expect("a stop");
+        assert_eq!(stop.rule, InitialStopRule::Structure);
+        assert_eq!(stop.stop, usd(h));
+        assert_eq!(stop.atr, 5_300);
+        assert!(stop.distance_atr_ppm > 2_000_000);
+    }
+
+    /// The floor only widens: over a sweep of X positions the stop is never above the structure
+    /// stop, always at least one ATR under E, and on the tick grid.
+    #[test]
+    fn the_floor_never_raises_the_stop() {
+        for x_gap in [10_i64, 300, 900, 2_000, 5_000, 9_000] {
+            let e = 1_000_000;
+            let x = e - x_gap;
+            let h = x - 5_000; // ATR 1.0000 at a 0.5 cushion.
+            let stop = initial_stop(
+                MarketId::Us,
+                usd(e),
+                usd(x),
+                usd(h),
+                500_000,
+                INITIAL_STOP_FLOOR_ATR_PPM,
+                None,
+            )
+            .expect("a stop");
+            assert!(stop.stop.raw() <= h, "x_gap {x_gap}");
+            assert!(e - stop.stop.raw() >= 10_000, "x_gap {x_gap}");
+            assert!(is_tick_aligned(MarketId::Us, stop.stop).expect("aligned"));
+            let floored = x_gap < 5_000;
+            assert_eq!(
+                stop.rule == InitialStopRule::AtrFloor,
+                floored,
+                "x_gap {x_gap}"
+            );
+        }
+    }
+
+    /// KR: the floor goes down onto the won tick grid (100 won over 50 000).
+    #[test]
+    fn kr_floor_rounds_down_onto_the_tick_grid() {
+        // ATR = (51 800 − 50 675) / 0.5 = 2 250; E − ATR = 50 050 → 50 000.
+        let stop = initial_stop(
+            MarketId::Kr,
+            won(52_300),
+            won(51_800),
+            won(50_675),
+            500_000,
+            INITIAL_STOP_FLOOR_ATR_PPM,
+            Some(300_000),
+        )
+        .expect("a stop");
+        assert_eq!(stop.atr, 2_250);
+        assert_eq!(stop.stop, won(50_000));
+        assert_eq!(stop.rule, InitialStopRule::AtrFloor);
+        assert!(is_tick_aligned(MarketId::Kr, stop.stop).expect("aligned"));
+    }
+
+    /// An ATR wider than the package's width cap: the floor is held to the cap, still under the
+    /// structure stop.
+    #[test]
+    fn the_floor_is_held_to_the_width_cap() {
+        // E 100, X 99, H 94 → ATR 10; E − ATR = 90 is past the 8 % cap (92).
+        let stop = initial_stop(
+            MarketId::Us,
+            usd(1_000_000),
+            usd(990_000),
+            usd(940_000),
+            500_000,
+            INITIAL_STOP_FLOOR_ATR_PPM,
+            Some(80_000),
+        )
+        .expect("a stop");
+        assert_eq!(stop.stop, usd(920_000));
+        assert_eq!(stop.rule, InitialStopRule::AtrFloorCapped);
+    }
+
+    #[test]
+    fn a_broken_geometry_is_refused() {
+        let refused = initial_stop(
+            MarketId::Us,
+            usd(1_000_000),
+            usd(1_000_000),
+            usd(990_000),
+            500_000,
+            INITIAL_STOP_FLOOR_ATR_PPM,
+            None,
+        );
+        assert_eq!(refused, Err(LadderRefusal::Geometry));
+    }
+
+    fn mpc_profile(hard_stop: i64, weights: &'static [u32]) -> ProfileLadder {
+        // Base $100 000, T-III grade B L = 1 % = $1 000, the profile's 30 % notional cap.
+        plan_profile_ladder(&ProfileLadderInput {
+            market: MarketId::Us,
+            entry: usd(4_709_900),
+            invalidation: usd(4_684_200),
+            hard_stop: usd(hard_stop),
+            atr: 159_200,
+            weights,
+            min_leg_gap_atr_ppm: 500_000,
+            loss_budget: 10_000_000,
+            notional_cap: 300_000_000,
+            order_cap: None,
+            cash: None,
+        })
+        .expect("a plan")
+    }
+
+    /// MPC regression (US-PAPER-1 10-21). Before: H 460.46 and a lone leg 1 owning the whole cap
+    /// (one declared weight reproduces the old pooling) — 63 shares, $29 672.37, risk $663.39.
+    /// After: H 455.07 (the floor) and the cap shared over the declared 2:1:1 — leg 1 takes its
+    /// half: 31 shares, $14 600.69, risk $493.52 (≤ L $1 000).
+    #[test]
+    fn mpc_lone_leg_no_longer_takes_the_whole_cap() {
+        let before = mpc_profile(4_604_600, &[1]);
+        assert_eq!(before.ladder.tranches.len(), 1);
+        assert_eq!(before.ladder.planned_qty, 63);
+        assert_eq!(before.ladder.planned_notional, 296_723_700);
+        assert_eq!(before.ladder.planned_risk, 6_633_900);
+
+        let after = mpc_profile(4_550_700, &[2, 1, 1]);
+        // The legs (469.70, 469.06) sit within 0.5 ATR of E: one leg left.
+        assert_eq!(after.ladder.tranches.len(), 1);
+        assert_eq!(after.ladder.planned_qty, 31);
+        assert_eq!(after.ladder.planned_notional, 146_006_900);
+        assert_eq!(after.ladder.planned_risk, 4_935_200);
+        assert!(after.notional_capped);
+        assert!(after.ladder.planned_risk <= 10_000_000);
+    }
+
+    /// 2:1:1 (lead 2026-10-22): leg 1 carries half the money, the full ladder's loss at H within L.
+    #[test]
+    fn profile_weights_two_one_one_put_the_most_on_leg_one() {
+        let plan = plan_profile_ladder(&ProfileLadderInput {
+            market: MarketId::Us,
+            entry: usd(1_000_000),
+            invalidation: usd(900_000),
+            hard_stop: usd(880_000),
+            atr: 40_000,
+            weights: &[2, 1, 1],
+            min_leg_gap_atr_ppm: 500_000,
+            loss_budget: 10_000_000,
+            notional_cap: 300_000_000,
+            order_cap: None,
+            cash: None,
+        })
+        .expect("a plan");
+        let t = &plan.ladder.tranches;
+        assert_eq!(t.len(), 3);
+        let money = |i: usize| i128::from(t[i].qty) * i128::from(t[i].price.raw());
+        assert!(money(0) > money(1) && money(0) > money(2));
+        // Leg 1 ≈ 2 × leg 2 (floors aside).
+        assert!((money(0) - 2 * money(1)).abs() <= 2 * i128::from(t[0].price.raw()));
+        assert!(plan.ladder.planned_risk <= 10_000_000);
+        assert!(t[0].qty > t[1].qty);
+    }
 }

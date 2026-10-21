@@ -777,6 +777,7 @@ impl Harness {
                 playbook: None,
                 take_profit: self.take_profit.take().map(price),
                 ticket: None,
+                stop: None,
             },
             &self.calendar,
             &mut self.seq,
@@ -6009,6 +6010,58 @@ fn pyramid_lot_with_legs(
     assert_eq!(rung(&raise), Some(Rule::StructureBreakeven));
     assert_eq!(h.state(&lot).stop(), Some(price(1_502)));
     (h, lot, rested)
+}
+
+/// 정민님 2026-10-22 (APA US-PAPER-1 10-21: a day-one raise to 49.81 under its 49.85 leg): under
+/// the lot's average no automatic raise reaches an armed ladder leg. A setup-ladder lot of 100 at
+/// 1,510 with a leg planned at 1,490: the higher low's structural raise to 1,502 (under 1,510, over
+/// 1,490) is not taken — the stop stays 1,400, the leg stays planned, the guard is recorded.
+#[test]
+fn a_raise_under_the_average_never_reaches_an_armed_ladder_leg() {
+    use stock_host::composition::manage::{LadderOrigin, PlannedRung, StarterPlan};
+    let mut h = Harness::new(&LADDER);
+    let plan = StarterPlan {
+        budget_1r: Money::new(100 * (1_510 - 1_400) + 50 * (1_490 - 1_400), 0).expect("1R"),
+        rungs: vec![PlannedRung {
+            id: "leg2".to_owned(),
+            kind: stock_position::RungKind::Ladder,
+            price: price(1_490),
+            qty: shares(50),
+        }],
+        origin: LadderOrigin::Setup,
+    };
+    let open = Open {
+        entry: 1_510,
+        structure_lo: Some(1_450),
+        ..Open::parity("RAISE_LEG")
+    };
+    let lot = h
+        .try_open_planned(&LADDER, open, Some(&plan))
+        .expect("open_entry");
+    h.fill_entry(&lot);
+    h.bars = ladder_bars();
+    open_gates(&mut h, INSTRUMENT);
+    add_geometry(&mut h);
+    let raise = h.bar(7, 1, RAISE_BAR);
+    assert_eq!(rung(&raise), None, "{:?}", raise.outputs);
+    assert_eq!(h.state(&lot).stop(), Some(price(1_400)));
+    assert_eq!(
+        rung_status(&h, &lot, "leg2"),
+        stock_position::RungStatus::Planned
+    );
+    let records: Vec<&str> = raise
+        .outputs
+        .iter()
+        .filter_map(|output| match output {
+            ManageOutput::Recorded { code, .. } => Some(code.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        records.contains(&"PM_RAISE_THROUGH_LADDER_LEG"),
+        "{:?}",
+        raise.outputs
+    );
 }
 
 /// The status of `lot`'s rung `id`.

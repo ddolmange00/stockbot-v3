@@ -2539,10 +2539,11 @@ fn d3_ladder_fixed_at_discovery_never_adds_below() {
 /// planned rising-quantity ladder — the setup ladder's prices E 9 900, 9 700,
 /// 9 600 with the scenario's ATR read back from its cushion (X 9 500 − H
 /// 9 300 = 0.5 ATR → ATR 400): 9 600 is 100 under 9 700, nearer than 0.5 ATR,
-/// so it goes; money 1:2 on the two left, sized by L = 4 % of the base × the card's grade
+/// so it goes; money 2:1 on the two left (the planner's `PROFILE_LADDER_WEIGHTS` 2:1:1 over the
+/// package's declared 1:2:2, lead 2026-10-22), sized by L = 4 % of the base × the card's grade
 /// step (score rule .8: the fixture's readings score C, × 0.75 = 3 %), under
 /// the profile's 30 % notional cap (which binds at this narrow stop); the plan
-/// is frozen DECLARED_RISING, the deeper leg buys more, and nothing is added
+/// is frozen DECLARED_RISING, the entry buys the most, and nothing is added
 /// beyond it.
 #[test]
 fn c3_ladder_1_2_2_fixed_at_discovery() {
@@ -2578,9 +2579,11 @@ fn c3_ladder_1_2_2_fixed_at_discovery() {
     let shares = numbers["qty"];
     let leg_shares = numbers["planned_qty"] - shares;
     assert!(
-        leg_shares > shares,
-        "money 1:2 buys more below: {numbers:?}"
+        leg_shares < shares,
+        "money 2:1 buys the most at E: {numbers:?}"
     );
+    assert_eq!(numbers["ladder_weight_leg1"], 2);
+    assert_eq!(numbers["ladder_weight_leg2"], 1);
     assert!(numbers["planned_notional"] * 100 <= 30 * OPENING);
     assert!(numbers["planned_risk"] <= OPENING * 4 / 100);
     rig.drive(

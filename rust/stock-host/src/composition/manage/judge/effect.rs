@@ -44,7 +44,9 @@ use stock_execution::TimeInForce;
 use stock_features::DecisionPrice;
 use stock_judge::machines::{Gate, GateState};
 use stock_judge::{Machine, Outcome, Subject, Verb, decide_batch};
-use stock_position::{ExitReason, HoldPolicy, PositionEvent, PositionPhase, Purpose};
+use stock_position::{
+    ExitReason, HoldPolicy, PositionEvent, PositionPhase, Purpose, RungKind, RungStatus,
+};
 use stock_runtime::event::EventId;
 use stock_runtime::queue::PriorityClass;
 use stock_runtime::tape::NumericObservation;
@@ -361,6 +363,42 @@ pub(super) const RAISE_AT_OR_OVER_PRICE: &str = "PM_RAISE_AT_OR_OVER_PRICE";
 /// until a raise goes through.
 pub(in crate::composition::manage) const RAISE_OVER_PRICE_KEY: &str = "RAISE:AT_OR_OVER_PRICE";
 
+/// A raise refused because it would reach an armed ladder leg before profit (`raise`): the
+/// record's code.
+pub(super) const RAISE_THROUGH_LADDER_LEG: &str = "PM_RAISE_THROUGH_LADDER_LEG";
+
+/// The episode mark of [`RAISE_THROUGH_LADDER_LEG`] in the lot's `unjudged` map.
+pub(in crate::composition::manage) const RAISE_THROUGH_LEG_KEY: &str = "RAISE:THROUGH_LADDER_LEG";
+
+/// The lowest armed, unfilled LADDER leg (planned, working or cancel-pending) a stop at `to` would
+/// reach (`to ≥` the leg) while `to` is still under the lot's average; `None` = the raise may go
+/// (no such leg, or `to` is at or over the average: the lot can no longer lose).
+pub(super) fn ladder_leg_reached(lot: &ManagedLot, to: Price) -> Option<Price> {
+    let lowest = lot
+        .state
+        .ladder()
+        .rungs()
+        .iter()
+        .filter(|rung| {
+            rung.kind() == RungKind::Ladder
+                && matches!(
+                    rung.status(),
+                    RungStatus::Planned | RungStatus::Working | RungStatus::CancelPending
+                )
+                && rung.trigger_price().scale() == to.scale()
+        })
+        .map(|rung| rung.trigger_price())
+        .min_by_key(|price| price.raw())?;
+    if to.raw() < lowest.raw() {
+        return None;
+    }
+    let avg = lot.state.avg_price();
+    if avg.scale() != to.scale() || avg.raw() <= 0 {
+        return Some(lowest);
+    }
+    (to.raw() < avg.raw()).then_some(lowest)
+}
+
 /// Judges `raise` through the gate table and moves the stop when it passes; `true` = moved.
 pub(super) fn raise(
     work: &mut Work<'_>,
@@ -398,6 +436,34 @@ pub(super) fn raise(
         return Ok(false);
     }
     lot.memory.unjudged.remove(RAISE_OVER_PRICE_KEY);
+    // 정민님 2026-10-22 (APA US-PAPER-1 10-21: a day-profile climax raise put the stop at 49.81,
+    // 4 cents under the lot's armed 49.85 ladder leg, on day one): before the lot is in profit — the
+    // stop under its average (§7-1b's line: at or over it the lot cannot lose, and the legs under
+    // it are written off by design) — no automatic raise reaches an armed, unfilled LADDER leg. The leg is the plan's pullback buy; a stop at or over it
+    // voids the leg and turns the pullback the plan buys into a stop-out. Not raised; recorded once
+    // per episode (`PM_RAISE_THROUGH_LADDER_LEG`), asked again on the next decision.
+    if let Some(leg) = ladder_leg_reached(lot, raise.to) {
+        let fresh = lot
+            .memory
+            .unjudged
+            .insert(RAISE_THROUGH_LEG_KEY.to_owned(), under.now)
+            .is_none();
+        if fresh {
+            work.output(ManageOutput::Recorded {
+                position_id: lot.position_id.clone(),
+                cause: raise.cause,
+                code: RAISE_THROUGH_LADDER_LEG.to_owned(),
+                detail: Some(format!(
+                    "the stop {} would reach the armed ladder leg at {} under the average: not raised",
+                    raise.to.raw(),
+                    leg.raw()
+                )),
+                intent_id: None,
+            });
+        }
+        return Ok(false);
+    }
+    lot.memory.unjudged.remove(RAISE_THROUGH_LEG_KEY);
     let matching = under.matching_ok;
     let armed = lot.state.protection_due_ns().is_some();
     let price = Some(raise.price);

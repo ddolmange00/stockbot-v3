@@ -265,12 +265,15 @@ fn the_profile_ladder_weights_money_and_keeps_the_loss_under_l() {
     assert!(!plan.notional_capped && !plan.cash_clipped && !plan.order_capped);
 }
 
-/// Legs nearer than 0.5 ATR to the leg above go, the deepest first.
+/// Legs nearer than 0.5 ATR to the leg above go, the deepest first. The lone leg 1 keeps its
+/// share of the notional cap over the declared weights (1 of 1:2:2 → 6 000 000 / 5, lead
+/// 2026-10-22) — it no longer takes the dropped legs' money (it was 258 shares, risk 799 800).
 #[test]
 fn legs_nearer_than_the_gap_are_dropped_deepest_first() {
     let plan = plan_profile_ladder(&input(3_000, None, None)).expect("a plan");
-    assert_eq!(plan.ladder.tranches, tranches(&[(10_000, 258)]));
-    assert_eq!(plan.ladder.planned_risk, 799_800);
+    assert_eq!(plan.ladder.tranches, tranches(&[(10_000, 120)]));
+    assert_eq!(plan.ladder.planned_risk, 372_000);
+    assert!(plan.notional_capped);
 }
 
 /// A narrow stop: the notional cap binds and the loss stays under L.
