@@ -149,6 +149,8 @@
   import { edgeZoneLines } from './edge';
   import { AxisPills, Callouts, Drawings, type AxisPillItem, type CalloutItem, type DrawingPaint } from './chartV2Primitives';
   import { TOOL_POINTS, pointIndex, snapPrice, type DrawPoint, type DrawTool, type Drawing } from './chartV2';
+  import { orderLineAt, scaleIntent } from './chartScale';
+  import { tip } from '../../shell/tooltip.svelte';
 
   let {
     bars,
@@ -309,6 +311,39 @@
       if (!done) easeRaf = requestAnimationFrame(step);
     };
     easeRaf = requestAnimationFrame(step);
+  }
+
+  /**
+   * 차트 조작(TradingView 처럼) — 휠 = 가로 확대, 차트 끌기 = 이동(자동 범위가 꺼진 동안은 세로도), 가격축 · 시간축 끌기 = 늘이기 ·
+   * 줄이기, 축 두 번 누르기 = 그 축을 처음으로. 미니 차트는 페이지 스크롤 그대로(조작 없음). 주문 선을 끄는 동안만 잠시 끄고 이 값으로
+   * 되돌린다 — `chart.options()` 는 라이브러리가 쓰는 객체 그 자체라, 거기서 떠 둔 값은 끄기(false 를 펼쳐 합침)에 같이 덮였다(10-21 원인).
+   * 부를 때마다 새 객체(라이브러리가 넘겨받은 객체를 고쳐 쓰므로 나눠 쓰지 않는다).
+   */
+  function handling(on: boolean): Pick<ChartOptions, 'handleScroll' | 'handleScale'> {
+    if (!on) return { handleScroll: false, handleScale: false };
+    return {
+      handleScroll: { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+      handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: { time: true, price: true }, axisDoubleClickReset: { time: true, price: true } },
+    };
+  }
+
+  /** 가격 칸 세로 범위가 사람이 맞춘 것(자동 꺼짐)인가 — 가격축 아래 "자동" 단추. 라이브러리에 바뀜 알림이 없어 손을 뗄 때 읽는다. */
+  let manualScale = $state(false);
+  /** "자동" 단추 자리 — 가격 칸 아래 끝(px) · 가격축 폭(px). */
+  let scaleSlot = $state<{ bottom: number; axis: number } | null>(null);
+
+  function readScale(): void {
+    if (!chart || !candles) return;
+    const ps = candles.priceScale();
+    manualScale = interactive && !ps.options().autoScale;
+    const pane = chart.panes()[0];
+    scaleSlot = manualScale && pane ? { bottom: pane.getHeight(), axis: ps.width() } : null;
+  }
+
+  /** 가격 칸을 자동 범위로(종목 · 시간틀 바꿈 · "자동" 단추). */
+  function setAutoScale(): void {
+    candles?.priceScale().applyOptions({ autoScale: true });
+    readScale();
   }
 
   /** 주문 선을 잡는 거리(px) — 선 위아래. */
@@ -600,13 +635,18 @@
     }
     const next = bars.map((b, i) => candlePoint(b, t[i], forming(i), c));
     const keep = sameView ? chart.timeScale().getVisibleLogicalRange() : null;
-    // Another view of the same instrument over a drawn one (a timeframe switch — `resetKey` is
-    // market/symbol/tf/…): ease the vertical range from where it was. Another instrument starts anew.
-    const instrumentOf = (key: string | null) => key?.split('/').slice(0, 2).join('/') ?? null;
-    const fromRange =
-      !sameView && n0 > 0 && instrumentOf(held.key) !== null && instrumentOf(held.key) === instrumentOf(resetKey)
-        ? candles.priceScale().getVisibleRange()
-        : null;
+    // Same view keeps whatever vertical range the user set (the library leaves a manual scale alone on
+    // setData/update). Another view of the same instrument over a drawn one (a timeframe switch —
+    // `resetKey` is market/symbol/tf/…) goes back to auto, easing from where it was (the manual range
+    // too); another instrument starts anew in auto. Auto goes back on before setData so the recalculation
+    // setData triggers fits the new bars.
+    const intent = scaleIntent(held.key, resetKey, n0);
+    const fromRange = intent === 'ease' ? candles.priceScale().getVisibleRange() : null;
+    if (intent !== 'keep') {
+      setAutoScale();
+      // 거래량 칸 축도 끌 수 있다 — 다른 보기에서는 자동으로(RSI · MACD · CVD 칸은 applyOverlays 가 새로 만든다).
+      volume.priceScale().applyOptions({ autoScale: true });
+    }
     // 지난 봉을 앞에 붙였으면(같은 보기, 옛 첫 봉이 k 번째로 밀림) 보던 범위도 k 봉 뒤로 — 화면이 튀지 않게.
     const shift = sameView && n0 > 0 ? Math.max(0, t.indexOf(held.times[0])) : 0;
     candles.setData(next);
@@ -745,6 +785,8 @@
         return y;
       };
       paneTop = { volume: topOf(paneIndex.volume), rsi: topOf(paneIndex.rsi), macd: topOf(paneIndex.macd), cvd: topOf(paneIndex.cvd) };
+      // 칸 높이 · 가격축 폭이 바뀌었을 수 있다 — "자동" 단추 자리.
+      if (manualScale) readScale();
     });
   }
 
@@ -1382,8 +1424,7 @@
             horzLine: { color: c.ink3, style: LineStyle.Dashed, labelBackgroundColor: c.ink2 },
           }
         : { mode: CrosshairMode.Hidden },
-      handleScroll: interactive ? { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false } : false,
-      handleScale: interactive ? { mouseWheel: true, pinch: true, axisPressedMouseMove: true, axisDoubleClickReset: true } : false,
+      ...handling(interactive),
       kineticScroll: { touch: true, mouse: false },
       // 가격 글자는 시리즈마다(`priceFormat`) — 차트 전체 `priceFormatter` 는 거래량 · RSI 칸 축까지 가격 자릿수로 덮었다(10-19).
       localization: {
@@ -1438,25 +1479,37 @@
       onplotright?.(plotOwner, Math.round(box.getBoundingClientRect().right));
     });
     ro.observe(box);
-    // 두 번 누르기 = 처음 범위(마지막 initialSpan 봉).
-    const reset = () => interactive && showLast(initialSpan);
-    box.addEventListener('dblclick', reset);
-    // 주문 선 끌기(§9-6 D8 가) — 손 가까이(ORDER_GRAB) 선이 있으면 차트의 끌기보다 먼저 잡는다(캡처 단계).
-    const localY = (e: PointerEvent) => e.clientY - box.getBoundingClientRect().top;
-    const nearLine = (y: number): string | null => {
-      if (!candles || !onorderline) return null;
-      let best: string | null = null;
-      let gap = ORDER_GRAB + 1;
-      for (const l of orderLines) {
-        const ly = candles.priceToCoordinate(l.price);
-        if (ly !== null && Math.abs(ly - y) < gap) {
-          gap = Math.abs(ly - y);
-          best = l.key;
-        }
-      }
-      return best;
+    const local = (e: MouseEvent) => {
+      const r = box.getBoundingClientRect();
+      return { x: e.clientX - r.left, y: e.clientY - r.top };
     };
-    let held: Pick<ChartOptions, 'handleScroll' | 'handleScale'> | null = null;
+    /** 그림 칸 오른쪽 끝(px) — 그 오른쪽은 가격축. */
+    const plotRight = () => chart?.timeScale().width() ?? 0;
+    // 두 번 누르기 = 처음 범위(마지막 initialSpan 봉). 가격축 위의 두 번 누르기는 세로 범위만 자동으로(라이브러리) — 가로 보기는 그대로.
+    const reset = (e: MouseEvent) => {
+      if (interactive && local(e).x < plotRight()) showLast(initialSpan);
+    };
+    box.addEventListener('dblclick', reset);
+    // 손을 떼면 세로 범위가 자동인지 다시 읽는다("자동" 단추). 라이브러리가 축 끌기 · 두 번 누르기를 처리한 다음 틀에서.
+    let scaleFrame = 0;
+    const afterGesture = () => {
+      cancelAnimationFrame(scaleFrame);
+      scaleFrame = requestAnimationFrame(readScale);
+    };
+    // 주문 선 끌기(§9-6 D8 가) — 손 가까이(ORDER_GRAB) 선이 있으면 차트의 끌기보다 먼저 잡는다(캡처 단계). 그림 칸 안에서만:
+    // 가격축 위의 손은 선과 같은 높이여도 축 끌기다(10-21 — 지정가 선이 지금가에 붙어 있어 가격축 끌기를 가로챘다).
+    const nearLine = (p: { x: number; y: number }): string | null => {
+      if (!chart || !candles || !onorderline || !orderLines.length) return null;
+      const s = candles;
+      return orderLineAt(
+        orderLines.map((l) => ({ key: l.key, y: s.priceToCoordinate(l.price) })),
+        p.x,
+        p.y,
+        plotRight(),
+        chart.panes()[0]?.getHeight() ?? 0,
+        ORDER_GRAB,
+      );
+    };
     // 주문 선 가까이에서 누른 손(정민님 10-19 "주문 창 열면 차트가 멈춤"): 예전에는 누르는 순간 선을 잡고 차트의 끌기 · 확대를 껐다 —
     // 선이 지금가 근처(지정가 · 손절 · 익절)에 몰려 있어 차트를 끌려던 손이 선을 잡았고, 손을 뗀 기록을 놓치면 끄기가 남았다. 이제는
     // 누른 뒤 처음 4px 움직임이 세로일 때만 선을 잡고(가로 = 차트 끌기 그대로), 잡은 동안만 끈다. 포인터를 잃어도 되돌린다.
@@ -1466,16 +1519,15 @@
       if (!dragKey) return;
       dragKey = null;
       if (id !== null && box.hasPointerCapture(id)) box.releasePointerCapture(id);
-      if (held && chart) chart.applyOptions(held);
-      held = null;
+      chart?.applyOptions(handling(interactive));
     };
     const down = (e: PointerEvent) => {
       if (dragKey) return;
-      const key = nearLine(localY(e));
+      const key = nearLine(local(e));
       pressed = key && chart ? { key, x: e.clientX, y: e.clientY, id: e.pointerId } : null;
     };
     const move = (e: PointerEvent) => {
-      const y = localY(e);
+      const at = local(e);
       if (pressed && !dragKey && chart) {
         const dx = Math.abs(e.clientX - pressed.x);
         const dy = Math.abs(e.clientY - pressed.y);
@@ -1483,9 +1535,7 @@
           if (dy > dx) {
             dragKey = pressed.key;
             box.setPointerCapture(pressed.id);
-            const o = chart.options();
-            held = { handleScroll: o.handleScroll, handleScale: o.handleScale };
-            chart.applyOptions({ handleScroll: false, handleScale: false });
+            chart.applyOptions(handling(false));
           }
           pressed = null;
         }
@@ -1493,20 +1543,24 @@
       if (dragKey) {
         e.preventDefault();
         e.stopPropagation();
-        const p = candles?.coordinateToPrice(y);
+        const p = candles?.coordinateToPrice(at.y);
         if (p !== null && p !== undefined && Number.isFinite(p)) onorderline?.(dragKey, p);
         return;
       }
-      const cursor = orderLines.length && nearLine(y) ? 'ns-resize' : '';
+      const cursor = nearLine(at) ? 'ns-resize' : '';
       if (box.style.cursor !== cursor) box.style.cursor = cursor;
     };
-    const up = (e: PointerEvent) => release(e.pointerId);
+    const up = (e: PointerEvent) => {
+      release(e.pointerId);
+      afterGesture();
+    };
     const lost = () => release(null);
     box.addEventListener('pointerdown', down, true);
     box.addEventListener('pointermove', move, true);
     box.addEventListener('pointerup', up, true);
     box.addEventListener('pointercancel', up, true);
     box.addEventListener('lostpointercapture', lost, true);
+    box.addEventListener('dblclick', afterGesture, true);
     applyData();
     applyOrderLines();
     return () => {
@@ -1516,6 +1570,8 @@
       box.removeEventListener('pointerup', up, true);
       box.removeEventListener('pointercancel', up, true);
       box.removeEventListener('lostpointercapture', lost, true);
+      box.removeEventListener('dblclick', afterGesture, true);
+      cancelAnimationFrame(scaleFrame);
       orderPriceLines = [];
       cancelAnimationFrame(easeRaf);
       cancelAnimationFrame(measureFrame);
@@ -1655,6 +1711,10 @@
   {/if}
   <div class="plot" role="img" aria-label={label}>
     <div class="box" class:interactive bind:this={box} style:height="{height + lowerPanes}px"></div>
+    {#if manualScale && scaleSlot && scaleSlot.axis > 0}
+      <!-- 가격축을 끌어 세로 범위를 맞춘 동안만 — 누르면 자동 범위로(가격축 두 번 누르기와 같다). -->
+      <button type="button" class="auto" style:top="{scaleSlot.bottom - 24}px" style:width="{scaleSlot.axis - 4}px" aria-label="가격축 자동 범위로" use:tip={'가격축 자동 범위로(가격축 두 번 누르기와 같다)'} onclick={setAutoScale}>자동</button>
+    {/if}
     {#if interactive && legend}
       <div class="lgd tnum">
         <div class="lgh">
@@ -1793,6 +1853,24 @@
   .box.interactive {
     cursor: crosshair;
     touch-action: pan-y;
+  }
+
+  /* 세로 범위를 손으로 맞춘 동안 가격축 아래 끝의 "자동"(TradingView 의 자동 단추 자리) — 기간 단추와 같은 켜짐 모양. */
+  .auto {
+    position: absolute;
+    right: 2px;
+    z-index: 3;
+    height: 20px;
+    padding: 0;
+    border: 1px solid var(--line2);
+    border-radius: var(--r-chip);
+    background: var(--s2);
+    font-size: var(--fs-12);
+    color: var(--ink);
+  }
+
+  .auto:hover {
+    background: var(--s3);
   }
 
   .periods {
