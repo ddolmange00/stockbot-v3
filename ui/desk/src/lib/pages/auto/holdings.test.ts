@@ -1,0 +1,173 @@
+/**
+ * 보유 · 주문 한 표(정민님 10-22) — 로트 한 줄에 러너 장부 · 종목 강약 · 다음 주문을 잇는다. 체결 전 로트는 손익 칸이 비고(서버가 평가를
+ * 실어 보내도) 진입까지 거리를 보인다. 보유는 평가 비중 큰 순, 체결 전은 뒤. 한 종목의 강약은 첫 보유 줄에만.
+ */
+import { describe, expect, it } from 'vitest';
+import { fixtureRuntime } from '../../fixtures/index';
+import { parseRuntimeDetail, type HoldingRow, type RuntimePortfolioData } from '../../data/runtime';
+import type { PortfolioRiskData } from '../../data/portfolioRisk';
+import type { BoardLot, ScenarioBoardData } from '../../data/scenarioBoard';
+import type { LotValuation } from '../../data/valuation';
+import { agoText, holdingLines, holdingsHead } from './holdings';
+
+const NOW = Date.parse('2026-10-16T05:12:30.000Z');
+
+const template = (): HoldingRow => {
+  const d = parseRuntimeDetail('portfolio', fixtureRuntime('a', { kind: 'portfolio', market: 'KR' })).data as RuntimePortfolioData;
+  return structuredClone(d.holdings![0]);
+};
+const risk = (): PortfolioRiskData => parseRuntimeDetail('portfolioRisk', fixtureRuntime('a', { kind: 'portfolioRisk', market: 'KR' })).data as PortfolioRiskData;
+
+const valued = (net: string, bp: number): LotValuation => ({
+  market_value: '2172000',
+  unrealized_gross: '27000',
+  close_fee: '5000',
+  unrealized_net: net,
+  unrealized_net_bp_of_cost: bp,
+  r_multiple_bp: 5400,
+  close_fee_basis: 'HYPOTHETICAL_FULL_CLOSE_AT_MARK',
+  mark: { price: '72400', source: 'BOOK_MID', as_of: '2026-10-16T05:12:18.000Z', age_sec: 12, quality: 'HEALTHY', stale: false, status: 'LIVE', published_at: null, blank_reason: null },
+  r_blank_reason: null,
+  blank_reason: null,
+});
+
+function lot(over: Partial<HoldingRow>): HoldingRow {
+  return { ...template(), ...over };
+}
+
+const SAMSUNG = lot({ position_id: 'KR-PAPER-1:lot-5', instrument_id: 'KR_005930', symbol: '005930', name: '삼성전자', qty: '30', held: true, avg_price: '70100', stop: '68000', valuation: valued('22000', 105) });
+const HYNIX = lot({ position_id: 'KR-PAPER-1:lot-7', instrument_id: 'KR_000660', symbol: '000660', name: 'SK하이닉스', qty: '5', held: true, avg_price: '209000', stop: '201500', valuation: valued('-3000', -29) });
+// 체결 전 로트 — 서버가 평가를 실어 보내도(검수 10-22 TNL · KBR · MPC) 손익 칸은 비운다.
+const WAITING = lot({
+  position_id: 'KR-PAPER-1:lot-9',
+  instrument_id: 'KR_035420',
+  symbol: '035420',
+  name: 'NAVER',
+  qty: '0',
+  held: false,
+  not_held_reason: '진입 대기 — 진입 주문이 브로커에 걸려 있고 아직 체결 없음(평단 = 진입 지정가)',
+  avg_price: '167000',
+  stop: '160000',
+  valuation: valued('-44251', -79),
+});
+
+const boardOf = (lots: Partial<BoardLot>[]): ScenarioBoardData => ({
+  market: 'KR',
+  rows: lots.map(
+    (l) =>
+      ({
+        kind: 'LOT',
+        id: 'x',
+        account_id: 'KR-PAPER-1',
+        instrument_id: 'KR_000000',
+        symbol: null,
+        name: null,
+        strategy_id: null,
+        state: 'OPEN',
+        levels: { e: null, x: null, h: null, target: null, h_initial: null, why: {} },
+        current: null,
+        held: true,
+        qty: '0',
+        unrealized_net: null,
+        r_multiple_bp: null,
+        zone: null,
+        zone_blank_reason: null,
+        legs: [],
+        entry_distance: null,
+        entry_distance_blank_reason: null,
+        tp1_guard: null,
+        tp1_guard_blank_reason: null,
+        tp_lines: null,
+        tp_lines_blank_reason: null,
+        ...l,
+      }) as BoardLot,
+  ),
+  lot_count: lots.length,
+  candidate_count: 0,
+  order: '',
+  gaps: [],
+  row_defects: [],
+  blank_reason: null,
+});
+
+const NO_WHY = { risk: null, board: null };
+
+describe('보유 · 주문 한 표', () => {
+  it('보유는 평가 비중 큰 순(서버 순서와 무관), 체결 전 로트는 뒤 — 머리 = 보유 n · 체결 전 m', () => {
+    const lines = holdingLines([WAITING, HYNIX, SAMSUNG], risk(), null, NO_WHY, NOW);
+    expect(lines.map((l) => l.code)).toEqual(['005930', '000660', '035420']);
+    expect(lines.map((l) => l.weight.text)).toEqual(['55.49%', '27.34%', '']);
+    expect(holdingsHead(lines)).toBe('보유 2 · 체결 전 1');
+  });
+
+  it('보유 줄 — 평가손익 · 수익률(원가 대비 bp) · 오늘 · 지수 대비 · 섹터 대비 · 베타는 서버 값 그대로, 한국 관례 방향', () => {
+    const [s, h] = holdingLines([SAMSUNG, HYNIX], risk(), null, NO_WHY, NOW);
+    expect(s.status.text).toBe('보유');
+    expect(s.pnl).toMatchObject({ text: '+22,000', dir: 'up' });
+    expect(s.pnlPct).toMatchObject({ text: '+1.05%', dir: 'up' });
+    expect(h.pnl).toMatchObject({ text: '−3,000', dir: 'down' });
+    expect(h.pnlPct).toMatchObject({ text: '-0.29%', dir: 'down' });
+    expect(s.today).toMatchObject({ text: '+1.26%', dir: 'up', sub: '+27,000' });
+    expect(s.vsIndex).toMatchObject({ text: '+0.41%p', dir: 'up' });
+    expect(s.vsSector.text).toBe('+0.16%p');
+    expect(s.beta.text).toBe('1.08');
+    expect(s.meta).toBe('전기전자 · 스윙');
+    expect(s.entryGap).toBeNull();
+    expect(s.mark).toMatchObject({ text: '72,400', stale: false, age: '실시간' });
+  });
+
+  it('체결 전 로트 — 수량 · 손익 · 강약 칸은 비우고(서버가 평가를 실어 와도), 지정가 · 현재가 · 진입까지(서버 bp) · 손절', () => {
+    const board = boardOf([{ id: WAITING.position_id, held: false, entry_distance: { price: '167000', distance_bp: -58, basis: 'LEVEL_MINUS_MARK_BP_OF_MARK' } }]);
+    const [, w] = holdingLines([SAMSUNG, WAITING], risk(), board, NO_WHY, NOW);
+    expect(w.held).toBe(false);
+    expect(w.status).toMatchObject({ text: '진입 대기', tone: 'wait' });
+    expect(w.qty.text).toBe('');
+    expect(w.price).toMatchObject({ text: '167,000', limit: true });
+    expect(w.mark.text).toBe('72,400');
+    expect(w.pnl.text).toBe('');
+    expect(w.pnlPct.text).toBe('');
+    expect(w.today.text).toBe('');
+    expect(w.weight.text).toBe('');
+    expect(w.entryGap?.text).toBe('-0.58%');
+    expect(w.stop.text).toBe('160,000');
+  });
+
+  it('진입까지 거리가 없으면 빈칸 + 까닭(보드를 아직 못 받음 · 서버 사유)', () => {
+    const [w] = holdingLines([WAITING], null, null, { risk: null, board: '시나리오 보드를 읽지 못함 — 503' }, NOW);
+    expect(w.entryGap).toEqual({ text: '', tip: '시나리오 보드를 읽지 못함 — 503' });
+  });
+
+  it('다음 주문 = 계획 · 걸린 다리(체결 · 취소된 다리는 빼고) + 익절선', () => {
+    const board = boardOf([
+      {
+        id: SAMSUNG.position_id,
+        legs: [
+          { kind: 'LADDER', price: '69000', qty: '10', status: 'PLANNED', generation: 0 },
+          { kind: 'PYRAMID', price: '75000', qty: '10', status: 'WORKING', generation: 0 },
+          { kind: 'LADDER', price: '68500', qty: '10', status: 'FILLED', generation: 0 },
+          { kind: 'LADDER', price: '68000', qty: '10', status: 'DISCARDED', generation: 0 },
+        ],
+      },
+    ]);
+    const [s] = holdingLines([{ ...SAMSUNG, tp_lines: { state: 'Set', tp1: '76000', tp2: '80000', tp1_basis: 'BAND', tp2_basis: 'ATR_CAP', covers_lot: false } as HoldingRow['tp_lines'] }], risk(), board, NO_WHY, NOW);
+    expect(s.next.lines).toEqual(['사다리 다리 69,000 × 10', '불타기 75,000 × 10 · 걸림', 'TP1 76,000']);
+  });
+
+  it('포트 위험을 못 받으면 강약 칸은 빈칸 + 그 까닭, 한 종목 로트가 둘이면 강약은 첫 보유 줄에만', () => {
+    const [a] = holdingLines([SAMSUNG], null, null, { risk: '포트 위험을 읽지 못함 — 503', board: null }, NOW);
+    expect(a.today).toMatchObject({ text: '', tip: '포트 위험을 읽지 못함 — 503' });
+    const second = { ...SAMSUNG, position_id: 'KR-PAPER-1:lot-6' };
+    const [first, again] = holdingLines([SAMSUNG, second], risk(), null, NO_WHY, NOW);
+    expect(first.weight.text).toBe('55.49%');
+    expect(again.weight).toEqual({ text: '', tip: '같은 종목의 첫 보유 줄에' });
+  });
+
+  it('현재가의 나이 — 낡은 값은 경과, 일봉 종가는 그 말', () => {
+    const old = { ...SAMSUNG, valuation: { ...valued('1', 1), mark: { ...valued('1', 1).mark!, status: 'STALE' as const, stale: true, as_of: '2026-10-16T05:10:30.000Z' } } };
+    expect(holdingLines([old], null, null, NO_WHY, NOW)[0].mark).toMatchObject({ stale: true, age: '2분 전' });
+    const d1 = { ...SAMSUNG, valuation: { ...valued('1', 1), mark: { ...valued('1', 1).mark!, source: 'D1_CLOSE' as const, status: 'STALE' as const, stale: true } } };
+    expect(holdingLines([d1], null, null, NO_WHY, NOW)[0].mark.age).toBe('일봉 종가');
+    expect(agoText('2026-10-16T05:12:18.000Z', NOW)).toBe('12초 전');
+    expect(agoText('2026-10-14T05:12:30.000Z', NOW)).toBe('2일 전');
+  });
+});

@@ -6,16 +6,21 @@
    * 사이징에 쓰지 않음)을 그대로 보인다. 평가 NAV·평가 손익·R 은 러너 표시 평가(세대 10), 세션 곡선의 최대 낙폭은 집행 커널
    * 함수 값이다. 러너가 게시하지 않는 값은 서버가 칸(zone)까지 정해 보낸 공백 줄로만 말한다. 계좌 주제의 스냅샷이 바뀌면 다시
    * 읽는다(폴링 없음).
+   * 보유 · 주문은 계좌마다 표 하나(정민님 10-22 — 셋으로 나뉘어 같은 종목을 되풀이하던 보유 · 보유 로트 · 보유별 강약을 합침): 로트 한 줄에
+   * 러너 장부(`ui.runtime_portfolio.v1`) · 종목 강약(`ui.portfolio_risk.v1`) · 다음 주문과 진입까지 거리(`ui.scenario_board.v1?rows=LOT`)를
+   * 잇는다(`holdings.ts`). 세 답은 같은 계기로 한 번씩 읽고, 포트 위험 패널은 같은 답의 포트 전체 칸만 그린다.
    */
   import { demandTopics, desk, exposeLive, requestRuntime } from '../../data/client.svelte';
   import type { FetchError } from '../../data/protocol';
   import type { RuntimeMarket, RuntimePortfolioEnvelope } from '../../data/runtime';
+  import type { PortfolioRiskEnvelope } from '../../data/portfolioRisk';
+  import type { ScenarioBoardEnvelope } from '../../data/scenarioBoard';
+  import { describeError } from '../../data/protocol';
   import { kstStamp } from '../../format';
   import { reasonText } from '../../blank';
   import { now } from '../../now.svelte';
   import { overlays } from '../../shell/overlay.svelte';
   import { tip } from '../../shell/tooltip.svelte';
-  import { STOP_LINES } from './stopLadder';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import ToggleChip from '../../widgets/ToggleChip.svelte';
   import ContractGap from '../../widgets/state/ContractGap.svelte';
@@ -31,8 +36,9 @@
   import NavCurve from './NavCurve.svelte';
   import PortfolioRisk from './PortfolioRisk.svelte';
   import RiskBudgetBar from './RiskBudgetBar.svelte';
-  import { bpText, rText } from '../../data/valuation';
-  import { MARKET_WORD, absentShort, donutArcs as arcs, decimalDirection, decimalText, heldCount, markCell, moneyText, sourceLine, notHeld, notHeldNote, raiseCell, scenarioCell } from './view';
+  import { bpText } from '../../data/valuation';
+  import { holdingLines, holdingsHead } from './holdings';
+  import { MARKET_WORD, absentShort, donutArcs as arcs, decimalDirection, decimalText, moneyText, sourceLine } from './view';
 
   $effect(() => demandTopics('auto-portfolio', ['runtimeAccountKr', 'runtimeAccountUs', 'runtimeSystem']));
 
@@ -65,12 +71,63 @@
     });
   }
 
+  // 포트 위험(종목 강약 · 섹터 · 상관)과 시나리오 보드의 로트(다음 주문 · 진입까지 거리) — 같은 계기로 한 번씩.
+  let risk = $state.raw<PortfolioRiskEnvelope | null>(null);
+  let riskError = $state<FetchError | null>(null);
+  let riskSeq = 0;
+  function loadRisk() {
+    const mine = ++riskSeq;
+    void requestRuntime({ kind: 'portfolioRisk', market }).then((outcome) => {
+      if (mine !== riskSeq) return;
+      if (outcome.kind === 'error') {
+        riskError = outcome.error;
+        return;
+      }
+      riskError = null;
+      if (outcome.env.schema === 'ui.portfolio_risk.v1') risk = outcome.env;
+    });
+  }
+  let board = $state.raw<ScenarioBoardEnvelope | null>(null);
+  let boardError = $state<FetchError | null>(null);
+  let boardSeq = 0;
+  function loadBoard() {
+    const mine = ++boardSeq;
+    void requestRuntime({ kind: 'scenarioBoard', market, rows: 'LOT' }).then((outcome) => {
+      if (mine !== boardSeq) return;
+      if (outcome.kind === 'error') {
+        boardError = outcome.error;
+        return;
+      }
+      boardError = null;
+      if (outcome.env.schema === 'ui.scenario_board.v1') board = outcome.env;
+    });
+  }
+
   $effect(() => {
     void trigger;
     load();
+    loadRisk();
+    loadBoard();
   });
 
   const d = $derived(env !== null && env.data.market === market ? env.data : null);
+  const riskData = $derived(risk !== null && risk.data.market === market ? risk.data : null);
+  const boardData = $derived(board !== null && board.data.market === market ? board.data : null);
+  /** 보유 · 주문 한 표의 줄(로트 한 줄 — 보유 먼저 평가 비중 큰 순, 체결 전 로트 뒤). */
+  const lines = $derived(
+    d?.holdings
+      ? holdingLines(
+          d.holdings,
+          riskData,
+          boardData,
+          {
+            risk: riskError ? `포트 위험을 읽지 못함 — ${describeError(riskError)}` : null,
+            board: boardError ? `시나리오 보드를 읽지 못함 — ${describeError(boardError)}` : null,
+          },
+          now.ms,
+        )
+      : [],
+  );
   // ⑩ 보이는 종목을 수집기가 오늘 1분봉으로 받게 알린다(정민님 결정 2026-10-13 — 수요 알림만, 판정·주문과 무관). 보유 목록.
   $effect(() => {
     if (!d?.holdings) return;
@@ -144,6 +201,68 @@
   {:else}
     {#if d.blank_reason}<p class="note warn">{MARKET_WORD[market]} 포트폴리오 — {d.blank_reason}</p>{/if}
     {#if error}<ErrorState {error} pending={loading} onretry={load} compact />{/if}
+    <!-- 보유 · 주문 — 계좌마다 표 하나(로트 한 줄, holdings.ts). 체결 전 로트는 손익 칸 대신 진입까지 거리. -->
+    <section class="p4" aria-label="보유 · 주문">
+      <Section dense id="pf-p4" title="보유 · 주문" meta={{ tone: 'muted', text: `${MARKET_WORD[market]}${d.holdings ? ` · ${holdingsHead(lines)}` : ''}` }}>
+        {#if d.holdings === null}
+          <Absent what="보유" reason={d.account_blank_reason} short={selShort} />
+        {:else if lines.length === 0}
+          <p class="blank">보유 · 걸린 진입 주문 없음</p>
+        {:else}
+          <div class="tbl-wrap">
+            <table class="tbl hold m-stack">
+              <thead>
+                <tr>
+                  <th>종목</th>
+                  <th>상태</th>
+                  <th class="num">수량</th>
+                  <th class="num" use:tip={'보유 = 평단, 체결 전 = 진입 지정가'}>평단 · 지정가</th>
+                  <th class="num" use:tip={'러너 기준가 — 밑 글자는 그 값의 나이'}>현재가</th>
+                  <th class="num" use:tip={'러너 표시 평가 — 가정 청산 수수료를 뺀 값'}>평가손익</th>
+                  <th class="num" use:tip={'원가 대비(청산 수수료 뺌) — 체결 전 로트는 진입 지정가까지 거리'}>수익률</th>
+                  <th class="num" use:tip={riskData?.rules.strength ?? null}>오늘</th>
+                  <th class="num" use:tip={riskData?.rules.strength ?? null}>지수 대비</th>
+                  <th class="num" use:tip={riskData?.rules.strength ?? null}>섹터 대비</th>
+                  <th class="num" use:tip={riskData?.rules.beta ?? null}>베타</th>
+                  <th class="num" use:tip={'걸린 손절 — 최초 손절 · 무효선 · 상향 사유는 툴팁'}>손절</th>
+                  <th use:tip={'남은 사다리 다리 · 불타기 · 본진입(계획 · 걸림)과 익절선'}>다음 주문</th>
+                  <th class="num" use:tip={'평가 비중(평가액 ÷ NAV)'}>비중</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each lines as l (l.key)}
+                  <tr class:wait={!l.held}>
+                    <td class="who">
+                      <button type="button" class="link nm" onclick={(e) => openPosition(l.positionId, e)} use:tip={l.nameTip}>{l.name}</button>
+                      <span class="sub">{#if l.code}<span class="mono">{l.code}</span>{/if}{#if l.code && l.meta} · {/if}{l.meta}</span>
+                    </td>
+                    <td class="st st-{l.status.tone}" data-l="상태" use:tip={l.status.tip}>{l.status.text}</td>
+                    <td class="num tnum" class:empty={!l.qty.text} data-l="수량" use:tip={l.qty.tip}>{l.qty.text}</td>
+                    <td class="num tnum" data-l={l.price.limit ? '지정가' : '평단'} use:tip={l.price.tip}>{l.price.text}{#if l.price.limit}<span class="sub">지정가</span>{/if}</td>
+                    <td class="num tnum" class:stale={l.mark.stale} class:empty={!l.mark.text} data-l="현재가" use:tip={l.mark.tip}>{l.mark.text}{#if l.mark.age}<span class="sub">{l.mark.age}</span>{/if}</td>
+                    {#if l.held}
+                      <td class="num tnum dir-{l.pnl.dir}" class:empty={!l.pnl.text} data-l="평가손익" use:tip={l.pnl.tip}>{l.pnl.text}</td>
+                      <td class="num tnum dir-{l.pnlPct.dir}" class:empty={!l.pnlPct.text} data-l="수익률" use:tip={l.pnlPct.tip}>{l.pnlPct.text}</td>
+                    {:else}
+                      <td class="num tnum gap" colspan="2" class:empty={!l.entryGap?.text} data-l="진입까지" use:tip={l.entryGap?.tip ?? null}>{#if l.entryGap?.text}<span class="k">진입까지</span> {l.entryGap.text}{/if}</td>
+                    {/if}
+                    <td class="num tnum dir-{l.today.dir}" class:empty={!l.today.text && !l.today.sub} data-l="오늘" use:tip={l.today.tip}>{l.today.text}{#if l.today.sub}<span class="sub">{l.today.sub}</span>{/if}</td>
+                    <td class="num tnum dir-{l.vsIndex.dir}" class:empty={!l.vsIndex.text} data-l="지수 대비" use:tip={l.vsIndex.tip}>{l.vsIndex.text}</td>
+                    <td class="num tnum dir-{l.vsSector.dir}" class:empty={!l.vsSector.text} data-l="섹터 대비" use:tip={l.vsSector.tip}>{l.vsSector.text}</td>
+                    <td class="num tnum" class:empty={!l.beta.text} data-l="베타" use:tip={l.beta.tip}>{l.beta.text}</td>
+                    <td class="num tnum" class:empty={!l.stop.text} data-l="손절" use:tip={l.stop.tip}>{l.stop.text}</td>
+                    <td class="next" class:empty={l.next.lines.length === 0} data-l="다음 주문" use:tip={l.next.tip}>{#each l.next.lines as x, i (i)}<span class="ln tnum">{x}</span>{/each}</td>
+                    <td class="num tnum" class:empty={!l.weight.text} data-l="비중" use:tip={l.weight.tip}>{l.weight.text}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        {/if}
+        <GapFold gaps={gapsIn(d.gaps, 'P4')} label={gapLabel} />
+      </Section>
+    </section>
+
     <div class="grid">
       <!-- P2 자산 곡선 — 세션 마감 NAV, 봉인 세션 장부는 접어 둔다 -->
       <div class="p2">
@@ -230,46 +349,7 @@
       </div>
 
       <!-- 포트 위험(DESK-1018 C3) — 섹터 노출 · 베타 · 상관 · 오늘 손익, 서버 계산 그대로 -->
-      <div class="prisk"><PortfolioRisk {market} {trigger} short={selShort} /></div>
-
-      <!-- P4 보유 -->
-      <div class="p4">
-        <Section dense id="pf-p4" title={`보유${d.holdings ? ` ${heldCount(d.holdings)}` : ''}`} meta={{ tone: 'muted', text: MARKET_WORD[market] }}>
-          {#if d.holdings === null}
-            <Absent what="보유" reason={d.account_blank_reason} short={selShort} />
-          {:else if d.holdings.length === 0}
-            <p class="blank">열린 포지션 없음</p>
-          {:else}
-            <div class="tbl-wrap">
-              <table class="tbl m-stack">
-                <thead><tr><th>이름</th><th>슬리브</th><th>셋업</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">원가</th><th class="num">손익</th><th class="num">R</th><th class="num">비중</th>{#if (d.holdings ?? []).some((q) => q.x !== null)}<th class="num" use:tip={STOP_LINES.X.note}>X 무효</th>{/if}<th class="num" use:tip={STOP_LINES.H.note}>H 손절</th></tr></thead>
-                <tbody>
-                  {#each d.holdings as h (h.position_id)}
-                    {@const cur = markCell(h.valuation?.mark ?? null, now.ms)}
-                    {@const raise = raiseCell(h)}
-                    {@const sc = scenarioCell(h)}
-                    <tr>
-                      <td><button type="button" class="link nm" onclick={(e) => openPosition(h.position_id, e)}>{nameOf(h)}</button>{#if h.symbol}<span class="code mono">{h.symbol}</span>{/if}</td>
-                      <td><Term domain="sleeve" code={h.sleeve} /></td>
-                      <td class="mono dim" use:tip={sc.tip}>{sc.text}</td>
-                      <td class="num tnum" data-l="수량">{decimalText(h.qty)}{#if notHeld(h)}<span class="sub" use:tip={notHeldNote(h).tip}>{notHeldNote(h).short}</span>{/if}</td>
-                      <td class="num tnum" data-l="평단" use:tip={notHeld(h) ? '체결 전 — 이 값은 진입 지정가(실제 평단 아님)' : null}>{decimalText(h.avg_price)}{#if notHeld(h)}<span class="sub">진입 지정가</span>{/if}</td>
-                      <td class="num tnum" data-l="현재가" class:stale={cur.stale} use:tip={cur.tip}>{cur.text}</td>
-                      <td class="num tnum" data-l="원가">{decimalText(h.cost_basis)}</td>
-                      <td class="num tnum dir-{decimalDirection(h.valuation?.unrealized_net ?? null)}" data-l="손익" use:tip={h.valuation ? (h.valuation.blank_reason ?? `가정 청산 수수료 ${h.valuation.close_fee ?? '—'} 뺌`) : null}>{h.valuation?.unrealized_net ? decimalText(h.valuation.unrealized_net) : '—'}</td>
-                      <td class="num tnum" data-l="R" use:tip={h.valuation?.r_blank_reason ?? null}>{rText(h.valuation?.r_multiple_bp ?? null) ?? '—'}</td>
-                      <td class="num tnum" data-l="비중" use:tip={'원가 기준 장부 안의 비중(서버 bp) — 평가 비중 아님'}>{shareText(h.share_bp)}</td>
-                      {#if (d.holdings ?? []).some((q) => q.x !== null)}<td class="num tnum" data-l="X 무효" use:tip={h.x === null ? h.x_blank_reason : null}>{h.x !== null ? decimalText(h.x) : '—'}</td>{/if}
-                      <td class="num tnum" data-l="H 손절">{h.initial_stop ? decimalText(h.initial_stop) : '—'} → {h.stop ? decimalText(h.stop) : '—'}{#if raise}<span class="sub" use:tip={raise.tip}>{raise.text}</span>{/if}</td>
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
-            </div>
-          {/if}
-          <GapFold gaps={gapsIn(d.gaps, 'P4')} label={gapLabel} />
-        </Section>
-      </div>
+      <div class="prisk"><PortfolioRisk {market} d={riskData} error={riskError} onretry={loadRisk} short={selShort} /></div>
 
       <!-- P6 성과 귀속 — 집행 커널 원장(LotLedger)의 실현 손익, 0 기준 양방향 막대(위치만 — 값은 서버) -->
       <div class="p6">
@@ -404,15 +484,17 @@
     gap: 18px 28px;
   }
 
-  .p2,
-  .p4 {
+  .p2 {
     grid-column: span 8;
   }
 
-  .p3,
+  .p3 {
+    grid-column: span 4;
+  }
+
   .p6,
   .p5 {
-    grid-column: span 4;
+    grid-column: span 6;
   }
 
   .prisk {
@@ -422,6 +504,103 @@
   @media (max-width: 1100px) {
     .grid > div {
       grid-column: 1 / -1;
+    }
+  }
+
+  /* ── 보유 · 주문 한 표 — 화면 폭 전부, 표 글자 14, 숫자 오른쪽 · 고정폭. 칸 묶음은 선과 간격으로만. ── */
+  .p4 {
+    min-width: 0;
+  }
+
+  .hold {
+    font-size: var(--fs-14);
+  }
+
+  .hold th {
+    padding: 6px 16px 6px 0;
+  }
+
+  .hold td {
+    padding: 9px 16px 9px 0;
+    vertical-align: top;
+  }
+
+  .hold th:last-child,
+  .hold td:last-child {
+    padding-right: 0;
+  }
+
+  .hold .who {
+    min-width: 10em;
+  }
+
+  .hold .nm {
+    font-weight: 600;
+  }
+
+  .hold .sub {
+    font-family: var(--f-mono);
+    font-weight: 400;
+  }
+
+  .hold .who .sub {
+    font-family: var(--f-sans);
+  }
+
+  .hold .st {
+    white-space: nowrap;
+    color: var(--ink2);
+  }
+
+  .hold .st-held {
+    color: var(--ink);
+  }
+
+  .hold .st-check {
+    color: var(--warn);
+  }
+
+  .hold .gap {
+    color: var(--ink2);
+  }
+
+  .hold .gap .k {
+    margin-right: 4px;
+    font-family: var(--f-sans);
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .hold .next {
+    font-size: var(--fs-13);
+    color: var(--ink2);
+    white-space: nowrap;
+  }
+
+  .hold .ln {
+    display: block;
+  }
+
+  @media (max-width: 760px) {
+    /* 폰 = 줄 쌓기(m-stack) — 빈 칸은 이름표만 남기지 않게 숨긴다(사유는 데스크 폭 툴팁). */
+    .hold td.empty {
+      display: none;
+    }
+
+    .hold .who {
+      min-width: 0;
+    }
+
+    .hold .next {
+      white-space: normal;
+    }
+
+    .hold .ln {
+      display: inline;
+    }
+
+    .hold .ln + .ln::before {
+      content: ' · ';
     }
   }
 
@@ -691,12 +870,6 @@
     text-decoration: underline;
     text-decoration-color: var(--line2);
     text-underline-offset: 3px;
-  }
-
-  .code {
-    margin-left: 6px;
-    font-size: var(--fs-12);
-    color: var(--ink3);
   }
 
   .defects {
