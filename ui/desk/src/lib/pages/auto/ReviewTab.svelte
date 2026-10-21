@@ -136,10 +136,6 @@
     return iso ? kstStamp(iso, now.minute) : '—';
   }
 
-  function nameOf(r: { name: string | null; symbol: string | null; instrument_id: string }): string {
-    return r.name ?? r.symbol ?? r.instrument_id;
-  }
-
   function short(hash: string | null): string {
     return hash ? hash.slice(0, 12) : '—';
   }
@@ -279,27 +275,9 @@
       </Section></div>
     {/if}
 
-    <!-- 검증 기록 — 시장 하나일 때(세 갈래 · trial · 세션) -->
+    <!-- 검증 기록 — 시장 하나일 때(trial · 세션) -->
     {#if d}
       <div class="half"><Section dense id="rv-rec" title="검증 기록">
-        <h3>세 갈래 모의 체결 <span class="dim">— 집행기 결과 · 대표값 = 현실</span></h3>
-        {#if d.shadow_results === null}
-          <Absent what="세 갈래 모의 체결" reason={d.shadow_results_blank_reason} short={absentLine} />
-        {:else if d.shadow_results.rows.length === 0}
-          <p class="blank">세 갈래 결과 없음 — 이 계좌에 집행기가 가격을 매긴 주문이 아직 없음</p>
-        {:else}
-          <ul class="rows">
-            {#each d.shadow_results.rows as s (s.intent_id)}
-              <li>
-                <span class="nm">{nameOf(s)}</span> <Term domain="side" code={s.side} /> · {stamp(s.simulated_at)}
-                {#each s.arms as a3 (a3.arm)}
-                  <span class="sub" class:head={a3.headline}><Term domain="arm" code={a3.arm} />{#if a3.headline} · 대표{/if} · 체결 {decimalText(a3.filled_qty)} @ {a3.avg_fill ? decimalText(a3.avg_fill) : '—'} · 수수료 {decimalText(a3.fees)} · 손익 <span class="dir-{decimalDirection(a3.pnl)}" use:tip={'체결 뒤 마지막 표시가 기준 · 수수료 차감 — 실현 손익 아님'}>{decimalText(a3.pnl)}</span> · MFE {decimalText(a3.mfe)} · MAE {decimalText(a3.mae)} · <Term domain="precisionTier" code={a3.precision_tier} /></span>
-                {/each}
-              </li>
-            {/each}
-          </ul>
-        {/if}
-
         <h3>등록된 trial <span class="dim">— 봉인된 세션마다 러너가 등록</span></h3>
         {#if d.trials === null}
           <Absent what="등록된 trial" reason={d.blank_reason} short={absentLine} />

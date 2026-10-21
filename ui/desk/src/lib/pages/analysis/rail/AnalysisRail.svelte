@@ -71,7 +71,7 @@
   });
   $effect(() => {
     if (!b || held.length) return;
-    untrack(() => contractGaps.register('관리 칸 계좌 조회 줄(Shadow · 모의 · 실계좌 조회 시각)', 'ui.runtime_instrument.v1 에 계좌별 조회 시각 없음'));
+    untrack(() => contractGaps.register('관리 칸 계좌 조회 줄(모의 · 실계좌 조회 시각)', 'ui.runtime_instrument.v1 에 계좌별 조회 시각 없음'));
   });
 
   /** 호가 단계(정민님 10-19 — 5단, 펼치면 10단). 서버가 준 단계보다 많이 펼치지 않는다. */

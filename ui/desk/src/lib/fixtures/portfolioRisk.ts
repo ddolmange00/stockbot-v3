@@ -28,7 +28,7 @@ const NAVER_SECTOR_WHY = stale('업종지수 0026 IT 서비스 의 마지막 스
 
 const kr = {
   market: 'KR',
-  account: { account_id: 'SHADOW-KR', currency: 'KRW', scale: 0 },
+  account: { account_id: 'KR-PAPER-1', currency: 'KRW', scale: 0 },
   summary: {
     holdings: 4,
     market_value_total: 3914000,

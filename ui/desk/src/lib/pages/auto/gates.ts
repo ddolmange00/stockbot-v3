@@ -91,7 +91,7 @@ export function gateCell(data: GatesData | null, error: FetchError | null, candi
     return {
       text: '—',
       tone: 'muted',
-      tip: '러너 미리보기에 이 후보가 없음 — 마지막 미리보기 뒤에 대기에 들었거나 Shadow 계좌 시장 밖',
+      tip: '러너 미리보기에 이 후보가 없음 — 마지막 미리보기 뒤에 대기에 들었거나 기본(모의) 계좌 시장 밖',
     };
   }
   return { text: gateShort(item), tone: gateTone(item), tip: gateLines(item, stamp).join('\n') };

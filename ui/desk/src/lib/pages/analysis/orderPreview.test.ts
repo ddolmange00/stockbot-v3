@@ -8,7 +8,7 @@ const sizing = {
   pct_bp: 5000,
   amount: null,
   amount_blank_reason: { code: 'NOT_APPLICABLE', text: 'qty_basis AMOUNT 일 때만' },
-  capacity: { amount: '1000000', unit: 'KRW', source: 'SHADOW_LEDGER_CASH', as_of: '2026-10-18T00:30:00.000000Z' },
+  capacity: { amount: '1000000', unit: 'KRW', source: 'LEDGER_CASH', as_of: '2026-10-18T00:30:00.000000Z' },
   capacity_blank_reason: null,
   qty: '7',
   notional: '490000',
@@ -135,7 +135,7 @@ describe('주문 미리보기(ui.order_preview.v2 — 지정가만)', () => {
     expect(s.basis).toBe('CASH_PCT');
     expect(s.pct_bp).toBe(5000);
     expect(s.amount).toBeNull();
-    expect(s.capacity).toEqual({ amount: '1000000', unit: 'KRW', source: 'SHADOW_LEDGER_CASH', as_of: '2026-10-18T00:30:00.000000Z' });
+    expect(s.capacity).toEqual({ amount: '1000000', unit: 'KRW', source: 'LEDGER_CASH', as_of: '2026-10-18T00:30:00.000000Z' });
     expect([s.qty, s.notional, s.fee, s.cash_needed, s.pct_bp_effective]).toEqual(['7', '490000', '74', '490074', 4900]);
     expect(s.steps?.map((x) => [x.pct_bp, x.qty, x.cash_needed])).toEqual([
       [1000, '1', '70011'],

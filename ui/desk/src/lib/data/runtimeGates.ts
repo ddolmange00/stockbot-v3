@@ -1,6 +1,6 @@
 /**
  * `ui.runtime_gates.v1` — 러너 게이트 미리보기 지금(정합 5): 진입을 기다리는 후보마다, 지금 트리거되면 러너 계획기의 게이트 0–5 가
- * 무엇이라 하는지 — 그 시장 Shadow 계좌 기준, 혼자(같은 틱의 다른 트리거 없음), 중재(게이트 6)·주문 전.
+ * 무엇이라 하는지 — 그 시장 기본(모의) 계좌 기준, 혼자(같은 틱의 다른 트리거 없음), 중재(게이트 6)·주문 전.
  * 생산자 = `stock-surface` `GET /api/v1/runtime/gates?market=KR|US`(요청 때 판독 — `surface_http/runtime/gates.rs`,
  * 기록 = 러너 `runner_observations.v1` 의 `GATE_PREVIEW` 행, 판정 = `composition/gate_preview.rs`).
  *

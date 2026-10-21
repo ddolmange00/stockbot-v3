@@ -1,7 +1,7 @@
 /**
  * `ui.setup_performance.v1` 견본 — Rust 표면(`surface_http/runtime/setup_performance.rs`)의 답 모양 그대로(손으로 쓴 견본). Rust 골든이
  * 생기면 그 파일로 바꾼다 — 그 전까지 행 모양은 `setup_performance.rs` 단위 테스트가 고정한다.
- * 국장 = Shadow 계좌 하나(셋업 쌍 행 하나 — 표본 부족 · 검출기 행 하나 — 1R 없음), 미장 = 계좌 없음. 선정력은 두 시장 모두 계약 공백.
+ * 국장 = 모의 계좌 하나(셋업 쌍 행 하나 — 표본 부족 · 검출기 행 하나 — 1R 없음), 미장 = 계좌 없음. 선정력은 두 시장 모두 계약 공백.
  */
 const method = {
   measure: 'S1',
@@ -38,13 +38,13 @@ const kr = {
   selection_power_blank_reason: powerReason,
   selection_power_method: method,
   fills: {
-    basis: '실체결 원장 — 러너 계좌마다 체결·청산된 로트(Shadow · 모의 · 실거래 따로). 일봉 하네스 R 이 아님',
+    basis: '실체결 원장 — 러너 계좌마다 체결·청산된 로트(모의 · 실거래 따로). 일봉 하네스 R 이 아님',
     r_basis: '로트의 고정 초기 1R 대비, 수수료 · 세금 뺌',
     sample_gate: { required: 20, rule: 'review-verdict.1' },
     accounts: [
       {
-        account_id: 'KR-SHADOW-1',
-        venue: 'SHADOW',
+        account_id: 'KR-PAPER-1',
+        venue: 'KIS_PAPER',
         currency: 'KRW',
         open_lots: 1,
         closed_lots: 4,

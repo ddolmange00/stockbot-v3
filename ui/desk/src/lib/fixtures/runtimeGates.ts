@@ -16,7 +16,7 @@ const kr = {
     items: [
       {
         candidate_id: 'KR:005930:W01@1.0.0:base-1:DAYS:1',
-        account: 'KR-SHADOW-1',
+        account: 'KR-PAPER-1',
         instrument: 'KR:005930',
         symbol: '005930',
         name: '삼성전자',
@@ -34,7 +34,7 @@ const kr = {
       },
       {
         candidate_id: 'KR:000660:S03S_SWING_PULLBACK_BUY@1.0.0:D1_SETUP_C4_SUPPORT_ZONE_T4:DAYS:1',
-        account: 'KR-SHADOW-1',
+        account: 'KR-PAPER-1',
         instrument: 'KR:000660',
         symbol: '000660',
         name: 'SK하이닉스',
@@ -64,7 +64,7 @@ const kr = {
       },
       {
         candidate_id: 'KR:035720:S03S_SWING_PULLBACK_BUY@1.0.0:D1_SETUP_C4_SUPPORT_ZONE_T4:DAYS:1',
-        account: 'KR-SHADOW-1',
+        account: 'KR-PAPER-1',
         instrument: 'KR:035720',
         symbol: '035720',
         name: '카카오',

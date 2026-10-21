@@ -35,7 +35,7 @@ const buy: Draft = {
 
 describe('주문 창 칸 규칙(§9-6 · 지정가만)', () => {
   it('신규 매수는 종목 · 손절선 · 지정가를 서버 칸으로 옮긴다 — 주문 방식은 늘 LIMIT', () => {
-    const got = fieldsOf(buy, 'SHADOW', 'KR-005930', false);
+    const got = fieldsOf(buy, 'KIS_PAPER', 'KR-005930', false);
     expect(got).toEqual({
       ok: true,
       kind: 'NEW_ENTRY',
@@ -43,28 +43,28 @@ describe('주문 창 칸 규칙(§9-6 · 지정가만)', () => {
     });
   });
   it('시장가는 없다 — 지정가가 비면 보내기 전에 막고, 어떤 주문도 MARKET 을 싣지 않는다', () => {
-    expect(fieldsOf({ ...buy, limit: '' }, 'SHADOW', 'KR-005930', false)).toEqual({ ok: false, why: '지정가 — 0보다 큰 수를 적는다(시장가 주문은 없음)' });
+    expect(fieldsOf({ ...buy, limit: '' }, 'KIS_PAPER', 'KR-005930', false)).toEqual({ ok: false, why: '지정가 — 0보다 큰 수를 적는다(시장가 주문은 없음)' });
     for (const d of [buy, { ...buy, side: 'SELL' as const, qty: '3' }, { ...buy, side: 'SELL' as const, sellAll: true }, { ...buy, add: true }]) {
       const got = fieldsOf(d, 'KIS_PAPER', 'KR-005930', false);
       expect(got.ok && got.fields.order_type).toBe('LIMIT');
     }
   });
   it('관리 방식(§9-3): 없음은 칸을 보내지 않고, 고른 플레이북은 러너 철자로 신규 매수에만 싣는다', () => {
-    const plain = fieldsOf(buy, 'SHADOW', 'KR-005930', false);
+    const plain = fieldsOf(buy, 'KIS_PAPER', 'KR-005930', false);
     expect(plain.ok && 'playbook' in plain.fields).toBe(false);
-    const pulled = fieldsOf({ ...buy, playbook: 'PB_PULL' }, 'SHADOW', 'KR-005930', false);
+    const pulled = fieldsOf({ ...buy, playbook: 'PB_PULL' }, 'KIS_PAPER', 'KR-005930', false);
     expect(pulled.ok && pulled.fields.playbook).toBe('PB_PULL');
-    const sold = fieldsOf({ ...buy, side: 'SELL', qty: '3', playbook: 'PB_BRK' }, 'SHADOW', null, false);
+    const sold = fieldsOf({ ...buy, side: 'SELL', qty: '3', playbook: 'PB_BRK' }, 'KIS_PAPER', null, false);
     expect(sold.ok && 'playbook' in sold.fields).toBe(false);
   });
   it('익절선은 진입 지정가보다 위(U9 TP_NOT_ABOVE_ENTRY)', () => {
-    expect(fieldsOf({ ...buy, tp: '71200' }, 'SHADOW', 'KR-005930', false).ok).toBe(false);
-    expect(fieldsOf({ ...buy, tp: '71300' }, 'SHADOW', 'KR-005930', false).ok).toBe(true);
+    expect(fieldsOf({ ...buy, tp: '71200' }, 'KIS_PAPER', 'KR-005930', false).ok).toBe(false);
+    expect(fieldsOf({ ...buy, tp: '71300' }, 'KIS_PAPER', 'KR-005930', false).ok).toBe(true);
   });
   it('손절선 없는 매수 · 러너 종목 표에 없는 종목 · 소수 수량은 보내기 전에 막는다', () => {
-    expect(fieldsOf({ ...buy, stop: '' }, 'SHADOW', 'KR-005930', false).ok).toBe(false);
-    expect(fieldsOf(buy, 'SHADOW', null, false).ok).toBe(false);
-    expect(fieldsOf({ ...buy, qty: '1.5' }, 'SHADOW', 'KR-005930', false).ok).toBe(false);
+    expect(fieldsOf({ ...buy, stop: '' }, 'KIS_PAPER', 'KR-005930', false).ok).toBe(false);
+    expect(fieldsOf(buy, 'KIS_PAPER', null, false).ok).toBe(false);
+    expect(fieldsOf({ ...buy, qty: '1.5' }, 'KIS_PAPER', 'KR-005930', false).ok).toBe(false);
   });
   it('매도는 줄이기 · 청산 — 청산은 수량 칸을 싣지 않는다', () => {
     const reduce = fieldsOf({ ...buy, side: 'SELL', qty: '3' }, 'KIS_PAPER', null, false);
@@ -73,7 +73,7 @@ describe('주문 창 칸 규칙(§9-6 · 지정가만)', () => {
     expect(exit).toEqual({ ok: true, kind: 'EXIT', fields: { order_type: 'LIMIT', tif: 'DAY', limit_price: '71200' } });
   });
   it('체결 조건은 거래처가 받는 것만 — 시가는 토스 국장, 종가는 토스 미장(지정가라 늘)', () => {
-    expect(tifChoices('SHADOW', 'KR')).toEqual(['DAY']);
+    expect(tifChoices('KIS_PAPER', 'KR')).toEqual(['DAY']);
     expect(tifChoices('KIS_PAPER', 'US')).toEqual(['DAY']);
     expect(tifChoices('TOSS', 'KR')).toEqual(['DAY', 'OPG']);
     expect(tifChoices('TOSS', 'US')).toEqual(['DAY', 'CLS']);
@@ -93,15 +93,15 @@ describe('주문 창 칸 규칙(§9-6 · 지정가만)', () => {
 
 describe('수량 기준(T2.6 — 금액 · 가용 % 의 주 수는 서버가 정함)', () => {
   it('가용 % 는 qty_basis CASH_PCT 와 pct_bp(숫자)만 — qty 를 싣지 않는다', () => {
-    const got = fieldsOf({ ...buy, basis: 'CASH_PCT', pctBp: 2500, qty: '99' }, 'SHADOW', 'KR-005930', false);
+    const got = fieldsOf({ ...buy, basis: 'CASH_PCT', pctBp: 2500, qty: '99' }, 'KIS_PAPER', 'KR-005930', false);
     expect(got.ok && got.fields).toMatchObject({ qty_basis: 'CASH_PCT', pct_bp: 2500 });
     expect(got.ok && 'qty' in got.fields).toBe(false);
-    expect(fieldsOf({ ...buy, basis: 'CASH_PCT', pctBp: null }, 'SHADOW', 'KR-005930', false).ok).toBe(false);
-    expect(fieldsOf({ ...buy, basis: 'CASH_PCT', pctBp: 10001 }, 'SHADOW', 'KR-005930', false).ok).toBe(false);
-    expect(fieldsOf({ ...buy, basis: 'CASH_PCT', pctBp: 12.5 }, 'SHADOW', 'KR-005930', false).ok).toBe(false);
+    expect(fieldsOf({ ...buy, basis: 'CASH_PCT', pctBp: null }, 'KIS_PAPER', 'KR-005930', false).ok).toBe(false);
+    expect(fieldsOf({ ...buy, basis: 'CASH_PCT', pctBp: 10001 }, 'KIS_PAPER', 'KR-005930', false).ok).toBe(false);
+    expect(fieldsOf({ ...buy, basis: 'CASH_PCT', pctBp: 12.5 }, 'KIS_PAPER', 'KR-005930', false).ok).toBe(false);
   });
   it('금액은 qty_basis AMOUNT 와 amount — 국장 원 정수, 미장 소수 넷째까지(반올림하지 않고 막음)', () => {
-    const got = fieldsOf({ ...buy, basis: 'AMOUNT', amount: '1000000' }, 'SHADOW', 'KR-005930', false);
+    const got = fieldsOf({ ...buy, basis: 'AMOUNT', amount: '1000000' }, 'KIS_PAPER', 'KR-005930', false);
     expect(got.ok && got.fields).toMatchObject({ qty_basis: 'AMOUNT', amount: '1000000' });
     expect(got.ok && 'qty' in got.fields).toBe(false);
     expect(amountOk('KR', '1000.5')).toBe(false);
@@ -110,9 +110,9 @@ describe('수량 기준(T2.6 — 금액 · 가용 % 의 주 수는 서버가 정
     expect(amountOk('KR', '0')).toBe(false);
   });
   it('추가 매수 · 줄이기도 같은 기준을 싣는다(문이 그 로트 · 계좌의 가용으로 정함)', () => {
-    const add = fieldsOf({ ...buy, add: true, basis: 'CASH_PCT', pctBp: 1000 }, 'SHADOW', null, false);
+    const add = fieldsOf({ ...buy, add: true, basis: 'CASH_PCT', pctBp: 1000 }, 'KIS_PAPER', null, false);
     expect(add).toEqual({ ok: true, kind: 'ADD', fields: { qty_basis: 'CASH_PCT', pct_bp: 1000, order_type: 'LIMIT', tif: 'DAY', limit_price: '71200' } });
-    const reduce = fieldsOf({ ...buy, side: 'SELL', basis: 'CASH_PCT', pctBp: 5000 }, 'SHADOW', null, false);
+    const reduce = fieldsOf({ ...buy, side: 'SELL', basis: 'CASH_PCT', pctBp: 5000 }, 'KIS_PAPER', null, false);
     expect(reduce.ok && reduce.kind).toBe('REDUCE');
     expect(reduce.ok && reduce.fields.pct_bp).toBe(5000);
   });
@@ -138,7 +138,7 @@ describe('수량 기준(T2.6 — 금액 · 가용 % 의 주 수는 서버가 정
       basis: 'CASH_PCT',
       pct_bp: 5000,
       price: '70000',
-      capacity: { amount: '1000000', unit: 'KRW', source: 'SHADOW_LEDGER_CASH', as_of: '2026-10-18T00:30:00.000000Z' },
+      capacity: { amount: '1000000', unit: 'KRW', source: 'LEDGER_CASH', as_of: '2026-10-18T00:30:00.000000Z' },
       cash_needed: '490074',
       sized_at: '2026-10-18T00:31:02.000000Z',
     };
@@ -151,12 +151,12 @@ describe('수량 기준(T2.6 — 금액 · 가용 % 의 주 수는 서버가 정
 describe('전부 매도 = 청산, 줄이기 = 일부(리드 10-18 · sell_slot 4e02a8961)', () => {
   const reduce: Draft = { ...buy, side: 'SELL', qty: '3' };
   it('줄이기 100 % 는 보내지 않고 전부 매도로 안내 — 99 % 까지는 줄이기', () => {
-    expect(fieldsOf({ ...reduce, basis: 'CASH_PCT', pctBp: 10000 }, 'SHADOW', null, false)).toEqual({ ok: false, why: SELL_ALL_HINT });
-    const most = fieldsOf({ ...reduce, basis: 'CASH_PCT', pctBp: 9900 }, 'SHADOW', null, false);
+    expect(fieldsOf({ ...reduce, basis: 'CASH_PCT', pctBp: 10000 }, 'KIS_PAPER', null, false)).toEqual({ ok: false, why: SELL_ALL_HINT });
+    const most = fieldsOf({ ...reduce, basis: 'CASH_PCT', pctBp: 9900 }, 'KIS_PAPER', null, false);
     expect(most.ok && most.kind).toBe('REDUCE');
   });
   it('전부 매도는 청산 — 수량 · 기준을 싣지 않는다(러너가 판단 순간의 로트 전부)', () => {
-    const exit = fieldsOf({ ...reduce, sellAll: true, basis: 'CASH_PCT', pctBp: 10000 }, 'SHADOW', null, false);
+    const exit = fieldsOf({ ...reduce, sellAll: true, basis: 'CASH_PCT', pctBp: 10000 }, 'KIS_PAPER', null, false);
     expect(exit).toEqual({ ok: true, kind: 'EXIT', fields: { order_type: 'LIMIT', tif: 'DAY', limit_price: '71200' } });
   });
 });
@@ -164,18 +164,18 @@ describe('전부 매도 = 청산, 줄이기 = 일부(리드 10-18 · sell_slot 4
 describe('R 기준 수량(RISK_R — 주문 문은 받지 않아 미리보기의 주 수를 SHARES 로)', () => {
   const r: Draft = { ...buy, basis: 'RISK_R', rText: '0.5', qty: '' };
   it('미리보기가 정한 주 수를 qty(SHARES)로 싣고 qty_basis · r_bp 는 싣지 않는다', () => {
-    const got = fieldsOf({ ...r, riskQty: '20' }, 'SHADOW', 'KR-005930', false);
+    const got = fieldsOf({ ...r, riskQty: '20' }, 'KIS_PAPER', 'KR-005930', false);
     expect(got.ok && got.kind).toBe('NEW_ENTRY');
     expect(got.ok && got.fields.qty).toBe('20');
     expect(got.ok && ('qty_basis' in got.fields || 'r_bp' in got.fields || 'pct_bp' in got.fields)).toBe(false);
-    const add = fieldsOf({ ...r, add: true, riskQty: '4' }, 'SHADOW', null, false);
+    const add = fieldsOf({ ...r, add: true, riskQty: '4' }, 'KIS_PAPER', null, false);
     expect(add).toEqual({ ok: true, kind: 'ADD', fields: { qty: '4', order_type: 'LIMIT', tif: 'DAY', limit_price: '71200' } });
   });
   it('서버 주 수가 없거나 · R 형식이 틀리거나 · 매도면 보내지 않는다', () => {
-    expect(fieldsOf({ ...r, riskQty: null }, 'SHADOW', 'KR-005930', false).ok).toBe(false);
-    expect(fieldsOf({ ...r, riskQty: '0' }, 'SHADOW', 'KR-005930', false).ok).toBe(false);
-    expect(fieldsOf({ ...r, rText: '0', riskQty: '20' }, 'SHADOW', 'KR-005930', false)).toEqual({ ok: false, why: R_TEXT_WHY });
-    expect(fieldsOf({ ...r, side: 'SELL', riskQty: '20' }, 'SHADOW', null, false).ok).toBe(false);
+    expect(fieldsOf({ ...r, riskQty: null }, 'KIS_PAPER', 'KR-005930', false).ok).toBe(false);
+    expect(fieldsOf({ ...r, riskQty: '0' }, 'KIS_PAPER', 'KR-005930', false).ok).toBe(false);
+    expect(fieldsOf({ ...r, rText: '0', riskQty: '20' }, 'KIS_PAPER', 'KR-005930', false)).toEqual({ ok: false, why: R_TEXT_WHY });
+    expect(fieldsOf({ ...r, side: 'SELL', riskQty: '20' }, 'KIS_PAPER', null, false).ok).toBe(false);
   });
   it('R 배수 글 → bp(정수 산술, 반올림 없음), 1–100000 밖은 null', () => {
     expect(rBpOf('0.5')).toBe(5000);
@@ -193,25 +193,25 @@ describe('R 기준 수량(RISK_R — 주문 문은 받지 않아 미리보기의
 describe('호가 거리 확인 칸(confirm_deviation — 스위치 하나)', () => {
   it('스위치가 켜지면 체크한 확인만 싣고, 체크하지 않으면 칸이 없다', () => {
     for (const d of [buy, { ...buy, side: 'SELL' as const, qty: '3' }, { ...buy, side: 'SELL' as const, sellAll: true }, { ...buy, add: true }]) {
-      const ticked = fieldsOf(d, 'SHADOW', 'KR-005930', false, true, true);
+      const ticked = fieldsOf(d, 'KIS_PAPER', 'KR-005930', false, true, true);
       expect(ticked.ok && ticked.fields.confirm_deviation).toBe(true);
-      const unticked = fieldsOf(d, 'SHADOW', 'KR-005930', false, false, true);
+      const unticked = fieldsOf(d, 'KIS_PAPER', 'KR-005930', false, false, true);
       expect(unticked.ok && 'confirm_deviation' in unticked.fields).toBe(false);
     }
   });
   it('스위치를 끄면 체크해도 싣지 않는다 — 기본값이 그 스위치(5be401b54 부터 켬: 체크한 확인이 실린다)', () => {
-    const off = fieldsOf(buy, 'SHADOW', 'KR-005930', false, true, false);
+    const off = fieldsOf(buy, 'KIS_PAPER', 'KR-005930', false, true, false);
     expect(off.ok && 'confirm_deviation' in off.fields).toBe(false);
-    const byDefault = fieldsOf(buy, 'SHADOW', 'KR-005930', false, true);
+    const byDefault = fieldsOf(buy, 'KIS_PAPER', 'KR-005930', false, true);
     expect(byDefault.ok && 'confirm_deviation' in byDefault.fields).toBe(SEND_CONFIRM_DEVIATION);
-    const untickedDefault = fieldsOf(buy, 'SHADOW', 'KR-005930', false, false);
+    const untickedDefault = fieldsOf(buy, 'KIS_PAPER', 'KR-005930', false, false);
     expect(untickedDefault.ok && 'confirm_deviation' in untickedDefault.fields).toBe(false);
   });
 });
 
 describe('실거래 금액 재확인(D7 가 — 1억 원)', () => {
   it('주 수는 수량 × 지정가, 금액은 그 금액, 가용 % 는 서버 notional — 모르면 늘', () => {
-    expect(needsAmountConfirm('SHADOW', { ...buy, qty: '10000' })).toBe(false);
+    expect(needsAmountConfirm('PAPER', { ...buy, qty: '10000' })).toBe(false);
     expect(needsAmountConfirm('LIVE', buy)).toBe(false);
     expect(needsAmountConfirm('LIVE', { ...buy, qty: '1405' })).toBe(true);
     expect(needsAmountConfirm('LIVE', { ...buy, market: 'US' })).toBe(true);
@@ -240,8 +240,8 @@ describe('호가 한 칸(서버 tick.prev · tick.next 그대로)', () => {
 describe('추가 매수(ADD, §9-3)', () => {
   const add: Draft = { ...buy, add: true, limit: '72000', qty: '5' };
   it('고른 로트에 수량 · 방식 · 조건만 싣는다(손절 · 익절 · 관리 방식은 로트의 것)', () => {
-    expect(fieldsOf(add, 'SHADOW', null, false)).toEqual({ ok: true, kind: 'ADD', fields: { qty: '5', order_type: 'LIMIT', tif: 'DAY', limit_price: '72000' } });
-    expect(fieldsOf({ ...add, qty: '0' }, 'SHADOW', null, false).ok).toBe(false);
+    expect(fieldsOf(add, 'KIS_PAPER', null, false)).toEqual({ ok: true, kind: 'ADD', fields: { qty: '5', order_type: 'LIMIT', tif: 'DAY', limit_price: '72000' } });
+    expect(fieldsOf({ ...add, qty: '0' }, 'KIS_PAPER', null, false).ok).toBe(false);
     expect(linesOf(add).map((l) => l.key)).toEqual(['limit']);
   });
 });

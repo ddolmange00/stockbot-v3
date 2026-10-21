@@ -15,7 +15,14 @@ import autoKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden
 import autoKrUnreadable from '../../../../../rust/stock-host/tests/fixtures/commands/golden/runtime_auto_kr_unreadable.json';
 import { controlLine } from '../pages/auto/view';
 import { parseRuntimeAuto } from './runtime';
-import { COMMAND_SCHEMA, innerCause, isTakeProfitIntent, newCommandId, orderEndedOf, parseCommands, parseReceipt, scopeOf } from './commands';
+import { COMMAND_SCHEMA, defaultOrderAccount, innerCause, isTakeProfitIntent, newCommandId, orderAccountsOf, orderEndedOf, parseCommands, parseReceipt, scopeOf, type CommandsData } from './commands';
+
+/** 그 시장의 모의 계좌 줄(주문 계좌 — 자동매매 스위치가 여기 있다). */
+function paper(data: CommandsData, market: 'KR' | 'US') {
+  return orderAccountsOf(data, market, 'PAPER')[0] ?? null;
+}
+
+const SWITCH = ['PAUSE_NEW_RISK', 'RESUME_NEW_RISK', 'KILL_RELEASE', 'REQUEST_RECONCILE'];
 
 function envelope(schema: string, golden: { data: unknown; files: unknown }): unknown {
   return {
@@ -28,22 +35,25 @@ function envelope(schema: string, golden: { data: unknown; files: unknown }): un
 }
 
 describe('ui.human_command.v1', () => {
-  it('러너가 허용하는 것 · 이유 · revision 을 서버 값 그대로 읽는다', () => {
+  it('러너가 허용하는 것 · 이유 · revision 을 서버 값 그대로 읽는다(계좌 명령은 주문 계좌 줄, 범위는 플랫폼 하나)', () => {
     const env = parseCommands(envelope(COMMAND_SCHEMA.availability, ready));
-    const kr = scopeOf(env.data, 'KR');
-    const us = scopeOf(env.data, 'US');
+    const kr = paper(env.data, 'KR');
+    const us = paper(env.data, 'US');
     const platform = scopeOf(env.data, 'PLATFORM');
-    expect(kr?.revision).toBe(0);
-    expect(kr?.commands.map((c) => c.kind)).toEqual(['PAUSE_NEW_RISK', 'RESUME_NEW_RISK', 'KILL_ACTIVATE', 'KILL_RELEASE', 'REQUEST_RECONCILE']);
-    expect(kr?.commands.find((c) => c.kind === 'KILL_ACTIVATE')?.allowed).toBe(true);
+    expect(env.data.scopes.map((s) => s.scope)).toEqual(['PLATFORM']);
+    expect(kr).toMatchObject({ lane: 'PAPER', venue: 'KIS_PAPER', account_id: 'KR-PAPER-1', revision: 0 });
+    expect(kr?.commands.slice(0, 4).map((c) => c.kind)).toEqual(SWITCH);
+    // 데스크는 킬을 걸지 않는다 — 킬 켜기 줄이 없다.
+    expect(kr?.commands.some((c) => c.kind === 'KILL_ACTIVATE')).toBe(false);
+    expect(kr?.commands.find((c) => c.kind === 'PAUSE_NEW_RISK')?.allowed).toBe(true);
     expect(kr?.commands.find((c) => c.kind === 'KILL_RELEASE')).toMatchObject({ allowed: false, risk_class: 'RISK_INCREASING' });
-    expect(kr?.commands.find((c) => c.kind === 'RESUME_NEW_RISK')).toMatchObject({ allowed: false, risk_class: 'RISK_INCREASING' });
-    expect(kr?.commands.every((c) => c.notice === null)).toBe(true);
-    expect(kr?.gaps).toEqual([]);
+    // 재개(스위치의 ON)는 일시정지가 없어도 열린다 — 하루 손실 한도 정지를 받아들이는 길.
+    expect(kr?.commands.find((c) => c.kind === 'RESUME_NEW_RISK')).toMatchObject({ allowed: true, risk_class: 'RISK_INCREASING' });
     // 러너 human pipe 가 두 시장 계좌를 다 받는다 — 미장도 같은 깊이.
-    expect(env.data.pipe?.accounts).toEqual(['KR-SHADOW-1', 'US-SHADOW-1']);
+    expect(env.data.pipe?.accounts).toEqual(['KR-PAPER-1', 'US-PAPER-1']);
     expect(us?.revision).toBe(0);
-    expect(us?.commands.find((c) => c.kind === 'KILL_ACTIVATE')?.allowed).toBe(true);
+    expect(us?.commands.find((c) => c.kind === 'PAUSE_NEW_RISK')?.allowed).toBe(true);
+    expect(defaultOrderAccount(env.data.order_accounts, 'US')?.account_id).toBe('US-PAPER-1');
     expect(platform?.commands.map((c) => [c.kind, c.allowed])).toEqual([
       ['DRAIN', true],
       ['STOP', true],
@@ -54,8 +64,8 @@ describe('ui.human_command.v1', () => {
   it('러너가 멈춘 것으로 보여도 브레이크는 열려 있고(주의 문장만), 종료는 감독기가 없으면 NOT_RUNNING', () => {
     const env = parseCommands(envelope(COMMAND_SCHEMA.availability, notRunning));
     expect(env.data.platform?.runtime_alive).toBe(false);
-    const kr = scopeOf(env.data, 'KR');
-    for (const kind of ['PAUSE_NEW_RISK', 'KILL_ACTIVATE', 'REQUEST_RECONCILE']) {
+    const kr = paper(env.data, 'KR');
+    for (const kind of ['PAUSE_NEW_RISK', 'REQUEST_RECONCILE']) {
       const row = kr?.commands.find((c) => c.kind === kind);
       expect(row?.allowed).toBe(true);
       expect(row?.notice).toContain('표면 판정');
@@ -67,7 +77,7 @@ describe('ui.human_command.v1', () => {
 
   it('킬이 켜진 동안: 킬 해제만 열리고(일시정지는 남는다는 서버 문장), 재개는 킬 해제 뒤', () => {
     const env = parseCommands(envelope(COMMAND_SCHEMA.availability, killed));
-    const kr = scopeOf(env.data, 'KR');
+    const kr = paper(env.data, 'KR');
     expect(kr?.revision).toBe(1);
     expect(kr?.control).toMatchObject({ kill_engaged: true, paused: true });
     const release = kr?.commands.find((c) => c.kind === 'KILL_RELEASE');
@@ -143,7 +153,7 @@ describe('ui.human_command_receipt.v1', () => {
 describe('러너가 판독하지 못하는 제어 기록(감사 2 #3)', () => {
   it('명령 모델: 상태 UNREADABLE · 값·revision 은 null · 모든 계좌 명령이 사유와 함께 꺼짐', () => {
     const env = parseCommands(envelope(COMMAND_SCHEMA.availability, unreadable));
-    const kr = scopeOf(env.data, 'KR');
+    const kr = paper(env.data, 'KR');
     expect(kr?.control).toMatchObject({ state: 'UNREADABLE', kill_engaged: null, paused: null });
     expect(kr?.revision).toBeNull();
     expect(kr?.commands.filter((c) => c.allowed)).toEqual([]);
@@ -203,8 +213,8 @@ describe('order ended causes', () => {
 // de U9: 사람의 익절 주문 id 는 `pm:<로트>:HUMAN_TP:<ns>`.
 describe('take-profit intent', () => {
   it('reads the cause segment before the last numeric one', () => {
-    expect(isTakeProfitIntent('pm:KR-SHADOW-1:lot:CMD-1:HUMAN_TP:1800000000000000000')).toBe(true);
-    expect(isTakeProfitIntent('pm:KR-SHADOW-1:lot:CMD-1:HUMAN_PROTECT:1800000000000000000')).toBe(false);
+    expect(isTakeProfitIntent('pm:KR-PAPER-1:lot:CMD-1:HUMAN_TP:1800000000000000000')).toBe(true);
+    expect(isTakeProfitIntent('pm:KR-PAPER-1:lot:CMD-1:HUMAN_PROTECT:1800000000000000000')).toBe(false);
     expect(isTakeProfitIntent('buy:CMD-1')).toBe(false);
     expect(isTakeProfitIntent('pm:lot:HUMAN_TP:')).toBe(false);
   });

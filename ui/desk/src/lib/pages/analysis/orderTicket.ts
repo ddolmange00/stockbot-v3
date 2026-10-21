@@ -70,7 +70,7 @@ export function priceString(market: Market, price: number): string {
   return Math.max(0, price).toFixed(priceDigits(market, price));
 }
 
-/** 거래처가 받는 체결 조건(서버 execution.rs: KIS 모의 · Shadow = 당일만, 토스 = 당일 · 시가(국장) · 종가(미장 — 지정가라 늘 받음)). */
+/** 거래처가 받는 체결 조건(서버 execution.rs: KIS 모의 = 당일만, 토스 = 당일 · 시가(국장) · 종가(미장 — 지정가라 늘 받음)). */
 export function tifChoices(venue: OrderAccount['venue'], market: Market): Tif[] {
   if (venue !== 'TOSS') return ['DAY'];
   return market === 'KR' ? ['DAY', 'OPG'] : ['DAY', 'CLS'];
@@ -251,12 +251,11 @@ export function needsAmountConfirm(lane: OrderAccount['lane'], d: Draft, preview
 }
 
 export const LANE_NOTE: Record<OrderAccount['lane'], string> = {
-  SHADOW: 'Shadow(반사실) 체결 규칙 · 실전송 없음',
   PAPER: '모의(KIS) 서버로 전송 · 실거래 아님',
   LIVE: '실거래(토스) — 실제 계좌로 전송',
 };
 
-export const VENUE_WORD: Record<OrderAccount['venue'], string> = { SHADOW: 'Shadow', KIS_PAPER: '모의 KIS', TOSS: '실거래 토스' };
+export const VENUE_WORD: Record<OrderAccount['venue'], string> = { KIS_PAPER: '모의 KIS', TOSS: '실거래 토스' };
 
 /**
  * 정정의 금액 재확인(D7, 리드 10-15) — 원래 금액을 확인한 것이지 새 금액이 아니다: 실거래 계좌에서 새 전체 수량 × 새(또는 그대로인)
@@ -281,7 +280,7 @@ export const RESTING_SELL_NOTE = '이 지정가 매도가 걸려 있는 동안 �
 
 /**
  * 그 문장을 보일 주문인가 — 실거래 계좌의 매도(줄이기 · 청산, 모두 지정가). 증권사는 걸린 매도 수량만큼 백업 손절을 줄인다(백업
- * 손절은 실거래 집행에만 있다 — Shadow · 모의에는 없음).
+ * 손절은 실거래 집행에만 있다 — 모의에는 없음).
  */
 export function restingSellNote(lane: OrderAccount['lane'] | null, d: Pick<Draft, 'side'>): boolean {
   return lane === 'LIVE' && d.side === 'SELL';

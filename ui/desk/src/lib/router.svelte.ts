@@ -2,7 +2,7 @@
  * 주소 규칙 — plan/UI.md §3(2026-10-21 정보구조 v2).
  *   /brief(/map|/graph|/macro|/calendar|/events) · 시장 지도 보기 `?view=map|flow` · 흐름 지도 진입 /brief/map/:market(/:섹터 이름)?view=flow
  *   — 시장 KR|US, 이름은 브리핑 섹터(§5.7.2). 옛 흐름·회전 탭 /brief/flow(/…) 는 같은 자리로 넘긴다.
- *   /auto/setups(?s=칩&m=시장)|portfolio(?a=shadow|paper|toss&t=holdings|fills|plan)|review
+ *   /auto/setups(?s=칩&m=시장)|portfolio(?a=paper|toss&t=holdings|fills|plan)|review
  *   /analysis/:market/:symbol/:칸(차트 chart · 호가·체결 book · 종목정보 절, 옛 칸 주소는 새 칸으로 넘김) · /stock/watch|screener
  *   /system/status|data|requests|logs|gaps · /library
  *   옛 주소(/discover/* · /account/* · /atlas/* · /brief/reports · /auto/kr|us|paper)는 새 자리로 넘긴다(`legacyRedirect`).

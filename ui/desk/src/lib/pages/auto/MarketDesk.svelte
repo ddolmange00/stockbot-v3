@@ -1,15 +1,17 @@
 <script lang="ts">
   /**
-   * 자동매매 › 셋업(국장/미장) — plan/UI.md §5.2, 원천 = §16 `ui.runtime_auto.v1`(Rust Shadow 러너 · 읽기 전용). FIX-1021 B4: 옛 Z4 진입선 근처 ·
+   * 자동매매 › 셋업(국장/미장) — plan/UI.md §5.2, 원천 = §16 `ui.runtime_auto.v1`(Rust 러너 · 읽기 전용). FIX-1021 B4: 옛 Z4 진입선 근처 ·
    * Z5 보유 · Z7 타임라인과 셋업 보드는 오늘 후보 한 표(`board` = SetupsTab)로 합쳤고, 보유 자세히는 포트폴리오에만 있다.
    * 두 시장이 같은 배치·같은 깊이(시장 값만 다르다). 화면은 서버 값을 그린다 — 현재가·진입까지 거리·평가 손익·R·평가 NAV 는
    * 러너의 표시 평가(세대 10, `current`·`distance`·`valuation`)를 그대로 옮기고, 리스크 예산·슬리브 성과처럼 러너가 게시하지
    * 않는 값은 서버가 선언한 계약 공백(`gaps`) 줄로만 말한다. 원천이 준비되지 않으면(NOT_READY) 구획은 null 이고
-   * 사유를 보인다(0·빈 목록으로 바꾸지 않음). Z1 운영 명령 단추 = §22 CommandBar(허용·사유는 서버 값, 누르면 P-11).
+   * 사유를 보인다(0·빈 목록으로 바꾸지 않음). Z1 = 이 시장 모의 계좌마다 자동매매 스위치(AutoSwitch — 허용·사유는 서버 값, 정민님 2026-10-21; 실거래 계좌의 스위치는 맨 위
+   * 실거래 계좌 줄).
    */
   import { orderCapabilityNote } from '../../shell/orderCapability';
-  import CommandBar from '../../shell/CommandBar.svelte';
+  import AutoSwitch from '../../shell/AutoSwitch.svelte';
   import { commandDesk } from '../../data/commands.svelte';
+  import { orderAccountsOf } from '../../data/commands';
   import { demandTopics, desk } from '../../data/client.svelte';
   import { describeError, type RuntimeTopicId } from '../../data/protocol';
   import { errorText, reasonText } from '../../blank';
@@ -51,6 +53,22 @@
   $effect(() => demandTopics(`auto-${market}`, [topicId, 'runtimeSystem']));
   // Z1 단추 줄의 명령 상태 — 판을 그리기 전부터 받는다(골격 동안에도).
   $effect(() => commandDesk.demand(`auto-desk-${market}`));
+  const cmdData = $derived(
+    commandDesk.state.kind === 'ready' ? commandDesk.state.env.data : commandDesk.state.kind === 'error' ? (commandDesk.state.env?.data ?? null) : null,
+  );
+  /** 이 시장의 모의 계좌(서버 순서) — 계좌마다 자동매매 스위치 하나(실거래 계좌는 맨 위 실거래 계좌 줄에). */
+  const switchIds = $derived(cmdData ? orderAccountsOf(cmdData, market, 'PAPER').map((o) => o.account_id) : []);
+  const switchBlank = $derived(
+    commandDesk.state.kind === 'off'
+      ? commandDesk.state.reason
+      : commandDesk.state.kind === 'error' && !cmdData
+        ? `운영 명령 상태를 받지 못함 — ${commandDesk.state.error.code} ${commandDesk.state.error.message}`
+        : cmdData && !cmdData.configured
+          ? (cmdData.blank_reason ?? '운영 명령 통로 미설정')
+          : cmdData
+            ? `${MARKET_WORD[market]} 모의 계좌 없음 — ${cmdData.order_accounts_blank_reason ?? '배포가 이 시장의 모의 계좌를 선언하지 않음'}`
+            : null,
+  );
 
   const topic = $derived(market === 'KR' ? desk.runtimeAutoKr : desk.runtimeAutoUs);
   const safety = $derived(desk.safety.env?.data ?? null);
@@ -195,7 +213,9 @@
             <span class="cell"><span class="lamp tone-live" aria-hidden="true"></span><span class="k">맥박</span><span class="v tnum" use:tip={runner?.last_check_at ? `점검 ${kstStamp(runner.last_check_at, now.ms)}` : null}>{runner?.heartbeat_age_sec !== null && runner?.heartbeat_age_sec !== undefined ? `${runner.heartbeat_age_sec}초 전` : safetyBlank(runner?.blank_reason)}</span></span>
             <span class="cell"><span class="k">러너 틱</span><span class="v tnum" use:tip={d.runtime_source.as_of_blank_reason}>{d.runtime_source.as_of ? `${kstStamp(d.runtime_source.as_of, now.ms)} · ${ago(d.runtime_source.as_of, now.ms)}` : '기록 없음'}</span></span>
           </button>
-          <div class="cmds"><CommandBar scope={market} owner="z1-{market}" /></div>
+          <div class="cmds" aria-label="자동매매 스위치">
+            {#each switchIds as id (id)}<AutoSwitch accountId={id} />{:else}{#if switchBlank}<p class="note">{switchBlank}</p>{/if}{/each}
+          </div>
         </section>
 
         <!-- Z2 오늘 판독줄 + 위험 예산 -->
@@ -238,7 +258,7 @@
             </dl>
             <div class="risk"><RiskBudgetBar budget={d.risk_budget} compact blank={d.runtime_source.blank_reason ?? d.account_blank_reason} /></div>
           {:else}
-            <Absent what="Shadow 계좌" reason={d.account_blank_reason} {short} />
+            <Absent what="기본(모의) 계좌" reason={d.account_blank_reason} {short} />
           {/if}
           {#each ['unrealized_pnl'] as field (field)}
             {@const g = gapOf(d.gaps, field)}
@@ -262,7 +282,7 @@
                   </li>
                 {/each}
                 <li class="st">
-                  <a class="st-link" href={router.href(portfolioPath('shadow'))}>
+                  <a class="st-link" href={router.href(portfolioPath('paper'))}>
                     <span class="lbl">보유</span>
                     <span class="cnt tnum">{d.positions ? heldCount(d.positions).split(' · ')[0] : '—'}</span>
                     <span class="bar" aria-hidden="true"><i style:width="{Math.max(2, ((d.positions?.length ?? 0) / top) * 100)}%"></i></span>
@@ -769,40 +789,17 @@
     overflow-wrap: anywhere;
   }
 
-  /* 운영 명령 — 셸 CommandBar 를 이 띠 안에서는 한 줄 단추로(영향 설명 줄은 P-11 확인 창이 말한다). */
+  /* 자동매매 스위치 — 이 시장 주문 계좌마다 한 줄(계좌 · ON/OFF · 까닭 · 단추). */
   .cmds {
+    display: grid;
     flex: 0 1 auto;
+    gap: 6px;
     min-width: 0;
     margin-left: auto;
   }
 
-  .cmds :global(.cmds) {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: 6px 8px;
-  }
-
-  .cmds :global(.cmds li) {
-    display: block;
-  }
-
-  .cmds :global(.effect) {
-    display: none;
-  }
-
-  .cmds :global(.cmd) {
-    min-height: 30px;
-    padding: 0 12px;
-    font-size: var(--fs-12);
-    border-radius: 6px;
-  }
-
-  .cmds :global(.why),
-  .cmds :global(.notice),
-  .cmds :global(.note) {
-    display: block;
-    max-width: 22em;
+  .cmds .note {
+    max-width: 28em;
     font-size: var(--fs-12);
   }
 
@@ -1198,10 +1195,6 @@
 
     .cmds {
       margin-left: 0;
-    }
-
-    .cmds :global(.cmds) {
-      justify-content: flex-start;
     }
 
     .readout {

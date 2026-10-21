@@ -29,8 +29,8 @@ const kr = {
   rows: [
     {
       kind: 'LOT',
-      id: 'SHADOW-KR:lot-7',
-      account_id: 'SHADOW-KR',
+      id: 'KR-PAPER-1:lot-7',
+      account_id: 'KR-PAPER-1',
       instrument_id: 'KR_000660',
       symbol: '000660',
       name: 'SK하이닉스',
@@ -52,8 +52,8 @@ const kr = {
     },
     {
       kind: 'LOT',
-      id: 'SHADOW-KR:lot-5',
-      account_id: 'SHADOW-KR',
+      id: 'KR-PAPER-1:lot-5',
+      account_id: 'KR-PAPER-1',
       instrument_id: 'KR_005930',
       symbol: '005930',
       name: '삼성전자',

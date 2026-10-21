@@ -6,8 +6,8 @@ import { freezeOf, groupJudge, parseJudgeRow, rungCounts } from './judge';
 // 서버 analysis/bot.rs judge_json — 로트 하나의 기계 행들(아직 고른 결정 없음: last 없음 · waiting 빈 목록).
 const base = {
   entity_kind: 'LOT',
-  entity_id: 'KR-SHADOW-1:lot:A',
-  account_id: 'KR-SHADOW-1',
+  entity_id: 'KR-PAPER-1:lot:A',
+  account_id: 'KR-PAPER-1',
   instrument_id: '005930',
   state_args: {},
   memory: { values: {}, frozen: {}, recorded: {} },

@@ -8,7 +8,7 @@ import { lineBuyFieldsOf, lotLinesFieldsOf, needsAmountConfirmLines, simpleBuy, 
 const L = (price: string, qty: string): LineText => ({ price, qty });
 const base = {
   market: 'KR' as const,
-  venue: 'SHADOW' as const,
+  venue: 'KIS_PAPER' as const,
   tif: 'DAY' as const,
   instrumentId: 'KR:000660',
   add: false,
@@ -77,7 +77,7 @@ describe('줄 기반 매수 칸', () => {
     expect(needsAmountConfirmLines('LIVE', 'KR', [L('50000', '1000'), L('49000', '1000')])).toBe(false);
     expect(needsAmountConfirmLines('LIVE', 'KR', [L('50000', '1000'), L('50000', '1000')])).toBe(true);
     expect(needsAmountConfirmLines('LIVE', 'US', [L('10', '1')])).toBe(true);
-    expect(needsAmountConfirmLines('SHADOW', 'KR', [L('1', 'x')])).toBe(false);
+    expect(needsAmountConfirmLines('PAPER', 'KR', [L('1', 'x')])).toBe(false);
   });
 });
 

@@ -3,11 +3,11 @@
    * 러너 관측 — 지금(정합 4, `ui.runtime_observations.v1`): 러너가 틱마다 보지만 커밋하지 않는 값.
    * - 추가 매수 차단 · 사람 확인 필요 = 러너가 마지막으로 적은 "지금 집합"(없음 = 러너가 없음을 적음, 아직 기록 없음 = 읽은 기간에 적은 적 없음).
    * - 이 세션의 유니버스 제외 · 건너뛴 계획 초안(항목마다 가장 새 사유) · 계좌 메모(모의 · 실거래) · 생산자 거부 · 국장 하한.
-   * 값은 러너의 말 그대로 — 코드는 용어집 말로, 원문은 툴팁. 화면은 판정·점수를 만들지 않는다. 1분 박자로 다시 읽는다.
+   * 값은 러너의 말 그대로 — 코드는 용어집 말로, 원문은 툴팁. 화면은 판정·점수를 만들지 않는다. 1분 박자로 다시 읽는다(시장마다 한 번
+   * 받아 자동매매 스위치와 나눈다 — `observations.svelte.ts`).
    */
-  import { requestRuntime } from '../../data/client.svelte';
-  import type { ObservationRow, ObservationsData } from '../../data/observations';
-  import type { FetchError } from '../../data/protocol';
+  import type { ObservationRow } from '../../data/observations';
+  import { observationsDesk } from '../../data/observations.svelte';
   import type { RuntimeMarket } from '../../data/runtime';
   import { kstStamp } from '../../format';
   import { say } from '../../glossary';
@@ -18,36 +18,15 @@
 
   let { market }: { market: RuntimeMarket } = $props();
 
-  let data = $state.raw<ObservationsData | null>(null);
-  let error = $state.raw<FetchError | null>(null);
-  let pending = $state(false);
-  let seq = 0;
-  const REFRESH_MS = 60_000;
   /** 한 칸에 펼쳐 두는 행 수 — 나머지는 접어 둔다(행을 지우지 않는다). */
   const SHOWN = 6;
 
-  function load() {
-    const mine = ++seq;
-    pending = true;
-    void requestRuntime({ kind: 'observations', market }).then((outcome) => {
-      if (mine !== seq) return;
-      pending = false;
-      if (outcome.kind === 'error') {
-        // 지난 판독을 지금처럼 남기지 않는다.
-        data = null;
-        error = outcome.error;
-        return;
-      }
-      error = null;
-      if (outcome.env.schema === 'ui.runtime_observations.v1' && outcome.env.data.market === market) data = outcome.env.data;
-    });
-  }
-
-  const beat = $derived(`${market}|${Math.floor(now.ms / REFRESH_MS)}`);
-  $effect(() => {
-    void beat;
-    load();
-  });
+  $effect(() => observationsDesk.demand(`runner-obs-${market}`, market));
+  const slot = $derived(observationsDesk.slots[market]);
+  const data = $derived(slot.data);
+  const error = $derived(slot.error);
+  const pending = $derived(slot.pending);
+  const load = () => observationsDesk.load(market);
 
   const who = (r: ObservationRow) => r.name ?? r.instrument ?? r.subject ?? r.account ?? '—';
   const codes = (r: ObservationRow) => r.codes.map((c) => say('runnerObsCode', c, c)).join(' · ');

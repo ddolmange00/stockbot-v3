@@ -1,5 +1,5 @@
 /**
- * `ui.runtime_holding_events.v1` — Rust Shadow 러너가 지금 보유한 종목에 걸린 일정(STR-9) 타입과 런타임 가드.
+ * `ui.runtime_holding_events.v1` — Rust 러너가 지금 보유한 종목에 걸린 일정(STR-9) 타입과 런타임 가드.
  * 생산자 = `stock-surface` `GET /api/v1/runtime/holding-events?market=KR|US`(요청 때 판독 — `surface_http/runtime/holding_events.rs`,
  * 결합 규칙 `legacy_import/desk_projection/holdings.rs`).
  *

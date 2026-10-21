@@ -1,5 +1,5 @@
 /**
- * `ui.portfolio_risk.v1` — DESK-1018 §3.3 C3: Shadow 계좌 보유를 한 장부로 — 섹터 노출 · 포트 베타와 베타 조정 노출 · 보유끼리의 상관 ·
+ * `ui.portfolio_risk.v1` — DESK-1018 §3.3 C3: 시장 기본(모의) 계좌 보유를 한 장부로 — 섹터 노출 · 포트 베타와 베타 조정 노출 · 보유끼리의 상관 ·
  * 오늘 손익(체결 단위, 증권사 일간 손익 정의). 생산자 = `stock-surface` `GET /api/v1/runtime/portfolio-risk?market=KR|US[&account=]`
  * (요청 때 판독 — `surface_http/runtime/portfolio_risk.rs`).
  *

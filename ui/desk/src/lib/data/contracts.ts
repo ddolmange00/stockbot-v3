@@ -163,7 +163,7 @@ export interface RunnerState {
 export interface RunnerHeartbeat {
   state_dir: string;
   pid: number | null;
-  /** heartbeat 의 실행 모드와 그 장소(SHADOW · KIS_PAPER — 모의 기동은 Shadow 가 아니다). */
+  /** heartbeat 의 실행 모드와 그 장소(KIS_PAPER · 실거래 · 옛 SHADOW 기동). */
   execution_mode: string | null;
   venue_kind: string | null;
   phase: string | null;
@@ -180,13 +180,13 @@ export interface ControlAccount {
   market: string | null;
   state: string | null;
   blank_reason: string | null;
-  /** 저장 사실이 말하는 실행 장소(SHADOW · KIS_PAPER · UNKNOWN) — 계좌 이름으로 추측하지 않는다(서버). */
+  /** 저장 사실이 말하는 실행 장소(KIS_PAPER · LIMITED_LIVE · 퇴역한 SHADOW · UNKNOWN) — 계좌 이름으로 추측하지 않는다(서버). */
   venue_kind: string | null;
-  /** 이 계좌가 시장의 Shadow 계좌(머리 값의 범위)인지. */
-  shadow: boolean | null;
+  /** 이 계좌가 주문 계좌(배포가 선언한 모의 · 실거래 — 머리 값의 범위)인지. */
+  order_account: boolean | null;
 }
 
-/** Shadow 가 아닌 계좌들(모의투자 등)을 장소별로 — 머리 값에 합치지 않는다. */
+/** 주문 계좌가 아닌 계좌들(퇴역한 Shadow 장부 등)을 장소별로 — 머리 값에 합치지 않는다. */
 export interface OtherVenue {
   venue_kind: string;
   on: boolean | null;
@@ -215,7 +215,7 @@ export interface EntryState {
   blank_reason: string | null;
   /** `RUST_RUNTIME`(러너 runtime.sqlite) · `NOT_CONFIGURED`. 키가 없는 생산자(옛 골든)는 null. */
   source: string | null;
-  /** 머리 값(paused)의 범위 — `SHADOW` = 시장별 Shadow 계좌만. */
+  /** 머리 값(paused)의 범위 — `ORDER_ACCOUNTS` = 배포가 선언한 주문 계좌(모의 · 실거래)만. */
   scope: string | null;
   accounts: EntryAccount[];
   other_venues: OtherVenue[];
@@ -226,7 +226,7 @@ export interface KillState {
   reason: string | null;
   blank_reason: string | null;
   source: string | null;
-  /** 머리 값(active)의 범위 — `SHADOW` = 시장별 Shadow 계좌만. */
+  /** 머리 값(active)의 범위 — `ORDER_ACCOUNTS` = 배포가 선언한 주문 계좌(모의 · 실거래)만. */
   scope: string | null;
   accounts: KillAccount[];
   other_venues: OtherVenue[];
@@ -322,13 +322,13 @@ function controlAccounts<T extends object>(
       state: strOrNull(opt(ao, 'state'), `${ap}.state`),
       blank_reason: blankReasonOptional(ao, ap),
       venue_kind: strOrNull(opt(ao, 'venue_kind'), `${ap}.venue_kind`),
-      shadow: boolOrNull(opt(ao, 'shadow'), `${ap}.shadow`),
+      order_account: boolOrNull(opt(ao, 'order_account'), `${ap}.order_account`),
       ...extra(ao, ap),
     };
   });
 }
 
-/** Shadow 아닌 계좌의 장소별 묶음(키가 없는 옛 생산자 = 빈 목록). `flag` = 그 묶음의 값 키(active · paused). */
+/** 주문 계좌가 아닌 계좌의 장소별 묶음(키가 없는 옛 생산자 = 빈 목록). `flag` = 그 묶음의 값 키(active · paused). */
 function otherVenues(value: unknown, path: string, flag: 'active' | 'paused'): OtherVenue[] {
   if (value === null) return [];
   return arr(value, path).map((v, i) => {
