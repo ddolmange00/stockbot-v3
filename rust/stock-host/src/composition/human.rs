@@ -258,7 +258,8 @@ pub fn account_block(view: &CapitalView, instrument: &str) -> Option<HumanRefusa
         KillView::Unreadable => Some(KILL_UNREADABLE.to_owned()),
         KillView::Absent | KillView::Clear => None,
     }
-    .or_else(|| view.paused.then(|| NEW_RISK_PAUSED.to_owned()))
+    // A pause is the account's automatic entries' OFF (owner 2026-10-21: one 자동매매 ON/OFF per
+    // account): a person's own order still goes.
     .or_else(|| view.draining.then(|| DRAINING.to_owned()))
     .or_else(|| {
         [

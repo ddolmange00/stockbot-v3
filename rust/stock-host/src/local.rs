@@ -1137,6 +1137,8 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             runner.set_gate_preview(config.gate_preview()?);
             // The planning pass's selection (FIX-1021 A3, `runner.resting`).
             runner.set_resting_policy(config.resting_policy().clone());
+            // The daily loss limit (owner 2026-10-21, `runner.daily_loss_limit_pct`).
+            runner.set_daily_loss_limit(config.daily_loss_ppm());
             // SB-47 part 2: why a name's minute lane is missing — the collector's
             // placement beside the runtime's health; the tape's minutes where the lanes
             // take the tape, the socket's coverage in the book's lake elsewhere.

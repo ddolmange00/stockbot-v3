@@ -189,6 +189,59 @@ impl DurableExecution {
         })?)
     }
 
+    /// The account's last NAV point before `session_date` (ISO): its marked value
+    /// (`valuation_nav`, a decimal at the account's currency, `None` when the close was not
+    /// valued) and its book at cost — the day's opening the daily loss limit measures from
+    /// (owner 2026-10-21). `None` before the first.
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::Contract`] for a non-runtime caller; [`HostError::Domain`]
+    /// for a read the store refuses.
+    pub fn nav_close_before(
+        &self,
+        account_id: &str,
+        session_date: &str,
+    ) -> Result<Option<(Option<String>, i64)>> {
+        self.runtime_seam()?;
+        Ok(self.writer.read(|conn| {
+            conn.query_row(
+                "SELECT valuation_nav, book_at_cost_raw FROM runtime_nav_point WHERE account_id = ?1 AND session_date < ?2 ORDER BY session_date DESC LIMIT 1",
+                params![account_id, session_date],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map(Some)
+            .or_else(|error| match error {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                other => Err(other.into()),
+            })
+        })?)
+    }
+
+    /// When a person last changed the account's control row (`human_account_control`
+    /// `updated_at_ns`: a pause, a resume, a reconcile request), and whether it is paused now;
+    /// `None` when no command ever reached it.
+    ///
+    /// # Errors
+    ///
+    /// [`HostError::Contract`] for a non-runtime caller; [`HostError::Domain`]
+    /// for a read the store refuses.
+    pub fn control_changed_at(&self, account_id: &str) -> Result<Option<(i64, bool)>> {
+        self.runtime_seam()?;
+        Ok(self.writer.read(|conn| {
+            conn.query_row(
+                "SELECT updated_at_ns, paused FROM human_account_control WHERE account_id = ?1",
+                params![account_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map(Some)
+            .or_else(|error| match error {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                other => Err(other.into()),
+            })
+        })?)
+    }
+
     /// Restates this runtime's `runtime_heartbeat` row.
     ///
     /// # Errors

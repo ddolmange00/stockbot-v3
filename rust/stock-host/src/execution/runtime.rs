@@ -151,8 +151,17 @@ pub(crate) fn admission(
             ));
         }
         // Defence in depth (`WAVE2_CONTRACT` §6): the runner refuses a paused
-        // account first, so the normal path never reaches this.
-        if paused {
+        // account's automatic entries first, so the normal path never reaches
+        // this. A pause is the account's 자동매매 OFF (owner 2026-10-21): a
+        // person's own buy (`HUMAN_MANUAL`) is admitted through it; a kill
+        // still refuses it above.
+        let person = order
+            .package_pin()
+            .strategy_package_id()
+            .split('@')
+            .next()
+            == Some(stock_domain::package::HUMAN_MANUAL_STRATEGY_ID);
+        if paused && !person {
             return Ok(Admission::Refuse("new risk is paused for this account"));
         }
         let Ok((_, amount)) = buy_reservation(handoff) else {

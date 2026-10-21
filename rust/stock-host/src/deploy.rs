@@ -584,15 +584,28 @@ pub struct RunnerDecl {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MarketDecl {
-    pub account_id: String,
-    /// At the market's price scale (the planner sizes only a scenario whose
-    /// prices share the account's money scale).
-    pub opening_cash: Money,
-    /// A fee schedule version tag this build carries.
+    /// The market's Shadow account — absent in a deployment that trades its broker accounts
+    /// alone (owner 2026-10-21: Shadow removed; the venue stays as the market's tape).
+    #[serde(default)]
+    pub account_id: Option<String>,
+    /// The Shadow account's opening cash, at the market's price scale; with `account_id` only.
+    #[serde(default)]
+    pub opening_cash: Option<Money>,
+    /// A fee schedule version tag this build carries: the Shadow account's, or the venue's
+    /// when there is none.
     pub fee_schedule: String,
     pub universe: UniverseDecl,
     /// First day of the daily backfill (quoted ISO date).
     pub daily_history_from: NaiveDate,
+}
+
+impl MarketDecl {
+    /// The scale of the market's money: its Shadow account's opening cash, or the market's price
+    /// scale when it has none.
+    pub fn money_scale(&self, market: MarketId) -> u8 {
+        self.opening_cash
+            .map_or(market.price_scale(), |cash| cash.scale())
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1942,7 +1955,7 @@ struct ReadScales {
 
 impl MarketPlan {
     fn read_scales(&self) -> ReadScales {
-        let money = self.decl.opening_cash.scale();
+        let money = self.decl.money_scale(self.market);
         let tradable: BTreeSet<&str> = self
             .universe
             .instruments
@@ -2122,11 +2135,22 @@ fn shadow_config(
     let mut venues = Vec::new();
     for market in markets {
         let code = market.market.code();
-        accounts.push(json!({
-            "market": code, "account_id": market.decl.account_id,
-            "opening_cash": market.decl.opening_cash,
-            "fee_schedule": market.decl.fee_schedule
-        }));
+        let shadow = match (&market.decl.account_id, &market.decl.opening_cash) {
+            (Some(account_id), Some(opening_cash)) => {
+                accounts.push(json!({
+                    "market": code, "account_id": account_id,
+                    "opening_cash": opening_cash,
+                    "fee_schedule": market.decl.fee_schedule
+                }));
+                true
+            }
+            (None, None) => false,
+            _ => {
+                return Err(refuse(format!(
+                    "markets.{code}: account_id and opening_cash are stated together or not at all"
+                )));
+            }
+        };
         for instrument in &market.universe.instruments {
             instruments.push(serde_json::to_value(instrument).map_err(|e| refuse(e.to_string()))?);
         }
@@ -2169,6 +2193,11 @@ fn shadow_config(
             "routing": {"cano": SHADOW_CANO, "account_product_code": SHADOW_PRODUCT_CODE},
             "s1_buckets": INTRADAY_DEFAULT_BUCKETS
         }));
+        if !shadow
+            && let Some(venue) = venues.last_mut()
+        {
+            venue["fee_schedule"] = json!(market.decl.fee_schedule);
+        }
     }
     // The trial's universe axis is the universe this file declares, by
     // content: the instruments array's digest.
@@ -2466,7 +2495,9 @@ fn stockctl_files(
     // --account <paper account>`); without it on the pipe no control row of
     // that account could be written and its kill would not exist.
     for market in markets {
-        runtime_args.extend(["--human-account".to_owned(), market.decl.account_id.clone()]);
+        if let Some(account_id) = &market.decl.account_id {
+            runtime_args.extend(["--human-account".to_owned(), account_id.clone()]);
+        }
     }
     for paper in &operator.paper {
         runtime_args.extend(["--human-account".to_owned(), paper.account_id.clone()]);
@@ -4214,7 +4245,7 @@ fn generate(operator: OperatorFile, now_ns: i64, staged: bool) -> Result<Generat
                  {market} price scale is {}); the planner refuses their scenarios \
                  (SCALE_MISMATCH): {}",
                 scales.tradable_off.len(),
-                decl.opening_cash.scale(),
+                decl.money_scale(market),
                 market.price_scale(),
                 listed(&scales.tradable_off)
             ));
@@ -4403,7 +4434,7 @@ fn generate(operator: OperatorFile, now_ns: i64, staged: bool) -> Result<Generat
                 market.universe.instruments.len(),
                 market.scan.rows.values().sum(),
                 scales.all.into_iter().collect(),
-                market.decl.opening_cash.scale(),
+                market.decl.money_scale(market.market),
                 scales.context_off,
             )
         })
@@ -4822,8 +4853,9 @@ fn commands(
     let recorded_under = operator
         .markets
         .values()
-        .next()
-        .map_or("", |market| market.account_id.as_str());
+        .find_map(|market| market.account_id.as_deref())
+        .or_else(|| operator.paper.first().map(|paper| paper.account_id.as_str()))
+        .unwrap_or("");
     let stop = |config: &Path| {
         format!(
             "{ctl} stop {state} --namespace {} --runtime-sid {} --account {recorded_under} --config {}",

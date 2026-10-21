@@ -4533,7 +4533,7 @@ impl ManagedLot {
     /// Whether this lot's fills and ends move its candidate: a Shadow
     /// account's lot, not a paper account's ([`crate::composition::plan::is_suffixed_lot`]).
     pub fn moves_candidate(&self) -> bool {
-        moves_candidate(self)
+        moves_candidate_of(self, &BTreeSet::new())
     }
 
     /// The account.
@@ -4646,6 +4646,11 @@ pub struct ManageRuntime {
     /// each call may still send of the live accounts' frames — every call takes what it sends
     /// from it. Not part of a snapshot — the runner states it at every tick.
     live_room: Option<LiveFrameRoom>,
+    /// The accounts whose lots move their candidates beside the unsuffixed ones
+    /// ([`ManageRuntime::set_primary_accounts`]): each market's primary broker account
+    /// when no Shadow account plans it. Not part of a snapshot — the runner states it at boot
+    /// and on every admission.
+    primary: BTreeSet<String>,
     /// What the effector kept of each lot's decisions — each machine's last decision and its
     /// waits (`judge_view`, design §14-2 G13; view.rs, "Last decision and waits"), by position
     /// id. Not part of a snapshot nor of the lots: the display's, so a wait that moves writes
@@ -4702,9 +4707,18 @@ impl ManageRuntime {
             book: Book::default(),
             tick_cash: None,
             live_room: None,
+            primary: BTreeSet::new(),
             traces: BTreeMap::new(),
             faults: BTreeMap::new(),
         })
+    }
+
+    /// The broker accounts whose suffixed lots move their candidates (`plan::is_suffixed_lot`):
+    /// each market's primary account when the runner plans no Shadow account in it (owner
+    /// 2026-10-21: Shadow removed — the paper account is the market's book). Replaces any
+    /// earlier statement.
+    pub fn set_primary_accounts(&mut self, accounts: BTreeSet<String>) {
+        self.primary = accounts;
     }
 
     /// The live link's frame budget from now on (§9-5, gate g4l; 8th audit I1-A, lead 6e 10-15),
@@ -6241,6 +6255,7 @@ impl ManageRuntime {
             packages: &self.packages,
             judgment: &self.judgment,
             live_accounts: self.live_room.as_ref().map(|live| &live.accounts),
+            primary: &self.primary,
             live_room_left: self.live_room.as_ref().map_or(0, |live| live.frames),
             book: self.book.clone(),
             cursor: *seq,
@@ -6344,6 +6359,8 @@ struct Work<'p> {
     /// The accounts whose frames travel the live link ([`ManageRuntime::set_live_room`]);
     /// `None` = no live link is open.
     live_accounts: Option<&'p BTreeSet<String>>,
+    /// [`ManageRuntime::primary`].
+    primary: &'p BTreeSet<String>,
     /// The frames the live link still takes of this call: each plan and cancel of a live
     /// account the call sends takes one ([`Work::take_live_frame`]).
     live_room_left: u64,
@@ -8559,7 +8576,7 @@ fn withdraw_invalidated_entry(
     }
     let intent = lot.memory.entry.intent_id.clone();
     want_cancel(work, lot, &intent, CancelReason::EntryInvalidated)?;
-    if moves_candidate(lot) {
+    if moves_candidate(work, lot) {
         work.output(ManageOutput::Candidate(CandidateMove::Invalidated {
             candidate: lot.memory.candidate_id.clone(),
             cause: CancelReason::EntryInvalidated.code(),
@@ -8831,8 +8848,8 @@ fn hard_stop_invalidates(
         Cause::Rule(Rule::ProtectiveStop) | Cause::ProtectionDeadline
     ) || work.package(lot)?.invalidation.is_none()
         || lot.state.stop() != lot.state.initial_stop()
-        // A paper account's lot leaves the candidate to the Shadow account's.
-        || !moves_candidate(lot)
+        // A secondary account's lot leaves the candidate to the primary's.
+        || !moves_candidate(work, lot)
     {
         return Ok(());
     }
@@ -11477,7 +11494,7 @@ fn settle(
     // (`plan/impl/STR-31-setups.md` §4: an unfilled T4 entry goes back to
     // WATCH and fires again the next session).
     let starter = lot.memory.is_starter();
-    let moves = moves_candidate(lot);
+    let moves = moves_candidate(work, lot);
     if bought && !lot.memory.entry.filled {
         lot.memory.entry.filled = true;
         // A starter is bought while its candidate still waits for the
@@ -11569,7 +11586,7 @@ fn settle_main(work: &mut Work<'_>, lot: &mut ManagedLot) {
         .is_some_and(|order| order.cumulative_filled().raw() > 0);
     let ended = main.status().is_terminal();
     let candidate = lot.memory.candidate_id.clone();
-    let moves = moves_candidate(lot);
+    let moves = moves_candidate(work, lot);
     let Some(memory) = lot.memory.ladder.as_mut() else {
         return;
     };
@@ -11590,13 +11607,19 @@ fn settle_main(work: &mut Work<'_>, lot: &mut ManagedLot) {
     }
 }
 
-/// Whether `lot`'s fills and ends move its candidate: a Shadow account's lot.
-/// A lot whose id carries its account's suffix (`plan::is_suffixed_lot`, a
-/// paper account's) never does — its fill, its rejection or its unfilled end
-/// leave the candidate as the Shadow account's orders left it (`plan/LIVE.md`
-/// LIVE-13 U4).
-fn moves_candidate(lot: &ManagedLot) -> bool {
+/// Whether `lot`'s fills and ends move its candidate: an unsuffixed lot (a
+/// Shadow account's, in research and replay), or a lot of its market's primary
+/// broker account ([`ManageRuntime::set_primary_accounts`]). Any other broker
+/// account's lot (`plan::is_suffixed_lot`) never does — its fill, its rejection
+/// or its unfilled end leave the candidate as the primary account's orders left
+/// it (`plan/LIVE.md` LIVE-13 U4).
+fn moves_candidate_of(lot: &ManagedLot, primary: &BTreeSet<String>) -> bool {
     !is_suffixed_lot(lot.lot_id.as_str(), lot.account.account_id())
+        || primary.contains(lot.account.account_id())
+}
+
+fn moves_candidate(work: &Work<'_>, lot: &ManagedLot) -> bool {
+    moves_candidate_of(lot, work.primary)
 }
 
 /// One order's broker figures, as a reconciliation states them.

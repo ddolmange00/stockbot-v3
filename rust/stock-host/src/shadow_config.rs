@@ -461,8 +461,8 @@ use crate::execution::driver::{
     RECONCILE_VALIDITY_NS, ReconcileTier, ShadowAccountConfig,
 };
 use crate::execution::kis_venue::{
-    HANTOO_MTB_2026, KisPaperVenue, KisPaperVenueConfig, PaperBrokerIo, PaperCostSchedule,
-    PaperVenueStatus, load_contest_universe,
+    ContestUniverse, HANTOO_MTB_2026, KisPaperVenue, KisPaperVenueConfig, PaperBrokerIo,
+    PaperCostSchedule, PaperVenueStatus, load_contest_universe,
 };
 use crate::execution::market_feed::{LakeDailyHints, ShadowMarketFeed};
 use crate::execution::{
@@ -594,6 +594,10 @@ struct RunnerDecl {
     /// The planning pass's selection (module doc, "The planning pass"); absent = the defaults.
     #[serde(default)]
     resting: Option<RestingDecl>,
+    /// The daily loss limit, percent of an account's last close (owner 2026-10-21: 10); absent =
+    /// 10, `0` = off (`Runner::daily_loss_hold`).
+    #[serde(default)]
+    daily_loss_limit_pct: Option<u32>,
 }
 
 /// `runner.resting` (module doc, "The planning pass").
@@ -810,6 +814,11 @@ struct TrialDecl {
 #[serde(deny_unknown_fields)]
 struct VenueDecl {
     market: MarketId,
+    /// The market's fee schedule when no Shadow account of the market declares one (owner
+    /// 2026-10-21: Shadow removed — the venue is the market's tape and preflight pricer, booking
+    /// no account); absent = its Shadow account's.
+    #[serde(default)]
+    fee_schedule: Option<String>,
     lot_size: i64,
     decision_latency_ns: i64,
     submit_latency_ns: i64,
@@ -879,8 +888,10 @@ pub struct PaperVenueDecl {
     pub account_id: String,
     /// `KIS_PAPER` — the one paper venue there is.
     pub venue: String,
-    /// The account's market (`KR`).
+    /// The account's market (`KR`, `US`).
     pub market: MarketId,
+    /// The scale of the account's money: its market's price scale (KR 0, US 4).
+    pub money_scale: u8,
     /// The paper credential env file, named explicitly (absolute; no `.env`
     /// search). Holds the account number; read by execd only.
     pub env_file: PathBuf,
@@ -890,15 +901,18 @@ pub struct PaperVenueDecl {
     pub token_cache_dir: Option<PathBuf>,
     /// Who approved paper submission for this account.
     pub approved_by: String,
-    /// The contest whose tradable list gates new risk (`hantoo_mtb_2026`).
-    pub contest: String,
+    /// The contest whose tradable list gates new risk (`hantoo_mtb_2026`), or absent — an
+    /// account in no contest trades every declared instrument of its market (US paper).
+    #[serde(default)]
+    pub contest: Option<String>,
     /// The canonical lake root (absolute) the contest list is read from
-    /// (`kis_venue::load_contest_universe`: its `relations` partition).
-    pub contest_lake_root: PathBuf,
-    /// The version tag of the contest cost schedule
-    /// (`PaperCostSchedule::kis_contest_2026`: `KR-KIS-PAPER-CONTEST-2026`).
+    /// (`kis_venue::load_contest_universe`: its `relations` partition); with the contest only.
+    #[serde(default)]
+    pub contest_lake_root: Option<PathBuf>,
+    /// The version tag of the account's cost schedule ([`paper_costs`]):
+    /// `KR-KIS-PAPER-CONTEST-2026` for the KR contest account, `US-KIS-PAPER-2026` for a US one.
     pub cost_schedule: String,
-    /// `effective_from` of the contest cost schedule (ISO date).
+    /// `effective_from` of the cost schedule (ISO date).
     pub cost_effective_from: String,
     /// How long a send waits for its answer, ms.
     pub submit_wait_ms: u64,
@@ -914,9 +928,9 @@ pub struct PaperVenueDecl {
     pub unknown_escalate_after_ms: u64,
     /// Pause before a notice reconnect, ms.
     pub notice_backoff_ms: u64,
-    /// The KRX code and price (whole won) the buying-power query is asked
-    /// with, or `null` — then no buying power is asked and the account's cash
-    /// stays `MISSING`.
+    /// The symbol and price the buying-power query is asked with — KR: the KRX code at whole
+    /// won; US: `<NASD|NYSE|AMEX>:<symbol>` at the account's money scale — or `null`: then no
+    /// buying power is asked and the account's cash stays `MISSING`.
     #[serde(deserialize_with = "stated")]
     pub buying_power_probe: Option<(String, u64)>,
     /// Whether this account's orders may leave execd (SB-38, owner decision
@@ -964,18 +978,21 @@ fn validated_paper(
         if paper.venue != stock_execution::PaperVenue::KisPaper.code() {
             return Err(refuse("shadow config: a paper venue is not KIS_PAPER"));
         }
-        if paper.market != MarketId::Kr {
-            return Err(refuse(
-                "shadow config: a paper account trades KR (KIS 모의투자 cash equity)",
-            ));
-        }
         if !venue_markets.contains(paper.market.code()) {
             return Err(refuse(
-                "shadow config: a paper account's market has no Shadow venue to price its preflight",
+                "shadow config: a paper account's market has no venue to price its preflight",
+            ));
+        }
+        if paper.money_scale != paper_money_scale(paper.market) {
+            return Err(refuse(
+                "shadow config: a paper account's money_scale is not its market's price scale",
             ));
         }
         if !paper.env_file.is_absolute()
-            || !paper.contest_lake_root.is_absolute()
+            || paper
+                .contest_lake_root
+                .as_ref()
+                .is_some_and(|root| !root.is_absolute())
             || paper
                 .token_cache_dir
                 .as_ref()
@@ -993,16 +1010,24 @@ fn validated_paper(
         if paper.approved_by.trim().is_empty() {
             return Err(refuse("shadow config: a paper account names no approver"));
         }
-        if paper.contest != HANTOO_MTB_2026.contest_id {
-            return Err(refuse(
-                "shadow config: a paper account names a contest this build does not define",
-            ));
+        match (&paper.contest, &paper.contest_lake_root, paper.market) {
+            (Some(contest), Some(_), MarketId::Kr) if contest == HANTOO_MTB_2026.contest_id => {}
+            (None, None, _) => {}
+            (Some(_), _, MarketId::Kr) => {
+                return Err(refuse(
+                    "shadow config: a paper account names a contest this build does not define, or no contest_lake_root",
+                ));
+            }
+            _ => {
+                return Err(refuse(
+                    "shadow config: a paper contest is KR's, with its contest_lake_root",
+                ));
+            }
         }
-        let schedule = PaperCostSchedule::kis_contest_2026(&paper.cost_effective_from)
-            .map_err(|_| refuse("shadow config: a paper cost_effective_from is not an ISO date"))?;
+        let schedule = paper_costs(paper)?;
         if fee_version(schedule.schedule()) != paper.cost_schedule {
             return Err(refuse(
-                "shadow config: a paper cost_schedule is not the version of the contest's schedule",
+                "shadow config: a paper cost_schedule is not the version of the account's schedule",
             ));
         }
         if [
@@ -1020,15 +1045,49 @@ fn validated_paper(
                 "shadow config: every paper period must be a positive number of milliseconds",
             ));
         }
-        if let Some((code, price)) = &paper.buying_power_probe
-            && (stock_broker_kis::order::Pdno::new(code).is_err() || *price == 0)
-        {
-            return Err(refuse(
-                "shadow config: a paper buying_power_probe is a KRX code at a positive price",
-            ));
+        if let Some((code, price)) = &paper.buying_power_probe {
+            let named = match paper.market {
+                MarketId::Kr => stock_broker_kis::order::Pdno::new(code).is_ok(),
+                MarketId::Us => code.split_once(':').is_some_and(|(exchange, symbol)| {
+                    ["NASD", "NYSE", "AMEX"].contains(&exchange) && !symbol.trim().is_empty()
+                }),
+            };
+            if !named || *price == 0 {
+                return Err(refuse(
+                    "shadow config: a paper buying_power_probe is a KRX code, or <NASD|NYSE|AMEX>:<symbol>, at a positive price",
+                ));
+            }
         }
     }
     Ok(declared)
+}
+
+/// A paper account's money scale: its market's price scale (KR whole won; US four places, the
+/// scale every US price of the deployment is at).
+const fn paper_money_scale(market: MarketId) -> u8 {
+    match market {
+        MarketId::Kr => 0,
+        MarketId::Us => 4,
+    }
+}
+
+/// A paper account's cost schedule: the KR contest's, or KIS 모의 US's.
+fn paper_costs(paper: &PaperVenueDecl) -> Result<PaperCostSchedule> {
+    match paper.market {
+        MarketId::Kr => PaperCostSchedule::kis_contest_2026(&paper.cost_effective_from),
+        MarketId::Us => PaperCostSchedule::kis_paper_us_2026(&paper.cost_effective_from),
+    }
+    .map_err(|_| refuse("shadow config: a paper cost_effective_from is not an ISO date"))
+}
+
+/// The tradable list a paper account's new risk is held to: the contest's, read from its lake
+/// (an `Err` holds new risk `NOT_READY`), or `None` — no contest, every declared instrument of
+/// the market.
+fn paper_universe(paper: &PaperVenueDecl) -> Option<std::result::Result<ContestUniverse, String>> {
+    paper
+        .contest_lake_root
+        .as_ref()
+        .map(|root| load_contest_universe(root, &HANTOO_MTB_2026))
 }
 
 /// A declared paper account's broker I/O, opened (execd only).
@@ -1544,6 +1603,8 @@ pub struct ShadowConfig {
     universe_as_of: BTreeMap<&'static str, NaiveDate>,
     /// The planning pass's selection (module doc, "The planning pass").
     resting: RestingPolicy,
+    /// The daily loss limit, ppm (`runner.daily_loss_limit_pct`).
+    daily_loss_ppm: i64,
     /// One per market, in market order.
     venues: Vec<VenueConfig>,
     /// The paper venues (module doc, "Paper venues"), as declared.
@@ -1660,6 +1721,7 @@ fn binds(
 /// A venue as declared, less its fee schedule (its account's) and session end.
 struct DeclaredVenue {
     market: MarketId,
+    fee_schedule: Option<String>,
     stress: StressProfile,
     routing: OrderRouting,
     decision_latency_ns: i64,
@@ -1703,6 +1765,7 @@ fn declared_venue(venue: VenueDecl) -> Result<DeclaredVenue> {
     }
     Ok(DeclaredVenue {
         market: venue.market,
+        fee_schedule: venue.fee_schedule,
         stress,
         routing,
         decision_latency_ns: venue.decision_latency_ns,
@@ -1819,12 +1882,8 @@ impl ShadowConfig {
             .map(|venue| venue.market.code())
             .collect();
 
-        // The accounts.
-        if document.accounts.is_empty() {
-            return Err(refuse(
-                "shadow config: accounts must name at least one account",
-            ));
-        }
+        // The Shadow accounts: none in a deployment that trades its broker accounts alone
+        // (owner 2026-10-21); research and replay rigs still declare them.
         let mut accounts = Vec::with_capacity(document.accounts.len());
         let mut markets = BTreeSet::new();
         for declared in document.accounts {
@@ -1856,9 +1915,6 @@ impl ShadowConfig {
         {
             return Err(refuse("shadow config: an account id is declared twice"));
         }
-        if venue_markets != markets {
-            return Err(refuse("shadow config: a venue's market has no account"));
-        }
         let paper = validated_paper(document.paper, &accounts, &venue_markets)?;
         // The live accounts (`crate::live_config`): their labels no Shadow or
         // paper account's, their fee schedules ones this build carries.
@@ -1873,11 +1929,20 @@ impl ShadowConfig {
         }
         let mut venues = Vec::with_capacity(declared_venues.len());
         for venue in declared_venues {
-            let fees = accounts
+            let fees = match accounts
                 .iter()
                 .find(|account| account.key.market() == venue.market)
-                .map(|account| account.fees.clone())
-                .ok_or_else(|| refuse("shadow config: a venue's market has no account"))?;
+            {
+                Some(account) => account.fees.clone(),
+                None => fee_schedule(
+                    venue.market,
+                    venue.fee_schedule.as_deref().ok_or_else(|| {
+                        refuse(
+                            "shadow config: a venue whose market has no Shadow account names its fee_schedule",
+                        )
+                    })?,
+                )?,
+            };
             let versions = ModelVersions::new(REALISTIC_FILL_RULE_ID, fee_version(&fees))
                 .map_err(composition)?;
             venues.push(VenueConfig {
@@ -2292,6 +2357,15 @@ impl ShadowConfig {
             )
             .map_err(|why| composition(format!("shadow config: {why}")))?,
         };
+        let daily_loss_ppm = match runner.daily_loss_limit_pct {
+            None => crate::composition::runner::DAILY_LOSS_LIMIT_PPM,
+            Some(pct) if pct <= 100 => i64::from(pct) * 10_000,
+            Some(_) => {
+                return Err(refuse(
+                    "shadow config: runner.daily_loss_limit_pct is a percent, 0..=100",
+                ));
+            }
+        };
         let gate_preview_every_ns = match runner.gate_preview_every_s {
             None => Some(PREVIEW_EVERY_NS),
             Some(0) => None,
@@ -2402,6 +2476,7 @@ impl ShadowConfig {
             gate_preview_every_ns,
             universe_as_of,
             resting,
+            daily_loss_ppm,
             venues,
             paper,
             live,
@@ -2443,11 +2518,9 @@ impl ShadowConfig {
             return Some(account.fees.clone());
         }
         if let Some(paper) = self.paper.iter().find(|p| p.account_id == account_id) {
-            return crate::execution::kis_venue::PaperCostSchedule::kis_contest_2026(
-                &paper.cost_effective_from,
-            )
-            .ok()
-            .map(|schedule| schedule.schedule().clone());
+            return paper_costs(paper)
+                .ok()
+                .map(|schedule| schedule.schedule().clone());
         }
         self.live
             .iter()
@@ -2505,15 +2578,8 @@ impl ShadowConfig {
             .iter()
             .find(|venue| venue.market == declared.market)
             .map(|venue| venue.lot_size)
-            .ok_or_else(|| refuse("shadow config: a paper account's market has no Shadow venue"))?;
-        let money_scale = self
-            .accounts
-            .iter()
-            .find(|account| account.key.market() == declared.market)
-            .map(|account| account.opening.scale())
-            .ok_or_else(|| {
-                refuse("shadow config: a paper account's market has no Shadow account")
-            })?;
+            .ok_or_else(|| refuse("shadow config: a paper account's market has no venue"))?;
+        let money_scale = declared.money_scale;
         let calendar = self.calendar(declared.market)?;
         Ok(PaperFrame {
             declared,
@@ -2757,26 +2823,17 @@ impl ShadowConfig {
         for paper in &self.paper {
             let key = AccountKey::new(paper.account_id.clone(), paper.market)
                 .map_err(|_| refuse("shadow config: a paper account_id is blank"))?;
-            let fees = PaperCostSchedule::kis_contest_2026(&paper.cost_effective_from)
-                .map_err(composition)?
-                .schedule()
-                .clone();
-            let scale = self
-                .accounts
+            let fees = paper_costs(paper)?.schedule().clone();
+            let scale = paper.money_scale;
+            let of_market = self
+                .instruments
                 .iter()
-                .find(|account| account.key.market() == paper.market)
-                .map(|account| account.opening.scale())
-                .ok_or_else(|| {
-                    refuse("shadow config: a paper account's market has no Shadow account")
-                })?;
-            let universe = load_contest_universe(&paper.contest_lake_root, &HANTOO_MTB_2026);
-            let tradable = contest_tradable(
-                &universe,
-                self.instruments
-                    .iter()
-                    .filter(|instrument| instrument.symbol.market() == paper.market)
-                    .map(|instrument| (instrument.id.as_str(), instrument.symbol.symbol())),
-            );
+                .filter(|instrument| instrument.symbol.market() == paper.market)
+                .map(|instrument| (instrument.id.as_str(), instrument.symbol.symbol()));
+            let tradable = match paper_universe(paper) {
+                Some(universe) => contest_tradable(&universe, of_market),
+                None => Ok(of_market.map(|(id, _)| id.to_owned()).collect()),
+            };
             declared.push((
                 RunnerPaperAccount {
                     key,
@@ -2830,6 +2887,11 @@ impl ShadowConfig {
     /// The planning pass's selection (module doc, "The planning pass").
     pub fn resting_policy(&self) -> &RestingPolicy {
         &self.resting
+    }
+
+    /// The daily loss limit, ppm of an account's last close (`runner.daily_loss_limit_pct`).
+    pub const fn daily_loss_ppm(&self) -> i64 {
+        self.daily_loss_ppm
     }
 
     /// The collector's lake root and bucket count the runner's book is read
@@ -3092,15 +3154,8 @@ impl ShadowConfig {
             .iter()
             .find(|venue| venue.market == declared.market)
             .map(|venue| venue.lot_size)
-            .ok_or_else(|| refuse("shadow config: a paper account's market has no Shadow venue"))?;
-        let money_scale = self
-            .accounts
-            .iter()
-            .find(|account| account.key.market() == declared.market)
-            .map(|account| account.opening.scale())
-            .ok_or_else(|| {
-                refuse("shadow config: a paper account's market has no Shadow account")
-            })?;
+            .ok_or_else(|| refuse("shadow config: a paper account's market has no venue"))?;
+        let money_scale = declared.money_scale;
         let config = KisPaperVenueConfig {
             account_id: declared.account_id.clone(),
             authority: stock_execution::PaperVenueAuthority::new(
@@ -3109,16 +3164,26 @@ impl ShadowConfig {
                 opened.submit_enabled,
                 Some(&declared.approved_by),
             ),
+            market: declared.market,
+            exchanges: self
+                .instruments
+                .iter()
+                .filter(|instrument| instrument.symbol.market() == declared.market)
+                .filter_map(|instrument| {
+                    instrument
+                        .exchange
+                        .map(|exchange| (instrument.id.as_str().to_owned(), exchange.code().to_owned()))
+                })
+                .collect(),
             lot_size,
             money_scale,
             submit_wait: std::time::Duration::from_millis(declared.submit_wait_ms),
             cash_max_age_ns: ns(declared.cash_max_age_ms)?,
             cash_validity_ns: ns(declared.cash_validity_ms)?,
             unknown_escalate_after_ns: ns(declared.unknown_escalate_after_ms)?,
-            costs: PaperCostSchedule::kis_contest_2026(&declared.cost_effective_from)
-                .map_err(composition)?,
+            costs: paper_costs(declared)?,
         };
-        let universe = load_contest_universe(&declared.contest_lake_root, &HANTOO_MTB_2026);
+        let universe = paper_universe(declared);
         // A DAY order's end is judged by the market's session, not the date's.
         let calendar = self.calendar(declared.market)?;
         let mut venue = KisPaperVenue::new(config, opened.io, universe)
@@ -3232,6 +3297,18 @@ impl ShadowConfig {
             .iter()
             .find(|account| account.key.account_id() == account_id)
             .map(|account| account.key.market())
+            .or_else(|| {
+                self.paper
+                    .iter()
+                    .find(|paper| paper.account_id == account_id)
+                    .map(|paper| paper.market)
+            })
+            .or_else(|| {
+                self.live
+                    .iter()
+                    .find(|live| live.account_id == account_id)
+                    .map(|live| live.market)
+            })
     }
 }
 

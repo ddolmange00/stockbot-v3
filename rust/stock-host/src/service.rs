@@ -1053,6 +1053,28 @@ impl HostService {
         self.durable.latest_nav_point(account_id)
     }
 
+    /// `DurableExecution::nav_close_before`: the daily loss limit's opening.
+    ///
+    /// # Errors
+    ///
+    /// As `DurableExecution::nav_close_before`.
+    pub fn nav_close_before(
+        &self,
+        account_id: &str,
+        session_date: &str,
+    ) -> Result<Option<(Option<String>, i64)>> {
+        self.durable.nav_close_before(account_id, session_date)
+    }
+
+    /// `DurableExecution::control_changed_at`: the daily loss limit's acknowledgement.
+    ///
+    /// # Errors
+    ///
+    /// As `DurableExecution::control_changed_at`.
+    pub fn control_changed_at(&self, account_id: &str) -> Result<Option<(i64, bool)>> {
+        self.durable.control_changed_at(account_id)
+    }
+
     /// Restates this runtime's `runtime_heartbeat` row with the service's
     /// lifecycle state as its phase and the runner's execution mode.
     pub fn write_runtime_heartbeat(

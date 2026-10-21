@@ -61,6 +61,13 @@ severity = "info"
 measure = ["entry_funnel"]
 
 [[reason]]
+code = "CANDIDATE_ACCOUNT_RETIRED"
+ko = "진입 주문이 없어진 Shadow 계좌의 것이라 후보를 관찰로 되돌림 — 다음 트리거에 모의 계좌가 다시 계획"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+
+[[reason]]
 code = "MAIN_ENTRY_ENDED_UNFILLED"
 ko = "본진입 주문이 체결 없이 끝남 — 후보를 관찰로"
 kind = "decision"

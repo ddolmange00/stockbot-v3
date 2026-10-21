@@ -2386,6 +2386,73 @@ impl Account {
     const fn is_shadow(&self) -> bool {
         matches!(self.mode, ExecutionMode::Shadow)
     }
+
+    /// How early the account comes as its market's primary ([`primary_accounts`]): a Shadow
+    /// account (research and replay rigs) first, then a paper account, then a live one.
+    const fn primary_rank(&self) -> u8 {
+        match self.mode {
+            ExecutionMode::Shadow => 0,
+            ExecutionMode::Paper => 1,
+            ExecutionMode::LimitedLive => 2,
+            _ => 3,
+        }
+    }
+}
+
+/// The daily loss limit's default, ppm of the account's last close (owner 2026-10-21: 10 %).
+pub const DAILY_LOSS_LIMIT_PPM: i64 = 100_000;
+
+/// The new-risk reason of an account held by its daily loss limit ([`Runner::daily_loss_hold`]).
+pub const DAILY_LOSS_LIMIT: &str = "DAILY_LOSS_LIMIT";
+
+/// A decimal string (`"14982.4492"`, `"-3.5"`) as a raw value at `scale`; `None` for anything
+/// else or digits past the scale.
+fn decimal_at_scale(text: &str, scale: u8) -> Option<i128> {
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    if whole.is_empty()
+        || !whole.bytes().all(|b| b.is_ascii_digit())
+        || !fraction.bytes().all(|b| b.is_ascii_digit())
+        || fraction.len() > usize::from(scale)
+    {
+        return None;
+    }
+    let mut raw: i128 = whole.parse().ok()?;
+    for _ in 0..scale {
+        raw = raw.checked_mul(10)?;
+    }
+    let mut part: i128 = if fraction.is_empty() { 0 } else { fraction.parse().ok()? };
+    for _ in fraction.len()..usize::from(scale) {
+        part = part.checked_mul(10)?;
+    }
+    let value = raw.checked_add(part)?;
+    Some(if negative { -value } else { value })
+}
+
+/// The why_not marker of a candidate whose order was a retired account's
+/// ([`Runner::retire_orphans`]).
+pub const ACCOUNT_RETIRED: &str = "CANDIDATE_ACCOUNT_RETIRED";
+
+/// Each market's primary account (owner 2026-10-21: Shadow removed from the deployment — the
+/// market's paper account is its book): the account the scan's triggers go on, whose orders and
+/// fills move the candidates, whose held lots management judges on the market's marks, and the
+/// gate preview reads. The first account of the market's lowest [`Account::primary_rank`].
+/// Every other account of the market plans the same triggers beside it and moves no candidate.
+fn primary_accounts(accounts: &[Account]) -> BTreeSet<String> {
+    let mut best: BTreeMap<&'static str, (u8, &str)> = BTreeMap::new();
+    for account in accounts {
+        let rank = account.primary_rank();
+        let held = best
+            .entry(account.key.market().code())
+            .or_insert((rank, account.key.account_id()));
+        if rank < held.0 {
+            *held = (rank, account.key.account_id());
+        }
+    }
+    best.into_values().map(|(_, id)| id.to_owned()).collect()
 }
 
 /// One account's reads of this tick: one snapshot for the planner, the gates
@@ -2412,6 +2479,8 @@ struct AccountRead {
     order_capable: bool,
     /// [`Account::venue`].
     venue: Option<stock_execution::BrokerVenue>,
+    /// The account is its market's primary ([`primary_accounts`]).
+    primary: bool,
 }
 
 impl AccountRead {
@@ -2476,7 +2545,7 @@ struct PreviewRun<'a> {
 fn preview_accounts(reads: &[AccountRead], gathered: &Gathered) -> Vec<PreviewAccount> {
     reads
         .iter()
-        .filter(|read| read.is_shadow())
+        .filter(|read| read.primary)
         .map(|read| PreviewAccount {
             account: read.key.account_id().to_owned(),
             market: read.key.market(),
@@ -2676,6 +2745,9 @@ fn live_buys_taken(gathered: &Gathered, account: &str, scale: u8) -> i128 {
 /// The Shadow runner (module doc).
 pub struct Runner {
     accounts: Vec<Account>,
+    /// The deployment's quote tolerance ([`RunnerConfig::quote_max_age_ns`]): every account's
+    /// plan policy, an admitted one's too.
+    quote_max_age_ns: i64,
     release_identity: String,
     mode: ExecutionMode,
     trial: TrialProvenance,
@@ -2985,6 +3057,12 @@ pub struct Runner {
     intraday_drain_due: bool,
     /// The gate preview ([`Runner::set_gate_preview`]); `None` = off.
     gate_preview: Option<GatePreviewState>,
+    /// The daily loss limit, ppm of the account's last close ([`Runner::set_daily_loss_limit`]);
+    /// 0 = off.
+    daily_loss_ppm: i64,
+    /// Each account's breach of the daily loss limit this session: its date and instant
+    /// ([`Runner::daily_loss_hold`]).
+    loss_since: std::sync::Mutex<BTreeMap<String, (NaiveDate, i64)>>,
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -3584,14 +3662,6 @@ fn paper_account(
     account: RunnerPaperAccount,
     quote_max_age_ns: i64,
 ) -> Result<Account> {
-    if !held
-        .iter()
-        .any(|shadow| shadow.is_shadow() && shadow.key.market() == account.key.market())
-    {
-        return Err(HostError::Contract(
-            "a paper account's market has no Shadow account",
-        ));
-    }
     if held
         .iter()
         .any(|taken| taken.key.account_id() == account.key.account_id())
@@ -3624,14 +3694,6 @@ fn live_account(
     account: RunnerLiveAccount,
     quote_max_age_ns: i64,
 ) -> Result<Account> {
-    if !held
-        .iter()
-        .any(|shadow| shadow.is_shadow() && shadow.key.market() == account.key.market())
-    {
-        return Err(HostError::Contract(
-            "a live account's market has no Shadow account",
-        ));
-    }
     if held
         .iter()
         .any(|taken| taken.key.account_id() == account.key.account_id())
@@ -3871,9 +3933,6 @@ impl Runner {
                 "every axis of the trial provenance is stated",
             ));
         }
-        if config.accounts.is_empty() {
-            return Err(HostError::Contract("the runner needs an account"));
-        }
         if config.quote_max_age_ns <= 0 {
             return Err(HostError::Contract("the quote tolerance must be positive"));
         }
@@ -3905,20 +3964,19 @@ impl Runner {
             let admitted = paper_account(&accounts, account, config.quote_max_age_ns)?;
             accounts.push(admitted);
         }
+        // A market's feeds may come before its account: a paper account's ledger opens at the
+        // broker's first usable deposit (`Runner::admit_paper`), after the boot.
+        for account in &accounts {
+            markets.insert(account.key.market().code());
+        }
         let mut daily_markets = BTreeSet::new();
         for feed in &config.daily_feeds {
-            if !markets.contains(feed.market.code()) {
-                return Err(HostError::Contract("a daily feed's market has no account"));
-            }
             if !daily_markets.insert(feed.market.code()) {
                 return Err(HostError::Contract("one daily feed per market"));
             }
         }
         let mut tail_markets = BTreeSet::new();
         for tail in &config.tails {
-            if !markets.contains(tail.market.code()) {
-                return Err(HostError::Contract("a tail's market has no account"));
-            }
             if TailTape::of(tail.timeframe).is_none() {
                 return Err(HostError::Contract("a tail follows an S1 or an M1 tape"));
             }
@@ -3958,10 +4016,17 @@ impl Runner {
             BootInputs::load(&config.boot.bytes, &config.boot.sha256).map_err(composition)?;
         let queue_capacity = boot.config().queue_capacity;
         let mut bars = BarStore::from_capabilities(&capabilities);
-        // One calendar per market: a paper account trades its Shadow account's.
-        for account in accounts.iter().filter(|account| account.is_shadow()) {
+        // One calendar per market: of its accounts and of its feeds (an account admitted later
+        // trades a market its feeds already follow).
+        let calendar_markets: BTreeSet<MarketId> = accounts
+            .iter()
+            .map(|account| account.key.market())
+            .chain(config.daily_feeds.iter().map(|feed| feed.market))
+            .chain(config.tails.iter().map(|tail| tail.market))
+            .collect();
+        for market in &calendar_markets {
             bars = bars
-                .with_calendar(boot.calendar_handle(account.key.market()))
+                .with_calendar(boot.calendar_handle(*market))
                 .map_err(composition)?;
         }
         for (timeframe, depth) in lane_depths(&active)
@@ -4329,7 +4394,11 @@ impl Runner {
 
         trace("sources");
         let scan = restore_scan(&active, &capabilities, &state)?;
-        let manage = restore_manage(&active, &state)?;
+        let planned: BTreeSet<String> = accounts
+            .iter()
+            .map(|account| account.key.account_id().to_owned())
+            .collect();
+        let manage = restore_manage(&active, &state, &planned)?;
         if let Some(checkpoint) = &carry.checkpoint {
             config.inputs.resume(checkpoint)?;
         }
@@ -4355,11 +4424,7 @@ impl Runner {
         // tick's probe reads it again and reports why
         // (`REFERENCE_NOT_READ`).
         let mut grades = GradeBook::default();
-        let markets: Vec<MarketId> = accounts
-            .iter()
-            .filter(|a| a.is_shadow())
-            .map(|a| a.key.market())
-            .collect();
+        let markets: Vec<MarketId> = calendar_markets.iter().copied().collect();
         if let Some(root) = &config.derivations.analysis_lake {
             let mut book = ReferenceBook::from_lake(root.clone());
             let _reported_by_the_first_probe = book.refresh(&markets, now.unix_ns);
@@ -4460,8 +4525,10 @@ impl Runner {
         let rest_coverage =
             super::rest_coverage::RestCoverageBook::from_lake(config.lake_root.clone());
         let kr_flow = super::kr_flow::KrFlowBook::from_lake(config.lake_root.clone());
+        let quote_max_age_ns = config.quote_max_age_ns;
         let mut runner = Runner {
             accounts,
+            quote_max_age_ns,
             release_identity: config.release_identity,
             mode: config.mode,
             trial: config.trial,
@@ -4575,7 +4642,12 @@ impl Runner {
             intraday_seeded: BTreeMap::new(),
             intraday_drain_due: false,
             gate_preview: None,
+            daily_loss_ppm: DAILY_LOSS_LIMIT_PPM,
+            loss_since: std::sync::Mutex::new(BTreeMap::new()),
         };
+        runner
+            .manage
+            .set_primary_accounts(primary_accounts(&runner.accounts));
         trace("restore");
         runner.warm_daily(earlier, &daily_generations, window)?;
         trace("warm_daily");
@@ -4588,6 +4660,7 @@ impl Runner {
         trace("intraday_seed");
         runner.adopt_runs(&state, &carry, &openings, now)?;
         runner.release_unplanned(&openings, now)?;
+        runner.retire_orphans(now)?;
         host.note_state_recovered(now)?;
         trace("recovered");
         Ok(runner)
@@ -4985,6 +5058,51 @@ impl Runner {
         Ok(())
     }
 
+    /// Owner 2026-10-21 (Shadow removed): an open candidate whose entry is an order or a
+    /// position no managed lot carries — the retired Shadow account's, whose lots this runner
+    /// no longer restores ([`restore_manage`]) — has nothing left to move it. An `ORDER_PENDING`
+    /// one goes back to `WATCH` ([`ACCOUNT_RETIRED`]: its market's primary account plans it at
+    /// its next trigger); an `ACTIVE` one closes `LOT_CLOSED` (its position was the retired
+    /// book's). The moves commit with the first tick, as `release_unplanned`'s do.
+    fn retire_orphans(&mut self, now: Time) -> Result<()> {
+        let held: BTreeSet<String> = self
+            .manage
+            .lots()
+            .filter(|lot| !lot.state().phase().is_terminal())
+            .map(|lot| lot.memory().candidate_id().as_str().to_owned())
+            .collect();
+        let orphans: Vec<(CandidateId, EntryState)> = self
+            .scan
+            .candidates()
+            .iter()
+            .filter(|record| record.is_open() && !held.contains(record.id().as_str()))
+            .filter_map(|record| match record.entry() {
+                Some(state @ (EntryState::OrderPending | EntryState::Active)) => {
+                    Some((record.id().clone(), state))
+                }
+                _ => None,
+            })
+            .collect();
+        if orphans.is_empty() {
+            return Ok(());
+        }
+        let at = decision_pit(now.unix_ns)?;
+        for (candidate, state) in orphans {
+            let moved = match state {
+                EntryState::OrderPending => self
+                    .scan
+                    .release_order(&candidate, ACCOUNT_RETIRED, at)
+                    .map(|_| ()),
+                _ => self
+                    .scan
+                    .close_candidate(&candidate, CandidateTerminalReason::LotClosed, at)
+                    .map(|_| ()),
+            };
+            moved.map_err(|error| composition(format!("{}: {error}", error.code())))?;
+        }
+        Ok(())
+    }
+
     // ── observation ──────────────────────────────────────────────────────────
 
     /// The market an instrument trades on: the market of the views it arrived
@@ -5006,13 +5124,19 @@ impl Runner {
         }
     }
 
-    /// The markets the runner trades: its Shadow accounts', one each.
+    /// The markets the runner trades: its accounts', one each.
     fn markets_traded(&self) -> Vec<MarketId> {
         self.accounts
             .iter()
-            .filter(|account| account.is_shadow())
             .map(|account| account.key.market())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
             .collect()
+    }
+
+    /// Whether `account_id` is its market's primary account ([`primary_accounts`]).
+    fn is_primary_account(&self, account_id: &str) -> bool {
+        primary_accounts(&self.accounts).contains(account_id)
     }
 
     /// The account labelled `account_id`.
@@ -5053,17 +5177,11 @@ impl Runner {
         account: RunnerPaperAccount,
         now: Time,
     ) -> Result<()> {
-        let quote_max_age_ns = self
-            .accounts
-            .iter()
-            .find(|held| held.is_shadow() && held.key.market() == account.key.market())
-            .map(|held| held.policy.quote_max_age_ns)
-            .ok_or(HostError::Contract(
-                "a paper account's market has no Shadow account",
-            ))?;
-        let admitted = paper_account(&self.accounts, account, quote_max_age_ns)?;
+        let admitted = paper_account(&self.accounts, account, self.quote_max_age_ns)?;
         host.capital_view(&admitted.key, now)?;
         self.accounts.push(admitted);
+        self.manage
+            .set_primary_accounts(primary_accounts(&self.accounts));
         Ok(())
     }
 
@@ -5085,17 +5203,11 @@ impl Runner {
         account: RunnerLiveAccount,
         now: Time,
     ) -> Result<()> {
-        let quote_max_age_ns = self
-            .accounts
-            .iter()
-            .find(|held| held.is_shadow() && held.key.market() == account.key.market())
-            .map(|held| held.policy.quote_max_age_ns)
-            .ok_or(HostError::Contract(
-                "a live account's market has no Shadow account",
-            ))?;
-        let admitted = live_account(&self.accounts, account, quote_max_age_ns)?;
+        let admitted = live_account(&self.accounts, account, self.quote_max_age_ns)?;
         host.capital_view(&admitted.key, now)?;
         self.accounts.push(admitted);
+        self.manage
+            .set_primary_accounts(primary_accounts(&self.accounts));
         Ok(())
     }
 
@@ -5323,6 +5435,82 @@ impl Runner {
             order_ref: row.order_ref().map(str::to_owned),
         };
         NoTradeRecord::new(draft).unwrap_or(row)
+    }
+
+    /// The daily loss limit from now on, ppm of the account's last close (owner 2026-10-21:
+    /// 10 %, [`DAILY_LOSS_LIMIT_PPM`]); 0 turns it off ([`Runner::daily_loss_hold`]).
+    pub fn set_daily_loss_limit(&mut self, ppm: i64) {
+        self.daily_loss_ppm = ppm.max(0);
+    }
+
+    /// The account's daily loss hold (owner 2026-10-21, "하루 손실한도는 전체 시드의 10프로"):
+    /// once its capital base ([`capital_base`]: cash, reservations and holdings at their marks)
+    /// is `daily_loss_ppm` or more below its last session close's marked value (`runtime_nav_point`;
+    /// the book at cost when the close was not valued), its automatic new risk stops for the rest
+    /// of the session — the reason names the loss — until a person's resume after the breach
+    /// (the desk's 자동매매 ON: `RESUME_NEW_RISK`). Exits never read it. `None` = no hold: the
+    /// limit off, a Shadow account, no close yet, or a capital base that cannot be stated.
+    fn daily_loss_hold(
+        &self,
+        host: &HostService,
+        account: &Account,
+        view: &CapitalView,
+        now: Time,
+    ) -> Result<Option<String>> {
+        if self.daily_loss_ppm <= 0 || account.is_shadow() {
+            return Ok(None);
+        }
+        let id = account.key.account_id();
+        let today = local_date(account.key.market(), now.unix_ns);
+        let Some((nav, book)) = host.nav_close_before(id, &today.to_string())? else {
+            return Ok(None);
+        };
+        let opening = nav
+            .as_deref()
+            .and_then(|value| decimal_at_scale(value, view.scale))
+            .unwrap_or_else(|| i128::from(book));
+        let marks = self.marked_holdings(view, now.unix_ns);
+        let Some(base) = capital_base(view, &marks) else {
+            return Ok(None);
+        };
+        if opening <= 0 {
+            return Ok(None);
+        }
+        let loss = opening.saturating_sub(i128::from(base.raw()));
+        let breached = loss > 0
+            && loss.saturating_mul(1_000_000)
+                >= opening.saturating_mul(i128::from(self.daily_loss_ppm));
+        let since_ns = {
+            let mut held = self
+                .loss_since
+                .lock()
+                .map_err(|_| HostError::Contract("the daily loss record is poisoned"))?;
+            match held.get(id).filter(|(day, _)| *day == today) {
+                Some((_, at)) => *at,
+                None if breached => {
+                    held.insert(id.to_owned(), (today, now.unix_ns));
+                    now.unix_ns
+                }
+                None => return Ok(None),
+            }
+        };
+        if let Some((changed, paused)) = host.control_changed_at(id)?
+            && changed > since_ns
+            && !paused
+        {
+            return Ok(None);
+        }
+        let pct = |raw: i128| raw.saturating_mul(10_000) / opening.max(1);
+        let loss_bp = pct(loss.max(0));
+        Ok(Some(format!(
+            "{DAILY_LOSS_LIMIT}: 오늘 손실 {}.{:02}% ≥ 한도 {}% (전 종가 {} → 지금 {}, 단위 10^-{}) — 자동매매 ON 누르면 재개",
+            loss_bp / 100,
+            loss_bp % 100,
+            self.daily_loss_ppm / 10_000,
+            opening,
+            base.raw(),
+            view.scale
+        )))
     }
 
     /// Turns the gate preview (`gate_preview.rs`) on — at most once per
@@ -6742,8 +6930,12 @@ impl Runner {
         // moved one: what a paper account's planner judges its drafts and
         // starters against, so the Shadow account's answer to a trigger
         // (ordered, released) never decides whether a paper account sees it.
-        let triggered = (decides && self.accounts.iter().any(|account| !account.is_shadow()))
-            .then(|| self.scan.candidates().clone());
+        let triggered = (decides
+            && self
+                .accounts
+                .iter()
+                .any(|account| !self.is_primary_account(account.key.account_id())))
+        .then(|| self.scan.candidates().clone());
         plan_part(&mut report, "tick.plan.holds_clone");
 
         // ⑥½ starter lots (`STRATEGY.md` §5-2): a scenario that ended takes its
@@ -10335,6 +10527,7 @@ impl Runner {
     /// the tick commits at.
     fn read_accounts(&self, host: &HostService, now: Time) -> Result<Vec<AccountRead>> {
         let mut reads = Vec::with_capacity(self.accounts.len());
+        let primary = primary_accounts(&self.accounts);
         for account in &self.accounts {
             let mut view = host.capital_view(&account.key, now)?;
             let (new_risk, order_capable) = if account.is_shadow() {
@@ -10355,6 +10548,12 @@ impl Runner {
                     .then(|| host.live_off(account.key.account_id()))
                     .flatten();
                 (off.map_or(cash, Err), capable)
+            };
+            let new_risk = match new_risk {
+                Ok(()) => self
+                    .daily_loss_hold(host, account, &view, now)?
+                    .map_or(Ok(()), Err),
+                held => held,
             };
             // A live account's caps (lead 6e 10-14): the per-order cap, and what the day's
             // cap leaves of its live BUYs handed off today — the venue's measure.
@@ -10382,6 +10581,7 @@ impl Runner {
                 new_risk,
                 order_capable,
                 venue: account.venue,
+                primary: primary.contains(account.key.account_id()),
             });
         }
         Ok(reads)
@@ -11813,7 +12013,9 @@ impl Runner {
     fn account_of(&self, market: MarketId) -> Option<String> {
         self.accounts
             .iter()
-            .find(|account| account.is_shadow() && account.key.market() == market)
+            .find(|account| {
+                account.key.market() == market && self.is_primary_account(account.key.account_id())
+            })
             .map(|account| account.key.account_id().to_owned())
     }
 
@@ -12679,6 +12881,9 @@ impl Runner {
             let account = read.key.account_id().to_owned();
             let market = read.key.market();
             let shadow = read.is_shadow();
+            // The market's primary account moves the candidates (Shadow's role until 10-21).
+            let follows = read.primary;
+            let suffix = account_suffix(&account, read.mode);
             let mut mine: Vec<EntryIntentDraft> = Vec::new();
             for draft in entries.drafts {
                 let candidate = &draft.candidate_id;
@@ -12702,7 +12907,7 @@ impl Runner {
                 // at that tick already: judged once, never again — but for its own
                 // lapsed-truth retry (RUNNER-LOOP-1020 A4; a pass draft's retry is
                 // the planning pass's, `Runner::mark_pass_judged`).
-                if !shadow
+                if !follows
                     && draft_decided_at(draft).is_some_and(|decided| decided < now_ns)
                     && !self
                         .paper_truth_lapsed
@@ -12776,7 +12981,7 @@ impl Runner {
                     .and_then(|hold| hold.view.clone())
                     .or_else(|| {
                         // A paper retry's own view (RUNNER-LOOP-1020 A4).
-                        (!shadow)
+                        (!follows)
                             .then(|| {
                                 self.paper_truth_lapsed
                                     .get(&(account.clone(), draft.candidate_id.as_str().to_owned()))
@@ -12870,7 +13075,7 @@ impl Runner {
             // The market's part every score supply reads (FEAT-SCORE-READINGS, design §11 ①).
             self.score_market_sources(&mut sources, market, now_ns);
             let candidates = match entries.triggered {
-                Some(triggered) if !shadow => triggered,
+                Some(triggered) if !follows => triggered,
                 _ => self.scan.candidates(),
             };
             // The setup pairs' open lots of this account — this tick's earlier
@@ -12894,7 +13099,7 @@ impl Runner {
             let gates = GateInput {
                 judgment: self.scan.judgment(),
                 sources: &sources,
-                holds: shadow.then_some(&holds),
+                holds: follows.then_some(&holds),
             };
             let marks = self.marked_holdings(&view, now_ns);
             // A live account's day of new risk as this tick's management adds left it: they
@@ -12998,7 +13203,7 @@ impl Runner {
                     self.seq = seq;
                     batches
                 }
-                Err(error) if !shadow => {
+                Err(error) if !follows => {
                     let candidates = mine
                         .iter()
                         .map(|draft| &draft.candidate_id)
@@ -13053,7 +13258,7 @@ impl Runner {
                     format!("{account} {candidate}: {condition}"),
                 );
             }
-            if !shadow {
+            if !follows {
                 self.paper_entries(&account, market, &mine, batch, &last, at, gathered, report)?;
                 self.apply_starters(read, starts, &last, at, gathered, report)?;
                 continue;
@@ -13110,7 +13315,8 @@ impl Runner {
                 // the tick's (`plan::draft_decided_at`).
                 let Some(draft) = mine.iter().find(|draft| {
                     draft_decided_at(draft).is_some_and(|decided| {
-                        entry_intent_id(&draft.candidate_id, decided) == intent_id
+                        format!("{}{suffix}", entry_intent_id(&draft.candidate_id, decided))
+                            == intent_id
                     })
                 }) else {
                     report.refuse("plan", "PLAN_WITHOUT_DRAFT", &intent_id);
@@ -13781,7 +13987,7 @@ impl Runner {
                     .starter_lot_of(&draft.candidate_id, account)
                     .is_some()
                 {
-                    mains.push((account.to_owned(), read.is_shadow(), draft.clone()));
+                    mains.push((account.to_owned(), read.primary, draft.clone()));
                 }
             }
         }
@@ -14015,6 +14221,7 @@ impl Runner {
     ) -> Result<(Vec<StarterDraft>, BTreeSet<String>)> {
         let key = &read.key;
         let shadow = read.is_shadow();
+        let follows = read.primary;
         let account = key.account_id().to_owned();
         let market = key.market();
         let now_ns = at.decision_at_ns();
@@ -14025,7 +14232,7 @@ impl Runner {
         // A paper account waits on the candidates as the scan left them, and
         // starts only what its tradable list holds.
         let registry = match triggered {
-            Some(triggered) if !shadow => triggered,
+            Some(triggered) if !follows => triggered,
             _ => self.scan.candidates(),
         };
         let records: Vec<(CandidateId, ScenarioEnvelope)> = registry
@@ -14245,7 +14452,7 @@ impl Runner {
         gathered: &mut Gathered,
         report: &mut TickReport,
     ) -> Result<()> {
-        let shadow = read.is_shadow();
+        let shadow = read.primary;
         let account = read.key.account_id().to_owned();
         let market = read.key.market();
         if shadow {
@@ -14571,11 +14778,33 @@ impl Runner {
                 gathered,
                 report,
             );
+            // 자동매매 OFF (a pause) and the daily loss hold withdraw the account's automatic
+            // resting buys and hold its automatic adds, as a scoped kill of each automatic
+            // strategy it holds would (owner 2026-10-21); a person's lots are untouched.
+            let mut scopes = read.view.kill_scopes.clone();
+            let held = read
+                .new_risk
+                .as_ref()
+                .err()
+                .is_some_and(|why| why.starts_with(DAILY_LOSS_LIMIT));
+            if read.view.paused || held {
+                scopes.extend(
+                    self.manage
+                        .lots()
+                        .filter(|lot| {
+                            lot.account().account_id() == account
+                                && !lot.state().phase().is_terminal()
+                        })
+                        .map(|lot| lot.state().pin().management_owner_strategy().to_owned())
+                        .filter(|strategy| strategy != super::human::HUMAN_MANUAL)
+                        .map(|strategy| format!("STRATEGY:{strategy}")),
+                );
+            }
             let mut seq = self.seq;
             let result = self.manage.on_kill_scoped(
                 &account,
                 read.view.kill.blocks_new_risk(),
-                &read.view.kill_scopes,
+                &scopes,
                 &mut seq,
                 at,
             );
@@ -15998,7 +16227,14 @@ impl Runner {
         self.resync_due = true;
         let state = host.runner_state()?;
         self.scan = restore_scan(&self.active, &self.capabilities, &state)?;
-        self.manage = restore_manage(&self.active, &state)?;
+        let planned: BTreeSet<String> = self
+            .accounts
+            .iter()
+            .map(|account| account.key.account_id().to_owned())
+            .collect();
+        self.manage = restore_manage(&self.active, &state, &planned)?;
+        self.manage
+            .set_primary_accounts(primary_accounts(&self.accounts));
         self.seq = state.issued_seq;
         self.committed_seq = state.issued_seq;
         self.tick_seq = state.last_tick_seq;
@@ -16745,7 +16981,15 @@ fn restore_scan(
 
 /// Management as `state` holds it, its decisions' traces seeded from the `judge_view` rows last
 /// committed (a restarted runner states what was stated until its machines decide again).
-fn restore_manage(active: &ActiveSet, state: &RunnerState) -> Result<ManageRuntime> {
+///
+/// Only the lots of `accounts` — the accounts this runner plans: a lot of an account the
+/// deployment no longer declares (the Shadow accounts, owner 2026-10-21) stays in its rows and is
+/// never managed again; its candidate is retired at boot ([`Runner::retire_orphans`]).
+fn restore_manage(
+    active: &ActiveSet,
+    state: &RunnerState,
+    accounts: &BTreeSet<String>,
+) -> Result<ManageRuntime> {
     let mut manage = ManageRuntime::restore(
         active.members.values().map(|member| &member.verified),
         ManageSnapshot {
@@ -16753,6 +16997,7 @@ fn restore_manage(active: &ActiveSet, state: &RunnerState) -> Result<ManageRunti
             lots: state
                 .positions
                 .iter()
+                .filter(|stored| accounts.contains(&stored.account_id))
                 .map(|stored| LotSnapshot {
                     position_id: stored.position_id.clone(),
                     account_id: stored.account_id.clone(),

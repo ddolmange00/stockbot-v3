@@ -272,10 +272,10 @@ impl Runner {
             let accounts: Vec<(String, bool)> = reads
                 .iter()
                 .filter(|read| read.key.market() == market && read.new_risk.is_ok())
-                .map(|read| (read.key.account_id().to_owned(), read.is_shadow()))
+                .map(|read| (read.key.account_id().to_owned(), read.primary, read.is_shadow()))
                 .collect();
             self.pass_seen.retain(|(account, _), (day, _)| {
-                *day >= date || !accounts.iter().any(|(held, _)| held == account)
+                *day >= date || !accounts.iter().any(|(held, ..)| held == account)
             });
             let mut pass = RestingPass {
                 market: market.code(),
@@ -314,21 +314,22 @@ impl Runner {
                 let waiting = matches!(ranked.entry, Some(EntryState::Watch | EntryState::Armed));
                 let mut needs: BTreeSet<String> = BTreeSet::new();
                 let mut trigger = false;
-                for (account, shadow) in &accounts {
+                for (account, primary, shadow) in &accounts {
                     if self.pass_seen.get(&(account.clone(), id.clone()))
                         == Some(&(date, ranked.revision))
                     {
                         continue;
                     }
-                    if *shadow {
-                        // The Shadow account plans a candidate that waits; one it ordered or
+                    if !*shadow && !self.tradable(account, ranked.id.instrument_id()) {
+                        continue;
+                    }
+                    if *primary {
+                        // The primary account plans a candidate that waits; one it ordered or
                         // holds at its trigger is its own already.
                         if !waiting {
                             continue;
                         }
                         trigger = true;
-                    } else if !self.tradable(account, ranked.id.instrument_id()) {
-                        continue;
                     }
                     needs.insert(account.clone());
                 }
