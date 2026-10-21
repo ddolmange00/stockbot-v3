@@ -852,6 +852,13 @@
         "at": "2023-11-14T22:13:20.000000Z",
         "attribution": "ORDER_ID",
         "blank_reason": null,
+        "candidate_id": null,
+        "candidate_id_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "runtime.sqlite candidate_record",
+          "quality": "행 없음",
+          "text": "결정이 가리키는 후보 i-kr-1-CANDIDATE_TRANSITION 의 기록이 없음"
+        },
         "fee": "50",
         "fill_id": "12ec309884e904dd61b8d120fcf7ac97d842797c1295655a4ddb75d87b4fc6b1",
         "instrument_id": "KR:005930",
@@ -892,6 +899,11 @@
         "at": "2023-11-14T19:13:20.000000Z",
         "blank_reason": null,
         "candidate_id": "KR:035720:W01@1.0.0:base-1:DAYS:1",
+        "entry_state": null,
+        "entry_state_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 준비(SCENARIO_READY) 전 후보 — 진입 상태 없음"
+        },
         "instrument_id": "KR:035720",
         "kind": "CANDIDATE",
         "name": "카카오",
@@ -903,6 +915,7 @@
         "at": "2023-11-14T18:13:20.000000Z",
         "blank_reason": null,
         "candidate_id": "KR:005930:W01@1.0.0:base-1:DAYS:1",
+        "entry_state": "WATCH",
         "instrument_id": "KR:005930",
         "kind": "CANDIDATE",
         "name": "삼성전자",
@@ -914,6 +927,11 @@
         "at": "2023-11-14T17:13:20.000000Z",
         "blank_reason": null,
         "candidate_id": "KR:000660:W01@1.0.0:base-1:DAYS:1",
+        "entry_state": null,
+        "entry_state_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 준비(SCENARIO_READY) 전 후보 — 진입 상태 없음"
+        },
         "instrument_id": "KR:000660",
         "kind": "CANDIDATE",
         "name": "SK하이닉스",
@@ -925,6 +943,7 @@
         "at": "2023-11-14T17:13:20.000000Z",
         "blank_reason": null,
         "candidate_id": "KR:005930:W01@1.0.0:base-1:DAYS:1",
+        "entry_state": "WATCH",
         "instrument_id": "KR:005930",
         "kind": "CANDIDATE",
         "name": "삼성전자",
@@ -936,6 +955,11 @@
         "at": "2023-11-14T16:13:20.000000Z",
         "blank_reason": null,
         "candidate_id": "KR:035720:W01@1.0.0:base-1:DAYS:1",
+        "entry_state": null,
+        "entry_state_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 준비(SCENARIO_READY) 전 후보 — 진입 상태 없음"
+        },
         "instrument_id": "KR:035720",
         "kind": "CANDIDATE",
         "name": "카카오",
@@ -947,6 +971,11 @@
         "at": "2023-11-14T16:13:20.000000Z",
         "blank_reason": null,
         "candidate_id": "KR:000660:W01@1.0.0:base-1:DAYS:1",
+        "entry_state": null,
+        "entry_state_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 준비(SCENARIO_READY) 전 후보 — 진입 상태 없음"
+        },
         "instrument_id": "KR:000660",
         "kind": "CANDIDATE",
         "name": "SK하이닉스",
@@ -958,6 +987,7 @@
         "at": "2023-11-14T16:13:20.000000Z",
         "blank_reason": null,
         "candidate_id": "KR:005930:W01@1.0.0:base-1:DAYS:1",
+        "entry_state": "WATCH",
         "instrument_id": "KR:005930",
         "kind": "CANDIDATE",
         "name": "삼성전자",

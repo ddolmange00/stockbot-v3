@@ -2,134 +2,6 @@
   "data": {
     "external": {
       "authority": "CONTEXT_ONLY",
-      "context_signals": {
-        "authority": "SHADOW_DECISION",
-        "by_judgment": {
-          "ABSTAINED": 1,
-          "APPLIED": 3,
-          "PENDING": 4
-        },
-        "by_quality": {
-          "INSUFFICIENT_COVERAGE": 3,
-          "USABLE": 5
-        },
-        "durable_status": "WRITTEN",
-        "policy_version": "ctx.v3",
-        "row_count": 8,
-        "state": {
-          "as_of": "2026-09-23T02:59:00.000000Z",
-          "as_of_basis": "SECTION",
-          "as_of_date": null,
-          "as_of_date_blank_reason": {
-            "code": "NOT_APPLICABLE",
-            "text": "구획 시각이 일시(as_of)로 실림 — 날짜 칸은 날짜만 쓰는 구획용"
-          },
-          "blank_reason": "구 Python 표면 export 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님",
-          "error_code": null,
-          "error_code_blank_reason": {
-            "code": "NOT_APPLICABLE",
-            "text": "구획 오류 없음 — 오류 코드 없음"
-          },
-          "health": "RETIRED_PRODUCER",
-          "status": "OBSERVED"
-        },
-        "top": [
-          {
-            "aggregate_score": 80.5,
-            "blank_reason": null,
-            "coverage": 0.8,
-            "judged_delta": null,
-            "judged_delta_blank_reason": {
-              "code": "UNJUDGEABLE",
-              "input": "external_context_features rows[].judgment_status",
-              "quality": "판단 대기",
-              "text": "판단 대기(PENDING)인 채로 동결된 행(구 Python 생산자 퇴역) — 반영한 점수 변화 없음"
-            },
-            "judgment_reason": null,
-            "judgment_status": "PENDING",
-            "market": "KR",
-            "name": "유한양행",
-            "quality_status": "USABLE",
-            "symbol": "000100"
-          },
-          {
-            "aggregate_score": 21.5,
-            "blank_reason": null,
-            "coverage": 0.8,
-            "judged_delta": 1.0,
-            "judgment_reason": null,
-            "judgment_status": "APPLIED",
-            "market": "KR",
-            "name": "카카오게임즈",
-            "quality_status": "USABLE",
-            "symbol": "293490"
-          },
-          {
-            "aggregate_score": 71.0,
-            "blank_reason": null,
-            "coverage": 0.8,
-            "judged_delta": 2.0,
-            "judgment_reason": null,
-            "judgment_status": "APPLIED",
-            "market": "KR",
-            "name": "삼성전자",
-            "quality_status": "USABLE",
-            "symbol": "005930"
-          },
-          {
-            "aggregate_score": 64.0,
-            "blank_reason": null,
-            "coverage": 0.8,
-            "judged_delta": -1.0,
-            "judgment_reason": null,
-            "judgment_status": "APPLIED",
-            "market": "US",
-            "name": "애플",
-            "quality_status": "USABLE",
-            "symbol": "AAPL"
-          },
-          {
-            "aggregate_score": 38.0,
-            "blank_reason": null,
-            "coverage": 0.8,
-            "judged_delta": null,
-            "judged_delta_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "판단 기권(ABSTAINED) — 반영한 점수 변화 없음"
-            },
-            "judgment_reason": null,
-            "judgment_status": "ABSTAINED",
-            "market": "KR",
-            "name": "SK하이닉스",
-            "quality_status": "USABLE",
-            "symbol": "000660"
-          },
-          {
-            "aggregate_score": 55.0,
-            "blank_reason": "종목명 사전에 999999 없음",
-            "coverage": 0.8,
-            "judged_delta": null,
-            "judged_delta_blank_reason": {
-              "code": "UNJUDGEABLE",
-              "input": "external_context_features rows[].judgment_status",
-              "quality": "판단 대기",
-              "text": "판단 대기(PENDING)인 채로 동결된 행(구 Python 생산자 퇴역) — 반영한 점수 변화 없음"
-            },
-            "judgment_reason": null,
-            "judgment_status": "PENDING",
-            "market": "KR",
-            "name": null,
-            "name_blank_reason": {
-              "code": "UNJUDGEABLE",
-              "input": "종목명 사전(유니버스 마스터·심볼 사전)",
-              "quality": "사전에 없음",
-              "text": "종목명 사전에 999999 없음"
-            },
-            "quality_status": "INSUFFICIENT_COVERAGE",
-            "symbol": "999999"
-          }
-        ]
-      },
       "night_products": {
         "source": "binance+hyperliquid+yahoo+kis",
         "state": {
@@ -189,12 +61,6 @@
           "status": "OBSERVED"
         },
         "unmapped_count": 1
-      },
-      "products_ai": {
-        "blank_reason": null,
-        "external_products_summary": "토큰화 삼성전자 perp 가 현물 대비 소폭 프리미엄.",
-        "generated_at": "2026-09-22T23:30:00.000000Z",
-        "model": "gemma3:12b"
       }
     },
     "gap_forecast": {
@@ -3260,56 +3126,6 @@
           "session_date": "2026-09-22"
         }
       }
-    },
-    "session_summary": {
-      "ai": {
-        "generated_at": "2026-09-22T23:30:00.000000Z",
-        "kst_date": "2026-09-23",
-        "model": "gemma3:12b"
-      },
-      "blank_reason": "구 Python 표면 export 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님 · 퇴역 구획에 자체 시각 없음 — export·수집기 컷오프 시각은 이 구획의 관측 시각이 아님",
-      "caveats": "야간선물 세션 종료로 개장 전 신호 제한.",
-      "flow_summary": "외국인 5일 누적 순매수.",
-      "market_thesis": "반도체 주도 속 외국인 순매수 지속.",
-      "state": {
-        "as_of": null,
-        "as_of_basis": null,
-        "as_of_basis_blank_reason": {
-          "code": "UNJUDGEABLE",
-          "input": "표면 export 구획 as_of",
-          "quality": "시각으로 쓰지 못함",
-          "text": "구 Python 표면 export 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님 · 퇴역 구획에 자체 시각 없음 — export·수집기 컷오프 시각은 이 구획의 관측 시각이 아님"
-        },
-        "as_of_blank_reason": {
-          "code": "UNJUDGEABLE",
-          "input": "표면 export 구획 as_of",
-          "quality": "시각으로 쓰지 못함",
-          "text": "구 Python 표면 export 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님 · 퇴역 구획에 자체 시각 없음 — export·수집기 컷오프 시각은 이 구획의 관측 시각이 아님"
-        },
-        "as_of_date": null,
-        "as_of_date_blank_reason": {
-          "code": "UNJUDGEABLE",
-          "input": "표면 export 구획 as_of",
-          "quality": "시각으로 쓰지 못함",
-          "text": "구 Python 표면 export 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님 · 퇴역 구획에 자체 시각 없음 — export·수집기 컷오프 시각은 이 구획의 관측 시각이 아님"
-        },
-        "blank_reason": "구 Python 표면 export 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님 · 퇴역 구획에 자체 시각 없음 — export·수집기 컷오프 시각은 이 구획의 관측 시각이 아님",
-        "error_code": null,
-        "error_code_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "구획 오류 없음 — 오류 코드 없음"
-        },
-        "health": "RETIRED_PRODUCER",
-        "status": null,
-        "status_blank_reason": {
-          "code": "UNJUDGEABLE",
-          "input": "표면 export 구획",
-          "quality": "값 없음",
-          "text": "export 가 이 구획에 status 를 싣지 않음"
-        }
-      },
-      "status": "LIVE",
-      "us_impact_on_kr": "미 기술주 강세가 국내 반도체에 우호적."
     }
   },
   "files": [

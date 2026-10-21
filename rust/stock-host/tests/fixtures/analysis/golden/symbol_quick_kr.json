@@ -452,10 +452,6 @@
       }
     },
     "lead_disclosure": {
-      "ai_note": null,
-      "ai_note_blank_reason": {
-        "ref": "r4"
-      },
       "at": null,
       "at_blank_reason": {
         "code": "NOT_APPLICABLE",

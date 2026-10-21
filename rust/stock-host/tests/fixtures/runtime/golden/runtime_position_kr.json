@@ -705,6 +705,13 @@
       {
         "attribution": "ORDER_ID",
         "blank_reason": null,
+        "candidate_id": null,
+        "candidate_id_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "runtime.sqlite candidate_record",
+          "quality": "행 없음",
+          "text": "결정이 가리키는 후보 i-kr-1-CANDIDATE_TRANSITION 의 기록이 없음"
+        },
         "fee": "50",
         "fill_id": "12ec309884e904dd61b8d120fcf7ac97d842797c1295655a4ddb75d87b4fc6b1",
         "instrument_id": "KR:005930",

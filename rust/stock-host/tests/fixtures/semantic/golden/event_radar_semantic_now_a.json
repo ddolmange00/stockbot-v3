@@ -1,31 +1,7 @@
 {
   "data": {
-    "ai_notes": {
-      "blank_reason": null,
-      "generated_at": "2026-09-22T23:30:00.000000Z",
-      "kr_news_notes": [
-        {
-          "implication": "외국인 수급 개선 신호",
-          "title": "코스피, 외국인 매수에 2650선 회복"
-        }
-      ],
-      "model": "gemma3:12b",
-      "news_notes": [
-        {
-          "headline": "Fed holds rates, signals patience",
-          "kr_impact": "원화 강세 요인",
-          "why_matters": "금리 동결로 위험자산 부담 완화"
-        }
-      ],
-      "ownership_summary": "삼성전자 임원 매수 1건."
-    },
     "items": [
       {
-        "ai_note": null,
-        "ai_note_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "AI 메모는 뉴스 제목에만 붙음 — 인물 원문은 원문 AI 해석(interpretation)"
-        },
         "at": "2026-09-23T18:00:00.000000Z",
         "blank_reason": null,
         "classification": {
@@ -217,13 +193,6 @@
         "type": "FIGURE"
       },
       {
-        "ai_note": {
-          "basis": "TITLE_ONLY",
-          "generated_at": "2026-09-22T23:30:00.000000Z",
-          "kr_impact": "원화 강세 요인",
-          "model": "gemma3:12b",
-          "text": "금리 동결로 위험자산 부담 완화"
-        },
         "at": "2026-09-23T08:00:00.000000Z",
         "blank_reason": null,
         "classification": null,
@@ -446,15 +415,8 @@
         "type": "NEWS"
       },
       {
-        "ai_note": null,
-        "ai_note_blank_reason": {
-          "code": "UNJUDGEABLE",
-          "input": "interpretation news_notes",
-          "quality": "메모 없음",
-          "text": "해석 브리핑의 기사 메모(news_notes)에 이 제목 없음 — AI 메모 없음"
-        },
         "at": "2026-09-23T07:00:00.000000Z",
-        "blank_reason": "https 아닌 원문 URL 은 싣지 않음 · 이 기사의 AI 메모 없음 · 기사 본문 미수집 — https 아닌 원문 주소",
+        "blank_reason": "https 아닌 원문 URL 은 싣지 않음 · 기사 본문 미수집 — https 아닌 원문 주소",
         "classification": null,
         "classification_blank_reason": {
           "code": "NOT_APPLICABLE",
@@ -516,12 +478,6 @@
         "type": "NEWS"
       },
       {
-        "ai_note": {
-          "basis": "TITLE_ONLY",
-          "generated_at": "2026-09-22T23:30:00.000000Z",
-          "model": "gemma3:12b",
-          "text": "외국인 수급 개선 신호"
-        },
         "at": "2026-09-23T02:20:00.000000Z",
         "blank_reason": null,
         "classification": {
@@ -756,11 +712,6 @@
         "type": "NEWS"
       },
       {
-        "ai_note": null,
-        "ai_note_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "AI 메모는 뉴스 제목에만 붙음 — 지분 공시는 사실 행"
-        },
         "at": "2026-09-22T20:05:12.000000Z",
         "blank_reason": null,
         "classification": {
@@ -849,11 +800,6 @@
         "type": "OWNERSHIP"
       },
       {
-        "ai_note": null,
-        "ai_note_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "AI 메모는 뉴스 제목에만 붙음 — 지분 공시는 사실 행"
-        },
         "at": null,
         "at_blank_reason": {
           "code": "NOT_APPLICABLE",
@@ -946,11 +892,6 @@
         "type": "OWNERSHIP"
       },
       {
-        "ai_note": null,
-        "ai_note_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "AI 메모는 뉴스 제목에만 붙음 — 지분 공시는 사실 행"
-        },
         "at": null,
         "at_blank_reason": {
           "code": "NOT_APPLICABLE",
@@ -1039,15 +980,8 @@
         "type": "OWNERSHIP"
       },
       {
-        "ai_note": null,
-        "ai_note_blank_reason": {
-          "code": "UNJUDGEABLE",
-          "input": "interpretation kr_news_notes",
-          "quality": "메모 없음",
-          "text": "해석 브리핑의 기사 메모(kr_news_notes)에 이 제목 없음 — AI 메모 없음"
-        },
         "at": "2026-09-22T07:05:00.000000Z",
-        "blank_reason": "이 기사의 AI 메모 없음 · 기사 본문 미수집 — news.example.com robots.txt 가 수집을 허용하지 않음",
+        "blank_reason": "기사 본문 미수집 — news.example.com robots.txt 가 수집을 허용하지 않음",
         "classification": {
           "category_label": "환율",
           "form_label": null,
@@ -1379,23 +1313,6 @@
           "text": "산출물을 읽음 — 오류 없음, 오류 코드 없음"
         },
         "health": "LIVE",
-        "status": "OBSERVED"
-      },
-      "watchlist_disclosures": {
-        "as_of": "2026-09-23T02:55:00.000000Z",
-        "as_of_basis": "SECTION",
-        "as_of_date": null,
-        "as_of_date_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "구획 시각이 일시(as_of)로 실림 — 날짜 칸은 날짜만 쓰는 구획용"
-        },
-        "blank_reason": "구 Python 관심종목 공시 수집 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님",
-        "error_code": null,
-        "error_code_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "구획 오류 없음 — 오류 코드 없음"
-        },
-        "health": "RETIRED_PRODUCER",
         "status": "OBSERVED"
       }
     },

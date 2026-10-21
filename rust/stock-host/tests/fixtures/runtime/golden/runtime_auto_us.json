@@ -778,6 +778,11 @@
         "at": "2023-11-14T20:13:20.000000Z",
         "blank_reason": null,
         "candidate_id": "US:AMZN:W01@1.0.0:base-1:DAYS:1",
+        "entry_state": null,
+        "entry_state_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 준비(SCENARIO_READY) 전 후보 — 진입 상태 없음"
+        },
         "instrument_id": "US:AMZN",
         "kind": "CANDIDATE",
         "name": "Amazon.com, Inc.",
@@ -813,6 +818,7 @@
         "at": "2023-11-14T18:13:20.000000Z",
         "blank_reason": null,
         "candidate_id": "US:AAPL:W01@1.0.0:base-1:DAYS:1",
+        "entry_state": "WATCH",
         "instrument_id": "US:AAPL",
         "kind": "CANDIDATE",
         "name": "애플",
@@ -824,6 +830,7 @@
         "at": "2023-11-14T17:13:20.000000Z",
         "blank_reason": null,
         "candidate_id": "US:AAPL:W01@1.0.0:base-1:DAYS:1",
+        "entry_state": "WATCH",
         "instrument_id": "US:AAPL",
         "kind": "CANDIDATE",
         "name": "애플",
@@ -835,6 +842,11 @@
         "at": "2023-11-14T16:13:20.000000Z",
         "blank_reason": null,
         "candidate_id": "US:AMZN:W01@1.0.0:base-1:DAYS:1",
+        "entry_state": null,
+        "entry_state_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 준비(SCENARIO_READY) 전 후보 — 진입 상태 없음"
+        },
         "instrument_id": "US:AMZN",
         "kind": "CANDIDATE",
         "name": "Amazon.com, Inc.",
@@ -846,6 +858,11 @@
         "at": "2023-11-14T16:13:20.000000Z",
         "blank_reason": null,
         "candidate_id": "US:MSFT:W01@1.0.0:base-1:DAYS:1",
+        "entry_state": null,
+        "entry_state_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "시나리오 준비(SCENARIO_READY) 전 후보 — 진입 상태 없음"
+        },
         "instrument_id": "US:MSFT",
         "kind": "CANDIDATE",
         "name": "마이크로소프트",
@@ -857,6 +874,7 @@
         "at": "2023-11-14T16:13:20.000000Z",
         "blank_reason": null,
         "candidate_id": "US:AAPL:W01@1.0.0:base-1:DAYS:1",
+        "entry_state": "WATCH",
         "instrument_id": "US:AAPL",
         "kind": "CANDIDATE",
         "name": "애플",

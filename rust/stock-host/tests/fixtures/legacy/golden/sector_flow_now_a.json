@@ -1,45 +1,5 @@
 {
   "data": {
-    "analysis": {
-      "authority": "CONTEXT_ONLY",
-      "data_date": null,
-      "data_date_blank_reason": {
-        "code": "UNJUDGEABLE",
-        "input": "표면 export market_flow_analysis price_date·flow_date",
-        "quality": "기준일 불일치",
-        "text": "섹터 가격일 2026-09-22 ≠ 투자자 수급일 2026-09-19 — 생산자가 두 원천을 한 세션으로 묶지 않음(SOURCE_DATE_MISMATCH), 단일 기준일 없음"
-      },
-      "flow_date": "2026-09-19",
-      "price_date": "2026-09-22",
-      "rows": [],
-      "state": {
-        "as_of": null,
-        "as_of_basis": null,
-        "as_of_basis_blank_reason": {
-          "code": "UNJUDGEABLE",
-          "input": "표면 export 구획 as_of",
-          "quality": "시각으로 쓰지 못함",
-          "text": "구 Python 스캔의 섹터 수급·수급 분석 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님 · 섹터 가격은 2026-09-22, 투자자 수급은 2026-09-19 기준이라 같은 세션의 강세·괴리로 해석하지 않습니다. · 퇴역 구획에 자체 시각 없음 — export·수집기 컷오프 시각은 이 구획의 관측 시각이 아님"
-        },
-        "as_of_blank_reason": {
-          "code": "UNJUDGEABLE",
-          "input": "표면 export 구획 as_of",
-          "quality": "시각으로 쓰지 못함",
-          "text": "구 Python 스캔의 섹터 수급·수급 분석 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님 · 섹터 가격은 2026-09-22, 투자자 수급은 2026-09-19 기준이라 같은 세션의 강세·괴리로 해석하지 않습니다. · 퇴역 구획에 자체 시각 없음 — export·수집기 컷오프 시각은 이 구획의 관측 시각이 아님"
-        },
-        "as_of_date": null,
-        "as_of_date_blank_reason": {
-          "code": "UNJUDGEABLE",
-          "input": "표면 export 구획 as_of",
-          "quality": "시각으로 쓰지 못함",
-          "text": "구 Python 스캔의 섹터 수급·수급 분석 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님 · 섹터 가격은 2026-09-22, 투자자 수급은 2026-09-19 기준이라 같은 세션의 강세·괴리로 해석하지 않습니다. · 퇴역 구획에 자체 시각 없음 — export·수집기 컷오프 시각은 이 구획의 관측 시각이 아님"
-        },
-        "blank_reason": "구 Python 스캔의 섹터 수급·수급 분석 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님 · 섹터 가격은 2026-09-22, 투자자 수급은 2026-09-19 기준이라 같은 세션의 강세·괴리로 해석하지 않습니다. · 퇴역 구획에 자체 시각 없음 — export·수집기 컷오프 시각은 이 구획의 관측 시각이 아님",
-        "error_code": "SECTION_SOURCE_DATE_MISMATCH",
-        "health": "RETIRED_PRODUCER",
-        "status": "SOURCE_DATE_MISMATCH"
-      }
-    },
     "flows": {
       "as_of_session": "2026-09-22",
       "blank_reason": null,
@@ -555,60 +515,6 @@
       "unit_note": "시장 TR 의 수량·금액 단위는 원 명세와 대조하지 못했다(종목 TR 금액 = 백만원 실측). 화면은 검증 전까지 단위 없이 보인다",
       "value_unit": "KIS_TR_PBMN",
       "value_unit_verified": false
-    },
-    "kr_rs": {
-      "asof": null,
-      "asof_blank_reason": {
-        "code": "UNJUDGEABLE",
-        "input": "국장 섹터 RS(구 Python 스캔 sector_rs)",
-        "quality": "생산자 퇴역",
-        "text": "국장 섹터 RS 생산자(구 Python 스캔) 퇴역 — 러너 등급의 섹터 축은 표면이 읽을 산출물로 내보내지 않음(원천 없음)"
-      },
-      "blank_reason": "국장 섹터 RS 생산자(구 Python 스캔) 퇴역 — 러너 등급의 섹터 축은 표면이 읽을 산출물로 내보내지 않음(원천 없음)",
-      "freshness": null,
-      "freshness_blank_reason": {
-        "code": "UNJUDGEABLE",
-        "input": "국장 섹터 RS(구 Python 스캔 sector_rs)",
-        "quality": "생산자 퇴역",
-        "text": "국장 섹터 RS 생산자(구 Python 스캔) 퇴역 — 러너 등급의 섹터 축은 표면이 읽을 산출물로 내보내지 않음(원천 없음)"
-      },
-      "ref_date": null,
-      "ref_date_blank_reason": {
-        "code": "UNJUDGEABLE",
-        "input": "국장 섹터 RS(구 Python 스캔 sector_rs)",
-        "quality": "생산자 퇴역",
-        "text": "국장 섹터 RS 생산자(구 Python 스캔) 퇴역 — 러너 등급의 섹터 축은 표면이 읽을 산출물로 내보내지 않음(원천 없음)"
-      },
-      "sectors": null,
-      "sectors_blank_reason": {
-        "code": "UNJUDGEABLE",
-        "input": "국장 섹터 RS(구 Python 스캔 sector_rs)",
-        "quality": "생산자 퇴역",
-        "text": "국장 섹터 RS 생산자(구 Python 스캔) 퇴역 — 러너 등급의 섹터 축은 표면이 읽을 산출물로 내보내지 않음(원천 없음)"
-      },
-      "state": {
-        "as_of": "2026-09-22T07:10:00.000000Z",
-        "as_of_basis": "SECTION",
-        "as_of_date": null,
-        "as_of_date_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "구획 시각이 일시(as_of)로 실림 — 날짜 칸은 날짜만 쓰는 구획용"
-        },
-        "blank_reason": "구 Python 스캔의 국장 섹터 RS 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님",
-        "error_code": null,
-        "error_code_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "구획 오류 없음 — 오류 코드 없음"
-        },
-        "health": "RETIRED_PRODUCER",
-        "status": null,
-        "status_blank_reason": {
-          "code": "UNJUDGEABLE",
-          "input": "표면 export 구획",
-          "quality": "값 없음",
-          "text": "export 가 이 구획에 status 를 싣지 않음"
-        }
-      }
     },
     "sector_flows": {
       "asof": "2026-09-19T08:00:00.000000Z",

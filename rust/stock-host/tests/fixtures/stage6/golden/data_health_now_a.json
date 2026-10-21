@@ -410,8 +410,7 @@
     "sections": {
       "blank_reason": null,
       "counts": {
-        "LIVE": 1,
-        "RETIRED_PRODUCER": 1
+        "LIVE": 1
       },
       "export_generated_at": "2026-09-25T05:59:00.000000Z",
       "rows": [
@@ -426,18 +425,6 @@
           },
           "health": "LIVE",
           "name": "system"
-        },
-        {
-          "as_of": "2026-09-24T07:00:00.000000Z",
-          "as_of_blank_reason": null,
-          "blank_reason": "원장 낡음",
-          "error_code": null,
-          "error_code_blank_reason": {
-            "code": "NOT_APPLICABLE",
-            "text": "export 가 이 구획에 오류 코드를 싣지 않음 — 상태는 health·blank_reason"
-          },
-          "health": "RETIRED_PRODUCER",
-          "name": "positions"
         }
       ]
     },

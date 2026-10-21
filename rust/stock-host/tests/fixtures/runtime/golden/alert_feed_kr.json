@@ -347,7 +347,8 @@
             "symbol": "005930",
             "text": "악재 공시 · 유상증자결정",
             "tier": 2,
-            "tier_code": "HOLDING_EVENT"
+            "tier_code": "HOLDING_EVENT",
+            "tone": "BAD"
           }
         ],
         "muted": false,
@@ -645,7 +646,8 @@
             "symbol": "035720",
             "text": "공시 · 유상증자결정",
             "tier": 4,
-            "tier_code": "INTEREST"
+            "tier_code": "INTEREST",
+            "tone": "BAD"
           }
         ],
         "muted": false,
@@ -707,7 +709,8 @@
             "symbol": "000660",
             "text": "공시 · 유상증자결정",
             "tier": 4,
-            "tier_code": "INTEREST"
+            "tier_code": "INTEREST",
+            "tone": "BAD"
           }
         ],
         "muted": true,

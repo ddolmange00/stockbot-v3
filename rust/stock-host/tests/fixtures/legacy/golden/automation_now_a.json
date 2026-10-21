@@ -4,30 +4,10 @@
       "KR": {
         "as_of": "2026-09-23T03:00:00.250000Z",
         "as_of_basis": "EXPORT_CUTOFF",
-        "blank_reason": "구 Python 러너 자동매매 요약(러너 요약은 자동매매 페이지 ui.runtime_auto.v1) 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님 · 퇴역 구획에 자체 시각 없음 — export·수집기 컷오프 시각은 이 구획의 관측 시각이 아님 · 체결 원장 2행 판독 불가 — 체결 수에서 제외",
+        "blank_reason": "체결 원장 2행 판독 불가 — 체결 수에서 제외",
         "fill_partition_date": "2026-09-23",
-        "holding_count": null,
-        "holding_count_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "구 Python 러너 자동매매 요약 생산자 퇴역 — 국장 보유·대기·레인은 자동매매 페이지(ui.runtime_auto.v1)"
-        },
-        "lane_counts": null,
-        "lane_counts_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "구 Python 러너 자동매매 요약 생산자 퇴역 — 국장 보유·대기·레인은 자동매매 페이지(ui.runtime_auto.v1)"
-        },
-        "lane_status": null,
-        "lane_status_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "구 Python 러너 자동매매 요약 생산자 퇴역 — 국장 보유·대기·레인은 자동매매 페이지(ui.runtime_auto.v1)"
-        },
         "today_fill_count": 3,
-        "trading_date": "2026-09-23",
-        "waiting_count": null,
-        "waiting_count_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "구 Python 러너 자동매매 요약 생산자 퇴역 — 국장 보유·대기·레인은 자동매매 페이지(ui.runtime_auto.v1)"
-        }
+        "trading_date": "2026-09-23"
       },
       "US": {
         "as_of": "<book mtime>",

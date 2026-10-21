@@ -21,11 +21,6 @@
         "health": "LIVE",
         "items": [
           {
-            "ai_note": null,
-            "ai_note_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
-            },
             "at": null,
             "at_blank_reason": {
               "code": "NOT_APPLICABLE",
@@ -102,11 +97,6 @@
             "type": "DISCLOSURE"
           },
           {
-            "ai_note": null,
-            "ai_note_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
-            },
             "at": null,
             "at_blank_reason": {
               "code": "NOT_APPLICABLE",
@@ -181,11 +171,6 @@
             "type": "DISCLOSURE"
           },
           {
-            "ai_note": null,
-            "ai_note_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
-            },
             "at": null,
             "at_blank_reason": {
               "code": "NOT_APPLICABLE",
@@ -260,11 +245,6 @@
             "type": "DISCLOSURE"
           },
           {
-            "ai_note": null,
-            "ai_note_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
-            },
             "at": null,
             "at_blank_reason": {
               "code": "NOT_APPLICABLE",
@@ -394,11 +374,6 @@
             "type": "DISCLOSURE"
           },
           {
-            "ai_note": null,
-            "ai_note_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
-            },
             "at": null,
             "at_blank_reason": {
               "code": "NOT_APPLICABLE",

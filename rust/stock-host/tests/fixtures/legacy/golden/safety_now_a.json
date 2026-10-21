@@ -20,26 +20,6 @@
         "onset": "2026-09-23T03:00:00.250000Z",
         "onset_basis": "FIRST_SEEN",
         "severity": "warning"
-      },
-      {
-        "as_of": "2026-09-23T03:00:00.250000Z",
-        "as_of_blank_reason": null,
-        "code": "FALLBACK_IN_USE:benchmark_race",
-        "detail": "환율 미확보 — 미장 축(S&P500)이 USD 미환산이라 원화 곡선과 직접 비교 불가",
-        "id": "4f94ec0cbaf4f844",
-        "onset": "2026-09-23T03:00:00.250000Z",
-        "onset_basis": "FIRST_SEEN",
-        "severity": "info"
-      },
-      {
-        "as_of": "2026-09-23T03:00:00.250000Z",
-        "as_of_blank_reason": null,
-        "code": "FALLBACK_IN_USE:watchlist",
-        "detail": "관심종목 1종목의 '현재가'가 실시간이 아니라 마지막 관측값",
-        "id": "0bb2b932f782de53",
-        "onset": "2026-09-23T03:00:00.250000Z",
-        "onset_basis": "FIRST_SEEN",
-        "severity": "info"
       }
     ],
     "blank_reason": null,

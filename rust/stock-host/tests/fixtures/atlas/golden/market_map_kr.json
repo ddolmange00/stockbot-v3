@@ -60,13 +60,22 @@
       "x",
       "y",
       "r",
-      "bot"
+      "bot",
+      "close_change_bp",
+      "close_date"
     ],
     "counts": {
+      "close_change_known": 6,
       "mcap_known": 8,
       "nodes": 9,
       "sector_assigned": 8,
       "sectors": 6
+    },
+    "day_change": {
+      "basis": "D1_LAST_TWO_COMPLETED_CLOSES",
+      "live": "ui.atlas_intraday.v1",
+      "rule": "종목 등락 = 레이크 일봉(D1)의 마지막 두 완료 종가(지금 알 수 있는 것 · 건강한 최신 개정)의 변화율(bp) — 그 마지막 종가의 날짜가 close_date. 원가 종가라 분할·병합일은 그 비율이 섞임. 장 중에는 장중 스윕(ui.atlas_intraday.v1 stocks[].change_bp, 상태 LIVE)이 같은 종목의 오늘 등락",
+      "unit": "bp"
     },
     "funds": [
       {
@@ -94,14 +103,6 @@
     ],
     "funds_blank_reason": null,
     "gaps": [
-      {
-        "field": "day_change",
-        "reason": "오늘 등락 — 전 종목 등락을 내는 생산자가 없음(수집기는 관심 종목만 받고, 일봉 등락 값은 게시되지 않음)"
-      },
-      {
-        "field": "business_relations",
-        "reason": "사업 관계(고객·공급·경쟁·지분) — 관계 그래프를 만드는 생산자가 없음"
-      },
       {
         "field": "market_transmission",
         "reason": "시장 반응 전파 강도 — 일봉 원장 기반 전파를 산출하는 생산자가 없음"
@@ -231,7 +232,9 @@
         389,
         2,
         34,
-        null
+        null,
+        10,
+        "2026-09-24"
       ],
       [
         "000660",
@@ -244,7 +247,9 @@
         -115,
         2,
         66,
-        null
+        null,
+        -42,
+        "2026-09-24"
       ],
       [
         "005380",
@@ -257,7 +262,9 @@
         303,
         2,
         38,
-        null
+        null,
+        0,
+        "2026-09-24"
       ],
       [
         "005930",
@@ -270,7 +277,9 @@
         -309,
         2,
         114,
-        0
+        0,
+        38,
+        "2026-09-24"
       ],
       [
         "035720",
@@ -283,6 +292,8 @@
         141,
         -361,
         23,
+        null,
+        null,
         null
       ],
       [
@@ -296,7 +307,9 @@
         -183,
         67,
         14,
-        null
+        null,
+        45,
+        "2026-09-24"
       ],
       [
         "088980",
@@ -309,6 +322,8 @@
         -193,
         517,
         16,
+        null,
+        null,
         null
       ],
       [
@@ -322,6 +337,8 @@
         143,
         379,
         34,
+        null,
+        null,
         null
       ],
       [
@@ -335,7 +352,9 @@
         -179,
         -514,
         19,
-        null
+        null,
+        61,
+        "2026-09-24"
       ]
     ],
     "sectors": [

@@ -21,11 +21,6 @@
         "health": "LIVE",
         "items": [
           {
-            "ai_note": null,
-            "ai_note_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
-            },
             "at": "2026-09-03T12:03:56.000000Z",
             "blank_reason": null,
             "classification": {
@@ -340,11 +335,6 @@
             "type": "DISCLOSURE"
           },
           {
-            "ai_note": null,
-            "ai_note_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
-            },
             "at": "2026-08-26T20:36:00.000000Z",
             "blank_reason": null,
             "classification": {
@@ -649,11 +639,6 @@
             "type": "DISCLOSURE"
           },
           {
-            "ai_note": null,
-            "ai_note_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
-            },
             "at": "2026-08-26T20:21:19.000000Z",
             "blank_reason": null,
             "classification": {
@@ -954,11 +939,6 @@
             "type": "DISCLOSURE"
           },
           {
-            "ai_note": null,
-            "ai_note_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 공시 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 접수 시각·접수일, 원문 AI 요약은 interpretation.meaning)"
-            },
             "at": "2026-08-17T12:41:33.000000Z",
             "blank_reason": null,
             "classification": {
@@ -1319,11 +1299,6 @@
         "health": "LIVE",
         "items": [
           {
-            "ai_note": null,
-            "ai_note_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
-            },
             "at": "2026-09-22T15:56:00.000000Z",
             "blank_reason": null,
             "classification": null,
@@ -1570,11 +1545,6 @@
             "type": "NEWS"
           },
           {
-            "ai_note": null,
-            "ai_note_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
-            },
             "at": "2026-09-22T15:49:39.000000Z",
             "blank_reason": "기사 본문 미수집 — 허용 목록 밖 발행처(www.paywalled.example)",
             "classification": null,
@@ -1637,11 +1607,6 @@
             "type": "NEWS"
           },
           {
-            "ai_note": null,
-            "ai_note_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
-            },
             "at": "2026-09-22T15:44:09.000000Z",
             "blank_reason": "기사 본문 미수집 — 허용 목록 밖 발행처(www.paywalled.example)",
             "classification": null,
@@ -1704,11 +1669,6 @@
             "type": "NEWS"
           },
           {
-            "ai_note": null,
-            "ai_note_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "분석 정본 기사 행에 없는 칸 — 처음 본 시각·AI 메모·제공자 요약·가격 반응은 이 원천이 내지 않고 이 표면도 계산하지 않음(시점은 게시 시각, 본문 AI 메모는 interpretation)"
-            },
             "at": "2026-09-22T15:43:16.000000Z",
             "blank_reason": "기사 본문 미수집 — 허용 목록 밖 발행처(www.paywalled.example)",
             "classification": null,
