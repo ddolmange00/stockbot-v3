@@ -38,7 +38,7 @@ const WS_OPEN: WsState = {
 const keysOf = (raw: Loose, v: FixtureVariant) => deriveCaution(safety(raw), health(v), WS_OPEN, false).items.map((i) => i.key);
 
 describe('생산자 골든 now_a — 거짓 경보 0', () => {
-  it('항목 = 경보 4(발생 id, §15 D12) · 스냅샷 DEGRADED · 조치 요청 4(id@since), 그 밖에는 없음', () => {
+  it('항목 = 경보 2(발생 id, §15 D12 — 대체 원천 경보는 FIX-1021 B6 에서 지움) · 스냅샷 DEGRADED · 조치 요청 4(id@since), 그 밖에는 없음', () => {
     const raw = safetyRaw('a');
     const alerts = raw.data.alerts as Loose[];
     expect(alerts.map((a) => a.code)).toEqual([
