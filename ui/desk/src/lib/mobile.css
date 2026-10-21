@@ -95,7 +95,15 @@
     text-align: left;
   }
 
-  table.m-stack tr:not(:has(.m-lead)) > :first-child,
+  table.m-stack tr > :first-child {
+    flex: 1 0 100%;
+  }
+
+  /* :has() 를 모르는 브라우저는 이 규칙만 버리고 위 규칙(첫 칸 한 줄)은 남는다 — 쉼표로 묶지 않는다. */
+  table.m-stack tr:has(.m-lead) > :first-child {
+    flex: 0 1 auto;
+  }
+
   table.m-stack .m-lead {
     flex: 1 0 100%;
   }
@@ -126,14 +134,5 @@
   /* 폰에서 뺄 장식 칸(막대 · 눈금) — 같은 값이 옆 칸에 숫자로 있을 때만. */
   .m-hide {
     display: none !important;
-  }
-
-  /* 긴 보조 문장은 두 줄에서 접는다(눌러서 펼치는 값이 아닌 곳만 — 주 값·사유 코드에는 쓰지 않는다). */
-  .m-clamp {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    overflow: hidden;
   }
 }
