@@ -1521,9 +1521,11 @@ impl Rig {
         let config = config(&self.lake, &self.backfilled, &self.fixture);
         let runtime = self.runtime.as_mut().expect("runtime");
         let mut runner = Runner::boot(runtime, config, time(at)).expect("the runner boots");
-        // The fixture's thin card grades its pairs D; these tests are about the entry path, not
-        // the A/B selection (that is `runner/resting.rs`'s unit tests), so every grade is seated.
-        runner.set_resting_policy(every_grade());
+        // The fixture's thin card grades its pairs D, which the A/B pass seats nowhere; these
+        // tests are about the scan's own trigger path, so its triggers are kept on it (the pass's
+        // own tests set `every_grade`, the default policy's is
+        // `a_grade_d_candidate_enters_by_no_path_under_the_default_policy`).
+        runner.set_resting_policy(RestingPolicy::default().keeping_scan_triggers());
         self.runner = Some(runner);
     }
 
@@ -1961,6 +1963,7 @@ fn first_admitted(rig: &mut Rig, ticks: &[i64]) -> Option<(i64, String, TickRepo
 /// admits — the pass's draft, there being no trigger. Returns its instant, intent and report.
 fn to_the_pass(rig: &mut Rig) -> (i64, String, TickReport) {
     rig.boot(day(8, 55, 0));
+    rig.runner().set_resting_policy(every_grade());
     for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0)] {
         let report = rig.tick(at);
         assert!(admitted_all(&report).is_empty(), "{report:?}");

@@ -67,6 +67,10 @@ pub struct RestingPolicy {
     pub plan_per_sector: usize,
     /// Per sector, the best-ranked of those that rest a limit.
     pub resting_per_sector: usize,
+    /// Whether a scan trigger of a resting playbook without a resting seat is released unplanned
+    /// ([`RESTING_UNSEATED`]) — always in a deployment (no setting reads it); only a test of the
+    /// scan's own trigger path turns it off ([`RestingPolicy::keeping_scan_triggers`]).
+    pub release_unseated: bool,
 }
 
 /// The grades the pass places by default (정민님 2026-10-21: A and B).
@@ -82,6 +86,7 @@ impl Default for RestingPolicy {
             grades: RESTING_GRADES.iter().map(|grade| (*grade).to_owned()).collect(),
             plan_per_sector: PLAN_PER_SECTOR,
             resting_per_sector: RESTING_PER_SECTOR,
+            release_unseated: true,
         }
     }
 }
@@ -118,7 +123,16 @@ impl RestingPolicy {
             grades,
             plan_per_sector,
             resting_per_sector,
+            release_unseated: true,
         })
+    }
+
+    /// This policy with the scan's triggers of unseated resting playbooks kept on their own path
+    /// (not released): for a test of that path alone, never a deployment.
+    #[must_use]
+    pub fn keeping_scan_triggers(mut self) -> RestingPolicy {
+        self.release_unseated = false;
+        self
     }
 }
 
@@ -334,7 +348,9 @@ impl Runner {
                 }
             }
             pass.unseated = local.iter().cloned().collect();
-            unseated.extend(local);
+            if self.resting_policy.release_unseated {
+                unseated.extend(local);
+            }
             report.resting.push(pass);
         }
         // The scan's triggers without a seat leave unplanned (module doc, "Which").
