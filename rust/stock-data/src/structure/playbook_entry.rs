@@ -352,11 +352,7 @@ mod tests {
     }
 
     fn on(rule: Rule, price: &[Bar], d1: &[Bar], session: Option<SessionPosition>) -> Verdict {
-        let lanes = Lanes {
-            price,
-            d1,
-            session,
-        };
+        let lanes = Lanes { price, d1, session };
         decide(rule, &lines(), &lanes)
             .expect("decides")
             .expect("known")
@@ -406,8 +402,8 @@ mod tests {
     /// at all cannot decide.
     #[test]
     fn brk_reads_the_current_session_only() {
-        let yesterday = [Bar::new(OPEN - DAY, p(9_900), p(10_100), p(9_890), p(9_950), 10)
-            .expect("bar")];
+        let yesterday =
+            [Bar::new(OPEN - DAY, p(9_900), p(10_100), p(9_890), p(9_950), 10).expect("bar")];
         let verdict = run(Rule::Brk, &yesterday);
         assert!(!verdict.fire, "{verdict:?}");
         let closed = on(Rule::Brk, &[bar(0, 9_900, 10_050, 9_890, 9_990)], &[], None);

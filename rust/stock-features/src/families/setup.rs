@@ -596,8 +596,9 @@ mod tests {
         truths.iter().copied().map(Ok).collect()
     }
 
-    /// One PB-BRK table run feeds arm, fire, the chase column and the explanation: a close over E
-    /// fires; one past `E × 1.01` arms but is held back, recorded `chase_exceeded`.
+    /// One PB-BRK table run feeds arm, fire, the chase column and the explanation: a print at E in
+    /// the session fires (FIX-1021 §2-2: the bar's high, not its close); a latest close past
+    /// `E × 1.01` arms but is held back, recorded `chase_exceeded`.
     #[test]
     fn one_table_run_feeds_arm_fire_the_chase_and_the_record() {
         let mut sources = market(&["000001", "000002"]);
@@ -791,7 +792,10 @@ mod tests {
             candidate("000003", brk()),
         ];
         let supplied = supply(sources, &["setup_x_broken"], &subjects);
-        assert_eq!(truths(&supplied, "setup_x_broken", 3), ok(&[true, false, true]));
+        assert_eq!(
+            truths(&supplied, "setup_x_broken", 3),
+            ok(&[true, false, true])
+        );
     }
 
     /// PB-MOM's X break reads the price lane cut at ready (lead 6e): a low at H since ready breaks;

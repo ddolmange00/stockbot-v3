@@ -213,7 +213,12 @@ fn a_print_moves_the_legs_as_the_traced_rungs() {
     let out = decide_batch(&ladder, &subjects, &atoms).expect("decided");
 
     let rows: Vec<String> = out.iter().map(chain_row).collect();
-    assert_eq!(rows, ["l9", "default", "default", "l10", "l11", "l8", "l2", "l1", "l7", "l6p"]);
+    assert_eq!(
+        rows,
+        [
+            "l9", "default", "default", "l10", "l11", "l8", "l2", "l1", "l7", "l6p"
+        ]
+    );
     assert_eq!(chain_actions(&out[0]), ["AskAdd(LEG)"]);
     assert_eq!(chain_actions(&out[3]), ["DiscardRung(LADDER_DISCARD)"]);
     assert_eq!(

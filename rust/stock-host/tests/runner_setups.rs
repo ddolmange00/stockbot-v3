@@ -3710,19 +3710,17 @@ fn timing_one_candidates_gate_preview() {
     );
 }
 
-// ── STR-32: a playbook package's missing M1 leaves that candidate unjudged ──
+// ── FIX-1021 A6: a resting entry needs no intraday bar ──
 
-/// S03S 1.2.0 (the KR playbook version, decision ③): `OHLCV.M1` is optional
-/// and is the price lane of `setup_fire`. Two C2 T4 candidates, the M1 bar
-/// closing in the PB-PULL band (9,950 ≤ E 9,900 + 1 ATR 400, over
-/// X × 0.995 = 9,452) taped for `INSTRUMENT` only — the 09:14 bar ahead of it,
-/// since a capability serves from its second fact (hysteresis 2, as the T1
-/// case's pre-open `M15`): its candidate fires and is ordered; `OTHER`'s,
-/// without an M1 bar, is not judged — no order, a stated reason on its record
-/// — and the package is not blocked (lead 46).
+/// FIX-1021 §2-5 · A6 (정민님 2026-10-21 O3; S03S 1.4.0: `OHLCV.M15` optional, the setup kernels
+/// bound on `OHLCV.D1`, PB-PULL resting at `E`): two C2 T4 candidates, an M1 bar in the band taped
+/// for [`INSTRUMENT`] only at 09:14 and 09:15. Before then — from the session's open, with no M15
+/// and no M1 bar of the session — neither candidate is `DATA_NOT_READY`: each is judged on its
+/// scenario and the D1 lane, and fires (the limit at `E` needs no minute bar); [`OTHER`], which
+/// never gets an M1 bar, fires as [`INSTRUMENT`] does. No row of either says `DATA_NOT_READY`.
 #[test]
-fn a_missing_m1_leaves_only_that_candidate_unjudged() {
-    let version = "1.2.0";
+fn a_resting_entry_needs_no_intraday_bar() {
+    let version = "1.4.0";
     let with_m1 = Pick {
         version,
         ..Pick::of(S03S, INSTRUMENT, "C2_EMA21_PULLBACK", Timing::LimitAtLine)
@@ -3733,8 +3731,8 @@ fn a_missing_m1_leaves_only_that_candidate_unjudged() {
     };
     let fixture = Fixture::of(
         (
-            "S03S_SWING_PULLBACK_BUY/1.2.0",
-            "S03S_SWING_PULLBACK_BUY@1.2.0",
+            "S03S_SWING_PULLBACK_BUY/1.4.0",
+            "S03S_SWING_PULLBACK_BUY@1.4.0",
         ),
         &[with_m1, without_m1],
     )
@@ -3744,32 +3742,26 @@ fn a_missing_m1_leaves_only_that_candidate_unjudged() {
     ]);
     let lake = lake_with(&[]);
     let mut rig = Rig::new(&lake.0, fixture);
-    morning(&mut rig);
-    let report = rig.tick(day(9, 15, 1));
-    let admitted = admitted_all(&report);
-    assert_eq!(
-        admitted,
-        vec![format!("buy:{}@{}", with_m1.candidate(), day(9, 15, 1))],
-        "only the candidate with its M1 bar: {report:?}\n{}",
-        explain(&rig)
-    );
-    assert_eq!(
-        rig.entry_of(&without_m1.candidate()),
-        Some(EntryState::Watch),
-        "{}",
-        explain(&rig)
-    );
-    let why = rig
-        .runner()
-        .scan()
-        .candidates()
-        .get(&without_m1.candidate())
-        .and_then(|record| record.last_why_not().map(str::to_owned));
-    assert!(
-        why.is_some(),
-        "an unjudged candidate says why: {}",
-        explain(&rig)
-    );
+    rig.boot(day(8, 55, 0));
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
+        rig.tick(at);
+    }
+    for pick in [with_m1, without_m1] {
+        assert_ne!(
+            rig.entry_of(&pick.candidate()),
+            Some(EntryState::Watch),
+            "{} fired before any minute bar of the session\n{}",
+            pick.instrument,
+            explain(&rig)
+        );
+        let rows = conditions(&rig, &pick.candidate());
+        assert!(
+            rows.iter()
+                .all(|(reasons, _, _)| reasons.iter().all(|reason| reason != "DATA_NOT_READY")),
+            "{}: {rows:?}",
+            pick.instrument
+        );
+    }
 }
 
 // ── the standing capital rank (정민님 2026-10-21) ────────────────────────────

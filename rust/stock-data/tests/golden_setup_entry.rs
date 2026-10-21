@@ -11,8 +11,8 @@ use stock_data::screen::setups::Timing;
 use stock_data::structure::breakout_geometry::LEVEL_BUFFER_BP;
 use stock_data::structure::setup_entry::{
     ArmFire, Ground, Held, SETUP_ENTRY_RULE, Scenario, SessionPosition, T1_RANGE_NS,
-    T1_WINDOW_END_NS, T4_BAND_BP, arm_fire, needs_rvol, t1_fire, t3_fire, t4_fire, t5_fire, t6_fire,
-    x_broken,
+    T1_WINDOW_END_NS, T4_BAND_BP, arm_fire, needs_rvol, t1_fire, t3_fire, t4_fire, t5_fire,
+    t6_fire, x_broken,
 };
 use stock_domain::numeric::{Fixed, Price};
 
@@ -364,9 +364,8 @@ fn x_broken_on_a_daily_close_under_x_or_a_low_at_h_since_ready() {
 fn x_broken_on_the_daily_ground_needs_no_intraday_lane() {
     let judged = ohlc(OPEN - DAY, 9_100, 9_200, 8_800, 8_900);
     let s = scenario();
-    let daily = |trigger: &[Bar], d1: &[Bar]| {
-        x_broken(&s, &held(trigger, d1, session(1)), Ground::Daily)
-    };
+    let daily =
+        |trigger: &[Bar], d1: &[Bar]| x_broken(&s, &held(trigger, d1, session(1)), Ground::Daily);
     assert_eq!(daily(&[], &[judged]), Ok(Some(false)));
     let over_h = bar(OPEN + MIN, 9_000, 8_501, 8_600);
     let at_h = bar(OPEN + MIN, 9_000, 8_500, 8_600);

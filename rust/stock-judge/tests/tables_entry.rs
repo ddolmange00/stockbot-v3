@@ -9,12 +9,12 @@ mod common;
 
 use std::collections::BTreeMap;
 
-use common::{Spelled, catalogue, chain_row, num, truths};
+use common::{Spelled, catalogue, chain_row, truths};
 use stock_judge::machines::{Entry, EntryState};
 use stock_judge::{
     AtomMatrix, ComposeOrder, Machine, MatrixInput, Outcome, Subject, Table, decide_batch,
 };
-use stock_strategy::eval::{Column, ColumnInput};
+use stock_strategy::eval::ColumnInput;
 
 const ENTRY: &str = include_str!("../../../strategies/judge/entry.toml");
 

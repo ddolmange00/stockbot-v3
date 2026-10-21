@@ -68,10 +68,10 @@ use super::super::runner::feature_sessions;
 use super::{
     CandidatePlan, Context, ENTRY_CHASE_MARK, Finish, Guards, Judgement, MOM_ARM, MOM_FIRE,
     MOM_INPUTS, MOM_X_BROKEN, Package, PlanFailure, PreviewSource, ReadSet, SETUP_ARM, SETUP_FIRE,
-    SETUP_HOLD, SETUP_INPUTS, SETUP_NEEDS_RVOL, SETUP_X_BROKEN, ScanError, arm_link, completed_lane,
-    entry_intent, false_guard, family_refusal, invalidation_guard, marked_wait, missing, no_trade,
-    own_bar, refused, undecidable_condition, undecidable_quality, wait, watch_dropped,
-    weakened_link,
+    SETUP_HOLD, SETUP_INPUTS, SETUP_NEEDS_RVOL, SETUP_X_BROKEN, ScanError, arm_link,
+    completed_lane, entry_intent, false_guard, family_refusal, invalidation_guard, marked_wait,
+    missing, no_trade, own_bar, refused, undecidable_condition, undecidable_quality, wait,
+    watch_dropped, weakened_link,
 };
 
 /// The feature layer's columns the guards' slots read beyond what the table reads

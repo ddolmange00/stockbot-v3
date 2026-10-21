@@ -165,18 +165,21 @@ pub fn accel_reprice(
         structure.map(|level| (level, RepriceBasis::Structure)),
         Some((e - atr / 2, RepriceBasis::HalfAtr)),
     ];
-    let (price, basis) = candidates.into_iter().flatten().find_map(|(target, basis)| {
-        let raw = i64::try_from(target).ok()?;
-        let price = stock_data::tick::round_to_market_tick(
-            entry.market,
-            Price::new(raw, scale).ok()?,
-            RoundMode::Down,
-        )
-        .ok()?;
-        let rounded = i128::from(price.raw());
-        let fits = rounded > x && rounded < leg1 && leg2.is_none_or(|leg2| rounded > leg2);
-        fits.then_some((price, basis))
-    })?;
+    let (price, basis) = candidates
+        .into_iter()
+        .flatten()
+        .find_map(|(target, basis)| {
+            let raw = i64::try_from(target).ok()?;
+            let price = stock_data::tick::round_to_market_tick(
+                entry.market,
+                Price::new(raw, scale).ok()?,
+                RoundMode::Down,
+            )
+            .ok()?;
+            let rounded = i128::from(price.raw());
+            let fits = rounded > x && rounded < leg1 && leg2.is_none_or(|leg2| rounded > leg2);
+            fits.then_some((price, basis))
+        })?;
     Some(RepricedLeg {
         from: entry.leg1_price,
         price,
@@ -264,7 +267,9 @@ mod tests {
 
     /// The ladder's risk at H 9,300: Σ shares × (price − H).
     fn risk(legs: &[(i64, i64)]) -> i64 {
-        legs.iter().map(|(price, shares)| shares * (price - 9_300)).sum()
+        legs.iter()
+            .map(|(price, shares)| shares * (price - 9_300))
+            .sum()
     }
 
     /// FIX-1021 §3 A5 test 1: five minutes −1.2 ATR (10,500 → 10,020, 480 = 1.2 × 400) on four
@@ -318,8 +323,12 @@ mod tests {
         let window = turnover(100);
         let structures = [won(9_750)];
         let below = [won(9_750)];
-        let got = accel_reprice(&plan(&structures, &below), &tape(&prints, window / 4), &accel())
-            .expect("re-priced");
+        let got = accel_reprice(
+            &plan(&structures, &below),
+            &tape(&prints, window / 4),
+            &accel(),
+        )
+        .expect("re-priced");
         assert_eq!((got.price, got.basis), (won(9_800), RepriceBasis::HalfAtr));
         let got = accel_reprice(&plan(&[], &[]), &tape(&prints, window / 4), &accel())
             .expect("re-priced");
@@ -327,7 +336,11 @@ mod tests {
         // Leg 2 at 9,800 or over leaves no place between: nothing moves.
         let crowded = [won(9_800)];
         assert_eq!(
-            accel_reprice(&plan(&structures, &crowded), &tape(&prints, window / 4), &accel()),
+            accel_reprice(
+                &plan(&structures, &crowded),
+                &tape(&prints, window / 4),
+                &accel()
+            ),
             None
         );
     }
@@ -365,13 +378,26 @@ mod tests {
                 &accel(),
             )
         };
-        assert_eq!(none(&falling(11_000, 10_410, 100), Some(won(average))), None);
-        assert_eq!(none(&falling(10_380, 10_021, 100), Some(won(average))), None);
+        assert_eq!(
+            none(&falling(11_000, 10_410, 100), Some(won(average))),
+            None
+        );
+        assert_eq!(
+            none(&falling(10_380, 10_021, 100), Some(won(average))),
+            None
+        );
         let mut old = falling(10_500, 10_020, 100);
         old[0].at_ns = NOW - 400 * SEC;
         old[1].at_ns = NOW - 350 * SEC;
-        assert_eq!(none(&old, Some(won(average))), None, "10,500 left the window");
-        assert_eq!(none(&falling(10_500, 10_000, 100), Some(won(average))), None);
+        assert_eq!(
+            none(&old, Some(won(average))),
+            None,
+            "10,500 left the window"
+        );
+        assert_eq!(
+            none(&falling(10_500, 10_000, 100), Some(won(average))),
+            None
+        );
         assert_eq!(none(&falling(10_500, 10_020, 100), None), None);
         assert_eq!(none(&[], Some(won(average))), None);
     }
