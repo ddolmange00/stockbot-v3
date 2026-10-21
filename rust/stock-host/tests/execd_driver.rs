@@ -1395,7 +1395,8 @@ fn a_point_without_hints_is_counted_and_a_point_with_history_carries_them() {
     );
     feed.register(instrument());
     let bare = feed.advance(&mut venue, at).unwrap();
-    // Eight points and the opening auction (FIX-1021 A3), which carries no volume to hint.
+    // Eight points and the opening auction (FIX-1021 A3), which carries no volume to hint
+    // and is not counted as a point without one.
     assert_eq!((bare.points_admitted, bare.hints_missing), (9, 8));
 
     let rig = Rig::new();
@@ -1412,7 +1413,7 @@ fn a_point_without_hints_is_counted_and_a_point_with_history_carries_them() {
     );
     feed.register(instrument());
     let hinted = feed.advance(&mut venue, at).unwrap();
-    assert_eq!((hinted.points_admitted, hinted.hints_missing), (8, 0));
+    assert_eq!((hinted.points_admitted, hinted.hints_missing), (9, 0));
     // What was read, S1 first: the partition and the generation the tape came
     // from, then the D1 months the hints came from.
     let pins = feed.provenance();
