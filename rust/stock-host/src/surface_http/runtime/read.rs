@@ -2438,6 +2438,106 @@ pub fn account_fills(conn: &Connection, account_id: &str, cap: usize) -> Sql<Vec
     rows.collect()
 }
 
+/// Each fill's candidate by order id ([`fill_candidates`]): the candidate id, or why there is
+/// none (a blank-reason object).
+pub type FillCandidates = BTreeMap<String, Result<String, Value>>;
+
+/// The candidate behind each order of `fills` (FIX-1021 B4, a fill row's `candidate_id`): the
+/// order's intent (`execution.sqlite` `orders.intent_id`) → the decision that made the intent
+/// (`runtime.sqlite` `execution_intents` `$.plan.decision.candidate_transition.id`, written
+/// `[starter:]<candidate>@<decided ns>` by the planner, `composition/plan.rs`) → that candidate,
+/// confirmed by its own record. Each step is one key lookup; a step that does not read is the
+/// fill's reason.
+pub fn fill_candidates(runtime: &Connection, execution: &Connection, fills: &[Fill]) -> FillCandidates {
+    const INTENTS: &str = "runtime.sqlite execution_intents";
+    let mut out = FillCandidates::new();
+    let (Ok(mut order), Ok(mut intent), Ok(mut record)) = (
+        execution.prepare("SELECT intent_id FROM orders WHERE order_id = ?1"),
+        runtime.prepare(
+            "SELECT json_extract(request_json, '$.plan.decision.candidate_transition.id') \
+             FROM execution_intents WHERE intent_id = ?1",
+        ),
+        runtime.prepare("SELECT 1 FROM candidate_record WHERE candidate_id = ?1"),
+    ) else {
+        return out;
+    };
+    for fill in fills {
+        if out.contains_key(&fill.order_id) {
+            continue;
+        }
+        let found = (|| -> Result<String, Value> {
+            let intent_id: String = match order
+                .query_row([&fill.order_id], |r| r.get(0))
+                .optional()
+            {
+                Ok(Some(id)) => id,
+                Ok(None) => {
+                    return Err(crate::surface_http::blank::unjudgeable(
+                        "체결의 주문이 주문 실행 기록에 없음 — 의도를 잇지 못함",
+                        "execution.sqlite orders",
+                        "행 없음",
+                    ));
+                }
+                Err(error) => {
+                    return Err(crate::surface_http::blank::error(
+                        "체결의 주문을 읽지 못함",
+                        "execution.sqlite orders",
+                        &error.to_string(),
+                        None,
+                    ));
+                }
+            };
+            let transition: Option<String> = match intent
+                .query_row([&intent_id], |r| r.get::<_, Option<String>>(0))
+                .optional()
+            {
+                Ok(Some(transition)) => transition,
+                Ok(None) => {
+                    return Err(crate::surface_http::blank::unjudgeable(
+                        "주문의 집행 의도가 러너 기록에 없음",
+                        INTENTS,
+                        "행 없음",
+                    ));
+                }
+                Err(error) => {
+                    return Err(crate::surface_http::blank::error(
+                        "주문의 집행 의도를 읽지 못함",
+                        INTENTS,
+                        &error.to_string(),
+                        None,
+                    ));
+                }
+            };
+            let Some(transition) = transition else {
+                return Err(crate::surface_http::blank::not_applicable(
+                    "후보 결정 없이 낸 주문(집행 의도에 후보 전이가 없음)",
+                ));
+            };
+            let bare = transition.strip_prefix("starter:").unwrap_or(&transition);
+            let candidate = match bare.rsplit_once('@') {
+                Some((id, at)) if !at.is_empty() && at.bytes().all(|b| b.is_ascii_digit()) => id,
+                _ => bare,
+            };
+            match record.query_row([candidate], |_| Ok(())).optional() {
+                Ok(Some(())) => Ok(candidate.to_string()),
+                Ok(None) => Err(crate::surface_http::blank::unjudgeable(
+                    format!("결정이 가리키는 후보 {candidate} 의 기록이 없음"),
+                    "runtime.sqlite candidate_record",
+                    "행 없음",
+                )),
+                Err(error) => Err(crate::surface_http::blank::error(
+                    "후보 기록을 읽지 못함",
+                    "runtime.sqlite candidate_record",
+                    &error.to_string(),
+                    None,
+                )),
+            }
+        })();
+        out.insert(fill.order_id.clone(), found);
+    }
+    out
+}
+
 /// Everything the published models need from `execution.sqlite`.
 pub fn exec_facts(conn: &Connection) -> Sql<ExecFacts> {
     let tx = conn.unchecked_transaction()?;

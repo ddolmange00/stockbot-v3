@@ -9,6 +9,7 @@
 //! | `interest` | the owner's interest list — the desk's own ledger (`data/state/desk_interest.sqlite`, [`interest_list::read`], C10), in the owner's order; `ledger.status` `OK` · `MISSING` (nothing ever added) · `UNREADABLE` (its items `null` with why — never an empty list) |
 //! | `watch` · `candidate` | the runner's registry (`runtime.sqlite` generation 28, `runner_candidate_lists`, each row read as `RunnerCandidateListDoc` and validated — [`read::candidate_list_rows`]); a deployment whose `runtime.sqlite` does not open at generation 28 (an older file has no such table) leaves the lists `null` with the opener's reason |
 //! | a row's coordinates | the runner's own candidate record and display valuation, the reader the scenario board uses ([`read::lane_rows`] → [`super::candidate_row`] → [`display::decorate_candidate`]): the scenario's entry `E`, structure floor `X`, stop `H` and expiry, the distance to entry / stop in bp |
+//! | `last_step_at` of a row | the candidate record's last entry-state step (`candidate_record` `last_step_at_ns`, the scenario board's `last_step_at`) — not `since`, which a move between the lists resets |
 //! | `moves` | `runner_candidate_list_events` of the market from the market-local midnight of today on ([`read::candidate_list_events`]), newest first, at most [`MOVES_CAP`] (the cut counted) |
 //! | `on` of an interest item | which of the runner's lists hold the symbol and whether a lot holds shares of it (`position_state` not `CLOSED` with a quantity — `position_row`'s held rule), in `WATCH` · `CANDIDATE` · `HELD` order |
 //! | `latest_alert` | the alert centre's own feed as it last served it ([`super::alert_feed::feed_as_served`] — the kept `ui.alert_feed.v1` answer, else built once): the symbol's group with the newest `last_at` — its kind, tier and instant |
@@ -317,8 +318,12 @@ pub fn list_row(
         "stop_distance_bp": bp("stop"),
         "expires_at": level("expiry_at"),
         "since": at_ns(doc.since_ns),
+        // The candidate's last entry-state step (its record's `last_step_at`, the scenario
+        // board's), apart from `since`, which a list move resets (FIX-1021 B4).
+        "last_step_at": valued.map_or(Value::Null, |v| v["last_step_at"].clone()),
         "published_at": at_ns(doc.published_at_ns),
     });
+    let step_why = valued.and_then(|v| v.get("last_step_at_blank_reason").cloned());
     let key = doc.candidate_id.as_str();
     let mut given: BTreeMap<&str, Value> = BTreeMap::new();
     for (field, why) in [
@@ -377,12 +382,20 @@ pub fn list_row(
                     "값 없음",
                 )
             }),
+            "last_step_at" if valued.is_none() => no_record(),
             "entry" | "structure_floor" | "stop" | "expires_at" | "entry_distance_bp"
             | "stop_distance_bp"
                 if scenario.is_none() =>
             {
                 no_record()
             }
+            "last_step_at" => step_why.clone().unwrap_or_else(|| {
+                blank::unjudgeable(
+                    "러너 후보 기록에 진입 단계 시각이 없음",
+                    "runtime.sqlite candidate_record",
+                    "값 없음",
+                )
+            }),
             "structure_floor" => {
                 blank::not_applicable("이 시나리오는 구조 무효선 X 를 얼리지 않음")
             }
@@ -580,7 +593,7 @@ impl Column {
     }
 
     /// Puts `symbol`'s cell under `key` in `row` (or `null` and `<key>_blank_reason`).
-    fn put(&self, row: &mut Map<String, Value>, key: &str, symbol: Option<&str>) {
+    pub(crate) fn put(&self, row: &mut Map<String, Value>, key: &str, symbol: Option<&str>) {
         let cell = match symbol {
             None => Err(blank::unjudgeable(
                 "종목 기호가 없어 이 칸을 찾지 못함",
@@ -1250,7 +1263,7 @@ pub fn assemble(
 }
 
 /// One `sources` line.
-fn source_line(name: &str, status: &str, reason: Option<String>) -> Value {
+pub(crate) fn source_line(name: &str, status: &str, reason: Option<String>) -> Value {
     json!({"name": name, "status": status, "blank_reason": reason})
 }
 
@@ -1276,14 +1289,14 @@ fn today_start(market: &str, now_ns: i64) -> Option<i64> {
 /// The runner's display mark of `symbol` in `market` (the first deployment that marks one of the
 /// instruments the deployment names with it).
 fn mark_of(
-    runner: &Runner,
+    displays: &[DisplayFacts],
     instruments: &InstrumentMap,
     market: &str,
     symbol: &str,
     now_ns: i64,
 ) -> Option<Value> {
     let ids = instruments.ids_of(market, symbol);
-    runner.displays.iter().find_map(|facts| {
+    displays.iter().find_map(|facts| {
         let display = Display::from_display(facts, now_ns);
         ids.iter()
             .map(|id| display.mark(id))
@@ -1292,11 +1305,13 @@ fn mark_of(
 }
 
 /// The quote column of `symbols` (module doc): one sweep read and one session judgement per
-/// request, the portfolio panel's own.
+/// request, the portfolio panel's own; a symbol the sweep does not cover falls back to the
+/// runner's display mark of `displays`. The setups screen reads its rows' prices through this
+/// too (`setup_screen`, FIX-1021 B4).
 #[allow(clippy::too_many_arguments)]
-fn quotes(
+pub(crate) fn quotes(
     store: &Store,
-    runner: &Runner,
+    displays: &[DisplayFacts],
     instruments: &InstrumentMap,
     market: &str,
     symbols: &BTreeSet<String>,
@@ -1349,7 +1364,7 @@ fn quotes(
         cells: symbols
             .iter()
             .map(|symbol| {
-                let mark = mark_of(runner, instruments, market, symbol, now_ns);
+                let mark = mark_of(displays, instruments, market, symbol, now_ns);
                 (symbol.clone(), quote_cell(symbol, market, &live, mark))
             })
             .collect(),
@@ -1503,7 +1518,7 @@ pub fn read(store: &Store, market: Option<&str>, now_us: i64) -> Answer {
     let flags = flags(root, store, market, &symbols, now_ns, &mut sources);
     let quote = quotes(
         store,
-        &runner,
+        &runner.displays,
         &opened.instruments,
         market,
         &symbols,

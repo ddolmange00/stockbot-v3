@@ -204,6 +204,9 @@ pub struct Deployment {
     pub facts: Option<RuntimeFacts>,
     /// `execution.sqlite` facts.
     pub exec: Option<ExecFacts>,
+    /// Each read fill's candidate, by order id ([`read::fill_candidates`]); empty while either
+    /// store is unread.
+    pub fill_candidates: read::FillCandidates,
     /// Each account's `today_realized` ([`truth::today_realized`]), by
     /// account id; empty while `runtime.sqlite` is unread.
     pub today: BTreeMap<String, Value>,
@@ -255,6 +258,12 @@ fn read_deployment(state_dir: &std::path::Path, now_ns: i64) -> Deployment {
                 None
             }
         });
+    let fill_candidates = match (&runtime_conn, &execution_conn, &exec) {
+        (Some(runtime), Some(execution), Some(exec)) => {
+            read::fill_candidates(runtime, execution, &exec.fills)
+        }
+        _ => read::FillCandidates::new(),
+    };
     let today = match (&runtime_conn, &facts) {
         (Some(conn), Some(facts)) => truth::today_realized(
             conn,
@@ -271,6 +280,7 @@ fn read_deployment(state_dir: &std::path::Path, now_ns: i64) -> Deployment {
         execution,
         facts,
         exec,
+        fill_candidates,
         today,
         health: HealthDocs::read(state_dir),
     }
@@ -1721,13 +1731,22 @@ fn put_order_reading(
     }
 }
 
-fn fill_row(fill: &read::Fill, read: &InstrumentMap, names: &NameIndex) -> Value {
+/// One fill as the runner pages carry it; `candidate_id` is the candidate behind its order
+/// (`candidates`, [`read::fill_candidates`] — FIX-1021 B4), or why none.
+pub(crate) fn fill_row(
+    fill: &read::Fill,
+    read: &InstrumentMap,
+    names: &NameIndex,
+    candidates: &read::FillCandidates,
+) -> Value {
     let market = read.market(&fill.instrument_id);
     let symbol = read.symbol(&fill.instrument_id);
     let (name, name_reason) = named(names, market, symbol);
+    let candidate = candidates.get(&fill.order_id);
     let mut row = json!({
         "fill_id": fill.fill_id,
         "order_id": fill.order_id,
+        "candidate_id": candidate.and_then(|c| c.as_ref().ok()),
         "instrument_id": fill.instrument_id,
         "symbol": symbol,
         "name": name,
@@ -1743,6 +1762,14 @@ fn fill_row(fill: &read::Fill, read: &InstrumentMap, names: &NameIndex) -> Value
     blank::reason_nulls(&mut row, |key| match key {
         "symbol" | "name" => name_blank(name_why.as_deref()),
         "occurred_at" => instant_blank("execution.sqlite fills occurred_at_ns"),
+        "candidate_id" => match candidate {
+            Some(Err(why)) => why.clone(),
+            _ => blank::unjudgeable(
+                "체결의 주문 · 집행 의도 기록을 함께 읽지 못함 — 후보를 잇지 못함",
+                "execution.sqlite orders · runtime.sqlite execution_intents",
+                "읽지 못함",
+            ),
+        },
         _ => column_blank(key, "execution.sqlite fills"),
     });
     row
@@ -2475,17 +2502,25 @@ fn timeline_json(read: &RuntimeRead, scope: &MarketScope<'_>, names: &NameIndex)
             let market_of = read.instruments.market(&candidate.instrument_id);
             let symbol = read.instruments.symbol(&candidate.instrument_id);
             let (name, reason) = named(names, market_of, symbol);
-            json!({
+            let mut row = json!({
                 "at": at_ns(at),
                 "kind": "CANDIDATE",
                 "state": state,
                 "terminal_reason": terminal,
                 "candidate_id": record.id.as_str(),
+                // The candidate's entry state now (its record), on each of its rows (FIX-1021 B4).
+                "entry_state": record.entry.map(|e| e.code()),
                 "instrument_id": candidate.instrument_id,
                 "symbol": symbol,
                 "name": name,
                 "blank_reason": reason,
-            })
+            });
+            if row["entry_state"].is_null() {
+                row["entry_state_blank_reason"] = blank::not_applicable(
+                    "시나리오 준비(SCENARIO_READY) 전 후보 — 진입 상태 없음",
+                );
+            }
+            row
         };
         let id = record.id.as_str().to_string();
         let created = record.created.decision_at_ns();
@@ -2529,7 +2564,7 @@ fn timeline_json(read: &RuntimeRead, scope: &MarketScope<'_>, names: &NameIndex)
         && let Some(exec) = &home.exec
     {
         for fill in exec.fills.iter().filter(|f| f.account_id == account) {
-            let mut row = fill_row(fill, &read.instruments, names);
+            let mut row = fill_row(fill, &read.instruments, names, &home.fill_candidates);
             if let Value::Object(map) = &mut row {
                 map.insert("at".into(), at_value(Some(fill.occurred_at_ns)));
                 map.insert("kind".into(), Value::String("FILL".into()));
@@ -3073,7 +3108,14 @@ fn account_model(
                 .iter()
                 .filter(|f| f.account_id == account_id)
                 .take(ACCOUNT_FILLS)
-                .map(|f| fill_row(f, &read.instruments, names))
+                .map(|f| {
+                    fill_row(
+                        f,
+                        &read.instruments,
+                        names,
+                        home.map_or(&read::FillCandidates::new(), |d| &d.fill_candidates),
+                    )
+                })
                 .collect();
             data.insert("orders".into(), Value::Array(orders));
             data.insert("fills".into(), Value::Array(fills));
@@ -4137,16 +4179,20 @@ pub fn position(
         let lot_events = read::lot_events(conn, &position.account_id, &position.instrument_id)
             .map_err(sql_refused)?;
         let (fills, fills_reason) = match execution {
-            Some(exec) => (
-                Value::Array(
-                    read::fills_of(exec, &position.account_id, &position.instrument_id)
-                        .map_err(sql_refused)?
-                        .iter()
-                        .map(|f| fill_row(f, &opened.instruments, names))
-                        .collect(),
-                ),
-                Value::Null,
-            ),
+            Some(exec) => {
+                let fills = read::fills_of(exec, &position.account_id, &position.instrument_id)
+                    .map_err(sql_refused)?;
+                let candidates = read::fill_candidates(conn, exec, &fills);
+                (
+                    Value::Array(
+                        fills
+                            .iter()
+                            .map(|f| fill_row(f, &opened.instruments, names, &candidates))
+                            .collect(),
+                    ),
+                    Value::Null,
+                )
+            }
             None => (
                 Value::Null,
                 Value::String(format!("{}을 읽지 못함", read::db_text(read::EXECUTION_DB))),
