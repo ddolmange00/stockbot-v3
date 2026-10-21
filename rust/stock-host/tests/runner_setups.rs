@@ -1950,7 +1950,6 @@ fn every_grade() -> RestingPolicy {
 fn first_admitted(rig: &mut Rig, ticks: &[i64]) -> Option<(i64, String, TickReport)> {
     for &at in ticks {
         let report = rig.tick(at);
-        eprintln!("DIAG first_admitted {at}: {report:?}");
         if let Some(entry) = admitted(&report) {
             return Some((at, entry, report));
         }
@@ -1968,7 +1967,6 @@ fn to_the_pass(rig: &mut Rig) -> (i64, String, TickReport) {
     // As `morning`: the scenario is made on the 09:02 tick, truth answers after it.
     for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
         let report = rig.tick(at);
-        eprintln!("DIAG tick {at}: {report:?}");
         assert!(admitted_all(&report).is_empty(), "{report:?}");
     }
     assert_eq!(
