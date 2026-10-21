@@ -1947,19 +1947,22 @@ impl DurableExecution {
                 && observed.state == record.state()
                 && observed.cumulative_filled == record.cumulative_filled()
                 && observed.cancelled == record.cancelled();
-            let seal = venue.and_then(|venue| venue.shadow_results(id)).cloned();
-            let seal = seal.as_ref();
             let mut record = record;
-            if !settled && self.name_observed_fills(id, &prefix, &record, observed, seal, now)? {
-                record = self.writer.read(|conn| chain::load(conn, id))?.1;
-                settled = record.unattributed_filled().raw() == 0
-                    && record.pending_attribution().is_empty()
-                    && record.order_id() == Some(&observed.broker_order_id)
-                    && observed.state == record.state()
-                    && observed.cumulative_filled == record.cumulative_filled()
-                    && observed.cancelled == record.cancelled();
+            if !settled {
+                let seal = venue.and_then(|venue| venue.shadow_results(id)).cloned();
+                if self.name_observed_fills(id, &prefix, &record, observed, seal.as_ref(), now)? {
+                    record = self.writer.read(|conn| chain::load(conn, id))?.1;
+                    settled = record.unattributed_filled().raw() == 0
+                        && record.pending_attribution().is_empty()
+                        && record.order_id() == Some(&observed.broker_order_id)
+                        && observed.state == record.state()
+                        && observed.cumulative_filled == record.cumulative_filled()
+                        && observed.cancelled == record.cancelled();
+                }
             }
             if !settled {
+                let seal = venue.and_then(|venue| venue.shadow_results(id)).cloned();
+                let seal = seal.as_ref();
                 if !record.state().is_terminal() && record.state() != OrderState::UnknownRecovery {
                     self.event(
                         &format!("{prefix}:query"),
