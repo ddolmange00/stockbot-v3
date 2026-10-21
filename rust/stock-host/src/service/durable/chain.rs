@@ -901,6 +901,106 @@ impl DurableExecution {
         )
     }
 
+    /// A listing that names fills the record does not hold yet (a venue that
+    /// got ahead of execd's book) delivers them **as named fills first**, so
+    /// each moves its lots at its own price, counted once per fill as the
+    /// venue counts its lot revisions (`ShadowExecutionAdapter::account`).
+    /// Resolving the listing first would put their quantity in an unnamed step
+    /// (`storage::lot_fill`) and rename them after: right in quantity, but
+    /// priced at the listing's average and one revision for the whole step —
+    /// the lot's next exit would be refused `STALE_POSITION_REVISION` by the
+    /// venue's count. An order in `UNKNOWN_RECOVERY` is first restated to
+    /// what its own book already says (`ACK`/`PARTIAL` at its cumulative,
+    /// nothing new counted), which is past truth of the same listing.
+    ///
+    /// Only for a working order with nothing unnamed or held, whose listing
+    /// names its broker id; every event is judged before it is written, and the
+    /// first one the reducer refuses ends the step — the listing's ordinary
+    /// resolution follows. `Ok(true)` when anything was written.
+    fn name_observed_fills(
+        &mut self,
+        id: &str,
+        prefix: &str,
+        record: &stock_execution::OrderRecord,
+        observed: &crate::execution::ObservedOrder,
+        seal: Option<&ArmResults>,
+        now: Time,
+    ) -> Result<bool> {
+        if record.state().is_terminal()
+            || record.unattributed_filled().raw() != 0
+            || !record.pending_attribution().is_empty()
+            || record
+                .order_id()
+                .is_some_and(|known| known != &observed.broker_order_id)
+        {
+            return Ok(false);
+        }
+        let fresh: Vec<_> = observed
+            .fills
+            .iter()
+            .filter(|fill| !record.fills().contains(&fill.fill_id))
+            .collect();
+        if fresh.is_empty() {
+            return Ok(false);
+        }
+        let mut current = record.clone();
+        let mut wrote = false;
+        if current.state() == OrderState::UnknownRecovery {
+            let restate = OrderEvent::ReconcileResolved {
+                observed: if current.cumulative_filled().raw() == 0 {
+                    OrderState::Ack
+                } else {
+                    OrderState::Partial
+                },
+                order_id: Some(observed.broker_order_id.clone()),
+                cumulative_filled: current.cumulative_filled(),
+                avg_fill_price: current.avg_fill_price(),
+                observed_cancelled: Some(current.cancelled()),
+                counted_fill_ids: Some(current.fills().ids().cloned().collect()),
+            };
+            let Ok(next) = stock_execution::reduce_order(&current, &restate) else {
+                return Ok(false);
+            };
+            if !next.effects.is_empty() {
+                // A restatement to the book's own truth moves nothing; one
+                // that would is not this step's to write.
+                return Ok(false);
+            }
+            self.event_sealing(
+                &format!("{prefix}:restate"),
+                id,
+                restate,
+                seal,
+                now,
+                CrashPoint::None,
+            )?;
+            current = next.next;
+            wrote = true;
+        }
+        for fill in fresh {
+            let event = OrderEvent::Fill {
+                fill_id: fill.fill_id.clone(),
+                qty: fill.qty,
+                price: fill.price,
+                fee: fill.fee,
+            };
+            let Ok(next) = stock_execution::reduce_order(&current, &event) else {
+                break;
+            };
+            self.event_sealing(
+                &format!("{prefix}:named:{}", fill.fill_id.as_str()),
+                id,
+                event,
+                seal,
+                now,
+                CrashPoint::None,
+            )?;
+            current = next.next;
+            wrote = true;
+        }
+        Ok(wrote)
+    }
+
     /// Every fill id `record` applied or holds: what a broker answer received
     /// after the record's last revision counts (module rule on
     /// [`Self::broker_resolved`]).
@@ -1840,16 +1940,26 @@ impl DurableExecution {
             // that, and omitting the order instead is the divergence branch
             // above — so an answer that agrees is recorded as already
             // reconciled rather than replayed into the reducer.
-            let settled = record.state().is_terminal()
+            let mut settled = record.state().is_terminal()
                 && record.unattributed_filled().raw() == 0
                 && record.pending_attribution().is_empty()
                 && record.order_id() == Some(&observed.broker_order_id)
                 && observed.state == record.state()
                 && observed.cumulative_filled == record.cumulative_filled()
                 && observed.cancelled == record.cancelled();
+            let seal = venue.and_then(|venue| venue.shadow_results(id)).cloned();
+            let seal = seal.as_ref();
+            let mut record = record;
+            if !settled && self.name_observed_fills(id, &prefix, &record, observed, seal, now)? {
+                record = self.writer.read(|conn| chain::load(conn, id))?.1;
+                settled = record.unattributed_filled().raw() == 0
+                    && record.pending_attribution().is_empty()
+                    && record.order_id() == Some(&observed.broker_order_id)
+                    && observed.state == record.state()
+                    && observed.cumulative_filled == record.cumulative_filled()
+                    && observed.cancelled == record.cancelled();
+            }
             if !settled {
-                let seal = venue.and_then(|venue| venue.shadow_results(id)).cloned();
-                let seal = seal.as_ref();
                 if !record.state().is_terminal() && record.state() != OrderState::UnknownRecovery {
                     self.event(
                         &format!("{prefix}:query"),
