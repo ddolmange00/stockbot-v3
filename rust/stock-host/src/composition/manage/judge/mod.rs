@@ -396,20 +396,6 @@ impl Judgment {
             ),
             read,
         );
-        // The venue's refusal of a candidate's own entry: the session's latch (`t0r`).
-        let predicates = set
-            .gate
-            .predicates_for(Some(crate::composition::plan::gate::ENTRY_REJECTED));
-        let read = resolve::<crate::composition::plan::gate::EntryCtx<'static>>(
-            catalogue,
-            Gate::ID,
-            crate::composition::plan::gate::ENTRY_REJECTED,
-            predicates,
-        )?;
-        reads.insert(
-            (Gate::ID, crate::composition::plan::gate::ENTRY_REJECTED),
-            read,
-        );
         // The scan's: a candidate's entry on a view (`scan::entry`).
         let predicates = set.entry.predicates_for(Some(ENTRY_EVENT));
         let read = resolve::<crate::composition::scan::entry::CandidateCtx>(

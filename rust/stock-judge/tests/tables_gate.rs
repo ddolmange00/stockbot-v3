@@ -193,6 +193,8 @@ fn every_class_stops_at_its_gate_as_traced() {
                 clear,
                 clear,
                 clear,
+                clear,
+                clear,
                 Some("ACTIVE"),
                 clear,
                 clear,
