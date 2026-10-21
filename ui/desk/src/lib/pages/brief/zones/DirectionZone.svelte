@@ -92,5 +92,5 @@
       </tbody>
     </table>
   </div>
-  <p class="tv-gap"><span class="tv-tag">계약 공백</span><span>근거별 판정(우호 · 중립 · 경계)과 러너 시장 국면 — 백엔드 계약이 없다(러너 국면은 후보 점수 카드 안에만). 화면은 값만 보인다.</span></p>
+  <p class="tv-gap"><span class="tv-tag">계약 공백</span><span>근거별 판정(우호 · 중립 · 경계) · 러너 시장 국면 — 아직 없음(국면은 후보 점수 카드에만)</span></p>
 </Zone>
