@@ -9,8 +9,14 @@ rem (surface_http::blocking). Install this copy only while the desk is stopped: 
 rem .cmd file by byte offset.
 setlocal
 if not exist "C:\stock\bin\desk\stock-surface.exe" copy /y "C:\stock\bin\stock-surface.exe" "C:\stock\bin\desk\stock-surface.exe" >nul
+rem Desk commands from the owner's phone through Tailscale serve (owner 2026-10-22): the owner's tailnet login
+rem is kept out of the repo in C:\stock\etc\tailnet-operator.txt (one line); absent = local operator only.
+set "TAILNET_OP="
+set "TAILNET_ARGS="
+if exist "C:\stock\etc\tailnet-operator.txt" set /p TAILNET_OP=<"C:\stock\etc\tailnet-operator.txt"
+if defined TAILNET_OP set "TAILNET_ARGS=--tailnet-operator %TAILNET_OP%"
 >> "C:\stock\logs\desk-serve.err.log" echo ==== %date% %time% +09:00 desk serve start
-"C:\stock\bin\desk\stock-surface.exe" serve --repo-root C:/Users/ddolm/orca/stockbot-v3 --runtime-state C:/stock/state --shadow-config C:/stock/deploy/shadow_config.json --stockctl-config C:/stock/deploy/stockctl.toml --allow-host node.tail9d635c.ts.net > NUL 2>> "C:\stock\logs\desk-serve.err.log"
+"C:\stock\bin\desk\stock-surface.exe" serve --repo-root C:/Users/ddolm/orca/stockbot-v3 --runtime-state C:/stock/state --shadow-config C:/stock/deploy/shadow_config.json --stockctl-config C:/stock/deploy/stockctl.toml --allow-host node.tail9d635c.ts.net %TAILNET_ARGS% > NUL 2>> "C:\stock\logs\desk-serve.err.log"
 set RC=%ERRORLEVEL%
 >> "C:\stock\logs\desk-serve.err.log" echo ==== %date% %time% +09:00 desk serve exit=%RC%
 exit /b %RC%
