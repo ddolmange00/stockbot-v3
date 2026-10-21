@@ -320,7 +320,10 @@ async fn order_limit_far(
     use stock_broker_kis::net::order::KisPaperOrderSender;
     use stock_broker_kis::order::{OrderOutcome, OrderSide, UsCancelOrder, UsOrder};
 
-    let last = args.last_price.as_deref().ok_or("--last-price is required")?;
+    let last = args
+        .last_price
+        .as_deref()
+        .ok_or("--last-price is required")?;
     let limit = far_limit(last)
         .ok_or("--last-price must be a positive dollar price with at most four places")?;
     let sending = credentials.clone().with_deployment_submit(true);
@@ -470,10 +473,22 @@ mod tests {
 
     #[test]
     fn the_far_limit_is_thirty_percent_below_on_the_tick_grid() {
-        assert_eq!(far_limit("150.25").map(|p| p.to_string()), Some("105.17".to_string()));
-        assert_eq!(far_limit("1.00").map(|p| p.to_string()), Some("0.7000".to_string()));
-        assert_eq!(far_limit("0.5123").map(|p| p.to_string()), Some("0.3586".to_string()));
-        assert_eq!(far_limit("1.50").map(|p| p.to_string()), Some("1.05".to_string()));
+        assert_eq!(
+            far_limit("150.25").map(|p| p.to_string()),
+            Some("105.17".to_string())
+        );
+        assert_eq!(
+            far_limit("1.00").map(|p| p.to_string()),
+            Some("0.7000".to_string())
+        );
+        assert_eq!(
+            far_limit("0.5123").map(|p| p.to_string()),
+            Some("0.3586".to_string())
+        );
+        assert_eq!(
+            far_limit("1.50").map(|p| p.to_string()),
+            Some("1.05".to_string())
+        );
         assert_eq!(far_limit("0"), None);
         assert_eq!(far_limit("0.0001"), None);
         assert_eq!(far_limit("1.23456"), None);

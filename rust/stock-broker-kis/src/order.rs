@@ -450,8 +450,7 @@ impl UsSymbol {
         if !ok {
             return Err(KisError::InvalidRequest {
                 field: "PDNO",
-                reason: "must be a US symbol in KIS spelling (capitals, digits, / . -)"
-                    .to_string(),
+                reason: "must be a US symbol in KIS spelling (capitals, digits, / . -)".to_string(),
             });
         }
         Ok(UsSymbol(code.to_string()))
@@ -533,10 +532,7 @@ struct UsCancelBody<'a> {
 ///
 /// [`KisError::InvalidRequest`] for a zero quantity or a limit that is not
 /// positive or has more than [`US_PRICE_MAX_SCALE`] decimals.
-pub fn us_order_request(
-    account: &PaperAccount,
-    order: &UsOrder,
-) -> Result<OrderRequest, KisError> {
+pub fn us_order_request(account: &PaperAccount, order: &UsOrder) -> Result<OrderRequest, KisError> {
     if order.limit.units() <= 0 || order.limit.scale() > US_PRICE_MAX_SCALE {
         return Err(KisError::InvalidRequest {
             field: "OVRS_ORD_UNPR",

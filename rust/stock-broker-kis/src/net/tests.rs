@@ -830,8 +830,9 @@ async fn the_notice_session_names_its_receive_failure() {
         PaperMarket::Kr,
         &stop,
         &mut |_| {
-        events += 1;
-    })
+            events += 1;
+        },
+    )
     .await;
     server.await.expect("server");
     match ended {
@@ -1201,8 +1202,7 @@ mod us_account {
             market: PaperMarket::Us,
             refresh_every: Duration::from_secs(3_600),
             buying_power_probe: Some(
-                BuyingPowerProbe::parse(PaperMarket::Us, "NASD:AAPL", 1_500_000, 4)
-                    .expect("probe"),
+                BuyingPowerProbe::parse(PaperMarket::Us, "NASD:AAPL", 1_500_000, 4).expect("probe"),
             ),
             notice_backoff: Duration::from_secs(1),
         }
@@ -1217,8 +1217,7 @@ mod us_account {
         )
     }
 
-    const EMPTY: &str =
-        r#"{"rt_cd":"0","msg_cd":"70070000","msg1":"x","output1":[],"output2":{}}"#;
+    const EMPTY: &str = r#"{"rt_cd":"0","msg_cd":"70070000","msg1":"x","output1":[],"output2":{}}"#;
     const PRESENT: &str = r#"{"rt_cd":"0","msg_cd":"x","msg1":"x","output1":[],"output2":[{"crcy_cd":"USD","frcr_dncl_amt_2":"15000.00"}],"output3":{}}"#;
     const POWER: &str = r#"{"rt_cd":"0","msg_cd":"x","msg1":"x","output":{"tr_crcy_cd":"USD","ord_psbl_frcr_amt":"14000.00","max_ord_psbl_qty":"93"}}"#;
 
@@ -1312,7 +1311,10 @@ mod us_account {
         );
         assert!(psamount.query.contains("OVRS_ORD_UNPR=150.0000"));
         assert!(psamount.query.contains("ITEM_CD=AAPL"));
-        assert!(cache.buying_power.is_none(), "no KR query on the US account");
+        assert!(
+            cache.buying_power.is_none(),
+            "no KR query on the US account"
+        );
         assert!(mock.requests_to(tr::INQUIRE_BALANCE_PATH).is_empty());
     }
 

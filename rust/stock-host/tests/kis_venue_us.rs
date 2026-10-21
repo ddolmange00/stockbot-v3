@@ -90,7 +90,14 @@ fn usd(dollars: &str) -> Price {
 }
 
 fn limit_buy(id: &str, qty: i64, dollars: &str) -> OrderIntent {
-    intent(id, AAPL, Side::Buy, OrderKind::Limit, qty, Some(usd(dollars)))
+    intent(
+        id,
+        AAPL,
+        Side::Buy,
+        OrderKind::Limit,
+        qty,
+        Some(usd(dollars)),
+    )
 }
 
 fn accepted(odno: &str) -> SendAnswer {
@@ -182,18 +189,38 @@ fn a_us_market_sell_is_a_marketable_limit_under_the_plans_reservation_price() {
         .admit_planned(&penny, Purpose::ProtectiveExit, Some(usd("0.5")))
         .unwrap();
     // 0.5 × 0.997 = 0.4985.
-    assert_eq!(venue.payload(&penny).unwrap()["body"]["OVRS_ORD_UNPR"], "0.4985");
+    assert_eq!(
+        venue.payload(&penny).unwrap()["body"]["OVRS_ORD_UNPR"],
+        "0.4985"
+    );
 }
 
 #[test]
 fn a_us_instrument_without_a_declared_exchange_is_refused_by_name() {
     let io = FakeIo::default();
     let venue = venue(&io);
-    let entry = intent("us-ko-1", KO, Side::Buy, OrderKind::Limit, 1, Some(usd("60")));
+    let entry = intent(
+        "us-ko-1",
+        KO,
+        Side::Buy,
+        OrderKind::Limit,
+        1,
+        Some(usd("60")),
+    );
     let deny = venue.admit(&entry, Purpose::Add).unwrap_err();
-    assert_eq!((deny.reason, deny.escalate), ("VENUE_SYMBOL_UNKNOWN", false));
+    assert_eq!(
+        (deny.reason, deny.escalate),
+        ("VENUE_SYMBOL_UNKNOWN", false)
+    );
     // An exit cannot be routed by guess either: refused, an operator asked.
-    let exit = intent("us-ko-2", KO, Side::Sell, OrderKind::Limit, 1, Some(usd("60")));
+    let exit = intent(
+        "us-ko-2",
+        KO,
+        Side::Sell,
+        OrderKind::Limit,
+        1,
+        Some(usd("60")),
+    );
     for purpose in [Purpose::ProtectiveExit, Purpose::Exit] {
         let deny = venue.admit(&exit, purpose).unwrap_err();
         assert_eq!((deny.reason, deny.escalate), ("VENUE_SYMBOL_UNKNOWN", true));
@@ -214,7 +241,14 @@ fn a_us_account_with_no_contest_admits_every_us_instrument_and_refuses_what_pape
         .unwrap();
     venue
         .admit(
-            &intent("us-any-2", KO, Side::Buy, OrderKind::Limit, 1, Some(usd("60"))),
+            &intent(
+                "us-any-2",
+                KO,
+                Side::Buy,
+                OrderKind::Limit,
+                1,
+                Some(usd("60")),
+            ),
             Purpose::Add,
         )
         .unwrap();
@@ -320,7 +354,14 @@ fn a_us_fill_notice_is_read_exactly_at_four_places_and_a_disagreement_is_an_anom
 
     // The two price columns disagree: no fill, an anomaly.
     io.push_notice(
-        us_fill_notice("0030138295", "AAPL", "02", 1, Some("187.23"), Some("187.24")),
+        us_fill_notice(
+            "0030138295",
+            "AAPL",
+            "02",
+            1,
+            Some("187.23"),
+            Some("187.24"),
+        ),
         AT + 3_000_000_000,
     );
     let poll = venue.poll(AT + 4_000_000_000);
@@ -454,8 +495,14 @@ fn us_cash_is_read_from_the_us_answers_in_dollars_at_four_places() {
 #[test]
 fn a_us_trade_date_is_new_yorks() {
     // 2026-10-22 01:00 UTC is still 2026-10-21 in New York (21:00 EDT).
-    assert_eq!(market_date(MarketId::Us, utc(2026, 10, 22, 1, 0)), "20261021");
-    assert_eq!(market_date(MarketId::Kr, utc(2026, 10, 22, 1, 0)), "20261022");
+    assert_eq!(
+        market_date(MarketId::Us, utc(2026, 10, 22, 1, 0)),
+        "20261021"
+    );
+    assert_eq!(
+        market_date(MarketId::Kr, utc(2026, 10, 22, 1, 0)),
+        "20261022"
+    );
     assert_eq!(market_date(MarketId::Us, AT), "20261021");
     assert_eq!(AT, utc(2026, 10, 21, 14, 0));
 }

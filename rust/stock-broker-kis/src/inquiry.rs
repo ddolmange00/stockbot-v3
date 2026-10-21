@@ -534,7 +534,11 @@ pub fn parse_daily_ccld(body: &Value) -> Result<DailyCcldPage, KisError> {
 /// The overseas `output` rows of a response: an array, one object (the
 /// examples wrap a lone object, `inquire_balance.py` "output1은 단일 객체"), or
 /// nothing. An empty object is no row.
-fn rows_of<'a>(tr_id: &'static str, body: &'a Value, key: &str) -> Result<Vec<&'a Value>, KisError> {
+fn rows_of<'a>(
+    tr_id: &'static str,
+    body: &'a Value,
+    key: &str,
+) -> Result<Vec<&'a Value>, KisError> {
     match body.get(key) {
         Some(Value::Array(rows)) => Ok(rows.iter().collect()),
         Some(Value::Object(row)) if row.is_empty() => Ok(Vec::new()),
@@ -600,7 +604,9 @@ pub fn parse_us_balance(body: &Value, exchange: OverseasExchange) -> Result<Bala
     require_ok(tr_id, body)?;
     let holdings = rows_of(tr_id, body, "output1")?
         .into_iter()
-        .filter(|row| row_exchange_matches(&str_field(row, "ovrs_excg_cd"), exchange) != Some(false))
+        .filter(|row| {
+            row_exchange_matches(&str_field(row, "ovrs_excg_cd"), exchange) != Some(false)
+        })
         .map(|row| Holding {
             pdno: str_field(row, "ovrs_pdno"),
             name: str_field(row, "ovrs_item_name"),
@@ -780,15 +786,16 @@ pub fn parse_us_present_balance(body: &Value, out: &mut UsPresentBalance) -> Res
     let holdings = rows_of(tr_id, body, "output1")?;
     let cash = rows_of(tr_id, body, "output2")?;
     out.pages += 1;
-    out.holdings.extend(holdings.into_iter().map(|row| UsPresentHolding {
-        pdno: str_field(row, "pdno"),
-        name: str_field(row, "prdt_name"),
-        exchange: str_field(row, "ovrs_excg_cd"),
-        cblc_qty: count(row, "cblc_qty13"),
-        ord_psbl_qty: count(row, "ord_psbl_qty1"),
-        avg_unpr: decimal(row, "avg_unpr3"),
-        now_price: decimal(row, "ovrs_now_pric1"),
-    }));
+    out.holdings
+        .extend(holdings.into_iter().map(|row| UsPresentHolding {
+            pdno: str_field(row, "pdno"),
+            name: str_field(row, "prdt_name"),
+            exchange: str_field(row, "ovrs_excg_cd"),
+            cblc_qty: count(row, "cblc_qty13"),
+            ord_psbl_qty: count(row, "ord_psbl_qty1"),
+            avg_unpr: decimal(row, "avg_unpr3"),
+            now_price: decimal(row, "ovrs_now_pric1"),
+        }));
     out.cash.extend(cash.into_iter().map(|row| UsCashRow {
         crcy_cd: str_field(row, "crcy_cd"),
         frcr_dncl_amt_2: decimal(row, "frcr_dncl_amt_2"),
@@ -1072,7 +1079,11 @@ mod tests {
                 "CTX_AREA_NK200"
             ]
         );
-        assert!(balance.params.contains(&("OVRS_EXCG_CD", "NYSE".to_string())));
+        assert!(
+            balance
+                .params
+                .contains(&("OVRS_EXCG_CD", "NYSE".to_string()))
+        );
         assert!(balance.params.contains(&("TR_CRCY_CD", "USD".to_string())));
         let power = us_psamount_request(
             &account(),
@@ -1163,10 +1174,24 @@ mod tests {
         // A lone object is one row.
         let one = serde_json::json!({"rt_cd": "0", "output1": {"ovrs_pdno": "SPY",
             "ovrs_cblc_qty": "1"}});
-        assert_eq!(parse_us_balance(&one, OverseasExchange::Amex).expect("one").holdings.len(), 1);
-        assert!(parse_us_balance(&serde_json::json!({"rt_cd": "1"}), OverseasExchange::Amex).is_err());
-        assert_eq!(row_exchange_matches("AMS", OverseasExchange::Amex), Some(true));
-        assert_eq!(row_exchange_matches("NYS", OverseasExchange::Amex), Some(false));
+        assert_eq!(
+            parse_us_balance(&one, OverseasExchange::Amex)
+                .expect("one")
+                .holdings
+                .len(),
+            1
+        );
+        assert!(
+            parse_us_balance(&serde_json::json!({"rt_cd": "1"}), OverseasExchange::Amex).is_err()
+        );
+        assert_eq!(
+            row_exchange_matches("AMS", OverseasExchange::Amex),
+            Some(true)
+        );
+        assert_eq!(
+            row_exchange_matches("NYS", OverseasExchange::Amex),
+            Some(false)
+        );
         assert_eq!(row_exchange_matches("BATS", OverseasExchange::Amex), None);
     }
 
@@ -1179,7 +1204,10 @@ mod tests {
                        "ord_psbl_qty": "688", "exrt": "1380.5000"}
         }))
         .expect("power");
-        assert_eq!(power.ord_psbl_frcr_amt.and_then(|a| a.units_at(4)), Some(1_000_000_000));
+        assert_eq!(
+            power.ord_psbl_frcr_amt.and_then(|a| a.units_at(4)),
+            Some(1_000_000_000)
+        );
         assert_eq!(power.max_ord_psbl_qty, Some(688));
         assert_eq!(power.frcr_ord_psbl_amt1, None);
         assert!(parse_us_buying_power(&serde_json::json!({"rt_cd": "0"})).is_err());
@@ -1201,7 +1229,10 @@ mod tests {
         .expect("present");
         assert_eq!(present.pages, 1);
         assert_eq!(present.holdings[0].cblc_qty, Some(3));
-        assert_eq!(present.usd_deposit().and_then(|d| d.units_at(2)), Some(9_876_543));
+        assert_eq!(
+            present.usd_deposit().and_then(|d| d.units_at(2)),
+            Some(9_876_543)
+        );
         assert_eq!(UsPresentBalance::default().usd_deposit(), None);
 
         let rows = parse_us_ccnl(&serde_json::json!({

@@ -1456,12 +1456,15 @@ impl KisPaperVenue {
 
     /// The US exchange declared for `instrument`.
     fn exchange(&self, instrument: &InstrumentId) -> Result<OverseasExchange, String> {
-        self.exchanges.get(instrument.as_str()).copied().ok_or_else(|| {
-            format!(
-                "no US exchange (OVRS_EXCG_CD NASD/NYSE/AMEX) declared for {}",
-                instrument.as_str()
-            )
-        })
+        self.exchanges
+            .get(instrument.as_str())
+            .copied()
+            .ok_or_else(|| {
+                format!(
+                    "no US exchange (OVRS_EXCG_CD NASD/NYSE/AMEX) declared for {}",
+                    instrument.as_str()
+                )
+            })
     }
 
     /// The US symbol of `instrument` as KIS spells it (`BRK.B` → `BRK/B`).
@@ -1512,7 +1515,10 @@ impl KisPaperVenue {
     /// `MARKET` `BUY` has no paper code.
     fn us_order(&self, order: &OrderIntent) -> Result<UsOrder, String> {
         if order.tif() != TimeInForce::Day {
-            return Err(format!("{} has no KIS overseas order code", order.tif().code()));
+            return Err(format!(
+                "{} has no KIS overseas order code",
+                order.tif().code()
+            ));
         }
         if order.qty().scale() != 0 || order.qty().raw() <= 0 {
             return Err("the quantity must be whole, positive shares".to_string());
@@ -1607,8 +1613,12 @@ impl KisPaperVenue {
         {
             return Err(format!("{broker_order_id} is already another intent's"));
         }
-        let price = match (self.config.market, order.session(), order.kind(), order.limit_price())
-        {
+        let price = match (
+            self.config.market,
+            order.session(),
+            order.kind(),
+            order.limit_price(),
+        ) {
             (MarketId::Us, ..) => None,
             (MarketId::Kr, _, OrderKind::Limit, Some(limit)) => Some(OrderPrice::Limit {
                 won: whole_won(limit).unwrap_or(0),
@@ -1996,7 +2006,10 @@ impl KisPaperVenue {
         anomalies: &mut Vec<String>,
     ) {
         let notice = &stamped.notice;
-        let key = (self.trade_date(stamped.received_at_ns), odno_key(&notice.order_no));
+        let key = (
+            self.trade_date(stamped.received_at_ns),
+            odno_key(&notice.order_no),
+        );
         let Some(order) = self.orders.get(&key).cloned() else {
             return;
         };
@@ -2138,16 +2151,19 @@ impl KisPaperVenue {
             let notice = stamped.notice.clone();
             if notice.branch_no.trim().is_empty() {
                 // nothing to learn about the branch
-            } else if let Some(order) = self
-                .orders
-                .get_mut(&(self.trade_date(stamped.received_at_ns), odno_key(&notice.order_no)))
-                && order.org_no.is_none()
+            } else if let Some(order) = self.orders.get_mut(&(
+                self.trade_date(stamped.received_at_ns),
+                odno_key(&notice.order_no),
+            )) && order.org_no.is_none()
             {
                 order.org_no = Some(notice.branch_no.trim().to_string());
             }
             match notice.kind {
                 NoticeKind::Fill => {
-                    let key = (self.trade_date(stamped.received_at_ns), odno_key(&notice.order_no));
+                    let key = (
+                        self.trade_date(stamped.received_at_ns),
+                        odno_key(&notice.order_no),
+                    );
                     if self.orders.contains_key(&key) {
                         self.fill_of(&stamped, &mut poll.fills, &mut poll.anomalies);
                     } else {
@@ -2204,7 +2220,10 @@ impl KisPaperVenue {
         } else if refused {
             // A refusal of an order the broker had answered for: the order is
             // dead at the broker.
-            let key = (self.trade_date(stamped.received_at_ns), odno_key(&receipt.odno));
+            let key = (
+                self.trade_date(stamped.received_at_ns),
+                odno_key(&receipt.odno),
+            );
             if let Some(order) = self.orders.get(&key) {
                 poll.refusals.push((
                     order.intent_id.clone(),
@@ -3332,7 +3351,11 @@ impl BrokerAdapter for KisPaperVenue {
                          {} {}",
                         order.session().code(),
                         order.kind().code(),
-                        if order.side() == Side::Buy { "BUY" } else { "SELL" }
+                        if order.side() == Side::Buy {
+                            "BUY"
+                        } else {
+                            "SELL"
+                        }
                     ),
                     false,
                 ));
@@ -3753,7 +3776,9 @@ impl KisPaperVenue {
             },
             qty: RvseCnclQty::AllRemaining { qty: remaining },
         };
-        Ok(Some(self.io.submit_rvsecncl(request, self.config.submit_wait)))
+        Ok(Some(
+            self.io.submit_rvsecncl(request, self.config.submit_wait),
+        ))
     }
 }
 

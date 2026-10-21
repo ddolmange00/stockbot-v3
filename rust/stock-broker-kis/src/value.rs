@@ -174,7 +174,10 @@ mod tests {
             KisDecimal::parse("1234.56000001").expect("x").units_at(4),
             None
         );
-        assert_eq!(KisDecimal::parse("145").expect("x").units_at(4), Some(1_450_000));
+        assert_eq!(
+            KisDecimal::parse("145").expect("x").units_at(4),
+            Some(1_450_000)
+        );
         let built = KisDecimal::from_units(1_452_500, 4).expect("built");
         assert_eq!(built.to_string(), "145.2500");
         assert_eq!(KisDecimal::from_units(1, 19), None);

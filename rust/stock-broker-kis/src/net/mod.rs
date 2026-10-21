@@ -41,10 +41,10 @@ use crate::inquiry::{
 use crate::market::{OverseasExchange, PaperMarket};
 use crate::notice::{ApprovalKey, approval_request_body, parse_approval_response};
 use crate::order::{MSG_RATE_LIMITED, MSG_TOKEN_EXPIRED, Pdno, UsSymbol};
-use crate::value::KisDecimal;
 use crate::pacing::{CallKind, Decision, Observed, PAPER_MIN_INTERVAL, Pacer, decide};
 use crate::secret::SecretString;
 use crate::token::{self, AccessToken};
+use crate::value::KisDecimal;
 use crate::{host, tr, wall_clock_ns};
 
 /// Per-request timeout.

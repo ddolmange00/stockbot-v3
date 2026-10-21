@@ -66,7 +66,8 @@ impl<'a> KisPaperOrderSender<'a> {
         &mut self,
         order: &RvseCnclOrder,
     ) -> Result<OrderOutcome, KisError> {
-        self.client.require_market(PaperMarket::Kr, "order-rvsecncl")?;
+        self.client
+            .require_market(PaperMarket::Kr, "order-rvsecncl")?;
         let request = rvsecncl_request(self.client.account(), order)?;
         self.post(&request).await
     }
@@ -77,7 +78,8 @@ impl<'a> KisPaperOrderSender<'a> {
     ///
     /// Pre-send refusals only (module doc), and a KR account.
     pub async fn submit_us_order(&mut self, order: &UsOrder) -> Result<OrderOutcome, KisError> {
-        self.client.require_market(PaperMarket::Us, "overseas order")?;
+        self.client
+            .require_market(PaperMarket::Us, "overseas order")?;
         let request = us_order_request(self.client.account(), order)?;
         self.post(&request).await
     }

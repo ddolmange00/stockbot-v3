@@ -626,9 +626,7 @@ pub fn parse_data_frame(
     };
     let expected = market.notice_tr();
     if tr_id != expected {
-        return Err(fail(format!(
-            "data frame for {tr_id}, expected {expected}"
-        )));
+        return Err(fail(format!("data frame for {tr_id}, expected {expected}")));
     }
     let count: usize = count
         .trim()
@@ -652,10 +650,7 @@ pub fn parse_data_frame(
             fields.len()
         )));
     }
-    Ok(fields
-        .chunks_exact(width)
-        .map(record)
-        .collect())
+    Ok(fields.chunks_exact(width).map(record).collect())
 }
 
 #[cfg(test)]
@@ -742,12 +737,21 @@ pub(crate) mod tests {
     fn malformed_frames_are_errors() {
         let c = cipher();
         assert!(parse_data_frame(&format!("1|H0STCNI9|001|{C1}"), None, PaperMarket::Kr).is_err());
-        assert!(parse_data_frame(&format!("1|H0STCNI0|001|{C1}"), Some(&c), PaperMarket::Kr).is_err());
-        assert!(parse_data_frame(&format!("1|H0STCNI9|002|{C1}"), Some(&c), PaperMarket::Kr).is_err());
-        assert!(parse_data_frame(&format!("1|H0STCNI9|x|{C1}"), Some(&c), PaperMarket::Kr).is_err());
+        assert!(
+            parse_data_frame(&format!("1|H0STCNI0|001|{C1}"), Some(&c), PaperMarket::Kr).is_err()
+        );
+        assert!(
+            parse_data_frame(&format!("1|H0STCNI9|002|{C1}"), Some(&c), PaperMarket::Kr).is_err()
+        );
+        assert!(
+            parse_data_frame(&format!("1|H0STCNI9|x|{C1}"), Some(&c), PaperMarket::Kr).is_err()
+        );
         assert!(parse_data_frame("1|H0STCNI9|001", Some(&c), PaperMarket::Kr).is_err());
-        assert!(parse_data_frame(&format!("2|H0STCNI9|001|{R1}"), Some(&c), PaperMarket::Kr).is_err());
-        let err = parse_data_frame(&format!("0|H0STCNI9|001|{R1}^extra"), None, PaperMarket::Kr).expect_err("27");
+        assert!(
+            parse_data_frame(&format!("2|H0STCNI9|001|{R1}"), Some(&c), PaperMarket::Kr).is_err()
+        );
+        let err = parse_data_frame(&format!("0|H0STCNI9|001|{R1}^extra"), None, PaperMarket::Kr)
+            .expect_err("27");
         assert!(!err.to_string().contains("5012345601"));
     }
 
@@ -835,9 +839,15 @@ pub(crate) mod tests {
                 .remove(0)
         };
         // Only CNTG_UNPR12 is exact at 4 (CNTG_UNPR blank).
-        assert_eq!(plain("", "145.250000000000").us_fill_price(4), Ok(1_452_500));
+        assert_eq!(
+            plain("", "145.250000000000").us_fill_price(4),
+            Ok(1_452_500)
+        );
         // Only CNTG_UNPR is exact at 4 (CNTG_UNPR12 carries more digits).
-        assert_eq!(plain("0.5123", "0.512345678901").us_fill_price(4), Ok(5_123));
+        assert_eq!(
+            plain("0.5123", "0.512345678901").us_fill_price(4),
+            Ok(5_123)
+        );
         // Two exact readings that disagree: refused, never guessed.
         assert!(plain("14525", "145.250000000000").us_fill_price(4).is_err());
         // Neither: refused.
@@ -860,8 +870,10 @@ pub(crate) mod tests {
         .expect("json");
         assert_eq!(body["secretkey"], "s");
         assert!(body.get("appsecret").is_none());
-        assert!(subscribe_message(&approval, &hts, PaperMarket::Us)
-            .contains(r#""tr_id":"H0GSCNI9","tr_key":"testhts01""#));
+        assert!(
+            subscribe_message(&approval, &hts, PaperMarket::Us)
+                .contains(r#""tr_id":"H0GSCNI9","tr_key":"testhts01""#)
+        );
         assert!(parse_approval_response(200, br#"{"approval_key":"a-b-c"}"#).is_ok());
         assert!(parse_approval_response(200, br#"{"approval_key":""}"#).is_err());
         assert!(parse_approval_response(500, br#"{"approval_key":"a"}"#).is_err());

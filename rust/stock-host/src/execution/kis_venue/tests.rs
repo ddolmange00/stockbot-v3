@@ -144,8 +144,14 @@ fn us_trade_dates_and_instants_are_new_york_local_with_daylight_saving() {
             .unwrap()
     };
     // 2026-10-21 03:30 UTC = 23:30 EDT on 10-20; 13:30 UTC = 09:30 EDT.
-    assert_eq!(market_date(MarketId::Us, utc(2026, 10, 21, 3, 30)), "20261020");
-    assert_eq!(market_date(MarketId::Us, utc(2026, 10, 21, 13, 30)), "20261021");
+    assert_eq!(
+        market_date(MarketId::Us, utc(2026, 10, 21, 3, 30)),
+        "20261020"
+    );
+    assert_eq!(
+        market_date(MarketId::Us, utc(2026, 10, 21, 13, 30)),
+        "20261021"
+    );
     assert_eq!(
         market_instant(MarketId::Us, "20261021", "093000"),
         Some(utc(2026, 10, 21, 13, 30))
@@ -198,7 +204,10 @@ fn the_us_paper_cost_schedule_is_the_us_rates_under_its_own_version() {
 #[test]
 fn us_prices_are_read_exactly_at_four_places() {
     let read = |raw: &str| market_price(MarketId::Us, KisDecimal::parse(raw).unwrap());
-    assert_eq!(read("187.2300").map(|p| (p.raw(), p.scale())), Some((1_872_300, 4)));
+    assert_eq!(
+        read("187.2300").map(|p| (p.raw(), p.scale())),
+        Some((1_872_300, 4))
+    );
     assert_eq!(read("0.1234").map(|p| p.raw()), Some(1_234));
     assert_eq!(read("187.23005"), None);
     assert_eq!(read("0"), None);

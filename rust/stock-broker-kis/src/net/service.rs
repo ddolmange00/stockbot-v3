@@ -419,8 +419,7 @@ impl PaperService {
         {
             return Err(KisError::InvalidRequest {
                 field: "market",
-                reason: "the client, the probe and the service name different markets"
-                    .to_string(),
+                reason: "the client, the probe and the service name different markets".to_string(),
             });
         }
         let mut client = client;
@@ -821,7 +820,9 @@ async fn refresh(shared: &Shared, client: &mut KisPaperClient, config: &ServiceC
         None => true,
         Some(BuyingPowerProbe::Kr { pdno, won }) => {
             let power = client.inquire_buying_power(pdno, *won).await;
-            keep(shared, power, |cache, value| cache.buying_power = Some(value))
+            keep(shared, power, |cache, value| {
+                cache.buying_power = Some(value)
+            })
         }
         Some(BuyingPowerProbe::Us {
             exchange,
