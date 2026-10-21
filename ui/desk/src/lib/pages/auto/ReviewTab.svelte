@@ -337,19 +337,16 @@
             {/each}
           </ul>
         {/if}
-        <div class="gaps">
-          <GapFold gaps={['R1', 'R2', 'R3', 'R4'].flatMap((z) => gapsIn(d.gaps, z))} label={gapLabel} />
-        </div>
+        <GapFold gaps={['R1', 'R2', 'R3', 'R4'].flatMap((z) => gapsIn(d.gaps, z))} label={gapLabel} />
       </Section></div>
     {/if}
     </div>
 
-    <div class="gaps">
-      <GapFold gaps={a.gaps} label={gapLabel} />
-      {#each a.bars.filter((b) => b.status === 'UNREADABLE' || b.status === 'PARTIAL') as b (b.market)}
-        <ContractGap field={`${say('reviewScope', b.market)} 일봉`} reason={b.blank_reason ?? `완료 일봉 ${b.with_bars}/${b.instruments} 종목 — 없는 종목은 경로·검출기 값 없음`} compact />
-      {/each}
-    </div>
+    <!-- 생산자 없는 칸 — 화면에 그리지 않고 계약 공백 목록에만(FIX-1021 B6). -->
+    <GapFold gaps={a.gaps} label={gapLabel} />
+    {#each a.bars.filter((b) => b.status === 'UNREADABLE' || b.status === 'PARTIAL') as b (b.market)}
+      <ContractGap field={`${say('reviewScope', b.market)} 일봉`} reason={b.blank_reason ?? `완료 일봉 ${b.with_bars}/${b.instruments} 종목 — 없는 종목은 경로·검출기 값 없음`} compact />
+    {/each}
 
     {#if a.row_defects.length || (d?.row_defects.length ?? 0)}
       <details class="defects">
@@ -597,11 +594,6 @@
     text-decoration: underline;
   }
 
-  .gaps {
-    display: grid;
-    gap: 2px;
-    margin-top: 14px;
-  }
 
   .dir-up {
     color: var(--up);

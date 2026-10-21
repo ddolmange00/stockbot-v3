@@ -163,12 +163,16 @@
     return out;
   });
 
-  // 보이는 후보 종목을 수집기가 오늘 분봉으로 받게 알린다(수요 알림만 — 판정 · 주문과 무관, 관심 탭과 같은 길).
+  // 보이는 후보 종목을 수집기가 오늘 분봉으로 받게 알린다(수요 알림만 — 판정 · 주문과 무관, 관심 탭과 같은 길). 줄의 화면 말(분마다
+  // 다시 만듦)이 아니라 고른 줄의 종목 목록에 묶어, 목록이 바뀔 때만 다시 알린다.
+  const liveSymbols = $derived([...new Set(filterByChips(merged, chips).flatMap((r) => { const c = r.screen?.symbol ?? r.list?.symbol ?? r.runner?.symbol ?? null; return c ? [c] : []; }))].join(','));
   $effect(() => {
-    const symbols = [...new Set(shown.flatMap((v) => (v.code ? [v.code] : [])))];
+    const symbols = liveSymbols ? liveSymbols.split(',') : [];
     if (!symbols.length) return;
     return exposeLive('LIST', symbols.map((symbol) => ({ market, symbol })));
   });
+  /** 러너 열린 후보를 서버가 상한으로 자른 경우(`runner.rows_truncated`) — 받은 수 / 전체 수. */
+  const runnerCut = $derived(openTopic.env?.data.market === market ? (openTopic.env.data.cuts.find((c) => c.list.endsWith('.runner.rows')) ?? null) : null);
 
   function setFilter(key: FilterKey, value: string) {
     filters = { ...filters, [key]: value || null };
@@ -269,6 +273,7 @@
     {#if summary}<p class="summary">{summary}</p>{/if}
     {#if runnerLine}<p class="blank">{runnerLine}</p>{/if}
     {#if listsError && lists}<p class="blank">러너 목록 새로 받지 못함(지난 답) — {listsError}</p>{/if}
+    {#if runnerCut}<p class="blank">러너 열린 후보 {runnerCut.shown}{runnerCut.total_count !== null ? ` / ${runnerCut.total_count}` : ''}건만 받음 — 서버 응답 상한(최근 발견 순)</p>{/if}
     {#if shown.length === 0 && dropped.length === 0}
       {#if active}
         <p class="blank">조건에 맞는 셋업 없음 — 거름: {active}</p>
