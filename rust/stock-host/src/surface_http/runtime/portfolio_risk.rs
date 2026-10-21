@@ -7,7 +7,7 @@
 //! | value | source |
 //! |---|---|
 //! | holdings · marks · NAV | `ui.runtime_portfolio.v1` of the same account ([`super::review::portfolio_for`]: lot `qty`, `valuation.market_value`, `valuation.mark{price, source, as_of, status}`, account `valuation.nav_mark`) |
-//! | fills (side, qty, price, fee, instant) | the account's `LotLedger` replayed from `execution_lot_events` ([`super::review::ledger`]) · the lot event's price · execd `fills.occurred_at_ns` of the broker fill |
+//! | fills (side, qty, price, fee, instant) | the account's `LotLedger` replayed from `execution_lot_events` ([`super::review::ledger`]) · the lot event's price (a named fill's own; an unnamed step's = the broker's average over the shares it counted, else the order's bound — `execution::storage::unnamed_step`) · the instant ([`super::review::fill_instants`]): a named fill's execd `fills.occurred_at_ns` (`FILL_NOTICE`), an unnamed step's (`unnamed:<order>:<cumulative>`, shares a broker order row counted without a fill id — KIS paper's daily-order restatement) the instant execd observed that row (`OBSERVED_AT`: the row carries the order's time, no fill time) |
 //! | daily closes · benchmark · sector | the atlas index (lake completed `D1` closes knowable now, the benchmark registry's instrument, the map's sector group: KR the KIS industry, US the sector of `US_SECTOR_SOURCE` — `atlas::us_reference`) |
 //! | today's session and the session before it | the deployment's exchange calendar (`ShadowConfig::market_calendar`) |
 //! | the benchmark's and the sector's change today | the map sweep's store (`<state>/live_sweep.v1.sqlite`, [`intraday::read_for`]): KIS's change rate of the benchmark (KR the KIS index `kis_index_code`, US the `SPY` quote) and of the holding's sector (KR its KIS industry index, US the SPDR sector fund the taxonomy pairs with its sector — [`intraday::index_reading`], [`intraday::stock_reading`]) · the regular session from `ui.market_session.v1` |
@@ -101,6 +101,8 @@ fn ymd(date: NaiveDate) -> String {
 /// One ledger fill of an instrument as the day's P&L reads it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DayFill {
+    /// The lot event's fill id.
+    pub fill_id: String,
     /// A sell (else a buy).
     pub sell: bool,
     /// Shares.
@@ -109,8 +111,10 @@ pub struct DayFill {
     pub price: Option<f64>,
     /// The fee allocated to the fill.
     pub fee: f64,
-    /// The broker fill's instant.
+    /// The fill's instant.
     pub at_ns: Option<i64>,
+    /// What that instant is (`None` with no instant).
+    pub at_source: Option<review::FillInstant>,
 }
 
 /// The day's P&L of one instrument.
@@ -149,9 +153,10 @@ pub fn day_pnl(
     let mut dated: Vec<(i64, NaiveDate, &DayFill)> = Vec::with_capacity(fills.len());
     for f in fills {
         let Some(at) = f.at_ns else {
-            return Err(
-                "체결 시각이 없는 체결이 있음 — 기준 세션 보유와 오늘 체결을 나누지 못함".into(),
-            );
+            return Err(format!(
+                "체결 시각이 없는 체결이 있음({}) — 기준 세션 보유와 오늘 체결을 나누지 못함",
+                f.fill_id
+            ));
         };
         dated.push((at, date_of(at), f));
     }
@@ -737,10 +742,20 @@ pub fn model_of(
                 base_close.clone(),
                 mark,
             )?;
+            // What the session's fill instants are: a notice's, or an order row's observation.
+            let mut instants: BTreeMap<&str, usize> = BTreeMap::new();
+            for f in list {
+                if let (Some(at), Some(source)) = (f.at_ns, f.at_source)
+                    && local_datetime(at, tz).date_naive() == *day
+                {
+                    *instants.entry(source.code()).or_default() += 1;
+                }
+            }
             let basis = json!({
                 "session": ymd(*day),
                 "base_session": ymd(*base),
                 "base_close": base_close.ok(),
+                "fill_instants": instants,
             });
             Ok((out, basis))
         };
@@ -1103,7 +1118,7 @@ pub fn model_of(
             ),
             "beta": format!("베타 = stock_data::factor 시장 위험 커널(창 {MARKET_RISK_WINDOW_DAYS}, 최소 {MARKET_RISK_MIN_OBS}) — 기준 종목과 겹치는 완성 일봉; 포트 베타 = 평가액 가중 평균, 베타 조정 노출 = Σ 평가액 × 베타 ÷ NAV"),
             "correlation": format!("상관 = 두 보유의 일간 종가 수익률 피어슨 r, 겹치는 최근 {CORR_WINDOW}세션, {CORR_MIN}개 미만이면 없음, 평가액 큰 {CORR_MAX}개까지"),
-            "day": "오늘 손익 = 기준 세션(오늘 전 마지막 완료 세션) 종가에 들고 있던 몫 × (기준가 − 그 종가) + 오늘 산 몫 × (기준가 − 체결가) + 오늘 판 몫 × (체결가 − 참조가: 기준 세션 몫이면 그 종가, 오늘 산 몫이면 체결가, 먼저 들어온 몫부터); 수수료 전 gross, 오늘 체결의 배분 수수료·세금은 따로; 체결 시각·가격·기준 종가·기준가 중 하나라도 없으면 값 없음, 합계는 모든 종목이 값을 낼 때만",
+            "day": "오늘 손익 = 기준 세션(오늘 전 마지막 완료 세션) 종가에 들고 있던 몫 × (기준가 − 그 종가) + 오늘 산 몫 × (기준가 − 체결가) + 오늘 판 몫 × (체결가 − 참조가: 기준 세션 몫이면 그 종가, 오늘 산 몫이면 체결가, 먼저 들어온 몫부터); 수수료 전 gross, 오늘 체결의 배분 수수료·세금은 따로; 체결 시각 = 체결 통보를 받은 시각(FILL_NOTICE), 체결 통보 없이 브로커 주문행이 센 몫(미지정 체결 unnamed)은 그 주문행을 확인한 시각(OBSERVED_AT — 주문행에 체결 시각이 없어 확인 시각, 실제 체결은 그 전) · 그 몫의 체결가 = 브로커 평균가(없으면 주문 지정가); basis.fill_instants = 오늘 체결의 시각 종류별 건수; 체결 시각·가격·기준 종가·기준가 중 하나라도 없으면 값 없음, 합계는 모든 종목이 값을 낼 때만",
         },
     });
     blank::reason_nulls(&mut data, |key: &str| match key {
@@ -1129,17 +1144,15 @@ fn fills_of(store: &Store, market: &str, account: Option<&str>) -> Result<Fills,
     let (lots, failed) =
         review::ledger(&tx, &account_id, &mut fills.defects).map_err(sql_refused)?;
     let prices = review::fill_prices(&tx, &account_id).map_err(sql_refused)?;
+    let times = review::fill_instants(&tx, home.execution, &account_id, &mut fills.defects)
+        .map_err(sql_refused)?;
     tx.finish().map_err(sql_refused)?;
-    let times = match home.execution {
-        Some(exec) => review::fill_times(exec, &account_id).map_err(sql_refused)?,
-        None => {
-            fills.blank = Some(format!(
-                "{} 를 읽지 못해 체결 시각 없음 — 오늘 체결과 전일 보유를 나누지 못함",
-                read::EXECUTION_DB
-            ));
-            BTreeMap::new()
-        }
-    };
+    if home.execution.is_none() {
+        fills.blank = Some(format!(
+            "{} 를 읽지 못해 체결 시각 없음 — 오늘 체결과 전일 보유를 나누지 못함",
+            read::EXECUTION_DB
+        ));
+    }
     let as_f64 =
         |x: stock_domain::numeric::Fixed| read::fixed(x).parse::<f64>().unwrap_or(f64::NAN);
     for lot in &lots {
@@ -1148,12 +1161,15 @@ fn fills_of(store: &Store, market: &str, account: Option<&str>) -> Result<Fills,
             .entry(lot.instrument_id.clone())
             .or_default();
         for f in &lot.fills {
+            let at = times.get(&f.fill_id).copied();
             list.push(DayFill {
+                fill_id: f.fill_id.clone(),
                 sell: f.side == "SELL",
                 qty: as_f64(f.qty),
                 price: prices.get(&f.fill_id).and_then(|p| p.parse().ok()),
                 fee: as_f64(f.fee),
-                at_ns: times.get(&f.fill_id).copied(),
+                at_ns: at.map(|(at, _)| at),
+                at_source: at.map(|(_, source)| source),
             });
         }
         if let Some(symbol) = opened.instruments.symbol(&lot.instrument_id) {
@@ -1248,11 +1264,13 @@ mod tests {
     }
     fn fill(sell: bool, qty: f64, price: f64, day: i64, k: i64) -> DayFill {
         DayFill {
+            fill_id: format!("f-{day}-{k}"),
             sell,
             qty,
             price: Some(price),
             fee: 1.0,
             at_ns: Some(day * 1_000_000_000 + k),
+            at_source: Some(review::FillInstant::Notice),
         }
     }
 
@@ -1295,7 +1313,13 @@ mod tests {
         let base = || Ok(100.0);
         let mut no_time = fill(false, 1.0, 1.0, 14, 0);
         no_time.at_ns = None;
-        assert!(day_pnl(&[no_time], d(16), date_of, base(), Some(1.0)).is_err());
+        no_time.fill_id = "unnamed:kis-paper:20261021:0000045553:197".into();
+        // The refusal names the fill that has no instant.
+        assert!(
+            day_pnl(&[no_time], d(16), date_of, base(), Some(1.0))
+                .unwrap_err()
+                .contains("unnamed:kis-paper:20261021:0000045553:197")
+        );
         let held = [fill(false, 1.0, 1.0, 14, 0)];
         assert_eq!(
             day_pnl(

@@ -2425,6 +2425,77 @@ fn moves(batch: &ManageBatch) -> Vec<&CandidateMove> {
         .collect()
 }
 
+/// The candidate's `ORDER_PENDING → ACTIVE` follows the entry's first share
+/// however the broker states it: a named fill notice (the KR paper account's
+/// path) or a broker order row restating the cumulative with no fill id,
+/// answered by reconciliation (the US paper account's path, 2026-10-21). The
+/// row's answer moves the lot and its candidate only with an average to price
+/// the shares by — without one the lot stays `UNKNOWN_RECOVERY` with no shares
+/// and the candidate `ORDER_PENDING` (US-PAPER-1 TNL/KBR/MPC: the venue read an
+/// off-grid average as none; `kis_venue::average_price` now puts it on the grid).
+#[test]
+fn the_entrys_first_share_moves_the_candidate_by_notice_or_by_row() {
+    // KR: the named notice.
+    let mut named = Lot::open_setup();
+    let entry = named.starter.clone();
+    named.ack(&entry, kst(10, 0, 1));
+    let filled = named.fill(&entry, "f-entry", 111, 10_000, kst(10, 0, 2));
+    assert_eq!(
+        moves(&filled),
+        [&CandidateMove::Active {
+            candidate: candidate()
+        }]
+    );
+
+    // US: the order row's cumulative, no fill id — Unknown, then the answer.
+    let row = |average: Option<i64>| {
+        let mut lot = Lot::open_setup();
+        let entry = lot.starter.clone();
+        lot.ack(&entry, kst(10, 0, 1));
+        let held = lot.fact(
+            &entry,
+            OrderEvent::Unknown {
+                reason: "broker daily-order reconciliation: filled".to_owned(),
+            },
+            kst(10, 0, 5),
+        );
+        lot.exec(vec![held]);
+        let answer = lot.fact(
+            &entry,
+            OrderEvent::ReconcileResolved {
+                observed: OrderState::Filled,
+                order_id: Some(OrderId::new(format!("sim:{entry}")).expect("order id")),
+                cumulative_filled: shares(111),
+                avg_fill_price: average.map(price),
+                observed_cancelled: Some(shares(0)),
+                counted_fill_ids: None,
+            },
+            kst(10, 0, 5),
+        );
+        let batch = lot.exec(vec![answer]);
+        (lot, batch)
+    };
+    let (lot, batch) = row(Some(9_990));
+    assert_eq!(
+        moves(&batch),
+        [&CandidateMove::Active {
+            candidate: candidate()
+        }]
+    );
+    assert_eq!(lot.state().phase(), PositionPhase::Open);
+    assert_eq!(lot.state().qty(), shares(111));
+    assert_eq!(lot.state().avg_price(), price(9_990));
+
+    let (lot, batch) = row(None);
+    assert!(moves(&batch).is_empty(), "{:?}", batch.outputs);
+    assert_eq!(lot.state().phase(), PositionPhase::UnknownRecovery);
+    assert_eq!(lot.state().qty(), shares(0));
+    assert_eq!(
+        holds(&batch),
+        vec![(Cause::Reconcile, HoldReason::ReconcileUnrepresentable)]
+    );
+}
+
 /// STR-31 §4 "Ladders": a setup ladder's lot plans its legs as a starter lot
 /// does, but its entry is the candidate's own — its first fill moves the
 /// candidate `ACTIVE` (a starter's does not) and no main entry waits for a

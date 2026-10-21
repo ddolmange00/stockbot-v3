@@ -218,6 +218,49 @@ fn us_prices_are_read_exactly_at_four_places() {
 }
 
 #[test]
+fn a_broker_average_off_the_grid_is_rounded_against_the_account() {
+    let avg = |market, raw: &str, side| {
+        average_price(market, KisDecimal::parse(raw).unwrap(), side).map(|p| (p.raw(), p.scale()))
+    };
+    // 6 @ 43.79 + 182 @ 43.80 (US-PAPER-1 GFL 2026-10-21): read exactly it was no average.
+    assert_eq!(read_exact("43.79968085"), None);
+    assert_eq!(
+        avg(MarketId::Us, "43.79968085", Side::Buy),
+        Some((437_997, 4))
+    );
+    assert_eq!(
+        avg(MarketId::Us, "43.79968085", Side::Sell),
+        Some((437_996, 4))
+    );
+    // On the grid it is the broker's figure, whatever the side.
+    assert_eq!(
+        avg(MarketId::Us, "145.25000000", Side::Buy),
+        Some((1_452_500, 4))
+    );
+    assert_eq!(
+        avg(MarketId::Kr, "69900.0000", Side::Sell),
+        Some((69_900, 0))
+    );
+    // A won fraction: up for a buy, down for a sell.
+    assert_eq!(
+        avg(MarketId::Kr, "69933.3333", Side::Buy),
+        Some((69_934, 0))
+    );
+    assert_eq!(
+        avg(MarketId::Kr, "69933.3333", Side::Sell),
+        Some((69_933, 0))
+    );
+    // No average is still none: zero, a sub-grid sell that floors to zero, negative.
+    assert_eq!(avg(MarketId::Us, "0.00000000", Side::Buy), None);
+    assert_eq!(avg(MarketId::Us, "0.00004", Side::Sell), None);
+    assert_eq!(avg(MarketId::Kr, "-1", Side::Buy), None);
+}
+
+fn read_exact(raw: &str) -> Option<Price> {
+    market_price(MarketId::Us, KisDecimal::parse(raw).unwrap())
+}
+
+#[test]
 fn a_us_order_row_states_its_cumulative_and_never_a_cancel_or_refusal() {
     let row = |pairs: &[(&'static str, &str)]| DailyCcldRow {
         fields: pairs

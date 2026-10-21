@@ -5491,6 +5491,7 @@ fn paper_cash(quality: Quality, at: i64, held: Option<Option<u32>>) -> BrokerCas
             source_tr: "VTTC8434R".to_owned(),
             as_of_ns: at - NS,
             held_instruments,
+            total_eval: None,
         }),
     }
 }

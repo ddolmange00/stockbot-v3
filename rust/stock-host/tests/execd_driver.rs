@@ -6066,6 +6066,73 @@ mod paper_audit {
         );
     }
 
+    /// An unnamed step has no broker fill row (IN-0053: no row may sit beside
+    /// the named fill that later names its shares); its instant is the event
+    /// that booked it — when execd observed the broker's row that counted the
+    /// shares (the row states the order's time, never a fill time). The desk's
+    /// day P&L reads it from the runtime's own events (`OBSERVED_AT`).
+    #[test]
+    fn an_unnamed_steps_instant_is_the_row_observation_that_booked_it() {
+        let (mut rig, io, mut driver) = acked("paper-when", "0000032611", Some("00950"));
+        restated_by_row(&mut rig, &io, &mut driver, "0000032611", "10");
+        assert!(rig.fills("paper-when").is_empty(), "no notice named a fill");
+        let step = format!("unnamed:{}:{SHARES}", broker_id(&rig, "paper-when"));
+        let db = rig.db(K::Runtime);
+        let resolved: i64 = db
+            .query_row(
+                "SELECT occurred_at_ns FROM execution_events \
+                 WHERE intent_id=?1 AND event_id LIKE ?2",
+                ["paper-when", "paper-when:broker-row-resolve:%"],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let instants = stock_host::execution::unnamed_step_instants(&db, PAPER).unwrap();
+        assert_eq!(instants, BTreeMap::from([(step, resolved)]));
+        assert!(
+            resolved > sec(11),
+            "observed when the row was read, after the break: {resolved}"
+        );
+        // An account with no unnamed step has nothing to replay.
+        assert!(
+            stock_host::execution::unnamed_step_instants(&db, "NO-SUCH-ACCOUNT")
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// A row's average over fills at several prices is off the price grid
+    /// (`avg_prvs` 69933.3333); read exactly it was no average, and the
+    /// runner's lot could not take the answer — it stayed `UNKNOWN_RECOVERY`
+    /// with no shares and its candidate `ORDER_PENDING` while execd's lot held
+    /// them (US-PAPER-1 TNL/KBR/MPC 2026-10-21). The venue states it on the
+    /// grid against the account (a buy rounds up), and the step's lot carries it.
+    #[test]
+    fn an_off_grid_row_average_is_stated_rounded_against_the_account() {
+        let (mut rig, io, mut driver) = acked("paper-avg", "0000032621", Some("00950"));
+        io.state().status.continuous_since_ns = Some(sec(10));
+        rig.tick(&mut driver, sec(11));
+        rows_at(
+            &io,
+            sec(11) + 1,
+            vec![row("0000032621", "10", &[("avg_prvs", "69933.3333")])],
+        );
+        rig.tick(&mut driver, sec(16));
+        assert_eq!(rig.order_state("paper-avg"), "FILLED");
+        let average: serde_json::Value = rig
+            .db(K::Execd)
+            .query_row(
+                "SELECT json_extract(event_json,'$.event.ReconcileResolved.avg_fill_price') \
+                 FROM execution_events WHERE intent_id=?1 AND event_id LIKE ?2",
+                ["paper-avg", "paper-avg:broker-row-resolve:%"],
+                |r| r.get::<_, String>(0),
+            )
+            .map(|text| serde_json::from_str(&text).unwrap())
+            .unwrap();
+        assert_eq!(average, serde_json::json!({"raw": 69_934, "scale": 0}));
+        let step = format!("unnamed:{}:{SHARES}", broker_id(&rig, "paper-avg"));
+        assert_eq!(paper_lot_events(&rig), vec![(step, 69_934)]);
+    }
+
     /// GPT-AUTO-CHECK-0007's 60 → 80 case at the venue: 4 named, the row
     /// counts 6 (2 unnamed, booked once), then the notice of those 2 arrives
     /// late. It is held, the next row names it, and the lots hold 6 — never 8.

@@ -712,6 +712,61 @@ pub(super) fn fill_times(
     rows.collect()
 }
 
+/// What a lot fill's instant is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FillInstant {
+    /// A named broker fill: execd `fills.occurred_at_ns`, when execd took the broker's fill
+    /// notice.
+    Notice,
+    /// An unnamed step (`unnamed:<order>:<cumulative>`): when execd observed the broker's order
+    /// row that counted the shares — the row carries the order's time (`ord_tmd`), no fill time
+    /// ([`crate::execution::unnamed_step_instants`]).
+    Observed,
+}
+
+impl FillInstant {
+    /// The wire code.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Notice => "FILL_NOTICE",
+            Self::Observed => "OBSERVED_AT",
+        }
+    }
+}
+
+/// `fill_id → (instant, what it is)` of every fill of the account's lot journal that has one:
+/// execd's named fills ([`fill_times`], when execd's database was read) and the unnamed steps,
+/// replayed from the runtime's own execution events
+/// ([`crate::execution::unnamed_step_instants`]). A replay that fails is a defect; its steps
+/// keep no instant.
+pub(super) fn fill_instants(
+    runtime: &Connection,
+    exec: Option<&Connection>,
+    account_id: &str,
+    defects: &mut Vec<Defect>,
+) -> rusqlite::Result<BTreeMap<String, (i64, FillInstant)>> {
+    let mut out: BTreeMap<String, (i64, FillInstant)> = match exec {
+        Some(exec) => fill_times(exec, account_id)?
+            .into_iter()
+            .map(|(id, at)| (id, (at, FillInstant::Notice)))
+            .collect(),
+        None => BTreeMap::new(),
+    };
+    match crate::execution::unnamed_step_instants(runtime, account_id) {
+        Ok(steps) => {
+            for (id, at) in steps {
+                out.entry(id).or_insert((at, FillInstant::Observed));
+            }
+        }
+        Err(error) => defects.push(Defect {
+            table: "execution_events",
+            key: format!("{account_id}/unnamed"),
+            reason: format!("미지정 체결(unnamed) 단계의 확인 시각을 다시 세우지 못함 — {error}"),
+        }),
+    }
+    Ok(out)
+}
+
 // ── decision runs ───────────────────────────────────────────────────────────
 
 /// The session a run id names (`run:<account>:<YYYY-MM-DD>`, the runner's
@@ -1452,19 +1507,12 @@ pub fn review_for(
     // Closed trades: the closed lots of the replayed ledger.
     let (lots, _) = ledger(&tx, &account.account_id, &mut defects).map_err(sql_refused)?;
     let prices = fill_prices(&tx, &account.account_id).map_err(sql_refused)?;
-    let (times, times_reason) = match home.execution {
-        Some(exec) => (
-            fill_times(exec, &account.account_id).map_err(sql_refused)?,
-            None,
-        ),
-        None => (
-            BTreeMap::new(),
-            Some(format!(
-                "{} 를 읽지 못해 체결 시각 없음",
-                read::EXECUTION_DB
-            )),
-        ),
-    };
+    let times = fill_instants(&tx, home.execution, &account.account_id, &mut defects)
+        .map_err(sql_refused)?;
+    let times_reason = home
+        .execution
+        .is_none()
+        .then(|| format!("{} 를 읽지 못해 체결 통보 시각 없음", read::EXECUTION_DB));
     let states: BTreeMap<String, Position> = positions_of(&tx, &account.account_id, &mut defects)
         .map_err(sql_refused)?
         .into_iter()
@@ -1601,7 +1649,7 @@ fn closed_trade(
     account: &read::Account,
     states: &BTreeMap<String, Position>,
     prices: &BTreeMap<String, String>,
-    times: &BTreeMap<String, i64>,
+    times: &BTreeMap<String, (i64, FillInstant)>,
     times_reason: Option<&str>,
     instruments: &InstrumentMap,
     names: &NameIndex,
@@ -1609,13 +1657,13 @@ fn closed_trade(
     let position_id = format!("{}:{}", account.account_id, lot.lot_id);
     let symbol = instruments.symbol(&lot.instrument_id);
     let (name, name_reason) = named(names, instruments.market(&lot.instrument_id), symbol);
-    let fill_at: Vec<Option<i64>> = lot
+    let fill_at: Vec<Option<(i64, FillInstant)>> = lot
         .fills
         .iter()
         .map(|f| times.get(&f.fill_id).copied())
         .collect();
-    let opened_at = fill_at.iter().flatten().min().copied();
-    let closed_at = fill_at.iter().flatten().max().copied();
+    let opened_at = fill_at.iter().flatten().map(|(at, _)| *at).min();
+    let closed_at = fill_at.iter().flatten().map(|(at, _)| *at).max();
     let fills: Vec<Value> = lot
         .fills
         .iter()
@@ -1624,7 +1672,8 @@ fn closed_trade(
             json!({
                 "fill_id": f.fill_id, "side": f.side,
                 "qty": read::fixed(f.qty), "price": prices.get(&f.fill_id), "fee": read::fixed(f.fee),
-                "at": at_value(*at),
+                "at": at_value(at.map(|(at, _)| at)),
+                "at_source": at.map(|(_, source)| source.code()),
             })
         })
         .collect();

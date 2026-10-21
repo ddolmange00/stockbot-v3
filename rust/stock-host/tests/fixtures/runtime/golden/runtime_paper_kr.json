@@ -15,6 +15,10 @@
         "text": "브로커 현금 품질 정상 — 품질 사유 없음"
       },
       "source_tr": "VTTC8908R",
+      "total_eval": "99990000",
+      "total_eval_as_of": "2023-11-14T22:13:16.000000Z",
+      "total_eval_blank_reason": null,
+      "total_eval_source_tr": "VTTC8434R",
       "usable_now": true,
       "valid_until": "2023-11-14T22:14:11.000000Z"
     },
@@ -36,16 +40,15 @@
       "market": "KR",
       "return": {
         "base": "100000000",
-        "blank_reason": "보유 평가 없음 — 러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
-        "definition_uncertain": "[U] 예수금(dnca_tot_amt)이 결제 전(D+2) 매수 대금을 빼는지 확인 전 — 빼지 않으면 결제 전 날의 수익률이 높게 나옴",
-        "formula": "{(총평가금액 − 1억)/1억}×100, 총평가금액 = 예수금 + 보유 평가 — 소수 둘째 자리 아래 버림",
+        "blank_reason": null,
+        "formula": "{(총평가금액 − 1억)/1억}×100, 총평가금액 = 브로커 잔고의 총평가금액(KIS tot_evlu_amt) — 소수 둘째 자리 아래 버림",
         "inputs": {
           "deposit": {
             "as_of": "2023-11-14T22:13:16.000000Z",
             "blank_reason": null,
             "quality": "HEALTHY",
             "source": "EXECD_BROKER_CASH",
-            "source_note": "execd 가 러너에 마지막으로 게시한 브로커 현금의 예수금(KIS 잔고 dnca_tot_amt)",
+            "source_note": "참고 — execd 가 러너에 마지막으로 게시한 브로커 현금의 예수금(KIS 잔고 dnca_tot_amt, 결제 전 매수 대금 포함), 수익률 계산에 쓰지 않음",
             "source_tr": "VTTC8908R",
             "value": "96000000"
           },
@@ -54,15 +57,23 @@
             "lots_without_mark": null,
             "published_at": null,
             "source": "RUNNER_VALUATION",
-            "source_note": "러너가 게시한 이 계좌의 보유 평가(로트 수량×기준가)",
+            "source_note": "참고 — 러너가 게시한 이 계좌의 보유 평가(로트 수량×기준가), 수익률 계산에 쓰지 않음",
             "status": "MISSING",
             "value": null
+          },
+          "total_eval": {
+            "as_of": "2023-11-14T22:13:16.000000Z",
+            "blank_reason": null,
+            "source": "EXECD_BROKER_BALANCE",
+            "source_note": "execd 가 러너에 마지막으로 게시한 브로커 잔고 응답의 총평가금액(KIS 잔고 tot_evlu_amt — 결제 전 매수 대금을 뺀 예수금 + 유가 평가)",
+            "source_tr": "VTTC8434R",
+            "value": "99990000"
           }
         },
-        "return_bp": null,
-        "return_pct": null,
-        "status": "NOT_READY",
-        "total_eval": null
+        "return_bp": -1,
+        "return_pct": "-0.01",
+        "status": "LIVE",
+        "total_eval": "99990000"
       },
       "symbols": {
         "blank_reason": "대회 종목 목록을 읽지 못함 — hantoo_mtb_2026: source=krx_index/period=2026: partition source=krx_index/period=2026 of dataset relations has no committed generation",
@@ -115,10 +126,6 @@
     "contest_blank_reason": null,
     "currency": "KRW",
     "gaps": [
-      {
-        "field": "broker_total_eval",
-        "reason": "브로커 총평가금액(KIS tot_evlu_amt)은 execd 가 싣지 않음 — 대회 수익률은 예수금 + 러너 보유 평가로 계산"
-      },
       {
         "field": "broker_holdings",
         "reason": "브로커 잔고의 종목별 보유는 execd 상태 파일에 없음 — 보유는 러너 장부(모의 체결 반영)"

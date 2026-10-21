@@ -127,8 +127,12 @@ describe('모의 계좌 모델(ui.runtime_paper.v1)', () => {
     // 목록이 없으면 종목수는 계산 불가 — 0 이 아니라 null.
     expect(c.symbols.status).toBe('NOT_READY');
     expect(c.symbols.value).toBeNull();
-    expect(c.return.status).toBe('NOT_READY');
-    expect(c.return.return_pct).toBeNull();
+    // 대회 수익률 = 브로커 잔고 총평가(tot_evlu_amt) — 예수금(결제 전 매수 포함)은 참고만.
+    expect(c.return.status).toBe('LIVE');
+    expect(c.return.total_eval).toBe('99990000');
+    expect(c.return.return_pct).toBe('-0.01');
+    expect(c.return.total_eval_input?.source_tr).toBe('VTTC8434R');
+    expect(c.return.definition_uncertain).toBeNull();
     expect(c.return.deposit.value).toBe('96000000');
     expect(d.unknown_orders?.map((u) => u.source)).toContain('VENUE_MANUAL_INTERVENTION');
     expect(d.reconcile_divergence?.map((r) => r.reconcile_id).sort()).toEqual(['rc-manual', 'rc-open']);

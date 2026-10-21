@@ -18,7 +18,9 @@
 //!   is written on change only, so its age is not judged).
 //! - `broker_cash` — the cash observation execd last published to the runner
 //!   (`Wire::BrokerCash`), as the file restates it: 주문가능현금, 예수금, the
-//!   broker's answer time, quality and TR. Absent = `null` + reason, never 0.
+//!   broker's answer time, quality and TR, and the fresh balance answer's
+//!   총평가금액 (`total_eval`, KR `tot_evlu_amt`) with its TR and time.
+//!   Absent = `null` + reason, never 0.
 //! - `unknown_orders` — orders in `UNKNOWN_RECOVERY`, send attempts whose
 //!   answer is `UNKNOWN`/`PENDING`, the venue's operator hand-offs and the
 //!   reconcile rows awaiting an operator, each tagged with its source.
@@ -26,8 +28,9 @@
 //!   `execution_reconcile` rows.
 //! - `contest` — the 한투모투배틀 award conditions over the account's broker
 //!   fills inside the contest window ([`contest_progress`]) and the contest
-//!   return ({(총평가금액 − 1억)/1억}×100, 총평가금액 = 예수금 + 보유 평가,
-//!   each input with its source and time; `NOT_READY` when either is absent).
+//!   return ({(총평가금액 − 1억)/1억}×100, 총평가금액 = the broker's own
+//!   총평가금액 — KIS 잔고 `tot_evlu_amt` — with its TR and time; `NOT_READY`
+//!   when execd published none, [`contest_return`]).
 //!
 //! `ui.runtime_paper_accounts.v1` is the runner's side, with no account
 //! selected: each deployment's `paper_account_status.json`
@@ -918,9 +921,38 @@ pub(crate) fn broker_cash_of(
     if stale {
         reasons.push("execd 상태 파일이 낡음".to_string());
     }
+    // The broker's own total (KIS 잔고 총평가금액), from the balance answer execd published
+    // beside the cash while it was fresh (`BrokerBalanceFacts::total_eval`).
+    let balance = cash.get("balance").filter(|b| b.is_object());
+    let total_eval = balance
+        .and_then(|b| b.get("total_eval"))
+        .and_then(money_of)
+        .map(Exact::text);
+    let total_eval_why = match (balance, &total_eval) {
+        (_, Some(_)) => Value::Null,
+        (None, None) => unjudgeable(
+            "execd 가 신선한 잔고 응답을 싣지 않음 — 잔고 조회가 아직 없거나 허용 시간보다 오래됨",
+            &format!("{file} broker_cash.balance"),
+            "값 없음",
+        ),
+        (Some(b), None) => unjudgeable(
+            format!(
+                "잔고 응답({})의 총평가금액을 execd 가 싣지 않음 — 국장 잔고 tot_evlu_amt 만 읽음(미장 잔고의 총평가 칸은 응답 확인 전)",
+                b.get("source_tr")
+                    .and_then(Value::as_str)
+                    .unwrap_or("TR 칸 없음")
+            ),
+            &format!("{file} broker_cash.balance"),
+            "값 없음",
+        ),
+    };
     let mut out = json!({
         "orderable_cash": amount("orderable_cash"),
         "deposit": amount("deposit"),
+        "total_eval": total_eval,
+        "total_eval_blank_reason": total_eval_why,
+        "total_eval_as_of": at_value(balance.and_then(|b| b.get("as_of_ns")).and_then(Value::as_i64)),
+        "total_eval_source_tr": balance.and_then(|b| b.get("source_tr")).cloned().unwrap_or(Value::Null),
         "currency": currency,
         "as_of": at_value(cash.get("as_of_ns").and_then(Value::as_i64)),
         "observed_at": at_value(cash.get("observed_at_ns").and_then(Value::as_i64)),
@@ -1222,9 +1254,18 @@ pub(super) fn divergence(
 
 // ── the contest return ──────────────────────────────────────────────────────
 
-/// `contest.return`: {(총평가금액 − base)/base}×100 with 총평가금액 =
-/// 예수금 (execd's last published `deposit`) + 보유 평가 (the runner's
-/// `ACCOUNT` valuation `market_value`), each with its source and time.
+/// `contest.return`: {(총평가금액 − base)/base}×100 with 총평가금액 = the
+/// broker's own 총평가금액 — KIS 잔고 `tot_evlu_amt` as execd last published it
+/// (`broker_cash.total_eval`, the balance answer's TR and instant beside it).
+///
+/// Not 예수금 + 보유 평가: 예수금 (`dnca_tot_amt`) keeps a buy's cash until it
+/// settles (D+2), so that sum counted a buy twice until then (KR-PAPER-1
+/// 068270 bought 2026-10-21: +7.50 % shown, about −0.01 % true). The broker's
+/// total nets it — fixture `inquire_balance_with_holding.json`: `dnca_tot_amt`
+/// 100,403,738 still holds the day's 72,600 buy, `tot_evlu_amt` 100,403,728 =
+/// `prvs_rcdl_excc_amt` (D+2) 100,331,128 + `scts_evlu_amt` 72,600. The
+/// deposit and the runner's holdings value stay beside it as inputs, used by
+/// nothing. No total, no return (`NOT_READY` with why) — never the old sum.
 fn contest_return(
     rules: &ContestRules,
     cash: &Value,
@@ -1248,13 +1289,32 @@ fn contest_return(
                 .unwrap_or("러너가 이 계좌의 평가를 게시하지 않음")
         )
     });
-    let mut missing: Vec<String> = deposit_why.iter().chain(&held_why).cloned().collect();
+    let total = cash.get("total_eval").and_then(Value::as_str);
+    let total_why = total.is_none().then(|| match cash_reason {
+        Some(reason) => format!("브로커 총평가금액 없음 — {reason}"),
+        None => format!(
+            "브로커 총평가금액 없음 — {}",
+            cash.get("total_eval_blank_reason")
+                .and_then(|why| why.get("text"))
+                .and_then(Value::as_str)
+                .unwrap_or("REASON_NOT_RECORDED: 현금 블록에 total_eval 사유 없음")
+        ),
+    });
+    let mut missing: Vec<String> = total_why.iter().cloned().collect();
     let inputs = json!({
+        "total_eval": {
+            "value": total,
+            "as_of": cash.get("total_eval_as_of").cloned().unwrap_or(Value::Null),
+            "source": "EXECD_BROKER_BALANCE",
+            "source_tr": cash.get("total_eval_source_tr").cloned().unwrap_or(Value::Null),
+            "source_note": "execd 가 러너에 마지막으로 게시한 브로커 잔고 응답의 총평가금액(KIS 잔고 tot_evlu_amt — 결제 전 매수 대금을 뺀 예수금 + 유가 평가)",
+            "blank_reason": total_why,
+        },
         "deposit": {
             "value": deposit, "as_of": cash.get("as_of").cloned().unwrap_or(Value::Null),
             "source": "EXECD_BROKER_CASH", "source_tr": cash.get("source_tr").cloned().unwrap_or(Value::Null),
             "quality": cash.get("quality").cloned().unwrap_or(Value::Null),
-            "source_note": "execd 가 러너에 마지막으로 게시한 브로커 현금의 예수금(KIS 잔고 dnca_tot_amt)",
+            "source_note": "참고 — execd 가 러너에 마지막으로 게시한 브로커 현금의 예수금(KIS 잔고 dnca_tot_amt, 결제 전 매수 대금 포함), 수익률 계산에 쓰지 않음",
             "blank_reason": deposit_why,
         },
         "holdings_value": {
@@ -1262,15 +1322,12 @@ fn contest_return(
             "source": "RUNNER_VALUATION",
             "status": valuation.get("status").cloned().unwrap_or(Value::Null),
             "lots_without_mark": valuation.get("lots_without_mark").cloned().unwrap_or(Value::Null),
-            "source_note": "러너가 게시한 이 계좌의 보유 평가(로트 수량×기준가)",
+            "source_note": "참고 — 러너가 게시한 이 계좌의 보유 평가(로트 수량×기준가), 수익률 계산에 쓰지 않음",
             "blank_reason": held_why,
         },
     });
     let base = Exact::of(i128::from(rules.base_capital), 0);
-    let total = deposit
-        .and_then(Exact::parse)
-        .zip(held.and_then(Exact::parse))
-        .and_then(|(d, h)| d.add(h));
+    let total = total.and_then(Exact::parse);
     let (value, bp) = match total {
         Some(total) if missing.is_empty() => {
             let bp = total.sub(base).and_then(|gain| gain.ratio_bp(base));
@@ -1279,27 +1336,16 @@ fn contest_return(
         _ => (None, None),
     };
     if value.is_none() && missing.is_empty() {
-        missing.push("총평가금액 계산이 정수 범위를 넘음".to_string());
+        missing.push("총평가금액 수익률 계산이 정수 범위를 넘음".to_string());
     }
     let mut stale = Vec::new();
-    if value.is_some() {
-        if cash.get("usable_now").and_then(Value::as_bool) != Some(true) {
-            stale.push(format!(
-                "예수금 기준 낡음 — {}",
-                cash.get("blank_reason")
-                    .and_then(Value::as_str)
-                    .unwrap_or("REASON_NOT_RECORDED: 현금 블록에 blank_reason 없음")
-            ));
-        }
-        if valuation.get("status").and_then(Value::as_str) != Some("LIVE") {
-            stale.push(format!(
-                "보유 평가 기준 낡음 — {}",
-                valuation
-                    .get("blank_reason")
-                    .and_then(Value::as_str)
-                    .unwrap_or("REASON_NOT_RECORDED: 평가 블록에 blank_reason 없음")
-            ));
-        }
+    if value.is_some() && cash.get("usable_now").and_then(Value::as_bool) != Some(true) {
+        stale.push(format!(
+            "브로커 총평가 기준 낡음 — {}",
+            cash.get("blank_reason")
+                .and_then(Value::as_str)
+                .unwrap_or("REASON_NOT_RECORDED: 현금 블록에 blank_reason 없음")
+        ));
     }
     let status = if value.is_none() {
         "NOT_READY"
@@ -1315,8 +1361,7 @@ fn contest_return(
         "total_eval": value.map(Exact::text),
         "base": rules.base_capital.to_string(),
         "inputs": inputs,
-        "formula": "{(총평가금액 − 1억)/1억}×100, 총평가금액 = 예수금 + 보유 평가 — 소수 둘째 자리 아래 버림",
-        "definition_uncertain": "[U] 예수금(dnca_tot_amt)이 결제 전(D+2) 매수 대금을 빼는지 확인 전 — 빼지 않으면 결제 전 날의 수익률이 높게 나옴",
+        "formula": "{(총평가금액 − 1억)/1억}×100, 총평가금액 = 브로커 잔고의 총평가금액(KIS tot_evlu_amt) — 소수 둘째 자리 아래 버림",
         "blank_reason": join(&if value.is_none() { missing } else { stale }),
     })
 }
@@ -1324,16 +1369,10 @@ fn contest_return(
 // ── ui.runtime_paper.v1 ─────────────────────────────────────────────────────
 
 fn paper_gaps() -> Vec<Value> {
-    vec![
-        gap(
-            "broker_total_eval",
-            "브로커 총평가금액(KIS tot_evlu_amt)은 execd 가 싣지 않음 — 대회 수익률은 예수금 + 러너 보유 평가로 계산",
-        ),
-        gap(
-            "broker_holdings",
-            "브로커 잔고의 종목별 보유는 execd 상태 파일에 없음 — 보유는 러너 장부(모의 체결 반영)",
-        ),
-    ]
+    vec![gap(
+        "broker_holdings",
+        "브로커 잔고의 종목별 보유는 execd 상태 파일에 없음 — 보유는 러너 장부(모의 체결 반영)",
+    )]
 }
 
 /// `ui.runtime_paper.v1` of the account `account=` names, read on request.
@@ -2112,26 +2151,85 @@ mod tests {
         assert_eq!(none["trading_days"]["value"], 0);
     }
 
+    /// Each account's broker cash states its own balance's total: the KR account's
+    /// `tot_evlu_amt` (`VTTC8434R`), the US account (another app key, `VTTS3012R`) none —
+    /// with why, never a figure of the other account's.
     #[test]
-    fn the_return_needs_both_inputs_and_states_each() {
-        let cash = json!({"deposit": "60000000", "as_of": "t", "source_tr": "VTTC8908R", "quality": "HEALTHY", "usable_now": true, "blank_reason": null});
-        let live = json!({"market_value": "41234567", "status": "LIVE", "published_at": "p", "blank_reason": null, "lots_without_mark": 0});
+    fn each_accounts_cash_states_its_own_balances_total() {
+        let entry = |market: &str, tr: &str, total: Option<i64>| {
+            let mut balance = json!({"source_tr": tr, "as_of_ns": 1_000, "held_instruments": 1});
+            if let Some(total) = total {
+                balance["total_eval"] = json!({"raw": total, "scale": 0});
+            }
+            json!({"state": "ENABLED", "broker_cash": {
+                "account_id": format!("{market}-PAPER-1"), "market": market, "venue": "KIS_PAPER",
+                "orderable_cash": {"raw": 1, "scale": 0}, "deposit": {"raw": 2, "scale": 0},
+                "as_of_ns": 1_000, "observed_at_ns": 1_000, "valid_until_ns": 9_000,
+                "source_tr": "X", "quality": "HEALTHY", "balance": balance}})
+        };
+        let kr = entry("KR", "VTTC8434R", Some(99_990_000));
+        let (cash, why) = broker_cash_of(Some(&kr), "-", false, "모의 venue 가", "f", "KRW", 2_000);
+        assert_eq!(why, None);
+        assert_eq!(cash["total_eval"], "99990000");
+        assert_eq!(cash["total_eval_source_tr"], "VTTC8434R");
+        assert_eq!(cash["total_eval_blank_reason"], Value::Null);
+        let us = entry("US", "VTTS3012R", None);
+        let (cash, _) = broker_cash_of(Some(&us), "-", false, "모의 venue 가", "f", "USD", 2_000);
+        assert_eq!(cash["total_eval"], Value::Null);
+        assert!(
+            cash["total_eval_blank_reason"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("VTTS3012R"),
+            "{cash}"
+        );
+        assert!(
+            crate::surface_http::blank::reasonless_nulls(&cash).is_empty(),
+            "{cash}"
+        );
+    }
+
+    #[test]
+    fn the_return_is_the_brokers_total_and_states_its_inputs() {
+        // KR-PAPER-1 on 2026-10-21: 068270 bought for 7.5 M, 예수금 not yet net of it.
+        let cash = json!({"deposit": "107500000", "total_eval": "99990000", "total_eval_as_of": "b",
+            "total_eval_source_tr": "VTTC8434R", "as_of": "t", "source_tr": "VTTC8908R",
+            "quality": "HEALTHY", "usable_now": true, "blank_reason": null});
+        let live = json!({"market_value": "7490000", "status": "LIVE", "published_at": "p", "blank_reason": null, "lots_without_mark": 0});
         let got = contest_return(&HANTOO_MTB_2026_RULES, &cash, None, &live);
         assert_eq!(got["status"], "LIVE");
-        assert_eq!(got["total_eval"], "101234567");
-        assert_eq!(got["return_pct"], "1.23", "1.234567% truncated");
-        assert_eq!(got["return_bp"], 123);
-        assert_eq!(got["inputs"]["deposit"]["source_tr"], "VTTC8908R");
+        assert_eq!(
+            got["total_eval"], "99990000",
+            "the broker's total, not 예수금 + 보유 평가"
+        );
+        assert_eq!(got["return_pct"], "-0.01");
+        assert_eq!(got["return_bp"], -1);
+        assert_eq!(got["inputs"]["total_eval"]["source_tr"], "VTTC8434R");
+        assert_eq!(got["inputs"]["total_eval"]["as_of"], "b");
+        assert_eq!(got["inputs"]["deposit"]["value"], "107500000");
+        assert_eq!(got["inputs"]["holdings_value"]["value"], "7490000");
+        assert!(got.get("definition_uncertain").is_none());
+        // Truncated below the second place: 1.234567 % → 1.23.
+        let up = json!({"total_eval": "101234567", "usable_now": true});
+        let got = contest_return(&HANTOO_MTB_2026_RULES, &up, None, &live);
+        assert_eq!(got["return_pct"], "1.23");
+        // The runner's holdings value is not needed: the broker's total stands alone.
         let unmarked = json!({"market_value": null, "status": "MISSING", "blank_reason": "기준가 없는 로트 1개", "lots_without_mark": 1});
         let got = contest_return(&HANTOO_MTB_2026_RULES, &cash, None, &unmarked);
+        assert_eq!(got["status"], "LIVE");
+        assert_eq!(got["return_pct"], "-0.01");
+        // No total: NOT_READY with why — never the old 예수금 + 보유 평가.
+        let no_total = json!({"deposit": "96000000", "total_eval": null, "usable_now": true,
+            "total_eval_blank_reason": {"code": "UNJUDGEABLE", "text": "execd 가 신선한 잔고 응답을 싣지 않음"}});
+        let got = contest_return(&HANTOO_MTB_2026_RULES, &no_total, None, &live);
         assert_eq!(got["status"], "NOT_READY");
-        assert_eq!(got["return_pct"], Value::Null);
         assert_eq!(got["total_eval"], Value::Null);
+        assert_eq!(got["return_pct"], Value::Null);
         assert!(
             got["blank_reason"]
                 .as_str()
                 .unwrap()
-                .contains("기준가 없는 로트")
+                .contains("신선한 잔고 응답")
         );
         let got = contest_return(
             &HANTOO_MTB_2026_RULES,
@@ -2146,17 +2244,12 @@ mod tests {
                 .unwrap()
                 .contains("상태 파일 없음")
         );
-        let stale = json!({"deposit": "90000000", "usable_now": false, "blank_reason": "브로커 현금 품질 STALE"});
+        let stale = json!({"total_eval": "131234567", "usable_now": false, "blank_reason": "브로커 현금 품질 STALE"});
         let got = contest_return(&HANTOO_MTB_2026_RULES, &stale, None, &live);
         assert_eq!(got["status"], "STALE");
         assert_eq!(got["return_pct"], "31.23");
-        let loss = json!({"deposit": "90000000", "usable_now": true});
-        let got = contest_return(
-            &HANTOO_MTB_2026_RULES,
-            &loss,
-            None,
-            &json!({"market_value": "0", "status": "LIVE"}),
-        );
+        let loss = json!({"total_eval": "90000000", "usable_now": true});
+        let got = contest_return(&HANTOO_MTB_2026_RULES, &loss, None, &live);
         assert_eq!(got["return_pct"], "-10.00");
     }
 

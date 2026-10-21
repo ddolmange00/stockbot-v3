@@ -41,8 +41,8 @@ pub(crate) use execd::*;
 pub use kill_source::{
     KILL_SOURCE_UNREADABLE, KillRead, KillSource, NoKillSource, RuntimeKillReader,
 };
-pub use runtime::LotActionOutcome;
 pub(crate) use runtime::*;
+pub use runtime::{LotActionOutcome, unnamed_step_instants};
 pub(crate) use shadow_adapter::fee_at_scale;
 pub use shadow_adapter::{
     AccountObservation, ArmResults, BookReconcile, KIS_ORD_DVSN_LIMIT, KIS_ORD_DVSN_MARKET,
@@ -891,6 +891,15 @@ pub struct BrokerBalanceFacts {
     /// How many instruments the balance holds a positive quantity of;
     /// `None` when a row's quantity is unreadable — never read as zero.
     pub held_instruments: Option<u32>,
+    /// 총평가금액 — the broker's own total of the account (KIS 잔고
+    /// `tot_evlu_amt`: the deposit net of buys not yet settled plus the
+    /// holdings' value), at the account's money scale; `None` when the answer
+    /// states none or the venue does not read one (KIS 모의 해외, `[U]`).
+    /// What the desk's contest return reads — 예수금 (`dnca_tot_amt`) still
+    /// holds a buy until it settles (D+2). Absent from the frame when `None`,
+    /// so an observation without it is the bytes it always was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_eval: Option<Money>,
 }
 
 impl BrokerCashObservation {
@@ -930,6 +939,7 @@ impl BrokerCashObservation {
                 balance.source_tr.trim().is_empty()
                     || balance.as_of_ns < 0
                     || balance.as_of_ns > self.observed_at_ns
+                    || balance.total_eval.is_some_and(|total| total.raw() < 0)
             })
         {
             return Err(invalid("invalid broker cash observation"));

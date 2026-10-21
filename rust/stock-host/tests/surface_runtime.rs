@@ -1908,8 +1908,9 @@ fn plant_fill(
     .unwrap();
 }
 
+/// `cash` = (주문가능현금, 예수금, 총평가금액, the answers' instant).
 fn paper_status(
-    cash: Option<(i64, i64, i64)>,
+    cash: Option<(i64, i64, i64, i64)>,
 ) -> stock_host::execution::kis_venue::PaperVenueStatus {
     let now_ns = NOW_US * 1_000;
     stock_host::execution::kis_venue::PaperVenueStatus {
@@ -1922,7 +1923,7 @@ fn paper_status(
         degraded: Vec::new(),
         universe_generation: None,
         manual_intervention: vec!["i-manual".to_string()],
-        broker_cash: cash.map(|(orderable, deposit, as_of)| {
+        broker_cash: cash.map(|(orderable, deposit, total, as_of)| {
             stock_host::execution::BrokerCashObservation {
                 account_id: PAPER_ACCOUNT.to_string(),
                 market: MarketId::Kr,
@@ -1935,7 +1936,12 @@ fn paper_status(
                 source_tr: "VTTC8908R".to_string(),
                 quality: Quality::Healthy,
                 reason: None,
-                balance: None,
+                balance: Some(stock_host::execution::BrokerBalanceFacts {
+                    source_tr: "VTTC8434R".to_string(),
+                    as_of_ns: as_of,
+                    held_instruments: Some(1),
+                    total_eval: Some(Money::new(total, 0).unwrap()),
+                }),
             }
         }),
         notices_connected: Some(true),
@@ -2203,6 +2209,7 @@ fn the_paper_model_reads_execds_status_and_the_fills() {
         &[paper_status(Some((
             95_000_000,
             96_000_000,
+            99_990_000,
             now_ns - 5_000_000_000,
         )))],
         now_ns - 10_000_000_000,
@@ -2233,12 +2240,27 @@ fn the_paper_model_reads_execds_status_and_the_fills() {
         &paper.dir.0,
     );
     reasoned("runtime_paper_kr", &paper_kr);
+    // The contest return is the broker's 총평가금액 (tot_evlu_amt), not 예수금 + 보유 평가:
+    // 예수금 96,000,000 still holds an unsettled buy, the broker's total 99,990,000 nets it.
+    assert_eq!(data["broker_cash"]["total_eval"], "99990000");
+    assert_eq!(data["broker_cash"]["total_eval_source_tr"], "VTTC8434R");
     let ret = &data["contest"]["return"];
+    assert_eq!(ret["status"], "LIVE", "{ret}");
+    assert_eq!(ret["total_eval"], "99990000");
+    assert_eq!(ret["return_pct"], "-0.01");
+    assert_eq!(ret["return_bp"], -1);
+    assert_eq!(ret["inputs"]["total_eval"]["source_tr"], "VTTC8434R");
+    assert_eq!(ret["inputs"]["total_eval"]["value"], "99990000");
     assert_eq!(ret["inputs"]["deposit"]["value"], "96000000");
-    if ret["inputs"]["holdings_value"]["value"].is_null() {
-        assert_eq!(ret["status"], "NOT_READY", "{ret}");
-        assert_eq!(ret["total_eval"], Value::Null);
-    }
+    assert!(ret.get("definition_uncertain").is_none(), "{ret}");
+    assert!(
+        !data["gaps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|g| g["field"] == "broker_total_eval"),
+        "the broker total is carried now"
+    );
 
     // The same file two minutes old: STALE with its time, the cash not usable.
     write_status(
@@ -2246,6 +2268,7 @@ fn the_paper_model_reads_execds_status_and_the_fills() {
         &[paper_status(Some((
             95_000_000,
             96_000_000,
+            99_990_000,
             now_ns - 125_000_000_000,
         )))],
         now_ns - 120_000_000_000,

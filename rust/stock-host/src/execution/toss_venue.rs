@@ -3221,6 +3221,7 @@ impl TossLiveVenue {
                         held.checked_add(1)
                     }
                 }),
+                total_eval: None,
             });
         let power = cache
             .buying_power

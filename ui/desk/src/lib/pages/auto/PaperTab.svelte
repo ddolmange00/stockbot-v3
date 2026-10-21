@@ -229,7 +229,7 @@
           {#if r.return_pct !== null}
             <span class="big tnum dir-{decimalDirection(r.return_pct)}" use:tip={r.formula}>{signedText(r.return_pct)}%</span>
             <span class="dim">
-              {#if r.total_eval !== null}총평가 {moneyText(r.total_eval, pm.currency)} · {/if}예수금 {stamp(r.deposit.at)} · 보유 평가 {stamp(r.holdings_value.at)}{#if r.status !== 'LIVE'} · <Term domain="conditionStatus" code={r.status} />{/if}
+              {#if r.total_eval !== null}총평가 {moneyText(r.total_eval, pm.currency)} · {/if}{#if r.total_eval_input !== null}브로커 잔고 총평가 {r.total_eval_input.source_tr ?? ''} {stamp(r.total_eval_input.at)}{:else}예수금 {stamp(r.deposit.at)} · 보유 평가 {stamp(r.holdings_value.at)}{/if}{#if r.status !== 'LIVE'} · <Term domain="conditionStatus" code={r.status} />{/if}
             </span>
           {:else}
             <span class="big dim">—</span>
