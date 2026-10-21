@@ -7695,19 +7695,22 @@ fn size_starter_x(
         );
     };
     // The initial-stop floor (정민님 2026-10-22) under the starter's own limit — the price the
-    // lot is bought at first — held to the package's cap.
+    // lot is bought at first — held to the package's cap, which is the trigger's: the lowest `H`
+    // the cap admits, `trigger × (1 − cap)`, as a share of the limit. A floor the cap would still
+    // refuse keeps the structure stop (the floor never turns a plan into a refusal).
     let structure = stop;
-    let floor = (x.raw() < limit.raw())
-        .then(|| {
-            plan_stop(
-                entry,
-                market,
-                limit,
-                structure,
-                draft_x_model(entry, x_model).cap_ppm,
-            )
-        })
+    let trigger_raw = i128::from(trigger.raw());
+    let limit_raw = i128::from(limit.raw());
+    let lowest =
+        trigger_raw - trigger_raw * i128::from(draft_x_model(entry, x_model).cap_ppm) / PPM;
+    let limit_cap = (x.raw() < limit.raw() && limit_raw > lowest && limit_raw > 0)
+        .then(|| u32::try_from((limit_raw - lowest) * PPM / limit_raw).ok())
         .flatten();
+    let floor = limit_cap
+        .and_then(|cap_ppm| plan_stop(entry, market, limit, structure, cap_ppm))
+        .filter(|floor| {
+            x_width_refusal(trigger, floor.stop, draft_x_model(entry, x_model)).is_none()
+        });
     let stop = floor.map_or(structure, |floor| floor.stop);
     if !(stop.raw() < x.raw() && x.raw() < limit.raw()) {
         return refuse(
