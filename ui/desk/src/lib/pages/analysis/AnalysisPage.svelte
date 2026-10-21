@@ -1275,6 +1275,26 @@
     padding-top: 4px;
   }
 
+  /* 폰: 고정 탭 40px · 탭 칸 옆 여백 12 · 머리 줄 간격 좁게. */
+  @media (max-width: 760px) {
+    .ana {
+      --analysis-tabs-h: 40px;
+    }
+
+    .atabs a {
+      padding: 0 12px;
+      font-size: var(--fs-13);
+    }
+
+    .sym {
+      gap: 2px 10px;
+    }
+
+    .name {
+      line-height: 24px;
+    }
+  }
+
   @media (max-width: 1100px) {
     .doc {
       grid-template-columns: minmax(0, 1fr);
