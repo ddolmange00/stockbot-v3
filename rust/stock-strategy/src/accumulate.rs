@@ -882,7 +882,7 @@ fn flow(
         return (
             Verdict::Unknown,
             format!(
-                "수급 이력이 {}부터만 있어 그날 이어지던 연속의 시작을 모름 — {lines}",
+                "수급 이력이 {}부터만 있어 그날 이어지던 연속의 시작일이 이력 밖에 있음 — {lines}",
                 feed.complete_from
             ),
         );
