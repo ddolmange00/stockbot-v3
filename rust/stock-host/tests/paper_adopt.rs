@@ -450,15 +450,8 @@ fn a_non_paper_account_is_refused_before_anything_opens() {
 #[test]
 fn a_balance_answer_other_than_the_file_is_reported_and_nothing_adopted() {
     let state = fresh_state();
-    let mut execd = HostService::open(
-        &state.execd,
-        ServiceKind::Execd,
-        SESSION,
-        time(T0 - 60 * NS),
-        LeasePolicy::DEFAULT,
-        60 * NS,
-    )
-    .expect("execd");
+    // The running stack took a balance answer of 37 for the pair before it stopped.
+    let (mut runtime, mut execd) = reopen(&state, T0 - 60 * NS);
     observe(
         &mut execd,
         &state.execd.join("execution.sqlite"),
@@ -466,10 +459,17 @@ fn a_balance_answer_other_than_the_file_is_reported_and_nothing_adopted() {
         37,
         T0 - 60 * NS,
     );
-    execd.release_offline(time(T0 - 59 * NS)).expect("release");
+    let at = time(T0 - 59 * NS);
+    for frame in execd.replay(at).expect("replay") {
+        if let Some(ack) = runtime.receive_frame(frame, at).expect("receive") {
+            execd.receive_frame(ack, at).expect("ack");
+        }
+    }
+    runtime.release_offline(time(T0 - 58 * NS)).expect("release");
+    execd.release_offline(time(T0 - 58 * NS)).expect("release");
     let before = footprint(&state);
     let refused = paper_adopt::adopt(&request(&state, false), T0).expect_err("refused");
-    assert_eq!(refused.code(), "BROKER_QTY_MISMATCH");
+    assert_eq!(refused.code(), "BROKER_QTY_MISMATCH", "{refused}");
     assert!(refused.to_string().contains("holds 37"));
     assert_eq!(footprint(&state), before);
 }

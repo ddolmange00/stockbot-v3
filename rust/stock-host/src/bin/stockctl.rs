@@ -1032,7 +1032,9 @@ fn paper_command(mut input: impl Iterator<Item = String>) -> Result<ExitCode> {
                 paper_adopt::adopt(&request, at_ns)
             })
     } else {
-        Err(AdoptError::Usage(format!("unknown paper verb `{verb}`\n{USAGE}")))
+        Err(AdoptError::Usage(format!(
+            "unknown paper verb `{verb}`\n{USAGE}"
+        )))
     };
     println!(
         "{}",
