@@ -2621,7 +2621,11 @@ fn a_restated_average_brings_a_part_priced_lot_to_every_share_the_order_filled()
         holds(&stuck),
         vec![(Cause::Reconcile, HoldReason::ReconcileUnrepresentable)]
     );
-    assert_eq!(lot.state().qty(), shares(6), "the lot stays at what it priced");
+    assert_eq!(
+        lot.state().qty(),
+        shares(6),
+        "the lot stays at what it priced"
+    );
 
     let restated = lot.fact(&entry, whole(Some(9_990)), kst(10, 5, 0) + DAY);
     lot.exec(vec![restated]);
