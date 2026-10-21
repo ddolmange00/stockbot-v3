@@ -302,11 +302,13 @@ param(
     # FINAL-FORM): SWING_PM_V6 S03S / S06 / S09 1.3.0, the T4 hold S04R / S08 1.2.0, the setup-type risk tiers S04
     # 1.7.0 / S07 / S10 1.2.0 / S11 1.1.0, and the new S12 / S13 / S14 1.0.0. Release FIX-1021 (owner 2026-10-21):
     # resting limits at E, no setup hold, M15 optional - S04 1.8.0, S04R 1.3.0, S03S / S06 / S09 1.4.0, S10 1.3.0,
-    # S12 1.1.0.
-    [string[]]$PackageSet = @('S03S_SWING_PULLBACK_BUY@1.4.0', 'S04_SWING_BREAKOUT@1.8.0', 'S04_SWING_RETEST@1.3.0',
+    # S12 1.1.0. Install 20261021d stopped in o: S04 1.7.0 owns the KR paper lot 068270 and four US-SHADOW-1 lots,
+    # S12 1.0.0 one US-SHADOW-1 lot - so S04 stays 1.7.0 and S12 1.0.0 (their new setup_hold reads FALSE for a
+    # published version that still names it) until those lots are gone; the rest take their FIX-1021 versions.
+    [string[]]$PackageSet = @('S03S_SWING_PULLBACK_BUY@1.4.0', 'S04_SWING_BREAKOUT@1.7.0', 'S04_SWING_RETEST@1.3.0',
                               'S06_SWING_TREND_FOLLOW@1.4.0', 'S07_EVENT_GAP_FILL@1.2.0', 'S08_EVENT_CONTINUATION@1.2.0',
                               'S09_VALUE_PULLBACK_BUY@1.4.0', 'S10_WYCKOFF_SPRING@1.3.0', 'S11_INTRADAY_MOMENTUM@1.1.0',
-                              'S12_STRUCTURE_PULLBACK@1.1.0', 'S13_EARLY_UPTREND@1.0.0', 'S14_ADVERSE_ABSORB@1.0.0',
+                              'S12_STRUCTURE_PULLBACK@1.0.0', 'S13_EARLY_UPTREND@1.0.0', 'S14_ADVERSE_ABSORB@1.0.0',
                               'HUMAN_MANUAL@1.0.0'),
     # Step o, the path before 2026-10-11: either one given = a set of that one package (owner decision 2026-10-06:
     # S04 1.4.0, the no-holding-time structural ladder - PLAN STR-28); not with -PackageSet.

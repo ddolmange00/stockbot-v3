@@ -38,10 +38,10 @@ param(
     [string]$DeskUrl = 'http://127.0.0.1:9120',
     [int]$NoTradeMinutes = 30,
     # §5.4 '세대·패키지' 행의 기대: 13개 ACTIVE(2026-10-20 설치 세트 — stockctl packages list 그대로), RETIRED 없음.
-    [string[]]$ExpectActive = @('HUMAN_MANUAL@1.0.0', 'S03S_SWING_PULLBACK_BUY@1.4.0', 'S04_SWING_BREAKOUT@1.8.0',
+    [string[]]$ExpectActive = @('HUMAN_MANUAL@1.0.0', 'S03S_SWING_PULLBACK_BUY@1.4.0', 'S04_SWING_BREAKOUT@1.7.0',
         'S04_SWING_RETEST@1.3.0', 'S06_SWING_TREND_FOLLOW@1.4.0', 'S07_EVENT_GAP_FILL@1.2.0',
         'S08_EVENT_CONTINUATION@1.2.0', 'S09_VALUE_PULLBACK_BUY@1.4.0', 'S10_WYCKOFF_SPRING@1.3.0',
-        'S11_INTRADAY_MOMENTUM@1.1.0', 'S12_STRUCTURE_PULLBACK@1.1.0', 'S13_EARLY_UPTREND@1.0.0',
+        'S11_INTRADAY_MOMENTUM@1.1.0', 'S12_STRUCTURE_PULLBACK@1.0.0', 'S13_EARLY_UPTREND@1.0.0',
         'S14_ADVERSE_ABSORB@1.0.0'),
     [string[]]$ExpectRetired = @(),
     # The release's generations (2026-10-20 first-hour check: runtime 28; execution 9).

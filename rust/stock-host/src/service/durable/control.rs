@@ -438,8 +438,9 @@ impl DurableExecution {
             // else (STRATEGY.md §8: 해제 수동). A release of nothing is refused
             // and recorded, not written as a new control revision. A resume
             // under an engaged kill is refused: the kill carries the pause.
+            // A resume while not paused is the desk's 자동매매 ON (owner 2026-10-21): it writes a
+            // new revision, which acknowledges a daily loss hold (runner `daily_loss_hold`).
             let kill_engaged=existing.as_ref().is_some_and(|c|c.kill_engaged);
-            let paused=existing.as_ref().is_some_and(|c|c.paused);
             // A scoped kill's own state (lead 46 2026-10-13): released only when engaged.
             let scope_engaged=match &receipt.result {
                 Ok(HumanEffect::KillScopeActivate{scope}|HumanEffect::KillScopeRelease{scope})=>tx.query_row("SELECT engaged FROM kill_scopes WHERE account_id=?1 AND scope_kind=?2 AND scope_id=?3",params![request.account.as_str(),scope.kind.code(),scope.id.as_str()],|r|r.get::<_,bool>(0)).optional()?.unwrap_or(false),
@@ -448,7 +449,6 @@ impl DurableExecution {
             let refused=match &receipt.result {
                 Ok(HumanEffect::KillRelease) if !kill_engaged => Some("kill switch is not engaged; nothing to release"),
                 Ok(HumanEffect::ResumeNewRisk) if kill_engaged => Some("kill switch is engaged; release it before resuming new risk"),
-                Ok(HumanEffect::ResumeNewRisk) if !paused => Some("new risk is not paused; nothing to resume"),
                 Ok(HumanEffect::KillScopeRelease{..}) if !scope_engaged => Some("scoped kill is not engaged; nothing to release"),
                 _ => None,
             };
