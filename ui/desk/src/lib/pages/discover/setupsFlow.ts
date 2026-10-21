@@ -266,12 +266,19 @@ function levelsOf(r: FlowRow): { e: LevelCell; x: LevelCell; h: LevelCell } {
   };
 }
 
-/** 현재가 — 러너 표시 평가(열린 후보) → 셋업 표 행 현재가(서버가 실으면). 둘 다 없으면 빈칸(값을 만들지 않는다). */
+/**
+ * 현재가 — 러너 표시 평가(열린 후보 `current`) → 목록 행 · 셋업 표 행의 시세 칸(`quote` — 지도 스윕 KIS 시세, 없으면 러너 기준가).
+ * 다 없으면 빈칸(값을 만들지 않는다).
+ */
 function priceOf(r: FlowRow, nowMs: number): Cell & { stale: boolean } {
-  const mark = r.runner?.current ?? r.screen?.current ?? null;
-  if (mark === null) return { text: '', tip: null, stale: false };
-  const m = markCell(mark, nowMs);
-  return { text: m.text === '—' ? '' : m.text, tip: m.tip, stale: m.stale };
+  const mark = r.runner?.current ?? null;
+  if (mark !== null && mark.price !== null) {
+    const m = markCell(mark, nowMs);
+    return { text: m.text, tip: m.tip, stale: m.stale };
+  }
+  const q = r.list?.quote ?? r.screen?.quote ?? null;
+  if (q) return { text: priceText(q.price), tip: `${q.source}${q.as_of ? ` · ${kstStamp(q.as_of, nowMs)}` : ''}`, stale: false };
+  return { text: '', tip: mark?.blank_reason ?? null, stale: false };
 }
 
 /** E 까지 거리 — 러너가 기준가로 잰 bp → 목록 행 bp → 셋업 표 ATR(서버 단위 그대로). */

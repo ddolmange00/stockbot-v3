@@ -83,7 +83,7 @@ const side = (close: number | null, volume: number | null, oi: number | null, iv
         iv: null,
         iv_blank_reason: '그날 이 행사가·옆의 KRX 행이 없음(상장되지 않음)',
       };
-const ratioOf = (put: number, call: number) => ({ value: Math.round((put / call) * 10000) / 10000, put, call, rows_without_value: 0 });
+const ratioOf = (put: number, call: number) => ({ value: Math.round((put / call) * 10000) / 10000, put, call, rows_without_value: 0, thin_sample: call < 100 });
 
 /** K200 옵션 구획 견본(2026-10-16 세션, 기초자산 746.4). */
 export const K200_OPTIONS = {
@@ -107,7 +107,6 @@ export const K200_OPTIONS = {
       max_oi_put: { strike: 745, open_interest: 1200 },
       put_call_volume: ratioOf(310, 150),
       put_call_oi: ratioOf(1600, 6900),
-      thin_sample: false,
     },
     {
       expiry: '202612',
@@ -115,12 +114,11 @@ export const K200_OPTIONS = {
       atm_strike: 745,
       call_iv: 21,
       put_iv: 23,
-      max_oi_call: { strike: 745, open_interest: 100 },
+      max_oi_call: { strike: 745, open_interest: 60 },
       max_oi_put: { strike: 745, open_interest: 500 },
       put_call_volume: ratioOf(40, 20),
-      put_call_oi: ratioOf(500, 100),
-      // 콜 미결제 합이 적은 월물 — 서버 표본 적음 표지(FIX-1021 B7) 견본.
-      thin_sample: true,
+      // 콜 미결제 합 90 < 100 — 서버 표본 적음 표지(FIX-1021 B7, 비율 값은 그대로) 견본.
+      put_call_oi: ratioOf(500, 90),
     },
   ],
   chains: [
@@ -141,6 +139,17 @@ export const K200_OPTIONS = {
       rows_blank_reason: '등가격 행사가가 없어 표의 가운데를 정할 수 없음 — 행사가를 지어내지 않음',
     },
   ],
+  // 근월물 전 행사가 미결제(FIX-1021 B7 front_oi) — 체인 표(등가격 ±)보다 넓다. 상장되지 않은 옆은 null + 사유.
+  front_oi: {
+    expiry: '202611',
+    rows: [
+      { strike: 742.5, call_oi: 200, put_oi: 2600 },
+      { strike: 745, call_oi: 900, put_oi: 1200 },
+      { strike: 747.5, call_oi: 3000, put_oi: 400 },
+      { strike: 750, call_oi: 3000, put_oi: null, put_oi_blank_reason: '그날 이 행사가·옆의 KRX 행이 없음(상장되지 않음)' },
+      { strike: 752.5, call_oi: 1500, put_oi: 50 },
+    ],
+  },
   degraded_rows: 0,
   stale: false,
   stale_rule: 'kr_daily',

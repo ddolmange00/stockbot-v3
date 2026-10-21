@@ -183,24 +183,23 @@ function flags(value: unknown, p: string): Flag[] | null {
   });
 }
 
+/** 시세 칸 하나(`quote` — 목록 행 · 셋업 표 행 공통, 서버 `runtime/lists.rs` quotes). 없으면 null. */
+export function parseQuote(q: unknown, qp: string): Quote | null {
+  if (q === null || q === undefined) return null;
+  const x = obj(q, qp);
+  const src = has(x, 'source', qp);
+  const source = typeof src === 'string' ? src : str(has(obj(src, `${qp}.source`), 'text', `${qp}.source`), `${qp}.source.text`);
+  const pctWhy = opt(x, 'change_pct_blank_reason');
+  const pctReason = pctWhy === null ? null : typeof pctWhy === 'string' ? pctWhy : strOrNull(opt(obj(pctWhy, `${qp}.change_pct_blank_reason`), 'text'), `${qp}.change_pct_blank_reason.text`);
+  return { price: str(has(x, 'price', qp), `${qp}.price`), change_pct: numOrNull(opt(x, 'change_pct'), `${qp}.change_pct`), change_pct_blank_reason: pctReason, as_of: strOrNull(opt(x, 'as_of'), `${qp}.as_of`), source };
+}
+
 /** 세 목록 공통 칸. */
 function common(o: Obj, p: string): Common {
-  const q = opt(o, 'quote');
   const n = opt(o, 'latest_news');
   const e = opt(o, 'next_event');
   return {
-    quote:
-      q === null
-        ? null
-        : (() => {
-            const x = obj(q, `${p}.quote`);
-            const qp = `${p}.quote`;
-            const src = has(x, 'source', qp);
-            const source = typeof src === 'string' ? src : str(has(obj(src, `${qp}.source`), 'text', `${qp}.source`), `${qp}.source.text`);
-            const pctWhy = opt(x, 'change_pct_blank_reason');
-            const pctReason = pctWhy === null ? null : typeof pctWhy === 'string' ? pctWhy : strOrNull(opt(obj(pctWhy, `${qp}.change_pct_blank_reason`), 'text'), `${qp}.change_pct_blank_reason.text`);
-            return { price: str(has(x, 'price', qp), `${qp}.price`), change_pct: numOrNull(opt(x, 'change_pct'), `${qp}.change_pct`), change_pct_blank_reason: pctReason, as_of: strOrNull(opt(x, 'as_of'), `${qp}.as_of`), source };
-          })(),
+    quote: parseQuote(opt(o, 'quote'), `${p}.quote`),
     latest_news:
       n === null
         ? null

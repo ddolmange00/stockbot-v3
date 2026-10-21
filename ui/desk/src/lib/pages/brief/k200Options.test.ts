@@ -16,22 +16,25 @@ const html = (k: K200Options, compact = false) => render(K200OptionsBlock, { pro
 const text = (h: string) => h.replace(/<!--[^>]*-->/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
 
 describe('K200 옵션 그림 배치(k200View)', () => {
-  it('근월 막대 = 행사가마다 콜 · 풋 미결제, 높이는 두 옆 통틀은 최댓값 대비, 빈 값은 막대 없음', () => {
-    const b = oiBars(k200().chains[0])!;
+  it('근월 막대 = 서버 front_oi 의 전 행사가 콜 · 풋 미결제, 높이는 두 옆 통틀은 최댓값 대비, 빈 값은 막대 없음', () => {
+    const k = k200();
+    const b = oiBars(k.front_oi, 747.5)!;
+    expect(b.expiry).toBe('202611');
     expect(b.max).toBe(3000);
-    expect(b.bars.map((x) => x.strike)).toEqual([745, 747.5, 750]);
-    expect(b.bars[1]).toMatchObject({ atm: true, call: 3000, callH: 1, put: 400 });
-    expect(b.bars[0].putH).toBeCloseTo(0.4);
-    // 상장되지 않은 풋 옆 — 0 막대가 아니라 막대 없음.
-    expect(b.bars[2]).toMatchObject({ put: null, putH: null });
+    expect(b.bars.map((x) => x.strike)).toEqual([742.5, 745, 747.5, 750, 752.5]);
+    expect(b.bars[2]).toMatchObject({ atm: true, call: 3000, callH: 1, put: 400 });
+    expect(b.bars.filter((x) => x.atm)).toHaveLength(1);
+    expect(b.bars[0].putH).toBeCloseTo(2600 / 3000);
+    // 상장되지 않은 풋 옆 — 0 막대가 아니라 막대 없음, 사유는 서버 문장.
+    expect(b.bars[3]).toMatchObject({ put: null, putH: null, putWhy: '그날 이 행사가·옆의 KRX 행이 없음(상장되지 않음)' });
   });
 
-  it('코스피 200 종가 세로선 자리 = 막대 열 가운데 기준(체인 범위 밖이면 없음)', () => {
+  it('코스피 200 종가 세로선 자리 = 막대 열 가운데 기준(행사가 범위 밖이면 없음)', () => {
     const k = k200();
-    // 745 · 747.5 · 750 세 열, 종가 746.4 → (0.5 + 0.56 × 2) / 3
-    expect(oiBars(k.chains[0], 746.4)!.underlyingX).toBeCloseTo((0.5 + (1.4 / 5) * 2) / 3);
-    expect(oiBars(k.chains[0], 760)!.underlyingX).toBeNull();
-    expect(oiBars(k.chains[0])!.underlyingX).toBeNull();
+    // 742.5 … 752.5 다섯 열, 종가 746.4 → (0.5 + 0.39 × 4) / 5
+    expect(oiBars(k.front_oi, null, 746.4)!.underlyingX).toBeCloseTo((0.5 + (3.9 / 10) * 4) / 5);
+    expect(oiBars(k.front_oi, null, 760)!.underlyingX).toBeNull();
+    expect(oiBars(k.front_oi)!.underlyingX).toBeNull();
   });
 
   it('IV 스마일 = 행사가 순 콜 · 풋 IV, 빈 값에서 끊긴다', () => {
@@ -43,9 +46,12 @@ describe('K200 옵션 그림 배치(k200View)', () => {
     expect(s.underlyingX).toBeCloseTo(0.28);
   });
 
-  it('체인 행이 없는 월물은 막대 없음(호출자가 서버 사유)', () => {
-    expect(oiBars(k200().chains[1])).toBeNull();
+  it('front_oi 가 없거나(이전 서버) 행이 없으면 막대 없음', () => {
+    const r = raw();
+    delete r.data.k200_options.front_oi;
+    expect(k200(r).front_oi).toBeNull();
     expect(oiBars(null)).toBeNull();
+    expect(oiBars({ expiry: '202611', rows: [] })).toBeNull();
   });
 
   it('IV 기간구조 = 월물 순 콜 · 풋 선, 빈 값에서 끊긴다', () => {
@@ -74,9 +80,11 @@ describe('K200OptionsBlock 렌더', () => {
     const out = html(k200());
     const body = text(out);
     expect(out).toMatch(/class="bars[ "]/);
-    expect((out.match(/class="col[ "]/g) ?? []).length).toBe(3);
-    expect((out.match(/class="bar call[ "]/g) ?? []).length).toBe(3);
-    expect((out.match(/class="bar put[ "]/g) ?? []).length).toBe(2);
+    expect((out.match(/class="col[ "]/g) ?? []).length).toBe(5);
+    expect((out.match(/class="bar call[ "]/g) ?? []).length).toBe(5);
+    expect((out.match(/class="bar put[ "]/g) ?? []).length).toBe(4);
+    // 코스피 200 종가 세로선
+    expect(out).toMatch(/class="spot[ "]/);
     expect(body).toContain('2026년 11월물 행사가별 미결제');
     expect(out).toContain('등가격 IV 기간구조');
     expect(out).toMatch(/<path class="call[^"]*" d="M6\.00 100\.00L94\.00/);
@@ -96,6 +104,7 @@ describe('K200OptionsBlock 렌더', () => {
     const body = text(html(k200()));
     expect(body).toContain('747.5 · 3,000계약');
     expect(body).toContain('745.0 · 1,200계약');
+    expect(body).toContain('745.0 · 60계약');
   });
 
   it('빈 IV 칸은 서버 사유 문장을 보인다(— 점만이 아님)', () => {
@@ -103,20 +112,30 @@ describe('K200OptionsBlock 렌더', () => {
     expect(body).toContain('KRX 가 0 으로 줌 — 옵션 가격·변동성의 0 은 값이 아님');
   });
 
-  it('표본 적은 월물(서버 thin_sample)은 표지 — 이전 서버(표지 없음)면 아무것도 없다', () => {
-    expect(text(html(k200()))).toContain('2026년 12월물 표본 적음');
+  it('표본 적은 비율(서버 thin_sample — 콜 쪽 합 100계약 미만)은 표지, 값은 그대로 — 이전 서버(표지 없음)면 아무것도 없다', () => {
+    const k = k200();
+    expect(k.expiries.map((e) => e.put_call_oi.thin_sample)).toEqual([false, true]);
+    expect(k.expiries[1].put_call_oi.value).toBeCloseTo(5.5556, 3);
+    const body = text(html(k));
+    expect((body.match(/표본 적음/g) ?? []).length).toBe(1);
+    expect(body).toContain('5.56 표본 적음');
     const r = raw();
-    for (const e of r.data.k200_options.expiries) delete e.thin_sample;
-    const k = k200(r);
-    expect(k.expiries.map((e) => e.thin_sample)).toEqual([null, null]);
-    expect(text(html(k))).not.toContain('표본 적음');
+    const strip = (x: Loose) => delete x.thin_sample;
+    strip(r.data.k200_options.put_call_volume);
+    strip(r.data.k200_options.put_call_oi);
+    for (const e of r.data.k200_options.expiries) [e.put_call_volume, e.put_call_oi].forEach(strip);
+    const old = k200(r);
+    expect(old.expiries.map((e) => e.put_call_oi.thin_sample)).toEqual([null, null]);
+    expect(text(html(old))).not.toContain('표본 적음');
   });
 
-  it('근월 체인 행이 없으면 막대 대신 서버 사유', () => {
+  it('근월 체인 행이 없으면 스마일 대신 서버 사유, front_oi 가 없으면 막대 대신 한 줄', () => {
     const r = raw();
     r.data.k200_options.chains = [r.data.k200_options.chains[1]];
+    delete r.data.k200_options.front_oi;
     const body = text(html(k200(r)));
     expect(body).toContain('행사가를 지어내지 않음');
     expect(body).not.toContain('막대 끝');
+    expect(body).toContain('근월물 행사가별 미결제를 서버가 싣지 않음');
   });
 });

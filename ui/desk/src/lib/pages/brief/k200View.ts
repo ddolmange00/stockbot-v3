@@ -2,7 +2,7 @@
  * K200 옵션 그림의 배치(FIX-1021 B7 — 정민님 "옵션은 왜 그냥 표만 띡 나오냐"). 값은 전부 서버(`surface_http/options_chain.rs`) — 여기서는
  * 막대 높이(최댓값 대비 비율)와 선의 자리(축 안 0–1)만 정한다. 빈 값은 0 막대 · 0 점으로 그리지 않고 비워 둔다(사유는 서버 문장).
  */
-import type { OptionChain, OptionExpiry } from '../../data/macroPanel';
+import type { FrontOi, OptionChain, OptionExpiry } from '../../data/macroPanel';
 
 export interface OiBar {
   strike: number;
@@ -28,11 +28,14 @@ export interface OiBars {
   underlyingX: number | null;
 }
 
-/** 근월 체인의 행사가별 미결제 막대(콜 위 · 풋 아래, 행사가 오름차순). 체인 행이 없으면 null(호출자가 서버 사유를 보인다). */
-export function oiBars(chain: OptionChain | null, underlying: number | null = null): OiBars | null {
-  if (!chain || chain.rows.length === 0) return null;
-  const rows = [...chain.rows].sort((a, b) => a.strike - b.strike);
-  const vals = rows.flatMap((r) => [r.call.open_interest, r.put.open_interest]).filter((v): v is number => v !== null);
+/**
+ * 근월물 전 행사가 미결제 막대(서버 `front_oi` — 콜 위 · 풋 아래, 행사가 오름차순). `atm` = 그 월물의 등가격 행사가(서버 `expiries[].atm_strike`).
+ * 행이 없으면 null(호출자가 사유를 보인다).
+ */
+export function oiBars(front: FrontOi | null, atm: number | null = null, underlying: number | null = null): OiBars | null {
+  if (!front || front.rows.length === 0) return null;
+  const rows = [...front.rows].sort((a, b) => a.strike - b.strike);
+  const vals = rows.flatMap((r) => [r.call_oi, r.put_oi]).filter((v): v is number => v !== null);
   const max = vals.length ? Math.max(...vals) : null;
   const h = (v: number | null) => (v === null || max === null || max <= 0 ? null : v / max);
   const lo = rows[0].strike;
@@ -40,19 +43,19 @@ export function oiBars(chain: OptionChain | null, underlying: number | null = nu
   const n = rows.length;
   const underlyingX = underlying !== null && n > 1 && underlying >= lo && underlying <= hi ? (0.5 + ((underlying - lo) / (hi - lo)) * (n - 1)) / n : null;
   return {
-    expiry: chain.expiry,
+    expiry: front.expiry,
     max,
     labelEvery: Math.max(1, Math.ceil(n / 12)),
     underlyingX,
     bars: rows.map((r) => ({
       strike: r.strike,
-      atm: r.atm,
-      call: r.call.open_interest,
-      put: r.put.open_interest,
-      callH: h(r.call.open_interest),
-      putH: h(r.put.open_interest),
-      callWhy: r.call.open_interest === null ? r.call.open_interest_blank_reason : null,
-      putWhy: r.put.open_interest === null ? r.put.open_interest_blank_reason : null,
+      atm: atm !== null && r.strike === atm,
+      call: r.call_oi,
+      put: r.put_oi,
+      callH: h(r.call_oi),
+      putH: h(r.put_oi),
+      callWhy: r.call_oi === null ? r.call_oi_blank_reason : null,
+      putWhy: r.put_oi === null ? r.put_oi_blank_reason : null,
     })),
   };
 }

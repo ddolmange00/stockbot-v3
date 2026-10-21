@@ -37,9 +37,12 @@
     { what: '미결제', r: k.put_call_oi, why: k.put_call_oi_blank_reason },
   ]);
   const staleReason = $derived(`${k.session ?? '기준일 없음'} 값 — ${say('macroStaleRule', k.stale_rule, k.stale_rule ?? '판정 규칙 없음')}`);
-  const front = $derived(k.chains[0] ?? null);
-  const bars = $derived(oiBars(front, k.underlying));
-  const smile = $derived(ivSmile(front, k.underlying));
+  /** 막대 = 근월물 전 행사가 미결제(`front_oi`), 스마일 = 근월 체인 표(등가격 ± 행사가의 IV — `chains[0]`). */
+  const front = $derived(k.front_oi);
+  const chain = $derived(k.chains[0] ?? null);
+  const bars = $derived(oiBars(front, k.expiries.find((e) => e.expiry === front?.expiry)?.atm_strike ?? null, k.underlying));
+  const smile = $derived(ivSmile(chain, k.underlying));
+  const THIN_TIP = '콜 쪽 합이 100계약 미만 — 서버가 비율은 그대로 계산했지만 표본이 적다';
   const term = $derived(ivTerm(k.expiries));
   const short = (expiry: string) => `${Number(expiry.slice(4, 6))}월물`;
   const barTip = (b: { strike: number; call: number | null; put: number | null; callWhy: string | null; putWhy: string | null; atm: boolean }) =>
@@ -68,7 +71,7 @@
             <span class="k">풋/콜 {what}</span>
             {#if r === null || r.value === null}
               <Mark reason={r?.value_blank_reason ?? why ?? '비율 없음'} tone="muted" label="풋/콜 {what}" text="없음" />
-            {:else}<b class="tnum">{n2(r.value)}</b>{/if}
+            {:else}<b class="tnum" class:dim={r.thin_sample === true}>{n2(r.value)}</b>{#if r.thin_sample}<span class="thin" use:tip={THIN_TIP}>표본 적음</span>{/if}{/if}
           </span>
         {/each}
       </p>
@@ -93,7 +96,7 @@
           {#if bars.underlyingX !== null}<span class="spot" style:left="{bars.underlyingX * 100}%" aria-hidden="true"></span>{/if}
         </div>
       {:else}
-        <p class="dim">{front?.rows_blank_reason ?? (front ? '행사가 미결제 값 없음' : '근월 체인 없음')}</p>
+        <p class="dim">{front ? '행사가 미결제 값 없음' : '근월물 행사가별 미결제를 서버가 싣지 않음'}</p>
       {/if}
     </figure>
 
@@ -125,7 +128,7 @@
 
         <figure class="smile" aria-label="근월 행사가별 내재변동성">
           <figcaption>
-            <span class="cap">{front ? `${expiryText(front.expiry)} IV 스마일` : 'IV 스마일'}</span>
+            <span class="cap">{chain ? `${expiryText(chain.expiry)} IV 스마일` : 'IV 스마일'}</span>
             <span class="leg"><i class="ln call" aria-hidden="true"></i>콜 <i class="ln put" aria-hidden="true"></i>풋</span>
           </figcaption>
           {#if smile}
@@ -140,7 +143,7 @@
             </div>
             <div class="xl ends tnum"><span style:left="0%">{strike(smile.first)}</span><span style:left="100%">{strike(smile.last)}</span></div>
           {:else}
-            <p class="dim">행사가 IV 값이 둘 미만 — 체인 행에 IV 없음</p>
+            <p class="dim">{chain?.rows_blank_reason ?? '행사가 IV 값이 둘 미만 — 체인 행에 IV 없음'}</p>
           {/if}
         </figure>
       </div>
@@ -164,7 +167,7 @@
             {#each k.expiries as e (e.expiry)}
               {@const iv = ivBlank(e)}
               <tr>
-                <th scope="row">{expiryText(e.expiry)}{#if e.thin_sample}<span class="thin" use:tip={'콜 미결제 합이 적은 월물 — 풋/콜 비율은 서버가 그대로 계산했지만 표본이 적다'}>표본 적음</span>{/if}</th>
+                <th scope="row">{expiryText(e.expiry)}</th>
                 <td class="r tnum">
                   {#if e.atm_strike === null}<Mark reason={e.atm_strike_blank_reason ?? '등가격 없음'} tone="muted" label="등가격 행사가" text="—" />{:else}{strike(e.atm_strike)}{/if}
                 </td>
@@ -180,7 +183,7 @@
                   </td>
                 {/each}
                 <td class="r tnum" use:tip={e.put_call_oi.value === null ? null : ratioTip(e.put_call_oi, '미결제')}>
-                  {#if e.put_call_oi.value === null}<Mark reason={e.put_call_oi.value_blank_reason ?? '비율 없음'} tone="muted" label="풋/콜 미결제" text="—" />{:else}<span class:dim={e.thin_sample === true}>{n2(e.put_call_oi.value)}</span>{/if}
+                  {#if e.put_call_oi.value === null}<Mark reason={e.put_call_oi.value_blank_reason ?? '비율 없음'} tone="muted" label="풋/콜 미결제" text="—" />{:else}<span class:dim={e.put_call_oi.thin_sample === true}>{n2(e.put_call_oi.value)}</span>{#if e.put_call_oi.thin_sample}<span class="thin" use:tip={THIN_TIP}>표본 적음</span>{/if}{/if}
                 </td>
               </tr>
             {/each}
