@@ -73,7 +73,6 @@
       </p>
       <p class="cond"><Condition text={capped[0].missing_condition ?? ''} short /></p>
     {/if}
-    <p class="blank">상한 · 주문 대기 · 빈 자리 · 섹터별 열린 후보 — 서버가 싣지 않음(러너는 섹터 상한을 미진입 조건으로만 냄)</p>
     <ContractGap
       field="섹터 · 보유 상한(상한 값 · 주문 대기 · 빈 자리 · 섹터별 열린 후보)"
       reason="러너 계획기가 상한을 미진입 조건 SECTOR_HOLD_CAP{'{'}sector,held{'}'} 로만 냄 — ui.runtime_auto.v1 · ui.portfolio_risk.v1 에 섹터별 상한 · 주문 대기 · 열린 후보 칸 없음"

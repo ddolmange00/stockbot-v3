@@ -29,6 +29,12 @@
     return row.health !== 'LIVE';
   }
 
+  /**
+   * 퇴역한 생산자의 동결 구획(10-03 퇴역 구 Python 내보내기 — 서버 `RETIRED_PRODUCER`)은 지금 관측이 아니라 화면에서 뺀다(FIX-1021 B6 —
+   * 정민님 10-21 "생산자 퇴역은 왜 이렇게 많아"). 서버가 구획을 지우기 전 응답이어도 줄 · 건수에 넣지 않는다.
+   */
+  const live = (row: SectionRow) => row.health !== 'RETIRED_PRODUCER';
+
   /** 종목 마스터 일일 갱신(DAT-30) — 결과·종류·근거 코드의 화면 말. 판정은 작업의 결과와 관문뿐(화면은 만들지 않음). */
   const SM_RESULT: Record<string, string> = { DRY_RUN: '시험 실행(반영 안 함)', APPLIED: '반영', NO_CHANGE: '변경 없음', GATE_HOLD: '관문 보류', SKIPPED_UNJUDGEABLE: '판정 불가 — 건너뜀' };
   const SM_EVENTS_TIP = '원장 사건 = 원장에 쓰인 사건 수 — 신규 상장 1건 = 상장 창 + 종류 표시 2개 · 상장 폐지 1건 = 1개 · 티커 변경·거래소 이동 1건 = 2개';
@@ -117,7 +123,7 @@
   {#snippet children(env)}
     {@const d = env.data}
     {@const lakeOk = ACCOUNT_MARKETS.filter((m) => d.lake.markets[m].status === 'OK')}
-    {@const badSections = d.sections.rows?.filter(problem) ?? []}
+    {@const badSections = d.sections.rows?.filter((r) => live(r) && problem(r)) ?? []}
     {@const goodSections = d.sections.rows?.filter((r) => !problem(r)) ?? []}
     {@const a = d.authority}
     {@const kr = d.completeness.markets.KR.report}
@@ -305,7 +311,7 @@
         <div class="fold">
           <span class="dot ok" aria-hidden="true"></span>
           <span>정상 <b class="m">{goodSections.length}</b> 구획</span>
-          <span class="mu">{#each Object.entries(d.sections.counts ?? {}) as [k, n], i (k)}{i ? ' · ' : ''}<Term domain="status" code={k} /> {n}{/each}</span>
+          <span class="mu">{#each Object.entries(d.sections.counts ?? {}).filter(([k]) => k !== 'RETIRED_PRODUCER') as [k, n], i (k)}{i ? ' · ' : ''}<Term domain="status" code={k} /> {n}{/each}</span>
           {#if goodSections.length}<button type="button" class="tog" aria-expanded={openSections} onclick={() => (openSections = !openSections)}>{openSections ? '접기' : '펼치기'}</button>{/if}
         </div>
         {#if badSections.length || openSections}
@@ -336,7 +342,7 @@
       <h2 class="sh">판단 축 완전성 <span class="mu">{#each ACCOUNT_MARKETS as m, i (m)}{@const r = d.completeness.markets[m].report}{i ? ' · ' : ''}{WORD[m]} {r ? `산출 ${stamp(r.generated_at)} · 관측 세션 ${r.window.sessions_observed.join(', ') || '0'}` : (d.completeness.markets[m].blank_reason ?? '리포트 없음')}{/each}</span></h2>
       {#each ACCOUNT_MARKETS as m (m)}
         {@const r = d.completeness.markets[m].report}
-        {#if r?.axes_without_producer.length}<p class="blank wn">{WORD[m]} 생산자 없는 축 — <span class="m">{r.axes_without_producer.join(', ')}</span></p>{/if}
+        {#each r?.axes_without_producer ?? [] as ax (ax)}<ContractGap field="{WORD[m]} 판단 축 {ax}" reason="생산자 없는 축(data_completeness 리포트)" />{/each}
         {#if r?.errors}<p class="blank wn">{WORD[m]} 리포트 오류 {r.errors}</p>{/if}
         {#if d.completeness.markets[m].status_blank_reason}<ContractGap field="리포트 낡음 판정" reason={d.completeness.markets[m].status_blank_reason ?? ''} />{/if}
       {/each}

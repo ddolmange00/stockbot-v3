@@ -307,9 +307,9 @@
         </Section>
       </div>
 
-      <!-- P5 운용 규율 — 러너가 가진 것은 배포된 전략 패키지뿐 -->
+      <!-- P5 배포된 전략 패키지 — 운용 규율 표(규칙 · 한도 · 지금 · 판정)는 러너가 게시하지 않아 계약 공백 목록에만(FIX-1021 B6) -->
       <div class="p5">
-        <Section dense id="pf-p5" title="운용 규율" meta={packages ? { tone: 'muted', text: `배포 개정 ${packages.active_revision ?? '—'}` } : null}>
+        <Section dense id="pf-p5" title="배포된 전략 패키지" meta={packages ? { tone: 'muted', text: `배포 개정 ${packages.active_revision ?? '—'}` } : null}>
           <ContractGap field="운용 규율 표(규칙 · 한도 · 지금 · 판정)" reason="러너가 규율 한도 대비 지금 값을 게시하지 않음 — 배포된 전략 패키지 목록만 있음" compact />
           {#if packages}
             {#if packages.members.length === 0}

@@ -1,10 +1,11 @@
 <script lang="ts">
   /**
    * K200 옵션 구획(DESK-1018 §3.5 C5 · §5.6 · FIX-1021 B7 — 정민님 10-21 "옵션은 왜 그냥 표만 띡 나오냐") — 매크로 패널 · 브리핑 옵션 구역 안.
-   * 위에서부터: 기준 · 코스피 200 · 풋/콜(거래량 · 미결제) 한 줄 → 근월 행사가별 미결제 막대(콜 위 · 풋 아래, 등가격 표지) · 등가격 IV
-   * 기간구조 선(콜 실선 · 풋 점선) → 월물 표(등가격 · 콜/풋 IV — 빈 칸은 서버 사유 문장 · 최대 미결제 행사가와 그 수량 · 풋/콜 미결제,
+   * 위에서부터: 기준 · 코스피 200 · 풋/콜(거래량 · 미결제) 한 줄 → 근월 행사가별 미결제 막대(콜 위 · 풋 아래, 등가격 이름표 · 코스피 200
+   * 종가 세로선) → 등가격 IV 기간구조 선 · 근월 IV 스마일(콜 실선 · 풋 점선) → 월물 표(등가격 · 콜/풋 IV — 빈 칸은 서버 사유 문장 · 최대 미결제 행사가와 그 수량 · 풋/콜 미결제,
    * 표본 적은 월물 표지) → 출처 "한국거래소 통계정보"(KRX 약관 제10조③ — 이 값을 보이는 화면마다). 값 · 판정은 서버
-   * (`surface_http/options_chain.rs`), 화면은 막대 높이 · 선 자리(`k200View.ts`)와 표기만. 옛 '미결제 상위 행사가' 표(K200OiTop)는 막대가 대신한다.
+   * (`surface_http/options_chain.rs`), 화면은 막대 높이 · 선 자리(`k200View.ts`)와 표기만. 옛 '미결제 상위 행사가' 표(K200OiTop)와 브리핑 옵션
+   * 구역의 따로 그린 막대 · 스마일은 이 한 곳으로 합쳤다(같은 그림 두 번 그리지 않음). `compact` = 장중 브리핑 — 막대만.
    */
   import { expiryText, type K200Options, type OptionRatio } from '../../data/macroPanel';
   import { kstStamp } from '../../format';
@@ -12,9 +13,18 @@
   import { now } from '../../now.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import Mark from '../../widgets/state/Mark.svelte';
-  import { ivBlank, ivTerm, oiBars } from './k200View';
+  import { ivBlank, ivSmile, ivTerm, oiBars } from './k200View';
 
-  let { k, rule = null }: { k: K200Options; rule?: string | null } = $props();
+  let {
+    k,
+    rule = null,
+    compact = false,
+  }: {
+    k: K200Options;
+    rule?: string | null;
+    /** 장중 브리핑 — 근월 미결제 막대만(사실 줄 · 기간구조 · 스마일 · 표 없이). */
+    compact?: boolean;
+  } = $props();
 
   const n2 = (v: number) => v.toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const strike = (v: number) => v.toLocaleString('ko-KR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
@@ -28,88 +38,115 @@
   ]);
   const staleReason = $derived(`${k.session ?? '기준일 없음'} 값 — ${say('macroStaleRule', k.stale_rule, k.stale_rule ?? '판정 규칙 없음')}`);
   const front = $derived(k.chains[0] ?? null);
-  const bars = $derived(oiBars(front));
+  const bars = $derived(oiBars(front, k.underlying));
+  const smile = $derived(ivSmile(front, k.underlying));
   const term = $derived(ivTerm(k.expiries));
   const short = (expiry: string) => `${Number(expiry.slice(4, 6))}월물`;
   const barTip = (b: { strike: number; call: number | null; put: number | null; callWhy: string | null; putWhy: string | null; atm: boolean }) =>
     `행사가 ${strike(b.strike)}${b.atm ? ' · 등가격' : ''}\n콜 미결제 ${b.call === null ? (b.callWhy ?? '값 없음') : `${count(b.call)}계약`}\n풋 미결제 ${b.put === null ? (b.putWhy ?? '값 없음') : `${count(b.put)}계약`}`;
 </script>
 
-<div class="k200">
-  <h3 class="st">코스피200 옵션 · 월물</h3>
+<div class="k200" class:compact>
+  {#if !compact}<h3 class="st">코스피200 옵션 · 월물</h3>{/if}
   {#if k.session === null}
     <p class="dim">{k.session_blank_reason ?? '옵션 일별 행이 아직 없음'}</p>
   {:else}
-    <p class="facts">
-      <span class="fact" use:tip={k.available_at ? `KRX 응답 수신 ${kstStamp(k.available_at, now.ms)}` : null}>
-        <span class="k">기준</span><b class="tnum" class:dim={k.stale === true}>{k.session}</b>
-        {#if k.stale}<Mark reason={staleReason} label="K200 옵션 기준일" />{/if}
-      </span>
-      <span class="fact">
-        <span class="k">코스피 200</span>
-        {#if k.underlying === null}
-          <Mark reason={k.underlying_blank_reason ?? '종가 없음'} tone="muted" label="코스피 200 종가" text="없음" />
-        {:else}<b class="tnum">{n2(k.underlying)}</b>{/if}
-      </span>
-      {#each ratios as { what, r, why } (what)}
-        <span class="fact" use:tip={r && r.value !== null ? ratioTip(r, what) : null}>
-          <span class="k">풋/콜 {what}</span>
-          {#if r === null || r.value === null}
-            <Mark reason={r?.value_blank_reason ?? why ?? '비율 없음'} tone="muted" label="풋/콜 {what}" text="없음" />
-          {:else}<b class="tnum">{n2(r.value)}</b>{/if}
+    {#if !compact}
+      <p class="facts">
+        <span class="fact" use:tip={k.available_at ? `KRX 응답 수신 ${kstStamp(k.available_at, now.ms)}` : null}>
+          <span class="k">기준</span><b class="tnum" class:dim={k.stale === true}>{k.session}</b>
+          {#if k.stale}<Mark reason={staleReason} label="K200 옵션 기준일" />{/if}
         </span>
-      {/each}
-    </p>
+        <span class="fact">
+          <span class="k">코스피 200</span>
+          {#if k.underlying === null}
+            <Mark reason={k.underlying_blank_reason ?? '종가 없음'} tone="muted" label="코스피 200 종가" text="없음" />
+          {:else}<b class="tnum">{n2(k.underlying)}</b>{/if}
+        </span>
+        {#each ratios as { what, r, why } (what)}
+          <span class="fact" use:tip={r && r.value !== null ? ratioTip(r, what) : null}>
+            <span class="k">풋/콜 {what}</span>
+            {#if r === null || r.value === null}
+              <Mark reason={r?.value_blank_reason ?? why ?? '비율 없음'} tone="muted" label="풋/콜 {what}" text="없음" />
+            {:else}<b class="tnum">{n2(r.value)}</b>{/if}
+          </span>
+        {/each}
+      </p>
+    {/if}
 
-    <div class="charts">
-      <figure class="oi" aria-label="근월 행사가별 미결제약정">
-        <figcaption>
-          <span class="cap">{front ? `${expiryText(front.expiry)} 행사가별 미결제` : '근월 행사가별 미결제'}</span>
-          <span class="leg"><i class="sw call" aria-hidden="true"></i>콜 위 <i class="sw put" aria-hidden="true"></i>풋 아래 <i class="sw atm" aria-hidden="true"></i>등가격</span>
-        </figcaption>
-        {#if bars && bars.max !== null}
-          <div class="scale tnum"><span>막대 끝 = {count(bars.max)}계약(이 월물 최대)</span></div>
-          <div class="bars" style:--n={bars.bars.length} role="img" aria-label="콜 · 풋 미결제약정, 행사가 {strike(bars.bars[0].strike)}–{strike(bars.bars[bars.bars.length - 1].strike)}">
-            {#each bars.bars as b, i (b.strike)}
-              <div class="col" class:atm={b.atm} use:tip={barTip(b)}>
-                <span class="up">{#if b.callH !== null}<i class="bar call" style:height="{Math.max(1, b.callH * 100)}%"></i>{/if}</span>
-                <span class="mid" aria-hidden="true"></span>
-                <span class="dn">{#if b.putH !== null}<i class="bar put" style:height="{Math.max(1, b.putH * 100)}%"></i>{/if}</span>
-                <span class="lb tnum">{b.atm || i % bars.labelEvery === 0 ? strike(b.strike) : ''}</span>
-              </div>
-            {/each}
-          </div>
-        {:else}
-          <p class="dim">{front?.rows_blank_reason ?? (front ? '행사가 미결제 값 없음' : '근월 체인 없음')}</p>
-        {/if}
-      </figure>
+    <figure class="oi" aria-label="근월 행사가별 미결제약정">
+      <figcaption>
+        <span class="cap">{front ? `${expiryText(front.expiry)} 행사가별 미결제` : '근월 행사가별 미결제'}</span>
+        <span class="leg"><i class="sw call" aria-hidden="true"></i>콜 위 <i class="sw put" aria-hidden="true"></i>풋 아래{#if bars?.underlyingX != null} <i class="sw spot" aria-hidden="true"></i>코스피 200 {n2(k.underlying ?? 0)}{/if}</span>
+      </figcaption>
+      {#if bars && bars.max !== null}
+        <div class="scale tnum"><span>막대 끝 = {count(bars.max)}계약(이 월물 최대)</span></div>
+        <div class="bars" style:--n={bars.bars.length} role="img" aria-label="콜 · 풋 미결제약정, 행사가 {strike(bars.bars[0].strike)}–{strike(bars.bars[bars.bars.length - 1].strike)}">
+          {#each bars.bars as b, i (b.strike)}
+            <div class="col" class:atm={b.atm} use:tip={barTip(b)}>
+              <span class="up">{#if b.callH !== null}<i class="bar call" style:height="{Math.max(1, b.callH * 100)}%"></i>{/if}</span>
+              <span class="mid" aria-hidden="true"></span>
+              <span class="dn">{#if b.putH !== null}<i class="bar put" style:height="{Math.max(1, b.putH * 100)}%"></i>{/if}</span>
+              <span class="lb tnum">{b.atm || i % bars.labelEvery === 0 ? strike(b.strike) : ''}</span>
+            </div>
+          {/each}
+          {#if bars.underlyingX !== null}<span class="spot" style:left="{bars.underlyingX * 100}%" aria-hidden="true"></span>{/if}
+        </div>
+      {:else}
+        <p class="dim">{front?.rows_blank_reason ?? (front ? '행사가 미결제 값 없음' : '근월 체인 없음')}</p>
+      {/if}
+    </figure>
 
-      <figure class="term" aria-label="등가격 내재변동성 기간구조">
-        <figcaption>
-          <span class="cap">등가격 IV 기간구조</span>
-          <span class="leg"><i class="ln call" aria-hidden="true"></i>콜 <i class="ln put" aria-hidden="true"></i>풋</span>
-        </figcaption>
-        {#if term}
-          <div class="plot">
-            <span class="yl hi tnum">{n2(term.hi)}</span>
-            <span class="yl lo tnum">{n2(term.lo)}</span>
-            <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="월물별 등가격 콜 · 풋 IV — {term.points.map((p) => `${short(p.expiry)} 콜 ${p.call === null ? '없음' : n2(p.call)} 풋 ${p.put === null ? '없음' : n2(p.put)}`).join(', ')}">
-              <path class="call" d={term.callPath} vector-effect="non-scaling-stroke" />
-              <path class="put" d={term.putPath} vector-effect="non-scaling-stroke" />
-            </svg>
-            {#each term.points as p (p.expiry)}
-              {#if p.callY !== null}<span class="dot call" style:left="{p.x * 100}%" style:top="{100 - p.callY * 100}%" use:tip={`${expiryText(p.expiry)} 콜 IV ${n2(p.call ?? 0)}`}></span>{/if}
-              {#if p.putY !== null}<span class="dot put" style:left="{p.x * 100}%" style:top="{100 - p.putY * 100}%" use:tip={`${expiryText(p.expiry)} 풋 IV ${n2(p.put ?? 0)}`}></span>{/if}
-            {/each}
-          </div>
-          <div class="xl tnum">{#each term.points as p (p.expiry)}<span style:left="{p.x * 100}%">{short(p.expiry)}</span>{/each}</div>
-        {:else}
-          <p class="dim">IV 값이 둘 미만 — 선을 그릴 수 없음(빈 까닭은 아래 표)</p>
-        {/if}
-      </figure>
-    </div>
+    {#if !compact}
+      <div class="charts">
+        <figure class="term" aria-label="등가격 내재변동성 기간구조">
+          <figcaption>
+            <span class="cap">등가격 IV 기간구조</span>
+            <span class="leg"><i class="ln call" aria-hidden="true"></i>콜 <i class="ln put" aria-hidden="true"></i>풋</span>
+          </figcaption>
+          {#if term}
+            <div class="plot">
+              <span class="yl hi tnum">{n2(term.hi)}</span>
+              <span class="yl lo tnum">{n2(term.lo)}</span>
+              <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="월물별 등가격 콜 · 풋 IV — {term.points.map((p) => `${short(p.expiry)} 콜 ${p.call === null ? '없음' : n2(p.call)} 풋 ${p.put === null ? '없음' : n2(p.put)}`).join(', ')}">
+                <path class="call" d={term.callPath} vector-effect="non-scaling-stroke" />
+                <path class="put" d={term.putPath} vector-effect="non-scaling-stroke" />
+              </svg>
+              {#each term.points as p (p.expiry)}
+                {#if p.callY !== null}<span class="dot call" style:left="{p.x * 100}%" style:top="{100 - p.callY * 100}%" use:tip={`${expiryText(p.expiry)} 콜 IV ${n2(p.call ?? 0)}`}></span>{/if}
+                {#if p.putY !== null}<span class="dot put" style:left="{p.x * 100}%" style:top="{100 - p.putY * 100}%" use:tip={`${expiryText(p.expiry)} 풋 IV ${n2(p.put ?? 0)}`}></span>{/if}
+              {/each}
+            </div>
+            <div class="xl tnum">{#each term.points as p (p.expiry)}<span style:left="{p.x * 100}%">{short(p.expiry)}</span>{/each}</div>
+          {:else}
+            <p class="dim">IV 값이 둘 미만 — 선을 그릴 수 없음(빈 까닭은 아래 표)</p>
+          {/if}
+        </figure>
 
-    {#if k.expiries.length > 0}
+        <figure class="smile" aria-label="근월 행사가별 내재변동성">
+          <figcaption>
+            <span class="cap">{front ? `${expiryText(front.expiry)} IV 스마일` : 'IV 스마일'}</span>
+            <span class="leg"><i class="ln call" aria-hidden="true"></i>콜 <i class="ln put" aria-hidden="true"></i>풋</span>
+          </figcaption>
+          {#if smile}
+            <div class="plot">
+              <span class="yl hi tnum">{n2(smile.hi)}</span>
+              <span class="yl lo tnum">{n2(smile.lo)}</span>
+              <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="행사가 {strike(smile.first)}–{strike(smile.last)} 콜 · 풋 IV">
+                <path class="call" d={smile.callPath} vector-effect="non-scaling-stroke" />
+                <path class="put" d={smile.putPath} vector-effect="non-scaling-stroke" />
+              </svg>
+              {#if smile.underlyingX !== null}<span class="spot" style:left="{smile.underlyingX * 100}%" aria-hidden="true"></span>{/if}
+            </div>
+            <div class="xl ends tnum"><span style:left="0%">{strike(smile.first)}</span><span style:left="100%">{strike(smile.last)}</span></div>
+          {:else}
+            <p class="dim">행사가 IV 값이 둘 미만 — 체인 행에 IV 없음</p>
+          {/if}
+        </figure>
+      </div>
+    {/if}
+
+    {#if !compact && k.expiries.length > 0}
       <div class="rows">
         <table>
           <thead>
@@ -152,7 +189,7 @@
       </div>
     {/if}
   {/if}
-  <p class="note" use:tip={rule}>{k.attribution} · KRX 일별 월물 정규장(위클리·야간 제외)</p>
+  <p class="note" use:tip={rule}>{compact ? '그림은 전 거래일 확정 체인 · ' : ''}{k.attribution} · KRX 일별 월물 정규장(위클리·야간 제외)</p>
   {#if k.skipped_month}<p class="note warn">{k.skipped_month}</p>{/if}
 </div>
 
@@ -185,12 +222,18 @@
     font-size: var(--fs-12);
   }
 
-  /* 그림 둘 — 넓으면 나란히(막대 3 : 선 2), 좁으면 위아래. 상자 없이 캡션 + 가는 기준선만. */
+  /* 막대 한 줄(전폭) 아래 선 그림 둘 — 넓으면 나란히, 좁으면 위아래. 상자 없이 캡션 + 가는 기준선만. */
   .charts {
     display: grid;
-    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--sp-16) var(--sp-24);
     margin: 0 0 var(--sp-16);
+  }
+  figure.oi {
+    margin-bottom: var(--sp-16);
+  }
+  .compact figure.oi {
+    margin-bottom: 0;
   }
   figure {
     margin: 0;
@@ -227,7 +270,7 @@
     background: var(--ink3);
     opacity: 0.55;
   }
-  .sw.atm {
+  .sw.spot {
     width: 2px;
     background: var(--pt);
   }
@@ -249,6 +292,7 @@
     margin-bottom: 2px;
   }
   .bars {
+    position: relative;
     display: grid;
     grid-template-columns: repeat(var(--n), minmax(6px, 1fr));
     gap: 2px;
@@ -264,15 +308,15 @@
   .col:hover {
     background: var(--s1);
   }
-  .col.atm::before {
-    content: '';
+  /* 코스피 200 종가 세로선(강조색 하나) — 막대 열 사이 자리. */
+  .spot {
     position: absolute;
-    left: 50%;
     top: 0;
     bottom: 0;
-    width: 1px;
+    width: 2px;
+    margin-left: -1px;
     background: var(--pt);
-    opacity: 0.7;
+    pointer-events: none;
   }
   .up,
   .dn {
@@ -381,6 +425,12 @@
     font-size: 11px;
     color: var(--ink3);
     white-space: nowrap;
+  }
+  .xl.ends span:first-child {
+    transform: none;
+  }
+  .xl.ends span:last-child {
+    transform: translateX(-100%);
   }
 
   .rows {

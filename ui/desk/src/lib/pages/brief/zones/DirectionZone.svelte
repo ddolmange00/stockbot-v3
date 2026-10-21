@@ -75,6 +75,7 @@
     return out;
   });
   const meta = $derived(desk.indexStrip.env ? { tone: 'muted' as const, text: `근거 ${rows.length} · 값만(판정 없음)`, tip: '지수 띠 · 시장 맥락 · 매크로 패널의 서버 값' } : V2_ZONES.K.model);
+  import ContractGap from '../../../widgets/state/ContractGap.svelte';
 </script>
 
 <Zone id="K" title={phase === 'close' ? '내일 방향 · 근거' : V2_ZONES.K.title} {meta}>
@@ -92,5 +93,5 @@
       </tbody>
     </table>
   </div>
-  <p class="tv-gap"><span class="tv-tag">계약 공백</span><span>근거별 판정(우호 · 중립 · 경계) · 러너 시장 국면 — 아직 없음(국면은 후보 점수 카드에만)</span></p>
+  <ContractGap field="근거별 판정(우호 · 중립 · 경계) · 러너 시장 국면" reason="생산자 없음 — 국면은 후보 점수 카드에만" />
 </Zone>

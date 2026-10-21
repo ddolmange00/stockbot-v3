@@ -307,7 +307,6 @@
           {/each}
         {/if}
       </div>
-      <p class="basis">공급망·주요 고객·테마 관계는 생산자가 없어 그리지 않습니다.</p>
     </section>
   {/if}
 </aside>

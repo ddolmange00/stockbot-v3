@@ -24,19 +24,27 @@ export interface OiBars {
   max: number | null;
   /** 행사가 이름표 간격(막대 n 개 중 몇 개마다) — 등가격은 늘 이름표. */
   labelEvery: number;
+  /** 기초자산(코스피 200) 종가의 가로 자리 0–1(막대 열 가운데 기준) — 체인 범위 밖이거나 종가가 없으면 null. */
+  underlyingX: number | null;
 }
 
-/** 근월 체인의 행사가별 미결제 막대(콜 위 · 풋 아래). 체인 행이 없으면 null(호출자가 서버 사유를 보인다). */
-export function oiBars(chain: OptionChain | null): OiBars | null {
+/** 근월 체인의 행사가별 미결제 막대(콜 위 · 풋 아래, 행사가 오름차순). 체인 행이 없으면 null(호출자가 서버 사유를 보인다). */
+export function oiBars(chain: OptionChain | null, underlying: number | null = null): OiBars | null {
   if (!chain || chain.rows.length === 0) return null;
-  const vals = chain.rows.flatMap((r) => [r.call.open_interest, r.put.open_interest]).filter((v): v is number => v !== null);
+  const rows = [...chain.rows].sort((a, b) => a.strike - b.strike);
+  const vals = rows.flatMap((r) => [r.call.open_interest, r.put.open_interest]).filter((v): v is number => v !== null);
   const max = vals.length ? Math.max(...vals) : null;
   const h = (v: number | null) => (v === null || max === null || max <= 0 ? null : v / max);
+  const lo = rows[0].strike;
+  const hi = rows[rows.length - 1].strike;
+  const n = rows.length;
+  const underlyingX = underlying !== null && n > 1 && underlying >= lo && underlying <= hi ? (0.5 + ((underlying - lo) / (hi - lo)) * (n - 1)) / n : null;
   return {
     expiry: chain.expiry,
     max,
-    labelEvery: Math.max(1, Math.ceil(chain.rows.length / 12)),
-    bars: chain.rows.map((r) => ({
+    labelEvery: Math.max(1, Math.ceil(n / 12)),
+    underlyingX,
+    bars: rows.map((r) => ({
       strike: r.strike,
       atm: r.atm,
       call: r.call.open_interest,
@@ -113,4 +121,51 @@ export function ivBlank(e: OptionExpiry): { both: string | null; call: string | 
   const put = e.put_iv === null ? (e.put_iv_blank_reason ?? '값 없음') : null;
   if (call !== null && put !== null && call === put) return { both: call, call: null, put: null };
   return { both: null, call, put };
+}
+
+export interface IvSmile {
+  expiry: string;
+  lo: number;
+  hi: number;
+  /** 0–100 × 0–100 상자의 선(값이 빈 행사가에서 끊긴다). */
+  callPath: string;
+  putPath: string;
+  /** 첫 · 끝 행사가(가로 축 이름표). */
+  first: number;
+  last: number;
+  /** 기초자산 종가의 가로 자리 0–1 — 범위 밖이면 null. */
+  underlyingX: number | null;
+}
+
+/** 근월 IV 스마일 — 행사가별 콜 · 풋 IV(서버 값, 0 · 빈 값은 잇지 않음). 값이 둘 미만이면 null. */
+export function ivSmile(chain: OptionChain | null, underlying: number | null = null): IvSmile | null {
+  if (!chain || chain.rows.length < 2) return null;
+  const rows = [...chain.rows].sort((a, b) => a.strike - b.strike);
+  const vals = rows.flatMap((r) => [r.call.iv, r.put.iv]).filter((v): v is number => v !== null);
+  if (vals.length < 2) return null;
+  let lo = Math.min(...vals);
+  let hi = Math.max(...vals);
+  if (hi - lo < 1e-9) {
+    lo -= 1;
+    hi += 1;
+  }
+  const first = rows[0].strike;
+  const last = rows[rows.length - 1].strike;
+  const x = (s: number) => (last === first ? 50 : ((s - first) / (last - first)) * 100);
+  const path = (side: 'call' | 'put') => {
+    let d = '';
+    let pen = false;
+    for (const r of rows) {
+      const v = r[side].iv;
+      if (v === null) {
+        pen = false;
+        continue;
+      }
+      d += `${pen ? 'L' : 'M'}${x(r.strike).toFixed(2)} ${(100 - ((v - lo) / (hi - lo)) * 100).toFixed(2)}`;
+      pen = true;
+    }
+    return d;
+  };
+  const underlyingX = underlying !== null && underlying >= first && underlying <= last && last > first ? (underlying - first) / (last - first) : null;
+  return { expiry: chain.expiry, lo, hi, callPath: path('call'), putPath: path('put'), first, last, underlyingX };
 }

@@ -76,6 +76,7 @@
     return { tone: d.status === 'LIVE' ? ('ok' as const) : ('muted' as const), text: `${st} · ${at} · 종목 ${d.stocks.length.toLocaleString('ko-KR')}`, tip: d.blank_reason ?? `스윕 주기 ${d.source.stock.cadence_s}초` };
   });
   const go = (code: string) => router.navigate(analysisPath(market, code));
+  import ContractGap from '../../../widgets/state/ContractGap.svelte';
 </script>
 
 <Zone id="Q" title={V2_ZONES.Q.title} {meta}>
@@ -134,7 +135,7 @@
           {/if}
         </div>
       </div>
-      <p class="tv-gap"><span class="tv-tag">계약 공백</span><span>5분 변화 · 감지 시각 · 거래량 순위 — KIS 순위 1분 수집(rank_snap)은 lake 에만 있고 데스크 라우트가 없다. 스윕 값에는 직전 이력이 없다.</span></p>
+      <ContractGap field="5분 변화 · 감지 시각 · 거래량 순위" reason="KIS 순위 1분 수집(rank_snap)은 lake 에만 있고 데스크 라우트가 없다 · 스윕 값에는 직전 이력이 없다" />
     {/snippet}
   </TopicBody>
 </Zone>

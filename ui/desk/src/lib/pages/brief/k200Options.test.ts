@@ -7,12 +7,12 @@ import { render } from 'svelte/server';
 import { fixtureTopic } from '../../fixtures/index';
 import { parseMacroPanel, type K200Options } from '../../data/macroPanel';
 import K200OptionsBlock from './K200OptionsBlock.svelte';
-import { ivBlank, ivTerm, oiBars } from './k200View';
+import { ivBlank, ivSmile, ivTerm, oiBars } from './k200View';
 
 type Loose = Record<string, any>;
 const raw = (): Loose => structuredClone(fixtureTopic('a', 'macroPanel')) as Loose;
 const k200 = (r: Loose = raw()): K200Options => parseMacroPanel(r).data.k200_options;
-const html = (k: K200Options) => render(K200OptionsBlock, { props: { k } }).body;
+const html = (k: K200Options, compact = false) => render(K200OptionsBlock, { props: { k, compact } }).body;
 const text = (h: string) => h.replace(/<!--[^>]*-->/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
 
 describe('K200 옵션 그림 배치(k200View)', () => {
@@ -24,6 +24,23 @@ describe('K200 옵션 그림 배치(k200View)', () => {
     expect(b.bars[0].putH).toBeCloseTo(0.4);
     // 상장되지 않은 풋 옆 — 0 막대가 아니라 막대 없음.
     expect(b.bars[2]).toMatchObject({ put: null, putH: null });
+  });
+
+  it('코스피 200 종가 세로선 자리 = 막대 열 가운데 기준(체인 범위 밖이면 없음)', () => {
+    const k = k200();
+    // 745 · 747.5 · 750 세 열, 종가 746.4 → (0.5 + 0.56 × 2) / 3
+    expect(oiBars(k.chains[0], 746.4)!.underlyingX).toBeCloseTo((0.5 + (1.4 / 5) * 2) / 3);
+    expect(oiBars(k.chains[0], 760)!.underlyingX).toBeNull();
+    expect(oiBars(k.chains[0])!.underlyingX).toBeNull();
+  });
+
+  it('IV 스마일 = 행사가 순 콜 · 풋 IV, 빈 값에서 끊긴다', () => {
+    const s = ivSmile(k200().chains[0], 746.4)!;
+    expect([s.first, s.last, s.lo, s.hi]).toEqual([745, 750, 19.1, 22]);
+    // 풋은 747.5 가 비어 745 한 점 · 750 은 상장 안 됨 → 점 하나
+    expect(s.putPath).toBe('M0.00 0.00');
+    expect(s.callPath.startsWith('M0.00 ')).toBe(true);
+    expect(s.underlyingX).toBeCloseTo(0.28);
   });
 
   it('체인 행이 없는 월물은 막대 없음(호출자가 서버 사유)', () => {
@@ -64,6 +81,15 @@ describe('K200OptionsBlock 렌더', () => {
     expect(out).toContain('등가격 IV 기간구조');
     expect(out).toMatch(/<path class="call[^"]*" d="M6\.00 100\.00L94\.00/);
     expect(out).toContain('<table');
+  });
+
+  it('장중(compact) = 근월 막대만 — 사실 줄 · 기간구조 · 스마일 · 표 없음', () => {
+    const out = html(k200(), true);
+    expect(out).toMatch(/class="bars[ "]/);
+    expect(out).not.toContain('<table');
+    expect(out).not.toContain('등가격 IV 기간구조');
+    expect(out).not.toContain('IV 스마일');
+    expect(text(out)).toContain('그림은 전 거래일 확정 체인');
   });
 
   it('최대 미결제 행사가와 그 수량을 표에 함께 보인다', () => {
