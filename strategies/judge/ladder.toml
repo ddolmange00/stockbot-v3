@@ -248,14 +248,6 @@ do = ["cancel(ENTRY_WINDOW_CLOSED)"]
 code = "ENTRY_WINDOW_CLOSED"
 
 [[row]]
-id = "w3b"
-state = ["Working"]
-event = "clock"
-when = "(rung_is_main OR rung_is_entry) AND vi_active"
-do = ["cancel(ENTRY_VI_HALT)"]
-code = "ENTRY_VI_HALT"
-
-[[row]]
 id = "w3c"
 state = ["Working"]
 event = "clock"

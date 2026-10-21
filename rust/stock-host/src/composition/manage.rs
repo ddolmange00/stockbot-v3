@@ -591,7 +591,7 @@
 //! | resting buy | withdrawn when | reason |
 //! |---|---|---|
 //! | a ⑥.5 add | [`ADD_CLOSE_LEAD_NS`] before the regular session ends; the VI state not clear ("Pyramiding") | `ADD_WINDOW_CLOSED`, `ADD_VI_HALT` |
-//! | the lot's own entry (a single entry, a starter, a setup ladder's first tranche), the main entry | [`ADD_CLOSE_LEAD_NS`] before the regular session ends — resting into the KR closing call auction it would fill at the call's single price, an entry in the call (review C2); while a VI single-price call is in force — not its resume minute nor an unknown state, which hold new sends only (review C3); the unfilled end returns the candidate to `WATCH` | `ENTRY_WINDOW_CLOSED`, `ENTRY_VI_HALT` |
+//! | the lot's own entry (a single entry, a starter, a setup ladder's first tranche), the main entry | [`ADD_CLOSE_LEAD_NS`] before the regular session ends — resting into the KR closing call auction it would fill at the call's single price, an entry in the call (review C2) — the pre-open order window keeps it for the opening auction (FIX-1021 A3); a VI call no longer withdraws it (FIX-1021: its limit caps the single price; `ENTRY_VI_HALT` stays for old records); the unfilled end returns the candidate to `WATCH` | `ENTRY_WINDOW_CLOSED` |
 //! | a trigger entry — the lot's own entry whose limit chases above `E`, a starter's main entry | [`ENTRY_UNFILLED_CANCEL_NS`] after it was sent, what is still unfilled (STR-32 WP8: a marketable limit that did not fill at its trigger is not left to fill on a later dip the trigger never confirmed; a partial fill keeps its shares, the lot is what filled) | `ENTRY_UNFILLED_CANCELLED` |
 //! | a ladder leg | [`ADD_CLOSE_LEAD_NS`] before the regular session ends — the closing call's single price can lie below `X` (`STRATEGY.md` §4-1 "X 아래 체결 없음"); an X-model leg is re-armed the next session as a `DAY` expiry is (ladder l7), a starter lot's leg ends as at its expiry | `LEG_WINDOW_CLOSED` |
 //! | a ladder leg, the main entry, a ⑥.5 add | a 감자·유증 filing since the lot's entry ([`InstrumentGates::warn_freeze`], `STRATEGY.md` §4-1 약화 · §7-1c "불타기 동결"; the runner's add block holds every new send meanwhile, and no leg is re-armed) | `DISCLOSURE_WARN_FREEZE` |
@@ -5252,7 +5252,10 @@ impl ManageRuntime {
             .collect();
         // The resting buys that may no longer wait (module doc, "Withdrawals"; `judge::withdraw`):
         // the lots with a working buy.
-        let window = add_window_open(calendar, now);
+        // FIX-1021 A3: a limit the planning pass placed in the pre-open order window rests for
+        // the opening auction, so that window keeps it as the regular session's does.
+        let window = add_window_open(calendar, now)
+            || crate::execution::extended_hours::in_pre_open_window(calendar, now);
         let working = |status: RungStatus| status == RungStatus::Working;
         let withdrawing: Vec<String> = self
             .book

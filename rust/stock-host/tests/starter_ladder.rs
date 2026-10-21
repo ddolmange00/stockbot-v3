@@ -1696,11 +1696,11 @@ fn set_vi(lot: &mut Lot, vi: ViState) {
         .vi = vi;
 }
 
-/// Review C3: a VI call in force withdraws a resting entry — the lot's own
-/// and the main entry — `ENTRY_VI_HALT`, as its single price could fill it;
-/// an unknown state (and the resume minute) only holds new sends.
+/// FIX-1021 (정민님 2026-10-21): a resting entry stays through a VI call — the
+/// lot's own and the main entry; its limit caps the single price, and a
+/// withdrawn limit would not rest again until the next session.
 #[test]
-fn resting_entry_withdrawn_on_vi() {
+fn resting_entry_stays_through_vi() {
     let mut lot = Lot::open();
     let starter = lot.starter.clone();
     lot.ack(&starter, kst(10, 0, 1));
@@ -1714,13 +1714,25 @@ fn resting_entry_withdrawn_on_vi() {
     assert!(cancels(&unknown).is_empty(), "{:?}", unknown.outputs);
     set_vi(&mut lot, ViState::Active);
     let halted = clock(&mut lot, kst(10, 2, 0));
-    assert_eq!(cancels(&halted), vec![(starter, CancelReason::EntryViHalt)]);
+    assert!(cancels(&halted).is_empty(), "{:?}", halted.outputs);
 
     let mut lot = Lot::starter_filled();
-    let main = rest_main(&mut lot, kst(11, 0, 0));
+    let _main = rest_main(&mut lot, kst(11, 0, 0));
     set_vi(&mut lot, ViState::Active);
     let halted = clock(&mut lot, kst(11, 1, 0));
-    assert_eq!(cancels(&halted), vec![(main, CancelReason::EntryViHalt)]);
+    assert!(cancels(&halted).is_empty(), "{:?}", halted.outputs);
+}
+
+/// FIX-1021 A3: an entry placed in the KR pre-open order window (08:30-09:00)
+/// rests for the opening auction; the clock does not withdraw it as outside
+/// the regular session.
+#[test]
+fn a_pre_open_entry_rests_for_the_auction() {
+    let mut lot = Lot::open();
+    let starter = lot.starter.clone();
+    lot.ack(&starter, kst(8, 31, 0));
+    let early = clock(&mut lot, kst(8, 40, 0));
+    assert!(cancels(&early).is_empty(), "{:?}", early.outputs);
 }
 
 /// The scenario invalidated after the starter: the planned rungs are
