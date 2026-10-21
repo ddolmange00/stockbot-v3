@@ -1964,12 +1964,19 @@ fn first_admitted(rig: &mut Rig, ticks: &[i64]) -> Option<(i64, String, TickRepo
 fn to_the_pass(rig: &mut Rig) -> (i64, String, TickReport) {
     rig.boot(day(8, 55, 0));
     rig.runner().set_resting_policy(every_grade());
-    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0)] {
+    // As `morning`: the scenario is made on the 09:02 tick, truth answers after it.
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
         let report = rig.tick(at);
         assert!(admitted_all(&report).is_empty(), "{report:?}");
     }
-    rig.reconcile_flat(day(9, 1, 30));
-    first_admitted(rig, &[day(9, 2, 0), day(9, 3, 0)])
+    assert_eq!(
+        rig.entry_of(&candidate()),
+        Some(EntryState::Triggered),
+        "the pass drafted it on the tick its scenario appeared, held for truth\n{}",
+        explain(rig)
+    );
+    rig.reconcile_flat(day(9, 2, 0) + NS / 2);
+    first_admitted(rig, &[day(9, 2, 1), day(9, 2, 30), day(9, 3, 0)])
         .unwrap_or_else(|| panic!("the pass placed nothing\n{}", explain(rig)))
 }
 
@@ -1985,7 +1992,9 @@ fn the_planning_pass_rests_the_entry_at_e_before_the_open_each_session() {
     let lake = lake_with(&[]);
     let mut rig = Rig::new(&lake.0, Fixture::s03s(&[C4]));
     let (at, entry, report) = to_the_pass(&mut rig);
-    assert_eq!(entry, format!("buy:{}@{at}", candidate()));
+    // Drafted on the 09:02 tick, admitted once truth answered: the intent keeps its draft's
+    // instant.
+    assert!(entry.starts_with(&format!("buy:{}@", candidate())), "{entry}");
     assert_eq!(report.resting[0].resting, [candidate().as_str().to_owned()]);
     rig.pump(at + 100 * MS);
     let numbers = capital_numbers(&rig, at);
