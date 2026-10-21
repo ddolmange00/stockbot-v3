@@ -147,9 +147,6 @@ fn freshness_json(freshness: &rules::Freshness) -> Value {
         "broken_sections": freshness.broken_sections,
         "stale_sections": freshness.stale_sections,
         "unsupported_sections": freshness.unsupported_sections,
-        "fallbacks": freshness.fallbacks.iter().map(|(section, detail)| json!({
-            "section": section, "detail": detail,
-        })).collect::<Vec<_>>(),
     })
 }
 
@@ -161,7 +158,6 @@ fn python_freshness(expected: &Value) -> Value {
         "broken_sections": expected["broken_sections"],
         "stale_sections": expected["stale_sections"],
         "unsupported_sections": expected["unsupported_sections"],
-        "fallbacks": expected["fallbacks"],
     })
 }
 

@@ -2946,10 +2946,8 @@ fn an_accumulate_entry_opens_no_managed_lot() {
     assert_eq!(refused.manage.lots().count(), 0);
 }
 
-/// An entry refused at preflight releases its candidate to `WATCH` and says it
-/// was refused (review C X2): the runner then holds the candidate's triggers
-/// and starters until the next session instead of sending it again on the
-/// next view (STR-31 §4 "fires again next session").
+/// An entry refused at preflight releases its candidate to `WATCH` (FIX-1021
+/// A2: no same-day refusal lock any more — the candidate may enter again).
 #[test]
 fn an_entry_that_ends_unfilled_releases_its_candidate() {
     let mut h = Harness::new(&CANONICAL);
@@ -2969,10 +2967,9 @@ fn an_entry_that_ends_unfilled_releases_its_candidate() {
         batch.outputs,
         vec![
             ManageOutput::Candidate(CandidateMove::Released {
-                candidate: candidate.clone(),
+                candidate,
                 reason: ENTRY_UNFILLED,
             }),
-            ManageOutput::Candidate(CandidateMove::EntryRefused { candidate }),
             ManageOutput::Closed {
                 position_id: lot.position_id.clone()
             },
