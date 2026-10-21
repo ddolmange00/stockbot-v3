@@ -73,7 +73,6 @@ function ev(id: string, market: string | null): EventRow {
     classification: null,
     symbols: [],
     interpretation: null,
-    ai_note: null,
     provider_text: null,
     reaction: null,
     blank_reason: null,

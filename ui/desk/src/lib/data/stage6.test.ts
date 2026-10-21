@@ -92,8 +92,8 @@ describe('시스템(ui.data_health.v1 · ui.log_tail.v1) — 생산자 골든', 
     expect(d.ingest.markets.KR.unfinished).toBe(true);
     expect(d.collector.rows[0].collector_state).toBe('IDLE');
     expect(d.authority.fence).toBe('PYTHON_LEGACY');
-    // 정상 → 퇴역 생산자의 동결 구획 순 — 퇴역한 구획(candidates · intake_funnel)은 목록에서 빠짐(3fb828cc0, 리드 10-18).
-    expect(d.sections.rows?.map((r) => r.health)).toEqual(['LIVE', 'RETIRED_PRODUCER']);
+    // 퇴역한 구획(candidates · intake_funnel · 구 Python 생산자 9구획)은 목록에서 빠짐(3fb828cc0 리드 10-18 · FIX-1021 B6).
+    expect(d.sections.rows?.map((r) => r.health)).toEqual(['LIVE']);
     expect(d.completeness.markets.KR.report?.axes).toHaveLength(2);
   });
 

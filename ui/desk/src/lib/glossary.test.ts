@@ -20,9 +20,9 @@ describe('term · say', () => {
 
   it('KIND:detail — 경보 꼬리(구획 이름)는 구획 사전으로, 모르는 꼬리는 원문', () => {
     expect(say('alert', 'SECTION_BROKEN:instrument_workspaces')).toBe('구획 손상 · 종목 작업공간');
-    expect(say('alert', 'FALLBACK_IN_USE:watchlist')).toBe('대체 원천 사용 중 · 관심종목');
+    expect(say('alert', 'DATA_STALE:watchlist_news')).toBe('데이터 지연 · 관심종목 뉴스');
     expect(say('alert', 'SECTION_BROKEN:new_section')).toBe('구획 손상 · new_section');
-    expect(codeTip(term('alert', 'FALLBACK_IN_USE:watchlist'))).toBe('원 코드 FALLBACK_IN_USE:watchlist');
+    expect(codeTip(term('alert', 'DATA_STALE:watchlist_news'))).toBe('원 코드 DATA_STALE:watchlist_news');
   });
 
   it('러너 전략 id = 패키지 이름 — 새 패키지(S12 · S13 · S14)도 이름으로, 원 코드 보존', () => {

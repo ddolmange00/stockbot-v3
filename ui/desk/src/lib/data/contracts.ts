@@ -267,7 +267,7 @@ export interface SafetyAlert {
  * §14 표면 스냅샷 신선도(생산자 값 그대로). 정상 = `LIVE` 하나, 나머지는 주의 한 건(사유 포함).
  * `OFFLINE` = export 전, `BROKEN` = 파일 손상. `source.files[].status`(OK·MISSING·UNREADABLE·STALE)와는 다른 어휘다.
  */
-export const SURFACE_SNAPSHOT_STATUSES = ['LIVE', 'FALLBACK', 'DEGRADED', 'STALE', 'OFFLINE', 'BROKEN'] as const;
+export const SURFACE_SNAPSHOT_STATUSES = ['LIVE', 'DEGRADED', 'STALE', 'OFFLINE', 'BROKEN'] as const;
 export type SurfaceSnapshotStatus = (typeof SURFACE_SNAPSHOT_STATUSES)[number];
 
 export interface SurfaceSnapshot {

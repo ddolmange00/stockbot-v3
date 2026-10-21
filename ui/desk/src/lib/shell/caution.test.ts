@@ -44,8 +44,6 @@ describe('생산자 골든 now_a — 거짓 경보 0', () => {
     expect(alerts.map((a) => a.code)).toEqual([
       'KILL_SWITCH_ON',
       'SECTION_BROKEN:instrument_workspaces',
-      'FALLBACK_IN_USE:benchmark_race',
-      'FALLBACK_IN_USE:watchlist',
     ]);
     expect(alerts.every((a) => typeof a.id === 'string' && a.id.length > 0)).toBe(true);
     expect(keysOf(raw, 'a')).toEqual([
@@ -211,7 +209,6 @@ describe('주의 띠에 올리는 항목(2026-10-14 D5 가)', () => {
   it('정보성·경고 경보 · 서버 건강 세부 · 조치 요청 · 값 미상은 띠 없이 상단 바(같은 목록)', () => {
     expect(onBand(item('alert', 'info'))).toBe(false);
     expect(onBand(item('alert', 'warning'))).toBe(false);
-    expect(onBand({ ...item('snapshot'), key: 'snapshot:FALLBACK' })).toBe(false);
     expect(onBand({ ...item('snapshot'), key: 'snapshot:STALE' })).toBe(true);
     expect(onBand(item('server'))).toBe(false);
     expect(onBand(item('request', 'ACTION'))).toBe(false);

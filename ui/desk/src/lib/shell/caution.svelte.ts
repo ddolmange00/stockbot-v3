@@ -148,13 +148,12 @@ function unknownItems(data: SafetyData): CautionItem[] {
 /**
  * 주의 띠에 올리는 항목인가(2026-10-14 개편 D5 가 — 명세 https://claude.ai/artifact/UpbAF6z6nDkY8Xj8bUehT2 문제 12):
  * 띠는 매매와 화면 값의 신선도에 걸린 것만 — 서버 연결 끊김 · 실시간 스트림 끊김 · 화면 데이터 낡음 · 심각도 '위험' 경보.
- * 그 밖(예: 대체 원천 사용 중 같은 정보성 경보, 서버 건강 세부, 조치 요청)은 상단 바 마스터 경보(!)·요청 수로만 — 누르면 같은 주의 목록.
+ * 그 밖(정보성 경보, 서버 건강 세부, 조치 요청)은 상단 바 마스터 경보(!)·요청 수로만 — 누르면 같은 주의 목록.
  * 항목을 지우지 않는다: 띠에 올릴지만 가른다.
  */
 export function onBand(item: CautionItem): boolean {
   if (item.kind === 'connection' || item.kind === 'stream') return true;
-  // 화면 데이터 FALLBACK(대체 원천 사용 중 — 관심종목 가격이 마지막 관측값, 일부러 끈 축) = 정보성: 목록에만(정민님 10-19 "이거는 머지?").
-  if (item.kind === 'snapshot') return item.key !== 'snapshot:FALLBACK';
+  if (item.kind === 'snapshot') return true;
   return item.kind === 'alert' && item.severity === 'critical';
 }
 
