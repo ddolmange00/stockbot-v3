@@ -38,6 +38,12 @@ use crate::service::{HostError, Result};
 /// intent it touches.
 pub(crate) const MAX_EVENT_PAGE: usize = 1024;
 
+/// How far after a decision instant a `MATCHED` broker answer still admits new risk
+/// ([`DurableExecution::capital_view`]): a minute - longer than a runner tick has taken
+/// (31.6 s, the first tick after the 2026-10-21 boot), shorter than any clock jump the host's
+/// clock check lets through unflagged.
+pub(crate) const TRUTH_AHEAD_NS: i64 = 60_000_000_000;
+
 /// The corrections of one order [`DurableExecution::placing_handoff`] follows back.
 const MAX_CORRECTIONS: usize = 64;
 
@@ -160,12 +166,21 @@ impl DurableExecution {
             for instrument in stmt.query_map([id], |r| r.get::<_, String>(0))? {
                 occupied_instruments.insert(instrument?);
             }
+            // A MATCHED answer whose window has not closed at `now_ns`. One observed after
+            // `now_ns` counts too, up to TRUTH_AHEAD_NS: the table keeps only each pair's
+            // latest answer, so a confirmation landing during a tick replaces the one the tick
+            // began under and left nothing at `observed_at <= now` - 2026-10-21 KR afternoon:
+            // every one of 365 KR-SHADOW-1 TRUTH_LAPSED refusals was MATCHED, observed
+            // 0.0-1.9 s after its decision instant (median 0.52 s). The bound keeps a stamp from
+            // a clock gone forward out.
             let mut stmt = conn.prepare(
                 "SELECT instrument_id FROM execution_truth WHERE account_id=?1 AND state='MATCHED' \
-                 AND observed_at_ns <= ?2 AND valid_until_ns >= ?2",
+                 AND observed_at_ns <= ?2 + ?3 AND valid_until_ns >= ?2",
             )?;
             let fresh_instruments = stmt
-                .query_map(params![id, now_ns], |r| r.get::<_, String>(0))?
+                .query_map(params![id, now_ns, TRUTH_AHEAD_NS], |r| {
+                    r.get::<_, String>(0)
+                })?
                 .collect::<std::result::Result<BTreeSet<_>, _>>()?;
             let mut stmt = conn.prepare(
                 "SELECT instrument_id, state, observed_at_ns, valid_until_ns, evidence_json \

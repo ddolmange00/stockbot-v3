@@ -306,6 +306,52 @@ fn resting_buy(world: &mut World, intent: &str, lot: &str, adapter: &mut ScriptA
 
 // ── H1: the capital view ────────────────────────────────────────────────────
 
+/// 2026-10-21 KR afternoon: 365 KR-SHADOW-1 entries were refused TRUTH_LAPSED with a
+/// MATCHED answer observed 0.0-1.9 s after the decision instant - a confirmation that
+/// lands during a tick replaces the row the tick began under. A MATCHED answer observed
+/// after the instant still admits (up to a minute ahead); one observed further ahead, or
+/// whose window closed before the instant, does not.
+#[test]
+fn a_matched_answer_observed_just_after_the_decision_instant_is_fresh() {
+    let mut world = World::new();
+    world.initialize(&kr());
+    let observed = world.now();
+    world.reconcile(ACCOUNT_KR, 0, Vec::new());
+    let key = instrument().as_str().to_string();
+    let at = |unix_ns: i64| stock_host::service::Time {
+        monotonic_ns: observed.monotonic_ns,
+        unix_ns,
+    };
+    let fresh_at = |world: &mut World, unix_ns: i64| {
+        world
+            .runtime()
+            .capital_view(&kr(), at(unix_ns))
+            .unwrap()
+            .fresh_instruments
+            .contains(&key)
+    };
+    assert!(
+        fresh_at(&mut world, observed.unix_ns),
+        "at the answer's own instant"
+    );
+    assert!(
+        fresh_at(&mut world, observed.unix_ns - 520_000_000),
+        "the answer landed 0.52 s after the decision instant (10-21 median)"
+    );
+    assert!(
+        fresh_at(&mut world, observed.unix_ns - 59_000_000_000),
+        "inside the minute ahead"
+    );
+    assert!(
+        !fresh_at(&mut world, observed.unix_ns - 61_000_000_000),
+        "an answer stamped more than a minute ahead of the decision does not admit"
+    );
+    assert!(
+        !fresh_at(&mut world, observed.unix_ns + 2_000_000_000),
+        "the answer's window (1 s) closed before the instant"
+    );
+}
+
 /// The view is the reserve arithmetic: what a BUY reserves shows up as
 /// `hard_reserved` and as that instrument's pending BUY, a fill moves its shares
 /// to `deployed`, and the identity holds throughout. An account nobody opened is
