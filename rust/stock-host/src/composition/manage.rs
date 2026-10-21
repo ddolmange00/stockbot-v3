@@ -4665,6 +4665,74 @@ pub struct ManageRuntime {
     /// (G3 8th safety recheck LOW 6, [`contained`]): how many, and when one was last stated. Not
     /// part of a snapshot — a restarted runtime states the next one at once.
     faults: BTreeMap<(String, &'static str), FaultTally>,
+    /// Each account's plan reservation as the runner last stated it
+    /// ([`ManageRuntime::set_plan_funding`], [`ManageRuntime::plan_funding`]). Not part of a
+    /// snapshot — it is derived each tick from the lots' durable plans and the account's cash.
+    funding: BTreeMap<String, PlanFunding>,
+}
+
+/// One open lot's planned rungs as the account's plan reservation holds them (owner 2026-10-22
+/// "진입할 때 추가매수 물량까지 계산"): its conditional claim
+/// ([`PositionState::conditional_claim`] — every `PLANNED` main entry and ladder leg, pyramid
+/// adds never), whether the account's cash holds it, and why not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LotReserve {
+    /// `<account>:<lot>`.
+    pub position_id: String,
+    /// The plan's unsent rungs, `Σ planned qty × planned price`, account money raw (0 for a
+    /// lot whose legs' time is over or whose claim is unreadable).
+    pub claim: i64,
+    /// The account's cash holds the claim: its planned rungs may be placed.
+    pub funded: bool,
+    /// Why it is not funded: [`PLAN_UNFUNDED`], [`LEG_TTL_EXPIRED`] or [`CLAIM_UNREADABLE`].
+    pub why: Option<&'static str>,
+}
+
+/// An account's plan reservation ([`ManageRuntime::plan_funding`]): the cash it was judged
+/// against, what the funded lots hold, and each lot.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlanFunding {
+    /// The account's free cash before the reservation (a broker account's: the lesser of the
+    /// ledger's and the broker's orderable cash), account money raw.
+    pub cash: i64,
+    /// What the funded lots' plans hold: moved from free cash to the hard reservations.
+    pub reserved: i64,
+    /// What the unfunded lots' plans would have needed — no cash is held for them and their
+    /// planned rungs are not placed.
+    pub unfunded: i64,
+    /// Every open lot with a plan, newest first (the funding order).
+    pub lots: Vec<LotReserve>,
+}
+
+impl PlanFunding {
+    /// Free cash for new entries: `cash − reserved`, never negative.
+    pub fn available(&self) -> i64 {
+        self.cash.saturating_sub(self.reserved).max(0)
+    }
+
+    /// `position_id`'s line, when the lot holds a plan.
+    pub fn lot(&self, position_id: &str) -> Option<&LotReserve> {
+        self.lots.iter().find(|lot| lot.position_id == position_id)
+    }
+}
+
+/// A lot's plan the account's cash could not hold when it was judged (the boot's existing lots
+/// past the cash, newest first): no cash is held for it and its planned rungs are not placed —
+/// nothing is sold to fund it.
+pub const PLAN_UNFUNDED: &str = "LOT_PLAN_UNFUNDED";
+/// Not used: legs are not withdrawn by time after the first fill (STRATEGY.md §4-1, owner
+/// 2026-10-06 — no time-based exits); kept so the registered reason code keeps its owner.
+pub const LEG_TTL_EXPIRED: &str = "LADDER_LEG_TTL_EXPIRED";
+/// The lot's claim could not be computed (an overflow): held unfunded, never placed.
+pub const CLAIM_UNREADABLE: &str = "LOT_CLAIM_UNREADABLE";
+
+
+/// A planned rung's claim: `planned qty × planned price`, account money raw (the conditional
+/// claim's own measure, saturating).
+fn rung_claim(rung: &LadderRung) -> i64 {
+    rung.planned_qty()
+        .raw()
+        .saturating_mul(rung.trigger_price().raw())
 }
 
 /// One lot's internal faults of one decision cause in a row ([`ManageRuntime::faults`]).
@@ -4715,6 +4783,7 @@ impl ManageRuntime {
             primary: BTreeSet::new(),
             traces: BTreeMap::new(),
             faults: BTreeMap::new(),
+            funding: BTreeMap::new(),
         })
     }
 
@@ -4747,6 +4816,88 @@ impl ManageRuntime {
     /// room a frame gathered outside management took.
     pub fn set_live_room(&mut self, live: Option<LiveFrameRoom>) {
         self.live_room = live;
+    }
+
+    /// `account_id`'s plan reservation at free cash `cash` (account money raw; owner
+    /// 2026-10-22): every open lot of the account with a planned main entry or leg, its claim
+    /// ([`PositionState::conditional_claim`]), funded newest first while the claims fit the
+    /// cash — the first that does not and every older one are [`PLAN_UNFUNDED`]. A new lot is
+    /// admitted only when its whole plan fits the cash the funded lots leave (the planner's
+    /// `GATE_PLAN_UNFUNDED`), so a later lot never pushes an older funded one out; only lots
+    /// opened before the rule, or cash that fell under the claims, are unfunded, and growing
+    /// cash funds them again in that order. A ladder profile's legs past their time hold
+    /// nothing ([`LEG_TTL_EXPIRED`]). Pure: derived from the lots' durable plans each tick, so
+    /// a restart reads the same reservation.
+    pub fn plan_funding(&self, account_id: &str, cash: i64) -> PlanFunding {
+        let mut lots: Vec<(&ManagedLot, Option<i64>)> = self
+            .book
+            .lots
+            .values()
+            .filter(|lot| {
+                lot.account.account_id() == account_id
+                    && matches!(
+                        lot.state.phase(),
+                        PositionPhase::Open | PositionPhase::Reducing
+                    )
+            })
+            .filter_map(|lot| match lot.state.conditional_claim() {
+                Ok(claim) if claim.raw() > 0 => Some((lot, Some(claim.raw()))),
+                Ok(_) => None,
+                Err(_) => Some((lot, None)),
+            })
+            .collect();
+        // Newest first: a lot not yet filled, then the latest first fill.
+        lots.sort_by(|(left, _), (right, _)| {
+            let key = |lot: &ManagedLot| {
+                (
+                    lot.memory.first_fill_ns.is_some(),
+                    std::cmp::Reverse(lot.memory.first_fill_ns),
+                )
+            };
+            key(left)
+                .cmp(&key(right))
+                .then_with(|| left.position_id.cmp(&right.position_id))
+        });
+        let mut funding = PlanFunding {
+            cash,
+            ..PlanFunding::default()
+        };
+        let mut short = false;
+        for (lot, claim) in lots {
+            let (claim, funded, why) = match claim {
+                None => (0, false, Some(CLAIM_UNREADABLE)),
+                Some(claim) if !short && funding.reserved.saturating_add(claim) <= cash => {
+                    funding.reserved += claim;
+                    (claim, true, None)
+                }
+                Some(claim) => {
+                    short = true;
+                    funding.unfunded = funding.unfunded.saturating_add(claim);
+                    (claim, false, Some(PLAN_UNFUNDED))
+                }
+            };
+            funding.lots.push(LotReserve {
+                position_id: lot.position_id.clone(),
+                claim,
+                funded,
+                why,
+            });
+        }
+        funding
+    }
+
+    /// States each account's plan reservation for the calls that follow (the runner, at every
+    /// read of the accounts — [`ManageRuntime::plan_funding`] over the cash it then moves the
+    /// reservation out of): a funded lot's planned rung is placed against the cash its own
+    /// claim holds, an unfunded one's is held `CASH_SHORT` ([`PLAN_UNFUNDED`]). An account not
+    /// stated reserves nothing: its adds are judged against its free cash as before.
+    pub fn set_plan_funding(&mut self, funding: BTreeMap<String, PlanFunding>) {
+        self.funding = funding;
+    }
+
+    /// `account_id`'s plan reservation as last stated ([`ManageRuntime::set_plan_funding`]).
+    pub fn plan_funding_of(&self, account_id: &str) -> Option<&PlanFunding> {
+        self.funding.get(account_id)
     }
 
     /// The live link's frame budget as the last call left it ([`ManageRuntime::set_live_room`]).
@@ -6277,6 +6428,7 @@ impl ManageRuntime {
             traces: view::Traces::default(),
             at_ns,
             faults: self.faults.clone(),
+            funding: &self.funding,
         };
         call(&mut work)?;
         if flush {
@@ -6389,9 +6541,41 @@ struct Work<'p> {
     at_ns: Option<i64>,
     /// [`ManageRuntime::faults`], kept once the call succeeds.
     faults: BTreeMap<(String, &'static str), FaultTally>,
+    /// [`ManageRuntime::funding`]: each account's plan reservation for the call.
+    funding: &'p BTreeMap<String, PlanFunding>,
 }
 
 impl<'p> Work<'p> {
+    /// The plan reservation of `lot`'s account, when the runner stated one: `Some(Some(line))`
+    /// for a lot with a plan, `Some(None)` for one without.
+    fn reserve_of(&self, lot: &ManagedLot) -> Option<Option<&LotReserve>> {
+        self.funding
+            .get(lot.account.account_id())
+            .map(|funding| funding.lot(&lot.position_id))
+    }
+
+    /// A funded lot's planned rung `index` leaves its claim (sent or discarded): its planned
+    /// notional goes back to the call's cash (`cash_spent` lowered), so the call's later buys —
+    /// the lot's own pyramid adds among them — may use it.
+    fn release_claim(&mut self, lot: &ManagedLot, index: usize) {
+        if !matches!(self.reserve_of(lot), Some(Some(line)) if line.funded) {
+            return;
+        }
+        let Some(rung) = lot.state.ladder().rung(index) else {
+            return;
+        };
+        if rung.status() != RungStatus::Planned
+            || !matches!(rung.kind(), RungKind::Ladder | RungKind::Main)
+        {
+            return;
+        }
+        let notional = rung_claim(rung);
+        let spent = self
+            .cash_spent
+            .entry(lot.account.account_id().to_owned())
+            .or_insert(0);
+        *spent = spent.saturating_sub(notional);
+    }
     fn next_seq(&mut self) -> Result<u64, ManageError> {
         self.cursor = self
             .cursor
@@ -13291,6 +13475,38 @@ fn emit_add(
             },
         ));
     };
+    // The plan reservation (owner 2026-10-22): a planned rung of a lot whose plan the account's
+    // cash does not hold is not placed — nothing is sold to fund it — and a funded one is placed
+    // against the cash its own claim holds (`own_claim`, given back to `free` below).
+    let mut own_claim: i64 = 0;
+    if let AddRequest::Planned(index) = &request
+        && let Some(Some(line)) = work.reserve_of(lot)
+    {
+        if !line.funded {
+            let why = line.why.unwrap_or(PLAN_UNFUNDED);
+            return Ok(Added::Held(
+                HoldReason::CashShort,
+                Some(format!(
+                    "{why}: the lot's plan of {} is not held by the account's cash; its planned \
+                     rungs are not placed",
+                    line.claim
+                )),
+                HoldEvidence {
+                    intent_id: Some(intent_id),
+                    ..HoldEvidence::default()
+                },
+            ));
+        }
+        own_claim = lot
+            .state
+            .ladder()
+            .rung(*index)
+            .filter(|rung| {
+                rung.status() == RungStatus::Planned
+                    && matches!(rung.kind(), RungKind::Ladder | RungKind::Main)
+            })
+            .map_or(0, rung_claim);
+    }
     let ordering = work.key(
         PriorityClass::Execution,
         decision.source_seq,
@@ -13520,7 +13736,7 @@ fn emit_add(
         .get(lot.account.account_id())
         .copied()
         .unwrap_or(0);
-    let free = i128::from(cash.raw()) - i128::from(spent);
+    let free = i128::from(cash.raw()) - i128::from(spent) + i128::from(own_claim);
     // STR-31 v1.15-b rule 3: a ladder profile's leg short of cash goes for
     // the whole shares the cash pays (`AddRequested.max_qty` — the reducer
     // only lowers its size) and is then done, noted `ladder_leg_cash_short`.
@@ -13746,10 +13962,12 @@ fn emit_add(
     work.book
         .intents
         .insert(intent_id.clone(), lot.position_id.clone());
+    // A funded rung's claim was held out of the free cash: its order takes the claim's cash
+    // first, the rest from the free cash (plan reservation, owner 2026-10-22).
     *work
         .cash_spent
         .entry(lot.account.account_id().to_owned())
-        .or_insert(0) += amount;
+        .or_insert(0) += amount.saturating_sub(own_claim);
     if account.live_caps.is_some() {
         let live = crate::execution::live_caps::notional(limit, qty, account.money_scale)
             .unwrap_or(notional);
@@ -13818,6 +14036,8 @@ fn discard_rungs_noted(
                 decision.at_ns
             ),
         )?;
+        // Plan reservation (owner 2026-10-22): a funded rung written off frees its claim now.
+        work.release_claim(lot, index);
         reduce(
             lot,
             &PositionEvent::RungDiscarded {
@@ -14075,7 +14295,14 @@ fn cash_short(
         .get(lot.account.account_id())
         .copied()
         .unwrap_or(0);
-    let free = i128::from(cash.raw()) - i128::from(spent);
+    // A pyramid withdraws the rest of its lot's plan before it is sent (ladder pyramid_armed):
+    // a funded lot's own planned rungs' claim is the add's too (plan reservation, owner
+    // 2026-10-22) — another lot's reservation never is.
+    let own = match work.reserve_of(lot) {
+        Some(Some(line)) if line.funded => lot.state.conditional_claim().map_or(0, |c| c.raw()),
+        _ => 0,
+    };
+    let free = i128::from(cash.raw()) - i128::from(spent) + i128::from(own);
     if amount <= free {
         return Ok(None);
     }

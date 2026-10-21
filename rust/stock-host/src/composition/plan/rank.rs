@@ -19,10 +19,20 @@
 //! # Holds
 //!
 //! Each entry carries what it sets aside ([`RankHold`]): a candidate still waiting within reach
-//! of its entry line holds its **first tranche's** requested money — the planner's own gate-4/5
-//! sizing on its frozen scenario (`super::hold_request`; legs 2–3 are never pre-reserved,
-//! 정민님 2026-10-12) — and one out of reach, unsized or refused by its own card holds nothing,
-//! its cause stated. The planner drops, as it judges a draft, the holds of the tick's own drafts
+//! of its entry line holds its **whole plan's** money — the planner's own gate-4/5 sizing on its
+//! frozen scenario, the first tranche's request and its ladder's legs (`super::hold_request`;
+//! 정민님 2026-10-22 "진입할 때 추가매수 물량까지 계산", reversing 2026-10-12's first tranche
+//! alone) — and one out of reach, unsized or refused by its own card holds nothing, its cause
+//! stated.
+//!
+//! # The whole plan
+//!
+//! A request with a plan beyond its first tranche (a setup ladder's legs, a starter's main entry
+//! and legs) stands only when the whole plan fits the account's free cash — net of the open lots'
+//! plan reservation (the runner's `plan_reserve`) — less the tick's earlier requests' whole plans
+//! and the holds above it; short of it the request is refused [`PLAN_UNFUNDED`] (or
+//! [`RANK_RESERVED`] when holders above take the room). Pyramid adds above the entry are never
+//! part of a plan. The planner drops, as it judges a draft, the holds of the tick's own drafts
 //! (one tick keeps its arbitration), of an instrument the account holds or buys, and of a
 //! sector's holders past the seats [`super::SECTOR_HOLD_CAP`] leaves ([`RankTable::reserved_above`]).
 
@@ -38,7 +48,8 @@ use super::role::{self, Seat, SectorBook};
 /// What one ranked candidate sets aside for its entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RankHold {
-    /// Its first tranche's requested money, raw at the account's money scale.
+    /// Its whole plan's money (the first tranche's request and its legs), raw at the account's
+    /// money scale.
     Holds(i128),
     /// It holds nothing, for this cause (`RANK_OUT_OF_REACH`, `RANK_UNSIZED`, …).
     Clear(&'static str),
@@ -252,7 +263,7 @@ pub(super) fn condition(above: &Above, cash: i128, requested: i128) -> String {
         .map_or("none", |candidate| candidate.as_str());
     format!(
         "{RANK_RESERVED}{{rank={},above={},reserved={}}}: the request of {requested} does not fit \
-         the free cash of {cash} less the first tranches of the {} better-ranked candidates \
+         the free cash of {cash} less the whole plans of the {} better-ranked candidates \
          waiting near their entry lines ({}; the best {first}) — it waits for cash, a better one \
          leaving or entering frees its hold",
         above.rank, above.holders, above.reserved, above.holders, above.reserved,
@@ -261,3 +272,18 @@ pub(super) fn condition(above: &Above, cash: i128, requested: i128) -> String {
 
 /// The refusal's code (module doc).
 pub const RANK_RESERVED: &str = "GATE_RANK_RESERVED";
+
+/// The whole-plan refusal's condition (`GATE_PLAN_UNFUNDED{plan=…,cash=…}`, module doc "The whole
+/// plan"): the first tranche's `requested` and the `plan` beyond it do not fit `cash`.
+pub(super) fn unfunded(requested: i128, plan: i128, cash: i128) -> String {
+    let whole = requested.saturating_add(plan);
+    format!(
+        "{PLAN_UNFUNDED}{{plan={whole},cash={}}}: the entry of {requested} and the {plan} planned \
+         below it do not fit the {cash} the open lots' plans, the tick's earlier entries and the \
+         better-ranked candidates leave — it waits for cash",
+        cash.max(0),
+    )
+}
+
+/// The whole-plan refusal's code (module doc, "The whole plan").
+pub const PLAN_UNFUNDED: &str = "GATE_PLAN_UNFUNDED";

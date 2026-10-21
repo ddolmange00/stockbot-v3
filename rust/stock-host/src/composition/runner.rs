@@ -436,9 +436,9 @@ use super::liquidity_floor::{self, KrFloorReading};
 use super::manage::{
     AccountGates, CandidateMove, Cause, EntryOpening, ExecutionFact, ExtendedMark, FocusNote,
     HoldEvidence, HoldReason, InstrumentGates, LiveFrameRoom, LotFreeze, LotSnapshot, ManageBatch,
-    ManageError, ManageGates, ManageOutput, ManageRuntime, ManageSnapshot, Mark, ProtectRequest,
-    QuoteState, ViState, ViUnknown, entry_atr, in_close_confirm_span, last_readable_end,
-    readable_bars,
+    ManageError, ManageGates, ManageOutput, ManageRuntime, ManageSnapshot, Mark, PlanFunding,
+    ProtectRequest, QuoteState, ViState, ViUnknown, entry_atr, in_close_confirm_span,
+    last_readable_end, readable_bars,
 };
 use super::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CandidateDirective, DesignationGate, GateInput,
@@ -2481,6 +2481,9 @@ struct AccountRead {
     venue: Option<stock_execution::BrokerVenue>,
     /// The account is its market's primary ([`primary_accounts`]).
     primary: bool,
+    /// The open lots' plan reservation ([`plan_reserve`]): already moved from `view`'s free
+    /// cash to its hard reservations.
+    funding: PlanFunding,
 }
 
 impl AccountRead {
@@ -3769,6 +3772,54 @@ fn paper_cash(
         view.cash_available = orderable;
     }
     Ok(())
+}
+
+/// The plan reservation (owner 2026-10-22 "진입할 때 추가매수 물량까지 계산"): the open lots'
+/// planned main entries and ladder legs not yet sent ([`ManageRuntime::plan_funding`] over
+/// `view`'s free cash — a broker account's after [`paper_cash`]), moved from the free cash to the
+/// hard reservations as durable admission moves a sent buy's (`spent`): the capital base is
+/// unchanged, the planner's new entries and every add judge the cash the plans leave, and a
+/// funded lot's own rung is placed against its claim (`ManageRuntime::set_plan_funding`).
+/// Never negative: only the claims the cash holds are funded. Per account — a KR account's
+/// lots never touch a US account's cash. No exit reads it.
+fn plan_reserve(manage: &ManageRuntime, view: &mut CapitalView) -> Result<PlanFunding> {
+    let funding = manage.plan_funding(&view.account_id, view.cash_available.raw());
+    if funding.reserved > 0 {
+        view.cash_available = Money::new(
+            view.cash_available
+                .raw()
+                .checked_sub(funding.reserved)
+                .ok_or(HostError::Contract("the plan reservation overflows"))?,
+            view.scale,
+        )?;
+        view.hard_reserved = Money::new(
+            view.hard_reserved
+                .raw()
+                .checked_add(funding.reserved)
+                .ok_or(HostError::Contract("the hard reservations overflow"))?,
+            view.scale,
+        )?;
+    }
+    Ok(funding)
+}
+
+/// The `plan_reserve` document of an account's valuation row (owner 2026-10-22), for the desk:
+/// the cash judged, what the funded plans hold, what the unfunded ones would need, the free
+/// cash new entries may use, and each lot's line.
+fn plan_reserve_doc(funding: &PlanFunding, scale: u8) -> serde_json::Value {
+    let amount = |raw: i64| super::valuation::decimal(i128::from(raw), scale);
+    serde_json::json!({
+        "cash": amount(funding.cash),
+        "reserved": amount(funding.reserved),
+        "unfunded": amount(funding.unfunded),
+        "available_for_new_entries": amount(funding.available()),
+        "lots": funding.lots.iter().map(|lot| serde_json::json!({
+            "position_id": lot.position_id,
+            "claim": amount(lot.claim),
+            "funded": lot.funded,
+            "why": lot.why,
+        })).collect::<Vec<_>>(),
+    })
 }
 
 /// Puts a paper account's planner `links` on its tape with the trigger links
@@ -6004,6 +6055,9 @@ impl Runner {
             let held = self.marked_holdings(view, now_ns);
             if let Some(doc) = row.doc.as_object_mut() {
                 doc.insert("capital_base".into(), capital_base_doc(view, &held, now_ns));
+                if let Some(funding) = self.manage.plan_funding_of(key.account_id()) {
+                    doc.insert("plan_reserve".into(), plan_reserve_doc(funding, view.scale));
+                }
             }
             snapshot.rows.push(row);
         }
@@ -6752,6 +6806,7 @@ impl Runner {
 
         // ④ one read of every account, and the execution events.
         let mut reads = self.read_accounts(host, now)?;
+        self.state_plan_funding(&reads);
         for read in &reads {
             if let Err(why) = &read.new_risk {
                 report
@@ -6783,6 +6838,7 @@ impl Runner {
         self.state_live_room(host, &gathered)?;
         if self.corporate_actions(host, &reads, at, &mut gathered, &mut report) {
             reads = self.read_accounts(host, now)?;
+            self.state_plan_funding(&reads);
         }
         stage_mark(
             clock,
@@ -10556,6 +10612,8 @@ impl Runner {
                     .flatten();
                 (off.map_or(cash, Err), capable)
             };
+            // The open lots' plans hold their cash before anything is judged (owner 2026-10-22).
+            let funding = plan_reserve(&self.manage, &mut view)?;
             let new_risk = match new_risk {
                 Ok(()) => self
                     .daily_loss_hold(host, account, &view, now)?
@@ -10589,9 +10647,20 @@ impl Runner {
                 order_capable,
                 venue: account.venue,
                 primary: primary.contains(account.key.account_id()),
+                funding,
             });
         }
         Ok(reads)
+    }
+
+    /// States the reads' plan reservations to management ([`ManageRuntime::set_plan_funding`]).
+    fn state_plan_funding(&mut self, reads: &[AccountRead]) {
+        self.manage.set_plan_funding(
+            reads
+                .iter()
+                .map(|read| (read.key.account_id().to_owned(), read.funding.clone()))
+                .collect(),
+        );
     }
 
     /// Whether `account` may open new risk in `instrument`: a Shadow account

@@ -2823,12 +2823,37 @@ fn allocation_order(batch: &PlanBatch) -> Vec<(String, bool)> {
         .collect()
 }
 
-/// An S04 trigger of KRX:005930 and a starter of KRX:000660 on 1 000 000 of
-/// cash, the starter added before or after the trigger (its entry key earlier
-/// or later): the trigger, the starter and the tick's batches.
+/// The starter of KRX:000660's whole plan on a 10 000 000 base (정민님 2026-10-22): its request
+/// (its shares at its reservation price and the fee budget) and its planned main entry and legs.
+fn starter_whole(at: i64) -> i64 {
+    let mut case = starter_case(at);
+    let draft = case.add_starter(candidate("KRX:000660", "BASE"));
+    let (_, starts) = case.together(&[draft]);
+    let [grant] = starts.grants.as_slice() else {
+        panic!("the starter alone is granted: {:?}", starts.skipped);
+    };
+    let intent = &grant.plan.intents[0];
+    let requested =
+        intent.qty().raw() * grant.plan.reservation_price.raw() + grant.plan.fee_budget.raw();
+    let plan: i64 = grant
+        .starter
+        .rungs
+        .iter()
+        .map(|rung| rung.qty.raw() * rung.price.raw())
+        .sum();
+    requested + plan
+}
+
+/// An S04 trigger of KRX:005930 and a starter of KRX:000660 on cash for the starter's whole plan
+/// alone ([`starter_whole`] — the trigger's 638 757 alone fits too, not both), the starter added
+/// before or after the trigger (its entry key earlier or later): the trigger, the starter and the
+/// tick's batches.
 fn contest(at: i64, starter_first: bool) -> (CandidateId, CandidateId, PlanBatch, StarterBatch) {
     let mut case = starter_case(at);
-    case.account = account(1_000_000, 0, &[("KRX:999999", 9_000_000)]);
+    // A margin of 1 000 under the trigger's 638 757: the starter's whole plan fits, not both.
+    let cash = starter_whole(at) + 1_000;
+    assert!(cash > 638_757, "the trigger alone fits");
+    case.account = account(cash, 0, &[("KRX:999999", 10_000_000 - cash)]);
     let starter = candidate("KRX:000660", "BASE");
     let mut starters = Vec::new();
     if starter_first {
@@ -2932,8 +2957,9 @@ fn one_ticks_triggers_and_starters_share_one_capital_order() {
     assert_eq!(allocation.record.grants.len(), 1);
     assert!(plans.defects.is_empty() && starts.defects.is_empty());
 
-    // Two instruments, cash for one, the cards equal. The starter's entry key the earlier:
-    // the starter takes the cash, the trigger lost to it.
+    // Two instruments, cash for one whole plan, the cards equal. The starter's entry key the
+    // earlier: the starter's whole plan takes the cash (정민님 2026-10-22), the trigger lost to
+    // it before the arbitration — `GATE_PLAN_UNFUNDED`, the starter its competing opportunity.
     let (trigger, starter, plans, starts) = contest(at, true);
     let [grant] = starts.grants.as_slice() else {
         panic!("one starter granted, got {:?}", starts.skipped);
@@ -2948,49 +2974,43 @@ fn one_ticks_triggers_and_starters_share_one_capital_order() {
         vec![release(&trigger, NoTradeReason::CompetingOpportunity)]
     );
     let row = row_of(&plans, &trigger);
-    assert_eq!(
-        row.reasons(),
-        [
-            NoTradeReason::CapitalDeny,
-            NoTradeReason::CompetingOpportunity
-        ]
-    );
+    assert_eq!(row.reasons()[0], NoTradeReason::CapitalDeny);
     assert_eq!(row.competing_opportunity(), Some(&starter));
-    assert_eq!(
-        row.capital_denial().unwrap().reason_code(),
-        "INSUFFICIENT_CASH"
+    let condition = row.missing_condition().expect("condition");
+    assert!(
+        condition.starts_with("GATE_PLAN_UNFUNDED{plan=638757,cash="),
+        "{condition}"
     );
-    // One allocation of both sides, in the capital order, on the triggers' batch.
-    assert_eq!(
-        allocation_order(&plans),
-        [
-            (starter_intent_id(&starter, at), true),
-            (entry_intent_id(&trigger, at), false)
-        ]
-    );
-    assert!(starts.allocation.is_none());
+    // The arbitration is the starter's alone, on the starters' batch.
+    assert!(plans.allocation.is_none());
+    let allocation = starts
+        .allocation
+        .as_ref()
+        .expect("the starters' allocation");
+    assert_eq!(allocation.record.grants.len(), 1);
     assert!(plans.defects.is_empty() && starts.defects.is_empty());
 
-    // The trigger's entry key the earlier: the trigger takes the cash, the starter is
-    // refused for it.
+    // The trigger's entry key the earlier: the trigger takes its cash, the starter's whole plan
+    // does not fit what it left — refused before the arbitration.
     let (trigger, starter, plans, starts) = contest(at, false);
     assert_eq!(intents(&plans), [entry_intent_id(&trigger, at)]);
     assert_eq!(plans.directives, vec![ordered(&trigger, at)]);
     assert!(starts.grants.is_empty() && starts.links.is_empty());
-    assert_eq!(
-        starts.skipped,
-        vec![SkippedDraft {
-            candidate: starter.clone(),
-            code: "STARTER_REFUSED",
-            detail: "CAPITAL_DENY: INSUFFICIENT_CASH".to_string(),
-        }]
+    let [skipped] = starts.skipped.as_slice() else {
+        panic!("one starter skipped, got {:?}", starts.skipped);
+    };
+    assert_eq!(skipped.candidate, starter);
+    assert_eq!(skipped.code, "STARTER_REFUSED");
+    assert!(
+        skipped
+            .detail
+            .starts_with("CAPITAL_DENY: GATE_PLAN_UNFUNDED{plan="),
+        "{}",
+        skipped.detail
     );
     assert_eq!(
         allocation_order(&plans),
-        [
-            (entry_intent_id(&trigger, at), true),
-            (starter_intent_id(&starter, at), false)
-        ]
+        [(entry_intent_id(&trigger, at), true)]
     );
     assert!(starts.allocation.is_none());
     assert!(plans.defects.is_empty() && starts.defects.is_empty());
@@ -6125,11 +6145,12 @@ fn a_hold_released_admits_the_lower_trigger_and_a_better_trigger_takes_its_cash(
     assert_eq!(capital_number(&batch, &high, at, "standing_rank"), (1, 0));
 }
 
-/// A hold is the first tranche alone (정민님 2026-10-12: legs 2–3 are never pre-reserved): a C4
-/// support-zone ladder that plans 102 shares (998 580) holds what its trigger requests — 34 at
-/// `E` and the fee, 340 084 — by the planner's own sizing.
+/// A hold is the whole plan (정민님 2026-10-22 "진입할 때 추가매수 물량까지 계산", reversing
+/// 2026-10-12's first tranche alone): a C4 support-zone ladder holds what its trigger requests —
+/// 34 at `E` and the fee, 340 084 — and its legs below, 34 at 9 750 and 34 at 9 620 (658 580):
+/// 998 664, by the planner's own sizing.
 #[test]
-fn a_hold_is_the_first_tranches_request_alone() {
+fn a_hold_is_the_whole_plan() {
     let at = at_default();
     let mut case = setup_case(at);
     let c4 = case.add_at_floor(
@@ -6142,11 +6163,12 @@ fn a_hold_is_the_first_tranches_request_alone() {
         Some(9_500),
     );
     let draft = case.drafts[0].clone();
-    assert_eq!(case.hold(&draft), Ok(money(340_084)));
+    assert_eq!(case.hold(&draft), Ok(money(340_084 + 658_580)));
     let batch = case.ok();
     let capital = numbers(capital_of(&batch, &c4, at));
     assert_eq!(capital["requested"], (340_084, 0));
     assert_eq!(capital["planned_notional"], (998_580, 0));
+    assert_eq!(capital["plan_beyond_entry"], (658_580, 0));
 
     // A stopless ACC tranche is not RISK_BASED: it holds nothing (it is refused unmanaged).
     let mut case = Case::new(at);
@@ -6340,5 +6362,79 @@ fn the_standing_rank_costs_little_at_250_candidates() {
     assert!(
         ordered < std::time::Duration::from_millis(50),
         "{ordered:?}"
+    );
+}
+
+// ── the whole plan at the entry (정민님 2026-10-22 "진입할 때 추가매수 물량까지 계산") ─────
+
+/// A C4 support-zone ladder on a 10 000 000 base with `cash` free (the rest held elsewhere): its
+/// trigger requests 340 084 at `E` and plans 658 580 of legs below — 998 664 in all.
+fn c4_with_cash(at: i64, cash: i64) -> (Case, CandidateId) {
+    let mut case = setup_case(at);
+    let c4 = case.add_at_floor(
+        setup_candidate("KRX:005930", "C4_SUPPORT_ZONE", "T4"),
+        Geometry {
+            entry: 10_000,
+            stop: Some(9_300),
+            target: None,
+        },
+        Some(9_500),
+    );
+    case.account = account(cash, 0, &[("KRX:999999", 10_000_000 - cash)]);
+    (case, c4)
+}
+
+/// A new entry stands only when its whole plan fits the free cash (the runner's free cash is
+/// already net of the open lots' plans): 998 664 does not fit 998 663 — refused
+/// `GATE_PLAN_UNFUNDED`, `CAPITAL_DENY`, though its first tranche alone would — and fits 998 664.
+#[test]
+fn an_entry_whose_whole_plan_does_not_fit_the_cash_is_refused() {
+    let at = at_default();
+    let (case, c4) = c4_with_cash(at, 998_663);
+    let batch = case.ok();
+    assert!(batch.plans.is_empty(), "{:?}", intents(&batch));
+    let row = row_of(&batch, &c4);
+    assert_eq!(row.reasons()[0], NoTradeReason::CapitalDeny);
+    let condition = row.missing_condition().expect("condition");
+    assert!(
+        condition.starts_with("GATE_PLAN_UNFUNDED{plan=998664,cash=998663}: "),
+        "{condition}"
+    );
+    let code = condition.split(':').next().expect("code");
+    assert!(
+        stock_reasons::ReasonRef::parse_text(stock_reasons::Owner::Gate, code).is_some(),
+        "{code}"
+    );
+
+    let (case, c4) = c4_with_cash(at, 998_664);
+    let batch = case.ok();
+    assert_eq!(intents(&batch), [entry_intent_id(&c4, at)]);
+    let capital = numbers(capital_of(&batch, &c4, at));
+    assert_eq!(capital["requested"], (340_084, 0));
+    assert_eq!(capital["plan_beyond_entry"], (658_580, 0));
+}
+
+/// The standing rank protects a better-ranked candidate's whole plan: holding 998 664 of
+/// 1 500 000 free, it leaves 501 336 — the lower trigger's 638 757 does not fit, though it would
+/// have beside the first tranche alone (340 084).
+#[test]
+fn the_rank_protects_a_better_candidates_whole_plan() {
+    let at = at_default();
+    let mut case = Case::new(at);
+    let low = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    let high = candidate("KRX:000660", "BASE");
+    case.account = account(1_500_000, 0, &[("KRX:999999", 8_500_000)]);
+    case.rank = Some(RankTable::new(vec![
+        ranked(&high, RankHold::Holds(340_084 + 658_580)),
+        ranked(&low, RankHold::Clear("RANK_IN_TICK")),
+    ]));
+    let batch = case.ok();
+    assert!(batch.plans.is_empty(), "{:?}", intents(&batch));
+    let row = row_of(&batch, &low);
+    assert_eq!(row.competing_opportunity(), Some(&high));
+    let condition = row.missing_condition().expect("condition");
+    assert!(
+        condition.starts_with("GATE_RANK_RESERVED{rank=2,above=1,reserved=998664}: "),
+        "{condition}"
     );
 }
