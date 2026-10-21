@@ -1828,10 +1828,18 @@ function Step-C-NoProcesses {
             $kst = [System.TimeZoneInfo]::ConvertTimeBySystemTimeZoneId((Get-Date).ToUniversalTime(), 'Korea Standard Time')
             $weekend = $kst.DayOfWeek -eq [DayOfWeek]::Saturday -or $kst.DayOfWeek -eq [DayOfWeek]::Sunday
             $krShut = $weekend -or $kst.Hour -lt 8 -or $kst.Hour -ge 20
-            $positionOnly = ($holding -match 'positions: KR-[A-Za-z0-9_-]+ x\d+(, KR-[A-Za-z0-9_-]+ x\d+)*; working orders: none') -or
-                            ($holding -match '^paper account\(s\) KR-[A-Za-z0-9_-]+(, KR-[A-Za-z0-9_-]+)*: the broker shows holdings')
-            Assert ($positionOnly -and $krShut) ("the runner is serving and a paper account holds risk; the install stops it only for a KR position alone while KR is shut (weekday 20:00-08:00 KST, weekend) - now {0:yyyy-MM-dd HH:mm} KST: {1}" -f $kst, $holding)
-            Log ("paper position kept across the stop - KR is shut ({0:yyyy-MM-dd HH:mm} KST): {1}" -f $kst, $holding)
+            # US paper orders go out in the regular session only (09:30-16:00 ET): shut outside 09:00-16:30 ET or on an
+            # ET weekend (lead 2026-10-22: US-PAPER-1 holds lots; install 20261022g refused at 06:48 KST, US shut).
+            $et = [System.TimeZoneInfo]::ConvertTimeBySystemTimeZoneId((Get-Date).ToUniversalTime(), 'Eastern Standard Time')
+            $etMin = $et.Hour * 60 + $et.Minute
+            $usShut = $et.DayOfWeek -eq [DayOfWeek]::Saturday -or $et.DayOfWeek -eq [DayOfWeek]::Sunday -or $etMin -lt 540 -or $etMin -ge 990
+            $acct = '(KR|US)-[A-Za-z0-9_-]+'
+            $positionOnly = ($holding -match "positions: $acct x\d+(, $acct x\d+)*; working orders: none") -or
+                            ($holding -match "^paper account\(s\) $acct(, $acct)*: the broker shows holdings")
+            $marketsHeld = @([regex]::Matches($holding, '\b(KR|US)-[A-Za-z0-9_]+(-[A-Za-z0-9_]+)*') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
+            $allShut = $marketsHeld.Count -gt 0 -and -not (($marketsHeld -contains 'KR' -and -not $krShut) -or ($marketsHeld -contains 'US' -and -not $usShut))
+            Assert ($positionOnly -and $allShut) ("the runner is serving and a paper account holds risk; the install stops it only for positions alone (no working order) while every held market is shut (KR: weekday 20:00-08:00 KST, weekend; US: outside 09:00-16:30 ET, ET weekend) - now {0:yyyy-MM-dd HH:mm} KST / {1:HH:mm} ET: {2}" -f $kst, $et, $holding)
+            Log ("paper positions kept across the stop - every held market is shut ({0:yyyy-MM-dd HH:mm} KST / {1:HH:mm} ET): {2}" -f $kst, $et, $holding)
         }
         $stopMs = 120000
         $hit = [regex]::Match([System.IO.File]::ReadAllText('C:\stock\deploy\stockctl.toml'), '(?m)^stop_timeout_ms\s*=\s*(\d+)')
