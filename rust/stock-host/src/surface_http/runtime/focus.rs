@@ -39,8 +39,12 @@ struct Claim {
 }
 
 /// Why a row is not carried, in the order `hidden.by_reason` states them.
-const HIDDEN_ORDER: [(&str, &str); 5] = [
+const HIDDEN_ORDER: [(&str, &str); 6] = [
     ("FAR", "진입선에서 1 ATR 밖"),
+    (
+        "DISCOVERED",
+        "발견 단계(진입선 전 — 러너가 HOT 으로 묻지 않음)",
+    ),
     ("NO_LINE", "진입선 미게시"),
     ("NO_CLOSE", "현재가(완료봉) 없음"),
     ("NO_ATR", "ATR 없음"),
@@ -114,8 +118,8 @@ impl Focus {
     /// rows, in their order, and the `<key>_focus` block: the rule, the counts and why.
     pub fn split(&self, rows: Vec<Value>) -> (Vec<Value>, Value) {
         let total = rows.len();
-        if let Some(reason) = &self.blank_reason {
-            return (
+        let unapplied = |rows: Vec<Value>, reason: &str| {
+            (
                 rows,
                 json!({
                     "applied": false,
@@ -125,12 +129,33 @@ impl Focus {
                     "by_reason": [],
                     "blank_reason": reason,
                 }),
+            )
+        };
+        if let Some(reason) = &self.blank_reason {
+            return unapplied(rows, reason);
+        }
+        let verdicts: Vec<Option<&'static str>> =
+            rows.iter().map(|row| self.why_hidden(row)).collect();
+        // The runner claims every SCENARIO_READY / OBSERVING candidate it holds: rows none of
+        // which the document names say the two disagree on the id, not that nothing is near.
+        let claimable = verdicts
+            .iter()
+            .filter(|v| **v != Some("DISCOVERED"))
+            .count();
+        let unnamed = verdicts
+            .iter()
+            .filter(|v| **v == Some("NOT_CLAIMED"))
+            .count();
+        if claimable > 0 && unnamed == claimable && !self.claims.is_empty() {
+            return unapplied(
+                rows,
+                "러너 HOT 수요 문서가 이 목록의 종목을 하나도 이름하지 않음(종목 id 불일치 의심) — 진입선 근접으로 거르지 않음, 행 전부 게시",
             );
         }
         let mut shown = Vec::new();
         let mut hidden: BTreeMap<&'static str, usize> = BTreeMap::new();
-        for row in rows {
-            match self.why_hidden(&row) {
+        for (row, verdict) in rows.into_iter().zip(verdicts) {
+            match verdict {
                 None => shown.push(row),
                 Some(code) => *hidden.entry(code).or_default() += 1,
             }
@@ -166,6 +191,9 @@ impl Focus {
         );
         if working {
             return None;
+        }
+        if row.get("state").and_then(Value::as_str) == Some("DISCOVERED") {
+            return Some("DISCOVERED");
         }
         let Some(claim) = row
             .get("instrument_id")
@@ -207,11 +235,12 @@ pub fn insert(
     focus: &Focus,
     cap: usize,
 ) {
-    let (mut shown, block) = focus.split(rows);
-    if focus.blank_reason.is_some() && shown.len() > cap {
+    let (mut shown, mut block) = focus.split(rows);
+    if block["applied"] == Value::Bool(false) && shown.len() > cap {
         map.insert(format!("{key}_total_count"), Value::from(shown.len()));
         map.insert(format!("{key}_truncated"), Value::Bool(true));
         shown.truncate(cap);
+        block["shown_count"] = Value::from(cap);
     }
     map.insert(key.to_string(), Value::Array(shown));
     map.insert(format!("{key}_focus"), block);
@@ -297,6 +326,46 @@ mod tests {
                 {"code": "NOT_CLAIMED", "text": "러너 HOT 수요 문서에 없음", "count": 1},
             ])
         );
+    }
+
+    /// Rows none of which the document names (ids that disagree) are carried whole with why;
+    /// a DISCOVERED row is counted as such, not as unclaimed; an unapplied list past its cap
+    /// says how many it carries.
+    #[test]
+    fn an_id_mismatch_filters_nothing_and_discovered_rows_are_named() {
+        let now = 10_000_000_000;
+        let document = HotDemandDocument::new(
+            now,
+            "test",
+            vec![entry(
+                "KR:005930",
+                DemandReason::EntryNearCandidate,
+                Some(100),
+                None,
+            )],
+            vec![],
+        );
+        let focus = Focus::of(&[document], &[], now);
+        let (shown, block) = focus.split(vec![row("005930", "WAITING"), row("000660", "WAITING")]);
+        assert_eq!(shown.len(), 2);
+        assert_eq!(block["applied"], false);
+        let mut discovered = row("000660", "WAITING");
+        discovered["state"] = json!("DISCOVERED");
+        let (shown, block) = focus.split(vec![row("KR:005930", "WAITING"), discovered]);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(block["by_reason"][0]["code"], "DISCOVERED");
+        let mut map = Map::new();
+        let none = Focus::of(&[], &[], now);
+        insert(
+            &mut map,
+            "waiting",
+            (0..5).map(|n| row(&n.to_string(), "W")).collect(),
+            &none,
+            3,
+        );
+        assert_eq!(map["waiting"].as_array().unwrap().len(), 3);
+        assert_eq!(map["waiting_total_count"], 5);
+        assert_eq!(map["waiting_focus"]["shown_count"], 3);
     }
 
     /// No document, or a stale one: nothing filtered, and it says why.
