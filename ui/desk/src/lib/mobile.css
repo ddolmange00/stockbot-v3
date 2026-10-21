@@ -90,7 +90,8 @@
     width: auto !important;
     padding: 0 !important;
     border: 0 !important;
-    white-space: normal;
+    white-space: normal !important;
+    overflow-wrap: anywhere;
     text-align: left;
   }
 

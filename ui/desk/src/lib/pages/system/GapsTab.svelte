@@ -39,11 +39,11 @@
     <p class="blank">이 세션에서 연 화면에 생산자 없는 칸 없음</p>
   {:else}
     <div class="tw">
-      <table class="t">
+      <table class="t m-stack">
         <thead><tr><th scope="col">페이지</th><th scope="col">화면</th><th scope="col">칸</th><th scope="col">값을 낼 작업·사유</th><th scope="col" class="r">처음 본 시각</th></tr></thead>
         <tbody>
           {#each rows as g (g.where + g.field + g.reason)}
-            <tr><td>{pageName(pageOf(g.where))}</td><td class="m i2">{g.where}</td><td class="wrap">{g.field}</td><td class="wrap i2">{g.reason}</td><td class="r m">{hm(g.seen_at)}</td></tr>
+            <tr><td>{pageName(pageOf(g.where))}</td><td class="m i2">{g.where}</td><td class="wrap m-lead">{g.field}</td><td class="wrap i2">{g.reason}</td><td class="r m">{hm(g.seen_at)}</td></tr>
           {/each}
         </tbody>
       </table>

@@ -69,13 +69,13 @@
   {#if reqs?.blank_reason}<p class="blank">{reqs.blank_reason}</p>{/if}
   {#if reqs && reqs.items.length}
     <div class="tw">
-      <table class="t">
+      <table class="t m-stack">
         <thead><tr><th>요청</th><th>무엇</th><th>급함</th><th>시작</th></tr></thead>
         <tbody>
           {#each reqs.items as r, i (r.id ?? i)}
             <tr class="link">
               <td class="m"><button type="button" class="rowbtn m" onclick={() => openRequest(r)}>{r.id ?? 'id 없음'}</button></td>
-              <td class="wrap"><button type="button" class="rowbtn" onclick={() => openRequest(r)}>{r.title ?? '제목 없음'}</button></td>
+              <td class="wrap m-lead"><button type="button" class="rowbtn" onclick={() => openRequest(r)}>{r.title ?? '제목 없음'}</button></td>
               <td><Term domain="severity" code={r.severity} empty="값 없음" /></td>
               <td class="m">{r.since ? kstStamp(r.since, now.minute) : ''}</td>
             </tr>
@@ -91,7 +91,7 @@
   {#if d.alerts.length === 0}<p class="blank">러너 경보 원장에 기록 없음</p>{/if}
   {#if d.alerts.length}
     <div class="tw">
-      <table class="t">
+      <table class="t m-stack">
         <thead><tr><th>등급</th><th>근거 첫 줄</th><th>처음</th><th>마지막</th><th class="r">횟수</th><th>상태</th><th class="r">근거</th></tr></thead>
         <tbody>
           {#each d.alerts as a (a.state_dir + a.alert_id)}
@@ -99,10 +99,10 @@
             {@const open = expanded.has(key)}
             <tr>
               <td class:wn={a.severity === 'CRITICAL' || a.severity === 'WARNING'}><Term domain="alertSeverity" code={a.severity} /></td>
-              <td class="m" use:tip={`경보 ${a.alert_id}`}>{lead(a.evidence) ?? short(a.alert_id)}</td>
-              <td class="m">{a.first_seen ? kstStamp(a.first_seen, now.minute) : ''}</td>
-              <td class="m">{a.last_seen ? kstStamp(a.last_seen, now.minute) : ''}</td>
-              <td class="r m">{a.count}</td>
+              <td class="m m-lead" use:tip={`경보 ${a.alert_id}`}>{lead(a.evidence) ?? short(a.alert_id)}</td>
+              <td class="m" data-l="처음">{a.first_seen ? kstStamp(a.first_seen, now.minute) : ''}</td>
+              <td class="m" data-l="마지막">{a.last_seen ? kstStamp(a.last_seen, now.minute) : ''}</td>
+              <td class="r m" data-l="횟수">{a.count}</td>
               <td class:wn={a.state === 'OPEN'}><Term domain="alertState" code={a.state} /></td>
               <td class="r"><button type="button" class="tog" aria-expanded={open} onclick={() => toggle(key)}>{open ? '근거 접기' : '근거'}</button></td>
             </tr>
@@ -121,7 +121,7 @@
   {#if !safety}<p class="blank">셸 안전 모델을 아직 받지 못함</p>{:else if shell.length === 0}<p class="blank">셸 경보 없음</p>{/if}
   {#if shell.length}
     <div class="tw">
-      <table class="t">
+      <table class="t m-stack">
         <thead><tr><th>코드</th><th>내용</th><th>시작</th><th>등급</th></tr></thead>
         <tbody>
           {#each shell as a (a.id ?? a.code)}
