@@ -7,7 +7,7 @@
  * - 목록 사이 이동은 화면이 판정하지 않는다 — 서버 이동(`moves`)의 사유 문장 그대로. 점수 · 등급 · 거리는 서버 값 그대로(화면이 만들지 않음).
  * - 값이 없으면 null + 그 칸의 서버 사유 문장. 같은 종목을 두 패키지가 보면 행이 둘(화면이 종목으로 묶는다).
  */
-import { has, list, num, numOrNull, obj, oneOf, opt, parseEnvelope, str, strOrNull, type Envelope, type Obj } from './guard';
+import { has, list, listCut, listFocus, num, numOrNull, obj, oneOf, opt, parseEnvelope, str, strOrNull, type Envelope, type ListCut, type ListFocus, type Obj } from './guard';
 import { requestJson, type Result } from './http';
 
 export const LISTS_SCHEMA = 'ui.lists.v1';
@@ -151,6 +151,10 @@ export interface ListBlock {
   count: number | null;
   items: ListRow[] | null;
   blank_reason: string | null;
+  /** 진입선 근접으로 거른 후보 목록 — 나머지는 사유별 개수(서버 `focus`, 감시 목록·옛 서버는 없음). */
+  focus?: ListFocus;
+  /** 응답 1MB 상한으로 잘렸으면 그 표시(`items_truncated` · `items_total_count`) — 화면은 "전체 n 중 m"을 보인다. */
+  cut?: ListCut;
 }
 
 export type ListsEnvelope = Envelope<typeof LISTS_SCHEMA, ListsData>;
@@ -274,10 +278,15 @@ function block(o: Obj, key: 'watch' | 'candidate', path: string): ListBlock {
   const b = obj(has(o, key, path), `${path}.${key}`);
   const bp = `${path}.${key}`;
   const items = has(b, 'items', bp);
+  const rows = items === null ? null : list(items, `${bp}.items`, row);
+  const cuts: ListCut[] = [];
+  listCut(b, 'items', bp, rows?.length ?? 0, cuts);
   return {
     count: numOrNull(opt(b, 'count'), `${bp}.count`),
-    items: items === null ? null : list(items, `${bp}.items`, row),
+    items: rows,
     blank_reason: strOrNull(opt(b, 'blank_reason'), `${bp}.blank_reason`) ?? strOrNull(opt(b, 'items_blank_reason'), `${bp}.items_blank_reason`),
+    focus: listFocus(opt(b, 'focus'), `${bp}.focus`) ?? undefined,
+    cut: cuts[0],
   };
 }
 

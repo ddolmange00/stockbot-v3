@@ -105,7 +105,7 @@ use axum::body::{Body, Bytes};
 use axum::extract::rejection::QueryRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, Request, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::get;
@@ -1176,29 +1176,106 @@ where
             )
         })
     };
-    let task = match runtime_kept_for(schema) {
-        None => super::blocking::reads()
-            .run(schema, build)
-            .await
-            .map(Arc::new),
+    let (task, served) = match runtime_kept_for(schema) {
+        None => (
+            super::blocking::reads()
+                .run(schema, build)
+                .await
+                .map(Arc::new),
+            None,
+        ),
         Some(freshness) => {
             let probe = Arc::clone(&state.store);
-            let (answer, _) = Arc::clone(state.store.runtime_answers())
+            let (answer, served) = Arc::clone(state.store.runtime_answers())
                 .get(
                     super::blocking::reads(),
                     schema,
                     key,
                     freshness,
                     move || runtime_version(&probe),
-                    |answer| !matches!(answer, Err(Refused::Unavailable(_))),
+                    |answer| match answer {
+                        Err(Refused::Unavailable(message)) => {
+                            Some(format!("RUNTIME_READ_RETRY — {message}"))
+                        }
+                        _ => None,
+                    },
                     build,
                 )
                 .await;
-            answer
+            (answer, Some(served))
         }
     };
-    match task.as_deref() {
-        Ok(Ok(published)) => respond(published, &headers),
+    let mut response = runtime_response(task.as_deref(), &headers);
+    mark_served(response.headers_mut(), served.as_ref());
+    response
+}
+
+/// `X-Stock-Served` (`fresh|stale|computed|uncached`) and, for a stale answer, `X-Stock-Age-Ms`
+/// (since its computation started), `X-Stock-Stale-Waited: 1` (the request waited for its
+/// recomputation, which did not land in time) and `X-Stock-Recompute-Error` (why the last
+/// recomputation gave no answer, percent-encoded UTF-8) — a kept answer is never served as
+/// current without saying so (2026-10-22: a 19-minute-old portfolio). Headers, not a body
+/// field: the body is the snapshot its `ETag` hashes, shared by every request.
+fn mark_served(headers: &mut HeaderMap, served: Option<&super::read_cache::Served>) {
+    use super::read_cache::Served;
+    let state = match served {
+        None => "uncached",
+        Some(Served::Fresh) => "fresh",
+        Some(Served::Computed) => "computed",
+        Some(Served::Stale(_)) => "stale",
+    };
+    headers.insert(HEADER_SERVED, HeaderValue::from_static(state));
+    if let Some(Served::Stale(staleness)) = served {
+        if let Ok(age) = HeaderValue::from_str(&staleness.age.as_millis().to_string()) {
+            headers.insert(HEADER_AGE_MS, age);
+        }
+        if staleness.waited {
+            headers.insert(HEADER_STALE_WAITED, HeaderValue::from_static("1"));
+        }
+        if let Some(failure) = &staleness.failure
+            && let Ok(value) = HeaderValue::from_str(&percent_encode(failure))
+        {
+            headers.insert(HEADER_RECOMPUTE_ERROR, value);
+        }
+    }
+}
+
+const HEADER_SERVED: HeaderName = HeaderName::from_static("x-stock-served");
+const HEADER_AGE_MS: HeaderName = HeaderName::from_static("x-stock-age-ms");
+const HEADER_STALE_WAITED: HeaderName = HeaderName::from_static("x-stock-stale-waited");
+const HEADER_RECOMPUTE_ERROR: HeaderName = HeaderName::from_static("x-stock-recompute-error");
+
+/// `text` as `encodeURIComponent` writes it (a header value is visible ASCII; the desk decodes
+/// it with `decodeURIComponent`).
+fn percent_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'~'
+            | b'*'
+            | b'\''
+            | b'('
+            | b')' => out.push(byte as char),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// The response of a runner read's answer.
+fn runtime_response(
+    task: Result<&Result<Published, Refused>, &super::blocking::Denied>,
+    headers: &HeaderMap,
+) -> Response {
+    match task {
+        Ok(Ok(published)) => respond(published, headers),
         Ok(Err(Refused::Invalid(code, message))) => {
             json_error(StatusCode::UNPROCESSABLE_ENTITY, code, message)
         }
@@ -1221,7 +1298,9 @@ where
 }
 
 /// How long a runner read model is kept ([`super::read_cache`], FIX-1021 B1): an answer stands
-/// at least 5 s while the runner writes and at most 30 s whatever the markers say. `None` for
+/// at least 5 s while the runner writes and at most 30 s whatever the markers say; one not
+/// replaced for 30 s is waited for up to 6 s (under the desk's 10 s GET deadline), then served
+/// marked stale. `None` for
 /// the live account reads — they read the live execd's own book, a store the change markers do
 /// not follow — which compute on every request as before.
 fn runtime_kept_for(schema: &str) -> Option<super::read_cache::Freshness> {
@@ -1230,6 +1309,7 @@ fn runtime_kept_for(schema: &str) -> Option<super::read_cache::Freshness> {
         _ => Some(super::read_cache::Freshness {
             min_age: std::time::Duration::from_secs(5),
             max_age: std::time::Duration::from_secs(30),
+            wait: std::time::Duration::from_secs(6),
         }),
     }
 }

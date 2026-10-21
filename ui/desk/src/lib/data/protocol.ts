@@ -20,6 +20,7 @@ import type {
   SymbolSearchEnvelope,
 } from './contracts';
 import { SCHEMA } from './contracts';
+import type { ServedInfo } from './served';
 import type { ExposeSource, ExposedItem } from './expose';
 import type { DiscoverEnvelope, ScreenerEnvelope } from './discover';
 import type {
@@ -298,7 +299,8 @@ export type SearchOutcome =
   | { kind: 'error'; error: FetchError };
 
 /** §16 요청 때 읽는 러너 모델(P-02·03·04·05) 한 번. */
-export type RuntimeOutcome = { kind: 'ready'; env: RuntimeDetailEnvelope } | { kind: 'error'; error: FetchError };
+/** `served` = 서버가 보관본으로 답함(`X-Stock-Served: stale`, `served.ts`) — 없으면 현재 값. */
+export type RuntimeOutcome = { kind: 'ready'; env: RuntimeDetailEnvelope; served?: ServedInfo } | { kind: 'error'; error: FetchError };
 /** §19 종목분석 조회 모델(요청 때 읽음) 한 번. */
 export type InstrumentOutcome = { kind: 'ready'; env: InstrumentEnvelope } | { kind: 'error'; error: FetchError };
 /** 요청형 조회(시나리오 · 셋업 검색) 한 번. */

@@ -150,6 +150,11 @@
   </div>
 
   <div class="t4">
+    {#if desk.staleReads.length}
+      <span class="stale-reads" use:tip={desk.staleReads.map((r) => `${r.path.replace(/^\/api\/v1\/runtime\//, '')} — ${r.line}`).join(String.fromCharCode(10))}>
+        오래된 값 {desk.staleReads.length}
+      </span>
+    {/if}
     <span class="hide-md"><SessionClock /></span>
     <span class="hide-md"><SessionChip /></span>
 
@@ -333,6 +338,16 @@
   .theme:hover {
     color: var(--ink);
     background: var(--s2);
+  }
+
+  /* 서버가 보관본으로 답한 러너 조회 — 오래된 값을 현재처럼 보이지 않게(served.ts). */
+  .stale-reads {
+    flex: none;
+    font: 600 var(--fs-12) / 1 var(--f-mono);
+    color: var(--ink);
+    border: 1px solid var(--warn);
+    border-radius: var(--r-chip);
+    padding: 4px 6px;
   }
 
   .fixture {

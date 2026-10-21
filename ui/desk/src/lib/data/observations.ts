@@ -14,6 +14,8 @@ import {
   has,
   intOrNull,
   list,
+  listCut,
+  type ListCut,
   obj,
   oneOf,
   opt,
@@ -67,6 +69,8 @@ export interface ObservationsData {
   recorder: { at: string | null; counts: Record<string, unknown> | null } | null;
   read: { files: number; truncated: number; unreadable: { file: string; reason: string }[] };
   blank_reason: string | null;
+  /** 응답 1MB 상한으로 잘린 목록(`<키>_truncated` · `<키>_total_count`) — 화면은 "전체 n 중 m"을 보인다(없으면 없음). */
+  cuts?: ListCut[];
 }
 
 export type ObservationsEnvelope = Envelope<typeof OBSERVATIONS_SCHEMA, ObservationsData>;
@@ -101,6 +105,14 @@ export function parseObservations(raw: unknown): ObservationsEnvelope {
     const rp = `${path}.read`;
     const r = obj(has(o, 'read', path), rp);
     const rec = has(o, 'recorder', path);
+    const cuts: ListCut[] = [];
+    const lengthOf = (v: unknown) => (Array.isArray(v) ? v.length : 0);
+    if (n !== null) {
+      for (const key of ['add_blocks', 'escalations', 'universe_excluded', 'skipped_drafts', 'focus', 'accounts', 'refusals', 'floors']) {
+        listCut(n, key, np, lengthOf(n[key]), cuts);
+      }
+    }
+    listCut(o, 'recent', path, lengthOf(o.recent), cuts);
     return {
       market: oneOf(has(o, 'market', path), `${path}.market`, MARKETS),
       session: strOrNull(has(o, 'session', path), `${path}.session`),
@@ -132,6 +144,7 @@ export function parseObservations(raw: unknown): ObservationsEnvelope {
         }),
       },
       blank_reason: blankReasonRequired(o, path),
+      ...(cuts.length ? { cuts } : {}),
     };
   });
 }

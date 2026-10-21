@@ -9,6 +9,7 @@
    * 실거래 계좌 줄).
    */
   import { orderCapabilityNote } from '../../shell/orderCapability';
+  import { focusLine } from '../../data/guard';
   import AutoSwitch from '../../shell/AutoSwitch.svelte';
   import { commandDesk } from '../../data/commands.svelte';
   import { orderAccountsOf } from '../../data/commands';
@@ -242,8 +243,8 @@
               </div>
               <div>
                 <dt>대기</dt>
-                <dd class="tnum">{d.waiting?.length ?? '—'}</dd>
-                <dd class="s tnum">{d.observing?.length ? `관찰 ${d.observing.length}` : ''}</dd>
+                <dd class="tnum" use:tip={focusLine(d.waiting_focus)}>{d.waiting?.length ?? '—'}{d.waiting_focus?.applied && d.waiting_focus.hidden_count > 0 ? ` / ${d.waiting_focus.total_count.toLocaleString('ko-KR')}` : ''}</dd>
+                <dd class="s tnum" use:tip={focusLine(d.observing_focus)}>{d.observing?.length ? `관찰 ${d.observing.length}${d.observing_focus?.applied && d.observing_focus.hidden_count > 0 ? ` / ${d.observing_focus.total_count.toLocaleString('ko-KR')}` : ''}` : ''}</dd>
               </div>
               <div>
                 <dt>체결</dt>
@@ -457,6 +458,9 @@
           <ul>{#each d.row_defects as x, i (i)}<li class="mono">{x.table} · {x.key} — {x.reason}</li>{/each}</ul>
         </details>
       {/if}
+      {#each [['대기', focusLine(d.waiting_focus)], ['관찰', focusLine(d.observing_focus)]] as [what, line] (what)}
+        {#if line}<p class="s focus-line">{what} — {line}</p>{/if}
+      {/each}
       <RowDefects defects={d.defects} cuts={d.cuts} />
       {/if}
     {/snippet}

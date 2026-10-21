@@ -21,6 +21,7 @@ import {
   lenientList,
   list,
   listCut,
+  listFocus,
   looseId,
   nullableObj,
   num,
@@ -37,6 +38,7 @@ import {
   type Envelope,
   type JsonObject,
   type ListCut,
+  type ListFocus,
   type Obj,
   type RowDefect,
 } from './guard';
@@ -1406,6 +1408,9 @@ export interface RuntimeAutoData {
   lanes: Lanes | null;
   waiting: CandidateRow[] | null;
   observing: CandidateRow[] | null;
+  /** 진입선 근접으로 거른 대기·관찰 — 나머지는 사유별 개수(옛 서버는 없음). */
+  waiting_focus?: ListFocus;
+  observing_focus?: ListFocus;
   no_trade: NoTradeBlock | null;
   candidates_blank_reason: string | null;
   unattributed: { count: number; instruments: string[] };
@@ -1509,6 +1514,8 @@ function parseAutoData(value: unknown, path: string): RuntimeAutoData {
     lanes: parseLanes(has(o, 'lanes', path), `${path}.lanes`),
     waiting: rowsOrNull(o, 'waiting', path, parseCandidateRow, defects, cuts, 'candidate_id'),
     observing: rowsOrNull(o, 'observing', path, parseCandidateRow, defects, cuts, 'candidate_id'),
+    waiting_focus: listFocus(opt(o, 'waiting_focus'), `${path}.waiting_focus`) ?? undefined,
+    observing_focus: listFocus(opt(o, 'observing_focus'), `${path}.observing_focus`) ?? undefined,
     no_trade: noTrade,
     candidates_blank_reason: strOrNull(has(o, 'candidates_blank_reason', path), `${path}.candidates_blank_reason`),
     unattributed: {

@@ -13,6 +13,7 @@
    * - 거름 넷(셋업 · 타이밍 · 원형 · 버킷)은 서버가 건다. 시장(국장 · 미장)은 페이지 맨 위 한 곳(AutoPage).
    */
   import { untrack } from 'svelte';
+  import { focusLine } from '../../data/guard';
   import type { DetailRequest } from '../../data/scenarioRequest';
   import type { DiscoverMarket } from '../../data/discover';
   import { demandTopics, desk, exposeLive, requestRuntime } from '../../data/client.svelte';
@@ -428,6 +429,14 @@
         </table>
       </div>
       {#each data.gaps as g (g.field + g.reason)}<p class="blank">{g.reason}</p>{/each}
+    {/if}
+    {#if lists}
+      {@const candidateFocus = focusLine(lists.candidate.focus)}
+      {#if candidateFocus}<p class="dim">봇 후보 — {candidateFocus}</p>{/if}
+      {#each [{ what: '봇 후보', cut: lists.candidate.cut }, { what: '감시', cut: lists.watch.cut }] as x (x.what)}
+        {#if x.cut}<p class="dim">{x.what} 목록이 응답 1MB 상한으로 잘림 — 전체 {x.cut.total_count?.toLocaleString('ko-KR') ?? '?'} 중 {x.cut.shown.toLocaleString('ko-KR')}건 표시</p>{/if}
+      {/each}
+      {#if lists.moves_total_count !== null && lists.moves && lists.moves_total_count > lists.moves.length}<p class="dim">오늘 이동 — 전체 {lists.moves_total_count.toLocaleString('ko-KR')} 중 최근 {lists.moves.length.toLocaleString('ko-KR')}건 표시</p>{/if}
     {/if}
     {#if lists?.moves === null}<p class="blank">오늘 빠진 종목을 보이지 못함 — {lists.moves_blank_reason ?? '이동 기록을 읽지 못함'}</p>{/if}
     {#if lists?.row_defects.length}

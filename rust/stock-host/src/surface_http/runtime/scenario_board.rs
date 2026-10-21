@@ -312,11 +312,7 @@ pub fn read(
             };
             let mut row = candidate_row(&c, &opened.instruments, None, names);
             display::decorate_candidate(&mut row, shown);
-            candidates.push((
-                expiry,
-                c.record.id.as_str().to_string(),
-                candidate_line(&row),
-            ));
+            candidates.push((expiry, c.record.id.as_str().to_string(), row));
         }
         let positions = if want_lots {
             read::position_rows(
@@ -345,10 +341,15 @@ pub fn read(
     lots.sort_by_key(|lot| std::cmp::Reverse(lot.0));
     candidates.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     let (lot_count, candidate_count) = (lots.len(), candidates.len());
+    // 정민님 2026-10-22: the candidates near their line (or working) as lines, the rest counted
+    // by why (`focus`) — the US board held 1,738 rows and was cut to 873 silently.
+    let focus = super::focus::Focus::read(&config.state_dirs, now_ns);
+    let (shown, candidate_focus) =
+        focus.split(candidates.into_iter().map(|(_, _, row)| row).collect());
     let rows: Vec<Value> = lots
         .into_iter()
         .map(|(_, v)| v)
-        .chain(candidates.into_iter().map(|(_, _, v)| v))
+        .chain(shown.iter().map(candidate_line))
         .collect();
     let blank = if !opened.instruments.configured() {
         Some("배포 설정(--shadow-config)이 없어 후보·로트의 시장을 정할 수 없음".to_string())
@@ -361,6 +362,7 @@ pub fn read(
             "rows": rows,
             "lot_count": lot_count,
             "candidate_count": candidate_count,
+            "candidate_focus": candidate_focus,
             "order": "로트(최근 갱신 순) → 후보(만료 이른 순, 같으면 id)",
             "gaps": gaps(),
             "row_defects": defects.iter().map(|d| json!({"table": d.table, "key": d.key, "reason": d.reason})).collect::<Vec<_>>(),

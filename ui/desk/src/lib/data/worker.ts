@@ -96,6 +96,9 @@ import {
   type TopicWire,
   type WsState,
 } from './protocol';
+import { RUNTIME_TOPICS as RUNTIME_TOPIC_IDS } from './protocol';
+import { RefetchGate, RUNTIME_TOPIC_GAP_MS, TOPIC_GAP_MS } from './refetchGate';
+import { parseServed, type ServedInfo } from './served';
 
 interface WorkerScope {
   postMessage(message: FromWorker): void;
@@ -316,7 +319,7 @@ async function timedFetch<T>(url: string, init: RequestInit, read: (res: Respons
 type Read =
   | { kind: 'not-modified' }
   | { kind: 'http'; status: number; statusText: string; snippet: string; retryAfterMs: number | null }
-  | { kind: 'json'; status: number; body: unknown; etag: string | null }
+  | { kind: 'json'; status: number; body: unknown; etag: string | null; served: ServedInfo | null }
   | { kind: 'bad-json'; status: number; message: string };
 
 /** `Retry-After` 초(정수)만 읽는다(날짜 형식은 쓰지 않음). */
@@ -330,7 +333,7 @@ async function readResponse(res: Response): Promise<Read> {
   if (res.status === 304) return { kind: 'not-modified' };
   if (!res.ok) return { kind: 'http', status: res.status, statusText: res.statusText, snippet: await bodySnippet(res), retryAfterMs: retryAfterMs(res) };
   try {
-    return { kind: 'json', status: res.status, body: await res.json(), etag: res.headers.get('ETag') };
+    return { kind: 'json', status: res.status, body: await res.json(), etag: res.headers.get('ETag'), served: parseServed(res.headers) };
   } catch (e) {
     if (e instanceof DOMException && e.name === 'AbortError') throw e;
     return { kind: 'bad-json', status: res.status, message: `JSON 해석 실패 — ${errorText(e)}` };
@@ -511,9 +514,16 @@ function scheduleReconnect(reason: string): void {
   setTimeout(connect, delay);
 }
 
+/** invalidate 재조회 최소 간격(`refetchGate.ts`) — 러너 주제 5초 · 그 밖 2초, 사이에 온 invalidate 는 하나로 모은다. */
+const refetchGate = new RefetchGate<TopicId>((id) => ((RUNTIME_TOPIC_IDS as readonly string[]).includes(id) ? RUNTIME_TOPIC_GAP_MS : TOPIC_GAP_MS));
+
 function refetchAll(): void {
   // 사전은 이미 받기 시작한 경우에만(부팅 예산), 브리핑 주제는 요구되는 동안만 재검증한다.
-  for (const id of TOPIC_IDS) if (wanted(id)) void fetchTopic(id);
+  for (const id of TOPIC_IDS) {
+    if (!wanted(id)) continue;
+    refetchGate.started(id);
+    void fetchTopic(id);
+  }
 }
 
 /** 실시간 보기로 보고 있는 종목(없으면 null) — 연결(hello)마다 다시 보낸다. */
@@ -624,7 +634,10 @@ function onSocketMessage(data: unknown): void {
   } else if (plan.refetch === 'one') {
     // 요구되지 않는 주제는 건너뛴다 — 다시 요구될 때 조건부 GET 으로 재검증한다.
     if (!wanted(plan.topic)) return;
-    void fetchTopic(plan.topic);
+    const topic = plan.topic;
+    refetchGate.request(topic, () => {
+      if (wanted(topic)) void fetchTopic(topic);
+    });
   }
 }
 
@@ -681,7 +694,7 @@ function startPolling(): void {
 
 // ─────────────────────────────── 한 번 조회(주제가 아닌 요청) ───────────────────────────────
 
-type OneShot<T> = { kind: 'ready'; value: T; etag: string | null } | { kind: 'error'; error: FetchError } | { kind: 'not-modified' };
+type OneShot<T> = { kind: 'ready'; value: T; etag: string | null; served: ServedInfo | null } | { kind: 'error'; error: FetchError } | { kind: 'not-modified' };
 
 /** 요청 한 번(주제가 아닌 조회) — 재시도 규칙은 `fetchOnce`(연결 실패·5xx 만 짧게), 나머지는 화면의 [다시 시도]. */
 /** 503 + `Retry-After`(리포트 파일을 지금 읽을 수 없음 — 경합, §15)는 그 시간만큼 기다려 다시 묻는다(짧은 대기만, 최대 2번). */
@@ -727,7 +740,7 @@ async function fetchOnceRaw<T>(path: string, parse: (raw: unknown) => T, etag: s
       });
     }
     if (got.kind === 'bad-json') return fail({ kind: 'parse', status: got.status, message: got.message, path });
-    return { kind: 'ready', value: parse(got.body), etag: got.etag };
+    return { kind: 'ready', value: parse(got.body), etag: got.etag, served: got.served };
   } catch (e) {
     if (e instanceof RequestTimeout) return fail(timeoutError(path));
     if (e instanceof ContractError) return fail({ kind: 'contract', status: null, message: `계약 불일치 — ${e.message}`, path });
@@ -759,7 +772,7 @@ async function runtimeDetail(id: number, req: RuntimeRequest): Promise<void> {
     return;
   }
   const got = await fetchOnce(path, parse, null);
-  if (got.kind === 'ready') reply({ kind: 'ready', env: got.value });
+  if (got.kind === 'ready') reply(got.served ? { kind: 'ready', env: got.value, served: got.served } : { kind: 'ready', env: got.value });
   else if (got.kind === 'error') reply({ kind: 'error', error: got.error });
 }
 

@@ -1555,7 +1555,7 @@ pub fn read(store: &Store, market: Option<&str>, now_us: i64) -> Answer {
         news,
         event,
     };
-    let data = assemble(
+    let mut data = assemble(
         market,
         runner,
         runner_blank,
@@ -1565,7 +1565,27 @@ pub fn read(store: &Store, market: Option<&str>, now_us: i64) -> Answer {
         &columns,
         sources,
     );
+    focus_candidates(
+        &mut data,
+        &super::focus::Focus::read(&config.state_dirs, now_ns),
+    );
     Ok((data, files))
+}
+
+/// 정민님 2026-10-22: the candidate list carries the rows near their line (or working) in full and
+/// counts the rest by why (`candidate.focus`, [`super::focus`]) — the US list held 921 rows and
+/// the envelope cut it to none, its `count` still 921. `count` stays the list's size; a list the
+/// runner did not read (`items` null) is left as it is.
+fn focus_candidates(data: &mut Value, focus: &super::focus::Focus) {
+    let Some(block) = data.get_mut("candidate").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let Some(Value::Array(items)) = block.get_mut("items") else {
+        return;
+    };
+    let (shown, why) = focus.split(std::mem::take(items));
+    block.insert("items".into(), Value::Array(shown));
+    block.insert("focus".into(), why);
 }
 
 #[cfg(test)]

@@ -123,7 +123,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::SystemTime;
 
 use chrono::{Days, NaiveDate, TimeZone};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
@@ -1244,9 +1243,51 @@ fn list_move_rows(
 
 // ── runner observations (scenario revisions) ─────────────────────────────────────
 
-/// `path → (mtime, length, the file's revision notes)`: a file day that did not change is not
-/// read again (only the day being written is).
-type NoteCache = HashMap<PathBuf, (Option<SystemTime>, u64, Arc<Vec<Observation>>)>;
+/// One observation file's revision notes so far and the tail that reads it on: a day that did
+/// not grow is not read again, and the day being written is read from where the last read
+/// stopped (2026-10-22: the whole 33.5 MB day was re-read on every growth, ~13 s a compute,
+/// about once a minute).
+struct FileNotes {
+    tail: runner_observations::Tail,
+    notes: Arc<Vec<Observation>>,
+}
+
+/// `path → its notes so far`.
+type NoteCache = HashMap<PathBuf, FileNotes>;
+
+/// Whether `o` is a note the feed keeps (a scenario revision or a junk census).
+fn is_note(o: &Observation) -> bool {
+    (o.kind == "SCENARIO_V2" && o.detail.as_deref().and_then(revision_of).is_some())
+        || o.kind == JUNK_HEALTH
+}
+
+/// The notes of `path` as of now: the cached ones plus what was written since; a file shorter
+/// than what was read (rewritten) is read again from its start.
+fn file_notes<'a>(cache: &'a mut NoteCache, path: &Path, len: u64) -> &'a FileNotes {
+    let fresh = || FileNotes {
+        tail: runner_observations::Tail::new(),
+        notes: Arc::new(Vec::new()),
+    };
+    let entry = cache.entry(path.to_path_buf()).or_insert_with(fresh);
+    if len < entry.tail.offset() {
+        *entry = fresh();
+    }
+    if len > entry.tail.offset() {
+        let more: Vec<Observation> = entry
+            .tail
+            .read_more(path)
+            .into_iter()
+            .filter(is_note)
+            .collect();
+        if !more.is_empty() {
+            let mut notes = Vec::with_capacity(entry.notes.len() + more.len());
+            notes.extend(entry.notes.iter().cloned());
+            notes.extend(more);
+            entry.notes = Arc::new(notes);
+        }
+    }
+    entry
+}
 
 fn note_cache() -> &'static Mutex<NoteCache> {
     static CACHE: OnceLock<Mutex<NoteCache>> = OnceLock::new();
@@ -1267,36 +1308,13 @@ pub(crate) fn revision_notes(state_dirs: &[PathBuf], since: i64) -> (Vec<Observa
         let listed = runner_observations::list_files(&dir.join(runner_observations::DIR));
         listed_any |= !listed.is_empty();
         for (day, path) in listed.into_iter().filter(|(day, _)| *day >= first_day) {
-            let meta = std::fs::metadata(&path).ok();
-            let mtime = meta.as_ref().and_then(|m| m.modified().ok());
-            let len = meta.as_ref().map_or(0, std::fs::Metadata::len);
+            let len = std::fs::metadata(&path).map_or(0, |m| m.len());
             seen.insert(path.clone());
-            let held = cache
-                .get(&path)
-                .filter(|(m, l, _)| *m == mtime && *l == len)
-                .map(|(_, _, notes)| Arc::clone(notes));
-            let notes = match held {
-                Some(notes) => notes,
-                None => {
-                    let file = runner_observations::read_file(&path);
-                    if let Some(why) = file.unreadable {
-                        broken.push(format!("{day} {why}"));
-                    }
-                    let notes: Arc<Vec<Observation>> = Arc::new(
-                        file.rows
-                            .into_iter()
-                            .filter(|o| {
-                                (o.kind == "SCENARIO_V2"
-                                    && o.detail.as_deref().and_then(revision_of).is_some())
-                                    || o.kind == JUNK_HEALTH
-                            })
-                            .collect(),
-                    );
-                    cache.insert(path.clone(), (mtime, len, Arc::clone(&notes)));
-                    notes
-                }
-            };
-            out.extend(notes.iter().filter(|o| o.at_ns >= since).cloned());
+            let file = file_notes(&mut cache, &path, len);
+            if let Some(why) = file.tail.unreadable() {
+                broken.push(format!("{day} {why}"));
+            }
+            out.extend(file.notes.iter().filter(|o| o.at_ns >= since).cloned());
         }
     }
     cache.retain(|path, _| seen.contains(path));
@@ -3316,6 +3334,69 @@ pub fn feed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-10-22: the day's observation file was re-read whole (33.5 MB, ~13 s) each time it
+    /// grew. Now each compute reads only what was written since the last one; the notes are the
+    /// same as one whole read.
+    #[test]
+    fn revision_notes_read_the_growing_day_from_where_they_stopped() {
+        use crate::runner_observations::{self as obs, ObservationRecorder};
+        let dir =
+            std::env::temp_dir().join(format!("stock-host-alert-notes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // 2026-10-12 09:30 KST
+        let at: i64 = 1_791_765_000_000_000_000;
+        let note = |at_ns: i64, kind: &str, detail: &str| Observation {
+            at_ns,
+            tick_seq: Some(1),
+            market: Some("KR".to_string()),
+            session: chrono::NaiveDate::from_ymd_opt(2026, 10, 12),
+            kind: kind.to_string(),
+            account: None,
+            instrument: Some("KR:005930".to_string()),
+            subject: Some("c-1".to_string()),
+            code: None,
+            detail: Some(detail.to_string()),
+        };
+        let keep = |_: stock_domain::market::MarketId| Some(None);
+        let mut recorder = ObservationRecorder::new(&dir);
+        recorder.record_rows(
+            at,
+            vec![
+                note(at, "SCENARIO_V2", "E 100 revision=2"),
+                note(at, "FOCUS", "not a note"),
+            ],
+            &keep,
+        );
+        let (first, _) = revision_notes(std::slice::from_ref(&dir), at - 1);
+        assert_eq!(first.len(), 1);
+        recorder.record_rows(
+            at + 1,
+            vec![note(at + 1, "SCENARIO_V2", "E 101 revision=3")],
+            &keep,
+        );
+        let (second, _) = revision_notes(std::slice::from_ref(&dir), at - 1);
+        assert_eq!(second.len(), 2);
+        assert_eq!(second[1].detail.as_deref(), Some("E 101 revision=3"));
+        // the cache holds the whole file read once, its tail at the file's end
+        let files = obs::list_files(&dir.join(obs::DIR));
+        assert_eq!(files.len(), 1);
+        let path = &files[0].1;
+        let len = std::fs::metadata(path).unwrap().len();
+        {
+            let cache = note_cache().lock().unwrap();
+            assert_eq!(cache.get(path).unwrap().tail.offset(), len);
+        }
+        let whole: Vec<Observation> = obs::read_file(path)
+            .rows
+            .into_iter()
+            .filter(is_note)
+            .collect();
+        assert_eq!(second, whole);
+        drop(recorder);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn row(kind: Kind, symbol: &str, state: &str, at_ns: i64) -> Row {
         Row {

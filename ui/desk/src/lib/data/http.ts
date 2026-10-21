@@ -9,6 +9,13 @@
  */
 import { ContractError, obj, type Obj } from './guard';
 import { backoffDelay, isRetryableStatus, ONE_SHOT_RETRIES, REQUEST_TIMEOUT_MS } from './protocol';
+import { parseServed, type ServedInfo } from './served';
+
+/** 보관본 답(`X-Stock-Served: stale`)을 받는 곳 — 셸(`client.svelte.ts`)이 등록한다. 현재 값이면 `null` 로 부른다. */
+let servedListener: ((url: string, served: ServedInfo | null) => void) | null = null;
+export function onServed(listener: (url: string, served: ServedInfo | null) => void): void {
+  servedListener = listener;
+}
 
 /** 서버의 JSON 오류(`error_code`·`error`) 또는 연결 실패(status 0). */
 export interface RequestError {
@@ -45,7 +52,9 @@ async function once<T>(url: string, init: RequestInit, parse: (raw: unknown) => 
   try {
     const res = await fetcher(url, { ...init, signal: ctrl.signal, cache: 'no-store', credentials: 'same-origin' });
     if (!res.ok) return { ok: false, error: await readError(res) };
-    return { ok: true, value: parse(await res.json()), status: res.status };
+    const value = parse(await res.json());
+    if ((init.method ?? 'GET').toUpperCase() === 'GET') servedListener?.(url, parseServed(res.headers));
+    return { ok: true, value, status: res.status };
   } catch (e) {
     // 연결 끊김·시간 초과·응답이 계약과 다름 — 어느 것도 "서버가 거절했다"가 아니다(status 0).
     if (ctrl.signal.aborted) return { ok: false, error: { status: 0, code: 'TIMEOUT', message: `${Math.round(timeoutMs / 1000)}초 안에 응답이 없음` } };

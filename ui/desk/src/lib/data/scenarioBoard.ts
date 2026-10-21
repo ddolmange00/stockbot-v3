@@ -9,7 +9,7 @@
  * - 아직 체결 전인 로트(`held = false`)는 진입 지정가까지의 거리(`entry_distance` — 서버가 러너 후보 거리와 같은 식으로 잰 bp)를 싣는다.
  *   보유 로트 · 옛 서버는 null(사유는 `entry_distance_blank_reason`). `?rows=LOT` = 로트만(자동매매 보유 표).
  */
-import { boolOrNull, has, intOrNull, list, num, obj, oneOf, opt, parseEnvelope, str, strOrNull, timeOrNull, type Envelope, type Obj } from './guard';
+import { boolOrNull, has, intOrNull, list, listCut, listFocus, num, obj, oneOf, opt, parseEnvelope, str, strOrNull, timeOrNull, type Envelope, type ListCut, type ListFocus, type Obj } from './guard';
 import { decimal, decimalOrNull, parseTp1Guard, parseTpLines, parseZoneBand, type Tp1Guard, type TpLines, type ZoneBand } from './runtime';
 import { parseDistance, parseMark, type DistanceBlock, type MarkBlock } from './valuation';
 
@@ -82,6 +82,10 @@ export interface ScenarioBoardData {
   rows: BoardRow[];
   lot_count: number;
   candidate_count: number;
+  /** 진입선 근접으로 거른 후보 줄 — `rows` 의 후보는 그만큼, 나머지는 사유별 개수(옛 서버는 없음). `candidate_count` 는 전체. */
+  candidate_focus?: ListFocus;
+  /** 응답 1MB 상한으로 `rows` 가 잘렸으면 그 표시(없으면 없음). */
+  rows_cut?: ListCut;
   order: string;
   gaps: { field: string; reason: string }[];
   row_defects: { table: string; key: string; reason: string }[];
@@ -183,11 +187,16 @@ function row(value: unknown, path: string): BoardRow {
 export function parseScenarioBoard(raw: unknown): ScenarioBoardEnvelope {
   return parseEnvelope(raw, SCENARIO_BOARD_SCHEMA, (value, path) => {
     const o = obj(value, path);
+    const rows = list(has(o, 'rows', path), `${path}.rows`, row);
+    const cuts: ListCut[] = [];
+    listCut(o, 'rows', path, rows.length, cuts);
     return {
       market: oneOf(has(o, 'market', path), `${path}.market`, MARKETS),
-      rows: list(has(o, 'rows', path), `${path}.rows`, row),
+      rows,
       lot_count: num(has(o, 'lot_count', path), `${path}.lot_count`),
       candidate_count: num(has(o, 'candidate_count', path), `${path}.candidate_count`),
+      candidate_focus: listFocus(opt(o, 'candidate_focus'), `${path}.candidate_focus`) ?? undefined,
+      rows_cut: cuts[0],
       order: str(has(o, 'order', path), `${path}.order`),
       gaps: list(has(o, 'gaps', path), `${path}.gaps`, (v, p) => {
         const g = obj(v, p);

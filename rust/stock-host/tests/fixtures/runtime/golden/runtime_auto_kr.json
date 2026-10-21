@@ -422,6 +422,14 @@
         "terminal_reason": null
       }
     ],
+    "observing_focus": {
+      "applied": false,
+      "blank_reason": "러너 HOT 수요 문서(hot_demand.v1)를 읽지 못해 진입선 근접으로 거르지 않음 — 행 전부 게시 (러너가 아직 쓰지 않음(파일 없음))",
+      "by_reason": [],
+      "hidden_count": 0,
+      "shown_count": 1,
+      "total_count": 1
+    },
     "positions": [
       {
         "account_id": "KR-ACCT-1",
@@ -1143,7 +1151,15 @@
         "symbol": "005930",
         "terminal_reason": null
       }
-    ]
+    ],
+    "waiting_focus": {
+      "applied": false,
+      "blank_reason": "러너 HOT 수요 문서(hot_demand.v1)를 읽지 못해 진입선 근접으로 거르지 않음 — 행 전부 게시 (러너가 아직 쓰지 않음(파일 없음))",
+      "by_reason": [],
+      "hidden_count": 0,
+      "shown_count": 1,
+      "total_count": 1
+    }
   },
   "files": [
     {
