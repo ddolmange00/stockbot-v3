@@ -19,6 +19,8 @@
   import { V2_ZONES } from '../board';
   import TopicBody from '../TopicBody.svelte';
   import Zone from '../Zone.svelte';
+  import { moverPrice } from './movers';
+  import { tip } from '../../../shell/tooltip.svelte';
 
   let { market }: { market: BriefMarket } = $props();
 
@@ -63,7 +65,8 @@
   });
   const nameOf = (code: string) => known[code] ?? looked[code] ?? code;
 
-  const price = (d: AtlasIntradayData, s: IntradayStock | undefined) => (s?.price == null ? '—' : (s.price / d.price_scale).toLocaleString('ko-KR', { maximumFractionDigits: market === 'KR' ? 0 : 2 }));
+  // price_scale = 소수 자릿수(국장 0 · 미장 4) — movers.ts 가 10^scale 로 나눈다(옛 price ÷ scale 은 국장에서 ∞).
+  const price = (d: AtlasIntradayData, s: IntradayStock | undefined) => moverPrice(s, d.price_scale, market);
   const won = (v: number | null) => (v === null ? '—' : v >= 1e12 ? `${(v / 1e12).toFixed(2)}조` : `${Math.round(v / 1e8).toLocaleString('ko-KR')}억`);
   const meta = $derived.by(() => {
     const d = topic.env?.data;
@@ -92,9 +95,10 @@
               <tbody>
                 {#each movers(d) as m (m.code)}
                   {@const s = sm.get(m.code)}
+                  {@const pc = price(d, s)}
                   <tr>
                     <td><button type="button" class="link" onclick={() => go(m.code)}>{m.name}</button></td>
-                    <td class="r">{price(d, s)}</td>
+                    <td class="r" class:tv-mut={pc.reason !== null} use:tip={pc.reason}>{pc.text}</td>
                     <td class="r" class:up={m.change_pct > 0} class:down={m.change_pct < 0}>{pct(m.change_pct)}</td>
                     {#if market === 'KR'}<td class="r tv-sub">{won(s?.turnover ?? null)}</td>{/if}
                   </tr>
@@ -116,10 +120,11 @@
               <tbody>
                 {#each leaders(d, rank) as s, i (s.code)}
                   {@const c = s.change_bp === null ? null : s.change_bp / 100}
+                  {@const pc = price(d, s)}
                   <tr>
                     <td class="r tv-mut">{i + 1}</td>
                     <td><button type="button" class="link" onclick={() => go(s.code)}>{nameOf(s.code)}</button></td>
-                    <td class="r">{price(d, s)}</td>
+                    <td class="r" class:tv-mut={pc.reason !== null} use:tip={pc.reason}>{pc.text}</td>
                     <td class="r" class:up={c !== null && c > 0} class:down={c !== null && c < 0}>{c === null ? '—' : pct(c)}</td>
                     {#if market === 'KR'}<td class="r tv-sub">{won(s.turnover)}</td>{/if}
                   </tr>
