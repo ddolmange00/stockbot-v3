@@ -102,7 +102,7 @@ pub const DEFAULT_BIND: &str = "127.0.0.1:9120";
 /// Default importer poll interval.
 pub const DEFAULT_POLL_MS: u64 = 1000;
 
-const USAGE: &str = "usage: stock-surface serve --repo-root <path> [--bind 127.0.0.1:9120] [--assets <dir>] [--poll-ms 1000] [--runtime-state <dir>]... [--shadow-config <path>]... [--stockctl-config <stockctl.toml>] [--allow-host <dns-name>]...";
+const USAGE: &str = "usage: stock-surface serve --repo-root <path> [--bind 127.0.0.1:9120] [--assets <dir>] [--poll-ms 1000] [--runtime-state <dir>]... [--shadow-config <path>]... [--stockctl-config <stockctl.toml>] [--allow-host <dns-name>]... [--tailnet-operator <login> [--tailscaled-exe <path>]]";
 
 /// Why `serve` refused to start or stopped.
 #[derive(Debug, thiserror::Error)]
@@ -392,10 +392,18 @@ impl Drop for Running {
 /// Entry point of `stock-surface serve <args…>` (the arguments after `serve`).
 pub fn serve_main(args: impl IntoIterator<Item = String>) -> ExitCode {
     let parsed = command::take_stockctl_flag(args)
-        .map_err(|error| ServeError::Usage(format!("{error}; {USAGE}")))
         .and_then(|(stockctl, rest)| {
+            command::take_tailnet_flags(rest).map(|(tailnet, rest)| (stockctl, tailnet, rest))
+        })
+        .map_err(|error| ServeError::Usage(format!("{error}; {USAGE}")))
+        .and_then(|(stockctl, tailnet, rest)| {
             let config = ServeConfig::from_args(rest)?;
             let commands = match stockctl {
+                None if tailnet.is_some() => {
+                    return Err(ServeError::Usage(format!(
+                        "--tailnet-operator needs --stockctl-config (the command path it opens to the tailnet); {USAGE}"
+                    )));
+                }
                 None => command::Gate::disabled(),
                 Some(path) => {
                     // The command path names one state directory: the one whose
@@ -409,6 +417,7 @@ pub fn serve_main(args: impl IntoIterator<Item = String>) -> ExitCode {
                         .map_err(ServeError::Usage)?;
                     let door = Arc::new(command::StockHumanDoor::new(command_config.clone()));
                     command::Gate::new(command_config, door, Arc::new(command::OsPeer))
+                        .with_tailnet(tailnet)
                 }
             };
             Ok((config, commands))

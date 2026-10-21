@@ -2421,6 +2421,20 @@ mod tests {
         assert!(loopback_authority("desk-host.example.ts.net"));
         assert!(loopback_authority("DESK-HOST.example.ts.net:8445"));
         assert!(loopback_origin("https://desk-host.example.ts.net:8445"));
+        // `tailscale serve` keeps the browser's Host (serve.go `r.Out.Host = r.In.Host`): the
+        // phone's page posts with the same name and port in Origin and Host.
+        assert!(proxied_same_origin(
+            "https://desk-host.example.ts.net:8445",
+            "desk-host.example.ts.net:8445"
+        ));
+        assert!(!proxied_same_origin(
+            "http://desk-host.example.ts.net:8445",
+            "desk-host.example.ts.net:8445"
+        ));
+        assert!(!proxied_same_origin(
+            "https://other.example.ts.net:8445",
+            "other.example.ts.net:8445"
+        ));
         assert!(!loopback_authority("evil.desk-host.example.ts.net"));
         assert!(!loopback_authority("example.ts.net"));
         assert!(

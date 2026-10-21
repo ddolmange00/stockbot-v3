@@ -69,7 +69,12 @@
 //!   `application/json` body (a cross-site form cannot send one without a CORS
 //!   preflight, which this server never answers), the per-process token a
 //!   same-origin GET hands out in `X-Desk-Token`, and at most [`BODY_MAX`]
-//!   bytes; [`RATE_MAX`] per [`RATE_WINDOW`], one command in flight.
+//!   bytes; [`RATE_MAX`] per [`RATE_WINDOW`], one command in flight. The
+//!   connection's owning process must be the operator's ([`Gate::check_peer`]),
+//!   or — with `--tailnet-operator` — the Tailscale daemon carrying that
+//!   person's `Tailscale-User-Login` from another tailnet device, under the
+//!   `https://<--allow-host name>` origin ([`judge_peer`]); such a command's
+//!   reason line and receipt carry `via: tailscale:<login>`.
 //! * **Idempotent.** The client names the command id (`desk-…`); the same id
 //!   with the same request answers the first verdict and sends nothing again,
 //!   the same id with anything else is `409`.
@@ -591,6 +596,106 @@ pub fn take_stockctl_flag(
     Ok((found, rest))
 }
 
+/// Where the Tailscale daemon is installed by default (`tailscaled.exe`, run as LocalSystem).
+pub const DEFAULT_TAILSCALED_EXE: &str = r"C:\Program Files\Tailscale\tailscaled.exe";
+
+/// The Windows SID of LocalSystem — the account `tailscaled.exe` runs as.
+const LOCAL_SYSTEM_SID: &str = "S-1-5-18";
+
+/// The one tailnet person whose phone may send the desk's commands through `tailscale serve`
+/// (정민님 2026-10-22: "테일스케일 허용"): `stock-surface serve --tailnet-operator <login>
+/// [--tailscaled-exe <path>]`. Absent = only the operator's own local processes
+/// ([`Gate::check_peer`]).
+///
+/// `tailscale serve` (v1.102.3 `ipn/ipnlocal/serve.go` `addTailscaleIdentityHeaders`) first
+/// deletes any client-sent `Tailscale-User-Login`, then sets it from its own `WhoIs` of the
+/// tailnet source address for a request from a user-owned tailnet node — never for a Funnel
+/// request (`Tailscale-Funnel-Request: ?1` instead) or a tagged node. So the header is
+/// believed only on a connection whose owning process is that daemon (the image path below,
+/// running as LocalSystem).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TailnetOperator {
+    /// The tailnet login (`LoginName`), lower-cased; compared ignoring ASCII case.
+    login: String,
+    /// The daemon's image path, as `QueryFullProcessImageNameW` reports it.
+    tailscaled_exe: String,
+}
+
+impl TailnetOperator {
+    /// A tailnet operator: `login` an ASCII login name with `@` (as `tailscale status --json`
+    /// shows `User[..].LoginName`), `tailscaled_exe` an absolute path (default
+    /// [`DEFAULT_TAILSCALED_EXE`]).
+    ///
+    /// # Errors
+    ///
+    /// The login is empty, too long, not plain ASCII or has no `@`; the path is not absolute.
+    pub fn new(login: &str, tailscaled_exe: Option<&str>) -> Result<TailnetOperator, String> {
+        let login = login.trim();
+        let plain = !login.is_empty()
+            && login.len() <= 200
+            && login.contains('@')
+            && login.bytes().all(|b| b.is_ascii_graphic());
+        if !plain {
+            return Err(format!(
+                "--tailnet-operator {login}: tailnet 로그인(LoginName, 예 name@example.com)은 공백 없는 ASCII 200자 이하, '@' 포함"
+            ));
+        }
+        let exe = tailscaled_exe.unwrap_or(DEFAULT_TAILSCALED_EXE).trim();
+        let absolute =
+            exe.len() > 3 && exe.as_bytes()[0].is_ascii_alphabetic() && exe[1..].starts_with(":\\");
+        if !absolute {
+            return Err(format!(
+                "--tailscaled-exe {exe}: 드라이브부터 쓴 Windows 절대 경로(예 {DEFAULT_TAILSCALED_EXE})"
+            ));
+        }
+        Ok(TailnetOperator {
+            login: login.to_ascii_lowercase(),
+            tailscaled_exe: exe.to_string(),
+        })
+    }
+
+    /// The login (lower-cased).
+    pub fn login(&self) -> &str {
+        &self.login
+    }
+}
+
+/// Takes `--tailnet-operator <login>` and `--tailscaled-exe <path>` out of the `serve`
+/// arguments (the rest goes on): the tailnet operator, or `None` when not given.
+///
+/// # Errors
+///
+/// A flag without a value or twice, `--tailscaled-exe` without `--tailnet-operator`, or a
+/// value [`TailnetOperator::new`] refuses.
+pub fn take_tailnet_flags(
+    args: impl IntoIterator<Item = String>,
+) -> Result<(Option<TailnetOperator>, Vec<String>), String> {
+    let mut rest = Vec::new();
+    let (mut login, mut exe): (Option<String>, Option<String>) = (None, None);
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let slot = match arg.as_str() {
+            "--tailnet-operator" => &mut login,
+            "--tailscaled-exe" => &mut exe,
+            _ => {
+                rest.push(arg);
+                continue;
+            }
+        };
+        let value = args
+            .next()
+            .ok_or_else(|| format!("{arg} requires a value"))?;
+        if slot.replace(value).is_some() {
+            return Err(format!("duplicate option {arg}"));
+        }
+    }
+    match (login, exe) {
+        (None, None) => Ok((None, rest)),
+        (None, Some(_)) => Err("--tailscaled-exe needs --tailnet-operator".to_string()),
+        (Some(login), exe) => Ok((Some(TailnetOperator::new(&login, exe.as_deref())?), rest)),
+    }
+}
+
 // ── the door to the audited path ─────────────────────────────────────────────
 
 /// The one way a command leaves this server.
@@ -759,6 +864,9 @@ pub struct Gate {
     peer: Arc<dyn PeerIdentity>,
     /// The bound address — the server end every POST connection names.
     server: OnceLock<SocketAddr>,
+    /// The tailnet operator whose device may also send commands through `tailscale serve`, if
+    /// configured ([`Gate::with_tailnet`]).
+    tailnet: Option<TailnetOperator>,
 }
 
 // ── who is on the other end ─────────────────────────────────────────────────
@@ -774,14 +882,216 @@ pub trait PeerIdentity: Send + Sync {
     ///
     /// Why the owner cannot be established — the POST is then refused.
     fn peer_sid(&self, peer: SocketAddr, server: SocketAddr) -> Result<String, String>;
+
+    /// The user SID and the image path of that one process — the image is what tells the
+    /// Tailscale daemon ([`TailnetOperator`]) from any other LocalSystem process. The default
+    /// knows the SID only.
+    ///
+    /// # Errors
+    ///
+    /// As [`PeerIdentity::peer_sid`].
+    fn peer_process(&self, peer: SocketAddr, server: SocketAddr) -> Result<PeerProcess, String> {
+        Ok(PeerProcess {
+            sid: self.peer_sid(peer, server)?,
+            image: Err("이 확인기는 접속 프로세스의 실행 파일 경로를 읽지 않음".to_string()),
+        })
+    }
 }
 
-/// The operating system's answer ([`tcp_peer_sid`]).
+/// The process that owns the client end of a POST's connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerProcess {
+    /// Its token user SID.
+    pub sid: String,
+    /// Its image path (`QueryFullProcessImageNameW`, Win32 form), or why it was not read.
+    pub image: Result<String, String>,
+}
+
+/// The operating system's answer ([`tcp_peer_sid`], [`tcp_peer_process`]).
 pub struct OsPeer;
 
 impl PeerIdentity for OsPeer {
     fn peer_sid(&self, peer: SocketAddr, server: SocketAddr) -> Result<String, String> {
         tcp_peer_sid(peer, server)
+    }
+
+    fn peer_process(&self, peer: SocketAddr, server: SocketAddr) -> Result<PeerProcess, String> {
+        tcp_peer_process(peer, server)
+    }
+}
+
+/// Who a POST was accepted from ([`Gate::check_peer`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Requester {
+    /// A process of the deployment's operator on this machine.
+    Operator,
+    /// The tailnet operator's device through `tailscale serve` ([`TailnetOperator`]).
+    Tailnet {
+        /// The tailnet login (lower-cased).
+        login: String,
+    },
+}
+
+impl Requester {
+    /// How the request reached this server when not from a local operator process:
+    /// `tailscale:<login>`.
+    pub fn via(&self) -> Option<String> {
+        match self {
+            Requester::Operator => None,
+            Requester::Tailnet { login } => Some(format!("tailscale:{login}")),
+        }
+    }
+
+    /// The actor a desk ledger records: the OS principal, with ` via tailscale:<login>` when
+    /// the request came from the tailnet.
+    pub fn actor(&self, principal: &str) -> String {
+        match self.via() {
+            None => principal.to_string(),
+            Some(via) => format!("{principal} via {via}"),
+        }
+    }
+}
+
+/// The refusal of a process that is not the operator's (and not the accepted tailnet path).
+const NOT_OPERATOR: &str =
+    "요청한 프로세스의 사용자가 배포의 운영자가 아님 — 운영 명령은 운영자 사용자의 브라우저에서만";
+
+/// The one value of header `name`, or why there is not exactly one readable one.
+fn single_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, String> {
+    let mut values = headers.get_all(name).iter();
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(format!("{name} 머리글이 둘 이상"));
+    }
+    first
+        .to_str()
+        .map(|v| Some(v.trim()))
+        .map_err(|_| format!("{name} 머리글이 글자가 아님"))
+}
+
+/// Who asked, judged from the connection's owning process and the request's headers — the
+/// whole decision of [`Gate::check_peer`], platform-independent so it is tested everywhere.
+///
+/// * The operator's own process (`process.sid == operator_sid`) → [`Requester::Operator`].
+/// * Otherwise only with a configured [`TailnetOperator`] and all of: the process runs as
+///   LocalSystem and its image is the configured `tailscaled.exe` (no other process can set
+///   the identity header the daemon strips and sets); not a Funnel request; exactly one
+///   `Tailscale-User-Login` equal to the configured login ignoring ASCII case; `Origin` is
+///   `https://<Host>` exactly and `proxied(origin, host)` holds (the `--allow-host` tailnet
+///   name, [`super::server::proxied_same_origin`]); and one `X-Forwarded-For` (the daemon's
+///   tailnet source address) that is not an address of this machine (`is_local`) — a process
+///   of any local user reaching this machine's own tailnet name would otherwise arrive with the
+///   operator's login (the daemon's `WhoIs` includes its own node).
+///
+/// # Errors
+///
+/// The refusal's sentence.
+pub fn judge_peer(
+    operator_sid: &str,
+    tailnet: Option<&TailnetOperator>,
+    process: &PeerProcess,
+    headers: &HeaderMap,
+    proxied: &dyn Fn(&str, &str) -> bool,
+    is_local: &dyn Fn(std::net::IpAddr) -> Result<bool, String>,
+) -> Result<Requester, String> {
+    if process.sid == operator_sid {
+        return Ok(Requester::Operator);
+    }
+    let Some(tailnet) = tailnet else {
+        return Err(NOT_OPERATOR.to_string());
+    };
+    let refuse = |why: String| Err(format!("{NOT_OPERATOR} (tailnet 경로도 아님 — {why})"));
+    if process.sid != LOCAL_SYSTEM_SID {
+        return refuse("접속 프로세스가 LocalSystem 이 아님".to_string());
+    }
+    let image = match &process.image {
+        Ok(image) => image,
+        Err(why) => return refuse(format!("접속 프로세스의 실행 파일을 읽지 못함: {why}")),
+    };
+    if !same_windows_path(image, &tailnet.tailscaled_exe) {
+        return refuse(format!(
+            "접속 프로세스 {image} 가 설정된 tailscaled({})가 아님",
+            tailnet.tailscaled_exe
+        ));
+    }
+    if headers.contains_key("tailscale-funnel-request") {
+        return refuse("Funnel(공개 인터넷) 요청".to_string());
+    }
+    let login = match single_header(headers, "tailscale-user-login") {
+        Ok(Some(login)) if !login.is_empty() => login,
+        Ok(_) => {
+            return refuse(
+                "Tailscale-User-Login 없음(Funnel·태그 노드·tailnet 밖 요청)".to_string(),
+            );
+        }
+        Err(why) => return refuse(why),
+    };
+    if !login.eq_ignore_ascii_case(&tailnet.login) {
+        return refuse("tailnet 사용자가 설정된 운영자 로그인이 아님".to_string());
+    }
+    let host = match single_header(headers, header::HOST.as_str()) {
+        Ok(Some(host)) if !host.is_empty() => host,
+        Ok(_) => return refuse("Host 없음".to_string()),
+        Err(why) => return refuse(why),
+    };
+    let origin = match single_header(headers, header::ORIGIN.as_str()) {
+        Ok(Some(origin)) => origin,
+        Ok(None) => return refuse("Origin 없음".to_string()),
+        Err(why) => return refuse(why),
+    };
+    if origin != format!("https://{host}") || !proxied(origin, host) {
+        return refuse(format!(
+            "Origin {origin} 이 허용된 tailnet 이름(--allow-host)의 https://{host} 가 아님"
+        ));
+    }
+    let source = match single_header(headers, "x-forwarded-for") {
+        Ok(Some(source)) => source,
+        Ok(None) => return refuse("X-Forwarded-For 없음".to_string()),
+        Err(why) => return refuse(why),
+    };
+    let Ok(source) = source.parse::<std::net::IpAddr>() else {
+        return refuse(format!("X-Forwarded-For {source} 가 주소 하나가 아님"));
+    };
+    match is_local(source) {
+        Ok(false) => {}
+        Ok(true) => {
+            return refuse(format!(
+                "이 PC 자신({source})에서 tailnet 이름으로 들어온 요청 — 이 PC 에서는 http://127.0.0.1:9120 으로"
+            ));
+        }
+        Err(why) => return refuse(format!("요청 출발 주소 {source} 를 확인하지 못함: {why}")),
+    }
+    Ok(Requester::Tailnet {
+        login: tailnet.login.clone(),
+    })
+}
+
+/// Two Windows paths name the same file as written: `\\?\` dropped, `/` as `\`, ASCII case
+/// ignored (NTFS names are case-insensitive).
+fn same_windows_path(a: &str, b: &str) -> bool {
+    let plain = |p: &str| {
+        p.trim()
+            .strip_prefix(r"\\?\")
+            .unwrap_or(p.trim())
+            .replace('/', "\\")
+            .to_ascii_lowercase()
+    };
+    plain(a) == plain(b)
+}
+
+/// Whether `ip` is an address of this machine: binding a UDP socket to it succeeds only then
+/// (`AddrNotAvailable` otherwise).
+///
+/// # Errors
+///
+/// The bind failed for another reason.
+pub fn is_local_address(ip: std::net::IpAddr) -> Result<bool, String> {
+    match std::net::UdpSocket::bind(SocketAddr::new(ip, 0)) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::AddrNotAvailable => Ok(false),
+        Err(error) => Err(error.to_string()),
     }
 }
 
@@ -809,6 +1119,62 @@ pub fn tcp_peer_sid(peer: SocketAddr, server: SocketAddr) -> Result<String, Stri
 #[cfg(not(windows))]
 pub fn tcp_peer_sid(_peer: SocketAddr, _server: SocketAddr) -> Result<String, String> {
     Err("접속 프로세스의 사용자 확인은 Windows 전용 — 이 플랫폼에서는 명령을 받지 않음".to_string())
+}
+
+/// The user SID and image path of the process owning the client end `peer` of a loopback TCP
+/// connection to `server` ([`tcp_peer_sid`]'s owner, its image by
+/// `QueryFullProcessImageNameW`). One handle is held across both reads, so the PID cannot name
+/// another process in between.
+///
+/// # Errors
+///
+/// As [`tcp_peer_sid`]; an image that cannot be read is reported in [`PeerProcess::image`].
+#[cfg(windows)]
+pub fn tcp_peer_process(peer: SocketAddr, server: SocketAddr) -> Result<PeerProcess, String> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
+    let pid = tcp_owner_pid(peer, server)?;
+    // SAFETY: a query-only handle for the OS-reported owner PID; null on failure.
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if raw.is_null() {
+        return Err(format!(
+            "접속 프로세스(pid {pid})를 열지 못함 — {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: OpenProcess returned this handle; it is closed once, by the OwnedHandle.
+    let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let sid = stock_ipc::windows::process_user_sid(Some(pid))
+        .map_err(|error| format!("접속 프로세스(pid {pid})의 사용자를 읽지 못함 — {error}"))?;
+    let mut buffer = vec![0_u16; 32_768];
+    let mut length = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
+    // SAFETY: `buffer`/`length` describe the same live buffer; the handle is open.
+    let ok = unsafe {
+        QueryFullProcessImageNameW(process.as_raw_handle(), 0, buffer.as_mut_ptr(), &mut length)
+    };
+    let image = if ok == 0 {
+        Err(format!(
+            "pid {pid} 실행 파일 경로를 읽지 못함 — {}",
+            std::io::Error::last_os_error()
+        ))
+    } else {
+        let length = usize::try_from(length).unwrap_or(0).min(buffer.len());
+        Ok(String::from_utf16_lossy(&buffer[..length]))
+    };
+    drop(process);
+    Ok(PeerProcess { sid, image })
+}
+
+/// Not Windows: no owner lookup ([`tcp_peer_sid`]).
+///
+/// # Errors
+///
+/// Always.
+#[cfg(not(windows))]
+pub fn tcp_peer_process(_peer: SocketAddr, _server: SocketAddr) -> Result<PeerProcess, String> {
+    Err("접속 프로세스 확인은 Windows 전용 — 이 플랫폼에서는 명령을 받지 않음".to_string())
 }
 
 #[cfg(windows)]
@@ -913,6 +1279,7 @@ impl Gate {
             inner: Mutex::new(Inner::default()),
             peer: Arc::new(OsPeer),
             server: OnceLock::new(),
+            tailnet: None,
         }
     }
 
@@ -940,7 +1307,16 @@ impl Gate {
             inner: Mutex::new(Inner::default()),
             peer,
             server: OnceLock::new(),
+            tailnet: None,
         }
+    }
+
+    /// This gate, also taking the tailnet operator's device through `tailscale serve`
+    /// (`--tailnet-operator`, [`judge_peer`]); `None` keeps the operator's local processes only.
+    #[must_use]
+    pub fn with_tailnet(mut self, tailnet: Option<TailnetOperator>) -> Gate {
+        self.tailnet = tailnet;
+        self
     }
 
     /// The bound address (set once by `start_with_commands`).
@@ -948,13 +1324,18 @@ impl Gate {
         let _ = self.server.set(server);
     }
 
-    /// Refuses a POST whose connection is not owned by an operator process.
-    /// The connection's owner process must be the deployment's operator — also the alert mute
-    /// ledger's check ([`super::alert_mute`], the desk's one non-trading write that names an actor).
-    pub(super) fn check_peer(&self, peer: SocketAddr) -> Result<(), Refused> {
+    /// Refuses a POST whose connection is not owned by an operator process, unless it is the
+    /// configured tailnet operator's through the Tailscale daemon ([`judge_peer`]); answers who
+    /// asked. Also the alert mute and interest list ledgers' check ([`super::alert_mute`],
+    /// [`super::interest_list`], the desk's non-trading writes that name an actor).
+    pub(super) fn check_peer(
+        &self,
+        peer: SocketAddr,
+        headers: &HeaderMap,
+    ) -> Result<Requester, Refused> {
         let forbidden = |message: String| Refused(StatusCode::FORBIDDEN, "PEER_REFUSED", message);
         let Some(setup) = &self.setup else {
-            return Ok(());
+            return Ok(Requester::Operator);
         };
         let server = self.server.get().copied().ok_or_else(|| {
             forbidden(
@@ -962,16 +1343,25 @@ impl Gate {
                     .to_string(),
             )
         })?;
-        let sid = self
-            .peer
-            .peer_sid(peer, server)
-            .map_err(|why| forbidden(format!("접속 프로세스를 확인하지 못해 거절 — {why}")))?;
-        if sid != setup.config.operator_sid {
-            return Err(forbidden(
-                "요청한 프로세스의 사용자가 배포의 운영자가 아님 — 운영 명령은 운영자 사용자의 브라우저에서만".to_string(),
-            ));
+        // Without a tailnet operator the image is never needed: the SID alone, as before.
+        let process = if self.tailnet.is_some() {
+            self.peer.peer_process(peer, server)
+        } else {
+            self.peer.peer_sid(peer, server).map(|sid| PeerProcess {
+                sid,
+                image: Err("tailnet 운영자 미설정 — 실행 파일 경로를 읽지 않음".to_string()),
+            })
         }
-        Ok(())
+        .map_err(|why| forbidden(format!("접속 프로세스를 확인하지 못해 거절 — {why}")))?;
+        judge_peer(
+            &setup.config.operator_sid,
+            self.tailnet.as_ref(),
+            &process,
+            headers,
+            &super::server::proxied_same_origin,
+            &is_local_address,
+        )
+        .map_err(forbidden)
     }
 
     fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -1848,6 +2238,11 @@ struct Asked {
     /// it handed them on — written by the door, never sent ([`SizedLine`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sized: Option<SizedLine>,
+    /// How the request reached this server when not from the operator's local process —
+    /// `tailscale:<login>` ([`Requester::via`]); written by the door, never sent. The ledger's
+    /// `actor` stays the OS principal the human pipe binds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    via: Option<String>,
 }
 
 /// A person's quantity the door computed at acceptance (T2.6, owner decision 2026-10-18 #8):
@@ -3147,6 +3542,11 @@ fn receipt_value(
     if let Some(sized) = asked.and_then(|a| a.sized.as_ref()) {
         receipt["sized"] = serde_json::to_value(sized).unwrap_or(Value::Null);
     }
+    // A command asked through the tailnet states it (`tailscale:<login>`; absent for the
+    // operator's local process).
+    if let Some(via) = asked.and_then(|a| a.via.as_ref()) {
+        receipt["via"] = json!(via);
+    }
     let asked_here = asked.is_some();
     blank::reason_nulls(&mut receipt, |key| match key {
         "door_error" => {
@@ -3302,6 +3702,9 @@ fn check_body(bytes: &[u8], config: &CommandConfig) -> Result<(Asked, HumanComma
     }
     if asked.sized.is_some() {
         return Err(unprocessable("INVALID_BODY", "sized 는 서버가 적는다"));
+    }
+    if asked.via.is_some() {
+        return Err(unprocessable("INVALID_BODY", "via 는 서버가 적는다"));
     }
     let id = asked.command_id.as_str();
     let id_ok = id.starts_with(ID_PREFIX)
@@ -3867,6 +4270,7 @@ async fn post_command(State(state): State<AppState>, request: Request) -> Respon
     // The token keeps other origins out; this keeps other local users' processes
     // out — any of them could read the token with a plain GET.
     let checking = Arc::clone(&gate);
+    let peer_headers = headers.clone();
     let peer_ok = match peer {
         None => Err(Refused(
             StatusCode::FORBIDDEN,
@@ -3874,7 +4278,9 @@ async fn post_command(State(state): State<AppState>, request: Request) -> Respon
             "요청에 접속 주소가 실리지 않음 — 접속 프로세스를 확인할 수 없어 거절".to_string(),
         )),
         Some(peer) => match super::blocking::writes()
-            .run("command_peer", move || checking.check_peer(peer))
+            .run("command_peer", move || {
+                checking.check_peer(peer, &peer_headers)
+            })
             .await
         {
             Ok(checked) => checked,
@@ -3886,9 +4292,10 @@ async fn post_command(State(state): State<AppState>, request: Request) -> Respon
             Err(denied) => return denied.response(),
         },
     };
-    if let Err(refused) = peer_ok {
-        return refused.response();
-    }
+    let requester = match peer_ok {
+        Ok(requester) => requester,
+        Err(refused) => return refused.response(),
+    };
     if let Err(refused) = gate.rate() {
         let mut response = refused.response();
         response
@@ -3904,10 +4311,11 @@ async fn post_command(State(state): State<AppState>, request: Request) -> Respon
         )
         .response();
     };
-    let (asked, kind) = match check_body(&bytes, &config) {
+    let (mut asked, kind) = match check_body(&bytes, &config) {
         Ok(checked) => checked,
         Err(refused) => return refused.response(),
     };
+    asked.via = requester.via();
     let id = asked.command_id.clone();
     let deciding = Arc::clone(&gate);
     let store = Arc::clone(&state.store);
@@ -4559,11 +4967,316 @@ mod tests {
             account: None,
             asked_at: None,
             sized,
+            via: None,
         };
         assert!(asked(None).same(&asked(Some(line.clone()))));
         let text = serde_json::to_string(&asked(Some(line))).unwrap();
         let back: Asked = serde_json::from_str(&text).unwrap();
         assert_eq!(back.sized.as_ref().map(|s| s.qty.as_str()), Some("7"));
+        // The tailnet channel rides beside the request too (a retry from the PC is the same
+        // command), and is written to the asked line.
+        let mut through = asked(None);
+        through.via = Requester::Tailnet {
+            login: "owner@example.com".into(),
+        }
+        .via();
+        assert!(asked(None).same(&through));
+        let text = serde_json::to_string(&through).unwrap();
+        assert!(
+            text.contains(r#""via":"tailscale:owner@example.com""#),
+            "{text}"
+        );
+        assert!(!serde_json::to_string(&asked(None)).unwrap().contains("via"));
+    }
+
+    // ── the tailnet path (정민님 2026-10-22) ─────────────────────────────────
+
+    const OPERATOR: &str = "S-1-5-21-1-2-3-1001";
+    const TS_HOST: &str = "desk-host.example.ts.net:8445";
+    const TS_EXE: &str = r"C:\Program Files\Tailscale\tailscaled.exe";
+    const PHONE: &str = "100.101.102.103";
+
+    fn tailnet() -> TailnetOperator {
+        TailnetOperator::new("Owner@Example.com", None).unwrap()
+    }
+
+    fn process(sid: &str, image: &str) -> PeerProcess {
+        PeerProcess {
+            sid: sid.into(),
+            image: Ok(image.into()),
+        }
+    }
+
+    fn tailscaled() -> PeerProcess {
+        process(LOCAL_SYSTEM_SID, TS_EXE)
+    }
+
+    /// The headers `tailscale serve` hands on for the owner's phone.
+    fn served(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("host", TS_HOST),
+            ("origin", "https://desk-host.example.ts.net:8445"),
+            ("x-forwarded-for", PHONE),
+            ("tailscale-user-login", "owner@example.com"),
+        ] {
+            headers.insert(
+                axum::http::HeaderName::from_static(name),
+                HeaderValue::from_static(value),
+            );
+        }
+        for (name, value) in pairs {
+            let name = axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap();
+            if value.is_empty() {
+                headers.remove(&name);
+            } else {
+                headers.insert(name, HeaderValue::from_str(value).unwrap());
+            }
+        }
+        headers
+    }
+
+    /// The `--allow-host` check, for the example name only.
+    fn proxied(origin: &str, host: &str) -> bool {
+        origin.starts_with("https://desk-host.example.ts.net")
+            && host.starts_with("desk-host.example.ts.net")
+    }
+
+    fn remote(_ip: std::net::IpAddr) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    fn judge(
+        tailnet: Option<&TailnetOperator>,
+        process: &PeerProcess,
+        headers: &HeaderMap,
+    ) -> Result<Requester, String> {
+        judge_peer(OPERATOR, tailnet, process, headers, &proxied, &remote)
+    }
+
+    #[test]
+    fn the_local_operator_is_accepted_with_or_without_a_tailnet_operator() {
+        let local = process(OPERATOR, r"C:\Program Files\Microsoft\Edge\msedge.exe");
+        let plain = HeaderMap::new();
+        assert_eq!(judge(None, &local, &plain), Ok(Requester::Operator));
+        assert_eq!(
+            judge(Some(&tailnet()), &local, &plain),
+            Ok(Requester::Operator)
+        );
+        // A local operator page that also carries the header is still the operator.
+        assert_eq!(
+            judge(Some(&tailnet()), &local, &served(&[])),
+            Ok(Requester::Operator)
+        );
+    }
+
+    #[test]
+    fn the_tailscale_daemon_with_the_operators_login_is_the_tailnet_operator() {
+        let accepted = judge(Some(&tailnet()), &tailscaled(), &served(&[]));
+        assert_eq!(
+            accepted,
+            Ok(Requester::Tailnet {
+                login: "owner@example.com".into()
+            })
+        );
+        let requester = accepted.unwrap();
+        assert_eq!(
+            requester.via().as_deref(),
+            Some("tailscale:owner@example.com")
+        );
+        assert_eq!(
+            requester.actor(OPERATOR),
+            format!("{OPERATOR} via tailscale:owner@example.com")
+        );
+        assert_eq!(Requester::Operator.actor(OPERATOR), OPERATOR);
+        // Login case differs; the image path as `\\?\` and in another case — the same.
+        let upper = served(&[("tailscale-user-login", "OWNER@example.COM")]);
+        assert!(judge(Some(&tailnet()), &tailscaled(), &upper).is_ok());
+        let long = process(
+            LOCAL_SYSTEM_SID,
+            r"\\?\c:\program files\tailscale\TAILSCALED.EXE",
+        );
+        assert!(judge(Some(&tailnet()), &long, &served(&[])).is_ok());
+    }
+
+    #[test]
+    fn without_a_tailnet_operator_the_daemon_is_refused_as_before() {
+        let refused = judge(None, &tailscaled(), &served(&[])).unwrap_err();
+        assert_eq!(refused, NOT_OPERATOR);
+    }
+
+    #[test]
+    fn the_tailnet_path_refuses_everything_but_the_daemon_and_the_operators_login() {
+        let t = tailnet();
+        let refused = |process: &PeerProcess, headers: &HeaderMap, says: &str| {
+            let why = judge(Some(&t), process, headers).unwrap_err();
+            assert!(why.starts_with(NOT_OPERATOR), "{why}");
+            assert!(why.contains(says), "{says} ⊄ {why}");
+        };
+        // No login (a tagged node, a request from outside the tailnet).
+        refused(
+            &tailscaled(),
+            &served(&[("tailscale-user-login", "")]),
+            "Tailscale-User-Login 없음",
+        );
+        // Another tailnet user.
+        refused(
+            &tailscaled(),
+            &served(&[("tailscale-user-login", "someone@example.com")]),
+            "운영자 로그인이 아님",
+        );
+        // Funnel: the daemon sets this instead of a login.
+        refused(
+            &tailscaled(),
+            &served(&[
+                ("tailscale-user-login", ""),
+                ("tailscale-funnel-request", "?1"),
+            ]),
+            "Funnel",
+        );
+        refused(
+            &tailscaled(),
+            &served(&[("tailscale-funnel-request", "?1")]),
+            "Funnel",
+        );
+        // Two logins.
+        let mut twice = served(&[]);
+        twice.append(
+            "tailscale-user-login",
+            HeaderValue::from_static("owner@example.com"),
+        );
+        refused(&tailscaled(), &twice, "둘 이상");
+        // Another LocalSystem process sending the header itself.
+        refused(
+            &process(LOCAL_SYSTEM_SID, r"C:\Windows\System32\svchost.exe"),
+            &served(&[]),
+            "tailscaled",
+        );
+        // A tailscaled.exe copy running as an ordinary user.
+        refused(
+            &process("S-1-5-21-9-9-9-2002", TS_EXE),
+            &served(&[]),
+            "LocalSystem",
+        );
+        // The daemon whose image could not be read.
+        refused(
+            &PeerProcess {
+                sid: LOCAL_SYSTEM_SID.into(),
+                image: Err("denied".into()),
+            },
+            &served(&[]),
+            "실행 파일을 읽지 못함",
+        );
+    }
+
+    #[test]
+    fn the_tailnet_path_needs_the_tailnet_origin_and_a_remote_source() {
+        let t = tailnet();
+        let refused = |headers: &HeaderMap, says: &str| {
+            let why = judge(Some(&t), &tailscaled(), headers).unwrap_err();
+            assert!(why.contains(says), "{says} ⊄ {why}");
+        };
+        // A loopback page through the daemon, a plain-http origin, another port, another name.
+        refused(&served(&[("origin", "http://127.0.0.1:9120")]), "Origin");
+        refused(
+            &served(&[("origin", "http://desk-host.example.ts.net:8445")]),
+            "Origin",
+        );
+        refused(
+            &served(&[("origin", "https://desk-host.example.ts.net:9999")]),
+            "Origin",
+        );
+        refused(
+            &served(&[
+                ("host", "other.example.ts.net:8445"),
+                ("origin", "https://other.example.ts.net:8445"),
+            ]),
+            "Origin",
+        );
+        refused(&served(&[("origin", "")]), "Origin 없음");
+        refused(&served(&[("host", "")]), "Host 없음");
+        // The source address: missing, a list, or this machine itself.
+        refused(&served(&[("x-forwarded-for", "")]), "X-Forwarded-For 없음");
+        refused(
+            &served(&[("x-forwarded-for", "100.1.1.1, 100.2.2.2")]),
+            "주소 하나가 아님",
+        );
+        let local = |_ip: std::net::IpAddr| Ok(true);
+        let why = judge_peer(
+            OPERATOR,
+            Some(&t),
+            &tailscaled(),
+            &served(&[]),
+            &proxied,
+            &local,
+        )
+        .unwrap_err();
+        assert!(why.contains("이 PC 자신"), "{why}");
+        let unknown = |_ip: std::net::IpAddr| Err("bind failed".to_string());
+        let why = judge_peer(
+            OPERATOR,
+            Some(&t),
+            &tailscaled(),
+            &served(&[]),
+            &proxied,
+            &unknown,
+        )
+        .unwrap_err();
+        assert!(why.contains("확인하지 못함"), "{why}");
+    }
+
+    #[test]
+    fn this_machines_own_addresses_are_local() {
+        assert_eq!(is_local_address("127.0.0.1".parse().unwrap()), Ok(true));
+        // TEST-NET-1 (RFC 5737) is never assigned to a host.
+        assert_eq!(is_local_address("192.0.2.1".parse().unwrap()), Ok(false));
+    }
+
+    #[test]
+    fn the_tailnet_flags_are_taken_once_and_checked() {
+        let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let (found, rest) = take_tailnet_flags(args(&[
+            "--repo-root",
+            "r",
+            "--tailnet-operator",
+            "Owner@Example.com",
+        ]))
+        .unwrap();
+        let found = found.unwrap();
+        assert_eq!(found.login(), "owner@example.com");
+        assert_eq!(found.tailscaled_exe, DEFAULT_TAILSCALED_EXE);
+        assert_eq!(rest, args(&["--repo-root", "r"]));
+        let (found, _) = take_tailnet_flags(args(&[
+            "--tailnet-operator",
+            "owner@example.com",
+            "--tailscaled-exe",
+            r"D:\Tailscale\tailscaled.exe",
+        ]))
+        .unwrap();
+        assert_eq!(
+            found.unwrap().tailscaled_exe,
+            r"D:\Tailscale\tailscaled.exe"
+        );
+        assert_eq!(
+            take_tailnet_flags(args(&["--repo-root", "r"])).unwrap().0,
+            None
+        );
+        for bad in [
+            &["--tailnet-operator"][..],
+            &["--tailnet-operator", "a@b", "--tailnet-operator", "c@d"],
+            &["--tailscaled-exe", TS_EXE],
+            &["--tailnet-operator", "owner"],
+            &["--tailnet-operator", "own er@example.com"],
+            &["--tailnet-operator", "정민@example.com"],
+            &[
+                "--tailnet-operator",
+                "a@b",
+                "--tailscaled-exe",
+                "tailscaled.exe",
+            ],
+        ] {
+            assert!(take_tailnet_flags(args(bad)).is_err(), "{bad:?}");
+        }
     }
 
     /// Each kind names its own accounts: every kind the declared order accounts

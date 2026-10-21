@@ -39,7 +39,7 @@ use stock_host::supervisor::legacy::LegacyScan;
 use stock_host::supervisor::lock::Lock;
 use stock_host::surface_http::briefing::NameIndex;
 use stock_host::surface_http::command::{
-    CommandConfig, Gate, HumanDoor, OrderAccount, PeerIdentity,
+    CommandConfig, Gate, HumanDoor, OrderAccount, PeerIdentity, PeerProcess, TailnetOperator,
 };
 use stock_host::surface_http::runtime::{self, RuntimeConfig, RuntimeRead};
 use stock_host::surface_http::{ServeConfig, parse_bind, start_with_commands};
@@ -206,6 +206,22 @@ struct FakePeer(Result<&'static str, &'static str>);
 impl PeerIdentity for FakePeer {
     fn peer_sid(&self, _peer: SocketAddr, _server: SocketAddr) -> Result<String, String> {
         self.0.map(str::to_string).map_err(str::to_string)
+    }
+}
+
+/// The Tailscale daemon (LocalSystem, its installed image) as the owner of every client end.
+struct TailscaledPeer;
+
+impl PeerIdentity for TailscaledPeer {
+    fn peer_sid(&self, _peer: SocketAddr, _server: SocketAddr) -> Result<String, String> {
+        Ok("S-1-5-18".into())
+    }
+
+    fn peer_process(&self, peer: SocketAddr, server: SocketAddr) -> Result<PeerProcess, String> {
+        Ok(PeerProcess {
+            sid: self.peer_sid(peer, server)?,
+            image: Ok(r"C:\Program Files\Tailscale\tailscaled.exe".into()),
+        })
     }
 }
 
@@ -455,12 +471,19 @@ async fn http(
     headers: &[(&str, &str)],
     body: &[u8],
 ) -> Reply {
+    // A `Host` among `headers` replaces the loopback one (a request `tailscale serve` hands on).
+    let host = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("host"))
+        .map_or_else(|| addr.to_string(), |(_, value)| (*value).to_string());
     let mut request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: {}\r\n",
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Length: {}\r\n",
         body.len()
     );
     for (name, value) in headers {
-        request.push_str(&format!("{name}: {value}\r\n"));
+        if !name.eq_ignore_ascii_case("host") {
+            request.push_str(&format!("{name}: {value}\r\n"));
+        }
     }
     request.push_str("\r\n");
     let mut stream = TcpStream::connect(addr).await.unwrap();
@@ -1300,6 +1323,100 @@ async fn a_post_from_a_process_that_is_not_the_operators_is_refused() {
     assert_eq!(fx.door.calls.load(Ordering::SeqCst), 0);
     assert_eq!(ledger_rows(fx.state()), 0);
     assert!(!fx.state().join("desk_command_reasons.jsonl").exists());
+}
+
+/// 정민님 2026-10-22: the owner's phone through `tailscale serve` — the daemon (LocalSystem,
+/// its installed image) owns the connection and carries the configured tailnet login — sends
+/// the desk's commands; the reason line and the receipt say it came through the tailnet. The
+/// same daemon without the login (a Funnel request, a tagged node) or with another tailnet
+/// user's is refused before anything is written or forwarded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_tailnet_operators_phone_through_tailscale_serve_is_taken_and_recorded() {
+    const NAME: &str = "desk-host.example.ts.net";
+    const HOST: &str = "desk-host.example.ts.net:8445";
+    const ORIGIN: &str = "https://desk-host.example.ts.net:8445";
+    // The tailnet name the desk is served under (`--allow-host`), once for this test binary.
+    let _ = stock_host::surface_http::server::allow_hosts(vec![NAME.into()]);
+    let fx = fixture("tailnet", true);
+    let gate = Gate::new(
+        fx.config(),
+        Arc::new(Shared(Arc::clone(&fx.door))),
+        Arc::new(TailscaledPeer),
+    )
+    .with_tailnet(Some(
+        TailnetOperator::new("owner@example.com", None).unwrap(),
+    ));
+    let running = start_with_commands(
+        ServeConfig {
+            bind: parse_bind("127.0.0.1:0").unwrap(),
+            repo_root: fx._repo.0.clone(),
+            assets: fx._repo.0.join("dist"),
+            poll: Duration::from_millis(500),
+            runtime: Default::default(),
+        },
+        gate,
+    )
+    .await
+    .unwrap();
+    let addr = running.addr;
+    let token = token(&availability(addr).await);
+    let through = async |login: &str, body: Value| {
+        let mut headers = vec![
+            ("Host", HOST),
+            ("Origin", ORIGIN),
+            ("Content-Type", "application/json"),
+            ("X-Desk-Token", token.as_str()),
+            ("Sec-Fetch-Site", "same-origin"),
+            // TEST-NET-1: another device, never an address of this machine.
+            ("X-Forwarded-For", "192.0.2.10"),
+        ];
+        if !login.is_empty() {
+            headers.push(("Tailscale-User-Login", login));
+        }
+        http(
+            addr,
+            "POST",
+            "/api/v1/commands",
+            &headers,
+            body.to_string().as_bytes(),
+        )
+        .await
+    };
+    let refused = through("", command("desk-ts-000000001", "PAUSE_NEW_RISK", 0, "폰")).await;
+    assert_eq!(
+        (refused.status, refused.code().as_str()),
+        (403, "PEER_REFUSED")
+    );
+    let other = through(
+        "someone@example.com",
+        command("desk-ts-000000001", "PAUSE_NEW_RISK", 0, "폰"),
+    )
+    .await;
+    assert_eq!((other.status, other.code().as_str()), (403, "PEER_REFUSED"));
+    assert_eq!(fx.door.calls.load(Ordering::SeqCst), 0);
+    assert!(!fx.state().join("desk_command_reasons.jsonl").exists());
+
+    let sent = through(
+        "Owner@Example.com",
+        command(
+            "desk-ts-000000002",
+            "PAUSE_NEW_RISK",
+            0,
+            "폰에서 신규 진입 막기",
+        ),
+    )
+    .await;
+    assert_eq!(sent.status, 202, "{}", String::from_utf8_lossy(&sent.body));
+    let receipt = settled(addr, "desk-ts-000000002").await;
+    assert_eq!(receipt["phase"], "APPLIED");
+    assert_eq!(receipt["via"], "tailscale:owner@example.com");
+    let journal = std::fs::read_to_string(fx.state().join("desk_command_reasons.jsonl")).unwrap();
+    assert!(
+        journal.contains(r#""via":"tailscale:owner@example.com""#),
+        "{journal}"
+    );
+    assert_eq!(fx.door.calls.load(Ordering::SeqCst), 1);
+    running.stop().await.unwrap();
 }
 
 /// §22 reason journal: a line that does not parse is reported on the model,
