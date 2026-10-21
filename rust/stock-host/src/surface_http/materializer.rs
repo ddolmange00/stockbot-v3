@@ -126,6 +126,27 @@ struct Slot {
 /// A model republished within this long of its previous snapshot is live
 /// ([`Effort::Live`]).
 pub const LIVE_WINDOW_US: i64 = 60_000_000;
+/// The runner topics ([`RATE_LIMITED`]) are republished at most this often: a change within it
+/// waits for the next tick past it (never dropped — the key still differs then). 2026-10-22: the
+/// desk republished `runtime_auto_us` (1 MB), `runtime_auto_kr` (0.55 MB), the accounts and the
+/// system on every pass (~2.7 s) — their marks and ages move every tick — and every open desk
+/// re-downloaded and re-parsed them each time ("응답 없음").
+pub const RUNTIME_REPUBLISH_MIN_US: i64 = 5_000_000;
+/// Whether a changed `model` last published at `last_us` waits ([`RUNTIME_REPUBLISH_MIN_US`]).
+fn republish_held(model: Model, last_us: i64, now_us: i64) -> bool {
+    RATE_LIMITED.contains(&model)
+        && last_us > 0
+        && now_us.saturating_sub(last_us) < RUNTIME_REPUBLISH_MIN_US
+}
+
+/// The topics [`RUNTIME_REPUBLISH_MIN_US`] holds.
+const RATE_LIMITED: [Model; 5] = [
+    Model::RuntimeAutoKr,
+    Model::RuntimeAutoUs,
+    Model::RuntimeAccountKr,
+    Model::RuntimeAccountUs,
+    Model::RuntimeSystem,
+];
 /// The importer's interval while nobody reads the desk ([`Store::idle`]):
 /// the files are polled and the models rebuilt this often instead of every
 /// `--poll-ms`; the first request or WebSocket after a quiet spell wakes it.
@@ -913,6 +934,9 @@ impl Materializer {
         if read(&slot.published).stable_key == key {
             return None;
         }
+        if republish_held(model, slot.published_at_us.load(Ordering::Acquire), now_us) {
+            return None;
+        }
         let last = slot.published_at_us.swap(now_us, Ordering::AcqRel);
         let live = last > 0 && now_us.saturating_sub(last) < LIVE_WINDOW_US;
         let published = Published::build_prepared(
@@ -1324,6 +1348,22 @@ impl Materializer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A runner topic changed again within 5 s waits for the first tick past it; the first
+    /// publish and every other model are not held.
+    #[test]
+    fn runner_topics_republish_at_most_every_five_seconds() {
+        let at = 1_000_000_000;
+        assert!(
+            !republish_held(Model::RuntimeAutoUs, 0, at),
+            "first publish"
+        );
+        assert!(republish_held(Model::RuntimeAutoUs, at, at + 2_700_000));
+        assert!(republish_held(Model::RuntimeSystem, at, at + 4_999_999));
+        assert!(!republish_held(Model::RuntimeAutoUs, at, at + 5_000_000));
+        assert!(!republish_held(Model::Safety, at, at + 1));
+        assert!(!republish_held(Model::Briefing, at, at + 1));
+    }
 
     #[test]
     fn the_report_cache_keeps_the_eight_most_recent() {
