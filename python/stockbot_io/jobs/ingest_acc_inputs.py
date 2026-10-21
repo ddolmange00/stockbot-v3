@@ -17,14 +17,17 @@ snapshot=<as_of>.<produced_at_ns>`` (``acc_inputs_rows.v1``, `rust/stock-analysi
 
 KR (원천 → 입력):
 
-* ① 재무 — DART 정기보고서 목록(``A``, 460일) → 회사마다 최신 정기보고서 + 직전 사업보고서의
-  ``fnlttSinglAcntAll``(연결 먼저) → TTM·대차·분기 EPS (`providers/kr/dart_statements.py`).
-* ② 커버리지 증거 — KIS 투자의견(``FHKST663300C0``, 200일) 날짜. 보유율 = ``UNSUPPORTED``(종목별 기관 보유
-  지분의 공개 원천 없음 — 외국인 보유율만 있다).
+* ① 재무 — DART 정기보고서 목록(``A``, 460일) → 회사마다 최신 정기보고서 + 직전 사업보고서(+ 최신이 분기·반기면
+  전년 같은 정기보고서 — 1년 전 자본)의 ``fnlttSinglAcntAll``(연결 먼저) → TTM·대차·분기 EPS·지배주주 순이익과
+  지분·리스부채 (`providers/kr/dart_statements.py`, 2026-10-21 정의).
+* ② 커버리지 증거 — KIS 투자의견(``FHKST663300C0``, 200일) 날짜. 2026-10-21 정의(정민님 위임 결정): 커버리지 =
+  투자의견을 낸 리포트, 그 원장이 센서스 — 조회가 성공하면 ``census`` = 조회 구간. 보유율 = ``UNSUPPORTED``(종목별
+  기관 보유 지분의 공개 원천 없음 — 외국인 보유율만 있다).
 * ③ 자사주 — DART 주요사항보고(``B``, 100일)의 직접 취득 결정 + ``tsstkAqDecsn`` 목적·기간 · 내부자 — 지분공시
   (``D``)의 임원·주요주주 소유보고 날짜 · 수급 — 정본 ``investor_flows``(DAT-29, ``--canonical-lake``, 기본 =
   ``<state>/../lake/canonical``)의 외국인·기관 순매수 수량, LIVE 시점 한 번 읽기(61일 창, 덮인 연속 구간만) · 실적 발표 —
-  정기보고서 제출일 + 거래소 공시(``I``)의 영업(잠정)실적 날짜(발표 전 저장한 추정치는 아직 없다 → ``null``).
+  정기보고서 제출일 + 거래소 공시(``I``)의 영업(잠정)실적 날짜(발표 전 저장한 영업이익 컨센서스 원천이 아직
+  없다 — KIS 투자의견은 목표가뿐 → ``operating_income``·``operating_income_consensus`` = ``null``).
 * §7-2 논지 무효화(대표님 확정 2026-09-27)의 공시 목록 — 주요사항보고(``B``)·거래소 공시(``I``)의 제목 그대로
   (날짜·제목·접수번호, 창 = 자사주와 같은 100일 ⊇ 90일). 차단 범주 판정은 호스트 커널이 한다
   (`rust/stock-strategy/src/accumulate/thesis.rs`).
@@ -117,6 +120,12 @@ _KIS_NAMES = ("KIS_QUOTE_APP_KEY", "KIS_QUOTE_APP_SECRET", "KIS_QUOTE_ENV", "KIS
 
 #: (시장, 첫 날, 끝 날) → [(거래일, 마감 UTC ns)] 오름차순.
 Sessions = Callable[[str, date, date], list[tuple[date, int]]]
+
+
+def release(day: str) -> dict[str, Any]:
+    """An earnings release record: no released operating income or consensus stored before it is
+    carried yet (module doc) — ``null``, never 0."""
+    return {"date": day, "operating_income": None, "operating_income_consensus": None}
 
 
 def latest_session(market: str, now_ns: int, sessions: Sessions) -> tuple[date, int]:
@@ -441,17 +450,20 @@ def _link_source(
     }
     attached, absent = link_preferred(instruments, links, wanted)
     pairs = " ".join(f"{p}<{i}" for p, i in sorted(attached.items()))
+    # The screen shows `detail` (one short count line); the lists go to the job log only.
     detail = (
-        f"표준코드 발행체 · 표본 {base} · 연결 {len(attached)}"
-        f" · 발행사 스냅샷에 없음 {len(absent)} {sorted(absent)}"
-        f" · 발행사 보통주 불명 {len(unlinked)} {sorted(unlinked)}"
-        f" · 우선주<발행사 {pairs}"
+        f"우선주 연결 {len(attached)} · 발행사 미확인 {len(absent)}"
+        f" · 발행사 보통주 불명 {len(unlinked)} (KRX 표본 {base})"
     )
     return {
         **entry,
         "status": "PARTIAL" if absent or unlinked else "OK",
         "detail": detail,
         "revision": revision,
+        "_log": (
+            f"발행사 스냅샷에 없음 {sorted(absent)} · 발행사 보통주 불명 {sorted(unlinked)}"
+            f" · 우선주<발행사 {pairs}"
+        ),
     }
 
 
@@ -577,12 +589,27 @@ def run_kr(
                             statements.get,
                             statements.put,
                         )
+                year_ago = None
+                if code_r != REPRT_ANNUAL:
+                    same = [r for r in reports if r[4] == code_r and r[0] == year - 1]
+                    if same:
+                        y = max(same)
+                        year_ago = fetch_report(
+                            dart,
+                            corp_of[code],
+                            y[3],
+                            y[0],
+                            code_r,
+                            statements.get,
+                            statements.put,
+                        )
                 entry["financials"] = financials_input(
                     latest,
                     annual,
                     period_end=period_end_of(year, month),
                     available_date=filed,
                     filings=[rcept],
+                    year_ago=year_ago,
                 )
             except ProviderError as exc:
                 failures["dart_fs"] += 1
@@ -636,9 +663,7 @@ def run_kr(
             if is_preliminary_earnings(str(row.get("report_nm") or ""))
             and (day := parse_dart_date(row.get("rcept_dt")))
         }
-        entry["earnings"] = feed(
-            *span, [{"date": day, "versus_estimate": None} for day in sorted(releases)]
-        )
+        entry["earnings"] = feed(*span, [release(day) for day in sorted(releases)])
         # §7-2 thesis block list: every major-event and exchange title in the span, verbatim.
         filed = sorted(
             {
@@ -659,9 +684,17 @@ def run_kr(
             entry["coverage"] = missing(kis_reason or "KIS 시세 키 없음")
         else:
             try:
-                dates = fetch_opinion_dates(kis, code, as_of - timedelta(days=COVERAGE_DAYS), as_of)
+                start = as_of - timedelta(days=COVERAGE_DAYS)
+                dates = fetch_opinion_dates(kis, code, start, as_of)
+                # The opinion ledger is the coverage census over the span it answered (module doc).
                 entry["coverage"] = present(
-                    "HEALTHY", report_dates=dates, census=None, sources=["kis_invest_opinion"]
+                    "HEALTHY",
+                    report_dates=dates,
+                    census={
+                        "complete_from": start.isoformat(),
+                        "complete_through": as_of.isoformat(),
+                    },
+                    sources=["kis_invest_opinion"],
                 )
             except ProviderError as exc:
                 failures["kis_opinion"] += 1
@@ -674,11 +707,14 @@ def run_kr(
         else state_dir / "symbol_master" / "kr_listing_history.json"
     )
     link = _link_source(listing_history, as_of, instruments, wanted)
+    link_lists = link.pop("_log", None)
     log(
         f"[{JOB}] KR 종목 {len(codes)} · DART 호출 {dart.calls} · 실패 {dict(failures)}"
         + (f" · {kis_reason}" if kis_reason else "")
-        + f" · 우선주 연결({listing_history}) {link['status']} {str(link['detail'])[:200]}"
+        + f" · 우선주 연결({listing_history}) {link['status']} {link['detail']}"
     )
+    if link_lists:
+        log(f"[{JOB}] 우선주 연결 상세 — {link_lists}")
     sources = [
         {
             "source_id": "dart_list",
@@ -797,9 +833,7 @@ def run_us(
                 }
             )
             entry["insider"] = feed(*span, insider)
-            entry["earnings"] = feed(
-                *span, [{"date": day, "versus_estimate": None} for day in releases]
-            )
+            entry["earnings"] = feed(*span, [release(day) for day in releases])
         except ProviderError as exc:
             failures["submissions"] += 1
             entry["insider"] = missing(f"제출 목록 실패: {exc}")

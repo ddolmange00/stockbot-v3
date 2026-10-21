@@ -16,23 +16,28 @@
 //! instrument shows `A` or `B` — the runner's `HIDDEN_GEM.GRADE` fact is the
 //! grade a decision reads.
 //!
+//! The conditions' definitions are the kernel's (정민님 위임 결정 2026-10-21,
+//! `stock_strategy::accumulate` module doc · `STRATEGY.md` §3-2): no list of
+//! open owner rulings is sent — each row's `notes` name the input that is
+//! missing for that instrument instead.
+//!
 //! Block: `snapshot{id, as_of_date, produced_at, instruments}`,
-//! `decision_date`, `sources[]` (the producer's own runs), `unsupported{input:
+//! `decision_date`, `sources[]` (the producer's own runs; the KRX issuer-link
+//! source's `detail` is its one count line, [`source_detail`]), `unsupported{input:
 //! reason}` (what has no source in this market, and which source would make
 //! it exist), `counts{instruments, grades{A,B,C}, undecided, met_any,
 //! conditions{quality|neglect|catalyst|chart:{MET,NOT_MET,UNKNOWN}}}`,
 //! `rows[{code, name, grade, met, unknown, conditions{…:{verdict, notes}}}]`
 //! (instruments with at least one condition met, most met first, at most
-//! [`ROWS`]; `rows_total`), `open_rulings[{part, ruling}]` (the kernel's
-//! [`OPEN_RULINGS`]) and `refused_files[]`. Without a snapshot the block is
-//! `null` and `hidden_gem_blank_reason` says why.
+//! [`ROWS`]; `rows_total`) and `refused_files[]`. Without a snapshot the block
+//! is `null` and `hidden_gem_blank_reason` says why.
 
 use std::path::Path;
 
 use chrono::{Days, NaiveDate};
 use serde_json::{Map, Value, json};
 use stock_domain::market::MarketId;
-use stock_strategy::accumulate::{self, DecisionDay, Input, OPEN_RULINGS, Reading, Verdict};
+use stock_strategy::accumulate::{self, DecisionDay, Input, Reading, Verdict};
 
 use super::blank;
 use super::briefing::{View, market_trading_date};
@@ -47,6 +52,11 @@ pub const ACC_INPUTS_DIR: &str = "data/state/acc_inputs";
 pub const ROWS: usize = 200;
 /// ④'s note on this screen (module doc).
 pub const CHART_NOT_READ: &str = "러너가 완료 일봉으로 판정 — 이 화면은 계산하지 않음";
+/// The producer's preferred-share → issuer link source (`ingest_acc_inputs.py`).
+pub const LINK_SOURCE: &str = "krx_isin_issuer_link";
+/// Where a snapshot written before 2026-10-21 starts the whole pair table in
+/// that source's `detail`.
+const LINK_PAIRS: &str = " · 우선주<발행사";
 
 /// The book over `root`'s snapshot directory.
 pub fn book(root: &Path) -> AccInputBook {
@@ -234,7 +244,9 @@ pub fn block(view: &View<'_>, book: &AccInputBook, market: &str) -> (Value, Valu
         },
         "decision_date": date.to_string(),
         "sources": snapshot.sources.iter().map(|s| json!({
-            "source_id": s.source_id, "status": s.status, "detail": s.detail,
+            "source_id": s.source_id,
+            "status": s.status,
+            "detail": source_detail(&s.source_id, s.detail.as_deref()),
         })).collect::<Vec<_>>(),
         "unsupported": unsupported,
         "counts": {
@@ -246,13 +258,59 @@ pub fn block(view: &View<'_>, book: &AccInputBook, market: &str) -> (Value, Valu
         },
         "rows": rows,
         "rows_total": rows_total,
-        "open_rulings": OPEN_RULINGS
-            .iter()
-            .map(|(part, ruling)| json!({"part": part, "ruling": ruling}))
-            .collect::<Vec<_>>(),
         "refused_files": refused,
     });
     (block, Value::Null)
+}
+
+/// A source's `detail` as the screen shows it. The issuer-link source of a
+/// snapshot written before 2026-10-21 carries every pair and code list (the
+/// full text stays in the snapshot file); the screen gets its counts in the
+/// producer's current line: `우선주 연결 N · 발행사 미확인 M · 발행사 보통주
+/// 불명 K (KRX 표본 D)`. Any other detail is shown as written.
+pub fn source_detail(source_id: &str, detail: Option<&str>) -> Option<String> {
+    let detail = detail?;
+    if source_id != LINK_SOURCE || !detail.contains(LINK_PAIRS) {
+        return Some(detail.to_string());
+    }
+    // The old line: `표준코드 발행체 · 표본 D · 연결 N · 발행사 스냅샷에 없음 M [...] ·
+    // 발행사 보통주 불명 K [...] · 우선주<발행사 P<I ...`.
+    let after = |label: &str| -> Option<String> {
+        let rest = detail.split_once(label)?.1;
+        let value: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '-')
+            .collect();
+        (!value.is_empty()).then_some(value)
+    };
+    match (
+        after(" · 연결 "),
+        after("발행사 스냅샷에 없음 "),
+        after("발행사 보통주 불명 "),
+    ) {
+        (Some(linked), Some(absent), Some(unknown)) => Some(format!(
+            "우선주 연결 {linked} · 발행사 미확인 {absent} · 발행사 보통주 불명 {unknown}{}",
+            after("표본 ")
+                .map(|day| format!(" (KRX 표본 {day})"))
+                .unwrap_or_default()
+        )),
+        // Not the line this reader knows: everything before the pair table,
+        // without the bracketed code lists.
+        _ => {
+            let head = detail.split(LINK_PAIRS).next().unwrap_or(detail);
+            let mut out = String::with_capacity(head.len());
+            let mut depth = 0_u32;
+            for c in head.chars() {
+                match c {
+                    '[' => depth += 1,
+                    ']' => depth = depth.saturating_sub(1),
+                    _ if depth == 0 => out.push(c),
+                    _ => {}
+                }
+            }
+            Some(out.split_whitespace().collect::<Vec<_>>().join(" "))
+        }
+    }
 }
 
 /// An input every instrument takes from the snapshot's defaults as
@@ -261,5 +319,39 @@ fn reason_of<T>(input: &Input<T>) -> Option<String> {
     match input {
         Input::Unsupported(why) => Some(why.clone()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_issuer_link_detail_is_one_count_line_on_the_screen() {
+        let old = concat!(
+            "표준코드 발행체 · 표본 2026-10-19 · 연결 113 · 발행사 스냅샷에 없음 1 ['0220WL']",
+            " · 발행사 보통주 불명 0 [] · 우선주<발행사 000087<000080 000105<000100"
+        );
+        assert_eq!(
+            source_detail(LINK_SOURCE, Some(old)).as_deref(),
+            Some("우선주 연결 113 · 발행사 미확인 1 · 발행사 보통주 불명 0 (KRX 표본 2026-10-19)")
+        );
+        // The producer's current line, and any other source, pass as written.
+        let new = "우선주 연결 113 · 발행사 미확인 1 · 발행사 보통주 불명 0 (KRX 표본 2026-10-19)";
+        assert_eq!(source_detail(LINK_SOURCE, Some(new)).as_deref(), Some(new));
+        assert_eq!(
+            source_detail("dart_list", Some("정기 2 · 우선주<발행사 x")).as_deref(),
+            Some("정기 2 · 우선주<발행사 x")
+        );
+        assert_eq!(source_detail(LINK_SOURCE, None), None);
+        // An unknown shape keeps its head without the code lists.
+        assert_eq!(
+            source_detail(
+                LINK_SOURCE,
+                Some("어떤 줄 ['A', 'B'] 끝 · 우선주<발행사 1<2")
+            )
+            .as_deref(),
+            Some("어떤 줄 끝")
+        );
     }
 }

@@ -18,6 +18,15 @@ TTM = 사업보고서면 그 연간 값, 분기·반기면 ``직전 연간 + 당
 
 계정은 **표준 계정 id** 로만 찾는다(``-표준계정코드 미사용-`` 회사 고유 계정은 읽지 않는다 → 그 값은
 ``null``). 이자부 부채는 찾은 표준 차입금·사채 id 합 = 하한(하나도 없으면 0 = 여전히 올바른 하한).
+
+2026-10-21 정의(정민님 위임 결정, ``rust/stock-strategy/src/accumulate.rs`` 모듈 문서 · ``STRATEGY.md`` §3-2):
+
+* 순차입금 = 차입금·사채 + **리스부채**(K-IFRS 1116, 유동 + 비유동 — 비유동 id 가 없으면 ``LeaseLiabilities``
+  를 비유동으로) − 현금 − 단기금융상품. 리스부채 표준 id 가 하나도 없으면 0.
+* ROE = **지배주주** 순이익(TTM) / 평균 지배주주지분(기말 + 1년 전 같은 시점). 연결은
+  ``…AttributableToOwnersOfParent`` id, 별도(OFS)는 비지배지분이 없어 전체 = 지배. 1년 전 = 사업보고서면 그
+  ``frmtrm``(전기 말 = 1년 전), 분기·반기면 **전년 같은 정기보고서**의 기말(호출자가 넘긴다 — 기준이 다르면 섞지
+  않고 ``null``).
 """
 
 from __future__ import annotations
@@ -37,8 +46,10 @@ from .dart_index import REPRT_ANNUAL, REPRT_Q1
 ACCOUNTS: dict[str, tuple[str, ...]] = {
     "operating_income": ("dart_OperatingIncomeLoss",),
     "net_income": ("ifrs-full_ProfitLoss",),
+    "net_income_owners": ("ifrs-full_ProfitLossAttributableToOwnersOfParent",),
     "operating_cash_flow": ("ifrs-full_CashFlowsFromUsedInOperatingActivities",),
     "equity": ("ifrs-full_Equity",),
+    "equity_owners": ("ifrs-full_EquityAttributableToOwnersOfParent",),
     "liabilities": ("ifrs-full_Liabilities",),
     "cash": ("ifrs-full_CashAndCashEquivalents",),
     "short_term_investments": (
@@ -61,6 +72,10 @@ DEBT_ACCOUNTS = (
     "ifrs-full_CurrentPortionOfBondsIssued",
     "dart_CurrentPortionOfBonds",
 )
+#: 표준 리스부채 계정(K-IFRS 1116): 유동 · 비유동 · 비유동이 없을 때 비유동 자리로 쓰는 합계 id.
+LEASE_CURRENT = "ifrs-full_CurrentLeaseLiabilities"
+LEASE_NONCURRENT = "ifrs-full_NoncurrentLeaseLiabilities"
+LEASE_TOTAL = "ifrs-full_LeaseLiabilities"
 _FLOW_STATEMENTS = ("IS", "CIS")
 
 
@@ -140,6 +155,23 @@ class Report:
                 total += value
         return total
 
+    def lease(self) -> int:
+        """리스부채 = 유동 + 비유동(비유동 id 가 없으면 ``LeaseLiabilities``), 표준 id 가 없으면 0."""
+
+        def one(account: str) -> int | None:
+            row = self.find((account,), ("BS",))
+            value = None if row is None else _amount(row.get("thstrm_amount"))
+            return value if value is not None and value > 0 else None
+
+        current, noncurrent = one(LEASE_CURRENT), one(LEASE_NONCURRENT)
+        if noncurrent is None:
+            noncurrent = one(LEASE_TOTAL)
+        return (current or 0) + (noncurrent or 0)
+
+    def owners(self, metric: str, total: str) -> str:
+        """지배주주 계정 이름 — 별도(OFS)는 비지배지분이 없어 전체 계정이 곧 지배."""
+        return total if self.basis == "OFS" else metric
+
     def eps(self, *, prior: bool) -> Decimal | None:
         row = self.find(ACCOUNTS["eps"], _FLOW_STATEMENTS)
         if row is None:
@@ -189,8 +221,10 @@ def financials_input(
     period_end: date,
     available_date: str,
     filings: list[str],
+    year_ago: Report | None = None,
 ) -> dict[str, Any]:
-    """① 입력(``acc_inputs.v1`` ``financials``)."""
+    """① 입력(``acc_inputs.v1`` ``financials``). ``year_ago`` = 분기·반기 ``latest`` 의 전년 같은 정기보고서(1년 전
+    자본, module doc) — 없거나 기준이 다르면 1년 전 자본은 ``null``."""
     if latest is None:
         return missing("정기보고서 재무제표를 받지 못함(연결·별도 모두 자료 없음)")
     interim = latest.reprt_code != REPRT_ANNUAL
@@ -221,6 +255,14 @@ def financials_input(
             return None
         return fy + now - then
 
+    def year_ago_balance(metric: str) -> int | None:
+        if not interim:
+            return latest.balance(metric, prior=True)
+        if year_ago is None or year_ago.basis != latest.basis:
+            return None
+        return year_ago.balance(metric)
+
+    equity_owners = latest.owners("equity_owners", "equity")
     currency = {row.get("currency") for row in latest.rows if row.get("currency")}
     if currency - {"KRW"}:
         return missing(f"통화가 KRW 가 아님({sorted(currency)})")
@@ -235,12 +277,16 @@ def financials_input(
         operating_income_ttm=ttm_flow("operating_income"),
         operating_cash_flow_ttm=ttm_cash(),
         net_income_ttm=ttm_flow("net_income"),
+        net_income_owners_ttm=ttm_flow(latest.owners("net_income_owners", "net_income")),
         equity=latest.balance("equity"),
-        equity_year_ago=None if interim else latest.balance("equity", prior=True),
+        equity_year_ago=year_ago_balance("equity"),
+        equity_owners=latest.balance(equity_owners),
+        equity_owners_year_ago=year_ago_balance(equity_owners),
         total_liabilities=latest.balance("liabilities"),
         cash=latest.balance("cash"),
         short_term_investments=latest.balance("short_term_investments"),
         interest_bearing_debt=latest.debt_floor(),
+        lease_liabilities=latest.lease(),
         eps_quarter=exact_eps(latest.eps(prior=False)) if interim else None,
         eps_quarter_year_ago=exact_eps(latest.eps(prior=True)) if interim else None,
     )
@@ -263,6 +309,9 @@ def report_or_error(fetch: Callable[[], Report | None]) -> tuple[Report | None, 
 __all__ = [
     "ACCOUNTS",
     "DEBT_ACCOUNTS",
+    "LEASE_CURRENT",
+    "LEASE_NONCURRENT",
+    "LEASE_TOTAL",
     "Report",
     "fetch_report",
     "financials_input",

@@ -26,13 +26,16 @@
 //!                      "basis": "CFS", "currency": "KRW", "period_end": "2026-06-30",
 //!                      "available_date": "2026-08-14", "filings": ["…"],
 //!                      "operating_income_ttm": 1, "operating_cash_flow_ttm": 1,
-//!                      "net_income_ttm": 1, "equity": 1, "equity_year_ago": 1,
+//!                      "net_income_ttm": 1, "net_income_owners_ttm": 1,
+//!                      "equity": 1, "equity_year_ago": 1,
+//!                      "equity_owners": 1, "equity_owners_year_ago": 1,
 //!                      "total_liabilities": 1, "cash": 1, "short_term_investments": 1,
-//!                      "interest_bearing_debt": 1,
+//!                      "interest_bearing_debt": 1, "lease_liabilities": 1,
 //!                      "eps_quarter": {"raw": 1234, "scale": 0},
 //!                      "eps_quarter_year_ago": {"raw": 1000, "scale": 0}},
 //!       "coverage": {"status": "PRESENT", "quality": "HEALTHY",
-//!                    "report_dates": ["2026-05-02"], "census": null,
+//!                    "report_dates": ["2026-05-02"],
+//!                    "census": {"complete_from": "2026-03-09", "complete_through": "2026-09-25"},
 //!                    "sources": ["kis_invest_opinion"]},
 //!       "buybacks": {"status": "PRESENT", "quality": "HEALTHY", "complete_from": "2026-03-01",
 //!                    "complete_through": "2026-09-25",
@@ -45,7 +48,8 @@
 //!                 "records": [{"date": "2026-09-25", "foreign": 10, "institution": -5}]},
 //!       "earnings": {"status": "PRESENT", "quality": "HEALTHY", "complete_from": "2026-03-01",
 //!                    "complete_through": "2026-09-25",
-//!                    "records": [{"date": "2026-08-14", "versus_estimate": null}]},
+//!                    "records": [{"date": "2026-08-14", "operating_income": null,
+//!                                 "operating_income_consensus": null}]},
 //!       "disclosures": {"status": "PRESENT", "quality": "HEALTHY", "complete_from": "2026-06-27",
 //!                       "complete_through": "2026-09-25",
 //!                       "records": [{"date": "2026-09-01", "title": "…", "filing": "…"}]}
@@ -61,9 +65,14 @@
 //! every input `MISSING` — never a value. A present input is `HEALTHY` or
 //! `DEGRADED`; any other quality refuses the file (an absent value is stated by
 //! the status, not by a quality). Amounts are whole units of the statement
-//! currency (`i64`); EPS is exact (`raw`, `scale`). `versus_estimate` is
-//! `"BEAT"`, `"MISS"`, `"INLINE"` or `null` (no estimate stored before the
-//! release). `disclosures` (the §7-2 thesis block list, 대표님 확정
+//! currency (`i64`); EPS is exact (`raw`, `scale`). The four financials
+//! fields the 2026-10-21 definitions added (`net_income_owners_ttm`,
+//! `equity_owners`, `equity_owners_year_ago`, `lease_liabilities`) may be
+//! absent — a snapshot written before the producer carried them; absent is
+//! "not stated", never 0. A release states its `operating_income` and the
+//! `operating_income_consensus` stored before it (`null` = none); the retired
+//! `versus_estimate` is accepted only as `null` (every producer wrote `null`).
+//! `disclosures` (the §7-2 thesis block list, 대표님 확정
 //! 2026-09-27) holds every disclosure title filed in its span, dates within it.
 //! Unknown fields are refused, so a producer change cannot pass silently.
 //!
@@ -500,12 +509,20 @@ struct FinancialsWire {
     operating_income_ttm: Option<i64>,
     operating_cash_flow_ttm: Option<i64>,
     net_income_ttm: Option<i64>,
+    #[serde(default)]
+    net_income_owners_ttm: Option<i64>,
     equity: Option<i64>,
     equity_year_ago: Option<i64>,
+    #[serde(default)]
+    equity_owners: Option<i64>,
+    #[serde(default)]
+    equity_owners_year_ago: Option<i64>,
     total_liabilities: Option<i64>,
     cash: Option<i64>,
     short_term_investments: Option<i64>,
     interest_bearing_debt: Option<i64>,
+    #[serde(default)]
+    lease_liabilities: Option<i64>,
     eps_quarter: Option<FixedWire>,
     eps_quarter_year_ago: Option<FixedWire>,
 }
@@ -606,7 +623,12 @@ struct FlowWire {
 #[serde(deny_unknown_fields)]
 struct ReleaseWire {
     date: NaiveDate,
+    #[serde(default)]
     versus_estimate: Option<String>,
+    #[serde(default)]
+    operating_income: Option<i64>,
+    #[serde(default)]
+    operating_income_consensus: Option<i64>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -665,12 +687,16 @@ fn financials(w: FinancialsWire, quality: Quality) -> Result<Financials, String>
         operating_income_ttm: w.operating_income_ttm,
         operating_cash_flow_ttm: w.operating_cash_flow_ttm,
         net_income_ttm: w.net_income_ttm,
+        net_income_owners_ttm: w.net_income_owners_ttm,
         equity: w.equity,
         equity_year_ago: w.equity_year_ago,
+        equity_owners: w.equity_owners,
+        equity_owners_year_ago: w.equity_owners_year_ago,
         total_liabilities: w.total_liabilities,
         cash: w.cash,
         short_term_investments: w.short_term_investments,
         interest_bearing_debt: w.interest_bearing_debt,
+        lease_liabilities: w.lease_liabilities,
         eps_quarter: fixed(w.eps_quarter)?,
         eps_quarter_year_ago: fixed(w.eps_quarter_year_ago)?,
         quality,
@@ -762,16 +788,15 @@ fn earnings(w: FeedWire<ReleaseWire>, quality: Quality) -> Result<Feed<Release>,
     let (complete_from, complete_through) = w.span()?;
     let mut records = Vec::with_capacity(w.records.len());
     for r in w.records {
-        let versus_estimate = match r.versus_estimate.as_deref() {
-            None => None,
-            Some("BEAT") => Some(core::cmp::Ordering::Greater),
-            Some("MISS") => Some(core::cmp::Ordering::Less),
-            Some("INLINE") => Some(core::cmp::Ordering::Equal),
-            Some(other) => return Err(format!("versus_estimate {other:?}")),
-        };
+        if let Some(other) = r.versus_estimate {
+            return Err(format!(
+                "versus_estimate {other:?} is retired — a release states operating_income and operating_income_consensus"
+            ));
+        }
         records.push(Release {
             date: r.date,
-            versus_estimate,
+            operating_income: r.operating_income,
+            consensus_before: r.operating_income_consensus,
         });
     }
     Ok(Feed {

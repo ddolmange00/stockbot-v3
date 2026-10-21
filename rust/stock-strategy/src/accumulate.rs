@@ -1,5 +1,5 @@
 //! `STRATEGY.md` §3-2 HIDDEN_GEM — the four measurable conditions and the
-//! grade, decided **only where every reading the canon leaves open agrees**.
+//! grade, under the definitions decided on 2026-10-21 (below).
 //!
 //! Pure: inputs and the decision date in, verdicts out. No clock, no I/O. The
 //! producers of the inputs are Python jobs (`python/stockbot_io`, the
@@ -11,28 +11,30 @@
 //!
 //! Every condition is [`Verdict::Met`], [`Verdict::NotMet`] or
 //! [`Verdict::Unknown`]. An input that was not produced, a source that does not
-//! exist for the market, a window the source does not cover and a threshold
-//! the canon does not state are all `Unknown` — never `NotMet`, never `Met`.
-//! Conjunctions and disjunctions are Kleene's: `NotMet ∧ x = NotMet`,
-//! `Met ∨ x = Met`, anything else with an `Unknown` is `Unknown`.
+//! exist for the market and a window the source does not cover are `Unknown`
+//! — never `NotMet`, never `Met` — and the note names **which input** is
+//! missing for that instrument. Conjunctions and disjunctions are Kleene's:
+//! `NotMet ∧ x = NotMet`, `Met ∨ x = Met`, anything else with an `Unknown` is
+//! `Unknown`.
 //!
-//! # Readings the canon leaves open
+//! # Definitions — 정민님 위임 결정 2026-10-21
 //!
-//! Where §3-2 names a quantity without fixing its definition, the kernel
-//! evaluates **every candidate reading** and decides only when they agree;
-//! otherwise the part is `Unknown` with a note naming the open point. Nothing
-//! here picks one reading. The open points (each reported as a
-//! `SPEC_CONFLICT` for an owner ruling) are:
+//! §3-2 named these quantities without fixing them; until 2026-10-21 the
+//! kernel judged a part only where every candidate reading agreed. The owner
+//! delegated the choice ("결정항목 너가 조사해서 채워"); each part now has one
+//! definition, the Korean sell-side / statutory convention where one exists.
+//! The same table is in `STRATEGY.md` §3-2.
 //!
-//! | part | readings evaluated |
-//! |---|---|
-//! | ① 순차입금/자본 < 1 | net debt ∈ [interest-bearing debt found − cash − short-term investments, total liabilities − cash]: `< equity` at the top ⇒ met, `≥ equity` at the bottom ⇒ not met |
-//! | ① ROE ≥ 17% | TTM net income over ending equity, and over the mean of ending and year-ago equity |
-//! | ③ 자사주 관측 창 | the disclosure inside the 60-day window, and inside its own acquisition period ("취득 완료 기한 3개월 = 관측 창") |
-//! | ③ 외국인/기관 streak | both sides together (the legacy `combined_streak`), either side alone, and the two sides' sum |
-//! | ③ streak 과 60일 창 | only the window's own days, and the whole run of any run that reaches into the window |
-//! | ③ 내부자 순매수 | a reported holding change is not a trade reason: any insider report in the window is `Unknown` |
-//! | ③ 실적 서프라이즈 | no threshold is stated: a release in the window with no estimate stored before it, or one beaten, is `Unknown`; one missed or met is not a surprise |
+//! | part | decided definition | why · source |
+//! |---|---|---|
+//! | ① 순차입금 | 총차입금(단기차입금·유동성장기차입금·장기차입금·사채·유동성사채) **+ 리스부채(유동·비유동)** − 현금및현금성자산 − 단기금융상품; 분모 = 자본총계(연결) | 국내 신용평가 3사의 총차입금 정의(K-IFRS 1116 시행 2019 이후 리스부채 포함)와 증권사 순차입금비율 관행. 단기금융상품 미보고 = 0(순차입금을 키우는 쪽 — 거짓 충족 없음). 차입금은 DART 표준 계정 id 로 찾은 값(회사 고유 계정은 읽지 않음) |
+//! | ① ROE | **지배주주 순이익(최근 4분기) / 평균 지배주주지분**, 평균 = (기말 + 1년 전 같은 시점) / 2 | FnGuide·증권사 ROE(지배) 관행. 분자가 4분기 합이므로 분모도 같은 12개월의 양 끝 평균. 별도(OFS) 재무제표는 비지배지분이 없어 지배 = 전체 |
+//! | ② 리포트 0건 | 커버리지 = **투자의견(목표가)을 낸 증권사 리포트**; 센서스 = KIS 종목투자의견 원장(`FHKST663300C0`)이 조회한 구간 전체 | 컨센서스 집계(FnGuide 커버리지 수)가 세는 것도 의견 낸 증권사다. 대표님 리포트 인박스는 부재의 증거가 아니다. 응답 상한 100행은 리포트가 *있는* 종목만 자르므로(그 종목은 이미 미충족) 0건 판정에 영향 없음 |
+//! | ② 보유율 | 외국인·기관 합산 보유율 하위 절반(정의 그대로) | 종목별 기관 보유율의 공개 일별 원천이 없다 — 입력이 없으면 그 사실을 적은 판정 불가로 남긴다(외국인만으로 바꾸면 전략 의미가 바뀜) |
+//! | ③ 자사주 관측 창 | **취득 기간 안**: 판정일 ≤ 공시된 취득 종료일(종료일 미기재 = 공시일 + 3개월) | §3-2 괄호 "취득 완료 기한 3개월 = 관측 창" 그대로 — 회사가 실제로 장에서 사는 기간. 직접취득 결정 후 3개월 안 취득(자본시장법 시행령 §176의2). 목적에 임직원 보상 문구가 있으면 불인정, 그 외 목적은 인정 |
+//! | ③ 외국인/기관 연속 | **어느 한쪽이라도** 5거래일 연속 순매수(수량 > 0). 연속은 통째로 센다 — 창(최근 60일) 안 세션을 하나라도 포함한 연속이면 창 밖에서 시작한 날도 길이에 넣는다 | "/" = 또는. 소형주에는 외국인·기관 동반 매수가 드물다(레거시 `combined_streak` 동반 조건은 이 정의에 포함됨). 연속 일수는 세션 연속이라는 사실 자체이므로 창 경계에서 끊지 않는다 |
+//! | ③ 내부자 순매수 | 임원·주요주주 소유보고 중 **장내매수 − 장내매도 수량 > 0**(증여·상속·스톡옵션 행사·신주 배정 제외) | 내부자 거래 연구의 표준(Lakonishok–Lee 2001, Cohen–Malloy–Pomorski 2012 — 장내 거래만). DART `elestock` 은 사유 없이 증감만 주므로 창 안 보고가 있으면 "사유별 수량 미수집"을 적은 판정 불가 |
+//! | ③ 실적 서프라이즈 | 잠정·확정 실적 **영업이익이 발표 전 마지막 컨센서스 대비 +10% 이상** | 국내 증권가 관행(컨센서스 ±10% = 어닝 서프라이즈/쇼크). 컨센서스는 발표 전 저장된 값만(PIT). 저장된 실적 컨센서스가 없으면 그 발표마다 "발표 전 컨센서스 없음" |
 //!
 //! ④ 차트 was ruled by the owner on 2026-09-27 (the legacy trend template and
 //! 80-session box, [`chart`]); it is judged from completed daily bars by the
@@ -73,7 +75,8 @@ use stock_domain::quality::Quality;
 pub const CATALYST_WINDOW_DAYS: u64 = 60;
 /// ② "최근 6개월 증권사 리포트 0건".
 pub const COVERAGE_WINDOW_MONTHS: u32 = 6;
-/// ③ "취득 완료 기한 3개월 = 관측 창" — the legal acquisition period.
+/// ③ "취득 완료 기한 3개월 = 관측 창" — the legal acquisition period, the
+/// window when a disclosure states no end.
 pub const BUYBACK_PERIOD_MONTHS: u32 = 3;
 /// ③ "외국인/기관 순매수 streak ≥ 5일".
 pub const FLOW_STREAK_DAYS: usize = 5;
@@ -81,9 +84,12 @@ pub const FLOW_STREAK_DAYS: usize = 5;
 pub const EPS_YOY_MIN_PERCENT: i128 = 25;
 /// ① "ROE ≥ 17%".
 pub const ROE_MIN_PERCENT: i128 = 17;
+/// ③ 실적 서프라이즈: operating income at least this far above the consensus
+/// stored before the release (module doc).
+pub const SURPRISE_MIN_PERCENT: i128 = 10;
 /// §3-2 "임직원 인센티브 목적 … 촉매 불인정": a buyback purpose naming any of
-/// these is an incentive purpose. A purpose naming one of these **and** another
-/// aim is mixed and decides nothing.
+/// these is an incentive purpose and not a catalyst, whatever else it names
+/// (module doc).
 pub const INCENTIVE_PURPOSE_KEYWORDS: [&str; 9] = [
     "임직원",
     "성과",
@@ -95,42 +101,6 @@ pub const INCENTIVE_PURPOSE_KEYWORDS: [&str; 9] = [
     "주식기준",
     "RSU",
 ];
-/// The points of §3-2 the canon leaves open, each decided here only where
-/// every reading agrees (module doc) — `(part, what an owner ruling must fix)`.
-/// ④ 차트 left this list with the owner's ruling of 2026-09-27.
-/// Shown as is wherever the grade is explained.
-pub const OPEN_RULINGS: [(&str, &str); 7] = [
-    (
-        "① 순차입금",
-        "순차입금 = 차입금+사채(−현금·단기금융상품?) · 리스부채 포함 여부 — 모든 정의가 같은 답일 때만 판정",
-    ),
-    (
-        "① ROE",
-        "분모 = 기말 자본인가 평균 자본인가 — 두 분모가 같은 답일 때만 판정",
-    ),
-    (
-        "② 소외",
-        "리포트 0건의 원천(대표님 인박스는 전수가 아니다 · KIS 투자의견 원장은 의견 없는 리포트를 모른다) · 기관 보유율 원천이 없음 — 리포트가 있으면 미충족만 판정",
-    ),
-    (
-        "③ 자사주 관측 창",
-        "최근 60일 공시인가, 취득 완료 기한(3개월) 동안인가 — 둘이 같은 답일 때만 판정",
-    ),
-    (
-        "③ 외국인/기관 streak",
-        "둘 다 함께인가 · 어느 한쪽인가 · 합인가, 그리고 60일 창 밖에서 시작한 연속을 어떻게 세는가 — 모든 읽기가 같은 답일 때만 판정",
-    ),
-    (
-        "③ 내부자 순매수",
-        "DART 보유 증감은 거래 사유(장내매수·증여 등)를 주지 않는다 — 창 안에 보고가 있으면 판정 불가",
-    ),
-    (
-        "③ 실적 서프라이즈",
-        "기준(몇 % 이상)이 없고 발표 전에 저장한 추정치가 아직 없다 — 창 안 발표가 없을 때만 미충족",
-    ),
-];
-/// A buyback purpose naming one of these states an aim besides incentives.
-pub const SHAREHOLDER_PURPOSE_KEYWORDS: [&str; 5] = ["주가", "주주", "가치", "소각", "안정"];
 
 // ── verdicts ────────────────────────────────────────────────────────────────
 
@@ -170,15 +140,6 @@ impl Verdict {
     pub const fn or(self, other: Verdict) -> Verdict {
         match (self, other) {
             (Verdict::Met, _) | (_, Verdict::Met) => Verdict::Met,
-            (Verdict::NotMet, Verdict::NotMet) => Verdict::NotMet,
-            _ => Verdict::Unknown,
-        }
-    }
-
-    /// Two readings of one part: decided only when they agree.
-    const fn agree(self, other: Verdict) -> Verdict {
-        match (self, other) {
-            (Verdict::Met, Verdict::Met) => Verdict::Met,
             (Verdict::NotMet, Verdict::NotMet) => Verdict::NotMet,
             _ => Verdict::Unknown,
         }
@@ -241,16 +202,27 @@ pub struct Financials {
     pub operating_income_ttm: Option<i64>,
     pub operating_cash_flow_ttm: Option<i64>,
     pub net_income_ttm: Option<i64>,
-    /// At the latest period end.
+    /// Trailing four quarters' net income attributable to the owners of the
+    /// parent (지배주주 순이익) — ROE's numerator.
+    pub net_income_owners_ttm: Option<i64>,
+    /// Total equity (자본총계) at the latest period end — the net-debt ratio's
+    /// denominator.
     pub equity: Option<i64>,
-    /// At the period end one year earlier.
+    /// Total equity at the period end one year earlier.
     pub equity_year_ago: Option<i64>,
+    /// Equity attributable to the owners of the parent (지배주주지분) at the
+    /// latest period end and one year earlier — ROE's average denominator.
+    pub equity_owners: Option<i64>,
+    pub equity_owners_year_ago: Option<i64>,
     pub total_liabilities: Option<i64>,
     pub cash: Option<i64>,
     pub short_term_investments: Option<i64>,
-    /// Borrowings and bonds found under the standard account ids — a floor of
-    /// the interest-bearing debt (an issuer's own account ids are not read).
+    /// Borrowings and bonds found under the standard account ids (an issuer's
+    /// own account ids are not read).
     pub interest_bearing_debt: Option<i64>,
+    /// Lease liabilities, current and non-current (K-IFRS 1116 / ASC 842),
+    /// under the standard account ids. `None` = not stated by the producer.
+    pub lease_liabilities: Option<i64>,
     /// The latest quarter's EPS and the same quarter a year earlier.
     pub eps_quarter: Option<Fixed>,
     pub eps_quarter_year_ago: Option<Fixed>,
@@ -262,9 +234,11 @@ pub struct Financials {
 pub struct Coverage {
     /// Every report date seen, any source.
     pub report_dates: Vec<NaiveDate>,
-    /// The span over which a source holds **every** report on the
-    /// instrument; `None` when no source is a census (the owner's inbox and a
-    /// broker-opinion ledger are not: an absent report proves nothing).
+    /// The span over which a source holds **every** covering report (one with
+    /// an investment opinion, module doc) on the instrument — the KIS
+    /// investment-opinion ledger's queried span; `None` when no census source
+    /// answered (the owner's inbox is never one: an absent report there
+    /// proves nothing).
     pub census: Option<(NaiveDate, NaiveDate)>,
     pub quality: Quality,
 }
@@ -307,14 +281,15 @@ pub struct FlowDay {
     pub institution: i64,
 }
 
-/// One earnings release and, when an estimate was stored before it, how the
-/// actual compared.
+/// One earnings release: the operating income it reported and the consensus
+/// operating income stored **before** it (same period, same unit).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Release {
     pub date: NaiveDate,
-    /// `Some(Greater)` = beat, `Some(Less)` = missed, `Some(Equal)` = in line;
-    /// `None` = no estimate stored before the release.
-    pub versus_estimate: Option<core::cmp::Ordering>,
+    /// The released operating income; `None` = not carried.
+    pub operating_income: Option<i64>,
+    /// The consensus mean last stored before the release; `None` = none stored.
+    pub consensus_before: Option<i64>,
 }
 
 /// ③ inputs.
@@ -496,9 +471,9 @@ fn quality_condition(input: &Input<Financials>) -> Reading {
     let positive = |value: Option<i64>| value.map_or(Verdict::Unknown, |v| Verdict::of(v > 0));
     let oi = positive(f.operating_income_ttm);
     let ocf = positive(f.operating_cash_flow_ttm);
-    let leverage = leverage(f);
-    let eps = eps_growth(f);
-    let roe = roe(f);
+    let (leverage, leverage_why) = leverage(f);
+    let (eps, eps_why) = eps_growth(f);
+    let (roe, roe_why) = roe(f);
     let growth = eps.or(roe);
     let verdict = oi.and(ocf).and(leverage).and(growth);
     Reading::new(verdict)
@@ -512,23 +487,11 @@ fn quality_condition(input: &Input<Financials>) -> Reading {
             "영업현금흐름(최근 4분기) > 0",
             describe(f.operating_cash_flow_ttm),
         )
-        .note(
-            leverage,
-            "순차입금/자본 < 1",
-            if leverage == Verdict::Unknown {
-                "순차입금 정의마다 답이 다르거나 항목이 보고되지 않음"
-            } else {
-                "1 미만이 아님"
-            },
-        )
+        .note(leverage, "순차입금/자본 < 1", leverage_why)
         .note(
             growth,
             "분기 EPS 전년비 ≥ +25% 또는 ROE ≥ 17%",
-            if growth == Verdict::Unknown {
-                "항목이 보고되지 않았거나 ROE 두 분모의 답이 다름"
-            } else {
-                "둘 다 아님"
-            },
+            format!("EPS {eps_why} · ROE {roe_why}"),
         )
 }
 
@@ -539,72 +502,153 @@ fn describe(value: Option<i64>) -> String {
     }
 }
 
-/// Net debt below equity, decided over the bounds of every net-debt reading.
-fn leverage(f: &Financials) -> Verdict {
+/// Net debt below total equity (module doc: borrowings and bonds + lease
+/// liabilities − cash − short-term financial instruments; an unreported
+/// short-term instrument is 0, which can only raise the net debt).
+///
+/// With the lease liabilities not stated (a snapshot written before the
+/// producer carried them), the part is still decided where the lease cannot
+/// change it: lease ≥ 0 bounds the net debt from below by the debt alone, and
+/// every liability bounds it from above.
+fn leverage(f: &Financials) -> (Verdict, String) {
     let Some(equity) = f.equity else {
-        return Verdict::Unknown;
+        return (Verdict::Unknown, "자본총계 보고 없음".to_string());
     };
     if equity <= 0 {
-        // A ratio over no positive equity is not "< 1" under any reading.
-        return Verdict::NotMet;
+        // A ratio over no positive equity is not "< 1".
+        return (Verdict::NotMet, format!("자본총계 {equity} — 자본잠식"));
     }
-    let equity = i128::from(equity);
-    // The top: every reading's debt is part of the liabilities, and every
-    // reading's cash-like assets include the cash.
-    if let (Some(liabilities), Some(cash)) = (f.total_liabilities, f.cash)
-        && i128::from(liabilities) - i128::from(cash) < equity
-    {
-        return Verdict::Met;
+    let Some(debt) = f.interest_bearing_debt else {
+        return (Verdict::Unknown, "차입금·사채 보고 없음".to_string());
+    };
+    let Some(cash) = f.cash else {
+        return (Verdict::Unknown, "현금및현금성자산 보고 없음".to_string());
+    };
+    let investments = i128::from(f.short_term_investments.unwrap_or(0));
+    let (equity, debt, cash) = (i128::from(equity), i128::from(debt), i128::from(cash));
+    match f.lease_liabilities {
+        Some(lease) => {
+            let net = debt + i128::from(lease) - cash - investments;
+            (
+                Verdict::of(net < equity),
+                format!(
+                    "순차입금 {net}(차입금·사채 {debt} + 리스부채 {lease} − 현금 {cash} − 단기금융상품 {investments}) · 자본총계 {equity}"
+                ),
+            )
+        }
+        None => {
+            let floor = debt - cash - investments;
+            if floor >= equity {
+                return (
+                    Verdict::NotMet,
+                    format!(
+                        "리스부채 전 순차입금 {floor}(차입금·사채 {debt} − 현금 {cash} − 단기금융상품 {investments})만으로 자본총계 {equity} 이상"
+                    ),
+                );
+            }
+            if let Some(liabilities) = f.total_liabilities
+                && i128::from(liabilities) - cash - investments < equity
+            {
+                return (Verdict::Met, String::new());
+            }
+            (
+                Verdict::Unknown,
+                format!(
+                    "리스부채 입력 없음(이 스냅샷 생산자가 싣지 않음) — 리스부채 전 순차입금 {floor} · 자본총계 {equity}"
+                ),
+            )
+        }
     }
-    // The bottom: the debt found is a floor, the cash-like assets at most the
-    // cash and the short-term investments.
-    if let (Some(debt), Some(cash), Some(investments)) =
-        (f.interest_bearing_debt, f.cash, f.short_term_investments)
-        && i128::from(debt) - i128::from(cash) - i128::from(investments) >= equity
-    {
-        return Verdict::NotMet;
-    }
-    Verdict::Unknown
 }
 
 /// Quarterly EPS YoY ≥ 25 %, only over a positive year-ago base (the legacy
 /// `_yoy` rule: a growth rate from a loss or a zero is not comparable).
-fn eps_growth(f: &Financials) -> Verdict {
+fn eps_growth(f: &Financials) -> (Verdict, String) {
     let (Some(now), Some(then)) = (f.eps_quarter, f.eps_quarter_year_ago) else {
-        return Verdict::Unknown;
+        return (
+            Verdict::Unknown,
+            "분기 EPS 또는 전년 같은 분기 EPS 보고 없음(사업보고서만 있으면 분기 EPS 없음)"
+                .to_string(),
+        );
     };
     let scale = now.scale().max(then.scale());
-    let (Ok(now), Ok(then)) = (now.normalize_to(scale), then.normalize_to(scale)) else {
-        return Verdict::Unknown;
+    let (Ok(now_n), Ok(then_n)) = (now.normalize_to(scale), then.normalize_to(scale)) else {
+        return (Verdict::Unknown, "EPS 자릿수를 맞추지 못함".to_string());
     };
-    let (now, then) = (i128::from(now.raw()), i128::from(then.raw()));
-    if then <= 0 {
-        return Verdict::NotMet;
+    let (now_raw, then_raw) = (i128::from(now_n.raw()), i128::from(then_n.raw()));
+    if then_raw <= 0 {
+        return (
+            Verdict::NotMet,
+            format!(
+                "전년 같은 분기 EPS {} ≤ 0 — 성장률 비교 불가",
+                decimal(then)
+            ),
+        );
     }
     // (now − then) / then ≥ 25/100  ⟺  100·(now − then) ≥ 25·then.
-    Verdict::of(100 * (now - then) >= EPS_YOY_MIN_PERCENT * then)
+    (
+        Verdict::of(100 * (now_raw - then_raw) >= EPS_YOY_MIN_PERCENT * then_raw),
+        format!("{} vs 전년 {}", decimal(now), decimal(then)),
+    )
 }
 
-/// ROE ≥ 17 % over ending equity and over average equity, agreed.
-fn roe(f: &Financials) -> Verdict {
-    let (Some(income), Some(equity)) = (f.net_income_ttm, f.equity) else {
-        return Verdict::Unknown;
+/// ROE ≥ 17 %: owners' TTM net income over the mean of the owners' equity at
+/// the period end and one year earlier (module doc).
+fn roe(f: &Financials) -> (Verdict, String) {
+    let Some(income) = f.net_income_owners_ttm else {
+        return (
+            Verdict::Unknown,
+            "지배주주 순이익(최근 4분기) 입력 없음".to_string(),
+        );
     };
+    let Some(ending) = f.equity_owners else {
+        return (Verdict::Unknown, "기말 지배주주지분 입력 없음".to_string());
+    };
+    let Some(prior) = f.equity_owners_year_ago else {
+        return (
+            Verdict::Unknown,
+            "1년 전 지배주주지분 입력 없음 — 평균 자본을 만들 수 없음".to_string(),
+        );
+    };
+    let sum = i128::from(ending) + i128::from(prior);
+    if sum <= 0 {
+        return (
+            Verdict::NotMet,
+            format!("평균 지배주주지분 ≤ 0(기말 {ending} · 1년 전 {prior})"),
+        );
+    }
     let income = i128::from(income);
-    let ending = i128::from(equity);
-    let ratio_at = |denominator2: i128| -> Verdict {
-        // income / (denominator2 / 2) ≥ 17/100 ⟺ 200·income ≥ 17·denominator2.
-        if denominator2 <= 0 {
-            return Verdict::NotMet;
-        }
-        Verdict::of(200 * income >= ROE_MIN_PERCENT * denominator2)
-    };
-    let on_ending = ratio_at(2 * ending);
-    let on_average = match f.equity_year_ago {
-        Some(prior) => ratio_at(ending + i128::from(prior)),
-        None => Verdict::Unknown,
-    };
-    on_ending.agree(on_average)
+    // income / (sum / 2) ≥ 17/100 ⟺ 200·income ≥ 17·sum.
+    let met = 200 * income >= ROE_MIN_PERCENT * sum;
+    // In tenths of a percent, toward zero — shown, never compared.
+    let permille = 2000 * income / sum;
+    (
+        Verdict::of(met),
+        format!(
+            "{}{}.{}%(지배주주 순이익 {income} / 평균 지배주주지분 {})",
+            if permille < 0 { "-" } else { "" },
+            (permille / 10).abs(),
+            (permille % 10).abs(),
+            sum / 2
+        ),
+    )
+}
+
+/// An exact decimal in words (`raw` 12345 at scale 1 → `1234.5`).
+fn decimal(value: Fixed) -> String {
+    let raw = i128::from(value.raw());
+    let scale = u32::from(value.scale());
+    if scale == 0 {
+        return raw.to_string();
+    }
+    let unit = 10_i128.pow(scale);
+    format!(
+        "{}{}.{:0width$}",
+        if raw < 0 { "-" } else { "" },
+        (raw / unit).abs(),
+        (raw % unit).abs(),
+        width = scale as usize
+    )
 }
 
 // ── ② neglect ───────────────────────────────────────────────────────────────
@@ -632,7 +676,17 @@ fn neglect(coverage: &Input<Coverage>, holdings: &Input<Holdings>, day: Decision
             } else {
                 (
                     Verdict::Unknown,
-                    "본 리포트는 없지만 증권사 커버리지 전수 원천이 없음".to_string(),
+                    match c.census {
+                        None => {
+                            "본 리포트 0건이지만 투자의견 원장(센서스) 조회 구간이 이 스냅샷에 없음"
+                                .to_string()
+                        }
+                        Some((from, through)) => format!(
+                            "본 리포트 0건이지만 투자의견 원장이 {from} ~ {through} 만 조회 — 6개월 창 {} ~ {} 를 덮지 못함",
+                            fmt_day(start),
+                            day.previous_session
+                        ),
+                    },
                 )
             }
         }
@@ -653,7 +707,7 @@ fn neglect(coverage: &Input<Coverage>, holdings: &Input<Holdings>, day: Decision
 /// 순매수 streak ≥ 5일 · 실적 서프라이즈".
 fn catalyst(inputs: &Catalyst, day: DecisionDay) -> Reading {
     let window = day.date.checked_sub_days(Days::new(CATALYST_WINDOW_DAYS));
-    let buyback = buyback(&inputs.buybacks, day, window);
+    let buyback = buyback(&inputs.buybacks, day);
     let insider = insider(&inputs.insider, day, window);
     let flow = flow(&inputs.flows, day, window);
     let earnings = earnings(&inputs.earnings, day, window);
@@ -680,11 +734,10 @@ fn incomplete<T>(what: &str, feed: &Feed<T>) -> String {
     )
 }
 
-fn buyback(
-    input: &Input<Feed<Buyback>>,
-    day: DecisionDay,
-    window: Option<NaiveDate>,
-) -> (Verdict, String) {
+/// A direct-acquisition buyback is a catalyst while its acquisition runs
+/// (module doc): the decision date is at or before the stated end, or — no
+/// end stated — within [`BUYBACK_PERIOD_MONTHS`] of the disclosure.
+fn buyback(input: &Input<Feed<Buyback>>, day: DecisionDay) -> (Verdict, String) {
     let decision = day.date;
     let feed = match input {
         Input::Present(feed) => feed,
@@ -695,60 +748,66 @@ fn buyback(
     let mut why = Vec::new();
     for record in feed.records.iter().filter(|r| r.disclosed < decision) {
         let purpose = purpose(&record.purpose);
-        // Reading A: disclosed inside the 60-day window.
-        let in_window = window.is_some_and(|start| record.disclosed >= start);
-        // Reading B: the acquisition period still runs on the decision date.
-        let in_period = match record.acquisition_end {
+        let (end, stated) = match record.acquisition_end {
+            Some(end) => (Some(end), true),
+            None => (
+                record
+                    .disclosed
+                    .checked_add_months(Months::new(BUYBACK_PERIOD_MONTHS)),
+                false,
+            ),
+        };
+        let running = match end {
             Some(end) => Verdict::of(decision <= end),
             None => Verdict::Unknown,
         };
-        let timing = Verdict::of(in_window).agree(in_period);
-        let this = purpose.and(timing);
-        if this != Verdict::NotMet {
-            why.push(format!(
-                "{} 공시 · 목적 {} · 60일 창 {} · 취득 기간 {}",
-                record.disclosed,
-                korean(purpose),
-                if in_window { "안" } else { "밖" },
-                match in_period {
-                    Verdict::Met => "진행 중",
-                    Verdict::NotMet => "종료",
-                    Verdict::Unknown => "종료일 공시 없음",
-                }
-            ));
-        }
-        verdict = verdict.or(this);
+        verdict = verdict.or(purpose.and(running));
+        why.push(format!(
+            "{} 공시 · 목적 {} · 취득 기간 ~{}{} {}",
+            record.disclosed,
+            purpose_words(purpose, &record.purpose),
+            fmt_day(end),
+            if stated {
+                ""
+            } else {
+                "(종료일 미기재 — 공시일 + 3개월)"
+            },
+            match running {
+                Verdict::Met => "진행 중",
+                Verdict::NotMet => "종료",
+                Verdict::Unknown => "날짜 계산 불가",
+            }
+        ));
     }
-    if verdict == Verdict::NotMet && !(covers(feed, window, day) && covers(feed, period_start, day))
-    {
+    if verdict == Verdict::NotMet && !covers(feed, period_start, day) {
         verdict = Verdict::Unknown;
         why.push(incomplete("공시 목록", feed));
     }
     (verdict, why.join("; "))
 }
 
-/// A purpose verdict in words.
-const fn korean(verdict: Verdict) -> &'static str {
+/// A purpose verdict in words, with the purpose as filed.
+fn purpose_words(verdict: Verdict, text: &str) -> String {
     match verdict {
-        Verdict::Met => "주주 목적",
-        Verdict::NotMet => "임직원 인센티브",
-        Verdict::Unknown => "판정 불가(목적 없음 또는 섞임)",
+        Verdict::Met => format!("'{text}'"),
+        Verdict::NotMet => format!("'{text}'(임직원 보상 목적 — 불인정)"),
+        Verdict::Unknown => "미수집(취득 결정 세부를 받지 못함)".to_string(),
     }
 }
 
-/// Incentive purposes are no catalyst; a purpose naming both is undecided.
+/// An incentive purpose is no catalyst, whatever else it names (§3-2); any
+/// other stated purpose is one; a blank purpose was not collected.
 fn purpose(text: &str) -> Verdict {
-    let incentive = INCENTIVE_PURPOSE_KEYWORDS.iter().any(|k| text.contains(k));
-    let shareholder = SHAREHOLDER_PURPOSE_KEYWORDS
-        .iter()
-        .any(|k| text.contains(k));
-    match (incentive, shareholder) {
-        (true, false) => Verdict::NotMet,
-        (false, true) => Verdict::Met,
-        _ => Verdict::Unknown,
+    if text.trim().is_empty() {
+        return Verdict::Unknown;
     }
+    Verdict::of(!INCENTIVE_PURPOSE_KEYWORDS.iter().any(|k| text.contains(k)))
 }
 
+/// Insider net buying = open-market purchases − open-market sales > 0 in the
+/// window (module doc). The reports carry only their dates (DART `elestock`
+/// states a holding change, not its reason): a report in the window leaves the
+/// part open with that named; no report over a complete window is no catalyst.
 fn insider(
     input: &Input<Feed<NaiveDate>>,
     day: DecisionDay,
@@ -759,16 +818,17 @@ fn insider(
         Input::Present(feed) => feed,
         other => return (Verdict::Unknown, other.why().to_string()),
     };
-    let seen = feed
+    let seen: Vec<&NaiveDate> = feed
         .records
         .iter()
         .filter(|day| window.is_some_and(|start| **day >= start) && **day < decision)
-        .count();
-    if seen > 0 {
+        .collect();
+    if let (Some(first), Some(last)) = (seen.first(), seen.last()) {
         (
             Verdict::Unknown,
             format!(
-                "창 안 내부자 보고 {seen}건 — 보유 증감은 거래 사유(장내매수 등)를 말하지 않음"
+                "창 안 임원·주요주주 소유보고 {}건({first} ~ {last}) — 변동 사유별 수량(장내매수·장내매도) 미수집",
+                seen.len()
             ),
         )
     } else if covers(feed, window, day) {
@@ -778,6 +838,8 @@ fn insider(
     }
 }
 
+/// Either side's net buying (shares > 0) on [`FLOW_STREAK_DAYS`] consecutive
+/// sessions, the run counted whole and touching the window (module doc).
 fn flow(
     input: &Input<Feed<FlowDay>>,
     day: DecisionDay,
@@ -792,50 +854,42 @@ fn flow(
         return (Verdict::Unknown, "창을 정할 수 없음".to_string());
     };
     let days: Vec<&FlowDay> = feed.records.iter().filter(|d| d.date < decision).collect();
-    let both = |d: &FlowDay| d.foreign > 0 && d.institution > 0;
-    let foreign = |d: &FlowDay| d.foreign > 0;
-    let institution = |d: &FlowDay| d.institution > 0;
-    let sum = |d: &FlowDay| i128::from(d.foreign) + i128::from(d.institution) > 0;
-    // Met: both sides together for five of the window's own days — every
-    // reading holds then.
-    if longest(&days, start, both, false).0 >= FLOW_STREAK_DAYS {
+    let foreign = longest(&days, start, |d| d.foreign > 0);
+    let institution = longest(&days, start, |d| d.institution > 0);
+    let best = foreign.0.max(institution.0);
+    let lines = format!(
+        "외국인 최장 {}거래일 · 기관 최장 {}거래일",
+        foreign.0, institution.0
+    );
+    if best >= FLOW_STREAK_DAYS {
         return (Verdict::Met, String::new());
     }
-    // Not met: under every reading, every run reaching into the window —
-    // counted whole — is shorter than five, and no run is cut by the start of
-    // the feed.
-    let mut open = false;
-    let mut longest_any = 0;
-    for predicate in [foreign as fn(&FlowDay) -> bool, institution, sum] {
-        let (length, cut) = longest(&days, start, predicate, true);
-        longest_any = longest_any.max(length);
-        open |= cut;
-    }
-    if longest_any < FLOW_STREAK_DAYS && !open && covers(feed, window, day) {
+    if !covers(feed, window, day) {
         return (
-            Verdict::NotMet,
-            format!("가장 긴 한쪽 연속 {longest_any}거래일"),
+            Verdict::Unknown,
+            format!("{} — {lines}", incomplete("수급 이력", feed)),
         );
     }
-    (
-        Verdict::Unknown,
-        if covers(feed, window, day) {
-            format!("한쪽 또는 합 연속 {longest_any}거래일 — \"외국인/기관\" 읽기마다 답이 다름")
-        } else {
-            incomplete("수급 이력", feed)
-        },
-    )
+    if foreign.1 || institution.1 {
+        return (
+            Verdict::Unknown,
+            format!(
+                "수급 이력이 {}부터만 있어 그날 이어지던 연속의 시작을 모름 — {lines}",
+                feed.complete_from
+            ),
+        );
+    }
+    (Verdict::NotMet, lines)
 }
 
-/// The longest run of `predicate` touching `[start, …)`: counting only the
-/// window's own days, or (`whole`) the whole run. `cut` = a run that reaches
-/// the window starts at the first day of the series, so its length there is a
-/// floor.
+/// The longest run of `predicate` with at least one session in `[start, …)`,
+/// counted whole (its sessions before `start` included). `cut` = such a run
+/// shorter than [`FLOW_STREAK_DAYS`] begins at the first session of the
+/// series, so its length is a floor.
 fn longest(
     days: &[&FlowDay],
     start: NaiveDate,
     predicate: impl Fn(&FlowDay) -> bool,
-    whole: bool,
 ) -> (usize, bool) {
     let mut best = 0;
     let mut cut = false;
@@ -846,12 +900,10 @@ fn longest(
             if run == 0 {
                 run_starts_series = index == 0;
             }
-            if whole || day.date >= start {
-                run += 1;
-            }
+            run += 1;
             if day.date >= start {
                 best = best.max(run);
-                cut |= run_starts_series;
+                cut |= run_starts_series && run < FLOW_STREAK_DAYS;
             }
         } else {
             run = 0;
@@ -860,6 +912,9 @@ fn longest(
     (best, cut)
 }
 
+/// A release in the window whose operating income beat the consensus stored
+/// before it by at least [`SURPRISE_MIN_PERCENT`] of the consensus' size
+/// (module doc).
 fn earnings(
     input: &Input<Feed<Release>>,
     day: DecisionDay,
@@ -877,22 +932,29 @@ fn earnings(
         .iter()
         .filter(|r| window.is_some_and(|start| r.date >= start) && r.date < decision)
     {
-        let this = match release.versus_estimate {
-            None => {
+        let this = match (release.operating_income, release.consensus_before) {
+            (_, None) => {
                 why.push(format!(
-                    "{} 발표 — 발표 전에 저장한 추정치 없음",
+                    "{} 발표 — 발표 전에 저장한 영업이익 컨센서스 없음",
                     release.date
                 ));
                 Verdict::Unknown
             }
-            Some(core::cmp::Ordering::Greater) => {
-                why.push(format!(
-                    "{} 발표 — 추정치 상회, 서프라이즈 기준이 정해지지 않음",
-                    release.date
-                ));
+            (None, Some(_)) => {
+                why.push(format!("{} 발표 — 발표 영업이익 미수집", release.date));
                 Verdict::Unknown
             }
-            Some(_) => Verdict::NotMet,
+            (Some(actual), Some(consensus)) => {
+                let (a, c) = (i128::from(actual), i128::from(consensus));
+                // (a − c) / |c| ≥ 10/100 ⟺ 100·(a − c) ≥ 10·|c|, and a beat
+                // (a > c) when the consensus is 0.
+                let met = a > c && 100 * (a - c) >= SURPRISE_MIN_PERCENT * c.abs();
+                why.push(format!(
+                    "{} 발표 — 영업이익 {actual} vs 컨센서스 {consensus}",
+                    release.date
+                ));
+                Verdict::of(met)
+            }
         };
         verdict = verdict.or(this);
     }
