@@ -16,7 +16,7 @@ use stock_provider::kis::fields::{QUOTE_FIELDS, index_of};
 use stock_provider::kis::frame::{KisQuoteFrame, KisRecord, SessionClock, parse_frame};
 use stock_provider::quote::{
     CanonicalQuote, Level, QuoteCheckpoint, QuoteQuality, QuoteQualityKind, SPREAD_BASIS,
-    SPREAD_BPS_SCALE, Side, Venue, normalize,
+    SPREAD_BPS_SCALE, Side, Venue, normalize, normalize_trade_top,
 };
 
 const SESSION_MIDNIGHT_NS: i64 = 1_789_916_400_000_000_000;
@@ -590,4 +590,70 @@ fn the_stated_totals_ride_on_the_quote_and_old_checkpoints_still_load() {
             .with_totals(Some(negative), None)
             .is_err()
     );
+}
+
+/// FIX-1021 §2-5: a name the collector carries on the trade feed alone takes its top of book
+/// from the print — `BIDP1`/`BIDP_RSQN1`, `ASKP1`/`ASKP_RSQN1` — as a one-level quote under the
+/// book's own rules; a zero size is an absent side, and a malformed book column refuses the top
+/// of book, never the print.
+#[test]
+fn a_trade_print_carries_its_top_of_book() {
+    let line = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/feed/kis_h0stcnt0_5.txt"),
+    )
+    .expect("fixture")
+    .lines()
+    .map(str::trim)
+    .find(|line| !line.is_empty() && !line.starts_with('#'))
+    .expect("a trade line")
+    .to_string();
+    // 09:30:00 print received at 09:30:01.
+    let clock = SessionClock::new(SESSION_MIDNIGHT_NS, SESSION_MIDNIGHT_NS + 34_201 * NS)
+        .expect("clock");
+    let trade = |line: &str| match parse_frame(line, clock).expect("parses").pop() {
+        Some(KisRecord::Trade(frame)) => *frame,
+        other => panic!("expected a trade, got {other:?}"),
+    };
+    let frame = trade(&line);
+    let quote = normalize_trade_top(&frame, &krx(), SESSION_MIDNIGHT_NS + 34_202 * NS, SLA_NS)
+        .expect("a top of book");
+    assert_eq!(
+        quote.bid(),
+        Some(Level::new(won(70_000), won(980)).expect("bid"))
+    );
+    assert_eq!(
+        quote.ask(),
+        Some(Level::new(won(70_010), won(1_200)).expect("ask"))
+    );
+    assert_eq!(quote.depth().len(), 1);
+    assert_eq!(quote.quality().kind(), QuoteQualityKind::Normal);
+    assert_eq!(quote.pit(), frame.pit());
+
+    let mut fields: Vec<String> = line
+        .splitn(4, '|')
+        .nth(3)
+        .expect("payload")
+        .split('^')
+        .map(str::to_string)
+        .collect();
+    let ask_size = index_of(&stock_provider::kis::fields::TRADE_FIELDS, "ASKP_RSQN1");
+    fields[ask_size] = "0".to_string();
+    let one_sided = trade(&format!("0|H0STCNT0|1|{}", fields.join("^")));
+    let quote = normalize_trade_top(
+        &one_sided,
+        &krx(),
+        SESSION_MIDNIGHT_NS + 34_202 * NS,
+        SLA_NS,
+    )
+    .expect("a top of book");
+    assert_eq!(quote.ask(), None, "a zero size is no liquidity");
+    assert_eq!(quote.quality().kind(), QuoteQualityKind::OneSided);
+    fields[ask_size] = "x".to_string();
+    let malformed = trade(&format!("0|H0STCNT0|1|{}", fields.join("^")));
+    assert!(
+        malformed.top_of_book().is_err(),
+        "the book column refuses the top of book"
+    );
+    assert_eq!(malformed.price(), frame.price(), "never the print");
 }

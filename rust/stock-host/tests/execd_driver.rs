@@ -2168,9 +2168,9 @@ fn only_the_reconcile_scope_is_restated_and_new_risk_needs_it() {
 }
 
 /// Lead 46 2026-10-13 B: with more due pairs than one tick's budget, a
-/// candidate the runner is deciding now (`PENDING_ENTRY`) is answered first
-/// whatever its place in pair order, then positions, orders and ready
-/// candidates, and the rest round-robin from the market's cursor — the rest
+/// working order (`PENDING_ORDER`) is answered first
+/// whatever its place in pair order, as positions and ready candidates are
+/// before the rest, which go round-robin from the market's cursor — the rest
 /// all get their turn. A demand-only pair of a market out of session leaves
 /// the scope (a pair watched outright stays), from `RECONCILE_PRE_OPEN_NS`
 /// before the open it is back. Each pair answered again states how long it
@@ -2195,7 +2195,7 @@ fn the_reconcile_order_puts_the_deciding_candidate_first_and_skips_closed_market
     demand.push((
         ACCOUNT.to_string(),
         InstrumentId::new(deciding).unwrap(),
-        ReconcileTier::Entry,
+        ReconcileTier::PendingOrder,
     ));
     assert_eq!(driver.set_demand_tiered(demand), 21);
     let first = rig.tick(&mut driver, sec(2));

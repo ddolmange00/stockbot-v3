@@ -16,13 +16,26 @@
 //!
 //! # The limit is wire subscriptions
 //!
-//! KIS caps **subscriptions**, and one KR instrument is three of them
-//! (`H0STCNT0` + `H0NXCNT0` + `H0STASP0`); a US one is two. The allocator's
+//! KIS caps **subscriptions**, and one KR instrument can be three of them
+//! (`H0STCNT0` + `H0NXCNT0` + `H0STASP0`); a US one two or three. The allocator's
 //! `limit` is therefore in wire units, and [`HotSet::apply`] fills each
 //! [`Demand::weight`](stock_feed::alloc::Demand::weight) from
 //! [`HotConfig::subscriptions_for`] rather than trusting the caller — the cost
-//! is a property of the instrument and this config, not of whoever raised the
-//! demand. Every successful cycle then re-checks
+//! is a property of the instrument, this config and whether the instrument is
+//! held, not of whoever raised the demand.
+//!
+//! # The book is for held names (FIX-1021 §2-5)
+//!
+//! Under [`BookFeed::Held`] (the collector's) only an instrument with an
+//! `OPEN_POSITION` claim takes the book feed (`H0STASP0` ten levels,
+//! `HDFSASP0` level 1): every other instrument rides the trade feed alone,
+//! whose every print carries the best bid and ask with their sizes
+//! (`stock_provider::kis::fields` `ASKP1`/`BIDP1`/`ASKP_RSQN1`/`BIDP_RSQN1`,
+//! `PBID`/`PASK`/`VBID`/`VASK`) — the pipeline's top of book for it
+//! (`crate::pipeline`, "Top of book from the trade feed"). One unit a name
+//! instead of two: 40 subscriptions × 2 keys hold up to 80 names.
+//! [`HotSet::book_symbols`] names the instruments the book is granted to, so
+//! the pipeline keeps one source of the book per name. Every successful cycle then re-checks
 //! `targets.len() <= limit` at runtime: if that ever fails the diff is refused
 //! here instead of being discovered as a KIS refusal with capital unwatched.
 //!
@@ -57,7 +70,7 @@ use std::sync::Arc;
 use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
 use stock_feed::IdScheme;
-use stock_feed::alloc::{Allocation, Allocator, CapacityBreach, Demand};
+use stock_feed::alloc::{Allocation, Allocator, CapacityBreach, Demand, DemandReason};
 use stock_provider::kis::symbols::to_kis_us;
 use stock_symbol::CanonicalId;
 use stock_symbol::resolver::Resolver;
@@ -140,6 +153,18 @@ impl UsVenue {
     }
 }
 
+/// Which instruments take the book feed (`H0STASP0` / `HDFSASP0`) beside their
+/// trade feed (module doc, "The book is for held names").
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum BookFeed {
+    /// None.
+    Off,
+    /// An instrument with an `OPEN_POSITION` claim only (the collector's).
+    Held,
+    /// Every instrument (an operator's symbol list).
+    Every,
+}
+
 /// How an instrument becomes a set of KIS feeds.
 #[derive(Clone, Debug)]
 pub struct HotConfig {
@@ -158,8 +183,9 @@ pub struct HotConfig {
     /// and a US instrument costs one feed less (owner decision 2026-09-29: 13 → 20 instruments
     /// with the book on). The desk's day-market view reads it through the live view instead.
     pub include_day_market: bool,
-    /// Also hold the book: `H0STASP0` (KRX, ten levels) or `HDFSASP0` (US, level 1).
-    pub include_quote: bool,
+    /// Which instruments also hold the book: `H0STASP0` (KRX, ten levels) or
+    /// `HDFSASP0` (US, level 1).
+    pub book: BookFeed,
     /// Venue per US instrument, keyed by the **provider ticker**. A US
     /// instrument absent from this map is refused rather than guessed — the
     /// wrong venue letter subscribes to another listing.
@@ -174,17 +200,13 @@ pub struct HotConfig {
 }
 
 impl HotConfig {
-    /// KR defaults: trade on both venues, book **off**.
-    ///
-    /// `H0STASP0` costs a third of every instrument's wire budget and its
-    /// consumers (execution limit placement, the desk book widget) are not
-    /// wired yet, so it is opt-in until something reads it.
+    /// KR defaults: trade on both venues, book **off** (opt-in with `book`).
     pub fn kr() -> HotConfig {
         HotConfig {
             market: MarketId::Kr,
             include_nxt: true,
             include_day_market: false,
-            include_quote: false,
+            book: BookFeed::Off,
             us_venues: BTreeMap::new(),
             provider_id: PROVIDER_ID.to_string(),
             resolver: None,
@@ -192,15 +214,15 @@ impl HotConfig {
     }
 
     /// US defaults: the two overseas trade feeds, book **off**. The book is
-    /// `HDFSASP0` (level 1, free for US listings), opt-in with `include_quote`
-    /// for the same wire-budget reason as the KRX book; it takes the
-    /// `D<venue><symbol>` key only — the `R` day-market key has no book.
+    /// `HDFSASP0` (level 1, free for US listings), opt-in with `book` as the
+    /// KRX book is; it takes the `D<venue><symbol>` key only — the `R`
+    /// day-market key has no book.
     pub fn us(us_venues: BTreeMap<String, UsVenue>) -> HotConfig {
         HotConfig {
             market: MarketId::Us,
             include_nxt: false,
             include_day_market: true,
-            include_quote: false,
+            book: BookFeed::Off,
             us_venues,
             provider_id: PROVIDER_ID.to_string(),
             resolver: None,
@@ -285,6 +307,23 @@ impl HotConfig {
         }
     }
 
+    /// The provider ticker as the wire keys spell it: trimmed, upper case.
+    fn wire_code(&self, instrument_id: &InstrumentId, at_ns: i64) -> Result<String, StreamError> {
+        Ok(self
+            .provider_symbol(instrument_id, at_ns)?
+            .trim()
+            .to_ascii_uppercase())
+    }
+
+    /// Whether an instrument (`held` = it has an `OPEN_POSITION` claim) takes the book.
+    pub const fn takes_book(&self, held: bool) -> bool {
+        match self.book {
+            BookFeed::Off => false,
+            BookFeed::Held => held,
+            BookFeed::Every => true,
+        }
+    }
+
     /// The feeds one instrument needs.
     ///
     /// Follows the identity validation of the Python reference implementation, widened to KRX alphanumeric codes:
@@ -292,18 +331,18 @@ impl HotConfig {
     /// and must have a known venue. Anything else is
     /// [`StreamError::UnsupportedTarget`], never a best guess.
     ///
-    /// `at_ns` is the instant the mapping has to hold at. It is unused without a
-    /// resolver (the id is already the ticker) and decides which ticker a
-    /// renamed instrument subscribes under with one.
+    /// `held` = the instrument has an `OPEN_POSITION` claim, which decides the
+    /// book under [`BookFeed::Held`]. `at_ns` is the instant the mapping has to
+    /// hold at. It is unused without a resolver (the id is already the ticker)
+    /// and decides which ticker a renamed instrument subscribes under with one.
     pub fn subscriptions_for(
         &self,
         instrument_id: &InstrumentId,
+        held: bool,
         at_ns: i64,
     ) -> Result<Vec<Subscription>, StreamError> {
-        let code = self
-            .provider_symbol(instrument_id, at_ns)?
-            .trim()
-            .to_ascii_uppercase();
+        let code = self.wire_code(instrument_id, at_ns)?;
+        let book = self.takes_book(held);
         match self.market {
             MarketId::Kr => {
                 if !is_krx_short_code(&code) {
@@ -318,7 +357,7 @@ impl HotConfig {
                 if self.include_nxt {
                     out.push(Subscription::new(TR_NXT_TRADE, &code)?);
                 }
-                if self.include_quote {
+                if book {
                     out.push(Subscription::new(TR_KRX_QUOTE, &code)?);
                 }
                 Ok(out)
@@ -350,7 +389,7 @@ impl HotConfig {
                         format!("R{}{wire}", venue.day_code()),
                     )?);
                 }
-                if self.include_quote {
+                if book {
                     out.push(Subscription::new(TR_OVERSEAS_QUOTE, &realtime_key)?);
                 }
                 Ok(out)
@@ -399,9 +438,12 @@ pub struct HotSet {
     allocator: Allocator,
     config: HotConfig,
     targets: BTreeSet<Subscription>,
-    /// Instruments granted in the last cycle, with the instant it ran at.
-    granted: Vec<InstrumentId>,
+    /// Instruments granted in the last cycle (each with whether it is held:
+    /// an `OPEN_POSITION` claim), with the instant it ran at.
+    granted: Vec<(InstrumentId, bool)>,
     granted_at_ns: i64,
+    /// Provider tickers granted the book feed in the last cycle ([`HotSet::book_symbols`]).
+    book_symbols: BTreeSet<String>,
     /// Instruments whose feed KIS refused, held out of the allocation until
     /// the instant, with the refused feed — [`HotSet::hold_refused`].
     refused: BTreeMap<String, (i64, Subscription)>,
@@ -424,6 +466,7 @@ impl HotSet {
             targets: BTreeSet::new(),
             granted: Vec::new(),
             granted_at_ns: 0,
+            book_symbols: BTreeSet::new(),
             refused: BTreeMap::new(),
             owners: BTreeMap::new(),
         })
@@ -490,9 +533,9 @@ impl HotSet {
         until_ns: i64,
     ) -> Option<InstrumentId> {
         let at_ns = self.granted_at_ns;
-        let instrument = self.granted.iter().find(|instrument| {
+        let (instrument, _) = self.granted.iter().find(|(instrument, held)| {
             self.config
-                .subscriptions_for(instrument, at_ns)
+                .subscriptions_for(instrument, *held, at_ns)
                 .is_ok_and(|feeds| feeds.contains(subscription))
         })?;
         let instrument = instrument.clone();
@@ -539,6 +582,13 @@ impl HotSet {
         let mut priced = Vec::with_capacity(demands.len());
         let mut unsupported = Vec::new();
         self.refused.retain(|_, (until_ns, _)| *until_ns > now_ns);
+        // The book is a held instrument's (module doc): its every demand is
+        // priced with it, so the instrument has one weight.
+        let held: BTreeSet<&str> = demands
+            .iter()
+            .filter(|demand| demand.reason == DemandReason::OpenPosition)
+            .map(|demand| demand.instrument_id.as_str())
+            .collect();
         for demand in demands {
             if let Some((until_ns, feed)) = self.refused.get(demand.instrument_id.as_str()) {
                 unsupported.push(UnsupportedDemand {
@@ -550,7 +600,11 @@ impl HotSet {
                 });
                 continue;
             }
-            match self.config.subscriptions_for(&demand.instrument_id, now_ns) {
+            let is_held = held.contains(demand.instrument_id.as_str());
+            match self
+                .config
+                .subscriptions_for(&demand.instrument_id, is_held, now_ns)
+            {
                 Ok(feeds) => {
                     let weight =
                         u16::try_from(feeds.len()).map_err(|_| StreamError::UnsupportedTarget {
@@ -591,15 +645,25 @@ impl HotSet {
         let allocation = trial.allocate(&priced, now_ns)?;
 
         let mut wanted: BTreeSet<Subscription> = BTreeSet::new();
+        let mut granted = Vec::with_capacity(allocation.subscribed.len());
+        let mut book_symbols = BTreeSet::new();
         for subscription in &allocation.subscribed {
-            for feed in self
-                .config
-                .subscriptions_for(&subscription.instrument_id, now_ns)?
+            let is_held = subscription.reasons.contains(&DemandReason::OpenPosition);
+            for feed in
+                self.config
+                    .subscriptions_for(&subscription.instrument_id, is_held, now_ns)?
             {
                 self.owners
                     .insert(feed.clone(), subscription.instrument_id.clone());
                 wanted.insert(feed);
             }
+            if self.config.takes_book(is_held) {
+                book_symbols.insert(
+                    self.config
+                        .wire_code(&subscription.instrument_id, now_ns)?,
+                );
+            }
+            granted.push((subscription.instrument_id.clone(), is_held));
         }
 
         // Runtime, not debug: this is the invariant the provider enforces, and
@@ -614,12 +678,9 @@ impl HotSet {
             });
         }
         self.allocator = trial;
-        self.granted = allocation
-            .subscribed
-            .iter()
-            .map(|subscription| subscription.instrument_id.clone())
-            .collect();
+        self.granted = granted;
         self.granted_at_ns = now_ns;
+        self.book_symbols = book_symbols;
 
         let added: Vec<Subscription> = wanted.difference(&self.targets).cloned().collect();
         let removed: Vec<Subscription> = self.targets.difference(&wanted).cloned().collect();
@@ -642,6 +703,14 @@ impl HotSet {
             unsupported,
             allocation,
         })
+    }
+
+    /// The provider tickers (trimmed, upper case — the trade frames' spelling)
+    /// granted the book feed in the last cycle (module doc, "The book is for
+    /// held names"): every other subscribed instrument's top of book is its
+    /// trade feed's.
+    pub fn book_symbols(&self) -> &BTreeSet<String> {
+        &self.book_symbols
     }
 
     /// The instrument a wire feed this set asked for carries (SB-47).

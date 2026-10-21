@@ -441,10 +441,6 @@ pub const RECONCILE_PRE_OPEN_NS: i64 = 10 * 60 * 1_000_000_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ReconcileTier {
-    /// A candidate the runner is deciding now — armed, at its trigger, or a
-    /// trigger it just refused (`PENDING_ENTRY`): its entry waits on this
-    /// answer, so it goes first.
-    Entry,
     /// A position: the runner's (`OPEN_POSITION`), the venue's book, or a
     /// pair something moved and that was not restated since.
     Held,

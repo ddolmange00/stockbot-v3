@@ -115,6 +115,10 @@ const T_PRICE: usize = index_of(&TRADE_FIELDS, "STCK_PRPR");
 const T_TRADE_VOLUME: usize = index_of(&TRADE_FIELDS, "CNTG_VOL");
 const T_ACC_VOLUME: usize = index_of(&TRADE_FIELDS, "ACML_VOL");
 const T_SIDE: usize = index_of(&TRADE_FIELDS, "CCLD_DVSN");
+const T_ASK1: usize = index_of(&TRADE_FIELDS, "ASKP1");
+const T_BID1: usize = index_of(&TRADE_FIELDS, "BIDP1");
+const T_ASK1_SIZE: usize = index_of(&TRADE_FIELDS, "ASKP_RSQN1");
+const T_BID1_SIZE: usize = index_of(&TRADE_FIELDS, "BIDP_RSQN1");
 
 // --- H0NXCNT0 column indices, derived by name at compile time --------------
 const N_SYMBOL: usize = index_of(&NXT_TRADE_FIELDS, "MKSC_SHRN_ISCD");
@@ -134,6 +138,10 @@ const O_LOCAL_TIME: usize = index_of(&OVERSEAS_TRADE_FIELDS, "XHMS");
 const O_LAST: usize = index_of(&OVERSEAS_TRADE_FIELDS, "LAST");
 const O_TRADE_VOLUME: usize = index_of(&OVERSEAS_TRADE_FIELDS, "EVOL");
 const O_ACC_VOLUME: usize = index_of(&OVERSEAS_TRADE_FIELDS, "TVOL");
+const O_BID: usize = index_of(&OVERSEAS_TRADE_FIELDS, "PBID");
+const O_ASK: usize = index_of(&OVERSEAS_TRADE_FIELDS, "PASK");
+const O_BID_SIZE: usize = index_of(&OVERSEAS_TRADE_FIELDS, "VBID");
+const O_ASK_SIZE: usize = index_of(&OVERSEAS_TRADE_FIELDS, "VASK");
 
 // --- HDFSASP0 column indices, derived by name at compile time --------------
 const OQ_SYMBOL: usize = index_of(&OVERSEAS_QUOTE_FIELDS, "symb");
@@ -437,6 +445,31 @@ impl KisTradeFrame {
         self.side
     }
 
+    /// The best bid and ask the print carries, `(bid, ask)`: `BIDP1`/`BIDP_RSQN1` and
+    /// `ASKP1`/`ASKP_RSQN1`, as published (a `0` is padding — [`crate::quote`] decides).
+    /// Read from [`raw`](Self::raw) when asked, so a malformed book column refuses this top of
+    /// book and never the print.
+    pub fn top_of_book(&self) -> Result<(RawLevel, RawLevel), ProviderError> {
+        let column = |index: usize, name: &str| {
+            let raw = self.raw.get(index).ok_or_else(|| ProviderError::Malformed {
+                tr: TRADE_TR_ID.to_string(),
+                field: name.to_string(),
+                reason: "the column is absent".to_string(),
+            })?;
+            fixed(TRADE_TR_ID, name, raw.trim(), SignPolicy::NonNegative)
+        };
+        Ok((
+            RawLevel {
+                price: column(T_BID1, "BIDP1")?,
+                size: column(T_BID1_SIZE, "BIDP_RSQN1")?,
+            },
+            RawLevel {
+                price: column(T_ASK1, "ASKP1")?,
+                size: column(T_ASK1_SIZE, "ASKP_RSQN1")?,
+            },
+        ))
+    }
+
     /// The three stream clocks.
     pub const fn pit(&self) -> StreamPit {
         self.pit
@@ -665,6 +698,32 @@ impl OverseasTradeFrame {
     /// `TVOL` — session cumulative volume.
     pub const fn accumulated_volume(&self) -> Fixed {
         self.accumulated_volume
+    }
+
+    /// The best bid and ask the print carries, `(bid, ask)`: `PBID`/`VBID` and `PASK`/`VASK`,
+    /// prices at [`OverseasTradeFrame::price_scale`], sizes counts, as published (a `0` size is
+    /// padding — [`crate::quote`] decides). Read from [`raw`](Self::raw) when asked, so a
+    /// malformed book column refuses this top of book and never the print.
+    pub fn top_of_book(&self) -> Result<(RawLevel, RawLevel), ProviderError> {
+        let tr = OVERSEAS_TRADE_TR_ID;
+        let column = |index: usize, name: &str, scale: u8| {
+            let raw = self.raw.get(index).ok_or_else(|| ProviderError::Malformed {
+                tr: tr.to_string(),
+                field: name.to_string(),
+                reason: "the column is absent".to_string(),
+            })?;
+            decimal(tr, name, raw, scale)
+        };
+        Ok((
+            RawLevel {
+                price: column(O_BID, "PBID", self.price_scale)?,
+                size: column(O_BID_SIZE, "VBID", 0)?,
+            },
+            RawLevel {
+                price: column(O_ASK, "PASK", self.price_scale)?,
+                size: column(O_ASK_SIZE, "VASK", 0)?,
+            },
+        ))
     }
 
     /// The three stream clocks. `occurred_at_ns` is `XHMS` composed with the

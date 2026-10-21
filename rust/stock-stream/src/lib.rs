@@ -23,7 +23,6 @@
 //! | [`vi`] | [`stock_lake`] | (the polled KRX VI state of the runner's KR instruments, `vi_state.v2`) |
 //! | [`nxt`] | [`stock_lake`] | (the REST tape's KR NXT pre-/after-market minutes of the lots and working orders, `bars_nxt`) |
 //! | [`held_lane`] | [`tape`], [`stock_lake`] | (the extended-session minutes of the lots and working orders of a market whose window is not open: `bars_rest_ext`, `bars_nxt`) |
-//! | [`pending_book`] | [`tape`] · [`quotes`] | (REST books of the runner's pending entries the socket does not carry) |
 //! | [`schedule`] | [`stock_data::calendar`] | which market session is live, in its own zone |
 //! | [`live`] | [`stock_data::calendar`] · [`tape`] | (the desk's live view: `ui_demand.v1` in, `live_view.v2` cache out) |
 //! | [`collector`] | all of the above | (the supervised multi-market, multi-day run) |
@@ -83,7 +82,6 @@ pub mod large_prints;
 pub mod live;
 pub mod nxt;
 pub mod overseas_index;
-pub mod pending_book;
 pub mod pipeline;
 pub mod placement;
 pub mod public_http;

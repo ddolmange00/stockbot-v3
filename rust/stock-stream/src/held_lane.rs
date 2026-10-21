@@ -259,7 +259,6 @@ pub fn held_targets(
             ws_held: false,
             book_due: false,
             held_due: true,
-            imminent: false,
         });
     }
     (targets, unsupported.len())
@@ -1123,7 +1122,6 @@ mod tests {
                 ws_held: false,
                 book_due: false,
                 held_due: true,
-                imminent: false,
             }],
             demand: DemandStanding::Fresh,
             ..HeldLaneInput::default()

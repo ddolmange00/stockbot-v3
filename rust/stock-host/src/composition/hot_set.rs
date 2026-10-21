@@ -11,80 +11,52 @@
 //!
 //! | runner fact | demand | why |
 //! |---|---|---|
-//! | a lot that is not `CLOSED`, holding shares (or `UNKNOWN_RECOVERY`) | `OPEN_POSITION` | capital at risk |
+//! | a lot that is not `CLOSED`, holding shares (or `UNKNOWN_RECOVERY`) | `OPEN_POSITION` | capital at risk; the only claim the ten-level book is subscribed for (`stock_stream::hot`, "The book is for held names") |
 //! | a lot holding nothing while its entry works | `PENDING_ORDER` | an order waiting for a fill |
 //! | a candidate whose entry is `ORDER_PENDING` | `PENDING_ORDER` | the same, before its lot is seen (an `ACTIVE` entry is its lot's claim) |
-//! | a `SCENARIO_READY` candidate whose entry is being decided (below) | `PENDING_ENTRY` | the planner sizes its entry only on a book at most `quote_max_age_ns` (30 s) old |
-//! | a person's `NEW_ENTRY` or `ADD` the runner has not placed yet (§9-3; audit #4 HIGH-1, 10-15) | `PENDING_ENTRY` (`HUMAN_MANUAL`'s, tier `SCENARIO_READY` at proximity 0) | the commit admits a buy only on the instrument's fresh `MATCHED` broker truth, which execd reconciles for a HOT pair: the order waits for it within its TTL ([`person_entries`]) |
-//! | any other `SCENARIO_READY` candidate whose package takes a starter on its pair (`plan.rs` `plans_starter` and `takes_starter`: a setup package's line-cross pair), KR and US, while its freshest close is in that starter's band below `E` (`plan::starter_band_bp`, `swing_ladder::decide_starter_band` — lead 6e D9 2026-10-14 [U]) | `STARTER_ENTRY` | the runner may place its starter at any tick before a trigger, on the price of the socket's prints — a name off the socket has none (SB-47; KR too, lead 46 2026-10-13 decision h); one out of its band (or with no close) is a near candidate like any other, so far breakouts no longer outrank the pullbacks near their line |
-//! | any other candidate `SCENARIO_READY` or `OBSERVING` | `ENTRY_NEAR_CANDIDATE` | its trigger, and before that its scenario, are read off completed intraday bars (`discovery.rs`: the latest `entry.trigger_tf` close) |
+//! | a person's `NEW_ENTRY` or `ADD` the runner has not placed yet (§9-3; audit #4 HIGH-1, 10-15) | `PENDING_ORDER` (`HUMAN_MANUAL`'s) | an order about to be placed: the commit admits a buy only on the instrument's fresh `MATCHED` broker truth, which execd reconciles for a HOT pair, working orders before every candidate ([`person_entries`]) |
+//! | any other candidate `SCENARIO_READY` or `OBSERVING` | `ENTRY_NEAR_CANDIDATE` | its entry rests at `E`: what matters is how near the price is ([`candidate_entry`]) |
 //!
 //! `DISCOVERED` candidates are not HOT: they move on the next view of any
 //! timeframe. Nothing else is — a general candidate is WARM (`STRATEGY.md` §9).
 //!
-//! # Pending entries
+//! # Distance to the line (FIX-1021 §2-5, 정민님 2026-10-21)
 //!
-//! The scan steps a ready candidate's entry at every view (each minute of the
-//! tape), not only at its trigger timeframe's close: the trigger's volume
-//! terms (`tick_rvol`, the session turnover) move every minute, and a refused
-//! trigger is released to `WATCH` and triggers again on the next view. Measured
-//! on 2026-09-30: every entry intent of the day came from three instruments
-//! re-triggering about every 60 s, spread evenly over the minutes of each
-//! quarter hour. So the entry is decided at any minute, and the book it is
-//! sized on has to be fresh at any minute — which the socket gives and a
-//! quarter-hourly REST book does not.
+//! The entry is a limit resting at `E`, so the socket goes to the names whose
+//! price is near it: the held names and the working orders, then every
+//! candidate by `|price − E| / ATR` ascending, and no candidate farther than
+//! one ATR (`stock_stream::hot_demand` "Within reach of the socket": REST only,
+//! no socket). Each candidate entry states, when all three are known:
 //!
-//! The price alone does not say which candidate is about to trigger: on
-//! 2026-09-29/30 about 60 of the ~80 ready candidates closed every quarter
-//! hour at or above their trigger, waiting on volume. What does say it is the
-//! entry FSM itself, so a ready candidate is `PENDING_ENTRY` when
+//! * `E` — a `SCENARIO_READY` candidate's frozen entry
+//!   (`scenario.coordinates().entry()`); an `OBSERVING` one has no scenario
+//!   yet, so the entry line its judged day published for its pair (the line
+//!   its scenario will freeze, [`CandidateHints::setup_line`]);
+//! * the price — the freshest completed close the runner holds: its minute
+//!   tape's `M1`, else its package's price lane (`entry.price_timeframe()`),
+//!   else (an `OBSERVING` candidate only) the latest daily close
+//!   (`Runner::bars().latest_completed`);
+//! * the ATR — the instrument's latest `HEALTHY` `FEATURE.atr_14`
+//!   ([`CandidateHints::atr`], `Runner::demand_hints`).
 //!
-//! * its entry is `ARMED` (the arm guard held: price over the trigger and the
-//!   volume band) or `TRIGGERED` (being planned), or
-//! * its record's revision moved since the publisher's last build while it
-//!   stayed `SCENARIO_READY` — on such a record only an entry move bumps the
-//!   revision (an arm, a trigger, a release after a refused plan, a disarm),
-//!   so it went through an arm or a trigger since — and from then on, while
-//!   its entry is `WATCH`, for one width of its package's `entry.trigger_tf`
-//!   (`stock_data::resample::fixed_width_ns`: the trigger bar that let it arm
-//!   stands that long). A trigger timeframe without a fixed width (`D1`,
-//!   `W1`) holds nothing: only `ARMED`/`TRIGGERED` count.
+//! The distance is `distance_atr_milli` (thousandths of an ATR); one input
+//! missing leaves it absent and says which ([`HotDemandEntry::proximity_cause`]
+//! — `NO_LINE`, `NO_CLOSE`, `NO_ATR`), and such a claim ranks after every one
+//! that states a distance and takes no socket. The collector's allocator ranks
+//! a candidate's claims by `HotDemandEntry::urgency` — the readiness tier
+//! (`SCENARIO_READY`, whose order rests, before `OBSERVING`), then the
+//! distance, then the capital rank of its pair (`setup_priority`), then the
+//! FIFO below, then the instrument id: a deterministic order — with a margin
+//! of 0.05 ATR that keeps an incumbent's subscription until a challenger is
+//! clearly nearer. Lots state none: a protective claim already outranks every
+//! candidate.
 //!
-//! The memory is the publisher's ([`PendingMemory`]); a restarted publisher
-//! knows only the `ARMED`/`TRIGGERED` ones until the next move. A cold
-//! `WATCH` candidate that arms and triggers in one step cannot be told in
-//! advance: its first trigger is decided on whatever book its tier holds, and
-//! its re-trigger a minute later on the socket's.
-//!
-//! # Precedence inside a rank
-//!
-//! Every candidate entry states its readiness tier (`priority`:
-//! `SCENARIO_READY` before `OBSERVING`) and, when both are known, how far the
-//! latest completed bar of its package's `entry.trigger_tf` closed from the
-//! scenario's frozen trigger (`distance_bp`, absolute basis points of that
-//! close); a `PENDING_ENTRY` states the same two. The collector's allocator
-//! ranks a rank's claims on the two before
-//! their FIFO (`HotDemandEntry::urgency`), with a margin that keeps an
-//! incumbent's subscription until a challenger is clearly nearer. An
-//! `OBSERVING` candidate has no trigger yet: its distance is absent, never
-//! guessed, and it queues behind every observing candidate that has one.
-//! Lots state neither: a protective claim already outranks every candidate.
-//!
-//! ## Band and capital order (lead 46, 2026-10-12)
-//!
-//! Inside a tier the order is: the band (the line within one ATR of the latest
-//! close — [`BAND_NEAR`] — before a farther one), then the capital order of
-//! the candidate's pair (`setup_priority` `rank`, the S1 selection grade
-//! first, as the planner reads it), then the distance. On 2026-10-12 all
-//! 1,691 candidates were discovered in one tick after the close, none had a
-//! trigger, and the FIFO's equal instants left the code order: the 20 US
-//! socket instruments were AA … ADSK. So an `OBSERVING` setup candidate also
-//! states its distance — to the entry line its judged day published (the line
-//! its scenario will freeze), from the latest completed trigger-timeframe
-//! close, else the latest daily close — and every candidate of a setup
-//! package states its capital rank ([`Runner::demand_hints`]). The ATR is
-//! the instrument's latest `HEALTHY` `FEATURE.atr_14`; without it, or
-//! without a distance, the band is absent and ranks after both.
+//! The entry state machine's movement no longer claims anything: the
+//! `PENDING_ENTRY` class (an armed or triggered candidate, or one whose record
+//! moved within a trigger bar) measured 219 of 555 claims on 2026-10-21 and
+//! took 60 of the 64 candidate slots while 38 names within 0.1 ATR of `E` sat
+//! on REST; it is gone, and so is `STARTER_ENTRY`, a claim class that outranked
+//! the distance the same way.
 //!
 //! # The FIFO inside a rank
 //!
@@ -115,7 +87,7 @@
 //! a trading claim (never degraded, never a breach): nearest first, at most
 //! [`SETUP_WATCH_K`] per market for both sources together, and none for a name
 //! another claim already holds. Their minutes come mostly from the REST tape's
-//! tail.
+//! tail; past one ATR of their entry they take no socket either.
 //!
 //! # Writing
 //!
@@ -128,7 +100,6 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use stock_data::resample::fixed_width_ns;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::candidate::CandidateState;
 use stock_domain::entry::EntryState;
@@ -212,10 +183,10 @@ pub fn watch_entries(
     out
 }
 
-/// The `PENDING_ENTRY` claims of a person's orders the runner has not placed yet (module doc;
-/// `plan/impl/STAGE-BOUNDARIES.md` §9-3, audit #4 HIGH-1 10-15): one per instrument of `claims`
-/// ([`Runner::human_claims`]), `HUMAN_MANUAL`'s, tier `SCENARIO_READY` at proximity 0 — the
-/// order is decided at its own price now, so no candidate of the tier is nearer — raised when
+/// The claims of a person's orders the runner has not placed yet (module doc;
+/// `plan/impl/STAGE-BOUNDARIES.md` §9-3, audit #4 HIGH-1 10-15): one `PENDING_ORDER` per
+/// instrument of `claims` ([`Runner::human_claims`]), `HUMAN_MANUAL`'s — an order about to be
+/// placed, which execd reconciles with the working orders, ahead of every candidate — raised when
 /// the publisher first saw it (`first_seen`, updated here: an instrument no longer claimed is
 /// forgotten).
 pub fn person_entries(
@@ -229,14 +200,14 @@ pub fn person_entries(
         .map(|(instrument, market)| HotDemandEntry {
             market: *market,
             instrument_id: instrument.clone(),
-            reason: DemandReason::PendingEntry,
+            reason: DemandReason::PendingOrder,
             strategy_id: Some(super::human::HUMAN_MANUAL.to_owned()),
             requested_at_ns: *first_seen.entry(instrument.clone()).or_insert(at_ns),
-            priority: Some(PRIORITY_SCENARIO_READY),
+            priority: None,
             distance_bp: None,
             band: None,
             setup_rank: None,
-            distance_atr_milli: Some(0),
+            distance_atr_milli: None,
             proximity_cause: None,
             watch_source: None,
         })
@@ -247,7 +218,7 @@ pub fn person_entries(
 pub const BUILD_INTERVAL_NS: i64 = 1_000_000_000;
 
 /// What the runner knows of one candidate beside its record (module doc,
-/// "Band and capital order"; [`Runner::demand_hints`]).
+/// "Distance to the line"; [`Runner::demand_hints`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CandidateHints {
     /// The instrument's latest `HEALTHY` ATR, in price units.
@@ -257,30 +228,9 @@ pub struct CandidateHints {
     /// The entry line the judged day published for the candidate's pair.
     pub setup_line: Option<Price>,
     /// The band (bp of `E`) of the starter the candidate's package takes on its
-    /// pair, KR or US (module doc, `STARTER_ENTRY`); `None` = no starter.
+    /// pair; `None` = no starter. Not read here since FIX-1021 §2-5: a starter
+    /// is no claim class, its candidate ranks by its distance like any other.
     pub starter: Option<u32>,
-}
-
-/// Lead 6e D9 (2026-10-14) [U]: a ready candidate takes the `STARTER_ENTRY` slot only while
-/// `close` is in its starter's band — below `E` within `band_bp`, the planner's own test
-/// (`swing_ladder::decide_starter_band`); out of it, crossed, or with no close it does not.
-fn starter_in_band(record: &CandidateRecord, close: Option<Price>, band_bp: u32) -> bool {
-    let (Some(close), Some(entry)) = (
-        close,
-        record
-            .scenario()
-            .map(|scenario| scenario.coordinates().entry()),
-    ) else {
-        return false;
-    };
-    close.scale() == entry.scale()
-        && stock_strategy::swing_ladder::decide_starter_band(
-            i128::from(close.raw()),
-            i128::from(entry.raw()),
-            stock_strategy::swing_ladder::ApproachSide::Below,
-            band_bp,
-        )
-        .eligible
 }
 
 /// [`BAND_NEAR`] when `close` is within `atr` of `line`, [`BAND_FAR`]
@@ -310,6 +260,76 @@ fn to_f64(price: Price) -> f64 {
     stock_data::bar::to_f64(price)
 }
 
+/// Absolute distance from `close` to `trigger` in basis points of `close`,
+/// saturated at `u32::MAX`; `None` for a non-positive close.
+pub fn distance_bp(close: Price, trigger: Price) -> Option<u32> {
+    let scale = close.scale().max(trigger.scale());
+    let lift = |price: Price| -> Option<i128> {
+        let factor = 10_i128.checked_pow(u32::from(scale - price.scale()))?;
+        i128::from(price.raw()).checked_mul(factor)
+    };
+    let (close, trigger) = (lift(close)?, lift(trigger)?);
+    if close <= 0 {
+        return None;
+    }
+    let bp = (trigger - close).abs().checked_mul(10_000)? / close;
+    Some(u32::try_from(bp).unwrap_or(u32::MAX))
+}
+
+/// Where one candidate stands against its line (module doc, "Distance to the
+/// line"): its readiness tier, its line `E` and the freshest close the runner
+/// holds. A claim that states no precedence (a working order) has none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Proximity {
+    /// [`PRIORITY_SCENARIO_READY`] or [`PRIORITY_OBSERVING`].
+    pub tier: Option<u8>,
+    /// `E`: the frozen entry, or the published setup line.
+    pub line: Option<Price>,
+    /// The freshest completed close.
+    pub close: Option<Price>,
+}
+
+/// One candidate's entry in the document (module doc, "Distance to the
+/// line"): its distance to `E` in ATR (and in bp, and its band, for the
+/// record), or which input is missing, and its capital rank — all only for a
+/// claim that states a tier.
+pub fn candidate_entry(
+    market: MarketId,
+    instrument_id: String,
+    strategy_id: String,
+    reason: DemandReason,
+    requested_at_ns: i64,
+    proximity: Proximity,
+    hints: &CandidateHints,
+) -> HotDemandEntry {
+    let Proximity { tier, line, close } = proximity;
+    let measured = close.zip(line).filter(|_| tier.is_some());
+    let distance_atr_milli = measured.and_then(|(close, line)| atr_milli(close, line, hints.atr));
+    // A candidate's absent proximity says which input is missing (module doc).
+    let proximity_cause = tier
+        .filter(|_| distance_atr_milli.is_none())
+        .map(|_| match (line, close) {
+            (None, _) => "NO_LINE",
+            (_, None) => "NO_CLOSE",
+            _ => "NO_ATR",
+        })
+        .map(str::to_owned);
+    HotDemandEntry {
+        market,
+        instrument_id,
+        reason,
+        strategy_id: Some(strategy_id),
+        requested_at_ns,
+        priority: tier,
+        distance_bp: measured.and_then(|(close, line)| distance_bp(close, line)),
+        band: measured.and_then(|(close, line)| band_of(close, line, hints.atr)),
+        setup_rank: tier.and(hints.setup_rank),
+        distance_atr_milli,
+        proximity_cause,
+        watch_source: None,
+    }
+}
+
 /// The demand at one instant. Pure: the same runner state and the same
 /// first-seen memory give the same document.
 ///
@@ -330,108 +350,32 @@ pub fn demand(
         &|_| CandidateHints::default(),
         at_ns,
         first_seen,
-        &mut PendingMemory::default(),
         &[],
     )
 }
 
-/// What the publisher remembers of each `SCENARIO_READY` candidate between
-/// two builds (module doc, "Pending entries"): the record revision it last
-/// saw and the last instant the candidate was pending.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PendingMemory {
-    seen: BTreeMap<String, PendingSeen>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct PendingSeen {
-    revision: u32,
-    pending_at_ns: Option<i64>,
-}
-
-impl PendingMemory {
-    /// Whether a ready candidate at `entry` and `revision` is pending at
-    /// `at_ns`, remembering what was seen for the next build into `next`.
-    /// `hold_ns` is the width of its package's trigger timeframe, `None`
-    /// when that has no fixed width.
-    fn judge(
-        &self,
-        next: &mut BTreeMap<String, PendingSeen>,
-        candidate: &str,
-        entry: Option<EntryState>,
-        revision: u32,
-        hold_ns: Option<i64>,
-        at_ns: i64,
-    ) -> bool {
-        let previous = self.seen.get(candidate);
-        let moved = previous.is_some_and(|seen| seen.revision != revision);
-        let now = matches!(entry, Some(EntryState::Armed | EntryState::Triggered)) || moved;
-        let pending_at_ns = if now {
-            Some(at_ns)
-        } else {
-            previous.and_then(|seen| seen.pending_at_ns)
-        };
-        next.insert(
-            candidate.to_string(),
-            PendingSeen {
-                revision,
-                pending_at_ns,
-            },
-        );
-        now || matches!(
-            (hold_ns, pending_at_ns),
-            (Some(hold), Some(since)) if at_ns.saturating_sub(since) < hold
-        )
-    }
-}
-
-/// Absolute distance from `close` to `trigger` in basis points of `close`,
-/// saturated at `u32::MAX`; `None` for a non-positive close.
-pub fn distance_bp(close: Price, trigger: Price) -> Option<u32> {
-    let scale = close.scale().max(trigger.scale());
-    let lift = |price: Price| -> Option<i128> {
-        let factor = 10_i128.checked_pow(u32::from(scale - price.scale()))?;
-        i128::from(price.raw()).checked_mul(factor)
-    };
-    let (close, trigger) = (lift(close)?, lift(trigger)?);
-    if close <= 0 {
-        return None;
-    }
-    let bp = (trigger - close).abs().checked_mul(10_000)? / close;
-    Some(u32::try_from(bp).unwrap_or(u32::MAX))
-}
-
-/// [`demand`] with each candidate's precedence (module doc, "Precedence
-/// inside a rank", "Band and capital order") and the publisher's memory of
-/// pending entries (module doc, "Pending entries"):
-/// `trigger_close(instrument, timeframe)` is the close of the latest
-/// completed bar of that lane, when the runner holds one; `hints(record)`
-/// what the runner knows of the candidate beside its record.
+/// [`demand`] with each candidate's distance to its line (module doc,
+/// "Distance to the line"): `latest_close(instrument, timeframe)` is the close
+/// of the latest completed bar of that lane, when the runner holds one;
+/// `hints(record)` what the runner knows of the candidate beside its record.
 #[allow(clippy::too_many_arguments)]
 pub fn demand_with(
     scan: &ScanRuntime,
     manage: &ManageRuntime,
     market_of: &dyn Fn(&str) -> Option<MarketId>,
-    trigger_close: &dyn Fn(&str, Timeframe) -> Option<Price>,
+    latest_close: &dyn Fn(&str, Timeframe) -> Option<Price>,
     hints: &dyn Fn(&CandidateRecord) -> CandidateHints,
     at_ns: i64,
     first_seen: &mut BTreeMap<(String, &'static str), i64>,
-    pending: &mut PendingMemory,
     watch: &[WatchClaim],
 ) -> (Vec<HotDemandEntry>, Vec<UnplacedDemand>) {
-    let mut pending_seen: BTreeMap<String, PendingSeen> = BTreeMap::new();
-    let triggers: BTreeMap<&str, (Timeframe, Timeframe)> = scan
+    // The price conditions' timeframe of each package (STR-32 WP2: `entry.price_tf`, else
+    // `trigger_tf`), KR and US alike (SB-47): the close a distance is measured from when the
+    // minute tape has none.
+    let price_lanes: BTreeMap<&str, Timeframe> = scan
         .stepping_packages()
-        // The price conditions' timeframe (STR-32 WP2: `entry.price_tf`,
-        // else `trigger_tf`): the close a distance is measured from and the
-        // bar a pending entry is held for.
-        .map(|(strategy, ir)| (strategy, (ir.entry.price_timeframe(), ir.entry.trigger_tf)))
+        .map(|(strategy, ir)| (strategy, ir.entry.price_timeframe()))
         .collect();
-    // The lane a candidate's price conditions read: its price TF in KR and the US alike
-    // (SB-47). One rule for the pending-entry hold and the distance below.
-    let price_lane = |strategy: &str, _instrument: &str| -> Option<Timeframe> {
-        triggers.get(strategy).map(|&(price, _)| price)
-    };
     let mut entries = Vec::new();
     let mut unplaced = Vec::new();
     let mut seen_now: BTreeMap<(String, &'static str), i64> = BTreeMap::new();
@@ -477,19 +421,17 @@ pub fn demand_with(
         if lots.contains(record.id().instrument_id()) {
             continue;
         }
-        let known = hints(record);
         let instrument = record.id().instrument_id().to_string();
-        let tf = price_lane(record.id().strategy_id(), &instrument);
+        let lane = price_lanes.get(record.id().strategy_id()).copied();
         // The freshest completed close the runner holds (HOT proximity A-1 2, lead 46 2026-10-13):
         // the minute tape's, else the price lane's, else — for an observing candidate — the
-        // daily's. The price lane alone moved the distance only at its own close (M15 for a US
-        // package until SB-47).
-        let freshest = |instrument: &str, daily: bool| {
-            trigger_close(instrument, Timeframe::M1)
-                .or_else(|| tf.and_then(|tf| trigger_close(instrument, tf)))
+        // daily's.
+        let freshest = |daily: bool| {
+            latest_close(&instrument, Timeframe::M1)
+                .or_else(|| lane.and_then(|lane| latest_close(&instrument, lane)))
                 .or_else(|| {
                     if daily {
-                        trigger_close(instrument, Timeframe::D1)
+                        latest_close(&instrument, Timeframe::D1)
                     } else {
                         None
                     }
@@ -500,71 +442,33 @@ pub fn demand_with(
             // Its position is the lot's claim, stated above.
             (_, Some(EntryState::Active)) => continue,
             (_, Some(EntryState::OrderPending)) => DemandReason::PendingOrder,
-            (CandidateState::ScenarioReady, entry) => {
-                let hold_ns = price_lane(record.id().strategy_id(), record.id().instrument_id())
-                    .and_then(fixed_width_ns);
-                if pending.judge(
-                    &mut pending_seen,
-                    record.id().as_str(),
-                    entry,
-                    record.revision(),
-                    hold_ns,
-                    at_ns,
-                ) {
-                    DemandReason::PendingEntry
-                } else if known.starter.is_some_and(|band_bp| {
-                    starter_in_band(record, freshest(&instrument, false), band_bp)
-                }) {
-                    DemandReason::StarterEntry
-                } else {
-                    DemandReason::EntryNearCandidate
-                }
+            (CandidateState::ScenarioReady | CandidateState::Observing, _) => {
+                DemandReason::EntryNearCandidate
             }
-            (CandidateState::Observing, _) => DemandReason::EntryNearCandidate,
         };
         let requested_at_ns = match (record.order(), record.observing_at_ns()) {
             (Some(order), _) if reason == DemandReason::PendingOrder => order.at_ns,
             (_, Some(observing)) => observing,
             _ => record.created().decision_at_ns(),
         };
-        let (priority, line, close) = match (reason, record.state()) {
-            (
-                DemandReason::EntryNearCandidate
-                | DemandReason::PendingEntry
-                | DemandReason::StarterEntry,
-                CandidateState::ScenarioReady,
-            ) => (
-                Some(PRIORITY_SCENARIO_READY),
-                record
+        let known = hints(record);
+        let proximity = match (reason, record.state()) {
+            (DemandReason::EntryNearCandidate, CandidateState::ScenarioReady) => Proximity {
+                tier: Some(PRIORITY_SCENARIO_READY),
+                line: record
                     .scenario()
                     .map(|scenario| scenario.coordinates().entry()),
-                freshest(&instrument, false),
-            ),
-            // No trigger yet: the line its judged day published, from the
-            // freshest close, else the latest daily close (module doc, "Band
-            // and capital order").
-            (DemandReason::EntryNearCandidate, _) => (
-                Some(PRIORITY_OBSERVING),
-                known.setup_line,
-                freshest(&instrument, true),
-            ),
-            _ => (None, None, None),
+                close: freshest(false),
+            },
+            // No scenario yet: the line its judged day published, from the freshest close,
+            // else the latest daily close (module doc, "Distance to the line").
+            (DemandReason::EntryNearCandidate, _) => Proximity {
+                tier: Some(PRIORITY_OBSERVING),
+                line: known.setup_line,
+                close: freshest(true),
+            },
+            _ => Proximity::default(),
         };
-        let measured = close.zip(line);
-        let distance = measured.and_then(|(close, line)| distance_bp(close, line));
-        let band = measured.and_then(|(close, line)| band_of(close, line, known.atr));
-        let distance_atr_milli =
-            measured.and_then(|(close, line)| atr_milli(close, line, known.atr));
-        // A candidate's absent proximity says which input is missing (module doc).
-        let proximity_cause = priority
-            .filter(|_| distance_atr_milli.is_none())
-            .map(|_| match (line, close) {
-                (None, _) => "NO_LINE",
-                (_, None) => "NO_CLOSE",
-                _ => "NO_ATR",
-            })
-            .map(str::to_owned);
-        let setup_rank = priority.and(known.setup_rank);
         let Some(market) = market_of(&instrument) else {
             unplaced.push(UnplacedDemand {
                 instrument_id: instrument,
@@ -574,22 +478,16 @@ pub fn demand_with(
             });
             continue;
         };
-        entries.push(HotDemandEntry {
+        entries.push(candidate_entry(
             market,
-            instrument_id: instrument,
+            instrument,
+            record.id().strategy_id().to_string(),
             reason,
-            strategy_id: Some(record.id().strategy_id().to_string()),
             requested_at_ns,
-            priority,
-            distance_bp: distance,
-            band,
-            setup_rank,
-            distance_atr_milli,
-            proximity_cause,
-            watch_source: None,
-        });
+            proximity,
+            &known,
+        ));
     }
-    pending.seen = pending_seen;
     // The watch list (module doc): nearest first, K per market, none another claim holds.
     let held: std::collections::BTreeSet<String> = entries
         .iter()
@@ -606,7 +504,6 @@ pub struct HotSetPublisher {
     first_seen: BTreeMap<(String, &'static str), i64>,
     /// When each instrument of a person's unplaced order was first claimed ([`person_entries`]).
     person_seen: BTreeMap<String, i64>,
-    pending: PendingMemory,
     built_at_ns: Option<i64>,
     written: Option<HotDemandDocument>,
     last_error: Option<String>,
@@ -621,7 +518,6 @@ impl HotSetPublisher {
             producer: producer.into(),
             first_seen: BTreeMap::new(),
             person_seen: BTreeMap::new(),
-            pending: PendingMemory::default(),
             built_at_ns: None,
             written: None,
             last_error: None,
@@ -641,7 +537,7 @@ impl HotSetPublisher {
         }
         self.built_at_ns = Some(now_ns);
         let market_of = |instrument: &str| runner.instrument_market(instrument);
-        let trigger_close = |instrument: &str, timeframe: Timeframe| {
+        let latest_close = |instrument: &str, timeframe: Timeframe| {
             runner
                 .bars()
                 .latest_completed(instrument, timeframe)
@@ -653,13 +549,14 @@ impl HotSetPublisher {
             runner.scan(),
             runner.manage(),
             &market_of,
-            &trigger_close,
+            &latest_close,
             &hints,
             now_ns,
             &mut self.first_seen,
-            &mut self.pending,
             &watch,
         );
+        // A person's order on a name a lot or a candidate already claims is one claim more of
+        // the same instrument: the allocator merges them, the strongest rank wins.
         entries.extend(person_entries(
             runner.human_claims(),
             now_ns,
@@ -791,60 +688,286 @@ mod tests {
         assert_eq!(distance_bp(price(0, 0), price(1, 0)), None);
     }
 
-    /// Module doc, "Pending entries": `ARMED`/`TRIGGERED` are pending at
-    /// once; a `WATCH` record is pending only after its revision moved under
-    /// the publisher's eyes, and then for one hold width; a first sight never
-    /// counts as a move; without a hold width only the move's own build
-    /// counts.
-    #[test]
-    fn a_ready_candidate_is_pending_while_armed_and_one_hold_after_a_move() {
-        const MIN: i64 = 60_000_000_000;
-        let hold = Some(15 * MIN);
-        let mut memory = PendingMemory::default();
-        let mut step = |entry: EntryState, revision: u32, hold: Option<i64>, at: i64| {
-            let mut next = BTreeMap::new();
-            let pending = memory.judge(&mut next, "C", Some(entry), revision, hold, at);
-            memory.seen = next;
-            pending
-        };
-        assert!(
-            !step(EntryState::Watch, 3, hold, 0),
-            "first sight is no move"
-        );
-        assert!(!step(EntryState::Watch, 3, hold, MIN));
-        assert!(step(EntryState::Armed, 4, hold, 2 * MIN), "armed");
-        assert!(
-            step(EntryState::Watch, 5, hold, 3 * MIN),
-            "disarmed: a move"
-        );
-        assert!(
-            step(EntryState::Watch, 5, hold, 17 * MIN),
-            "inside the hold"
-        );
-        assert!(
-            !step(EntryState::Watch, 5, hold, 18 * MIN),
-            "the hold ran out"
-        );
-        assert!(
-            step(EntryState::Triggered, 6, hold, 19 * MIN),
-            "being planned"
-        );
-        assert!(
-            step(EntryState::Watch, 9, None, 20 * MIN),
-            "released: the move's build"
-        );
-        assert!(
-            !step(EntryState::Watch, 9, None, 20 * MIN + 1),
-            "no hold width"
-        );
+    /// `E` = 10,000 won and an ATR of 200 won: a ready candidate whose close is `milli`
+    /// thousandths of an ATR above `E`.
+    fn ready(id: String, milli: i64) -> HotDemandEntry {
+        candidate_entry(
+            MarketId::Kr,
+            id,
+            "S03S_SWING_PULLBACK".to_owned(),
+            DemandReason::EntryNearCandidate,
+            1,
+            Proximity {
+                tier: Some(PRIORITY_SCENARIO_READY),
+                line: Some(price(10_000, 0)),
+                close: Some(price(10_000 + milli / 5, 0)),
+            },
+            &CandidateHints {
+                atr: Some(200.0),
+                ..CandidateHints::default()
+            },
+        )
+    }
 
-        let mut fresh = PendingMemory::default();
-        let mut next = BTreeMap::new();
+    /// A held lot's claim, as `demand_with` states it.
+    fn held(id: String) -> HotDemandEntry {
+        HotDemandEntry {
+            market: MarketId::Kr,
+            instrument_id: id,
+            reason: DemandReason::OpenPosition,
+            strategy_id: Some("S03S_SWING_PULLBACK".to_owned()),
+            requested_at_ns: 1,
+            priority: None,
+            distance_bp: None,
+            band: None,
+            setup_rank: None,
+            distance_atr_milli: None,
+            proximity_cause: None,
+            watch_source: None,
+        }
+    }
+
+    /// The collector's HOT set over two keys (80 units), the book on for held names.
+    fn socket() -> stock_stream::hot::HotSet {
+        stock_stream::hot::HotSet::new(
+            stock_stream::collector::collector_hot_config(MarketId::Kr, true, &BTreeMap::new()),
+            80,
+            60_000_000_000,
+        )
+        .expect("hot set")
+        .with_hysteresis(stock_stream::hot_demand::URGENCY_HYSTERESIS)
+    }
+
+    fn subscribed(update: &stock_stream::hot::HotUpdate) -> Vec<String> {
+        update
+            .allocation
+            .subscribed
+            .iter()
+            .map(|subscription| subscription.instrument_id.as_str().to_owned())
+            .collect()
+    }
+
+    /// FIX-1021 A7 (10-21 KR: 555 claims on ~403 names, 80 wire units): 400 candidates of which
+    /// 60 are within one ATR of `E`, and 5 held names. The socket carries the 5 held names on book
+    /// + trade (two units each) and the 60 within one ATR on the trade feed alone (one unit each)
+    /// — 70 units; none beyond one ATR, those REST only. With 100 within one ATR the 70 nearest
+    /// fill the 80 units exactly.
+    #[test]
+    fn the_socket_is_the_held_names_then_the_nearest_within_one_atr() {
+        let build = |within: i64| -> Vec<HotDemandEntry> {
+            let mut entries: Vec<HotDemandEntry> =
+                (0..5).map(|i| held(format!("{:06}", 900_000 + i))).collect();
+            entries.extend((0..400_i64).map(|i| {
+                let milli = if i < within {
+                    10 + i * 980 / within
+                } else {
+                    1_050 + i * 10
+                };
+                ready(format!("{:06}", 100_000 + i), milli)
+            }));
+            entries
+        };
+        let document = HotDemandDocument::new(2, "runner", build(60), vec![]);
         assert!(
-            fresh.judge(&mut next, "D", Some(EntryState::Armed), 1, hold, 0),
-            "a restarted publisher still knows an armed entry"
+            document
+                .entries
+                .iter()
+                .filter(|entry| entry.reason == DemandReason::EntryNearCandidate)
+                .all(|entry| entry.distance_atr_milli.is_some()),
+            "every candidate states its distance"
         );
-        fresh.seen = next;
-        assert_eq!(fresh.seen.len(), 1);
+        let demands = document.demands(MarketId::Kr).expect("demands");
+        let mut hot = socket();
+        let update = hot.apply(&demands, 3).expect("allocation");
+        let granted = subscribed(&update);
+        assert_eq!(granted.len(), 65, "{granted:?}");
+        assert_eq!(update.wire_units(), 70);
+        let books: Vec<&str> = update
+            .targets
+            .iter()
+            .filter(|feed| feed.tr_id == stock_stream::hot::TR_KRX_QUOTE)
+            .map(|feed| feed.tr_key.as_str())
+            .collect();
+        assert_eq!(
+            books,
+            ["900000", "900001", "900002", "900003", "900004"],
+            "the book for the held names only"
+        );
+        assert!(
+            granted
+                .iter()
+                .filter(|id| id.starts_with('1'))
+                .all(|id| id.as_str() < "100060"),
+            "none beyond one ATR: {granted:?}"
+        );
+        assert_eq!(update.allocation.rest_only.len(), 340);
+        assert!(update.allocation.rejected.is_empty());
+        assert!(update.allocation.degraded.is_empty());
+
+        let document = HotDemandDocument::new(2, "runner", build(100), vec![]);
+        let mut hot = socket();
+        let update = hot
+            .apply(&document.demands(MarketId::Kr).expect("demands"), 3)
+            .expect("allocation");
+        assert_eq!(update.wire_units(), 80);
+        let nearest: Vec<String> = (0..70).map(|i| format!("{:06}", 100_000 + i)).collect();
+        let mut candidates: Vec<String> = subscribed(&update)
+            .into_iter()
+            .filter(|id| id.starts_with('1'))
+            .collect();
+        candidates.sort();
+        assert_eq!(candidates, nearest, "the 70 nearest");
+        assert_eq!(update.allocation.rest_only.len(), 300);
+    }
+
+    /// A name moving from 1.2 ATR to 0.4 ATR of `E` takes the slot of the farthest one on a full
+    /// socket; at 1.2 ATR it was REST only. The tiebreak is deterministic: at one distance the
+    /// FIFO, then the instrument id.
+    #[test]
+    fn a_name_coming_within_reach_takes_the_slot_of_the_farthest() {
+        let full = |mover: i64| -> Vec<HotDemandEntry> {
+            let mut entries: Vec<HotDemandEntry> =
+                (0..5).map(|i| held(format!("{:06}", 900_000 + i))).collect();
+            // 70 in the band, 0.10 … 0.79 ATR: the socket is full.
+            entries.extend((0..70_i64).map(|i| ready(format!("{:06}", 100_000 + i), 100 + i * 10)));
+            entries.push(ready("200000".to_owned(), mover));
+            entries
+        };
+        let mut hot = socket();
+        let far = HotDemandDocument::new(2, "runner", full(1_200), vec![]);
+        let update = hot
+            .apply(&far.demands(MarketId::Kr).expect("demands"), 3)
+            .expect("allocation");
+        assert_eq!(update.wire_units(), 80);
+        assert_eq!(
+            update
+                .allocation
+                .rest_only
+                .iter()
+                .map(|id| id.as_str())
+                .collect::<Vec<_>>(),
+            ["200000"]
+        );
+        let near = HotDemandDocument::new(4, "runner", full(400), vec![]);
+        let update = hot
+            .apply(&near.demands(MarketId::Kr).expect("demands"), 5)
+            .expect("allocation");
+        let granted = subscribed(&update);
+        assert!(granted.contains(&"200000".to_owned()), "{granted:?}");
+        assert!(!granted.contains(&"100069".to_owned()), "the farthest gives way");
+        assert_eq!(
+            update
+                .removed
+                .iter()
+                .map(|feed| feed.tr_key.as_str())
+                .collect::<Vec<_>>(),
+            ["100069"]
+        );
+        assert_eq!(update.wire_units(), 80);
+
+        // Two at one distance: the earlier claim, then the lower id.
+        let twins = |first: i64| {
+            let mut a = ready("300001".to_owned(), 500);
+            let mut b = ready("300000".to_owned(), 500);
+            a.requested_at_ns = first;
+            b.requested_at_ns = 1;
+            [a.urgency(), b.urgency()]
+        };
+        let [a, b] = twins(1);
+        assert_eq!(a, b, "the same word: the FIFO and then the id decide");
+    }
+
+    /// A candidate's distance is `|close − E| / ATR` in thousandths, from the price lane's close;
+    /// one missing input leaves it absent and says which; an observing candidate measures from
+    /// its published line; a working order states none.
+    #[test]
+    fn a_candidate_states_its_distance_to_its_line_or_what_is_missing() {
+        let hints = CandidateHints {
+            atr: Some(200.0),
+            setup_rank: Some(3),
+            ..CandidateHints::default()
+        };
+        let at = |tier, line: Option<i64>, close: Option<i64>, hints: &CandidateHints| {
+            candidate_entry(
+                MarketId::Kr,
+                "005930".to_owned(),
+                "S03S_SWING_PULLBACK".to_owned(),
+                DemandReason::EntryNearCandidate,
+                1,
+                Proximity {
+                    tier,
+                    line: line.map(|raw| price(raw, 0)),
+                    close: close.map(|raw| price(raw, 0)),
+                },
+                hints,
+            )
+        };
+        let entry = at(
+            Some(PRIORITY_SCENARIO_READY),
+            Some(10_000),
+            Some(9_920),
+            &hints,
+        );
+        assert_eq!(entry.distance_atr_milli, Some(400));
+        assert_eq!(entry.band, Some(BAND_NEAR));
+        assert_eq!(entry.setup_rank, Some(3));
+        assert!(entry.socket(), "0.4 ATR: on the socket");
+        let far = at(Some(PRIORITY_OBSERVING), Some(10_000), Some(10_240), &hints);
+        assert_eq!(
+            (far.distance_atr_milli, far.priority),
+            (Some(1_200), Some(PRIORITY_OBSERVING))
+        );
+        assert!(!far.socket(), "1.2 ATR: REST only");
+        for (entry, cause) in [
+            (
+                at(Some(PRIORITY_SCENARIO_READY), None, Some(9_920), &hints),
+                "NO_LINE",
+            ),
+            (
+                at(Some(PRIORITY_SCENARIO_READY), Some(10_000), None, &hints),
+                "NO_CLOSE",
+            ),
+            (
+                at(
+                    Some(PRIORITY_SCENARIO_READY),
+                    Some(10_000),
+                    Some(9_920),
+                    &CandidateHints::default(),
+                ),
+                "NO_ATR",
+            ),
+        ] {
+            assert_eq!(entry.distance_atr_milli, None);
+            assert_eq!(entry.proximity_cause.as_deref(), Some(cause));
+            assert!(!entry.socket(), "{cause}: an unknown distance is not within reach");
+        }
+        let order = at(None, Some(10_000), Some(9_920), &hints);
+        assert_eq!(
+            (
+                order.distance_atr_milli,
+                order.proximity_cause,
+                order.setup_rank
+            ),
+            (None, None, None)
+        );
+    }
+
+    /// A person's order the runner has not placed yet is a working order's claim — `HUMAN_MANUAL`'s,
+    /// on the socket whatever its distance — raised when first seen and forgotten once gone.
+    #[test]
+    fn a_persons_unplaced_order_is_claimed_as_a_working_order() {
+        let mut seen = BTreeMap::new();
+        let claims: BTreeMap<String, MarketId> = [("005930".to_owned(), MarketId::Kr)].into();
+        let first = person_entries(&claims, 5, &mut seen);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].reason, DemandReason::PendingOrder);
+        assert_eq!(
+            first[0].strategy_id.as_deref(),
+            Some(super::super::human::HUMAN_MANUAL)
+        );
+        assert!(first[0].socket());
+        assert_eq!(person_entries(&claims, 9, &mut seen)[0].requested_at_ns, 5);
+        assert!(person_entries(&BTreeMap::new(), 10, &mut seen).is_empty());
+        assert!(seen.is_empty());
     }
 }

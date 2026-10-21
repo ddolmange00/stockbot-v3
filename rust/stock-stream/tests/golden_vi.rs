@@ -401,6 +401,7 @@ fn demand(id: &str, reason: DemandReason, urgency: u64, at: i64) -> Demand {
         requested_at_ns: at,
         weight: 1,
         urgency,
+        socket: true,
     }
 }
 
@@ -449,10 +450,21 @@ fn vi_targets_are_the_kr_lots_orders_and_ready_candidates() {
         demand("000800", DemandReason::OpenPosition, NO_URGENCY, SECOND),
         // A second claim of a lot already listed.
         demand("000300", DemandReason::PendingOrder, NO_URGENCY, SECOND),
+        // FIX-1021 §2-5: a ready candidate 1.5 ATR from its line has no socket, and is swept
+        // after the nearer ones — the socket's distance order — not left out.
+        Demand {
+            socket: false,
+            ..demand(
+                "000900",
+                DemandReason::EntryNearCandidate,
+                ready(1_500),
+                SECOND / 2,
+            )
+        },
     ];
     assert_eq!(
         vi_targets(MarketId::Kr, &demands, &[7]),
-        ["000300", "000400", "000500", "000100"]
+        ["000300", "000400", "000500", "000100", "000900"]
     );
     assert!(vi_targets(MarketId::Us, &demands, &[]).is_empty());
 }
