@@ -2318,7 +2318,8 @@ export type RuntimeRequest =
   | { kind: 'gates'; market: RuntimeMarket }
   | { kind: 'measure'; market: RuntimeMarket }
   | { kind: 'portfolioRisk'; market: RuntimeMarket }
-  | { kind: 'scenarioBoard'; market: RuntimeMarket }
+  /** `rows: 'LOT'` = 로트만(자동매매 보유 표 — 열린 시나리오 전부를 받지 않음). */
+  | { kind: 'scenarioBoard'; market: RuntimeMarket; rows?: 'LOT' }
   | { kind: 'setupPerformance'; market: RuntimeMarket; period: ReviewPeriod };
 
 export function runtimePath(req: RuntimeRequest): string {
@@ -2354,7 +2355,7 @@ export function runtimePath(req: RuntimeRequest): string {
     case 'portfolioRisk':
       return `/api/v1/runtime/portfolio-risk?${new URLSearchParams({ market: req.market })}`;
     case 'scenarioBoard':
-      return `/api/v1/runtime/scenario-board?${new URLSearchParams({ market: req.market })}`;
+      return `/api/v1/runtime/scenario-board?${new URLSearchParams({ market: req.market, ...(req.rows ? { rows: req.rows } : {}) })}`;
     case 'setupPerformance':
       return `/api/v1/runtime/setup-performance?${new URLSearchParams({ market: req.market, period: req.period })}`;
   }

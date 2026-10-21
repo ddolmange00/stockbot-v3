@@ -6,6 +6,8 @@
  * - 가격 · 상태 · 거리 · 만료는 서버 값 그대로. 화면은 한 줄 가격 사다리에 놓을 뿐이고 조건 판정 · 등급을 만들지 않는다.
  * - 값이 없으면 null + `<칸>_blank_reason`. 다음 조건 한 줄은 생산자가 없어 서버 `gaps` 에만 있다(화면에 없음).
  * - 로트의 TP1 guard(절반 손절선 · 수량)와 TP1 · TP2 선은 보유 행(position_row)과 같은 모양(runtime.ts parseTp1Guard · parseTpLines).
+ * - 아직 체결 전인 로트(`held = false`)는 진입 지정가까지의 거리(`entry_distance` — 서버가 러너 후보 거리와 같은 식으로 잰 bp)를 싣는다.
+ *   보유 로트 · 옛 서버는 null(사유는 `entry_distance_blank_reason`). `?rows=LOT` = 로트만(자동매매 보유 표).
  */
 import { boolOrNull, has, intOrNull, list, num, obj, oneOf, opt, parseEnvelope, str, strOrNull, timeOrNull, type Envelope, type Obj } from './guard';
 import { decimal, decimalOrNull, parseTp1Guard, parseTpLines, parseZoneBand, type Tp1Guard, type TpLines, type ZoneBand } from './runtime';
@@ -64,6 +66,9 @@ export interface BoardLot extends BoardCommon {
   zone: { support: ZoneBand | null; watch: ZoneBand | null; touched: boolean | null; rev: number | null } | null;
   zone_blank_reason: string | null;
   legs: BoardLeg[];
+  /** 체결 전 로트의 진입 지정가까지 거리(서버 bp — 지정가 − 기준가, 기준가 대비). 보유 로트 · 옛 서버 = null. */
+  entry_distance: { price: string; distance_bp: number; basis: string | null } | null;
+  entry_distance_blank_reason: string | null;
   tp1_guard: Tp1Guard | null;
   tp1_guard_blank_reason: string | null;
   tp_lines: TpLines | null;
@@ -156,6 +161,18 @@ function row(value: unknown, path: string): BoardRow {
         generation: num(has(l, 'generation', p), `${p}.generation`),
       };
     }),
+    entry_distance: (() => {
+      const v = opt(o, 'entry_distance') ?? null;
+      if (v === null) return null;
+      const ep = `${path}.entry_distance`;
+      const d = obj(v, ep);
+      return {
+        price: decimal(has(d, 'price', ep), `${ep}.price`),
+        distance_bp: num(has(d, 'distance_bp', ep), `${ep}.distance_bp`),
+        basis: strOrNull(opt(d, 'basis') ?? null, `${ep}.basis`),
+      };
+    })(),
+    entry_distance_blank_reason: strOrNull(opt(o, 'entry_distance_blank_reason') ?? null, `${path}.entry_distance_blank_reason`),
     tp1_guard: parseTp1Guard(opt(o, 'tp1_guard'), `${path}.tp1_guard`),
     tp1_guard_blank_reason: strOrNull(opt(o, 'tp1_guard_blank_reason') ?? null, `${path}.tp1_guard_blank_reason`),
     tp_lines: parseTpLines(opt(o, 'tp_lines'), `${path}.tp_lines`),

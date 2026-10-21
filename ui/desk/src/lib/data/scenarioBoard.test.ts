@@ -37,6 +37,22 @@ describe('ui.scenario_board.v1', () => {
     expect(lot.kind === 'LOT' && lot.tp_lines).toMatchObject({ state: 'Set', tp1: '219500', tp2: '226000', covers_lot: false });
     expect(bare.kind === 'LOT' && bare.tp1_guard).toMatchObject({ qty: '15', line: '71000', order: null });
     expect(bare.kind === 'LOT' && bare.tp1_guard?.order_blank_reason).toContain('이탈 전');
+    // 보유 로트의 진입까지 거리 — 없음 + 서버 사유(체결 전 로트만 싣는다).
+    expect(lot.kind === 'LOT' && lot.entry_distance).toBeNull();
+    expect(lot.kind === 'LOT' && lot.entry_distance_blank_reason).toContain('체결 전 로트만');
+  });
+
+  it('체결 전 로트 — 진입 지정가까지 거리(서버 bp) 그대로, 옛 서버(칸 없음)는 null', () => {
+    const r = raw('KR');
+    const rows = r.data.rows as Record<string, unknown>[];
+    rows[0] = { ...rows[0], held: false, qty: '0', entry_distance: { price: '209000', distance_bp: -234, basis: 'LEVEL_MINUS_MARK_BP_OF_MARK' } };
+    delete rows[1].entry_distance;
+    delete rows[1].entry_distance_blank_reason;
+    const d = data(r);
+    const [waiting, old] = d.rows;
+    expect(waiting.kind === 'LOT' && waiting.entry_distance).toEqual({ price: '209000', distance_bp: -234, basis: 'LEVEL_MINUS_MARK_BP_OF_MARK' });
+    expect(old.kind === 'LOT' && old.entry_distance).toBeNull();
+    expect(old.kind === 'LOT' && old.entry_distance_blank_reason).toBeNull();
   });
 
   it('미장 견본 — 열린 것 없음', () => {
@@ -53,5 +69,7 @@ describe('ui.scenario_board.v1', () => {
 
   it('주소', () => {
     expect(runtimePath({ kind: 'scenarioBoard', market: 'KR' })).toBe('/api/v1/runtime/scenario-board?market=KR');
+    // 자동매매 보유 표 — 로트만.
+    expect(runtimePath({ kind: 'scenarioBoard', market: 'US', rows: 'LOT' })).toBe('/api/v1/runtime/scenario-board?market=US&rows=LOT');
   });
 });
