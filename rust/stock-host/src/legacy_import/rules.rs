@@ -107,7 +107,9 @@ impl<'a> Snapshot<'a> {
 /// `data_freshness` — the display authority for the export's age (KP-4.5⑥).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Freshness {
-    /// `LIVE|FALLBACK|DEGRADED|STALE` for a live file, `OFFLINE|BROKEN` otherwise.
+    /// `LIVE|DEGRADED|STALE` for a live file, `OFFLINE|BROKEN` otherwise. (`FALLBACK` — the
+    /// benchmark race's unconverted series, the watchlist's stale prices — went with those
+    /// retired sections, FIX-1021 B6.)
     pub level: &'static str,
     /// The Python reason sentence.
     pub reason: String,
@@ -123,8 +125,6 @@ pub struct Freshness {
     pub stale_sections: Vec<String>,
     /// Sections whose `section_health` is `UNSUPPORTED`, sorted.
     pub unsupported_sections: Vec<String>,
-    /// `_fallbacks_in_use`: `(section, detail)`.
-    pub fallbacks: Vec<(String, String)>,
 }
 
 /// `surface_reader._age_text`.
@@ -136,44 +136,6 @@ pub fn age_text(minutes: f64) -> String {
     } else {
         format!("{}일", py_fixed(minutes / 1440.0, 1))
     }
-}
-
-/// `_fallbacks_in_use(raw)` — the benchmark race's unconverted series and the watchlist's stale
-/// prices. Its kr_earnings estimate count retired with `kr_earnings_calendar.v2` (lead 6e
-/// 2026-10-14): the pattern (L3) and statutory (L4) dates are that calendar's defined method and
-/// every row carries its basis; a held symbol it cannot date shows its own cause in the holding
-/// events.
-fn fallbacks_in_use(digest: &SurfaceDigest) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    if let Some(RowsDigest::UnconvertedSeries(names)) = digest
-        .section("benchmark_race")
-        .map(|section| &section.rows)
-    {
-        let names: Vec<&str> = names
-            .iter()
-            .map(String::as_str)
-            .filter(|name| !name.is_empty())
-            .collect();
-        if !names.is_empty() {
-            out.push((
-                "benchmark_race".to_string(),
-                format!(
-                    "환율 미확보 — 미장 축({})이 USD 미환산이라 원화 곡선과 직접 비교 불가",
-                    names.join(", ")
-                ),
-            ));
-        }
-    }
-    if let Some(RowsDigest::StalePrices(stale)) =
-        digest.section("watchlist").map(|section| &section.rows)
-        && *stale > 0
-    {
-        out.push((
-            "watchlist".to_string(),
-            format!("관심종목 {stale}종목의 '현재가'가 실시간이 아니라 마지막 관측값"),
-        ));
-    }
-    out
 }
 
 /// `_data_freshness` for a live file, `_offline_snapshot`'s level for the others.
@@ -205,7 +167,6 @@ pub fn data_freshness(snapshot: &Snapshot<'_>, now_us: i64) -> Freshness {
     };
     let (broken, stale_sections, unsupported) =
         (with("BROKEN"), with("STALE"), with("UNSUPPORTED"));
-    let fallbacks = fallbacks_in_use(digest);
     let (level, mut reason) = match age_minutes {
         None => (
             "STALE",
@@ -231,17 +192,6 @@ pub fn data_freshness(snapshot: &Snapshot<'_>, now_us: i64) -> Freshness {
                 format!("{} — 나머지 구획은 정상 관측 중.", parts.join(" · ")),
             )
         }
-        Some(_) if !fallbacks.is_empty() => (
-            "FALLBACK",
-            format!(
-                "대체 소스 사용 중 — {}",
-                fallbacks
-                    .iter()
-                    .map(|(_, detail)| detail.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" · ")
-            ),
-        ),
         Some(minutes) => (
             "LIVE",
             format!(
@@ -266,7 +216,6 @@ pub fn data_freshness(snapshot: &Snapshot<'_>, now_us: i64) -> Freshness {
         broken_sections: broken,
         stale_sections,
         unsupported_sections: unsupported,
-        fallbacks,
     }
 }
 
@@ -281,7 +230,6 @@ impl Freshness {
             broken_sections: Vec::new(),
             stale_sections: Vec::new(),
             unsupported_sections: Vec::new(),
-            fallbacks: Vec::new(),
         }
     }
 }
@@ -369,13 +317,6 @@ pub fn derive_alerts(snapshot: &Snapshot<'_>, freshness: &Freshness) -> Vec<Aler
             code: format!("SECTION_BROKEN:{name}"),
             severity: "warning",
             detail,
-        });
-    }
-    for (section, detail) in &freshness.fallbacks {
-        alerts.push(Alert {
-            code: format!("FALLBACK_IN_USE:{section}"),
-            severity: "info",
-            detail: detail.clone(),
         });
     }
     if truthy_opt(system("entry_paused")) {

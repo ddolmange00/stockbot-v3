@@ -109,7 +109,6 @@ const UNASSIGNED: &str = "UNASSIGNED";
 fn gaps() -> Vec<Value> {
     [
         ("day_change", "오늘 등락 — 전 종목 등락을 내는 생산자가 없음(수집기는 관심 종목만 받고, 일봉 등락 값은 게시되지 않음)"),
-        ("business_relations", "사업 관계(고객·공급·경쟁·지분) — 관계 그래프를 만드는 생산자가 없음"),
         ("market_transmission", "시장 반응 전파 강도 — 일봉 원장 기반 전파를 산출하는 생산자가 없음"),
         ("theme_exposure", "테마·키워드 노출도 — 테마 분류 생산자가 없음"),
         ("instrument_capability", "종목별 데이터 능력 상태 — 러너가 종목 단위로 게시하지 않음(서비스 단위 누락 목록은 시스템 페이지)"),

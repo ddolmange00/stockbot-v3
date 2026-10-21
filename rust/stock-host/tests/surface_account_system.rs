@@ -1253,24 +1253,16 @@ fn golden_data_health_and_log_tail() {
         d["authority"]["supervisors"][0]["attestation"],
         "matched(63)"
     );
-    // Problems first, then LIVE, then the retired producers' frozen sections (the
-    // fixture's stale `positions` is frozen: its producer is retired, whatever health
-    // the export stamped). The damaged `candidates` the export still lists is the
-    // retired KR display scan — no section any more: no row, not counted (lead tri2
-    // 2026-10-18, `desk_projection::RETIRED`).
+    // Problems first, then LIVE. The fixture's stale `positions` and the damaged `candidates`
+    // the export still lists are retired sections — no section any more: no row, not counted
+    // (lead tri2 2026-10-18, FIX-1021 B6, `desk_projection::RETIRED`).
     let rows = d["sections"]["rows"].as_array().unwrap();
     let healths: Vec<(&str, &str)> = rows
         .iter()
         .map(|r| (r["name"].as_str().unwrap(), r["health"].as_str().unwrap()))
         .collect();
-    assert_eq!(
-        healths,
-        [("system", "LIVE"), ("positions", "RETIRED_PRODUCER")]
-    );
-    assert_eq!(
-        d["sections"]["counts"],
-        json!({"LIVE": 1, "RETIRED_PRODUCER": 1})
-    );
+    assert_eq!(healths, [("system", "LIVE")]);
+    assert_eq!(d["sections"]["counts"], json!({"LIVE": 1}));
     assert_eq!(
         d["completeness"]["markets"]["KR"]["report"]["axes"][1]["reason"],
         "partial_fill"

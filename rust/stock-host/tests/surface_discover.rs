@@ -1,7 +1,7 @@
 //! `plan/UI.md` §17 — the stage-4 read models of the 시장 후보 page: the Rust
-//! runner's own candidates with the core screen (`ui.discover.v1`), the
-//! watchlist heads (`ui.watchlist.v1`) and the screener blocks
-//! (`ui.screener.v1`). The retired Python display scans are no source (③).
+//! runner's own candidates with the core screen (`ui.discover.v1`) and the screener blocks
+//! (`ui.screener.v1`). The retired Python display scans are no source (③); the retired
+//! watchlist's model (`ui.watchlist.v1`) went with its sections (FIX-1021 B6).
 //!
 //! The legacy side is the stage-1 fixture export with the watchlist columns
 //! added (shapes copied from the Python export, synthetic values); the runner
@@ -378,7 +378,6 @@ fn legacy() -> LegacyRepo {
 struct Built {
     kr: ModelOutput,
     us: ModelOutput,
-    watchlist: ModelOutput,
     screener: ModelOutput,
 }
 
@@ -395,7 +394,6 @@ fn build(repo: &LegacyRepo, config: &RuntimeConfig) -> Built {
     Built {
         kr: discover::discover(&view, &read, &files, "KR"),
         us: discover::discover(&view, &read, &files, "US"),
-        watchlist: discover::watchlist(&view, &read),
         screener: discover::screener(&view, &files),
     }
 }
@@ -484,7 +482,6 @@ fn golden_discover_models_are_the_runners_list() {
     let state = world.dir.0.clone();
     let kr = golden("discover_kr", &built.kr, &state, repo.root())["data"].clone();
     let us = golden("discover_us", &built.us, &state, repo.root())["data"].clone();
-    let watch = golden("watchlist", &built.watchlist, &state, repo.root())["data"].clone();
     let screener = golden("screener", &built.screener, &state, repo.root())["data"].clone();
 
     // The retired display scans are no source (③): no scan head, rows, funnel
@@ -514,11 +511,10 @@ fn golden_discover_models_are_the_runners_list() {
                 .any(|g| g["field"] == "scan")
         );
     }
-    // SB-52: every blank of the four models says why.
+    // SB-52: every blank of the three models says why.
     for (name, data) in [
         ("discover_kr", &kr),
         ("discover_us", &us),
-        ("watchlist", &watch),
         ("screener", &screener),
     ] {
         let unreasoned = stock_host::surface_http::blank::reasonless_nulls(data);
@@ -552,13 +548,6 @@ fn golden_discover_models_are_the_runners_list() {
         us["core"]["rows"][1]["name"], "Producer Only Co",
         "producer name when the dictionary has none"
     );
-
-    // The watchlist was the retired Python runner's: no rows, no counts, the
-    // reason — and its section state says the producer is retired.
-    assert!(watch["rows"].is_null() && watch["counts"].is_null());
-    assert_eq!(watch["rows_blank_reason"], discover::WATCHLIST_RETIRED);
-    assert_eq!(watch["state"]["health"], "RETIRED_PRODUCER");
-    assert!(watch["gaps"][0]["field"] == "rows");
 
     // The screener: no receipts block (they were the retired scan's), the
     // significant tags only, the US factor screen.
@@ -621,11 +610,10 @@ fn an_unreadable_runner_is_unknown_not_empty() {
     assert!(kr["runner"]["rows"].is_null());
     assert_eq!(kr["runner"]["runtime_source"]["status"], "NOT_CONFIGURED");
     assert_eq!(kr["counts"]["KR"]["runner"], Value::Null);
-    assert!(built.watchlist.data["runner_join_blank_reason"].is_string());
 }
 
 /// No export: the discover models do not read it (the runner's list and the
-/// core screen stand), and the watchlist's rows stay `null` with the reason.
+/// core screen stand).
 #[test]
 fn a_missing_export_leaves_the_runner_list() {
     let (_world, config) = runner_world();
@@ -634,8 +622,6 @@ fn a_missing_export_leaves_the_runner_list() {
     let built = build(&repo, &config);
     assert_eq!(built.kr.data["runner"]["rows"].as_array().unwrap().len(), 3);
     assert_eq!(built.kr.data["counts"]["KR"]["runner"], 3);
-    assert!(built.watchlist.data["rows"].is_null());
-    assert!(built.watchlist.data["rows_blank_reason"].is_string());
 }
 
 /// Briefing H (`ui.candidate_row.v1`): each market is the runner's own open

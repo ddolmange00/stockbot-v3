@@ -37,7 +37,7 @@ use serde_json::Value;
 
 use super::account_toss::{self, TossReader};
 use super::atlas::{self, Atlas, AtlasIndex};
-use super::briefing::{self, AiDate, NameIndex, View};
+use super::briefing::{self, NameIndex, View};
 use super::discover::{self, DiscoverFiles};
 use super::envelope::{Effort, Published, SourceFile, canonical_json, content_id_of, stable_key};
 use super::hub::Hub;
@@ -183,8 +183,6 @@ pub enum Model {
     DiscoverKr,
     /// `ui.discover.v1`, US.
     DiscoverUs,
-    /// `ui.watchlist.v1`.
-    Watchlist,
     /// `ui.screener.v1`.
     Screener,
     /// `ui.account.v1` — the Toss account (plan/UI.md §20).
@@ -217,7 +215,7 @@ pub enum Model {
 }
 
 impl Model {
-    const ALL: [Model; 34] = [
+    const ALL: [Model; 33] = [
         Model::Safety,
         Model::IndexStrip,
         Model::Dictionary,
@@ -237,7 +235,6 @@ impl Model {
         Model::RuntimeSystem,
         Model::DiscoverKr,
         Model::DiscoverUs,
-        Model::Watchlist,
         Model::Screener,
         Model::Account,
         Model::DataHealth,
@@ -278,7 +275,6 @@ impl Model {
             Model::RuntimeSystem => ("runtime_system", runtime::RUNTIME_HEALTH),
             Model::DiscoverKr => ("discover_kr", discover::DISCOVER),
             Model::DiscoverUs => ("discover_us", discover::DISCOVER),
-            Model::Watchlist => ("watchlist", discover::WATCHLIST),
             Model::Screener => ("screener", discover::SCREENER),
             Model::Account => ("account", account_toss::ACCOUNT),
             Model::DataHealth => ("data_health", system_ext::DATA_HEALTH),
@@ -305,8 +301,6 @@ impl Model {
             | Model::RuntimeAccountKr
             | Model::RuntimeAccountUs
             | Model::RuntimeSystem => runtime::SOURCE_KIND,
-            // The retired watchlist's news and disclosure heads beside the runner's facts (§17).
-            Model::Watchlist => discover::JOINED_KIND,
             // The runner's own candidates (the discover list also names the core screen file).
             Model::DiscoverKr
             | Model::DiscoverUs
@@ -371,16 +365,14 @@ impl Model {
     }
 }
 
-/// A built body's key: the brief file's path, length and mtime, and the AI
-/// commentary date its `ai` block was judged against.
-pub type ReportKey = (PathBuf, FileMeta, AiDate);
+/// A built body's key: the brief file's path, length and mtime.
+pub type ReportKey = (PathBuf, FileMeta);
 
 /// The built bodies, most recent first.
 type ReportEntries = Vec<(ReportKey, Arc<Published>)>;
 
 /// The last [`REPORT_CACHE`] session-report bodies built, most recent first,
-/// keyed by [`ReportKey`]: a rewritten file, or a new AI commentary date, is
-/// a new key. Only a body that was read and passed its checks is kept — a
+/// keyed by [`ReportKey`]: a rewritten file is a new key. Only a body that was read and passed its checks is kept — a
 /// refused body and a read that failed are built again on the next request.
 #[derive(Debug, Default)]
 pub struct ReportCache {
@@ -424,12 +416,8 @@ impl ReportCache {
 /// Builds one `ui.session_report.v1` envelope: `Ok((envelope, keep))` —
 /// `keep` when the body was read and passed (a refused body is served with
 /// `data: null` but not kept) — or `Err` for a read that failed.
-pub fn build_report(
-    entry: &ReportEntry,
-    ai: &AiDate,
-    now_us: i64,
-) -> Result<(Published, bool), String> {
-    let (data, files) = briefing::report_body(entry, ai)?;
+pub fn build_report(entry: &ReportEntry, now_us: i64) -> Result<(Published, bool), String> {
+    let (data, files) = briefing::report_body(entry)?;
     let keep = !data.is_null();
     let published = Published::build(
         briefing::SESSION_REPORT,
@@ -449,8 +437,6 @@ pub struct Store {
     health: RwLock<Arc<HealthCore>>,
     universe: RwLock<Arc<Universe>>,
     reports: RwLock<Arc<Option<Catalog>>>,
-    /// The AI commentary date of the last tick's export.
-    ai: RwLock<Arc<AiDate>>,
     bodies: ReportCache,
     status: ImporterStatus,
     poll: Duration,
@@ -526,9 +512,6 @@ impl Store {
                 files: Vec::new(),
             })),
             reports: RwLock::new(Arc::new(None)),
-            ai: RwLock::new(Arc::new(AiDate::Unknown(
-                "임포터가 아직 한 번도 틱을 마치지 못함".to_string(),
-            ))),
             bodies: ReportCache::default(),
             status: ImporterStatus::default(),
             poll,
@@ -674,28 +657,23 @@ impl Store {
         read(&self.reports)
     }
 
-    /// The AI commentary date a report body is judged against.
-    pub fn ai_date(&self) -> Arc<AiDate> {
-        read(&self.ai)
+    fn report_key(entry: &ReportEntry) -> ReportKey {
+        (entry.path.clone(), entry.meta)
     }
 
-    fn report_key(&self, entry: &ReportEntry) -> ReportKey {
-        (entry.path.clone(), entry.meta, (*self.ai_date()).clone())
-    }
-
-    /// The kept body of `entry`, when there is one for the current AI date.
+    /// The kept body of `entry`, when there is one.
     pub fn cached_report(&self, entry: &ReportEntry) -> Option<Arc<Published>> {
-        self.bodies.get(&self.report_key(entry))
+        self.bodies.get(&Self::report_key(entry))
     }
 
     /// The body of `entry`: kept, or built now (and kept when it passed).
     /// `Err` is a read that failed — contention, a vanished file — not kept.
     pub fn report(&self, entry: &ReportEntry) -> Result<Arc<Published>, String> {
-        let key = self.report_key(entry);
+        let key = Self::report_key(entry);
         if let Some(kept) = self.bodies.get(&key) {
             return Ok(kept);
         }
-        let (published, keep) = build_report(entry, &key.2, now_us())?;
+        let (published, keep) = build_report(entry, now_us())?;
         let published = Arc::new(published);
         if keep {
             self.bodies.put(key, Arc::clone(&published));
@@ -1033,7 +1011,7 @@ impl Materializer {
         self.system.poll(now_us);
         let break_counts = system_ext::break_verification_brief(&self.system);
         let mut readings = None;
-        let (mut built, onsets, ai) = {
+        let (mut built, onsets) = {
             let ctx = Context::with_memory(&self.importer, &OsProcessQuery, now_us, &self.onsets);
             let view = View::new(&ctx, &self.names)
                 .with_semantic(&semantic)
@@ -1083,7 +1061,6 @@ impl Materializer {
                     Model::DiscoverUs,
                     discover::discover(&view, &runtime_read, &self.discover_files, "US"),
                 ),
-                (Model::Watchlist, discover::watchlist(&view, &runtime_read)),
                 (
                     Model::Screener,
                     if steady_due {
@@ -1093,7 +1070,7 @@ impl Materializer {
                     },
                 ),
             ]);
-            (built, ctx.memory.clone(), briefing::ai_date(&view))
+            (built, ctx.memory.clone())
         };
         self.onsets = onsets;
         if let Some(readings) = readings {
@@ -1225,11 +1202,7 @@ impl Materializer {
                 report.invalidated.push((model.identity().0, id));
             }
         }
-        let ai_changed = *self.store.ai_date() != ai;
-        if ai_changed {
-            write(&self.store.ai, ai);
-        }
-        if index_changed || ai_changed {
+        if index_changed {
             self.prebuild_reports();
         }
         let symbol_files = models::symbol_files(&self.importer);
@@ -1364,7 +1337,6 @@ mod tests {
                 Effort::Dynamic,
             ))
         };
-        let today = AiDate::Known("2026-09-23".to_string());
         let key = |n: u64| {
             (
                 PathBuf::from(format!("r{n}.json")),
@@ -1372,7 +1344,6 @@ mod tests {
                     len: n,
                     modified_us: Some(1),
                 },
-                today.clone(),
             )
         };
         for n in 0..8 {
@@ -1384,21 +1355,16 @@ mod tests {
         assert_eq!(cache.len(), REPORT_CACHE);
         assert!(cache.get(&key(1)).is_none(), "the least recent is evicted");
         assert!(cache.get(&key(0)).is_some());
-        // A rewritten file (another length or mtime) is another key, and so
-        // is another AI commentary date.
-        let (path, _, ai) = key(2);
+        // A rewritten file (another length or mtime) is another key.
+        let (path, _) = key(2);
         let rewritten = (
-            path.clone(),
+            path,
             FileMeta {
                 len: 99,
                 modified_us: Some(1),
             },
-            ai,
         );
         assert!(cache.get(&rewritten).is_none());
-        let (_, meta, _) = key(2);
-        let redated = (path, meta, AiDate::Known("2026-09-24".to_string()));
-        assert!(cache.get(&redated).is_none());
         assert!(cache.get(&key(2)).is_some());
     }
 }

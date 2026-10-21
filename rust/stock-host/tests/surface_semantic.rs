@@ -245,7 +245,7 @@ fn disclosure<'a>(news: &'a Value, id: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("no disclosure {id}"))
 }
 
-/// The briefing event radar lists no disclosure (retired feed) and says why.
+/// The briefing event radar lists no disclosure (retired feed) and names no such source.
 fn no_radar_disclosures(events: &Value) {
     assert!(
         events["items"]
@@ -254,10 +254,7 @@ fn no_radar_disclosures(events: &Value) {
             .iter()
             .all(|item| item["type"] != "DISCLOSURE")
     );
-    assert_eq!(
-        events["sources"]["watchlist_disclosures"]["health"],
-        "RETIRED_PRODUCER"
-    );
+    assert!(events["sources"].get("watchlist_disclosures").is_none());
 }
 
 #[test]

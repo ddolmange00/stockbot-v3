@@ -31,7 +31,6 @@
 //! | `GET /api/v1/scenario?market=KR\|US&instrument=` | `ui.scenario_request.v1` (plan/UI.md §17.1 — the runner's S04 rule over the lake's completed daily bars, computed on request, read only; [`super::scenario`]) |
 //! | `GET /api/v1/instrument/outlook?market=&symbol=` · `POST /api/v1/instrument/outlook/summary` | `ui.instrument_outlook.v1` (plan/UI.md §19.2 — the runner's own rules over the same lake bars as one fact bundle; the POST queues one explanation row; [`super::outlook`]) |
 //! | `GET /api/v1/instrument/plan?market=&symbol=` | `ui.symbol_plan.v1` (plan/STR.md STR-24 — the conditional plan: what the runner's S04 rule waits for, where, on what evidence, stop and ladder, in template sentences; read only; [`super::symbol_plan`]) |
-//! | `GET /api/v1/watchlist` | `ui.watchlist.v1` |
 //! | `GET /api/v1/screener` | `ui.screener.v1` |
 //! | `GET /api/v1/setups?market=KR\|US[&setup=&timing=&archetype=&bucket=]` | `ui.setup_screen.v1` — the latest knowable `scan_setup` run as one row per fired pair, server facets, the runner's candidate on the pair, read on request ([`super::setup_screen`], STR-31 §6) |
 //! | `GET /api/v1/runtime/portfolio?market=KR\|US[&account=]` | `ui.runtime_portfolio.v1` (plan/UI.md §18), read on request; the market's Shadow account, or with `account=` that account (blank `422`, unknown `404`) |
@@ -180,7 +179,6 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/runtime/position", get(runtime_position))
         .route("/api/v1/runtime/no-trade", get(runtime_no_trade))
         .route("/api/v1/discover", get(discover_model))
-        .route("/api/v1/watchlist", get(watchlist_model))
         .route("/api/v1/screener", get(screener_model))
         .route("/api/v1/setups", get(setup_screen_model))
         .route("/api/v1/runtime/portfolio", get(runtime_portfolio))
@@ -730,10 +728,6 @@ async fn discover_model(
         Ok(model) => respond(&state.store.model(model), &headers),
         Err(refusal) => refusal.response(),
     }
-}
-
-async fn watchlist_model(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    respond(&state.store.model(Model::Watchlist), &headers)
 }
 
 async fn screener_model(State(state): State<AppState>, headers: HeaderMap) -> Response {

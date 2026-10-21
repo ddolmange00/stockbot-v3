@@ -954,16 +954,15 @@ pub fn briefing_session(
     context: &Value,
     market_flows: &Value,
     sector_flow_date: Option<&Value>,
-    sector_rs_date: Option<&Value>,
 ) -> Value {
-    let anchors: [(&str, Option<String>); 4] = [
+    // The retired scan's sector RS (`sector_rs`) is no anchor (FIX-1021 B6).
+    let anchors: [(&str, Option<String>); 3] = [
         (
             "market_context",
             normalized_date(context.get("asof_session")),
         ),
         ("market_flows", normalized_date(market_flows.get("as_of"))),
         ("sector_flow", normalized_date(sector_flow_date)),
-        ("sector_rs", normalized_date(sector_rs_date)),
     ];
     let session_date = anchors.iter().filter_map(|(_, d)| d.clone()).max();
     // The retired KR display scan (`candidate_scan`, `intake_funnel`) is no source date any more

@@ -15,7 +15,7 @@
 //! | `us_market` | `us_market_brief.json` + the `us_realtime` observation (the `us_futures` axis went with Yahoo, 2026-10-18) |
 //! | `macro_release_analysis` | `macro_releases.sqlite3` ([`macro_release`]) |
 //! | `public_figure_posts` | `public_figure_posts.sqlite3` + `public_figure_digest_cache/` ([`figures`]) |
-//! | `market_flows`, `briefing_session` | `market_context_fallback.json` + `sector_flow` + the frozen sector RS section |
+//! | `market_flows`, `briefing_session` | `market_context_fallback.json` + `sector_flow` |
 //! | `sector_flow` | `data/observe/sector_flow_snapshot_KR.json` (`sector_flow.v1`, live producer `scripts/ops/data_jobs/sector_flow.py`), judged against `briefing_session.session_date` ([`files::sector_flow`]) |
 //! | `market_briefs` | the brief store index (`reports`, body-checked) + the `kr_calendar` observation |
 //! | `system` | `kill_switch.json`, `entry_pause.json` + the `job_facts` observation (dated by its `fetched_at_utc` only, [`OWN_TIME_ONLY`]) |
@@ -56,7 +56,6 @@ use self::files::{FileCache, JsonRead};
 use self::pyv::{get, str_or_empty};
 use super::py::{kst_date, py_str, py_strip, truthy};
 use super::reports::{self, Catalog, HeadCache};
-use super::surface::Section;
 use super::{FileMeta, Outcome};
 use crate::desk_collect::fx::fx_blank;
 use crate::desk_collect::night::kr_night_blank;
@@ -99,12 +98,18 @@ pub const PROJECTED: [&str; 19] = [
     "sector_flow",
 ];
 
-/// The sections seeded once from the last legacy export (their producer is retired).
-///
-/// `sector_flow` left this list when its producer came back (`scripts/ops/data_jobs/sector_flow.py`,
-/// d20d5bf6): a `LEGACY_FROZEN` row of that name still in the store is no longer imported
-/// ([`super::desk_sections::import_store`] reads only these names) — the projection owns the name.
-pub const FROZEN: [&str; 9] = [
+/// The sections that are no section any more: the retired KR display scan (`candidates`,
+/// `intake_funnel`, ③, lead 6e 2026-10-14, e99086187), and the nine the retired Python
+/// producers left as a 2026-10-03 seed (STR-25) — the Python runner's `positions`/`auto`, the
+/// `watchlist` and its `watchlist_disclosures`, the scan's `sector_rs` and
+/// `market_flow_analysis`, and the export's `external_context_features`, `benchmark_race` and
+/// `interpretation` — deleted with every block built from them (FIX-1021 B6, "생산자 퇴역은 왜
+/// 이렇게 많아"). A legacy export or seed that still carries one is not read for it: the
+/// data-health list and its counts leave it out and no freshness alert names it. The one list
+/// both readers use.
+pub const RETIRED: [&str; 11] = [
+    "candidates",
+    "intake_funnel",
     "positions",
     "auto",
     "watchlist",
@@ -115,42 +120,6 @@ pub const FROZEN: [&str; 9] = [
     "benchmark_race",
     "interpretation",
 ];
-
-/// The health of every [`FROZEN`] section, whatever the seed (or the legacy export) stamped on it:
-/// its producer is retired, so its rows are a 2026-10-03 snapshot, not an observation. The desk
-/// shows it as such (`plan/UI.md` §15 section state, glossary `status.RETIRED_PRODUCER`) and never
-/// as `LIVE`/`STALE` — a retired section is not late, it has no producer.
-pub const RETIRED_PRODUCER: &str = "RETIRED_PRODUCER";
-
-/// Whether `name` is one of the [`FROZEN`] sections (its producer retired).
-pub fn is_frozen(name: &str) -> bool {
-    FROZEN.contains(&name)
-}
-
-/// Why a [`FROZEN`] section is not shown as current, in words (no status codes).
-pub fn retired_reason(name: &str) -> String {
-    let what = match name {
-        "positions" | "auto" => {
-            "구 Python 러너 자동매매 요약(러너 요약은 자동매매 페이지 ui.runtime_auto.v1)"
-        }
-        "watchlist" => "구 Python 관심종목 목록(data/state/watchlist.json, 쓰기 경로 legacy 전용)",
-        "sector_rs" => "구 Python 스캔의 국장 섹터 RS",
-        "market_flow_analysis" => "구 Python 스캔의 섹터 수급·수급 분석",
-        "watchlist_disclosures" => "구 Python 관심종목 공시 수집",
-        "external_context_features" | "benchmark_race" | "interpretation" => {
-            "구 Python 표면 export"
-        }
-        _ => "구 Python 생산자",
-    };
-    format!("{what} 생산자 퇴역(STR-25) — 2026-10-03 동결본이며 현재 관측이 아님")
-}
-
-/// The sections that are no section any more: the retired KR display scan (`candidates`,
-/// `intake_funnel`), which left [`FROZEN`] and the health index (③, lead 6e 2026-10-14,
-/// e99086187). A legacy export or seed that still lists one in its `section_health` is not read
-/// for it: the data-health list and its counts leave it out, and no freshness alert names it
-/// (lead tri2 2026-10-18 — neither `BROKEN` nor a retired row). The one list both readers use.
-pub const RETIRED: [&str; 2] = ["candidates", "intake_funnel"];
 
 /// Whether `name` is one of the [`RETIRED`] sections (no section any more).
 pub fn is_retired(name: &str) -> bool {
@@ -167,17 +136,12 @@ pub const UNENVELOPED: [&str; 2] = ["producer_roots", "section_health"];
 /// (lead 46 2026-10-14, ec/02).
 pub const OWN_TIME_ONLY: [&str; 1] = ["system"];
 
-/// The export's `_SURFACE_SECTION_KEYS` order (`section_health`).
-const HEALTH_ORDER: [&str; 25] = [
+/// The export's `_SURFACE_SECTION_KEYS` order (`section_health`), the [`RETIRED`] ones out.
+const HEALTH_ORDER: [&str; 16] = [
     "system",
-    "positions",
-    "auto",
-    "watchlist",
     "market_briefs",
     "briefing_session",
-    "sector_rs",
     "sector_flow",
-    "market_flow_analysis",
     "market_flows",
     "us_market",
     "kr_market_news",
@@ -187,13 +151,9 @@ const HEALTH_ORDER: [&str; 25] = [
     "open_gap_forecast",
     "kr_index_live",
     "kr_night_live",
-    "watchlist_disclosures",
-    "external_context_features",
     "external_position_consensus",
-    "benchmark_race",
     "kr_earnings",
     "kr_macro_calendar",
-    "interpretation",
 ];
 
 /// The legacy export's reason for a network axis no run has fetched yet.
@@ -209,16 +169,10 @@ pub struct Inputs<'a> {
     pub observe_dir: &'a Path,
     /// The poll instant, µs since the epoch.
     pub now_us: i64,
-    /// The frozen sections, as digested.
-    pub frozen: &'a BTreeMap<String, Section>,
     /// The store's observations, parsed.
     pub observations: &'a BTreeMap<String, Value>,
     /// Bumped whenever an observation changes (the key of the sections built from them).
     pub observations_generation: u64,
-    /// `readers._layer_population` of the state layer over the frozen sections: the watchlist
-    /// rows, counted on the stored payload. The observe layer (the KR display scan's count) went
-    /// with the scan (③, e99086187): no producer of it is left (tri2 2026-10-18).
-    pub state_population: u64,
     /// `kill_switch.json` (the importer's slot).
     pub kill_switch: &'a Outcome<Value>,
     /// `entry_pause.json` (the importer's slot).
@@ -317,23 +271,14 @@ impl Projector {
             state_dir,
             observe_dir,
             now_us,
-            frozen,
             observations,
             observations_generation,
-            state_population,
             kill_switch,
             entry_pause,
             briefs,
             briefs_generation,
             brief_heads,
         } = inputs;
-        let frozen_field = |section: &str, key: &str| -> Option<Value> {
-            frozen
-                .get(section)
-                .filter(|s| s.is_object)
-                .and_then(|s| s.get(key))
-                .cloned()
-        };
         let mut out: BTreeMap<String, Value> = BTreeMap::new();
 
         // ── the board context: the stored index-cache fallback ──
@@ -346,10 +291,6 @@ impl Projector {
             now_us
         ));
         let flows = files::market_flows(&context, &freshness);
-        let sector_rs_date = match frozen_field("sector_rs", "ref_date") {
-            Some(value) if truthy(&value) => Some(value),
-            _ => frozen_field("sector_rs", "asof"),
-        };
         // The live sector flow snapshot: one of the session anchors, then judged against the session.
         let (_, sector_flow_read) = self.files.read(&observe_dir.join(files::SECTOR_FLOW_FILE));
         let mut sector_flow = files::sector_flow(&sector_flow_read);
@@ -357,12 +298,7 @@ impl Projector {
             .get("data_date")
             .filter(|v| v.is_string())
             .cloned();
-        let session = files::briefing_session(
-            &context,
-            &flows,
-            sector_flow_date.as_ref(),
-            sector_rs_date.as_ref(),
-        );
+        let session = files::briefing_session(&context, &flows, sector_flow_date.as_ref());
         files::judge_sector_flow(
             &mut sector_flow,
             session.get("session_date").and_then(Value::as_str),
@@ -570,13 +506,9 @@ impl Projector {
                 stamp_envelope(map, name);
             }
         }
-        out.insert(
-            "producer_roots".into(),
-            producer_roots(state_population, &job_facts),
-        );
+        out.insert("producer_roots".into(), producer_roots(&job_facts));
         let previous = &self.sections;
-        let health =
-            section_health_index(frozen, |name| out.get(name).or_else(|| previous.get(name)));
+        let health = section_health_index(|name| out.get(name).or_else(|| previous.get(name)));
         out.insert("section_health".into(), health);
         out
     }
@@ -931,45 +863,25 @@ fn stamp_envelope(section: &mut Map<String, Value>, name: &str) {
     section.insert("error_code".into(), code);
 }
 
-/// `readers._section_population(section, key)`: a list's length or a non-negative integer.
-pub fn population(section: &Value, key: &str) -> u64 {
-    match section.get(key) {
-        Some(Value::Array(rows)) => rows.len() as u64,
-        Some(Value::Number(n)) => n.as_u64().unwrap_or(0),
-        _ => 0,
-    }
-}
-
-/// `reference.producer_roots_section`: the collector's resolved roots and the state layer's
-/// population (the frozen watchlist's rows).
+/// `reference.producer_roots_section`: the collector's resolved roots.
 ///
-/// The §14 state-layer anomaly (state 0 while the observe layer is not) and the observe layer's
-/// population left with the KR display scan, the observe layer's only section (③, e99086187;
-/// tri2 2026-10-18): the comparison has no second side, so neither key is written. A legacy
-/// export that still states an anomaly is read as before (`rules::derive_alerts`).
-fn producer_roots(state_total: u64, job_facts: &Map<String, Value>) -> Value {
+/// The §14 layer populations left with their sections: the observe layer's with the KR display
+/// scan (③, e99086187; tri2 2026-10-18), the state layer's with the retired watchlist (FIX-1021
+/// B6) — neither key is written. A legacy export that still states an anomaly is read as before
+/// (`rules::derive_alerts`).
+fn producer_roots(job_facts: &Map<String, Value>) -> Value {
     json!({
         "state_dir_resolved": get(job_facts, "state_dir_resolved"),
         "observe_dir_resolved": get(job_facts, "observe_dir_resolved"),
         "ledger_dir_resolved": get(job_facts, "ledger_dir_resolved"),
         "cwd": get(job_facts, "cwd"),
         "state_dir_exists": get(job_facts, "state_dir_exists"),
-        "state_population": state_total,
         "entrypoint": get(job_facts, "entrypoint"),
     })
 }
 
-/// The health of a frozen section in the index: [`RETIRED_PRODUCER`], never the health the seed
-/// stamped (that was the retired producer's verdict at seed time, not a current one).
-fn frozen_health(_section: &Section) -> String {
-    RETIRED_PRODUCER.to_string()
-}
-
 /// `reference.section_health_index`.
-fn section_health_index<'a>(
-    frozen: &BTreeMap<String, Section>,
-    projected: impl Fn(&str) -> Option<&'a Value>,
-) -> Value {
+fn section_health_index<'a>(projected: impl Fn(&str) -> Option<&'a Value>) -> Value {
     let mut out = Map::new();
     for name in HEALTH_ORDER {
         if let Some(section) = projected(name).and_then(Value::as_object) {
@@ -978,8 +890,6 @@ fn section_health_index<'a>(
                 _ => section_health(section).0.to_string(),
             };
             out.insert(name.to_string(), json!(health));
-        } else if let Some(section) = frozen.get(name).filter(|s| s.is_object) {
-            out.insert(name.to_string(), json!(frozen_health(section)));
         }
     }
     Value::Object(out)

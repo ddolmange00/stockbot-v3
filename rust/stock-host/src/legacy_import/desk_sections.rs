@@ -4,9 +4,8 @@
 //! The Python job `scripts/ops/data_jobs/desk_sections.py` collects; it no longer projects
 //! (`stockbot/surface/desk_sections/store.py`). The store carries:
 //!
-//! * `section` rows — the sections whose producer is retired, seeded once from the last legacy
-//!   export ([`desk_projection::FROZEN`]). Each `payload` is the section exactly as the export
-//!   carried it and is digested with the export's per-section rules ([`surface::parse_section`]).
+//! * `section` rows — the 2026-10-03 seed of the sections whose producer retired: not read (they
+//!   are no section any more, [`desk_projection::RETIRED`], FIX-1021 B6).
 //! * `observation` rows — what only the collector can observe: the network axes, the job's own
 //!   facts and the XKRX holiday table. They feed [`desk_projection`].
 //! * `meta` — `schema`, `store_id`, `revision` and `generated_at_utc` (the collector's heartbeat).
@@ -53,14 +52,10 @@ pub struct DeskState {
     pub revision: i64,
     /// `meta.generated_at_utc` imported.
     pub generated_at_utc: Option<String>,
-    /// The frozen sections, digested.
-    frozen: BTreeMap<String, Section>,
     /// The observations, parsed.
     observations: BTreeMap<String, Value>,
     /// Bumped whenever an observation is added, replaced or removed.
     observations_generation: u64,
-    /// The frozen watchlist's row count and the frozen scan's count (`_layer_population`).
-    populations: BTreeMap<String, u64>,
     /// Sections dated by the export cutoff (no `as_of` of their own).
     cutoff_dated: BTreeSet<String>,
     /// The Rust projection.
@@ -77,8 +72,6 @@ impl DeskState {
 /// One read of the store: meta and the rows newer than `after`.
 struct Read {
     meta: BTreeMap<String, String>,
-    sections: Vec<(String, String)>,
-    section_names: BTreeSet<String>,
     observations: Vec<(String, String)>,
     observation_names: BTreeSet<String>,
     full: bool,
@@ -125,8 +118,6 @@ fn read(path: &Path, state: &DeskState) -> rusqlite::Result<Read> {
         tx.finish()?;
         return Ok(Read {
             meta,
-            sections: Vec::new(),
-            section_names: BTreeSet::new(),
             observations: Vec::new(),
             observation_names: BTreeSet::new(),
             full: true,
@@ -139,17 +130,13 @@ fn read(path: &Path, state: &DeskState) -> rusqlite::Result<Read> {
     let full = state.store_id.as_deref() != meta.get("store_id").map(String::as_str)
         || revision < state.revision;
     let after = if full { -1 } else { state.revision };
-    let sections = rows_after(&tx, "section", after)?;
     let observations = rows_after(&tx, "observation", after)?;
     // Every current name: a row the producer removed leaves the digest too.
-    let section_names = names(&tx, "section")?;
     let observation_names = names(&tx, "observation")?;
     tx.finish()?;
     drop(conn);
     Ok(Read {
         meta,
-        sections,
-        section_names,
         observations,
         observation_names,
         full,
@@ -166,7 +153,7 @@ pub enum ImportError {
 }
 
 /// Imports the store at `path` (the rows newer than the last import) into `state`; returns
-/// whether anything changed. The digest's frozen sections are updated in place.
+/// whether anything changed.
 pub fn import_store(
     path: &Path,
     state: &mut DeskState,
@@ -202,41 +189,6 @@ pub fn import_store(
     }
     let mut changed =
         read.full || generated != state.generated_at_utc || revision != state.revision;
-    // Frozen rows: only the retired-producer sections (a projected name is the projection's).
-    let frozen_names: BTreeSet<&str> = desk_projection::FROZEN.iter().copied().collect();
-    let gone: Vec<String> = state
-        .frozen
-        .keys()
-        .filter(|name| !read.section_names.contains(*name))
-        .cloned()
-        .collect();
-    for name in gone {
-        state.populations.remove(&name);
-        state.frozen.remove(&name);
-        state.cutoff_dated.remove(&name);
-        digest.sections.remove(&name);
-        changed = true;
-    }
-    for (name, payload) in &read.sections {
-        if !frozen_names.contains(name.as_str()) {
-            continue;
-        }
-        let section = surface::parse_section(name, payload.as_bytes()).map_err(|error| {
-            ImportError::Unreadable(format!("desk_sections.sqlite section {name}: {error}"))
-        })?;
-        mark_dated(state, name, &section);
-        // The state layer's population counts the stored watchlist itself (a non-object row
-        // counts too); the observe layer's (the KR display scan) left with the scan (tri2).
-        if name == "watchlist" {
-            let value: Value = serde_json::from_str(payload).unwrap_or(Value::Null);
-            state
-                .populations
-                .insert(name.clone(), desk_projection::population(&value, "rows"));
-        }
-        digest.sections.insert(name.clone(), section.clone());
-        state.frozen.insert(name.clone(), section);
-        changed = true;
-    }
     let before = state.observations.len();
     state
         .observations
@@ -304,10 +256,8 @@ pub fn project(
         state_dir: sources.state_dir,
         observe_dir: sources.observe_dir,
         now_us: sources.now_us,
-        frozen: &state.frozen,
         observations: &state.observations,
         observations_generation: state.observations_generation,
-        state_population: state.populations.get("watchlist").copied().unwrap_or(0),
         kill_switch: sources.kill_switch,
         entry_pause: sources.entry_pause,
         briefs: sources.briefs,
