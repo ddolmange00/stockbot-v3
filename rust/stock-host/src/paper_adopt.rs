@@ -861,6 +861,7 @@ fn adopt_open(
                             playbook: None,
                             take_profit: None,
                             ticket: entry.ticket.as_ref(),
+                            stop: None,
                         },
                         &calendar,
                         &mut seq,

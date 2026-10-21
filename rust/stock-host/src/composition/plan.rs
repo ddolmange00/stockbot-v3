@@ -489,8 +489,9 @@ use stock_strategy::registry::policy::{
 };
 use stock_strategy::registry::store::ActiveSet;
 use stock_strategy::swing_ladder::{
-    InvalidationLadderInput, LadderGeometry, LadderRefusal, ProfileLadderInput, SETUP_LADDER_PAIRS,
-    SetupLadderInput, StarterGrade, StarterLadderInput, main_leg_qty, plan_invalidation_ladder,
+    INITIAL_STOP_FLOOR_ATR_PPM, InitialStop, InvalidationLadderInput, LadderGeometry,
+    LadderRefusal, ProfileLadderInput, SETUP_LADDER_PAIRS, SetupLadderInput, StarterGrade,
+    StarterLadderInput, initial_stop, main_leg_qty, plan_invalidation_ladder,
     plan_profile_ladder_on, plan_setup_ladder_on, plan_starter_ladder,
 };
 
@@ -1756,6 +1757,10 @@ pub struct PlanBatch {
     /// by the plan's intent id: the runner opens the plan's lot with them
     /// (`EntryOpening::starter`, [`LadderOrigin::Setup`]).
     pub setup_ladders: BTreeMap<String, StarterPlan>,
+    /// The hard stop a plan's lot opens with when the initial-stop floor (정민님 2026-10-22,
+    /// `stock_strategy::swing_ladder::initial_stop`) put it under its scenario's, by the plan's
+    /// intent id (`EntryOpening::stop`); a plan not named here opens at its scenario's stop.
+    pub entry_stops: BTreeMap<String, Price>,
     /// Triggers held for their broker truth (the gate table's `g11h`), with
     /// the state each waits in: no row, no move — the runner
     /// judges them again ([`GateInput::holds`]), in draft order.
@@ -2718,6 +2723,10 @@ pub(crate) struct Sized {
     pub(crate) designation_unobserved: bool,
     /// What the §5-3 axes and the §9 dial read (`ContextAxes::evidence`).
     pub(crate) evidence: Vec<(Cow<'static, str>, i128, u8)>,
+    /// The hard stop the plan was sized on and the lot opens with, when the initial-stop floor
+    /// ([`stock_strategy::swing_ladder::initial_stop`]) moved it under the scenario's; `None` =
+    /// the scenario's stop.
+    pub(crate) initial_stop: Option<Price>,
     /// A setup ladder's plan beyond its first tranche ([`size_setup_ladder`]);
     /// `None` for every other request.
     pub(crate) ladder: Option<Box<LadderSized>>,
@@ -3403,6 +3412,9 @@ fn finish_triggers(
                             .setup_ladders
                             .insert(entry.intent_id.clone(), ladder.plan.clone());
                     }
+                    if let Some(stop) = sized.initial_stop {
+                        batch.entry_stops.insert(entry.intent_id.clone(), stop);
+                    }
                     batch.plans.push(plan);
                     batch.links.push(order);
                     batch.directives.push(CandidateDirective::MarkOrdered {
@@ -4077,18 +4089,102 @@ fn trigger_size(
 ) -> Judged {
     match usable.sizing {
         Sizing::Risk { budget } => {
-            let stop = entry
+            let structure = entry
                 .draft
                 .scenario
                 .coordinates()
                 .stop()
                 .ok_or_else(|| internal("a RISK_BASED draft passed gate 3 without a stop"))?;
+            // The width cap the size path holds the stop to: the profile's, the package's
+            // (a breakout's wider one), else the §6 8 % of the limit.
+            let profiled = entry
+                .setup
+                .as_ref()
+                .and_then(|setup| setup.profile)
+                .filter(|_| !waives_ladder(entry, card));
+            let cap_ppm = match (profiled, usable.x_model) {
+                (Some((profile, _)), _) => profile.stop_width_cap_ppm(),
+                (None, Some(x_model)) => draft_x_model(entry, x_model).cap_ppm,
+                (None, None) => MAX_STOP_WIDTH_BP * 100,
+            };
+            let floor = plan_stop(
+                entry,
+                input.account.account.market(),
+                entry.draft.scenario.coordinates().entry(),
+                structure,
+                cap_ppm,
+            );
+            let stop = floor.map_or(structure, |floor| floor.stop);
             size(entry, usable, input, base, stop, (budget, role), card)
+                .map(|judged| judged.map(|sized| with_plan_stop(sized, structure, floor)))
         }
         Sizing::TargetWeight { target_weight_bps } => {
             size_tranche_one(entry, usable, input, base, target_weight_bps)
         }
     }
+}
+
+/// A new plan's hard stop (정민님 2026-10-22, [`initial_stop`]): the scenario's structure stop,
+/// or `E − 1.0 × D1 ATR` when that is nearer to the entry — the ATR read back from the scenario's
+/// cushion `(X − H) ÷ hard_stop_cushion_atr`, held to `cap_ppm` of `E`. `None` = no floor: no
+/// invalidation line, no cushion (no `SWING_PM_V3` model), a PB-MOM draft (its cushion is an
+/// M3 ATR's, not a D1 one) or a geometry the floor cannot read — the scenario's stop stands.
+fn plan_stop(
+    entry: &Prepared<'_>,
+    market: MarketId,
+    anchor: Price,
+    structure: Price,
+    cap_ppm: u32,
+) -> Option<InitialStop> {
+    if entry.playbook() == Some(Playbook::Mom) {
+        return None;
+    }
+    let coordinates = entry.draft.scenario.coordinates();
+    let x = coordinates.structure_floor()?;
+    let cushion_ppm = entry.setup.as_ref().and_then(|setup| setup.cushion_ppm)?;
+    initial_stop(
+        market,
+        anchor,
+        x,
+        structure,
+        cushion_ppm,
+        INITIAL_STOP_FLOOR_ATR_PPM,
+        Some(cap_ppm),
+    )
+    .ok()
+}
+
+/// A sized plan with the stop [`plan_stop`] chose: the lot opens with it ([`Sized::initial_stop`],
+/// when under the scenario's) and the capital link records which rule set it and how far under
+/// `E` it is in ATR — the stop-out-by-distance measurement's inputs.
+fn with_plan_stop(mut sized: Sized, structure: Price, floor: Option<InitialStop>) -> Sized {
+    let Some(floor) = floor else {
+        return sized;
+    };
+    if floor.stop.raw() < structure.raw() {
+        sized.initial_stop = Some(floor.stop);
+    }
+    let scale = structure.scale();
+    sized.evidence.extend([
+        (
+            Cow::Borrowed("initial_stop"),
+            i128::from(floor.stop.raw()),
+            scale,
+        ),
+        (
+            Cow::Borrowed("structure_stop"),
+            i128::from(structure.raw()),
+            scale,
+        ),
+        (Cow::Borrowed("initial_stop_rule"), floor.rule.ordinal(), 0),
+        (Cow::Borrowed("initial_stop_atr"), floor.atr, scale),
+        (
+            Cow::Borrowed("initial_stop_distance_atr"),
+            floor.distance_atr_ppm,
+            6,
+        ),
+    ]);
+    sized
 }
 
 /// The base of every broker-truth refusal's words: `instrument` and the
@@ -4760,6 +4856,7 @@ fn size_tiered(
         adv_cap_qty,
         // The gate stamps the replay's exemptions its row took (`gate::decide`).
         designation_unobserved: false,
+        initial_stop: None,
         ladder: None,
     }))
 }
@@ -4948,6 +5045,7 @@ fn size_setup_ladder(
             .transpose()?,
         // The gate stamps the replay's exemptions its row took (`gate::decide`).
         designation_unobserved: false,
+        initial_stop: None,
         ladder: Some(Box::new(LadderSized {
             plan: StarterPlan {
                 budget_1r: money(budget)?,
@@ -5031,8 +5129,10 @@ fn size_profile_ladder(
             ),
         );
     }
-    // The scenario's ATR: the factory put `H = X − ⌈cushion × ATR⌉`.
-    let cushion = i128::from(x.raw()) - i128::from(stop.raw());
+    // The scenario's ATR: the factory put `H = X − ⌈cushion × ATR⌉` — the scenario's own stop,
+    // not the plan's (the initial-stop floor may have put that lower, [`plan_stop`]).
+    let structure_stop = coordinates.stop().unwrap_or(stop);
+    let cushion = i128::from(x.raw()) - i128::from(structure_stop.raw());
     if cushion <= 0 || cushion_ppm == 0 {
         return Err(internal("a profile scenario without a positive cushion"));
     }
@@ -5042,6 +5142,7 @@ fn size_profile_ladder(
     // B = 4 % NAV, A 5 %, C 3 %, D 2 %).
     let loss = base * i128::from(loss_ppm) / PPM;
     let frozen = coordinates.ladder_legs();
+    let weights = profile_weights(profile.amount_weights());
     let plan = match plan_profile_ladder_on(
         &ProfileLadderInput {
             market,
@@ -5049,7 +5150,7 @@ fn size_profile_ladder(
             invalidation: x,
             hard_stop: stop,
             atr,
-            weights: profile.amount_weights(),
+            weights: &weights,
             min_leg_gap_atr_ppm: profile.min_leg_gap_atr_ppm(),
             loss_budget: loss,
             notional_cap: cap,
@@ -5126,6 +5227,12 @@ fn size_profile_ladder(
         ("ladder_profile_loss", loss, scale),
         ("ladder_profile_unit", plan.unit, scale),
     ];
+    for (label, weight) in ["ladder_weight_leg1", "ladder_weight_leg2", "ladder_weight_leg3"]
+        .into_iter()
+        .zip(&weights)
+    {
+        numbers.push((label, i128::from(*weight), 0));
+    }
     if plan.notional_capped {
         numbers.push(("ladder_notional_capped", 1, 0));
     }
@@ -5150,6 +5257,7 @@ fn size_profile_ladder(
             .transpose()?,
         // The gate stamps the replay's exemptions its row took (`gate::decide`).
         designation_unobserved: false,
+        initial_stop: None,
         ladder: Some(Box::new(LadderSized {
             plan: StarterPlan {
                 budget_1r: money(ladder.planned_risk)?,
@@ -5162,6 +5270,22 @@ fn size_profile_ladder(
             numbers,
         })),
     }))
+}
+
+/// The profile ladder's money per leg, top to bottom (lead 2026-10-22, 정민님 '이기면 조금, 지면
+/// 크게'): 2:1:1 — leg 1 carries the most, so a price that runs without pulling back has the
+/// larger part bought. It replaces the packages' declared 1:2:2 in the planner (the packages
+/// keep their text and version: S04/S12 own open lots); a package declaring fewer legs keeps its
+/// count.
+pub const PROFILE_LADDER_WEIGHTS: [u32; 3] = [2, 1, 1];
+
+/// [`PROFILE_LADDER_WEIGHTS`] cut to the legs `declared` states.
+fn profile_weights(declared: &[u32]) -> Vec<u32> {
+    PROFILE_LADDER_WEIGHTS
+        .iter()
+        .copied()
+        .take(declared.len().clamp(1, PROFILE_LADDER_WEIGHTS.len()))
+        .collect()
 }
 
 /// The ⑥.5 pyramid add's spread hold (`manage.rs` `pyramid_gate`): a quote
@@ -5957,6 +6081,8 @@ fn chase_anchor(entry: &Prepared<'_>, stop: Price) -> Price {
     ) else {
         return e;
     };
+    // The scenario's own stop: the cushion is the factory's (the plan's stop may sit lower).
+    let stop = coordinates.stop().unwrap_or(stop);
     let cushion = i128::from(x.raw()) - i128::from(stop.raw());
     if cushion <= 0 || x.scale() != e.scale() || stop.scale() != e.scale() {
         return e;
@@ -6419,6 +6545,9 @@ pub struct StarterGrant {
     pub draft: EntryIntentDraft,
     /// The lot's plan: the frozen 1R and its rungs.
     pub starter: StarterPlan,
+    /// The hard stop the lot opens with when the initial-stop floor put it under the scenario's
+    /// (`Sized::initial_stop`); `None` = the scenario's.
+    pub initial_stop: Option<Price>,
 }
 
 /// What one [`plan_starters`] call decided.
@@ -6931,6 +7060,7 @@ fn finish_starters(
             plan,
             draft: starter.draft.clone(),
             starter: result.starter,
+            initial_stop: result.sized.initial_stop,
         });
     }
     Ok(batch)
@@ -7448,6 +7578,7 @@ fn size_starter_tiered(
             adv_cap_qty,
             // The gate stamps the replay's exemptions its row took (`gate::decide`).
             designation_unobserved: false,
+            initial_stop: None,
             ladder: None,
         },
         starter: StarterPlan {
@@ -7559,6 +7690,21 @@ fn size_starter_x(
             "NO_INVALIDATION_LINE: an X-model scenario states its X (STRATEGY.md §4-1)".to_owned(),
         );
     };
+    // The initial-stop floor (정민님 2026-10-22) under the starter's own limit — the price the
+    // lot is bought at first — held to the package's cap.
+    let structure = stop;
+    let floor = (x.raw() < limit.raw())
+        .then(|| {
+            plan_stop(
+                entry,
+                market,
+                limit,
+                structure,
+                draft_x_model(entry, x_model).cap_ppm,
+            )
+        })
+        .flatten();
+    let stop = floor.map_or(structure, |floor| floor.stop);
     if !(stop.raw() < x.raw() && x.raw() < limit.raw()) {
         return refuse(
             NoTradeReason::SafetyDeny,
@@ -7688,7 +7834,7 @@ fn size_starter_x(
         None => SectorId::new(UNCLASSIFIED_SECTOR).map_err(internal)?,
     };
     let planned_tranches = u8::try_from(1 + ladder.legs.len()).map_err(internal)?;
-    Ok(Ok(StarterSized {
+    let mut made = StarterSized {
         sized: Sized {
             qty: i64::try_from(qty).map_err(internal)?,
             limit,
@@ -7706,6 +7852,7 @@ fn size_starter_x(
                 .transpose()?,
             // The gate stamps the replay's exemptions its row took (`gate::decide`).
             designation_unobserved: false,
+            initial_stop: None,
             ladder: None,
         },
         starter: StarterPlan {
@@ -7721,7 +7868,9 @@ fn size_starter_x(
             ("planned_notional", ladder.planned_notional),
             ("planned_risk", ladder.planned_risk),
         ],
-    }))
+    };
+    made.sized = with_plan_stop(made.sized, structure, floor);
+    Ok(Ok(made))
 }
 
 /// One arbitrated batch, as a refused request is judged against it.

@@ -777,6 +777,7 @@ impl Harness {
                 playbook: None,
                 take_profit: self.take_profit.take().map(price),
                 ticket: None,
+                stop: None,
             },
             &self.calendar,
             &mut self.seq,
