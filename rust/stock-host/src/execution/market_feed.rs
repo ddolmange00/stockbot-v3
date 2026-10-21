@@ -2195,11 +2195,16 @@ fn release(
             }
         };
         report.bars_released += 1;
-        // FIX-1021 A3: the date's first regular second lays its opening auction just before it.
+        // FIX-1021 A3: the session's opening second lays its opening auction just before it —
+        // the second the regular session begins at, never the first one a feed joined late sees.
         if !tape.nxt
             && session == SessionPhase::Regular
             && let Some(date) = tape.date
             && tape.auction_on != Some(date)
+            && ts
+                .checked_sub(1)
+                .and_then(|before| sources.calendar.session_state(before).ok())
+                .is_some_and(|before| before != SessionState::Regular)
         {
             tape.auction_on = Some(date);
             let auction = opening_auction(&row, points[0].quality())?;
