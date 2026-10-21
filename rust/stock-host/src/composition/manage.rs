@@ -4715,26 +4715,12 @@ impl PlanFunding {
 /// past the cash, newest first): no cash is held for it and its planned rungs are not placed —
 /// nothing is sold to fund it.
 pub const PLAN_UNFUNDED: &str = "LOT_PLAN_UNFUNDED";
-/// A ladder profile's legs past `ladder_profile_leg_ttl_sessions` trading sessions after the
-/// entry's: their reservation is released and they are not placed.
+/// Not used: legs are not withdrawn by time after the first fill (STRATEGY.md §4-1, owner
+/// 2026-10-06 — no time-based exits); kept so the registered reason code keeps its owner.
 pub const LEG_TTL_EXPIRED: &str = "LADDER_LEG_TTL_EXPIRED";
 /// The lot's claim could not be computed (an overflow): held unfunded, never placed.
 pub const CLAIM_UNREADABLE: &str = "LOT_CLAIM_UNREADABLE";
 
-/// A ladder profile lot whose legs' time is over: more than `ladder_profile_leg_ttl_sessions`
-/// trading sessions held after the entry's session (`bars_held`).
-fn legs_expired(lot: &ManagedLot) -> bool {
-    match (
-        lot.memory
-            .ladder
-            .as_ref()
-            .and_then(|ladder| ladder.profile_leg_ttl_sessions),
-        lot.memory.bars_held(),
-    ) {
-        (Some(ttl), Some(held)) => held > ttl,
-        _ => false,
-    }
-}
 
 /// A planned rung's claim: `planned qty × planned price`, account money raw (the conditional
 /// claim's own measure, saturating).
@@ -4875,7 +4861,6 @@ impl ManageRuntime {
         for (lot, claim) in lots {
             let (claim, funded, why) = match claim {
                 None => (0, false, Some(CLAIM_UNREADABLE)),
-                Some(_) if legs_expired(lot) => (0, false, Some(LEG_TTL_EXPIRED)),
                 Some(claim) if !short && funding.reserved.saturating_add(claim) <= cash => {
                     funding.reserved += claim;
                     (claim, true, None)
