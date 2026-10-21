@@ -81,9 +81,9 @@ pub enum Binding {
 /// |---|---|---|
 /// | `open` `high` `low` `close` `volume` `turnover` | `OHLCV.<TF>` | `stock-data/src/bar.rs:22` `Bar` |
 /// | `level_respect` `resistance_break` `trigger_level_break_intraday` | `OHLCV.<TF>`, candidate-scoped | `structure/breakout_geometry.rs` `level_respect` · `resistance_break` · `touched` + `trigger_level_break` (S-4b), applied per candidate by `stock-host` `composition/scan.rs` |
-/// | `setup_arm` `setup_fire` `setup_needs_rvol` `setup_x_broken` | `OHLCV.<TF>`, candidate-scoped | `structure/setup_entry.rs` (rule `setup-entry.2026-10-11.1`, STR-31 §4), applied per candidate by `stock-host` `composition/scan.rs` |
+/// | `setup_arm` `setup_fire` `setup_needs_rvol` `setup_x_broken` | `OHLCV.D1`, candidate-scoped ([`SETUP_INPUTS`]) | `structure/playbook_entry.rs` (rule `playbook-entry.2026-10-21.1`) and `structure/setup_entry.rs` (rule `setup-entry.2026-10-21.1`, STR-31 §4), applied per candidate by `stock-host` `composition/scan.rs` |
 /// | `mom_arm` `mom_fire` `mom_x_broken` | `OHLCV.<TF>`, candidate-scoped | `structure/playbook_entry.rs` `Rule::Mom` and `setup_entry::x_broken` (STR-32 PB-MOM, rule `playbook-entry.2026-10-13.1`), applied per candidate by `stock-host` `composition/scan.rs` |
-/// | `setup_hold` | `OHLCV.<TF>` and `SESSION.ACTIVITY`, candidate-scoped | `structure/setup_entry.rs` `hold_pressure` (rule `setup-hold.2026-10-19.1` — the window by time, FLOW-1018 §1-9 — STR-31 v1.15-b §4 'T4 entry hold') with the session's `tick_rvol`, applied per candidate by `stock-host` `composition/scan.rs`: `TRUE` only for a pair a ladder profile with `entry_hold = ON` governs, else `FALSE`; an undecided RVOL is `FALSE` with `setup_hold_unjudged` stamped, never missing |
+/// | `setup_hold` | `OHLCV.D1`, candidate-scoped ([`SETUP_INPUTS`]) | none: retired with the T4 entry hold (FIX-1021 §2-3, 2026-10-21) — a published version's guard still reads it, and the host supplies `FALSE` |
 /// | `rvol_band` `session_turnover` `tick_rvol` `turnover_floor` | `SESSION.ACTIVITY` | `intraday.rs` `SessionAccumulator` · `rvol_pace` · `rvol_band` (S-4b), published by `stock-host` `composition/derive.rs` |
 /// | `swing_high` `swing_low` | `STRUCTURE.SWINGS` | `structure/swings.rs:149` `detect_swings`, `:24` `SwingKind` |
 /// | `zone_lo` `zone_hi` `zone_role` | `STRUCTURE.ZONES` | `structure/level_map.rs:1169` `build_level_map`, `:769` `LevelZone`, `:746` `ZoneRole` |
@@ -124,13 +124,15 @@ pub enum Binding {
 /// (`plan/impl/STR-31-setups.md` §4 table, `stock_data::structure::setup_entry`),
 /// read against the candidate's frozen `E` (`scenario.coordinates().entry()`),
 /// `X` (`structure_floor()`), `H` (`stop()`), its pair's timing (its structural
-/// scope) and its `ready_at_ns`: `setup_arm` and `setup_fire` are the timing's
-/// arm and fire conditions, `setup_needs_rvol` is `TRUE` for a T2 pair only, and
+/// scope) and its `ready_at_ns`: `setup_arm` and `setup_fire` are the playbook
+/// table's (a resting limit at `E` for PB-PULL · PB-RET · PB-REV · PB-BRK-PB, a
+/// print at `E` for PB-BRK — FIX-1021 §2-2) or the timing's arm and fire
+/// conditions, `setup_needs_rvol` is `TRUE` for a T2 pair only, and
 /// `setup_x_broken` is a completed D1 close under
-/// `X × (1 − invalidation_confirm_buffer_bps)` or a trigger-TF low at or under
-/// `H` since `ready_at_ns`. Their reads of D1 bars are covered by the `OHLCV.D1`
-/// every setup rule requires
-/// (`registry::policy::DiscoveryRule::required_capabilities`). `setup_needs_rvol`
+/// `X × (1 − invalidation_confirm_buffer_bps)`, a D1 low or a price-lane low at
+/// or under `H` since `ready_at_ns`. They bind on the `OHLCV.D1` every setup
+/// rule requires (`registry::policy::DiscoveryRule::required_capabilities`):
+/// the intraday lanes they read are readings, not required capabilities. `setup_needs_rvol`
 /// is a constant of the pair, so the host supplies it `HEALTHY` whatever the
 /// bars' quality: a missing one leaves `NOT setup_needs_rvol` undecided, and with
 /// it every non-T2 guard written `… AND (NOT setup_needs_rvol OR …)`.
@@ -282,19 +284,34 @@ pub fn bind(
     }
 }
 
-/// The candidate-scoped price conditions (STR-32 WP2): they read the
-/// package's `entry.price_tf` when it declares one.
-pub const PRICE_INPUTS: [&str; 4] = ["setup_arm", "setup_fire", "mom_arm", "mom_fire"];
+/// A setup pair's candidate-scoped kernels (FIX-1021 §2-5, 2026-10-21): they bind on
+/// `OHLCV.D1`, which every setup rule requires — the kernels read their intraday lanes themselves
+/// (a resting limit at `E` needs none), so no minute bar is a required capability of a setup
+/// entry and a missing one never makes the candidate `DATA_NOT_READY`.
+pub const SETUP_INPUTS: [&str; 5] = [
+    "setup_arm",
+    "setup_fire",
+    "setup_hold",
+    "setup_needs_rvol",
+    "setup_x_broken",
+];
 
-/// [`bind`] for an entry guard: a [`PRICE_INPUTS`] identifier binds on
-/// `price_tf` when declared, every other one on `trigger_tf`.
+/// The candidate-scoped price conditions of PB-MOM (STR-32 WP2): they read the
+/// package's `entry.price_tf` when it declares one.
+pub const PRICE_INPUTS: [&str; 2] = ["mom_arm", "mom_fire"];
+
+/// [`bind`] for an entry guard: a [`SETUP_INPUTS`] identifier binds on `D1`, a
+/// [`PRICE_INPUTS`] one on `price_tf` when declared, every other one on
+/// `trigger_tf`.
 pub fn bind_entry(
     identifier: &str,
     trigger_tf: Option<Timeframe>,
     price_tf: Option<Timeframe>,
     registry: &CapabilityRegistry,
 ) -> Binding {
-    let timeframe = if PRICE_INPUTS.contains(&identifier) {
+    let timeframe = if SETUP_INPUTS.contains(&identifier) {
+        Some(Timeframe::D1)
+    } else if PRICE_INPUTS.contains(&identifier) {
         price_tf.or(trigger_tf)
     } else {
         trigger_tf

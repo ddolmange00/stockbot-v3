@@ -1,6 +1,6 @@
 //! Golden (STR-32 WP3): `stock_data::confirm` on real session bars — the 2026-10-12 KR regular
 //! session of six names rolled into M5, and the verdicts of an independent oracle written from the
-//! module's rule table (`fixtures/gen_confirm_parity.py`, integers only). 1,214 cases: every kernel
+//! module's rule table (`fixtures/gen_confirm_parity.py`, integers only). 988 cases: every kernel
 //! and every answer it can give (`tally` in the fixture), so a kernel that drifts from its table
 //! fails here on real prices, not only on the unit tests' crafted bars.
 
@@ -8,8 +8,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use stock_data::bar::Bar;
 use stock_data::confirm::{
-    CONFIRM_RULE, Decision, Unknown, failed_breakout, higher_low, reclaim, retest_hold,
-    volume_climax,
+    CONFIRM_RULE, Decision, Unknown, failed_breakout, higher_low, reclaim, volume_climax,
 };
 use stock_domain::numeric::Price;
 
@@ -30,7 +29,6 @@ struct Case {
     kernel: String,
     level: Option<i64>,
     buffer_bp: Option<u32>,
-    touch_bp: Option<u32>,
     breakout_low: Option<i64>,
     at: Option<usize>,
     rank: Option<usize>,
@@ -75,7 +73,7 @@ fn expected(case: &Case, slice: &[Bar]) -> Decision {
 
 #[test]
 fn the_kernels_give_the_oracles_verdicts_on_the_real_session() {
-    assert_eq!(CONFIRM_RULE, "confirm.2026-10-13.2");
+    assert_eq!(CONFIRM_RULE, "confirm.2026-10-21.1");
     let golden: Golden = serde_json::from_str(FIXTURE).expect("the fixture");
     let lanes: BTreeMap<&str, Vec<Bar>> = golden
         .lanes
@@ -95,12 +93,6 @@ fn the_kernels_give_the_oracles_verdicts_on_the_real_session() {
                 level(),
                 case.buffer_bp.expect("b"),
                 price(case.breakout_low.expect("the breakout bar's low")),
-            ),
-            "retest_hold" => retest_hold(
-                slice,
-                level(),
-                case.touch_bp.expect("touch"),
-                case.buffer_bp.expect("b"),
             ),
             "volume_climax" => volume_climax(
                 slice,
@@ -128,8 +120,6 @@ fn the_kernels_give_the_oracles_verdicts_on_the_real_session() {
         "reclaim:C",
         "reclaim:I",
         "failed_breakout:C",
-        "retest_hold:C",
-        "retest_hold:I",
         "higher_low:C",
         "volume_climax:C",
         "volume_climax:U",

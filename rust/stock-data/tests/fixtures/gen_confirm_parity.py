@@ -97,19 +97,6 @@ def failed_breakout(bars, pivot, b, breakout_low):
     return ["N"]
 
 
-def retest_hold(bars, pivot, touch, b):
-    if not bars:
-        return ["U", "NoBars"]
-    retested = False
-    for t, bar in enumerate(bars):
-        if under(bar[4], pivot, b):
-            return ["I", t]
-        retested = retested or bar[3] * BP <= pivot * (BP + touch)
-        if retested and bar[4] > pivot and bar[4] > bar[1]:
-            return ["C", t]
-    return ["N"]
-
-
 def volume_climax(bars, at, rank, min_bars):
     read = bars[: at + 1]
     need = max(min_bars, rank)
@@ -138,9 +125,6 @@ def main() -> None:
                 cases.append({"lane": name, "from": k + 1, "len": len(s) - 1, "kernel": "failed_breakout",
                               "level": pivot, "buffer_bp": 50, "breakout_low": first[3],
                               "expect": failed_breakout(s[1:], pivot, 50, first[3])})
-            for pivot in (first[3], first[4]):
-                cases.append({"lane": name, "from": k, "len": len(s), "kernel": "retest_hold", "level": pivot,
-                              "touch_bp": 50, "buffer_bp": 50, "expect": retest_hold(s, pivot, 50, 50)})
         for at in range(0, len(bars), 3):
             for rank, min_bars in ((3, 6), (1, 1)):
                 cases.append({"lane": name, "from": 0, "len": len(bars), "kernel": "volume_climax", "at": at,

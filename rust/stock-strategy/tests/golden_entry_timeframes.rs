@@ -1,6 +1,7 @@
 //! STR-32 WP2 (lead 46, 2026-10-12): the entry's price and confirmation
-//! timeframes. `entry.price_tf` moves the price conditions (`setup_arm`,
-//! `setup_fire`) onto the HOT candidate's `M1`; `entry.confirm_tf` names the
+//! timeframes. `entry.price_tf` moves PB-MOM's price conditions (`mom_arm`,
+//! `mom_fire`) onto the HOT candidate's `M1` — a setup kernel binds on `D1`
+//! (FIX-1021 §2-5) and reads its lanes itself; `entry.confirm_tf` names the
 //! confirmation kernels' timeframe (`M5`, WP3); `entry.trigger_tf` stays the
 //! management lattice. A package declaring neither compiles as before.
 
@@ -58,8 +59,8 @@ fn compiled(source: &str) -> Result<CompiledPackage, CompileError> {
     compile(source, &context())
 }
 
-/// Declared: both carried into the IR; the price conditions bind `OHLCV.M1`,
-/// every other input still `OHLCV.M15`.
+/// Declared: both carried into the IR; PB-MOM's price conditions bind `OHLCV.M1`,
+/// a setup kernel `OHLCV.D1` (FIX-1021 §2-5), every other input still `OHLCV.M15`.
 #[test]
 fn the_price_and_confirmation_timeframes_compile_and_bind() {
     let package = compiled(&with_timeframes(Some("M1"), Some("M5"), &["M1", "M5"]))
@@ -81,9 +82,11 @@ fn the_price_and_confirmation_timeframes_compile_and_bind() {
         Binding::Capability(CapabilityId(id)) => id,
         other => panic!("{identifier}: {other:?}"),
     };
-    assert_eq!(bound("setup_fire"), "OHLCV.M1");
-    assert_eq!(bound("setup_arm"), "OHLCV.M1");
-    assert_eq!(bound("setup_x_broken"), "OHLCV.M15", "the lattice's");
+    assert_eq!(bound("mom_fire"), "OHLCV.M1");
+    assert_eq!(bound("mom_arm"), "OHLCV.M1");
+    for setup in ["setup_arm", "setup_fire", "setup_x_broken", "setup_hold"] {
+        assert_eq!(bound(setup), "OHLCV.D1", "{setup}");
+    }
     assert_eq!(bound("close"), "OHLCV.M15", "a bar field reads the lattice");
 }
 

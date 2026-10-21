@@ -29,22 +29,15 @@
 //! after ready it never fires again.
 //!
 //! **`setup_x_broken`** ([`x_broken`]): a completed D1 bar that began at or
-//! after ready closed under `X × (1 − b)`, or a completed trigger-TF bar that
-//! began at or after ready traded at or under `H`. "Since ready" on both lanes:
-//! the D1 bar the setup was judged on is not re-judged (the screen admitted it,
-//! with its own 0.5 % buffer), and a break on a bar no view saw still counts.
-//!
-//! **The T4 entry hold** ([`hold_pressure`], rule [`SETUP_HOLD_RULE`],
-//! `plan/impl/STR-31-setups.md` v1.15-b §4 'T4 entry hold'): over the current
-//! regular session's completed trigger-TF bars after ready, a **pressure bar**
-//! `p` closes lower than each of the `n` bars before it in turn
-//! (`close[p−n] > … > close[p]`, `n` = the package's
-//! `anticipatory_confirm_bars`) inside the approach zone (`close[p] ≤ E + zone`)
-//! and above `X`; a **release bar** `r > p` closes above the previous bar's high
-//! or rises (`close > open`) without a new low (`low ≥` the previous low). The
-//! verdict is "a pressure bar with no release bar after the last one" — the
-//! session RVOL half of the hold is the caller's (a session fact, not a bar).
-//! Stateless: the next session's bars start unheld.
+//! after ready closed under `X × (1 − b)` or traded at or under `H`, or a
+//! completed intraday bar (the caller's price lane) that began at or after ready
+//! traded at or under `H`. "Since ready" on every lane: the D1 bar the setup was
+//! judged on is not re-judged (the screen admitted it, with its own 0.5 %
+//! buffer), and a break on a bar no view saw still counts. Unbroken is known
+//! when the D1 lane reaches back to ready ([`Ground::Daily`], a setup candidate:
+//! FIX-1021 §2-1 — its limit rests at `E`, so the intraday lane is a reading,
+//! not a requirement), or when the intraday lane does too
+//! ([`Ground::DailyAndIntraday`], PB-MOM, whose stop is intraday).
 //!
 //! **Unknown is not false.** `Ok(None)` = the held bars cannot decide: no bar
 //! at all, a "since ready" window the lane no longer covers (its oldest held
@@ -67,34 +60,9 @@ use crate::screen::setups::Timing;
 use crate::structure::breakout_geometry::{level_respect, resistance_break};
 
 /// Rule version of this module (bump on any change of a rule or constant).
-pub const SETUP_ENTRY_RULE: &str = "setup-entry.2026-10-11.1";
-
-/// Rule version of the T4 entry hold ([`hold_pressure`], [`hold_lane`]; bump on any change).
-/// `.2026-10-19.1` (FLOW-1018 §1-9, lead 10-19): the hold's window is time, not a bar count
-/// ([`hold_lane`]).
-pub const SETUP_HOLD_RULE: &str = "setup-hold.2026-10-19.1";
-
-/// The narrowest bar the T4 hold judges its pressure on, minutes `[U]` (FLOW-1018 §1-9, lead
-/// 10-19): a finer trigger lane's hold reads the completed 15-minute lane, so a run of falling
-/// closes means the same stretch of time on every lane.
-pub const HOLD_BAR_MINUTES: u32 = 15;
-
-/// The T4 hold's lane and run for a package whose trigger lane is `trigger_minutes` wide and
-/// whose run is `falling` of those bars (`anticipatory_confirm_bars`): its window is `falling ×
-/// trigger_minutes` minutes, judged on bars `max(trigger_minutes, HOLD_BAR_MINUTES)` wide —
-/// `(bar minutes, ⌈window / bar minutes⌉ falling closes, at least one)`. An M15 package's three
-/// closes stay three M15 closes; an M1 package's forty-five (the same 45 minutes) become three
-/// M15 closes, not forty-five M1 ones.
-pub const fn hold_lane(trigger_minutes: u32, falling: u32) -> (u32, u32) {
-    let width = if trigger_minutes > HOLD_BAR_MINUTES {
-        trigger_minutes
-    } else {
-        HOLD_BAR_MINUTES
-    };
-    let window = falling.saturating_mul(trigger_minutes);
-    let run = window.div_ceil(width);
-    (width, if run == 0 { 1 } else { run })
-}
+/// `.2026-10-21.1` (FIX-1021 §2-1 · §2-3): `x_broken` reads the D1 lows against `H` and its
+/// ground ([`Ground`]); the T4 entry hold is gone.
+pub const SETUP_ENTRY_RULE: &str = "setup-entry.2026-10-21.1";
 
 const NS_PER_MINUTE: i64 = 60_000_000_000;
 
@@ -231,10 +199,23 @@ pub fn arm_fire(
     })
 }
 
-/// `setup_x_broken` (module doc): `Some(true)` on a break since ready on either
-/// lane, `Some(false)` when both lanes cover ready and neither broke, `None`
-/// otherwise.
-pub fn x_broken(scenario: &Scenario, held: &Held<'_>) -> Result<Option<bool>, KernelError> {
+/// What an unbroken `X` must be known on (module doc, `setup_x_broken`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ground {
+    /// The D1 lane reaches back to ready: a setup candidate, whose limit rests at `E`.
+    Daily,
+    /// The D1 lane and the intraday lane both reach back to ready: PB-MOM.
+    DailyAndIntraday,
+}
+
+/// `setup_x_broken` (module doc): `Some(true)` on a break since ready on any
+/// lane, `Some(false)` when the `ground`'s lanes cover ready and none broke,
+/// `None` otherwise.
+pub fn x_broken(
+    scenario: &Scenario,
+    held: &Held<'_>,
+    ground: Ground,
+) -> Result<Option<bool>, KernelError> {
     scenario.validate()?;
     check_series(held.d1)?;
     check_series(held.trigger)?;
@@ -247,6 +228,8 @@ pub fn x_broken(scenario: &Scenario, held: &Held<'_>) -> Result<Option<bool>, Ke
             ("invalidation", scenario.invalidation),
         ])?;
         broken |= times(close, BP_PER_UNIT)? < times(x, floor)?;
+        let [low, h] = common([("low", bar.low()), ("hard_stop", scenario.hard_stop)])?;
+        broken |= low <= h;
     }
     for bar in held.trigger.iter().filter(|bar| bar.ts_ns() >= ready) {
         let [low, h] = common([("low", bar.low()), ("hard_stop", scenario.hard_stop)])?;
@@ -255,7 +238,11 @@ pub fn x_broken(scenario: &Scenario, held: &Held<'_>) -> Result<Option<bool>, Ke
     if broken {
         return Ok(Some(true));
     }
-    Ok((covers(held.d1, ready) && covers(held.trigger, ready)).then_some(false))
+    let intraday = match ground {
+        Ground::Daily => true,
+        Ground::DailyAndIntraday => covers(held.trigger, ready),
+    };
+    Ok((covers(held.d1, ready) && intraday).then_some(false))
 }
 
 /// T1 `setup_fire` (module doc) over the M1 lane `m1`.
@@ -370,79 +357,6 @@ pub fn t6_fire(session: Option<SessionPosition>) -> bool {
 
 /// The lane still holds every bar since `since_ns`: its oldest bar began at or
 /// before it.
-/// The T4 entry hold's bar half (module doc, "The T4 entry hold"): whether
-/// `session` — the current regular session's completed trigger-TF bars at or
-/// after ready, oldest first — holds a pressure bar with no release bar after
-/// the last one. `falling_closes` ≥ 1 is the run of lower closes a pressure bar
-/// ends; `zone` ≥ 0 the approach zone above `E` (the caller's `hold_zone_atr ×
-/// ATR`, at any scale). No bar = `false`: nothing pressed in this session yet.
-pub fn hold_pressure(
-    scenario: &Scenario,
-    falling_closes: u32,
-    zone: Price,
-    session: &[Bar],
-) -> Result<bool, KernelError> {
-    scenario.validate()?;
-    check_series(session)?;
-    if falling_closes == 0 {
-        return Err(KernelError::InvalidParameter {
-            name: "falling_closes",
-            reason: "a pressure bar ends at least one lower close".to_owned(),
-        });
-    }
-    if zone.raw() < 0 {
-        return Err(KernelError::InvalidParameter {
-            name: "zone",
-            reason: format!("the approach zone is not negative, got {zone:?}"),
-        });
-    }
-    let run = usize::try_from(falling_closes).map_err(|_| KernelError::Overflow)?;
-    let mut held = false;
-    for (index, bar) in session.iter().enumerate() {
-        if index >= run && pressure(scenario, zone, &session[index - run..=index])? {
-            held = true;
-        } else if held && index > 0 && release(&session[index - 1], bar)? {
-            held = false;
-        }
-    }
-    Ok(held)
-}
-
-/// `window` = the bars `p − n … p`: their closes fall bar by bar, and the last
-/// one sits in the approach zone and above `X`.
-fn pressure(scenario: &Scenario, zone: Price, window: &[Bar]) -> Result<bool, KernelError> {
-    for pair in window.windows(2) {
-        let [before, after] = common([("close", pair[0].close()), ("close", pair[1].close())])?;
-        if after >= before {
-            return Ok(false);
-        }
-    }
-    let Some(last) = window.last() else {
-        return Ok(false);
-    };
-    let [close, e, zone, x] = common([
-        ("close", last.close()),
-        ("entry", scenario.entry),
-        ("zone", zone),
-        ("invalidation", scenario.invalidation),
-    ])?;
-    let ceiling = e.checked_add(zone).ok_or(KernelError::Overflow)?;
-    Ok(close <= ceiling && close > x)
-}
-
-/// `bar` ends the pressure: it closes above `previous`'s high, or it rises
-/// without a new low.
-fn release(previous: &Bar, bar: &Bar) -> Result<bool, KernelError> {
-    let [close, high_before, open, low, low_before] = common([
-        ("close", bar.close()),
-        ("high", previous.high()),
-        ("open", bar.open()),
-        ("low", bar.low()),
-        ("low", previous.low()),
-    ])?;
-    Ok(close > high_before || (close > open && low >= low_before))
-}
-
 fn covers(bars: &[Bar], since_ns: i64) -> bool {
     bars.first()
         .is_some_and(|oldest| oldest.ts_ns() <= since_ns)
