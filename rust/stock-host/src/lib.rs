@@ -14,6 +14,8 @@ pub mod local;
 pub mod lots;
 pub mod observability;
 pub mod packages;
+// `stockctl paper adopt`: a paper account's broker trades entered while the platform is stopped.
+pub mod paper_adopt;
 pub mod readiness_probe;
 pub mod recovery;
 pub mod report;

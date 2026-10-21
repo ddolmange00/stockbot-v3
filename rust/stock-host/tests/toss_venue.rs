@@ -3324,6 +3324,7 @@ fn booked_ack(plan: &ExecutionPlan, order_id: &str) -> stock_host::execution::dr
             plan: plan.clone(),
             order,
             mode: ExecutionMode::LimitedLive,
+            adopted: None,
         },
         record,
         allocator: None,

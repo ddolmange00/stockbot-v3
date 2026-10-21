@@ -24,6 +24,7 @@
 //! stockctl deploy promote <output_dir> --run-id <id>   swap the staged set in (between the stop and the boot)
 //! stockctl lots migrate-memory --runtime <runtime.sqlite> [--check] [--at-ns <ns>]
 //! stockctl lots rollback-memory --runtime <runtime.sqlite> [--check] [--at-ns <ns>]
+//! stockctl paper adopt <state-dir> --execd <execd-state-dir> --shadow-config <file> --file <adopt.json> [--check]
 //! ```
 //!
 //! `deploy init` (`stock_host::deploy`) takes no state directory: it renders the
@@ -85,6 +86,13 @@
 //! converted as it is, and `--at-ns` pins the conversion instant. It prints one JSON
 //! line (`{"verb":"lots.migrate-memory","ok":…}`) and exits 1 unless `ok`.
 //!
+//! `paper adopt` (`stock_host::paper_adopt`) enters a paper account's broker trades the platform
+//! never sent — the ledger opened on the file's opening cash when a fresh state left it shut,
+//! each order handed off with the broker's record and recorded by execd without a send, an open
+//! lot committed as the runner's managed lot — while the platform is stopped; `--check` runs it
+//! over a copy and writes nothing. One JSON line (`{"verb":"paper.adopt","ok":…}`), exit 1
+//! unless `ok`.
+//!
 //! `lots rollback-memory` takes the profile unit's state back out of every sidecar
 //! (`composition::manage::rollback_sidecar`) before a binary-only rollback to the build before
 //! it — the same arguments, rules and line (`"verb":"lots.rollback-memory"`, each row's
@@ -135,7 +143,8 @@ const USAGE: &str = "usage:
   stockctl deploy init <operator.toml> [--at <RFC 3339>] [--stage]
   stockctl deploy promote <output_dir> --run-id <id>
   stockctl lots migrate-memory --runtime <runtime.sqlite> [--check] [--at-ns <ns>]
-  stockctl lots rollback-memory --runtime <runtime.sqlite> [--check] [--at-ns <ns>]";
+  stockctl lots rollback-memory --runtime <runtime.sqlite> [--check] [--at-ns <ns>]
+  stockctl paper adopt <state-dir> --execd <execd-state-dir> --shadow-config <file> --file <adopt.json> [--check]";
 
 /// The operator verbs that carry a `HumanCommand`. Each one names the command
 /// the ledger will record and what `stockctl` must observe before it can say
@@ -411,6 +420,7 @@ fn run() -> Result<ExitCode> {
         "packages" => packages_command(input),
         "deploy" => deploy_command(input),
         "lots" => lots_command(input),
+        "paper" => paper_command(input),
         other => Err(refused(format!("unknown command `{other}`\n{USAGE}"))),
     }
 }
@@ -994,6 +1004,46 @@ fn lots_convert(
             stock_host::lots::rollback_memory(&runtime, check, at_ns, &SystemClock)
         }
     }
+}
+
+/// `stockctl paper adopt` (`stock_host::paper_adopt`): one JSON line, exit 1 unless `ok`.
+fn paper_command(mut input: impl Iterator<Item = String>) -> Result<ExitCode> {
+    use stock_host::paper_adopt::{self, AdoptError, AdoptRequest};
+    let verb = input.next().unwrap_or_default();
+    let outcome = if verb == "adopt" {
+        Args::parse(input, &["--check"])
+            .map_err(|error| AdoptError::Usage(error.to_string()))
+            .and_then(|args| {
+                args.reject_unknown(&["--check", "--execd", "--shadow-config", "--file"])
+                    .and_then(|()| {
+                        Ok(AdoptRequest {
+                            state_dir: args.state_dir.clone(),
+                            execd_dir: PathBuf::from(args.required("--execd")?),
+                            shadow_config: PathBuf::from(args.required("--shadow-config")?),
+                            file: PathBuf::from(args.required("--file")?),
+                            check: args.flag("--check"),
+                        })
+                    })
+                    .map_err(|error| AdoptError::Usage(error.to_string()))
+            })
+            .and_then(|request| {
+                let at_ns = stock_domain::sqlite::LeaseClock::now_ns(&SystemClock)
+                    .map_err(|error| AdoptError::Usage(format!("clock: {error}")))?;
+                paper_adopt::adopt(&request, at_ns)
+            })
+    } else {
+        Err(AdoptError::Usage(format!("unknown paper verb `{verb}`
+{USAGE}")))
+    };
+    println!(
+        "{}",
+        paper_adopt::render(&outcome).map_err(|error| refused(error.to_string()))?
+    );
+    Ok(if outcome.is_ok() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 /// Hands every argument through to `verify_platform_100` and returns its code.

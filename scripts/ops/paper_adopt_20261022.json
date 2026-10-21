@@ -1,0 +1,42 @@
+{
+  "schema": "paper_adopt.v1",
+  "account_id": "KR-PAPER-1",
+  "opening_cash": 100000000,
+  "note": "KIS 모의 KR-PAPER-1's broker trades entered again after the 2026-10-21 fresh state (owner 2026-10-21). opening_cash = the contest's starting deposit (1억, 한투모투배틀 base_capital); the 2026-10-19 ledger opening 99,998,975 was that deposit less the 005930 round trip below (broker loss 1,025).",
+  "lots": [
+    {
+      "instrument_id": "005930",
+      "stop": 233000,
+      "note": "One-off script trade outside the bot, 2026-10-13; closed. No stop was set: the stop line is the price the lot closed at. Branch 00950 assumed (the account's branch on 2026-10-21).",
+      "buy": {
+        "odno": "0000034922",
+        "org_no": "00950",
+        "qty": 1,
+        "limit_price": 233500,
+        "submitted_at": "2026-10-13T14:22:05+09:00",
+        "fills": [{ "qty": 1, "price": 233500, "at": "2026-10-13T14:22:05+09:00" }]
+      },
+      "sell": {
+        "odno": "0000034930",
+        "org_no": "00950",
+        "qty": 1,
+        "limit_price": 233000,
+        "submitted_at": "2026-10-13T14:22:11+09:00",
+        "fills": [{ "qty": 1, "price": 233000, "at": "2026-10-13T14:22:11+09:00" }]
+      }
+    },
+    {
+      "instrument_id": "068270",
+      "stop": 184000,
+      "note": "The bot's S04 entry of 2026-10-21 (old execd: submitted 12:42:48, broker row FILLED 38 avg 197,518 at 12:43:08 KST; the bot's lot avg 197,518, stop 184,000). Open: managed again as a HUMAN_MANUAL lot; the old lot's add-buy ladder does not carry over.",
+      "buy": {
+        "odno": "0000028937",
+        "org_no": "00950",
+        "qty": 38,
+        "limit_price": 197600,
+        "submitted_at": "2026-10-21T12:42:48+09:00",
+        "fills": [{ "qty": 38, "price": 197518, "at": "2026-10-21T12:43:08+09:00" }]
+      }
+    }
+  ]
+}
