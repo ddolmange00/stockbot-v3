@@ -44,7 +44,7 @@
 //!   `display_rank` (top 5 or all), the event radar's `top5` (D2), the calendar's order. Everything else is
 //!   in producer order.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};

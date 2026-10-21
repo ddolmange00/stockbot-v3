@@ -31,7 +31,7 @@ use super::py::{
     finite_lenient, kst_text, or, parse_iso_or_none, parse_iso_text, py_clip, py_fixed, py_round,
     py_str, py_strip, rfc3339_micros, truthy, truthy_opt,
 };
-use super::surface::{RowsDigest, SurfaceDigest};
+use super::surface::SurfaceDigest;
 use super::{LedgerTail, Outcome, PidFile, SourceId};
 use crate::supervisor::os::Identity;
 

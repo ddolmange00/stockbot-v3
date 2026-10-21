@@ -2933,7 +2933,7 @@ fn row_json(row: &Row, market: &str, names: &NameIndex) -> Value {
     if let (Some(reason), Value::Object(map)) = (name_reason, &mut out) {
         map.insert("name_blank_reason".into(), Value::String(reason));
     }
-    if let (Some(tone), Value::Object(map)) = (tone, &mut out) {
+    if let (Some(tone), Value::Object(map)) = (row.tone, &mut out) {
         map.insert("tone".into(), Value::String(tone.to_string()));
     }
     let source = row.source;

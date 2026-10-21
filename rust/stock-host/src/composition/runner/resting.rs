@@ -242,7 +242,13 @@ impl Runner {
             .collect();
         let mut placed_drafts = Vec::new();
         let mut unseated: BTreeSet<String> = BTreeSet::new();
-        let markets: BTreeSet<MarketId> = reads.iter().map(|read| read.key.market()).collect();
+        let mut markets: Vec<MarketId> = Vec::new();
+        for read in reads {
+            let market = read.key.market();
+            if !markets.contains(&market) {
+                markets.push(market);
+            }
+        }
         for market in markets {
             if !entry_window(self.composition.boot.calendar(market), now) {
                 continue;
