@@ -20,7 +20,9 @@
 //! * a restart between seconds writes the bytes an uninterrupted run writes,
 //!   and a restart inside a second appends a revision instead of overwriting;
 //! * a row that breaks the `quotes.v2` contract is refused, not written;
-//! * without `persist_quotes` nothing is held.
+//! * without `persist_quotes` nothing is held;
+//! * a print is the book of a name off the book feed, once the collector has
+//!   stated the book set — never of a name on it (FIX-1021 §2-5).
 
 mod common;
 
@@ -860,4 +862,62 @@ fn a_quotes_v1_partition_is_read_and_rewritten_as_v2() {
     assert_eq!(rows.len(), 2);
     assert_eq!((rows[0].bid_depth, rows[0].ask_depth), (None, None));
     assert_eq!((rows[1].bid_depth, rows[1].ask_depth), (Some(7), Some(9)));
+}
+
+/// FIX-1021 §2-5: a name the collector carries on the trade feed alone takes its book from its
+/// prints — `BIDP1`/`BIDP_RSQN1`, `ASKP1`/`ASKP_RSQN1` as a one-level row — once the collector has
+/// stated which names the book feed carries; a name on the book feed takes none from its prints
+/// (one source a name), and before the book set is stated no print is a book.
+#[test]
+fn a_print_is_the_book_of_a_name_off_the_book_feed() {
+    let trades = provider_fixture_lines("kis_h0stcnt0_5.txt");
+    let samsung = stock_domain::instrument::InstrumentId::new("005930").expect("id");
+    let received = at(0) + 200 * MS;
+
+    let mut unstated = pipeline();
+    unstated.on_frame(&trades[0], received).expect("handled");
+    assert_eq!(unstated.counters().quotes, 0, "no book set stated");
+    assert!(unstated.latest_quote(&samsung).is_none());
+
+    let mut on_book = pipeline();
+    on_book.set_book_symbols(&std::collections::BTreeSet::from(["005930".to_string()]));
+    on_book.on_frame(&trades[0], received).expect("handled");
+    assert_eq!(on_book.counters().quotes, 0, "its book is the book feed's");
+
+    let mut off_book = pipeline();
+    off_book.set_book_symbols(&std::collections::BTreeSet::from(["000660".to_string()]));
+    off_book.on_frame(&trades[0], received).expect("handled");
+    let book = off_book.latest_quote(&samsung).expect("the print's book");
+    assert_eq!(
+        (
+            book.bid().map(|level| (level.price().raw(), level.size().raw())),
+            book.ask().map(|level| (level.price().raw(), level.size().raw()))
+        ),
+        (Some((70_000, 980)), Some((70_010, 1_200)))
+    );
+    let rows: Vec<QuoteRow> = off_book
+        .take_ready_quotes(at(2), true)
+        .expect("flush")
+        .into_iter()
+        .flat_map(|unit| unit.rows)
+        .collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(
+        (
+            rows[0].instrument_id.as_str(),
+            rows[0].bid_price,
+            rows[0].bid_size,
+            rows[0].ask_price,
+            rows[0].ask_size,
+            rows[0].ts_ns
+        ),
+        (
+            "005930",
+            Some(70_000),
+            Some(980),
+            Some(70_010),
+            Some(1_200),
+            at(0)
+        )
+    );
 }

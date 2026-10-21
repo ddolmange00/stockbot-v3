@@ -944,8 +944,8 @@ impl InvestorTargets {
 /// rank order (`interest`, KR six-character codes — the tape's KR `instrument_id`), at most `cap`
 /// ([`MAX_TARGETS`]):
 ///
-/// 1. the tape's runner claims ([`TapeClass::Held`], [`TapeClass::Imminent`],
-///    [`TapeClass::Candidate`]) in the tape's order;
+/// 1. the tape's runner claims ([`TapeClass::Held`], [`TapeClass::Candidate`]) in the tape's
+///    order;
 /// 2. the interest symbols not among them, in the owner's order;
 /// 3. the tape's observed-only targets ([`TapeClass::Observed`]) not among the above.
 ///
@@ -1361,7 +1361,6 @@ mod tests {
             ws_held: false,
             book_due: !observed,
             held_due: held,
-            imminent: false,
         }
     }
 

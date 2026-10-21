@@ -156,12 +156,6 @@
 //! the query — not from `occurred_at_ns` (owner decision 2026-10-08, the
 //! reader `stock_host` `composition/quotes.rs` "Which clock the age is judged
 //! on"); `occurred_at_ns` stays the book's last change.
-//!
-//! The scan steps an entry at every minute's view, not only at the
-//! boundary, so a boundary book is fresh only for the first moments of the
-//! quarter. The candidates whose entry is being decided and that the socket
-//! did not take are polled every few seconds beside the tape, with
-//! [`fetch_book`] and the same writer (`crate::pending_book`).
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -1021,23 +1015,17 @@ pub struct TapeTarget {
     /// every cycle, and a US first contact in the pre-market pages back to its open
     /// (module doc, "Extended sessions"); KR: its NXT minutes are polled too (`crate::nxt`).
     pub held_due: bool,
-    /// A `PENDING_ENTRY` claim: an entry armed or triggered, sized on the next view. With the
-    /// lots and working orders it leads the regular head ([`TapeClass`]).
-    pub imminent: bool,
 }
 
 /// Where a target stands in the regular head and in the arrival counts
 /// ([`TapeView::arrival`]; lead 6e 2026-10-14, 정민님 "판단 지연 0"): the lots and working
-/// orders, then the entries being decided, then the other candidates, then the names only
-/// observed or shown. The head polls the live lanes class by class, each class in the
+/// orders, then the candidates, then the names only observed or shown. The head polls the live lanes class by class, each class in the
 /// demand's order, so those first ones are polled first in every minute however many
 /// targets follow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TapeClass {
     /// `held_due`: an open position or a working order.
     Held,
-    /// `imminent`: a pending entry.
-    Imminent,
     /// Any other target that takes a boundary book (`book_due`): a candidate.
     Candidate,
     /// Observed only (an `OBSERVING` candidate, a desk claim): no book.
@@ -1045,11 +1033,10 @@ pub enum TapeClass {
 }
 
 impl TapeClass {
-    /// Contract string (`HELD`, `IMMINENT`, `CANDIDATE`, `OBSERVED`).
+    /// Contract string (`HELD`, `CANDIDATE`, `OBSERVED`).
     pub const fn code(self) -> &'static str {
         match self {
             TapeClass::Held => "HELD",
-            TapeClass::Imminent => "IMMINENT",
             TapeClass::Candidate => "CANDIDATE",
             TapeClass::Observed => "OBSERVED",
         }
@@ -1059,8 +1046,6 @@ impl TapeClass {
     pub const fn of(target: &TapeTarget) -> TapeClass {
         if target.held_due {
             TapeClass::Held
-        } else if target.imminent {
-            TapeClass::Imminent
         } else if target.book_due {
             TapeClass::Candidate
         } else {
@@ -2023,8 +2008,7 @@ fn complete(page: Vec<MinuteRow>, received_ns: i64) -> impl Iterator<Item = Minu
 /// `FHKST01010200` (KR, division `J`) or `HHDFS76200100` (US, under the
 /// target's venue), parsed at its receipt. `None` = an answer with no usable
 /// event time ([`parse_kr_book`], [`parse_us_book`]) — never a row dated at
-/// the receipt. The tape's boundary books and the pending-entry books
-/// (`crate::pending_book`) are fetched by this one function.
+/// the receipt. The tape's boundary books are fetched by this one function.
 ///
 /// # Errors
 ///
@@ -2159,9 +2143,6 @@ pub enum TapeEvent {
     InvestorIntraday(Vec<crate::investor_intraday::InvestorCommitUnit>),
     /// The intraday investor poll's health after a sweep.
     InvestorIntradayView(crate::investor_intraday::InvestorIntradayView),
-    /// The pending-entry book poll's health after a sweep
-    /// (`crate::pending_book`; its books arrive as [`TapeEvent::Rows`]).
-    PendingView(crate::pending_book::PendingBookView),
 }
 
 /// Runs the tape of `session` until `shutdown` turns true: a cycle at once,

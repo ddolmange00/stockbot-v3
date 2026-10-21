@@ -35,11 +35,14 @@
 //! | any other (the socket's `kis-ws`) | the book's event time (`occurred_at_ns`) | a stream publishes a book when it changes; a quiet book ages here exactly like a lost one — the lake cannot tell the two apart, and the tolerance decides |
 //!
 //! The tolerance itself is not changed, and no event time is rewritten: a
-//! REST row's receipt is the instant the collector received *that* answer —
-//! a quiet book re-polled with the same answer is not restated by the
-//! collector (`stock_stream::pending_book`, "What a row says"), so its
-//! freshness is that of the poll that first returned it, never of a later
-//! poll the lake did not record.
+//! REST row's receipt is the instant the collector received *that* answer,
+//! never of a later poll the lake did not record.
+//!
+//! A socket row of a name the collector carries on the trade feed alone is
+//! the top of book its last print carried (FIX-1021 §2-5,
+//! `stock_stream::pipeline` "Top of book from the trade feed"; the ten-level
+//! book is a held name's): one level, its event time the print's — a name
+//! that stops printing ages here like a quiet book.
 //!
 //! # What it reads
 //!

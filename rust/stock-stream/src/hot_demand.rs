@@ -25,14 +25,23 @@
 //! # What the document says, and what it does not
 //!
 //! Each entry is a [`Demand`] in the allocator's own vocabulary
-//! (`OPEN_POSITION > PENDING_ORDER > PENDING_ENTRY > STARTER_ENTRY >
-//! ENTRY_NEAR_CANDIDATE`)
+//! (`OPEN_POSITION > PENDING_ORDER > ENTRY_NEAR_CANDIDATE > SETUP_WATCH`)
 //! plus the market it
 //! trades on. The collector decides nothing about priority: the allocator
 //! does, with its cap, its cooldown and its capacity-breach rule. What cannot
 //! fit is the allocator's `rejected`/`capacity_breach`, and the collector
 //! publishes it — an instrument without a feed has no intraday facts, which
 //! the runner reads as `DATA_NOT_READY`, never as a quiet market.
+//!
+//! # Within reach of the socket
+//!
+//! FIX-1021 §2-5 (정민님 2026-10-21): the socket carries the held names and
+//! the working orders, then the candidates nearest their entry line `E` in
+//! ATR — and none farther than one ATR ([`SOCKET_REACH_MILLI_ATR`]). A claim
+//! beyond it, or one whose distance is unknown ([`HotDemandEntry::proximity_cause`]),
+//! is stated `socket = false` ([`HotDemandEntry::socket`]): the REST tape and
+//! the VI poll still read it, in the same distance order, but no wire unit is
+//! spent on it.
 //!
 //! An instrument the producer could not place in a market is listed in
 //! [`HotDemandDocument::unplaced`] rather than guessed into one.
@@ -171,8 +180,24 @@ pub const URGENCY_HYSTERESIS_MILLI_ATR: u64 = 50;
 /// [`URGENCY_HYSTERESIS_MILLI_ATR`] as the allocator subtracts it from a held
 /// claim's word (`Allocator::with_hysteresis`).
 pub const URGENCY_HYSTERESIS: u64 = URGENCY_HYSTERESIS_MILLI_ATR << URGENCY_PROXIMITY_SHIFT;
+/// The farthest a candidate's price may be from its line, in thousandths of an
+/// ATR, and still take a socket subscription (module doc, "Within reach of the
+/// socket"): one ATR, inclusive.
+pub const SOCKET_REACH_MILLI_ATR: u32 = 1_000;
 
 impl HotDemandEntry {
+    /// Whether the claim may take a socket subscription
+    /// ([`stock_feed::alloc::Demand::socket`]; module doc, "Within reach of the
+    /// socket"): a lot or a working order always; any other claim only while its
+    /// stated distance is within [`SOCKET_REACH_MILLI_ATR`] — an unknown
+    /// distance is not within reach.
+    pub fn socket(&self) -> bool {
+        self.reason.is_protective()
+            || self
+                .distance_atr_milli
+                .is_some_and(|milli| milli <= SOCKET_REACH_MILLI_ATR)
+    }
+
     /// The allocator's in-rank precedence of this entry
     /// ([`stock_feed::alloc::Demand::urgency`]), most significant first: the
     /// tier (bits 56-63), the proximity in thousandths of an ATR (24-55), the
@@ -296,6 +321,7 @@ impl HotDemandDocument {
                     requested_at_ns: entry.requested_at_ns,
                     weight: 1,
                     urgency: entry.urgency(),
+                    socket: entry.socket(),
                 })
             })
             .collect()
@@ -550,6 +576,49 @@ mod tests {
         assert!(
             !plain.contains("distance_atr_milli") && !plain.contains("proximity_cause"),
             "{plain}"
+        );
+    }
+
+    /// FIX-1021 §2-5: a lot or a working order is always within reach of the
+    /// socket; a candidate (or a watched name) only within one ATR of its line,
+    /// inclusive; an unknown distance is not within reach — and the allocator's
+    /// demand carries the verdict.
+    #[test]
+    fn only_a_claim_within_one_atr_of_its_line_reaches_the_socket() {
+        let at = |reason: DemandReason, milli: Option<u32>| HotDemandEntry {
+            priority: Some(PRIORITY_SCENARIO_READY),
+            distance_atr_milli: milli,
+            proximity_cause: milli.is_none().then(|| "NO_ATR".to_owned()),
+            ..entry(MarketId::Kr, "005930", reason, 5)
+        };
+        assert!(at(DemandReason::OpenPosition, None).socket());
+        assert!(at(DemandReason::PendingOrder, Some(9_000)).socket());
+        assert!(at(DemandReason::EntryNearCandidate, Some(0)).socket());
+        assert!(at(DemandReason::EntryNearCandidate, Some(SOCKET_REACH_MILLI_ATR)).socket());
+        assert!(!at(DemandReason::EntryNearCandidate, Some(1_001)).socket());
+        assert!(!at(DemandReason::EntryNearCandidate, None).socket());
+        assert!(!at(DemandReason::SetupWatch, Some(1_400)).socket());
+        let document = HotDemandDocument::new(
+            1,
+            "p",
+            vec![
+                at(DemandReason::EntryNearCandidate, Some(1_200)),
+                HotDemandEntry {
+                    instrument_id: "000660".to_owned(),
+                    ..at(DemandReason::EntryNearCandidate, Some(400))
+                },
+            ],
+            vec![],
+        );
+        let socket: Vec<(String, bool)> = document
+            .demands(MarketId::Kr)
+            .expect("demands")
+            .into_iter()
+            .map(|demand| (demand.instrument_id.as_str().to_owned(), demand.socket))
+            .collect();
+        assert_eq!(
+            socket,
+            [("000660".to_owned(), true), ("005930".to_owned(), false)]
         );
     }
 

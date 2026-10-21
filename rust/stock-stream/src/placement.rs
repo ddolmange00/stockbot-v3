@@ -7,7 +7,7 @@
 //! | `tier` | `WS` — the socket carries it (granted by the allocator) · `REST` — the REST tape polls its minutes (every demand the socket does not carry, when the tape runs) · `UNFED` — neither: no tape, or no wire identity |
 //! | `ws_rank` | its place among the allocator's grants (1 = first), `None` off the socket |
 //! | `tape_order` | its place in the tape's poll order (1 = first), `None` off the tape |
-//! | `waiting` | why it is not on the socket: the allocator's rejection (`LIMIT_EXCEEDED`, `LIMIT_RESERVED_FOR_TRADING`, `COOLDOWN`), `UNSUPPORTED: <reason>`, or `NOT_GRANTED` (wanted, under the limit's order cut) |
+//! | `waiting` | why it is not on the socket: the allocator's rejection (`LIMIT_EXCEEDED`, `LIMIT_RESERVED_FOR_TRADING`, `COOLDOWN`), `BEYOND_ONE_ATR` (farther than one ATR from its entry line, or its distance unknown: the REST tape's by design, FIX-1021 §2-5), `UNSUPPORTED: <reason>`, or `NOT_GRANTED` (wanted, under the limit's order cut) |
 //! | `tape_slot` | its place in the tape's last cycle (`crate::tape::LaneMark`): `HEAD`, `TAIL k/n` (polled in the tail window, k-th stalest of n), `TAIL_WAIT k/n`, `BACKFILL`, `BACKFILL_WAIT`, `EXTENDED`; `None` off the tape |
 //! | `tape_age_ms` | how old its newest regular minute bar on the tape is at the snapshot (now − that bar's end); `None` off the tape or before its first bar (HOT proximity A-1 7, lead 46 2026-10-13) |
 //! | `tape_seen_age_ms` | how old the newest complete minute the tape has seen is, a no-trade minute included (`LaneMark::last_seen_end_ns`): younger than `tape_age_ms` by a minute or more = it traded nothing since its last bar; a live lane only |
@@ -136,6 +136,13 @@ pub fn placements(demands: &[Demand], update: &HotUpdate, tape: &[TapeTarget]) -
                 .find(|rejection| rejection.instrument_id.as_str() == instrument)
             {
                 Some(rejection.reason.code().to_owned())
+            } else if update
+                .allocation
+                .rest_only
+                .iter()
+                .any(|rest| rest.as_str() == instrument)
+            {
+                Some("BEYOND_ONE_ATR".to_owned())
             } else if let Some(unsupported) = update
                 .unsupported
                 .iter()

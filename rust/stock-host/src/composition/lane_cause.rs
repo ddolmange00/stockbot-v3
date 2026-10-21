@@ -277,7 +277,7 @@ mod tests {
             {"instrument": "XNAS:NVDA", "claim": "ENTRY_NEAR_CANDIDATE", "tier": "REST",
              "ws_rank": null, "tape_order": 7, "tape_slot": "TAIL_WAIT 3/40",
              "tape_age_ms": 241000, "waiting": "LIMIT_EXCEEDED"},
-            {"instrument": "005930", "claim": "PENDING_ENTRY", "tier": "REST",
+            {"instrument": "005930", "claim": "ENTRY_NEAR_CANDIDATE", "tier": "REST",
              "ws_rank": null, "tape_order": 2, "tape_slot": "HEAD", "tape_age_ms": 31000,
              "waiting": "LIMIT_EXCEEDED"},
         ]);

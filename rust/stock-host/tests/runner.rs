@@ -3245,19 +3245,15 @@ fn the_hot_demand_follows_the_candidate_and_then_its_lot() {
     );
 }
 
-/// `hot_set` `STARTER_ENTRY` (SB-47, lead 46 2026-10-13): a ready candidate
-/// whose package takes a starter is published `STARTER_ENTRY` — after a pending
-/// entry, before a near candidate —, keeping its tier and the instant it began
-/// waiting. The runner states it in KR and US alike (decision h, lead 46
-/// 2026-10-13) for a package that plans a starter on the pair: the rig's S04
-/// plans none (`SWING_3_TRANCHE_V1`), so its KR candidate stays
-/// `ENTRY_NEAR_CANDIDATE` on the runner's own hints — the package, not the
-/// market, decides. Lead 6e D9: only while its freshest close is in the
-/// starter's band (300 bp below `E` here) — 1 % under `E` takes the slot; 10 %
-/// under it, a close over `E`, or no close leaves it a near candidate.
+/// `hot_set` "Distance to the line" (FIX-1021 §2-5, 정민님 2026-10-21): a ready candidate is one
+/// claim class whatever its package's starter — `ENTRY_NEAR_CANDIDATE`, ranked by its distance to
+/// `E` in ATR from the freshest close (the minute tape's, else the daily's: before the open, when
+/// its limit rests, the distance is stated from the last daily close) — and keeps the instant it
+/// began waiting; within one ATR it reaches the socket, beyond it, or with no close, it rides the
+/// REST tape.
 #[test]
-fn a_ready_starter_candidate_is_demanded_as_a_starter_entry() {
-    use stock_host::composition::hot_set::{CandidateHints, PendingMemory, demand_with};
+fn a_ready_candidate_states_its_distance_to_its_entry_whatever_its_starter() {
+    use stock_host::composition::hot_set::{CandidateHints, atr_milli, demand_with};
     use stock_stream::hot_demand::{DemandReason, HotDemandEntry, PRIORITY_SCENARIO_READY};
 
     let lake = lake();
@@ -3280,54 +3276,67 @@ fn a_ready_starter_candidate_is_demanded_as_a_starter_entry() {
     let at = |percent: i64| {
         Some(Price::new(entry.raw() * (100 + percent) / 100, entry.scale()).expect("price"))
     };
-    let build = |starter: Option<Option<u32>>, close: Option<Price>| -> Vec<HotDemandEntry> {
-        let hints = |record: &stock_strategy::lifecycle::CandidateRecord| {
-            let own = runner.demand_hints(record);
-            CandidateHints {
-                starter: starter.unwrap_or(own.starter),
-                ..own
-            }
+    // An ATR of 2 % of E: 1 % below E is half an ATR, 3 % below one and a half.
+    #[allow(clippy::cast_precision_loss)]
+    let atr = entry.raw() as f64 / 50.0;
+    let build_with = |starter: Option<u32>,
+                      close: &dyn Fn(Timeframe) -> Option<Price>|
+     -> Vec<HotDemandEntry> {
+        let hints = |record: &stock_strategy::lifecycle::CandidateRecord| CandidateHints {
+            starter,
+            atr: Some(atr),
+            ..runner.demand_hints(record)
         };
         let (entries, unplaced) = demand_with(
             runner.scan(),
             runner.manage(),
             &|instrument| runner.instrument_market(instrument),
-            &|_, _| close,
+            &|_, timeframe| close(timeframe),
             &hints,
             day(9, 2, 0),
             &mut BTreeMap::new(),
-            &mut PendingMemory::default(),
             &[],
         );
         assert!(unplaced.is_empty(), "{unplaced:?}");
+        assert_eq!(entries.len(), 1, "{entries:?}");
         entries
     };
+    let build = |starter: Option<u32>, close: Option<Price>| build_with(starter, &|_| close);
 
-    let own = build(None, at(-1));
-    assert_eq!(own.len(), 1, "{own:?}");
+    let near = build(Some(300), at(-1));
     assert_eq!(
-        (own[0].market, own[0].reason),
-        (MarketId::Kr, DemandReason::EntryNearCandidate),
-        "a package planning no starter takes no starter entry"
+        (near[0].market, near[0].reason, near[0].priority),
+        (
+            MarketId::Kr,
+            DemandReason::EntryNearCandidate,
+            Some(PRIORITY_SCENARIO_READY)
+        ),
+        "a starter is no claim class"
     );
-    let starter = build(Some(Some(300)), at(-1));
-    assert_eq!(starter.len(), 1, "{starter:?}");
-    assert_eq!(starter[0].reason, DemandReason::StarterEntry);
-    for (close, why) in [
-        (at(-10), "out of its band"),
-        (at(1), "over E: crossed"),
-        (None, "no close"),
-    ] {
-        let near = build(Some(Some(300)), close);
-        assert_eq!(near[0].reason, DemandReason::EntryNearCandidate, "{why}");
-    }
-    assert_eq!(starter[0].priority, Some(PRIORITY_SCENARIO_READY));
+    let expected = atr_milli(at(-1).expect("close"), entry, Some(atr));
+    assert_eq!(near[0].distance_atr_milli, expected);
+    assert!(expected.is_some_and(|milli| (490..=510).contains(&milli)));
+    assert!(near[0].socket(), "half an ATR: on the socket");
+    assert_eq!(build(None, at(-1))[0].distance_atr_milli, expected);
+
+    let far = build(Some(300), at(-3));
+    assert_eq!(far[0].reason, DemandReason::EntryNearCandidate);
+    assert!(far[0].distance_atr_milli.is_some_and(|milli| milli > 1_000));
+    assert!(!far[0].socket(), "one and a half ATR: REST only");
+
+    // Before the open: only the last daily close is known; the distance is stated from it.
+    let pre_open = build_with(None, &|timeframe| at(-1).filter(|_| timeframe == Timeframe::D1));
+    assert_eq!(pre_open[0].distance_atr_milli, expected);
+    assert!(pre_open[0].socket(), "the resting limit's name is on the socket at the open");
+
+    let blind = build(None, None);
+    assert_eq!(blind[0].distance_atr_milli, None);
+    assert_eq!(blind[0].proximity_cause.as_deref(), Some("NO_CLOSE"));
+    assert!(!blind[0].socket(), "an unknown distance is not within reach");
     assert_eq!(
-        starter[0].requested_at_ns, own[0].requested_at_ns,
-        "raised when it began waiting, whatever its rank"
+        far[0].requested_at_ns, near[0].requested_at_ns,
+        "raised when it began waiting, whatever its distance"
     );
-    assert!(DemandReason::PendingEntry.rank() < DemandReason::StarterEntry.rank());
-    assert!(DemandReason::StarterEntry.rank() < DemandReason::EntryNearCandidate.rank());
 }
 
 /// The test book a minute old at every instant asked: the planner's quote
@@ -3358,6 +3367,7 @@ impl QuoteSource for StaleBook {
     }
 }
 
+<<<<<<< HEAD
 /// `hot_set` "Pending entries", end to end over the runner: the waiting
 /// candidate is published `ENTRY_NEAR_CANDIDATE`; its 09:15:01 trigger meets
 /// lapsed broker truth and is held `TRIGGERED` for a fresh answer (CODEMAP A8: no
@@ -3436,6 +3446,8 @@ fn a_refused_trigger_is_published_as_a_pending_entry_for_one_trigger_bar() {
     );
 }
 
+=======
+>>>>>>> wk/fix-hot
 // ── drain (SB-48 D2) ────────────────────────────────────────────────────────
 
 /// SB-48 D2 (lead 46 2026-10-13): a draining host's tick withdraws the
@@ -6792,9 +6804,10 @@ fn a_persons_entry_waits_on_new_risk_not_ready_and_its_ttl_refuses_it_with_that_
 /// reconcile has answered — waits for it instead of having the commit refuse the tick. The
 /// deciding tick commits, issues nothing and states the wait (`HUMAN_ORDER_BLOCKED`,
 /// `NEW_RISK_NOT_READY: TRUTH_…` naming the instrument); the HOT demand claims the instrument
-/// `PENDING_ENTRY` for `HUMAN_MANUAL`, which has execd reconcile it. Once the truth is fresh, the
-/// next deciding tick issues the order (`HUMAN_ORDER_ISSUED`), the wait is gone, and the claim is
-/// the lot's working entry's (`PENDING_ORDER`), not the person's handoff's. No tick is refused.
+/// `PENDING_ORDER` for `HUMAN_MANUAL` (an order about to be placed, FIX-1021 §2-5), which has execd
+/// reconcile it with the working orders. Once the truth is fresh, the next deciding tick issues
+/// the order (`HUMAN_ORDER_ISSUED`), the wait is gone, and the claim stays `PENDING_ORDER`: the
+/// lot's working entry's. No tick is refused.
 #[test]
 fn a_persons_entry_waits_for_fresh_broker_truth_and_is_issued_once_it_arrives() {
     use stock_host::composition::hot_set::HotSetPublisher;
@@ -6872,8 +6885,8 @@ fn a_persons_entry_waits_for_fresh_broker_truth_and_is_issued_once_it_arrives() 
     };
     assert!(
         claims(&mut rig, waits_at + MS)
-            .contains(&(DemandReason::PendingEntry, Some(HUMAN_MANUAL.to_owned()))),
-        "the person's order is claimed PENDING_ENTRY"
+            .contains(&(DemandReason::PendingOrder, Some(HUMAN_MANUAL.to_owned()))),
+        "the person's order is claimed PENDING_ORDER"
     );
 
     // 09:06: execd's answer is on record; the next deciding tick issues the order.
@@ -6914,8 +6927,7 @@ fn a_persons_entry_waits_for_fresh_broker_truth_and_is_issued_once_it_arrives() 
     );
     let after = claims(&mut rig, issued_at + MS);
     assert!(
-        !after.contains(&(DemandReason::PendingEntry, Some(HUMAN_MANUAL.to_owned())))
-            && after.contains(&(DemandReason::PendingOrder, Some(HUMAN_MANUAL.to_owned()))),
+        after.contains(&(DemandReason::PendingOrder, Some(HUMAN_MANUAL.to_owned()))),
         "the lot's working entry claims it now: {after:?}"
     );
 }

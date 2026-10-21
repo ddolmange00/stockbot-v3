@@ -3311,15 +3311,13 @@ fn session_window(calendar: &dyn MarketCalendar, session: &VenueSession) -> Resu
     Ok((interval.start_ns, interval.end_ns))
 }
 
-/// The execd reconcile tier of a HOT demand (lead 46 2026-10-13 B (1)): a
-/// candidate the runner is deciding now first, then positions, orders, ready
-/// candidates and the rest.
+/// The execd reconcile tier of a HOT demand (lead 46 2026-10-13 B (1)):
+/// positions, then working orders (a person's order about to be placed among
+/// them), then ready candidates, then the rest.
 fn demand_tier(reason: DemandReason, priority: Option<u8>) -> ReconcileTier {
     match reason {
-        DemandReason::PendingEntry => ReconcileTier::Entry,
         DemandReason::OpenPosition => ReconcileTier::Held,
         DemandReason::PendingOrder => ReconcileTier::PendingOrder,
-        DemandReason::StarterEntry => ReconcileTier::Ready,
         DemandReason::EntryNearCandidate if priority == Some(PRIORITY_SCENARIO_READY) => {
             ReconcileTier::Ready
         }

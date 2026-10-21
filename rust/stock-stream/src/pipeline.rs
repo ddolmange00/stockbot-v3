@@ -85,6 +85,20 @@
 //! ([`PipelineCounters::nxt_prints_unaggregated`]) and used for nothing else.
 //! Consolidation is an open contract question, not a default.
 //!
+//! # Top of book from the trade feed
+//!
+//! FIX-1021 §2-5: the collector subscribes the book feed (`H0STASP0` ten levels,
+//! `HDFSASP0` level 1) for a held name only (`crate::hot`, "The book is for held
+//! names"); every other name rides its trade feed alone, and each of its prints
+//! carries the best bid and ask with their sizes. Once the collector has stated
+//! which instruments the book feed carries ([`Pipeline::set_book_symbols`]),
+//! every KRX or overseas print of any other instrument is also taken as a
+//! one-level book (`stock_provider::quote::normalize_trade_top`,
+//! `normalize_overseas_trade_top`) through the same path as a book frame — the
+//! latest book in memory and, with `persist_quotes`, the `quotes` rows. One
+//! source of the book per name: an instrument granted the book feed takes its
+//! book from it alone.
+//!
 //! # One bad bar is not a dead process
 //!
 //! A row that cannot be built (a price scale that disagrees with itself, a
@@ -127,6 +141,7 @@ use stock_provider::kis::frame::{
 };
 use stock_provider::quote::{
     CanonicalQuote, QuoteQualityKind, Venue, normalize, normalize_overseas,
+    normalize_overseas_trade_top, normalize_trade_top,
 };
 use stock_symbol::resolver::{Resolution, ResolveQuery, Resolver};
 use stock_symbol::venue::Venue as SymbolVenue;
@@ -716,6 +731,10 @@ pub struct Pipeline {
     /// The latest market event time seen on each trade TR — how far each feed
     /// is proven alive (`stream_coverage`, SB-47).
     tr_alive: BTreeMap<&'static str, i64>,
+    /// The wire tickers granted the book feed ([`Pipeline::set_book_symbols`]); every other
+    /// print's top of book is taken as its book (module doc, "Top of book from the trade feed").
+    /// `None` until the collector states it: no print is taken as a book.
+    book_symbols: Option<BTreeSet<String>>,
 }
 
 impl Pipeline {
@@ -760,6 +779,7 @@ impl Pipeline {
             counters: PipelineCounters::default(),
             krx_venue: Venue::new(VENUE_KRX)?,
             overseas_venue: Venue::new(VENUE_OVERSEAS)?,
+            book_symbols: None,
             tr_alive: BTreeMap::new(),
             config,
         })
@@ -1097,6 +1117,23 @@ impl Pipeline {
         0
     }
 
+    /// The wire tickers (trimmed, upper case: `crate::hot::HotSet::book_symbols`) whose book
+    /// comes from the book feed; every other instrument's prints carry its book (module doc,
+    /// "Top of book from the trade feed"). Restated after every allocation.
+    pub fn set_book_symbols(&mut self, symbols: &BTreeSet<String>) {
+        if self.book_symbols.as_ref() != Some(symbols) {
+            self.book_symbols = Some(symbols.clone());
+        }
+    }
+
+    /// Whether a print of `ticker` carries its book (module doc, "Top of book from the trade
+    /// feed"): the collector has stated the book set and the ticker is not in it.
+    fn print_is_book(&self, ticker: &str) -> bool {
+        self.book_symbols
+            .as_ref()
+            .is_some_and(|symbols| !symbols.contains(ticker))
+    }
+
     /// Sends one decoded record to its consumer. Returns the number of bar
     /// events produced.
     fn route(&mut self, record: KisRecord, now_ns: i64) -> Result<usize, StreamError> {
@@ -1104,6 +1141,23 @@ impl Pipeline {
             KisRecord::Trade(frame) => {
                 if !self.market_matches(frame.market(), frame.instrument_id()) {
                     return Ok(0);
+                }
+                if self.print_is_book(frame.instrument_id().as_str()) {
+                    let quote = normalize_trade_top(
+                        frame.as_ref(),
+                        &self.krx_venue,
+                        now_ns,
+                        self.config.quote_sla_ns,
+                    );
+                    self.take_book(
+                        quote,
+                        frame.instrument_id(),
+                        frame.market(),
+                        Some(SymbolVenue::Krx),
+                        frame.pit().occurred_at_ns(),
+                        TRADE_TR_ID,
+                        now_ns,
+                    );
                 }
                 let trade = match Trade::try_from(frame.as_ref()) {
                     Ok(trade) => trade,
@@ -1168,6 +1222,23 @@ impl Pipeline {
             KisRecord::OverseasTrade(frame) => {
                 if !self.market_matches(frame.market(), frame.instrument_id()) {
                     return Ok(0);
+                }
+                if self.print_is_book(frame.instrument_id().as_str()) {
+                    let quote = normalize_overseas_trade_top(
+                        frame.as_ref(),
+                        &self.overseas_venue,
+                        now_ns,
+                        self.config.quote_sla_ns,
+                    );
+                    self.take_book(
+                        quote,
+                        frame.instrument_id(),
+                        frame.market(),
+                        None,
+                        frame.pit().occurred_at_ns(),
+                        OVERSEAS_TRADE_TR_ID,
+                        now_ns,
+                    );
                 }
                 // `price_scale` is the frame's own `ZDIV`, never a constant: a
                 // venue quoting two decimals and one quoting four must not

@@ -19,16 +19,21 @@
 //!
 //! Rules it enforces, all from IN-0065:
 //!
-//! * priority is `OPEN_POSITION > PENDING_ORDER > PENDING_ENTRY >
-//!   STARTER_ENTRY > ENTRY_NEAR_CANDIDATE > ON_DEMAND_UI` — the temperature
-//!   model of `ARCHITECTURE.md` §6, where HOT means held, order-pending or
-//!   near an entry threshold, with the candidates whose entry the runner is
-//!   deciding now (`PENDING_ENTRY`: armed, triggered, or recently stepped
-//!   through an arm or a trigger — `stock_host::composition::hot_set`) ahead
-//!   of the ones merely near it, because the planner sizes an entry only on a
-//!   book at most `quote_max_age_ns` old, and the candidates whose starter the
-//!   runner may place before any trigger (`STARTER_ENTRY`, lead 46 2026-10-13,
-//!   SB-47: a US starter is decided on the socket's prints) next;
+//! * priority is `OPEN_POSITION > PENDING_ORDER > ENTRY_NEAR_CANDIDATE >
+//!   ON_DEMAND_UI > SETUP_WATCH` — the temperature model of `ARCHITECTURE.md`
+//!   §6, where HOT means held, order-pending or near an entry line. Every
+//!   candidate is one claim class (FIX-1021 §2-5, 정민님 2026-10-21): the
+//!   entry is a limit resting at `E`, so what decides which candidate the
+//!   socket carries is how near its price is to `E` — the caller's
+//!   [`Demand::urgency`] — never the movement of its entry state machine
+//!   (the `PENDING_ENTRY` class that measured 219 of 555 claims on 10-21 and
+//!   took 60 of the 64 candidate slots while 38 names within 0.1 ATR of `E`
+//!   were left on REST is gone, and so is `STARTER_ENTRY`);
+//! * a demand that is not [`Demand::socket`] — a candidate farther than one
+//!   ATR from its line, or one whose distance is unknown — never takes a
+//!   subscription: it is listed in [`Allocation::rest_only`], neither refused
+//!   nor degraded (its facts come from the REST tape by design), and a held
+//!   slot it had is released as `DEMAND_CLEARED`;
 //! * several strategies wanting the same instrument share **one** subscription;
 //!   the holders are the union and the priority is the strongest claim;
 //! * ordering is `(rank, cooldown, urgency, requested_at_ns, instrument_id)`,
@@ -91,17 +96,19 @@ pub const KIS_WS_SUBSCRIPTION_CAP_DEFAULT: usize = 40;
 /// [`IdScheme`]: a held subscription is keyed by an instrument id, and the same
 /// string means a different security under the other spelling, so a snapshot
 /// that does not say which scheme it holds cannot be restored at all. `4`
-/// inserts [`DemandReason::PendingEntry`] at rank 3: `ENTRY_NEAR_CANDIDATE`
+/// inserts `PENDING_ENTRY` at rank 3: `ENTRY_NEAR_CANDIDATE`
 /// and `ON_DEMAND_UI` moved to ranks 4 and 5, so a v3 cooldown's
 /// `evicted_rank` would be read as another reason. `5` inserts
-/// [`DemandReason::StarterEntry`] at rank 4 (`ENTRY_NEAR_CANDIDATE` and
+/// `STARTER_ENTRY` at rank 4 (`ENTRY_NEAR_CANDIDATE` and
 /// `ON_DEMAND_UI` move to 5 and 6) for the same reason: [`Allocator::restore`]
 /// refuses a v4 snapshot, and a restarted caller allocates afresh — the
 /// demands of its first cycle say again what is wanted. `6` appends
 /// [`DemandReason::SetupWatch`] at rank 7 (B v1, lead 46 2026-10-13): the earlier ranks keep
 /// their numbers, but a v5 reader would refuse a rank-7 cooldown, so the version says which set
-/// of reasons a snapshot was written under.
-pub const SNAPSHOT_VERSION: u16 = 6;
+/// of reasons a snapshot was written under. `7` removes `PENDING_ENTRY` and `STARTER_ENTRY`
+/// (FIX-1021 §2-5): `ENTRY_NEAR_CANDIDATE`, `ON_DEMAND_UI` and `SETUP_WATCH` move to ranks 3, 4
+/// and 5, so a v6 cooldown's rank would name another reason.
+pub const SNAPSHOT_VERSION: u16 = 7;
 
 feed_enum! {
     /// Why something wants an instrument streamed HOT. Declaration order is
@@ -109,21 +116,14 @@ feed_enum! {
     pub enum DemandReason {
         /// An open position is being protected.
         OpenPosition => "OPEN_POSITION",
-        /// A working order is waiting for a fill.
+        /// A working order is waiting for a fill, or a person's order is about
+        /// to be placed.
         PendingOrder => "PENDING_ORDER",
-        /// A candidate whose entry the runner is deciding now: armed, at its
-        /// trigger, or recently stepped through an arm or a trigger. The
-        /// planner sizes its entry only on a fresh book, so it outranks every
-        /// candidate merely near its trigger. Not protective: no capital is at
-        /// risk yet, so it is cooled and evicted like any candidate.
-        PendingEntry => "PENDING_ENTRY",
-        /// A candidate whose starter the runner may place before any trigger
-        /// (`STRATEGY.md` §5-2, a setup package's line-cross pair): a US
-        /// starter is decided on the socket's prints, so it needs the wire
-        /// sooner than a candidate waiting for its trigger (lead 46
-        /// 2026-10-13, SB-47). Not protective, like [`DemandReason::PendingEntry`].
-        StarterEntry => "STARTER_ENTRY",
-        /// A candidate sits close enough to its trigger to need tick detail.
+        /// A candidate waiting at its entry line: ranked inside the class by
+        /// its distance to `E` in ATR ([`Demand::urgency`]), and on the socket
+        /// only within one ATR of it ([`Demand::socket`]). Not protective: no
+        /// capital is at risk yet, so it is cooled and evicted like any
+        /// candidate.
         EntryNearCandidate => "ENTRY_NEAR_CANDIDATE",
         /// A human opened the instrument on the desk (`ON-DEMAND HOT`).
         OnDemandUi => "ON_DEMAND_UI",
@@ -141,11 +141,9 @@ impl DemandReason {
         match self {
             DemandReason::OpenPosition => 1,
             DemandReason::PendingOrder => 2,
-            DemandReason::PendingEntry => 3,
-            DemandReason::StarterEntry => 4,
-            DemandReason::EntryNearCandidate => 5,
-            DemandReason::OnDemandUi => 6,
-            DemandReason::SetupWatch => 7,
+            DemandReason::EntryNearCandidate => 3,
+            DemandReason::OnDemandUi => 4,
+            DemandReason::SetupWatch => 5,
         }
     }
 
@@ -215,6 +213,18 @@ pub struct Demand {
     /// of `requested_at_ns` exactly as before the field existed.
     #[serde(default = "no_urgency")]
     pub urgency: u64,
+    /// Whether the claim may take a subscription at all (FIX-1021 §2-5). A
+    /// candidate farther than one ATR from its line — or one whose distance is
+    /// unknown — is `false`: its facts come from the REST tape, and it is
+    /// listed in [`Allocation::rest_only`] instead of ranked. Several demands
+    /// for one instrument: any `true` makes the instrument eligible (a lot on
+    /// it is always eligible). Defaults to `true`.
+    #[serde(default = "socket_default")]
+    pub socket: bool,
+}
+
+const fn socket_default() -> bool {
+    true
 }
 
 /// [`Demand::urgency`] of a claim that states none: it sorts after every
@@ -305,6 +315,11 @@ pub struct Allocation {
     pub degraded: Vec<CapabilityDegradation>,
     /// Set when a protective instrument was left unsubscribed.
     pub capacity_breach: Option<CapacityBreach>,
+    /// Instruments whose every demand is not [`Demand::socket`]: never ranked
+    /// for a subscription, never refused, never degraded — REST by design.
+    /// Sorted by id.
+    #[serde(default)]
+    pub rest_only: Vec<InstrumentId>,
 }
 
 impl Allocation {
@@ -368,6 +383,8 @@ struct Claim {
     /// incumbent's margin applied once the cycle knows the held set
     /// ([`Allocator::with_hysteresis`]).
     urgency: u64,
+    /// Any of the merged demands is [`Demand::socket`].
+    socket: bool,
     reasons: BTreeSet<DemandReason>,
     holders: BTreeSet<String>,
 }
@@ -567,9 +584,20 @@ impl Allocator {
     /// `now_ns`, when a `strategy_id` is blank, when the clock goes backwards,
     /// or when the cooldown deadline overflows `i64`.
     pub fn allocate(&mut self, demands: &[Demand], now_ns: i64) -> Result<Allocation, FeedError> {
-        let claims = Self::merge(demands, now_ns)?;
+        let mut claims = Self::merge(demands, now_ns)?;
         advance_clock(&mut self.clock, now_ns)?;
         self.cooldown.retain(|_, cool| now_ns < cool.until_ns);
+        // REST by design (`Demand::socket`): set aside before anything is ranked,
+        // so it is not demanded — a slot it held is released as cleared, uncooled.
+        // A protective claim is always eligible.
+        let rest_only: Vec<InstrumentId> = claims
+            .values()
+            .filter(|claim| !claim.socket && !claim.top_reason.is_protective())
+            .map(|claim| claim.instrument_id.clone())
+            .collect();
+        for instrument in &rest_only {
+            claims.remove(instrument.as_str());
+        }
 
         let demanded: BTreeMap<String, u8> = claims
             .iter()
@@ -777,6 +805,7 @@ impl Allocator {
             rejected: rejected.into_values().collect(),
             degraded: degraded.into_values().collect(),
             capacity_breach,
+            rest_only,
         })
     }
 
@@ -1057,6 +1086,7 @@ impl Allocator {
                         claim.claimed_at_ns = claim.claimed_at_ns.min(demand.requested_at_ns);
                         claim.urgency = claim.urgency.min(demand.urgency);
                     }
+                    claim.socket |= demand.socket;
                     claim.reasons.insert(demand.reason);
                     if let Some(holder) = holder {
                         claim.holders.insert(holder);
@@ -1078,6 +1108,7 @@ impl Allocator {
                             cooldown_flag: 0,
                             claimed_at_ns: demand.requested_at_ns,
                             urgency: demand.urgency,
+                            socket: demand.socket,
                             reasons,
                             holders,
                         },

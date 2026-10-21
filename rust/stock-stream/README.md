@@ -186,13 +186,11 @@
   `FHKST01010200` / US `HHDFS76200100` 최우선 1행을 `quotes` 데이터셋(같은 `QuoteWriter`)에 쓴다. `occurred_at_ns` =
   호가 접수 시각(`aspr_acpt_hour` / `dymd`+`dhms`), 없거나 수신보다 뒤면 행을 만들지 않는다(`books_without_time`).
   상태 = NORMAL/LOCKED/CROSSED/ONE_SIDED/EMPTY(STALE 은 웹소켓 지연 판정이라 쓰지 않는다 — 나이는 리더가 occurred 로 잰다).
-- **진입 결정 중 호가**(`src/pending_book.rs`, 2026-10-07): 러너가 매분 진입을 결정하므로(09-30 실측: 진입 의도가 매 15분 안
-  모든 분에 고르게) M15 경계 호가만으로는 경계 뒤 분의 트리거가 30초 허용을 넘는다. 러너 `PENDING_ENTRY`(ARMED/TRIGGERED
-  또는 트리거 TF 한 폭 안의 진입 이동) 중 소켓이 못 받은 종목만, 같은 `FHKST01010200`/`HHDFS76200100`·같은 파서·같은
-  `QuoteWriter` 로 종목당 10초마다(대상이 20개를 넘으면 `ceil(대상/2)`초 — 평균 2콜/초 이하), 정규장 안에서만 조회한다.
-  바뀐 호가만 쓴다(같은 호가 재기록 없음, `occurred_at` 은 호가 자체 시각 그대로). 같은 `SharedRest` 페이서(8/초) 안:
-  VI ≤ 4/초 · 이 폴 ≤ 2/초 · 테이프 나머지. `--rest-tape` 없으면(단독 수집기) 클라이언트가 없어, `--quotes` 없으면 쓸 곳이 없어 돌지 않고, 러너 수요가 없으면
-  대상 0 = 호출 0. health = 스냅샷 `pending_books`(targets·polls·books·unchanged·without_time·failed·period_ms·errors).
+- **체결 피드의 최우선 호가**(FIX-1021 §2-5, 2026-10-21): 10단 호가 `H0STASP0`/`HDFSASP0` 는 보유 종목만 구독하고,
+  나머지 종목은 체결 피드 한 칸만 쓴다(40칸 × 키 2개 = 최대 80종목). 그 종목의 호가는 체결마다 실린 최우선 매수·매도와 잔량
+  (`BIDP1`/`BIDP_RSQN1`·`ASKP1`/`ASKP_RSQN1`, US `PBID`/`VBID`·`PASK`/`VASK`)을 1단 호가로 같은 `quotes` 경로에 쓴다
+  (`pipeline` "Top of book from the trade feed"). 한 종목의 호가 출처는 하나 — 10단 호가를 받는 종목은 체결에서 만들지 않는다.
+  옛 진입 결정 중 REST 호가 폴(`pending_book`)은 `PENDING_ENTRY` 와 함께 삭제했다.
 - **순위 목록**(`src/ranks.rs`, STR-32 PB-MOM WP5, 2026-10-13): US 도 같은 방식이다(`US_UP` `HHDFS76290000` · `US_AMOUNT` `HHDFS76320010`, 거래소 NAS·NYS·AMS, 답의 줄 = `output2`, `BRK/B` → `BRK.B`, 2026-10-13 정민님 "국장 미장 둘 다"). `--ranks VOLUME,FLUCT`(기본 꺼짐, `--rest-tape` 필요)면
   KR 정규장 동안 60초마다 거래량 순위 `FHPST01710000`·등락률 순위 `FHPST01700000`(`POWER` = 체결강도 `FHPST01680000`,
   프로브 전 미검증)을 보드 `0001`(코스피)·`1001`(코스닥)별로 같은 `SharedRest` 페이서에서 부른다. 답 한 줄 = `rank_snap.v1`
@@ -231,8 +229,9 @@
   어느 칸에 실리는지·다음 개장 전에 지워지는지 저장소에 근거가 없고 `N` 아닌 값의 실관측도 없다. 그래서 행에는 구간과 무관하게
   두 코드를 원문(trim)으로, 응답의 `stck_prpr`(현재가 원문)와 함께 남긴다 — 첫 실 VI 가 규칙을 검증하고, VI 방향(직전 CLEAR 행
   가격 대비)은 재조회 없이 행에서 읽는다(대표님 결정 대기 P). **호출 실패 = 행 없음** — 마지막 행이 늙는다.
-- **대상**: 러너 `hot_demand.v1` 의 KR 수요 중 `OPEN_POSITION`·`PENDING_ORDER`·`PENDING_ENTRY`·`STARTER_ENTRY`(지금은 US 에만 붙음)·`ENTRY_NEAR_CANDIDATE`(시나리오 준비
-  `priority = 1`)만. 관찰 중 후보·데스크·운영자 수요·US 는 폴링하지 않는다. 순서 = allocator 순서.
+- **대상**: 러너 `hot_demand.v1` 의 KR 수요 중 `OPEN_POSITION`·`PENDING_ORDER`·`ENTRY_NEAR_CANDIDATE`(시나리오 준비
+  `priority = 1`)만. 관찰 중 후보·데스크·운영자 수요·US 는 폴링하지 않는다. 순서 = allocator 순서 — 보유·주문, 그다음 E 까지
+  거리(ATR) 가까운 순(1 ATR 밖도 소켓은 없지만 같은 순서로 폴링).
 - **주기·예산**: 10초마다 대상 전부 1회(`VI_POLL_PERIOD`), 대상이 40개를 넘으면 `ceil(대상/4)`초로 늘려 VI 몫을 평균 4콜/초
   이하로 묶는다(`VI_CALLS_PER_SEC`). 호출은 테이프와 **같은 `KisRest`**(`SharedRest`, 공정 잠금)로 나가므로 테이프 + VI 합계가
   하나의 페이서(배포 기본 8/초, `EGW00201` 시 30초 절반) 안에 든다 — 새 예산을 열지 않는다. 시세 앱키 1개 기준

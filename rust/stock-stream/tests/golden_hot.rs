@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use stock_domain::instrument::InstrumentId;
 use stock_feed::alloc::{Demand, DemandReason, KIS_WS_SUBSCRIPTION_CAP_DEFAULT};
 use stock_stream::hot::{
-    HotConfig, HotSet, TR_KRX_QUOTE, TR_KRX_TRADE, TR_NXT_TRADE, TR_OVERSEAS_QUOTE,
+    BookFeed, HotConfig, HotSet, TR_KRX_QUOTE, TR_KRX_TRADE, TR_NXT_TRADE, TR_OVERSEAS_QUOTE,
     TR_OVERSEAS_TRADE, UsVenue,
 };
 use stock_stream::session::Subscription;
@@ -32,6 +32,7 @@ fn demand(id: &str, reason: DemandReason, at_ns: i64) -> Demand {
         requested_at_ns: at_ns,
         weight: 1,
         urgency: stock_feed::alloc::NO_URGENCY,
+        socket: true,
     }
 }
 
@@ -44,7 +45,7 @@ fn feeds(targets: &[Subscription]) -> Vec<String> {
 
 fn with_book() -> HotConfig {
     HotConfig {
-        include_quote: true,
+        book: BookFeed::Every,
         ..HotConfig::kr()
     }
 }
@@ -321,7 +322,7 @@ fn the_caller_cannot_understate_the_wire_cost() {
 fn an_alphanumeric_krx_short_code_is_subscribed() {
     let config = HotConfig {
         include_nxt: false,
-        include_quote: true,
+        book: BookFeed::Every,
         ..HotConfig::kr()
     };
     let mut hot = HotSet::new(config, 40, 0).expect("allocator builds");
@@ -510,7 +511,7 @@ fn unknown_identity_is_reported_not_guessed() {
 
     // The identity mapper itself still refuses rather than guesses.
     let error = HotConfig::kr()
-        .subscriptions_for(&instrument("AAPL"), SECOND)
+        .subscriptions_for(&instrument("AAPL"), false, SECOND)
         .expect_err("a US ticker is not a KRX code");
     assert_eq!(error.code(), "UNSUPPORTED_TARGET");
 }
@@ -807,7 +808,7 @@ fn without_a_resolver_the_hot_set_is_unchanged() {
 fn urgency_picks_the_nearest_triggers_and_hysteresis_limits_the_swaps() {
     let kr = HotConfig {
         include_nxt: false,
-        include_quote: true,
+        book: BookFeed::Every,
         ..HotConfig::kr()
     };
     let code = |index: u64| format!("{:06}", 100 + index);
@@ -884,7 +885,7 @@ fn urgency_picks_the_nearest_triggers_and_hysteresis_limits_the_swaps() {
 #[test]
 fn us_without_the_day_market_is_the_regular_feed_and_its_book() {
     let config = HotConfig {
-        include_quote: true,
+        book: BookFeed::Every,
         include_day_market: false,
         ..HotConfig::us(
             (0..25)
@@ -994,4 +995,164 @@ fn what_no_socket_has_room_for_is_returned_not_sent() {
     let (groups, unplaced) = stock_stream::hot::split_targets(&all, 1, 40, &[]);
     assert_eq!(groups[0].len(), 40);
     assert_eq!(unplaced.len(), 1);
+}
+
+/// FIX-1021 §2-5: under `BookFeed::Held` only a held instrument (an `OPEN_POSITION` claim) takes
+/// the book; a working order and a candidate ride the trade feed alone — one unit each — and the
+/// set names the book's instruments for the pipeline. A lot that closes gives its book back.
+#[test]
+fn the_book_feed_is_only_for_held_instruments() {
+    let kr = HotConfig {
+        include_nxt: false,
+        book: BookFeed::Held,
+        ..HotConfig::kr()
+    };
+    let mut hot = HotSet::new(kr, 80, 0).expect("hot set");
+    let update = hot
+        .apply(
+            &[
+                demand("005930", DemandReason::OpenPosition, SECOND),
+                demand("005930", DemandReason::EntryNearCandidate, SECOND),
+                demand("035420", DemandReason::PendingOrder, SECOND),
+                demand("000660", DemandReason::EntryNearCandidate, SECOND),
+            ],
+            SECOND,
+        )
+        .expect("allocation");
+    assert_eq!(
+        feeds(&update.targets),
+        [
+            "H0STASP0:005930",
+            "H0STCNT0:000660",
+            "H0STCNT0:005930",
+            "H0STCNT0:035420",
+        ]
+    );
+    let weights: BTreeMap<String, u16> = update
+        .allocation
+        .subscribed
+        .iter()
+        .map(|s| (s.instrument_id.to_string(), s.weight))
+        .collect();
+    assert_eq!(
+        weights,
+        [("000660", 1), ("005930", 2), ("035420", 1)]
+            .map(|(id, w)| (id.to_string(), w))
+            .into()
+    );
+    assert_eq!(
+        hot.book_symbols().iter().collect::<Vec<_>>(),
+        ["005930"],
+        "the pipeline's one book source"
+    );
+
+    // The lot closes; its candidate stays: the book is given back, the trade feed kept.
+    let update = hot
+        .apply(
+            &[
+                demand("005930", DemandReason::EntryNearCandidate, SECOND),
+                demand("000660", DemandReason::EntryNearCandidate, SECOND),
+            ],
+            2 * SECOND,
+        )
+        .expect("allocation");
+    assert_eq!(feeds(&update.removed), ["H0STASP0:005930", "H0STCNT0:035420"]);
+    assert!(update.added.is_empty());
+    assert!(hot.book_symbols().is_empty());
+
+    // The US alike: the level-1 book for the held name only.
+    let us = HotConfig {
+        include_day_market: false,
+        book: BookFeed::Held,
+        ..HotConfig::us(
+            [("AAPL", UsVenue::Nas), ("MSFT", UsVenue::Nas)]
+                .map(|(s, v)| (s.to_string(), v))
+                .into(),
+        )
+    };
+    let mut hot = HotSet::new(us, 80, 0).expect("hot set");
+    let update = hot
+        .apply(
+            &[
+                demand("AAPL", DemandReason::OpenPosition, SECOND),
+                demand("MSFT", DemandReason::EntryNearCandidate, SECOND),
+            ],
+            SECOND,
+        )
+        .expect("allocation");
+    assert_eq!(
+        feeds(&update.targets),
+        ["HDFSASP0:DNASAAPL", "HDFSCNT0:DNASAAPL", "HDFSCNT0:DNASMSFT"]
+    );
+    assert_eq!(hot.book_symbols().iter().collect::<Vec<_>>(), ["AAPL"]);
+}
+
+/// FIX-1021 A7 end to end over the runner's document and the HOT set, two keys × 40 = 80 units:
+/// 5 held names and 400 candidates of which 60 are within one ATR of `E` → the socket carries the
+/// 5 held names on book + trade and the 60 on trade only (70 units); none beyond one ATR takes a
+/// unit — those 340 are REST only, neither refused nor degraded.
+#[test]
+fn eighty_units_carry_the_held_names_and_the_candidates_within_one_atr() {
+    use stock_domain::market::MarketId;
+    use stock_stream::hot_demand::{HotDemandDocument, HotDemandEntry, PRIORITY_SCENARIO_READY};
+
+    let entry = |id: String, reason: DemandReason, milli: Option<u32>| HotDemandEntry {
+        market: MarketId::Kr,
+        instrument_id: id,
+        reason,
+        strategy_id: Some("S03S".to_string()),
+        requested_at_ns: SECOND,
+        priority: (reason == DemandReason::EntryNearCandidate).then_some(PRIORITY_SCENARIO_READY),
+        distance_bp: None,
+        band: None,
+        setup_rank: None,
+        distance_atr_milli: milli,
+        proximity_cause: None,
+        watch_source: None,
+    };
+    let mut entries: Vec<HotDemandEntry> = (0..5)
+        .map(|i| entry(format!("{:06}", 900_000 + i), DemandReason::OpenPosition, None))
+        .collect();
+    for i in 0..400_u32 {
+        let milli = if i < 60 { 10 + i * 16 } else { 1_010 + i };
+        entries.push(entry(
+            format!("{:06}", 100_000 + i),
+            DemandReason::EntryNearCandidate,
+            Some(milli),
+        ));
+    }
+    let document = HotDemandDocument::new(2 * SECOND, "runner", entries, vec![]);
+    let demands = document.demands(MarketId::Kr).expect("demands");
+    let kr = HotConfig {
+        include_nxt: false,
+        book: BookFeed::Held,
+        ..HotConfig::kr()
+    };
+    let mut hot = HotSet::new(kr, 2 * KIS_WS_SUBSCRIPTION_CAP_DEFAULT, 0).expect("hot set");
+    let update = hot.apply(&demands, 3 * SECOND).expect("allocation");
+    assert_eq!(update.wire_units(), 70);
+    assert_eq!(
+        update
+            .targets
+            .iter()
+            .filter(|target| target.tr_id == TR_KRX_QUOTE)
+            .count(),
+        5,
+        "the book for the held names only"
+    );
+    assert_eq!(hot.book_symbols().len(), 5);
+    let subscribed: std::collections::BTreeSet<String> = update
+        .allocation
+        .subscribed
+        .iter()
+        .map(|s| s.instrument_id.to_string())
+        .collect();
+    assert_eq!(subscribed.len(), 65);
+    assert!(
+        (60..400).all(|i| !subscribed.contains(&format!("{:06}", 100_000 + i))),
+        "none beyond one ATR"
+    );
+    assert_eq!(update.allocation.rest_only.len(), 340);
+    assert!(update.allocation.rejected.is_empty());
+    assert!(update.allocation.degraded.is_empty());
 }

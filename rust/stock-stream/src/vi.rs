@@ -4,7 +4,6 @@
 //!
 //! ```text
 //!  hot_demand.v1 (runtime) ─▶ collector: vi_targets ── KR OPEN_POSITION · PENDING_ORDER ·
-//!                                                       PENDING_ENTRY ·
 //!                                                       ENTRY_NEAR_CANDIDATE (scenario ready)
 //!                                 │ watch
 //!                                 ▼
@@ -73,14 +72,16 @@
 //!
 //! [`vi_targets`]: the KR claims of the runner's `hot_demand.v1` that can take
 //! new risk or hold it — `OPEN_POSITION` (a lot: its ⑥.5 adds and ladder
-//! legs), `PENDING_ORDER` (an entry working or about to), `PENDING_ENTRY` (a
-//! ready candidate whose entry is being decided), and
+//! legs), `PENDING_ORDER` (an entry working or about to), and
 //! `ENTRY_NEAR_CANDIDATE` whose scenario is ready (`PRIORITY_SCENARIO_READY`:
-//! armed or waiting for its trigger — the only candidates that can trigger or
-//! be offered a starter). An observing candidate cannot enter, and a desk or
-//! operator claim (`ON_DEMAND_UI`) trades nothing: neither is polled. The US
-//! has no VI. Order = the allocator's (rank, urgency, FIFO), so protective
-//! claims are polled first in a sweep.
+//! the only candidates with an entry to rest). An observing candidate cannot
+//! enter, and a desk or operator claim (`ON_DEMAND_UI`) trades nothing:
+//! neither is polled. The US has no VI. Order = the allocator's (rank,
+//! urgency, FIFO): the lots and working orders first, then the ready
+//! candidates nearest their entry line `E` in ATR first (the urgency's
+//! proximity, `crate::hot_demand`) — the socket's own order, beyond its one
+//! ATR reach too (FIX-1021 §2-5: 10-21 the sweep took 41 s for 343 targets,
+//! so the names near `E` are swept at the head).
 //!
 //! A sweep starts every [`VI_POLL_PERIOD`] (10 s) and asks at most
 //! [`VI_SWEEP_CALLS`] (40: [`VI_CALLS_PER_SEC`] × 10 s) — the VI poll never asks
@@ -89,7 +90,7 @@
 //! period used to stretch to `targets / 4` s, so past 120 targets every reading
 //! was older than [`VI_MAX_AGE_NS`] and a first trigger waited a minute), a
 //! sweep polls the head — the first [`VI_SWEEP_CALLS`] − [`VI_TAIL_PER_SWEEP`]
-//! targets in the allocator's order, the claims nearest their trigger in ATR —
+//! targets in the allocator's order, the claims nearest their entry line in ATR —
 //! and [`VI_TAIL_PER_SWEEP`] of the rest, least recently polled first
 //! ([`vi_sweep_targets`]). A head target is never older than one period; a
 //! tail target is refreshed every `ceil(tail / 8)` sweeps and joins the head
@@ -556,12 +557,7 @@ pub fn vi_targets(market: MarketId, demands: &[Demand], desk: &[usize]) -> Vec<S
         .filter(|(index, _)| !desk.contains(index))
         .map(|(_, demand)| demand)
         .filter(|demand| match demand.reason {
-            // A pending entry is a ready candidate whose entry is being
-            // decided: the claim the X-3 hold is read for first.
-            DemandReason::OpenPosition
-            | DemandReason::PendingOrder
-            | DemandReason::PendingEntry
-            | DemandReason::StarterEntry => true,
+            DemandReason::OpenPosition | DemandReason::PendingOrder => true,
             // `HotDemandEntry::urgency`: the readiness tier is the top byte
             // (`hot_demand::urgency_tier`; the `>> 32` read here since
             // 2026-10-12 decision c moved it found no ready candidate).

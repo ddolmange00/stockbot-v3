@@ -136,7 +136,7 @@ use stock_stream::collector::{
 };
 use stock_stream::config::{EnvFile, SessionSpec, StreamCredentials};
 use stock_stream::error::StreamError;
-use stock_stream::hot::{HotConfig, HotSet, UsVenue};
+use stock_stream::hot::{BookFeed, HotConfig, HotSet, UsVenue};
 use stock_stream::lake_gc;
 use stock_stream::live::sweep::{DEFAULT_QUIET, DEFAULT_SWEEP_RATE_PER_SEC, parse_quiet};
 use stock_stream::live::watch::{DEFAULT_LIVE_RATE_PER_SEC, LiveCalendars, LiveConfig, LiveWatch};
@@ -815,7 +815,6 @@ async fn rest_probe(argv: Vec<String>) -> Result<(), StreamError> {
             book_due: true,
             // The manual tape writes no NXT minutes (the collector's lots and orders claim them).
             held_due: false,
-            imminent: false,
         })
         .collect();
     tracing::info!(
@@ -1348,13 +1347,19 @@ async fn run() -> Result<(), StreamError> {
     tracing::info!(market = args.market.code(), date = %session.date_iso(), "session bound");
 
     let (symbols, us_venues) = resolve_symbols(args.market, &args.symbols)?;
+    // An operator's list holds the book for every symbol it names when asked (`--quotes`).
+    let book = if args.quotes {
+        BookFeed::Every
+    } else {
+        BookFeed::Off
+    };
     let hot_config = match args.market {
         MarketId::Kr => HotConfig {
-            include_quote: args.quotes,
+            book,
             ..HotConfig::kr()
         },
         MarketId::Us => HotConfig {
-            include_quote: args.quotes,
+            book,
             ..HotConfig::us(us_venues)
         },
     };
@@ -1373,6 +1378,7 @@ async fn run() -> Result<(), StreamError> {
                 // config; the placeholder is never what the allocator sees.
                 weight: 1,
                 urgency: stock_feed::alloc::NO_URGENCY,
+                socket: true,
             })
         })
         .collect::<Result<Vec<Demand>, StreamError>>()?;

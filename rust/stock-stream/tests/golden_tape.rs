@@ -38,7 +38,7 @@ use stock_stream::collector::{
 };
 use stock_stream::config::SessionSpec;
 use stock_stream::error::StreamError;
-use stock_stream::hot::{HotConfig, HotSet, UsVenue};
+use stock_stream::hot::{BookFeed, HotConfig, HotSet, UsVenue};
 use stock_stream::pipeline::{BARS_DATASET, BarRow, LakeWriter, read_committed_bars_in};
 use stock_stream::rest::RestStats;
 use stock_stream::rest_coverage::{
@@ -168,7 +168,6 @@ fn target(id: &str, ws_held: bool) -> TapeTarget {
         ws_held,
         book_due: true,
         held_due: false,
-        imminent: false,
     }
 }
 
@@ -528,7 +527,6 @@ async fn us_keeps_the_regular_session_at_scale_four_and_healthy() {
             ws_held: false,
             book_due: true,
             held_due: false,
-            imminent: false,
         }],
         false,
     )
@@ -585,7 +583,6 @@ async fn us_first_contact(session: &SessionSpec, now: i64, rows: Vec<Value>) -> 
             ws_held: false,
             book_due: true,
             held_due: false,
-            imminent: false,
         }],
         false,
     )
@@ -647,7 +644,6 @@ async fn a_us_class_share_is_asked_for_as_kis_spells_it_and_written_as_the_instr
         ws_held: false,
         book_due: true,
         held_due: false,
-        imminent: false,
     };
     let written = run_cycle(&mut tape, &mut api, &[target], false).await;
     assert_eq!(api.param(0, "SYMB"), "BRK/B");
@@ -667,7 +663,6 @@ fn us_target(id: &str) -> TapeTarget {
         ws_held: false,
         book_due: true,
         held_due: false,
-        imminent: false,
     }
 }
 
@@ -1252,7 +1247,7 @@ fn line(id: &str, wire: Option<&str>, status: &'static str) -> DemandLine {
 fn every_supported_demand_is_a_target_and_the_tiers_add_up() {
     let kr = HotConfig {
         include_nxt: false,
-        include_quote: true,
+        book: BookFeed::Every,
         ..HotConfig::kr()
     };
     let mut hot = HotSet::new(kr, 4, 0).expect("hot set");
@@ -1263,6 +1258,7 @@ fn every_supported_demand_is_a_target_and_the_tiers_add_up() {
         requested_at_ns: SECOND,
         weight: 1,
         urgency,
+        socket: true,
     };
     let demands = [
         demand("000300", 5),
@@ -1315,7 +1311,7 @@ fn every_supported_demand_is_a_target_and_the_tiers_add_up() {
 fn an_instrument_claimed_only_while_observing_takes_no_boundary_book() {
     let kr = HotConfig {
         include_nxt: false,
-        include_quote: true,
+        book: BookFeed::Every,
         ..HotConfig::kr()
     };
     let mut hot = HotSet::new(kr, 2, 0).expect("hot set");
@@ -1327,6 +1323,7 @@ fn an_instrument_claimed_only_while_observing_takes_no_boundary_book() {
         requested_at_ns: SECOND,
         weight: 1,
         urgency,
+        socket: true,
     };
     let near = DemandReason::EntryNearCandidate;
     let demands = [
@@ -1353,7 +1350,7 @@ fn an_instrument_claimed_only_while_observing_takes_no_boundary_book() {
         demand("000400", near, NO_URGENCY),
         demand(
             "000500",
-            DemandReason::PendingEntry,
+            DemandReason::PendingOrder,
             tier(stock_stream::hot_demand::PRIORITY_OBSERVING),
         ),
     ];
@@ -1368,7 +1365,7 @@ fn an_instrument_claimed_only_while_observing_takes_no_boundary_book() {
     assert_eq!(of("000200"), Some(false), "observing only");
     assert_eq!(of("000300"), Some(true), "observing beside ready");
     assert_eq!(of("000400"), Some(true), "no precedence stated");
-    assert_eq!(of("000500"), Some(true), "a pending entry");
+    assert_eq!(of("000500"), Some(true), "a working order");
 }
 
 /// `quotes.v2` on the REST tape: an `FHKST01010200` book carries the sums of
@@ -1504,12 +1501,12 @@ async fn the_head_window_cuts_the_cycle_and_the_tail_rotates_by_staleness() {
 }
 
 /// 정민님 "판단 지연 0" (lead 6e 2026-10-14): the regular head polls the lots and working orders
-/// first, then the entries being decided, then the candidates, then the names only observed —
-/// whatever the list's order, each class in its own order — so their new minutes arrive within
-/// seconds of the minute's end; each class's arrival is counted, and a socket-held name's REST
-/// arrival is recorded as its gap to the roll-up.
+/// first, then the candidates, then the names only observed — whatever the list's order, each
+/// class in its own order — so their new minutes arrive within seconds of the minute's end; each
+/// class's arrival is counted, and a socket-held name's REST arrival is recorded as its gap to the
+/// roll-up.
 #[tokio::test]
-async fn the_lots_and_the_entries_being_decided_lead_the_head_and_arrive_first() {
+async fn the_lots_lead_the_head_and_arrive_first() {
     let session = kr_session();
     let mut tape = Tape::new(session.clone(), 16, false);
     let targets = [
@@ -1523,10 +1520,7 @@ async fn the_lots_and_the_entries_being_decided_lead_the_head_and_arrive_first()
             held_due: true,
             ..target("000400", false)
         },
-        TapeTarget {
-            imminent: true,
-            ..target("000500", false)
-        },
+        target("000500", false),
         target("000600", false),
     ];
     let first = vec![
@@ -1558,7 +1552,7 @@ async fn the_lots_and_the_entries_being_decided_lead_the_head_and_arrive_first()
         .collect();
     assert_eq!(
         order,
-        ["000400", "000500", "000100", "000300", "000600", "000200"]
+        ["000400", "000100", "000300", "000500", "000600", "000200"]
     );
     let view = tape.view().clone();
     assert_eq!(view.head, targets.len());
@@ -1568,13 +1562,13 @@ async fn the_lots_and_the_entries_being_decided_lead_the_head_and_arrive_first()
         (held.minutes, held.last_ms, held.within_3s),
         (1, Some(2_100), 1)
     );
-    assert_eq!(view.arrival["IMMINENT"].last_ms, Some(2_200));
-    assert_eq!(view.arrival["CANDIDATE"].minutes, 3);
+    assert!(!view.arrival.contains_key("IMMINENT"));
+    assert_eq!(view.arrival["CANDIDATE"].minutes, 4);
     assert_eq!(view.arrival["OBSERVED"].last_ms, Some(2_600));
-    // 000100 is on the socket: its REST minute came 2.3 s after the roll-up's minute end.
+    // 000100 is on the socket: its REST minute came 2.2 s after the roll-up's minute end.
     assert_eq!(
         (view.arrival_ws_held.minutes, view.arrival_ws_held.last_ms),
-        (1, Some(2_300))
+        (1, Some(2_200))
     );
 }
 

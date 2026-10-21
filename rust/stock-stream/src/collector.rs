@@ -20,8 +20,6 @@
 //!                                    0001/1001, US the 11 SPDRs, SPY and QQQ, every 60 s (`sector_index_snap`, SB-64)
 //!                                 investor_intraday::run ── KR the tape's first 60 targets, three KIS
 //!                                    investor TRs each, every 5 min (`investor_intraday`, DESK-1018 §5.1)
-//!                                 pending_book::run ── a REST book every 10 s of each PENDING_ENTRY
-//!                                    candidate the socket did not take, on the tape's client
 //!                       at the window's end: close the open second, commit, close the socket
 //!
 //!  always (unless --no-live): live::watch ── the desk's ui_demand.v1 → live_view.v2 cache,
@@ -78,7 +76,7 @@
 //! connections — an instrument's feeds together, on the connection it was on —
 //! with none over a connection's cap. A connection that drops is retried on its
 //! own while the other serves its share. The REST tape stays on the first key;
-//! the pending-entry book, the VI poll and the desk's live watch run on the
+//! the VI poll and the desk's live watch run on the
 //! second key's client and pacer (KIS meters REST calls per app key). Health
 //! adds `sessions` (each key's namespace, fingerprint and wire counts) only
 //! with two keys. A restart inside a window
@@ -156,7 +154,7 @@ use crate::config::{EnvFile, SessionSpec, StreamCredentials};
 use crate::coverage::{CoverageTracker, CoverageWriter};
 use crate::error::StreamError;
 use crate::held_lane::{HeldLaneConfig, HeldLaneInput, HeldLaneView, LaneGates, held_targets};
-use crate::hot::{HotConfig, HotSet, HotUpdate, UsVenue, is_krx_short_code};
+use crate::hot::{BookFeed, HotConfig, HotSet, HotUpdate, UsVenue, is_krx_short_code};
 use crate::hot_demand::{HOT_DEMAND_STALE_NS, HotDemandDocument};
 use crate::investor_intraday::{
     InvestorCommitUnit, InvestorInterestView, InvestorIntradayPoll, InvestorIntradayView,
@@ -167,7 +165,6 @@ use crate::live::demand::{UiDemandKind, UiWatch, read_watches};
 use crate::live::interest::DeskInterestCopy;
 use crate::live::sweep::{QuietWindow, SweepConfig, SweepView};
 use crate::live::watch::{LiveCalendars, LiveConfig, LiveInput, LiveView};
-use crate::pending_book::{PendingBookView, PendingBooks, pending_book_targets};
 use crate::pipeline::{CommitUnit, LakeWriter, Pipeline, PipelineConfig};
 use crate::quotes::{QuoteCommitUnit, QuoteWriter};
 use crate::ranks::{RankCommitUnit, RankList, RankPoll, RankView, RankWriter};
@@ -549,7 +546,8 @@ pub struct DemandLine {
     pub wire: Option<String>,
     /// The allocator reason.
     pub reason: DemandReason,
-    /// `SUBSCRIBED`, `REJECTED`, `UNSUPPORTED` or `NOT_ALLOCATED`.
+    /// `SUBSCRIBED`, `REJECTED`, `REST_ONLY` (beyond one ATR of its line: the REST tape's by
+    /// design), `UNSUPPORTED` or `NOT_ALLOCATED`.
     pub status: &'static str,
     /// Why, when it is not subscribed.
     pub detail: Option<String>,
@@ -699,10 +697,6 @@ pub struct CollectorSnapshot {
     /// directory (`crate::live::interest`): read or not, how many joined, what the cap left out;
     /// `None` before the first read.
     pub investor_interest: Option<InvestorInterestView>,
-    /// The pending-entry book poll (`crate::pending_book`): the runner's
-    /// `PENDING_ENTRY` candidates the socket did not take; `None` outside a
-    /// window or without `--rest-tape`, or before its first sweep.
-    pub pending_books: Option<PendingBookView>,
     /// The desk's live view; `None` with `--no-live`.
     pub live: Option<LiveView>,
     /// The desk map's sweep (`crate::live::sweep`); `None` with `--no-sweep`.
@@ -804,8 +798,7 @@ struct Collector {
     options: CollectorOptions,
     /// One or two account-less quote keys (`StreamCredentials::all_from_env_file`, SB-42): a
     /// websocket per key in each window, the HOT targets split over them (`hot::split_targets`);
-    /// the REST tape on the first key, the pending-entry book, VI poll and the desk's live watch on
-    /// the last one.
+    /// the REST tape on the first key, the VI poll and the desk's live watch on the last one.
     credentials: Vec<StreamCredentials>,
     /// Per session: its key's namespace and fingerprint (the token cache file's), shown in health.
     session_keys: Vec<(&'static str, String)>,
@@ -852,9 +845,6 @@ struct Collector {
     /// The KR interest list of the desk's last readable copy, in the owner's order.
     interest_kr: Vec<String>,
     investor_interest: Option<InvestorInterestView>,
-    /// The pending-entry book poll's targets, from the last allocation.
-    pending_targets: Vec<TapeTarget>,
-    pending_view: Option<PendingBookView>,
     vi_rows_committed: u64,
     fault: Option<String>,
     printed: Option<String>,
@@ -942,8 +932,6 @@ struct TapeLink {
     vi_plan: watch::Sender<Vec<String>>,
     /// The intraday investor poll's targets (a KR session's; empty elsewhere).
     investor_plan: watch::Sender<Vec<String>>,
-    /// The pending-entry book poll's targets; changed only when they change.
-    pending_plan: watch::Sender<Vec<TapeTarget>>,
     handle: tokio::task::JoinHandle<Result<(), StreamError>>,
     /// The tape's first-key client: the held lane calls on it while the window is open.
     api: SharedRest,
@@ -1043,7 +1031,6 @@ impl Collector {
             investor_intraday: self.investor_view.clone(),
             investor_rows_committed: self.investor_rows_committed,
             investor_interest: self.investor_interest.clone(),
-            pending_books: self.pending_view.clone(),
             live: self.live.as_ref().map(|link| {
                 let mut view = link.view.borrow().clone();
                 if view.fault.is_none() {
@@ -1373,24 +1360,7 @@ impl Collector {
     }
 
     fn hot_config(&self, market: MarketId) -> HotConfig {
-        match market {
-            // No `H0NXCNT0`: the pipeline counts NXT prints and uses them for
-            // nothing (`pipeline` § "NXT is observed, not merged"), and on a
-            // 40-subscription socket that feed cost a third of every KR
-            // instrument — 13 instruments instead of 20 with the book on.
-            MarketId::Kr => HotConfig {
-                include_quote: self.options.quotes,
-                include_nxt: false,
-                ..HotConfig::kr()
-            },
-            // No `R` day-market feed: no prints inside the session window (see
-            // `HotConfig::include_day_market`).
-            MarketId::Us => HotConfig {
-                include_quote: self.options.quotes,
-                include_day_market: false,
-                ..HotConfig::us(self.options.us_venues.clone())
-            },
-        }
+        collector_hot_config(market, self.options.quotes, &self.options.us_venues)
     }
 
     /// One allocation cycle over the runtime's demand and the operator's list
@@ -1401,7 +1371,7 @@ impl Collector {
         let mut lines: Vec<DemandLine> = Vec::new();
         // Ticker → the ids that named it, for the per-instrument record.
         let mut named: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-        let mut claims: Vec<(String, DemandReason, Option<String>, i64, u64)> = Vec::new();
+        let mut claims: Vec<(String, DemandReason, Option<String>, i64, u64, bool)> = Vec::new();
         if let Some(document) = &self.demand {
             for entry in document.entries.iter().filter(|e| e.market == market) {
                 claims.push((
@@ -1410,6 +1380,7 @@ impl Collector {
                     entry.strategy_id.clone(),
                     entry.requested_at_ns,
                     entry.urgency(),
+                    entry.socket(),
                 ));
             }
         }
@@ -1423,6 +1394,7 @@ impl Collector {
                     None,
                     self.started_at_ns,
                     stock_feed::alloc::NO_URGENCY,
+                    true,
                 ));
             }
         }
@@ -1448,10 +1420,11 @@ impl Collector {
                 None,
                 watch.requested_at_ns.min(now_ns),
                 stock_feed::alloc::NO_URGENCY,
+                true,
             ));
         }
         let mut desk_demands: Vec<usize> = Vec::new();
-        for (claim, (instrument_id, reason, strategy_id, requested_at_ns, urgency)) in
+        for (claim, (instrument_id, reason, strategy_id, requested_at_ns, urgency, socket)) in
             claims.into_iter().enumerate()
         {
             let index = lines.len();
@@ -1486,6 +1459,7 @@ impl Collector {
                         requested_at_ns,
                         weight: 1,
                         urgency,
+                        socket,
                     });
                 }
                 Err(error) => line.detail = Some(error.to_string()),
@@ -1515,7 +1489,6 @@ impl Collector {
         } else {
             Vec::new()
         };
-        self.pending_targets = pending_book_targets(hot, &demands, &update);
         self.tell_ws_held(market, desk_held);
         let mut mark = |ticker: &str, status: &'static str, detail: Option<String>| {
             for index in named.get(ticker).into_iter().flatten() {
@@ -1525,6 +1498,15 @@ impl Collector {
         };
         for granted in &update.allocation.subscribed {
             mark(granted.instrument_id.as_str(), "SUBSCRIBED", None);
+        }
+        // Beyond one ATR of its line, or at an unknown distance: the REST tape's by design
+        // (`crate::hot_demand`, "Within reach of the socket").
+        for instrument in &update.allocation.rest_only {
+            mark(
+                instrument.as_str(),
+                "REST_ONLY",
+                Some("beyond one ATR of its entry line, or its distance unknown".to_string()),
+            );
         }
         for rejection in &update.allocation.rejected {
             mark(
@@ -1549,7 +1531,10 @@ impl Collector {
             .unwrap_or_default();
         for line in lines
             .iter()
-            .filter(|line| line.status != "SUBSCRIBED" && !previous.contains(line))
+            // A REST-only name is on the tape by design (`crate::hot_demand`): nothing to warn of.
+            .filter(|line| {
+                !matches!(line.status, "SUBSCRIBED" | "REST_ONLY") && !previous.contains(line)
+            })
         {
             tracing::warn!(
                 instrument = %line.instrument_id,
@@ -1580,9 +1565,8 @@ impl Collector {
     }
 
     /// Starts the REST tape of the window's session over the current targets
-    /// and, beside it on the same client, the pending-entry book poll
-    /// (`crate::pending_book`) and, in a KR session, the VI poll (`crate::vi`,
-    /// module doc "budget"): one task, all ending with the session.
+    /// and, beside it, in a KR session, the VI poll (`crate::vi`, module doc
+    /// "budget"): one task, all ending with the session.
     fn start_tape(&self, spec: &SessionSpec, config: &RestConfig) -> Result<TapeLink, StreamError> {
         let api = SharedRest::new(KisRest::new(&self.credentials[0], config)?);
         let lane_api = api.clone();
@@ -1602,7 +1586,6 @@ impl Collector {
             watch::channel(crate::tape::targets_of_key(&self.tape_targets, 0, keys));
         let (vi_plan, vi_plan_rx) = watch::channel(self.vi_targets.clone());
         let (investor_plan, investor_plan_rx) = watch::channel(self.investor_targets.clone());
-        let (pending_plan, pending_plan_rx) = watch::channel(self.pending_targets.clone());
         let (events_tx, events) = mpsc::channel(256);
         let (shutdown, shutdown_rx) = watch::channel(false);
         let tape_task =
@@ -1627,23 +1610,6 @@ impl Collector {
         let second_task = async move {
             match second_task {
                 Some(task) => task.await,
-                None => Ok(()),
-            }
-        };
-        // Books are written only with `--quotes`, as the tape's boundary books
-        // are: without a quote writer the poll would spend calls on nothing.
-        let pending_poll = self.options.quotes.then(|| {
-            crate::pending_book::run(
-                side_api.clone(),
-                PendingBooks::new(spec.clone(), buckets),
-                pending_plan_rx,
-                events_tx.clone(),
-                shutdown_rx.clone(),
-            )
-        });
-        let pending_task = async move {
-            match pending_poll {
-                Some(poll) => poll.await,
                 None => Ok(()),
             }
         };
@@ -1712,11 +1678,10 @@ impl Collector {
         let handle = tokio::spawn(async move {
             match vi_task {
                 Some(vi_task) => {
-                    tokio::try_join!(tape_task, second_task, pending_task, vi_task, rank_task)
-                        .map(|_| ())
+                    tokio::try_join!(tape_task, second_task, vi_task, rank_task).map(|_| ())
                 }
                 None => {
-                    tokio::try_join!(tape_task, second_task, pending_task, rank_task).map(|_| ())
+                    tokio::try_join!(tape_task, second_task, rank_task).map(|_| ())
                 }
             }
         });
@@ -1728,7 +1693,6 @@ impl Collector {
             plan_second,
             vi_plan,
             investor_plan,
-            pending_plan,
             handle,
         })
     }
@@ -2041,6 +2005,7 @@ impl Collector {
         self.refresh_ui(now);
         self.refresh_interest();
         let update = self.allocate(&mut hot, now)?;
+        pipeline.set_book_symbols(hot.book_symbols());
         let mut groups = self.split(&update.targets, &[]);
         let mut links: Vec<Option<Link>> = Vec::with_capacity(keys);
         for (index, group) in groups.iter().enumerate() {
@@ -2262,7 +2227,6 @@ impl Collector {
                         Some(TapeEvent::InvestorIntradayView(view)) => {
                             self.investor_view = Some(view);
                         }
-                        Some(TapeEvent::PendingView(view)) => self.pending_view = Some(view),
                         // The tape ended: its session is over, or it failed.
                         None => {
                             if let Some(ended) = tape.take() {
@@ -2301,6 +2265,7 @@ impl Collector {
                     self.refresh_interest();
                     self.check_live().await;
                     let update = self.allocate(&mut hot, now)?;
+                    pipeline.set_book_symbols(hot.book_symbols());
                     groups = self.send_split(&links, &update.targets, groups);
                     if let Some(tape) = &tape {
                         match &tape.plan_second {
@@ -2322,14 +2287,6 @@ impl Collector {
                         }
                         let _ = tape.vi_plan.send(self.vi_targets.clone());
                         let _ = tape.investor_plan.send(self.investor_targets.clone());
-                        let pending = &self.pending_targets;
-                        tape.pending_plan.send_if_modified(|held| {
-                            let changed = *held != *pending;
-                            if changed {
-                                held.clone_from(pending);
-                            }
-                            changed
-                        });
                     }
                     pipeline.on_idle(now)?;
                     self.note_wire(&links, &pipeline, now);
@@ -2423,6 +2380,7 @@ impl Collector {
                     if action == SubscribeAction::Subscribe && !accepted {
                         hot.hold_refused(&subscription, now.saturating_add(REFUSAL_HOLD_NS));
                         let update = self.allocate(&mut hot, now)?;
+                        pipeline.set_book_symbols(hot.book_symbols());
                         groups = self.send_split(&links, &update.targets, groups);
                     }
                 }
@@ -2502,8 +2460,7 @@ impl Collector {
                     | TapeEvent::ViView(_)
                     | TapeEvent::RanksView(_)
                     | TapeEvent::SectorIndexesView(_)
-                    | TapeEvent::InvestorIntradayView(_)
-                    | TapeEvent::PendingView(_) => {}
+                    | TapeEvent::InvestorIntradayView(_) => {}
                 }
             }
             if let Ok(Err(error)) = handle.await {
@@ -2591,8 +2548,6 @@ impl Collector {
         self.vi_targets = Vec::new();
         self.investor_targets = Vec::new();
         self.investor_view = None;
-        self.pending_view = None;
-        self.pending_targets = Vec::new();
         self.capacity_breach = false;
         self.session_failed = false;
         self.wire = WireView::default();
@@ -2735,6 +2690,33 @@ pub fn tier_view(demands: &[DemandLine], tape: Option<&TapeView>) -> Option<Tier
     })
 }
 
+/// The collector's HOT config of `market` (`quotes` = `--quotes`).
+///
+/// The book for held names only (FIX-1021 §2-5, `crate::hot` "The book is for held names"):
+/// every other name's top of book is its trade feed's, one wire unit a name — 40 subscriptions ×
+/// 2 keys carry up to 80 names. No `H0NXCNT0`: the pipeline counts NXT prints and uses them for
+/// nothing (`pipeline` § "NXT is observed, not merged"). No `R` day-market feed: no prints inside
+/// the session window (`HotConfig::include_day_market`).
+pub fn collector_hot_config(
+    market: MarketId,
+    quotes: bool,
+    us_venues: &BTreeMap<String, UsVenue>,
+) -> HotConfig {
+    let book = if quotes { BookFeed::Held } else { BookFeed::Off };
+    match market {
+        MarketId::Kr => HotConfig {
+            book,
+            include_nxt: false,
+            ..HotConfig::kr()
+        },
+        MarketId::Us => HotConfig {
+            book,
+            include_day_market: false,
+            ..HotConfig::us(us_venues.clone())
+        },
+    }
+}
+
 /// The tape's targets after one allocation: every supported demand once, in
 /// the allocator's own order — rank, urgency with the socket's holder credited
 /// its [`HOT_URGENCY_HYSTERESIS`] as the allocator credits it, the claim's
@@ -2798,10 +2780,6 @@ pub fn tape_targets(hot: &HotSet, demands: &[Demand], update: &HotUpdate) -> Vec
         // A lot held or an order working on it: the extended phases poll it first, and in KR its
         // NXT minutes too — the extended-session stop's input (`crate::nxt`, de 2026-10-14; the
         // same depth in both markets, lead 6e 2026-10-14).
-        // An entry armed or triggered: sized on the next view, so it leads the head too.
-        let imminent = demands.iter().any(|demand| {
-            demand.instrument_id.as_str() == ticker && demand.reason == DemandReason::PendingEntry
-        });
         let held_due = demands.iter().any(|demand| {
             demand.instrument_id.as_str() == ticker
                 && matches!(
@@ -2815,7 +2793,6 @@ pub fn tape_targets(hot: &HotSet, demands: &[Demand], update: &HotUpdate) -> Vec
             ws_held: granted.contains(ticker),
             book_due: !observing_only,
             held_due,
-            imminent,
         });
     }
     targets
@@ -3291,8 +3268,6 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
         investor_rows_committed: 0,
         interest_kr: Vec::new(),
         investor_interest: None,
-        pending_targets: Vec::new(),
-        pending_view: None,
         vi_rows_committed: 0,
         fault: None,
         printed: None,
@@ -3379,6 +3354,67 @@ pub async fn run(options: CollectorOptions) -> Result<(), StreamError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FIX-1021 §2-5 over the collector's own config: with `--quotes` the ten-level book is
+    /// subscribed for a held name only — a working order and a candidate take the trade feed
+    /// alone — and a candidate beyond one ATR of its line has no feed yet stays on the REST tape
+    /// (`ws_held = false`), its standing `REST_ONLY` in the allocation.
+    #[test]
+    fn the_collector_subscribes_the_book_for_held_names_only() {
+        let config = collector_hot_config(MarketId::Kr, true, &BTreeMap::new());
+        let mut hot = HotSet::new(config, 80, 0).expect("hot set");
+        let claim = |id: &str, reason: DemandReason, socket: bool| Demand {
+            instrument_id: InstrumentId::new(id).expect("id"),
+            reason,
+            strategy_id: Some("S03S".to_owned()),
+            requested_at_ns: 1,
+            weight: 1,
+            urgency: stock_feed::alloc::NO_URGENCY,
+            socket,
+        };
+        let demands = [
+            claim("005930", DemandReason::OpenPosition, true),
+            claim("035420", DemandReason::PendingOrder, true),
+            claim("000660", DemandReason::EntryNearCandidate, true),
+            claim("207940", DemandReason::EntryNearCandidate, false),
+        ];
+        let update = hot.apply(&demands, 2).expect("allocation");
+        let feeds: Vec<String> = update
+            .targets
+            .iter()
+            .map(|feed| format!("{}:{}", feed.tr_id, feed.tr_key))
+            .collect();
+        assert_eq!(
+            feeds,
+            [
+                "H0STASP0:005930",
+                "H0STCNT0:000660",
+                "H0STCNT0:005930",
+                "H0STCNT0:035420",
+            ],
+            "the book for the held name only, no NXT"
+        );
+        assert_eq!(
+            update
+                .allocation
+                .rest_only
+                .iter()
+                .map(InstrumentId::as_str)
+                .collect::<Vec<_>>(),
+            ["207940"]
+        );
+        let tape: Vec<(String, bool)> = tape_targets(&hot, &demands, &update)
+            .into_iter()
+            .map(|target| (target.instrument_id, target.ws_held))
+            .collect();
+        assert!(
+            tape.contains(&("207940".to_owned(), false)),
+            "REST only stays on the tape: {tape:?}"
+        );
+        assert!(tape.contains(&("000660".to_owned(), true)));
+        let without = collector_hot_config(MarketId::Kr, false, &BTreeMap::new());
+        assert_eq!(without.book, BookFeed::Off);
+    }
 
     /// The health contract: only an idle or a streaming collector serves, and
     /// every reason intraday facts are not arriving has its own name.

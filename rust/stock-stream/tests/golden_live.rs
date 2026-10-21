@@ -26,7 +26,7 @@ use stock_domain::market::MarketId;
 use stock_feed::alloc::{Demand, DemandReason, NO_URGENCY, RejectReason};
 use stock_stream::collector::runner_tape_targets;
 use stock_stream::error::StreamError;
-use stock_stream::hot::{HotConfig, HotSet};
+use stock_stream::hot::{BookFeed, HotConfig, HotSet};
 use stock_stream::live::fetch::local_ns;
 use stock_stream::live::store::{LiveReader, Tier, WatchState};
 use stock_stream::live::watch::{LiveCalendars, LiveConfig, LiveWatch};
@@ -477,6 +477,7 @@ fn claim(id: &str, reason: DemandReason, at: i64) -> Demand {
         requested_at_ns: at,
         weight: 1,
         urgency: NO_URGENCY,
+        socket: true,
     }
 }
 
@@ -487,7 +488,7 @@ fn claim(id: &str, reason: DemandReason, at: i64) -> Demand {
 #[test]
 fn a_desk_claim_never_takes_a_trading_slot() {
     let config = HotConfig {
-        include_quote: true,
+        book: BookFeed::Every,
         include_nxt: false,
         ..HotConfig::kr()
     };

@@ -29,7 +29,10 @@ use stock_domain::instrument::InstrumentId;
 use stock_domain::numeric::Fixed;
 
 use crate::error::ProviderError;
-use crate::kis::frame::{DEPTH_LEVELS, KisQuoteFrame, OverseasQuoteFrame, RawLevel, StreamPit};
+use crate::kis::frame::{
+    DEPTH_LEVELS, KisQuoteFrame, KisTradeFrame, OverseasQuoteFrame, OverseasTradeFrame, RawLevel,
+    StreamPit,
+};
 
 mod checkpoint;
 pub use checkpoint::QuoteCheckpoint;
@@ -591,6 +594,57 @@ pub fn normalize(
         sla_ns,
     )?
     .with_totals(Some(frame.total_bid_size()), Some(frame.total_ask_size()))
+}
+
+/// The top of book a KIS `H0STCNT0` print carries ([`KisTradeFrame::top_of_book`]) as a
+/// one-level [`CanonicalQuote`], by the rules of [`normalize`]: a zero size is an absent side, a
+/// zero price under a non-zero size is refused, staleness is the SLA rule on the print's clocks.
+/// The book of an instrument the collector carries on the trade feed alone (FIX-1021 §2-5: the
+/// ten-level `H0STASP0` is a held name's).
+pub fn normalize_trade_top(
+    frame: &KisTradeFrame,
+    venue: &Venue,
+    now_ns: i64,
+    sla_ns: i64,
+) -> Result<CanonicalQuote, ProviderError> {
+    let (bid, ask) = frame.top_of_book()?;
+    let (bid, ask) = (Level::from_raw(bid)?, Level::from_raw(ask)?);
+    CanonicalQuote::new(
+        frame.instrument_id().clone(),
+        venue.clone(),
+        bid,
+        ask,
+        vec![(bid, ask)],
+        frame.pit(),
+        None,
+        0,
+        now_ns,
+        sla_ns,
+    )
+}
+
+/// [`normalize_trade_top`] for a KIS `HDFSCNT0` print ([`OverseasTradeFrame::top_of_book`]):
+/// prices at the frame's own `ZDIV`.
+pub fn normalize_overseas_trade_top(
+    frame: &OverseasTradeFrame,
+    venue: &Venue,
+    now_ns: i64,
+    sla_ns: i64,
+) -> Result<CanonicalQuote, ProviderError> {
+    let (bid, ask) = frame.top_of_book()?;
+    let (bid, ask) = (Level::from_raw(bid)?, Level::from_raw(ask)?);
+    CanonicalQuote::new(
+        frame.instrument_id().clone(),
+        venue.clone(),
+        bid,
+        ask,
+        vec![(bid, ask)],
+        frame.pit(),
+        None,
+        0,
+        now_ns,
+        sla_ns,
+    )
 }
 
 /// Normalizes a KIS `HDFSASP0` frame (US level 1) into a [`CanonicalQuote`]
