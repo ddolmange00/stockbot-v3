@@ -15,19 +15,20 @@
 //!
 //! | rule | arm | fire | records |
 //! |---|---|---|---|
-//! | [`Rule::Resting`] (PB-PULL on every timing, PB-RET, PB-REV) | = fire | the latest price close is over `X × (1 − b)`; no price bar held = true (the limit rests before the session's first bar) | — |
+//! | [`Rule::Resting`] (PB-PULL on every timing, PB-RET, PB-REV) | = fire | the latest price is over `X × (1 − b)`; no price held = true (the limit rests before the session's first print) | — |
 //! | [`Rule::BrkPb`] (PB-BRK-PB) | = fire | a completed D1 close `> E` since the pair's detection (the confirmed breakout; [`Lines::detected_at_ns`]), and as `Resting` | `brk_pb` |
-//! | [`Rule::Brk`] (PB-BRK) | latest price close `≥ E − 0.5 ATR` | a price bar begun in the current regular session, at or after ready, traded at or over `E` (`high ≥ E`, the print — not the close); outside a regular session false | `close_location_ppm` of the first such bar (`(close − low) / (high − low)`) |
+//! | [`Rule::Brk`] (PB-BRK) | latest price `≥ E − 0.5 ATR` | a print at or over `E` in the current regular session, at or after ready: the live print ([`Lanes::tick`], `high ≥ E`) or a completed price bar's high — never a bar's close; outside a regular session false | `close_location_ppm` of the first such price bar (`(close − low) / (high − low)`), when a bar holds it |
 //! | [`Rule::Evt`] (PB-EVT) | `setup_entry::arm_fire` of its timing | the same | — |
 //! | [`Rule::Mom`] (PB-MOM) | = fire | a completed price bar that began at or after the anchor bar's start closed `≥ E` (the anchor bar itself counts) | — |
 //!
-//! `Brk`, `Mom` and `Evt` but T4 are marketable ([`Rule::marketable`]): their fire is withheld
-//! while the latest price close is above `E × (1 + chase_bp)` ([`Lines::chase_bp`], the planner's
-//! cap for the pair), recorded `chase_exceeded` = 1. The resting rules have no cap: the limit is
-//! `E` itself.
+//! The **latest price** is the live print's last price when it is no older than the latest price
+//! bar, else that bar's close. `Brk`, `Mom` and `Evt` but T4 are marketable ([`Rule::marketable`]):
+//! their fire is withheld while the latest price is above `E × (1 + chase_bp)` ([`Lines::chase_bp`],
+//! the planner's cap for the pair), recorded `chase_exceeded` = 1. The resting rules have no cap: the
+//! limit is `E` itself.
 //!
-//! **Unknown is not false.** `Ok(None)` = the held bars cannot decide: a marketable rule without
-//! any price bar, a timing kernel's own unknown. The caller makes the slot `MISSING`. A resting
+//! **Unknown is not false.** `Ok(None)` = the held bars cannot decide: PB-BRK without any price
+//! (no bar, no print), PB-MOM without a price bar, a timing kernel's own unknown. The caller makes the slot `MISSING`. A resting
 //! rule always decides — its order needs no intraday bar. `x_broken` stays `setup_entry::x_broken`.
 //!
 //! Exactness: every price is on the lane's one scale (the factory writes `E`, `X`, `H` there),
@@ -108,6 +109,20 @@ pub struct Lanes<'a> {
     pub d1: &'a [Bar],
     /// The regular session the decision instant falls in.
     pub session: Option<SessionPosition>,
+    /// The instrument's latest live print, when the caller holds one it may decide on.
+    pub tick: Option<Tick>,
+}
+
+/// The instrument's latest live print (the host's `OHLCV.S1`, the tape's one-second bar), on the
+/// lane's price scale: what PB-BRK fires on without waiting for a bar to complete.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tick {
+    /// Its instant, UTC ns.
+    pub at_ns: i64,
+    /// Its highest price.
+    pub high: Price,
+    /// Its last price.
+    pub close: Price,
 }
 
 /// A recorded reading of the decision (never a filter).
@@ -167,7 +182,7 @@ pub fn decide(
             (verdict.arm, verdict.fire)
         }
         Rule::Resting => {
-            let rests = resting(lanes.price, lane, x_floor)?;
+            let rests = resting(lanes, lane, x_floor)?;
             (rests, rests)
         }
         Rule::BrkPb => {
@@ -183,34 +198,32 @@ pub fn decide(
                 }));
             }
             records.push(("brk_pb", 1));
-            let rests = resting(lanes.price, lane, x_floor)?;
+            let rests = resting(lanes, lane, x_floor)?;
             (rests, rests)
         }
         Rule::Brk => {
-            let Some(latest) = lanes.price.last() else {
+            let Some(close) = latest_price(lanes, lane)? else {
                 return Ok(None);
             };
-            let close = price_raw(latest.close(), lane)?;
             let atr = i128::from(lines.atr.raw());
             let arm = 2 * close >= 2 * e - atr;
-            let touch = match lanes.session {
-                Some(session) => {
-                    let since = session.open_ns.max(lines.ready_at_ns);
-                    let mut touch = None;
-                    for bar in after(lanes.price, since) {
-                        if price_raw(bar.high(), lane)? >= e {
-                            touch = Some(bar);
-                            break;
-                        }
+            let (mut touch, mut printed) = (None, false);
+            if let Some(session) = lanes.session {
+                let since = session.open_ns.max(lines.ready_at_ns);
+                for bar in after(lanes.price, since) {
+                    if price_raw(bar.high(), lane)? >= e {
+                        touch = Some(bar);
+                        break;
                     }
-                    touch
                 }
-                None => None,
-            };
+                if let Some(tick) = lanes.tick {
+                    printed = tick.at_ns >= since && price_raw(tick.high, lane)? >= e;
+                }
+            }
             if let Some(bar) = touch {
                 records.push(("close_location_ppm", close_location_ppm(bar, lane)?));
             }
-            (arm, touch.is_some())
+            (arm, touch.is_some() || printed)
         }
         Rule::Mom { anchor_bar_ns } => {
             if lanes.price.is_empty() {
@@ -237,12 +250,22 @@ pub fn breakout_confirmed(entry: Price, ready_at_ns: i64, d1: &[Bar]) -> bool {
     })
 }
 
-/// A resting limit at `E` (module doc): the latest price close over `X × (1 − b)`, or no price
-/// bar held.
-fn resting(price: &[Bar], lane: u8, x_floor: i128) -> Result<bool, KernelError> {
-    match price.last() {
-        Some(latest) => Ok(price_raw(latest.close(), lane)? > x_floor),
-        None => Ok(true),
+/// A resting limit at `E` (module doc): the latest price over `X × (1 − b)`, or no price held.
+fn resting(lanes: &Lanes<'_>, lane: u8, x_floor: i128) -> Result<bool, KernelError> {
+    Ok(latest_price(lanes, lane)?.is_none_or(|price| price > x_floor))
+}
+
+/// The latest price (module doc): the live print's last price when it is no older than the latest
+/// price bar, else that bar's close; `None` without either.
+fn latest_price(lanes: &Lanes<'_>, lane: u8) -> Result<Option<i128>, KernelError> {
+    let bar = lanes.price.last();
+    match (lanes.tick, bar) {
+        (Some(tick), Some(bar)) if tick.at_ns < bar.ts_ns() => {
+            price_raw(bar.close(), lane).map(Some)
+        }
+        (Some(tick), _) => price_raw(tick.close, lane).map(Some),
+        (None, Some(bar)) => price_raw(bar.close(), lane).map(Some),
+        (None, None) => Ok(None),
     }
 }
 
@@ -259,10 +282,9 @@ fn chase_gate(
     if !fire || !rule.marketable() {
         return Ok(Verdict { arm, fire, records });
     }
-    let Some(latest) = lanes.price.last() else {
+    let Some(close) = latest_price(lanes, lines.entry.scale())? else {
         return Ok(Verdict { arm, fire, records });
     };
-    let close = price_raw(latest.close(), lines.entry.scale())?;
     let cap = i128::from(lines.entry.raw()) * (BP_PER_UNIT + i128::from(lines.chase_bp));
     if close * BP_PER_UNIT > cap {
         records.push(("chase_exceeded", 1));
@@ -352,7 +374,12 @@ mod tests {
     }
 
     fn on(rule: Rule, price: &[Bar], d1: &[Bar], session: Option<SessionPosition>) -> Verdict {
-        let lanes = Lanes { price, d1, session };
+        let lanes = Lanes {
+            price,
+            d1,
+            session,
+            tick: None,
+        };
         decide(rule, &lines(), &lanes)
             .expect("decides")
             .expect("known")
@@ -412,8 +439,42 @@ mod tests {
             price: &[],
             d1: &[],
             session: in_session(),
+            tick: None,
         };
         assert_eq!(decide(Rule::Brk, &lines(), &lanes), Ok(None));
+    }
+
+    /// FIX-1021 §2-2: the live print fires PB-BRK before its minute completes — a print at E in the
+    /// session, with no price bar at or over it; a print before the session's open does not; past
+    /// the chase cap (10,300) the print's last price holds the fire back.
+    #[test]
+    fn brk_fires_on_the_live_print() {
+        let fired = |tick: Tick, price: &[Bar]| {
+            let lanes = Lanes {
+                price,
+                d1: &[],
+                session: in_session(),
+                tick: Some(tick),
+            };
+            decide(Rule::Brk, &lines(), &lanes)
+                .expect("decides")
+                .expect("known")
+        };
+        let below = [bar(0, 9_900, 9_990, 9_890, 9_980)];
+        let print = |at_ns: i64, high: i64, close: i64| Tick {
+            at_ns,
+            high: p(high),
+            close: p(close),
+        };
+        let verdict = fired(print(OPEN + 90_000_000_000, 10_010, 10_005), &below);
+        assert!(verdict.arm && verdict.fire, "{verdict:?}");
+        assert!(verdict.records.is_empty(), "no bar holds the touch");
+        let verdict = fired(print(OPEN + 90_000_000_000, 10_010, 10_005), &[]);
+        assert!(verdict.fire, "a print alone decides: {verdict:?}");
+        let early = fired(print(OPEN - MIN, 10_010, 10_005), &below);
+        assert!(!early.fire, "{early:?}");
+        let chased = fired(print(OPEN + 90_000_000_000, 10_400, 10_350), &below);
+        assert!(!chased.fire && chased.records.contains(&("chase_exceeded", 1)));
     }
 
     /// Review C X3: past the chase cap (10,300) the marketable limit would rest under the
@@ -468,6 +529,7 @@ mod tests {
             price: &price,
             d1: &d1,
             session: in_session(),
+            tick: None,
         };
         let verdict = decide(Rule::BrkPb, &after_breakout, &lanes)
             .expect("decides")

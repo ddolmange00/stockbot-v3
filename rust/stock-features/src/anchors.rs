@@ -201,6 +201,10 @@ pub struct SubjectAnchors {
     /// The price the decision event carries (`mark`, `mark_raw`, `mark_actionable`) — one per
     /// event, so the host states it per subject.
     pub decision_price: Option<DecisionPrice>,
+    /// A candidate's latest live print on its `E`'s scale (the host's `OHLCV.S1` of the view, of a
+    /// quality it may decide on): the playbook table's PB-BRK fires on it (FIX-1021 §2-2);
+    /// `None` = none held.
+    pub live_print: Option<stock_data::structure::playbook_entry::Tick>,
     /// The scenario's trigger timeframe.
     pub trigger_tf: Option<Timeframe>,
     /// The end of the bar a bar-close decision event is of, UTC ns (`trigger_close` reads that

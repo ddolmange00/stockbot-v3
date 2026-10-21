@@ -5,7 +5,8 @@
 //!
 //! ```text
 //! subjects   one per candidate (subject): the scenario's E, X, H, ready and the detection, the
-//!            pair and its support, the momentum anchor, the package's parameters
+//!            pair and its support, the momentum anchor, the package's parameters, the view's
+//!            live print (live_print: OHLCV.S1, what a breakout fires on)
 //! supply     the feature layer over the view's lanes (candidate_sources): the setup and
 //!            momentum kernels (setup_arm, setup_fire, setup_x_broken, mom_arm, mom_fire,
 //!            mom_x_broken), the chase record
@@ -38,12 +39,13 @@
 
 use std::collections::BTreeMap;
 
-use stock_data::structure::playbook_entry::Record;
+use stock_data::structure::playbook_entry::{Record, Tick};
 use stock_data::structure::setup_entry;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::candidate::CandidateId;
 use stock_domain::entry::EntryState;
 use stock_domain::market::MarketId;
+use stock_domain::numeric::Price;
 use stock_domain::quality::Quality;
 use stock_domain::scenario::ScenarioCoordinates;
 use stock_features::{SessionActivity, SetupContext, Sources, Subject, SubjectAnchors, params};
@@ -86,6 +88,8 @@ const KERNEL_COLUMNS: [&str; 6] = [
 ];
 /// One day, ns: the sessions reach back to one at or before the earliest ready.
 const DAY_NS: i64 = 86_400_000_000_000;
+/// The live prints' capability (the tape's one-second bar common truth serves).
+const PRINTS: &str = "OHLCV.S1";
 
 /// The entry table's rows the scan acts on.
 const BLOCKED: &str = "blocked";
@@ -344,6 +348,22 @@ pub(super) fn candidate_sources(
     sources
 }
 
+/// The view's latest live print (`OHLCV.S1`) on `entry`'s scale, when its quality may be decided
+/// on (`HEALTHY`, `DEGRADED`): what the playbook table's PB-BRK fires on without waiting for its
+/// minute to complete (FIX-1021 §2-2). `None` without one.
+fn live_print(context: &Context<'_>, entry: Price) -> Option<Tick> {
+    let fact = context.view.facts.get(&CapabilityId(PRINTS.to_owned()))?;
+    if !matches!(fact.quality, Quality::Healthy | Quality::Degraded) {
+        return None;
+    }
+    let on_scale = |key: &str| fact.values.get(key)?.normalize_to(entry.scale()).ok();
+    Some(Tick {
+        at_ns: fact.occurred_at_ns,
+        high: on_scale("high")?,
+        close: on_scale("close")?,
+    })
+}
+
 // ── the guard slots ────────────────────────────────────────────────────────────────────────
 
 /// What a candidate's kernel slots read of the feature layer ([`kernel_slot`]).
@@ -523,7 +543,14 @@ pub(super) fn plan_decisions(
     let blocked = blocked(&read.judgement)?;
     let subjects: Vec<Subject> = records
         .iter()
-        .map(|record| subject(package, record, market, instrument))
+        .map(|record| {
+            let mut subject = subject(package, record, market, instrument);
+            subject.anchors.live_print = subject
+                .anchors
+                .entry_e
+                .and_then(|entry| live_print(context, entry));
+            subject
+        })
         .collect();
     let lanes = guards.bindings.keys().any(|identifier| {
         SETUP_INPUTS.contains(&identifier.as_str()) || MOM_INPUTS.contains(&identifier.as_str())
