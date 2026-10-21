@@ -840,6 +840,12 @@ pub fn chart_batch<'a>(
                 part.as_of = part.as_of.or(Some(date));
             }
         }
+        // A part `chart_of` named only in words (no bars, not yet knowable)
+        // still names the input it lacks.
+        for part in reading.parts.iter_mut().filter(|p| p.inputs.is_empty()) {
+            part.inputs = vec!["bars.d1".to_string()];
+            part.source = "완료 일봉".to_string();
+        }
         out.insert(instrument.to_string(), (reading, quality));
     }
     Ok(out)

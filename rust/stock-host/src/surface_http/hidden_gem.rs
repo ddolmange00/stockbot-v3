@@ -314,8 +314,11 @@ fn judge_charts(
 
 /// ④ of `code` from the market's batch, or why there is none.
 fn chart_reading(batch: Option<&ChartBatch>, running: bool, code: &str) -> Reading {
-    let unknown =
-        |why: String| Reading::new(Verdict::Unknown).note(Verdict::Unknown, "차트", why);
+    let unknown = |why: String| {
+        Reading::new(Verdict::Unknown).with(
+            Part::new("chart", "차트", Verdict::Unknown, why).from(&["bars.d1"], "완료 일봉"),
+        )
+    };
     match batch {
         None if running => unknown(
             "완료 일봉 차트 일괄 판정 계산 중(러너와 같은 판정 함수 · 첫 배치)".to_string(),
