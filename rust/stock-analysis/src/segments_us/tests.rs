@@ -135,7 +135,10 @@ fn a_member_without_a_name_is_counted_not_kept() {
     let (figures, skipped) = drafts(&record, &["US-000000001".to_owned()], 7);
     assert_eq!(skipped.get("SEGMENT_NAME_BLANK"), Some(&2));
     assert_eq!(
-        figures.iter().map(|f| f.segment_name.as_str()).collect::<Vec<_>>(),
+        figures
+            .iter()
+            .map(|f| f.segment_name.as_str())
+            .collect::<Vec<_>>(),
         ["Cloud"]
     );
 }

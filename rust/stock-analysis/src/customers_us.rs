@@ -1681,7 +1681,10 @@ fn filer_names(analysis: &Path, now_ns: i64) -> Result<HashMap<i64, String>> {
             if row.read_at_ns > now_ns {
                 continue;
             }
-            if latest.get(&row.cik).is_none_or(|held| row.read_at_ns > held.0) {
+            if latest
+                .get(&row.cik)
+                .is_none_or(|held| row.read_at_ns > held.0)
+            {
                 latest.insert(row.cik, (row.read_at_ns, name.to_owned()));
             }
         }

@@ -383,7 +383,11 @@ pub async fn get(
         .send()
         .await
         .map_err(|e| {
-            let why = if e.is_timeout() { "timeout" } else { "transport" };
+            let why = if e.is_timeout() {
+                "timeout"
+            } else {
+                "transport"
+            };
             crate::transport::log("SEC_TRANSPORT", e);
             why
         })?;

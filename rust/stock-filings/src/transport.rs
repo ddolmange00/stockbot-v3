@@ -141,7 +141,7 @@ mod tests {
             .expect("client");
         let url = format!("http://127.0.0.1:{port}/api/list.json?crtfc_key=SECRETKEY");
         let error = runtime()
-            .block_on(client.get(&url).send())
+            .block_on(async { client.get(&url).send().await })
             .expect_err("nothing listens");
         let text = line("DISCLOSURE_DART_STATEMENTS_TRANSPORT", error);
         assert!(
@@ -168,8 +168,9 @@ mod tests {
             .timeout(Duration::from_millis(300))
             .build()
             .expect("client");
+        let url = format!("http://127.0.0.1:{port}/");
         let error = runtime()
-            .block_on(client.get(format!("http://127.0.0.1:{port}/")).send())
+            .block_on(async { client.get(&url).send().await })
             .expect_err("no answer");
         let (kind, chain) = describe(error);
         assert_eq!(kind, "timeout", "{chain}");
