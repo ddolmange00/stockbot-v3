@@ -3048,7 +3048,7 @@ impl KisPaperVenue {
         now_ns: i64,
     ) -> SealedAverage {
         let intent = order.intent_id().to_string();
-        let unpriced = |why: String| SealedAverage::Unpriced(why);
+        let unpriced = SealedAverage::Unpriced;
         if order.account_id() != self.config.account_id {
             return unpriced("the order is another account's".into());
         }
