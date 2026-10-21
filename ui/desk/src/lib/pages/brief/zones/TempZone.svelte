@@ -584,7 +584,7 @@
 
   @media (max-width: 760px) {
     .val {
-      font-size: 20px;
+      font-size: 17px;
     }
   }
 
@@ -605,16 +605,17 @@
     }
 
     .grp + .grp {
-      margin: 18px 0 0;
-      padding: 16px 0 0;
+      margin: 10px 0 0;
+      padding: 10px 0 0;
       border-left: 0;
-      border-top: 1px solid var(--line2);
+      border-top: 1px solid var(--line);
     }
 
+    /* 2026-10-21 밀도: 세 칸 격자 · 줄 사이 10px(정민님 "밀도 높히던가"). */
     .cells {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      column-gap: 16px;
-      row-gap: 18px;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      column-gap: 12px;
+      row-gap: 10px;
     }
 
     .cell,
