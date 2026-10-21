@@ -94,6 +94,19 @@ pub fn eia_url(series: &str) -> String {
     format!("https://www.eia.gov/dnav/pet/hist/{series}D.htm")
 }
 
+/// A spot price: any finite number. WTI settled at -36.98 on 2020-04-20, a real price, so the
+/// positivity rule of an exchange rate does not apply (2026-10-19/20: that one row refused the
+/// whole EIA page and with it every H.10 and Brent row of the run).
+fn finite(value: &str, at: usize, what: &str) -> Result<f64, String> {
+    let v: f64 = value
+        .parse()
+        .map_err(|_| format!("{at}행: {what} 값 {value:?}"))?;
+    if !v.is_finite() {
+        return Err(format!("{at}행: {what} 값 {v} — 비유한은 값이 아님"));
+    }
+    Ok(v)
+}
+
 fn positive(value: &str, at: usize, what: &str) -> Result<f64, String> {
     let v: f64 = value
         .parse()
@@ -235,9 +248,12 @@ fn cells_of(row: &str) -> Vec<String> {
 }
 
 /// The daily values of one EIA spot history page, oldest first: every table row whose first cell
-/// is a week label and which has five more cells. A week label that does not read or a value that
-/// is not a positive number is an error.
+/// is a week label and which has five more cells, from [`H10_FROM`] on. A week label that does
+/// not read or a value that is not a finite number is an error.
 pub fn parse_eia(html: &str, feature: &'static str) -> Result<Vec<Observation>, String> {
+    // The same floor as H.10: the lake's instants start at 2000, and the page reaches back to
+    // 1986 (2026-10-19/20: a 1987-05 row refused the whole lake write, exit 3).
+    let from = NaiveDate::parse_from_str(H10_FROM, "%Y-%m-%d").map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     let mut rest = html;
     let mut number = 0_usize;
@@ -262,7 +278,10 @@ pub fn parse_eia(html: &str, feature: &'static str) -> Result<Vec<Observation>, 
                 continue;
             }
             let date = start + Duration::days(i64::try_from(offset).unwrap_or(0));
-            out.push((date, feature, positive(value, number, feature)?));
+            if date < from {
+                continue;
+            }
+            out.push((date, feature, finite(value, number, feature)?));
         }
     }
     if out.is_empty() {
@@ -461,6 +480,23 @@ mod tests {
         )));
         assert!(parse_eia("<table></table>", "us_macro_wti").is_err());
         assert!(week_start("2026 Oct- 6 to Oct-10").is_err(), "not a Monday");
+    }
+
+    /// 2026-10-19/20: a 1987 row put an instant before the lake's range and the 2020-04-20 WTI
+    /// print (-36.98) was refused as "not positive" — either one refused the whole run.
+    #[test]
+    fn an_eia_page_keeps_rows_from_2006_and_a_negative_spot_price() {
+        let page = "<table><tr>\n <td class='B6'>&nbsp;&nbsp;1987 May-18 to May-22</td>\n <td class='B3'>19.10</td>\n <td class='B3'>19.20</td>\n <td class='B3'>19.30</td>\n <td class='B3'>19.40</td>\n <td class='B3'>19.50</td>\n </tr>\n<tr>\n <td class='B6'>&nbsp;&nbsp;2020 Apr-20 to Apr-24</td>\n <td class='B3'>-36.98</td>\n <td class='B3'>8.91</td>\n <td class='B3'>13.64</td>\n <td class='B3'>15.06</td>\n <td class='B3'>16.94</td>\n </tr></table>";
+        let values = parse_eia(page, "us_macro_wti").unwrap();
+        assert_eq!(values.len(), 5, "the 1987 week leaves: {values:?}");
+        assert_eq!(
+            values[0],
+            (
+                NaiveDate::from_ymd_opt(2020, 4, 20).unwrap(),
+                "us_macro_wti",
+                -36.98
+            )
+        );
     }
 
     #[test]
