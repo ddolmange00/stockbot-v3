@@ -847,6 +847,106 @@ fn book_unnamed_order(tx: &Transaction<'_>, id: &str, lots: bool) -> Result<bool
     Ok(true)
 }
 
+/// `unnamed:<order>:<cumulative>` → the instant of the execution event that
+/// booked that unnamed step, for every unnamed step `account`'s lot journal
+/// holds.
+///
+/// An unnamed step has no broker fill row (execd's `fills` holds named fills
+/// only, and a step must not sit beside the named fill that may later name
+/// its shares — IN-0053). Its instant is the `occurred_at_ns` of the event
+/// whose `UnattributedFill` effect produced it: the instant execd observed the
+/// broker's order row that counted the shares (`chain::resolve_broker_row`).
+/// That row states the order's date and time (`ord_dt`/`ord_tmd`), never a
+/// fill time, so the instant says when the fill was **seen**, not when it
+/// happened. The link is found the way it was made: each order's events are
+/// replayed through the order reducer in commit order and every
+/// `UnattributedFill` lands on [`stock_execution::unnamed_fill_id`] of the
+/// cumulative after it — the id `storage::unnamed_step` booked, the one
+/// `replay_intent` (runner) reads. A step `book_unnamed_backlog` booked
+/// for an order's whole unnamed quantity (its final cumulative) that no
+/// single effect reached takes the last `UnattributedFill`'s instant — when
+/// the last of those shares was seen.
+///
+/// # Errors
+///
+/// A read, decode or replay of the account's durable execution rows that
+/// fails (the order reducer refusing an event it once took).
+pub fn unnamed_step_instants(
+    conn: &Connection,
+    account: &str,
+) -> std::result::Result<BTreeMap<String, i64>, DomainError> {
+    // The orders the journal's unnamed steps name.
+    let orders: BTreeSet<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT fill_id FROM execution_lot_events WHERE account_id=?1 AND fill_id LIKE 'unnamed:%'",
+        )?;
+        stmt.query_map([account], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter_map(|id| {
+                id.strip_prefix(stock_execution::UNNAMED_FILL_PREFIX)
+                    .and_then(|rest| rest.rsplit_once(':'))
+                    .map(|(order, _)| order.to_string())
+            })
+            .collect()
+    };
+    let mut out = BTreeMap::new();
+    if orders.is_empty() {
+        return Ok(out);
+    }
+    let intents: Vec<(String, Option<String>)> = {
+        let mut stmt = conn.prepare(
+            "SELECT intent_id, json_extract(record_json,'$.order_id') FROM execution_intents \
+             WHERE account_id=?1 ORDER BY intent_id",
+        )?;
+        stmt.query_map([account], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<std::result::Result<_, _>>()?
+    };
+    let mut events = conn.prepare(
+        "SELECT event_json FROM execution_events WHERE intent_id=?1 ORDER BY causal_seq",
+    )?;
+    for (intent, order_id) in intents {
+        if !order_id.is_some_and(|order| orders.contains(&order)) {
+            continue;
+        }
+        let (request, _) = load(conn, &intent)?;
+        let mut record =
+            stock_execution::OrderRecord::new(request.order.clone()).map_err(invalid)?;
+        let bodies = events
+            .query_map([&intent], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut last_seen: Option<i64> = None;
+        for body in bodies {
+            let update: ExecutionUpdate = decode(&body)?;
+            let next = stock_execution::reduce_order(&record, &update.event).map_err(invalid)?;
+            record = next.next;
+            let unnamed = next.effects.iter().any(|effect| {
+                matches!(
+                    effect,
+                    stock_execution::ExecutionEffect::UnattributedFill { .. }
+                )
+            });
+            if !unnamed {
+                continue;
+            }
+            let Some(order) = record.order_id() else {
+                continue;
+            };
+            let step = stock_execution::unnamed_fill_id(order, record.cumulative_filled())
+                .map_err(invalid)?;
+            out.entry(step.as_str().to_string())
+                .or_insert(update.occurred_at_ns);
+            last_seen = Some(update.occurred_at_ns);
+        }
+        if let (Some(at), Some(order)) = (last_seen, record.order_id()) {
+            let whole = stock_execution::unnamed_fill_id(order, record.cumulative_filled())
+                .map_err(invalid)?;
+            out.entry(whole.as_str().to_string()).or_insert(at);
+        }
+    }
+    Ok(out)
+}
+
 /// Books `lot_fills` (`storage::Applied::lot_fills`: named fills and unnamed
 /// steps, each once) into the pair's lots through `allocator`, journals each in
 /// `execution_lot_events`, and restates the `open_positions` row of every lot

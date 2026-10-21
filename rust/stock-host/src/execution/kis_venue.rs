@@ -25,7 +25,9 @@
 //! * the US account has no contest: every declared instrument of the market
 //!   may take new risk (the `universe` of [`KisPaperVenue::new`] is `None`);
 //! * a US fill's price is read exactly at the price scale
-//!   ([`US_PRICE_SCALE`], `ExecutionNotice::us_fill_price`), never rounded;
+//!   ([`US_PRICE_SCALE`], `ExecutionNotice::us_fill_price`), never rounded; an
+//!   order row's **average** over fills at several prices is put on the grid
+//!   against the account (`average_price`);
 //! * the US cash is `VTTS3007R`'s `ord_psbl_frcr_amt` (buying power) and
 //!   `VTRP6504R`'s USD `frcr_dncl_amt_2` (deposit), the holdings `VTTS3012R`
 //!   of the three exchanges (whole only when all three answered), the order
@@ -870,6 +872,36 @@ fn market_price(market: MarketId, value: KisDecimal) -> Option<Price> {
             .ok()
             .filter(|p| p.raw() > 0),
     }
+}
+
+/// A broker **average** (a daily-order row's `avg_prvs` KR / `ft_ccld_unpr3` US) on
+/// `market`'s price grid (whole won KR, [`US_PRICE_SCALE`] US), rounded **against the
+/// account** — up for a buy, down for a sell, the rule `storage::step_price` prices an unnamed
+/// step by. An average of fills at several prices is rarely on the grid (6 @ 43.79 + 182 @
+/// 43.80 = `43.79968085`); read exactly ([`market_price`]) it was `None`, the runner's lot could
+/// not take the broker's answer (`manage::reconciled_truth` needs an average for shares it
+/// had not counted) and stayed in `UNKNOWN_RECOVERY` with no shares while execd's lots held
+/// them (US-PAPER-1 TNL/KBR/MPC 2026-10-21). A fill's own price is never rounded. A blank,
+/// zero or negative average is still `None`.
+fn average_price(market: MarketId, value: KisDecimal, side: Side) -> Option<Price> {
+    if let Some(exact) = market_price(market, value) {
+        return Some(exact);
+    }
+    let scale = match market {
+        MarketId::Kr => 0,
+        MarketId::Us => US_PRICE_SCALE,
+    };
+    // On the grid already and still refused: zero, negative or out of range.
+    if value.scale() <= scale {
+        return None;
+    }
+    let divisor = 10_i64.checked_pow(u32::from(value.scale() - scale))?;
+    let floor = value.units().div_euclid(divisor);
+    let units = match side {
+        Side::Buy if value.units().rem_euclid(divisor) != 0 => floor.checked_add(1)?,
+        _ => floor,
+    };
+    Price::new(units, scale).ok().filter(|p| p.raw() > 0)
 }
 
 /// Whole won of a domain price, or `None` for a fraction.
@@ -2349,7 +2381,8 @@ impl KisPaperVenue {
     /// for preflight: the buying-power answer (KR `VTTC8908R`
     /// `ord_psbl_cash`, US `VTTS3007R` `ord_psbl_frcr_amt`), the deposit (KR
     /// the balance's `dnca_tot_amt`, US the present balance's USD
-    /// `frcr_dncl_amt_2`), the age and validity. A figure is read exactly at
+    /// `frcr_dncl_amt_2`), the broker's 총평가금액 beside a fresh balance (KR
+    /// `tot_evlu_amt`; none read for US), the age and validity. A figure is read exactly at
     /// the account's money scale or not at all. An answer received after
     /// `now_ns` is not used yet; a missing answer is `MISSING` with no figure,
     /// never a zero.
@@ -2397,6 +2430,14 @@ impl KisPaperVenue {
                         None => None,
                     }
                 }),
+                // KR `VTTC8434R` `output2[0].tot_evlu_amt`; the US balance (`VTTS3012R`)
+                // has no summary here (`parse_us_balance`) and no total is read for it.
+                total_eval: balance
+                    .value
+                    .summary
+                    .as_ref()
+                    .and_then(|summary| summary.tot_evlu_amt)
+                    .and_then(money),
             });
         // (when it arrived, the orderable figure, its field's name)
         let power: Option<(i64, Option<KisDecimal>, &str)> = match market {
@@ -3088,9 +3129,9 @@ impl KisPaperVenue {
             broker_order_id: Some(id),
             observed,
             cumulative_filled: filled,
-            avg_fill_price: row
-                .avg_prvs
-                .and_then(|avg| market_price(self.config.market, avg)),
+            avg_fill_price: row.avg_prvs.and_then(|avg| {
+                average_price(self.config.market, avg, order.handoff.order.side())
+            }),
             cancelled,
             broker_org_no: row.org_no.clone(),
             evidence: format!("the broker's daily-order row (cumulative, no fill identity): {why}"),

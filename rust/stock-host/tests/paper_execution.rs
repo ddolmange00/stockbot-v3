@@ -2056,6 +2056,50 @@ fn broker_cash_states_what_its_fresh_balance_holds() {
     assert_eq!(venue.cash_observation(31_000_010_001).balance, None);
 }
 
+/// The contest return's figure: a fresh balance answer's 총평가금액
+/// (`tot_evlu_amt`) rides beside its holdings, exactly as the broker stated
+/// it — not the 예수금, which still holds a buy until it settles (the
+/// `inquire_balance_with_holding.json` figures: `dnca_tot_amt` 100,403,738
+/// with the day's 72,600 buy in it, `tot_evlu_amt` 100,403,728 =
+/// `prvs_rcdl_excc_amt` 100,331,128 + `scts_evlu_amt` 72,600). An answer
+/// that states no total carries no key: the frame it always was.
+#[test]
+fn broker_cash_carries_the_balances_total_eval() {
+    let io = FakeIo::default();
+    let venue = paper_venue(&io, ACCOUNT_KR, Ok(universe("005930")));
+    io.healthy(1_000, 48_000_000, 10);
+    let mut rows = balance(100_403_738, 10);
+    let summary = rows.summary.as_mut().unwrap();
+    summary.prvs_rcdl_excc_amt = Some(decimal("100331128"));
+    summary.scts_evlu_amt = Some(decimal("72600"));
+    summary.tot_evlu_amt = Some(decimal("100403728"));
+    io.state().cache.balance = Some(stock_broker_kis::net::service::Stamped {
+        value: rows,
+        at_ns: 1_000,
+    });
+    let cash = venue.cash_observation(2_000);
+    assert_eq!(cash.deposit.map(|m| m.raw()), Some(100_403_738));
+    let facts = cash.balance.clone().expect("a fresh balance");
+    assert_eq!(
+        (facts.source_tr.as_str(), facts.as_of_ns),
+        ("VTTC8434R", 1_000)
+    );
+    assert_eq!(facts.total_eval.map(|m| m.raw()), Some(100_403_728));
+    let line = serde_json::to_value(&cash).unwrap();
+    assert_eq!(line["balance"]["total_eval"]["raw"], 100_403_728);
+    let back: stock_host::execution::BrokerCashObservation =
+        serde_json::from_value(line).unwrap();
+    assert_eq!(back, cash, "the frame reads back as sent");
+
+    io.healthy(3_000, 48_000_000, 10);
+    let none = venue.cash_observation(4_000);
+    assert_eq!(none.balance.as_ref().unwrap().total_eval, None);
+    assert!(
+        !serde_json::to_string(&none).unwrap().contains("total_eval"),
+        "no total, no key"
+    );
+}
+
 // ── (FX) the paper audit at the chain ───────────────────────────────────────
 
 /// F-4: a would-submit row that cannot take the send (another payload on

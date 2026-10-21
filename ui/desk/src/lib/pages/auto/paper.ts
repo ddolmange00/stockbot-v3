@@ -261,6 +261,9 @@ export interface ContestReturn {
   return_bp: number | null;
   total_eval: string | null;
   base: string;
+  /** 총평가금액의 출처 — 브로커 잔고 응답(KIS tot_evlu_amt)의 TR·시각. 옛 서버 = null. */
+  total_eval_input: (ReturnInput & { source_tr: string | null }) | null;
+  /** 참고 — 수익률 계산에 쓰지 않음(예수금은 결제 전 매수 대금을 포함). */
   deposit: ReturnInput;
   holdings_value: ReturnInput;
   formula: string;
@@ -450,6 +453,12 @@ function parseReturnInput(o: Obj, path: string, atKey: string): ReturnInput {
   };
 }
 
+function parseTotalInput(value: unknown, path: string): ContestReturn['total_eval_input'] {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  return { ...parseReturnInput(o, path, 'as_of'), source_tr: strOrNull(opt(o, 'source_tr') ?? null, `${path}.source_tr`) };
+}
+
 function parseReturn(value: unknown, path: string): ContestReturn {
   const r = obj(value, path);
   const ip = `${path}.inputs`;
@@ -460,10 +469,11 @@ function parseReturn(value: unknown, path: string): ContestReturn {
     return_bp: intOrNullOf(has(r, 'return_bp', path), `${path}.return_bp`),
     total_eval: decimalOrNull(has(r, 'total_eval', path), `${path}.total_eval`),
     base: decimal(has(r, 'base', path), `${path}.base`),
+    total_eval_input: parseTotalInput(opt(inputs, 'total_eval'), `${ip}.total_eval`),
     deposit: parseReturnInput(obj(has(inputs, 'deposit', ip), `${ip}.deposit`), `${ip}.deposit`, 'as_of'),
     holdings_value: parseReturnInput(obj(has(inputs, 'holdings_value', ip), `${ip}.holdings_value`), `${ip}.holdings_value`, 'published_at'),
     formula: str(has(r, 'formula', path), `${path}.formula`),
-    definition_uncertain: strOrNull(has(r, 'definition_uncertain', path), `${path}.definition_uncertain`),
+    definition_uncertain: strOrNull(opt(r, 'definition_uncertain'), `${path}.definition_uncertain`),
     blank_reason: strOrNull(has(r, 'blank_reason', path), `${path}.blank_reason`),
   };
 }
