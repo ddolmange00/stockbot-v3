@@ -398,6 +398,11 @@ fn the_two_trades_land_in_both_ledgers_and_the_open_lot_is_managed_at_its_stop()
         observe(&mut execd_host, &execd_file, "068270", 37, T0 + 63 * NS),
         "MATCHED"
     );
+    // The broker answers 38 again before the second run.
+    assert_eq!(
+        observe(&mut execd_host, &execd_file, "068270", 38, T0 + 64 * NS),
+        "MATCHED"
+    );
     runtime
         .release_offline(time(T0 + 70 * NS))
         .expect("release");
@@ -468,7 +473,9 @@ fn a_balance_answer_other_than_the_file_is_reported_and_nothing_adopted() {
             execd.receive_frame(ack, at).expect("ack");
         }
     }
-    runtime.release_offline(time(T0 - 58 * NS)).expect("release");
+    runtime
+        .release_offline(time(T0 - 58 * NS))
+        .expect("release");
     execd.release_offline(time(T0 - 58 * NS)).expect("release");
     drop((runtime, execd));
     let before = footprint(&state);
