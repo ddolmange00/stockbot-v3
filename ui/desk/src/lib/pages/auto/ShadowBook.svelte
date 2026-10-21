@@ -51,18 +51,18 @@
       <p class="blank">보유 로트 없음</p>
     {:else}
       <div class="tbl-wrap">
-        <table class="tbl">
+        <table class="tbl m-stack">
           <thead><tr><th>종목</th><th>연 쪽</th><th class="num">수량</th><th class="num">평단</th><th>전략</th><th>셋업</th><th>진입</th></tr></thead>
           <tbody>
             {#each d.lots as l (l.position_id)}
               <tr>
                 <td><span class="nm">{l.name ?? l.symbol ?? l.instrument_id}</span>{#if l.symbol}<span class="code mono">{l.symbol}</span>{/if}</td>
                 <td><LotOrigin origin={l.origin} why={l.origin_blank_reason} /></td>
-                <td class="num tnum">{decimalText(l.qty)}</td>
-                <td class="num tnum">{decimalText(l.avg_price)}</td>
+                <td class="num tnum" data-l="수량">{decimalText(l.qty)}</td>
+                <td class="num tnum" data-l="평단">{decimalText(l.avg_price)}</td>
                 <td>{l.strategy} <span class="dim">{l.package_version}</span></td>
                 <td class="mono dim">{l.scenario_id} · {l.scenario_revision}</td>
-                <td class="tnum">{l.opened_at ? kstStamp(l.opened_at, now.minute) : '—'}</td>
+                <td class="tnum" data-l="진입">{l.opened_at ? kstStamp(l.opened_at, now.minute) : '—'}</td>
               </tr>
             {/each}
           </tbody>
@@ -95,17 +95,17 @@
       <p class="blank">체결 없음</p>
     {:else}
       <div class="tbl-wrap">
-        <table class="tbl">
+        <table class="tbl m-stack">
           <thead><tr><th>시각</th><th>종목</th><th>구분</th><th class="num">수량</th><th class="num">가격</th><th class="num">수수료</th><th>귀속</th></tr></thead>
           <tbody>
             {#each d.fills as f (f.fill_id)}
               <tr>
                 <td class="tnum">{f.occurred_at ? kstStamp(f.occurred_at, now.minute) : '—'}</td>
-                <td>{f.name ?? f.symbol ?? f.instrument_id}</td>
+                <td class="m-lead">{f.name ?? f.symbol ?? f.instrument_id}</td>
                 <td><Term domain="side" code={f.side} /></td>
-                <td class="num tnum">{decimalText(f.qty)}</td>
-                <td class="num tnum">{decimalText(f.price)}</td>
-                <td class="num tnum">{decimalText(f.fee)}</td>
+                <td class="num tnum" data-l="수량">{decimalText(f.qty)}</td>
+                <td class="num tnum" data-l="가격">{decimalText(f.price)}</td>
+                <td class="num tnum" data-l="수수료">{decimalText(f.fee)}</td>
                 <td><Term domain="attribution" code={f.attribution} /></td>
               </tr>
             {/each}
@@ -114,7 +114,7 @@
       </div>
     {/if}
 
-    <h3>주문(execd)</h3>
+    <h3>집행 주문</h3>
     {#if d.orders === null}
       <p class="blank">{reasonText(d.execution_blank_reason)}</p>
     {:else if d.orders.length === 0}

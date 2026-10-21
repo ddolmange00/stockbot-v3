@@ -94,8 +94,14 @@
     text-align: left;
   }
 
-  table.m-stack tr > :first-child {
+  table.m-stack tr:not(:has(.m-lead)) > :first-child,
+  table.m-stack .m-lead {
     flex: 1 0 100%;
+  }
+
+  /* 첫 칸이 이름이 아닌 표(체결 시각 먼저) — 이름 칸에 m-lead 를 주면 그 칸이 묶음 맨 위 줄이 된다. */
+  table.m-stack .m-lead {
+    order: -1;
   }
 
   table.m-stack [data-l]::before {
