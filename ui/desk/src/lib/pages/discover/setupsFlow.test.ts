@@ -19,6 +19,7 @@ import {
   filterByChips,
   flowTarget,
   flowView,
+  groupBySymbol,
   mergeRows,
   pressChip,
   sortRows,
@@ -319,8 +320,41 @@ describe('칩 · 정렬', () => {
     expect(chipsParam(['CANDIDATE', 'WATCH'])).toBe('watch,candidate');
   });
 
-  it('전체 칩 — 서버가 행을 잘랐으면 보인 수/서버 수', () => {
-    expect(allCountText(557, 3365)).toBe('557/3,365');
-    expect(allCountText(6, null)).toBe('6');
+  it('전체 칩 — 종목 수, 서버가 셋업 표 행을 잘랐으면 뒤에 +(단위가 다른 서버 행 수와 나눠 적지 않음)', () => {
+    expect(allCountText(1557, true)).toBe('1,557+');
+    expect(allCountText(6, false)).toBe('6');
+  });
+});
+
+describe('한 종목 = 한 줄(정민님 10-22 — 센코라 COR ×3 · VERADERMICS MANE ×2)', () => {
+  // 같은 종목(111111)의 셋업 셋 — 목록 후보 둘 · 목록 워치 하나, 그리고 다른 종목 하나.
+  const rows = () =>
+    sortRows(
+      mergeRows(
+        { rows: [] },
+        lists(
+          [item('cand:S04:111111:w', '111111', 'WATCH')],
+          [item('cand:S04:111111:a', '111111', 'CANDIDATE', { grade: 'B' }), item('cand:S12:222222:a', '222222', 'CANDIDATE'), item('cand:S12:111111:b', '111111', 'CANDIDATE', { playbook: 'S12' })],
+        ),
+        [],
+        true,
+      ),
+    );
+
+  it('같은 종목의 행은 한 줄 — 줄 순서 = 그 종목 첫 행 자리, 대표 = 가장 앞 행(후보가 워치보다 앞)', () => {
+    const groups = groupBySymbol(rows());
+    expect(groups.map((g) => g.key)).toEqual(['g:111111', 'g:222222']);
+    expect(groups[0].rows.map((r) => r.list?.candidate_id)).toEqual(['cand:S04:111111:a', 'cand:S12:111111:b', 'cand:S04:111111:w']);
+    expect(groups[0].rows[0].state).toBe('CANDIDATE');
+    // 줄의 칸은 대표 행의 값(등급 B)
+    expect(flowView(groups[0].rows[0], 'KR', unread, NOW).grade.text).toBe('B');
+  });
+
+  it('칩 건수 = 종목 수(한 종목이 후보 · 워치 둘 다에 있으면 둘 다에 한 번씩)', () => {
+    expect(chipCounts(rows())).toEqual({ ALL: 2, WATCH: 1, CANDIDATE: 2, HELD: 0 });
+    // 칩으로 거른 뒤 묶는다 — 워치 칩이면 그 종목의 워치 행만 한 줄.
+    const watch = groupBySymbol(filterByChips(rows(), ['WATCH']));
+    expect(watch).toHaveLength(1);
+    expect(watch[0].rows).toHaveLength(1);
   });
 });
