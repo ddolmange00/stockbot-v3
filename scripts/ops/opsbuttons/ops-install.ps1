@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
   Ops task "\STOCK\STOCK Ops install": a release install (scripts\ops\deploy\deploy-20261006.ps1) the lead starts
-  without an elevated prompt (정민님 2026-10-21: "관리자에서 설치실행안해도 되게해 ... 너가 설치 명령어 쓸수있게해").
+  without an elevated prompt (owner request 2026-10-21: no admin prompt for installs; the lead runs them).
 
 .DESCRIPTION
   The lead writes C:\stock\state\ops\install-request.json and runs the task (schtasks /run /tn "\STOCK\STOCK Ops install").

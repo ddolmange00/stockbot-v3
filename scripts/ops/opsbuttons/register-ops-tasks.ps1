@@ -21,7 +21,7 @@
        \STOCK\STOCK Ops desk restart    -> ops-desk.ps1 -Mode restart
        \STOCK\STOCK Ops desk stop       -> ops-desk.ps1 -Mode stop
        \STOCK\STOCK Ops first hour      -> ops-first-hour.ps1
-       \STOCK\STOCK Ops install         -> ops-install.ps1 (정민님 2026-10-21: the lead runs installs without an
+       \STOCK\STOCK Ops install         -> ops-install.ps1 (owner 2026-10-21: the lead runs installs without an
                                           elevated prompt; it reads C:\stock\state\ops\install-request.json and
                                           runs the REPOSITORY's deploy script - see that script's trust line)
      The commander center only runs them (schtasks /run /tn); no argument reaches them.
