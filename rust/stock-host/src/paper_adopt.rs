@@ -466,15 +466,14 @@ fn validate(file: &AdoptFile) -> Result<(), AdoptError> {
                 lot.instrument_id
             ));
         }
-        if let Some(sell) = &lot.sell {
-            if sell.qty != lot.buy.qty
-                || instant(&sell.submitted_at)? < instant(&lot.buy.submitted_at)?
-            {
-                return bad(format!(
-                    "{}: the sell closes the whole lot, after the buy",
-                    lot.instrument_id
-                ));
-            }
+        if let Some(sell) = &lot.sell
+            && (sell.qty != lot.buy.qty
+                || instant(&sell.submitted_at)? < instant(&lot.buy.submitted_at)?)
+        {
+            return bad(format!(
+                "{}: the sell closes the whole lot, after the buy",
+                lot.instrument_id
+            ));
         }
     }
     Ok(())
@@ -678,7 +677,7 @@ fn adopt_open(
             }
             Some(view)
         }
-        Err(HostError::Contract(reason)) if reason == "capital account is not initialized" => None,
+        Err(HostError::Contract("capital account is not initialized")) => None,
         Err(error) => return Err(host("ledger read")(error)),
     };
 
