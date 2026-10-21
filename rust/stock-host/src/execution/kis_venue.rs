@@ -2436,6 +2436,18 @@ impl KisPaperVenue {
                 Some(cash) => (Some(cash), Some(at_ns), Quality::Healthy, None),
             },
         };
+        // KIS 모의 해외 funds the account as orderable USD with a USD deposit of zero (probe
+        // 2026-10-22: frcr_dncl_amt_2 0, ord_psbl_frcr_amt 100,000.00 with nothing held), so the
+        // deposit a US account opens on is that orderable figure while nothing is held.
+        let deposit = match (market, deposit) {
+            (PaperMarket::Us, deposit) if deposit.is_none_or(|cash| cash.raw() == 0) => {
+                let unheld = balance
+                    .as_ref()
+                    .is_some_and(|facts| facts.held_instruments == Some(0));
+                if unheld { orderable.or(deposit) } else { deposit }
+            }
+            (_, deposit) => deposit,
+        };
         if let Err(blocked) = self.order_capability()
             && quality == Quality::Healthy
         {
