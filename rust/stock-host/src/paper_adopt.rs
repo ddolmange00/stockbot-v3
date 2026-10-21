@@ -325,8 +325,11 @@ fn rehearse(
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
         .map_err(|e| AdoptError::Storage(format!("{}: {e}", source.display())))?;
-        src.execute("VACUUM INTO ?1", [dir.join(name).to_string_lossy().as_ref()])
-            .map_err(|e| AdoptError::Storage(format!("copy {}: {e}", source.display())))?;
+        src.execute(
+            "VACUUM INTO ?1",
+            [dir.join(name).to_string_lossy().as_ref()],
+        )
+        .map_err(|e| AdoptError::Storage(format!("copy {}: {e}", source.display())))?;
     }
     run(&runtime, &execd, file, paper, true, at_ns)
 }
@@ -971,7 +974,7 @@ impl Terms<'_> {
             tp_lines: &[],
             invalidation: None,
             playbook: None,
-            confirm_high_value: true,
+            confirm_high_value: false,
             expires_at_ns: submitted.saturating_add(86_400 * NS),
         };
         let buy_id = buy_broker_id(&lot.buy)?;
