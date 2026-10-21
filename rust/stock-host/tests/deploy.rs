@@ -2325,7 +2325,7 @@ fn the_paper_tables_are_passed_through_only_when_declared() {
     let operator = world.operator(&world.us_universe, world.start);
     let text = std::fs::read_to_string(&operator).expect("operator");
     let paper = format!(
-        "\n[[paper]]\naccount_id = \"KR-PAPER-1\"\nvenue = \"KIS_PAPER\"\nmarket = \"KR\"\n\
+        "\n[[paper]]\naccount_id = \"KR-PAPER-1\"\nvenue = \"KIS_PAPER\"\nmarket = \"KR\"\nmoney_scale = 0\n\
          env_file = '{env}'\ntoken_cache_dir = '{cache}'\napproved_by = \"owner\"\n\
          contest = \"hantoo_mtb_2026\"\ncontest_lake_root = '{lake}'\n\
          cost_schedule = \"KR-KIS-PAPER-CONTEST-2026\"\ncost_effective_from = \"2026-10-12\"\n\
@@ -2427,7 +2427,7 @@ fn the_paper_identity_exemption_covers_paper_venues_alone() {
     let text = std::fs::read_to_string(&operator).expect("operator");
     assert!(text.contains("isolated_service_identity = true"));
     let paper = format!(
-        "\n[[paper]]\naccount_id = \"KR-PAPER-1\"\nvenue = \"KIS_PAPER\"\nmarket = \"KR\"\n\
+        "\n[[paper]]\naccount_id = \"KR-PAPER-1\"\nvenue = \"KIS_PAPER\"\nmarket = \"KR\"\nmoney_scale = 0\n\
          env_file = '{env}'\ntoken_cache_dir = '{cache}'\napproved_by = \"owner\"\n\
          contest = \"hantoo_mtb_2026\"\ncontest_lake_root = '{lake}'\n\
          cost_schedule = \"KR-KIS-PAPER-CONTEST-2026\"\ncost_effective_from = \"2026-10-12\"\n\

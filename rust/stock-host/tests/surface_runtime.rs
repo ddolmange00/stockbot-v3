@@ -1851,7 +1851,7 @@ fn paper_shadow_config(dir: &Path, cash_validity_ms: u64) -> PathBuf {
         "schema": "shadow_config.v1",
         "instruments": [],
         "paper": [{
-            "account_id": PAPER_ACCOUNT, "venue": "KIS_PAPER", "market": "KR",
+            "account_id": PAPER_ACCOUNT, "venue": "KIS_PAPER", "market": "KR", "money_scale": 0,
             "env_file": dir.join("paper.env"), "token_cache_dir": null, "approved_by": "test",
             "contest": "hantoo_mtb_2026", "contest_lake_root": dir.join("no-lake"),
             "cost_schedule": "KR-KIS-PAPER-CONTEST-2026", "cost_effective_from": "2026-10-12",

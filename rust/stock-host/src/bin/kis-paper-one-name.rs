@@ -195,11 +195,15 @@ fn main_inner() -> Result<i32> {
     let frame = config
         .paper_frame(&args.account)
         .map_err(|error| format!("shadow config: {error}"))?;
-    if frame.declared.market != MarketId::Kr || frame.declared.contest != HANTOO_MTB_2026.contest_id
-    {
-        return Err("the account is not a KR paper account of the 2026 contest".to_string());
-    }
-    let contest = load_contest_universe(&frame.declared.contest_lake_root, &HANTOO_MTB_2026)
+    let lake_root = match (&frame.declared.contest, &frame.declared.contest_lake_root) {
+        (Some(contest), Some(root))
+            if frame.declared.market == MarketId::Kr && *contest == HANTOO_MTB_2026.contest_id =>
+        {
+            root.clone()
+        }
+        _ => return Err("the account is not a KR paper account of the 2026 contest".to_string()),
+    };
+    let contest = load_contest_universe(&lake_root, &HANTOO_MTB_2026)
         .map(|universe| universe.contains(&args.code));
     let credentials = PaperCredentials::load(&frame.declared.env_file)
         .map_err(|error| format!("paper credentials: {error}"))?;

@@ -1555,7 +1555,12 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             // (readiness follow-up ⑥).
             let mut settlements = std::collections::BTreeMap::new();
             for paper in config.paper_venues() {
-                let profile = crate::execution::kis_venue::contest_settlement(&paper.contest)
+                // An account in no contest (US paper) settles no capital action here: its
+                // holdings are the broker's own (`[U]` KIS 모의 US corporate actions).
+                let Some(contest) = paper.contest.as_deref() else {
+                    continue;
+                };
+                let profile = crate::execution::kis_venue::contest_settlement(contest)
                     .ok_or(HostError::Contract(
                         "a paper account's contest states no capital-action settlement",
                     ))?;

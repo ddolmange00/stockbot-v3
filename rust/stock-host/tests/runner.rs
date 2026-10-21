@@ -6113,9 +6113,9 @@ fn an_off_live_account_plans_no_new_risk_and_keeps_its_daily_room() {
     );
 }
 
-/// §9-1: a live account is admitted as a paper account is — refused for a market no Shadow
-/// account trades, a label taken, another market's fees, or a ledger the runtime never
-/// opened — and an account never admitted plans nothing.
+/// §9-1: a live account is admitted as a paper account is — refused for a label taken, another
+/// market's fees, or a ledger the runtime never opened (no Shadow account is needed beside it,
+/// owner 2026-10-21) — and an account never admitted plans nothing.
 #[test]
 fn a_live_account_is_refused_as_a_paper_account_is() {
     let lake = lake();
@@ -6142,8 +6142,14 @@ fn a_live_account_is_refused_as_a_paper_account_is() {
     };
     let us = AccountKey::new(LIVE, MarketId::Us).expect("a US label");
     assert!(
-        admit(runner, runtime, us, fees())
-            .contains("a live account's market has no Shadow account")
+        admit(
+            runner,
+            runtime,
+            us,
+            FeeSchedule::Us(stock_data::cost::UsCostModel::default_2026().unwrap())
+        )
+        .contains("not initialized"),
+        "a market without a Shadow account: refused only for its unopened ledger"
     );
     assert!(
         admit(

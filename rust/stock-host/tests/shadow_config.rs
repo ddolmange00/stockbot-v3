@@ -970,11 +970,6 @@ fn every_value_out_of_contract_is_refused() {
         ("/venue/routing/cano", json!(" "), "venue.routing"),
         ("/venue/s1_buckets", json!(0), "venue.s1_buckets"),
         ("/venue/s1_buckets", json!(257), "venue.s1_buckets"),
-        (
-            "/accounts",
-            json!([]),
-            "accounts must name at least one account",
-        ),
         ("/accounts/0/account_id", json!(" "), "account id is blank"),
         (
             "/accounts/0/market",
@@ -1042,11 +1037,6 @@ fn every_value_out_of_contract_is_refused() {
         ),
         (
             "/runner/feeds/0",
-            json!({"kind": "TAIL", "market": "US", "route": "kr-s1", "provider": "KIS_WS"}),
-            "a tail's market has no account",
-        ),
-        (
-            "/runner/feeds/0",
             json!({"kind": "TAIL", "market": "KR", "route": "kr-d1", "provider": "KIS_WS"}),
             "a tail's route binds no OHLCV.S1 of its market",
         ),
@@ -1064,11 +1054,6 @@ fn every_value_out_of_contract_is_refused() {
             "/runner/feeds",
             json!([tail_feed(), replay_feed]),
             "a REPLAY feed replays the route a TAIL follows",
-        ),
-        (
-            "/runner/daily_feeds/0/market",
-            json!("US"),
-            "a daily feed's market has no account",
         ),
         (
             "/runner/daily_feeds",
@@ -2080,7 +2065,7 @@ fn the_two_market_config_keeps_every_per_market_rule() {
         ),
         (
             with(&complete, "/accounts", json!([kr_account])),
-            "a venue's market has no account",
+            "a venue whose market has no Shadow account names its fee_schedule",
         ),
         (
             with(&complete, "/accounts/1/market", json!("KR")),
@@ -2324,7 +2309,7 @@ impl Deploy {
     /// deployment directory (never read: the goldens' opener is scripted).
     fn paper_entry(&self, account: &str, env: &str) -> Value {
         json!({
-            "account_id": account, "venue": "KIS_PAPER", "market": "KR",
+            "account_id": account, "venue": "KIS_PAPER", "market": "KR", "money_scale": 0,
             "env_file": self.dir.0.join(env), "token_cache_dir": null,
             "approved_by": "owner", "contest": "hantoo_mtb_2026",
             "contest_lake_root": self.lake.0,
