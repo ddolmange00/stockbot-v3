@@ -31,9 +31,10 @@
     return r.kind === 'page' && r.page === 'brief' && r.tab === 'map' && r.market !== null;
   };
   let view = $state<MapView>(loadMapView(deepLink()));
-  // 이미 이 탭에 있는데 흐름 진입 주소로 다시 오면(섹터 퀵 → 흐름 지도) 흐름으로.
+  // 이미 이 탭에 있는데 다른 주소로 다시 오면(섹터 퀵 → `/brief/map/:시장/:이름?view=flow`) 그 주소의 보기로 — `?view=` 가 먼저.
   $effect(() => {
-    if (deepLink()) untrack(() => (view = 'flow'));
+    const link = deepLink();
+    untrack(() => (view = loadMapView(link)));
   });
   function pick(v: MapView) {
     view = v;
