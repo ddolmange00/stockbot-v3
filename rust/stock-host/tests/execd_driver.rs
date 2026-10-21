@@ -6727,3 +6727,69 @@ fn a_refused_daily_row_withholds_only_its_instruments_hint() {
         Some(expected_hint(&restated[restated.len() - 21..]))
     );
 }
+
+/// 2026-10-20 10:37 and 12:04–12:19, 2026-10-21 11:08–11:23: execd fenced
+/// `DURABLE_STATE_FAILED` (`InvalidField`, "logical request conflicts with
+/// durable receipt") about once a minute in the KR session, and stockctl's
+/// restart budget took the stack down both days. A KIS paper answer is named by
+/// the balance answer's instant (`paper-reconcile:<account>:<instrument>:<at>`,
+/// `reconcile_paper`), so a pair answered again before the next balance repeats
+/// one observation and is renewed again. A renewal frame was named by its first
+/// entry alone: the next frame led by the same answer, with other entries
+/// behind it, took the first frame's name with another body. Each frame is now
+/// its own: both go out, and the runtime holds every pair's answer.
+#[test]
+fn two_renewal_frames_led_by_one_repeated_answer_are_two_frames() {
+    let mut rig = Rig::new();
+    let third = "KR:035420";
+    let at = rig.step().unix_ns;
+    let answer = move |instrument: &str| ReconcileObservation {
+        observation_id: format!("paper-reconcile:{ACCOUNT}:{instrument}:{at}"),
+        account_id: ACCOUNT.to_string(),
+        instrument_id: InstrumentId::new(instrument).unwrap(),
+        observed_at_ns: at,
+        valid_until_ns: at + RECONCILE_VALIDITY_NS,
+        position_qty: Some(qty(0)),
+        orders: Vec::new(),
+        scope: ObservationScope::OpenOrders,
+    };
+    // Each pair's first answer goes in full.
+    for instrument in [INSTRUMENT, OTHER, third] {
+        let now = rig.step();
+        rig.execd()
+            .reconcile_execution(answer(instrument), now)
+            .unwrap();
+    }
+    rig.pump();
+    let base = rig.unix_ns;
+    let ms = 1_000_000_i64;
+    // The same answers again, in two renewal intervals: the first frame is led
+    // by INSTRUMENT with OTHER and the third pair behind it, the second by
+    // INSTRUMENT with OTHER alone.
+    for (instrument, offset) in [
+        (INSTRUMENT, 1),
+        (OTHER, 2),
+        (third, 1_100),
+        (INSTRUMENT, 1_200),
+        (OTHER, 2_300),
+    ] {
+        let now = rig.to(base + offset * ms);
+        rig.execd()
+            .reconcile_execution(answer(instrument), now)
+            .unwrap_or_else(|error| panic!("{instrument} at +{offset} ms: {error:?}"));
+    }
+    rig.pump();
+    let renewals: Vec<usize> = truth_frames(&rig)
+        .into_iter()
+        .filter(|(kind, _)| kind == "EXECUTION_TRUTH_RENEWAL")
+        .map(|(_, entries)| entries)
+        .collect();
+    assert_eq!(renewals, [3, 2], "two renewal frames, each committed");
+    for instrument in [INSTRUMENT, OTHER, third] {
+        assert_eq!(
+            rig.truth(K::Runtime, instrument).as_deref(),
+            Some("MATCHED"),
+            "{instrument}"
+        );
+    }
+}
