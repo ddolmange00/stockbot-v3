@@ -61,6 +61,8 @@ struct Args {
     psbl_price: Option<String>,
     symbol: String,
     order_limit_far: bool,
+    // Read by the order pass only (a build with `order`).
+    #[cfg_attr(not(feature = "order"), allow(dead_code))]
     last_price: Option<String>,
 }
 
@@ -151,6 +153,7 @@ fn us_symbol(code: &str) -> Result<(OverseasExchange, UsSymbol), String> {
 /// 30 % below `last` dollars, floored onto the US tick grid ($0.01 from $1,
 /// $0.0001 below). `None` for a last price that is not a positive decimal
 /// with at most four places, or a limit that would be zero.
+#[cfg_attr(not(feature = "order"), allow(dead_code))]
 fn far_limit(last: &str) -> Option<KisDecimal> {
     let last = KisDecimal::parse(last)?.units_at(4)?;
     if last <= 0 {
