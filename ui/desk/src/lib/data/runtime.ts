@@ -1250,6 +1250,8 @@ export interface FillRow {
   fee: string;
   attribution: string;
   occurred_at: string | null;
+  /** 이 체결을 낸 러너 후보(FIX-1021 B4 — 셋업 표 행 펼침의 타임라인). 싣지 않는 이전 서버 · 귀속 없는 체결이면 null. */
+  candidate_id: string | null;
   blank_reason: string | null;
 }
 
@@ -1267,13 +1269,26 @@ export function parseFillRow(value: unknown, path: string): FillRow {
     fee: decimal(has(o, 'fee', path), `${path}.fee`),
     attribution: str(has(o, 'attribution', path), `${path}.attribution`),
     occurred_at: timeOrNull(has(o, 'occurred_at', path), `${path}.occurred_at`),
+    candidate_id: strOrNull(opt(o, 'candidate_id'), `${path}.candidate_id`),
     blank_reason: blankReasonRequired(o, path),
   };
 }
 
 /** Z7 한 줄 — 시각이 있는 러너 사실 셋(후보 상태 진입 · 미진입 · 체결). */
 export type TimelineRow =
-  | { kind: 'CANDIDATE'; at: string; candidate_id: string; instrument_id: string; symbol: string | null; name: string | null; state: CandidateState; terminal_reason: TerminalReason | null; blank_reason: string | null }
+  | {
+      kind: 'CANDIDATE';
+      at: string;
+      candidate_id: string;
+      instrument_id: string;
+      symbol: string | null;
+      name: string | null;
+      state: CandidateState;
+      /** 그 걸음 뒤 진입 상태(FIX-1021 B4) — 싣지 않는 이전 서버면 null. */
+      entry_state: EntryStateCode | null;
+      terminal_reason: TerminalReason | null;
+      blank_reason: string | null;
+    }
   | ({ kind: 'NO_TRADE'; at: string } & NoTradeRow)
   | ({ kind: 'FILL'; at: string } & FillRow);
 
@@ -1293,6 +1308,7 @@ function parseTimelineRow(value: unknown, path: string): TimelineRow {
     symbol: strOrNull(has(o, 'symbol', path), `${path}.symbol`),
     name: strOrNull(has(o, 'name', path), `${path}.name`),
     state: oneOf(has(o, 'state', path), `${path}.state`, CANDIDATE_STATES),
+    entry_state: oneOfOrNull(opt(o, 'entry_state'), `${path}.entry_state`, ENTRY_STATES),
     terminal_reason: oneOfOrNull(has(o, 'terminal_reason', path), `${path}.terminal_reason`, TERMINAL_REASONS),
     blank_reason: blankReasonRequired(o, path),
   };

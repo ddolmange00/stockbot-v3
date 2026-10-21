@@ -2,7 +2,10 @@
 import { describe, expect, it } from 'vitest';
 import { parseScenarioBoard, type BoardRow } from '../../data/scenarioBoard';
 import { fixtureRuntime } from '../../fixtures/index';
+import { render } from 'svelte/server';
+import type { BoardCandidate } from '../../data/scenarioBoard';
 import { boardLine, labelRows } from './scenarioBoard';
+import ScenarioBoard from './ScenarioBoard.svelte';
 
 const rows = (): BoardRow[] => parseScenarioBoard(fixtureRuntime('a', { kind: 'scenarioBoard', market: 'KR' })).data.rows;
 const word = (s: string) => s;
@@ -51,5 +54,15 @@ describe('labelRows', () => {
     const at = (key: string, pos: number) => ({ key, kind: 'e' as const, label: key, price: '1', pos, tip: '' });
     const r = labelRows([at('a', 0.1), at('b', 0.12), at('c', 0.14), at('d', 0.6)]);
     expect([r.get('a'), r.get('b'), r.get('c'), r.get('d')]).toEqual([0, 1, 0, 0]);
+  });
+});
+
+describe('가격 사다리 한 줄(셋업 표 행 펼침 — FIX-1021 B4)', () => {
+  it('그 후보 한 줄만 — E · X · H 표지와 서버 거리, 다른 후보 · 로트는 그리지 않는다', () => {
+    const cand = rows().find((r): r is BoardCandidate => r.kind === 'CANDIDATE')!;
+    const out = render(ScenarioBoard, { props: { row: cand } }).body;
+    expect((out.match(/class="row[ "]/g) ?? []).length).toBe(1);
+    expect(out).toMatch(/class="mk e[ "]/);
+    for (const other of rows().filter((r) => r.id !== cand.id && r.name)) expect(out).not.toContain(other.name!);
   });
 });

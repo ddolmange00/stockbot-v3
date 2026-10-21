@@ -707,12 +707,13 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     SCENARIO_READY: '셋업 준비',
     CLOSED: '종결',
   },
+  // 러너 진입 상태 한 뜻(FIX-1021 B4 — 셋업 표 상태 열 · 서랍 · 레인이 같은 말): 대기 · 무장 · 발화 · 보유. 주문 대기는 발화 뒤 단계.
   entryState: {
-    WATCH: '진입 감시',
-    ARMED: '진입 조건 대기',
-    TRIGGERED: '진입 신호',
-    ORDER_PENDING: '주문 대기',
-    ACTIVE: '보유 중',
+    WATCH: '대기',
+    ARMED: '무장',
+    TRIGGERED: '발화',
+    ORDER_PENDING: '발화 · 주문 대기',
+    ACTIVE: '보유',
   },
   terminal: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER)
   noTrade: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER)

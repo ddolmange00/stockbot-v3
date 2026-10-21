@@ -63,7 +63,7 @@ describe('행', () => {
       levels: '277,000 / 268,000 / 263,500',
       dist: '0.17 ATR',
       rank: '2',
-      runner: '진입 감시',
+      runner: '대기',
     });
     expect(rows[2]).toMatchObject({ setup: '하락추세 지지선 분할 매수', rank: '—', runner: null, gate: null, excluded: '러너 유니버스 밖' });
     // 적격(관문 통과)은 표지가 아니라 관문 줄로만 — 화면이 적격을 꾸미지 않음.

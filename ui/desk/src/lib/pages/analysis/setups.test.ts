@@ -50,7 +50,7 @@ describe('범례 · 이름', () => {
     const [a2, c4, a7] = ov().items!;
     expect(setupName(a2)).toBe('박스 돌파(장중 진입선 돌파)');
     expect(setupLegend(a2)).toBe(
-      '박스 돌파(장중 진입선 돌파) · 성립 중 — 마지막 봉까지 셋업 유지 · E 277,000 X 268,000 H 263,500 · 진입선까지 0.17 ATR · 형성 2026-08-28 · 러너 보유 후보 · 진입 감시',
+      '박스 돌파(장중 진입선 돌파) · 성립 중 — 마지막 봉까지 셋업 유지 · E 277,000 X 268,000 H 263,500 · 진입선까지 0.17 ATR · 형성 2026-08-28 · 러너 보유 후보 · 대기',
     );
     expect(setupLegend(c4)).toContain('지지존 분할 매수(진입선 지정가 대기) · 러너 관문 제외 · 거래소 지정 종목 · 무효 — 대기 중 무효선 아래 마감 또는 하드 손절 닿음');
     expect(setupLegend(c4)).toContain('형성 2026-08-27(시작은 창 밖)');
@@ -208,7 +208,7 @@ describe('오른쪽 패널 셋업 줄(정민님 10-19)', () => {
   it('봇 칸 — 러너 연결이 있으면 러너 상태, 없으면 러너 기록을 읽었을 때만 "봇 안 봄" + 서버 표지, 못 읽었으면 그 사유', () => {
     const items = ov().items!;
     const ready = { status: 'READY', blank_reason: null };
-    expect(setupBotCell(items[0], ready)).toMatchObject({ text: '봇 진입 감시', on: true });
+    expect(setupBotCell(items[0], ready)).toMatchObject({ text: '봇 대기', on: true });
     const off = setupBotCell(items[1], ready);
     expect(off.on).toBe(false);
     expect(off.text.startsWith('봇 안 봄')).toBe(true);
@@ -217,7 +217,7 @@ describe('오른쪽 패널 셋업 줄(정민님 10-19)', () => {
     const blankLevels = structuredClone(items[0]);
     blankLevels.runner!.levels_blank_reason = 'SCENARIO_NOT_BUILT';
     const cell = setupBotCell(blankLevels, ready);
-    expect(cell.text).toBe('봇 진입 감시');
+    expect(cell.text).toBe('봇 대기');
     expect(cell.tip).toContain(say('runnerLevelsBlank', 'SCENARIO_NOT_BUILT', 'SCENARIO_NOT_BUILT'));
     // 러너 기록을 못 읽으면 '안 봄'이라 말하지 않는다
     expect(setupBotCell(items[2], { status: 'NOT_READY', blank_reason: null }).text).not.toContain('안 봄');

@@ -165,8 +165,8 @@ export const LEGACY_DISCOVER_TAB: Readonly<Record<string, string>> = {
   botwatch: 'setups?s=watch',
 };
 
-/** 셋업 탭을 그 칩(· 시장)으로 여는 앱 안 주소(`chip` = `?s=` 값 — candidate · watch · held · all). */
-export function setupsPath(chip: 'candidate' | 'watch' | 'held' | 'all', market?: 'KR' | 'US'): string {
+/** 셋업 탭을 그 칩(· 시장)으로 여는 앱 안 주소(`chip` = `?s=` 값 — candidate · watch · all; 보유는 포트폴리오). */
+export function setupsPath(chip: 'candidate' | 'watch' | 'all', market?: 'KR' | 'US'): string {
   return `/auto/setups?s=${chip}${market ? `&m=${market.toLowerCase()}` : ''}`;
 }
 

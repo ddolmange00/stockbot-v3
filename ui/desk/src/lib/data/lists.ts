@@ -99,6 +99,8 @@ export interface ListRow extends Common {
   stop_distance_bp: number | null;
   expires_at: string | null;
   since: string | null;
+  /** 그 러너 후보의 마지막 상태 걸음 시각(FIX-1021 B4 — 서버 `candidate_lists.rs` ListRow.last_step_at). 싣지 않는 이전 서버면 null. */
+  last_step_at: string | null;
   /** 칸 → 서버 사유 문장(값이 없는 칸만, `<칸>_blank_reason`). */
   why: Readonly<Record<string, string>>;
 }
@@ -249,6 +251,7 @@ function row(value: unknown, p: string): ListRow {
     stop_distance_bp: nn('stop_distance_bp'),
     expires_at: sn('expires_at'),
     since: sn('since'),
+    last_step_at: sn('last_step_at'),
     ...common(o, p),
     why: reasons(o),
   };

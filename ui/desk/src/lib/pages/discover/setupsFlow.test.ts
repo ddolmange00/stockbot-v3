@@ -1,6 +1,6 @@
 /**
- * 시장 후보 · 셋업 한 표(정민님 2026-10-20) — 상태는 서버 칸으로만(러너 ACTIVE · 러너 목록 블록), 칩 건수 · 거름 · 기본 칩 · 정렬,
- * 셋업 표에 없는 러너 목록 행 포함, 주소 `?s=`.
+ * 자동매매 › 셋업 = 오늘 후보 한 표(정민님 2026-10-20 · FIX-1021 B4) — 묶음은 서버 칸으로만(러너 ACTIVE · 러너 목록 블록), 상태 열 = 러너 진입
+ * 상태 한 뜻, 한 후보 = 한 줄, 칩 건수 · 거름 · 기본 칩 · 정렬, 셋업 표에 없는 러너 목록 행 포함, 주소 `?s=`(보유는 포트폴리오 칩).
  */
 import { describe, expect, it } from 'vitest';
 import type { ListRow, ListsData } from '../../data/lists';
@@ -62,6 +62,7 @@ function item(candidate_id: string, symbol: string, list: 'WATCH' | 'CANDIDATE',
     latest_alert: null,
     flags: [],
     why: {},
+    last_step_at: null,
     ...extra,
   };
 }
@@ -72,6 +73,7 @@ const lists = (watch: ListRow[] | null, candidate: ListRow[] | null): Pick<Lists
 });
 
 const unread = { label: '목록 받는 중', tip: null };
+const NOW = Date.parse('2026-10-21T01:00:00Z');
 
 describe('상태 = 서버 칸', () => {
   it('러너 후보 id 가 든 목록 블록이 상태, 러너 후보가 없으면 셋업만 — 거리 · 버킷으로 정하지 않음', () => {
@@ -80,8 +82,10 @@ describe('상태 = 서버 칸', () => {
     const by = Object.fromEntries(rows.map((r) => [r.screen?.symbol ?? r.list?.symbol, r.state]));
     expect(by).toEqual({ '005930': 'WATCH', '000660': 'SETUP_ONLY', '035720': 'SETUP_ONLY', '003490': 'CANDIDATE', '064290': 'SETUP_ONLY', '000100': 'SETUP_ONLY' });
     // 000100 은 러너 후보가 있으나 두 목록 밖 — 셋업만, 러너 칸은 그대로
-    const v = flowView(rows[5], 'KR', unread);
-    expect(v).toMatchObject({ state: '셋업만', runner: '러너 후보', candidateId: '000100:S09_VALUE_PULLBACK_BUY@1.0.0:D1_SETUP_D3_DOWNTREND_SUPPORT_LADDER_T4:DAYS:1' });
+    const v = flowView(rows[5], 'KR', unread, NOW);
+    expect(v).toMatchObject({ group: 'SETUP_ONLY', state: { code: null, text: '' }, candidateId: '000100:S09_VALUE_PULLBACK_BUY@1.0.0:D1_SETUP_D3_DOWNTREND_SUPPORT_LADDER_T4:DAYS:1' });
+    // 상태 열 = 러너 진입 상태 한 뜻(목록 블록이 아니다) — 005930 은 워치 블록, 진입 상태 WATCH = 대기
+    expect(flowView(rows[0], 'KR', unread, NOW).state).toMatchObject({ code: 'WATCH', text: '대기' });
   });
 
   it('러너 진입 ACTIVE 이면 보유(목록 블록보다 먼저)', () => {
@@ -89,7 +93,7 @@ describe('상태 = 서버 칸', () => {
     d.rows[0] = { ...d.rows[0], runner: { ...d.rows[0].runner!, entry_state: 'ACTIVE' } };
     const rows = mergeRows(d, lists([], []), [], true);
     expect(rows[0].state).toBe('HELD');
-    expect(flowView(rows[0], 'KR', unread)).toMatchObject({ state: '보유', runner: '보유 중' });
+    expect(flowView(rows[0], 'KR', unread, NOW)).toMatchObject({ group: 'HELD', state: { code: 'ACTIVE', text: '보유' } });
   });
 
   it('러너 목록을 못 읽으면 러너 후보 행은 목록 읽지 못함(후보 · 워치로 채우지 않음), 러너 후보 없는 행은 셋업만', () => {
@@ -98,8 +102,9 @@ describe('상태 = 서버 칸', () => {
       expect(rows.map((r) => r.state)).toEqual(['LIST_UNREAD', 'SETUP_ONLY', 'SETUP_ONLY', 'LIST_UNREAD', 'SETUP_ONLY', 'LIST_UNREAD']);
       expect(chipCounts(rows)).toEqual({ ALL: 6, WATCH: 0, CANDIDATE: 0, HELD: 0 });
     }
-    const v = flowView(mergeRows(kr(), null, [], true)[0], 'KR', { label: '목록 읽지 못함', tip: '러너 등록부를 읽지 못함' });
-    expect(v).toMatchObject({ state: '목록 읽지 못함', stateTip: '러너 등록부를 읽지 못함' });
+    // 진입 상태가 없는 러너 후보 행(000100)만 조회 상태를 흐린 글자로 — 진입 상태가 있으면 그 상태(한 뜻).
+    const v = flowView(mergeRows(kr(), null, [], true)[5], 'KR', { label: '목록 읽지 못함', tip: '러너 등록부를 읽지 못함' }, NOW);
+    expect(v.state).toEqual({ code: null, text: '목록 읽지 못함', tip: '러너 등록부를 읽지 못함' });
   });
 });
 
@@ -118,25 +123,26 @@ describe('셋업 표에 없는 러너 목록 행', () => {
   });
 
   it('목록 행이 싣는 칸은 그대로, 없는 칸은 빈칸 + 까닭', () => {
-    const [cand, watch] = mergeRows(kr(), lists(watchOnly, extra), [], true).slice(6).map((r) => flowView(r, 'KR', unread));
+    const [cand, watch] = mergeRows(kr(), lists(watchOnly, extra), [], true).slice(6).map((r) => flowView(r, 'KR', unread, NOW));
     expect(cand).toMatchObject({
       name: '순위선발',
       code: '111111',
       href: '/analysis/KR/111111/chart',
-      state: '후보',
-      runner: '진입 조건 대기',
+      group: 'CANDIDATE',
+      state: { code: 'ARMED', text: '무장' },
       candidateId: 'cand:S11:111111:1',
-      setup: '—',
-      setupTip: '일봉 셋업 표에 이 러너 후보의 행 없음',
-      dist: '+1.40%',
-      grade: '—',
-      gradeTip: '미리보기 카드 계산 전',
-      bucket: '—',
-      listOnlyTip: '일봉 셋업 표에 이 러너 후보의 행 없음',
-      screen: null,
-      listLevels: '71,000 / 69,000 / 68,500',
+      // 셋업 쌍이 없는 목록 행 — 러너가 적은 플레이북(용어집 말)
+      setup: { text: 'S11', sub: null },
+      dist: { text: '+1.40%' },
+      grade: { text: '', tip: '미리보기 카드 계산 전' },
+      e: { text: '71,000', differs: false },
+      x: { text: '69,000' },
+      h: { text: '68,500' },
+      // 현재가 · 최근 걸음은 서버가 싣지 않으면 비운다(값을 만들지 않음)
+      price: { text: '' },
+      lastAt: null,
     });
-    expect(watch).toMatchObject({ state: '워치', dist: '—', distTip: '진입가 없음', grade: 'A', gradeTip: null });
+    expect(watch).toMatchObject({ group: 'WATCH', state: { text: '대기' }, dist: { text: '', tip: '진입가 없음' }, grade: { text: 'A', tip: null } });
     expect(flowTarget(cand)).toEqual({ type: 'runtimeCandidate', id: 'cand:S11:111111:1' });
   });
 
@@ -148,10 +154,12 @@ describe('셋업 표에 없는 러너 목록 행', () => {
       [false, true],
     ]);
     // 이어진 행의 등급 = 목록 행의 서버 값, 러너 목록 밖 러너 후보 · 러너 후보 없음은 빈칸 + 까닭
-    const views = rows.map((r) => flowView(r, 'KR', unread));
-    expect(views[0]).toMatchObject({ grade: 'A', gradeTip: null, dist: '0.17 ATR' });
-    expect(views[1]).toMatchObject({ grade: '—', gradeTip: '러너 후보 아님 — 등급 없음' });
-    expect(views[3]).toMatchObject({ grade: '—', gradeTip: '러너 목록 · 열린 후보 밖 — 등급은 러너 후보 행에만 있음' });
+    const views = rows.map((r) => flowView(r, 'KR', unread, NOW));
+    // 목록 행이 이어지면 거리는 목록 값(%), 목록이 없는 셋업 행은 검색식 ATR — 서버 단위 그대로
+    expect(views[0]).toMatchObject({ grade: { text: 'A', tip: null }, dist: { text: '+1.40%' } });
+    expect(views[1]).toMatchObject({ grade: { text: '', tip: null } });
+    expect(views[3]).toMatchObject({ grade: { text: '', tip: '러너 목록 · 열린 후보 밖 — 등급은 러너 후보 행에만 있음' } });
+    expect(flowView(mergeRows(kr(), lists([], []), [], true)[0], 'KR', unread, NOW).dist).toMatchObject({ text: '0.17 ATR' });
   });
 
   it('거름이 걸리면 목록 행을 넣지 않는다(셋업 칸이 없어 거름을 판정할 수 없음)', () => {
@@ -192,7 +200,8 @@ describe('러너의 열린 후보(발견 · 관찰 · 셋업 준비 — 리드 1
     // 000100 의 셋업 행 러너 후보가 열린 후보에 있음 → 셋업만이 아니라 후보
     const r = rows.find((x) => x.screen?.symbol === '000100')!;
     expect(r.state).toBe('CANDIDATE');
-    expect(flowView(r, 'KR', unread)).toMatchObject({ state: '후보 · 관찰' });
+    // 관찰 레인 · 진입 상태 전 — 상태 칸은 비우고 까닭은 툴팁(레인 이름)
+    expect(flowView(r, 'KR', unread, NOW)).toMatchObject({ group: 'CANDIDATE', state: { code: null, text: '', tip: '진입 상태 전 — 관찰' } });
     expect(rows).toHaveLength(6);
   });
 
@@ -205,11 +214,11 @@ describe('러너의 열린 후보(발견 · 관찰 · 셋업 준비 — 리드 1
       ['111111', 'CANDIDATE'],
       ['222222', 'CANDIDATE'],
     ]);
-    const [disc, ready] = added.map((x) => flowView(x, 'KR', unread));
-    expect(disc).toMatchObject({ name: '111111이름', state: '후보 · 발견', runner: '러너 후보', setup: '—', listLevels: '—', listLevelsTip: '러너 시나리오 전(발견) — 러너 가격 아직 없음', candidateId: 'd:1' });
-    expect(ready).toMatchObject({ state: '후보 · 셋업 준비', runner: '진입 조건 대기', kind: 'S04' });
-    expect(disc.grade).toBe('—');
-    expect(disc.gradeTip).toContain('등급 문서');
+    const [disc, ready] = added.map((x) => flowView(x, 'KR', unread, NOW));
+    expect(disc).toMatchObject({ name: '111111이름', group: 'CANDIDATE', state: { code: null, text: '' }, e: { text: '' }, candidateId: 'd:1' });
+    expect(ready).toMatchObject({ state: { code: 'ARMED', text: '무장' }, setup: { text: 'S04' } });
+    expect(disc.grade.text).toBe('');
+    expect(disc.grade.tip).toContain('등급 문서');
   });
 
   it('후보 수 = 열린 후보 ∪ 목록 후보(후보 id 로 한 번) — 목록 워치는 워치, ACTIVE 는 보유', () => {
@@ -227,7 +236,10 @@ describe('러너의 열린 후보(발견 · 관찰 · 셋업 준비 — 리드 1
     ]);
     expect(chipCounts(rows)).toEqual({ ALL: 10, WATCH: 1, CANDIDATE: 2, HELD: 1 });
     // 목록 후보와 이어진 열린 후보 → 목록 행 값 + 레인 이름
-    expect(flowView(rows.find((x) => x.key === 'l:c:1')!, 'KR', unread)).toMatchObject({ state: '후보 · 셋업 준비', grade: 'A', dist: '+1.40%' });
+    expect(flowView(rows.find((x) => x.key === 'l:c:1')!, 'KR', unread, NOW)).toMatchObject({ group: 'CANDIDATE', state: { text: '무장' }, grade: { text: 'A' }, dist: { text: '+1.40%' } });
+    // 한 후보 = 한 줄 — 목록과 열린 후보 양쪽에 있는 c:1 · w:1 은 한 번씩만
+    expect(rows.filter((x) => x.list?.candidate_id === 'c:1' || x.runner?.candidate_id === 'c:1')).toHaveLength(1);
+    expect(rows.filter((x) => x.list?.candidate_id === 'w:1' || x.runner?.candidate_id === 'w:1')).toHaveLength(1);
   });
 
   it('열린 후보 행의 진입가 거리 · 가격 · 등급은 서버 값 그대로', () => {
@@ -237,8 +249,8 @@ describe('러너의 열린 후보(발견 · 관찰 · 셋업 준비 — 리드 1
       distance: { entry: { price: '1200', distance: null, distance_bp: -250 }, stop: null, target: null, basis: null, blank_reason: null },
       candidate_grade: { kind: 'graded', grade: 'B', axes_hit: [], a_reachable: false, blank_reason: null } as unknown as RunnerCandidateRow['candidate_grade'],
     });
-    const v = flowView(mergeRows(kr(), lists([], []), [row], true).find((x) => x.key === 'r:d:9')!, 'KR', unread);
-    expect(v).toMatchObject({ dist: '−2.50%', listLevels: '1,200 / 1,100 / 1,080', grade: 'B' });
+    const v = flowView(mergeRows(kr(), lists([], []), [row], true).find((x) => x.key === 'r:d:9')!, 'KR', unread, NOW);
+    expect(v).toMatchObject({ dist: { text: '-2.50%' }, e: { text: '1,200' }, x: { text: '1,100' }, h: { text: '1,080' }, grade: { text: 'B' } });
   });
 
   it('열린 후보를 아직 못 받았으면 러너 후보 행은 목록 읽지 못함(셋업만 · 후보로 채우지 않음)', () => {
@@ -277,21 +289,21 @@ describe('칩 · 정렬', () => {
     const rows = merged();
     expect(chipCounts(rows)).toEqual({ ALL: 7, WATCH: 1, CANDIDATE: 2, HELD: 1 });
     expect(filterByChips(rows, ['ALL'])).toHaveLength(7);
-    expect(filterByChips(rows, ['HELD']).map((r) => r.screen?.symbol)).toEqual(['000100']);
+    // 보유는 거르는 칩이 아니다(포트폴리오로 가는 칩) — 후보 + 워치 기본 보기에 보유 줄이 없다
     expect(filterByChips(rows, ['CANDIDATE', 'WATCH']).map((r) => r.state)).toEqual(['WATCH', 'CANDIDATE', 'CANDIDATE']);
   });
 
   it('기본 칩 = 후보 + 워치(하나라도 있으면), 아니면 전체', () => {
-    expect(defaultChips({ ALL: 7, WATCH: 1, CANDIDATE: 0, HELD: 0 })).toEqual(['CANDIDATE', 'WATCH']);
-    expect(defaultChips({ ALL: 7, WATCH: 0, CANDIDATE: 2, HELD: 0 })).toEqual(['CANDIDATE', 'WATCH']);
+    expect(defaultChips({ ALL: 7, WATCH: 1, CANDIDATE: 0 })).toEqual(['CANDIDATE', 'WATCH']);
+    expect(defaultChips({ ALL: 7, WATCH: 0, CANDIDATE: 2 })).toEqual(['CANDIDATE', 'WATCH']);
     // 보유만 있어도 기본은 전체(보유는 후보 · 워치 기본에 들지 않음)
-    expect(defaultChips({ ALL: 7, WATCH: 0, CANDIDATE: 0, HELD: 1 })).toEqual(['ALL']);
+    expect(defaultChips({ ALL: 7, WATCH: 0, CANDIDATE: 0 })).toEqual(['ALL']);
     expect(defaultChips(chipCounts(mergeRows(kr(), lists([], []), [], true)))).toEqual(['ALL']);
   });
 
   it('칩 누르기 — 그 칩 하나, 다시 누르면 전체', () => {
-    expect(pressChip(['CANDIDATE', 'WATCH'], 'HELD')).toEqual(['HELD']);
-    expect(pressChip(['HELD'], 'HELD')).toEqual(['ALL']);
+    expect(pressChip(['CANDIDATE', 'WATCH'], 'CANDIDATE')).toEqual(['CANDIDATE']);
+    expect(pressChip(['CANDIDATE'], 'CANDIDATE')).toEqual(['ALL']);
     expect(pressChip(['CANDIDATE', 'WATCH'], 'WATCH')).toEqual(['WATCH']);
     expect(pressChip(['WATCH'], 'ALL')).toEqual(['ALL']);
   });
@@ -300,6 +312,8 @@ describe('칩 · 정렬', () => {
     expect(chipsFromParam('candidate')).toEqual(['CANDIDATE']);
     expect(chipsFromParam('watch,candidate')).toEqual(['WATCH', 'CANDIDATE']);
     expect(chipsFromParam('all,held')).toEqual(['ALL']);
+    // 옛 보유 칩 주소는 기본 칩으로(보유는 포트폴리오)
+    expect(chipsFromParam('held')).toBeNull();
     expect(chipsFromParam('nope')).toBeNull();
     expect(chipsFromParam(null)).toBeNull();
     expect(chipsParam(['CANDIDATE', 'WATCH'])).toBe('watch,candidate');

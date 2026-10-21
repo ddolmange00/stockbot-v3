@@ -301,7 +301,7 @@ describe('화면 계산 — 표기와 배치만', () => {
       ...ENTRY_STATES.map((e) => `SCENARIO_READY:${e}`),
       ...TERMINAL_REASONS.map((t) => `CLOSED:${t}`),
     ]);
-    expect(s.find((x) => x.key === 'SCENARIO_READY:WATCH')?.label).toBe('진입 감시');
+    expect(s.find((x) => x.key === 'SCENARIO_READY:WATCH')?.label).toBe('대기');
     // 종결 사유가 늘면(LOT_CLOSED 2026-10-13) 골든·어휘와 함께 늘어난다 — 숫자를 박지 않는다.
     expect(s.filter((x) => x.terminal)).toHaveLength(TERMINAL_REASONS.length);
   });

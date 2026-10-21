@@ -23,6 +23,7 @@ import {
   type Envelope,
   type Obj,
 } from './guard';
+import { parseMark, type MarkBlock } from './valuation';
 
 export const SETUP_STATES = ['READY', 'TRIGGERED', 'INVALIDATED', 'EXPIRED'] as const;
 export type SetupState = (typeof SETUP_STATES)[number];
@@ -383,6 +384,8 @@ export interface SetupScreenRow {
   eligibility_blank_reason: string | null;
   runner_gate: SetupRunnerGate | null;
   runner_gate_blank_reason: string | null;
+  /** 지금 기준가(FIX-1021 B4 — 셋업 표 행 현재가, 러너 표시 평가와 같은 모양). 싣지 않는 이전 서버면 null(칸은 비운다). */
+  current: MarkBlock | null;
 }
 
 /** 거름 칸 하나의 선택지 — 값과 행 수(서버). */
@@ -479,6 +482,7 @@ export function parseSetupScreen(raw: unknown): SetupScreenEnvelope {
           runner_gate: parseRunnerGate(opt(r, 'runner_gate'), `${p}.runner_gate`),
           runner_gate_blank_reason: s('runner_gate_blank_reason'),
           runner: runner(opt(r, 'runner'), `${p}.runner`),
+          current: parseMark(opt(r, 'current'), `${p}.current`),
         };
       }),
       rows_total_count: opt(o, 'rows_truncated') === true ? numOrNull(opt(o, 'rows_total_count'), `${path}.rows_total_count`) : null,

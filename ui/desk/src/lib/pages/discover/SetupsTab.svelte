@@ -1,25 +1,28 @@
 <script lang="ts">
   /**
-   * 시장 후보 · 셋업(plan/UI.md §5.3 셋업 — STR-31 §6 `ui.setup_screen.v1` + DESK-1018 §3.7 러너 목록 `ui.lists.v1`). 정민님 2026-10-20 00:50
-   * 승인: 옛 후보 · 워치 탭을 이 한 표로 — 셋업에서 워치 · 후보 · 보유까지 한 흐름.
-   * - 맨 위 칩 `전체 · 워치 · 후보 · 보유`(표의 행을 상태별로 센 수) — 기본은 후보 + 워치(둘 다 0 이면 전체), 주소 `?s=`.
-   * - 상태는 서버 칸으로만(`setupsFlow.ts`): 러너 진입 ACTIVE = 보유, 러너 후보가 든 목록 블록 = 후보 · 워치, 목록 밖 러너의 열린 후보
-   *   (`ui.discover.v1` runner — 발견 · 관찰 · 셋업 준비) = 후보(칸 말 = 그 레인 이름, 리드 10-20), 그 밖 = 셋업만.
-   *   셋업 표에 없는 목록 행 · 열린 후보도 제 상태로 같은 표에 든다(셋업 칸은 빈칸 + 까닭, 계약 공백 등록).
-   * - 거름 넷(셋업 · 타이밍 · 원형 · 버킷)은 서버가 건다. 정렬 = 보유 → 후보 → 워치 → 셋업만, 같은 상태 안은 서버 순서.
-   * - 행 → 종목분석 차트(셋업 겹침 켬, 그 셋업 강조 — `setupFocus`), 러너 진입 상태 → 그 후보 서랍(P-02).
-   *   박스 없는 무채색 표, 코드는 용어집 문장(말줄임 없음). 폰(≤760px)은 칩이 가로로 밀리고 표가 행 목록이 된다.
-   * - 2026-10-21 정보구조 v2: 자동매매 › 셋업의 '셋업 보드' — 시장(국장 · 미장)은 페이지 맨 위 한 곳(AutoPage)이 정한다(이 표는 따른다).
-   *   자본 순위 칸은 서버가 값을 싣는 행이 있을 때만(오늘 밤 미전송 — 화면이 순위를 만들지 않고, 빈 까닭은 표 아래 서버 공백 줄).
+   * 자동매매 › 셋업 = 오늘 후보 한 표(FIX-1021 B4 — 정민님 10-21 "셋업보드랑 진입선 근처를 굳이 왜 나눈거냐 … 타임라인도 왜 따로 … 열에다가
+   * 표시해주면 될 거를"). 옛 진입선 근처(Z4) · 셋업 보드 · 보유(Z5) · 타임라인(Z7) 넷을 이 표 하나로 합쳤다. 원천 셋 — 일봉 셋업 표
+   * `ui.setup_screen.v1` · 러너 목록 `ui.lists.v1`(워치 · 후보) · 러너의 열린 후보 `ui.discover.v1` runner(현재가 · 진입가 거리 · 시나리오) —
+   * 을 러너 후보 id 로 이어 **한 후보 = 한 줄**(`setupsFlow.ts`).
+   * - 열: 등급 · 셋업 · 상태(러너 진입 상태 한 뜻 — 대기 · 무장 · 발화 · 보유) · E · X · H · 현재가 · E까지(서버 단위) · 막힌 이유
+   *   (`ui.runtime_gates.v1` 그 후보) · 최근(마지막 걸음 시각). 값이 없는 칸은 비운다(화면이 값을 만들지 않는다).
+   * - 행 펼침 = 그 후보의 가격 사다리(`ui.scenario_board.v1` 의 그 행 — 시장마다 한 번 요청) + 세부(원형 · 버킷 · 자본 순위 · 러너 관문 ·
+   *   목표 · 만료) + 그 후보의 타임라인(러너 사실 — `ui.runtime_auto.v1` timeline 에서 그 후보 id).
+   * - 칩 `전체 · 워치 · 후보`(러너 목록 블록 — 기본 후보 + 워치) · `보유 n →` = 포트폴리오(보유 자세히는 포트폴리오에만). 주소 `?s=`.
+   * - 거름 넷(셋업 · 타이밍 · 원형 · 버킷)은 서버가 건다. 시장(국장 · 미장)은 페이지 맨 위 한 곳(AutoPage).
    */
   import { untrack } from 'svelte';
   import type { DetailRequest } from '../../data/scenarioRequest';
   import type { DiscoverMarket } from '../../data/discover';
-  import { demandTopics, desk, exposeLive } from '../../data/client.svelte';
+  import { demandTopics, desk, exposeLive, requestRuntime } from '../../data/client.svelte';
   import { reasonText } from '../../blank';
-  import { currentError } from '../../data/protocol';
+  import { currentError, describeError, type FetchError } from '../../data/protocol';
   import { droppedToday, type ListMove } from '../../data/lists';
-  import { kstStamp } from '../../format';
+  import type { TimelineRow } from '../../data/runtime';
+  import type { BoardCandidate, ScenarioBoardData } from '../../data/scenarioBoard';
+  import { kstHm, kstStamp } from '../../format';
+  import { say } from '../../glossary';
+  import { portfolioPath } from '../../nav';
   import { now } from '../../now.svelte';
   import { router } from '../../router.svelte';
   import { overlays } from '../../shell/overlay.svelte';
@@ -27,9 +30,13 @@
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import ContractGap from '../../widgets/state/ContractGap.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
+  import Term from '../../widgets/Term.svelte';
   import { setupFocus } from '../analysis/setupFocus.svelte';
-  import { BEFORE_ENTRY, STOP_LINES } from '../auto/stopLadder';
+  import { gateCell } from '../auto/gates';
+  import { GatesNow } from '../auto/gatesNow.svelte';
+  import ScenarioBoard from '../auto/ScenarioBoard.svelte';
   import Section from '../auto/Section.svelte';
+  import { decimalText } from '../auto/view';
   import { DetailQuery } from './detail.svelte';
   import { listsQuery } from './listsQuery.svelte';
   import { FILTERS, NO_FILTERS, activeFilters, filterOptions, runnerSourceLine, summaryLine, type FilterKey, type Filters } from './setupScreen';
@@ -51,10 +58,21 @@
     sortRows,
     type Chip,
     type FlowRow,
+    type FlowRowView,
   } from './setupsFlow';
   import { discoverState as st } from './state.svelte';
 
   type SetupsRequest = Extract<DetailRequest, { kind: 'setups' }>;
+
+  let {
+    timeline = null,
+    trigger = '',
+  }: {
+    /** 러너 사실 시간순(`ui.runtime_auto.v1` timeline) — 행 펼침이 그 후보 것만. 러너 원천을 못 받았으면 null. */
+    timeline?: readonly TimelineRow[] | null;
+    /** 러너 원천 판(snapshot) — 바뀌면 펼친 행의 가격 사다리를 다시 읽는다. */
+    trigger?: string;
+  } = $props();
 
   st.fromUrl();
   // 이미 이 탭에 있는데 다른 칩 · 시장 주소로 오면(브리핑 "전체 →" 등) 그 칩 · 시장으로.
@@ -80,11 +98,19 @@
     return untrack(() => listsQuery.follow(m));
   });
 
+  // 막힌 이유 — 러너 게이트 미리보기(`ui.runtime_gates.v1`), 1분 박자로 다시 읽는다.
+  const gates = new GatesNow();
+  const gatesBeat = $derived(`${market}|${Math.floor(now.ms / 60_000)}`);
+  $effect(() => {
+    void gatesBeat;
+    gates.load(market);
+  });
+
   const env = $derived(q.state.env);
   const data = $derived(env?.data.market === market ? env.data : null);
   const lists = $derived(listsQuery.env[market]?.data ?? null);
   const listsError = $derived(listsQuery.error[market]);
-  // 러너의 열린 후보(발견 · 관찰 · 셋업 준비 — 리드 10-20: 열린 러너 후보는 모두 후보) — 그 시장 발굴 주제(`ui.discover.v1`).
+  // 러너의 열린 후보(모든 열린 레인 — 현재가 · 진입가 거리 · 시나리오) — 그 시장 발굴 주제(`ui.discover.v1`).
   $effect(() => demandTopics(`discover-${market}`, [market === 'KR' ? 'discoverKr' : 'discoverUs']));
   const openTopic = $derived(market === 'KR' ? desk.discoverKr : desk.discoverUs);
   const openRows = $derived(openTopic.env?.data.market === market ? openTopic.env.data.runner.rows : null);
@@ -100,9 +126,6 @@
   const summary = $derived(data ? summaryLine(data) : null);
   const active = $derived(activeFilters(filters));
   const runnerLine = $derived(data ? runnerSourceLine(data) : null);
-  const rankGap = $derived(data?.gaps.filter((g) => g.field === 'capital_rank').map((g) => g.reason).join('\n') || null);
-  /** 자본 순위 칸 — 서버가 순위를 실은 행이 하나라도 있을 때만 연다(없으면 칸 없이 서버 공백 줄만). */
-  const rankServed = $derived(data?.rows.some((r) => r.capital_rank !== null) ?? false);
   const meta = $derived.by(() => {
     if (!data) return null;
     const parts = [
@@ -129,7 +152,7 @@
   const chips = $derived<Chip[]>(chosen ?? defaultChips(counts));
   /** 기본 칩은 러너 목록 답(또는 그 오류)이 온 뒤에 정한다 — 셋업 표만 먼저 오면 전체로 그렸다가 후보 + 워치로 접히지 않게. */
   const settled = $derived(chosen !== null || ((lists !== null || listsError !== null) && openSettled));
-  const shown = $derived(filterByChips(merged, chips).map((r) => flowView(r, market, unread)));
+  const shown = $derived<FlowRowView[]>(filterByChips(merged, chips).map((r) => flowView(r, market, unread, now.minute)));
   const listOnly = $derived(merged.some((r) => r.screen === null));
   /** 오늘 목록에서 빠진 종목(서버 이동 사유) — 그 목록 칩을 볼 때만 회색 줄로. */
   const dropped = $derived.by(() => {
@@ -140,9 +163,9 @@
     return out;
   });
 
-  // 보이는 러너 목록 종목을 수집기가 오늘 분봉으로 받게 알린다(수요 알림만 — 판정 · 주문과 무관, 관심 탭과 같은 길).
+  // 보이는 후보 종목을 수집기가 오늘 분봉으로 받게 알린다(수요 알림만 — 판정 · 주문과 무관, 관심 탭과 같은 길).
   $effect(() => {
-    const symbols = [...(lists?.candidate.items ?? []), ...(lists?.watch.items ?? [])].flatMap((r) => (r.symbol ? [r.symbol] : []));
+    const symbols = [...new Set(shown.flatMap((v) => (v.code ? [v.code] : [])))];
     if (!symbols.length) return;
     return exposeLive('LIST', symbols.map((symbol) => ({ market, symbol })));
   });
@@ -160,22 +183,57 @@
   }
 
   /** 행 이름을 그냥 눌렀을 때(새 탭·새 창이 아니면) — 차트가 그 셋업을 강조하도록 넘긴다. 이동은 앱 안 링크가 한다. */
-  function focusRow(event: MouseEvent, r: FlowRow) {
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || !r.screen?.symbol) return;
+  function focusRow(event: MouseEvent, key: string) {
+    const r = merged.find((x) => x.key === key);
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || !r?.screen?.symbol) return;
     setupFocus.set(market, r.screen.symbol, r.screen);
   }
 
-  function openRunner(event: MouseEvent, id: string | null) {
+  function openRunner(event: Event, id: string | null) {
     const target = flowTarget({ candidateId: id });
     if (target) overlays.open('drawer', target, { returnFocus: event.currentTarget as HTMLElement });
   }
 
-  const rowOf = (key: string) => merged.find((r) => r.key === key)!;
+  // ── 행 펼침 — 가격 사다리(시장마다 한 번 요청, 러너 판이 바뀌면 다시) + 그 후보의 타임라인 ──
+  let open = $state<Set<string>>(new Set());
+  function toggle(key: string) {
+    const next = new Set(open);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    open = next;
+  }
+  let board = $state.raw<ScenarioBoardData | null>(null);
+  let boardError = $state.raw<FetchError | null>(null);
+  let boardKey = '';
+  let boardSeq = 0;
+  $effect(() => {
+    if (open.size === 0) return;
+    const key = `${market}|${trigger}`;
+    if (key === boardKey) return;
+    boardKey = key;
+    const mine = ++boardSeq;
+    const m = market;
+    void requestRuntime({ kind: 'scenarioBoard', market: m }).then((outcome) => {
+      if (mine !== boardSeq) return;
+      if (outcome.kind === 'error') {
+        boardError = outcome.error;
+        return;
+      }
+      boardError = null;
+      if (outcome.env.schema === 'ui.scenario_board.v1' && outcome.env.data.market === m) board = outcome.env.data;
+    });
+  });
+  const boardRow = (id: string | null): BoardCandidate | null =>
+    id && board?.market === market ? ((board.rows.find((r) => r.kind === 'CANDIDATE' && r.id === id) as BoardCandidate | undefined) ?? null) : null;
+  /** 그 후보의 러너 사실(새 것 먼저 — 서버 순서). 체결은 서버가 후보 id 를 실은 것만. */
+  const factsOf = (id: string | null): TimelineRow[] => (id && timeline ? timeline.filter((t) => t.candidate_id === id) : []);
+
   const chipCount = (c: Chip) => (c === 'ALL' ? allCountText(counts.ALL, data?.rows_total_count ?? null) : String(counts[c]));
   const chipTip = (c: Chip) => (c === 'ALL' && data?.rows_total_count ? `서버가 셋업 표를 앞 ${data.rows.length}행으로 자름(전체 ${data.rows_total_count}행)` : (c === 'WATCH' || c === 'CANDIDATE') && listsError ? listsError : null);
+  const COLS = 12;
 </script>
 
-<Section dense id="setups" title="셋업 보드" {meta}>
+<Section dense id="setups" title={`오늘 후보${data && settled ? ` ${shown.length}` : ''}`} {meta}>
   <div class="bar">
     {#each FILTERS as f (f.key)}
       <label class="pick">
@@ -190,12 +248,15 @@
     {/each}
   </div>
 
-  <div class="chips" role="group" aria-label="상태">
+  <div class="chips" role="group" aria-label="목록">
     {#each CHIPS as c (c)}
       <button type="button" class="chip" aria-pressed={settled && chips.includes(c)} disabled={!data || !settled} onclick={() => press(c)} use:tip={chipTip(c)}>
         {CHIP_LABEL[c]} <span class="tnum">{data && settled ? chipCount(c) : '—'}</span>
       </button>
     {/each}
+    {#if data && settled && counts.HELD > 0}
+      <a class="chip held" href={router.href(portfolioPath('shadow'))} use:tip={'보유 자세히는 포트폴리오에서'}>보유 <span class="tnum">{counts.HELD}</span> →</a>
+    {/if}
   </div>
 
   {#if q.state.error && !data}
@@ -221,64 +282,100 @@
         <table>
           <thead>
             <tr>
+              <th scope="col" class="ex"><span class="sr">펼치기</span></th>
               <th scope="col">종목</th>
+              <th scope="col" use:tip={'러너 목록 카드의 등급(트리거 전이면 미리보기) — 얼마나 크게 거는지, 진입 판정이 아님'}>등급</th>
               <th scope="col">셋업</th>
-              <th scope="col">상태</th>
-              <th scope="col" class="num">진입선까지</th>
-              <th scope="col">등급</th>
-              <th scope="col">원형 · 플레이북</th>
-              <th scope="col">버킷</th>
-              <th scope="col" class="num" use:tip={`윗줄 = 검색식 값(레이크) · 아랫줄 = 러너 값(틱 반올림), 다른 칸은 굵게
-${STOP_LINES.X.name}: ${STOP_LINES.X.note}
-${STOP_LINES.H.name}: ${STOP_LINES.H.note}
-${BEFORE_ENTRY}`}>진입 E / 무효선 X / 하드 손절 H</th>
-              {#if rankServed}<th scope="col" class="num">자본 순위</th>{/if}
-              <th scope="col">러너 관문</th>
+              <th scope="col" use:tip={'러너 진입 상태 — 대기 · 무장 · 발화 · 보유'}>상태</th>
+              <th scope="col" class="num" use:tip={'진입 E — 러너 값(주문이 쓰는 값), 러너 값이 없으면 검색식 값'}>E</th>
+              <th scope="col" class="num" use:tip={'무효선 X — 종가 판정'}>X</th>
+              <th scope="col" class="num" use:tip={'하드 손절 H'}>H</th>
+              <th scope="col" class="num">현재가</th>
+              <th scope="col" class="num" use:tip={'진입가까지 — 러너 기준가 %, 러너 값이 없으면 목록 % · 검색식 ATR(서버 단위 그대로)'}>E까지</th>
+              <th scope="col" use:tip={'러너 계획기 게이트가 지금 트리거되면 무엇이라 하는지 — Shadow 계좌 기준, 중재 · 주문 전(러너 게이트 미리보기)'}>막힌 이유</th>
+              <th scope="col" class="num" use:tip={'그 러너 후보의 마지막 걸음 시각'}>최근</th>
             </tr>
           </thead>
           <tbody>
             {#each shown as v (v.key)}
-              {@const s = v.screen}
-              <tr>
+              {@const isOpen = open.has(v.key)}
+              {@const gate = v.candidateId ? gateCell(gates.data, gates.error, v.candidateId, (at) => kstStamp(at, now.minute)) : null}
+              <tr class="row" class:on={isOpen}>
+                <td class="ex">
+                  <button type="button" class="exp" aria-expanded={isOpen} aria-label="{v.name} 펼치기" onclick={() => toggle(v.key)}>
+                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>
+                  </button>
+                </td>
                 <td class="who">
-                  {#if v.href}<a href={router.href(v.href)} class="nm" onclick={(e) => focusRow(e, rowOf(v.key))}>{v.name}</a>{:else}<span class="nm">{v.name}</span>{/if}
+                  {#if v.href}<a href={router.href(v.href)} class="nm" onclick={(e) => focusRow(e, v.key)}>{v.name}</a>{:else}<span class="nm">{v.name}</span>{/if}
                   {#if v.code}<span class="code mono">{v.code}</span>{/if}
                 </td>
-                <td data-k="셋업"><span class="setup" use:tip={v.setupTip}>{v.setup}</span>{#if v.timing}<span class="sub">{v.timing}</span>{/if}</td>
+                <td data-k="등급" class="grade" use:tip={v.grade.tip}>{v.grade.text}</td>
+                <td data-k="셋업" use:tip={v.setup.tip}><span class="setup">{v.setup.text}</span>{#if v.setup.sub}<span class="sub">{v.setup.sub}</span>{/if}</td>
                 <td data-k="상태">
-                  <span class="state" class:on={v.state !== '셋업만'} use:tip={v.stateTip}>{v.state}</span>
-                  {#if v.runner}<button type="button" class="link sub" onclick={(e) => openRunner(e, v.candidateId)}>{v.runner}</button>{/if}
-                </td>
-                <td data-k="진입선까지" class="num tnum" use:tip={v.distTip}>{v.dist}</td>
-                <td data-k="등급" use:tip={v.gradeTip}>{v.grade}</td>
-                <td data-k="원형 · 플레이북" use:tip={v.kind === '—' ? v.listOnlyTip : null}>{v.kind}</td>
-                <td data-k="버킷" use:tip={v.listOnlyTip}>{v.bucket}</td>
-                <td data-k="E / X / H" class="num tnum">
-                  {#if s}
-                    {s.levels}
-                    {#if s.runnerLevels?.length}
-                      <span class="sub">러너 {#each s.runnerLevels as l, i (l.tag)}{i ? ' / ' : ''}{#if l.differs}<b class="diff" use:tip={`러너 ${l.tag} ${l.text} — 검색식 ${l.scan}과 다름(러너 값은 틱 반올림)`}>{l.text}</b>{:else}{l.text}{/if}{/each}</span>
-                    {:else if s.runnerLevelsBlank}
-                      <span class="sub">{s.runnerLevelsBlank}</span>
-                    {/if}
+                  {#if v.state.code === 'ACTIVE'}
+                    <a class="state on" href={router.href(portfolioPath('shadow'))} use:tip={'보유 — 자세히는 포트폴리오'}>{v.state.text} →</a>
+                  {:else if v.candidateId && v.state.text}
+                    <button type="button" class="state link" class:on={v.state.code !== null} onclick={(e) => openRunner(e, v.candidateId)} use:tip={v.state.tip}>{v.state.text}</button>
                   {:else}
-                    <span class="sub" use:tip={v.listLevelsTip}>러너 {v.listLevels}</span>
+                    <span class="state" use:tip={v.state.tip}>{v.state.text}</span>
                   {/if}
                 </td>
-                {#if rankServed}<td data-k="자본 순위" class="num tnum" use:tip={s ? (s.rank === '—' ? rankGap : null) : v.listOnlyTip}>{s ? s.rank : '—'}</td>{/if}
-                <td data-k="러너 관문">
-                  {#if s?.gateLine}
-                    <span class="gate" use:tip={s.excludedTip}>{s.gateLine}</span>
-                  {:else}
-                    <span class="dim" use:tip={s ? s.excludedTip : v.listOnlyTip}>—</span>
-                  {/if}
-                </td>
+                <td data-k="E" class="num tnum e" class:diff={v.e.differs} use:tip={v.e.tip}>{v.e.text}</td>
+                <td data-k="X" class="num tnum" class:diff={v.x.differs} use:tip={v.x.tip}>{v.x.text}</td>
+                <td data-k="H" class="num tnum" class:diff={v.h.differs} use:tip={v.h.tip}>{v.h.text}</td>
+                <td data-k="현재가" class="num tnum" class:stale={v.price.stale} use:tip={v.price.tip}>{v.price.text}</td>
+                <td data-k="E까지" class="num tnum dist" use:tip={v.dist.tip}>{v.dist.text}</td>
+                <td data-k="막힌 이유" class="gate" class:muted={gate?.tone === 'muted'} use:tip={gate?.tip ?? null}>{gate && gate.text !== '—' ? gate.text : ''}</td>
+                <td data-k="최근" class="num tnum when" use:tip={v.lastAt ? kstStamp(v.lastAt, now.minute) : null}>{v.lastAt ? kstHm(v.lastAt, now.minute) : ''}</td>
               </tr>
+              {#if isOpen}
+                {@const br = boardRow(v.candidateId)}
+                {@const facts = factsOf(v.candidateId)}
+                <tr class="more">
+                  <td colspan={COLS}>
+                    <div class="exp-body">
+                      {#if br}
+                        <ScenarioBoard row={br} />
+                      {:else if v.candidateId && !board && !boardError}
+                        <SkLines lines={1} />
+                      {:else if v.candidateId && boardError && !board}
+                        <p class="blank">가격 사다리를 읽지 못함 — {describeError(boardError)}</p>
+                      {/if}
+                      {#if v.detail.length}
+                        <dl class="detail">
+                          {#each v.detail as d (d.label)}<div><dt>{d.label}</dt><dd use:tip={d.tip}>{d.text}</dd></div>{/each}
+                        </dl>
+                      {/if}
+                      {#if facts.length}
+                        <ol class="feed" aria-label="{v.name} 러너 사실">
+                          {#each facts as f, i (`${f.kind}-${f.at}-${i}`)}
+                            <li>
+                              <span class="t tnum" use:tip={kstStamp(f.at, now.minute)}>{kstHm(f.at, now.minute)}</span>
+                              <span class="what">
+                                {#if f.kind === 'CANDIDATE'}
+                                  <Term domain="candidateState" code={f.state} />{#if f.entry_state} · {say('entryState', f.entry_state, f.entry_state)}{/if}{#if f.terminal_reason} · <Term domain="terminal" code={f.terminal_reason} />{/if}
+                                {:else if f.kind === 'NO_TRADE'}
+                                  미진입 {#each f.reasons as reason, j (reason)}{j > 0 ? ' · ' : ''}<Term domain="noTrade" code={reason} />{/each}
+                                {:else}
+                                  <Term domain="side" code={f.side} /> {decimalText(f.qty)}주 {decimalText(f.price)} · 수수료 {decimalText(f.fee)}
+                                {/if}
+                              </span>
+                            </li>
+                          {/each}
+                        </ol>
+                      {/if}
+                      {#if v.candidateId}<button type="button" class="link drawer" onclick={(e) => openRunner(e, v.candidateId)}>후보 기록 전부 →</button>{/if}
+                    </div>
+                  </td>
+                </tr>
+              {/if}
             {/each}
             {#each dropped as m (m.candidate_id)}
               <tr class="gone">
+                <td class="ex"></td>
                 <td class="who"><span class="nm">{m.name ?? m.symbol ?? m.instrument_id}</span><span class="code mono">{m.symbol ?? m.instrument_id}</span></td>
-                <td colspan={rankServed ? 9 : 8} class="why">오늘 {kstStamp(m.at, now.minute)} {m.from_list === 'WATCH' ? '워치' : '후보'}에서 빠짐 — {m.reason}</td>
+                <td colspan={COLS - 2} class="why">오늘 {kstStamp(m.at, now.minute)} {m.from_list === 'WATCH' ? '워치' : '후보'}에서 빠짐 — {m.reason}</td>
               </tr>
             {/each}
           </tbody>
@@ -326,10 +423,11 @@ ${BEFORE_ENTRY}`}>진입 E / 무효선 X / 하드 손절 H</th>
     padding: 2px 0;
   }
 
-  /* 상태 칩 — 박스 없이 글자 위계와 밑줄만(무채색). 고른 칩 = 진한 글자 + 밑줄. */
+  /* 칩 — 박스 없이 글자 위계와 밑줄만(무채색). 고른 칩 = 진한 글자 + 밑줄. 보유 칩은 포트폴리오로 가는 링크. */
   .chips {
     display: flex;
     flex-wrap: wrap;
+    align-items: baseline;
     gap: 4px 18px;
     margin-bottom: 10px;
   }
@@ -344,6 +442,7 @@ ${BEFORE_ENTRY}`}>진입 E / 무효선 X / 하드 손절 H</th>
     border-bottom: 1px solid transparent;
     cursor: pointer;
     white-space: nowrap;
+    text-decoration: none;
     transition:
       color var(--dur-hover) var(--ease),
       border-color var(--dur-tab) var(--ease);
@@ -356,6 +455,11 @@ ${BEFORE_ENTRY}`}>진입 E / 무효선 X / 하드 손절 H</th>
   .chip[aria-pressed='true'] {
     color: var(--ink);
     border-bottom-color: var(--ink);
+  }
+
+  .chip.held {
+    margin-left: auto;
+    color: var(--ink2);
   }
 
   .chip:disabled {
@@ -386,12 +490,13 @@ ${BEFORE_ENTRY}`}>진입 E / 무효선 X / 하드 손절 H</th>
   table {
     width: 100%;
     border-collapse: collapse;
-    font-size: var(--fs-13);
+    font-size: var(--fs-14);
   }
 
   th {
     padding: 6px 10px 6px 0;
     text-align: left;
+    font-size: var(--fs-12);
     font-weight: 500;
     color: var(--ink3);
     border-bottom: 1px solid var(--line);
@@ -399,14 +504,50 @@ ${BEFORE_ENTRY}`}>진입 E / 무효선 X / 하드 손절 H</th>
   }
 
   td {
-    padding: 8px 10px 8px 0;
+    padding: 7px 10px 7px 0;
     vertical-align: top;
     border-bottom: 1px solid var(--line);
     overflow-wrap: anywhere;
   }
 
+  tr.row.on td {
+    border-bottom-color: transparent;
+    background: var(--s1);
+  }
+
+  tr.more td {
+    padding: 4px 10px 12px 24px;
+    background: var(--s1);
+  }
+
   .num {
     text-align: right;
+  }
+
+  .ex {
+    width: 22px;
+    padding-right: 4px;
+  }
+
+  .exp {
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    color: var(--ink3);
+    border-radius: 50%;
+  }
+
+  .exp svg {
+    transition: transform var(--dur-hover) var(--ease);
+  }
+
+  .exp[aria-expanded='true'] svg {
+    transform: rotate(90deg);
+  }
+
+  .exp:hover {
+    color: var(--ink);
   }
 
   .nm {
@@ -417,6 +558,10 @@ ${BEFORE_ENTRY}`}>진입 E / 무효선 X / 하드 손절 H</th>
     display: block;
     font-size: var(--fs-12);
     color: var(--ink3);
+  }
+
+  .grade {
+    font-weight: 600;
   }
 
   .setup {
@@ -431,32 +576,52 @@ ${BEFORE_ENTRY}`}>진입 E / 무효선 X / 하드 손절 H</th>
   }
 
   .state {
-    display: block;
     color: var(--ink3);
+    white-space: nowrap;
   }
 
   .state.on {
     color: var(--ink);
+  }
+
+  a.state {
+    text-decoration: none;
+  }
+
+  .e {
+    color: var(--ink);
+  }
+
+  /* 러너 값이 검색식과 다른 칸 — 색이 아니라 굵기. */
+  .diff {
     font-weight: 600;
   }
 
-  .dim {
+  .stale {
     color: var(--ink3);
   }
 
+  .dist {
+    color: var(--ink2);
+  }
+
   .gate {
-    display: block;
+    font-size: var(--fs-13);
+    color: var(--ink2);
+  }
+
+  .gate.muted {
     color: var(--ink3);
+  }
+
+  .when {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+    white-space: nowrap;
   }
 
   .gone td {
     color: var(--ink3);
-  }
-
-  /* 러너 값이 검색식과 다른 칸 — 색이 아니라 굵기(규약 ①). */
-  .diff {
-    font-weight: 600;
-    color: var(--ink);
   }
 
   .link {
@@ -467,17 +632,84 @@ ${BEFORE_ENTRY}`}>진입 E / 무효선 X / 하드 손절 H</th>
     border: 0;
     cursor: pointer;
     text-align: left;
-    overflow-wrap: anywhere;
-  }
-
-  .link.sub {
-    font-size: var(--fs-12);
   }
 
   .link:hover {
     color: var(--ink);
     text-decoration: underline;
     text-underline-offset: 3px;
+  }
+
+  .link.state.on {
+    color: var(--ink);
+  }
+
+  .exp-body {
+    display: grid;
+    gap: 8px;
+    max-width: 1100px;
+  }
+
+  .detail {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 20px;
+    margin: 0;
+    font-size: var(--fs-13);
+  }
+
+  .detail div {
+    display: flex;
+    gap: 6px;
+  }
+
+  .detail dt {
+    color: var(--ink3);
+  }
+
+  .detail dd {
+    margin: 0;
+    color: var(--ink2);
+  }
+
+  .feed {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: var(--fs-13);
+  }
+
+  .feed li {
+    display: grid;
+    grid-template-columns: 6em minmax(0, 1fr);
+    gap: 8px;
+    padding: 2px 0;
+  }
+
+  .feed .t {
+    color: var(--ink3);
+  }
+
+  .feed .what {
+    color: var(--ink2);
+  }
+
+  .drawer {
+    justify-self: start;
+    font-size: var(--fs-12);
+  }
+
+  .mono {
+    font-family: var(--f-mono);
+  }
+
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
   }
 
   /* 폰 — 칩은 가로로 밀고, 표는 행마다 두 칸 목록(종목 줄 위, 칸 이름은 작은 글자). */
@@ -518,8 +750,13 @@ ${BEFORE_ENTRY}`}>진입 E / 무효선 X / 하드 손절 H</th>
       text-align: left;
     }
 
+    td.ex {
+      display: none;
+    }
+
     td.who,
-    td.why {
+    td.why,
+    tr.more td {
       grid-column: 1 / -1;
     }
 

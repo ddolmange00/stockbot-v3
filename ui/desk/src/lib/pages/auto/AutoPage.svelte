@@ -3,8 +3,9 @@
    * 자동매매 — plan/UI.md §5.2 · 2026-10-21 정보구조 v2(시안 V2AutoSetups · V2AutoPortfolio): 셋업 · 포트폴리오 · 복기·검증.
    * - 시장(국장 · 미장)은 맨 위 한 곳 — 셋업 · 포트폴리오가 같은 선택을 따른다(`discoverState.market`, 주소 `?m=`). 복기·검증은 시장 × 기간 ·
    *   합산을 제 선택으로 가진다(ReviewTab).
-   * - 셋업 = 그 시장 러너 화면(MarketDesk — §16 러너 원천) 한 판: 요약 → 운용 상태 → 진행 단계 → 미진입 사유 · 섹터 → 진입선 근처 →
-   *   셋업 보드(옛 시장 후보 · 셋업 표 SetupsTab, `?s=`) → 오늘 판독 → 보유 · 타임라인 → 결정 기록.
+   * - 셋업 = 그 시장 러너 화면(MarketDesk — §16 러너 원천) 한 판: 요약 → 운용 상태 → 오늘 후보 한 표(SetupsTab, `?s=` — FIX-1021 B4: 옛
+   *   진입선 근처 · 셋업 보드 · 보유 · 타임라인을 합침, 행 펼침 = 가격 사다리 + 그 후보의 타임라인) → 진행 단계 → 미진입 사유 · 섹터 →
+   *   오늘 판독 → 결정 기록. 보유 자세히는 포트폴리오에만.
    * - 포트폴리오 = 섀도우(러너 가상 장부 §18) · 모의투자(KIS 모의 계좌) · 실계좌 TOSS(조회만) — `?a=` · `?t=`.
    * 맨 위 = 실거래 계좌 켜기 패널(STAGE-BOUNDARIES §9-6 — 탭과 상관없이 늘 보인다: 실거래가 켜져 있는지는 어느 탭에서든 먼저 알아야 한다).
    */
@@ -44,7 +45,7 @@
   {:else}
     {#key discoverState.market}
       <MarketDesk market={discoverState.market}>
-        {#snippet board()}<SetupsTab />{/snippet}
+        {#snippet board(timeline, trigger)}<SetupsTab {timeline} {trigger} />{/snippet}
       </MarketDesk>
     {/key}
   {/if}
