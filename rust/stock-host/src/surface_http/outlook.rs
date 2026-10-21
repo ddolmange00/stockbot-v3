@@ -284,7 +284,7 @@ pub(crate) fn shadow(
 
 /// `(period, CURRENT)` of every `D1` month partition of `market`, oldest
 /// first — the generation set a backfill reads; a new commit changes it.
-fn generations(lake_root: &Path, market: MarketId) -> Vec<(String, Option<u64>)> {
+pub(super) fn generations(lake_root: &Path, market: MarketId) -> Vec<(String, Option<u64>)> {
     let dir = lake_root
         .join(stock_stream::pipeline::BARS_DATASET)
         .join(format!("market={}", market.code()))

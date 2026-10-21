@@ -35,9 +35,11 @@
 //! runner's order (newest discovered first), and a value no producer emits is
 //! a `gaps[]` entry with its reason.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde_json::{Map, Value, json};
+use stock_strategy::accumulate::{Evaluation, Reading, Verdict};
 
 use super::blank;
 use super::briefing::{self, Reasons, View, time};
@@ -60,8 +62,13 @@ pub const JOINED_KIND: &str = "LEGACY_IMPORT+RUNTIME";
 pub const CORE_ROWS: usize = 20;
 /// Watchlist news and disclosures per row (the detail pane's three).
 pub const WATCH_ITEMS: usize = 3;
-/// Factor-screen rows of the screener tab (the producer's `top_n` caps it).
-pub const FACTOR_ROWS: usize = 50;
+/// The rank at or under which a factor-screen row is in the 팩터 상위 group
+/// of the 종목 발굴 screen (FIX-1021 B5).
+pub const FACTOR_TOP: i64 = 50;
+/// The producer flag that keeps a row out of 팩터 상위 (a holding company's
+/// consolidated profit over the parent's market cap — 33 of the top 50 on
+/// 2026-10-20); the row stays visible only through another group.
+pub const SCALE_SUSPECT: &str = "consolidated_scale_suspect";
 /// Significant tag rows of the screener tab.
 pub const TAG_ROWS: usize = 10;
 /// Exclusion reasons of the factor screen.
@@ -253,6 +260,9 @@ pub struct DiscoverFiles {
     /// The HIDDEN_GEM input snapshots (`hidden_gem.rs`), opened at the first
     /// refresh.
     pub acc: Option<crate::composition::acc_inputs::AccInputBook>,
+    /// ④ of every listed instrument, one batch per daily-bar generation
+    /// (`hidden_gem::ChartBook`).
+    pub charts: super::hidden_gem::ChartBook,
 }
 
 impl Default for DiscoverFiles {
@@ -263,13 +273,16 @@ impl Default for DiscoverFiles {
             kr_edge: Latest::new("tag_edge_kr", "data/lake/analysis/tag_edge_stats/market=KR"),
             us_edge: Latest::new("tag_edge_us", "data/lake/analysis/tag_edge_stats/market=US"),
             acc: None,
+            charts: super::hidden_gem::ChartBook::default(),
         }
     }
 }
 
 impl DiscoverFiles {
-    /// Re-reads what changed under `root`.
-    pub fn refresh(&mut self, root: &Path) {
+    /// Re-reads what changed under `root` and starts the ④ batch of a market
+    /// whose daily bars or listed instruments moved (`hidden_gem::ChartBook`,
+    /// under the runtime config `deployment` names, at the tick `now_us`).
+    pub fn refresh(&mut self, root: &Path, deployment: &runtime::RuntimeConfig, now_us: i64) {
         self.kr_core.refresh_core(root, "KR");
         self.us_core.refresh_core(root, "US");
         self.kr_edge.refresh_tag_edge(root, "KR");
@@ -280,6 +293,31 @@ impl DiscoverFiles {
         // A folder that cannot be listed keeps what was read; the block says
         // "no snapshot" until one is.
         let _unlisted = acc.refresh(wall_ns());
+        for market in runtime::MARKETS {
+            let wanted = self.listed(market, now_us);
+            if !wanted.is_empty() {
+                self.charts.refresh(
+                    deployment,
+                    market_of(market),
+                    &wanted,
+                    now_us.saturating_mul(1_000),
+                );
+            }
+        }
+    }
+
+    /// Every instrument the 종목 발굴 screen of `market` lists: the latest
+    /// HIDDEN_GEM snapshot's and the core screen's.
+    fn listed(&self, market: &str, now_us: i64) -> BTreeSet<String> {
+        let mut out = core_symbols(self.core(market));
+        if let Some(snapshot) = self
+            .acc
+            .as_ref()
+            .and_then(|book| super::hidden_gem::latest(book, market, now_us))
+        {
+            out.extend(snapshot.instruments().map(str::to_string));
+        }
+        out
     }
 
     /// What the last [`DiscoverFiles::refresh`] holds, as a comparable key:
@@ -303,6 +341,17 @@ impl DiscoverFiles {
                     held.last().map_or(std::ptr::null(), std::sync::Arc::as_ptr)
                 ));
             }
+        }
+        // A ④ batch that finished (or started) moves the screener too.
+        for market in [
+            stock_domain::market::MarketId::Kr,
+            stock_domain::market::MarketId::Us,
+        ] {
+            let (batch, running) = self.charts.batch(market);
+            out.push_str(&format!(
+                "{}:{running}|",
+                batch.map_or_else(String::new, |b| b.key.clone())
+            ));
         }
         out
     }
@@ -334,9 +383,32 @@ fn edge_missing(_market: &str) -> &'static str {
     EDGE_MISSING
 }
 
-/// `core_screen.v1` reduced to the head and its first [`FACTOR_ROWS`] rows in
-/// file order (the producer writes them ranked; this reader does not merge
-/// the second, DART layer — a declared gap).
+/// The symbols of a read core screen.
+fn core_symbols(latest: &Latest) -> BTreeSet<String> {
+    latest
+        .summary
+        .as_ref()
+        .and_then(|summary| summary["rows"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["symbol"].as_str().map(str::to_string))
+        .collect()
+}
+
+fn market_of(market: &str) -> stock_domain::market::MarketId {
+    if market == "US" {
+        stock_domain::market::MarketId::Us
+    } else {
+        stock_domain::market::MarketId::Kr
+    }
+}
+
+/// `core_screen.v1` reduced to the head and **every** ranked row in file
+/// order (the producer writes them ranked) with the producer's own values —
+/// `axis_values` beside the percentiles, the market cap, the median traded
+/// value, the close and its date, the fiscal period, the flags (FIX-1021 B5:
+/// the 종목 발굴 join reads them all; this reader does not merge the second,
+/// DART layer — a declared gap).
 fn core_summary(document: &Value) -> Result<Value, String> {
     let doc = document.as_object().ok_or("JSON 객체가 아님")?;
     if doc.get("schema").and_then(Value::as_str) != Some("core_screen.v1") {
@@ -351,7 +423,6 @@ fn core_summary(document: &Value) -> Result<Value, String> {
         .into_iter()
         .flatten()
         .filter_map(Value::as_object)
-        .take(FACTOR_ROWS)
         .enumerate()
         .map(|(index, row)| {
             json!({
@@ -362,11 +433,16 @@ fn core_summary(document: &Value) -> Result<Value, String> {
                 "composite_score": row.get("composite_score"),
                 "family_scores": row.get("family_scores"),
                 "axis_percentiles": row.get("axis_percentiles"),
+                "axis_values": row.get("axis_values"),
                 "flags": row.get("flags"),
                 "blank_reasons": row.get("blank_reasons"),
+                "market_cap_100m": row.get("market_cap_100m"),
                 "market_cap_usd": row.get("market_cap_usd"),
+                "median_turnover_krw": row.get("median_turnover_krw"),
+                "median_dollar_volume_usd": row.get("median_dollar_volume_usd"),
                 "close": row.get("close"),
                 "close_date": row.get("close_date"),
+                "fiscal_period_end": row.get("fiscal_period_end"),
             })
         })
         .collect();
@@ -649,7 +725,7 @@ fn reason_factor_row(row: &mut Value, market: &str) {
             "값 없음",
         ),
     };
-    for key in ["axis_percentiles", "family_scores"] {
+    for key in ["axis_percentiles", "axis_values", "family_scores"] {
         if let Some(map) = row.get_mut(key).filter(|map| map.is_object()) {
             blank::reason_nulls(map, axis_why);
         }
@@ -820,80 +896,381 @@ fn edge_block(files: &DiscoverFiles, market: &str) -> (Value, Value) {
     }
 }
 
-fn factor_block(view: &View<'_>, files: &DiscoverFiles, market: &str) -> (Value, Value) {
-    let latest = files.core(market);
-    let Some(summary) = &latest.summary else {
-        return (
-            Value::Null,
-            json!(
-                latest
-                    .reason
-                    .clone()
-                    .unwrap_or_else(|| CORE_MISSING.to_string())
-            ),
-        );
-    };
-    let mut reasons = Reasons::default();
-    let mut out = summary.as_object().cloned().unwrap_or_default();
-    out.remove("generated_at_utc");
-    out.insert(
-        "generated_at".into(),
-        time(
-            summary.get("generated_at_utc"),
-            "generated_at_utc",
-            &mut reasons,
-        ),
-    );
-    out.insert(
-        "rows".into(),
-        Value::Array(
-            summary["rows"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|row| {
-                    let mut row_out = core_row(view, market, row)
-                        .as_object()
-                        .cloned()
-                        .unwrap_or_default();
-                    row_out.insert(
-                        "axis_percentiles".into(),
-                        row.get("axis_percentiles").cloned().unwrap_or(Value::Null),
-                    );
-                    row_out.insert("market_cap_usd".into(), number(row.get("market_cap_usd")));
-                    let mut row_out = Value::Object(row_out);
-                    reason_factor_row(&mut row_out, market);
-                    row_out
-                })
-                .collect(),
-        ),
-    );
-    out.insert("file".into(), json!(latest.path));
-    out.insert("blank_reason".into(), reasons.value());
-    (Value::Object(out), Value::Null)
+// ── 종목 발굴 (FIX-1021 B5) ─────────────────────────────────────────────────
+
+/// The groups a 종목 발굴 row can stand in (`plan/FIX-1021.md` §3 B5).
+pub const GROUPS: [&str; 4] = ["HIDDEN_GEM", "QUALITY", "CATALYST", "FACTOR_TOP"];
+
+/// A catalyst part's kind on the screen.
+fn catalyst_kind(part_id: &str) -> Option<&'static str> {
+    match part_id {
+        "catalyst.buyback" => Some("BUYBACK"),
+        "catalyst.insider" => Some("INSIDER"),
+        "catalyst.flow_streak" => Some("FLOW_STREAK"),
+        "catalyst.earnings_surprise" => Some("EARNINGS_SURPRISE"),
+        _ => None,
+    }
 }
 
-/// `ui.screener.v1` — the KR screener receipts, each market's tag-edge
-/// summary (significant tags only — the verification body is 복기·검증 R2)
-/// and each market's factor (core) screen.
+/// The words of a kernel input, for the "가장 많이 빠진 입력" line.
+fn input_words(input: &str) -> &str {
+    match input {
+        "financials" => "재무제표",
+        "coverage" => "증권사 투자의견 원장",
+        "turnover" => "core 스크린 거래대금",
+        "buybacks" => "자사주 취득 공시",
+        "insider" => "내부자 소유 보고",
+        "flows" => "투자자별 순매수",
+        "earnings" => "실적 발표·컨센서스",
+        "bars.d1" => "완료 일봉",
+        other => other,
+    }
+}
+
+/// The groups `code` stands in: 꿀종목 (① and ③ met, or two conditions met),
+/// 실적·재무 우량 (①), 촉매 발생 (③, with the kinds met), 팩터 상위 (factor
+/// rank ≤ [`FACTOR_TOP`] without [`SCALE_SUSPECT`]).
+fn groups_of(evaluation: Option<&Evaluation>, core: Option<&Value>) -> (Vec<&'static str>, Vec<&'static str>) {
+    let mut groups = Vec::new();
+    let mut kinds = Vec::new();
+    if let Some(e) = evaluation {
+        let quality = e.quality_condition.verdict == Verdict::Met;
+        let catalyst = e.catalyst.verdict == Verdict::Met;
+        if (quality && catalyst) || e.met >= 2 {
+            groups.push("HIDDEN_GEM");
+        }
+        if quality {
+            groups.push("QUALITY");
+        }
+        if catalyst {
+            groups.push("CATALYST");
+            kinds = e
+                .catalyst
+                .parts
+                .iter()
+                .filter(|p| p.verdict == Verdict::Met)
+                .filter_map(|p| catalyst_kind(&p.id))
+                .collect();
+        }
+    }
+    if let Some(row) = core {
+        let top = row["position"].as_i64().is_some_and(|p| p <= FACTOR_TOP);
+        let suspect = row["flags"]
+            .as_array()
+            .is_some_and(|flags| flags.iter().any(|f| f == SCALE_SUSPECT));
+        if top && !suspect {
+            groups.push("FACTOR_TOP");
+        }
+    }
+    (groups, kinds)
+}
+
+/// The inputs an undecided instrument is missing: those of its unknown parts
+/// (a part naming none counts under its own words).
+fn missing_inputs(e: &Evaluation) -> BTreeSet<String> {
+    [&e.quality_condition, &e.neglect, &e.catalyst, &e.chart]
+        .into_iter()
+        .filter(|r| r.verdict == Verdict::Unknown)
+        .flat_map(|r: &Reading| r.parts.iter().filter(|p| p.verdict == Verdict::Unknown))
+        .flat_map(|p| {
+            if p.inputs.is_empty() {
+                vec![p.part.clone()]
+            } else {
+                p.inputs.clone()
+            }
+        })
+        .collect()
+}
+
+/// A condition on a row: a met one with every part that meets it (the
+/// evidence), any other with its verdict and its open or failing parts' lines.
+fn row_condition(judged: &super::hidden_gem::Judged<'_>, code: &str, reading: &Reading) -> Value {
+    let mut out = judged.condition(code, reading);
+    if let Some(parts) = out.get_mut("parts").and_then(Value::as_array_mut) {
+        if reading.verdict == Verdict::Met {
+            parts.retain(|p| p["verdict"] == "MET");
+        } else {
+            parts.retain(|p| p["verdict"] != "MET");
+        }
+    }
+    out
+}
+
+/// The factor screen's cell of a row: rank, score and the producer's raw
+/// values (axis values and percentiles in full for a 팩터 상위 row).
+fn factor_cell(row: &Value, market: &str, trading_date: &Value, full: bool) -> Value {
+    let pick = |key: &str| row.get(key).cloned().unwrap_or(Value::Null);
+    let mut cell = json!({
+        "position": pick("position"),
+        "composite_score": number(row.get("composite_score")),
+        "trading_date": trading_date,
+        "flags": str_list(row.get("flags")),
+        "close": number(row.get("close")),
+        "close_date": pick("close_date"),
+        "fiscal_period_end": pick("fiscal_period_end"),
+    });
+    if market == "US" {
+        cell["market_cap_usd"] = number(row.get("market_cap_usd"));
+        cell["median_dollar_volume_usd"] = number(row.get("median_dollar_volume_usd"));
+    } else {
+        cell["market_cap_100m"] = number(row.get("market_cap_100m"));
+        cell["median_turnover_krw"] = number(row.get("median_turnover_krw"));
+    }
+    if full {
+        cell["family_scores"] = pick("family_scores");
+        cell["axis_values"] = pick("axis_values");
+        cell["axis_percentiles"] = pick("axis_percentiles");
+        cell["blank_reasons"] = str_list(row.get("blank_reasons"));
+        reason_factor_row(&mut cell, market);
+    }
+    blank::reason_nulls(&mut cell, |key| {
+        blank::unjudgeable(
+            format!("core 스크린 행에 {key} 값 없음"),
+            "core 스크린 행",
+            "값 없음",
+        )
+    });
+    cell
+}
+
+/// `ui.screener.v1` `markets.<M>.discover` — the 종목 발굴 table (module doc
+/// of `hidden_gem.rs`, FIX-1021 B5): the latest HIDDEN_GEM snapshot as the
+/// kernel judges it (④ from the batch) joined with **every** row of the latest
+/// core screen. A row = an instrument standing in at least one group
+/// ([`GROUPS`]), with its evidence; an instrument in none whose conditions are
+/// not all decided is counted, not listed — `undecided` names the input most
+/// of them miss. Nothing here scores or grades: the grade is the kernel's.
+fn discover_block(view: &View<'_>, files: &DiscoverFiles, market: &str) -> (Value, Value) {
+    let now_us = view.context().now_us;
+    let latest = files.core(market);
+    let core = latest.summary.as_ref();
+    let core_rows: BTreeMap<String, &Value> = core
+        .and_then(|summary| summary["rows"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["symbol"].as_str().map(|s| (s.to_string(), row)))
+        .collect();
+    let extra: BTreeSet<String> = core_rows.keys().cloned().collect();
+    let judged = match &files.acc {
+        Some(book) => super::hidden_gem::judge(book, &files.charts, market, now_us, &extra),
+        None => Err("꿀종목 입력 폴더를 아직 읽지 않음".to_string()),
+    };
+    let core_reason = latest.reason.clone().unwrap_or_else(|| CORE_MISSING.to_string());
+    if core.is_none()
+        && let Err(reason) = &judged
+    {
+        return (Value::Null, json!(format!("{reason} · {core_reason}")));
+    }
+    let trading_date = core.map_or(Value::Null, |summary| summary["trading_date"].clone());
+    let codes: BTreeSet<String> = match &judged {
+        Ok(j) => j.evaluations.keys().cloned().collect(),
+        Err(_) => extra.clone(),
+    };
+    let mut group_counts: BTreeMap<&str, u64> = GROUPS.iter().map(|g| (*g, 0)).collect();
+    let mut grades: BTreeMap<&str, u64> = [("A", 0), ("B", 0), ("C", 0)].into_iter().collect();
+    let mut undecided = 0_u64;
+    let mut decided_none = 0_u64;
+    let mut missing: BTreeMap<String, u64> = BTreeMap::new();
+    let mut rows: Vec<((usize, u8, i64), String, Value)> = Vec::new();
+    for code in &codes {
+        let evaluation = judged.as_ref().ok().and_then(|j| j.evaluations.get(code));
+        let core_row = core_rows.get(code).copied();
+        if let Some(grade) = evaluation.and_then(|e| e.grade) {
+            *grades.entry(grade.code()).or_default() += 1;
+        }
+        let (groups, kinds) = groups_of(evaluation, core_row);
+        if groups.is_empty() {
+            match evaluation {
+                Some(e) if e.unknown > 0 => {
+                    undecided += 1;
+                    for input in missing_inputs(e) {
+                        *missing.entry(input).or_default() += 1;
+                    }
+                }
+                None => undecided += 1,
+                Some(_) => decided_none += 1,
+            }
+            continue;
+        }
+        for group in &groups {
+            *group_counts.entry(*group).or_default() += 1;
+        }
+        let factor_top = groups.contains(&"FACTOR_TOP");
+        let (name, name_why) = view.name(
+            Some(market),
+            Some(code.as_str()),
+            core_row.and_then(|row| row.get("producer_name")),
+        );
+        let mut row = json!({
+            "code": code,
+            "name": name,
+            "sector": core_row.map_or(Value::Null, |row| row["sector"].clone()),
+            "groups": groups,
+            "catalyst_kinds": kinds,
+            "grade": evaluation.and_then(|e| e.grade).map(|g| g.code()),
+            "met": evaluation.map(|e| e.met),
+            "unknown": evaluation.map(|e| e.unknown),
+            "conditions": Value::Null,
+            "factor": core_row.map_or(Value::Null, |row| {
+                factor_cell(row, market, &trading_date, factor_top)
+            }),
+        });
+        if let (Ok(j), Some(e)) = (&judged, evaluation) {
+            row["conditions"] = json!({
+                "quality": row_condition(j, code, &e.quality_condition),
+                "neglect": row_condition(j, code, &e.neglect),
+                "catalyst": row_condition(j, code, &e.catalyst),
+                "chart": row_condition(j, code, &e.chart),
+            });
+        }
+        let unknown = evaluation.map_or(4, |e| e.unknown);
+        let judged_reason = judged.as_ref().err().cloned();
+        blank::reason_nulls(&mut row, |key| match key {
+            // `Evaluation::grade`: set only when no open condition can change it.
+            "grade" => blank::unjudgeable(
+                format!("등급 미정 — 판정 안 된 조건 {unknown}개가 등급을 바꿀 수 있음"),
+                "꿀종목 조건 판정(품질·소외·촉매·차트)",
+                "조건 미판정",
+            ),
+            "met" | "unknown" | "conditions" => blank::unjudgeable(
+                judged_reason
+                    .clone()
+                    .unwrap_or_else(|| "꿀종목 입력 스냅샷 없음".to_string()),
+                "꿀종목 입력 스냅샷",
+                "스냅샷 없음",
+            ),
+            "sector" if core_row.is_some() => blank::unjudgeable(
+                "core 스크린 행에 업종 없음",
+                "core 스크린 행 sector",
+                "값 없음",
+            ),
+            "factor" | "sector" => blank::unjudgeable(
+                match core {
+                    Some(_) => format!(
+                        "core 스크린 {} 순위 행에 없음(스크린 제외 종목)",
+                        trading_date.as_str().unwrap_or("?")
+                    ),
+                    None => core_reason.clone(),
+                },
+                "core 스크린 행",
+                "행 없음",
+            ),
+            _ => blank::unjudgeable(
+                name_why
+                    .clone()
+                    .unwrap_or_else(|| "종목 이름을 찾지 못함".to_string()),
+                "종목 사전",
+                "이름 없음",
+            ),
+        });
+        let order = (
+            usize::MAX - groups.len(),
+            u8::MAX - evaluation.map_or(0, |e| e.met),
+            core_row
+                .and_then(|row| row["position"].as_i64())
+                .unwrap_or(i64::MAX),
+        );
+        rows.push((order, code.clone(), row));
+    }
+    rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let top = missing
+        .iter()
+        .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
+        .map(|(input, count)| (input.clone(), *count));
+    let line = match &top {
+        Some((input, count)) => format!(
+            "판정 불가 {undecided} — 가장 많이 빠진 입력 {}({count})",
+            input_words(input)
+        ),
+        None => format!("판정 불가 {undecided}"),
+    };
+    let mut reasons = Reasons::default();
+    let mut block = json!({
+        "hidden_gem": judged.as_ref().map_or(Value::Null, |j| j.head()),
+        "core_screen": core.map_or(Value::Null, |summary| json!({
+            "trading_date": summary.get("trading_date"),
+            "generated_at": time(summary.get("generated_at_utc"), "generated_at_utc", &mut reasons),
+            "universe_count": summary.get("universe_count"),
+            "ranked_count": summary.get("ranked_count"),
+            "weights": summary.get("weights"),
+            "design_weight_covered": summary.get("design_weight_covered"),
+            "missing_design_axes": summary.get("missing_design_axes"),
+            "exclusion_top": summary.get("exclusion_top"),
+            "file": latest.path,
+        })),
+        "chart_batch": super::hidden_gem::chart_head(&files.charts, market_of(market)),
+        "factor_top": FACTOR_TOP,
+        "sources": judged.as_ref().map_or(Value::Array(Vec::new()), |j| j.sources()),
+        "unsupported": judged.as_ref().map_or(json!({}), |j| j.unsupported()),
+        "refused_files": files
+            .acc
+            .as_ref()
+            .map_or(Value::Array(Vec::new()), |book| super::hidden_gem::refused(book, market)),
+        "counts": {
+            "listed": codes.len(),
+            "rows": rows.len(),
+            "groups": group_counts,
+            "grades": grades,
+            "decided_none": decided_none,
+        },
+        "undecided": undecided_block(undecided, top.as_ref(), line),
+        "rows": rows.into_iter().map(|(_, _, row)| row).collect::<Vec<_>>(),
+    });
+    let snapshot_reason = judged.as_ref().err().cloned();
+    blank::reason_nulls(&mut block, |key| match key {
+        "hidden_gem" => blank::unjudgeable(
+            snapshot_reason
+                .clone()
+                .unwrap_or_else(|| "꿀종목 입력 스냅샷 없음".to_string()),
+            "꿀종목 입력 스냅샷",
+            "스냅샷 없음",
+        ),
+        _ => blank::unjudgeable(core_reason.clone(), "core 스크린", "스크린 없음"),
+    });
+    if let Some(head) = block.get_mut("core_screen").filter(|head| head.is_object()) {
+        blank::reason_nulls(head, |key| {
+            blank::unjudgeable(
+                format!("core 스크린 머리에 {key} 없음"),
+                "core 스크린 머리",
+                "값 없음",
+            )
+        });
+        head["blank_reason"] = reasons.value();
+    }
+    (block, Value::Null)
+}
+
+/// The undecided instruments' count and the input most of them miss, with
+/// the one line the screen shows (computed here — the screen invents none).
+fn undecided_block(count: u64, top: Option<&(String, u64)>, line: String) -> Value {
+    let mut out = json!({
+        "count": count,
+        "top_input": top.map(|(input, _)| input.clone()),
+        "top_input_words": top.map(|(input, _)| input_words(input).to_string()),
+        "top_input_count": top.map_or(0, |(_, n)| *n),
+        "line": line,
+    });
+    blank::reason_nulls(&mut out, |_| {
+        blank::not_applicable("판정 불가 종목 없음 — 빠진 입력 없음")
+    });
+    out
+}
+
+/// `ui.screener.v1` — each market's tag-edge summary (significant tags only —
+/// the verification body is 복기·검증 R2) and its 종목 발굴 table
+/// ([`discover_block`]: 꿀종목 and the factor screen in one, FIX-1021 B5).
 pub fn screener(view: &View<'_>, files: &DiscoverFiles) -> ModelOutput {
     let mut markets = Map::new();
     for market in runtime::MARKETS {
         let (edge, edge_reason) = edge_block(files, market);
-        let (factor, factor_reason) = factor_block(view, files, market);
-        let (hidden_gem, hidden_gem_reason) = match &files.acc {
-            Some(book) => super::hidden_gem::block(view, book, market),
-            None => (Value::Null, json!("꿀종목 입력 폴더를 아직 읽지 않음")),
-        };
+        let (discover, discover_reason) = discover_block(view, files, market);
         markets.insert(
             market.to_string(),
             json!({
                 "tag_edge": edge,
                 "tag_edge_blank_reason": edge_reason,
-                "factor_screen": factor,
-                "factor_screen_blank_reason": factor_reason,
-                "hidden_gem": hidden_gem,
-                "hidden_gem_blank_reason": hidden_gem_reason,
+                "discover": discover,
+                "discover_blank_reason": discover_reason,
             }),
         );
     }
