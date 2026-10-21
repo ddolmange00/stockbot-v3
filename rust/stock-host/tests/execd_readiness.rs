@@ -10,7 +10,9 @@
 //!   (the full-board cutover of 2026-09-27 wrote one per 50 ms step).
 
 use stock_host::execution::BookReconcile;
-use stock_host::execution::driver::{DriverReport, RECONCILE_VALIDITY_NS, ReconcileRefusal};
+use stock_host::execution::driver::{
+    DriverReport, PaperTickReport, RECONCILE_VALIDITY_NS, ReconcileRefusal,
+};
 use stock_host::service::{HostError, Time};
 use stock_host::shadow_config::{EXECD_SUMMARY_INTERVAL_NS, ExecdLog, VenueReadiness};
 use stock_runtime::lifecycle::{ConditionStatement, ConditionStatus, ReadyCondition as C};
@@ -164,6 +166,49 @@ fn a_lasting_backlog_is_one_line_when_it_sets_in_and_a_summary_a_minute() {
         "the window closes on the first step a minute after it opened"
     );
     assert_eq!(summary["window"]["reconcile_deferred_max"], 2_975);
+}
+
+/// 2026-10-21: the first paper order's notices produced no fill, and the
+/// paper venue's own account of that tick (a notice it could not use, an
+/// event it refused) never reached the log, because only drives, fills and
+/// refused drives made a tick line. A paper venue that acted now does;
+/// waiting for a row does not.
+#[test]
+fn a_paper_venue_that_acted_is_logged_and_one_that_waits_is_not() {
+    let mut log = ExecdLog::new();
+    let waiting = DriverReport {
+        paper: vec![PaperTickReport {
+            account_id: "KR-PAPER-1".into(),
+            rows_waiting: 1,
+            unknown_pending: 1,
+            ..PaperTickReport::default()
+        }],
+        ..DriverReport::default()
+    };
+    assert!(log.step(&waiting, at(0)).unwrap().is_empty());
+    let unusable = DriverReport {
+        paper: vec![PaperTickReport {
+            account_id: "KR-PAPER-1".into(),
+            anomalies: vec!["a fill notice of paper-1 states side \"01\"".into()],
+            ..PaperTickReport::default()
+        }],
+        ..DriverReport::default()
+    };
+    let lines = log.step(&unusable, at(1)).unwrap();
+    assert_eq!(events(&lines), vec!["SHADOW_EXECD_TICK"]);
+    assert!(lines[0].contains("states side"), "{lines:?}");
+    let restated = DriverReport {
+        paper: vec![PaperTickReport {
+            account_id: "KR-PAPER-1".into(),
+            rows_resolved: 1,
+            ..PaperTickReport::default()
+        }],
+        ..DriverReport::default()
+    };
+    assert_eq!(
+        events(&log.step(&restated, at(2)).unwrap()),
+        vec!["SHADOW_EXECD_TICK"]
+    );
 }
 
 #[test]
