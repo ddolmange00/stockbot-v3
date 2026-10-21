@@ -16,6 +16,7 @@
    */
   import { NO_REASON, reasonText } from '../../../blank';
   import { demandTopics, desk, requestRotation } from '../../../data/client.svelte';
+  import { dayChanges } from '../dayChange';
   import type { AtlasMarket, MarketMapData, SectorGraphData } from '../../../data/atlas';
   import type { RotationData, RotationRequest } from '../../../data/atlasRotation';
   import { fundPositioning } from '../../../data/fundPositioning.svelte';
@@ -84,11 +85,14 @@
   const market = $derived(atlasSelection.market);
   const graphTopic = $derived<AtlasTopicId>(market === 'KR' ? 'atlasGraphKr' : 'atlasGraphUs');
   const mapTopic = $derived<AtlasTopicId>(market === 'KR' ? 'atlasMapKr' : 'atlasMapUs');
-  $effect(() => demandTopics('atlas-flow', [graphTopic, mapTopic]));
+  const intradayTopic = $derived<AtlasTopicId>(market === 'KR' ? 'atlasIntradayKr' : 'atlasIntradayUs');
+  $effect(() => demandTopics('atlas-flow', [graphTopic, mapTopic, intradayTopic]));
   const gState = $derived(market === 'KR' ? desk.atlasGraphKr : desk.atlasGraphUs);
   const mState = $derived(market === 'KR' ? desk.atlasMapKr : desk.atlasMapUs);
   const doc = $derived<SectorGraphData | null>(gState.env?.data ?? null);
   const map = $derived<MarketMapData | null>(mState.env?.data ?? null);
+  /** 종목 등락(장중 스윕 LIVE = 오늘 · 아니면 지난 세션 종가, 한 갈래만 — dayChange.ts). 순위표 종목 행의 작은 줄에. */
+  const changes = $derived(map ? dayChanges(map, (market === 'KR' ? desk.atlasIntradayKr : desk.atlasIntradayUs).env?.data ?? null) : null);
 
   // 주소로 온 자리(/brief/map/:market(/:이름)?view=flow — 브리핑 섹터 구역·섹터 퀵, §5.7.2 · 옛 /brief/flow · /atlas/map/:market) → 한 번 맡긴다.
   let lastEntry = '';
@@ -685,7 +689,7 @@
       </section>
 
       <aside class="ladder-col">
-        <Ladder {view} items={sorted} {axes} window={win} sel={flowState.sel} sort={flowState.sort} mcapUnit={doc.mcap_unit} {botCodes} {sectorName} spansOnly={flowState.spansOnly} onsort={(s) => (flowState.sort = s)} onselect={select} ondive={dive} onspans={(on) => (flowState.spansOnly = on)} />
+        <Ladder {view} items={sorted} {axes} window={win} sel={flowState.sel} sort={flowState.sort} mcapUnit={doc.mcap_unit} {botCodes} {changes} {sectorName} spansOnly={flowState.spansOnly} onsort={(s) => (flowState.sort = s)} onselect={select} ondive={dive} onspans={(on) => (flowState.spansOnly = on)} />
       </aside>
     </div>
 

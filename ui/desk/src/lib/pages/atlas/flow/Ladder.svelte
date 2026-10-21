@@ -6,6 +6,9 @@
    * 걸친 종목' 보기를 이 열로 옮겼다(걸친 종목이 없는 단계면 열도 거르개도 없다).
    */
   import { mcapText } from '../view';
+  import { bpPct, type DayChanges } from '../dayChange';
+  import { kstStamp } from '../../../format';
+  import { now } from '../../../now.svelte';
   import { axisWords, coordBlank, coords, coordText, quadrantAt, quadrantWords, shareText, streakAt, type Axes, type FlowItem, type LevelView, type SortKey } from './model';
 
   let {
@@ -17,6 +20,7 @@
     sort,
     mcapUnit,
     botCodes,
+    changes,
     sectorName,
     spansOnly,
     onsort,
@@ -32,6 +36,8 @@
     sort: SortKey;
     mcapUnit: string;
     botCodes: ReadonlySet<string>;
+    /** 종목 등락(서버 값, 한 갈래 — dayChange.ts) — 없으면 null(지도 응답 전). */
+    changes: DayChanges | null;
     /** 섹터 id → 이름(서버 `sectors`). */
     sectorName: (id: string) => string;
     spansOnly: boolean;
@@ -47,6 +53,16 @@
   const shown = $derived(withSpans && spansOnly ? items.filter((it) => it.spans.length > 0) : items);
 
   const KIND = { MARKET: '섹터', SECTOR: '분야', FIELD: '종목' } as const;
+
+  /** 종목 행의 등락 한 토막 — 오늘(장중 스윕) 또는 지난 세션 종가(날짜), 값 없으면 없음. 기준·규칙은 툴팁. */
+  function move(code: string | null): { text: string; tone: string; tip: string } | null {
+    if (code === null || changes === null) return null;
+    const bp = changes.bp.get(code);
+    if (bp === undefined) return null;
+    const date = changes.date.get(code);
+    const when = changes.basis === 'LIVE' ? `오늘${changes.asOf ? ` · 스윕 ${kstStamp(changes.asOf, now.ms)}` : ''}` : `종가${date ? ` ${date}` : ''}`;
+    return { text: `${changes.basis === 'LIVE' ? '오늘' : '지난 세션'} ${bpPct(bp)}`, tone: bp > 0 ? 'up' : bp < 0 ? 'down' : 'flat', tip: `${when} — ${changes.rule}` };
+  }
   const words = $derived(axisWords(axes));
   const tone = (v: number | null) => (v === null ? 'none' : v > 0.0049 ? 'up' : v < -0.0049 ? 'down' : 'flat');
 
@@ -86,13 +102,14 @@
       {@const c = coords(it, axes)}
       {@const q = quadrantAt(it, axes)}
       {@const n = streakAt(it, axes)}
+      {@const mv = it.kind === 'INSTRUMENT' ? move(it.code) : null}
       <li data-key={it.key} aria-current={it.key === sel}>
         <button type="button" class="row" class:spans={withSpans} onclick={() => onselect(it.key)}>
           <span class="rk tnum">{i + 1}</span>
           <span class="nm">
             <b>{it.name}</b>
             <small>
-              {#if it.code}<span class="mono">{it.code}</span> · {/if}{it.shareBp !== null ? `비중 ${shareText(it.shareBp)}` : (mcapText(it.mcap, mcapUnit) ?? '시총 없음')}{it.count !== null ? ` · ${it.count.toLocaleString('ko-KR')}종목` : ''}{it.code && botCodes.has(it.code) ? ' · 후보·보유' : ''}
+              {#if it.code}<span class="mono">{it.code}</span> · {/if}{it.shareBp !== null ? `비중 ${shareText(it.shareBp)}` : (mcapText(it.mcap, mcapUnit) ?? '시총 없음')}{it.count !== null ? ` · ${it.count.toLocaleString('ko-KR')}종목` : ''}{it.code && botCodes.has(it.code) ? ' · 후보·보유' : ''}{#if mv} · <span class="mv tone-{mv.tone}" title={mv.tip}>{mv.text}</span>{/if}
             </small>
           </span>
           <span class="v tnum tone-{tone(c.x)}" title={coordBlank(it, axes, 'x') ?? undefined}>{coordText(c.x, axes) ?? '—'}</span>

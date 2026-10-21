@@ -1,17 +1,18 @@
 <script lang="ts">
   /**
    * P-07 섹터 퀵 모달(§6 — 가운데 720px · 폰 전체 시트). ui.sector_flow.v1 의 구획마다 상태 칩 + 기준일 + 낡으면 흐리게(§4.6):
-   * 국장 = 강도(`kr_rs` — RS·순위·시총가중 수익률 vs 시장·구성 종목 수·생산자 선도/부진 표지) · 수급(`sector_flows` 의 같은 섹터 행 —
-   * 키 이름표 사전(원 키는 툴팁), 금액 단위는 서버 `source_unit` 원문, coverage 만 백분율) · 분석(`analysis` — 상태 · 가격/수급 기준일 ·
-   * 생산자 결합 거부 사유 원문 · 그 섹터 행의 signal 코드 · direction 라벨 · 수치 — 규칙 문장은 서버가 싣지 않는다). 미장 = 섹터 ETF 행
-   * (실시간/일간 축을 섞지 않음) · 투자자 수급 미지원. 행 값은 구조 렌더러(ValueView)로 — 원문 JSON 문자열로 찍지 않는다.
-   * 구성 종목 상·하위 5 와 관련 이벤트 3 은 계약 공백(D9) — 상·하위는 전 종목 오늘 등락 생산자가 없고(§21 day_change), 사건 행에는
-   * 섹터 귀속이 없다. 구성 종목 명단 자체는 [지도에서 보기](§21 업종 멤버).
+   * 국장 = 수급(`sector_flows` 의 같은 섹터 행 — 키 이름표 사전(원 키는 툴팁), 금액 단위는 서버 `source_unit` 원문, coverage 만
+   * 백분율). 옛 강도(`kr_rs`)·분석(`analysis`) 칸은 퇴역 생산자와 함께 지웠다(FIX-1021 B6). 미장 = 섹터 ETF 행(실시간/일간 축을 섞지
+   * 않음) · 투자자 수급 미지원. 행 값은 구조 렌더러(ValueView)로 — 원문 JSON 문자열로 찍지 않는다.
+   * 국장 구성 종목 상승·하락 상위 5 = 시장 지도(`ui.market_map.v1`)에서 이름이 같은 업종(보드별 같은 이름이면 모두)의 종목 등락 —
+   * 장중 스윕이 LIVE 면 오늘 등락, 아니면 지난 완료 세션 종가 등락(한 목록에 섞지 않음, pages/atlas/dayChange.ts). 미장은 섹터 ETF →
+   * 지도 섹터 매핑이 없어 공백. 관련 이벤트 3 은 계약 공백 — 사건 행에 섹터 귀속이 없다.
    * 부제는 시장·섹터만 — 한 구획의 상태가 모달 전체의 상태처럼 보이지 않게 한다.
    * 펀드 · ETF 분기 포지셔닝(N-PORT, plan/UI.md §26.5) = 흐름 지도 섹터 상세와 같은 칸 · 같은 응답 — 미장은 섹터 ETF 행의 서버 `atlas_sector`
    * (선언 매핑 fund_sectors)로 그 섹터를 찾는다(화면이 ETF → 섹터를 짐작하지 않음). 국장은 생산 전 공백.
    */
   import type { Row, SectionState } from '../../data/briefing';
+  import { bpPct, dayChanges, sectorMovers } from '../../pages/atlas/dayChange';
   import { demandTopics, desk, retryTopic } from '../../data/client.svelte';
   import { currentError } from '../../data/protocol';
   import { kstStamp } from '../../format';
@@ -35,12 +36,30 @@
   let { entry, market, sector }: { entry: OverlayEntry; market: string; sector: string } = $props();
 
   // 브리핑 밖(지도·종목분석)에서 열려도 값이 오도록 열려 있는 동안 요구한다.
-  $effect(() => demandTopics(`p07-${entry.id}`, ['sectorFlow']));
+  $effect(() => demandTopics(`p07-${entry.id}`, market === 'KR' ? ['sectorFlow', 'atlasMapKr', 'atlasIntradayKr'] : ['sectorFlow']));
 
   const topic = $derived(desk.sectorFlow);
   const data = $derived(topic.env?.data ?? null);
   const error = $derived(currentError(topic));
-  const kr = $derived(market === 'KR' && data ? (data.kr_rs.sectors?.find((s) => s.sector === sector) ?? null) : null);
+  /** 국장 상승·하락 상위 5 — 지도에서 이름(또는 업종코드)이 같은 업종 전부의 구성 종목. */
+  const movers = $derived.by(() => {
+    const map = market === 'KR' ? (desk.atlasMapKr.env?.data ?? null) : null;
+    if (map === null) return null;
+    const ch = dayChanges(map, desk.atlasIntradayKr.env?.data ?? null);
+    const hits = map.sectors.map((g, i) => ({ g, i })).filter(({ g }) => g.name === sector || g.code === sector);
+    const parts = hits.map(({ i }) => sectorMovers(map, i, ch, 5));
+    const all = parts.flatMap((p) => [...p.up, ...p.down]);
+    return {
+      ch,
+      found: hits.length > 0,
+      up: [...all].filter((r) => r.bp > 0).sort((a, b) => b.bp - a.bp).slice(0, 5),
+      down: [...all].filter((r) => r.bp < 0).sort((a, b) => a.bp - b.bp).slice(0, 5),
+      members: parts.reduce((n, p) => n + p.members, 0),
+      known: parts.reduce((n, p) => n + p.known, 0),
+      dates: [...new Set(parts.flatMap((p) => p.dates))].sort().reverse(),
+    };
+  });
+  const moversError = $derived(market === 'KR' ? currentError(desk.atlasMapKr) : null);
   /**
    * 같은 이름의 수급 행 전부 — KIS 업종코드는 보드마다 따로라(코스피 0013 · 코스닥 1028 '전기·전자') 한 이름이 두 행일 수 있다.
    * 첫 행만 고르지 않고 모두 보이며, 보드는 생산자 `board` 원문으로만 가른다(코드 앞자리로 추정하지 않음 — 없으면 "보드 미표기").
@@ -54,12 +73,6 @@
     const why = textField(r, 'board_blank_reason');
     return { board: '보드 미표기', code, tip: why ?? '생산자 행에 board 없음(이전 스냅샷)' };
   }
-  /** 분석 행(형식 미정) 중 같은 섹터 — `sector` 문자열이 같은 객체만. */
-  const krAnalysis = $derived.by(() => {
-    if (market !== 'KR' || !data?.analysis.rows) return null;
-    const hit = data.analysis.rows.find((r) => r !== null && typeof r === 'object' && !Array.isArray(r) && (r as Record<string, unknown>).sector === sector);
-    return (hit as Record<string, unknown> | undefined) ?? null;
-  });
   /** 미장 — 실시간 축에 있으면 그 행, 없으면 일간 축의 행(두 축을 섞지 않고 어느 축인지 함께 적는다). */
   const us = $derived.by(() => {
     if (market !== 'US' || !data) return null;
@@ -87,7 +100,6 @@
 
   /** §4.6 — STALE 구획의 값은 흐리게 유지(0·빈칸으로 바꾸지 않음). */
   const stale = (s: SectionState | null) => s?.health === 'STALE';
-  const pctText = (v: number | null) => (v === null ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(2)}%`);
 
   /** 흐름 지도(§5.7.2)로 — 국장은 섹터 이름이 지도 분야·섹터 이름과 글자가 같으면 그 단계로 연다(짐작해 잇지 않음). */
   function openMap() {
@@ -109,29 +121,9 @@
       {#if error}
         <ErrorState {error} retryAt={topic.kind === 'error' ? topic.retryAt : null} pending={topic.kind === 'loading'} onretry={() => retryTopic('sectorFlow')} />
       {:else}
-        <SkKeyValues labels={['RS', '순위', '시총가중 수익률', '시장 수익률', '구성 종목 수', '선도·부진']} />
+        <SkKeyValues labels={['수급', '기준일', '업종코드']} />
       {/if}
     {:else if market === 'KR'}
-      <section aria-labelledby="sm-{entry.id}-rs">
-        <h3 id="sm-{entry.id}-rs">강도</h3>
-        <StateLine state={data.kr_rs.state} date={data.kr_rs.ref_date ? `기준일 ${data.kr_rs.ref_date}` : null} />
-        {#if data.kr_rs.sectors === null}
-          <Blank reason={data.kr_rs.state.blank_reason ?? data.kr_rs.blank_reason} compact />
-        {:else if kr}
-          <dl class="kv" class:dim={stale(data.kr_rs.state)}>
-            <div><dt>RS</dt><dd class="tnum">{kr.rs_pct === null ? '—' : kr.rs_pct.toFixed(2)}</dd></div>
-            <div><dt>순위</dt><dd class="tnum">{kr.rank ?? '—'}{kr.rank !== null ? ` / ${data.kr_rs.sectors.length}` : ''}</dd></div>
-            <div><dt>시총가중 수익률</dt><dd class="tnum">{pctText(kr.cap_weighted_return_pct)}</dd></div>
-            <div><dt>시장 수익률</dt><dd class="tnum">{pctText(kr.market_return_pct)}</dd></div>
-            <div><dt>구성 종목 수</dt><dd class="tnum">{kr.member_count ?? '—'}</dd></div>
-            <!-- 생산자 표지(is_leading · is_lagging)만 옮긴다 — 둘 다 아니면 표지 없음("—"), 화면이 판정을 만들지 않는다. -->
-            <div><dt>선도·부진</dt><dd>{kr.is_leading ? '선도' : kr.is_lagging ? '부진' : '—'}</dd></div>
-          </dl>
-        {:else}
-          <p class="dim">kr_rs {data.kr_rs.sectors.length}섹터 중 이 섹터 없음({sector})</p>
-        {/if}
-      </section>
-
       <section aria-labelledby="sm-{entry.id}-flow">
         <h3 id="sm-{entry.id}-flow">수급</h3>
         <StateLine
@@ -159,29 +151,6 @@
         <RowDefects defects={data.row_defects} cuts={data.list_cuts} prefixes={['$.data.sector_flows']} />
       </section>
 
-      <section aria-labelledby="sm-{entry.id}-an">
-        <h3 id="sm-{entry.id}-an">분석 · analysis</h3>
-        <StateLine
-          state={data.analysis.state}
-          date={[data.analysis.price_date ? `가격 ${data.analysis.price_date}` : null, data.analysis.flow_date ? `수급 ${data.analysis.flow_date}` : null]
-            .filter(Boolean)
-            .join(' · ') || null}
-        />
-        <!-- 생산자가 결합을 거부한 사유(날짜 불일치 등)는 원문 그대로 — 상태 줄이 이미 사유를 싣고 있으면(정상 아님) 다시 적지 않는다. -->
-        {#if data.analysis.state.blank_reason && data.analysis.state.health === 'LIVE'}<Blank reason={data.analysis.state.blank_reason} compact />{/if}
-        {#if krAnalysis}
-          <!-- 그 섹터 행 = signal 코드 · direction 라벨 · 수치(생산자 원문, 규칙 문장 없음). -->
-          <div class:faded={stale(data.analysis.state)}>
-            <dl class="kv">
-              {#if textField(krAnalysis, 'signal') !== null}<div><dt>signal</dt><dd class="mono">{textField(krAnalysis, 'signal')}</dd></div>{/if}
-              {#if textField(krAnalysis, 'direction') !== null}<div><dt>direction</dt><dd>{textField(krAnalysis, 'direction')}</dd></div>{/if}
-            </dl>
-            <ValueView value={Object.fromEntries(Object.entries(krAnalysis).filter(([k]) => k !== 'signal' && k !== 'direction' && k !== 'sector'))} />
-          </div>
-        {:else if data.analysis.rows !== null}
-          <p class="dim">analysis {data.analysis.rows.length}행 중 이 섹터 행 없음</p>
-        {/if}
-      </section>
     {:else}
       <section aria-labelledby="sm-{entry.id}-us">
         <h3 id="sm-{entry.id}-us">섹터 ETF{us ? ` · ${us.axis}` : ''}</h3>
@@ -218,10 +187,45 @@
       {/if}
     </section>
 
-    <section aria-labelledby="sm-{entry.id}-mv">
-      <h3 id="sm-{entry.id}-mv">상승·하락 상위 5</h3>
-      <ContractGap field="구성 종목 상·하위 5" reason="전 종목 오늘 등락 생산자 없음(지도 day_change 공백과 같음) — 구성 종목 명단은 [지도에서 보기]" compact />
-    </section>
+    {#if market === 'KR'}
+      <section aria-labelledby="sm-{entry.id}-mv">
+        <h3 id="sm-{entry.id}-mv">상승·하락 상위 5</h3>
+        {#if movers === null}
+          {#if moversError}
+            <ErrorState error={moversError} retryAt={desk.atlasMapKr.kind === 'error' ? desk.atlasMapKr.retryAt : null} pending={desk.atlasMapKr.kind === 'loading'} onretry={() => retryTopic('atlasMapKr')} />
+          {:else}
+            <SkKeyValues labels={['상승', '하락']} />
+          {/if}
+        {:else if !movers.found}
+          <p class="dim">시장 지도 업종에 '{sector}' 이름이 없음 — 구성 종목은 [지도에서 보기]</p>
+        {:else}
+          <p class="dim" use:tip={movers.ch.rule}>
+            {movers.ch.basis === 'LIVE'
+              ? `오늘 · 장중 스윕${movers.ch.asOf ? ` ${kstStamp(movers.ch.asOf, now.ms)}` : ''}`
+              : `지난 세션 종가 등락${movers.dates.length ? ` · ${movers.dates[0]}${movers.dates.length > 1 ? ` 외 ${movers.dates.length - 1}일` : ''}` : ''}`}
+            · 값 있는 종목 {movers.known}/{movers.members}
+          </p>
+          <div class="movers">
+            {#each [['상승', movers.up], ['하락', movers.down]] as const as [label, rows] (label)}
+              <div>
+                <h4>{label}</h4>
+                {#if rows.length === 0}
+                  <p class="dim">{label} 종목 없음</p>
+                {:else}
+                  <ol>
+                    {#each rows as r (r.code)}
+                      <li><span class="nm">{r.name}</span> <span class="mono dim-code">{r.code}</span> <span class="tnum {r.bp > 0 ? 'up' : 'down'}" title={r.date ? `종가 ${r.date}` : undefined}>{bpPct(r.bp)}</span></li>
+                    {/each}
+                  </ol>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </section>
+    {:else}
+      <ContractGap field="섹터 퀵 › 상승·하락 상위 5(미장)" reason="섹터 ETF → 시장 지도 섹터 매핑이 서버에 없음(atlas_sector 는 펀드 분류)" />
+    {/if}
 
     <section aria-labelledby="sm-{entry.id}-ev">
       <h3 id="sm-{entry.id}-ev">관련 이벤트 3</h3>
@@ -280,37 +284,49 @@
     color: var(--ink3);
   }
 
-  .kv {
+  .movers {
     display: grid;
-    grid-template-columns: max-content minmax(0, 1fr);
-    column-gap: 12px;
-    margin: 0;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 8px 18px;
   }
 
-  .kv div {
-    display: contents;
-  }
-
-  dt,
-  dd {
-    display: flex;
-    align-items: center;
-    min-height: var(--kv-row-h);
-    font-size: var(--fs-13);
-  }
-
-  dt {
+  h4 {
+    font-size: var(--fs-12);
+    font-weight: 500;
     color: var(--ink3);
   }
 
-  dd {
+  ol {
+    display: grid;
+    gap: 2px;
     margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  li {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-height: var(--kv-row-h);
+    font-size: var(--fs-13);
     color: var(--ink);
   }
 
-  /* STALE 구획 — 값은 흐리게 유지(§4.6). */
-  .kv.dim dd {
-    color: var(--ink3);
+  li .nm {
+    min-width: 0;
+  }
+
+  li .tnum {
+    margin-left: auto;
+  }
+
+  .up {
+    color: var(--up);
+  }
+
+  .down {
+    color: var(--down);
   }
 
   .faded {
