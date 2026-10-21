@@ -2087,8 +2087,7 @@ fn broker_cash_carries_the_balances_total_eval() {
     assert_eq!(facts.total_eval.map(|m| m.raw()), Some(100_403_728));
     let line = serde_json::to_value(&cash).unwrap();
     assert_eq!(line["balance"]["total_eval"]["raw"], 100_403_728);
-    let back: stock_host::execution::BrokerCashObservation =
-        serde_json::from_value(line).unwrap();
+    let back: stock_host::execution::BrokerCashObservation = serde_json::from_value(line).unwrap();
     assert_eq!(back, cash, "the frame reads back as sent");
 
     io.healthy(3_000, 48_000_000, 10);

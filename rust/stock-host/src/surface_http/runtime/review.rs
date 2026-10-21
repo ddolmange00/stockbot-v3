@@ -1509,12 +1509,10 @@ pub fn review_for(
     let prices = fill_prices(&tx, &account.account_id).map_err(sql_refused)?;
     let times = fill_instants(&tx, home.execution, &account.account_id, &mut defects)
         .map_err(sql_refused)?;
-    let times_reason = home.execution.is_none().then(|| {
-        format!(
-            "{} 를 읽지 못해 체결 통보 시각 없음",
-            read::EXECUTION_DB
-        )
-    });
+    let times_reason = home
+        .execution
+        .is_none()
+        .then(|| format!("{} 를 읽지 못해 체결 통보 시각 없음", read::EXECUTION_DB));
     let states: BTreeMap<String, Position> = positions_of(&tx, &account.account_id, &mut defects)
         .map_err(sql_refused)?
         .into_iter()

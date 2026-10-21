@@ -938,7 +938,9 @@ pub(crate) fn broker_cash_of(
         (Some(b), None) => unjudgeable(
             format!(
                 "잔고 응답({})의 총평가금액을 execd 가 싣지 않음 — 국장 잔고 tot_evlu_amt 만 읽음(미장 잔고의 총평가 칸은 응답 확인 전)",
-                b.get("source_tr").and_then(Value::as_str).unwrap_or("TR 칸 없음")
+                b.get("source_tr")
+                    .and_then(Value::as_str)
+                    .unwrap_or("TR 칸 없음")
             ),
             &format!("{file} broker_cash.balance"),
             "값 없음",
@@ -1367,12 +1369,10 @@ fn contest_return(
 // ── ui.runtime_paper.v1 ─────────────────────────────────────────────────────
 
 fn paper_gaps() -> Vec<Value> {
-    vec![
-        gap(
-            "broker_holdings",
-            "브로커 잔고의 종목별 보유는 execd 상태 파일에 없음 — 보유는 러너 장부(모의 체결 반영)",
-        ),
-    ]
+    vec![gap(
+        "broker_holdings",
+        "브로커 잔고의 종목별 보유는 execd 상태 파일에 없음 — 보유는 러너 장부(모의 체결 반영)",
+    )]
 }
 
 /// `ui.runtime_paper.v1` of the account `account=` names, read on request.
@@ -2183,7 +2183,10 @@ mod tests {
                 .contains("VTTS3012R"),
             "{cash}"
         );
-        assert!(crate::surface_http::blank::reasonless_nulls(&cash).is_empty(), "{cash}");
+        assert!(
+            crate::surface_http::blank::reasonless_nulls(&cash).is_empty(),
+            "{cash}"
+        );
     }
 
     #[test]
@@ -2195,7 +2198,10 @@ mod tests {
         let live = json!({"market_value": "7490000", "status": "LIVE", "published_at": "p", "blank_reason": null, "lots_without_mark": 0});
         let got = contest_return(&HANTOO_MTB_2026_RULES, &cash, None, &live);
         assert_eq!(got["status"], "LIVE");
-        assert_eq!(got["total_eval"], "99990000", "the broker's total, not 예수금 + 보유 평가");
+        assert_eq!(
+            got["total_eval"], "99990000",
+            "the broker's total, not 예수금 + 보유 평가"
+        );
         assert_eq!(got["return_pct"], "-0.01");
         assert_eq!(got["return_bp"], -1);
         assert_eq!(got["inputs"]["total_eval"]["source_tr"], "VTTC8434R");
