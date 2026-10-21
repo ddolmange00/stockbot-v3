@@ -67,6 +67,7 @@
 
 pub mod auth;
 pub mod collector;
+pub mod commit_lane;
 pub mod config;
 pub mod coverage;
 pub mod credit_balance;
