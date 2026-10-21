@@ -49,9 +49,6 @@ export const SCHEMA = {
   eventRadar: 'ui.event_radar.v1',
   automation: 'ui.automation.v1',
   candidates: 'ui.candidate_row.v1',
-  sessionReportIndex: 'ui.session_report_index.v1',
-  sessionReport: 'ui.session_report.v1',
-  sessionReportFacts: 'ui.session_report_facts.v1',
   marketContext: 'ui.market_context.v1',
   /** T4 세션 칩 — 국장·미장 세션(러너 부팅 거래소 달력, 요청 때 계산 · 가드는 marketSession.ts). */
   marketSession: 'ui.market_session.v1',

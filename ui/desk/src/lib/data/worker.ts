@@ -47,11 +47,7 @@ import {
   parseCalendar,
   parseCandidates,
   parseEventRadar,
-  parseReportFacts,
   parseSectorFlow,
-  parseSessionReport,
-  parseSessionReportIndex,
-  type SessionReportEnvelope,
 } from './briefing';
 import {
   ContractError,
@@ -79,24 +75,18 @@ import {
   TOPIC_IDS,
   WS_PATH,
   backoffDelay,
-  factsPath,
   isRetryableStatus,
   planWsMessage,
-  reportPath,
   type BriefTopicId,
   type DemandTopicId,
   type DictionaryMeta,
-  type FactsOutcome,
-  type FactsRequest,
   type FetchError,
   type FixtureVariant,
   type FromWorker,
-  type ReportOutcome,
   type RelationsOutcome,
   type FieldOutcome,
   type RotationOutcome,
   type FundPositioningOutcome,
-  type ReportRequest,
   type RuntimeOutcome,
   type InstrumentOutcome,
   type DetailOutcome,
@@ -129,7 +119,6 @@ const PARSERS: { [K in TopicId]: (raw: unknown) => TopicEnvelopes[K] } = {
   eventRadar: parseEventRadar,
   automation: parseAutomation,
   candidates: parseCandidates,
-  sessionReports: parseSessionReportIndex,
   marketContext: parseMarketContext,
   macroPanel: parseMacroPanel,
   runtimeAutoKr: parseRuntimeAuto,
@@ -691,11 +680,7 @@ function startPolling(): void {
   }, FALLBACK_POLL_MS);
 }
 
-// ─────────────────────────────── 세션 리포트 본문 · 목록 값 페이지 ───────────────────────────────
-
-/** 주소 → 마지막 본문과 ETag(최근 8건). 리포트 파일은 불변이라 대부분 304. */
-const REPORT_CACHE_LIMIT = 8;
-const reportCache = new Map<string, { env: SessionReportEnvelope; etag: string | null }>();
+// ─────────────────────────────── 한 번 조회(주제가 아닌 요청) ───────────────────────────────
 
 type OneShot<T> = { kind: 'ready'; value: T; etag: string | null } | { kind: 'error'; error: FetchError } | { kind: 'not-modified' };
 
@@ -752,66 +737,6 @@ async function fetchOnceRaw<T>(path: string, parse: (raw: unknown) => T, etag: s
 }
 
 const FIXTURE_NO_GOLDEN = 'FIXTURE 골든 없음';
-
-/** FIXTURE 모드의 한 번 조회(리포트 본문·facts) — 골든이 있으면 같은 가드로 읽고, 없으면 어떤 골든이 있는지 알린다. */
-async function fixtureOnce<T>(
-  path: string,
-  pick: (f: Fixtures) => unknown,
-  parse: (raw: unknown) => T,
-): Promise<{ kind: 'ready'; value: T } | { kind: 'error'; error: FetchError }> {
-  const f = await loadFixtures();
-  const golden = pick(f);
-  if (golden === null) {
-    return { kind: 'error', error: { kind: 'not_found', status: null, message: `${FIXTURE_NO_GOLDEN} — ${f.FIXTURE_REPORT_SCOPE}`, path, retrying: false } };
-  }
-  try {
-    return { kind: 'ready', value: parse(structuredClone(golden)) };
-  } catch (e) {
-    const message = e instanceof ContractError ? `계약 불일치 — ${e.message}` : errorText(e);
-    return { kind: 'error', error: { kind: 'contract', status: null, message, path, retrying: false } };
-  }
-}
-
-async function report(id: number, req: ReportRequest): Promise<void> {
-  const path = reportPath(req);
-  const reply = (outcome: ReportOutcome) => scope.postMessage({ t: 'report', id, outcome });
-  if (fixture !== null) {
-    const variant = fixture;
-    const got = await fixtureOnce(path, (f) => f.fixtureReport(variant, req), parseSessionReport);
-    reply(got.kind === 'ready' ? { kind: 'ready', env: got.value } : got);
-    return;
-  }
-  const cached = reportCache.get(path) ?? null;
-  const got = await fetchOnce(path, parseSessionReport, cached?.etag ?? null);
-  if (got.kind === 'error') {
-    reply({ kind: 'error', error: got.error });
-    return;
-  }
-  // 304 는 캐시의 ETag 를 보냈을 때만 온다(fetchOnce 가 확인) — 그때 캐시가 있다.
-  const entry = got.kind === 'ready' ? { env: got.value, etag: got.etag } : cached;
-  if (!entry) {
-    reply({ kind: 'error', error: { kind: 'http', status: 304, message: '캐시 없이 304 응답', path, retrying: false } });
-    return;
-  }
-  reportCache.delete(path);
-  reportCache.set(path, entry);
-  while (reportCache.size > REPORT_CACHE_LIMIT) reportCache.delete(reportCache.keys().next().value as string);
-  reply({ kind: 'ready', env: entry.env });
-}
-
-async function facts(id: number, req: FactsRequest): Promise<void> {
-  const path = factsPath(req);
-  const reply = (outcome: FactsOutcome) => scope.postMessage({ t: 'facts', id, outcome });
-  if (fixture !== null) {
-    const variant = fixture;
-    const got = await fixtureOnce(path, (f) => f.fixtureFacts(variant, req), parseReportFacts);
-    reply(got.kind === 'ready' ? { kind: 'ready', env: got.value } : got);
-    return;
-  }
-  const got = await fetchOnce(path, parseReportFacts, null);
-  if (got.kind === 'ready') reply({ kind: 'ready', env: got.value });
-  else if (got.kind === 'error') reply({ kind: 'error', error: got.error });
-}
 
 /** §16 요청 때 읽는 러너 모델(P-02·03·04·05) — 주제가 아니라 한 번 조회(재시도는 화면의 [다시 시도]). */
 async function runtimeDetail(id: number, req: RuntimeRequest): Promise<void> {
@@ -1087,12 +1012,6 @@ scope.addEventListener('message', (event) => {
       demanded = next;
       break;
     }
-    case 'report':
-      void report(m.id, m.req);
-      break;
-    case 'facts':
-      void facts(m.id, m.req);
-      break;
     case 'runtime':
       void runtimeDetail(m.id, m.req);
       break;

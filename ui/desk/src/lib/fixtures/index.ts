@@ -19,9 +19,6 @@ import sectorFlowA from '../../../../../rust/stock-host/tests/fixtures/legacy/go
 import marketContextA from '../../../../../rust/stock-host/tests/fixtures/legacy/golden/market_context_now_a.json';
 import marketSessionA from '../../../../../rust/stock-host/tests/fixtures/market_session/golden/market_session_now_a.json';
 import marketSessionB from '../../../../../rust/stock-host/tests/fixtures/market_session/golden/market_session_now_b.json';
-import reportFactsPage from '../../../../../rust/stock-host/tests/fixtures/legacy/golden/session_report_facts_page.json';
-import reportIndex from '../../../../../rust/stock-host/tests/fixtures/legacy/golden/session_report_index.json';
-import reportIntradayLatest from '../../../../../rust/stock-host/tests/fixtures/legacy/golden/session_report_intraday_latest.json';
 import dictionary from '../../../../../rust/stock-host/tests/fixtures/legacy/golden/symbol_dictionary.json';
 import searchSamsung from '../../../../../rust/stock-host/tests/fixtures/legacy/golden/symbol_search_samsung.json';
 import runtimeAccountKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_account_kr.json';
@@ -83,7 +80,7 @@ import atlasRotationKrElec from '../../../../../rust/stock-host/tests/fixtures/a
 import atlasFieldUsSemis from '../../../../../rust/stock-host/tests/fixtures/atlas/golden/field_us_semis.json';
 import type { FieldRequest, RelationsRequest } from '../data/atlas';
 import type { RotationRequest } from '../data/atlasRotation';
-import type { FactsRequest, FixtureVariant, ReportRequest, TopicId } from '../data/protocol';
+import type { FixtureVariant, TopicId } from '../data/protocol';
 import type { RuntimeRequest } from '../data/runtime';
 import type { InstrumentRequest } from '../data/instrument';
 import { fixtureInstrument as instrumentGolden } from './instrument';
@@ -161,7 +158,6 @@ const GOLDEN_BRIEF: Partial<Record<TopicId, { schema: string; golden: Golden }>>
   eventRadar: { schema: 'ui.event_radar.v1', golden: eventRadarA },
   automation: { schema: 'ui.automation.v1', golden: automationA },
   candidates: { schema: 'ui.candidate_row.v1', golden: candidatesTop5A },
-  sessionReports: { schema: 'ui.session_report_index.v1', golden: reportIndex },
   marketContext: { schema: 'ui.market_context.v1', golden: marketContextA },
 };
 
@@ -172,7 +168,6 @@ const BRIEF_SNAPSHOT: Partial<Record<TopicId, string>> = {
   eventRadar: '09',
   automation: '0a',
   candidates: '0b',
-  sessionReports: '0c',
   marketContext: '0d',
 };
 
@@ -227,32 +222,6 @@ export function fixtureTopic(variant: FixtureVariant, id: TopicId): unknown {
     }
   }
 }
-
-/** 세션 리포트 본문 골든 = 2026-09-23 장중(INTRADAY)의 마지막 차수 하나 — 차수를 비우거나(= 마지막) 같은 차수를 물으면 그 골든, 그 밖은 null. */
-export function fixtureReport(variant: FixtureVariant, req: ReportRequest): unknown {
-  const d = reportIntradayLatest.data;
-  const same = req.date === d.session_date && req.kind === d.kind && (req.sequence === null || req.sequence === d.sequence);
-  if (variant !== 'a' || !same) return null;
-  return goldenEnvelope('ui.session_report.v1', 'f1a0c3e5b7d90a0d', GOLDEN_NOW.a, reportIntradayLatest);
-}
-
-/** facts 페이지 골든은 한 구간뿐(scenario_changes · scenario_transition_events · offset 100 · limit 50) — 같은 구간 요청만. */
-export function fixtureFacts(variant: FixtureVariant, req: FactsRequest): unknown {
-  const d = reportFactsPage.data;
-  const same =
-    req.date === d.session_date &&
-    req.kind === d.kind &&
-    req.sequence === d.sequence &&
-    req.section === d.section &&
-    req.label === d.label &&
-    req.offset === d.offset &&
-    req.limit === d.limit;
-  if (variant !== 'a' || !same) return null;
-  return goldenEnvelope('ui.session_report_facts.v1', 'f1a0c3e5b7d90a0e', GOLDEN_NOW.a, reportFactsPage);
-}
-
-/** 예제에 없는 리포트·facts 요청의 사유(어떤 골든이 있는지). */
-export const FIXTURE_REPORT_SCOPE = `FIXTURE 골든 = ${reportIntradayLatest.data.session_date} ${reportIntradayLatest.data.kind} ${reportIntradayLatest.data.sequence}차 본문 · facts ${reportFactsPage.data.section}/${reportFactsPage.data.label} offset ${reportFactsPage.data.offset} limit ${reportFactsPage.data.limit} 한 구간뿐(now_a)`;
 
 /** 골든 검색은 한 건("삼성")뿐 — 그 밖의 검색어는 결과 0건 + 사유(실검색은 서버 몫). */
 export function fixtureSearch(variant: FixtureVariant, q: string): unknown {

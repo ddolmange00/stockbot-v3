@@ -19,7 +19,6 @@ import type {
   CandidateEnvelope,
   EventRadarEnvelope,
   SectorFlowEnvelope,
-  SessionReportIndexEnvelope,
 } from './briefing';
 import type { DictionaryEntry, HealthEnvelope, IndexStripEnvelope, SafetyEnvelope } from './contracts';
 import type { RuntimeAccountEnvelope, RuntimeAutoEnvelope, RuntimeHealthEnvelope, RuntimeRequest } from './runtime';
@@ -31,8 +30,6 @@ import {
   mergeTopic,
   type DemandTopicId,
   type DictionaryMeta,
-  type FactsOutcome,
-  type FactsRequest,
   type FieldOutcome,
   type RotationOutcome,
   type FundPositioningOutcome,
@@ -42,8 +39,6 @@ import {
   type FixtureVariant,
   type FromWorker,
   type RelationsOutcome,
-  type ReportOutcome,
-  type ReportRequest,
   type RuntimeOutcome,
   type SearchOutcome,
   type ToWorker,
@@ -74,7 +69,6 @@ class DeskData {
   eventRadar = $state.raw<TopicState<EventRadarEnvelope>>(IDLE);
   automation = $state.raw<TopicState<AutomationEnvelope>>(IDLE);
   candidates = $state.raw<TopicState<CandidateEnvelope>>(IDLE);
-  sessionReports = $state.raw<TopicState<SessionReportIndexEnvelope>>(IDLE);
   /** DAT-22 시장 맥락(브리핑 주제). */
   marketContext = $state.raw<TopicState<MarketContextEnvelope>>(IDLE);
   macroPanel = $state.raw<TopicState<MacroPanelEnvelope>>(IDLE);
@@ -139,8 +133,6 @@ let nextId = 1;
 let latestSearch = 0;
 const searchWaiters = new Map<number, (outcome: SearchOutcome | null) => void>();
 const lookupWaiters = new Map<number, (result: LookupResult) => void>();
-const reportWaiters = new Map<number, (outcome: ReportOutcome) => void>();
-const factsWaiters = new Map<number, (outcome: FactsOutcome) => void>();
 const runtimeWaiters = new Map<number, (outcome: RuntimeOutcome) => void>();
 const instrumentWaiters = new Map<number, (outcome: InstrumentOutcome) => void>();
 const detailWaiters = new Map<number, (outcome: DetailOutcome) => void>();
@@ -185,9 +177,6 @@ function handle(message: FromWorker): void {
       break;
     case 'candidates':
       desk.candidates = mergeTopic(desk.candidates, message.state);
-      break;
-    case 'sessionReports':
-      desk.sessionReports = mergeTopic(desk.sessionReports, message.state);
       break;
     case 'marketContext':
       desk.marketContext = mergeTopic(desk.marketContext, message.state);
@@ -320,22 +309,6 @@ function handle(message: FromWorker): void {
       }
       break;
     }
-    case 'report': {
-      const resolve = reportWaiters.get(message.id);
-      if (resolve) {
-        reportWaiters.delete(message.id);
-        resolve(message.outcome);
-      }
-      break;
-    }
-    case 'facts': {
-      const resolve = factsWaiters.get(message.id);
-      if (resolve) {
-        factsWaiters.delete(message.id);
-        resolve(message.outcome);
-      }
-      break;
-    }
     case 'dictionary':
       desk.dictionary = mergeTopic(desk.dictionary, message.state);
       break;
@@ -391,7 +364,6 @@ function workerFailed(reason: string): void {
   desk.eventRadar = { kind: 'error', env: desk.eventRadar.env, error, at, retryAt: null };
   desk.automation = { kind: 'error', env: desk.automation.env, error, at, retryAt: null };
   desk.candidates = { kind: 'error', env: desk.candidates.env, error, at, retryAt: null };
-  desk.sessionReports = { kind: 'error', env: desk.sessionReports.env, error, at, retryAt: null };
   desk.marketContext = { kind: 'error', env: desk.marketContext.env, error, at, retryAt: null };
   desk.macroPanel = { kind: 'error', env: desk.macroPanel.env, error, at, retryAt: null };
   desk.runtimeAutoKr = { kind: 'error', env: desk.runtimeAutoKr.env, error, at, retryAt: null };
@@ -421,10 +393,6 @@ function workerFailed(reason: string): void {
   searchWaiters.clear();
   for (const resolve of lookupWaiters.values()) resolve({ ref: null, dictionary: 'unavailable' });
   lookupWaiters.clear();
-  for (const resolve of reportWaiters.values()) resolve({ kind: 'error', error });
-  reportWaiters.clear();
-  for (const resolve of factsWaiters.values()) resolve({ kind: 'error', error });
-  factsWaiters.clear();
   for (const resolve of runtimeWaiters.values()) resolve({ kind: 'error', error });
   runtimeWaiters.clear();
   for (const resolve of instrumentWaiters.values()) resolve({ kind: 'error', error });
@@ -544,16 +512,6 @@ function workerMissing(): FetchError {
   return { kind: 'worker', status: null, message: '데이터 Worker 없음', path: '', retrying: false };
 }
 
-/** 세션 리포트 본문 한 건(ui.session_report.v1). */
-export function requestReport(req: ReportRequest): Promise<ReportOutcome> {
-  if (!worker) return Promise.resolve({ kind: 'error', error: workerMissing() });
-  const id = nextId++;
-  return new Promise((resolve) => {
-    reportWaiters.set(id, resolve);
-    send({ t: 'report', id, req });
-  });
-}
-
 /** §16 요청 때 읽는 러너 모델(P-02 후보 · P-03 포지션 · P-04 레인 · P-05 미진입) 한 번. */
 export function requestRuntime(req: RuntimeRequest): Promise<RuntimeOutcome> {
   if (!worker) return Promise.resolve({ kind: 'error', error: workerMissing() });
@@ -621,16 +579,6 @@ export function requestFundPositioning(market: 'KR' | 'US'): Promise<FundPositio
   return new Promise((resolve) => {
     fundPositioningWaiters.set(id, resolve);
     send({ t: 'fundPositioning', id, market });
-  });
-}
-
-/** 50행 넘는 사실 목록의 나머지 한 페이지. */
-export function requestFacts(req: FactsRequest): Promise<FactsOutcome> {
-  if (!worker) return Promise.resolve({ kind: 'error', error: workerMissing() });
-  const id = nextId++;
-  return new Promise((resolve) => {
-    factsWaiters.set(id, resolve);
-    send({ t: 'facts', id, req });
   });
 }
 

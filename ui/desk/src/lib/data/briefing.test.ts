@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import candidatesFullB from '../../../../../rust/stock-host/tests/fixtures/legacy/golden/candidates_full_now_b.json';
-import { FIXTURE_REPORT_SCOPE, GOLDEN_NOW, fixtureFacts, fixtureReport, fixtureTopic, goldenEnvelope } from '../fixtures/index';
+import { GOLDEN_NOW, fixtureTopic, goldenEnvelope } from '../fixtures/index';
 import { flowCum, krw100m, stateLine, topRows, unknownMarketCount, unknownMarketNote } from '../pages/brief/view';
 import { calendarInterp } from '../pages/brief/calendar';
 import { axisBasisLine, steps } from '../pages/brief/event';
@@ -15,10 +15,7 @@ import {
   parseCalendar,
   parseCandidates,
   parseEventRadar,
-  parseReportFacts,
   parseSectorFlow,
-  parseSessionReport,
-  parseSessionReportIndex,
 } from './briefing';
 import { ContractError } from './contracts';
 import { BRIEF_TOPICS } from './protocol';
@@ -433,66 +430,5 @@ describe('ui.automation.v1 · ui.candidate_row.v1', () => {
     const env = parseCandidates(goldenEnvelope('ui.candidate_row.v1', 'f1a0c3e5b7d90b0b', GOLDEN_NOW.b, candidatesFullB));
     expect(env.data.markets.KR?.runner).toBeNull();
     expect(env.data.markets.US?.runner).toBeNull();
-  });
-});
-
-describe('세션 리포트 — 색인 → 본문 → facts 페이지', () => {
-  it('색인 = 날짜 오름차순 · 종류별 차수 · 파일 결함은 errors(골든 자리표시 크기는 null)', () => {
-    const env = parseSessionReportIndex(raw('sessionReports'));
-    expect(env.data.dates.map((d) => d.session_date)).toEqual(['2026-09-22', '2026-09-23']);
-    expect(env.data.dates[1]?.kinds.INTRADAY.map((e) => e.sequence)).toEqual([1, 2]);
-    expect(env.data.dates[1]?.kinds.POSTMARKET).toEqual([]);
-    expect(env.data.dates[0]?.kinds.POSTMARKET[0]?.bytes).toBeNull();
-    expect(env.data.errors.length).toBe(1);
-  });
-
-  it('본문 = 차수를 비우면 마지막(골든 = 09-23 장중 2차) · 목록 50행 + 전체 수 · 빠진 능력', () => {
-    const env = parseSessionReport(structuredClone(fixtureReport('a', { date: '2026-09-23', kind: 'INTRADAY', sequence: null })));
-    const data = env.data!;
-    expect(data.sequence).toBe(2);
-    const fact = data.sections.find((s) => s.name === 'scenario_changes')?.facts[0];
-    expect(fact).toMatchObject({ label: 'scenario_transition_events', total_count: 120, truncated: true });
-    expect(Array.isArray(fact?.value) ? fact.value.length : -1).toBe(50);
-    expect(data.sections.find((s) => s.name === 'flows')?.missing_capabilities).toEqual(['KR_INVESTOR_FLOW_INTRADAY']);
-    expect(fixtureReport('a', { date: '2026-09-23', kind: 'PREMARKET', sequence: null })).toBeNull();
-  });
-
-  it('facts 페이지 = 요청 구간의 값들 + 전체 수(골든 구간 하나뿐 — 다른 구간은 null)', () => {
-    const req = { date: '2026-09-23', kind: 'INTRADAY' as const, sequence: 2, section: 'scenario_changes', label: 'scenario_transition_events', offset: 100, limit: 50 };
-    const env = parseReportFacts(structuredClone(fixtureFacts('a', req)));
-    expect(env.data).toMatchObject({ offset: 100, limit: 50, total_count: 120 });
-    expect(env.data?.values.length).toBe(20);
-    expect(fixtureFacts('a', { ...req, offset: 50, limit: 200 })).toBeNull();
-    expect(FIXTURE_REPORT_SCOPE).toContain('offset 100');
-  });
-
-  it('본문을 거부한 리포트(data null)는 가드가 받아들이고 사유는 봉투 파일 목록에', () => {
-    const refused = structuredClone(fixtureReport('a', { date: '2026-09-23', kind: 'INTRADAY', sequence: 2 })) as Loose;
-    refused.data = null;
-    refused.source.files[0].status = 'UNREADABLE';
-    refused.source.files[0].blank_reason = 'corrupt market brief';
-    const env = parseSessionReport(refused);
-    expect(env.data).toBeNull();
-    expect(env.source.files[0]?.blank_reason).toBe('corrupt market brief');
-  });
-
-  it('facts 페이지도 본문 거부(data null + UNREADABLE)를 계약 불일치가 아니라 서버 사유로 받는다', () => {
-    const req = { date: '2026-09-23', kind: 'INTRADAY' as const, sequence: 2, section: 'scenario_changes', label: 'scenario_transition_events', offset: 100, limit: 50 };
-    const refused = structuredClone(fixtureFacts('a', req)) as Loose;
-    refused.data = null;
-    refused.source.files[0].status = 'UNREADABLE';
-    refused.source.files[0].blank_reason = 'corrupt market brief: sections';
-    const env = parseReportFacts(refused);
-    expect(env.data).toBeNull();
-    expect(env.source.files[0]?.status).toBe('UNREADABLE');
-  });
-
-  it('본문의 AI 해설 판정(ai{available, kst_date, blank_reason})은 서버 필드 — 골든 = 09-23 해석이 09-23 리포트 옆에 붙음', () => {
-    const body = structuredClone(fixtureReport('a', { date: '2026-09-23', kind: 'INTRADAY', sequence: null })) as Loose;
-    expect(parseSessionReport(body).data?.ai).toEqual({ available: true, kst_date: '2026-09-23', blank_reason: null });
-    delete body.data.ai;
-    expect(parseSessionReport(body).data?.ai).toBeNull();
-    body.data.ai = { available: 'yes', kst_date: null };
-    expect(() => parseSessionReport(body)).toThrow(ContractError);
   });
 });

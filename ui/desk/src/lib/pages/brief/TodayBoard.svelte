@@ -1,21 +1,19 @@
 <script lang="ts">
   /**
-   * 브리핑 · 오늘(정보구조 v2, 2026-10-21 정민님 — 옛 오늘 보드 + 세션 리포트를 하나로). TERDIEN v2 시안 V2BriefPre · V2BriefLive.
+   * 브리핑 · 오늘(정보구조 v2, 2026-10-21 정민님). TERDIEN v2 시안 V2BriefPre · V2BriefLive. 지난 세션 리포트(날짜 · 차수 · 색인 · 본문)는
+   * 2026-10-21 정민님 지시로 뺐다 — 오늘 화면은 지금 세션의 값만(시장 폭 · 맥락 = TempZone 시장 줄, 섹터 · 수급 · 급변 = 아래 구획).
    * 단계(장전 · 장중 · 장마감)는 고른 시장의 백엔드 세션이 정하고(phase.ts — 거래소 달력 · 휴장 반영), 세그먼트로 바꿀 수 있다
    * (탭 세션에만 기억 · 세션이 넘어가면 자동으로 돌아감). 단계마다 구획 배치가 다르다:
    *   장전 · 장마감 = 요약 → 지수 → [방향 근거 · 시가 갭 · K200 옵션 | 야간·외부 · 후보 · 수급 · 보유] → 관심종목 현황 →
-   *                  [시장 지도(섹터) · 핵심 이벤트 | 일정 달력] → 세션 리포트(장전 / 장마감 — 시장폭 · 지수 · 섹터 · 수급 차트)
+   *                  [시장 지도(섹터) · 핵심 이벤트 | 일정 달력]
    *   장중 = 요약 → 지수 → 집중 종목(진입선 근처) → [섹터 강도 · 보유 · 장중 급변 · 상위 · 새 후보 | 자동매매 · K200 옵션 · 핵심 이벤트]
-   *          → 세션 리포트(장중)
    * 값은 전부 백엔드 것이고 구획은 자기 주제의 골격 · 오류를 스스로 그린다. 박스 없이 위 가는 선과 여백. 1100px 이하는 한 열.
    */
   import { untrack } from 'svelte';
   import { desk } from '../../data/client.svelte';
-  import type { ReportKind } from '../../data/briefing';
   import { currentError } from '../../data/protocol';
   import type { BriefMarket } from '../../router.svelte';
   import Segmented from '../../widgets/Segmented.svelte';
-  import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import { listsQuery } from '../discover/listsQuery.svelte';
   import BriefLead from './BriefLead.svelte';
   import { BRIEF_PHASES, PHASE_LABEL, marketPhase, readManual, writeManual, type BriefPhase } from './phase';
@@ -55,7 +53,6 @@
     writeManual(market, manual, auto);
   }
   const PHASE_OPTIONS = BRIEF_PHASES.map((id) => ({ id, label: PHASE_LABEL[id] }));
-  const REPORT_KIND: Record<BriefPhase, ReportKind> = { pre: 'PREMARKET', live: 'INTRADAY', close: 'POSTMARKET' };
   const SUMMARY_PHASE: Record<BriefPhase, 'PRE' | 'INTRADAY' | 'CLOSE'> = { pre: 'PRE', live: 'INTRADAY', close: 'CLOSE' };
 
   // 관심종목 현황 · 집중 종목 = 러너 세 목록(ui.lists.v1) — 이 화면이 열려 있는 동안 1분마다.
@@ -66,8 +63,6 @@
   });
   const lists = $derived(listsQuery.env[market]);
   const listsError = $derived(listsQuery.error[market]);
-
-  const loadReports = () => import('./ReportsTab.svelte');
 
   /** 폰(≤760px): 세션 요약 문단은 접어 두고 [펼치기]로 연다(TERDIEN 시안 PhoneBrief). */
   const phoneQuery = window.matchMedia('(max-width: 760px)');
@@ -140,16 +135,6 @@
   </div>
 {/if}
 
-{#await loadReports()}
-  <SkLines lines={6} />
-{:then mod}
-  <section id="brief-reports" class="reports" aria-label="세션 리포트">
-    <mod.default {market} kind={REPORT_KIND[phase]} />
-  </section>
-{:catch e}
-  <p class="err">세션 리포트를 불러오지 못함 — {e instanceof Error ? e.message : String(e)}</p>
-{/await}
-
 <style>
   .phase {
     display: flex;
@@ -196,15 +181,6 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
-  }
-
-  .reports {
-    margin-top: var(--sp-24);
-  }
-
-  .err {
-    font-size: var(--fs-13);
-    color: var(--ink2);
   }
 
   @media (max-width: 1100px) {
