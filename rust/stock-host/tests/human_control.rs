@@ -307,12 +307,12 @@ fn stale_neutral_and_risk_increase_refuse_and_approval_never_enables_live() {
     let temp = Temp::new();
     let mut surface = temp.surface(1);
     let mut runtime = temp.runtime(1);
-    // A release or resume of a brake that is not on is refused like the
-    // commands this runtime never takes: no control row appears for nothing.
+    // A release of a kill that is not on is refused like the commands this runtime never
+    // takes: no control row appears for nothing. (A resume while not paused is the desk's
+    // 자동매매 ON, owner 2026-10-21: it is applied — it acknowledges a daily loss hold.)
     for kind in [
         HumanCommandKind::Neutral(NeutralCommand::Note),
         HumanCommandKind::RiskIncreasing(RiskIncreasing::KillRelease),
-        HumanCommandKind::RiskIncreasing(RiskIncreasing::ResumeNewRisk),
         HumanCommandKind::RiskIncreasing(RiskIncreasing::LiveEnable),
     ] {
         let mut stale = request(&format!("stale-{}", kind.code()), "KR", kind, 2);
