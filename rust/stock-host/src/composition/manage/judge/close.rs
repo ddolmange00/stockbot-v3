@@ -335,7 +335,7 @@ pub(in crate::composition::manage) fn close_tick(
                 // A paper account's lot exits on its own and leaves the candidate to the
                 // Shadow account's.
                 if let Some(cause) = decided_cause
-                    && moves_candidate(lot)
+                    && moves_candidate(work, lot)
                 {
                     work.output(ManageOutput::Candidate(CandidateMove::Invalidated {
                         candidate: lot.memory.candidate_id.clone(),

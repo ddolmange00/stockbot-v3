@@ -4018,12 +4018,17 @@ impl Runner {
         let mut bars = BarStore::from_capabilities(&capabilities);
         // One calendar per market: of its accounts and of its feeds (an account admitted later
         // trades a market its feeds already follow).
-        let calendar_markets: BTreeSet<MarketId> = accounts
+        let mut calendar_markets: Vec<MarketId> = Vec::new();
+        for market in accounts
             .iter()
             .map(|account| account.key.market())
             .chain(config.daily_feeds.iter().map(|feed| feed.market))
             .chain(config.tails.iter().map(|tail| tail.market))
-            .collect();
+        {
+            if !calendar_markets.contains(&market) {
+                calendar_markets.push(market);
+            }
+        }
         for market in &calendar_markets {
             bars = bars
                 .with_calendar(boot.calendar_handle(*market))
@@ -5126,12 +5131,13 @@ impl Runner {
 
     /// The markets the runner trades: its accounts', one each.
     fn markets_traded(&self) -> Vec<MarketId> {
-        self.accounts
-            .iter()
-            .map(|account| account.key.market())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
+        let mut markets: Vec<MarketId> = Vec::new();
+        for market in self.accounts.iter().map(|account| account.key.market()) {
+            if !markets.contains(&market) {
+                markets.push(market);
+            }
+        }
+        markets
     }
 
     /// Whether `account_id` is its market's primary account ([`primary_accounts`]).

@@ -269,7 +269,7 @@ impl Runner {
             }
             let date = local_date(market, now);
             // The accounts of the market that take new risk now; a past session's marks leave.
-            let accounts: Vec<(String, bool)> = reads
+            let accounts: Vec<(String, bool, bool)> = reads
                 .iter()
                 .filter(|read| read.key.market() == market && read.new_risk.is_ok())
                 .map(|read| (read.key.account_id().to_owned(), read.primary, read.is_shadow()))

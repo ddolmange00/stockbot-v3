@@ -49,7 +49,7 @@ pub(in crate::composition::manage) fn main_tick(
         .copied()
         .unwrap_or(InstrumentGates::UNKNOWN);
     let candidate = draft.candidate_id.clone();
-    let moves = moves_candidate(lot);
+    let moves = moves_candidate(work, lot);
     let scope = RungScope {
         package: Some(package),
         instrument: None,
