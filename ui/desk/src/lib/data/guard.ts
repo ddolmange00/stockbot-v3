@@ -225,6 +225,57 @@ export function listCut(parent: Obj, key: string, path: string, shown: number, s
   sink.push({ list: `${path}.${key}`, total_count: typeof total === 'number' && Number.isInteger(total) && total >= 0 ? total : null, shown });
 }
 
+/**
+ * 서버가 진입선 근접으로 거른 목록(정민님 2026-10-22, `surface_http/runtime/focus.rs`) — 주문 진행 중이거나 러너 HOT 수요가
+ * 진입선 1 ATR 안으로 둔 행만 싣고, 나머지는 사유별 개수만 `<키>_focus`(또는 `focus`)로 보낸다. 화면은 "전체 〈n〉 중 〈m〉 —
+ * 1 ATR 밖 〈k〉 · …"을 보인다(거른 목록을 전부로 보이지 않게). `applied: false` = 거르지 못함(그 까닭 `blank_reason`, 행 전부 게시).
+ */
+export interface ListFocus {
+  applied: boolean;
+  rule: string | null;
+  total_count: number;
+  shown_count: number;
+  hidden_count: number;
+  by_reason: { code: string; text: string; count: number }[];
+  blank_reason: string | null;
+}
+
+export function listFocus(value: unknown, path: string): ListFocus | null {
+  if (value === undefined || value === null) return null;
+  const o = obj(value, path);
+  const count = (key: string): number => {
+    const v = has(o, key, path);
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 0) fail(`${path}.${key}`, '0 이상 정수', v);
+    return v;
+  };
+  const applied = has(o, 'applied', path);
+  if (typeof applied !== 'boolean') fail(`${path}.applied`, 'true · false', applied);
+  return {
+    applied,
+    rule: strOrNull(opt(o, 'rule') ?? null, `${path}.rule`),
+    total_count: count('total_count'),
+    shown_count: count('shown_count'),
+    hidden_count: count('hidden_count'),
+    by_reason: arr(has(o, 'by_reason', path), `${path}.by_reason`).map((item, i) => {
+      const r = obj(item, `${path}.by_reason[${i}]`);
+      const n = has(r, 'count', `${path}.by_reason[${i}]`);
+      if (typeof n !== 'number' || !Number.isInteger(n) || n < 0) fail(`${path}.by_reason[${i}].count`, '0 이상 정수', n);
+      return { code: str(has(r, 'code', `${path}.by_reason[${i}]`), `${path}.by_reason[${i}].code`), text: str(has(r, 'text', `${path}.by_reason[${i}]`), `${path}.by_reason[${i}].text`), count: n };
+    }),
+    blank_reason: strOrNull(opt(o, 'blank_reason') ?? null, `${path}.blank_reason`),
+  };
+}
+
+/** 거른 목록 한 줄 — "전체 1,729 중 41 — 1 ATR 밖 1,500 · ATR 없음 188"(거르지 못했으면 그 까닭). */
+export function focusLine(focus: ListFocus | null | undefined): string | null {
+  if (focus === null || focus === undefined) return null;
+  if (!focus.applied) return focus.blank_reason ? `진입선 근접 거르기 못함 — ${focus.blank_reason}` : null;
+  if (focus.hidden_count === 0) return null;
+  const f = (n: number) => n.toLocaleString('ko-KR');
+  const parts = focus.by_reason.map((r) => `${r.text} ${f(r.count)}`).join(' · ');
+  return `전체 ${f(focus.total_count)} 중 진입선 근접·주문 중 ${f(focus.shown_count)}만 표시 — ${parts}`;
+}
+
 /** 결함 행의 id 를 읽어 본다(객체의 `id`·`symbol`·`code` 가 문자열·숫자일 때만). */
 export function looseId(key: string): (item: unknown) => string | null {
   return (item) => {

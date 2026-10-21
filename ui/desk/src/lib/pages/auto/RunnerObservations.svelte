@@ -100,6 +100,9 @@
       {#if n.refusals.length}<div><dt>생산자 거부</dt><dd>{@render rowsOf(n.refusals)}</dd></div>{/if}
       {#if n.floors.length}<div><dt>국장 하한</dt><dd>{@render rowsOf(n.floors)}</dd></div>{/if}
     </dl>
+    {#each data.cuts ?? [] as c (c.list)}
+      <p class="dim">응답 1MB 상한으로 잘림 — {c.list.replace(/^\$\.(data\.)?/, '')} 전체 {c.total_count?.toLocaleString('ko-KR') ?? '?'} 중 {c.shown.toLocaleString('ko-KR')}건 표시</p>
+    {/each}
     {#if data.read.truncated > 0 || data.read.unreadable.length}
       <p class="dim" use:tip={data.read.unreadable.map((u) => `${u.file}: ${u.reason}`).join('\n') || null}>
         기록 파일 {data.read.files}개 · 잘린 마지막 메시지 {data.read.truncated}개 무시{#if data.read.unreadable.length} · 읽지 못한 파일 {data.read.unreadable.length}개{/if}

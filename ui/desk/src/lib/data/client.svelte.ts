@@ -21,7 +21,9 @@ import type {
   SectorFlowEnvelope,
 } from './briefing';
 import type { DictionaryEntry, HealthEnvelope, IndexStripEnvelope, SafetyEnvelope } from './contracts';
-import type { RuntimeAccountEnvelope, RuntimeAutoEnvelope, RuntimeHealthEnvelope, RuntimeRequest } from './runtime';
+import { runtimePath, type RuntimeAccountEnvelope, type RuntimeAutoEnvelope, type RuntimeHealthEnvelope, type RuntimeRequest } from './runtime';
+import { servedLine, type ServedInfo } from './served';
+import { onServed } from './http';
 import type { InstrumentRequest } from './instrument';
 import type { DetailRequest } from './scenarioRequest';
 import type { AccountEnvelope, DataHealthEnvelope, LogTailEnvelope } from './stage6';
@@ -123,6 +125,8 @@ class DeskData {
   fixture = $state(false);
   /** Worker 가 남긴 최근 경고(진단용, 최대 20). */
   warnings = $state.raw<string[]>([]);
+  /** 서버가 보관본(오래된 값)으로 답한 러너 조회 — 주소별 마지막 표시(현재 값이 오면 지운다, `served.ts`). */
+  staleReads = $state.raw<{ path: string; line: string; at: number }[]>([]);
 }
 
 export const desk = new DeskData();
@@ -503,6 +507,21 @@ export function demandTopics(owner: string, topics: readonly DemandTopicId[]): (
   };
 }
 
+/** 보관본 답은 셸에 남기고, 같은 주소의 현재 값이 오면 지운다(오래된 값을 현재로 보이지 않게). */
+function noteServed(path: string, outcome: RuntimeOutcome): void {
+  if (outcome.kind === 'ready') noteStale(path, outcome.served ?? null);
+}
+
+function noteStale(path: string, served: ServedInfo | null): void {
+  const rest = desk.staleReads.filter((r) => r.path !== path);
+  const line = servedLine(served);
+  if (!line && rest.length === desk.staleReads.length) return;
+  desk.staleReads = line ? [...rest, { path, line, at: Date.now() }] : rest;
+}
+
+// 메인 스레드 요청(목록 · 관심 · 경보 묵음 …)의 보관본 답도 같은 자리에.
+onServed((url, served) => noteStale(url, served));
+
 function workerMissing(): FetchError {
   return { kind: 'worker', status: null, message: '데이터 Worker 없음', path: '', retrying: false };
 }
@@ -512,7 +531,10 @@ export function requestRuntime(req: RuntimeRequest): Promise<RuntimeOutcome> {
   if (!worker) return Promise.resolve({ kind: 'error', error: workerMissing() });
   const id = nextId++;
   return new Promise((resolve) => {
-    runtimeWaiters.set(id, resolve);
+    runtimeWaiters.set(id, (outcome) => {
+      noteServed(runtimePath(req), outcome);
+      resolve(outcome);
+    });
     send({ t: 'runtime', id, req });
   });
 }
