@@ -404,6 +404,7 @@ fn the_two_trades_land_in_both_ledgers_and_the_open_lot_is_managed_at_its_stop()
     execd_host
         .release_offline(time(T0 + 70 * NS))
         .expect("release");
+    drop((runtime, execd_host));
 
     // A second run finds everything and writes nothing.
     let before = footprint(&state);
@@ -430,7 +431,9 @@ fn check_rehearses_on_a_copy_and_writes_nothing() {
     assert_eq!(report.lots[1].managed, "WRITTEN");
     assert_eq!(footprint(&state), before);
     let line = paper_adopt::render(&Ok(report)).expect("line");
-    assert!(line.starts_with("{\"verb\":\"paper.adopt\",\"ok\":true"));
+    let line: serde_json::Value = serde_json::from_str(&line).expect("json");
+    assert_eq!(line["verb"], "paper.adopt");
+    assert_eq!(line["ok"], true);
 }
 
 #[test]
@@ -467,6 +470,7 @@ fn a_balance_answer_other_than_the_file_is_reported_and_nothing_adopted() {
     }
     runtime.release_offline(time(T0 - 58 * NS)).expect("release");
     execd.release_offline(time(T0 - 58 * NS)).expect("release");
+    drop((runtime, execd));
     let before = footprint(&state);
     let refused = paper_adopt::adopt(&request(&state, false), T0).expect_err("refused");
     assert_eq!(refused.code(), "BROKER_QTY_MISMATCH", "{refused}");
