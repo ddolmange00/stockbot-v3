@@ -15,12 +15,11 @@ const section = (name: string): Loose => (data.sections as Loose[]).find((s) => 
 const fact = (sectionName: string, label: string): unknown => (section(sectionName).facts as Loose[]).find((f) => f.label === label)!.value;
 
 describe('형태 분류(shapeOf)', () => {
-  it('리포트 본문 = 중첩 객체 — 키는 생산자 순서 그대로, ai 는 객체, 구획 목록은 객체 배열(표 — 식별 열 name 먼저)', () => {
+  it('리포트 본문 = 중첩 객체 — 키는 생산자 순서 그대로, 구획 목록은 객체 배열(표 — 식별 열 name 먼저)', () => {
     const shape = shapeOf(data);
     expect(shape.kind).toBe('object');
     if (shape.kind !== 'object') return;
     expect(shape.entries.map(([k]) => k)).toEqual(Object.keys(data));
-    expect(shapeOf(data.ai).kind).toBe('object');
     const sections = shapeOf(data.sections);
     expect(sections.kind).toBe('table');
     if (sections.kind === 'table') expect(sections.columns).toEqual(['name', 'facts', 'health', 'missing_capabilities']);
@@ -39,11 +38,11 @@ describe('형태 분류(shapeOf)', () => {
   it('스칼라 배열(빠진 능력) = 이어 쓰는 목록 · 빈 배열(사실 없는 구획) = 빈 목록 · null = 스칼라', () => {
     expect(shapeOf(section('flows').missing_capabilities)).toEqual({ kind: 'list', items: ['KR_INVESTOR_FLOW_INTRADAY'] });
     expect(shapeOf(section('flows').facts)).toEqual({ kind: 'empty-array' });
-    expect(shapeOf(data.ai.blank_reason)).toEqual({ kind: 'scalar', value: null });
+    expect(shapeOf(null)).toEqual({ kind: 'scalar', value: null });
   });
 
   it('객체와 스칼라가 섞인 배열 = 항목 목록(mixed) — 표로 만들지 않는다', () => {
-    expect(shapeOf([data.ai, data.kind]).kind).toBe('mixed');
+    expect(shapeOf([(data.sections as Loose[])[0], data.kind]).kind).toBe('mixed');
   });
 });
 
@@ -80,7 +79,7 @@ describe('스칼라 서식(formatScalar)', () => {
   });
 
   it('null = "—"(원문 null 은 툴팁) · bool = 예/아니오(원문은 툴팁) · 문자열 = 원문 그대로 · 사전에 있는 코드는 화면 말', () => {
-    expect(formatScalar(data.ai.blank_reason)).toEqual({ kind: 'null', text: '—', exact: 'null', long: false });
+    expect(formatScalar(null)).toEqual({ kind: 'null', text: '—', exact: 'null', long: false });
     expect(formatScalar(section('scenario_changes').facts[0].truncated)).toEqual({ kind: 'bool', text: '예', exact: 'true', long: false });
     expect(formatScalar(false)).toEqual({ kind: 'bool', text: '아니오', exact: 'false', long: false });
     expect(formatScalar('WATCHING')).toEqual({ kind: 'string', text: '관찰', exact: '원 코드 WATCHING', long: false });
