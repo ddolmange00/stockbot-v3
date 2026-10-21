@@ -1520,7 +1520,11 @@ impl Rig {
     fn boot(&mut self, at: i64) {
         let config = config(&self.lake, &self.backfilled, &self.fixture);
         let runtime = self.runtime.as_mut().expect("runtime");
-        self.runner = Some(Runner::boot(runtime, config, time(at)).expect("the runner boots"));
+        let mut runner = Runner::boot(runtime, config, time(at)).expect("the runner boots");
+        // The fixture's thin card grades its pairs D; these tests are about the entry path, not
+        // the A/B selection (that is `runner/resting.rs`'s unit tests), so every grade is seated.
+        runner.set_resting_policy(every_grade());
+        self.runner = Some(runner);
     }
 
     /// One tick of the full budget; a producer's refusal fails the test.
@@ -1957,7 +1961,6 @@ fn first_admitted(rig: &mut Rig, ticks: &[i64]) -> Option<(i64, String, TickRepo
 /// admits — the pass's draft, there being no trigger. Returns its instant, intent and report.
 fn to_the_pass(rig: &mut Rig) -> (i64, String, TickReport) {
     rig.boot(day(8, 55, 0));
-    rig.runner().set_resting_policy(every_grade());
     for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0)] {
         let report = rig.tick(at);
         assert!(admitted_all(&report).is_empty(), "{report:?}");
@@ -2006,6 +2009,29 @@ fn the_planning_pass_rests_the_entry_at_e_before_the_open_each_session() {
     let (next_at, next, _) = first_admitted(&mut rig, &window)
         .unwrap_or_else(|| panic!("not placed again\n{}", explain(&rig)));
     assert_eq!(next, format!("buy:{}@{next_at}", candidate()));
+}
+
+/// FIX-1021 A3 (정민님 2026-10-21 "그래 그렇게 하고" — limits for A/B only, C/D watch): under the
+/// default policy the fixture's grade-D pair enters by no path — the pass seats it nowhere and a
+/// trigger the scan makes of it is released unplanned (`CANDIDATE_RESTING_UNSEATED`).
+#[test]
+fn a_grade_d_candidate_enters_by_no_path_under_the_default_policy() {
+    let lake = lake_with(&[]);
+    let mut rig = Rig::new(&lake.0, Fixture::s03s(&[C4]));
+    rig.boot(day(8, 55, 0));
+    rig.runner().set_resting_policy(RestingPolicy::default());
+    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0)] {
+        rig.tick(at);
+    }
+    rig.reconcile_flat(day(9, 1, 30));
+    for at in [day(9, 2, 0), day(9, 3, 0), day(9, 15, 1), day(9, 30, 1)] {
+        let report = rig.tick(at);
+        assert!(admitted_all(&report).is_empty(), "{report:?}");
+        assert!(
+            report.resting.iter().all(|pass| pass.resting.is_empty()),
+            "{report:?}"
+        );
+    }
 }
 
 /// FIX-1021 A3 (정민님 2026-10-21 "E 근처에서 그냥 무효화 조건 있는지만 판단"): the resting entry
