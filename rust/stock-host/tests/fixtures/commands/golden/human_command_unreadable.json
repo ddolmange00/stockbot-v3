@@ -11,72 +11,9 @@
       "reason_max_chars": 500,
       "ttl_ms": 60000
     },
-    "order_accounts": [],
-    "order_accounts_blank_reason": "배포 설정에 주문 계좌가 없음 — 러너 명령 통로가 받는 계좌가 시장 · 모의 · 실거래 선언에 없음",
-    "pipe": {
-      "accounts": [
-        "KR-SHADOW-1",
-        "US-SHADOW-1"
-      ],
-      "state_dir": "<state>"
-    },
-    "platform": {
-      "lifecycle_state": "RECOVERING",
-      "runtime_alive": true,
-      "runtime_blank_reason": null,
-      "supervisor_blank_reason": null,
-      "supervisor_live": true
-    },
-    "reason_log": {
-      "blank_reason": null,
-      "defects": [],
-      "status": "OK"
-    },
-    "recent": [
+    "order_accounts": [
       {
-        "asked_at": "2026-09-26T00:00:00.000000Z",
-        "command_id": "desk-unr-00000001",
-        "door_error": null,
-        "door_error_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "이 서버가 이 명령의 전달 실패를 받지 않음 — 도어 오류 없음"
-        },
-        "expected_revision": 0,
-        "handoff": null,
-        "handoff_blank_reason": {
-          "code": "NOT_APPLICABLE",
-          "text": "러너에 넘긴 주문이 없음 — 주문 명령이 아니거나(제동 · 켜기 · 끄기) 아직 러너에 전달 전"
-        },
-        "in_flight": false,
-        "kind": "KILL_ACTIVATE",
-        "ledger": {
-          "applied_at": "2026-09-26T00:00:00.000000Z",
-          "expires_at": "2026-09-26T00:00:00.000000Z",
-          "intake": "ACCEPTED",
-          "received_at": "2026-09-26T00:00:00.000000Z",
-          "rejection": null,
-          "rejection_blank_reason": {
-            "code": "NOT_APPLICABLE",
-            "text": "거부되지 않음(접수됨) — 거부 사유 없음"
-          },
-          "stale_observed": [],
-          "state": "APPLIED"
-        },
-        "ledger_blank_reason": null,
-        "phase": "APPLIED",
-        "reason": "급변",
-        "reason_blank_reason": null,
-        "settled": true,
-        "target": {
-          "id": "KR-SHADOW-1",
-          "kind": "SYSTEM"
-        }
-      }
-    ],
-    "recent_blank_reason": null,
-    "scopes": [
-      {
-        "account_id": "KR-SHADOW-1",
+        "account_id": "KR-PAPER-1",
         "commands": [
           {
             "allowed": false,
@@ -101,18 +38,6 @@
               "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
             },
             "risk_class": "RISK_INCREASING"
-          },
-          {
-            "allowed": false,
-            "blank_reason": "제어 기록 판독 불가 — 러너는 킬이 켜진 것으로 취급(신규 진입 차단) — 이 명령도 러너가 거부함: invalid field human control persistence: missing/contradictory authoritative kill state",
-            "block": "NOT_ALLOWED",
-            "kind": "KILL_ACTIVATE",
-            "notice": null,
-            "notice_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
-            },
-            "risk_class": "RISK_REDUCING"
           },
           {
             "allowed": false,
@@ -137,8 +62,117 @@
               "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
             },
             "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "제어 기록 판독 불가 — 러너는 킬이 켜진 것으로 취급(신규 진입 차단) — 이 명령도 러너가 거부함: invalid field human control persistence: missing/contradictory authoritative kill state",
+            "block": "NOT_ALLOWED",
+            "kind": "STOP_RAISE",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
+            },
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "제어 기록 판독 불가 — 러너는 킬이 켜진 것으로 취급(신규 진입 차단) — 러너가 주문 취소를 거부함: invalid field human control persistence: missing/contradictory authoritative kill state",
+            "block": "NOT_ALLOWED",
+            "kind": "ORDER_CANCEL",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
+            },
+            "risk_class": "RISK_INCREASING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "제어 기록 판독 불가 — 러너는 킬이 켜진 것으로 취급(신규 진입 차단) — 러너가 주문 정정를 거부함: invalid field human control persistence: missing/contradictory authoritative kill state",
+            "block": "NOT_ALLOWED",
+            "kind": "ORDER_MODIFY",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
+            },
+            "risk_class": "RISK_INCREASING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "제어 기록 판독 불가 — 러너는 킬이 켜진 것으로 취급(신규 진입 차단) — 러너가 신규 진입를 거부함: invalid field human control persistence: missing/contradictory authoritative kill state",
+            "block": "NOT_ALLOWED",
+            "kind": "NEW_ENTRY",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
+            },
+            "risk_class": "RISK_INCREASING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "제어 기록 판독 불가 — 러너는 킬이 켜진 것으로 취급(신규 진입 차단) — 러너가 추가 매수를 거부함: invalid field human control persistence: missing/contradictory authoritative kill state",
+            "block": "NOT_ALLOWED",
+            "kind": "ADD",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
+            },
+            "risk_class": "RISK_INCREASING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "제어 기록 판독 불가 — 러너는 킬이 켜진 것으로 취급(신규 진입 차단) — 이 명령도 러너가 거부함: invalid field human control persistence: missing/contradictory authoritative kill state",
+            "block": "NOT_ALLOWED",
+            "kind": "REDUCE",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
+            },
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "제어 기록 판독 불가 — 러너는 킬이 켜진 것으로 취급(신규 진입 차단) — 이 명령도 러너가 거부함: invalid field human control persistence: missing/contradictory authoritative kill state",
+            "block": "NOT_ALLOWED",
+            "kind": "EXIT",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
+            },
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "제어 기록 판독 불가 — 러너는 킬이 켜진 것으로 취급(신규 진입 차단) — 이 명령도 러너가 거부함: invalid field human control persistence: missing/contradictory authoritative kill state",
+            "block": "NOT_ALLOWED",
+            "kind": "TP_LINE",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
+            },
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "제어 기록 판독 불가 — 러너는 킬이 켜진 것으로 취급(신규 진입 차단) — 이 명령도 러너가 거부함: invalid field human control persistence: missing/contradictory authoritative kill state",
+            "block": "NOT_ALLOWED",
+            "kind": "LOT_LINES",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
+            },
+            "risk_class": "RISK_REDUCING"
           }
         ],
+        "commands_blank_reason": null,
         "control": {
           "blank_reason": "제어 기록 판독 불가 — 러너는 킬이 켜진 것으로 취급(신규 진입 차단): invalid field human control persistence: missing/contradictory authoritative kill state",
           "kill_engaged": null,
@@ -146,18 +180,18 @@
           "reconcile_requested": null,
           "state": "UNREADABLE"
         },
-        "gaps": [],
+        "lane": "PAPER",
         "market": "KR",
         "revision": null,
         "revision_blank_reason": "제어 기록 판독 불가 — 러너는 킬이 켜진 것으로 취급(신규 진입 차단) — revision 없음",
-        "scope": "MARKET",
         "target": {
-          "id": "KR-SHADOW-1",
+          "id": "KR-PAPER-1",
           "kind": "SYSTEM"
-        }
+        },
+        "venue": "KIS_PAPER"
       },
       {
-        "account_id": "US-SHADOW-1",
+        "account_id": "US-PAPER-1",
         "commands": [
           {
             "allowed": true,
@@ -176,18 +210,6 @@
             "risk_class": "RISK_REDUCING"
           },
           {
-            "allowed": false,
-            "blank_reason": "신규 진입이 일시정지돼 있지 않음",
-            "block": "NOT_ALLOWED",
-            "kind": "RESUME_NEW_RISK",
-            "notice": null,
-            "notice_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
-            },
-            "risk_class": "RISK_INCREASING"
-          },
-          {
             "allowed": true,
             "blank_reason": null,
             "block": null,
@@ -195,13 +217,13 @@
               "code": "NOT_APPLICABLE",
               "text": "막힘 없음 — 이 명령을 보낼 수 있음"
             },
-            "kind": "KILL_ACTIVATE",
+            "kind": "RESUME_NEW_RISK",
             "notice": null,
             "notice_blank_reason": {
               "code": "NOT_APPLICABLE",
-              "text": "러너 상태 주의 없음 — 러너가 정상 가동으로 읽힘"
+              "text": "해제 명령에는 러너 상태 주의를 붙이지 않음 — 해제는 러너 가동이 확인될 때만 열림"
             },
-            "risk_class": "RISK_REDUCING"
+            "risk_class": "RISK_INCREASING"
           },
           {
             "allowed": false,
@@ -230,8 +252,153 @@
               "text": "러너 상태 주의 없음 — 러너가 정상 가동으로 읽힘"
             },
             "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
+            "kind": "STOP_RAISE",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너 상태 주의 없음 — 러너가 정상 가동으로 읽힘"
+            },
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
+            "kind": "ORDER_CANCEL",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "위험을 늘리는 명령에는 러너 상태 주의를 붙이지 않음 — 러너 가동이 확인될 때만 열림"
+            },
+            "risk_class": "RISK_INCREASING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
+            "kind": "ORDER_MODIFY",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "위험을 늘리는 명령에는 러너 상태 주의를 붙이지 않음 — 러너 가동이 확인될 때만 열림"
+            },
+            "risk_class": "RISK_INCREASING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
+            "kind": "NEW_ENTRY",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "위험을 늘리는 명령에는 러너 상태 주의를 붙이지 않음 — 러너 가동이 확인될 때만 열림"
+            },
+            "risk_class": "RISK_INCREASING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
+            "kind": "ADD",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "위험을 늘리는 명령에는 러너 상태 주의를 붙이지 않음 — 러너 가동이 확인될 때만 열림"
+            },
+            "risk_class": "RISK_INCREASING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
+            "kind": "REDUCE",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너 상태 주의 없음 — 러너가 정상 가동으로 읽힘"
+            },
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
+            "kind": "EXIT",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너 상태 주의 없음 — 러너가 정상 가동으로 읽힘"
+            },
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
+            "kind": "TP_LINE",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너 상태 주의 없음 — 러너가 정상 가동으로 읽힘"
+            },
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
+            "kind": "LOT_LINES",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "러너 상태 주의 없음 — 러너가 정상 가동으로 읽힘"
+            },
+            "risk_class": "RISK_REDUCING"
           }
         ],
+        "commands_blank_reason": null,
         "control": {
           "blank_reason": "제어 기록 없음 — 열린 상태(킬 꺼짐 · 일시정지 없음)",
           "kill_engaged": false,
@@ -239,18 +406,88 @@
           "reconcile_requested": false,
           "state": "ABSENT"
         },
-        "gaps": [],
+        "lane": "PAPER",
         "market": "US",
         "revision": 0,
         "revision_blank_reason": null,
-        "scope": "MARKET",
         "target": {
-          "id": "US-SHADOW-1",
+          "id": "US-PAPER-1",
+          "kind": "SYSTEM"
+        },
+        "venue": "KIS_PAPER"
+      }
+    ],
+    "order_accounts_blank_reason": null,
+    "pipe": {
+      "accounts": [
+        "KR-PAPER-1",
+        "US-PAPER-1"
+      ],
+      "state_dir": "<state>"
+    },
+    "platform": {
+      "lifecycle_state": "RECOVERING",
+      "runtime_alive": true,
+      "runtime_blank_reason": null,
+      "supervisor_blank_reason": null,
+      "supervisor_live": true
+    },
+    "reason_log": {
+      "blank_reason": "사유 기록 없음 — 아직 데스크에서 보낸 명령이 없음",
+      "defects": [],
+      "status": "MISSING"
+    },
+    "recent": [
+      {
+        "asked_at": null,
+        "asked_at_blank_reason": {
+          "code": "UNJUDGEABLE",
+          "input": "human.sqlite · 사유 기록(reasons)",
+          "quality": "기록 없음",
+          "text": "원장 행도 데스크 사유 기록도 없음 — asked_at 의 출처 없음"
+        },
+        "command_id": "stockctl-unr-00000001",
+        "door_error": null,
+        "door_error_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "이 서버가 이 명령의 전달 실패를 받지 않음 — 도어 오류 없음"
+        },
+        "expected_revision": 0,
+        "handoff": null,
+        "handoff_blank_reason": {
+          "code": "NOT_APPLICABLE",
+          "text": "러너에 넘긴 주문이 없음 — 주문 명령이 아니거나(제동 · 켜기 · 끄기) 아직 러너에 전달 전"
+        },
+        "in_flight": false,
+        "kind": "KILL_ACTIVATE",
+        "ledger": {
+          "applied_at": "2026-09-26T00:00:00.000000Z",
+          "expires_at": "2026-09-26T00:00:00.000000Z",
+          "intake": "ACCEPTED",
+          "received_at": "2026-09-26T00:00:00.000000Z",
+          "rejection": null,
+          "rejection_blank_reason": {
+            "code": "NOT_APPLICABLE",
+            "text": "거부되지 않음(접수됨) — 거부 사유 없음"
+          },
+          "stale_observed": [],
+          "state": "APPLIED"
+        },
+        "ledger_blank_reason": null,
+        "phase": "APPLIED",
+        "reason": null,
+        "reason_blank_reason": "데스크 사유 기록에 없음(데스크 밖에서 보낸 명령)",
+        "settled": true,
+        "target": {
+          "id": "KR-PAPER-1",
           "kind": "SYSTEM"
         }
-      },
+      }
+    ],
+    "recent_blank_reason": null,
+    "scopes": [
       {
-        "account_id": "KR-SHADOW-1",
+        "account_id": "KR-PAPER-1",
         "commands": [
           {
             "allowed": true,
@@ -300,7 +537,7 @@
         "revision_blank_reason": "제어 기록 판독 불가 — 러너는 킬이 켜진 것으로 취급(신규 진입 차단) — revision 없음",
         "scope": "PLATFORM",
         "target": {
-          "id": "KR-SHADOW-1",
+          "id": "KR-PAPER-1",
           "kind": "SYSTEM"
         }
       }

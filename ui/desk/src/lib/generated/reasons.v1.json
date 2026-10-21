@@ -1865,6 +1865,29 @@
     },
     {
       "owner": "candidate",
+      "code": "CANDIDATE_ACCOUNT_RETIRED",
+      "ko": "진입 주문이 없어진 Shadow 계좌의 것이라 후보를 관찰로 되돌림 — 다음 트리거에 모의 계좌가 다시 계획",
+      "detail": null,
+      "kind": "decision",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "entry_funnel"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "candidate",
       "code": "MAIN_ENTRY_ENDED_UNFILLED",
       "ko": "본진입 주문이 체결 없이 끝남 — 후보를 관찰로",
       "detail": null,

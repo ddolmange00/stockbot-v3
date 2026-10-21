@@ -1,7 +1,7 @@
 {
   "data": {
     "account": {
-      "account_id": "KR-SHADOW-1",
+      "account_id": "KR-PAPER-1",
       "accrued_fee": "0",
       "cash": "20000000",
       "currency": "KRW",
@@ -14,10 +14,10 @@
       "scale": 0
     },
     "account_blank_reason": null,
-    "account_id": "KR-SHADOW-1",
+    "account_id": "KR-PAPER-1",
     "accounts": [
       {
-        "account_id": "KR-SHADOW-1",
+        "account_id": "KR-PAPER-1",
         "blank_reason": "이 계좌의 주문 기록도 러너 heartbeat 도 없음",
         "execution_mode": null,
         "execution_mode_source": null,
@@ -214,7 +214,7 @@
       "instruments": []
     },
     "valuation": {
-      "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+      "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
       "book_at_cost": null,
       "close_fees": null,
       "lots": null,

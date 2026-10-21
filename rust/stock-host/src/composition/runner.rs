@@ -4429,7 +4429,7 @@ impl Runner {
         // tick's probe reads it again and reports why
         // (`REFERENCE_NOT_READ`).
         let mut grades = GradeBook::default();
-        let markets: Vec<MarketId> = calendar_markets.iter().copied().collect();
+        let markets: Vec<MarketId> = calendar_markets.clone();
         if let Some(root) = &config.derivations.analysis_lake {
             let mut book = ReferenceBook::from_lake(root.clone());
             let _reported_by_the_first_probe = book.refresh(&markets, now.unix_ns);

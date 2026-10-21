@@ -14,7 +14,7 @@
       "text": "러너에 넘긴 주문이 없음 — 주문 명령이 아니거나(제동 · 켜기 · 끄기) 아직 러너에 전달 전"
     },
     "in_flight": false,
-    "kind": "KILL_ACTIVATE",
+    "kind": "PAUSE_NEW_RISK",
     "ledger": null,
     "ledger_blank_reason": "결과 기록 없음 — 원장에 행이 없고 이 표면은 전달 결과를 받지 못함(표면 재기동 뒤일 수 있음 · stock-human 이 아직 돌고 있으면 행이 뒤늦게 생길 수 있음)",
     "phase": "UNKNOWN",
@@ -22,7 +22,7 @@
     "reason_blank_reason": null,
     "settled": true,
     "target": {
-      "id": "KR-SHADOW-1",
+      "id": "KR-PAPER-1",
       "kind": "SYSTEM"
     }
   },
