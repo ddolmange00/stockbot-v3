@@ -2816,6 +2816,15 @@ pub struct Runner {
     /// [`TRUTH_HOLD_NS`] passed ([`Runner::hold_for_truth`]). Not restored: a
     /// restart releases every unplanned trigger (`release_unplanned`).
     truth_holds: BTreeMap<String, TruthHold>,
+    /// A paper account's triggers its planner refused for lapsed broker truth (`TRUTH_LAPSED`),
+    /// `(account, candidate)` → the first refusal's decision instant: judged again at each tick
+    /// the Shadow account still holds the trigger (`truth_holds`), until [`TRUTH_HOLD_NS`] —
+    /// RUNNER-LOOP-1020 A4 (2026-10-20 every paper trigger was refused once and never again).
+    /// Only a refusal is retried, so no order is ever sent twice. The view it was judged on is
+    /// kept: a retry tick may bring none, and the Shadow account's hold (and its view) ends when
+    /// that account plans the trigger. A planning-pass draft's retry is the pass's own
+    /// (`Runner::mark_pass_judged`).
+    paper_truth_lapsed: BTreeMap<(String, String), (i64, Option<TruthView>)>,
     /// The planning pass's settings (FIX-1021 A3, `runner/resting.rs`;
     /// [`Runner::set_resting_policy`]).
     resting_policy: RestingPolicy,
@@ -3186,6 +3195,13 @@ impl<'p, 'a, 'h, 'c> MidTick<'p, 'a, 'h, 'c> {
         }
         Ok(())
     }
+}
+
+/// A planner refusal for broker truth that was on record and has lapsed (`plan::truth_condition`
+/// `TRUTH_LAPSED`) — the one refusal a paper account judges again (RUNNER-LOOP-1020 A4).
+fn truth_lapsed(row: &stock_runtime::no_trade::NoTradeRecord) -> bool {
+    row.missing_condition()
+        .is_some_and(|condition| condition.starts_with("TRUTH_LAPSED"))
 }
 
 /// [`stage_mark`] on the wall clock (`Runner::tick`'s `wall` stages).
@@ -4501,6 +4517,7 @@ impl Runner {
             band_statements: BTreeMap::new(),
             human_claims: BTreeMap::new(),
             truth_holds: BTreeMap::new(),
+            paper_truth_lapsed: BTreeMap::new(),
             resting_policy: RestingPolicy::default(),
             pass_seen: resting::PassSeen::new(),
             pass_accounts: BTreeMap::new(),
@@ -6667,12 +6684,8 @@ impl Runner {
         // draft's instrument that brought no view this tick (the pre-open) is planned on the view
         // common truth states of it now.
         if decides {
-            let drafted: BTreeSet<String> = drafts
-                .iter()
-                .map(|draft| draft.candidate_id.as_str().to_owned())
-                .collect();
-            let placed = self.resting_pass(&reads, at, &drafted, &mut report);
-            for draft in &placed {
+            let placed = self.resting_pass(&reads, at, &mut drafts, &mut report);
+            for draft in &drafts[drafts.len() - placed..] {
                 let instrument = draft.candidate_id.instrument_id();
                 if views.iter().any(|view| view.instrument == instrument) {
                     continue;
@@ -6685,7 +6698,6 @@ impl Runner {
                     );
                 }
             }
-            drafts.extend(placed);
         }
         plan_part(&mut report, "tick.plan.resting");
         // The triggers held for fresh broker truth are judged again, as they
@@ -12655,9 +12667,16 @@ impl Runner {
                 }
                 // A trigger held for the Shadow account's broker truth since an
                 // earlier tick (`hold_for_truth`) was a paper account's draft
-                // at that tick already: judged once, never again — its own
-                // retry is the planning pass's (`Runner::mark_pass_judged`).
-                if !shadow && draft_decided_at(draft).is_some_and(|decided| decided < now_ns) {
+                // at that tick already: judged once, never again — but for its own
+                // lapsed-truth retry (RUNNER-LOOP-1020 A4; a pass draft's retry is
+                // the planning pass's, `Runner::mark_pass_judged`).
+                if !shadow
+                    && draft_decided_at(draft).is_some_and(|decided| decided < now_ns)
+                    && !self
+                        .paper_truth_lapsed
+                        .get(&(account.clone(), candidate.as_str().to_owned()))
+                        .is_some_and(|(since, _)| now_ns.saturating_sub(*since) < TRUTH_HOLD_NS)
+                {
                     continue;
                 }
                 if !shadow
@@ -12722,7 +12741,17 @@ impl Runner {
                 let held_view: Option<TruthView> = self
                     .truth_holds
                     .get(draft.candidate_id.as_str())
-                    .and_then(|hold| hold.view.clone());
+                    .and_then(|hold| hold.view.clone())
+                    .or_else(|| {
+                        // A paper retry's own view (RUNNER-LOOP-1020 A4).
+                        (!shadow)
+                            .then(|| {
+                                self.paper_truth_lapsed
+                                    .get(&(account.clone(), draft.candidate_id.as_str().to_owned()))
+                                    .and_then(|(_, view)| view.clone())
+                            })
+                            .flatten()
+                    });
                 let Some(view) = last.get(instrument).copied().or(held_view.as_ref()) else {
                     continue;
                 };
@@ -13551,14 +13580,64 @@ impl Runner {
                 format!("{}: {}", skipped.code, skipped.detail),
             );
         }
+        let now_ns = at.decision_at_ns();
+        for draft in mine {
+            // Judged now: a lapse is kept below, anything else ends the retry.
+            let key = (account.to_owned(), draft.candidate_id.as_str().to_owned());
+            if !batch
+                .no_trades
+                .iter()
+                .any(|row| row.candidate_id() == &draft.candidate_id && truth_lapsed(row))
+            {
+                self.paper_truth_lapsed.remove(&key);
+            }
+        }
         for row in batch.no_trades {
             let reasons: Vec<&str> = row.reasons().iter().map(|reason| reason.code()).collect();
             let mut detail = reasons.join(",");
             if let Some(condition) = row.missing_condition() {
                 detail = format!("{detail}: {condition}");
             }
+            if truth_lapsed(&row) {
+                let view = last
+                    .get(row.candidate_id().instrument_id())
+                    .map(|view| (*view).clone());
+                let held = self
+                    .paper_truth_lapsed
+                    .entry((account.to_owned(), row.candidate_id().as_str().to_owned()))
+                    .or_insert((now_ns, None));
+                if let Some(view) = view {
+                    held.1 = Some(view);
+                }
+                let since = held.0;
+                if now_ns.saturating_sub(since) < TRUTH_HOLD_NS {
+                    report.account_note(account, row.candidate_id(), "HELD_FOR_TRUTH", detail);
+                    // The trigger goes on the account's tape now, under the sequence this tick
+                    // issued it: the retry's plan hangs under it, and a link first written at a
+                    // later tick would carry a sequence that tick did not issue.
+                    if let Some(draft) = mine
+                        .iter()
+                        .find(|draft| &draft.candidate_id == row.candidate_id())
+                        && self
+                            .paper_truth_lapsed
+                            .get(&(account.to_owned(), row.candidate_id().as_str().to_owned()))
+                            .is_some_and(|(since, _)| *since == now_ns)
+                    {
+                        gathered.links.extend(
+                            draft
+                                .links
+                                .iter()
+                                .map(|link| (account.to_owned(), link.clone())),
+                        );
+                        gathered.accounts.insert(account.to_owned());
+                    }
+                    continue;
+                }
+            }
             report.account_note(account, row.candidate_id(), "NO_TRADE", detail);
         }
+        self.paper_truth_lapsed
+            .retain(|_, (since, _)| now_ns.saturating_sub(*since) < TRUTH_HOLD_NS);
         let mut dropped = BTreeSet::new();
         for plan in batch.plans {
             let Some(intent_id) = plan

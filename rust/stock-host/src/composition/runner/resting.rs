@@ -29,8 +29,11 @@
 //! [`RestingPolicy::resting_per_sector`] rest a limit. Ranks below wait with their scenario and no
 //! order; one is promoted at a later batch when a resting seat frees (the candidate above it
 //! filled, invalidated or expired). A candidate whose instrument showed no view in this process
-//! has no list preview yet and is not placed (`RESTING_NO_PREVIEW`). The pass selects; it adds no
-//! gate on the order's path — the planner judges every draft as any trigger.
+//! has no list preview yet and is not placed ([`RestingPass::no_preview`]). The pass selects; it
+//! adds no gate on the order's path — the planner judges every draft as any trigger. The pass is a
+//! resting kind's one way in: a trigger the scan made this tick of a candidate whose playbook
+//! rests but that holds no resting seat (graded out, or past the seats) is released unplanned
+//! ([`RESTING_UNSEATED`]), so neither a grade C nor a sixth name of a sector enters by the scan.
 //!
 //! # How
 //!
@@ -50,7 +53,7 @@ use stock_domain::entry::EntryState;
 use stock_domain::market::MarketId;
 use stock_domain::time::Pit4;
 
-use super::super::plan::{ENTRY_CLOSE_LEAD_NS, EntryKind, standing_order};
+use super::super::plan::{ENTRY_CLOSE_LEAD_NS, EntryKind, RESTING_DRAFT, standing_order};
 use super::super::scan::EntryIntentDraft;
 use super::{AccountRead, Runner, TickReport, local_date};
 
@@ -130,9 +133,19 @@ pub struct RestingPass {
     pub planned: Vec<String>,
     /// The drafts the pass made this tick.
     pub drafted: usize,
-    /// Candidates the pass could not judge, with why (`RESTING_NO_PREVIEW`, a draft's refusal).
+    /// Candidates whose draft the pass could not make, with why.
     pub skipped: Vec<(String, String)>,
+    /// Candidates with no list preview yet (no view of their instrument in this process): not
+    /// judged.
+    pub no_preview: usize,
+    /// Scan triggers of a resting playbook without a resting seat, released unplanned
+    /// ([`RESTING_UNSEATED`]).
+    pub unseated: Vec<String>,
 }
+
+/// The why_not marker of a scan trigger the pass released unplanned: its candidate's playbook
+/// rests and it holds no resting seat (module doc, "Which").
+pub const RESTING_UNSEATED: &str = "CANDIDATE_RESTING_UNSEATED";
 
 /// `(account, candidate)` → the session date and scenario revision the account judged it for.
 pub(super) type PassSeen = BTreeMap<(String, String), (NaiveDate, u32)>;
@@ -210,18 +223,25 @@ struct Ranked {
 impl Runner {
     /// The planning pass of the tick (module doc): the drafts of the resting limits placed now,
     /// each planned by the accounts [`Runner::pass_accounts`] names for it (by its entry
-    /// decision). A candidate the scan triggered this tick (`drafted`) keeps its seat and is the
-    /// scan's draft's.
+    /// decision), added to `drafts` — the scan's triggers of the tick. A candidate the scan
+    /// triggered keeps its seat and is the scan's draft's; one of a resting playbook without a
+    /// seat is taken out of `drafts` and released unplanned ([`RESTING_UNSEATED`]). Returns how
+    /// many drafts it appended (the last of `drafts`).
     pub(super) fn resting_pass(
         &mut self,
         reads: &[AccountRead],
         at: Pit4,
-        drafted: &BTreeSet<String>,
+        drafts: &mut Vec<EntryIntentDraft>,
         report: &mut TickReport,
-    ) -> Vec<EntryIntentDraft> {
+    ) -> usize {
         let now = at.decision_at_ns();
         self.pass_accounts.clear();
-        let mut drafts = Vec::new();
+        let drafted: BTreeSet<String> = drafts
+            .iter()
+            .map(|draft| draft.candidate_id.as_str().to_owned())
+            .collect();
+        let mut placed_drafts = Vec::new();
+        let mut unseated: BTreeSet<String> = BTreeSet::new();
         let markets: BTreeSet<MarketId> = reads.iter().map(|read| read.key.market()).collect();
         for market in markets {
             if !entry_window(self.composition.boot.calendar(market), now) {
@@ -241,7 +261,11 @@ impl Runner {
                 market: market.code(),
                 ..RestingPass::default()
             };
-            let ranked = self.resting_rank(market, &mut pass);
+            let (ranked, graded_out) = self.resting_rank(market, &mut pass);
+            let mut local: BTreeSet<String> = graded_out
+                .into_iter()
+                .filter(|id| drafted.contains(id))
+                .collect();
             let placed = seats(
                 ranked.iter().map(|ranked| ranked.sector.as_str()),
                 &self.resting_policy,
@@ -249,8 +273,16 @@ impl Runner {
             for (ranked, seat) in ranked.iter().zip(placed) {
                 let id = ranked.id.as_str().to_owned();
                 match seat {
-                    Seat::Out => continue,
+                    Seat::Out => {
+                        if drafted.contains(&id) {
+                            local.insert(id);
+                        }
+                        continue;
+                    }
                     Seat::Planned => {
+                        if drafted.contains(&id) {
+                            local.insert(id.clone());
+                        }
                         pass.planned.push(id);
                         continue;
                     }
@@ -284,24 +316,51 @@ impl Runner {
                     continue;
                 }
                 match self.scan.resting_draft(&ranked.id, at, self.seq, trigger) {
-                    Ok((draft, last)) => {
+                    Ok((mut draft, last)) => {
                         self.seq = last;
+                        draft.notes.push((RESTING_DRAFT, 1));
                         self.pass_accounts
                             .insert(draft.pin.entry_decision_id().to_owned(), needs);
-                        drafts.push(draft);
+                        placed_drafts.push(draft);
                         pass.drafted += 1;
                     }
                     Err(error) => pass.skipped.push((id, format!("{}: {error}", error.code()))),
                 }
             }
+            pass.unseated = local.iter().cloned().collect();
+            unseated.extend(local);
             report.resting.push(pass);
         }
-        drafts
+        // The scan's triggers without a seat leave unplanned (module doc, "Which").
+        drafts.retain(|draft| !unseated.contains(draft.candidate_id.as_str()));
+        for id in &unseated {
+            let Some(candidate) = self
+                .scan
+                .candidates()
+                .iter()
+                .find(|record| record.id().as_str() == id.as_str())
+                .map(|record| record.id().clone())
+            else {
+                continue;
+            };
+            if let Err(error) = self.scan.release_trigger(&candidate, RESTING_UNSEATED, at) {
+                report.refuse("scan.release_trigger", error.code(), &error);
+            }
+        }
+        let placed = placed_drafts.len();
+        drafts.extend(placed_drafts);
+        placed
     }
 
-    /// The market's candidates the pass ranks (module doc, "Which"), in the standing order.
-    fn resting_rank(&self, market: MarketId, pass: &mut RestingPass) -> Vec<Ranked> {
+    /// The market's candidates the pass ranks (module doc, "Which"), in the standing order, and
+    /// those of a resting playbook its grades leave out.
+    fn resting_rank(
+        &self,
+        market: MarketId,
+        pass: &mut RestingPass,
+    ) -> (Vec<Ranked>, BTreeSet<String>) {
         let mut members = Vec::new();
+        let mut graded_out = BTreeSet::new();
         for record in self.scan.candidates().iter() {
             let id = record.id();
             if !record.is_open()
@@ -327,8 +386,7 @@ impl Runner {
                 self.list_previews.get(id.as_str()),
                 self.rank_basis.get(id.as_str()),
             ) else {
-                pass.skipped
-                    .push((id.as_str().to_owned(), "RESTING_NO_PREVIEW".to_owned()));
+                pass.no_preview += 1;
                 continue;
             };
             if !eligible(
@@ -336,6 +394,13 @@ impl Runner {
                 basis.playbook(),
                 &self.resting_policy,
             ) {
+                if basis
+                    .playbook()
+                    .and_then(EntryKind::of_playbook)
+                    .is_some_and(|kind| kind == EntryKind::Resting)
+                {
+                    graded_out.insert(id.as_str().to_owned());
+                }
                 continue;
             }
             members.push((record, scenario, basis));
@@ -346,7 +411,7 @@ impl Runner {
                 basis.input(record.id().as_str(), scenario.coordinates().entry().scale())
             })
             .collect();
-        standing_order(&inputs, super::super::plan::UNCLASSIFIED_SECTOR)
+        let ranked = standing_order(&inputs, super::super::plan::UNCLASSIFIED_SECTOR)
             .into_iter()
             .map(|index| {
                 let (record, scenario, basis) = &members[index];
@@ -357,7 +422,8 @@ impl Runner {
                     entry: record.entry(),
                 }
             })
-            .collect()
+            .collect();
+        (ranked, graded_out)
     }
 
     /// Marks what `account`'s batch judged of the tick's drafts (module doc, "When"): a pass

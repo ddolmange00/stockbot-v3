@@ -754,6 +754,11 @@ pub const SIZE_MULT_RECORDED_ONLY: &str = "size_mult_recorded_only";
 /// no longer a refusal (정민님 2026-10-13 03:0x).
 pub const RR_BELOW_FLOOR: &str = "rr_below_floor";
 
+/// The note of a draft the planning pass made (FIX-1021 A3, `runner/resting.rs`), stated on
+/// its capital link: its limit is `E` itself, never a chase ([`Prepared::limit_rule`]) — it
+/// rests at its line for the exchange to fill.
+pub const RESTING_DRAFT: &str = "resting_pass";
+
 /// The 1R budget in money: `capital_base × risk_ppm / 10⁶`, with no multiplier (decision h) — a
 /// flat rate's `bp × 100` gives the same money to the unit.
 fn risk_budget(base: i128, risk_ppm: i128) -> i128 {
@@ -1939,7 +1944,19 @@ impl Prepared<'_> {
     /// (lead 46 C2 review 1: S11 fires to `E × 1.03`, and the deployed set has no Family
     /// producer, so every S11 order was held to `E × 1.01`); every other draft, its
     /// Family's chase archetype.
+    /// Whether the planning pass made the draft ([`RESTING_DRAFT`]): a limit resting at `E`.
+    fn rests(&self) -> bool {
+        self.draft
+            .notes
+            .iter()
+            .any(|(label, _)| *label == RESTING_DRAFT)
+    }
+
     fn limit_rule(&self, family: Option<Family>) -> LimitRule {
+        // FIX-1021 A3: the planning pass's resting limit is `E` itself.
+        if self.rests() {
+            return LimitRule::AtLine;
+        }
         match (&self.setup, self.rule_archetype) {
             (Some(setup), _) => setup.limit_rule(),
             (None, Some(archetype)) => LimitRule::Setup(archetype),
@@ -5930,7 +5947,8 @@ fn size_tranche_one(
 fn chase_anchor(entry: &Prepared<'_>, stop: Price) -> Price {
     let coordinates = entry.draft.scenario.coordinates();
     let e = coordinates.entry();
-    if entry.playbook() != Some(Playbook::BrkPb) {
+    // The planning pass rests every kind at `E` itself (FIX-1021 §2-2).
+    if entry.playbook() != Some(Playbook::BrkPb) || entry.rests() {
         return e;
     }
     let (Some(x), Some(cushion_ppm)) = (

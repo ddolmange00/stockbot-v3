@@ -738,6 +738,14 @@ measure = ["entry_funnel"]
 legacy = true
 
 [[reason]]
+code = "resting_pass"
+ko = "장전 계획 패스가 진입선에 미리 건 지정가 — 기록만"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+name_exempt = "결정 링크 숫자 표지 철자(소문자, 기록만 남기는 이웃 표지와 같은 꼴, FIX-1021)"
+
+[[reason]]
 code = "size_mult_recorded_only"
 ko = "사이징 곱수는 기록만 하고 수량에 쓰지 않음"
 kind = "record"
