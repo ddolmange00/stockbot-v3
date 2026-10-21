@@ -358,6 +358,23 @@ $ArchiveDir = Join-Path $Bin "archive-$Stamp"
 $Work       = Join-Path $StockRoot "tmp\deploy-$Stamp"
 # -FreshState (owner decision 2026-10-19): what step d deleted of the old Shadow state - no backup of it is kept.
 $FreshReceipt = Join-Path $Work 'fresh_state_receipt.json'
+# The ops install task (a pinned copy that passes fixed arguments) cannot pass -FreshState: the lead writes
+# <state>\ops\install-fresh.<Stamp>.json (stock_install_fresh.v1: stamp, fresh_state true, holding_approval
+# '<who> <YYYY-MM-DD>' or empty) beside the install request; this stamp's run then is -FreshState. Owner 2026-10-21.
+$FreshRequest = Join-Path $State ("ops\install-fresh.{0}.json" -f $Stamp)
+if (-not $FreshState -and (Test-Path -LiteralPath $FreshRequest)) {
+    $freshDoc = [System.IO.File]::ReadAllText($FreshRequest) | ConvertFrom-Json
+    if ([string]$freshDoc.schema -ne 'stock_install_fresh.v1' -or [string]$freshDoc.stamp -cne $Stamp -or $freshDoc.fresh_state -ne $true) {
+        throw "$FreshRequest is not a stock_install_fresh.v1 request of stamp $Stamp with fresh_state true"
+    }
+    $FreshState = [switch]$true
+    if ($freshDoc.holding_approval) {
+        $FreshStateHoldingApproval = [string]$freshDoc.holding_approval
+        if ($FreshStateHoldingApproval -cnotmatch '^[A-Za-z0-9 ._-]{3,80} 20\d\d-\d\d-\d\d$') {
+            throw "$FreshRequest holding_approval '$FreshStateHoldingApproval' is not '<who> <YYYY-MM-DD>' (ASCII)"
+        }
+    }
+}
 $StateFile  = Join-Path $Work 'deploy-state.json'
 $script:LogFile = Join-Path $Logs "deploy-$Stamp.log"
 $VenvPy     = Join-Path $StockRoot 'venv-desk\Scripts\python.exe'
