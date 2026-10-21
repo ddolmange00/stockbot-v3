@@ -69,7 +69,7 @@ use arrow::array::{
     StringBuilder, UInt64Array, UInt64Builder,
 };
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
-use arrow::ipc::reader::StreamReader;
+use arrow::ipc::reader::{StreamDecoder, StreamReader};
 use arrow::ipc::writer::StreamWriter;
 use arrow::record_batch::RecordBatch;
 use chrono::{Days, NaiveDate};
@@ -1102,6 +1102,89 @@ pub fn read_file(path: &Path) -> FileRead {
     out
 }
 
+/// A file read as it grows: each [`Tail::read_more`] decodes only the bytes written since the
+/// last call (a partial message is held until its rest arrives). The alert feed re-read the whole
+/// day's file — 33.5 MB on 2026-10-22, ~13 s — every time it grew, about once a minute.
+pub struct Tail {
+    decoder: StreamDecoder,
+    /// Bytes of the file consumed so far.
+    offset: u64,
+    /// Why the file cannot be read (no stream header, another schema, a corrupt message): set
+    /// once, the file is not read further.
+    unreadable: Option<String>,
+}
+
+impl Default for Tail {
+    fn default() -> Self {
+        Tail::new()
+    }
+}
+
+impl Tail {
+    /// Nothing read yet.
+    pub fn new() -> Tail {
+        Tail {
+            decoder: StreamDecoder::new(),
+            offset: 0,
+            unreadable: None,
+        }
+    }
+
+    /// Bytes consumed so far.
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    /// Why the file cannot be read, once it cannot.
+    pub fn unreadable(&self) -> Option<&str> {
+        self.unreadable.as_deref()
+    }
+
+    /// The rows of every message completed since the last call, in written order. A file
+    /// shorter than what was consumed (rewritten) is the caller's to restart with a new tail.
+    pub fn read_more(&mut self, path: &Path) -> Vec<Observation> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut rows = Vec::new();
+        if self.unreadable.is_some() {
+            return rows;
+        }
+        let mut bytes = Vec::new();
+        let read = File::open(path).and_then(|mut file| {
+            file.seek(SeekFrom::Start(self.offset))?;
+            file.read_to_end(&mut bytes)
+        });
+        if let Err(e) = read {
+            self.unreadable = Some(e.to_string());
+            return rows;
+        }
+        self.offset += bytes.len() as u64;
+        let mut buffer = arrow::buffer::Buffer::from_vec(bytes);
+        while !buffer.is_empty() {
+            match self.decoder.decode(&mut buffer) {
+                Ok(Some(batch)) => match rows_from(&batch) {
+                    Ok(more) => rows.extend(more),
+                    Err(e) => {
+                        self.unreadable = Some(e);
+                        return rows;
+                    }
+                },
+                Ok(None) => {}
+                Err(e) => {
+                    self.unreadable = Some(e.to_string());
+                    return rows;
+                }
+            }
+            if let Some(schema) = self.decoder.schema()
+                && schema.metadata().get("schema").map(String::as_str) != Some(SCHEMA)
+            {
+                self.unreadable = Some(format!("not {SCHEMA}"));
+                return Vec::new();
+            }
+        }
+        rows
+    }
+}
+
 /// The gate preview now (module doc, "The gate preview").
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreviewNow<'a> {
@@ -1285,6 +1368,56 @@ mod tests {
         assert_eq!(read.rows.len(), 2, "both complete batches survive");
         assert_eq!(read.truncated, 1);
         assert_eq!(read.unreadable, None);
+    }
+
+    /// A tail reads only what was written since its last read — the same rows, in order, as
+    /// one whole read; a half-written message waits for its rest.
+    #[test]
+    fn a_tail_reads_only_the_new_messages() {
+        let tmp = dir();
+        let mut recorder = ObservationRecorder::new(tmp.path());
+        recorder.record_rows(
+            MON,
+            vec![row(MON, "UNIVERSE_EXCLUDED", "005930")],
+            &keep_all,
+        );
+        let path = recorder.open.as_ref().unwrap().path.clone();
+        let mut tail = Tail::new();
+        let first = tail.read_more(&path);
+        assert_eq!(first, vec![row(MON, "UNIVERSE_EXCLUDED", "005930")]);
+        assert_eq!(tail.offset(), fs::metadata(&path).unwrap().len());
+        assert!(tail.read_more(&path).is_empty(), "nothing new");
+        recorder.record_rows(
+            MON + 1,
+            vec![
+                row(MON + 1, "ADD_BLOCK", "000660"),
+                row(MON + 1, "FOCUS", "005930"),
+            ],
+            &keep_all,
+        );
+        let second = tail.read_more(&path);
+        assert_eq!(second.len(), 2);
+        assert_eq!(second[0].kind, "ADD_BLOCK");
+        // half of the next message: held, then completed
+        let before = fs::metadata(&path).unwrap().len();
+        recorder.record_rows(MON + 2, vec![row(MON + 2, "FOCUS", "000660")], &keep_all);
+        let after = fs::metadata(&path).unwrap().len();
+        let whole = fs::read(&path).unwrap();
+        let half = before + (after - before) / 2;
+        let partial = tmp.path().join("partial.arrows");
+        fs::write(&partial, &whole[..usize::try_from(half).unwrap()]).unwrap();
+        let mut split = Tail::new();
+        assert_eq!(split.read_more(&partial).len(), 3);
+        fs::write(&partial, &whole).unwrap();
+        assert_eq!(
+            split.read_more(&partial),
+            vec![row(MON + 2, "FOCUS", "000660")]
+        );
+        assert_eq!(split.unreadable(), None);
+        assert_eq!(
+            [first, second, tail.read_more(&path)].concat(),
+            read_file(&path).rows
+        );
     }
 
     #[test]
