@@ -1337,7 +1337,8 @@ async fn the_tailnet_operators_phone_through_tailscale_serve_is_taken_and_record
     const ORIGIN: &str = "https://desk-host.example.ts.net:8445";
     // The tailnet name the desk is served under (`--allow-host`), once for this test binary.
     let _ = stock_host::surface_http::server::allow_hosts(vec![NAME.into()]);
-    let fx = fixture("tailnet", true);
+    // Unsupervised: a brake is forwarded whatever the supervisor says (and this runs off Windows too).
+    let fx = fixture("tailnet", false);
     let gate = Gate::new(
         fx.config(),
         Arc::new(Shared(Arc::clone(&fx.door))),
