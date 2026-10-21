@@ -173,7 +173,9 @@ fn a_us_market_sell_is_a_marketable_limit_under_the_plans_reservation_price() {
         .admit_planned(&order, Purpose::ProtectiveExit, Some(usd("187.23")))
         .unwrap();
     let payload = venue.payload(&order).unwrap();
-    assert_eq!(payload["tr_id"], "VTTT1006U");
+    // The paper sell id the paper server takes: `VTTT1006U` was refused
+    // `90000000` on every paper sell of 2026-10-22 (`stock_broker_kis::tr`).
+    assert_eq!(payload["tr_id"], "VTTT1001U");
     // 187.23 × (1 − 30 bp) = 186.66831 → up onto the cent grid = 186.67.
     assert_eq!(payload["body"]["OVRS_ORD_UNPR"], "186.67");
     assert_eq!(payload["body"]["SLL_TYPE"], "00");
@@ -183,6 +185,21 @@ fn a_us_market_sell_is_a_marketable_limit_under_the_plans_reservation_price() {
         .admit_planned(&order, Purpose::ProtectiveExit, Some(usd("187.23")))
         .unwrap();
     assert_eq!(venue.payload(&order).unwrap(), payload);
+
+    // What goes on the wire is that payload: the sell TR id and the limit.
+    io.push_answer(accepted("0030138301"));
+    let outcome = venue.submit(&order, AT);
+    assert!(
+        matches!(outcome, BrokerSubmitOutcome::Accepted { .. }),
+        "accepted: {outcome:?}"
+    );
+    let sent = io.state().us_sent.clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "VTTT1001U");
+    let wire = body(&sent[0].1);
+    assert_eq!(wire["OVRS_ORD_UNPR"], "186.67");
+    assert_eq!(wire["ORD_DVSN"], "00");
+    assert_eq!(wire["SLL_TYPE"], "00");
 
     // A sub-dollar name is stated on the $0.0001 grid.
     let penny = intent("us-exit-2", AAPL, Side::Sell, OrderKind::Market, 5, None);

@@ -949,7 +949,7 @@ mod tests {
     }
 
     #[test]
-    fn us_sell_body_sends_sll_type_00_under_vttt1006u() {
+    fn us_sell_body_sends_sll_type_00_under_vttt1001u() {
         let request = us_order_request(
             &account(),
             &UsOrder {
@@ -961,7 +961,8 @@ mod tests {
             },
         )
         .expect("request");
-        assert_eq!(request.tr_id(), "VTTT1006U");
+        // Not `VTTT1006U`: the paper server refuses it `90000000` (`tr`).
+        assert_eq!(request.tr_id(), "VTTT1001U");
         assert_eq!(
             request.body(),
             r#"{"CANO":"50123456","ACNT_PRDT_CD":"01","OVRS_EXCG_CD":"NYSE","PDNO":"BRK/B","ORD_QTY":"1","OVRS_ORD_UNPR":"0.5123","CTAC_TLNO":"","MGCO_APTM_ODNO":"","SLL_TYPE":"00","ORD_SVR_DVSN_CD":"0","ORD_DVSN":"00"}"#

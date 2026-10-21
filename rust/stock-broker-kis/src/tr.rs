@@ -93,14 +93,19 @@ pub const US_ORDER_PATH: &str = "/uapi/overseas-stock/v1/trading/order";
 /// Paper US **buy** (NASD/NYSE/AMEX) — `order/order.py:113` (`TTTT1002U`,
 /// "[모의투자] VTTT1002U"; the code turns `T` into `V` for `demo`, `:151`).
 pub const TR_US_ORDER_BUY: &str = "VTTT1002U";
-/// Paper US **sell** — what KIS's own code sends: `order/order.py:130`
-/// `TTTT1006U` with the first letter replaced by `V` (`:151`). `[U]`: the
-/// line's comment and the `ord_dvsn` docstring name `VTTT1001U` instead; the
-/// first paper sell settles which one the paper server takes.
-pub const TR_US_ORDER_SELL: &str = "VTTT1006U";
-/// The paper US sell id the example's comment names (`order/order.py:130`,
-/// `:58`) — not sent; kept so the `[U]` above is checkable.
-pub const TR_US_ORDER_SELL_DOCSTRING: &str = "VTTT1001U";
+/// Paper US **sell** — the id the example's comment and `ord_dvsn` docstring
+/// name (`order/order.py:130`, `:58`), not the `V`-for-`T` swap its code
+/// makes of `TTTT1006U` (`:151`, [`TR_US_ORDER_SELL_SAMPLE_CODE`]). Settled
+/// by the first paper sells (2026-10-22 04:46–04:58 KST, `US-PAPER-1`): the
+/// paper server answered all seven `VTTT1006U` sells `90000000`
+/// "모의투자에서는 해당업무가 제공되지 않습니다" while every `VTTT1002U` buy of
+/// the same body shape was accepted.
+pub const TR_US_ORDER_SELL: &str = "VTTT1001U";
+/// The id the example's code builds for a paper US sell (`order/order.py:130`
+/// `TTTT1006U` with `V` for `T`, `:151`) — refused by the paper server
+/// (`90000000`, [`TR_US_ORDER_SELL`]); never sent, kept so the refusal stays
+/// checkable.
+pub const TR_US_ORDER_SELL_SAMPLE_CODE: &str = "VTTT1006U";
 
 /// 해외주식 정정취소주문 [v1_해외주식-003] — `order_rvsecncl/order_rvsecncl.py:23`.
 pub const US_ORDER_RVSECNCL_PATH: &str = "/uapi/overseas-stock/v1/trading/order-rvsecncl";
@@ -190,7 +195,7 @@ mod tests {
             "CTRP6504R",
             "TTTS3035R",
             "H0GSCNI0",
-            TR_US_ORDER_SELL_DOCSTRING,
+            TR_US_ORDER_SELL_SAMPLE_CODE,
         ] {
             assert!(!ALL_TR_IDS.contains(&real), "{real}");
         }
