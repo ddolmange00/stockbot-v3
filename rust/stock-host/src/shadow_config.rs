@@ -1935,6 +1935,14 @@ impl ShadowConfig {
         for declared in &live {
             fee_schedule(declared.market, &declared.fee_schedule)?;
         }
+        // The markets traded are every account's — paper and live too (owner 2026-10-21, Shadow
+        // removed): a feed, a tail, a daily feed or a benchmark is of one of them.
+        for declared in &paper {
+            markets.insert(declared.market.code());
+        }
+        for declared in &live {
+            markets.insert(declared.market.code());
+        }
         let mut venues = Vec::with_capacity(declared_venues.len());
         for venue in declared_venues {
             let fees = match accounts
@@ -2452,12 +2460,13 @@ impl ShadowConfig {
             .map(|route| route.market.code())
             .collect();
         BenchmarkGate::new(&routed, &derivations.benchmarks).map_err(composition)?;
+        // A calendar for every account's market — paper and live too (Shadow removed).
         let calendars = accounts
             .iter()
-            .map(|account| {
-                let market = account.key.market();
-                (market.code(), truth.calendar_handle(market))
-            })
+            .map(|account| account.key.market())
+            .chain(paper.iter().map(|declared| declared.market))
+            .chain(live.iter().map(|declared| declared.market))
+            .map(|market| (market.code(), truth.calendar_handle(market)))
             .collect();
 
         Ok(ShadowConfig {
