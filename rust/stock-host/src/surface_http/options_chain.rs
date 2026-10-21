@@ -7,8 +7,18 @@
 //! |---|---|---|
 //! | `put_call_volume` | Σ put volume ÷ Σ call volume | every monthly series of the session with a volume |
 //! | `put_call_oi` | Σ put open interest ÷ Σ call open interest | every monthly series with an open interest |
-//! | `expiries[]` | per contract month: the at-the-money strike, the call and put IV there, the strike of the largest call and put open interest, the month's two ratios | the month's series |
+//! | `expiries[]` | per contract month: the at-the-money strike, the call and put IV there (the ATM IV term structure, nearest month first), the strike of the largest call and put open interest, the month's two ratios | the month's series |
 //! | `chains[]` | per contract month (the nearest [`CHAIN_EXPIRIES`]): the strikes within [`CHAIN_HALF_WIDTH`] of the at-the-money strike, call and put side by side (close, volume, open interest, IV) | the index popover's table (P-08) |
+//! | `front_oi` | the nearest contract month's open interest at every strike, call and put (`rows[] {strike, call_oi, put_oi}`, strikes ascending) | the month's series — the open-interest chart |
+//!
+//! # A ratio over a thin month, an IV with no trade (FIX-1021 B7)
+//!
+//! A put/call ratio whose call side sums under [`THIN_CALL_SUM`] contracts is still computed and
+//! served, with `thin_sample: true` — a far month with a handful of calls gave 135 on
+//! 2026-10-21, a number of nothing. A row with no trade that session (KRX gave no close, or a
+//! volume of 0) carries KRX's placeholder IV (3.00 on the 202706 at-the-money row): its IV is
+//! blank with that reason — at the money and in the chain table alike — never shown as the
+//! month's volatility.
 //!
 //! # At the money
 //!
@@ -54,6 +64,8 @@ pub const MONTHS_BACK: u32 = 3;
 pub const CHAIN_EXPIRIES: usize = 4;
 /// Strikes served on each side of the at-the-money strike [U].
 pub const CHAIN_HALF_WIDTH: usize = 10;
+/// A put/call ratio whose call side sums under this many contracts is `thin_sample` [U].
+pub const THIN_CALL_SUM: i64 = 100;
 /// The attribution KRX's terms require on a screen built from its data (Art. 10③).
 pub const KRX_ATTRIBUTION: &str = "한국거래소 통계정보";
 /// A read is redone after this long even when the generation did not move (the admission grace,
@@ -291,7 +303,8 @@ fn sums(rows: &[&OptionObservation], pick: impl Fn(&OptionObservation) -> Option
     out
 }
 
-/// A put/call ratio object with its reason when blank.
+/// A put/call ratio object with its reason when blank; `thin_sample` when its call side is under
+/// [`THIN_CALL_SUM`] (the value is kept).
 fn ratio_object(sums: &Sums, what: &str) -> Value {
     let value = ratio(sums.put, sums.call);
     let mut out = json!({
@@ -299,6 +312,7 @@ fn ratio_object(sums: &Sums, what: &str) -> Value {
         "put": sums.put,
         "call": sums.call,
         "rows_without_value": sums.blank,
+        "thin_sample": sums.call < THIN_CALL_SUM,
     });
     if value.is_none() {
         out["value_blank_reason"] = blank::unjudgeable(
@@ -320,6 +334,27 @@ fn atm_strike(strikes: &BTreeSet<i64>, underlying: f64) -> Option<i64> {
     })
 }
 
+/// Whether `row` had no trade that session: KRX gave no close, or a volume of 0.
+fn untraded(row: &OptionObservation) -> bool {
+    row.close.is_none() || row.volume == Some(0)
+}
+
+/// A row's IV as served: KRX's number, or why it is blank — the source left it blank, or the row
+/// had no trade ([`untraded`]: the IV KRX states for it is a placeholder, module doc).
+fn traded_iv(row: &OptionObservation) -> Result<f64, Value> {
+    if untraded(row) {
+        return Err(blank::unjudgeable(
+            "그날 체결 없는 행(종가 없음 또는 거래량 0) — KRX 가 적은 IV 는 자리값이라 변동성으로 쓰지 않음",
+            "options_chain.v1 close_raw · volume",
+            "체결 없음",
+        ));
+    }
+    row.iv.ok_or_else(|| {
+        let code = row.blank_code("iv_raw").unwrap_or("SOURCE_BLANK");
+        blank::unjudgeable(code_text(code), "options_chain.v1", code)
+    })
+}
+
 /// One side's cell of the chain table.
 fn side_cell(row: Option<&&OptionObservation>) -> Value {
     let Some(row) = row else {
@@ -335,18 +370,18 @@ fn side_cell(row: Option<&&OptionObservation>) -> Value {
             "iv_blank_reason": blank::not_applicable("그날 이 행사가·옆의 KRX 행이 없음(상장되지 않음)"),
         });
     };
+    let iv = traded_iv(row);
     let mut cell = json!({
         "listed": true,
         "close": row.close,
         "volume": row.volume,
         "open_interest": row.open_interest,
-        "iv": row.iv,
+        "iv": iv.as_ref().ok(),
     });
     for (key, column) in [
         ("close", "close_raw"),
         ("volume", "volume"),
         ("open_interest", "open_interest"),
-        ("iv", "iv_raw"),
     ] {
         if cell[key].is_null() {
             let code = row.blank_code(column).unwrap_or("SOURCE_BLANK");
@@ -354,7 +389,57 @@ fn side_cell(row: Option<&&OptionObservation>) -> Value {
                 blank::unjudgeable(code_text(code), "options_chain.v1", code);
         }
     }
+    if let Err(why) = iv {
+        cell["iv_blank_reason"] = why;
+    }
     cell
+}
+
+/// The nearest month's open interest at every strike (`front_oi`, module doc): call and put side
+/// by side, strikes ascending; a side KRX did not list or gave no open interest for is `null`
+/// with why.
+fn front_oi(month: &str, rows: &[&OptionObservation], strikes: &BTreeSet<i64>) -> Value {
+    let oi = |strike: i64, right: &str| -> (Value, Option<Value>) {
+        match rows
+            .iter()
+            .find(|row| row.strike_milli == strike && row.right == right)
+        {
+            None => (
+                Value::Null,
+                Some(blank::not_applicable(
+                    "그날 이 행사가·옆의 KRX 행이 없음(상장되지 않음)",
+                )),
+            ),
+            Some(row) => match row.open_interest {
+                Some(value) => (json!(value), None),
+                None => {
+                    let code = row.blank_code("open_interest").unwrap_or("SOURCE_BLANK");
+                    (
+                        Value::Null,
+                        Some(blank::unjudgeable(code_text(code), "options_chain.v1", code)),
+                    )
+                }
+            },
+        }
+    };
+    let table: Vec<Value> = strikes
+        .iter()
+        .map(|strike| {
+            #[allow(clippy::cast_precision_loss)]
+            let shown = *strike as f64 / 1000.0;
+            let (call, call_why) = oi(*strike, "CALL");
+            let (put, put_why) = oi(*strike, "PUT");
+            let mut row = json!({"strike": shown, "call_oi": call, "put_oi": put});
+            if let Some(why) = call_why {
+                row["call_oi_blank_reason"] = why;
+            }
+            if let Some(why) = put_why {
+                row["put_oi_blank_reason"] = why;
+            }
+            row
+        })
+        .collect();
+    json!({"expiry": month, "rows": table})
 }
 
 /// The largest open interest of one side: `{strike, open_interest}`, the lower strike of a tie.
@@ -399,6 +484,7 @@ pub fn summarize(observations: &[OptionObservation]) -> Value {
             "put_call_oi": null,
             "expiries": [],
             "chains": [],
+            "front_oi": null,
             "degraded_rows": 0,
         });
     };
@@ -422,8 +508,12 @@ pub fn summarize(observations: &[OptionObservation]) -> Value {
     }
     let mut expiries = Vec::new();
     let mut chains = Vec::new();
+    let mut front = Value::Null;
     for (index, (month, rows)) in by_month.iter().enumerate() {
         let strikes: BTreeSet<i64> = rows.iter().map(|row| row.strike_milli).collect();
+        if index == 0 {
+            front = front_oi(month, rows, &strikes);
+        }
         let atm = underlying.and_then(|close| atm_strike(&strikes, close));
         let at = |right: &str| {
             atm.and_then(|strike| {
@@ -431,11 +521,10 @@ pub fn summarize(observations: &[OptionObservation]) -> Value {
                     .find(|row| row.strike_milli == strike && row.right == right)
             })
         };
-        let iv_at = |right: &str| {
-            let row = at(right);
-            let value = row.and_then(|row| row.iv);
-            let reason = match (atm, row) {
-                (None, _) => Some(blank::unjudgeable(
+        let iv_at = |right: &str| match (atm, at(right)) {
+            (None, _) => (
+                None,
+                Some(blank::unjudgeable(
                     format!(
                         "기초자산 종가가 없어 등가격 행사가를 정할 수 없음 — {}",
                         code_text(underlying_code)
@@ -443,20 +532,17 @@ pub fn summarize(observations: &[OptionObservation]) -> Value {
                     "options_chain.v1 underlying_raw",
                     underlying_code,
                 )),
-                (Some(_), None) => Some(blank::not_applicable(
+            ),
+            (Some(_), None) => (
+                None,
+                Some(blank::not_applicable(
                     "등가격 행사가에 이 옆의 KRX 행이 없음",
                 )),
-                (Some(_), Some(row)) if value.is_none() => {
-                    let code = row.blank_code("iv_raw").unwrap_or("SOURCE_BLANK");
-                    Some(blank::unjudgeable(
-                        code_text(code),
-                        "options_chain.v1",
-                        code,
-                    ))
-                }
-                _ => None,
-            };
-            (value, reason)
+            ),
+            (Some(_), Some(row)) => match traded_iv(row) {
+                Ok(iv) => (Some(iv), None),
+                Err(why) => (None, Some(why)),
+            },
         };
         let (call_iv, call_why) = iv_at("CALL");
         let (put_iv, put_why) = iv_at("PUT");
@@ -503,6 +589,7 @@ pub fn summarize(observations: &[OptionObservation]) -> Value {
         "put_call_oi": ratio_object(&sums(&day, |r| r.open_interest), "미결제약정"),
         "expiries": expiries,
         "chains": chains,
+        "front_oi": front,
         "degraded_rows": day.iter().filter(|o| o.quality == "DEGRADED").count(),
     });
     if underlying.is_none() {
@@ -683,6 +770,57 @@ mod tests {
         assert!(block["chains"][0]["rows_blank_reason"].is_object());
         // the ratios do not need the index
         assert_eq!(block["put_call_oi"]["value"], json!(0.3));
+    }
+
+    /// FIX-1021 B7: an at-the-money row with no trade carries KRX's placeholder IV (3.00 on the
+    /// 202706 row of 2026-10-21) — blank with why, in the term structure and the chain table.
+    #[test]
+    fn a_placeholder_iv_of_an_untraded_row_is_blank() {
+        let mut rows = fixture();
+        for right in ["CALL", "PUT"] {
+            let mut far = obs("202706", right, 747_500, 0, 3, Some(300.0));
+            far.close = None;
+            rows.push(far);
+        }
+        let block = summarize(&rows);
+        let far = &block["expiries"][2];
+        assert_eq!(far["expiry"], "202706");
+        assert_eq!(far["atm_strike"], json!(747.5));
+        assert!(far["call_iv"].is_null() && far["put_iv"].is_null());
+        assert_eq!(far["call_iv_blank_reason"]["quality"], "체결 없음");
+        // The traded month keeps KRX's number; the untraded 750 call of November is blank too.
+        assert_eq!(block["expiries"][0]["call_iv"], json!(19.8));
+        let lone = &block["chains"][0]["rows"][2];
+        assert!(lone["call"]["iv"].is_null());
+        assert_eq!(lone["call"]["iv_blank_reason"]["quality"], "체결 없음");
+    }
+
+    /// FIX-1021 B7: a ratio over fewer than 100 calls is kept and marked `thin_sample`.
+    #[test]
+    fn a_ratio_over_few_calls_is_kept_and_marked_thin() {
+        let block = summarize(&fixture());
+        let dec = &block["expiries"][1];
+        // December: call volume 20 → thin; call OI 100 → not thin.
+        assert_eq!(dec["put_call_volume"]["value"], json!(2.0));
+        assert_eq!(dec["put_call_volume"]["thin_sample"], json!(true));
+        assert_eq!(dec["put_call_oi"]["thin_sample"], json!(false));
+        assert_eq!(block["put_call_oi"]["thin_sample"], json!(false));
+    }
+
+    /// FIX-1021 B7: the front month's open interest at every strike, call and put.
+    #[test]
+    fn the_front_month_oi_is_served_per_strike() {
+        let block = summarize(&fixture());
+        let front = &block["front_oi"];
+        assert_eq!(front["expiry"], "202611");
+        let rows = front["rows"].as_array().unwrap();
+        let strikes: Vec<f64> = rows.iter().map(|r| r["strike"].as_f64().unwrap()).collect();
+        assert_eq!(strikes, [745.0, 747.5, 750.0]);
+        assert_eq!(rows[0]["call_oi"], json!(900));
+        assert_eq!(rows[0]["put_oi"], json!(1_200));
+        assert_eq!(rows[2]["call_oi"], json!(3_000));
+        assert!(rows[2]["put_oi"].is_null());
+        assert_eq!(rows[2]["put_oi_blank_reason"]["code"], "NOT_APPLICABLE");
     }
 
     #[test]
