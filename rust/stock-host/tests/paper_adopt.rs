@@ -231,6 +231,10 @@ fn observe(execd: &mut HostService, file: &Path, instrument: &str, held: i64, at
         .expect("a truth row")
 }
 
+/// An execd order joined with one of its fills: broker id, state, mode, submitted, side, qty,
+/// price, filled.
+type FillRow = (String, String, String, i64, String, i64, i64, i64);
+
 #[test]
 fn the_two_trades_land_in_both_ledgers_and_the_open_lot_is_managed_at_its_stop() {
     let state = fresh_state();
@@ -257,7 +261,7 @@ fn the_two_trades_land_in_both_ledgers_and_the_open_lot_is_managed_at_its_stop()
              WHERE o.account_id=?1 ORDER BY f.occurred_at_ns",
         )
         .expect("query");
-    let rows: Vec<(String, String, String, i64, String, i64, i64, i64)> = stmt
+    let rows: Vec<FillRow> = stmt
         .query_map([ACCOUNT], |r| {
             Ok((
                 r.get(0)?,
