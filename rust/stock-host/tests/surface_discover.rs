@@ -578,7 +578,7 @@ fn golden_discover_models_are_the_runners_list() {
     // KR: the HIDDEN_GEM snapshot judged for the day after its as-of (no KR
     // core screen in the fixture): ① met (the interim cash-flow TTM), ② not
     // met (a broker opinion in six months), ③ met (a direct buyback whose
-    // acquisition runs) → 꿀종목 · 실적·재무 우량 · 촉매(자사주), no grade
+    // acquisition runs, an institutional streak) → 꿀종목 · 실적·재무 우량 · 촉매, no grade
     // while ④ is open.
     let kr = &screener["markets"]["KR"]["discover"];
     assert_eq!(kr["hidden_gem"]["decision_date"], "2026-09-23");
@@ -594,7 +594,9 @@ fn golden_discover_models_are_the_runners_list() {
         samsung["groups"],
         json!(["HIDDEN_GEM", "QUALITY", "CATALYST"])
     );
-    assert_eq!(samsung["catalyst_kinds"], json!(["BUYBACK"]));
+    // The buyback runs; the institution side bought 5 shares (5,000 = 1 % of the
+    // 500,000 average traded value) on every session — a streak that counts.
+    assert_eq!(samsung["catalyst_kinds"], json!(["BUYBACK", "FLOW_STREAK"]));
     assert_eq!(samsung["grade"], Value::Null);
     assert_eq!(samsung["conditions"]["quality"]["verdict"], "MET");
     assert_eq!(samsung["conditions"]["neglect"]["verdict"], "NOT_MET");
