@@ -1,6 +1,10 @@
-//! The paper execution notice (`H0STCNI9`): subscribe, decrypt, parse.
+//! The paper execution notice (`H0STCNI9` KR, `H0GSCNI9` US): subscribe,
+//! decrypt, parse.
 //!
-//! Pure. The socket is `net::notice`.
+//! Pure. The socket is `net::notice`. The US notice follows every rule below —
+//! the same message shapes, the HTS id as its key, the same encryption — with
+//! its own 25 columns ([`US_NOTICE_COLUMNS`]); the account's market
+//! ([`PaperMarket`]) picks the TR and the layout.
 //!
 //! Every rule here is read off KIS's official examples (`tr` module doc names
 //! the repository and commit):
@@ -40,8 +44,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::error::KisError;
+use crate::market::PaperMarket;
 use crate::secret::SecretString;
-use crate::tr;
 use crate::value::{KisDecimal, parse_count};
 
 /// `tr_type` that registers a subscription (`ccnl_notice.py:34`).
@@ -80,11 +84,56 @@ pub const NOTICE_COLUMNS: [&str; 26] = [
     "ODER_PRC",
 ];
 
-/// Index of a column by name; a misspelt name fails the build.
+/// The 25 columns of an `H0GSCNI0`/`H0GSCNI9` (US) record, in wire order
+/// (`overseas_stock/ccnl_notice/ccnl_notice.py:64-90`; subscribed by the HTS
+/// id, `:36`, as the KR notice is). Unlike the KR record it has no
+/// `ODER_PRC`/`ORD_EXG_GB`, its order kind is `ODER_KIND2`, its name
+/// `CNTG_ISNM`, and it carries the fill price twice: `CNTG_UNPR` and
+/// `CNTG_UNPR12` (`[U]` which one paper fills, and in what form —
+/// [`ExecutionNotice::filled_price_alt`]).
+pub const US_NOTICE_COLUMNS: [&str; 25] = [
+    "CUST_ID",
+    "ACNT_NO",
+    "ODER_NO",
+    "OODER_NO",
+    "SELN_BYOV_CLS",
+    "RCTF_CLS",
+    "ODER_KIND2",
+    "STCK_SHRN_ISCD",
+    "CNTG_QTY",
+    "CNTG_UNPR",
+    "STCK_CNTG_HOUR",
+    "RFUS_YN",
+    "CNTG_YN",
+    "ACPT_YN",
+    "BRNC_NO",
+    "ODER_QTY",
+    "ACNT_NAME",
+    "CNTG_ISNM",
+    "ODER_COND",
+    "DEBT_GB",
+    "DEBT_DATE",
+    "START_TM",
+    "END_TM",
+    "TM_DIV_TP",
+    "CNTG_UNPR12",
+];
+
+/// Index of a KR column by name; a misspelt name fails the build.
 const fn col(name: &str) -> usize {
+    col_in(&NOTICE_COLUMNS, name)
+}
+
+/// Index of a US column by name; a misspelt name fails the build.
+const fn us_col(name: &str) -> usize {
+    col_in(&US_NOTICE_COLUMNS, name)
+}
+
+/// Index of `name` in `columns`; a misspelt name fails the build.
+const fn col_in(columns: &[&str], name: &str) -> usize {
     let mut index = 0;
-    while index < NOTICE_COLUMNS.len() {
-        let candidate = NOTICE_COLUMNS[index].as_bytes();
+    while index < columns.len() {
+        let candidate = columns[index].as_bytes();
         let wanted = name.as_bytes();
         if candidate.len() == wanted.len() {
             let mut i = 0;
@@ -125,6 +174,27 @@ const C_ACNT_NAME: usize = col("ACNT_NAME");
 const C_ORD_EXG_GB: usize = col("ORD_EXG_GB");
 const C_CNTG_ISNM40: usize = col("CNTG_ISNM40");
 const C_ODER_PRC: usize = col("ODER_PRC");
+
+const U_CUST_ID: usize = us_col("CUST_ID");
+const U_ACNT_NO: usize = us_col("ACNT_NO");
+const U_ODER_NO: usize = us_col("ODER_NO");
+const U_OODER_NO: usize = us_col("OODER_NO");
+const U_SELN_BYOV_CLS: usize = us_col("SELN_BYOV_CLS");
+const U_RCTF_CLS: usize = us_col("RCTF_CLS");
+const U_ODER_KIND2: usize = us_col("ODER_KIND2");
+const U_STCK_SHRN_ISCD: usize = us_col("STCK_SHRN_ISCD");
+const U_CNTG_QTY: usize = us_col("CNTG_QTY");
+const U_CNTG_UNPR: usize = us_col("CNTG_UNPR");
+const U_STCK_CNTG_HOUR: usize = us_col("STCK_CNTG_HOUR");
+const U_RFUS_YN: usize = us_col("RFUS_YN");
+const U_CNTG_YN: usize = us_col("CNTG_YN");
+const U_ACPT_YN: usize = us_col("ACPT_YN");
+const U_BRNC_NO: usize = us_col("BRNC_NO");
+const U_ODER_QTY: usize = us_col("ODER_QTY");
+const U_ACNT_NAME: usize = us_col("ACNT_NAME");
+const U_CNTG_ISNM: usize = us_col("CNTG_ISNM");
+const U_ODER_COND: usize = us_col("ODER_COND");
+const U_CNTG_UNPR12: usize = us_col("CNTG_UNPR12");
 
 /// The websocket approval key: a distinct type so an app secret cannot be
 /// handed where an approval key is wanted.
@@ -199,9 +269,14 @@ struct SubscribeMessage<'a> {
     body: SubscribeBody<'a>,
 }
 
-/// The `H0STCNI9` subscribe message for `hts_id` (module doc). Holds the
-/// approval key and the HTS id: send it, never log it.
-pub fn subscribe_message(approval: &ApprovalKey, hts_id: &SecretString) -> String {
+/// The subscribe message of `market`'s notice TR (`H0STCNI9` KR, `H0GSCNI9`
+/// US) for `hts_id` (module doc). Holds the approval key and the HTS id: send
+/// it, never log it.
+pub fn subscribe_message(
+    approval: &ApprovalKey,
+    hts_id: &SecretString,
+    market: PaperMarket,
+) -> String {
     let message = SubscribeMessage {
         header: SubscribeHeader {
             approval_key: approval.expose(),
@@ -211,7 +286,7 @@ pub fn subscribe_message(approval: &ApprovalKey, hts_id: &SecretString) -> Strin
         },
         body: SubscribeBody {
             input: SubscribeInput {
-                tr_id: tr::TR_NOTICE_PAPER,
+                tr_id: market.notice_tr(),
                 tr_key: hts_id.expose(),
             },
         },
@@ -418,7 +493,14 @@ pub struct ExecutionNotice {
     pub exchange_code: String,
     /// `CNTG_ISNM40`, verbatim. `chk_ccnl_notice.py:47` labels it 체결일자;
     /// the name reads as a 40-byte 종목명. Which one paper sends is `[U]`.
+    /// A US record's `CNTG_ISNM`.
     pub cntg_isnm40: String,
+    /// A US record's second fill price, `CNTG_UNPR12` (`None` on a KR record).
+    /// Which of it and `CNTG_UNPR` ([`ExecutionNotice::filled_price`]) paper
+    /// fills, and in what form, is `[U]`: the venue reads both and takes the
+    /// one that is exact at the account's money scale
+    /// ([`ExecutionNotice::us_fill_price`]).
+    pub filled_price_alt: Option<KisDecimal>,
 }
 
 impl ExecutionNotice {
@@ -451,20 +533,89 @@ impl ExecutionNotice {
             order_price: KisDecimal::parse(fields[C_ODER_PRC]),
             exchange_code: raw(C_ORD_EXG_GB),
             cntg_isnm40: raw(C_CNTG_ISNM40),
+            filled_price_alt: None,
+        }
+    }
+
+    /// A US (`H0GSCNI9`) record: the columns it shares with the KR record
+    /// keep their meaning; `order_price` and `exchange_code` have no column
+    /// and stay empty.
+    fn from_us_fields(fields: &[&str]) -> ExecutionNotice {
+        let raw = |index: usize| fields[index].trim().to_string();
+        let secret = |index: usize| SecretString::new(fields[index].trim());
+        ExecutionNotice {
+            cust_id: secret(U_CUST_ID),
+            acnt_no: secret(U_ACNT_NO),
+            acnt_name: secret(U_ACNT_NAME),
+            kind: match fields[U_CNTG_YN].trim() {
+                "2" => NoticeKind::Fill,
+                "1" => NoticeKind::Receipt,
+                other => NoticeKind::Other(other.to_string()),
+            },
+            order_no: raw(U_ODER_NO),
+            orig_order_no: raw(U_OODER_NO),
+            side_code: raw(U_SELN_BYOV_CLS),
+            receipt_code: raw(U_RCTF_CLS),
+            order_kind: raw(U_ODER_KIND2),
+            order_cond: raw(U_ODER_COND),
+            symbol: raw(U_STCK_SHRN_ISCD),
+            filled_qty: parse_count(fields[U_CNTG_QTY]),
+            filled_price: KisDecimal::parse(fields[U_CNTG_UNPR]),
+            fill_time: raw(U_STCK_CNTG_HOUR),
+            refused_code: raw(U_RFUS_YN),
+            accept_code: raw(U_ACPT_YN),
+            branch_no: raw(U_BRNC_NO),
+            order_qty: parse_count(fields[U_ODER_QTY]),
+            order_price: None,
+            exchange_code: String::new(),
+            cntg_isnm40: raw(U_CNTG_ISNM),
+            filled_price_alt: KisDecimal::parse(fields[U_CNTG_UNPR12]),
+        }
+    }
+
+    /// The fill price of a US record at `scale` (the account's money scale),
+    /// as an exact mantissa: of `CNTG_UNPR` and `CNTG_UNPR12`, the positive
+    /// ones exact at `scale` ([`KisDecimal::units_at`]). One such value — or
+    /// both stating the same one — is the price; none, or two that disagree,
+    /// is an error naming which: the price is never guessed.
+    ///
+    /// # Errors
+    ///
+    /// The reason no single price can be read.
+    pub fn us_fill_price(&self, scale: u8) -> Result<i64, String> {
+        let exact = |value: Option<KisDecimal>| {
+            value
+                .filter(|value| value.units() > 0)
+                .and_then(|value| value.units_at(scale))
+        };
+        match (exact(self.filled_price), exact(self.filled_price_alt)) {
+            (Some(one), Some(two)) if one != two => Err(format!(
+                "CNTG_UNPR {} and CNTG_UNPR12 {} state two prices",
+                self.filled_price.map(|v| v.to_string()).unwrap_or_default(),
+                self.filled_price_alt
+                    .map(|v| v.to_string())
+                    .unwrap_or_default()
+            )),
+            (Some(price), _) | (None, Some(price)) => Ok(price),
+            (None, None) => Err(format!(
+                "neither CNTG_UNPR nor CNTG_UNPR12 is a positive price exact at scale {scale}"
+            )),
         }
     }
 }
 
-/// Parses one data line of `H0STCNI9`.
+/// Parses one data line of `market`'s notice TR (`H0STCNI9` KR, 26 columns;
+/// `H0GSCNI9` US, 25).
 ///
 /// # Errors
 ///
 /// [`KisError::Notice`] for a frame of another TR, a malformed header, an
 /// encrypted frame without a cipher, a decryption failure, or a field count
-/// that is not `count × 26` — naming counts, never content.
+/// that is not `count ×` the TR's width — naming counts, never content.
 pub fn parse_data_frame(
     raw: &str,
     cipher: Option<&NoticeCipher>,
+    market: PaperMarket,
 ) -> Result<Vec<ExecutionNotice>, KisError> {
     let fail = |reason: String| KisError::Notice { reason };
     let mut parts = raw.splitn(4, '|');
@@ -473,10 +624,10 @@ pub fn parse_data_frame(
     else {
         return Err(fail("data frame has fewer than four '|' parts".to_string()));
     };
-    if tr_id != tr::TR_NOTICE_PAPER {
+    let expected = market.notice_tr();
+    if tr_id != expected {
         return Err(fail(format!(
-            "data frame for {tr_id}, expected {}",
-            tr::TR_NOTICE_PAPER
+            "data frame for {tr_id}, expected {expected}"
         )));
     }
     let count: usize = count
@@ -491,7 +642,10 @@ pub fn parse_data_frame(
         _ => return Err(fail("unknown encryption flag".to_string())),
     };
     let fields: Vec<&str> = plain.split('^').collect();
-    let width = NOTICE_COLUMNS.len();
+    let (width, record): (usize, fn(&[&str]) -> ExecutionNotice) = match market {
+        PaperMarket::Kr => (NOTICE_COLUMNS.len(), ExecutionNotice::from_fields),
+        PaperMarket::Us => (US_NOTICE_COLUMNS.len(), ExecutionNotice::from_us_fields),
+    };
     if count == 0 || fields.len() != count * width {
         return Err(fail(format!(
             "{} fields for {count} record(s) of {width}",
@@ -500,7 +654,7 @@ pub fn parse_data_frame(
     }
     Ok(fields
         .chunks_exact(width)
-        .map(ExecutionNotice::from_fields)
+        .map(record)
         .collect())
 }
 
@@ -542,7 +696,7 @@ pub(crate) mod tests {
     #[test]
     fn an_encrypted_fill_frame_parses_by_column_name() {
         let frame = format!("1|H0STCNI9|001|{C1}");
-        let notices = parse_data_frame(&frame, Some(&cipher())).expect("parses");
+        let notices = parse_data_frame(&frame, Some(&cipher()), PaperMarket::Kr).expect("parses");
         assert_eq!(notices.len(), 1);
         let n = &notices[0];
         assert_eq!(n.kind, NoticeKind::Fill);
@@ -570,7 +724,7 @@ pub(crate) mod tests {
     #[test]
     fn a_two_record_frame_and_a_plain_frame() {
         let frame = format!("1|H0STCNI9|002|{C2}");
-        let notices = parse_data_frame(&frame, Some(&cipher())).expect("parses");
+        let notices = parse_data_frame(&frame, Some(&cipher()), PaperMarket::Kr).expect("parses");
         assert_eq!(notices.len(), 2);
         assert_eq!(notices[1].kind, NoticeKind::Receipt);
         assert_eq!(notices[1].order_no, "0000032812");
@@ -579,7 +733,7 @@ pub(crate) mod tests {
 
         let plain = format!("0|H0STCNI9|001|{R1}");
         assert_eq!(
-            parse_data_frame(&plain, None).expect("plain")[0].order_no,
+            parse_data_frame(&plain, None, PaperMarket::Kr).expect("plain")[0].order_no,
             "0000032811"
         );
     }
@@ -587,13 +741,13 @@ pub(crate) mod tests {
     #[test]
     fn malformed_frames_are_errors() {
         let c = cipher();
-        assert!(parse_data_frame(&format!("1|H0STCNI9|001|{C1}"), None).is_err());
-        assert!(parse_data_frame(&format!("1|H0STCNI0|001|{C1}"), Some(&c)).is_err());
-        assert!(parse_data_frame(&format!("1|H0STCNI9|002|{C1}"), Some(&c)).is_err());
-        assert!(parse_data_frame(&format!("1|H0STCNI9|x|{C1}"), Some(&c)).is_err());
-        assert!(parse_data_frame("1|H0STCNI9|001", Some(&c)).is_err());
-        assert!(parse_data_frame(&format!("2|H0STCNI9|001|{R1}"), Some(&c)).is_err());
-        let err = parse_data_frame(&format!("0|H0STCNI9|001|{R1}^extra"), None).expect_err("27");
+        assert!(parse_data_frame(&format!("1|H0STCNI9|001|{C1}"), None, PaperMarket::Kr).is_err());
+        assert!(parse_data_frame(&format!("1|H0STCNI0|001|{C1}"), Some(&c), PaperMarket::Kr).is_err());
+        assert!(parse_data_frame(&format!("1|H0STCNI9|002|{C1}"), Some(&c), PaperMarket::Kr).is_err());
+        assert!(parse_data_frame(&format!("1|H0STCNI9|x|{C1}"), Some(&c), PaperMarket::Kr).is_err());
+        assert!(parse_data_frame("1|H0STCNI9|001", Some(&c), PaperMarket::Kr).is_err());
+        assert!(parse_data_frame(&format!("2|H0STCNI9|001|{R1}"), Some(&c), PaperMarket::Kr).is_err());
+        let err = parse_data_frame(&format!("0|H0STCNI9|001|{R1}^extra"), None, PaperMarket::Kr).expect_err("27");
         assert!(!err.to_string().contains("5012345601"));
     }
 
@@ -631,12 +785,72 @@ pub(crate) mod tests {
         assert!(!is_data_frame(ping));
     }
 
+    /// A US fill record (25 columns, `ccnl_notice.py:64-90`), encrypted with
+    /// [`KEY`]/[`IV`] by OpenSSL 3.5.7 as above. Made-up values.
+    const R_US: &str = "testhts01^7012345601^0030135009^0000000000^02^0^00^AAPL^1^145.2500^093105^0^2^2^01234^2^홍길동^APPLE INC^0^^^^^^145.250000000000";
+    const C_US: &str = "hO6zYXEZ3+OcpMN7QFenLozt/+6rI9g+J3wMA6lwVeWW1I6WWSEgjTOJXc2mIfThuXRxETfHv5cn5t5kBLWEeUCh/fPDNBA1RYeMXvLxRYl/06g6IBy/uh7J2Hku9oFAtfYanMYvz2ICxwTZGS+JEAYRw7+EdnJMVe5e2qKjt+pLOuBSvHqbMwddkuwoCqou";
+
+    #[test]
+    fn a_us_fill_frame_parses_by_its_own_columns() {
+        assert_eq!(cipher().decrypt(C_US).expect("decrypts"), R_US);
+        let frame = format!("1|H0GSCNI9|001|{C_US}");
+        let notices = parse_data_frame(&frame, Some(&cipher()), PaperMarket::Us).expect("parses");
+        let n = &notices[0];
+        assert_eq!(n.kind, NoticeKind::Fill);
+        assert_eq!(n.order_no, "0030135009");
+        assert_eq!(n.side_code, "02");
+        assert_eq!(n.symbol, "AAPL");
+        assert_eq!(n.filled_qty, Some(1));
+        assert_eq!(n.fill_time, "093105");
+        assert_eq!(n.branch_no, "01234");
+        assert_eq!(n.order_qty, Some(2));
+        assert_eq!(n.cntg_isnm40, "APPLE INC");
+        assert_eq!(n.order_price, None);
+        assert_eq!(n.us_fill_price(4), Ok(1_452_500));
+        assert_eq!(
+            n.acnt_no.as_ref().map(SecretString::expose),
+            Some("7012345601")
+        );
+        let rendered = format!("{n:?} {}", serde_json::to_string(n).expect("json"));
+        for secret in ["7012345601", "testhts01", "홍길동"] {
+            assert!(!rendered.contains(secret), "{secret} leaked");
+        }
+        // A KR frame is not a US one, and the other way round.
+        assert!(parse_data_frame(&frame, Some(&cipher()), PaperMarket::Kr).is_err());
+        let kr = format!("1|H0STCNI9|001|{C1}");
+        assert!(parse_data_frame(&kr, Some(&cipher()), PaperMarket::Us).is_err());
+        // 25 columns, not 26.
+        let wide = format!("0|H0GSCNI9|001|{R_US}^extra");
+        assert!(parse_data_frame(&wide, None, PaperMarket::Us).is_err());
+    }
+
+    #[test]
+    fn the_us_fill_price_is_the_one_exact_at_the_money_scale() {
+        let plain = |unpr: &str, unpr12: &str| {
+            let record = R_US
+                .replace("^145.2500^", &format!("^{unpr}^"))
+                .replace("^145.250000000000", &format!("^{unpr12}"));
+            parse_data_frame(&format!("0|H0GSCNI9|001|{record}"), None, PaperMarket::Us)
+                .expect("parses")
+                .remove(0)
+        };
+        // Only CNTG_UNPR12 is exact at 4 (CNTG_UNPR blank).
+        assert_eq!(plain("", "145.250000000000").us_fill_price(4), Ok(1_452_500));
+        // Only CNTG_UNPR is exact at 4 (CNTG_UNPR12 carries more digits).
+        assert_eq!(plain("0.5123", "0.512345678901").us_fill_price(4), Ok(5_123));
+        // Two exact readings that disagree: refused, never guessed.
+        assert!(plain("14525", "145.250000000000").us_fill_price(4).is_err());
+        // Neither: refused.
+        assert!(plain("", "").us_fill_price(4).is_err());
+        assert!(plain("0", "-1").us_fill_price(4).is_err());
+    }
+
     #[test]
     fn subscribe_and_approval_messages() {
         let approval = ApprovalKey::new("approval-xyz").expect("key");
         let hts = SecretString::new("testhts01").expect("hts");
         assert_eq!(
-            subscribe_message(&approval, &hts),
+            subscribe_message(&approval, &hts, PaperMarket::Kr),
             r#"{"header":{"approval_key":"approval-xyz","custtype":"P","tr_type":"1","content-type":"utf-8"},"body":{"input":{"tr_id":"H0STCNI9","tr_key":"testhts01"}}}"#
         );
         let body: Value = serde_json::from_str(&approval_request_body(
@@ -646,6 +860,8 @@ pub(crate) mod tests {
         .expect("json");
         assert_eq!(body["secretkey"], "s");
         assert!(body.get("appsecret").is_none());
+        assert!(subscribe_message(&approval, &hts, PaperMarket::Us)
+            .contains(r#""tr_id":"H0GSCNI9","tr_key":"testhts01""#));
         assert!(parse_approval_response(200, br#"{"approval_key":"a-b-c"}"#).is_ok());
         assert!(parse_approval_response(200, br#"{"approval_key":""}"#).is_err());
         assert!(parse_approval_response(500, br#"{"approval_key":"a"}"#).is_err());

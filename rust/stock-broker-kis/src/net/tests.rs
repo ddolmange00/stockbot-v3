@@ -610,6 +610,7 @@ async fn the_notice_socket_answers_pingpong_and_decodes_a_fill() {
         &format!("ws://{addr}"),
         &approval,
         &hts,
+        PaperMarket::Kr,
         Duration::from_secs(5),
     )
     .await
@@ -703,6 +704,7 @@ async fn the_notice_watch_keeps_the_ack_and_names_a_dropped_socket() {
         &format!("ws://{addr}"),
         &approval,
         &hts,
+        PaperMarket::Kr,
         Duration::from_secs(5),
     )
     .await
@@ -736,6 +738,7 @@ async fn the_notice_watch_names_a_non_utf8_text_frame() {
         &format!("ws://{addr}"),
         &approval,
         &hts,
+        PaperMarket::Kr,
         Duration::from_secs(5),
     )
     .await
@@ -762,6 +765,7 @@ async fn the_notice_session_hands_over_a_refused_subscribe() {
         &format!("ws://{addr}"),
         &approval,
         &hts,
+        PaperMarket::Kr,
         &stop,
         &mut |event| {
             if let notice::SessionEvent::Subscribed {
@@ -819,7 +823,13 @@ async fn the_notice_session_names_its_receive_failure() {
     let hts = SecretString::new("testhts01").expect("hts");
     let stop = AtomicBool::new(false);
     let mut events = 0_u32;
-    let ended = notice::session_at(&format!("ws://{addr}"), &approval, &hts, &stop, &mut |_| {
+    let ended = notice::session_at(
+        &format!("ws://{addr}"),
+        &approval,
+        &hts,
+        PaperMarket::Kr,
+        &stop,
+        &mut |_| {
         events += 1;
     })
     .await;
@@ -836,7 +846,7 @@ async fn the_notice_session_names_its_receive_failure() {
 #[cfg(feature = "order")]
 mod service_tests {
     use super::*;
-    use crate::net::service::{PaperService, SendAnswer, ServiceConfig};
+    use crate::net::service::{BuyingPowerProbe, PaperService, SendAnswer, ServiceConfig};
     use crate::order::{AmbiguousStage, CashOrder, OrderOutcome, OrderPrice, OrderSide};
 
     fn buy() -> CashOrder {
@@ -851,7 +861,11 @@ mod service_tests {
     fn config() -> ServiceConfig {
         ServiceConfig {
             refresh_every: Duration::from_secs(3_600),
-            buying_power_probe: Some((Pdno::new("005930").expect("pdno"), 70_000)),
+            market: PaperMarket::Kr,
+            buying_power_probe: Some(BuyingPowerProbe::Kr {
+                pdno: Pdno::new("005930").expect("pdno"),
+                won: 70_000,
+            }),
             notice_backoff: Duration::from_secs(1),
         }
     }
@@ -1141,6 +1155,7 @@ mod without_the_order_sender {
                 None,
                 ServiceConfig {
                     refresh_every: Duration::from_secs(3_600),
+                    market: PaperMarket::Kr,
                     buying_power_probe: None,
                     notice_backoff: Duration::from_secs(1),
                 },
@@ -1161,6 +1176,274 @@ mod without_the_order_sender {
                 .expect("join");
         assert!(
             matches!(&answer, SendAnswer::Answered { answer: Err(reason), .. } if reason == NO_ORDER_SENDER),
+            "{answer:?}"
+        );
+        assert!(mock.requests_to(tr::ORDER_CASH_PATH).is_empty());
+    }
+}
+
+/// The US paper account through the same service: the three-exchange balance
+/// (whole or the previous one kept), the present balance and the buying power
+/// in the cache, and the US order lane.
+mod us_account {
+    use super::*;
+    use crate::market::OverseasExchange;
+    use crate::net::service::{BuyingPowerProbe, PaperService, ServiceConfig};
+    use crate::order::UsSymbol;
+    use crate::value::KisDecimal;
+
+    fn us_client(mock: &Mock, submit: &str) -> KisPaperClient {
+        client_for(mock, submit, None).with_market(PaperMarket::Us)
+    }
+
+    fn us_config() -> ServiceConfig {
+        ServiceConfig {
+            market: PaperMarket::Us,
+            refresh_every: Duration::from_secs(3_600),
+            buying_power_probe: Some(
+                BuyingPowerProbe::parse(PaperMarket::Us, "NASD:AAPL", 1_500_000, 4)
+                    .expect("probe"),
+            ),
+            notice_backoff: Duration::from_secs(1),
+        }
+    }
+
+    fn balance(symbol: &str, exchange: &str, qty: &str) -> Reply {
+        json(
+            200,
+            &format!(
+                r#"{{"rt_cd":"0","msg_cd":"70070000","msg1":"x","ctx_area_fk200":"","ctx_area_nk200":"","output1":[{{"ovrs_pdno":"{symbol}","ovrs_cblc_qty":"{qty}","ord_psbl_qty":"{qty}","ovrs_excg_cd":"{exchange}"}}],"output2":{{}}}}"#
+            ),
+        )
+    }
+
+    const EMPTY: &str =
+        r#"{"rt_cd":"0","msg_cd":"70070000","msg1":"x","output1":[],"output2":{}}"#;
+    const PRESENT: &str = r#"{"rt_cd":"0","msg_cd":"x","msg1":"x","output1":[],"output2":[{"crcy_cd":"USD","frcr_dncl_amt_2":"15000.00"}],"output3":{}}"#;
+    const POWER: &str = r#"{"rt_cd":"0","msg_cd":"x","msg1":"x","output":{"tr_crcy_cd":"USD","ord_psbl_frcr_amt":"14000.00","max_ord_psbl_qty":"93"}}"#;
+
+    async fn wait_for(service: &PaperService, done: impl Fn(&PaperService) -> bool) {
+        for _ in 0..300 {
+            if done(service) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[test]
+    fn the_probe_parses_per_market() {
+        assert_eq!(
+            BuyingPowerProbe::parse(PaperMarket::Us, "NYSE:BRK/B", 4_512_300, 4).expect("probe"),
+            BuyingPowerProbe::Us {
+                exchange: OverseasExchange::Nyse,
+                symbol: UsSymbol::new("BRK/B").expect("symbol"),
+                price: KisDecimal::from_units(4_512_300, 4).expect("price"),
+            }
+        );
+        for bad in ["AAPL", "NAS:AAPL", "NASD:aapl", ":AAPL"] {
+            assert!(
+                BuyingPowerProbe::parse(PaperMarket::Us, bad, 1, 4).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(BuyingPowerProbe::parse(PaperMarket::Us, "NASD:AAPL", 0, 4).is_err());
+        assert!(matches!(
+            BuyingPowerProbe::parse(PaperMarket::Kr, "005930", 70_000, 0),
+            Ok(BuyingPowerProbe::Kr { won: 70_000, .. })
+        ));
+        assert!(BuyingPowerProbe::parse(PaperMarket::Kr, "NASD:AAPL", 1, 0).is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_us_refresh_asks_three_exchanges_then_cash() {
+        let mock = Mock::start().await;
+        mock.token_ok();
+        mock.push(tr::US_INQUIRE_BALANCE_PATH, balance("AAPL", "NASD", "3"));
+        mock.push(tr::US_INQUIRE_BALANCE_PATH, balance("IBM", "NYSE", "1"));
+        mock.push(tr::US_INQUIRE_BALANCE_PATH, json(200, EMPTY));
+        mock.push(tr::US_INQUIRE_PRESENT_BALANCE_PATH, json(200, PRESENT));
+        mock.push(tr::US_INQUIRE_PSAMOUNT_PATH, json(200, POWER));
+        let service =
+            PaperService::spawn(us_client(&mock, "0"), None, us_config()).expect("service");
+        wait_for(&service, |s| s.account_cache().us_buying_power.is_some()).await;
+        let cache = service.account_cache();
+        let balance = cache.balance.expect("balance").value;
+        assert_eq!(balance.pages, 3);
+        let held: Vec<(&str, Option<u64>)> = balance
+            .holdings
+            .iter()
+            .map(|h| (h.pdno.as_str(), h.hldg_qty))
+            .collect();
+        assert_eq!(held, [("AAPL", Some(3)), ("IBM", Some(1))]);
+        let asked: Vec<String> = mock
+            .requests_to(tr::US_INQUIRE_BALANCE_PATH)
+            .iter()
+            .map(|r| {
+                assert_eq!(
+                    r.headers.get("tr_id").map(String::as_str),
+                    Some("VTTS3012R")
+                );
+                r.query
+                    .split('&')
+                    .find_map(|kv| kv.strip_prefix("OVRS_EXCG_CD=").map(str::to_string))
+                    .expect("exchange")
+            })
+            .collect();
+        assert_eq!(asked, ["NASD", "NYSE", "AMEX"]);
+        assert_eq!(
+            cache
+                .us_present_balance
+                .expect("present")
+                .value
+                .usd_deposit()
+                .and_then(|d| d.units_at(4)),
+            Some(150_000_000)
+        );
+        let power = cache.us_buying_power.expect("power").value;
+        assert_eq!(
+            power.ord_psbl_frcr_amt.and_then(|a| a.units_at(4)),
+            Some(140_000_000)
+        );
+        let psamount = &mock.requests_to(tr::US_INQUIRE_PSAMOUNT_PATH)[0];
+        assert_eq!(
+            psamount.headers.get("tr_id").map(String::as_str),
+            Some("VTTS3007R")
+        );
+        assert!(psamount.query.contains("OVRS_ORD_UNPR=150.0000"));
+        assert!(psamount.query.contains("ITEM_CD=AAPL"));
+        assert!(cache.buying_power.is_none(), "no KR query on the US account");
+        assert!(mock.requests_to(tr::INQUIRE_BALANCE_PATH).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refresh_missing_one_exchange_publishes_no_picture() {
+        let mock = Mock::start().await;
+        mock.token_ok();
+        mock.push(tr::US_INQUIRE_BALANCE_PATH, balance("AAPL", "NASD", "3"));
+        mock.push(
+            tr::US_INQUIRE_BALANCE_PATH,
+            json(200, r#"{"rt_cd":"1","msg_cd":"TESTERR1","msg1":"refused"}"#),
+        );
+        mock.push(tr::US_INQUIRE_PRESENT_BALANCE_PATH, json(200, PRESENT));
+        mock.push(tr::US_INQUIRE_PSAMOUNT_PATH, json(200, POWER));
+        let service =
+            PaperService::spawn(us_client(&mock, "0"), None, us_config()).expect("service");
+        wait_for(&service, |s| s.account_cache().us_buying_power.is_some()).await;
+        let cache = service.account_cache();
+        assert!(
+            cache.balance.is_none(),
+            "two exchanges of three are no balance picture"
+        );
+        assert!(cache.last_error.is_some());
+        let asked = mock.requests_to(tr::US_INQUIRE_BALANCE_PATH);
+        assert!(asked.len() >= 2, "NASD then NYSE was asked");
+        assert!(
+            asked.iter().all(|r| !r.query.contains("OVRS_EXCG_CD=AMEX")),
+            "the refresh stopped at the failed exchange"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_symbol_under_two_exchanges_is_no_picture() {
+        let mock = Mock::start().await;
+        mock.token_ok();
+        // Blank row exchanges: the NASD answer carries the NYSE name too.
+        mock.push(tr::US_INQUIRE_BALANCE_PATH, balance("IBM", "", "1"));
+        mock.push(tr::US_INQUIRE_BALANCE_PATH, balance("IBM", "", "1"));
+        mock.push(tr::US_INQUIRE_BALANCE_PATH, json(200, EMPTY));
+        let mut client = us_client(&mock, "0");
+        match client.inquire_balance().await {
+            Err(KisError::Shape { reason, .. }) => {
+                assert_eq!(reason, "IBM is listed under NASD and NYSE");
+            }
+            other => panic!("{other:?}"),
+        }
+        // A KR query on the US account never leaves.
+        let pdno = Pdno::new("005930").expect("pdno");
+        assert!(matches!(
+            client.inquire_buying_power(&pdno, 70_000).await,
+            Err(KisError::InvalidRequest { .. })
+        ));
+        assert!(mock.requests_to(tr::INQUIRE_PSBL_ORDER_PATH).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_service_of_mixed_markets_is_refused() {
+        let mock = Mock::start().await;
+        let kr_client = client_for(&mock, "0", None);
+        assert!(PaperService::spawn(kr_client, None, us_config()).is_err());
+        let mut kr_config = us_config();
+        kr_config.market = PaperMarket::Kr;
+        assert!(PaperService::spawn(us_client(&mock, "0"), None, kr_config).is_err());
+    }
+
+    #[cfg(feature = "order")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_us_order_goes_to_the_overseas_path_and_a_kr_one_never_leaves() {
+        use crate::net::service::SendAnswer;
+        use crate::order::{CashOrder, OrderOutcome, OrderPrice, OrderSide, UsOrder};
+
+        let mock = Mock::start().await;
+        mock.token_ok();
+        for _ in 0..3 {
+            mock.push(tr::US_INQUIRE_BALANCE_PATH, json(200, EMPTY));
+        }
+        mock.push(tr::US_INQUIRE_PRESENT_BALANCE_PATH, json(200, PRESENT));
+        mock.push(tr::US_INQUIRE_PSAMOUNT_PATH, json(200, POWER));
+        mock.push(
+            tr::US_ORDER_PATH,
+            json(
+                200,
+                r#"{"rt_cd":"0","msg_cd":"APBK0013","msg1":"x","output":{"KRX_FWDG_ORD_ORGNO":"01790","ODNO":"0030135009","ORD_TMD":"093105"}}"#,
+            ),
+        );
+        let service = Arc::new(
+            PaperService::spawn(us_client(&mock, "1"), None, us_config()).expect("service"),
+        );
+        wait_for(&service, |s| s.account_cache().us_buying_power.is_some()).await;
+        let order = UsOrder {
+            exchange: OverseasExchange::Nasd,
+            symbol: UsSymbol::new("AAPL").expect("symbol"),
+            side: OrderSide::Buy,
+            qty: 1,
+            limit: KisDecimal::parse("100.00").expect("limit"),
+        };
+        let sending = service.clone();
+        let answer =
+            tokio::task::spawn_blocking(move || sending.submit_us(order, Duration::from_secs(10)))
+                .await
+                .expect("join");
+        match answer {
+            SendAnswer::Answered {
+                answer: Ok(OrderOutcome::Accepted { odno, org_no, .. }),
+                ..
+            } => {
+                assert_eq!(odno, "0030135009");
+                assert_eq!(org_no.as_deref(), Some("01790"));
+            }
+            other => panic!("{other:?}"),
+        }
+        let sent = &mock.requests_to(tr::US_ORDER_PATH)[0];
+        assert_eq!(
+            sent.headers.get("tr_id").map(String::as_str),
+            Some("VTTT1002U")
+        );
+        assert!(sent.body.contains(r#""OVRS_EXCG_CD":"NASD","PDNO":"AAPL""#));
+        // A KR cash order on the US account is refused before it leaves.
+        let kr = CashOrder {
+            pdno: Pdno::new("005930").expect("pdno"),
+            side: OrderSide::Buy,
+            qty: 1,
+            price: OrderPrice::Limit { won: 70_000 },
+        };
+        let sending = service.clone();
+        let answer =
+            tokio::task::spawn_blocking(move || sending.submit_cash(kr, Duration::from_secs(10)))
+                .await
+                .expect("join");
+        assert!(
+            matches!(answer, SendAnswer::Answered { answer: Err(_), .. }),
             "{answer:?}"
         );
         assert!(mock.requests_to(tr::ORDER_CASH_PATH).is_empty());

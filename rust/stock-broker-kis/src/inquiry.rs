@@ -36,7 +36,8 @@ use serde_json::Value;
 
 use crate::config::PaperAccount;
 use crate::error::KisError;
-use crate::order::Pdno;
+use crate::market::OverseasExchange;
+use crate::order::{Pdno, UsSymbol};
 use crate::tr;
 use crate::value::{KisDecimal, parse_count};
 
@@ -46,9 +47,11 @@ pub const MAX_PAGES: usize = 10;
 /// Continuation state between pages.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Continuation {
-    /// `ctx_area_fk100` of the last page, verbatim.
+    /// `ctx_area_fk100` of the last page, verbatim (`ctx_area_fk200` on an
+    /// overseas query, [`Continuation::next_200`]).
     pub fk100: String,
-    /// `ctx_area_nk100` of the last page, verbatim.
+    /// `ctx_area_nk100` of the last page, verbatim (`ctx_area_nk200` on an
+    /// overseas query).
     pub nk100: String,
 }
 
@@ -69,6 +72,28 @@ impl Continuation {
         Some(Continuation {
             fk100: field("ctx_area_fk100"),
             nk100: field("ctx_area_nk100"),
+        })
+    }
+}
+
+impl Continuation {
+    /// [`Continuation::next`] for the overseas queries, whose keys are
+    /// `ctx_area_fk200`/`ctx_area_nk200` (`overseas_stock/inquire_balance.py:156`,
+    /// `inquire_ccnl.py:168`).
+    pub fn next_200(header_tr_cont: Option<&str>, body: &Value) -> Option<Continuation> {
+        let more = matches!(header_tr_cont.map(str::trim), Some("M" | "F"));
+        if !more {
+            return None;
+        }
+        let field = |key: &str| {
+            body.get(key)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        Some(Continuation {
+            fk100: field("ctx_area_fk200"),
+            nk100: field("ctx_area_nk200"),
         })
     }
 }
@@ -195,20 +220,7 @@ pub fn daily_ccld_request(
     end: &str,
     page: Option<&Continuation>,
 ) -> Result<QueryRequest, KisError> {
-    for (field, date) in [("INQR_STRT_DT", start), ("INQR_END_DT", end)] {
-        if date.len() != 8 || !date.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(KisError::InvalidRequest {
-                field,
-                reason: "must be YYYYMMDD".to_string(),
-            });
-        }
-    }
-    if start > end {
-        return Err(KisError::InvalidRequest {
-            field: "INQR_STRT_DT",
-            reason: "starts after INQR_END_DT".to_string(),
-        });
-    }
+    check_dates(start, end, "INQR_STRT_DT", "INQR_END_DT")?;
     let page = page.cloned().unwrap_or_default();
     let mut params = account_params(account);
     params.extend([
@@ -511,6 +523,402 @@ pub fn parse_daily_ccld(body: &Value) -> Result<DailyCcldPage, KisError> {
     })
 }
 
+// ───────────────────────────────────────────── the US (overseas) paper account
+//
+// Requests: the official examples' parameter sets (`examples_llm/overseas_stock/`
+// at `2077773a`, `tr` module doc). Responses: the examples read none of their
+// fields, so every response field name below is the KIS portal's and `[U]`
+// until the paper probe (`kis-paper-probe --market US`) prints a real answer:
+// a name that is not there reads as `None`, never as zero.
+
+/// The overseas `output` rows of a response: an array, one object (the
+/// examples wrap a lone object, `inquire_balance.py` "output1은 단일 객체"), or
+/// nothing. An empty object is no row.
+fn rows_of<'a>(tr_id: &'static str, body: &'a Value, key: &str) -> Result<Vec<&'a Value>, KisError> {
+    match body.get(key) {
+        Some(Value::Array(rows)) => Ok(rows.iter().collect()),
+        Some(Value::Object(row)) if row.is_empty() => Ok(Vec::new()),
+        Some(row @ Value::Object(_)) => Ok(vec![row]),
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(_) => Err(KisError::Shape {
+            tr_id,
+            reason: format!("{key} is neither an array nor an object"),
+        }),
+    }
+}
+
+/// Whether a balance row's own `ovrs_excg_cd` names `exchange`: `Some(true)`
+/// or `Some(false)` for a code read (the order codes `NASD`/`NYSE`/`AMEX` or
+/// the quotation codes `NAS`/`NYS`/`AMS`), `None` for a blank or unknown one —
+/// such a row is kept, and a symbol listed under two exchanges is then caught
+/// when the three answers are merged (`net::KisPaperClient::inquire_balance`).
+pub fn row_exchange_matches(row_code: &str, exchange: OverseasExchange) -> Option<bool> {
+    let read = match row_code.trim() {
+        "NASD" | "NAS" => OverseasExchange::Nasd,
+        "NYSE" | "NYS" => OverseasExchange::Nyse,
+        "AMEX" | "AMS" => OverseasExchange::Amex,
+        _ => return None,
+    };
+    Some(read == exchange)
+}
+
+/// 해외주식 잔고 (`VTTS3012R`) for one exchange, one page, in USD
+/// (`overseas_stock/inquire_balance/inquire_balance.py:102-109`).
+pub fn us_balance_request(
+    account: &PaperAccount,
+    exchange: OverseasExchange,
+    page: Option<&Continuation>,
+) -> QueryRequest {
+    let page = page.cloned().unwrap_or_default();
+    let mut params = account_params(account);
+    params.extend([
+        ("OVRS_EXCG_CD", exchange.code().to_string()),
+        ("TR_CRCY_CD", "USD".to_string()),
+        ("CTX_AREA_FK200", page.fk100),
+        ("CTX_AREA_NK200", page.nk100),
+    ]);
+    QueryRequest {
+        path: tr::US_INQUIRE_BALANCE_PATH,
+        tr_id: tr::TR_US_INQUIRE_BALANCE,
+        params,
+    }
+}
+
+/// Parses one `VTTS3012R` page of `exchange`'s answer into the shared
+/// [`BalancePage`] shape: `output1` rows as [`Holding`] (`ovrs_pdno`,
+/// `ovrs_item_name`, `ovrs_cblc_qty` 해외잔고수량, `ord_psbl_qty`,
+/// `pchs_avg_pric`, `now_pric2`, `ovrs_stck_evlu_amt` — `[U]` names; the 금일
+/// counts have no US column and stay `None`). A row whose own `ovrs_excg_cd`
+/// names another exchange is dropped ([`row_exchange_matches`]). `summary` is
+/// `None`: the US cash is not in this answer (present balance, buying power).
+///
+/// # Errors
+///
+/// [`KisError::Shape`] for `rt_cd != "0"` or a malformed `output1`.
+pub fn parse_us_balance(body: &Value, exchange: OverseasExchange) -> Result<BalancePage, KisError> {
+    let tr_id = tr::TR_US_INQUIRE_BALANCE;
+    require_ok(tr_id, body)?;
+    let holdings = rows_of(tr_id, body, "output1")?
+        .into_iter()
+        .filter(|row| row_exchange_matches(&str_field(row, "ovrs_excg_cd"), exchange) != Some(false))
+        .map(|row| Holding {
+            pdno: str_field(row, "ovrs_pdno"),
+            name: str_field(row, "ovrs_item_name"),
+            hldg_qty: count(row, "ovrs_cblc_qty"),
+            ord_psbl_qty: count(row, "ord_psbl_qty"),
+            thdt_buy_qty: None,
+            thdt_sll_qty: None,
+            pchs_avg_pric: decimal(row, "pchs_avg_pric"),
+            prpr: decimal(row, "now_pric2"),
+            evlu_amt: decimal(row, "ovrs_stck_evlu_amt"),
+        })
+        .collect();
+    Ok(BalancePage {
+        holdings,
+        summary: None,
+        msg_cd: str_field(body, "msg_cd"),
+    })
+}
+
+/// 해외주식 매수가능금액조회 (`VTTS3007R`) for `symbol` on `exchange` at
+/// `price` dollars (`overseas_stock/inquire_psamount/inquire_psamount.py:100-106`).
+pub fn us_psamount_request(
+    account: &PaperAccount,
+    exchange: OverseasExchange,
+    symbol: &UsSymbol,
+    price: KisDecimal,
+) -> QueryRequest {
+    let mut params = account_params(account);
+    params.extend([
+        ("OVRS_EXCG_CD", exchange.code().to_string()),
+        ("OVRS_ORD_UNPR", price.to_string()),
+        ("ITEM_CD", symbol.as_str().to_string()),
+    ]);
+    QueryRequest {
+        path: tr::US_INQUIRE_PSAMOUNT_PATH,
+        tr_id: tr::TR_US_INQUIRE_PSAMOUNT,
+        params,
+    }
+}
+
+/// US buying power (`VTTS3007R` `output`; portal names, `[U]`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UsBuyingPower {
+    /// `tr_crcy_cd` 거래통화코드 (`USD`).
+    pub tr_crcy_cd: String,
+    /// `ord_psbl_frcr_amt` 주문가능외화금액 — what a buy may spend, in USD: the
+    /// figure the venue reads as orderable cash.
+    pub ord_psbl_frcr_amt: Option<KisDecimal>,
+    /// `ovrs_ord_psbl_amt` 해외주문가능금액.
+    pub ovrs_ord_psbl_amt: Option<KisDecimal>,
+    /// `frcr_ord_psbl_amt1` 외화주문가능금액1.
+    pub frcr_ord_psbl_amt1: Option<KisDecimal>,
+    /// `max_ord_psbl_qty` 최대주문가능수량.
+    pub max_ord_psbl_qty: Option<u64>,
+    /// `ovrs_max_ord_psbl_qty` 해외최대주문가능수량.
+    pub ovrs_max_ord_psbl_qty: Option<u64>,
+    /// `ord_psbl_qty` 주문가능수량.
+    pub ord_psbl_qty: Option<u64>,
+    /// `exrt` 환율.
+    pub exrt: Option<KisDecimal>,
+    /// `msg_cd`.
+    pub msg_cd: String,
+}
+
+/// Parses a `VTTS3007R` reply.
+///
+/// # Errors
+///
+/// [`KisError::Shape`] for `rt_cd != "0"` or no `output` row.
+pub fn parse_us_buying_power(body: &Value) -> Result<UsBuyingPower, KisError> {
+    let tr_id = tr::TR_US_INQUIRE_PSAMOUNT;
+    require_ok(tr_id, body)?;
+    let rows = rows_of(tr_id, body, "output")?;
+    let output = rows.first().ok_or(KisError::Shape {
+        tr_id,
+        reason: "output holds no row".to_string(),
+    })?;
+    Ok(UsBuyingPower {
+        tr_crcy_cd: str_field(output, "tr_crcy_cd"),
+        ord_psbl_frcr_amt: decimal(output, "ord_psbl_frcr_amt"),
+        ovrs_ord_psbl_amt: decimal(output, "ovrs_ord_psbl_amt"),
+        frcr_ord_psbl_amt1: decimal(output, "frcr_ord_psbl_amt1"),
+        max_ord_psbl_qty: count(output, "max_ord_psbl_qty"),
+        ovrs_max_ord_psbl_qty: count(output, "ovrs_max_ord_psbl_qty"),
+        ord_psbl_qty: count(output, "ord_psbl_qty"),
+        exrt: decimal(output, "exrt"),
+        msg_cd: str_field(body, "msg_cd"),
+    })
+}
+
+/// 해외주식 체결기준현재잔고 (`VTRP6504R`): 외화 (`WCRC_FRCR_DVSN_CD` `02`), the
+/// US (`NATN_CD` `840`), every US market (`TR_MKET_CD` `00`), every product
+/// (`INQR_DVSN_CD` `00`) — `overseas_stock/inquire_present_balance/
+/// inquire_present_balance.py:112-119`. Paging repeats it with header
+/// `tr_cont: N` (`:186-200`), no continuation keys.
+pub fn us_present_balance_request(account: &PaperAccount) -> QueryRequest {
+    let mut params = account_params(account);
+    params.extend([
+        ("WCRC_FRCR_DVSN_CD", "02".to_string()),
+        ("NATN_CD", "840".to_string()),
+        ("TR_MKET_CD", "00".to_string()),
+        ("INQR_DVSN_CD", "00".to_string()),
+    ]);
+    QueryRequest {
+        path: tr::US_INQUIRE_PRESENT_BALANCE_PATH,
+        tr_id: tr::TR_US_INQUIRE_PRESENT_BALANCE,
+        params,
+    }
+}
+
+/// One holding of the present balance (`output1`; portal names, `[U]`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UsPresentHolding {
+    /// `pdno`.
+    pub pdno: String,
+    /// `prdt_name`.
+    pub name: String,
+    /// `ovrs_excg_cd`.
+    pub exchange: String,
+    /// `cblc_qty13` 잔고수량13.
+    pub cblc_qty: Option<u64>,
+    /// `ord_psbl_qty1` 주문가능수량1.
+    pub ord_psbl_qty: Option<u64>,
+    /// `avg_unpr3` 평균단가3.
+    pub avg_unpr: Option<KisDecimal>,
+    /// `ovrs_now_pric1` 해외현재가격1.
+    pub now_price: Option<KisDecimal>,
+}
+
+/// One currency of the present balance (`output2`; portal names, `[U]`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UsCashRow {
+    /// `crcy_cd` 통화코드.
+    pub crcy_cd: String,
+    /// `frcr_dncl_amt_2` 외화예수금액2 — the deposit.
+    pub frcr_dncl_amt_2: Option<KisDecimal>,
+    /// `frcr_drwg_psbl_amt_1` 외화출금가능금액1.
+    pub frcr_drwg_psbl_amt_1: Option<KisDecimal>,
+    /// `frcr_buy_amt_smtl` 외화매수금액합계.
+    pub frcr_buy_amt_smtl: Option<KisDecimal>,
+    /// `frcr_sll_amt_smtl` 외화매도금액합계.
+    pub frcr_sll_amt_smtl: Option<KisDecimal>,
+}
+
+/// The present balance, every page.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct UsPresentBalance {
+    /// Pages read.
+    pub pages: usize,
+    /// `output1` of every page.
+    pub holdings: Vec<UsPresentHolding>,
+    /// `output2` of every page.
+    pub cash: Vec<UsCashRow>,
+    /// `msg_cd` of the last page.
+    pub msg_cd: String,
+}
+
+impl UsPresentBalance {
+    /// The USD deposit (`frcr_dncl_amt_2` of the `USD` row): `None` when no
+    /// USD row or no readable figure — never zero.
+    pub fn usd_deposit(&self) -> Option<KisDecimal> {
+        self.cash
+            .iter()
+            .find(|row| row.crcy_cd.trim() == "USD")
+            .and_then(|row| row.frcr_dncl_amt_2)
+    }
+}
+
+/// Parses one `VTRP6504R` page into `out`.
+///
+/// # Errors
+///
+/// [`KisError::Shape`] for `rt_cd != "0"` or a malformed output.
+pub fn parse_us_present_balance(body: &Value, out: &mut UsPresentBalance) -> Result<(), KisError> {
+    let tr_id = tr::TR_US_INQUIRE_PRESENT_BALANCE;
+    require_ok(tr_id, body)?;
+    let holdings = rows_of(tr_id, body, "output1")?;
+    let cash = rows_of(tr_id, body, "output2")?;
+    out.pages += 1;
+    out.holdings.extend(holdings.into_iter().map(|row| UsPresentHolding {
+        pdno: str_field(row, "pdno"),
+        name: str_field(row, "prdt_name"),
+        exchange: str_field(row, "ovrs_excg_cd"),
+        cblc_qty: count(row, "cblc_qty13"),
+        ord_psbl_qty: count(row, "ord_psbl_qty1"),
+        avg_unpr: decimal(row, "avg_unpr3"),
+        now_price: decimal(row, "ovrs_now_pric1"),
+    }));
+    out.cash.extend(cash.into_iter().map(|row| UsCashRow {
+        crcy_cd: str_field(row, "crcy_cd"),
+        frcr_dncl_amt_2: decimal(row, "frcr_dncl_amt_2"),
+        frcr_drwg_psbl_amt_1: decimal(row, "frcr_drwg_psbl_amt_1"),
+        frcr_buy_amt_smtl: decimal(row, "frcr_buy_amt_smtl"),
+        frcr_sll_amt_smtl: decimal(row, "frcr_sll_amt_smtl"),
+    }));
+    out.msg_cd = str_field(body, "msg_cd");
+    Ok(())
+}
+
+/// Fields of a US order row kept by [`DailyCcldRow`] (`VTTS3035R` `output`;
+/// portal names, `[U]`). `ft_ccld_qty` is the order's cumulative fill,
+/// `nccs_qty` what still works, `rjct_rson` a refusal's reason;
+/// `ord_dt`/`ord_tmd` are read as the market's local date and time (`[U]`:
+/// `dmst_ord_dt`/`thco_ord_tmd` are the Korean ones).
+pub const US_CCNL_ROW_FIELDS: [&str; 19] = [
+    "ord_dt",
+    "ord_gno_brno",
+    "odno",
+    "orgn_odno",
+    "sll_buy_dvsn_cd",
+    "rvse_cncl_dvsn",
+    "pdno",
+    "ft_ord_qty",
+    "ft_ord_unpr3",
+    "ft_ccld_qty",
+    "ft_ccld_unpr3",
+    "ft_ccld_amt3",
+    "nccs_qty",
+    "prcs_stat_name",
+    "rjct_rson",
+    "ord_tmd",
+    "ovrs_excg_cd",
+    "dmst_ord_dt",
+    "thco_ord_tmd",
+];
+
+/// 해외주식 주문체결내역 (`VTTS3035R`) of the local dates `start..=end`, one
+/// page — paper takes only the "all" values (`overseas_stock/inquire_ccnl/
+/// inquire_ccnl.py:57-67`: `PDNO` "", `SLL_BUY_DVSN` `00`, `CCLD_NCCS_DVSN`
+/// `00`, `OVRS_EXCG_CD` "", `SORT_SQN` "" — no sort order on paper; `ODNO`
+/// "" — no search by order number), in the example's key order (`:135-150`).
+///
+/// # Errors
+///
+/// [`KisError::InvalidRequest`] for a date that is not eight digits or a range
+/// that runs backwards.
+pub fn us_ccnl_request(
+    account: &PaperAccount,
+    start: &str,
+    end: &str,
+    page: Option<&Continuation>,
+) -> Result<QueryRequest, KisError> {
+    check_dates(start, end, "ORD_STRT_DT", "ORD_END_DT")?;
+    let page = page.cloned().unwrap_or_default();
+    let mut params = account_params(account);
+    params.extend([
+        ("PDNO", String::new()),
+        ("ORD_STRT_DT", start.to_string()),
+        ("ORD_END_DT", end.to_string()),
+        ("SLL_BUY_DVSN", "00".to_string()),
+        ("CCLD_NCCS_DVSN", "00".to_string()),
+        ("OVRS_EXCG_CD", String::new()),
+        ("SORT_SQN", String::new()),
+        ("ORD_DT", String::new()),
+        ("ORD_GNO_BRNO", String::new()),
+        ("ODNO", String::new()),
+        ("CTX_AREA_NK200", page.nk100),
+        ("CTX_AREA_FK200", page.fk100),
+    ]);
+    Ok(QueryRequest {
+        path: tr::US_INQUIRE_CCNL_PATH,
+        tr_id: tr::TR_US_INQUIRE_CCNL,
+        params,
+    })
+}
+
+/// Parses one `VTTS3035R` page into the shared [`DailyCcldPage`] shape: the
+/// rows of `output` keeping [`US_CCNL_ROW_FIELDS`], no aggregate.
+///
+/// # Errors
+///
+/// [`KisError::Shape`] for `rt_cd != "0"` or a malformed `output`.
+pub fn parse_us_ccnl(body: &Value) -> Result<DailyCcldPage, KisError> {
+    let tr_id = tr::TR_US_INQUIRE_CCNL;
+    require_ok(tr_id, body)?;
+    let rows = rows_of(tr_id, body, "output")?
+        .into_iter()
+        .map(|row| DailyCcldRow {
+            fields: US_CCNL_ROW_FIELDS
+                .iter()
+                .filter_map(|key| {
+                    row.get(*key)
+                        .and_then(Value::as_str)
+                        .map(|v| (*key, v.trim().to_string()))
+                })
+                .collect(),
+        })
+        .collect();
+    Ok(DailyCcldPage {
+        rows,
+        summary: None,
+        msg_cd: str_field(body, "msg_cd"),
+    })
+}
+
+fn check_dates(
+    start: &str,
+    end: &str,
+    start_field: &'static str,
+    end_field: &'static str,
+) -> Result<(), KisError> {
+    for (field, date) in [(start_field, start), (end_field, end)] {
+        if date.len() != 8 || !date.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(KisError::InvalidRequest {
+                field,
+                reason: "must be YYYYMMDD".to_string(),
+            });
+        }
+    }
+    if start > end {
+        return Err(KisError::InvalidRequest {
+            field: start_field,
+            reason: format!("starts after {end_field}"),
+        });
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -642,6 +1050,172 @@ mod tests {
             .find(|(k, _)| *k == "CTX_AREA_FK100")
             .expect("fk");
         assert_eq!(fk.1.len(), 100);
+    }
+
+    #[test]
+    fn us_requests_carry_the_official_parameter_sets() {
+        let keys = |r: &QueryRequest| r.params.iter().map(|(k, _)| *k).collect::<Vec<_>>();
+        let balance = us_balance_request(&account(), OverseasExchange::Nyse, None);
+        assert_eq!(balance.tr_id, "VTTS3012R");
+        assert_eq!(
+            balance.path,
+            "/uapi/overseas-stock/v1/trading/inquire-balance"
+        );
+        assert_eq!(
+            keys(&balance),
+            [
+                "CANO",
+                "ACNT_PRDT_CD",
+                "OVRS_EXCG_CD",
+                "TR_CRCY_CD",
+                "CTX_AREA_FK200",
+                "CTX_AREA_NK200"
+            ]
+        );
+        assert!(balance.params.contains(&("OVRS_EXCG_CD", "NYSE".to_string())));
+        assert!(balance.params.contains(&("TR_CRCY_CD", "USD".to_string())));
+        let power = us_psamount_request(
+            &account(),
+            OverseasExchange::Nasd,
+            &UsSymbol::new("AAPL").expect("symbol"),
+            KisDecimal::from_units(1_452_500, 4).expect("price"),
+        );
+        assert_eq!(power.tr_id, "VTTS3007R");
+        assert_eq!(
+            power.params[2..],
+            [
+                ("OVRS_EXCG_CD", "NASD".to_string()),
+                ("OVRS_ORD_UNPR", "145.2500".to_string()),
+                ("ITEM_CD", "AAPL".to_string()),
+            ]
+        );
+        let present = us_present_balance_request(&account());
+        assert_eq!(present.tr_id, "VTRP6504R");
+        assert_eq!(
+            present.params[2..],
+            [
+                ("WCRC_FRCR_DVSN_CD", "02".to_string()),
+                ("NATN_CD", "840".to_string()),
+                ("TR_MKET_CD", "00".to_string()),
+                ("INQR_DVSN_CD", "00".to_string()),
+            ]
+        );
+        let ccnl = us_ccnl_request(&account(), "20261021", "20261021", None).expect("ccnl");
+        assert_eq!(ccnl.tr_id, "VTTS3035R");
+        assert_eq!(
+            keys(&ccnl),
+            [
+                "CANO",
+                "ACNT_PRDT_CD",
+                "PDNO",
+                "ORD_STRT_DT",
+                "ORD_END_DT",
+                "SLL_BUY_DVSN",
+                "CCLD_NCCS_DVSN",
+                "OVRS_EXCG_CD",
+                "SORT_SQN",
+                "ORD_DT",
+                "ORD_GNO_BRNO",
+                "ODNO",
+                "CTX_AREA_NK200",
+                "CTX_AREA_FK200"
+            ]
+        );
+        for (key, value) in &ccnl.params[2..] {
+            match *key {
+                "ORD_STRT_DT" | "ORD_END_DT" => assert_eq!(value, "20261021"),
+                "SLL_BUY_DVSN" | "CCLD_NCCS_DVSN" => assert_eq!(value, "00"),
+                other => assert_eq!(value, "", "{other} is blank on paper"),
+            }
+        }
+        assert!(us_ccnl_request(&account(), "20261022", "20261021", None).is_err());
+        assert!(!format!("{ccnl:?}").contains("50123456"));
+    }
+
+    #[test]
+    fn a_us_balance_page_reads_its_exchange_rows() {
+        let body = serde_json::json!({
+            "rt_cd": "0", "msg_cd": "70070000",
+            "ctx_area_fk200": "F".repeat(200), "ctx_area_nk200": "",
+            "output1": [
+                {"ovrs_pdno": "AAPL", "ovrs_item_name": "애플", "ovrs_cblc_qty": "3",
+                 "ord_psbl_qty": "3", "pchs_avg_pric": "145.2500", "now_pric2": "150.10000",
+                 "ovrs_stck_evlu_amt": "450.30", "ovrs_excg_cd": "NASD"},
+                {"ovrs_pdno": "IBM", "ovrs_cblc_qty": "1", "ovrs_excg_cd": "NYSE"},
+                {"ovrs_pdno": "TSLA", "ovrs_cblc_qty": "2", "ovrs_excg_cd": "NAS"},
+                {"ovrs_pdno": "XYZ", "ovrs_cblc_qty": "", "ovrs_excg_cd": ""}
+            ],
+            "output2": {"tot_evlu_pfls_amt": "1.00"}
+        });
+        let page = parse_us_balance(&body, OverseasExchange::Nasd).expect("parses");
+        let symbols: Vec<&str> = page.holdings.iter().map(|h| h.pdno.as_str()).collect();
+        assert_eq!(symbols, ["AAPL", "TSLA", "XYZ"], "IBM is NYSE's row");
+        assert_eq!(page.holdings[0].hldg_qty, Some(3));
+        assert_eq!(
+            page.holdings[0].pchs_avg_pric.and_then(|p| p.units_at(4)),
+            Some(1_452_500)
+        );
+        assert_eq!(page.holdings[2].hldg_qty, None, "blank is unknown, not 0");
+        assert!(page.summary.is_none());
+        let next = Continuation::next_200(Some("M"), &body).expect("more");
+        assert_eq!(next.fk100.len(), 200);
+        assert_eq!(Continuation::next_200(Some("D"), &body), None);
+        // A lone object is one row.
+        let one = serde_json::json!({"rt_cd": "0", "output1": {"ovrs_pdno": "SPY",
+            "ovrs_cblc_qty": "1"}});
+        assert_eq!(parse_us_balance(&one, OverseasExchange::Amex).expect("one").holdings.len(), 1);
+        assert!(parse_us_balance(&serde_json::json!({"rt_cd": "1"}), OverseasExchange::Amex).is_err());
+        assert_eq!(row_exchange_matches("AMS", OverseasExchange::Amex), Some(true));
+        assert_eq!(row_exchange_matches("NYS", OverseasExchange::Amex), Some(false));
+        assert_eq!(row_exchange_matches("BATS", OverseasExchange::Amex), None);
+    }
+
+    #[test]
+    fn us_buying_power_present_balance_and_order_rows_decode() {
+        let power = parse_us_buying_power(&serde_json::json!({
+            "rt_cd": "0", "msg_cd": "70070000",
+            "output": {"tr_crcy_cd": "USD", "ord_psbl_frcr_amt": "100000.00",
+                       "ovrs_ord_psbl_amt": "99000.00", "max_ord_psbl_qty": "688",
+                       "ord_psbl_qty": "688", "exrt": "1380.5000"}
+        }))
+        .expect("power");
+        assert_eq!(power.ord_psbl_frcr_amt.and_then(|a| a.units_at(4)), Some(1_000_000_000));
+        assert_eq!(power.max_ord_psbl_qty, Some(688));
+        assert_eq!(power.frcr_ord_psbl_amt1, None);
+        assert!(parse_us_buying_power(&serde_json::json!({"rt_cd": "0"})).is_err());
+
+        let mut present = UsPresentBalance::default();
+        parse_us_present_balance(
+            &serde_json::json!({
+                "rt_cd": "0", "msg_cd": "x",
+                "output1": [{"pdno": "AAPL", "prdt_name": "애플", "cblc_qty13": "3.000000",
+                             "ord_psbl_qty1": "3", "avg_unpr3": "145.250000",
+                             "ovrs_now_pric1": "150.10", "ovrs_excg_cd": "NASD"}],
+                "output2": [{"crcy_cd": "KRW", "frcr_dncl_amt_2": "0"},
+                            {"crcy_cd": "USD", "frcr_dncl_amt_2": "98765.43",
+                             "frcr_drwg_psbl_amt_1": "98000.00"}],
+                "output3": {"tot_asst_amt": "1"}
+            }),
+            &mut present,
+        )
+        .expect("present");
+        assert_eq!(present.pages, 1);
+        assert_eq!(present.holdings[0].cblc_qty, Some(3));
+        assert_eq!(present.usd_deposit().and_then(|d| d.units_at(2)), Some(9_876_543));
+        assert_eq!(UsPresentBalance::default().usd_deposit(), None);
+
+        let rows = parse_us_ccnl(&serde_json::json!({
+            "rt_cd": "0", "msg_cd": "x",
+            "output": [{"odno": "0030135009", "orgn_odno": "", "pdno": "AAPL",
+                        "sll_buy_dvsn_cd": "02", "ft_ord_qty": "2", "ft_ccld_qty": "1",
+                        "nccs_qty": "1", "ft_ccld_unpr3": "145.25000000", "ord_tmd": "093105",
+                        "ord_dt": "20261021", "rjct_rson": "", "ctac_tlno": "010"}]
+        }))
+        .expect("rows");
+        assert!(rows.summary.is_none());
+        let row = &rows.rows[0].fields;
+        assert_eq!(row.get("ft_ccld_qty").map(String::as_str), Some("1"));
+        assert!(!row.contains_key("ctac_tlno"));
     }
 
     #[test]

@@ -9,9 +9,11 @@ publish = false
 name = "stock_broker_kis"
 path = "src/lib.rs"
 
-# Read-only field probe: token, balance, buying power, today's orders and the
-# execution-notice socket. Built with `net` only — it cannot name the order
-# sender, which exists under the `order` feature alone.
+# Field probe of one paper account (KR, or US with `--market US`): token,
+# balance, buying power, today's orders and the execution-notice socket.
+# Built with `net` only it is read-only — it cannot name the order sender,
+# which exists under the `order` feature alone; a build with `order` may send
+# the one far-limit US order (and its cancel) behind `--order-limit-far`.
 [[bin]]
 name = "kis-paper-probe"
 path = "src/bin/kis-paper-probe.rs"
