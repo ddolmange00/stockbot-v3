@@ -416,7 +416,11 @@ fn front_oi(month: &str, rows: &[&OptionObservation], strikes: &BTreeSet<i64>) -
                     let code = row.blank_code("open_interest").unwrap_or("SOURCE_BLANK");
                     (
                         Value::Null,
-                        Some(blank::unjudgeable(code_text(code), "options_chain.v1", code)),
+                        Some(blank::unjudgeable(
+                            code_text(code),
+                            "options_chain.v1",
+                            code,
+                        )),
                     )
                 }
             },

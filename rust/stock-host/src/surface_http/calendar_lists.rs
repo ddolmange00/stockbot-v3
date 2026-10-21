@@ -430,7 +430,11 @@ fn trim_past(data: &mut Value, budget: usize) {
     let past: Vec<usize> = rows
         .iter()
         .enumerate()
-        .filter(|(_, row)| row["date"].as_str().is_some_and(|date| date < today.as_str()))
+        .filter(|(_, row)| {
+            row["date"]
+                .as_str()
+                .is_some_and(|date| date < today.as_str())
+        })
         .map(|(i, _)| i)
         .collect();
     let mut cut: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
@@ -833,12 +837,16 @@ mod tests {
             let date = if i < 400 {
                 start + chrono::Days::new(i as u64)
             } else {
-                chrono::NaiveDate::from_ymd_opt(2026, 10, 21).unwrap() + chrono::Days::new((i - 400) as u64 / 4)
+                chrono::NaiveDate::from_ymd_opt(2026, 10, 21).unwrap()
+                    + chrono::Days::new((i - 400) as u64 / 4)
             };
             rows.push(full_row(i, &date.format("%Y-%m-%d").to_string()));
         }
         let mut data = json!({"today_kst": today, "rows": rows});
-        assert!(canonical_json(&data).len() > MAX_BODY_BYTES, "the fixture is over the limit");
+        assert!(
+            canonical_json(&data).len() > MAX_BODY_BYTES,
+            "the fixture is over the limit"
+        );
         let upcoming: Vec<String> = data["rows"]
             .as_array()
             .unwrap()
@@ -856,10 +864,17 @@ mod tests {
             String::new(),
             Effort::Dynamic,
         );
-        assert!(published.body.len() <= MAX_BODY_BYTES, "{}", published.body.len());
+        assert!(
+            published.body.len() <= MAX_BODY_BYTES,
+            "{}",
+            published.body.len()
+        );
         let served: Value = serde_json::from_slice(&published.body).unwrap();
         let served_rows = served["data"]["rows"].as_array().unwrap();
-        let ids: Vec<&str> = served_rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
+        let ids: Vec<&str> = served_rows
+            .iter()
+            .map(|r| r["id"].as_str().unwrap())
+            .collect();
         for id in &upcoming {
             assert!(ids.contains(&id.as_str()), "upcoming {id} served");
         }
