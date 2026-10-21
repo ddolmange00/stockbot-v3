@@ -411,6 +411,15 @@ def parse_bea_release_dates(payload: object) -> tuple[list[dict[str, Any]], dict
 
 
 
+def _census_period(text: str) -> str | None:
+    """Census 목록의 대상 기간 — ``<월> <연도>`` 는 원장의 ``YYYY-MM``(BLS·발표값 묶음과 같은 꼴: 같은 발표를 일정만 다시
+    수집해도 접힌 실제치의 기간을 바꾸지 않는다), 그 밖의 꼴은 공백만 정리해 그대로."""
+    cleaned = re.sub(r"\s+", " ", text).strip()
+    parts = cleaned.split(" ")
+    month = _census_month(*parts) if len(parts) == 2 else None
+    return month or cleaned or None
+
+
 def parse_census_calendar(text: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Census 경제지표 발표일정 HTML 목록 → (일정 행, 파싱 통계).  네트워크 0 · 순수.
 
@@ -441,7 +450,7 @@ def parse_census_calendar(text: str) -> tuple[list[dict[str, Any]], dict[str, An
             "kind": kind,
             "country": "US",
             "scheduled_at_utc": _zulu(local.astimezone(UTC)),
-            "data_period": re.sub(r"\s+", " ", html_unescape(m.group("period")).strip()) or None,
+            "data_period": _census_period(html_unescape(m.group("period"))),
             "source_type": "FACT",
             "schedule_source": "CENSUS",
             "source_url": _CENSUS_SOURCE_URL,
@@ -769,8 +778,8 @@ def attach_census_actuals(
         ):
             out.append(row)
             continue
-        stated = str(row.get("data_period") or "").strip().split(" ")
-        if len(stated) == 2 and _census_month(*stated) not in (None, release["data_period"]):
+        stated = row.get("data_period")
+        if stated and stated != release["data_period"]:
             out.append(row)
             continue
         row.update({

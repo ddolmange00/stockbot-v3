@@ -694,7 +694,7 @@ def test_census_parser_keeps_tracked_indicators_at_their_eastern_time() -> None:
     # 9월 = 서머타임(EDT, UTC-4) · 12월 = 표준시(EST, UTC-5) — 현지 일시를 그대로 UTC 로.
     assert by_id["US:CENSUS:RETAIL_SALES:2026-09-16"]["scheduled_at_utc"] == "2026-09-16T12:30:00Z"
     assert by_id["US:CENSUS:NEW_HOME_SALES:2026-12-24"]["scheduled_at_utc"] == "2026-12-24T15:00:00Z"
-    assert by_id["US:CENSUS:RETAIL_SALES:2026-09-16"]["data_period"] == "August 2026"
+    assert by_id["US:CENSUS:RETAIL_SALES:2026-09-16"]["data_period"] == "2026-08"
     assert {row["schedule_source"] for row in rows} == {"CENSUS"}
     assert {row["quality"] for row in rows} == {"OFFICIAL_SCHEDULE"}
     assert stats["table_row_count"] == 4 and stats["row_count"] == 3
@@ -838,7 +838,7 @@ def test_census_actuals_attach_to_their_release_only_after_publication() -> None
     after = {r["event_id"]: r for r in attach_census_actuals(rows, feed, now=datetime(2026, 10, 20, 12, 31, tzinfo=UTC))}
     assert after["US:CENSUS:HOUSING_STARTS:2026-10-20"]["actual"] == -5.2
     # 일정 행의 대상 기간이 피드의 달과 다르면 붙이지 않는다.
-    shifted = [dict(row, data_period="August 2026") for row in rows if row["kind"] == "RETAIL_SALES"]
+    shifted = [dict(row, data_period="2026-08") for row in rows if row["kind"] == "RETAIL_SALES"]
     assert "actual" not in attach_census_actuals(shifted, feed, now=datetime(2026, 10, 21, tzinfo=UTC))[0]
 
 
@@ -874,4 +874,34 @@ def test_census_actuals_reach_the_ledger_with_their_receipt(tmp_path) -> None:
     assert next(r for r in receipts if r.get("source") == "CENSUS")["status"] == "OK"   # 일정은 그대로
     failed = next(r for r in receipts if r.get("source") == "CENSUS_ECONOMIC_BRIEFING_ROOM")
     assert failed["status"] == "ERROR" and failed["error_type"] == "TimeoutError"
+
+
+def test_a_later_schedule_only_capture_keeps_the_census_actual(tmp_path) -> None:
+    """The feed holds one release per indicator: the day after the next release the past row is captured
+    schedule-only again (no actual) — the folded actual and its "2026-09" period must stand: the calendar
+    states the period in the same form."""
+    ics = _calendar("BEGIN:VEVENT", "DTSTART:20261113T133000Z", "SUMMARY:Consumer Price Index", "END:VEVENT")
+
+    def fetch(url: str) -> str:
+        if url.endswith("indicator.xml"):
+            return _CENSUS_FEED
+        return _CENSUS_RELEASES_HTML if "census.gov" in url else ics
+
+    def no_feed(url: str) -> str:
+        if url.endswith("indicator.xml"):
+            return _CENSUS_FEED.replace("housing_starts", "housing_starts_next")
+        return fetch(url)
+
+    store = MacroReleaseStore(tmp_path / "macro_releases.sqlite3")
+    rows, receipts = collect_macro_releases(
+        datetime(2026, 10, 21, 8, 0, tzinfo=UTC), MacroSourceConfig(fetch_text=fetch, include_census_schedule=True))
+    store.capture(rows, receipts)
+    rows, receipts = collect_macro_releases(
+        datetime(2026, 10, 22, 8, 0, tzinfo=UTC), MacroSourceConfig(fetch_text=no_feed, include_census_schedule=True))
+    later = {row["event_id"]: row for row in rows}["US:CENSUS:HOUSING_STARTS:2026-10-20"]
+    assert "actual" not in later and later["data_period"] == "2026-09"
+    store.capture(rows, receipts)
+    kept = {row["event_id"]: row for row in store.latest(None, None)}["US:CENSUS:HOUSING_STARTS:2026-10-20"]
+    assert kept["actual"] == -5.2 and kept["data_period"] == "2026-09"
+    assert kept["released_at_utc"] == "2026-10-20T12:30:00Z"
 
