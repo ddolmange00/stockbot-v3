@@ -1971,8 +1971,9 @@ fn to_the_pass(rig: &mut Rig) -> (i64, String, TickReport) {
     }
     assert_eq!(
         rig.entry_of(&candidate()),
-        Some(EntryState::Triggered),
-        "the pass drafted it on the tick its scenario appeared, held for truth\n{}",
+        Some(EntryState::Watch),
+        "the pass drafted it on the tick its scenario appeared; with no truth yet it waits again \
+         (a pass draft is never held) and is drafted afresh once truth answers\n{}",
         explain(rig)
     );
     rig.reconcile_flat(day(9, 2, 0) + NS / 2);
