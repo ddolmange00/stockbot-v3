@@ -5328,8 +5328,9 @@ mod paper_audit {
     /// it stays queued, never `REJECTED` — while the held lot's protective
     /// SELL goes out as under a kill; the tick states why apart from a kill
     /// (`KILL_SOURCE_UNREADABLE`), and once the switch reads clear the switch
-    /// holds the BUY no longer — it is judged on its own (here refused
-    /// `OWNERSHIP_BLOCKED` while the exit works the instrument).
+    /// holds the BUY no longer — it is judged on its own (here refused on the
+    /// pair's broker truth while the exit works the instrument: its state or its
+    /// age, never an ownership block — FIX-1021 A2).
     #[test]
     fn a_kill_switch_that_does_not_read_holds_the_buy_and_still_sends_the_exit() {
         let (mut rig, io, mut driver) = acked("paper-held-u", "0000032420", Some("00950"));
@@ -5421,8 +5422,9 @@ mod paper_audit {
         assert_eq!(io.state().sent.len(), 2);
 
         // The switch reads clear: it no longer holds the BUY, which is judged
-        // on its own — and refused while the held lot's protective exit works
-        // the instrument (`OWNERSHIP_BLOCKED`), never for the switch.
+        // on its own — and refused on the pair's broker truth while the held
+        // lot's protective exit works the instrument (`RECONCILE_PENDING` or
+        // `TRUTH_STALE`, never `OWNERSHIP_BLOCKED`), never for the switch.
         driver.set_kill_source(&killed(&[]));
         let after = rig.tick(&mut driver, sec(11));
         assert!(
@@ -5436,7 +5438,13 @@ mod paper_audit {
         let events = events_of(&rig, "paper-new-u");
         assert_eq!(rig.order_state("paper-new-u"), "REJECTED", "{events:?}");
         assert!(
-            events
+            events.iter().any(|event| {
+                event.contains("RECONCILE_PENDING") || event.contains("TRUTH_STALE")
+            }),
+            "{events:?}"
+        );
+        assert!(
+            !events
                 .iter()
                 .any(|event| event.contains("OWNERSHIP_BLOCKED")),
             "{events:?}"

@@ -857,6 +857,10 @@ pub struct ShadowExecutionAdapter {
     /// market (`extended_hours`, [`ShadowExecutionAdapter::note_extended_windows`]):
     /// an extended-session order's deadline is its window's close.
     extended: Vec<super::extended_hours::ExtendedWindow>,
+    /// The day's pre-open order window the feed stated (FIX-1021 A3,
+    /// `extended_hours::pre_open_window`, [`ShadowExecutionAdapter::note_pre_open_window`]):
+    /// a regular-session `DAY` limit sent in it rests for the opening auction.
+    pre_open: Option<super::extended_hours::ExtendedWindow>,
     observations: u32,
 }
 
@@ -879,6 +883,7 @@ impl ShadowExecutionAdapter {
             book: BTreeMap::new(),
             clock: None,
             extended: Vec::new(),
+            pre_open: None,
             observations: 0,
         }
     }
@@ -1529,6 +1534,12 @@ impl ShadowExecutionAdapter {
     /// account whose switch does not read holds a new-risk order
     /// (`risk_increasing`, `Err`) and judges a protective one as under a kill
     /// (`kill_source.rs`, "A switch that does not read is not a kill").
+    ///
+    /// FIX-1021 A3: an order that rests for the open (`resting`, [`rests_for_the_open`]) is
+    /// open in the day's pre-open order window the feed stated
+    /// ([`ShadowExecutionAdapter::note_pre_open_window`]) — the tape's last point is still the
+    /// session before's close then.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn market_inputs(
         &self,
         instrument: &InstrumentId,
@@ -1536,6 +1547,7 @@ impl ShadowExecutionAdapter {
         strategy: Option<&str>,
         risk_increasing: bool,
         session: OrderSession,
+        resting: bool,
         now_ns: i64,
     ) -> std::result::Result<MarketInputs, String> {
         // The account's kill, and a scoped kill of the order's strategy or
@@ -1558,6 +1570,11 @@ impl ShadowExecutionAdapter {
                 .extended
                 .iter()
                 .any(|window| window.session == session && window.contains(now_ns));
+        } else if resting
+            && !session_open
+            && self.pre_open.is_some_and(|window| window.contains(now_ns))
+        {
+            session_open = true;
         }
         let quote = match snapshot.book() {
             None => None,
@@ -1668,6 +1685,21 @@ impl ShadowExecutionAdapter {
     pub fn note_extended_windows(&mut self, windows: Vec<super::extended_hours::ExtendedWindow>) {
         self.extended = windows;
     }
+
+    /// The day's pre-open order window of the venue's market the feed states at each advance
+    /// (`extended_hours::pre_open_window`; `None` on a day that does not trade), replacing the
+    /// last (FIX-1021 A3).
+    pub fn note_pre_open_window(&mut self, window: Option<super::extended_hours::ExtendedWindow>) {
+        self.pre_open = window;
+    }
+}
+
+/// Whether `order` rests for the open when sent before it (FIX-1021 A3): a regular-session
+/// `DAY` `LIMIT` — the exchange queues it for the opening auction, its limit bounding the fill.
+pub(crate) fn rests_for_the_open(order: &OrderIntent) -> bool {
+    order.session().is_regular()
+        && order.kind() == OrderKind::Limit
+        && order.tif() == TimeInForce::Day
 }
 
 /// The suffix of an instrument's NXT tape key ([`tape_key`]): an internal key of the venue's
@@ -2553,6 +2585,7 @@ impl ExecutionAdapter for ShadowExecutionAdapter {
                 .map(|intent| intent.strategy_id().as_str()),
             order.side() == Side::Buy,
             order.session(),
+            rests_for_the_open(order),
             now_ns,
         )?;
 

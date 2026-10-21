@@ -109,6 +109,16 @@ impl IntentSpec {
         }
     }
 
+    /// A new-risk `MARKET` buy of the fixture's 100 shares: what checks 8 and 13 still judge
+    /// among buys (FIX-1021 §2-4 — a buy `LIMIT` rests at its own price and reads neither).
+    fn market_buy() -> IntentSpec {
+        IntentSpec {
+            kind: PreflightOrderKind::Market,
+            limit_price: None,
+            ..IntentSpec::base()
+        }
+    }
+
     /// A risk-reducing sell that still passes buying power trivially.
     fn sell(purpose: Purpose) -> IntentSpec {
         IntentSpec {
@@ -392,8 +402,11 @@ fn case_instrument_status(status: InstrumentStatus) -> Case {
     }
 }
 
+/// Check 8 judges a discretionary exit (and a market buy); a resting buy `LIMIT` it does not
+/// (FIX-1021 §2-4, [`a_resting_buy_limit_reads_neither_the_market_nor_the_quote`]).
 fn case_market_quality_missing() -> Case {
     Case {
+        intent: IntentSpec::sell(Purpose::Exit),
         market: market_at(SEC_NS, Quality::Missing, KillState::Clear),
         ..Case::base()
     }
@@ -401,6 +414,7 @@ fn case_market_quality_missing() -> Case {
 
 fn case_market_event_in_the_future() -> Case {
     Case {
+        intent: IntentSpec::sell(Purpose::Exit),
         market: market_at(-SEC_NS, Quality::Healthy, KillState::Clear),
         ..Case::base()
     }
@@ -463,8 +477,10 @@ fn case_stale_position_revision() -> Case {
     }
 }
 
+/// Check 13 judges a discretionary limit exit's quote; a resting buy `LIMIT`'s it does not.
 fn case_quote(quote: PreflightQuote) -> Case {
     Case {
+        intent: IntentSpec::sell(Purpose::Exit),
         quote: Some(quote),
         ..Case::base()
     }
@@ -810,6 +826,41 @@ fn recovering_denies_a_planned_add() {
     assert_eq!(deny.reason, DenyReason::ReconcilePending);
     assert_eq!(deny.reason.check(), Some(CheckId::ReconcileState));
     assert!(!deny.escalate);
+}
+
+/// FIX-1021 A2: broker truth past its age (`stock_features::truth_admits_new_risk`: `MATCHED`
+/// within five minutes) or none on record is said as such — `TRUTH_STALE` at check 4, never an
+/// ownership block — and refuses every order but the protection fallback; a state that holds
+/// (`DIVERGED_UNKNOWN`) is named first.
+#[test]
+fn stale_broker_truth_denies_all_but_the_protective_fallback() {
+    let stale = bot_owned().stale();
+    let deny = case_truth(Some(stale), IntentSpec::base()).deny();
+    assert_eq!(deny.reason, DenyReason::TruthStale);
+    assert_eq!(deny.reason.check(), Some(CheckId::ReconcileState));
+    assert!(!deny.escalate);
+    assert_eq!(
+        case_truth(Some(stale), IntentSpec::sell(Purpose::Exit))
+            .deny()
+            .reason,
+        DenyReason::TruthStale
+    );
+    assert_eq!(
+        case_truth(Some(stale), IntentSpec::sell(Purpose::ProtectiveExit))
+            .permit()
+            .warnings,
+        vec![Warn::ProtectiveOverride]
+    );
+    assert_eq!(
+        case_truth(
+            Some(stale.with_reconcile(ReconcileState::DivergedUnknown)),
+            IntentSpec::base()
+        )
+        .deny()
+        .reason,
+        DenyReason::ReconcilePending
+    );
+    assert!(stale.with_reconcile(ReconcileState::Matched).is_stale());
 }
 
 #[test]
@@ -1422,6 +1473,7 @@ fn a_protective_exit_passes_unusable_market_quality() {
 #[test]
 fn degraded_market_quality_permits_with_a_warning() {
     let case = Case {
+        intent: IntentSpec::sell(Purpose::Exit),
         market: market_at(SEC_NS, Quality::Degraded, KillState::Clear),
         ..Case::base()
     };
@@ -1439,13 +1491,13 @@ fn a_market_event_after_now_is_a_clock_order_violation() {
 
 #[test]
 fn below_the_warn_tier_is_silent() {
-    let case = case_stale(WARN_TIER_NS - 1, IntentSpec::base());
+    let case = case_stale(WARN_TIER_NS - 1, IntentSpec::market_buy());
     assert!(case.permit().warnings.is_empty());
 }
 
 #[test]
 fn exactly_at_the_warn_tier_warns() {
-    let case = case_stale(WARN_TIER_NS, IntentSpec::base());
+    let case = case_stale(WARN_TIER_NS, IntentSpec::market_buy());
     assert_eq!(
         case.permit().warnings,
         vec![stock_execution::preflight::Warn::StaleWarn]
@@ -1454,14 +1506,14 @@ fn exactly_at_the_warn_tier_warns() {
 
 #[test]
 fn exactly_at_the_entry_block_tier_denies_new_risk() {
-    let deny = case_stale(ENTRY_BLOCK_TIER_NS, IntentSpec::base()).deny();
+    let deny = case_stale(ENTRY_BLOCK_TIER_NS, IntentSpec::market_buy()).deny();
     assert_eq!(deny.reason, DenyReason::MarketStale);
     assert!(!deny.escalate, "the 15m tier does not page an operator");
 }
 
 #[test]
 fn one_nanosecond_below_the_entry_block_tier_still_permits_new_risk() {
-    let case = case_stale(ENTRY_BLOCK_TIER_NS - 1, IntentSpec::base());
+    let case = case_stale(ENTRY_BLOCK_TIER_NS - 1, IntentSpec::market_buy());
     assert_eq!(
         case.permit().warnings,
         vec![stock_execution::preflight::Warn::StaleWarn]
@@ -1907,6 +1959,102 @@ fn a_lot_the_snapshot_does_not_list_is_at_the_account_wide_revision() {
         case_stale_position_revision().deny().detail,
         "intent expected position revision 6, account is at 7"
     );
+}
+
+// ──────────────── FIX-1021 §2-4 — a resting buy LIMIT (an entry placed ahead, a planned add)
+
+/// A buy `LIMIT` rests at its own price and fills only at or under it: checks 8 and 13 do not
+/// judge it — not a market event 30 minutes old (yesterday's close before the pre-open), not an
+/// unusable market quality, not a clock gone ahead on the market, not a quote absent, past its
+/// tolerance, unhealthy or from the future. A `MARKET` buy is still held to both.
+#[test]
+fn a_resting_buy_limit_reads_neither_the_market_nor_the_quote() {
+    for market in [
+        market_at(ESCALATE_TIER_NS * 40, Quality::Healthy, KillState::Clear),
+        market_at(SEC_NS, Quality::Missing, KillState::Clear),
+        market_at(-SEC_NS, Quality::Healthy, KillState::Clear),
+    ] {
+        for quote in [
+            None,
+            Some(fresh_quote(Quality::Healthy, NOW_NS - QUOTE_TOLERANCE_NS - 1)),
+            Some(fresh_quote(Quality::Degraded, NOW_NS)),
+            Some(fresh_quote(Quality::Healthy, NOW_NS + 1)),
+        ] {
+            let permit = Case {
+                market,
+                quote,
+                ..Case::base()
+            }
+            .permit();
+            assert!(permit.warnings.is_empty(), "{:?}", permit.warnings);
+            assert_eq!(permit.checks, CheckId::ALL);
+        }
+    }
+    assert_eq!(
+        case_stale(ESCALATE_TIER_NS, IntentSpec::market_buy())
+            .deny()
+            .reason,
+        DenyReason::MarketStale
+    );
+    assert_eq!(
+        Case {
+            intent: IntentSpec::market_buy(),
+            quote: Some(fresh_quote(Quality::Degraded, NOW_NS)),
+            ..Case::base()
+        }
+        .deny()
+        .reason,
+        DenyReason::QuoteQualityNotHealthy
+    );
+}
+
+/// What a resting buy `LIMIT` keeps (FIX-1021 §2-4, the order's safety set): the kill, the
+/// account's truth, broker truth's state and age, the mode, the session, a halt, the grids, the
+/// cash and the revision — each still refuses it on a stale market and no quote.
+#[test]
+fn a_resting_buy_limit_keeps_every_safety_check() {
+    let stale = |case: Case| Case {
+        market: MarketState::new(
+            case.market.quality(),
+            NOW_NS - ESCALATE_TIER_NS * 40,
+            case.market.kill(),
+            tiers(),
+        ),
+        quote: None,
+        ..case
+    };
+    for (case, reason) in [
+        (case_kill_engaged(), DenyReason::KillEngaged),
+        (case_account_truth_degraded(), DenyReason::AccountTruthNotHealthy),
+        (
+            case_truth(
+                Some(reconciling(ReconcileState::DivergedUnknown)),
+                IntentSpec::base(),
+            ),
+            DenyReason::ReconcilePending,
+        ),
+        (
+            case_truth(Some(bot_owned().stale()), IntentSpec::base()),
+            DenyReason::TruthStale,
+        ),
+        (case_paper_without_authority(), DenyReason::PaperAuthorityMissing),
+        (case_session_closed(), DenyReason::SessionClosed),
+        (
+            case_instrument_status(InstrumentStatus::Halted),
+            DenyReason::InstrumentHalted,
+        ),
+        (
+            case_limit_price(PreflightOrderKind::Limit, Some(won(71_450))),
+            DenyReason::PriceNotTickAligned,
+        ),
+        (
+            case_limit_price(PreflightOrderKind::Limit, Some(won(71_600))),
+            DenyReason::InsufficientBuyingPower,
+        ),
+        (case_stale_position_revision(), DenyReason::StalePositionRevision),
+    ] {
+        assert_eq!(stale(case).deny().reason, reason, "{}", reason.code());
+    }
 }
 
 // ──────────────────────────────────────── check 11 — quote freshness
@@ -2811,6 +2959,7 @@ fn produced_reasons() -> Vec<DenyReason> {
             Some(reconciling(ReconcileState::Recovering)),
             IntentSpec::base(),
         )),
+        from_case(case_truth(Some(bot_owned().stale()), IntentSpec::base())),
         from_case(case_limited_live_without_approval()),
         from_case(case_paper_without_authority()),
         from_case(case_session_closed()),
@@ -2819,7 +2968,7 @@ fn produced_reasons() -> Vec<DenyReason> {
         from_case(case_instrument_status(InstrumentStatus::Unknown)),
         from_case(case_market_event_in_the_future()),
         from_case(case_market_quality_missing()),
-        from_case(case_stale(ESCALATE_TIER_NS, IntentSpec::base())),
+        from_case(case_stale(ESCALATE_TIER_NS, IntentSpec::market_buy())),
         from_case(case_qty(shares(0))),
         from_case(case_qty(shares(105))),
         from_case(case_limit_price(PreflightOrderKind::Limit, None)),

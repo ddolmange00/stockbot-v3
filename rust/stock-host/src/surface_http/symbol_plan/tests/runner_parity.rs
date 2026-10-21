@@ -225,6 +225,7 @@ fn runner_plan(source: &str, version: &str, data: &Value, nav: i64) -> StarterBa
                 sizing: SizingContext::default(),
                 macro_window: MacroDial::Inactive,
                 session_after_lead: Some(SessionState::Regular),
+                pre_open_orders: false,
                 price_band: Err(crate::composition::plan::NO_REFERENCE_CLOSE),
                 broker_band: None,
                 zones: Err("NO_CONFLUENCE_FACT"),

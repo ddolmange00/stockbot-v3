@@ -188,6 +188,14 @@ family = "cancel"
 legacy = true
 
 [[reason]]
+code = "LADDER_ENTRY_INVALIDATED"
+ko = "아무것도 사지 못한 대기 진입이 손절선에 닿음 — 시나리오가 깨져 진입 주문을 거둠"
+kind = "decision"
+severity = "info"
+measure = ["pm_events"]
+family = "cancel"
+
+[[reason]]
 code = "ENTRY_VI_HALT"
 ko = "변동성 완화 장치 단일가 중 — 대기 진입을 거둠"
 kind = "decision"

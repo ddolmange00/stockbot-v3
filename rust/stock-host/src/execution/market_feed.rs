@@ -1055,6 +1055,10 @@ pub struct FeedAdvance {
     pub points_vi_unknown: usize,
     /// Session-close markers handed to the venue.
     pub markers: usize,
+    /// Opening auctions handed to the venue (FIX-1021 A3, `opening_auction`). Left out of the
+    /// serialized report while zero.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub auctions: usize,
     /// Bars knowable at `now` and held back by [`MAX_BARS_PER_ADVANCE`].
     pub backlog: usize,
     /// Revisions committed after their second was already on the tape.
@@ -1086,6 +1090,7 @@ impl FeedAdvance {
         self.points_in_vi_call += other.points_in_vi_call;
         self.points_vi_unknown += other.points_vi_unknown;
         self.markers += other.markers;
+        self.auctions += other.auctions;
         self.backlog += other.backlog;
         self.revisions_ignored += other.revisions_ignored;
         self.late_bars += other.late_bars;
@@ -1127,6 +1132,8 @@ struct InstrumentTape {
     last_at_ns: Option<i64>,
     /// The session close of `date`, resolved once per date.
     close: Option<(NaiveDate, SessionClose)>,
+    /// The date whose opening auction is on the tape ([`opening_auction`], FIX-1021 A3).
+    auction_on: Option<NaiveDate>,
     /// Every point handed to the venue, chained ([`ShadowMarketFeed::tape_digest`]).
     digest: Sha256,
 }
@@ -1155,6 +1162,7 @@ impl InstrumentTape {
             skipped: BTreeSet::new(),
             last_at_ns: None,
             close: None,
+            auction_on: None,
             digest: Sha256::new(),
         }
     }
@@ -1938,6 +1946,9 @@ impl ShadowMarketFeed {
                 })
                 .collect();
         adapter.note_extended_windows(windows.clone());
+        // FIX-1021 A3: the day's pre-open order window, where a regular-session DAY limit rests
+        // for the opening auction.
+        adapter.note_pre_open_window(super::extended_hours::pre_open_window(&*self.calendar, date));
         let lane: Vec<String> = self
             .extended
             .instruments
@@ -2184,6 +2195,18 @@ fn release(
             }
         };
         report.bars_released += 1;
+        // FIX-1021 A3: the date's first regular second lays its opening auction just before it.
+        if !tape.nxt
+            && session == SessionPhase::Regular
+            && let Some(date) = tape.date
+            && tape.auction_on != Some(date)
+        {
+            tape.auction_on = Some(date);
+            let auction = opening_auction(&row, points[0].quality())?;
+            if tape.admit(adapter, auction, report)? {
+                report.auctions += 1;
+            }
+        }
         for (snapshot, vi) in points.into_iter().zip(point_vi) {
             let snapshot = vi.restate(snapshot)?;
             if tape.admit(adapter, snapshot, report)? {
@@ -2194,6 +2217,38 @@ fn release(
             }
         }
     }
+}
+
+/// FIX-1021 A3 (정민님 2026-10-21 "시나리오 세우고 주문 걸어두는거"): the opening auction of the
+/// date whose first regular second is `row` — a single-price point one nanosecond before it at
+/// the second's open (`OPENING_AUCTION`, `auction_price` = the open, no book, no print), so a
+/// limit that rested from the pre-open fills at the open when the open is at or under it, its
+/// whole remainder (the fill models' auction rule: `AUCTION_FILL`, `AUCTION_SIZE_UNKNOWN`), and
+/// one above the open rests on into the session. An order sent in the session never meets it:
+/// the walk starts at the order's submission. The open is the session's first print — KRX's
+/// 09:00 call, the US opening cross — the bar the collector records it in.
+///
+/// # Errors
+///
+/// [`FeedError::Bar`] for an open that is no price, or a second at the first instant.
+fn opening_auction(row: &BarRow, quality: Quality) -> Result<MarketSnapshot, FeedError> {
+    let at_ns = row
+        .ts_ns
+        .checked_sub(1)
+        .ok_or_else(|| FeedError::bar(row, "the auction instant leaves i64"))?;
+    let open = Price::new(row.open, row.price_scale)
+        .map_err(|error| FeedError::bar(row, format!("open: {error}")))?;
+    let point = MarketPoint::new(
+        at_ns,
+        None,
+        None,
+        SessionPhase::OpeningAuction,
+        Some(open),
+        None,
+        None,
+    )
+    .map_err(|error| FeedError::bar(row, error.to_string()))?;
+    Ok(MarketSnapshot::new(point, quality))
 }
 
 /// Adds `tape`'s session-close marker once the session of its date is complete

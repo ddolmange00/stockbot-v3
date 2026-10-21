@@ -2950,15 +2950,12 @@ fn trigger_with_vi(answers: &[(u32, u32, u32, &str)]) -> (TickReport, Vec<String
     (trigger, rows)
 }
 
-/// `STRATEGY.md` §5-1 X-3 end to end — the collector's VI rows, the runner's
-/// reader, the planner: the 09:15:01 trigger in a VI (answers `1` up to
-/// 09:15:00) is refused `SAFETY_DENY` `VI_ACTIVE`; 31 s after the VI's last
-/// answer (clear from 09:14:30) it is refused `VI_RESUME_HOLD`; 71 s after
-/// (clear from 09:13:50) it enters as the normal morning does. A poll that
-/// went silent (the last answer at 09:14:20, 41 s before) and no answer at all
-/// are `DATA_NOT_READY` `VI_UNKNOWN`: never read as clear.
+/// FIX-1021 §2-4 end to end — the collector's VI rows, the runner's reader, the planner: VI is no
+/// entry's gate (정민님 2026-10-21; the exchange runs its own VI call and a limit fills at or under
+/// its price). The 09:15:01 trigger enters in a VI (answers `1` up to 09:15:00), 31 s after one,
+/// 71 s after one, on a poll gone silent and with no answer at all — and no row names VI.
 #[test]
-fn the_polled_vi_holds_the_entry_until_sixty_seconds_after_it_ends() {
+fn the_polled_vi_holds_no_entry() {
     let clear_from = |h: u32, m: u32, s: u32| -> Vec<(u32, u32, u32, &'static str)> {
         let mut answers = Vec::new();
         let (mut m, mut s) = (m, s);
@@ -2972,53 +2969,29 @@ fn the_polled_vi_holds_the_entry_until_sixty_seconds_after_it_ends() {
         }
         answers
     };
-
     let in_vi: Vec<_> = [(9, 14, 30), (9, 14, 40), (9, 14, 50), (9, 15, 0)]
         .into_iter()
         .map(|(h, m, s)| (h, m, s, "1"))
         .collect();
-    let (trigger, rows) = trigger_with_vi(&in_vi);
-    assert_eq!(trigger.entries, 0, "a VI in force holds the entry");
-    assert!(
-        rows.iter()
-            .any(|row| row.contains("SAFETY_DENY") && row.contains("VI_ACTIVE")),
-        "{rows:#?}"
-    );
-
     let mut resuming = vec![(9, 14, 0, "1"), (9, 14, 20, "1")];
     resuming.extend(clear_from(9, 14, 30));
-    let (trigger, rows) = trigger_with_vi(&resuming);
-    assert_eq!(trigger.entries, 0, "31 s after the VI: still held");
-    assert!(
-        rows.iter().any(|row| row.contains("VI_RESUME_HOLD")),
-        "{rows:#?}"
-    );
-
     let mut resumed = vec![(9, 13, 30, "1"), (9, 13, 40, "1")];
     resumed.extend(clear_from(9, 13, 50));
-    let (trigger, rows) = trigger_with_vi(&resumed);
-    assert_eq!(trigger.entries, 1, "71 s after the VI: the entry goes");
-    assert!(rows.is_empty(), "{rows:#?}");
-
     let silent: Vec<_> = clear_from(9, 13, 0)
         .into_iter()
         .filter(|(_, m, s, _)| (*m, *s) <= (14, 20))
         .collect();
-    let (trigger, rows) = trigger_with_vi(&silent);
-    assert_eq!(trigger.entries, 0, "a silent poll is not clear");
-    assert!(
-        rows.iter()
-            .any(|row| row.contains("DATA_NOT_READY") && row.contains("VI_UNKNOWN: VI_STALE")),
-        "{rows:#?}"
-    );
-
-    let (trigger, rows) = trigger_with_vi(&[]);
-    assert_eq!(trigger.entries, 0, "no answer is not clear");
-    assert!(
-        rows.iter()
-            .any(|row| row.contains("VI_UNKNOWN: NO_VI_OBSERVATION")),
-        "{rows:#?}"
-    );
+    for (what, answers) in [
+        ("in a VI", in_vi),
+        ("31 s after a VI", resuming),
+        ("71 s after a VI", resumed),
+        ("a silent poll", silent),
+        ("no answer", Vec::new()),
+    ] {
+        let (trigger, rows) = trigger_with_vi(&answers);
+        assert_eq!(trigger.entries, 1, "{what}: the entry goes");
+        assert!(rows.is_empty(), "{what}: {rows:#?}");
+    }
 }
 
 // ── the display valuation (runtime.sqlite generation 10) ────────────────────
@@ -3386,12 +3359,12 @@ impl QuoteSource for StaleBook {
 }
 
 /// `hot_set` "Pending entries", end to end over the runner: the waiting
-/// candidate is published `ENTRY_NEAR_CANDIDATE`; its 09:15:01 trigger meets a
-/// stale book and is held `TRIGGERED` for a fresh one (CODEMAP A8, as for stale
-/// truth: no row while it waits) — the publisher states it `PENDING_ENTRY`, the
-/// entry the runner is deciding, with its readiness tier; the book still stale
-/// when the hold ends ([`TRUTH_HOLD_NS`]), it is refused `DATA_NOT_READY`
-/// (`QUOTE_STALE`) and released to `WATCH`, stays `PENDING_ENTRY` for one width
+/// candidate is published `ENTRY_NEAR_CANDIDATE`; its 09:15:01 trigger meets
+/// lapsed broker truth and is held `TRIGGERED` for a fresh answer (CODEMAP A8: no
+/// row while it waits) — the publisher states it `PENDING_ENTRY`, the entry the
+/// runner is deciding, with its readiness tier; the truth still lapsed when the
+/// hold ends ([`TRUTH_HOLD_NS`]), it is refused `TRUTH_LAPSED` and released to
+/// `WATCH`, stays `PENDING_ENTRY` for one width
 /// of the trigger timeframe (M15) after that move and then drops back to
 /// `ENTRY_NEAR_CANDIDATE`. The decision that admits it (the normal morning,
 /// above) moves it to `PENDING_ORDER`.
@@ -3402,10 +3375,7 @@ fn a_refused_trigger_is_published_as_a_pending_entry_for_one_trigger_bar() {
 
     let lake = lake();
     let mut rig = Rig::new(&lake.0);
-    let mut config = rig.config();
-    config.quotes = Box::new(StaleBook);
-    rig.boot_with(config, day(8, 55, 0))
-        .expect("the runner boots");
+    rig.boot(day(8, 55, 0));
     for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
         rig.tick(at);
     }
@@ -3424,16 +3394,18 @@ fn a_refused_trigger_is_published_as_a_pending_entry_for_one_trigger_bar() {
         DemandReason::EntryNearCandidate
     );
 
-    rig.reconcile(0, Vec::new(), day(9, 15, 0) + NS / 2);
+    // The broker's last answer ten minutes before the trigger: past the five minutes that admit
+    // new risk (FIX-1021 A1), so the trigger is held for a fresh one.
+    rig.reconcile(0, Vec::new(), day(9, 5, 0));
     let quote_rows = |rig: &Rig| {
         rig.strings("SELECT record_json FROM no_trade_record")
             .into_iter()
-            .filter(|row| row.contains("DATA_NOT_READY") && row.contains("QUOTE_STALE"))
+            .filter(|row| row.contains("TRUTH_LAPSED"))
             .count()
     };
     let trigger = rig.tick(day(9, 15, 1));
-    assert_eq!(trigger.entries, 0, "a stale book admits no entry");
-    assert_eq!(trigger.truth_holds, 1, "held for a fresh book");
+    assert_eq!(trigger.entries, 0, "lapsed broker truth admits no entry");
+    assert_eq!(trigger.truth_holds, 1, "held for a fresh answer");
     assert_eq!(quote_rows(&rig), 0, "no row while it waits");
     assert_eq!(
         published(&mut rig, day(9, 15, 2)),
@@ -3445,7 +3417,7 @@ fn a_refused_trigger_is_published_as_a_pending_entry_for_one_trigger_bar() {
     assert_eq!((last.entries, last.truth_holds), (0, 0), "{last:#?}");
     assert!(
         quote_rows(&rig) > 0,
-        "the refusal names the quote at the hold's end"
+        "the refusal names the lapsed truth at the hold's end"
     );
     assert_eq!(
         published(&mut rig, end + NS).0,

@@ -575,6 +575,10 @@ pub struct RunnerDecl {
     /// only when named.
     #[serde(default)]
     pub gate_preview_every_s: Option<i64>,
+    /// The planning pass's selection (`shadow_config.rs`, "The planning pass"): absent = A and
+    /// B, 5 planned and 3 resting per sector; written into the shadow config only when named.
+    #[serde(default)]
+    pub resting: Option<crate::shadow_config::RestingDecl>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -2263,6 +2267,10 @@ fn shadow_config(
     // preview"): checked when the document is loaded back.
     if let Some(every) = operator.runner.gate_preview_every_s {
         document["runner"]["gate_preview_every_s"] = json!(every);
+    }
+    // Likewise the planning pass's selection (`shadow_config.rs`, "The planning pass").
+    if let Some(resting) = &operator.runner.resting {
+        document["runner"]["resting"] = json!(resting);
     }
     // The session each market's universe was resolved through (module doc, step 4, "The
     // morning refresh"; `shadow_config.rs`, "The universe's session").

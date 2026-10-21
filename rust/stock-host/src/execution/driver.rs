@@ -431,8 +431,11 @@ pub const RECONCILE_VALIDITY_NS: i64 = 3 * RECONCILE_INTERVAL_NS;
 
 /// How long before its market's regular open a candidate pair enters the
 /// reconcile scope (lead 46 2026-10-13 B (4)): a trigger at the open already
-/// has a round of answers behind it. `[U]` prior: ten minutes.
-pub const RECONCILE_PRE_OPEN_NS: i64 = 10 * 60 * 1_000_000_000;
+/// has a round of answers behind it. Thirty minutes (FIX-1021 A3): the KR
+/// pre-open order window opens at 08:30, and a resting limit placed then reads
+/// the pair's broker truth (a US pair's answers start 09:00 ET, its limit then
+/// still ahead of the open).
+pub const RECONCILE_PRE_OPEN_NS: i64 = 30 * 60 * 1_000_000_000;
 
 /// Where a pair stands in its market's reconcile order (lead 46 2026-10-13
 /// B (1) and the trigger refresh): lower first. Every pair of a tier before

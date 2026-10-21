@@ -955,10 +955,21 @@ pub(crate) fn live_fills(
     }
     Ok(Some((scale, fills)))
 }
+/// The pair's broker truth row — its state and when it was observed — or `None` when there is no
+/// answer on record.
+pub(crate) fn truth_row(
+    conn: &Connection,
+    account: &str,
+    instrument: &str,
+) -> Result<Option<(String, i64)>> {
+    Ok(conn.query_row("SELECT state, observed_at_ns FROM execution_truth WHERE account_id=?1 AND instrument_id=?2",
+        rusqlite::params![account,instrument], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+}
+
 /// Whether the pair's broker truth admits new risk at `now` (`stock_features::truth_admits_new_risk`):
 /// the commit admission and execd's drive judge the same rule as the planner.
 pub(crate) fn fresh(conn: &Connection, account: &str, instrument: &str, now: i64) -> Result<bool> {
-    let row: Option<(String, i64)> = conn.query_row("SELECT state, observed_at_ns FROM execution_truth WHERE account_id=?1 AND instrument_id=?2",
-        rusqlite::params![account,instrument], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-    Ok(row.is_some_and(|(state, observed_at_ns)| stock_features::truth_admits_new_risk(&state, observed_at_ns, now)))
+    Ok(truth_row(conn, account, instrument)?.is_some_and(|(state, observed_at_ns)| {
+        stock_features::truth_admits_new_risk(&state, observed_at_ns, now)
+    }))
 }

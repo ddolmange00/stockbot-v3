@@ -54,6 +54,13 @@ family = "entry_unfilled"
 legacy = true
 
 [[reason]]
+code = "CANDIDATE_RESTING_UNSEATED"
+ko = "미리 거는 지정가 종목인데 등급이 계획 등급 밖이거나 업종 상한 밖 — 장중 트리거로 진입하지 않고 관찰로"
+kind = "decision"
+severity = "info"
+measure = ["entry_funnel"]
+
+[[reason]]
 code = "MAIN_ENTRY_ENDED_UNFILLED"
 ko = "본진입 주문이 체결 없이 끝남 — 후보를 관찰로"
 kind = "decision"

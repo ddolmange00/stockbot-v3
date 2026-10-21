@@ -31,7 +31,7 @@ use super::super::{
     Cause, Decision, Grid, HoldReason, InstrumentGates, Judge, ManageError, ManageGates,
     ManageOutput, ManagedLot, Mark, Work, actionable, before_rebase, deadline_passed,
     fact_event_id, gates_of, hold, note_guard_covers, note_session, observation, observe_focus,
-    reduce, suspect_unrebased, tape_error, withdraw_zone_legs,
+    reduce, suspect_unrebased, tape_error, withdraw_invalidated_entry, withdraw_zone_legs,
 };
 use super::effect::{self, Feed, Issuer, Raise, Sell, Under};
 use super::lot::LotCtx;
@@ -90,6 +90,10 @@ pub(in crate::composition::manage) fn mark_tick(
         }
     }
     if before_rebase(lot, mark.fact.occurred_at_ns) {
+        return Ok(());
+    }
+    // FIX-1021 A3: a resting entry that bought nothing yet is withdrawn at its hard stop.
+    if !holding && withdraw_invalidated_entry(work, lot, mark.price)? {
         return Ok(());
     }
     if holding {

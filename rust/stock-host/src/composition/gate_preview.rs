@@ -195,10 +195,6 @@ pub struct PreviewSized {
     pub loss: Fixed,
     /// The ADV cap in shares; `None` = no ADV, not clipped.
     pub adv_cap_qty: Option<i64>,
-    /// The spread gate passed without a quote to read.
-    pub spread_unobserved: bool,
-    /// The X-3 gate passed with no VI recorded.
-    pub vi_unobserved: bool,
     /// The A16 gate passed with no designation recorded.
     pub designation_unobserved: bool,
     /// A setup ladder's planned tranches, the entry's included; `None` for
@@ -231,8 +227,6 @@ impl PreviewOutcome {
             exposure: sized.exposure,
             loss: sized.loss,
             adv_cap_qty: sized.adv_cap_qty,
-            spread_unobserved: sized.spread_unobserved,
-            vi_unobserved: sized.vi_unobserved,
             designation_unobserved: sized.designation_unobserved,
             ladder_tranches: sized.ladder.as_ref().map(|ladder| ladder.tranches),
         }))
@@ -293,14 +287,12 @@ impl GatePreview {
             }),
             PreviewOutcome::Passes(sized) => {
                 let money_scale = sized.requested.scale();
-                let unobserved: Vec<&str> = [
-                    (sized.spread_unobserved, "SPREAD"),
-                    (sized.vi_unobserved, "VI"),
-                    (sized.designation_unobserved, "DESIGNATION"),
-                ]
-                .into_iter()
-                .filter_map(|(flag, name)| flag.then_some(name))
-                .collect();
+                // The quote and VI are no entry's gate (FIX-1021 §2-4): A16 alone may pass
+                // unobserved (a replay).
+                let unobserved: Vec<&str> = [(sized.designation_unobserved, "DESIGNATION")]
+                    .into_iter()
+                    .filter_map(|(flag, name)| flag.then_some(name))
+                    .collect();
                 json!({
                     "outcome": "PASS",
                     "qty": sized.qty,
@@ -408,9 +400,7 @@ mod tests {
             exposure: Fixed::new(326_700, 0).unwrap(),
             loss: Fixed::new(19_800, 0).unwrap(),
             adv_cap_qty: Some(1_000),
-            spread_unobserved: false,
-            vi_unobserved: true,
-            designation_unobserved: false,
+            designation_unobserved: true,
             ladder_tranches: Some(3),
         })));
         assert_eq!(passes.code(), "PASS");
@@ -418,7 +408,7 @@ mod tests {
         assert_eq!(detail["limit"], "9900");
         assert_eq!(detail["budget_1r"], "100000");
         assert_eq!(detail["axes_ppm"][1]["ppm"], "850000");
-        assert_eq!(detail["unobserved"], json!(["VI"]));
+        assert_eq!(detail["unobserved"], json!(["DESIGNATION"]));
         assert_eq!(detail["ladder_tranches"], 3);
         let not = preview(PreviewOutcome::NotPreviewed {
             code: "NO_WAITING_DECISION",

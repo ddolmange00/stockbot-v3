@@ -1187,8 +1187,11 @@ impl DurableExecution {
     }
 
     /// The thirteen checks of `IMP-40` §10 for `request` on the venue's
-    /// observations: execd's own broker truth for the pair (`chain::fresh`) as
-    /// the position truth, the lots the order trades for check 12, `paper` —
+    /// observations: execd's own broker truth for the pair as the position truth — its row's
+    /// state as the reconcile state (check 4: `DIVERGED_UNKNOWN` holds all but the protection
+    /// fallback) and its age by the one rule (`chain::fresh`, A1: `MATCHED` within five minutes;
+    /// past it, or none on record, [`PositionTruth::stale`] — said `TRUTH_STALE`, never an
+    /// ownership block: FIX-1021 A2), the lots the order trades for check 12, `paper` —
     /// the paper-venue authority, read for a `PAPER` intent only — and
     /// `approval`, the live evidence of the intent's account, read for a live
     /// intent only (`preflight_with_paper`; with `None` and
@@ -1213,15 +1216,18 @@ impl DurableExecution {
     ) -> Result<std::result::Result<PreflightPermit, PreflightDeny>> {
         let account = request.order.account_id();
         let instrument = request.order.instrument_id().as_str();
-        let (fresh, live_fills) = self.writer.read(|conn| {
-            let fresh = chain::fresh(conn, account, instrument, now.unix_ns)?;
+        let (row, live_fills) = self.writer.read(|conn| {
+            let row = chain::truth_row(conn, account, instrument)?;
             let fills = if request.mode.is_real_money() {
                 chain::live_fills(conn, account, instrument)?
             } else {
                 None
             };
-            Ok((fresh, fills))
+            Ok((row, fills))
         })?;
+        let fresh = row.as_ref().is_some_and(|(state, observed_at_ns)| {
+            stock_features::truth_admits_new_risk(state, *observed_at_ns, now.unix_ns)
+        });
         let approval = if request.mode.is_real_money() {
             match live_fills {
                 Some((scale, fills)) => {
@@ -1242,17 +1248,20 @@ impl DurableExecution {
         } else {
             approval.clone()
         };
+        // The holding is execd's own (bot-owned); what the row says is its reconcile state, and
+        // a state the vocabulary does not know is no agreement (`DIVERGED_UNKNOWN`).
+        let state = row.as_ref().map(|(state, _)| {
+            stock_domain::reconcile::ReconcileState::from_code(state)
+                .unwrap_or(stock_domain::reconcile::ReconcileState::DivergedUnknown)
+        });
         let truth = PositionTruth::new(
-            !fresh,
+            false,
             true,
-            Some(if fresh {
-                stock_domain::reconcile::ReconcileState::Matched
-            } else {
-                stock_domain::reconcile::ReconcileState::Recovering
-            }),
-            now.unix_ns,
+            state,
+            row.as_ref().map_or(now.unix_ns, |(_, observed_at_ns)| *observed_at_ns),
         )
         .map_err(|_| HostError::Contract("invalid position truth"))?;
+        let truth = if fresh { truth } else { truth.stale() };
         // Check 12 holds the order to the revision of the lots it trades
         // (`PreflightIntent::with_lots`), not the account's.
         let intent = PreflightIntent::from_order_intent(

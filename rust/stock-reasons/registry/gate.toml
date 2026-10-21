@@ -35,7 +35,7 @@ legacy = true
 [[reason]]
 code = "STALE_ESCALATION"
 ko = "시장 사건이 기준({threshold_ms}밀리초)보다 늦거나 없어 보류"
-detail = "사건 종류 {class} — 보호 판단 · 승격은 30분, 불타기 · 진입은 15분이 기준이다"
+detail = "사건 종류 {class} — 보호 판단 · 승격은 30분, 불타기는 15분이 기준이다(진입은 읽지 않음)"
 kind = "wait"
 severity = "warn"
 measure = ["pm_events", "data_health"]
@@ -533,6 +533,7 @@ severity = "warn"
 measure = ["entry_funnel", "data_health"]
 args = { detail = "text?" }
 legacy = true
+retired = { since = "2026-10-21", why = "FIX-1021 — 미리 거는 지정가 진입은 호가를 읽지 않음(정민님 10-21), 옛 기록 읽기용" }
 
 [[reason]]
 code = "VI_RESUME_HOLD"
@@ -656,6 +657,7 @@ severity = "info"
 measure = ["entry_funnel"]
 family = "entry_unfilled"
 legacy = true
+retired = { since = "2026-10-21", why = "FIX-1021 — 같은 세션 재진입 차단 폐지(정민님 10-21), 거부된 후보는 다음 계획 패스에서 다시 판단, 옛 기록 읽기용" }
 
 [[reason]]
 code = "STALE_DRAFT"
@@ -736,6 +738,14 @@ measure = ["entry_funnel"]
 legacy = true
 
 [[reason]]
+code = "resting_pass"
+ko = "장전 계획 패스가 진입선에 미리 건 지정가 — 기록만"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+name_exempt = "결정 링크 숫자 표지 철자(소문자, 기록만 남기는 이웃 표지와 같은 꼴, FIX-1021)"
+
+[[reason]]
 code = "size_mult_recorded_only"
 ko = "사이징 곱수는 기록만 하고 수량에 쓰지 않음"
 kind = "record"
@@ -758,6 +768,7 @@ kind = "record"
 severity = "info"
 measure = ["entry_funnel"]
 legacy = true
+retired = { since = "2026-10-21", why = "FIX-1021 — 진입은 변동성 완화 장치를 읽지 않아 표지도 남기지 않음(정민님 10-21), 옛 기록 읽기용" }
 
 [[reason]]
 code = "upper_limit_unknown"
@@ -887,8 +898,8 @@ legacy = true
 
 [[reason]]
 code = "SESSION_NOT_REGULAR"
-ko = "정규장이 아니라 신규 진입 안 함 — 지금 세션 {session}"
-detail = "신규 위험은 정규장에서만 연다(보호 매도는 세션과 무관). 미진입 기록 분류 = 안전 거부"
+ko = "정규장도 장전 주문 시간도 아니라 신규 진입 안 함 — 지금 세션 {session}"
+detail = "신규 위험은 정규장과 그 장전 주문 시간(국장 8시 30분부터, 미장 프리마켓부터)에만 건다(보호 매도는 세션과 무관). 미진입 기록 분류 = 안전 거부"
 kind = "refuse"
 severity = "info"
 measure = ["no_trade", "entry_funnel"]

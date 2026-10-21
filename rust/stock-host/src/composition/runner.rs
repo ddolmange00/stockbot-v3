@@ -440,7 +440,6 @@ use super::manage::{
     QuoteState, ViState, ViUnknown, entry_atr, in_close_confirm_span, last_readable_end,
     readable_bars,
 };
-use super::plan::gate::{PLAN_GATE_DEFECT, entry_rejected, refused_this_session};
 use super::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CandidateDirective, DesignationGate, GateInput,
     HeldTrigger, InstrumentFacts, LiveCaps, MacroDial, MarkedHolding, PlanAccount, PlanBatch,
@@ -1523,6 +1522,9 @@ pub struct TickReport {
     pub truth_holds: usize,
     /// Ready candidates parked below the grade floor this tick (`Runner::park_below_grade_floor`).
     pub grade_parked: usize,
+    /// The planning pass of each market in its entry window this tick (FIX-1021 A3,
+    /// `runner/resting.rs`): its resting seats, its planned scenarios, its drafts.
+    pub resting: Vec<RestingPass>,
     /// A restated daily feed still held facts due at the boot's instant after
     /// this tick's inputs: the tick decided nothing (module doc, "Boot" step
     /// 6).
@@ -1725,6 +1727,7 @@ impl TickReport {
             followup_views: 0,
             truth_holds: 0,
             grade_parked: 0,
+            resting: Vec::new(),
             catching_up: false,
             bar_refusals: 0,
             scan_outputs: 0,
@@ -2819,19 +2822,25 @@ pub struct Runner {
     /// RUNNER-LOOP-1020 A4 (2026-10-20 every paper trigger was refused once and never again).
     /// Only a refusal is retried, so no order is ever sent twice. The view it was judged on is
     /// kept: a retry tick may bring none, and the Shadow account's hold (and its view) ends when
-    /// that account plans the trigger.
+    /// that account plans the trigger. A planning-pass draft's retry is the pass's own
+    /// (`Runner::mark_pass_judged`).
     paper_truth_lapsed: BTreeMap<(String, String), (i64, Option<TruthView>)>,
+    /// The planning pass's settings (FIX-1021 A3, `runner/resting.rs`;
+    /// [`Runner::set_resting_policy`]).
+    resting_policy: RestingPolicy,
+    /// What each account's planner judged of the pass's candidates, by session and scenario
+    /// revision (`runner/resting.rs`, "When"). Not restored: a restart judges each once more —
+    /// the ledger holds one order per instrument whatever is judged again.
+    pass_seen: resting::PassSeen,
+    /// The pass's drafts of this tick, by entry decision (`PositionPin::entry_decision_id`), with
+    /// the accounts that plan each (FIX-1021 A8: one account's draft is no other's).
+    pass_accounts: BTreeMap<String, BTreeSet<String>>,
     /// The no-trade reasons already written today per candidate ([`Runner::dedupe_no_trades`]):
     /// candidate → (the UTC day of the decisions, the reason keys written that day).
     no_trade_seen: BTreeMap<String, (i64, BTreeSet<String>)>,
     /// How often a tick pumps the execution transport ([`MID_TICK_PUMP_EVERY`];
     /// [`Runner::set_mid_tick_pump_every`]).
     mid_tick_every: std::time::Duration,
-    /// Review C X2: candidate id → the market-local date its entry was
-    /// refused (`CandidateMove::EntryRefused`). That day its triggers go back
-    /// to `WATCH` unplanned and it takes no starter (STR-31 §4 "fires again
-    /// next session"). Not restored: a restart the same day may try once more.
-    entry_refusals: BTreeMap<String, NaiveDate>,
     /// The §7-1c freeze verdict of each open lot, per admissible snapshot and date
     /// (`disclosure.rs`).
     disclosure_exits: disclosure::ExitMemo,
@@ -4509,9 +4518,11 @@ impl Runner {
             human_claims: BTreeMap::new(),
             truth_holds: BTreeMap::new(),
             paper_truth_lapsed: BTreeMap::new(),
+            resting_policy: RestingPolicy::default(),
+            pass_seen: resting::PassSeen::new(),
+            pass_accounts: BTreeMap::new(),
             no_trade_seen: BTreeMap::new(),
             mid_tick_every: MID_TICK_PUMP_EVERY,
-            entry_refusals: BTreeMap::new(),
             disclosure_exits: disclosure::ExitMemo::default(),
             critical,
             closes: carry.session_closes.clone(),
@@ -6418,6 +6429,12 @@ impl Runner {
         self.mid_tick_every = every;
     }
 
+    /// The planning pass's settings (FIX-1021 A3, `runner/resting.rs`): the deploy's
+    /// `runner.resting`, [`RestingPolicy::default`] until set.
+    pub fn set_resting_policy(&mut self, policy: RestingPolicy) {
+        self.resting_policy = policy;
+    }
+
     pub fn tick_with_pump(
         &mut self,
         host: &mut HostService,
@@ -6662,6 +6679,27 @@ impl Runner {
             ));
             part = std::time::Instant::now();
         };
+        // FIX-1021 A3: the planning pass — the resting limits placed ahead in the market's entry
+        // window, each judged once a session and revision per account (`runner/resting.rs`). A
+        // draft's instrument that brought no view this tick (the pre-open) is planned on the view
+        // common truth states of it now.
+        if decides {
+            let placed = self.resting_pass(&reads, at, &mut drafts, &mut report);
+            for draft in &drafts[drafts.len() - placed..] {
+                let instrument = draft.candidate_id.instrument_id();
+                if views.iter().any(|view| view.instrument == instrument) {
+                    continue;
+                }
+                if let Some(&market) = self.markets.get(instrument) {
+                    views.push(
+                        self.composition
+                            .view(market, instrument, 0, now.unix_ns)
+                            .map_err(composition)?,
+                    );
+                }
+            }
+        }
+        plan_part(&mut report, "tick.plan.resting");
         // The triggers held for fresh broker truth are judged again, as they
         // were drafted (lead 46 2026-10-13).
         if decides {
@@ -10390,6 +10428,10 @@ impl Runner {
                 .calendar(market)
                 .session_state(now_ns.saturating_add(super::plan::ENTRY_CLOSE_LEAD_NS))
                 .ok(),
+            pre_open_orders: crate::execution::extended_hours::in_pre_open_window(
+                self.composition.boot.calendar(market),
+                now_ns,
+            ),
             last_market_event_ns: self.market_events.get(instrument).copied(),
             quote,
             adv_turnover: self.adv_turnover(market, instrument, scale, now_ns),
@@ -12028,32 +12070,6 @@ impl Runner {
                         Err(error) => report.refuse("scan.close_candidate", error.code(), &error),
                     }
                 }
-                // Review C X2: the candidate waits for the next session — the state
-                // the gate's `t0r` leaves it in (`entry_refusals`, by session).
-                ManageOutput::Candidate(CandidateMove::EntryRefused { candidate }) => {
-                    if let Some(&market) = self.markets.get(candidate.instrument_id()) {
-                        match entry_rejected(
-                            self.scan.judgment(),
-                            &candidate,
-                            market,
-                            at.decision_at_ns(),
-                        ) {
-                            Ok(GateState::RefusedToday) => {
-                                let today = local_date(market, at.decision_at_ns());
-                                self.entry_refusals.retain(|_, day| *day >= today);
-                                self.entry_refusals
-                                    .insert(candidate.as_str().to_owned(), today);
-                            }
-                            Ok(_) => {}
-                            // That candidate's alone, said (§7 F-7): no latch.
-                            Err(defect) => report.refuse(
-                                "plan.gate",
-                                PLAN_GATE_DEFECT,
-                                format!("{candidate}: {defect}"),
-                            ),
-                        }
-                    }
-                }
                 ManageOutput::Closed { position_id } => report.closed.push(position_id),
                 ManageOutput::Focus(note) => report.focus.push(note),
             }
@@ -12586,16 +12602,6 @@ impl Runner {
         self.account_of(*market)
     }
 
-    /// Review C X2: whether `candidate`'s entry was refused in the session of
-    /// `now_ns` (its market's local date, `entry_refusals`).
-    fn refused_today(&self, candidate: &CandidateId, now_ns: i64) -> bool {
-        self.markets
-            .get(candidate.instrument_id())
-            .is_some_and(|&market| {
-                self.entry_refusals.get(candidate.as_str()) == Some(&local_date(market, now_ns))
-            })
-    }
-
     /// Step ⑦: one planner batch per account over the tick's triggers, held
     /// to the room management's frames left on the account's link ([`Rooms`],
     /// `PlanInput::frame_budget`: the planner refuses what does not fit
@@ -12625,39 +12631,6 @@ impl Runner {
         let last = last_views(views);
         let now_ns = at.decision_at_ns();
         let mut rooms = rooms;
-        // Review C X2: a candidate whose entry was refused this session is not
-        // entered again before the next one (STR-31 §4 "fires again next
-        // session"): in its gate state `RefusedToday`, the gate's latch (`t0`)
-        // releases its trigger unplanned, once, before any account plans.
-        let mut latched: Vec<(CandidateId, MarketId)> = Vec::new();
-        for draft in entries.drafts {
-            let candidate = &draft.candidate_id;
-            if !self.refused_today(candidate, now_ns)
-                || latched.iter().any(|(held, _)| held == candidate)
-            {
-                continue;
-            }
-            if let Some(&market) = self.markets.get(candidate.instrument_id()) {
-                latched.push((candidate.clone(), market));
-            }
-        }
-        let mut refused: BTreeSet<String> = BTreeSet::new();
-        for (candidate, decided) in refused_this_session(self.scan.judgment(), &latched, now_ns) {
-            refused.insert(candidate.as_str().to_owned());
-            // A defect of the latch is that candidate's alone (§7 F-7): said, and its
-            // trigger released under the defect — it is not planned this tick either way.
-            let marker = decided.unwrap_or_else(|defect| {
-                report.refuse(
-                    "plan.gate",
-                    PLAN_GATE_DEFECT,
-                    format!("{candidate}: {defect}"),
-                );
-                PLAN_GATE_DEFECT.to_owned()
-            });
-            if let Err(error) = self.scan.release_trigger(&candidate, &marker, at) {
-                report.refuse("scan.release_trigger", error.code(), &error);
-            }
-        }
         // The held triggers a Shadow batch judged this tick (`hold_for_truth`).
         let mut judged_holds: BTreeSet<String> = BTreeSet::new();
         // `tick.plan.entries`' parts over every account (`Runner::tick`'s `tick.plan.*`):
@@ -12677,22 +12650,28 @@ impl Runner {
             let mut mine: Vec<EntryIntentDraft> = Vec::new();
             for draft in entries.drafts {
                 let candidate = &draft.candidate_id;
-                if refused.contains(candidate.as_str())
-                    || self.markets.get(candidate.instrument_id()) != Some(&market)
+                if self.markets.get(candidate.instrument_id()) != Some(&market)
                     || entries
                         .mains
                         .contains(&(account.clone(), candidate.as_str().to_owned()))
                 {
                     continue;
                 }
+                // A pass draft is the accounts' it names (FIX-1021 A8, `runner/resting.rs`).
+                if self
+                    .pass_accounts
+                    .get(draft.pin.entry_decision_id())
+                    .is_some_and(|accounts| !accounts.contains(&account))
+                {
+                    continue;
+                }
                 // A trigger held for the Shadow account's broker truth since an
                 // earlier tick (`hold_for_truth`) was a paper account's draft
-                // at that tick already: judged once, never again.
+                // at that tick already: judged once, never again — but for its own
+                // lapsed-truth retry (RUNNER-LOOP-1020 A4; a pass draft's retry is
+                // the planning pass's, `Runner::mark_pass_judged`).
                 if !shadow
-                    && self
-                        .truth_holds
-                        .get(candidate.as_str())
-                        .is_some_and(|hold| hold.since_ns < now_ns)
+                    && draft_decided_at(draft).is_some_and(|decided| decided < now_ns)
                     && !self
                         .paper_truth_lapsed
                         .get(&(account.clone(), candidate.as_str().to_owned()))
@@ -13017,6 +12996,18 @@ impl Runner {
             };
             let left = rooms.of(&account);
             *left = left.saturating_sub(batch.plans.len() + starts.grants.len());
+            // What the account's planner judged of the planning pass's drafts (FIX-1021 A3/A8).
+            let refusals: Vec<(String, String)> = batch
+                .no_trades
+                .iter()
+                .map(|row| {
+                    (
+                        row.candidate_id().as_str().to_owned(),
+                        row.missing_condition().unwrap_or_default().to_owned(),
+                    )
+                })
+                .collect();
+            self.mark_pass_judged(&account, market, &mine, &refusals, now_ns);
             // One arbitration, one commit (on the triggers' batch when a trigger requested).
             gathered.allocations.extend(batch.allocation.clone());
             gathered.allocations.extend(starts.allocation.clone());
@@ -14011,8 +14002,6 @@ impl Runner {
                 record.is_open()
                     && matches!(record.entry(), Some(EntryState::Watch | EntryState::Armed))
                     && !started.contains(record.id().as_str())
-                    // Review C X2: a refused starter waits for the next session.
-                    && !self.refused_today(record.id(), now_ns)
                     && self.markets.get(record.id().instrument_id()) == Some(&market)
                     && (shadow || self.tradable(&account, record.id().instrument_id()))
                     && self
@@ -17262,6 +17251,10 @@ fn frozen_sell_ceiling(
 }
 
 mod rank;
+mod resting;
+pub use resting::{
+    PLAN_PER_SECTOR, RESTING_GRADES, RESTING_PER_SECTOR, RestingPass, RestingPolicy,
+};
 
 #[cfg(test)]
 mod frozen_ceiling {
