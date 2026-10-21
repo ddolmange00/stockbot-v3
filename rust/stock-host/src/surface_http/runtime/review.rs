@@ -1260,6 +1260,8 @@ pub fn portfolio_for(
     });
     let shown = read::display_facts(&tx, &mut defects).map_err(sql_refused)?;
     let shown = Display::from_display(&shown, now_us.saturating_mul(NANOS_PER_MICRO));
+    // One graph read per run for every holding's tree (`read::TapeGraphs`, FIX-1021 B1).
+    let mut trees = read::TapeGraphs::new(&tx);
     let holdings: Vec<Value> = positions
         .iter()
         .map(|p| {
@@ -1285,7 +1287,7 @@ pub fn portfolio_for(
                 };
                 // T1.7: a capital action moved the person's take-profit line or dropped a memory.
                 super::evidence::insert_rebase_notes(map, &tx, &p.position_id);
-                match read::decision_tree(&tx, anchor) {
+                match trees.tree(anchor) {
                     Ok((tree, cut)) => super::evidence::insert_last_raise(map, &tree, cut),
                     Err(error) => {
                         map.insert("last_raise".into(), Value::Null);
@@ -1304,6 +1306,7 @@ pub fn portfolio_for(
             row
         })
         .collect();
+    drop(trees);
     let risk_budget = super::truth::risk_budget_json(
         account,
         &positions,

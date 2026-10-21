@@ -44,6 +44,7 @@ use super::hub::Hub;
 use super::macro_panel;
 use super::market_context::{self, LakeFeatures};
 use super::models::{self, Context, HealthFacts, ModelOutput, OnsetMemory};
+use super::read_cache::{RUNTIME_KEYS, ReadCache, RuntimeAnswers};
 use super::runtime::{self, RuntimeConfig, RuntimeRead};
 use super::semantic::{SemanticOverlay, SemanticReader};
 use super::session_briefs::{self, SessionBriefs};
@@ -470,6 +471,8 @@ pub struct Store {
     last_request_us: AtomicI64,
     /// Wakes the importer out of its wait: a request after a quiet spell, stop.
     wake: (Mutex<bool>, Condvar),
+    /// The runner read models kept between requests (FIX-1021 B1, [`super::read_cache`]).
+    runtime_answers: Arc<RuntimeAnswers>,
 }
 
 fn read<T>(slot: &RwLock<Arc<T>>) -> Arc<T> {
@@ -535,7 +538,13 @@ impl Store {
             semantic: RwLock::new(Arc::new(SemanticOverlay::default())),
             last_request_us: AtomicI64::new(0),
             wake: (Mutex::new(false), Condvar::new()),
+            runtime_answers: Arc::new(ReadCache::new(RUNTIME_KEYS)),
         }
+    }
+
+    /// The runner read models kept between requests ([`super::read_cache`]).
+    pub fn runtime_answers(&self) -> &Arc<RuntimeAnswers> {
+        &self.runtime_answers
     }
 
     /// A request reached the server at `now_us`; the first one after a quiet

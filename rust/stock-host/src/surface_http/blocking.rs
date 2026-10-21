@@ -78,7 +78,7 @@ pub enum Denied {
 }
 
 impl Pool {
-    fn new(name: &'static str, word: &'static str, size: usize, wait: Duration) -> Pool {
+    pub(crate) fn new(name: &'static str, word: &'static str, size: usize, wait: Duration) -> Pool {
         Pool {
             name,
             word,

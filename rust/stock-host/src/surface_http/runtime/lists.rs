@@ -11,7 +11,7 @@
 //! | a row's coordinates | the runner's own candidate record and display valuation, the reader the scenario board uses ([`read::lane_rows`] → [`super::candidate_row`] → [`display::decorate_candidate`]): the scenario's entry `E`, structure floor `X`, stop `H` and expiry, the distance to entry / stop in bp |
 //! | `moves` | `runner_candidate_list_events` of the market from the market-local midnight of today on ([`read::candidate_list_events`]), newest first, at most [`MOVES_CAP`] (the cut counted) |
 //! | `on` of an interest item | which of the runner's lists hold the symbol and whether a lot holds shares of it (`position_state` not `CLOSED` with a quantity — `position_row`'s held rule), in `WATCH` · `CANDIDATE` · `HELD` order |
-//! | `latest_alert` | the alert centre's own feed ([`super::alert_feed::feed`], one build per request): the symbol's group with the newest `last_at` — its kind, tier and instant |
+//! | `latest_alert` | the alert centre's own feed as it last served it ([`super::alert_feed::feed_as_served`] — the kept `ui.alert_feed.v1` answer, else built once): the symbol's group with the newest `last_at` — its kind, tier and instant |
 //! | `flags` (KR) | the runner's designation reader ([`crate::composition::runner_inputs::LakeInputs::designation`] over the `LakeInputs` the 종합 tab already holds — `analysis::observed_tags::designations`), fresh from the latest completed KR session as the universe gate reads it ([`crate::composition::universe_gate::completed_session`]); US: not applicable by market |
 //! | `quote` | the map sweep's KIS quote (`live_sweep.v1.sqlite`, [`intraday::read_for`]) — price and KIS's change rate against the previous close, judged for today's session and the sweep's staleness by the portfolio panel's own rule ([`portfolio_risk::Live::today`]); a symbol the sweep does not cover falls back to the runner's display mark (its price and instant; no previous close, so its change is blank with why) |
 //! | `latest_news` | the newest filing the alert centre's rules read for the symbol in its window (KR DART list `title_kept`, US SEC `sec_kept` or adverse — [`super::alert_feed::newest_filings`]); symbol news has no batch source (`gaps`) |
@@ -1478,9 +1478,8 @@ pub fn read(store: &Store, market: Option<&str>, now_us: i64) -> Answer {
         .collect();
     symbols.extend(ledger.symbols(market));
 
-    // The alert centre's feed as of its last poll (`alert_feed::feed_recent` — reused while no
-    // store file moved, at most one poll old), else built once.
-    let feed = super::alert_feed::feed_recent(config, &names, root, Some(market), now_us);
+    // The alert centre's feed as it last served it (`alert_feed::feed_as_served`), else built once.
+    let feed = super::alert_feed::feed_as_served(store, market, now_us);
     let alert = match &feed {
         Ok((data, _)) => {
             sources.push(source_line("alert_feed", "OK", None));
