@@ -233,8 +233,15 @@ impl Cuttable {
 
 /// The canonical size of `value`; every non-empty list held by an object key
 /// outside any list (`in_list` false) goes into `lists` — a list inside the rows
-/// of another list is part of its row, never cut on its own.
-fn measure(value: &Value, pointer: &mut String, in_list: bool, lists: &mut Vec<Cuttable>) -> usize {
+/// of another list is part of its row, not cut on its own unless `nested` (the
+/// last resort of [`fit`], when the outer lists alone cannot make it fit).
+fn measure(
+    value: &Value,
+    pointer: &mut String,
+    in_list: bool,
+    nested: bool,
+    lists: &mut Vec<Cuttable>,
+) -> usize {
     match value {
         Value::Null | Value::Bool(true) => 4,
         Value::Bool(false) => 5,
@@ -246,7 +253,7 @@ fn measure(value: &Value, pointer: &mut String, in_list: bool, lists: &mut Vec<C
                 let mark = pointer.len();
                 pointer.push('/');
                 pointer.push_str(&index.to_string());
-                size += measure(item, pointer, true, lists);
+                size += measure(item, pointer, true, nested, lists);
                 pointer.truncate(mark);
             }
             size
@@ -258,13 +265,13 @@ fn measure(value: &Value, pointer: &mut String, in_list: bool, lists: &mut Vec<C
                 pointer.push('/');
                 pointer.push_str(&key.replace('~', "~0").replace('/', "~1"));
                 let item_size = match item {
-                    Value::Array(list) if !in_list && !list.is_empty() => {
+                    Value::Array(list) if (!in_list || nested) && !list.is_empty() => {
                         let mut sizes = Vec::with_capacity(list.len());
                         for (index, element) in list.iter().enumerate() {
                             let inner = pointer.len();
                             pointer.push('/');
                             pointer.push_str(&index.to_string());
-                            sizes.push(measure(element, pointer, true, lists));
+                            sizes.push(measure(element, pointer, true, nested, lists));
                             pointer.truncate(inner);
                         }
                         let cut = Cuttable {
@@ -276,7 +283,7 @@ fn measure(value: &Value, pointer: &mut String, in_list: bool, lists: &mut Vec<C
                         lists.push(cut);
                         bytes
                     }
-                    _ => measure(item, pointer, in_list, lists),
+                    _ => measure(item, pointer, in_list, nested, lists),
                 };
                 pointer.truncate(mark);
                 size += json_string_len(key) + 1 + item_size;
@@ -302,11 +309,16 @@ const FIT_MIN_LIST_BYTES: usize = 1024;
 /// largest list by the whole excess, and the US `lists` model served
 /// `candidate.items` 921 → 0 while its count still said 921.
 pub fn fit(data: &mut Value, budget: usize) -> bool {
+    fit_pass(data, budget, false) || fit_pass(data, budget, true)
+}
+
+/// One [`fit`] over the outer lists, or every list (`nested`).
+fn fit_pass(data: &mut Value, budget: usize, nested: bool) -> bool {
     // Row sizes differ within a list, and the first rows a list keeps are a floor: a few
     // passes settle it; each pass only shortens lists, so this ends.
     for _ in 0..16 {
         let mut lists = Vec::new();
-        let size = measure(data, &mut String::new(), false, &mut lists);
+        let size = measure(data, &mut String::new(), false, nested, &mut lists);
         if size <= budget {
             return true;
         }
@@ -360,7 +372,7 @@ pub fn fit(data: &mut Value, budget: usize) -> bool {
         }
     }
     let mut lists = Vec::new();
-    measure(data, &mut String::new(), false, &mut lists) <= budget
+    measure(data, &mut String::new(), false, nested, &mut lists) <= budget
 }
 
 fn mark_cut(parent: &mut Map<String, Value>, key: &str, len: usize) {
@@ -717,7 +729,7 @@ mod tests {
         ] {
             let mut lists = Vec::new();
             assert_eq!(
-                measure(&value, &mut String::new(), false, &mut lists),
+                measure(&value, &mut String::new(), false, false, &mut lists),
                 canonical_json(&value).len(),
                 "{value}"
             );
@@ -726,7 +738,7 @@ mod tests {
         // list's rows is part of the row, not a list of its own.
         let value = json!({"a~/": {"list": [1, 2, 3]}, "b": [{"tags": [1, 2]}]});
         let mut lists = Vec::new();
-        measure(&value, &mut String::new(), false, &mut lists);
+        measure(&value, &mut String::new(), false, false, &mut lists);
         let mut named: Vec<_> = lists
             .iter()
             .map(|cut| (cut.parent.as_str(), cut.key.as_str(), cut.items.len()))
@@ -833,6 +845,14 @@ mod tests {
         assert_eq!(kept(&tight["a"]), 1);
         assert_eq!(kept(&tight["b"]), 1);
         assert_eq!(tight["a_truncated"], true);
+        // the bulk inside one row's list: the outer list cannot make it fit, the inner one is cut
+        let mut inner =
+            json!({"groups": [{"rows": (0..400).map(|n| row(n, 100)).collect::<Vec<_>>()}]});
+        assert!(fit(&mut inner, 20_000));
+        let rows = kept(&inner["groups"][0]["rows"]);
+        assert!(rows > 0 && rows < 400, "{rows}");
+        assert_eq!(inner["groups"][0]["rows_total_count"], 400);
+        assert_eq!(kept(&inner["groups"]), 1);
     }
 
     /// The id from the data's canonical text is the id of the whole content
