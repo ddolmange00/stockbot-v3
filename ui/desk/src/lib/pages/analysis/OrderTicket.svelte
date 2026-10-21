@@ -14,11 +14,12 @@
    *   % 주문은 기준과 그 값만 보내고 주 수는 서버 주문 문이 받는 순간 정한다(영수증 `sized`).
    * - 지정가가 최우선 호가에서 서버 문턱([U] 3 % 또는 10틱)보다 멀면 서버가 `deviation.needs_confirm` 으로 말하고, 창은 확인 하나를 더
    *   받는다(IBKR Precautionary). 문턱은 서버 상수 — 화면은 다시 견주지 않는다. 미리보기를 못 받으면 같은 확인을 받는다.
-   * - 계좌 = 명령 표면의 주문 계좌(Shadow · 모의 KIS · 실거래 토스, 이 시장 것). 실거래 계좌는 켜기 상태를 실거래 집행이 적은 그대로
-   *   보이고, 꺼져 있으면 확정이 잠긴다(켜기는 자동매매 페이지).
+   * - 계좌 = 명령 표면의 주문 계좌(모의계좌 KIS · 실계좌 토스, 이 시장 것) — 기본 = 그 시장의 모의계좌(정민님 2026-10-21). 실계좌는 켜기
+   *   상태를 실거래 집행이 적은 그대로 보이고, 꺼져 있으면 확정이 잠긴다(켜기는 자동매매 스위치). 자동매매가 OFF(일시정지)여도 사람
+   *   주문은 나간다 — 막는 것은 서버 판정(킬 · 실거래 꺼짐 · 러너 미가동 · 판독 불가)뿐.
    * - 매수 = 신규 진입(손절선 필수 — 러너 시나리오의 손절 자리로 미리 채움), 매도 = 보유 로트의 줄이기 · 청산.
    * - 지정가 · 손절 · 익절은 차트의 선과 함께 움직인다(D8 가 — 선을 끌면 칸이, 칸을 고치면 선이). 호가판의 가격을 누르면 지정가로.
-   * - 확정: Shadow · 모의 = 버튼 한 번, 실거래 = 밀어서 확정 + 1억 원 이상(또는 금액을 화면이 모르는 주문)은 금액 한 번 더(D7 가).
+   * - 확정: 모의 = 버튼 한 번, 실거래 = 밀어서 확정 + 1억 원 이상(또는 금액을 화면이 모르는 주문)은 금액 한 번 더(D7 가).
    * - 서버 거부 코드는 사유 레지스트리 말(용어집 `orderRefusal`)과 서버 문장으로 보인다.
    * - 미리보기는 칸이 멈춘 뒤(250ms) 묻고, 한 번에 하나만 보낸다(응답 전 바뀐 칸은 마지막 것만 이어서) — UI.md §11 · DESK-1018 §2.2.
    * - 매도 자리(`ui.sell_slot.v1`, T2.5): 걸린 매도 하나의 상태 · 그 주문 · 지켜보는 익절선과 그 사유 · 수량별 손절선 · 서버가 견준 매수
@@ -32,7 +33,7 @@
   import { onDestroy, untrack } from 'svelte';
   import { reasonText } from '../../blank';
   import { commandDesk } from '../../data/commands.svelte';
-  import { newCommandId, type OrderAccount, type ReceiptSized } from '../../data/commands';
+  import { defaultOrderAccount, newCommandId, type OrderAccount, type ReceiptSized } from '../../data/commands';
   import { requestJson, type RequestError } from '../../data/http';
   import { parseRuntimeAccount, type LotRow, type RuntimeAccountEnvelope } from '../../data/runtime';
   import CommandReceipt from '../../shell/CommandReceipt.svelte';
@@ -168,12 +169,12 @@
         : null,
   );
   const accounts = $derived<OrderAccount[]>(cmd?.order_accounts.filter((a) => a.market === market) ?? []);
-  const acct = $derived<OrderAccount | null>(accounts.find((a) => a.account_id === orderDraft.account) ?? accounts[0] ?? null);
+  const acct = $derived<OrderAccount | null>(accounts.find((a) => a.account_id === orderDraft.account) ?? defaultOrderAccount(accounts, market));
   const liveRow = $derived(acct?.lane === 'LIVE' ? (liveModel?.data.accounts.find((l) => l.account_id === acct.account_id) ?? null) : null);
   const liveOn = $derived(liveRow?.approval === 'ON');
 
   $effect(() => {
-    // 고른 계좌가 목록에 없으면(처음 · 시장이 바뀜) 첫 계좌(Shadow 가 맨 앞 — 서버 순서).
+    // 고른 계좌가 목록에 없으면(처음 · 시장이 바뀜) 그 시장의 모의계좌(기본 — 정민님 2026-10-21).
     if (acct && orderDraft.account !== acct.account_id) orderDraft.account = acct.account_id;
   });
 
@@ -737,7 +738,7 @@
   // 하나(바뀐 블록) + 지금 팔기(REDUCE · EXIT). 줄마다 손익 · 본절가 · 다 나가면 · 호가 단위 표는 서버(`lines` · `risk.lines` · tick_table).
   const lotQty = $derived(lot ? (qtyOf(trimDecimal(lot.qty)) ?? 0) : 0);
   const legTotal = $derived(totalQty(orderDraft.legs));
-  const LANE_LABEL: Readonly<Record<string, string>> = { SHADOW: 'Shadow', PAPER: '모의', LIVE: '실거래' };
+  const LANE_LABEL: Readonly<Record<string, string>> = { PAPER: '모의계좌', LIVE: '실계좌' };
   const PLAYBOOK_SHORT: Readonly<Record<string, string>> = { none: '직접', PB_PULL: '눌림목', PB_BRK: '돌파' };
   /** 고른 로트의 매도 자리 항목(`lots[]`, T2 계약) — 그 전 서버는 없음(undefined). */
   const lotEntry = $derived(lot ? mySlots.flatMap((s) => s.lots).find((l) => l.position_id === lot.position_id) : undefined);
@@ -1380,7 +1381,7 @@
           </label>
           {#if pv}
             <p class="pr"><span>수수료 · 세금</span><b>{pv.fee ? moneyText(trimDecimal(pv.fee.amount), pv.fee.currency) : reasonText(pv.fee_blank_reason)}</b></p>
-            {#if pv.lane !== 'SHADOW'}<p class="pr"><span>증권사 주문가능</span><b>{pv.broker_cash?.orderable_cash ? moneyText(pv.broker_cash.orderable_cash, pv.broker_cash.currency) : reasonText(pv.broker_cash_blank_reason)}</b></p>{/if}
+            <p class="pr"><span>증권사 주문가능</span><b>{pv.broker_cash?.orderable_cash ? moneyText(pv.broker_cash.orderable_cash, pv.broker_cash.currency) : reasonText(pv.broker_cash_blank_reason)}</b></p>
             {#if pv.lane === 'LIVE' && pv.broker_limits}
               {@const bl = pv.broker_limits}
               <p class="pr"><span>증권사 판매가능</span><b>{bl.sellable_quantity !== null ? `${bl.sellable_quantity}주` : reasonText(bl.sellable_quantity_blank_reason)}</b></p>

@@ -63,7 +63,6 @@ describe('생산자 골든은 §18 가드를 통과한다(두 시장 같은 깊�
     expect(p.holdings).toEqual([]);
     expect(p.sessions?.rows).toEqual([]);
     expect(r.closed_trades).toEqual([]);
-    expect(r.shadow_results?.rows).toEqual([]);
     expect(r.trials?.rows).toEqual([]);
   });
 

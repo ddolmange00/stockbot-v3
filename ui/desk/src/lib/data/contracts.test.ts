@@ -407,7 +407,7 @@ describe('주소 규칙(§3)', () => {
     expect(setupsPath('candidate', 'KR')).toBe('/auto/setups?s=candidate&m=kr');
     expect(setupsPath('watch')).toBe('/auto/setups?s=watch');
     expect(autoSetupsPath('US')).toBe('/auto/setups?m=us');
-    expect(portfolioPath('shadow')).toBe('/auto/portfolio');
+    expect(portfolioPath('paper')).toBe('/auto/portfolio');
     expect(portfolioPath('toss', 'fills')).toBe('/auto/portfolio?a=toss&t=fills');
   });
 
@@ -429,7 +429,7 @@ describe('주소 규칙(§3)', () => {
       // 자동매매 옛 탭
       ['/auto/kr', '/auto/setups?m=kr'],
       ['/auto/us', '/auto/setups?m=us'],
-      ['/auto/paper', '/auto/portfolio?a=paper'],
+      ['/auto/paper', '/auto/portfolio'],
       // 지도·자료실 → 브리핑 · 자료실
       ['/atlas', '/brief/map'],
       ['/atlas/map', '/brief/map'],

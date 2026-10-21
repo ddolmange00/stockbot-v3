@@ -17,7 +17,7 @@ function data(r: unknown): PortfolioRiskData {
 describe('ui.portfolio_risk.v1', () => {
   it('국장 견본 — 보유 · 오늘 다 판 종목 · 빠진 종목, 오늘 손익은 체결 단위 값 그대로', () => {
     const d = data(raw('KR'));
-    expect(d.account_id).toBe('SHADOW-KR');
+    expect(d.account_id).toBe('KR-PAPER-1');
     expect(d.summary.portfolio_beta).toBe(1.145);
     expect(d.summary.day_gross).toBe(49500);
     expect(d.sectors.map((s) => s.weight_bp)).toEqual([8283, 1717]);

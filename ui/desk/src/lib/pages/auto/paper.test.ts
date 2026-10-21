@@ -6,22 +6,18 @@ import { describe, expect, it } from 'vitest';
 import { ContractError } from '../../data/guard';
 import { fixtureTopic, goldenEnvelope } from '../../fixtures/index';
 import paperGolden from '../../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_paper_kr.json';
-import compareGolden from '../../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_venue_compare_kr.json';
 import runnerGolden from '../../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_paper_accounts_kr.json';
 import runnerNoneGolden from '../../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_paper_accounts_none.json';
 import runnerRestatedGolden from '../../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_paper_accounts_restated.json';
 import {
-  COMPARE_SCHEMA,
   PAPER_ACCOUNTS_SCHEMA,
   PAPER_SCHEMA,
   accountPath,
-  comparePath,
   conditionText,
   paperAccounts,
   paperAccountsPath,
   paperPath,
   parseAccountList,
-  parseCompareModel,
   parsePaperAccountsModel,
   parsePaperBook,
   parsePaperModel,
@@ -107,12 +103,11 @@ describe('모의투자 계좌 선택', () => {
   });
 });
 
-// ── 2단계(DESK2): ui.runtime_paper.v1 · ui.runtime_venue_compare.v1 — 입력은 Rust 생산자 골든(surface_runtime.rs) ──
+// ── 2단계(DESK2): ui.runtime_paper.v1 — 입력은 Rust 생산자 골든(surface_runtime.rs) ──
 
 type GoldenArg = Parameters<typeof goldenEnvelope>[3];
 const RUNTIME_NOW = '2023-11-14T22:13:21Z';
 const paperEnv = (): Loose => structuredClone(goldenEnvelope(PAPER_SCHEMA, 'f1a0c3e5b7d91b01', RUNTIME_NOW, paperGolden as GoldenArg)) as Loose;
-const compareEnv = (): Loose => structuredClone(goldenEnvelope(COMPARE_SCHEMA, 'f1a0c3e5b7d91b02', RUNTIME_NOW, compareGolden as GoldenArg)) as Loose;
 
 describe('모의 계좌 모델(ui.runtime_paper.v1)', () => {
   it('생산자 골든 그대로: execd 상태 · 브로커 현금 · 수상 조건은 서버 값', () => {
@@ -177,32 +172,7 @@ describe('모의 계좌 모델(ui.runtime_paper.v1)', () => {
   });
 });
 
-describe('Shadow 대 모의 비교(ui.runtime_venue_compare.v1)', () => {
-  it('생산자 골든 그대로: 같은 시나리오 체결가 차이 · 보유 차이 · 한쪽 NAV 없으면 차이 null + 사유', () => {
-    const d = parseCompareModel(compareEnv()).data;
-    expect(d.shadow?.account_id).toBe('KR-ACCT-1');
-    expect(d.paper.account_id).toBe('KR-PAPER-1');
-    expect(d.entries).toHaveLength(1);
-    expect(d.entries![0].price_diff).toBe('50.0000');
-    expect(d.entries![0].price_diff_bp).toBe(500);
-    expect(d.holdings![0].presence).toBe('SHADOW_ONLY');
-    expect(d.paper.nav.value).toBeNull();
-    expect(d.nav_diff?.value).toBeNull();
-    expect(d.nav_diff?.blank_reason).toBeTruthy();
-    expect(d.fills_today_diff?.value).toBe(-1);
-  });
-
-  it('Shadow 계좌가 없으면 비교 몫 전체가 null + 사유', () => {
-    const env = compareEnv();
-    for (const k of ['shadow', 'nav_diff', 'cash_diff', 'holdings', 'fills_today_diff', 'entries']) env.data[k] = null;
-    env.data.shadow_blank_reason = '비교할 Shadow 계좌 없음';
-    env.data.entries_blank_reason = '비교할 Shadow 계좌 없음';
-    const d = parseCompareModel(env).data;
-    expect(d.shadow).toBeNull();
-    expect(d.entries).toBeNull();
-    expect(d.shadow_blank_reason).toMatch(/Shadow/);
-  });
-
+describe('표기와 주소', () => {
   it('차이 표기 = 서버 값에 부호만', () => {
     expect(signedText('50.0000')).toBe('+50.0000');
     expect(signedText('-30')).toBe('−30');
@@ -214,7 +184,6 @@ describe('Shadow 대 모의 비교(ui.runtime_venue_compare.v1)', () => {
 
   it('주소', () => {
     expect(paperPath('KR', 'KR-PAPER-1')).toBe('/api/v1/runtime/paper?market=KR&account=KR-PAPER-1');
-    expect(comparePath('KR', 'KR-PAPER-1')).toBe('/api/v1/runtime/venue-compare?market=KR&account=KR-PAPER-1');
   });
 });
 

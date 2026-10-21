@@ -135,11 +135,9 @@ export type Domain =
   | 'capabilityCode'
   | 'tag'
   // §18 포트폴리오·복기(단계 5)
-  | 'arm'
   // §18 entry_arms(U5 진입 반사실 갈래)
   | 'entryArmReason'
   | 'entryBasis'
-  | 'precisionTier'
   | 'economicBook'
   | 'intervention'
   | 'bookComponent'
@@ -234,7 +232,7 @@ export type Domain =
   | 'scoreState'
   | 'gradeAxisRule'
   | 'signal'
-  // 자동매매 · 모의투자(DESK2, ui.runtime_paper.v1 · ui.runtime_venue_compare.v1) — 실행 장소 · execd 모의 venue 상태 · 대회 조건
+  // 자동매매 · 모의투자(DESK2, ui.runtime_paper.v1) — 실행 장소 · execd 모의 venue 상태 · 대회 조건
   | 'venue'
   | 'venueState'
   | 'paperReason'
@@ -246,7 +244,6 @@ export type Domain =
   | 'orderAgreement'
   | 'backupState'
   | 'conditionStatus'
-  | 'presence'
   // 러너 모의 계좌(ui.runtime_paper_accounts.v1) — 러너 상태 파일 `paper_account_status.v1` 코드 · 선언 상태
   | 'runnerPaperState'
   | 'runnerPaperReason'
@@ -1402,12 +1399,6 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     LIMITED_LIVE: '제한 실거래',
     PRODUCTION_LIVE: '실거래',
   },
-  /** IMP-80 §9 세 갈래 모의 체결(execd `execution_shadow_results.arm`). */
-  arm: {
-    IDEAL: '이상(지연·충격 없음)',
-    REALISTIC: '현실(대표값)',
-    STRESSED: '가혹',
-  },
   /** U5 갈래의 끝 — 청산 사유(§7-1 규칙) · 미진입 사유 · 중단(censored) 사유. 후보 종결 사유는 원 코드로 온다. */
   entryArmReason: {
     STOP_TOO_WIDE: '손절 폭 8% 초과 — 진입 안 함',
@@ -1420,12 +1411,6 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     NEXT_SESSION_OPEN_THIRD: '다음 세션 시가 1/3R(러너 스타터 없음)',
     RUNNER_FILLS: '러너 실제 체결',
     RUNNER_STARTER_FILLS: '러너 스타터 체결만',
-  },
-  /** IMP-80 §5 체결 근거의 정밀도. */
-  precisionTier: {
-    QUOTE: '호가 근거',
-    TRADE_ONLY: '체결가만',
-    BAR_ONLY: '봉만',
   },
   economicBook: {
     SHADOW: '섀도 장부',
@@ -2407,6 +2392,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   humanCommand: {
     PAUSE_NEW_RISK: '신규 진입 일시정지',
     RESUME_NEW_RISK: '신규 진입 재개',
+    // 킬은 러너 · stockctl 이 건다(데스크는 걸지 않음) — 명령 기록에 그 영수증이 남아 이름표만 둔다.
     KILL_ACTIVATE: '긴급 차단(킬) 켜기',
     KILL_RELEASE: '긴급 차단(킬) 해제',
     REQUEST_RECONCILE: '장부 대사 요청',
@@ -3344,7 +3330,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   planAgainst: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER)
   /** 계좌의 실행 장소(서버 `venue_kind` — 저장된 실행 모드에서 정함). */
   venue: {
-    SHADOW: 'Shadow 가상 장부',
+    SHADOW: '퇴역한 Shadow 장부',
     KIS_PAPER: 'KIS 모의투자',
     REPLAY: '재현',
     LIVE_DRY_RUN: '실전 모의',
@@ -3414,12 +3400,6 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     NOT_READY: '계산 불가',
     LIVE: '최신',
     STALE: '기준 낡음',
-  },
-  /** 보유 종목이 어느 쪽에 있는지(서버 `holdings[].presence`). */
-  presence: {
-    BOTH: '양쪽',
-    PAPER_ONLY: '모의만',
-    SHADOW_ONLY: 'Shadow 만',
   },
   /** 러너가 모의 계좌를 계획하는지(`paper_account_status.v1` state). */
   runnerPaperState: {
@@ -3632,7 +3612,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   orderQtyBasis: { SHARES: '주 수', AMOUNT: '금액', CASH_PCT: '가용 비율', RISK_R: 'R 기준' },
   /** 주문 가능 한도의 원천(미리보기 `sizing.capacity.source`). */
   orderCapacitySource: {
-    SHADOW_LEDGER_CASH: 'Shadow 장부의 묶이지 않은 현금(사전 검사 11)',
+    LEDGER_CASH: '러너 장부의 묶이지 않은 현금(사전 검사 11)',
     EXECD_BROKER_CASH: '집행이 게시한 증권사 주문가능 현금',
     BOOK_HOLDING_LESS_WORKING_SELLS: '장부 보유 − 걸린 매도',
     BOOK_AND_TOSS_SELLABLE: '장부 보유 − 걸린 매도와 토스 판매가능 중 작은 값',
@@ -3934,9 +3914,8 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
  */
 export const COMMAND_EFFECT: Readonly<Record<string, string>> = {
   PAUSE_NEW_RISK: '새 진입만 멈춘다 · 보유 관리·보호 청산은 계속',
-  RESUME_NEW_RISK: '신규 진입 재개 — 보유 관리는 계속',
-  KILL_ACTIVATE: '신규 진입을 막고 일시정지도 켠다 · 대기 중 매수 주문은 취소 요청 · 보호 청산은 계속 · 해제는 수동(킬 해제 → 신규 진입 재개)',
-  KILL_RELEASE: "긴급 차단(킬)만 풀린다 — 신규 진입 일시정지는 남아 있어 '신규 진입 재개'를 따로 해야 진입이 열린다",
+  RESUME_NEW_RISK: '신규 진입 재개 — 보유 관리는 계속 · 하루 손실 한도 정지도 이것으로 받아들인다',
+  KILL_RELEASE: '긴급 차단(킬)만 풀린다 — 일시정지는 남는다(자동매매 ON 은 킬 해제 뒤 재개까지 보낸다)',
   REQUEST_RECONCILE: '실행기(execd)에 장부 대사를 요청 · 주문 없음 · 매매 상태는 그대로',
   DRAIN: '신규 위험을 멈추고 정리 절차로 들어간다 · 감독기가 따라 스택을 내린다 · 다시 켜기는 커맨더 센터',
   STOP: 'DRAIN 과 같은 정리 절차 뒤 프로세스를 내리고 상태 폴더를 놓는다(즉시 끊기 아님) · 다시 켜기는 커맨더 센터',

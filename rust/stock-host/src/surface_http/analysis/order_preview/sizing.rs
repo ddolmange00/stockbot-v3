@@ -600,7 +600,7 @@ mod tests {
         Capacity {
             amount: money(amount),
             unit: "KRW",
-            source: "SHADOW_LEDGER_CASH",
+            source: "LEDGER_CASH",
             as_of: None,
         }
     }

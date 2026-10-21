@@ -35,9 +35,9 @@
 //! |---|---|
 //! | `tick` | `stock_data::tick::tick_size` / `is_tick_aligned` / `round_to_market_tick` (KRX 호가가격단위, SEC Rule 612) at `price`: `size` · `aligned` · `down` · `up`, and `prev` · `next` — the nearest grid points strictly below and above, each read in its own band (₩50,000 → 49,950 · 50,100; $1.0000 → 0.9999 · 1.0100) |
 //! | `band` | KR: `stock_data::order_price::kr_reference_price` over the last raw completed `D1` close before today — that bar's session must be the previous open day of the deployment's calendar — and the ledger's actions whose ex-date is today, then `kr_limit_prices` (the runner's `price_band`, `composition::runner`, step for step); US: none (`NO_FIXED_LIMIT`) |
-//! | `fee` | the account's own schedule (`ShadowConfig::order_fees`: Shadow's declared, paper's contest cost schedule, live's declared) — `FeeSchedule::fill_fee` of one fill |
-//! | `broker_cash` | paper / live: the cash its execd last published, as its status file restates it (`paper_venue_status.json` / `live-execd/live_venue_status.json`); Shadow: not applicable — its limit is the ledger (`buying_power_rule`) |
-//! | `broker_limits` | live (Toss): what Toss itself states, as the broker view last read it (`data/state/toss_account.sqlite` `order_limits`, `toss_order_limits.v1`, read-only): the symbol's sellable quantity and price limits when the account holds it, the account's commission rate for the market today; paper · Shadow: not applicable |
+//! | `fee` | the account's own schedule (`ShadowConfig::order_fees`: paper's contest cost schedule, live's declared) — `FeeSchedule::fill_fee` of one fill |
+//! | `broker_cash` | paper / live: the cash its execd last published, as its status file restates it (`paper_venue_status.json` / `live-execd/live_venue_status.json`) |
+//! | `broker_limits` | live (Toss): what Toss itself states, as the broker view last read it (`data/state/toss_account.sqlite` `order_limits`, `toss_order_limits.v1`, read-only): the symbol's sellable quantity and price limits when the account holds it, the account's commission rate for the market today; paper: not applicable |
 //! | `playbook_zone` | a `BUY` whose `playbook` is `PB_PULL` / `PB_BRK` (§9-3 X3, de 9c9b176ad) with its `stop_line`: the zone the runner's playbook runs on — the runner's published `STRUCTURE.CONFLUENCE` fact of the instrument (`runner_structure_confluence`, read through `composition::human::playbook_band_of`: `HEALTHY` only, the band holding the price, else the support below) — and its `X` (`composition::human::playbook_x`: the band's low floored onto the tick grid, above the stop line, the runner's own refusal codes otherwise), with whether `X` is below the entry, the limit. The runner judges again on its own view at the tick, so this is an estimate |
 //! | `chase_limit` | a `BUY` (v1's `market_ceiling`, T2.6): the limit a market buy used to go out at — `ask × (1 + cap)` floored onto the tick grid and at most the session's upper limit (KR 상한가, this answer's `band.upper` — none when the band is unknown or on US; an ask above it is `ASK_ABOVE_UPPER_LIMIT`) — `composition::human::market_ceiling_under` (de 682a4d5fa, audit #4 L7) over the active `HUMAN_MANUAL` package's cap (`composition::human::ActiveHumanPackage` — `runtime.sqlite`'s registry, one reader for the process, the 1R's too). The ask is the collector's best ask (`live_view.v2.sqlite`) with its own instant, held to the deployment's `quote_max_age_ns` as the runner's gates hold theirs (`QUOTE_ABSENT` · `QUOTE_UNUSABLE`). A price to offer, never an order type: the order the window sends is a `LIMIT` at whatever price the person confirms, and nothing re-prices it at the tick (`estimate: true` — the ask moves) |
 //! | `sizing` | the quantity on `qty_basis` (C1, [`sizing`]): `capacity` ([`capacity`] — cash for a `BUY`, sellable shares for a `SELL`, with its source and instant), the whole shares (`qty`, rounded down, the fee inside a `BUY`'s budget), `notional` · `fee` · `cash_needed`, `pct_bp_effective`, the slider's `steps` (10 · 25 · 50 · 100 %), `min_amount` (one share), `limits_applied` (the caps the order meets: preflight check 11's ledger cash, a live account's declared per-order notional cap — listed, never applied to the quantity), and `deviation` (the limit against the best ask for a `BUY`, the best bid for a `SELL`: bp · ticks · `aggressive` — it crosses the quote — · `needs_confirm`: an aggressive limit at the `[U]` 3 % or 10 ticks, a resting one never, `note` says which) with `deviation_confirm_required` (the order door's own rule, `surface_http::command`: `needs_confirm`, or a distance that cannot be measured); on `RISK_R`, `r_bp` and `risk_r` (`r_unit` · `nav` · `stop_line` · `stop_source` · `stop_distance` · `loss_budget` · `loss_at_stop` · `fees` · `loss_at_stop_r_bp` · `loss_at_stop_nav_bp`, `fee_in_loss: true`) |
@@ -1128,7 +1128,8 @@ fn r_draft_of<'a>(
     }
 }
 
-/// The account's lane and its execd status file, from the deployment's shadow config.
+/// The account's lane, from the deployment's shadow config: a declared paper (KIS 모의투자) or
+/// live (Toss) account — there is no Shadow account (정민님 2026-10-21).
 fn lane_of(shadow: &crate::shadow_config::ShadowConfig, account: &str) -> Option<&'static str> {
     if shadow
         .paper_venues()
@@ -1138,8 +1139,6 @@ fn lane_of(shadow: &crate::shadow_config::ShadowConfig, account: &str) -> Option
         Some("PAPER")
     } else if shadow.live_venues().iter().any(|l| l.account_id == account) {
         Some("LIVE")
-    } else if shadow.order_fees(account).is_some() {
-        Some("SHADOW")
     } else {
         None
     }
@@ -1165,11 +1164,13 @@ fn broker_cash(
             crate::live_config::LIVE_STATUS_SCHEMA,
             "live_venue_status",
         ),
-        _ => {
+        other => {
             return (
                 Value::Null,
-                blank::not_applicable(
-                    "Shadow 계좌 — 증권사 현금 없음, 한도는 장부(장부 현금 − 예약, 사전 검사 11)",
+                blank::unjudgeable(
+                    format!("주문 계좌 갈래 {other} 는 모의 · 실거래가 아님 — 증권사 현금 없음"),
+                    "배포 설정 주문 계좌",
+                    "갈래 밖",
                 ),
                 None,
             );
@@ -1380,9 +1381,7 @@ fn broker_limits(
     if lane != "LIVE" {
         return (
             Value::Null,
-            blank::not_applicable(
-                "토스 실거래 계좌만 — 모의는 KIS 모의 서버의 규칙, Shadow 는 장부 규칙",
-            ),
+            blank::not_applicable("토스 실거래 계좌만 — 모의는 KIS 모의 서버의 규칙"),
             None,
         );
     }
@@ -2841,7 +2840,7 @@ pub fn read(store: &Store, inst: &Instrument, pairs: &[(String, String)], now_us
         super::super::outlook::shadow(store.runtime_config()).map_err(Refused::Unavailable)?;
     let lane = lane_of(&shadow, &q.account).ok_or_else(|| {
         unprocessable(format!(
-            "account {} 는 배포 설정의 주문 계좌(Shadow · 모의 · 실거래)가 아님",
+            "account {} 는 배포 설정의 주문 계좌(모의 · 실거래)가 아님",
             q.account
         ))
     })?;
@@ -3280,27 +3279,27 @@ mod tests {
             Query::parse(
                 MarketId::Kr,
                 &pairs(&[
-                    ("account", "KR-SHADOW-1"),
+                    ("account", "KR-PAPER-1"),
                     ("side", side),
                     ("position_id", lot),
                 ]),
             )
         };
         assert_eq!(
-            sell("KR-SHADOW-1:LOT-1", "SELL")
+            sell("KR-PAPER-1:LOT-1", "SELL")
                 .unwrap()
                 .position_id
                 .as_deref(),
-            Some("KR-SHADOW-1:LOT-1")
+            Some("KR-PAPER-1:LOT-1")
         );
-        assert!(sell("KR-SHADOW-2:LOT-1", "SELL").is_err());
-        assert!(sell("KR-SHADOW-1:", "SELL").is_err());
+        assert!(sell("KR-PAPER-2:LOT-1", "SELL").is_err());
+        assert!(sell("KR-PAPER-1:", "SELL").is_err());
         assert_eq!(
-            sell("KR-SHADOW-1:LOT-1", "BUY")
+            sell("KR-PAPER-1:LOT-1", "BUY")
                 .unwrap()
                 .position_id
                 .as_deref(),
-            Some("KR-SHADOW-1:LOT-1"),
+            Some("KR-PAPER-1:LOT-1"),
             "a BUY on a lot is an add"
         );
         for extra in [("stop_line", "66000"), ("playbook", "PB_PULL")] {
@@ -3308,9 +3307,9 @@ mod tests {
                 Query::parse(
                     MarketId::Kr,
                     &pairs(&[
-                        ("account", "KR-SHADOW-1"),
+                        ("account", "KR-PAPER-1"),
                         ("side", "BUY"),
-                        ("position_id", "KR-SHADOW-1:LOT-1"),
+                        ("position_id", "KR-PAPER-1:LOT-1"),
                         extra,
                     ]),
                 )
@@ -3454,7 +3453,7 @@ mod tests {
             capacity,
             fee,
             quote: Ok((won(70_000), AT - 1_000_000_000)),
-            ledger_cash: Some(cash(1_000_000, capacity::SHADOW_LEDGER_CASH)),
+            ledger_cash: Some(cash(1_000_000, capacity::LEDGER_CASH)),
             order_cap: None,
             risk_r: None,
             now_ns: AT,
@@ -3468,7 +3467,7 @@ mod tests {
     /// the ask is no deviation; and every `null` carries its reason.
     #[test]
     fn the_sizing_cell_states_the_servers_whole_shares_and_their_basis() {
-        let capacity = Ok(cash(1_000_000, capacity::SHADOW_LEDGER_CASH));
+        let capacity = Ok(cash(1_000_000, capacity::LEDGER_CASH));
         let fee: sizing::FeeOf<'_> = &kr_fee;
         let (cell, qty) = sizing_cell(&buy_input(
             Some(Basis::CashPct(5_000)),
@@ -3480,7 +3479,7 @@ mod tests {
         assert_eq!(cell["pct_bp"], 5_000);
         assert_eq!(
             cell["capacity"],
-            json!({"amount": "1000000", "unit": "KRW", "source": "SHADOW_LEDGER_CASH",
+            json!({"amount": "1000000", "unit": "KRW", "source": "LEDGER_CASH",
                    "as_of": "2026-10-18T00:00:00.000000Z"})
         );
         assert_eq!(cell["qty"], "7");
@@ -3530,7 +3529,7 @@ mod tests {
     /// with the quote's cause; a live account's declared per-order cap is listed.
     #[test]
     fn a_sizing_cell_without_a_quantity_says_why_by_its_cause() {
-        let capacity = Ok(cash(1_000_000, capacity::SHADOW_LEDGER_CASH));
+        let capacity = Ok(cash(1_000_000, capacity::LEDGER_CASH));
         let fee: sizing::FeeOf<'_> = &kr_fee;
         let (cell, qty) = sizing_cell(&buy_input(Some(Basis::CashPct(500)), &capacity, Some(fee)));
         assert_eq!(qty, None);
@@ -3738,7 +3737,7 @@ mod tests {
     /// shares (₩148,756 with fees) — the base at grade B, before the role.
     #[test]
     fn risk_r_sizes_r_times_the_packages_1r_over_the_stop_distance() {
-        let capacity = Ok(cash(1_000_000, capacity::SHADOW_LEDGER_CASH));
+        let capacity = Ok(cash(1_000_000, capacity::LEDGER_CASH));
         let fee: sizing::FeeOf<'_> = &kr_fee;
         let flat = RiskRIn {
             r_bp: 5_000,
@@ -3810,7 +3809,7 @@ mod tests {
     /// a zero; the rest of the cell still answers.
     #[test]
     fn risk_r_without_its_inputs_says_which() {
-        let capacity = Ok(cash(1_000_000, capacity::SHADOW_LEDGER_CASH));
+        let capacity = Ok(cash(1_000_000, capacity::LEDGER_CASH));
         let fee: sizing::FeeOf<'_> = &kr_fee;
         let unit = || risk_unit_from(&human_ir_on(None), nav(), MarketId::Kr, "KRW");
         let cause = |r: &RiskRIn, side: Side| {
@@ -4012,14 +4011,14 @@ mod tests {
     #[test]
     fn an_adds_stop_is_the_lots_or_its_cause() {
         let missing = Path::new("Z:/no-such-runtime-state-6e");
-        let (cause, _) = lot_stop(missing, "KR-SHADOW-1", "KR-SHADOW-1:LOT-1", &[]).unwrap_err();
+        let (cause, _) = lot_stop(missing, "KR-PAPER-1", "KR-PAPER-1:LOT-1", &[]).unwrap_err();
         assert_eq!(cause, "RUNTIME_UNREADABLE");
         let q = Query::parse(
             MarketId::Kr,
             &pairs(&[
-                ("account", "KR-SHADOW-1"),
+                ("account", "KR-PAPER-1"),
                 ("side", "BUY"),
-                ("position_id", "KR-SHADOW-1:LOT-1"),
+                ("position_id", "KR-PAPER-1:LOT-1"),
             ]),
         )
         .unwrap();
@@ -4037,7 +4036,7 @@ mod tests {
         Ok(RiskStop {
             price: won(raw),
             source: LOT_STRUCTURAL_STOP,
-            position_id: Some("KR-SHADOW-1:lot-1".to_string()),
+            position_id: Some("KR-PAPER-1:lot-1".to_string()),
         })
     }
 
@@ -4045,7 +4044,7 @@ mod tests {
     /// `entry_fee` still on them.
     fn held_book(entry_fee: Result<Fixed, Refusal>) -> Result<LotBook, Refusal> {
         Ok(LotBook {
-            position_id: "KR-SHADOW-1:lot-1".to_string(),
+            position_id: "KR-PAPER-1:lot-1".to_string(),
             held_qty: 10,
             held_cost: won(700_000),
             held_avg_price: won(70_000),
@@ -4083,7 +4082,7 @@ mod tests {
         assert_eq!(why, Value::Null);
         assert_eq!(cell["scope"], SCOPE_LOT_AFTER_ADD, "{cell:#}");
         assert_eq!(cell["stop"]["source"], LOT_STRUCTURAL_STOP);
-        assert_eq!(cell["stop"]["position_id"], "KR-SHADOW-1:lot-1");
+        assert_eq!(cell["stop"]["position_id"], "KR-PAPER-1:lot-1");
         assert_eq!(
             (&cell["qty"], &cell["qty_source"]),
             (&json!("5"), &json!("QTY"))
@@ -4098,7 +4097,7 @@ mod tests {
         assert_eq!(
             cell["lot"],
             json!({
-                "position_id": "KR-SHADOW-1:lot-1",
+                "position_id": "KR-PAPER-1:lot-1",
                 "held_qty": "10",
                 "held_cost": "700000",
                 "held_avg_price": "70000",

@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
-   * Shadow 가상 장부 — plan/UI.md §16 `ui.runtime_account.v1` 그대로(브로커 계좌 아님 · 주문 없음). 2026-09-26 대표님 결정으로
-   * 계좌 페이지(§5.5 = Toss 실계좌)에서 자동매매 · 포트폴리오로 옮겼다. 러너가 믿는 장부의 예약 · 대기 매수 · 주문 · 체결 원문을
-   * 그린다(값을 만들지 않는다). 자본은 시장별로만 — 한 번에 한 시장 계좌.
+   * 러너 장부 — plan/UI.md §16 `ui.runtime_account.v1` 그대로(주문 계좌의 러너 쪽 기록 · 브로커 원장 아님). 러너가 믿는 장부의
+   * 예약 · 대기 매수 · 주문 · 체결 원문을 그린다(값을 만들지 않는다). 자본은 시장별로만 — 한 번에 한 계좌. (옛 이름 ShadowBook —
+   * Shadow 계좌는 퇴역, 정민님 2026-10-21.)
    */
   import type { BookRow, RuntimeAccountData } from '../../data/runtime';
   import { kstStamp } from '../../format';

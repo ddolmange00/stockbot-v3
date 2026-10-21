@@ -1,10 +1,10 @@
 <script lang="ts">
   /**
-   * 자동매매 · 포트폴리오(2026-10-21 정보구조 v2, 시안 V2AutoPortfolio) — 계좌 셋: 섀도우(러너 가상 장부 — PortfolioTab) · 모의투자(KIS 모의 계좌 —
-   * PaperTab) · 실계좌 TOSS(조회만 — 옛 계좌 페이지 TossAccount, 안쪽 보유·현금 · 체결 · 계획 준수). 시장(국장 · 미장)은 자동매매 맨 위 한 곳의
-   * 선택을 그대로 받는다(세 계좌 같은 시장). 고른 계좌는 주소 `?a=` · `?t=` 에 남긴다(히스토리를 늘리지 않음 — 옛 `/account/*` · `/auto/paper`
-   * 주소가 이 자리로 넘어온다). 세 계좌의 숫자는 섞지 않는다(실계좌 숫자와 가상 장부는 따로 — 2026-09-26 대표님 결정). 두 시장 합산(표시용
-   * 환산)은 섀도우 · 실계좌 화면 안의 칩으로 남는다.
+   * 자동매매 · 포트폴리오(2026-10-21 정보구조 v2, 시안 V2AutoPortfolio) — 계좌 둘: 모의투자(기본 — KIS 모의 계좌: 러너 포트폴리오
+   * PortfolioTab + 브로커 쪽 · 장부 PaperTab) · 실계좌 TOSS(조회만 — 옛 계좌 페이지 TossAccount, 안쪽 보유·현금 · 체결 · 계획 준수).
+   * Shadow 계좌는 퇴역했다(정민님 2026-10-21 — 옛 `?a=shadow` 주소는 모의투자로 연다). 시장(국장 · 미장)은 자동매매 맨 위 한 곳의 선택을
+   * 그대로 받는다. 고른 계좌는 주소 `?a=` · `?t=` 에 남긴다(히스토리를 늘리지 않음 — 옛 `/account/*` · `/auto/paper` 주소가 이 자리로
+   * 넘어온다). 두 계좌의 숫자는 섞지 않는다. 두 시장 합산(표시용 환산)은 화면 안의 칩으로 남는다.
    */
   import { PORTFOLIO_ACCOUNTS, TOSS_TABS, type PortfolioAccount } from '../../nav';
   import type { RuntimeMarket } from '../../data/runtime';
@@ -21,7 +21,7 @@
 
   function readAccount(): PortfolioAccount {
     const a = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('a');
-    return a === 'paper' || a === 'toss' ? a : 'shadow';
+    return a === 'toss' ? a : 'paper';
   }
   function readToss(): TossTab {
     const t = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('t');
@@ -39,7 +39,7 @@
 
   function write() {
     const params = new URLSearchParams(location.search);
-    if (account === 'shadow') params.delete('a');
+    if (account === 'paper') params.delete('a');
     else params.set('a', account);
     if (account === 'toss' && toss !== 'holdings') params.set('t', toss);
     else params.delete('t');
@@ -52,8 +52,7 @@
 
   /** 계좌 줄 옆 한 줄 — 그 계좌가 무엇인지(체결 방식 · 권한). 값이 아니라 계좌 종류의 고정 설명. */
   const META: Record<PortfolioAccount, string> = {
-    shadow: '러너 가상 장부 · 가상 체결',
-    paper: 'KIS 모의투자 계좌',
+    paper: 'KIS 모의투자 계좌 · 러너 장부와 브로커 쪽',
     toss: 'TOSS 실계좌 잔고 조회',
   };
 </script>
@@ -86,12 +85,11 @@
       <ToggleChip label="두 시장 합산(표시용)" pressed={tossCombined} ontoggle={() => (tossCombined = !tossCombined)} />
     </div>
   {/if}
-  {#if account === 'paper'}
-    <PaperTab {market} />
-  {:else if account === 'toss'}
+  {#if account === 'toss'}
     <TossAccount tab={toss} view={tossCombined ? 'ALL' : market} />
   {:else}
     <PortfolioTab {market} />
+    <PaperTab {market} />
   {/if}
 </div>
 

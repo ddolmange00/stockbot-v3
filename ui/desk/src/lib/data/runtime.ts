@@ -2792,71 +2792,6 @@ function parseClosedTrade(value: unknown, path: string): ClosedTrade {
   };
 }
 
-/** IMP-80 §9·§13 세 갈래 모의 체결 결과 한 갈래. `pnl` = 체결 뒤 마지막 표시가 기준·수수료 차감(실현 아님). */
-export interface ArmResult {
-  arm: string;
-  headline: boolean;
-  fill_model_version: string;
-  cost_model_version: string;
-  filled_qty: string;
-  avg_fill: string | null;
-  fees: string;
-  pnl: string;
-  mfe: string;
-  mae: string;
-  precision_tier: string;
-  evidence_refs: string[];
-}
-
-export interface ShadowResultRow {
-  intent_id: string;
-  decision_id: string | null;
-  instrument_id: string;
-  symbol: string | null;
-  name: string | null;
-  side: string | null;
-  mode: string | null;
-  simulated_at: string | null;
-  market_path_hash: string;
-  payload_hash: string;
-  arms: ArmResult[];
-  blank_reason: string | null;
-}
-
-function parseShadowRow(value: unknown, path: string): ShadowResultRow {
-  const o = obj(value, path);
-  return {
-    intent_id: str(has(o, 'intent_id', path), `${path}.intent_id`),
-    decision_id: strOrNull(has(o, 'decision_id', path), `${path}.decision_id`),
-    instrument_id: str(has(o, 'instrument_id', path), `${path}.instrument_id`),
-    symbol: strOrNull(has(o, 'symbol', path), `${path}.symbol`),
-    name: strOrNull(has(o, 'name', path), `${path}.name`),
-    side: strOrNull(has(o, 'side', path), `${path}.side`),
-    mode: strOrNull(has(o, 'mode', path), `${path}.mode`),
-    simulated_at: timeOrNull(has(o, 'simulated_at', path), `${path}.simulated_at`),
-    market_path_hash: str(has(o, 'market_path_hash', path), `${path}.market_path_hash`),
-    payload_hash: str(has(o, 'payload_hash', path), `${path}.payload_hash`),
-    arms: list(has(o, 'arms', path), `${path}.arms`, (a, ap) => {
-      const ao = obj(a, ap);
-      return {
-        arm: str(has(ao, 'arm', ap), `${ap}.arm`),
-        headline: bool(has(ao, 'headline', ap), `${ap}.headline`),
-        fill_model_version: str(has(ao, 'fill_model_version', ap), `${ap}.fill_model_version`),
-        cost_model_version: str(has(ao, 'cost_model_version', ap), `${ap}.cost_model_version`),
-        filled_qty: decimal(has(ao, 'filled_qty', ap), `${ap}.filled_qty`),
-        avg_fill: decimalOrNull(has(ao, 'avg_fill', ap), `${ap}.avg_fill`),
-        fees: decimal(has(ao, 'fees', ap), `${ap}.fees`),
-        pnl: decimal(has(ao, 'pnl', ap), `${ap}.pnl`),
-        mfe: decimal(has(ao, 'mfe', ap), `${ap}.mfe`),
-        mae: decimal(has(ao, 'mae', ap), `${ap}.mae`),
-        precision_tier: str(has(ao, 'precision_tier', ap), `${ap}.precision_tier`),
-        evidence_refs: strList(has(ao, 'evidence_refs', ap), `${ap}.evidence_refs`),
-      };
-    }),
-    blank_reason: blankReasonRequired(o, path),
-  };
-}
-
 export interface TrialRow {
   trial_spec_hash: string;
   execution_spec_hash: string;
@@ -2930,8 +2865,6 @@ export interface RuntimeReviewData {
   outcomes: OutcomeBlock | null;
   /** U5 진입 반사실 갈래 요약(서버 `entry_arms_summary.v1`) — 옛 서버·배포 없음이면 null. */
   entry_arms: EntryArmsBlock | null;
-  shadow_results: { rows: ShadowResultRow[]; total_count: number; truncated: boolean } | null;
-  shadow_results_blank_reason: string | null;
   sessions: Sessions | null;
   trials: { rows: TrialRow[]; total_count: number; truncated: boolean } | null;
   /** 닫힌 로트 집계(승률·평균/중앙 R·PF) — 집행 커널 함수, 표본 0 이면 사유. */
@@ -2979,12 +2912,6 @@ export function parseRuntimeReview(raw: unknown): RuntimeReviewEnvelope {
         recent: lenientList(has(x, 'recent', p), `${p}.recent`, parseNoTradeRow, defects, looseId('candidate_id')),
       })),
       entry_arms: parseEntryArms(opt(o, 'entry_arms'), `${path}.entry_arms`, defects),
-      shadow_results: nullableObj(has(o, 'shadow_results', path), `${path}.shadow_results`, (s, p) => ({
-        rows: lenientList(has(s, 'rows', p), `${p}.rows`, parseShadowRow, defects, looseId('intent_id')),
-        total_count: num(has(s, 'total_count', p), `${p}.total_count`),
-        truncated: bool(has(s, 'truncated', p), `${p}.truncated`),
-      })),
-      shadow_results_blank_reason: strOrNull(has(o, 'shadow_results_blank_reason', path), `${path}.shadow_results_blank_reason`),
       sessions: parseSessions(has(o, 'sessions', path), `${path}.sessions`, defects),
       trials: nullableObj(has(o, 'trials', path), `${path}.trials`, (t, p) => ({
         rows: lenientList(has(t, 'rows', p), `${p}.rows`, parseTrialRow, defects, looseId('trial_id')),

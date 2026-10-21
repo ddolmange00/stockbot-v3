@@ -3,7 +3,7 @@
    * 자동매매 · 모의투자 — 2026-10-04 대표님 "자동매매 페이지 안에 탭 하나 신설해서 모의투자 현황 볼 수 있게".
    * 1단계: 계좌 선택형 조회(§16 `ui.runtime_account.v1` `accounts[]` 에서 서버가 KIS 모의투자로 정한 계좌, 장부는 `?account=`).
    * 2단계(DESK2): 맨 위 = 대회 수익률 · 수상 조건 4개(`ui.runtime_paper.v1` `contest`), 그 아래 모의 venue 상태 · 브로커 현금,
-   * 장부(ShadowBook 재사용), 확인 필요 주문 · 대사 불일치, Shadow 대비 비교(`ui.runtime_venue_compare.v1`).
+   * 장부(LedgerBook), 확인 필요 주문 · 대사 불일치. (Shadow 대비 비교는 Shadow 계좌 퇴역으로 없앴다 — 정민님 2026-10-21.)
    * 러너 쪽(LIVE-13 후속): 러너 상태 파일 `paper_account_status.json` 투영(`ui.runtime_paper_accounts.v1`) — 계좌가 없을 때의
    * "모의 계좌 미선언"과 그 사유, 계좌마다 러너 편입 · 제외와 사유, 장부 개설 기록. 계좌 목록이 KIS 모의투자로 싣지 않은 러너 · 선언
    * 계좌도 숨기지 않는다(데스크와 자동매매가 어긋나는 자리).
@@ -26,14 +26,12 @@
     CONDITION_ROWS,
     accountKey,
     accountPath,
-    comparePath,
     conditionText,
     modeSourceWord,
     paperAccounts,
     paperAccountsPath,
     paperPath,
     parseAccountList,
-    parseCompareModel,
     parsePaperAccountsModel,
     parsePaperBook,
     parsePaperModel,
@@ -43,7 +41,6 @@
     unlistedRunnerAccounts,
     venueWord,
     type AccountSelection,
-    type CompareEnvelope,
     type Condition,
     type PaperAccountsEnvelope,
     type PaperBook,
@@ -52,7 +49,7 @@
     type VenueAccount,
   } from './paper';
   import Section from './Section.svelte';
-  import ShadowBook from './ShadowBook.svelte';
+  import LedgerBook from './LedgerBook.svelte';
   import { MARKET_WORD, controlLine, decimalDirection, decimalText, moneyText, sourceLine } from './view';
 
   let { market }: { market: RuntimeMarket } = $props();
@@ -73,8 +70,6 @@
   let bookError = $state.raw<RequestError | null>(null);
   let paperModel = $state.raw<PaperEnvelope | null>(null);
   let paperError = $state.raw<RequestError | null>(null);
-  let compare = $state.raw<CompareEnvelope | null>(null);
-  let compareError = $state.raw<RequestError | null>(null);
   let bookLoading = $state(false);
   let bookSeq = 0;
 
@@ -123,11 +118,11 @@
   const selectedRunner = $derived<RunnerAccount | null>(selected ? runnerRow(rm, selected) : null);
   const unlisted = $derived(unlistedRunnerAccounts(rm, paperAll).filter((r) => r.market === null || r.market === market));
 
-  /** 고른 계좌의 세 응답(장부 · 모의 모델 · 비교)을 함께 다시 읽는다 — 늦게 온 이전 계좌 응답은 버린다. */
+  /** 고른 계좌의 두 응답(장부 · 모의 모델)을 함께 다시 읽는다 — 늦게 온 이전 계좌 응답은 버린다. */
   function loadAccount(account: VenueAccount) {
     const mine = ++bookSeq;
     bookLoading = true;
-    let pending = 3;
+    let pending = 2;
     const done = () => {
       pending -= 1;
       if (pending === 0) bookLoading = false;
@@ -152,16 +147,6 @@
       }
       done();
     });
-    void requestJson(comparePath(account.market, account.account_id), { method: 'GET' }, parseCompareModel).then((got) => {
-      if (mine !== bookSeq) return;
-      if (got.ok) {
-        compare = got.value;
-        compareError = null;
-      } else {
-        compareError = got.error;
-      }
-      done();
-    });
   }
 
   /** 다시 읽는 계기 = 고른 계좌 · 두 시장 계좌 주제의 새 스냅샷(목록을 다시 받아 객체만 바뀐 것은 계기가 아니다). */
@@ -172,7 +157,6 @@
     if (selectedKey === null) {
       book = null;
       paperModel = null;
-      compare = null;
       return;
     }
     const account = untrack(() => selected);
@@ -188,7 +172,6 @@
 
   const shown = $derived(book !== null && selected !== null && book.selection.account_id === selected.account_id && book.env.data.market === selected.market ? book : null);
   const pm = $derived(mineOf(paperModel)?.data ?? null);
-  const cmp = $derived(mineOf(compare)?.data ?? null);
 
   function errorText(e: RequestError): string {
     return `${e.status ? `${e.status} ` : ''}${e.code} — ${e.message}`;
@@ -408,7 +391,7 @@
         </Section></div>
 
         <div class="g7"><Section dense id="paper-book" title="보유 · 주문 · 체결">
-          <ShadowBook {d} />
+          <LedgerBook {d} />
         </Section></div>
 
         {#if pm}
@@ -446,97 +429,6 @@
           </Section></div>
         {/if}
 
-        <div class="g12"><Section dense id="paper-compare" title="Shadow 대비">
-          {#if cmp === null}
-            <p class="dim">{compareError ? `비교 모델 조회 실패 · ${errorText(compareError)}` : '비교 모델 받는 중'}</p>
-          {:else if cmp.shadow === null}
-            <p class="dim">{reasonText(cmp.shadow_blank_reason)}</p>
-          {:else}
-            {@const s = cmp.shadow}
-            {@const p = cmp.paper}
-            <div class="tbl-wrap">
-              <table class="tbl">
-                <thead><tr><th></th><th class="num">Shadow {s.account_id}</th><th class="num">모의 {p.account_id}</th><th class="num">{cmp.definition.diff}</th></tr></thead>
-                <tbody>
-                  <tr use:tip={cmp.definition.nav}>
-                    <td>평가 NAV</td>
-                    <td class="num tnum">{s.nav.value !== null ? moneyText(s.nav.value, s.currency) : '—'}<span class="at">{s.nav.value !== null ? stamp(s.nav.published_at) : (s.nav.blank_reason ?? '')}</span></td>
-                    <td class="num tnum">{p.nav.value !== null ? moneyText(p.nav.value, p.currency) : '—'}<span class="at">{p.nav.value !== null ? stamp(p.nav.published_at) : (p.nav.blank_reason ?? '')}</span></td>
-                    <td class="num tnum">{signedText(cmp.nav_diff?.value ?? null, p.currency) ?? '—'}{#if cmp.nav_diff?.blank_reason}<span class="at">{cmp.nav_diff.blank_reason}</span>{/if}</td>
-                  </tr>
-                  <tr>
-                    <td>장부 현금</td>
-                    <td class="num tnum">{moneyText(s.cash.value, s.currency)}<span class="at">{s.cash.as_of ? stamp(s.cash.as_of) : (s.cash.blank_reason ?? '')}</span></td>
-                    <td class="num tnum">{moneyText(p.cash.value, p.currency)}<span class="at">{p.cash.as_of ? stamp(p.cash.as_of) : (p.cash.blank_reason ?? '')}</span></td>
-                    <td class="num tnum">{signedText(cmp.cash_diff?.value ?? null, p.currency) ?? '—'}</td>
-                  </tr>
-                  <tr>
-                    <td>시작 자본</td>
-                    <td class="num tnum">{moneyText(s.opening, s.currency)}</td>
-                    <td class="num tnum">{moneyText(p.opening, p.currency)}</td>
-                    <td></td>
-                  </tr>
-                  <tr>
-                    <td>보유 종목</td>
-                    <td class="num tnum">{s.holdings_count}종목</td>
-                    <td class="num tnum">{p.holdings_count}종목</td>
-                    <td></td>
-                  </tr>
-                  <tr>
-                    <td>오늘 체결{#if cmp.today} <span class="dim">{cmp.today}</span>{/if}</td>
-                    <td class="num tnum">{s.fills_today.fills ?? '—'}건</td>
-                    <td class="num tnum">{p.fills_today.fills ?? '—'}건</td>
-                    <td class="num tnum">{signedText(cmp.fills_today_diff?.value ?? null) ?? '—'}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-
-            <h3>보유 수량</h3>
-            {#if cmp.holdings === null || cmp.holdings.length === 0}
-              <p class="dim">양쪽 모두 보유 없음</p>
-            {:else}
-              <div class="tbl-wrap">
-                <table class="tbl">
-                  <thead><tr><th>종목</th><th class="num">Shadow</th><th class="num">모의</th><th class="num">차이</th><th>어느 쪽</th></tr></thead>
-                  <tbody>
-                    {#each cmp.holdings as h (h.instrument_id)}
-                      <tr>
-                        <td>{sideName(h)}</td>
-                        <td class="num tnum">{h.shadow_qty !== null ? decimalText(h.shadow_qty) : '—'}</td>
-                        <td class="num tnum">{h.paper_qty !== null ? decimalText(h.paper_qty) : '—'}</td>
-                        <td class="num tnum">{signedText(h.qty_diff) ?? '—'}</td>
-                        <td><Term domain="presence" code={h.presence} /></td>
-                      </tr>
-                    {/each}
-                  </tbody>
-                </table>
-              </div>
-            {/if}
-
-            <h3>같은 셋업 진입 체결가</h3>
-            {#if cmp.entries === null || cmp.entries.length === 0}
-              <p class="dim">{cmp.entries === null ? reasonText(cmp.entries_blank_reason) : (cmp.entries_blank_reason ?? '같은 셋업 진입 체결 없음')}</p>
-            {:else}
-              <div class="tbl-wrap">
-                <table class="tbl" use:tip={cmp.definition.entries}>
-                  <thead><tr><th>종목 · 셋업</th><th class="num">Shadow 평균가</th><th class="num">모의 평균가</th><th class="num">차이</th></tr></thead>
-                  <tbody>
-                    {#each cmp.entries as e (`${e.scenario_id}|${e.instrument_id}`)}
-                      <tr>
-                        <td>{sideName(e)} <span class="mono dim">{e.scenario_id}</span></td>
-                        <td class="num tnum">{e.shadow.vwap !== null ? decimalText(e.shadow.vwap) : '—'}<span class="at">{decimalText(e.shadow.qty)}주 · {e.shadow.fills}건</span></td>
-                        <td class="num tnum">{e.paper.vwap !== null ? decimalText(e.paper.vwap) : '—'}<span class="at">{decimalText(e.paper.qty)}주 · {e.paper.fills}건</span></td>
-                        <td class="num tnum">{signedText(e.price_diff) ?? '—'}{#if e.price_diff_bp !== null}<span class="at">{shareText(e.price_diff_bp)}</span>{/if}</td>
-                      </tr>
-                    {/each}
-                  </tbody>
-                </table>
-              </div>
-              {#if cmp.entries_blank_reason}<p class="dim">{cmp.entries_blank_reason}</p>{/if}
-            {/if}
-          {/if}
-        </Section></div>
         </div>
 
         {#if rest.length || pm?.gaps.length || rm?.gaps.length}
@@ -778,42 +670,6 @@
     font-size: 0.92em;
   }
 
-  .tbl-wrap {
-    overflow-x: auto;
-  }
-
-  .tbl {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: var(--fs-14);
-  }
-
-  .tbl th {
-    padding: 0 8px 8px 0;
-    font-size: var(--fs-12);
-    font-weight: 500;
-    color: var(--ink3);
-    text-align: left;
-    white-space: nowrap;
-  }
-
-  .tbl td {
-    padding: 8px 8px 8px 0;
-    border-top: 1px solid var(--line);
-    vertical-align: top;
-    overflow-wrap: anywhere;
-  }
-
-  .tbl .num {
-    text-align: right;
-  }
-
-  .at {
-    display: block;
-    font-size: var(--fs-12);
-    color: var(--ink3);
-  }
-
   .link {
     padding: 0;
     font: inherit;
@@ -846,12 +702,8 @@
     grid-column: span 7;
   }
 
-  .g12 {
-    grid-column: 1 / -1;
-  }
-
   /* 확인 필요 구획이 없으면(모의 계좌 모델 없음) 장부가 전폭. */
-  .g7:has(+ .g12) {
+  .g7:last-child {
     grid-column: 1 / -1;
   }
 

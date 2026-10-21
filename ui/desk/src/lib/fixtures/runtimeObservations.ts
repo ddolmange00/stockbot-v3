@@ -25,7 +25,7 @@ const kr = {
   session: '2026-10-12',
   now: {
     add_blocks: [
-      row({ kind: 'ADD_BLOCK', account: 'SHADOW-KR', instrument: '000660', name: 'SK하이닉스', codes: ['DISCLOSURE_BLOCK'], detail: 'DISCLOSURE_BLOCK: 유상증자 결정 in dart (A11)' }),
+      row({ kind: 'ADD_BLOCK', account: 'KR-PAPER-1', instrument: '000660', name: 'SK하이닉스', codes: ['DISCLOSURE_BLOCK'], detail: 'DISCLOSURE_BLOCK: 유상증자 결정 in dart (A11)' }),
     ],
     escalations: [],
     universe_excluded: [
@@ -43,7 +43,7 @@ const kr = {
     ],
   },
   recent: [
-    row({ kind: 'ADD_BLOCK', account: 'SHADOW-KR', instrument: '000660', name: 'SK하이닉스', codes: ['DISCLOSURE_BLOCK'], detail: 'DISCLOSURE_BLOCK: 유상증자 결정 in dart (A11)' }),
+    row({ kind: 'ADD_BLOCK', account: 'KR-PAPER-1', instrument: '000660', name: 'SK하이닉스', codes: ['DISCLOSURE_BLOCK'], detail: 'DISCLOSURE_BLOCK: 유상증자 결정 in dart (A11)' }),
     row({ instrument: '005930', name: '삼성전자', subject: 'S04_SWING_BREAKOUT', codes: ['BELOW_LIQUIDITY'], detail: '20일 평균 거래대금 하한 미달' }),
   ],
   recorder: { at: '2026-10-12T00:20:00.000000Z', counts: { failing: false, failures: 1, lost_rows: 3, last_error: 'runner_observations: 액세스가 거부되었습니다', removed_files: 0, remove_failures: 0 } },

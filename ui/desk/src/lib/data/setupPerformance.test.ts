@@ -26,7 +26,7 @@ describe('ui.setup_performance.v1', () => {
   it('실체결 = 계좌마다 셋업 쌍 · 검출기 행, 성과 · 표본은 서버 값 그대로(1R 없는 로트는 R null + 사유)', () => {
     const d = data(raw('KR'));
     const acct = d.fills.accounts[0];
-    expect([acct.venue, acct.closed_lots, acct.open_lots]).toEqual(['SHADOW', 4, 1]);
+    expect([acct.venue, acct.closed_lots, acct.open_lots]).toEqual(['KIS_PAPER', 4, 1]);
     expect(acct.total).toBeNull();
     expect(acct.total_blank_reason).toContain('합계 묶음');
     const [pair, detector] = acct.rows;

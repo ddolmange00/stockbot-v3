@@ -43,7 +43,7 @@ export type OverlayContent =
   | { type: 'instrumentEvent'; market: 'KR' | 'US'; symbol: string; id: string }
   /** P-13 리포트·지식 드로어(§21) — 지식 항목 id 또는 리포트 기록 해시. 값은 열려 있는 지도·자료실 주제에서 읽는다. */
   | { type: 'atlasItem'; source: 'knowledge' | 'library'; id: string }
-  /** §22 P-11 운영 명령 확인 모달 — 명령 종류와 범위(시장 계좌 · 플랫폼). 쓰기라 주소(`?d=`)에 남기지 않는다. */
+  /** §22 P-11 운영 명령 확인 모달 — 플랫폼 명령(종료 절차 · 정지). 계좌 명령은 자동매매 스위치(AutoSwitch). 쓰기라 주소(`?d=`)에 남기지 않는다. */
   | { type: 'command'; kind: CommandKind; scope: ScopeKey };
 
 export type OverlayKind = 'drawer' | 'modal' | 'popover';

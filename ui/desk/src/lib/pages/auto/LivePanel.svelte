@@ -2,26 +2,19 @@
   /**
    * 실거래 계좌 켜기 패널(STAGE-BOUNDARIES §9-6 ③ · 명세 "실거래 ON 패널") — 자동매매 페이지 맨 위, 선언된 실거래(토스) 계좌마다 한 줄:
    * 계좌 · 시장 · 켜짐/꺼짐과 그 시각(꺼진 것으로 읽히는 까닭이 있으면 그 말) · 켜기 전제 조건 n/15(거래처를 여는 아홉 단계 + 켜기 차단
-   * 여섯) · [켜기] 또는 [끄기]. 펼치면 전제 조건과 거래처 상태, 운영자에게 넘긴 주문 · 운영자 알림 · 증권사에 남은 매수 · 예비 손절 기록.
+   * 여섯) · 그 계좌의 자동매매 스위치(AutoSwitch — 정민님 2026-10-21: 계좌마다 컨트롤 하나, 실거래의 ON = 킬 해제 → 실거래 켜기 → 재개 ·
+   * OFF = 실거래 끄기). 펼치면 전제 조건과 거래처 상태, 운영자에게 넘긴 주문 · 운영자 알림 · 증권사에 남은 매수 · 예비 손절 기록.
    * - 실거래 집행이 매수를 남긴 채 강제로 멈췄으면 그 기록을 맨 위에 경고로(다음 기동이 한 번 알리고 치울 때까지).
    * - 계좌 줄 아래 그 계좌의 장부(LiveBook — 보유 · 주문 · 체결 · 손익, 러너 장부 · 실거래 집행 · 토스를 나란히, §9-6 ②③⑤).
    *
-   * - 값은 모두 서버 것: 켜짐 · 꺼짐 = 실거래 집행이 읽은 승인(`ui.runtime_live_accounts.v1`), 전제 조건 = 집행이 적은 차단 목록,
-   *   보낼 수 있나 = 명령 표면의 계좌 줄(`ui.human_command.v1` order_accounts — 서버 `allowed`). 화면은 판정하지 않는다.
-   * - 켜기 = 실거래 켜기 명령(위험 증가: 화면의 revision 이 지금과 같아야 하고, 다섯 증거가 원장에 남는다) · 밀어서 확정.
-   * - 끄기 = 실거래 끄기 명령(위험 축소 — revision 이 바뀌어도 통과) · 버튼 한 번. 신규 위험만 멈추고 보유의 보호 매도는 계속된다.
+   * - 값은 모두 서버 것: 켜짐 · 꺼짐 = 실거래 집행이 읽은 승인(`ui.runtime_live_accounts.v1` — 스위치와 같은 상태 `liveAccounts`),
+   *   전제 조건 = 집행이 적은 차단 목록, 보낼 수 있나 = 명령 표면의 계좌 줄(서버 `allowed`). 화면은 판정하지 않는다.
    * - 선언된 실거래 계좌가 없으면 한 줄만(실거래 계좌 미선언 — 원인).
    */
-  import { onDestroy } from 'svelte';
-  import { commandDesk } from '../../data/commands.svelte';
-  import { newCommandId, type OrderAccount } from '../../data/commands';
-  import { requestJson, type RequestError } from '../../data/http';
   import { kstStamp } from '../../format';
   import { reasonText } from '../../blank';
   import { conditionView, reasonTerm } from '../../reasons.svelte';
-  import CommandReceipt from '../../shell/CommandReceipt.svelte';
-  import { CommandSend } from '../../shell/commandSend.svelte';
-  import SlideConfirm from '../../shell/SlideConfirm.svelte';
+  import AutoSwitch from '../../shell/AutoSwitch.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import {
     WORKING_BUY_WORD,
@@ -31,83 +24,19 @@
     backupRestoreTip,
     blockedPrerequisites,
     escalationParts,
-    liveAccountsPath,
-    parseLiveAccountsModel,
     type LiveAccount,
-    type LiveAccountsEnvelope,
   } from './live';
+  import { liveAccounts } from './liveAccounts.svelte';
   import LiveBook from './LiveBook.svelte';
   import Section from './Section.svelte';
   import { MARKET_WORD, moneyText } from './view';
 
-  /** 집행은 30초마다 상태를 다시 쓴다 — 그 박자로 다시 읽는다. */
-  const POLL_MS = 30_000;
-  const OFF_REASON = '실거래 끄기 — 자동매매 켜기 패널에서';
+  $effect(() => liveAccounts.demand('auto-live'));
 
-  let model = $state.raw<LiveAccountsEnvelope | null>(null);
-  let error = $state.raw<RequestError | null>(null);
+  const model = $derived(liveAccounts.model);
+  const error = $derived(liveAccounts.error);
   let open = $state<string | null>(null);
-  /** 켜기 확인을 연 계좌(사유 입력 · 밀어서 확정). */
-  let arming = $state<string | null>(null);
-  let reason = $state('');
-  /** 보낸 명령(계좌마다 하나 — 다시 열면 새 id). */
-  let sends = $state.raw<Record<string, { kind: 'LIVE_ENABLE' | 'LIVE_DISABLE'; send: CommandSend }>>({});
-
-  /** 앞 요청이 끝나기 전에는 다시 묻지 않는다 · 숨은 탭은 묻지 않는다(첫 읽기 제외). */
-  // 반응 상태가 아닌 일반 변수 — $effect 안의 load 가 읽어도 효과를 다시 돌리지 않는다.
-  let loading = false;
-  let loaded = false;
-
-  function load(): void {
-    if (loading || (loaded && document.visibilityState === 'hidden')) return;
-    loading = true;
-    void requestJson(liveAccountsPath(), { method: 'GET' }, parseLiveAccountsModel).then((got) => {
-      loading = false;
-      if (got.ok) {
-        loaded = true;
-        model = got.value;
-        error = null;
-      } else error = got.error;
-    });
-  }
-
-  $effect(() => {
-    load();
-    const timer = setInterval(load, POLL_MS);
-    return () => clearInterval(timer);
-  });
-  $effect(() => commandDesk.demand('auto-live'));
-  onDestroy(() => Object.values(sends).forEach((s) => s.send.dispose()));
-
   const data = $derived(model?.data ?? null);
-  const cmd = $derived(commandDesk.state.kind === 'ready' ? commandDesk.state.env.data : null);
-
-  function orderAccount(a: LiveAccount): OrderAccount | null {
-    return cmd?.order_accounts.find((o) => o.lane === 'LIVE' && o.account_id === a.account_id) ?? null;
-  }
-
-  /** 계좌 줄의 명령 칸(서버 판정 그대로) — 없으면 그 까닭. */
-  function commandOf(a: LiveAccount, kind: 'LIVE_ENABLE' | 'LIVE_DISABLE'): { allowed: boolean; why: string | null } {
-    const o = orderAccount(a);
-    if (commandDesk.state.kind === 'off') return { allowed: false, why: commandDesk.state.reason };
-    if (!cmd) return { allowed: false, why: '명령 표면을 아직 읽지 못함' };
-    if (!o) return { allowed: false, why: cmd.order_accounts_blank_reason ?? '러너 명령 통로가 이 실거래 계좌를 받지 않음' };
-    const row = o.commands.find((c) => c.kind === kind);
-    if (!row) return { allowed: false, why: o.commands_blank_reason ?? '이 명령을 지금 내놓지 않음' };
-    if (!row.allowed) return { allowed: false, why: blockWord(row.blank_reason) };
-    if (o.revision === null && kind === 'LIVE_ENABLE') return { allowed: false, why: `현재 revision 값 없음 — ${reasonText(o.revision_blank_reason)}` };
-    return { allowed: cmd.csrf_token !== null, why: cmd.csrf_token === null ? reasonText(cmd.blank_reason) : null };
-  }
-
-  /**
-   * 서버 막힘 사유 — 켜기가 막힌 까닭이 런타임 켜기 거부와 같은 `코드: 설명`(실거래 집행 상태 파일을 거부 전용으로 읽은 것)이면 사전 말로,
-   * 그 밖의 서버 문장은 그대로.
-   */
-  function blockWord(blank: string | null): string {
-    if (!blank) return reasonText(blank);
-    const view = conditionView(blank, ['exec']);
-    return view.known ? view.text : blank;
-  }
 
   function prereqWord(code: string): string {
     return reasonTerm({ code }, ['exec']).text;
@@ -131,34 +60,6 @@
 
   const STATE_WORD = { MET: '충족', BLOCKED: '막힘', NOT_JUDGED: '판정 안 됨' } as const;
   const APPROVAL_WORD = { ON: '켜짐', OFF: '꺼짐', UNREADABLE: '승인 기록을 읽지 못함 — 꺼진 것으로 다룸', NOT_REPORTED: '집행이 아직 이 계좌를 적지 않음' } as const;
-
-  function arm(a: LiveAccount): void {
-    arming = arming === a.account_id ? null : a.account_id;
-    reason = '';
-    // 새로 여는 켜기는 새 명령 — 앞서 끝난 명령의 영수증은 명령 기록에 남는다.
-    const { [a.account_id]: done, ...rest } = sends;
-    if (done) {
-      done.send.dispose();
-      sends = rest;
-    }
-  }
-
-  /** 보낸 뒤 아직 끝나지 않았나(영수증이 끝났거나 보내기 전에 거절됐으면 끝). */
-  function inFlight(s: { send: CommandSend } | undefined): boolean {
-    return !!s && s.send.fired && !s.send.refused && !s.send.receipt?.settled;
-  }
-
-  function fire(a: LiveAccount, kind: 'LIVE_ENABLE' | 'LIVE_DISABLE', why: string): void {
-    const o = orderAccount(a);
-    const token = cmd?.csrf_token ?? null;
-    if (!o || !token || !cmd) return;
-    // 끄기는 위험 축소 — revision 을 모르면 0 을 싣고 원장이 차이를 기록한다(운영 명령과 같은 규칙).
-    const revision = o.revision ?? (kind === 'LIVE_DISABLE' ? 0 : null);
-    if (revision === null) return;
-    const send = new CommandSend(newCommandId(cmd.limits.id_prefix, Date.now(), Math.random));
-    sends = { ...sends, [a.account_id]: { kind, send } };
-    void send.send(token, { command_id: send.commandId, kind, target: o.target, expected_revision: revision, reason: why });
-  }
 </script>
 
 {#if data && data.status === 'NOT_DECLARED'}
@@ -191,11 +92,6 @@
           {@const approval = approvalOf(a)}
           {@const blocked = blockedPrerequisites(a)}
           {@const met = a.prerequisites.filter((p) => p.state === 'MET').length}
-          {@const enable = commandOf(a, 'LIVE_ENABLE')}
-          {@const disable = commandOf(a, 'LIVE_DISABLE')}
-          {@const sent = sends[a.account_id]}
-          {@const enabling = sent?.kind === 'LIVE_ENABLE' ? sent : undefined}
-          {@const disabling = sent?.kind === 'LIVE_DISABLE' ? sent : undefined}
           <li class:on={approval === 'ON'}>
             <div class="line">
               <button type="button" class="name" aria-expanded={open === a.account_id} aria-label="{a.account_id} 선결 · 장부 {open === a.account_id ? '접기' : '펼치기'}" onclick={() => (open = open === a.account_id ? null : a.account_id)}>
@@ -207,36 +103,13 @@
               </span>
               <span class="pre" class:warn={blocked.length > 0}>선결 <span class="mono">{met}/{a.prerequisites.length}</span></span>
               {#if blocked.length > 0}<span class="left" use:tip={blocked.map((p) => prereqWord(p.code)).join(' · ')}>남은 선결 · {blocked.slice(0, 3).map((p) => prereqWord(p.code)).join(' · ')}{blocked.length > 3 ? ` 외 ${blocked.length - 3}` : ''}</span>{/if}
-              {#if approval === 'ON'}
-                <button type="button" class="btn brake" aria-disabled={!disable.allowed || inFlight(disabling)} use:tip={disable.why} onclick={() => { if (disable.allowed && !inFlight(disabling)) fire(a, 'LIVE_DISABLE', OFF_REASON); }}>끄기</button>
-              {:else}
-                <button type="button" class="btn" aria-disabled={!enable.allowed} aria-expanded={arming === a.account_id} use:tip={enable.why} onclick={() => { if (enable.allowed) arm(a); }}><span class="sw" aria-hidden="true"><span></span></span>밀어서 켜기</button>
-              {/if}
             </div>
-            {#if !enable.allowed && approval !== 'ON' && enable.why}<p class="why">켜기 — {enable.why}</p>{/if}
+            <AutoSwitch accountId={a.account_id} />
             {#if a.freshness === 'STALE' && a.freshness_reason}<p class="warn">{a.freshness_reason}</p>{/if}
             {#if cancelling(a) > 0}<p class="warn">매수 {cancelling(a)}건 취소 중 — 종료 절차 · 정지가 이 취소를 기다린다</p>{/if}
             {#if a.manual_intervention && a.manual_intervention.length > 0}<p class="warn">운영자에게 넘긴 주문 {a.manual_intervention.length}건 — 실거래 집행을 다시 기동하기 전까지 새 켜기를 막는다(이미 켜진 것은 그대로)</p>{/if}
             {#if !a.reported && a.blank_reason}<p class="why">{a.blank_reason}</p>{/if}
             <LiveBook accountId={a.account_id} currency={a.currency} />
-
-            {#if arming === a.account_id && approval !== 'ON'}
-              <div class="arm">
-                <p class="dim tnum">1회 상한 {moneyText(a.order_notional_cap, a.currency)} · 하루 상한 {moneyText(a.daily_new_risk_cap, a.currency)} · 끌 때까지 유지(재시작 포함)</p>
-                <label class="reason"><span>사유 <em>(필수)</em></span><textarea bind:value={reason} rows="2" maxlength={cmd?.limits.reason_max_chars ?? 500}></textarea></label>
-                <SlideConfirm
-                  label={`${a.account_id} 실거래 자동매매 켜기`}
-                  enabled={(enable.allowed && reason.trim().length > 0) || !!enabling}
-                  server={enabling?.send.server ?? null}
-                  onfire={() => fire(a, 'LIVE_ENABLE', reason.trim())}
-                />
-              </div>
-            {/if}
-            {#if sent}
-              {#if sent.send.refused}<p class="why">보내지 않음 — {reasonTerm({ code: sent.send.refused.code }, ['desk', 'ops']).text}</p>{/if}
-              {#if sent.send.unknown}<p class="why">결과 미확정 — 영수증 확인 {sent.send.unknown === 'checking' ? '중' : '불가 — 명령 기록에서 다시 확인'}</p>{/if}
-              {#if sent.send.receipt}<CommandReceipt receipt={sent.send.receipt} />{/if}
-            {/if}
 
             {#if open === a.account_id}
               <ol class="pres" aria-label="켜기 전제 조건">
@@ -406,56 +279,10 @@
     color: var(--ink2);
   }
 
-  .line .btn {
-    margin-left: auto;
-  }
-
-  .btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    min-height: 30px;
-    font: inherit;
-    font-size: var(--fs-12);
-    border: 1px solid var(--line2);
-    background: none;
-    color: var(--ink);
-    border-radius: 6px;
-    padding: 0 12px;
-    cursor: pointer;
-  }
-
-  .sw {
-    position: relative;
-    width: 22px;
-    height: 12px;
-    border-radius: 999px;
-    background: var(--s3);
-  }
-
-  .sw span {
-    position: absolute;
-    top: 1px;
-    left: 1px;
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    background: var(--ink3);
-  }
-
   @media (prefers-reduced-motion: reduce) {
     .chev {
       transition: none;
     }
-  }
-
-  .btn[aria-disabled='true'] {
-    color: var(--ink3);
-    cursor: not-allowed;
-  }
-
-  .btn.brake {
-    border-color: var(--warn);
   }
 
   .warn {
@@ -467,35 +294,6 @@
     margin: var(--sp-4, 4px) 0 0;
     font-size: var(--fs-12);
     color: var(--ink3);
-  }
-
-  .arm {
-    display: grid;
-    gap: var(--sp-8);
-    max-width: 520px;
-    padding-top: var(--sp-8);
-  }
-
-  .reason {
-    display: grid;
-    gap: 2px;
-    font-size: var(--fs-12);
-    color: var(--ink3);
-  }
-
-  .reason em {
-    font-style: normal;
-    color: var(--warn);
-  }
-
-  .reason textarea {
-    font: inherit;
-    font-size: var(--fs-13);
-    color: var(--ink);
-    background: var(--bg);
-    border: 1px solid var(--line2);
-    border-radius: 4px;
-    padding: 4px 6px;
   }
 
   .pres {

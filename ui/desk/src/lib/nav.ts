@@ -175,9 +175,11 @@ export function autoSetupsPath(market: 'KR' | 'US'): string {
   return `/auto/setups?m=${market.toLowerCase()}`;
 }
 
-/** 자동매매 · 포트폴리오 안쪽 계좌(`?a=`): 섀도우(기본) · 모의투자 · 실계좌(TOSS — 옛 계좌 페이지, 안쪽 `?t=` 보유·현금 · 체결 · 계획 준수). */
+/**
+ * 자동매매 · 포트폴리오 안쪽 계좌(`?a=`): 모의투자(기본) · 실계좌(TOSS — 옛 계좌 페이지, 안쪽 `?t=` 보유·현금 · 체결 · 계획 준수).
+ * Shadow 계좌는 퇴역(정민님 2026-10-21).
+ */
 export const PORTFOLIO_ACCOUNTS = [
-  { id: 'shadow', label: '섀도우' },
   { id: 'paper', label: '모의투자' },
   { id: 'toss', label: '실계좌(TOSS)' },
 ] as const;
@@ -190,7 +192,7 @@ export const TOSS_TABS = [
 
 /** 포트폴리오를 그 계좌(· 실계좌 안쪽 탭)로 여는 앱 안 주소. */
 export function portfolioPath(account: PortfolioAccount, toss?: string): string {
-  if (account === 'shadow') return '/auto/portfolio';
+  if (account === 'paper') return '/auto/portfolio';
   return `/auto/portfolio?a=${account}${account === 'toss' && toss && toss !== 'holdings' ? `&t=${toss}` : ''}`;
 }
 

@@ -203,9 +203,8 @@ impl Fixture {
             namespace: "stockbot-test".into(),
             runtime_sid: PRINCIPAL.into(),
             operator_sid: PRINCIPAL.into(),
-            accounts: vec!["KR-SHADOW-1".into()],
-            markets: vec![("KR".into(), "KR-SHADOW-1".into())],
-            markets_blank_reason: None,
+            accounts: vec!["KR-PAPER-1".into()],
+            order_accounts_blank_reason: None,
             order_accounts: Vec::new(),
             human_exe: PathBuf::from("stock-human.exe"),
         }

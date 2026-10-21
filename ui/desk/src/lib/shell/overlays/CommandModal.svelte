@@ -18,7 +18,7 @@
 
   let { entry, kind, scope }: { entry: OverlayEntry; kind: CommandKind; scope: ScopeKey } = $props();
 
-  const SCOPE_WORD: Record<ScopeKey, string> = { KR: '국장', US: '미장', PLATFORM: '플랫폼(러너 스택 전체)' };
+  const SCOPE_WORD: Record<ScopeKey, string> = { PLATFORM: '플랫폼(러너 스택 전체)' };
 
   const live = $derived(commandDesk.state.kind === 'ready' ? commandDesk.state.env.data : null);
   const liveScope = $derived(live ? scopeOf(live, scope) : null);

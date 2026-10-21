@@ -2,7 +2,7 @@
 //! (`GET|POST /api/v1/commands`, `GET /api/v1/commands/receipt`).
 //!
 //! The state directory is a real runtime's: `HostService` (ServiceKind::Runtime)
-//! owns `runtime.sqlite`, both Shadow accounts are opened through
+//! owns `runtime.sqlite`, both paper (모의투자) accounts are opened through
 //! `initialize_execution_account`, the supervisor owner record is a real
 //! `supervisor::lock::Lock` held by this test process, and the health documents
 //! are the real `supervisor::health` types carrying the runtime's own
@@ -45,13 +45,16 @@ use stock_host::surface_http::runtime::{self, RuntimeConfig, RuntimeRead};
 use stock_host::surface_http::{ServeConfig, parse_bind, start_with_commands};
 use stock_runtime::human::HumanRequest;
 use stock_runtime::lifecycle::{ServiceKind, ServiceState};
-use stock_surface::{ActorAuth, ActorId, AuthMethod, CommandRecord};
+use stock_surface::{
+    AccountId, ActorAuth, ActorId, AuthMethod, CommandId, CommandRecord, EntityId, EntityKind,
+    EntityRef, HumanCommand, HumanCommandKind, HumanPayload, RiskApproval, RiskReducing,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 const PRINCIPAL: &str = "S-1-5-21-TEST-OPERATOR";
-const PIPE_ACCOUNT: &str = "KR-SHADOW-1";
-const US_ACCOUNT: &str = "US-SHADOW-1";
+const PIPE_ACCOUNT: &str = "KR-PAPER-1";
+const US_ACCOUNT: &str = "US-PAPER-1";
 const RETIRED_ACCOUNT: &str = "KR-RETIRED-0";
 /// A declared live (`[[live]]`, TOSS) KR account the pipe serves.
 const LIVE_ACCOUNT: &str = "KR-LIVE-1";
@@ -240,12 +243,17 @@ impl Fixture {
             runtime_sid: PRINCIPAL.into(),
             operator_sid: PRINCIPAL.into(),
             accounts: vec![PIPE_ACCOUNT.into(), US_ACCOUNT.into()],
-            markets: vec![
-                ("KR".into(), PIPE_ACCOUNT.into()),
-                ("US".into(), US_ACCOUNT.into()),
-            ],
-            markets_blank_reason: None,
-            order_accounts: Vec::new(),
+            order_accounts_blank_reason: None,
+            order_accounts: [(PIPE_ACCOUNT, "KR"), (US_ACCOUNT, "US")]
+                .into_iter()
+                .map(|(account, market)| OrderAccount {
+                    lane: "PAPER",
+                    venue: "KIS_PAPER",
+                    market: market.into(),
+                    account_id: account.into(),
+                    live_terms: None,
+                })
+                .collect(),
             human_exe: PathBuf::from("stock-human.exe"),
         }
     }
@@ -313,7 +321,7 @@ impl Fixture {
     }
 }
 
-/// A runtime over a fresh state directory with the KR and US Shadow accounts
+/// A runtime over a fresh state directory with the KR and US paper accounts
 /// open. `supervised` = a live supervisor owner record and a running runtime
 /// in the published health.
 fn fixture(tag: &str, supervised: bool) -> Fixture {
@@ -628,8 +636,9 @@ fn ledger_rows(state: &Path) -> i64 {
         .unwrap()
 }
 
-fn command_row<'a>(envelope: &'a Value, scope: usize, kind: &str) -> &'a Value {
-    envelope["data"]["scopes"][scope]["commands"]
+/// The `kind` row of the `index`th order account (0 = KR, 1 = US).
+fn command_row<'a>(envelope: &'a Value, index: usize, kind: &str) -> &'a Value {
+    envelope["data"]["order_accounts"][index]["commands"]
         .as_array()
         .unwrap()
         .iter()
@@ -637,13 +646,52 @@ fn command_row<'a>(envelope: &'a Value, scope: usize, kind: &str) -> &'a Value {
         .unwrap()
 }
 
+/// The `kind` row of the platform scope (the shutdowns).
+fn platform_row<'a>(envelope: &'a Value, kind: &str) -> &'a Value {
+    assert_eq!(envelope["data"]["scopes"][0]["scope"], "PLATFORM");
+    envelope["data"]["scopes"][0]["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["kind"] == kind)
+        .unwrap()
+}
+
+/// Engages `account`'s kill as the runtime or `stockctl kill` does — the desk
+/// sends none (정민님 2026-10-21) — through the same audited sequence, outside
+/// the door's call count.
+fn engage_kill(fx: &Fixture, id: &str, account: &str, revision: u64) {
+    let at = now_ns();
+    let command = HumanCommand::new(
+        CommandId::new(id).unwrap(),
+        ActorId::new(PRINCIPAL).unwrap(),
+        HumanCommandKind::RiskReducing(RiskReducing::KillActivate),
+        EntityRef::new(EntityKind::System, EntityId::new(account).unwrap()).unwrap(),
+        revision,
+        at,
+        at + 60_000_000_000,
+        HumanPayload::empty(),
+    )
+    .unwrap();
+    let record = fx
+        .door
+        .run(&HumanSubmission {
+            account: AccountId::new(account).unwrap(),
+            command,
+            approval: RiskApproval::none(),
+        })
+        .unwrap();
+    assert_eq!(record.state().code(), "APPLIED");
+}
+
 // ── tests ────────────────────────────────────────────────────────────────────
 
-/// What the runtime allows now: both markets' accounts (the pipe serves every
-/// account) may be paused, killed and reconciled from their open state; a kill
-/// release and a resume are offered only once a kill or a pause is in force;
-/// drain/stop need the live supervisor. The token is handed out by the
-/// same-origin GET.
+/// What the runtime allows now: each order account carries its 자동매매
+/// switch (정민님 2026-10-21) — from the open state it may be paused and
+/// reconciled, its kill release is offered only under a kill, and its resume
+/// (the switch's ON, which also acknowledges a daily loss hold) whether or not
+/// it is paused; the desk sends no kill. Drain/stop need the live supervisor.
+/// The token is handed out by the same-origin GET.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_desk_is_told_what_the_runtime_allows_and_why_not() {
     let fx = fixture("ready", true);
@@ -654,11 +702,17 @@ async fn the_desk_is_told_what_the_runtime_allows_and_why_not() {
     assert_eq!(token(&envelope).len(), 64);
     assert_eq!(data["platform"]["runtime_alive"], true);
     assert_eq!(data["platform"]["supervisor_live"], true);
-    let kr = &data["scopes"][0];
+    assert_eq!(
+        data["scopes"].as_array().unwrap().len(),
+        1,
+        "the platform only"
+    );
+    let kr = &data["order_accounts"][0];
     assert_eq!(kr["market"], "KR");
+    assert_eq!(kr["lane"], "PAPER");
     assert_eq!(kr["account_id"], PIPE_ACCOUNT);
     assert_eq!(kr["revision"], 0);
-    for kind in ["PAUSE_NEW_RISK", "KILL_ACTIVATE", "REQUEST_RECONCILE"] {
+    for kind in ["PAUSE_NEW_RISK", "REQUEST_RECONCILE", "RESUME_NEW_RISK"] {
         assert_eq!(command_row(&envelope, 0, kind)["allowed"], true, "{kind}");
     }
     assert_eq!(command_row(&envelope, 0, "KILL_RELEASE")["allowed"], false);
@@ -666,23 +720,27 @@ async fn the_desk_is_told_what_the_runtime_allows_and_why_not() {
         command_row(&envelope, 0, "KILL_RELEASE")["risk_class"],
         "RISK_INCREASING"
     );
-    assert_eq!(
-        command_row(&envelope, 0, "RESUME_NEW_RISK")["allowed"],
-        false
+    assert!(
+        kr["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["kind"] != "KILL_ACTIVATE"),
+        "the desk sends no kill"
     );
-    for kind in ["PAUSE_NEW_RISK", "KILL_ACTIVATE", "REQUEST_RECONCILE"] {
+    for kind in ["PAUSE_NEW_RISK", "REQUEST_RECONCILE"] {
         assert_eq!(
             command_row(&envelope, 0, kind)["notice"],
             Value::Null,
             "{kind}"
         );
     }
-    let us = &data["scopes"][1];
+    let us = &data["order_accounts"][1];
     assert_eq!(us["account_id"], US_ACCOUNT);
     assert_eq!(us["revision"], 0);
-    assert_eq!(command_row(&envelope, 1, "KILL_ACTIVATE")["allowed"], true);
+    assert_eq!(command_row(&envelope, 1, "PAUSE_NEW_RISK")["allowed"], true);
     for kind in ["DRAIN", "STOP"] {
-        assert_eq!(command_row(&envelope, 2, kind)["allowed"], true, "{kind}");
+        assert_eq!(platform_row(&envelope, kind)["allowed"], true, "{kind}");
     }
     golden("human_command_ready", &envelope, fx.state());
     running.stop().await.unwrap();
@@ -772,10 +830,12 @@ async fn a_foreign_or_malformed_post_never_reaches_the_ledger() {
     )
     .await;
     assert_eq!(reply.code(), "INVALID_COMMAND_ID");
-    // A person's orders go to an order account only: with none configured, a
-    // body naming a market's account is no target of theirs.
+    // A person's orders go to a declared order account only (a lot's kinds name
+    // their lot): an account the deployment does not declare is no target.
     for kind in ["NEW_ENTRY", "ADD", "REDUCE", "EXIT"] {
-        let reply = post(addr, &token, &command("desk-refused-0002", kind, 0, "점검")).await;
+        let mut body = command("desk-refused-0002", kind, 0, "점검");
+        body["target"]["id"] = json!(RETIRED_ACCOUNT);
+        let reply = post(addr, &token, &body).await;
         assert_eq!(
             (reply.status, reply.code().as_str()),
             (422, "TARGET_REFUSED"),
@@ -783,7 +843,7 @@ async fn a_foreign_or_malformed_post_never_reaches_the_ledger() {
         );
     }
     // A live account's ON is offered (§9-2), but only to a live account: a
-    // market's Shadow account is not one.
+    // paper account is not one.
     let reply = post(
         addr,
         &token,
@@ -818,11 +878,12 @@ async fn a_foreign_or_malformed_post_never_reaches_the_ledger() {
     running.stop().await.unwrap();
 }
 
-/// A kill goes through the ledger to the runtime's control row; the same id
-/// again answers the first verdict without a second dispatch; the same id with
-/// another reason is a conflict; the desk then sees the kill as in effect.
+/// A pause (the switch's OFF) goes through the ledger to the runtime's control
+/// row; the same id again answers the first verdict without a second dispatch;
+/// the same id with another reason is a conflict; the desk then sees the pause
+/// as in effect. The desk sends no kill: `KILL_ACTIVATE` is no offered kind.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_kill_is_applied_once_and_the_same_id_answers_the_first_verdict() {
+async fn a_pause_is_applied_once_and_the_same_id_answers_the_first_verdict() {
     let fx = fixture("kill", true);
     let running = serve(&fx).await;
     let addr = running.addr;
@@ -831,9 +892,19 @@ async fn a_kill_is_applied_once_and_the_same_id_answers_the_first_verdict() {
     // below is compared with that same trimmed reason.
     let body = command(
         "desk-kill-0000001",
-        "KILL_ACTIVATE",
+        "PAUSE_NEW_RISK",
         0,
         "  장 급변 — 신규 진입 막기 \n",
+    );
+    let kill = post(
+        addr,
+        &token,
+        &command("desk-kill-0000000", "KILL_ACTIVATE", 0, "킬"),
+    )
+    .await;
+    assert_eq!(
+        (kill.status, kill.code().as_str()),
+        (422, "KIND_NOT_OFFERED")
     );
 
     let first = post(addr, &token, &body).await;
@@ -847,15 +918,15 @@ async fn a_kill_is_applied_once_and_the_same_id_answers_the_first_verdict() {
     assert_eq!(receipt["phase"], "APPLIED");
     assert_eq!(receipt["ledger"]["intake"], "ACCEPTED");
     assert_eq!(receipt["reason"], "장 급변 — 신규 진입 막기");
-    let engaged: i64 = fx
+    let paused: i64 = fx
         .runtime_db()
         .query_row(
-            "SELECT engaged FROM kill_switch WHERE account_id = ?1",
+            "SELECT paused FROM human_account_control WHERE account_id = ?1",
             [PIPE_ACCOUNT],
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(engaged, 1);
+    assert_eq!(paused, 1);
 
     let again = post(addr, &token, &body).await;
     assert_eq!(again.status, 200);
@@ -870,18 +941,22 @@ async fn a_kill_is_applied_once_and_the_same_id_answers_the_first_verdict() {
     );
     assert_eq!(ledger_rows(fx.state()), 1);
 
-    // The runtime's own state now says the kill (and with it the pause) is on.
+    // The runtime's own state now says the pause is on; the switch's ON stays
+    // offered.
     fx.publish_health(true);
     let envelope = availability(addr).await;
-    assert_eq!(envelope["data"]["scopes"][0]["revision"], 1);
+    assert_eq!(envelope["data"]["order_accounts"][0]["revision"], 1);
     assert_eq!(
-        envelope["data"]["scopes"][0]["control"]["kill_engaged"],
+        envelope["data"]["order_accounts"][0]["control"]["paused"],
         true
     );
-    assert_eq!(command_row(&envelope, 0, "KILL_ACTIVATE")["allowed"], false);
     assert_eq!(
         command_row(&envelope, 0, "PAUSE_NEW_RISK")["allowed"],
         false
+    );
+    assert_eq!(
+        command_row(&envelope, 0, "RESUME_NEW_RISK")["allowed"],
+        true
     );
     assert_eq!(
         envelope["data"]["recent"][0]["command_id"],
@@ -890,7 +965,7 @@ async fn a_kill_is_applied_once_and_the_same_id_answers_the_first_verdict() {
     let refused = post(
         addr,
         &token,
-        &command("desk-kill-0000002", "KILL_ACTIVATE", 1, "다시"),
+        &command("desk-kill-0000002", "PAUSE_NEW_RISK", 1, "다시"),
     )
     .await;
     assert_eq!(
@@ -969,12 +1044,15 @@ fn control_row(fx: &Fixture) -> (i64, i64, i64) {
     (revision, engaged, paused)
 }
 
-/// STRATEGY §8 해제 수동: after a kill, the desk offers the kill release (not
-/// the resume, the kill still being on); a release that names a revision the
+/// STRATEGY §8 해제 수동 — the switch's ON on a paper account (정민님
+/// 2026-10-21: the desk releases a paper account's kill): after a kill (the
+/// runtime's or `stockctl`'s), the desk offers the kill release (not the
+/// resume, the kill still being on); a release that names a revision the
 /// operator did not see now is refused before anything is written; the
 /// release on the current revision goes through with all five §4 axes and
 /// keeps the pause; then the resume lifts it. A release with no kill on, or a
-/// resume under an engaged kill, is refused.
+/// resume under an engaged kill, is refused; a resume with nothing paused is
+/// still offered (it also acknowledges a daily loss hold).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_kill_is_released_and_new_risk_resumed_only_by_current_revision_manual_commands() {
     let fx = fixture("release", true);
@@ -989,14 +1067,7 @@ async fn a_kill_is_released_and_new_risk_resumed_only_by_current_revision_manual
     .await;
     assert_eq!((early.status, early.code().as_str()), (409, "NOT_ALLOWED"));
 
-    let kill = post(
-        addr,
-        &token,
-        &command("desk-rel-00000001", "KILL_ACTIVATE", 0, "급변"),
-    )
-    .await;
-    assert_eq!(kill.status, 202);
-    assert_eq!(settled(addr, "desk-rel-00000001").await["phase"], "APPLIED");
+    engage_kill(&fx, "stockctl-rel-00000001", PIPE_ACCOUNT, 0);
     assert_eq!(control_row(&fx), (1, 1, 1));
 
     fx.publish_health(true);
@@ -1098,6 +1169,13 @@ async fn a_kill_is_released_and_new_risk_resumed_only_by_current_revision_manual
     )
     .await;
     assert_eq!((again.status, again.code().as_str()), (409, "NOT_ALLOWED"));
+    fx.publish_health(true);
+    let envelope = availability(addr).await;
+    assert_eq!(
+        command_row(&envelope, 0, "RESUME_NEW_RISK")["allowed"],
+        true,
+        "the ON is offered with nothing paused"
+    );
     running.stop().await.unwrap();
 }
 
@@ -1128,7 +1206,7 @@ async fn a_drain_takes_the_runtime_out_of_service_and_closes_the_platform_button
     let envelope = availability(addr).await;
     assert_eq!(envelope["data"]["platform"]["lifecycle_state"], "DRAINING");
     for kind in ["DRAIN", "STOP"] {
-        assert_eq!(command_row(&envelope, 2, kind)["allowed"], false, "{kind}");
+        assert_eq!(platform_row(&envelope, kind)["allowed"], false, "{kind}");
     }
     running.stop().await.unwrap();
 }
@@ -1147,15 +1225,15 @@ async fn a_brake_is_forwarded_whatever_the_health_says_and_a_shutdown_needs_the_
     let envelope = availability(addr).await;
     assert_eq!(envelope["data"]["platform"]["runtime_alive"], false);
     assert_eq!(envelope["data"]["platform"]["supervisor_live"], false);
-    let kill = command_row(&envelope, 0, "KILL_ACTIVATE");
-    assert_eq!(kill["allowed"], true);
-    assert!(kill["notice"].as_str().unwrap().contains("표면 판정"));
+    let pause = command_row(&envelope, 0, "PAUSE_NEW_RISK");
+    assert_eq!(pause["allowed"], true);
+    assert!(pause["notice"].as_str().unwrap().contains("표면 판정"));
     // A release adds risk: it is offered only on a runtime confirmed running.
     assert_eq!(
         command_row(&envelope, 0, "RESUME_NEW_RISK")["block"],
         "NOT_RUNNING"
     );
-    assert_eq!(command_row(&envelope, 2, "STOP")["block"], "NOT_RUNNING");
+    assert_eq!(platform_row(&envelope, "STOP")["block"], "NOT_RUNNING");
     golden("human_command_not_running", &envelope, fx.state());
     let token = token(&envelope);
 
@@ -1168,13 +1246,18 @@ async fn a_brake_is_forwarded_whatever_the_health_says_and_a_shutdown_needs_the_
     assert_eq!((stop.status, stop.code().as_str()), (503, "NOT_RUNNING"));
     assert_eq!(fx.door.calls.load(Ordering::SeqCst), 0);
 
-    let kill = post(
+    let pause = post(
         addr,
         &token,
-        &command("desk-down-00000001", "KILL_ACTIVATE", 0, "멈춤 확인"),
+        &command("desk-down-00000001", "PAUSE_NEW_RISK", 0, "멈춤 확인"),
     )
     .await;
-    assert_eq!(kill.status, 202, "{}", String::from_utf8_lossy(&kill.body));
+    assert_eq!(
+        pause.status,
+        202,
+        "{}",
+        String::from_utf8_lossy(&pause.body)
+    );
     let receipt = settled(addr, "desk-down-00000001").await;
     assert_eq!(receipt["phase"], "FAILED");
     assert_eq!(receipt["door_error"], "human runtime pipe unavailable");
@@ -1201,7 +1284,7 @@ async fn a_post_from_a_process_that_is_not_the_operators_is_refused() {
         let reply = post(
             addr,
             &token,
-            &command("desk-peer-00000001", "KILL_ACTIVATE", 0, "점검"),
+            &command("desk-peer-00000001", "PAUSE_NEW_RISK", 0, "점검"),
         )
         .await;
         assert_eq!(
@@ -1239,7 +1322,7 @@ async fn the_reason_journal_is_reported_and_an_unreadable_one_refuses() {
     let reply = post(
         addr,
         &token,
-        &command("desk-journal-0001", "KILL_ACTIVATE", 0, "점검"),
+        &command("desk-journal-0001", "PAUSE_NEW_RISK", 0, "점검"),
     )
     .await;
     assert_eq!(
@@ -1320,14 +1403,7 @@ async fn rows_the_runtime_cannot_read_are_shown_unreadable_never_open() {
     let running = serve(&fx).await;
     let addr = running.addr;
     let token = token(&availability(addr).await);
-    let kill = post(
-        addr,
-        &token,
-        &command("desk-unr-00000001", "KILL_ACTIVATE", 0, "급변"),
-    )
-    .await;
-    assert_eq!(kill.status, 202);
-    assert_eq!(settled(addr, "desk-unr-00000001").await["phase"], "APPLIED");
+    engage_kill(&fx, "stockctl-unr-00000001", PIPE_ACCOUNT, 0);
     // One side of the pair goes missing: the runtime's reader refuses it.
     fx.runtime_db()
         .execute(
@@ -1337,16 +1413,11 @@ async fn rows_the_runtime_cannot_read_are_shown_unreadable_never_open() {
         .unwrap();
 
     let envelope = availability(addr).await;
-    let kr = &envelope["data"]["scopes"][0];
+    let kr = &envelope["data"]["order_accounts"][0];
     assert_eq!(kr["control"]["state"], "UNREADABLE");
     assert_eq!(kr["control"]["kill_engaged"], Value::Null);
     assert_eq!(kr["revision"], Value::Null);
-    for kind in [
-        "PAUSE_NEW_RISK",
-        "KILL_ACTIVATE",
-        "KILL_RELEASE",
-        "RESUME_NEW_RISK",
-    ] {
+    for kind in ["PAUSE_NEW_RISK", "KILL_RELEASE", "RESUME_NEW_RISK"] {
         let row = command_row(&envelope, 0, kind);
         assert_eq!(row["allowed"], false, "{kind}");
         assert!(
@@ -1389,11 +1460,13 @@ async fn rows_the_runtime_cannot_read_are_shown_unreadable_never_open() {
     running.stop().await.unwrap();
 }
 
-/// #4: a market's account is the one the deployment declares, not the first
-/// `execution_accounts` row of that market (a retired KR account sorts first
-/// here); a command naming an account the pipe does not serve is refused.
+/// #4: an account command is addressed to a declared order account only, not
+/// any `execution_accounts` row (a retired KR account — a Shadow account's
+/// rows — sorts first here); the deployment's files decide: its `paper` and
+/// `live` declarations ∩ the pipe's `--human-account`, its retired `accounts`
+/// never read.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_market_command_is_addressed_to_the_declared_account_only() {
+async fn an_account_command_is_addressed_to_a_declared_order_account_only() {
     let fx = fixture("declared", true);
     // A retired KR account the deployment no longer declares; it sorts first,
     // which is exactly the row a "first account of the market" mapping picks.
@@ -1410,10 +1483,16 @@ async fn a_market_command_is_addressed_to_the_declared_account_only() {
     let running = serve(&fx).await;
     let addr = running.addr;
     let envelope = availability(addr).await;
-    assert_eq!(envelope["data"]["scopes"][0]["account_id"], PIPE_ACCOUNT);
-    assert_eq!(envelope["data"]["scopes"][0]["target"]["id"], PIPE_ACCOUNT);
+    assert_eq!(
+        envelope["data"]["order_accounts"][0]["account_id"],
+        PIPE_ACCOUNT
+    );
+    assert_eq!(
+        envelope["data"]["order_accounts"][0]["target"]["id"],
+        PIPE_ACCOUNT
+    );
     let token = token(&envelope);
-    let mut retired = command("desk-dec-00000001", "KILL_ACTIVATE", 0, "옛 계좌");
+    let mut retired = command("desk-dec-00000001", "PAUSE_NEW_RISK", 0, "옛 계좌");
     retired["target"]["id"] = json!(RETIRED_ACCOUNT);
     let reply = post(addr, &token, &retired).await;
     assert_eq!(
@@ -1422,16 +1501,19 @@ async fn a_market_command_is_addressed_to_the_declared_account_only() {
     );
     assert_eq!(fx.door.calls.load(Ordering::SeqCst), 0);
 
-    // The deployment's own files decide the mapping: shadow_config accounts
-    // ∩ the pipe's --human-account.
+    // The deployment's own files decide the mapping: shadow_config paper ·
+    // live ∩ the pipe's --human-account; the retired accounts list is not read.
     let dir = Temp::new("declared-config");
     let shadow = dir.0.join("shadow_config.json");
     std::fs::write(
         &shadow,
-        json!({"accounts": [
-            {"market": "KR", "account_id": PIPE_ACCOUNT},
-            {"market": "US", "account_id": US_ACCOUNT},
-        ]})
+        json!({
+            "accounts": [{"market": "KR", "account_id": RETIRED_ACCOUNT}],
+            "paper": [
+                {"market": "KR", "account_id": PIPE_ACCOUNT},
+                {"market": "US", "account_id": US_ACCOUNT},
+            ],
+        })
         .to_string(),
     )
     .unwrap();
@@ -1465,13 +1547,16 @@ async fn a_market_command_is_addressed_to_the_declared_account_only() {
     )
     .unwrap();
     let config = CommandConfig::from_stockctl(fx.state(), &stockctl).unwrap();
-    assert_eq!(
-        config.markets,
-        vec![("KR".to_string(), PIPE_ACCOUNT.to_string())]
-    );
+    let declared: Vec<(&str, &str, &str)> = config
+        .order_accounts
+        .iter()
+        .map(|o| (o.lane, o.market.as_str(), o.account_id.as_str()))
+        .collect();
+    assert_eq!(declared, [("PAPER", "KR", PIPE_ACCOUNT)]);
+    assert_eq!(config.desk_targets(), vec![PIPE_ACCOUNT.to_string()]);
     assert!(
         config
-            .markets_blank_reason
+            .order_accounts_blank_reason
             .as_deref()
             .unwrap()
             .contains(RETIRED_ACCOUNT)
@@ -1479,23 +1564,23 @@ async fn a_market_command_is_addressed_to_the_declared_account_only() {
     running.stop().await.unwrap();
 }
 
-/// A served `[[paper]]` account (`plan/LIVE.md` LIVE-13 — on the pipe so that
-/// `stockctl kill|pause|release|resume` can brake it) is known, not an
-/// unmapped pipe account: the shadow config's `paper` list names it, so the
-/// desk states no "not a market account" reason for it, and the markets stay
-/// the declared ones.
+/// A deployment without Shadow accounts (정민님 2026-10-21): an empty
+/// `accounts` list is no error, the order accounts are the declared `paper`
+/// then `live` entries the pipe serves, in declaration order, and the desk
+/// names exactly them.
 #[test]
-fn a_served_paper_account_is_known_and_never_a_market() {
+fn the_order_accounts_are_the_declared_paper_and_live_ones() {
     let dir = Temp::new("paper-config");
     let shadow = dir.0.join("shadow_config.json");
     std::fs::write(
         &shadow,
         json!({
-            "accounts": [
-                {"market": "KR", "account_id": PIPE_ACCOUNT},
-                {"market": "US", "account_id": US_ACCOUNT},
+            "accounts": [],
+            "paper": [
+                {"account_id": PIPE_ACCOUNT, "market": "KR"},
+                {"account_id": US_ACCOUNT, "market": "US"},
             ],
-            "paper": [{"account_id": "KR-PAPER-1", "market": "KR"}],
+            "live": [{"account_id": LIVE_ACCOUNT, "market": "KR"}],
         })
         .to_string(),
     )
@@ -1518,7 +1603,7 @@ fn a_served_paper_account_is_known_and_never_a_market() {
         "--human-account",
         US_ACCOUNT,
         "--human-account",
-        "KR-PAPER-1",
+        LIVE_ACCOUNT,
         "--shadow-config",
         shadow_text.as_str(),
     ];
@@ -1532,68 +1617,112 @@ fn a_served_paper_account_is_known_and_never_a_market() {
     )
     .unwrap();
     let config = CommandConfig::from_stockctl(&dir.0, &stockctl).unwrap();
+    let declared: Vec<(&str, &str, &str)> = config
+        .order_accounts
+        .iter()
+        .map(|o| (o.lane, o.venue, o.account_id.as_str()))
+        .collect();
     assert_eq!(
-        config.markets,
-        vec![
-            ("KR".to_string(), PIPE_ACCOUNT.to_string()),
-            ("US".to_string(), US_ACCOUNT.to_string()),
+        declared,
+        [
+            ("PAPER", "KIS_PAPER", PIPE_ACCOUNT),
+            ("PAPER", "KIS_PAPER", US_ACCOUNT),
+            ("LIVE", "TOSS", LIVE_ACCOUNT),
         ]
     );
-    assert_eq!(config.markets_blank_reason, None, "{config:?}");
-    assert!(config.accounts.iter().any(|a| a == "KR-PAPER-1"));
+    assert_eq!(config.order_accounts_blank_reason, None, "{config:?}");
     assert_eq!(
         config.desk_targets(),
-        vec![PIPE_ACCOUNT.to_string(), US_ACCOUNT.to_string()],
-        "the desk names the market accounts only"
+        vec![
+            PIPE_ACCOUNT.to_string(),
+            US_ACCOUNT.to_string(),
+            LIVE_ACCOUNT.to_string()
+        ],
     );
 }
 
-/// safety-auditor 2026-10-11: a served `[[paper]]` account's brakes and
-/// release are `stockctl`'s (its release is 정민님's call, with `--confirm`,
-/// AGENTS.md §2): a desk POST naming it — a release or a kill — is refused
-/// before the pipe is asked.
+/// 정민님 2026-10-21 (reversing the 10-11 "a paper account's brakes and release
+/// are `stockctl`'s only"): the desk's one switch per account works on a
+/// paper account — its OFF pauses it, its ON releases the kill the runtime or
+/// `stockctl` engaged and resumes — while the kill itself is never the desk's
+/// (`KILL_ACTIVATE` is no offered kind).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_desk_refuses_a_command_on_a_paper_account() {
+async fn the_desk_switches_a_paper_account_off_and_on_but_never_kills_it() {
     let fx = fixture("paper-target", true);
-    let mut config = fx.config();
-    config.accounts = vec!["KR-PAPER-1".into(), PIPE_ACCOUNT.into(), US_ACCOUNT.into()];
-    let gate = Gate::new(
-        config,
-        Arc::new(Shared(Arc::clone(&fx.door))),
-        Arc::new(FakePeer(Ok(PRINCIPAL))),
-    );
-    let running = start_with_commands(
-        ServeConfig {
-            bind: parse_bind("127.0.0.1:0").unwrap(),
-            repo_root: fx._repo.0.clone(),
-            assets: fx._repo.0.join("dist"),
-            poll: Duration::from_millis(500),
-            runtime: Default::default(),
-        },
-        gate,
-    )
-    .await
-    .unwrap();
+    let running = serve(&fx).await;
     let addr = running.addr;
     let token = token(&availability(addr).await);
-    for (id, kind) in [
-        ("desk-paper-00000001", "KILL_RELEASE"),
-        ("desk-paper-00000002", "KILL_ACTIVATE"),
-    ] {
-        let mut asked = command(id, kind, 1, "모의 계좌");
-        asked["target"]["id"] = json!("KR-PAPER-1");
-        let reply = post(addr, &token, &asked).await;
-        assert_eq!(
-            (reply.status, reply.code().as_str()),
-            (422, "TARGET_REFUSED"),
-            "{kind}"
-        );
-    }
+    let kill = post(
+        addr,
+        &token,
+        &command("desk-paper-00000001", "KILL_ACTIVATE", 0, "모의 계좌"),
+    )
+    .await;
     assert_eq!(
-        fx.door.calls.load(Ordering::SeqCst),
-        0,
-        "the pipe was never asked"
+        (kill.status, kill.code().as_str()),
+        (422, "KIND_NOT_OFFERED")
     );
+    let off = post(
+        addr,
+        &token,
+        &command("desk-paper-00000002", "PAUSE_NEW_RISK", 0, "자동매매 OFF"),
+    )
+    .await;
+    assert_eq!(off.status, 202, "{}", String::from_utf8_lossy(&off.body));
+    assert_eq!(
+        settled(addr, "desk-paper-00000002").await["phase"],
+        "APPLIED"
+    );
+    engage_kill(&fx, "stockctl-paper-00000003", PIPE_ACCOUNT, 1);
+    fx.publish_health(true);
+    let envelope = availability(addr).await;
+    let revision = envelope["data"]["order_accounts"][0]["revision"]
+        .as_u64()
+        .unwrap();
+    let release = post(
+        addr,
+        &token,
+        &command(
+            "desk-paper-00000004",
+            "KILL_RELEASE",
+            revision,
+            "자동매매 ON",
+        ),
+    )
+    .await;
+    assert_eq!(
+        release.status,
+        202,
+        "{}",
+        String::from_utf8_lossy(&release.body)
+    );
+    assert_eq!(
+        settled(addr, "desk-paper-00000004").await["phase"],
+        "APPLIED"
+    );
+    let resume = post(
+        addr,
+        &token,
+        &command(
+            "desk-paper-00000005",
+            "RESUME_NEW_RISK",
+            revision + 1,
+            "자동매매 ON",
+        ),
+    )
+    .await;
+    assert_eq!(
+        resume.status,
+        202,
+        "{}",
+        String::from_utf8_lossy(&resume.body)
+    );
+    assert_eq!(
+        settled(addr, "desk-paper-00000005").await["phase"],
+        "APPLIED"
+    );
+    let (_, engaged, paused) = control_row(&fx);
+    assert_eq!((engaged, paused), (0, 0));
     running.stop().await.unwrap();
 }
 
@@ -1658,7 +1787,7 @@ async fn a_forward_that_dies_or_a_client_that_hangs_up_leaves_nothing_in_flight(
     let next = post(
         addr,
         &token,
-        &command("desk-inf-00000003", "KILL_ACTIVATE", 0, "다음 명령"),
+        &command("desk-inf-00000003", "PAUSE_NEW_RISK", 0, "다음 명령"),
     )
     .await;
     assert_eq!(next.status, 202, "{}", String::from_utf8_lossy(&next.body));
@@ -1679,7 +1808,7 @@ async fn after_a_restart_an_unanswered_command_is_unknown_not_unsent() {
     let reply = post(
         first.addr,
         &token,
-        &command("desk-rst-00000001", "KILL_ACTIVATE", 0, "재기동 전"),
+        &command("desk-rst-00000001", "PAUSE_NEW_RISK", 0, "재기동 전"),
     )
     .await;
     assert_eq!(reply.status, 202);
@@ -1726,18 +1855,19 @@ async fn after_a_restart_an_unanswered_command_is_unknown_not_unsent() {
 // ── a live account's ON / OFF (§9-2) ────────────────────────────────────────
 
 /// The fixture's configuration with [`LIVE_ACCOUNT`] served by the pipe and
-/// declared live, its ON terms as the runtime derives them.
+/// declared live after the paper accounts, its ON terms as the runtime derives
+/// them.
 fn live_config(fx: &Fixture, terms: &LiveDeclared) -> CommandConfig {
     let mut config = fx.config();
     config.accounts.push(LIVE_ACCOUNT.into());
     config.accounts.sort();
-    config.order_accounts = vec![OrderAccount {
+    config.order_accounts.push(OrderAccount {
         lane: "LIVE",
         venue: "TOSS",
         market: "KR".into(),
         account_id: LIVE_ACCOUNT.into(),
         live_terms: Some(Ok(terms.clone())),
-    }];
+    });
     config
 }
 
@@ -1923,9 +2053,7 @@ async fn a_persons_cancel_and_correction_are_risk_increases_on_their_order_accou
         assert_eq!(row["allowed"], true, "{row}");
         assert!(row["notice"].is_null(), "{row}");
     }
-    let revision = envelope["data"]["order_accounts"][0]["revision"]
-        .as_u64()
-        .unwrap();
+    let revision = order_revision(&envelope, LIVE_ACCOUNT);
     let stale = post(
         addr,
         &token,
@@ -2000,22 +2128,10 @@ async fn a_persons_cancel_and_correction_are_risk_increases_on_their_order_accou
     running.stop().await.unwrap();
 }
 
-/// The fixture's [`live_config`] with the KR market's account as a Shadow order
-/// account too (§9-6): a person's orders on an account whose kill can be
-/// engaged from the desk.
+/// The fixture's [`live_config`]: a person's orders on the KR paper account
+/// (§9-6) beside the live one.
 fn order_config(fx: &Fixture, terms: &LiveDeclared) -> CommandConfig {
-    let mut config = live_config(fx, terms);
-    config.order_accounts.insert(
-        0,
-        OrderAccount {
-            lane: "SHADOW",
-            venue: "SHADOW",
-            market: "KR".into(),
-            account_id: PIPE_ACCOUNT.into(),
-            live_terms: None,
-        },
-    );
-    config
+    live_config(fx, terms)
 }
 
 /// The `kind` row of `account`'s order account.
@@ -2076,7 +2192,7 @@ async fn a_persons_entry_and_add_are_risk_increases_on_their_order_account() {
     let add = |id: &str, revision: u64, payload: Value| {
         json!({
             "command_id": id, "kind": "ADD",
-            "target": {"kind": "POSITION", "id": "KR-SHADOW-1:LOT-404"},
+            "target": {"kind": "POSITION", "id": "KR-PAPER-1:LOT-404"},
             "expected_revision": revision, "reason": "추가 매수", "account": PIPE_ACCOUNT,
             "payload": payload,
         })
@@ -2257,7 +2373,7 @@ async fn a_persons_reduce_and_exit_pass_a_kill_a_moved_revision_and_the_health()
     let sell = |id: &str, kind: &str, payload: Option<Value>| {
         let mut body = json!({
             "command_id": id, "kind": kind,
-            "target": {"kind": "POSITION", "id": "KR-SHADOW-1:LOT-404"},
+            "target": {"kind": "POSITION", "id": "KR-PAPER-1:LOT-404"},
             "expected_revision": 9_999, "reason": "보호 매도", "account": PIPE_ACCOUNT,
         });
         if let Some(payload) = payload {
@@ -2286,14 +2402,7 @@ async fn a_persons_reduce_and_exit_pass_a_kill_a_moved_revision_and_the_health()
     let running = serve_with(&fx, order_config(&fx, &terms), Ok(PRINCIPAL)).await;
     let addr = running.addr;
     let token = token(&availability(addr).await);
-    let kill = post(
-        addr,
-        &token,
-        &command("desk-sel-00000001", "KILL_ACTIVATE", 0, "급변"),
-    )
-    .await;
-    assert_eq!(kill.status, 202);
-    assert_eq!(settled(addr, "desk-sel-00000001").await["phase"], "APPLIED");
+    engage_kill(&fx, "stockctl-sel-00000001", PIPE_ACCOUNT, 0);
     let envelope = availability(addr).await;
     for kind in ["REDUCE", "EXIT"] {
         assert_eq!(
@@ -2644,9 +2753,7 @@ async fn a_live_account_is_turned_on_only_while_its_execd_allows_it_and_off_alwa
         true,
         "{envelope}"
     );
-    let revision = envelope["data"]["order_accounts"][0]["revision"]
-        .as_u64()
-        .unwrap();
+    let revision = order_revision(&envelope, LIVE_ACCOUNT);
     let stale = post(
         addr,
         &token,
@@ -2700,7 +2807,7 @@ async fn a_live_account_is_turned_on_only_while_its_execd_allows_it_and_off_alwa
         true
     );
 
-    // A market's Shadow account is no live account.
+    // A paper account is no live account.
     let shadow = post(
         addr,
         &token,

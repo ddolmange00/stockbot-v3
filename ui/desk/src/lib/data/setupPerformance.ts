@@ -13,7 +13,7 @@ import { REVIEW_PERIODS, parseBarSource, parsePath, parsePerformance, parseVerdi
 export const SETUP_PERFORMANCE_SCHEMA = 'ui.setup_performance.v1';
 
 const MARKETS = ['KR', 'US'] as const;
-/** 계좌 종류(서버 `venue`) — Shadow · 모의 · 실거래 순. */
+/** 계좌 종류(서버 `venue`) — 퇴역한 Shadow 장부(옛 행) · 모의 · 실거래 순. */
 export const VENUES = ['SHADOW', 'KIS_PAPER', 'LIVE_DRY_RUN', 'LIMITED_LIVE', 'PRODUCTION_LIVE', 'REPLAY'] as const;
 
 export interface BoardRow {

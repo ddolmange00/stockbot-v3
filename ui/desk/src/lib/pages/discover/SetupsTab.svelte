@@ -259,7 +259,7 @@
       </button>
     {/each}
     {#if data && settled && counts.HELD > 0}
-      <a class="chip held" href={router.href(portfolioPath('shadow'))} use:tip={'보유 자세히는 포트폴리오에서'}>보유 <span class="tnum">{counts.HELD}</span> →</a>
+      <a class="chip held" href={router.href(portfolioPath('paper'))} use:tip={'보유 자세히는 포트폴리오에서'}>보유 <span class="tnum">{counts.HELD}</span> →</a>
     {/if}
   </div>
 
@@ -297,7 +297,7 @@
               <th scope="col" class="num" use:tip={'하드 손절 H'}>H</th>
               <th scope="col" class="num">현재가</th>
               <th scope="col" class="num" use:tip={'진입가까지 — 러너 기준가 %, 러너 값이 없으면 목록 % · 검색식 ATR(서버 단위 그대로)'}>E까지</th>
-              <th scope="col" use:tip={'러너 계획기 게이트가 지금 트리거되면 무엇이라 하는지 — Shadow 계좌 기준, 중재 · 주문 전(러너 게이트 미리보기)'}>막힌 이유</th>
+              <th scope="col" use:tip={'러너 계획기 게이트가 지금 트리거되면 무엇이라 하는지 — 기본(모의) 계좌 기준, 중재 · 주문 전(러너 게이트 미리보기)'}>막힌 이유</th>
               <th scope="col" class="num" use:tip={'그 러너 후보의 마지막 걸음 시각'}>최근</th>
             </tr>
           </thead>
@@ -319,7 +319,7 @@
                 <td data-k="셋업" use:tip={v.setup.tip}><span class="setup">{v.setup.text}</span>{#if v.setup.sub}<span class="sub">{v.setup.sub}</span>{/if}</td>
                 <td data-k="상태">
                   {#if v.state.code === 'ACTIVE'}
-                    <a class="state on" href={router.href(portfolioPath('shadow'))} use:tip={'보유 — 자세히는 포트폴리오'}>{v.state.text} →</a>
+                    <a class="state on" href={router.href(portfolioPath('paper'))} use:tip={'보유 — 자세히는 포트폴리오'}>{v.state.text} →</a>
                   {:else if v.candidateId && v.state.text}
                     <button type="button" class="state link" class:on={v.state.code !== null} onclick={(e) => openRunner(e, v.candidateId)} use:tip={v.state.tip}>{v.state.text}</button>
                   {:else}

@@ -479,7 +479,7 @@ export interface ChaseLimit {
 export interface SizingCapacity {
   amount: string;
   unit: 'KRW' | 'USD' | 'SHARES';
-  /** 어디서 읽었나(서버 코드 — `SHADOW_LEDGER_CASH` · `EXECD_BROKER_CASH` · `BOOK_HOLDING_LESS_WORKING_SELLS` · `BOOK_AND_TOSS_SELLABLE`). */
+  /** 어디서 읽었나(서버 코드 — `LEDGER_CASH` · `EXECD_BROKER_CASH` · `BOOK_HOLDING_LESS_WORKING_SELLS` · `BOOK_AND_TOSS_SELLABLE`). */
   source: string;
   as_of: string | null;
 }
@@ -568,7 +568,7 @@ export interface Sizing {
 
 export interface OrderPreview {
   account_id: string;
-  lane: 'SHADOW' | 'PAPER' | 'LIVE';
+  lane: 'PAPER' | 'LIVE';
   order_type: 'LIMIT';
   inputs: { side: 'BUY' | 'SELL'; price: string | null; qty: string | null; qty_basis: QtyBasis | null; position_id: string | null };
   tick: PreviewTick | null;
@@ -618,7 +618,7 @@ function parseData(value: unknown, path: string): OrderPreview {
   const ip = `${path}.inputs`;
   return {
     account_id: str(has(o, 'account_id', path), `${path}.account_id`),
-    lane: oneOf(has(o, 'lane', path), `${path}.lane`, ['SHADOW', 'PAPER', 'LIVE'] as const),
+    lane: oneOf(has(o, 'lane', path), `${path}.lane`, ['PAPER', 'LIVE'] as const),
     order_type: oneOf(has(o, 'order_type', path), `${path}.order_type`, ['LIMIT'] as const),
     inputs: {
       side: oneOf(has(inputs, 'side', ip), `${ip}.side`, ['BUY', 'SELL'] as const),

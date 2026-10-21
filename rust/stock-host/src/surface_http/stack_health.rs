@@ -92,7 +92,7 @@ pub fn stack_health(config: &RuntimeConfig, now_ns: i64) -> (bool, Value) {
             deployment["live_execd"] = json!({
                 "status": row.status,
                 "detail": row.detail,
-                "note": "실거래 집행 미가동 — 스택 장애로 세지 않음(Shadow · 모의는 그것 없이 돈다)",
+                "note": "실거래 집행 미가동 — 스택 장애로 세지 않음(모의는 그것 없이 돈다)",
             });
         }
         deployments.push(deployment);

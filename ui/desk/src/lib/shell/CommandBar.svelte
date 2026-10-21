@@ -1,6 +1,7 @@
 <script lang="ts">
   /**
-   * §22 운영 명령 단추 줄 — 자동매매 Z1(시장) · P-10 · 시스템(플랫폼). 단추마다 이름(사전) + 아래 한 줄 영향(COMMAND_EFFECT).
+   * §22 운영 명령 단추 줄 — 플랫폼(종료 절차 · 정지): P-10 · 시스템. 단추마다 이름(사전) + 아래 한 줄 영향(COMMAND_EFFECT).
+   * 계좌 명령은 계좌마다 자동매매 스위치(AutoSwitch — 정민님 2026-10-21)가 보낸다.
    * 켜짐·꺼짐과 꺼진 사유·주의 문장은 서버 `ui.human_command.v1` 값 그대로(러너 자신의 상태로 서버가 정한다).
    * 누르면 P-11 확인 모달이 열린다 — 이 줄 자체는 아무것도 보내지 않는다.
    * `compact` = 한 줄 단추만(자동매매 Z1 운용 띠, TERDIEN 시안) — 영향·꺼진 사유·주의 문장은 단추 툴팁으로(같은 서버 값, 줄만 접음).
@@ -35,7 +36,7 @@
     const out: Item[] = [];
     for (const c of s.commands) {
       const why = c.allowed ? null : `${say('commandBlock', c.block, '보낼 수 없음')} — ${reasonText(c.blank_reason)}`;
-      // 순서는 서버 순서(일시정지 · 재개 · 킬 켜기 · 킬 해제 · 대사 — 대표님 짝이 나란히).
+      // 순서는 서버 순서.
       out.push({ key: c.kind, kind: c.kind, allowed: c.allowed && cs.kind === 'ready', why, notice: c.notice });
     }
     return out;

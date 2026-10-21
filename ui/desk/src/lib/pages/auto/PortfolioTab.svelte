@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
-   * 자동매매 · 포트폴리오 — plan/UI.md §5.2 P1–P6, 원천 §18 `ui.runtime_portfolio.v1`(요청 때 읽음) + §16 `ui.runtime_account.v1`
-   * (두 시장의 Shadow 계좌 · 장부 원문) + `ui.runtime_health.v1`(전략 패키지). 2026-09-26 대표님 결정으로 Shadow 가상 장부의 정본
-   * 자리다(계좌 페이지는 Toss 실계좌만). 통화는 시장별로 — [합산]은 서버의 표시용 원화 환산(`combined`, 시장 띠의 USD/KRW,
+   * 자동매매 · 포트폴리오 › 모의투자 — plan/UI.md §5.2 P1–P6, 원천 §18 `ui.runtime_portfolio.v1`(요청 때 읽음) + §16
+   * `ui.runtime_account.v1`(시장의 기본 계좌 = 배포가 선언한 모의 계좌, 정민님 2026-10-21 — Shadow 계좌 없음) + `ui.runtime_health.v1`
+   * (전략 패키지). 장부 원문 · 브로커 쪽은 아래 PaperTab 이 같은 계좌로 그린다. 통화는 시장별로 — [합산]은 서버의 표시용 원화 환산(`combined`, 시장 띠의 USD/KRW,
    * 사이징에 쓰지 않음)을 그대로 보인다. 평가 NAV·평가 손익·R 은 러너 표시 평가(세대 10), 세션 곡선의 최대 낙폭은 집행 커널
    * 함수 값이다. 러너가 게시하지 않는 값은 서버가 칸(zone)까지 정해 보낸 공백 줄로만 말한다. 계좌 주제의 스냅샷이 바뀌면 다시
    * 읽는다(폴링 없음).
@@ -31,9 +31,8 @@
   import NavCurve from './NavCurve.svelte';
   import PortfolioRisk from './PortfolioRisk.svelte';
   import RiskBudgetBar from './RiskBudgetBar.svelte';
-  import ShadowBook from './ShadowBook.svelte';
   import { bpText, rText } from '../../data/valuation';
-  import { MARKET_WORD, absentShort, controlLine, donutArcs as arcs, decimalDirection, decimalText, heldCount, markCell, moneyText, sourceLine, notHeld, notHeldNote, raiseCell, scenarioCell } from './view';
+  import { MARKET_WORD, absentShort, donutArcs as arcs, decimalDirection, decimalText, heldCount, markCell, moneyText, sourceLine, notHeld, notHeldNote, raiseCell, scenarioCell } from './view';
 
   $effect(() => demandTopics('auto-portfolio', ['runtimeAccountKr', 'runtimeAccountUs', 'runtimeSystem']));
 
@@ -48,7 +47,7 @@
   let seq = 0;
 
   const accountTopic = $derived(market === 'KR' ? desk.runtimeAccountKr : desk.runtimeAccountUs);
-  /** 다시 읽는 계기 = 시장 선택 · 그 시장 Shadow 계좌 주제의 새 스냅샷(체결·예약이 바뀌면 바뀐다). */
+  /** 다시 읽는 계기 = 시장 선택 · 그 시장 기본(모의) 계좌 주제의 새 스냅샷(체결·예약이 바뀌면 바뀐다). */
   const trigger = $derived(`${market}|${accountTopic.env?.snapshot_id ?? ''}`);
 
   function load() {
@@ -130,7 +129,7 @@
             </dl>
             {#if src.tone !== 'ok'}<span class="aside" use:tip={src.tip}>{src.text}</span>{/if}
           {:else}
-            <Absent what="Shadow 계좌" reason={[acc.data.account_blank_reason, `원천 ${src.text}`].filter(Boolean).join(' · ')} short={absentShort(acc.data.runtime_source)} />
+            <Absent what="기본(모의) 계좌" reason={[acc.data.account_blank_reason, `원천 ${src.text}`].filter(Boolean).join(' · ')} short={absentShort(acc.data.runtime_source)} />
           {/if}
         {/snippet}
       </TopicBody>
@@ -332,19 +331,6 @@
           <GapFold gaps={gapsIn(d.gaps, 'P5')} label={gapLabel} />
         </Section>
       </div>
-
-      <!-- Shadow 가상 장부 원문(계좌 페이지에서 이동) -->
-      <div class="book">
-        <TopicBody state={accountTopic} topic={market === 'KR' ? 'runtimeAccountKr' : 'runtimeAccountUs'}>
-          {#snippet skeleton()}<SkLines lines={6} />{/snippet}
-          {#snippet children(acc)}
-            {@const ctl = controlLine(acc.data.control, acc.data.account_blank_reason)}
-            <Section dense id="pf-book" title="Shadow 장부" meta={{ tone: ctl.tone, text: `${acc.data.account ? `${acc.data.account.account_id} · 개정 ${acc.data.account.revision} · ` : ''}${ctl.text}`, tip: ctl.tip }}>
-              <ShadowBook d={acc.data} />
-            </Section>
-          {/snippet}
-        </TopicBody>
-      </div>
     </div>
 
     {#if d.row_defects.length}
@@ -419,8 +405,7 @@
   }
 
   .p2,
-  .p4,
-  .book {
+  .p4 {
     grid-column: span 8;
   }
 

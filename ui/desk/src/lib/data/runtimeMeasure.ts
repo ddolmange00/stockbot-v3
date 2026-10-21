@@ -1,6 +1,6 @@
 /**
  * `ui.runtime_measure.v1` — `plan/impl/TRADING-PIPELINE.md` §16 목표 측정(리드 46 2026-10-13, 정민님 목표 주 10–30 %):
- * Shadow 장부를 정민님 목표에 대어 읽은 값, 시장 하나씩. 생산자 = `stock-surface`
+ * 러너 장부(시장 기본 = 모의 계좌)를 정민님 목표에 대어 읽은 값, 시장 하나씩. 생산자 = `stock-surface`
  * `GET /api/v1/runtime/measure?market=KR|US[&account=]`(요청 때 판독 — `surface_http/runtime/measure.rs`).
  *
  * 규칙

@@ -1,6 +1,6 @@
 /**
  * 브리핑 · 보유(G 칸, 2026-09-27 대표님 "봇 칸 대신 세션 요약 옆에 보유 종목 · 보유 포지션 손익 금액") — 러너 원천
- * `ui.runtime_auto.v1`(시장별 Shadow 장부 — plan/UI.md §16)을 옮기기만 한다.
+ * `ui.runtime_auto.v1`(시장별 기본(모의) 계좌의 러너 장부 — plan/UI.md §16)을 옮기기만 한다.
  * - 보유 종목 = `positions[]`(열린 로트). 목록을 못 읽으면(`null`) 0 이 아니라 사유(`positions_blank_reason` · `runtime_source`).
  * - 평가 손익 = 서버 값만(러너 표시 평가, 세대 10 — §16): 계좌 `valuation.unrealized_net`(청산 수수료 뺀 합 — 열린 로트 전부 기준가가
  *   있을 때만 서버가 싣는다) → 없으면 로트마다 `valuation.unrealized_net` 이 모두 있을 때만 그 합. 하나라도 없으면 합계는 공백 +

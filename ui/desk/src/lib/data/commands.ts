@@ -2,6 +2,10 @@
  * plan/UI.md §22 운영 명령 — `ui.human_command.v1`(무엇을 지금 보낼 수 있나) · `ui.human_command_receipt.v1`(보낸 명령이 지금
  * 어디에 있나) 타입·가드와 요청 함수.
  *
+ * - 계좌 명령은 주문 계좌 줄(`order_accounts[].commands`)에만 온다 — 배포가 선언한 모의(KIS) · 실거래(토스) 계좌마다 자동매매 스위치
+ *   (일시정지 · 재개 · 킬 해제 · 대사)와 주문 명령. Shadow 계좌는 없다(정민님 2026-10-21). `scopes` 는 플랫폼(종료 절차 · 정지) 하나.
+ * - 데스크는 킬을 걸지 않는다 — 킬은 러너 자신과 `stockctl` 의 것. 스위치의 ON 이 킬 해제 → 재개를 보낸다.
+ *
  * - 허용 여부·사유·revision·주의 문장은 전부 서버가 러너 자신의 상태로 정한다. 화면은 그대로 그린다(여기서 판정하지 않는다).
  * - 쓰기는 `POST /api/v1/commands` 하나. 같은 출처 페이지 + JSON + 서버가 GET 으로 준 토큰(`X-Desk-Token`)이 없으면 서버가 거절한다.
  * - 명령 id 는 화면이 만든다(`desk-…`): 같은 id 를 다시 보내면 서버가 첫 판정을 돌려준다(두 번 실행 없음).
@@ -29,8 +33,8 @@ import { requestJson, type RequestError, type Result } from './http';
 
 export const COMMAND_SCHEMA = { availability: 'ui.human_command.v1', receipt: 'ui.human_command_receipt.v1' } as const;
 
-/** 데스크가 보낼 수 있는 명령(서버 `OFFERED`) — 위험 축소 다섯(브레이크·종료) + 수동 해제 둘(킬 해제 · 신규 진입 재개, 위험 증가 등급). */
-export const COMMAND_KINDS = ['PAUSE_NEW_RISK', 'RESUME_NEW_RISK', 'KILL_ACTIVATE', 'KILL_RELEASE', 'REQUEST_RECONCILE', 'DRAIN', 'STOP'] as const;
+/** 데스크가 보낼 수 있는 계좌 · 플랫폼 명령(서버 `OFFERED`) — 위험 축소 넷(일시정지 · 대사 · 종료 절차 · 정지) + 수동 해제 둘(킬 해제 · 재개, 위험 증가 등급). */
+export const COMMAND_KINDS = ['PAUSE_NEW_RISK', 'RESUME_NEW_RISK', 'KILL_RELEASE', 'REQUEST_RECONCILE', 'DRAIN', 'STOP'] as const;
 export type CommandKind = (typeof COMMAND_KINDS)[number];
 export const RISK_CLASSES = ['RISK_REDUCING', 'RISK_INCREASING', 'NEUTRAL'] as const;
 export const BLOCKS = ['NOT_RUNNING', 'NOT_ALLOWED'] as const;
@@ -40,10 +44,15 @@ export const PHASES = ['SENDING', 'RECEIVED', 'DISPATCHED', 'APPLIED', 'REJECTED
 export const CONTROL_STATES = ['ABSENT', 'CLEAR', 'ENGAGED', 'UNREADABLE'] as const;
 export type ReceiptPhase = (typeof PHASES)[number];
 export const INTAKES = ['ACCEPTED', 'ACCEPTED_STALE', 'REJECTED'] as const;
-export const SCOPES = ['MARKET', 'PLATFORM'] as const;
-/** §9-6 주문 계좌의 갈래 — 시장의 Shadow 계좌 · KIS 모의 계좌 · 토스 실거래 계좌(켜기 전까지 꺼짐). */
-export const LANES = ['SHADOW', 'PAPER', 'LIVE'] as const;
-export const ORDER_VENUES = ['SHADOW', 'KIS_PAPER', 'TOSS'] as const;
+/** 계좌 명령은 주문 계좌 줄에 있다 — 범위 줄은 플랫폼 하나. */
+export const SCOPES = ['PLATFORM'] as const;
+/** §9-6 주문 계좌의 갈래 — KIS 모의 계좌 · 토스 실거래 계좌(켜기 전까지 꺼짐). */
+export const LANES = ['PAPER', 'LIVE'] as const;
+export type Lane = (typeof LANES)[number];
+export const ORDER_VENUES = ['KIS_PAPER', 'TOSS'] as const;
+/** 주문 계좌 줄의 자동매매 스위치 명령(서버 `ACCOUNT_SWITCH` · 실거래 켜기 · 끄기). */
+export const SWITCH_KINDS = ['PAUSE_NEW_RISK', 'RESUME_NEW_RISK', 'KILL_RELEASE', 'LIVE_ENABLE', 'LIVE_DISABLE'] as const;
+export type SwitchKind = (typeof SWITCH_KINDS)[number];
 /**
  * §9-6 주문 명령(서버 `order_fields` 가 칸을 받는 종류와 켜기 · 끄기 · 취소). 실거래 켜기 · 끄기(`LIVE_ENABLE` · `LIVE_DISABLE`, §9-2)는
  * 서버 `OFFERED` 에 있어 실거래(LIVE) 계좌 줄의 `commands` 에 서버 판정과 함께 온다. 나머지는 `OFFERED` 에 들어가기 전까지 보낼 수 없다 —
@@ -70,7 +79,7 @@ export interface CommandTarget {
 
 export interface CommandScope {
   scope: (typeof SCOPES)[number];
-  market: 'KR' | 'US' | null;
+  market: null;
   account_id: string | null;
   target: CommandTarget | null;
   revision: number | null;
@@ -90,9 +99,9 @@ export interface CommandControl {
   blank_reason: string | null;
 }
 
-/** 주문 계좌 한 줄(서버 `order_accounts`) — 배포 설정이 선언하고 러너 명령 통로가 받는 계좌. */
+/** 주문 계좌 한 줄(서버 `order_accounts`) — 배포 설정이 모의 · 실거래로 선언하고 러너 명령 통로가 받는 계좌. */
 export interface OrderAccount {
-  lane: (typeof LANES)[number];
+  lane: Lane;
   venue: (typeof ORDER_VENUES)[number];
   market: 'KR' | 'US';
   account_id: string;
@@ -102,10 +111,21 @@ export interface OrderAccount {
   revision_blank_reason: string | null;
   control: CommandControl | null;
   control_blank_reason: string | null;
-  /** 지금 이 계좌로 보낼 수 있는 주문 명령(서버 판정 그대로). */
-  /** notice = 보낼 수 있는 브레이크(실거래 끄기 · 손절 올림)에 붙는 러너 상태 주의(서버 문장). 옛 서버는 null. */
-  commands: { kind: string; allowed: boolean; block: string | null; blank_reason: string | null; notice: string | null }[];
+  /**
+   * 지금 이 계좌로 보낼 수 있는 명령(서버 판정 그대로) — 자동매매 스위치(일시정지 · 재개 · 킬 해제 · 대사, 실거래면 켜기 · 끄기)와 주문 명령.
+   * notice = 보낼 수 있는 브레이크에 붙는 러너 상태 주의(서버 문장). risk_class = 서버 등급(옛 서버는 null).
+   */
+  commands: AccountCommand[];
   commands_blank_reason: string | null;
+}
+
+export interface AccountCommand {
+  kind: string;
+  risk_class: (typeof RISK_CLASSES)[number] | null;
+  allowed: boolean;
+  block: string | null;
+  blank_reason: string | null;
+  notice: string | null;
 }
 
 export interface StaleObserved {
@@ -270,7 +290,7 @@ export interface CommandsData {
   configured: boolean;
   blank_reason: string | null;
   csrf_token: string | null;
-  /** 러너 human pipe 가 받는 계좌 전부(시장마다 하나). */
+  /** 러너 human pipe 가 받는 계좌 전부. */
   pipe: { accounts: string[]; state_dir: string } | null;
   platform: {
     supervisor_live: boolean | null;
@@ -280,7 +300,7 @@ export interface CommandsData {
     runtime_blank_reason: string | null;
   } | null;
   scopes: CommandScope[];
-  /** §9-6 주문 팝업의 계좌 목록. */
+  /** 주문 계좌(모의 · 실거래) — 자동매매 스위치와 §9-6 주문 창의 계좌 목록. */
   order_accounts: OrderAccount[];
   order_accounts_blank_reason: string | null;
   recent: Receipt[];
@@ -346,6 +366,7 @@ function orderAccount(value: unknown, path: string): OrderAccount {
       const co = obj(c, p);
       return {
         kind: str(has(co, 'kind', p), `${p}.kind`),
+        risk_class: oneOfOrNull(opt(co, 'risk_class') ?? null, `${p}.risk_class`, RISK_CLASSES),
         allowed: bool(has(co, 'allowed', p), `${p}.allowed`),
         block: strOrNull(has(co, 'block', p), `${p}.block`),
         blank_reason: strOrNull(has(co, 'blank_reason', p), `${p}.blank_reason`),
@@ -361,7 +382,7 @@ function scope(value: unknown, path: string): CommandScope {
   const control = has(o, 'control', path);
   return {
     scope: oneOf(has(o, 'scope', path), `${path}.scope`, SCOPES),
-    market: oneOfOrNull(has(o, 'market', path), `${path}.market`, ['KR', 'US'] as const),
+    market: has(o, 'market', path) === null ? null : fail(`${path}.market`, 'null(플랫폼 범위)', o.market),
     account_id: strOrNull(has(o, 'account_id', path), `${path}.account_id`),
     target: target(has(o, 'target', path), `${path}.target`),
     revision: numOrNull(has(o, 'revision', path), `${path}.revision`),
@@ -600,11 +621,22 @@ export function parseReceipt(raw: unknown): ReceiptEnvelope {
   return parseEnvelope(raw, COMMAND_SCHEMA.receipt, parseReceiptData);
 }
 
-/** 범위 하나 — 시장(국장·미장) 또는 플랫폼. */
-export type ScopeKey = 'KR' | 'US' | 'PLATFORM';
+/** 범위 — 플랫폼(러너 스택 전체) 하나. 계좌 명령은 주문 계좌 줄에서(`orderAccountsOf`). */
+export type ScopeKey = 'PLATFORM';
 
 export function scopeOf(data: CommandsData, key: ScopeKey): CommandScope | null {
-  return data.scopes.find((s) => (key === 'PLATFORM' ? s.scope === 'PLATFORM' : s.scope === 'MARKET' && s.market === key)) ?? null;
+  return data.scopes.find((s) => s.scope === key) ?? null;
+}
+
+/** 시장 · 갈래로 거른 주문 계좌(서버 순서 — 모의 먼저, 그다음 실거래). */
+export function orderAccountsOf(data: CommandsData, market: 'KR' | 'US' | null, lane: Lane | null = null): OrderAccount[] {
+  return data.order_accounts.filter((o) => (market === null || o.market === market) && (lane === null || o.lane === lane));
+}
+
+/** 그 시장의 기본 주문 계좌 — 모의 계좌(정민님 2026-10-21), 없으면 첫 주문 계좌. */
+export function defaultOrderAccount(accounts: readonly OrderAccount[], market: 'KR' | 'US'): OrderAccount | null {
+  const mine = accounts.filter((o) => o.market === market);
+  return mine.find((o) => o.lane === 'PAPER') ?? mine[0] ?? null;
 }
 
 /** 새 명령 id — `desk-` + 시각 + 난수(서버 규칙: 영숫자·-·_ 13–64자). */
@@ -634,7 +666,7 @@ export function fetchReceipt(id: string): Promise<Result<ReceiptEnvelope>> {
 
 export interface CommandBody {
   command_id: string;
-  kind: CommandKind;
+  kind: CommandKind | SwitchKind;
   target: CommandTarget;
   expected_revision: number;
   reason: string;

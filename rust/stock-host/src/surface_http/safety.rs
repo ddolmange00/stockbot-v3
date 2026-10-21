@@ -14,12 +14,14 @@
 //!   ([`super::runtime::read`]: read-only, generation-checked).
 //! * **Per account, per market, per venue.** The runner keeps one control per account and an
 //!   account belongs to one market (`execution_accounts.market`); `kill.accounts[]` /
-//!   `entry.accounts[]` list each with its venue ([`RuntimeRead::venue`]: `SHADOW`, `KIS_PAPER`, …
-//!   from the account's own orders or the deployment's heartbeat, never from its name). The
-//!   headline `kill.active` / `entry.paused` is the **Shadow** accounts' (`scope: "SHADOW"`): each
-//!   market's Shadow account as [`RuntimeRead::select_account`] picks it for the runtime pages. A
-//!   KIS paper (모의투자) account in the same `runtime.sqlite` is never folded into it — it is its
-//!   own row and its own `other_venues[]` entry (and its own alert code).
+//!   `entry.accounts[]` list each with its venue ([`RuntimeRead::venue`]: `KIS_PAPER`,
+//!   `LIMITED_LIVE`, … from the account's own orders, its declaration or the deployment's
+//!   heartbeat, never from its name). The headline `kill.active` / `entry.paused` is the **order
+//!   accounts'** (`scope: "ORDER_ACCOUNTS"`): every account the deployment declares `paper`
+//!   (KIS 모의투자) or `live` (Toss) — there is no Shadow account (정민님 2026-10-21); a deployment
+//!   that declares none has each market's default account ([`RuntimeRead::select_account`]). Any
+//!   other account in the same `runtime.sqlite` (a retired Shadow account's rows) is never folded
+//!   into it — it is its own row and its own `other_venues[]` entry (and its own alert code).
 //! * **Fail-safe as the runner reads it.** An account whose control rows cannot be trusted is
 //!   `UNREADABLE`: the runner treats it as killed **and** paused (`kill_view` →
 //!   `(KillView::Unreadable, true)`, `STRATEGY.md` §8 판독불가 = ACTIVE), so it shows as such. A
@@ -32,8 +34,8 @@
 //!   side.
 //! * **Alerts.** The legacy `KILL_SWITCH_ON` / `ENTRY_PAUSED` (from the retired files) are dropped;
 //!   `KILL_SWITCH_ON:<market>` (critical) and `ENTRY_PAUSED:<market>` (info, a pause without a
-//!   kill) come from the runner's rows — `…:<market>:<venue>` for an account that is not the
-//!   market's Shadow account. A kill's onset is the row's `engaged_at_unix_s`
+//!   kill) come from the runner's rows — `…:<market>:<venue>` for an account outside the
+//!   headline's scope. A kill's onset is the row's `engaged_at_unix_s`
 //!   (`PRODUCER`); the runner stores no pause start, so a pause's onset is the control row's last
 //!   write (`CONTROL_UPDATED_AT`); an unreadable control has none (`id`, `onset` `null`).
 
@@ -50,8 +52,8 @@ use crate::legacy_import::py::rfc3339_micros;
 
 /// `kill.source` / `entry.source` when the runner's state was asked.
 pub const SOURCE: &str = "RUST_RUNTIME";
-/// `kill.scope` / `entry.scope`: the headline is the markets' Shadow accounts'.
-pub const SCOPE: &str = "SHADOW";
+/// `kill.scope` / `entry.scope`: the headline is the declared order accounts'.
+pub const SCOPE: &str = "ORDER_ACCOUNTS";
 /// `kill.source` / `entry.source` without a configured deployment.
 pub const NOT_CONFIGURED: &str = "NOT_CONFIGURED";
 /// The legacy alert codes the retired control files raised.
@@ -90,8 +92,8 @@ struct AccountControl<'a> {
     rows: Option<&'a Control>,
     /// What the stored facts say the account trades through.
     venue: Venue,
-    /// Whether it is its market's Shadow account (the headline's scope).
-    shadow: bool,
+    /// Whether it is an order account (the headline's scope).
+    order_account: bool,
 }
 
 impl AccountControl<'_> {
@@ -126,12 +128,11 @@ impl AccountControl<'_> {
     }
 
     fn label(&self) -> String {
-        let venue = match (self.shadow, self.venue.kind) {
-            (true, _) => "",
-            (false, "KIS_PAPER") => "(모의투자)",
-            (false, "SHADOW") => "(Shadow)",
-            (false, "UNKNOWN") => "(계좌 행이 없어 실행 장소 판정 안 됨)",
-            (false, _) => "(Shadow 아님)",
+        let venue = match self.venue.kind {
+            "KIS_PAPER" => "(모의투자)",
+            "LIMITED_LIVE" | "PRODUCTION_LIVE" | "LIVE_DRY_RUN" => "(실거래)",
+            "SHADOW" => "(퇴역한 Shadow 장부)",
+            _ => "(실행 장소 판정 안 됨)",
         };
         format!(
             "{} 계좌 {}{venue}",
@@ -155,7 +156,7 @@ impl AccountControl<'_> {
             "execution_mode".into(),
             json!(self.venue.execution_mode.as_deref()),
         );
-        map.insert("shadow".into(), json!(self.shadow));
+        map.insert("order_account".into(), json!(self.order_account));
         map.insert(
             "venue_blank_reason".into(),
             json!(self.venue.reason.as_deref()),
@@ -264,20 +265,24 @@ struct Controls<'a> {
     accounts: Vec<AccountControl<'a>>,
     /// Deployments whose `runtime.sqlite` this desk could not read.
     unread: Vec<String>,
-    /// Markets with accounts but no single Shadow account, and why.
-    no_shadow: Vec<String>,
+    /// Markets with accounts but no default account (a deployment that declares no order
+    /// account), and why.
+    no_default: Vec<String>,
 }
 
 impl<'a> Controls<'a> {
     fn of(read: &'a RuntimeRead) -> Controls<'a> {
         let mut accounts = Vec::new();
         let mut unread = Vec::new();
-        let mut shadow: BTreeSet<(usize, &str)> = BTreeSet::new();
-        let mut no_shadow = Vec::new();
-        for market in runtime::MARKETS {
+        let declared =
+            |id: &str| read.instruments.paper_decl(id).is_some() || read.instruments.is_live(id);
+        let any_declared = !read.instruments.paper.is_empty() || !read.instruments.live.is_empty();
+        let mut defaults: BTreeSet<(usize, &str)> = BTreeSet::new();
+        let mut no_default = Vec::new();
+        for market in runtime::MARKETS.iter().filter(|_| !any_declared) {
             match read.select_account(market, None) {
                 Ok((index, account)) => {
-                    shadow.insert((index, account.account_id.as_str()));
+                    defaults.insert((index, account.account_id.as_str()));
                 }
                 // A market none of whose accounts is open is not deployed here.
                 Err(why)
@@ -285,9 +290,9 @@ impl<'a> Controls<'a> {
                         .deployments
                         .iter()
                         .filter_map(|d| d.facts.as_ref())
-                        .any(|f| f.accounts.iter().any(|a| a.market == market)) =>
+                        .any(|f| f.accounts.iter().any(|a| a.market == *market)) =>
                 {
-                    no_shadow.push(why);
+                    no_default.push(why);
                 }
                 Err(_) => {}
             }
@@ -321,7 +326,11 @@ impl<'a> Controls<'a> {
                         ),
                     },
                 };
-                control.shadow = shadow.contains(&(index, control.account_id));
+                control.order_account = if any_declared {
+                    declared(control.account_id)
+                } else {
+                    defaults.contains(&(index, control.account_id))
+                };
                 accounts.push(control);
             }
         }
@@ -329,7 +338,7 @@ impl<'a> Controls<'a> {
             configured: read.config.configured(),
             accounts,
             unread,
-            no_shadow,
+            no_default,
         }
     }
 
@@ -343,14 +352,15 @@ impl<'a> Controls<'a> {
             .iter()
             .map(|why| format!("러너 상태 DB 를 읽지 못함 — {why}"))
             .collect();
-        reasons.extend(self.no_shadow.iter().cloned());
+        reasons.extend(self.no_default.iter().cloned());
         if self.accounts.is_empty() && self.unread.is_empty() {
             reasons.push(
                 "러너 계좌 없음 — 러너가 계좌를 연 적 없어 킬·진입 정지 행이 없음".to_string(),
             );
-        } else if self.unread.is_empty() && !self.accounts.iter().any(|a| a.shadow) {
+        } else if self.unread.is_empty() && !self.accounts.iter().any(|a| a.order_account) {
             reasons.push(
-                "Shadow 계좌 없음 — 이 화면의 킬·진입 정지 기준 계좌를 정할 수 없음".to_string(),
+                "주문 계좌(모의 · 실거래) 없음 — 이 화면의 킬·진입 정지 기준 계좌를 정할 수 없음"
+                    .to_string(),
             );
         }
         (!reasons.is_empty()).then(|| reasons.join(" · "))
@@ -364,10 +374,10 @@ impl<'a> Controls<'a> {
         }
     }
 
-    /// The non-Shadow accounts by venue: `[{venue_kind, <flag>, account_ids}]`.
+    /// The accounts outside the headline's scope by venue: `[{venue_kind, <flag>, account_ids}]`.
     fn other_venues(&self, flag: &str, on: impl Fn(&AccountControl<'_>) -> bool) -> Value {
         let mut venues: Vec<(&str, bool, Vec<&str>)> = Vec::new();
-        for account in self.accounts.iter().filter(|a| !a.shadow) {
+        for account in self.accounts.iter().filter(|a| !a.order_account) {
             match venues
                 .iter_mut()
                 .find(|(kind, _, _)| *kind == account.venue.kind)
@@ -391,7 +401,7 @@ impl<'a> Controls<'a> {
         let killed: Vec<&AccountControl<'_>> = self
             .accounts
             .iter()
-            .filter(|a| a.shadow && a.killed())
+            .filter(|a| a.order_account && a.killed())
             .collect();
         let unknown = self.unknown();
         let active = if !killed.is_empty() {
@@ -436,7 +446,7 @@ impl<'a> Controls<'a> {
         let paused: Vec<&AccountControl<'_>> = self
             .accounts
             .iter()
-            .filter(|a| a.shadow && a.paused())
+            .filter(|a| a.order_account && a.paused())
             .collect();
         let unknown = self.unknown();
         let value = if !paused.is_empty() {
@@ -479,7 +489,7 @@ impl<'a> Controls<'a> {
     fn alerts(&self) -> Vec<Value> {
         let mut out = Vec::new();
         for account in &self.accounts {
-            let market = match (account.market.unwrap_or("UNKNOWN"), account.shadow) {
+            let market = match (account.market.unwrap_or("UNKNOWN"), account.order_account) {
                 (market, true) => market.to_string(),
                 (market, false) => format!("{market}:{}", account.venue.kind),
             };
@@ -572,7 +582,7 @@ fn account_controls<'a>(dir: &str, facts: &'a RuntimeFacts) -> Vec<AccountContro
                     source: None,
                     reason: None,
                 },
-                shadow: false,
+                order_account: false,
             })
         })
         .collect()
@@ -588,7 +598,7 @@ fn heartbeats(read: &RuntimeRead) -> Vec<Value> {
             match deployment.facts.as_ref() {
                 Some(facts) => {
                     let mut beat = display::heartbeat_json(&dir, facts.heartbeat.as_ref(), now_ns);
-                    // The venue the heartbeat's execution mode names (a PAPER boot is not Shadow).
+                    // The venue the heartbeat's execution mode names.
                     if let Value::Object(map) = &mut beat {
                         map.insert(
                             "venue_kind".into(),

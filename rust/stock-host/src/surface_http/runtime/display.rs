@@ -95,7 +95,7 @@ impl<'a> Display<'a> {
         };
         match facts.published_at_ns {
             None => Some(
-                "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)"
+                "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)"
                     .to_string(),
             ),
             Some(at) if self.now_ns.saturating_sub(at) > PUBLICATION_STALE_AFTER_NS => {
@@ -432,7 +432,7 @@ pub fn heartbeat_json(state_dir: &str, heartbeat: Option<&Heartbeat>, now_ns: i6
             "state_dir": state_dir, "writer": null, "pid": null, "sequence": null,
             "execution_mode": null, "phase": null, "sent_at": null, "age_sec": null,
             "status": "MISSING",
-            "blank_reason": "runtime_heartbeat 행 없음 — Shadow 러너가 이 폴더에서 기동된 적 없음",
+            "blank_reason": "runtime_heartbeat 행 없음 — 러너가 이 폴더에서 기동된 적 없음",
         }),
         Some(h) => {
             let age = now_ns.saturating_sub(h.sent_at_ns);

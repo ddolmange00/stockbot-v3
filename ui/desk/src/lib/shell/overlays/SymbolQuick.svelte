@@ -150,7 +150,7 @@
     {/if}
     <p class="row">
       <span>열린 후보 {d.bot.open_count ?? '—'}</span>
-      <span>Shadow 보유 {d.bot.positions.length ? `${d.bot.positions.length}건` : '없음 — 0건'}</span>
+      <span>러너 보유 {d.bot.positions.length ? `${d.bot.positions.length}건` : '없음 — 0건'}</span>
     </p>
     {#if d.bot.latest_no_trade}
       {@const n = d.bot.latest_no_trade}

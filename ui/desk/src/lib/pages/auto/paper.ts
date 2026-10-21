@@ -6,8 +6,8 @@
  * `venue_kind`(실행 모드 저장값에서 정함) 그대로이고, 이름 모양으로 추측하지 않는다. 브로커 쪽 값(주문가능현금 · 브로커 주문번호 ·
  * 브로커에만 있는 주문 · 장부 불일치)은 서버가 자리를 선언하고 값이 없으면 `null` + `gaps[]` 사유를 보낸다 — 화면은 그 줄만 그린다.
  *
- * 2단계(DESK2): 모의 venue 상태 · 브로커 현금 · 확인 필요 주문 · 대사 불일치 · 대회 수상 조건은 `ui.runtime_paper.v1`, Shadow 대
- * 모의 비교는 `ui.runtime_venue_compare.v1` — 둘 다 서버가 계산하고 화면은 표기만 한다(아래 절).
+ * 2단계(DESK2): 모의 venue 상태 · 브로커 현금 · 확인 필요 주문 · 대사 불일치 · 대회 수상 조건은 `ui.runtime_paper.v1` — 서버가
+ * 계산하고 화면은 표기만 한다(아래 절).
  */
 import { boolOrNull, fail, has, list, num, obj, oneOf, opt, parseEnvelope, str, strOrNull, timeOrNull, type Envelope, type Obj } from '../../data/guard';
 import { decimal, decimalOrNull, parseRuntimeAccount, type RuntimeAccountEnvelope, type RuntimeMarket } from '../../data/runtime';
@@ -27,7 +27,7 @@ export interface VenueAccount {
   blank_reason: string | null;
 }
 
-/** 브로커 쪽 값의 자리(`broker`) — 모의·실계좌만, Shadow 장부는 `null`. */
+/** 브로커 쪽 값의 자리(`broker`) — 모의·실계좌만, 러너 가상 장부(퇴역한 Shadow 장부 행)는 `null`. */
 export interface BrokerBlock {
   broker_cash: string | null;
   broker_cash_as_of: string | null;
@@ -93,7 +93,7 @@ export function parsePaperBook(raw: unknown): PaperBook {
   return { env, selection: parseSelection(raw, env.data.market) };
 }
 
-/** 시장 계좌 목록 응답(기본 = 그 시장 Shadow 계좌의 모델) — 목록만 쓴다. */
+/** 시장 계좌 목록 응답(기본 = 그 시장 기본(모의) 계좌의 모델) — 목록만 쓴다. */
 export function parseAccountList(raw: unknown): AccountSelection {
   const env = parseRuntimeAccount(raw);
   return parseSelection(raw, env.data.market);
@@ -138,13 +138,12 @@ export function accountKey(a: Pick<VenueAccount, 'market' | 'account_id'>): stri
 }
 
 
-// ─────────────── ui.runtime_paper.v1 · ui.runtime_venue_compare.v1 (DESK2, 요청 때 읽음) ───────────────
+// ─────────────── ui.runtime_paper.v1 (DESK2, 요청 때 읽음) ───────────────
 //
-// 모의 계좌 하나의 execd 모의 venue 상태 · 브로커 현금 · 확인 필요 주문 · 대사 불일치 · 대회 수상 조건, 그리고 같은 시장 Shadow
-// 계좌와의 비교. 수치(누계 · 일수 · 종목수 · 횟수 · 진행 bp · 수익률 · 차이)는 전부 서버 값이다 — 이 파일은 읽고 표기만 한다.
+// 모의 계좌 하나의 execd 모의 venue 상태 · 브로커 현금 · 확인 필요 주문 · 대사 불일치 · 대회 수상 조건. 수치(누계 · 일수 · 종목수 ·
+// 횟수 · 진행 bp · 수익률)는 전부 서버 값이다 — 이 파일은 읽고 표기만 한다.
 
 export const PAPER_SCHEMA = 'ui.runtime_paper.v1';
-export const COMPARE_SCHEMA = 'ui.runtime_venue_compare.v1';
 
 export interface PaperGap {
   field: string;
@@ -298,66 +297,6 @@ export interface PaperData {
   contest: Contest | null;
   contest_blank_reason: string | null;
   gaps: PaperGap[];
-}
-
-export interface CompareSide {
-  account_id: string;
-  venue_kind: string;
-  currency: string;
-  opening: string;
-  nav: { value: string | null; status: string | null; published_at: string | null; blank_reason: string | null };
-  cash: { value: string; reserved: string; as_of: string | null; blank_reason: string | null };
-  holdings_count: number;
-  fills_today: { fills: number | null; orders: number | null; blank_reason: string | null };
-}
-
-export interface Diff {
-  value: string | number | null;
-  blank_reason: string | null;
-}
-
-export interface HoldingCompare {
-  instrument_id: string;
-  symbol: string | null;
-  name: string | null;
-  paper_qty: string | null;
-  shadow_qty: string | null;
-  presence: string;
-  qty_diff: string | null;
-}
-
-export interface EntrySide {
-  vwap: string | null;
-  qty: string;
-  fills: number;
-  first_at: string | null;
-}
-
-export interface EntryCompare {
-  scenario_id: string;
-  instrument_id: string;
-  symbol: string | null;
-  name: string | null;
-  paper: EntrySide;
-  shadow: EntrySide;
-  price_diff: string | null;
-  price_diff_bp: number | null;
-}
-
-export interface CompareData {
-  market: RuntimeMarket;
-  account_id: string;
-  today: string | null;
-  paper: CompareSide;
-  shadow: CompareSide | null;
-  shadow_blank_reason: string | null;
-  nav_diff: Diff | null;
-  cash_diff: Diff | null;
-  holdings: HoldingCompare[] | null;
-  fills_today_diff: Diff | null;
-  entries: EntryCompare[] | null;
-  entries_blank_reason: string | null;
-  definition: { diff: string; entries: string; nav: string };
 }
 
 const MARKET_CODES = ['KR', 'US'] as const;
@@ -611,128 +550,9 @@ export function parsePaperModel(raw: unknown): PaperEnvelope {
   return parseEnvelope(raw, PAPER_SCHEMA, parsePaperData);
 }
 
-function parseSide(value: unknown, path: string): CompareSide {
-  const o = obj(value, path);
-  const np = `${path}.nav`;
-  const nav = obj(has(o, 'nav', path), np);
-  const cp = `${path}.cash`;
-  const cash = obj(has(o, 'cash', path), cp);
-  const fp = `${path}.fills_today`;
-  const ft = obj(has(o, 'fills_today', path), fp);
-  return {
-    account_id: str(has(o, 'account_id', path), `${path}.account_id`),
-    venue_kind: str(has(o, 'venue_kind', path), `${path}.venue_kind`),
-    currency: str(has(o, 'currency', path), `${path}.currency`),
-    opening: decimal(has(o, 'opening', path), `${path}.opening`),
-    nav: {
-      value: decimalOrNull(has(nav, 'value', np), `${np}.value`),
-      status: strOrNull(has(nav, 'status', np), `${np}.status`),
-      published_at: timeOrNull(has(nav, 'published_at', np), `${np}.published_at`),
-      blank_reason: strOrNull(has(nav, 'blank_reason', np), `${np}.blank_reason`),
-    },
-    cash: {
-      value: decimal(has(cash, 'value', cp), `${cp}.value`),
-      reserved: decimal(has(cash, 'reserved', cp), `${cp}.reserved`),
-      as_of: timeOrNull(has(cash, 'as_of', cp), `${cp}.as_of`),
-      blank_reason: strOrNull(has(cash, 'blank_reason', cp), `${cp}.blank_reason`),
-    },
-    holdings_count: intOf(has(o, 'holdings_count', path), `${path}.holdings_count`),
-    fills_today: {
-      fills: intOrNullOf(has(ft, 'fills', fp), `${fp}.fills`),
-      orders: intOrNullOf(has(ft, 'orders', fp), `${fp}.orders`),
-      blank_reason: strOrNull(has(ft, 'blank_reason', fp), `${fp}.blank_reason`),
-    },
-  };
-}
-
-function parseDiff(value: unknown, path: string): Diff | null {
-  if (value === null) return null;
-  const o = obj(value, path);
-  return {
-    value: conditionValue(has(o, 'value', path), `${path}.value`),
-    blank_reason: strOrNull(has(o, 'blank_reason', path), `${path}.blank_reason`),
-  };
-}
-
-function parseEntrySide(value: unknown, path: string): EntrySide {
-  const o = obj(value, path);
-  return {
-    vwap: decimalOrNull(has(o, 'vwap', path), `${path}.vwap`),
-    qty: decimal(has(o, 'qty', path), `${path}.qty`),
-    fills: intOf(has(o, 'fills', path), `${path}.fills`),
-    first_at: timeOrNull(has(o, 'first_at', path), `${path}.first_at`),
-  };
-}
-
-function parseHoldingCompare(value: unknown, path: string): HoldingCompare {
-  const o = obj(value, path);
-  return {
-    instrument_id: str(has(o, 'instrument_id', path), `${path}.instrument_id`),
-    symbol: strOrNull(has(o, 'symbol', path), `${path}.symbol`),
-    name: strOrNull(has(o, 'name', path), `${path}.name`),
-    paper_qty: decimalOrNull(has(o, 'paper_qty', path), `${path}.paper_qty`),
-    shadow_qty: decimalOrNull(has(o, 'shadow_qty', path), `${path}.shadow_qty`),
-    presence: str(has(o, 'presence', path), `${path}.presence`),
-    qty_diff: decimalOrNull(has(o, 'qty_diff', path), `${path}.qty_diff`),
-  };
-}
-
-function parseEntryCompare(value: unknown, path: string): EntryCompare {
-  const o = obj(value, path);
-  return {
-    scenario_id: str(has(o, 'scenario_id', path), `${path}.scenario_id`),
-    instrument_id: str(has(o, 'instrument_id', path), `${path}.instrument_id`),
-    symbol: strOrNull(has(o, 'symbol', path), `${path}.symbol`),
-    name: strOrNull(has(o, 'name', path), `${path}.name`),
-    paper: parseEntrySide(has(o, 'paper', path), `${path}.paper`),
-    shadow: parseEntrySide(has(o, 'shadow', path), `${path}.shadow`),
-    price_diff: decimalOrNull(has(o, 'price_diff', path), `${path}.price_diff`),
-    price_diff_bp: intOrNullOf(has(o, 'price_diff_bp', path), `${path}.price_diff_bp`),
-  };
-}
-
-function parseCompareData(value: unknown, path: string): CompareData {
-  const o = obj(value, path);
-  const shadow = has(o, 'shadow', path);
-  const holdings = has(o, 'holdings', path);
-  const entries = has(o, 'entries', path);
-  const dp = `${path}.definition`;
-  const def = obj(has(o, 'definition', path), dp);
-  return {
-    market: oneOf(has(o, 'market', path), `${path}.market`, MARKET_CODES),
-    account_id: str(has(o, 'account_id', path), `${path}.account_id`),
-    today: strOrNull(has(o, 'today', path), `${path}.today`),
-    paper: parseSide(has(o, 'paper', path), `${path}.paper`),
-    shadow: shadow === null ? null : parseSide(shadow, `${path}.shadow`),
-    shadow_blank_reason: strOrNull(has(o, 'shadow_blank_reason', path), `${path}.shadow_blank_reason`),
-    nav_diff: parseDiff(has(o, 'nav_diff', path), `${path}.nav_diff`),
-    cash_diff: parseDiff(has(o, 'cash_diff', path), `${path}.cash_diff`),
-    holdings: holdings === null ? null : list(holdings, `${path}.holdings`, parseHoldingCompare),
-    fills_today_diff: parseDiff(has(o, 'fills_today_diff', path), `${path}.fills_today_diff`),
-    entries: entries === null ? null : list(entries, `${path}.entries`, parseEntryCompare),
-    entries_blank_reason: strOrNull(has(o, 'entries_blank_reason', path), `${path}.entries_blank_reason`),
-    definition: {
-      diff: str(has(def, 'diff', dp), `${dp}.diff`),
-      entries: str(has(def, 'entries', dp), `${dp}.entries`),
-      nav: str(has(def, 'nav', dp), `${dp}.nav`),
-    },
-  };
-}
-
-export type CompareEnvelope = Envelope<typeof COMPARE_SCHEMA, CompareData>;
-
-export function parseCompareModel(raw: unknown): CompareEnvelope {
-  return parseEnvelope(raw, COMPARE_SCHEMA, parseCompareData);
-}
-
 /** `ui.runtime_paper.v1` 주소(계좌 필수). */
 export function paperPath(market: RuntimeMarket, account: string): string {
   return `/api/v1/runtime/paper?${new URLSearchParams({ market, account })}`;
-}
-
-/** `ui.runtime_venue_compare.v1` 주소(모의 계좌 필수). */
-export function comparePath(market: RuntimeMarket, account: string): string {
-  return `/api/v1/runtime/venue-compare?${new URLSearchParams({ market, account })}`;
 }
 
 /** 수상 조건 네 줄 — 이름과 서버 몫의 순서(배치만). */

@@ -564,72 +564,72 @@
       },
       {
         "field": "eod_review",
-        "reason": "legacy `/api/eod_review` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
+        "reason": "legacy `/api/eod_review` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
         "zone": "R1"
       },
       {
         "field": "weekly_review",
-        "reason": "legacy `/api/weekly_review` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
+        "reason": "legacy `/api/weekly_review` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
         "zone": "R1"
       },
       {
         "field": "candidate_grade_forward",
-        "reason": "legacy `/api/candidate_grade_forward` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
+        "reason": "legacy `/api/candidate_grade_forward` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
         "zone": "R2"
       },
       {
         "field": "direction_grade",
-        "reason": "legacy `/api/direction_grade` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
+        "reason": "legacy `/api/direction_grade` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
         "zone": "R2"
       },
       {
         "field": "event_window_cohort",
-        "reason": "legacy `/api/event_window_cohort` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
+        "reason": "legacy `/api/event_window_cohort` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
         "zone": "R2"
       },
       {
         "field": "setup_tables",
-        "reason": "legacy `/api/shadow_perf` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
+        "reason": "legacy `/api/shadow_perf` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
         "zone": "R2"
       },
       {
         "field": "llm_comparison",
-        "reason": "legacy `/api/cohort` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
+        "reason": "legacy `/api/cohort` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
         "zone": "R2"
       },
       {
         "field": "deterministic_baseline",
-        "reason": "legacy `/api/cohort` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
+        "reason": "legacy `/api/cohort` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
         "zone": "R2"
       },
       {
         "field": "adoption_hit_series",
-        "reason": "legacy `/api/shadow` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
+        "reason": "legacy `/api/shadow` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
         "zone": "R2"
       },
       {
         "field": "external_signal_scorecard",
-        "reason": "legacy `signal_scorecard` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
+        "reason": "legacy `signal_scorecard` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
         "zone": "R2"
       },
       {
         "field": "holding_narrative_coverage",
-        "reason": "legacy `/api/position_narrative` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
+        "reason": "legacy `/api/position_narrative` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
         "zone": "R2"
       },
       {
         "field": "improvement",
-        "reason": "legacy `/api/improvement` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
+        "reason": "legacy `/api/improvement` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
         "zone": "R3"
       },
       {
         "field": "strategy_proposals",
-        "reason": "legacy `/api/strategy_proposals` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
+        "reason": "legacy `/api/strategy_proposals` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
         "zone": "R3"
       },
       {
         "field": "live_session_audit",
-        "reason": "legacy `/api/live_session_audit` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
+        "reason": "legacy `/api/live_session_audit` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
         "zone": "R4"
       }
     ],
@@ -843,12 +843,6 @@
       "total_count": 2,
       "truncated": false
     },
-    "shadow_results": {
-      "rows": [],
-      "total_count": 0,
-      "truncated": false
-    },
-    "shadow_results_blank_reason": null,
     "trials": {
       "rows": [
         {

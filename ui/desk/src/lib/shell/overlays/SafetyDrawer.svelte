@@ -2,8 +2,8 @@
   /**
    * 운용 상태 드로어(P-10) — ui.safety.v1(셸) + 시장 세션 ui.market_session.v1(거래소 달력, 셸) + §16 ui.runtime_health.v1(Rust 러너 ·
    * execd · 감독기 · 시계 · 임대). 진입 정지 · KILL · 러너 heartbeat 는 러너 runtime.sqlite 원천(서버 safety::apply_runtime) — 계좌별 줄을 그대로.
-   * 드로어가 열려 있는 동안 러너 원천 시스템 주제를 요구한다. 운영 명령 = §22 CommandBar(국장 · 미장 · 플랫폼, 누르면 P-11)
-   * + 명령 기록(이 세션의 영수증 + 서버 원장 최신 20).
+   * 드로어가 열려 있는 동안 러너 원천 시스템 주제를 요구한다. 명령 = 주문 계좌(모의 · 실거래)마다 자동매매 스위치(AutoSwitch, 정민님
+   * 2026-10-21) + 플랫폼 CommandBar(종료 절차 · 정지, 누르면 P-11) + 명령 기록(이 세션의 영수증 + 서버 원장 최신 20).
    */
   import { orderCapabilityNote } from '../orderCapability';
   import { NO_REASON, reasonText } from '../../blank';
@@ -18,18 +18,20 @@
   import Drawer from '../Drawer.svelte';
   import type { OverlayEntry } from '../overlay.svelte';
   import { commandDesk } from '../../data/commands.svelte';
-  import type { Receipt, ScopeKey } from '../../data/commands';
+  import type { Receipt } from '../../data/commands';
+  import AutoSwitch from '../AutoSwitch.svelte';
   import CommandBar from '../CommandBar.svelte';
   import CommandReceipt from '../CommandReceipt.svelte';
   import { sessionRow } from '../../data/marketSession';
   import { describeError } from '../../data/protocol';
   import { sessionLine } from '../session';
 
-  const COMMAND_SCOPES: { scope: ScopeKey; word: string }[] = [
-    { scope: 'KR', word: '국장' },
-    { scope: 'US', word: '미장' },
-    { scope: 'PLATFORM', word: '플랫폼(러너 스택 전체)' },
-  ];
+  $effect(() => commandDesk.demand('p10-switches'));
+  const cmdData = $derived(
+    commandDesk.state.kind === 'ready' ? commandDesk.state.env.data : commandDesk.state.kind === 'error' ? (commandDesk.state.env?.data ?? null) : null,
+  );
+  /** 주문 계좌(서버 순서 — 모의 먼저, 그다음 실거래) — 계좌마다 자동매매 스위치 하나. */
+  const switchIds = $derived(cmdData?.order_accounts.map((o) => o.account_id) ?? []);
 
   /** 이 세션의 영수증(서버 기록에 아직 없는 것) + 서버 원장 기록(human.sqlite 최신 20). */
   const history = $derived.by((): Receipt[] => {
@@ -60,17 +62,24 @@
   }
 
   const MARKET_WORD: Record<string, string> = { KR: '국장', US: '미장' };
-  /** 실행 장소 말(서버 venue_kind) — Shadow 계좌는 붙이지 않는다. */
-  const VENUE_WORD: Record<string, string> = { SHADOW: 'Shadow', KIS_PAPER: '모의투자', UNKNOWN: '실행 장소 미확인' };
+  /** 실행 장소 말(서버 venue_kind) — 주문 계좌는 붙이지 않는다. */
+  const VENUE_WORD: Record<string, string> = {
+    SHADOW: '퇴역한 Shadow 장부',
+    KIS_PAPER: '모의투자',
+    LIMITED_LIVE: '실거래',
+    PRODUCTION_LIVE: '실거래',
+    LIVE_DRY_RUN: '실거래 시험',
+    UNKNOWN: '실행 장소 미확인',
+  };
   function venueWord(kind: string | null): string {
     return kind === null ? '장소 값 없음' : (VENUE_WORD[kind] ?? kind);
   }
-  function accountLabel(a: { market: string | null; account_id: string; shadow: boolean | null; venue_kind: string | null }): string {
-    const venue = a.shadow === false ? `(${venueWord(a.venue_kind)})` : '';
+  function accountLabel(a: { market: string | null; account_id: string; order_account: boolean | null; venue_kind: string | null }): string {
+    const venue = a.order_account === false ? `(${venueWord(a.venue_kind)})` : '';
     return `${a.market ? (MARKET_WORD[a.market] ?? a.market) : '시장 값 없음'} ${a.account_id}${venue}`;
   }
   function scopeWord(scope: string | null): string {
-    return scope === 'SHADOW' ? 'Shadow 계좌 기준 ' : '';
+    return scope === 'ORDER_ACCOUNTS' ? '주문 계좌 기준 ' : '';
   }
 </script>
 
@@ -212,11 +221,16 @@
     </dl>
   {/if}
 
-  <h3 class="rt-h">명령</h3>
-  {#each COMMAND_SCOPES as c (c.scope)}
-    <h4 class="cmd-h">{c.word}</h4>
-    <CommandBar scope={c.scope} owner="p10-{c.scope}" />
+  <h3 class="rt-h">자동매매</h3>
+  {#each switchIds as id (id)}
+    <AutoSwitch accountId={id} showMarket />
+  {:else}
+    {#if cmdData}<p class="blank">주문 계좌 없음 — {cmdData.order_accounts_blank_reason ?? '배포가 모의 · 실거래 계좌를 선언하지 않음'}</p>{/if}
   {/each}
+
+  <h3 class="rt-h">명령</h3>
+  <h4 class="cmd-h">플랫폼(러너 스택 전체)</h4>
+  <CommandBar scope="PLATFORM" owner="p10-PLATFORM" />
 
   <h3 class="rt-h">명령 기록</h3>
   {#if commandDesk.state.kind === 'ready' && commandDesk.state.env.data.reason_log && (commandDesk.state.env.data.reason_log.status === 'DEFECTS' || commandDesk.state.env.data.reason_log.status === 'UNREADABLE')}

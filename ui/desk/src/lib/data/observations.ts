@@ -1,5 +1,5 @@
 /**
- * `ui.runtime_observations.v1` — Rust Shadow 러너가 틱마다 보지만 커밋에는 남기지 않는 값(정합 4 — 유니버스 제외 · 추가 매수 차단 ·
+ * `ui.runtime_observations.v1` — Rust 러너가 틱마다 보지만 커밋에는 남기지 않는 값(정합 4 — 유니버스 제외 · 추가 매수 차단 ·
  * 에스컬레이션 · 주목 구간 · 건너뛴 초안 · 모의 계좌 메모 · 국장 하한 · 생산자 거부)의 타입과 런타임 가드.
  * 생산자 = `stock-surface` `GET /api/v1/runtime/observations?market=KR|US[&days=N]`(요청 때 판독 — `surface_http/runtime/observations.rs`,
  * 기록 = 러너 `runner_observations.v1` Arrow IPC 스트림, `runner_observations.rs`).

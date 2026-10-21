@@ -2,7 +2,7 @@
   /**
    * G 보유 — 세션 요약 옆(2026-09-27 대표님 "봇 칸 빼고 … 보유 종목과 보유 포지션 손익 금액": 국장 탭 = 국장, 미장 탭 = 미장,
    * 통합 = 국장 · 미장 · 전체). 봇 상태는 상단 바(모드 배지·경보)와 자동매매가 정본이라 여기서 되풀이하지 않는다.
-   * 원천 = 러너 `ui.runtime_auto.v1`(Shadow 장부 — 브로커 계좌 아님). 값은 holdings.ts 가 옮긴 서버 값 그대로: 평가 손익이
+   * 원천 = 러너 `ui.runtime_auto.v1`(시장 기본(모의) 계좌의 러너 장부 — 브로커 원장 아님). 값은 holdings.ts 가 옮긴 서버 값 그대로: 평가 손익이
    * 없으면 0 이 아니라 빈 원 표지 + 사유(러너 `valuation.blank_reason`), 보유 0 건은 "보유 없음". 전체는 표시용 환산(원/달러 = 지수 테이프).
    * 종목 → P-01, 칸 머리 "포트폴리오 →".
    * 보유 일정(STR-9) = 러너 `ui.runtime_holding_events.v1`(요청 때 읽음 — 오늘 실적·다가오는 실적일·거래정지·관리종목 표지를 종목 옆에,
@@ -40,7 +40,7 @@
     const shown = markets.map((m) => views[m]);
     if (shown.every((v) => v === null)) return zoneMeta(ZONES[ID]);
     const notReady = markets.filter((m) => views[m] && !views[m]!.source.ready);
-    const text = 'Shadow 장부 · 주문 없음';
+    const text = '모의 계좌 러너 장부';
     if (!notReady.length) return { tone: 'ok', text, tip: `${text} — 러너 원천` };
     const why = notReady.map((m) => `${NAME[m]}: ${views[m]!.source.reason}`).join(' · ');
     return { tone: 'warn', text, tip: `러너 원천 준비 안 됨 — ${why}` };
