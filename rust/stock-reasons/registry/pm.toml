@@ -679,6 +679,15 @@ measure = ["pm_events"]
 args = { detail = "text?" }
 
 [[reason]]
+code = "PM_RAISE_THROUGH_LADDER_LEG"
+ko = "손절 올림 보류 — 아직 수익 전이고 대기 중인 분할 매수 위로 올라감"
+detail = "평단 + 왕복 비용 위로 올라가기 전에는 걸어 둔 분할 매수 가격 이상으로 손절을 올리지 않는다. 다음 판단에서 다시 본다"
+kind = "record"
+severity = "info"
+measure = ["pm_events"]
+args = { detail = "text?" }
+
+[[reason]]
 code = "PM_BREAKEVEN_DAY_STRUCTURE"
 ko = "단타 빠른 본절 — 트레일 봉의 확정 저점이 평단 + 왕복 비용 위라 손절을 그 선으로"
 kind = "decision"
