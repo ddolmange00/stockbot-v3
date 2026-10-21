@@ -5853,11 +5853,18 @@ mod paper_audit {
         let (mut rig, io, mut driver) = acked("paper-gap", "0000032342", Some("00950"));
         rig.tick(&mut driver, sec(6));
         assert!(driver.paper_status(rig.now())[0].new_risk_ready);
-        // The channel reconnects at sec(10): what filled before was not heard.
+        // The channel breaks at sec(10) while it stays connected — a notice
+        // line that would not decode (2026-10-21): what filled before was
+        // not heard.
         {
             let mut state = io.state();
             state.status.continuous_since_ns = Some(sec(10));
-            state.status.sessions = 2;
+            state.status.undecodable = 1;
+            state.status.last_break = Some(Stamped {
+                value: "an undecodable notice line: notice: 23 fields for 1 record(s) of 26"
+                    .to_string(),
+                at_ns: sec(10),
+            });
         }
         rig.tick(&mut driver, sec(11));
         let status = driver.paper_status(rig.now()).remove(0);
@@ -5869,6 +5876,14 @@ mod paper_audit {
                     .any(|reason| reason.contains("notice channel")),
             "{status:?}"
         );
+        // The status names the break's cause, its instant and the counts.
+        let expected = format!(
+            "a break in the notice channel (last break at {}: an undecodable notice line: \
+             notice: 23 fields for 1 record(s) of 26; 1 undecodable and 0 foreign notice \
+             line(s), 1 session(s) so far): working orders await their daily-order rows",
+            sec(10)
+        );
+        assert!(status.degraded.contains(&expected), "{status:?}");
         assert!(!io.state().ccld_requests.is_empty());
         // The broker's row: 4 filled in the gap.
         rows_at(&io, sec(11) + 1, vec![row("0000032342", "4", &[])]);

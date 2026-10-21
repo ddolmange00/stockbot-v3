@@ -685,6 +685,25 @@ const fn working_at_broker(state: OrderState) -> bool {
     )
 }
 
+/// The notice channel's account of its continuity, for the venue's status:
+/// the last break's cause and instant ([`NoticeStatus::last_break`]) and the
+/// session's counts — undecodable lines, other accounts' notices dropped,
+/// sessions accepted. Fixed reasons and numbers only, never frame content.
+fn notice_break_detail(notices: &NoticeStatus) -> String {
+    let last = notices.last_break.as_ref().map_or_else(
+        || {
+            "no break of the channel recorded: its first connection, or a notice the venue \
+             could not take"
+                .to_string()
+        },
+        |broke| format!("last break at {}: {}", broke.at_ns, broke.value),
+    );
+    format!(
+        "{last}; {} undecodable and {} foreign notice line(s), {} session(s) so far",
+        notices.undecodable, notices.foreign, notices.sessions
+    )
+}
+
 /// `ODNO` with its leading zeros dropped: the order answer pads to ten digits,
 /// and whether the notice's `ODER_NO` does is `[U]`.
 fn odno_key(odno: &str) -> String {
@@ -2760,10 +2779,14 @@ impl KisPaperVenue {
             degraded.push(format!("contest list NOT_READY: {reason}"));
         }
         if self.gap_pending() {
-            degraded.push(
-                "a break in the notice channel: working orders await their daily-order rows"
-                    .to_string(),
-            );
+            // Said with the channel's own account of its last break, so the
+            // status line (logged on every change) names what broke it — on
+            // 2026-10-21 a break while connected said nothing more than this
+            // sentence, and the reason was gone by the next reconnect.
+            degraded.push(format!(
+                "a break in the notice channel ({}): working orders await their daily-order rows",
+                notice_break_detail(&notices)
+            ));
         }
         // Sends off is the first boot's alone: a broker balance holding
         // anything while they are off is held by nothing that could protect it

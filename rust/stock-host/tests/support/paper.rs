@@ -82,6 +82,7 @@ impl FakeIo {
             undecodable: 0,
             foreign: 0,
             last_error: None,
+            last_break: None,
             refused: None,
         };
     }
