@@ -346,11 +346,25 @@ impl DurableExecution {
             Wire::Intent { handoff } => format!("intent:{}", handoff.order.intent_id()),
             Wire::ExecutionUpdate { update } => format!("event:{}", update.event_id),
             Wire::ExecutionTruth { observation } => format!("truth:{}", observation.observation_id),
-            // Every observation is renewed at most once, so the first entry's
-            // name names the frame.
+            // The first entry's name and a digest of every entry: one answer can
+            // lead two frames. A KIS paper answer is named by its balance
+            // answer's instant (`reconcile_paper`), so a pair answered again
+            // before the next balance repeats one observation and is renewed
+            // again; named by its first entry alone, the next frame it led took
+            // the last one's receipt with another body, and execd fenced
+            // DURABLE_STATE_FAILED about once a minute in the KR session
+            // (2026-10-20 10:37, 12:04–12:19; 2026-10-21 11:08–11:23) until
+            // stockctl's restart budget took the stack down. The same frame
+            // replayed is the same name.
             Wire::ExecutionTruthRenewal { renewal } => {
                 chain::validate_renewal(renewal)?;
-                format!("renewal:{}", renewal.entries[0].observation_id)
+                let entries = serde_json::to_vec(&renewal.entries)?;
+                let digest = <sha2::Sha256 as sha2::Digest>::digest(&entries);
+                format!(
+                    "renewal:{}:{}",
+                    renewal.entries[0].observation_id,
+                    hex::encode(&digest[..8])
+                )
             }
             Wire::HumanHandoff { handoff } => format!("human:{}", handoff.command_id()),
             // One identity per attempt: a replayed frame is the same attempt, and

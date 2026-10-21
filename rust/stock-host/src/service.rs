@@ -385,12 +385,19 @@ struct LiveLink {
 }
 
 /// A storage error's kind for the log: the variant's name, and for SQLite its own message (the
-/// engine's words — "database is locked", a constraint's name — never a field value).
+/// engine's words — "database is locked", a constraint's name — never a field value). An
+/// `InvalidField` names its field and the check's reason (the code's own labels): 2026-10-20 and
+/// 10-21 the bare "InvalidField" left the failing check unnamed for two sessions.
 fn durable_error_kind(error: &DomainError) -> String {
     match error {
         DomainError::Sqlite(message) => {
             format!("Sqlite: {}", message.chars().take(160).collect::<String>())
         }
+        DomainError::InvalidField { field, reason } => format!(
+            "InvalidField: {}: {}",
+            field.chars().take(80).collect::<String>(),
+            reason.chars().take(160).collect::<String>()
+        ),
         other => {
             let debug = format!("{other:?}");
             debug.split(['(', '{', ' ']).next().unwrap_or("").to_owned()
