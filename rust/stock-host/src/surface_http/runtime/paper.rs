@@ -226,6 +226,12 @@ fn notional(qty: (i64, i64), price: (i64, i64)) -> Option<Exact> {
     ))
 }
 
+fn money_of(value: &Value) -> Option<Exact> {
+    let raw = value.get("raw")?.as_i64()?;
+    let scale = u8::try_from(value.get("scale")?.as_u64()?).ok()?;
+    Some(Exact::of(i128::from(raw), scale))
+}
+
 // ── award conditions ────────────────────────────────────────────────────────
 
 /// One broker fill as the contest counts it (`execution.sqlite fills`).
