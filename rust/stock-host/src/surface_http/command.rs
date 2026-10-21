@@ -632,12 +632,12 @@ impl TailnetOperator {
     pub fn new(login: &str, tailscaled_exe: Option<&str>) -> Result<TailnetOperator, String> {
         let login = login.trim();
         let plain = !login.is_empty()
-            && login.len() <= 200
+            && login.len() <= 128
             && login.contains('@')
             && login.bytes().all(|b| b.is_ascii_graphic());
         if !plain {
             return Err(format!(
-                "--tailnet-operator {login}: tailnet 로그인(LoginName, 예 name@example.com)은 공백 없는 ASCII 200자 이하, '@' 포함"
+                "--tailnet-operator {login}: tailnet 로그인(LoginName, 예 name@example.com)은 공백 없는 ASCII 128자 이하, '@' 포함"
             ));
         }
         let exe = tailscaled_exe.unwrap_or(DEFAULT_TAILSCALED_EXE).trim();
