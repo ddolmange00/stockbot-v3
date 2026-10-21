@@ -19,7 +19,7 @@
 //! dependency tree — and the handler picks the variant `Accept-Encoding` asks for.
 //!
 //! No envelope is larger than [`MAX_BODY_BYTES`] (§15: one response ≤ 1 MB,
-//! uncompressed): a larger `data` has its largest lists cut ([`fit`]), and
+//! uncompressed): a larger `data` has its lists cut in proportion, none emptied ([`fit`]), and
 //! the `snapshot_id` is the hash of what is served.
 
 use std::io::Write as _;
@@ -210,17 +210,31 @@ fn json_string_len(text: &str) -> usize {
 }
 
 /// A list [`fit`] can cut: the JSON pointer of the object holding it, its
-/// key, its length and its canonical size.
+/// key, and the canonical size of each element.
 struct Cuttable {
     parent: String,
     key: String,
-    len: usize,
-    bytes: usize,
+    items: Vec<usize>,
 }
 
-/// The canonical size of `value`, and the largest non-empty list held by an
-/// object key anywhere inside it.
-fn measure(value: &Value, pointer: &mut String, largest: &mut Option<Cuttable>) -> usize {
+impl Cuttable {
+    /// The canonical size of the list's first `n` elements (`n ≥ 1`), brackets and commas included.
+    fn prefix_bytes(&self, n: usize) -> usize {
+        2 + n.saturating_sub(1) + self.items[..n].iter().sum::<usize>()
+    }
+
+    /// What [`mark_cut`] adds to the parent once (`,"<key>_total_count":<len>,"<key>_truncated":true`).
+    fn mark_bytes(&self) -> usize {
+        let key = json_string_len(&self.key);
+        // `_total_count` / `_truncated` lengthen the key by 12 / 10; a count of up to 20 digits.
+        (1 + key + 12 + 1 + 20) + (1 + key + 10 + 1 + 4)
+    }
+}
+
+/// The canonical size of `value`; every non-empty list held by an object key
+/// outside any list (`in_list` false) goes into `lists` — a list inside the rows
+/// of another list is part of its row, never cut on its own.
+fn measure(value: &Value, pointer: &mut String, in_list: bool, lists: &mut Vec<Cuttable>) -> usize {
     match value {
         Value::Null | Value::Bool(true) => 4,
         Value::Bool(false) => 5,
@@ -232,7 +246,7 @@ fn measure(value: &Value, pointer: &mut String, largest: &mut Option<Cuttable>) 
                 let mark = pointer.len();
                 pointer.push('/');
                 pointer.push_str(&index.to_string());
-                size += measure(item, pointer, largest);
+                size += measure(item, pointer, true, lists);
                 pointer.truncate(mark);
             }
             size
@@ -243,53 +257,108 @@ fn measure(value: &Value, pointer: &mut String, largest: &mut Option<Cuttable>) 
                 let mark = pointer.len();
                 pointer.push('/');
                 pointer.push_str(&key.replace('~', "~0").replace('/', "~1"));
-                let item_size = measure(item, pointer, largest);
+                let item_size = match item {
+                    Value::Array(list) if !in_list && !list.is_empty() => {
+                        let mut sizes = Vec::with_capacity(list.len());
+                        for (index, element) in list.iter().enumerate() {
+                            let inner = pointer.len();
+                            pointer.push('/');
+                            pointer.push_str(&index.to_string());
+                            sizes.push(measure(element, pointer, true, lists));
+                            pointer.truncate(inner);
+                        }
+                        let cut = Cuttable {
+                            parent: pointer[..mark].to_string(),
+                            key: key.clone(),
+                            items: sizes,
+                        };
+                        let bytes = cut.prefix_bytes(cut.items.len());
+                        lists.push(cut);
+                        bytes
+                    }
+                    _ => measure(item, pointer, in_list, lists),
+                };
                 pointer.truncate(mark);
                 size += json_string_len(key) + 1 + item_size;
-                if let Value::Array(list) = item
-                    && !list.is_empty()
-                    && largest.as_ref().is_none_or(|known| item_size > known.bytes)
-                {
-                    *largest = Some(Cuttable {
-                        parent: pointer.clone(),
-                        key: key.clone(),
-                        len: list.len(),
-                        bytes: item_size,
-                    });
-                }
             }
             size
         }
     }
 }
 
-/// Cuts the largest lists of `data` from their end until its canonical JSON
-/// is at most `budget` bytes (§15: a response over 1 MB has its lists cut,
-/// with `total_count`·`truncated`): the object holding a cut list gets
+/// Lists smaller than this are left whole by [`fit`] while larger ones can still be cut.
+const FIT_MIN_LIST_BYTES: usize = 1024;
+
+/// Cuts the lists of `data` from their end until its canonical JSON is at
+/// most `budget` bytes (§15: a response over 1 MB has its lists cut, with
+/// `total_count`·`truncated`): the object holding a cut list gets
 /// `<key>_total_count` (the length before any cut) and `<key>_truncated:
-/// true`. Returns whether it fits (`false` when no list is left to cut).
+/// true`. Returns whether it fits (`false` when every list is down to its
+/// first element and it still does not).
+///
+/// Every list is cut in proportion to its size — each keeps the same share of
+/// its bytes, its first rows (each list's own order is its priority) — and no
+/// non-empty list is ever emptied: on 2026-10-22 the old rule cut the single
+/// largest list by the whole excess, and the US `lists` model served
+/// `candidate.items` 921 → 0 while its count still said 921.
 pub fn fit(data: &mut Value, budget: usize) -> bool {
-    loop {
-        let mut largest = None;
-        let size = measure(data, &mut String::new(), &mut largest);
+    // Row sizes differ within a list, and the first rows a list keeps are a floor: a few
+    // passes settle it; each pass only shortens lists, so this ends.
+    for _ in 0..16 {
+        let mut lists = Vec::new();
+        let size = measure(data, &mut String::new(), false, &mut lists);
         if size <= budget {
             return true;
         }
-        let Some(cut) = largest else {
-            return false;
+        // What can go: every element past each list's first — of the lists of at least
+        // `FIT_MIN_LIST_BYTES` (a three-element list is not what makes a body large), or of
+        // every list when only small ones are left.
+        let large: Vec<&Cuttable> = lists
+            .iter()
+            .filter(|cut| cut.items.len() > 1 && cut.prefix_bytes(cut.items.len()) >= FIT_MIN_LIST_BYTES)
+            .collect();
+        let reducible: Vec<&Cuttable> = if large.is_empty() {
+            lists.iter().filter(|cut| cut.items.len() > 1).collect()
+        } else {
+            large
         };
-        let Some(Value::Object(parent)) = data.pointer_mut(&cut.parent) else {
+        let spare: usize = reducible
+            .iter()
+            .map(|cut| cut.prefix_bytes(cut.items.len()) - cut.prefix_bytes(1))
+            .sum();
+        if spare == 0 {
             return false;
-        };
-        let Some(Value::Array(list)) = parent.get_mut(&cut.key) else {
-            return false;
-        };
-        // Enough elements, at the list's average size, to cover the excess.
-        let average = (cut.bytes / cut.len).max(1);
-        let dropped = ((size - budget) / average + 1).min(list.len());
-        list.truncate(cut.len - dropped);
-        mark_cut(parent, &cut.key, cut.len);
+        }
+        let marks: usize = reducible.iter().map(|cut| cut.mark_bytes()).sum();
+        let excess = size - budget + marks;
+        // The share of its cuttable bytes every list keeps.
+        let share = 1.0 - (excess as f64 / spare as f64).min(1.0);
+        let mut cuts: Vec<(String, String, usize, usize)> = Vec::new();
+        for cut in reducible {
+            let len = cut.items.len();
+            let floor = cut.prefix_bytes(1);
+            let target = floor + ((cut.prefix_bytes(len) - floor) as f64 * share) as usize;
+            let mut keep = 1;
+            while keep < len && cut.prefix_bytes(keep + 1) <= target {
+                keep += 1;
+            }
+            // `share < 1`, so the whole list never fits its target: at least one row goes.
+            let keep = keep.min(len - 1);
+            cuts.push((cut.parent.clone(), cut.key.clone(), len, keep));
+        }
+        for (parent, key, len, keep) in cuts {
+            let Some(Value::Object(parent)) = data.pointer_mut(&parent) else {
+                continue;
+            };
+            let Some(Value::Array(list)) = parent.get_mut(&key) else {
+                continue;
+            };
+            list.truncate(keep);
+            mark_cut(parent, &key, len);
+        }
     }
+    let mut lists = Vec::new();
+    measure(data, &mut String::new(), false, &mut lists) <= budget
 }
 
 fn mark_cut(parent: &mut Map<String, Value>, key: &str, len: usize) {
@@ -644,22 +713,24 @@ mod tests {
             json!({}),
             json!({"b": [1, {"c": "d"}, []], "a~/": null}),
         ] {
-            let mut largest = None;
+            let mut lists = Vec::new();
             assert_eq!(
-                measure(&value, &mut String::new(), &mut largest),
+                measure(&value, &mut String::new(), false, &mut lists),
                 canonical_json(&value).len(),
                 "{value}"
             );
         }
-        // The largest list is named by its parent's pointer (keys escaped).
-        let value = json!({"a~/": {"list": [1, 2, 3]}, "b": [1]});
-        let mut largest = None;
-        measure(&value, &mut String::new(), &mut largest);
-        let cut = largest.unwrap();
-        assert_eq!(
-            (cut.parent.as_str(), cut.key.as_str(), cut.len),
-            ("/a~0~1", "list", 3)
-        );
+        // A list is named by its parent's pointer (keys escaped); a list inside another
+        // list's rows is part of the row, not a list of its own.
+        let value = json!({"a~/": {"list": [1, 2, 3]}, "b": [{"tags": [1, 2]}]});
+        let mut lists = Vec::new();
+        measure(&value, &mut String::new(), false, &mut lists);
+        let mut named: Vec<_> = lists
+            .iter()
+            .map(|cut| (cut.parent.as_str(), cut.key.as_str(), cut.items.len()))
+            .collect();
+        named.sort();
+        assert_eq!(named, vec![("", "b", 1), ("/a~0~1", "list", 3)]);
     }
 
     /// §15 review: no envelope is larger than 1 MB — the largest lists are
@@ -704,6 +775,62 @@ mod tests {
         // Nothing left to cut: it says so.
         let mut text = json!({"text": "x".repeat(100)});
         assert!(!fit(&mut text, 10));
+    }
+
+    /// 2026-10-22: one list far larger than the excess's share no longer takes the whole cut —
+    /// the live US `lists` model served `candidate.items` 921 → 0 while `watch.items` kept 390.
+    /// Every non-empty list keeps its first rows, in proportion, and says it was cut.
+    #[test]
+    fn fit_never_empties_a_list_and_cuts_in_proportion() {
+        let row = |n: usize, width: usize| json!({"n": n, "text": "x".repeat(width)});
+        let mut data = json!({
+            "candidate": {"items": (0..921).map(|n| row(n, 900)).collect::<Vec<_>>()},
+            "watch": {"items": (0..802).map(|n| row(n, 400)).collect::<Vec<_>>()},
+            "moves": (0..2234).map(|n| row(n, 60)).collect::<Vec<_>>(),
+            "tiny": [1],
+        });
+        let before = canonical_json(&data).len();
+        assert!(before > 1_000_000, "{before}");
+        assert!(fit(&mut data, 700_000));
+        assert!(canonical_json(&data).len() <= 700_000);
+        let kept = |list: &Value| list.as_array().unwrap().len();
+        let candidate = kept(&data["candidate"]["items"]);
+        let watch = kept(&data["watch"]["items"]);
+        let moves = kept(&data["moves"]);
+        for (name, kept, total) in [
+            ("candidate", candidate, 921),
+            ("watch", watch, 802),
+            ("moves", moves, 2234),
+        ] {
+            assert!(kept > 0 && kept < total, "{name} {kept}/{total}");
+        }
+        assert_eq!(data["candidate"]["items_total_count"], 921);
+        assert_eq!(data["candidate"]["items_truncated"], true);
+        assert_eq!(data["watch"]["items_total_count"], 802);
+        assert_eq!(data["moves_total_count"], 2234);
+        assert_eq!(data["moves_truncated"], true);
+        // the same share of each list's rows (row widths are equal within a list)
+        let shares = [
+            candidate as f64 / 921.0,
+            watch as f64 / 802.0,
+            moves as f64 / 2234.0,
+        ];
+        for share in shares {
+            assert!((share - shares[0]).abs() < 0.02, "{shares:?}");
+        }
+        // first rows kept, in order; an uncut list is untouched and unmarked
+        assert_eq!(data["candidate"]["items"][0]["n"], 0);
+        assert_eq!(data["tiny"], json!([1]));
+        assert!(data.get("tiny_truncated").is_none());
+        // a budget below one row each: every list keeps its first row and it says it does not fit
+        let mut tight = json!({
+            "a": (0..50).map(|n| row(n, 100)).collect::<Vec<_>>(),
+            "b": (0..50).map(|n| row(n, 100)).collect::<Vec<_>>(),
+        });
+        assert!(!fit(&mut tight, 100));
+        assert_eq!(kept(&tight["a"]), 1);
+        assert_eq!(kept(&tight["b"]), 1);
+        assert_eq!(tight["a_truncated"], true);
     }
 
     /// The id from the data's canonical text is the id of the whole content
