@@ -38,14 +38,12 @@ const WS_OPEN: WsState = {
 const keysOf = (raw: Loose, v: FixtureVariant) => deriveCaution(safety(raw), health(v), WS_OPEN, false).items.map((i) => i.key);
 
 describe('생산자 골든 now_a — 거짓 경보 0', () => {
-  it('항목 = 경보 4(발생 id, §15 D12) · 스냅샷 DEGRADED · 조치 요청 4(id@since), 그 밖에는 없음', () => {
+  it('항목 = 경보 2(발생 id, §15 D12 — 대체 원천 경보는 FIX-1021 B6 에서 지움) · 스냅샷 DEGRADED · 조치 요청 4(id@since), 그 밖에는 없음', () => {
     const raw = safetyRaw('a');
     const alerts = raw.data.alerts as Loose[];
     expect(alerts.map((a) => a.code)).toEqual([
       'KILL_SWITCH_ON',
       'SECTION_BROKEN:instrument_workspaces',
-      'FALLBACK_IN_USE:benchmark_race',
-      'FALLBACK_IN_USE:watchlist',
     ]);
     expect(alerts.every((a) => typeof a.id === 'string' && a.id.length > 0)).toBe(true);
     expect(keysOf(raw, 'a')).toEqual([
@@ -211,7 +209,6 @@ describe('주의 띠에 올리는 항목(2026-10-14 D5 가)', () => {
   it('정보성·경고 경보 · 서버 건강 세부 · 조치 요청 · 값 미상은 띠 없이 상단 바(같은 목록)', () => {
     expect(onBand(item('alert', 'info'))).toBe(false);
     expect(onBand(item('alert', 'warning'))).toBe(false);
-    expect(onBand({ ...item('snapshot'), key: 'snapshot:FALLBACK' })).toBe(false);
     expect(onBand({ ...item('snapshot'), key: 'snapshot:STALE' })).toBe(true);
     expect(onBand(item('server'))).toBe(false);
     expect(onBand(item('request', 'ACTION'))).toBe(false);

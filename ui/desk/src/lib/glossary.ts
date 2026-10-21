@@ -382,8 +382,6 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     UNSUPPORTED: '미지원',
     STALE: '지연',
     BROKEN: '손상',
-    // 생산자가 퇴역한 동결 구획(구 Python 스캔·러너, 2026-10-03 동결본) — 현재 관측이 아님.
-    RETIRED_PRODUCER: '생산자 퇴역',
     // 보유 일정 축(ui.runtime_holding_events.v1): 생산자 미결합 · 절반 이상 미판독.
     ABSENT: '원천 없음',
     DEGRADED: '저하',
@@ -661,7 +659,6 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     ENTRY_PAUSED: '신규 진입 정지',
     DATA_STALE: '데이터 지연',
     SECTION_BROKEN: '구획 손상',
-    FALLBACK_IN_USE: '대체 원천 사용 중',
   },
   quality: {
     OFFICIAL_SCHEDULE: '공식 일정',
@@ -707,12 +704,13 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     SCENARIO_READY: '셋업 준비',
     CLOSED: '종결',
   },
+  // 러너 진입 상태 한 뜻(FIX-1021 B4 — 셋업 표 상태 열 · 서랍 · 레인이 같은 말): 대기 · 무장 · 발화 · 보유. 주문 대기는 발화 뒤 단계.
   entryState: {
-    WATCH: '진입 감시',
-    ARMED: '진입 조건 대기',
-    TRIGGERED: '진입 신호',
-    ORDER_PENDING: '주문 대기',
-    ACTIVE: '보유 중',
+    WATCH: '대기',
+    ARMED: '무장',
+    TRIGGERED: '발화',
+    ORDER_PENDING: '발화 · 주문 대기',
+    ACTIVE: '보유',
   },
   terminal: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER)
   noTrade: {}, // 정본 = 사유 레지스트리(REGISTRY_OWNER)
@@ -2723,7 +2721,6 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     trading_scenario_views: '매매 셋업 보기',
     us_market: '미장 시장',
     watchlist: '관심종목',
-    watchlist_disclosures: '관심종목 공시',
     watchlist_news: '관심종목 뉴스',
   },
   /** 스캔 엔진 신호(engine_votes — stockbot/entry/watch/engine_lens.py 이름표 그대로). */

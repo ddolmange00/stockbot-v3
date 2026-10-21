@@ -37,6 +37,7 @@
       : { tone: 'muted' as const, text: `${items.length}종목${d.as_of ? ` · ${kstStamp(d.as_of, now.minute)}` : ''}`, tip: '관심 원장 순서 · 시세는 서버(KIS 종목 시세 스윕 · 러너 기준가)' },
   );
   const KIND: Readonly<Record<string, string>> = { DISCLOSURE: '공시', NEWS: '뉴스', FILING: '공시' };
+  import ContractGap from '../../../widgets/state/ContractGap.svelte';
 </script>
 
 <Zone id="M" title={V2_ZONES.M.title} {meta} action={{ href: '/stock/watch', label: '종목 › 관심종목 →' }}>
@@ -90,7 +91,7 @@
         </tbody>
       </table>
     </div>
-    <p class="tv-gap"><span class="tv-tag">계약 공백</span><span>호재 · 악재 판정은 이벤트 탭 — 관심 행은 최신 제목만</span></p>
+    <ContractGap field="관심 행의 공시 · 뉴스 호재 · 악재 판정" reason="관심 행은 최신 제목만 — 판정은 이벤트 탭(ui.event_radar.v1)" />
   {/if}
 </Zone>
 

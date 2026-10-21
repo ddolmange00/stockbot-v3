@@ -75,6 +75,7 @@
   let summaryOpen = $state(false);
   let nightOpen = $state(false);
   const kr = $derived(market === 'KR');
+  import ContractGap from '../../widgets/state/ContractGap.svelte';
 </script>
 
 <BriefLead {market} />
@@ -103,7 +104,7 @@
     </div>
     <div class="col r">
       <AutoZone {market} />
-      <OptionsZone {market} compact />
+      {#if kr}<OptionsZone compact />{:else}<ContractGap field="미장 옵션" reason="허용된 무료 원천이 없다(유료만) — 미장 변동성은 VIX(매크로)" />{/if}
       <EventsTopZone {market} />
     </div>
   </div>
@@ -112,13 +113,13 @@
     <div class="col l">
       <DirectionZone {market} {phase} />
       {#if kr}<GapZone />{/if}
-      <OptionsZone {market} />
+      {#if kr}<OptionsZone />{:else}<ContractGap field="미장 옵션" reason="허용된 무료 원천이 없다(유료만) — 미장 변동성은 VIX(매크로)" />{/if}
     </div>
     <div class="col r">
       {#if kr}<ExternalZone folded={phase === 'close' && !nightOpen} ontoggle={phase === 'close' ? () => (nightOpen = !nightOpen) : undefined} />{/if}
       <AutoZone {market} />
       <CandidateZone {market} />
-      <p class="tv-gap"><span class="tv-tag">계약 공백</span><span>후보가 몰린 섹터 · 섹터 보유 상한(5종목) — 러너 후보 행에 섹터가 없고 상한 투영 계약이 없다</span></p>
+      <ContractGap field="후보가 몰린 섹터 · 섹터 보유 상한(5종목)" reason="러너 후보 행에 섹터가 없고 상한 투영 계약이 없다" />
       {#if kr}<FlowZone {market} />{/if}
       <HoldingsZone {market} />
     </div>

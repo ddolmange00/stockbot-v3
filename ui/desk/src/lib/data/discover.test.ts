@@ -25,7 +25,7 @@ import {
 } from '../pages/discover/view';
 import type { CandidateGrade, ScreenerReading } from './candidateGrade';
 import { ContractError } from './contracts';
-import { parseDiscover, parseScreener, parseWatchlist } from './discover';
+import { parseDiscover, parseScreener } from './discover';
 import { DISCOVER_TOPICS, topicForWs } from './protocol';
 import type { CandidateTags, RunnerCandidateRow } from './runtime';
 
@@ -88,13 +88,7 @@ describe('생산자 골든은 §17 가드를 통과한다(두 시장 같은 깊�
     expect(Object.keys(kr)).toEqual(['market', 'counts', 'runner', 'core', 'gaps', 'row_defects', 'cuts']);
   });
 
-  it('관심종목 · 종목 발굴 — 퇴역 생산자는 null + 사유, 화면은 태그 edge 한 줄 + 종목 발굴 표 하나', () => {
-    // 관심종목 목록은 퇴역 생산자(구 Python) — 행·건수 null + 사유(러너 후보가 어디 있는지), 구획 상태도 퇴역.
-    const w = parseWatchlist(raw('watchlist')).data;
-    expect(w.rows).toBeNull();
-    expect(w.counts).toBeNull();
-    expect(w.rows_blank_reason).toContain('러너 블록');
-    expect(w.state.health).toBe('RETIRED_PRODUCER');
+  it('검색식 — 태그 edge 한 줄 + 종목 발굴 표 하나(퇴역 관심종목 모델 ui.watchlist.v1 은 서버와 함께 지움 — FIX-1021 B6)', () => {
     const s = parseScreener(raw('screener')).data;
     // FIX-1021 B5: 꿀종목 · 회사순위 두 절이 아니라 서버가 합친 표 하나.
     expect(Object.keys(s.markets.KR)).toEqual(['tag_edge', 'tag_edge_blank_reason', 'discover', 'discover_blank_reason']);
@@ -134,7 +128,7 @@ describe('생산자 골든은 §17 가드를 통과한다(두 시장 같은 깊�
   it('WS 주제 이름 = 서버 topic', () => {
     expect(topicForWs('discover_kr')).toBe('discoverKr');
     expect(topicForWs('discover_us')).toBe('discoverUs');
-    expect(topicForWs('watchlist')).toBe('watchlist');
+    expect(topicForWs('watchlist')).toBeNull();
     expect(topicForWs('screener')).toBe('screener');
   });
 });

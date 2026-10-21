@@ -116,6 +116,8 @@ export interface OptionRatio {
   call: number;
   /** 그 값(거래량·미결제약정)이 비어 더하지 못한 행 수. */
   rows_without_value: number;
+  /** 콜 쪽 합이 적어(서버 THIN_CALL_SUM 100계약 미만) 표본이 적은 비율 — 값은 그대로(FIX-1021 B7). 싣지 않는 이전 서버면 null. */
+  thin_sample: boolean | null;
 }
 
 /** 최대 미결제 행사가(한 옆). */
@@ -140,6 +142,12 @@ export interface OptionExpiry {
   max_oi_put: OptionMaxOi;
   put_call_volume: OptionRatio;
   put_call_oi: OptionRatio;
+}
+
+/** 근월물 행사가마다 콜 · 풋 미결제약정(서버 `front_oi` — 행사가 오름차순, 미결제 막대의 원천). 값이 없으면 null + 사유. */
+export interface FrontOi {
+  expiry: string;
+  rows: { strike: number; call_oi: number | null; call_oi_blank_reason: string | null; put_oi: number | null; put_oi_blank_reason: string | null }[];
 }
 
 /** 체인 표의 한 옆 칸. 그날 KRX 행이 없으면 `listed = false`. */
@@ -192,6 +200,8 @@ export interface K200Options {
   put_call_oi_blank_reason: string | null;
   expiries: OptionExpiry[];
   chains: OptionChain[];
+  /** 근월물 전 행사가 미결제(FIX-1021 B7). 싣지 않는 이전 서버 · 행이 없으면 null. */
+  front_oi: FrontOi | null;
   degraded_rows: number;
   stale: boolean | null;
   stale_blank_reason: string | null;
@@ -282,6 +292,25 @@ function ratio(value: unknown, path: string): OptionRatio {
     put: num(has(o, 'put', path), `${path}.put`),
     call: num(has(o, 'call', path), `${path}.call`),
     rows_without_value: num(has(o, 'rows_without_value', path), `${path}.rows_without_value`),
+    thin_sample: boolOrNull(opt(o, 'thin_sample') ?? null, `${path}.thin_sample`),
+  };
+}
+
+function frontOi(value: unknown, path: string): FrontOi | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  return {
+    expiry: str(has(o, 'expiry', path), `${path}.expiry`),
+    rows: list(has(o, 'rows', path), `${path}.rows`, (v, p) => {
+      const r = obj(v, p);
+      return {
+        strike: num(has(r, 'strike', p), `${p}.strike`),
+        call_oi: numOrNull(has(r, 'call_oi', p), `${p}.call_oi`),
+        call_oi_blank_reason: why(r, 'call_oi', p),
+        put_oi: numOrNull(has(r, 'put_oi', p), `${p}.put_oi`),
+        put_oi_blank_reason: why(r, 'put_oi', p),
+      };
+    }),
   };
 }
 
@@ -370,6 +399,7 @@ export function parseK200Options(value: unknown, path: string): K200Options {
         rows_blank_reason: why(c, 'rows', p),
       };
     }),
+    front_oi: frontOi(opt(o, 'front_oi'), `${path}.front_oi`),
     degraded_rows: num(has(o, 'degraded_rows', path), `${path}.degraded_rows`),
     stale: boolOrNull(has(o, 'stale', path), `${path}.stale`),
     stale_blank_reason: why(o, 'stale', path),

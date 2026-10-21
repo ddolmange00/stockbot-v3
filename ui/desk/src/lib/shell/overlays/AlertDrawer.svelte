@@ -32,6 +32,8 @@
 
   const TIER_MARK: Record<AlertTier, string> = { HOLDING_PROTECTION: '①', HOLDING_EVENT: '②', CANDIDATE: '③', INTEREST: '④' };
   const TIER_NUM: Record<AlertTier, string> = { HOLDING_PROTECTION: '1', HOLDING_EVENT: '2', CANDIDATE: '3', INTEREST: '4' };
+  /** 공시 호재 · 악재 · 중립(서버 `tone`). */
+  const TONE_WORD = { GOOD: '호재', BAD: '악재', NEUTRAL: '중립' } as const;
 
   const feeds = $derived(alertCentre.feeds);
   const groups = $derived(alertCentre.groups);
@@ -294,18 +296,8 @@
       {/if}
     </section>
 
-    {#if gaps.length}
-      <section>
-        <h3>아직 없는 알림</h3>
-        <ul>
-          {#each gaps as g (g.code)}
-            <li class="row" use:tip={`근거 ${g.owed_by} · 코드 ${g.code}`}>
-              <span class="t">{g.reason}<span class="mk">{g.markets.map((m) => (m === 'KR' ? '국장' : '미장')).join(' · ')}</span></span>
-            </li>
-          {/each}
-        </ul>
-      </section>
-    {/if}
+    <!-- 생산자 없는 알림 종류 — 화면에 그리지 않고 시스템 › 계약 공백 목록에만(FIX-1021 B6). -->
+    {#each gaps as g (g.code)}<ContractGap field="알림 {g.code}({g.markets.map((m) => (m === 'KR' ? '국장' : '미장')).join(' · ')})" reason="{g.reason} — {g.owed_by}" />{/each}
   {/if}
   </div>
 
@@ -328,6 +320,7 @@
     <button type="button" class="hit" disabled={head.link.id === null} onclick={(ev) => go(head, ev)} use:tip={evidence(head)}>
       <span class="t">
         <span class="kind"><Term domain="alertKind" code={g.kind} /></span>
+        {#if head.tone}<span class="tone {head.tone}">{TONE_WORD[head.tone]}</span>{/if}
         <span class="who">{who(head)}</span>
         <span class="mk">{g.market === 'KR' ? '국장' : '미장'}</span>
         {#if g.count > 1}<span class="fold tnum">×{g.count}</span>{/if}
@@ -362,6 +355,7 @@
           <li>
             <button type="button" class="hit sub" disabled={m.link.id === null} onclick={(ev) => go(m, ev)} use:tip={evidence(m)}>
               <span class="at tnum">{when(m.at, m.why.at)}</span>
+              {#if m.tone}<span class="tone {m.tone}">{TONE_WORD[m.tone]}</span>{/if}
               <span class="d">{m.text}</span>
             </button>
           </li>
@@ -503,6 +497,30 @@
 
   .kind {
     font-weight: 600;
+  }
+
+  /* 공시 호재 · 악재 · 중립(서버 판정만 — FILING · ADVERSE_FILING 줄, 없으면 그리지 않음). */
+  .tone {
+    padding: 0 7px;
+    border-radius: 999px;
+    font-size: var(--fs-12);
+    font-weight: 600;
+    line-height: 1.6;
+  }
+
+  .tone.GOOD {
+    color: var(--up);
+    background: var(--up-soft);
+  }
+
+  .tone.BAD {
+    color: var(--down);
+    background: var(--down-soft);
+  }
+
+  .tone.NEUTRAL {
+    color: var(--ink2);
+    background: var(--s3);
   }
 
   .who {

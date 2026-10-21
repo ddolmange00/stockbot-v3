@@ -99,6 +99,8 @@ export interface ListRow extends Common {
   stop_distance_bp: number | null;
   expires_at: string | null;
   since: string | null;
+  /** 그 러너 후보의 마지막 상태 걸음 시각(FIX-1021 B4 — 서버 `candidate_lists.rs` ListRow.last_step_at). 싣지 않는 이전 서버면 null. */
+  last_step_at: string | null;
   /** 칸 → 서버 사유 문장(값이 없는 칸만, `<칸>_blank_reason`). */
   why: Readonly<Record<string, string>>;
 }
@@ -181,24 +183,23 @@ function flags(value: unknown, p: string): Flag[] | null {
   });
 }
 
+/** 시세 칸 하나(`quote` — 목록 행 · 셋업 표 행 공통, 서버 `runtime/lists.rs` quotes). 없으면 null. */
+export function parseQuote(q: unknown, qp: string): Quote | null {
+  if (q === null || q === undefined) return null;
+  const x = obj(q, qp);
+  const src = has(x, 'source', qp);
+  const source = typeof src === 'string' ? src : str(has(obj(src, `${qp}.source`), 'text', `${qp}.source`), `${qp}.source.text`);
+  const pctWhy = opt(x, 'change_pct_blank_reason');
+  const pctReason = pctWhy === null ? null : typeof pctWhy === 'string' ? pctWhy : strOrNull(opt(obj(pctWhy, `${qp}.change_pct_blank_reason`), 'text'), `${qp}.change_pct_blank_reason.text`);
+  return { price: str(has(x, 'price', qp), `${qp}.price`), change_pct: numOrNull(opt(x, 'change_pct'), `${qp}.change_pct`), change_pct_blank_reason: pctReason, as_of: strOrNull(opt(x, 'as_of'), `${qp}.as_of`), source };
+}
+
 /** 세 목록 공통 칸. */
 function common(o: Obj, p: string): Common {
-  const q = opt(o, 'quote');
   const n = opt(o, 'latest_news');
   const e = opt(o, 'next_event');
   return {
-    quote:
-      q === null
-        ? null
-        : (() => {
-            const x = obj(q, `${p}.quote`);
-            const qp = `${p}.quote`;
-            const src = has(x, 'source', qp);
-            const source = typeof src === 'string' ? src : str(has(obj(src, `${qp}.source`), 'text', `${qp}.source`), `${qp}.source.text`);
-            const pctWhy = opt(x, 'change_pct_blank_reason');
-            const pctReason = pctWhy === null ? null : typeof pctWhy === 'string' ? pctWhy : strOrNull(opt(obj(pctWhy, `${qp}.change_pct_blank_reason`), 'text'), `${qp}.change_pct_blank_reason.text`);
-            return { price: str(has(x, 'price', qp), `${qp}.price`), change_pct: numOrNull(opt(x, 'change_pct'), `${qp}.change_pct`), change_pct_blank_reason: pctReason, as_of: strOrNull(opt(x, 'as_of'), `${qp}.as_of`), source };
-          })(),
+    quote: parseQuote(opt(o, 'quote'), `${p}.quote`),
     latest_news:
       n === null
         ? null
@@ -249,6 +250,7 @@ function row(value: unknown, p: string): ListRow {
     stop_distance_bp: nn('stop_distance_bp'),
     expires_at: sn('expires_at'),
     since: sn('since'),
+    last_step_at: sn('last_step_at'),
     ...common(o, p),
     why: reasons(o),
   };

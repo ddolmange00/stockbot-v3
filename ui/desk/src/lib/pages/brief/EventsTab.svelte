@@ -6,16 +6,14 @@
    * 지분 변동은 시장마다 마지막 제출일 분이 행으로 오고, "〈시장〉 오늘(〈현지 날짜〉) n건 · 마지막 제출 〈날짜〉(〈n〉건)"을
    * 시장별로 따로 말한다(국장·미장 탭 = 그 시장 줄, 통합 = 합계 줄 + 시장 줄).
    * "관심만" = 사건 행의 종목(시장·코드)이 정민님 관심 목록(C10 원장 `ui.interest_list.v1` — 은퇴한 legacy `ui.watchlist.v1` 대신)에 있는
-   * 것만 거른다(켤 때만 읽음 — 거르기만, 표지를 만들지 않음). 원장을 못 읽으면 거르지 않고 그 사유를 적는다. 제목 기반 AI 메모는 4단 해석 밖에
-   * 따로("AI 메모 · 제목 기반").
+   * 것만 거른다(켤 때만 읽음 — 거르기만, 표지를 만들지 않음). 원장을 못 읽으면 거르지 않고 그 사유를 적는다.
    */
   import { NO_REASON } from '../../blank';
   import { desk } from '../../data/client.svelte';
   import { marketItems } from '../../data/interestList';
   import { interestList as il } from '../../shell/interest.svelte';
-  import { EVENT_TYPES, type EventRow, type EventType, type Row } from '../../data/briefing';
+  import { EVENT_TYPES, type EventRow, type EventType } from '../../data/briefing';
   import { currentError } from '../../data/protocol';
-  import { cellEntries, cellReason } from '../../data/reason';
   import { now } from '../../now.svelte';
   import type { BriefMarket } from '../../router.svelte';
   import { tip } from '../../shell/tooltip.svelte';
@@ -33,7 +31,7 @@
   import Region from './Region.svelte';
   import TopicBody from './TopicBody.svelte';
   import RowDefects from './RowDefects.svelte';
-  import { byMarket, generatedLine, scalarText, sourcesLine, unknownMarketCount, unknownMarketNote } from './view';
+  import { byMarket, generatedLine, sourcesLine, unknownMarketCount, unknownMarketNote } from './view';
 
   let { market }: { market: BriefMarket } = $props();
 
@@ -107,14 +105,6 @@
     return env.data.sources.length ? sourcesLine(env.data.sources, now.ms, extra) : generatedLine(env.generated_at, now.ms, extra);
   });
 
-  // SB-52: 칸의 빈 사유는 따로 항목이 아니라 그 칸 옆(data/reason.ts cellEntries · cellReason).
-  const rowText = (r: Row) =>
-    cellEntries(r)
-      .map(([k, v]) => {
-        const why = v === null ? cellReason(r, k) : null;
-        return why === null ? `${k} ${scalarText(v)}` : `${k} — (${why})`;
-      })
-      .join(' · ');
   import ContractGap from '../../widgets/state/ContractGap.svelte';
 </script>
 
@@ -205,22 +195,6 @@
     </Region>
   </section>
 
-  {#if topic.env?.data.ai_notes}
-    {@const a = topic.env.data.ai_notes}
-    <details class="notes">
-      <summary>
-        AI 메모 · 제목 기반 — 국장 뉴스 {a.kr_news_notes?.length ?? '—'} · 미장 뉴스 {a.news_notes?.length ?? '—'}{a.model ? ` · ${a.model}` : ''}
-      </summary>
-      {#if a.kr_news_notes === null && a.news_notes === null}
-        <p class="own-sum">메모 없음 — {a.blank_reason ?? NO_REASON}</p>
-      {:else}
-        <ul>
-          {#each [...(a.kr_news_notes ?? []), ...(a.news_notes ?? [])] as r, i (i)}<li>{rowText(r)}</li>{/each}
-        </ul>
-      {/if}
-      {#if a.ownership_summary}<p class="own-sum">지분 요약 — {a.ownership_summary}</p>{/if}
-    </details>
-  {/if}
 </div>
 
 <style>
@@ -385,33 +359,4 @@
   .impact {
     color: var(--ink2);
   }
-
-  .ai {
-    flex: none;
-    color: var(--ink2);
-    background: var(--s2);
-    border-radius: var(--r-chip);
-    padding: 0 6px;
-  }
-
-  .notes summary {
-    cursor: pointer;
-    font-size: var(--fs-13);
-    color: var(--ink2);
-  }
-
-  .notes ul {
-    display: grid;
-    gap: 4px;
-    padding: 8px 0;
-    font: 400 var(--fs-12) / 1.5 var(--f-mono);
-    color: var(--ink2);
-    overflow-wrap: anywhere;
-  }
-
-  .own-sum {
-    font-size: var(--fs-13);
-    color: var(--ink2);
-  }
-
 </style>

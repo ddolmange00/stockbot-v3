@@ -19,7 +19,7 @@
   import { pctText } from '../graph';
   import { atlasSelection } from '../selection.svelte';
   import { botLine, connected, groupLabel, mcapText } from '../view';
-  import { axisWords, coordBlank, coords, coordText, decomposition, pathOfRow, quadrantAt, quadrantWords, shareText, streakAt, type Axes, type FlowItem, type FlowPath, type LevelView } from './model';
+  import { axisWords, coordBlank, coords, coordText, decomposition, quadrantAt, quadrantWords, shareText, streakAt, type Axes, type FlowItem, type FlowPath, type LevelView } from './model';
   import SectorFundPanel from './SectorFundPanel.svelte';
 
   let {
@@ -30,8 +30,6 @@
     axes,
     window,
     sel,
-    peek,
-    onjump,
   }: {
     doc: SectorGraphData;
     map: MarketMapData | null;
@@ -40,8 +38,6 @@
     axes: Axes;
     window: number;
     sel: FlowItem | null;
-    peek: string | null;
-    onjump: (p: FlowPath, key: string | null) => void;
   } = $props();
 
   const WORD: Record<AtlasMarket, string> = { KR: '국장', US: '미장' };
@@ -67,19 +63,12 @@
     return { d, lo, hi, y100: y(100) };
   }
 
-  /** 상세 대상 — 고른 항목 · 다른 보기에서 고른 종목 · 지금 단계의 부모. */
+  /** 상세 대상 — 고른 항목 · 지금 단계의 부모. */
   const target = $derived.by(() => {
     if (sel) {
       if (sel.kind === 'SECTOR') return { sector: sel.id, field: null, row: null, item: sel };
       if (sel.kind === 'FIELD') return { sector: path.sector, field: sel.index, row: null, item: sel };
       return { sector: path.sector, field: path.field, row: sel.index, item: sel };
-    }
-    if (peek) {
-      const i = doc.rows.findIndex((r) => r.code === peek);
-      if (i >= 0) {
-        const p = pathOfRow(doc, i);
-        return { sector: p.sector, field: p.field, row: i, item: null };
-      }
     }
     return { sector: path.sector, field: path.field, row: null, item: null };
   });
@@ -274,7 +263,6 @@
           <button type="button" onclick={(e) => overlays.open('drawer', { type: 'symbol', market: doc.market, code: row.code }, { returnFocus: e.currentTarget })}>빠른 보기</button>
           <a href={router.href(tabPath('brief', 'graph'))} onclick={() => atlasSelection.pick(doc.market, row.code)}>관계망에서 보기</a>
           <a class="pri" href={router.href(analysisPath(doc.market, row.code))}>종목분석 →</a>
-          {#if !sel}<button type="button" onclick={() => onjump(pathOfRow(doc, target.row ?? 0), `I:${row.code}`)}>흐름 지도에서 보기</button>{/if}
         </div>
       </div>
     {/if}

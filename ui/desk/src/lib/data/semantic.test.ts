@@ -41,9 +41,9 @@ describe('§24 사건 결합 — 공시·뉴스·인물', () => {
   });
 
   it('공시 4단 = 원문 사실 · 원문 AI 요약 · 라벨 붙은 방향·리스크(생산자 문장 그대로)', () => {
-    // 브리핑 사건 레이더의 공시 원천(구 Python 관심종목 공시 수집)은 퇴역 — 공시 사건 없이 원천 상태가 사유를 말한다.
+    // 브리핑 사건 레이더의 공시 원천(구 Python 관심종목 공시 수집)은 퇴역 생산자와 함께 지웠다(FIX-1021 B6) — 공시 사건도 원천 절도 없다.
     expect(events.items.some((e) => e.type === 'DISCLOSURE')).toBe(false);
-    expect(events.sources.find(([n]) => n === 'watchlist_disclosures')?.[1].health).toBe('RETIRED_PRODUCER');
+    expect(events.sources.some(([n]) => n === 'watchlist_disclosures')).toBe(false);
     // 공시 결합은 종목분석 공시 탭(살아 있는 원천)에서 본다 — 같은 해석 생산자, 같은 화면 함수.
     const news = parseOverview(envelope('ui.instrument_overview.v1', 'e23a000000000003', newsKrGolden as Golden));
     if (news.data.content?.section !== 'news') throw new Error('news');

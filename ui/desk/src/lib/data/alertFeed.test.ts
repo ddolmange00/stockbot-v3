@@ -163,3 +163,20 @@ describe('그리기 보조(판정 없음)', () => {
     for (const s of [...kr.sources, ...us.sources]) expect(term('alertSource', s.name)?.known, s.name).toBe(true);
   });
 });
+
+describe('공시 줄의 호재 · 악재 · 중립(FIX-1021 B6 (b) — 서버 tone)', () => {
+  type Row = Record<string, unknown>;
+  const rowsOf = (r: Loose) => (r.data.groups as { members: Row[] }[]).flatMap((g) => g.members);
+
+  it('FILING · ADVERSE_FILING 줄의 tone 을 그대로 · 칸이 없는 줄은 null · 모르는 값은 계약 불일치', () => {
+    const r = raw('alertFeedKr');
+    const filing = rowsOf(r).find((m) => m.kind === 'FILING' || m.kind === 'ADVERSE_FILING')!;
+    filing.tone = 'BAD';
+    const d = parseAlertFeed(r).data;
+    const rows = d.groups.flatMap((g) => g.members);
+    expect(rows.find((m) => m.key === filing.key)?.tone).toBe('BAD');
+    expect(rows.filter((m) => m.key !== filing.key && m.kind !== 'FILING' && m.kind !== 'ADVERSE_FILING').every((m) => m.tone === null)).toBe(true);
+    filing.tone = 'POSITIVE';
+    expect(() => parseAlertFeed(r)).toThrow(ContractError);
+  });
+});

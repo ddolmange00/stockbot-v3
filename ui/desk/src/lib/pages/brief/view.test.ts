@@ -53,6 +53,7 @@ function cal(patch: Partial<CalendarRow> & Pick<CalendarRow, 'id' | 'date'>): Ca
     reaction: null,
     earnings: null,
     source: null,
+    has_release_reading: null,
     blank_reason: null,
     ...patch,
   };
@@ -73,7 +74,6 @@ function ev(id: string, market: string | null): EventRow {
     classification: null,
     symbols: [],
     interpretation: null,
-    ai_note: null,
     provider_text: null,
     reaction: null,
     blank_reason: null,

@@ -56,7 +56,6 @@ import safetyRunnerRust from '../../../../../rust/stock-host/tests/fixtures/runt
 import discoverKr from '../../../../../rust/stock-host/tests/fixtures/discover/golden/discover_kr.json';
 import discoverUs from '../../../../../rust/stock-host/tests/fixtures/discover/golden/discover_us.json';
 import screenerGolden from '../../../../../rust/stock-host/tests/fixtures/discover/golden/screener.json';
-import watchlistGolden from '../../../../../rust/stock-host/tests/fixtures/discover/golden/watchlist.json';
 import accountA from '../../../../../rust/stock-host/tests/fixtures/stage6/golden/account_now_a.json';
 import dataHealthA from '../../../../../rust/stock-host/tests/fixtures/stage6/golden/data_health_now_a.json';
 import logTailA from '../../../../../rust/stock-host/tests/fixtures/stage6/golden/log_tail_now_a.json';
@@ -192,7 +191,6 @@ export function fixtureTopic(variant: FixtureVariant, id: TopicId): unknown {
       return runtimeEnvelope(id);
     case 'discoverKr':
     case 'discoverUs':
-    case 'watchlist':
     case 'screener':
       return discoverEnvelope(id);
     case 'account':
@@ -366,10 +364,9 @@ export const FIXTURE_RUNTIME_SCOPE = `FIXTURE 골든 = 국장 종결 레인 · �
  * 실제 쓰기 경로로 채운 러너 상태 폴더를 함께 읽은 `data`·`files`). 러너 상태 폴더는 `<state>`, 저장소 루트는 `<repo>` 로 바뀌어 있다.
  * 생산자 테스트의 시계는 now_a(2026-09-23T03:02:00Z)다.
  */
-const GOLDEN_DISCOVER: Record<'discoverKr' | 'discoverUs' | 'watchlist' | 'screener', { schema: string; golden: Golden; id: string }> = {
+const GOLDEN_DISCOVER: Record<'discoverKr' | 'discoverUs' | 'screener', { schema: string; golden: Golden; id: string }> = {
   discoverKr: { schema: 'ui.discover.v1', golden: discoverKr as Golden, id: 'f1a0c3e5b7d91c01' },
   discoverUs: { schema: 'ui.discover.v1', golden: discoverUs as Golden, id: 'f1a0c3e5b7d91c02' },
-  watchlist: { schema: 'ui.watchlist.v1', golden: watchlistGolden as Golden, id: 'f1a0c3e5b7d91c03' },
   screener: { schema: 'ui.screener.v1', golden: screenerGolden as Golden, id: 'f1a0c3e5b7d91c04' },
 };
 

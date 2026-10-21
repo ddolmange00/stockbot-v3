@@ -21,7 +21,7 @@ import type {
 } from './contracts';
 import { SCHEMA } from './contracts';
 import type { ExposeSource, ExposedItem } from './expose';
-import type { DiscoverEnvelope, ScreenerEnvelope, WatchlistEnvelope } from './discover';
+import type { DiscoverEnvelope, ScreenerEnvelope } from './discover';
 import type {
   FieldMembersEnvelope,
   FieldRequest,
@@ -78,7 +78,6 @@ export const TOPICS = {
   /** §17 시장 후보(스캔 export + 러너 사실) — 시장마다 한 주제, 관심종목·검색식은 두 시장이 한 응답. */
   discoverKr: { path: '/api/v1/discover?market=KR', schema: SCHEMA.discover, ws: 'discover_kr' },
   discoverUs: { path: '/api/v1/discover?market=US', schema: SCHEMA.discover, ws: 'discover_us' },
-  watchlist: { path: '/api/v1/watchlist', schema: SCHEMA.watchlist, ws: 'watchlist' },
   screener: { path: '/api/v1/screener', schema: SCHEMA.screener, ws: 'screener' },
   /** §20 단계 6 — Toss 실계좌(읽기 전용, `LEGACY_IMPORT`) · 시스템 데이터 · 로그 꼬리. 폴링 없이 WS invalidate 로만 다시 받는다. */
   account: { path: '/api/v1/account', schema: SCHEMA.account, ws: 'account' },
@@ -114,7 +113,7 @@ export const RUNTIME_TOPICS = ['runtimeAutoKr', 'runtimeAutoUs', 'runtimeAccount
 export type RuntimeTopicId = (typeof RUNTIME_TOPICS)[number];
 
 /** §17 시장 후보 주제 — 시장 후보 페이지(와 P-09)가 열려 있는 동안만, 서브탭마다 필요한 것만 받는다. */
-export const DISCOVER_TOPICS = ['discoverKr', 'discoverUs', 'watchlist', 'screener'] as const;
+export const DISCOVER_TOPICS = ['discoverKr', 'discoverUs', 'screener'] as const;
 export type DiscoverTopicId = (typeof DISCOVER_TOPICS)[number];
 
 /** §20 단계 6 주제 — 계좌·시스템 페이지가 열려 있는 동안만 받는다. */
@@ -185,7 +184,6 @@ export interface TopicEnvelopes {
   runtimeSystem: RuntimeHealthEnvelope;
   discoverKr: DiscoverEnvelope;
   discoverUs: DiscoverEnvelope;
-  watchlist: WatchlistEnvelope;
   screener: ScreenerEnvelope;
   account: AccountEnvelope;
   systemData: DataHealthEnvelope;
@@ -357,7 +355,6 @@ export type FromWorker =
   | { t: 'runtimeSystem'; state: TopicWire<RuntimeHealthEnvelope> }
   | { t: 'discoverKr'; state: TopicWire<DiscoverEnvelope> }
   | { t: 'discoverUs'; state: TopicWire<DiscoverEnvelope> }
-  | { t: 'watchlist'; state: TopicWire<WatchlistEnvelope> }
   | { t: 'screener'; state: TopicWire<ScreenerEnvelope> }
   | { t: 'account'; state: TopicWire<AccountEnvelope> }
   | { t: 'systemData'; state: TopicWire<DataHealthEnvelope> }

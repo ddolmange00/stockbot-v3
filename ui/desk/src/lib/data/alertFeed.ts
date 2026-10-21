@@ -57,6 +57,9 @@ export type AlertKind = (typeof ALERT_KINDS)[number];
 export const ALERT_DRAWERS = ['runtimePosition', 'runtimeCandidate', 'symbol'] as const;
 export type AlertDrawer = (typeof ALERT_DRAWERS)[number];
 
+export const ALERT_TONES = ['GOOD', 'BAD', 'NEUTRAL'] as const;
+export type AlertTone = (typeof ALERT_TONES)[number];
+
 export interface AlertRow {
   /** 상태 전이 키 `<종류>:<시장>:<종목>:<상태>`. */
   key: string;
@@ -79,6 +82,11 @@ export interface AlertRow {
   strategy: string | null;
   /** 러너가 남긴 원문(근거 — 툴팁에만, 줄 글이 아님). */
   detail: string | null;
+  /**
+   * 공시의 호재 · 악재 · 중립(`FILING` · `ADVERSE_FILING` 줄만 — 러너 공시 커널 심각도 부호, 종목분석 공시 `tone` 과 같은 규칙,
+   * FIX-1021 B6 (b)). 다른 줄 · 칸이 없는 응답은 null.
+   */
+  tone: AlertTone | null;
   source: { kind: string; id: string };
   link: { drawer: AlertDrawer; id: string | null };
   /** 칸 → 서버 사유(값이 없는 칸만). */
@@ -175,6 +183,7 @@ function row(value: unknown, path: string): AlertRow {
     cause: strOrNull(has(o, 'cause', path), `${path}.cause`),
     strategy: strOrNull(has(o, 'strategy', path), `${path}.strategy`),
     detail: strOrNull(has(o, 'detail', path), `${path}.detail`),
+    tone: opt(o, 'tone') === null ? null : oneOf(opt(o, 'tone'), `${path}.tone`, ALERT_TONES),
     source: { kind: str(has(source, 'kind', path), `${path}.source.kind`), id: str(has(source, 'id', path), `${path}.source.id`) },
     link: {
       drawer: oneOf(has(link, 'drawer', `${path}.link`), `${path}.link.drawer`, ALERT_DRAWERS),

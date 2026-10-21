@@ -1,39 +1,36 @@
 /**
- * 시장 후보 · 셋업 한 표(정민님 2026-10-20 00:50 승인) — 일봉 셋업 표(`ui.setup_screen.v1`), 러너 목록(`ui.lists.v1` 워치 · 후보),
- * 러너의 열린 후보(`ui.discover.v1` runner — 발견 · 관찰 · 셋업 준비 레인)를 한 흐름으로 잇는다. 순수 함수.
+ * 자동매매 › 셋업 = 오늘 후보 한 표(FIX-1021 B4 — 정민님 10-21 "셋업보드랑 진입선 근처를 굳이 왜 나눈거냐 … 타임라인도 왜 따로 … 열에다가
+ * 표시해주면 될 거를"). 일봉 셋업 표(`ui.setup_screen.v1`), 러너 목록(`ui.lists.v1` 워치 · 후보), 러너의 열린 후보(`ui.discover.v1` runner —
+ * 모든 열린 레인, 러너 표시 평가의 현재가 · 진입가 거리 포함)를 후보 id 로 이어 **한 러너 후보 = 한 줄**로 만든다. 순수 함수.
  *
- * 상태는 서버 칸으로만 정한다(화면이 거리 · 버킷으로 판정하지 않는다). 한 러너 후보(`candidate_id`)는 한 줄, 앞 규칙이 먼저:
- * - 보유 = 그 러너 후보의 진입 기계가 `ACTIVE`(셋업 행 `runner.entry_state` · 목록 행 · 열린 후보 행 중 하나, 로트가 열림).
+ * 줄의 묶음(칩)은 서버 칸으로만 정한다(화면이 거리 · 버킷으로 판정하지 않는다), 앞 규칙이 먼저:
+ * - 보유 = 그 러너 후보의 진입 기계가 `ACTIVE`(셋업 행 `runner.entry_state` · 목록 행 · 열린 후보 행 중 하나, 로트가 열림) — 보유 자세히는 포트폴리오.
  * - 후보 · 워치 = 그 러너 후보가 든 러너 목록 블록(`candidate_lists.rs` 가 세션 시각까지 보고 정한 것 — ARMED 를 화면이 옮기지 않는다).
- * - 후보 = 러너가 연 후보(열린 후보 행, 목록 밖 — 리드 10-20: 열린 러너 후보는 모두 후보). 칸 말은 그 레인 이름(`후보 · 발견`).
- * - 셋업만 = 러너 후보가 없는 셋업 행, 또는 러너 후보가 있으나 목록 · 열린 후보 어디에도 없는 행(러너 칸은 그 상태를 그대로).
- * - 목록 읽지 못함 = 러너 후보가 있는데 목록이나 열린 후보를 아직 받지 못했거나 null — 후보 · 워치로 채우지 않는다(칸 말은 그 까닭).
- * 셋업 표에 행이 없는 목록 행 · 열린 후보(장중 성립 · 순위 선발 · 사람 주문 · 발견 단계)도 제 상태로 같은 표에 든다 — 거름(셋업 ·
- * 타이밍 · 원형 · 버킷)이 걸리면 그 칸을 싣지 않는 그 행들은 판정할 수 없어 넣지 않는다.
+ * - 후보 = 러너가 연 후보(열린 후보 행, 목록 밖 — 리드 10-20: 열린 러너 후보는 모두 후보).
+ * - 셋업만 = 러너 후보가 없는 셋업 행, 또는 러너 후보가 있으나 목록 · 열린 후보 어디에도 없는 행.
+ * - 목록 읽지 못함 = 러너 후보가 있는데 목록이나 열린 후보를 아직 받지 못했거나 null — 후보 · 워치로 채우지 않는다.
+ * 상태 열은 한 뜻 = 러너 진입 상태(`entry_state` — 대기 · 무장 · 발화 · 보유, 용어집 `entryState`).
+ * 셋업 표에 행이 없는 목록 행 · 열린 후보(장중 성립 · 순위 선발 · 사람 주문 · 발견 단계)도 같은 표에 든다 — 거름(셋업 · 타이밍 · 원형 ·
+ * 버킷)이 걸리면 그 칸을 싣지 않는 그 행들은 판정할 수 없어 넣지 않는다.
  */
 import type { ListBlock, ListRow, ListsData } from '../../data/lists';
 import type { RunnerCandidateRow } from '../../data/runtime';
 import type { SetupScreenData, SetupScreenRow } from '../../data/setups';
-import { pct } from '../../format';
+import { bpText } from '../../data/valuation';
+import { kstStamp } from '../../format';
 import { say } from '../../glossary';
 import type { OverlayContent } from '../../shell/overlay.svelte';
 import { priceText } from '../analysis/view';
-import { analysisHref, rowView, type SetupRowView } from './setupScreen';
+import { markCell, distanceCell } from '../auto/view';
+import { analysisHref, rowView } from './setupScreen';
 import { gradeCell } from './view';
 
 export const FLOW_STATES = ['HELD', 'CANDIDATE', 'WATCH', 'SETUP_ONLY'] as const;
 export type FlowState = (typeof FLOW_STATES)[number];
-/** 칩 — 전체 + 워치 · 후보 · 보유(셋업만 · 목록 읽지 못함은 전체에만 든다). */
-export const CHIPS = ['ALL', 'WATCH', 'CANDIDATE', 'HELD'] as const;
+/** 거르는 칩 — 전체 + 워치 · 후보(셋업만 · 목록 읽지 못함은 전체에만 든다). 보유는 거르지 않고 포트폴리오로 가는 칩(`heldCount`). */
+export const CHIPS = ['ALL', 'WATCH', 'CANDIDATE'] as const;
 export type Chip = (typeof CHIPS)[number];
-export const CHIP_LABEL: Record<Chip, string> = { ALL: '전체', WATCH: '워치', CANDIDATE: '후보', HELD: '보유' };
-export const STATE_LABEL: Record<FlowState | 'LIST_UNREAD', string> = {
-  HELD: '보유',
-  CANDIDATE: '후보',
-  WATCH: '워치',
-  SETUP_ONLY: '셋업만',
-  LIST_UNREAD: '목록 읽지 못함',
-};
+export const CHIP_LABEL: Record<Chip, string> = { ALL: '전체', WATCH: '워치', CANDIDATE: '후보' };
 
 /** 정렬 순서 — 보유 → 후보 → 워치 → 목록 읽지 못함 → 셋업만, 같은 상태 안은 서버 순서(셋업 표 행 → 목록 행 → 열린 후보 행). */
 const RANK: Record<FlowState | 'LIST_UNREAD', number> = { HELD: 0, CANDIDATE: 1, WATCH: 2, LIST_UNREAD: 3, SETUP_ONLY: 4 };
@@ -121,9 +118,9 @@ export function sortRows(rows: readonly FlowRow[]): FlowRow[] {
   return [...rows].sort((a, b) => RANK[a.state] - RANK[b.state] || a.order - b.order);
 }
 
-/** 칩 건수 — 표에 든 행을 상태별로 센다(전체 = 모든 행, 목록 읽지 못함 · 셋업만은 전체에만). */
-export function chipCounts(rows: readonly FlowRow[]): Record<Chip, number> {
-  const c: Record<Chip, number> = { ALL: rows.length, WATCH: 0, CANDIDATE: 0, HELD: 0 };
+/** 칩 건수 — 표에 든 행을 묶음별로 센다(전체 = 모든 행). 보유 = 포트폴리오로 가는 칩의 수. */
+export function chipCounts(rows: readonly FlowRow[]): Record<Chip | 'HELD', number> {
+  const c: Record<Chip | 'HELD', number> = { ALL: rows.length, WATCH: 0, CANDIDATE: 0, HELD: 0 };
   for (const r of rows) if (r.state === 'WATCH' || r.state === 'CANDIDATE' || r.state === 'HELD') c[r.state] += 1;
   return c;
 }
@@ -144,8 +141,8 @@ export function filterByChips(rows: readonly FlowRow[], chips: readonly Chip[]):
   return rows.filter((r) => (chips as readonly string[]).includes(r.state));
 }
 
-/** 주소 `?s=` ↔ 칩(쉼표 목록, 소문자). 모르는 값은 버리고, 남는 것이 없으면 null(기본 칩). */
-const CHIP_PARAM: Record<Chip, string> = { ALL: 'all', WATCH: 'watch', CANDIDATE: 'candidate', HELD: 'held' };
+/** 주소 `?s=` ↔ 칩(쉼표 목록, 소문자). 모르는 값(옛 `held` 포함 — 보유는 포트폴리오)은 버리고, 남는 것이 없으면 null(기본 칩). */
+const CHIP_PARAM: Record<Chip, string> = { ALL: 'all', WATCH: 'watch', CANDIDATE: 'candidate' };
 export function chipsFromParam(value: string | null): Chip[] | null {
   if (!value) return null;
   const picked = CHIPS.filter((c) => value.split(',').includes(CHIP_PARAM[c]));
@@ -169,7 +166,16 @@ export const HELD_GAP = {
   reason: '보유는 러너 후보의 진입 상태가 ACTIVE 일 때만 보임 — 열린 러너 후보에 없는 보유 종목(사람 주문 로트 등)을 이을 보유 블록이 목록 응답에 없음',
 } as const;
 
-const LIST_ONLY_TIP = '일봉 셋업 표에 이 러너 후보의 행 없음';
+/** 값 칸 하나 — 글자 · 툴팁(없는 값의 서버 사유 · 원천). 값이 없으면 글자는 빈 문자열(화면이 값을 만들지 않는다). */
+export interface Cell {
+  text: string;
+  tip: string | null;
+}
+
+/** 가격 칸 — 러너 값이 검색식 값과 다르면 `differs`(굵게 + 툴팁에 검색식 값). */
+export interface LevelCell extends Cell {
+  differs: boolean;
+}
 
 export interface FlowRowView {
   key: string;
@@ -177,101 +183,161 @@ export interface FlowRowView {
   code: string | null;
   /** 종목분석 차트(셋업 행이면 그 셋업 강조). 코드가 없으면 null. */
   href: string | null;
-  /** 상태 칸 — 후보면 열린 후보의 레인 이름을 곁에(`후보 · 발견`, 용어집 `candidateState`). */
-  state: string;
-  stateTip: string | null;
-  /** 러너 후보의 진입 상태(용어집 말) — 누르면 그 후보 서랍. 러너 후보가 없으면 null. */
-  runner: string | null;
+  /** 러너 후보 id — 막힌 이유(`ui.runtime_gates.v1`) · 가격 사다리 · 타임라인 · 후보 서랍이 이것으로 잇는다. 없으면 null. */
   candidateId: string | null;
-  setup: string;
-  setupTip: string | null;
-  timing: string | null;
-  dist: string;
-  distTip: string | null;
-  grade: string;
-  gradeTip: string | null;
-  kind: string;
-  bucket: string;
-  /** 셋업 표에만 있는 칸(원형 · 버킷 · 자본 순위 · 러너 관문)이 빈 까닭 — 셋업 표 행이면 null. */
-  listOnlyTip: string | null;
-  /** 셋업 표 행의 화면 말(가격 · 순위 · 관문) — 셋업 표 행이 아니면 null. */
-  screen: SetupRowView | null;
-  /** 셋업 표 밖 러너 후보의 E / X / H(서버 문자열) — 셋업 표 행이면 null. */
-  listLevels: string | null;
-  listLevelsTip: string | null;
+  /** 묶음(칩) — 보유 줄은 포트폴리오로 가는 칩을 단다. */
+  group: FlowState | 'LIST_UNREAD';
+  grade: Cell;
+  setup: Cell & { sub: string | null };
+  /** 상태 = 러너 진입 상태 한 뜻(용어집 `entryState` — 대기 · 무장 · 발화 · 보유). 러너 후보가 없으면 빈칸. */
+  state: Cell & { code: string | null };
+  e: LevelCell;
+  x: LevelCell;
+  h: LevelCell;
+  /** 현재가(러너 표시 평가 · 셋업 표 행 현재가). 원천 값이 없으면 빈칸. */
+  price: Cell & { stale: boolean };
+  /** E 까지 거리 — 서버가 준 단위 그대로(러너 bp → % · 목록 bp → % · 셋업 표 ATR). */
+  dist: Cell;
+  /** 그 러너 후보의 마지막 걸음 시각(ISO) — 서버가 싣지 않으면 null(칸은 비운다). */
+  lastAt: string | null;
+  /** 펼침의 세부 줄(원형 · 플레이북 · 버킷 · 자본 순위 · 러너 관문 · 목표 · 만료) — 값이 있는 것만. */
+  detail: { label: string; text: string; tip: string | null }[];
 }
 
-const nf2 = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 2 });
-const bpText = (bp: number) => pct(bp / 100);
-
 /** 등급 — 목록 행의 서버 글자, 없으면 열린 후보의 등급 문서(`gradeCell`), 둘 다 없으면 빈칸 + 까닭. */
-function gradeOf(r: FlowRow): { text: string; tip: string | null } {
+function gradeOf(r: FlowRow): Cell {
   if (r.list?.grade) return { text: r.list.grade, tip: null };
   if (r.runner) {
     const g = gradeCell(r.runner.candidate_grade);
-    return { text: g.text || '—', tip: g.tip };
+    return { text: g.text, tip: g.tip };
   }
-  if (r.list) return { text: '—', tip: r.list.why.grade ?? null };
-  return { text: '—', tip: r.screen?.runner ? '러너 목록 · 열린 후보 밖 — 등급은 러너 후보 행에만 있음' : '러너 후보 아님 — 등급 없음' };
+  if (r.list) return { text: '', tip: r.list.why.grade ?? null };
+  return { text: '', tip: r.screen?.runner ? '러너 목록 · 열린 후보 밖 — 등급은 러너 후보 행에만 있음' : null };
 }
 
-/** 진입선까지 — 셋업 행이면 ATR(셋업 표), 아니면 러너 값 %(목록 행 → 열린 후보의 러너 기준가 거리). */
-function distOf(r: FlowRow, sv: SetupRowView | null): { text: string; tip: string | null } {
-  if (sv) return { text: sv.dist, tip: null };
-  const l = r.list;
-  if (l) return l.entry_distance_bp === null ? { text: '—', tip: l.why.entry_distance_bp ?? null } : { text: bpText(l.entry_distance_bp), tip: '진입가까지 % — 러너 목록 값(셋업 표 행 없음)' };
-  const d = r.runner?.distance ?? null;
-  if (d?.entry?.distance_bp != null) return { text: bpText(d.entry.distance_bp), tip: '진입가까지 % — 러너 기준가로 잰 값(셋업 표 행 없음)' };
-  return { text: '—', tip: d?.blank_reason ?? r.runner?.blank_reason ?? null };
+/** 셋업 — 셋업 표 행이면 셋업 · 타이밍, 아니면 러너가 적은 셋업 갈래 · 플레이북(서버 값의 용어집 말). */
+function setupOf(r: FlowRow): Cell & { sub: string | null } {
+  const s = r.screen;
+  if (s) return { text: say('setup', s.setup, s.setup), sub: say('setupTiming', s.timing, s.timing), tip: null };
+  const fam = r.runner?.family?.family ?? null;
+  if (fam) return { text: say('family', fam, fam), sub: null, tip: null };
+  const pb = r.list?.playbook ?? r.runner?.playbook ?? null;
+  if (pb) return { text: say('playbook', pb, pb), sub: null, tip: null };
+  return { text: '', sub: null, tip: null };
 }
 
-/** 셋업 표 밖 러너 후보의 E / X / H — 목록 행, 없으면 열린 후보의 시나리오(시나리오 전이면 빈칸 + 레인). */
-function levelsOf(r: FlowRow): { text: string | null; tip: string | null } {
-  if (r.screen) return { text: null, tip: null };
-  if (r.list) return { text: `${priceText(r.list.entry)} / ${priceText(r.list.structure_floor)} / ${priceText(r.list.stop)}`, tip: null };
+/** 상태 — 러너 진입 상태 한 뜻. 러너 후보가 있는데 목록을 아직 못 읽었으면 그 조회 상태를 흐린 글자로. */
+function stateOf(r: FlowRow, unread: { label: string; tip: string | null }): Cell & { code: string | null } {
+  const code = r.runner?.entry_state ?? r.list?.entry_state ?? r.screen?.runner?.entry_state ?? null;
+  if (code) return { code, text: say('entryState', code, code), tip: null };
+  if (r.state === 'LIST_UNREAD') return { code: null, text: unread.label, tip: unread.tip };
+  if (r.runner) return { code: null, text: '', tip: `진입 상태 전 — ${say('candidateState', r.runner.state, r.runner.state)}` };
+  return { code: null, text: '', tip: null };
+}
+
+function num(v: string | number | null | undefined): number | null {
+  if (v === null || v === undefined) return null;
+  const n = typeof v === 'number' ? v : Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** 가격 하나 — 러너 값(주문이 쓰는 값) 우선, 없으면 검색식 값. 둘 다 있고 다르면 굵게. */
+function level(runner: string | null, scan: string | null, tag: string, blank: string | null): LevelCell {
+  if (runner !== null) {
+    const d = scan !== null && num(runner) !== null && num(scan) !== null && num(runner) !== num(scan);
+    return { text: priceText(runner), tip: d ? `러너 ${tag} ${priceText(runner)} — 검색식 ${priceText(scan)}과 다름(러너 값은 틱 반올림)` : null, differs: d };
+  }
+  if (scan !== null) return { text: priceText(scan), tip: blank ? `검색식 값 — 러너 값 없음: ${blank}` : '검색식 값(레이크)', differs: false };
+  return { text: '', tip: blank, differs: false };
+}
+
+/** E · X · H — 러너 시나리오(열린 후보) → 목록 행 → 셋업 표의 러너 블록 순, 검색식 값은 셋업 표 행. */
+function levelsOf(r: FlowRow): { e: LevelCell; x: LevelCell; h: LevelCell } {
   const sc = r.runner?.scenario ?? null;
-  if (sc) return { text: `${priceText(sc.entry)} / ${priceText(sc.structure_floor)} / ${priceText(sc.stop)}`, tip: null };
-  return { text: '—', tip: r.runner ? `러너 시나리오 전(${say('candidateState', r.runner.state, r.runner.state)}) — 러너 가격 아직 없음` : null };
+  const l = r.list;
+  const sr = r.screen?.runner ?? null;
+  const pick = (a: string | null | undefined, b: string | null | undefined, c: string | null | undefined) => a ?? b ?? c ?? null;
+  const blank = sr?.levels_blank_reason ? say('runnerLevelsBlank', sr.levels_blank_reason, sr.levels_blank_reason) : null;
+  const s = r.screen;
+  return {
+    e: level(pick(sc?.entry, l?.entry, sr?.entry), s?.entry ?? null, 'E', blank),
+    x: level(pick(sc?.structure_floor, l?.structure_floor, sr?.invalidation), s?.invalidation ?? null, 'X', blank),
+    h: level(pick(sc?.stop, l?.stop, sr?.hard_stop), s?.hard_stop ?? null, 'H', blank),
+  };
 }
 
 /**
- * `unread` = 목록 읽지 못함 행의 칸 말(받는 중 · 읽지 못함 + 서버 사유) — 화면이 지금 조회 상태로 만든다.
+ * 현재가 — 러너 표시 평가(열린 후보 `current`) → 목록 행 · 셋업 표 행의 시세 칸(`quote` — 지도 스윕 KIS 시세, 없으면 러너 기준가).
+ * 다 없으면 빈칸(값을 만들지 않는다).
  */
-export function flowView(r: FlowRow, market: string, unread: { label: string; tip: string | null }): FlowRowView {
+function priceOf(r: FlowRow, nowMs: number): Cell & { stale: boolean } {
+  const mark = r.runner?.current ?? null;
+  if (mark !== null && mark.price !== null) {
+    const m = markCell(mark, nowMs);
+    return { text: m.text, tip: m.tip, stale: m.stale };
+  }
+  const q = r.list?.quote ?? r.screen?.quote ?? null;
+  if (q) return { text: priceText(q.price), tip: `${q.source}${q.as_of ? ` · ${kstStamp(q.as_of, nowMs)}` : ''}`, stale: false };
+  return { text: '', tip: mark?.blank_reason ?? null, stale: false };
+}
+
+/** E 까지 거리 — 러너가 기준가로 잰 bp → 목록 행 bp → 셋업 표 ATR(서버 단위 그대로). */
+function distOf(r: FlowRow): Cell {
+  const d = r.runner?.distance ?? null;
+  if (d?.entry?.distance_bp != null) {
+    const c = distanceCell(d.entry, d);
+    return { text: c.text, tip: c.tip };
+  }
+  const l = r.list;
+  if (l?.entry_distance_bp != null) return { text: bpText(l.entry_distance_bp) ?? '', tip: '진입가까지 % — 러너 목록 값' };
+  const s = r.screen;
+  if (s?.entry_dist_atr != null) return { text: `${new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 2 }).format(s.entry_dist_atr)} ATR`, tip: '진입가까지 ATR — 검색식 값(레이크 종가 기준)' };
+  return { text: '', tip: d?.blank_reason ?? l?.why.entry_distance_bp ?? null };
+}
+
+/** 펼침 세부 — 셋업 표 · 목록 · 열린 후보가 실은 값만(없는 칸은 줄을 만들지 않는다). */
+function detailOf(r: FlowRow, nowMs: number): FlowRowView['detail'] {
+  const out: FlowRowView['detail'] = [];
+  const s = r.screen;
+  const sv = s ? rowView(s) : null;
+  if (sv && sv.kind !== '—') out.push({ label: '원형 · 플레이북', text: sv.kind, tip: null });
+  else {
+    const pb = r.list?.playbook ?? r.runner?.playbook ?? null;
+    if (pb) out.push({ label: '플레이북', text: say('playbook', pb, pb), tip: null });
+  }
+  if (sv && sv.bucket !== '—') out.push({ label: '버킷', text: sv.bucket, tip: null });
+  if (sv && sv.rank !== '—') out.push({ label: '자본 순위', text: sv.rank, tip: null });
+  if (sv?.gateLine) out.push({ label: '러너 관문', text: sv.gateLine, tip: sv.excludedTip });
+  const sc = r.runner?.scenario ?? null;
+  if (sc?.target) out.push({ label: '목표', text: priceText(sc.target), tip: null });
+  const exp = sc?.expiry_at ?? r.list?.expires_at ?? r.screen?.runner?.expiry_at ?? null;
+  if (exp) out.push({ label: '만료', text: kstStamp(exp, nowMs), tip: null });
+  return out;
+}
+
+/**
+ * `unread` = 목록 읽지 못함 행의 칸 말(받는 중 · 읽지 못함 + 서버 사유) — 화면이 지금 조회 상태로 만든다. `nowMs` = 현재가 원천 시각 표기용.
+ */
+export function flowView(r: FlowRow, market: string, unread: { label: string; tip: string | null }, nowMs: number): FlowRowView {
   const s = r.screen;
   const l = r.list;
   const o = r.runner;
-  const sv = s ? rowView(s) : null;
-  const runnerState = s?.runner?.entry_state ?? l?.entry_state ?? o?.entry_state ?? null;
-  const hasRunner = Boolean(s?.runner || l || o);
   const symbol = s?.symbol ?? l?.symbol ?? o?.symbol ?? null;
-  const grade = gradeOf(r);
-  const dist = distOf(r, sv);
-  const levels = levelsOf(r);
-  const playbook = l?.playbook ?? o?.playbook ?? null;
-  const lane = o && r.state === 'CANDIDATE' ? say('candidateState', o.state, o.state) : null;
   return {
     key: r.key,
-    name: sv?.name ?? l?.name ?? o?.name ?? symbol ?? r.key,
+    name: s?.name ?? l?.name ?? o?.name ?? symbol ?? s?.instrument_id ?? l?.instrument_id ?? o?.instrument_id ?? r.key,
     code: symbol,
     href: s ? analysisHref(market, s) : symbol ? `/analysis/${market}/${encodeURIComponent(symbol)}/chart` : null,
-    state: r.state === 'LIST_UNREAD' ? unread.label : lane ? `${STATE_LABEL[r.state]} · ${lane}` : STATE_LABEL[r.state],
-    stateTip: r.state === 'LIST_UNREAD' ? unread.tip : null,
-    runner: hasRunner ? (runnerState ? say('entryState', runnerState, runnerState) : '러너 후보') : null,
     candidateId: s?.runner?.candidate_id ?? l?.candidate_id ?? o?.candidate_id ?? null,
-    setup: sv ? sv.setup : '—',
-    setupTip: sv ? null : LIST_ONLY_TIP,
-    timing: sv ? sv.timing : null,
-    dist: dist.text,
-    distTip: dist.tip,
-    grade: grade.text,
-    gradeTip: grade.tip,
-    kind: sv ? sv.kind : playbook ? say('playbook', playbook, playbook) : '—',
-    bucket: sv ? sv.bucket : '—',
-    listOnlyTip: sv ? null : LIST_ONLY_TIP,
-    screen: sv,
-    listLevels: levels.text,
-    listLevelsTip: levels.tip,
+    group: r.state,
+    grade: gradeOf(r),
+    setup: setupOf(r),
+    state: stateOf(r, unread),
+    ...levelsOf(r),
+    price: priceOf(r, nowMs),
+    dist: distOf(r),
+    lastAt: o?.last_step_at ?? l?.last_step_at ?? null,
+    detail: detailOf(r, nowMs),
   };
 }
 
@@ -281,6 +347,7 @@ export function flowTarget(v: Pick<FlowRowView, 'candidateId'>): Extract<Overlay
 }
 
 /** 전체 칩 건수 말 — 서버가 행을 잘랐으면 `보인 수/서버 수`. */
+const nf2 = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 2 });
 export function allCountText(shown: number, total: number | null): string {
   return total !== null && total > shown ? `${nf2.format(shown)}/${nf2.format(total)}` : nf2.format(shown);
 }

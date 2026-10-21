@@ -1,13 +1,14 @@
 <script lang="ts">
   /**
-   * J 외부·야간 컨텍스트 — ui.briefing.v1 `external`(서버 `authority` = 연구 전용 → 이름 옆 관측 표지). 세 구획마다 상태 한 줄과 규모(행 수),
+   * J 외부·야간 컨텍스트 — ui.briefing.v1 `external`(서버 `authority` = 연구 전용 → 이름 옆 관측 표지). 구획마다 상태 한 줄과 규모(행 수),
    * 면책 원문은 제목 옆 작은 표지의 툴팁. 행은 구획마다 목적형 한 줄(2026-09-27 대표님 "원시값 덤프 제거"):
    * 토큰화 주식 = 이름 · 원화 환산 가격 · 등락 · 원주 종가 대비 · 거래소 간 차,
-   * 외부 포지션 합의 = 이름 · 순 포지션 · 롱/숏 지갑 · 최근 순매매, 외부 컨텍스트 신호 = 이름 · 점수 · 판정 변화 · 품질.
-   * 행의 원 키·값은 행 툴팁에만(숨기지 않음). 값은 생산자 값 그대로 — 만들지 않는다. 제품 AI 요약은 "AI 보조" 표기.
+   * 외부 포지션 합의 = 이름 · 순 포지션 · 롱/숏 지갑 · 최근 순매매.
+   * 행의 원 키·값은 행 툴팁에만(숨기지 않음). 값은 생산자 값 그대로 — 만들지 않는다.
+   * 외부 컨텍스트 신호 · 제품 AI 요약은 퇴역 생산자(external_context_features · interpretation)와 함께 2026-10-21 지웠다(FIX-1021 B6).
    * 토큰화 시장 구획은 2026-10-18 에 내렸다 — 원천이 Bybit 뿐인데 약관 §6.3(k)가 자동 수집을 금지(원천 없는 항목은 화면에서 뺀다).
    */
-  import { NO_REASON, reasonText } from '../../../blank';
+  import { reasonText } from '../../../blank';
   import { desk } from '../../../data/client.svelte';
   import type { External, Row, SectionState } from '../../../data/briefing';
   import { now } from '../../../now.svelte';
@@ -35,14 +36,13 @@
       [
         ['야간 상품', x.night_products.state],
         ['외부 포지션 합의', x.position_consensus.state],
-        ['외부 컨텍스트 신호', x.context_signals.state],
       ],
       now.ms,
     );
   });
 
   interface Part {
-    key: 'night' | 'consensus' | 'context';
+    key: 'night' | 'consensus';
     title: string;
     state: SectionState;
     size: string;
@@ -101,16 +101,6 @@
         note: x.position_consensus.disclaimer,
         rows: x.position_consensus.rows,
       },
-      {
-        key: 'context',
-        title: '외부 컨텍스트 신호',
-        state: x.context_signals.state,
-        size: `${x.context_signals.row_count ?? '—'}행${
-          x.context_signals.by_judgment ? ` · ${x.context_signals.by_judgment.map(([k, v]) => `${say('judgment', k, k)} ${v}`).join(' · ')}` : ''
-        }`,
-        note: x.context_signals.authority ? `권한 ${x.context_signals.authority}` : null,
-        rows: x.context_signals.top,
-      },
     ];
   }
 </script>
@@ -141,21 +131,13 @@
         <span class="dim tnum">롱 지갑 {nv(r, 'long_wallets') ?? '—'} · 숏 지갑 {nv(r, 'short_wallets') ?? '—'}</span>
         {#if recent !== null}<span class="tnum dir-{direction(recent)}">최근 순매매 {usd(recent)}</span>{/if}
         {#if sv(r, 'position_blank_reason')}<Mark tone="muted" label="{name} 포지션" reason={sv(r, 'position_blank_reason') ?? ''} />{/if}
-      {:else}
-        {@const score = nv(r, 'aggregate_score')}
-        {@const delta = nv(r, 'judged_delta')}
-        <span class="nm">{name}</span>
-        <span class="dim">{sv(r, 'market') === 'US' ? '미장' : sv(r, 'market') === 'KR' ? '국장' : ''}</span>
-        <b class="tnum">점수 {score === null ? '—' : score.toFixed(1)}</b>
-        <span class="tnum dir-{direction(delta)}">판정 변화 {delta === null ? '—' : delta > 0 ? `+${delta}` : String(delta).replace('-', '−')}</span>
-        <span class="dim">{say('quality', sv(r, 'quality_status'), sv(r, 'quality_status') ?? '')}</span>
       {/if}
     {/snippet}
     <TopicBody state={topic} topic="briefing">
-      {#snippet skeleton()}<div class="jbody"><SkKeyValues labels={['토큰화 주식', '외부 포지션 합의', '외부 컨텍스트 신호', 'AI 보조']} /></div>{/snippet}
+      {#snippet skeleton()}<div class="jbody"><SkKeyValues labels={['토큰화 주식', '외부 포지션 합의']} /></div>{/snippet}
       {#snippet children(env)}
         {@const x = env.data.external}
-        <!-- 골격과 값이 같은 칸 높이(네 줄) — 펼치기(누름)만 칸을 늘린다. -->
+        <!-- 골격과 값이 같은 칸 높이 — 펼치기(누름)만 칸을 늘린다. -->
         <div class="jbody">
           <ul class="parts">
             {#each parts(x) as p (p.key)}
@@ -183,12 +165,6 @@
               </li>
             {/each}
           </ul>
-          <!-- 제품 AI 요약 줄은 늘 한 줄(골격의 넷째 줄) — 값이 오거나 비어도 칸 높이가 같다. -->
-          {#if x.products_ai.external_products_summary}
-            <p class="ai-line"><span class="ai">AI 보조</span><span class="t1">{x.products_ai.external_products_summary}</span></p>
-          {:else}
-            <p class="ai-line dim"><span class="ai">AI 보조</span><span class="t1">요약 없음 — {x.products_ai.blank_reason ?? NO_REASON}</span></p>
-          {/if}
           <RowDefects defects={env.data.row_defects} prefixes={['$.data.external']} />
         </div>
       {/snippet}
@@ -314,35 +290,5 @@
 
   .dir-down {
     color: var(--down);
-  }
-
-  .ai-line {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    min-height: var(--kv-row-h);
-    min-width: 0;
-    font-size: var(--fs-13);
-    color: var(--ink2);
-  }
-
-  .t1 {
-    min-width: 0;
-    line-height: 1.6;
-    overflow-wrap: anywhere;
-  }
-
-  .ai-line.dim {
-    color: var(--ink3);
-  }
-
-  .ai {
-    flex: none;
-    font-size: var(--fs-12);
-    color: var(--ink2);
-    background: var(--s2);
-    border-radius: var(--r-chip);
-    padding: 2px 6px;
-    height: fit-content;
   }
 </style>

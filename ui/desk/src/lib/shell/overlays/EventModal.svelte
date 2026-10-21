@@ -11,9 +11,11 @@
    *   사전 말(원 코드는 툴팁), 발표 뒤 반응은 축 × 창(+5분·+30분) 작은 표 + 대리 지표 설명 각주, 실적 원문은 이름표·값 줄.
    * 값이 없거나 최신 응답에서 사라졌으면 그렇다고 적는다(지어내지 않음).
    */
-  import { demandTopics, desk, retryTopic } from '../../data/client.svelte';
+  import { untrack } from 'svelte';
+  import { demandTopics, desk, requestDetail, retryTopic } from '../../data/client.svelte';
   import type { CalendarRow, EventRow } from '../../data/briefing';
-  import { currentError, type TopicState } from '../../data/protocol';
+  import { currentError, type FetchError, type TopicState } from '../../data/protocol';
+  import type { JsonObject } from '../../data/guard';
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
   import { EVENT_TYPE_LABEL } from '../../pages/brief/EventLine.svelte';
@@ -44,10 +46,35 @@
   const cal = $derived<CalendarRow | null>(source === 'calendar' ? (desk.calendar.env?.data.rows.find((r) => r.id === id) ?? null) : null);
   const title = $derived(ev ? (ev.title ?? ev.id) : cal ? calendarTitle(cal) : '이벤트');
 
+  /**
+   * 발표 해석 — 게시 목록은 행에서 빼고 `has_release_reading` 만 싣는다(FIX-1021 B8): 모달이 열린 행만 `GET /api/v1/calendar/reading?id=`
+   * 한 번. 생산자 골든(압축 전)처럼 행에 그대로 있으면 그것을 쓴다. 404 = 마지막 달력 빌드에 이 행의 해석 없음(서버 문장 그대로).
+   */
+  type Reading = { id: string; kind: 'loading' } | { id: string; kind: 'ready'; value: JsonObject | null; blank: string | null } | { id: string; kind: 'error'; error: FetchError };
+  let fetched = $state<Reading | null>(null);
+  function loadReading(id: string): void {
+    fetched = { id, kind: 'loading' };
+    void requestDetail({ kind: 'calendarReading', id }).then((o) => {
+      if (fetched?.id !== id) return;
+      if (o.kind === 'error') fetched = { id, kind: 'error', error: o.error };
+      else if ('release_reading' in o.env.data) fetched = { id, kind: 'ready', value: o.env.data.release_reading, blank: o.env.data.release_reading_blank_reason };
+    });
+  }
+  $effect(() => {
+    const c = cal;
+    if (!c || c.release_reading || c.has_release_reading !== true) return;
+    const id = c.id;
+    untrack(() => {
+      if (fetched?.id !== id) loadReading(id);
+    });
+  });
+  const reading = $derived<JsonObject | null>(cal?.release_reading ?? (fetched !== null && fetched.id === cal?.id && fetched.kind === 'ready' ? fetched.value : null));
+  const readingState = $derived(cal && !cal.release_reading && cal.has_release_reading === true && fetched?.id === cal.id ? fetched : null);
+
 
   /** 출처·예측 원천 코드 → 사전 말(모르면 원문), 원 코드는 툴팁. */
   const srcText = (v: unknown) => (typeof v === 'string' ? say('quality', v, v) : jsonText(v));
-  const rxTable = $derived(cal ? releaseReactionTable(cal.release_reading) ?? reactionTable(cal.reaction) : null);
+  const rxTable = $derived(cal ? releaseReactionTable(reading) ?? reactionTable(cal.reaction) : null);
   const rxCapturedAt = $derived(rxTable && Object.hasOwn(rxTable, 'capturedAt')
     ? rxTable.capturedAt ?? null : cal?.reaction?.captured_at ?? null);
 
@@ -176,7 +203,18 @@
           </dl>
         </section>
       {/if}
-      <EconomicReading value={cal.release_reading?.economic_reading} blankReason={typeof cal.release_reading?.economic_reading_blank_reason === 'string' ? cal.release_reading.economic_reading_blank_reason : null} />
+      {#if readingState?.kind === 'loading'}
+        <SkLines lines={2} />
+      {:else if readingState?.kind === 'error'}
+        {#if readingState.error.kind === 'not_found'}
+          <p class="dim" use:tip={readingState.error.message}>발표 해석 없음 — {readingState.error.status === 404 ? '마지막 달력 빌드에 이 행의 발표 해석이 없음' : readingState.error.message}</p>
+        {:else}
+          <ErrorState error={readingState.error} retryAt={null} pending={false} onretry={() => cal && loadReading(cal.id)} />
+        {/if}
+      {:else if readingState?.kind === 'ready' && readingState.value === null}
+        <p class="dim">발표 해석 없음{readingState.blank ? ` — ${readingState.blank}` : ''}</p>
+      {/if}
+      <EconomicReading value={reading?.economic_reading} blankReason={typeof reading?.economic_reading_blank_reason === 'string' ? reading.economic_reading_blank_reason : null} />
       <!-- 발표 뒤 반응 — 관측이 없으면 구획째 숨긴다(2026-09-28 대표님). -->
       {#if cal.reaction || rxTable}
       <section aria-labelledby="ev-{entry.id}-rx">
@@ -218,8 +256,8 @@
         {/if}
       </section>
       {/if}
-      {#if cal.release_reading}
-        {@const rr = cal.release_reading}
+      {#if reading}
+        {@const rr = reading}
         {@const ex = rr.explanation && typeof rr.explanation === 'object' && !Array.isArray(rr.explanation) ? (rr.explanation as Record<string, unknown>) : null}
         {@const sm = rr.summary && typeof rr.summary === 'object' && !Array.isArray(rr.summary) ? (rr.summary as Record<string, unknown>) : null}
         <section aria-labelledby="ev-{entry.id}-ai-release">

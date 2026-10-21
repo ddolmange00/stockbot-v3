@@ -40,7 +40,7 @@ export const ZONES: Record<Exclude<ZoneId, V2ZoneId>, ZoneDef> = {
   F: { title: '핵심 이벤트', model: 'ui.event_radar.v1 top5 · ui.calendar.v1 오늘' },
   G: { title: '보유', model: 'ui.runtime_auto.v1 positions' },
   H: { title: '후보 상위 5', model: 'ui.candidate_row.v1 top5' },
-  I: { title: '세션 요약', model: 'ui.briefing.v1 session_summary' },
+  I: { title: '세션 요약', model: 'ui.briefing.v1 session_briefs' },
   J: { title: '야간·외부', model: 'ui.briefing.v1 external' },
 };
 

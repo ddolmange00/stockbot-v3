@@ -17,7 +17,7 @@ import { parseAtlasIntraday } from './atlasIntraday';
 import { parseAlertFeed } from './alertFeed';
 import { parseLiveError, parseLiveMessage } from './live';
 import { sameItems, unionOf, type ExposeSource, type ExposedItem } from './expose';
-import { parseDiscover, parseScreener, parseWatchlist } from './discover';
+import { parseDiscover, parseScreener } from './discover';
 import {
   fieldPath,
   parseFieldMembers,
@@ -128,7 +128,6 @@ const PARSERS: { [K in TopicId]: (raw: unknown) => TopicEnvelopes[K] } = {
   runtimeSystem: parseRuntimeHealth,
   discoverKr: parseDiscover,
   discoverUs: parseDiscover,
-  watchlist: parseWatchlist,
   screener: parseScreener,
   account: parseAccount,
   systemData: parseDataHealth,

@@ -1,10 +1,9 @@
 <script lang="ts">
   /**
-   * 시장 지도 서브탭 — 보기 셋: **지도**(트리맵, 기본 — DESK-1018 §3.2, 정민님 2026-10-18 결정 9) · **흐름**(흐름 지도 — plan/UI.md §5.7.1,
-   * 2026-10-08 대표님 지시, 그대로 남김: 10-07 "구획 하나도 빼지 않는다") · **로테이션**(섹터 로테이션 히트맵 — DESK-1018 §3.6 C9′
-   * `ui.sector_rotation.v1`). 고른 보기는 브라우저에만 기억(보기 설정).
-   * 2026-10-21 정보구조 v2: 브리핑 · 시장 지도 탭과 흐름·회전 탭이 같은 보기 셋(지도 · 흐름 · 로테이션 — 시안 V2BriefMap 보기 세그먼트)을
-   * 그리고 탭은 처음 보기(`initial`)만 정한다. 시장은 브리핑 머리의 국장 · 미장(`market`)을 따른다. 보기가 하나면 보기 선택을 그리지 않는다.
+   * 브리핑 › 시장 지도 — 보기 둘(`mapView.ts`): **지도**(트리맵, 기본 — DESK-1018 §3.2, 정민님 2026-10-18 결정 9) · **흐름**(흐름 지도 —
+   * plan/UI.md §5.7.1; 로테이션 히트맵 · 분기 펀드는 흐름 안의 표시 전환). 2026-10-21 정민님 "시장지도에도 흐름이 있는데 흐름·회전 탭이
+   * 왜 또 있지" — 흐름·회전 탭을 지우고 이 한 화면에 모았다. 고른 보기는 주소 `?view=` 와 브라우저 저장 한 열쇠.
+   * 시장은 브리핑 머리의 국장 · 미장(`market`)을 따른다.
    */
   import { untrack } from 'svelte';
   import { demandTopics, desk } from '../../data/client.svelte';
@@ -14,55 +13,32 @@
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import FlowMap from './flow/FlowMap.svelte';
-  import RotationHeatmap from './rotation/RotationHeatmap.svelte';
   import { router } from '../../router.svelte';
   import { atlasSelection } from './selection.svelte';
   import TreemapView from './treemap/TreemapView.svelte';
+  import { MAP_VIEWS, loadMapView, saveMapView, type MapView } from './mapView';
 
-  type View = 'map' | 'flow' | 'rotation';
   let {
-    views = ['map', 'flow', 'rotation'],
-    initial,
     market: driven,
   }: {
-    views?: readonly View[];
-    /** 처음 보기(브리핑 시장 지도 탭 = 지도, 흐름·회전 탭 = 흐름 — 흐름·회전 탭은 기억한 로테이션이면 로테이션). */
-    initial?: View;
     /** 브리핑 시장(v2 — 주면 이 화면은 시장 선택을 그리지 않고 브리핑 머리의 국장 · 미장을 따른다). */
     market?: AtlasMarket;
   } = $props();
-  const VIEW_LABEL: Record<View, string> = { map: '지도', flow: '흐름', rotation: '로테이션' };
-  const KEY = 'ddolx.atlas.mapView';
-  /** 기억한 보기 — 이 자리에서 고를 수 없는 보기면 첫 보기(시장 지도 탭이 흐름으로 열리지 않게). 흐름 지도 진입 주소(/brief/flow/:시장)면 흐름. */
-  function load(): View {
+
+  /** 흐름 지도 진입 주소(`/brief/map/:시장(/:이름)` — 브리핑 섹터 구역 · 섹터 퀵이 맡긴 자리). */
+  const deepLink = () => {
     const r = router.route;
-    if (initial !== undefined) {
-      if (views.includes('flow') && r.kind === 'page' && r.page === 'brief' && r.tab === 'flow' && r.market) return 'flow';
-      let kept: string | null = null;
-      try {
-        kept = localStorage.getItem(KEY);
-      } catch {
-        kept = null;
-      }
-      return initial === 'flow' && kept === 'rotation' && views.includes('rotation') ? 'rotation' : initial;
-    }
-    if (views.includes('flow') && r.kind === 'page' && r.page === 'brief' && r.tab === 'flow' && r.market) return 'flow';
-    try {
-      const kept = localStorage.getItem(KEY);
-      const v: View = kept === 'flow' || kept === 'rotation' ? kept : 'map';
-      return views.includes(v) ? v : views[0];
-    } catch {
-      return views[0];
-    }
-  }
-  let view = $state<View>(load());
-  function pick(v: View) {
+    return r.kind === 'page' && r.page === 'brief' && r.tab === 'map' && r.market !== null;
+  };
+  let view = $state<MapView>(loadMapView(deepLink()));
+  // 이미 이 탭에 있는데 다른 주소로 다시 오면(섹터 퀵 → `/brief/map/:시장/:이름?view=flow`) 그 주소의 보기로 — `?view=` 가 먼저.
+  $effect(() => {
+    const link = deepLink();
+    untrack(() => (view = loadMapView(link)));
+  });
+  function pick(v: MapView) {
     view = v;
-    try {
-      localStorage.setItem(KEY, v);
-    } catch {
-      /* 보기 설정만 — 저장 못 해도 화면은 그대로 */
-    }
+    saveMapView(v);
   }
   const MARKETS = [
     { id: 'KR' as const, label: '국장' },
@@ -90,9 +66,7 @@
 
 {#snippet controls()}
   {#if driven === undefined}<Segmented label="시장" options={MARKETS} value={market} onchange={(m) => (atlasSelection.market = m)} />{/if}
-  {#if views.length > 1}
-    <Segmented label="지도 보기" options={views.map((id) => ({ id, label: VIEW_LABEL[id] }))} value={view} onchange={(v) => pick(v as View)} />
-  {/if}
+  <Segmented label="지도 보기" options={MAP_VIEWS} value={view} onchange={(v) => pick(v as MapView)} />
 {/snippet}
 
 {#if view === 'map' && !(gState.env?.data && gState.env.data.market === market)}
@@ -101,8 +75,6 @@
 
 {#if view === 'flow'}
   <FlowMap {controls} />
-{:else if view === 'rotation'}
-  <RotationHeatmap {market} {controls} />
 {:else if gState.env?.data && gState.env.data.market === market}
   <TreemapView doc={gState.env.data} intraday={iState.env?.data ?? null} {controls} />
 {:else if gState.kind === 'error'}

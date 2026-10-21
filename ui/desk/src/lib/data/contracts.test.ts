@@ -362,11 +362,11 @@ describe('주소 규칙(§3)', () => {
     return r.route;
   };
 
-  it('nav.ts 는 5 페이지 · 서브탭 19 개(2026-10-21 정보구조 v2 — 브리핑 7 · 자동매매 3 · 종목 3 · 시스템 5 · 자료실 1)이고 모두 주소로 열린다', () => {
+  it('nav.ts 는 5 페이지 · 서브탭 18 개(2026-10-21 정보구조 v2 — 브리핑 6(흐름·회전은 시장 지도의 흐름 보기, FIX-1021 B3) · 자동매매 3 · 종목 3 · 시스템 5 · 자료실 1)이고 모두 주소로 열린다', () => {
     expect(PAGES.map((p) => p.id)).toEqual(['brief', 'auto', 'stock', 'system', 'library']);
     expect(PAGES.map((p) => p.key)).toEqual(['1', '2', '3', '4', '5']);
-    expect(PAGES.map((p) => p.tabs.length)).toEqual([7, 3, 3, 5, 1]);
-    expect(PAGES.find((p) => p.id === 'brief')?.tabs.map((t) => t.label)).toEqual(['오늘', '시장 지도', '관계망', '흐름·회전', '매크로', '캘린더', '이벤트']);
+    expect(PAGES.map((p) => p.tabs.length)).toEqual([6, 3, 3, 5, 1]);
+    expect(PAGES.find((p) => p.id === 'brief')?.tabs.map((t) => t.label)).toEqual(['오늘', '시장 지도', '관계망', '매크로', '캘린더', '이벤트']);
     expect(PAGES.find((p) => p.id === 'auto')?.tabs.map((t) => t.label)).toEqual(['셋업', '포트폴리오', '복기·검증']);
     expect(PAGES.find((p) => p.id === 'stock')?.tabs.map((t) => t.label)).toEqual(['종목분석', '관심종목', '종목 발굴']);
     for (const p of PAGES) {
@@ -433,7 +433,10 @@ describe('주소 규칙(§3)', () => {
       // 지도·자료실 → 브리핑 · 자료실
       ['/atlas', '/brief/map'],
       ['/atlas/map', '/brief/map'],
-      ['/atlas/map/KR', '/brief/flow/KR'],
+      ['/atlas/map/KR', '/brief/map/KR?view=flow'],
+      // 흐름·회전 탭 → 시장 지도 › 흐름(2026-10-21)
+      ['/brief/flow', '/brief/map?view=flow'],
+      ['/brief/flow/US', '/brief/map/US?view=flow'],
       ['/atlas/graph', '/brief/graph'],
       ['/atlas/knowledge', '/library'],
       ['/atlas/library', '/library'],

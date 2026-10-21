@@ -92,6 +92,21 @@ export interface MapNode {
   r: number;
   /** `bot_states` 의 번호(러너가 아는 것이 없으면 null). */
   bot: number | null;
+  /**
+   * 지난 완료 세션의 등락(bp) — 레이크 일봉의 마지막 두 완료 종가(서버 `day_change.rule`, FIX-1021 B6 (a)). 두 종가가 없으면 null.
+   * 장 중 오늘 등락은 `ui.atlas_intraday.v1` stocks[].change_bp(같은 종목) — 이 값과 섞지 않는다.
+   */
+  close_change_bp: number | null;
+  /** `close_change_bp` 의 마지막 종가 날짜(YYYY-MM-DD). */
+  close_date: string | null;
+}
+
+/** 시장 지도 `day_change` — 종목 등락의 기준 · 단위 · 서버 규칙 문장 · 장중 값을 내는 모델. */
+export interface DayChangeBasis {
+  basis: string;
+  unit: string;
+  rule: string;
+  live: string;
 }
 
 export interface BotState {
@@ -141,8 +156,9 @@ export interface MarketMapData {
   status: 'READY' | 'NOT_READY';
   blank_reason: string | null;
   sources_as_of: SourceAsOf[];
-  counts: { nodes: number; sectors: number; sector_assigned: number; mcap_known: number };
+  counts: { nodes: number; sectors: number; sector_assigned: number; mcap_known: number; close_change_known: number };
   mcap_unit: string;
+  day_change: DayChangeBasis;
   layout: { scale: number; bounds: [number, number, number, number] };
   sectors: MapGroup[];
   industries: MapGroup[];
@@ -168,7 +184,7 @@ export interface MarketMapData {
 
 export type MarketMapEnvelope = Envelope<typeof ATLAS_SCHEMA.marketMap, MarketMapData>;
 
-const COLUMNS = ['code', 'name', 'board', 'sector', 'industry', 'fund', 'mcap', 'x', 'y', 'r', 'bot'] as const;
+const COLUMNS = ['code', 'name', 'board', 'sector', 'industry', 'fund', 'mcap', 'x', 'y', 'r', 'bot', 'close_change_bp', 'close_date'] as const;
 
 function int(value: unknown, path: string): number {
   const n = num(value, path);
@@ -295,6 +311,8 @@ function parseMarketMapData(raw: unknown, p: string): MarketMapData {
       y: int(r[8], `${q}[8]`),
       r: int(r[9], `${q}[9]`),
       bot: index(r[10], `${q}[10]`, botStates.length),
+      close_change_bp: r[11] === null ? null : int(r[11], `${q}[11]`),
+      close_date: dateOrNull(r[12], `${q}[12]`),
     };
   });
   const layout = obj(has(o, 'layout', p), `${p}.layout`);
@@ -321,8 +339,19 @@ function parseMarketMapData(raw: unknown, p: string): MarketMapData {
       sectors: count(has(counts, 'sectors', `${p}.counts`), `${p}.counts.sectors`),
       sector_assigned: count(has(counts, 'sector_assigned', `${p}.counts`), `${p}.counts.sector_assigned`),
       mcap_known: count(has(counts, 'mcap_known', `${p}.counts`), `${p}.counts.mcap_known`),
+      close_change_known: count(has(counts, 'close_change_known', `${p}.counts`), `${p}.counts.close_change_known`),
     },
     mcap_unit: str(has(o, 'mcap_unit', p), `${p}.mcap_unit`),
+    day_change: (() => {
+      const dp = `${p}.day_change`;
+      const d = obj(has(o, 'day_change', p), dp);
+      return {
+        basis: str(has(d, 'basis', dp), `${dp}.basis`),
+        unit: str(has(d, 'unit', dp), `${dp}.unit`),
+        rule: str(has(d, 'rule', dp), `${dp}.rule`),
+        live: str(has(d, 'live', dp), `${dp}.live`),
+      };
+    })(),
     layout: { scale: num(has(layout, 'scale', `${p}.layout`), `${p}.layout.scale`), bounds: bounds as [number, number, number, number] },
     sectors,
     industries,

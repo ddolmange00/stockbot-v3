@@ -47,6 +47,7 @@
     const basis = market === 'KR' ? 'KIS 업종지수' : 'SPDR 섹터 ETF';
     return { tone: 'muted' as const, text: `${basis}${at ? ` · ${kstStamp(at, now.ms)}` : ' · 장중 스윕 값 없음'} · 오늘 등락순`, tip: '오늘 등락 = 지도 장중 스윕(서버), 20점 = 일봉 종가' };
   });
+  import ContractGap from '../../../widgets/state/ContractGap.svelte';
 </script>
 
 <Zone id="N" title={market === 'KR' ? '섹터 강도 · 업종지수' : '섹터 강도 · SPDR 섹터 ETF 11'} {meta}>
@@ -81,7 +82,7 @@
           </table>
         </div>
       {/if}
-      <p class="tv-gap"><span class="tv-tag">계약 공백</span><span>변동성 감안 강도 · 섹터 ETF 거래대금 · 10분 흐름 — 서버 계산 아직 없음</span></p>
+      <ContractGap field="섹터 변동성 감안 강도 · 섹터 ETF 거래대금 · 10분 흐름" reason="서버 계산 아직 없음" />
     {/snippet}
   </TopicBody>
 </Zone>

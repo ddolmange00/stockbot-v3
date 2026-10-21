@@ -55,8 +55,8 @@ export type { ListCut, RowDefect } from './guard';
 
 // ─────────────────────────────── 공통 ───────────────────────────────
 
-/** 생산자 `_section_health` 어휘. `RETIRED_PRODUCER` = 생산자가 퇴역한 동결 구획(서버 desk_projection::RETIRED_PRODUCER) — 늦은 값이 아니라 현재 관측이 없는 값. */
-export const SECTION_HEALTH = ['LIVE', 'PARTIAL', 'PENDING', 'EMPTY', 'UNSUPPORTED', 'STALE', 'BROKEN', 'RETIRED_PRODUCER'] as const;
+/** 생산자 `_section_health` 어휘(퇴역 생산자의 동결 구획은 2026-10-21 서버와 함께 지웠다 — FIX-1021 B6). */
+export const SECTION_HEALTH = ['LIVE', 'PARTIAL', 'PENDING', 'EMPTY', 'UNSUPPORTED', 'STALE', 'BROKEN'] as const;
 export type SectionHealth = (typeof SECTION_HEALTH)[number];
 
 /**
@@ -112,21 +112,6 @@ function rowsOrNull(value: unknown, path: string, sink: RowDefect[]): Row[] | nu
   return value === null ? null : lenientList(value, path, parseRow, sink);
 }
 
-function rows(value: unknown, path: string, sink: RowDefect[]): Row[] {
-  return lenientList(value, path, parseRow, sink);
-}
-
-/** `{이름: 수}` 집계(`by_quality` 등) — 이름 순서는 응답 그대로. */
-function counts(value: unknown, path: string): [string, number][] | null {
-  if (value === null) return null;
-  const o = obj(value, path);
-  return Object.entries(o).map(([k, v]) => {
-    const n = intOrNull(v, `${path}.${k}`);
-    if (n === null) fail(`${path}.${k}`, '0 이상 정수', v);
-    return [k, n];
-  });
-}
-
 function datesOrNull(value: unknown, path: string): string[] | null {
   return value === null ? null : list(value, path, date);
 }
@@ -141,7 +126,7 @@ export interface BriefingHeader {
   session_date: string | null;
   basis: string | null;
   status: 'OBSERVED' | 'UNAVAILABLE' | null;
-  anchor_dates: { market_context: string | null; market_flows: string | null; sector_flow: string | null; sector_rs: string | null } | null;
+  anchor_dates: { market_context: string | null; market_flows: string | null; sector_flow: string | null } | null;
   /** 생산자가 기준일보다 이전이라 판정한 원천(구획이 없으면 null). */
   stale_sources: { section: string; source_date: string | null; session_date: string | null }[] | null;
   export_as_of: string | null;
@@ -164,20 +149,6 @@ export interface GapForecast {
   inputs_used: string[] | null;
   /** 뺀 입력 — 이름과 사유 원문. 구획이 없으면 null. */
   excluded_inputs: [string, unknown][] | null;
-}
-
-export const SUMMARY_STATUSES = ['LIVE', 'STALE', 'MISSING'] as const;
-
-export interface SessionSummary {
-  state: SectionState | null;
-  /** 서버 판정(D1): STALE = 해석 `kst_date` < 브리핑 `session_date`. 판정할 날짜가 없으면 null + 사유. */
-  status: (typeof SUMMARY_STATUSES)[number] | null;
-  market_thesis: string | null;
-  us_impact_on_kr: string | null;
-  flow_summary: string | null;
-  caveats: string | null;
-  ai: { model: string | null; generated_at: string | null; kst_date: string | null } | null;
-  blank_reason: string | null;
 }
 
 export const REPORT_KINDS = ['PREMARKET', 'INTRADAY', 'POSTMARKET'] as const;
@@ -219,24 +190,11 @@ export interface External {
     unmapped_count: number | null;
     rows: Row[] | null;
   };
-  context_signals: {
-    state: SectionState;
-    policy_version: string | null;
-    authority: string | null;
-    durable_status: string | null;
-    row_count: number | null;
-    by_quality: [string, number][] | null;
-    by_judgment: [string, number][] | null;
-    /** `aggregate_score` 가 중립 50 에서 먼 순 6(서버 선별) — 행에 서버가 채운 `name`·`blank_reason`. */
-    top: Row[];
-  };
-  products_ai: { external_products_summary: string | null; model: string | null; generated_at: string | null; blank_reason: string | null };
 }
 
 export interface BriefingData {
   header: BriefingHeader;
   gap_forecast: GapForecast;
-  session_summary: SessionSummary;
   /** 시장 탭 × 단계 세션 브리핑(§15 계약 메모 2026-09-27) — I 세션 요약 칸이 탭마다 이 값을 그린다. */
   session_briefs: SessionBriefs;
   reports: ReportsStatus;
@@ -270,8 +228,6 @@ function parseBriefingData(value: unknown, path: string): BriefingData {
   const hp = `${path}.header`;
   const g = obj(has(o, 'gap_forecast', path), `${path}.gap_forecast`);
   const gp = `${path}.gap_forecast`;
-  const s = obj(has(o, 'session_summary', path), `${path}.session_summary`);
-  const sp = `${path}.session_summary`;
   const r = obj(has(o, 'reports', path), `${path}.reports`);
   const rp = `${path}.reports`;
   const x = obj(has(o, 'external', path), `${path}.external`);
@@ -290,7 +246,6 @@ function parseBriefingData(value: unknown, path: string): BriefingData {
         market_context: dateOrNull(opt(a, 'market_context'), `${ap}.market_context`),
         market_flows: dateOrNull(opt(a, 'market_flows'), `${ap}.market_flows`),
         sector_flow: dateOrNull(opt(a, 'sector_flow'), `${ap}.sector_flow`),
-        sector_rs: dateOrNull(opt(a, 'sector_rs'), `${ap}.sector_rs`),
       })),
       stale_sources: (() => {
         const v = has(h, 'stale_sources', hp);
@@ -329,20 +284,6 @@ function parseBriefingData(value: unknown, path: string): BriefingData {
       inputs_used: inputs === null ? null : Object.keys(obj(inputs, `${gp}.inputs_used`)),
       excluded_inputs: excluded === null ? null : Object.entries(obj(excluded, `${gp}.excluded_inputs`)),
     },
-    session_summary: {
-      state: stateOrNull(opt(s, 'state'), `${sp}.state`),
-      status: oneOfOrNull(has(s, 'status', sp), `${sp}.status`, SUMMARY_STATUSES),
-      market_thesis: strOrNull(has(s, 'market_thesis', sp), `${sp}.market_thesis`),
-      us_impact_on_kr: strOrNull(has(s, 'us_impact_on_kr', sp), `${sp}.us_impact_on_kr`),
-      flow_summary: strOrNull(has(s, 'flow_summary', sp), `${sp}.flow_summary`),
-      caveats: strOrNull(has(s, 'caveats', sp), `${sp}.caveats`),
-      ai: nullableObj(has(s, 'ai', sp), `${sp}.ai`, (a, ap) => ({
-        model: strOrNull(has(a, 'model', ap), `${ap}.model`),
-        generated_at: timeOrNull(has(a, 'generated_at', ap), `${ap}.generated_at`),
-        kst_date: dateOrNull(has(a, 'kst_date', ap), `${ap}.kst_date`),
-      })),
-      blank_reason: blankReasonRequired(s, sp),
-    },
     session_briefs: parseSessionBriefs(has(o, 'session_briefs', path), `${path}.session_briefs`),
     reports: {
       state: stateOrNull(opt(r, 'state'), `${rp}.state`),
@@ -370,22 +311,6 @@ function parseBriefingData(value: unknown, path: string): BriefingData {
         unmapped_count: intOrNull(has(so, 'unmapped_count', p), `${p}.unmapped_count`),
         rows: rowsOrNull(has(so, 'rows', p), `${p}.rows`, defects),
       })),
-      context_signals: section('context_signals', (so, p) => ({
-        state: parseState(has(so, 'state', p), `${p}.state`),
-        policy_version: strOrNull(has(so, 'policy_version', p), `${p}.policy_version`),
-        authority: strOrNull(has(so, 'authority', p), `${p}.authority`),
-        durable_status: strOrNull(has(so, 'durable_status', p), `${p}.durable_status`),
-        row_count: intOrNull(has(so, 'row_count', p), `${p}.row_count`),
-        by_quality: counts(has(so, 'by_quality', p), `${p}.by_quality`),
-        by_judgment: counts(has(so, 'by_judgment', p), `${p}.by_judgment`),
-        top: rows(has(so, 'top', p), `${p}.top`, defects),
-      })),
-      products_ai: section('products_ai', (so, p) => ({
-        external_products_summary: strOrNull(has(so, 'external_products_summary', p), `${p}.external_products_summary`),
-        model: strOrNull(has(so, 'model', p), `${p}.model`),
-        generated_at: timeOrNull(has(so, 'generated_at', p), `${p}.generated_at`),
-        blank_reason: blankReasonOptional(so, p),
-      })),
     },
     blank_reason: blankReasonOptional(o, path),
     row_defects: defects,
@@ -397,17 +322,6 @@ export function parseBriefing(raw: unknown): BriefingEnvelope {
 }
 
 // ─────────────────────────────── ui.sector_flow.v1 ───────────────────────────────
-
-export interface KrRsSector {
-  sector: string;
-  rank: number | null;
-  rs_pct: number | null;
-  cap_weighted_return_pct: number | null;
-  market_return_pct: number | null;
-  member_count: number | null;
-  is_leading: boolean | null;
-  is_lagging: boolean | null;
-}
 
 /** 투자자 유형별 순매수 한 날(plan/UI.md §23 — 생산자 `investor_flow` 원값, 수량·금액 단위는 블록의 단위 칸). */
 export interface InvestorFlowRow {
@@ -564,15 +478,6 @@ export interface FlowBoard {
 }
 
 export interface SectorFlowData {
-  kr_rs: {
-    state: SectionState;
-    /** 생산자 기준일 원문(형식 그대로 — 예: "20260922"). */
-    ref_date: string | null;
-    asof: string | null;
-    freshness: string | null;
-    sectors: KrRsSector[] | null;
-    blank_reason: string | null;
-  };
   /** 나이가 다른 두 축(실시간 · 일간)을 합치지 않는다. 행 = 형식 미정(symbol · label · change_pct 등 원문). */
   us_sectors: {
     state: SectionState | null;
@@ -613,19 +518,6 @@ export interface SectorFlowData {
     sectors: Row[] | null;
     blank_reason: string | null;
   };
-  /**
-   * 섹터 가격 × 수급 분석(§15) — 행 = 섹터별 `signal` 코드 · `direction` 라벨 · 수치만(형식 미정 — 원문 키·값).
-   * 규칙이 조립한 문장(`headline` · `highlights` · 행의 `interpretation`)은 서버가 싣지 않는다. 생산자가 날짜 불일치로 결합을
-   * 거부하면 그 사유는 `state.blank_reason` 원문.
-   */
-  analysis: {
-    state: SectionState;
-    data_date: string | null;
-    price_date: string | null;
-    flow_date: string | null;
-    authority: string | null;
-    rows: unknown[] | null;
-  };
   blank_reason: string | null;
   /** 화면 가드가 뺀 형식 결함 행(생산자 필드 아님). */
   row_defects: RowDefect[];
@@ -638,50 +530,17 @@ export type SectorFlowEnvelope = Envelope<typeof SCHEMA.sectorFlow, SectorFlowDa
 function parseSectorFlowData(value: unknown, path: string): SectorFlowData {
   const o = obj(value, path);
   const sec = (key: string): [Obj, string] => [obj(has(o, key, path), `${path}.${key}`), `${path}.${key}`];
-  const [rs, rsp] = sec('kr_rs');
   const [us, usp] = sec('us_sectors');
   const [fl, flp] = sec('flows');
   const [sf, sfp] = sec('sector_flows');
-  const [an, anp] = sec('analysis');
   const live = obj(has(us, 'live', usp), `${usp}.live`);
   const daily = obj(has(us, 'daily', usp), `${usp}.daily`);
-  const sectors = has(rs, 'sectors', rsp);
   const boards = has(fl, 'boards', flp);
-  const listOrNull = (v: unknown, p: string) => (v === null ? null : arr(v, p));
   const defects: RowDefect[] = [];
   const cuts: ListCut[] = [];
   const sfSectors = rowsOrNull(has(sf, 'sectors', sfp), `${sfp}.sectors`, defects);
   if (sfSectors) listCut(sf, 'sectors', sfp, sfSectors.length, cuts);
   return {
-    kr_rs: {
-      state: parseState(has(rs, 'state', rsp), `${rsp}.state`),
-      ref_date: strOrNull(has(rs, 'ref_date', rsp), `${rsp}.ref_date`),
-      asof: timeOrNull(has(rs, 'asof', rsp), `${rsp}.asof`),
-      freshness: strOrNull(has(rs, 'freshness', rsp), `${rsp}.freshness`),
-      sectors:
-        sectors === null
-          ? null
-          : lenientList(
-              sectors,
-              `${rsp}.sectors`,
-              (v, p) => {
-                const so = obj(v, p);
-                return {
-                  sector: str(has(so, 'sector', p), `${p}.sector`),
-                  rank: intOrNull(has(so, 'rank', p), `${p}.rank`),
-                  rs_pct: numOrNull(has(so, 'rs_pct', p), `${p}.rs_pct`),
-                  cap_weighted_return_pct: numOrNull(has(so, 'cap_weighted_return_pct', p), `${p}.cap_weighted_return_pct`),
-                  market_return_pct: numOrNull(has(so, 'market_return_pct', p), `${p}.market_return_pct`),
-                  member_count: intOrNull(has(so, 'member_count', p), `${p}.member_count`),
-                  is_leading: boolOrNull(has(so, 'is_leading', p), `${p}.is_leading`),
-                  is_lagging: boolOrNull(has(so, 'is_lagging', p), `${p}.is_lagging`),
-                };
-              },
-              defects,
-              looseId('sector'),
-            ),
-      blank_reason: blankReasonOptional(rs, rsp),
-    },
     us_sectors: {
       state: stateOrNull(opt(us, 'state'), `${usp}.state`),
       live: {
@@ -748,14 +607,6 @@ function parseSectorFlowData(value: unknown, path: string): SectorFlowData {
       sectors: sfSectors,
       blank_reason: blankReasonOptional(sf, sfp),
     },
-    analysis: {
-      state: parseState(has(an, 'state', anp), `${anp}.state`),
-      data_date: dateOrNull(has(an, 'data_date', anp), `${anp}.data_date`),
-      price_date: dateOrNull(has(an, 'price_date', anp), `${anp}.price_date`),
-      flow_date: dateOrNull(has(an, 'flow_date', anp), `${anp}.flow_date`),
-      authority: strOrNull(has(an, 'authority', anp), `${anp}.authority`),
-      rows: listOrNull(has(an, 'rows', anp), `${anp}.rows`),
-    },
     blank_reason: blankReasonOptional(o, path),
     row_defects: defects,
     list_cuts: cuts,
@@ -791,8 +642,12 @@ export interface CalendarRow {
    * reaction_quality, policy_version}` · `numbers{actual, consensus, surprise, previous_initial, previous_revised, unit}` ·
    * `reactions[{axis, label, basis, windows[{minutes, change_pct}], gap}]` · `facts[]` · AI 해석(`summary` · `key_points` · `explanation`,
    * 라벨 "AI 해석 — 매매 판단 아님"). 구조 값 그대로 — 문자열로 합치지 않는다.
+   * 게시 목록(`GET /api/v1/calendar`)은 이 칸을 행에서 빼고 `has_release_reading` 만 싣는다(FIX-1021 B8) — 값은
+   * `GET /api/v1/calendar/reading?id=`(`ui.calendar_reading.v1`, [`parseCalendarReading`]). 생산자 골든(압축 전)은 행에 그대로 있다.
    */
   release_reading?: JsonObject | null;
+  /** 게시 목록이 발표 해석을 따로 둔 행인가(압축 전 행은 null — 해석이 있으면 `release_reading` 에 그대로). */
+  has_release_reading: boolean | null;
   expected: {
     survey_consensus: unknown;
     consensus_source: unknown;
@@ -831,6 +686,8 @@ export interface CalendarData {
   row_defects: RowDefect[];
   /** 응답 1MB 상한으로 잘린 목록(서버 `<키>_truncated` · `<키>_total_count`). */
   list_cuts: ListCut[];
+  /** 상한에 맞추려 오래된 쪽부터 뺀 지난 일정 수(서버 `rows_past_trimmed` — 다가올 일정은 자르지 않는다), 없으면 null. */
+  rows_past_trimmed: number | null;
 }
 
 export type CalendarEnvelope = Envelope<typeof SCHEMA.calendar, CalendarData>;
@@ -859,6 +716,7 @@ function parseCalendarRow(value: unknown, path: string): CalendarRow {
     importance_rule: jsonObjectOrNull(opt(o, 'importance_rule'), `${path}.importance_rule`),
     expectation_source: jsonObjectOrNull(opt(o, 'expectation_source'), `${path}.expectation_source`),
     release_reading: releaseReading,
+    has_release_reading: boolOrNull(opt(o, 'has_release_reading') ?? null, `${path}.has_release_reading`),
     expected: nullableObj(opt(o, 'expected'), `${path}.expected`, (e, p) => ({
       survey_consensus: opt(e, 'survey_consensus'),
       consensus_source: opt(e, 'consensus_source'),
@@ -916,8 +774,52 @@ function nestedStates(sources: JsonObject | null, path: string, sink: RowDefect[
   return out;
 }
 
+const DICT_ID = /^[0-9a-f]{12}$/;
+const REASON_CELL = /_blank_reason$/;
+const isPlain = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * 게시 달력의 사전 두 개를 행으로 되돌린다(FIX-1021 B8 `calendar_lists::compact`) — 사유 칸의 사전 id(12자리 hex 문자열,
+ * `data.blank_reasons`) → 사유 객체, 행 `source_id`(`data.source_dictionary`) → `source` 블록. 그 뒤는 압축 전 모양과 같아
+ * 응답 입구(`normalizeReasons`)와 행 가드를 그대로 쓴다. 사전이 없는 응답(생산자 골든 · 압축 전)은 손대지 않는다.
+ * 사전에 없는 id 는 계약 위반 — 화면이 짐작하지 않는다.
+ */
+export function expandCalendar(raw: unknown): unknown {
+  if (!isPlain(raw) || !isPlain(raw.data)) return raw;
+  const d = raw.data;
+  if (!Object.hasOwn(d, 'blank_reasons') && !Object.hasOwn(d, 'source_dictionary')) return raw;
+  const reasons = Object.hasOwn(d, 'blank_reasons') ? d.blank_reasons : {};
+  const sources = Object.hasOwn(d, 'source_dictionary') ? d.source_dictionary : {};
+  if (!isPlain(reasons)) fail('$.data.blank_reasons', '사유 사전 객체', reasons);
+  if (!isPlain(sources)) fail('$.data.source_dictionary', '출처 사전 객체', sources);
+  const walk = (v: unknown, path: string): unknown => {
+    if (Array.isArray(v)) return v.map((x, i) => walk(x, `${path}[${i}]`));
+    if (!isPlain(v)) return v;
+    const out: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(v)) {
+      if (REASON_CELL.test(k) && typeof x === 'string' && DICT_ID.test(x)) {
+        if (!Object.hasOwn(reasons, x)) fail(`${path}.${k}`, '사유 사전(blank_reasons)에 있는 id', x);
+        out[k] = reasons[x];
+      } else {
+        out[k] = walk(x, `${path}.${k}`);
+      }
+    }
+    return out;
+  };
+  const rows = Array.isArray(d.rows)
+    ? d.rows.map((row, i) => {
+        if (!isPlain(row) || !Object.hasOwn(row, 'source_id')) return walk(row, `$.data.rows[${i}]`);
+        const { source_id: id, ...rest } = row;
+        if (typeof id !== 'string' || !Object.hasOwn(sources, id)) fail(`$.data.rows[${i}].source_id`, '출처 사전(source_dictionary)에 있는 id', id);
+        return walk({ ...rest, source: sources[id] }, `$.data.rows[${i}]`);
+      })
+    : d.rows;
+  const { blank_reasons: _r, source_dictionary: _s, ...data } = d;
+  return { ...raw, data: { ...data, rows } };
+}
+
 export function parseCalendar(raw: unknown): CalendarEnvelope {
-  return parseEnvelope(raw, SCHEMA.calendar, (d, p) => {
+  return parseEnvelope(expandCalendar(raw), SCHEMA.calendar, (d, p) => {
     const o = obj(d, p);
     const sources = jsonObjectOrNull(opt(o, 'sources'), `${p}.sources`);
     const defects: RowDefect[] = [];
@@ -932,27 +834,40 @@ export function parseCalendar(raw: unknown): CalendarEnvelope {
       blank_reason: blankReasonOptional(o, p),
       row_defects: defects,
       list_cuts: cuts,
+      rows_past_trimmed: intOrNull(opt(o, 'rows_past_trimmed') ?? null, `${p}.rows_past_trimmed`),
+    };
+  });
+}
+
+/** `ui.calendar_reading.v1` — 달력 한 행의 발표 해석(`GET /api/v1/calendar/reading?id=`, FIX-1021 B8). */
+export const CALENDAR_READING_SCHEMA = 'ui.calendar_reading.v1' as const;
+
+export interface CalendarReadingData {
+  id: string;
+  /** 행의 `release_reading` 과 같은 구조(형식 미정 — JSON 그대로, 경제 읽기만 가드). 없으면 null + 사유. */
+  release_reading: JsonObject | null;
+  release_reading_blank_reason: string | null;
+}
+
+export type CalendarReadingEnvelope = Envelope<typeof CALENDAR_READING_SCHEMA, CalendarReadingData>;
+
+export function parseCalendarReading(raw: unknown): CalendarReadingEnvelope {
+  return parseEnvelope(raw, CALENDAR_READING_SCHEMA, (d, p) => {
+    const o = obj(d, p);
+    const reading = jsonObjectOrNull(has(o, 'release_reading', p), `${p}.release_reading`);
+    if (reading) parseMacroEconomicReading(reading.economic_reading, `${p}.release_reading.economic_reading`);
+    return {
+      id: idString(has(o, 'id', p), `${p}.id`),
+      release_reading: reading,
+      release_reading_blank_reason: strOrNull(opt(o, 'release_reading_blank_reason') ?? null, `${p}.release_reading_blank_reason`),
     };
   });
 }
 
 // ─────────────────────────────── ui.automation.v1 (요약) ───────────────────────────────
 
-/** 레인 하나의 생산자 선언(§15 검수 반영) — `UNSUPPORTED` 면 개수는 null(빈 목록은 0 이 아니라 빠진 능력). */
-export interface LaneStatus {
-  status: string | null;
-  missing_capability: string | null;
-}
-
 export interface AutomationMarket {
   trading_date: string | null;
-  holding_count: number | null;
-  /** 국장 = 레인 WATCHING + READY 항목 수(§15 정의, 둘 중 하나라도 모르면 null) · 미장 = 장부 pending. */
-  waiting_count: number | null;
-  /** 레인별 개수 — 모르는 레인(미지원·항목 목록 없음)은 null(0 이 아니다). 레인 순서는 응답 그대로. */
-  lane_counts: [string, number | null][] | null;
-  /** 레인별 생산자 선언(status · missing_capability) — 필드가 없는 생산자(서버 반영 전)면 null. */
-  lane_status: [string, LaneStatus][] | null;
   /** 오늘 KST 파티션의 FILL·PARTIAL_FILL 행 수. 파티션이 없으면 0 + 사유, 못 읽으면 null + 사유. */
   today_fill_count: number | null;
   fill_partition_date: string | null;
@@ -963,21 +878,6 @@ export interface AutomationMarket {
    */
   as_of_basis: string | null;
   blank_reason: string | null;
-}
-
-/** `{레인: 개수|null}` — 개수를 모르는 레인은 null 그대로. */
-function nullableCounts(value: unknown, path: string): [string, number | null][] | null {
-  if (value === null) return null;
-  return Object.entries(obj(value, path)).map(([k, v]) => [k, intOrNull(v, `${path}.${k}`)]);
-}
-
-/** `{레인: {status, missing_capability}}` — 생산자 선언 원문(문자열이 아니면 원문 JSON 문자). */
-function laneStatuses(value: unknown, path: string): [string, LaneStatus][] | null {
-  if (value === null) return null;
-  return Object.entries(obj(value, path)).map(([lane, v]) => {
-    const s = obj(v, `${path}.${lane}`);
-    return [lane, { status: textOrNull(opt(s, 'status')), missing_capability: textOrNull(opt(s, 'missing_capability')) }];
-  });
 }
 
 export interface AutomationData {
@@ -995,10 +895,6 @@ export function parseAutomation(raw: unknown): AutomationEnvelope {
     for (const market of MARKETS) {
       markets[market] = nullableObj(opt(m, market), `${p}.markets.${market}`, (a, ap) => ({
         trading_date: dateOrNull(has(a, 'trading_date', ap), `${ap}.trading_date`),
-        holding_count: intOrNull(has(a, 'holding_count', ap), `${ap}.holding_count`),
-        waiting_count: intOrNull(has(a, 'waiting_count', ap), `${ap}.waiting_count`),
-        lane_counts: nullableCounts(has(a, 'lane_counts', ap), `${ap}.lane_counts`),
-        lane_status: laneStatuses(opt(a, 'lane_status'), `${ap}.lane_status`),
         today_fill_count: intOrNull(has(a, 'today_fill_count', ap), `${ap}.today_fill_count`),
         fill_partition_date: dateOrNull(opt(a, 'fill_partition_date'), `${ap}.fill_partition_date`),
         as_of: timeOrNull(has(a, 'as_of', ap), `${ap}.as_of`),
@@ -1175,8 +1071,6 @@ export interface EventRow {
   symbols: EventSymbol[];
   /** 뉴스는 본문을 받은 기사만 해석이 있다(§24 — 못 받았으면 null, 사유는 행 blank_reason). */
   interpretation: EventInterpretation | null;
-  /** 제목 기반 AI 메모 — 4단 밖에 "AI 메모 · 제목 기반"으로 따로(D3). 미장 뉴스는 생산자 메모의 `kr_impact`(국장 영향)도. */
-  ai_note: { text: string | null; kr_impact: string | null; model: string | null; generated_at: string | null; basis: string | null } | null;
   /** 발행처 요약·원문 발췌. */
   provider_text: string | null;
   /** 반응 판독(인물 reaction_reading) — 다른 유형은 null. */
@@ -1269,14 +1163,6 @@ export interface EventRadarData {
     latest_day_count: number | null;
     /** 시장별 요약 — 서버 반영 전 응답이면 null. */
     by_market: Partial<Record<Market, OwnershipMarketBlock>> | null;
-    blank_reason: string | null;
-  } | null;
-  ai_notes: {
-    kr_news_notes: Row[] | null;
-    news_notes: Row[] | null;
-    ownership_summary: string | null;
-    model: string | null;
-    generated_at: string | null;
     blank_reason: string | null;
   } | null;
   /** 원천 구획 상태(공시·뉴스·인물·지분·미장 — 이름 · §15 state, 응답 순서). 절이 없으면 빈 목록. */
@@ -1410,13 +1296,6 @@ export function parseEventRow(value: unknown, path: string, sink: RowDefect[]): 
       summary_status: textOrNull(opt(i, 'summary_status')),
       blank_reason: blankReasonOptional(i, p),
     })),
-    ai_note: nullableObj(opt(o, 'ai_note'), `${path}.ai_note`, (a, p) => ({
-      text: textOrNull(opt(a, 'text')),
-      kr_impact: textOrNull(opt(a, 'kr_impact')),
-      model: textOrNull(opt(a, 'model')),
-      generated_at: timeOrNull(opt(a, 'generated_at'), `${p}.generated_at`),
-      basis: textOrNull(opt(a, 'basis')),
-    })),
     provider_text: textOrNull(opt(o, 'provider_text')),
     reaction: nullableObj(opt(o, 'reaction'), `${path}.reaction`, (r, p) => parseReaction(r, p, sink)),
     blank_reason: blankReasonOptional(o, path),
@@ -1468,14 +1347,6 @@ export function parseEventRadar(raw: unknown): EventRadarEnvelope {
           return out;
         }),
         blank_reason: blankReasonOptional(w, wp),
-      })),
-      ai_notes: nullableObj(opt(o, 'ai_notes'), `${p}.ai_notes`, (a, ap) => ({
-        kr_news_notes: rowsOrNull(opt(a, 'kr_news_notes'), `${ap}.kr_news_notes`, defects),
-        news_notes: rowsOrNull(opt(a, 'news_notes'), `${ap}.news_notes`, defects),
-        ownership_summary: strOrNull(opt(a, 'ownership_summary'), `${ap}.ownership_summary`),
-        model: strOrNull(opt(a, 'model'), `${ap}.model`),
-        generated_at: timeOrNull(opt(a, 'generated_at'), `${ap}.generated_at`),
-        blank_reason: blankReasonOptional(a, ap),
       })),
       // 선택 필드 — 원천 하나의 상태 모양이 틀려도 모델을 거부하지 않고 행 결함으로 남긴다.
       sources: (() => {

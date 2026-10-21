@@ -11,7 +11,14 @@
     defects,
     cuts = [],
     prefixes = null,
-  }: { defects: readonly RowDefect[]; cuts?: readonly ListCut[]; prefixes?: readonly string[] | null } = $props();
+    pastTrimmed = null,
+  }: {
+    defects: readonly RowDefect[];
+    cuts?: readonly ListCut[];
+    prefixes?: readonly string[] | null;
+    /** 달력 — 상한에 맞추려 오래된 쪽부터 뺀 지난 일정 수(서버 `rows_past_trimmed`, FIX-1021 B8). */
+    pastTrimmed?: number | null;
+  } = $props();
 
   const within = (list: string) => prefixes === null || prefixes.some((p) => list.startsWith(p));
   /** `prefixes` 가 있으면 그 목록 경로들로 시작하는 것만(한 모델을 여러 칸이 나눠 그릴 때). */
@@ -20,7 +27,7 @@
 </script>
 
 {#each cut as c (c.list)}
-  <p class="cut">전체 {c.total_count ?? '—'} 중 {c.shown} — 응답 상한(1MB)으로 잘림 <span class="mono">{c.list}</span></p>
+  <p class="cut">전체 {c.total_count ?? '—'} 중 {c.shown} — 응답 상한(1MB)으로 잘림{#if pastTrimmed !== null && c.list === '$.data.rows'} · 지난 일정 {pastTrimmed}건을 오래된 쪽부터 뺌(다가올 일정은 전부){/if} <span class="mono">{c.list}</span></p>
 {/each}
 {#if shown.length}
   <details class="defects">

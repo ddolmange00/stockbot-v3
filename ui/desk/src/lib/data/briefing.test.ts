@@ -53,33 +53,24 @@ describe('ui.briefing.v1', () => {
     expect(g.excluded_inputs).toEqual([['kr_night_futures', '야간선물 세션 종료']]);
   });
 
-  it('세션 요약 = 구 Python 해석(동결 구획) — 생산자 퇴역 상태 · 컷오프 시각을 관측 시각으로 쓰지 않는다', () => {
-    const s = env.data.session_summary;
-    expect(s.ai?.kst_date).toBe('2026-09-23');
-    expect(s.state?.health).toBe('RETIRED_PRODUCER');
-    expect(s.state?.as_of).toBeNull();
-    expect(stateLine(s.state!, NOW_A).text).toContain('생산자 퇴역');
-  });
-
   it('구획 as-of 는 export 시각 기준으로 구분된다(머리줄 구획)', () => {
     expect(env.data.header.state?.as_of_basis).toBe('EXPORT_CUTOFF');
     expect(stateLine(env.data.header.state!, NOW_A).text).toBe('실시간 · export 시각 기준 12:00:00 (1분 전)');
   });
 
-  it('외부 = 세 구획 각자 상태 · 제품 AI 요약', () => {
+  it('외부 = 두 구획 각자 상태(맥락 신호 · 제품 AI 요약은 퇴역 생산자와 함께 지움 — FIX-1021 B6)', () => {
     const x = env.data.external;
-    // 맥락 신호(external_context_features)는 구 Python export 동결 구획 — 생산자 퇴역.
-    expect([x.night_products, x.position_consensus, x.context_signals].map((p) => p.state.health)).toEqual(['LIVE', 'LIVE', 'RETIRED_PRODUCER']);
+    expect([x.night_products, x.position_consensus].map((p) => p.state.health)).toEqual(['LIVE', 'LIVE']);
     expect(x.night_products).not.toHaveProperty('gdr');
-    // 토큰화 시장(Bybit 원천, 약관상 퇴출 2026-10-18)은 가드가 읽지 않는다.
+    // 토큰화 시장(Bybit 원천, 약관상 퇴출 2026-10-18)·맥락 신호·제품 AI 요약은 가드가 읽지 않는다.
     expect(x).not.toHaveProperty('tokenized_markets');
-    expect(x.context_signals.top.length).toBe(6);
-    expect(x.products_ai.external_products_summary).toBeTruthy();
+    expect(x).not.toHaveProperty('context_signals');
+    expect(x).not.toHaveProperty('products_ai');
   });
 
   it('필수 필드가 빠지면 계약 불일치(가드는 채워 넣지 않는다)', () => {
     const broken = raw('briefing');
-    delete broken.data.session_summary.status;
+    delete broken.data.gap_forecast;
     expect(() => parseBriefing(broken)).toThrow(ContractError);
   });
 });
@@ -116,17 +107,15 @@ describe('ui.sector_flow.v1', () => {
   it('미장 섹터 = 실시간·일간 두 축을 따로(합치지 않음) · 결합 거부 사유는 원문 그대로', () => {
     expect(env.data.us_sectors.live.rows?.map((r) => r.symbol)).toEqual(['XLK', 'XLE']);
     expect(env.data.us_sectors.daily.rows?.length).toBe(2);
-    // 수급 분석은 구 Python 스캔 동결 구획 — 상태는 생산자 퇴역, 생산자 오류 코드·사유 원문은 그대로.
-    expect(env.data.analysis.state).toMatchObject({ health: 'RETIRED_PRODUCER', error_code: 'SECTION_SOURCE_DATE_MISMATCH' });
-    expect(env.data.analysis.state.blank_reason).toContain('같은 세션의 강세·괴리로 해석하지 않습니다');
+    // 수급 분석(analysis) · 국장 강도(kr_rs)는 퇴역 생산자와 함께 지웠다(FIX-1021 B6) — 가드가 읽지 않는다.
+    expect(env.data).not.toHaveProperty('analysis');
+    expect(env.data).not.toHaveProperty('kr_rs');
   });
 
   it('구획 목록이 null 이면 null 로 둔다(빈 목록으로 바꾸지 않음)', () => {
     const gone = raw('sectorFlow');
-    gone.data.kr_rs.sectors = null;
     gone.data.flows.boards = null;
     const parsed = parseSectorFlow(gone);
-    expect(parsed.data.kr_rs.sectors).toBeNull();
     expect(parsed.data.flows.boards).toBeNull();
   });
 
@@ -290,11 +279,11 @@ describe('ui.event_radar.v1', () => {
     expect(topRows(parsed.data.items, parsed.data.top5, 'KR').map((e) => e.id)).not.toContain('FIGURE:p-high');
   });
 
-  it('뉴스 = 해석 null + 사유 원문 · AI 메모는 4단 밖(제목 기반)', () => {
+  it('뉴스 = 해석 null + 사유 원문(제목 기반 AI 메모는 퇴역 생산자와 함께 지움)', () => {
     const news = env.data.items.find((e) => e.type === 'NEWS');
     expect(news?.interpretation).toBeNull();
     expect(news?.blank_reason).toContain('기사 본문 미수집');
-    expect(news?.ai_note?.basis).toBe('TITLE_ONLY');
+    expect(news).not.toHaveProperty('ai_note');
   });
 
   it('4단 = 원천 문장 그대로(공시 findings text · 인물 key_points · 입장·반응 확인 · 지분 사실)', () => {
@@ -356,13 +345,13 @@ describe('ui.event_radar.v1', () => {
     ]);
   });
 
-  it('지분 = 시장별 오늘(현지 날짜) 건수·마지막 제출일 + 합계 · 원천 구획 상태 6개(지분은 시장별 생산자 파일)', () => {
+  it('지분 = 시장별 오늘(현지 날짜) 건수·마지막 제출일 + 합계 · 원천 구획 상태 5개(지분은 시장별 생산자 파일 · 관심종목 공시 원천은 FIX-1021 B6 에서 지움)', () => {
     const o = env.data.ownership!;
     expect([o.today_count, o.latest_filed_date, o.latest_day_count]).toEqual([3, '2026-09-23', 2]);
     expect(o.by_market?.KR).toMatchObject({ today: '2026-09-23', today_count: 2, latest_filed_date: '2026-09-23', complete_through: '2026-09-22' });
     expect(o.by_market?.US).toMatchObject({ today: '2026-09-22', today_count: 1, latest_filed_date: '2026-09-22', blank_reason: null });
     expect(o.by_market?.KR?.blank_reason).toContain('PARTIAL');
-    expect(env.data.sources.length).toBe(6);
+    expect(env.data.sources.length).toBe(5);
     expect(env.data.sources.find(([n]) => n === 'kr_ownership_events')?.[1].health).toBe('PARTIAL');
     // 지분 행의 중요도 = 생산자 선언 규칙(뉴스와 달리 값이 있다).
     expect(env.data.items.find((e) => e.id === 'DART:20260923900002')?.importance).toBe('HIGH');
@@ -371,27 +360,19 @@ describe('ui.event_radar.v1', () => {
 });
 
 describe('ui.automation.v1 · ui.candidate_row.v1', () => {
-  it('자동매매 요약 = 시장별 보유·대기·오늘 체결 + 사유 원문(골든 자리표시 mtime 은 null) — 국장 보유·대기는 퇴역 생산자라 null', () => {
+  it('자동매매 요약 = 시장별 오늘 체결 + 사유 원문(골든 자리표시 mtime 은 null) — 보유·대기·레인은 화면이 읽지 않음(국장은 서버에서 지움)', () => {
     const env = parseAutomation(raw('automation'));
-    expect(env.data.markets.KR).toMatchObject({ holding_count: null, waiting_count: null, today_fill_count: 3 });
-    expect(env.data.markets.KR?.blank_reason).toContain('생산자 퇴역');
+    expect(env.data.markets.KR).toMatchObject({ today_fill_count: 3 });
+    expect(env.data.markets.KR).not.toHaveProperty('holding_count');
     expect(env.data.markets.US?.as_of).toBeNull();
     expect(env.data.markets.US?.today_fill_count).toBe(0);
     expect(env.data.markets.US?.blank_reason).toContain('체결 원장 파티션 없음');
   });
 
-  it('as_of 근거(국장 export 시각 기준 · 미장 파일 수정 시각)와, 개수를 모르는 레인은 0 이 아니라 null + 생산자 선언(§15 검수 반영)', () => {
+  it('as_of 근거(국장 export 시각 기준 · 미장 파일 수정 시각)', () => {
     const env = parseAutomation(raw('automation'));
-    const kr = env.data.markets.KR!;
-    expect(kr.as_of_basis).toBe('EXPORT_CUTOFF');
+    expect(env.data.markets.KR?.as_of_basis).toBe('EXPORT_CUTOFF');
     expect(env.data.markets.US?.as_of_basis).toBe('FILE_MTIME');
-    // 국장 레인은 퇴역 생산자 — 개수를 모르면 0 이 아니라 null.
-    expect(kr.lane_counts).toBeNull();
-    expect(kr.lane_status).toBeNull();
-    // lane_status 가 없는 생산자(서버 반영 전)도 받는다.
-    const older = raw('automation');
-    delete older.data.markets.US.lane_status;
-    expect(parseAutomation(older).data.markets.US?.lane_status).toBeNull();
   });
 
   it('후보 top5 = 시장 칸은 러너 블록뿐(③ — 구 표시 스캔의 스캔·깔때기·행·사유 없음) · 빌더 골든은 러너 블록 전이라 null', () => {

@@ -1,6 +1,7 @@
 /**
  * 주소 규칙 — plan/UI.md §3(2026-10-21 정보구조 v2).
- *   /brief(/map|/graph|/flow|/macro|/calendar|/events) · 흐름 지도 진입 /brief/flow/:market(/:섹터 이름) — 시장 KR|US, 이름은 브리핑 섹터(§5.7.2)
+ *   /brief(/map|/graph|/macro|/calendar|/events) · 시장 지도 보기 `?view=map|flow` · 흐름 지도 진입 /brief/map/:market(/:섹터 이름)?view=flow
+ *   — 시장 KR|US, 이름은 브리핑 섹터(§5.7.2). 옛 흐름·회전 탭 /brief/flow(/…) 는 같은 자리로 넘긴다.
  *   /auto/setups(?s=칩&m=시장)|portfolio(?a=shadow|paper|toss&t=holdings|fills|plan)|review
  *   /analysis/:market/:symbol/:칸(차트 chart · 호가·체결 book · 종목정보 절, 옛 칸 주소는 새 칸으로 넘김) · /stock/watch|screener
  *   /system/status|data|requests|logs|gaps · /library
@@ -119,9 +120,9 @@ function legacyRedirect(seg: readonly string[]): string | null {
   if (head === 'atlas') {
     if (seg.length === 1) return '/brief/map';
     if (sub === 'map') {
-      // 흐름 지도 진입(시장 · 섹터 이름이 든 주소, §5.7.2)은 흐름·회전 탭으로, 맨 지도는 시장 지도 탭으로.
+      // 흐름 지도 진입(시장 · 섹터 이름이 든 주소, §5.7.2)은 시장 지도의 흐름 보기로, 맨 지도는 시장 지도 탭으로.
       if (seg.length === 2) return '/brief/map';
-      if (seg.length === 3 || seg.length === 4) return `/brief/flow/${seg.slice(2).join('/')}`;
+      if (seg.length === 3 || seg.length === 4) return `/brief/map/${seg.slice(2).join('/')}?view=flow`;
       return null;
     }
     if (seg.length !== 2) return null;
@@ -130,6 +131,12 @@ function legacyRedirect(seg: readonly string[]): string | null {
     return null;
   }
   if (head === 'brief' && seg.length === 2 && sub === 'reports') return '/brief';
+  // 옛 흐름·회전 탭(2026-10-21 시장 지도의 흐름 보기로 합침) — 시장 · 섹터 이름이 든 진입 주소도 같은 자리로.
+  if (head === 'brief' && sub === 'flow') {
+    if (seg.length === 2) return '/brief/map?view=flow';
+    if (seg.length === 3 || seg.length === 4) return `/brief/map/${seg.slice(2).join('/')}?view=flow`;
+    return null;
+  }
   if (head === 'auto' && seg.length === 2) {
     if (sub === 'kr' || sub === 'us') return `/auto/setups?m=${sub}`;
     if (sub === 'paper') return portfolioPath('paper');
@@ -189,12 +196,12 @@ export function parsePath(rawPath: string, memory: RouteMemory): Resolution {
     return { route: { kind: 'notfound', path } };
   }
 
-  // 흐름·회전(§5.7.2 흐름 지도 진입): 시장과 (선택) 섹터 이름을 주소에 싣는다 — 새로고침·공유·뒤로 가기에도 같은 자리로 연다.
-  if (page === 'brief' && seg[1] === 'flow' && (seg.length === 3 || seg.length === 4)) {
+  // 시장 지도 › 흐름(§5.7.2 흐름 지도 진입): 시장과 (선택) 섹터 이름을 주소에 싣는다 — 새로고침·공유·뒤로 가기에도 같은 자리로 연다.
+  if (page === 'brief' && seg[1] === 'map' && (seg.length === 3 || seg.length === 4)) {
     const market = seg[2].toUpperCase();
     const name = seg.length === 4 ? decode(seg[3]) : null;
     if ((market === 'KR' || market === 'US') && (seg.length === 3 || name)) {
-      return { route: { kind: 'page', page, tab: 'flow', market, symbol: name } };
+      return { route: { kind: 'page', page, tab: 'map', market, symbol: name } };
     }
     return { route: { kind: 'notfound', path } };
   }

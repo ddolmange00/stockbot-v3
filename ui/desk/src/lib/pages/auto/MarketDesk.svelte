@@ -1,6 +1,7 @@
 <script lang="ts">
   /**
-   * 자동매매 국장/미장 — plan/UI.md §5.2 Z1–Z8, 원천 = §16 `ui.runtime_auto.v1`(Rust Shadow 러너 · 읽기 전용).
+   * 자동매매 › 셋업(국장/미장) — plan/UI.md §5.2, 원천 = §16 `ui.runtime_auto.v1`(Rust Shadow 러너 · 읽기 전용). FIX-1021 B4: 옛 Z4 진입선 근처 ·
+   * Z5 보유 · Z7 타임라인과 셋업 보드는 오늘 후보 한 표(`board` = SetupsTab)로 합쳤고, 보유 자세히는 포트폴리오에만 있다.
    * 두 시장이 같은 배치·같은 깊이(시장 값만 다르다). 화면은 서버 값을 그린다 — 현재가·진입까지 거리·평가 손익·R·평가 NAV 는
    * 러너의 표시 평가(세대 10, `current`·`distance`·`valuation`)를 그대로 옮기고, 리스크 예산·슬리브 성과처럼 러너가 게시하지
    * 않는 값은 서버가 선언한 계약 공백(`gaps`) 줄로만 말한다. 원천이 준비되지 않으면(NOT_READY) 구획은 null 이고
@@ -9,11 +10,11 @@
   import { orderCapabilityNote } from '../../shell/orderCapability';
   import CommandBar from '../../shell/CommandBar.svelte';
   import { commandDesk } from '../../data/commands.svelte';
-  import { demandTopics, desk, exposeLive } from '../../data/client.svelte';
+  import { demandTopics, desk } from '../../data/client.svelte';
   import { describeError, type RuntimeTopicId } from '../../data/protocol';
   import { errorText, reasonText } from '../../blank';
-  import type { CandidateRow, NoTradeLatest, NoTradeReason, RuntimeMarket, TimelineRow } from '../../data/runtime';
-  import { ago, kstHm, kstStamp } from '../../format';
+  import type { NoTradeLatest, NoTradeReason, RuntimeMarket, TimelineRow } from '../../data/runtime';
+  import { ago, kstStamp } from '../../format';
   import { say } from '../../glossary';
   import { now } from '../../now.svelte';
   import { overlays } from '../../shell/overlay.svelte';
@@ -32,23 +33,19 @@
   import SectorSeats from './SectorSeats.svelte';
   import RunnerObservations from './RunnerObservations.svelte';
   import Section from './Section.svelte';
-  import ScenarioBoard from './ScenarioBoard.svelte';
-  import Segmented from '../../widgets/Segmented.svelte';
-  import { gateCell } from './gates';
-  import { holdingState, nearestStop, slotOf } from './holdingState';
+  import { nearestStop, slotOf } from './holdingState';
   import { SellSlotTracker, chartSlots } from '../analysis/sellSlotChart.svelte';
-  import { GatesNow } from './gatesNow.svelte';
   import { listsQuery } from '../discover/listsQuery.svelte';
-  import { listGradeCell } from './listGrade';
-  import { bpText, rText } from '../../data/valuation';
+  import { bpText } from '../../data/valuation';
   import { closestEntry, closestStop } from './summary';
-  import { MARKET_WORD, absentShort, controlLine, decimalDirection, decimalText, distanceCell, gapOf, heldCount, markCell, moneyText, sourceLine, stations, untilText, notHeld, notHeldNote, type Tone } from './view';
+  import { MARKET_WORD, absentShort, controlLine, decimalDirection, gapOf, heldCount, moneyText, sourceLine, stations, type Tone } from './view';
 
   /**
-   * `board` = 자동매매 › 셋업(정보구조 v2, 2026-10-21 시안 V2AutoSetups)이 진입선 근처 아래에 끼우는 셋업 보드(SetupsTab).
-   * 배치(v2): 요약 → 운용 상태 → 진행 단계 → 미진입 사유 · 섹터 → 진입선 근처 → 셋업 보드 → 오늘 판독 → 보유 · 타임라인 → 결정 기록 · 관찰.
+   * `board` = 자동매매 › 셋업의 오늘 후보 한 표(SetupsTab — FIX-1021 B4, 옛 진입선 근처 · 셋업 보드 · 보유 · 타임라인을 합침). 인자 =
+   * 러너 사실(timeline, 원천을 못 받았으면 null) · 러너 판(snapshot) id.
+   * 배치: 요약 → 운용 상태 → 오늘 후보 → 진행 단계 → 미진입 사유 · 섹터 → 오늘 판독 → 결정 기록 · 관찰. 보유 자세히는 포트폴리오.
    */
-  let { market, board }: { market: RuntimeMarket; board?: Snippet } = $props();
+  let { market, board }: { market: RuntimeMarket; board?: Snippet<[readonly TimelineRow[] | null, string]> } = $props();
 
   const topicId = $derived<RuntimeTopicId>(market === 'KR' ? 'runtimeAutoKr' : 'runtimeAutoUs');
   $effect(() => demandTopics(`auto-${market}`, [topicId, 'runtimeSystem']));
@@ -57,16 +54,8 @@
 
   const topic = $derived(market === 'KR' ? desk.runtimeAutoKr : desk.runtimeAutoUs);
   const safety = $derived(desk.safety.env?.data ?? null);
-  // ⑩ 보이는 종목을 수집기가 오늘 1분봉으로 받게 알린다(정민님 결정 2026-10-13 — 수요 알림만, 판정·주문과 무관). 보유 · 대기 · 관찰.
-  $effect(() => {
-    const data = topic.env?.data;
-    if (!data) return;
-    const rows = [...(data.positions ?? []), ...(data.waiting ?? []), ...(data.observing ?? [])];
-    return exposeLive('LIST', rows.flatMap((r) => (r.symbol ? [{ market, symbol: r.symbol }] : [])));
-  });
-
-  // Z5 보유 표의 가까운 손절까지 · 지금 상태(정민님 10-19 변경 2) — 이 시장 보유 종목 전부의 매도 자리(`ui.sell_slot.v1` 기호 없는 읽기),
-  // 열린 로트가 있을 때만 · 보이는 동안 15초마다. 거리 · 가까움은 서버 값.
+  // 요약 줄의 가장 가까운 손절 — 이 시장 보유 종목 전부의 매도 자리(`ui.sell_slot.v1` 기호 없는 읽기), 열린 로트가 있을 때만 ·
+  // 보이는 동안 15초마다. 거리 · 가까움은 서버 값(보유 자세히는 포트폴리오).
   const sellSlots = new SellSlotTracker();
   const anyLot = $derived((topic.env?.data.positions?.length ?? 0) > 0);
   $effect(() => sellSlots.setMarket(market, anyLot, 15_000));
@@ -82,50 +71,13 @@
           : '매도 자리 받는 중',
   );
 
-  // Z4 대기 목록의 "막힌 이유 지금" — 러너 게이트 미리보기(정합 5, `ui.runtime_gates.v1`), 1분 박자로 다시 읽는다.
-  const gates = new GatesNow();
-  const gatesBeat = $derived(`${market}|${Math.floor(now.ms / 60_000)}`);
-  $effect(() => {
-    void gatesBeat;
-    gates.load(market);
-  });
-
-  // Z4 등급 칸 — 같은 후보 id 의 러너 목록 카드 등급(`ui.lists.v1`, 러너가 1분마다 게시 → 1분마다 읽음). 자동매매 모델의 대기 행은
-  // 등급 칸이 없고(`ui.runtime_auto.v1`), 후보 서랍의 자본 결정 카드는 진입 전이면 없다 — 정민님 10-20 "미장은 등급이 왜 안 나와".
+  // 진행 단계의 D 등급 수 — 러너 목록 카드(`ui.lists.v1`, 러너가 1분마다 게시 → 1분마다 읽음, 오늘 후보 표와 나눠 씀).
   // 추적 밖에서 — 목록 조회의 받는 중 표지 쓰기가 이 효과를 다시 깨우지 않게(효과는 시장에만 묶인다).
   $effect(() => {
     const m = market;
     return untrack(() => listsQuery.follow(m));
   });
   const lists = $derived(listsQuery.env[market]?.data.market === market ? listsQuery.env[market]!.data : null);
-  const gradeOf = (candidateId: string) => listGradeCell(lists, listsQuery.error[market], candidateId);
-
-  // Z4 보기 — 표(대기 셋업) · 셋업 보드(DESK-1018 C7: 열린 로트 + 셋업 대기를 한 줄 가격 사다리로). 브라우저마다 기억(편의 상태).
-  type Z4View = 'table' | 'board';
-  const Z4_KEY = 'ddolx.auto.z4View';
-  function loadZ4(): Z4View {
-    try {
-      return localStorage.getItem(Z4_KEY) === 'board' ? 'board' : 'table';
-    } catch {
-      return 'table';
-    }
-  }
-  let z4View = $state<Z4View>(loadZ4());
-  function pickZ4(v: Z4View) {
-    z4View = v;
-    try {
-      localStorage.setItem(Z4_KEY, v);
-    } catch {
-      /* 보기 설정만 — 저장 못 해도 화면은 그대로 */
-    }
-  }
-
-  const TIMELINE_FILTERS = ['ALL', 'CANDIDATE', 'NO_TRADE', 'FILL'] as const;
-  const TIMELINE_LABEL: Record<(typeof TIMELINE_FILTERS)[number], string> = { ALL: '전부', CANDIDATE: '셋업 상태', NO_TRADE: '미진입', FILL: '체결' };
-  let timelineFilter = $state<(typeof TIMELINE_FILTERS)[number]>('ALL');
-  /** 타임라인은 처음 30건만 — 수백 건이 페이지를 수천 px 로 늘리지 않게. [더 보기]로 30건씩. */
-  const TIMELINE_STEP = 30;
-  let timelineLimit = $state(TIMELINE_STEP);
 
   function openCandidate(row: { candidate_id: string }, event: Event) {
     overlays.open('drawer', { type: 'runtimeCandidate', id: row.candidate_id }, { returnFocus: event.currentTarget as HTMLElement });
@@ -142,11 +94,6 @@
     if (s.kind === 'error') return errorText('안전 스냅샷 조회', describeError(s.error));
     if (s.kind === 'loading' && s.lastError) return errorText('안전 스냅샷 조회', describeError(s.lastError));
     return s.kind === 'idle' ? '안전 스냅샷 요청 전' : '안전 스냅샷 받는 중';
-  }
-
-  function timelineShown(rows: TimelineRow[]): TimelineRow[] {
-    const all = timelineFilter === 'ALL' ? rows : rows.filter((r) => r.kind === timelineFilter);
-    return all;
   }
 
   function candidateName(r: { name: string | null; symbol: string | null; instrument_id: string }): string {
@@ -174,21 +121,6 @@
     );
   });
   const entryNear = $derived(closestEntry((topic.env?.data.waiting ?? []).map((r) => ({ name: candidateName(r), distance_bp: r.distance?.entry?.distance_bp ?? null }))));
-
-  /** 타임라인 점 — 체결은 매수 빨강 · 매도 파랑, 셋업 상태는 강조, 미진입은 흐림(사실 종류의 색일 뿐 판정 아님). */
-  function feedTone(r: TimelineRow): string {
-    if (r.kind === 'FILL') return r.side === 'BUY' ? 'up' : r.side === 'SELL' ? 'down' : 'muted';
-    return r.kind === 'CANDIDATE' ? 'pt' : 'muted';
-  }
-
-  /** 진입선 근처 — 대기 행을 서버 거리(진입까지 bp, 절댓값) 가까운 순으로. 거리가 없는 행은 뒤(서버 순서 그대로). */
-  function byEntryDistance(rows: readonly CandidateRow[]): CandidateRow[] {
-    const key = (r: CandidateRow) => {
-      const bp = r.distance?.entry?.distance_bp;
-      return bp === null || bp === undefined ? Number.POSITIVE_INFINITY : Math.abs(bp);
-    };
-    return rows.map((r, i) => ({ r, i, k: key(r) })).sort((a, b) => a.k - b.k || a.i - b.i).map((x) => x.r);
-  }
 
   /** 진행 단계 · D 등급 — 러너 목록 카드(`ui.lists.v1`)가 D 로 적은 후보 · 워치 행 수(서버 등급을 세기만 한다). 목록을 못 읽으면 null. */
   const dGrade = $derived.by(() => {
@@ -379,56 +311,16 @@
           </Section>
         </div>
 
-        <!-- Z4 대기(셋업) -->
-        <div class="z4">
-          <Section dense id="{market}-z4" title={`진입선 근처${d.waiting ? ` ${d.waiting.length}` : ''}`} meta={z4View === 'table' && d.waiting ? { tone: 'muted', text: '진입까지 가까운 순 · 서버 거리' } : { tone: 'muted', text: '가격 사다리' }}>
-            {#snippet tools()}
-              <Segmented label="진입선 근처 보기" options={[{ id: 'table', label: '표' }, { id: 'board', label: '가격 사다리' }]} value={z4View} onchange={(v) => pickZ4(v as Z4View)} />
-            {/snippet}
-            <ContractGap field="대기 머리 판정 기준(…종가까지 판정 · 오늘 봉은 정규장 거래량 확정 뒤)" reason="ui.runtime_auto.v1 waiting 에 judged_through · excluded_tail 없음(overlays.setups 에만 있음)" compact />
-            {#if z4View === 'board'}
-              <ScenarioBoard {market} trigger={topic.env?.snapshot_id ?? ''} {short} />
-            {:else if d.waiting}
-              {#if d.waiting.length === 0}
-                <p class="blank">셋업 대기 없음</p>
-              {:else}
-                <div class="tbl-wrap">
-                  <table class="tbl wait">
-                    <thead><tr><th>이름</th><th>셋업</th><th use:tip={'러너 계획기 게이트 0–5 가 지금 트리거되면 무엇이라 하는지 — Shadow 계좌 기준, 혼자, 중재·주문 전(러너 게이트 미리보기)'}>막힌 이유</th><th use:tip={'러너 목록 카드의 등급(트리거 전이면 미리보기) — 얼마나 크게 거는지(위험 단계), 진입 판정이 아님'}>등급</th><th class="num">가격</th><th class="num">E 진입</th><th class="num">E까지</th><th class="num">H 손절</th><th class="num">목표</th><th class="num">만료까지</th></tr></thead>
-                    <tbody>
-                      {#each byEntryDistance(d.waiting) as r (r.candidate_id)}
-                        {@render waitingRow(r)}
-                      {/each}
-                    </tbody>
-                  </table>
-                </div>
-              {/if}
-              {#each [['current_price', '현재가'], ['entry_band', '진입 밴드'], ['entry_distance_pct', '진입까지 %']] as [field, label] (field)}
-                {@const g = gapOf(d.gaps, field)}
-                {#if g}<ContractGap field={label} reason={g.reason} compact />{/if}
-              {/each}
-              {#if d.observing && d.observing.length > 0}
-                <details class="observing">
-                  <summary>관찰 <span class="tnum">{d.observing.length}</span> · 셋업 전</summary>
-                  <ul>
-                    {#each d.observing as r (r.candidate_id)}
-                      <li>
-                        <button type="button" class="link nm" onclick={(e) => openCandidate(r, e)}>{candidateName(r)}</button>
-                        <span class="sub"><Term domain="candidateState" code={r.state} /> · <span use:tip={`${r.strategy_id}@${r.strategy_version}`}><Term domain="strategy" code={r.strategy_id} /></span> · 발견 {r.created_at ? kstStamp(r.created_at, now.minute) : '—'}</span>
-                      </li>
-                    {/each}
-                  </ul>
-                </details>
-              {/if}
-            {:else}
-              <Absent what="대기" reason={d.candidates_blank_reason} short={short ?? (d.lanes === null ? '파이프라인과 같은 까닭' : null)} />
-            {/if}
-          </Section>
-        </div>
+        <!-- 옛 Z4 진입선 근처 · Z5 보유 · Z7 타임라인은 오늘 후보 표(SetupsTab) 하나로 합쳤다(FIX-1021 B4). 생산자 없는 칸은 계약 공백 목록에만. -->
+        <ContractGap field="대기 머리 판정 기준(…종가까지 판정 · 오늘 봉은 정규장 거래량 확정 뒤)" reason="ui.runtime_auto.v1 waiting 에 judged_through · excluded_tail 없음(overlays.setups 에만 있음)" compact />
+        {#each [['entry_band', '진입 밴드']] as [field, label] (field)}
+          {@const g = gapOf(d.gaps, field)}
+          {#if g}<ContractGap field={label} reason={g.reason} compact />{/if}
+        {/each}
 
         {#if board}
-          <!-- 셋업 보드(v2) — 일봉 셋업 표 + 러너 목록(SetupsTab) -->
-          <div class="zb-board">{@render board()}</div>
+          <!-- 오늘 후보 한 표(SetupsTab) — 행 펼침이 그 후보의 러너 사실(timeline)을 쓴다 -->
+          <div class="zb-board">{@render board(d.timeline, topic.env?.snapshot_id ?? '')}</div>
         {/if}
 
         <!-- 섹터 · 보유(v2) — 미진입 사유 옆 -->
@@ -500,105 +392,6 @@
           </Section>
         </div>
 
-        <!-- Z5 보유·관리 -->
-        <div class="z5">
-          <Section dense id="{market}-z5" title={`보유 · 관리${d.positions ? ` ${d.positions.length}` : ''}`} meta={d.positions && d.closed_positions !== null ? { tone: 'muted', text: `청산 완료 ${d.closed_positions}` } : null}>
-            <ContractGap field="다 나가면 손익(시드 대비 %)" reason="로트 행 · 매도 자리에 계좌 NAV 대비 손절 손실 칸 없음 — 주문 창의 같은 숫자는 새 주문 미리보기(ui.order_preview risk)에만" compact />
-            {#if d.positions}
-              {#if d.positions.length === 0}
-                <p class="blank">열린 포지션 없음</p>
-              {:else}
-                <!-- 정민님 10-19 변경 2: 가로 스크롤 없는 한 줄 — 자세한 관리는 행을 누르면 보유 관리 창. -->
-                <div class="tbl-wrap">
-                  <table class="tbl hold">
-                    <thead><tr><th>이름</th><th>셋업</th><th>프로필 · 등급</th><th class="num">수량</th><th class="num">평단</th><th class="num">현재가</th><th class="num">손익</th><th class="num">가까운 손절까지</th><th>상태</th><th class="chev-h"><span class="vh">열기</span></th></tr></thead>
-                    <tbody>
-                      {#each d.positions as p (p.position_id)}
-                        {@const open = (e: Event) => overlays.open('modal', { type: 'holding', market, id: p.position_id, symbol: p.symbol, name: p.name }, { returnFocus: e.currentTarget as HTMLElement })}
-                        {@const cur = markCell(p.valuation?.mark ?? null, now.ms)}
-                        {@const prof = p.management?.profile ?? null}
-                        {@const slot = slotOf(heldSlots, p)}
-                        {@const nearest = nearestStop(slot, p.position_id, slotsWhy)}
-                        {@const st = holdingState(p, slot, nearest, slotsWhy)}
-                        {@const bp = p.valuation?.unrealized_net_bp_of_cost ?? null}
-                        <tr class="row click" onclick={open}>
-                          <td class="c-name"><button type="button" class="link nm" aria-haspopup="dialog" onclick={(e) => { e.stopPropagation(); open(e); }}>{candidateName(p)}</button>{#if p.symbol}<span class="code mono">{p.symbol}</span>{/if}</td>
-                          <td class="c-setup">{#if prof}{say('setupFamily', prof.family, prof.family)}{:else}<span class="dim" use:tip={p.management_blank_reason ?? '서버가 관리 칸을 싣지 않음(이전 판 서버)'}>—</span>{/if}</td>
-                          <td class="c-prof">
-                            {#if prof}
-                              {prof.undecided ? '미정' : say('tradeProfile', prof.profile, prof.profile)} · <span use:tip={prof.grade ? null : prof.grade_cause ? say('storyCause', prof.grade_cause, prof.grade_cause) : null}>{prof.grade ?? '등급 없음'}</span>
-                            {:else}<span class="dim" use:tip={p.management_blank_reason ?? '서버가 관리 칸을 싣지 않음(이전 판 서버)'}>—</span>{/if}
-                          </td>
-                          <td class="num tnum c-qty">{decimalText(p.qty)}{#if notHeld(p)}<span class="sub" use:tip={notHeldNote(p).tip}>{notHeldNote(p).short}</span>{/if}</td>
-                          <td class="num tnum c-avg" use:tip={notHeld(p) ? '체결 전 — 이 값은 진입 지정가(실제 평단 아님)' : null}>{decimalText(p.avg_price)}</td>
-                          <td class="num tnum c-now" class:stale={cur.stale} use:tip={cur.tip}>{cur.text}</td>
-                          <td class="num tnum c-pnl dir-{bp === null ? 'flat' : bp > 0 ? 'up' : bp < 0 ? 'down' : 'flat'}" use:tip={p.valuation ? (p.valuation.blank_reason ?? `수수료 뺀 평가 손익 ${p.valuation.unrealized_net ?? '—'} · ${rText(p.valuation.r_multiple_bp ?? null) ?? 'R —'}`) : null}>{bp === null ? '—' : `${bp > 0 ? '+' : bp < 0 ? '−' : ''}${(Math.abs(bp) / 100).toFixed(2)}%`}</td>
-                          <td class="num tnum c-stop" use:tip={nearest.why ?? (nearest.stop ? `${nearest.stop.price} · ${nearest.stop.qty}주 — 서버가 견준 매수 1호가에서` : null)}>
-                            {#if nearest.stop && nearest.stop.distance_bp !== null}
-                              <span class:warn={nearest.stop.near === true}>{nearest.stop.distance_bp < 0 ? '선 아래 ' : '−'}{(Math.abs(nearest.stop.distance_bp) / 100).toFixed(2)}%</span> <span class="sub-i">{say('sellSlotStopKind', nearest.stop.kind, nearest.stop.kind)} {decimalText(nearest.stop.price)}</span>
-                            {:else}
-                              <span class="dim">거리 없음</span>
-                            {/if}
-                          </td>
-                          <td class="c-state" class:warn-t={st.codes.includes('NEAR_STOP')} use:tip={st.tip}>{st.text}</td>
-                          <td class="chev" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6l6 6-6 6" /></svg></td>
-                        </tr>
-                      {/each}
-                    </tbody>
-                  </table>
-                </div>
-              {/if}
-              {#each [['unrealized_pnl', '손익(원·R)'], ['current_price', '현재가']] as [field, label] (field)}
-                {@const g = gapOf(d.gaps, field)}
-                {#if g}<ContractGap field={label} reason={g.reason} compact />{/if}
-              {/each}
-            {:else}
-              <Absent what="보유" reason={d.positions_blank_reason} {short} />
-            {/if}
-          </Section>
-        </div>
-
-        <!-- Z7 타임라인 -->
-        <div class="z7">
-          <Section dense id="{market}-z7" title="타임라인" meta={{ tone: 'muted', text: `${d.timeline.length}건` }}>
-            {#snippet tools()}
-              <div class="chips" role="group" aria-label="유형">
-                {#each TIMELINE_FILTERS as f (f)}
-                  <button type="button" class="chip" aria-pressed={timelineFilter === f} onclick={() => { timelineFilter = f; timelineLimit = TIMELINE_STEP; }}>{TIMELINE_LABEL[f]}</button>
-                {/each}
-              </div>
-            {/snippet}
-            {#if d.timeline.length === 0}
-              <p class="blank">러너 사실 기록 없음</p>
-            {:else}
-              {@const tl = timelineShown(d.timeline)}
-              <ol class="feed">
-                {#each tl.slice(0, timelineLimit) as r, i (`${r.kind}-${r.at}-${i}`)}
-                  <li class="feed-row">
-                    <span class="t tnum" use:tip={kstStamp(r.at, now.minute)}>{kstHm(r.at, now.minute).slice(-5)}</span>
-                    <span class="fdot tone-{feedTone(r)}" aria-hidden="true"></span>
-                    <span class="what">
-                      {#if r.kind === 'CANDIDATE'}
-                        <button type="button" class="link nm" onclick={(e) => openCandidate(r, e)}>{candidateName(r)}</button>
-                        <Term domain="candidateState" code={r.state} />{#if r.terminal_reason} · <Term domain="terminal" code={r.terminal_reason} />{/if}
-                      {:else if r.kind === 'NO_TRADE'}
-                        <button type="button" class="link nm" onclick={(e) => openCandidate(r, e)}>{candidateName(r)}</button>
-                        미진입 {#each r.reasons as reason, j (reason)}{j > 0 ? ' · ' : ''}<Term domain="noTrade" code={reason} />{/each}
-                      {:else}
-                        <b class="nm">{candidateName(r)}</b>
-                        <Term domain="side" code={r.side} /> {decimalText(r.qty)}주 {decimalText(r.price)} · 수수료 {decimalText(r.fee)}
-                      {/if}
-                    </span>
-                  </li>
-                {/each}
-              </ol>
-              {#if tl.length > timelineLimit}
-                <button type="button" class="chip more" onclick={() => (timelineLimit += TIMELINE_STEP)}>더 보기 · {tl.length - timelineLimit}건</button>
-              {/if}
-            {/if}
-          </Section>
-        </div>
-
         <!-- Z8 성과 · 결정 기록 -->
         <div class="z8">
           <Section dense id="{market}-z8" title="성과 · 결정 기록" action={{ href: '/auto/review', label: '복기·검증 →' }}>
@@ -649,30 +442,8 @@
     {/snippet}
   </TopicBody>
   <!-- 러너 원천을 못 받는 동안에도 셋업 보드(일봉 셋업 표 — 다른 원천)는 보인다. -->
-  {#if board && !topic.env}{@render board()}{/if}
+  {#if board && !topic.env}{@render board(null, '')}{/if}
 </div>
-
-{#snippet waitingRow(r: CandidateRow)}
-  {@const open = (e: Event) => openCandidate(r, e)}
-  {@const cur = markCell(r.current, now.ms)}
-  {@const toEntry = distanceCell(r.distance?.entry ?? null, r.distance)}
-  {@const gate = gateCell(gates.data, gates.error, r.candidate_id, (at) => kstStamp(at, now.minute))}
-  {@const grade = gradeOf(r.candidate_id)}
-  <tr class="row">
-    <td class="c-name">
-      <button type="button" class="link nm" onclick={open} use:tip={`${say('strategy', r.strategy_id, r.strategy_id)} · ${r.strategy_id}@${r.strategy_version}`}>{candidateName(r)}</button>{#if r.symbol}<span class="code mono">{r.symbol}</span>{/if}
-    </td>
-    <td class="c-setup">{#if r.family}<Term domain="family" code={r.family.family} />{:else}<Term domain="strategy" code={r.strategy_id} />{/if} <span class="sub-i"><Term domain="entryState" code={r.entry_state} /></span></td>
-    <td class="gate c-gate" class:muted={gate.tone === 'muted'} use:tip={gate.tip}>{gate.text}{#if r.last_why_not}<span class="sub"><Term domain="noTrade" code={r.last_why_not} /></span>{/if}</td>
-    <td class="c-grade" class:muted={!grade.grade} use:tip={grade.tip}>{grade.text}</td>
-    <td class="num tnum c-now" class:stale={cur.stale} use:tip={cur.tip}>{cur.text}</td>
-    <td class="num tnum c-e e">{r.scenario ? decimalText(r.scenario.entry) : '—'}</td>
-    <td class="num tnum c-dist dist" use:tip={toEntry.tip}>{toEntry.text}</td>
-    <td class="num tnum c-h">{r.scenario?.stop ? decimalText(r.scenario.stop) : '—'}</td>
-    <td class="num tnum c-tp">{r.scenario?.target ? decimalText(r.scenario.target) : '—'}</td>
-    <td class="num tnum c-exp" use:tip={r.scenario?.expiry_at ? `만료 ${kstStamp(r.scenario.expiry_at, now.minute)}` : null}>{untilText(r.scenario?.expiry_at ?? null, now.minute).replace(' 남음', '')}</td>
-  </tr>
-{/snippet}
 
 <style>
   .desk {
@@ -748,11 +519,10 @@
     gap: 16px 28px;
   }
 
-  /* v2 배치(시안 V2AutoSetups): 운용 상태 → 진행 단계 → 미진입 사유 · 섹터 → 진입선 근처 → 셋업 보드 → 오늘 판독 → 보유 · 타임라인 → 결정 기록 · 관찰. */
+  /* 배치(FIX-1021 B4): 운용 상태 → 오늘 후보 → 진행 단계 → 미진입 사유 · 섹터 → 오늘 판독 → 결정 기록 · 관찰. */
   .z1,
   .z2,
   .z3,
-  .z4,
   .zb-board {
     grid-column: span 12;
   }
@@ -762,12 +532,10 @@
     grid-column: span 6;
   }
 
-  .z5,
   .z8 {
     grid-column: span 8;
   }
 
-  .z7,
   .zo {
     grid-column: span 4;
   }
@@ -775,36 +543,27 @@
   .z1 {
     order: 1;
   }
-  .z3 {
-    order: 2;
-  }
-  .z6 {
-    order: 3;
-  }
-  .zsec {
-    order: 4;
-  }
-  .z4 {
-    order: 5;
-  }
   .zb-board {
-    order: 6;
+    order: 2;
     min-width: 0;
   }
+  .z3 {
+    order: 3;
+  }
+  .z6 {
+    order: 4;
+  }
+  .zsec {
+    order: 5;
+  }
   .z2 {
-    order: 7;
-  }
-  .z5 {
-    order: 8;
-  }
-  .z7 {
-    order: 9;
+    order: 6;
   }
   .z8 {
-    order: 10;
+    order: 7;
   }
   .zo {
-    order: 11;
+    order: 8;
   }
 
   /* ── 진행 단계(시안 .fun) — 단계 이름 · 큰 수 · 4px 막대 · 기준 ── */
@@ -1256,52 +1015,9 @@
     font-family: var(--f-mono);
   }
 
-  .tbl td.e {
-    color: var(--pt);
-  }
-
-  .tbl td.dist {
-    font-weight: 600;
-  }
-
-  .tbl .gate {
-    min-width: 10em;
-    font-size: var(--fs-12);
-    color: var(--ink2);
-    word-break: keep-all;
-  }
-
-  .tbl .gate.muted {
-    color: var(--ink3);
-  }
-
-  .tbl .c-grade {
-    font-weight: 600;
-  }
-
-  .tbl .c-grade.muted {
-    font-weight: 400;
-    color: var(--ink3);
-  }
-
-  .row {
-    transition: background var(--dur-hover) var(--ease);
-  }
-
-  .row:hover,
-  .row:focus-within {
-    background: var(--s2);
-  }
-
   .nm {
     color: var(--ink);
     font-weight: 600;
-  }
-
-  .code {
-    margin-left: 6px;
-    font-size: var(--fs-12);
-    color: var(--ink3);
   }
 
   .sub {
@@ -1310,32 +1026,9 @@
     color: var(--ink3);
   }
 
-  .sub-i {
-    font-size: var(--fs-12);
-    color: var(--ink3);
-  }
-
-  .tbl.hold {
-    width: 100%;
-  }
-
-  .row.click {
-    cursor: pointer;
-  }
-
-  .chev,
-  .chev-h {
+  .chev {
     width: 14px;
     color: var(--ink3);
-  }
-
-  .vh {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    white-space: nowrap;
   }
 
   .warn {
@@ -1343,33 +1036,19 @@
     font-weight: 600;
   }
 
-  .warn-t {
-    color: var(--warn);
-  }
-
   .dim {
     color: var(--ink3);
   }
 
-  .observing,
   .fold {
     margin-top: 10px;
     font-size: var(--fs-13);
   }
 
-  .observing summary,
   .fold summary {
     cursor: pointer;
     font-size: var(--fs-12);
     color: var(--ink2);
-  }
-
-  .observing ul {
-    display: grid;
-    gap: 4px;
-    padding: 0;
-    margin: 6px 0 0;
-    list-style: none;
   }
 
   /* ── Z6 사유 막대 — 이름 · 수 / 아래 4px 막대 ── */
@@ -1433,12 +1112,6 @@
     font-size: var(--fs-12);
   }
 
-  .chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-  }
-
   .chip {
     min-height: 24px;
     padding: 0 8px;
@@ -1457,64 +1130,7 @@
     border-color: var(--line);
   }
 
-  .chip[aria-pressed='true'] {
-    color: var(--ink);
-    border-color: var(--line2);
-  }
-
   /* ── Z7 타임라인 — 시각 · 점 · 이름 + 사실 ── */
-  .feed {
-    display: grid;
-    padding: 0;
-    margin: 0;
-    list-style: none;
-  }
-
-  .feed-row {
-    display: grid;
-    grid-template-columns: 40px 8px minmax(0, 1fr);
-    align-items: baseline;
-    gap: 8px;
-    padding: 4px 0;
-    border-bottom: 1px solid var(--line);
-    font-size: var(--fs-12);
-  }
-
-  .feed-row .t {
-    font-family: var(--f-mono);
-    color: var(--ink3);
-  }
-
-  .fdot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--ink3);
-  }
-
-  .fdot.tone-up {
-    background: var(--up);
-  }
-
-  .fdot.tone-down {
-    background: var(--down);
-  }
-
-  .fdot.tone-pt {
-    background: var(--pt);
-  }
-
-  .feed-row .what {
-    line-height: 1.4;
-    color: var(--ink2);
-    overflow-wrap: anywhere;
-  }
-
-  .feed-row .what .nm {
-    margin-right: 4px;
-    font-size: var(--fs-12);
-  }
-
   .days,
   .latest {
     display: grid;
@@ -1608,54 +1224,10 @@
       display: none;
     }
 
-    .tbl thead {
-      display: none;
-    }
-
-    .tbl.hold tr,
-    .tbl.wait tr {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      gap: 2px 12px;
-      padding: 8px 0;
-      border-bottom: 1px solid var(--line);
-    }
-
-    .tbl.hold td,
-    .tbl.wait td {
-      padding: 0;
-      border: 0;
-    }
-
-    .tbl.hold td:not(.c-name, .c-pnl, .c-state, .c-stop),
-    .tbl.wait td:not(.c-name, .c-dist, .c-gate, .c-e, .c-grade) {
-      display: none;
-    }
-
-    .tbl .c-pnl,
-    .tbl .c-dist {
-      text-align: right;
-    }
-
-    .tbl .c-state,
-    .tbl .c-gate {
-      font-size: var(--fs-12);
-    }
-
-    .tbl .c-stop,
-    .tbl .c-e {
-      text-align: right;
-      font-size: var(--fs-12);
-    }
-
-    .tbl .c-stop .sub-i {
-      display: none;
-    }
   }
 
   @media (prefers-reduced-motion: reduce) {
     .station,
-    .row,
     .bar {
       transition: none;
     }

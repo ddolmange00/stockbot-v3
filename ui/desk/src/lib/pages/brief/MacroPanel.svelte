@@ -14,7 +14,6 @@
   import Sparkline from '../../widgets/Sparkline.svelte';
   import SkTable from '../../widgets/skeleton/SkTable.svelte';
   import Mark from '../../widgets/state/Mark.svelte';
-  import K200OiTop from './K200OiTop.svelte';
   import K200OptionsBlock from './K200OptionsBlock.svelte';
   import TopicBody from './TopicBody.svelte';
 
@@ -141,7 +140,6 @@
       </div>
 
       <K200OptionsBlock k={data.k200_options} rule={data.rules.k200_options ?? null} />
-      <K200OiTop k={data.k200_options} />
 
       {#if data.omitted.length > 0}
         <details class="omit">

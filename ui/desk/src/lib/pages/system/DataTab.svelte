@@ -117,7 +117,7 @@
   {#snippet children(env)}
     {@const d = env.data}
     {@const lakeOk = ACCOUNT_MARKETS.filter((m) => d.lake.markets[m].status === 'OK')}
-    {@const badSections = d.sections.rows?.filter(problem) ?? []}
+    {@const badSections = d.sections.rows?.filter((r) => problem(r)) ?? []}
     {@const goodSections = d.sections.rows?.filter((r) => !problem(r)) ?? []}
     {@const a = d.authority}
     {@const kr = d.completeness.markets.KR.report}
@@ -336,7 +336,7 @@
       <h2 class="sh">판단 축 완전성 <span class="mu">{#each ACCOUNT_MARKETS as m, i (m)}{@const r = d.completeness.markets[m].report}{i ? ' · ' : ''}{WORD[m]} {r ? `산출 ${stamp(r.generated_at)} · 관측 세션 ${r.window.sessions_observed.join(', ') || '0'}` : (d.completeness.markets[m].blank_reason ?? '리포트 없음')}{/each}</span></h2>
       {#each ACCOUNT_MARKETS as m (m)}
         {@const r = d.completeness.markets[m].report}
-        {#if r?.axes_without_producer.length}<p class="blank wn">{WORD[m]} 생산자 없는 축 — <span class="m">{r.axes_without_producer.join(', ')}</span></p>{/if}
+        {#each r?.axes_without_producer ?? [] as ax (ax)}<ContractGap field="{WORD[m]} 판단 축 {ax}" reason="생산자 없는 축(data_completeness 리포트)" />{/each}
         {#if r?.errors}<p class="blank wn">{WORD[m]} 리포트 오류 {r.errors}</p>{/if}
         {#if d.completeness.markets[m].status_blank_reason}<ContractGap field="리포트 낡음 판정" reason={d.completeness.markets[m].status_blank_reason ?? ''} />{/if}
       {/each}
