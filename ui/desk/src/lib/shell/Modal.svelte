@@ -159,5 +159,17 @@
       border-radius: 0;
       padding: env(safe-area-inset-top, 0px) 0 env(safe-area-inset-bottom, 0px);
     }
+
+    .head {
+      padding: 10px 12px 8px;
+    }
+
+    .body {
+      padding: 12px;
+    }
+
+    .foot {
+      padding: 8px 12px;
+    }
   }
 </style>

@@ -263,4 +263,30 @@
     margin-left: -1px;
     background: var(--ink);
   }
+
+  /* 폰: 판독 칸 사이를 좁혀 두세 줄 안에 — 라벨 12 · 값 13. */
+  @media (max-width: 760px) {
+    .pr {
+      gap: 2px 12px;
+      padding: 4px 0 8px;
+    }
+
+    .ks {
+      gap: 4px 14px;
+      padding: 8px 0 10px;
+    }
+
+    .k,
+    .none {
+      font-size: var(--fs-12);
+    }
+
+    b {
+      font-size: var(--fs-13);
+    }
+
+    .r52 {
+      width: 56px;
+    }
+  }
 </style>

@@ -156,5 +156,17 @@
       border-top: 1px solid var(--line2);
       padding-bottom: env(safe-area-inset-bottom, 0px);
     }
+
+    .head {
+      padding: 10px 12px 8px;
+    }
+
+    .body {
+      padding: 12px;
+    }
+
+    .foot {
+      padding: 8px 12px;
+    }
   }
 </style>
