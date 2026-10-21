@@ -4507,6 +4507,36 @@ fn a_second_pair_on_one_instrument_is_refused_by_name() {
     );
 }
 
+/// 정민님 2026-10-22: a new plan's hard stop is at least 1.0 D1 ATR under `E`. A C4 whose X sits
+/// 50 under E (9 950) and whose structure stop is X − 0.5 ATR (9 750, ATR 400 read back from the
+/// cushion) is planned at `E − ATR = 9 600` instead — the plan sized on it and the lot opened with
+/// it (`entry_stops`):
+///
+/// ```text
+/// legs     = ⌊9 975⌋₁₀ = 9 970, ⌊9 962⌋₁₀ = 9 960
+/// Σ(p − H) = 400 + 370 + 360 = 1 130  →  q = ⌊50 000 / 1 130⌋ = 44 a tranche
+/// ```
+#[test]
+fn a_structure_stop_inside_one_atr_is_floored_for_the_plan_and_the_lot() {
+    let at = at_default();
+    let mut case = setup_case(at);
+    let c4 = case.add_at_floor(
+        setup_candidate("KRX:005930", "C4_SUPPORT_ZONE", "T4"),
+        Geometry {
+            entry: 10_000,
+            stop: Some(9_750),
+            target: None,
+        },
+        Some(9_950),
+    );
+    let batch = case.ok();
+    let intent = entry_intent_id(&c4, at);
+    assert_eq!(intents(&batch), std::slice::from_ref(&intent));
+    assert_eq!(batch.entry_stops.get(&intent), Some(&price(9_600)));
+    let order = &batch.plans[0].intents[0];
+    assert_eq!(order.qty(), Qty::new(44, 0).expect("qty"));
+}
+
 /// STR-31 §4 "Ladders" (lead-signed: equal shares, STRATEGY.md:303): a C4
 /// trigger is one plan of equal tranches at `E`, `⌊(E + X)/2⌋` and
 /// `⌊X + (E − X)/4⌋` on the tick grid — the request its first tranche, a DAY
