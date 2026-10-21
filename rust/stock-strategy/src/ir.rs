@@ -147,6 +147,25 @@ pub struct RawEntry {
     /// `t4_hold`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub t4_hold_zone_atr_ppm: Option<u32>,
+    /// FIX-1021 §2-3: the acceleration re-price of leg 1 (`accel_*`, declared together).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accel: Option<EntryAccel>,
+}
+
+/// FIX-1021 §2-3 (정민님 2026-10-21 "하락 가속화 되는 중인 거 같다 싶으면 좀 더 좋은 자리로"): a
+/// fall over `drop_atr` ATR within the last `window_s` seconds, on turnover at least `turnover_x`
+/// times the same time of day's average, re-prices the unfilled leg 1 to the next structure under
+/// `E` (`stock-host` `composition/entry_accel.rs`). Every value `[U]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EntryAccel {
+    /// `accel_drop_atr`: the fall, in D1 ATR, as ppm (`0 < v <= 10`).
+    pub drop_atr_ppm: u32,
+    /// `accel_window_s`: the window, seconds (`1..=3600`).
+    pub window_s: u32,
+    /// `accel_turnover_x`: the window's turnover over the same time of day's average, as ppm
+    /// (`0 < v <= 100`).
+    pub turnover_x_ppm: u32,
 }
 
 /// Schema wire shape only. This is not a second domain capital policy:
@@ -315,6 +334,9 @@ pub struct NormalizedEntry {
     /// when `t4_hold` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub t4_hold_zone_atr_ppm: Option<u32>,
+    /// FIX-1021 §2-3: the acceleration re-price of leg 1 ([`EntryAccel`]); absent = none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accel: Option<EntryAccel>,
 }
 
 impl NormalizedEntry {

@@ -513,14 +513,15 @@ fn every_package_pm_is_the_priority_table_s() {
 
 /// The STR-32 playbook versions (and PB-EVT's 1.1.0, S04 1.6.1, S06 / S09 1.2.0, the warmup-60
 /// versions S04 1.6.2, S04R 1.1.1, S03S 1.2.1, S07 / S08 / S10 1.1.1, the V6 package round's S03S /
-/// S06 / S09 1.3.0, S04 1.7.0, S04R / S07 / S08 / S10 1.2.0 and the new S12–S14 1.0.0): the runner
+/// S06 / S09 1.3.0, S04 1.7.0, S04R / S07 / S08 / S10 1.2.0 and the new S12–S14 1.0.0, FIX-1021's
+/// S04 1.8.0, S04R / S10 1.3.0, S03S / S06 / S09 1.4.0 and S12 1.1.0): the runner
 /// set's check above for the versions it does not list — every row's `pm` is the compiled package's PM axis (its
 /// `+playbook-pm.<rule>` suffix the PM rule in force), and the table's `pm_axes` states that
 /// axis with the package's canonical PM text. A stale row would rank its pair
 /// `priority_row_missing` only at run time.
 #[test]
 fn every_playbook_version_pm_is_the_priority_table_s() {
-    const PLAYBOOK_VERSIONS: [(&str, &str); 28] = [
+    const PLAYBOOK_VERSIONS: [(&str, &str); 35] = [
         ("S03S_SWING_PULLBACK_BUY", "1.2.0"),
         ("S03S_SWING_PULLBACK_BUY", "1.2.1"),
         ("S04_SWING_BREAKOUT", "1.6.0"),
@@ -550,6 +551,14 @@ fn every_playbook_version_pm_is_the_priority_table_s() {
         ("S12_STRUCTURE_PULLBACK", "1.0.0"),
         ("S13_EARLY_UPTREND", "1.0.0"),
         ("S14_ADVERSE_ABSORB", "1.0.0"),
+        // FIX-1021 §2-2 · §2-3 · §2-5: the entry round.
+        ("S04_SWING_BREAKOUT", "1.8.0"),
+        ("S04_SWING_RETEST", "1.3.0"),
+        ("S03S_SWING_PULLBACK_BUY", "1.4.0"),
+        ("S06_SWING_TREND_FOLLOW", "1.4.0"),
+        ("S09_VALUE_PULLBACK_BUY", "1.4.0"),
+        ("S10_WYCKOFF_SPRING", "1.3.0"),
+        ("S12_STRUCTURE_PULLBACK", "1.1.0"),
     ];
     let table: serde_json::Value =
         serde_json::from_str(&read("strategies/capital/setup_priority.v1.json"))
@@ -710,6 +719,106 @@ fn the_v6_round_versions_state_the_round() {
         } else {
             assert_eq!(ir.entry.t4_hold, None, "{name}");
         }
+    }
+}
+
+/// FIX-1021 (정민님 2026-10-21 O3 · O4, §2-2 · §2-3 · §2-5), version by version against its
+/// predecessor: the entry fires on the trigger table alone (`can_trigger = "setup_fire"`, no T4
+/// hold, no `SESSION.ACTIVITY` the hold read), declares the acceleration re-price (1.0 ATR · 300 s
+/// · 3.0×), and requires no intraday lane — `OHLCV.M15` optional, every guard input bound on a lane
+/// that is not intraday — while every other section compiles as its predecessor's: the same
+/// position policy (the priority table's rows carry over), discovery, scenario and capital.
+#[test]
+fn the_fix_1021_versions_rest_at_e_and_require_no_intraday_lane() {
+    use stock_strategy::ir::EntryAccel;
+    use stock_strategy::registry::inputs::{self, Binding};
+    const ROUND: [(&str, &str, &str); 7] = [
+        ("S04_SWING_BREAKOUT", "1.7.0", "1.8.0"),
+        ("S04_SWING_RETEST", "1.2.0", "1.3.0"),
+        ("S03S_SWING_PULLBACK_BUY", "1.3.0", "1.4.0"),
+        ("S06_SWING_TREND_FOLLOW", "1.3.0", "1.4.0"),
+        ("S09_VALUE_PULLBACK_BUY", "1.3.0", "1.4.0"),
+        ("S10_WYCKOFF_SPRING", "1.2.0", "1.3.0"),
+        ("S12_STRUCTURE_PULLBACK", "1.0.0", "1.1.0"),
+    ];
+    let context = context();
+    let registry = capability::builtin();
+    for (id, old, new) in ROUND {
+        let name = format!("{id}@{new}");
+        let before = compiled_in(&package_source(id, old), &context);
+        let after = compiled_in(&package_source(id, new), &context);
+        let (was, ir) = (&before.frozen.ir, &after.frozen.ir);
+        assert_eq!(ir.identity.version, new, "{name}");
+        assert_eq!(ir.entry.can_arm, "setup_arm", "{name}");
+        assert_eq!(ir.entry.can_trigger, "setup_fire", "{name}");
+        assert_eq!(ir.entry.t4_hold, None, "{name}");
+        assert_eq!(ir.entry.t4_hold_zone_atr_ppm, None, "{name}");
+        assert_eq!(
+            ir.entry.accel,
+            Some(EntryAccel {
+                drop_atr_ppm: 1_000_000,
+                window_s: 300,
+                turnover_x_ppm: 3_000_000,
+            }),
+            "{name}"
+        );
+        let required: BTreeSet<&str> = ir
+            .data_contract
+            .required
+            .iter()
+            .map(|requirement| requirement.capability.0.as_str())
+            .collect();
+        for intraday in ["OHLCV.M1", "OHLCV.M5", "OHLCV.M15"] {
+            assert!(!required.contains(intraday), "{name}: {intraday} required");
+        }
+        let declared = |ir: &stock_strategy::ir::NormalizedStrategyIr| -> BTreeSet<String> {
+            ir.data_contract
+                .required
+                .iter()
+                .chain(&ir.data_contract.optional)
+                .map(|requirement| requirement.capability.0.clone())
+                .collect()
+        };
+        let mut lost = declared(was);
+        lost.retain(|capability| !declared(ir).contains(capability));
+        let held = was.entry.t4_hold.is_some();
+        let expected: BTreeSet<String> = if held {
+            BTreeSet::from(["SESSION.ACTIVITY".to_owned()])
+        } else {
+            BTreeSet::new()
+        };
+        assert_eq!(lost, expected, "{name}: only the hold's session RVOL goes");
+        let invalidate = match &ir.entry.invalidate {
+            InvalidationGuard::Expression(guard) => guard.as_str(),
+            InvalidationGuard::Absent => panic!("{name}: an invalidation guard"),
+        };
+        let guards = [
+            ir.entry.can_arm.as_str(),
+            ir.entry.can_trigger.as_str(),
+            invalidate,
+        ];
+        for guard in guards {
+            for identifier in inputs::identifiers(guard) {
+                let bound = inputs::bind_entry(
+                    identifier,
+                    Some(ir.entry.trigger_tf),
+                    ir.entry.price_tf,
+                    &registry,
+                );
+                assert_eq!(
+                    bound,
+                    Binding::Capability(CapabilityId("OHLCV.D1".to_owned())),
+                    "{name}: {identifier}"
+                );
+            }
+        }
+        assert_eq!(
+            after.abi.pm_policy_version, before.abi.pm_policy_version,
+            "{name}: the position policy is the predecessor's"
+        );
+        assert_eq!(ir.discovery, was.discovery, "{name}");
+        assert_eq!(ir.scenario, was.scenario, "{name}");
+        assert_eq!(ir.capital_policy, was.capital_policy, "{name}");
     }
 }
 

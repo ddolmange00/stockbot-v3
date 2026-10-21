@@ -577,6 +577,7 @@ fn bare_ir() -> NormalizedStrategyIr {
             confirm_tf: None,
             t4_hold: None,
             t4_hold_zone_atr_ppm: None,
+            accel: None,
         },
         capital_policy: CapitalPolicy::risk_based(
             "NAV_RISK_0P5PCT_V1",

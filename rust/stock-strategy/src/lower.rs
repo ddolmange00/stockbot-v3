@@ -628,6 +628,12 @@ fn entry(section: &NormalizedEntry) -> wire::Entry {
         // FLOW-1018 §1-9: absent on the wire when absent in the IR, as above.
         t4_hold: section.t4_hold.map(|hold| hold.code().to_owned()),
         t4_hold_zone_atr_ppm: section.t4_hold_zone_atr_ppm,
+        // FIX-1021 §2-3: absent on the wire when absent in the IR, as above.
+        accel: section.accel.map(|accel| wire::EntryAccel {
+            drop_atr_ppm: accel.drop_atr_ppm,
+            window_s: accel.window_s,
+            turnover_x_ppm: accel.turnover_x_ppm,
+        }),
     }
 }
 

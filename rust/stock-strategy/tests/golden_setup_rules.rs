@@ -743,6 +743,7 @@ fn entry(can_arm: &str, can_trigger: &str, invalidate: Option<&str>) -> Normaliz
         confirm_tf: None,
         t4_hold: None,
         t4_hold_zone_atr_ppm: None,
+        accel: None,
     }
 }
 
