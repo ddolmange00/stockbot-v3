@@ -43,8 +43,9 @@
 //! Loopback `Host` (every route); for the POST the command route's checks in its order:
 //! `Origin` equal to this server, `application/json`, the per-process `X-Desk-Token`
 //! ([`super::command::check_headers`]), then the connection's owner process must be the
-//! deployment's operator (`Gate::check_peer`), and the actor recorded is the operator principal
-//! the command door issues commands as (`Gate::operator`). Its own rate ([`RATE_MAX`] per
+//! deployment's operator (`Gate::check_peer`) — or the configured tailnet operator's device through
+//! the Tailscale daemon — and the actor recorded is the operator principal the command door issues
+//! commands as (`Gate::operator`), with ` via tailscale:<login>` for the tailnet. Its own rate ([`RATE_MAX`] per
 //! [`RATE_WINDOW`]) so a mute never spends the trading commands' budget.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -723,14 +724,18 @@ async fn post_route(State(state): State<AppState>, request: Request) -> Response
         .response();
     };
     let gate = std::sync::Arc::clone(&state.commands);
-    match super::blocking::writes()
-        .run("alert_mute_peer", move || gate.check_peer(peer))
+    let peer_headers = headers.clone();
+    // A request through the tailnet (정민님 2026-10-22) records how it came beside the principal.
+    let actor = match super::blocking::writes()
+        .run("alert_mute_peer", move || {
+            gate.check_peer(peer, &peer_headers)
+        })
         .await
     {
-        Ok(Ok(())) => {}
+        Ok(Ok(requester)) => requester.actor(&actor),
         Ok(Err(refused)) => return refused.response(),
         Err(denied) => return denied.response(),
-    }
+    };
     if let Err(refused) = rate() {
         let mut response = refused.response();
         response
