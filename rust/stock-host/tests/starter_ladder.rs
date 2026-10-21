@@ -2496,6 +2496,156 @@ fn the_entrys_first_share_moves_the_candidate_by_notice_or_by_row() {
     );
 }
 
+/// The recovery of a lot stuck by an unpriced answer (US-PAPER-1 TNL/KBR/MPC/GFL 2026-10-21):
+/// execd restates the sealed order with the broker's average
+/// (`HostService::restate_sealed_average` — the same state, cumulative and cancelled, only the
+/// average added) and the runner's lot takes it exactly as it would have taken the first
+/// answer had it carried one: its shares and cost, `OPEN`, the candidate `ACTIVE` — and from
+/// there the stop is managed: a breach sells the whole lot as a protective exit.
+#[test]
+fn a_sealed_entrys_restated_average_opens_the_lot_and_its_stop_is_managed() {
+    let mut lot = Lot::open_setup();
+    let entry = lot.starter.clone();
+    lot.ack(&entry, kst(10, 0, 1));
+    let held = lot.fact(
+        &entry,
+        OrderEvent::Unknown {
+            reason: "broker daily-order reconciliation: filled".to_owned(),
+        },
+        kst(10, 0, 5),
+    );
+    lot.exec(vec![held]);
+    let answer = |average: Option<i64>| OrderEvent::ReconcileResolved {
+        observed: OrderState::Filled,
+        order_id: Some(OrderId::new(format!("sim:{entry}")).expect("order id")),
+        cumulative_filled: shares(111),
+        avg_fill_price: average.map(price),
+        observed_cancelled: Some(shares(0)),
+        counted_fill_ids: None,
+    };
+    let unpriced = lot.fact(&entry, answer(None), kst(10, 0, 5));
+    let stuck = lot.exec(vec![unpriced]);
+    assert!(moves(&stuck).is_empty(), "{:?}", stuck.outputs);
+    assert_eq!(lot.state().phase(), PositionPhase::UnknownRecovery);
+    assert_eq!(lot.state().qty(), shares(0));
+
+    // The restatement, a session later (execd's sweep at boot).
+    let restated = lot.fact(&entry, answer(Some(9_990)), kst(10, 0, 5) + DAY);
+    let batch = lot.exec(vec![restated]);
+    assert_eq!(
+        moves(&batch),
+        [&CandidateMove::Active {
+            candidate: candidate()
+        }]
+    );
+    assert_eq!(lot.state().phase(), PositionPhase::Open);
+    assert_eq!(lot.state().qty(), shares(111));
+    assert_eq!(lot.state().avg_price(), price(9_990));
+    assert_eq!(lot.state().stop(), Some(price(STOP)));
+
+    // A repeat of the answer moves nothing again: one booking, one candidate move.
+    let again = lot.fact(&entry, answer(Some(9_990)), kst(10, 0, 6) + DAY);
+    let repeat = lot.exec(vec![again]);
+    assert!(moves(&repeat).is_empty(), "{:?}", repeat.outputs);
+    assert_eq!(lot.state().qty(), shares(111));
+
+    // Managed: the stop's breach is a protective sell of the whole lot.
+    lot.gates
+        .accounts
+        .get_mut(ACCOUNT)
+        .expect("account")
+        .ledger_qty
+        .insert(lot.lot_id.clone(), shares(111));
+    let exit = lot.mark(9_690, kst(10, 7, 0) + DAY);
+    let plan = buy_or_sell(&exit);
+    assert_eq!(plan.purpose, Purpose::ProtectiveExit);
+    assert_eq!(plan.intents[0].side(), Side::Sell);
+    assert_eq!(plan.intents[0].qty(), shares(111));
+}
+
+/// GFL's state (US-PAPER-1 2026-10-21): a first row priced 6 shares (the lot `OPEN` with 6),
+/// the next counted the whole order with no average — the lot stayed at 6 while the account
+/// held 111. The restatement with the order's average brings the lot to every share — the 105
+/// it had not counted priced at the broker's whole-order average (`reconciled_truth`'s rule) —
+/// and the stop's breach sells all 111.
+#[test]
+fn a_restated_average_brings_a_part_priced_lot_to_every_share_the_order_filled() {
+    let mut lot = Lot::open_setup();
+    let entry = lot.starter.clone();
+    lot.ack(&entry, kst(10, 0, 1));
+    let id = Some(OrderId::new(format!("sim:{entry}")).expect("order id"));
+    let unknown = |lot: &mut Lot, at| {
+        let held = lot.fact(
+            &entry,
+            OrderEvent::Unknown {
+                reason: "broker daily-order reconciliation: filled".to_owned(),
+            },
+            at,
+        );
+        lot.exec(vec![held]);
+    };
+    unknown(&mut lot, kst(10, 0, 5));
+    let part = lot.fact(
+        &entry,
+        OrderEvent::ReconcileResolved {
+            observed: OrderState::Partial,
+            order_id: id.clone(),
+            cumulative_filled: shares(6),
+            avg_fill_price: Some(price(9_990)),
+            observed_cancelled: None,
+            counted_fill_ids: None,
+        },
+        kst(10, 0, 5),
+    );
+    let first = lot.exec(vec![part]);
+    assert_eq!(
+        moves(&first),
+        [&CandidateMove::Active {
+            candidate: candidate()
+        }]
+    );
+    assert_eq!(lot.state().qty(), shares(6));
+
+    unknown(&mut lot, kst(10, 5, 0));
+    let whole = |average: Option<i64>| OrderEvent::ReconcileResolved {
+        observed: OrderState::Filled,
+        order_id: id.clone(),
+        cumulative_filled: shares(111),
+        avg_fill_price: average.map(price),
+        observed_cancelled: Some(shares(0)),
+        counted_fill_ids: None,
+    };
+    let unpriced = lot.fact(&entry, whole(None), kst(10, 5, 0));
+    let stuck = lot.exec(vec![unpriced]);
+    assert_eq!(
+        holds(&stuck),
+        vec![(Cause::Reconcile, HoldReason::ReconcileUnrepresentable)]
+    );
+    assert_eq!(
+        lot.state().qty(),
+        shares(6),
+        "the lot stays at what it priced"
+    );
+
+    let restated = lot.fact(&entry, whole(Some(9_990)), kst(10, 5, 0) + DAY);
+    lot.exec(vec![restated]);
+    assert_eq!(lot.state().phase(), PositionPhase::Open);
+    assert_eq!(lot.state().qty(), shares(111));
+    assert_eq!(lot.state().avg_price(), price(9_990));
+
+    lot.gates
+        .accounts
+        .get_mut(ACCOUNT)
+        .expect("account")
+        .ledger_qty
+        .insert(lot.lot_id.clone(), shares(111));
+    let exit = lot.mark(9_690, kst(10, 7, 0) + DAY);
+    let plan = buy_or_sell(&exit);
+    assert_eq!(plan.purpose, Purpose::ProtectiveExit);
+    assert_eq!(plan.intents[0].side(), Side::Sell);
+    assert_eq!(plan.intents[0].qty(), shares(111));
+}
+
 /// STR-31 §4 "Ladders": a setup ladder's lot plans its legs as a starter lot
 /// does, but its entry is the candidate's own — its first fill moves the
 /// candidate `ACTIVE` (a starter's does not) and no main entry waits for a

@@ -22,8 +22,9 @@ use stock_execution::{
     IdempotencyKey, OrderEvent, OrderIntent, OrderKind, OrderRecord, PackagePin, ScenarioPin,
     TimeInForce, reduce_order,
 };
+use stock_host::execution::driver::BookHolding;
 use stock_host::execution::kis_venue::{
-    KisPaperVenue, PaperCostSchedule, US_PAPER_COST_VERSION, market_date,
+    KisPaperVenue, PaperCostSchedule, SealedAverage, US_PAPER_COST_VERSION, market_date,
 };
 use stock_host::execution::{BrokerAdapter, BrokerCancelOutcome, BrokerSubmitOutcome};
 use stock_position::{Purpose, Side};
@@ -518,4 +519,160 @@ fn a_us_trade_date_is_new_yorks() {
     );
     assert_eq!(market_date(MarketId::Us, AT), "20261021");
     assert_eq!(AT, utc(2026, 10, 21, 14, 0));
+}
+
+/// The US paper order an unpriced answer sealed (US-PAPER-1 TNL/KBR/MPC/GFL 2026-10-21): `FILLED`,
+/// its shares counted by the broker's row with no fill id and no average the lot could take.
+fn sealed_unpriced(id: &str, odno: &str, shares: i64) -> (OrderIntent, OrderRecord) {
+    let order = limit_buy(id, shares, "43.80");
+    let broker = stock_position::OrderId::new(format!("kis-paper:20261021:{odno}")).unwrap();
+    let mut record = OrderRecord::new(order.clone()).unwrap();
+    for event in [
+        OrderEvent::PreflightPassed,
+        OrderEvent::Submitted {
+            order_id: broker.clone(),
+        },
+        OrderEvent::Ack,
+        OrderEvent::Unknown {
+            reason: "broker daily-order reconciliation: filled".into(),
+        },
+        OrderEvent::ReconcileResolved {
+            observed: stock_domain::execution::OrderState::Filled,
+            order_id: Some(broker),
+            cumulative_filled: Qty::new(shares, 0).unwrap(),
+            avg_fill_price: None,
+            observed_cancelled: Some(Qty::new(0, 0).unwrap()),
+            counted_fill_ids: None,
+        },
+    ] {
+        record = reduce_order(&record, &event).unwrap().next;
+    }
+    assert_eq!(record.unattributed_filled().raw(), shares);
+    (order, record)
+}
+
+/// The US account's own order row (`VTTS3035R`): `ft_ccld_qty` filled, `ft_ccld_unpr3` its
+/// average.
+fn us_row(
+    odno: &'static str,
+    filled: &'static str,
+    average: &'static str,
+) -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("odno", odno),
+        ("orgn_odno", ""),
+        ("pdno", "AAPL"),
+        ("sll_buy_dvsn_cd", "02"),
+        ("ft_ord_qty", "84"),
+        ("ft_ccld_qty", filled),
+        ("ft_ccld_unpr3", average),
+        ("ord_tmd", "100000"),
+        ("ord_gno_brno", "01790"),
+    ]
+}
+
+fn us_rows_at(io: &FakeIo, at_ns: i64, rows: Vec<Vec<(&'static str, &'static str)>>) {
+    io.state().cache.daily_ccld = Some(stock_broker_kis::net::service::Stamped {
+        value: daily_ccld("20261021", rows),
+        at_ns,
+    });
+}
+
+/// The pair as execd's book holds it: this order's `shares`, nothing working.
+fn only_holder(id: &str, shares: i64) -> BookHolding {
+    BookHolding {
+        qty: Some(shares),
+        working: Vec::new(),
+        cancel_open: false,
+        filled: vec![id.to_string()],
+    }
+}
+
+/// A sealed US BUY whose row's average was read as none is priced from the US account's own
+/// answers: its `VTTS3035R` row's `ft_ccld_unpr3` on the cent grid against the account
+/// (43.79968085 → 43.7997), else — the row stating none — the `VTTS3012R` balance's
+/// `pchs_avg_pric` when the order is the pair's only holder. The restatement is the record's
+/// own state, cumulative and cancelled; a row counting other shares or a holding shared with
+/// another order prices nothing. Asked through the US account's own I/O only.
+#[test]
+fn a_sealed_us_buy_is_priced_from_its_row_or_its_only_holding() {
+    let io = FakeIo::default();
+    io.healthy_us(AT, "10000.00", "10000.00", "AAPL", 0);
+    let mut venue = venue(&io);
+    let (order, record) = sealed_unpriced("us-sealed", "0030138295", 84);
+    let later = AT + 3_600 * 1_000_000_000;
+
+    // No rows of its date held: asked for, through this account's I/O.
+    let verdict = venue.sealed_average(&order, &record, None, later);
+    assert!(matches!(verdict, SealedAverage::Waiting(_)), "{verdict:?}");
+    assert!(io.state().ccld_requests.contains(&"20261021".to_string()));
+
+    // The row states an off-grid average: rounded up, the record's own answer restated.
+    us_rows_at(
+        &io,
+        later + 1,
+        vec![us_row("0030138295", "84", "43.79968085")],
+    );
+    let SealedAverage::Restate(resolution) = venue.sealed_average(&order, &record, None, later + 2)
+    else {
+        panic!("the row prices the order");
+    };
+    assert_eq!(resolution.avg_fill_price, Some(usd("43.7997")));
+    assert_eq!(resolution.observed, record.state());
+    assert_eq!(resolution.cumulative_filled, record.cumulative_filled());
+    assert_eq!(resolution.cancelled, Some(record.cancelled()));
+    assert_eq!(resolution.broker_order_id.as_ref(), record.order_id());
+    assert!(
+        resolution.evidence.contains("VTTS3035R"),
+        "{}",
+        resolution.evidence
+    );
+
+    // A row counting other shares than the sealed record: a divergence, never priced.
+    us_rows_at(&io, later + 3, vec![us_row("0030138295", "90", "43.80")]);
+    let verdict = venue.sealed_average(&order, &record, None, later + 4);
+    assert!(matches!(verdict, SealedAverage::Unpriced(_)), "{verdict:?}");
+
+    // The row states no average: the balance, only when it postdates the question and the
+    // order is the pair's only holder.
+    let (order, record) = sealed_unpriced("us-blank", "0030138296", 84);
+    us_rows_at(&io, later + 5, vec![us_row("0030138296", "84", "")]);
+    let holding = only_holder("us-blank", 84);
+    let verdict = venue.sealed_average(&order, &record, Some(&holding), later + 6);
+    assert!(
+        matches!(&verdict, SealedAverage::Waiting(why) if why.contains("newer than the question")),
+        "the balance answered before the question: {verdict:?}"
+    );
+    io.healthy_us(later + 7, "10000.00", "10000.00", "AAPL", 84);
+    io.state().cache.balance.as_mut().unwrap().value.holdings[0].pchs_avg_pric =
+        Some(decimal("43.79968085"));
+    let SealedAverage::Restate(resolution) =
+        venue.sealed_average(&order, &record, Some(&holding), later + 8)
+    else {
+        panic!("the only holding's average prices the order");
+    };
+    assert_eq!(resolution.avg_fill_price, Some(usd("43.7997")));
+    assert!(
+        resolution.evidence.contains("VTTS3012R") && resolution.evidence.contains("pchs_avg_pric"),
+        "{}",
+        resolution.evidence
+    );
+
+    // Another order of the pair filled: the holding's average is not this order's.
+    let (order, record) = sealed_unpriced("us-shared", "0030138297", 84);
+    us_rows_at(&io, later + 9, vec![us_row("0030138297", "84", "")]);
+    let mut shared = only_holder("us-shared", 84);
+    shared.filled.insert(0, "us-earlier".to_string());
+    let _ = venue.sealed_average(&order, &record, Some(&shared), later + 9);
+    io.healthy_us(later + 10, "10000.00", "10000.00", "AAPL", 84);
+    io.state().cache.balance.as_mut().unwrap().value.holdings[0].pchs_avg_pric =
+        Some(decimal("43.70"));
+    let verdict = venue.sealed_average(&order, &record, Some(&shared), later + 11);
+    assert!(
+        matches!(&verdict, SealedAverage::Unpriced(why) if why.contains("not this order's alone")),
+        "{verdict:?}"
+    );
+    // Said once: the same reason again is not news.
+    assert!(venue.note_sealed_unpriced("us-shared", "x"));
+    assert!(!venue.note_sealed_unpriced("us-shared", "x"));
 }

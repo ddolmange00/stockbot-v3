@@ -6133,6 +6133,131 @@ mod paper_audit {
         assert_eq!(paper_lot_events(&rig), vec![(step, 69_934)]);
     }
 
+    /// The averages execd restated `intent` with (`<intent>:broker-average:<revision>`), as
+    /// `kind`'s side holds them.
+    fn restated_averages(rig: &Rig, kind: K, intent: &str) -> Vec<serde_json::Value> {
+        let db = rig.db(kind);
+        let mut stmt = db
+            .prepare(
+                "SELECT json_extract(event_json,'$.event.ReconcileResolved.avg_fill_price') \
+                 FROM execution_events WHERE intent_id=?1 AND event_id LIKE ?2 \
+                 ORDER BY causal_seq",
+            )
+            .unwrap();
+        stmt.query_map([intent, &format!("{intent}:broker-average:%")], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap()
+        .map(|text| serde_json::from_str(&text.unwrap()).unwrap())
+        .collect()
+    }
+
+    /// A BUY sealed by a row that counted its shares with no average (the step booked at the
+    /// order's bound, the runner's lot left unpriced): `odno`, sealed by `sec(16)`.
+    fn sealed_without_average(
+        odno: &'static str,
+        intent: &str,
+    ) -> (Rig, paper::FakeIo, ExecdDriver) {
+        let (mut rig, io, mut driver) = acked(intent, odno, Some("00950"));
+        io.state().status.continuous_since_ns = Some(sec(10));
+        rig.tick(&mut driver, sec(11));
+        rows_at(&io, sec(11) + 1, vec![row(odno, "10", &[("avg_prvs", "")])]);
+        rig.tick(&mut driver, sec(16));
+        assert_eq!(rig.order_state(intent), "FILLED");
+        assert!(restated_averages(&rig, K::Execd, intent).is_empty());
+        (rig, io, driver)
+    }
+
+    /// The recovery of a lot an unpriced answer left in `UNKNOWN_RECOVERY` (US-PAPER-1
+    /// TNL/KBR/MPC/GFL 2026-10-21), KR account: on every pass execd asks the broker's row of
+    /// the sealed BUY again, and the first answer stating an average restates the order with it
+    /// — on both files, the order's own state and cumulative, no lot step added (the step stays
+    /// the one booking of the shares) — once: the next pass finds nothing to ask.
+    #[test]
+    fn a_sealed_buys_missing_average_is_restated_from_its_row_once_and_books_nothing() {
+        let (mut rig, io, mut driver) = sealed_without_average("0000032631", "paper-sealed");
+        let booked = paper_lot_events(&rig);
+        assert_eq!(booked.len(), 1, "{booked:?}");
+        let counted = unnamed_and_held(&rig, K::Runtime, "paper-sealed");
+
+        rows_at(
+            &io,
+            sec(30),
+            vec![row("0000032631", "10", &[("avg_prvs", "69933.3333")])],
+        );
+        let report = rig.tick(&mut driver, sec(31));
+        assert_eq!(report.paper[0].sealed_priced, 1, "{report:?}");
+        let average = serde_json::json!({"raw": 69_934, "scale": 0});
+        assert_eq!(
+            restated_averages(&rig, K::Execd, "paper-sealed"),
+            vec![average.clone()]
+        );
+        assert_eq!(
+            restated_averages(&rig, K::Runtime, "paper-sealed"),
+            vec![average],
+            "the runtime holds the answer its lot is priced by"
+        );
+        assert_eq!(rig.order_state("paper-sealed"), "FILLED");
+        assert_eq!(paper_lot_events(&rig), booked, "no second booking");
+        // The runner's input (`manage.on_execution`, `runner::execution_fact`): the sealed
+        // order's own answer with the average — `FILLED`, every share, nothing remaining — the
+        // fact `starter_ladder`'s recovery tests feed the lot.
+        let records = rig.runtime().execution_events_after(0, 1_024).unwrap();
+        let restated: Vec<_> = records
+            .iter()
+            .filter(|record| record.event_id.contains(":broker-average:"))
+            .collect();
+        let [record] = restated.as_slice() else {
+            panic!("one restatement reaches the runner: {restated:?}");
+        };
+        assert_eq!(record.intent_id, "paper-sealed");
+        assert_eq!(record.state, stock_domain::execution::OrderState::Filled);
+        assert_eq!(record.cumulative_filled.raw(), SHARES);
+        assert_eq!(record.remaining.raw(), 0);
+        let stock_execution::OrderEvent::ReconcileResolved {
+            observed,
+            cumulative_filled,
+            avg_fill_price: Some(average),
+            ..
+        } = &record.event
+        else {
+            panic!("a priced answer: {:?}", record.event);
+        };
+        assert_eq!(*observed, stock_domain::execution::OrderState::Filled);
+        assert_eq!(cumulative_filled.raw(), SHARES);
+        assert_eq!((average.raw(), average.scale()), (69_934, 0));
+        assert_eq!(unnamed_and_held(&rig, K::Runtime, "paper-sealed"), counted);
+
+        let report = rig.tick(&mut driver, sec(45));
+        assert_eq!(report.paper[0].sealed_priced, 0);
+        assert_eq!(restated_averages(&rig, K::Execd, "paper-sealed").len(), 1);
+    }
+
+    /// The row states no average at all: the KR account's own balance (`VTTC8434R`) prices
+    /// the sealed BUY by its `pchs_avg_pric` — only from an answer after the question, the
+    /// order the pair's only holder of exactly the shares the balance holds.
+    #[test]
+    fn a_sealed_buy_with_no_row_average_is_priced_by_its_only_holding_on_the_balance() {
+        let (mut rig, io, mut driver) = sealed_without_average("0000032641", "paper-held");
+        let booked = paper_lot_events(&rig);
+        let report = rig.tick(&mut driver, sec(25));
+        assert_eq!(
+            report.paper[0].sealed_priced, 0,
+            "no balance after the question"
+        );
+
+        io.healthy(sec(30), 50_000_000, u64::try_from(SHARES).unwrap());
+        io.state().cache.balance.as_mut().unwrap().value.holdings[0].pchs_avg_pric =
+            Some(paper::decimal("69950"));
+        let report = rig.tick(&mut driver, sec(31));
+        assert_eq!(report.paper[0].sealed_priced, 1, "{report:?}");
+        assert_eq!(
+            restated_averages(&rig, K::Execd, "paper-held"),
+            vec![serde_json::json!({"raw": 69_950, "scale": 0})]
+        );
+        assert_eq!(paper_lot_events(&rig), booked);
+    }
+
     /// GPT-AUTO-CHECK-0007's 60 → 80 case at the venue: 4 named, the row
     /// counts 6 (2 unnamed, booked once), then the notice of those 2 arrives
     /// late. It is held, the next row names it, and the lots hold 6 — never 8.
