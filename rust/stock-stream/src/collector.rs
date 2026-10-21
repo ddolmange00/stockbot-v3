@@ -954,7 +954,11 @@ fn close_lane<J: Send + 'static>(lane: Option<&mut Lane<J>>, first: &mut Option<
     if let Some(lane) = lane
         && let Err(error) = lane.close()
     {
-        tracing::error!(lane = lane.name(), code = error.code(), "commit lane: {error}");
+        tracing::error!(
+            lane = lane.name(),
+            code = error.code(),
+            "commit lane: {error}"
+        );
         if first.is_none() {
             *first = Some(error);
         }
@@ -1946,9 +1950,7 @@ impl Collector {
                 Some(vi_task) => {
                     tokio::try_join!(tape_task, second_task, vi_task, rank_task).map(|_| ())
                 }
-                None => {
-                    tokio::try_join!(tape_task, second_task, rank_task).map(|_| ())
-                }
+                None => tokio::try_join!(tape_task, second_task, rank_task).map(|_| ()),
             }
         });
         Ok(TapeLink {
@@ -2635,7 +2637,8 @@ impl Collector {
                 Some(SessionEvent::Connected | SessionEvent::Requested { .. }) => {}
             }
             // Handed over, not committed here (`crate::commit_lane`); the poll tick publishes.
-            self.submit_socket(&mut pipeline, &lanes, now, false).await?;
+            self.submit_socket(&mut pipeline, &lanes, now, false)
+                .await?;
             if let Some(lane) = &lanes.socket
                 && coverage_due(coverage_last_ns, now, coverage_closed)
             {
@@ -2912,7 +2915,11 @@ pub fn collector_hot_config(
     quotes: bool,
     us_venues: &BTreeMap<String, UsVenue>,
 ) -> HotConfig {
-    let book = if quotes { BookFeed::Held } else { BookFeed::Off };
+    let book = if quotes {
+        BookFeed::Held
+    } else {
+        BookFeed::Off
+    };
     match market {
         MarketId::Kr => HotConfig {
             book,

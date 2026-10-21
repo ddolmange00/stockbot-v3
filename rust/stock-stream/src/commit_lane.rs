@@ -60,7 +60,7 @@ use crate::large_prints::LargePrintCommitUnit;
 use crate::pipeline::{CommitUnit, LakeWriter};
 use crate::quotes::{QuoteCommitUnit, QuoteWriter};
 use crate::ranks::{RankCommitUnit, RankWriter};
-use crate::rest_coverage::{RestCoverageUnit, RestCoverageWriter};
+use crate::rest_coverage::RestCoverageWriter;
 use crate::sector_index::{SectorIndexCommitUnit, SectorIndexWriter};
 use crate::tape::TapeBatch;
 use crate::vi::{ViCommitUnit, ViWriter};
@@ -237,10 +237,12 @@ impl<J: Send + 'static> Lane<J> {
 
     /// The writer's stored failure, or a lane that stopped without one.
     fn stopped(&self) -> StreamError {
-        self.stats.take_fault().unwrap_or_else(|| StreamError::Config {
-            field: "commit lane",
-            reason: format!("{} writer stopped", self.name),
-        })
+        self.stats
+            .take_fault()
+            .unwrap_or_else(|| StreamError::Config {
+                field: "commit lane",
+                reason: format!("{} writer stopped", self.name),
+            })
     }
 
     /// The writer's stored failure, once — what the fault channel announced.
@@ -306,7 +308,11 @@ impl<J: Send + 'static> Drop for Lane<J> {
         if self.thread.is_some()
             && let Err(error) = self.finish()
         {
-            tracing::error!(lane = self.name, code = error.code(), "commit lane: {error}");
+            tracing::error!(
+                lane = self.name,
+                code = error.code(),
+                "commit lane: {error}"
+            );
         }
     }
 }
@@ -594,7 +600,7 @@ pub struct EachUnit<W, U> {
 
 impl<W, U> EachUnit<W, U> {
     /// `writer`, committing each unit with `commit` (which returns its rows).
-    pub const fn new(writer: W, commit: fn(&mut W, &U) -> Result<u64, StreamError>) -> Self {
+    pub fn new(writer: W, commit: fn(&mut W, &U) -> Result<u64, StreamError>) -> Self {
         EachUnit { writer, commit }
     }
 }
@@ -681,16 +687,15 @@ mod tests {
         }
     }
 
-    fn fake(
-        gated: bool,
-        fail_on: Option<u32>,
-        capacity: usize,
-    ) -> (
+    /// The lane, what it committed, the gate's opener, the fault channel.
+    type FakeLane = (
         Lane<u32>,
         std_mpsc::Receiver<Vec<u32>>,
         Option<std_mpsc::Sender<()>>,
         mpsc::UnboundedReceiver<&'static str>,
-    ) {
+    );
+
+    fn fake(gated: bool, fail_on: Option<u32>, capacity: usize) -> FakeLane {
         let (batches, seen) = std_mpsc::channel();
         let (open, gate) = std_mpsc::channel();
         let (faults, faulted) = mpsc::unbounded_channel();
@@ -718,7 +723,9 @@ mod tests {
         // The writer now sits in its first batch, gated.
         let started = Instant::now();
         for job in 1..=200 {
-            lane.send(job).await.expect("hand-over while the writer is busy");
+            lane.send(job)
+                .await
+                .expect("hand-over while the writer is busy");
         }
         assert!(
             started.elapsed() < Duration::from_secs(5),
@@ -758,7 +765,11 @@ mod tests {
         assert_eq!(name, "fake");
         let error = lane.send(8).await.expect_err("a dead lane refuses work");
         assert_eq!(error.code(), "BAR_ROW", "{error}");
-        assert_eq!(seen.try_iter().count(), 0, "nothing committed from the failing batch on");
+        assert_eq!(
+            seen.try_iter().count(),
+            0,
+            "nothing committed from the failing batch on"
+        );
         let closed = tokio::task::block_in_place(|| lane.close());
         // The stored error went to the send; close reports no second one.
         assert!(closed.is_ok(), "{closed:?}");
@@ -887,10 +898,26 @@ mod tests {
             source_revisions: vec![feed.to_string(), RAW.to_string()],
         };
         let units = vec![
-            unit(&partition, vec![bar("005930", OPEN_NS)], "kis-ws:H0STCNT0:2026-10-22"),
-            unit(&other.0, vec![bar(&other.1, OPEN_NS)], "kis-ws:H0STCNT0:2026-10-22"),
-            unit(&partition, vec![bar("005930", OPEN_NS + SECOND)], "kis-ws:H0STCNT0:2026-10-22"),
-            unit(&partition, vec![bar("005930", OPEN_NS + 2 * SECOND)], "kis-ws:H0UNCNT0:2026-10-22"),
+            unit(
+                &partition,
+                vec![bar("005930", OPEN_NS)],
+                "kis-ws:H0STCNT0:2026-10-22",
+            ),
+            unit(
+                &other.0,
+                vec![bar(&other.1, OPEN_NS)],
+                "kis-ws:H0STCNT0:2026-10-22",
+            ),
+            unit(
+                &partition,
+                vec![bar("005930", OPEN_NS + SECOND)],
+                "kis-ws:H0STCNT0:2026-10-22",
+            ),
+            unit(
+                &partition,
+                vec![bar("005930", OPEN_NS + 2 * SECOND)],
+                "kis-ws:H0UNCNT0:2026-10-22",
+            ),
         ];
         let merged = coalesce(units);
         assert_eq!(merged.len(), 2, "one unit per partition");
@@ -906,7 +933,11 @@ mod tests {
         );
         assert_eq!(
             merged[0].source_revisions,
-            [RAW, "kis-ws:H0STCNT0:2026-10-22", "kis-ws:H0UNCNT0:2026-10-22"]
+            [
+                RAW,
+                "kis-ws:H0STCNT0:2026-10-22",
+                "kis-ws:H0UNCNT0:2026-10-22"
+            ]
         );
         let mut writer = LakeWriter::new(root.clone(), "commit-lane-test");
         let manifest = writer.commit(&merged[0]).expect("commit");
