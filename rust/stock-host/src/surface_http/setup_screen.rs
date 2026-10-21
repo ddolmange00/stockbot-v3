@@ -60,7 +60,8 @@ use super::briefing::NameIndex;
 use super::envelope::SourceFile;
 use super::materializer::Store;
 use super::runtime::gate::GateBook;
-use super::runtime::read::{Candidate, InstrumentMap, candidate_rows, decimal};
+use super::runtime::lists::quotes;
+use super::runtime::read::{self as runner_read, Candidate, InstrumentMap, candidate_rows, decimal};
 use super::runtime::{Answer, Refused, RuntimeConfig, open_all};
 use super::scenario::{active_set, shadow_config};
 use crate::composition::plan::rank_of;
@@ -1291,6 +1292,42 @@ pub fn read(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
     gaps.extend(rank_rows(&mut rows, store.runtime_config(), now_ns));
     rows.retain(|row| filters.keeps(row));
     order(&mut rows);
+    // Each row's price now (FIX-1021 B4): the lists' quote column over the rows' symbols — the
+    // map sweep's KIS quote, else the runner's display mark.
+    let mut files = Vec::new();
+    let mut quote_sources = Vec::new();
+    let quote = {
+        let opened = open_all(config);
+        let mut defects = Vec::new();
+        let displays: Vec<_> = opened
+            .deployments
+            .iter()
+            .filter_map(|(_, runtime, _)| runtime.as_ref())
+            .filter_map(|conn| runner_read::display_facts(conn, &mut defects).ok())
+            .collect();
+        let symbols: std::collections::BTreeSet<String> =
+            rows.iter().filter_map(|row| row.symbol.clone()).collect();
+        quotes(
+            store,
+            &displays,
+            &opened.instruments,
+            market.code(),
+            &symbols,
+            now_ns,
+            &mut files,
+            &mut quote_sources,
+        )
+    };
+    let rows_json: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            let mut value = row.json();
+            if let Value::Object(map) = &mut value {
+                quote.put(map, "quote", row.symbol.as_deref());
+            }
+            value
+        })
+        .collect();
     let as_of = run
         .instruments
         .values()
@@ -1312,7 +1349,8 @@ pub fn read(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
         "rule_version": rule_version,
         "screen_rule": SCREEN_RULE,
         "facets": facet_counts,
-        "rows": rows.iter().map(ScreenRow::json).collect::<Vec<_>>(),
+        "rows": rows_json,
+        "quote_source": quote_sources.into_iter().next(),
         "filters": filters.json(),
         "gaps": gaps,
     });
@@ -1342,16 +1380,17 @@ pub fn read(store: &Store, pairs: &[(String, String)], now_us: i64) -> Answer {
             _ => missing_value(key, "셋업 화면 source"),
         });
     }
-    Ok((
-        data,
-        vec![SourceFile {
+    files.insert(
+        0,
+        SourceFile {
             name: SOURCE,
             path: set_path,
             mtime: None,
             status: SourceStatus::Ok,
             blank_reason: None,
-        }],
-    ))
+        },
+    );
+    Ok((data, files))
 }
 
 #[cfg(test)]

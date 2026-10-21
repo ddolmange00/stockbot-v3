@@ -1,0 +1,179 @@
+//! A request that got no HTTP answer, as text: what kind of failure (timeout, connect, TLS, body,
+//! redirect, request) and the error chain — so a job log says why, not only that it failed
+//! (2026-10-19/20: every OpenDART call failed `*_TRANSPORT` for two days and the logs held only the
+//! counts — the cause, a TLS handshake rustls could not complete, was found by hand).
+//!
+//! The counted failure codes stay as they are (`DISCLOSURE_DART_*_TRANSPORT`, the reason
+//! registry's); the text goes to stderr — the data jobs keep a step's stderr in the job log — each
+//! distinct line once per process, at most [`PRINTED`] lines (a run of thousands of identical
+//! failures prints one).
+//!
+//! The URL never reaches the text: an OpenDART request carries the key in its query
+//! (`crtfc_key=`), and `reqwest::Error`'s `Display` names the URL — [`describe`] drops it
+//! (`without_url`) and blanks any `crtfc_key=` value left in the chain.
+
+use std::collections::HashSet;
+use std::error::Error as _;
+use std::sync::{LazyLock, Mutex, PoisonError};
+
+/// Distinct failure lines printed per process at most.
+pub const PRINTED: usize = 64;
+
+static SEEN: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// The kind of a failure: `timeout`, `tls` (a connect failure whose chain names the handshake,
+/// TLS, SSL, a certificate, an alert or Schannel/SSPI), `connect`, `body` (the answer's body
+/// could not be read or decoded), `redirect`, `request`, else `other`.
+pub fn kind(error: &reqwest::Error, chain: &str) -> &'static str {
+    if error.is_timeout() {
+        "timeout"
+    } else if error.is_connect() {
+        let lower = chain.to_ascii_lowercase();
+        let tls = [
+            "tls",
+            "ssl",
+            "handshake",
+            "certificate",
+            "alert",
+            "schannel",
+            "sspi",
+        ]
+        .iter()
+        .any(|word| lower.contains(word));
+        if tls { "tls" } else { "connect" }
+    } else if error.is_body() || error.is_decode() {
+        "body"
+    } else if error.is_redirect() {
+        "redirect"
+    } else if error.is_request() {
+        "request"
+    } else {
+        "other"
+    }
+}
+
+/// `text` with every `crtfc_key=` value blanked (up to the next `&`, quote, space or end).
+pub fn redact(text: &str) -> String {
+    const NAME: &str = "crtfc_key=";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(NAME) {
+        let value = at + NAME.len();
+        out.push_str(&rest[..value]);
+        out.push_str("***");
+        let end = rest[value..]
+            .find(|c: char| c == '&' || c == '"' || c == '\'' || c.is_whitespace())
+            .map_or(rest.len(), |n| value + n);
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The failure's kind ([`kind`]) and its chain — the error without its URL, then each source,
+/// joined by `: ` (repeats dropped), the key blanked ([`redact`]).
+pub fn describe(error: reqwest::Error) -> (&'static str, String) {
+    let error = error.without_url();
+    let mut parts: Vec<String> = vec![error.to_string()];
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let text = cause.to_string();
+        if !parts.iter().any(|held| held.contains(&text)) {
+            parts.push(text);
+        }
+        source = cause.source();
+    }
+    let chain = redact(&parts.join(": "));
+    (kind(&error, &chain), chain)
+}
+
+/// The failure line of `code`: `<code> kind=<kind>: <chain>`.
+pub fn line(code: &str, error: reqwest::Error) -> String {
+    let (kind, chain) = describe(error);
+    format!("{code} kind={kind}: {chain}")
+}
+
+/// Prints `code`'s failure line ([`line`]) to stderr unless the same line was printed already or
+/// [`PRINTED`] distinct lines were.
+pub fn log(code: &str, error: reqwest::Error) {
+    let text = line(code, error);
+    let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+    if seen.len() < PRINTED && seen.insert(text.clone()) {
+        eprintln!("{text}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{describe, line, redact};
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime")
+    }
+
+    /// The key's value is blanked wherever it appears; the rest stays.
+    #[test]
+    fn the_key_is_blanked() {
+        assert_eq!(
+            redact("GET https://x/api?crtfc_key=abc123&rcept_no=1 failed"),
+            "GET https://x/api?crtfc_key=***&rcept_no=1 failed"
+        );
+        assert_eq!(redact("crtfc_key=abc"), "crtfc_key=***");
+        assert_eq!(redact("no key here"), "no key here");
+    }
+
+    /// A refused connection (a local port nothing listens on) is `connect`, and neither the URL
+    /// nor the key reaches the line.
+    #[test]
+    fn a_refused_connection_is_connect_without_the_url() {
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            listener.local_addr().expect("addr").port()
+        };
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .expect("client");
+        let url = format!("http://127.0.0.1:{port}/api/list.json?crtfc_key=SECRETKEY");
+        let error = runtime()
+            .block_on(async { client.get(&url).send().await })
+            .expect_err("nothing listens");
+        let text = line("DISCLOSURE_DART_STATEMENTS_TRANSPORT", error);
+        assert!(
+            text.starts_with("DISCLOSURE_DART_STATEMENTS_TRANSPORT kind=connect: "),
+            "{text}"
+        );
+        assert!(
+            !text.contains("SECRETKEY") && !text.contains("list.json"),
+            "{text}"
+        );
+    }
+
+    /// A server that accepts and never answers is `timeout`.
+    #[test]
+    fn an_unanswered_request_is_a_timeout() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let hold = std::thread::spawn(move || {
+            let held = listener.accept();
+            std::thread::sleep(Duration::from_secs(2));
+            drop(held);
+        });
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_millis(300))
+            .build()
+            .expect("client");
+        let url = format!("http://127.0.0.1:{port}/");
+        let error = runtime()
+            .block_on(async { client.get(&url).send().await })
+            .expect_err("no answer");
+        let (kind, chain) = describe(error);
+        assert_eq!(kind, "timeout", "{chain}");
+        hold.join().expect("holder");
+    }
+}

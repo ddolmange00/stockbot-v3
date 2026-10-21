@@ -228,6 +228,74 @@ pub fn open_path(path: PathBuf, db: &'static str, expected: i64) -> (DbFile, Opt
     }
 }
 
+/// The runner's stores' change markers (`read_cache::Version::runner`, FIX-1021 B1), per state
+/// directory in order: of `runtime.sqlite` the newest journal entry, tape link, no-trade record
+/// and execution event (each one step of its key), the valuation's publication, the newest
+/// position update and the lists' publication; of `execution.sqlite` the newest execution event, order update and fill; and
+/// the modification times of the paper status files. A store that does not open marks `i64::MIN`
+/// (it appearing moves the marker); an empty table `0`.
+pub fn change_marks(state_dirs: &[PathBuf]) -> Vec<i64> {
+    use stock_domain::sqlite::{EXECUTION_SCHEMA_VERSION, RUNTIME_SCHEMA_VERSION};
+    fn marks(conn: Option<&Connection>, sql: &str, count: usize, out: &mut Vec<i64>) {
+        let read = conn.and_then(|conn| {
+            conn.query_row(sql, [], |r| {
+                (0..count)
+                    .map(|i| r.get::<_, Option<i64>>(i).map(|v| v.unwrap_or(0)))
+                    .collect::<Sql<Vec<i64>>>()
+            })
+            .ok()
+        });
+        out.extend(read.unwrap_or_else(|| vec![i64::MIN; count]));
+    }
+    let mut out = Vec::new();
+    for dir in state_dirs {
+        let (_, runtime) = open_checked(dir, RUNTIME_DB, RUNTIME_SCHEMA_VERSION);
+        marks(
+            runtime.as_ref(),
+            "SELECT (SELECT max(journal_seq) FROM runner_journal), \
+                    (SELECT max(rowid) FROM decision_tape_link), \
+                    (SELECT max(rowid) FROM no_trade_record), \
+                    (SELECT max(causal_seq) FROM execution_events), \
+                    (SELECT published_at_ns FROM runtime_valuation LIMIT 1), \
+                    (SELECT max(updated_at_ns) FROM position_state), \
+                    (SELECT max(published_at_ns) FROM runner_candidate_lists)",
+            7,
+            &mut out,
+        );
+        let (_, execution) = open_checked(dir, EXECUTION_DB, EXECUTION_SCHEMA_VERSION);
+        marks(
+            execution.as_ref(),
+            "SELECT (SELECT max(causal_seq) FROM execution_events), \
+                    (SELECT max(updated_at_ns) FROM orders), \
+                    (SELECT max(rowid) FROM fills)",
+            3,
+            &mut out,
+        );
+        for file in [
+            dir.join("paper_account_status.json"),
+            crate::deploy::execd_state_dir(dir).join("paper_venue_status.json"),
+        ] {
+            out.extend(file_stamp(&file));
+        }
+    }
+    out
+}
+
+/// A file's modification time (ns since the epoch) and length; `i64::MIN` twice when it is not
+/// there.
+pub fn file_stamp(path: &Path) -> [i64; 2] {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return [i64::MIN; 2];
+    };
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|at| i64::try_from(at.as_nanos()).ok())
+        .unwrap_or(i64::MIN);
+    [modified, i64::try_from(meta.len()).unwrap_or(i64::MAX)]
+}
+
 /// A row that did not pass its owner's parse.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Defect {
@@ -1231,9 +1299,27 @@ fn no_trade_from(
     })
 }
 
-const NO_TRADE_SELECT: &str = "SELECT r.candidate_id, r.decided_at_ns, r.counterfactual, r.data_quality, r.record_json, o.labeled_at_ns, o.label_json \
-     FROM no_trade_record r LEFT JOIN no_trade_outcome o ON o.candidate_id = r.candidate_id AND o.decided_at_ns = r.decided_at_ns";
+/// [`no_trade_rows`]' statement: the chosen keys, then their rows by rowid.
+fn no_trade_sql(filter: &str, limit: usize) -> String {
+    format!(
+        "SELECT r.candidate_id, r.decided_at_ns, r.counterfactual, r.data_quality, r.record_json, \
+         o.labeled_at_ns, o.label_json \
+         FROM (SELECT r.rowid AS id FROM no_trade_record r {filter} \
+               ORDER BY r.decided_at_ns DESC, r.candidate_id LIMIT {limit}) k \
+         CROSS JOIN no_trade_record r ON r.rowid = k.id \
+         LEFT JOIN no_trade_outcome o ON o.candidate_id = r.candidate_id AND o.decided_at_ns = r.decided_at_ns"
+    )
+}
 
+/// The newest `limit` no-trade records `filter` selects (over `r.candidate_id` /
+/// `r.decided_at_ns`, the primary key's columns), newest first then by candidate.
+///
+/// Keys first, rows after (FIX-1021 B1): the filter, the order and the limit run over the
+/// primary-key index alone (`candidate_id, decided_at_ns` and the rowid — a covering scan of a
+/// few MB), and only the `limit` chosen rows are then read whole by rowid. The one-statement form
+/// sorted every matching row *with* its `record_json` (60 k rows, 120 MB into a temp B-tree:
+/// 1–5 s a call on 2026-10-21, on every portfolio, review and runner poll); this reads 10 000 rows
+/// in 0.14 s and 100 in 16 ms on the same file, the same rows in the same order.
 pub(crate) fn no_trade_rows(
     conn: &Connection,
     filter: &str,
@@ -1241,9 +1327,7 @@ pub(crate) fn no_trade_rows(
     limit: usize,
     defects: &mut Vec<Defect>,
 ) -> Sql<Vec<NoTrade>> {
-    let sql = format!(
-        "{NO_TRADE_SELECT} {filter} ORDER BY r.decided_at_ns DESC, r.candidate_id LIMIT {limit}"
-    );
+    let sql = no_trade_sql(filter, limit);
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(args, |r| {
         Ok((
@@ -1263,6 +1347,12 @@ pub(crate) fn no_trade_rows(
             Err(defect) => defects.push(defect),
         }
     }
+    // The join reads the chosen keys in their order; the order is stated here, not assumed.
+    out.sort_by(|a, b| {
+        b.decided_at_ns
+            .cmp(&a.decided_at_ns)
+            .then_with(|| a.candidate_id.cmp(&b.candidate_id))
+    });
     Ok(out)
 }
 
@@ -1367,92 +1457,294 @@ pub struct TapeRow {
 
 /// The decision tree at `anchor`, newest first (the tape's ordering key), at
 /// most [`TREE_CAP`] links, and whether more were there (request-time, P-02 ·
-/// P-03).
+/// P-03). One tree; a reader of several trees over one connection keeps one
+/// [`TapeGraphs`] so each run's links are read once.
 pub fn decision_tree(conn: &Connection, anchor: TreeAnchor<'_>) -> Sql<(Vec<TapeRow>, bool)> {
-    const SELECT: &str = "SELECT l.run_id, r.account_id, l.link_id, l.parent_link_id, l.after_link_id, \
-         l.kind, l.engine_delivery_seq, l.item_json, l.market_fact_ids_json FROM tree t \
-         JOIN decision_tape_link l ON l.run_id = t.run_id AND l.link_id = t.link_id \
-         JOIN decision_run r ON r.run_id = l.run_id \
-         ORDER BY l.engine_delivery_seq DESC, l.priority_class DESC, l.source_seq DESC, l.stable_id DESC \
-         LIMIT ?3";
-    let (sql, first, second) = match anchor {
-        // A root's id is the prefix and the decision instant's digits, nothing
-        // else: a candidate id is never matched as part of a longer one.
-        TreeAnchor::Candidate(candidate_id) => (
-            format!(
-                "WITH RECURSIVE \
-                 named(run_id, link_id, rest) AS ( \
-                   SELECT run_id, link_id, substr(link_id, length(?1) + 1) FROM decision_tape_link \
-                    WHERE kind = 'CANDIDATE_TRANSITION' AND substr(link_id, 1, length(?1)) = ?1 \
-                   UNION ALL \
-                   SELECT run_id, link_id, substr(link_id, length(?2) + 1) FROM decision_tape_link \
-                    WHERE kind = 'CANDIDATE_TRANSITION' AND substr(link_id, 1, length(?2)) = ?2), \
-                 tree(run_id, link_id) AS ( \
-                   SELECT run_id, link_id FROM named \
-                    WHERE rest GLOB '[0-9]*' AND rest NOT GLOB '*[^0-9]*' \
-                   UNION \
-                   SELECT l.run_id, l.link_id FROM decision_tape_link l \
-                     JOIN tree t ON l.run_id = t.run_id AND l.parent_link_id = t.link_id) {SELECT}"
-            ),
-            format!("CANDIDATE_TRANSITION:{candidate_id}@"),
-            format!("CANDIDATE_TRANSITION:entry-arm:{candidate_id}@"),
-        ),
-        TreeAnchor::Entry {
-            entry_decision_id,
-            account_id,
-        } => (
-            format!(
-                "WITH RECURSIVE \
-                 entry(run_id, anchor) AS ( \
-                   SELECT l.run_id, l.parent_link_id FROM decision_tape_link l \
-                     JOIN decision_run r ON r.run_id = l.run_id \
-                    WHERE l.link_id = ?1 AND r.account_id = ?2 AND l.parent_link_id IS NOT NULL), \
-                 down(run_id, link_id) AS ( \
-                   SELECT run_id, anchor FROM entry \
-                   UNION \
-                   SELECT l.run_id, l.link_id FROM decision_tape_link l \
-                     JOIN down d ON l.run_id = d.run_id AND l.parent_link_id = d.link_id \
-                   UNION \
-                   SELECT l.run_id, l.link_id FROM decision_tape_link l \
-                     JOIN down d ON l.run_id = d.run_id AND l.after_link_id = d.link_id \
-                    WHERE l.kind = 'SCENARIO_REVISION'), \
-                 up(run_id, link_id) AS ( \
-                   SELECT run_id, anchor FROM entry \
-                   UNION \
-                   SELECT l.run_id, l.parent_link_id FROM decision_tape_link l \
-                     JOIN up u ON l.run_id = u.run_id AND l.link_id = u.link_id \
-                    WHERE l.parent_link_id IS NOT NULL), \
-                 tree(run_id, link_id) AS ( \
-                   SELECT run_id, link_id FROM down UNION SELECT run_id, link_id FROM up) {SELECT}"
-            ),
-            format!("ENTRY_PM_INTENT:{entry_decision_id}"),
-            account_id.to_string(),
-        ),
-    };
-    let cap = i64::try_from(TREE_CAP + 1).unwrap_or(i64::MAX);
+    TapeGraphs::new(conn).tree(anchor)
+}
+
+/// The decision trees of one connection, each run's link graph read once (FIX-1021 B1).
+///
+/// `decision_tape_link` has no index on `parent_link_id` (its keys are `(run_id, link_id)` and the
+/// ordering key), so a recursive walk in SQL scans the run's ~100 k links once per step: one
+/// holding's tree took 5–12 s on 2026-10-21 (217 k links, 2.5 GB), and the portfolio read one
+/// per holding. Here a tree's runs are found through the `(run_id, link_id)` index, each run's
+/// graph (`link_id`, `parent_link_id`, `after_link_id`, `kind` — no item) is read once (0.45 s
+/// for 100 k links), the walk is done in memory with the same rules as before, and only the
+/// tree's own rows are read whole, by key. Nothing outlives the reader.
+pub struct TapeGraphs<'c> {
+    conn: &'c Connection,
+    graphs: BTreeMap<String, RunGraph>,
+    accounts: Option<BTreeMap<String, String>>,
+}
+
+/// One run's links as a graph: link ids sorted (an index is a position), each link's parent, its
+/// children, and the `SCENARIO_REVISION` links that follow it (`after_link_id`).
+struct RunGraph {
+    ids: Vec<String>,
+    parent: Vec<Option<u32>>,
+    children: Vec<Vec<u32>>,
+    followers: Vec<Vec<u32>>,
+}
+
+impl RunGraph {
+    fn read(conn: &Connection, run_id: &str) -> Sql<RunGraph> {
+        let mut stmt = conn.prepare(
+            "SELECT link_id, parent_link_id, after_link_id, kind FROM decision_tape_link WHERE run_id = ?1",
+        )?;
+        let mut rows = stmt
+            .query_map([run_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)? == "SCENARIO_REVISION",
+                ))
+            })?
+            .collect::<Sql<Vec<_>>>()?;
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        let ids: Vec<String> = rows.iter().map(|row| row.0.clone()).collect();
+        let at = |id: &str| {
+            ids.binary_search_by(|known| known.as_str().cmp(id))
+                .ok()
+                .and_then(|i| u32::try_from(i).ok())
+        };
+        let mut parent = vec![None; ids.len()];
+        let mut children = vec![Vec::new(); ids.len()];
+        let mut followers = vec![Vec::new(); ids.len()];
+        for (i, (_, up, after, revision)) in rows.iter().enumerate() {
+            let Ok(me) = u32::try_from(i) else { break };
+            if let Some(p) = up.as_deref().and_then(at) {
+                parent[i] = Some(p);
+                children[p as usize].push(me);
+            }
+            if *revision && let Some(a) = after.as_deref().and_then(at) {
+                followers[a as usize].push(me);
+            }
+        }
+        Ok(RunGraph {
+            ids,
+            parent,
+            children,
+            followers,
+        })
+    }
+
+    fn index(&self, link_id: &str) -> Option<u32> {
+        self.ids
+            .binary_search_by(|known| known.as_str().cmp(link_id))
+            .ok()
+            .and_then(|i| u32::try_from(i).ok())
+    }
+
+    /// `from` and every link below it: children, and with `follow` the `SCENARIO_REVISION` links
+    /// that follow a link of the set (the entry tree's zone revisions).
+    fn below(&self, from: u32, follow: bool, out: &mut BTreeSet<u32>) {
+        let mut stack = vec![from];
+        while let Some(at) = stack.pop() {
+            if !out.insert(at) {
+                continue;
+            }
+            stack.extend(self.children[at as usize].iter().copied());
+            if follow {
+                stack.extend(self.followers[at as usize].iter().copied());
+            }
+        }
+    }
+
+    /// `from` and every link above it (a parent precedes its child in the run, so the walk ends;
+    /// it is bounded by the run's size all the same).
+    fn above(&self, from: u32, out: &mut BTreeSet<u32>) {
+        let mut at = Some(from);
+        for _ in 0..=self.ids.len() {
+            let Some(link) = at else { break };
+            out.insert(link);
+            at = self.parent[link as usize];
+        }
+    }
+}
+
+/// The exclusive upper bound of the link ids that start with `prefix` (its last character
+/// stepped up), for an index range; `None` when it cannot step (the read then filters alone).
+pub(crate) fn prefix_end(prefix: &str) -> Option<String> {
+    let mut chars: Vec<char> = prefix.chars().collect();
+    let last = chars.pop()?;
+    let next = char::from_u32(u32::from(last) + 1)?;
+    chars.push(next);
+    Some(chars.into_iter().collect())
+}
+
+/// The `(run_id, link_id)` of every link whose id starts with `prefix`, through the
+/// `(run_id, link_id)` index (one range per run, never a scan of the links).
+pub(crate) fn links_with_prefix(conn: &Connection, prefix: &str) -> Sql<Vec<(String, String)>> {
+    let end = prefix_end(prefix);
+    let sql = format!(
+        "SELECT r.run_id, l.link_id FROM decision_run r CROSS JOIN decision_tape_link l \
+         ON l.run_id = r.run_id AND l.link_id >= ?1{} \
+         WHERE substr(l.link_id, 1, length(?1)) = ?1",
+        if end.is_some() {
+            " AND l.link_id < ?2"
+        } else {
+            ""
+        }
+    );
     let mut stmt = conn.prepare(&sql)?;
-    let mut rows = stmt
-        .query_map(params![first, second, cap], |r| {
-            let item: String = r.get(7)?;
-            let facts: String = r.get(8)?;
-            Ok(TapeRow {
-                run_id: r.get(0)?,
-                account_id: r.get(1)?,
-                link_id: r.get(2)?,
-                parent_link_id: r.get(3)?,
-                after_link_id: r.get(4)?,
-                kind: r.get(5)?,
-                engine_delivery_seq: r.get(6)?,
-                item: serde_json::from_str::<StepItem>(&item)
-                    .map_err(|error| format!("item_json 을 결정 항목으로 읽지 못함 — {error}")),
-                market_fact_ids: serde_json::from_str::<Vec<String>>(&facts)
-                    .map_err(|error| format!("market_fact_ids_json 을 읽지 못함 — {error}")),
+    let pick = |r: &rusqlite::Row<'_>| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?));
+    match &end {
+        Some(end) => stmt.query_map(params![prefix, end], pick)?.collect(),
+        None => stmt.query_map(params![prefix], pick)?.collect(),
+    }
+}
+
+impl<'c> TapeGraphs<'c> {
+    /// No run read yet.
+    pub fn new(conn: &'c Connection) -> TapeGraphs<'c> {
+        TapeGraphs {
+            conn,
+            graphs: BTreeMap::new(),
+            accounts: None,
+        }
+    }
+
+    fn graph(&mut self, run_id: &str) -> Sql<&RunGraph> {
+        if !self.graphs.contains_key(run_id) {
+            let graph = RunGraph::read(self.conn, run_id)?;
+            self.graphs.insert(run_id.to_string(), graph);
+        }
+        Ok(&self.graphs[run_id])
+    }
+
+    fn account_of(&mut self, run_id: &str) -> Sql<Option<String>> {
+        if self.accounts.is_none() {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT run_id, account_id FROM decision_run")?;
+            let runs = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<Sql<BTreeMap<_, _>>>()?;
+            self.accounts = Some(runs);
+        }
+        Ok(self
+            .accounts
+            .as_ref()
+            .and_then(|runs| runs.get(run_id).cloned()))
+    }
+
+    /// The tree at `anchor` ([`decision_tree`]), its runs' graphs kept for the next tree.
+    pub fn tree(&mut self, anchor: TreeAnchor<'_>) -> Sql<(Vec<TapeRow>, bool)> {
+        let conn = self.conn;
+        // (run, link indices of the run's graph)
+        let mut members: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
+        match anchor {
+            // A root's id is the prefix and the decision instant's digits, nothing else: a
+            // candidate id is never matched as part of a longer one. A root and every link below
+            // it by parent (`link_id` = `kind:id`, the table's CHECK, so the prefix names the kind).
+            TreeAnchor::Candidate(candidate_id) => {
+                let mut roots: Vec<(String, String)> = Vec::new();
+                for prefix in [
+                    format!("CANDIDATE_TRANSITION:{candidate_id}@"),
+                    format!("CANDIDATE_TRANSITION:entry-arm:{candidate_id}@"),
+                ] {
+                    for (run_id, link_id) in links_with_prefix(conn, &prefix)? {
+                        let rest = &link_id[prefix.len()..];
+                        if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+                            roots.push((run_id, link_id));
+                        }
+                    }
+                }
+                for (run_id, link_id) in roots {
+                    let graph = self.graph(&run_id)?;
+                    if let Some(root) = graph.index(&link_id) {
+                        let mut found = BTreeSet::new();
+                        graph.below(root, false, &mut found);
+                        members.entry(run_id).or_default().extend(found);
+                    }
+                }
+            }
+            // The entry's parent in the account's runs, every link above it, and every link
+            // below it by parent or (a `SCENARIO_REVISION`) by `after`.
+            TreeAnchor::Entry {
+                entry_decision_id,
+                account_id,
+            } => {
+                let mut stmt = conn.prepare(
+                    "SELECT l.run_id, l.parent_link_id FROM decision_run r \
+                     CROSS JOIN decision_tape_link l ON l.run_id = r.run_id AND l.link_id = ?1 \
+                     WHERE r.account_id = ?2 AND l.parent_link_id IS NOT NULL",
+                )?;
+                let anchors = stmt
+                    .query_map(
+                        params![format!("ENTRY_PM_INTENT:{entry_decision_id}"), account_id],
+                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                    )?
+                    .collect::<Sql<Vec<_>>>()?;
+                for (run_id, link_id) in anchors {
+                    let graph = self.graph(&run_id)?;
+                    if let Some(anchor) = graph.index(&link_id) {
+                        let mut found = BTreeSet::new();
+                        graph.below(anchor, true, &mut found);
+                        graph.above(anchor, &mut found);
+                        members.entry(run_id).or_default().extend(found);
+                    }
+                }
+            }
+        }
+        // Each member read whole, by key; ordered newest first by the tape's ordering key.
+        let mut stmt = conn.prepare(
+            "SELECT link_id, parent_link_id, after_link_id, kind, engine_delivery_seq, priority_class, \
+             source_seq, stable_id, item_json, market_fact_ids_json FROM decision_tape_link \
+             WHERE run_id = ?1 AND link_id = ?2",
+        )?;
+        type Raw = ((i64, i64, i64, String), String, TapeRow, String);
+        let mut raw: Vec<Raw> = Vec::new();
+        let runs: Vec<(String, BTreeSet<u32>)> = members.into_iter().collect();
+        for (run_id, links) in runs {
+            let Some(account_id) = self.account_of(&run_id)? else {
+                continue;
+            };
+            let graph = &self.graphs[&run_id];
+            for link in links {
+                let link_id = &graph.ids[link as usize];
+                let row = stmt
+                    .query_row(params![run_id, link_id], |r| {
+                        Ok((
+                            (r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?),
+                            r.get::<_, String>(8)?,
+                            TapeRow {
+                                run_id: run_id.clone(),
+                                account_id: account_id.clone(),
+                                link_id: r.get(0)?,
+                                parent_link_id: r.get(1)?,
+                                after_link_id: r.get(2)?,
+                                kind: r.get(3)?,
+                                engine_delivery_seq: r.get(4)?,
+                                item: Err(String::new()),
+                                market_fact_ids: Ok(Vec::new()),
+                            },
+                            r.get::<_, String>(9)?,
+                        ))
+                    })
+                    .optional()?;
+                if let Some(row) = row {
+                    raw.push(row);
+                }
+            }
+        }
+        raw.sort_by(|a, b| b.0.cmp(&a.0));
+        let cut = raw.len() > TREE_CAP;
+        raw.truncate(TREE_CAP);
+        let rows = raw
+            .into_iter()
+            .map(|(_, item, mut row, facts)| {
+                row.item = serde_json::from_str::<StepItem>(&item)
+                    .map_err(|error| format!("item_json 을 결정 항목으로 읽지 못함 — {error}"));
+                row.market_fact_ids = serde_json::from_str::<Vec<String>>(&facts)
+                    .map_err(|error| format!("market_fact_ids_json 을 읽지 못함 — {error}"));
+                row
             })
-        })?
-        .collect::<Sql<Vec<_>>>()?;
-    let cut = rows.len() > TREE_CAP;
-    rows.truncate(TREE_CAP);
-    Ok((rows, cut))
+            .collect();
+        Ok((rows, cut))
+    }
 }
 
 /// `execution_accounts` `(account_id, market)` (request-time venue,
@@ -2146,6 +2438,106 @@ pub fn account_fills(conn: &Connection, account_id: &str, cap: usize) -> Sql<Vec
     rows.collect()
 }
 
+/// Each fill's candidate by order id ([`fill_candidates`]): the candidate id, or why there is
+/// none (a blank-reason object).
+pub type FillCandidates = BTreeMap<String, Result<String, Value>>;
+
+/// The candidate behind each order of `fills` (FIX-1021 B4, a fill row's `candidate_id`): the
+/// order's intent (`execution.sqlite` `orders.intent_id`) → the decision that made the intent
+/// (`runtime.sqlite` `execution_intents` `$.plan.decision.candidate_transition.id`, written
+/// `[starter:]<candidate>@<decided ns>` by the planner, `composition/plan.rs`) → that candidate,
+/// confirmed by its own record. Each step is one key lookup; a step that does not read is the
+/// fill's reason.
+pub fn fill_candidates(runtime: &Connection, execution: &Connection, fills: &[Fill]) -> FillCandidates {
+    const INTENTS: &str = "runtime.sqlite execution_intents";
+    let mut out = FillCandidates::new();
+    let (Ok(mut order), Ok(mut intent), Ok(mut record)) = (
+        execution.prepare("SELECT intent_id FROM orders WHERE order_id = ?1"),
+        runtime.prepare(
+            "SELECT json_extract(request_json, '$.plan.decision.candidate_transition.id') \
+             FROM execution_intents WHERE intent_id = ?1",
+        ),
+        runtime.prepare("SELECT 1 FROM candidate_record WHERE candidate_id = ?1"),
+    ) else {
+        return out;
+    };
+    for fill in fills {
+        if out.contains_key(&fill.order_id) {
+            continue;
+        }
+        let found = (|| -> Result<String, Value> {
+            let intent_id: String = match order
+                .query_row([&fill.order_id], |r| r.get(0))
+                .optional()
+            {
+                Ok(Some(id)) => id,
+                Ok(None) => {
+                    return Err(crate::surface_http::blank::unjudgeable(
+                        "체결의 주문이 주문 실행 기록에 없음 — 의도를 잇지 못함",
+                        "execution.sqlite orders",
+                        "행 없음",
+                    ));
+                }
+                Err(error) => {
+                    return Err(crate::surface_http::blank::error(
+                        "체결의 주문을 읽지 못함",
+                        "execution.sqlite orders",
+                        &error.to_string(),
+                        None,
+                    ));
+                }
+            };
+            let transition: Option<String> = match intent
+                .query_row([&intent_id], |r| r.get::<_, Option<String>>(0))
+                .optional()
+            {
+                Ok(Some(transition)) => transition,
+                Ok(None) => {
+                    return Err(crate::surface_http::blank::unjudgeable(
+                        "주문의 집행 의도가 러너 기록에 없음",
+                        INTENTS,
+                        "행 없음",
+                    ));
+                }
+                Err(error) => {
+                    return Err(crate::surface_http::blank::error(
+                        "주문의 집행 의도를 읽지 못함",
+                        INTENTS,
+                        &error.to_string(),
+                        None,
+                    ));
+                }
+            };
+            let Some(transition) = transition else {
+                return Err(crate::surface_http::blank::not_applicable(
+                    "후보 결정 없이 낸 주문(집행 의도에 후보 전이가 없음)",
+                ));
+            };
+            let bare = transition.strip_prefix("starter:").unwrap_or(&transition);
+            let candidate = match bare.rsplit_once('@') {
+                Some((id, at)) if !at.is_empty() && at.bytes().all(|b| b.is_ascii_digit()) => id,
+                _ => bare,
+            };
+            match record.query_row([candidate], |_| Ok(())).optional() {
+                Ok(Some(())) => Ok(candidate.to_string()),
+                Ok(None) => Err(crate::surface_http::blank::unjudgeable(
+                    format!("결정이 가리키는 후보 {candidate} 의 기록이 없음"),
+                    "runtime.sqlite candidate_record",
+                    "행 없음",
+                )),
+                Err(error) => Err(crate::surface_http::blank::error(
+                    "후보 기록을 읽지 못함",
+                    "runtime.sqlite candidate_record",
+                    &error.to_string(),
+                    None,
+                )),
+            }
+        })();
+        out.insert(fill.order_id.clone(), found);
+    }
+    out
+}
+
 /// Everything the published models need from `execution.sqlite`.
 pub fn exec_facts(conn: &Connection) -> Sql<ExecFacts> {
     let tx = conn.unchecked_transaction()?;
@@ -2195,5 +2587,225 @@ mod tests {
         assert_eq!(decimal(-1_500_025, 2), "-15000.25");
         assert_eq!(decimal(0, 2), "0.00");
         assert_eq!(decimal(i64::MIN, 0), i64::MIN.to_string());
+    }
+
+    fn no_trade_db() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE no_trade_record (candidate_id TEXT NOT NULL, decided_at_ns INTEGER NOT NULL, \
+               counterfactual TEXT NOT NULL, data_quality TEXT NOT NULL, record_json TEXT NOT NULL, \
+               PRIMARY KEY (candidate_id, decided_at_ns)) STRICT; \
+             CREATE TABLE no_trade_outcome (candidate_id TEXT NOT NULL, decided_at_ns INTEGER NOT NULL, \
+               labeled_at_ns INTEGER NOT NULL, label_json TEXT NOT NULL, \
+               PRIMARY KEY (candidate_id, decided_at_ns)) STRICT;",
+        )
+        .unwrap();
+        conn
+    }
+
+    /// FIX-1021 B1: the window read chooses its rows over the primary-key index alone (a covering
+    /// scan, never the table with its `record_json`) and reads only the chosen rows by rowid; the
+    /// rows are the newest in the window, newest first then by candidate, at most the limit.
+    #[test]
+    fn a_no_trade_window_reads_keys_first_and_the_chosen_rows_by_rowid() {
+        let conn = no_trade_db();
+        // Inserted out of decision order: the order is the decision's, not the insert's.
+        for (id, at) in [
+            ("B", 30),
+            ("A", 10),
+            ("C", 30),
+            ("A", 20),
+            ("D", 5),
+            ("A", 40),
+        ] {
+            conn.execute(
+                "INSERT INTO no_trade_record VALUES (?1, ?2, 'POLICY_COUNTERFACTUAL', 'HEALTHY', ?3)",
+                params![
+                    id,
+                    at,
+                    format!(r#"{{"instrument_id":"KR:{id}","reasons":["X"]}}"#)
+                ],
+            )
+            .unwrap();
+        }
+        let mut defects = Vec::new();
+        let rows = no_trade_rows(
+            &conn,
+            "WHERE r.decided_at_ns >= ?1 AND r.decided_at_ns < ?2",
+            &[&10_i64, &40_i64],
+            3,
+            &mut defects,
+        )
+        .unwrap();
+        let got: Vec<(&str, i64)> = rows
+            .iter()
+            .map(|r| (r.candidate_id.as_str(), r.decided_at_ns))
+            .collect();
+        assert_eq!(got, [("B", 30), ("C", 30), ("A", 20)]);
+        assert!(defects.is_empty());
+        let sql = no_trade_sql(
+            "WHERE r.decided_at_ns >= ?1 AND r.decided_at_ns < ?2",
+            10_000,
+        );
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let plan: Vec<String> = stmt
+            .query_map(params![0_i64, i64::MAX], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<Sql<_>>()
+            .unwrap();
+        let text = plan.join(" | ");
+        assert!(text.contains("COVERING INDEX"), "{text}");
+        assert!(text.contains("INTEGER PRIMARY KEY"), "{text}");
+        assert!(
+            !plan.iter().any(|step| step.trim() == "SCAN r"),
+            "no full scan of the records: {text}"
+        );
+    }
+
+    /// FIX-1021 B1: a decision tree read through the run graph — the candidate anchor's roots and
+    /// every link below them; the entry anchor's scenario link, every link above and below it, and
+    /// the zone revisions that follow it — newest first, capped with the cut said.
+    #[test]
+    fn decision_trees_walk_the_run_graph() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE decision_run (run_id TEXT PRIMARY KEY, account_id TEXT NOT NULL); \
+             CREATE TABLE decision_tape_link (run_id TEXT NOT NULL, link_id TEXT NOT NULL, \
+               parent_link_id TEXT, after_link_id TEXT, kind TEXT NOT NULL, \
+               engine_delivery_seq INTEGER NOT NULL, priority_class INTEGER NOT NULL, \
+               source_seq INTEGER NOT NULL, stable_id TEXT NOT NULL, item_json TEXT NOT NULL, \
+               market_fact_ids_json TEXT NOT NULL, PRIMARY KEY (run_id, link_id)); \
+             INSERT INTO decision_run VALUES ('r1', 'KR-SHADOW-1'), ('r2', 'KR-PAPER-1');",
+        )
+        .unwrap();
+        let link = |run: &str,
+                    id: &str,
+                    parent: Option<&str>,
+                    after: Option<&str>,
+                    kind: &str,
+                    seq: i64| {
+            conn.execute(
+                "INSERT INTO decision_tape_link VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 0, ?2, '{}', '[]')",
+                params![run, id, parent, after, kind, seq],
+            )
+            .unwrap();
+        };
+        let root = "CANDIDATE_TRANSITION:KR:1@100";
+        link("r1", root, None, None, "CANDIDATE_TRANSITION", 1);
+        // A longer candidate id is not this candidate's root.
+        link(
+            "r1",
+            "CANDIDATE_TRANSITION:KR:1@100x",
+            None,
+            None,
+            "CANDIDATE_TRANSITION",
+            2,
+        );
+        link(
+            "r1",
+            "SCENARIO_REVISION:S1",
+            Some(root),
+            None,
+            "SCENARIO_REVISION",
+            3,
+        );
+        link(
+            "r1",
+            "ENTRY_PM_INTENT:E1",
+            Some("SCENARIO_REVISION:S1"),
+            None,
+            "ENTRY_PM_INTENT",
+            4,
+        );
+        link(
+            "r1",
+            "ORDER_INTENT:O1",
+            Some("ENTRY_PM_INTENT:E1"),
+            None,
+            "ORDER_INTENT",
+            5,
+        );
+        link(
+            "r1",
+            "SCENARIO_REVISION:S2",
+            Some(root),
+            Some("SCENARIO_REVISION:S1"),
+            "SCENARIO_REVISION",
+            6,
+        );
+        link(
+            "r1",
+            "ENTRY_PM_INTENT:pm:E1",
+            Some("SCENARIO_REVISION:S1"),
+            None,
+            "ENTRY_PM_INTENT",
+            7,
+        );
+        // Another account's run holds the same entry id: not this account's tree.
+        link(
+            "r2",
+            "CANDIDATE_TRANSITION:KR:9@1",
+            None,
+            None,
+            "CANDIDATE_TRANSITION",
+            1,
+        );
+        link(
+            "r2",
+            "ENTRY_PM_INTENT:E1",
+            Some("CANDIDATE_TRANSITION:KR:9@1"),
+            None,
+            "ENTRY_PM_INTENT",
+            2,
+        );
+        let ids = |rows: &[TapeRow]| rows.iter().map(|r| r.link_id.clone()).collect::<Vec<_>>();
+        let mut graphs = TapeGraphs::new(&conn);
+        let (candidate, cut) = graphs.tree(TreeAnchor::Candidate("KR:1")).unwrap();
+        assert!(!cut);
+        assert_eq!(
+            ids(&candidate),
+            [
+                "ENTRY_PM_INTENT:pm:E1",
+                "SCENARIO_REVISION:S2",
+                "ORDER_INTENT:O1",
+                "ENTRY_PM_INTENT:E1",
+                "SCENARIO_REVISION:S1",
+                root,
+            ]
+        );
+        assert!(candidate.iter().all(|r| r.account_id == "KR-SHADOW-1"));
+        let (entry, _) = graphs
+            .tree(TreeAnchor::Entry {
+                entry_decision_id: "E1",
+                account_id: "KR-SHADOW-1",
+            })
+            .unwrap();
+        // The scenario link S1, above it the root, below it the entry, its order and the lot's
+        // PM decision, and S2 which follows S1.
+        assert_eq!(
+            ids(&entry),
+            [
+                "ENTRY_PM_INTENT:pm:E1",
+                "SCENARIO_REVISION:S2",
+                "ORDER_INTENT:O1",
+                "ENTRY_PM_INTENT:E1",
+                "SCENARIO_REVISION:S1",
+                root,
+            ]
+        );
+        let (paper, _) = graphs
+            .tree(TreeAnchor::Entry {
+                entry_decision_id: "E1",
+                account_id: "KR-PAPER-1",
+            })
+            .unwrap();
+        assert_eq!(
+            ids(&paper),
+            ["ENTRY_PM_INTENT:E1", "CANDIDATE_TRANSITION:KR:9@1"]
+        );
+        assert!(
+            paper.iter().all(|r| r.item.is_err()),
+            "an item that is not a StepItem says so"
+        );
     }
 }

@@ -99,8 +99,8 @@ fn only_newer_rows_are_read_and_the_heartbeat_redates_cutoff_sections() {
         &json!({"sectors": [], "as_of": "2026-09-22"}),
         1,
     );
-    // A retired scan section the store still holds (③, lead 6e 2026-10-14): no longer
-    // frozen, so never imported.
+    // A retired scan section the store still holds (③, lead 6e 2026-10-14) and the retired
+    // Python producers' seed rows above (FIX-1021 B6): no section rows are imported any more.
     put_section(
         &conn,
         "candidates",
@@ -121,29 +121,26 @@ fn only_newer_rows_are_read_and_the_heartbeat_redates_cutoff_sections() {
             .contains(SourceId::SurfaceSnapshot)
     );
     let digest = importer.sources.surface.outcome.loaded().unwrap();
-    // A frozen section without a time of its own: dated by the heartbeat.
-    assert_eq!(
-        digest.section("positions").unwrap().as_of,
-        Some(json!("2026-09-23T03:00:00+00:00"))
-    );
+    for retired in ["positions", "sector_rs", "candidates"] {
+        assert!(digest.section(retired).is_none(), "{retired}");
+        assert!(digest.field("section_health", retired).is_none(), "{retired}");
+    }
+    // The projected sections without a time of their own: dated by the heartbeat.
+    let cutoff_dated: Vec<String> = digest
+        .sections
+        .iter()
+        .filter(|(_, section)| section.as_of == Some(json!("2026-09-23T03:00:00+00:00")))
+        .map(|(name, _)| name.clone())
+        .collect();
+    assert!(!cutoff_dated.is_empty());
     // `system` is dated by the job's own time only (`OWN_TIME_ONLY`), never the heartbeat.
     assert_eq!(
         digest.section("system").unwrap().as_of,
         Some(json!("2026-09-23T02:58:00+00:00"))
     );
-    assert_eq!(
-        digest.section("sector_rs").unwrap().as_of,
-        Some(json!("2026-09-22"))
-    );
-    assert!(digest.section("candidates").is_none());
     assert_eq!(digest.field("system", "mode"), Some(&json!("shadow")));
     // The metadata blocks are never dated.
     assert!(digest.section("section_health").unwrap().as_of.is_none());
-    // A frozen section's producer is retired: its index entry says so, not the seed's health.
-    assert_eq!(
-        digest.field("section_health", "positions"),
-        Some(&json!("RETIRED_PRODUCER"))
-    );
 
     // Unchanged store and sources: nothing re-imported.
     assert!(
@@ -166,21 +163,19 @@ fn only_newer_rows_are_read_and_the_heartbeat_redates_cutoff_sections() {
         digest.generated_at_utc,
         Some(json!("2026-09-23T03:02:00+00:00"))
     );
-    assert_eq!(
-        digest.section("positions").unwrap().as_of,
-        Some(json!("2026-09-23T03:02:00+00:00"))
-    );
+    for name in &cutoff_dated {
+        assert_eq!(
+            digest.section(name).unwrap().as_of,
+            Some(json!("2026-09-23T03:02:00+00:00")),
+            "{name}"
+        );
+    }
     assert_eq!(
         digest.section("system").unwrap().as_of,
         Some(json!("2026-09-23T02:58:00+00:00"))
     );
-    assert_eq!(
-        digest.section("sector_rs").unwrap().as_of,
-        Some(json!("2026-09-22"))
-    );
 
-    // A newer observation re-projects (the job's next run moves `system` to its time); a
-    // removed frozen row leaves the digest.
+    // A newer observation re-projects (the job's next run moves `system` to its time).
     std::thread::sleep(std::time::Duration::from_millis(20));
     put_observation(
         &conn,
@@ -203,7 +198,6 @@ fn only_newer_rows_are_read_and_the_heartbeat_redates_cutoff_sections() {
         Some(json!("2026-09-23T03:04:00+00:00"))
     );
     assert!(digest.section("sector_rs").is_none());
-    assert!(digest.field("section_health", "sector_rs").is_none());
 
     // A replaced store (another store_id) is reloaded whole.
     std::thread::sleep(std::time::Duration::from_millis(20));
@@ -216,7 +210,7 @@ fn only_newer_rows_are_read_and_the_heartbeat_redates_cutoff_sections() {
     );
     let digest = importer.sources.surface.outcome.loaded().unwrap();
     assert_eq!(digest.field("system", "mode"), Some(&json!("live")));
-    assert!(digest.section("positions").is_some());
+    assert!(digest.section("positions").is_none());
     assert!(digest.section("section_health").is_some());
 }
 
@@ -250,10 +244,7 @@ fn a_system_without_the_jobs_time_is_undated_not_dated_by_the_heartbeat() {
         why["input"],
         "desk_sections.sqlite observation job_facts.fetched_at_utc"
     );
-    assert_eq!(
-        digest.section("positions").unwrap().as_of,
-        Some(json!("2026-09-23T03:00:00+00:00"))
-    );
+    assert!(digest.section("positions").is_none());
     // The system page's section list carries that reason, not a bare "no time".
     let read = RuntimeRead::poll(
         &RuntimeConfig {
@@ -269,8 +260,7 @@ fn a_system_without_the_jobs_time_is_undated_not_dated_by_the_heartbeat() {
     let system = rows.iter().find(|row| row["name"] == "system").unwrap();
     assert_eq!(system["as_of"], Value::Null);
     assert_eq!(system["as_of_blank_reason"], why);
-    let positions = rows.iter().find(|row| row["name"] == "positions").unwrap();
-    assert!(positions["as_of"].is_string());
+    assert!(rows.iter().all(|row| row["name"] != "positions"));
 }
 
 #[test]

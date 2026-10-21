@@ -25,7 +25,7 @@ use legacy_repo::{FixedProcess, LegacyRepo};
 use rusqlite::{Connection, params};
 use serde_json::{Map, Value, json};
 use stock_host::legacy_import::desk_projection::macro_release::YAHOO_RETIRED_NOTE;
-use stock_host::legacy_import::desk_projection::{DEFAULT_SOURCE, FROZEN, RETIRED_PRODUCER};
+use stock_host::legacy_import::desk_projection::{DEFAULT_SOURCE, RETIRED};
 use stock_host::legacy_import::desk_sections::REL_PATH;
 use stock_host::legacy_import::py::parse_iso_text;
 use stock_host::legacy_import::{Importer, SourceId, SourceStatus};
@@ -231,6 +231,36 @@ fn replace_text(value: &mut Value, from: &str, to: &str) {
     }
 }
 
+/// What the Python reference still states of the retired sections (FIX-1021 B6), taken out as
+/// the Rust projection has none of it: their `section_health` entries, the state layer's
+/// population (the retired watchlist's rows) and the sector RS anchor of the briefing session.
+fn retire(name: &str, section: &mut Value) {
+    let Some(map) = section.as_object_mut() else {
+        return;
+    };
+    match name {
+        "section_health" => {
+            for retired in RETIRED {
+                map.remove(retired);
+            }
+        }
+        "producer_roots" => {
+            map.remove("state_population");
+        }
+        "briefing_session" => {
+            for key in ["anchor_dates", "source_dates"] {
+                if let Some(anchors) = map.get_mut(key).and_then(Value::as_object_mut) {
+                    anchors.remove("sector_rs");
+                }
+            }
+            if let Some(stale) = map.get_mut("stale_sources").and_then(Value::as_array_mut) {
+                stale.retain(|row| row["section"] != "sector_rs");
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Removes `key` from every object inside `value`.
 fn drop_key(value: &mut Value, key: &str) {
     match value {
@@ -261,17 +291,7 @@ fn normalized(name: &str, section: &Value) -> Value {
     {
         map.remove(BOK_MPC_BLANK_REASON);
     }
-    // By design the Rust index states every frozen section `RETIRED_PRODUCER` (its producer is
-    // retired), where the Python job restated the seed's health.
-    if name == "section_health"
-        && let Some(map) = section.as_object_mut()
-    {
-        for frozen in FROZEN {
-            if let Some(health) = map.get_mut(frozen) {
-                *health = json!(RETIRED_PRODUCER);
-            }
-        }
-    }
+    retire(name, &mut section);
     // Retired with the Yahoo reads (2026-10-18, Yahoo's Terms of Service §4 item 9): the US index
     // futures axis and the Samsung GDR list, which the frozen Python reference still carries; an
     // unobserved night axis is the collector's blank (`desk_collect::night::kr_night_blank`),
@@ -433,8 +453,9 @@ fn every_projected_section_equals_the_python_projection() {
     );
 }
 
-/// The legacy export the Python job would have written from the same inputs: the frozen
-/// sections, the Python sections and the export cutoff dating every section without a time.
+/// The legacy export the Python job would have written from the same inputs: the Python sections
+/// and the export cutoff dating every section without a time — none of the retired sections
+/// (FIX-1021 B6: the store path reads none of them either).
 ///
 /// `sector_flow` is no longer a frozen section: the export carries the section the projection
 /// built (`sector_flow`, from the live snapshot) in place of the store's stale frozen row.
@@ -448,13 +469,9 @@ fn python_export(
     sector_flow: &Value,
     fx_live: &Value,
 ) -> Value {
-    let (frozen, _) = store_inputs(expected);
     let mut document = Map::new();
     document.insert("schema_version".into(), json!("surface_snapshot.v1"));
     document.insert("generated_at_utc".into(), json!(cutoff));
-    for (name, section) in frozen {
-        document.insert(name, section);
-    }
     document.insert(SECTOR_FLOW.into(), sector_flow.clone());
     // fx_live is a section like the Python ones: the export dates it by the cutoff when it
     // carries no time of its own (the store path's `mark_dated` / `date_by_cutoff`).
@@ -470,17 +487,13 @@ fn python_export(
             continue;
         }
         let mut section = section.clone();
-        // The index as the Rust store path states it (frozen = `RETIRED_PRODUCER`, by design).
+        // The index as the Rust store path states it (no retired section).
         if name == "section_health"
             && let Some(map) = section.as_object_mut()
         {
             map.remove(TOKENIZED_MARKETS);
-            for frozen in FROZEN {
-                if let Some(health) = map.get_mut(frozen) {
-                    *health = json!(RETIRED_PRODUCER);
-                }
-            }
         }
+        retire(name, &mut section);
         // No survey-consensus source is collected since 2026-10-18 (5b8ddf31a): the projection's
         // missing-consensus sentence names that, the frozen reference the bare one (`normalized`).
         if name == "macro_release_analysis" {
@@ -702,7 +715,7 @@ fn the_live_sector_flow_snapshot_replaces_the_frozen_row() {
     // "반도체"·"2차전지"): it is not imported; the section is the live snapshot's, rows whole.
     let store = read_json(&fixtures().join("sources/store.json"));
     assert!(store["frozen"].get(SECTOR_FLOW).is_some());
-    assert!(!FROZEN.contains(&SECTOR_FLOW));
+    assert!(!RETIRED.contains(&SECTOR_FLOW));
     let projected = &importer.desk_projection()[SECTOR_FLOW];
     let rows = projected["sectors"].as_array().unwrap();
     assert_eq!(rows.len(), 3);

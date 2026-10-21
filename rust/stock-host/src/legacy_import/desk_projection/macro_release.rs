@@ -331,6 +331,9 @@ fn policy_label(kind: &str) -> String {
         "NFP" => "고용",
         "UNEMPLOYMENT" => "실업률",
         "AVERAGE_HOURLY_EARNINGS_MOM" => "시간당 임금",
+        "RETAIL_SALES" => "소매판매",
+        "DURABLE_GOODS" => "내구재 주문",
+        "HOUSING_STARTS" => "주택 착공",
         other => other,
     }
     .to_string()
@@ -929,9 +932,49 @@ fn interpret(
 
 // ── macro_economic_reading / macro_labor_context ─────────────────────────────────────────
 
-/// `BLS_ACTUAL_DEFINITIONS[kind]` → (series_id, calculation, unit, dimension, label, url).
+/// The BLS actuals' source and basis (`BLS_PUBLIC_DATA_API`, the current official series).
+const BLS_ACTUAL: (&str, &str) = ("BLS_PUBLIC_DATA_API", "CURRENT_OFFICIAL_SERIES");
+/// The Census actuals' source and basis (FIX-1021 C3: the Economic Briefing Room feed's release
+/// headline — the advance figure as released, not a current revised series).
+const CENSUS_ACTUAL: (&str, &str) = ("CENSUS_ECONOMIC_BRIEFING_ROOM", "RELEASE_HEADLINE");
+
+/// The source and basis an actual of `kind` must state ([`actual_definition`]).
+fn actual_source(kind: &str) -> (&'static str, &'static str) {
+    match kind {
+        "RETAIL_SALES" | "DURABLE_GOODS" | "HOUSING_STARTS" => CENSUS_ACTUAL,
+        _ => BLS_ACTUAL,
+    }
+}
+
+/// `BLS_ACTUAL_DEFINITIONS[kind]` → (series_id, calculation, unit, dimension, label, url), and the
+/// Census release headlines (series id = the feed's indicator guid). Housing starts is the
+/// headline's month-over-month % change, not the annual-rate level.
 fn actual_definition(kind: &str) -> Option<[&'static str; 6]> {
     Some(match kind {
+        "RETAIL_SALES" => [
+            "retail_sales",
+            "MOM_PERCENT",
+            "%",
+            "CONSUMER_SPENDING",
+            "소매판매 전월 대비 변화율(발표 속보치)",
+            "https://www.census.gov/retail/index.html",
+        ],
+        "DURABLE_GOODS" => [
+            "durable_goods",
+            "MOM_PERCENT",
+            "%",
+            "BUSINESS_ORDERS",
+            "내구재 신규 주문 전월 대비 변화율(발표 속보치)",
+            "https://www.census.gov/manufacturing/m3/index.html",
+        ],
+        "HOUSING_STARTS" => [
+            "housing_starts",
+            "MOM_PERCENT",
+            "%",
+            "HOUSING_ACTIVITY",
+            "주택 착공 전월 대비 변화율(발표 속보치 — 연율 착공 수준이 아님)",
+            "https://www.census.gov/construction/nrc/index.html",
+        ],
         "CPI" => [
             "CUSR0000SA0",
             "MOM_PERCENT",
@@ -1122,8 +1165,9 @@ fn economic_reading(event: &Map<String, Value>, as_of: Option<&str>) -> Value {
     let text_is =
         |key: &str, expected: &str| event.get(key).and_then(Value::as_str) == Some(expected);
     let country = event.get("country").and_then(Value::as_str);
-    if !text_is("actual_source", "BLS_PUBLIC_DATA_API")
-        || !text_is("actual_basis", "CURRENT_OFFICIAL_SERIES")
+    let (source, basis) = actual_source(&kind);
+    if !text_is("actual_source", source)
+        || !text_is("actual_basis", basis)
         || !text_is("actual_series_id", definition[0])
         || !text_is("actual_calculation", definition[1])
         || !text_is("unit", definition[2])
@@ -1186,7 +1230,38 @@ fn economic_reading(event: &Map<String, Value>, as_of: Option<&str>) -> Value {
         Some(_) => "UNCHANGED",
         None => "UNKNOWN",
     };
-    let (state, mut text, hypotheses) = if definition[3] == "PAYROLL_EMPLOYMENT" {
+    let activity = matches!(
+        definition[3],
+        "CONSUMER_SPENDING" | "BUSINESS_ORDERS" | "HOUSING_ACTIVITY"
+    );
+    let (state, mut text, hypotheses) = if activity {
+        let state = if actual > 0.0 {
+            "ACTIVITY_INCREASED"
+        } else if actual < 0.0 {
+            "ACTIVITY_DECREASED"
+        } else {
+            "ACTIVITY_UNCHANGED"
+        };
+        let what = policy_label(&kind);
+        let text = if actual > 0.0 {
+            format!("{what} — 전월보다 늘었습니다")
+        } else if actual < 0.0 {
+            format!("{what} — 전월보다 줄었습니다")
+        } else {
+            format!("{what} — 전월 대비 변화 0")
+        };
+        (
+            state,
+            text,
+            json!([{
+                "title": "수요 강도 경로",
+                "condition": "같은 방향의 변화가 다른 수요·주문·주택 자료와 다음 달 개정에서도 확인될 때 검토",
+                "opposite_case": "속보치는 다음 발표에서 개정되며 한 달의 변화로 수요 추세를 확정하지 않습니다",
+                "market_checks": ["금리 방향 대리·달러·위험자산 반응을 별도 확인", "동시 발표·다음 거래일 반응 대조"],
+                "company_checks": ["기업별 매출 노출(소비·설비 주문·주택)", "최근 실적·이익 추정·재고", "가격 부담·상대강도·정산 수급·유동성·실제 전략 조건"],
+            }]),
+        )
+    } else if definition[3] == "PAYROLL_EMPLOYMENT" {
         let state = if actual > 0.0 {
             "EMPLOYMENT_INCREASED"
         } else if actual < 0.0 {
@@ -1247,8 +1322,22 @@ fn economic_reading(event: &Map<String, Value>, as_of: Option<&str>) -> Value {
         } else if actual < 0.0 && pace == "HIGHER" {
             text.push_str("; 감소폭이 줄어도 증가로 바뀐 것은 아닙니다");
         }
+    } else if activity {
+        if actual > 0.0 && pace == "LOWER" {
+            text.push_str("; 증가율이 직전 달보다 낮아도 감소를 뜻하지 않습니다");
+        }
     } else if actual > 0.0 && pace == "LOWER" {
         text.push_str("; 상승률이 낮아져도 가격 하락을 뜻하지 않습니다");
+    }
+    if basis == CENSUS_ACTUAL.1 {
+        root.insert(
+            "limits".into(),
+            json!([
+                "단일 지표로 경제 국면·정책금리 경로를 확정하지 않습니다.",
+                "발표 시점의 머리 숫자(속보치)이며 다음 발표에서 개정될 수 있습니다.",
+                "기업별 수요·통화·차입·헤지·현금흐름·가격·수급·유동성·전략 자격 대조가 남아 있습니다."
+            ]),
+        );
     }
     root.insert("status".into(), json!("OBSERVED_FACTOR"));
     root.insert(
@@ -1820,4 +1909,80 @@ pub fn section(ledger: Option<&Ledger>, now_us: i64) -> Value {
         "error": null,
         "blank_reason": blank,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One released row as the ledger folds it, with the capture receipt of its actual.
+    fn released(kind: &str, series: &str, source: &str, basis: &str) -> Map<String, Value> {
+        let mut event = json!({
+            "event_id": format!("US:CENSUS:{kind}:2026-10-15"),
+            "kind": kind,
+            "country": "US",
+            "actual": 0.8,
+            "unit": "%",
+            "data_period": "2026-09",
+            "released_at_utc": "2026-10-15T12:30:00Z",
+            "actual_source": source,
+            "actual_series_id": series,
+            "actual_calculation": "MOM_PERCENT",
+            "actual_basis": basis,
+            "actual_previous_current_series": 0.6,
+            "actual_previous_period": "2026-08",
+        });
+        let values: Map<String, Value> = ACTUAL_RECEIPT_FIELDS
+            .iter()
+            .map(|key| ((*key).to_string(), event[*key].clone()))
+            .collect();
+        event["actual_receipt"] = json!({
+            "schema": "macro_actual_receipt.v1",
+            "captured_at_utc": "2026-10-15T12:31:00Z",
+            // The Census rows' old source type label (not a forecast).
+            "source_type": "SURVEY_CONSENSUS",
+            "raw_sha256": "a".repeat(64),
+            "hash_basis": "STORED_CAPTURE_RECEIPT",
+            "values": values,
+        });
+        event.as_object().cloned().unwrap()
+    }
+
+    /// FIX-1021 C3/B8: a Census release headline (retail sales, durable goods, housing starts
+    /// as the month-over-month % change) is read as an observed factor of its own kind; the
+    /// same row naming the BLS source is refused, and no forecast is read from it.
+    #[test]
+    fn a_census_release_headline_is_an_observed_activity_factor() {
+        let as_of = Some("2026-10-16T00:00:00Z");
+        for (kind, series) in [
+            ("RETAIL_SALES", "retail_sales"),
+            ("DURABLE_GOODS", "durable_goods"),
+            ("HOUSING_STARTS", "housing_starts"),
+        ] {
+            let event = released(
+                kind,
+                series,
+                "CENSUS_ECONOMIC_BRIEFING_ROOM",
+                "RELEASE_HEADLINE",
+            );
+            let reading = economic_reading(&event, as_of);
+            assert_eq!(reading["status"], "OBSERVED_FACTOR", "{kind}: {reading}");
+            assert_eq!(reading["observation"]["state"], "ACTIVITY_INCREASED");
+            assert_eq!(reading["observation"]["value"], json!(0.8));
+            assert_eq!(reading["observation"]["unit"], "%");
+            let change = reading["observation"]["change_from_previous"].as_f64();
+            assert_eq!(change.map(|c| (c * 10.0).round()), Some(2.0));
+            assert_eq!(reading["definition"]["calculation"], "MOM_PERCENT");
+            assert!(reading["limits"][1].as_str().unwrap().contains("속보치"));
+            let analysis = interpret(&event, &Map::new(), as_of);
+            assert_eq!(analysis["what_changed"], "ACTUAL_WITHOUT_CONSENSUS");
+            let wrong = released(
+                kind,
+                series,
+                "BLS_PUBLIC_DATA_API",
+                "CURRENT_OFFICIAL_SERIES",
+            );
+            assert_eq!(economic_reading(&wrong, as_of)["status"], "NOT_READY");
+        }
+    }
 }

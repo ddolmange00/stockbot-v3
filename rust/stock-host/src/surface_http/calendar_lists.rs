@@ -39,7 +39,7 @@ use serde_json::{Value, json};
 
 use super::blank;
 use super::briefing::{self, View};
-use super::envelope::{Effort, Published, SourceFile};
+use super::envelope::{Effort, MAX_BODY_BYTES, Published, SourceFile, canonical_json};
 use super::interest_list::Ledger;
 use super::models::ModelOutput;
 use super::runtime::{RuntimeRead, interest_parts, list_parts};
@@ -294,11 +294,171 @@ fn market_wide() -> Value {
     )
 }
 
-/// `ui.calendar.v1` with each row's lists ([`briefing::calendar`] over [`Members::kr_rows`]).
-pub fn calendar(view: &View<'_>, members: &Members) -> ModelOutput {
+/// The release readings the list leaves to its reading route, by row id
+/// (`GET /api/v1/calendar/reading?id=`, `ui.calendar_reading.v1`).
+pub type Readings = BTreeMap<String, Value>;
+
+/// `ui.calendar_reading.v1` — one calendar row's release reading.
+pub const CALENDAR_READING: &str = "ui.calendar_reading.v1";
+
+/// What the calendar list aims under before the envelope's own cut: the envelope's limit less
+/// room for the envelope and its file list.
+pub const LIST_BUDGET: usize = MAX_BODY_BYTES - 64 * 1024;
+
+/// `ui.calendar.v1` with each row's lists ([`briefing::calendar`] over [`Members::kr_rows`]),
+/// compacted ([`compact`]), and the release readings it left out.
+pub fn calendar(view: &View<'_>, members: &Members) -> (ModelOutput, Readings) {
     let mut out = briefing::calendar(view, &members.kr_rows());
     annotate(&mut out.data, members);
-    out
+    let readings = compact(&mut out.data, LIST_BUDGET);
+    (out, readings)
+}
+
+/// The calendar list as served (FIX-1021 B8, "캘린더 왜 죄다 빈칸이고"): on 2026-10-21 the
+/// 580 rows came to 1.6 MB and the envelope's 1 MB cut took the end of the date-ordered list —
+/// every upcoming event past 2026-11-14 — while each row repeated its source block (157 KB in
+/// all), the same blank-reason objects (≈400 KB) and its release reading (71 KB).
+///
+/// - Each row's `source` goes to `source_dictionary` (id → the block, once) and the row names it
+///   in `source_id`.
+/// - Each `<field>_blank_reason` object, at any depth of a row, goes to `blank_reasons` (id →
+///   the reason object, once) and the cell names it by id (a string).
+/// - `release_reading` (and its blank reason) leaves the row for the reading route (the returned
+///   [`Readings`]); the row says `has_release_reading`.
+/// - If the list is still over `budget`, the oldest rows dated before `today_kst` go first
+///   (`rows_total_count`, `rows_truncated`, `rows_past_trimmed`) — an upcoming row is never cut
+///   here.
+///
+/// An id is the first 12 hex digits of the SHA-256 of the object's canonical JSON, so one block
+/// keeps one id across builds.
+pub fn compact(data: &mut Value, budget: usize) -> Readings {
+    let mut sources: BTreeMap<String, Value> = BTreeMap::new();
+    let mut reasons: BTreeMap<String, Value> = BTreeMap::new();
+    let mut readings = Readings::new();
+    if let Some(rows) = data.get_mut("rows").and_then(Value::as_array_mut) {
+        for row in rows.iter_mut() {
+            let Value::Object(map) = row else { continue };
+            let id = map
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let reading = map.remove("release_reading");
+            let reading_blank = map.remove("release_reading_blank_reason");
+            map.insert(
+                "has_release_reading".into(),
+                Value::Bool(reading.as_ref().is_some_and(Value::is_object)),
+            );
+            if reading.is_some() || reading_blank.is_some() {
+                let mut entry = json!({
+                    "id": id,
+                    "release_reading": reading.unwrap_or(Value::Null),
+                });
+                if let Some(why) = reading_blank {
+                    entry["release_reading_blank_reason"] = why;
+                }
+                readings.insert(id, entry);
+            }
+            if let Some(mut source) = map.remove("source") {
+                intern_reasons(&mut source, &mut reasons);
+                let key = dictionary_id(&source);
+                sources.entry(key.clone()).or_insert(source);
+                map.insert("source_id".into(), Value::String(key));
+            }
+        }
+        for row in rows.iter_mut() {
+            intern_reasons(row, &mut reasons);
+        }
+    }
+    if let Value::Object(map) = data {
+        map.insert(
+            "source_dictionary".into(),
+            Value::Object(sources.into_iter().collect()),
+        );
+        map.insert(
+            "blank_reasons".into(),
+            Value::Object(reasons.into_iter().collect()),
+        );
+    }
+    trim_past(data, budget);
+    readings
+}
+
+/// The dictionary id of `value` (its canonical JSON's SHA-256, 12 hex digits).
+fn dictionary_id(value: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(canonical_json(value).as_bytes());
+    hex::encode(digest)[..12].to_string()
+}
+
+/// Every `*_blank_reason` object under `value` into `reasons`, the cell keeping its id.
+fn intern_reasons(value: &mut Value, reasons: &mut BTreeMap<String, Value>) {
+    match value {
+        Value::Object(map) => {
+            for (key, cell) in map.iter_mut() {
+                if key.ends_with("_blank_reason") && cell.is_object() {
+                    let id = dictionary_id(cell);
+                    let reason = std::mem::replace(cell, Value::String(id.clone()));
+                    reasons.entry(id).or_insert(reason);
+                } else {
+                    intern_reasons(cell, reasons);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                intern_reasons(item, reasons);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The oldest past rows out until the data is at most `budget` bytes ([`compact`]).
+fn trim_past(data: &mut Value, budget: usize) {
+    let mut size = canonical_json(data).len();
+    if size <= budget {
+        return;
+    }
+    let today = data["today_kst"].as_str().map(str::to_string);
+    let Some(today) = today else { return };
+    let Some(rows) = data.get_mut("rows").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let total = rows.len();
+    // Rows are in date order: the past ones are a prefix (undated rows, if any, are kept).
+    let past: Vec<usize> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| {
+            row["date"]
+                .as_str()
+                .is_some_and(|date| date < today.as_str())
+        })
+        .map(|(i, _)| i)
+        .collect();
+    let mut cut: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+    for i in past {
+        if size <= budget {
+            break;
+        }
+        size = size.saturating_sub(canonical_json(&rows[i]).len() + 1);
+        cut.insert(i);
+    }
+    if cut.is_empty() {
+        return;
+    }
+    let mut index = 0;
+    rows.retain(|_| {
+        let keep = !cut.contains(&index);
+        index += 1;
+        keep
+    });
+    if let Value::Object(map) = data {
+        map.insert("rows_total_count".into(), Value::from(total));
+        map.insert("rows_truncated".into(), Value::Bool(true));
+        map.insert("rows_past_trimmed".into(), Value::from(cut.len()));
+    }
 }
 
 /// Puts `lists` on every row and the `lists` block on the data.
@@ -627,5 +787,130 @@ mod tests {
             "러너 상태 폴더 미지정"
         );
         assert!(blank::reasonless_nulls(&data).is_empty());
+    }
+
+    /// One calendar row as the full build makes it: its source block, the blank reasons of its
+    /// empty cells (the same objects every row of its kind repeats), and for a release its
+    /// reading.
+    fn full_row(i: usize, date: &str) -> Value {
+        let mut row = json!({
+            "id": format!("US:ECON:X{i}:{date}"),
+            "kind": "MACRO",
+            "market": "US",
+            "code": format!("X{i}"),
+            "title": format!("지표 {i}"),
+            // A cell of its own (an interpretation sentence): what the dictionaries cannot share.
+            "label": format!("{i} {}", "다".repeat(700)),
+            "date": date,
+            "at": null,
+            "at_blank_reason": blank::unjudgeable("원천이 날짜만 줌 — 발표 시각 없음", "us_market econ_calendar[].scheduled_at_utc", "시각 없음"),
+            "expected": {
+                "survey_consensus": null,
+                "survey_consensus_blank_reason": blank::not_applicable("예상치 원천 없음(ForexFactory 약관 중단 2026-10-18) — 예상 숫자를 싣지 않음"),
+            },
+            "actual": null,
+            "actual_blank_reason": blank::not_ready("발표 전 — 실제치는 발표 뒤", None, None, ""),
+            "source": {
+                "quality": "OFFICIAL",
+                "status": "OK",
+                "url": "https://www.bls.gov/schedule/news_release/cpi.htm",
+                "attribution": "U.S. Bureau of Labor Statistics release calendar (public domain) — 원문 일정표를 그대로 옮김",
+                "note": "가".repeat(400),
+            },
+            "blank_reason": "생산자 중요도 미제공",
+        });
+        row["release_reading"] = json!({"status": "OBSERVED", "summary": "나".repeat(300)});
+        row
+    }
+
+    /// FIX-1021 B8: 580 rows over the 1 MB envelope: each row's source goes to one dictionary
+    /// entry, each repeated blank-reason object to one, the release readings leave the list for
+    /// the reading route, and what still does not fit is cut from the past end — every row dated
+    /// today or later is served, the published envelope within 1 MB.
+    #[test]
+    fn a_long_calendar_keeps_every_upcoming_row_under_one_megabyte() {
+        let today = "2026-10-21";
+        let start = chrono::NaiveDate::from_ymd_opt(2025, 4, 1).unwrap();
+        let mut rows = Vec::new();
+        for i in 0..580 {
+            // 400 past rows, then 180 from today on.
+            let date = if i < 400 {
+                start + chrono::Days::new(i as u64)
+            } else {
+                chrono::NaiveDate::from_ymd_opt(2026, 10, 21).unwrap()
+                    + chrono::Days::new((i - 400) as u64 / 4)
+            };
+            rows.push(full_row(i, &date.format("%Y-%m-%d").to_string()));
+        }
+        let mut data = json!({"today_kst": today, "rows": rows});
+        assert!(
+            canonical_json(&data).len() > MAX_BODY_BYTES,
+            "the fixture is over the limit"
+        );
+        let upcoming: Vec<String> = data["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["date"].as_str().unwrap() >= today)
+            .map(|r| r["id"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(upcoming.len(), 180);
+        let readings = compact(&mut data, LIST_BUDGET);
+        let published = Published::build(
+            briefing::CALENDAR,
+            &data,
+            &[],
+            0,
+            String::new(),
+            Effort::Dynamic,
+        );
+        assert!(
+            published.body.len() <= MAX_BODY_BYTES,
+            "{}",
+            published.body.len()
+        );
+        let served: Value = serde_json::from_slice(&published.body).unwrap();
+        let served_rows = served["data"]["rows"].as_array().unwrap();
+        let ids: Vec<&str> = served_rows
+            .iter()
+            .map(|r| r["id"].as_str().unwrap())
+            .collect();
+        for id in &upcoming {
+            assert!(ids.contains(&id.as_str()), "upcoming {id} served");
+        }
+        // The past is cut from its oldest end, and the cut says so.
+        assert_eq!(served["data"]["rows_total_count"], 580);
+        assert_eq!(served["data"]["rows_truncated"], true);
+        let trimmed = served["data"]["rows_past_trimmed"].as_u64().unwrap() as usize;
+        assert_eq!(served_rows.len(), 580 - trimmed);
+        assert!(served_rows[0]["date"].as_str().unwrap() > "2025-04-01");
+        // One source block, the blank reasons once each, named by id from the rows.
+        let row = &served_rows[0];
+        assert!(row.get("source").is_none() && row.get("release_reading").is_none());
+        assert_eq!(row["has_release_reading"], true);
+        let dictionary = served["data"]["source_dictionary"].as_object().unwrap();
+        assert_eq!(dictionary.len(), 1);
+        assert_eq!(
+            dictionary[row["source_id"].as_str().unwrap()]["quality"],
+            "OFFICIAL"
+        );
+        let reasons = served["data"]["blank_reasons"].as_object().unwrap();
+        assert_eq!(reasons.len(), 3);
+        assert_eq!(
+            reasons[row["at_blank_reason"].as_str().unwrap()]["code"],
+            "UNJUDGEABLE"
+        );
+        assert_eq!(
+            reasons[row["expected"]["survey_consensus_blank_reason"]
+                .as_str()
+                .unwrap()]["code"],
+            "NOT_APPLICABLE"
+        );
+        // Every row's reading is kept for the reading route, by row id.
+        assert_eq!(readings.len(), 580);
+        assert_eq!(
+            readings[&upcoming[0]]["release_reading"]["status"],
+            "OBSERVED"
+        );
     }
 }

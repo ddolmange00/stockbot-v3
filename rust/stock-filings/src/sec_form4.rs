@@ -13,7 +13,7 @@
 //!   changes — an amendment is its own accession): its XML, the `primaryDocument` without the
 //!   `xsl…/` rendering folder (the Python provider's rule), under the filing's folder. Kept as
 //!   `accession`, `form`, `filed`, `accepted` (`acceptanceDateTime`), `primary_document`, `xml`.
-//! * Pace: the shared [`crate::sec_facts::Throttle`]; a 403 or 429 stops the run.
+//! * Pace: the shared [`crate::sec_facts::Throttle`]; a refusal ([`crate::sec_facts::refused`]) stops the run.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use stock_analysis::docstore;
 use stock_analysis::provider_cache::{CACHE_SPEC, CacheRow, buckets_of, entry, put};
 
-use crate::sec_facts::{Throttle, get};
+use crate::sec_facts::{Throttle, get, refused};
 
 /// The submissions endpoint (`CIK##########.json` appended).
 pub const SUBMISSIONS_URL: &str = "https://data.sec.gov/submissions/";
@@ -222,7 +222,7 @@ pub async fn run(
                     continue;
                 }
             },
-            Ok((403 | 429, _)) => {
+            Ok((status, ref body)) if refused(status, body) => {
                 run.stopped = Some("SEC_RATE_REFUSED");
                 break;
             }
@@ -254,7 +254,7 @@ pub async fn run(
                         Ok(value) => filings.extend(listed(&value, floor).0),
                         Err(_) => *run.failed.entry("page_json").or_default() += 1,
                     },
-                    Ok((403 | 429, _)) => {
+                    Ok((status, ref body)) if refused(status, body) => {
                         run.stopped = Some("SEC_RATE_REFUSED");
                         break 'filers;
                     }
@@ -296,7 +296,7 @@ pub async fn run(
                     );
                     run.kept += 1;
                 }
-                Ok((403 | 429, _)) => {
+                Ok((status, ref body)) if refused(status, body) => {
                     run.stopped = Some("SEC_RATE_REFUSED");
                     break 'filers;
                 }

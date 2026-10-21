@@ -25,7 +25,8 @@
 //!   stays in the locators. Among a counterparty's facts of one period, one without other
 //!   dimensions (a segment, a related party) is preferred.
 //! * Resolution ([`Registry`]): a named counterparty whose name key ([`name_key`]: legal forms
-//!   dropped) is exactly one SEC filer's in the `sec_company_tickers` reference is `sec:<cik>`
+//!   dropped) is exactly one SEC filer's (its SEC-stated name, `sec_filers.v1`; the CIKs from the
+//!   `sec_company_tickers` reference) is `sec:<cik>`
 //!   (`resolved_by` `EXACT`), its instrument when the filer has exactly one; two filers =
 //!   ambiguous. With none, the normalized key ([`loose_key`]: also `COM`, `HOLDINGS`, `GROUP` —
 //!   `Amazon` = `AMAZON COM INC`) of exactly one filer resolves it (`NORMALIZED_UNIQUE`); two or
@@ -1666,44 +1667,56 @@ pub struct CustomersRun {
     pub writes: Vec<EdgeWrite>,
 }
 
-/// The SEC filers of the `sec_company_tickers` reference rows known at `now_ns`: (name, CIK,
-/// ticker) of each instrument's latest row.
-fn filers(analysis: &Path, now_ns: i64) -> Result<Vec<(String, i64, String)>> {
-    let tz = crate::time::market_tz("US")?;
-    let Some(day) = crate::time::session_date(tz, now_ns).map(crate::time::date32) else {
-        return Ok(Vec::new());
-    };
-    let mut latest: BTreeMap<String, (i32, u32, i64, String)> = BTreeMap::new();
-    for row in crate::compute::read_references(
-        analysis,
-        "US",
-        &crate::compute::reference_months(day, day),
-    )? {
-        if row.source_id != crate::statements::us::CIK_SOURCE || row.as_of_date > day {
-            continue;
-        }
-        let (Some(cik), Some(name)) = (
-            row.text("issuer_code")
-                .and_then(|code| code.trim().parse::<i64>().ok())
-                .filter(|cik| *cik > 0),
-            row.text("name").map(str::trim).filter(|n| !n.is_empty()),
-        ) else {
-            continue;
-        };
-        if latest
-            .get(&row.instrument_id)
-            .is_none_or(|held| (row.as_of_date, row.revision) > (held.0, held.1))
-        {
-            latest.insert(
-                row.instrument_id.clone(),
-                (row.as_of_date, row.revision, cik, name.to_owned()),
-            );
+/// The SEC filers' names as SEC states them: each CIK's latest `sec_filers.v1` read at or before
+/// `now_ns` (`stock-filings sec-filings`). The `sec_company_tickers` reference rows carry the CIK
+/// alone (`analysis_universe.py` writes `issuer_code` only) — until 2026-10-21 the run read the
+/// name from them, found none, and left every 10-K `unmapped`.
+fn filer_names(analysis: &Path, now_ns: i64) -> Result<HashMap<i64, String>> {
+    let mut latest: HashMap<i64, (i64, String)> = HashMap::new();
+    for bucket in 0..crate::sec_filings::BUCKETS {
+        for row in crate::sec_filings::read_filers(analysis, bucket)? {
+            let Some(name) = row.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) else {
+                continue;
+            };
+            if row.read_at_ns > now_ns {
+                continue;
+            }
+            if latest
+                .get(&row.cik)
+                .is_none_or(|held| row.read_at_ns > held.0)
+            {
+                latest.insert(row.cik, (row.read_at_ns, name.to_owned()));
+            }
         }
     }
     Ok(latest
         .into_iter()
-        .map(|(ticker, (_, _, cik, name))| (name, cik, ticker))
+        .map(|(cik, (_, name))| (cik, name))
         .collect())
+}
+
+/// A filer's registry row: (name, CIK, instrument, ticker).
+type FilerRow = (String, i64, Option<String>, Option<String>);
+
+/// Each filer's instruments (CIK → symbol-master ids, through `resolve` of each ticker of
+/// `ciks`) and the [`Registry`] rows: the filer's SEC name from `names`, or empty when none is held
+/// — the filer's 10-Ks still map to its instruments; no counterparty name resolves to it.
+fn filer_rows(
+    ciks: &BTreeMap<String, i64>,
+    names: &HashMap<i64, String>,
+    resolve: impl Fn(&str) -> Option<String>,
+) -> (BTreeMap<i64, Vec<String>>, Vec<FilerRow>) {
+    let mut of_cik: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+    let mut rows = Vec::new();
+    for (ticker, cik) in ciks {
+        let instrument = resolve(ticker);
+        if let Some(id) = &instrument {
+            of_cik.entry(*cik).or_default().push(id.clone());
+        }
+        let name = names.get(cik).cloned().unwrap_or_default();
+        rows.push((name, *cik, instrument, Some(ticker.clone())));
+    }
+    (of_cik, rows)
 }
 
 /// The US run (module doc): every kept 10-K of the analysis lake `analysis`, its edges committed
@@ -1729,15 +1742,11 @@ pub fn produce(
             .instrument()
             .map(|id| id.as_str().to_owned())
     };
-    let mut of_cik: BTreeMap<i64, Vec<String>> = BTreeMap::new();
-    let mut rows = Vec::new();
-    for (name, cik, ticker) in filers(analysis, now_ns)? {
-        let instrument = resolve(&ticker);
-        if let Some(id) = &instrument {
-            of_cik.entry(cik).or_default().push(id.clone());
-        }
-        rows.push((name, cik, instrument, Some(ticker)));
-    }
+    let (of_cik, rows) = filer_rows(
+        &crate::statements::us::ciks(analysis, now_ns)?,
+        &filer_names(analysis, now_ns)?,
+        resolve,
+    );
     let registry = Registry::with_tickers(rows);
     let mut run = CustomersRun::default();
     let mut edges = Vec::new();

@@ -25,9 +25,8 @@
 //!   (the envelope's `surface_snapshot` file), a section `health == STALE`,
 //!   `scan_freshness` re-evaluated from the section's own time
 //!   (`_age_minutes` + `scan_freshness`, fresh ≤ 26 h, recent ≤ 90 h), and one
-//!   comparison of producer dates this contract defines (D1):
-//!   `session_summary.status` (`STALE` when the interpretation's `kst_date`
-//!   precedes the briefing session).
+//!   comparison of producer dates this contract defines (D1) — none left since the retired
+//!   interpretation brief went (FIX-1021 B6).
 //! * **Times** are RFC 3339 UTC, in a producer row or block passed through as
 //!   written too (`normalize_times`); a time without an offset is ambiguous:
 //!   `null`, and the object that held it says why.
@@ -36,16 +35,13 @@
 //!   restate are: a figure reaction's `confirmation_ko` (`confirmation`; for a
 //!   reading that is no verdict the text is its reason, kept as `blank_reason`), the
 //!   calendar interpretation's `summary` and fixed `counter_case`
-//!   (`what_changed`, `surprise`, …), the flow analysis's `headline`,
-//!   `highlights` and each row's `interpretation` (`signal`, `direction`, the
-//!   numbers). Producer disclaimers, status reasons, measurement-basis labels,
+//!   (`what_changed`, `surprise`, …). Producer disclaimers, status reasons, measurement-basis labels,
 //!   source text and AI output (marked as such) are carried.
 //! * **Names** come from the universe masters ([`NameIndex`], §14's dictionary);
 //!   a producer's own name for the same row is used when the dictionary has
 //!   none; otherwise `name: null` and the row says why.
 //! * **Selection** is done here only where §15 states a rule: candidates by
-//!   `display_rank` (top 5 or all), context signals by distance from 50 (6),
-//!   the event radar's `top5` (D2), the calendar's order. Everything else is
+//!   `display_rank` (top 5 or all), the event radar's `top5` (D2), the calendar's order. Everything else is
 //!   in producer order.
 
 use std::collections::{BTreeMap, HashMap};
@@ -57,7 +53,6 @@ use super::blank;
 use super::envelope::SourceFile;
 use super::models::{Context, ModelOutput, epoch_time, file, surface_file, symbol_files};
 use super::semantic::{self, SemanticOverlay};
-use crate::legacy_import::desk_projection;
 use crate::legacy_import::ledger::TradeEvents;
 use crate::legacy_import::py::{
     fromisoformat_utc, kst_date, normalized_date, parse_iso_or_none, parse_iso_text, py_round,
@@ -93,8 +88,6 @@ pub const SESSION_REPORT_FACTS: &str = "ui.session_report_facts.v1";
 pub const TOP_CANDIDATES: usize = 5;
 /// `top5` of the event radar.
 pub const TOP_EVENTS: usize = 5;
-/// `context_signals.top`.
-pub const CONTEXT_TOP: usize = 6;
 
 /// `surface_export._SCAN_FRESH_MAX_MIN`.
 const SCAN_FRESH_MAX_MIN: f64 = 26.0 * 60.0;
@@ -318,11 +311,7 @@ impl<'a> View<'a> {
             }
             Some(section) => section,
         };
-        let retired = desk_projection::is_frozen(name);
         let mut reasons = Reasons::default();
-        if retired {
-            reasons.push(desk_projection::retired_reason(name));
-        }
         reasons.text(section.blank_reason.as_ref());
         reasons.text(section.error.as_ref());
         let (as_of, as_of_date, basis) = match section.as_of.as_ref() {
@@ -330,14 +319,6 @@ impl<'a> View<'a> {
             Some(value) => match normalized_date(Some(value)) {
                 Some(date) => (Value::Null, json!(date), json!("SECTION")),
                 None => match value.as_str().map(utc_time) {
-                    // A retired section has no time of its own past its seed: the export's
-                    // (or the collector's) cutoff is not when its rows were observed.
-                    Some(Ok(_)) if retired && value.as_str() == self.cutoff() => {
-                        reasons.push(
-                            "퇴역 구획에 자체 시각 없음 — export·수집기 컷오프 시각은 이 구획의 관측 시각이 아님",
-                        );
-                        (Value::Null, Value::Null, Value::Null)
-                    }
                     Some(Ok(stamp)) => {
                         let basis = if value.as_str() == self.cutoff() {
                             "EXPORT_CUTOFF"
@@ -362,11 +343,7 @@ impl<'a> View<'a> {
         };
         let mut state = json!({
             "status": text(section.status.as_ref()),
-            "health": if retired {
-                Some(desk_projection::RETIRED_PRODUCER.to_string())
-            } else {
-                text(section.health.as_ref())
-            },
+            "health": text(section.health.as_ref()),
             "error_code": text(section.error_code.as_ref()),
             "as_of": as_of,
             "as_of_date": as_of_date,
@@ -697,19 +674,6 @@ pub(crate) fn passthrough(mut value: Value) -> Value {
     value
 }
 
-/// Every object row of a list without `keys` — the rule sentences of a
-/// passed-through row (see the module notes).
-fn rows_without(mut value: Value, keys: &[&str]) -> Value {
-    if let Value::Array(rows) = &mut value {
-        for row in rows.iter_mut().filter_map(Value::as_object_mut) {
-            for key in keys {
-                row.remove(*key);
-            }
-        }
-    }
-    value
-}
-
 /// The readings of `interpret_post_reactions` (`public_figure_digest.py`) and
 /// `_figure_reaction_projection` (`surface_export.py`) that are no verdict:
 /// their `confirmation_ko` says why there is none.
@@ -912,14 +876,10 @@ fn text_of(value: Option<&Value>) -> Option<String> {
 
 // ---------------------------------------------------------------- briefing
 
-/// `ui.briefing.v1` — header · gap forecast · session summary · report
-/// status · external (research only).
+/// `ui.briefing.v1` — header · gap forecast · report status · external (research only).
 pub fn briefing(view: &View<'_>) -> ModelOutput {
     let ctx = view.ctx;
     let (session, session_state) = view.state("briefing_session");
-    let session_date = session
-        .and_then(|section| section.get("session_date"))
-        .and_then(|value| normalized_date(Some(value)));
     let mut header_reasons = Reasons::default();
     if session.is_none() {
         header_reasons.text(session_state.get("blank_reason"));
@@ -948,7 +908,7 @@ pub fn briefing(view: &View<'_>) -> ModelOutput {
         ("session_date" | "basis", Some(section)) => blank::unjudgeable(
             text_of(section.blank_reason.as_ref())
                 .unwrap_or_else(|| "완료된 국장 세션을 확인할 기준일이 없음".to_string()),
-            "briefing_session anchor_dates(시장 맥락·투자자 수급·업종 수급·업종 RS 기준일)",
+            "briefing_session anchor_dates(시장 맥락·투자자 수급·업종 수급 기준일)",
             "기준일 없음",
         ),
         (_, Some(section)) => section_blank(section, "briefing_session", key),
@@ -963,7 +923,6 @@ pub fn briefing(view: &View<'_>) -> ModelOutput {
                 "market_context" => "시장 맥락(market_context_fallback asof_session)",
                 "market_flows" => "투자자 수급(market_flows as_of — 보드 수급이 앵커되지 않음)",
                 "sector_flow" => "업종 수급 스냅샷(sector_flow data_date)",
-                "sector_rs" => "업종 RS(구 Python 스캔 sector_rs, 동결본)",
                 other => other,
             };
             blank::unjudgeable(
@@ -995,9 +954,6 @@ pub fn briefing(view: &View<'_>) -> ModelOutput {
     }
     let mut gap_block = Value::Object(gap_block);
     reason_gap(&mut gap_block, gap);
-
-    let (interp, interp_state) = view.state("interpretation");
-    let session_summary = session_summary(interp, interp_state, session_date.as_deref());
 
     let (briefs, briefs_state) = view.state("market_briefs");
     let mut report_reasons = Reasons::default();
@@ -1074,9 +1030,8 @@ pub fn briefing(view: &View<'_>) -> ModelOutput {
     let data = json!({
         "header": header,
         "gap_forecast": gap_block,
-        "session_summary": session_summary,
         "reports": reports,
-        "external": external(view, interp),
+        "external": external(view),
     });
     let mut files = vec![surface_file(ctx)];
     files.extend(symbol_files(view.importer()));
@@ -1119,129 +1074,6 @@ fn reason_gap(block: &mut Value, gap: Option<&Section>) {
     });
 }
 
-/// `session_summary` (I): the interpretation brief, `STALE` when it was made
-/// for an earlier session than the briefing's (D1).
-fn session_summary(interp: Option<&Section>, state: Value, session_date: Option<&str>) -> Value {
-    let mut reasons = Reasons::default();
-    reasons.text(state.get("blank_reason"));
-    let thesis = text_of(interp.and_then(|section| section.get("market_thesis")));
-    let impact = text_of(interp.and_then(|section| section.get("us_impact_on_kr")));
-    let kst = interp
-        .and_then(|section| section.get("kst_date"))
-        .and_then(|value| normalized_date(Some(value)));
-    let mut undated = None;
-    let status = if interp.is_none() || (thesis.is_none() && impact.is_none()) {
-        json!("MISSING")
-    } else {
-        match (kst.as_deref(), session_date) {
-            (Some(kst), Some(session)) if kst < session => {
-                reasons.push(format!(
-                    "해석 기준일 {kst} < 브리핑 세션 {session} — 이전 세션의 해설"
-                ));
-                json!("STALE")
-            }
-            (Some(_), Some(_)) => json!("LIVE"),
-            (kst, session) => {
-                let missing: Vec<&str> = [
-                    ("해석 kst_date", kst.is_none()),
-                    ("브리핑 session_date", session.is_none()),
-                ]
-                .into_iter()
-                .filter_map(|(name, absent)| absent.then_some(name))
-                .collect();
-                let why = format!("{} 없음 — 낡음 판정 불가", missing.join("·"));
-                reasons.push(why.clone());
-                undated = Some(why);
-                Value::Null
-            }
-        }
-    };
-    let mut ai_reasons = Reasons::default();
-    let generated_at = time(
-        interp.and_then(|section| section.get("generated_at_utc")),
-        "generated_at_utc",
-        &mut ai_reasons,
-    );
-    reasons.extend(ai_reasons.0);
-    // The interpretation brief is a retired producer's seed (`desk_projection::FROZEN`): a
-    // field it does not state stays blank.
-    let missing = |key: &str| match interp {
-        None => no_section(&state, "interpretation"),
-        Some(section) => section_blank(section, "interpretation", key),
-    };
-    let mut ai = json!({
-        "model": field(interp, "model"),
-        "generated_at": generated_at,
-        "kst_date": field(interp, "kst_date"),
-    });
-    blank::reason_nulls(&mut ai, |key| match key {
-        "generated_at" => bad_time(
-            interp.and_then(|section| section.get("generated_at_utc")),
-            "generated_at_utc",
-        )
-        .unwrap_or_else(|| missing("generated_at_utc")),
-        _ => missing(key),
-    });
-    let mut out = json!({
-        "state": state,
-        "status": status,
-        "market_thesis": field(interp, "market_thesis"),
-        "us_impact_on_kr": field(interp, "us_impact_on_kr"),
-        "flow_summary": field(interp, "flow_summary"),
-        "caveats": field(interp, "caveats"),
-        "ai": ai,
-        "blank_reason": reasons.value(),
-    });
-    blank::reason_nulls(&mut out, |key| match (key, &undated) {
-        ("status", Some(why)) => blank::unjudgeable(
-            why.clone(),
-            "interpretation kst_date · briefing_session session_date",
-            "날짜 없음",
-        ),
-        _ => missing(key),
-    });
-    out
-}
-
-/// Why a cell of a context-signal row (`external_context_features.rows[]`) is blank:
-/// `judged_delta` exists only for an applied judgment (`APPLIED`) — an abstention moves nothing
-/// and a pending one has not moved yet (frozen as pending when the producer is retired); `name`
-/// is the dictionary's ([`View::name`]).
-fn reason_context_row(out: &mut Value, row: &Map<String, Value>, name_reason: Option<&str>) {
-    let judgment = row
-        .get("judgment_status")
-        .and_then(Value::as_str)
-        .unwrap_or("판단 상태 칸 없음");
-    let frozen = desk_projection::is_frozen("external_context_features");
-    blank::reason_nulls(out, |key| match key {
-        "name" => blank::unjudgeable(
-            name_reason.unwrap_or("종목명 사전에 이 종목 없음"),
-            "종목명 사전(유니버스 마스터·심볼 사전)",
-            "사전에 없음",
-        ),
-        "judged_delta" if judgment == "ABSTAINED" => {
-            blank::not_applicable("판단 기권(ABSTAINED) — 반영한 점수 변화 없음")
-        }
-        "judged_delta" if judgment == "PENDING" && frozen => blank::unjudgeable(
-            "판단 대기(PENDING)인 채로 동결된 행(구 Python 생산자 퇴역) — 반영한 점수 변화 없음",
-            "external_context_features rows[].judgment_status",
-            "판단 대기",
-        ),
-        "judged_delta" if judgment == "PENDING" => blank::not_ready(
-            "판단 대기(PENDING) — 반영한 점수 변화 아직 없음",
-            None,
-            None,
-            "",
-        ),
-        "judged_delta" => blank::unjudgeable(
-            format!("판단 {judgment} 인데 반영 점수 변화(judged_delta) 없음"),
-            "external_context_features rows[].judged_delta",
-            "값 없음",
-        ),
-        _ => column_blank(key, "external_context_features rows[]"),
-    });
-}
-
 /// Puts the reason beside every blank cell of a block read from export section `name`
 /// (`section` when it is there): no section → the state's sentence; otherwise the section's own
 /// error or reason, else that it carries no such value ([`section_blank`]).
@@ -1256,7 +1088,7 @@ fn reason_section_block(block: &mut Value, section: Option<&Section>, name: &str
 /// `external` (J) — research only; producer disclaimers and statuses verbatim. No
 /// `tokenized_markets` block since the Bybit reads went (2026-10-18, Bybit's terms of service
 /// §6.3(k); `desk_collect` module doc): it had no other source.
-fn external(view: &View<'_>, interp: Option<&Section>) -> Value {
+fn external(view: &View<'_>) -> Value {
     let (night, night_state) = view.state("kr_night_live");
     let mut night_products = json!({
         "state": night_state,
@@ -1281,87 +1113,12 @@ fn external(view: &View<'_>, interp: Option<&Section>) -> Value {
         "external_position_consensus",
     );
 
-    let (context, context_state) = view.state("external_context_features");
-    // externalContextCard: rows with an aggregate score; farthest from the neutral 50 first.
-    let scored: Vec<&Map<String, Value>> = rows_of(context, "rows")
-        .into_iter()
-        .filter(|row| row.get("aggregate_score").and_then(Value::as_f64).is_some())
-        .collect();
-    let count_by = |key: &str| {
-        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-        for row in &scored {
-            if let Some(value) = row.get(key).and_then(Value::as_str) {
-                *counts.entry(value.to_string()).or_insert(0) += 1;
-            }
-        }
-        counts
-    };
-    let mut ordered = scored.clone();
-    ordered.sort_by(|a, b| {
-        let distance = |row: &Map<String, Value>| {
-            (row.get("aggregate_score")
-                .and_then(Value::as_f64)
-                .unwrap_or(50.0)
-                - 50.0)
-                .abs()
-        };
-        distance(b).total_cmp(&distance(a))
-    });
-    let top: Vec<Value> = ordered
-        .into_iter()
-        .take(CONTEXT_TOP)
-        .map(|row| {
-            let mut out = row.clone();
-            let symbol = row.get("symbol").and_then(Value::as_str);
-            let market = row.get("market").and_then(Value::as_str);
-            let (name, reason) = view.name(market, symbol, None);
-            out.insert("name".into(), name);
-            out.insert(
-                "blank_reason".into(),
-                reason.clone().map_or(Value::Null, Value::String),
-            );
-            let mut out = passthrough(Value::Object(out));
-            reason_context_row(&mut out, row, reason.as_deref());
-            out
-        })
-        .collect();
-    let mut context_signals = json!({
-        "state": context_state,
-        "policy_version": field(context, "policy_version"),
-        "authority": field(context, "authority"),
-        "durable_status": field(context, "durable_status"),
-        "row_count": context.map(|_| scored.len()),
-        "by_quality": context.map(|_| count_by("quality_status")),
-        "by_judgment": context.map(|_| count_by("judgment_status")),
-        "top": top,
-    });
-    reason_section_block(&mut context_signals, context, "external_context_features");
-
-    let mut ai_reasons = Reasons::default();
-    let mut products_ai = json!({
-        "external_products_summary": field(interp, "external_products_summary"),
-        "model": field(interp, "model"),
-        "generated_at": time(interp.and_then(|section| section.get("generated_at_utc")), "generated_at_utc", &mut ai_reasons),
-        "blank_reason": ai_reasons.value(),
-    });
-    let interp_state = view.state("interpretation").1;
-    blank::reason_nulls(&mut products_ai, |key| match (key, interp) {
-        (_, None) => no_section(&interp_state, "interpretation"),
-        ("generated_at", Some(section)) => {
-            bad_time(section.get("generated_at_utc"), "generated_at_utc")
-                .unwrap_or_else(|| section_blank(section, "interpretation", "generated_at_utc"))
-        }
-        (_, Some(section)) => section_blank(section, "interpretation", key),
-    });
-
     json!({
         // research only: the runner reads none of J (desk <-> runner parity 2) — the desk's
         // one observation mark reads this, instead of a sentence the screen wrote itself.
         "authority": stock_domain::data_role::DataAuthority::ContextOnly.code(),
         "night_products": night_products,
         "position_consensus": position_consensus,
-        "context_signals": context_signals,
-        "products_ai": products_ai,
     })
 }
 
@@ -1388,37 +1145,11 @@ fn sector_flow_freshness(section: Option<&Section>, state: &Value) -> Value {
     })
 }
 
-/// Why `ui.sector_flow.v1` `kr_rs.sectors` is `null`: the KR sector RS came
-/// from the retired Python scan (frozen `sector_rs`), and the runner's own
-/// grade sector axis (`composition/derive_grade.rs` over
-/// `derive_reference.rs`) is not published as a product the desk can read.
-pub const KR_SECTOR_RS_RETIRED: &str = "국장 섹터 RS 생산자(구 Python 스캔) 퇴역 — 러너 등급의 섹터 축은 표면이 읽을 산출물로 내보내지 않음(원천 없음)";
-
-/// `ui.sector_flow.v1` — KR sector RS (retired: [`KR_SECTOR_RS_RETIRED`]), US sectors (live and daily, kept
-/// apart), board flows (each board with the `unit` of its cumulative flows —
-/// `board_rows`), sector flows and the producer's price/flow analysis (its
-/// codes and numbers; its rule sentences are not carried).
+/// `ui.sector_flow.v1` — US sectors (live and daily, kept apart), board flows (each board with the
+/// `unit` of its cumulative flows — `board_rows`) and sector flows. The retired scan's KR sector
+/// RS (`kr_rs`) and price/flow analysis (`analysis`) went with their sections (FIX-1021 B6).
 pub fn sector_flow(view: &View<'_>) -> ModelOutput {
     let now = view.ctx.now_us;
-    // The KR sector RS was the retired Python scan's (`sector_rs`, frozen): no
-    // row of it is shown as today's ([`KR_SECTOR_RS_RETIRED`]).
-    let (_, rs_state) = view.state("sector_rs");
-    let mut kr_rs = json!({
-        "state": rs_state,
-        "ref_date": null,
-        "asof": null,
-        "freshness": null,
-        "sectors": null,
-        "blank_reason": KR_SECTOR_RS_RETIRED,
-    });
-    blank::reason_nulls(&mut kr_rs, |_| {
-        blank::unjudgeable(
-            KR_SECTOR_RS_RETIRED,
-            "국장 섹터 RS(구 Python 스캔 sector_rs)",
-            "생산자 퇴역",
-        )
-    });
-
     let (us, us_state) = view.state("us_market");
     let live_block = us.and_then(|section| section.get("sectors_live"));
     let mut live_reasons = Reasons::default();
@@ -1553,42 +1284,6 @@ pub fn sector_flow(view: &View<'_>) -> ModelOutput {
         (_, Some(section)) => section_blank(section, "sector_flow", key),
     });
 
-    // The analysis's `headline`, `highlights` and each row's `interpretation`
-    // are rule sentences over the row's `signal`/`direction` and numbers.
-    let (analysis, analysis_state) = view.state("market_flow_analysis");
-    let analysis_status = analysis.and_then(|section| text_of(section.status.as_ref()));
-    let mut analysis_block = json!({
-        "state": analysis_state,
-        "data_date": field(analysis, "data_date"),
-        "price_date": field(analysis, "price_date"),
-        "flow_date": field(analysis, "flow_date"),
-        "authority": field(analysis, "authority"),
-        "rows": with_market(rows_without(field(analysis, "rows"), &["interpretation"]), "KR"),
-    });
-    let analysis_dates = (
-        text_of(analysis.and_then(|section| section.get("price_date")))
-            .unwrap_or_else(|| "칸 없음".to_string()),
-        text_of(analysis.and_then(|section| section.get("flow_date")))
-            .unwrap_or_else(|| "칸 없음".to_string()),
-    );
-    let analysis_state_copy = analysis_block["state"].clone();
-    // SOURCE_DATE_MISMATCH: the price date and the flow date differ, so the producer refused to
-    // read them as one session — there is no single data date (`desk_sections/common.py`).
-    blank::reason_nulls(&mut analysis_block, |key| match (key, analysis) {
-        (_, None) => no_section(&analysis_state_copy, "market_flow_analysis"),
-        ("data_date", Some(_)) if analysis_status.as_deref() == Some("SOURCE_DATE_MISMATCH") => {
-            blank::unjudgeable(
-                format!(
-                    "섹터 가격일 {} ≠ 투자자 수급일 {} — 생산자가 두 원천을 한 세션으로 묶지 않음(SOURCE_DATE_MISMATCH), 단일 기준일 없음",
-                    analysis_dates.0, analysis_dates.1
-                ),
-                "표면 export market_flow_analysis price_date·flow_date",
-                "기준일 불일치",
-            )
-        }
-        (_, Some(section)) => section_blank(section, "market_flow_analysis", key),
-    });
-
     // Each US sector-ETF row's atlas sector (plan/UI.md §26.5): the brief's sector modal reads the
     // N-PORT sector flow by it — the declared mapping states it, the desk never guesses.
     let taxonomy_file = atlas_sectors(view.ctx.importer.root(), [&mut live, &mut daily]);
@@ -1597,13 +1292,11 @@ pub fn sector_flow(view: &View<'_>) -> ModelOutput {
 
     ModelOutput {
         data: json!({
-            "kr_rs": kr_rs,
             "us_sectors": {"state": us_state, "live": live, "daily": daily},
             "flows": flows_block,
             "us_flows": null,
             "us_flows_blank_reason": "미장 투자자 수급 원천 없음",
             "sector_flows": sector_flows,
-            "analysis": analysis_block,
         }),
         files,
         volatile: &[],
@@ -2585,64 +2278,15 @@ fn sort_key(at: &Value, seen_at: &Value, date: Option<&str>) -> Option<i64> {
 /// filing date only for an item without `at` (that date is also `filed_date`);
 /// `top5` = today's CRITICAL/HIGH disclosures and HIGH posts by importance then
 /// time, topped up with MEDIUM (D2). Interpretations are source-based only
-/// (D4): template sentences are not carried; a title-based AI memo is
-/// `ai_note` (D3). A post's shapes are fixed: `key_changes` = `{topic, point}`
+/// (D4): template sentences are not carried. A post's shapes are fixed: `key_changes` = `{topic, point}`
 /// items, `reaction.axis_rows` = `{axis, label_ko, basis, p5, p30, gap}` rows
 /// (other keys pass; another shape is `null` with the reason).
 pub fn event_radar(view: &View<'_>) -> ModelOutput {
-    let (interp, interp_state) = view.state("interpretation");
-    let model = field(interp, "model");
-    let mut note_reasons = Reasons::default();
-    let generated_at = time(
-        interp.and_then(|section| section.get("generated_at_utc")),
-        "generated_at_utc",
-        &mut note_reasons,
-    );
     let mut items: Vec<Item> = Vec::new();
 
-    // The watchlist disclosures were the retired Python collector's (frozen
-    // `watchlist_disclosures`): its rows are not today's events and are not
-    // listed; `sources.watchlist_disclosures` says why. The runner's own A11/⑤
-    // disclosure reading (`stock_strategy::disclosure`) is not published to the
-    // desk (no source).
-    let (disclosures, disclosures_state) = view.state("watchlist_disclosures");
-    let disclosures = disclosures.filter(|_| !desk_projection::is_frozen("watchlist_disclosures"));
-    for row in rows_of(disclosures, "rows") {
-        let mut item = disclosure_item(view, row);
-        if let Some(overlay) = view.semantic {
-            let market = text_of(row.get("market")).unwrap_or_default();
-            // The receipt/accession, else the tail of the event id (`SEC:<symbol>:<accession>`).
-            let receipt = text_of(row.get("receipt_no"))
-                .or_else(|| {
-                    text_of(row.get("event_id"))
-                        .and_then(|id| id.rsplit(':').next().map(str::to_string))
-                })
-                .unwrap_or_default();
-            if let Some(level) =
-                semantic::apply_disclosure(&mut item.row, overlay.disclosure(&market, &receipt))
-            {
-                item.importance = Some(level);
-            }
-            semantic::cap_facts(&mut item.row, semantic::LIST_FACTS);
-        }
-        items.push(item);
-    }
-
     let (kr_news, kr_news_state) = view.state("kr_market_news");
-    let kr_notes = rows_of(interp, "kr_news_notes");
     for row in rows_of(kr_news, "rows") {
         let title = text_of(row.get("title"));
-        let note = kr_notes
-            .iter()
-            .find(|note| title.is_some() && text_of(note.get("title")) == title)
-            .map(|note| {
-                json!({
-                    "text": note.get("implication"),
-                    "model": model,
-                    "generated_at": generated_at,
-                    "basis": "TITLE_ONLY",
-                })
-            });
         let mut reasons = Reasons::default();
         let at = time(row.get("published_at"), "published_at", &mut reasons);
         let mut item = news_item(News {
@@ -2652,7 +2296,6 @@ pub fn event_radar(view: &View<'_>) -> ModelOutput {
             url: row.get("url"),
             source: json!({"name": row.get("source"), "url": https(row.get("url"), &mut reasons)}),
             classification: json!({"category_label": row.get("topic"), "form_label": null, "risk_level": null}),
-            ai_note: note,
             provider_text: Value::Null,
             reasons,
         });
@@ -2662,21 +2305,8 @@ pub fn event_radar(view: &View<'_>) -> ModelOutput {
     }
 
     let (us, us_state) = view.state("us_market");
-    let us_notes = rows_of(interp, "news_notes");
     for row in rows_of(us, "news") {
         let headline = text_of(row.get("headline"));
-        let note = us_notes
-            .iter()
-            .find(|note| headline.is_some() && text_of(note.get("headline")) == headline)
-            .map(|note| {
-                json!({
-                    "text": note.get("why_matters"),
-                    "kr_impact": note.get("kr_impact"),
-                    "model": model,
-                    "generated_at": generated_at,
-                    "basis": "TITLE_ONLY",
-                })
-            });
         let mut reasons = Reasons::default();
         let at = epoch_time(row.get("ts_epoch")).unwrap_or(Value::Null);
         if at.is_null() {
@@ -2689,7 +2319,6 @@ pub fn event_radar(view: &View<'_>) -> ModelOutput {
             url: row.get("url"),
             source: json!({"name": row.get("source"), "url": https(row.get("url"), &mut reasons)}),
             classification: Value::Null,
-            ai_note: note,
             provider_text: row.get("summary").cloned().unwrap_or(Value::Null),
             reasons,
         });
@@ -2783,22 +2412,6 @@ pub fn event_radar(view: &View<'_>) -> ModelOutput {
     });
     let top5 = top_events(&items, today.as_deref());
 
-    let mut ai_notes = json!({
-        "kr_news_notes": field(interp, "kr_news_notes"),
-        "news_notes": field(interp, "news_notes"),
-        "ownership_summary": field(interp, "ownership_summary"),
-        "model": model,
-        "generated_at": generated_at,
-        "blank_reason": note_reasons.value(),
-    });
-    blank::reason_nulls(&mut ai_notes, |key| match (key, interp) {
-        (_, None) => no_section(&interp_state, "interpretation"),
-        ("generated_at", Some(section)) => {
-            bad_time(section.get("generated_at_utc"), "generated_at_utc")
-                .unwrap_or_else(|| section_blank(section, "interpretation", "generated_at_utc"))
-        }
-        (_, Some(section)) => section_blank(section, "interpretation", key),
-    });
     let mut files = vec![surface_file(view.ctx)];
     files.extend(symbol_files(view.importer()));
     files.push(file(
@@ -2812,7 +2425,6 @@ pub fn event_radar(view: &View<'_>) -> ModelOutput {
         "US 지분 공시 없음 — 지분 공시 수집 작업(미장)이 아직 돌지 않음",
     ));
     let mut sources = json!({
-        "watchlist_disclosures": disclosures_state,
         "kr_market_news": kr_news_state,
         "us_market": us_state,
         "public_figure_posts": figures_state,
@@ -2825,7 +2437,6 @@ pub fn event_radar(view: &View<'_>) -> ModelOutput {
         "items": items.into_iter().map(|item| item.row).collect::<Vec<_>>(),
         "top5": top5,
         "ownership": ownership_block,
-        "ai_notes": ai_notes,
         "sources": sources,
     });
     blank::reason_nulls(&mut data, |key| match key {
@@ -2897,123 +2508,6 @@ fn top_events(items: &[Item], today: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-fn disclosure_item(view: &View<'_>, row: &Map<String, Value>) -> Item {
-    let mut reasons = Reasons::default();
-    let market = text_of(row.get("market"));
-    let symbol = text_of(row.get("symbol"));
-    let at = time(row.get("accepted_at"), "accepted_at", &mut reasons);
-    let seen_at = time(
-        row.get("first_seen_at_utc"),
-        "first_seen_at_utc",
-        &mut reasons,
-    );
-    if at.is_null() {
-        reasons.push("접수 시각 없음(제출일·처음 본 시각만)");
-    }
-    let filed_date = normalized_date(row.get("filed_date"));
-    let date = at_kst_date(&at).or_else(|| filed_date.clone());
-    let id = text_of(row.get("event_id")).unwrap_or_else(|| {
-        format!(
-            "DISC:{}:{}",
-            text_of(row.get("source")).unwrap_or_default(),
-            text_of(row.get("receipt_no")).unwrap_or_default()
-        )
-    });
-    let symbols = match symbol.as_deref() {
-        Some(code) => {
-            let producer = row.get("name").or_else(|| row.get("company_name"));
-            let (entry, reason) = view.symbol(market.as_deref(), code, producer);
-            reasons.extend(reason);
-            vec![entry]
-        }
-        None => Vec::new(),
-    };
-    let status = text_of(row.get("llm_status"));
-    let findings: Vec<Value> = row
-        .get("findings")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|finding| finding.is_object())
-        .map(|finding| passthrough(finding.clone()))
-        .collect();
-    let mut interpretation_reasons = Reasons::default();
-    let key_changes = if findings.is_empty() {
-        // The document status travels as its own field (`document_status`); the
-        // sentence carries no producer code (plan/UI.md §15 "코드는 자연어로").
-        interpretation_reasons.push("원문 추출 사실 없음");
-        Value::Null
-    } else {
-        Value::Array(findings)
-    };
-    let digest = row.get("llm_digest").and_then(Value::as_object);
-    let meaning = match digest {
-        Some(digest) => {
-            let mut digest_reasons = Reasons::default();
-            let created = time(digest.get("created_at"), "created_at", &mut digest_reasons);
-            interpretation_reasons.extend(digest_reasons.0);
-            json!({
-                "text": digest.get("summary"),
-                "keywords": digest.get("keywords"),
-                "cited_finding_ids": digest.get("cited_finding_ids"),
-                "model": digest.get("model"),
-                "generated_at": created,
-                "basis": "DOCUMENT",
-            })
-        }
-        None => {
-            // The digest status travels as `status`.
-            interpretation_reasons.push("원문 AI 요약 없음");
-            Value::Null
-        }
-    };
-    interpretation_reasons.push("방향·리스크 판단 없음 — 생산자 미제공");
-    let title = row.get("title").cloned().unwrap_or(Value::Null);
-    let interpretation = json!({
-        "what": title,
-        "key_changes": key_changes,
-        "meaning": meaning,
-        "direction_risk": null,
-        "status": status,
-        "document_status": row.get("document_status"),
-        "blank_reason": interpretation_reasons.value(),
-    });
-    let importance = text_of(row.get("importance"));
-    let order = sort_key(&at, &seen_at, date.as_deref());
-    let mut item = json!({
-        "id": id,
-        "type": "DISCLOSURE",
-        "market": market,
-        "at": at,
-        "seen_at": seen_at,
-        "date": date,
-        "filed_date": filed_date,
-        "title": title,
-        "source": {"name": row.get("source"), "url": https(row.get("source_url"), &mut reasons)},
-        "importance": importance,
-        "classification": {
-            "category_label": row.get("category_label"),
-            "form_label": row.get("form_label"),
-            "risk_level": row.get("risk_level"),
-        },
-        "symbols": symbols,
-        "interpretation": interpretation,
-        "ai_note": null,
-        "provider_text": null,
-        "reaction": null,
-        "blank_reason": reasons.value(),
-    });
-    reason_disclosure(&mut item, row);
-    Item {
-        sort_key: order,
-        id,
-        kind: "DISCLOSURE",
-        date,
-        importance,
-        row: item,
-    }
-}
-
 /// Why a date read from the clock is blank: `kst_date(now)` / `market_trading_date` give none
 /// only for an instant past what a date can write.
 fn clock_date_blank() -> Value {
@@ -3022,78 +2516,6 @@ fn clock_date_blank() -> Value {
         "서버 시계(now)",
         "범위 밖",
     )
-}
-
-/// Why each blank cell of a `DISCLOSURE` item is blank (`watchlist_disclosures` rows, the retired
-/// collector's): a receipt without an acceptance instant has its filing date only; the row's own
-/// fields; no document facts or AI digest yet; direction/risk has no producer; a disclosure has
-/// no AI title memo, provider summary or reaction.
-fn reason_disclosure(item: &mut Value, row: &Map<String, Value>) {
-    const FEED: &str = "watchlist_disclosures rows[]";
-    if let Some(source) = item.get_mut("source") {
-        blank::reason_nulls(source, |key| match key {
-            "url" => url_blank(row.get("source_url"), &format!("{FEED}.source_url")),
-            _ => column_blank(key, FEED),
-        });
-    }
-    if let Some(classification) = item.get_mut("classification") {
-        blank::reason_nulls(classification, |key| column_blank(key, FEED));
-    }
-    let digest_status = text_of(row.get("llm_status"));
-    if let Some(interpretation) = item.get_mut("interpretation") {
-        if let Some(meaning) = interpretation
-            .get_mut("meaning")
-            .filter(|value| value.is_object())
-        {
-            let digest = row.get("llm_digest").and_then(Value::as_object);
-            blank::reason_nulls(meaning, |key| match key {
-                "generated_at" => bad_time(digest.and_then(|d| d.get("created_at")), "created_at")
-                    .unwrap_or_else(|| {
-                        column_blank("created_at", "watchlist_disclosures llm_digest")
-                    }),
-                _ => column_blank(key, "watchlist_disclosures llm_digest"),
-            });
-        }
-        blank::reason_nulls(interpretation, |key| match key {
-            "key_changes" => blank::unjudgeable(
-                "원문 추출 사실 없음 — 공시 행에 findings 없음",
-                &format!("{FEED}.findings"),
-                "사실 없음",
-            ),
-            "meaning" => blank::unjudgeable(
-                format!(
-                    "원문 AI 요약 없음(llm_status {})",
-                    digest_status.as_deref().unwrap_or("칸 없음")
-                ),
-                &format!("{FEED}.llm_digest"),
-                "요약 없음",
-            ),
-            "direction_risk" => blank::unjudgeable(
-                "방향·리스크 판단 없음 — 생산자가 이 칸을 채우지 않음",
-                FEED,
-                "생산자 없음",
-            ),
-            _ => column_blank(key, FEED),
-        });
-    }
-    blank::reason_nulls(item, |key| match key {
-        "at" => bad_time(row.get("accepted_at"), "accepted_at").unwrap_or_else(|| {
-            blank::unjudgeable(
-                "접수 시각 없음(제출일·처음 본 시각만)",
-                &format!("{FEED}.accepted_at"),
-                "시각 없음",
-            )
-        }),
-        "seen_at" => bad_time(row.get("first_seen_at_utc"), "first_seen_at_utc")
-            .unwrap_or_else(|| column_blank("first_seen_at_utc", FEED)),
-        "date" | "filed_date" => column_blank("filed_date", FEED),
-        "ai_note" => blank::not_applicable("공시 — AI 메모는 뉴스 제목에만 붙음"),
-        "provider_text" => not_carried("공시 — 공급자 요약문"),
-        "reaction" => blank::not_applicable(
-            "공시 — 시장 반응 판정 대상 아님(반응 판정은 인물 원문의 통화정책·연준 분류만)",
-        ),
-        _ => column_blank(key, FEED),
-    });
 }
 
 /// Why each blank cell of a `NEWS` item is blank: a headline feed (`kr_market_news` /
@@ -3129,7 +2551,6 @@ fn reason_news(item: &mut Value, row: &Map<String, Value>, us: bool) {
             ),
         });
     }
-    let notes = if us { "news_notes" } else { "kr_news_notes" };
     blank::reason_nulls(item, |key| match key {
         "at" if us => match row.get("ts_epoch") {
             None | Some(Value::Null) => blank::unjudgeable(
@@ -3171,11 +2592,6 @@ fn reason_news(item: &mut Value, row: &Map<String, Value>, us: bool) {
             feed,
             "본문 없음",
         ),
-        "ai_note" => blank::unjudgeable(
-            format!("해석 브리핑의 기사 메모({notes})에 이 제목 없음 — AI 메모 없음"),
-            &format!("interpretation {notes}"),
-            "메모 없음",
-        ),
         "provider_text" if !us => {
             blank::not_applicable("국장 뉴스 피드는 요약문을 싣지 않음 — 제목·링크만")
         }
@@ -3199,7 +2615,6 @@ struct News<'a> {
     url: Option<&'a Value>,
     source: Value,
     classification: Value,
-    ai_note: Option<Value>,
     provider_text: Value,
     reasons: Reasons,
 }
@@ -3214,7 +2629,6 @@ fn news_item(news: News<'_>) -> Item {
         url,
         source,
         classification,
-        ai_note,
         provider_text,
         mut reasons,
     } = news;
@@ -3228,9 +2642,6 @@ fn news_item(news: News<'_>) -> Item {
     let date = at_kst_date(&at);
     let order = sort_key(&at, &Value::Null, date.as_deref());
     reasons.push("생산자 중요도 없음 · 처음 본 시각 없음");
-    if ai_note.is_none() {
-        reasons.push("이 기사의 AI 메모 없음");
-    }
     let item = json!({
         "id": id,
         "type": "NEWS",
@@ -3245,7 +2656,6 @@ fn news_item(news: News<'_>) -> Item {
         "classification": classification,
         "symbols": [],
         "interpretation": null,
-        "ai_note": ai_note,
         "provider_text": provider_text,
         "reaction": null,
         "blank_reason": format!(
@@ -3529,9 +2939,6 @@ fn reason_figure(item: &mut Value, row: &Map<String, Value>, digest: Option<&Map
             &format!("{POSTS}.interpretation.relevance"),
             "값 없음",
         ),
-        "ai_note" => blank::not_applicable(
-            "AI 메모는 뉴스 제목에만 붙음 — 인물 원문은 원문 AI 해석(interpretation)",
-        ),
         "reaction" => no_axes(),
         _ => column_blank(key, POSTS),
     });
@@ -3665,7 +3072,6 @@ fn figure_item(view: &View<'_>, row: &Map<String, Value>, relevance: Option<Stri
         },
         "symbols": symbols,
         "interpretation": interpretation,
-        "ai_note": null,
         "provider_text": row.get("excerpt"),
         "reaction": reaction,
         "blank_reason": reasons.value(),
@@ -3999,7 +3405,6 @@ fn reason_ownership_row(item: &mut Value, row: &crate::legacy_import::ownership:
             &format!("{SOURCE}.importance"),
             "등급 없음",
         ),
-        "ai_note" => blank::not_applicable("AI 메모는 뉴스 제목에만 붙음 — 지분 공시는 사실 행"),
         "provider_text" => not_carried("지분 공시 — 공급자 요약문(사실 행만)"),
         "reaction" => blank::not_applicable(
             "지분 공시 — 시장 반응 판정 대상 아님(반응 판정은 인물 원문의 통화정책·연준 분류만)",
@@ -4089,7 +3494,6 @@ fn ownership_row(view: &View<'_>, row: &crate::legacy_import::ownership::Ownersh
                 row.importance_basis
             ),
         },
-        "ai_note": null,
         "provider_text": null,
         "reaction": null,
         "blank_reason": reasons.value(),
@@ -4174,12 +3578,12 @@ fn fills_blank(
     }
 }
 
-/// `ui.automation.v1` summary — per market: holdings, waiting entries, lane
-/// counts and today's fills, and what `as_of` is (`as_of_basis`: KR
-/// `EXPORT_CUTOFF` — the export's cutoff; US `FILE_MTIME` — the book has no
-/// write time of its own). Mode, runner and entry pause are `ui.safety.v1`'s.
-/// The KR holdings, waiting entries and lanes are `null`: their producer (the
-/// Python runner's `positions`/`auto` export) is retired.
+/// `ui.automation.v1` summary — per market: today's fills (and the US book's holdings, waiting
+/// entries and lanes), and what `as_of` is (`as_of_basis`: KR `EXPORT_CUTOFF` — the export's
+/// cutoff; US `FILE_MTIME` — the book has no write time of its own). Mode, runner and entry
+/// pause are `ui.safety.v1`'s. The KR holdings, waiting entries and lanes were the retired Python
+/// runner's (`positions`/`auto`): deleted with those sections (FIX-1021 B6) — the runner's own
+/// are `ui.runtime_auto.v1`'s.
 pub fn automation(view: &View<'_>) -> ModelOutput {
     let importer = view.importer();
     let s = &importer.sources;
@@ -4187,14 +3591,6 @@ pub fn automation(view: &View<'_>) -> ModelOutput {
     let today = view.today_kst.as_deref();
 
     let mut kr_reasons = Reasons::default();
-    // The KR holdings and lanes were the retired Python runner's (frozen
-    // `positions`/`auto`, `desk_projection::FROZEN`): `null` with the
-    // sections' reasons, never the seed's counts. The runner's own summary is
-    // `ui.runtime_auto.v1`.
-    for name in ["positions", "auto"] {
-        let (_, state) = view.state(name);
-        kr_reasons.text(state.get("blank_reason"));
-    }
     let kr_fills = fills(
         &s.kr_trade_events.outcome,
         today,
@@ -4204,10 +3600,6 @@ pub fn automation(view: &View<'_>) -> ModelOutput {
     let kr_as_of = view.ctx.freshness.generated_at_us.and_then(rfc3339_micros);
     let mut kr = json!({
         "trading_date": market_trading_date("KR", now),
-        "holding_count": null,
-        "waiting_count": null,
-        "lane_counts": null,
-        "lane_status": null,
         "today_fill_count": kr_fills,
         "fill_partition_date": today,
         "as_of_basis": kr_as_of.as_ref().map(|_| "EXPORT_CUTOFF"),
@@ -4215,9 +3607,6 @@ pub fn automation(view: &View<'_>) -> ModelOutput {
         "blank_reason": kr_reasons.value(),
     });
     blank::reason_nulls(&mut kr, |key| match key {
-        "holding_count" | "waiting_count" | "lane_counts" | "lane_status" => blank::not_applicable(
-            "구 Python 러너 자동매매 요약 생산자 퇴역 — 국장 보유·대기·레인은 자동매매 페이지(ui.runtime_auto.v1)",
-        ),
         "today_fill_count" => fills_blank(
             &s.kr_trade_events.outcome,
             &importer.kr_last_partition,
@@ -4467,73 +3856,6 @@ pub fn report_file(
     }
 }
 
-/// The AI commentary a session report may sit beside: the export's
-/// interpretation brief by its `kst_date`, or why there is none to compare.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum AiDate {
-    /// The interpretation brief's `kst_date`.
-    Known(String),
-    /// Why no date can be compared.
-    Unknown(String),
-}
-
-/// This tick's [`AiDate`]: the `interpretation` section `session_summary`
-/// reads — absent, without text (`MISSING`) or without `kst_date` is unknown.
-pub fn ai_date(view: &View<'_>) -> AiDate {
-    let (interp, state) = view.state("interpretation");
-    let Some(interp) = interp else {
-        return AiDate::Unknown(
-            text_of(state.get("blank_reason")).unwrap_or_else(|| "해석 브리핑 없음".to_string()),
-        );
-    };
-    if text_of(interp.get("market_thesis")).is_none()
-        && text_of(interp.get("us_impact_on_kr")).is_none()
-    {
-        return AiDate::Unknown(
-            "해석 브리핑 본문 없음(market_thesis·us_impact_on_kr 비어 있음)".to_string(),
-        );
-    }
-    match interp
-        .get("kst_date")
-        .and_then(|value| normalized_date(Some(value)))
-    {
-        Some(date) => AiDate::Known(date),
-        None => {
-            AiDate::Unknown("해석 브리핑에 kst_date 없음 — 리포트 날짜와 비교 불가".to_string())
-        }
-    }
-}
-
-/// A report's `ai{available, kst_date, blank_reason}` (plan/UI.md §15
-/// review): the AI commentary can sit beside the report only when it was made
-/// for the report's session — the interpretation's `kst_date` equals the
-/// report's `session_date` (two producer dates: the server compares, D1). The
-/// interpretation file is overwritten, so an earlier date has no commentary.
-pub fn report_ai(ai: &AiDate, session_date: &str) -> Value {
-    match ai {
-        AiDate::Known(kst) if kst == session_date => {
-            json!({"available": true, "kst_date": kst, "blank_reason": null})
-        }
-        AiDate::Known(kst) => json!({
-            "available": false,
-            "kst_date": kst,
-            "blank_reason": format!("해석 브리핑은 {kst} 것 — 이 리포트 날짜의 해설 이력 없음"),
-        }),
-        AiDate::Unknown(reason) => {
-            let mut block = json!({"available": null, "kst_date": null, "blank_reason": reason});
-            // No interpretation brief, no text in it, or no `kst_date` to compare ([`ai_date`]).
-            blank::reason_nulls(&mut block, |_| {
-                blank::unjudgeable(
-                    reason.clone(),
-                    "표면 export interpretation kst_date",
-                    "날짜 없음",
-                )
-            });
-            block
-        }
-    }
-}
-
 /// Why a cell of a session report body (`reports::read_body`, the `market_brief.v1` the store
 /// holds) is blank: a brief that continues or supersedes no earlier one names none; a fact whose
 /// value is not a list has no element count; a fact the store wrote without a value.
@@ -4572,15 +3894,14 @@ fn reason_report_body(body: &mut Value) {
     });
 }
 
-/// `ui.session_report.v1` of one brief: the capped body with its `ai` block,
-/// or `null` and the reason the body is refused (a defect only the body
+/// `ui.session_report.v1` of one brief: the capped body, or `null` and the reason the body is
+/// refused (a defect only the body
 /// shows). `Err` is a read that failed — contention, a vanished file — which
 /// is not a verdict on the brief: answered as temporary, never kept.
-pub fn report_body(entry: &ReportEntry, ai: &AiDate) -> Result<(Value, Vec<SourceFile>), String> {
+pub fn report_body(entry: &ReportEntry) -> Result<(Value, Vec<SourceFile>), String> {
     match reports::read_body(&entry.path, &entry.head) {
         Ok(mut body) => {
             reason_report_body(&mut body);
-            body["ai"] = report_ai(ai, &entry.head.session_date);
             Ok((body, vec![report_file(entry, SourceStatus::Ok, None)]))
         }
         Err(ReadError::Invalid(reason)) => Ok((

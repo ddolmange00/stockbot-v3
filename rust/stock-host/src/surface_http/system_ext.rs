@@ -1293,18 +1293,13 @@ fn sections_block(importer: &Importer) -> Value {
     let mut rows: Vec<Value> = Vec::new();
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for (name, health) in &index {
-        // A retired section (the KR display scan, `desk_projection::RETIRED`) is no section any
-        // more: no row, not counted — whatever health the export still stamps on it.
+        // A retired section (the KR display scan, the retired Python producers' seeds —
+        // `desk_projection::RETIRED`) is no section any more: no row, not counted — whatever
+        // health the export still stamps on it.
         if crate::legacy_import::desk_projection::is_retired(name) {
             continue;
         }
-        // A retired producer's section is never shown with the health its seed (or the
-        // legacy export) stamped (`desk_projection::RETIRED_PRODUCER`).
-        let health_code = if crate::legacy_import::desk_projection::is_frozen(name) {
-            Some(crate::legacy_import::desk_projection::RETIRED_PRODUCER.to_string())
-        } else {
-            health.as_str().map(str::to_string)
-        };
+        let health_code = health.as_str().map(str::to_string);
         *counts
             .entry(health_code.clone().unwrap_or_else(|| "UNKNOWN".to_string()))
             .or_default() += 1;
@@ -1347,12 +1342,10 @@ fn sections_block(importer: &Importer) -> Value {
         });
         rows.push(row);
     }
-    // Problems first (anything but LIVE), then LIVE, then the retired producers' frozen
-    // sections (no producer to fix), each by name — the order the page shows.
+    // Problems first (anything but LIVE), then LIVE, each by name — the order the page shows.
     rows.sort_by(|a, b| {
         let rank = |row: &Value| match row["health"].as_str() {
             Some("LIVE") => 1,
-            Some(crate::legacy_import::desk_projection::RETIRED_PRODUCER) => 2,
             _ => 0,
         };
         (rank(a), a["name"].as_str()).cmp(&(rank(b), b["name"].as_str()))

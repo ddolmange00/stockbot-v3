@@ -1706,6 +1706,10 @@ function Step-B-Quiet {
     $task = Get-TaskOrNull $TaskWatchdog.Path $TaskWatchdog.Name
     Assert ($null -ne $task) "task $($TaskWatchdog.Path)$($TaskWatchdog.Name) not found"
     Assert (Wait-TaskIdle $TaskWatchdog.Path $TaskWatchdog.Name 300) "the watchdog is still running after 5 minutes"
+    # Its state before this deploy (the first step b of this stamp), for an aborted run to put back (Restore-Quieted).
+    $wdBefore = (Get-DeployState).watchdog_state
+    if (-not $wdBefore) { $wdBefore = [string]$task.State; Set-DeployState 'watchdog_state' $wdBefore }
+    $script:QuietBefore['watchdog_state'] = [string]$wdBefore
     Invoke-Change "disable $($TaskWatchdog.Name)" {
         Disable-ScheduledTask -TaskPath $TaskWatchdog.Path -TaskName $TaskWatchdog.Name | Out-Null
     }
@@ -1717,7 +1721,9 @@ function Step-B-Quiet {
     # backup, the install and the first start - step i turns it on again. Its state before is what e archives.
     $ds = Get-TaskOrNull $TaskDeskSections.Path $TaskDeskSections.Name
     if ($ds) {
-        if (-not (Get-DeployState).desk_sections_state) { Set-DeployState 'desk_sections_state' ([string]$ds.State) }
+        $dsBefore = (Get-DeployState).desk_sections_state
+        if (-not $dsBefore) { $dsBefore = [string]$ds.State; Set-DeployState 'desk_sections_state' $dsBefore }
+        $script:QuietBefore['desk_sections_state'] = [string]$dsBefore
         Invoke-Change "disable $($TaskDeskSections.Name)" {
             Disable-ScheduledTask -TaskPath $TaskDeskSections.Path -TaskName $TaskDeskSections.Name | Out-Null
         }
@@ -1731,7 +1737,9 @@ function Step-B-Quiet {
     # bin\stock-surface.exe every minute, which f replaces: off the same way.
     $dc = Get-TaskOrNull $TaskDeskCollect.Path $TaskDeskCollect.Name
     if ($dc) {
-        if (-not (Get-DeployState).desk_collect_state) { Set-DeployState 'desk_collect_state' ([string]$dc.State) }
+        $dcBefore = (Get-DeployState).desk_collect_state
+        if (-not $dcBefore) { $dcBefore = [string]$dc.State; Set-DeployState 'desk_collect_state' $dcBefore }
+        $script:QuietBefore['desk_collect_state'] = [string]$dcBefore
         Invoke-Change "disable $($TaskDeskCollect.Name)" {
             Disable-ScheduledTask -TaskPath $TaskDeskCollect.Path -TaskName $TaskDeskCollect.Name | Out-Null
         }
@@ -1740,6 +1748,37 @@ function Step-B-Quiet {
             Assert ((Get-TaskOrNull $TaskDeskCollect.Path $TaskDeskCollect.Name).State -eq 'Disabled') 'desk_collect task is not Disabled'
         }
         Log "desk_collect disabled (was $($dc.State))"
+    }
+}
+
+# What step b turned off, as it was before (deploy-state.json keeps the same across -Step runs of one stamp; a -WhatIf
+# run writes none, so this run's own record comes first).
+$script:QuietBefore = @{}
+
+# An aborted run puts back the tasks step b turned off (FIX-1021 D1): 2026-10-21 03:11 an install aborted in step c
+# ("processes present") with the watchdog disabled, and when the stack died at 04:50 nothing restarted it. The
+# watchdog only recovers an unclean death and never starts a runner the operator stopped (stack-watchdog.ps1), so it
+# goes back on after an abort in any step but f and a rollback - there binaries may be half copied and it could start
+# the desk from them; that case is logged with what to re-enable. desk_sections / desk_collect go back the same way
+# (step f turns them on itself once its copy is done, so after f they are found on and left alone).
+function Restore-Quieted([string]$AbortedIn) {
+    $tasks = @(@{ Task = $TaskWatchdog; Key = 'watchdog_state' }, @{ Task = $TaskDeskSections; Key = 'desk_sections_state' },
+               @{ Task = $TaskDeskCollect; Key = 'desk_collect_state' })
+    $st = Get-DeployState
+    foreach ($d in $tasks) {
+        $before = if ($script:QuietBefore.ContainsKey($d.Key)) { [string]$script:QuietBefore[$d.Key] } else { [string]$st.($d.Key) }
+        if (-not $before -or $before -eq 'Disabled') { continue }
+        $task = Get-TaskOrNull $d.Task.Path $d.Task.Name
+        if (-not $task) { continue }
+        if (-not $WhatIfPreference -and [string]$task.State -ne 'Disabled') { continue }
+        if (@('f', 'rollback') -contains $AbortedIn) {
+            Log ("{0} stays Disabled (it was {1} before step b): aborted in step {2}, binaries may be half copied - after the fix or -Rollback: Enable-ScheduledTask -TaskPath '{3}' -TaskName '{0}'" -f $d.Task.Name, $before, $AbortedIn, $d.Task.Path)
+            continue
+        }
+        Invoke-Change "enable $($d.Task.Name) (it was $before before step b)" {
+            Enable-ScheduledTask -TaskPath $d.Task.Path -TaskName $d.Task.Name | Out-Null
+        }
+        if (-not $WhatIfPreference) { Log "$($d.Task.Name) enabled again (it was $before before step b)" }
     }
 }
 
@@ -3920,7 +3959,13 @@ try {
     exit 0
 } catch {
     Log "ABORTED in step ${current}: $($_.Exception.Message)"
-    Log 'Nothing was rolled back automatically. Resume with -Step <next>, or -Rollback.'
+    try { Restore-Quieted $current } catch { Log "WARNING the tasks step b turned off were not put back: $($_.Exception.Message)" }
+    # Before step f nothing is installed: the standalones step c stopped start again on the binaries they ran.
+    if (@('a', 'b', 'c', 'd', 'e') -contains $current) {
+        try { Resume-Standalones } catch { Log "WARNING standalones not restarted: $($_.Exception.Message)" }
+        $script:StandaloneResume = @()
+    }
+    Log 'Nothing else was rolled back automatically. Resume with -Step <next>, or -Rollback.'
     foreach ($child in $script:StandaloneResume) {
         Log "standalone $child stays stopped (binaries may be mid-install): after the fix or rollback run C:\stock\bin\register-collector-standalone.ps1 -Child $child -Run"
     }

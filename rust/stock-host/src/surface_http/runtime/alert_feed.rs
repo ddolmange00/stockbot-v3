@@ -123,12 +123,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::SystemTime;
 
 use chrono::{Days, NaiveDate, TimeZone};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 use stock_analysis::news_tone::{Tone, ToneCounts};
+
+use super::super::analysis::overview::disclosure_tone;
 use stock_analysis::screen_sources::NewsEntry;
 use stock_analysis::story_inputs::{NEWS_MAX_GAP_DAYS, NEWS_RECENT_DAYS};
 use stock_data::calendar::{local_datetime, market_tz};
@@ -407,6 +409,10 @@ struct Row {
     strategy: Option<String>,
     /// The runner's own words kept beside the sentence (shown as evidence, not as the line).
     detail: Option<String>,
+    /// A filing's 호재 · 악재 · 중립 (`GOOD` · `BAD` · `NEUTRAL`): the runner's disclosure kernel's
+    /// severity sign on it ([`super::super::analysis::overview::disclosure_tone`], the instrument
+    /// page's `tone`) — `FILING` · `ADVERSE_FILING` rows only (FIX-1021 B6 (b)).
+    tone: Option<&'static str>,
 }
 
 impl Row {
@@ -514,31 +520,64 @@ fn positions(conn: &Connection) -> rusqlite::Result<Positions> {
     rows.collect()
 }
 
-/// The tape links of `kind` whose id starts `prefix`, in runs that can hold a link at or after
-/// `since` (opened since, never sealed, or sealed since): `(item id, item_json, run account)`.
+/// One tape link [`tape_links`] found: its item id (the link id after `kind:`), run, link id and
+/// the run's account.
+struct TapeLink {
+    item_id: String,
+    run_id: String,
+    link_id: String,
+    account: String,
+}
+
+/// The tape links of `kind` whose id starts `prefix` (`link_id` = `kind:id`, the table's CHECK),
+/// in runs that can hold a link at or after `since` (opened since, never sealed, or sealed since).
+///
+/// Ids only, through the `(run_id, link_id)` index — one range per run (FIX-1021 B1): the
+/// former `kind = ? AND substr(link_id) = ?` read every link with its item (217 k links, 0.6 s
+/// and 53 k item documents a feed on 2026-10-21); this reads the ids in 0.06 s. A caller that
+/// needs an item reads it by key ([`tape_item`]) once its id passed the window.
 fn tape_links(
     conn: &Connection,
     kind: &str,
     prefix: &str,
     since: i64,
-) -> rusqlite::Result<Vec<(String, String, String)>> {
-    let mut stmt = conn.prepare(
-        "SELECT l.link_id, l.item_json, r.account_id FROM decision_tape_link l \
-         JOIN decision_run r ON r.run_id = l.run_id \
-         LEFT JOIN decision_tape_seal s ON s.run_id = l.run_id \
-         WHERE l.kind = ?1 AND substr(l.link_id, 1, length(?2)) = ?2 \
-           AND (r.opened_at_ns >= ?3 OR s.sealed_at_ns IS NULL OR s.sealed_at_ns >= ?3)",
-    )?;
+) -> rusqlite::Result<Vec<TapeLink>> {
+    let end = read::prefix_end(prefix);
+    let mut stmt = conn.prepare(&format!(
+        "SELECT r.run_id, l.link_id, r.account_id FROM decision_run r \
+         LEFT JOIN decision_tape_seal s ON s.run_id = r.run_id \
+         CROSS JOIN decision_tape_link l ON l.run_id = r.run_id AND l.link_id >= ?1{} \
+         WHERE substr(l.link_id, 1, length(?1)) = ?1 \
+           AND (r.opened_at_ns >= ?2 OR s.sealed_at_ns IS NULL OR s.sealed_at_ns >= ?2)",
+        if end.is_some() {
+            " AND l.link_id < ?3"
+        } else {
+            ""
+        }
+    ))?;
     let head = format!("{kind}:");
-    let rows = stmt.query_map(params![kind, prefix, since], |r| {
-        let link: String = r.get(0)?;
-        Ok((
-            link.strip_prefix(&head).unwrap_or(&link).to_string(),
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-        ))
-    })?;
-    rows.collect()
+    let pick = |r: &rusqlite::Row<'_>| {
+        let link_id: String = r.get(1)?;
+        Ok(TapeLink {
+            item_id: link_id.strip_prefix(&head).unwrap_or(&link_id).to_string(),
+            run_id: r.get(0)?,
+            link_id,
+            account: r.get(2)?,
+        })
+    };
+    match &end {
+        Some(end) => stmt.query_map(params![prefix, since, end], pick)?.collect(),
+        None => stmt.query_map(params![prefix, since], pick)?.collect(),
+    }
+}
+
+/// The item document of one tape link, by key.
+fn tape_item(conn: &Connection, link: &TapeLink) -> rusqlite::Result<String> {
+    conn.query_row(
+        "SELECT item_json FROM decision_tape_link WHERE run_id = ?1 AND link_id = ?2",
+        params![link.run_id, link.link_id],
+        |r| r.get(0),
+    )
 }
 
 /// One PM order of the market in the window.
@@ -780,6 +819,7 @@ fn runner_rows(
                     link: position_of(&order.account_id, lot)
                         .map_or(Link::Symbol, |(id, _)| Link::Position(id.clone())),
                     strategy: None,
+                    tone: None,
                     detail: None,
                 });
             }
@@ -832,6 +872,7 @@ fn runner_rows(
                     link: position_of(&order.account_id, lot)
                         .map_or(Link::Symbol, |(id, _)| Link::Position(id.clone())),
                     strategy: None,
+                    tone: None,
                     detail: None,
                 });
             }
@@ -841,15 +882,15 @@ fn runner_rows(
 
     // ② PM decisions with no order of their own (or before it): TP1 guard, break-even, adds,
     // adverse-filing actions.
-    for (item_id, item_json, account) in
-        tape_links(&tx, "ENTRY_PM_INTENT", "ENTRY_PM_INTENT:pm:", since)?
-    {
-        let Some((lot, cause, at)) = pm_id(&item_id) else {
+    for link in tape_links(&tx, "ENTRY_PM_INTENT", "ENTRY_PM_INTENT:pm:", since)? {
+        let Some((lot, cause, at)) = pm_id(&link.item_id) else {
             continue;
         };
         if at < since {
             continue;
         }
+        let item_json = tape_item(&tx, &link)?;
+        let (item_id, account) = (link.item_id.clone(), &link.account);
         // A record that does not read is a defect (G2-T3 L8) — the row still stands on its id.
         let item: Value = match serde_json::from_str(&item_json) {
             Ok(item) => item,
@@ -888,7 +929,7 @@ fn runner_rows(
             ),
             _ => continue,
         };
-        let found = position_of(&account, lot);
+        let found = position_of(account, lot);
         let Some((position_id, instrument_id)) = found else {
             out.defects.push(read::Defect {
                 table: "decision_tape_link",
@@ -917,6 +958,7 @@ fn runner_rows(
             source_id: item_id.clone(),
             link: Link::Position(position_id.clone()),
             strategy: None,
+            tone: None,
             detail: None,
         });
     }
@@ -959,6 +1001,7 @@ fn runner_rows(
                 source_id: format!("{action_id}#{revision}"),
                 link: Link::Symbol,
                 strategy: None,
+                tone: None,
                 detail: None,
             });
         }
@@ -983,7 +1026,7 @@ fn candidate_rows(
     let mut lookup = tx.prepare(
         "SELECT instrument_id, strategy_id FROM candidate_record WHERE candidate_id = ?1",
     )?;
-    for (item_id, _, _) in tape_links(
+    for TapeLink { item_id, .. } in tape_links(
         tx,
         "CANDIDATE_TRANSITION",
         "CANDIDATE_TRANSITION:entry-arm:",
@@ -1026,6 +1069,7 @@ fn candidate_rows(
             source_id: item_id.clone(),
             link: Link::Candidate(candidate.to_string()),
             strategy: Some(strategy),
+            tone: None,
             detail: None,
         });
     }
@@ -1064,6 +1108,7 @@ fn candidate_rows(
             source_id: candidate.clone(),
             link: Link::Candidate(candidate),
             strategy: Some(strategy),
+            tone: None,
             detail: None,
         });
     }
@@ -1183,6 +1228,7 @@ fn list_move_rows(
             source_id: format!("{}@{}", event.candidate_id, event.at_ns),
             link: Link::Candidate(event.candidate_id.clone()),
             strategy,
+            tone: None,
             detail: Some(format!("목록 {} → {}", event.from_list, event.to_list)),
         });
     }
@@ -1745,7 +1791,8 @@ fn filing_rows(
                at: i64,
                basis: &'static str,
                observed: i64,
-               text: String| Row {
+               text: String,
+               tone: Option<&'static str>| Row {
         kind,
         state: state.clone(),
         instrument_id: None,
@@ -1764,6 +1811,7 @@ fn filing_rows(
         source_id: state,
         link: Link::Symbol,
         strategy: None,
+        tone,
         detail: None,
     };
     let line = match market {
@@ -1790,6 +1838,7 @@ fn filing_rows(
                                 AT_FILING_LISTED,
                                 f.available_at_ns,
                                 format!("악재 공시 · {}", f.title),
+                                Some(disclosure_tone(&f.title).code()),
                             ));
                         }
                     } else if watched.contains(&f.symbol) {
@@ -1801,6 +1850,7 @@ fn filing_rows(
                             AT_FILING_LISTED,
                             f.available_at_ns,
                             format!("공시 · {}", f.title),
+                            Some(disclosure_tone(&f.title).code()),
                         ));
                     }
                 }
@@ -1857,6 +1907,7 @@ fn filing_rows(
                                                 AT_FILING_ACCEPTED,
                                                 f.first_seen_ns,
                                                 format!("악재 공시 · {}", f.text),
+                                                Some(disclosure_tone(&f.text).code()),
                                             ));
                                         }
                                     } else {
@@ -1868,6 +1919,7 @@ fn filing_rows(
                                             AT_FILING_ACCEPTED,
                                             f.first_seen_ns,
                                             format!("공시 · {}", f.text),
+                                            Some(disclosure_tone(&f.text).code()),
                                         ));
                                     }
                                 }
@@ -2158,6 +2210,7 @@ fn news_rows(
                 source_id: format!("{symbol}:{state}"),
                 link: Link::Symbol,
                 strategy: None,
+                tone: None,
                 detail: Some(format!(
                     "{window_from} ~ {window_to} 기사 제목을 정해 둔 말 사전으로 읽은 수(호재가 악재보다 많으면 호재) · 그다음 날 뉴스 수집 기준"
                 )),
@@ -2427,6 +2480,7 @@ fn earnings_rows(
                 source_id: format!("{symbol}@{date}"),
                 link: Link::Symbol,
                 strategy: None,
+                tone: None,
                 detail: None,
             });
         }
@@ -2649,6 +2703,7 @@ fn near_stop_rows(
                 source_id: format!("{position}#{kind}"),
                 link: Link::Position(position.clone()),
                 strategy: None,
+                tone: None,
                 detail: Some(format!(
                     "매수 1호가 {}{}",
                     match (&observed, observed_ns) {
@@ -2878,6 +2933,9 @@ fn row_json(row: &Row, market: &str, names: &NameIndex) -> Value {
     if let (Some(reason), Value::Object(map)) = (name_reason, &mut out) {
         map.insert("name_blank_reason".into(), Value::String(reason));
     }
+    if let (Some(tone), Value::Object(map)) = (tone, &mut out) {
+        map.insert("tone".into(), Value::String(tone.to_string()));
+    }
     let source = row.source;
     let observed = row.observed_ns;
     blank::reason_nulls(&mut out, |key| match key {
@@ -2922,101 +2980,20 @@ pub fn read(store: &Store, market: Option<&str>, now_us: i64) -> Answer {
     )
 }
 
-/// How long another reader (`ui.lists.v1`'s newest alert per symbol) may reuse a market's feed —
-/// one desk poll of the alert centre (15 s), and only while no store file moved ([`fingerprint`]).
-pub const RECENT_FOR: Duration = Duration::from_secs(15);
-
-/// Each store file the feed reads that a write moves, with its modification time and length: the
-/// deployments' `runtime.sqlite` · `execution.sqlite` (and their `-wal`), the shadow configs, the
-/// desk's mute and interest ledgers (and their `-wal`). The lake filing lists keep their own
-/// reads, per committed generation ([`held_at`]); the sell slots' bids are live and bounded by [`RECENT_FOR`].
-type Fingerprint = Vec<(PathBuf, Option<SystemTime>, u64)>;
-
-fn fingerprint(config: &RuntimeConfig, root: &Path) -> Fingerprint {
-    let mut files: Vec<PathBuf> = Vec::new();
-    for dir in &config.state_dirs {
-        for name in ["runtime.sqlite", "execution.sqlite"] {
-            files.push(dir.join(name));
-            files.push(dir.join(format!("{name}-wal")));
-        }
-    }
-    files.extend(config.shadow_configs.iter().cloned());
-    for db in [
-        super::super::alert_mute::DB_FILE,
-        super::super::interest_list::DB_FILE,
-    ] {
-        files.push(root.join(db));
-        files.push(root.join(format!("{db}-wal")));
-    }
-    files
-        .into_iter()
-        .map(|path| {
-            let meta = std::fs::metadata(&path).ok();
-            let modified = meta.as_ref().and_then(|m| m.modified().ok());
-            let len = meta.map_or(0, |m| m.len());
-            (path, modified, len)
-        })
-        .collect()
-}
-
-/// One kept feed ([`feed_recent`]).
-struct Recent {
-    at: Instant,
-    print: Fingerprint,
-    data: Value,
-    files: Vec<SourceFile>,
-}
-
-/// (repository root, market, state directories) → the newest feed built for another reader.
-type RecentFeeds = HashMap<(PathBuf, String, Vec<PathBuf>), Recent>;
-
-fn recent_feeds() -> &'static Mutex<RecentFeeds> {
-    static FEEDS: OnceLock<Mutex<RecentFeeds>> = OnceLock::new();
-    FEEDS.get_or_init(Mutex::default)
-}
-
-/// [`feed`] for a reader that only needs it as of the last poll (`ui.lists.v1`): the market's feed
-/// built at most [`RECENT_FOR`] ago over the same store files ([`fingerprint`]) is reused, else it
-/// is built and kept. The alert centre's own route always builds afresh (a mute shows at once).
-pub fn feed_recent(
-    config: &RuntimeConfig,
-    names: &NameIndex,
-    root: &Path,
-    market: Option<&str>,
-    now_us: i64,
-) -> Answer {
-    let code = check_market(market)?;
-    let key = (
-        root.to_path_buf(),
-        code.to_string(),
-        config.state_dirs.clone(),
-    );
-    let print = fingerprint(config, root);
+/// The feed of `market` as the alert centre last served it, for another reader (`ui.lists.v1`'s
+/// newest alert per symbol): the kept `ui.alert_feed.v1` answer of `?market=` alone
+/// ([`crate::surface_http::read_cache`] — current to its runner markers, at most its `max_age`
+/// old), else built now. Its data only (the reader states its own sources).
+pub fn feed_as_served(store: &Store, market: &str, now_us: i64) -> Answer {
+    let key = (ALERT_FEED, vec![("market".to_string(), market.to_string())]);
+    if let Some(kept) = store.runtime_answers().peek(&key)
+        && let Ok(published) = kept.as_ref()
+        && let Ok(mut envelope) = serde_json::from_slice::<Value>(&published.body)
+        && envelope["data"].is_object()
     {
-        let held = recent_feeds()
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(kept) = held.get(&key)
-            && kept.at.elapsed() < RECENT_FOR
-            && kept.print == print
-        {
-            return Ok((kept.data.clone(), kept.files.clone()));
-        }
+        return Ok((envelope["data"].take(), Vec::new()));
     }
-    let (data, files) = feed(config, names, root, market, now_us)?;
-    recent_feeds()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .insert(
-            key,
-            Recent {
-                at: Instant::now(),
-                print,
-                data: data.clone(),
-                files: files.clone(),
-            },
-        );
-    Ok((data, files))
+    read(store, Some(market), now_us)
 }
 
 /// [`read`] over the deployments `config`, the name index and the repository `root` the
@@ -3128,6 +3105,7 @@ pub fn feed(
                 source_id: format!("{candidate}#{revision}"),
                 link: Link::Candidate(candidate),
                 strategy: None,
+                tone: None,
                 detail: Some(detail),
             });
         }
@@ -3355,6 +3333,7 @@ mod tests {
             source_id: state.to_string(),
             link: Link::Symbol,
             strategy: None,
+            tone: None,
             detail: None,
         }
     }

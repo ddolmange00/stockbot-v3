@@ -971,6 +971,23 @@ pub fn live_book_for(
         }
         None => None,
     };
+    // Each live fill's candidate (FIX-1021 B4): its order's intent in the deployment's runner
+    // records.
+    let fill_candidates = match (&exec_conn, &book, home) {
+        (Some(exec), Some(book), Some(index)) => {
+            match read::open_checked(
+                &read.deployments[index].state_dir,
+                read::RUNTIME_DB,
+                RUNTIME_SCHEMA_VERSION,
+            )
+            .1
+            {
+                Some(runtime) => read::fill_candidates(&runtime, exec, &book.fills),
+                None => read::FillCandidates::new(),
+            }
+        }
+        _ => read::FillCandidates::new(),
+    };
 
     // The live execd's status file (the backup-stop outcomes).
     let status = live_file(config);
@@ -1251,7 +1268,7 @@ pub fn live_book_for(
                 Value::Array(
                     book.fills
                         .iter()
-                        .map(|fill| fill_row(fill, &read.instruments, names))
+                        .map(|fill| fill_row(fill, &read.instruments, names, &fill_candidates))
                         .collect(),
                 ),
             );

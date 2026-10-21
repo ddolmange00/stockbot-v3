@@ -23,7 +23,7 @@ use stock_host::legacy_import::ledger;
 use stock_host::legacy_import::py::{kst_date, parse_iso_text, rfc3339_micros};
 use stock_host::legacy_import::reports::{self, ReadError};
 use stock_host::legacy_import::{Importer, SourceId};
-use stock_host::surface_http::briefing::{self, AiDate, NameIndex, View};
+use stock_host::surface_http::briefing::{self, NameIndex, View};
 use stock_host::surface_http::envelope::SourceFile;
 use stock_host::surface_http::hub::Hub;
 use stock_host::surface_http::materializer::{Materializer, ProcessFacts, now_us};
@@ -57,8 +57,6 @@ struct Built {
     top5: ModelOutput,
     full: ModelOutput,
     index: ModelOutput,
-    /// What a report body's `ai` block is judged against this tick.
-    ai: AiDate,
 }
 
 /// The runner's KR interest the calendar shows earnings for: every symbol of the fixture's
@@ -87,7 +85,6 @@ fn build(importer: &Importer, now: i64) -> Built {
         top5: briefing::candidates(&view, Some(briefing::TOP_CANDIDATES)),
         full: briefing::candidates(&view, None),
         index: briefing::report_index(&view),
-        ai: briefing::ai_date(&view),
     }
 }
 
@@ -191,9 +188,8 @@ fn re_evaluated_freshness_and_expiry_at_both_clocks() {
         // it never reads `fresh` beside `STALE`. The fixture's section is STALE at both clocks.
         assert_eq!(flow["sector_flows"]["state"]["health"], "STALE", "{tag}");
         assert_eq!(flow["sector_flows"]["freshness"], "stale", "{tag}");
-        // The KR sector RS is a retired producer: no freshness is re-evaluated
-        // for rows that are not shown.
-        assert_eq!(flow["kr_rs"]["freshness"], Value::Null, "{tag}");
+        // The retired scan's KR sector RS is no block any more (FIX-1021 B6).
+        assert!(flow.get("kr_rs").is_none(), "{tag}");
     }
 }
 
@@ -204,18 +200,16 @@ fn automation_counts_match_the_python_readers() {
     let importer = imported_at(&repo, now_a());
     let built = build(&importer, now_a());
     let kr = &built.automation.data["markets"]["KR"];
-    // The KR holdings and lanes were the retired Python runner's export
-    // (frozen `positions`/`auto`): unknown with the reason, never the seed's
-    // counts (the runner's own summary is `ui.runtime_auto.v1`).
+    // The KR holdings and lanes were the retired Python runner's export (`positions`/`auto`):
+    // no cells at all (FIX-1021 B6) — the runner's own summary is `ui.runtime_auto.v1`.
     for key in [
         "holding_count",
         "waiting_count",
         "lane_counts",
         "lane_status",
     ] {
-        assert_eq!(kr[key], Value::Null, "{key}");
+        assert!(kr.get(key).is_none(), "{key}");
     }
-    assert!(reason(kr).contains("생산자 퇴역"), "{}", reason(kr));
     assert_eq!(kr["as_of_basis"], "EXPORT_CUTOFF");
     assert_eq!(kr["as_of"], "2026-09-23T03:00:00.250000Z");
     let partitions = &expected["partitions"];
@@ -444,7 +438,7 @@ fn briefing_models_match_their_goldens() {
     model_golden("candidates_full_now_b", &later.full);
     let catalog = importer.sources.market_briefs.outcome.loaded().unwrap();
     let latest = catalog.find("2026-09-23", "INTRADAY", None).unwrap();
-    let (body, files) = briefing::report_body(latest, &built.ai).unwrap();
+    let (body, files) = briefing::report_body(latest).unwrap();
     reasoned("session report", &body);
     golden(
         "session_report_intraday_latest",
@@ -467,7 +461,7 @@ fn briefing_models_match_their_goldens() {
 // ------------------------------------------------------------ §15 rules
 
 #[test]
-fn briefing_header_and_the_session_summary_date_rule() {
+fn briefing_header_reports_and_external() {
     let repo = LegacyRepo::full("s1-summary");
     let built = build(&imported_at(&repo, now_a()), now_a());
     let data = &built.briefing.data;
@@ -484,8 +478,8 @@ fn briefing_header_and_the_session_summary_date_rule() {
         .map(|row| row["section"].as_str().unwrap())
         .collect();
     assert_eq!(stale, ["sector_flow"]);
-    assert_eq!(data["session_summary"]["status"], "LIVE");
-    assert_eq!(data["session_summary"]["ai"]["model"], "gemma3:12b");
+    // The retired interpretation brief's session summary went with its section (FIX-1021 B6).
+    assert!(data.get("session_summary").is_none());
     assert_eq!(data["gap_forecast"]["state"]["health"], "UNSUPPORTED");
     assert_eq!(data["gap_forecast"]["authority"], "OBSERVE_ONLY");
     assert_eq!(data["reports"]["status"], "VALID");
@@ -507,38 +501,10 @@ fn briefing_header_and_the_session_summary_date_rule() {
             .is_none()
     );
     assert_eq!(external["position_consensus"]["registered_count"], 2);
-    let signals = &external["context_signals"];
-    assert_eq!(
-        signals["row_count"], 8,
-        "the row without a score is not counted"
-    );
-    let top: Vec<&str> = signals["top"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|row| row["symbol"].as_str().unwrap())
-        .collect();
-    // |score - 50| descending, ties in producer order: 293490 (28.5), 000100 (30.5)…
-    assert_eq!(
-        top,
-        ["000100", "293490", "005930", "AAPL", "000660", "999999"]
-    );
-    assert_eq!(signals["top"][5]["name"], Value::Null);
-    assert!(reason(&signals["top"][5]).contains("999999"));
-
-    // The interpretation was made for an earlier session: STALE (D1).
-    repo.edit_snapshot(|document| document["interpretation"]["kst_date"] = json!("2026-09-21"));
-    let built = build(&imported_at(&repo, now_a()), now_a());
-    let summary = &built.briefing.data["session_summary"];
-    assert_eq!(summary["status"], "STALE");
-    assert!(reason(summary).contains("해석 기준일 2026-09-21 < 브리핑 세션 2026-09-22"));
-    // No thesis at all: MISSING.
-    repo.edit_snapshot(|document| {
-        document["interpretation"]["market_thesis"] = Value::Null;
-        document["interpretation"]["us_impact_on_kr"] = Value::Null;
-    });
-    let built = build(&imported_at(&repo, now_a()), now_a());
-    assert_eq!(built.briefing.data["session_summary"]["status"], "MISSING");
+    // The retired export's context signals and the interpretation's product summary went with
+    // their sections, though the legacy export still carries them (FIX-1021 B6).
+    assert!(external.get("context_signals").is_none());
+    assert!(external.get("products_ai").is_none());
 }
 
 /// The retired Python display scans are no source (③, lead 6e 2026-10-14):
@@ -568,16 +534,15 @@ fn the_event_radar_top5_and_source_based_interpretation() {
     let data = &built.events.data;
     assert_eq!(data["today_kst"], "2026-09-23");
     // The watchlist disclosures were the retired Python collector's: none of
-    // its rows is an event here, and its source state says why.
+    // its rows is an event here, and it is no source any more (FIX-1021 B6).
     assert_eq!(data["top5"], json!(["FIGURE:p-high", "FIGURE:p-medium"]));
     let items = data["items"].as_array().unwrap();
     assert!(
         items.iter().all(|item| item["type"] != "DISCLOSURE"),
         "a retired producer's disclosure is listed"
     );
-    let source = &data["sources"]["watchlist_disclosures"];
-    assert_eq!(source["health"], "RETIRED_PRODUCER");
-    assert!(reason(source).contains("관심종목 공시 수집 생산자 퇴역"));
+    assert!(data["sources"].get("watchlist_disclosures").is_none());
+    assert!(data.get("ai_notes").is_none());
     let item = |id: &str| items.iter().find(|item| item["id"] == id).unwrap();
     // Newest first by instant (§15 review): `at`, else `seen_at`, else the
     // KST midnight of `date` — not by the text of mixed times and dates.
@@ -705,7 +670,7 @@ fn the_event_radar_top5_and_source_based_interpretation() {
             .unwrap()
             .contains("확인 창(+30분)을 커버하는 봉 없음")
     );
-    // News: the title-based AI memo is `ai_note`, never the 4-step interpretation (D3).
+    // News: no AI title memo (the retired interpretation brief's, FIX-1021 B6).
     let kr_news = items
         .iter()
         .find(|item| {
@@ -715,8 +680,7 @@ fn the_event_radar_top5_and_source_based_interpretation() {
         })
         .unwrap();
     assert_eq!(kr_news["interpretation"], Value::Null);
-    assert_eq!(kr_news["ai_note"]["text"], "외국인 수급 개선 신호");
-    assert_eq!(kr_news["ai_note"]["basis"], "TITLE_ONLY");
+    assert!(kr_news.get("ai_note").is_none());
     let us_news: Vec<&Value> = items
         .iter()
         .filter(|item| item["type"] == "NEWS" && item["market"] == "US")
@@ -726,7 +690,7 @@ fn the_event_radar_top5_and_source_based_interpretation() {
         .iter()
         .find(|item| item["title"] == "Fed holds rates, signals patience")
         .unwrap();
-    assert_eq!(fed["ai_note"]["kr_impact"], "원화 강세 요인");
+    assert!(fed.get("ai_note").is_none());
     assert_eq!(
         fed["provider_text"],
         "The Federal Reserve left rates unchanged."
@@ -884,14 +848,8 @@ fn sector_flow_keeps_the_axes_apart_and_says_what_is_missing() {
     let repo = LegacyRepo::full("s1-sector");
     let built = build(&imported_at(&repo, now_a()), now_a());
     let data = &built.sector_flow.data;
-    // The KR sector RS was the retired Python scan's: no rows, the reason.
-    assert_eq!(data["kr_rs"]["sectors"], Value::Null);
-    assert_eq!(data["kr_rs"]["asof"], Value::Null);
-    assert_eq!(
-        data["kr_rs"]["blank_reason"],
-        briefing::KR_SECTOR_RS_RETIRED
-    );
-    assert_eq!(data["kr_rs"]["state"]["health"], "RETIRED_PRODUCER");
+    // The retired scan's KR sector RS and flow analysis are no block (FIX-1021 B6).
+    assert!(data.get("kr_rs").is_none() && data.get("analysis").is_none());
     assert_eq!(data["flows"]["as_of_session"], "2026-09-22");
     assert_eq!(data["flows"]["boards"].as_array().unwrap().len(), 2);
     assert_eq!(data["flows"]["freshness"], "fresh");
@@ -903,13 +861,6 @@ fn sector_flow_keeps_the_axes_apart_and_says_what_is_missing() {
     assert_eq!(data["sector_flows"]["state"]["health"], "STALE");
     assert_eq!(data["sector_flows"]["state"]["blank_reason"], Value::Null);
     assert_eq!(data["sector_flows"]["source_unit"], "KIS_TR_PBMN");
-    assert_eq!(data["analysis"]["state"]["status"], "SOURCE_DATE_MISMATCH");
-    assert!(
-        reason(&data["analysis"]["state"])
-            .contains("섹터 가격은 2026-09-22, 투자자 수급은 2026-09-19")
-    );
-    let analysis = data["analysis"].as_object().unwrap();
-    assert!(!analysis.contains_key("headline") && !analysis.contains_key("highlights"));
     assert_eq!(
         data["us_sectors"]["live"]["rows"].as_array().unwrap().len(),
         2
@@ -926,10 +877,8 @@ fn every_block_is_honest_when_the_export_is_missing() {
     for state in [
         &built.briefing.data["header"]["state"],
         &built.briefing.data["gap_forecast"]["state"],
-        &built.briefing.data["external"]["context_signals"]["state"],
-        &built.sector_flow.data["kr_rs"]["state"],
         &built.calendar.data["sources"]["us"]["state"],
-        &built.events.data["sources"]["watchlist_disclosures"],
+        &built.events.data["sources"]["kr_market_news"],
     ] {
         assert_eq!(state["health"], Value::Null);
         assert_eq!(state["blank_reason"], export_reason);
@@ -938,13 +887,10 @@ fn every_block_is_honest_when_the_export_is_missing() {
     assert_eq!(built.events.data["items"], json!([]));
     assert_eq!(built.events.data["top5"], json!([]));
     let kr = &built.automation.data["markets"]["KR"];
-    assert_eq!(kr["holding_count"], Value::Null, "unknown is not 0");
-    assert_eq!(kr["waiting_count"], Value::Null);
-    assert_eq!(kr["lane_counts"], Value::Null);
+    // The retired Python runner's KR holdings, waiting entries and lanes are no cells.
+    assert!(kr.get("holding_count").is_none() && kr.get("lane_counts").is_none());
     assert_eq!(kr["as_of"], Value::Null);
     assert_eq!(kr["as_of_basis"], Value::Null);
-    // No export, no AI commentary date: a report's `ai` is unknown, with the reason.
-    assert_eq!(built.ai, AiDate::Unknown(export_reason.to_string()));
     assert_eq!(
         kr["today_fill_count"], 0,
         "a missing partition is 0 by the producer's rule"
@@ -1012,44 +958,11 @@ fn report_bodies_are_capped_and_pages_read_the_rest() {
     let catalog = importer.sources.market_briefs.outcome.loaded().unwrap();
     let latest = catalog.find("2026-09-23", "INTRADAY", None).unwrap();
     assert_eq!(latest.head.sequence, 2);
-    let today = AiDate::Known("2026-09-23".to_string());
-    let (body, files) = briefing::report_body(latest, &today).unwrap();
+    let (body, files) = briefing::report_body(latest).unwrap();
     assert_eq!(files[0].status.code(), "OK");
-    // §15 review: whether the AI commentary belongs beside this report is the
-    // server's comparison of the two producer dates (D1).
-    assert_eq!(
-        body["ai"],
-        json!({"available": true, "kst_date": "2026-09-23", "blank_reason": null})
-    );
-    let yesterday = catalog.find("2026-09-22", "POSTMARKET", None).unwrap();
-    let (earlier, _) = briefing::report_body(yesterday, &today).unwrap();
-    assert_eq!(
-        earlier["ai"],
-        json!({
-            "available": false,
-            "kst_date": "2026-09-23",
-            "blank_reason": "해석 브리핑은 2026-09-23 것 — 이 리포트 날짜의 해설 이력 없음",
-        })
-    );
-    let unknown =
-        AiDate::Unknown("해석 브리핑에 kst_date 없음 — 리포트 날짜와 비교 불가".to_string());
-    let (undated, _) = briefing::report_body(latest, &unknown).unwrap();
-    let undated_ai = &undated["ai"];
-    assert_eq!(undated_ai["available"], Value::Null);
-    assert_eq!(undated_ai["kst_date"], Value::Null);
-    assert_eq!(
-        undated_ai["blank_reason"],
-        "해석 브리핑에 kst_date 없음 — 리포트 날짜와 비교 불가"
-    );
-    // SB-52: each blank cell carries the same cause beside it.
-    for key in ["available_blank_reason", "kst_date_blank_reason"] {
-        assert_eq!(undated_ai[key]["code"], "UNJUDGEABLE", "{key}");
-        assert_eq!(
-            undated_ai[key]["text"],
-            "해석 브리핑에 kst_date 없음 — 리포트 날짜와 비교 불가"
-        );
-    }
-    reasoned("session report (undated ai)", &undated);
+    // No `ai` block: the retired interpretation brief was its only source (FIX-1021 B6).
+    assert!(body.get("ai").is_none());
+    reasoned("session report", &body);
     let events = &body["sections"][1]["facts"][0];
     assert_eq!(events["label"], "scenario_transition_events");
     assert_eq!(events["total_count"], 120);
@@ -1074,7 +987,7 @@ fn report_bodies_are_capped_and_pages_read_the_rest() {
     // The body-only defect: listed by the index, refused as a body — and a
     // facts page of it gives no values (§15 review: the page runs the body checks).
     let undeclared = catalog.find("2026-09-23", "PREMARKET", Some(2)).unwrap();
-    let (body, files) = briefing::report_body(undeclared, &today).unwrap();
+    let (body, files) = briefing::report_body(undeclared).unwrap();
     assert_eq!(body, Value::Null);
     assert_eq!(files[0].status.code(), "UNREADABLE");
     let refusal = "corrupt market brief: fact references an undeclared source snapshot";
@@ -1094,7 +1007,7 @@ fn report_bodies_are_capped_and_pages_read_the_rest() {
     let gone = latest.path.clone();
     let kept = std::fs::read(&gone).unwrap();
     std::fs::remove_file(&gone).unwrap();
-    let failed = briefing::report_body(latest, &today).unwrap_err();
+    let failed = briefing::report_body(latest).unwrap_err();
     assert!(failed.starts_with(reports::TRANSIENT_REASON), "{failed}");
     std::fs::write(&gone, kept).unwrap();
     let index = build(&importer, now_a()).index;
@@ -1388,26 +1301,15 @@ fn the_importer_builds_the_latest_briefs_ahead_and_keeps_only_good_ones() {
     );
     assert_eq!(store.report_cache().len(), 2);
     let intraday = catalog.find("2026-09-23", "INTRADAY", None).unwrap();
-    let postmarket = catalog.find("2026-09-22", "POSTMARKET", None).unwrap();
-    let ai_of = |entry: &reports::ReportEntry| {
-        let published = store.cached_report(entry).unwrap();
-        let body: Value = serde_json::from_slice(&published.body).unwrap();
-        body["data"]["ai"]["available"].clone()
-    };
-    assert_eq!(ai_of(intraday), true);
-    assert_eq!(ai_of(postmarket), false);
+    let published = store.cached_report(intraday).unwrap();
+    let body: Value = serde_json::from_slice(&published.body).unwrap();
+    assert!(body["data"].is_object() && body["data"].get("ai").is_none());
     // A refused body is served (data null) but not kept.
     let refused = catalog.find("2026-09-23", "PREMARKET", None).unwrap();
     let served = store.report(refused).unwrap();
     let body: Value = serde_json::from_slice(&served.body).unwrap();
     assert_eq!(body["data"], Value::Null);
     assert!(store.cached_report(refused).is_none());
-    // The interpretation is re-dated: the kept bodies are judged again.
-    repo.edit_snapshot(|document| document["interpretation"]["kst_date"] = json!("2026-09-22"));
-    materializer.tick(now_a());
-    assert_eq!(*store.ai_date(), AiDate::Known("2026-09-22".to_string()));
-    assert_eq!(ai_of(intraday), false);
-    assert_eq!(ai_of(postmarket), true);
 }
 
 /// The event of `id` in one tick's event radar.

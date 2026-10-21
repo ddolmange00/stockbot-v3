@@ -904,6 +904,16 @@ fn kernel_tone(kernel: &Value) -> Option<stock_analysis::news_tone::Tone> {
     Some(stock_analysis::news_tone::Tone::of_severity(severity))
 }
 
+/// A filing's 호재 · 악재 · 중립 from its text (a DART title, an SEC `form:items` line): the
+/// kernel's reading ([`kernel_reading`]'s classification — 8-K item lists first) and its
+/// severity sign — the one rule the instrument page's disclosure `tone` and the alert centre's
+/// filing rows share (FIX-1021 B6 (b)).
+pub(crate) fn disclosure_tone(text: &str) -> stock_analysis::news_tone::Tone {
+    let reading = stock_strategy::disclosure::classify_8k(text)
+        .unwrap_or_else(|| stock_strategy::disclosure::classify(text));
+    stock_analysis::news_tone::Tone::of_severity(reading.severity)
+}
+
 /// The disclosures' 호재 · 악재 · 중립 counts over the news verdict's recent window (정민님 2026-10-19
 /// 변경 4: "공시 호재 2 · 악재 0 · 중립 1  뉴스 호재 4 · 악재 1 · 중립 6" on one line) — the days
 /// `news_activity` counts its recent headlines on (`recent_days` days through `window_end`), so the
@@ -1070,7 +1080,6 @@ fn disclosure_item(
             "document_status": row.get("document_status"),
             "blank_reason": interpretation_reasons.join(" · "),
         },
-        "ai_note": null,
         "provider_text": null,
         "reaction": null,
         "blank_reason": if reasons.is_empty() { Value::Null } else { json!(reasons.join(" · ")) },
@@ -1124,7 +1133,6 @@ fn disclosure_item(
                     "제목 · 서식 없는 공시 행 — 러너 공시 규칙이 읽을 것이 없어 호재 · 악재 · 중립 없음",
                 ),
             ),
-            ("ai_note", no_column.clone()),
             ("provider_text", no_column.clone()),
             ("reaction", no_column),
         ],
@@ -1443,7 +1451,6 @@ fn news_rows_joined<'r>(
                 "classification": null,
                 "symbols": [{"code": inst.symbol, "name": name, "market": inst.market}],
                 "interpretation": null,
-                "ai_note": null,
                 "provider_text": null,
                 "reaction": null,
                 "blank_reason": reasons.join(" · "),
@@ -1481,7 +1488,6 @@ fn news_rows_joined<'r>(
                         "기사 본문",
                         "미수집",
                     )),
-                    ("ai_note", no_column.clone()),
                     ("provider_text", no_column.clone()),
                     ("reaction", no_column),
                 ],

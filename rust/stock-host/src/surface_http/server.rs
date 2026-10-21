@@ -11,6 +11,7 @@
 //! | `GET /api/v1/sector-flow` | `ui.sector_flow.v1` |
 //! | `GET /api/v1/market-context` | `ui.market_context.v1` |
 //! | `GET /api/v1/macro-panel` | `ui.macro_panel.v1` — the briefing's macro panel: rates and the Treasury curve, USD/KRW and the Fed H.10 dollar and currencies, VIX · VKOSPI · the K200 put/call ratio, WTI · Brent, QQQ and the sector SPDRs, the KR industry indexes; each cell value, change, twenty-point line, source, as-of, cadence and age, the items with no allowed source listed in `omitted` — materialized each tick from the market-context reader, the atlas tree's D1 closes and the map sweep, `/ws/v1` topic `macro_panel` ([`super::macro_panel`], DESK-1018 C5) |
+//! | `GET /api/v1/calendar/reading?id=` | `ui.calendar_reading.v1` — one calendar row's release reading, which the list leaves out (`has_release_reading`; [`super::calendar_lists::compact`], FIX-1021 B8); unknown id `404` |
 //! | `GET /api/v1/calendar[?lists=HELD,INTEREST,…]` | `ui.calendar.v1` — with `lists=` the published calendar narrowed to those lists as its own snapshot ([`super::calendar_lists`], DESK-1018 C9; malformed `422`, unreadable `503`) |
 //! | `GET /api/v1/market-session` | `ui.market_session.v1` — both markets' session from the boot calendars, computed on request ([`super::market_session`]) |
 //! | `GET /api/v1/events` | `ui.event_radar.v1` |
@@ -30,7 +31,6 @@
 //! | `GET /api/v1/scenario?market=KR\|US&instrument=` | `ui.scenario_request.v1` (plan/UI.md §17.1 — the runner's S04 rule over the lake's completed daily bars, computed on request, read only; [`super::scenario`]) |
 //! | `GET /api/v1/instrument/outlook?market=&symbol=` · `POST /api/v1/instrument/outlook/summary` | `ui.instrument_outlook.v1` (plan/UI.md §19.2 — the runner's own rules over the same lake bars as one fact bundle; the POST queues one explanation row; [`super::outlook`]) |
 //! | `GET /api/v1/instrument/plan?market=&symbol=` | `ui.symbol_plan.v1` (plan/STR.md STR-24 — the conditional plan: what the runner's S04 rule waits for, where, on what evidence, stop and ladder, in template sentences; read only; [`super::symbol_plan`]) |
-//! | `GET /api/v1/watchlist` | `ui.watchlist.v1` |
 //! | `GET /api/v1/screener` | `ui.screener.v1` |
 //! | `GET /api/v1/setups?market=KR\|US[&setup=&timing=&archetype=&bucket=]` | `ui.setup_screen.v1` — the latest knowable `scan_setup` run as one row per fired pair, server facets, the runner's candidate on the pair, read on request ([`super::setup_screen`], STR-31 §6) |
 //! | `GET /api/v1/runtime/portfolio?market=KR\|US[&account=]` | `ui.runtime_portfolio.v1` (plan/UI.md §18), read on request; the market's Shadow account, or with `account=` that account (blank `422`, unknown `404`) |
@@ -164,6 +164,7 @@ pub fn router(state: AppState) -> Router {
             get(instrument_flow_intraday),
         )
         .route("/api/v1/calendar", get(calendar))
+        .route("/api/v1/calendar/reading", get(calendar_reading))
         .route("/api/v1/events", get(events))
         .route("/api/v1/automation/summary", get(automation))
         .route("/api/v1/candidates", get(candidates))
@@ -178,7 +179,6 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/runtime/position", get(runtime_position))
         .route("/api/v1/runtime/no-trade", get(runtime_no_trade))
         .route("/api/v1/discover", get(discover_model))
-        .route("/api/v1/watchlist", get(watchlist_model))
         .route("/api/v1/screener", get(screener_model))
         .route("/api/v1/setups", get(setup_screen_model))
         .route("/api/v1/runtime/portfolio", get(runtime_portfolio))
@@ -603,6 +603,46 @@ async fn candidates(
     respond(&state.store.model(model), &headers)
 }
 
+/// `ui.calendar_reading.v1` — one calendar row's release reading (`?id=` the row id), which the
+/// calendar list leaves out ([`super::calendar_lists::compact`], FIX-1021 B8): `{id,
+/// release_reading, release_reading_blank_reason?}` as the last calendar build read it; a row id
+/// the build had no reading for is `404`, a missing `id` `422`.
+async fn calendar_reading(
+    State(state): State<AppState>,
+    query: QueryPairs,
+    headers: HeaderMap,
+) -> Response {
+    let pairs = match query_pairs(query) {
+        Ok(pairs) => pairs,
+        Err(refusal) => return refusal.response(),
+    };
+    let Some(id) = last(&pairs, "id").filter(|id| !id.trim().is_empty()) else {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "INVALID_ID",
+            "id 는 달력 행 id(ui.calendar.v1 rows[].id)",
+        );
+    };
+    match state.store.calendar_reading(id) {
+        Some(data) => respond(
+            &Published::build(
+                super::calendar_lists::CALENDAR_READING,
+                &data,
+                &[],
+                now_us(),
+                String::new(),
+                Effort::Dynamic,
+            ),
+            &headers,
+        ),
+        None => json_error(
+            StatusCode::NOT_FOUND,
+            "CALENDAR_READING_NOT_FOUND",
+            "마지막 달력 빌드에 이 id 의 발표 해석 행이 없음",
+        ),
+    }
+}
+
 /// The market model a `?market=KR|US` request names (`422` otherwise).
 fn market_model(query: QueryPairs, pick: fn(&str) -> Option<Model>) -> Result<Model, Refusal> {
     let pairs = query_pairs(query)?;
@@ -688,10 +728,6 @@ async fn discover_model(
         Ok(model) => respond(&state.store.model(model), &headers),
         Err(refusal) => refusal.response(),
     }
-}
-
-async fn watchlist_model(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    respond(&state.store.model(Model::Watchlist), &headers)
 }
 
 async fn screener_model(State(state): State<AppState>, headers: HeaderMap) -> Response {
@@ -1126,94 +1162,43 @@ where
         Ok(pairs) => pairs,
         Err(refusal) => return refusal.response(),
     };
+    let key = (schema, runtime_key(&pairs));
     let store = Arc::clone(&state.store);
-    let task = super::blocking::reads()
-        .run(schema, move || {
-            let now = now_us();
-            read(&store, &pairs, now).map(|(data, files)| {
-                Published::build_kind(
-                    runtime::SOURCE_KIND,
-                    schema,
-                    &data,
-                    &files,
-                    now,
-                    String::new(),
-                    Effort::Dynamic,
-                )
-            })
+    let build = move || {
+        let now = now_us();
+        read(&store, &pairs, now).map(|(data, files)| {
+            Published::build_kind(
+                runtime::SOURCE_KIND,
+                schema,
+                &data,
+                &files,
+                now,
+                String::new(),
+                Effort::Dynamic,
+            )
         })
-        .await;
-    match task {
-        Ok(Ok(published)) => respond(&published, &headers),
-        Ok(Err(Refused::Invalid(code, message))) => {
-            json_error(StatusCode::UNPROCESSABLE_ENTITY, code, &message)
-        }
-        Ok(Err(Refused::NotFound(message))) => {
-            json_error(StatusCode::NOT_FOUND, "RUNTIME_NOT_FOUND", &message)
-        }
-        Ok(Err(Refused::Unavailable(message))) => {
-            let mut response = json_error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "RUNTIME_READ_RETRY",
-                &message,
-            );
-            response
-                .headers_mut()
-                .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
-            response
-        }
-        Err(denied) => denied.response(),
-    }
-}
-
-/// A runner read request: its schema and the query pairs, stably sorted by name (the order of one
-/// name's values, whose last one counts, is kept).
-type RuntimeKey = (&'static str, Vec<(String, String)>);
-
-/// The runner read requests computing now ([`runtime_read_shared`]).
-fn runtime_flights() -> &'static super::blocking::Flights<RuntimeKey, Result<Published, Refused>> {
-    static FLIGHTS: std::sync::LazyLock<
-        super::blocking::Flights<RuntimeKey, Result<Published, Refused>>,
-    > = std::sync::LazyLock::new(super::blocking::Flights::new);
-    &FLIGHTS
-}
-
-/// [`runtime_read_with`] where identical concurrent requests share one computation
-/// (`blocking::Pool::run_shared`) — `ui.lists.v1`, which every open desk polls: on 2026-10-19 24
-/// identical lists reads ran at once, 12–30 s each, and held every `reads` permit.
-async fn runtime_read_shared<F>(
-    state: AppState,
-    query: QueryPairs,
-    headers: HeaderMap,
-    schema: &'static str,
-    read: F,
-) -> Response
-where
-    F: FnOnce(&Store, &[(String, String)], i64) -> runtime::Answer + Send + 'static,
-{
-    let pairs = match query_pairs(query) {
-        Ok(pairs) => pairs,
-        Err(refusal) => return refusal.response(),
     };
-    let mut normalized = pairs.clone();
-    normalized.sort_by(|a, b| a.0.cmp(&b.0));
-    let store = Arc::clone(&state.store);
-    let task = super::blocking::reads()
-        .run_shared(runtime_flights(), (schema, normalized), schema, move || {
-            let now = now_us();
-            read(&store, &pairs, now).map(|(data, files)| {
-                Published::build_kind(
-                    runtime::SOURCE_KIND,
+    let task = match runtime_kept_for(schema) {
+        None => super::blocking::reads()
+            .run(schema, build)
+            .await
+            .map(Arc::new),
+        Some(freshness) => {
+            let probe = Arc::clone(&state.store);
+            let (answer, _) = Arc::clone(state.store.runtime_answers())
+                .get(
+                    super::blocking::reads(),
                     schema,
-                    &data,
-                    &files,
-                    now,
-                    String::new(),
-                    Effort::Dynamic,
+                    key,
+                    freshness,
+                    move || runtime_version(&probe),
+                    |answer| !matches!(answer, Err(Refused::Unavailable(_))),
+                    build,
                 )
-            })
-        })
-        .await;
+                .await;
+            answer
+        }
+    };
     match task.as_deref() {
         Ok(Ok(published)) => respond(published, &headers),
         Ok(Err(Refused::Invalid(code, message))) => {
@@ -1234,6 +1219,49 @@ where
             response
         }
         Err(denied) => denied.response(),
+    }
+}
+
+/// How long a runner read model is kept ([`super::read_cache`], FIX-1021 B1): an answer stands
+/// at least 5 s while the runner writes and at most 30 s whatever the markers say. `None` for
+/// the live account reads — they read the live execd's own book, a store the change markers do
+/// not follow — which compute on every request as before.
+fn runtime_kept_for(schema: &str) -> Option<super::read_cache::Freshness> {
+    match schema {
+        runtime::live::RUNTIME_LIVE_ACCOUNTS | runtime::live_book::RUNTIME_LIVE_BOOK => None,
+        _ => Some(super::read_cache::Freshness {
+            min_age: std::time::Duration::from_secs(5),
+            max_age: std::time::Duration::from_secs(30),
+        }),
+    }
+}
+
+/// The request key of a runner read: the query's names in order, the last value of a repeated
+/// name ([`last`]'s rule), so two spellings of one request share an answer.
+fn runtime_key(pairs: &[(String, String)]) -> Vec<(String, String)> {
+    let mut named: std::collections::BTreeMap<&str, &str> = std::collections::BTreeMap::new();
+    for (name, value) in pairs {
+        named.insert(name, value);
+    }
+    named
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect()
+}
+
+/// What a kept runner answer was computed over: the deployments' change markers
+/// ([`runtime::read::change_marks`]) and the owner's own ledgers — the alert mutes and the
+/// interest list (with their `-wal`), whose write is waited for, never answered stale.
+fn runtime_version(store: &Store) -> super::read_cache::Version {
+    let root = store.repo_root();
+    let mut owner = Vec::new();
+    for db in [super::alert_mute::DB_FILE, super::interest_list::DB_FILE] {
+        owner.extend(runtime::read::file_stamp(&root.join(db)));
+        owner.extend(runtime::read::file_stamp(&root.join(format!("{db}-wal"))));
+    }
+    super::read_cache::Version {
+        runner: runtime::read::change_marks(&store.runtime_config().state_dirs),
+        owner,
     }
 }
 
@@ -1516,7 +1544,7 @@ async fn lists_model(
     query: QueryPairs,
     headers: HeaderMap,
 ) -> Response {
-    runtime_read_shared(
+    runtime_read_with(
         state,
         query,
         headers,

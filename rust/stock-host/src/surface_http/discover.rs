@@ -1,11 +1,9 @@
 //! Stage-4 read models of the 시장 후보 page (`plan/UI.md` §17): the Rust
-//! runner's own candidates of one market, the core screen, the watchlist
-//! heads and the screener blocks.
+//! runner's own candidates of one market, the core screen and the screener blocks.
 //!
 //! | model | route | topic |
 //! |---|---|---|
 //! | `ui.discover.v1` | `/api/v1/discover?market=KR\|US` | `discover_kr` · `discover_us` |
-//! | `ui.watchlist.v1` | `/api/v1/watchlist` | `watchlist` |
 //! | `ui.screener.v1` | `/api/v1/screener` | `screener` |
 //!
 //! Every block says which source it came from:
@@ -23,8 +21,9 @@
 //!   newest head partition's `CURRENT` changes) — and the latest tag-edge
 //!   verdict report of each market (a file read whole and closed at once when
 //!   its length or mtime changes).
-//! * `LEGACY_IMPORT` — only the watchlist's retired heads (`watchlist`,
-//!   `watchlist_news`, `watchlist_disclosures` sections).
+//!
+//! `ui.watchlist.v1` — the retired Python watchlist's heads — went with its sections
+//! (FIX-1021 B6): the owner's interest list is `ui.interest_list.v1`.
 //!
 //! The retired Python display scans (KR: the `candidates` / `intake_funnel`
 //! sections, frozen 2026-10-03; US: STR-25 S4) are no source of these models
@@ -50,16 +49,10 @@ use crate::legacy_import::{FileMeta, SourceStatus};
 
 /// `ui.discover.v1`.
 pub const DISCOVER: &str = "ui.discover.v1";
-/// `ui.watchlist.v1`.
-pub const WATCHLIST: &str = "ui.watchlist.v1";
 /// `ui.screener.v1`.
 pub const SCREENER: &str = "ui.screener.v1";
-/// `source.kind` of `ui.watchlist.v1`: the retired watchlist's heads beside the runner's facts.
-pub const JOINED_KIND: &str = "LEGACY_IMPORT+RUNTIME";
 /// D4 core rows (the Python reader's `DEFAULT_DISPLAY_ROWS`).
 pub const CORE_ROWS: usize = 20;
-/// Watchlist news and disclosures per row (the detail pane's three).
-pub const WATCH_ITEMS: usize = 3;
 /// Factor-screen rows of the screener tab (the producer's `top_n` caps it).
 pub const FACTOR_ROWS: usize = 50;
 /// Significant tag rows of the screener tab.
@@ -721,79 +714,6 @@ pub fn discover(
     ModelOutput {
         data: Value::Object(data),
         files: out_files,
-        volatile: &[],
-    }
-}
-
-// ── ui.watchlist.v1 ─────────────────────────────────────────────────────────
-
-/// Why `ui.watchlist.v1` has no rows: the list was the retired Python
-/// runner's (`data/state/watchlist.json`, written only by the legacy
-/// dashboard and runner intake; untouched since 2026-09-25) and only its
-/// 2026-10-03 seed is left in the desk store. No Rust producer keeps a
-/// watchlist; the runner's own candidates are the 시장 후보 tab's runner block.
-pub const WATCHLIST_RETIRED: &str = "관심종목 목록 생산자(구 Python 러너·대시보드) 퇴역 — 2026-10-03 동결본만 남아 현재 목록이 아님, Rust 쪽 관심종목 원천 없음. 러너가 지금 보는 후보는 시장 후보 탭의 러너 블록";
-
-/// `ui.watchlist.v1` — the list is retired ([`WATCHLIST_RETIRED`]): `rows`
-/// and `counts` are `null`, the section states say why. The news and
-/// disclosure heads stay (their states name their own sources).
-pub fn watchlist(view: &View<'_>, read: &RuntimeRead) -> ModelOutput {
-    let ctx = view.context();
-    let (_, state) = view.state("watchlist");
-    let (news_section, news_state) = view.state("watchlist_news");
-    let (_, disclosure_state) = view.state("watchlist_disclosures");
-    let mut news_reasons = Reasons::default();
-    let mut news_head = json!({
-        "state": news_state,
-        "generated_at": time(news_section.and_then(|s| s.get("generated_at_utc")), "generated_at_utc", &mut news_reasons),
-        "source": news_section.and_then(|s| s.get("source")),
-        "failed_symbols": news_section.and_then(|s| s.counts.get("failed_symbols").copied()),
-        "blank_reason": news_reasons.value(),
-    });
-    let news_present = news_section.is_some();
-    blank::reason_nulls(&mut news_head, |key| {
-        if news_present {
-            blank::unjudgeable(
-                format!("export 의 watchlist_news 구획에 {key} 칸 없음"),
-                "표면 export watchlist_news",
-                "칸 없음",
-            )
-        } else {
-            blank::unjudgeable(
-                "export 에 watchlist_news 구획 없음 — 이유는 state.blank_reason",
-                "표면 export watchlist_news",
-                "구획 없음",
-            )
-        }
-    });
-    let mut data = Map::new();
-    data.insert("state".into(), state);
-    data.insert("news".into(), news_head);
-    data.insert("disclosures".into(), json!({"state": disclosure_state}));
-    data.insert("counts".into(), Value::Null);
-    data.insert("counts_blank_reason".into(), json!(WATCHLIST_RETIRED));
-    data.insert("rows".into(), Value::Null);
-    data.insert("rows_blank_reason".into(), json!(WATCHLIST_RETIRED));
-    data.insert(
-        "runner_join_blank_reason".into(),
-        runtime::candidate_blank(read).map_or(Value::Null, Value::String),
-    );
-    data.insert(
-        "gaps".into(),
-        json!([
-            gap("rows", WATCHLIST_RETIRED),
-            gap(
-                "classification_change",
-                "분류 변경·삭제 — Rust 쓰기 경로 없음: §22 운영 명령은 제동·해제뿐이고, 관심종목 쓰기(set_classification·remove_registration)는 legacy Python(구 대시보드·러너 intake)에만 있음",
-            ),
-        ]),
-    );
-    let mut files = vec![super::models::surface_file(ctx)];
-    files.extend(super::models::symbol_files(view.importer()));
-    files.extend(read.files());
-    ModelOutput {
-        data: Value::Object(data),
-        files,
         volatile: &[],
     }
 }
