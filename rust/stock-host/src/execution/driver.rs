@@ -193,8 +193,7 @@ use stock_domain::numeric::Money;
 use stock_execution::{FillAllocator, OrderEvent, OrderIntent, OrderRecord};
 
 use super::kis_venue::{
-    KisPaperVenue, PaperPreflight, PaperVenueStatus, SealedAverage, UnknownVerdict,
-    WorkingVerdict,
+    KisPaperVenue, PaperPreflight, PaperVenueStatus, SealedAverage, UnknownVerdict, WorkingVerdict,
 };
 use super::market_feed::{FeedAdvance, FeedError, ShadowMarketFeed};
 use super::toss_venue::{

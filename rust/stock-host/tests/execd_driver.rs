@@ -6212,7 +6212,10 @@ mod paper_audit {
         let (mut rig, io, mut driver) = sealed_without_average("0000032641", "paper-held");
         let booked = paper_lot_events(&rig);
         let report = rig.tick(&mut driver, sec(25));
-        assert_eq!(report.paper[0].sealed_priced, 0, "no balance after the question");
+        assert_eq!(
+            report.paper[0].sealed_priced, 0,
+            "no balance after the question"
+        );
 
         io.healthy(sec(30), 50_000_000, u64::try_from(SHARES).unwrap());
         io.state().cache.balance.as_mut().unwrap().value.holdings[0].pchs_avg_pric =

@@ -3425,9 +3425,8 @@ impl DurableExecution {
             observed_cancelled: Some(record.cancelled()),
             counted_fill_ids: None,
         };
-        let next = stock_execution::reduce_order(&record, &event).map_err(|_| {
-            HostError::Contract("the sealed order does not take the restatement")
-        })?;
+        let next = stock_execution::reduce_order(&record, &event)
+            .map_err(|_| HostError::Contract("the sealed order does not take the restatement"))?;
         if next.effects.iter().any(|effect| {
             matches!(
                 effect,

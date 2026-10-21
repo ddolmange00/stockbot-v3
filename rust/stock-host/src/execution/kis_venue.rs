@@ -3249,7 +3249,9 @@ impl KisPaperVenue {
             ));
         }
         let Some(raw) = row.pchs_avg_pric else {
-            return refuse(format!("the balance ({tr} at {at}) states no pchs_avg_pric"));
+            return refuse(format!(
+                "the balance ({tr} at {at}) states no pchs_avg_pric"
+            ));
         };
         let Some(average) = average_price(self.config.market, raw, Side::Buy) else {
             return refuse(format!(

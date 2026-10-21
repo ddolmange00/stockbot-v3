@@ -553,7 +553,11 @@ fn sealed_unpriced(id: &str, odno: &str, shares: i64) -> (OrderIntent, OrderReco
 
 /// The US account's own order row (`VTTS3035R`): `ft_ccld_qty` filled, `ft_ccld_unpr3` its
 /// average.
-fn us_row(odno: &'static str, filled: &'static str, average: &'static str) -> Vec<(&'static str, &'static str)> {
+fn us_row(
+    odno: &'static str,
+    filled: &'static str,
+    average: &'static str,
+) -> Vec<(&'static str, &'static str)> {
     vec![
         ("odno", odno),
         ("orgn_odno", ""),
@@ -604,7 +608,11 @@ fn a_sealed_us_buy_is_priced_from_its_row_or_its_only_holding() {
     assert!(io.state().ccld_requests.contains(&"20261021".to_string()));
 
     // The row states an off-grid average: rounded up, the record's own answer restated.
-    us_rows_at(&io, later + 1, vec![us_row("0030138295", "84", "43.79968085")]);
+    us_rows_at(
+        &io,
+        later + 1,
+        vec![us_row("0030138295", "84", "43.79968085")],
+    );
     let SealedAverage::Restate(resolution) = venue.sealed_average(&order, &record, None, later + 2)
     else {
         panic!("the row prices the order");
@@ -614,7 +622,11 @@ fn a_sealed_us_buy_is_priced_from_its_row_or_its_only_holding() {
     assert_eq!(resolution.cumulative_filled, record.cumulative_filled());
     assert_eq!(resolution.cancelled, Some(record.cancelled()));
     assert_eq!(resolution.broker_order_id.as_ref(), record.order_id());
-    assert!(resolution.evidence.contains("VTTS3035R"), "{}", resolution.evidence);
+    assert!(
+        resolution.evidence.contains("VTTS3035R"),
+        "{}",
+        resolution.evidence
+    );
 
     // A row counting other shares than the sealed record: a divergence, never priced.
     us_rows_at(&io, later + 3, vec![us_row("0030138295", "90", "43.80")]);
