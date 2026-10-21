@@ -3279,7 +3279,7 @@ fn plan_sides(
     // (정민님 2026-10-13 03:0x): the pair's cap and open count are recorded on
     // the link (`setup_numbers`); the account limits alone arbitrate.
     let mut cursor = *seq;
-    let mut unfunded: Vec<(StageSide, Refusal)> = Vec::new();
+    let unfunded: Vec<(StageSide, Refusal)>;
     let (arbitrated, triggered) = {
         let mut order: Vec<(StageSide, &Prepared<'_>)> = Vec::new();
         for (index, (entry, outcome)) in trigger.prepared.iter().zip(&trigger.outcomes).enumerate()
