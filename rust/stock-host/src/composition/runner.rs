@@ -6702,6 +6702,22 @@ impl Runner {
         if decides {
             let placed = self.resting_pass(&reads, at, &mut drafts, &mut report);
             for draft in &drafts[drafts.len() - placed..] {
+                // A pass draft is a decision as a scan trigger is: its links go on the tape of
+                // each account that plans it, so the planner's hang under a recorded parent.
+                let accounts: Vec<String> = self
+                    .pass_accounts
+                    .get(draft.pin.entry_decision_id())
+                    .map(|accounts| accounts.iter().cloned().collect())
+                    .unwrap_or_default();
+                for account in accounts {
+                    gathered.accounts.insert(account.clone());
+                    gathered.links.extend(
+                        draft
+                            .links
+                            .iter()
+                            .map(|link| (account.clone(), link.clone())),
+                    );
+                }
                 let instrument = draft.candidate_id.instrument_id();
                 if views.iter().any(|view| view.instrument == instrument) {
                     continue;
