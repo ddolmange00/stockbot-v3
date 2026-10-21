@@ -3351,7 +3351,7 @@ mod tests {
             at_ns,
             tick_seq: Some(1),
             market: Some("KR".to_string()),
-            session: Some("2026-10-12".to_string()),
+            session: chrono::NaiveDate::from_ymd_opt(2026, 10, 12),
             kind: kind.to_string(),
             account: None,
             instrument: Some("KR:005930".to_string()),
