@@ -742,8 +742,8 @@ fn adopt_open(
 
     // The ledger: opened on the file's opening cash when a fresh state left it shut.
     let mut opened_with = None;
-    let view = match before {
-        Some(view) => view,
+    match before {
+        Some(_) => {}
         None => {
             let cash = file.opening_cash.ok_or_else(|| {
                 AdoptError::Refused(format!(
@@ -755,18 +755,7 @@ fn adopt_open(
                 .initialize_execution_account(&account, money(cash)?, clock.now())
                 .map_err(host("ledger open"))?;
             opened_with = Some(cash);
-            runtime
-                .capital_view(&account, clock.now())
-                .map_err(host("ledger read"))?
         }
-    };
-    let mut plans = Vec::new();
-    for lot in &file.lots {
-        let instrument = InstrumentId::new(lot.instrument_id.clone())
-            .map_err(|e| AdoptError::File(e.to_string()))?;
-        let (entry, cursor) = terms.entry(lot, view.account_revision)?;
-        let known = registered.contains(entry.plan.intents[0].intent_id().as_str());
-        plans.push((lot, instrument, entry, cursor, known));
     }
 
     // The runner's lots, to commit an open lot's managed state.
@@ -780,8 +769,17 @@ fn adopt_open(
         .map_err(|e| AdoptError::Refused(format!("manage: {e}")))?;
     let mut positions = Vec::new();
     let mut lots = Vec::new();
-    for (lot, instrument, entry, cursor, registered) in plans {
+    for lot in &file.lots {
+        let instrument = InstrumentId::new(lot.instrument_id.clone())
+            .map_err(|e| AdoptError::File(e.to_string()))?;
+        // Each plan is decided against the account as the orders before it left it.
+        let revision = runtime
+            .capital_view(&account, clock.now())
+            .map_err(host("ledger read"))?
+            .account_revision;
+        let (entry, cursor) = terms.entry(lot, revision)?;
         let intent = &entry.plan.intents[0];
+        let registered = registered.contains(intent.intent_id().as_str());
         let buy_intent = intent.intent_id().as_str().to_owned();
         let lot_id = intent
             .lot_id()
