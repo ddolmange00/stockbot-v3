@@ -55,6 +55,72 @@
     font-size: 15px;
   }
 
+  /* 넓은 표의 폰 모양 — 표에 class="m-stack" · 칸에 data-l="칸 이름". 한 행 = 한 묶음: 첫 칸(이름)이 한 줄, 나머지 칸은 "칸 이름 값" 으로
+     이어 붙여 줄을 바꾼다. 가로 스크롤 상자도, 한 글자씩 접히는 좁은 칸도 만들지 않는다. 인라인 min-width 를 덮는다. */
+  table.m-stack {
+    min-width: 0 !important;
+  }
+
+  table.m-stack,
+  table.m-stack tbody {
+    display: block;
+  }
+
+  table.m-stack thead {
+    display: none;
+  }
+
+  table.m-stack tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 12px;
+    padding: 7px 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  table.m-stack tr:last-child {
+    border-bottom: 0;
+  }
+
+  table.m-stack td,
+  table.m-stack tbody th {
+    display: block;
+    min-width: 0 !important;
+    width: auto !important;
+    padding: 0 !important;
+    border: 0 !important;
+    white-space: normal;
+    text-align: left;
+  }
+
+  table.m-stack tr > :first-child {
+    flex: 1 0 100%;
+  }
+
+  table.m-stack [data-l]::before {
+    content: attr(data-l);
+    margin-right: 4px;
+    font-size: 11.5px;
+    font-weight: 400;
+    color: var(--ink3);
+  }
+
+  /* 줄 끝에 붙일 값(점수 · 등급) — 첫 칸 줄 오른쪽 대신 묶음의 맨 끝 오른쪽. */
+  table.m-stack .m-end {
+    margin-left: auto;
+  }
+
+  /* 칸이 화면에 들어가는 표 — 데스크용 인라인 min-width 만 푼다(가로 스크롤 상자 대신). */
+  table.m-fit {
+    min-width: 0 !important;
+  }
+
+  /* 폰에서 뺄 장식 칸(막대 · 눈금) — 같은 값이 옆 칸에 숫자로 있을 때만. */
+  .m-hide {
+    display: none !important;
+  }
+
   /* 긴 보조 문장은 두 줄에서 접는다(눌러서 펼치는 값이 아닌 곳만 — 주 값·사유 코드에는 쓰지 않는다). */
   .m-clamp {
     display: -webkit-box;

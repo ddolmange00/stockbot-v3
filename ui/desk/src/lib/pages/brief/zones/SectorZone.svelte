@@ -57,21 +57,21 @@
       {#if market === 'KR'}
         <p class="tv-gap first">
           <span class="tv-tag">수집기 없음</span>
-          <span>TIGER 200 섹터 ETF 11 장중 시세 — {krEtfOmitted(env.data) ?? '지도 장중 스윕 대상이 아니고 일봉 수집 lane 도 없다'}. 아래는 같은 목적의 KIS 업종지수.</span>
+          <span>TIGER 200 섹터 ETF 11 장중 시세 — {krEtfOmitted(env.data) ?? '장중 수집 대상 아님'} · 아래는 KIS 업종지수</span>
         </p>
       {/if}
       {#if rows.length === 0}
         <p class="tv-gap"><span class="tv-tag">칸 없음</span><span>{env.data.sections.find((x) => x.id === sectionId)?.blank_reason ?? '서버가 이 구획에 칸을 싣지 않음'}</span></p>
       {:else}
         <div class="tv-ox">
-          <table class="tv-tb" style="min-width: 620px">
-            <thead><tr><th>섹터</th><th style="width: 30%">오늘 ±2.5%</th><th class="r">오늘</th><th class="r">전 종가 대비</th><th>20일</th></tr></thead>
+          <table class="tv-tb m-fit" style="min-width: 620px">
+            <thead><tr><th>섹터</th><th class="m-hide" style="width: 30%">오늘 ±2.5%</th><th class="r">오늘</th><th class="r">전 종가 대비</th><th>20일</th></tr></thead>
             <tbody>
               {#each rows as c (c.id)}
                 {@const t = todayOf(c)}
                 <tr>
                   <td class="name" use:tip={`${c.id}${c.date ? ` · 종가 기준 ${c.date}` : ''}`}>{nameOf(c)}</td>
-                  <td>{#if t !== null}<span class="tv-bar"><i class={t >= 0 ? 'up' : 'down'} style={barStyle(t)}></i></span>{/if}</td>
+                  <td class="m-hide">{#if t !== null}<span class="tv-bar"><i class={t >= 0 ? 'up' : 'down'} style={barStyle(t)}></i></span>{/if}</td>
                   <td class="r" class:up={t !== null && t > 0} class:down={t !== null && t < 0} use:tip={t === null ? (c.today?.change_pct_blank_reason ?? '오늘 스윕 값 없음') : (c.today?.status_reason ?? null)}>{t === null ? '—' : pct(t)}</td>
                   <td class="r tv-sub" use:tip={c.change_pct === null ? (c.change_pct_blank_reason ?? null) : null}>{c.change_pct === null ? '—' : pct(c.change_pct)}</td>
                   <td style="width: 88px"><Sparkline points={c.points} height={20} label={`${nameOf(c)} 최근 ${c.points.length}점`} /></td>
@@ -81,7 +81,7 @@
           </table>
         </div>
       {/if}
-      <p class="tv-gap"><span class="tv-tag">계약 공백</span><span>변동성 감안 강도(등락 ÷ 20일 일간 σ × √경과) · 섹터 ETF 거래대금 · 10분 흐름 — 서버 계산 · 1분 스냅(sector_index_snap) 라우트가 없다</span></p>
+      <p class="tv-gap"><span class="tv-tag">계약 공백</span><span>변동성 감안 강도 · 섹터 ETF 거래대금 · 10분 흐름 — 서버 계산 아직 없음</span></p>
     {/snippet}
   </TopicBody>
 </Zone>

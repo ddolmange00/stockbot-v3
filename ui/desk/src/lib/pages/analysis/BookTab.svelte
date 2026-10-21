@@ -267,4 +267,38 @@
   .down {
     color: var(--down);
   }
+
+  /* 폰: 구획은 위 선 뒤 8px · 줄 13px — 호가 사다리 · 시세 · 수급이 한 화면에 더 들어오게. */
+  @media (max-width: 760px) {
+    .row {
+      gap: 0;
+    }
+
+    .z {
+      flex-basis: 100%;
+      padding: 8px 0 10px;
+    }
+
+    h3 {
+      font-size: var(--fs-14);
+    }
+
+    .kv {
+      padding: 4px 0;
+      font-size: var(--fs-13);
+    }
+
+    .tb {
+      font-size: var(--fs-13);
+    }
+
+    .tb td {
+      padding: 4px 0;
+    }
+
+    .sum {
+      gap: 2px 14px;
+      font-size: var(--fs-12);
+    }
+  }
 </style>
