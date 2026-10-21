@@ -58,8 +58,8 @@ use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::manage::{
     AccountGates, CancelReason, CandidateMove, Cause, ENTRY_UNFILLED, EntryOpening, ExecutionFact,
     HoldReason, InstrumentGates, LadderOrigin, ManageBatch, ManageGates, ManageOutput,
-    ManageRuntime, Mark, QuoteState, StarterPlan, StopRaiseOutcome, StopRaiseRequest,
-    VI_RESUME_HOLD_NS, ViState, ViUnknown,
+    ManageRuntime, Mark, PLAN_UNFUNDED, PlanFunding, QuoteState, StarterPlan, StopRaiseOutcome,
+    StopRaiseRequest, VI_RESUME_HOLD_NS, ViState, ViUnknown,
 };
 use stock_host::composition::manage::{CorporateFacts, CorporateWatch, LotActionRequest};
 use stock_host::composition::plan::{
@@ -2851,4 +2851,181 @@ fn a_live_leg_the_days_room_cannot_buy_is_held_and_the_lot_untouched() {
         near.outputs
     );
     assert_eq!(lot.rung("leg2"), RungStatus::Planned);
+}
+
+// ── the plan reservation (정민님 2026-10-22 "진입할 때 추가매수 물량까지 계산") ─────────
+
+/// The starter lot's planned main entry and legs (the conditional claim, 3,047,100).
+const PLAN_CLAIM: i64 = 3_047_100;
+
+/// States `cash` as the account's free cash before the reservation, the way the runner does
+/// (`plan_reserve`): management learns the funding, the gates read the cash it leaves.
+fn reserve(lot: &mut Lot, cash: i64) -> PlanFunding {
+    let funding = lot.manage.plan_funding(ACCOUNT, cash);
+    lot.manage
+        .set_plan_funding(BTreeMap::from([(ACCOUNT.to_owned(), funding.clone())]));
+    lot.gates
+        .accounts
+        .get_mut(ACCOUNT)
+        .expect("account")
+        .cash_available = Some(money(cash - funding.reserved));
+    funding
+}
+
+/// A lot's planned main entry and legs are its reservation while the account's cash holds them
+/// — moved out of the cash new entries see — and unfunded (holding nothing) past it; another
+/// account's cash (a US account beside this KR one) neither holds nor is held by it.
+#[test]
+fn a_lots_plan_is_reserved_while_the_cash_holds_it_and_unfunded_past_it() {
+    let lot = Lot::open();
+    assert_eq!(
+        lot.state().conditional_claim().expect("claim"),
+        money(PLAN_CLAIM)
+    );
+    let funded = lot.manage.plan_funding(ACCOUNT, PLAN_CLAIM + 5);
+    assert_eq!(funded.reserved, PLAN_CLAIM);
+    assert_eq!(funded.unfunded, 0);
+    assert_eq!(
+        funded.available(),
+        5,
+        "new entries see what the plan leaves"
+    );
+    assert_eq!(funded.lots.len(), 1);
+    assert!(funded.lots[0].funded && funded.lots[0].why.is_none());
+    assert_eq!(funded.lots[0].claim, PLAN_CLAIM);
+
+    let short = lot.manage.plan_funding(ACCOUNT, PLAN_CLAIM - 1);
+    assert_eq!(
+        short.reserved, 0,
+        "never a negative cash: the plan is unfunded"
+    );
+    assert_eq!(short.unfunded, PLAN_CLAIM);
+    assert_eq!(short.available(), PLAN_CLAIM - 1);
+    assert_eq!(short.lots[0].why, Some(PLAN_UNFUNDED));
+    assert!(!short.lots[0].funded);
+
+    let other = lot.manage.plan_funding("US-PAPER-1", 100_000_000);
+    assert!(other.lots.is_empty());
+    assert_eq!(other.reserved, 0);
+    assert_eq!(other.available(), 100_000_000);
+}
+
+/// The reservation is derived from the lots' durable plans: a restarted runtime reads the same.
+#[test]
+fn the_reservation_survives_a_restart() {
+    let lot = Lot::starter_filled();
+    for cash in [PLAN_CLAIM, PLAN_CLAIM - 1] {
+        let before = lot.manage.plan_funding(ACCOUNT, cash);
+        let snapshot = lot.manage.snapshot().expect("snapshot");
+        let restored =
+            ManageRuntime::restore([LazyLock::force(&PACKAGE)], snapshot).expect("restore");
+        assert_eq!(restored.plan_funding(ACCOUNT, cash), before);
+    }
+}
+
+/// An unfunded lot's leg is held `CASH_SHORT` (`LOT_PLAN_UNFUNDED`) however much free cash the
+/// account shows — nothing sold to fund it — and its protective exit still goes; a funded lot's
+/// leg rests on its own claim with no other free cash than its fee.
+#[test]
+fn an_unfunded_lots_leg_is_held_and_a_funded_one_rests_on_its_own_claim() {
+    let mut lot = Lot::starter_filled();
+    reserve(&mut lot, PLAN_CLAIM - 1);
+    lot.gates
+        .accounts
+        .get_mut(ACCOUNT)
+        .expect("account")
+        .cash_available = Some(money(50_000_000));
+    let held = lot.mark(9_948, kst(10, 6, 0));
+    assert!(
+        holds(&held).contains(&(Cause::LadderLeg, HoldReason::CashShort)),
+        "{:?}",
+        held.outputs
+    );
+    assert!(!plans_any(&held), "{:?}", held.outputs);
+    assert_eq!(lot.rung("leg2"), RungStatus::Planned);
+    let exit = lot.mark(9_690, kst(10, 7, 0));
+    let plan = buy_or_sell(&exit);
+    assert_eq!(plan.purpose, Purpose::ProtectiveExit);
+    assert_eq!(plan.intents[0].side(), Side::Sell);
+    assert_eq!(plan.intents[0].qty(), shares(111));
+
+    // Funded: the whole plan is out of the free cash, which keeps only the leg's fee (275).
+    let mut lot = Lot::starter_filled();
+    let funding = reserve(&mut lot, PLAN_CLAIM + 275);
+    assert_eq!(funding.reserved, PLAN_CLAIM);
+    let near = lot.mark(9_948, kst(10, 6, 0));
+    let plan = buy(&near);
+    assert_eq!(plan.intents[0].qty(), shares(111));
+    assert_eq!(plan.intents[0].limit(), Some(price(9_850)));
+    assert_eq!(lot.rung("leg2"), RungStatus::Working);
+
+    // Funded, but the fee is not there: the claim pays the shares, never more.
+    let mut lot = Lot::starter_filled();
+    reserve(&mut lot, PLAN_CLAIM);
+    let short = lot.mark(9_948, kst(10, 6, 0));
+    assert!(
+        holds(&short).contains(&(Cause::LadderLeg, HoldReason::CashShort)),
+        "{:?}",
+        short.outputs
+    );
+}
+
+/// Released: a leg the stop rose over is folded and its claim leaves the reservation; the
+/// scenario's end discards every planned rung — nothing reserved; the trigger's main entry
+/// withdraws the legs — nothing reserved once it is sent.
+#[test]
+fn the_reservation_is_released_by_a_stop_raise_the_scenarios_end_and_the_main_entry() {
+    // The stop rises over both legs: only the main entry's claim is left.
+    let mut lot = Lot::open();
+    let starter = lot.starter.clone();
+    let at = kst(10, 0, 1);
+    lot.ack(&starter, at);
+    lot.fill(&starter, "f-starter", 111, 9_920, at);
+    let account = lot.gates.accounts.get_mut(ACCOUNT).expect("account");
+    account.ledger_qty.insert(lot.lot_id.clone(), shares(111));
+    reserve(&mut lot, 10_000_000);
+    let legs: i64 = lot
+        .state()
+        .ladder()
+        .rungs()
+        .iter()
+        .filter(|rung| rung.kind() == RungKind::Ladder)
+        .map(|rung| rung.planned_qty().raw() * rung.trigger_price().raw())
+        .sum();
+    assert!(legs > 0);
+    lot.stop_raise(9_920, kst(10, 30, 0));
+    lot.mark(9_930, kst(10, 40, 0));
+    assert_eq!(lot.rung("leg2"), RungStatus::Discarded);
+    assert_eq!(lot.rung("leg3"), RungStatus::Discarded);
+    let after = lot.manage.plan_funding(ACCOUNT, 10_000_000);
+    assert_eq!(after.reserved, PLAN_CLAIM - legs);
+
+    // The scenario ends: every planned rung discarded, the lot leaving — nothing held.
+    let mut lot = Lot::starter_filled();
+    let at = kst(10, 30, 0);
+    lot.fresh(at);
+    let mut seq = lot.seq;
+    lot.manage
+        .on_candidate_closed(
+            &candidate(),
+            true,
+            &[EventId::new("read_set:x").expect("evidence")],
+            Some(SessionState::Regular),
+            &lot.calendar,
+            &lot.gates,
+            &mut seq,
+            pit(at),
+        )
+        .expect("closed");
+    let after = lot.manage.plan_funding(ACCOUNT, 10_000_000);
+    assert!(after.lots.is_empty(), "{after:?}");
+    assert_eq!(after.reserved, 0);
+
+    // The main entry: sent, and the legs withdrawn — nothing planned is left to hold.
+    let mut lot = Lot::starter_filled();
+    reserve(&mut lot, 10_000_000);
+    let batch = main_trigger(&mut lot, kst(11, 0, 0));
+    assert!(plans_any(&batch), "{:?}", batch.outputs);
+    let after = lot.manage.plan_funding(ACCOUNT, 10_000_000);
+    assert!(after.lots.is_empty(), "{after:?}");
 }

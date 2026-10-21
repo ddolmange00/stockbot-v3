@@ -6095,11 +6095,12 @@ fn a_hold_released_admits_the_lower_trigger_and_a_better_trigger_takes_its_cash(
     assert_eq!(capital_number(&batch, &high, at, "standing_rank"), (1, 0));
 }
 
-/// A hold is the first tranche alone (정민님 2026-10-12: legs 2–3 are never pre-reserved): a C4
-/// support-zone ladder that plans 102 shares (998 580) holds what its trigger requests — 34 at
-/// `E` and the fee, 340 084 — by the planner's own sizing.
+/// A hold is the whole plan (정민님 2026-10-22 "진입할 때 추가매수 물량까지 계산", reversing
+/// 2026-10-12's first tranche alone): a C4 support-zone ladder holds what its trigger requests —
+/// 34 at `E` and the fee, 340 084 — and its legs below, 34 at 9 750 and 34 at 9 620 (658 580):
+/// 998 664, by the planner's own sizing.
 #[test]
-fn a_hold_is_the_first_tranches_request_alone() {
+fn a_hold_is_the_whole_plan() {
     let at = at_default();
     let mut case = setup_case(at);
     let c4 = case.add_at_floor(
@@ -6112,11 +6113,12 @@ fn a_hold_is_the_first_tranches_request_alone() {
         Some(9_500),
     );
     let draft = case.drafts[0].clone();
-    assert_eq!(case.hold(&draft), Ok(money(340_084)));
+    assert_eq!(case.hold(&draft), Ok(money(340_084 + 658_580)));
     let batch = case.ok();
     let capital = numbers(capital_of(&batch, &c4, at));
     assert_eq!(capital["requested"], (340_084, 0));
     assert_eq!(capital["planned_notional"], (998_580, 0));
+    assert_eq!(capital["plan_beyond_entry"], (658_580, 0));
 
     // A stopless ACC tranche is not RISK_BASED: it holds nothing (it is refused unmanaged).
     let mut case = Case::new(at);
@@ -6310,5 +6312,79 @@ fn the_standing_rank_costs_little_at_250_candidates() {
     assert!(
         ordered < std::time::Duration::from_millis(50),
         "{ordered:?}"
+    );
+}
+
+// ── the whole plan at the entry (정민님 2026-10-22 "진입할 때 추가매수 물량까지 계산") ─────
+
+/// A C4 support-zone ladder on a 10 000 000 base with `cash` free (the rest held elsewhere): its
+/// trigger requests 340 084 at `E` and plans 658 580 of legs below — 998 664 in all.
+fn c4_with_cash(at: i64, cash: i64) -> (Case, CandidateId) {
+    let mut case = setup_case(at);
+    let c4 = case.add_at_floor(
+        setup_candidate("KRX:005930", "C4_SUPPORT_ZONE", "T4"),
+        Geometry {
+            entry: 10_000,
+            stop: Some(9_300),
+            target: None,
+        },
+        Some(9_500),
+    );
+    case.account = account(cash, 0, &[("KRX:999999", 10_000_000 - cash)]);
+    (case, c4)
+}
+
+/// A new entry stands only when its whole plan fits the free cash (the runner's free cash is
+/// already net of the open lots' plans): 998 664 does not fit 998 663 — refused
+/// `GATE_PLAN_UNFUNDED`, `CAPITAL_DENY`, though its first tranche alone would — and fits 998 664.
+#[test]
+fn an_entry_whose_whole_plan_does_not_fit_the_cash_is_refused() {
+    let at = at_default();
+    let (case, c4) = c4_with_cash(at, 998_663);
+    let batch = case.ok();
+    assert!(batch.plans.is_empty(), "{:?}", intents(&batch));
+    let row = row_of(&batch, &c4);
+    assert_eq!(row.reasons()[0], NoTradeReason::CapitalDeny);
+    let condition = row.missing_condition().expect("condition");
+    assert!(
+        condition.starts_with("GATE_PLAN_UNFUNDED{plan=998664,cash=998663}: "),
+        "{condition}"
+    );
+    let code = condition.split(':').next().expect("code");
+    assert!(
+        stock_reasons::ReasonRef::parse_text(stock_reasons::Owner::Gate, code).is_some(),
+        "{code}"
+    );
+
+    let (case, c4) = c4_with_cash(at, 998_664);
+    let batch = case.ok();
+    assert_eq!(intents(&batch), [entry_intent_id(&c4, at)]);
+    let capital = numbers(capital_of(&batch, &c4, at));
+    assert_eq!(capital["requested"], (340_084, 0));
+    assert_eq!(capital["plan_beyond_entry"], (658_580, 0));
+}
+
+/// The standing rank protects a better-ranked candidate's whole plan: holding 998 664 of
+/// 1 500 000 free, it leaves 501 336 — the lower trigger's 638 757 does not fit, though it would
+/// have beside the first tranche alone (340 084).
+#[test]
+fn the_rank_protects_a_better_candidates_whole_plan() {
+    let at = at_default();
+    let mut case = Case::new(at);
+    let low = case.add("KRX:005930", "BASE", BASE_GEOMETRY);
+    let high = candidate("KRX:000660", "BASE");
+    case.account = account(1_500_000, 0, &[("KRX:999999", 8_500_000)]);
+    case.rank = Some(RankTable::new(vec![
+        ranked(&high, RankHold::Holds(340_084 + 658_580)),
+        ranked(&low, RankHold::Clear("RANK_IN_TICK")),
+    ]));
+    let batch = case.ok();
+    assert!(batch.plans.is_empty(), "{:?}", intents(&batch));
+    let row = row_of(&batch, &low);
+    assert_eq!(row.competing_opportunity(), Some(&high));
+    let condition = row.missing_condition().expect("condition");
+    assert!(
+        condition.starts_with("GATE_RANK_RESERVED{rank=2,above=1,reserved=998664}: "),
+        "{condition}"
     );
 }
