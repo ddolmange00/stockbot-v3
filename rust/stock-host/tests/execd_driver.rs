@@ -6742,8 +6742,7 @@ fn a_refused_daily_row_withholds_only_its_instruments_hint() {
 fn two_renewal_frames_led_by_one_repeated_answer_are_two_frames() {
     let mut rig = Rig::new();
     let third = "KR:035420";
-    let at = rig.step().unix_ns;
-    let answer = move |instrument: &str| ReconcileObservation {
+    let answer = |instrument: &str, at: i64| ReconcileObservation {
         observation_id: format!("paper-reconcile:{ACCOUNT}:{instrument}:{at}"),
         account_id: ACCOUNT.to_string(),
         instrument_id: InstrumentId::new(instrument).unwrap(),
@@ -6754,14 +6753,17 @@ fn two_renewal_frames_led_by_one_repeated_answer_are_two_frames() {
         scope: ObservationScope::OpenOrders,
     };
     // Each pair's first answer goes in full.
+    let first = rig.step().unix_ns;
     for instrument in [INSTRUMENT, OTHER, third] {
         let now = rig.step();
         rig.execd()
-            .reconcile_execution(answer(instrument), now)
+            .reconcile_execution(answer(instrument, first), now)
             .unwrap();
     }
     rig.pump();
-    let base = rig.unix_ns;
+    // The next balance answer repeats every pair: a confirmation, renewed —
+    // and, named by that one balance instant, renewed again at each re-ask.
+    let base = rig.step().unix_ns;
     let ms = 1_000_000_i64;
     // The same answers again, in two renewal intervals: the first frame is led
     // by INSTRUMENT with OTHER and the third pair behind it, the second by
@@ -6775,7 +6777,7 @@ fn two_renewal_frames_led_by_one_repeated_answer_are_two_frames() {
     ] {
         let now = rig.to(base + offset * ms);
         rig.execd()
-            .reconcile_execution(answer(instrument), now)
+            .reconcile_execution(answer(instrument, base), now)
             .unwrap_or_else(|error| panic!("{instrument} at +{offset} ms: {error:?}"));
     }
     rig.pump();
