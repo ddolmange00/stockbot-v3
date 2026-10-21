@@ -11,12 +11,369 @@
       "reason_max_chars": 500,
       "ttl_ms": 60000
     },
-    "order_accounts": [],
-    "order_accounts_blank_reason": "배포 설정에 주문 계좌가 없음 — 러너 명령 통로가 받는 계좌가 시장 · 모의 · 실거래 선언에 없음",
+    "order_accounts": [
+      {
+        "account_id": "KR-PAPER-1",
+        "commands": [
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
+            "kind": "PAUSE_NEW_RISK",
+            "notice": "표면 판정: 러너 가동 확인 안 됨 — stock-runtime 종료(코드 3) · 그래도 보내면 러너 파이프·원장이 실제로 받았는지 답한다",
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "러너가 가동 중이 아님 — stock-runtime 종료(코드 3) · 해제·재개는 가동이 확인될 때만",
+            "block": "NOT_RUNNING",
+            "kind": "RESUME_NEW_RISK",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
+            },
+            "risk_class": "RISK_INCREASING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "러너가 가동 중이 아님 — stock-runtime 종료(코드 3) · 해제·재개는 가동이 확인될 때만",
+            "block": "NOT_RUNNING",
+            "kind": "KILL_RELEASE",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
+            },
+            "risk_class": "RISK_INCREASING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
+            "kind": "REQUEST_RECONCILE",
+            "notice": "표면 판정: 러너 가동 확인 안 됨 — stock-runtime 종료(코드 3) · 그래도 보내면 러너 파이프·원장이 실제로 받았는지 답한다",
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
+            "kind": "STOP_RAISE",
+            "notice": "표면 판정: 러너 가동 확인 안 됨 — stock-runtime 종료(코드 3) · 그래도 보내면 러너 파이프·원장이 실제로 받았는지 답한다",
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "러너가 가동 중이 아님 — stock-runtime 종료(코드 3) · 주문 취소는 가동이 확인될 때만",
+            "block": "NOT_RUNNING",
+            "kind": "ORDER_CANCEL",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
+            },
+            "risk_class": "RISK_INCREASING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "러너가 가동 중이 아님 — stock-runtime 종료(코드 3) · 주문 정정는 가동이 확인될 때만",
+            "block": "NOT_RUNNING",
+            "kind": "ORDER_MODIFY",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
+            },
+            "risk_class": "RISK_INCREASING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "러너가 가동 중이 아님 — stock-runtime 종료(코드 3) · 신규 진입는 가동이 확인될 때만",
+            "block": "NOT_RUNNING",
+            "kind": "NEW_ENTRY",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
+            },
+            "risk_class": "RISK_INCREASING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "러너가 가동 중이 아님 — stock-runtime 종료(코드 3) · 추가 매수는 가동이 확인될 때만",
+            "block": "NOT_RUNNING",
+            "kind": "ADD",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
+            },
+            "risk_class": "RISK_INCREASING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
+            "kind": "REDUCE",
+            "notice": "표면 판정: 러너 가동 확인 안 됨 — stock-runtime 종료(코드 3) · 그래도 보내면 러너 파이프·원장이 실제로 받았는지 답한다",
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
+            "kind": "EXIT",
+            "notice": "표면 판정: 러너 가동 확인 안 됨 — stock-runtime 종료(코드 3) · 그래도 보내면 러너 파이프·원장이 실제로 받았는지 답한다",
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
+            "kind": "TP_LINE",
+            "notice": "표면 판정: 러너 가동 확인 안 됨 — stock-runtime 종료(코드 3) · 그래도 보내면 러너 파이프·원장이 실제로 받았는지 답한다",
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
+            "kind": "LOT_LINES",
+            "notice": "표면 판정: 러너 가동 확인 안 됨 — stock-runtime 종료(코드 3) · 그래도 보내면 러너 파이프·원장이 실제로 받았는지 답한다",
+            "risk_class": "RISK_REDUCING"
+          }
+        ],
+        "commands_blank_reason": null,
+        "control": {
+          "blank_reason": "제어 기록 없음 — 열린 상태(킬 꺼짐 · 일시정지 없음)",
+          "kill_engaged": false,
+          "paused": false,
+          "reconcile_requested": false,
+          "state": "ABSENT"
+        },
+        "lane": "PAPER",
+        "market": "KR",
+        "revision": 0,
+        "revision_blank_reason": null,
+        "target": {
+          "id": "KR-PAPER-1",
+          "kind": "SYSTEM"
+        },
+        "venue": "KIS_PAPER"
+      },
+      {
+        "account_id": "US-PAPER-1",
+        "commands": [
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
+            "kind": "PAUSE_NEW_RISK",
+            "notice": "표면 판정: 러너 가동 확인 안 됨 — stock-runtime 종료(코드 3) · 그래도 보내면 러너 파이프·원장이 실제로 받았는지 답한다",
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "러너가 가동 중이 아님 — stock-runtime 종료(코드 3) · 해제·재개는 가동이 확인될 때만",
+            "block": "NOT_RUNNING",
+            "kind": "RESUME_NEW_RISK",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
+            },
+            "risk_class": "RISK_INCREASING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "러너가 가동 중이 아님 — stock-runtime 종료(코드 3) · 해제·재개는 가동이 확인될 때만",
+            "block": "NOT_RUNNING",
+            "kind": "KILL_RELEASE",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
+            },
+            "risk_class": "RISK_INCREASING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
+            "kind": "REQUEST_RECONCILE",
+            "notice": "표면 판정: 러너 가동 확인 안 됨 — stock-runtime 종료(코드 3) · 그래도 보내면 러너 파이프·원장이 실제로 받았는지 답한다",
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
+            "kind": "STOP_RAISE",
+            "notice": "표면 판정: 러너 가동 확인 안 됨 — stock-runtime 종료(코드 3) · 그래도 보내면 러너 파이프·원장이 실제로 받았는지 답한다",
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "러너가 가동 중이 아님 — stock-runtime 종료(코드 3) · 주문 취소는 가동이 확인될 때만",
+            "block": "NOT_RUNNING",
+            "kind": "ORDER_CANCEL",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
+            },
+            "risk_class": "RISK_INCREASING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "러너가 가동 중이 아님 — stock-runtime 종료(코드 3) · 주문 정정는 가동이 확인될 때만",
+            "block": "NOT_RUNNING",
+            "kind": "ORDER_MODIFY",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
+            },
+            "risk_class": "RISK_INCREASING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "러너가 가동 중이 아님 — stock-runtime 종료(코드 3) · 신규 진입는 가동이 확인될 때만",
+            "block": "NOT_RUNNING",
+            "kind": "NEW_ENTRY",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
+            },
+            "risk_class": "RISK_INCREASING"
+          },
+          {
+            "allowed": false,
+            "blank_reason": "러너가 가동 중이 아님 — stock-runtime 종료(코드 3) · 추가 매수는 가동이 확인될 때만",
+            "block": "NOT_RUNNING",
+            "kind": "ADD",
+            "notice": null,
+            "notice_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
+            },
+            "risk_class": "RISK_INCREASING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
+            "kind": "REDUCE",
+            "notice": "표면 판정: 러너 가동 확인 안 됨 — stock-runtime 종료(코드 3) · 그래도 보내면 러너 파이프·원장이 실제로 받았는지 답한다",
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
+            "kind": "EXIT",
+            "notice": "표면 판정: 러너 가동 확인 안 됨 — stock-runtime 종료(코드 3) · 그래도 보내면 러너 파이프·원장이 실제로 받았는지 답한다",
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
+            "kind": "TP_LINE",
+            "notice": "표면 판정: 러너 가동 확인 안 됨 — stock-runtime 종료(코드 3) · 그래도 보내면 러너 파이프·원장이 실제로 받았는지 답한다",
+            "risk_class": "RISK_REDUCING"
+          },
+          {
+            "allowed": true,
+            "blank_reason": null,
+            "block": null,
+            "block_blank_reason": {
+              "code": "NOT_APPLICABLE",
+              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
+            },
+            "kind": "LOT_LINES",
+            "notice": "표면 판정: 러너 가동 확인 안 됨 — stock-runtime 종료(코드 3) · 그래도 보내면 러너 파이프·원장이 실제로 받았는지 답한다",
+            "risk_class": "RISK_REDUCING"
+          }
+        ],
+        "commands_blank_reason": null,
+        "control": {
+          "blank_reason": "제어 기록 없음 — 열린 상태(킬 꺼짐 · 일시정지 없음)",
+          "kill_engaged": false,
+          "paused": false,
+          "reconcile_requested": false,
+          "state": "ABSENT"
+        },
+        "lane": "PAPER",
+        "market": "US",
+        "revision": 0,
+        "revision_blank_reason": null,
+        "target": {
+          "id": "US-PAPER-1",
+          "kind": "SYSTEM"
+        },
+        "venue": "KIS_PAPER"
+      }
+    ],
+    "order_accounts_blank_reason": null,
     "pipe": {
       "accounts": [
-        "KR-SHADOW-1",
-        "US-SHADOW-1"
+        "KR-PAPER-1",
+        "US-PAPER-1"
       ],
       "state_dir": "<state>"
     },
@@ -36,169 +393,7 @@
     "recent_blank_reason": "human.sqlite 에 명령 기록 없음",
     "scopes": [
       {
-        "account_id": "KR-SHADOW-1",
-        "commands": [
-          {
-            "allowed": true,
-            "blank_reason": null,
-            "block": null,
-            "block_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
-            },
-            "kind": "PAUSE_NEW_RISK",
-            "notice": "표면 판정: 러너 가동 확인 안 됨 — stock-runtime 종료(코드 3) · 그래도 보내면 러너 파이프·원장이 실제로 받았는지 답한다",
-            "risk_class": "RISK_REDUCING"
-          },
-          {
-            "allowed": false,
-            "blank_reason": "러너가 가동 중이 아님 — stock-runtime 종료(코드 3) · 해제·재개는 가동이 확인될 때만",
-            "block": "NOT_RUNNING",
-            "kind": "RESUME_NEW_RISK",
-            "notice": null,
-            "notice_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
-            },
-            "risk_class": "RISK_INCREASING"
-          },
-          {
-            "allowed": true,
-            "blank_reason": null,
-            "block": null,
-            "block_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
-            },
-            "kind": "KILL_ACTIVATE",
-            "notice": "표면 판정: 러너 가동 확인 안 됨 — stock-runtime 종료(코드 3) · 그래도 보내면 러너 파이프·원장이 실제로 받았는지 답한다",
-            "risk_class": "RISK_REDUCING"
-          },
-          {
-            "allowed": false,
-            "blank_reason": "러너가 가동 중이 아님 — stock-runtime 종료(코드 3) · 해제·재개는 가동이 확인될 때만",
-            "block": "NOT_RUNNING",
-            "kind": "KILL_RELEASE",
-            "notice": null,
-            "notice_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
-            },
-            "risk_class": "RISK_INCREASING"
-          },
-          {
-            "allowed": true,
-            "blank_reason": null,
-            "block": null,
-            "block_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
-            },
-            "kind": "REQUEST_RECONCILE",
-            "notice": "표면 판정: 러너 가동 확인 안 됨 — stock-runtime 종료(코드 3) · 그래도 보내면 러너 파이프·원장이 실제로 받았는지 답한다",
-            "risk_class": "RISK_REDUCING"
-          }
-        ],
-        "control": {
-          "blank_reason": "제어 기록 없음 — 열린 상태(킬 꺼짐 · 일시정지 없음)",
-          "kill_engaged": false,
-          "paused": false,
-          "reconcile_requested": false,
-          "state": "ABSENT"
-        },
-        "gaps": [],
-        "market": "KR",
-        "revision": 0,
-        "revision_blank_reason": null,
-        "scope": "MARKET",
-        "target": {
-          "id": "KR-SHADOW-1",
-          "kind": "SYSTEM"
-        }
-      },
-      {
-        "account_id": "US-SHADOW-1",
-        "commands": [
-          {
-            "allowed": true,
-            "blank_reason": null,
-            "block": null,
-            "block_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
-            },
-            "kind": "PAUSE_NEW_RISK",
-            "notice": "표면 판정: 러너 가동 확인 안 됨 — stock-runtime 종료(코드 3) · 그래도 보내면 러너 파이프·원장이 실제로 받았는지 답한다",
-            "risk_class": "RISK_REDUCING"
-          },
-          {
-            "allowed": false,
-            "blank_reason": "러너가 가동 중이 아님 — stock-runtime 종료(코드 3) · 해제·재개는 가동이 확인될 때만",
-            "block": "NOT_RUNNING",
-            "kind": "RESUME_NEW_RISK",
-            "notice": null,
-            "notice_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
-            },
-            "risk_class": "RISK_INCREASING"
-          },
-          {
-            "allowed": true,
-            "blank_reason": null,
-            "block": null,
-            "block_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
-            },
-            "kind": "KILL_ACTIVATE",
-            "notice": "표면 판정: 러너 가동 확인 안 됨 — stock-runtime 종료(코드 3) · 그래도 보내면 러너 파이프·원장이 실제로 받았는지 답한다",
-            "risk_class": "RISK_REDUCING"
-          },
-          {
-            "allowed": false,
-            "blank_reason": "러너가 가동 중이 아님 — stock-runtime 종료(코드 3) · 해제·재개는 가동이 확인될 때만",
-            "block": "NOT_RUNNING",
-            "kind": "KILL_RELEASE",
-            "notice": null,
-            "notice_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "막힌 명령 — 주의 대신 막힌 사유(blank_reason)를 보임"
-            },
-            "risk_class": "RISK_INCREASING"
-          },
-          {
-            "allowed": true,
-            "blank_reason": null,
-            "block": null,
-            "block_blank_reason": {
-              "code": "NOT_APPLICABLE",
-              "text": "막힘 없음 — 이 명령을 보낼 수 있음"
-            },
-            "kind": "REQUEST_RECONCILE",
-            "notice": "표면 판정: 러너 가동 확인 안 됨 — stock-runtime 종료(코드 3) · 그래도 보내면 러너 파이프·원장이 실제로 받았는지 답한다",
-            "risk_class": "RISK_REDUCING"
-          }
-        ],
-        "control": {
-          "blank_reason": "제어 기록 없음 — 열린 상태(킬 꺼짐 · 일시정지 없음)",
-          "kill_engaged": false,
-          "paused": false,
-          "reconcile_requested": false,
-          "state": "ABSENT"
-        },
-        "gaps": [],
-        "market": "US",
-        "revision": 0,
-        "revision_blank_reason": null,
-        "scope": "MARKET",
-        "target": {
-          "id": "US-SHADOW-1",
-          "kind": "SYSTEM"
-        }
-      },
-      {
-        "account_id": "KR-SHADOW-1",
+        "account_id": "KR-PAPER-1",
         "commands": [
           {
             "allowed": false,
@@ -240,7 +435,7 @@
         "revision_blank_reason": null,
         "scope": "PLATFORM",
         "target": {
-          "id": "KR-SHADOW-1",
+          "id": "KR-PAPER-1",
           "kind": "SYSTEM"
         }
       }

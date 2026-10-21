@@ -74,7 +74,7 @@
         {
           "blank_reason": "종목명 사전에 111111 없음",
           "candidate_grade": {
-            "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+            "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
             "cause": {
               "args": {},
               "code": "DESK_SCENARIO_NOT_PUBLISHED",
@@ -87,7 +87,7 @@
           "current": {
             "age_sec": null,
             "as_of": null,
-            "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+            "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
             "price": null,
             "published_at": null,
             "quality": null,
@@ -103,7 +103,7 @@
           "discovery_axis": "STRUCTURAL",
           "distance": {
             "basis": null,
-            "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+            "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
             "entry": null,
             "stop": null,
             "target": null
@@ -176,7 +176,7 @@
         {
           "blank_reason": null,
           "candidate_grade": {
-            "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+            "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
             "cause": {
               "args": {},
               "code": "DESK_SCENARIO_NOT_PUBLISHED",
@@ -189,7 +189,7 @@
           "current": {
             "age_sec": null,
             "as_of": null,
-            "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+            "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
             "price": null,
             "published_at": null,
             "quality": null,
@@ -205,7 +205,7 @@
           "discovery_axis": "STRUCTURAL",
           "distance": {
             "basis": null,
-            "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+            "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
             "entry": null,
             "stop": null,
             "target": null
@@ -268,7 +268,7 @@
         {
           "blank_reason": null,
           "candidate_grade": {
-            "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+            "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
             "cause": {
               "args": {},
               "code": "DESK_SCENARIO_NOT_PUBLISHED",
@@ -281,7 +281,7 @@
           "current": {
             "age_sec": null,
             "as_of": null,
-            "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+            "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
             "price": null,
             "published_at": null,
             "quality": null,
@@ -297,7 +297,7 @@
           "discovery_axis": "STRUCTURAL",
           "distance": {
             "basis": null,
-            "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+            "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
             "entry": null,
             "stop": null,
             "target": null

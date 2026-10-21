@@ -103,37 +103,37 @@
       },
       {
         "field": "benchmark_race",
-        "reason": "legacy `/api/portfolio` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
+        "reason": "legacy `/api/portfolio` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
         "zone": "P2"
       },
       {
         "field": "sleeve_discipline",
-        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
+        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
         "zone": "P5"
       },
       {
         "field": "placement_rationale",
-        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
+        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
         "zone": "P5"
       },
       {
         "field": "build_plan_status",
-        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
+        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
         "zone": "P5"
       },
       {
         "field": "market_scope",
-        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
+        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
         "zone": "P5"
       },
       {
         "field": "transition_triggers",
-        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
+        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
         "zone": "P5"
       },
       {
         "field": "pre_event_positioning",
-        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust Shadow 러너 원천과 섞지 않음",
+        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
         "zone": "P5"
       }
     ],
@@ -217,7 +217,7 @@
       "truncated": false
     },
     "valuation": {
-      "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+      "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
       "book_at_cost": null,
       "close_fees": null,
       "lots": null,

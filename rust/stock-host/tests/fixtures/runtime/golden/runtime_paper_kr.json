@@ -36,7 +36,7 @@
       "market": "KR",
       "return": {
         "base": "100000000",
-        "blank_reason": "보유 평가 없음 — 러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+        "blank_reason": "보유 평가 없음 — 러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
         "definition_uncertain": "[U] 예수금(dnca_tot_amt)이 결제 전(D+2) 매수 대금을 빼는지 확인 전 — 빼지 않으면 결제 전 날의 수익률이 높게 나옴",
         "formula": "{(총평가금액 − 1억)/1억}×100, 총평가금액 = 예수금 + 보유 평가 — 소수 둘째 자리 아래 버림",
         "inputs": {
@@ -50,7 +50,7 @@
             "value": "96000000"
           },
           "holdings_value": {
-            "blank_reason": "보유 평가 없음 — 러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+            "blank_reason": "보유 평가 없음 — 러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
             "lots_without_mark": null,
             "published_at": null,
             "source": "RUNNER_VALUATION",

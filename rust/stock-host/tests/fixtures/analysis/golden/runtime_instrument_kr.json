@@ -8,7 +8,7 @@
         "current": {
           "age_sec": null,
           "as_of": null,
-          "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+          "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
           "price": null,
           "published_at": null,
           "quality": null,
@@ -24,7 +24,7 @@
         "discovery_axis": "STRUCTURAL",
         "distance": {
           "basis": null,
-          "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+          "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
           "entry": null,
           "stop": null,
           "target": null
@@ -90,7 +90,7 @@
     "current": {
       "age_sec": null,
       "as_of": null,
-      "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+      "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
       "price": null,
       "published_at": null,
       "quality": null,
@@ -113,7 +113,7 @@
       },
       {
         "field": "manual_position",
-        "reason": "실계좌(Toss) 보유 — 계좌 조회 모델(ui.account.v1)이 따로 보임 · 이 러너 모델은 Shadow 장부만(종목 단위 합류 없음)"
+        "reason": "실계좌(Toss) 보유 — 계좌 조회 모델(ui.account.v1)이 따로 보임 · 이 러너 모델은 러너 장부만(종목 단위 합류 없음)"
       }
     ],
     "instrument_ids": [
@@ -157,7 +157,7 @@
         "current": {
           "age_sec": null,
           "as_of": null,
-          "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+          "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
           "price": null,
           "published_at": null,
           "quality": null,
@@ -173,7 +173,7 @@
         "discovery_axis": "STRUCTURAL",
         "distance": {
           "basis": null,
-          "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+          "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
           "entry": null,
           "stop": null,
           "target": null
@@ -252,7 +252,7 @@
         "current": {
           "age_sec": null,
           "as_of": null,
-          "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+          "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
           "price": null,
           "published_at": null,
           "quality": null,
@@ -268,7 +268,7 @@
         "discovery_axis": "STRUCTURAL",
         "distance": {
           "basis": null,
-          "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+          "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
           "entry": null,
           "stop": null,
           "target": null
@@ -347,7 +347,7 @@
         "current": {
           "age_sec": null,
           "as_of": null,
-          "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+          "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
           "price": null,
           "published_at": null,
           "quality": null,
@@ -363,7 +363,7 @@
         "discovery_axis": "STRUCTURAL",
         "distance": {
           "basis": null,
-          "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+          "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
           "entry": null,
           "stop": null,
           "target": null
@@ -596,13 +596,13 @@
         },
         "updated_at": "2023-11-14T22:13:20.000000Z",
         "valuation": {
-          "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+          "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
           "close_fee": null,
           "close_fee_basis": null,
           "mark": {
             "age_sec": null,
             "as_of": null,
-            "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+            "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
             "price": null,
             "published_at": null,
             "quality": null,
@@ -645,7 +645,7 @@
           "current": {
             "age_sec": null,
             "as_of": null,
-            "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+            "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
             "price": null,
             "published_at": null,
             "quality": null,
@@ -661,7 +661,7 @@
           "discovery_axis": "STRUCTURAL",
           "distance": {
             "basis": null,
-            "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+            "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
             "entry": null,
             "stop": null,
             "target": null
@@ -743,7 +743,7 @@
           "current": {
             "age_sec": null,
             "as_of": null,
-            "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+            "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
             "price": null,
             "published_at": null,
             "quality": null,
@@ -759,7 +759,7 @@
           "discovery_axis": "STRUCTURAL",
           "distance": {
             "basis": null,
-            "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+            "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
             "entry": null,
             "stop": null,
             "target": null
@@ -1011,7 +1011,7 @@
     "tracked_blank_reason": null,
     "week52": {
       "basis": null,
-      "blank_reason": "러너가 평가를 게시한 적 없음 — Shadow 러너 기동 전(또는 추적 종목 없음)",
+      "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
       "complete": null,
       "from_date": null,
       "high": null,

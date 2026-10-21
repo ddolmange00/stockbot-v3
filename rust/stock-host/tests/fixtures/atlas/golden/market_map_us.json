@@ -17,7 +17,7 @@
         "as_of": null,
         "as_of_basis": "RUNNER_JOURNAL",
         "as_of_blank_reason": "러너 틱 기록 없음",
-        "blank_reason": "러너 기록 없음 — 아직 만들어지지 않음(자동매매 시작 전); 주문 실행 기록 없음 — 아직 만들어지지 않음(자동매매 시작 전); 미장 Shadow 계좌가 열린 러너 배포 없음",
+        "blank_reason": "러너 기록 없음 — 아직 만들어지지 않음(자동매매 시작 전); 주문 실행 기록 없음 — 아직 만들어지지 않음(자동매매 시작 전); 미장 모의 계좌가 열린 러너 배포 없음",
         "deployments": [
           {
             "execution": {
