@@ -371,9 +371,8 @@ pub(super) const RAISE_THROUGH_LADDER_LEG: &str = "PM_RAISE_THROUGH_LADDER_LEG";
 pub(in crate::composition::manage) const RAISE_THROUGH_LEG_KEY: &str = "RAISE:THROUGH_LADDER_LEG";
 
 /// The lowest armed, unfilled LADDER leg (planned, working or cancel-pending) a stop at `to` would
-/// reach (`to ≥` the leg) while `to` is still under the lot's true break-even — the average plus
-/// the market's round trip ([`stock_strategy::playbook::pm::round_trip_cost_bps`]), up; `None` =
-/// the raise may go (no such leg, or `to` is at or over the break-even: the lot is in profit).
+/// reach (`to ≥` the leg) while `to` is still under the lot's average; `None` = the raise may go
+/// (no such leg, or `to` is at or over the average: the lot can no longer lose).
 pub(super) fn ladder_leg_reached(lot: &ManagedLot, to: Price) -> Option<Price> {
     let lowest = lot
         .state
@@ -397,12 +396,7 @@ pub(super) fn ladder_leg_reached(lot: &ManagedLot, to: Price) -> Option<Price> {
     if avg.scale() != to.scale() || avg.raw() <= 0 {
         return Some(lowest);
     }
-    let bps = i128::from(stock_strategy::playbook::pm::round_trip_cost_bps(
-        lot.market(),
-    ));
-    let avg = i128::from(avg.raw());
-    let breakeven = avg + (avg * bps + 9_999) / 10_000;
-    (i128::from(to.raw()) < breakeven).then_some(lowest)
+    (to.raw() < avg.raw()).then_some(lowest)
 }
 
 /// Judges `raise` through the gate table and moves the stop when it passes; `true` = moved.
@@ -444,8 +438,8 @@ pub(super) fn raise(
     lot.memory.unjudged.remove(RAISE_OVER_PRICE_KEY);
     // 정민님 2026-10-22 (APA US-PAPER-1 10-21: a day-profile climax raise put the stop at 49.81,
     // 4 cents under the lot's armed 49.85 ladder leg, on day one): before the lot is in profit — the
-    // stop under a true break-even, the average plus the round trip — no automatic raise reaches
-    // an armed, unfilled LADDER leg. The leg is the plan's pullback buy; a stop at or over it
+    // stop under its average (§7-1b's line: at or over it the lot cannot lose, and the legs under
+    // it are written off by design) — no automatic raise reaches an armed, unfilled LADDER leg. The leg is the plan's pullback buy; a stop at or over it
     // voids the leg and turns the pullback the plan buys into a stop-out. Not raised; recorded once
     // per episode (`PM_RAISE_THROUGH_LADDER_LEG`), asked again on the next decision.
     if let Some(leg) = ladder_leg_reached(lot, raise.to) {
@@ -460,7 +454,7 @@ pub(super) fn raise(
                 cause: raise.cause,
                 code: RAISE_THROUGH_LADDER_LEG.to_owned(),
                 detail: Some(format!(
-                    "the stop {} would reach the armed ladder leg at {} before a true                      break-even: not raised",
+                    "the stop {} would reach the armed ladder leg at {} under the average: not raised",
                     raise.to.raw(),
                     leg.raw()
                 )),
