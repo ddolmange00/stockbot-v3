@@ -473,7 +473,8 @@ mod tests {
                 "A".to_owned(),
                 TruthStamp {
                     state: "MATCHED".to_owned(),
-                    observed_ns: 50 * S,
+                    // Older than TRUTH_MAX_AGE_NS at 100 s: lapsed.
+                    observed_ns: 99 * S - TRUTH_MAX_AGE_NS,
                     valid_until_ns: 99 * S,
                 },
             ),
@@ -537,7 +538,7 @@ mod tests {
             a.truth,
             Some(TruthExplanation {
                 state: "MATCHED".to_owned(),
-                observed_ns: 50 * S,
+                observed_ns: 99 * S - TRUTH_MAX_AGE_NS,
                 valid_until_ns: 99 * S,
             })
         );

@@ -2785,20 +2785,16 @@ fn truth_pumped_inside_a_tick_commits_unfenced_and_serves_the_next_tick() {
         !rig.runtime().snapshot().fenced,
         "a pump's later instant fenced the host"
     );
-    assert_eq!(
-        report.entries, 0,
-        "truth observed after the decision instant is not read by it: {report:#?}"
-    );
-    assert_eq!(
-        report.truth_holds, 1,
-        "the trigger waits for truth: {report:#?}"
-    );
+    // FIX-1021 A1: an answer stamped up to a minute after the decision instant admits, so the
+    // trigger enters on the tick that first reads the pumped truth - this one or the next -
+    // exactly once.
     let next = rig
         .tick_with(pumped_at + NS, BUDGET)
         .expect("the next tick");
     assert_eq!(
-        next.entries, 1,
-        "the next tick enters on the pumped truth: {next:#?}"
+        report.entries + next.entries,
+        1,
+        "one entry on the pumped truth: {report:#?} {next:#?}"
     );
 }
 
@@ -4941,7 +4937,8 @@ fn a_paper_trigger_refused_for_lapsed_truth_is_judged_again_while_the_shadow_hol
     for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
         rig.tick(at);
     }
-    let lapsed = trigger_at() - 2 * RECONCILE_VALIDITY_NS;
+    // Older than five minutes at the trigger (FIX-1021 A1: only a silent reconcile lapses).
+    let lapsed = trigger_at() - stock_features::TRUTH_MAX_AGE_NS - 2 * RECONCILE_VALIDITY_NS;
     // One account after the other: execd's clock never steps back.
     truth_of(&mut rig, ACCOUNT, lapsed, RECONCILE_VALIDITY_NS);
     truth_of(&mut rig, PAPER, lapsed + 2 * NS, RECONCILE_VALIDITY_NS);

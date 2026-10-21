@@ -107,16 +107,6 @@ fn finite(value: &str, at: usize, what: &str) -> Result<f64, String> {
     Ok(v)
 }
 
-fn positive(value: &str, at: usize, what: &str) -> Result<f64, String> {
-    let v: f64 = value
-        .parse()
-        .map_err(|_| format!("{at}행: {what} 값 {value:?}"))?;
-    if !(v.is_finite() && v > 0.0) {
-        return Err(format!("{at}행: {what} 값 {v} — 0 이하·비유한은 값이 아님"));
-    }
-    Ok(v)
-}
-
 /// The kept series of one H.10 package CSV, oldest first; a package without the `Time Period`
 /// header line or without one of `series`' ids, or a date or value that does not read, is an
 /// error naming the line.
