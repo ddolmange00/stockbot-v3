@@ -47,13 +47,15 @@ use std::time::{Duration, Instant};
 
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::sync::{Semaphore, watch};
 
 use super::server::json_error;
 
 /// A task that runs this long is written to the log with its route.
 pub const SLOW: Duration = Duration::from_secs(10);
+/// A read traced by [`Parts`] that runs this long is written to the log with its parts.
+pub const SLOW_PARTS: Duration = Duration::from_millis(1_000);
 /// How long a refused client waits before asking again, seconds.
 const RETRY_AFTER_S: &str = "5";
 
@@ -366,6 +368,113 @@ fn write_log(mut line: Value) {
     }
 }
 
+/// Where one read's time went, part by part (lead 2026-10-22: the instrument page's plan, drawer,
+/// overview, outlook and chart reads took 0.8–58 s on an idle machine, the same request fast on
+/// one call and slow on the next, and the [`SLOW`] line names only the route). A read makes one
+/// at its start, marks each step as it ends ([`Parts::mark`]: the time since the previous mark)
+/// and notes what a step found ([`Parts::note`]: a cache hit, a section); when it is dropped — at
+/// the read's end, an early return or a `?` alike — a read that took at least [`SLOW_PARTS`]
+/// writes one `SLOW_PARTS` line with its route, its subject, the total, each part's milliseconds
+/// (`order` = the parts in the order they ran; `rest` = after the last mark) and the notes. A fast
+/// read writes nothing. Observation only: it reads the clock (`Instant`) and never changes,
+/// delays or fails the read.
+pub struct Parts {
+    route: &'static str,
+    subject: String,
+    started: Instant,
+    /// The previous mark (the start before the first).
+    last: Instant,
+    /// Each part's time, in the order first marked; a part marked again adds to its time.
+    parts: Vec<(&'static str, Duration)>,
+    /// What the steps found, by key (a key noted again keeps the last value).
+    notes: Vec<(&'static str, Value)>,
+}
+
+impl Parts {
+    /// Starts the clock of one read of `route` about `subject` (e.g. `US:AAPL`).
+    pub fn new(route: &'static str, subject: String) -> Parts {
+        let now = Instant::now();
+        Parts {
+            route,
+            subject,
+            started: now,
+            last: now,
+            parts: Vec::new(),
+            notes: Vec::new(),
+        }
+    }
+
+    /// Ends the part `part`: the time since the previous mark (or the start) is its time.
+    pub fn mark(&mut self, part: &'static str) {
+        let now = Instant::now();
+        let took = now.saturating_duration_since(self.last);
+        self.last = now;
+        match self.parts.iter_mut().find(|(name, _)| *name == part) {
+            Some((_, sum)) => *sum += took,
+            None => self.parts.push((part, took)),
+        }
+    }
+
+    /// Notes a fact of the read beside its parts (e.g. whether a cache answered).
+    pub fn note(&mut self, key: &'static str, value: Value) {
+        match self.notes.iter_mut().find(|(name, _)| *name == key) {
+            Some((_, held)) => *held = value,
+            None => self.notes.push((key, value)),
+        }
+    }
+
+    /// The `SLOW_PARTS` line of the read so far, or `None` while it is under [`SLOW_PARTS`].
+    fn line(&self) -> Option<Value> {
+        let now = Instant::now();
+        let total = now.saturating_duration_since(self.started);
+        if total < SLOW_PARTS {
+            return None;
+        }
+        let mut parts = Map::new();
+        let mut order = Vec::with_capacity(self.parts.len() + 1);
+        for (name, took) in &self.parts {
+            parts.insert((*name).to_string(), json!(millis(*took)));
+            order.push(json!(name));
+        }
+        parts.insert(
+            "rest".to_string(),
+            json!(millis(now.saturating_duration_since(self.last))),
+        );
+        order.push(json!("rest"));
+        let notes: Map<String, Value> = self
+            .notes
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), value.clone()))
+            .collect();
+        Some(json!({
+            "event": "SLOW_PARTS",
+            "route": self.route,
+            "subject": self.subject,
+            "ms": millis(total),
+            "parts": parts,
+            "order": order,
+            "notes": notes,
+        }))
+    }
+}
+
+impl Drop for Parts {
+    fn drop(&mut self) {
+        // Never write while a panic unwinds: the log must not turn a failed read into an abort.
+        if std::thread::panicking() {
+            return;
+        }
+        if let Some(line) = self.line() {
+            write_log(line);
+        }
+    }
+}
+
+/// Whole milliseconds of `took`.
+fn millis(took: Duration) -> u64 {
+    u64::try_from(took.as_millis()).unwrap_or(u64::MAX)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -496,6 +605,42 @@ mod tests {
         assert!(
             matches!(POOL.run_shared(LazyLock::force(&FLIGHTS), 1, "t", || 3).await, Ok(ref v) if **v == 3)
         );
+    }
+
+    /// A read's parts keep the order they were first marked, a part marked again adds to its
+    /// time, a note keeps its last value; a read under [`SLOW_PARTS`] gives no line, one past it
+    /// gives the `SLOW_PARTS` line with its route, subject, total, parts (`rest` last) and notes.
+    #[test]
+    fn parts_keep_their_order_and_only_a_slow_read_gives_a_line() {
+        let mut parts = Parts::new("t", "US:AAPL".to_owned());
+        parts.mark("load");
+        parts.mark("bars");
+        parts.mark("load");
+        parts.note("bars_cache", json!("MISS"));
+        parts.note("bars_cache", json!("HIT"));
+        let names: Vec<&str> = parts.parts.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, ["load", "bars"]);
+        assert!(parts.line().is_none());
+        // The same read, started two seconds ago (no sleep: the clock is set back).
+        let ago = Instant::now()
+            .checked_sub(Duration::from_secs(2))
+            .expect("a clock two seconds back");
+        parts.started = ago;
+        parts.last = ago;
+        let line = parts
+            .line()
+            .expect("a read past the threshold gives its line");
+        assert_eq!(line["event"], "SLOW_PARTS");
+        assert_eq!(line["route"], "t");
+        assert_eq!(line["subject"], "US:AAPL");
+        assert!(line["ms"].as_u64().is_some_and(|ms| ms >= 2_000));
+        assert_eq!(line["order"], json!(["load", "bars", "rest"]));
+        assert!(line["parts"]["rest"].as_u64().is_some_and(|ms| ms >= 2_000));
+        assert!(line["parts"]["load"].is_u64());
+        assert_eq!(line["notes"], json!({"bars_cache": "HIT"}));
+        // Back under the threshold, so its drop writes nothing even where a test set a log.
+        parts.started = Instant::now();
+        assert!(parts.line().is_none());
     }
 
     /// The heavy pool is apart from the reads: with every heavy permit held, a heavy request is

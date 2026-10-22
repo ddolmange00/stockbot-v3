@@ -462,13 +462,23 @@ pub(super) async fn read_model_in(
     };
     let mut normalized = pairs.clone();
     normalized.sort_by(|a, b| a.0.cmp(&b.0));
+    // The request a slow read's parts are about (`blocking::Parts`): its sorted query.
+    let subject = normalized
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("&");
     let key = (kind, schema, normalized);
     let store = Arc::clone(&state.store);
     let task = pool
         .run_shared(read_flights(), key, schema, move || {
+            // The read against its envelope (serialized body, `ETag`): which of the two is slow.
+            let mut parts = super::blocking::Parts::new(schema, subject);
             let now = now_us();
-            read(&store, &pairs, now).map(|(data, files)| {
-                Published::build_kind(
+            let answer = read(&store, &pairs, now);
+            parts.mark("read");
+            answer.map(|(data, files)| {
+                let published = Published::build_kind(
                     kind,
                     schema,
                     &data,
@@ -476,7 +486,9 @@ pub(super) async fn read_model_in(
                     now,
                     String::new(),
                     Effort::Dynamic,
-                )
+                );
+                parts.mark("publish");
+                published
             })
         })
         .await;
@@ -518,6 +530,13 @@ async fn overview_route(
         |store, pairs, _| {
             let inst = instrument(last(pairs, "market"), last(pairs, "symbol"))?;
             let section = overview::Section::parse(last(pairs, "section"))?;
+            // The stored analysis against the lake facts the route adds (`blocking::Parts`; the
+            // analysis' own steps are its own line, `overview.read_with`).
+            let mut parts = super::blocking::Parts::new(
+                "overview.route",
+                format!("{}:{}", inst.market, inst.symbol),
+            );
+            parts.note("section", serde_json::json!(section.code()));
             let (mut data, mut files) = overview::read_joined(
                 store.instrument().root(),
                 &store.names(),
@@ -525,6 +544,7 @@ async fn overview_route(
                 &inst,
                 section,
             )?;
+            parts.mark("read_joined");
             let now_ns = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(i64::MAX);
             lake_facts(
                 store.instrument(),
@@ -534,9 +554,11 @@ async fn overview_route(
                 &mut data,
                 &mut files,
             );
+            parts.mark("lake_facts");
             // ② news v1: each article's late-article mark, from the lake's bars (lead 46).
             if section == overview::Section::News {
                 chart::news_late::stamp_section(store.instrument(), &inst, now_ns, &mut data);
+                parts.mark("news_late");
             }
             Ok((data, files))
         },
@@ -598,7 +620,16 @@ async fn chart_route(
             let ext = chart::check_ext(last(pairs, "ext"))?;
             let before = chart::parse_before(last(pairs, "before"))?;
             let avwap_anchor = chart::parse_avwap_anchor(last(pairs, "avwap_anchor"))?;
-            chart::read_tf_page_anchored(
+            // The bars' read against the runner join (`blocking::Parts`; the read's own steps are
+            // its own line, `chart.read_daily` / `chart.read_intraday`).
+            let mut parts = super::blocking::Parts::new(
+                "chart.route",
+                format!("{}:{}", inst.market, inst.symbol),
+            );
+            parts.note("tf", serde_json::json!(tf.code()));
+            let flow = flow_intraday::flow_lake(store);
+            parts.mark("flow_lake");
+            let page = chart::read_tf_page_anchored(
                 store.instrument(),
                 &inst,
                 tf,
@@ -606,9 +637,13 @@ async fn chart_route(
                 ext,
                 before,
                 avwap_anchor,
-                Some(&flow_intraday::flow_lake(store)),
-            )
-            .map(|answer| chart::setups::join_runner(answer, store.runtime_config(), &inst))
+                Some(&flow),
+            );
+            parts.mark("read_tf_page_anchored");
+            let joined = page
+                .map(|answer| chart::setups::join_runner(answer, store.runtime_config(), &inst));
+            parts.mark("join_runner");
+            joined
         },
     )
     .await

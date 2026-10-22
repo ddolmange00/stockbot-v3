@@ -3331,6 +3331,15 @@ fn read_intraday(
     avwap_anchor: Option<i64>,
     flow: Option<&FlowLake>,
 ) -> Answer {
+    // Each reader's share of a slow intraday chart (`blocking::Parts`).
+    let mut timing = crate::surface_http::blocking::Parts::new(
+        "chart.read_intraday",
+        format!("{}:{}", inst.market, inst.symbol),
+    );
+    timing.note("tf", json!(tf.code()));
+    timing.note("limit", json!(limit));
+    timing.note("ext", json!(ext));
+    timing.note("before", json!(before));
     let lake = lake_root(reads.root());
     let market = market_key(inst.market);
     let market_id = market_id(market);
@@ -3354,7 +3363,9 @@ fn read_intraday(
         _ => "lake_bars_m5",
     };
     let tz = market_tz(market_id);
-    let listing = match intraday_listing(&lake, BARS_DATASET, market, read_tf) {
+    let listed = intraday_listing(&lake, BARS_DATASET, market, read_tf);
+    timing.mark("listing");
+    let listing = match listed {
         Ok(listing) => listing,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(error) => {
@@ -3463,6 +3474,8 @@ fn read_intraday(
             break;
         }
     }
+    timing.mark("partitions");
+    timing.note("days_read", json!(days_read));
     // The extended-session minutes over the trading days the regular read
     // covered: the provider backfill's (`bars_ext`, whole days), then the
     // collector's REST tape's (`bars_rest_ext`, today's, inside its window).
@@ -3493,6 +3506,7 @@ fn read_intraday(
             )
         })
         .collect();
+    timing.mark("extended");
     let ext_rows = |dataset: &str| {
         ext_reads
             .iter()
@@ -3503,6 +3517,7 @@ fn read_intraday(
     // The live cache: the minutes the lake does not hold (today's, the US day
     // market's). A minute the lake holds — in either dataset — is the lake's.
     let (cached, cache_file) = reads.live_minutes(market_id, &inst.symbol);
+    timing.mark("live_minutes");
     // The newest trading day the cache holds a minute of (an older page reads
     // none of them, but a cut before it is still a cut).
     let live_newest: Option<String> = cached.iter().map(|bar| bar.bar.trade_date.clone()).max();
@@ -3553,6 +3568,7 @@ fn read_intraday(
         );
     }
     let total_seen = by_ts.len();
+    timing.mark("live_merge");
     // The daily view's basis (module notes, "Price basis of the minutes"):
     // each session's minutes by the session's multiple, before the
     // five-minute grouping (a window never spans two sessions).
@@ -3564,13 +3580,16 @@ fn read_intraday(
         by_ts.values().map(|m| m.trade_date.as_str()),
     );
     price_basis.apply(by_ts.values_mut());
+    timing.mark("minute_basis");
     // The CVD pane's approximate sign of each minute, on its price basis, before the grouping.
     let signed = cvd::sign_minutes(by_ts.values());
+    timing.mark("sign_minutes");
     let series: Vec<Minute> = if derive_m5 {
         five_minute(by_ts.into_values())
     } else {
         by_ts.into_values().collect()
     };
+    timing.mark("series");
     let from = series.len().saturating_sub(limit);
     // Paging: older bars exist when the read holds bars before the served
     // ones (the overlays' warm-up) or older trading days are left unread.
@@ -3696,6 +3715,7 @@ fn read_intraday(
             avwap_anchor,
         )
     };
+    timing.mark("place_rows_overlays");
     // The session VWAP (`vwap::session_overlay`): each trade date's regular-session bars, which
     // the overlays above do not see by session.
     if let Some(overlays) = overlays_value.as_object_mut()
@@ -3705,6 +3725,7 @@ fn read_intraday(
             "vwap".into(),
             vwap::session_overlay(&series, from, placed.basis_from, tf),
         );
+        timing.mark("vwap");
     }
     // The CVD pane (`cvd`): each bar's delta, measured where the socket carried it whole.
     if let Some(overlays) = overlays_value.as_object_mut() {
@@ -3722,6 +3743,7 @@ fn read_intraday(
                 now_ns: setups::wall_ns().unwrap_or(i64::MAX),
             }),
         );
+        timing.mark("cvd");
     }
     // The volume profile's window (`volume_profile`: the last PROFILE_LOOKBACK
     // completed bars, as `completed_overlays_on` keeps them) says what its volume
@@ -4366,12 +4388,25 @@ fn read_daily(
         Tf::MN1 => "월봉 — 거래일만(시각 없음) · 완료 일봉을 묶음",
         _ => "일봉 — 거래일만(시각 없음)",
     };
+    // Each reader's share of a slow daily chart (`blocking::Parts`).
+    let mut parts = crate::surface_http::blocking::Parts::new(
+        "chart.read_daily",
+        format!("{}:{}", inst.market, inst.symbol),
+    );
+    parts.note("tf", json!(tf.code()));
+    parts.note("limit", json!(limit));
+    parts.note("overlays", json!(with_overlays));
+    parts.note("before", json!(before));
     let lake = lake_root(reads.root());
     let market = market_key(inst.market);
     let path = format!("{LAKE_ROOT}/{}", prefix(market, "D1"));
     let (cached, _) = reads.live_minutes(market_id(market), &inst.symbol);
+    parts.mark("live_minutes");
     let timeframes = timeframes(&lake, market, !cached.is_empty());
-    let listing = match scan(&lake, market) {
+    parts.mark("timeframes");
+    let scanned = scan(&lake, market);
+    parts.mark("scan");
+    let listing = match scanned {
         Ok(listing) => listing,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let reason = "lake 에 이 시장 일봉 파티션 없음".to_string();
@@ -4436,6 +4471,9 @@ fn read_daily(
         mut all,
         bar_sources,
     } = assemble_daily(reads, &lake, market, &inst.symbol, &listing);
+    parts.mark("assemble_daily");
+    parts.note("bars", json!(all.len()));
+    parts.note("pending_months", json!(pending.len()));
     // DAT-13: the served daily bars are the lane's view (module doc "Price
     // basis") — built once over the whole stored lane, before the weekly /
     // monthly roll-up, so every page is a slice of the one view (anchored on
@@ -4451,6 +4489,7 @@ fn read_daily(
         &months,
         with_overlays,
     );
+    parts.mark("chart_basis");
     // The CVD pane's sessions (`cvd::daily_sessions`), read on the daily lane before any roll-up.
     let cvd_sessions = with_overlays.then(|| {
         let days: Vec<String> = all.iter().map(|bar| bar.day.clone()).collect();
@@ -4465,8 +4504,10 @@ fn read_daily(
         );
         (days, sessions)
     });
+    parts.mark("cvd_sessions");
     if rolled {
         all = roll_up(all, tf);
+        parts.mark("roll_up");
     }
     // The first served-grain bar on the view's basis (after its last cut);
     // the drawn overlays start there.
@@ -4661,6 +4702,7 @@ fn read_daily(
         "older_cursor": older_cursor,
     });
     price_basis.insert_page(&mut data, page_sessions);
+    parts.mark("page");
     if rolled {
         data["rollup_rule"] = json!(ROLLUP_RULE);
         data["bar_sessions"] = json!(days.iter().map(|bar| bar.sessions).collect::<Vec<_>>());
@@ -4703,11 +4745,11 @@ fn read_daily(
                 lane.iter()
                     .map(|bar| stock_analysis::time::parse_date(&bar.day).ok())
                     .collect::<Option<Vec<i32>>>()
-                    .map(|days| EdgeInput {
-                        market,
+                    .map(|days| {
                         // The setup kernels' volume (owner decision 2026-10-12): the KR regular
                         // session from 2026-09-14; unreadable = every bar unknown, no setup judged.
-                        kernel_volume: Some(
+                        // The three inputs in the order the struct took them, each timed.
+                        let kernel_volume = Some(
                             setups::kernel_volume(
                                 &lake,
                                 market,
@@ -4717,9 +4759,9 @@ fn read_daily(
                                 &price_basis,
                             )
                             .unwrap_or_else(|_| vec![None; days.len()]),
-                        ),
-                        days,
-                        market_stats: stock_analysis::edge::MarketEdgeCache::global()
+                        );
+                        parts.mark("kernel_volume");
+                        let market_stats = stock_analysis::edge::MarketEdgeCache::global()
                             .get(
                                 &reads
                                     .root()
@@ -4727,15 +4769,25 @@ fn read_daily(
                                     .join(stock_analysis::ANALYSIS_LAKE),
                                 market,
                             )
-                            .map_err(|e| e.to_string()),
+                            .map_err(|e| e.to_string());
+                        parts.mark("market_edge");
                         // F4's adverse filings (FLOW-1018 §1-5): the lake's feed as of now.
-                        f4: setups::wall_ns().and_then(|now| {
+                        let f4 = setups::wall_ns().and_then(|now| {
                             setups::f4_feed(reads.root(), market, &inst.symbol, now)
-                        }),
+                        });
+                        parts.mark("f4_feed");
+                        EdgeInput {
+                            market,
+                            kernel_volume,
+                            days,
+                            market_stats,
+                            f4,
+                        }
                     })
             } else {
                 None
             };
+            parts.mark("edge_input");
             // DAT-13: the instrument's own statistics on its price basis — the
             // view the served bars are (built once, above).
             let edge_basis: Option<&EdgeBasis> = edge_input.as_ref().map(|_| &edge_basis);
@@ -4757,12 +4809,15 @@ fn read_daily(
                 single_set_from(lane, from, rolled),
                 avwap_anchor,
             );
+            parts.mark("completed_overlays_on");
             setups::mark_eligibility(&mut value, &price_basis, lane, market, &lake, &inst.symbol);
+            parts.mark("mark_eligibility");
             if let Some((days, sessions)) = &cvd_sessions
                 && value.is_object()
             {
                 value["cvd"] =
                     cvd::daily_overlay(sessions, days, lane, from, basis_from.min(end), tf);
+                parts.mark("cvd_overlay");
             }
             if tf == Tf::D1 && !newest_page && value.get("edge_stats").is_some() {
                 value["edge_stats"] = json!({
