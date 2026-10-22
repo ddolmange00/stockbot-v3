@@ -4790,8 +4790,21 @@ impl Runner {
                     && daily_routes.contains(&fact.route)
                     && !restated.contains(&fact.route))
         };
+        // Where the replay stands, on stderr once a minute and at its end (10-22: two boots spent
+        // over 40 min here with nothing saying how far they were): the entries and inputs applied,
+        // the recorded instant reached against the replay's own wall clock, and the time spent in
+        // apply, the drain and the daily refresh. Observation only.
+        let replay_started = std::time::Instant::now();
+        let mut last_note = replay_started;
+        let mut progress = ReplayProgress::default();
         while let Some(last) = page.last().map(|entry| entry.journal_seq) {
             for entry in &page {
+                progress.entries += 1;
+                progress.recorded_at_ns = entry.recorded_at_ns;
+                if last_note.elapsed() >= std::time::Duration::from_secs(60) {
+                    last_note = std::time::Instant::now();
+                    progress.note("SHADOW_REPLAY_PROGRESS", entry.journal_seq, window, replay_started);
+                }
                 let ReplayRecord::Step {
                     now,
                     inputs,
@@ -4807,6 +4820,8 @@ impl Runner {
                     continue;
                 };
                 let at = truth_time(now);
+                let part = std::time::Instant::now();
+                progress.inputs += inputs.len() as u64;
                 for journaled in &inputs {
                     if let RuntimeInput::Fact { fact } = &journaled.input
                         && let Some(Slot {
@@ -4843,13 +4858,24 @@ impl Runner {
                             .insert(market.code().to_owned(), *session_close_ns);
                     }
                 }
+                progress.apply_ns += part.elapsed().as_nanos();
                 if drained {
+                    progress.drained += 1;
+                    let part = std::time::Instant::now();
                     let observed = self.drain_truth(at, &mut reported, &mut || Ok(()))?;
+                    progress.drain_total_ns += part.elapsed().as_nanos();
+                    for (sum, spent) in progress.drain_ns.iter_mut().zip(observed.spent_ns) {
+                        *sum += spent;
+                    }
+                    progress.views += observed.views.len() as u64;
+                    let refresh = std::time::Instant::now();
                     self.refresh_daily_inputs(&inputs, &observed.views, at, &mut reported)?;
+                    progress.refresh_ns += refresh.elapsed().as_nanos();
                 }
             }
             page = host.runner_journal_raw(window, last, REPLAY_PAGE)?;
         }
+        progress.note("SHADOW_REPLAY_DONE", 0, window, replay_started);
         Ok(())
     }
 
@@ -17039,6 +17065,56 @@ struct Drained {
     /// observation, the derivations, the publications of what they derived; then the rounds.
     spent_ns: [u128; 4],
     rounds: usize,
+}
+
+/// Where [`Runner::replay`] stands (its `SHADOW_REPLAY_PROGRESS` / `SHADOW_REPLAY_DONE` lines).
+#[derive(Default)]
+struct ReplayProgress {
+    entries: u64,
+    drained: u64,
+    inputs: u64,
+    views: u64,
+    recorded_at_ns: i64,
+    apply_ns: u128,
+    /// [`Drained::spent_ns`] summed: drains, observation, derivation, publication.
+    drain_ns: [u128; 4],
+    drain_total_ns: u128,
+    refresh_ns: u128,
+}
+
+impl ReplayProgress {
+    /// One stderr line: `journal_seq` the entry reached (0 at the end), the recorded instant
+    /// reached as a share of `window` .. now, and the spent milliseconds by part.
+    fn note(&self, event: &str, journal_seq: u64, window: i64, started: std::time::Instant) {
+        let wall_ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| i64::try_from(since.as_nanos()).unwrap_or(i64::MAX));
+        let span = wall_ns.saturating_sub(window);
+        let reached_bp = if span > 0 {
+            i128::from(self.recorded_at_ns.saturating_sub(window)) * 10_000 / i128::from(span)
+        } else {
+            0
+        };
+        let ms = |ns: u128| ns / 1_000_000;
+        eprintln!(
+            "{}",
+            serde_json::json!({
+                "event": event,
+                "journal_seq": journal_seq,
+                "entries": self.entries,
+                "drained": self.drained,
+                "inputs": self.inputs,
+                "views": self.views,
+                "recorded_at_ns": self.recorded_at_ns,
+                "reached_bp": reached_bp,
+                "elapsed_ms": started.elapsed().as_millis(),
+                "apply_ms": ms(self.apply_ns),
+                "drain_ms": ms(self.drain_total_ns),
+                "drain_parts_ms": self.drain_ns.map(ms),
+                "refresh_ms": ms(self.refresh_ns),
+            })
+        );
+    }
 }
 
 /// The candidate records of the snapshot, by id.
