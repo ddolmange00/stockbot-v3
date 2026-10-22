@@ -685,35 +685,20 @@ fn generation_bytes(root: &Path, part: &StreamPartition, generations: &[u64]) ->
 
 /// Plans one partition against pins already read: the result so far and the
 /// generations to collect, or the result that says why nothing will be.
-///
-/// `report_blocked` (the dry run only) also plans a partition the authority
-/// has no entry for, to say what that holds back. An apply skips it without
-/// reading its manifests: such a partition is never collected, and reading
-/// its growing backlog every pass would only slow the pass.
 fn plan_one(
     root: &Path,
     part: &StreamPartition,
     now_ns: i64,
     pins: &PlanPins,
-    report_blocked: bool,
 ) -> Result<(PartitionGc, Vec<u64>), PartitionGc> {
     let mut out = PartitionGc::default();
     let pinned: &[u64] = if part.dataset.trial_pinned {
         match pins {
-            PlanPins::Pins(pins) => match pins.pinned(part.dataset.name, &part.partition) {
-                Some(pinned) => pinned,
-                None => {
-                    // What an absent entry holds back, for the decision on it.
-                    if report_blocked
-                        && let Ok(report) = gc_plan(&request(root, part, now_ns, &[]), limits(part))
-                    {
-                        out.blocked_generations = report.collected.len() as u64;
-                        out.blocked_bytes = generation_bytes(root, part, &report.collected);
-                    }
-                    out.skipped = Some(NO_PIN_ENTRY.to_string());
-                    return Err(out);
-                }
-            },
+            // No entry = no registered trial and no open run read this
+            // partition (the in-flight reads have entries): nothing pins it.
+            // Its superseded generations past their grace are collected
+            // (정민님 2026-10-23: kept, they filled the disk in one session).
+            PlanPins::Pins(pins) => pins.pinned(part.dataset.name, &part.partition).unwrap_or(&[]),
             PlanPins::Refused(reason) => {
                 out.skipped = Some(reason.clone());
                 return Err(out);
@@ -746,7 +731,7 @@ fn plan_partition(
     now_ns: i64,
     pins: &PlanPins,
 ) -> PartitionGc {
-    let mut out = match plan_one(root, part, now_ns, pins, true) {
+    let mut out = match plan_one(root, part, now_ns, pins) {
         Ok((mut out, collect)) => {
             out.generations = collect.len() as u64;
             out.bytes = generation_bytes(root, part, &collect);
@@ -834,9 +819,7 @@ fn tombstone_chunk(
             let pins = LakePinEvidence::from_rows(rows)
                 .and_then(|evidence| evidence.produce())
                 .map_err(|error| format!("pin authority refused: {error}"))?;
-            let Some(pinned) = pins.pinned(part.dataset.name, &part.partition) else {
-                return Ok(None);
-            };
+            let pinned = pins.pinned(part.dataset.name, &part.partition).unwrap_or(&[]);
             tombstone_planned(&request(root, part, now_ns, pinned), chunk)
                 .map(Some)
                 .map_err(|error| format!("lake refused: {error}"))
@@ -859,7 +842,7 @@ fn collect_partition(
     // Tombstones first: those of this pass's own collection stay until the
     // next one, so a dry run reports exactly what an apply purges.
     let purged = purge_partition_tombstones(root, part, now_ns, cancel);
-    let (mut out, planned) = match plan_one(root, part, now_ns, pins, false) {
+    let (mut out, planned) = match plan_one(root, part, now_ns, pins) {
         Ok(planned) => planned,
         Err(mut skipped) => {
             note_purge(&mut skipped, purged);

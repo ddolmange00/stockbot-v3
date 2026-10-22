@@ -342,10 +342,10 @@ impl Authority {
 }
 
 /// Trial pins hold `bars` generations through gc, plan and apply alike; a
-/// `bars` partition the authority has no entry for is skipped — and the plan
-/// says what that holds back.
+/// `bars` partition the authority has no entry for — no trial and no open run
+/// read it — is collected like an unpinned one (정민님 2026-10-23).
 #[test]
-fn trial_pins_hold_bars_generations_and_an_unknown_partition_is_skipped() {
+fn trial_pins_hold_bars_generations_and_an_unread_partition_is_collected() {
     let root = TempRoot::new("lake-gc-pins");
     let lake = root.path().join("lake");
     std::fs::create_dir_all(&lake).expect("lake dir");
@@ -376,14 +376,11 @@ fn trial_pins_hold_bars_generations_and_an_unknown_partition_is_skipped() {
         (3, 1),
         "{planned:?}"
     );
-    let blocked = result_of(&plan, BARS_DATASET, &unknown);
-    assert_eq!(blocked.generations, 0);
-    assert_eq!(blocked.blocked_generations, 4, "{blocked:?}");
-    assert!(
-        blocked
-            .skipped
-            .as_deref()
-            .is_some_and(|r| r.starts_with("no pin entry"))
+    let unread = result_of(&plan, BARS_DATASET, &unknown);
+    assert_eq!(
+        (unread.generations, unread.retained_pinned, unread.skipped.as_deref()),
+        (4, 0, None),
+        "{unread:?}"
     );
 
     let applied = lake_gc::run_pass(&lake, &partitions, now, &pins, GcMode::Apply, &no_cancel());
@@ -396,10 +393,7 @@ fn trial_pins_hold_bars_generations_and_an_unknown_partition_is_skipped() {
     let read =
         read_generation(&lake, BARS_DATASET, &pinned, 2, Verify::Sha256).expect("pinned reads");
     assert!(read.quarantined.is_empty());
-    assert_eq!(
-        generations(&lake, BARS_DATASET, &unknown),
-        vec![1, 2, 3, 4, 5]
-    );
+    assert_eq!(generations(&lake, BARS_DATASET, &unknown), vec![5]);
 }
 
 /// (b) The sweep's dry run changes nothing and counts what an apply removes;

@@ -405,6 +405,11 @@ pub fn produce_lake_pins(
     registry: &TrialRegistry,
     capsules: &[ReproCapsule],
 ) -> Result<LakePins, LakePinsError> {
+    if registry.rows() == 0 {
+        return Err(refuse(
+            "empty trial registry is not evidence of unpinned partitions",
+        ));
+    }
     produce_lake_pins_with_reads(registry, capsules, &[])
 }
 
@@ -422,11 +427,11 @@ pub fn produce_lake_pins_with_reads(
     capsules: &[ReproCapsule],
     in_flight: &[String],
 ) -> Result<LakePins, LakePinsError> {
-    if registry.rows() == 0 {
-        return Err(refuse(
-            "empty trial registry is not evidence of unpinned partitions",
-        ));
-    }
+    // An empty registry read whole from the durable store (`LakePinEvidence`)
+    // is the answer "no trial read anything": only the in-flight reads pin.
+    // The typed `produce_lake_pins` keeps refusing an empty registry
+    // (정민님 2026-10-23: a Shadow-less paper runner registers no trial, and the
+    // refusal kept every superseded US S1/M1 generation — 67 GB in one session).
     // Generation id → the address it decodes to, and the trials that read it.
     // Both keep every referenced partition addressable after the release step,
     // so a partition that loses its last pinned generation is still reported.

@@ -644,10 +644,10 @@ fn exported_lake_pin_evidence_matches_the_fixture_shape_and_is_deterministic() {
     );
 }
 
-/// A stored row this build can no longer parse refuses the whole snapshot, and
-/// an empty ledger is refused by the producer rather than read as "nothing is
-/// pinned". Both are the difference between skipping a trial and deleting the
-/// data it ran on.
+/// A stored row this build can no longer parse refuses the whole snapshot: the
+/// difference between skipping a trial and deleting the data it ran on. An
+/// empty ledger read whole from storage is "no trial read anything" — nothing
+/// pinned (정민님 2026-10-23); the typed producer still refuses an empty one.
 #[test]
 fn stored_rows_that_no_longer_parse_refuse_the_whole_snapshot() {
     let body = fixture();
@@ -656,13 +656,11 @@ fn stored_rows_that_no_longer_parse_refuse_the_whole_snapshot() {
     let repro: ReproCapsule = serde_json::from_value(capsule(&body["trials"][0])).unwrap();
     let stored = lake_pins::capsule_row(&repro, 0).unwrap();
 
-    assert!(
-        LakePinEvidence::from_rows(&EvidenceRows::default())
-            .unwrap()
-            .produce()
-            .is_err(),
-        "an empty registry is not evidence that nothing is pinned"
-    );
+    let empty = LakePinEvidence::from_rows(&EvidenceRows::default())
+        .unwrap()
+        .produce()
+        .expect("an empty stored registry pins nothing");
+    assert_eq!(empty.pinned("bars", PARTITION), None);
     for document in [
         trial
             .spec_json

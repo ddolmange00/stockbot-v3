@@ -200,10 +200,11 @@ fn now() -> i64 {
 
 /// The retired rule and the live rule side by side: a retired partition the
 /// authority has no entry for is collected whole, `CURRENT` included, after
-/// its grace from the retirement; a live partition with no entry is never
-/// collected; a pinned retired generation stays and keeps `CURRENT`.
+/// its grace from the retirement; a live partition with no entry keeps
+/// `CURRENT` and loses only its superseded generations (정민님 2026-10-23); a
+/// pinned retired generation stays and keeps `CURRENT`.
 #[test]
-fn an_unknown_retired_partition_is_collected_and_an_unknown_live_one_never_is() {
+fn an_unknown_retired_partition_is_collected_and_an_unknown_live_one_keeps_current() {
     let root = TempRoot::new("retired-gc");
     let lake = root.path().join("lake");
     std::fs::create_dir_all(&lake).expect("lake");
@@ -254,8 +255,8 @@ fn an_unknown_retired_partition_is_collected_and_an_unknown_live_one_never_is() 
     assert_eq!(generations(&lake, pinned_retired), [3]);
     assert!(current_exists(&lake, pinned_retired));
 
-    // The live partition: not listed as retired, and the live sweep keeps it
-    // whole — the authority has no entry for it.
+    // The live partition: not listed as retired; the live sweep keeps its
+    // `CURRENT` — no trial read it, so only the superseded ones go.
     assert!(listed.iter().all(|part| part.partition != *live));
     let sweep = lake_gc::run_pass(
         &lake,
@@ -270,15 +271,12 @@ fn an_unknown_retired_partition_is_collected_and_an_unknown_live_one_never_is() 
         .find(|(part, _)| part.partition == *live)
         .expect("live visited")
         .1;
-    assert_eq!(live_result.generations, 0, "{live_result:?}");
-    assert!(
-        live_result
-            .skipped
-            .as_deref()
-            .is_some_and(|reason| reason.starts_with("no pin entry")),
+    assert_eq!(
+        (live_result.generations, live_result.skipped.as_deref()),
+        (2, None),
         "{live_result:?}"
     );
-    assert_eq!(generations(&lake, live), [1, 2, 3]);
+    assert_eq!(generations(&lake, live), [3]);
 }
 
 #[test]
