@@ -5492,6 +5492,7 @@ fn paper_cash(quality: Quality, at: i64, held: Option<Option<u32>>) -> BrokerCas
             as_of_ns: at - NS,
             held_instruments,
             total_eval: None,
+            holdings: Vec::new(),
         }),
     }
 }

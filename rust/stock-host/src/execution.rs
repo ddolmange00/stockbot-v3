@@ -900,6 +900,37 @@ pub struct BrokerBalanceFacts {
     /// so an observation without it is the bytes it always was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_eval: Option<Money>,
+    /// The rows of the same answer holding a quantity (or whose quantity is unreadable), each
+    /// as the broker stated it ([`BrokerHoldingFacts`]): the desk shows the account's own
+    /// average price and P&L beside the runner's lots. Absent from the frame when empty, so an
+    /// observation without them is the bytes it always was.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub holdings: Vec<BrokerHoldingFacts>,
+}
+
+/// One holding row of a broker balance answer ([`BrokerBalanceFacts::holdings`]), each figure
+/// the broker's own decimal text (KIS `VTTC8434R` / `VTTS3012R` `output1`); `None` = the answer
+/// did not state it. Nothing here is computed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrokerHoldingFacts {
+    /// The broker's product code (`pdno` / `ovrs_pdno`; a US class share as the broker spells it,
+    /// `BRK/B`).
+    pub symbol: String,
+    /// 보유수량 (`hldg_qty` / `ovrs_cblc_qty`).
+    pub qty: Option<u64>,
+    /// 매입평균가격 (`pchs_avg_pric`).
+    pub avg_price: Option<String>,
+    /// 현재가 (`prpr` / `now_pric2`).
+    pub price: Option<String>,
+    /// 매입금액 (`pchs_amt` / `frcr_pchs_amt1`).
+    pub purchase_amount: Option<String>,
+    /// 평가금액 (`evlu_amt` / `ovrs_stck_evlu_amt`).
+    pub eval_amount: Option<String>,
+    /// 평가손익금액 (`evlu_pfls_amt` / `frcr_evlu_pfls_amt`).
+    pub pnl: Option<String>,
+    /// 평가손익율, percent (`evlu_pfls_rt`).
+    pub pnl_rate_pct: Option<String>,
 }
 
 impl BrokerCashObservation {

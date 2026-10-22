@@ -126,6 +126,9 @@ impl FakeIo {
                 pchs_avg_pric: None,
                 prpr: None,
                 evlu_amt: None,
+                pchs_amt: None,
+                evlu_pfls_amt: None,
+                evlu_pfls_rt: None,
             });
         }
         state.cache.balance = Some(Stamped {
@@ -292,6 +295,9 @@ pub fn balance(deposit: i64, held: u64) -> Balance {
                 pchs_avg_pric: None,
                 prpr: None,
                 evlu_amt: None,
+                pchs_amt: None,
+                evlu_pfls_amt: None,
+                evlu_pfls_rt: None,
             }]
         },
         summary: Some(BalanceSummary {

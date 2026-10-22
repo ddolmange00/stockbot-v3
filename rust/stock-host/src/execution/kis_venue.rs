@@ -2465,6 +2465,22 @@ impl KisPaperVenue {
                         .and_then(money),
                     PaperMarket::Us => None,
                 },
+                holdings: balance
+                    .value
+                    .holdings
+                    .iter()
+                    .filter(|row| row.hldg_qty != Some(0))
+                    .map(|row| crate::execution::BrokerHoldingFacts {
+                        symbol: row.pdno.clone(),
+                        qty: row.hldg_qty,
+                        avg_price: row.pchs_avg_pric.map(|v| v.to_string()),
+                        price: row.prpr.map(|v| v.to_string()),
+                        purchase_amount: row.pchs_amt.map(|v| v.to_string()),
+                        eval_amount: row.evlu_amt.map(|v| v.to_string()),
+                        pnl: row.evlu_pfls_amt.map(|v| v.to_string()),
+                        pnl_rate_pct: row.evlu_pfls_rt.map(|v| v.to_string()),
+                    })
+                    .collect(),
             });
         // (when it arrived, the orderable figure, its field's name)
         let power: Option<(i64, Option<KisDecimal>, &str)> = match market {

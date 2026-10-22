@@ -125,6 +125,9 @@ impl OneNameBroker for Broker {
                 pchs_avg_pric: None,
                 prpr: None,
                 evlu_amt: None,
+                pchs_amt: None,
+                evlu_pfls_amt: None,
+                evlu_pfls_rt: None,
             }],
             ..Balance::default()
         })

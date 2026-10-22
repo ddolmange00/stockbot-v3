@@ -2550,7 +2550,83 @@ export interface Attribution {
   open_fee_basis: string;
 }
 
-export type HoldingRow = PositionRow & { share_bp: number | null };
+/** 증권사 잔고 응답의 이 종목 행(KIS VTTC8434R / VTTS3012R output1) — 값은 증권사 10진 문자열 그대로, 계산 없음. */
+export interface BrokerHolding {
+  symbol: string;
+  qty: number | null;
+  /** 매입평균가격. */
+  avg_price: string | null;
+  /** 현재가. */
+  price: string | null;
+  /** 매입금액. */
+  purchase_amount: string | null;
+  /** 평가금액. */
+  eval_amount: string | null;
+  /** 평가손익금액. */
+  pnl: string | null;
+  /** 평가손익율(%). */
+  pnl_rate_pct: string | null;
+  /** 같은 종목을 든 러너 lot 수 — 증권사는 종목당 한 행. */
+  lots_of_symbol: number | null;
+  as_of: string | null;
+}
+
+export type HoldingRow = PositionRow & {
+  share_bp: number | null;
+  /** 증권사 잔고 행(옛 서버·미보고면 null + 사유). */
+  broker: BrokerHolding | null;
+  broker_blank_reason: string | null;
+};
+
+/** 계좌 단위 증권사 잔고 행 묶음(`broker_holdings`). */
+export interface BrokerHoldings {
+  status: string;
+  source_tr: string | null;
+  as_of: string | null;
+  rows: BrokerHolding[];
+  blank_reason: string | null;
+}
+
+function parseBrokerHolding(value: unknown, path: string): BrokerHolding {
+  const o = obj(value, path);
+  return {
+    symbol: str(has(o, 'symbol', path), `${path}.symbol`),
+    qty: intOrNull(opt(o, 'qty'), `${path}.qty`),
+    avg_price: decimalOrNull(opt(o, 'avg_price'), `${path}.avg_price`),
+    price: decimalOrNull(opt(o, 'price'), `${path}.price`),
+    purchase_amount: decimalOrNull(opt(o, 'purchase_amount'), `${path}.purchase_amount`),
+    eval_amount: decimalOrNull(opt(o, 'eval_amount'), `${path}.eval_amount`),
+    pnl: decimalOrNull(opt(o, 'pnl'), `${path}.pnl`),
+    pnl_rate_pct: decimalOrNull(opt(o, 'pnl_rate_pct'), `${path}.pnl_rate_pct`),
+    lots_of_symbol: intOrNull(opt(o, 'lots_of_symbol'), `${path}.lots_of_symbol`),
+    as_of: timeOrNull(opt(o, 'as_of'), `${path}.as_of`),
+  };
+}
+
+/** 보유 행의 broker 블록 — 형식이 어긋나도 보유 행 자체는 살리고 사유를 남긴다. */
+function parseHoldingBroker(o: Obj, path: string): { broker: BrokerHolding | null; broker_blank_reason: string | null } {
+  const raw = opt(o, 'broker');
+  const why = strOrNull(opt(o, 'broker_blank_reason'), `${path}.broker_blank_reason`);
+  if (!Object.prototype.hasOwnProperty.call(o, 'broker')) return { broker: null, broker_blank_reason: why ?? '서버가 증권사 잔고 행을 싣지 않음 — 옛 서버' };
+  if (raw === null) return { broker: null, broker_blank_reason: why };
+  try {
+    return { broker: parseBrokerHolding(raw, `${path}.broker`), broker_blank_reason: null };
+  } catch (e) {
+    return { broker: null, broker_blank_reason: `증권사 잔고 행 형식 오류 — ${e instanceof Error ? e.message : String(e)}` };
+  }
+}
+
+function parseBrokerHoldings(value: unknown, path: string, defects: RowDefect[]): BrokerHoldings | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, path);
+  return {
+    status: str(has(o, 'status', path), `${path}.status`),
+    source_tr: strOrNull(opt(o, 'source_tr'), `${path}.source_tr`),
+    as_of: timeOrNull(opt(o, 'as_of'), `${path}.as_of`),
+    rows: lenientList(has(o, 'rows', path), `${path}.rows`, parseBrokerHolding, defects, looseId('symbol')),
+    blank_reason: strOrNull(opt(o, 'blank_reason'), `${path}.blank_reason`),
+  };
+}
 
 /** 세션 마감 NAV 한 점(`runtime_nav_point.v1`) — 금액은 계좌 통화 10진 문자열. */
 export interface NavPoint {
@@ -2640,6 +2716,8 @@ export interface RuntimePortfolioData {
   account_blank_reason: string | null;
   allocation: Allocation | null;
   holdings: HoldingRow[] | null;
+  /** 증권사 잔고 응답의 종목별 행(옛 서버면 null). */
+  broker_holdings: BrokerHoldings | null;
   /** 이 시장 계좌의 평가 NAV(러너 표시 평가). */
   valuation: AccountValuation | null;
   /** 리스크 예산(P3) — 옛 서버면 null. */
@@ -2688,10 +2766,15 @@ export function parseRuntimePortfolio(raw: unknown): RuntimePortfolioEnvelope {
           : lenientList(
               holdings,
               `${path}.holdings`,
-              (h, hp) => ({ ...parsePositionRow(h, hp), share_bp: intOrNull(has(obj(h, hp), 'share_bp', hp), `${hp}.share_bp`) }),
+              (h, hp) => ({
+                ...parsePositionRow(h, hp),
+                share_bp: intOrNull(has(obj(h, hp), 'share_bp', hp), `${hp}.share_bp`),
+                ...parseHoldingBroker(obj(h, hp), hp),
+              }),
               defects,
               looseId('position_id'),
             ),
+      broker_holdings: parseBrokerHoldings(opt(o, 'broker_holdings'), `${path}.broker_holdings`, defects),
       valuation: parseAccountValuation(opt(o, 'valuation'), `${path}.valuation`),
       risk_budget: parseRiskBudget(opt(o, 'risk_budget'), `${path}.risk_budget`),
       nav_history: parseNavHistory(opt(o, 'nav_history'), `${path}.nav_history`),

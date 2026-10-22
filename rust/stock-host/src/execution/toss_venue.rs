@@ -3222,6 +3222,8 @@ impl TossLiveVenue {
                     }
                 }),
                 total_eval: None,
+                // Toss holdings rows are not restated here (the paper desk reads KIS rows).
+                holdings: Vec::new(),
             });
         let power = cache
             .buying_power

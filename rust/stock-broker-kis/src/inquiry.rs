@@ -305,6 +305,12 @@ pub struct Holding {
     pub prpr: Option<KisDecimal>,
     /// `evlu_amt` 평가금액.
     pub evlu_amt: Option<KisDecimal>,
+    /// `pchs_amt` 매입금액 (US `frcr_pchs_amt1` 외화매입금액1).
+    pub pchs_amt: Option<KisDecimal>,
+    /// `evlu_pfls_amt` 평가손익금액 (US `frcr_evlu_pfls_amt` 외화평가손익금액).
+    pub evlu_pfls_amt: Option<KisDecimal>,
+    /// `evlu_pfls_rt` 평가손익율, in percent.
+    pub evlu_pfls_rt: Option<KisDecimal>,
 }
 
 /// The balance summary (`output2[0]`; names `chk_inquire_balance.py:48-71`).
@@ -361,6 +367,9 @@ pub fn parse_balance(body: &Value) -> Result<BalancePage, KisError> {
             pchs_avg_pric: decimal(row, "pchs_avg_pric"),
             prpr: decimal(row, "prpr"),
             evlu_amt: decimal(row, "evlu_amt"),
+            pchs_amt: decimal(row, "pchs_amt"),
+            evlu_pfls_amt: decimal(row, "evlu_pfls_amt"),
+            evlu_pfls_rt: decimal(row, "evlu_pfls_rt"),
         })
         .collect();
     let summary = array(tr_id, body, "output2")?
@@ -591,7 +600,8 @@ pub fn us_balance_request(
 /// Parses one `VTTS3012R` page of `exchange`'s answer into the shared
 /// [`BalancePage`] shape: `output1` rows as [`Holding`] (`ovrs_pdno`,
 /// `ovrs_item_name`, `ovrs_cblc_qty` 해외잔고수량, `ord_psbl_qty`,
-/// `pchs_avg_pric`, `now_pric2`, `ovrs_stck_evlu_amt` — `[U]` names; the 금일
+/// `pchs_avg_pric`, `now_pric2`, `ovrs_stck_evlu_amt`, `frcr_pchs_amt1`,
+/// `frcr_evlu_pfls_amt`, `evlu_pfls_rt` (KIS `chk_inquire_balance.py`); the 금일
 /// counts have no US column and stay `None`). A row whose own `ovrs_excg_cd`
 /// names another exchange is dropped ([`row_exchange_matches`]). `summary` is
 /// `None`: the US cash is not in this answer (present balance, buying power).
@@ -617,6 +627,9 @@ pub fn parse_us_balance(body: &Value, exchange: OverseasExchange) -> Result<Bala
             pchs_avg_pric: decimal(row, "pchs_avg_pric"),
             prpr: decimal(row, "now_pric2"),
             evlu_amt: decimal(row, "ovrs_stck_evlu_amt"),
+            pchs_amt: decimal(row, "frcr_pchs_amt1"),
+            evlu_pfls_amt: decimal(row, "frcr_evlu_pfls_amt"),
+            evlu_pfls_rt: decimal(row, "evlu_pfls_rt"),
         })
         .collect();
     Ok(BalancePage {
@@ -983,6 +996,12 @@ mod tests {
         assert_eq!(held.hldg_qty, Some(1));
         assert_eq!(held.ord_psbl_qty, Some(1));
         assert_eq!(held.pchs_avg_pric.and_then(KisDecimal::whole), Some(72600));
+        assert_eq!(held.pchs_amt.and_then(KisDecimal::whole), Some(72600));
+        assert_eq!(held.evlu_pfls_amt.and_then(KisDecimal::whole), Some(0));
+        assert_eq!(
+            held.evlu_pfls_rt.map(|v| v.to_string()).as_deref(),
+            Some("0.00")
+        );
         let summary = page.summary.expect("summary");
         assert_eq!(
             summary.dnca_tot_amt.and_then(KisDecimal::whole),
@@ -1151,7 +1170,9 @@ mod tests {
             "output1": [
                 {"ovrs_pdno": "AAPL", "ovrs_item_name": "애플", "ovrs_cblc_qty": "3",
                  "ord_psbl_qty": "3", "pchs_avg_pric": "145.2500", "now_pric2": "150.10000",
-                 "ovrs_stck_evlu_amt": "450.30", "ovrs_excg_cd": "NASD"},
+                 "ovrs_stck_evlu_amt": "450.30", "ovrs_excg_cd": "NASD",
+                 "frcr_pchs_amt1": "435.75", "frcr_evlu_pfls_amt": "14.55",
+                 "evlu_pfls_rt": "3.34"},
                 {"ovrs_pdno": "IBM", "ovrs_cblc_qty": "1", "ovrs_excg_cd": "NYSE"},
                 {"ovrs_pdno": "TSLA", "ovrs_cblc_qty": "2", "ovrs_excg_cd": "NAS"},
                 {"ovrs_pdno": "XYZ", "ovrs_cblc_qty": "", "ovrs_excg_cd": ""}
@@ -1167,6 +1188,21 @@ mod tests {
             Some(1_452_500)
         );
         assert_eq!(page.holdings[2].hldg_qty, None, "blank is unknown, not 0");
+        // The account's own purchase amount, P&L and return, verbatim.
+        let aapl = &page.holdings[0];
+        assert_eq!(
+            aapl.pchs_amt.map(|v| v.to_string()).as_deref(),
+            Some("435.75")
+        );
+        assert_eq!(
+            aapl.evlu_pfls_amt.map(|v| v.to_string()).as_deref(),
+            Some("14.55")
+        );
+        assert_eq!(
+            aapl.evlu_pfls_rt.map(|v| v.to_string()).as_deref(),
+            Some("3.34")
+        );
+        assert_eq!(page.holdings[1].evlu_pfls_amt, None, "not stated is None");
         assert!(page.summary.is_none());
         let next = Continuation::next_200(Some("M"), &body).expect("more");
         assert_eq!(next.fk100.len(), 200);
