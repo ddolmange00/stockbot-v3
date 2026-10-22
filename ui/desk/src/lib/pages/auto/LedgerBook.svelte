@@ -1,104 +1,112 @@
 <script lang="ts">
   /**
-   * 러너 장부 — plan/UI.md §16 `ui.runtime_account.v1` 그대로(주문 계좌의 러너 쪽 기록 · 브로커 원장 아님). 러너가 믿는 장부의
-   * 예약 · 대기 매수 · 주문 · 체결 원문을 그린다(값을 만들지 않는다). 자본은 시장별로만 — 한 번에 한 계좌. (옛 이름 ShadowBook —
-   * Shadow 계좌는 퇴역, 정민님 2026-10-21.) 보유 로트는 위 보유 · 주문 표(PortfolioTab) 한 곳에만 있다 — 정민님 10-22 "같은 보유를
-   * 다시 보이는 표"를 뺐다. 여기는 주문 · 체결 기록만.
+   * 주문 · 체결 기록 — plan/UI.md §16 `ui.runtime_account.v1` 그대로(주문 계좌의 러너 쪽 기록 · 브로커 원장 아님). 값을 만들지 않는다.
+   * 정민님 10-23: "체결한 거 뜨지도 않고 · 예약매수는 포지션 눌렀을 때 뜨게" — 그래서
+   * - 걸린 예약 · 대기 매수 · 미체결 주문은 여기서 뺐다(보유 · 주문 표의 줄을 누르면 뜨는 포지션 창이 그 로트의 걸린 주문을 보인다).
+   * - 체결 = 집행 장부 체결 행. 체결 행이 없는 체결 주문(증권사 일별 주문 조회로만 체결을 확인한 주문)도 주문 행의 체결 수량으로 보인다.
+   * - 집행 주문 = 시각 · 종목 · 매수/매도 · 목적(의도 id 의 목적 칸) · 수량/체결 · 가격 · 상태 표. 의도 id 원문은 툴팁으로만.
    */
-  import type { BookRow, RuntimeAccountData } from '../../data/runtime';
+  import type { RuntimeAccountData } from '../../data/runtime';
   import { kstStamp } from '../../format';
+  import { say } from '../../glossary';
   import { now } from '../../now.svelte';
+  import { tip } from '../../shell/tooltip.svelte';
   import Term from '../../widgets/Term.svelte';
   import RowDefects from '../brief/RowDefects.svelte';
   import { decimalText } from './view';
   import { NO_REASON, reasonText } from '../../blank';
+  import { filledOrders, orderLine, ordersWithoutFillRows, type OrderLine } from './orderBook';
 
   let { d }: { d: RuntimeAccountData } = $props();
 
-  function cell(row: BookRow, key: string): string {
-    const v = row[key];
-    if (v === null || v === undefined) return '—';
-    return typeof v === 'string' || typeof v === 'number' ? String(v) : '—';
+  const stampOf = (iso: string | null) => (iso && !Number.isNaN(Date.parse(iso)) ? kstStamp(iso, now.minute) : '—');
+  /** 가격 글자 — 원화는 원 단위까지, 미장은 소수 둘째 자리까지(글자만 — 값은 서버 그대로). */
+  function price(v: string | null): string {
+    if (v === null) return '—';
+    const n = Number(v);
+    if (!Number.isFinite(n)) return decimalText(v);
+    return d.market === 'KR' ? Math.round(n).toLocaleString('ko-KR') : n.toLocaleString('ko-KR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
+  const purpose = (o: OrderLine) => (o.purpose ? say('orderPurpose', o.purpose, o.purpose) : '—');
+  const orderTip = (o: OrderLine) => [o.brokerOrderId ? `증권사 주문번호 ${o.brokerOrderId}` : '증권사 주문번호 없음', o.intentId ? `러너 의도 ${o.intentId}` : null].filter(Boolean).join('\n');
 
-  /** 러너 행의 시각 열(서버가 RFC3339 UTC 로 바꿔 보낸 `*_at`). */
-  function atStamp(row: BookRow, key: string): string {
-    const v = row[key];
-    return typeof v === 'string' && !Number.isNaN(Date.parse(v)) ? kstStamp(v, now.minute) : '—';
-  }
+  const orders = $derived((d.orders ?? []).map(orderLine));
+  const byId = $derived(new Map(orders.map((o) => [o.key, o])));
+  const filled = $derived(d.orders ? filledOrders(d.orders) : []);
+  const noFillRow = $derived(d.fills ? ordersWithoutFillRows(filled, d.fills) : []);
 
-  function nameOf(row: BookRow): string {
-    const name = row.name;
-    const symbol = row.symbol;
-    return typeof name === 'string' ? name : typeof symbol === 'string' ? symbol : cell(row, 'instrument_id');
-  }
-
-  /** 장부·체결 원천이 모두 없으면 세 칸이 같은 사유를 되풀이한다 — 한 줄로 접는다(plan/UI.md §25 D1). */
-  const allAbsent = $derived(d.reservations === null && d.fills === null && d.orders === null);
-  const absentReason = $derived(
-    [...new Set([d.book_blank_reason, d.execution_blank_reason].filter((r): r is string => !!r))].join(' · ') || NO_REASON,
-  );
+  const allAbsent = $derived(d.fills === null && d.orders === null);
+  const absentReason = $derived([...new Set([d.book_blank_reason, d.execution_blank_reason].filter((r): r is string => !!r))].join(' · ') || NO_REASON);
 </script>
 
 <div class="book">
   {#if allAbsent}
-    <p class="blank">예약 · 체결 · 주문 기록 없음 — {absentReason}</p>
+    <p class="blank">체결 · 주문 기록 없음 — {absentReason}</p>
   {:else}
-    <h3>예약 · 대기 매수 · 러너가 믿는 주문</h3>
-    {#if d.reservations === null}
-      <p class="blank">{reasonText(d.book_blank_reason)}</p>
-    {:else}
-      <ul class="rows">
-        {#each d.reservations as r, i (i)}
-          <li>예약 <span class="mono">{cell(r, 'reservation_id')}</span> · <Term domain="reservation" code={cell(r, 'state')} /> · <Term domain="reservation" code={cell(r, 'reservation_class')} /> · {decimalText(cell(r, 'amount'))} {cell(r, 'currency')} · 만료 {atStamp(r, 'expires_at')}</li>
-        {/each}
-        {#each d.pending_buys ?? [] as r, i (i)}
-          <li>대기 매수 {nameOf(r)} · 수량 {decimalText(cell(r, 'qty'))} · <span class="mono">{cell(r, 'intent_id')}</span> · {atStamp(r, 'created_at')}</li>
-        {/each}
-        {#each d.open_orders ?? [] as r, i (i)}
-          <li>주문 {nameOf(r)} · <Term domain="side" code={cell(r, 'side')} /> {decimalText(cell(r, 'qty'))} · <Term domain="orderState" code={cell(r, 'state')} /> · <span class="mono">{cell(r, 'intent_id')}</span></li>
-        {/each}
-      </ul>
-      {#if d.reservations.length === 0 && (d.pending_buys?.length ?? 0) === 0 && (d.open_orders?.length ?? 0) === 0}<p class="blank">진행 중인 예약·대기 매수·주문 없음</p>{/if}
-    {/if}
-
-    <h3>체결</h3>
+    <h3>체결 <span class="cnt tnum">{(d.fills?.length ?? 0) + noFillRow.length}건</span></h3>
     {#if d.fills === null}
       <p class="blank">{reasonText(d.execution_blank_reason)}</p>
-    {:else if d.fills.length === 0}
+    {:else if d.fills.length === 0 && noFillRow.length === 0}
       <p class="blank">체결 없음</p>
     {:else}
       <div class="tbl-wrap">
         <table class="tbl m-stack">
-          <thead><tr><th>시각</th><th>종목</th><th>구분</th><th class="num">수량</th><th class="num">가격</th><th class="num">수수료</th><th>귀속</th></tr></thead>
+          <thead><tr><th>시각</th><th>종목</th><th>구분</th><th>목적</th><th class="num">수량</th><th class="num">체결가</th><th class="num">수수료</th></tr></thead>
           <tbody>
             {#each d.fills as f (f.fill_id)}
               <tr>
                 <td class="tnum">{f.occurred_at ? kstStamp(f.occurred_at, now.minute) : '—'}</td>
                 <td class="m-lead">{f.name ?? f.symbol ?? f.instrument_id}</td>
-                <td><Term domain="side" code={f.side} /></td>
+                <td class="side-{f.side}"><Term domain="side" code={f.side} /></td>
+                <td>{byId.get(f.order_id) ? purpose(byId.get(f.order_id)!) : '—'}</td>
                 <td class="num tnum" data-l="수량">{decimalText(f.qty)}</td>
-                <td class="num tnum" data-l="가격">{decimalText(f.price)}</td>
-                <td class="num tnum" data-l="수수료">{decimalText(f.fee)}</td>
-                <td><Term domain="attribution" code={f.attribution} /></td>
+                <td class="num tnum" data-l="체결가">{price(f.price)}</td>
+                <td class="num tnum" data-l="수수료">{price(f.fee)}</td>
+              </tr>
+            {/each}
+            {#each noFillRow as o (o.key)}
+              <tr use:tip={orderTip(o)}>
+                <td class="tnum">{stampOf(o.at)}</td>
+                <td class="m-lead">{o.name}</td>
+                <td class="side-{o.side}"><Term domain="side" code={o.side} /></td>
+                <td>{purpose(o)}</td>
+                <td class="num tnum" data-l="수량">{decimalText(o.filled ?? '0')}{#if o.qty && o.filled !== o.qty}<span class="sub"> / {decimalText(o.qty)}</span>{/if}</td>
+                <td class="num tnum dim" data-l="체결가">{o.limit ? `지정 ${price(o.limit)}` : '시장가'}</td>
+                <td class="num tnum dim" data-l="수수료">—</td>
               </tr>
             {/each}
           </tbody>
         </table>
       </div>
+      {#if noFillRow.length}
+        <p class="note">체결가 · 수수료 없는 {noFillRow.length}건 = 집행 장부(execution.sqlite fills)에 체결 행이 없음 — 증권사 일별 주문 조회로 체결 수량만 확인한 주문. 가격 칸은 주문 지정가(시장가면 '시장가').</p>
+      {/if}
     {/if}
 
-    <h3>집행 주문</h3>
+    <h3>집행 주문 <span class="cnt tnum">{orders.length}건</span></h3>
     {#if d.orders === null}
       <p class="blank">{reasonText(d.execution_blank_reason)}</p>
-    {:else if d.orders.length === 0}
+    {:else if orders.length === 0}
       <p class="blank">주문 없음</p>
     {:else}
-      <ul class="rows">
-        {#each d.orders as o, i (i)}
-          <li>{nameOf(o)} · <Term domain="side" code={cell(o, 'side')} /> {decimalText(cell(o, 'qty'))} (체결 {decimalText(cell(o, 'filled_qty'))}) · <Term domain="orderState" code={cell(o, 'state')} /> · <Term domain="execMode" code={cell(o, 'execution_mode')} /> · <span class="mono">{cell(o, 'order_id')}</span></li>
-        {/each}
-      </ul>
+      <div class="tbl-wrap">
+        <table class="tbl m-stack">
+          <thead><tr><th>시각</th><th>종목</th><th>구분</th><th>목적</th><th class="num">수량 · 체결</th><th class="num">가격</th><th>상태</th></tr></thead>
+          <tbody>
+            {#each orders as o (o.key)}
+              <tr class:off={o.state === 'REJECTED' || o.state === 'CANCELLED'} use:tip={orderTip(o)}>
+                <td class="tnum">{stampOf(o.at)}</td>
+                <td class="m-lead">{o.name}</td>
+                <td class="side-{o.side}"><Term domain="side" code={o.side} /></td>
+                <td>{purpose(o)}</td>
+                <td class="num tnum" data-l="수량 · 체결">{o.qty ? decimalText(o.qty) : '—'} · {o.filled ? decimalText(o.filled) : '—'}</td>
+                <td class="num tnum" data-l="가격">{o.limit ? price(o.limit) : o.kind === 'MARKET' ? '시장가' : '—'}</td>
+                <td data-l="상태"><Term domain="orderState" code={o.state} /></td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
     {/if}
   {/if}
   <RowDefects defects={d.defects} />
@@ -121,10 +129,23 @@
     margin-top: 0;
   }
 
-  .blank {
+  .cnt {
+    margin-left: 6px;
+    font-weight: 400;
+    color: var(--ink3);
+  }
+
+  .blank,
+  .note {
+    margin: 0;
     font-size: var(--fs-13);
     color: var(--ink3);
     overflow-wrap: anywhere;
+  }
+
+  .note {
+    margin-top: 6px;
+    font-size: var(--fs-12);
   }
 
   .tbl-wrap {
@@ -155,16 +176,23 @@
 
   .tbl .num {
     text-align: right;
+    white-space: nowrap;
   }
 
-  .rows {
-    display: grid;
-    gap: 6px;
-    padding: 0;
-    margin: 0;
-    list-style: none;
-    font-size: var(--fs-13);
-    color: var(--ink2);
-    overflow-wrap: anywhere;
+  .tbl tr.off td {
+    color: var(--ink3);
+  }
+
+  .side-BUY {
+    color: var(--up);
+  }
+
+  .side-SELL {
+    color: var(--down);
+  }
+
+  .dim,
+  .sub {
+    color: var(--ink3);
   }
 </style>

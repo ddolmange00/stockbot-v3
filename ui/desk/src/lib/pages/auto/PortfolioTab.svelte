@@ -162,6 +162,34 @@
     };
   });
 
+  /** 금액 글자 — 원화는 원 단위, 미장은 소수 둘째 자리(글자만 — 값은 서버 그대로). */
+  function amt(v: string, currency: string | null): string {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return moneyText(v, currency);
+    const krw = currency === 'KRW';
+    const body = Math.abs(n).toLocaleString('ko-KR', { minimumFractionDigits: krw ? 0 : 2, maximumFractionDigits: krw ? 0 : 2 });
+    return `${n < 0 ? '−' : ''}${body}${krw ? '원' : ` ${currency ?? ''}`.trimEnd()}`;
+  }
+  function signedAmt(v: string, currency: string | null): string {
+    return `${decimalDirection(v) === 'up' ? '+' : ''}${amt(v, currency)}`;
+  }
+  /** 시작 시드 대비 누적 수익률 — (평가 자산 − 시드) ÷ 시드, 두 서버 값의 비. */
+  function seedReturn(nav: string | null, opening: string): { text: string; dir: string | null } {
+    const n = nav === null ? NaN : Number(nav);
+    const o = Number(opening);
+    if (!Number.isFinite(n) || !Number.isFinite(o) || o === 0) return { text: '—', dir: null };
+    const r = ((n - o) / o) * 100;
+    return { text: `${r > 0 ? '+' : r < 0 ? '−' : ''}${Math.abs(r).toFixed(2)}%`, dir: r > 0 ? 'up' : r < 0 ? 'down' : 'flat' };
+  }
+  /** 보유 평가손익 ÷ 보유 원가(투입). */
+  function heldReturn(net: string | null, deployed: string): string | null {
+    const n = net === null ? NaN : Number(net);
+    const c = Number(deployed);
+    if (!Number.isFinite(n) || !Number.isFinite(c) || c === 0) return null;
+    const r = (n / c) * 100;
+    return `${r > 0 ? '+' : r < 0 ? '−' : ''}${Math.abs(r).toFixed(2)}%`;
+  }
+
   function nameOf(r: { name: string | null; symbol: string | null; instrument_id: string }): string {
     return r.name ?? r.symbol ?? r.instrument_id;
   }
@@ -191,17 +219,24 @@
           {#if acc.data.account}
             {@const a = acc.data.account}
             {@const v = acc.data.valuation}
-            <dl class="readout">
-              <div><dt>평가 NAV</dt><dd class="tnum" class:stale={v?.status === 'STALE'} use:tip={v?.blank_reason ?? null}>{v?.nav_mark ? moneyText(v.nav_mark, a.currency) : '—'}</dd></div>
-              <div><dt>평가 손익</dt><dd class="tnum dir-{decimalDirection(v?.unrealized_net ?? null)}" class:stale={v?.status === 'STALE'} use:tip={v?.blank_reason ?? '청산 수수료 뺌'}>{v?.unrealized_net ? moneyText(v.unrealized_net, a.currency) : '—'}{v && v.unrealized_net_bp_of_book !== null ? ` · ${bpText(v.unrealized_net_bp_of_book)}` : ''}</dd></div>
-              <div><dt>누적 실현</dt><dd class="tnum dir-{decimalDirection(a.realized_pnl)}">{moneyText(a.realized_pnl, a.currency)}</dd></div>
-              <div><dt>현금</dt><dd class="tnum">{moneyText(a.cash, a.currency)}</dd></div>
-              <div class="mx"><dt>예약</dt><dd class="tnum">{moneyText(a.reserved, a.currency)}</dd></div>
-              <div class="mx"><dt>투입(원가)</dt><dd class="tnum">{moneyText(a.deployed, a.currency)}</dd></div>
-              <div class="mx"><dt>수수료 누적 · 보유분</dt><dd class="tnum">{moneyText(a.accrued_fee, a.currency)} · {moneyText(a.open_fee_basis, a.currency)}</dd></div>
-              <div class="mx"><dt>로트</dt><dd class="tnum">{acc.data.lots?.length ?? '—'}</dd></div>
-              <div class="mx"><dt>시작</dt><dd class="tnum">{moneyText(a.opening, a.currency)}</dd></div>
-            </dl>
+            {@const ret = seedReturn(v?.nav_mark ?? null, a.opening)}
+            {@const held = heldReturn(v?.unrealized_net ?? null, a.deployed)}
+            <div class="seed" class:stale={v?.status === 'STALE'}>
+              <dl class="hl">
+                <div><dt use:tip={'현금 + 걸린 주문(예약) + 보유 평가액 — 러너 표시 평가'}>평가 자산</dt><dd class="tnum big">{v?.nav_mark ? amt(v.nav_mark, a.currency) : '—'}</dd></div>
+                <div><dt use:tip={'(평가 자산 − 시작 시드) ÷ 시작 시드'}>시작 시드 대비 누적 수익률</dt><dd class="tnum big dir-{ret.dir}">{ret.text}</dd></div>
+                <div><dt>시작 시드</dt><dd class="tnum">{amt(a.opening, a.currency)}</dd></div>
+              </dl>
+              <dl class="parts">
+                <div><dt>현금</dt><dd class="tnum">{amt(a.cash, a.currency)}</dd></div>
+                <div><dt use:tip={'걸려 있는 매수 주문에 묶인 금액(브로커 접수 · 확정 예약) — 주문 내역은 보유 · 주문 표에서 그 줄을 누르면'}>걸린 주문</dt><dd class="tnum">{amt(a.reserved, a.currency)}</dd></div>
+                <div><dt use:tip={'보유 로트의 기준가 × 수량 합 — 밑 = 산 값(원가)'}>보유 평가액 · {v?.lots ?? '—'}종목</dt><dd class="tnum">{v?.market_value ? amt(v.market_value, a.currency) : '—'}<span class="sub">원가 {amt(a.deployed, a.currency)}</span></dd></div>
+                <div><dt use:tip={'보유 로트 평가손익 합 — 진입 수수료 · 가정 청산 수수료 뺌, % = 보유 원가 대비'}>보유 평가손익</dt><dd class="tnum dir-{decimalDirection(v?.unrealized_net ?? null)}">{v?.unrealized_net ? signedAmt(v.unrealized_net, a.currency) : '—'}{#if held}<span class="sub">{held}</span>{/if}</dd></div>
+                <div><dt use:tip={'청산된 로트의 손익 누계(수수료 · 세금 뺌)'}>누적 실현 손익</dt><dd class="tnum dir-{decimalDirection(a.realized_pnl)}">{signedAmt(a.realized_pnl, a.currency)}</dd></div>
+                <div><dt use:tip={'지금까지 낸 수수료 · 세금 누계'}>누적 수수료</dt><dd class="tnum">{amt(a.accrued_fee, a.currency)}</dd></div>
+              </dl>
+              <p class="eq tnum">현금 {amt(a.cash, a.currency)} + 걸린 주문 {amt(a.reserved, a.currency)} + 보유 평가 {v?.market_value ? amt(v.market_value, a.currency) : '—'} = 평가 자산 {v?.nav_mark ? amt(v.nav_mark, a.currency) : '—'}{#if v?.published_at} · 평가 {kstStamp(v.published_at, now.minute)}{/if}{#if v?.status === 'STALE'} · <span use:tip={v.blank_reason}>기준가 지연 있음</span>{/if}</p>
+            </div>
             {#if src.tone !== 'ok'}<span class="aside" use:tip={src.tip}>{src.text}</span>{/if}
           {:else}
             <Absent what="기본(모의) 계좌" reason={[acc.data.account_blank_reason, `원천 ${src.text}`].filter(Boolean).join(' · ')} short={absentShort(acc.data.runtime_source)} />
@@ -465,6 +500,63 @@
 </div>
 
 <style>
+  .seed {
+    display: grid;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .seed.stale .big {
+    opacity: 0.8;
+  }
+
+  .seed dl {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 32px;
+    margin: 0;
+  }
+
+  .seed dl div {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .seed dt {
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .seed dd {
+    margin: 0;
+    font-size: var(--fs-16);
+    color: var(--ink);
+  }
+
+  .seed dd.big {
+    font-size: var(--fs-24);
+    font-weight: 600;
+  }
+
+  .seed .parts {
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+  }
+
+  .seed dd .sub {
+    display: block;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  .seed .eq {
+    margin: 0;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+    overflow-wrap: anywhere;
+  }
+
   /* 폰 목록(토스식) — 데스크 폭에서는 표가 대신한다. */
   .mlist {
     display: none;
@@ -778,7 +870,6 @@
   }
 
   .stale,
-  .readout dd.stale,
   .readout.stale dd {
     color: var(--ink3);
   }

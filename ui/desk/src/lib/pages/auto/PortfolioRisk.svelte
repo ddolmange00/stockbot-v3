@@ -48,6 +48,14 @@
   const dir = (v: number | null) => (v === null ? null : v > 0 ? 'up' : v < 0 ? 'down' : 'flat');
   const fixed = (v: number, n: number) => (v < 0 ? `−${Math.abs(v).toFixed(n)}` : v.toFixed(n));
 
+  /** 오늘 손익을 보유 중 · 오늘 다 판 종목으로 — 종목별 서버 값(day.gross)의 합. 종목 값이 하나라도 없으면 나누지 않는다. */
+  const split = $derived.by(() => {
+    if (!d || d.summary.day_gross === null || d.holdings.some((h) => !h.day)) return null;
+    let held = 0;
+    let sold = 0;
+    for (const h of d.holdings) (h.held ? (held += h.day!.gross) : (sold += h.day!.gross));
+    return { held: Math.round(held * 100) / 100, sold: Math.round(sold * 100) / 100 };
+  });
   /** 섹터 조각 — 무채색 단계(색은 등락에만 쓴다). */
   const sectorArcs = $derived(d ? donutArcs(d.sectors.map((s) => ({ key: s.id, share_bp: s.weight_bp }))) : []);
   const shade = (i: number) => `color-mix(in srgb, var(--ink) ${Math.max(18, 92 - i * 14)}%, transparent)`;
@@ -102,6 +110,9 @@
         {#if s.day_gross !== null}
           <dd class="tnum dir-{dir(s.day_gross)}">{signed(s.day_gross)}{unit}</dd>
           <dd class="sub tnum">수수료·세금 {s.day_fees !== null ? money(s.day_fees) : '—'} · 순 {s.day_net !== null ? signed(s.day_net) : '—'}</dd>
+          {#if split}
+            <dd class="sub tnum" use:tip={'종목별 오늘 손익(서버 값)을 보유 중 · 오늘 다 판 종목으로 나눈 합 — 두 합 = 오늘 손익'}>보유 중 <span class="dir-{dir(split.held)}">{signed(split.held)}</span> · 오늘 판 종목 <span class="dir-{dir(split.sold)}">{signed(split.sold)}</span></dd>
+          {/if}
         {:else}
           <dd class="why">{s.day_gross_blank_reason ?? '—'}</dd>
         {/if}
@@ -160,9 +171,12 @@
       {#if d.excluded.length || d.holdings.some((h) => !h.held)}
         <div class="centre">
           <ul class="excl">
-            {#each d.holdings as h (h.instrument_id)}
-              {#if !h.held}<li><span class="mono">{h.symbol ?? h.instrument_id}</span> 오늘 다 팖 — 실현 몫만{#if h.day} · 오늘 손익 <span class="tnum dir-{dir(h.day.gross)}">{signed(h.day.gross)}{unit}</span>{:else if h.day_blank_reason} · {h.day_blank_reason}{/if}</li>{/if}
-            {/each}
+            {#if d.holdings.some((h) => !h.held)}
+              <li class="head">오늘 다 판 종목(실현)</li>
+              {#each d.holdings as h (h.instrument_id)}
+                {#if !h.held}<li><span class="mono">{h.symbol ?? h.instrument_id}</span> {#if h.day}<span class="tnum dir-{dir(h.day.gross)}">{signed(h.day.gross)}{unit}</span>{:else if h.day_blank_reason}{h.day_blank_reason}{/if}</li>{/if}
+              {/each}
+            {/if}
             {#each d.excluded as e (e.instrument_id)}<li><span class="mono">{e.symbol ?? e.instrument_id}</span> 빠짐 — {e.reason}</li>{/each}
           </ul>
         </div>
@@ -231,11 +245,13 @@
 
   /* 한국 관례: 상승 빨강 · 하락 파랑 — 칸 기본 글자색(.sum dd · .tbl td)보다 구체적으로. */
   .sum dd.dir-up,
+  .sum .sub .dir-up,
   .excl .dir-up {
     color: var(--up);
   }
 
   .sum dd.dir-down,
+  .sum .sub .dir-down,
   .excl .dir-down {
     color: var(--down);
   }
@@ -326,6 +342,11 @@
     list-style: none;
     font-size: var(--fs-12);
     color: var(--ink3);
+  }
+
+  .excl .head {
+    color: var(--ink2);
+    font-weight: 600;
   }
 
   h3 {

@@ -240,6 +240,7 @@ export type Domain =
   | 'fileFreshness'
   | 'unknownSource'
   | 'reconcileState'
+  | 'orderPurpose'
   | 'holdingAgreement'
   | 'orderAgreement'
   | 'backupState'
@@ -3384,6 +3385,33 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     PENDING_MODIFY: '고치는 중',
     PENDING_CANCEL: '거두는 중',
     UNKNOWN: '답을 잃음 — 토스 목록으로 확인 중',
+  },
+  /** 집행 주문의 목적 — 러너 의도 id 의 목적 칸(`…#계좌:<목적>:<ns>`, 없으면 신규 진입). */
+  orderPurpose: {
+    ENTRY: '신규 진입',
+    LADDER_LEG: '분할매수',
+    PYRAMID: '불타기',
+    PROTECTIVE_STOP: '손절',
+    PROTECTION_DEADLINE: '보호 기한 청산',
+    EXIT_DAY_SURGE_PART: '급등 부분 익절',
+    FAILED_BREAKOUT: '돌파 실패 청산',
+    TAKE_PROFIT: '익절',
+    INVALIDATION: '무효화 청산',
+    EXIT_BY_AVG_STOP_LOSS: '평단 기준 손절',
+    EXIT_BY_AVG_TAKE_PROFIT: '평단 기준 익절',
+    TP1_GUARD_STOP: '1차 익절 뒤 보호 손절',
+    TP_LINE: '익절선',
+    TP_LIMIT: '익절 지정가',
+    TP1: '1차 익절',
+    TP1_HALF: '1차 익절(절반)',
+    TP2: '2차 익절',
+    TP1_LINE_SELL: '1차 익절선 매도',
+    TRAIL: '트레일 청산',
+    TRAIL_STOP: '트레일 손절',
+    EXIT_BAND_UNCLEAR_HALF: '저항대 불확실 — 절반 청산',
+    EXIT_BAND_REJECT_TAKE_PROFIT: '저항대 거부 익절',
+    EXIT_HUMAN_STOP_LINE: '사람이 정한 손절선',
+    INVALIDATION_JUDGEMENT: '무효화 청산',
   },
   reconcileState: {
     MATCHED: '일치',

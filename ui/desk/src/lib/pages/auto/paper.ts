@@ -728,3 +728,41 @@ export function runnerRow(data: PaperAccountsData | null, account: Pick<VenueAcc
 export function unlistedRunnerAccounts(data: PaperAccountsData | null, paper: readonly VenueAccount[]): RunnerAccount[] {
   return (data?.accounts ?? []).filter((r) => !paper.some((a) => a.account_id === r.account_id && (r.market === null || r.market === a.market)));
 }
+
+/** 같은 판정 · 같은 기대 · 같은 관측(보유 수량 · 주문 수)인 불일치 행 묶음 — 39줄을 되풀이하지 않고 한 줄 + 종목 목록. 값은 서버 행 그대로. */
+export interface DivergenceGroup {
+  key: string;
+  state: string;
+  detail: string;
+  expected: string;
+  observedQty: string | null;
+  observedOrders: number | null;
+  rows: DivergenceRow[];
+  latest: string | null;
+}
+
+function observedFacts(observed: unknown): { qty: string | null; orders: number | null } {
+  if (observed === null || typeof observed !== 'object') return { qty: null, orders: null };
+  const o = observed as Record<string, unknown>;
+  const q = o.position_qty as { raw?: unknown; scale?: unknown } | undefined;
+  const qty = q && typeof q.raw === 'number' && typeof q.scale === 'number' ? String(q.raw / 10 ** q.scale) : null;
+  const orders = Array.isArray(o.orders) ? o.orders.length : null;
+  return { qty, orders };
+}
+
+export function groupDivergence(rows: DivergenceRow[]): DivergenceGroup[] {
+  const groups = new Map<string, DivergenceGroup>();
+  for (const r of rows) {
+    const f = observedFacts(r.observed);
+    const expected = typeof r.expected === 'string' ? r.expected : JSON.stringify(r.expected);
+    const key = `${r.state}|${r.detail}|${expected}|${f.qty}|${f.orders}`;
+    let g = groups.get(key);
+    if (!g) {
+      g = { key, state: r.state, detail: r.detail, expected, observedQty: f.qty, observedOrders: f.orders, rows: [], latest: null };
+      groups.set(key, g);
+    }
+    g.rows.push(r);
+    if (r.opened_at && (g.latest === null || r.opened_at > g.latest)) g.latest = r.opened_at;
+  }
+  return [...groups.values()].sort((a, b) => b.rows.length - a.rows.length);
+}

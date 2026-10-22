@@ -7,7 +7,7 @@
    * - 차트 = 종목 빠른 보기(`quick`)의 최근 일봉 + 위 줄들의 가격선.
    * 판정 · 점수는 만들지 않는다. 기록 전부는 로트 드로어(맨 아래 작은 단추).
    */
-  import { requestRuntime } from '../../data/client.svelte';
+  import { demandTopics, desk, requestRuntime } from '../../data/client.svelte';
   import { describeError, type FetchError } from '../../data/protocol';
   import type { BrokerHolding, RuntimeMarket, RuntimePositionData } from '../../data/runtime';
   import { say } from '../../glossary';
@@ -23,6 +23,7 @@
   import Modal from '../Modal.svelte';
   import { overlays, type OverlayEntry } from '../overlay.svelte';
   import { tip } from '../tooltip.svelte';
+  import { purposeOf } from '../../pages/auto/orderBook';
 
   let {
     entry,
@@ -44,8 +45,7 @@
 
   let position = $state.raw<RuntimePositionData | null>(null);
   let posError = $state.raw<FetchError | null>(null);
-  $effect(() => {
-    const want = id;
+  function loadPosition(want: string) {
     position = null;
     posError = null;
     void requestRuntime({ kind: 'position', id: want }).then((outcome) => {
@@ -53,8 +53,27 @@
       if (outcome.kind === 'error') posError = outcome.error;
       else if (outcome.env.schema === 'ui.runtime_position.v1') position = outcome.env.data;
     });
-  });
+  }
+  $effect(() => loadPosition(id));
   const p = $derived(position?.position ?? null);
+
+  // 걸린 주문(예약 매수 · 미체결 주문) — 계좌 주제(스트림)의 그 로트 줄. 로트 상세(요청 때 읽음)를 기다리지 않는다(정민님 10-23 "예약매수는 포지션 눌렀을 때").
+  $effect(() => demandTopics(`holding-${id}`, [market === 'KR' ? 'runtimeAccountKr' : 'runtimeAccountUs']));
+  const acct = $derived((market === 'KR' ? desk.runtimeAccountKr : desk.runtimeAccountUs).env?.data ?? null);
+  const working = $derived(
+    (acct?.open_orders ?? [])
+      .filter((r) => r.position_id === id || (r.position_id == null && symbol !== null && r.symbol === symbol))
+      .map((r) => ({
+        key: String(r.intent_id ?? ''),
+        side: String(r.side ?? ''),
+        qty: typeof r.qty === 'string' ? r.qty : null,
+        filled: typeof r.filled === 'string' ? r.filled : null,
+        limit: typeof r.limit_price === 'string' ? r.limit_price : null,
+        state: typeof r.state === 'string' ? r.state : null,
+        purpose: purposeOf(typeof r.intent_id === 'string' ? r.intent_id : null),
+        reserved: (acct?.reservations ?? []).find((x) => x.reservation_id === r.intent_id)?.amount,
+      })),
+  );
   const lines = $derived(p?.lines ?? null);
 
   const quick = new InstrumentQuery<{ kind: 'quick'; market: RuntimeMarket; symbol: string }>();
@@ -173,11 +192,29 @@
         </dl>
         <p class="src">{head.source}</p>
       </div>
-    {:else if posError}
-      <p class="why">로트를 읽지 못함 — {describeError(posError)}</p>
-    {:else}
+    {/if}
+    {#if posError}
+      <p class="why">분할매수 · 익절 · 손절 줄을 못 받음 — {describeError(posError)} <button type="button" class="link small" onclick={() => loadPosition(id)}>다시</button></p>
+    {:else if !p}
       <SkLines lines={3} />
     {/if}
+
+    <section class="sec first" aria-label="걸린 주문">
+      <h3>걸린 주문</h3>
+      {#if acct === null}
+        <SkLines lines={1} />
+      {:else if working.length}
+        <ul class="rows tnum">
+          {#each working as w (w.key)}
+            <li>
+              <span class="k side-{w.side}">{say('side', w.side, w.side)}</span><span class="v">{w.limit ? priceText(w.limit) : '시장가'}</span><span class="q">{w.qty ? qtyText(w.qty) : ''}{#if w.filled && /[1-9]/.test(w.filled)} · 체결 {qtyText(w.filled)}{/if}</span><span class="w">{w.purpose ? say('orderPurpose', w.purpose, w.purpose) : ''}{w.state ? ` · ${say('orderState', w.state, w.state)}` : ''}{#if typeof w.reserved === 'string'} · 묶인 돈 {money(w.reserved)}{/if}</span>
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="why">걸린 주문 없음</p>
+      {/if}
+    </section>
 
     <section class="chart" aria-label="차트">
       {#if bars && bars.length}
@@ -315,6 +352,19 @@
     margin: 0;
     font-size: var(--fs-12);
     color: var(--ink3);
+  }
+
+  .sec.first {
+    padding-top: 0;
+    border-top: 0;
+  }
+
+  .side-BUY {
+    color: var(--up);
+  }
+
+  .side-SELL {
+    color: var(--down);
   }
 
   .chart {

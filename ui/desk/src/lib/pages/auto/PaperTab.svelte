@@ -40,6 +40,7 @@
     undeterminedAccounts,
     unlistedRunnerAccounts,
     venueWord,
+    groupDivergence,
     type AccountSelection,
     type Condition,
     type PaperAccountsEnvelope,
@@ -344,21 +345,7 @@
           {:else if paperError}
             <p class="dim">모의 계좌 모델 조회 실패 · {errorText(paperError)}</p>
           {/if}
-          {#if d.account}
-            {@const a = d.account}
-            <h3>러너 장부 현금</h3>
-            <dl class="readout">
-              <div><dt>현금</dt><dd class="tnum">{moneyText(a.cash, a.currency)}</dd></div>
-              <div><dt>예약</dt><dd class="tnum">{moneyText(a.reserved, a.currency)}</dd></div>
-              <div><dt>투입</dt><dd class="tnum">{moneyText(a.deployed, a.currency)}</dd></div>
-              <div><dt>누적 실현 손익</dt><dd class="tnum dir-{decimalDirection(a.realized_pnl)}">{moneyText(a.realized_pnl, a.currency)}</dd></div>
-              <div><dt>누적 수수료</dt><dd class="tnum">{moneyText(a.accrued_fee, a.currency)}</dd></div>
-              <div><dt>시작 자본</dt><dd class="tnum">{moneyText(a.opening, a.currency)}</dd></div>
-              {#if d.valuation?.nav_mark}<div><dt>평가 NAV</dt><dd class="tnum">{decimalText(d.valuation.nav_mark)}</dd></div>{/if}
-            </dl>
-          {:else}
-            <p class="dim">{reasonText(d.account_blank_reason)}</p>
-          {/if}
+          <!-- 러너 장부 현금 · 예약 · 투입 · NAV 는 맨 위 장부 판독 띠 한 곳에만(정민님 10-23 — 같은 수를 두 번 보이지 않는다). -->
         </Section></div>
 
         <div class="g6"><Section dense id="paper-runner" title="러너 편입 · 장부 개설">
@@ -419,9 +406,15 @@
               <p class="dim">미해결 불일치 없음</p>
             {:else}
               <ul class="rows">
-                {#each pm.reconcile_divergence as r (r.reconcile_id)}
-                  <li use:tip={`기대 ${JSON.stringify(r.expected)} · 관측 ${JSON.stringify(r.observed)}`}>
-                    <Term domain="reconcileState" code={r.state} /> · {sideName(r)} · {stamp(r.opened_at)}<span class="dim"> — {r.detail}</span>
+                {#each groupDivergence(pm.reconcile_divergence) as g (g.key)}
+                  <li>
+                    <Term domain="reconcileState" code={g.state} /> · <b class="tnum">{g.rows.length}종목</b> · 기대 {g.expected}{#if g.observedQty !== null} · 관측 보유 {g.observedQty}주{/if}{#if g.observedOrders !== null} · 관측 주문 {g.observedOrders}건{/if} · 최근 {stamp(g.latest)}
+                    <span class="dim"> — {g.detail}</span>
+                    {#if g.rows.length > 1}
+                      <details class="names"><summary>종목 {g.rows.length}개</summary><span class="dim">{g.rows.map((r) => sideName(r)).join(' · ')}</span></details>
+                    {:else}
+                      <span class="dim"> · {sideName(g.rows[0])}</span>
+                    {/if}
                   </li>
                 {/each}
               </ul>
@@ -663,6 +656,12 @@
     font-size: var(--fs-14);
     color: var(--ink2);
     overflow-wrap: anywhere;
+  }
+
+  .names summary {
+    cursor: pointer;
+    font-size: var(--fs-12);
+    color: var(--ink3);
   }
 
   .mono {
