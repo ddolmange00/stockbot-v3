@@ -63,7 +63,8 @@
 </script>
 
 {#if data && data.status === 'NOT_DECLARED'}
-  <p class="quiet">실거래 계좌 — {reasonText(data.blank_reason)}</p>
+  <!-- 정민님 10-23 "토스가 이미 실거래 계좌인데" — 토스 계좌는 있고 조회(실계좌 탭)도 되지만, 러너 배포 설정에 live 선언이 없어 자동매매 주문은 토스로 안 나간다. 그 사실만 한 줄로. -->
+  <p class="quiet" use:tip={reasonText(data.blank_reason)}>토스 실계좌 — 잔고 조회만 연결 · 자동매매 주문은 안 나감(러너에 실거래 계좌 선언 전)</p>
 {:else if data || error}
   <Section
     dense
