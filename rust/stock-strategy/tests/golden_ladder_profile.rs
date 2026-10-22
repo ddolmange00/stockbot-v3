@@ -265,15 +265,52 @@ fn the_profile_ladder_weights_money_and_keeps_the_loss_under_l() {
     assert!(!plan.notional_capped && !plan.cash_clipped && !plan.order_capped);
 }
 
-/// Legs nearer than 0.5 ATR to the leg above go, the deepest first. The lone leg 1 keeps its
-/// share of the notional cap over the declared weights (1 of 1:2:2 → 6 000 000 / 5, lead
-/// 2026-10-22) — it no longer takes the dropped legs' money (it was 258 shares, risk 799 800).
+/// Legs nearer than 0.5 ATR (1 500) to the leg above are re-placed, not dropped (정민님
+/// 2026-10-22): 8 550 is 1 450 under E, so leg 2 moves to the quarter leg 7 820 (2 180 under E).
+/// Each leg keeps its share of the notional cap over the declared weights (6 000 000 / 5 per
+/// weight, lead 2026-10-22). Before, every leg went and E stood alone (120 shares, risk 372 000).
 #[test]
-fn legs_nearer_than_the_gap_are_dropped_deepest_first() {
+fn legs_nearer_than_the_gap_are_re_placed_deeper() {
     let plan = plan_profile_ladder(&input(3_000, None, None)).expect("a plan");
-    assert_eq!(plan.ladder.tranches, tranches(&[(10_000, 120)]));
-    assert_eq!(plan.ladder.planned_risk, 372_000);
+    assert_eq!(plan.ladder.tranches, tranches(&[(10_000, 120), (7_820, 306)]));
+    assert_eq!(plan.ladder.planned_risk, 653_520);
+    assert!(plan.ladder.planned_risk <= 800_000);
     assert!(plan.notional_capped);
+}
+
+/// 067310 at 2026-10-22 09:03 (S12 D4 T4): E 38 600, X 36 650, H 35 000, ATR 3 300 (gap 1 650).
+/// The half-way (37 600) and quarter (37 100) legs are nearer than the gap; leg 2 goes to the
+/// first tick above X, 36 700 — the add at the support's whipsaw zone. A band narrower than the
+/// gap even there keeps E alone (018880: E 3 890, X 3 820, gap 105 — 3 825 is 65 under E).
+#[test]
+fn a_narrow_band_puts_leg_two_just_above_the_support() {
+    let wide = plan_profile_ladder(&ProfileLadderInput {
+        entry: px(38_600),
+        invalidation: px(36_650),
+        hard_stop: px(35_000),
+        atr: 3_300,
+        weights: &[2, 1, 1],
+        loss_budget: 4_000_000,
+        notional_cap: 30_000_000,
+        ..input(3_300, None, None)
+    })
+    .expect("a plan");
+    let prices: Vec<i64> = wide.ladder.tranches.iter().map(|t| t.price.raw()).collect();
+    assert_eq!(prices, [38_600, 36_700]);
+    assert!(wide.ladder.planned_risk <= 4_000_000);
+    let narrow = plan_profile_ladder(&ProfileLadderInput {
+        entry: px(3_890),
+        invalidation: px(3_820),
+        hard_stop: px(3_715),
+        atr: 210,
+        weights: &[2, 1, 1],
+        loss_budget: 4_000_000,
+        notional_cap: 30_000_000,
+        ..input(210, None, None)
+    })
+    .expect("a plan");
+    let prices: Vec<i64> = narrow.ladder.tranches.iter().map(|t| t.price.raw()).collect();
+    assert_eq!(prices, [3_890]);
 }
 
 /// A narrow stop: the notional cap binds and the loss stays under L.

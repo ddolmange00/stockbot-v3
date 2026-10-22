@@ -186,7 +186,7 @@
 //! | `ladder_profile_loss_pct` | percent of the sizing base, `0 < v ≤ 10` | planned loss L at `H` with every leg filled at plan |
 //! | `ladder_profile_stop_width_cap_pct` | percent of the anchor, `0 < v ≤ 50` | the pair's `STOP_TOO_WIDE` cap (정민님 ④ "50퍼 밑 지지선은 의미 없음" = the ceiling) |
 //! | `ladder_profile_notional_cap_pct` | percent of the sizing base, `0 < v ≤ 100` | the whole ladder's planned notional |
-//! | `ladder_profile_min_leg_gap_atr` | ATR multiple, `0 ≤ v ≤ 10` | a leg nearer than this to the leg above is dropped, the deepest first |
+//! | `ladder_profile_min_leg_gap_atr` | ATR multiple, `0 ≤ v ≤ 10` | a geometry leg nearer than this to the leg above is re-placed deeper (half-way, quarter, the first tick above `X`) before it is dropped (`swing_ladder::spaced_profile_prices`); a band leg is dropped, the deepest first |
 //! | `ladder_profile_leg_ttl_sessions` | integer, `1 ≤ v ≤ 60` | trading days a leg lives after leg 1's fill while `X` holds |
 //! | `ladder_profile_entry_hold` | `ON` or `OBSERVE` | the T4 entry hold (STR-31 v1.15-b) holds leg 1 (`ON`) or only records its verdict |
 //! | `ladder_profile_hold_zone_atr` | ATR multiple, `0 < v ≤ 10` | the hold's approach zone above `E` |

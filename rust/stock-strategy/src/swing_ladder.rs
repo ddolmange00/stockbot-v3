@@ -998,6 +998,58 @@ fn setup_ladder_at(
     }
 }
 
+/// Every leg at least `gap` below the leg above it.
+fn gaps_hold(prices: &[Price], gap: i128) -> bool {
+    prices
+        .windows(2)
+        .all(|pair| i128::from(pair[0].raw()) - i128::from(pair[1].raw()) >= gap)
+}
+
+/// The geometry's profile legs kept `gap` apart (정민님 2026-10-22 "2,3차매수 예약이 안뜨냐"):
+/// the setup ladder's prices when they hold the gap; else the deepest leg that does, re-placed
+/// rather than dropped — `E` and the half-way leg, `E` and the quarter leg, then `E` and the
+/// first tick above `X` (the whipsaw zone over the support, where the add belongs); `E` alone
+/// only when even that leg is nearer than `gap`. Before, a leg nearer than `gap` was dropped
+/// with every leg under it, so a band wide enough for a second leg kept none (067310 10-22:
+/// E 38 600, X 36 650, gap 1 650 — legs 37 600 and 37 100 dropped, 36 700 fits).
+fn spaced_profile_prices(
+    market: MarketId,
+    prices: &[Price],
+    invalidation: Price,
+    gap: i128,
+) -> Result<Vec<Price>, LadderRefusal> {
+    let Some(&entry) = prices.first() else {
+        return Err(LadderRefusal::Geometry);
+    };
+    if gaps_hold(prices, gap) {
+        return Ok(prices.to_vec());
+    }
+    let mut options: Vec<Vec<Price>> = Vec::new();
+    if prices.len() >= 2 {
+        options.push(prices[..2].to_vec());
+    }
+    if prices.len() >= 3 {
+        options.push(vec![entry, prices[2]]);
+    }
+    let next_tick = Price::new(
+        invalidation
+            .raw()
+            .checked_add(1)
+            .ok_or(LadderRefusal::Tick)?,
+        invalidation.scale(),
+    )
+    .map_err(|_| LadderRefusal::Tick)?;
+    let above_x =
+        round_to_market_tick(market, next_tick, RoundMode::Up).map_err(|_| LadderRefusal::Tick)?;
+    if prices.len() >= 2 && above_x.raw() < entry.raw() {
+        options.push(vec![entry, above_x]);
+    }
+    Ok(options
+        .into_iter()
+        .find(|option| gaps_hold(option, gap))
+        .unwrap_or_else(|| vec![entry]))
+}
+
 /// What [`plan_profile_ladder`] reads: the scenario's frozen `E`, `X` and
 /// `H`, the D1 ATR at the scenario, at one price scale; money at the same
 /// scale (module doc, "The profile ladder").
@@ -1076,12 +1128,12 @@ fn profile_ladder_at(
     let mut prices = ladder_prices(input.market, input.entry, input.invalidation, legs)?;
     prices.truncate(input.weights.len());
     let gap = input.atr * i128::from(input.min_leg_gap_atr_ppm) / PPM_I128;
-    while prices.len() > 1
-        && prices
-            .windows(2)
-            .any(|pair| i128::from(pair[0].raw()) - i128::from(pair[1].raw()) < gap)
-    {
-        prices.pop();
+    if legs.is_none_or(<[Price]>::is_empty) {
+        prices = spaced_profile_prices(input.market, &prices, input.invalidation, gap)?;
+    } else {
+        while prices.len() > 1 && !gaps_hold(&prices, gap) {
+            prices.pop();
+        }
     }
     let weights: Vec<i128> = input.weights[..prices.len()]
         .iter()
