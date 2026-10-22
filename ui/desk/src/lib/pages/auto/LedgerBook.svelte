@@ -35,6 +35,18 @@
   const filled = $derived(d.orders ? filledOrders(d.orders) : []);
   const noFillRow = $derived(d.fills ? ordersWithoutFillRows(filled, d.fills) : []);
 
+  /** 체결 한 표 — 집행 장부 체결 행과 체결 행 없는 체결 주문을 시각 최근 순으로. */
+  const fillLines = $derived.by(() => {
+    const rows = (d.fills ?? []).map((f) => {
+      const o = byId.get(f.order_id);
+      return { key: f.fill_id, at: f.occurred_at, name: f.name ?? f.symbol ?? f.instrument_id, side: f.side, purpose: o ? purpose(o) : '—', qty: decimalText(f.qty), price: price(f.price), fee: price(f.fee), real: true, tip: o ? orderTip(o) : null };
+    });
+    for (const o of noFillRow) {
+      rows.push({ key: `o:${o.key}`, at: o.at, name: o.name, side: o.side ?? '', purpose: purpose(o), qty: `${decimalText(o.filled ?? '0')}${o.qty && o.filled !== o.qty ? ` / ${decimalText(o.qty)}` : ''}`, price: o.limit ? `지정 ${price(o.limit)}` : '시장가', fee: '—', real: false, tip: orderTip(o) });
+    }
+    return rows.sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''));
+  });
+
   const allAbsent = $derived(d.fills === null && d.orders === null);
   const absentReason = $derived([...new Set([d.book_blank_reason, d.execution_blank_reason].filter((r): r is string => !!r))].join(' · ') || NO_REASON);
 </script>
@@ -53,26 +65,15 @@
         <table class="tbl m-stack">
           <thead><tr><th>시각</th><th>종목</th><th>구분</th><th>목적</th><th class="num">수량</th><th class="num">체결가</th><th class="num">수수료</th></tr></thead>
           <tbody>
-            {#each d.fills as f (f.fill_id)}
-              <tr>
-                <td class="tnum">{f.occurred_at ? kstStamp(f.occurred_at, now.minute) : '—'}</td>
-                <td class="m-lead">{f.name ?? f.symbol ?? f.instrument_id}</td>
-                <td class="side-{f.side}"><Term domain="side" code={f.side} /></td>
-                <td>{byId.get(f.order_id) ? purpose(byId.get(f.order_id)!) : '—'}</td>
-                <td class="num tnum" data-l="수량">{decimalText(f.qty)}</td>
-                <td class="num tnum" data-l="체결가">{price(f.price)}</td>
-                <td class="num tnum" data-l="수수료">{price(f.fee)}</td>
-              </tr>
-            {/each}
-            {#each noFillRow as o (o.key)}
-              <tr use:tip={orderTip(o)}>
-                <td class="tnum">{stampOf(o.at)}</td>
-                <td class="m-lead">{o.name}</td>
-                <td class="side-{o.side}"><Term domain="side" code={o.side} /></td>
-                <td>{purpose(o)}</td>
-                <td class="num tnum" data-l="수량">{decimalText(o.filled ?? '0')}{#if o.qty && o.filled !== o.qty}<span class="sub"> / {decimalText(o.qty)}</span>{/if}</td>
-                <td class="num tnum dim" data-l="체결가">{o.limit ? `지정 ${price(o.limit)}` : '시장가'}</td>
-                <td class="num tnum dim" data-l="수수료">—</td>
+            {#each fillLines as r (r.key)}
+              <tr use:tip={r.tip}>
+                <td class="tnum">{stampOf(r.at)}</td>
+                <td class="m-lead">{r.name}</td>
+                <td class="side-{r.side}"><Term domain="side" code={r.side} /></td>
+                <td>{r.purpose}</td>
+                <td class="num tnum" data-l="수량">{r.qty}</td>
+                <td class="num tnum" class:dim={!r.real} data-l="체결가">{r.price}</td>
+                <td class="num tnum" class:dim={!r.real} data-l="수수료">{r.fee}</td>
               </tr>
             {/each}
           </tbody>
