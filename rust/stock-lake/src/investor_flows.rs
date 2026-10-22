@@ -50,7 +50,58 @@ use stock_domain::canonical::{
 use stock_domain::lake::canonical_partition_segment;
 
 use crate::layout;
-use crate::reader::{Verify, read_partition};
+use crate::reader::{ReadOutcome, Verify, read_partition};
+
+/// Generations kept by [`generation_read`] (a live window reads two or three months).
+const KEPT_GENERATIONS: usize = 4;
+
+/// A month generation read whole, by `(partition directory, generation)`, oldest kept first.
+type KeptReads = std::sync::Mutex<Vec<((PathBuf, u64), std::sync::Arc<ReadOutcome>)>>;
+
+/// The verified read of `partition` at its `CURRENT` generation `current` (dir `dir`): a
+/// [`FlowReadMode::Live`] read keeps the newest [`KEPT_GENERATIONS`] generations it read whole
+/// and answers them again while `CURRENT` names them — a committed generation never changes, and
+/// the desk read and SHA-256 verified the same two or three months on every KR instrument request
+/// (2026-10-22: `extras_with_scores` 1.4–4.5 s a request). A research read is not kept.
+fn generation_read(
+    root: &Path,
+    partition: &str,
+    dir: &Path,
+    current: u64,
+    mode: FlowReadMode,
+) -> Result<std::sync::Arc<ReadOutcome>, crate::error::LakeError> {
+    static KEPT: std::sync::OnceLock<KeptReads> = std::sync::OnceLock::new();
+    let kept = KEPT.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+    let key = (dir.to_path_buf(), current);
+    // A retired partition is refused whether or not its generation is kept.
+    crate::retire::refuse_if_retired(dir)?;
+    if mode == FlowReadMode::Live
+        && let Some((_, held)) = kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|(held, _)| *held == key)
+    {
+        return Ok(std::sync::Arc::clone(held));
+    }
+    let outcome = std::sync::Arc::new(read_partition(
+        root,
+        INVESTOR_FLOWS_DATASET,
+        partition,
+        Verify::Sha256,
+    )?);
+    if mode == FlowReadMode::Live && outcome.quarantined.is_empty() && outcome.generation == current
+    {
+        let mut kept = kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        kept.retain(|(held, _)| held.0 != key.0);
+        kept.push((key, std::sync::Arc::clone(&outcome)));
+        let over = kept.len().saturating_sub(KEPT_GENERATIONS);
+        kept.drain(..over);
+    }
+    Ok(outcome)
+}
 
 /// A `LIVE` row is knowable from `ingested_at_ns` plus this (`daily_values`'
 /// grace, fifteen minutes).
@@ -188,7 +239,7 @@ pub fn read_window(
         let Some(current) = layout::read_current(&dir).map_err(|e| what(e.to_string()))? else {
             continue;
         };
-        let outcome = read_partition(root, INVESTOR_FLOWS_DATASET, partition, Verify::Sha256)
+        let outcome = generation_read(root, partition, &dir, current, mode)
             .map_err(|e| what(e.to_string()))?;
         if let Some(first) = outcome.quarantined.first() {
             return Err(what(format!(
