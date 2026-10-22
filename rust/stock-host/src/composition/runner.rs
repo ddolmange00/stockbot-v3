@@ -3063,9 +3063,9 @@ pub struct Runner {
     /// The daily loss limit, ppm of the account's last close ([`Runner::set_daily_loss_limit`]);
     /// 0 = off.
     daily_loss_ppm: i64,
-    /// Each account's breach of the daily loss limit this session: its date and instant
-    /// ([`Runner::daily_loss_hold`]).
-    loss_since: std::sync::Mutex<BTreeMap<String, (NaiveDate, i64)>>,
+    /// Each account's breach of the daily loss limit this session: its date, instant and the
+    /// loss it breached at, basis points of the last close ([`Runner::daily_loss_hold`]).
+    loss_since: std::sync::Mutex<BTreeMap<String, (NaiveDate, i64, i128)>>,
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -3474,6 +3474,42 @@ fn capital_base(view: &CapitalView, marks: &BTreeMap<String, MarkedHolding>) -> 
     .ok()?
     .capital_base()
     .ok()
+}
+
+/// The account's value the daily loss limit judges ([`Runner::daily_loss_hold`]): the ledger's
+/// free cash, hard reservations and the account row's cost of every open lot (`deployed`), plus
+/// each held instrument's unrealized P&L as the runner's own lots state it — `marks`' value less
+/// `runner_cost`, their cost basis. The ledger books a fill the moment execd reports it; the
+/// runner's lots take it at the tick's execution step, after the tick read the accounts. A fill
+/// in between counts at cost, never as a loss (2026-10-22 09:03:46: three partial fills read
+/// as −11.73 % for one tick and latched KR-PAPER-1's new risk for the day). An instrument
+/// without a mark or without a runner lot counts at cost. `None` on a scale that differs or
+/// an overflow.
+fn loss_base(
+    ledger: &CapitalView,
+    marks: &BTreeMap<String, MarkedHolding>,
+    runner_cost: &BTreeMap<String, i128>,
+) -> Option<i128> {
+    let scale = ledger.scale;
+    if ledger.cash_available.scale() != scale
+        || ledger.hard_reserved.scale() != scale
+        || ledger.deployed.scale() != scale
+    {
+        return None;
+    }
+    let mut base = i128::from(ledger.cash_available.raw())
+        .checked_add(i128::from(ledger.hard_reserved.raw()))?
+        .checked_add(i128::from(ledger.deployed.raw()))?;
+    for (instrument, marked) in marks {
+        if marked.value.scale() != scale {
+            return None;
+        }
+        let Some(cost) = runner_cost.get(instrument) else {
+            continue;
+        };
+        base = base.checked_add(i128::from(marked.value.raw()).checked_sub(*cost)?)?;
+    }
+    Some(base)
 }
 
 /// The planner's capital base of `view` as the desk shows it (lead 46
@@ -5501,17 +5537,20 @@ impl Runner {
     }
 
     /// The account's daily loss hold (owner 2026-10-21, "하루 손실한도는 전체 시드의 10프로"):
-    /// once its capital base ([`capital_base`]: cash, reservations and holdings at their marks)
-    /// is `daily_loss_ppm` or more below its last session close's marked value (`runtime_nav_point`;
-    /// the book at cost when the close was not valued), its automatic new risk stops for the rest
-    /// of the session — the reason names the loss — until a person's resume after the breach
-    /// (the desk's 자동매매 ON: `RESUME_NEW_RISK`). Exits never read it. `None` = no hold: the
-    /// limit off, a Shadow account, no close yet, or a capital base that cannot be stated.
+    /// once its value ([`loss_base`] of the ledger's view) is `daily_loss_ppm` or more below
+    /// its last session close's marked value (`runtime_nav_point`; the book at cost when the
+    /// close was not valued), its automatic new risk stops for the rest of the session — the
+    /// reason names the loss it stopped at and the loss now — until a person's resume after the
+    /// breach (the desk's 자동매매 ON: `RESUME_NEW_RISK`). Exits never read it. `None` = no
+    /// hold: the limit off, a Shadow account, no close yet, or a value that cannot be stated.
+    ///
+    /// `ledger` is the account's view as the durable ledger states it — before [`paper_cash`]
+    /// lowers its free cash to the broker's orderable cash, a sizing figure, not a value.
     fn daily_loss_hold(
         &self,
         host: &HostService,
         account: &Account,
-        view: &CapitalView,
+        ledger: &CapitalView,
         now: Time,
     ) -> Result<Option<String>> {
         if self.daily_loss_ppm <= 0 || account.is_shadow() {
@@ -5524,29 +5563,44 @@ impl Runner {
         };
         let opening = nav
             .as_deref()
-            .and_then(|value| decimal_at_scale(value, view.scale))
+            .and_then(|value| decimal_at_scale(value, ledger.scale))
             .unwrap_or_else(|| i128::from(book));
-        let marks = self.marked_holdings(view, now.unix_ns);
-        let Some(base) = capital_base(view, &marks) else {
-            return Ok(None);
-        };
         if opening <= 0 {
             return Ok(None);
         }
-        let loss = opening.saturating_sub(i128::from(base.raw()));
+        let marks = self.marked_holdings(ledger, now.unix_ns);
+        let mut runner_cost: BTreeMap<String, i128> = BTreeMap::new();
+        for lot in self.manage.lots() {
+            if lot.state().phase().is_terminal() || lot.account().account_id() != ledger.account_id
+            {
+                continue;
+            }
+            let cost = lot.state().cost_basis();
+            if cost.scale() != ledger.scale {
+                return Ok(None);
+            }
+            *runner_cost
+                .entry(lot.state().instrument_id().as_str().to_owned())
+                .or_insert(0) += i128::from(cost.raw());
+        }
+        let Some(base) = loss_base(ledger, &marks, &runner_cost) else {
+            return Ok(None);
+        };
+        let loss = opening.saturating_sub(base);
         let breached = loss > 0
             && loss.saturating_mul(1_000_000)
                 >= opening.saturating_mul(i128::from(self.daily_loss_ppm));
-        let since_ns = {
+        let pct = |raw: i128| raw.max(0).saturating_mul(10_000) / opening.max(1);
+        let (since_ns, at_bp) = {
             let mut held = self
                 .loss_since
                 .lock()
                 .map_err(|_| HostError::Contract("the daily loss record is poisoned"))?;
-            match held.get(id).filter(|(day, _)| *day == today) {
-                Some((_, at)) => *at,
+            match held.get(id).filter(|(day, _, _)| *day == today) {
+                Some((_, at, bp)) => (*at, *bp),
                 None if breached => {
-                    held.insert(id.to_owned(), (today, now.unix_ns));
-                    now.unix_ns
+                    held.insert(id.to_owned(), (today, now.unix_ns, pct(loss)));
+                    (now.unix_ns, pct(loss))
                 }
                 None => return Ok(None),
             }
@@ -5557,16 +5611,18 @@ impl Runner {
         {
             return Ok(None);
         }
-        let pct = |raw: i128| raw.saturating_mul(10_000) / opening.max(1);
-        let loss_bp = pct(loss.max(0));
+        let now_bp = pct(loss);
+        let at = local_datetime(since_ns, market_tz(account.key.market())).format("%H:%M:%S");
         Ok(Some(format!(
-            "{DAILY_LOSS_LIMIT}: 오늘 손실 {}.{:02}% ≥ 한도 {}% (전 종가 {} → 지금 {}, 단위 10^-{}) — 자동매매 ON 누르면 재개",
-            loss_bp / 100,
-            loss_bp % 100,
+            "{DAILY_LOSS_LIMIT}: {at} 손실 {}.{:02}% ≥ 한도 {}% 로 멈춤 (지금 {}.{:02}%, 전 종가 {} → 지금 {}, 단위 10^-{}) — 자동매매 ON 누르면 재개",
+            at_bp / 100,
+            at_bp % 100,
             self.daily_loss_ppm / 10_000,
+            now_bp / 100,
+            now_bp % 100,
             opening,
-            base.raw(),
-            view.scale
+            base,
+            ledger.scale
         )))
     }
 
@@ -10593,6 +10649,9 @@ impl Runner {
         let primary = primary_accounts(&self.accounts);
         for account in &self.accounts {
             let mut view = host.capital_view(&account.key, now)?;
+            // The ledger's own figures, before the broker's orderable cash lowers the free cash
+            // (`paper_cash`) and the open plans reserve theirs: what the daily loss limit values.
+            let ledger = view.clone();
             let (new_risk, order_capable) = if account.is_shadow() {
                 (Ok(()), true)
             } else {
@@ -10616,7 +10675,7 @@ impl Runner {
             let funding = plan_reserve(&self.manage, &mut view)?;
             let new_risk = match new_risk {
                 Ok(()) => self
-                    .daily_loss_hold(host, account, &view, now)?
+                    .daily_loss_hold(host, account, &ledger, now)?
                     .map_or(Ok(()), Err),
                 held => held,
             };
@@ -17889,5 +17948,108 @@ mod watch_list_gate {
         assert!(refused.is_empty());
         assert_eq!(admitted(&cache), ["000010"]);
         assert!(!cache.contains_key("AAPL") && !cache.contains_key("005930"));
+    }
+}
+
+#[cfg(test)]
+mod daily_loss_value {
+    use super::{capital_base, loss_base};
+    use crate::composition::plan::MarkedHolding;
+    use crate::execution::{CapitalView, KillView};
+    use stock_domain::market::MarketId;
+    use stock_domain::numeric::{Money, Price};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn money(raw: i64) -> Money {
+        Money::new(raw, 0).unwrap()
+    }
+
+    fn ledger(cash: i64, deployed: i64, journal: &[(&str, i64)]) -> CapitalView {
+        CapitalView {
+            account_id: "KR-PAPER-1".into(),
+            market: MarketId::Kr,
+            scale: 0,
+            opening: money(100_000_000),
+            cash_available: money(cash),
+            hard_reserved: money(0),
+            deployed: money(deployed),
+            open_fee_basis: money(0),
+            realized_pnl: money(0),
+            deployed_by_instrument: journal
+                .iter()
+                .map(|(id, cost)| ((*id).to_owned(), money(*cost)))
+                .collect(),
+            pending_buy_by_instrument: BTreeMap::new(),
+            account_revision: 1,
+            kill: KillView::Absent,
+            paused: false,
+            clock_blocks_new_risk: false,
+            draining: false,
+            fresh_instruments: BTreeSet::new(),
+            broker_truth: None,
+            occupied_instruments: BTreeSet::new(),
+            registered_intents: BTreeSet::new(),
+            kill_scopes: BTreeSet::new(),
+        }
+    }
+
+    fn marked(value: i64) -> MarkedHolding {
+        MarkedHolding {
+            value: money(value),
+            mark: Price::new(1, 0).unwrap(),
+            source: "TRADE",
+            as_of_ns: 0,
+        }
+    }
+
+    /// 2026-10-22 09:03:56: the ledger had booked 018880's and 096530's new partial fills
+    /// (15 M) while the runner's lots still held the shares of the tick before. The planner's
+    /// capital base read the account 15 % down for that tick; the loss value counts the new
+    /// shares at cost and states only the marks' own P&L.
+    #[test]
+    fn a_fill_the_runner_has_not_taken_yet_counts_at_cost() {
+        // A: 25 M at cost, marked 24.9 M, known to the runner. B: 15 M filled, journal behind.
+        let view = ledger(60_000_000, 40_000_000, &[("A", 25_000_000)]);
+        let marks = BTreeMap::from([("A".to_owned(), marked(24_900_000))]);
+        let runner = BTreeMap::from([("A".to_owned(), 25_000_000_i128)]);
+        assert_eq!(capital_base(&view, &marks).map(|m| m.raw()), Some(84_900_000));
+        assert_eq!(loss_base(&view, &marks, &runner), Some(99_900_000));
+    }
+
+    /// The runner holds B's earlier 5 M at a 5.1 M mark while the ledger already has its 15 M:
+    /// B's P&L is the runner's lots' own, the rest of its cost is counted at cost.
+    #[test]
+    fn a_partly_taken_fill_states_the_known_shares_pnl_only() {
+        let view = ledger(60_000_000, 40_000_000, &[("A", 25_000_000), ("B", 15_000_000)]);
+        let marks = BTreeMap::from([
+            ("A".to_owned(), marked(24_900_000)),
+            ("B".to_owned(), marked(5_100_000)),
+        ]);
+        let runner = BTreeMap::from([("A".to_owned(), 25_000_000_i128), ("B".to_owned(), 5_000_000)]);
+        assert_eq!(loss_base(&view, &marks, &runner), Some(100_000_000));
+    }
+
+    /// With every fill taken the loss value is the capital base: cash and the marks.
+    #[test]
+    fn with_nothing_in_flight_it_is_the_capital_base() {
+        let view = ledger(60_000_000, 40_000_000, &[("A", 25_000_000), ("B", 15_000_000)]);
+        let marks = BTreeMap::from([
+            ("A".to_owned(), marked(24_000_000)),
+            ("B".to_owned(), marked(14_000_000)),
+        ]);
+        let runner = BTreeMap::from([("A".to_owned(), 25_000_000_i128), ("B".to_owned(), 15_000_000)]);
+        assert_eq!(loss_base(&view, &marks, &runner), Some(98_000_000));
+        assert_eq!(capital_base(&view, &marks).map(|m| i128::from(m.raw())), Some(98_000_000));
+    }
+
+    /// A mark at another money scale states no value.
+    #[test]
+    fn a_mark_at_another_scale_states_nothing() {
+        let view = ledger(60_000_000, 40_000_000, &[("A", 40_000_000)]);
+        let mut odd = marked(1);
+        odd.value = Money::new(1, 4).unwrap();
+        let marks = BTreeMap::from([("A".to_owned(), odd)]);
+        let runner = BTreeMap::from([("A".to_owned(), 40_000_000_i128)]);
+        assert_eq!(loss_base(&view, &marks, &runner), None);
     }
 }
