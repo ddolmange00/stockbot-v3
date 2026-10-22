@@ -1941,6 +1941,7 @@ fn paper_status(
                     as_of_ns: as_of,
                     held_instruments: Some(1),
                     total_eval: Some(Money::new(total, 0).unwrap()),
+                    holdings: Vec::new(),
                 }),
             }
         }),

@@ -1349,6 +1349,9 @@ pub fn portfolio_for(
         })
         .collect();
     drop(trees);
+    let broker_holdings = broker_holdings_json(config, &account.account_id);
+    let mut holdings = holdings;
+    attach_broker_rows(&mut holdings, &broker_holdings);
     let risk_budget = super::truth::risk_budget_json(
         account,
         &positions,
@@ -1373,6 +1376,7 @@ pub fn portfolio_for(
             "account_blank_reason": null,
             "allocation": allocation,
             "holdings": holdings,
+            "broker_holdings": broker_holdings,
             "risk_budget": risk_budget,
             "valuation": shown.account(&account.account_id),
             "sessions": sessions,
@@ -1384,6 +1388,134 @@ pub fn portfolio_for(
         }),
         opened.files,
     ))
+}
+
+/// `broker_holdings{status, account_id, source_tr, as_of, rows, blank_reason}`: the holding rows
+/// of the account's own broker balance answer as execd last published them
+/// (`paper_venue_status.json` `venues[].broker_cash.balance.holdings`, each figure the broker's
+/// decimal text — 평단 · 현재가 · 매입금액 · 평가금액 · 평가손익 · 수익률). Nothing is computed:
+/// the desk shows the account's own figures beside the runner's lots.
+fn broker_holdings_json(config: &super::RuntimeConfig, account_id: &str) -> Value {
+    use super::paper::{StatusFile, read_status_file};
+    let blank = |status: &str, why: String| {
+        json!({"status": status, "account_id": account_id, "source_tr": null, "as_of": null,
+               "rows": [], "blank_reason": why})
+    };
+    let mut unread = Vec::new();
+    for dir in &config.state_dirs {
+        let path =
+            crate::deploy::execd_state_dir(dir).join(crate::shadow_config::PAPER_STATUS_FILE);
+        let items =
+            match read_status_file(&path, crate::shadow_config::PAPER_STATUS_SCHEMA, "venues") {
+                StatusFile::Loaded { items, .. } => items,
+                StatusFile::Missing => continue,
+                StatusFile::Unreadable(why) => {
+                    unread.push(format!("{} — {why}", path.display()));
+                    continue;
+                }
+            };
+        let Some(venue) = items
+            .iter()
+            .find(|item| item.get("account_id").and_then(Value::as_str) == Some(account_id))
+        else {
+            continue;
+        };
+        let cash = venue.get("broker_cash").filter(|cash| cash.is_object());
+        let Some(balance) = cash
+            .and_then(|cash| cash.get("balance"))
+            .filter(|b| b.is_object())
+        else {
+            return blank(
+                "NOT_FRESH",
+                "증권사 잔고 응답이 허용 시간 안에 없음 — execd 가 최근 잔고를 받지 못함"
+                    .to_string(),
+            );
+        };
+        let Some(rows) = balance.get("holdings").and_then(Value::as_array) else {
+            // The frame omits an empty list: none held, or an execd built before the rows.
+            let held = balance.get("held_instruments").and_then(Value::as_u64);
+            return if held == Some(0) {
+                json!({"status": "READY", "account_id": account_id,
+                       "source_tr": balance.get("source_tr"),
+                       "as_of": balance.get("as_of_ns").and_then(Value::as_i64).map(at_ns),
+                       "rows": [], "blank_reason": null})
+            } else {
+                blank(
+                    "NOT_REPORTED",
+                    "execd 가 종목별 잔고 행을 보내지 않음 — 종목별 행을 싣기 전 빌드".to_string(),
+                )
+            };
+        };
+        return json!({
+            "status": "READY",
+            "account_id": account_id,
+            "source_tr": balance.get("source_tr"),
+            "as_of": balance.get("as_of_ns").and_then(Value::as_i64).map(at_ns),
+            "rows": rows,
+            "blank_reason": null,
+        });
+    }
+    if unread.is_empty() {
+        blank(
+            "NOT_DECLARED",
+            "execd 상태 파일에 이 계좌 없음 — 모의 계좌가 아니거나 execd 미기동".to_string(),
+        )
+    } else {
+        blank(
+            "UNREADABLE",
+            format!("execd 상태 파일을 읽지 못함 — {}", unread.join("; ")),
+        )
+    }
+}
+
+/// A broker symbol and a desk symbol name the same instrument: KIS spells a US class share
+/// `BRK/B`, the masters `BRK.B`.
+fn same_symbol(broker: &str, desk: &str) -> bool {
+    broker
+        .replace('/', ".")
+        .eq_ignore_ascii_case(&desk.replace('/', "."))
+}
+
+/// Each holding row gains `broker` — its instrument's row of the broker's balance
+/// ([`broker_holdings_json`]) with `lots_of_symbol` (how many of the account's lots hold that
+/// instrument: the broker states one row per instrument) — or `broker: null` with why.
+fn attach_broker_rows(holdings: &mut [Value], broker: &Value) {
+    let rows = broker["rows"].as_array().cloned().unwrap_or_default();
+    let symbols: Vec<String> = holdings
+        .iter()
+        .map(|h| h["symbol"].as_str().unwrap_or_default().to_string())
+        .collect();
+    for (row, symbol) in holdings.iter_mut().zip(&symbols) {
+        let Value::Object(map) = row else {
+            continue;
+        };
+        let lots = symbols.iter().filter(|s| same_symbol(s, symbol)).count();
+        let found = rows
+            .iter()
+            .find(|r| r["symbol"].as_str().is_some_and(|s| same_symbol(s, symbol)));
+        match (found, broker["blank_reason"].as_str()) {
+            (Some(found), _) => {
+                let mut block = found.clone();
+                block["lots_of_symbol"] = json!(lots);
+                block["as_of"] = broker["as_of"].clone();
+                map.insert("broker".into(), block);
+                map.insert("broker_blank_reason".into(), Value::Null);
+            }
+            (None, why) => {
+                map.insert("broker".into(), Value::Null);
+                map.insert(
+                    "broker_blank_reason".into(),
+                    json!(why.map_or_else(
+                        || {
+                            "증권사 잔고에 이 종목 행 없음 — 아직 체결 전이거나 잔고 반영 전"
+                                .to_string()
+                        },
+                        str::to_string,
+                    )),
+                );
+            }
+        }
+    }
 }
 
 fn scale_of(account: &read::Account) -> u8 {
@@ -2216,5 +2348,45 @@ mod tests {
             Some("2026-09-28")
         );
         assert_eq!(run_session("run-kr-1"), None);
+    }
+
+    /// Each lot gains its instrument's broker row (a US class share spelled either way), with how
+    /// many lots share it; a lot the broker has no row for says why, and so does every lot when
+    /// the broker rows were not read.
+    #[test]
+    fn a_lot_carries_its_instruments_broker_row() {
+        let broker = json!({"status": "READY", "as_of": "2026-10-22T13:30:00Z", "blank_reason": null,
+        "rows": [
+            {"symbol": "MPC", "qty": 63, "avg_price": "469.0620", "pnl": "248.09", "pnl_rate_pct": "0.84"},
+            {"symbol": "BRK/B", "qty": 2, "avg_price": "480.0000", "pnl": "-1.00", "pnl_rate_pct": "-0.10"}
+        ]});
+        let mut holdings = vec![
+            json!({"symbol": "MPC"}),
+            json!({"symbol": "BRK.B"}),
+            json!({"symbol": "MPC"}),
+            json!({"symbol": "KBR"}),
+        ];
+        attach_broker_rows(&mut holdings, &broker);
+        assert_eq!(holdings[0]["broker"]["avg_price"], "469.0620");
+        assert_eq!(holdings[0]["broker"]["lots_of_symbol"], 2);
+        assert_eq!(holdings[0]["broker"]["as_of"], "2026-10-22T13:30:00Z");
+        assert_eq!(holdings[1]["broker"]["pnl"], "-1.00");
+        assert_eq!(holdings[1]["broker"]["lots_of_symbol"], 1);
+        assert!(holdings[3]["broker"].is_null());
+        assert!(
+            holdings[3]["broker_blank_reason"]
+                .as_str()
+                .unwrap()
+                .contains("이 종목 행 없음")
+        );
+
+        let unread = json!({"rows": [], "blank_reason": "execd 가 종목별 잔고 행을 보내지 않음"});
+        let mut lots = vec![json!({"symbol": "MPC"})];
+        attach_broker_rows(&mut lots, &unread);
+        assert!(lots[0]["broker"].is_null());
+        assert_eq!(
+            lots[0]["broker_blank_reason"],
+            "execd 가 종목별 잔고 행을 보내지 않음"
+        );
     }
 }
