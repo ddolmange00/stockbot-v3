@@ -1516,13 +1516,12 @@ impl RuntimeComposition {
     /// Time moves in one place, before either data or strategy evaluation.
     /// Clock failure latches for this process; a good next tick cannot erase it.
     pub fn tick(&mut self, now: Time) -> Result<()> {
-        self.advance_clock(now)?;
-        self.sweep_freshness(now)?;
         // The callers of this full tick go on to change lanes in ways nothing tracks: the next
-        // sweep is a full one.
+        // sweep is a full one (cleared first, so a failed sweep leaves no mark either).
         self.swept_at = None;
         self.moved_since_sweep.clear();
-        Ok(())
+        self.advance_clock(now)?;
+        self.sweep_freshness(now)
     }
 
     /// [`RuntimeComposition::tick`] for the tracked entry points (`enqueue`, `drain`,
@@ -1534,9 +1533,11 @@ impl RuntimeComposition {
     /// and a `STALE_CACHE` fault charged again at the same instant changes nothing
     /// (`on_fault`: `worse_of` the same state, the clean streak already 0). The sweep is a pass
     /// over every lane of the board (tens of thousands); one drained step ran it up to six
-    /// times at one instant (enqueue, then a drain and a publication per derivation round) —
-    /// 2026-10-22: 0.15-0.25 s a pass, most of the tick's `truth` and `inputs.drain` time and
-    /// of the boot's journal replay (over 40 min).
+    /// times at one instant (enqueue, then a drain and a publication per derivation round).
+    /// 2026-10-22 `sla.json` (one run, 7,554 drained ticks): `truth.drain` about 0.56 s and
+    /// `truth.publish` about 0.25 s a tick — a publication is the sweep plus a check of each
+    /// fact, so the sweep is read as most of it (inferred from those totals, not timed alone);
+    /// the boot's journal replay repeats every drained step (over 40 min that day).
     fn sweep_tracked(&mut self, now: Time) -> Result<()> {
         self.advance_clock(now)?;
         if self
