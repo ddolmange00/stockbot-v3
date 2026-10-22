@@ -555,10 +555,14 @@ pub struct RuntimeComposition {
     derived_profile: Option<FaultProfile>,
     /// Latest session close applied, per market code.
     closed_sessions: BTreeMap<&'static str, i64>,
-    /// The instant of the last freshness sweep ([`RuntimeComposition::tick`])
-    /// that only [`RuntimeComposition::enqueue`] calls have followed; `None`
-    /// once anything else touched common truth. See `enqueue`.
-    swept_for_enqueue: Option<Time>,
+    /// The instant of the last freshness sweep that only tracked changes
+    /// followed — [`RuntimeComposition::enqueue`], [`RuntimeComposition::drain`] and
+    /// [`RuntimeComposition::publish_derived`], each lane they change named in
+    /// `moved_since_sweep`; `None` once any other entry point touched common truth
+    /// ([`RuntimeComposition::tick`]). See `sweep_tracked`.
+    swept_at: Option<Time>,
+    /// The lanes a tracked change touched since the sweep at `swept_at`.
+    moved_since_sweep: BTreeSet<Key>,
     /// Retained until the corresponding tick actually commits.
     dirty_lanes: BTreeSet<Key>,
     /// Coverage is not past proof until its receipt is reached.
@@ -601,7 +605,8 @@ impl RuntimeComposition {
             derived_facts: None,
             derived_profile: None,
             closed_sessions: BTreeMap::new(),
-            swept_for_enqueue: None,
+            swept_at: None,
+            moved_since_sweep: BTreeSet::new(),
             dirty_lanes: BTreeSet::new(),
             pending_coverage: BTreeMap::new(),
             lane_faults: Vec::new(),
@@ -1420,6 +1425,7 @@ impl RuntimeComposition {
         }
         self.restore_lane_checkpoints(&saved.lanes, saved.header.delivery_watermark)?;
         self.clock_healthy = saved.header.clock_healthy;
+        self.swept_at = None;
         Ok(())
     }
 
@@ -1463,6 +1469,7 @@ impl RuntimeComposition {
     /// that breaks the PIT order `occurred <= available <= ingested`.
     pub fn cover(&mut self, route: &str, sessions: &[CoveredSession]) -> Result<()> {
         self.binding(route)?;
+        self.swept_at = None;
         for session in sessions {
             if session.instrument.trim().is_empty()
                 || session.occurred_at_ns > session.available_at_ns
@@ -1509,10 +1516,41 @@ impl RuntimeComposition {
     /// Time moves in one place, before either data or strategy evaluation.
     /// Clock failure latches for this process; a good next tick cannot erase it.
     pub fn tick(&mut self, now: Time) -> Result<()> {
-        // Every caller but `enqueue` goes on to change lanes after this sweep.
-        self.swept_for_enqueue = None;
         self.advance_clock(now)?;
-        self.sweep_freshness(now)
+        self.sweep_freshness(now)?;
+        // The callers of this full tick go on to change lanes in ways nothing tracks: the next
+        // sweep is a full one.
+        self.swept_at = None;
+        self.moved_since_sweep.clear();
+        Ok(())
+    }
+
+    /// [`RuntimeComposition::tick`] for the tracked entry points (`enqueue`, `drain`,
+    /// `publish_derived`): at the instant of the last sweep, only the lanes changed since are
+    /// swept again; at a new instant, every lane.
+    ///
+    /// Exact, not an approximation: a lane no change touched since a sweep at the same `now`
+    /// holds the same samples and the same provider health, so the same freshness verdicts —
+    /// and a `STALE_CACHE` fault charged again at the same instant changes nothing
+    /// (`on_fault`: `worse_of` the same state, the clean streak already 0). The sweep is a pass
+    /// over every lane of the board (tens of thousands); one drained step ran it up to six
+    /// times at one instant (enqueue, then a drain and a publication per derivation round) —
+    /// 2026-10-22: 0.15-0.25 s a pass, most of the tick's `truth` and `inputs.drain` time and
+    /// of the boot's journal replay (over 40 min).
+    fn sweep_tracked(&mut self, now: Time) -> Result<()> {
+        self.advance_clock(now)?;
+        if self
+            .swept_at
+            .is_some_and(|at| at.unix_ns == now.unix_ns && at.monotonic_ns == now.monotonic_ns)
+        {
+            let moved = std::mem::take(&mut self.moved_since_sweep);
+            self.sweep_lanes(now, moved.iter())?;
+        } else {
+            self.sweep_freshness(now)?;
+            self.moved_since_sweep.clear();
+            self.swept_at = Some(now);
+        }
+        Ok(())
     }
 
     /// The clock half of [`RuntimeComposition::tick`]: the step's checks and
@@ -1547,31 +1585,20 @@ impl RuntimeComposition {
     /// its binding's freshness no longer covers at `now` charges its still
     /// healthy provider a `STALE_CACHE` fault. One pass over every lane.
     fn sweep_freshness(&mut self, now: Time) -> Result<()> {
+        let bindings = route_bindings(&self.boot.config.bindings);
         for (key, lane) in &mut self.truth.lanes {
-            let (route, _) = key;
-            let binding = self
-                .boot
-                .config
-                .bindings
-                .iter()
-                .find(|b| b.route == *route)
-                .ok_or_else(|| contract("lost binding"))?;
-            let calendar = self.boot.calendar(binding.market);
-            for (provider, sample) in &lane.samples {
-                if !within_freshness(
-                    calendar,
-                    binding,
-                    sample.clock_ns(binding.freshness_clock),
-                    now.unix_ns,
-                ) && lane.health.health(provider)?.state() == Quality::Healthy
-                {
-                    self.dirty_lanes.insert(key.clone());
-                    lane.health.health_mut(provider)?.on_fault(
-                        &self.boot.profile,
-                        FaultKind::StaleCache,
-                        now.unix_ns,
-                    )?;
-                }
+            sweep_lane(&self.boot, &bindings, key, lane, &mut self.dirty_lanes, now)?;
+        }
+        Ok(())
+    }
+
+    /// [`RuntimeComposition::sweep_freshness`] over the lanes `keys` names (a key no lane
+    /// holds is skipped).
+    fn sweep_lanes<'k>(&mut self, now: Time, keys: impl Iterator<Item = &'k Key>) -> Result<()> {
+        let bindings = route_bindings(&self.boot.config.bindings);
+        for key in keys {
+            if let Some(lane) = self.truth.lanes.get_mut(key) {
+                sweep_lane(&self.boot, &bindings, key, lane, &mut self.dirty_lanes, now)?;
             }
         }
         Ok(())
@@ -1591,20 +1618,7 @@ impl RuntimeComposition {
     /// clock checks still run on every call, and any other entry point clears
     /// the mark through `tick`, so the next enqueue sweeps again.
     pub fn enqueue(&mut self, fact: NormalizedFact, now: Time) -> Result<Admission> {
-        let admission = self.enqueue_inner(fact, now)?;
-        self.swept_for_enqueue = Some(now);
-        Ok(admission)
-    }
-
-    fn enqueue_inner(&mut self, fact: NormalizedFact, now: Time) -> Result<Admission> {
-        match self.swept_for_enqueue {
-            Some(swept)
-                if swept.unix_ns == now.unix_ns && swept.monotonic_ns == now.monotonic_ns =>
-            {
-                self.advance_clock(now)?;
-            }
-            _ => self.tick(now)?,
-        }
+        self.sweep_tracked(now)?;
         if self
             .bar_lanes
             .as_ref()
@@ -1655,6 +1669,7 @@ impl RuntimeComposition {
             >= self.boot.config.queue_capacity
         {
             self.dirty_lanes.insert(key.clone());
+            self.moved_since_sweep.insert(key.clone());
             let lane = self
                 .truth
                 .lanes
@@ -1682,7 +1697,7 @@ impl RuntimeComposition {
     /// `now`; a single one that does not refuses the whole call, and nothing
     /// is queued. No per-route admission bound applies (declaration doc).
     pub fn publish_derived(&mut self, facts: Vec<NormalizedFact>, now: Time) -> Result<()> {
-        self.tick(now)?;
+        self.sweep_tracked(now)?;
         let routes = self
             .derived_facts
             .as_ref()
@@ -1725,7 +1740,7 @@ impl RuntimeComposition {
     /// exactly what a lane has to see ([`RuntimeComposition::with_bar_lanes`],
     /// [`RuntimeComposition::with_weekly_from_daily`]).
     pub fn drain(&mut self, now: Time) -> Result<Vec<TruthView>> {
-        self.tick(now)?;
+        self.sweep_tracked(now)?;
         let mut views = Vec::new();
         while let Some((seq, queued)) = self.queue.pop_front() {
             let fact = match queued {
@@ -1736,6 +1751,8 @@ impl RuntimeComposition {
                     received_ns,
                 } => {
                     self.close_bar_lanes(market, close_ns, received_ns, now)?;
+                    // Its faults land on lanes `publish` names; the next sweep is a full one anyway.
+                    self.swept_at = None;
                     continue;
                 }
             };
@@ -1765,6 +1782,7 @@ impl RuntimeComposition {
                 }
                 if new_key == old_key {
                     self.dirty_lanes.insert(key.clone());
+                    self.moved_since_sweep.insert(key.clone());
                     lane.health
                         .record_comparison(&fact.route, ComparisonOutcome::MaterialConflict)?;
                     lane.conflict = Some(ConflictLatch {
@@ -1788,6 +1806,7 @@ impl RuntimeComposition {
             // the served fact's age at the decision instant, and the sweep
             // charges a sample stale at `now` at the next tick.
             self.dirty_lanes.insert(key.clone());
+            self.moved_since_sweep.insert(key.clone());
             let fresh = within_freshness(
                 self.boot.calendar(binding.market),
                 &binding,
@@ -2009,6 +2028,7 @@ impl RuntimeComposition {
         for (route, kind, reason) in plan.faults {
             let key = self.ensure_lane(&route, instrument)?;
             self.dirty_lanes.insert(key.clone());
+            self.moved_since_sweep.insert(key.clone());
             let lane = self
                 .truth
                 .lanes
@@ -2546,4 +2566,47 @@ fn within_freshness(
 ) -> bool {
     session_elapsed_ns(calendar, binding.market, observed_ns, now_ns)
         .is_some_and(|age| age <= binding.freshness_ns)
+}
+
+/// Route → its binding, the first one the configuration lists for the route (as
+/// `bindings.iter().find` reads it), for one sweep.
+fn route_bindings(bindings: &[CapabilityBinding]) -> BTreeMap<&str, &CapabilityBinding> {
+    let mut by_route = BTreeMap::new();
+    for binding in bindings {
+        by_route.entry(binding.route.as_str()).or_insert(binding);
+    }
+    by_route
+}
+
+/// One lane of the freshness sweep ([`RuntimeComposition::sweep_freshness`]): every sample its
+/// binding's freshness no longer covers at `now` charges its still healthy provider a
+/// `STALE_CACHE` fault, and the lane is dirty.
+fn sweep_lane(
+    boot: &BootInputs,
+    bindings: &BTreeMap<&str, &CapabilityBinding>,
+    key: &Key,
+    lane: &mut Lane,
+    dirty: &mut BTreeSet<Key>,
+    now: Time,
+) -> Result<()> {
+    let (route, _) = key;
+    let binding = *bindings
+        .get(route.as_str())
+        .ok_or_else(|| contract("lost binding"))?;
+    let calendar = boot.calendar(binding.market);
+    for (provider, sample) in &lane.samples {
+        if !within_freshness(
+            calendar,
+            binding,
+            sample.clock_ns(binding.freshness_clock),
+            now.unix_ns,
+        ) && lane.health.health(provider)?.state() == Quality::Healthy
+        {
+            dirty.insert(key.clone());
+            lane.health
+                .health_mut(provider)?
+                .on_fault(&boot.profile, FaultKind::StaleCache, now.unix_ns)?;
+        }
+    }
+    Ok(())
 }
