@@ -112,7 +112,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use arrow::array::{
-    Array, ArrayRef, Int64Array, RecordBatch, StringArray, UInt8Array, UInt32Array,
+    Array, ArrayRef, BooleanArray, Int64Array, RecordBatch, StringArray, UInt8Array, UInt32Array,
 };
 use stock_data::resample::{SessionContext, SessionPolicy};
 use stock_domain::arrow_schema::{Timeframe, bars_schema, bars_schema_v2};
@@ -2014,6 +2014,26 @@ fn rows_to_batch<'a>(
 /// the column and left `None` when it does not — that is the whole difference
 /// between a `bars.v2` and a `bars.v1` generation, and a `bars.v1` row must not
 /// come back carrying a receipt instant nobody wrote.
+/// The rows of `batch` whose `instrument_id` is one of `keep` ([`read_committed_bars_of`]).
+fn keep_instruments(
+    batch: &RecordBatch,
+    keep: &BTreeSet<String>,
+) -> Result<RecordBatch, StreamError> {
+    let ids = batch
+        .column_by_name("instrument_id")
+        .and_then(|column| column.as_any().downcast_ref::<StringArray>())
+        .ok_or_else(|| StreamError::BarRow {
+            reason: "committed batch has no Utf8 column \"instrument_id\"".to_string(),
+        })?;
+    let mask: BooleanArray = ids
+        .iter()
+        .map(|id| Some(id.is_some_and(|id| keep.contains(id))))
+        .collect();
+    arrow::compute::filter_record_batch(batch, &mask).map_err(|error| StreamError::BarRow {
+        reason: format!("committed batch not cut to its instruments: {error}"),
+    })
+}
+
 fn batch_to_rows(batch: &RecordBatch) -> Result<Vec<BarRow>, StreamError> {
     fn strings<'a>(batch: &'a RecordBatch, name: &str) -> Result<&'a StringArray, StreamError> {
         batch
@@ -2190,6 +2210,39 @@ pub fn read_committed_bars_as_of(
     max_rows: u64,
     as_of: Option<i64>,
 ) -> Result<Option<CommittedBars>, StreamError> {
+    read_committed_bars_keeping(root, dataset, partition, max_rows, as_of, None)
+}
+
+/// [`read_committed_bars`] keeping only the rows of `instruments`: the generation is read and
+/// verified whole, as there, and its batches are cut to those instruments **before** the `D1`
+/// rule and the row decode — a reader of one or two instruments (the desk's plan) decoded every
+/// row of the market's month into [`BarRow`]s to keep a few (2026-10-22: 5.9 s a US symbol over
+/// 26 months, 148 k rows a month). The rule is per instrument and session (`d1_session`), so the
+/// kept instruments' bars are the ones the whole read gives; [`CommittedBars::sessions`] reports
+/// the kept rows only.
+pub fn read_committed_bars_of(
+    root: &Path,
+    partition: &str,
+    instruments: &BTreeSet<String>,
+) -> Result<Option<CommittedBars>, StreamError> {
+    read_committed_bars_keeping(
+        root,
+        BARS_DATASET,
+        partition,
+        u64::MAX,
+        None,
+        Some(instruments),
+    )
+}
+
+fn read_committed_bars_keeping(
+    root: &Path,
+    dataset: &str,
+    partition: &str,
+    max_rows: u64,
+    as_of: Option<i64>,
+    keep: Option<&BTreeSet<String>>,
+) -> Result<Option<CommittedBars>, StreamError> {
     let daily = dataset == BARS_DATASET && d1_session::is_d1_partition(partition);
     let partition_dir = layout::partition_dir(root, dataset, partition)?;
     let mut moved = Vec::with_capacity(COMMITTED_READ_ATTEMPTS);
@@ -2207,10 +2260,17 @@ pub fn read_committed_bars_as_of(
                 ),
             });
         }
-        let outcome = read_partition(root, dataset, partition, Verify::Sha256)?;
+        let mut outcome = read_partition(root, dataset, partition, Verify::Sha256)?;
         if outcome.generation != generation {
             moved.push(format!("{generation}->{}", outcome.generation));
             continue;
+        }
+        if let Some(keep) = keep {
+            outcome.batches = outcome
+                .batches
+                .into_iter()
+                .map(|batch| keep_instruments(&batch, keep))
+                .collect::<Result<_, _>>()?;
         }
         let (outcome, sessions) = if daily {
             let read = d1_session::normalize_outcome(root, dataset, partition, outcome, as_of)?;

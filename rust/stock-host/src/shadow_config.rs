@@ -2670,7 +2670,9 @@ impl ShadowConfig {
                 to,
             },
         )
-        .map_err(composition)?;
+        .map_err(composition)?
+        // The desk's reader of one instrument and its benchmark: decode only their rows.
+        .reading_only_its_instruments();
         Ok(Some(DailyHistoryReader {
             backfill,
             calendar,

@@ -191,7 +191,7 @@ use stock_strategy::registry::capability::CapabilityId;
 use stock_stream::facts::NormalizedFact;
 use stock_stream::pipeline::{
     BARS_DATASET, BARS_V1, BARS_V2, BarRow, CommittedBars, read_committed_bars,
-    read_d1_generation_bars_as_of,
+    read_committed_bars_of, read_d1_generation_bars_as_of,
 };
 
 use super::bars::{Admitted, BarStore, HeldBar, WeeklyLane, derived_fact};
@@ -992,6 +992,7 @@ fn committed(
     partition: &str,
     market: MarketId,
     ingest: IngestClock,
+    only: Option<&BTreeSet<String>>,
 ) -> Result<CommittedBars, SourceError> {
     let segments: Vec<&str> = partition.split('/').collect();
     let market_segment = format!("market={}", market.code());
@@ -1000,7 +1001,11 @@ fn committed(
             "{partition:?} is not a {market_segment}/{DAILY_SEGMENT} partition"
         )));
     }
-    let committed = read_committed_bars(root, partition)?.ok_or_else(|| {
+    let read = match only {
+        Some(instruments) => read_committed_bars_of(root, partition, instruments),
+        None => read_committed_bars(root, partition),
+    };
+    let committed = read?.ok_or_else(|| {
         SourceError::ProvenanceMissing(format!(
             "{partition:?} has no committed generation, so neither its rows nor the instant \
              they were admitted exist to read"
@@ -1124,7 +1129,7 @@ impl LakeDailySource {
         universe: &BTreeSet<String>,
     ) -> Result<Self, SourceError> {
         check_universe(universe, "daily source")?;
-        let committed = committed(root, partition, calendar.market(), ingest)?;
+        let committed = committed(root, partition, calendar.market(), ingest, None)?;
         whole(partition, &committed)?;
         let mut left = LeftOut::default();
         let mut coverage = DailyCoverage::of(
@@ -1387,6 +1392,9 @@ pub struct LakeDailyBackfill {
     /// Read a commit-clock month as of the backfill's instant
     /// ([`LakeDailyBackfill::read_as_of_generations`]); `None` = at `CURRENT`.
     as_of: Option<AsOfReads>,
+    /// Decode only the history's instruments' rows of each month
+    /// ([`LakeDailyBackfill::reading_only_its_instruments`]).
+    only_its_instruments: bool,
 }
 
 impl core::fmt::Debug for LakeDailyBackfill {
@@ -1437,7 +1445,19 @@ impl LakeDailyBackfill {
             history,
             calendar,
             as_of: None,
+            only_its_instruments: false,
         })
+    }
+
+    /// A backfill that decodes only its instruments' rows of each month
+    /// (`stock_stream::pipeline::read_committed_bars_of`) — for a reader of a few instruments
+    /// (the desk's per-symbol history, `ShadowConfig::daily_history_reader`). The instruments'
+    /// bars are the ones the whole read admits; the report's counts of rows left out and of the
+    /// `D1` rule cover the kept rows only. A boot's backfill reads every row, as before.
+    #[must_use]
+    pub fn reading_only_its_instruments(mut self) -> Self {
+        self.only_its_instruments = true;
+        self
     }
 
     /// The readiness probe's history (`readiness_probe.rs`): under
@@ -1635,7 +1655,8 @@ impl LakeDailyBackfill {
         })?;
         while month <= history.to {
             let partition = daily_partition(market, month)?;
-            let committed = committed(&history.root, &partition, market, history.ingest)?;
+            let only = self.only_its_instruments.then_some(&history.instruments);
+            let committed = committed(&history.root, &partition, market, history.ingest, only)?;
             // The readiness probe: the month as it stood at `until_ns`.
             let committed =
                 if self.as_of.is_some() && commit_clock && committed.committed_at_ns > until_ns {

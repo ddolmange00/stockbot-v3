@@ -1445,6 +1445,59 @@ fn a_backfill_warms_the_store_with_the_knowable_days_and_their_weeks() {
     assert_eq!((report.daily, report.weekly), (2 * knowable.len(), 0));
 }
 
+/// A backfill that decodes only its instruments' rows of each month (the desk's
+/// per-symbol reader) admits the same bars as one that decodes every row: the
+/// `D1` rule is per instrument and session, so cutting the other instruments
+/// out first changes nothing for the kept ones.
+#[test]
+fn a_backfill_of_its_instruments_rows_only_admits_the_same_bars() {
+    let (lake, _) = history_lake();
+    let doc = document(&ROUTES);
+    let truth = composition(&doc);
+    let until = kst("2025-06-09", 20, 0);
+    let whole = LakeDailyBackfill::new(
+        &boot(&doc),
+        history(lake.root(), "2025-04-15", "2025-06-10"),
+    )
+    .expect("a backfill");
+    let mut all_rows = store(&truth, true);
+    let whole_report = whole.backfill(&mut all_rows, until).expect("backfilled");
+    let only = LakeDailyBackfill::new(
+        &boot(&doc),
+        history(lake.root(), "2025-04-15", "2025-06-10"),
+    )
+    .expect("a backfill")
+    .reading_only_its_instruments();
+    let mut kept_rows = store(&truth, true);
+    let only_report = only.backfill(&mut kept_rows, until).expect("backfilled");
+
+    assert_eq!(
+        (only_report.daily, only_report.weekly, only_report.deferred),
+        (
+            whole_report.daily,
+            whole_report.weekly,
+            whole_report.deferred
+        )
+    );
+    for instrument in [SAMSUNG, HYNIX] {
+        for timeframe in [Timeframe::D1, Timeframe::W1] {
+            let len = all_rows.completed_len(instrument, timeframe);
+            assert!(len > 0, "{instrument} {timeframe:?} warmed");
+            assert_eq!(kept_rows.completed_len(instrument, timeframe), len);
+            assert_eq!(
+                kept_rows.bars(instrument, timeframe, len),
+                all_rows.bars(instrument, timeframe, len),
+                "{instrument} {timeframe:?}"
+            );
+        }
+    }
+    assert_eq!(
+        kept_rows.completed_len(LG, Timeframe::D1),
+        0,
+        "not requested"
+    );
+}
+
 /// A backfill refuses a hole in its history — a month with no committed
 /// generation, or one whose files did not verify — and a malformed request.
 #[test]
