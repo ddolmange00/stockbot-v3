@@ -48,7 +48,10 @@
   const approval = $derived<LiveApproval>(lane === 'LIVE' ? (liveAcct ? approvalOf(liveAcct) : 'NOT_REPORTED') : null);
   const receipts = $derived([...(data?.recent ?? []), ...commandDesk.session]);
   const hold = $derived(holdOf(accountId, obs?.data?.now?.accounts ?? null, receipts));
-  const view = $derived(acct ? switchView(acct, approval, hold) : null);
+  const holdRead = $derived(!!obs?.data?.now?.accounts);
+  const view = $derived(acct ? switchView(acct, approval, hold, holdRead) : null);
+  // ON 을 보일 때: 꺼짐, 또는 한도 정지를 아직 모름(재개는 정지가 없어도 받는다).
+  const canOn = $derived(view?.on === false || view?.unread === true);
 
   let run = $state.raw<SwitchRun | null>(null);
   let arming = $state(false);
@@ -67,7 +70,7 @@
     return { allowed: cs.kind === 'ready', why: cs.kind === 'ready' ? null : '명령 표면 최신 판독 실패 — 다시 읽는 중' };
   }
 
-  const steps = $derived(acct ? onSteps(acct, approval, hold) : []);
+  const steps = $derived(acct ? onSteps(acct, approval, hold, holdRead) : []);
   const offGate = $derived(acct ? rowOf(offStep(acct)) : rowOf('PAUSE_NEW_RISK'));
   const onGate = $derived.by(() => {
     if (lane === 'LIVE' && !liveAccounts.model)
@@ -106,13 +109,14 @@
       <b>{showMarket && market ? `${MARKET_WORD[market]} ` : ''}{lane ? LANE_WORD[lane] : '계좌'}</b>
       <span class="mono">{accountId}</span>
     </span>
-    <span class="state" class:warn={view?.on === null}>자동매매 {view === null ? '—' : view.on === null ? '판독 불가' : view.on ? 'ON' : 'OFF'}</span>
+    <span class="state" class:warn={view?.on === null}>자동매매 {view === null ? '—' : view.on === null ? (view.unread ? '확인 중' : '판독 불가') : view.on ? 'ON' : 'OFF'}</span>
     {#if view && view.why.length}
       <span class="why" use:tip={hold ? hold.detail : null}>{view.why.join(' · ')}</span>
     {/if}
-    {#if view?.on === true}
+    {#if view?.on === true || (view?.unread === true && view.on === null)}
       <button type="button" class="btn" aria-disabled={!offGate.allowed || busy} use:tip={offGate.why} onclick={off}>OFF</button>
-    {:else if view?.on === false}
+    {/if}
+    {#if canOn}
       <button type="button" class="btn primary" aria-disabled={!onGate.allowed || busy} aria-expanded={arming} use:tip={onGate.why} onclick={arm}>ON</button>
     {/if}
   </div>
@@ -120,14 +124,14 @@
     <p class="note">{rowOf('PAUSE_NEW_RISK').why}</p>
   {:else if view?.on === true && !offGate.allowed && offGate.why}
     <p class="note">OFF — {offGate.why}</p>
-  {:else if view?.on === false && !onGate.allowed && onGate.why && !busy}
+  {:else if canOn && !onGate.allowed && onGate.why && !busy}
     <p class="note">ON — {onGate.why}</p>
   {/if}
   {#if obs?.error}
     <p class="note">러너 관측을 읽지 못함 — 하루 손실 한도 정지 여부를 이 줄에 싣지 못함 ({obs.error.message})</p>
   {/if}
 
-  {#if arming && view?.on === false}
+  {#if arming && canOn}
     <div class="arm">
       <p class="dim">보낼 순서 — {steps.map((k) => say('humanCommand', k)).join(' → ')}</p>
       {#if lane === 'LIVE' && liveAcct}
