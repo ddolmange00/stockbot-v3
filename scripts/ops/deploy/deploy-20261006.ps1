@@ -1838,11 +1838,14 @@ function Step-C-NoProcesses {
             $etMin = $et.Hour * 60 + $et.Minute
             $usShut = $et.DayOfWeek -eq [DayOfWeek]::Saturday -or $et.DayOfWeek -eq [DayOfWeek]::Sunday -or $etMin -lt 540 -or $etMin -ge 990
             $acct = '(KR|US)-[A-Za-z0-9_-]+'
-            $positionOnly = ($holding -match "positions: $acct x\d+(, $acct x\d+)*; working orders: none") -or
+            # A working order of a shut market is a DAY order its session already ended (paper venues take no
+            # after-hours order): the ledger's state is settled by the restart's reconcile, nothing can fill
+            # (lead 2026-10-22: five KR PENDING_CANCEL buys of the 09:03 / 15:19 cancels held install i at 15:55).
+            $positionOnly = ($holding -match "positions: $acct x\d+(, $acct x\d+)*; working orders: (none|$acct x\d+(, $acct x\d+)*)") -or
                             ($holding -match "^paper account\(s\) $acct(, $acct)*: the broker shows holdings")
             $marketsHeld = @([regex]::Matches($holding, '\b(KR|US)-[A-Za-z0-9_]+(-[A-Za-z0-9_]+)*') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
             $allShut = $marketsHeld.Count -gt 0 -and -not (($marketsHeld -contains 'KR' -and -not $krShut) -or ($marketsHeld -contains 'US' -and -not $usShut))
-            Assert ($positionOnly -and $allShut) ("the runner is serving and a paper account holds risk; the install stops it only for positions alone (no working order) while every held market is shut (KR: weekday 15:40-08:00 KST, weekend; US: outside 09:00-16:30 ET, ET weekend) - now {0:yyyy-MM-dd HH:mm} KST / {1:HH:mm} ET: {2}" -f $kst, $et, $holding)
+            Assert ($positionOnly -and $allShut) ("the runner is serving and a paper account holds risk; the install stops it only while every market it holds or works in is shut (KR: weekday 15:40-08:00 KST, weekend; US: outside 09:00-16:30 ET, ET weekend) - now {0:yyyy-MM-dd HH:mm} KST / {1:HH:mm} ET: {2}" -f $kst, $et, $holding)
             Log ("paper positions kept across the stop - every held market is shut ({0:yyyy-MM-dd HH:mm} KST / {1:HH:mm} ET): {2}" -f $kst, $et, $holding)
         }
         $stopMs = 120000
