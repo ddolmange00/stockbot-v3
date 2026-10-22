@@ -219,11 +219,12 @@
           {#if acc.data.account}
             {@const a = acc.data.account}
             {@const v = acc.data.valuation}
-            {@const ret = seedReturn(v?.nav_mark ?? null, a.opening)}
+            {@const nav = v?.nav_after_close_fees ?? null}
+            {@const ret = seedReturn(nav, a.opening)}
             {@const held = heldReturn(v?.unrealized_net ?? null, a.deployed)}
             <div class="seed" class:stale={v?.status === 'STALE'}>
               <dl class="hl">
-                <div><dt use:tip={'현금 + 걸린 주문(예약) + 보유 평가액 — 러너 표시 평가'}>평가 자산</dt><dd class="tnum big">{v?.nav_mark ? amt(v.nav_mark, a.currency) : '—'}</dd></div>
+                <div><dt use:tip={'현금 + 걸린 주문 + 보유 평가액 − 팔 때 낼 수수료(가정) = 시작 시드 + 누적 실현 + 보유 평가손익'}>평가 자산</dt><dd class="tnum big">{nav ? amt(nav, a.currency) : '—'}</dd></div>
                 <div><dt use:tip={'(평가 자산 − 시작 시드) ÷ 시작 시드'}>시작 시드 대비 누적 수익률</dt><dd class="tnum big dir-{ret.dir}">{ret.text}</dd></div>
                 <div><dt>시작 시드</dt><dd class="tnum">{amt(a.opening, a.currency)}</dd></div>
               </dl>
@@ -235,7 +236,8 @@
                 <div><dt use:tip={'청산된 로트의 손익 누계(수수료 · 세금 뺌)'}>누적 실현 손익</dt><dd class="tnum dir-{decimalDirection(a.realized_pnl)}">{signedAmt(a.realized_pnl, a.currency)}</dd></div>
                 <div><dt use:tip={'지금까지 낸 수수료 · 세금 누계'}>누적 수수료</dt><dd class="tnum">{amt(a.accrued_fee, a.currency)}</dd></div>
               </dl>
-              <p class="eq tnum">현금 {amt(a.cash, a.currency)} + 걸린 주문 {amt(a.reserved, a.currency)} + 보유 평가 {v?.market_value ? amt(v.market_value, a.currency) : '—'} = 평가 자산 {v?.nav_mark ? amt(v.nav_mark, a.currency) : '—'}{#if v?.published_at} · 평가 {kstStamp(v.published_at, now.minute)}{/if}{#if v?.status === 'STALE'} · <span use:tip={v.blank_reason}>기준가 지연 있음</span>{/if}</p>
+              <p class="eq tnum">시작 시드 {amt(a.opening, a.currency)} + 누적 실현 {signedAmt(a.realized_pnl, a.currency)} + 보유 평가손익 {v?.unrealized_net ? signedAmt(v.unrealized_net, a.currency) : '—'} = 평가 자산 {nav ? amt(nav, a.currency) : '—'}</p>
+              <p class="eq tnum">현금 {amt(a.cash, a.currency)} + 걸린 주문 {amt(a.reserved, a.currency)} + 보유 평가 {v?.market_value ? amt(v.market_value, a.currency) : '—'} − 팔 때 수수료(가정) {v?.close_fees ? amt(v.close_fees, a.currency) : '—'} = 평가 자산 {nav ? amt(nav, a.currency) : '—'}{#if v?.published_at} · 평가 {kstStamp(v.published_at, now.minute)}{/if}{#if v?.status === 'STALE'} · <span use:tip={v.blank_reason}>기준가 지연 있음</span>{/if}</p>
             </div>
             {#if src.tone !== 'ok'}<span class="aside" use:tip={src.tip}>{src.text}</span>{/if}
           {:else}
