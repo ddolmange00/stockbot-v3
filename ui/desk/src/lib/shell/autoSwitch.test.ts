@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CommandControl, OrderAccount, Receipt } from '../data/commands';
 import type { ObservationRow } from '../data/observations';
-import { holdLine, holdOf, offStep, onSteps, switchView } from './autoSwitch';
+import { HOLD_UNREAD, holdLine, holdOf, offStep, onSteps, switchView } from './autoSwitch';
 
 function control(kill: boolean, paused: boolean): CommandControl {
   return { state: kill ? 'ENGAGED' : 'CLEAR', kill_engaged: kill, paused, reconcile_requested: false, blank_reason: null };
@@ -101,6 +101,15 @@ describe('스위치 상태와 순서', () => {
     const killed = account('LIVE', control(true, true));
     expect(onSteps(killed, 'OFF', null)).toEqual(['KILL_RELEASE', 'LIVE_ENABLE', 'RESUME_NEW_RISK']);
     expect(onSteps(account('LIVE', control(false, true)), 'ON', null)).toEqual(['RESUME_NEW_RISK']);
+  });
+
+  it('관측을 아직 못 읽으면 켜짐으로 보이지 않고 ON(재개)을 보인다(2026-10-22 ON 버튼 숨김)', () => {
+    const open = account('PAPER', control(false, false));
+    expect(switchView(open, null, null, false)).toEqual({ on: null, why: [HOLD_UNREAD], unread: true });
+    expect(onSteps(open, null, null, false)).toEqual(['RESUME_NEW_RISK']);
+    const paused = account('PAPER', control(false, true));
+    expect(switchView(paused, null, null, false)).toEqual({ on: false, why: ['신규 진입 일시정지', HOLD_UNREAD], unread: true });
+    expect(onSteps(account('LIVE', control(false, false)), 'ON', null, false)).toEqual(['RESUME_NEW_RISK']);
   });
 
   it('제어 기록을 읽지 못하면 켜짐으로 보이지 않는다(판독 불가 + 사유)', () => {

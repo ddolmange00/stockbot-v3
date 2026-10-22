@@ -99,7 +99,7 @@ fn the_ladder_tables_load_and_every_add_is_ranked() {
 /// | 1 | A | leg 2 | Planned | mark | 110 | 111.1 | F | — |
 /// | 2 | A | leg 3 | Planned | mark | 104 | 105.04 | F | — |
 /// | 3 | B | leg 1 | Planned | mark | 120 | 121.2 | F | l10: through the floor → written off |
-/// | 4 | B | leg 3 | Planned | mark | 102 | 103.02 | T | l11: 103 within the band |
+/// | 4 | B | leg 3 | Planned | mark | 102 | 103.02 | T | l11: 115, far over the leg, rests (no arming band, 2026-10-22) |
 /// | 5 | C | leg 2 | Planned | mark | 110 | 111.1 | F | l8: under the stop 112 |
 /// | 6 | D | pyramid | Working | mark | — | — | — | l2: 95 at or under the average 100 |
 /// | 7 | E | leg 2 | Planned | mark | 110 | 111.1 | F | l1 |
@@ -152,7 +152,7 @@ fn a_print_moves_the_legs_as_the_traced_rungs() {
                     Some(115),
                     Some(115),
                     Some(103),
-                    Some(103),
+                    Some(115),
                     Some(115),
                     Some(95),
                     Some(115),

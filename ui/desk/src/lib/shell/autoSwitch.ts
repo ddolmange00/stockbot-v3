@@ -73,7 +73,15 @@ export interface SwitchView {
   on: boolean | null;
   /** 꺼진(또는 모르는) 까닭 — 서버 · 러너 값에서 고른 말, 순서 = 킬 · 일시정지 · 한도 · 실거래 승인. */
   why: string[];
+  /**
+   * 러너 관측을 아직(또는 못) 읽어 하루 손실 한도 정지를 모름 — 켜짐으로 보이지 않고 ON(재개)을 보일 수 있다(2026-10-22: 관측 1 MB 가
+   * 늦게 오면 정지된 계좌가 ON 으로 보여 ON 버튼이 숨었다). 읽었으면 없음.
+   */
+  unread?: true;
 }
+
+/** 관측을 읽지 못한 동안의 한도 줄. */
+export const HOLD_UNREAD = '하루 손실 한도 정지 여부를 아직 읽지 못함 — 정지됐으면 ON 으로 재개';
 
 const APPROVAL_OFF: Record<Exclude<LiveApproval, 'ON' | null>, string> = {
   OFF: '실거래 꺼짐',
@@ -81,7 +89,7 @@ const APPROVAL_OFF: Record<Exclude<LiveApproval, 'ON' | null>, string> = {
   NOT_REPORTED: '실거래 집행이 아직 이 계좌를 적지 않음',
 };
 
-export function switchView(o: OrderAccount, approval: LiveApproval, hold: Hold | null): SwitchView {
+export function switchView(o: OrderAccount, approval: LiveApproval, hold: Hold | null, holdRead = true): SwitchView {
   const c = o.control;
   if (!c || c.state === 'UNREADABLE' || c.kill_engaged === null || c.paused === null) {
     const why = c?.blank_reason ?? o.control_blank_reason ?? '러너 제어 기록 없음';
@@ -91,7 +99,9 @@ export function switchView(o: OrderAccount, approval: LiveApproval, hold: Hold |
   if (c.kill_engaged) why.push('킬(긴급 차단) 걸림');
   else if (c.paused) why.push('신규 진입 일시정지');
   if (hold) why.push(holdLine(hold));
+  else if (!holdRead) why.push(HOLD_UNREAD);
   if (o.lane === 'LIVE' && approval !== 'ON') why.push(approval === null ? APPROVAL_OFF.NOT_REPORTED : APPROVAL_OFF[approval]);
+  if (!hold && !holdRead) return { on: why.length === 1 ? null : false, why, unread: true };
   return { on: why.length === 0, why };
 }
 
@@ -101,14 +111,14 @@ export function offStep(o: OrderAccount): SwitchKind {
 }
 
 /** 켜짐으로 보낼 명령 순서(지금 판독 기준 — 보내는 동안 각 단계는 그때의 서버 판정을 다시 본다). */
-export function onSteps(o: OrderAccount, approval: LiveApproval, hold: Hold | null): SwitchKind[] {
+export function onSteps(o: OrderAccount, approval: LiveApproval, hold: Hold | null, holdRead = true): SwitchKind[] {
   const c = o.control;
   const kill = c?.kill_engaged === true;
   const steps: SwitchKind[] = [];
   if (kill) steps.push('KILL_RELEASE');
   if (o.lane === 'LIVE') {
     if (approval !== 'ON') steps.push('LIVE_ENABLE');
-    if (kill || c?.paused === true || hold) steps.push('RESUME_NEW_RISK');
+    if (kill || c?.paused === true || hold || !holdRead) steps.push('RESUME_NEW_RISK');
   } else steps.push('RESUME_NEW_RISK');
   return steps;
 }

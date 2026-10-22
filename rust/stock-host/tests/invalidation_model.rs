@@ -1339,8 +1339,9 @@ fn an_unfilled_day_leg_is_re_armed_the_next_session_with_x_unchanged() {
     assert!(plans(&same_day).is_empty());
     assert_eq!(lot.rung("leg2"), RungStatus::Reaped);
 
+    // Re-armed and, legs resting at any distance (ladder l11, 2026-10-22), laid on the same print.
     let next = lot.mark(10_050, kst_on(23, 9, 30, 0));
-    assert_eq!(lot.rung("leg2"), RungStatus::Planned);
+    assert_eq!(lot.rung("leg2"), RungStatus::Working);
     assert!(
         next.links
             .iter()
@@ -1350,8 +1351,7 @@ fn an_unfilled_day_leg_is_re_armed_the_next_session_with_x_unchanged() {
     );
     assert_eq!(lot.memory().entry_structure_lo(), Some(price(X)));
     assert_eq!(lot.state().stop(), Some(price(H)));
-    let again = lot.mark(9_990, kst_on(23, 9, 31, 0));
-    let (cause, plan) = one_plan(&again);
+    let (cause, plan) = one_plan(&next);
     assert_eq!(cause, Cause::LadderLeg);
     assert_eq!(plan.intents[0].limit(), Some(price(9_950)));
     assert_eq!(plan.intents[0].qty(), shares(47));
@@ -1480,12 +1480,13 @@ fn the_main_entry_keeps_the_remaining_legs() {
 /// PB-BRK's 1 R withdraw them.
 #[test]
 fn a_filled_lots_legs_outlive_the_horizon() {
+    let kept = |status: RungStatus| matches!(status, RungStatus::Planned | RungStatus::Working);
     let mut lot = Lot::starter_filled();
     lot.mark(10_050, kst_on(25, 10, 0, 0));
-    assert_eq!(lot.rung("leg2"), RungStatus::Planned);
+    assert!(kept(lot.rung("leg2")), "{:?}", lot.rung("leg2"));
     lot.mark(10_050, kst_on(28, 10, 0, 0));
-    assert_eq!(lot.rung("leg2"), RungStatus::Planned);
-    assert_eq!(lot.rung("leg3"), RungStatus::Planned);
+    assert!(kept(lot.rung("leg2")), "{:?}", lot.rung("leg2"));
+    assert!(kept(lot.rung("leg3")), "{:?}", lot.rung("leg3"));
 }
 
 /// The closing judgement follows a VI-extended close: at 15:31 — after the
@@ -2074,7 +2075,7 @@ fn a_leg_cancelled_during_the_session_is_not_re_armed() {
     let leg2 = lot.rest_leg2();
     lot.expire(&leg2, kst(15, 30, 0));
     lot.mark(10_050, kst_on(23, 9, 30, 0));
-    assert_eq!(lot.rung("leg2"), RungStatus::Planned);
+    assert_eq!(lot.rung("leg2"), RungStatus::Working, "re-armed and laid");
 }
 
 /// Review C2 (lead 46 decision 2, `STRATEGY.md` §4-1 "X 아래 체결 없음"): a
@@ -2107,7 +2108,7 @@ fn a_leg_is_withdrawn_before_the_closing_call_and_re_armed_the_next_session() {
     lot.expire(&leg2, kst(15, 19, 1));
     assert_eq!(lot.rung("leg2"), RungStatus::Reaped);
     lot.mark(10_050, kst_on(23, 9, 30, 0));
-    assert_eq!(lot.rung("leg2"), RungStatus::Planned);
+    assert_eq!(lot.rung("leg2"), RungStatus::Working, "re-armed and laid");
     assert_eq!(lot.memory().entry_structure_lo(), Some(price(X)));
 }
 
@@ -2122,11 +2123,10 @@ fn a_kill_released_never_re_arms_a_leg() {
     lot.expire(&leg2, kst(15, 30, 0));
     lot.kill(true, kst_on(23, 8, 50, 0));
     lot.kill(false, kst_on(23, 9, 10, 0));
-    lot.mark(10_050, kst_on(23, 9, 30, 0));
+    let laid = lot.mark(10_050, kst_on(23, 9, 30, 0));
     assert_eq!(lot.rung("leg2"), RungStatus::Reaped);
-    // Leg 3, never sent, is only held by a kill: it still rests in its band.
-    let deeper = lot.mark(9_880, kst_on(23, 9, 31, 0));
-    assert_eq!(one_plan(&deeper).1.intents[0].limit(), Some(price(9_850)));
+    // Leg 3, never sent, is only held by a kill: released, it rests at once.
+    assert_eq!(one_plan(&laid).1.intents[0].limit(), Some(price(9_850)));
 }
 
 /// STR-27 M5: no scenario, no re-arm. Leg 2 expires at the close and the
@@ -2169,7 +2169,7 @@ fn an_unconfirmed_x_break_holds_the_re_arm() {
     lot.close(9_900, kst_on(23, 15, 22, 0));
     assert!(!lot.memory().x_confirm().expect("judged").broken);
     lot.mark(10_050, kst_on(24, 9, 30, 0));
-    assert_eq!(lot.rung("leg2"), RungStatus::Planned);
+    assert_eq!(lot.rung("leg2"), RungStatus::Working, "re-armed and laid");
 }
 
 /// STR-27 M7: the scenario an X break or an H touch ended is invalidated —
@@ -2468,7 +2468,7 @@ fn a_tickets_legs_are_planned_rungs_and_its_lowest_line_is_the_lots_stop() {
 
 /// Lead decision 2 (10-19): a person's leg that did not fill does not die at the session's end —
 /// withdrawn before the closing call, as every leg, it is laid again the next session at its price
-/// and shares and sent again on its band.
+/// and shares and sent again at once (ladder l11, 2026-10-22: no arming band).
 #[test]
 fn a_tickets_unfilled_leg_carries_over_to_the_next_session() {
     let mut lot = Lot::ticket_filled(&ticket(Vec::new(), None));
@@ -2485,9 +2485,8 @@ fn a_tickets_unfilled_leg_carries_over_to_the_next_session() {
     );
     lot.expire(&leg2, kst(15, 19, 1));
     assert_eq!(lot.rung("leg2"), RungStatus::Reaped);
-    lot.mark(10_050, kst_on(23, 9, 30, 0));
-    assert_eq!(lot.rung("leg2"), RungStatus::Planned, "laid again");
-    let again = lot.mark(9_990, kst_on(23, 9, 31, 0));
+    let again = lot.mark(10_050, kst_on(23, 9, 30, 0));
+    assert_eq!(lot.rung("leg2"), RungStatus::Working, "laid again and sent");
     let (cause, plan) = one_plan(&again);
     assert_eq!(cause, Cause::LadderLeg);
     assert_eq!(
