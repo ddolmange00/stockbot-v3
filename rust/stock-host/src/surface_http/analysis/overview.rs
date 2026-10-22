@@ -2881,13 +2881,21 @@ fn read_with(
     inst: &Instrument,
     section: Section,
 ) -> Answer {
+    // Each reader's share of a slow analysis page (`blocking::Parts`).
+    let mut parts = crate::surface_http::blocking::Parts::new(
+        "overview.read_with",
+        format!("{}:{}", inst.market, inst.symbol),
+    );
+    parts.note("section", json!(section.code()));
     let (stored, file) = load(root, inst)?;
+    parts.mark("load");
     let (name, name_reason) = dictionary_name(names, inst);
     let mut files = vec![file];
     // Capture the unlayered deep document before merging newer stage-1 observations.
     let macro_review = if section == Section::Consensus {
         let (value, source) = super::company_macro::read(root, inst, &stored);
         files.push(source);
+        parts.mark("company_macro");
         Some(value)
     } else {
         None
@@ -2898,6 +2906,7 @@ fn read_with(
         stage1_why,
         file: stage1_file,
     } = layered(root, inst, stored);
+    parts.mark("layered");
     files.extend(stage1_file);
     let (analysis, mut identity, mut body_value, missing_why) = match &stored {
         Stored::Loaded(map) => {
@@ -2906,6 +2915,7 @@ fn read_with(
                 Section::Overview | Section::News | Section::Flow | Section::Financials => {
                     let mut extras = if matches!(section, Section::Overview | Section::News) {
                         let mut extras = extras_with_scores(root, inst, map);
+                        parts.mark("extras_with_scores");
                         if section == Section::News && inst.market == "KR" {
                             let now_ns = std::time::SystemTime::now()
                                 .duration_since(std::time::UNIX_EPOCH)
@@ -2913,16 +2923,19 @@ fn read_with(
                                 .and_then(|d| i64::try_from(d.as_nanos()).ok())
                                 .unwrap_or(i64::MAX);
                             extras.news_view = Some(kr_news_view(root, inst, map, now_ns));
+                            parts.mark("kr_news_view");
                         }
                         extras
                     } else {
                         // The analysis is `analysis_id` (`revision` names the producer version).
-                        refdata::instrument_extras(
+                        let extras = refdata::instrument_extras(
                             root,
                             inst,
                             map.get("analysis_id").and_then(Value::as_str),
                             section == Section::Financials,
-                        )
+                        );
+                        parts.mark("instrument_extras");
+                        extras
                     };
                     // Stage 1 judges every instrument against its whole market's sector: its
                     // verdicts replace the stored per-analysis ones (a deep analysis' scores
@@ -2941,12 +2954,12 @@ fn read_with(
             if section != Section::News || extras.horizon["filing_surface"].is_object() {
                 files.extend(extras.files.iter().cloned());
             }
-            (
-                meta_json(&doc, &stage1_why),
-                identity_json(&doc),
-                body_joined(&doc, inst, &name, &name_reason, section, &extras, semantic),
-                Value::Null,
-            )
+            let meta = meta_json(&doc, &stage1_why);
+            let identity = identity_json(&doc);
+            parts.mark("meta_identity");
+            let body = body_joined(&doc, inst, &name, &name_reason, section, &extras, semantic);
+            parts.mark("body_joined");
+            (meta, identity, body, Value::Null)
         }
         Stored::Missing => (
             Value::Null,
@@ -2973,10 +2986,12 @@ fn read_with(
         let (value, source) = super::selection::read(root, inst, now_ns);
         body.insert("selection_quality".into(), value);
         files.push(source);
+        parts.mark("selection");
     }
     // Korean sector and industry names (G10) beside the producer's labels.
     if let Some(head) = identity.as_object_mut() {
         files.extend(sector_names(root, inst.market, head));
+        parts.mark("sector_names");
     }
     // The head's security kind from the symbol master (plan/UI.md §26): a fund's page draws its
     // composition and folds the company-only sections. Beside `identity`, which is `null` for an
@@ -2985,6 +3000,7 @@ fn read_with(
         let now_ns = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(i64::MAX);
         let (class, why, source) = super::class::read(root, inst, now_ns);
         files.push(source);
+        parts.mark("class");
         (Some(class), why)
     } else {
         (None, Value::Null)
@@ -3008,6 +3024,7 @@ fn read_with(
     if data["blank_reason"].is_null() {
         blank::reason_nulls(&mut data, |key| unexplained("종목분석 정본", key));
     }
+    parts.mark("assemble");
     Ok((data, files))
 }
 

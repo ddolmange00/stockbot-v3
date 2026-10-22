@@ -2011,6 +2011,14 @@ fn condition_value(
 #[allow(clippy::too_many_lines)]
 pub fn compose(input: &PlanInput<'_>) -> Value {
     let market = input.market;
+    // The plan model's own steps (`blocking::Parts`): the scenario, the kernels' zones, edge and
+    // structure, the rest of the plan. The instrument is not an input here — its line is the one
+    // `symbol_plan.read` writes beside it, keyed by the market and the package.
+    let mut parts = super::blocking::Parts::new(
+        "symbol_plan.compose",
+        format!("{}:{}", market.code(), input.strategy_id),
+    );
+    parts.note("d1_bars", json!(input.d1.len()));
     let s04 = scenario::evaluate(&Evaluation {
         market,
         ir: input.ir,
@@ -2019,6 +2027,7 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         calendar: input.calendar,
         now_ns: input.now_ns,
     });
+    parts.mark("s04_evaluate");
     // Module doc, "Setup packages": the scenario is the runner's own record
     // or none — never a recomputation.
     let recompute = scenario::recomputes(input.ir);
@@ -2041,6 +2050,7 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         ));
     }
     let mut package = package_facts(input);
+    parts.mark("package_facts");
     let Some(latest) = input.d1.last() else {
         return not_ready(&s04, package, gaps, "lake 에 이 종목의 완료 일봉이 없음");
     };
@@ -2074,6 +2084,7 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         },
         None => Vec::new(),
     };
+    parts.mark("atr_breakout_weeks");
     let key_levels = |detections: &[Detection]| -> Option<KeyLevels> {
         build_key_levels(
             &KeyLevelInputs {
@@ -2088,7 +2099,9 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         .ok()
     };
     let display_levels = key_levels(&level_detections);
+    parts.mark("key_levels");
     let zone_set = build_zones(input.d1, display_levels.as_ref(), None).ok();
+    parts.mark("build_zones");
     let days: Option<Vec<i32>> = input
         .d1
         .iter()
@@ -2112,6 +2125,7 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
             json!({"self": {"groups": [], "blank_reason": "거래일을 해석할 수 없는 봉"}, "market": {"groups": [], "blank_reason": "거래일을 해석할 수 없는 봉"}, "zones": []})
         }
     };
+    parts.mark("edge_overlay");
     let market_blank = market_edge_blank(days.is_some(), input.market_edge, &edge);
     let week_keys: Option<Vec<i64>> = input
         .d1
@@ -2124,10 +2138,12 @@ pub fn compose(input: &PlanInput<'_>) -> Value {
         })
         .collect();
     let structure = build_market_structure(input.d1, week_keys.as_deref(), 0, None).ok();
+    parts.mark("market_structure");
     let zone_evidence = match (&zone_set, &structure) {
         (Some(set), Some(ms)) => structure_zone_evidence(set, ms).unwrap_or_default(),
         _ => Vec::new(),
     };
+    parts.mark("zone_evidence");
     let structure_sources = |zone: &Zone| -> Vec<&'static str> {
         zone_evidence
             .iter()
@@ -5688,7 +5704,14 @@ pub fn read(
         MarketId::Kr
     };
     let instrument = inst.symbol.as_str();
+    // Each reader's share of a slow plan (`blocking::Parts`; the plan model's own steps are its
+    // own line, `symbol_plan.compose`).
+    let mut parts = super::blocking::Parts::new(
+        "symbol_plan.read",
+        format!("{}:{}", inst.market, inst.symbol),
+    );
     let identity = scenario::identity(inputs.config, inputs.names, market, instrument);
+    parts.mark("identity");
     let mut files = Vec::new();
     // `source` = what could not be read (the runtime database, the deployment's config, the
     // lake); a set with no scenario package is not a read failure.
@@ -5720,7 +5743,9 @@ pub fn read(
         blank::reason_nulls(&mut data, |_key: &str| why.clone());
         data
     };
-    let (set, dir) = match scenario::active_set(inputs.config, now_ns) {
+    let active = scenario::active_set(inputs.config, now_ns);
+    parts.mark("active_set");
+    let (set, dir) = match active {
         Ok(found) => found,
         Err(reason) => {
             files.push(scenario::file(
@@ -5745,7 +5770,10 @@ pub fn read(
         ));
     }
     let ids: Vec<&str> = packages.iter().map(|package| package.0).collect();
-    let (shadow, _) = match outlook::shadow(inputs.config) {
+    parts.mark("scenario_packages");
+    let deployment = outlook::shadow(inputs.config);
+    parts.mark("shadow");
+    let (shadow, _) = match deployment {
         Ok(found) => found,
         Err(reason) => {
             files.push(scenario::file(
@@ -5764,7 +5792,7 @@ pub fn read(
         .map(|p| p.display().to_string())
         .unwrap_or_default();
     let benchmark = shadow.benchmark(market).map(str::to_string);
-    let history = match outlook::bars(
+    let bars_read = outlook::bars(
         &shadow,
         &config_path,
         &set,
@@ -5772,7 +5800,12 @@ pub fn read(
         instrument,
         benchmark.as_deref(),
         now_ns,
-    ) {
+    );
+    parts.mark("bars");
+    if let Ok((_, hit)) = &bars_read {
+        parts.note("bars_cache", json!(if *hit { "HIT" } else { "MISS" }));
+    }
+    let history = match bars_read {
         Ok((history, _)) => history,
         Err(reason) => {
             files.push(scenario::file(
@@ -5799,7 +5832,10 @@ pub fn read(
     // The runner's price basis (module doc, "Price basis").
     let lanes = history.on_basis(instrument, market, now_ns);
     files.extend(lanes.file(&history.lake_root));
-    let runner = match bot::read_detailed(inputs.config, inputs.names, inst, now_us, true) {
+    parts.mark("on_basis");
+    let detailed = bot::read_detailed(inputs.config, inputs.names, inst, now_us, true);
+    parts.mark("bot_read_detailed");
+    let runner = match detailed {
         Ok(read) => {
             files.extend(read.files);
             RunnerView::from_read(&read.data, &read.grades, &ids).with_weakened(&read.weakened)
@@ -5809,6 +5845,7 @@ pub fn read(
             "러너 상태 DB 를 읽지 못함 — 러너 후보·등급 없이 계산".to_string(),
         ),
     };
+    parts.mark("runner_view");
     // The package the plan is about (module doc, "Setup packages"): the
     // runner candidate's, else one whose scenario the desk can recompute,
     // else the first.
@@ -5830,6 +5867,7 @@ pub fn read(
         .pinned_version()
         .filter(|version| *version != ir.identity.version)
         .map(|version| pinned_package(inputs.config, strategy_id, version, now_ns));
+    parts.mark("pinned_package");
     let (plan_ir, active_version) = match &pinned {
         Some(Ok(verified)) => (
             &verified.compiled.frozen.ir,
@@ -5850,6 +5888,7 @@ pub fn read(
     let market_edge = stock_analysis::edge::MarketEdgeCache::global()
         .get(&lake, market.code())
         .map_err(|error| error.to_string());
+    parts.mark("market_edge");
     let mut data = compose(&PlanInput {
         market,
         strategy_id,
@@ -5862,6 +5901,7 @@ pub fn read(
         market_edge: &market_edge,
         active_version,
     });
+    parts.mark("compose");
     lanes.annotate(&mut data);
     if let Value::Object(map) = &mut data {
         for (key, value) in &identity {
@@ -5892,6 +5932,7 @@ pub fn read(
                 _ => missing_value(key, "계획 package"),
             });
         }
+        parts.mark("package_value");
         // The desk pattern scenario (정민님 04:1x, `desk_pattern.rs`): the instrument's own
         // pattern when the runner holds no candidate scenario of it — the runner's comes first.
         let runner_first = map
@@ -5899,8 +5940,10 @@ pub fn read(
             .and_then(|basis| basis.get("coordinates"))
             .and_then(Value::as_str)
             == Some("RUNNER_CANDIDATE");
+        parts.note("runner_first", json!(runner_first));
         let block = super::desk_pattern::block_for(runner_first, || {
             let scan = analysis::chart::setups::last_bar_scan(reads, inst, now_ns);
+            parts.mark("last_bar_scan");
             // The last price newer than the judged close (`desk_pattern.rs`, "Last price").
             let newer = |judged: chrono::NaiveDate| {
                 vec![
@@ -5932,6 +5975,7 @@ pub fn read(
                         }
                     }
                 };
+            parts.mark("runner_confluence");
             super::desk_pattern::desk_patterns(
                 scan.as_ref(),
                 newer,
@@ -5943,6 +5987,8 @@ pub fn read(
                 now_ns,
             )
         });
+        // `desk_patterns` (the live price and the lake's last minute among it), or the skip.
+        parts.mark("desk_patterns");
         map.insert("desk_pattern".into(), block);
     }
     Ok((data, files))

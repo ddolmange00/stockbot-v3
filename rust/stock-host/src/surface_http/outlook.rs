@@ -1683,9 +1683,15 @@ pub fn outlook(
         MarketId::Kr
     };
     let instrument = inst.symbol.as_str();
+    // Each reader's share of a slow outlook (`blocking::Parts`).
+    let mut parts = super::blocking::Parts::new(
+        "outlook.outlook",
+        format!("{}:{}", inst.market, inst.symbol),
+    );
     let mut files = Vec::new();
     let mut facts = Facts::default();
     let identity = scenario::identity(inputs.config, inputs.names, market, instrument);
+    parts.mark("identity");
     let mut out = Map::new();
     out.extend(identity.clone());
     out.insert("symbol".into(), json!(instrument));
@@ -1736,7 +1742,10 @@ pub fn outlook(
         &mut facts,
         &mut files,
     );
-    let (set, dir) = match scenario::active_set(inputs.config, now_ns) {
+    parts.mark("horizon_block");
+    let active = scenario::active_set(inputs.config, now_ns);
+    parts.mark("active_set");
+    let (set, dir) = match active {
         Ok(found) => found,
         Err(reason) => {
             files.push(scenario::file(
@@ -1749,7 +1758,9 @@ pub fn outlook(
         }
     };
     files.push(scenario::file("runtime_db", &dir, SourceStatus::Ok, None));
-    let (shadow, _) = match shadow(inputs.config) {
+    let deployment = shadow(inputs.config);
+    parts.mark("shadow");
+    let (shadow, _) = match deployment {
         Ok(found) => found,
         Err(reason) => {
             files.push(scenario::file(
@@ -1768,7 +1779,7 @@ pub fn outlook(
         .map(|p| p.display().to_string())
         .unwrap_or_default();
     let benchmark = shadow.benchmark(market).map(str::to_string);
-    let (history, hit) = match bars(
+    let bars_read = bars(
         &shadow,
         &config_path,
         &set,
@@ -1776,7 +1787,12 @@ pub fn outlook(
         instrument,
         benchmark.as_deref(),
         now_ns,
-    ) {
+    );
+    parts.mark("bars");
+    if let Ok((_, hit)) = &bars_read {
+        parts.note("bars_cache", json!(if *hit { "HIT" } else { "MISS" }));
+    }
+    let (history, hit) = match bars_read {
         Ok(found) => found,
         Err(reason) => {
             files.push(scenario::file(
@@ -1805,6 +1821,7 @@ pub fn outlook(
     // blocks read the bars the runner's daily facts read.
     let lanes = history.on_basis(instrument, market, now_ns);
     files.extend(lanes.file(&history.lake_root));
+    parts.mark("on_basis");
     let (d1, w1) = (&lanes.d1, &lanes.w1);
     let calendar = history.calendar.as_ref();
     // ── basis ──
@@ -1894,9 +1911,11 @@ pub fn outlook(
     // The outlook is a fact bundle over the bars (its explanation is keyed by
     // those facts): the runner's candidates are not read here, and a setup
     // package's scenario says so (`scenario.rs`, "Setup packages").
+    parts.mark("basis");
     let mut s04 = scenario::answer_over(&identity, &set, market, d1, w1, calendar, now_ns, None);
     lanes.annotate(&mut s04);
     breakout_facts(&s04, &mut facts, as_of);
+    parts.mark("s04");
     // ── pattern ──
     let (trend, trend_facts) = trend_block(d1, &mut facts, as_of);
     let boxed = box_block(d1, &s04, &mut facts, as_of);
@@ -1904,6 +1923,7 @@ pub fn outlook(
     level_facts(&s04, &mut facts, as_of);
     s04_facts(&s04, &mut facts, as_of);
     let pattern = pattern_conclusion(&s04, &trend, &boxed);
+    parts.mark("pattern");
     // ── ACCUMULATE ──
     let package = set
         .members
@@ -1915,6 +1935,10 @@ pub fn outlook(
         })
         .unwrap_or(Value::Null);
     let acc_dir = shadow.acc_inputs_dir();
+    // Read here, before the core that carries it, to time it alone (nothing else in the core
+    // reads a file).
+    let snapshot = admissible(acc_dir, market, now_ns);
+    parts.mark("admissible");
     let acc = acc_block(
         AccCore {
             store: &history.store,
@@ -1923,13 +1947,14 @@ pub fn outlook(
             instrument,
             benchmark: benchmark.as_deref(),
             acc_dir,
-            snapshot: admissible(acc_dir, market, now_ns),
+            snapshot,
             package,
             now_ns,
         },
         &mut facts,
         &mut files,
     );
+    parts.mark("acc_block");
     facts.push(
         "policy.intraday",
         "policy",
@@ -2021,6 +2046,7 @@ pub fn outlook(
         "facts".into(),
         Value::Array(facts.0.iter().map(Fact::published).collect()),
     );
+    parts.mark("assemble");
     (Value::Object(out), files)
 }
 
@@ -2438,6 +2464,7 @@ fn compute(
     token: Option<&str>,
     inst: &analysis::Instrument,
     now_us: i64,
+    parts: &mut super::blocking::Parts,
 ) -> (Value, Vec<SourceFile>) {
     let root = store.instrument().root().to_path_buf();
     let names = store.names();
@@ -2447,7 +2474,9 @@ fn compute(
         names: &names,
     };
     let (data, mut files) = outlook(&inputs, inst, now_us.saturating_mul(1_000));
+    parts.mark("outlook");
     let mut data = with_summary(&root, data, now_us);
+    parts.mark("with_summary");
     data["csrf_token"] = token.map_or(Value::Null, |t| json!(t));
     files.push(SourceFile {
         name: "outlook_summaries",
@@ -2481,13 +2510,21 @@ async fn answer(
     };
     let task = pool
         .run(INSTRUMENT_OUTLOOK, move || {
+            // The outlook against its summary block and envelope (`blocking::Parts`; the
+            // outlook's own steps are its own line, `outlook.outlook`).
+            let mut parts = super::blocking::Parts::new(
+                INSTRUMENT_OUTLOOK,
+                format!("{}:{}", inst.market, inst.symbol),
+            );
             let now = now_us();
-            let (data, files) = compute(&store, Some(&token), &inst, now);
+            let (data, files) = compute(&store, Some(&token), &inst, now, &mut parts);
             let outcome = if post {
-                match submit(store.instrument().root(), &data, now) {
+                let submitted = match submit(store.instrument().root(), &data, now) {
                     Ok(outcome) => Some(Ok(outcome)),
                     Err(refused) => Some(Err(refused)),
-                }
+                };
+                parts.mark("submit");
+                submitted
             } else {
                 None
             };
@@ -2507,6 +2544,7 @@ async fn answer(
                 }
                 _ => (data, files),
             };
+            parts.mark("summary_again");
             let mut data = data;
             data["answer"] = match &outcome {
                 Some(Ok(code)) => json!(code),
@@ -2521,6 +2559,7 @@ async fn answer(
                 String::new(),
                 Effort::Dynamic,
             );
+            parts.mark("publish");
             (published, outcome)
         })
         .await;

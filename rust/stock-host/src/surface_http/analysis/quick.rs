@@ -170,17 +170,27 @@ fn mini_reason(chart: &Value, key: &str) -> Value {
 
 /// `ui.symbol_quick.v1`; `now_us` judges the runner's display facts' age.
 pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
+    // Each reader's share of a slow drawer (`blocking::Parts`).
+    let mut parts = crate::surface_http::blocking::Parts::new(
+        "quick.read",
+        format!("{}:{}", inst.market, inst.symbol),
+    );
     let names = store.names();
     // The same semantic join as the page (plan/UI.md §24) — drawer and page agree.
     let semantic = store.semantic();
     let (stored, analysis_file) = overview::load(store.instrument().root(), inst)?;
+    parts.mark("load");
     // The page's document (lead 6e 10-14): the header's valuation is the page's stage-1 one.
     let layered = overview::layered(store.instrument().root(), inst, stored);
+    parts.mark("layered");
     let stored = layered.stored;
     let (chart_data, chart_files) = chart::read(store.instrument(), inst, MINI_BARS)?;
+    parts.mark("chart");
     let (bot_data, bot_files) = bot::read(store.runtime_config(), &names, inst, now_us)?;
+    parts.mark("bot");
     let (name, name_reason) = overview::dictionary_name(&names, inst);
     let (rel, rel_reason, atlas_files) = related(&store.atlas(), inst);
+    parts.mark("related");
     let mut assessment_files = Vec::new();
 
     let (header, lead, recent, analysis_blank) = match &stored {
@@ -196,6 +206,7 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
             let snapshot = doc.block("market_snapshot", "price_bars");
             // The scores on the deep analysis' id when stage 1 renamed it — the page's own reading.
             let extras = overview::extras_with_scores(store.instrument().root(), inst, map);
+            parts.mark("extras_with_scores");
             if extras.horizon["filing_surface"].is_object() {
                 assessment_files.extend(extras.files.iter().cloned());
             }
@@ -207,8 +218,10 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
                 Some(&semantic),
                 &extras.horizon,
             );
+            parts.mark("disclosure_items_assessed");
             let news =
                 overview::news_items_joined(&doc, inst, &name, &name_reason, Some(&semantic));
+            parts.mark("news_items_joined");
             let lead = disclosures
                 .iter()
                 .find(|item| {
@@ -275,6 +288,7 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
         // The deep document's own reason, or the stage-1 lake's when that read failed.
         Stored::Unreadable(reason) => (Value::Null, None, Vec::new(), json!(reason)),
     };
+    parts.mark("header_events");
 
     let first_card = bot_data["scenario_cards"]
         .as_array()
@@ -310,6 +324,17 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
         ),
         _ => overview::unexplained("러너 종목 모델", key),
     });
+    parts.mark("bot_block");
+    // Evaluated here, before the block that carries it, to time it alone (it reads only the
+    // lake and the runner's config, nothing the block below builds).
+    let setups = chart::setups::mini_overlay(
+        store.instrument(),
+        store.runtime_config(),
+        inst,
+        MINI_BARS,
+        now_us.saturating_mul(1_000),
+    );
+    parts.mark("mini_overlay");
     let mut mini = json!({
         "columns": chart_data["columns"],
         "rows": chart_data["rows"],
@@ -321,7 +346,7 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
         "price_basis": chart_data["price_basis"],
         "cuts": chart_data["cuts"],
         // STR-31 §6: the setups the last bar's verdict holds, on the same item schema as the chart.
-        "overlays": {"setups": chart::setups::mini_overlay(store.instrument(), store.runtime_config(), inst, MINI_BARS, now_us.saturating_mul(1_000))},
+        "overlays": {"setups": setups},
     });
     blank::reason_nulls(&mut mini, |key| mini_reason(&chart_data, key));
 
@@ -355,5 +380,6 @@ pub fn read(store: &Store, inst: &Instrument, now_us: i64) -> Answer {
     // The drawer says each repeated reason once (`reason_dict`, plan/UI.md §14; lead 46
     // 2026-10-13: the P-01 body's size).
     blank::intern_reasons(&mut data);
+    parts.mark("assemble");
     Ok((data, files))
 }
