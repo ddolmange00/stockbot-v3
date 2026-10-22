@@ -542,6 +542,11 @@ pub struct RuntimeComposition {
     pub(super) boot: BootInputs,
     truth: CommonTruth,
     queue: VecDeque<(u64, Queued)>,
+    /// The facts `queue` holds, by route: the per-route admission bound
+    /// (`queue_capacity`) is read here, not by walking the queue — one enqueue walked it
+    /// whole, so a step of N inputs cost N² (2026-10-22: most of the boot's journal replay
+    /// at the KR open, and the tick's `inputs.drain`).
+    queued_by_route: BTreeMap<String, usize>,
     next_seq: u64,
     last_time: Time,
     clock_healthy: bool,
@@ -596,6 +601,7 @@ impl RuntimeComposition {
             boot,
             truth: CommonTruth::default(),
             queue: VecDeque::new(),
+            queued_by_route: BTreeMap::new(),
             next_seq: 1,
             last_time: now,
             clock_healthy: true,
@@ -1662,11 +1668,7 @@ impl RuntimeComposition {
         }
         fact.validate(now.unix_ns).map_err(contract)?;
         let key = self.ensure_lane(&fact.route, &fact.instrument)?;
-        if self
-            .queue
-            .iter()
-            .filter(|(_, queued)| matches!(queued, Queued::Fact(f) if f.route == fact.route))
-            .count()
+        if self.queued_by_route.get(&fact.route).copied().unwrap_or(0)
             >= self.boot.config.queue_capacity
         {
             self.dirty_lanes.insert(key.clone());
@@ -1728,6 +1730,9 @@ impl RuntimeComposition {
             .next_seq
             .checked_add(1)
             .ok_or_else(|| contract("delivery sequence overflow"))?;
+        if let Queued::Fact(fact) = &item {
+            *self.queued_by_route.entry(fact.route.clone()).or_insert(0) += 1;
+        }
         self.queue.push_back((seq, item));
         Ok(())
     }
@@ -1744,6 +1749,14 @@ impl RuntimeComposition {
         self.sweep_tracked(now)?;
         let mut views = Vec::new();
         while let Some((seq, queued)) = self.queue.pop_front() {
+            if let Queued::Fact(fact) = &queued
+                && let Some(count) = self.queued_by_route.get_mut(&fact.route)
+            {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    self.queued_by_route.remove(&fact.route);
+                }
+            }
             let fact = match queued {
                 Queued::Fact(fact) => fact,
                 Queued::SessionClose {
