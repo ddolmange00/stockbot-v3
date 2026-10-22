@@ -1159,17 +1159,13 @@ fn a_starter_lots_judge_view_has_one_ladder_row_with_every_rung() {
     );
 }
 
-/// The price comes within 1 % above leg2 (9,850 × 1.01 = 9,948.5): leg2 rests
-/// at 9,850 for 111 shares, sized against what the starter left of 1R.
+/// The first print after the starter filled rests leg2 at 9,850 for 111 shares, sized against
+/// what the starter left of 1R — at any distance (ladder l11, 정민님 2026-10-22: the legs are
+/// orders placed ahead; 9,950 is over the 1 % band that once held it back).
 #[test]
-fn a_leg_rests_at_its_price_once_the_pullback_reaches_its_band() {
+fn a_leg_rests_at_its_price_once_the_starter_filled() {
     let mut lot = Lot::starter_filled();
-    // 9,950 is still outside the band: nothing.
-    let far = lot.mark(9_950, kst(10, 5, 0));
-    assert!(far.outputs.is_empty(), "{:?}", far.outputs);
-    assert_eq!(lot.rung("leg2"), RungStatus::Planned);
-
-    let near = lot.mark(9_948, kst(10, 6, 0));
+    let near = lot.mark(9_950, kst(10, 5, 0));
     let plan = buy(&near);
     let intent = &plan.intents[0];
     assert_eq!(intent.side(), Side::Buy);
@@ -2683,11 +2679,9 @@ fn a_setup_ladders_entry_moves_its_candidate_and_its_legs_follow_the_band() {
         .ledger_qty
         .insert(lot.lot_id.clone(), shares(111));
 
-    // 9,950 is outside leg2's band, 9,948 inside: leg2 rests at 9,850 for
-    // its 111 shares, sized against what the entry left of the plan's 1R.
-    let far = lot.mark(9_950, kst(10, 5, 0));
-    assert!(far.outputs.is_empty(), "{:?}", far.outputs);
-    let near = lot.mark(9_948, kst(10, 6, 0));
+    // The first print after the entry filled rests leg2 at 9,850 for its 111 shares, sized
+    // against what the entry left of the plan's 1R (ladder l11: no arming band).
+    let near = lot.mark(9_950, kst(10, 5, 0));
     let plan = buy(&near);
     assert_eq!(plan.intents[0].limit(), Some(price(9_850)));
     assert_eq!(plan.intents[0].qty(), shares(111));
@@ -2759,11 +2753,11 @@ fn an_unfilled_setup_ladder_entry_sends_its_candidate_back_to_watch() {
 /// (RAISE_ONLY) is folded `LADDER_UNDER_STOP` the next time the legs are
 /// judged — never sent: the reducer refuses an add at or under the stop, and
 /// that refusal froze the lot (`LOT_CONTRADICTION`), its protective exit
-/// with it. Before the raise the leg waits under a stop below it; a person's
-/// `STOP_RAISE` (raise-only, no gate — K3 retired the grid's TP1 that once
-/// raised it) lifts the stop to break-even inside leg2's band (9,850 × 1.01 =
-/// 9,948.5); a print in that band folds both legs, the lot stays free, and a
-/// print at the stop still exits.
+/// with it. Before the raise leg2 rests over the stop (ladder l11) and leg3 waits; a person's
+/// `STOP_RAISE` (raise-only, no gate — K3 retired the grid's TP1 that once raised it) lifts the
+/// stop to break-even over both; the next print withdraws the resting leg2 (l8c,
+/// `LADDER_LEG_WITHDRAWN_BELOW_STOP`) and folds leg3, the lot stays free, and a print at the stop
+/// still exits.
 #[test]
 fn a_leg_the_stop_rose_over_is_folded_and_the_lot_still_protects() {
     // The starter fills at 9,920: R = 220, break-even 9,920.
@@ -2775,11 +2769,13 @@ fn a_leg_the_stop_rose_over_is_folded_and_the_lot_still_protects() {
     let account = lot.gates.accounts.get_mut(ACCOUNT).expect("account");
     account.ledger_qty.insert(lot.lot_id.clone(), shares(111));
 
-    // Before the raise: both legs wait above the stop.
+    // Before the raise: the first print rests leg2 above the stop (ladder l11); leg3 waits.
     assert_eq!(lot.state().stop(), Some(price(STOP)));
-    let far = lot.mark(9_960, kst(10, 5, 0));
-    assert!(far.outputs.is_empty(), "{:?}", far.outputs);
-    assert_eq!(lot.rung("leg2"), RungStatus::Planned);
+    let first = lot.mark(9_960, kst(10, 5, 0));
+    let leg2 = buy(&first).intents[0].intent_id().as_str().to_owned();
+    assert_eq!(buy(&first).intents[0].limit(), Some(price(9_850)));
+    lot.ack(&leg2, kst(10, 5, 1));
+    assert_eq!(lot.rung("leg2"), RungStatus::Working);
     assert_eq!(lot.rung("leg3"), RungStatus::Planned);
 
     // The raise: a person's STOP_RAISE to break-even, under the last print 9,960.
@@ -2792,12 +2788,12 @@ fn a_leg_the_stop_rose_over_is_folded_and_the_lot_still_protects() {
     assert_eq!(lot.state().stop(), Some(price(9_920)), "break-even");
     assert_eq!(
         lot.rung("leg2"),
-        RungStatus::Planned,
-        "the raise folds nothing"
+        RungStatus::Working,
+        "the raise itself cancels nothing"
     );
 
-    // Band entry: 9,930 is over the stop and inside leg2's band. Both legs
-    // sit at or under the stop: folded, never sent, the lot not frozen.
+    // The next print, 9,930, over the stop: both legs sit under it — leg2, resting, is withdrawn
+    // (l8c), leg3 folded, never sent; the lot not frozen.
     let near = lot.mark(9_930, kst(10, 40, 0));
     assert!(
         !near
@@ -2807,7 +2803,15 @@ fn a_leg_the_stop_rose_over_is_folded_and_the_lot_still_protects() {
         "{:?}",
         near.outputs
     );
-    assert_eq!(lot.rung("leg2"), RungStatus::Discarded);
+    assert!(
+        near.outputs.contains(&ManageOutput::Cancel {
+            position_id: lot.position_id.clone(),
+            intent_id: leg2.clone(),
+            reason: CancelReason::LegWithdrawnBelowStop,
+        }),
+        "{:?}",
+        near.outputs
+    );
     assert_eq!(lot.rung("leg3"), RungStatus::Discarded);
     assert!(
         !holds(&near)
@@ -2824,7 +2828,6 @@ fn a_leg_the_stop_rose_over_is_folded_and_the_lot_still_protects() {
         .find(|link| link.item.id().contains(":LADDER_UNDER_STOP:"))
         .expect("the fold's PM link");
     let said: BTreeMap<String, i128> = numbers(fold);
-    assert_eq!(said["discard_leg2"], 9_850);
     assert_eq!(said["discard_leg3"], 9_750);
     assert_eq!(said["stop"], 9_920);
     assert!(said.contains_key("average"), "the average beside the stop");

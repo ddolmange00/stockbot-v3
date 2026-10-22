@@ -118,6 +118,18 @@ when = "rung_is_leg AND leg_trigger_le_stop"
 do = ["discard_rung(LADDER_UNDER_STOP)", "emit(stop)", "emit(average)"]
 code = "LADDER_UNDER_STOP"
 
+# l8c: a resting system leg the stop in force rose to (at or over its price) is withdrawn - it
+# would buy under a stop. Legs rest at any distance since 2026-10-22 (l11), so a raise can pass a
+# working one; a person's leg is the raise's own withdrawal (withdraw_legs_under). Cancelled
+# inside the session, it is never re-armed.
+[[row]]
+id = "l8c"
+state = ["Working"]
+event = "mark"
+when = "rung_is_leg AND NOT rung_is_persons_leg AND leg_trigger_le_stop"
+do = ["cancel(LADDER_LEG_WITHDRAWN_BELOW_STOP)"]
+code = "LADDER_LEG_WITHDRAWN_BELOW_STOP"
+
 [[row]]
 id = "l10"
 state = ["Planned"]
