@@ -11,12 +11,12 @@
 //! | step | rule |
 //! |---|---|
 //! | playbook | the pair's ([`crate::playbook::of_pair`]); a pair after its confirmed breakout ([`SetupStage::AfterBreakout`]) is `PB-BRK-PB`; a [`V2Source::Momentum`] input is `PB-MOM`. `PB-EVT` pairs have no V2 variant (`UNSUPPORTED_PLAYBOOK`) |
-//! | `X` by variant | `PULL`, `BRK`: the **band rule** below over the pair's `X` · `BRK-PB`: `(E − 0.5 ATR) × (1 − b)` — the breakout band's low under the buffer · `RET`: `E × (1 − b)` — an M15 close under the level · `REV`: the pair's `X` (the spring or breakdown low) · `MOM`: the anchor's invalidation (the M3 swing low or VWAP − buffer) |
+//! | `X` by variant | `PULL`, `BRK`: the **band rule** below over the pair's `X` · `BRK-PB`: `(E − 0.5 ATR) × (1 − b)` — the breakout band's low under the buffer · `RET` (2026-10-22): the band rule over the pair's `X` (bands of the scope's timeframe or higher, as `PULL`); no band: the pair's `X` within the cap, else `E × (1 − b)` — an M15 close under the level · `REV`: the pair's `X` (the spring or breakdown low) · `MOM`: the anchor's invalidation (the M3 swing low or VWAP − buffer) |
 //! | band rule (정민님 2026-10-13 03:2x, SB-44) | of the support bands of `STRUCTURE.CONFLUENCE` that are not `BROKEN` and lie strictly between the pair's `X` and `E` (`lo > X`, `hi < E`), the deepest whose `lo × (1 − b)` gives a hard stop within the pair's width cap: `X = lo × (1 − b)` on the tick grid, down. No band, or none within the cap: the pair's `X` ([`XSource::Setup`]) — the setup geometry, as V1 |
 //! | `H` | `X − cushion × ATR` — the D1 ATR, `MOM` the anchor's `stop_atr` |
 //! | width | `E − H` above the pair's cap of `E` is `STOP_TOO_WIDE` (kept: 정민님 2026-10-13 03:2x "상한 유지 + X 정의 고침") |
 //! | stale, reach | **recorded, not refused** (정민님 2026-10-13 03:0x): [`PlaybookScenario::stale_breakout`], [`PlaybookScenario::entry_unreachable`]; the chase cap stops the order |
-//! | legs (`PULL`, T4 only) | [`pick_legs`] between `X` and `E` (module doc there) |
+//! | legs (`PULL`, `RET`; T4 only) | [`pick_legs`] between `X` and `E` (module doc there) |
 //! | expiry | the 5th trading day as V1; `MOM` the anchor's session close |
 //!
 //! **Support scenarios** (TRADING-PIPELINE §7-3, 정민님 §19 ⑥ and lead 46 L2, approved 2026-10-13):
@@ -506,10 +506,32 @@ fn v2_facts(
                 XSource::BreakoutBand,
             )
         }
-        Variant::Ret => (
-            under_buffer(inputs.market, entry, buffer_bps, lane)?,
-            XSource::Level,
-        ),
+        Variant::Ret => {
+            // A retest's X is the deepest support band of its own timeframe or higher under the
+            // level whose hard stop fits the cap - the bands it ladders into on the way down
+            // (정민님 2026-10-22: "하락중인데 밑에 지지선 구간에다가 진입대기", the 10-21
+            // whipsaw add under the retested line). No such band: the setup's own X when it fits
+            // the cap, else an M15 close under the level, `E × (1 − b)`, as before.
+            let banded = band_x(
+                inputs,
+                entry,
+                setup_x,
+                buffer_bps,
+                lane,
+                scope_tf_rank(structural_scope),
+                &within_cap,
+            )?;
+            match banded {
+                (x, XSource::Band { k }) => (x, XSource::Band { k }),
+                _ if setup_x.raw() < entry.raw() && within_cap(setup_x)?.is_some() => {
+                    (setup_x, XSource::Setup)
+                }
+                _ => (
+                    under_buffer(inputs.market, entry, buffer_bps, lane)?,
+                    XSource::Level,
+                ),
+            }
+        }
         Variant::Rev => (setup_x, XSource::Setup),
         Variant::Mom => match &inputs.source {
             V2Source::Momentum(anchor) => (setup_x, XSource::Momentum(anchor.stop_kind)),
@@ -583,7 +605,7 @@ fn v2_facts(
         V2Source::Setup { .. } => queue_expiry(calendar, created_at_ns)?,
     };
     let legs = match (lines.variant, lines.pair) {
-        (Variant::Pull, Some((_, Timing::LimitAtLine))) => Some(pick_legs(
+        (Variant::Pull | Variant::Ret, Some((_, Timing::LimitAtLine))) => Some(pick_legs(
             inputs.market,
             entry,
             x,

@@ -22,7 +22,7 @@
 
 [table]
 machine = "ladder"
-version = "ladder.2026-10-21.1"
+version = "ladder.2026-10-22.1"
 events = ["mark_rearm", "mark", "main_trigger", "main_sent", "pyramid_armed", "candidate_closed", "drain", "clock"]
 
 # ── a print (ladder_mark_step, ladder_step, rearm_legs) ─────────────────────────
@@ -134,11 +134,15 @@ when = "rung_is_leg AND first_planned_leg AND price_le_leg_level AND price_gt_la
 do = ["ask_add(LEG)"]
 code = "LADDER_LEG"
 
+# l11 rests the next planned leg as soon as the lot holds its first shares, one leg a print, at any
+# distance (정민님 2026-10-22 "2,3차매수 예약이 안뜨냐", FIX-1021 A3: the legs are orders, placed
+# ahead). The 1 % arming band it read (within_arming_band) kept every leg off the book until the
+# price came within 1 % of it - on 10-22 no KR or US lot had a leg at the broker.
 [[row]]
 id = "l11"
 state = ["Planned"]
 event = "mark"
-when = "rung_is_leg AND first_planned_leg AND NOT price_le_leg_level AND within_arming_band"
+when = "rung_is_leg AND first_planned_leg AND NOT price_le_leg_level"
 do = ["ask_add(LEG)"]
 code = "LADDER_LEG"
 

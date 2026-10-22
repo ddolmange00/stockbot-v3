@@ -75,8 +75,9 @@
 //!   marketable, to fill at the better one while the price is over the lot's
 //!   floor (`X` frozen at the entry, else the stop — 정민님 X10), and through
 //!   the floor it is discarded, no fill invented; a
-//!   leg the price came within [`LEG_ARMING_BAND_BP`] above rests at its
-//!   planned price, `LIMIT` `DAY`, sized by the reducer against what the 1R
+//!   leg over the price rests at its planned price as soon as the starter
+//!   has filled, one leg a print, at any distance (l11, 정민님 2026-10-22: the
+//!   legs are orders placed ahead), `LIMIT` `DAY`, sized by the reducer against what the 1R
 //!   has left and held to the account's free cash ([`AccountGates::cash_available`]);
 //!   a leg that expires unfilled is reaped by its cancel. Only once the
 //!   starter has filled; never at or below the stop. A leg the stop in force
@@ -756,11 +757,10 @@ pub const ENTRY_UNFILLED: &str = "ENTRY_ORDER_ENDED_UNFILLED";
 /// nothing filled (`ScanRuntime::release_order`).
 pub const MAIN_UNFILLED: &str = "MAIN_ENTRY_ENDED_UNFILLED";
 
-/// How close above a planned ladder leg the price must come before the leg
-/// rests at the venue, in basis points of the leg's price: the pullback
-/// geometry's own band (`STRATEGY.md` §5-1 "눌림 기하 = 지지존 상단 앵커, band
-/// 1.0% 안 resting LIMIT"; `plan::ChaseArchetype::Pullback`). Until then the
-/// leg is a conditional claim and locks no cash (§6).
+/// The pullback geometry's band above a line, in basis points of its price (`STRATEGY.md` §5-1
+/// "band 1.0%"; `plan::ChaseArchetype::Pullback`): a person's leg's take-profit reach
+/// (`take_profit.rs`) and the `leg_arming_ceiling` value. A system leg no longer waits for it -
+/// it rests once the starter filled (ladder row l11, 2026-10-22).
 pub const LEG_ARMING_BAND_BP: i64 = 100;
 
 /// How long before the regular session ends a buy of a lot — a ⑥.5 add, a

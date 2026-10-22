@@ -1987,8 +1987,9 @@ fn v2_records_stale_and_unreachable_instead_of_refusing() {
     assert!(v2.entry_unreachable);
 }
 
-/// `RET` (B1 T4): X is the level under the buffer, whatever the pair's X —
-/// E 50,000 (down), X = ⌊50,000 × 0.995⌋₅₀ = 49,750, H = 49,250.
+/// `RET` (B1 T4) with no band and the pair's X too deep for the cap (45,000: H 44,500, 11 % >
+/// 8 %): X is the level under the buffer — E 50,000 (down), X = ⌊50,000 × 0.995⌋₅₀ = 49,750,
+/// H = 49,250. No confluence fact: the legs fall back to the setup geometry.
 #[test]
 fn v2_ret_x_is_the_level_under_the_buffer() {
     let inputs = kr_v2(
@@ -2006,7 +2007,48 @@ fn v2_ret_x_is_the_level_under_the_buffer() {
         ),
         (Some(px(49_750)), Some(px(49_250)))
     );
-    assert_eq!(v2.legs, None, "a retest is not a laddered pullback");
+    assert_eq!(
+        v2.legs,
+        Some(LegPlan::Fallback(FallbackReason::NoConfluenceFact))
+    );
+    assert!(v2.scenario.facts.ladder_legs.is_empty());
+}
+
+/// 정민님 2026-10-22 ("하락중인데 밑에 지지선 구간에다가 진입대기"): a retest ladders into the
+/// support bands under its level. B1 T4, E 50,000, the pair's X 45,000, ATR 1,000, the 8 % cap:
+///
+/// ```text
+/// sup3 45,500–46,000 (1,500)  X = ⌊45,272⌋₅₀ = 45,250  H = 44,750  5,250 = 10.5 % > 8 %
+/// sup2 47,200–47,600 (2,000)  X = ⌊46,964⌋₅₀ = 46,950  H = 46,450  3,550 =  7.1 % ok → X
+/// sup1 48,800–49,200 (  900)
+/// ```
+///
+/// Legs between X and E under E − 0.5 ATR = 49,500: leg 3 the strongest, sup2's top 47,600;
+/// leg 2 the strongest at least 500 over it, sup1's top 49,200 — E 50,000, 49,200, 47,600.
+#[test]
+fn v2_ret_ladders_into_the_support_bands_under_its_level() {
+    let levels = LevelInput::Bands(vec![
+        band(1, 48_800, 49_200, 900, BandState::Tested),
+        band(2, 47_200, 47_600, 2_000, BandState::Tested),
+        band(3, 45_500, 46_000, 1_500, BandState::Untested),
+    ]);
+    let inputs = kr_v2(px(50_000), px(45_000), Timing::LimitAtLine, levels);
+    let v2 = v2_run(&V2_RETEST, B1_T4, &inputs).expect("a scenario");
+    assert_eq!(
+        (v2.playbook, v2.variant, v2.x_source),
+        (Playbook::Ret, Variant::Ret, XSource::Band { k: 2 })
+    );
+    let facts = &v2.scenario.facts;
+    assert_eq!(
+        (facts.entry_price, facts.structure_floor, facts.stop_price),
+        (px(50_000), Some(px(46_950)), Some(px(46_450)))
+    );
+    assert_eq!(
+        v2.legs,
+        Some(LegPlan::Bands(vec![(px(49_200), 1), (px(47_600), 2)]))
+    );
+    assert_eq!(facts.ladder_legs, vec![px(49_200), px(47_600)]);
+    assert_eq!(v2.scenario.provenance.support_zone, "sup2:D1+H1");
 }
 
 /// A momentum anchor on a setup package, and a non-breakout pair after a

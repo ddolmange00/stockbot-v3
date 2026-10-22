@@ -12,8 +12,8 @@
 //!   below the average, lead 6e 10-15); a leg the stop rose to is folded (l8, `LADDER_UNDER_STOP`, its link
 //!   noting the stop and the average); a leg the price traded through at or under the floor is
 //!   written off, no fill invented (l10); the first leg left asks its add — traded through over
-//!   the floor (l9: it goes out at its own price, marketable) or within the arming band above it
-//!   (l11) — through the gate's A chain and the reducer's dry run (`effect::add`). Sent, an
+//!   the floor (l9: it goes out at its own price, marketable) or resting at its
+//!   own price at any distance over it (l11, 2026-10-22: no arming band) — through the gate's A chain and the reducer's dry run (`effect::add`). Sent, an
 //!   X-model leg's day is kept for its re-arm; held, the hold is recorded; with no share of the
 //!   1R left, the leg is written off.
 //!

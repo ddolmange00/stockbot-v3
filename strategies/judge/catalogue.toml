@@ -1655,13 +1655,6 @@ owner = "de"
 note = "the price over the floor: a traded-through leg is kept and sent marketable"
 
 [[predicate]]
-name = "within_arming_band"
-definition = "mark <= leg_arming_ceiling"
-unknown = "hold"
-owner = "de"
-note = "the price within the arming band above the leg"
-
-[[predicate]]
 name = "leg_trigger_le_stop"
 definition = "leg_trigger <= stop"
 unknown = "hold"
