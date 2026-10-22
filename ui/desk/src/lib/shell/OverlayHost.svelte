@@ -52,7 +52,7 @@
     return import('./overlays/InstrumentEventModal.svelte');
   }
   const instrumentEventModule = () => (instrumentEventModal ??= loadInstrumentEventModal());
-  // 보유 관리 창(정민님 10-19 변경 2) — 자동매매 보유 표에서 처음 열 때 받는다.
+  // 포지션 창(정민님 10-22) — 자동매매 보유 표에서 처음 열 때 받는다.
   let holdingModal: ReturnType<typeof loadHoldingModal> | null = null;
   function loadHoldingModal() {
     return import('./overlays/HoldingModal.svelte');
@@ -180,9 +180,9 @@
   {:else if entry.content.type === 'holding'}
     {@const c = entry.content}
     {#await holdingModule() then m}
-      <m.default {entry} market={c.market} id={c.id} symbol={c.symbol} name={c.name} />
+      <m.default {entry} market={c.market} id={c.id} symbol={c.symbol} name={c.name} broker={c.broker} brokerWhy={c.brokerWhy} />
     {:catch e}
-      {@render loadFailed(entry.id, '보유 관리 창', e)}
+      {@render loadFailed(entry.id, '포지션 창', e)}
     {/await}
   {/if}
 {/each}

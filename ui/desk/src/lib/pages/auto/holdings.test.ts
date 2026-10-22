@@ -170,4 +170,53 @@ describe('보유 · 주문 한 표', () => {
     expect(agoText('2026-10-16T05:12:18.000Z', NOW)).toBe('12초 전');
     expect(agoText('2026-10-14T05:12:30.000Z', NOW)).toBe('2일 전');
   });
+
+  // 정민님 10-22 — "주문 들어간 평단이라던가 실제 손익 그런 거 그냥 호출해서": 증권사 잔고 행이 있으면 그 값이 칸의 값.
+  const brokerRow = (over: Partial<NonNullable<HoldingRow['broker']>> = {}): NonNullable<HoldingRow['broker']> => ({
+    symbol: '005930',
+    qty: 30,
+    avg_price: '70050',
+    price: '72400',
+    purchase_amount: '2101500',
+    eval_amount: '2172000',
+    pnl: '70500',
+    pnl_rate_pct: '3.35',
+    lots_of_symbol: 1,
+    as_of: '2026-10-16T05:12:00.000Z',
+    ...over,
+  });
+
+  it('증권사 잔고 행 — 평단 · 평가금 · 평가손익 · 수익률은 증권사 값, 러너 값은 툴팁', () => {
+    const [s] = holdingLines([{ ...SAMSUNG, broker: brokerRow(), broker_blank_reason: null }], null, null, NO_WHY, NOW);
+    expect(s.source).toBe('broker');
+    expect(s.price.text).toBe('70,050');
+    expect(s.evalAmt.text).toBe('2,172,000');
+    expect(s.pnl).toMatchObject({ text: '+70,500', dir: 'up' });
+    expect(s.pnlPct).toMatchObject({ text: '+3.35%', dir: 'up' });
+    expect(s.pnl.tip).toContain('러너 장부 +22,000');
+    expect(s.broker?.symbol).toBe('005930');
+  });
+
+  it('증권사 손실 행 — 음수 방향 · 수량이 다르면 툴팁에 그 차이', () => {
+    const [s] = holdingLines([{ ...SAMSUNG, broker: brokerRow({ qty: 28, pnl: '-12000', pnl_rate_pct: '-0.57' }), broker_blank_reason: null }], null, null, NO_WHY, NOW);
+    expect(s.pnl).toMatchObject({ text: '−12,000', dir: 'down' });
+    expect(s.pnlPct).toMatchObject({ text: '−0.57%', dir: 'down' });
+    expect(s.pnl.tip).toContain('증권사 수량 28주 ≠ 러너 30주');
+  });
+
+  it('한 종목에 로트가 여럿 — 증권사는 종목 합이라 러너 값, 툴팁에 증권사 합', () => {
+    const [s] = holdingLines([{ ...SAMSUNG, broker: brokerRow({ lots_of_symbol: 2 }), broker_blank_reason: null }], null, null, NO_WHY, NOW);
+    expect(s.source).toBe('runner');
+    expect(s.pnl.text).toBe('+22,000');
+    expect(s.pnl.tip).toContain('증권사 잔고는 종목 합 — 2로트');
+  });
+
+  it('증권사 행 없음 — 러너 값, 평단 툴팁에 그 까닭 · 체결 전 로트는 증권사 행을 넘기지 않음', () => {
+    const [s, w] = holdingLines([{ ...SAMSUNG, broker: null, broker_blank_reason: 'execd 가 종목별 잔고 행을 보내지 않음' }, WAITING], null, null, NO_WHY, NOW);
+    expect(s.source).toBe('runner');
+    expect(s.price.tip).toContain('증권사 잔고 행 — execd 가 종목별 잔고 행을 보내지 않음');
+    expect(s.brokerWhy).toBe('execd 가 종목별 잔고 행을 보내지 않음');
+    expect(w.broker).toBeNull();
+    expect(w.evalAmt.text).toBe('');
+  });
 });

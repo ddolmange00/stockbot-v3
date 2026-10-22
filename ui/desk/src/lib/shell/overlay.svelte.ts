@@ -6,6 +6,7 @@
  * - 주소 기록: 드로어는 `?d=` 에 키를 남겨 새로고침·공유 시 복원한다.
  */
 import type { CommandKind, ScopeKey } from '../data/commands';
+import type { BrokerHolding } from '../data/runtime';
 import { router, type BriefMarket } from '../router.svelte';
 
 export type OverlayContent =
@@ -33,8 +34,11 @@ export type OverlayContent =
   /** §16 러너 원천 드로어 — P-02 후보·시나리오 · P-03 포지션 · P-04 레인 · P-05 미진입 사유(요청 때 읽음). */
   | { type: 'runtimeCandidate'; id: string }
   | { type: 'runtimePosition'; id: string }
-  /** 보유 관리 창(정민님 10-19 변경 2) — 자동매매 보유 표의 한 줄. 모달이라 주소(`?d=`)에 남기지 않는다(기록 전부 = runtimePosition 드로어). */
-  | { type: 'holding'; market: 'KR' | 'US'; id: string; symbol: string | null; name: string | null }
+  /**
+   * 포지션 창(정민님 10-22 — 시나리오 · 분할매수 · 익절 · 손절 · 무효화 · 차트 + 종목 분석) — 자동매매 보유 표의 한 줄. 모달이라 주소(`?d=`)에
+   * 남기지 않는다(기록 전부 = runtimePosition 드로어). `broker` = 그 줄의 증권사 잔고 행(없으면 null + `brokerWhy`).
+   */
+  | { type: 'holding'; market: 'KR' | 'US'; id: string; symbol: string | null; name: string | null; broker: BrokerHolding | null; brokerWhy: string | null }
   | { type: 'runtimeLane'; market: 'KR' | 'US'; lane: string }
   | { type: 'runtimeNoTrade'; market: 'KR' | 'US'; reason: string | null }
   /** P-09 비교 모달(§6 — 가운데 720px) — 시장 후보의 비교 바구니(최대 3). 모달이라 주소(`?d=`)에 남기지 않는다. */

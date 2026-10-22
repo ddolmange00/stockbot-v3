@@ -8,11 +8,13 @@
  *   오늘 손익(기여). 한 종목에
  *   로트가 여럿이면 첫 보유 로트 줄에만(같은 사실을 두 번 보이지 않는다).
  * - `ui.scenario_board.v1?rows=LOT` — 로트의 다음 주문(계획 · 걸린 사다리 다리 · 불타기 · 본진입)과 체결 전 로트의 진입 지정가까지 거리(서버 bp).
+ * - 증권사 잔고 행(`holdings[].broker`, 정민님 10-22 — "주문 들어간 평단이라던가 실제 손익 그런 거 그냥 호출해서") — 그 종목을 든 로트가
+ *   하나면 평단 · 평가금 · 평가손익 · 수익률을 증권사 값으로 보인다(러너 값은 툴팁). 로트가 여럿이면(증권사는 종목당 한 행) 러너 값 + 툴팁에 증권사 합.
  * 체결 전 로트(서버 `held = false`)는 손익 칸을 비운다 — 수량 0 인 로트에 평가가 실려 와도 보이지 않는다(그 값은 보유가 아니다).
  * 정렬: 보유(평가 비중 큰 순 · 비중 없으면 뒤, 같으면 서버 순서) → 체결 전 로트(서버 순서).
  */
 import { NO_REASON } from '../../blank';
-import type { HoldingRow } from '../../data/runtime';
+import type { BrokerHolding, HoldingRow } from '../../data/runtime';
 import type { PortfolioRiskData, RiskHolding } from '../../data/portfolioRisk';
 import type { BoardLot, ScenarioBoardData } from '../../data/scenarioBoard';
 import { bpText } from '../../data/valuation';
@@ -49,9 +51,16 @@ export interface HoldingLine {
   /** 보유 = 평단, 체결 전 = 진입 지정가(`limit`). */
   price: Cell & { limit: boolean };
   mark: Cell & { stale: boolean; age: string | null };
-  /** 보유만 — 평가손익(청산 수수료 뺌) · 수익률(원가 대비). */
+  /** 보유만 — 평가손익 · 수익률(증권사 값, 없으면 러너 값 — 청산 수수료 뺌 · 원가 대비). */
   pnl: DirCell;
   pnlPct: DirCell;
+  /** 보유만 — 평가금액(증권사 값, 없으면 러너 평가액). */
+  evalAmt: Cell;
+  /** 평단 · 손익이 어디 값인가 — broker = 증권사 잔고 행, runner = 러너 로트. */
+  source: 'broker' | 'runner';
+  /** 이 줄의 증권사 잔고 행(포지션 창에 넘긴다) — 없으면 null + `brokerWhy`. */
+  broker: BrokerHolding | null;
+  brokerWhy: string | null;
   /** 체결 전만 — 진입 지정가까지(서버 bp). 보유 줄은 null. */
   entryGap: Cell | null;
   today: DirCell & { sub: string | null };
@@ -213,6 +222,23 @@ export function holdingLines(
           ? '같은 종목의 첫 보유 줄에'
           : (excluded.get(h.instrument_id) ?? '포트 위험 응답에 이 종목 없음');
     const v = h.valuation;
+    const b = held && h.broker && (h.broker.lots_of_symbol ?? 1) <= 1 ? h.broker : null;
+    const runnerNote = v?.unrealized_net ? `러너 장부 ${plus(v.unrealized_net)}${v.unrealized_net_bp_of_cost !== null ? ` · ${bpText(v.unrealized_net_bp_of_cost)}` : ''} · 평단 ${priceText(h.avg_price)}(가정 수수료 뺌)` : null;
+    const qtyNote = b && b.qty !== null && String(b.qty) !== priceText(h.qty).replace(/,/g, '') ? `증권사 수량 ${b.qty}주 ≠ 러너 ${priceText(h.qty)}주` : null;
+    const brokerAge = b?.as_of ? `증권사 잔고 ${kstStamp(b.as_of)} 조회` : '증권사 잔고';
+    const manyNote = held && h.broker && (h.broker.lots_of_symbol ?? 1) > 1
+      ? `증권사 잔고는 종목 합 — ${h.broker.lots_of_symbol}로트 · ${h.broker.qty ?? '—'}주 · 평단 ${priceText(h.broker.avg_price)} · 손익 ${h.broker.pnl ? plus(h.broker.pnl) : '—'}`
+      : null;
+    let bc: { pnl: DirCell; pnlPct: DirCell } | null = null;
+    if (b) {
+      const pnlB: DirCell = b.pnl !== null
+        ? { text: plus(b.pnl), dir: decimalDirection(b.pnl), tip: [brokerAge, qtyNote, runnerNote].filter(Boolean).join('\n') }
+        : { ...EMPTY_DIR, tip: `${brokerAge}에 평가손익 없음${runnerNote ? `\n${runnerNote}` : ''}` };
+      const pctB: DirCell = b.pnl_rate_pct !== null
+        ? { text: `${decimalDirection(b.pnl_rate_pct) === 'up' ? '+' : ''}${priceText(b.pnl_rate_pct)}%`, dir: decimalDirection(b.pnl_rate_pct), tip: `${brokerAge} 수익률(매입금액 대비)` }
+        : { ...EMPTY_DIR, tip: `${brokerAge}에 수익률 없음` };
+      bc = { pnl: pnlB, pnlPct: pctB };
+    }
     const pnl: DirCell = !held
       ? EMPTY_DIR
       : v?.unrealized_net
@@ -227,6 +253,13 @@ export function holdingLines(
       : v && v.unrealized_net_bp_of_cost !== null
         ? { text: bpText(v.unrealized_net_bp_of_cost) ?? '', dir: numDir(v.unrealized_net_bp_of_cost), tip: `원가(평단 × 수량) 대비 · 진입 수수료와 가정 청산 수수료를 뺀 손익${v.r_multiple_bp !== null ? ` · R ${signed(v.r_multiple_bp / 100)}` : ''}` }
         : { ...EMPTY_DIR, tip: v?.blank_reason ?? v?.r_blank_reason ?? '러너가 이 로트의 평가를 게시하지 않음' };
+    const evalAmt: Cell = !held
+      ? EMPTY
+      : b && b.eval_amount !== null
+        ? { text: priceText(b.eval_amount), tip: `${brokerAge} 평가금액${b.purchase_amount !== null ? ` · 매입금액 ${priceText(b.purchase_amount)}` : ''}` }
+        : v?.market_value
+          ? { text: priceText(v.market_value), tip: `러너 평가액${manyNote ? `\n${manyNote}` : ''}` }
+          : { text: '', tip: v?.blank_reason ?? '러너가 이 로트의 평가를 게시하지 않음' };
     const entryGap: Cell | null = held
       ? null
       : lot?.entry_distance
@@ -247,11 +280,17 @@ export function holdingLines(
         status: statusOf(h, held),
         qty: held ? { text: priceText(h.qty), tip: null } : { text: '', tip: '체결 전 — 보유 수량 없음' },
         price: held
-          ? { text: priceText(h.avg_price), tip: `원가 ${priceText(h.cost_basis)}`, limit: false }
+          ? b && b.avg_price !== null
+            ? { text: priceText(b.avg_price), tip: `${brokerAge} 평단 · 러너 장부 평단 ${priceText(h.avg_price)}`, limit: false }
+            : { text: priceText(h.avg_price), tip: [`원가 ${priceText(h.cost_basis)} · 러너 장부`, manyNote, held && !h.broker ? `증권사 잔고 행 — ${h.broker_blank_reason ?? NO_REASON}` : null].filter(Boolean).join('\n'), limit: false }
           : { text: priceText(h.avg_price), tip: '진입 지정가(체결 전 — 평단 아님)', limit: true },
         mark: markOf(h, nowMs),
-        pnl,
-        pnlPct,
+        pnl: bc ? bc.pnl : manyNote ? { ...pnl, tip: [pnl.tip, manyNote].filter(Boolean).join('\n') } : pnl,
+        pnlPct: bc ? bc.pnlPct : pnlPct,
+        evalAmt,
+        source: b ? 'broker' : 'runner',
+        broker: held ? h.broker : null,
+        brokerWhy: held ? (h.broker ? null : h.broker_blank_reason) : null,
         entryGap,
         ...riskCells(rr, riskWhy, risk),
         stop: stopOf(h),

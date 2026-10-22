@@ -37,7 +37,7 @@
   import PortfolioRisk from './PortfolioRisk.svelte';
   import RiskBudgetBar from './RiskBudgetBar.svelte';
   import { bpText } from '../../data/valuation';
-  import { holdingLines, holdingsHead } from './holdings';
+  import { holdingLines, holdingsHead, type HoldingLine } from './holdings';
   import { MARKET_WORD, absentShort, donutArcs as arcs, decimalDirection, decimalText, moneyText, sourceLine } from './view';
 
   $effect(() => demandTopics('auto-portfolio', ['runtimeAccountKr', 'runtimeAccountUs', 'runtimeSystem']));
@@ -140,9 +140,27 @@
   });
   const packages = $derived(desk.runtimeSystem.env?.data.packages ?? null);
 
-  function openPosition(id: string, event: Event) {
-    overlays.open('drawer', { type: 'runtimePosition', id }, { returnFocus: event.currentTarget as HTMLElement });
+  /** 줄을 누르면 포지션 창(시나리오 · 분할매수 · 익절 · 손절 · 무효화 · 차트 · 종목 분석 — 정민님 10-22). */
+  function openPosition(l: HoldingLine, event: Event) {
+    overlays.open(
+      'modal',
+      { type: 'holding', market, id: l.positionId, symbol: l.code, name: l.name, broker: l.broker, brokerWhy: l.brokerWhy },
+      { returnFocus: event.currentTarget as HTMLElement },
+    );
   }
+  /** 증권사 잔고 기준인 보유 줄 수 — 표 머리 한 줄. */
+  const brokerShown = $derived(lines.filter((l) => l.held && l.source === 'broker').length);
+  const brokerHead = $derived.by(() => {
+    const bh = d?.broker_holdings ?? null;
+    const held = lines.filter((l) => l.held).length;
+    if (held === 0) return null;
+    if (bh === null) return { text: '평단 · 손익 = 러너 장부', tip: '서버가 증권사 잔고 행을 싣지 않음 — 옛 서버' };
+    if (bh.status !== 'READY') return { text: '평단 · 손익 = 러너 장부', tip: `증권사 잔고 — ${bh.blank_reason ?? bh.status}` };
+    return {
+      text: brokerShown === held ? '평단 · 손익 = 증권사 잔고' : `증권사 잔고 ${brokerShown}/${held}`,
+      tip: `${bh.source_tr ?? '잔고 조회'}${bh.as_of ? ` · ${kstStamp(bh.as_of, now.minute)} 조회` : ''} — 러너 장부 값은 각 칸 툴팁`,
+    };
+  });
 
   function nameOf(r: { name: string | null; symbol: string | null; instrument_id: string }): string {
     return r.name ?? r.symbol ?? r.instrument_id;
@@ -178,11 +196,11 @@
               <div><dt>평가 손익</dt><dd class="tnum dir-{decimalDirection(v?.unrealized_net ?? null)}" class:stale={v?.status === 'STALE'} use:tip={v?.blank_reason ?? '청산 수수료 뺌'}>{v?.unrealized_net ? moneyText(v.unrealized_net, a.currency) : '—'}{v && v.unrealized_net_bp_of_book !== null ? ` · ${bpText(v.unrealized_net_bp_of_book)}` : ''}</dd></div>
               <div><dt>누적 실현</dt><dd class="tnum dir-{decimalDirection(a.realized_pnl)}">{moneyText(a.realized_pnl, a.currency)}</dd></div>
               <div><dt>현금</dt><dd class="tnum">{moneyText(a.cash, a.currency)}</dd></div>
-              <div><dt>예약</dt><dd class="tnum">{moneyText(a.reserved, a.currency)}</dd></div>
-              <div><dt>투입(원가)</dt><dd class="tnum">{moneyText(a.deployed, a.currency)}</dd></div>
-              <div><dt>수수료 누적 · 보유분</dt><dd class="tnum">{moneyText(a.accrued_fee, a.currency)} · {moneyText(a.open_fee_basis, a.currency)}</dd></div>
-              <div><dt>로트</dt><dd class="tnum">{acc.data.lots?.length ?? '—'}</dd></div>
-              <div><dt>시작</dt><dd class="tnum">{moneyText(a.opening, a.currency)}</dd></div>
+              <div class="mx"><dt>예약</dt><dd class="tnum">{moneyText(a.reserved, a.currency)}</dd></div>
+              <div class="mx"><dt>투입(원가)</dt><dd class="tnum">{moneyText(a.deployed, a.currency)}</dd></div>
+              <div class="mx"><dt>수수료 누적 · 보유분</dt><dd class="tnum">{moneyText(a.accrued_fee, a.currency)} · {moneyText(a.open_fee_basis, a.currency)}</dd></div>
+              <div class="mx"><dt>로트</dt><dd class="tnum">{acc.data.lots?.length ?? '—'}</dd></div>
+              <div class="mx"><dt>시작</dt><dd class="tnum">{moneyText(a.opening, a.currency)}</dd></div>
             </dl>
             {#if src.tone !== 'ok'}<span class="aside" use:tip={src.tip}>{src.text}</span>{/if}
           {:else}
@@ -209,7 +227,29 @@
         {:else if lines.length === 0}
           <p class="blank">보유 · 걸린 진입 주문 없음</p>
         {:else}
-          <div class="tbl-wrap">
+          {#if brokerHead}<p class="src-line" use:tip={brokerHead.tip}>{brokerHead.text}</p>{/if}
+          <!-- 폰 = 토스식 목록(정민님 10-22): 왼쪽 종목 · 수량, 오른쪽 평가금 · 손익(%). 누르면 포지션 창. 표는 데스크 폭만. -->
+          <ul class="mlist" aria-label="보유 목록">
+            {#each lines as l (l.key)}
+              <li>
+                <button type="button" class="mrow" class:wait={!l.held} onclick={(e) => openPosition(l, e)}>
+                  <span class="ml">
+                    <span class="mn">{l.name}</span>
+                    <span class="ms tnum">{#if l.held}{l.qty.text}주 · 평단 {l.price.text}{:else}{l.status.text} · 지정가 {l.price.text}{/if}</span>
+                  </span>
+                  <span class="mr tnum">
+                    {#if l.held}
+                      <span class="mv">{l.evalAmt.text || l.mark.text || '—'}</span>
+                      <span class="mp dir-{l.pnl.dir}">{l.pnl.text || '—'}{#if l.pnlPct.text} ({l.pnlPct.text}){/if}</span>
+                    {:else}
+                      <span class="mv dim">{l.entryGap?.text ? `진입까지 ${l.entryGap.text}` : '주문 대기'}</span>
+                    {/if}
+                  </span>
+                </button>
+              </li>
+            {/each}
+          </ul>
+          <div class="tbl-wrap hold-wrap">
             <table class="tbl hold m-stack">
               <thead>
                 <tr>
@@ -233,7 +273,7 @@
                 {#each lines as l (l.key)}
                   <tr class:wait={!l.held}>
                     <td class="who">
-                      <button type="button" class="link nm" onclick={(e) => openPosition(l.positionId, e)} use:tip={l.nameTip}>{l.name}</button>
+                      <button type="button" class="link nm" onclick={(e) => openPosition(l, e)} use:tip={l.nameTip}>{l.name}</button>
                       <span class="sub">{#if l.code}<span class="mono">{l.code}</span>{/if}{#if l.code && l.meta} · {/if}{l.meta}</span>
                     </td>
                     <td class="st st-{l.status.tone}" data-l="상태" use:tip={l.status.tip}>{l.status.text}</td>
@@ -305,7 +345,7 @@
       </div>
 
       <!-- P3 배분 · 위험 예산 -->
-      <div class="p3">
+      <div class="p3 mx">
         <Section dense id="pf-p3" title="배분 · 위험 예산" meta={d.allocation ? { tone: d.allocation.sleeves_match_deployed ? 'muted' : 'warn', text: d.allocation.sleeves_match_deployed ? '원가 기준' : '슬리브 원가 ≠ 투입 원가' } : null}>
           {#if d.allocation}
             {@const al = d.allocation}
@@ -349,7 +389,7 @@
       </div>
 
       <!-- 포트 위험(DESK-1018 C3) — 섹터 노출 · 베타 · 상관 · 오늘 손익, 서버 계산 그대로 -->
-      <div class="prisk"><PortfolioRisk {market} d={riskData} error={riskError} onretry={loadRisk} short={selShort} /></div>
+      <div class="prisk mx"><PortfolioRisk {market} d={riskData} error={riskError} onretry={loadRisk} short={selShort} /></div>
 
       <!-- P6 성과 귀속 — 집행 커널 원장(LotLedger)의 실현 손익, 0 기준 양방향 막대(위치만 — 값은 서버) -->
       <div class="p6">
@@ -387,7 +427,7 @@
       </div>
 
       <!-- P5 배포된 전략 패키지 — 운용 규율 표(규칙 · 한도 · 지금 · 판정)는 러너가 게시하지 않아 계약 공백 목록에만(FIX-1021 B6) -->
-      <div class="p5">
+      <div class="p5 mx">
         <Section dense id="pf-p5" title="배포된 전략 패키지" meta={packages ? { tone: 'muted', text: `배포 개정 ${packages.active_revision ?? '—'}` } : null}>
           <ContractGap field="운용 규율 표(규칙 · 한도 · 지금 · 판정)" reason="러너가 규율 한도 대비 지금 값을 게시하지 않음 — 배포된 전략 패키지 목록만 있음" compact />
           {#if packages}
@@ -425,6 +465,104 @@
 </div>
 
 <style>
+  /* 폰 목록(토스식) — 데스크 폭에서는 표가 대신한다. */
+  .mlist {
+    display: none;
+  }
+
+  .src-line {
+    margin: 0 0 8px;
+    font-size: var(--fs-12);
+    color: var(--ink3);
+  }
+
+  @media (max-width: 760px) {
+    .mx,
+    .hold-wrap {
+      display: none !important;
+    }
+
+    .mlist {
+      display: grid;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .mrow {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      width: 100%;
+      min-height: 56px;
+      padding: 8px 0;
+      border: 0;
+      background: none;
+      color: inherit;
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .mrow:active {
+      background: var(--s2);
+    }
+
+    .ml,
+    .mr {
+      display: grid;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .mr {
+      flex: none;
+      justify-items: end;
+      text-align: right;
+    }
+
+    .mn {
+      overflow: hidden;
+      font-size: var(--fs-15);
+      color: var(--ink);
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .ms {
+      font-size: var(--fs-12);
+      color: var(--ink3);
+    }
+
+    .mv {
+      font: 400 var(--fs-15) / 1.3 var(--f-mono);
+      color: var(--ink);
+    }
+
+    .mv.dim {
+      font-size: var(--fs-13);
+      color: var(--ink3);
+    }
+
+    .mp {
+      font: 400 var(--fs-13) / 1.3 var(--f-mono);
+      color: var(--ink2);
+    }
+
+    .mp.dir-up {
+      color: var(--up);
+    }
+
+    .mp.dir-down {
+      color: var(--down);
+    }
+
+    .mrow.wait .mn {
+      color: var(--ink2);
+    }
+  }
+
   .pf {
     grid-template-columns: minmax(0, 1fr);
     display: grid;
