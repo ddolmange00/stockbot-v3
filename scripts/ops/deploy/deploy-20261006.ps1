@@ -619,9 +619,14 @@ function Wait-FreeMemory {
 
 function Get-StackProcesses {
     $found = @()
+    $launchers = @(Get-CimInstance Win32_Process -Filter "Name='stock-launch.exe'" | ForEach-Object { $_.ProcessId })
     foreach ($image in $ServiceImages) {
         $found += @(Get-CimInstance Win32_Process -Filter "Name='$image'" | ForEach-Object {
-            [pscustomobject]@{ Pid = $_.ProcessId; Name = $_.Name; CommandLine = $_.CommandLine; Path = $_.ExecutablePath }
+            # A data job runs a stack binary under stock-launch.exe (a scheduled task: e.g. stock-stream.exe
+            # --credit-daily at 17:40 KST) - not a stockctl child, so no stockctl stop ends it (10-22 install j: step c
+            # re-sent the stop for 4 min over a credit job).
+            [pscustomobject]@{ Pid = $_.ProcessId; Name = $_.Name; CommandLine = $_.CommandLine; Path = $_.ExecutablePath
+                               DataJob = ($launchers -contains $_.ParentProcessId) }
         })
     }
     return $found
@@ -1019,7 +1024,25 @@ function Get-TreeManifest([string]$Root) {
 }
 
 function Get-RunnerProcesses {
-    return @(Get-StackProcesses | Where-Object { $_.Name -ne 'stock-surface.exe' -or -not ($_.CommandLine -match ' serve ') })
+    return @(Get-StackProcesses | Where-Object { -not $_.DataJob -and ($_.Name -ne 'stock-surface.exe' -or -not ($_.CommandLine -match ' serve ')) })
+}
+
+# Step c: a data job holding a stack binary (Get-StackProcesses .DataJob) is waited for - the install replaces that
+# binary, and a job ends on its own in minutes - up to $Seconds; one still running then is named and the step fails
+# (10-22: a credit job sat at 0 CPU for 10 min - hung - and was ended by hand). Never ended here: its writes are its own.
+function Wait-DataJobs([int]$Seconds = 600) {
+    $jobs = @(Get-StackProcesses | Where-Object { $_.DataJob })
+    if ($jobs.Count -eq 0) { return }
+    Log ("data job(s) on stack binaries, waiting up to {0} s: {1}" -f $Seconds, (($jobs | ForEach-Object { "$($_.Name)#$($_.Pid) $($_.CommandLine)" }) -join '; '))
+    if ($WhatIfPreference) { return }
+    $started = Get-Date
+    while (((Get-Date) - $started).TotalSeconds -lt $Seconds) {
+        Start-Sleep -Seconds 10
+        $jobs = @(Get-StackProcesses | Where-Object { $_.DataJob })
+        if ($jobs.Count -eq 0) { Log ("data jobs done after {0:n0} s" -f ((Get-Date) - $started).TotalSeconds); return }
+    }
+    Fail ("data job(s) still running after {0} s - a hung job is ended by hand (Stop-Process) and its task run again later: {1}" -f $Seconds,
+          (($jobs | ForEach-Object { "$($_.Name)#$($_.Pid) $($_.CommandLine)" }) -join '; '))
 }
 
 # The audited stop, re-issued every $RetrySeconds while a stack process is alive, up to $TimeoutSeconds.
@@ -1854,6 +1877,8 @@ function Step-C-NoProcesses {
         Assert (Stop-Stack ([int](2 * $stopMs / 1000 + 60))) 'the audited stop did not take the stack down'
         $left = @(Get-StackProcesses)
     }
+    Wait-DataJobs
+    $left = @(Get-StackProcesses)
     $jobs = @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
         Where-Object { $_.CommandLine -and $_.CommandLine -match 'desk_sections|session_brief' })
     $list = (@($left | ForEach-Object { "$($_.Name)#$($_.Pid) $($_.CommandLine)" }) + @($jobs | ForEach-Object { "python#$($_.ProcessId) $($_.CommandLine)" })) -join "`n  "
@@ -3405,8 +3430,8 @@ function Step-H-Start {
     # Step o's first boot exits just before h checks: 2026-10-20 20:42:51 (stamp 20261020g) h refused 2 s after
     # o finished with nothing left up a minute later. Wait up to 60 s for those processes to be gone.
     $deadline = (Get-Date).AddSeconds(60)
-    while (@(Get-StackProcesses).Count -gt 0 -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
-    $left = @(Get-StackProcesses)
+    while (@(Get-StackProcesses | Where-Object { -not $_.DataJob }).Count -gt 0 -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 2 }
+    $left = @(Get-StackProcesses | Where-Object { -not $_.DataJob })
     Assert ($left.Count -eq 0) ("a runner/desk process is already up (after 60 s): " + (($left | ForEach-Object { "$($_.Name) pid $($_.Pid)" }) -join ', '))
     Assert-ExecdStateMoved
     # Owner decision 7: stockctl runs the isolated paper execd's task where it would spawn execd, and a task that does
