@@ -21,6 +21,9 @@
 //!   reason says which.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::SystemTime;
 
 use chrono::NaiveDate;
 use serde_json::{Value, json};
@@ -28,8 +31,9 @@ use stock_data::calendar::{local_datetime, market_tz};
 use stock_domain::market::MarketId;
 
 use super::read::candidate_rows;
-use super::{RuntimeConfig, at_ns, observations, open_all};
+use super::{RuntimeConfig, at_ns, open_all};
 use crate::legacy_import::SourceStatus;
+use crate::runner_observations::{self, DIR, Observation};
 use crate::surface_http::blank;
 
 /// The eligibility code of an instrument the runner's gate left out at the item's session.
@@ -74,20 +78,110 @@ pub struct GateBook {
     blank: Option<String>,
 }
 
+/// One observation file's gate rows (the two kinds [`GateBook`] reads, in written order) as last
+/// read, with the file's length and modification time then.
+type HeldFile = (u64, Option<SystemTime>, Arc<Vec<Observation>>);
+
+/// One observation file read: `(path, length, modified)`.
+type FileSeen = (PathBuf, u64, Option<SystemTime>);
+
+/// What a book was built from: every observation file read, the shadow configs (they place a
+/// runner instrument in its market) and, per deployment, the candidates in its window `(count,
+/// newest created_at_ns)` — the fields the book reads of a candidate never change once written
+/// (`candidate_record` triggers).
+type BookKey = (Vec<FileSeen>, Vec<FileSeen>, Vec<(i64, i64)>);
+
+/// A built book by the state directories it was built for, with what it was built from.
+type BookCache = Mutex<HashMap<Vec<PathBuf>, (BookKey, Arc<GateBook>)>>;
+
+/// The gate rows of every observation file read, by path ([`gate_rows`]).
+fn file_cache() -> &'static Mutex<HashMap<PathBuf, HeldFile>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, HeldFile>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The newest book per set of state directories ([`GateBook::load`]).
+fn book_cache() -> &'static BookCache {
+    static CACHE: OnceLock<BookCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// `(path, length, modified)` of `path` (zero and `None` when it cannot be read).
+fn seen(path: PathBuf) -> FileSeen {
+    let meta = std::fs::metadata(&path).ok();
+    let len = meta.as_ref().map_or(0, std::fs::Metadata::len);
+    let modified = meta.and_then(|meta| meta.modified().ok());
+    (path, len, modified)
+}
+
+/// The gate rows of each file of the newest [`GATE_FILE_DAYS`] file days under every state
+/// directory (in listing order, each file's rows in written order), the files read, and whether
+/// any directory held a file. A file is decoded again only when its length or modification time
+/// moved: the runner appends to its newest file only, and decoding every file on every chart
+/// request (2026-10-22: 180 k rows, 130 MB, one file day) held the chart's runner join 2–13 s.
+fn gate_rows(config: &RuntimeConfig) -> (Vec<Arc<Vec<Observation>>>, Vec<FileSeen>, bool) {
+    let mut listed_any = false;
+    let mut wanted: Vec<FileSeen> = Vec::new();
+    for state_dir in &config.state_dirs {
+        let listed = runner_observations::list_files(&state_dir.join(DIR));
+        listed_any |= !listed.is_empty();
+        let mut dates: Vec<_> = listed.iter().map(|(date, _)| *date).collect();
+        dates.dedup();
+        let keep: Vec<_> = dates.iter().rev().take(GATE_FILE_DAYS).copied().collect();
+        for (_, path) in listed.into_iter().filter(|(date, _)| keep.contains(date)) {
+            wanted.push(seen(path));
+        }
+    }
+    let mut cache = file_cache()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.retain(|path, _| wanted.iter().any(|(kept, _, _)| kept == path));
+    let mut files = Vec::new();
+    for (path, len, modified) in &wanted {
+        let held = match cache.get(path) {
+            Some((held_len, held_modified, held))
+                if held_len == len && held_modified == modified =>
+            {
+                Arc::clone(held)
+            }
+            _ => {
+                let read: Vec<Observation> = runner_observations::read_file(path)
+                    .rows
+                    .into_iter()
+                    .filter(|row| row.kind == "UNIVERSE_EXCLUDED" || row.kind == SETUPS_NOT_HEALTHY)
+                    .collect();
+                let read = Arc::new(read);
+                cache.insert(path.clone(), (*len, *modified, Arc::clone(&read)));
+                read
+            }
+        };
+        files.push(held);
+    }
+    (files, wanted, listed_any)
+}
+
 impl GateBook {
     /// The book of `config`'s deployments: the newest [`GATE_FILE_DAYS`] observation file days and
-    /// the candidates decided within [`CANDIDATE_WINDOW_NS`] of `now_ns`.
-    pub fn load(config: &RuntimeConfig, now_ns: i64) -> GateBook {
+    /// the candidates decided within [`CANDIDATE_WINDOW_NS`] of `now_ns`. The book built last is
+    /// answered again while its files and its deployments' candidates in the window are unchanged
+    /// ([`BookKey`]).
+    pub fn load(config: &RuntimeConfig, now_ns: i64) -> Arc<GateBook> {
         if !config.configured() {
-            return GateBook::blank("러너 상태 폴더가 지정되지 않음 — 러너 관문 결과를 읽지 않음");
+            return Arc::new(GateBook::blank(
+                "러너 상태 폴더가 지정되지 않음 — 러너 관문 결과를 읽지 않음",
+            ));
         }
         let opened = open_all(config);
         if !opened.instruments.configured() {
-            return GateBook::blank("배포 설정(--shadow-config) 없음 — 러너 관문 결과를 잇지 못함");
+            return Arc::new(GateBook::blank(
+                "배포 설정(--shadow-config) 없음 — 러너 관문 결과를 잇지 못함",
+            ));
         }
-        let read = observations::read(config, GATE_FILE_DAYS);
-        if read.files.iter().all(|f| f.status != SourceStatus::Ok) {
-            return GateBook::blank("러너 관측 기록 파일 없음 — 러너 관문 결과를 읽을 곳이 없음");
+        let (held, files, listed_any) = gate_rows(config);
+        if !listed_any {
+            return Arc::new(GateBook::blank(
+                "러너 관측 기록 파일 없음 — 러너 관문 결과를 읽을 곳이 없음",
+            ));
         }
         let unread: Vec<String> = opened
             .files
@@ -96,10 +190,53 @@ impl GateBook {
             .filter_map(|f| f.blank_reason.clone())
             .collect();
         if !unread.is_empty() {
-            return GateBook::blank(&unread.join("; "));
+            return Arc::new(GateBook::blank(&unread.join("; ")));
         }
+        let since = now_ns.saturating_sub(CANDIDATE_WINDOW_NS);
+        let mut windows = Vec::new();
+        for (_, runtime, _) in &opened.deployments {
+            let Some(conn) = runtime else {
+                continue;
+            };
+            match conn.query_row(
+                "SELECT count(*), coalesce(max(created_at_ns), 0) FROM candidate_record \
+                 WHERE created_at_ns >= ?1",
+                [since],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            ) {
+                Ok(window) => windows.push(window),
+                Err(e) => return Arc::new(GateBook::blank(&format!("러너 DB 읽기 실패 — {e}"))),
+            }
+        }
+        let configs = config.shadow_configs.iter().cloned().map(seen).collect();
+        let key: BookKey = (files, configs, windows);
+        let dirs = config.state_dirs.clone();
+        if let Some((held_key, book)) = book_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&dirs)
+            && *held_key == key
+        {
+            return Arc::clone(book);
+        }
+        let mut rows: Vec<&Observation> = held.iter().flat_map(|file| file.iter()).collect();
+        rows.sort_by_key(|row| row.at_ns);
+        let book = Arc::new(GateBook::build(&opened, &rows, since));
+        // A book the runner's DB could not be read for is not kept: the next request reads again.
+        if book.blank.is_none() {
+            book_cache()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(dirs, (key, Arc::clone(&book)));
+        }
+        book
+    }
+
+    /// The book of `rows` (the gate rows, by instant; a file's own order kept within one) and the
+    /// deployments' candidates created at or after `since`.
+    fn build(opened: &super::Opened, rows: &[&Observation], since: i64) -> GateBook {
         let mut book = GateBook::default();
-        for row in &read.rows {
+        for row in rows.iter().copied() {
             let (Some(market), Some(instrument), Some(session)) =
                 (&row.market, &row.instrument, row.session)
             else {
@@ -131,7 +268,6 @@ impl GateBook {
         }
         let sql = "SELECT candidate_id, instrument_id, record_json FROM candidate_record \
                    WHERE created_at_ns >= ?1 ORDER BY created_at_ns, candidate_id";
-        let since = now_ns.saturating_sub(CANDIDATE_WINDOW_NS);
         let mut defects = Vec::new();
         for (_, runtime, _) in &opened.deployments {
             let Some(conn) = runtime else {
@@ -521,5 +657,82 @@ mod tests {
         // Another market's rows say nothing of this one.
         let (g, _) = b.judge("US", &ids("003490"), date("2026-10-08"));
         assert_eq!(g["not_judged"], RUNNER_BEHIND_SESSION);
+    }
+
+    /// The gate rows of an observation file are decoded once and kept while the file is
+    /// unchanged; rows the runner appends are read when the file moves; other kinds are left out.
+    #[test]
+    fn a_files_gate_rows_are_kept_until_it_moves() {
+        /// 2026-10-12 09:30 KST.
+        const MON: i64 = 1_791_765_000_000_000_000;
+        let row = |at_ns: i64, kind: &str, instrument: &str| Observation {
+            at_ns,
+            tick_seq: Some(7),
+            market: Some("KR".to_string()),
+            session: Some(date("2026-10-12")),
+            kind: kind.to_string(),
+            account: None,
+            instrument: Some(instrument.to_string()),
+            subject: Some("S04".to_string()),
+            code: Some("BELOW_FLOOR".to_string()),
+            detail: None,
+        };
+        let keep_all = |_: MarketId| Some(None);
+        let dir = std::env::temp_dir().join(format!(
+            "stock-host-gate-rows-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let config = RuntimeConfig {
+            state_dirs: vec![dir.clone()],
+            shadow_configs: Vec::new(),
+        };
+        let (none, files, listed) = gate_rows(&config);
+        assert!(
+            none.is_empty() && files.is_empty() && !listed,
+            "no file yet"
+        );
+
+        let mut recorder = runner_observations::ObservationRecorder::new(&dir);
+        recorder.record_rows(
+            MON,
+            vec![
+                row(MON, "UNIVERSE_EXCLUDED", "005930"),
+                row(MON, "ADD_BLOCK", "000660"),
+                row(MON, SETUPS_NOT_HEALTHY, "000660"),
+            ],
+            &keep_all,
+        );
+        let (first, files, listed) = gate_rows(&config);
+        assert!(listed);
+        assert_eq!(files.len(), 1);
+        assert_eq!(first.len(), 1);
+        assert_eq!(
+            first[0].iter().map(|r| r.kind.as_str()).collect::<Vec<_>>(),
+            ["UNIVERSE_EXCLUDED", SETUPS_NOT_HEALTHY]
+        );
+        let (again, _, _) = gate_rows(&config);
+        assert!(
+            Arc::ptr_eq(&first[0], &again[0]),
+            "unchanged file: kept rows"
+        );
+
+        recorder.record_rows(
+            MON + 1,
+            vec![row(MON + 1, "UNIVERSE_EXCLUDED", "000660")],
+            &keep_all,
+        );
+        let (moved, _, _) = gate_rows(&config);
+        assert!(
+            !Arc::ptr_eq(&first[0], &moved[0]),
+            "the file moved: read again"
+        );
+        assert_eq!(moved[0].len(), 3);
+        assert_eq!(moved[0][2].instrument.as_deref(), Some("000660"));
+        drop(recorder);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
