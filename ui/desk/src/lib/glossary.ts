@@ -638,12 +638,12 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
     stale: '지연',
   },
   mode: {
-    shadow: '섀도 운용',
+    shadow: '모의투자',
     paper: '모의투자',
     live: '실거래',
     // 러너 heartbeat 의 실행 모드(ExecutionMode — 세대 10부터 모드 배지의 원천).
     REPLAY: '재현',
-    SHADOW: '섀도 운용',
+    SHADOW: '모의투자', // 러너 heartbeat 모드 이름은 아직 SHADOW — Shadow 계좌 퇴역(10-21) 뒤 주문은 KIS 모의계좌로 나간다
     LIVE_DRY_RUN: '실전 모의',
     LIMITED_LIVE: '제한 실거래',
     PRODUCTION_LIVE: '실거래',
@@ -1343,7 +1343,7 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   replayMode: {
     IDEAL_PIT_REPLAY: '이상 재현',
     DELIVERY_REPLAY: '전달 재현',
-    SHADOW_REPLAY: '섀도',
+    SHADOW_REPLAY: '러너 기록',
   },
   invalidation: {
     PRICE_STOP: '가격 손절',

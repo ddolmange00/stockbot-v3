@@ -20,14 +20,12 @@
   import { tip } from '../../shell/tooltip.svelte';
   import Term from '../../widgets/Term.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
-  import ContractGap from '../../widgets/state/ContractGap.svelte';
-  import { gapLabel, shareText } from './ledger';
+  import { shareText } from './ledger';
   import {
     CONDITION_ROWS,
     accountKey,
     accountPath,
     conditionText,
-    modeSourceWord,
     paperAccounts,
     paperAccountsPath,
     paperPath,
@@ -35,30 +33,22 @@
     parsePaperAccountsModel,
     parsePaperBook,
     parsePaperModel,
-    runnerRow,
     signedText,
-    undeterminedAccounts,
-    unlistedRunnerAccounts,
-    venueWord,
     groupDivergence,
     type AccountSelection,
     type Condition,
     type PaperAccountsEnvelope,
     type PaperBook,
     type PaperEnvelope,
-    type RunnerAccount,
     type VenueAccount,
   } from './paper';
   import Section from './Section.svelte';
   import LedgerBook from './LedgerBook.svelte';
-  import { MARKET_WORD, controlLine, decimalDirection, decimalText, moneyText, sourceLine } from './view';
+  import { MARKET_WORD, decimalDirection, decimalText, moneyText } from './view';
 
   let { market }: { market: RuntimeMarket } = $props();
 
   $effect(() => demandTopics('auto-paper', ['runtimeAccountKr', 'runtimeAccountUs']));
-
-  /** 계정 모델의 브로커 자리(1단계) — 2단계부터 값은 `ui.runtime_paper.v1` 이 싣는다. */
-  const BROKER_FIELDS = ['broker_cash', 'broker_cash_as_of', 'broker_order_id', 'unknown_orders', 'reconcile_divergence'] as const;
 
   let lists = $state.raw<Record<RuntimeMarket, AccountSelection | null>>({ KR: null, US: null });
   let listErrors = $state.raw<Record<RuntimeMarket, RequestError | null>>({ KR: null, US: null });
@@ -71,7 +61,6 @@
   let bookError = $state.raw<RequestError | null>(null);
   let paperModel = $state.raw<PaperEnvelope | null>(null);
   let paperError = $state.raw<RequestError | null>(null);
-  let bookLoading = $state(false);
   let bookSeq = 0;
 
   const snapshots = $derived(`${desk.runtimeAccountKr.env?.snapshot_id ?? ''}|${desk.runtimeAccountUs.env?.snapshot_id ?? ''}`);
@@ -107,27 +96,17 @@
 
   const loaded = $derived(MARKETS.every((m) => lists[m] !== null || listErrors[m] !== null) && (runnerModel !== null || runnerError !== null));
   const known = $derived(MARKETS.map((m) => lists[m]?.accounts ?? []));
-  const missingList = $derived(MARKETS.filter((m) => lists[m] !== null && lists[m]?.accounts === null));
   /** 시장 = 자동매매 맨 위 한 곳의 선택(정보구조 v2) — 그 시장의 KIS 모의투자 계좌만. 다른 시장 계좌는 수만 알린다. */
   const paperAll = $derived(paperAccounts(known));
   const paper = $derived(paperAll.filter((a) => a.market === market));
   const otherMarket = $derived(paperAll.filter((a) => a.market !== market));
-  const undetermined = $derived(undeterminedAccounts(known));
   const selected = $derived<VenueAccount | null>(paper.find((a) => accountKey(a) === chosen) ?? paper[0] ?? null);
   /** 러너 상태 파일 투영(서버 판정 그대로) · 고른 계좌의 러너 줄 · 계좌 목록에 모의투자로 없는 러너 · 선언 계좌. */
   const rm = $derived(runnerModel?.data ?? null);
-  const selectedRunner = $derived<RunnerAccount | null>(selected ? runnerRow(rm, selected) : null);
-  const unlisted = $derived(unlistedRunnerAccounts(rm, paperAll).filter((r) => r.market === null || r.market === market));
 
   /** 고른 계좌의 두 응답(장부 · 모의 모델)을 함께 다시 읽는다 — 늦게 온 이전 계좌 응답은 버린다. */
   function loadAccount(account: VenueAccount) {
     const mine = ++bookSeq;
-    bookLoading = true;
-    let pending = 2;
-    const done = () => {
-      pending -= 1;
-      if (pending === 0) bookLoading = false;
-    };
     void requestJson(accountPath(account.market, account.account_id), { method: 'GET' }, parsePaperBook).then((got) => {
       if (mine !== bookSeq) return;
       if (got.ok) {
@@ -136,7 +115,6 @@
       } else {
         bookError = got.error;
       }
-      done();
     });
     void requestJson(paperPath(account.market, account.account_id), { method: 'GET' }, parsePaperModel).then((got) => {
       if (mine !== bookSeq) return;
@@ -146,7 +124,6 @@
       } else {
         paperError = got.error;
       }
-      done();
     });
   }
 
@@ -163,10 +140,6 @@
     const account = untrack(() => selected);
     if (account) loadAccount(account);
   });
-
-  function isBrokerField(field: string): boolean {
-    return (BROKER_FIELDS as readonly string[]).includes(field);
-  }
 
   const mineOf = <T extends { data: { account_id: string | null; market: RuntimeMarket } }>(x: T | null): T | null =>
     x !== null && selected !== null && x.data.account_id === selected.account_id && x.data.market === selected.market ? x : null;
@@ -187,18 +160,10 @@
     return `${Math.min(10_000, Math.max(0, c.progress_bp ?? 0)) / 100}%`;
   }
 
-  function marketWord(market: string | null, why: string | null): string {
-    return market === 'KR' || market === 'US' ? MARKET_WORD[market] : (market ?? `시장 — ${reasonText(why)}`);
-  }
-
   function sideName(row: { name: string | null; symbol: string | null; instrument_id: string | null }): string {
     return row.name ?? row.symbol ?? row.instrument_id ?? `종목 — ${NO_REASON}`;
   }
 </script>
-
-{#snippet runnerState(r: RunnerAccount)}
-  {#if r.status === 'REPORTED'}<Term domain="runnerPaperState" code={r.state} />{#if r.reason_code} · <Term domain="runnerPaperReason" code={r.reason_code} />{/if}{:else}<Term domain="runnerReport" code={r.status} />{/if}{#if !r.declared} · 배포 설정에 선언 없음{/if}{#if r.blank_reason} — {r.blank_reason}{/if}
-{/snippet}
 
 <div class="paper">
   {#if !loaded}
@@ -224,7 +189,6 @@
       {:else if pm?.contest}
         {@const c = pm.contest}
         {@const r = c.return}
-        <ContractGap field="대회 순위 · 참가자 수 · 순위 집계 시각" reason="ui.runtime_paper.v1 contest 에 순위 칸 없음(KIS 대회 순위 원천 미수집) — 시안 모의투자 머리" compact />
         <div class="headline">
           <span class="k">대회 수익률</span>
           {#if r.return_pct !== null}
@@ -259,32 +223,7 @@
         <p class="dim">
           {c.window.first_day} ~ {c.window.last_day} 체결 기준 · 기간 안 체결 {c.fills_in_window}건{#if c.fills_outside_window > 0} · 기간 밖 {c.fills_outside_window}건 제외{/if}{#if c.trade_amount.buy !== null} · 매수 {moneyText(c.trade_amount.buy, pm.currency)}{/if}{#if c.trade_amount.sell !== null} · 매도 {moneyText(c.trade_amount.sell, pm.currency)}{/if}{#if c.symbols.list} · 종목 목록 {c.symbols.list.size}개{c.symbols.list.base_date ? `(${c.symbols.list.base_date} 기준 — 규정 고정일)` : ''}{/if}{#if c.symbols.outside_list.length} · 목록 밖 종목 {c.symbols.outside_list.join(', ')}{/if}{#if c.symbols.unresolved.length} · 종목 기호로 풀지 못한 체결 종목 {c.symbols.unresolved.join(', ')}{/if}
         </p>
-      {:else}
-        <p class="lead">
-          KIS 모의투자 계좌 {paper.length}개{#if selected} · {MARKET_WORD[selected.market]} {selected.account_id}{/if}
-        </p>
-        {#if pm}<p class="dim">대회 조건 — {reasonText(pm.contest_blank_reason)}</p>{/if}
       {/if}
-      {#if selected && rm}
-        <p class="dim">러너 — {#if selectedRunner}{@render runnerState(selectedRunner)}{:else}러너 기록 · 배포 선언 모두에 이 계좌 없음{/if}</p>
-      {/if}
-      {#each unlisted as r (`${r.market ?? ''}|${r.account_id}`)}
-        <p class="dim">러너 기록 · 선언 모의 계좌 {marketWord(r.market, r.blank_reason)} {r.account_id} — {@render runnerState(r)}</p>
-      {/each}
-      {#if paperError && !pm}
-        <p class="dim">모의 계좌 모델 조회 실패 · {errorText(paperError)}</p>
-      {/if}
-      {#each MARKETS as m (m)}
-        {#if listErrors[m]}
-          <p class="dim">{MARKET_WORD[m]} 계좌 목록 조회 실패 · {errorText(listErrors[m]!)}</p>
-        {/if}
-      {/each}
-      {#each missingList as m (m)}
-        <ContractGap field="{MARKET_WORD[m]} 계좌 목록" reason="서버가 계좌 목록(accounts)을 아직 싣지 않음 — 계좌 선택 계약 이전 서버" compact />
-      {/each}
-      {#each undetermined as a (accountKey(a))}
-        <p class="dim">실행 장소 미확인 계좌 {MARKET_WORD[a.market]} {a.account_id}{a.blank_reason ? ` — ${a.blank_reason}` : ''}</p>
-      {/each}
     </div>
 
     {#if paper.length > 1}
@@ -302,85 +241,15 @@
         <SkLines lines={6} />
       {:else}
         {@const d = shown.env.data}
-        {@const src = sourceLine(d.runtime_source)}
-        {@const ctl = controlLine(d.control, d.account_blank_reason)}
-        {@const rest = d.gaps.filter((g) => !isBrokerField(g.field))}
-        <p class="source tone-{src.tone}" use:tip={src.tip}><span class="dot" aria-hidden="true"></span>{MARKET_WORD[d.market]} 러너 원천 · {src.text}{bookLoading ? ' · 다시 받는 중' : ''}</p>
-
+        <!-- 정민님 10-23 "아예 지워 필요없으니까" — 모의 venue · 브로커 현금 · 러너 편입/장부 개설 구획 삭제. 계좌 상태는 커맨더센터 · 맨 위 운용 배지가 말한다. -->
         <div class="pgrid">
-        <div class="g6"><Section dense id="paper-venue" title="모의 venue 상태 · 현금" meta={{ tone: ctl.tone, text: ctl.text, tip: ctl.tip }}>
-          <p class="sub">
-            계좌 {selected.account_id} · {venueWord(selected.venue_kind)}{#if selected.execution_mode} · 실행 모드 <Term domain="execMode" code={selected.execution_mode} />{/if}{#if modeSourceWord(selected.execution_mode_source)} (근거 {modeSourceWord(selected.execution_mode_source)}){/if}
-          </p>
-          {#if pm}
-            {@const v = pm.venue}
-            <p class="kv">
-              <span class="k">venue</span>
-              {#if v.status === 'REPORTED'}
-                <Term domain="venueState" code={v.state} />{#if v.reason_code} · <Term domain="paperReason" code={v.reason_code} />{/if}
-                {#if v.state === 'ENABLED'} · 주문 {v.order_capability === null ? reasonText(v.blank_reason) : v.order_capability ? '가능' : '불가'} · 신규 진입 {v.new_risk_ready === null ? reasonText(v.blank_reason) : v.new_risk_ready ? '준비됨' : '보류'} · 체결통보 {v.notices_connected === null ? reasonText(v.blank_reason) : v.notices_connected ? '연결' : '끊김'}{#if v.account_truth} · 계좌 진실 <Term domain="dataQuality" code={v.account_truth} />{/if}{/if}
-              {:else}
-                <Term domain="venueReport" code={v.status} />
-              {/if}
-              {#if v.file}
-                <span class="dim"> · 기록 {stamp(v.file.produced_at)} · <Term domain="fileFreshness" code={v.file.freshness} /></span>
-              {/if}
-            </p>
-            {#if v.blank_reason}<p class="dim">{v.blank_reason}</p>{/if}
-            {#if v.degraded && v.degraded.length}
-              <ul class="rows dim">{#each v.degraded as why, i (i)}<li>{why}</li>{/each}</ul>
-            {/if}
-            {#if pm.broker_cash}
-              {@const b = pm.broker_cash}
-              <dl class="readout">
-                <div><dt>주문가능현금(브로커)</dt><dd class="tnum">{b.orderable_cash !== null ? moneyText(b.orderable_cash, b.currency) : '—'}</dd></div>
-                <div><dt>예수금(브로커)</dt><dd class="tnum">{b.deposit !== null ? moneyText(b.deposit, b.currency) : '—'}</dd></div>
-              </dl>
-              <p class="dim">
-                브로커 조회 {stamp(b.as_of)} · {b.source_tr ?? `TR — ${reasonText(b.blank_reason)}`} · <Term domain="dataQuality" code={b.quality} />{#if b.blank_reason} · {b.blank_reason}{/if}
-              </p>
-            {:else}
-              <p class="dim">브로커 현금 — {reasonText(pm.broker_cash_blank_reason)}</p>
-            {/if}
-          {:else if paperError}
-            <p class="dim">모의 계좌 모델 조회 실패 · {errorText(paperError)}</p>
-          {/if}
-          <!-- 러너 장부 현금 · 예약 · 투입 · NAV 는 맨 위 장부 판독 띠 한 곳에만(정민님 10-23 — 같은 수를 두 번 보이지 않는다). -->
-        </Section></div>
-
-        <div class="g6"><Section dense id="paper-runner" title="러너 편입 · 장부 개설">
-          {#if rm === null}
-            <p class="dim">{runnerError ? `러너 모의 계좌 모델 조회 실패 · ${errorText(runnerError)}` : '러너 모의 계좌 모델 받는 중'}</p>
-          {:else if selectedRunner === null}
-            <p class="dim">러너 기록 · 배포 선언 모두에 이 계좌 없음</p>
-          {:else}
-            {@const r = selectedRunner}
-            <p class="kv">
-              <span class="k">러너</span>
-              {@render runnerState(r)}{#if r.execution_mode} · 실행 모드 <Term domain="execMode" code={r.execution_mode} />{/if}
-              {#if r.file}<span class="dim"> · 기록 {stamp(r.file.produced_at)} · <Term domain="fileFreshness" code={r.file.freshness} /></span>{/if}
-            </p>
-            {#if r.detail}<p class="dim">{r.detail}</p>{/if}
-            {#if r.file?.freshness_reason && r.file.freshness_reason !== r.blank_reason}<p class="dim">{r.file.freshness_reason}</p>{/if}
-            {#if r.opening}
-              {@const o = r.opening}
-              <dl class="readout">
-                <div><dt>개설 현금(브로커 예수금)</dt><dd class="tnum">{o.opening_cash === null ? '—' : pm ? moneyText(o.opening_cash, pm.currency) : decimalText(o.opening_cash)}</dd></div>
-              </dl>
-              <p class="dim">
-                잔고 조회 {o.deposit_source_tr ?? `TR — ${reasonText(r.blank_reason)}`} {stamp(o.deposit_as_of)} · 현금 조회 {o.cash_source_tr ?? `TR — ${reasonText(r.blank_reason)}`} {stamp(o.cash_as_of)} · 장부 개설 {stamp(o.opened_at)}{#if o.held_instruments !== null} · 개설 때 보유 {o.held_instruments}종목{/if}
-              </p>
-            {:else if r.status === 'REPORTED'}
-              <p class="dim">장부 개설 기록 없음</p>
-            {/if}
-            <p class="dim">대회 목록 — {r.tradable_instruments !== null ? `배포 종목 중 ${r.tradable_instruments}종목` : reasonText(r.tradable_not_ready ?? r.blank_reason)}</p>
-          {/if}
-        </Section></div>
-
         <div class="g7"><Section dense id="paper-book" title="주문 · 체결 기록">
           <LedgerBook {d} />
         </Section></div>
 
+        {#if paperError && !pm}
+          <p class="dim g5">대사 · 확인 필요 주문을 읽지 못함 · {errorText(paperError)}</p>
+        {/if}
         {#if pm}
           <div class="g5"><Section dense id="paper-unknown" title="확인 필요 주문 · 대사 불일치">
             <h3 class="first">확인 필요 주문</h3>
@@ -424,13 +293,6 @@
 
         </div>
 
-        {#if rest.length || pm?.gaps.length || rm?.gaps.length}
-          <div class="gaps">
-            {#each rest as g (g.field)}<ContractGap field={gapLabel(g.field)} reason={g.reason} compact />{/each}
-            {#each pm?.gaps ?? [] as g (g.field)}<ContractGap field={gapLabel(g.field)} reason={g.reason} compact />{/each}
-            {#each rm?.gaps ?? [] as g (g.field)}<ContractGap field={gapLabel(g.field)} reason={g.reason} compact />{/each}
-          </div>
-        {/if}
       {/if}
     {/if}
   {/if}
@@ -530,13 +392,6 @@
 
   .dim,
   .sub {
-    margin: 0;
-    font-size: var(--fs-13);
-    color: var(--ink3);
-    overflow-wrap: anywhere;
-  }
-
-  .sub {
     margin-bottom: 10px;
   }
 
@@ -549,33 +404,6 @@
 
   h3.first {
     margin-top: 0;
-  }
-
-  .source {
-    display: flex;
-    align-items: baseline;
-    gap: 6px;
-    margin: 0;
-    font-size: var(--fs-13);
-    color: var(--ink2);
-    overflow-wrap: anywhere;
-  }
-
-  .dot {
-    flex: none;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--ink3);
-    transform: translateY(-1px);
-  }
-
-  .tone-warn .dot {
-    background: var(--warn);
-  }
-
-  .tone-crit .dot {
-    background: var(--crit);
   }
 
   .toggle {
@@ -599,29 +427,6 @@
     border-color: var(--ink2);
   }
 
-  .readout {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px 28px;
-    margin: 8px 0 4px;
-  }
-
-  .readout div {
-    display: grid;
-    gap: 2px;
-  }
-
-  .readout dt {
-    font-size: var(--fs-12);
-    color: var(--ink3);
-  }
-
-  .readout dd {
-    margin: 0;
-    font-size: var(--fs-16);
-    color: var(--ink);
-  }
-
   .dir-up {
     color: var(--up);
   }
@@ -633,18 +438,6 @@
   .gaps {
     display: grid;
     gap: 2px;
-  }
-
-  .kv {
-    margin: 0 0 4px;
-    font-size: var(--fs-14);
-    color: var(--ink2);
-    overflow-wrap: anywhere;
-  }
-
-  .kv .k {
-    margin-right: 6px;
-    color: var(--ink3);
   }
 
   .rows {
