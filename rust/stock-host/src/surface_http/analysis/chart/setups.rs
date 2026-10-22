@@ -960,12 +960,19 @@ pub(crate) fn mini_overlay(
     mini_bars: usize,
     now_ns: i64,
 ) -> Value {
+    // Each reader's share of a slow quick view (`blocking::Parts`).
+    let mut parts = crate::surface_http::blocking::Parts::new(
+        "setups.mini_overlay",
+        format!("{}:{}", inst.market, inst.symbol),
+    );
     let lake = super::lake_root(reads.root());
     let market = super::market_key(inst.market);
     let Ok(listing) = super::scan(&lake, market) else {
         return blank("lake 에 이 시장 일봉 파티션 없음");
     };
+    parts.mark("scan");
     let lane = super::assemble_daily(reads, &lake, market, &inst.symbol, &listing);
+    parts.mark("assemble_daily");
     let mut all = lane.all;
     let (basis, _) = super::chart_basis(
         &lake,
@@ -997,6 +1004,7 @@ pub(crate) fn mini_overlay(
             kernel_volume(&lake, market, &inst.symbol, &all_days, &volumes, &basis)
                 .unwrap_or_else(|_| vec![None; all_days.len()])
         });
+    parts.mark("basis_and_volume");
     let rows: Vec<Row> = on_basis.iter().map(|bar| bar.row).collect();
     let days: Option<Vec<i32>> = on_basis
         .iter()
@@ -1009,6 +1017,7 @@ pub(crate) fn mini_overlay(
         .as_deref()
         .and_then(|view| view_cuts(view, &basis.days));
     let f4 = f4_feed(reads.root(), market, &inst.symbol, now_ns);
+    parts.mark("f4_feed");
     let mut block = last_bar_overlay(
         kernel_input(
             &rows,
@@ -1028,6 +1037,7 @@ pub(crate) fn mini_overlay(
         scale,
         &|i| super::label_at(&labels, from, i),
     );
+    parts.mark("overlay");
     mark_lake(
         &mut block,
         &basis,
@@ -1036,8 +1046,11 @@ pub(crate) fn mini_overlay(
         &lake,
         &inst.symbol,
     );
+    parts.mark("mark_lake");
     let gate = runner_gate_of(config, inst);
+    parts.mark("runner_gate");
     finish_eligibility(&mut block, &universe(config, inst), &gate);
+    parts.mark("eligibility");
     block
 }
 
