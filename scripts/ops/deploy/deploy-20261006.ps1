@@ -1054,6 +1054,40 @@ function Wait-DataJobs([int]$Seconds = 600) {
 # stockctl's control pipe alone - this function never ends its task, except with -EndPaperTask, which only a rollback
 # passes (no paper holding or working order, Invoke-Rollback step 0); without it one left up without stockctl is named
 # and the stop fails.
+# The audited stop's documented recovery when it strands (2026-10-12 step o, 2026-10-23 install 20261023a): the
+# runtime already exited, and stockctl (phase FAILED) holds only an execd whose drain waits at
+# RECONCILE_PENDING_BROKER on findings no exited runtime can resolve - every further stop is refused with "human
+# runtime pipe unavailable". Only then, and only past step c's holding check (a paper account's positions alone, every
+# held market shut), the two are ended: execd's books are durable (the next boot opens with dirty_restart and reconciles
+# with the broker), and nothing could fill meanwhile. Any other process left, or another fault, stays a refusal.
+function Stop-StrandedDrain {
+    $alive = @(Get-RunnerProcesses)
+    if ($alive.Count -eq 0) { return $true }
+    $names = @($alive | ForEach-Object { $_.Name } | Sort-Object -Unique)
+    $others = @($names | Where-Object { $_ -ne 'stockctl.exe' -and $_ -ne 'stock-execd.exe' })
+    if ($others.Count -gt 0) { Log ("stranded-drain recovery not taken: other processes alive ({0})" -f ($others -join ', ')); return $false }
+    $health = 'C:\stock\state\health\stockctl.json'
+    $doc = $null
+    try { $doc = [System.IO.File]::ReadAllText($health) | ConvertFrom-Json } catch { Log "stranded-drain recovery not taken: $health unread - $_"; return $false }
+    if ([string]$doc.phase -ne 'FAILED' -or [string]$doc.fault -notmatch 'STOCK_EXECD next RECONCILE_PENDING_BROKER held') {
+        Log ("stranded-drain recovery not taken: stockctl phase {0}, fault {1}" -f $doc.phase, $doc.fault)
+        return $false
+    }
+    Log ("stranded drain - runtime exited, stockctl FAILED ({0}); ending {1}" -f $doc.fault,
+         (($alive | ForEach-Object { "$($_.Name)#$($_.Pid)" }) -join ', '))
+    foreach ($p in $alive) {
+        Invoke-Change "end $($p.Name)#$($p.Pid) (stranded drain)" { Stop-Process -Id $p.Pid -Force -ErrorAction SilentlyContinue }
+    }
+    if ($WhatIfPreference) { return $true }
+    $until = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $until) {
+        if (@(Get-RunnerProcesses).Count -eq 0) { Log 'stack stopped (stranded drain ended)'; return $true }
+        Start-Sleep -Seconds 2
+    }
+    Log ("stranded drain: still alive after 30 s: {0}" -f ((@(Get-RunnerProcesses) | ForEach-Object { "$($_.Name)#$($_.Pid)" }) -join ', '))
+    return $false
+}
+
 function Stop-Stack([int]$TimeoutSeconds, [int]$RetrySeconds = 15, [string]$Config = 'C:/stock/deploy/stockctl.toml',
                     [switch]$EndPaperTask) {
     $alive = @(Get-RunnerProcesses)
@@ -1874,7 +1908,9 @@ function Step-C-NoProcesses {
         $stopMs = 120000
         $hit = [regex]::Match([System.IO.File]::ReadAllText('C:\stock\deploy\stockctl.toml'), '(?m)^stop_timeout_ms\s*=\s*(\d+)')
         if ($hit.Success) { $stopMs = [int64]$hit.Groups[1].Value }
-        Assert (Stop-Stack ([int](2 * $stopMs / 1000 + 60))) 'the audited stop did not take the stack down'
+        $down = Stop-Stack ([int](2 * $stopMs / 1000 + 60))
+        if (-not $down) { $down = Stop-StrandedDrain }
+        Assert $down 'the audited stop did not take the stack down'
         $left = @(Get-StackProcesses)
     }
     Wait-DataJobs
