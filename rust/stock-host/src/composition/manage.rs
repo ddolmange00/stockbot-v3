@@ -3108,6 +3108,21 @@ struct OrderTrack {
     /// A person's `ORDER_CANCEL` / `ORDER_MODIFY` that asked the cancel (§9-3 U8).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     human: Option<HumanCancelMark>,
+    /// The broker cost of the shares a buy's last applied reconciliation counted
+    /// (`cumulative × average`) — what [`blended_avg`] takes back out of the lot's cost when
+    /// the order's next answer restates them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reconciled_cost: Option<PricedShares>,
+}
+
+/// One buy order's shares as its reconciliation priced them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PricedShares {
+    /// The order's cumulative the answer stated.
+    cumulative: i64,
+    /// `cumulative × average`, at the price scale.
+    cost: i64,
 }
 
 impl OrderTrack {
@@ -3119,6 +3134,7 @@ impl OrderTrack {
             cancel_sent: false,
             reconciled_fills: BTreeSet::new(),
             human: None,
+            reconciled_cost: None,
         }
     }
 
@@ -5254,6 +5270,43 @@ impl ManageRuntime {
         self.run(seq, None, |work| {
             for fact in facts {
                 apply_fact(work, fact)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The buy orders of the lots whose last reconciliation answer their books could not
+    /// state (`reconcile_stuck`) — the runner reads each one's latest answer again
+    /// ([`ManageRuntime::restate_stuck`]).
+    pub fn stuck_buy_intents(&self) -> Vec<String> {
+        self.book
+            .lots
+            .values()
+            .filter(|lot| lot.memory.reconcile_stuck && !lot.state.phase().is_terminal())
+            .flat_map(|lot| lot.memory.buys.keys().cloned())
+            .collect()
+    }
+
+    /// Applies again each `facts` reconciliation answer (`ReconcileResolved`, the latest of
+    /// its order) whose lot is still stuck on one ([`ManageRuntime::stuck_buy_intents`]) and
+    /// whose books still state the order otherwise — an answer a build refused that this one
+    /// can state (2026-10-23 KR-PAPER-1 215200, [`blended_avg`]). Facts at or below the lot's
+    /// applied cursor are what this reads; the cursor does not move. Any other fact, and an
+    /// answer the books already state, changes nothing.
+    pub fn restate_stuck(
+        &mut self,
+        facts: &[ExecutionFact],
+        seq: &mut u64,
+    ) -> Result<ManageBatch, ManageError> {
+        self.run(seq, None, |work| {
+            for fact in facts {
+                let Some(position_id) = work.book.intents.get(&fact.intent_id).cloned() else {
+                    continue;
+                };
+                let mut lot = work.take(&position_id)?;
+                let result = restate_stuck_answer(work, &mut lot, fact);
+                work.put(lot);
+                result?;
             }
             Ok(())
         })
@@ -11034,6 +11087,7 @@ fn reconcile(
             &HoldPolicy,
         )?;
         note_fills(lot, fact);
+        price_reconciled(lot, answer);
     }
     // An answer the books cannot state is escalated whether or not the lot is
     // frozen: an SB-50 lot whose buy is unknown stays open (its sells still
@@ -11076,6 +11130,58 @@ fn reconcile(
         lot.memory.contradicted_at_ns = None;
     }
     replay_deferred(work, lot)
+}
+
+/// One answer of [`ManageRuntime::restate_stuck`].
+fn restate_stuck_answer(
+    work: &mut Work<'_>,
+    lot: &mut ManagedLot,
+    fact: &ExecutionFact,
+) -> Result<(), ManageError> {
+    let OrderEvent::ReconcileResolved {
+        avg_fill_price,
+        counted_fill_ids,
+        ..
+    } = &fact.event
+    else {
+        return Ok(());
+    };
+    if !lot.memory.reconcile_stuck
+        || lot.state.phase().is_terminal()
+        || !lot.memory.buys.contains_key(&fact.intent_id)
+    {
+        return Ok(());
+    }
+    let stated = (fact.cumulative_filled, fact.remaining, fact.cancelled);
+    if order_record(lot, &fact.intent_id)? == Some(stated) {
+        return Ok(());
+    }
+    let answer = Answer {
+        order: &fact.intent_id,
+        cumulative: fact.cumulative_filled,
+        remaining: fact.remaining,
+        cancelled: fact.cancelled,
+        average: *avg_fill_price,
+        counted: counted_fill_ids.clone(),
+    };
+    reconcile(work, lot, fact, &answer, "restated")
+}
+
+/// Records the broker cost of the shares an applied answer counted for a buy of the lot
+/// ([`OrderTrack::reconciled_cost`]); an answer without a broker average leaves none.
+fn price_reconciled(lot: &mut ManagedLot, answer: &Answer<'_>) {
+    let Some(track) = lot.memory.buys.get_mut(answer.order) else {
+        return;
+    };
+    track.reconciled_cost = answer
+        .average
+        .filter(|average| average.raw() > 0 && answer.cumulative.scale() == 0)
+        .and_then(|average| {
+            let cumulative = answer.cumulative.raw();
+            cumulative
+                .checked_mul(average.raw())
+                .map(|cost| PricedShares { cumulative, cost })
+        });
 }
 
 /// Restates the order's latest reconciliation from the lot's own record of it
@@ -11839,8 +11945,9 @@ struct Answer<'a> {
 /// by order key. Every buy order is one — the entry's and each rung's of a
 /// starter lot. `None` when it cannot be stated — a net below zero, new
 /// bought shares without a broker average, or new bought shares on a lot
-/// whose other buy orders bought too: the broker's average is the answered
-/// order's, not the lot's, and no cost is invented for the difference.
+/// whose other buy orders bought too whose cost is not exact ([`blended_avg`]):
+/// the broker's average is the answered order's, not the lot's, and no cost is
+/// invented for the difference.
 fn reconciled_truth(
     lot: &ManagedLot,
     answer: &Answer<'_>,
@@ -11859,9 +11966,15 @@ fn reconciled_truth(
     let mut signed: Vec<(OrderId, i64)> = Vec::new();
     // The named order predates a capital action and its fills moved since.
     let mut prior_moved = false;
+    // The answered buy order's cumulative in the lot's books before this answer (`None` = the
+    // answer names no buy order of the lot).
+    let mut answered_prior: Option<i64> = None;
     if let Some(entry) = state.entry() {
         let progress = entry.order();
         let named = entry.order_id().as_str() == key;
+        if named {
+            answered_prior = Some(progress.cumulative_filled().raw());
+        }
         let (cum, rem, can) = if named {
             answered
         } else {
@@ -11904,6 +12017,7 @@ fn reconciled_truth(
             )
         };
         if named {
+            answered_prior = Some(progress.cumulative_filled().raw());
             bought_changed = cum != progress.cumulative_filled();
             prior_moved |= bought_changed && state.is_prior_order(progress.order_id());
         } else {
@@ -11925,9 +12039,6 @@ fn reconciled_truth(
                 restated: !named,
             });
         }
-    }
-    if bought_changed && other_bought > 0 {
-        return Ok(None);
     }
     for (order_id, exit) in state.exit_orders() {
         let named = order_id.as_str() == key;
@@ -11975,11 +12086,27 @@ fn reconciled_truth(
         return Ok(None);
     }
     let avg_price = if bought_changed {
-        match average {
+        let average = match average {
             Some(average) if average.raw() > 0 && average.scale() == state.avg_price().scale() => {
                 average
             }
             _ => return Ok(None),
+        };
+        if other_bought > 0 {
+            let blend = Blend {
+                prior: answered_prior,
+                cumulative: answered.0,
+                average,
+                other_bought,
+                sold,
+                net,
+            };
+            match blended_avg(lot, key, &blend)? {
+                Some(avg) => avg,
+                None => return Ok(None),
+            }
+        } else {
+            average
         }
     } else {
         state.avg_price()
@@ -11989,6 +12116,88 @@ fn reconciled_truth(
         avg_price,
         orders,
     }))
+}
+
+/// The answered buy order's figures [`blended_avg`] reads.
+struct Blend {
+    /// The order's cumulative in the lot's books before the answer.
+    prior: Option<i64>,
+    /// The order's cumulative the answer states.
+    cumulative: Qty,
+    /// The broker's average fill price of the order (all its `cumulative` shares).
+    average: Price,
+    /// The shares the lot's other buy orders bought.
+    other_bought: i64,
+    /// The shares the lot's sells sold.
+    sold: i64,
+    /// The lot's net after the answer.
+    net: i64,
+}
+
+/// The lot's average once the answered buy order's new shares join its other buys'
+/// (2026-10-23, KR-PAPER-1 215200: a ladder leg's 2 shares, reported by the broker's
+/// daily-order row without fill identity, were refused here while the execution lots booked
+/// them — the lot stayed at 182 of the broker's 184, its rung `CANCEL_PENDING`, and the lot
+/// was held as a suspected capital action). The cost is the lot's books' cost of its other
+/// orders (its cost basis less the answered order's priced shares) plus the answered order's
+/// broker cost, `cumulative × average`; the average is that over the net, rounded up like
+/// every lot's displayed average. `None` unless that cost is exact: nothing sold and no
+/// capital action (the cost basis is then the buys' cost), the books holding exactly the
+/// other orders' and the answered order's prior shares, and those prior shares priced — none
+/// yet, or the cost the order's last applied reconciliation recorded for exactly them.
+fn blended_avg(lot: &ManagedLot, key: &str, blend: &Blend) -> Result<Option<Price>, ManageError> {
+    let state = &lot.state;
+    let Some(prior) = blend.prior else {
+        return Ok(None);
+    };
+    let cost_basis = state.cost_basis();
+    if blend.sold != 0
+        || !state.rebases().is_empty()
+        || blend.net <= 0
+        || blend.cumulative.scale() != 0
+        || state.qty().scale() != 0
+        || cost_basis.scale() != blend.average.scale()
+    {
+        return Ok(None);
+    }
+    let held_expected = blend
+        .other_bought
+        .checked_add(prior)
+        .ok_or(DomainError::NumericOverflow)?;
+    if state.qty().raw() != held_expected {
+        return Ok(None);
+    }
+    let prior_cost = if prior == 0 {
+        0
+    } else {
+        match lot
+            .memory
+            .buys
+            .get(key)
+            .and_then(|track| track.reconciled_cost.as_ref())
+        {
+            Some(priced) if priced.cumulative == prior => priced.cost,
+            _ => return Ok(None),
+        }
+    };
+    let order_cost = blend
+        .cumulative
+        .raw()
+        .checked_mul(blend.average.raw())
+        .ok_or(DomainError::NumericOverflow)?;
+    let cost = cost_basis
+        .raw()
+        .checked_sub(prior_cost)
+        .and_then(|other| other.checked_add(order_cost))
+        .ok_or(DomainError::NumericOverflow)?;
+    if cost <= 0 {
+        return Ok(None);
+    }
+    let avg = cost
+        .checked_add(blend.net - 1)
+        .ok_or(DomainError::NumericOverflow)?
+        / blend.net;
+    Ok(Some(Price::new(avg, blend.average.scale())?))
 }
 
 /// The net of `signed` (each order's signed cumulative, in the shares of its own day)

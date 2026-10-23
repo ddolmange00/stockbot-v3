@@ -2346,6 +2346,12 @@ impl HostService {
         self.durable.execution_events_after(cursor, limit)
     }
 
+    /// The latest `ReconcileResolved` event the runtime applied for `intent_id`, as the
+    /// runner's step ④ would read it, or `None` — read-only.
+    pub fn latest_reconcile_of(&self, intent_id: &str) -> Result<Option<ExecutionEventRecord>> {
+        self.durable.latest_reconcile_of(intent_id)
+    }
+
     /// Human protective handoffs nothing has discharged yet, read-only.
     pub fn unresolved_protect_handoffs(&self) -> Result<Vec<ProtectHandoff>> {
         self.durable.unresolved_protect_handoffs()

@@ -2809,6 +2809,9 @@ pub struct Runner {
     /// (`runner/rank.rs`).
     rank_cache: std::sync::Mutex<rank::RankCache>,
     execution_cursor: u64,
+    /// Whether the stuck lots' latest reconciliation answers were read again this run
+    /// ([`Runner::restate_stuck`]).
+    stuck_restated: bool,
     runs: BTreeMap<String, RunState>,
     /// The latest Family per instrument, mirrored from what the scan took.
     families: BTreeMap<String, FamilyFact>,
@@ -4652,6 +4655,7 @@ impl Runner {
             rank_basis: BTreeMap::new(),
             rank_cache: std::sync::Mutex::new(rank::RankCache::default()),
             execution_cursor,
+            stuck_restated: false,
             runs: BTreeMap::new(),
             families: families_of(&state),
             markets: BTreeMap::new(),
@@ -12180,6 +12184,39 @@ impl Runner {
             .map(|account| account.key.account_id().to_owned())
     }
 
+    /// Once a run, before step ④'s first page: the latest reconciliation answer of each buy
+    /// order of a lot stuck on one its books could not state, applied again
+    /// ([`ManageRuntime::restate_stuck`]) — an answer an older build refused (2026-10-23
+    /// KR-PAPER-1 215200: a ladder leg's 2 shares) is taken by a build that can state it.
+    fn restate_stuck(
+        &mut self,
+        host: &HostService,
+        at: Pit4,
+        gathered: &mut Gathered,
+        report: &mut TickReport,
+    ) -> Result<()> {
+        let mut by_account: BTreeMap<String, Vec<ExecutionFact>> = BTreeMap::new();
+        for intent in self.manage.stuck_buy_intents() {
+            if let Some(record) = host.latest_reconcile_of(&intent)? {
+                by_account
+                    .entry(record.account_id.clone())
+                    .or_default()
+                    .push(execution_fact(&record));
+            }
+        }
+        for (account, facts) in by_account {
+            let mut seq = self.seq;
+            match self.manage.restate_stuck(&facts, &mut seq) {
+                Ok(batch) => {
+                    self.seq = seq;
+                    self.absorb(batch, &account, at, gathered, report);
+                }
+                Err(error) => report.refuse("manage.restate_stuck", error.code(), &error),
+            }
+        }
+        Ok(())
+    }
+
     /// Step ④: the next page of execution events into management, per
     /// account. Returns the cursor the page reached (committed only with the
     /// tick) and the lots a fill of the page belongs to.
@@ -12190,6 +12227,10 @@ impl Runner {
         gathered: &mut Gathered,
         report: &mut TickReport,
     ) -> Result<(u64, BTreeSet<String>)> {
+        if !self.stuck_restated {
+            self.restate_stuck(host, at, gathered, report)?;
+            self.stuck_restated = true;
+        }
         let page = host.execution_events_after(self.execution_cursor, EXECUTION_PAGE)?;
         let Some(last) = page.last().map(|record| record.causal_seq) else {
             return Ok((self.execution_cursor, BTreeSet::new()));

@@ -1896,7 +1896,10 @@ fn a_leg_lost_answer_is_resolved_by_its_own_broker_truth() {
     assert_eq!(lot.state().reservation().committed_qty(), shares(111));
     assert_eq!(lot.rung("leg2"), RungStatus::Working);
 
-    // 40 leg shares the lot never saw, beside the starter's 111.
+    // 40 leg shares the lot never saw, beside the starter's 111: the starter's cost in the
+    // books plus the leg's broker cost (40 × 9,850), over 151, rounded up (2026-10-23
+    // KR-PAPER-1 215200 — refused before, the lot stayed at the starter's shares).
+    let starter_cost = stuck.state().cost_basis().raw();
     let truth = stuck.fact(
         &leg,
         OrderEvent::ReconcileResolved {
@@ -1911,13 +1914,108 @@ fn a_leg_lost_answer_is_resolved_by_its_own_broker_truth() {
     );
     let batch = stuck.exec(vec![truth]);
     assert_eq!(stuck.state().phase(), PositionPhase::Open);
-    assert!(stuck.state().has_unknown_buy());
-    assert_eq!(stuck.state().qty(), shares(111));
-    assert_eq!(stuck.state().reservation().reserved_qty(), shares(111));
+    assert!(!stuck.state().has_unknown_buy());
+    assert_eq!(stuck.state().qty(), shares(151));
+    let cost = starter_cost + 40 * 9_850;
+    assert_eq!(stuck.state().avg_price(), price((cost + 150) / 151));
+    assert!(holds(&batch).is_empty(), "{:?}", holds(&batch));
+
+    // The leg's next answer restates its 40 priced shares and adds 20 more: the 40 come back
+    // out at the cost the last answer recorded, all 60 go in at the order's new average.
+    let before = stuck.state().cost_basis().raw();
+    let row = stuck.fact(
+        &leg,
+        OrderEvent::Unknown {
+            reason: "broker daily-order reconciliation: working, part filled".to_owned(),
+        },
+        kst(10, 9, 0),
+    );
+    stuck.exec(vec![row]);
+    let more = stuck.fact(
+        &leg,
+        OrderEvent::ReconcileResolved {
+            observed: OrderState::Partial,
+            order_id: Some(OrderId::new(format!("sim:{leg}")).expect("order id")),
+            cumulative_filled: shares(60),
+            avg_fill_price: Some(price(9_840)),
+            observed_cancelled: Some(shares(0)),
+            counted_fill_ids: None,
+        },
+        kst(10, 9, 0),
+    );
+    let batch = stuck.exec(vec![more]);
+    assert!(holds(&batch).is_empty(), "{:?}", holds(&batch));
+    assert_eq!(stuck.state().qty(), shares(171));
+    let cost = before - 40 * 9_850 + 60 * 9_840;
+    assert_eq!(stuck.state().avg_price(), price((cost + 170) / 171));
+}
+
+/// A lot left stuck on an answer its books could not state (`reconcile_stuck`) takes the order's
+/// latest answer again when the runner hands it back after a restart
+/// (`ManageRuntime::restate_stuck` — 2026-10-23 KR-PAPER-1 215200, refused by the build before
+/// the leg's shares could be priced beside the starter's): the stuck lot names the leg, an answer
+/// its books already state changes nothing, and one they now can moves the lot.
+#[test]
+fn a_stuck_lot_takes_its_legs_latest_answer_again() {
+    let mut lot = Lot::starter_filled();
+    let leg = buy(&lot.mark(9_900, kst(10, 6, 0))).intents[0]
+        .intent_id()
+        .as_str()
+        .to_owned();
+    lot.ack(&leg, kst(10, 6, 1));
+    let row = lot.fact(
+        &leg,
+        OrderEvent::Unknown {
+            reason: "broker daily-order reconciliation: working, part filled".to_owned(),
+        },
+        kst(10, 7, 0),
+    );
+    lot.exec(vec![row]);
+    let answer = |average: Option<i64>| OrderEvent::ReconcileResolved {
+        observed: OrderState::Partial,
+        order_id: Some(OrderId::new(format!("sim:{leg}")).expect("order id")),
+        cumulative_filled: shares(2),
+        avg_fill_price: average.map(price),
+        observed_cancelled: Some(shares(0)),
+        counted_fill_ids: None,
+    };
+    let unpriced = lot.fact(&leg, answer(None), kst(10, 8, 0));
+    let batch = lot.exec(vec![unpriced.clone()]);
     assert_eq!(
         holds(&batch),
         vec![(Cause::Reconcile, HoldReason::ReconcileUnrepresentable)]
     );
+    assert_eq!(lot.state().qty(), shares(111));
+    assert!(lot.manage.stuck_buy_intents().contains(&leg));
+
+    // The same unpriced answer again: still not stated, nothing moves.
+    let mut seq = lot.seq;
+    lot.manage
+        .restate_stuck(std::slice::from_ref(&unpriced), &mut seq)
+        .expect("restate");
+    assert_eq!(lot.state().qty(), shares(111));
+
+    // The answer with the leg's average (what a build that prices it reads back).
+    let priced = ExecutionFact {
+        event: answer(Some(9_850)),
+        ..unpriced
+    };
+    let starter_cost = lot.state().cost_basis().raw();
+    lot.manage
+        .restate_stuck(std::slice::from_ref(&priced), &mut seq)
+        .expect("restate");
+    assert_eq!(lot.state().qty(), shares(113));
+    assert_eq!(
+        lot.state().avg_price(),
+        price((starter_cost + 2 * 9_850 + 112) / 113)
+    );
+    assert!(lot.manage.stuck_buy_intents().is_empty());
+
+    // Stated now: the answer again changes nothing.
+    lot.manage
+        .restate_stuck(std::slice::from_ref(&priced), &mut seq)
+        .expect("restate");
+    assert_eq!(lot.state().qty(), shares(113));
 }
 
 /// A restart between any two steps decides what an uninterrupted runtime

@@ -15,7 +15,9 @@ use stock_domain::error::DomainError;
 use stock_domain::instrument::InstrumentId;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Money;
-use stock_execution::{AccountKey, ExecutionEffect, FillAllocator, OrderRecord, reduce_order};
+use stock_execution::{
+    AccountKey, ExecutionEffect, FillAllocator, OrderEvent, OrderRecord, reduce_order,
+};
 use stock_position::FillId;
 use stock_runtime::human::HumanHandoff;
 use stock_runtime::lifecycle::ServiceKind;
@@ -286,6 +288,37 @@ impl DurableExecution {
                 });
             }
             Ok(orders)
+        })?)
+    }
+
+    /// The latest `ReconcileResolved` event the runtime applied for `intent_id`, as
+    /// [`Self::execution_events_after`] states an event, or `None`.
+    pub fn latest_reconcile_of(&self, intent_id: &str) -> Result<Option<ExecutionEventRecord>> {
+        self.runtime_seam()?;
+        Ok(self.writer.read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT causal_seq,event_json FROM execution_events \
+                 WHERE intent_id=?1 ORDER BY causal_seq DESC",
+            )?;
+            let rows = stmt
+                .query_map(params![intent_id], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let mut latest = None;
+            for (seq, body) in rows {
+                let update: ExecutionUpdate = chain::decode(&body)?;
+                if matches!(update.event, OrderEvent::ReconcileResolved { .. }) {
+                    latest = Some(seq);
+                    break;
+                }
+            }
+            let Some(seq) = latest else {
+                return Ok(None);
+            };
+            let mut found = BTreeMap::new();
+            replay_intent(conn, intent_id, seq, &BTreeSet::from([seq]), &mut found)?;
+            Ok(found.remove(&seq))
         })?)
     }
 
