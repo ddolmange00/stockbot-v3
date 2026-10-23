@@ -47,6 +47,8 @@
   let showCombined = $state(false);
   /** 서버의 표시용 합산(두 시장 계좌 모델에 같은 값이 실린다 — 국장 쪽을 읽는다). */
   const combined = $derived(desk.runtimeAccountKr.env?.data.combined ?? desk.runtimeAccountUs.env?.data.combined ?? null);
+  /** 보이는 동안 포트폴리오를 다시 읽는 주기. */
+  const PORTFOLIO_REFRESH_MS = 30_000;
   let env = $state.raw<RuntimePortfolioEnvelope | null>(null);
   let error = $state<FetchError | null>(null);
   let loading = $state(false);
@@ -162,6 +164,25 @@
     };
   });
 
+  /**
+   * 맨 위 장부 판독의 계좌 · 평가 — 아래 보유 · 주문 줄과 같은 답(요청해 읽은 포트폴리오)의 것을 먼저 쓴다. 계좌 주제는 다시 읽는 계기일 뿐:
+   * 2026-10-23 합계는 주제의 14:48 평가, 줄은 14:55 포트폴리오 답이라 보유 평가액 · 평가손익이 줄 합과 어긋났다. 포트폴리오 답이 아직 없거나
+   * 그 계좌가 비었으면 주제 값.
+   */
+  function sameBook<A, V>(account: A, valuation: V): { account: A; valuation: V } {
+    if (d?.account) return { account: d.account as A, valuation: d.valuation as V };
+    return { account, valuation };
+  }
+
+  // 평가는 러너가 틱마다 다시 게시하지만 계좌 주제의 스냅샷은 서버가 바쁘면 늦는다 — 보이는 동안 30초마다 포트폴리오를 다시 읽는다.
+  $effect(() => {
+    void market;
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible' && !loading) load();
+    }, PORTFOLIO_REFRESH_MS);
+    return () => clearInterval(timer);
+  });
+
   /** 금액 글자 — 원화는 원 단위, 미장은 소수 둘째 자리(글자만 — 값은 서버 그대로). */
   function amt(v: string, currency: string | null): string {
     const n = Number(v);
@@ -217,8 +238,9 @@
         {#snippet children(acc)}
           {@const src = sourceLine(acc.data.runtime_source)}
           {#if acc.data.account}
-            {@const a = acc.data.account}
-            {@const v = acc.data.valuation}
+            {@const b = sameBook(acc.data.account, acc.data.valuation)}
+            {@const a = b.account}
+            {@const v = b.valuation}
             {@const nav = v?.nav_after_close_fees ?? null}
             {@const ret = seedReturn(nav, a.opening)}
             {@const held = heldReturn(v?.unrealized_net ?? null, a.deployed)}
