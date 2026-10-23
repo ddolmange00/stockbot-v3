@@ -45,7 +45,8 @@ use crate::surface_http::envelope::SourceFile;
 use crate::surface_http::runtime::display::{self, Display};
 use crate::surface_http::runtime::read::{
     Candidate, Defect, DisplayFacts, NoTrade, POSITION_COLUMNS, Position, candidate_rows, decimal,
-    display_facts, no_trade_rows, position_rows, runner_floors, runner_zones, tape_links_naming,
+    display_facts, no_trade_rows, position_rows, runner_floors, runner_zones,
+    tape_link_ids_prefixed,
 };
 use crate::surface_http::runtime::{
     Answer, Refused, RuntimeConfig, candidate_row, no_trade_row, open_all, position_row,
@@ -613,15 +614,13 @@ pub(crate) fn read_detailed(
         .filter(|c| with_weakened && c.record.scenario.is_some())
     {
         let id = c.record.id.as_str();
-        let needle = format!("scenario-weakened:{id}@");
+        let prefix = format!("CANDIDATE_TRANSITION:scenario-weakened:{id}@");
         let mut instants: Vec<i64> = Vec::new();
         for (_, runtime, _) in &opened.deployments {
             let Some(conn) = runtime else { continue };
-            for link in tape_links_naming(conn, &needle).map_err(sql_refused)? {
-                if let Some(ns) = link
-                    .get("link_id")
-                    .and_then(Value::as_str)
-                    .and_then(|link_id| link_id.rsplit_once('@'))
+            for link_id in tape_link_ids_prefixed(conn, &prefix).map_err(sql_refused)? {
+                if let Some(ns) = link_id
+                    .rsplit_once('@')
                     .and_then(|(_, ns)| ns.parse::<i64>().ok())
                 {
                     instants.push(ns);

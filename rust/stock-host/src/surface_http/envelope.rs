@@ -280,7 +280,9 @@ fn measure(
                             items: sizes,
                         };
                         let bytes = cut.prefix_bytes(cut.items.len());
-                        lists.push(cut);
+                        if !(mark == 0 && KEPT_WHOLE.contains(&key.as_str())) {
+                            lists.push(cut);
+                        }
                         bytes
                     }
                     _ => measure(item, pointer, in_list, nested, lists),
@@ -292,6 +294,11 @@ fn measure(
         }
     }
 }
+
+/// Top-level lists [`fit`] never cuts: the account's open lots. On 2026-10-23 the KR
+/// `runtime/auto` model (848 waiting rows) was cut in proportion and served
+/// `positions` 7 → 3 — the desk's 진행 단계 said 보유 3 while six were held.
+const KEPT_WHOLE: [&str; 2] = ["positions", "holdings"];
 
 /// Lists smaller than this are left whole by [`fit`] while larger ones can still be cut.
 const FIT_MIN_LIST_BYTES: usize = 1024;
@@ -789,6 +796,24 @@ mod tests {
         // Nothing left to cut: it says so.
         let mut text = json!({"text": "x".repeat(100)});
         assert!(!fit(&mut text, 10));
+    }
+
+    /// 2026-10-23: the KR `runtime/auto` model's `positions` (7 lots, ~13 KB each) was cut to 3
+    /// beside 848 waiting rows — the desk said 보유 3. The account's lots stay whole; the other
+    /// lists take the cut.
+    #[test]
+    fn fit_keeps_the_open_lots_whole() {
+        let row = |n: usize, width: usize| json!({"n": n, "text": "x".repeat(width)});
+        let mut data = json!({
+            "positions": (0..7).map(|n| row(n, 13_000)).collect::<Vec<_>>(),
+            "waiting": (0..848).map(|n| row(n, 2_600)).collect::<Vec<_>>(),
+            "nested": {"positions": (0..7).map(|n| row(n, 13_000)).collect::<Vec<_>>()},
+        });
+        assert!(fit(&mut data, 1_000_000));
+        assert_eq!(data["positions"].as_array().unwrap().len(), 7);
+        assert!(data.get("positions_truncated").is_none());
+        assert_eq!(data["waiting_truncated"], true);
+        assert!(data["waiting"].as_array().unwrap().len() < 848);
     }
 
     /// 2026-10-22: one list far larger than the excess's share no longer takes the whole cut —

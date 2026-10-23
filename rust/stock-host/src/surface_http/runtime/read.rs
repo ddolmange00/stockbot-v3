@@ -1412,6 +1412,31 @@ pub fn tape_links_naming(conn: &Connection, needle: &str) -> Sql<Vec<Row>> {
     rows.collect()
 }
 
+/// Tape links whose id starts with `prefix`, every run — a range of the `(run_id, link_id)`
+/// primary key per run, never a table scan. [`tape_links_naming`]'s `instr()` read the whole
+/// table: on 2026-10-23 the plan's weakening read (`bot::read_detailed`) took 3–20 s a symbol,
+/// up to 840 s, against a 5.3 GB `runtime.sqlite` with a 9.5 GB WAL.
+pub fn tape_link_ids_prefixed(conn: &Connection, prefix: &str) -> Sql<Vec<String>> {
+    let runs: Vec<String> = conn
+        .prepare("SELECT run_id FROM decision_run")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Sql<_>>()?;
+    let mut upper = prefix.to_owned();
+    upper.push(char::MAX);
+    let mut stmt = conn.prepare(
+        "SELECT link_id FROM decision_tape_link WHERE run_id = ?1 AND link_id >= ?2 AND link_id < ?3",
+    )?;
+    let mut out = Vec::new();
+    for run in &runs {
+        for link in stmt.query_map(rusqlite::params![run, prefix, upper], |r| {
+            r.get::<_, String>(0)
+        })? {
+            out.push(link?);
+        }
+    }
+    Ok(out)
+}
+
 /// Links one decision-tree read carries at most, newest first (a bound, not
 /// a tuned figure): past it the newest are kept and the read says so.
 pub const TREE_CAP: usize = 300;

@@ -92,7 +92,13 @@ type FileSeen = (PathBuf, u64, Option<SystemTime>);
 type BookKey = (Vec<FileSeen>, Vec<FileSeen>, Vec<(i64, i64)>);
 
 /// A built book by the state directories it was built for, with what it was built from.
-type BookCache = Mutex<HashMap<Vec<PathBuf>, (BookKey, Arc<GateBook>)>>;
+type BookCache = Mutex<HashMap<Vec<PathBuf>, (BookKey, Arc<GateBook>, std::time::Instant)>>;
+
+/// A book younger than this is answered as it is, without reading its files or the runner's DB
+/// again: during a session the runner appends to its newest observation file every tick and opens
+/// candidates, so the key moved on nearly every call and each one decoded the whole file (42 MB on
+/// 2026-10-23) — the desk's warm-up, the quick view and the chart paid it every time.
+const BOOK_MIN_AGE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The gate rows of every observation file read, by path ([`gate_rows`]).
 fn file_cache() -> &'static Mutex<HashMap<PathBuf, HeldFile>> {
@@ -171,6 +177,15 @@ impl GateBook {
                 "러너 상태 폴더가 지정되지 않음 — 러너 관문 결과를 읽지 않음",
             ));
         }
+        let dirs = config.state_dirs.clone();
+        if let Some((_, book, built)) = book_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&dirs)
+            && built.elapsed() < BOOK_MIN_AGE
+        {
+            return Arc::clone(book);
+        }
         let opened = open_all(config);
         if !opened.instruments.configured() {
             return Arc::new(GateBook::blank(
@@ -210,8 +225,7 @@ impl GateBook {
         }
         let configs = config.shadow_configs.iter().cloned().map(seen).collect();
         let key: BookKey = (files, configs, windows);
-        let dirs = config.state_dirs.clone();
-        if let Some((held_key, book)) = book_cache()
+        if let Some((held_key, book, _)) = book_cache()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&dirs)
@@ -227,7 +241,7 @@ impl GateBook {
             book_cache()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(dirs, (key, Arc::clone(&book)));
+                .insert(dirs, (key, Arc::clone(&book), std::time::Instant::now()));
         }
         book
     }
