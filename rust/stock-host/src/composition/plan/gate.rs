@@ -288,6 +288,14 @@ impl Family for EntryCtx<'_> {
             "entry_ladder_story_weak" => truth(|c, _| {
                 read(c).map(|r| matches!(r.score, Some((ScoreRefusal::LadderStoryWeak, _))))
             }),
+            // FIX-1025 C2: a card grade the entry grades do not admit (g19c4), a graded package's
+            // draft with no score table (g19c5).
+            "entry_grade_not_admitted" => truth(|c, _| {
+                read(c).map(|r| matches!(r.score, Some((ScoreRefusal::GradeNotAdmitted, _))))
+            }),
+            "entry_grade_ungraded" => {
+                truth(|c, _| read(c).map(|r| matches!(r.score, Some((ScoreRefusal::Ungraded, _)))))
+            }
             "entry_rebuy_above_exit" => {
                 truth(|c, _| read(c).map(|r| rebuy_refusal(r.entry, r.input).is_some()))
             }
@@ -702,9 +710,11 @@ fn payload(code: &str, r: &Read<'_>) -> Option<Refusal> {
             .as_ref()
             .ok()
             .and_then(|usable| stop_refusal(entry, usable)),
-        "SCORE_COVERAGE_LOW" | "SCORE_BELOW_THRESHOLD" | "GATE_LADDER_STORY_WEAK" => {
-            r.score.map(|(_, refusal)| refusal.clone())
-        }
+        "SCORE_COVERAGE_LOW"
+        | "SCORE_BELOW_THRESHOLD"
+        | "GATE_LADDER_STORY_WEAK"
+        | "GATE_GRADE_NOT_ADMITTED"
+        | "GATE_GRADE_UNGRADED" => r.score.map(|(_, refusal)| refusal.clone()),
         "GATE_REBUY_ABOVE_EXIT" => rebuy_refusal(entry, input),
         "JUNK_ENTRY_BLOCKED" => junk_refusal(entry, input),
         "SAFETY_DENY" | "CAPITAL_DENY" | "LIQUIDITY_DENY" | "DATA_NOT_READY" => r.size.cloned(),
@@ -804,7 +814,8 @@ fn effect(
             })?,
         };
         // The marker the row releases it by, when it names one (`g19c1`/`g19c2`:
-        // WATCH_BELOW_THRESHOLD, `g19c3`: WATCH_STORY_WEAK).
+        // WATCH_BELOW_THRESHOLD, `g19c3`: WATCH_STORY_WEAK, `g19c4`/`g19c5`:
+        // WATCH_GRADE_NOT_ADMITTED).
         let marker = release_of(decision).map(str::to_owned);
         return Ok(Pass::Decided(Outcome::Refused(refusal, marker)));
     }
@@ -902,7 +913,12 @@ pub(super) fn decide<S: AsMut<super::Sized>>(
         }
         _ => None,
     };
-    let score = below_threshold(entry, card);
+    // FIX-1025 C2: a starter's grade is its sizing's (`size_starter`): the gate reads no
+    // starter's card, so it judges none (an absent card is no ungraded starter).
+    let score = match kind {
+        Kind::Starter { .. } => None,
+        _ => below_threshold(entry, card, &input.policy.entry_grades),
+    };
     let market = input.account.account.market();
     let starter = matches!(kind, Kind::Starter { .. });
     let pass = |size: Option<&Refusal>| -> Result<Passed, Defect> {

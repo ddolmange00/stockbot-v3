@@ -204,6 +204,7 @@ pub(super) fn subject(
             price_tf: ir.entry.price_timeframe(),
             // Only a setup rule's identity carries a setup context here.
             intraday_momentum: false,
+            score_tables: stock_strategy::playbook::score::ScoreTables::of(ir),
         }),
         score: None,
     }

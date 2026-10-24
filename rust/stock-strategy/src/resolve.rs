@@ -9,6 +9,7 @@
 //! Which keys are references:
 //! - `discovery.policy_ref` (the discovery rule), when declared.
 //! - `scenario.policy_refs[]` (scenario factories).
+//! - `scenario.score_policy_ref` (the playbook score tables, FIX-1025 C6), when declared.
 //! - `capital_policy.*_policy_ref` / `loss_definition_ref` /
 //!   `accumulation_plan_ref`, per the declared `kind` branch.
 //! - `position_policy` and `exit_policy`: top-level keys named `policy_ref` or
@@ -46,6 +47,10 @@ use crate::registry::policy::{
 /// ([`crate::registry::policy::check_discovery_fit`]) and expansion find its
 /// resolution under this key.
 pub(crate) const DISCOVERY_REF_PATH: &str = "discovery.policy_ref";
+
+/// Source field path of the score table reference (FIX-1025 C6): expansion pins it into
+/// `scenario.score_policy`, stage 6 holds it to the playbook factory.
+pub(crate) const SCORE_REF_PATH: &str = "scenario.score_policy_ref";
 
 /// One authoring reference site: where it is written, what it says, and the
 /// kind the site requires.
@@ -108,6 +113,14 @@ pub(crate) fn reference_sites(raw: &RawPackage) -> Vec<RefSite> {
                 expected: PolicyKind::Scenario,
             });
         }
+    }
+
+    if let Some(reference) = raw.scenario.score_policy_ref.as_ref() {
+        sites.push(RefSite {
+            path: SCORE_REF_PATH.to_owned(),
+            reference: reference.clone(),
+            expected: PolicyKind::Score,
+        });
     }
 
     match &raw.capital_policy {

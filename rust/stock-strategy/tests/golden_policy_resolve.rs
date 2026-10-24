@@ -579,6 +579,8 @@ fn the_builtin_library_declares_one_kind_and_tier_per_id() {
             // STR-27 (intended): the §4-1 invalidation model's four policies.
             ("INVALIDATION_HARD_STOP_V1", "LOSS_DEFINITION", "1.0.0", "A"),
             ("NAV_RISK_0P5PCT_V1", "RISK_BUDGET", "1.0.0", "A"),
+            // FIX-1025 C6: the versioned score table set.
+            ("PLAYBOOK_SCORE_V2", "SCORE", "1.0.0", "A"),
             // STR-31: the setup scenario factory.
             ("SETUP_SCENARIO_FACTORY_V1", "SCENARIO", "1.0.0", "A"),
             ("SETUP_SCENARIO_FACTORY_V2", "SCENARIO", "1.0.0", "A"),

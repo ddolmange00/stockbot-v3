@@ -98,6 +98,7 @@ pub const SCENARIO_KEYS: &[&str] = &[
     "invalidation",
     "policy_refs",
     "policy_version",
+    "score_policy_ref",
 ];
 pub const COORDINATES_KEYS: &[&str] = &["entry", "stop", "target", "wait_label", "expiry"];
 pub const INVALIDATION_KEYS: &[&str] = &["kind", "spec"];
@@ -263,6 +264,7 @@ fn scenario(table: &toml::Table) -> Result<RawScenario, CompileError> {
         invalidation,
         policy_refs,
         policy_version: require_string(table, SECTION, "policy_version")?,
+        score_policy_ref: optional_string(table, SECTION, "score_policy_ref")?,
     })
 }
 

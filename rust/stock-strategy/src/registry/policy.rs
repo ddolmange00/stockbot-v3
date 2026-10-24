@@ -171,6 +171,10 @@ pub enum PolicyKind {
     /// creates a candidate (`STRATEGY.md:139`). Implemented by a
     /// [`DiscoveryRule`].
     Discovery,
+    /// Playbook score tables (`scenario.score_policy_ref`, FIX-1025 C6): which versioned table
+    /// set a playbook package's cards are scored on (`crate::playbook::score::ScoreTables`). No
+    /// pin is the frozen `V1` set.
+    Score,
 }
 
 impl PolicyKind {
@@ -189,6 +193,7 @@ impl PolicyKind {
             Self::AccumulationPlan => "ACCUMULATION_PLAN",
             Self::Scenario => "SCENARIO",
             Self::Discovery => "DISCOVERY",
+            Self::Score => "SCORE",
         }
     }
 }
@@ -459,6 +464,14 @@ pub const SETUP_SCENARIO_FACTORY: &str = "SETUP_SCENARIO_FACTORY_V1";
 /// on evidence bands, stale and reach recorded. Pinned by a setup rule's
 /// package as V1 is, and by the intraday momentum package (`PB-MOM`).
 pub const SETUP_SCENARIO_FACTORY_V2: &str = "SETUP_SCENARIO_FACTORY_V2";
+
+/// The per-setup score tables (FIX-1025 C6(a), 정민님 2026-10-25 "등급은 그 셋업이 중요하게 보는
+/// 지표 + 종목 자체 등급"): a playbook package that pins it (`scenario.score_policy_ref`) scores its
+/// cards on `crate::playbook::score::ScoreTables::V2` — each setup's key indicators at equal
+/// weights, a PB-EVT table, the stock's own grade as `S`. Pinned only beside
+/// [`SETUP_SCENARIO_FACTORY_V2`] ([`check_discovery_fit`]); a package without the key scores on
+/// the frozen `V1` tables, its fingerprint unchanged.
+pub const PLAYBOOK_SCORE_V2: &str = "PLAYBOOK_SCORE_V2";
 
 /// The risk budget by setup type (FLOW-1018 §1-4): a `SWING_PM_V6` package's profile ladder's
 /// planned loss is its T-III base (`policy_params`, "SWING_PM_V6").
@@ -943,6 +956,31 @@ impl DiscoveryRule {
     }
 }
 
+/// FIX-1025 C6: a score table set (`scenario.score_policy_ref`) is read by the playbook
+/// factory's cards alone — a package pinning one pins `SETUP_SCENARIO_FACTORY_V2` as its one
+/// scenario factory, whatever its discovery rule (or none).
+fn check_score_fit(package: &ResolvedPackage) -> Result<(), CompileError> {
+    let Some(score) = package.policies.get(crate::resolve::SCORE_REF_PATH) else {
+        return Ok(());
+    };
+    let factories: Vec<&PolicyRef> = package
+        .policies
+        .iter()
+        .filter(|(path, _)| path.starts_with("scenario.policy_refs["))
+        .map(|(_, spec)| &spec.reference)
+        .collect();
+    if factories.len() == 1 && factories[0].id == SETUP_SCENARIO_FACTORY_V2 {
+        return Ok(());
+    }
+    let pinned: Vec<String> = factories.iter().map(|factory| factory.pin()).collect();
+    Err(CompileError::PolicyIncompatible {
+        position: score.reference.pin(),
+        axis: crate::resolve::SCORE_REF_PATH.to_owned(),
+        expected: SETUP_SCENARIO_FACTORY_V2.to_owned(),
+        actual: pinned.join(", "),
+    })
+}
+
 /// `SEMANTIC_INVARIANTS` (stage 6): a package's own declarations against the
 /// discovery rule its `discovery.policy_ref` pins.
 ///
@@ -958,12 +996,14 @@ impl DiscoveryRule {
 /// | [`CompileError::PolicyIncompatible`], axis `entry.trigger_tf` | a setup rule with a T1 pair, and an `entry.trigger_tf` other than `M1` ([`DiscoveryRule::required_trigger_tf`]): the opening range is read on M1 bars. An undeclared trigger timeframe is `EXPAND_DEFAULTS`'s refusal |
 /// | [`CompileError::PolicyIncompatible`], axis `entry.eligible_families` | a setup rule, and a declared Family gate: Family v0 classifies only the breakout rule's detections, so the gate could never pass |
 /// | [`CompileError::PolicyIncompatible`], axis `scenario.policy_refs` | a setup rule whose package pins any scenario factory but exactly [`SETUP_SCENARIO_FACTORY`] (no other factory reads a setup pair), or the breakout rule beside [`SETUP_SCENARIO_FACTORY`] (its candidates carry no setup pair) |
+/// | [`CompileError::PolicyIncompatible`], axis `scenario.score_policy_ref` | a score table pin ([`PLAYBOOK_SCORE_V2`]) beside a factory other than [`SETUP_SCENARIO_FACTORY_V2`]: only a playbook package has cards to score |
 ///
 /// The detection bars and, for a setup rule, [`SETUPS_CAPABILITY`] are
 /// `required[]` declarations through the registered policy's
 /// `required_capabilities`, which `CAPABILITY_CHECK` enforces before this stage
 /// runs.
 pub fn check_discovery_fit(package: &ResolvedPackage) -> Result<(), CompileError> {
+    check_score_fit(package)?;
     let raw = &package.raw;
     let Some(authored) = raw.discovery.policy_ref.as_deref() else {
         return Ok(());
@@ -1330,7 +1370,8 @@ fn swing_pm_v5_defaults() -> Vec<(&'static str, toml::Value)> {
         // 첫 적용 C3 (정민님 "첫 적용은 C3"), 국장만(리드 결정 7).
         ("ladder_profile_pairs", texts(&["C3_SMA50_FIRST_TOUCH:T4"])),
         ("ladder_profile_markets", texts(&["KR"])),
-        // 정민님 "-15프로쯤에 물량 두배로 2차매수" → 금액 1:2:2.
+        // 정민님 "-15프로쯤에 물량 두배로 2차매수" → 금액 1:2:2 (the V5 default, frozen: the
+        // planner sizes 2:1:1 whatever is declared — host `PROFILE_LADDER_WEIGHTS`, 2026-10-25).
         (
             "ladder_profile_amount_weights",
             toml::Value::Array(vec![integer(1), integer(2), integer(2)]),
@@ -1490,6 +1531,12 @@ fn builtin_specs() -> Vec<PolicySpec> {
         //   tier A.
         leaf(SETUP_SCENARIO_FACTORY, PolicyKind::Scenario, Tier::A),
         leaf(SETUP_SCENARIO_FACTORY_V2, PolicyKind::Scenario, Tier::A),
+        // Per-setup score tables (FIX-1025 C6(a), lead decision D8): each setup's key indicators
+        // at equal weights [U], a PB-EVT table, C = w·S + (1 − w)·P with S the stock's own grade.
+        //   canon:  plan/FIX-1025.md §2 D8, §3 C6
+        //   rust:   stock_strategy::playbook::score (ScoreTables::V2), playbook::story (Stock)
+        //   tier A: the tables and the scorer are built in this program.
+        leaf(PLAYBOOK_SCORE_V2, PolicyKind::Score, Tier::A),
         // Risk budget: 0.5 % of NAV per position before grade multipliers.
         //   canon:  STRATEGY.md:230 (per-name risk 1R = 0.5 % NAV)
         //   python: stockbot/shared/quant/risk_sizer.py:122 risk_per_trade_pct = 0.5

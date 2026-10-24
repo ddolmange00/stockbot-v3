@@ -397,3 +397,50 @@ fn the_news_item_is_the_tone_of_the_last_three_days() {
         (None, Some("NEWS_TONE_RULE_OTHER".to_owned()))
     );
 }
+
+/// FIX-1025 C6(a): the stock's own story (the V2 tables' `S`) — earnings growth and quality, the
+/// surprise, the smart money, the catalyst and the adverse filings, four at equal weight — summing
+/// to 10⁶, never a candidate context, its `w` the caller's (the playbook table's column).
+#[test]
+fn the_stock_story_carries_its_tables_w() {
+    use stock_strategy::playbook::story::{STORY_RULE_V2, stock_story};
+    assert_eq!(STORY_RULE_V2, "story.2026-10-25.4");
+    let table = StoryContext::Stock.table();
+    let sum: u32 = table.iter().map(|row| row.weight_ppm).sum();
+    assert_eq!(sum, PPM);
+    let weight = |id: &str| {
+        table
+            .iter()
+            .find(|row| row.id == id)
+            .map(|row| row.weight_ppm)
+    };
+    assert_eq!(
+        weight(EARN_GROWTH).zip(weight(QUALITY)).map(|(a, b)| a + b),
+        Some(250_000)
+    );
+    assert_eq!(weight(EARN_SURPRISE), Some(250_000));
+    assert_eq!(
+        weight(SMART_MONEY_UD)
+            .zip(weight(SMART_MONEY_NET))
+            .map(|(a, b)| a + b),
+        Some(250_000)
+    );
+    assert_eq!(
+        weight(CATALYST_FILING)
+            .zip(weight(ADVERSE_CLEAR))
+            .map(|(a, b)| a + b),
+        Some(250_000)
+    );
+    assert!(table.iter().all(|row| ITEMS.contains(&row.id)));
+    assert!(!StoryContext::ALL.contains(&StoryContext::Stock));
+    assert_eq!(StoryContext::Stock.code(), "STOCK");
+
+    let card = stock_story(450_000, &[], &[]);
+    assert_eq!(card.rule, STORY_RULE_V2);
+    assert_eq!(card.context, StoryContext::Stock);
+    assert_eq!(card.w_ppm, 450_000);
+    // C = ⌊(0.45 × 1 + 0.55 × 0) × 10⁶⌋ — the card's own w.
+    assert_eq!(card.combine(PPM, 0), 450_000);
+    // A V1 context card weighs at its context's w, as before.
+    assert_eq!(story(StoryContext::Pullback, &[], &[]).w_ppm, 300_000);
+}

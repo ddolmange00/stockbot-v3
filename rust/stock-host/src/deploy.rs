@@ -575,8 +575,12 @@ pub struct RunnerDecl {
     /// only when named.
     #[serde(default)]
     pub gate_preview_every_s: Option<i64>,
-    /// The planning pass's selection (`shadow_config.rs`, "The planning pass"): absent = A and
-    /// B, 5 planned and 3 resting per sector; written into the shadow config only when named.
+    /// The grades every entry is admitted at (`shadow_config.rs`, "The planning pass"; FIX-1025
+    /// C1): absent = A and B; written into the shadow config only when named.
+    #[serde(default)]
+    pub entry_grades: Option<Vec<String>>,
+    /// The planning pass's selection (`shadow_config.rs`, "The planning pass"): absent = 5
+    /// planned and 3 resting per sector; written into the shadow config only when named.
     #[serde(default)]
     pub resting: Option<crate::shadow_config::RestingDecl>,
 }
@@ -2297,7 +2301,11 @@ fn shadow_config(
     if let Some(every) = operator.runner.gate_preview_every_s {
         document["runner"]["gate_preview_every_s"] = json!(every);
     }
-    // Likewise the planning pass's selection (`shadow_config.rs`, "The planning pass").
+    // Likewise the entry grades and the planning pass's selection (`shadow_config.rs`, "The
+    // planning pass").
+    if let Some(grades) = &operator.runner.entry_grades {
+        document["runner"]["entry_grades"] = json!(grades);
+    }
     if let Some(resting) = &operator.runner.resting {
         document["runner"]["resting"] = json!(resting);
     }

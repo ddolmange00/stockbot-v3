@@ -38,6 +38,17 @@
 //! filings 0.15, the theme's lead 0.15, the institutions' and foreigners' accumulation 0.10 + 0.10,
 //! the news' tone 0.15 [U] — never the candidate's context (a pullback context weighs no filing
 //! and no news: its grade would read a different stock). Its coverage rule is the story's.
+//!
+//! # The stock's own story under the V2 tables ([`StoryContext::Stock`], [`stock_story`])
+//!
+//! FIX-1025 C6(a) (정민님 2026-10-25 "등급은 그 셋업이 중요하게 보는 지표 + 종목 자체 등급"): a package
+//! scored on `super::score::ScoreTables::V2` reads `S` from the stock's own items — the same for
+//! every setup, the story axes the owner named and nothing else: earnings growth and quality,
+//! the surprise, the smart money (the up/down volume and the large holders' net buying), the
+//! catalyst and the adverse filings — four at equal weight [U], each one's weight split equally
+//! over its items. Its `w` is the playbook table's column (`super::score::TableV2::w_story_ppm`),
+//! carried on the card ([`StoryCard::w_ppm`]). Rule [`STORY_RULE_V2`]; the V1 contexts are frozen
+//! at [`STORY_RULE`].
 
 use stock_domain::market::MarketId;
 
@@ -47,6 +58,9 @@ use crate::policy_params::PPM;
 
 /// Rule version of this module (bump on any change of an item, anchor, weight or context).
 pub const STORY_RULE: &str = "story.2026-10-18.3";
+
+/// Rule version of the stock's own story ([`StoryContext::Stock`], the V2 table set's `S`).
+pub const STORY_RULE_V2: &str = "story.2026-10-25.4";
 
 /// The story is in force from this coverage (FLOW §1-3: under half, `C = P`, recorded
 /// `STORY_COVERAGE_LOW`).
@@ -182,6 +196,19 @@ const EVENT: [Indicator; 6] = [
     net(75_000),
 ];
 
+/// The stock's own story under the V2 tables (module doc, "The stock's own story"): earnings
+/// growth and quality 0.25 · the surprise 0.25 · the smart money 0.25 · the catalyst and the
+/// adverse filings 0.25 [U].
+const STOCK: [Indicator; 7] = [
+    earn_growth(125_000),
+    quality(125_000),
+    earn_surprise(250_000),
+    ud(125_000),
+    net(125_000),
+    catalyst(125_000),
+    adverse(125_000),
+];
+
 /// The stock grade's own table (module doc, G2 strategy audit M5): the same for every setup.
 const GRADE: [Indicator; 7] = [
     earn_growth(200_000),
@@ -207,6 +234,9 @@ pub enum StoryContext {
     /// The stock grade's own table ([`grade_story`]; G2 strategy audit M5) — never a
     /// candidate's context ([`StoryContext::of`] does not answer it), never combined.
     Grade,
+    /// The stock's own story under the V2 tables ([`stock_story`], FIX-1025 C6(a)) — every
+    /// setup's `S`, combined at the playbook table's `w`.
+    Stock,
 }
 
 impl StoryContext {
@@ -238,18 +268,20 @@ impl StoryContext {
             StoryContext::Reversal => "REVERSAL",
             StoryContext::Event => "EVENT",
             StoryContext::Grade => "GRADE",
+            StoryContext::Stock => "STOCK",
         }
     }
 
-    /// The story's weight `w` in `C = w·S + (1 − w)·P`, ppm [U].
+    /// The story's weight `w` in `C = w·S + (1 − w)·P`, ppm [U] (V1).
     pub const fn w_story_ppm(self) -> u32 {
         match self {
             StoryContext::Breakout => 350_000,
             StoryContext::Pullback => 300_000,
             StoryContext::Reversal => 450_000,
             StoryContext::Event => 500_000,
-            // The grade's table weighs no candidate.
-            StoryContext::Grade => 0,
+            // The grade's table weighs no candidate; the stock's own story is weighed at its
+            // playbook table's `w` (`StoryCard::w_ppm`), not the context's.
+            StoryContext::Grade | StoryContext::Stock => 0,
         }
     }
 
@@ -261,6 +293,7 @@ impl StoryContext {
             StoryContext::Reversal => &REVERSAL,
             StoryContext::Event => &EVENT,
             StoryContext::Grade => &GRADE,
+            StoryContext::Stock => &STOCK,
         }
     }
 }
@@ -268,10 +301,13 @@ impl StoryContext {
 /// A candidate's story score, with every item behind it (the decision row records all of it).
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoryCard {
-    /// [`STORY_RULE`] that produced it.
+    /// [`STORY_RULE`] (or [`STORY_RULE_V2`] for the stock's own story) that produced it.
     pub rule: &'static str,
     /// The context it was weighed in.
     pub context: StoryContext,
+    /// Its weight `w` in `C` when combined, ppm: the context's ([`StoryContext::w_story_ppm`]),
+    /// or the V2 playbook table's for the stock's own story.
+    pub w_ppm: u32,
     /// One reading per item of the context, in table order.
     pub per_item: Vec<IndicatorReading>,
     /// `⌊Σ w·f / Σ w⌋` over the known items, ppm; `None` when none is known.
@@ -296,10 +332,10 @@ impl StoryCard {
             .any(|reading| reading.id == item && reading.f_ppm.is_some())
     }
 
-    /// `C = ⌊(w·S + (10⁶ − w)·P) / 10⁶⌋`, ppm, `w` the context's story weight — never over 10⁶
-    /// (both scores are).
+    /// `C = ⌊(w·S + (10⁶ − w)·P) / 10⁶⌋`, ppm, `w` the card's story weight ([`StoryCard::w_ppm`])
+    /// — never over 10⁶ (both scores are).
     pub fn combine(&self, story_ppm: u32, playbook_ppm: u32) -> u32 {
-        let w = u64::from(self.context.w_story_ppm().min(PPM));
+        let w = u64::from(self.w_ppm.min(PPM));
         let sum = w * u64::from(story_ppm.min(PPM))
             + (u64::from(PPM) - w) * u64::from(playbook_ppm.min(PPM));
         u32::try_from(sum / u64::from(PPM)).unwrap_or(PPM)
@@ -321,6 +357,7 @@ pub fn story(
     StoryCard {
         rule: STORY_RULE,
         context,
+        w_ppm: context.w_story_ppm(),
         per_item: per_indicator,
         score_ppm,
         score: score_ppm.map(ppm_fraction),
@@ -335,6 +372,21 @@ pub fn grade_story(
     states: &[(&str, &'static str, u32)],
 ) -> StoryCard {
     story(StoryContext::Grade, inputs, states)
+}
+
+/// The stock's own story card under the V2 tables (module doc, "The stock's own story"):
+/// [`StoryContext::Stock`]'s items on `inputs` and `states`, weighed in `C` at `w_ppm` (the
+/// playbook table's column), rule [`STORY_RULE_V2`].
+pub fn stock_story(
+    w_ppm: u32,
+    inputs: &[(&str, Option<f64>)],
+    states: &[(&str, &'static str, u32)],
+) -> StoryCard {
+    StoryCard {
+        rule: STORY_RULE_V2,
+        w_ppm,
+        ..story(StoryContext::Stock, inputs, states)
+    }
 }
 
 /// One run's story items ([`readings`]): `(id, raw)` inputs, `(id, code, f_ppm)` states, and each

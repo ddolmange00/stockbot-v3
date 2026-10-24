@@ -21,8 +21,9 @@
 //!
 //! The market's open candidates waiting for or at their entry (`WATCH`, `ARMED`, `TRIGGERED`,
 //! `ORDER_PENDING` — a filled one frees its seat), not parked below the grade floor, whose list
-//! grade is one [`RestingPolicy::grades`] names (A and B by default; the list preview's grade, the
-//! desk's), whose card's playbook rests, ranked by the standing order (`plan::standing_order`:
+//! grade is one [`RestingPolicy::entry_grades`] admits (the deploy's `runner.entry_grades`, A and B
+//! by default — the one set every entry is admitted at, `plan::EntryGrades`; the list preview's
+//! grade, the desk's), whose card's playbook rests, ranked by the standing order (`plan::standing_order`:
 //! grade, the sector composite, the score — the one the standing capital rank orders by), are
 //! taken sector by sector (an unclassified name is one `UNCLASSIFIED` bucket under the same caps):
 //! the best [`RestingPolicy::plan_per_sector`] keep a planned scenario, and of those the best
@@ -53,16 +54,20 @@ use stock_domain::entry::EntryState;
 use stock_domain::market::MarketId;
 use stock_domain::time::Pit4;
 
-use super::super::plan::{ENTRY_CLOSE_LEAD_NS, EntryKind, RESTING_DRAFT, standing_order};
+use super::super::plan::{
+    ENTRY_CLOSE_LEAD_NS, EntryGrades, EntryKind, RESTING_DRAFT, standing_order,
+};
 use super::super::scan::EntryIntentDraft;
 use super::{AccountRead, Runner, TickReport, local_date};
 
-/// The planning pass's settings (module doc, "Which"): the deploy's `runner.resting`
-/// (`shadow_config.rs`), one setting to widen without a rebuild.
+/// The planning pass's settings (module doc, "Which"): the deploy's `runner.entry_grades` and
+/// `runner.resting` (`shadow_config.rs`), one setting each to widen without a rebuild.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RestingPolicy {
-    /// The list grades the pass places, `A` … `D`.
-    pub grades: BTreeSet<String>,
+    /// The grades every entry is admitted at (FIX-1025 C1): the list grades the pass places, the
+    /// planner's gate (`Runner::set_resting_policy` hands them to every account's
+    /// `PlanPolicy::entry_grades`) and the runner's grade floor.
+    pub entry_grades: EntryGrades,
     /// Per sector, the best-ranked candidates that keep a planned scenario.
     pub plan_per_sector: usize,
     /// Per sector, the best-ranked of those that rest a limit.
@@ -73,8 +78,6 @@ pub struct RestingPolicy {
     pub release_unseated: bool,
 }
 
-/// The grades the pass places by default (정민님 2026-10-21: A and B).
-pub const RESTING_GRADES: [&str; 2] = ["A", "B"];
 /// The candidates per sector that keep a planned scenario by default.
 pub const PLAN_PER_SECTOR: usize = 5;
 /// The candidates per sector that rest a limit by default.
@@ -83,7 +86,7 @@ pub const RESTING_PER_SECTOR: usize = 3;
 impl Default for RestingPolicy {
     fn default() -> RestingPolicy {
         RestingPolicy {
-            grades: RESTING_GRADES.iter().map(|grade| (*grade).to_owned()).collect(),
+            entry_grades: EntryGrades::default(),
             plan_per_sector: PLAN_PER_SECTOR,
             resting_per_sector: RESTING_PER_SECTOR,
             release_unseated: true,
@@ -92,8 +95,9 @@ impl Default for RestingPolicy {
 }
 
 impl RestingPolicy {
-    /// A policy of `grades` (each `A`, `B`, `C` or `D`, at least one) with `resting_per_sector`
-    /// resting limits among `plan_per_sector` planned scenarios per sector.
+    /// A policy of entry `grades` (each `A`, `B`, `C` or `D`, at least one — [`EntryGrades::new`])
+    /// with `resting_per_sector` resting limits among `plan_per_sector` planned scenarios per
+    /// sector.
     ///
     /// # Errors
     ///
@@ -103,16 +107,7 @@ impl RestingPolicy {
         plan_per_sector: usize,
         resting_per_sector: usize,
     ) -> Result<RestingPolicy, String> {
-        let grades: BTreeSet<String> = grades.into_iter().collect();
-        if grades.is_empty() {
-            return Err("runner.resting.grades names no grade".to_owned());
-        }
-        if let Some(grade) = grades
-            .iter()
-            .find(|grade| !matches!(grade.as_str(), "A" | "B" | "C" | "D"))
-        {
-            return Err(format!("runner.resting.grades: {grade} is no grade (A-D)"));
-        }
+        let entry_grades = EntryGrades::new(grades)?;
         if resting_per_sector > plan_per_sector {
             return Err(format!(
                 "runner.resting: {resting_per_sector} resting per sector over {plan_per_sector} \
@@ -120,7 +115,7 @@ impl RestingPolicy {
             ));
         }
         Ok(RestingPolicy {
-            grades,
+            entry_grades,
             plan_per_sector,
             resting_per_sector,
             release_unseated: true,
@@ -184,7 +179,7 @@ pub(super) fn eligible(
     playbook: Option<stock_strategy::playbook::Playbook>,
     policy: &RestingPolicy,
 ) -> bool {
-    grade.is_some_and(|grade| policy.grades.contains(grade))
+    grade.is_some_and(|grade| policy.entry_grades.admits_code(grade))
         && playbook
             .and_then(EntryKind::of_playbook)
             .is_some_and(|kind| kind == EntryKind::Resting)

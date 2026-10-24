@@ -10,13 +10,15 @@
 //! * the table is the regime bucket's, the base table without one;
 //! * the readings are the host's (`ScoreInputs`: the runner's and the draft's own).
 //!
-//! `score_table` says whether the playbook has a table at all (PB-EVT has none — the base risk);
+//! The tables are the package's pinned set (`SetupContext::score_tables`, FIX-1025 C6: V1 when it
+//! pins none). `score_table` says whether the playbook has a table at all (PB-EVT has none under
+//! V1 — the base risk);
 //! `score_known` / `score_enters` / `score_ppm` / `score_coverage_ppm` read the card
 //! (`ScoreCard::scored`, `enters`, `score_ppm`, `coverage_ppm`). The card is the explanation's.
 
 use stock_domain::numeric::Fixed;
 use stock_strategy::playbook::Playbook;
-use stock_strategy::playbook::score::{ScoreCard, score_combined, table};
+use stock_strategy::playbook::score::{ScoreCard, ScoreTables, score_combined_in};
 
 use super::{Cell, Ctx, Value, missing, undefined};
 use crate::anchors::Subject;
@@ -47,8 +49,18 @@ pub(crate) fn card(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Carded {
     carded
 }
 
+/// The table set subject `i`'s package pins (none = V1).
+fn tables(subject: &Subject) -> ScoreTables {
+    subject
+        .setup
+        .map(|setup| setup.score_tables)
+        .unwrap_or_default()
+}
+
 fn card_now(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Carded {
-    let Some(playbook) = playbook(ctx, i, subject).filter(|p| table(*p).is_some()) else {
+    let tables = tables(subject);
+    let Some(playbook) = playbook(ctx, i, subject).filter(|p| tables.table(*p, None).is_some())
+    else {
         return Ok(None);
     };
     let inputs = subject.score.as_ref().ok_or_else(|| missing("score"))?;
@@ -64,7 +76,8 @@ fn card_now(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Carded {
         .collect();
     // FLOW-1018 §1-3: `C` — the story of the playbook's context beside `P`.
     let story = &inputs.story;
-    Ok(score_combined(
+    Ok(score_combined_in(
+        tables,
         playbook,
         inputs.regime.ok(),
         (&readings, &states),
@@ -96,7 +109,10 @@ fn ppm(value: u32, feature: &str) -> Cell {
 /// `score_table` (module doc).
 pub(super) fn score_table(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Cell {
     let playbook = playbook(ctx, i, subject);
-    Ok(Value::Bool(playbook.is_some_and(|p| table(p).is_some())))
+    let tables = tables(subject);
+    Ok(Value::Bool(
+        playbook.is_some_and(|p| tables.table(p, None).is_some()),
+    ))
 }
 
 /// `score_known` (module doc).
@@ -169,6 +185,7 @@ mod tests {
             anchor_observed_ns: None,
             intraday_momentum: false,
             price_tf: Timeframe::M1,
+            score_tables: stock_strategy::playbook::score::ScoreTables::V1,
         });
         subject.score = score;
         subject

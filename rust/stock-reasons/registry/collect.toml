@@ -373,6 +373,15 @@ args = { detail = "text?" }
 legacy = true
 
 [[reason]]
+code = "OPEN_AUCTION_ROW"
+ko = "장 시작 동시호가 예상체결가 행 쓰기 오류"
+kind = "fault"
+severity = "warn"
+measure = ["ops_alert"]
+args = { detail = "text?" }
+name_exempt = "수집 행 쓰기 오류 철자(StreamError::OpenAuctionRow, 5f8142f67) — 형제 VI_ROW · RANK_ROW · SECTOR_INDEX_ROW 와 같은 이름 규칙"
+
+[[reason]]
 code = "RANK_ROW"
 ko = "순위 행 쓰기 오류"
 kind = "fault"

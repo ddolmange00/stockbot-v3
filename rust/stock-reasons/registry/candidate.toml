@@ -25,6 +25,16 @@ measure = ["entry_funnel"]
 args = { marker = "text?" }
 
 [[reason]]
+code = "WATCH_GRADE_NOT_ADMITTED"
+same_as = "gate:WATCH_GRADE_NOT_ADMITTED"
+name_exempt = "관찰 목록 표지 — WATCH_BELOW_THRESHOLD 의 형제 철자(후보의 why_not 접두로 읽힘, 두 소유가 같은 코드)"
+ko = "진입 등급(기본 A·B) 밖이거나 등급을 매길 점수표가 없음 — 진입하지 않고 관찰 목록에 남아 다음 트리거에 다시 판정"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+args = { marker = "text?" }
+
+[[reason]]
 code = "PACKAGE_NOT_READY"
 ko = "패키지가 거부한 뷰 — 이 후보를 판단하지 못함, 복구 뒤 첫 행을 다시 씀"
 detail = "미진입 사유가 아니다. 어떤 행도 이 표지를 싣지 않는다"

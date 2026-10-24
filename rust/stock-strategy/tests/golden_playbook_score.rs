@@ -9,7 +9,8 @@ use std::cmp::Ordering;
 use stock_strategy::playbook::Playbook;
 use stock_strategy::playbook::score::{
     self, BRK, BRK_PB, COVERAGE_CAP_PPM, Grade, IndicatorStatus, MOM, Norm, PULL, REV,
-    RegimeBucket, SCORE_RULE, ScoreCard, all_tables, allocation_order, group_of, table, table_in,
+    RegimeBucket, SCORE_RULE, SCORE_RULE_V2, ScoreCard, ScoreTables, all_tables, all_tables_v2,
+    allocation_order, group_of, table, table_in, table_v2,
 };
 
 const PPM: u32 = 1_000_000;
@@ -825,4 +826,162 @@ fn record_rows_are_never_scored() {
     assert!(with.unrecognized.is_empty(), "{:?}", with.unrecognized);
     assert_eq!(score::record_scale("short_volume_ratio"), Some(6));
     assert_eq!(score::record_scale("trend_d1_hh_hl"), None);
+}
+
+/// FIX-1025 C6(a): every V2 table — one per playbook, PB-EVT's included — sums to exactly 10⁶,
+/// its groups (the setup's key indicators) at equal weight (10⁶ ÷ the groups, one ppm of
+/// remainder at most), every row weighted, ids unique, each id in the one group it has under V1,
+/// and its story weight `w` a share under 1.
+#[test]
+fn every_v2_table_sums_to_one_at_equal_group_weights() {
+    assert_eq!(SCORE_RULE_V2, "playbook_score.2026-10-25.10");
+    let tables = all_tables_v2();
+    assert_eq!(tables.len(), Playbook::ALL.len());
+    for (playbook, table) in tables {
+        let at = playbook.code();
+        let sum: u32 = table.rows.iter().map(|row| row.weight_ppm).sum();
+        assert_eq!(sum, PPM, "{at}");
+        assert!(table.rows.iter().all(|row| row.weight_ppm > 0), "{at}");
+        for (i, a) in table.rows.iter().enumerate() {
+            assert!(
+                table.rows[i + 1..].iter().all(|b| b.id != a.id),
+                "{at} {}",
+                a.id
+            );
+            assert_eq!(group_of(a.id), Some(a.group), "{at} {}", a.id);
+        }
+        let groups = group_weights(table.rows);
+        let most = groups
+            .iter()
+            .map(|(_, weight)| *weight)
+            .max()
+            .expect("a group");
+        let least = groups
+            .iter()
+            .map(|(_, weight)| *weight)
+            .min()
+            .expect("a group");
+        assert!(most - least <= 1, "{at}: {groups:?}");
+        assert!(table.w_story_ppm > 0 && table.w_story_ppm < PPM, "{at}");
+    }
+    // PB-RET reads PB-BRK-PB's table, as under V1; PB-EVT has one: the catalyst's freshness, the
+    // day's volume surge and the gap held.
+    assert!(std::ptr::eq(
+        table_v2(Playbook::Ret),
+        table_v2(Playbook::BrkPb)
+    ));
+    let evt: Vec<&str> = table_v2(Playbook::Evt)
+        .rows
+        .iter()
+        .map(|row| row.id)
+        .collect();
+    assert_eq!(evt, ["catalyst_today", "rvol_tod", "vwap_position_sigma"]);
+}
+
+/// FIX-1025 C6(b): the table set follows the package's pin — none is the frozen V1 (its rules,
+/// its regime tables, no PB-EVT table), V2 one table per playbook for every regime.
+#[test]
+fn the_table_set_follows_its_pin() {
+    assert_eq!(ScoreTables::default(), ScoreTables::V1);
+    assert_eq!(ScoreTables::of_pin(None), ScoreTables::V1);
+    assert_eq!(ScoreTables::of_rule(SCORE_RULE), ScoreTables::V1);
+    assert_eq!(ScoreTables::of_rule(SCORE_RULE_V2), ScoreTables::V2);
+    assert_eq!(ScoreTables::V1.rule(), SCORE_RULE);
+    assert_eq!(ScoreTables::V2.rule(), SCORE_RULE_V2);
+    assert_eq!(
+        ScoreTables::V1.story_rule(),
+        stock_strategy::playbook::story::STORY_RULE
+    );
+    assert_eq!(
+        ScoreTables::V2.story_rule(),
+        stock_strategy::playbook::story::STORY_RULE_V2
+    );
+    assert!(ScoreTables::V1.table(Playbook::Evt, None).is_none());
+    for playbook in Playbook::ALL {
+        for bucket in [None, Some(RegimeBucket::Range)] {
+            assert_eq!(
+                ScoreTables::V1.table(playbook, bucket),
+                table_in(playbook, bucket)
+            );
+            assert_eq!(
+                ScoreTables::V2.table(playbook, bucket),
+                Some(table_v2(playbook).rows)
+            );
+        }
+    }
+}
+
+/// FIX-1025 C6(a): a V2 card reads the stock's own story at its table's `w` — PB-PULL (`w` 0.30)
+/// with `S = 0` in force reads `C = 0.7 × P`; PB-EVT (`w` 0.50) is scored at all, `C = 0.5 × P`.
+/// The V1 card of the same readings is the unversioned call's.
+#[test]
+fn a_v2_card_reads_the_stock_story_at_its_table_w() {
+    use stock_strategy::playbook::story::{
+        ADVERSE_CLEAR, EARN_GROWTH, QUALITY, SMART_MONEY_UD, STORY_RULE_V2, StoryContext,
+    };
+    // Four of the stock's seven items known at f = 0: coverage 0.5, in force, `S = 0`.
+    let story: Vec<(&str, &'static str, u32)> = vec![
+        (EARN_GROWTH, "TEST", 0),
+        (QUALITY, "TEST", 0),
+        (ADVERSE_CLEAR, "TEST", 0),
+        (SMART_MONEY_UD, "TEST", 0),
+    ];
+    let pull: Vec<(&str, &'static str, u32)> = vec![("trend_d1_hh_hl", "TEST", 800_000)];
+    let v2 = score::score_combined_in(
+        ScoreTables::V2,
+        Playbook::Pull,
+        Some(RegimeBucket::Range),
+        (&[], &pull),
+        (&[], &story),
+    )
+    .expect("a V2 table");
+    assert_eq!(v2.rule, SCORE_RULE_V2);
+    let s = v2.story.as_ref().expect("the story beside it");
+    assert_eq!(s.rule, STORY_RULE_V2);
+    assert_eq!(s.context, StoryContext::Stock);
+    assert_eq!(s.w_ppm, 300_000);
+    assert_eq!(s.coverage_ppm, 500_000);
+    assert!(s.in_force());
+    assert_eq!(v2.playbook_score_ppm, Some(800_000));
+    assert_eq!(v2.score_ppm, Some(560_000));
+    assert_eq!(
+        v2.grade_story.as_ref().expect("the grade card").context,
+        StoryContext::Grade
+    );
+
+    let evt: Vec<(&str, &'static str, u32)> = vec![("catalyst_today", "TEST", 1_000_000)];
+    assert!(
+        score::score_combined_in(
+            ScoreTables::V1,
+            Playbook::Evt,
+            None,
+            (&[], &evt),
+            (&[], &story)
+        )
+        .is_none()
+    );
+    let evt = score::score_combined_in(
+        ScoreTables::V2,
+        Playbook::Evt,
+        None,
+        (&[], &evt),
+        (&[], &story),
+    )
+    .expect("PB-EVT's V2 table");
+    assert_eq!(evt.story.as_ref().expect("story").w_ppm, 500_000);
+    assert_eq!(evt.playbook_score_ppm, Some(1_000_000));
+    assert_eq!(evt.score_ppm, Some(500_000));
+
+    let v1 = score::score_combined_in(
+        ScoreTables::V1,
+        Playbook::Pull,
+        None,
+        (&[], &pull),
+        (&[], &story),
+    );
+    assert_eq!(
+        v1,
+        score::score_combined(Playbook::Pull, None, (&[], &pull), (&[], &story))
+    );
+    assert_eq!(v1.expect("a V1 table").rule, SCORE_RULE);
 }

@@ -277,6 +277,7 @@ pub(in crate::composition) fn setup_context(
         // An intraday momentum package's candidate is PB-MOM's with or without its anchor (the
         // tag's draft_playbook; 8f ce8674c0d).
         intraday_momentum: rule.is_some_and(|rule| rule.kind() == DiscoveryKind::IntradayMomentum),
+        score_tables: stock_strategy::playbook::score::ScoreTables::of(ir),
     }
 }
 

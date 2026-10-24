@@ -116,7 +116,10 @@
 //!
 //! A pair a `SWING_PM_V5` ladder profile governs (정민님 2026-10-12, first C3
 //! in KR) buys the same prices as the setup ladder, but by **money weights**
-//! (C3 = 1:2:2, the lower legs the larger) and sized by a **planned loss L**
+//! (the profile's `amount_weights`; the host planner sizes every profile ladder 2:1:1 — leg 1
+//! the largest, `PROFILE_LADDER_WEIGHTS`, 정민님 2026-10-25 — whatever a package declares; the
+//! packages' `[1, 2, 2]` of 10-12, the lower legs the larger, move in their next versions) and
+//! sized by a **planned loss L**
 //! instead of the 1R:
 //!
 //! ```text
@@ -130,8 +133,9 @@
 //! So `Σ qᵢ (pᵢ − H) ≤ Σ wᵢ A (pᵢ − H)/pᵢ ≤ L`, `Σ qᵢ pᵢ ≤ W A ≤` both caps:
 //! the floors only lower the loss and the notional. The notional cap and the
 //! cash scale the **whole** ladder (one `A`), never one leg; the per-order ADV
-//! cap cuts the leg it binds. Quantities rise downwards — the setup ladder's
-//! "non-increasing" does not hold here (STRATEGY.md §4-1 사다리 프로필). The
+//! cap cuts the leg it binds. Quantities may rise downwards (they did at the packages' 1:2:2;
+//! at the planner's 2:1:1 they mostly fall) — the setup ladder's "non-increasing" is not
+//! required here (STRATEGY.md §4-1 사다리 프로필). The
 //! legs are a pure function of the frozen `(E, X, H)`, the ATR at the scenario
 //! and the profile: fixed at discovery.
 //!

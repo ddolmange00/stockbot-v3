@@ -1521,11 +1521,13 @@ impl Rig {
         let config = config(&self.lake, &self.backfilled, &self.fixture);
         let runtime = self.runtime.as_mut().expect("runtime");
         let mut runner = Runner::boot(runtime, config, time(at)).expect("the runner boots");
-        // The fixture's thin card grades its pairs D, which the A/B pass seats nowhere; these
-        // tests are about the scan's own trigger path, so its triggers are kept on it (the pass's
-        // own tests set `every_grade`, the default policy's is
+        // The fixture's thin card grades its pairs C or D; these tests are about the scan's own
+        // trigger path, so its triggers are kept on it, the entry grades admit C (FIX-1025 C1: one
+        // set for the pass, the planner and the floor) and the pass seats nothing — the scan's
+        // trigger is the one way in, as before the set was shared (the pass's own tests set
+        // `every_grade`; the default A·B policy's is
         // `a_grade_d_candidate_enters_by_no_path_under_the_default_policy`).
-        runner.set_resting_policy(RestingPolicy::default().keeping_scan_triggers());
+        runner.set_resting_policy(scan_path_grades());
         self.runner = Some(runner);
     }
 
@@ -1939,10 +1941,20 @@ fn t4_support_zone_rests_at_entry_and_rearms() {
     assert_eq!(numbers["qty"], shares, "the plan of the frozen E, X, H");
 }
 
-/// The planning pass over every grade: what the fixture's card grades the pair is not what these
-/// tests rest on (the A/B default is `runner/resting.rs`'s unit test).
+/// The planning pass over every grade that enters (A, B and C — a D card is under the score's
+/// threshold and parked, whatever the set): what the fixture's card grades the pair is not what
+/// these tests rest on (the A/B default is `runner/resting.rs`'s unit test and
+/// `a_grade_d_candidate_enters_by_no_path_under_the_default_policy`).
 fn every_grade() -> RestingPolicy {
-    RestingPolicy::new(["A", "B", "C", "D"].map(str::to_owned), 5, 3).expect("a policy")
+    RestingPolicy::new(["A", "B", "C"].map(str::to_owned), 5, 3).expect("a policy")
+}
+
+/// The scan's own trigger path ([`Rig::boot`]): entries admitted at A, B and C (FIX-1025 C1's one
+/// set), no seat in the planning pass, the scan's triggers of a resting playbook kept.
+fn scan_path_grades() -> RestingPolicy {
+    RestingPolicy::new(["A", "B", "C"].map(str::to_owned), 0, 0)
+        .expect("a policy")
+        .keeping_scan_triggers()
 }
 
 /// The first of `ticks` whose commit admitted one intent — its instant, the intent and the
@@ -2024,9 +2036,10 @@ fn the_planning_pass_rests_the_entry_at_e_before_the_open_each_session() {
     assert_eq!(next, format!("buy:{}@{next_at}", candidate()));
 }
 
-/// FIX-1021 A3 (정민님 2026-10-21 "그래 그렇게 하고" — limits for A/B only, C/D watch): under the
-/// default policy the fixture's grade-D pair enters by no path — the pass seats it nowhere and a
-/// trigger the scan makes of it is released unplanned (`CANDIDATE_RESTING_UNSEATED`).
+/// FIX-1021 A3 (정민님 2026-10-21 "그래 그렇게 하고" — limits for A/B only, C/D watch; FIX-1025
+/// C2/C3 2026-10-25 "매매 등급도 A,B등급만"): under the default policy the fixture's pair (its card
+/// C) enters by no path — the grade floor parks it, the pass seats it nowhere, and a trigger of it
+/// is refused or released unplanned.
 #[test]
 fn a_grade_d_candidate_enters_by_no_path_under_the_default_policy() {
     let lake = lake_with(&[]);
@@ -2540,13 +2553,13 @@ fn d3_ladder_fixed_at_discovery_never_adds_below() {
 /// 9 600 with the scenario's ATR read back from its cushion (X 9 500 − H
 /// 9 300 = 0.5 ATR → ATR 400): 9 600 is 100 under 9 700, nearer than 0.5 ATR,
 /// so it goes; money 2:1 on the two left (the planner's `PROFILE_LADDER_WEIGHTS` 2:1:1 over the
-/// package's declared 1:2:2, lead 2026-10-22), sized by L = 4 % of the base × the card's grade
+/// package's declared 1:2:2, lead 2026-10-22; 정민님 2026-10-25 "1차 비중은 2:1:1"), sized by L = 4 % of the base × the card's grade
 /// step (score rule .8: the fixture's readings score C, × 0.75 = 3 %), under
 /// the profile's 30 % notional cap (which binds at this narrow stop); the plan
 /// is frozen DECLARED_RISING, the entry buys the most, and nothing is added
 /// beyond it.
 #[test]
-fn c3_ladder_1_2_2_fixed_at_discovery() {
+fn c3_ladder_2_1_1_fixed_at_discovery() {
     let c3 = Pick::s03s(INSTRUMENT, "C3_SMA50_FIRST_TOUCH", Timing::LimitAtLine);
     let lake = lake_with(&[print(day(9, 17, 0), 9_790), print(day(9, 21, 0), 9_550)]);
     let mut rig = Rig::new(&lake.0, Fixture::s03s(&[c3]));

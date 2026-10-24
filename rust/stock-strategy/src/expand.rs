@@ -97,12 +97,15 @@ pub fn expand_defaults(
     // pinned is pinned here, and nothing else is.
     let mut scenario_pins = Vec::new();
     let mut discovery_pin = None;
+    let mut score_pin = None;
     for site in crate::resolve::reference_sites(raw) {
         let pin = index.pin(&site.path, &site.reference, &mut policy_refs)?;
         if site.path.starts_with(SCENARIO_REF_PREFIX) {
             scenario_pins.push(pin);
         } else if site.path == crate::resolve::DISCOVERY_REF_PATH {
             discovery_pin = Some(pin);
+        } else if site.path == crate::resolve::SCORE_REF_PATH {
+            score_pin = Some(pin);
         }
     }
 
@@ -144,6 +147,7 @@ pub fn expand_defaults(
             invalidation: raw.scenario.invalidation.clone(),
             policy_refs: scenario_pins,
             policy_version: required_text("scenario.policy_version", &raw.scenario.policy_version)?,
+            score_policy: score_pin,
         },
         entry: expand_entry(&package)?,
         capital_policy,

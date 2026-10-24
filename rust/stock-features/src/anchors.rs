@@ -85,6 +85,9 @@ pub struct SetupContext {
     /// The package pins SETUP_SCENARIO_FACTORY_V2: it arms and fires by the playbook trigger
     /// table.
     pub setup_v2: bool,
+    /// The score table set the package pins (`scenario.score_policy_ref`,
+    /// `stock_strategy::playbook::score::ScoreTables::of`; none = V1): the tables its cards read.
+    pub score_tables: stock_strategy::playbook::score::ScoreTables,
     /// PB-MOM: the momentum anchor's observation (`anchor_observed_at_ns`), UTC ns.
     pub anchor_observed_ns: Option<i64>,
     /// The package discovers from the intraday momentum rank lists (its discovery rule is

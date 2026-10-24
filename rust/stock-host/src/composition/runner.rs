@@ -5300,8 +5300,10 @@ impl Runner {
         account: RunnerPaperAccount,
         now: Time,
     ) -> Result<()> {
-        let admitted = paper_account(&self.accounts, account, self.quote_max_age_ns)?;
+        let mut admitted = paper_account(&self.accounts, account, self.quote_max_age_ns)?;
         host.capital_view(&admitted.key, now)?;
+        // FIX-1025 C1: admitted at the runner's entry grades, as every account.
+        admitted.policy.entry_grades = self.resting_policy.entry_grades.clone();
         self.accounts.push(admitted);
         self.manage
             .set_primary_accounts(primary_accounts(&self.accounts));
@@ -5326,8 +5328,10 @@ impl Runner {
         account: RunnerLiveAccount,
         now: Time,
     ) -> Result<()> {
-        let admitted = live_account(&self.accounts, account, self.quote_max_age_ns)?;
+        let mut admitted = live_account(&self.accounts, account, self.quote_max_age_ns)?;
         host.capital_view(&admitted.key, now)?;
+        // FIX-1025 C1: admitted at the runner's entry grades, as every account.
+        admitted.policy.entry_grades = self.resting_policy.entry_grades.clone();
         self.accounts.push(admitted);
         self.manage
             .set_primary_accounts(primary_accounts(&self.accounts));
@@ -6780,8 +6784,13 @@ impl Runner {
     }
 
     /// The planning pass's settings (FIX-1021 A3, `runner/resting.rs`): the deploy's
-    /// `runner.resting`, [`RestingPolicy::default`] until set.
+    /// `runner.entry_grades` and `runner.resting`, [`RestingPolicy::default`] until set. The entry
+    /// grades are every account's (FIX-1025 C1, `plan::EntryGrades`): the planner admits an entry
+    /// of any kind at them, an account admitted later takes them too.
     pub fn set_resting_policy(&mut self, policy: RestingPolicy) {
+        for account in &mut self.accounts {
+            account.policy.entry_grades = policy.entry_grades.clone();
+        }
         self.resting_policy = policy;
     }
 
@@ -11112,22 +11121,26 @@ impl Runner {
     }
 
     /// The grade floor (정민님 2026-10-20 "미장도 A,B,C 등급까지만 — 왜 D 등급까지 포함되어서
-    /// 계산되는거지?"): a ready candidate whose preview card (`plan::preview_card`, what is known
-    /// without a trigger) grades D on a known score is parked — the scan does not evaluate its
-    /// entry ([`super::scan::ScanRuntime::set_parked`]) — until a later preview (its scenario's
-    /// revision, its last `D1` bar or its story session moved) grades it C or better. The planner
-    /// refuses a D card at the trigger anyway (`enters()`, `below_threshold`); the floor stops the
-    /// per-tick work and the refusal rows before it. A D for lack of any known row (`score_ppm`
+    /// 계산되는거지?"; 2026-10-25 "매매 등급도 A,B등급만", FIX-1025 C3): a ready candidate whose
+    /// preview card (`plan::preview_card`, what is known without a trigger) grades outside the
+    /// entry grades ([`RestingPolicy::entry_grades`], A and B by default) on a known score is
+    /// parked — the scan does not evaluate its entry ([`super::scan::ScanRuntime::set_parked`]) —
+    /// until a later preview (its scenario's revision, its last `D1` bar or its story session
+    /// moved) grades it into them. The planner refuses such a card at the trigger anyway
+    /// (`below_threshold`: `g19c4`, `g19c2`); the floor stops the per-tick work and the refusal
+    /// rows before it. A D for lack of any known row (`score_ppm`
     /// none) is not parked: that is missing data, shown as such, not a grade. The previews are
     /// the display's cache, computed here only where their key moved (the display pass then finds
     /// them current), on this tick's views — a replay of the same inputs parks the same ones.
     fn park_below_grade_floor(&mut self, now_ns: i64, report: &mut TickReport) {
         self.refresh_list_previews(now_ns);
+        let grades = &self.resting_policy.entry_grades;
         let parked: BTreeSet<String> = self
             .list_previews
             .iter()
             .filter(|(_, preview)| {
-                preview.scores.grade.as_deref() == Some("D") && preview.scores.c.is_ok()
+                let grade = preview.scores.grade.as_deref();
+                preview.scores.c.is_ok() && grade.is_some_and(|grade| !grades.admits_code(grade))
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -17784,9 +17797,7 @@ fn frozen_sell_ceiling(
 
 mod rank;
 mod resting;
-pub use resting::{
-    PLAN_PER_SECTOR, RESTING_GRADES, RESTING_PER_SECTOR, RestingPass, RestingPolicy,
-};
+pub use resting::{PLAN_PER_SECTOR, RESTING_PER_SECTOR, RestingPass, RestingPolicy};
 
 #[cfg(test)]
 mod frozen_ceiling {
