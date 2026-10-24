@@ -1751,6 +1751,7 @@ fn kr_v2(entry: Fixed, invalidation: Fixed, timing: Timing, levels: LevelInput) 
         market: MarketId::Kr,
         last_price: px(50_500),
         atr_14: atr(1_000.0),
+        atr_w1: None,
         source: V2Source::Setup {
             entry,
             invalidation,
@@ -1760,6 +1761,105 @@ fn kr_v2(entry: Fixed, invalidation: Fixed, timing: Timing, levels: LevelInput) 
         },
         levels,
     }
+}
+
+/// [`V2_BREAKOUT`] on `SWING_INVALIDATION_LADDER_V2` — the weekly stop rule (FIX-1025 H1).
+static V2_BREAKOUT_WEEKLY: LazyLock<NormalizedStrategyIr> = LazyLock::new(|| {
+    let source = setup_package_v2(
+        "D1_SETUPS_BREAKOUT_V1",
+        r#"["T2_LINE_CROSS", "T3_CLOSE_CONFIRM"]"#,
+    );
+    let weekly = source.replace(
+        r#"tranche_policy_ref = "SWING_INVALIDATION_LADDER_V1""#,
+        r#"tranche_policy_ref = "SWING_INVALIDATION_LADDER_V2""#,
+    );
+    assert_ne!(weekly, source, "the tranche pin must really be replaced");
+    compile_ir(&weekly)
+});
+
+/// FIX-1025 H1 (정민님 2026-10-25, APA 10-23): on the weekly stop rule `H` sits under the nearest
+/// strong D1/W1 support at least one D1 ATR under `E`. A2 T2, E 50,100, the pair's X 40,000, ATR
+/// 1,000, cushion 0.5 ATR, buffer 50 bp:
+///
+/// ```text
+/// sup1 50,000–50,050 (5.000 D1)   X ⌊49,750⌋₅₀ = 49,750  H 49,250  E − H =   850 < 1 ATR: passed
+/// sup2 48,600–48,900 (5.000 D1)   X ⌊48,357⌋₅₀ = 48,350  H 47,850  E − H = 2,250: taken
+/// sup3 47,000–47,400 (6.000 W1)   X 46,750               H 46,250  E − H = 3,850 (V1's: the deepest within 8 %)
+/// ```
+///
+/// Then `E − H` 2,250 against 1.5 W1 ATR: W1 ATR 3,000 → 4,500, the scenario stands; W1 ATR 1,000
+/// → 1,500, no entry (`SCENARIO_STOP_BEYOND_WEEKLY_RANGE`); no W1 ATR → it stands, recorded
+/// (`weekly_atr_unknown`). A weak band (strength under 4.159) or an H1-only band is never `H`'s.
+#[test]
+fn v2_weekly_rule_puts_h_under_the_nearest_strong_support_a_d1_atr_away() {
+    let bands = || {
+        let mut weekly = band(3, 47_000, 47_400, 6_000, BandState::Tested);
+        weekly.tfs = "W1+D1".to_owned();
+        LevelInput::Bands(vec![
+            band(1, 50_000, 50_050, 5_000, BandState::Tested),
+            band(2, 48_600, 48_900, 5_000, BandState::Untested),
+            weekly,
+        ])
+    };
+    let lines = |v2: &PlaybookScenario| {
+        let facts = &v2.scenario.facts;
+        (facts.entry_price, facts.structure_floor, facts.stop_price)
+    };
+    let mut inputs = kr_v2(px(50_012), px(40_000), Timing::LineCross, bands());
+
+    // V1's band rule (the pin off the weekly rule): the deepest band within the cap.
+    let v1 = v2_run(&V2_BREAKOUT, A2_T2, &inputs).expect("a scenario");
+    assert_eq!(v1.x_source, XSource::Band { k: 3 });
+    assert_eq!(lines(&v1), (px(50_100), Some(px(46_750)), Some(px(46_250))));
+    assert!(!v1.weekly_atr_unknown, "off the rule: nothing to record");
+
+    let unknown = v2_run(&V2_BREAKOUT_WEEKLY, A2_T2, &inputs).expect("a scenario");
+    assert_eq!(unknown.x_source, XSource::Band { k: 2 });
+    assert_eq!(
+        lines(&unknown),
+        (px(50_100), Some(px(48_350)), Some(px(47_850)))
+    );
+    assert!(unknown.weekly_atr_unknown, "no W1 ATR: recorded, not refused");
+
+    inputs.atr_w1 = Some(atr(3_000.0));
+    let within = v2_run(&V2_BREAKOUT_WEEKLY, A2_T2, &inputs).expect("within 1.5 W1 ATR");
+    assert_eq!(lines(&within), lines(&unknown));
+    assert!(!within.weekly_atr_unknown);
+
+    inputs.atr_w1 = Some(atr(1_000.0));
+    assert_eq!(
+        v2_run(&V2_BREAKOUT_WEEKLY, A2_T2, &inputs).map(|v2| v2.x_source),
+        Err(FactoryRefusal::StopBeyondWeeklyRange {
+            entry: px(50_100),
+            hard_stop: px(47_850),
+            bound: px(1_500),
+        })
+    );
+    assert_eq!(
+        FactoryRefusal::StopBeyondWeeklyRange {
+            entry: px(50_100),
+            hard_stop: px(47_850),
+            bound: px(1_500),
+        }
+        .code(),
+        "SCENARIO_STOP_BEYOND_WEEKLY_RANGE"
+    );
+
+    // sup2 weak, sup3 H1-only: no strong D1/W1 band — the variant's own X (V1's band rule).
+    let mut thin = band(3, 47_000, 47_400, 6_000, BandState::Tested);
+    thin.tfs = "H1".to_owned();
+    inputs.atr_w1 = None;
+    inputs.levels = LevelInput::Bands(vec![
+        band(1, 50_000, 50_050, 5_000, BandState::Tested),
+        band(2, 48_600, 48_900, 900, BandState::Untested),
+        thin,
+    ]);
+    let fallback = v2_run(&V2_BREAKOUT_WEEKLY, A2_T2, &inputs).expect("a scenario");
+    assert_eq!(fallback.x_source, XSource::Band { k: 3 }, "the band rule's");
+    assert_eq!(
+        lines(&fallback),
+        (px(50_100), Some(px(46_750)), Some(px(46_250)))
+    );
 }
 
 fn v2_run(
