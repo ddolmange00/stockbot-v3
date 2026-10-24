@@ -1,6 +1,7 @@
 //! The day's records (runtime generation 29, `migrations/day_records.sql`,
 //! FIX-1025 B6): the A/B candidates of a session with their score, weights,
-//! indicators and scenario (`candidate_day`), the C/D names
+//! indicators and scenario (`candidate_day`, with the grade a name later fell
+//! to: [`mark_candidate_dropped`]), the C/D names
 //! (`candidate_day_names`), why a lot moved (`lot_note`), and the account as
 //! the broker reported it at the close (`account_day`).
 //!
@@ -73,6 +74,11 @@ pub struct StoredCandidateDay {
     pub row: CandidateDay,
     pub first_seen_ns: i64,
     pub updated_ns: i64,
+    /// The grade the name fell to after it was judged A/B ([`mark_candidate_dropped`]), the
+    /// latest one; `None` while it is A/B.
+    pub last_grade: Option<String>,
+    /// When it first fell out of A/B; `None` while it is A/B.
+    pub downgraded_ns: Option<i64>,
 }
 
 /// Writes `row` at `at_ns`. A new candidate is inserted; a stored one is
@@ -141,9 +147,12 @@ pub fn write_candidate_day(
         )?;
         return Ok(Written::Inserted);
     };
+    // A name that had fallen out of A/B and is A/B again is a new judgment of it, whatever the
+    // card says: the row is rewritten and the drop cleared.
     let same = stored.row.grade == row.grade
         && stored.row.setup == row.setup
-        && stored.row.scenario_json == row.scenario_json;
+        && stored.row.scenario_json == row.scenario_json
+        && stored.last_grade.is_none();
     if same {
         return Ok(Written::Unchanged);
     }
@@ -156,7 +165,8 @@ pub fn write_candidate_day(
     tx.execute(
         "UPDATE candidate_day
             SET setup = ?5, grade = ?6, score_ppm = ?7, s_ppm = ?8, p_ppm = ?9, w_ppm = ?10,
-                indicators_json = ?11, scenario_json = ?12, updated_ns = ?13
+                indicators_json = ?11, scenario_json = ?12, updated_ns = ?13,
+                last_grade = NULL, downgraded_ns = NULL
           WHERE session = ?1 AND market = ?2 AND symbol = ?3 AND strategy = ?4",
         params![
             row.session,
@@ -175,6 +185,50 @@ pub fn write_candidate_day(
         ],
     )?;
     Ok(Written::Updated)
+}
+
+/// Records that the session's A/B candidate in the slot has fallen to `grade` (C or D) at
+/// `at_ns`: the row stays as it was judged, `last_grade` becomes `grade` and `downgraded_ns`
+/// the instant of the first fall (a later fall from C to D moves only `last_grade`). `None`
+/// when the slot holds no row — a name never judged A/B that session has nothing to keep;
+/// [`Written::Unchanged`] when the row already says `grade`.
+///
+/// # Errors
+///
+/// [`DomainError::InvalidField`] for a malformed key, a `grade` that is not C or D, or an
+/// `at_ns` before the row's first write; [`DomainError::Sqlite`] for any other SQLite failure.
+pub fn mark_candidate_dropped(
+    tx: &Transaction<'_>,
+    session: &str,
+    market: &str,
+    symbol: &str,
+    strategy: &str,
+    grade: &str,
+    at_ns: i64,
+) -> Result<Option<Written>, DomainError> {
+    require_date(session, "candidate_day.session")?;
+    require_code(market, &MARKETS, "candidate_day.market")?;
+    require_code(grade, &CANDIDATE_NAME_GRADES, "candidate_day.last_grade")?;
+    require_instant(at_ns, "candidate_day.downgraded_ns")?;
+    let Some(stored) = candidate_day(tx, session, market, symbol, strategy)? else {
+        return Ok(None);
+    };
+    if stored.last_grade.as_deref() == Some(grade) {
+        return Ok(Some(Written::Unchanged));
+    }
+    if at_ns < stored.first_seen_ns {
+        return Err(invalid(
+            "candidate_day.downgraded_ns",
+            "a drop cannot precede the row's first write",
+        ));
+    }
+    tx.execute(
+        "UPDATE candidate_day
+            SET last_grade = ?5, downgraded_ns = coalesce(downgraded_ns, ?6)
+          WHERE session = ?1 AND market = ?2 AND symbol = ?3 AND strategy = ?4",
+        params![session, market, symbol, strategy, grade, at_ns],
+    )?;
+    Ok(Some(Written::Updated))
 }
 
 /// The stored candidate row in its slot, if any.
@@ -219,8 +273,8 @@ pub fn candidate_days(
 }
 
 const CANDIDATE_DAY_SELECT: &str = "SELECT session, market, symbol, strategy, setup, grade, \
-     score_ppm, s_ppm, p_ppm, w_ppm, indicators_json, scenario_json, first_seen_ns, updated_ns \
-     FROM candidate_day";
+     score_ppm, s_ppm, p_ppm, w_ppm, indicators_json, scenario_json, first_seen_ns, updated_ns, \
+     last_grade, downgraded_ns FROM candidate_day";
 
 fn candidate_day_row(sql: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCandidateDay> {
     Ok(StoredCandidateDay {
@@ -240,6 +294,8 @@ fn candidate_day_row(sql: &rusqlite::Row<'_>) -> rusqlite::Result<StoredCandidat
         },
         first_seen_ns: sql.get(12)?,
         updated_ns: sql.get(13)?,
+        last_grade: sql.get(14)?,
+        downgraded_ns: sql.get(15)?,
     })
 }
 
