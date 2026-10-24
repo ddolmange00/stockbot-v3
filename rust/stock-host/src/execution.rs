@@ -1023,6 +1023,45 @@ pub struct BrokerBalanceFacts {
     /// observation without them is the bytes it always was.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub holdings: Vec<BrokerHoldingFacts>,
+    /// The instruments execd sent an order for or received a fill of at or
+    /// after [`Self::as_of_ns`] (FIX-1025 A10) — execd's half of the guard of
+    /// [`Self::holding_qty`]: their rows may not count what has happened since,
+    /// so no quantity of theirs is claimed from this answer. Absent when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_after: Vec<String>,
+}
+
+impl BrokerBalanceFacts {
+    /// The whole shares this answer states the account holds of `instrument`
+    /// (FIX-1025 A10; 정민님 2026-10-25: the broker's holding is the answer),
+    /// or `None` when the answer cannot say: execd sent or filled on it since
+    /// ([`Self::active_after`]), a row of it states no quantity, or — for an
+    /// instrument no row names — the rows are not the whole answer (a row whose
+    /// code names no single declared instrument, or not every holding restated
+    /// as a row). Rows of the instrument are summed; none of a whole answer is
+    /// `Some(0)`. The runtime's half of the guard (its own working orders and
+    /// orders moved since) is the caller's.
+    pub fn holding_qty(&self, instrument: &str) -> Option<i64> {
+        if self.active_after.iter().any(|active| active == instrument) {
+            return None;
+        }
+        let mut rows = self
+            .holdings
+            .iter()
+            .filter(|row| row.instrument_id.as_deref() == Some(instrument))
+            .peekable();
+        if rows.peek().is_none() {
+            let whole = self.holdings.iter().all(|row| row.instrument_id.is_some())
+                && self
+                    .held_instruments
+                    .and_then(|held| usize::try_from(held).ok())
+                    == Some(self.holdings.len());
+            return whole.then_some(0);
+        }
+        rows.try_fold(0_i64, |total, row| {
+            total.checked_add(i64::try_from(row.qty?).ok()?)
+        })
+    }
 }
 
 /// One holding row of a broker balance answer ([`BrokerBalanceFacts::holdings`]), each figure
@@ -1034,6 +1073,12 @@ pub struct BrokerHoldingFacts {
     /// The broker's product code (`pdno` / `ovrs_pdno`; a US class share as the broker spells it,
     /// `BRK/B`).
     pub symbol: String,
+    /// The runner's instrument the row is of, as execd resolves [`Self::symbol`]
+    /// through its declared symbols (the KRX code; the US symbol in KIS spelling,
+    /// `BRK.B` = `BRK/B`) — `None` when no declared instrument, or more than one,
+    /// has that code (FIX-1025 A10). Absent when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrument_id: Option<String>,
     /// 보유수량 (`hldg_qty` / `ovrs_cblc_qty`).
     pub qty: Option<u64>,
     /// 주문가능수량 (`ord_psbl_qty`): what a sell may still be sent for — the

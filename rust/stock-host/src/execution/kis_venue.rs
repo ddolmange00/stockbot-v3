@@ -2525,6 +2525,21 @@ impl KisPaperVenue {
             PaperMarket::Kr => None,
             PaperMarket::Us => self.us_day_amounts(now_ns),
         };
+        // FIX-1025 A10: each declared instrument's product code, for the rows below to
+        // name their instrument by; one code of two instruments names neither.
+        let mut by_product: BTreeMap<String, Option<String>> = BTreeMap::new();
+        for instrument in self.symbols.keys() {
+            let Ok(id) = InstrumentId::new(instrument.clone()) else {
+                continue;
+            };
+            let Ok(product) = self.product(&id) else {
+                continue;
+            };
+            by_product
+                .entry(product)
+                .and_modify(|named| *named = None)
+                .or_insert_with(|| Some(instrument.clone()));
+        }
         // The holdings the same balance answer states, only while it is fresh:
         // a count of rows holding a positive quantity, `None` when a row's
         // quantity is unreadable (never counted as none held).
@@ -2589,6 +2604,7 @@ impl KisPaperVenue {
                     .filter(|row| row.hldg_qty != Some(0))
                     .map(|row| crate::execution::BrokerHoldingFacts {
                         symbol: row.pdno.clone(),
+                        instrument_id: by_product.get(row.pdno.trim()).cloned().flatten(),
                         qty: row.hldg_qty,
                         orderable_qty: row.ord_psbl_qty,
                         avg_price: row.pchs_avg_pric.map(|v| v.to_string()),
@@ -2598,6 +2614,13 @@ impl KisPaperVenue {
                         pnl: row.evlu_pfls_amt.map(|v| v.to_string()),
                         pnl_rate_pct: row.evlu_pfls_rt.map(|v| v.to_string()),
                     })
+                    .collect(),
+                // A send or fill at or after the answer: its rows may not count it.
+                active_after: self
+                    .activity
+                    .iter()
+                    .filter(|(_, at)| **at >= balance.at_ns)
+                    .map(|(instrument, _)| instrument.clone())
                     .collect(),
             });
         // (when it arrived, the orderable figure, its field's name)

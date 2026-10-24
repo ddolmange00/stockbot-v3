@@ -2323,8 +2323,16 @@ impl HostService {
     /// (none, lapsed, diverged, recovering) is stamped `MATCHED` at the reads'
     /// instant — the older of the two reads, valid to their freshness bound; a
     /// Shadow account, which has no broker, at `now` — with no broker quantity
-    /// (`position_qty` `None`: nothing the broker stated is claimed). A row
-    /// that admits it on its own keeps its stamp and its stated quantity.
+    /// (`position_qty` `None`: nothing the broker stated is claimed). A Shadow
+    /// row that admits it on its own keeps its stamp and its stated quantity.
+    ///
+    /// FIX-1025 A10 (정민님 2026-10-25: the broker's holding is the answer): a
+    /// broker account's stamps are built from execd's last balance answer alone
+    /// — the file's `execution_truth` rows are not read for it — each with the
+    /// holding the answer states of the instrument
+    /// ([`crate::execution::BrokerBalanceFacts::holding_qty`]), observed at the
+    /// answer's instant, unless the instrument's orders are unsettled since
+    /// ([`Self::instruments_unsettled_since`]): then no quantity is claimed.
     pub fn capital_view(
         &self,
         account: &stock_execution::AccountKey,
@@ -2356,6 +2364,42 @@ impl HostService {
             view.fresh_instruments.clear();
             return Ok(view);
         };
+        if reads.is_some() {
+            let balance = self
+                .broker_cash(account.account_id())
+                .filter(|cash| cash.market == account.market())
+                .and_then(|cash| cash.balance.as_ref());
+            let unsettled = match balance {
+                Some(balance) => self
+                    .durable
+                    .instruments_unsettled_since(account, balance.as_of_ns)?,
+                None => std::collections::BTreeSet::new(),
+            };
+            let rows = view
+                .fresh_instruments
+                .iter()
+                .map(|instrument| {
+                    let held = balance
+                        .filter(|_| !unsettled.contains(instrument))
+                        .and_then(|balance| {
+                            balance
+                                .holding_qty(instrument)
+                                .map(|qty| (qty, balance.as_of_ns))
+                        });
+                    (
+                        instrument.clone(),
+                        crate::execution::BrokerTruthStamp {
+                            state: "MATCHED".to_owned(),
+                            observed_at_ns: held.map_or(observed_at_ns, |(_, at)| at),
+                            valid_until_ns,
+                            position_qty: held.map(|(qty, _)| qty),
+                        },
+                    )
+                })
+                .collect();
+            view.broker_truth = Some(rows);
+            return Ok(view);
+        }
         if let Some(rows) = view.broker_truth.as_mut() {
             for instrument in &view.fresh_instruments {
                 let admits = rows.get(instrument).is_some_and(|row| {
@@ -2379,6 +2423,17 @@ impl HostService {
             }
         }
         Ok(view)
+    }
+
+    /// Runtime: the instruments of `account` a broker answer as of `as_of_ns`
+    /// may not have counted everything of — an order working, or one moved at
+    /// or after it (FIX-1025 A10). Read-only.
+    pub fn instruments_unsettled_since(
+        &self,
+        account: &stock_execution::AccountKey,
+        as_of_ns: i64,
+    ) -> Result<std::collections::BTreeSet<String>> {
+        self.durable.instruments_unsettled_since(account, as_of_ns)
     }
 
     /// Runtime: what `account`'s live BUY reservations created after
