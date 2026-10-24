@@ -364,6 +364,11 @@ pub struct Snapshot {
     /// sampler, so this is how its count reaches the runtime's: the supervisor
     /// publishes the snapshot verbatim in `health/stock-execd.json`.
     pub duplicate_orders: u64,
+    /// Broker-truth divergence episodes this process judged since it started
+    /// (`observability::HostTally::reconcile_divergences`): execd's verdicts
+    /// stay in execd (FIX-1025 A11), so its count reaches the runtime's sampler
+    /// the way `duplicate_orders` does.
+    pub reconcile_divergences: u64,
     /// Execd: its Shadow driver failing tick after tick
     /// ([`HostService::note_driver_step`]); absent while the driver steps.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1514,6 +1519,7 @@ impl HostService {
             reconcile_requests: self.reconcile_requests,
             storage_integrity: self.storage_integrity(),
             duplicate_orders: self.durable.tally().duplicate_orders(),
+            reconcile_divergences: self.durable.tally().reconcile_divergences(),
             driver_stall: self.driver_stall.as_ref().map(|(_, stall)| stall.clone()),
             live_execution_connected: self
                 .live_link
