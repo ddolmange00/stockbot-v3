@@ -89,7 +89,9 @@ fn unreadable(error: &rusqlite::Error) -> bool {
     )
 }
 
-/// The open lots of `account_id`, grouped by instrument in book order (the oldest lot first).
+/// The open lots of `account_id` that still hold shares (a lot sold down to 0 is not a holding —
+/// 2026-10-25 "보유 10종목" with 5 held), grouped by instrument in book order (the oldest lot
+/// first).
 fn holdings_of(
     conn: &Connection,
     account_id: &str,
@@ -100,7 +102,8 @@ fn holdings_of(
 ) -> rusqlite::Result<Vec<Holding>> {
     let mut stmt = conn.prepare(
         "SELECT position_id, market, instrument_id, management_owner_strategy, opened_at_ns \
-         FROM open_positions WHERE account_id = ?1 ORDER BY opened_at_ns, position_id",
+         FROM open_positions WHERE account_id = ?1 AND qty_raw > 0 \
+         ORDER BY opened_at_ns, position_id",
     )?;
     let rows = stmt.query_map([account_id], |r| {
         Ok((
