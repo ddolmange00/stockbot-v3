@@ -3235,6 +3235,22 @@ impl HostService {
             protection_gaps: orders.iter().filter(|order| order.protection_gap).count(),
             orders,
             backup_restore_pending: restores,
+            broker_reads: self
+                .broker_cash
+                .values()
+                .filter_map(|cash| {
+                    let reads = cash.reads?;
+                    let age = |at: Option<i64>| {
+                        at.map(|at| now.unix_ns.saturating_sub(at) / 1_000_000)
+                    };
+                    Some(drain_left::BrokerReadAge {
+                        account_id: cash.account_id.clone(),
+                        balance_age_ms: age(reads.balance_at_ns),
+                        orders_age_ms: age(reads.orders_at_ns),
+                        ok: reads.ok,
+                    })
+                })
+                .collect(),
             adoption: None,
         };
         drain_left::record(&self.directory, &left, now.unix_ns);

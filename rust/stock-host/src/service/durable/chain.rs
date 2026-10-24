@@ -4055,9 +4055,14 @@ impl crate::service::HostService {
         now: Time,
     ) -> Result<bool> {
         self.guard(now)?;
-        let result = self.durable.publish_broker_cash(observation, now);
+        let result = self.durable.publish_broker_cash(observation.clone(), now);
         let sent = self.storage_result(result)?;
         self.refresh_counts_or_fence()?;
+        // Execd keeps what it last told the runner per account: the drain's
+        // record names the age of each account's broker reads (FIX-1025 A2).
+        if sent {
+            self.note_broker_cash(observation);
+        }
         Ok(sent)
     }
 

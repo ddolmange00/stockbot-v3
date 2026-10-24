@@ -523,6 +523,97 @@ fn us_cash_is_read_from_the_us_answers_in_dollars_at_four_places() {
     assert_eq!(cash.quality, Quality::Missing);
 }
 
+/// FIX-1025 A4/A5: the US present balance's account block (`VTRP6504R` `output3`) travels
+/// verbatim — its currency is not stated by the official example, so it is no dollar total —
+/// the day's bought and sold dollars are today's order rows' `ft_ccld_amt3` by side, and the
+/// account's two reads (balance, open orders) state when they answered and until when they
+/// admit new risk (`T_fresh` = the venue's cash age bound).
+#[test]
+fn us_account_totals_day_amounts_and_reads_are_the_brokers() {
+    let io = FakeIo::default();
+    io.healthy_us(AT, "9876.54", "10000.5", "AAPL", 0);
+    {
+        let mut state = io.state();
+        let present = state.cache.us_present_balance.as_mut().expect("present");
+        present.value.totals = Some(stock_broker_kis::inquiry::UsAccountTotals {
+            tot_asst_amt: Some(paper::decimal("14012345")),
+            evlu_amt_smtl_amt: Some(paper::decimal("2500.10")),
+            ..Default::default()
+        });
+        let orders = state.cache.today_orders.as_mut().expect("today's orders");
+        let row = |side: &str, qty: &str, amount: &str| stock_broker_kis::inquiry::DailyCcldRow {
+            fields: [
+                ("sll_buy_dvsn_cd", side.to_string()),
+                ("ft_ccld_qty", qty.to_string()),
+                ("ft_ccld_amt3", amount.to_string()),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        orders.value.1.rows = vec![
+            row("02", "2", "374.46"),
+            row("02", "0", "0"),
+            row("01", "1", "190.1000"),
+        ];
+    }
+    let venue = venue(&io);
+    let now = AT + 1_000_000_000;
+    let cash = venue.cash_observation(now);
+    let balance = cash.balance.clone().expect("a fresh balance");
+    assert_eq!(balance.total_eval, None, "the account block is no dollar total");
+    assert_eq!(
+        balance.account_totals.get("tot_asst_amt").map(String::as_str),
+        Some("14012345")
+    );
+    assert_eq!(
+        balance.account_totals.get("evlu_amt_smtl_amt").map(String::as_str),
+        Some("2500.10")
+    );
+    assert_eq!(balance.fees_today, None, "no US fee figure is known");
+    let bought = balance.buy_amount_today.expect("bought");
+    let sold = balance.sell_amount_today.expect("sold");
+    assert_eq!((bought.raw(), bought.scale()), (3_744_600, 4));
+    assert_eq!((sold.raw(), sold.scale()), (1_901_000, 4));
+
+    let reads = cash.reads.expect("the reads");
+    assert_eq!(reads.balance_at_ns, Some(AT));
+    assert_eq!(reads.orders_at_ns, Some(AT));
+    assert!(reads.ok);
+    assert!(reads.fresh_at(now));
+    assert!(reads.refusal_at(now).is_none());
+    // Past the venue's bound (30 s here) the account's new risk is refused, by name.
+    let late = AT + 31_000_000_000;
+    let stale = venue.cash_observation(late).reads.expect("the reads");
+    assert!(!stale.fresh_at(late));
+    assert!(
+        stale
+            .refusal_at(late)
+            .is_some_and(|why| why.starts_with("BROKER_READ_STALE: balance read 31000 ms ago")),
+        "{:?}",
+        stale.refusal_at(late)
+    );
+    // A failed open-orders read is not fresh, whatever its age.
+    io.state().cache.orders_failed = Some(stock_broker_kis::net::service::Stamped {
+        value: "query failed".to_string(),
+        at_ns: AT,
+    });
+    let failed = venue.cash_observation(now).reads.expect("the reads");
+    assert!(!failed.ok);
+    assert!(!failed.fresh_at(now));
+    // Rows of another date are no open-orders read of today.
+    io.state().cache.orders_failed = None;
+    io.state()
+        .cache
+        .today_orders
+        .as_mut()
+        .expect("today's orders")
+        .value
+        .0 = "20261020".to_string();
+    let other_day = venue.cash_observation(now).reads.expect("the reads");
+    assert_eq!(other_day.orders_at_ns, None);
+    assert!(!other_day.fresh_at(now));
+}
+
 #[test]
 fn a_us_trade_date_is_new_yorks() {
     // 2026-10-22 01:00 UTC is still 2026-10-21 in New York (21:00 EDT).

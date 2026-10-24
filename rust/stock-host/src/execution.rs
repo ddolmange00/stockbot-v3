@@ -875,6 +875,88 @@ pub struct BrokerCashObservation {
     /// `None`, so an observation without it is the bytes it always was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub balance: Option<BrokerBalanceFacts>,
+    /// The account's two broker reads, balance and open orders
+    /// ([`BrokerReadStatus`], FIX-1025 A5/D2): what admits the account's new
+    /// risk. Absent from the frame when `None` (a venue that reads neither).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reads: Option<BrokerReadStatus>,
+}
+
+/// When the account's balance and its open orders last answered, and whether
+/// the latest attempt of each answered (FIX-1025 A5). The one rule that
+/// admits an account's new risk (D2, [`BrokerReadStatus::fresh_at`]): both
+/// read, neither latest attempt failed, the older of the two no older than the
+/// venue's freshness bound (`fresh_until_ns`). A sell never reads it: its cap
+/// is the broker's 주문가능수량 ([`BrokerHoldingFacts::orderable_qty`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrokerReadStatus {
+    /// When the latest balance answer was received (wall ns); `None` before any.
+    pub balance_at_ns: Option<i64>,
+    /// When the latest open-orders answer (today's order rows) was received;
+    /// `None` before any.
+    pub orders_at_ns: Option<i64>,
+    /// The latest attempt of both reads answered.
+    pub ok: bool,
+    /// The last instant the pair counts as fresh: the older read plus the
+    /// venue's bound (`T_fresh`); `None` while either is missing.
+    pub fresh_until_ns: Option<i64>,
+}
+
+/// The refusal of new risk on an account whose broker reads are not fresh
+/// (FIX-1025 A6, D2; `stock-reasons` registry): the only account-truth gate
+/// left on an entry.
+pub const BROKER_READ_STALE: &str = "BROKER_READ_STALE";
+
+impl BrokerReadStatus {
+    /// The status of reads answered at `balance_at_ns` / `orders_at_ns`,
+    /// fresh for `fresh_ns` after the older one.
+    pub fn new(
+        balance_at_ns: Option<i64>,
+        orders_at_ns: Option<i64>,
+        ok: bool,
+        fresh_ns: i64,
+    ) -> BrokerReadStatus {
+        let fresh_until_ns = balance_at_ns
+            .zip(orders_at_ns)
+            .map(|(balance, orders)| balance.min(orders).saturating_add(fresh_ns));
+        BrokerReadStatus {
+            balance_at_ns,
+            orders_at_ns,
+            ok,
+            fresh_until_ns,
+        }
+    }
+
+    /// Whether the account's new risk is admitted at `now_ns` (D2): both reads
+    /// answered at or before `now_ns`, the latest attempts did not fail, and
+    /// `now_ns` is inside the freshness bound.
+    pub fn fresh_at(&self, now_ns: i64) -> bool {
+        self.ok
+            && self.balance_at_ns.is_some_and(|at| at <= now_ns)
+            && self.orders_at_ns.is_some_and(|at| at <= now_ns)
+            && self.fresh_until_ns.is_some_and(|until| now_ns <= until)
+    }
+
+    /// Why new risk is refused at `now_ns` (`BROKER_READ_STALE: …`), `None`
+    /// when [`Self::fresh_at`].
+    pub fn refusal_at(&self, now_ns: i64) -> Option<String> {
+        if self.fresh_at(now_ns) {
+            return None;
+        }
+        let age = |at: Option<i64>| {
+            at.map_or_else(
+                || "never".to_string(),
+                |at| format!("{} ms ago", now_ns.saturating_sub(at) / 1_000_000),
+            )
+        };
+        Some(format!(
+            "{BROKER_READ_STALE}: balance read {}, open orders read {}{}",
+            age(self.balance_at_ns),
+            age(self.orders_at_ns),
+            if self.ok { "" } else { ", the latest attempt failed" }
+        ))
+    }
 }
 
 /// What a broker balance answer said beside the deposit
@@ -900,6 +982,27 @@ pub struct BrokerBalanceFacts {
     /// so an observation without it is the bytes it always was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_eval: Option<Money>,
+    /// 금일제비용 — the day's commission and tax as the broker states them
+    /// (KIS 잔고 `thdt_tlex_amt`, KR), at the account's money scale; `None`
+    /// when not stated (KIS 모의 해외 states no fee figure this venue knows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fees_today: Option<Money>,
+    /// 금일매수금액 — the day's bought amount (KR `thdt_buy_amt`; US the sum of
+    /// today's order rows' `ft_ccld_amt3` of buys, `VTTS3035R`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buy_amount_today: Option<Money>,
+    /// 금일매도금액 — the day's sold amount (KR `thdt_sll_amt`; US the sum of
+    /// today's order rows' `ft_ccld_amt3` of sells, `VTTS3035R`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sell_amount_today: Option<Money>,
+    /// The account-totals block of the answer as the broker wrote it, by KIS
+    /// name (US `VTRP6504R` `output3`, `stock_broker_kis::inquiry::UsAccountTotals`):
+    /// shown, never computed with — its currency is `[U]`. Absent when empty.
+    #[serde(
+        default,
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
+    pub account_totals: std::collections::BTreeMap<String, String>,
     /// The rows of the same answer holding a quantity (or whose quantity is unreadable), each
     /// as the broker stated it ([`BrokerHoldingFacts`]): the desk shows the account's own
     /// average price and P&L beside the runner's lots. Absent from the frame when empty, so an
@@ -919,6 +1022,10 @@ pub struct BrokerHoldingFacts {
     pub symbol: String,
     /// 보유수량 (`hldg_qty` / `ovrs_cblc_qty`).
     pub qty: Option<u64>,
+    /// 주문가능수량 (`ord_psbl_qty`): what a sell may still be sent for — the
+    /// cap of a sell of the instrument (FIX-1025 A6). Absent when not stated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orderable_qty: Option<u64>,
     /// 매입평균가격 (`pchs_avg_pric`).
     pub avg_price: Option<String>,
     /// 현재가 (`prpr` / `now_pric2`).
@@ -970,7 +1077,15 @@ impl BrokerCashObservation {
                 balance.source_tr.trim().is_empty()
                     || balance.as_of_ns < 0
                     || balance.as_of_ns > self.observed_at_ns
-                    || balance.total_eval.is_some_and(|total| total.raw() < 0)
+                    || [
+                        balance.total_eval,
+                        balance.fees_today,
+                        balance.buy_amount_today,
+                        balance.sell_amount_today,
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .any(|figure| figure.raw() < 0)
             })
         {
             return Err(invalid("invalid broker cash observation"));

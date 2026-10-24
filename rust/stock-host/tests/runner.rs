@@ -4769,6 +4769,7 @@ impl Rig {
             reason: (quality != Quality::Healthy)
                 .then(|| "older than the venue's tolerance".to_owned()),
             balance: None,
+            reads: None,
         };
         assert!(
             self.execd()
@@ -5492,8 +5493,13 @@ fn paper_cash(quality: Quality, at: i64, held: Option<Option<u32>>) -> BrokerCas
             as_of_ns: at - NS,
             held_instruments,
             total_eval: None,
+            fees_today: None,
+            buy_amount_today: None,
+            sell_amount_today: None,
+            account_totals: std::collections::BTreeMap::new(),
             holdings: Vec::new(),
         }),
+        reads: None,
     }
 }
 

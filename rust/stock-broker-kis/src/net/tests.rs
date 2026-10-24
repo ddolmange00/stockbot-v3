@@ -912,6 +912,95 @@ mod service_tests {
         drop(service);
     }
 
+    const TODAY_ROWS: &str = r#"{"rt_cd":"0","msg_cd":"20310000","msg1":"x","ctx_area_fk100":"","ctx_area_nk100":"","output1":[{"odno":"0000032811","pdno":"005930","sll_buy_dvsn_cd":"02","ord_qty":"10","tot_ccld_qty":"4","rmn_qty":"6"}],"output2":{"tot_ord_qty":"10","tot_ccld_qty":"4","tot_ccld_amt":"280000","prsm_tlex_smtl":"39","pchs_avg_pric":"70000"}}"#;
+
+    /// FIX-1025 A5: every refresh ends with today's order rows (the broker's
+    /// open-orders read) of the market's local date, and a read that fails is
+    /// marked on its own until the next answer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refresh_reads_todays_orders_by_the_markets_date() {
+        use crate::market::PaperMarket;
+        let mock = Mock::start().await;
+        mock.push(tr::INQUIRE_DAILY_CCLD_PATH, json(200, TODAY_ROWS));
+        let service = started(&mock).await;
+        for _ in 0..300 {
+            if service.account_cache().today_orders.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let cache = service.account_cache();
+        let today = cache.today_orders.expect("today's orders");
+        assert_eq!(
+            Some(today.value.0.clone()),
+            PaperMarket::Kr.local_date(today.at_ns),
+            "asked by the market's local date"
+        );
+        assert_eq!(
+            today.value.1.rows[0].fields.get("rmn_qty").map(String::as_str),
+            Some("6")
+        );
+        assert!(cache.orders_failed.is_none());
+        assert!(cache.balance_failed.is_none());
+        let query = &mock.requests_to(tr::INQUIRE_DAILY_CCLD_PATH)[0].query;
+        let date = today.value.0;
+        assert!(query.contains(&format!("INQR_STRT_DT={date}")), "{query}");
+        assert!(query.contains(&format!("INQR_END_DT={date}")), "{query}");
+        drop(service);
+    }
+
+    /// FIX-1025 E6: a caller reads the cache as of its own instant. An answer
+    /// that landed after it does not hide the one before it.
+    #[test]
+    fn the_cache_as_of_an_instant_keeps_the_answer_before_a_later_one() {
+        use crate::net::service::{AccountCache, Stamped};
+        use crate::value::KisDecimal;
+        let stamped = |won: i64, at_ns: i64| Stamped {
+            value: crate::inquiry::BuyingPower {
+                ord_psbl_cash: KisDecimal::from_units(won, 0),
+                nrcvb_buy_amt: None,
+                nrcvb_buy_qty: None,
+                max_buy_amt: None,
+                max_buy_qty: None,
+                psbl_qty_calc_unpr: None,
+                msg_cd: "0".to_string(),
+            },
+            at_ns,
+        };
+        let mut latest = AccountCache::default();
+        let mut prior = AccountCache::default();
+        crate::net::service::put(&mut latest.buying_power, &mut prior.buying_power, stamped(100, 10));
+        crate::net::service::put(&mut latest.buying_power, &mut prior.buying_power, stamped(200, 20));
+        let won = |cache: AccountCache| {
+            cache
+                .buying_power
+                .and_then(|power| power.value.ord_psbl_cash)
+                .and_then(KisDecimal::whole)
+        };
+        assert_eq!(won(latest.as_of(&prior, 25)), Some(200));
+        assert_eq!(won(latest.as_of(&prior, 15)), Some(100), "the later answer hid nothing");
+        assert_eq!(won(latest.as_of(&prior, 5)), None, "none received by then");
+        latest.orders_failed = Some(Stamped {
+            value: "x".to_string(),
+            at_ns: 30,
+        });
+        assert!(latest.as_of(&prior, 25).orders_failed.is_none());
+        assert!(latest.as_of(&prior, 30).orders_failed.is_some());
+    }
+
+    #[test]
+    fn the_local_date_is_the_markets_own() {
+        use crate::market::PaperMarket;
+        // 2026-10-23 23:30 KST = 2026-10-23 14:30 UTC = 10:30 New York (EDT).
+        let at = 1_792_765_800_000_000_000_i64;
+        assert_eq!(PaperMarket::Kr.local_date(at).as_deref(), Some("20261023"));
+        assert_eq!(PaperMarket::Us.local_date(at).as_deref(), Some("20261023"));
+        // 2026-10-24 01:00 KST = 2026-10-23 12:00 New York.
+        let late = at + 90 * 60 * 1_000_000_000;
+        assert_eq!(PaperMarket::Kr.local_date(late).as_deref(), Some("20261024"));
+        assert_eq!(PaperMarket::Us.local_date(late).as_deref(), Some("20261023"));
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_dropped_answer_is_one_post_and_is_never_sent_again() {
         let mock = Mock::start().await;

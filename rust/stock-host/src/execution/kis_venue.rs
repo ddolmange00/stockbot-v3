@@ -248,6 +248,13 @@ pub trait PaperBrokerIo {
     fn submit_us_cancel(&mut self, order: UsCancelOrder, wait: Duration) -> SendAnswer;
     /// The newest account answers.
     fn account_cache(&self) -> AccountCache;
+    /// The account answers as of `now_ns`: per answer the newest received at
+    /// or before it (`stock_broker_kis::net::AccountCache::as_of`, FIX-1025 E6).
+    /// An I/O that keeps one answer per kind returns [`Self::account_cache`].
+    fn account_cache_at(&self, now_ns: i64) -> AccountCache {
+        let _ = now_ns;
+        self.account_cache()
+    }
     /// Notices received since the last drain.
     fn drain_notices(&mut self) -> Vec<StampedNotice>;
     /// The notice channel's state.
@@ -287,6 +294,10 @@ impl PaperBrokerIo for PaperService {
 
     fn account_cache(&self) -> AccountCache {
         PaperService::account_cache(self)
+    }
+
+    fn account_cache_at(&self, now_ns: i64) -> AccountCache {
+        PaperService::account_cache_at(self, now_ns)
     }
 
     fn drain_notices(&mut self) -> Vec<StampedNotice> {
@@ -955,7 +966,10 @@ pub struct KisPaperVenueConfig {
     pub money_scale: u8,
     /// How long the driver waits for a send's answer (`[U]`).
     pub submit_wait: Duration,
-    /// Past this age a cached account answer is `STALE`.
+    /// Past this age a cached account answer is `STALE` — and the account's
+    /// broker reads (balance and open orders) no longer admit new risk
+    /// (`T_fresh`, FIX-1025 A5/D2, [`crate::execution::BrokerReadStatus`]):
+    /// 30 s deployed, three of the measured US refresh cycles.
     pub cash_max_age_ns: i64,
     /// How long a cash observation may be used after the broker's answer.
     pub cash_validity_ns: i64,
@@ -1876,7 +1890,7 @@ impl KisPaperVenue {
     /// `since_ns` (and not after `now_ns`) is held.
     fn rows_after(&self, trade_date: &str, since_ns: i64, now_ns: i64) -> Option<Vec<CcldOrder>> {
         self.io
-            .account_cache()
+            .account_cache_at(now_ns)
             .daily_ccld
             .filter(|stamped| {
                 stamped.value.0 == trade_date && stamped.at_ns > since_ns && stamped.at_ns <= now_ns
@@ -2426,7 +2440,7 @@ impl KisPaperVenue {
     /// `now_ns` is not used yet; a missing answer is `MISSING` with no figure,
     /// never a zero.
     pub fn cash_observation(&self, now_ns: i64) -> BrokerCashObservation {
-        let cache = self.io.account_cache();
+        let cache = self.io.account_cache_at(now_ns);
         let scale = self.config.money_scale;
         let market = self.paper_market();
         let money = |value: KisDecimal| {
@@ -2449,6 +2463,20 @@ impl KisPaperVenue {
                 .and_then(|present| present.value.usd_deposit()),
         }
         .and_then(money);
+        // A KR balance summary figure at the account's money scale (US: no summary).
+        let summary_figure = |pick: fn(&stock_broker_kis::inquiry::BalanceSummary) -> Option<KisDecimal>| match market {
+            PaperMarket::Kr => cache
+                .balance
+                .as_ref()
+                .and_then(|balance| balance.value.summary.as_ref())
+                .and_then(pick)
+                .and_then(money),
+            PaperMarket::Us => None,
+        };
+        let us_day = match market {
+            PaperMarket::Kr => None,
+            PaperMarket::Us => self.us_day_amounts(now_ns),
+        };
         // The holdings the same balance answer states, only while it is fresh:
         // a count of rows holding a positive quantity, `None` when a row's
         // quantity is unreadable (never counted as none held).
@@ -2469,17 +2497,42 @@ impl KisPaperVenue {
                         None => None,
                     }
                 }),
-                // KR `VTTC8434R` `output2[0].tot_evlu_amt` (the domestic account's own
-                // answer). The US account's balance (`VTTS3012R`, its own app key) states no
-                // total this venue reads (`[U]`): none, never a domestic field.
-                total_eval: match market {
-                    PaperMarket::Kr => balance
-                        .value
-                        .summary
+                // KR `VTTC8434R` `output2[0]`: 총평가금액 `tot_evlu_amt`, 금일제비용
+                // `thdt_tlex_amt`, 금일매수/매도금액 `thdt_buy_amt`/`thdt_sll_amt`. The US
+                // balance (`VTTS3012R`) states no total; the present balance's account block
+                // (`VTRP6504R` `output3`) does, in a currency its official example does not
+                // name (`[U]`, `inquiry::UsAccountTotals`) — carried verbatim in
+                // `account_totals`, never read as a dollar total. US bought/sold amounts are
+                // today's order rows' (`KisPaperVenue::us_day_amounts`).
+                total_eval: summary_figure(|summary| summary.tot_evlu_amt),
+                fees_today: summary_figure(|summary| summary.thdt_tlex_amt),
+                buy_amount_today: match market {
+                    PaperMarket::Kr => summary_figure(|summary| summary.thdt_buy_amt),
+                    PaperMarket::Us => us_day.map(|(bought, _)| bought),
+                },
+                sell_amount_today: match market {
+                    PaperMarket::Kr => summary_figure(|summary| summary.thdt_sll_amt),
+                    PaperMarket::Us => us_day.map(|(_, sold)| sold),
+                },
+                account_totals: match market {
+                    PaperMarket::Kr => std::collections::BTreeMap::new(),
+                    PaperMarket::Us => cache
+                        .us_present_balance
                         .as_ref()
-                        .and_then(|summary| summary.tot_evlu_amt)
-                        .and_then(money),
-                    PaperMarket::Us => None,
+                        .filter(|present| {
+                            present.at_ns <= now_ns
+                                && now_ns.saturating_sub(present.at_ns)
+                                    <= self.config.cash_max_age_ns
+                        })
+                        .and_then(|present| present.value.totals.as_ref())
+                        .map(|totals| {
+                            totals
+                                .stated()
+                                .into_iter()
+                                .map(|(name, value)| (name.to_string(), value))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                 },
                 holdings: balance
                     .value
@@ -2489,6 +2542,7 @@ impl KisPaperVenue {
                     .map(|row| crate::execution::BrokerHoldingFacts {
                         symbol: row.pdno.clone(),
                         qty: row.hldg_qty,
+                        orderable_qty: row.ord_psbl_qty,
                         avg_price: row.pchs_avg_pric.map(|v| v.to_string()),
                         price: row.prpr.map(|v| v.to_string()),
                         purchase_amount: row.pchs_amt.map(|v| v.to_string()),
@@ -2573,7 +2627,60 @@ impl KisPaperVenue {
             quality,
             reason,
             balance,
+            reads: Some(self.read_status(&cache)),
         }
+    }
+
+    /// The account's two broker reads as of the cache `cache` was read at
+    /// (FIX-1025 A5): the balance, and today's order rows of the market's
+    /// date — rows of another date are no open-orders read of today.
+    fn read_status(&self, cache: &AccountCache) -> crate::execution::BrokerReadStatus {
+        let today = |at_ns: i64| self.trade_date(at_ns);
+        let orders_at_ns = cache
+            .today_orders
+            .as_ref()
+            .filter(|orders| orders.value.0 == today(orders.at_ns))
+            .map(|orders| orders.at_ns);
+        crate::execution::BrokerReadStatus::new(
+            cache.balance.as_ref().map(|balance| balance.at_ns),
+            orders_at_ns,
+            cache.balance_failed.is_none() && cache.orders_failed.is_none(),
+            self.config.cash_max_age_ns,
+        )
+    }
+
+    /// The day's bought and sold amounts of the US account as of `now_ns`:
+    /// the sums of today's order rows' `ft_ccld_amt3` (`VTTS3035R`, 체결금액)
+    /// by side (`sll_buy_dvsn_cd` `02` buy, `01` sell), at the account's money
+    /// scale. `None` without today's rows, or when a filled row's amount is
+    /// unreadable — never a partial sum.
+    fn us_day_amounts(&self, now_ns: i64) -> Option<(Money, Money)> {
+        let cache = self.io.account_cache_at(now_ns);
+        let orders = cache.today_orders?;
+        if orders.value.0 != self.trade_date(now_ns) {
+            return None;
+        }
+        let scale = self.config.money_scale;
+        let (mut bought, mut sold) = (0_i64, 0_i64);
+        for row in &orders.value.1.rows {
+            let field = |name: &str| row.fields.get(name).map(|value| value.trim());
+            let filled = field("ft_ccld_qty")
+                .and_then(stock_broker_kis::value::parse_count)
+                .unwrap_or(0);
+            if filled == 0 {
+                continue;
+            }
+            let amount = field("ft_ccld_amt3")
+                .and_then(KisDecimal::parse)
+                .and_then(|value| value.units_at(scale))
+                .filter(|raw| *raw >= 0)?;
+            match field("sll_buy_dvsn_cd") {
+                Some("02") => bought = bought.checked_add(amount)?,
+                Some("01") => sold = sold.checked_add(amount)?,
+                _ => return None,
+            }
+        }
+        Some((Money::new(bought, scale).ok()?, Money::new(sold, scale).ok()?))
     }
 
     /// Whether `observation` is worth a frame to the runner: another quality
@@ -2589,9 +2696,23 @@ impl KisPaperVenue {
         match &self.published {
             None => true,
             Some(published) => {
+                let reads_ok = |cash: &BrokerCashObservation| cash.reads.map(|reads| reads.ok);
+                // The runner's copy of the reads must not lapse while they are
+                // fresh here: sent again once half its freshness is spent.
+                let reads_lapsing = observation.reads.zip(published.reads).is_some_and(
+                    |(now, sent)| {
+                        now.fresh_until_ns > sent.fresh_until_ns
+                            && sent.fresh_until_ns.is_none_or(|until| {
+                                until.saturating_sub(observation.observed_at_ns)
+                                    <= self.config.cash_max_age_ns / 2
+                            })
+                    },
+                );
                 published.quality != observation.quality
                     || published.orderable_cash != observation.orderable_cash
                     || published.held_instruments() != observation.held_instruments()
+                    || reads_ok(published) != reads_ok(observation)
+                    || reads_lapsing
                     || observation
                         .observed_at_ns
                         .saturating_sub(published.observed_at_ns)
@@ -2632,7 +2753,7 @@ impl KisPaperVenue {
         if working {
             return None;
         }
-        let cache = self.io.account_cache();
+        let cache = self.io.account_cache_at(now_ns);
         let balance = cache.balance.filter(|balance| balance.at_ns <= now_ns)?;
         if now_ns.saturating_sub(balance.at_ns) > self.config.cash_max_age_ns
             || self
@@ -2960,7 +3081,7 @@ impl KisPaperVenue {
         {
             return not("fill notices of the order wait for its naming");
         }
-        let cache = self.io.account_cache();
+        let cache = self.io.account_cache_at(now_ns);
         let Some(balance) = cache
             .balance
             .filter(|balance| balance.at_ns > since_ns && balance.at_ns <= now_ns)
@@ -3248,7 +3369,7 @@ impl KisPaperVenue {
                  holding's average is not this order's alone"
             ));
         }
-        let cache = self.io.account_cache();
+        let cache = self.io.account_cache_at(now_ns);
         let Some(balance) = cache
             .balance
             .filter(|balance| balance.at_ns > asked_ns && balance.at_ns <= now_ns)
