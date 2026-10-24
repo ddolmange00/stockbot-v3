@@ -3355,6 +3355,34 @@
     },
     {
       "owner": "collect",
+      "code": "OPEN_AUCTION_ROW",
+      "ko": "장 시작 동시호가 예상체결가 행 쓰기 오류",
+      "detail": null,
+      "kind": "fault",
+      "severity": "warn",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "collect",
       "code": "RANK_ROW",
       "ko": "순위 행 쓰기 오류",
       "detail": null,
