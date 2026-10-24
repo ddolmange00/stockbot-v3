@@ -17,11 +17,12 @@
     "csrf_token": "desk-token-fixture",
     "engine": { "status": "CONFIGURED", "model": "claude-sonnet-5-5", "checked_at": "2026-10-14T06:04:30.000000Z", "cause": null },
     "budget": {
-      "day_kst": "2026-10-14",
-      "cap_usd": 10.0,
+      "month_kst": "2026-10",
+      "monthly_cap_usd": 200.0,
+      "request_cap_usd": 10.0,
       "spent_usd": 1.23,
-      "remaining_usd": 8.77,
-      "calls_today": 3,
+      "remaining_usd": 198.77,
+      "calls_month": 3,
       "status": "OK",
       "price_revision": "2026-10-14 https://docs.claude.com/en/docs/about-claude/pricing"
     },

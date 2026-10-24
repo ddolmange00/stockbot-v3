@@ -19,8 +19,15 @@
     "key_name": "ANTHROPIC_API_KEY"
   },
   "budget": {
-    "daily_cap_usd": 10.0,
-    "day": "KST"
+    "request_cap_usd": 10.0,
+    "monthly_cap_usd": 200.0,
+    "month": "KST",
+    "decision": "정민님 2026-10-25 05시 (FIX-1025 E15): 한 종목 요청당 최대 $10, 월 API 충전 $200 안 — 월 누적이 $200 에 닿으면 남은 한도와 함께 거절. 일 상한은 없앰"
+  },
+  "opinion": {
+    "effort": "high",
+    "max_tokens": 16000,
+    "note": "AI 진입 조언(FIX-1025 E15): 데스크에서 누를 때만, 셋업·시나리오·수치를 읽고 지금 들어갈지·왜·조심할 점. 자동매매 입력 아님(AGENTS §3)"
   },
   "prices": {
     "revision": "2026-10-14 https://platform.claude.com/docs/en/about-claude/pricing (read 2026-10-14: Opus 5.5 $4 / 5m write $5 / hit $0.20 / out $20; Sonnet 5.5 $2 / $2.50 / $0.10 (0.05x) / $10; Sonnet 5 — the Sonnet 5.5 server-side fallback target — $2 / $2.50 / $0.20 / $10 per MTok)",

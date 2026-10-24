@@ -4,10 +4,14 @@
 //! |---|---|
 //! | `GET /api/v1/instrument/report?market=&symbol=[&report_id=]` | `ui.company_report.v1`: the engine's state and today's budget (from the worker's row and the usage ledger), the instrument's latest request (its stage, place in line, failure cause), the stored report (sections, tables, evidence, check, usage, whether it can be refreshed) and its earlier revisions |
 //! | `POST /api/v1/instrument/report` `{market, symbol}` | the same model after the request: `202` a new request (`CREATED`), `200` the active one (`MERGED`) |
+//! | `GET /api/v1/instrument/opinion?market=&symbol=` | `ui.entry_opinion.v1` (FIX-1025 E15): the engine's state, the month's budget, the instrument's latest entry opinion request and the newest opinion stored (`report::opinion`) |
+//! | `POST /api/v1/instrument/opinion` `{market, symbol}` | the same model after queueing an opinion: `202` / `200` as the report's; `429` with the month's spend and what is left when the month's cap is reached |
 //! | `GET /api/v1/instrument/report-data?market=&symbol=&section=` | `ui.company_report_data.v1` (G15): a section's '지금 값' — the report's builder over the sections asked (`section`, comma-separated ids of the layout's ten), without the LLM: their tables in the layout, the evidence the tables cite, the inputs they read, as of the request — or, from the desk's kept read of the instrument, as of that read (at most 60 s old, invalidated by a new generation; `as_of` says which, `report::bundle::kept`) |
 //!
 //! The desk queues the report and reads it: the report is written by the separate `stock-surface
-//! report-worker`, which holds the LLM key; this process holds none (AGENTS §4). The POST is
+//! report-worker`, which holds the LLM key; this process holds none (AGENTS §4). The budget is the
+//! configuration's (정민님 2026-10-25: $10 per request, $200 a KST month — `report::config`), the
+//! spend the usage ledger's. The POST is
 //! guarded as the analysis request is (loopback `Host`, `Origin`, `application/json`, the per-process
 //! `X-Desk-Token`, a body bound, a rate and a queue bound). The report is LLM opinion and never an
 //! input of the runner (AGENTS §3); its route computes nothing — every value is the worker's. The
@@ -39,12 +43,15 @@ use super::envelope::{Effort, Published, SOURCE_KIND, SourceFile};
 use super::materializer::now_us;
 use super::server::{AppState, json_error, respond};
 use crate::legacy_import::SourceStatus;
-use crate::report::queue::{self, DB_FILE, Enqueued};
+use crate::report::config::ReportConfig;
+use crate::report::queue::{self, DB_FILE, Enqueued, Kind};
 
 /// `ui.company_report.v1`.
 pub const MODEL: &str = "ui.company_report.v1";
 /// `ui.company_report_data.v1` (G15).
 pub const DATA_MODEL: &str = "ui.company_report_data.v1";
+/// `ui.entry_opinion.v1` (FIX-1025 E15).
+pub const OPINION_MODEL: &str = "ui.entry_opinion.v1";
 /// The POST body bound.
 pub const BODY_MAX: usize = 512;
 /// POSTs per window at most.
@@ -76,6 +83,7 @@ fn request_value(request: &queue::Request, position: Option<i64>) -> Value {
         "failure": request.failure_code.as_ref().map(|code| json!({
             "code": code, "detail": request.failure_detail,
         })),
+        "kind": request.kind.code(),
     })
 }
 
@@ -83,7 +91,7 @@ fn worker_value(worker: Option<&queue::WorkerRow>, now: i64) -> Value {
     match worker {
         None => json!({
             "checked_at": null, "silent": true, "rss_mb": null,
-            "blank_reason": "REPORT_WORKER_NEVER_RAN — 리포트 워커(stock-surface report-worker)가 아직 한 번도 돌지 않음",
+            "blank_reason": "리포트 작성기가 아직 한 번도 돌지 않음 — 작성기 예약 작업이 등록되기 전",
         }),
         Some(w) => {
             let silent = now - w.checked_at_us > WORKER_SILENT_AFTER_S * SECOND_US;
@@ -92,7 +100,7 @@ fn worker_value(worker: Option<&queue::WorkerRow>, now: i64) -> Value {
                 "silent": silent,
                 "rss_mb": w.rss_mb,
                 "blank_reason": silent.then(|| format!(
-                    "REPORT_WORKER_SILENT — 리포트 워커가 {WORKER_SILENT_AFTER_S}초 넘게 응답 없음"
+                    "리포트 작성기가 {WORKER_SILENT_AFTER_S}초 넘게 응답 없음 — 작성기 프로세스가 멈췄거나 꺼짐"
                 )),
             })
         }
@@ -117,28 +125,60 @@ fn engine_value(worker: Option<&queue::WorkerRow>) -> Value {
     }
 }
 
+/// The KST month's budget: the caps from the configuration (else the worker's row), the spend
+/// from the usage ledger.
 fn budget_value(
     conn: Option<&rusqlite::Connection>,
+    config: Option<&ReportConfig>,
     worker: Option<&queue::WorkerRow>,
     now: i64,
 ) -> Value {
-    let day = queue::day_kst(now);
+    let month = queue::month_kst(now);
     let (spent, calls) = conn
-        .and_then(|c| queue::spent_on(c, &day).ok())
+        .and_then(|c| queue::spent_in_month(c, &month).ok())
         .unwrap_or((0.0, 0));
-    let cap = worker.and_then(|w| w.daily_cap_usd);
+    let monthly = config
+        .map(|c| c.budget.monthly_cap_usd)
+        .or_else(|| worker.and_then(|w| w.monthly_cap_usd));
+    let request = config
+        .map(|c| c.budget.request_cap_usd)
+        .or_else(|| worker.and_then(|w| w.request_cap_usd));
+    let why = "리포트 설정 파일을 읽지 못했고 작성기도 아직 상한을 적지 않음";
     json!({
-        "day_kst": day,
-        "cap_usd": cap,
+        "month_kst": month,
+        "monthly_cap_usd": monthly,
+        "monthly_cap_usd_blank_reason": monthly.is_none().then_some(why),
+        "request_cap_usd": request,
+        "request_cap_usd_blank_reason": request.is_none().then_some(why),
         "spent_usd": spent,
-        "remaining_usd": cap.map(|cap| (cap - spent).max(0.0)),
-        "calls_today": calls,
-        "status": match cap {
+        "remaining_usd": monthly.map(|cap| (cap - spent).max(0.0)),
+        "remaining_usd_blank_reason": monthly.is_none().then_some(why),
+        "calls_month": calls,
+        "status": match monthly {
             Some(cap) if spent >= cap => "EXHAUSTED",
             Some(_) => "OK",
             None => "UNKNOWN_YET",
         },
-        "price_revision": worker.and_then(|w| w.price_revision.clone()),
+        "price_revision": config
+            .map(|c| c.prices.revision.clone())
+            .or_else(|| worker.and_then(|w| w.price_revision.clone())),
+    })
+}
+
+/// The month's refusal before a request is queued (the worker checks every call again).
+fn month_refusal(conn: &rusqlite::Connection, config: &ReportConfig, now: i64) -> Option<Refused> {
+    let month = queue::month_kst(now);
+    let (spent, _) = queue::spent_in_month(conn, &month).ok()?;
+    let cap = config.budget.monthly_cap_usd;
+    (spent >= cap).then(|| {
+        Refused(
+            StatusCode::TOO_MANY_REQUESTS,
+            "REPORT_BUDGET_EXHAUSTED",
+            format!(
+                "이번 달({month} KST) AI 사용 ${spent:.2} 가 한도 ${cap:.2} 에 닿음 — 남은 한도 ${:.2}, 다음 달 1일(KST)부터 다시",
+                (cap - spent).max(0.0)
+            ),
+        )
     })
 }
 
@@ -165,7 +205,7 @@ fn report_value(
     let rows = match store::rows_of(&lake, market, symbol) {
         Ok(rows) => rows,
         Err(e) => {
-            let why = format!("REPORT_STORE_UNREADABLE — 리포트 저장소를 읽지 못함: {e}");
+            let why = format!("리포트 저장소를 읽지 못함 — {e}");
             return (
                 Value::Null,
                 json!(why),
@@ -191,8 +231,8 @@ fn report_value(
     };
     let Some(row) = chosen else {
         let why = match report_id {
-            Some(id) => format!("REPORT_NOT_FOUND — 리포트 {id} 없음"),
-            None => format!("REPORT_NONE — 이 종목({market} {symbol})의 리포트가 아직 없음"),
+            Some(_) => "고른 판의 리포트가 저장소에 없음".to_string(),
+            None => "이 종목의 리포트가 아직 없음 — 요청하면 작성기가 씀".to_string(),
         };
         return (
             Value::Null,
@@ -204,7 +244,7 @@ fn report_value(
     let report = match row.report() {
         Ok(report) => report,
         Err(why) => {
-            let why = format!("REPORT_UNREADABLE — {why}");
+            let why = format!("저장된 리포트를 읽지 못함 — {why}");
             return (
                 Value::Null,
                 json!(why.clone()),
@@ -293,9 +333,10 @@ fn model(
 ) -> Result<(Value, Vec<SourceFile>), String> {
     let conn = queue::open(root, false)?;
     let (latest, position) = match &conn {
-        Some(c) => queue::latest(c, market, symbol)?,
+        Some(c) => queue::latest(c, Kind::CompanyReport, market, symbol)?,
         None => (None, None),
     };
+    let config = ReportConfig::load(root).ok();
     let worker = match &conn {
         Some(c) => queue::worker(c)?,
         None => None,
@@ -310,7 +351,7 @@ fn model(
         "blank_reason": blank.clone().map(Value::String).unwrap_or(report_blank),
         "csrf_token": blank.is_none().then(|| state.commands.token().to_string()),
         "engine": engine_value(worker.as_ref()),
-        "budget": budget_value(conn.as_ref(), worker.as_ref(), now),
+        "budget": budget_value(conn.as_ref(), config.as_ref(), worker.as_ref(), now),
         "request": latest.as_ref().map(|r| request_value(r, position)),
         "worker": worker_value(worker.as_ref(), now),
         "report": report,
@@ -375,7 +416,12 @@ impl Reports {
         Ok(())
     }
 
-    fn submit(&self, market: &'static str, symbol: &str) -> Result<&'static str, Refused> {
+    fn submit(
+        &self,
+        kind: Kind,
+        market: &'static str,
+        symbol: &str,
+    ) -> Result<&'static str, Refused> {
         let unavailable = |message: String| {
             Refused(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -386,14 +432,23 @@ impl Reports {
         let mut conn = queue::open(&self.root, true)
             .map_err(unavailable)?
             .ok_or_else(|| unavailable("리포트 요청 대기열을 만들지 못함".to_string()))?;
-        match queue::enqueue(&mut conn, market, symbol, now_us()).map_err(unavailable)? {
+        let now = now_us();
+        let config = ReportConfig::load(&self.root).map_err(|why| {
+            unavailable(format!(
+                "리포트 설정을 읽지 못해 예산을 확인할 수 없음 — {why}"
+            ))
+        })?;
+        if let Some(refused) = month_refusal(&conn, &config, now) {
+            return Err(refused);
+        }
+        match queue::enqueue(&mut conn, kind, market, symbol, now).map_err(unavailable)? {
             Enqueued::Created(_) => Ok("CREATED"),
             Enqueued::Merged(_) => Ok("MERGED"),
             Enqueued::Full => Err(Refused(
                 StatusCode::TOO_MANY_REQUESTS,
                 "QUEUE_FULL",
                 format!(
-                    "기다리는 리포트 요청이 {}건 — 앞의 요청이 끝난 뒤 다시",
+                    "기다리는 AI 요청이 {}건 — 앞의 요청이 끝난 뒤 다시",
                     queue::QUEUE_MAX
                 ),
             )),
@@ -409,6 +464,10 @@ pub fn routes() -> Router<AppState> {
             get(status_route).post(post_route),
         )
         .route("/api/v1/instrument/report-data", get(data_route))
+        .route(
+            "/api/v1/instrument/opinion",
+            get(opinion_status_route).post(opinion_post_route),
+        )
 }
 
 fn no_store(mut response: Response) -> Response {
@@ -708,7 +767,7 @@ async fn post_route(State(state): State<AppState>, request: Request) -> Response
     let asked = symbol.clone();
     let decided = super::blocking::writes()
         .run("company_report_submit", move || {
-            reports.submit(market, &asked)
+            reports.submit(Kind::CompanyReport, market, &asked)
         })
         .await;
     let (outcome, status) = match decided {
@@ -738,6 +797,241 @@ async fn post_route(State(state): State<AppState>, request: Request) -> Response
     .await
 }
 
+// ── the entry opinion (FIX-1025 E15) ────────────────────────────────────────
+
+/// The stored opinion as the desk shows it.
+fn opinion_value(opinion: &queue::Opinion) -> Value {
+    let answer: Value = serde_json::from_str(&opinion.answer).unwrap_or(Value::Null);
+    json!({
+        "request_id": opinion.request_id,
+        "verdict": answer.get("verdict").cloned().unwrap_or(Value::Null),
+        "headline": answer.get("headline").cloned().unwrap_or(Value::Null),
+        "reasons": answer.get("reasons").cloned().unwrap_or_else(|| json!([])),
+        "cautions": answer.get("cautions").cloned().unwrap_or_else(|| json!([])),
+        "created_at": us_text(Some(opinion.created_at_us)),
+        "facts_as_of": opinion.facts_as_of,
+        "model": opinion.model,
+        "cost_usd": opinion.cost_usd,
+    })
+}
+
+/// `ui.entry_opinion.v1` `data` and files.
+fn opinion_model(
+    state: &AppState,
+    root: &Path,
+    market: &'static str,
+    symbol: &str,
+    grammar: Result<(), String>,
+    answer: Option<&str>,
+    now: i64,
+) -> Result<(Value, Vec<SourceFile>), String> {
+    let conn = queue::open(root, false)?;
+    let (latest, position) = match &conn {
+        Some(c) => queue::latest(c, Kind::EntryOpinion, market, symbol)?,
+        None => (None, None),
+    };
+    let worker = match &conn {
+        Some(c) => queue::worker(c)?,
+        None => None,
+    };
+    let stored = match &conn {
+        Some(c) => queue::latest_opinion(c, market, symbol)?,
+        None => None,
+    };
+    let config = ReportConfig::load(root).ok();
+    let blank = grammar.err();
+    let opinion_why = stored.is_none().then_some(
+        "이 종목의 AI 진입 조언이 아직 없음 — 누르면 작성기가 셋업·시나리오·수치를 읽고 씀",
+    );
+    let data = json!({
+        "market": market,
+        "symbol": symbol,
+        "requestable": blank.is_none(),
+        "blank_reason": blank,
+        "csrf_token": state.commands.token().to_string(),
+        "engine": engine_value(worker.as_ref()),
+        "budget": budget_value(conn.as_ref(), config.as_ref(), worker.as_ref(), now),
+        "request": latest.as_ref().map(|r| request_value(r, position)),
+        "worker": worker_value(worker.as_ref(), now),
+        "opinion": stored.as_ref().map(opinion_value),
+        "opinion_blank_reason": opinion_why,
+        "answer": answer,
+        "advice_only": "AI 의견 — 정민님이 읽는 조언이며 자동매매의 선정·진입·수량 입력이 아님",
+    });
+    let queue_file = SourceFile {
+        name: "report_requests",
+        path: DB_FILE.to_string(),
+        mtime: None,
+        status: if conn.is_some() {
+            SourceStatus::Ok
+        } else {
+            SourceStatus::Missing
+        },
+        blank_reason: conn
+            .is_none()
+            .then(|| "AI 요청 대기열 없음 — 아직 요청이 없음".to_string()),
+    };
+    Ok((data, vec![queue_file]))
+}
+
+async fn opinion_reply(
+    state: AppState,
+    market: &'static str,
+    symbol: String,
+    grammar: Result<(), String>,
+    answer: Option<&'static str>,
+    status: StatusCode,
+    headers: &HeaderMap,
+) -> Response {
+    let reading = state.clone();
+    let built = super::blocking::reads()
+        .run("entry_opinion", move || {
+            let now = now_us();
+            let root = reading.company_reports.root.clone();
+            opinion_model(&reading, &root, market, &symbol, grammar, answer, now).map(
+                |(data, files)| {
+                    Published::build_kind(
+                        SOURCE_KIND,
+                        OPINION_MODEL,
+                        &data,
+                        &files,
+                        now,
+                        String::new(),
+                        Effort::Dynamic,
+                    )
+                },
+            )
+        })
+        .await;
+    match built {
+        Ok(Ok(published)) => {
+            let mut response = no_store(respond(&published, headers));
+            if response.status() == StatusCode::OK {
+                *response.status_mut() = status;
+            }
+            response
+        }
+        Ok(Err(message)) => {
+            let mut response = json_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "ENTRY_OPINION_RETRY",
+                &message,
+            );
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+            response
+        }
+        Err(denied) => denied.response(),
+    }
+}
+
+async fn opinion_status_route(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    query: QueryPairs,
+) -> Response {
+    let Ok(Query(pairs)) = query else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_QUERY",
+            "query string is not form-encoded",
+        );
+    };
+    let inst = match analysis::instrument(
+        analysis::last(&pairs, "market"),
+        analysis::last(&pairs, "symbol"),
+    ) {
+        Ok(inst) => inst,
+        Err(super::runtime::Refused::Invalid(code, message)) => {
+            return json_error(StatusCode::UNPROCESSABLE_ENTITY, code, &message);
+        }
+        Err(_) => {
+            return json_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "INVALID_SYMBOL",
+                "market·symbol 이 맞지 않음",
+            );
+        }
+    };
+    let (symbol, grammar) = match requestable(inst.market, &inst.symbol) {
+        Ok((_, symbol)) => (symbol, Ok(())),
+        Err(why) => (inst.symbol.clone(), Err(why)),
+    };
+    opinion_reply(
+        state,
+        inst.market,
+        symbol,
+        grammar,
+        None,
+        StatusCode::OK,
+        &headers,
+    )
+    .await
+}
+
+async fn opinion_post_route(State(state): State<AppState>, request: Request) -> Response {
+    let (parts, body) = request.into_parts();
+    let headers = parts.headers;
+    if let Err(refused) = check_headers(&state.commands, &headers) {
+        return refused.response();
+    }
+    if let Err(refused) = state.company_reports.rate() {
+        let mut response = refused.response();
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+        return response;
+    }
+    let Ok(bytes) = axum::body::to_bytes(body, BODY_MAX).await else {
+        return Refused(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "BODY_TOO_LARGE",
+            format!("본문은 {BODY_MAX}바이트까지"),
+        )
+        .response();
+    };
+    let body: Body = match serde_json::from_slice(&bytes) {
+        Ok(body) => body,
+        Err(error) => {
+            return json_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "INVALID_BODY",
+                &format!("본문은 {{market, symbol}} 만 — {error}"),
+            );
+        }
+    };
+    let (market, symbol) = match requestable(&body.market, &body.symbol) {
+        Ok(found) => found,
+        Err(why) => {
+            return json_error(StatusCode::UNPROCESSABLE_ENTITY, "INVALID_SYMBOL", &why);
+        }
+    };
+    let reports = Arc::clone(&state.company_reports);
+    let asked = symbol.clone();
+    let decided = super::blocking::writes()
+        .run("entry_opinion_submit", move || {
+            reports.submit(Kind::EntryOpinion, market, &asked)
+        })
+        .await;
+    let (outcome, status) = match decided {
+        Ok(Ok("CREATED")) => ("CREATED", StatusCode::ACCEPTED),
+        Ok(Ok(_)) => ("MERGED", StatusCode::OK),
+        Ok(Err(refused)) => return refused.response(),
+        Err(denied) => return denied.response(),
+    };
+    opinion_reply(
+        state,
+        market,
+        symbol,
+        Ok(()),
+        Some(outcome),
+        status,
+        &headers,
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -748,8 +1042,9 @@ mod tests {
         assert_eq!(engine["status"], "UNKNOWN_YET");
         assert_eq!(engine["cause"]["code"], "REPORT_WORKER_NEVER_RAN");
         assert_eq!(worker_value(None, 0)["silent"], true);
-        let budget = budget_value(None, None, 0);
+        let budget = budget_value(None, None, None, 0);
         assert_eq!(budget["status"], "UNKNOWN_YET");
+        assert!(budget["monthly_cap_usd_blank_reason"].is_string());
         let row = queue::WorkerRow {
             checked_at_us: 1_000_000_000,
             pid: 1,
@@ -758,7 +1053,8 @@ mod tests {
             model: Some("claude-opus-5-5".into()),
             current_request_id: None,
             rss_mb: Some(80.0),
-            daily_cap_usd: Some(10.0),
+            request_cap_usd: Some(10.0),
+            monthly_cap_usd: Some(200.0),
             price_revision: Some("p".into()),
         };
         let engine = engine_value(Some(&row));
@@ -768,6 +1064,15 @@ mod tests {
             worker_value(Some(&row), 1_000_000_000 + 121 * SECOND_US)["silent"],
             true
         );
-        assert_eq!(budget_value(None, Some(&row), 0)["remaining_usd"], 10.0);
+        assert_eq!(
+            budget_value(None, None, Some(&row), 0)["remaining_usd"],
+            200.0
+        );
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let config = ReportConfig::load(&root).unwrap();
+        let from_file = budget_value(None, Some(&config), None, 0);
+        assert_eq!(from_file["monthly_cap_usd"], 200.0);
+        assert_eq!(from_file["request_cap_usd"], 10.0);
+        assert_eq!(from_file["status"], "OK");
     }
 }

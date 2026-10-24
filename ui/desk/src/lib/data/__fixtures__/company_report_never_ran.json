@@ -28,11 +28,12 @@
       "cause": { "code": "REPORT_WORKER_NEVER_RAN", "detail": "워커가 아직 키를 확인하지 않음" }
     },
     "budget": {
-      "day_kst": "2026-10-14",
-      "cap_usd": null,
+      "month_kst": "2026-10",
+      "monthly_cap_usd": null,
+      "request_cap_usd": null,
       "spent_usd": 0.0,
       "remaining_usd": null,
-      "calls_today": 0,
+      "calls_month": 0,
       "status": "UNKNOWN_YET",
       "price_revision": null
     },

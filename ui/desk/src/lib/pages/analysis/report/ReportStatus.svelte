@@ -12,7 +12,7 @@
    */
   import { NO_REASON } from '../../../blank';
   import { desk } from '../../../data/client.svelte';
-  import { activeRequest, failedRequest, reportBlocker } from '../../../data/companyReport';
+  import { activeRequest, budgetLine, failedRequest, reportBlocker } from '../../../data/companyReport';
   import { kstHm } from '../../../format';
   import { causeView, reportSay, reportText } from '../../../glossary-report';
   import { tip } from '../../../shell/tooltip.svelte';
@@ -118,27 +118,8 @@
     canAsk && (!rep ? true : rep.refresh.status === 'REFRESHABLE' || failure !== null),
   );
 
-  const budget = $derived.by(() => {
-    if (!d) return null;
-    const b = d.budget;
-    const tipText = [b.cap_usd !== null ? `상한 ${usd(b.cap_usd)}` : null, `사용 ${usd(b.spent_usd)}`, `${b.day_kst} KST`, b.price_revision ? `단가표 ${b.price_revision}` : null]
-      .filter((p): p is string => p !== null)
-      .join(' · ');
-    if (b.remaining_usd === null) return { text: `오늘 예산 상한이 아직 오지 않음 — 작성기가 설정을 알리기 전 · ${b.calls_today}회 사용`, tip: tipText };
-    return { text: `오늘 남은 예산 ${usd(b.remaining_usd)} · ${b.calls_today}회 사용`, tip: tipText };
-  });
-
-  const flags = $derived.by(() => {
-    if (!d || (d.unknown_codes.length === 0 && d.defects.length === 0)) return null;
-    const lines = [
-      ...d.unknown_codes.slice(0, 6).map((u) => `${u.path} = ${u.code}`),
-      ...d.defects.slice(0, 6).map((x) => `${x.id ?? `${x.list}[${x.index}]`} — ${x.reason}`),
-    ];
-    const text = [d.defects.length > 0 ? `형식 결함 ${d.defects.length}건` : null, d.unknown_codes.length > 0 ? `어휘 밖 값 ${d.unknown_codes.length}건` : null]
-      .filter((p): p is string => p !== null)
-      .join(' · ');
-    return { text, tip: lines.join(' · ') };
-  });
+  // 이번 달 AI 예산(정민님 2026-10-25: 요청당 $10 · 월 $200) — 리포트와 진입 조언이 같은 한도를 쓴다.
+  const budget = $derived(d ? budgetLine(d.budget) : null);
 </script>
 
 <div class="rs" role="status">
@@ -200,7 +181,6 @@
       <span class="dim">상태를 다시 받지 못함 — {tracker.error.message}</span>
     {/if}
 
-    {#if flags}<span class="dim" use:tip={flags.tip}>{flags.text}</span>{/if}
   {/if}
 </div>
 

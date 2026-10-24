@@ -283,6 +283,14 @@ $Specs = @(
         'KIS credit balances of every KR instrument of the shadow config (stock-stream --credit-daily, ~2,850 calls at 8/s) -> credit_balance.v1' `
         @((WrapperNeed 'credit-balance.cmd'), (Need (Join-Path $Bin 'stock-stream.exe') "this release's stock-stream.exe (--credit-daily, deploy step f; its schema name - the flag is compared as integers, no string in the image)" 'credit_balance.v1')) `
         'a second stock-stream.exe beside the collector for ~6 min: the standalone supervisor waits 60 s before restarting its collector while it runs (standalone.rs 370-379), and deploy step c would see it as a service image - keep installs clear of 17:40'),
+    (NewTask 'report_worker' 'STOCK Desk report-worker' (Join-Path $Bin 'report-worker.cmd') $EveryDay `
+        @('00:00', '01:00', '02:00', '03:00', '04:00', '05:00', '06:00', '07:00', '08:00', '09:00', '10:00', '11:00',
+          '12:00', '13:00', '14:00', '15:00', '16:00', '17:00', '18:00', '19:00', '20:00', '21:00', '22:00', '23:00') 'PT23H50M' `
+        'the desk''s AI requests (company report, entry opinion) - resident worker holding the one LLM key; hourly triggers restart it after an RSS-cap exit (IgnoreNew keeps one)' `
+        @((WrapperNeed 'report-worker.cmd'),
+          (Need (Join-Path $Bin 'stock-surface.exe') "this release's stock-surface.exe (report-worker, entry opinion)" 'ENTRY_OPINION'),
+          (Need (Join-Path $Repo 'config\company_report.v1.json') 'the report configuration ($10 a request, $200 a month)' 'monthly_cap_usd')) `
+        'FIX-1025 E15, owner approval 2026-10-25 05h (cloud model on desk request only). env\llm.env must hold ANTHROPIC_API_KEY (the owner sets it; nothing here reads it)'),
     (NewTask 'kis_consensus' 'STOCK Data kis_consensus KR' (Join-Path $Bin 'kis-consensus.cmd') $EveryDay @('18:10') 'PT1H' `
         'KIS analysts opinions, both TRs (~5,400 calls at 5/s, ~18 min), then stock-analysis consensus --market KR --mode commit -> consensus.v1' `
         @((WrapperNeed 'kis-consensus.cmd'), (FilingsNeed 'kis-consensus'), $NeedAnalysis) `
@@ -323,7 +331,6 @@ $Specs = @(
 # The runbook 8-5 lines this script does not register, and why (printed at the end of every run).
 $LeftOut = @(
     '--hot-demand on STOCK Ingest M1 KR / US (optional): minute-kr-daily.cmd passes no arguments, minute-us.cmd only %1 %2 - a task argument never reaches backfill_minute_bars',
-    'report-worker --runtime-state / --shadow-config: no report-worker task or wrapper exists',
     'kr-sector-indexes --history-sessions 300 and the sec_filings_us 731-day backfill (runner_inputs --phase sec_filings_us --universe data\state\us_universe --us-since-days 731, 6E:161 5): one-off runs, not schedules',
     'disclosures_us: left as it is (deploy step m enables it with Shadow) - it and sec_filings_us write the same runner input (events source=sec_edgar + sec_fetch_receipts); it is the only 300 s path for held / pending US names, sec_filings_us the daily universe-wide record beside it',
     'STOCK Data company_analysis US (existing): its new pre-fetch runs ownership.py --fetch-only (sec-form4 / sec-10k) - the same stock-filings.exe build note as ownership US (ab0f48ab0 or later)',

@@ -9,6 +9,7 @@
 pub mod bundle;
 pub mod config;
 pub mod engine;
+pub mod opinion;
 pub mod prompt;
 pub mod queue;
 pub mod worker;

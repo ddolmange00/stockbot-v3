@@ -155,7 +155,8 @@ legacy = true
 
 [[reason]]
 code = "REPORT_BUDGET_EXHAUSTED"
-ko = "오늘 예산이 모자람"
+ko = "AI 예산 한도에 닿음"
+detail = "요청당 $10 또는 이번 달 $200 한도(정민님 2026-10-25) — 세부에 남은 한도"
 kind = "refuse"
 severity = "notice"
 legacy = true

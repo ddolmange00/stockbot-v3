@@ -1,5 +1,6 @@
-//! The report's configuration (`config/company_report.v1.json`): engine, budget, prices, worker
-//! limits and the valuation assumptions (grade D in the report, `[U]` until the owner confirms).
+//! The report's configuration (`config/company_report.v1.json`): engine, budget, the entry
+//! opinion's call, prices, worker limits and the valuation assumptions (grade D in the report,
+//! `[U]` until the owner confirms).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -23,8 +24,10 @@ pub struct ReportConfig {
     pub schema: String,
     /// The engine.
     pub engine: EngineSettings,
-    /// The daily budget.
+    /// The budget (per request, per month).
     pub budget: BudgetSettings,
+    /// The entry opinion's call (FIX-1025 E15).
+    pub opinion: OpinionSettings,
     /// The price table.
     pub prices: PriceTable,
     /// The worker's limits.
@@ -60,13 +63,33 @@ pub struct EngineSettings {
     pub key_name: String,
 }
 
-/// The daily budget.
+/// The budget (정민님 2026-10-25, FIX-1025 E15): one request — a company report or an entry
+/// opinion, all its calls — costs at most `request_cap_usd`, and the KST month's calls together
+/// at most `monthly_cap_usd` (the month's API top-up). A call whose worst case would pass either
+/// is not made.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BudgetSettings {
-    /// USD per KST day.
-    pub daily_cap_usd: f64,
+    /// USD per request at most.
+    pub request_cap_usd: f64,
+    /// USD per KST calendar month at most.
+    pub monthly_cap_usd: f64,
     /// Always `KST`.
-    pub day: String,
+    pub month: String,
+    /// Whose decision, when.
+    #[serde(default)]
+    pub decision: Option<String>,
+}
+
+/// The entry opinion's call: the engine's model and key, its own effort and output bound.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OpinionSettings {
+    /// `output_config.effort` ([`EFFORTS`]).
+    pub effort: String,
+    /// Output tokens at most (thinking included).
+    pub max_tokens: u32,
+    /// What it is.
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 /// One model's prices, USD per million tokens.
@@ -249,11 +272,27 @@ impl ReportConfig {
         if !self.engine.endpoint.starts_with("https://") {
             return Err("엔드포인트는 https 만".to_owned());
         }
-        if !(self.budget.daily_cap_usd.is_finite() && self.budget.daily_cap_usd >= 0.0) {
-            return Err("하루 상한이 0 이상 유한값이 아님".to_owned());
+        let caps = [self.budget.request_cap_usd, self.budget.monthly_cap_usd];
+        if !caps.iter().all(|cap| cap.is_finite() && *cap >= 0.0) {
+            return Err("요청당·월 상한이 0 이상 유한값이 아님".to_owned());
         }
-        if self.budget.day != "KST" {
-            return Err("예산의 하루는 KST 만".to_owned());
+        if self.budget.request_cap_usd > self.budget.monthly_cap_usd {
+            return Err("요청당 상한이 월 상한보다 큼".to_owned());
+        }
+        if self.budget.month != "KST" {
+            return Err("예산의 달은 KST 만".to_owned());
+        }
+        if !EFFORTS.contains(&self.opinion.effort.as_str()) {
+            return Err(format!(
+                "진입 조언 effort {:?} 가 {EFFORTS:?} 중 하나가 아님",
+                self.opinion.effort
+            ));
+        }
+        if self.opinion.max_tokens == 0 || self.opinion.max_tokens > MAX_TOKENS_CEILING {
+            return Err(format!(
+                "진입 조언 max_tokens {} 가 1..={MAX_TOKENS_CEILING} 밖",
+                self.opinion.max_tokens
+            ));
         }
         self.model_prices().map(|_| ())
     }
@@ -295,7 +334,11 @@ mod tests {
         assert_eq!(config.engine.effort, "xhigh");
         assert!(config.engine.server_side_fallback);
         assert_eq!(config.engine.max_tokens, 64_000);
-        assert!((config.budget.daily_cap_usd - 10.0).abs() < 1e-9);
+        // 정민님 2026-10-25: $10 per request, $200 a month.
+        assert!((config.budget.request_cap_usd - 10.0).abs() < 1e-9);
+        assert!((config.budget.monthly_cap_usd - 200.0).abs() < 1e-9);
+        assert_eq!(config.budget.month, "KST");
+        assert_eq!(config.opinion.effort, "high");
         let prices = config.model_prices().unwrap();
         // 1M input + 1M output on Sonnet 5.5 = $2 + $10.
         assert!((cost_usd(&prices, 1_000_000, 0, 0, 1_000_000) - 12.0).abs() < 1e-9);
