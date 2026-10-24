@@ -188,9 +188,9 @@ impl Fixture {
         self.completed_procedure_resolved_at(NOW_NS - 400)
     }
 
-    /// [`Fixture::completed_procedure`] with the broker reconcile resolved at
-    /// `resolved_at_ns` — the one step time a hostile order test moves.
-    fn completed_procedure_resolved_at(&self, resolved_at_ns: i64) -> Vec<RollbackEvidence> {
+    /// [`Fixture::completed_procedure`] with the broker read recorded at
+    /// `read_at_ns` — the one step time a hostile order test moves.
+    fn completed_procedure_resolved_at(&self, read_at_ns: i64) -> Vec<RollbackEvidence> {
         let directory = &self.temp.0;
         let binding = binding();
         let compatibility = self.load().compatibility();
@@ -257,9 +257,7 @@ impl Fixture {
             account_id: "KR-PAPER".to_string(),
             instrument_id: "005930".to_string(),
             order_id: None,
-            state: "MATCHED".to_string(),
-            opened_at_ns: resolved_at_ns - 100,
-            resolved_at_ns: Some(resolved_at_ns),
+            opened_at_ns: read_at_ns,
         };
         let mut execution = state_database(directory, WriterId::StockExecd);
         execution
@@ -271,9 +269,9 @@ impl Fixture {
                         observation.reconcile_id,
                         observation.account_id,
                         observation.instrument_id,
-                        observation.state,
+                        "MATCHED",
                         observation.opened_at_ns,
-                        observation.resolved_at_ns
+                        observation.opened_at_ns
                     ],
                 )?;
                 Ok(())
@@ -774,20 +772,19 @@ fn a_receipt_is_refused_when_its_durable_record_no_longer_proves_the_step() {
             "was never applied",
         ),
         (
-            "reconcile-open",
+            "read-removed",
             &|directory: &Path| {
                 state_database(directory, WriterId::StockExecd)
                     .write_transaction(|tx| {
                         tx.execute(
-                            "UPDATE execution_reconcile SET state='DIVERGED_UNKNOWN',\
-                             resolved_at_ns=NULL WHERE reconcile_id=?1",
+                            "DELETE FROM execution_reconcile WHERE reconcile_id=?1",
                             params![RECONCILE_ID],
                         )?;
                         Ok(())
                     })
                     .unwrap();
             },
-            "unresolved broker observation",
+            "names no broker read recorded on this host",
         ),
         (
             "pointer-moved",
@@ -832,39 +829,6 @@ fn a_receipt_is_refused_when_its_durable_record_no_longer_proves_the_step() {
                 .unwrap();
             },
             "names another supervisor",
-        ),
-        // GPT-AUTO-CHECK 0068 P0-2: one matched row is not the reconcile gate.
-        (
-            "second-finding-open",
-            &|directory: &Path| {
-                state_database(directory, WriterId::StockExecd)
-                    .write_transaction(|tx| {
-                        tx.execute(
-                            "INSERT INTO execution_reconcile VALUES ('rc-other','KR-PAPER',\
-                             '000660',NULL,'DIVERGED_UNKNOWN','{}','{}','open finding',?1,NULL)",
-                            params![NOW_NS - 350],
-                        )?;
-                        Ok(())
-                    })
-                    .unwrap();
-            },
-            "unresolved broker finding or unmatched truth",
-        ),
-        (
-            "truth-diverged",
-            &|directory: &Path| {
-                state_database(directory, WriterId::StockExecd)
-                    .write_transaction(|tx| {
-                        tx.execute(
-                            "INSERT INTO execution_truth VALUES ('KR-PAPER','000660','obs-1',\
-                             'DIVERGED_UNKNOWN',?1,?1,'{}')",
-                            params![NOW_NS - 350],
-                        )?;
-                        Ok(())
-                    })
-                    .unwrap();
-            },
-            "unresolved broker finding or unmatched truth",
         ),
         (
             "handoff-never-applied",
@@ -926,6 +890,41 @@ fn a_receipt_is_refused_when_its_durable_record_no_longer_proves_the_step() {
         let error = fixture.refusal(tag, complete);
         assert!(error.contains(reason), "{tag}: {error}");
     }
+}
+
+/// FIX-1025 A12 (정민님 2026-10-25): `BROKER_RECONCILE` is the broker read
+/// recorded after the restore, not the broker agreeing with the book. The
+/// named read turning out divergent, another finding left open and a pair's
+/// truth diverged do not refuse the rollback: what the broker said is execd's
+/// to follow.
+#[test]
+fn a_rollbacks_broker_read_proves_the_step_whatever_the_broker_said() {
+    let _serial = serial();
+    let fixture = Fixture::new(Some(ROLLBACK_REVISION));
+    let complete = fixture.steps_of(&fixture.completed_procedure());
+    state_database(&fixture.temp.0, WriterId::StockExecd)
+        .write_transaction(|tx| {
+            tx.execute(
+                "UPDATE execution_reconcile SET state='DIVERGED_UNKNOWN',resolved_at_ns=NULL                  WHERE reconcile_id=?1",
+                params![RECONCILE_ID],
+            )?;
+            tx.execute(
+                "INSERT INTO execution_reconcile VALUES ('rc-other','KR-PAPER',                 '000660',NULL,'DIVERGED_UNKNOWN','{}','{}','open finding',?1,NULL)",
+                params![NOW_NS - 350],
+            )?;
+            tx.execute(
+                "INSERT INTO execution_truth VALUES ('KR-PAPER','000660','obs-1',                 'DIVERGED_UNKNOWN',?1,?1,'{}')",
+                params![NOW_NS - 350],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let proven = fixture.with_receipt("diverged", &receipt_of(complete));
+    proven
+        .observe(NOW_NS, true, true)
+        .unwrap()
+        .verify(&proven.compatibility(), NOW_NS, 60_000_000_000)
+        .unwrap();
 }
 
 /// The legacy tree is the needle of every cutover gate. A manifest whose `legacy_root`
