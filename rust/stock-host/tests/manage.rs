@@ -9459,12 +9459,13 @@ fn an_undecided_lot_decided_day_at_c_withdraws_its_ladder_legs() {
 /// `STORY_NOT_SUPPLIED`) is undecided — managed swing, its ladder leg kept. The first story run
 /// that grades the stock B (the grade's own table: growth +10 % · surprise +20 % · no filing · no
 /// theme · three good headlines — S = 0.34 / 0.80 = 0.425) decides it day, once
-/// (`PM_PROFILE_DECIDED`); FIX-1025 H4(a) (lead 10-25): a B lot keeps its leg (a B entry lays
-/// the ladder) — still planned. A later run changes nothing but the grade (no second decision);
-/// FIX-1025 H4(c): a later run that grades nothing (no item known) keeps the grade the profile
-/// was cut from — no cause written over it.
+/// (`PM_PROFILE_DECIDED`), and the leg not filled is withdrawn — planned, so written off
+/// (`DISCARDED`): this fixture's package pins the V1 ladder, so a B entry waives the ladder as
+/// before (FIX-1025 H4(a) keeps the B ladder only on the V2 pin). A later run changes nothing but
+/// the grade (no second decision); FIX-1025 H4(c): a later run that grades nothing (no item
+/// known) keeps the grade the profile was cut from — no cause written over it.
 #[test]
-fn an_undecided_lot_decided_day_at_b_keeps_its_ladder_legs() {
+fn an_undecided_lot_decided_day_at_b_withdraws_its_legs_and_keeps_its_grade() {
     use stock_features::sources::StoryRun;
     let (mut h, lot) = zone_lot(&[(1_460, 50)]);
     let band = resistance(Some(WEAK_ZONE_MILLI));
@@ -9507,13 +9508,9 @@ fn an_undecided_lot_decided_day_at_b_keeps_its_ladder_legs() {
     assert_eq!(profile["profile"], "DAY", "{profile}");
     assert_eq!(profile["grade"], "B", "{profile}");
     assert!(profile.get("undecided").is_none(), "{profile}");
-    assert!(profile.get("legs_due").is_none(), "{profile}");
-    assert_eq!(
-        legs(&h),
-        [stock_position::RungStatus::Planned],
-        "a B lot keeps its leg"
-    );
-    assert_eq!(h.state(&lot).qty(), shares(100));
+    assert!(profile.get("legs_due").is_none(), "taken: {profile}");
+    assert_eq!(legs(&h), [stock_position::RungStatus::Discarded]);
+    assert_eq!(h.state(&lot).qty(), shares(100), "the shares filled stay");
 
     // A newer run (Monday 09-21's, read on day 1) that grades nothing — no item known: no second
     // decision, the grade B stays, no cause written over it.
