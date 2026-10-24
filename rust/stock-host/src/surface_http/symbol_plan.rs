@@ -763,6 +763,21 @@ pub struct XRules {
     pub confirm_bars: u32,
     /// `invalidation_confirm_buffer_bps`.
     pub confirm_buffer_bps: u32,
+    /// The §4-1 ladder its tranche policy pins, as the runner reads it (`plan.rs`
+    /// `ladder_geometry_of`, FIX-1025 H2): `SWING_INVALIDATION_LADDER_V2` = V2 (legs clear of the
+    /// tranche above by 0.75 ATR, 2:1:1), else V1.
+    pub geometry: LadderGeometry,
+}
+
+/// The §4-1 ladder geometry `ir`'s tranche policy pins (the kernel's `LadderGeometry::of_tranche`,
+/// V1 for any other policy — the runner's `plan.rs` `ladder_geometry_of`).
+pub fn ladder_geometry_of(ir: &NormalizedStrategyIr) -> LadderGeometry {
+    match &ir.capital_policy {
+        stock_domain::capital::CapitalPolicy::RiskBased {
+            tranche_policy_ref, ..
+        } => LadderGeometry::of_tranche(tranche_policy_ref).unwrap_or(LadderGeometry::V1),
+        _ => LadderGeometry::V1,
+    }
 }
 
 /// How the pinned package plans its entry (module doc, "Plan models").
@@ -799,6 +814,7 @@ pub fn plan_model(ir: &NormalizedStrategyIr) -> PlanModel {
             confirm_tf: v3.invalidation_confirm_tf().code(),
             confirm_bars: v3.invalidation_confirm_bars(),
             confirm_buffer_bps: v3.invalidation_confirm_buffer_bps(),
+            geometry: ladder_geometry_of(ir),
         });
     }
     if plans_starter(&ir.capital_policy) {
@@ -1205,7 +1221,7 @@ pub fn x_plan(input: &XPlanInput<'_>) -> Result<XPlan, XRefusal> {
             order_cap: input.order_cap,
             supports_below: input.supports_below,
             atr: input.atr,
-            geometry: LadderGeometry::V1,
+            geometry: input.rules.geometry,
         })
         .map_err(|refusal| {
             x_refusal(
@@ -4010,14 +4026,21 @@ fn ladder_value(
             "active": active, "version": version, "tranche_policy": tranche,
             "model": model.code(),
             "rows": [], "if_active": null,
-            "share_rule": if matches!(model, PlanModel::XModel(_)) { X_SHARE_RULE } else { V1_SHARE_RULE },
+            "share_rule": match model { PlanModel::XModel(rules) => x_share_rule(rules.geometry), _ => V1_SHARE_RULE },
             "text": null, "blank_reason": "시나리오가 없어 진입 사다리도 없음",
         });
     };
     match (model, x_planned) {
-        (PlanModel::XModel(_), Some(planned)) => {
-            x_ladder_value(input.market, &version, &tranche, c, chase, st, planned)
-        }
+        (PlanModel::XModel(rules), Some(planned)) => x_ladder_value(
+            input.market,
+            &version,
+            &tranche,
+            c,
+            chase,
+            st,
+            planned,
+            rules.geometry,
+        ),
         _ => v1_ladder_value(input.market, active, &version, &tranche, c, chase, st),
     }
 }
@@ -4025,8 +4048,21 @@ fn ladder_value(
 const V1_SHARE_RULE: &str = "스타터 = 계획 수량의 1/3(올림) · 2차 ≤ 스타터 · 3차 = 나머지(≤ 2차) — 세 칸 합계가 1R 계획 수량, 본진입은 스타터가 남긴 1R 잔여(2·3차와 같은 잔여의 다른 갈래), 손절은 하나";
 const X_SHARE_RULE: &str = "전 트랜치(스타터·본진입·2·3차)가 모두 체결된다고 보고 계획 평단 기준 Σ 수량×(가격 − 하드 손절 H) ≤ 1R — 비중은 트랜치 3개 이하면 균등, 4개면 3:2:2:2 · 2·3차는 무효화선 X 위·스타터 아래에만 · 2·3차 자리가 없으면 스타터 1/3 + 본진입(트리거 확인) 2/3 — 1R 전부를 스타터에 즉시 싣지 않는다(본진입 자리도 없으면 스타터만 1R 의 1/3) · 본진입 뒤에도 2·3차 유지 · 기간 안에 만료된 2·3차는 다음 거래일 같은 값으로 다시 건다(X 유지·시나리오 유효·kill 이력 없음)";
 
+/// The §4-1 share rule of the pinned ladder (FIX-1025 H2: V2's 2:1:1 legs clear of the tranche
+/// above), in the desk's words.
+fn x_share_rule(geometry: LadderGeometry) -> &'static str {
+    if geometry == LadderGeometry::V2 {
+        X_SHARE_RULE_V2
+    } else {
+        X_SHARE_RULE
+    }
+}
+
+const X_SHARE_RULE_V2: &str = "전 트랜치(스타터·본진입·2·3차)가 모두 체결된다고 보고 계획 평단 기준 Σ 수량×(가격 − 하드 손절 H) ≤ 1R — 비중은 진입(스타터·본진입) 2 : 2차 1 : 3차 1(본진입까지 넷이면 1:1:1:1, 2·3차가 없으면 스타터 1 : 본진입 2) · 2차 = 진입 자리에서 0.75 ATR 이상 아래의 가장 가까운 지지(없으면 진입 − 1.0 ATR) · 3차 = 2차에서 0.75 ATR 이상 아래의 가장 가까운 지지(없으면 진입 − 2.0 ATR 과 2차 − 0.75 ATR 중 낮은 값) · 2·3차는 무효화선 X 위에만 · X 는 진입 아래 가장 가까운 강한 일봉·주봉 지지대, 하드 손절 H 는 그 아래(진입 − H 가 주봉 ATR 1.5 배보다 넓으면 진입하지 않음) · 2·3차 자리가 없으면 스타터 1/3 + 본진입(트리거 확인) 2/3 — 1R 전부를 스타터에 즉시 싣지 않는다";
+
 /// The §4-1 ladder (module doc, "The §4-1 plan"): [`x_plan`]'s tranches as
 /// shares of the plan.
+#[allow(clippy::too_many_arguments)]
 fn x_ladder_value(
     market: MarketId,
     version: &str,
@@ -4035,6 +4071,7 @@ fn x_ladder_value(
     chase: Option<Price>,
     st: &StarterInputs,
     planned: &Result<XPlan, XRefusal>,
+    geometry: LadderGeometry,
 ) -> Value {
     // The runner's trigger path when no starter was placed (`plan.rs` `size`,
     // X-model branch): one entry of the whole 1R at the chase limit. A starter
@@ -4093,7 +4130,7 @@ fn x_ladder_value(
             "x_plan": null,
             "single_entry": single_entry,
             "if_active": null,
-            "share_rule": X_SHARE_RULE,
+            "share_rule": x_share_rule(geometry),
             "split_example": null,
             "text": text,
             "blank_reason": null,
@@ -4280,7 +4317,7 @@ fn x_ladder_value(
         "x_plan": x_plan,
         "single_entry": single_entry,
         "if_active": null,
-        "share_rule": X_SHARE_RULE,
+        "share_rule": x_share_rule(geometry),
         "split_example": null,
         "text": text,
         "blank_reason": null,
@@ -6037,6 +6074,7 @@ pub fn read(
                 &packages,
                 levels.as_ref().map(Option::as_ref).map_err(String::as_str),
                 history.calendar.as_ref(),
+                &lanes.w1,
                 now_ns,
             )
         });

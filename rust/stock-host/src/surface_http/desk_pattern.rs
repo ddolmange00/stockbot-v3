@@ -61,6 +61,7 @@ use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, Price};
 use stock_strategy::lifecycle::{
     LevelInput, ScenarioFactory, SetupStage, V2Inputs, V2Source, setup_scenario_v2_at,
+    weekly_stop_rule,
 };
 use stock_strategy::playbook::of_pair;
 
@@ -196,7 +197,9 @@ pub(crate) fn block_for(runner_first: bool, compute: impl FnOnce() -> Value) -> 
 
 /// The block (module doc): `scan` the chart's last-bar verdict or why none, `newer` the prices
 /// newer than its close by basis in order, given the judged day (module doc, "Last price"),
-/// `packages` the active set's scenario packages, `calendar` the market's, `now_ns` the request.
+/// `packages` the active set's scenario packages, `calendar` the market's, `weeks` the instrument's
+/// completed W1 bars on the same price basis (the weekly stop rule's ATR, FIX-1025 H1), `now_ns`
+/// the request.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn desk_patterns(
     scan: Result<&LastBarScan, &(&'static str, i64, String)>,
@@ -206,6 +209,7 @@ pub(crate) fn desk_patterns(
     packages: &[ScenarioPackage<'_>],
     levels: Result<Option<&stock_strategy::runner_facts::RunnerConfluenceDoc>, &str>,
     calendar: &dyn MarketCalendar,
+    weeks: &[stock_data::bar::Bar],
     now_ns: i64,
 ) -> Value {
     // The runner's bands, or why none (module doc, "levels").
@@ -397,12 +401,25 @@ pub(crate) fn desk_patterns(
             scenarios.push(row);
             continue;
         };
+        // FIX-1025 H1: the W1 ATR14 a weekly-stop package reads, as the runner reads it
+        // (`discovery::weekly_atr`): the weeks that began before the judged bar's week, at the D1
+        // ATR's scale; none (too few weeks, a week the calendar cannot place) = recorded unknown.
+        let atr_w1 = if weekly_stop_rule(ir) {
+            scan.bars
+                .last()
+                .and_then(|judged| {
+                    crate::composition::discovery::weeks_before(weeks, judged, calendar, market)
+                })
+                .and_then(|before| wilder_atr(before, 14).ok().flatten())
+                .filter(|atr| atr.price_scale() == atr_14.price_scale())
+        } else {
+            None
+        };
         let inputs = V2Inputs {
             market,
             last_price,
             atr_14,
-            // FIX-1025 H1: no W1 ATR read here (a weekly-rule package's bound is recorded unknown).
-            atr_w1: None,
+            atr_w1,
             source: V2Source::Setup {
                 entry,
                 invalidation,
@@ -595,6 +612,7 @@ mod tests {
             &packages,
             Ok(None),
             &calendar(),
+            &[],
             now,
         );
         assert_eq!(block["source"], DESK_PATTERN);
@@ -624,6 +642,7 @@ mod tests {
             &packages,
             Ok(None),
             &calendar(),
+            &[],
             0,
         );
         assert_eq!(block["status"], "NONE");
@@ -756,6 +775,7 @@ mod tests {
                 &packages,
                 levels,
                 &calendar(),
+                &[],
                 now,
             )["levels"]
                 .clone()
