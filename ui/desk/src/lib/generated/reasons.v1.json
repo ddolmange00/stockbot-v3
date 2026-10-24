@@ -32573,14 +32573,54 @@
       "distinct": null,
       "markets": [],
       "market_note": null,
+      "retired": {
+        "since": "2026-10-25",
+        "by": null,
+        "why": "FIX-1025 C5(D6) — 전체 계획 적합은 거부가 아니라 기록(plan_fits_cash)만, 첫 매수는 남은 현금으로 살 수 있는 만큼 산다(정민님 O3), 옛 기록 읽기용"
+      },
+      "legacy": false
+    },
+    {
+      "owner": "gate",
+      "code": "GATE_SIZE_BELOW_MIN",
+      "ko": "현금 부족 — 남은 현금으로 첫 매수 1주도 못 삼",
+      "detail": "남은 현금 = 증권사 주문가능 현금 − 이미 진입한 종목들의 1 ATR 안 다리 예약 − 이번 판단에서 먼저 배정된 첫 매수. 모자라면 살 수 있는 만큼 사고(cash_clipped_from_qty), 1주도 안 되면 진입 안 함 — 현금이 생기면 다시 판단한다(FIX-1025 C5, 정민님 O3 10-25)",
+      "kind": "refuse",
+      "severity": "info",
+      "family": null,
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "entry_funnel"
+      ],
+      "evidence": [],
+      "args": [
+        {
+          "name": "requested",
+          "type": "u64?"
+        },
+        {
+          "name": "cash",
+          "type": "u64?"
+        },
+        {
+          "name": "detail",
+          "type": "text?"
+        }
+      ],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
       "retired": null,
       "legacy": false
     },
     {
       "owner": "gate",
       "code": "GATE_RANK_RESERVED",
-      "ko": "자본 순위 대기 — 순위가 더 높은 대기 후보들의 계획 금액(첫 매수와 추가매수)을 떼어 두면 현금이 모자람",
-      "detail": "순위는 카드 등급, 섹터 안 종합 점수(카드 점수 50 · 섹터 대비 3개월 상대강도 30 · 거래대금 20), 점수 순이다. 진입선 가까이에서 기다리는 위 후보만 계획 금액 전체(첫 매수와 계획된 추가매수, 정민님 2026-10-22)를 잡아 두고, 그 후보가 멀어지거나 끝나거나 진입하면 풀린다",
+      "ko": "자본 순위 대기 — 순위가 더 높은 대기 후보들의 첫 매수 금액을 떼어 두면 1주도 못 삼",
+      "detail": "순위는 카드 등급, 섹터 안 종합 점수(카드 점수 50 · 섹터 대비 3개월 상대강도 30 · 거래대금 20), 점수 순이다. 진입선 가까이에서 기다리는 위 후보만 첫 매수 금액을 잡아 두고(FIX-1025 C5 — 추가매수 다리는 1 ATR 안에 들어올 때만 예약), 그 후보가 멀어지거나 끝나거나 진입하면 풀린다. 1주 이상 남으면 살 수 있는 만큼 산다",
       "kind": "refuse",
       "severity": "info",
       "family": null,
@@ -34722,7 +34762,11 @@
       "distinct": null,
       "markets": [],
       "market_note": null,
-      "retired": null,
+      "retired": {
+        "since": "2026-10-25",
+        "by": null,
+        "why": "FIX-1025 H3 — 다리는 시나리오가 살아 있는 동안 장 마감에도 걸어 둠(정민님 O3), V2 다리는 무효선(X) 위에만 있어 단일가가 X 아래로 채우지 않음, 옛 기록 읽기용(이 사유로 거둔 다리는 재무장)"
+      },
       "legacy": true
     },
     {

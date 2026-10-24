@@ -8017,6 +8017,7 @@ fn size_starter_tiered(
             designation_unobserved: false,
             initial_stop: None,
             ladder: None,
+            rank_above: None,
         },
         starter: StarterPlan {
             budget_1r: money(budget)?,
@@ -8294,6 +8295,7 @@ fn size_starter_x(
             designation_unobserved: false,
             initial_stop: None,
             ladder: None,
+            rank_above: None,
         },
         starter: StarterPlan {
             budget_1r: money(budget)?,
