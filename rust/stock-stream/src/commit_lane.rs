@@ -544,6 +544,8 @@ pub struct TapeWriter {
     pub nxt_bars: Option<LakeWriter>,
     /// `bars_rest_coverage`.
     pub coverage: RestCoverageWriter,
+    /// `open_auction` (KR windows: the opening call's expected prices, `crate::open_auction`).
+    pub open_auction: Option<crate::open_auction::OpenAuctionWriter>,
 }
 
 impl LaneWriter for TapeWriter {
@@ -551,13 +553,30 @@ impl LaneWriter for TapeWriter {
     type Job = TapeBatch;
 
     fn commit_batch(&mut self, jobs: Vec<TapeBatch>, stats: &LaneStats) -> Result<(), StreamError> {
-        let (mut bars, mut ext, mut nxt, mut coverage) =
-            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut bars, mut ext, mut nxt, mut coverage, mut open_auction) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for batch in jobs {
             bars.extend(batch.bars);
             ext.extend(batch.ext_bars);
             nxt.extend(batch.nxt_bars);
             coverage.extend(batch.coverage);
+            open_auction.extend(batch.open_auction);
+        }
+        // The opening call's expected prices first: the 08:55 check reads them (FIX-1025 D4).
+        match self.open_auction.as_mut() {
+            Some(writer) => {
+                for unit in &open_auction {
+                    writer.commit(unit)?;
+                }
+            }
+            None if !open_auction.is_empty() => {
+                tracing::info!(
+                    rows = open_auction.iter().map(|unit| unit.rows()).sum::<usize>(),
+                    what = "open auction expected prices",
+                    "no writer: not committed"
+                );
+            }
+            None => {}
         }
         for unit in coalesce(bars) {
             self.bars.commit(&unit)?;

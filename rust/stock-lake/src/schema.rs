@@ -35,6 +35,7 @@
 //! | `trade_flow` | `trade_flow.v1` | [`trade_flow_schema_v1`] — per-second buy/sell-initiated volume and 체결강도 (`stock_stream::flow`, SB-64) |
 //! | `vi_state` | `vi_state.v1` | [`vi_state_schema_v1`] — the collector's polled KRX VI state (`stock_stream::vi`) |
 //! | `vi_state` | `vi_state.v2` | [`vi_state_schema_v2`] — additive 기준가·상한가·하한가 of the same answer (D-5-BAND-VI) |
+//! | `open_auction` | `open_auction.v1` | [`open_auction_schema_v1`] — the collector's polled KRX opening-call expected price of the lots and working orders before the open (`stock_stream::open_auction`, FIX-1025 D4) |
 //! | `rank_snap` | `rank_snap.v1` | [`rank_snap_schema_v1`] — the collector's polled KRX ranking lists (`stock_stream::ranks`, STR-32 §3 PB-MOM) |
 //! | `sector_index_snap` | `sector_index_snap.v1` | [`sector_index_snap_schema_v1`] — the collector's polled KIS industry indexes (`stock_stream::sector_index`, SB-64) |
 //! | `trade_prints_large` | `trade_prints_large.v1` | [`trade_prints_large_schema_v1`] — the socket's large prints, kept one by one (`stock_stream::large_prints`, DESK-1018 §5.2) |
@@ -222,6 +223,12 @@ pub const VI_STATE_V1: &str = "vi_state.v1";
 /// daily limits, which the runner sets beside the limits it computes —
 /// evidence only.
 pub const VI_STATE_V2: &str = "vi_state.v2";
+/// Dataset of the collector's polled KRX opening-call expected price
+/// (`stock_stream::open_auction`, FIX-1025 D4).
+pub const OPEN_AUCTION_DATASET: &str = "open_auction";
+/// One row per `FHKST01010200` answer of one KR instrument before the open: its
+/// 예상체결 (`output2`), first contract.
+pub const OPEN_AUCTION_V1: &str = "open_auction.v1";
 /// Dataset of the collector's polled KRX ranking lists (`stock_stream::ranks`).
 pub const RANK_SNAP_DATASET: &str = "rank_snap";
 /// One row per ranked line of one list answer, first contract.
@@ -253,7 +260,7 @@ pub const STREAM_COVERAGE_DATASET: &str = "stream_coverage";
 pub const STREAM_COVERAGE_V1: &str = "stream_coverage.v1";
 
 /// Datasets this build can read or write, with every version it understands.
-pub const KNOWN: [(&str, &[&str]); 76] = [
+pub const KNOWN: [(&str, &[&str]); 77] = [
     ("bars", &[BARS_V1, BARS_V2]),
     // Extended-session (pre-/after-market) minutes: the `bars` columns, kept
     // out of `bars` whose minutes every reader takes as the regular session
@@ -321,6 +328,9 @@ pub const KNOWN: [(&str, &[&str]); 76] = [
     (TRADE_PRINTS_LARGE_DATASET, &[TRADE_PRINTS_LARGE_V1]),
     // The collector's polled KRX VI state: what the runner's §5-1 X-3 hold reads.
     (VI_STATE_DATASET, &[VI_STATE_V1, VI_STATE_V2]),
+    // The collector's polled KRX opening-call expected price: the runner's gap-down check of the
+    // resting entries before the open (FIX-1025 D4).
+    (OPEN_AUCTION_DATASET, &[OPEN_AUCTION_V1]),
     // The collector's polled KRX ranking lists: what the runner's intraday momentum discovery reads.
     (RANK_SNAP_DATASET, &[RANK_SNAP_V1]),
     // The collector's polled KIS industry indexes: the runner's intraday sector record rows (SB-64).
@@ -608,6 +618,48 @@ pub fn vi_state_schema_v2() -> Schema {
         fields.push(Field::new(name, DataType::Utf8, true));
     }
     Schema::new(fields)
+}
+
+/// `open_auction.v1` — one row per `FHKST01010200` (주식현재가 호가/예상체결,
+/// division `J`) answer of one KR instrument polled before the open (FIX-1025
+/// D4): the KRX opening call's expected price (`output2.antc_cnpr`).
+///
+/// The field list lives here; its writer and decoder are
+/// `stock_stream::open_auction`. `ts_ns` (the commit key with `instrument_id`
+/// and `revision`), `pit_available_at_ns` and `ingested_at_ns` are the answer's
+/// receipt — the instant the expected price is as of. `book_at_ns` is the
+/// book's own last change (`output1.aspr_acpt_hour` on the session date), `NULL`
+/// when the answer states none or one after its receipt. `expected_price` is
+/// `antc_cnpr` in whole won (scale 0) and `NULL` unless it is a positive
+/// integer; `state` says why: `ESTIMATE` (a price), `ZERO` (the call stated `0`
+/// — no price formed), `ABSENT` (no `output2` or no `antc_cnpr`), `NOT_NUMERIC`.
+/// A zero is never a price. `expected_volume` is `antc_vol` (`NULL` unless a
+/// non-negative integer). The answer's own strings are kept verbatim (trimmed;
+/// `NULL` when absent or blank): `antc_cnpr`, `antc_vol`, `antc_cntg_vrss`,
+/// `antc_cntg_vrss_sign`, `antc_mkop_cls_code`, `stck_sdpr`, `aspr_acpt_hour` —
+/// what the call holds at 08:55 is verified against them on the first live
+/// mornings. A poll that failed writes no row.
+pub fn open_auction_schema_v1() -> Schema {
+    Schema::new(vec![
+        Field::new("instrument_id", DataType::Utf8, false),
+        Field::new("market", DataType::Utf8, false),
+        Field::new("ts_ns", DataType::Int64, false),
+        Field::new("state", DataType::Utf8, false),
+        Field::new("expected_price", DataType::Int64, true),
+        Field::new("expected_volume", DataType::Int64, true),
+        Field::new("book_at_ns", DataType::Int64, true),
+        Field::new("antc_cnpr", DataType::Utf8, true),
+        Field::new("antc_vol", DataType::Utf8, true),
+        Field::new("antc_cntg_vrss", DataType::Utf8, true),
+        Field::new("antc_cntg_vrss_sign", DataType::Utf8, true),
+        Field::new("antc_mkop_cls_code", DataType::Utf8, true),
+        Field::new("stck_sdpr", DataType::Utf8, true),
+        Field::new("aspr_acpt_hour", DataType::Utf8, true),
+        Field::new("pit_available_at_ns", DataType::Int64, false),
+        Field::new("ingested_at_ns", DataType::Int64, false),
+        Field::new("source_id", DataType::Utf8, false),
+        Field::new("revision", DataType::UInt32, false),
+    ])
 }
 
 /// `rank_snap.v1` — one row per ranked line of one KRX ranking answer the collector polled
@@ -947,6 +999,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
         (TRADE_PRINTS_LARGE_DATASET, TRADE_PRINTS_LARGE_V1) => Ok(trade_prints_large_schema_v1()),
         (VI_STATE_DATASET, VI_STATE_V1) => Ok(vi_state_schema_v1()),
         (VI_STATE_DATASET, VI_STATE_V2) => Ok(vi_state_schema_v2()),
+        (OPEN_AUCTION_DATASET, OPEN_AUCTION_V1) => Ok(open_auction_schema_v1()),
         (RANK_SNAP_DATASET, RANK_SNAP_V1) => Ok(rank_snap_schema_v1()),
         (SECTOR_INDEX_SNAP_DATASET, SECTOR_INDEX_SNAP_V1) => Ok(sector_index_snap_schema_v1()),
         (INVESTOR_INTRADAY_DATASET, INVESTOR_INTRADAY_V1) => Ok(investor_intraday_schema_v1()),
@@ -1033,7 +1086,7 @@ pub fn expected_schema(dataset: &str, schema_version: &str) -> Result<Schema, La
 /// an arm in [`dataset_rules`]; a dataset in neither is refused at commit
 /// (`every_known_dataset_declares_its_row_rules` keeps the two in step, so a
 /// new dataset cannot slip through with no validation at all).
-pub const NO_ROW_RULES: [&str; 60] = [
+pub const NO_ROW_RULES: [&str; 61] = [
     "bars",
     BARS_EXT_DATASET,
     BARS_REST_DATASET,
@@ -1047,6 +1100,7 @@ pub const NO_ROW_RULES: [&str; 60] = [
     TRADE_FLOW_DATASET,
     TRADE_PRINTS_LARGE_DATASET,
     VI_STATE_DATASET,
+    OPEN_AUCTION_DATASET,
     RANK_SNAP_DATASET,
     SECTOR_INDEX_SNAP_DATASET,
     INVESTOR_INTRADAY_DATASET,

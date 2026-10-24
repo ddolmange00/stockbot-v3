@@ -445,6 +445,7 @@ fn empty_tape_batch(bars: Vec<CommitUnit>) -> TapeBatch {
         nxt_bars: Vec::new(),
         quotes: Vec::new(),
         coverage: Vec::new(),
+        open_auction: Vec::new(),
     }
 }
 
@@ -701,6 +702,7 @@ async fn commit_lanes_at_kr_session_scale() {
                 ),
                 nxt_bars: None,
                 coverage: RestCoverageWriter::new(root.clone(), "bench-tape-coverage"),
+                open_auction: None,
             },
             phase: Arc::clone(&phase),
             samples: Arc::clone(&samples[2]),

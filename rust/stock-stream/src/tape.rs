@@ -98,6 +98,10 @@
 //! from its window's open (KR 08:50: the pre-market minutes before it arrive at the first cycle,
 //! paged back to 08:00); a minute outside the window is not this tape's.
 //!
+//! KR before the open the tape also reads the KRX opening call's expected price of the same
+//! `held_due` targets (`crate::open_auction`, FIX-1025 D4): one `FHKST01010200` call each per
+//! cycle from 5 min 30 s to 30 s before the open, before the NXT pass, into `open_auction`.
+//!
 //! The extended phases ([`TapePhase`]) are the thin end of the day and the
 //! app key is shared with the runner and the data jobs: a cycle there spends
 //! at most [`EXT_CALLS_PER_MINUTE`] calls, takes no book, polls the lots and
@@ -357,7 +361,7 @@ fn kst_instant_ns(day: &str, label: &str) -> Option<i64> {
     Some(midnight_utc + hhmmss_ns(label)? - 9 * 3_600 * SECOND_NS)
 }
 
-fn hhmmss_ns(label: &str) -> Option<i64> {
+pub(crate) fn hhmmss_ns(label: &str) -> Option<i64> {
     if label.len() != 6 || !label.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -1125,6 +1129,9 @@ pub struct TapeBatch {
     /// What the polled live lane has received (module doc, "What it received"), by partition of
     /// [`crate::rest_coverage::BARS_REST_COVERAGE_DATASET`] — committed after the bars.
     pub coverage: Vec<crate::rest_coverage::RestCoverageUnit>,
+    /// KR before the open: the opening call's expected prices, by partition of
+    /// [`crate::open_auction::OPEN_AUCTION_DATASET`].
+    pub open_auction: Vec<crate::open_auction::OpenAuctionCommitUnit>,
 }
 
 impl TapeBatch {
@@ -1135,6 +1142,7 @@ impl TapeBatch {
             && self.nxt_bars.is_empty()
             && self.quotes.is_empty()
             && self.coverage.is_empty()
+            && self.open_auction.is_empty()
     }
 }
 
@@ -1200,6 +1208,8 @@ pub struct TapeView {
     pub us_turnover_out_of_tolerance: u64,
     /// KR: the NXT pre-/after-market minutes (`crate::nxt`).
     pub nxt: crate::nxt::NxtView,
+    /// KR before the open: the opening call's expected-price poll (`crate::open_auction`).
+    pub open_auction: crate::open_auction::OpenAuctionView,
     /// How late each class's new regular minutes arrived ([`TapeClass`] code →
     /// [`ArrivalStats`]), this session.
     pub arrival: BTreeMap<&'static str, ArrivalStats>,
@@ -1272,6 +1282,7 @@ pub fn merge_views(views: &[&TapeView]) -> Option<TapeView> {
                 merged.nxt.errors.push(error.clone());
             }
         }
+        merged.open_auction.merge(&view.open_auction);
         merged.rest_stats.calls += view.rest_stats.calls;
         merged.rest_stats.ok += view.rest_stats.ok;
         merged.rest_stats.failed += view.rest_stats.failed;
@@ -1341,6 +1352,9 @@ pub struct Tape {
     key: usize,
     /// KR: the NXT pre-/after-market minutes of the `held_due` targets (`crate::nxt`).
     nxt: crate::nxt::NxtTape,
+    /// KR before the open: the opening call's expected prices of the `held_due` targets
+    /// (`crate::open_auction`).
+    open_auction: crate::open_auction::OpenAuctionPoll,
 }
 
 impl Tape {
@@ -1357,6 +1371,7 @@ impl Tape {
             slots: BTreeMap::new(),
             key: 0,
             nxt: crate::nxt::NxtTape::default(),
+            open_auction: crate::open_auction::OpenAuctionPoll::default(),
         }
     }
 
@@ -1529,6 +1544,24 @@ impl Tape {
         }
         // This cycle's KRX/US calls, before the NXT pass (which counts its own, `TapeView::nxt`).
         let krx_calls = api.stats().calls.saturating_sub(calls_before);
+        // KR before the open: the opening call's expected price of the lots and working orders
+        // (`crate::open_auction`, FIX-1025 D4) — one call each, inside its window, before NXT.
+        if crate::open_auction::polls_at(&self.session, api.now_ns()?) {
+            let open_auction = self
+                .open_auction
+                .cycle(api, &self.session, self.buckets, targets, deadline)
+                .await?;
+            if !open_auction.is_empty() {
+                send(
+                    sink,
+                    TapeBatch {
+                        open_auction,
+                        ..TapeBatch::default()
+                    },
+                )
+                .await?;
+            }
+        }
         // KR NXT pre-/after-market minutes of the lots and working orders (`crate::nxt`): their
         // own call cap, after this cycle's KRX polls.
         if crate::nxt::polls_at(&self.session, api.now_ns()?) {
@@ -1945,6 +1978,7 @@ impl Tape {
             us_turnover_missing: self.view.us_turnover_missing,
             us_turnover_out_of_tolerance: self.view.us_turnover_out_of_tolerance,
             nxt: self.nxt.view().clone(),
+            open_auction: self.open_auction.view().clone(),
             arrival: self.view.arrival.clone(),
             arrival_ws_held: self.view.arrival_ws_held.clone(),
             ..TapeView::default()

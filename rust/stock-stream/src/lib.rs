@@ -21,6 +21,7 @@
 //! | [`hot`] | [`stock_feed::alloc`] | which instruments may hold a scarce subscription |
 //! | [`hot_demand`] | [`stock_feed::alloc`] | (the runtime's HOT demand document, read here, written by `stock-host`) |
 //! | [`vi`] | [`stock_lake`] | (the polled KRX VI state of the runner's KR instruments, `vi_state.v2`) |
+//! | [`open_auction`] | [`stock_lake`] | (the tape's KRX opening-call expected price of the KR lots and working orders before the open, `open_auction`) |
 //! | [`nxt`] | [`stock_lake`] | (the REST tape's KR NXT pre-/after-market minutes of the lots and working orders, `bars_nxt`) |
 //! | [`held_lane`] | [`tape`], [`stock_lake`] | (the extended-session minutes of the lots and working orders of a market whose window is not open: `bars_rest_ext`, `bars_nxt`) |
 //! | [`schedule`] | [`stock_data::calendar`] | which market session is live, in its own zone |
@@ -82,6 +83,7 @@ pub mod lake_gc;
 pub mod large_prints;
 pub mod live;
 pub mod nxt;
+pub mod open_auction;
 pub mod overseas_index;
 pub mod pipeline;
 pub mod placement;
