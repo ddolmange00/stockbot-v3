@@ -97,7 +97,6 @@ use stock_position::{FillId, RungStatus, Side};
 use stock_provider::orchestrator::registry::{ProviderId, ProviderRegistry};
 use stock_runtime::config::{CONFIG_SCHEMA, CapabilityBinding, RuntimeConfigSnapshot, digest};
 use stock_runtime::lifecycle::ServiceKind;
-use stock_runtime::no_trade::NoTradeReason;
 use stock_strategy::registry::capability::CapabilityId;
 use stock_stream::facts::NormalizedFact;
 use stock_stream::pipeline::{BarRow, CommitUnit, LakeWriter, SOURCE_ID};
@@ -1817,6 +1816,12 @@ fn capital_numbers(rig: &Rig, at: i64) -> BTreeMap<String, i64> {
     capital_link(rig, &candidate(), at).1
 }
 
+/// When an S04 starter of the morning goes out (FIX-1025 D2): the 09:02 tick its scenario
+/// appears on, the 08:45 close inside its band ([`morning`]).
+fn starter_at() -> i64 {
+    day(9, 2, 0)
+}
+
 /// The no-trade rows the runtime stored for `id`, in decision order: each
 /// one's reasons, its missing condition and its decision instant.
 fn conditions(rig: &Rig, id: &CandidateId) -> Vec<(Vec<String>, String, i64)> {
@@ -1845,16 +1850,24 @@ fn conditions(rig: &Rig, id: &CandidateId) -> Vec<(Vec<String>, String, i64)> {
 }
 
 /// The morning up to the trigger: boot, warm-up, discovery at 09:01, the
-/// scenarios at 09:02 (the 08:45 history close sits over every band —
-/// nothing fires), broker truth reconciled for both instruments.
-fn morning(rig: &mut Rig) {
+/// scenarios at 09:02 (the 08:45 history close sits over every setup's band —
+/// no setup fires), broker truth reconciled for both instruments. FIX-1025 D2
+/// (정민님 2026-10-25): no pair waits for broker truth, so an S04 starter whose
+/// band holds the 08:45 close is drafted at once, on the 09:02 tick — the one
+/// admission before the trigger. Returns what the morning admitted.
+fn morning(rig: &mut Rig) -> Vec<String> {
     rig.boot(day(8, 55, 0));
+    let mut started = Vec::new();
     for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
         let report = rig.tick(at);
+        let admitted = admitted_all(&report);
         assert!(
-            admitted_all(&report).is_empty(),
-            "nothing is ordered before the trigger: {report:?}"
+            admitted
+                .iter()
+                .all(|intent| at == day(9, 2, 0) && intent.starts_with("starter:")),
+            "nothing but a starter on the scenario tick before the trigger: {report:?}"
         );
+        started.extend(admitted);
     }
     for pick in rig.fixture.picks.clone() {
         assert_eq!(
@@ -1865,6 +1878,7 @@ fn morning(rig: &mut Rig) {
         );
     }
     rig.reconcile_flat(day(9, 15, 0) + NS / 2);
+    started
 }
 
 /// [`morning`], then the 09:15 bar closing in the band: T4 fires and the
@@ -1967,26 +1981,16 @@ fn first_admitted(rig: &mut Rig, ticks: &[i64]) -> Option<(i64, String, TickRepo
 }
 
 /// The planning pass's morning over every grade: boot, the warm-up and discovery ticks (the
-/// fixture's scenario is made at 09:02), truth reconciled at 09:01:30, then the first tick that
-/// admits — the pass's draft, there being no trigger. Returns its instant, intent and report.
+/// fixture's scenario is made at 09:02), then the first tick that admits — the pass's draft,
+/// there being no trigger: FIX-1025 D2, no pair waits for broker truth, so it is the 09:02 tick
+/// the scenario appears on. Returns its instant, intent and report.
 fn to_the_pass(rig: &mut Rig) -> (i64, String, TickReport) {
     rig.boot(day(8, 55, 0));
     rig.runner().set_resting_policy(every_grade());
-    // As `morning`: the scenario is made on the 09:02 tick, truth answers after it.
-    for at in [day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)] {
-        let report = rig.tick(at);
-        assert!(admitted_all(&report).is_empty(), "{report:?}");
-    }
-    assert_eq!(
-        rig.entry_of(&candidate()),
-        Some(EntryState::Watch),
-        "the pass drafted it on the tick its scenario appeared; with no truth yet it waits again \
-         (a pass draft is never held) and is drafted afresh once truth answers\n{}",
-        explain(rig)
-    );
-    rig.reconcile_flat(day(9, 2, 0) + NS / 2);
-    first_admitted(rig, &[day(9, 2, 1), day(9, 2, 30), day(9, 3, 0)])
-        .unwrap_or_else(|| panic!("the pass placed nothing\n{}", explain(rig)))
+    let placed = first_admitted(rig, &[day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)])
+        .unwrap_or_else(|| panic!("the pass placed nothing\n{}", explain(rig)));
+    assert_eq!(placed.0, day(9, 2, 0), "the scenario's own tick (D2)");
+    placed
 }
 
 /// FIX-1021 A3 (정민님 2026-10-21 "애초에 시나리오 세우고 주문 걸어두는거 아니야?"): the planning
@@ -2001,8 +2005,8 @@ fn the_planning_pass_rests_the_entry_at_e_before_the_open_each_session() {
     let lake = lake_with(&[]);
     let mut rig = Rig::new(&lake.0, Fixture::s03s(&[C4]));
     let (at, entry, report) = to_the_pass(&mut rig);
-    // Drafted on the 09:02 tick, admitted once truth answered: the intent keeps its draft's
-    // instant.
+    // Drafted and admitted on the 09:02 tick its scenario appeared (D2): the intent keeps its
+    // draft's instant.
     assert!(entry.starts_with(&format!("buy:{}@", candidate())), "{entry}");
     assert_eq!(report.resting[0].resting, [candidate().as_str().to_owned()]);
     rig.pump(at + 100 * MS);
@@ -2790,6 +2794,9 @@ fn an_x_broken_before_entry_revises_to_the_next_support() {
     });
     let mut rig = Rig::new(&lake.0, fixture);
     rig.boot(day(8, 55, 0));
+    // Before entry: no seat in the planning pass (FIX-1025 D2 places a waiting pair's entry on
+    // its scenario tick, broker truth or not) — the break meets a pair with nothing ordered.
+    rig.runner().set_resting_policy(scan_path_grades());
     for at in [
         day(9, 0, 1),
         day(9, 0, 2),
@@ -2797,7 +2804,8 @@ fn an_x_broken_before_entry_revises_to_the_next_support() {
         day(9, 2, 1),
         day(9, 3, 0),
     ] {
-        rig.tick(at);
+        let report = rig.tick(at);
+        assert!(admitted_all(&report).is_empty(), "nothing ordered: {report:?}");
     }
     let scenario = |rig: &mut Rig| {
         let found = rig
@@ -3256,14 +3264,20 @@ fn t2_box_breakout_fills_and_exits_by_avg() {
         [10_000, 10_200, 9_990, 10_150],
     ));
     let mut rig = Rig::new(&lake.0, Fixture::s04(&[t2]).taping(tape));
-    morning(&mut rig);
-    let under = rig.tick(day(9, 15, 1));
+    let started = morning(&mut rig);
     // Decision h (정민님 2026-10-13: an entry = one definition + one confirmation): under the box
-    // and inside the breakout band the starter goes out; the breakout itself does not.
+    // and inside the breakout band the starter goes out — on the 09:02 scenario tick, the 08:45
+    // close in the band (FIX-1025 D2: no wait for broker truth); the breakout itself does not,
+    // and the 09:15 close under the box adds nothing.
     assert_eq!(
-        admitted_all(&under),
-        [format!("starter:{}@{}", t2.candidate(), day(9, 15, 1))],
-        "a close under the box takes the starter, not the breakout: {under:?}"
+        started,
+        [format!("starter:{}@{}", t2.candidate(), starter_at())],
+        "a close under the box takes the starter, not the breakout"
+    );
+    let under = rig.tick(day(9, 15, 1));
+    assert!(
+        admitted_all(&under).is_empty(),
+        "the starter is out, no breakout under the box: {under:?}"
     );
 
     // The breakout on the session's pace.
@@ -3278,9 +3292,9 @@ fn t2_box_breakout_fills_and_exits_by_avg() {
     });
     assert_eq!(entry, format!("buy:{}@{at}", t2.candidate()));
     rig.pump(at + 100 * MS);
-    // Decision h: the 09:15 starter's capital decision sized the whole plan; the 09:30 order is
+    // Decision h: the 09:02 starter's capital decision sized the whole plan; the 09:30 order is
     // its main leg — no capital decision of its own — at the breakout cap.
-    let (_, numbers) = starter_capital_link(&rig, &t2.candidate(), day(9, 15, 1));
+    let (_, numbers) = starter_capital_link(&rig, &t2.candidate(), starter_at());
     assert_eq!(
         rig.order(&entry).intent().limit_price(),
         Some(price(10_400)),
@@ -3354,7 +3368,7 @@ fn t2_box_breakout_fills_and_exits_by_avg() {
     let sell = format!(
         "pm:lot:starter:{}@{}:EXIT_BY_AVG_STOP_LOSS:{close}",
         t2.candidate(),
-        day(9, 15, 1)
+        starter_at()
     );
     assert_eq!(
         admitted_all(&exit),
@@ -3488,8 +3502,7 @@ fn trace_of(rig: &Rig, id: &CandidateId, admitted: Vec<Vec<String>>) -> Candidat
 /// session's pace. The rig, and what was decided for the S04 candidate.
 fn breakout_run(lake: &Path, fixture: Fixture) -> (Rig, CandidateTrace) {
     let mut rig = Rig::new(lake, fixture);
-    morning(&mut rig);
-    let mut admitted = vec![admitted_all(&rig.tick(day(9, 15, 1)))];
+    let mut admitted = vec![morning(&mut rig), admitted_all(&rig.tick(day(9, 15, 1)))];
     rig.renew_flat(day(9, 29, 59));
     let at = day(9, 30, 1);
     admitted.push(admitted_all(&rig.tick(at)));
@@ -3535,11 +3548,12 @@ fn s04_1_4_0_decisions_unchanged() {
 
     let at = day(9, 30, 1);
     let entry = format!("buy:{}@{at}", S04_BREAKOUT.candidate());
-    let starter = format!("starter:{}@{}", S04_BREAKOUT.candidate(), day(9, 15, 1));
+    let starter = format!("starter:{}@{}", S04_BREAKOUT.candidate(), starter_at());
     assert_eq!(
         alone_decided.admitted,
-        [vec![starter], vec![entry.clone()]],
-        "S04's starter at 09:15, its order on the breakout at 09:30\n{}",
+        [vec![starter], Vec::new(), vec![entry.clone()]],
+        "S04's starter on the 09:02 scenario tick (D2), nothing at 09:15, its order on the \
+         breakout at 09:30\n{}",
         explain(&alone_rig)
     );
     assert!(
@@ -3579,11 +3593,14 @@ fn s04_1_4_0_decisions_unchanged() {
         explain(&beside_rig)
     );
     let (c4_seq, c4_numbers) = capital_link(&beside_rig, &c4.candidate(), at);
-    let (s04_seq, _) = starter_capital_link(&beside_rig, &S04_BREAKOUT.candidate(), day(9, 15, 1));
+    let (s04_seq, s04_numbers) =
+        starter_capital_link(&beside_rig, &S04_BREAKOUT.candidate(), starter_at());
+    // The starter's sizing as the 09:15 one had it (D2 moved its instant only).
+    eprintln!("S04 starter capital numbers at 09:02: {s04_numbers:?}");
     assert_eq!(c4_numbers["score_grade_c"], 1, "C4's card grades C");
     assert!(
         s04_seq < c4_seq,
-        "S04's starter (09:15) decided before C4 (09:30): {s04_seq} {c4_seq}"
+        "S04's starter (09:02) decided before C4 (09:30): {s04_seq} {c4_seq}"
     );
     let s04_at = format!("capital:{}@{at}", S04_BREAKOUT.candidate());
     let capital_ids: Vec<String> = beside_rig
@@ -3663,9 +3680,9 @@ impl Twins {
 /// with the preview every 15 s and without it: every tick commits the same
 /// bytes and admits the same intents, the restarted runner replays to the
 /// same commit, and the file holds the same decisions. And the run with it
-/// did judge: at 09:02 the waiting candidate (the scenario's tick waited) is
-/// refused at gate 3 in the planner's own words, broker truth not reconciled
-/// yet; within 15 s of a preview nothing is due; an ordered candidate is not
+/// did judge: at 09:02 the waiting candidate (the scenario's tick waited) passes
+/// the gates and is sized — FIX-1025 D2, no pair waits for broker truth; its
+/// trigger is the 09:15 bar; within 15 s of a preview nothing is due; an ordered candidate is not
 /// previewed; after its order ended unfilled it waits with no decision of
 /// this process to draft from until its next one.
 #[test]
@@ -3767,16 +3784,8 @@ fn the_gate_preview_never_changes_a_decision() {
         "the scenario tick waited"
     );
     assert!(
-        matches!(
-            &waiting.outcome,
-            PreviewOutcome::Refused { gate: "3", reason: NoTradeReason::SafetyDeny, condition, .. }
-                if condition.contains("broker truth")
-        ),
-        "{waiting:?}"
-    );
-    assert_eq!(
-        waiting.code().split(';').take(2).collect::<Vec<_>>(),
-        ["GATE_3", "SAFETY_DENY"]
+        matches!(&waiting.outcome, PreviewOutcome::Passes(sized) if sized.limit == Fixed::new(ENTRY, 0).unwrap()),
+        "sized at E, no broker-truth wait (D2): {waiting:?}"
     );
     assert!(
         mine(4).is_none(),
