@@ -800,6 +800,16 @@ pub trait BrokerAdapter {
         None
     }
 
+    /// Whether the account's newest open-orders read shows an order of
+    /// `order`'s instrument and side still working that this adapter holds
+    /// no broker identity for (FIX-1025 A8): a send whose answer was lost, or
+    /// an order placed elsewhere. A new order adding risk on that key waits
+    /// until a read names it or shows it gone. The default — a venue that
+    /// reads no open orders — is `false`.
+    fn working_unheld(&self, _order: &OrderIntent, _now_ns: i64) -> bool {
+        false
+    }
+
     /// Asks the broker to cancel what is still working of `record` (in
     /// `PENDING_CANCEL`), sending the request at most once per cancel episode
     /// (`record.revision()`), and answers with what the broker confirmed since.

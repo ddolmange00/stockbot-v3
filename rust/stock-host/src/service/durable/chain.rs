@@ -71,6 +71,19 @@ fn renewal_batch(
 /// execd driver; to be replaced by measured venue cancel latency from Shadow.
 pub(super) const CANCEL_REDRIVE_INTERVAL_NS: i64 = 1_000_000_000;
 
+/// The hold of a new order adding risk while another send of its account,
+/// instrument and side has no broker answer (FIX-1025 A8).
+pub(super) const DUPLICATE_SEND_UNRESOLVED: &str = "DUPLICATE_HOLD: a send of this account, \
+     instrument and side has no broker answer yet - the new order waits for a read that names \
+     or clears it";
+
+/// The hold of a new order adding risk while the broker's open orders show one
+/// of its account, instrument and side working that execd does not hold
+/// (FIX-1025 A8).
+pub(super) const DUPLICATE_WORKING_UNHELD: &str = "DUPLICATE_HOLD: the broker's open orders \
+     show an order of this account, instrument and side working that execd does not hold - the \
+     new order waits until it is named or gone";
+
 /// The longest pause between two cancels of one order the broker keeps
 /// refusing (FIX-1025 A7).
 pub(super) const CANCEL_BACKOFF_CAP_NS: i64 = 60_000_000_000;
@@ -2503,6 +2516,41 @@ impl DurableExecution {
                 now,
                 CrashPoint::None,
             );
+        }
+        // FIX-1025 A8, one order per account, instrument and side in doubt:
+        // a new order adding risk waits while another send of the same key
+        // has no broker answer (`PENDING` / `UNKNOWN`, its order not sealed)
+        // or the account's newest open-orders read shows one working that
+        // execd holds no broker identity for — until a read names it or shows
+        // it gone. Held, not refused: the intent stays and is driven again.
+        // A sell is never held here (the broker caps it at its 주문가능수량, and
+        // a protective exit is never blocked).
+        if attempt.is_none() && request.plan.purpose.is_new_risk() {
+            let order = &request.order;
+            let unresolved = self.writer.read(|conn| {
+                Ok(conn
+                    .query_row(
+                        "SELECT 1 FROM orders o JOIN execution_broker_submits s \
+                         ON s.intent_id=o.order_id WHERE o.account_id=?1 AND o.instrument_id=?2 \
+                         AND o.side=?3 AND o.order_id<>?4 AND s.outcome IN ('PENDING','UNKNOWN') \
+                         AND o.state NOT IN ('FILLED','CANCELLED','REJECTED') LIMIT 1",
+                        params![
+                            order.account_id(),
+                            order.instrument_id().as_str(),
+                            order.side().code(),
+                            id
+                        ],
+                        |_| Ok(()),
+                    )
+                    .optional()?
+                    .is_some())
+            })?;
+            if unresolved {
+                return Err(HostError::Contract(DUPLICATE_SEND_UNRESOLVED));
+            }
+            if broker.working_unheld(order, now.unix_ns) {
+                return Err(HostError::Contract(DUPLICATE_WORKING_UNHELD));
+            }
         }
         if let Some(open) = &attempt
             && now.unix_ns.saturating_sub(open.attempt_at_ns) > BROKER_RESEND_WINDOW_NS

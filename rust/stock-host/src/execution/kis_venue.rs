@@ -3776,6 +3776,22 @@ struct CcldOrder {
     org_no: Option<String>,
     /// `rjct_qty` — the quantity the broker refused (`[U]` on paper).
     rjct_qty: Option<u64>,
+    /// What still works of the order: KR `rmn_qty` (잔여수량, names
+    /// `chk_inquire_daily_ccld.py:22-57`), US `nccs_qty` (미체결수량, portal
+    /// names `[U]`, `stock_broker_kis::inquiry::US_CCNL_ROW_FIELDS`).
+    rmn_qty: Option<u64>,
+}
+
+impl CcldOrder {
+    /// Whether the row's order still works at the broker (FIX-1025 A7, A8):
+    /// its stated remainder above zero, or — no remainder stated — neither
+    /// filled whole nor a cancel row.
+    fn still_working(&self) -> bool {
+        self.rmn_qty.map_or_else(
+            || self.cncl_yn != "Y" && self.tot_ccld_qty < self.ord_qty,
+            |remaining| remaining > 0,
+        )
+    }
 }
 
 impl CcldOrder {
@@ -3814,6 +3830,7 @@ impl CcldOrder {
             avg_prvs: field("ft_ccld_unpr3").and_then(|value| KisDecimal::parse(&value)),
             org_no: field("ord_gno_brno").filter(|value| !value.is_empty()),
             rjct_qty: None,
+            rmn_qty: count("nccs_qty"),
         })
     }
 
@@ -3835,6 +3852,7 @@ impl CcldOrder {
             avg_prvs: field("avg_prvs").and_then(|value| KisDecimal::parse(&value)),
             org_no: field("ord_gno_brno").filter(|value| !value.is_empty()),
             rjct_qty: count("rjct_qty"),
+            rmn_qty: count("rmn_qty"),
         })
     }
 }
@@ -4150,6 +4168,30 @@ impl BrokerAdapter for KisPaperVenue {
     fn unsent_since(&self, intent_id: &str) -> Option<i64> {
         self.unsent.get(intent_id).copied()
     }
+
+    fn working_unheld(&self, order: &OrderIntent, now_ns: i64) -> bool {
+        let Ok(product) = self.product(order.instrument_id()) else {
+            return false;
+        };
+        let trade_date = self.trade_date(now_ns);
+        let Some(rows) = self.order_rows_after(&trade_date, i64::MIN, now_ns) else {
+            return false;
+        };
+        // `sll_buy_dvsn_cd`: `02` buy, `01` sell (KR and US rows alike).
+        let side = if order.side() == Side::Buy {
+            "02"
+        } else {
+            "01"
+        };
+        rows.iter().any(|row| {
+            row.pdno == product
+                && row.side_code == side
+                && row.still_working()
+                && !self
+                    .orders
+                    .contains_key(&(trade_date.clone(), row.odno_key.clone()))
+        })
+    }
 }
 
 /// The fixed class of a cancel's not-sent reason, for an operator line that
@@ -4227,9 +4269,9 @@ impl KisPaperVenue {
                 self.ask_ccld(&key.0, now_ns);
                 return BrokerCancelOutcome::Answered(Vec::new());
             };
-            let working = rows.iter().any(|row| {
-                row.odno_key == key.1 && row.cncl_yn != "Y" && row.tot_ccld_qty < row.ord_qty
-            });
+            let working = rows
+                .iter()
+                .any(|row| row.odno_key == key.1 && row.still_working());
             if !working {
                 return BrokerCancelOutcome::Answered(Vec::new());
             }

@@ -5469,6 +5469,81 @@ mod paper_audit {
         assert_eq!(io.state().sent.len(), 1, "one send, never another");
     }
 
+    /// FIX-1025 A8: a send whose answer was lost holds the next BUY of its
+    /// account, instrument and side — not sent, not refused, driven again
+    /// (`DUPLICATE_HOLD`) — until the broker names the first; then it goes.
+    /// A broker row of a working order of the key that execd holds no
+    /// identity for holds it the same way, until the row is gone.
+    #[test]
+    fn a_lost_answer_holds_the_next_buy_of_its_key_until_the_broker_names_it() {
+        let (mut rig, io, mut driver) = paper_world();
+        io.push_answer(SendAnswer::Unanswered { request: 7 });
+        submit(&mut rig, "p-dup-1");
+        rig.tick(&mut driver, sec(3));
+        assert_eq!(rig.order_state("p-dup-1"), "UNKNOWN_RECOVERY");
+
+        submit(&mut rig, "p-dup-2");
+        let report = rig.tick(&mut driver, sec(4));
+        assert_eq!(rig.order_state("p-dup-2"), "INTENT", "{report:?}");
+        assert_eq!(io.state().sent.len(), 1, "the second is not sent");
+        assert!(
+            report
+                .refused
+                .iter()
+                .any(|refusal| refusal.intent_id == "p-dup-2"
+                    && refusal.reason.contains("DUPLICATE_HOLD")),
+            "{report:?}"
+        );
+
+        io.state().late.push(accepted_late(7, "0000032380"));
+        rig.tick(&mut driver, sec(5));
+        rig.tick(&mut driver, sec(6));
+        assert_eq!(rig.order_state("p-dup-1"), "ACK");
+        io.push_answer(accepted("0000032381", Some("00950")));
+        rig.tick(&mut driver, sec(7));
+        assert_eq!(rig.order_state("p-dup-2"), "ACK");
+        assert_eq!(io.state().sent.len(), 2, "sent once the first is named");
+
+        // A working BUY of the key on the broker's rows that execd does not hold.
+        {
+            let mut state = io.state();
+            state.cache.today_orders = Some(Stamped {
+                value: paper::daily_ccld(
+                    DATE,
+                    vec![
+                        row("0000032380", "0", &[("rmn_qty", "10")]),
+                        row("0000032381", "0", &[("rmn_qty", "10")]),
+                        row("0000032399", "0", &[("rmn_qty", "10")]),
+                    ],
+                ),
+                at_ns: sec(8),
+            });
+        }
+        submit(&mut rig, "p-dup-3");
+        let report = rig.tick(&mut driver, sec(9));
+        assert_eq!(rig.order_state("p-dup-3"), "INTENT", "{report:?}");
+        assert_eq!(io.state().sent.len(), 2);
+        // The row is gone: it goes.
+        {
+            let mut state = io.state();
+            state.cache.today_orders = Some(Stamped {
+                value: paper::daily_ccld(
+                    DATE,
+                    vec![
+                        row("0000032380", "0", &[("rmn_qty", "10")]),
+                        row("0000032381", "0", &[("rmn_qty", "10")]),
+                        row("0000032399", "0", &[("rmn_qty", "0")]),
+                    ],
+                ),
+                at_ns: sec(10),
+            });
+        }
+        io.push_answer(accepted("0000032382", Some("00950")));
+        rig.tick(&mut driver, sec(11));
+        assert_eq!(rig.order_state("p-dup-3"), "ACK");
+        assert_eq!(io.state().sent.len(), 3);
+    }
+
     /// IN-0024 at the venue: an ambiguous send the broker's receipt named is
     /// compared with its own late answer when that comes — another order
     /// number goes to an operator (a second order may be at the broker) and
