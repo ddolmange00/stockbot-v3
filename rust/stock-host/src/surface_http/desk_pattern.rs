@@ -53,15 +53,15 @@
 
 use serde_json::{Value, json};
 use stock_data::calendar::MarketCalendar;
-use stock_data::indicators::wilder_atr;
+use stock_data::indicators::{AtrValue, wilder_atr};
 use stock_data::resample::session_interval;
 use stock_data::screen::setups::{SETUP_RULE, SETUP_TIMINGS};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::{Fixed, Price};
 use stock_strategy::lifecycle::{
-    LevelInput, ScenarioFactory, SetupStage, V2Inputs, V2Source, setup_scenario_v2_at,
-    weekly_stop_rule,
+    FactoryRefusal, LevelInput, ScenarioFactory, SetupStage, V2Inputs, V2Source,
+    setup_scenario_v2_at, weekly_stop_rule,
 };
 use stock_strategy::playbook::of_pair;
 
@@ -110,6 +110,36 @@ fn pick_last_price(
         }
     }
     (d1_close, "D1_CLOSE", d1_at_ns, skipped)
+}
+
+/// FIX-1025 H1: the W1 ATR14 a weekly-stop package reads, as the runner reads it
+/// (`discovery::weekly_atr`) — the completed weeks that began before the judged bar's week, at the
+/// D1 ATR's scale. `Err` = which input is missing and why (the kernel records it unknown).
+fn weekly_atr(
+    scan: &LastBarScan,
+    weeks: &[stock_data::bar::Bar],
+    calendar: &dyn MarketCalendar,
+    market: MarketId,
+    atr_14: AtrValue,
+) -> Result<AtrValue, String> {
+    let judged = scan
+        .bars
+        .last()
+        .ok_or_else(|| "판정한 일봉이 없어 주봉 ATR 을 낼 주를 정하지 못함".to_owned())?;
+    let before = crate::composition::discovery::weeks_before(weeks, judged, calendar, market)
+        .ok_or_else(|| "거래일 달력이 판정 일봉의 주를 몰라 주봉 ATR 을 내지 못함".to_owned())?;
+    let atr = wilder_atr(before, 14)
+        .map_err(|error| format!("주봉 ATR 계산이 거부됨 — {error}"))?
+        .ok_or_else(|| {
+            format!(
+                "완료 주봉 {} 개 — 주봉 ATR14 에 15 개가 필요해 주봉 손절 폭 검사를 하지 못함",
+                before.len()
+            )
+        })?;
+    if atr.price_scale() != atr_14.price_scale() {
+        return Err("주봉 가격 단위가 일봉과 달라 주봉 ATR 을 쓰지 않음".to_owned());
+    }
+    Ok(atr)
 }
 
 /// A price as text at its own scale.
@@ -404,16 +434,14 @@ pub(crate) fn desk_patterns(
         // FIX-1025 H1: the W1 ATR14 a weekly-stop package reads, as the runner reads it
         // (`discovery::weekly_atr`): the weeks that began before the judged bar's week, at the D1
         // ATR's scale; none (too few weeks, a week the calendar cannot place) = recorded unknown.
-        let atr_w1 = if weekly_stop_rule(ir) {
-            scan.bars
-                .last()
-                .and_then(|judged| {
-                    crate::composition::discovery::weeks_before(weeks, judged, calendar, market)
-                })
-                .and_then(|before| wilder_atr(before, 14).ok().flatten())
-                .filter(|atr| atr.price_scale() == atr_14.price_scale())
+        let weekly = weekly_stop_rule(ir);
+        let (atr_w1, weekly_blank) = if weekly {
+            match weekly_atr(scan, weeks, calendar, market, atr_14) {
+                Ok(atr) => (Some(atr), None),
+                Err(why) => (None, Some(why)),
+            }
         } else {
-            None
+            (None, None)
         };
         let inputs = V2Inputs {
             market,
@@ -460,12 +488,44 @@ pub(crate) fn desk_patterns(
                 row["x_source"] = json!(drawn.x_source.code());
                 row["stale_breakout"] = json!(drawn.stale_breakout);
                 row["entry_unreachable"] = json!(drawn.entry_unreachable);
+                // FIX-1025 H1: the weekly stop bound a V2-pinned package is held to, or why the
+                // kernel recorded it unknown (no refusal).
+                if weekly {
+                    row["weekly_atr"] = json!(atr_w1.map(|atr| atr.stat()));
+                    row["weekly_atr_blank_reason"] = json!(
+                        drawn
+                            .weekly_atr_unknown
+                            .then(|| weekly_blank.clone())
+                            .flatten()
+                    );
+                }
                 row["ladder_legs"] = json!(
                     facts
                         .ladder_legs
                         .iter()
                         .map(|leg| text(*leg))
                         .collect::<Vec<_>>()
+                );
+            }
+            Err(FactoryRefusal::StopBeyondWeeklyRange {
+                entry,
+                hard_stop,
+                bound,
+            }) => {
+                let width = (entry.scale() == hard_stop.scale())
+                    .then(|| Price::new(entry.raw() - hard_stop.raw(), entry.scale()).ok())
+                    .flatten()
+                    .map_or_else(|| "—".to_owned(), text);
+                row["status"] = json!("NO_SCENARIO");
+                row["cause"] = cause(
+                    "SCENARIO_STOP_BEYOND_WEEKLY_RANGE",
+                    1,
+                    format!(
+                        "진입 {} − 손절 {} = {width} 이 주봉 ATR 1.5 배 {} 보다 넓어 진입하지 않음",
+                        text(entry),
+                        text(hard_stop),
+                        text(bound)
+                    ),
                 );
             }
             Err(refusal) => {
@@ -794,5 +854,122 @@ mod tests {
             read(Err("no table"))["cause"],
             "LEVEL_FACT_UNREADABLE:no table"
         );
+    }
+
+    /// S03S 1.2.0 re-pinned to `SWING_INVALIDATION_LADDER_V2` — the weekly stop rule (FIX-1025 H1).
+    fn v2_ir() -> NormalizedStrategyIr {
+        let weekly = S03S_120.replacen(
+            r#"tranche_policy_ref = "SWING_INVALIDATION_LADDER_V1""#,
+            r#"tranche_policy_ref = "SWING_INVALIDATION_LADDER_V2""#,
+            1,
+        );
+        assert_ne!(weekly, S03S_120, "the tranche pin must really be replaced");
+        let ctx = crate::packages::context(0).expect("context");
+        stock_strategy::compile(&weekly, &ctx)
+            .expect("S03S 1.2.0 on the V2 ladder compiles")
+            .frozen
+            .ir
+    }
+
+    /// Thirty completed weeks before the judged bar's week (2026-10-12), each `range` wide around
+    /// 10,200 — W1 ATR14 = `range`; one more bar in the judged week, which is never read.
+    fn weeks(range: i64) -> Vec<Bar> {
+        let p = |raw: i64| Price::new(raw, 0).unwrap();
+        let monday = NaiveDate::from_ymd_opt(2026, 10, 12).unwrap();
+        (0..=30)
+            .rev()
+            .map(|back| {
+                let day = monday - chrono::Duration::weeks(back);
+                let ts = day
+                    .and_hms_opt(0, 0, 0)
+                    .unwrap()
+                    .and_utc()
+                    .timestamp_nanos_opt()
+                    .unwrap();
+                // The judged week's own bar is wild: reading it would refuse every scenario.
+                let half = if back == 0 { 5_000 } else { range / 2 };
+                Bar::new(
+                    ts,
+                    p(10_200),
+                    p(10_200 + half),
+                    p(10_200 - half),
+                    p(10_200),
+                    500_000,
+                )
+                .unwrap()
+            })
+            .collect()
+    }
+
+    /// FIX-1025 H1 on the desk: a V2-pinned package's scenario reads the W1 ATR of the weeks
+    /// before the judged week, as the runner does. Wide weeks hold E − H inside 1.5 W1 ATR (the
+    /// scenario stands, the ATR shown); narrow weeks put it beyond (no entry, the cause in Korean
+    /// with the numbers); no weeks = recorded unknown with which input is missing — and a V1 pin
+    /// never reads the weeks.
+    #[test]
+    fn a_v2_pinned_scenario_is_held_to_one_and_a_half_weekly_atr() {
+        let scan = scan(vec![c2_hit()]);
+        let now = scan.bars.last().unwrap().ts_ns() + 86_400_000_000_000;
+        let draw = |ir: &NormalizedStrategyIr, weeks: &[Bar]| {
+            let rule = DiscoveryRule::of(ir.discovery.policy_ref.as_ref().unwrap()).unwrap();
+            let packages = vec![("S03S_SWING_PULLBACK_BUY", ir, rule, RuntimeState::Active)];
+            desk_patterns(
+                Ok(&scan),
+                |_| Vec::new(),
+                MarketId::Kr,
+                "005930",
+                &packages,
+                Ok(None),
+                &calendar(),
+                weeks,
+                now,
+            )["scenarios"][0]
+                .clone()
+        };
+        let v2 = v2_ir();
+        assert!(weekly_stop_rule(&v2));
+
+        let wide = draw(&v2, &weeks(4_000));
+        assert_eq!(wide["status"], "SCENARIO", "{wide}");
+        let (entry, stop): (i64, i64) = (
+            wide["entry"].as_str().unwrap().parse().unwrap(),
+            wide["hard_stop"].as_str().unwrap().parse().unwrap(),
+        );
+        assert!(
+            entry - stop > 150,
+            "E − H {} must exceed 1.5 × 100",
+            entry - stop
+        );
+        let atr = wide["weekly_atr"].as_f64().expect("the W1 ATR shown");
+        assert!(
+            (atr - 4_000.0).abs() < 1.0,
+            "W1 ATR14 of 4,000-wide weeks: {atr}"
+        );
+        assert_eq!(wide["weekly_atr_blank_reason"], Value::Null);
+
+        let narrow = draw(&v2, &weeks(100));
+        assert_eq!(narrow["status"], "NO_SCENARIO", "{narrow}");
+        assert_eq!(narrow["cause"]["code"], "SCENARIO_STOP_BEYOND_WEEKLY_RANGE");
+        let said = narrow["cause"]["text"].as_str().unwrap();
+        assert!(said.contains("주봉 ATR 1.5 배 150"), "{said}");
+        assert!(said.contains(&format!("진입 {entry}")), "{said}");
+
+        let none = draw(&v2, &[]);
+        assert_eq!(
+            none["status"], "SCENARIO",
+            "unknown is recorded, never a refusal: {none}"
+        );
+        assert_eq!(none["weekly_atr"], Value::Null);
+        assert!(
+            none["weekly_atr_blank_reason"]
+                .as_str()
+                .is_some_and(|why| why.contains("완료 주봉 0 개")),
+            "{none}"
+        );
+
+        // The V1 pin: off the weekly rule, the narrow weeks change nothing.
+        let v1 = draw(&ir(), &weeks(100));
+        assert_eq!(v1["status"], "SCENARIO", "{v1}");
+        assert!(v1.get("weekly_atr").is_none(), "{v1}");
     }
 }

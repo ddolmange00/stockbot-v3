@@ -132,7 +132,7 @@
                     <td>{priceText(s.entry)}</td>
                     <td>{priceText(s.invalidation)}</td>
                     <td>{priceText(s.hard_stop)}</td>
-                    <td class="dim">{s.package ?? '—'}</td>
+                    <td class="dim">{s.package ?? '—'}{#if s.weekly_atr_blank_reason}<Mark reason={`주봉 손절 폭 검사 못 함 — ${s.weekly_atr_blank_reason}`} tone="muted" />{/if}</td>
                   {:else}
                     <td colspan="4" class="dim">{#if s.cause}<Term domain="deskPatternCause" code={s.cause.code} /> — {s.cause.text}{:else}{NO_REASON}{/if}</td>
                   {/if}
