@@ -100,9 +100,14 @@ pub fn write_candidate_day(
     require_ppm(row.s_ppm, "candidate_day.s_ppm")?;
     require_ppm(row.p_ppm, "candidate_day.p_ppm")?;
     require_ppm(row.w_ppm, "candidate_day.w_ppm")?;
-    require_json(&row.indicators_json, JsonKind::Array, "candidate_day.indicators_json")?;
+    require_json(
+        tx,
+        &row.indicators_json,
+        JsonKind::Array,
+        "candidate_day.indicators_json",
+    )?;
     if let Some(scenario) = &row.scenario_json {
-        require_json(scenario, JsonKind::Object, "candidate_day.scenario_json")?;
+        require_json(tx, scenario, JsonKind::Object, "candidate_day.scenario_json")?;
     }
     require_instant(at_ns, "candidate_day.updated_ns")?;
 
@@ -266,8 +271,7 @@ pub fn write_candidate_names(
     }
     symbols.sort();
     symbols.dedup();
-    let symbols_json = serde_json::to_string(&symbols)
-        .map_err(|err| invalid("candidate_day_names.symbols_json", &err.to_string()))?;
+    let symbols_json = json_string_array(&symbols);
     let stored: Option<String> = tx
         .query_row(
             "SELECT symbols_json FROM candidate_day_names
@@ -304,23 +308,44 @@ pub fn candidate_names(
     market: &str,
 ) -> Result<Vec<CandidateNames>, DomainError> {
     let mut stmt = conn.prepare(
-        "SELECT grade, symbols_json FROM candidate_day_names
-          WHERE session = ?1 AND market = ?2 ORDER BY grade",
+        "SELECT names.grade, symbol.type, symbol.value
+           FROM candidate_day_names AS names
+           LEFT JOIN json_each(names.symbols_json) AS symbol
+          WHERE names.session = ?1 AND names.market = ?2
+          ORDER BY names.grade, symbol.key",
     )?;
     let rows = stmt.query_map(params![session, market], |sql| {
-        Ok((sql.get::<_, String>(0)?, sql.get::<_, String>(1)?))
+        Ok((
+            sql.get::<_, String>(0)?,
+            sql.get::<_, Option<String>>(1)?,
+            sql.get::<_, rusqlite::types::Value>(2)?,
+        ))
     })?;
-    let mut out = Vec::new();
+    let mut out: Vec<CandidateNames> = Vec::new();
     for row in rows {
-        let (grade, json) = row?;
-        let symbols: Vec<String> = serde_json::from_str(&json)
-            .map_err(|err| invalid("candidate_day_names.symbols_json", &err.to_string()))?;
-        out.push(CandidateNames {
-            session: session.to_string(),
-            market: market.to_string(),
-            grade,
-            symbols,
-        });
+        let (grade, kind, value) = row?;
+        if out.last().is_none_or(|names| names.grade != grade) {
+            out.push(CandidateNames {
+                session: session.to_string(),
+                market: market.to_string(),
+                grade,
+                symbols: Vec::new(),
+            });
+        }
+        let Some(names) = out.last_mut() else {
+            continue;
+        };
+        match (kind, value) {
+            // An empty list: the grade's row joins no element.
+            (None, _) => {}
+            (_, rusqlite::types::Value::Text(symbol)) => names.symbols.push(symbol),
+            (Some(kind), _) => {
+                return Err(invalid(
+                    "candidate_day_names.symbols_json",
+                    &format!("holds a JSON {kind}, not a symbol"),
+                ));
+            }
+        }
     }
     Ok(out)
 }
@@ -371,7 +396,7 @@ pub fn record_lot_note(tx: &Transaction<'_>, note: &LotNote) -> Result<Noted, Do
     require_instant(note.at_ns, "lot_note.at_ns")?;
     require_text(&note.rule, 128, "lot_note.rule")?;
     require_text(&note.text, 4000, "lot_note.text")?;
-    require_json(&note.values_json, JsonKind::Object, "lot_note.values_json")?;
+    require_json(tx, &note.values_json, JsonKind::Object, "lot_note.values_json")?;
     let stored: Option<LotNote> = tx
         .query_row(
             &format!("{LOT_NOTE_SELECT} WHERE lot_id = ?1 AND kind = ?2 AND at_ns = ?3"),
@@ -569,15 +594,51 @@ enum JsonKind {
     Object,
 }
 
-fn require_json(value: &str, kind: JsonKind, field: &str) -> Result<(), DomainError> {
-    let parsed: serde_json::Value =
-        serde_json::from_str(value).map_err(|err| invalid(field, &err.to_string()))?;
-    match (kind, &parsed) {
-        (JsonKind::Array, serde_json::Value::Array(_))
-        | (JsonKind::Object, serde_json::Value::Object(_)) => Ok(()),
-        (JsonKind::Array, _) => Err(invalid(field, "must be a JSON array")),
-        (JsonKind::Object, _) => Err(invalid(field, "must be a JSON object")),
+/// Checks `value` with SQLite's own JSON reader — the one the table's CHECK uses — so a value
+/// the writer admits is one the CHECK admits.
+fn require_json(
+    conn: &Connection,
+    value: &str,
+    kind: JsonKind,
+    field: &str,
+) -> Result<(), DomainError> {
+    let (want, reason) = match kind {
+        JsonKind::Array => ("array", "must be a JSON array"),
+        JsonKind::Object => ("object", "must be a JSON object"),
+    };
+    let found: Option<String> = conn.query_row(
+        "SELECT CASE WHEN json_valid(?1) THEN json_type(?1) END",
+        params![value],
+        |sql| sql.get(0),
+    )?;
+    if found.as_deref() != Some(want) {
+        return Err(invalid(field, reason));
     }
+    Ok(())
+}
+
+/// `values` as a JSON array of strings, each escaped as RFC 8259 requires.
+fn json_string_array(values: &[String]) -> String {
+    let mut out = String::from("[");
+    for (index, value) in values.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push('"');
+        for ch in value.chars() {
+            match ch {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                ch if u32::from(ch) < 0x20 => {
+                    out.push_str(&format!("\\u{:04x}", u32::from(ch)));
+                }
+                ch => out.push(ch),
+            }
+        }
+        out.push('"');
+    }
+    out.push(']');
+    out
 }
 
 fn require_date(value: &str, field: &str) -> Result<(), DomainError> {

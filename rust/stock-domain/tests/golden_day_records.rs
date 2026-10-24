@@ -227,6 +227,17 @@ fn the_c_and_d_names_are_one_sorted_list_per_grade() {
         .write_transaction(|tx| day_records::write_candidate_names(tx, &graded_a, NOON_NS))
         .expect_err("A is a row, not a name");
     assert_eq!(invalid_field(refused), "candidate_day_names.grade");
+    // An empty list is a list: it reads back as the grade with no names.
+    let empty = CandidateNames {
+        market: "KR".to_string(),
+        ..names("C", &[])
+    };
+    assert_eq!(
+        writer
+            .write_transaction(|tx| day_records::write_candidate_names(tx, &empty, NOON_NS))
+            .expect("empty"),
+        Written::Inserted
+    );
     drop(writer);
 
     let writer = scratch.open();
@@ -237,6 +248,10 @@ fn the_c_and_d_names_are_one_sorted_list_per_grade() {
         stored,
         vec![names("C", &["AAPL", "NVDA"]), names("D", &["BRK/B", "TSLA"])]
     );
+    let stored = writer
+        .read(|conn| day_records::candidate_names(conn, "2026-10-26", "KR"))
+        .expect("lists");
+    assert_eq!(stored, vec![empty]);
 }
 
 /// A lot note is appended once: the same note again records nothing, another
