@@ -1115,12 +1115,10 @@ fn golden_runner_models_for_both_markets() {
         runtime::candidate(&fx.config, &fx.names, Some(fx.kr_ready.as_str()), NOW_US),
         &state,
     );
-    assert_eq!(
-        candidate["data"]["tape_links"].as_array().unwrap().len(),
-        2,
-        "the candidate transition and the capital decision name the candidate"
-    );
-    assert_eq!(candidate["data"]["no_trades"].as_array().unwrap().len(), 1);
+    // FIX-1025 E8: the decision tape's links and the no-trade records are not carried.
+    for gone in ["tape_links", "no_trades", "decision_evidence"] {
+        assert!(candidate["data"].get(gone).is_none(), "{gone}");
+    }
     // ③: the runner's own record of the candidate is its detail — the tag row (recorded, or the
     // desk's registry cause), the capital rank of its setup pair (or why there is none), and the
     // grade or screen restated on the scenario document (or the desk's registry cause).
@@ -1147,122 +1145,13 @@ fn golden_runner_models_for_both_markets() {
             .contains(&grade["cause"]["code"].as_str().unwrap_or_default()),
         "{grade}"
     );
-    // The candidate's decision tree, newest first, in its one (Shadow) account.
-    let kinds = |evidence: &Value| -> Vec<String> {
-        let groups = evidence["groups"].as_array().unwrap();
-        assert_eq!(groups.len(), 1, "one account decided: {evidence}");
-        assert_eq!(groups[0]["account_id"], ACCOUNT_KR);
-        assert_eq!(groups[0]["venue_kind"], "SHADOW");
-        groups[0]["links"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|link| link["kind"].as_str().unwrap().to_string())
-            .collect()
-    };
-    let evidence = &candidate["data"]["decision_evidence"];
-    assert_eq!(
-        kinds(evidence),
-        [
-            "SCENARIO_REVISION",
-            "ENTRY_PM_INTENT",
-            "ORDER_INTENT",
-            "CAPITAL_DECISION",
-            "ENTRY_PM_INTENT",
-            "SCENARIO_REVISION",
-            "CANDIDATE_TRANSITION",
-        ]
-    );
-    assert_eq!(evidence["truncated"], false);
-    let links = evidence["groups"][0]["links"].as_array().unwrap();
-    let capital = links
-        .iter()
-        .find(|link| link["kind"] == "CAPITAL_DECISION")
-        .unwrap();
-    let stamped = |label: &str| {
-        capital["numbers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|n| n["label"] == label)
-            .unwrap_or_else(|| panic!("{label} not in {capital}"))
-            .clone()
-    };
-    // Every number the runner stamped, in its order, as the exact decimal.
-    assert_eq!(capital["numbers"].as_array().unwrap().len(), 18);
-    assert_eq!(stamped("final_mult")["value"], "1.080000");
-    assert_eq!(stamped("final_mult")["state"], Value::Null);
-    assert_eq!(stamped("budget_1r")["value"], "75000");
-    // A flag is a state of its subject, not a value.
-    assert_eq!(stamped("overheat_mult_not_ready")["state"], "NOT_READY");
-    assert_eq!(
-        stamped("overheat_mult_not_ready")["subject"],
-        "overheat_mult"
-    );
-    assert_eq!(stamped("vi_unobserved")["state"], "UNOBSERVED");
-    assert_eq!(stamped("designation_unobserved")["subject"], "designation");
-    // An input is a value; a one-hot label a category; an `_absent_<why>`
-    // flag its subject's state with the reason; a count of 0 a value.
-    assert_eq!(stamped("realized_vol_annual_pct")["value"], "10.0000");
-    assert_eq!(stamped("regime_sideways")["subject"], "regime");
-    assert_eq!(stamped("regime_sideways")["category"], "SIDEWAYS");
-    assert_eq!(stamped("regime_sideways")["state"], Value::Null);
-    assert_eq!(stamped("supports_absent_no_key_levels")["state"], "ABSENT");
-    assert_eq!(
-        stamped("supports_absent_no_key_levels")["subject"],
-        "supports"
-    );
-    assert_eq!(
-        stamped("supports_absent_no_key_levels")["reason"],
-        "NO_KEY_LEVELS"
-    );
-    assert_eq!(stamped("supports_below")["value"], "0");
-    assert_eq!(stamped("supports_below")["state"], Value::Null);
-    assert!(
-        capital["decided_at"].is_string(),
-        "capital:<candidate>@<ns> states its instant"
-    );
-    let order = links
-        .iter()
-        .find(|link| link["kind"] == "ORDER_INTENT")
-        .unwrap();
-    assert_eq!(order["decided_at"], Value::Null, "an intent id states none");
-    // Only a root names the facts its decision read.
-    assert_eq!(capital["market_fact_ids"], Value::Null);
-    let root = links.last().unwrap();
-    assert_eq!(root["root"], true);
-    assert_eq!(root["market_fact_ids"].as_array().unwrap().len(), 1);
-    let gaps: Vec<&str> = evidence["gaps"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|g| g["field"].as_str().unwrap())
-        .collect();
-    assert!(gaps.contains(&"axis_inputs_before") && gaps.contains(&"session_activity"));
-    assert!(
-        !gaps.contains(&"regime_label"),
-        "the runner stamps the regime now"
-    );
     let position = answer_golden(
         "runtime_position_kr",
         runtime::position(&fx.config, &fx.names, Some(&fx.kr_position), NOW_US),
         &state,
     );
     assert_eq!(position["data"]["position"]["qty"], "30");
-    // The position's entry tree: the root and the scenario revision the entry
-    // was judged against, the entry, its capital decision and order, and the
-    // lot's PM decision — not the later revision.
-    assert_eq!(
-        kinds(&position["data"]["decision_evidence"]),
-        [
-            "ENTRY_PM_INTENT",
-            "ORDER_INTENT",
-            "CAPITAL_DECISION",
-            "ENTRY_PM_INTENT",
-            "SCENARIO_REVISION",
-            "CANDIDATE_TRANSITION",
-        ]
-    );
+    assert!(position["data"].get("decision_evidence").is_none());
 
     // The runner's display facts, as the rows carry them (generation 10).
     let kr_row = &kr.data["waiting"][0];
@@ -1295,20 +1184,6 @@ fn golden_runner_models_for_both_markets() {
         assert_ne!(gap["field"], "runtime_heartbeat");
         assert_ne!(gap["field"], "execution_mode");
     }
-    answer_golden(
-        "runtime_no_trade_us",
-        runtime::no_trade(
-            &fx.config,
-            &fx.names,
-            Some("US"),
-            None,
-            None,
-            None,
-            None,
-            NOW_US,
-        ),
-        &state,
-    );
 }
 
 // ── hostile inputs ──────────────────────────────────────────────────────────
@@ -1364,31 +1239,6 @@ fn another_generation_or_no_database_is_not_ready_never_empty() {
         let account = runtime::account(&read, "KR", &NameIndex::default());
         assert_eq!(account.data["lots"], Value::Null);
         assert_eq!(account.data["fills"], Value::Null);
-        // The no-trade log (S3) of a configured deployment says the file's
-        // generation, not "no records in 23 days".
-        let configured = RuntimeConfig {
-            state_dirs: vec![dir.clone()],
-            shadow_configs: vec![shadow_config(&dir)],
-        };
-        let (no_trade, _) = runtime::no_trade(
-            &configured,
-            &NameIndex::default(),
-            Some("KR"),
-            None,
-            None,
-            None,
-            None,
-            NOW_US,
-        )
-        .unwrap();
-        assert_eq!(no_trade["total_count"], 0);
-        assert!(
-            no_trade["blank_reason"]
-                .as_str()
-                .unwrap()
-                .contains(&format!("세대 {generation}")),
-            "{no_trade}"
-        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1567,32 +1417,6 @@ fn request_time_reads_refuse_what_the_contract_does_not_name() {
             Some("201"),
         ),
         "INVALID_LIMIT",
-    );
-    invalid(
-        runtime::no_trade(
-            &fx.config,
-            names,
-            Some("KR"),
-            Some("BAD_LUCK"),
-            None,
-            None,
-            None,
-            NOW_US,
-        ),
-        "INVALID_REASON",
-    );
-    invalid(
-        runtime::no_trade(
-            &fx.config,
-            names,
-            Some("KR"),
-            None,
-            Some("2026-02-30"),
-            None,
-            None,
-            NOW_US,
-        ),
-        "INVALID_DATE",
     );
     assert!(matches!(
         runtime::candidate(&fx.config, names, Some("nope"), NOW_US),
@@ -2683,7 +2507,7 @@ fn a_declared_paper_account_in_the_shadow_deployment_is_the_paper_venue() {
     assert_eq!(listed["execution_mode_source"], "SHADOW_CONFIG");
     assert_eq!(auto.data["accounts"].as_array().unwrap().len(), 1);
     let (portfolio, _) =
-        runtime::review::portfolio_for(&config, names, Some("KR"), None, NOW_US).unwrap();
+        runtime::portfolio::portfolio_for(&config, names, Some("KR"), None, NOW_US).unwrap();
     assert_eq!(portfolio["account"]["account_id"], PAPER_ACCOUNT);
     let (data, _) =
         runtime::paper::paper_for(&config, names, Some("KR"), Some(PAPER_ACCOUNT), NOW_US).unwrap();
@@ -2874,13 +2698,9 @@ async fn the_server_serves_runner_models_as_runtime_source() {
     let (status, body) = get(addr, "/api/v1/runtime/lane?market=KR&lane=CLOSED").await;
     assert_eq!(status, 200);
     assert_eq!(body["data"]["total_count"], 1);
-    // The server's clock is the wall clock: the fixture's refusals (world time)
-    // are outside the 23-day window, and that is said, not shown as zero rows.
-    let (status, body) = get(addr, "/api/v1/runtime/no-trade?market=KR").await;
-    assert_eq!(status, 200);
-    assert_eq!(body["schema"], "ui.runtime_no_trade.v1");
-    assert_eq!(body["data"]["date"], Value::Null);
-    assert_eq!(body["data"]["blank_reason"], "최근 23일 미진입 기록 없음");
+    // FIX-1025 E8: the no-trade route is gone.
+    let (status, _) = get(addr, "/api/v1/runtime/no-trade?market=KR").await;
+    assert_eq!(status, 404);
     // Holding events: the fixture's heartbeat is world time, years before the wall clock — the
     // runner is not serving, so the holdings are unknown, not empty.
     let (status, body) = get(addr, "/api/v1/runtime/holding-events?market=KR").await;

@@ -1,8 +1,8 @@
 //! The runner read models, kept between requests and recomputed only when the runner's stores
 //! moved (FIX-1021 B1: "거의 모든 페이지가 응답이 없다", 2026-10-21).
 //!
-//! Every request-time runner read (`ui.runtime_portfolio.v1`, `ui.runtime_review.v1`,
-//! `ui.alert_feed.v1`, `ui.lists.v1`, the paper pages, …) was computed afresh on every poll over a
+//! Every request-time runner read (`ui.runtime_portfolio.v1`, `ui.alert_feed.v1`,
+//! `ui.lists.v1`, the paper pages, …) was computed afresh on every poll over a
 //! 5 GB runtime database: on 2026-10-21 the portfolio took a median 40 s (350 slow calls), the
 //! alert feed 42 s (274), the review 75 s (up to 66 min), and the three held all 24 `reads`
 //! permits, so every other page answered `DESK_BUSY`. Each poll started one more computation

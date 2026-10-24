@@ -55,86 +55,7 @@
       "sleeve_cost_total": "20000",
       "sleeves_match_deployed": true
     },
-    "attribution": {
-      "account_realized_pnl": "2890",
-      "accrued_fee": "160",
-      "by_instrument": [
-        {
-          "blank_reason": null,
-          "closed_lots": 1,
-          "fees": "160",
-          "instrument_id": "KR:005930",
-          "name": "삼성전자",
-          "open_lots": 1,
-          "realized_pnl": "2890",
-          "symbol": "005930"
-        }
-      ],
-      "instrument_count": 1,
-      "ledger_realized_total": "2890",
-      "open_fee_basis": "50",
-      "reconciled": true,
-      "reconciled_blank_reason": null,
-      "truncated": false
-    },
     "blank_reason": null,
-    "gaps": [
-      {
-        "field": "sleeve_targets",
-        "reason": "러너 배포 설정(shadow_config.v1)에 목표 비중 항목 없음",
-        "zone": "P3"
-      },
-      {
-        "field": "sector_allocation",
-        "reason": "러너에 종목 → 섹터 귀속 없음",
-        "zone": "P3"
-      },
-      {
-        "field": "top_up_allocation",
-        "reason": "입금·충전 배분 계획 생산자 없음",
-        "zone": "P3"
-      },
-      {
-        "field": "tax_split",
-        "reason": "러너 체결 기록의 fee 는 수수료·세금 한 값",
-        "zone": "P6"
-      },
-      {
-        "field": "benchmark_race",
-        "reason": "legacy `/api/portfolio` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
-        "zone": "P2"
-      },
-      {
-        "field": "sleeve_discipline",
-        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
-        "zone": "P5"
-      },
-      {
-        "field": "placement_rationale",
-        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
-        "zone": "P5"
-      },
-      {
-        "field": "build_plan_status",
-        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
-        "zone": "P5"
-      },
-      {
-        "field": "market_scope",
-        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
-        "zone": "P5"
-      },
-      {
-        "field": "transition_triggers",
-        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
-        "zone": "P5"
-      },
-      {
-        "field": "pre_event_positioning",
-        "reason": "legacy `/api/regime_plan` 는 Python 장부 기준 산출이라 Rust 러너 원천과 섞지 않음",
-        "zone": "P5"
-      }
-    ],
     "holdings": [
       {
         "account_id": "KR-ACCT-1",
@@ -422,62 +343,6 @@
       }
     ],
     "market": "KR",
-    "nav_history": {
-      "basis": "SESSION_CLOSE",
-      "blank_reason": null,
-      "drawdown": {
-        "basis": "FLOW_ADJUSTED_BOOK_AT_COST",
-        "blank_reason": null,
-        "max_drawdown": "0",
-        "max_drawdown_bp": 0,
-        "peak_session": "2023-11-15",
-        "points": 2,
-        "rule": "closed_lot_aggregates.v1",
-        "trough_session": "2023-11-15"
-      },
-      "not_recorded_rule": "세션 마감부터 다음 개장 사이에 러너가 돌지 않은 세션은 점이 없다 — 기록되지 않은 것이지 장부가 없다는 뜻이 아니다(그 세션의 봉인 장부는 sessions 에 있다)",
-      "points": [
-        {
-          "book_at_cost": "10002890",
-          "closed_at": "2023-11-14T22:13:20.000000Z",
-          "cumulative_flow": "0",
-          "flow": "0",
-          "flow_adjusted": "10002890",
-          "flow_basis": "OPENING_IMMUTABLE",
-          "recorded_at": "2023-11-14T22:13:20.000000Z",
-          "session_date": "2023-11-15",
-          "valuation_blank_reason": null,
-          "valuation_nav": "10002890",
-          "valuation_nav_blank_reason": null
-        },
-        {
-          "book_at_cost": "10002890",
-          "closed_at": "2023-11-14T22:13:20.000000Z",
-          "cumulative_flow": "0",
-          "flow": "0",
-          "flow_adjusted": "10002890",
-          "flow_basis": "OPENING_IMMUTABLE",
-          "recorded_at": "2023-11-14T22:13:20.000000Z",
-          "session_date": "2023-11-16",
-          "valuation_blank_reason": "1 lot(s) without a mark at the close",
-          "valuation_nav": null,
-          "valuation_nav_blank_reason": "1 lot(s) without a mark at the close"
-        }
-      ],
-      "rule": "runtime_nav_point.v1",
-      "total_count": 2,
-      "truncated": false,
-      "valuation_drawdown": {
-        "basis": "FLOW_ADJUSTED_VALUATION_NAV",
-        "blank_reason": "2023-11-16 의 평가 NAV 없음 — 1 lot(s) without a mark at the close",
-        "max_drawdown": null,
-        "max_drawdown_bp": null,
-        "peak_session": null,
-        "points": 2,
-        "rule": "closed_lot_aggregates.v1",
-        "trough_session": null
-      }
-    },
     "risk_budget": {
       "at_stop_risk": "1000",
       "at_stop_risk_bp": 0,
@@ -517,69 +382,6 @@
       "used_bp": 0
     },
     "row_defects": [],
-    "sessions": {
-      "drawdown": {
-        "basis": "SEALED_BOOK_AT_COST",
-        "blank_reason": null,
-        "max_drawdown": "0",
-        "max_drawdown_bp": 0,
-        "peak_run_id": "run:KR-ACCT-1:2023-11-15",
-        "peak_sealed_at": "2023-11-14T22:13:20.000000Z",
-        "points": 1,
-        "rule": "closed_lot_aggregates.v1",
-        "trough_run_id": "run:KR-ACCT-1:2023-11-15",
-        "trough_sealed_at": "2023-11-14T22:13:20.000000Z"
-      },
-      "rows": [
-        {
-          "accounting_hash": null,
-          "blank_reason": "봉인 전 — 세션이 끝나고 보유·작업 주문이 없을 때 러너가 봉인",
-          "books": null,
-          "causal_hash": null,
-          "last_kind": "SCENARIO_REVISION",
-          "link_count": 2,
-          "opened_at": "2023-11-14T22:13:20.000000Z",
-          "release_identity": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-          "replay_mode": "SHADOW_REPLAY",
-          "run_id": "run:KR-ACCT-1:2023-11-16",
-          "sealed_at": null,
-          "session": "2023-11-16"
-        },
-        {
-          "accounting_hash": "54703febd85612ceb48d87c46421a1c0f04338ec1f23260180e63cdf2ec92894",
-          "blank_reason": null,
-          "books": {
-            "book_at_cost": "10002890",
-            "opening": {
-              "external_inflows": "0",
-              "external_outflows": "0",
-              "opening_cash": "10000000"
-            },
-            "realized_pnl": "2890",
-            "terminal": {
-              "cash": "10002890",
-              "deployed": "0",
-              "fees_adjustment": "0",
-              "realized_pnl_adjustment": "-2890",
-              "reserved": "0",
-              "unsettled": "0"
-            }
-          },
-          "causal_hash": "0e427b4a5b00ac562e641c1573431b41d5c16e1567061184e34462742670b07a",
-          "last_kind": "SCENARIO_REVISION",
-          "link_count": 2,
-          "opened_at": "2023-11-14T22:13:20.000000Z",
-          "release_identity": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-          "replay_mode": "SHADOW_REPLAY",
-          "run_id": "run:KR-ACCT-1:2023-11-15",
-          "sealed_at": "2023-11-14T22:13:20.000000Z",
-          "session": "2023-11-15"
-        }
-      ],
-      "sealed_in_rows": 1,
-      "total_count": 2,
-      "truncated": false
-    },
     "valuation": {
       "blank_reason": "러너가 평가를 게시한 적 없음 — 러너 기동 전(또는 추적 종목 없음)",
       "book_at_cost": null,

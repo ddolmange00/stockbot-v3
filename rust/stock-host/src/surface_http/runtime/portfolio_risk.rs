@@ -6,8 +6,8 @@
 //!
 //! | value | source |
 //! |---|---|
-//! | holdings · marks · NAV | `ui.runtime_portfolio.v1` of the same account ([`super::review::portfolio_for`]: lot `qty`, `valuation.market_value`, `valuation.mark{price, source, as_of, status}`, account `valuation.nav_mark`) |
-//! | fills (side, qty, price, fee, instant) | the account's `LotLedger` replayed from `execution_lot_events` ([`super::review::ledger`]) · the lot event's price (a named fill's own; an unnamed step's = the broker's average over the shares it counted, else the order's bound — `execution::storage::unnamed_step`) · the instant ([`super::review::fill_instants`]): a named fill's execd `fills.occurred_at_ns` (`FILL_NOTICE`), an unnamed step's (`unnamed:<order>:<cumulative>`, shares a broker order row counted without a fill id — KIS paper's daily-order restatement) the instant execd observed that row (`OBSERVED_AT`: the row carries the order's time, no fill time) |
+//! | holdings · marks · NAV | `ui.runtime_portfolio.v1` of the same account ([`super::portfolio::portfolio_for`]: lot `qty`, `valuation.market_value`, `valuation.mark{price, source, as_of, status}`, account `valuation.nav_mark`) |
+//! | fills (side, qty, price, fee, instant) | the account's `LotLedger` replayed from `execution_lot_events` ([`super::portfolio::ledger`]) · the lot event's price (a named fill's own; an unnamed step's = the broker's average over the shares it counted, else the order's bound — `execution::storage::unnamed_step`) · the instant ([`super::portfolio::fill_instants`]): a named fill's execd `fills.occurred_at_ns` (`FILL_NOTICE`), an unnamed step's (`unnamed:<order>:<cumulative>`, shares a broker order row counted without a fill id — KIS paper's daily-order restatement) the instant execd observed that row (`OBSERVED_AT`: the row carries the order's time, no fill time) |
 //! | daily closes · benchmark · sector | the atlas index (lake completed `D1` closes knowable now, the benchmark registry's instrument, the map's sector group: KR the KIS industry, US the sector of `US_SECTOR_SOURCE` — `atlas::us_reference`) |
 //! | today's session and the session before it | the deployment's exchange calendar (`ShadowConfig::market_calendar`) |
 //! | the benchmark's and the sector's change today | the map sweep's store (`<state>/live_sweep.v1.sqlite`, [`intraday::read_for`]): KIS's change rate of the benchmark (KR the KIS index `kis_index_code`, US the `SPY` quote) and of the holding's sector (KR its KIS industry index, US the SPDR sector fund the taxonomy pairs with its sector — [`intraday::index_reading`], [`intraday::stock_reading`]) · the regular session from `ui.market_session.v1` |
@@ -53,7 +53,7 @@ use stock_data::factor::{MARKET_RISK_MIN_OBS, MARKET_RISK_WINDOW_DAYS, compute_m
 use stock_domain::market::MarketId;
 
 use super::read::{self, Defect};
-use super::review;
+use super::portfolio;
 use super::{Answer, Refused, sql_refused};
 use crate::legacy_import::SourceStatus;
 use crate::surface_http::atlas::AtlasIndex;
@@ -114,7 +114,7 @@ pub struct DayFill {
     /// The fill's instant.
     pub at_ns: Option<i64>,
     /// What that instant is (`None` with no instant).
-    pub at_source: Option<review::FillInstant>,
+    pub at_source: Option<portfolio::FillInstant>,
 }
 
 /// The day's P&L of one instrument.
@@ -1109,7 +1109,7 @@ pub fn model_of(
         },
         "benchmark": {"instrument_id": bench_id, "sessions": bench.as_ref().map(BTreeMap::len)},
         "strength": strength,
-        "row_defects": review::defects_json(&fills.defects),
+        "row_defects": portfolio::defects_json(&fills.defects),
         "rules": {
             "sector": format!("섹터 = 지도 분류(국장 KIS 업종 대분류 · 미장 {us_sector} 섹터), 비중 = 평가액 ÷ 평가된 보유 합"),
             "strength": format!(
@@ -1132,7 +1132,7 @@ pub fn model_of(
 fn fills_of(store: &Store, market: &str, account: Option<&str>) -> Result<Fills, Refused> {
     let opened = super::open_all(store.runtime_config());
     let mut fills = Fills::default();
-    let home = match review::home_for(&opened, market, account)? {
+    let home = match portfolio::home_for(&opened, market, account)? {
         Ok(home) => home,
         Err(reason) => {
             fills.blank = Some(reason);
@@ -1142,9 +1142,9 @@ fn fills_of(store: &Store, market: &str, account: Option<&str>) -> Result<Fills,
     let account_id = home.account.account_id.clone();
     let tx = home.runtime.unchecked_transaction().map_err(sql_refused)?;
     let (lots, failed) =
-        review::ledger(&tx, &account_id, &mut fills.defects).map_err(sql_refused)?;
-    let prices = review::fill_prices(&tx, &account_id).map_err(sql_refused)?;
-    let times = review::fill_instants(&tx, home.execution, &account_id, &mut fills.defects)
+        portfolio::ledger(&tx, &account_id, &mut fills.defects).map_err(sql_refused)?;
+    let prices = portfolio::fill_prices(&tx, &account_id).map_err(sql_refused)?;
+    let times = portfolio::fill_instants(&tx, home.execution, &account_id, &mut fills.defects)
         .map_err(sql_refused)?;
     tx.finish().map_err(sql_refused)?;
     if home.execution.is_none() {
@@ -1187,7 +1187,7 @@ fn fills_of(store: &Store, market: &str, account: Option<&str>) -> Result<Fills,
 
 /// `ui.portfolio_risk.v1` of `market` (and `account`) at `now_us`.
 pub fn read(store: &Store, market: Option<&str>, account: Option<&str>, now_us: i64) -> Answer {
-    let (portfolio, mut files) = review::portfolio_for(
+    let (portfolio, mut files) = portfolio::portfolio_for(
         store.runtime_config(),
         &store.names(),
         market,
@@ -1270,7 +1270,7 @@ mod tests {
             price: Some(price),
             fee: 1.0,
             at_ns: Some(day * 1_000_000_000 + k),
-            at_source: Some(review::FillInstant::Notice),
+            at_source: Some(portfolio::FillInstant::Notice),
         }
     }
 

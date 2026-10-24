@@ -391,7 +391,7 @@ fn entry_partial_fill_protective_exit_and_restart_read_back_from_the_ledgers() {
 
     // The portfolio carries the same risk budget and thesis.
     let (portfolio, _) =
-        runtime::review::portfolio(&config, &NameIndex::default(), Some("KR"), NOW_US).unwrap();
+        runtime::portfolio::portfolio(&config, &NameIndex::default(), Some("KR"), NOW_US).unwrap();
     assert_eq!(portfolio["risk_budget"], before["risk_budget"]);
     assert_eq!(
         portfolio["holdings"][0]["thesis"]["memory"],

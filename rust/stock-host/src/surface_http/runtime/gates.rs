@@ -29,15 +29,19 @@
 //!   `read` — files read, partial last messages ignored and counted, unreadable files named.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::observations::{self, Read};
 use super::read::InstrumentMap;
 use super::{Answer, at_ns, check_market, named};
 use crate::composition::gate_preview::PREVIEW_EVERY_NS;
-use crate::runner_observations::{Observation, PREVIEW_REFRESH_NS, preview_now};
+use crate::legacy_import::SourceStatus;
+use crate::runner_observations::{
+    self, DIR, FileRead, Observation, PREVIEW_REFRESH_NS, preview_now,
+};
 use crate::surface_http::briefing::NameIndex;
+use crate::surface_http::envelope::SourceFile;
 
 /// `ui.runtime_gates.v1`.
 pub const RUNTIME_GATES: &str = "ui.runtime_gates.v1";
@@ -51,7 +55,7 @@ pub fn gates(config: &super::RuntimeConfig, names: &NameIndex, market: Option<&s
     if !config.configured() {
         return Ok((
             blank(market, "러너 상태 디렉터리가 설정되지 않음"),
-            vec![observations::unconfigured()],
+            vec![unconfigured()],
         ));
     }
     let Read {
@@ -60,9 +64,9 @@ pub fn gates(config: &super::RuntimeConfig, names: &NameIndex, market: Option<&s
         count,
         truncated,
         unreadable,
-    } = observations::read(config, DAYS);
+    } = read(config, DAYS);
     let read = json!({"files": count, "truncated": truncated, "unreadable": unreadable});
-    let recorder = observations::recorder(&rows);
+    let recorder = recorder(&rows);
     let Some(now) = preview_now(&rows) else {
         let mut data = blank(
             market,
@@ -184,6 +188,110 @@ fn item(row: &Observation, names: &NameIndex, instruments: &InstrumentMap) -> Va
         ),
     });
     item
+}
+
+/// The source file of a surface run without `--runtime-state`.
+fn unconfigured() -> SourceFile {
+    SourceFile {
+        name: "runner_observations",
+        path: DIR.to_string(),
+        mtime: None,
+        status: SourceStatus::Missing,
+        blank_reason: Some("stock-surface serve 에 --runtime-state 없음".to_string()),
+    }
+}
+
+/// What [`read`] read.
+struct Read {
+    /// Every row of the files read, by instant (a file's own order kept within one).
+    rows: Vec<Observation>,
+    /// One source file per state directory.
+    files: Vec<SourceFile>,
+    /// Files read.
+    count: usize,
+    /// Partial last messages ignored.
+    truncated: usize,
+    /// Files that could not be read, and why.
+    unreadable: Vec<Value>,
+}
+
+/// The rows of the newest `days` file days under every `--runtime-state` directory.
+fn read(config: &super::RuntimeConfig, days: usize) -> Read {
+    let mut files = Vec::new();
+    let mut rows: Vec<Observation> = Vec::new();
+    let mut read_count = 0_usize;
+    let mut truncated = 0_usize;
+    let mut unreadable = Vec::new();
+    for state_dir in &config.state_dirs {
+        let dir = state_dir.join(DIR);
+        let listed = runner_observations::list_files(&dir);
+        let mut dates: Vec<_> = listed.iter().map(|(date, _)| *date).collect();
+        dates.dedup();
+        let keep = dates.iter().rev().take(days).copied().collect::<Vec<_>>();
+        let mut newest_mtime: Option<std::time::SystemTime> = None;
+        for (_, path) in listed.iter().filter(|(date, _)| keep.contains(date)) {
+            read_count += 1;
+            if let Ok(modified) = std::fs::metadata(path).and_then(|meta| meta.modified()) {
+                newest_mtime = Some(newest_mtime.map_or(modified, |held| held.max(modified)));
+            }
+            let FileRead {
+                rows: file_rows,
+                truncated: cut,
+                unreadable: why,
+            } = runner_observations::read_file(path);
+            truncated += cut;
+            if let Some(why) = why {
+                unreadable.push(json!({"file": file_name(path), "reason": why}));
+            }
+            rows.extend(file_rows);
+        }
+        files.push(SourceFile {
+            name: "runner_observations",
+            path: dir.display().to_string(),
+            mtime: newest_mtime.and_then(system_time_text),
+            status: if listed.is_empty() {
+                SourceStatus::Missing
+            } else {
+                SourceStatus::Ok
+            },
+            blank_reason: listed.is_empty().then(|| {
+                "러너 관측 기록 파일 없음 — 기록기가 아직 쓰지 않았거나 이 러너가 아님".to_string()
+            }),
+        });
+    }
+    rows.sort_by_key(|row| row.at_ns);
+    Read {
+        rows,
+        files,
+        count: read_count,
+        truncated,
+        unreadable,
+    }
+}
+
+/// The newest `RECORDER` row: the writer's failures since it started, or `null`.
+fn recorder(rows: &[Observation]) -> Value {
+    rows.iter()
+        .rev()
+        .find(|r| r.kind == "RECORDER")
+        .map_or(Value::Null, |row| {
+            let counts = row
+                .detail
+                .as_deref()
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .unwrap_or(Value::Null);
+            json!({"at": at_ns(row.at_ns), "counts": counts})
+        })
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+}
+
+fn system_time_text(at: std::time::SystemTime) -> Option<String> {
+    let ns = at.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    at_ns(i64::try_from(ns).ok()?)
 }
 
 #[cfg(test)]

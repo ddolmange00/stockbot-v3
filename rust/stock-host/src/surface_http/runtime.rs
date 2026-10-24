@@ -9,12 +9,12 @@
 //! | `ui.runtime_holding_events.v1` | `/api/v1/runtime/holding-events?market=` | request time ([`holding_events`]) |
 //! | `ui.alert_feed.v1` | `/api/v1/runtime/alert-feed?market=` | request time ([`alert_feed`] — the desk alert centre's state transitions, DESK-1018 C4) |
 //! | `ui.lists.v1` | `/api/v1/lists?market=` | request time ([`lists`] — the owner's interest list, the runner's watch and candidate lists and today's moves between them in one read, DESK-1018 C9) |
-//! | `ui.runtime_observations.v1` | `/api/v1/runtime/observations?market=[&days=]` | request time ([`observations`] — the runner's tick-only observations, `runner_observations.v1`) |
 //! | `ui.runtime_gates.v1` | `/api/v1/runtime/gates?market=` | request time ([`gates`] — the runner's gate preview now, `GATE_PREVIEW` rows of `runner_observations.v1`) |
 //! | `ui.runtime_paper.v1` · `ui.runtime_paper_accounts.v1` | `/api/v1/runtime/paper?market=&account=` · `/api/v1/runtime/paper-accounts` | request time ([`paper`]) |
 //! | `ui.runtime_live_accounts.v1` | `/api/v1/runtime/live-accounts` | request time ([`live`] — the declared live accounts and the live execd's status: ON, the six ON prerequisites, the venue) |
 //! | `ui.runtime_live_book.v1` | `/api/v1/runtime/live-book?account=` | request time ([`live_book`] — one live account's holdings by lot with each lot's book, its execd's orders and fills, Toss's side of each, the backup stops, the runner's P&L; where the two sides disagree, both) |
-//! | `ui.runtime_lane.v1` · `ui.runtime_candidate.v1` · `ui.runtime_position.v1` · `ui.runtime_no_trade.v1` | request time | [`lane`], [`candidate`], [`position`], [`no_trade`] |
+//! | `ui.runtime_lane.v1` · `ui.runtime_candidate.v1` · `ui.runtime_position.v1` | request time | [`lane`], [`candidate`], [`position`] |
+//! | `ui.runtime_portfolio.v1` | `/api/v1/runtime/portfolio?market=[&account=]` | request time ([`portfolio`]) |
 //!
 //! Nothing here computes a price, a P&L, a score or a verdict: the current
 //! mark, the distances, the unrealized P&L and the NAV are the runner's own
@@ -30,7 +30,6 @@
 //! account).
 
 pub mod alert_feed;
-pub mod attribution;
 pub mod display;
 pub mod evidence;
 pub mod focus;
@@ -40,14 +39,11 @@ pub mod holding_events;
 pub mod lists;
 pub mod live;
 pub mod live_book;
-pub mod measure;
-pub mod observations;
 pub mod paper;
+pub mod portfolio;
 pub mod portfolio_risk;
 pub mod read;
-pub mod review;
 pub mod scenario_board;
-pub mod setup_performance;
 pub mod truth;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -87,8 +83,6 @@ pub const RUNTIME_LANE: &str = "ui.runtime_lane.v1";
 pub const RUNTIME_CANDIDATE: &str = "ui.runtime_candidate.v1";
 /// `ui.runtime_position.v1`.
 pub const RUNTIME_POSITION: &str = "ui.runtime_position.v1";
-/// `ui.runtime_no_trade.v1`.
-pub const RUNTIME_NO_TRADE: &str = "ui.runtime_no_trade.v1";
 
 /// The two markets, in page order.
 pub const MARKETS: [&str; 2] = ["KR", "US"];
@@ -342,7 +336,7 @@ impl Venue {
 }
 
 /// What an account's venue is judged on ([`judge_venue`]): the poll's
-/// ([`RuntimeRead::venue`]) or one request's ([`request_venue`]).
+/// ([`RuntimeRead::venue`]).
 pub(crate) struct VenueEvidence<'a> {
     /// The account's market (`execution_accounts.market`).
     pub market: &'a str,
@@ -412,49 +406,6 @@ pub(crate) fn judge_venue(evidence: &VenueEvidence<'_>) -> Venue {
             None => "이 계좌의 주문 기록도 러너 heartbeat 도 없음".to_string(),
         }),
     }
-}
-
-/// [`Venue`] of `account_id` at request time ([`open_all`]): [`judge_venue`]
-/// over what one request reads — the deployment's accounts and runner
-/// heartbeat (`runtime.sqlite`) and the account's own newest orders
-/// (`execution.sqlite`, [`read::order_modes_of`]). A read that fails is the
-/// reason of an `UNKNOWN` venue.
-pub(crate) fn request_venue(
-    runtime: &rusqlite::Connection,
-    execution: Option<&rusqlite::Connection>,
-    instruments: &InstrumentMap,
-    account_id: &str,
-) -> Venue {
-    let accounts = match read::account_markets(runtime) {
-        Ok(accounts) => accounts,
-        Err(error) => return Venue::unknown(format!("execution_accounts 읽기 실패 — {error}")),
-    };
-    let Some((_, market)) = accounts.iter().find(|(id, _)| id == account_id) else {
-        return Venue::unknown("이 계좌의 장부가 execution_accounts 에 없음".to_string());
-    };
-    let siblings = accounts
-        .iter()
-        .filter(|(id, m)| {
-            m == market && instruments.paper_decl(id).is_none() && !instruments.is_live(id)
-        })
-        .count();
-    let heartbeat = match read::heartbeat(runtime) {
-        Ok(heartbeat) => heartbeat,
-        Err(error) => return Venue::unknown(format!("runtime_heartbeat 읽기 실패 — {error}")),
-    };
-    let modes = match execution.map(|exec| read::order_modes_of(exec, account_id)) {
-        Some(Ok(modes)) => modes,
-        Some(Err(error)) => return Venue::unknown(format!("orders 읽기 실패 — {error}")),
-        None => BTreeSet::new(),
-    };
-    judge_venue(&VenueEvidence {
-        market,
-        order_modes: modes.iter().map(String::as_str).collect(),
-        heartbeat: heartbeat.as_ref().map(|h| h.execution_mode.as_str()),
-        siblings,
-        paper: instruments.paper_decl(account_id),
-        live: instruments.is_live(account_id),
-    })
 }
 
 /// One poll of every configured deployment.
@@ -4054,9 +4005,10 @@ pub fn lane(
     ))
 }
 
-/// `ui.runtime_candidate.v1` (P-02); `now_us` judges the display facts' age.
-/// `decision_evidence` = every link of the candidate's decision tree with
-/// what the runner stamped on it ([`evidence`], [`read::TreeAnchor::Candidate`]).
+/// `ui.runtime_candidate.v1` (P-02); `now_us` judges the display facts' age. The decision
+/// tape's links and the no-trade records (measurement only) are not carried (FIX-1025 E8); the
+/// playbook card is still read off the candidate's tree ([`evidence::insert_score_card`]) until
+/// the runner writes it on the candidate (E11).
 pub fn candidate(
     config: &RuntimeConfig,
     names: &NameIndex,
@@ -4067,7 +4019,7 @@ pub fn candidate(
         .filter(|id| !id.trim().is_empty())
         .ok_or_else(|| Refused::Invalid("INVALID_ID", "id 필요".into()))?;
     let opened = open_all(config);
-    for (_, runtime, execution) in &opened.deployments {
+    for (_, runtime, _) in &opened.deployments {
         let Some(conn) = runtime else { continue };
         let Some(found) = read::candidate_by_id(conn, id).map_err(sql_refused)? else {
             continue;
@@ -4075,27 +4027,8 @@ pub fn candidate(
         let candidate = found
             .map_err(|reason| Refused::NotFound(format!("후보 {id} 를 읽을 수 없음 — {reason}")))?;
         let mut defects = Vec::new();
-        let no_trades: Vec<Value> = read::no_trades_of(conn, id, &mut defects)
-            .map_err(sql_refused)?
-            .iter()
-            .map(|r| no_trade_row(r, &opened.instruments, names))
-            .collect();
-        let links: Vec<Value> = read::tape_links_naming(conn, id)
-            .map_err(sql_refused)?
-            .into_iter()
-            .map(|link| {
-                let mut link = Value::Object(link);
-                blank::reason_nulls(&mut link, |_| {
-                    blank::not_applicable("결정 트리의 뿌리 링크 — 부모 링크 없음")
-                });
-                link
-            })
-            .collect();
         let (tree, cut) =
             read::decision_tree(conn, read::TreeAnchor::Candidate(id)).map_err(sql_refused)?;
-        let decision_evidence = evidence::evidence_json(&tree, cut, |account| {
-            request_venue(conn, execution.as_ref(), &opened.instruments, account)
-        });
         let positions: Vec<Value> = read::position_ids_for(conn, &candidate.instrument_id)
             .map_err(sql_refused)?
             .into_iter()
@@ -4121,9 +4054,6 @@ pub fn candidate(
             "candidate_grade": facts_display.candidate_grade(id),
             "tags": tags,
             "capital_rank": super::setup_screen::candidate_capital_rank(config, &candidate, now_ns),
-            "no_trades": no_trades,
-            "tape_links": links,
-            "decision_evidence": decision_evidence,
             "positions": positions,
             "row_defects": defects.iter().map(|d| json!({"table": d.table, "key": d.key, "reason": d.reason})).collect::<Vec<_>>(),
         });
@@ -4170,10 +4100,9 @@ fn tags_unreadable(error: &str) -> Value {
     })
 }
 
-/// `ui.runtime_position.v1` (P-03); `now_us` judges the display facts' age.
-/// `decision_evidence` = the position's entry decision tree — the entry and
-/// what followed it, the lot's PM decisions, and the links above the entry —
-/// with what the runner stamped on each ([`evidence`], [`read::TreeAnchor::Entry`]).
+/// `ui.runtime_position.v1` (P-03); `now_us` judges the display facts' age. The last stop
+/// raise and the playbook card are still read off the entry's decision tree
+/// ([`read::TreeAnchor::Entry`], [`evidence`]) until the runner writes them on the position (E11).
 pub fn position(
     config: &RuntimeConfig,
     names: &NameIndex,
@@ -4222,9 +4151,6 @@ pub fn position(
             },
         )
         .map_err(sql_refused)?;
-        let decision_evidence = evidence::evidence_json(&tree, cut, |account| {
-            request_venue(conn, execution.as_ref(), &opened.instruments, account)
-        });
         let mut row = position_row(&position, &opened.instruments, names);
         let mut defects = Vec::new();
         let shown = read::display_facts(conn, &mut defects).map_err(sql_refused)?;
@@ -4280,7 +4206,6 @@ pub fn position(
                 "lot_events": lot_events,
                 "fills": fills,
                 "fills_blank_reason": fills_reason,
-                "decision_evidence": decision_evidence,
                 "row_defects": defects.iter().map(|d| json!({"table": d.table, "key": d.key, "reason": d.reason})).collect::<Vec<_>>(),
             }),
             opened.files,
@@ -4395,101 +4320,6 @@ pub(crate) fn candidate_record(
         Ok(found) => found.map(|c| c.map(|c| c.record)),
         Err(error) => Some(Err(format!("candidate_record 읽기 실패 — {error}"))),
     }
-}
-
-/// `ui.runtime_no_trade.v1` (P-05).
-#[allow(clippy::too_many_arguments)]
-pub fn no_trade(
-    config: &RuntimeConfig,
-    names: &NameIndex,
-    market: Option<&str>,
-    reason: Option<&str>,
-    date: Option<&str>,
-    offset: Option<&str>,
-    limit: Option<&str>,
-    now_us: i64,
-) -> Answer {
-    let market = check_market(market)?;
-    let (offset, limit) = page(offset, limit)?;
-    if let Some(reason) = reason
-        && !NO_TRADE_REASONS.contains(&reason)
-    {
-        return Err(Refused::Invalid(
-            "INVALID_REASON",
-            format!("reason {reason} 은 계약 어휘가 아님"),
-        ));
-    }
-    let date = match date {
-        None => None,
-        Some(text) => Some(
-            chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d")
-                .map_err(|_| Refused::Invalid("INVALID_DATE", "date 는 YYYY-MM-DD".into()))?
-                .format("%Y-%m-%d")
-                .to_string(),
-        ),
-    };
-    let opened = open_all(config);
-    let now_ns = now_us.saturating_mul(NANOS_PER_MICRO);
-    let mut records = Vec::new();
-    let mut defects = Vec::new();
-    for (_, runtime, _) in &opened.deployments {
-        if let Some(conn) = runtime {
-            let window = now_ns.saturating_sub(read::NO_TRADE_WINDOW_NS);
-            for record in read::no_trades_between(conn, window, i64::MAX, &mut defects)
-                .map_err(sql_refused)?
-            {
-                if opened.instruments.market(&record.instrument_id) == Some(market) {
-                    records.push(record);
-                }
-            }
-        }
-    }
-    let chosen = date.clone().or_else(|| {
-        records
-            .iter()
-            .filter_map(|r| local_date(market, r.decided_at_ns))
-            .max()
-    });
-    let mut rows: Vec<&NoTrade> = records
-        .iter()
-        .filter(|r| chosen.is_some() && local_date(market, r.decided_at_ns) == chosen)
-        .filter(|r| reason.is_none_or(|reason| r.reasons.iter().any(|x| x == reason)))
-        .collect();
-    rows.sort_by(|a, b| {
-        b.decided_at_ns
-            .cmp(&a.decided_at_ns)
-            .then_with(|| a.candidate_id.cmp(&b.candidate_id))
-    });
-    let total = rows.len();
-    let page: Vec<Value> = rows
-        .iter()
-        .skip(offset)
-        .take(limit)
-        .map(|r| no_trade_row(r, &opened.instruments, names))
-        .collect();
-    let blank = if !opened.instruments.configured() {
-        Some("배포 설정(--shadow-config)이 없어 후보의 시장을 정할 수 없음".to_string())
-    } else if let Some(reason) = not_ready(&opened.files) {
-        // A runtime that did not open (wrong generation, missing) read no
-        // records: its reason, never "no records".
-        Some(reason)
-    } else if chosen.is_none() {
-        Some("최근 23일 미진입 기록 없음".to_string())
-    } else {
-        None
-    };
-    Ok((
-        json!({
-            "market": market, "reason": reason, "date": chosen, "offset": offset, "limit": limit,
-            "reason_blank_reason": reason.is_none().then(|| {
-                blank::not_applicable("사유 필터 없음 — 모든 미진입 사유를 보임")
-            }),
-            "total_count": total, "rows": page,
-            "row_defects": defects.iter().map(|d| json!({"table": d.table, "key": d.key, "reason": d.reason})).collect::<Vec<_>>(),
-            "blank_reason": blank,
-        }),
-        opened.files,
-    ))
 }
 
 #[cfg(test)]

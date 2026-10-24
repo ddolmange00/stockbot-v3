@@ -32,7 +32,7 @@ use stock_domain::market::MarketId;
 
 use super::display::HEARTBEAT_STALE_AFTER_NS;
 use super::read::{self, InstrumentMap};
-use super::review::{Home, home};
+use super::portfolio::{Home, home};
 use super::{
     Answer, NANOS_PER_MICRO, Refused, at_ns, at_text, check_market, local_date, named, open_all,
     sql_refused,
@@ -440,7 +440,7 @@ pub fn holding_events(
     }
     data.insert(
         "row_defects".into(),
-        super::review::defects_json(&found.defects),
+        super::portfolio::defects_json(&found.defects),
     );
     Ok((Value::Object(data), files))
 }
