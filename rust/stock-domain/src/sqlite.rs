@@ -68,6 +68,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 
 use crate::error::DomainError;
 
+pub mod day_records;
 pub mod ipc;
 pub mod migrate;
 pub mod registry;
@@ -261,6 +262,13 @@ pub const LOT_ACTIONS_DDL: &str = include_str!("../migrations/runtime_lot_action
 pub const CANDIDATE_SUPERSESSION_DDL: &str =
     include_str!("../migrations/candidate_supersession.sql");
 
+/// The day's records (`migrations/day_records.sql`, generation 29, FIX-1025 B6): the A/B
+/// candidates of a session with score, weights, indicators and scenario (`candidate_day`), the
+/// C/D names (`candidate_day_names`), why a lot moved (`lot_note`, append-only) and the broker's
+/// account at the close (`account_day`) — written by [`day_records`]. Not part of
+/// [`RUNTIME_DDL`] until generation 29 is the one the release opens.
+pub const DAY_RECORDS_DDL: &str = include_str!("../migrations/day_records.sql");
+
 /// DDL for `runtime.sqlite`: mutable runtime state followed by [`REGISTRY_DDL`].
 pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/runtime.sql"),
@@ -289,6 +297,35 @@ pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/candidate_scenario_history.sql"),
     include_str!("../migrations/judge_view.sql"),
     include_str!("../migrations/runner_candidate_lists.sql"),
+);
+
+/// DDL for `runtime.sqlite` generation 29, **staged** (`plan/FIX-1025.md` B7): [`RUNTIME_DDL`]
+/// without the retired tables (`migrate::RUNTIME_DROP_28_TO_29`) and with the day's records
+/// ([`DAY_RECORDS_DDL`]). The files that keep some of their objects are staged under
+/// `migrations/next/` — each a cut of its live file at statement boundaries, every kept
+/// statement byte-identical — and replace their live files when generation 29 is the one the
+/// release opens; until then nothing opens a file with this DDL.
+pub const RUNTIME_DDL_29: &str = concat!(
+    include_str!("../migrations/runtime.sql"),
+    include_str!("../migrations/registry.sql"),
+    include_str!("../migrations/ipc_runtime.sql"),
+    include_str!("../migrations/execution_chain.sql"),
+    include_str!("../migrations/runtime_execution.sql"),
+    include_str!("../migrations/runtime_control.sql"),
+    include_str!("../migrations/next/observability.sql"),
+    include_str!("../migrations/next/lifecycle.sql"),
+    include_str!("../migrations/ipc_retention.sql"),
+    include_str!("../migrations/receipt_retention.sql"),
+    include_str!("../migrations/runner_facts.sql"),
+    include_str!("../migrations/candidate_supersession.sql"),
+    include_str!("../migrations/manage_hold_record.sql"),
+    include_str!("../migrations/runtime_nav_point.sql"),
+    include_str!("../migrations/runtime_lot_actions.sql"),
+    include_str!("../migrations/runner_structure_confluence.sql"),
+    include_str!("../migrations/kill_scopes.sql"),
+    include_str!("../migrations/next/candidate_scenario_rule.sql"),
+    include_str!("../migrations/judge_view.sql"),
+    include_str!("../migrations/day_records.sql"),
 );
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
 ///
@@ -444,6 +481,17 @@ pub const EXECUTION_DDL: &str = concat!(
     include_str!("../migrations/ipc.sql"),
     include_str!("../migrations/execution_chain.sql"),
     include_str!("../migrations/execd_execution.sql"),
+    include_str!("../migrations/ipc_retention.sql"),
+    include_str!("../migrations/receipt_retention.sql"),
+);
+
+/// DDL for `execution.sqlite` generation 10, **staged** as [`RUNTIME_DDL_29`] is: without
+/// `execution_shadow_results` (`migrate::EXECUTION_DROP_9_TO_10`).
+pub const EXECUTION_DDL_10: &str = concat!(
+    include_str!("../migrations/execution.sql"),
+    include_str!("../migrations/ipc.sql"),
+    include_str!("../migrations/execution_chain.sql"),
+    include_str!("../migrations/next/execd_execution.sql"),
     include_str!("../migrations/ipc_retention.sql"),
     include_str!("../migrations/receipt_retention.sql"),
 );

@@ -1582,22 +1582,6 @@ fn deploy_s04(state: &Path) {
     .expect("S04 activates");
 }
 
-/// The inputs journaled from each source, by source name.
-fn journaled(state: &Path) -> BTreeMap<String, i64> {
-    let db = Connection::open(state.join("runtime.sqlite")).expect("runtime.sqlite");
-    let mut stmt = db
-        .prepare(
-            "SELECT json_extract(input.value, '$.source'), count(*) \
-             FROM runner_journal, json_each(runner_journal.recorded_json, '$.inputs') AS input \
-             GROUP BY 1",
-        )
-        .expect("query");
-    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-        .expect("rows")
-        .collect::<Result<_, _>>()
-        .expect("journal")
-}
-
 /// The runtime side exactly as `stock-runtime --shadow-config` builds it —
 /// the config's accounts opened, `Runner::boot` over its `RunnerConfig` (the
 /// lake feed, the daily feed, the lake daily backfill, the weekly roll-up and
@@ -1682,17 +1666,6 @@ fn the_runtime_built_from_the_config_runs_a_session() {
         ],
         "the month's daily bars, the prints as they became due, the session close"
     );
-    let journal = journaled(&state.0);
-    assert_eq!(
-        journal.get("daily:KR").copied(),
-        Some(i64::try_from(september().len()).expect("count"))
-    );
-    assert_eq!(journal.get(&format!("lake:{PARTITION}")).copied(), Some(5));
-    assert_eq!(
-        journal.get("calendar").copied(),
-        Some(1),
-        "one session close"
-    );
 
     let (_, seal) = ticks.last().expect("the seal tick");
     let [sealed] = seal.sealed.as_slice() else {
@@ -1762,7 +1735,6 @@ fn the_runtime_built_from_the_config_runs_a_session() {
                 serde_json::from_str::<Value>(&line).expect("a JSON line")
             }),
         })).collect::<Vec<_>>(),
-        "journaled_inputs": journal,
         "trial_spec": spec,
     });
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shadow_config");
@@ -1777,7 +1749,7 @@ fn the_runtime_built_from_the_config_runs_a_session() {
 /// The same day built from a config whose runner follows the day on a tail
 /// (`{"kind": "TAIL", …}`) rather than replaying the dated partition: the
 /// runtime reads the day's bucket partitions as the collector left them, its
-/// five prints reach the journal once each under `tail:KR`, each tick taking
+/// five prints are read once each under `tail:KR`, each tick taking
 /// the ones that became due, and the run's trial pins the partition read.
 #[test]
 fn a_tail_config_follows_the_day_the_collector_committed() {
@@ -1849,9 +1821,6 @@ fn a_tail_config_follows_the_day_the_collector_committed() {
         ],
         "the prints as they became due, as the replay of the partition gives them"
     );
-    let journal = journaled(&state.0);
-    assert_eq!(journal.get("tail:KR").copied(), Some(5));
-    assert_eq!(journal.get(&format!("lake:{PARTITION}")), None);
 
     let seal = seal.expect("the seal tick");
     assert_eq!(seal.trials.len(), 1);
@@ -2275,18 +2244,6 @@ fn the_runtime_runs_kr_and_us_on_their_own_session_clocks() {
         "the US account's run waits for New York's open"
     );
     assert_eq!(runs[3].2, Some(us_run), "and opens at it");
-    let journal = journaled(&state.0);
-    assert_eq!(
-        (
-            journal.get("daily:KR").copied(),
-            journal.get("daily:US").copied()
-        ),
-        (
-            Some(i64::try_from(september().len()).expect("count")),
-            Some(i64::try_from(us_september().len()).expect("count")),
-        ),
-        "each market's daily bars under its own source"
-    );
     assert!(!runtime.snapshot().fenced);
 }
 
@@ -2717,7 +2674,7 @@ fn a_paper_venue_that_cannot_open_is_disabled_and_shadow_opens() {
         );
         let dir = Temp::new();
         let mut file = PaperStatusFile::new(&dir.0, true);
-        assert_eq!(file.step(&status, false, now), None, "due at boot, written");
+        assert_eq!(file.step(&status, now), None, "due at boot, written");
         let written: Value =
             serde_json::from_slice(&std::fs::read(dir.0.join(PAPER_STATUS_FILE)).expect("file"))
                 .expect("json");
@@ -2737,6 +2694,92 @@ fn a_paper_venue_that_cannot_open_is_disabled_and_shadow_opens() {
                 .paper_status(now)
                 .iter()
                 .all(|status| status.reason_code == Some(code))
+        );
+    }
+}
+
+/// FIX-1025 B1(a): a broker read that restates the same account — new instants,
+/// holdings priced anew — rewrites the status file and writes no
+/// `PAPER_VENUE_STATUS` line; a change of what the status says (readiness, a
+/// reason, the cash, the shares held) writes one.
+#[test]
+fn a_paper_status_line_is_written_on_a_change_and_the_file_at_every_read() {
+    let cash = |at: i64, orderable: i64, price: &str, qty: u64| {
+        let mut observation = stock_host::execution::BrokerCashObservation {
+            account_id: PAPER_ACCOUNT.to_string(),
+            market: MarketId::Kr,
+            venue: "KIS_PAPER".to_string(),
+            orderable_cash: Some(money(orderable)),
+            deposit: Some(money(orderable)),
+            as_of_ns: Some(at),
+            observed_at_ns: at,
+            valid_until_ns: at + 60_000_000_000,
+            source_tr: "VTTC8908R".to_string(),
+            quality: stock_domain::quality::Quality::Healthy,
+            reason: None,
+            balance: None,
+        };
+        observation.balance = Some(
+            serde_json::from_value(json!({
+                "source_tr": "VTTC8434R", "as_of_ns": at, "held_instruments": 1,
+                "holdings": [{"symbol": "005930", "qty": qty, "avg_price": "70000",
+                              "price": price, "eval_amount": price, "pnl": price}],
+            }))
+            .expect("balance facts"),
+        );
+        observation
+    };
+    let status = |at: i64, ready: bool, orderable: i64, price: &str, qty: u64| {
+        let mut status = stock_host::execution::kis_venue::PaperVenueStatus::disabled(
+            PAPER_ACCOUNT,
+            PAPER_ENV_MISSING,
+            "env",
+        );
+        status.new_risk_ready = ready;
+        status.broker_cash = Some(cash(at, orderable, price, qty));
+        vec![status]
+    };
+    let (t0, t1, t2) = (day(9, 0, 0), day(9, 0, 5), day(9, 0, 10));
+    let dir = Temp::new();
+    let path = dir.0.join(PAPER_STATUS_FILE);
+    let mut log = PaperVenueLog::new();
+    let mut file = PaperStatusFile::new(&dir.0, true);
+    let produced = |path: &Path| -> i64 {
+        let written: Value =
+            serde_json::from_slice(&std::fs::read(path).expect("file")).expect("json");
+        written["produced_at_ns"].as_i64().expect("produced_at_ns")
+    };
+
+    let first = status(t0, true, 1_000_000, "71000", 10);
+    assert_eq!(
+        log.step(&first, time(t0)).expect("lines").len(),
+        1,
+        "first status: a line"
+    );
+    assert_eq!(file.step(&first, time(t0)), None);
+    assert_eq!(produced(&path), t0);
+    assert_eq!(file.step(&first, time(t0 + 50_000_000)), None);
+    assert_eq!(produced(&path), t0, "the same status: not written again");
+
+    // The next read: new instants, the holding priced anew.
+    let read = status(t1, true, 1_000_000, "71500", 10);
+    assert!(
+        log.step(&read, time(t1)).expect("lines").is_empty(),
+        "no line for a read"
+    );
+    assert_eq!(file.step(&read, time(t1)), None);
+    assert_eq!(produced(&path), t1, "the file is rewritten at every read");
+
+    // What the status says changes: each is a line.
+    for changed in [
+        status(t2, false, 1_000_000, "71500", 10),
+        status(t2, true, 900_000, "71500", 10),
+        status(t2, true, 900_000, "71500", 11),
+    ] {
+        assert_eq!(
+            log.step(&changed, time(t2)).expect("lines").len(),
+            1,
+            "{changed:?}"
         );
     }
 }

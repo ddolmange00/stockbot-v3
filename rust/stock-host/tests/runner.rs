@@ -1963,320 +1963,6 @@ fn a_restart_after_an_after_open_recollect_measures_the_session_as_the_run_did()
     assert_eq!(remeasured.codes, measured.codes);
 }
 
-#[test]
-fn the_counterfactual_arms_change_no_decision() {
-    let lake = lake_with_later_sessions();
-    let run = |arms: bool| {
-        let mut rig = Rig::new(&lake.0);
-        rig.display = Some(DisplayPublisher::new(4_242).with_counterfactual_arms(arms));
-        let mut reports = session(&mut rig, Restarts::None);
-        let later = |rig: &mut Rig, at: i64| {
-            rig.tick_with(at, BUDGET)
-                .unwrap_or_else(|error| panic!("the tick at {at} failed: {error:?}"))
-        };
-        reports.push((
-            "next-day",
-            later(&mut rig, kst(date("2026-09-23"), 16, 10, 0)),
-        ));
-        reports.push((
-            "day-after",
-            later(&mut rig, kst(date("2026-09-24"), 16, 10, 0)),
-        ));
-        for (name, report) in &reports {
-            assert!(report.refused.is_none(), "{name} was refused");
-        }
-        let arms_rows = rig.count("SELECT count(*) FROM counterfactual_arm");
-        let state = (
-            decision_state(&rig, "runtime.sqlite"),
-            decision_state(&rig, "execution.sqlite"),
-        );
-        let pass = {
-            let runtime = rig.runtime.as_ref().expect("runtime");
-            let runner = rig.runner.as_ref().expect("runner");
-            runner
-                .counterfactual_arms(runtime, kst(date("2026-09-24"), 16, 11, 0))
-                .expect("the arms pass reads")
-        };
-        (state, arms_rows, pass)
-    };
-    let (with_arms, written_on, after_on) = run(true);
-    let (without_arms, written_off, after_off) = run(false);
-    assert_eq!(written_off, 0, "off writes no arm");
-    assert_eq!(
-        written_on, 3,
-        "on, the candidate's three arms are written: {after_off:?}"
-    );
-    assert!(
-        after_on.rows.is_empty() && after_on.candidates == 0,
-        "a written arm is not labelled again: {after_on:?}"
-    );
-    assert_eq!(
-        after_off.rows.len(),
-        3,
-        "off, the same pass would label the same three arms"
-    );
-    assert!(
-        with_arms
-            .0
-            .iter()
-            .any(|row| row.starts_with("candidate_record:")),
-        "the dump holds the decision tables"
-    );
-    assert_eq!(
-        with_arms.0.len(),
-        without_arms.0.len(),
-        "runtime.sqlite rows ({written_on} arm rows written with the arms on)"
-    );
-    for (on, off) in with_arms.0.iter().zip(&without_arms.0) {
-        assert_eq!(on, off, "runtime.sqlite differs");
-    }
-    assert_eq!(with_arms.1, without_arms.1, "execution.sqlite differs");
-}
-
-/// The §19 scan setup facts of `instrument` judged on 2026-09-21 (the
-/// screen's as-of session of the fixture day), published that evening: one
-/// candidate-shaped `A1_52W_HIGH` T2 — and beside them its §3-2a
-/// selection-quality run of the same session: rule ⓐ 1, rule ⓑ `MISSING`.
-fn scan_setup_facts(lake: &Path, instrument: &str) {
-    use stock_analysis::feature_commit::{OwnedFeature, commit_features, month_of};
-    let ids = kr_status::list_tickers(
-        lake,
-        &[INSTRUMENT, OTHER],
-        kst(date("2026-09-01"), 0, 0, 0) - 400 * DAY,
-    );
-    let id = ids[instrument].as_str();
-    let at = kst(date("2026-09-21"), 21, 30, 0);
-    let qty = |feature: &str, value: i64| {
-        OwnedFeature::qty(
-            id,
-            at,
-            format!("scan_setup__{feature}"),
-            value,
-            at,
-            "HEALTHY",
-        )
-    };
-    let rows = vec![
-        qty("as_of", 20_260_921),
-        qty("scanned", 1),
-        qty("a1_52w_high_t2__bucket", 1),
-        qty("a1_52w_high_t2__proximity_ok", 1),
-        qty("a1_52w_high_t2__observe_only", 0),
-    ];
-    let features = lake.join("features");
-    std::fs::create_dir_all(&features).expect("features lake");
-    commit_features(
-        &features,
-        rows,
-        |row| {
-            Ok(stock_domain::lake::instrument_features_segment(
-                MarketId::Kr,
-                "scan_setup",
-                &month_of(row.ts_ns)?,
-            ))
-        },
-        "fixture",
-        &["fixture".to_string()],
-        false,
-    )
-    .expect("scan_setup rows");
-    let select = vec![
-        OwnedFeature::qty(
-            id,
-            at,
-            "scrin_select__session".into(),
-            20_260_921,
-            at,
-            "HEALTHY",
-        ),
-        OwnedFeature::qty(
-            id,
-            at,
-            "scrin_select__rule_a_trend_cash".into(),
-            1,
-            at,
-            "HEALTHY",
-        ),
-        OwnedFeature::missing(id, at, "scrin_select__rule_b_high_value".into(), "QTY", at),
-    ];
-    commit_features(
-        &features,
-        select,
-        |row| {
-            Ok(stock_domain::lake::instrument_features_segment(
-                MarketId::Kr,
-                "scrin_select",
-                &month_of(row.ts_ns)?,
-            ))
-        },
-        "fixture",
-        &["fixture".to_string()],
-        false,
-    )
-    .expect("scrin_select rows");
-}
-
-/// The candidate tag pass (`composition/candidate_tags.rs`, generation 15) is
-/// observation only: the same session with the pass on and off leaves the
-/// decision tables of both state files identical, while on, the discovered
-/// candidate gets its one row — tagged on the session it was discovered on,
-/// screened at or after its discovery — and a later pass writes nothing more.
-/// The §19 scan setup facts (weight 0) reach that row and nothing else: the
-/// same session with a candidate-shaped setup published for the instrument
-/// leaves the decision tables identical too, and only its tag row differs.
-#[test]
-fn the_candidate_tags_change_no_decision() {
-    // One lake for every run (its path is in the sources' provenance): the
-    // setup facts are published into it before the last.
-    let lake = lake_with_later_sessions();
-    let run = |lake: &Temp, tags: bool| {
-        let mut rig = Rig::new(&lake.0);
-        rig.display = Some(DisplayPublisher::new(4_242).with_candidate_tags(tags));
-        let reports = session(&mut rig, Restarts::None);
-        for (name, report) in &reports {
-            assert!(report.refused.is_none(), "{name} was refused");
-        }
-        let rows = rig.strings("SELECT tags_json FROM candidate_tag ORDER BY candidate_id");
-        let candidates = rig.count("SELECT count(*) FROM candidate_record");
-        let state = (
-            decision_state(&rig, "runtime.sqlite"),
-            decision_state(&rig, "execution.sqlite"),
-        );
-        let again = {
-            let runtime = rig.runtime.as_ref().expect("runtime");
-            let runner = rig.runner.as_mut().expect("runner");
-            runner
-                .candidate_tags(runtime, day(15, 41, 0))
-                .expect("the tag pass reads")
-        };
-        (state, rows, candidates, again)
-    };
-    let (with_tags, rows_on, candidates, again_on) = run(&lake, true);
-    let (without_tags, rows_off, _, again_off) = run(&lake, false);
-    scan_setup_facts(&lake.0, INSTRUMENT);
-    let (with_facts, rows_facts, candidates_facts, _) = run(&lake, true);
-    assert!(rows_off.is_empty(), "off writes no tag row");
-    assert_eq!(
-        rows_on.len() as i64,
-        candidates,
-        "on, every discovered candidate gets one row"
-    );
-    assert!(
-        again_on.rows.is_empty(),
-        "a recorded candidate is not recorded again: {again_on:?}"
-    );
-    assert_eq!(
-        again_off.rows.len() as i64,
-        candidates,
-        "off, the same pass would record the same candidates"
-    );
-    for text in &rows_on {
-        let doc: stock_strategy::candidate_tags::CandidateTagsDoc =
-            serde_json::from_str(text).expect("a candidate_tags.v1 document");
-        assert_eq!(doc.schema, "candidate_tags.v1");
-        assert!(doc.screened_at_ns >= doc.decided_at_ns, "{doc:?}");
-        assert_eq!(
-            doc.status,
-            stock_strategy::candidate_tags::TagStatus::Tagged,
-            "discovered and screened on one session: {doc:?}"
-        );
-        assert!(doc.as_of_bar_ns.is_some());
-        assert!(
-            doc.tags.iter().all(|t| t.family != "unregistered"),
-            "only producer tags: {doc:?}"
-        );
-        assert!(
-            doc.tags.iter().chain(&doc.undecided).count() > 0,
-            "the screen decided or left undecided something: {doc:?}"
-        );
-    }
-    assert_eq!(with_tags.0, without_tags.0, "runtime.sqlite differs");
-    assert_eq!(with_tags.1, without_tags.1, "execution.sqlite differs");
-
-    // The setup facts: the same decisions, the same candidates; the row of
-    // the instrument with facts records them, a row without facts leaves every
-    // setup tag undecided.
-    assert_eq!(
-        with_facts.0, without_tags.0,
-        "runtime.sqlite differs (setups)"
-    );
-    assert_eq!(
-        with_facts.1, without_tags.1,
-        "execution.sqlite differs (setups)"
-    );
-    assert_eq!(candidates_facts, candidates);
-    let docs = |rows: &[String]| -> Vec<stock_strategy::candidate_tags::CandidateTagsDoc> {
-        rows.iter()
-            .map(|text| serde_json::from_str(text).expect("a candidate_tags.v1 document"))
-            .collect()
-    };
-    let has = |doc: &stock_strategy::candidate_tags::CandidateTagsDoc, tag: &str, present: bool| {
-        let list = if present { &doc.tags } else { &doc.undecided };
-        list.iter().any(|t| t.tag == tag)
-    };
-    let mut recorded = 0;
-    for doc in docs(&rows_facts) {
-        assert_eq!(doc.rule, "candidate-tags.2026-10-18.1");
-        if doc.instrument_id == INSTRUMENT {
-            assert!(has(&doc, "SCAN_SETUP_SCANNED", true), "{doc:?}");
-            assert!(has(&doc, "SETUP_A1_52W_HIGH_T2", true), "{doc:?}");
-            assert!(has(&doc, "SETUP_A1_52W_HIGH_T2_SHAPED", true), "{doc:?}");
-            assert!(
-                doc.undecided
-                    .iter()
-                    .all(|t| !t.family.starts_with("scan_setup")),
-                "{doc:?}"
-            );
-            // §3-2a: judged, rule ⓐ present, rule ⓑ MISSING = undecided (not absent),
-            // all in their own family.
-            assert!(has(&doc, "SELECT_QUALITY_JUDGED", true), "{doc:?}");
-            assert!(has(&doc, "SELECT_QUALITY_TREND_CASH", true), "{doc:?}");
-            assert!(has(&doc, "SELECT_QUALITY_HIGH_VALUE", false), "{doc:?}");
-            assert!(!has(&doc, "SELECT_QUALITY_HIGH_VALUE", true), "{doc:?}");
-            assert!(
-                doc.tags
-                    .iter()
-                    .chain(&doc.undecided)
-                    .filter(|t| t.tag.starts_with("SELECT_QUALITY_"))
-                    .all(|t| t.family == "select_quality"),
-                "{doc:?}"
-            );
-            // SB-16: the fixture's selection run predates the D3 filter fields — the family is
-            // undecided (never clear), in its own family.
-            assert!(has(&doc, "D3_FILTER_JUDGED", false), "{doc:?}");
-            assert!(has(&doc, "D3_FILTER_HIT", false), "{doc:?}");
-            assert!(!has(&doc, "D3_FILTER_HIT", true), "{doc:?}");
-            recorded += 1;
-        } else {
-            assert!(has(&doc, "SCAN_SETUP_SCANNED", false), "{doc:?}");
-            assert!(has(&doc, "SELECT_QUALITY_JUDGED", false), "{doc:?}");
-            assert!(has(&doc, "SELECT_QUALITY_TREND_CASH", false), "{doc:?}");
-        }
-    }
-    assert!(recorded > 0, "a candidate of {INSTRUMENT} was tagged");
-    for doc in docs(&rows_on) {
-        assert!(has(&doc, "SCAN_SETUP_SCANNED", false), "{doc:?}");
-        assert!(has(&doc, "SETUP_A1_52W_HIGH_T2_SHAPED", false), "{doc:?}");
-        // No selection run: every selection tag undecided, none present.
-        assert!(has(&doc, "SELECT_QUALITY_JUDGED", false), "{doc:?}");
-        assert!(has(&doc, "SELECT_QUALITY_TREND_CASH", false), "{doc:?}");
-        assert!(!has(&doc, "SELECT_QUALITY_TREND_CASH", true), "{doc:?}");
-    }
-    // Apart from the setup and selection tags, the rows are the same.
-    let strip = |mut doc: stock_strategy::candidate_tags::CandidateTagsDoc| {
-        let observed = |family: &str| {
-            family.starts_with("scan_setup") || family == "select_quality" || family == "d3_filter"
-        };
-        doc.tags.retain(|t| !observed(&t.family));
-        doc.undecided.retain(|t| !observed(&t.family));
-        doc
-    };
-    assert_eq!(
-        docs(&rows_facts).into_iter().map(strip).collect::<Vec<_>>(),
-        docs(&rows_on).into_iter().map(strip).collect::<Vec<_>>()
-    );
-}
-
 /// The runner's display facts (`composition/runner_facts.rs`, generation 17)
 /// are observation only: the same session with the pass on and off leaves the
 /// decision tables of both state files identical, while on, the market's
@@ -2858,10 +2544,8 @@ fn lapsed_or_missing_broker_truth_holds_the_trigger_then_refuses_it_and_says_whi
 /// answer arrives and enters, and no refusal row is left behind.
 #[test]
 fn a_trigger_held_for_truth_enters_once_a_fresh_answer_arrives() {
-    let (_lake, mut rig, trigger, _) = trigger_on_truth(
-        Some((day(9, 9, 0), RECONCILE_VALIDITY_NS)),
-        "TRUTH_LAPSED",
-    );
+    let (_lake, mut rig, trigger, _) =
+        trigger_on_truth(Some((day(9, 9, 0), RECONCILE_VALIDITY_NS)), "TRUTH_LAPSED");
     assert_eq!((trigger.entries, trigger.truth_holds), (0, 1));
     answer_truth(&mut rig, day(9, 15, 2), RECONCILE_VALIDITY_NS);
     let next = rig
@@ -3279,28 +2963,27 @@ fn a_ready_candidate_states_its_distance_to_its_entry_whatever_its_starter() {
     // An ATR of 2 % of E: 1 % below E is half an ATR, 3 % below one and a half.
     #[allow(clippy::cast_precision_loss)]
     let atr = entry.raw() as f64 / 50.0;
-    let build_with = |starter: Option<u32>,
-                      close: &dyn Fn(Timeframe) -> Option<Price>|
-     -> Vec<HotDemandEntry> {
-        let hints = |record: &stock_strategy::lifecycle::CandidateRecord| CandidateHints {
-            starter,
-            atr: Some(atr),
-            ..runner.demand_hints(record)
+    let build_with =
+        |starter: Option<u32>, close: &dyn Fn(Timeframe) -> Option<Price>| -> Vec<HotDemandEntry> {
+            let hints = |record: &stock_strategy::lifecycle::CandidateRecord| CandidateHints {
+                starter,
+                atr: Some(atr),
+                ..runner.demand_hints(record)
+            };
+            let (entries, unplaced) = demand_with(
+                runner.scan(),
+                runner.manage(),
+                &|instrument| runner.instrument_market(instrument),
+                &|_, timeframe| close(timeframe),
+                &hints,
+                day(9, 2, 0),
+                &mut BTreeMap::new(),
+                &[],
+            );
+            assert!(unplaced.is_empty(), "{unplaced:?}");
+            assert_eq!(entries.len(), 1, "{entries:?}");
+            entries
         };
-        let (entries, unplaced) = demand_with(
-            runner.scan(),
-            runner.manage(),
-            &|instrument| runner.instrument_market(instrument),
-            &|_, timeframe| close(timeframe),
-            &hints,
-            day(9, 2, 0),
-            &mut BTreeMap::new(),
-            &[],
-        );
-        assert!(unplaced.is_empty(), "{unplaced:?}");
-        assert_eq!(entries.len(), 1, "{entries:?}");
-        entries
-    };
     let build = |starter: Option<u32>, close: Option<Price>| build_with(starter, &|_| close);
 
     let near = build(Some(300), at(-1));
@@ -3325,14 +3008,22 @@ fn a_ready_candidate_states_its_distance_to_its_entry_whatever_its_starter() {
     assert!(!far[0].socket(), "one and a half ATR: REST only");
 
     // Before the open: only the last daily close is known; the distance is stated from it.
-    let pre_open = build_with(None, &|timeframe| at(-1).filter(|_| timeframe == Timeframe::D1));
+    let pre_open = build_with(None, &|timeframe| {
+        at(-1).filter(|_| timeframe == Timeframe::D1)
+    });
     assert_eq!(pre_open[0].distance_atr_milli, expected);
-    assert!(pre_open[0].socket(), "the resting limit's name is on the socket at the open");
+    assert!(
+        pre_open[0].socket(),
+        "the resting limit's name is on the socket at the open"
+    );
 
     let blind = build(None, None);
     assert_eq!(blind[0].distance_atr_milli, None);
     assert_eq!(blind[0].proximity_cause.as_deref(), Some("NO_CLOSE"));
-    assert!(!blind[0].socket(), "an unknown distance is not within reach");
+    assert!(
+        !blind[0].socket(),
+        "an unknown distance is not within reach"
+    );
     assert_eq!(
         far[0].requested_at_ns, near[0].requested_at_ns,
         "raised when it began waiting, whatever its distance"
@@ -3424,8 +3115,7 @@ fn morning_to_trigger(rig: &mut Rig) -> Vec<(&'static str, TickReport)> {
 /// The host refuses a whole tick when the outbox cannot take its frames: the
 /// protective exit's tick writes nothing and fences nothing, the runner
 /// restores its state from the file, and the next tick runs exits first — the
-/// exit commits, carrying the refused tick's inputs, and no decision input is
-/// taken until the tick after.
+/// exit commits, and no decision input is taken until the tick after.
 #[test]
 fn a_refused_tick_restores_and_the_next_one_exits_first() {
     let lake = lake();
@@ -3446,7 +3136,6 @@ fn a_refused_tick_restores_and_the_next_one_exits_first() {
     }
     let rows = |rig: &Rig| {
         [
-            "SELECT count(*) FROM runner_journal",
             "SELECT count(*) FROM decision_tape_link",
             "SELECT sum(row_version) FROM position_state",
             "SELECT count(*) FROM execution_intents",
@@ -3470,14 +3159,10 @@ fn a_refused_tick_restores_and_the_next_one_exits_first() {
     );
     assert_eq!(exits.entries, 0);
     assert!(!rig.runner().exits_first());
-    let journal = rig.strings(
-        "SELECT json_extract(recorded_json,'$.record') FROM runner_journal \
-         ORDER BY journal_seq DESC LIMIT 3",
-    );
     assert_eq!(
-        journal,
-        ["CARRY", "STEP", "STEP"],
-        "the exit's commit carries the refused tick's inputs too"
+        rig.count("SELECT count(*) FROM runner_journal"),
+        0,
+        "no commit journals anything (FIX-1025 B3)"
     );
     let family_of = |rig: &mut Rig| {
         rig.runner()
@@ -3687,11 +3372,6 @@ fn the_run_is_sealed_when_its_session_is_over() {
         at += NS;
         closing = rig.tick(at);
     }
-    let closed = rig.count(
-        "SELECT count(*) FROM runner_journal, json_each(runner_journal.recorded_json, '$.inputs') \
-         WHERE json_extract(json_each.value, '$.input.kind') = 'SESSION_CLOSE'",
-    );
-    assert_eq!(closed, 1, "one session close, journaled like any input");
     let early = rig.tick(day(15, 39, 59));
     assert!(early.sealed.is_empty());
     assert_eq!(
@@ -3702,8 +3382,8 @@ fn the_run_is_sealed_when_its_session_is_over() {
     assert_eq!(late.sealed.len(), 1);
     assert_eq!(late.trials.len(), 1);
     assert_eq!(rig.runner().run_of(ACCOUNT), None);
-    let next = rig.tick(day(15, 41, 0));
-    assert!(next.receipt.is_some(), "the carry forgets the sealed run");
+    // No carry holds the sealed run (FIX-1025 B3): a tick with nothing to apply commits nothing.
+    rig.tick(day(15, 41, 0));
     assert_eq!(
         rig.runner().run_of(ACCOUNT),
         None,

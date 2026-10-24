@@ -10,20 +10,18 @@ mod common;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use common::TempRoot;
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::lake::{INTRADAY_DEFAULT_BUCKETS, bars_partition_bucketed};
 use stock_domain::market::MarketId;
-use stock_domain::sqlite::research;
-use stock_domain::sqlite::{self, WriterId};
 use stock_lake::layout;
 use stock_lake::reader::{Verify, read_generation, read_manifest_at};
 use stock_provider::quote::QuoteQualityKind;
-use stock_runtime::TrialSpec;
-use stock_runtime::lake_pins::{self, LakeGenerationRef};
 use stock_stream::lake_gc::{
-    self, GcMode, PartitionGc, PinAuthority, STREAM_DATASETS, STREAM_GC_GRACE_NS, StreamPartition,
+    self, GcMode, M1_RETENTION_SESSIONS, PartitionGc, PinAuthority, Retention, STREAM_DATASETS,
+    STREAM_GC_GRACE_NS, StreamPartition,
 };
 use stock_stream::pipeline::{BARS_DATASET, BarRow, CommitUnit, LakeWriter, SOURCE_ID};
 use stock_stream::quotes::{
@@ -36,7 +34,6 @@ const MINUTE: i64 = 60 * SECOND;
 const DAY_ONE: &str = "2026-09-21";
 const DAY_TWO: &str = "2026-09-22";
 const RAW: &str = "id-scheme:raw";
-const FIXTURE: &str = include_str!("../../stock-runtime/tests/fixtures/lake_pin_evidence.json");
 
 /// 09:30 KST of `date` plus `seconds`, as epoch nanoseconds.
 fn kst(date: &str, seconds: i64) -> i64 {
@@ -223,8 +220,8 @@ fn no_cancel() -> AtomicBool {
 
 /// (a) Many commits, then the session's passes: inside the grace the
 /// generation a reader resolved before the last commit is still there and
-/// reads whole; past it only `CURRENT` is left. The trial-pinned `bars`
-/// partition is not touched without a pin authority.
+/// reads whole; past it only `CURRENT` is left — of `bars` too: no pin is read
+/// (FIX-1025 B5), so no runtime database is needed for it.
 #[test]
 fn a_session_pass_keeps_current_and_what_a_reader_may_still_hold() {
     let root = TempRoot::new("lake-gc-session");
@@ -293,107 +290,14 @@ fn a_session_pass_keeps_current_and_what_a_reader_may_still_hold() {
     assert_eq!((current.generation, current.num_rows()), (12, 12));
     assert!(current.quarantined.is_empty());
 
-    // The bars partition is the pin authority's: without one it is left whole.
+    // The bars partition goes by the same grace, with no authority.
     let bars_outcome = result_of(&results, BARS_DATASET, &bars);
-    assert_eq!(bars_outcome.generations, 0);
-    assert!(
-        bars_outcome
-            .skipped
-            .as_deref()
-            .is_some_and(|reason| reason.starts_with("no pin authority")),
+    assert_eq!(
+        (bars_outcome.generations, bars_outcome.skipped.as_deref()),
+        (4, None),
         "{bars_outcome:?}"
     );
-    assert_eq!(
-        generations(root.path(), BARS_DATASET, &bars),
-        vec![1, 2, 3, 4, 5]
-    );
-}
-
-/// A scratch `runtime.sqlite` holding one registered trial that read
-/// `generation` of `bars/partition`. Removed on drop.
-struct Authority(PathBuf);
-
-impl Authority {
-    fn new(root: &Path, partition: &str, generation: u64) -> Authority {
-        let path = root.join("runtime.sqlite");
-        let mut writer = sqlite::open_with_wal(
-            &path,
-            WriterId::StockRuntime,
-            sqlite::RUNTIME_DDL,
-            sqlite::RUNTIME_SCHEMA_VERSION,
-            sqlite::durability_for(WriterId::StockRuntime),
-        )
-        .expect("runtime ddl applies");
-        let reference = LakeGenerationRef::new(BARS_DATASET, partition, generation)
-            .and_then(|r| r.generation_id())
-            .expect("lake address");
-        let mut body: serde_json::Value = serde_json::from_str(FIXTURE).expect("fixture");
-        body["trials"][0]["trial_id"] = serde_json::json!("golden-lake-gc");
-        body["trials"][0]["data_generations"] = serde_json::json!([reference]);
-        let spec: TrialSpec =
-            serde_json::from_value(body["trials"][0].clone()).expect("trial spec");
-        let row = lake_pins::trial_row(&spec, 1_700_000_000_000_000_000).expect("trial row");
-        writer
-            .write_transaction(|tx| research::record_trial(tx, &row))
-            .expect("trial registered");
-        writer.release_lease().expect("lease released");
-        Authority(path)
-    }
-}
-
-/// Trial pins hold `bars` generations through gc, plan and apply alike; a
-/// `bars` partition the authority has no entry for — no trial and no open run
-/// read it — is collected like an unpinned one (정민님 2026-10-23).
-#[test]
-fn trial_pins_hold_bars_generations_and_an_unread_partition_is_collected() {
-    let root = TempRoot::new("lake-gc-pins");
-    let lake = root.path().join("lake");
-    std::fs::create_dir_all(&lake).expect("lake dir");
-    let mut writer = LakeWriter::new(&lake, "golden-lake-gc-bars");
-    let pinned = commit_bars(&mut writer, "005930", Timeframe::S1, DAY_ONE, 5);
-    // Another instrument whose S1 partition is another bucket.
-    let other_instrument = ["000660", "035420", "051910", "068270", "105560", "207940"]
-        .into_iter()
-        .find(|id| bars_partition(id, Timeframe::S1, DAY_ONE) != pinned)
-        .expect("an instrument in another bucket");
-    let unknown = commit_bars(&mut writer, other_instrument, Timeframe::S1, DAY_ONE, 5);
-    let authority = Authority::new(root.path(), &pinned, 2);
-    let pins = PinAuthority::Runtime(authority.0.clone());
-    let now = committed_at(&lake, BARS_DATASET, &pinned, 5).max(committed_at(
-        &lake,
-        BARS_DATASET,
-        &unknown,
-        5,
-    )) + 3_600 * SECOND;
-    let partitions = lake_gc::session_partitions(&lake, MarketId::Kr, DAY_ONE).expect("partitions");
-
-    let before = tree(&lake);
-    let plan = lake_gc::run_pass(&lake, &partitions, now, &pins, GcMode::Plan, &no_cancel());
-    assert_eq!(tree(&lake), before, "a plan changes nothing");
-    let planned = result_of(&plan, BARS_DATASET, &pinned);
-    assert_eq!(
-        (planned.generations, planned.retained_pinned),
-        (3, 1),
-        "{planned:?}"
-    );
-    let unread = result_of(&plan, BARS_DATASET, &unknown);
-    assert_eq!(
-        (unread.generations, unread.retained_pinned, unread.skipped.as_deref()),
-        (4, 0, None),
-        "{unread:?}"
-    );
-
-    let applied = lake_gc::run_pass(&lake, &partitions, now, &pins, GcMode::Apply, &no_cancel());
-    let done = result_of(&applied, BARS_DATASET, &pinned);
-    assert_eq!(
-        (done.generations, done.bytes),
-        (planned.generations, planned.bytes)
-    );
-    assert_eq!(generations(&lake, BARS_DATASET, &pinned), vec![2, 5]);
-    let read =
-        read_generation(&lake, BARS_DATASET, &pinned, 2, Verify::Sha256).expect("pinned reads");
-    assert!(read.quarantined.is_empty());
-    assert_eq!(generations(&lake, BARS_DATASET, &unknown), vec![5]);
+    assert_eq!(generations(root.path(), BARS_DATASET, &bars), vec![5]);
 }
 
 /// (b) The sweep's dry run changes nothing and counts what an apply removes;
@@ -568,63 +472,200 @@ fn tombstones_go_a_day_later_and_the_earlier_dates_pass_touches_nothing_else() {
     );
 }
 
-fn stamp_generation(db: &Path, version: i64) {
-    rusqlite::Connection::open(db)
-        .expect("open")
-        .execute_batch(&format!("PRAGMA user_version = {version}"))
-        .expect("stamp");
+/// The dated directories below `dataset`'s KR `tf=` directory, sorted.
+fn dates_of(root: &Path, dataset: &str, tf: &str) -> Vec<String> {
+    let dir = root
+        .join(dataset)
+        .join("market=KR")
+        .join(format!("tf={tf}"));
+    let mut dates: Vec<String> = std::fs::read_dir(&dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
+                .filter_map(|name| name.strip_prefix("date=").map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    dates.sort();
+    dates
 }
 
-/// 2026-10-07: the runtime had not opened `runtime.sqlite` since a release
-/// raised its generation (10 on disk, 17 in the build), and the apply refused
-/// every trial-pinned partition as "runtime db unavailable" while the dry run
-/// read the pins. Both now take an unmigrated file whose evidence tables are
-/// this build's, honour its pins and leave its generation as it was; a
-/// generation newer than the build is refused by both, with the reason kept.
+/// FIX-1025 B11 (D3): at a session's pass the S1 datasets keep that session's
+/// date only and the collector's M1 datasets the newest
+/// [`M1_RETENTION_SESSIONS`] dates; a later date is never touched. The dry run
+/// counts exactly what the apply removes and removes nothing; the kept
+/// partitions read whole.
 #[test]
-fn an_unmigrated_runtime_db_is_an_authority_and_a_newer_one_is_not() {
-    let root = TempRoot::new("lake-gc-unmigrated");
-    let lake = root.path().join("lake");
-    std::fs::create_dir_all(&lake).expect("lake dir");
-    let mut writer = LakeWriter::new(&lake, "golden-lake-gc-bars");
-    let pinned = commit_bars(&mut writer, "005930", Timeframe::S1, DAY_ONE, 5);
-    let authority = Authority::new(root.path(), &pinned, 2);
-    let pins = PinAuthority::Runtime(authority.0.clone());
-    let now = committed_at(&lake, BARS_DATASET, &pinned, 5) + 3_600 * SECOND;
-    let partitions = lake_gc::session_partitions(&lake, MarketId::Kr, DAY_ONE).expect("list");
-
-    stamp_generation(&authority.0, sqlite::RUNTIME_SCHEMA_VERSION + 1);
-    for mode in [GcMode::Plan, GcMode::Apply] {
-        let results = lake_gc::run_pass(&lake, &partitions, now, &pins, mode, &no_cancel());
-        let totals = lake_gc::totals_by_dataset_market(&results);
-        let total = &totals[&(BARS_DATASET, "KR".to_string())];
-        assert_eq!(total.generations, 0, "{mode:?}");
-        let detail = total.skip_details.values().next().expect("a reason");
-        assert!(
-            detail.contains(&format!("{}", sqlite::RUNTIME_SCHEMA_VERSION + 1)),
-            "{mode:?}: {detail}"
+fn retention_keeps_the_session_for_s1_and_the_newest_sessions_for_m1() {
+    let root = TempRoot::new("lake-gc-retention");
+    let dates = [
+        "2026-09-10",
+        "2026-09-11",
+        "2026-09-14",
+        "2026-09-15",
+        "2026-09-16",
+        "2026-09-17",
+        "2026-09-18",
+    ];
+    let session = "2026-09-17";
+    let later = "2026-09-18";
+    let mut ext = LakeWriter::for_dataset(
+        root.path(),
+        "golden-lake-gc-ext",
+        TAPE_EXT_DATASET,
+        Timeframe::M1,
+    );
+    let mut quotes = BTreeMap::new();
+    let mut minutes = BTreeMap::new();
+    for date in dates {
+        quotes.insert(date, commit_quotes(root.path(), date, 2));
+        minutes.insert(
+            date,
+            commit_bars(&mut ext, "005930", Timeframe::M1, date, 2),
         );
     }
+
+    let before = tree(root.path());
+    let plan = lake_gc::retention_pass(
+        root.path(),
+        MarketId::Kr,
+        session,
+        GcMode::Plan,
+        &no_cancel(),
+    );
+    assert_eq!(tree(root.path()), before, "a plan removes nothing");
+    let planned = |dataset: &str| -> Vec<(String, u64)> {
+        plan.iter()
+            .filter(|drop| drop.dataset.name == dataset)
+            .map(|drop| (drop.date.clone(), drop.partitions))
+            .collect()
+    };
+    let earlier: Vec<(String, u64)> = dates
+        .iter()
+        .filter(|date| **date < session)
+        .map(|date| ((*date).to_string(), 1))
+        .collect();
     assert_eq!(
-        generations(&lake, BARS_DATASET, &pinned),
-        vec![1, 2, 3, 4, 5]
+        planned(QUOTES_DATASET),
+        earlier,
+        "quotes: every earlier date"
+    );
+    let up_to_session = dates.iter().filter(|date| **date <= session).count();
+    let dropped_m1: Vec<(String, u64)> = dates[..up_to_session - M1_RETENTION_SESSIONS]
+        .iter()
+        .map(|date| ((*date).to_string(), 1))
+        .collect();
+    assert_eq!(
+        planned(TAPE_EXT_DATASET),
+        dropped_m1,
+        "M1: past the newest five"
+    );
+    let planned_bytes: u64 = plan.iter().map(|drop| drop.bytes).sum();
+    assert!(planned_bytes > 0);
+
+    let applied = lake_gc::retention_pass(
+        root.path(),
+        MarketId::Kr,
+        session,
+        GcMode::Apply,
+        &no_cancel(),
+    );
+    assert!(
+        applied.iter().all(|drop| drop.skipped.is_none()),
+        "{applied:?}"
+    );
+    assert_eq!(
+        applied.iter().map(|drop| drop.bytes).sum::<u64>(),
+        planned_bytes,
+        "the apply removes what the plan counted"
+    );
+    assert_eq!(
+        dates_of(root.path(), QUOTES_DATASET, "S1"),
+        [session, later]
+    );
+    let kept_m1: Vec<&str> = dates[up_to_session - M1_RETENTION_SESSIONS..].to_vec();
+    assert_eq!(dates_of(root.path(), TAPE_EXT_DATASET, "M1"), kept_m1);
+    for date in [session, later] {
+        let read = stock_lake::reader::read_partition(
+            root.path(),
+            QUOTES_DATASET,
+            &quotes[date],
+            Verify::Sha256,
+        )
+        .expect("a kept partition reads");
+        assert_eq!(read.num_rows(), 2);
+    }
+    let read = stock_lake::reader::read_partition(
+        root.path(),
+        TAPE_EXT_DATASET,
+        &minutes[dates[up_to_session - M1_RETENTION_SESSIONS]],
+        Verify::Sha256,
+    )
+    .expect("the oldest kept minute partition reads");
+    assert_eq!(read.num_rows(), 2);
+
+    // The S1 class holds the opening call's estimates too (FIX-1025 D4).
+    assert_eq!(
+        lake_gc::stream_dataset("open_auction")
+            .map(|dataset| (dataset.timeframe, dataset.retention)),
+        Some(("S1", Retention::Session))
     );
 
-    stamp_generation(&authority.0, 10);
-    let plan = lake_gc::run_pass(&lake, &partitions, now, &pins, GcMode::Plan, &no_cancel());
-    let planned = result_of(&plan, BARS_DATASET, &pinned);
-    assert_eq!(
-        (planned.generations, planned.retained_pinned),
-        (3, 1),
-        "{planned:?}"
+    // A second pass at the same session has nothing left to remove.
+    let again = lake_gc::retention_pass(
+        root.path(),
+        MarketId::Kr,
+        session,
+        GcMode::Apply,
+        &no_cancel(),
     );
-    let applied = lake_gc::run_pass(&lake, &partitions, now, &pins, GcMode::Apply, &no_cancel());
-    let done = result_of(&applied, BARS_DATASET, &pinned);
-    assert_eq!(done.generations, 3, "{done:?}");
-    assert_eq!(generations(&lake, BARS_DATASET, &pinned), vec![2, 5]);
-    let version: i64 = rusqlite::Connection::open(&authority.0)
-        .expect("open")
-        .query_row("PRAGMA user_version", [], |row| row.get(0))
-        .expect("version");
-    assert_eq!(version, 10, "gc migrated nothing");
+    assert!(again.is_empty(), "{again:?}");
+}
+
+/// A partition whose lock is held is not removed: its date is skipped with
+/// the reason, the partition stays whole, and the next pass removes it once
+/// the lock is gone.
+#[test]
+fn retention_skips_a_locked_partition_and_takes_it_at_the_next_pass() {
+    let root = TempRoot::new("lake-gc-retention-locked");
+    let old = commit_quotes(root.path(), DAY_ONE, 2);
+    commit_quotes(root.path(), DAY_TWO, 1);
+    let dir = partition_dir(root.path(), QUOTES_DATASET, &old);
+    let held = stock_lake::PartitionLock::acquire(&dir, "golden-holder", Duration::from_secs(1))
+        .expect("the lock is free");
+    let skipped = lake_gc::retention_pass(
+        root.path(),
+        MarketId::Kr,
+        DAY_TWO,
+        GcMode::Apply,
+        &no_cancel(),
+    );
+    let [only] = skipped.as_slice() else {
+        panic!("one date: {skipped:?}")
+    };
+    assert_eq!((only.date.as_str(), only.partitions), (DAY_ONE, 0));
+    assert!(
+        only.skipped
+            .as_deref()
+            .is_some_and(|reason| reason.contains("partition locked")),
+        "{only:?}"
+    );
+    assert_eq!(generations(root.path(), QUOTES_DATASET, &old), vec![1, 2]);
+
+    held.release().expect("released");
+    let taken = lake_gc::retention_pass(
+        root.path(),
+        MarketId::Kr,
+        DAY_TWO,
+        GcMode::Apply,
+        &no_cancel(),
+    );
+    assert!(
+        taken
+            .iter()
+            .all(|drop| drop.skipped.is_none() && drop.partitions == 1),
+        "{taken:?}"
+    );
+    assert_eq!(dates_of(root.path(), QUOTES_DATASET, "S1"), [DAY_TWO]);
 }

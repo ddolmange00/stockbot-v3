@@ -1017,9 +1017,10 @@ fn lake_pins(root: &str, evidence_json: &str) -> PyResult<(String, String)> {
 /// 세대 manifest 의 tombstone rename**이 `runtime.sqlite` 의 `BEGIN IMMEDIATE` 하나 안에서
 /// 끝난다 (`stock_domain::sqlite::research::with_retention_lock`). 같은 잠금을 필요로 하는
 /// `record_trial` 은 `busy_timeout`(5s) 만큼 기다렸다가 판정이 끝난 뒤 커밋한다 — 등록이
-/// 먼저면 스냅샷에 들어오고, 판정이 먼저면 등록이 기다린다. 세 번째 순서는 없다. 스냅샷에는
-/// 러너의 최신 carry(`runner_journal` 최신 항목)도 들어가, 열린 run 이 읽고 아직 trial 로
-/// 등록하지 않은 세대도 pin 된다(GPT-AUTO-CHECK 0065-B P0-1).
+/// 먼저면 스냅샷에 들어오고, 판정이 먼저면 등록이 기다린다. 세 번째 순서는 없다. 러너의
+/// carry(`runner_journal`)는 더 이상 증거가 아니다(FIX-1025 B5: 러너가 저널을 쓰지 않는다) —
+/// 등록된 trial 이 없으면 아무것도 pin 되지 않고, 수집기 데이터셋은 `stock-stream` lake gc 의
+/// 유예·보존 창만으로 정리된다.
 ///
 /// **데이터 디렉터리 삭제는 잠금을 푼 뒤다**(`stock_lake::gc_deferred` →
 /// `DeferredSweep::finish`, GPT-AUTO-CHECK 0065-A P1-2). tombstone 된 세대는 이미 어떤

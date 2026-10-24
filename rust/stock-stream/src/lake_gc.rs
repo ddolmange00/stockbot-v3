@@ -39,24 +39,32 @@
 //!   supersession, not the commit, is what makes a quiet partition — one
 //!   commit an hour, then two in a row — safe for a reader that resolved the
 //!   old `CURRENT` just before.
-//! * **trial pins** — `bars` (`tf=S1`) and `bars_rest` generations are named by
-//!   the runner's tails (`stock-host` `lake_tail.rs`, `runner.rs`
-//!   `generation_address`) in its journal carry and in registered trials
-//!   (`trial_lake_pin`). Those are kept by the pin authority
-//!   (`stock_runtime::lake_pins`): the decision and the manifest renames run
-//!   under `runtime.sqlite`'s retention lock
-//!   (`stock_domain::sqlite::research::with_retention_lock_compatible`), the
-//!   data deletion after it — the contract `stock-py` `lake_gc_from_authority`
-//!   already follows. The lock accepts a file the runtime has not yet
-//!   migrated to this build's generation when its evidence tables are laid
-//!   out as this build's (2026-10-07: the file was at generation 10, the
-//!   release at 17, and the exact-generation lock refused every partition);
-//!   the dry run applies the same rule. A partition the authority has **no entry** for is
-//!   *unknown*, never permission (`LakePins::pinned`): it is skipped and
-//!   reported. Without a runtime database (`--runtime-db`) these two datasets
-//!   are not collected at all.
+//!
+//! No pin is read (FIX-1025 B5): the runner journals nothing and registers no
+//! trial, so no generation of these datasets is held for a run; the reader
+//! grace is the whole rule, and `runtime.sqlite` is not opened. The
+//! [`PinAuthority`] a pass is handed is not read by it — it is the retired
+//! sweep's (`retired_gc.rs`).
 //!
 //! Quarantined output is evidence and is never collected here.
+//!
+//! # Retention (FIX-1025 D3, B11)
+//!
+//! The collector's disk is a transport, not an archive: each dataset keeps the
+//! dated partitions its [`Retention`] names and every pass removes the rest
+//! ([`retention_pass`]) — whole partitions, `CURRENT` first, under the
+//! partition lock, so a reader finds an absent partition and never half of
+//! one:
+//!
+//! | datasets | kept |
+//! |---|---|
+//! | `bars` S1, `quotes`, `trade_flow`, `trade_prints_large`, `open_auction` | the pass's own session date ([`Retention::Session`]): an earlier date goes at the next session's first pass |
+//! | `bars_rest`, `bars_rest_ext`, `bars_nxt` (M1) | the newest [`M1_RETENTION_SESSIONS`] session dates ([`Retention::Sessions`]), the runner's intraday seed depth (`stock-host` `lake_intraday.rs` `MAX_SEED_SESSIONS`) |
+//! | `vi_state`, `rank_snap`, `sector_index_snap`, `investor_intraday`, `stream_coverage` | every date ([`Retention::Kept`]): readers of earlier dates exist (`stock-analysis` mover capture reads `rank_snap`, the desk's intraday flow reads `investor_intraday` of any date) |
+//!
+//! A date after the pass's session date is never touched. The provider's
+//! minute history (`bars` `tf=M1`) is not the collector's and is not listed
+//! here (module doc, "Which partitions").
 //!
 //! # Tombstones
 //!
@@ -82,15 +90,14 @@
 //!
 //! # Grace values
 //!
-//! | datasets | grace | binding constraint |
-//! |---|---|---|
-//! | `quotes`, `bars_rest_ext`, `vi_state` | [`STREAM_GC_GRACE_NS`] 10 min | one-shot reads of ≤ 1 s; 10× the lake's 60 s floor, 20× the runner's 30 s quote freshness budget |
-//! | `bars` S1, `bars_rest` | [`PINNED_GC_GRACE_NS`] 30 min | a tail reads a generation **before** its pin reaches `runtime.sqlite`: the in-flight pin appears with the runner's next journal commit. Measured 2026-10-07 over 30,574 consecutive carry commits less than an hour apart: median 2.3 s, p99 14 s, p99.9 180 s |
+//! Every dataset: [`STREAM_GC_GRACE_NS`] 10 min — one-shot reads of ≤ 1 s;
+//! 10× the lake's 60 s floor, 20× the runner's 30 s quote freshness budget.
+//! `bars` S1 and `bars_rest` held 30 min while the runner's tail pinned a
+//! generation through its journal carry, which it no longer writes.
 //!
 //! A generation lives at most grace + one pass interval after it is
-//! superseded. At the 5 s commit cadence that is ≈ 150 (10 min) or ≈ 390
-//! (30 min) generations per partition at any moment, against thousands per
-//! day without gc.
+//! superseded. At the 5 s commit cadence that is ≈ 150 generations per
+//! partition at any moment, against thousands per day without gc.
 //!
 //! # Lock budget
 //!
@@ -101,9 +108,9 @@
 //! that is slow: the 2026-10-07 dry run read ≈ 305,000 manifests in 33 min
 //! (≈ 6 ms each, disk-bound). So the selection (`stock_lake::gc_plan`) holds
 //! **no** lock, and the plan is applied in chunks of [`MAX_COLLECT_PER_LOCK`]
-//! (`stock_lake::tombstone_planned`): one hold of the partition lock (and,
-//! for a trial-pinned dataset, of the retention lock) is at most that many
-//! renames, then one more for at most that many directory removals
+//! (`stock_lake::tombstone_planned`): one hold of the partition lock is at
+//! most that many renames, then one more for at most that many directory
+//! removals
 //! (heartbeat every 64). A pass runs off the session's event loop
 //! (`tokio::task::spawn_blocking`), one at a time.
 
@@ -117,7 +124,6 @@ use stock_data::calendar::session::{local_datetime, market_tz};
 use stock_domain::market::MarketId;
 use stock_domain::sqlite::research::{
     EvidenceRows, check_lake_pin_evidence_schema, export_lake_pin_evidence,
-    with_retention_lock_compatible,
 };
 use stock_lake::compaction::{
     DEFAULT_MIN_GRACE_NS, DeferredSweep, GcLimits, GcReport, GcRequest, gc_plan,
@@ -130,17 +136,20 @@ use crate::error::StreamError;
 
 const SECOND_NS: i64 = 1_000_000_000;
 
-/// Reader grace of the datasets no trial pins (module doc, "Grace values").
+/// Reader grace of every collector dataset (module doc, "Grace values").
 pub const STREAM_GC_GRACE_NS: i64 = 10 * 60 * SECOND_NS;
-/// Reader grace of the datasets the runner's tails pin (module doc, "Grace
-/// values").
-pub const PINNED_GC_GRACE_NS: i64 = 30 * 60 * SECOND_NS;
 /// How often a serving collector runs a pass over its session's partitions.
 pub const GC_PASS_INTERVAL: Duration = Duration::from_secs(120);
 /// After a session window closes, when the last pass of that session runs:
-/// the longest grace plus a minute, so every generation superseded before the
-/// close is past its grace by then.
-pub const POST_SESSION_GC_DELAY_NS: i64 = PINNED_GC_GRACE_NS + 60 * SECOND_NS;
+/// the grace plus a minute, so every generation superseded before the close is
+/// past its grace by then.
+pub const POST_SESSION_GC_DELAY_NS: i64 = STREAM_GC_GRACE_NS + 60 * SECOND_NS;
+/// The session dates an M1 dataset of the collector keeps (module doc,
+/// "Retention"): the depth of the runner's intraday seed (`stock-host`
+/// `lake_intraday.rs` `MAX_SEED_SESSIONS`).
+pub const M1_RETENTION_SESSIONS: usize = 5;
+/// The writer id a retention removal holds the partition lock under.
+const RETENTION_WRITER: &str = "stock-stream-retention";
 /// Generations tombstoned, then removed, under one lock hold (module doc,
 /// "Lock budget"): at a few milliseconds a rename or removal, ≈ 1 s against
 /// the 5 s a waiting writer allows.
@@ -153,6 +162,18 @@ pub const TOMBSTONE_PURGE_AGE_NS: i64 = 24 * 3_600 * SECOND_NS;
 /// by this path.
 const NEVER_NS: i64 = i64::MAX;
 
+/// Which dated partitions of a dataset the collector keeps (module doc,
+/// "Retention").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Retention {
+    /// The pass's own session date only.
+    Session,
+    /// The newest this many session dates, the pass's own included.
+    Sessions(usize),
+    /// Every date.
+    Kept,
+}
+
 /// One dataset the collector writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct StreamDataset {
@@ -160,84 +181,88 @@ pub struct StreamDataset {
     pub name: &'static str,
     /// The `tf=` segment the collector writes it at.
     pub timeframe: &'static str,
-    /// Whether the runner pins its generations (module doc, "What is kept").
-    pub trial_pinned: bool,
+    /// Which of its dated partitions are kept (module doc, "Retention").
+    pub retention: Retention,
 }
 
 impl StreamDataset {
     /// The dataset's reader grace (module doc, "Grace values").
     pub const fn grace_ns(&self) -> i64 {
-        if self.trial_pinned {
-            PINNED_GC_GRACE_NS
-        } else {
-            STREAM_GC_GRACE_NS
-        }
+        STREAM_GC_GRACE_NS
     }
 }
 
 /// Every dataset and timeframe the collector writes
 /// (`collector.rs` `serve`: `LakeWriter` S1, `QuoteWriter`, the tape's two
 /// `LakeWriter::for_dataset` M1 writers, `ViWriter`).
-pub const STREAM_DATASETS: [StreamDataset; 12] = [
+pub const STREAM_DATASETS: [StreamDataset; 13] = [
     StreamDataset {
         name: crate::quotes::QUOTES_DATASET,
         timeframe: "S1",
-        trial_pinned: false,
+        retention: Retention::Session,
     },
     StreamDataset {
         name: crate::flow::TRADE_FLOW_DATASET,
         timeframe: "S1",
-        trial_pinned: false,
+        retention: Retention::Session,
     },
     StreamDataset {
         name: crate::large_prints::TRADE_PRINTS_LARGE_DATASET,
         timeframe: "S1",
-        trial_pinned: false,
+        retention: Retention::Session,
     },
     StreamDataset {
         name: crate::pipeline::BARS_DATASET,
         timeframe: "S1",
-        trial_pinned: true,
+        retention: Retention::Session,
+    },
+    // The opening call's expected price before 09:00 (FIX-1025 D4,
+    // `stock-lake` `OPEN_AUCTION_DATASET`, `open_auction.rs`): an estimate of
+    // its own morning with no later reader.
+    StreamDataset {
+        name: "open_auction",
+        timeframe: "S1",
+        retention: Retention::Session,
     },
     StreamDataset {
         name: crate::tape::TAPE_DATASET,
         timeframe: "M1",
-        trial_pinned: true,
+        retention: Retention::Sessions(M1_RETENTION_SESSIONS),
     },
     StreamDataset {
         name: crate::tape::TAPE_EXT_DATASET,
         timeframe: "M1",
-        trial_pinned: false,
+        retention: Retention::Sessions(M1_RETENTION_SESSIONS),
     },
     StreamDataset {
         name: crate::nxt::NXT_DATASET,
         timeframe: "M1",
-        trial_pinned: false,
+        retention: Retention::Sessions(M1_RETENTION_SESSIONS),
     },
     StreamDataset {
         name: crate::vi::VI_STATE_DATASET,
         timeframe: "S1",
-        trial_pinned: false,
+        retention: Retention::Kept,
     },
     StreamDataset {
         name: crate::ranks::RANK_SNAP_DATASET,
         timeframe: "S1",
-        trial_pinned: false,
+        retention: Retention::Kept,
     },
     StreamDataset {
         name: crate::sector_index::SECTOR_INDEX_SNAP_DATASET,
         timeframe: "S1",
-        trial_pinned: false,
+        retention: Retention::Kept,
     },
     StreamDataset {
         name: crate::investor_intraday::INVESTOR_INTRADAY_DATASET,
         timeframe: "S1",
-        trial_pinned: false,
+        retention: Retention::Kept,
     },
     StreamDataset {
         name: crate::coverage::STREAM_COVERAGE_DATASET,
         timeframe: "S1",
-        trial_pinned: false,
+        retention: Retention::Kept,
     },
 ];
 
@@ -249,12 +274,13 @@ pub fn stream_dataset(name: &str) -> Option<StreamDataset> {
         .find(|dataset| dataset.name == name)
 }
 
-/// Where trial pins come from.
+/// Where trial pins come from — the retired sweep's (`retired_gc.rs`); the
+/// collector datasets' passes read none (module doc, "What is kept").
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PinAuthority {
     /// The runtime's `runtime.sqlite`.
     Runtime(PathBuf),
-    /// None given: the trial-pinned datasets are left alone.
+    /// None given: the retired sweep collects nothing.
     Absent,
 }
 
@@ -290,7 +316,8 @@ pub struct PartitionGc {
     pub bytes: u64,
     /// Superseded generations kept for their reader grace.
     pub retained_in_grace: u64,
-    /// Superseded generations kept because a trial or an open run read them.
+    /// Superseded generations kept for a pin: none since the passes read no
+    /// pin (module doc, "What is kept"); the CLI still reports the column.
     pub retained_pinned: u64,
     /// Superseded generations kept by the price-basis lineage or because
     /// their manifest could not be read.
@@ -595,10 +622,9 @@ fn dir_bytes(dir: &Path) -> u64 {
 
 // ── pins ──────────────────────────────────────────────────────────────────────
 
-/// Pins read once for a whole plan (read-only connection).
+/// Pins read once for a whole plan (read-only connection) — the retired
+/// sweep's (`retired_gc.rs`).
 pub(crate) enum PlanPins {
-    /// No dataset of the plan needs them.
-    NotNeeded,
     /// Produced from the authority.
     Pins(LakePins),
     /// The authority is absent or refused; the reason is the skip.
@@ -639,16 +665,10 @@ pub(crate) fn plan_pins(authority: &PinAuthority) -> PlanPins {
 }
 
 const NO_AUTHORITY: &str = "no pin authority (--runtime-db not given)";
-const NO_PIN_ENTRY: &str = "no pin entry (the authority does not know this partition)";
 
 // ── one partition ─────────────────────────────────────────────────────────────
 
-fn request<'a>(
-    root: &'a Path,
-    part: &'a StreamPartition,
-    now_ns: i64,
-    pinned: &'a [u64],
-) -> GcRequest<'a> {
+fn request<'a>(root: &'a Path, part: &'a StreamPartition, now_ns: i64) -> GcRequest<'a> {
     GcRequest {
         root,
         dataset: part.dataset.name,
@@ -657,7 +677,7 @@ fn request<'a>(
         min_grace_ns: DEFAULT_MIN_GRACE_NS,
         quarantine_grace_ns: NEVER_NS,
         now_ns,
-        pinned,
+        pinned: &[],
     }
 }
 
@@ -683,35 +703,15 @@ fn generation_bytes(root: &Path, part: &StreamPartition, generations: &[u64]) ->
         .sum()
 }
 
-/// Plans one partition against pins already read: the result so far and the
-/// generations to collect, or the result that says why nothing will be.
+/// Plans one partition: the result so far and the generations to collect, or
+/// the result that says why nothing will be.
 fn plan_one(
     root: &Path,
     part: &StreamPartition,
     now_ns: i64,
-    pins: &PlanPins,
 ) -> Result<(PartitionGc, Vec<u64>), PartitionGc> {
     let mut out = PartitionGc::default();
-    let pinned: &[u64] = if part.dataset.trial_pinned {
-        match pins {
-            // No entry = no registered trial and no open run read this
-            // partition (the in-flight reads have entries): nothing pins it.
-            // Its superseded generations past their grace are collected
-            // (정민님 2026-10-23: kept, they filled the disk in one session).
-            PlanPins::Pins(pins) => pins.pinned(part.dataset.name, &part.partition).unwrap_or(&[]),
-            PlanPins::Refused(reason) => {
-                out.skipped = Some(reason.clone());
-                return Err(out);
-            }
-            PlanPins::NotNeeded => {
-                out.skipped = Some(NO_AUTHORITY.to_string());
-                return Err(out);
-            }
-        }
-    } else {
-        &[]
-    };
-    match gc_plan(&request(root, part, now_ns, pinned), limits(part)) {
+    match gc_plan(&request(root, part, now_ns), limits(part)) {
         Ok(report) => {
             note_retention(&mut out, &report);
             Ok((out, report.collected))
@@ -725,13 +725,8 @@ fn plan_one(
 
 /// Plans one partition: what an apply would remove now — tombstones first,
 /// as the apply does.
-fn plan_partition(
-    root: &Path,
-    part: &StreamPartition,
-    now_ns: i64,
-    pins: &PlanPins,
-) -> PartitionGc {
-    let mut out = match plan_one(root, part, now_ns, pins) {
+fn plan_partition(root: &Path, part: &StreamPartition, now_ns: i64) -> PartitionGc {
+    let mut out = match plan_one(root, part, now_ns) {
         Ok((mut out, collect)) => {
             out.generations = collect.len() as u64;
             out.bytes = generation_bytes(root, part, &collect);
@@ -754,8 +749,7 @@ fn plan_partition(
 
 /// Purges a partition's tombstones that are past [`TOMBSTONE_PURGE_AGE_NS`]
 /// and whose data is gone, in chunks of [`MAX_COLLECT_PER_LOCK`] under the
-/// partition lock. Pins do not matter here: a tombstone's data is already
-/// deleted. Returns `(purged, bytes)`, or why it stopped.
+/// partition lock. Returns `(purged, bytes)`, or why it stopped.
 fn purge_partition_tombstones(
     root: &Path,
     part: &StreamPartition,
@@ -791,41 +785,16 @@ fn purge_partition_tombstones(
     Ok((purged, bytes))
 }
 
-/// Tombstones one chunk of a plan under the partition lock — and, for a
-/// trial-pinned dataset, under `runtime.sqlite`'s retention lock with the pins
-/// read inside it, so a trial registered since the plan is either in this
-/// snapshot or waits for it (`stock-py` `lake_gc_from_authority`). The
-/// deletion runs after both locks are released. `Ok(None)` = the authority
-/// no longer has an entry for the partition.
+/// Tombstones one chunk of a plan under the partition lock; the deletion runs
+/// after it is released.
 fn tombstone_chunk(
     root: &Path,
     part: &StreamPartition,
     now_ns: i64,
-    authority: &PinAuthority,
     chunk: &[u64],
-) -> Result<Option<DeferredSweep>, String> {
-    if !part.dataset.trial_pinned {
-        return tombstone_planned(&request(root, part, now_ns, &[]), chunk)
-            .map(Some)
-            .map_err(|error| format!("lake refused: {error}"));
-    }
-    let PinAuthority::Runtime(db) = authority else {
-        return Err(NO_AUTHORITY.to_string());
-    };
-    with_retention_lock_compatible(
-        db,
-        Duration::from_millis(stock_domain::sqlite::BUSY_TIMEOUT_MS),
-        |rows| -> Result<Option<DeferredSweep>, String> {
-            let pins = LakePinEvidence::from_rows(rows)
-                .and_then(|evidence| evidence.produce())
-                .map_err(|error| format!("pin authority refused: {error}"))?;
-            let pinned = pins.pinned(part.dataset.name, &part.partition).unwrap_or(&[]);
-            tombstone_planned(&request(root, part, now_ns, pinned), chunk)
-                .map(Some)
-                .map_err(|error| format!("lake refused: {error}"))
-        },
-    )
-    .map_err(|error| format!("runtime db unavailable: {error}"))?
+) -> Result<DeferredSweep, String> {
+    tombstone_planned(&request(root, part, now_ns), chunk)
+        .map_err(|error| format!("lake refused: {error}"))
 }
 
 /// Collects one partition: one plan without any lock, then its generations in
@@ -835,14 +804,12 @@ fn collect_partition(
     root: &Path,
     part: &StreamPartition,
     now_ns: i64,
-    authority: &PinAuthority,
-    pins: &PlanPins,
     cancel: &AtomicBool,
 ) -> PartitionGc {
     // Tombstones first: those of this pass's own collection stay until the
     // next one, so a dry run reports exactly what an apply purges.
     let purged = purge_partition_tombstones(root, part, now_ns, cancel);
-    let (mut out, planned) = match plan_one(root, part, now_ns, pins) {
+    let (mut out, planned) = match plan_one(root, part, now_ns) {
         Ok(planned) => planned,
         Err(mut skipped) => {
             note_purge(&mut skipped, purged);
@@ -855,18 +822,13 @@ fn collect_partition(
             out.skipped = Some("cancelled".to_string());
             break;
         }
-        let sweep = match tombstone_chunk(root, part, now_ns, authority, chunk) {
-            Ok(Some(sweep)) => sweep,
-            Ok(None) => {
-                out.skipped = Some(NO_PIN_ENTRY.to_string());
-                break;
-            }
+        let sweep = match tombstone_chunk(root, part, now_ns, chunk) {
+            Ok(sweep) => sweep,
             Err(reason) => {
                 out.skipped = Some(reason);
                 break;
             }
         };
-        out.retained_pinned += sweep.report().retained_pinned.len() as u64;
         let sizes: BTreeMap<u64, u64> = sweep
             .tombstoned()
             .iter()
@@ -915,31 +877,25 @@ fn note_purge(out: &mut PartitionGc, purged: Result<(u64, u64), String>) {
 pub type PartitionResult = (StreamPartition, PartitionGc);
 
 /// Runs `mode` over `partitions` in order. One partition's failure is its
-/// skip reason, never the end of the pass.
-///
-/// The pins are read once, read only, to choose the partitions and plan them;
-/// an apply reads them again under the retention lock at each rename.
+/// skip reason, never the end of the pass. `_authority` is not read (module
+/// doc, "What is kept"): the parameter is the callers' until their
+/// `--runtime-db` goes with the retired sweep's pins.
 pub fn run_pass(
     root: &Path,
     partitions: &[StreamPartition],
     now_ns: i64,
-    authority: &PinAuthority,
+    _authority: &PinAuthority,
     mode: GcMode,
     cancel: &AtomicBool,
 ) -> Vec<PartitionResult> {
-    let pins = if partitions.iter().any(|part| part.dataset.trial_pinned) {
-        plan_pins(authority)
-    } else {
-        PlanPins::NotNeeded
-    };
     let mut results = Vec::with_capacity(partitions.len());
     for part in partitions {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
         let outcome = match mode {
-            GcMode::Plan => plan_partition(root, part, now_ns, &pins),
-            GcMode::Apply => collect_partition(root, part, now_ns, authority, &pins, cancel),
+            GcMode::Plan => plan_partition(root, part, now_ns),
+            GcMode::Apply => collect_partition(root, part, now_ns, cancel),
         };
         results.push((part.clone(), outcome));
     }
@@ -985,10 +941,210 @@ pub fn log_pass(stage: &str, results: &[PartitionResult]) {
     }
 }
 
+// ── retention ─────────────────────────────────────────────────────────────────
+
+/// What the retention sweep did, or would do, to one dated directory of one
+/// dataset (module doc, "Retention").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RetentionDrop {
+    /// The dataset.
+    pub dataset: StreamDataset,
+    /// Market code, e.g. `KR`.
+    pub market: String,
+    /// The session date removed, `YYYY-MM-DD`.
+    pub date: String,
+    /// Bucket partitions removed (apply) or that would be (plan).
+    pub partitions: u64,
+    /// Bytes of those partitions.
+    pub bytes: u64,
+    /// Why a partition of the date was not removed, when one was not.
+    pub skipped: Option<String>,
+}
+
+/// The dated directories of `dataset` for `market` its [`Retention`] no longer
+/// keeps at the session `date_iso`, oldest first: before `date_iso` for
+/// [`Retention::Session`], past the newest `n` dates up to `date_iso` for
+/// [`Retention::Sessions`], none for [`Retention::Kept`]. A date after
+/// `date_iso`, or a directory whose name is no date, is never listed.
+///
+/// # Errors
+///
+/// [`StreamError::Io`] when a directory exists and cannot be listed.
+pub fn retention_dates(
+    root: &Path,
+    dataset: StreamDataset,
+    market: MarketId,
+    date_iso: &str,
+) -> Result<Vec<String>, StreamError> {
+    let tf_dir = root
+        .join(dataset.name)
+        .join(format!("market={}", market.code()))
+        .join(format!("tf={}", dataset.timeframe));
+    let mut dates: Vec<String> = subdirs(&tf_dir, "date=")?
+        .into_iter()
+        .map(|dir| dir["date=".len()..].to_string())
+        .filter(|date| {
+            chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok() && date.as_str() <= date_iso
+        })
+        .collect();
+    dates.sort();
+    Ok(match dataset.retention {
+        Retention::Kept => Vec::new(),
+        Retention::Session => dates
+            .into_iter()
+            .filter(|date| date.as_str() < date_iso)
+            .collect(),
+        Retention::Sessions(kept) => {
+            let drop = dates.len().saturating_sub(kept);
+            dates.truncate(drop);
+            dates
+        }
+    })
+}
+
+/// Removes one bucket partition whole: under its lock, `CURRENT` first — a
+/// reader resolving it from then on finds no partition — then every other
+/// entry but the lock, then the lock and the empty directory. Returns the
+/// bytes removed.
+fn drop_partition(root: &Path, dataset: &str, partition: &str) -> Result<u64, String> {
+    let dir = layout::partition_dir(root, dataset, partition)
+        .map_err(|error| format!("lake refused: {error}"))?;
+    let bytes = dir_bytes(&dir);
+    let lock = stock_lake::PartitionLock::acquire(&dir, RETENTION_WRITER, layout::LOCK_WAIT)
+        .map_err(|error| format!("partition locked: {error}"))?;
+    layout::remove_file(&layout::current_path(&dir))
+        .map_err(|error| format!("removal failed: {error}"))?;
+    for (name, is_dir) in
+        layout::list_dir(&dir).map_err(|error| format!("listing failed: {error}"))?
+    {
+        if name == layout::LOCK_FILE {
+            continue;
+        }
+        let path = dir.join(&name);
+        let removed = if is_dir {
+            layout::remove_dir_all(&path)
+        } else {
+            layout::remove_file(&path)
+        };
+        removed.map_err(|error| format!("removal failed: {error}"))?;
+    }
+    lock.release()
+        .map_err(|error| format!("lock release failed: {error}"))?;
+    std::fs::remove_dir(&dir).map_err(|error| format!("removal failed: {error:?}"))?;
+    Ok(bytes)
+}
+
+/// The retention sweep of `market` at its session `date_iso` (module doc,
+/// "Retention"): every dated directory of every collector dataset its
+/// [`Retention`] no longer keeps, each bucket partition removed whole
+/// ([`GcMode::Apply`]) or counted ([`GcMode::Plan`], which touches nothing).
+/// A partition that cannot be removed now (locked, a removal refused) is its
+/// date's skip reason and is tried again at the next pass; the date's
+/// directory goes when its last partition has. Stops between partitions when
+/// `cancel` is set.
+pub fn retention_pass(
+    root: &Path,
+    market: MarketId,
+    date_iso: &str,
+    mode: GcMode,
+    cancel: &AtomicBool,
+) -> Vec<RetentionDrop> {
+    let mut results = Vec::new();
+    for dataset in STREAM_DATASETS {
+        let dates = match retention_dates(root, dataset, market, date_iso) {
+            Ok(dates) => dates,
+            Err(error) => {
+                results.push(RetentionDrop {
+                    dataset,
+                    market: market.code().to_string(),
+                    date: String::new(),
+                    partitions: 0,
+                    bytes: 0,
+                    skipped: Some(format!("listing failed: {error}")),
+                });
+                continue;
+            }
+        };
+        for date in dates {
+            if cancel.load(Ordering::Relaxed) {
+                return results;
+            }
+            let date_dir = root
+                .join(dataset.name)
+                .join(format!("market={}", market.code()))
+                .join(format!("tf={}", dataset.timeframe))
+                .join(format!("date={date}"));
+            let mut out = RetentionDrop {
+                dataset,
+                market: market.code().to_string(),
+                date: date.clone(),
+                partitions: 0,
+                bytes: 0,
+                skipped: None,
+            };
+            let buckets = match subdirs(&date_dir, "bucket=") {
+                Ok(buckets) => buckets,
+                Err(error) => {
+                    out.skipped = Some(format!("listing failed: {error}"));
+                    results.push(out);
+                    continue;
+                }
+            };
+            for bucket in buckets {
+                let partition = format!(
+                    "market={}/tf={}/date={date}/{bucket}",
+                    market.code(),
+                    dataset.timeframe
+                );
+                match mode {
+                    GcMode::Plan => {
+                        out.partitions += 1;
+                        out.bytes += layout::partition_dir(root, dataset.name, &partition)
+                            .map_or(0, |dir| dir_bytes(&dir));
+                    }
+                    GcMode::Apply => match drop_partition(root, dataset.name, &partition) {
+                        Ok(bytes) => {
+                            out.partitions += 1;
+                            out.bytes += bytes;
+                        }
+                        Err(reason) => {
+                            out.skipped.get_or_insert(format!("{partition}: {reason}"));
+                        }
+                    },
+                }
+            }
+            if mode == GcMode::Apply && out.skipped.is_none() {
+                // Empty now; anything else in it (a stray file) keeps it.
+                let _kept_when_not_empty = std::fs::remove_dir(&date_dir);
+            }
+            results.push(out);
+        }
+    }
+    results
+}
+
+/// Logs a retention sweep, one line per dataset and date it removed or could
+/// not.
+pub fn log_retention(stage: &str, results: &[RetentionDrop]) {
+    for drop in results {
+        tracing::info!(
+            stage,
+            dataset = drop.dataset.name,
+            market = %drop.market,
+            date = %drop.date,
+            removed_partitions = drop.partitions,
+            removed_bytes = drop.bytes,
+            skipped = ?drop.skipped,
+            "lake retention"
+        );
+    }
+}
+
 /// A collector session's pass, off the event loop: lists the session's
-/// partitions, collects them and logs what it reclaimed. With
-/// `purge_earlier_dates` it then purges the tombstones of `market`'s earlier
-/// dates (module doc, "Tombstones").
+/// partitions, collects them and logs what it reclaimed, then removes the
+/// dated partitions the datasets' retention no longer keeps (module doc,
+/// "Retention"). With `purge_earlier_dates` it then purges the tombstones of
+/// `market`'s earlier dates (module doc, "Tombstones").
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_session_pass(
     root: PathBuf,
@@ -1023,6 +1179,10 @@ pub fn spawn_session_pass(
             &cancel,
         );
         log_pass(stage, &results);
+        log_retention(
+            stage,
+            &retention_pass(&root, market, &date_iso, GcMode::Apply, &cancel),
+        );
         if purge_earlier_dates {
             match partitions_before(&root, market, &date_iso) {
                 Ok(earlier) => {

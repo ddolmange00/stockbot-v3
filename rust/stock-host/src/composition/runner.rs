@@ -172,10 +172,9 @@
 //! 9. A run whose session is over and whose account is flat is sealed, and
 //!    its Shadow trials registered ("Runs and trials").
 //!
-//! A tick that changed nothing commits nothing and takes no tick number; every
-//! commit carries a journal, so every committed tick is recorded — which is
-//! what lets a restarted runner number its next tick exactly as an
-//! uninterrupted one would.
+//! A tick that changed nothing commits nothing and takes no tick number; a
+//! commit's receipt numbers it (the `TICK_MARK` receipt), so a restarted runner
+//! numbers its next tick after the last committed one.
 //!
 //! # Scenario follow-up
 //!
@@ -199,7 +198,10 @@
 //!
 //! # The journal
 //!
-//! Every commit carries, in order, the `STEP` record of each tick whose inputs
+//! FIX-1025 B3: no commit writes a journal entry any more — what follows is
+//! what a journal written before it holds, and what a boot still reads of its
+//! newest entry until the boot without replay (B2) replaces it. Every commit
+//! carried, in order, the `STEP` record of each tick whose inputs
 //! common truth applied since the last commit (its instant, its inputs with
 //! their outcomes, whether it drained, the decision inputs it applied), then
 //! one `CARRY` record: the runner's state that the generation-9 rows do not
@@ -2760,10 +2762,6 @@ pub struct Runner {
     /// The facts derived from common truth (`derive.rs`); `None` when no
     /// derived fact is declared ([`Derivations::facts`]).
     derivation: Option<Derivation>,
-    /// The `tape_from_ns` the derivation runs under.
-    tape_from_ns: Option<i64>,
-    /// The instant the daily history was taken up to ([`DailyBackfill`]).
-    backfill_until_ns: i64,
     queue_capacity: usize,
     bars: BarStore,
     scan: ScanRuntime,
@@ -2926,8 +2924,6 @@ pub struct Runner {
     critical: BTreeMap<&'static str, BTreeSet<CapabilityId>>,
     closes: BTreeMap<String, i64>,
     backlog: VecDeque<NormalizedFact>,
-    /// `STEP` records common truth applied and no commit carried yet.
-    pending_steps: Vec<serde_json::Value>,
     /// Decision inputs a refused tick applied, to apply again.
     pending: Option<InjectedWire>,
     /// Lake generations read by inputs no commit carried yet.
@@ -2965,8 +2961,6 @@ pub struct Runner {
     /// A commit failed and the scan and management have not been restored
     /// from the file since: the next tick restores them before anything else.
     resync_due: bool,
-    /// The carry state of the last commit (`Null` before the first).
-    last_carry: serde_json::Value,
     /// Runs whose seal the host refused in this process: not asked again.
     seal_refused: BTreeSet<String>,
     /// The research trials preregistered per Shadow account
@@ -4094,10 +4088,6 @@ impl Runner {
             None => None,
             Some(seq) => Some(newest_carry(host, seq)?),
         };
-        let last_carry = match &newest {
-            Some((carry, _)) => serde_json::to_value(carry)?,
-            None => serde_json::Value::Null,
-        };
         let committed_at = newest.as_ref().map(|(_, at)| at.unix_ns);
         let carry = newest.map(|(carry, _)| carry).unwrap_or_default();
         trace("state_read");
@@ -4219,7 +4209,6 @@ impl Runner {
             truth = truth.with_weekly_from_daily().map_err(composition)?;
         }
         let mut derivation = None;
-        let mut tape_from_ns = None;
         if !config.derivations.facts.is_empty() {
             truth = truth
                 .with_derived_facts(&config.derivations.facts)
@@ -4283,7 +4272,6 @@ impl Runner {
             // (`ACC_INPUTS_NOT_READ`).
             let _reported_by_the_first_probe = derived.refresh_acc_inputs(now.unix_ns);
             derivation = Some(derived);
-            tape_from_ns = Some(tape_from);
         }
         trace("derivation");
 
@@ -4631,8 +4619,6 @@ impl Runner {
             capabilities,
             composition: truth,
             derivation,
-            tape_from_ns,
-            backfill_until_ns,
             queue_capacity,
             bars,
             scan,
@@ -4696,7 +4682,6 @@ impl Runner {
                 .filter(|fact| !restated.values().any(|route| *route == fact.route))
                 .cloned()
                 .collect(),
-            pending_steps: Vec::new(),
             pending: carry.pending.clone(),
             unrecorded: Generations::new(),
             history,
@@ -4710,7 +4695,6 @@ impl Runner {
             withheld: BTreeSet::new(),
             restated_daily: restated,
             resync_due: false,
-            last_carry,
             seal_refused: BTreeSet::new(),
             preregistered: BTreeMap::new(),
             preregistered_at: BTreeMap::new(),
@@ -7152,31 +7136,19 @@ impl Runner {
         let preview = (decides && self.gate_preview_due(now.unix_ns))
             .then(|| preview_accounts(&reads, &gathered));
 
-        // ⑧ one commit.
-        let step = if drained || decisions.as_ref().is_some_and(|d| !d.is_empty()) {
-            Some(serde_json::to_value(Record::Step {
-                rule: JOURNAL_RULE.to_owned(),
-                tick_seq,
-                now,
-                inputs: applied,
-                drained,
-                decisions: decisions.clone().filter(|d| !d.is_empty()),
-            })?)
-        } else {
-            None
-        };
+        // ⑧ one commit — of what the tick changed, never a journal of its inputs (FIX-1025 B3:
+        // `runner_journal` is no longer written, and a source cursor moving alone is no reason to
+        // commit). A tick that applied inputs or decision inputs still commits: its receipt is
+        // what moves the runner's committed rows, execution cursor and runs on.
+        let applied_any = drained || decisions.as_ref().is_some_and(|d| !d.is_empty());
         let openings = self.open_runs(&reads, &gathered, now)?;
-        let carry = self.carry_state(execution_cursor, &openings);
-        let carry_value = serde_json::to_value(&carry)?;
         self.dedupe_no_trades(&mut gathered.no_trades, at.decision_at_ns());
         let (candidates, positions) = self.rows(&gathered)?;
         // The judgment layer's display of the held lots whose statement changed (design §14-2),
         // in the tick's own commit.
         let judge_view = self.judge_view_changes(at.decision_at_ns(), &mut report);
         gathered.judge_view.clone_from(&judge_view);
-        let needed = step.is_some()
-            || !self.pending_steps.is_empty()
-            || carry_value != self.last_carry
+        let needed = applied_any
             || self.seq != self.committed_seq
             || !candidates.is_empty()
             || !positions.is_empty()
@@ -7193,19 +7165,10 @@ impl Runner {
             || !judge_view.is_empty()
             || !openings.is_empty();
         if needed {
-            let mut journal = self.pending_steps.clone();
-            journal.extend(step.clone());
-            journal.push(serde_json::to_value(Record::Carry {
-                rule: JOURNAL_RULE.to_owned(),
-                tick_seq,
-                now,
-                state: carry,
-            })?);
             let (exits, entries) = (gathered.exits.len(), gathered.entries.len());
             let latencies = self.entry_latency_drafts(&gathered.entries, now.unix_ns);
             let commit = self.commit_of(
                 tick_seq,
-                journal,
                 (candidates.clone(), positions.clone()),
                 &mut gathered,
                 &openings,
@@ -7232,7 +7195,6 @@ impl Runner {
                     self.committed(tick_seq, &receipt, &candidates, &positions);
                     self.judge_view_committed(judge_view);
                     self.execution_cursor = execution_cursor;
-                    self.pending_steps.clear();
                     if decides {
                         self.pending = None;
                     }
@@ -7241,7 +7203,6 @@ impl Runner {
                         self.runs.insert(account, run);
                     }
                     self.record_generations(&unrecorded);
-                    self.last_carry = carry_value;
                     self.exits_first = false;
                     let decided = gathered.planned_lots.intersection(&filled).count();
                     if let Some(sample) = elapsed(events_mono, committed_mono) {
@@ -7265,7 +7226,7 @@ impl Runner {
                     report.receipt = Some(receipt);
                 }
                 Err(error) => {
-                    self.defer(step, decisions, !decides);
+                    self.defer(decisions, !decides);
                     let restored = self.resync(host);
                     match error {
                         HostError::Contract(reason) => {
@@ -16003,14 +15964,6 @@ impl Runner {
             .collect()
     }
 
-    /// The market of an account.
-    fn market_of(&self, account_id: &str) -> Option<MarketId> {
-        self.accounts
-            .iter()
-            .find(|account| account.key.account_id() == account_id)
-            .map(|account| account.key.market())
-    }
-
     /// Adds the generations inputs read since the last commit to the open
     /// runs of their market.
     fn record_generations(&mut self, read: &Generations) {
@@ -16027,61 +15980,6 @@ impl Runner {
                     note_generation(&mut run.generations, id.clone(), &self.tail_partitions);
                 }
             }
-        }
-    }
-
-    /// The carry this tick commits.
-    fn carry_state(
-        &self,
-        execution_cursor: u64,
-        openings: &BTreeMap<String, RunState>,
-    ) -> CarryState {
-        let mut runs = BTreeMap::new();
-        for (account, run) in self.runs.iter().chain(openings.iter()) {
-            let mut generations = run.generations.clone();
-            if let Some(market) = self.market_of(account)
-                && let Some(fresh) = self.unrecorded.get(market.code())
-            {
-                for id in fresh {
-                    note_generation(&mut generations, id.clone(), &self.tail_partitions);
-                }
-            }
-            runs.insert(
-                run.run_id.clone(),
-                RunCarry {
-                    generations,
-                    trials: run.trials.clone(),
-                },
-            );
-        }
-        CarryState {
-            sources: self
-                .sources
-                .iter()
-                .map(|(name, slot)| {
-                    (
-                        name.clone(),
-                        SourceCursor {
-                            provenance: slot.provenance.clone(),
-                            next: slot.next,
-                            watermark_ns: slot.watermark_ns,
-                        },
-                    )
-                })
-                .collect(),
-            execution_cursor,
-            backlog: self.backlog.iter().cloned().collect(),
-            // Deferred decision inputs wait for a tick that decides.
-            pending: if self.exits_first || !self.catch_up.is_empty() {
-                self.pending.clone()
-            } else {
-                None
-            },
-            checkpoint: self.inputs.checkpoint(),
-            session_closes: self.closes.clone(),
-            runs,
-            tape_from_ns: self.tape_from_ns,
-            backfill_until_ns: Some(self.backfill_until_ns),
         }
     }
 
@@ -16164,7 +16062,6 @@ impl Runner {
     fn commit_of(
         &self,
         tick_seq: u64,
-        journal: Vec<serde_json::Value>,
         rows: (Vec<CandidateCommit>, Vec<PositionCommit>),
         gathered: &mut Gathered,
         openings: &BTreeMap<String, RunState>,
@@ -16187,7 +16084,9 @@ impl Runner {
         Ok(TickCommit {
             tick_seq,
             issued_seq: self.seq,
-            journal,
+            // FIX-1025 B3: nothing is journaled (the field goes with the durable writer's
+            // `runner_journal` insert).
+            journal: Vec::new(),
             // Enabled only with complete runner reconstruction of stream,
             // roll-up and derivation state; legacy replay still owns recovery.
             truth_checkpoint: None,
@@ -16420,18 +16319,11 @@ impl Runner {
         }
     }
 
-    /// A tick no commit took (module doc, "Refusals"): common truth applied
-    /// its inputs, so their `STEP` waits for the next commit; the decision
-    /// inputs it applied wait for the next tick that is not exits first, and
-    /// the next tick is. A tick that decided nothing (`undecided`: exits
-    /// first, or catching up) leaves what was deferred before it waiting.
-    fn defer(
-        &mut self,
-        step: Option<serde_json::Value>,
-        decisions: Option<InjectedWire>,
-        undecided: bool,
-    ) {
-        self.pending_steps.extend(step);
+    /// A tick no commit took (module doc, "Refusals"): the decision inputs it
+    /// applied wait for the next tick that is not exits first, and the next
+    /// tick is. A tick that decided nothing (`undecided`: exits first, or
+    /// catching up) leaves what was deferred before it waiting.
+    fn defer(&mut self, decisions: Option<InjectedWire>, undecided: bool) {
         if !undecided {
             self.pending = decisions.filter(|decisions| !decisions.is_empty());
         }

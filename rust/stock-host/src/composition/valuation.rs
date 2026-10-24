@@ -2,6 +2,11 @@
 //! (`plan/UI.md` §16 · §18 · §19; `runtime.sqlite` generation 10,
 //! `stock-domain/migrations/valuation.sql`).
 //!
+//! Since FIX-1025 B1 the display pass ([`DisplayPublisher`]) computes the
+//! valuation only for the NAV point of a session close and publishes no mark or
+//! valuation row, and runs no forward-outcome labeller; both kernels stay for
+//! that point and for their readers' tests until the tables go (B7).
+//!
 //! # What this is not
 //!
 //! Nothing here decides. The planner, management and preflight read the
@@ -109,14 +114,15 @@ pub const MARK_RULE_ID: &str = "runner_mark.v1";
 pub const VALUATION_RULE_ID: &str = "runner_valuation.v1";
 /// Completed daily sessions the 52-week range spans.
 pub const WEEK52_SESSIONS: usize = 252;
-/// How often the runtime restates its marks and valuation (engine ns).
-pub const PUBLISH_INTERVAL_NS: i64 = 5_000_000_000;
+/// How often the display pass asks whether a market's session close is due a NAV point (engine
+/// ns): a calendar look-up, no read. The valuation itself is computed only when one is
+/// ([`DisplayPublisher::step`]); marks and valuation rows are no longer published (FIX-1025
+/// B1(c): the 5 s `runtime_mark` / `runtime_valuation` rewrite — about 25 MB a pass — is gone).
+pub const NAV_CHECK_INTERVAL_NS: i64 = 5_000_000_000;
 /// How often the runtime restates its heartbeat row: once a second — the
 /// runtime ticks every 50 ms and every commit is fsynced, so a row per tick
 /// would be twenty synchronous writes a second for a liveness fact.
 pub const HEARTBEAT_INTERVAL_NS: i64 = 1_000_000_000;
-/// How often unlabelled No-Trade records are examined (engine ns).
-pub const LABEL_INTERVAL_NS: i64 = 60_000_000_000;
 
 /// A display pass at least this long is named in the log ([`DisplayPublisher::timed`]).
 pub const SLOW_PASS_MS: u128 = 300;
@@ -1088,26 +1094,24 @@ fn pump_between(
 // ── the publisher ────────────────────────────────────────────────────────────
 
 /// When the runtime restates its display facts — the heartbeat row, the
-/// valuation snapshot, the forward outcomes — driven from the service loop
-/// after the runner's tick, each only when due. A failed write is logged once
-/// per episode and never stops the loop; a durable failure has already fenced
-/// the writer through the host, and a fenced host is skipped.
+/// NAV point of each session close, the runner's display facts and lists —
+/// driven from the service loop after the runner's tick, each only when due. A
+/// failed write is logged once per episode and never stops the loop; a durable
+/// failure has already fenced the writer through the host, and a fenced host is
+/// skipped. The No-Trade forward labels, the counterfactual arms and the
+/// candidate tags are no longer written (FIX-1025 B1(d)): nothing decides on
+/// them, and the A·B candidate day record (B6) is what is kept of a candidate.
 #[derive(Debug)]
 pub struct DisplayPublisher {
     pid: u32,
     sequence: u64,
     heartbeat_at: Option<i64>,
     phase: Option<stock_runtime::lifecycle::ServiceState>,
-    valued_at: Option<i64>,
-    labeled_at: Option<i64>,
-    /// The counterfactual arms (`counterfactual.rs`) are written; off, the
-    /// pass is never run.
-    arms: bool,
-    armed_at: Option<i64>,
-    /// The candidate tags (`candidate_tags.rs`) are written; off, the pass is
-    /// never run.
-    tags: bool,
-    tagged_at: Option<i64>,
+    /// When the NAV close was last looked for ([`NAV_CHECK_INTERVAL_NS`]).
+    nav_checked_at: Option<i64>,
+    /// Per market, the session close whose NAV pass this process completed: the valuation is
+    /// computed once per close, never again for the same one.
+    nav_closes: BTreeMap<&'static str, NaiveDate>,
     /// The runner's display facts (`runner_facts.rs`) are published; off, the
     /// pass is never run.
     facts: bool,
@@ -1144,12 +1148,8 @@ impl DisplayPublisher {
             sequence: 0,
             heartbeat_at: None,
             phase: None,
-            valued_at: None,
-            labeled_at: None,
-            arms: true,
-            armed_at: None,
-            tags: true,
-            tagged_at: None,
+            nav_checked_at: None,
+            nav_closes: BTreeMap::new(),
             facts: true,
             facts_at: None,
             sections_shown: BTreeMap::new(),
@@ -1162,26 +1162,6 @@ impl DisplayPublisher {
             faults: BTreeMap::new(),
             pass_started: None,
         }
-    }
-
-    /// The same publisher with the counterfactual arms on or off. They are on
-    /// by default; off, nothing else the publisher writes changes, and no
-    /// decision changes either way (`tests/runner.rs`
-    /// `the_counterfactual_arms_change_no_decision`).
-    #[must_use]
-    pub fn with_counterfactual_arms(mut self, on: bool) -> DisplayPublisher {
-        self.arms = on;
-        self
-    }
-
-    /// The same publisher with the candidate tags on or off. They are on by
-    /// default; off, nothing else the publisher writes changes, and no
-    /// decision changes either way (`tests/runner.rs`
-    /// `the_candidate_tags_change_no_decision`).
-    #[must_use]
-    pub fn with_candidate_tags(mut self, on: bool) -> DisplayPublisher {
-        self.tags = on;
-        self
     }
 
     /// The same publisher with the runner's display facts on or off. They are
@@ -1200,12 +1180,10 @@ impl DisplayPublisher {
     }
 
     /// One step at `now`: the heartbeat once a second and on every phase
-    /// change, the valuation every [`PUBLISH_INTERVAL_NS`], the labels every
-    /// [`LABEL_INTERVAL_NS`], the counterfactual arms every
-    /// [`ARMS_INTERVAL_NS`](super::counterfactual::ARMS_INTERVAL_NS), the
-    /// candidate tags every
-    /// [`TAGS_INTERVAL_NS`](super::candidate_tags::TAGS_INTERVAL_NS) and the
-    /// runner's display facts every
+    /// change, the NAV point of a market's session close once per close (looked
+    /// for every [`NAV_CHECK_INTERVAL_NS`]: [`super::nav_history::session_close_due`]
+    /// on the market's calendar; the valuation it is valued by is computed then
+    /// and only then, never published) and the runner's display facts every
     /// [`RUNNER_FACTS_INTERVAL_NS`](super::runner_facts::RUNNER_FACTS_INTERVAL_NS)
     /// — what changed of them — when on.
     /// Returns the log lines this step produced.
@@ -1249,119 +1227,11 @@ impl DisplayPublisher {
                 self.phase = Some(snapshot.lifecycle_state);
             }
         }
-        if due(now, self.valued_at, PUBLISH_INTERVAL_NS) {
-            self.valued_at = Some(now.monotonic_ns);
-            self.pass_started = Some(std::time::Instant::now());
-            let valued = runner.valuation(host, now);
-            let outcome = valued.and_then(|valuation| {
-                host.publish_valuation(&valuation)?;
-                let mut lines: Vec<String> = valuation
-                    .refusals
-                    .first()
-                    .map(|first| {
-                        format!(
-                            "runner display valuation: {} book(s) not read, first: {first}",
-                            valuation.refusals.len()
-                        )
-                    })
-                    .into_iter()
-                    .collect();
-                // The NAV history (`nav_history.rs`): a point per account at
-                // each session close, valued by this pass.
-                for point in runner.nav_points(host, now, &valuation)? {
-                    if host.record_nav_point(&point)? {
-                        lines.push(
-                            json!({
-                                "event": "NAV_POINT_RECORDED",
-                                "rule": super::nav_history::NAV_POINT_RULE_ID,
-                                "account": point.account_id,
-                                "session": point.session_date.to_string(),
-                                "book_at_cost_raw": point.book_at_cost_raw,
-                                "scale": point.scale,
-                                "valued": point.valuation_nav.is_some(),
-                            })
-                            .to_string(),
-                        );
-                    }
-                }
-                Ok((!lines.is_empty()).then(|| {
-                    lines.join(
-                        "
-",
-                    )
-                }))
-            });
-            self.settle("valuation", outcome, &mut log);
-            self.timed("valuation", &mut log);
-            pump_between(&mut between, host, &mut now, &mut log);
-        }
-        if due(now, self.labeled_at, LABEL_INTERVAL_NS) {
-            self.labeled_at = Some(now.monotonic_ns);
-            self.pass_started = Some(std::time::Instant::now());
-            let outcome = runner.forward_labels(host, now.unix_ns).and_then(|pass| {
-                let written = host.record_no_trade_outcomes(&pass.labels)?;
-                Ok((written > 0).then(|| {
-                    json!({
-                        "event": "NO_TRADE_OUTCOMES_LABELLED",
-                        "generator": OUTCOME_GENERATOR_VERSION,
-                        "written": written,
-                        "pending": pass.pending,
-                        "unlabelable": pass.unlabelable,
-                    })
-                    .to_string()
-                }))
-            });
-            self.settle("labels", outcome, &mut log);
-            self.timed("labels", &mut log);
-            pump_between(&mut between, host, &mut now, &mut log);
-        }
-        if self.arms && due(now, self.armed_at, super::counterfactual::ARMS_INTERVAL_NS) {
-            self.armed_at = Some(now.monotonic_ns);
-            self.pass_started = Some(std::time::Instant::now());
-            let outcome = runner
-                .counterfactual_arms(host, now.unix_ns)
-                .and_then(|pass| {
-                    let written = host.record_counterfactual_arms(&pass.rows)?;
-                    Ok((written > 0).then(|| {
-                        json!({
-                            "event": "COUNTERFACTUAL_ARMS_LABELLED",
-                            "generator": super::counterfactual::ARMS_GENERATOR_VERSION,
-                            "written": written,
-                            "candidates": pass.candidates,
-                            "pending": pass.pending,
-                            "unlabelable": pass.unlabelable,
-                        })
-                        .to_string()
-                    }))
-                });
-            self.settle("arms", outcome, &mut log);
-            self.timed("arms", &mut log);
-            pump_between(&mut between, host, &mut now, &mut log);
-        }
-        if self.tags && due(now, self.tagged_at, super::candidate_tags::TAGS_INTERVAL_NS) {
-            self.tagged_at = Some(now.monotonic_ns);
-            self.pass_started = Some(std::time::Instant::now());
-            let outcome = runner
-                .candidate_tags(host, now.unix_ns)
-                .and_then(|pass| {
-                    let written = host.record_candidate_tags(&pass.rows)?;
-                    Ok((written > 0 || pass.unplaced > 0).then(|| {
-                        json!({
-                            "event": "CANDIDATE_TAGS_RECORDED",
-                            "rule": stock_strategy::candidate_tags::CANDIDATE_TAGS_RULE,
-                            "written": written,
-                            "candidates": pass.candidates,
-                            "tagged": pass.count(stock_strategy::candidate_tags::TagStatus::Tagged),
-                            "session_passed": pass.count(stock_strategy::candidate_tags::TagStatus::SessionPassed),
-                            "no_screen": pass.count(stock_strategy::candidate_tags::TagStatus::NoScreen),
-                            "unplaced": pass.unplaced,
-                        })
-                        .to_string()
-                    }))
-                });
-            self.settle("tags", outcome, &mut log);
-            self.timed("tags", &mut log);
-            pump_between(&mut between, host, &mut now, &mut log);
+        if due(now, self.nav_checked_at, NAV_CHECK_INTERVAL_NS) {
+            self.nav_checked_at = Some(now.monotonic_ns);
+            if self.nav_pass(runner, host, now, &mut log) {
+                pump_between(&mut between, host, &mut now, &mut log);
+            }
         }
         if self.facts
             && due(
@@ -1463,6 +1333,84 @@ impl DisplayPublisher {
             pump_between(&mut between, host, &mut now, &mut log);
         }
         log
+    }
+
+    /// The NAV points of the session closes due at `now` (`nav_history.rs`): for each market of
+    /// the runner's accounts whose latest close [`super::nav_history::session_close_due`] states
+    /// and this process has not passed yet, the valuation is computed — in memory, never
+    /// published — and every due account's point recorded (`Runner::nav_points`, which skips a
+    /// close already recorded, so a restart adds no second point). A pass that fails is tried
+    /// again at the next check. Returns whether a valuation was computed.
+    fn nav_pass(
+        &mut self,
+        runner: &mut super::runner::Runner,
+        host: &mut crate::service::HostService,
+        now: crate::service::Time,
+        log: &mut Vec<String>,
+    ) -> bool {
+        let mut due: BTreeMap<&'static str, NaiveDate> = BTreeMap::new();
+        for (key, _) in runner.accounts() {
+            let market = key.market();
+            if due.contains_key(market.code()) {
+                continue;
+            }
+            match super::nav_history::session_close_due(
+                runner.truth().boot.calendar(market),
+                now.unix_ns,
+            ) {
+                Ok(Some((session, _))) if self.nav_closes.get(market.code()) != Some(&session) => {
+                    due.insert(market.code(), session);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    self.settle(
+                        "nav",
+                        Err(crate::service::HostError::Composition(error)),
+                        log,
+                    );
+                    return false;
+                }
+            }
+        }
+        if due.is_empty() {
+            return false;
+        }
+        self.pass_started = Some(std::time::Instant::now());
+        let outcome = runner.valuation(host, now).and_then(|valuation| {
+            let mut lines: Vec<String> = valuation
+                .refusals
+                .first()
+                .map(|first| {
+                    format!(
+                        "runner NAV valuation: {} book(s) not read, first: {first}",
+                        valuation.refusals.len()
+                    )
+                })
+                .into_iter()
+                .collect();
+            for point in runner.nav_points(host, now, &valuation)? {
+                if host.record_nav_point(&point)? {
+                    lines.push(
+                        json!({
+                            "event": "NAV_POINT_RECORDED",
+                            "rule": super::nav_history::NAV_POINT_RULE_ID,
+                            "account": point.account_id,
+                            "session": point.session_date.to_string(),
+                            "book_at_cost_raw": point.book_at_cost_raw,
+                            "scale": point.scale,
+                            "valued": point.valuation_nav.is_some(),
+                        })
+                        .to_string(),
+                    );
+                }
+            }
+            Ok((!lines.is_empty()).then(|| lines.join("\n")))
+        });
+        if self.settle("nav", outcome, log) {
+            self.nav_closes.extend(due);
+        }
+        self.timed("nav", log);
+        true
     }
 
     /// A pass of this step that held the service loop at least [`SLOW_PASS_MS`]: one line naming

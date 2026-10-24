@@ -16,7 +16,7 @@
 //!   retired rule and only the retired rule: the marker records the approval,
 //!   a named read of the partition already refuses ([`stock_lake::LakeError::Retired`]),
 //!   and a generation an open run is still reading is pinned by the authority
-//!   anyway (`produce_lake_pins_with_reads`). Every partition that is not retired
+//!   anyway (`LakePinEvidence::produce`). Every partition that is not retired
 //!   keeps [`crate::lake_gc`]'s "unknown = keep";
 //! * no authority (`--runtime-db` absent or refused) → nothing is collected.
 //!
@@ -275,11 +275,6 @@ pub fn run_retired(
             PlanPins::Pins(pins) => pinned_of(pins, part),
             PlanPins::Refused(reason) => {
                 out.skipped = Some(reason.clone());
-                results.push((part.clone(), out));
-                continue;
-            }
-            PlanPins::NotNeeded => {
-                out.skipped = Some("no pin authority".to_string());
                 results.push((part.clone(), out));
                 continue;
             }

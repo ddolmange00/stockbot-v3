@@ -454,9 +454,8 @@ use crate::composition::quotes::LakeQuotes;
 use crate::composition::regime_basis::RegimeBasisTable;
 use crate::composition::runner::{
     DailyBackfill, DailyFeed, DailyWarmup, Derivations, LakeFeed, LaneDeclaration, NoQuotes,
-    PinnedBoot, QuoteSource, RestingPolicy, Runner, RunnerAccount, RunnerConfig,
-    RunnerLiveAccount, RunnerPaperAccount, TailFeed, TickBudget, TickReport, TrialProvenance,
-    contest_tradable,
+    PinnedBoot, QuoteSource, RestingPolicy, Runner, RunnerAccount, RunnerConfig, RunnerLiveAccount,
+    RunnerPaperAccount, TailFeed, TickBudget, TickReport, TrialProvenance, contest_tradable,
 };
 use crate::composition::setup_priority::SetupPriorityTable;
 use crate::composition::{BarStore, BootInputs, IngestClock, RuntimeComposition, SourceProvenance};
@@ -3200,9 +3199,12 @@ impl ShadowConfig {
                 .iter()
                 .filter(|instrument| instrument.symbol.market() == declared.market)
                 .filter_map(|instrument| {
-                    instrument
-                        .exchange
-                        .map(|exchange| (instrument.id.as_str().to_owned(), exchange.code().to_owned()))
+                    instrument.exchange.map(|exchange| {
+                        (
+                            instrument.id.as_str().to_owned(),
+                            exchange.code().to_owned(),
+                        )
+                    })
                 })
                 .collect(),
             lot_size,
@@ -4970,7 +4972,12 @@ struct PaperStatusDocument<'a> {
 /// venues}` with `venues` the [`PaperVenueStatus`] list in account order
 /// (`state` `ENABLED`/`DISABLED`, `reason_code`, `degraded`, …), written
 /// whole — a staging file renamed over it — at boot and whenever a status
-/// changes ([`PaperVenueLog::step`] said so). A deployment declaring no
+/// differs in anything from the one last written, its instants included: every
+/// broker read restates the cash observation (`broker_cash`), so the file is
+/// rewritten at every read and its figures are never older than the read
+/// (FIX-1025 B1(a): the desk's account readout reads it). The log line is a
+/// separate rule ([`PaperVenueLog`]): it is written only when what the status
+/// says changes, never for a new instant alone. A deployment declaring no
 /// paper venue writes nothing, unless a file of an earlier one is there: it
 /// is then restated with no venue, so it never speaks for venues that are
 /// gone. A write that fails is tried again at the next step.
@@ -4980,6 +4987,9 @@ pub struct PaperStatusFile {
     producer: String,
     due: bool,
     last_error: Option<String>,
+    /// The statuses last written; `Some(empty)` for a deployment with nothing
+    /// to state, so its empty steps write nothing.
+    written: Option<Vec<PaperVenueStatus>>,
 }
 
 impl PaperStatusFile {
@@ -4993,18 +5003,15 @@ impl PaperStatusFile {
             producer: format!("stock-execd:{}", std::process::id()),
             due,
             last_error: None,
+            written: (!due).then(Vec::new),
         }
     }
 
-    /// Writes `statuses` when they `changed` or a write is still due. Returns
-    /// a line the first time a write fails (once per distinct failure).
-    pub fn step(
-        &mut self,
-        statuses: &[PaperVenueStatus],
-        changed: bool,
-        now: Time,
-    ) -> Option<String> {
-        if !(changed || self.due) {
+    /// Writes `statuses` when they differ from the ones last written (an
+    /// instant counts) or a write is still due. Returns a line the first time
+    /// a write fails (once per distinct failure).
+    pub fn step(&mut self, statuses: &[PaperVenueStatus], now: Time) -> Option<String> {
+        if !self.due && self.written.as_deref() == Some(statuses) {
             return None;
         }
         self.due = true;
@@ -5012,6 +5019,7 @@ impl PaperStatusFile {
             Ok(()) => {
                 self.due = false;
                 self.last_error = None;
+                self.written = Some(statuses.to_vec());
                 None
             }
             Err(error) => {
@@ -5060,13 +5068,43 @@ impl PaperStatusFile {
 
 /// Each paper venue's readiness ([`ShadowExecd::paper_status`]) as execd's
 /// `PAPER_VENUE_STATUS` lines: one per account when its status first is and
-/// whenever it changes — order capability, new-risk readiness, every reason
-/// it is not ready, the contest list's generation, the orders handed to an
-/// operator. The reasons are fixed sentences, so an unchanged venue costs no
-/// line.
+/// whenever what it says changes ([`log_identity`]) — order capability,
+/// new-risk readiness, every reason it is not ready, the contest list's
+/// generation, the orders handed to an operator, the cash figures and their
+/// quality, the shares held. The reasons are fixed sentences, so an unchanged
+/// venue costs no line. An instant alone (the cash observation's, the
+/// balance's) or a holding's price moving with the market is no change: those
+/// moved at every broker read and made the line 60 MB a day (FIX-1025 B1(a));
+/// the status file ([`PaperStatusFile`]) still restates them at every read.
 #[derive(Debug, Default)]
 pub struct PaperVenueLog {
     last: BTreeMap<String, PaperVenueStatus>,
+}
+
+/// What of `status` a `PAPER_VENUE_STATUS` line is written again for
+/// ([`PaperVenueLog`]): the status with its instants and its market-moving
+/// figures cleared — the cash observation's `as_of_ns` / `observed_at_ns` /
+/// `valid_until_ns`, the balance's `as_of_ns` and total value, and each
+/// holding's price, value and P&L. Its cash figures, quality, the shares held
+/// and their average stay: they move with a fill, a deposit or a fault.
+fn log_identity(status: &PaperVenueStatus) -> PaperVenueStatus {
+    let mut identity = status.clone();
+    if let Some(cash) = identity.broker_cash.as_mut() {
+        cash.as_of_ns = None;
+        cash.observed_at_ns = 0;
+        cash.valid_until_ns = 0;
+        if let Some(balance) = cash.balance.as_mut() {
+            balance.as_of_ns = 0;
+            balance.total_eval = None;
+            for holding in &mut balance.holdings {
+                holding.price = None;
+                holding.eval_amount = None;
+                holding.pnl = None;
+                holding.pnl_rate_pct = None;
+            }
+        }
+    }
+    identity
 }
 
 impl PaperVenueLog {
@@ -5087,7 +5125,8 @@ impl PaperVenueLog {
     ) -> serde_json::Result<Vec<String>> {
         let mut lines = Vec::new();
         for status in statuses {
-            if self.last.get(&status.account_id) == Some(status) {
+            let identity = log_identity(status);
+            if self.last.get(&status.account_id) == Some(&identity) {
                 continue;
             }
             lines.push(serde_json::to_string(&PaperVenueLine {
@@ -5095,7 +5134,7 @@ impl PaperVenueLog {
                 at_ns: now.unix_ns,
                 status,
             })?);
-            self.last.insert(status.account_id.clone(), status.clone());
+            self.last.insert(status.account_id.clone(), identity);
         }
         Ok(lines)
     }
