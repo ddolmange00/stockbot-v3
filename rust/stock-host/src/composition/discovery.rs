@@ -1763,7 +1763,7 @@ fn compose_setup(
             market: view.market,
             last_price: last.bar.close(),
             atr_14: atr,
-            atr_w1: weekly_atr(ir, bars, instrument, &daily.bar, calendar, atr.price_scale()),
+            atr_w1: weekly_atr(ir, bars, instrument, daily.bar, calendar, atr.price_scale()),
             source: V2Source::Setup {
                 entry: live.entry,
                 invalidation: live.invalidation,

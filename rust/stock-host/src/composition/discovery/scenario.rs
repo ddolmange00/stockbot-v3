@@ -359,7 +359,7 @@ fn after_breakout(
         market: view.market,
         last_price: last.bar.close(),
         atr_14: atr,
-        atr_w1: weekly_atr(ir, bars, instrument, &daily.bar, calendar, atr.price_scale()),
+        atr_w1: weekly_atr(ir, bars, instrument, daily.bar, calendar, atr.price_scale()),
         source: V2Source::Setup {
             entry: coordinates.entry(),
             invalidation,
