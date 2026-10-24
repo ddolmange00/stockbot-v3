@@ -3110,8 +3110,7 @@ fn morning_to_trigger(rig: &mut Rig) -> Vec<(&'static str, TickReport)> {
 /// The host refuses a whole tick when the outbox cannot take its frames: the
 /// protective exit's tick writes nothing and fences nothing, the runner
 /// restores its state from the file, and the next tick runs exits first — the
-/// exit commits, carrying the refused tick's inputs, and no decision input is
-/// taken until the tick after.
+/// exit commits, and no decision input is taken until the tick after.
 #[test]
 fn a_refused_tick_restores_and_the_next_one_exits_first() {
     let lake = lake();
@@ -3132,7 +3131,6 @@ fn a_refused_tick_restores_and_the_next_one_exits_first() {
     }
     let rows = |rig: &Rig| {
         [
-            "SELECT count(*) FROM runner_journal",
             "SELECT count(*) FROM decision_tape_link",
             "SELECT sum(row_version) FROM position_state",
             "SELECT count(*) FROM execution_intents",
@@ -3156,14 +3154,10 @@ fn a_refused_tick_restores_and_the_next_one_exits_first() {
     );
     assert_eq!(exits.entries, 0);
     assert!(!rig.runner().exits_first());
-    let journal = rig.strings(
-        "SELECT json_extract(recorded_json,'$.record') FROM runner_journal \
-         ORDER BY journal_seq DESC LIMIT 3",
-    );
     assert_eq!(
-        journal,
-        ["CARRY", "STEP", "STEP"],
-        "the exit's commit carries the refused tick's inputs too"
+        rig.count("SELECT count(*) FROM runner_journal"),
+        0,
+        "no commit journals anything (FIX-1025 B3)"
     );
     let family_of = |rig: &mut Rig| {
         rig.runner()
@@ -3373,11 +3367,6 @@ fn the_run_is_sealed_when_its_session_is_over() {
         at += NS;
         closing = rig.tick(at);
     }
-    let closed = rig.count(
-        "SELECT count(*) FROM runner_journal, json_each(runner_journal.recorded_json, '$.inputs') \
-         WHERE json_extract(json_each.value, '$.input.kind') = 'SESSION_CLOSE'",
-    );
-    assert_eq!(closed, 1, "one session close, journaled like any input");
     let early = rig.tick(day(15, 39, 59));
     assert!(early.sealed.is_empty());
     assert_eq!(

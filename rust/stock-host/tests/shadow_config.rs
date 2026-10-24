@@ -1582,22 +1582,6 @@ fn deploy_s04(state: &Path) {
     .expect("S04 activates");
 }
 
-/// The inputs journaled from each source, by source name.
-fn journaled(state: &Path) -> BTreeMap<String, i64> {
-    let db = Connection::open(state.join("runtime.sqlite")).expect("runtime.sqlite");
-    let mut stmt = db
-        .prepare(
-            "SELECT json_extract(input.value, '$.source'), count(*) \
-             FROM runner_journal, json_each(runner_journal.recorded_json, '$.inputs') AS input \
-             GROUP BY 1",
-        )
-        .expect("query");
-    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-        .expect("rows")
-        .collect::<Result<_, _>>()
-        .expect("journal")
-}
-
 /// The runtime side exactly as `stock-runtime --shadow-config` builds it —
 /// the config's accounts opened, `Runner::boot` over its `RunnerConfig` (the
 /// lake feed, the daily feed, the lake daily backfill, the weekly roll-up and
@@ -1681,17 +1665,6 @@ fn the_runtime_built_from_the_config_runs_a_session() {
             ("seal", 0),
         ],
         "the month's daily bars, the prints as they became due, the session close"
-    );
-    let journal = journaled(&state.0);
-    assert_eq!(
-        journal.get("daily:KR").copied(),
-        Some(i64::try_from(september().len()).expect("count"))
-    );
-    assert_eq!(journal.get(&format!("lake:{PARTITION}")).copied(), Some(5));
-    assert_eq!(
-        journal.get("calendar").copied(),
-        Some(1),
-        "one session close"
     );
 
     let (_, seal) = ticks.last().expect("the seal tick");
@@ -1849,9 +1822,6 @@ fn a_tail_config_follows_the_day_the_collector_committed() {
         ],
         "the prints as they became due, as the replay of the partition gives them"
     );
-    let journal = journaled(&state.0);
-    assert_eq!(journal.get("tail:KR").copied(), Some(5));
-    assert_eq!(journal.get(&format!("lake:{PARTITION}")), None);
 
     let seal = seal.expect("the seal tick");
     assert_eq!(seal.trials.len(), 1);
@@ -2275,18 +2245,6 @@ fn the_runtime_runs_kr_and_us_on_their_own_session_clocks() {
         "the US account's run waits for New York's open"
     );
     assert_eq!(runs[3].2, Some(us_run), "and opens at it");
-    let journal = journaled(&state.0);
-    assert_eq!(
-        (
-            journal.get("daily:KR").copied(),
-            journal.get("daily:US").copied()
-        ),
-        (
-            Some(i64::try_from(september().len()).expect("count")),
-            Some(i64::try_from(us_september().len()).expect("count")),
-        ),
-        "each market's daily bars under its own source"
-    );
     assert!(!runtime.snapshot().fenced);
 }
 

@@ -7128,7 +7128,10 @@ impl Runner {
             .then(|| preview_accounts(&reads, &gathered));
 
         // ⑧ one commit — of what the tick changed, never a journal of its inputs (FIX-1025 B3:
-        // `runner_journal` is no longer written; a source cursor moving is no reason to commit).
+        // `runner_journal` is no longer written, and a source cursor moving alone is no reason to
+        // commit). A tick that applied inputs or decision inputs still commits: its receipt is
+        // what moves the runner's committed rows, execution cursor and runs on.
+        let applied_any = drained || decisions.as_ref().is_some_and(|d| !d.is_empty());
         let openings = self.open_runs(&reads, &gathered, now)?;
         self.dedupe_no_trades(&mut gathered.no_trades, at.decision_at_ns());
         let (candidates, positions) = self.rows(&gathered)?;
@@ -7136,7 +7139,8 @@ impl Runner {
         // in the tick's own commit.
         let judge_view = self.judge_view_changes(at.decision_at_ns(), &mut report);
         gathered.judge_view.clone_from(&judge_view);
-        let needed = self.seq != self.committed_seq
+        let needed = applied_any
+            || self.seq != self.committed_seq
             || !candidates.is_empty()
             || !positions.is_empty()
             || !gathered.no_trades.is_empty()
@@ -15945,14 +15949,6 @@ impl Runner {
                 }
             })
             .collect()
-    }
-
-    /// The market of an account.
-    fn market_of(&self, account_id: &str) -> Option<MarketId> {
-        self.accounts
-            .iter()
-            .find(|account| account.key.account_id() == account_id)
-            .map(|account| account.key.market())
     }
 
     /// Adds the generations inputs read since the last commit to the open
