@@ -36,7 +36,6 @@
   import { nearestStop, slotOf } from './holdingState';
   import { SellSlotTracker, chartSlots } from '../analysis/sellSlotChart.svelte';
   import { listsQuery } from '../discover/listsQuery.svelte';
-  import { bpText } from '../../data/valuation';
   import { closestEntry, closestStop } from './summary';
   import { MARKET_WORD, absentShort, controlLine, decimalDirection, heldCount, moneyText, sourceLine, stations, type Tone } from './view';
 
@@ -208,11 +207,6 @@
                 <dt>{tr ? '오늘 실현' : '누적 실현'}</dt>
                 <dd class="tnum dir-{decimalDirection(tr?.amount ?? null)}" use:tip={tr?.blank_reason ?? null}>{tr && tr.amount !== null ? moneyText(tr.amount, tr.currency ?? a.currency) : (tr ? '—' : moneyText(a.realized_pnl, a.currency))}</dd>
                 <dd class="s tnum">{tr && tr.sells !== null ? `매도 ${tr.sells}건` : ''}</dd>
-              </div>
-              <div>
-                <dt>평가</dt>
-                <dd class="tnum dir-{decimalDirection(v?.unrealized_net ?? null)}" class:stale={v?.status === 'STALE'} use:tip={v?.blank_reason ?? '청산 수수료 뺀 평가 손익'}>{v?.unrealized_net ? moneyText(v.unrealized_net, a.currency) : '—'}</dd>
-                <dd class="s tnum">{v && v.unrealized_net_bp_of_book !== null ? bpText(v.unrealized_net_bp_of_book) : ''}</dd>
               </div>
               <div>
                 <dt>보유</dt>

@@ -98,7 +98,7 @@
 //! the runner will not act on it whatever its gate says (review G F5, 2026-10-13).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use chrono::NaiveDate;
 use rusqlite::ToSql;
@@ -1278,22 +1278,11 @@ fn context_of<'a>(f4: Option<&'a F4Feed>, days: &[i32]) -> ScanContext<'a> {
     f4.map_or(ScanContext::NONE, |feed| feed.context(days))
 }
 
-/// Feeds held by [`f4_feed`]; a full cache is emptied.
-const F4_CACHE_CAP: usize = 512;
-
-/// (repo root, market, the clock's as-of date, lane id) → the feed, or `None` when it could not
-/// be read (kept too, so a failure is logged once per key).
-type F4Cache = BTreeMap<(PathBuf, &'static str, i32, String), Option<std::sync::Arc<ScanFeeds>>>;
-
-fn f4_cache() -> &'static std::sync::Mutex<F4Cache> {
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<F4Cache>> = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| std::sync::Mutex::new(BTreeMap::new()))
-}
-
 /// F4's feed of `symbol` in `market` as of `now_ns` ([`F4Feed`]), read below the repo `root`
-/// (`data/lake/analysis`, the lake's `setup-facts` input) once per (root, market, as-of date,
-/// symbol). `None` = no feed: the clock or a partition could not be read (logged once per key),
-/// and F4 is absent `EVENTS_UNSTATED`, as with a feed that does not cover the window.
+/// (`data/lake/analysis`, the lake's `setup-facts` input) on every call — no cache (FIX-1025 E16:
+/// the instrument page's setups are the premarket batch's, a chart reads its one instrument's feed
+/// once). `None` = no feed: the clock or a partition could not be read (logged), and F4 is absent
+/// `EVENTS_UNSTATED`, as with a feed that does not cover the window.
 pub(crate) fn f4_feed(root: &Path, market: &str, symbol: &str, now_ns: i64) -> Option<F4Feed> {
     let market = super::market_key(market);
     let clock = match Clock::new(market, None, now_ns) {
@@ -1305,36 +1294,19 @@ pub(crate) fn f4_feed(root: &Path, market: &str, symbol: &str, now_ns: i64) -> O
             return None;
         }
     };
-    let key = (root.to_path_buf(), market, clock.as_of, symbol.to_owned());
-    let held = f4_cache()
-        .lock()
-        .ok()
-        .and_then(|cache| cache.get(&key).cloned());
-    let feeds = match held {
-        Some(feeds) => feeds,
-        None => {
-            let read = adverse_feeds(
-                &root.join("data").join(stock_analysis::ANALYSIS_LAKE),
-                market_id(market),
-                std::iter::once(symbol),
-                clock,
+    let read = adverse_feeds(
+        &root.join("data").join(stock_analysis::ANALYSIS_LAKE),
+        market_id(market),
+        std::iter::once(symbol),
+        clock,
+    );
+    let feeds = match read {
+        Ok(feeds) => Some(std::sync::Arc::new(feeds)),
+        Err(error) => {
+            eprintln!(
+                "stock-surface: F4 adverse feed {market}:{symbol} unreadable — {error} (F4 EVENTS_UNSTATED)"
             );
-            let feeds = match read {
-                Ok(feeds) => Some(std::sync::Arc::new(feeds)),
-                Err(error) => {
-                    eprintln!(
-                        "stock-surface: F4 adverse feed {market}:{symbol} unreadable — {error} (F4 EVENTS_UNSTATED)"
-                    );
-                    None
-                }
-            };
-            if let Ok(mut cache) = f4_cache().lock() {
-                if cache.len() >= F4_CACHE_CAP {
-                    cache.clear();
-                }
-                cache.insert(key, feeds.clone());
-            }
-            feeds
+            None
         }
     };
     feeds.map(|feeds| F4Feed {
