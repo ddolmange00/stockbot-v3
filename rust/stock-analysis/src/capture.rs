@@ -57,9 +57,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use arrow::array::{
-    BooleanArray, Date32Array, Float64Array, Int64Array, RecordBatch, StringArray,
-};
+use arrow::array::{BooleanArray, Date32Array, Float64Array, Int64Array, RecordBatch, StringArray};
 use chrono::{Duration, NaiveDate, TimeZone};
 use chrono_tz::Tz;
 use rusqlite::{Connection, OpenFlags, params};

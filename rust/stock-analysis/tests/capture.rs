@@ -230,7 +230,11 @@ fn each_mover_gets_its_deepest_stage_and_the_cause_short_of_an_entry() {
     assert_eq!(watched.watch_at_ns, Some(kst(d(11), 8, 30)));
     assert!((watched.change_pct - 20.0).abs() < 1e-9);
     let named = rows["000002"];
-    assert_eq!(named.stage, Stage::Candidate, "a C name; the US row of the same code is not this market's");
+    assert_eq!(
+        named.stage,
+        Stage::Candidate,
+        "a C name; the US row of the same code is not this market's"
+    );
     assert_eq!(named.candidate_id, None);
     assert_eq!(named.cause_source.as_deref(), Some("DAY_RECORD"));
     assert_eq!(named.cause_code.as_deref(), Some("GRADE_NOT_ADMITTED:C"));

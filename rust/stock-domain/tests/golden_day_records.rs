@@ -241,15 +241,7 @@ fn a_candidate_that_falls_out_of_a_and_b_keeps_its_row_with_the_drop() {
     );
     let refused = writer
         .write_transaction(|tx| {
-            day_records::mark_candidate_dropped(
-                tx,
-                "2026-10-26",
-                "KR",
-                "005930",
-                "S04",
-                "B",
-                later,
-            )
+            day_records::mark_candidate_dropped(tx, "2026-10-26", "KR", "005930", "S04", "B", later)
         })
         .expect_err("B is not a drop");
     assert_eq!(invalid_field(refused), "candidate_day.last_grade");
