@@ -5490,12 +5490,15 @@ mod paper_audit {
             "{report:?}"
         );
 
+        // The broker names the first; the second's answer is scripted before
+        // the tick that may send it (an unscripted send is withdrawn, and
+        // counted).
         io.state().late.push(accepted_late(7, "0000032380"));
+        io.push_answer(accepted("0000032381", Some("00950")));
         rig.tick(&mut driver, sec(5));
         rig.tick(&mut driver, sec(6));
-        assert_eq!(rig.order_state("p-dup-1"), "ACK");
-        io.push_answer(accepted("0000032381", Some("00950")));
         rig.tick(&mut driver, sec(7));
+        assert_eq!(rig.order_state("p-dup-1"), "ACK");
         assert_eq!(rig.order_state("p-dup-2"), "ACK");
         assert_eq!(io.state().sent.len(), 2, "sent once the first is named");
 

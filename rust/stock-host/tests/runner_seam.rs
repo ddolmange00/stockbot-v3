@@ -1675,6 +1675,8 @@ fn refused_then_acknowledged(side: Side, crash: bool) -> CancelEnd {
     );
 
     // Attempt 2: admitted because the venue refused the first; acknowledged.
+    // Sent no sooner than a second after the refused one (FIX-1025 A7).
+    world.step += 1_000_000_000;
     let receipt = commit(&mut world, cancel(intent)).unwrap();
     assert_eq!(receipt.cancels, vec![intent.to_string()]);
     refused(
