@@ -2309,16 +2309,63 @@ impl HostService {
 
     /// One account's capital and every new-risk gate, read-only
     /// ([`CapitalView`]). Never fences: a refused or failed read is returned
-    /// and the writer is untouched. `now` is the instant freshness and the clock
-    /// are judged at.
+    /// and the writer is untouched. `now` is the instant the clock and the
+    /// account's broker reads are judged at: an account execd states broker
+    /// reads for (`Wire::BrokerCash`, [`crate::execution::BrokerReadStatus`])
+    /// admits new risk in no instrument while they are not fresh (FIX-1025 D2)
+    /// — the one rule; no instrument's own broker row refuses it. While new
+    /// risk is admitted, an instrument whose row does not admit it on its own
+    /// (none, lapsed, diverged, recovering) is stamped `MATCHED` at the reads'
+    /// instant — the older of the two reads, valid to their freshness bound; a
+    /// Shadow account, which has no broker, at `now` — with no broker quantity
+    /// (`position_qty` `None`: nothing the broker stated is claimed). A row
+    /// that admits it on its own keeps its stamp and its stated quantity.
     pub fn capital_view(
         &self,
         account: &stock_execution::AccountKey,
         now: Time,
     ) -> Result<CapitalView> {
-        let mut view = self.durable.capital_view(account, now.unix_ns)?;
+        let mut view = self.durable.capital_view(account)?;
         view.clock_blocks_new_risk = self.clock_health(now).blocks_new_risk();
         view.draining = !self.fsm.state().accepts_readiness_observation();
+        let reads = self
+            .broker_cash(account.account_id())
+            .and_then(|cash| cash.reads);
+        let stamp = match reads {
+            Some(reads) if !reads.fresh_at(now.unix_ns) => None,
+            Some(reads) => reads
+                .balance_at_ns
+                .zip(reads.orders_at_ns)
+                .map(|(balance, orders)| balance.min(orders))
+                .zip(reads.fresh_until_ns),
+            None => Some((now.unix_ns, now.unix_ns)),
+        };
+        let Some((observed_at_ns, valid_until_ns)) = stamp else {
+            view.fresh_instruments.clear();
+            return Ok(view);
+        };
+        if let Some(rows) = view.broker_truth.as_mut() {
+            for instrument in &view.fresh_instruments {
+                let admits = rows.get(instrument).is_some_and(|row| {
+                    stock_features::truth_admits_new_risk(
+                        &row.state,
+                        row.observed_at_ns,
+                        now.unix_ns,
+                    )
+                });
+                if !admits {
+                    rows.insert(
+                        instrument.clone(),
+                        crate::execution::BrokerTruthStamp {
+                            state: "MATCHED".to_owned(),
+                            observed_at_ns,
+                            valid_until_ns,
+                            position_qty: None,
+                        },
+                    );
+                }
+            }
+        }
         Ok(view)
     }
 
@@ -3240,9 +3287,8 @@ impl HostService {
                 .values()
                 .filter_map(|cash| {
                     let reads = cash.reads?;
-                    let age = |at: Option<i64>| {
-                        at.map(|at| now.unix_ns.saturating_sub(at) / 1_000_000)
-                    };
+                    let age =
+                        |at: Option<i64>| at.map(|at| now.unix_ns.saturating_sub(at) / 1_000_000);
                     Some(drain_left::BrokerReadAge {
                         account_id: cash.account_id.clone(),
                         balance_age_ms: age(reads.balance_at_ns),

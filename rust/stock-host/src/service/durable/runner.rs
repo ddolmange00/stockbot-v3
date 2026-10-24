@@ -78,10 +78,12 @@ impl DurableExecution {
         Ok(())
     }
 
-    /// The durable part of [`CapitalView`] at `now_ns` (freshness is judged at
-    /// that instant). `clock_blocks_new_risk` and `draining` are left `false`
-    /// for the host to fill in: they are facts about the process, not the file.
-    pub fn capital_view(&self, account: &AccountKey, now_ns: i64) -> Result<CapitalView> {
+    /// The durable part of [`CapitalView`]. `clock_blocks_new_risk` and
+    /// `draining` are left `false`, and `fresh_instruments` holds every
+    /// instrument the account may be asked about, for the host to judge: they
+    /// are facts about the process (the clock, the drain, the account's broker
+    /// reads — FIX-1025 D2), not the file.
+    pub fn capital_view(&self, account: &AccountKey) -> Result<CapitalView> {
         self.runtime_seam()?;
         let id = account.account_id();
         let row: Option<AccountRow> = self.writer.read(|conn| {
@@ -162,21 +164,18 @@ impl DurableExecution {
             for instrument in stmt.query_map([id], |r| r.get::<_, String>(0))? {
                 occupied_instruments.insert(instrument?);
             }
-            // The instruments whose broker truth admits new risk at `now_ns` - the one rule
-            // (`stock_features::truth_admits_new_risk`): MATCHED, stamped no more than a minute
-            // after `now_ns` (a renewal landing mid-tick replaces the row the tick began under),
-            // and no older than five minutes. No 15 s window judged to the instant.
+            // No per-instrument broker truth admits or refuses new risk (FIX-1025 D2, 정민님
+            // 2026-10-25): the account's broker reads do, for the whole account
+            // (`HostService::capital_view` empties this set while they are not fresh; the runner
+            // refuses the account's new risk `BROKER_READ_STALE`). The set is every instrument
+            // the account may be asked about — a candidate not closed, an open lot, a working
+            // order, a pair with a broker row — so no instrument is refused for lacking a row.
+            let mut fresh_instruments: BTreeSet<String> = occupied_instruments.clone();
             let mut stmt = conn.prepare(
-                "SELECT instrument_id, state, observed_at_ns FROM execution_truth WHERE account_id=?1",
+                "SELECT DISTINCT instrument_id FROM candidate_record WHERE state <> 'CLOSED'                  UNION SELECT instrument_id FROM open_orders WHERE account_id=?1                  AND state NOT IN ('FILLED','CANCELLED','REJECTED')                  UNION SELECT instrument_id FROM execution_truth WHERE account_id=?1",
             )?;
-            let mut fresh_instruments = BTreeSet::new();
-            for row in stmt.query_map([id], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
-            })? {
-                let (instrument, state, observed_at_ns) = row?;
-                if stock_features::truth_admits_new_risk(&state, observed_at_ns, now_ns) {
-                    fresh_instruments.insert(instrument);
-                }
+            for instrument in stmt.query_map([id], |r| r.get::<_, String>(0))? {
+                fresh_instruments.insert(instrument?);
             }
             let mut stmt = conn.prepare(
                 "SELECT instrument_id, state, observed_at_ns, valid_until_ns, evidence_json \

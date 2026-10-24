@@ -3762,7 +3762,8 @@ fn live_account(
 /// (module doc, "Paper accounts"): the view's free cash becomes the lesser of
 /// the ledger's and the broker's orderable cash — the newest observation
 /// execd sent (`HostService::broker_cash`; a live account's over the live
-/// link). No tradable list, no observation,
+/// link). No tradable list, no observation, broker reads not fresh at `now_ns`
+/// (`BROKER_READ_STALE`, FIX-1025 D2),
 /// one not usable at `now_ns` (`STALE`, `MISSING`, past its validity), or one
 /// of another market or money scale: `Err(why)`, the account's new risk
 /// `NOT_READY` and its view left as the ledger states it — never cash 0, and
@@ -3785,6 +3786,12 @@ fn paper_cash(
             cash.market.code(),
             account.key.market().code()
         ));
+    }
+    // FIX-1025 D2: the account's new risk goes only while its broker reads — balance and open
+    // orders — are fresh (`BROKER_READ_STALE`); a venue that states none (`reads` absent) is
+    // judged by its cash alone.
+    if let Some(why) = cash.reads.and_then(|reads| reads.refusal_at(now_ns)) {
+        return Err(why);
     }
     if !cash.usable_at(now_ns) {
         let why = cash.reason.as_deref().unwrap_or("not usable");
@@ -10686,9 +10693,14 @@ impl Runner {
                 (Ok(()), true)
             } else {
                 let cash = paper_cash(account, &mut view, host, now.unix_ns);
+                // Stale broker reads stop new risk only (FIX-1025 D2): the venue still takes
+                // orders, so a protective sell's capability wait is not held on them.
                 let capable = match &cash {
                     Ok(()) => true,
-                    Err(why) => why.starts_with("PAPER_UNIVERSE_NOT_READY"),
+                    Err(why) => {
+                        why.starts_with("PAPER_UNIVERSE_NOT_READY")
+                            || why.starts_with(crate::execution::BROKER_READ_STALE)
+                    }
                 };
                 // Audit #3 LOW-4: a live account takes new risk only while it is ON, read as
                 // the live execd reads it — OFF plans nothing new (`LIVE_OFF`, named before

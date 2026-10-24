@@ -306,14 +306,14 @@ fn resting_buy(world: &mut World, intent: &str, lot: &str, adapter: &mut ScriptA
 
 // ── H1: the capital view ────────────────────────────────────────────────────
 
-/// 2026-10-21 KR afternoon: 365 KR-SHADOW-1 entries were refused TRUTH_LAPSED with a
-/// MATCHED answer observed 0.0-1.9 s after the decision instant - a confirmation that
-/// lands during a tick replaces the row the tick began under. A MATCHED answer observed
-/// after the instant still admits (up to a minute ahead); one observed further ahead, or
-/// older than five minutes at the instant (`stock_features::TRUTH_MAX_AGE_NS`), does not -
-/// the answer's own 15 s validity is no longer judged to the second.
+/// FIX-1025 D2 (정민님 2026-10-25): no pair's broker row admits or refuses new risk. An
+/// instrument of the account (here: one with a broker row) is in the view's fresh set at every
+/// instant — a row stamped a minute ahead, or older than five minutes — and its stamp admits at
+/// that instant (`stock_features::truth_admits_new_risk`, the planner's truth column). Once
+/// execd states the account's broker reads (`Wire::BrokerCash`), they decide for the whole
+/// account: fresh, every instrument; stale, none.
 #[test]
-fn a_matched_answer_observed_just_after_the_decision_instant_is_fresh() {
+fn the_accounts_broker_reads_and_no_rows_age_decide_the_fresh_set() {
     let mut world = World::new();
     world.initialize(&kr());
     let observed = world.now();
@@ -324,40 +324,71 @@ fn a_matched_answer_observed_just_after_the_decision_instant_is_fresh() {
         unix_ns,
     };
     let fresh_at = |world: &mut World, unix_ns: i64| {
-        world
-            .runtime()
-            .capital_view(&kr(), at(unix_ns))
-            .unwrap()
-            .fresh_instruments
-            .contains(&key)
+        let view = world.runtime().capital_view(&kr(), at(unix_ns)).unwrap();
+        let stamp = view
+            .broker_truth
+            .as_ref()
+            .and_then(|rows| rows.get(&key))
+            .cloned();
+        let stamped = stamp.is_some_and(|stamp| {
+            stock_features::truth_admits_new_risk(&stamp.state, stamp.observed_at_ns, unix_ns)
+        });
+        (view.fresh_instruments.contains(&key), stamped)
+    };
+    for unix_ns in [
+        observed.unix_ns,
+        observed.unix_ns - 61_000_000_000,
+        observed.unix_ns + stock_features::TRUTH_MAX_AGE_NS + 1_000_000_000,
+    ] {
+        assert_eq!(fresh_at(&mut world, unix_ns), (true, true), "{unix_ns}");
+    }
+
+    let now = world.tick();
+    let reads = |read_at: i64| {
+        stock_host::execution::BrokerReadStatus::new(
+            Some(read_at),
+            Some(read_at),
+            true,
+            30_000_000_000,
+        )
+    };
+    let cash = |at_ns: i64, read_at: i64| stock_host::execution::BrokerCashObservation {
+        account_id: ACCOUNT_KR.to_owned(),
+        market: stock_domain::market::MarketId::Kr,
+        venue: "KIS_PAPER".to_owned(),
+        orderable_cash: None,
+        deposit: None,
+        as_of_ns: None,
+        observed_at_ns: at_ns,
+        valid_until_ns: at_ns,
+        source_tr: "VTTC8908R".to_owned(),
+        quality: Quality::Missing,
+        reason: Some("no buying-power answer".to_owned()),
+        balance: None,
+        reads: Some(reads(read_at)),
     };
     assert!(
-        fresh_at(&mut world, observed.unix_ns),
-        "at the answer's own instant"
+        world
+            .execd()
+            .publish_broker_cash(cash(now.unix_ns, now.unix_ns - 31_000_000_000), now)
+            .unwrap()
     );
+    world.pump();
+    let decided = world.now().unix_ns;
     assert!(
-        fresh_at(&mut world, observed.unix_ns - 520_000_000),
-        "the answer landed 0.52 s after the decision instant (10-21 median)"
+        !fresh_at(&mut world, decided).0,
+        "stale reads: no instrument of the account"
     );
+    let now = world.tick();
     assert!(
-        fresh_at(&mut world, observed.unix_ns - 59_000_000_000),
-        "inside the minute ahead"
+        world
+            .execd()
+            .publish_broker_cash(cash(now.unix_ns, now.unix_ns), now)
+            .unwrap()
     );
-    assert!(
-        !fresh_at(&mut world, observed.unix_ns - 61_000_000_000),
-        "an answer stamped more than a minute ahead of the decision does not admit"
-    );
-    assert!(
-        fresh_at(&mut world, observed.unix_ns + 2_000_000_000),
-        "two seconds past the answer's own validity still admits"
-    );
-    assert!(
-        !fresh_at(
-            &mut world,
-            observed.unix_ns + stock_features::TRUTH_MAX_AGE_NS + 1_000_000_000
-        ),
-        "an answer older than five minutes does not admit"
-    );
+    world.pump();
+    let decided = world.now().unix_ns;
+    assert_eq!(fresh_at(&mut world, decided), (true, true), "fresh reads");
 }
 
 /// The view is the reserve arithmetic: what a BUY reserves shows up as
@@ -771,7 +802,8 @@ fn a_plan_of_two_accounts_is_refused_before_any_write() {
 }
 
 /// Every refusal the runner is supposed to pre-judge is found before the
-/// transaction: stale broker truth, a stale account revision, a plan that
+/// transaction (a pair's broker truth is none of them since FIX-1025 D2): a
+/// stale account revision, a plan that
 /// forms no order, a reservation the plan's own figures overflow, a mode that
 /// could submit, a plan the decision tape does not show and a degraded clock.
 /// Each costs nothing, and the same plan is admitted once its cause is gone —
@@ -783,10 +815,6 @@ fn refusals_before_the_transaction_write_nothing_and_never_fence() {
     let before = footprint(&world);
 
     let stale_truth = buy_plan(&mut world, "i-1", "lot-1", 10, 10);
-    refused(
-        submit_tick(&mut world, vec![stale_truth.clone()]),
-        "new risk requires fresh reconcile and disengaged kill",
-    );
     world.reconcile(ACCOUNT_KR, 0, Vec::new());
 
     let mut stale_revision = stale_truth.clone();
@@ -1094,13 +1122,11 @@ fn kill_and_pause_are_visible_and_a_paused_account_is_refused_by_reserve() {
     let add = buy_plan(&mut world, "i-killed", "lot-1", 1, 10);
     refused(
         submit_tick(&mut world, vec![add.clone()]),
-        "new risk requires fresh reconcile and disengaged kill",
+        "new risk requires a disengaged kill",
     );
     assert!(matches!(
         world.submit(add),
-        Err(HostError::Contract(
-            "new risk requires fresh reconcile and disengaged kill"
-        ))
+        Err(HostError::Contract("new risk requires a disengaged kill"))
     ));
     assert!(!world.runtime().snapshot().fenced);
 }
@@ -1247,7 +1273,7 @@ fn contradicted_or_lost_control_rows_read_as_an_active_kill() {
         let add = buy_plan(&mut world, "i-tampered", "lot-1", 1, 10);
         refused(
             submit_tick(&mut world, vec![add]),
-            "new risk requires fresh reconcile and disengaged kill",
+            "new risk requires a disengaged kill",
         );
     }
 }

@@ -880,9 +880,13 @@ mod service_tests {
         mock.push(tr::INQUIRE_PSBL_ORDER_PATH, json(200, POWER));
         let service =
             PaperService::spawn(client_for(mock, "1", None), None, config()).expect("service");
-        // The first refresh runs at start; wait for it so the order lane is free.
+        // The first refresh runs at start; wait for it so the order lane is free — its last
+        // read is today's orders (answered, or failed on this mock's empty reply).
         for _ in 0..200 {
-            if service.account_cache().buying_power.is_some() {
+            let cache = service.account_cache();
+            if cache.buying_power.is_some()
+                && (cache.today_orders.is_some() || cache.orders_failed.is_some())
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -937,7 +941,10 @@ mod service_tests {
             "asked by the market's local date"
         );
         assert_eq!(
-            today.value.1.rows[0].fields.get("rmn_qty").map(String::as_str),
+            today.value.1.rows[0]
+                .fields
+                .get("rmn_qty")
+                .map(String::as_str),
             Some("6")
         );
         assert!(cache.orders_failed.is_none());
@@ -969,8 +976,16 @@ mod service_tests {
         };
         let mut latest = AccountCache::default();
         let mut prior = AccountCache::default();
-        crate::net::service::put(&mut latest.buying_power, &mut prior.buying_power, stamped(100, 10));
-        crate::net::service::put(&mut latest.buying_power, &mut prior.buying_power, stamped(200, 20));
+        crate::net::service::put(
+            &mut latest.buying_power,
+            &mut prior.buying_power,
+            stamped(100, 10),
+        );
+        crate::net::service::put(
+            &mut latest.buying_power,
+            &mut prior.buying_power,
+            stamped(200, 20),
+        );
         let won = |cache: AccountCache| {
             cache
                 .buying_power
@@ -978,7 +993,11 @@ mod service_tests {
                 .and_then(KisDecimal::whole)
         };
         assert_eq!(won(latest.as_of(&prior, 25)), Some(200));
-        assert_eq!(won(latest.as_of(&prior, 15)), Some(100), "the later answer hid nothing");
+        assert_eq!(
+            won(latest.as_of(&prior, 15)),
+            Some(100),
+            "the later answer hid nothing"
+        );
         assert_eq!(won(latest.as_of(&prior, 5)), None, "none received by then");
         latest.orders_failed = Some(Stamped {
             value: "x".to_string(),
@@ -997,8 +1016,14 @@ mod service_tests {
         assert_eq!(PaperMarket::Us.local_date(at).as_deref(), Some("20261023"));
         // 2026-10-24 01:00 KST = 2026-10-23 12:00 New York.
         let late = at + 90 * 60 * 1_000_000_000;
-        assert_eq!(PaperMarket::Kr.local_date(late).as_deref(), Some("20261024"));
-        assert_eq!(PaperMarket::Us.local_date(late).as_deref(), Some("20261023"));
+        assert_eq!(
+            PaperMarket::Kr.local_date(late).as_deref(),
+            Some("20261024")
+        );
+        assert_eq!(
+            PaperMarket::Us.local_date(late).as_deref(),
+            Some("20261023")
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

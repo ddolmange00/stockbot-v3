@@ -1240,11 +1240,10 @@ impl DurableExecution {
     }
 
     /// The thirteen checks of `IMP-40` §10 for `request` on the venue's
-    /// observations: execd's own broker truth for the pair as the position truth — its row's
-    /// state as the reconcile state (check 4: `DIVERGED_UNKNOWN` holds all but the protection
-    /// fallback) and its age by the one rule (`chain::fresh`, A1: `MATCHED` within five minutes;
-    /// past it, or none on record, [`PositionTruth::stale`] — said `TRUTH_STALE`, never an
-    /// ownership block: FIX-1021 A2), the lots the order trades for check 12, `paper` —
+    /// observations: the position truth of a bot-owned holding with no per-instrument reconcile
+    /// state, judged at `now` (FIX-1025 D2 — the account's broker reads admit new risk at check 2,
+    /// `BROKER_READ_STALE`; a pair's row and its age no longer do), the lots the order trades for
+    /// check 12, `paper` —
     /// the paper-venue authority, read for a `PAPER` intent only — and
     /// `approval`, the live evidence of the intent's account, read for a live
     /// intent only (`preflight_with_paper`; with `None` and
@@ -1269,18 +1268,12 @@ impl DurableExecution {
     ) -> Result<std::result::Result<PreflightPermit, PreflightDeny>> {
         let account = request.order.account_id();
         let instrument = request.order.instrument_id().as_str();
-        let (row, live_fills) = self.writer.read(|conn| {
-            let row = chain::truth_row(conn, account, instrument)?;
-            let fills = if request.mode.is_real_money() {
-                chain::live_fills(conn, account, instrument)?
-            } else {
-                None
-            };
-            Ok((row, fills))
-        })?;
-        let fresh = row.as_ref().is_some_and(|(state, observed_at_ns)| {
-            stock_features::truth_admits_new_risk(state, *observed_at_ns, now.unix_ns)
-        });
+        let live_fills = if request.mode.is_real_money() {
+            self.writer
+                .read(|conn| chain::live_fills(conn, account, instrument))?
+        } else {
+            None
+        };
         let approval = if request.mode.is_real_money() {
             match live_fills {
                 Some((scale, fills)) => {
@@ -1301,20 +1294,11 @@ impl DurableExecution {
         } else {
             approval.clone()
         };
-        // The holding is execd's own (bot-owned); what the row says is its reconcile state, and
-        // a state the vocabulary does not know is no agreement (`DIVERGED_UNKNOWN`).
-        let state = row.as_ref().map(|(state, _)| {
-            stock_domain::reconcile::ReconcileState::from_code(state)
-                .unwrap_or(stock_domain::reconcile::ReconcileState::DivergedUnknown)
-        });
-        let truth = PositionTruth::new(
-            false,
-            true,
-            state,
-            row.as_ref().map_or(now.unix_ns, |(_, observed_at_ns)| *observed_at_ns),
-        )
-        .map_err(|_| HostError::Contract("invalid position truth"))?;
-        let truth = if fresh { truth } else { truth.stale() };
+        // The holding is execd's own (bot-owned), judged at `now` with no per-instrument
+        // reconcile state (FIX-1025 D2, 정민님 2026-10-25): what admits new risk is the account's
+        // broker reads (check 2, `BROKER_READ_STALE`), never a pair's MATCHED row or its age.
+        let truth = PositionTruth::new(false, true, None, now.unix_ns)
+            .map_err(|_| HostError::Contract("invalid position truth"))?;
         // Check 12 holds the order to the revision of the lots it trades
         // (`PreflightIntent::with_lots`), not the account's.
         let intent = PreflightIntent::from_order_intent(
@@ -3885,8 +3869,9 @@ impl crate::service::HostService {
     }
 
     /// Execd only: whether execd's broker truth for `(account, instrument)`
-    /// is `MATCHED` and valid at `now` — the rule preflight holds a new-risk
-    /// order to (`chain::fresh`). Read-only.
+    /// is `MATCHED` and valid at `now` (`chain::fresh`) — the driver asks the
+    /// pair's answer first when it is not; preflight no longer reads it
+    /// (FIX-1025 D2). Read-only.
     pub fn execution_truth_fresh(
         &self,
         account: &str,

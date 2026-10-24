@@ -61,13 +61,15 @@ impl PaperMarket {
             at_ns.div_euclid(1_000_000_000),
             u32::try_from(at_ns.rem_euclid(1_000_000_000)).ok()?,
         )?;
-        Some(match self {
-            PaperMarket::Kr => at.with_timezone(&chrono_tz::Asia::Seoul).format("%Y%m%d"),
-            PaperMarket::Us => at
-                .with_timezone(&chrono_tz::America::New_York)
-                .format("%Y%m%d"),
-        }
-        .to_string())
+        Some(
+            match self {
+                PaperMarket::Kr => at.with_timezone(&chrono_tz::Asia::Seoul).format("%Y%m%d"),
+                PaperMarket::Us => at
+                    .with_timezone(&chrono_tz::America::New_York)
+                    .format("%Y%m%d"),
+            }
+            .to_string(),
+        )
     }
 
     /// The daily order-row TR (KR `VTTC0081R`, US `VTTS3035R`).

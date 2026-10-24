@@ -7,7 +7,10 @@
 //!   [`truth_admits_new_risk`] (stamped at most a minute after now, at most five minutes old), a
 //!   `MATCHED` row outside it `LAPSED`,
 //!   `DIVERGED_UNKNOWN` → `DIVERGED`, `RECOVERING`, any other state `UNREADABLE`, no row `MISSING`;
-//!   a view read without rows is no state.
+//!   a view read without rows is no state. Since FIX-1025 D2 the host stamps the rows from the
+//!   account's broker reads (`HostService::capital_view`: every instrument of the account
+//!   `MATCHED` at the reads' instant while they are fresh), so this column states the account's
+//!   one rule per instrument; a pair's own reconcile row no longer refuses new risk.
 //! * `quote_state` — the runner's quote (`plan.rs` `quote_state`, decided future → age →
 //!   quality): `ABSENT`, `AHEAD` (as of after now), `STALE` (older than the runner's
 //!   `quote_max_age_ns`, strictly), `UNHEALTHY` (not `Healthy`), `USABLE`. The manage pass's
@@ -56,8 +59,8 @@ pub const TRUTH_AHEAD_NS: i64 = 60_000_000_000;
 /// 2026-10-21: no precise-time comparisons on the entry path).
 pub const TRUTH_MAX_AGE_NS: i64 = 300_000_000_000;
 
-/// Whether a broker answer admits new risk at `now_ns` — the one rule the planner's truth
-/// column, the runtime's capital view, its commit admission and execd's drive all use.
+/// Whether a broker answer is `MATCHED` and recent at `now_ns` — the planner's truth column over
+/// the host's stamps (module doc) and execd's drive, which asks a pair's answer first when not.
 pub fn truth_admits_new_risk(state: &str, observed_at_ns: i64, now_ns: i64) -> bool {
     state == "MATCHED"
         && observed_at_ns <= now_ns.saturating_add(TRUTH_AHEAD_NS)

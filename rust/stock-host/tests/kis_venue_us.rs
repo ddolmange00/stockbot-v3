@@ -560,13 +560,22 @@ fn us_account_totals_day_amounts_and_reads_are_the_brokers() {
     let now = AT + 1_000_000_000;
     let cash = venue.cash_observation(now);
     let balance = cash.balance.clone().expect("a fresh balance");
-    assert_eq!(balance.total_eval, None, "the account block is no dollar total");
     assert_eq!(
-        balance.account_totals.get("tot_asst_amt").map(String::as_str),
+        balance.total_eval, None,
+        "the account block is no dollar total"
+    );
+    assert_eq!(
+        balance
+            .account_totals
+            .get("tot_asst_amt")
+            .map(String::as_str),
         Some("14012345")
     );
     assert_eq!(
-        balance.account_totals.get("evlu_amt_smtl_amt").map(String::as_str),
+        balance
+            .account_totals
+            .get("evlu_amt_smtl_amt")
+            .map(String::as_str),
         Some("2500.10")
     );
     assert_eq!(balance.fees_today, None, "no US fee figure is known");

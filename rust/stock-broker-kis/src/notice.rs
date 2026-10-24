@@ -922,7 +922,10 @@ pub(crate) mod tests {
     #[test]
     fn paper_width_kr_records_parse_fill_receipt_and_refusal() {
         assert_eq!(R_KR_PAPER_FILL.split('^').count(), PAPER_NOTICE_WIDTH);
-        let fill = one(&format!("0|H0STCNI9|001|{R_KR_PAPER_FILL}"), PaperMarket::Kr);
+        let fill = one(
+            &format!("0|H0STCNI9|001|{R_KR_PAPER_FILL}"),
+            PaperMarket::Kr,
+        );
         assert_eq!(fill.kind, NoticeKind::Fill);
         assert_eq!(fill.order_no, "0000032811");
         assert_eq!(fill.side_code, "02");
@@ -932,21 +935,30 @@ pub(crate) mod tests {
         assert_eq!(fill.fill_time, "151950");
         assert_eq!(fill.branch_no, "00950");
         assert_eq!(fill.order_qty, Some(1));
-        assert_eq!(fill.order_price, None, "ODER_PRC is past a paper record's end");
+        assert_eq!(
+            fill.order_price, None,
+            "ODER_PRC is past a paper record's end"
+        );
         assert_eq!(fill.cntg_isnm40, "");
         let rendered = format!("{fill:?} {}", serde_json::to_string(&fill).expect("json"));
         for secret in ["5012345601", "testhts01", "홍길동"] {
             assert!(!rendered.contains(secret), "{secret} leaked: {rendered}");
         }
 
-        let receipt = one(&format!("0|H0STCNI9|001|{R_KR_PAPER_RECEIPT}"), PaperMarket::Kr);
+        let receipt = one(
+            &format!("0|H0STCNI9|001|{R_KR_PAPER_RECEIPT}"),
+            PaperMarket::Kr,
+        );
         assert_eq!(receipt.kind, NoticeKind::Receipt);
         assert_eq!(receipt.order_no, "0000032812");
         assert_eq!(receipt.refused_code, "0");
         assert_eq!(receipt.accept_code, "Y");
         assert_eq!(receipt.order_qty, Some(3));
 
-        let refusal = one(&format!("0|H0STCNI9|001|{R_KR_PAPER_REFUSAL}"), PaperMarket::Kr);
+        let refusal = one(
+            &format!("0|H0STCNI9|001|{R_KR_PAPER_REFUSAL}"),
+            PaperMarket::Kr,
+        );
         assert_eq!(refusal.kind, NoticeKind::Receipt);
         assert_eq!(refusal.side_code, "01");
         assert_eq!(refusal.refused_code, "1");
@@ -954,17 +966,29 @@ pub(crate) mod tests {
 
         // Two paper records in one frame; a width that is neither is refused.
         let two = format!("0|H0STCNI9|002|{R_KR_PAPER_FILL}^{R_KR_PAPER_RECEIPT}");
-        assert_eq!(parse_data_frame(&two, None, PaperMarket::Kr).expect("two").len(), 2);
+        assert_eq!(
+            parse_data_frame(&two, None, PaperMarket::Kr)
+                .expect("two")
+                .len(),
+            2
+        );
         let odd = format!("0|H0STCNI9|001|{R_KR_PAPER_FILL}^x");
         let error = parse_data_frame(&odd, None, PaperMarket::Kr).expect_err("24 fields");
-        assert!(error.to_string().contains("24 fields for 1 record(s) of 26 or 23"));
+        assert!(
+            error
+                .to_string()
+                .contains("24 fields for 1 record(s) of 26 or 23")
+        );
         assert!(!error.to_string().contains("5012345601"));
     }
 
     #[test]
     fn paper_width_us_records_parse_fill_receipt_and_refusal() {
         assert_eq!(R_US_PAPER_FILL.split('^').count(), US_PAPER_NOTICE_WIDTH);
-        let fill = one(&format!("0|H0GSCNI9|001|{R_US_PAPER_FILL}"), PaperMarket::Us);
+        let fill = one(
+            &format!("0|H0GSCNI9|001|{R_US_PAPER_FILL}"),
+            PaperMarket::Us,
+        );
         assert_eq!(fill.kind, NoticeKind::Fill);
         assert_eq!(fill.order_no, "0030135009");
         assert_eq!(fill.side_code, "02");
@@ -973,16 +997,29 @@ pub(crate) mod tests {
         assert_eq!(fill.fill_time, "093105");
         assert_eq!(fill.order_qty, Some(2));
         assert_eq!(fill.cntg_isnm40, "APPLE INC");
-        assert_eq!(fill.filled_price_alt, None, "CNTG_UNPR12 is past a paper record's end");
-        assert_eq!(fill.us_fill_price(4), Ok(1_452_500), "CNTG_UNPR alone is the price");
+        assert_eq!(
+            fill.filled_price_alt, None,
+            "CNTG_UNPR12 is past a paper record's end"
+        );
+        assert_eq!(
+            fill.us_fill_price(4),
+            Ok(1_452_500),
+            "CNTG_UNPR alone is the price"
+        );
 
-        let receipt = one(&format!("0|H0GSCNI9|001|{R_US_PAPER_RECEIPT}"), PaperMarket::Us);
+        let receipt = one(
+            &format!("0|H0GSCNI9|001|{R_US_PAPER_RECEIPT}"),
+            PaperMarket::Us,
+        );
         assert_eq!(receipt.kind, NoticeKind::Receipt);
         assert_eq!(receipt.order_no, "0030135010");
         assert_eq!(receipt.accept_code, "Y");
         assert_eq!(receipt.order_qty, Some(4));
 
-        let refusal = one(&format!("0|H0GSCNI9|001|{R_US_PAPER_REFUSAL}"), PaperMarket::Us);
+        let refusal = one(
+            &format!("0|H0GSCNI9|001|{R_US_PAPER_REFUSAL}"),
+            PaperMarket::Us,
+        );
         assert_eq!(refusal.kind, NoticeKind::Receipt);
         assert_eq!(refusal.side_code, "01");
         assert_eq!(refusal.refused_code, "1");

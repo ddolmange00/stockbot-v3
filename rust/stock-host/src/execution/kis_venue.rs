@@ -1139,7 +1139,10 @@ pub struct PaperVenueStatus {
     pub reason_code: Option<&'static str>,
     /// The broker takes orders from this venue now.
     pub order_capability: bool,
-    /// Account answers fresh and the notice channel continuous: new risk may go.
+    /// New risk may go (FIX-1025 D2): the broker takes orders, the cash
+    /// answer is usable, the contest list is read, and the account's broker
+    /// reads (balance and open orders) are fresh ([`crate::execution::BrokerReadStatus`]). A
+    /// notice-channel break or a fault is listed in `degraded`, never a stop.
     pub new_risk_ready: bool,
     /// Every reason it is not.
     pub degraded: Vec<String>,
@@ -1157,9 +1160,8 @@ pub struct PaperVenueStatus {
     /// not opened.
     pub notices_connected: Option<bool>,
     /// The account truth's quality as preflight reads it
-    /// ([`KisPaperVenue::account_snapshot`]: the cash quality, `DEGRADED`
-    /// while the notices are blind, a gap awaits its rows or a fault holds);
-    /// `None` for a venue not opened.
+    /// ([`KisPaperVenue::account_snapshot`]: `HEALTHY` while the broker reads
+    /// are fresh, else `STALE`, FIX-1025 D2); `None` for a venue not opened.
     pub account_truth: Option<Quality>,
 }
 
@@ -2351,9 +2353,9 @@ impl KisPaperVenue {
 
     /// The account's spendable cash for preflight: the buying-power answer,
     /// less what working BUYs sent after it hold (the broker's figure may not
-    /// count them yet), and how good it is — `HEALTHY` only when the answer is
-    /// fresh and the notice channel is continuous, so a stale or blind venue
-    /// refuses new risk at check 2 and still passes a protective exit.
+    /// count them yet), and the account truth — `HEALTHY` only while the
+    /// broker reads are fresh (FIX-1025 D2), so stale reads refuse new risk at
+    /// check 2 (`BROKER_READ_STALE`) and every sell still passes.
     pub fn account_snapshot(
         &self,
         book: &[BookedOrder],
@@ -2412,22 +2414,8 @@ impl KisPaperVenue {
         .with_lot_revisions(lots);
         Ok(AccountObservation::new(
             snapshot,
-            self.account_truth(observation.quality),
+            account_truth(&observation, now_ns),
         ))
-    }
-
-    /// The account truth's quality over a cash observation of `cash`
-    /// quality: blind (no notices), fills of a past gap not yet reconciled
-    /// from the broker's rows, or a fault — the account's truth is not whole.
-    fn account_truth(&self, cash: Quality) -> Quality {
-        let notices = self.io.notice_status();
-        if cash == Quality::Healthy
-            && (!notices.connected || self.gap_pending() || !self.faults.is_empty())
-        {
-            Quality::Degraded
-        } else {
-            cash
-        }
     }
 
     /// What the account can spend, for the runner (`Wire::BrokerCash`) and
@@ -2464,15 +2452,18 @@ impl KisPaperVenue {
         }
         .and_then(money);
         // A KR balance summary figure at the account's money scale (US: no summary).
-        let summary_figure = |pick: fn(&stock_broker_kis::inquiry::BalanceSummary) -> Option<KisDecimal>| match market {
-            PaperMarket::Kr => cache
-                .balance
-                .as_ref()
-                .and_then(|balance| balance.value.summary.as_ref())
-                .and_then(pick)
-                .and_then(money),
-            PaperMarket::Us => None,
-        };
+        let summary_figure =
+            |pick: fn(&stock_broker_kis::inquiry::BalanceSummary) -> Option<KisDecimal>| {
+                match market {
+                    PaperMarket::Kr => cache
+                        .balance
+                        .as_ref()
+                        .and_then(|balance| balance.value.summary.as_ref())
+                        .and_then(pick)
+                        .and_then(money),
+                    PaperMarket::Us => None,
+                }
+            };
         let us_day = match market {
             PaperMarket::Kr => None,
             PaperMarket::Us => self.us_day_amounts(now_ns),
@@ -2680,7 +2671,10 @@ impl KisPaperVenue {
                 _ => return None,
             }
         }
-        Some((Money::new(bought, scale).ok()?, Money::new(sold, scale).ok()?))
+        Some((
+            Money::new(bought, scale).ok()?,
+            Money::new(sold, scale).ok()?,
+        ))
     }
 
     /// Whether `observation` is worth a frame to the runner: another quality
@@ -2699,15 +2693,17 @@ impl KisPaperVenue {
                 let reads_ok = |cash: &BrokerCashObservation| cash.reads.map(|reads| reads.ok);
                 // The runner's copy of the reads must not lapse while they are
                 // fresh here: sent again once half its freshness is spent.
-                let reads_lapsing = observation.reads.zip(published.reads).is_some_and(
-                    |(now, sent)| {
-                        now.fresh_until_ns > sent.fresh_until_ns
-                            && sent.fresh_until_ns.is_none_or(|until| {
-                                until.saturating_sub(observation.observed_at_ns)
-                                    <= self.config.cash_max_age_ns / 2
-                            })
-                    },
-                );
+                let reads_lapsing =
+                    observation
+                        .reads
+                        .zip(published.reads)
+                        .is_some_and(|(now, sent)| {
+                            now.fresh_until_ns > sent.fresh_until_ns
+                                && sent.fresh_until_ns.is_none_or(|until| {
+                                    until.saturating_sub(observation.observed_at_ns)
+                                        <= self.config.cash_max_age_ns / 2
+                                })
+                        });
                 published.quality != observation.quality
                     || published.orderable_cash != observation.orderable_cash
                     || published.held_instruments() != observation.held_instruments()
@@ -3608,6 +3604,10 @@ impl KisPaperVenue {
                 cash.reason.clone().unwrap_or_default()
             ));
         }
+        let truth = account_truth(&cash, now_ns);
+        if let Some(why) = cash.reads.and_then(|reads| reads.refusal_at(now_ns)) {
+            degraded.push(why);
+        }
         let notices = self.io.notice_status();
         if let Some(refused) = &notices.refused {
             // KIS refused the notice subscribe (e.g. OPSP0017, a wrong HTS id —
@@ -3656,13 +3656,17 @@ impl KisPaperVenue {
             ));
         }
         degraded.extend(self.faults.values().cloned());
+        let new_risk_ready = capability.is_ok()
+            && cash.quality == Quality::Healthy
+            && truth == Quality::Healthy
+            && !matches!(self.universe, Some(Err(_)));
         PaperVenueStatus {
             account_id: self.config.account_id.clone(),
             venue: PaperVenue::KisPaper.code(),
             state: PAPER_VENUE_ENABLED,
             reason_code: None,
             order_capability: capability.is_ok(),
-            new_risk_ready: degraded.is_empty(),
+            new_risk_ready,
             degraded,
             universe_generation: self
                 .universe
@@ -3672,7 +3676,7 @@ impl KisPaperVenue {
             manual_intervention: self.manual.keys().cloned().collect(),
             broker_cash: self.published.clone(),
             notices_connected: Some(notices.connected),
-            account_truth: Some(self.account_truth(cash.quality)),
+            account_truth: Some(truth),
         }
     }
 
@@ -3682,6 +3686,19 @@ impl KisPaperVenue {
             OrderOutcome::AccountExpired { .. } => self.account_expired = true,
             _ => {}
         }
+    }
+}
+
+/// The account truth preflight's check 2 reads (FIX-1025 D2, 정민님 2026-10-25): `HEALTHY` while
+/// the account's broker reads — balance and open orders — are fresh at `now_ns`
+/// ([`crate::execution::BrokerReadStatus::fresh_at`]), else `STALE`. A notice-channel break, a gap awaiting its
+/// rows or a fault no longer degrade it: the reads are what the broker states, and a stale
+/// read stops new risk only.
+fn account_truth(cash: &BrokerCashObservation, now_ns: i64) -> Quality {
+    if cash.reads.is_some_and(|reads| reads.fresh_at(now_ns)) {
+        Quality::Healthy
+    } else {
+        Quality::Stale
     }
 }
 

@@ -954,7 +954,11 @@ impl BrokerReadStatus {
             "{BROKER_READ_STALE}: balance read {}, open orders read {}{}",
             age(self.balance_at_ns),
             age(self.orders_at_ns),
-            if self.ok { "" } else { ", the latest attempt failed" }
+            if self.ok {
+                ""
+            } else {
+                ", the latest attempt failed"
+            }
         ))
     }
 }
@@ -998,10 +1002,7 @@ pub struct BrokerBalanceFacts {
     /// The account-totals block of the answer as the broker wrote it, by KIS
     /// name (US `VTRP6504R` `output3`, `stock_broker_kis::inquiry::UsAccountTotals`):
     /// shown, never computed with — its currency is `[U]`. Absent when empty.
-    #[serde(
-        default,
-        skip_serializing_if = "std::collections::BTreeMap::is_empty"
-    )]
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub account_totals: std::collections::BTreeMap<String, String>,
     /// The rows of the same answer holding a quantity (or whose quantity is unreadable), each
     /// as the broker stated it ([`BrokerHoldingFacts`]): the desk shows the account's own
@@ -1197,8 +1198,9 @@ pub(crate) fn truth_row(
         rusqlite::params![account,instrument], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
 }
 
-/// Whether the pair's broker truth admits new risk at `now` (`stock_features::truth_admits_new_risk`):
-/// the commit admission and execd's drive judge the same rule as the planner.
+/// Whether the pair's broker truth row is `MATCHED` and recent at `now`
+/// (`stock_features::truth_admits_new_risk`): execd's drive asks the pair's answer first when it
+/// is not. It admits or refuses nothing (FIX-1025 D2: the account's broker reads do).
 pub(crate) fn fresh(conn: &Connection, account: &str, instrument: &str, now: i64) -> Result<bool> {
     Ok(truth_row(conn, account, instrument)?.is_some_and(|(state, observed_at_ns)| {
         stock_features::truth_admits_new_risk(&state, observed_at_ns, now)

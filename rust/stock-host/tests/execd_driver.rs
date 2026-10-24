@@ -2126,14 +2126,15 @@ fn admissible(rig: &mut Rig, instrument: &str) -> bool {
 
 /// A pair outside the reconcile scope — known, fed, but nothing held,
 /// ordered or near entry on it — is never restated, however many intervals
-/// pass, so new risk on it stays refused; the runner's demand brings it into
-/// the scope, it is restated at the next tick and new risk becomes admissible.
-/// Once the demand leaves it, it is restated no more and its truth lapses
-/// five minutes after its last answer (`stock_features::TRUTH_MAX_AGE_NS`,
-/// FIX-1021 A1 — no longer the answer's 15 s validity): the gate refuses
-/// again.
+/// pass — and, never a candidate, a lot, an order or a row of the account,
+/// it is no instrument new risk may be taken in; the runner's demand brings
+/// it into the scope, it is restated at the next tick and new risk becomes
+/// admissible. Once the demand leaves it, it is restated no more and its row
+/// lapses five minutes after its last answer — which no longer refuses new
+/// risk (FIX-1025 D2: the account's broker reads do; a Shadow account has
+/// none).
 #[test]
-fn only_the_reconcile_scope_is_restated_and_new_risk_needs_it() {
+fn only_the_reconcile_scope_is_restated_and_a_lapsed_row_refuses_nothing() {
     let mut rig = Rig::new();
     commit_rows(
         &rig.lake,
@@ -2151,7 +2152,10 @@ fn only_the_reconcile_scope_is_restated_and_new_risk_needs_it() {
     }
     assert_eq!(rig.truth(K::Execd, INSTRUMENT), None);
     assert_eq!(rig.truth(K::Runtime, INSTRUMENT), None);
-    assert!(!admissible(&mut rig, INSTRUMENT), "no truth, no new risk");
+    assert!(
+        !admissible(&mut rig, INSTRUMENT),
+        "nothing of the account names it"
+    );
 
     assert_eq!(driver.set_demand([(ACCOUNT.to_string(), instrument())]), 1);
     let report = rig.tick(&mut driver, sec(21));
@@ -2175,7 +2179,10 @@ fn only_the_reconcile_scope_is_restated_and_new_risk_needs_it() {
     rig.to(sec(26) + stock_features::TRUTH_MAX_AGE_NS - 1);
     assert!(admissible(&mut rig, INSTRUMENT), "admits to its last instant");
     rig.to(sec(26) + stock_features::TRUTH_MAX_AGE_NS + 1);
-    assert!(!admissible(&mut rig, INSTRUMENT), "lapsed: refused again");
+    assert!(
+        admissible(&mut rig, INSTRUMENT),
+        "a lapsed row refuses nothing"
+    );
 }
 
 /// Lead 46 2026-10-13 B: with more due pairs than one tick's budget, a
@@ -4676,11 +4683,13 @@ fn a_paper_venue_with_submit_off_sends_nothing_and_shadow_runs_on() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    // New risk stops at check 2, before the authority check: the venue's
-    // cash is not HEALTHY while it cannot send.
+    // The broker reads are fresh (FIX-1025 D2: check 2 judges them alone), so
+    // the entry stops at check 5: the venue's authority cannot send.
     assert!(
-        denied.iter().any(|event| event.contains("PreflightDenied")
-            && event.contains("ACCOUNT_TRUTH_NOT_HEALTHY")),
+        denied
+            .iter()
+            .any(|event| event.contains("PreflightDenied")
+                && event.contains("PAPER_AUTHORITY_MISSING")),
         "{denied:?}"
     );
 
@@ -5610,6 +5619,101 @@ mod paper_audit {
         assert_eq!(paper_reserved(&rig), 0, "released");
     }
 
+    /// FIX-1025 D2 (정민님 2026-10-25): the account's broker reads stale — the
+    /// balance and the open orders last answered more than the venue's
+    /// `cash_max_age_ns` (30 s) ago — refuse a new BUY at check 2
+    /// (`BROKER_READ_STALE`, nothing sent), and never the protective SELL of
+    /// the held lot (a stop touched): it goes to the broker, carrying
+    /// `PROTECTIVE_OVERRIDE`.
+    #[test]
+    fn stale_broker_reads_refuse_a_buy_and_send_the_protective_sell() {
+        let (mut rig, io, mut driver) = acked("p-stale-lot", "0000032430", Some("00950"));
+        io.push_notice(
+            paper::fill_notice(
+                "0000032430",
+                u64::try_from(SHARES).unwrap(),
+                "69900",
+                "090010",
+            ),
+            sec(5),
+        );
+        rig.tick(&mut driver, sec(6));
+        assert_eq!(rig.order_state("p-stale-lot"), "FILLED");
+        io.healthy(sec(7), 50_000_000, u64::try_from(SHARES).unwrap());
+        rig.tick(&mut driver, sec(8));
+        assert!(driver.paper_status(rig.now())[0].new_risk_ready);
+
+        // No answer since sec(7): stale from sec(37) on.
+        let stale = sec(7) + 31 * SECOND;
+        rig.tick(&mut driver, stale);
+        let status = driver.paper_status(rig.now()).remove(0);
+        assert!(!status.new_risk_ready, "{status:?}");
+        assert_eq!(status.account_truth, Some(Quality::Stale), "{status:?}");
+        assert!(
+            status
+                .degraded
+                .iter()
+                .any(|reason| reason.starts_with("BROKER_READ_STALE: balance read 31000 ms ago")),
+            "{status:?}"
+        );
+        let sent = io.state().sent.len();
+
+        submit(&mut rig, "p-stale-buy");
+        rig.tick(&mut driver, stale + SECOND);
+        assert_eq!(rig.order_state("p-stale-buy"), "REJECTED");
+        assert!(
+            events_of(&rig, "p-stale-buy")
+                .iter()
+                .any(|event| event.contains("PreflightDenied")
+                    && event.contains("BROKER_READ_STALE")),
+            "{:?}",
+            events_of(&rig, "p-stale-buy")
+        );
+        assert_eq!(io.state().sent.len(), sent, "the buy is not sent");
+
+        // The stop is touched: the lot's protective SELL goes.
+        io.push_answer(accepted("0000032431", Some("00950")));
+        let lot = "lot-p-stale-lot";
+        let revision = revision_of(&rig, PAPER);
+        let position = rig.lot_revision_on(PAPER, lot);
+        let now = rig.step();
+        rig.runtime()
+            .submit_execution_plan(
+                exit_on(
+                    &paper_kr(),
+                    "p-stale-exit",
+                    lot,
+                    SHARES,
+                    None,
+                    revision,
+                    position,
+                ),
+                ExecutionMode::Paper,
+                now,
+                CrashPoint::None,
+            )
+            .unwrap();
+        rig.pump();
+        rig.tick(&mut driver, stale + 2 * SECOND);
+        assert_eq!(
+            rig.order_state("p-stale-exit"),
+            "ACK",
+            "{:?}",
+            events_of(&rig, "p-stale-exit")
+        );
+        assert_eq!(
+            io.state().sent.len(),
+            sent + 1,
+            "the protective sell is sent"
+        );
+        assert!(
+            rig.preflight_warnings("p-stale-exit")
+                .contains(&"PROTECTIVE_OVERRIDE".to_string()),
+            "{:?}",
+            rig.preflight_warnings("p-stale-exit")
+        );
+    }
+
     /// Row 9: a refused access token stops new broker actions — the BUY it
     /// answered is `REJECTED` and a protective SELL is held at check 6
     /// (`ORDER_CAPABILITY_DOWN`, nothing sent) — until the broker answers the
@@ -5687,10 +5791,11 @@ mod paper_audit {
     }
 
     /// Row 10: shares the broker holds that execd's book does not are never
-    /// adopted: the pair diverges, a new BUY is refused at the runtime's
-    /// admission and nothing is sent.
+    /// adopted: the pair diverges — and no longer holds new risk (FIX-1025
+    /// D2: the account's fresh broker reads admit it, no pair's row refuses
+    /// it): a new BUY is admitted and sent.
     #[test]
-    fn broker_only_shares_diverge_and_hold_new_risk() {
+    fn broker_only_shares_diverge_and_no_longer_hold_new_risk() {
         let (mut rig, io, mut driver) = paper_world();
         io.healthy(sec(3), 50_000_000, 10);
         // The pair was reconciled at second 2 (`paper_world`): its next
@@ -5710,13 +5815,21 @@ mod paper_audit {
             now,
             CrashPoint::None,
         );
-        assert!(admitted.is_err(), "{admitted:?}");
-        assert!(io.state().sent.is_empty());
+        assert!(admitted.is_ok(), "{admitted:?}");
+        rig.pump();
+        rig.tick(&mut driver, sec(10));
+        assert_eq!(
+            io.state().sent.len(),
+            1,
+            "{:?}",
+            events_of(&rig, "p-orphan-buy")
+        );
     }
 
     /// KIS refused the notice subscribe (paper probe 2026-10-12: `OPSP0017`,
     /// a wrong HTS id): the venue says so by its code and message, in place of
-    /// a bare "not connected", and holds new risk as for any blind channel.
+    /// a bare "not connected" — and, the broker reads fresh, holds no new risk
+    /// (FIX-1025 D2).
     #[test]
     fn a_refused_notice_subscribe_is_said_by_its_code() {
         use stock_broker_kis::net::service::NoticeRefusal;
@@ -5738,7 +5851,7 @@ mod paper_audit {
         rig.tick(&mut driver, sec(3));
         let status = driver.paper_status(rig.now()).remove(0);
         assert_eq!(status.notices_connected, Some(false), "{status:?}");
-        assert!(!status.new_risk_ready, "{status:?}");
+        assert!(status.new_risk_ready, "{status:?}");
         let expected =
             format!("{NOTICE_SUBSCRIBE_REFUSED}(OPSP0017): ERROR : htsid가잘못되었습니다");
         assert!(
@@ -5757,11 +5870,11 @@ mod paper_audit {
         );
     }
 
-    /// Row 17: with the cash fresh but the notice channel down, the venue's
-    /// account truth is degraded and says why, and a new BUY is refused at
-    /// check 2 with nothing sent.
+    /// Row 17 (FIX-1025 D2): with the broker reads fresh, a notice channel
+    /// that is down is said in the status and holds no new risk — a new BUY is
+    /// sent.
     #[test]
-    fn a_notice_channel_down_alone_holds_new_risk() {
+    fn a_notice_channel_down_alone_no_longer_holds_new_risk() {
         let (mut rig, io, mut driver) = paper_world();
         io.state().status.connected = false;
         rig.tick(&mut driver, sec(3));
@@ -5774,9 +5887,15 @@ mod paper_audit {
                 .any(|reason| reason.contains("execution notices not connected")),
             "{status:?}"
         );
+        assert!(status.new_risk_ready, "{status:?}");
         submit(&mut rig, "p-deaf");
         rig.tick(&mut driver, sec(4));
-        assert_eq!(rig.order_state("p-deaf"), "REJECTED");
+        assert_ne!(
+            rig.order_state("p-deaf"),
+            "REJECTED",
+            "{:?}",
+            events_of(&rig, "p-deaf")
+        );
         // The bare 'not connected' line: no refusal was stated.
         assert!(
             !status
@@ -5785,14 +5904,7 @@ mod paper_audit {
                 .any(|reason| reason.contains("NOTICE_SUBSCRIBE_REFUSED")),
             "{status:?}"
         );
-        assert!(
-            events_of(&rig, "p-deaf")
-                .iter()
-                .any(|event| event.contains("ACCOUNT_TRUTH_NOT_HEALTHY")),
-            "{:?}",
-            events_of(&rig, "p-deaf")
-        );
-        assert!(io.state().sent.is_empty());
+        assert_eq!(io.state().sent.len(), 1);
     }
 
     /// F-1: a fill held over shares reconciliation counted without a name
@@ -5834,11 +5946,12 @@ mod paper_audit {
         assert_eq!(filled(&rig, "paper-held"), 5);
     }
 
-    /// F-2: a break in the notice channel while an order worked holds the
-    /// account's truth degraded until the broker's row of the order — asked
-    /// for after the break closed — restates what filled unheard.
+    /// F-2: a break in the notice channel while an order worked is said in
+    /// the status until the broker's row of the order — asked for after the
+    /// break closed — restates what filled unheard. It holds no new risk
+    /// (FIX-1025 D2: the broker reads are fresh).
     #[test]
-    fn a_notice_gap_holds_paper_truth_degraded_until_the_rows_restate_it() {
+    fn a_notice_gap_is_said_until_the_rows_restate_it() {
         let (mut rig, io, mut driver) = acked("paper-gap", "0000032342", Some("00950"));
         rig.tick(&mut driver, sec(6));
         assert!(driver.paper_status(rig.now())[0].new_risk_ready);
@@ -5858,7 +5971,7 @@ mod paper_audit {
         rig.tick(&mut driver, sec(11));
         let status = driver.paper_status(rig.now()).remove(0);
         assert!(
-            !status.new_risk_ready
+            status.new_risk_ready
                 && status
                     .degraded
                     .iter()

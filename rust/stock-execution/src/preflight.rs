@@ -39,7 +39,7 @@
 //! | # | [`CheckId`] | refuses |
 //! |---|---|---|
 //! | 1 | `KILL` | new risk while the kill switch is engaged (§17) |
-//! | 2 | `ACCOUNT_TRUTH` | a snapshot for another account (always), or account truth that is not `HEALTHY` (all but the protection fallback) |
+//! | 2 | `ACCOUNT_TRUTH` | a snapshot for another account (always), or an order adding risk while the account truth (its broker reads, FIX-1025 D2) is not `HEALTHY` — every sell passes (`BROKER_READ_STALE`) |
 //! | 3 | `POSITION_TRUTH` | an order on an instrument whose ownership blocks new risk, and **every** order — protective exits included — when there is no position truth at all (§18, `STRATEGY.md` §14) |
 //! | 4 | `RECONCILE_STATE` | an order on an instrument whose open orders are not reconciled (`STRATEGY.md` §14 "UNKNOWN 에서 재발사 금지"), or whose broker truth is past its age ([`PositionTruth::stale`], `TRUTH_STALE`) — the protection fallback excepted |
 //! | 5 | `MODE_APPROVAL` | a live mode without approval evidence for its account (an order adding no risk on a held live lot excepted); a `PAPER` intent without a paper-venue authority for its account |
@@ -199,8 +199,10 @@ code_enum! {
         KillEngaged => "KILL_ENGAGED",
         /// The capital snapshot names another account or market.
         AccountSnapshotMismatch => "ACCOUNT_SNAPSHOT_MISMATCH",
-        /// Broker account truth is not `HEALTHY`.
-        AccountTruthNotHealthy => "ACCOUNT_TRUTH_NOT_HEALTHY",
+        /// The account's broker reads (balance and open orders) are not fresh —
+        /// the broker account truth is not `HEALTHY` — and the order adds risk
+        /// (FIX-1025 D2: the one rule that stops new entries; every sell passes).
+        BrokerReadStale => "BROKER_READ_STALE",
         /// The instrument's holding is not ours to trade: an external orphan
         /// (`IMP-40` §18) or a holding whose quantity could not be reconciled
         /// (`STRATEGY.md` §14 `UNKNOWN_RECONCILED`).
@@ -273,7 +275,7 @@ impl DenyReason {
         Some(match self {
             DenyReason::MalformedIntent | DenyReason::MalformedSnapshot => return None,
             DenyReason::KillEngaged => CheckId::Kill,
-            DenyReason::AccountSnapshotMismatch | DenyReason::AccountTruthNotHealthy => {
+            DenyReason::AccountSnapshotMismatch | DenyReason::BrokerReadStale => {
                 CheckId::AccountTruth
             }
             DenyReason::OwnershipBlocked | DenyReason::PositionTruthMissing => {
@@ -1694,24 +1696,20 @@ fn check_kill(
 }
 
 /// Check 2 — the capital snapshot must describe this order's account and
-/// market, and the broker's account truth must be `HEALTHY`.
+/// market, and an order that adds risk needs the broker's account truth
+/// `HEALTHY`: the account's broker reads (balance and open orders) fresh.
 ///
 /// Identity comes first and is unconditional: a snapshot for another account or
 /// market is not weak evidence, it is the wrong evidence, and trusting a
 /// `HEALTHY` truth that belongs to somewhere else is worse than refusing an
 /// unhealthy one. Nothing passes this, not even a protective exit.
 ///
-/// Account truth then carries the one carve-out `STRATEGY.md` §14 fixes for
-/// `UNKNOWN_RECONCILED` — "신규 진입 차단 · 보호 청산 허용" — read together with
-/// IMP-40 §17's "protective policy는 fallback path": **only**
-/// [`Purpose::ProtectiveExit`] passes on unreadable account truth, and it passes
+/// Account truth then stops new risk only (FIX-1025 D2, 정민님 2026-10-25 "장부
+/// 대조니 뭐니 … 진입을 막고"): an order that adds risk is refused
+/// [`DenyReason::BrokerReadStale`]; every sell passes — the protective exit
 /// carrying [`Warn::ProtectiveOverride`] so the permit records what it was let
-/// through. A discretionary `Exit` and a planned `Reduce` are ordinary
-/// risk-reducing orders, not the protection fallback, so they stay refused:
-/// `IMP-CODE-RULES` §10 forbids continuing on malformed REQUIRED account truth,
-/// and an order priced against cash we cannot read is exactly that. What is
-/// refused here is not left unprotected — it becomes the reconcile path of
-/// IMP-40 §11, not a submit.
+/// through, a discretionary `Exit` or a planned `Reduce` as it is. The broker
+/// itself caps a sell at its 주문가능수량.
 fn check_account_truth(
     intent: &PreflightIntent,
     broker: &BrokerSnapshot,
@@ -1739,17 +1737,20 @@ fn check_account_truth(
         ));
     }
     if broker.account_truth() != Quality::Healthy {
-        if !intent.is_protective() {
+        if intent.adds_risk() {
             return Err(PreflightDeny::new(
-                DenyReason::AccountTruthNotHealthy,
+                DenyReason::BrokerReadStale,
                 format!(
-                    "broker account truth is {} and {} is not the protection fallback",
+                    "the account's broker reads are {} and {} {} adds risk",
                     broker.account_truth().code(),
+                    intent.side().code(),
                     intent.purpose().code()
                 ),
             ));
         }
-        push_once(warnings, Warn::ProtectiveOverride);
+        if intent.is_protective() {
+            push_once(warnings, Warn::ProtectiveOverride);
+        }
     }
     Ok(())
 }

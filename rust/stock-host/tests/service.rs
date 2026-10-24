@@ -946,25 +946,15 @@ fn a_stably_skewed_boot_clock_blocks_new_risk_until_external_sync_is_healthy() {
     assert_eq!(clock.sync_fault, None);
     assert!(clock.healthy && !clock.blocks_new_risk(), "{clock:?}");
     // The gate is open: the very plan the three degraded states refused now
-    // reaches the durable layer and is judged there, on the broker truth this
-    // fixture deliberately never supplies. The refusal is no longer the clock's.
-    // That the same plan is *admitted* once that truth exists is
-    // `execution_persistence.rs`
-    // `an_unmeasured_clock_refuses_the_identical_plan_a_measured_one_admits`.
-    let durable = host
-        .submit_execution_plan(
-            execution_plan(Side::Buy, Purpose::Add, "i-admitted"),
-            stock_domain::exec_mode::ExecutionMode::Shadow,
-            now(15),
-            CrashPoint::None,
-        )
-        .expect_err("this fixture never reconciled with a broker");
-    assert!(
-        durable
-            .to_string()
-            .contains("new risk requires fresh reconcile and disengaged kill"),
-        "the clock gate let it through: {durable}"
-    );
+    // reaches the durable layer and is admitted there — no pair's broker truth
+    // is judged at admission (FIX-1025 D2).
+    host.submit_execution_plan(
+        execution_plan(Side::Buy, Purpose::Add, "i-admitted"),
+        stock_domain::exec_mode::ExecutionMode::Shadow,
+        now(15),
+        CrashPoint::None,
+    )
+    .expect("the clock gate is open and nothing else refuses it");
 }
 
 /// The invariant every degraded clock state shares: an ADD is refused by the
@@ -1234,7 +1224,10 @@ fn execd_drain_ends_within_the_stop_timeout_over_unresolved_reconcile_findings()
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(unresolved, 4, "the findings are kept as evidence, untouched");
+    assert_eq!(
+        unresolved, 4,
+        "the findings are kept as evidence, untouched"
+    );
 }
 
 /// An order still open does hold the drain (the one thing a finding was
@@ -1258,7 +1251,8 @@ fn execd_drain_waits_for_an_open_order_not_for_findings() {
         Some("PENDING_WORK: 1 orders, 0 capital reservations outstanding"),
         "the order, not the finding"
     );
-    db.execute("UPDATE orders SET state='REJECTED'", []).unwrap();
+    db.execute("UPDATE orders SET state='REJECTED'", [])
+        .unwrap();
     stop(&mut host, 5);
     assert_eq!(host.snapshot().shutdown_hold, None);
     assert_eq!(lease_pid(&db), 0);

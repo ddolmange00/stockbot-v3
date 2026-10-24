@@ -1268,35 +1268,17 @@ fn an_unmeasured_clock_refuses_the_identical_plan_a_measured_one_admits() {
 
 // ── §17 kill and staleness ──────────────────────────────────────────────────
 
+/// A kill refuses new risk at the runtime's admission; a pair's broker truth
+/// no longer does (FIX-1025 D2: the account's broker reads are judged at the
+/// runner and at execd's check 2). The protective exit goes through both a
+/// kill and account truth that is not `HEALTHY`.
 #[test]
-fn a_kill_or_stale_truth_blocks_new_risk_while_a_protective_exit_still_reserves() {
+fn a_kill_blocks_new_risk_while_a_protective_exit_still_reserves() {
     let mut world = World::new();
     world.initialize(&kr());
     let mut adapter = ScriptAdapter::filling("F-1");
     world.buy("W01", "i-open", "lot-1", 10, &mut adapter, 10);
     assert_eq!(world.local_qty(), 10);
-
-    // Execution events invalidate broker truth, so the next entry is refused on
-    // staleness alone — before any kill is engaged.
-    let revision = world.account_revision(ACCOUNT_KR);
-    let error = world
-        .submit(plan(
-            "W01",
-            "i-stale",
-            "lot-2",
-            &kr(),
-            Side::Buy,
-            1,
-            Purpose::Add,
-            revision,
-            0,
-            20,
-        ))
-        .unwrap_err();
-    assert!(
-        format!("{error}").contains("new risk requires fresh reconcile and disengaged kill"),
-        "{error}"
-    );
 
     world.restart_runtime();
     world.engage_kill();
@@ -1319,7 +1301,7 @@ fn a_kill_or_stale_truth_blocks_new_risk_while_a_protective_exit_still_reserves(
         ))
         .unwrap_err();
     assert!(
-        format!("{error}").contains("new risk requires fresh reconcile and disengaged kill"),
+        format!("{error}").contains("new risk requires a disengaged kill"),
         "{error}"
     );
     assert_eq!(
@@ -1415,9 +1397,10 @@ fn a_broker_answer_that_contradicts_a_settled_order_is_never_adopted() {
 // ── observation scope: absence is judged by what the broker enumerated ──────
 
 /// A routine KIS open-order listing never shows a filled order again. Under
-/// `OpenOrders` that absence is the expected truth and new risk stays
-/// admissible; under `AllOrders` the same absence is the broker forgetting an
-/// order and blocks new risk; under `Partial` nothing is ever judged matched.
+/// `OpenOrders` that absence is the expected truth; under `AllOrders` the
+/// same absence is the broker forgetting an order, a divergence; under
+/// `Partial` nothing is ever judged matched. None of the three admits or
+/// refuses new risk (FIX-1025 D2: the account's broker reads do).
 #[test]
 fn a_sealed_orders_absence_is_matched_only_under_an_open_order_listing() {
     let mut world = World::new();
@@ -1470,7 +1453,7 @@ fn a_sealed_orders_absence_is_matched_only_under_an_open_order_listing() {
             adapter.position_revision,
             20,
         ))
-        .expect("fresh truth from an open-order listing admits new risk");
+        .expect("new risk is admitted");
 
     // A listing that claims to be complete and still omits the sealed order is
     // a divergence: the broker forgot an order the book has settled.
@@ -1485,47 +1468,17 @@ fn a_sealed_orders_absence_is_matched_only_under_an_open_order_listing() {
         0,
         "a complete listing that forgets a sealed order diverges in the runtime too"
     );
-    let revision = world.account_revision(ACCOUNT_KR);
-    let error = world
-        .submit(plan(
-            "W01",
-            "i-blocked",
-            "lot-3",
-            &kr(),
-            Side::Buy,
-            1,
-            Purpose::Add,
-            revision,
-            0,
-            30,
-        ))
-        .unwrap_err();
-    assert!(
-        format!("{error}").contains("new risk requires fresh reconcile and disengaged kill"),
-        "{error}"
-    );
 
     // A partial listing, even one that restates every order, proves nothing.
     let orders = world.mirror();
     world.restart_runtime();
     world.reconcile_scoped(ACCOUNT_KR, held, orders, ObservationScope::Partial);
-    let revision = world.account_revision(ACCOUNT_KR);
-    let error = world
-        .submit(plan(
-            "W01",
-            "i-partial",
-            "lot-4",
-            &kr(),
-            Side::Buy,
-            1,
-            Purpose::Add,
-            revision,
-            0,
-            40,
-        ))
-        .unwrap_err();
-    assert!(
-        format!("{error}").contains("new risk requires fresh reconcile and disengaged kill"),
-        "{error}"
+    assert_eq!(
+        world.count(
+            K::Runtime,
+            "SELECT count(*) FROM execution_truth WHERE state='MATCHED'"
+        ),
+        0,
+        "a partial listing is never judged matched"
     );
 }

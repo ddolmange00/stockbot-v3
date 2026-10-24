@@ -91,10 +91,13 @@ pub(crate) struct Consumed {
 /// `revision_offset` is how many plans of this account the transaction already
 /// applied — each advances the account revision by one — so every plan of one
 /// batch carries the revision the batch was decided against.
+/// The admission's refusal of a buy while the kill blocks new risk.
+pub(crate) const NEW_RISK_KILLED: &str = "new risk requires a disengaged kill";
+
 pub(crate) fn admission(
     conn: &Connection,
     handoff: &IntentHandoff,
-    now: i64,
+    _now: i64,
     revision_offset: u64,
     consumed: &Consumed,
 ) -> Result<Admission> {
@@ -139,21 +142,12 @@ pub(crate) fn admission(
     if order.side() == Side::Buy {
         let (kill, paused) = crate::service::durable::control::kill_view(conn, order.account_id());
         // An adopted order (`IntentHandoff::adopted`) is no new risk: the broker already holds
-        // what it bought, so no kill, pause or broker-truth gate stands before its record — the
-        // next reconcile judges the pair against the broker.
+        // what it bought, so no kill or pause stands before its record. No per-instrument broker
+        // truth is judged here (FIX-1025 D2): the account's broker reads admit its new risk, at
+        // the runner (`paper_cash`, `BROKER_READ_STALE`) and at execd's preflight check 2.
         let adopted = handoff.adopted.is_some();
-        if !adopted
-            && (kill.blocks_new_risk()
-                || !fresh(
-                    conn,
-                    order.account_id(),
-                    order.instrument_id().as_str(),
-                    now,
-                )?)
-        {
-            return Ok(Admission::Refuse(
-                "new risk requires fresh reconcile and disengaged kill",
-            ));
+        if !adopted && kill.blocks_new_risk() {
+            return Ok(Admission::Refuse(NEW_RISK_KILLED));
         }
         // Defence in depth (`WAVE2_CONTRACT` §6): the runner refuses a paused
         // account's automatic entries first, so the normal path never reaches

@@ -246,8 +246,14 @@ impl AccountCache {
             us_present_balance: pick(&self.us_present_balance, &prior.us_present_balance, now_ns),
             daily_ccld: pick(&self.daily_ccld, &prior.daily_ccld, now_ns),
             today_orders: pick(&self.today_orders, &prior.today_orders, now_ns),
-            balance_failed: self.balance_failed.clone().filter(|failed| failed.at_ns <= now_ns),
-            orders_failed: self.orders_failed.clone().filter(|failed| failed.at_ns <= now_ns),
+            balance_failed: self
+                .balance_failed
+                .clone()
+                .filter(|failed| failed.at_ns <= now_ns),
+            orders_failed: self
+                .orders_failed
+                .clone()
+                .filter(|failed| failed.at_ns <= now_ns),
             last_error: self.last_error.clone(),
         }
     }
@@ -877,7 +883,12 @@ async fn refresh(shared: &Shared, client: &mut KisPaperClient, config: &ServiceC
     }
     if config.market == PaperMarket::Us {
         let present = client.inquire_us_present_balance().await;
-        if !keep(shared, present, |cache| &mut cache.us_present_balance, NO_MARK) {
+        if !keep(
+            shared,
+            present,
+            |cache| &mut cache.us_present_balance,
+            NO_MARK,
+        ) {
             return false;
         }
         if order_waiting(shared) {
@@ -952,7 +963,11 @@ fn keep<T>(
     let state = &mut *state;
     match answer {
         Ok(value) => {
-            put(slot(&mut state.cache), slot(&mut state.prior), Stamped { value, at_ns });
+            put(
+                slot(&mut state.cache),
+                slot(&mut state.prior),
+                Stamped { value, at_ns },
+            );
             if let Some(mark) = mark {
                 *mark(&mut state.cache) = None;
             }
