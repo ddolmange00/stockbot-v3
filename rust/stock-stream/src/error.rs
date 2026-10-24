@@ -127,6 +127,14 @@ pub enum StreamError {
         reason: String,
     },
 
+    /// A polled expected-price answer could not be turned into an `open_auction` row, or a
+    /// committed row breaks that contract (`crate::open_auction`).
+    #[error("open auction row: {reason}")]
+    OpenAuctionRow {
+        /// Why the row was refused.
+        reason: String,
+    },
+
     /// A polled ranking answer could not be turned into `rank_snap.v1` rows,
     /// or a committed row breaks that contract (`crate::ranks`).
     #[error("rank row: {reason}")]
@@ -278,6 +286,7 @@ impl StreamError {
             StreamError::BarRow { .. } => "BAR_ROW",
             StreamError::QuoteRow { .. } => "QUOTE_ROW",
             StreamError::ViRow { .. } => "VI_ROW",
+            StreamError::OpenAuctionRow { .. } => "OPEN_AUCTION_ROW",
             StreamError::RankRow { .. } => "RANK_ROW",
             StreamError::SectorIndexRow { .. } => "SECTOR_INDEX_ROW",
             StreamError::InvestorIntradayRow { .. } => "INVESTOR_INTRADAY_ROW",

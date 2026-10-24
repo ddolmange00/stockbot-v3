@@ -1268,6 +1268,7 @@ impl Harness {
                 minutes: vec![ExtendedMinute {
                     ts_ns: at - MINUTE,
                     low: self.px(low),
+                    close: self.px(low),
                     volume: 100,
                     received_ns: at,
                     revision: 0,

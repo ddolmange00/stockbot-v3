@@ -154,6 +154,21 @@ impl RungCtx<'_> {
         Ok(mark)
     }
 
+    /// The limit of the rung's own working order, when the lot holds it: the entry's
+    /// (`EntryOrder::limit_price`). A plan rung's sent limit is not kept on the lot (`AddRequested`
+    /// carries none; a main's is its chase limit over the rung's trigger `E`): not known here.
+    fn order_limit(&self) -> Cell<Price> {
+        match self.rung {
+            RungRef::Entry => self
+                .lot
+                .state
+                .entry()
+                .map(|entry| entry.limit_price())
+                .ok_or_else(|| input_missing("rung")),
+            RungRef::Plan(_) => Err(input_missing("rung")),
+        }
+    }
+
     /// A ladder profile's lot (STR-31).
     fn profile(&self) -> bool {
         self.lot
@@ -244,6 +259,27 @@ pub fn leg_rearms(
     };
     let today = local_datetime(now, market_tz(market)).date_naive();
     Some(sent < today && ((cancelled && at_session_end) || withdrawn))
+}
+
+/// FIX-1025 D7 (§2 D10): whether the order of intent `intent` chases above its line `E` — one the
+/// lot recorded, where the order's limit and `E` were both known, as a trigger entry
+/// (`trigger_entries`: its own entry whose limit lay above `E` when the lot opened, a starter's main
+/// entry sent at its chase limit over `E`). A rung with no order sent chases nothing; a starter
+/// resting at the ask under `E` is never one.
+pub(super) fn order_limit_gt_e(
+    trigger_entries: &BTreeMap<String, i64>,
+    intent: Option<&str>,
+) -> bool {
+    intent.is_some_and(|intent| trigger_entries.contains_key(intent))
+}
+
+/// FIX-1025 D7 (§2 D10): whether the print `price` runs past the order's own `limit` (strictly
+/// above it), both at the lot's price scale; another scale is not compared.
+pub(super) fn price_gt_order_limit(price: Price, limit: Price) -> Cell<bool> {
+    if price.scale() != limit.scale() {
+        return Err(input_unsupported("quote"));
+    }
+    Ok(price.raw() > limit.raw())
 }
 
 /// The ladder machine's state of a rung's status.
@@ -423,6 +459,17 @@ impl Family for RungCtx<'_> {
                         })
                 }))
             }),
+            // FIX-1025 D7 (§2 D10): the rung's order chases above `E` (`order_limit_gt_e`) …
+            "order_limit_gt_e" => truth(|c, _| {
+                Ok(order_limit_gt_e(
+                    &c.lot.memory.trigger_entries,
+                    c.intent().as_deref(),
+                ))
+            }),
+            // … and the print runs past that order's own limit (`price_gt_order_limit`).
+            "price_gt_order_limit" => {
+                truth(|c, row| price_gt_order_limit(c.mark(row)?, c.order_limit()?))
+            }
             "leg_partially_filled" => truth(|c, _| {
                 Ok(c.leg().is_some_and(|rung| {
                     rung.status() == RungStatus::Reaped
@@ -557,5 +604,51 @@ impl FeatureSubject for RungCtx<'_> {
             setup: None,
             score: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use stock_domain::numeric::Price;
+
+    use super::{order_limit_gt_e, price_gt_order_limit};
+
+    fn price(raw: i64) -> Price {
+        Price::new(raw, 0).expect("a price")
+    }
+
+    /// FIX-1025 D7: only an order the lot recorded as chasing above `E` (its own entry over `E`, a
+    /// starter's main) is a chase order; a rung with no order sent, or another order, is not.
+    #[test]
+    fn a_chase_order_is_one_the_lot_recorded_above_e() {
+        let recorded = BTreeMap::from([("buy:main-1".to_owned(), 1_000_i64)]);
+        assert!(order_limit_gt_e(&recorded, Some("buy:main-1")));
+        assert!(
+            !order_limit_gt_e(&recorded, Some("starter:1")),
+            "the starter rests under E"
+        );
+        assert!(!order_limit_gt_e(&recorded, None), "nothing sent");
+        assert!(!order_limit_gt_e(&BTreeMap::new(), Some("buy:main-1")));
+    }
+
+    /// FIX-1025 D7: a print strictly above the order's own limit runs past it; at the limit it is
+    /// still fillable; another scale is not compared.
+    #[test]
+    fn a_print_runs_past_the_limit_only_strictly_above_it() {
+        assert_eq!(price_gt_order_limit(price(10_310), price(10_300)), Ok(true));
+        assert_eq!(
+            price_gt_order_limit(price(10_300), price(10_300)),
+            Ok(false)
+        );
+        assert_eq!(
+            price_gt_order_limit(price(10_000), price(10_300)),
+            Ok(false)
+        );
+        assert!(
+            price_gt_order_limit(Price::new(1_031_000, 2).expect("a price"), price(10_300))
+                .is_err()
+        );
     }
 }

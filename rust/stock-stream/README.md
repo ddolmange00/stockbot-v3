@@ -247,6 +247,27 @@
   첫 행부터 60초 보류 — VI 직후든 첫 관측·공백 직후든(그 앞에서 끝난 VI 를 못 봤을 수 있으므로) 같다.
 - **health**: 스냅샷 `vi`(targets·period_ms·sweeps·polls·failed·unreadable·active·last_sweep_ms·errors) · `vi_rows_committed`.
 
+### 3-1b. KR 장전 예상체결가 (`src/open_auction.rs`, FIX-1025 D4, 2026-10-25)
+
+갭다운 시가 체결 보호(FIX-1025 §2 D9)의 원천. 개장 전 걸린 KR 진입 지정가는 시가 단일가 매매에서 체결되는데, 그 전에는 KRX 체결이
+없어 가격 취소 규칙(체결 기반)이 돌지 못한다. KRX 가 장전에 내는 자기 호가의 가격은 동시호가 예상체결가뿐이다.
+
+- **호출**: `FHKST01010200`(주식현재가 호가/예상체결, 구분 `J`, 시세 키 — 테이프의 `KisRest`·페이서 그대로, 새 예산 없음)
+  `output2.antc_cnpr`(예상 체결가)·`antc_vol`·`antc_cntg_vrss`·`antc_cntg_vrss_sign`·`antc_mkop_cls_code`·`stck_sdpr`,
+  `output1.aspr_acpt_hour`(호가 접수 시간). `output2` 는 객체(배열 하나면 그 원소). 필드 목록 = KIS 공식 예제
+  `examples_llm/domestic_stock/inquire_asking_price_exp_ccn`(시험 fixture `tests/fixtures/kis_fhkst01010200_open_auction.json`, 값은 예시).
+- **창·대상**: 정규장 개장 5분 30초 전 ~ 30초 전(평일 08:54:30–08:59:30, 늦은 개장이면 같이 이동), KR 거래일만. 테이프 주기(매분
+  +2초)마다 `held_due` 대상(보유·미체결 — 걸린 진입의 수량 0 lot 포함) 1콜씩, NXT 패스 전에. 평일 아침 = 08:55:02 ~ 08:59:02 5회.
+  보유 종목도 함께 읽힌다(대상 구분이 없음, 행은 증거만).
+- **판정**: `antc_cnpr` 양의 정수 = `ESTIMATE`(원 단위 가격), `0` = `ZERO`(가격 미형성 — 0원이 아님), 없음 = `ABSENT`, 그 밖 =
+  `NOT_NUMERIC`. 호출 실패 = 행 없음. **08:55 에 실 시세 호스트가 무엇을 주는지(값·0·임의 종료로 움직이는지)는 미검증** — 행에
+  원문을 남겨 첫 실가동 아침에 확인한다.
+- **lake** = `open_auction/market=KR/tf=S1/date=<D>/bucket=<NN>`(`open_auction.v1`, stock-lake 레지스트리 등록, 시각 = 응답 수신,
+  스냅샷 writer — 재시작 = 연속, 같은 키 다른 행 = 다음 revision). 커밋 = 테이프 레인(`commit_lane::TapeWriter`).
+- **러너 판독**(`stock-host` `composition/extended_tape.rs` `ExtendedTapeBook::open_estimate`): 그 시각에 알 수 있던 최신 응답.
+  US 는 `US_PRE` 마지막 체결 분봉 종가(같은 깊이). 신선도 한도는 D6 규칙이 정한다.
+- **health**: 테이프 view 의 `open_auction`(targets·cycles·polls·failed·estimates·no_estimate·left·errors).
+
 ### 3-2. 데스크 실시간 보기 (`src/live/`, 2026-09-28)
 
 데스크가 종목을 열면 그 종목을 **조회해 단기 캐시에 두고, 보는 동안만 덧붙인다**(트레이딩 앱 방식). lake 영구 적재가 아니고 러너 판단에 들어가지 않는다.

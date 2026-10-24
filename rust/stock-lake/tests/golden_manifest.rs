@@ -648,6 +648,8 @@ fn the_symbol_master_dataset_is_registered() {
             "trade_prints_large",
             // `stock_stream::vi`: the polled KRX VI state (STRATEGY.md §5-1 X-3).
             "vi_state",
+            // `stock_stream::open_auction`: the polled KRX opening-call expected price (FIX-1025 D4).
+            "open_auction",
             // `stock_stream::ranks`: the polled KRX ranking lists (STR-32 §3 PB-MOM).
             "rank_snap",
             // `stock_stream::sector_index`: the polled KIS industry indexes (SB-64).
@@ -781,6 +783,31 @@ fn the_symbol_master_dataset_is_registered() {
     }
     for name in ["stck_sdpr", "stck_mxpr", "stck_llam"] {
         let field = vi_v2.field_with_name(name).expect("limit column");
+        assert!(field.is_nullable());
+        assert_eq!(field.data_type(), &arrow::datatypes::DataType::Utf8);
+    }
+    // open_auction.v1: the expected price is a nullable whole-won Int64 beside its state code (a
+    // zero or absent estimate is never a price), the answer's strings kept verbatim.
+    assert_eq!(
+        schema::known_versions("open_auction"),
+        Some(["open_auction.v1"].as_slice())
+    );
+    let open =
+        schema::expected_schema("open_auction", schema::OPEN_AUCTION_V1).expect("open_auction.v1");
+    let price = open
+        .field_with_name("expected_price")
+        .expect("expected_price");
+    assert!(price.is_nullable());
+    assert_eq!(price.data_type(), &arrow::datatypes::DataType::Int64);
+    let state = open.field_with_name("state").expect("state");
+    assert!(!state.is_nullable());
+    for name in [
+        "antc_cnpr",
+        "antc_vol",
+        "antc_mkop_cls_code",
+        "aspr_acpt_hour",
+    ] {
+        let field = open.field_with_name(name).expect("verbatim column");
         assert!(field.is_nullable());
         assert_eq!(field.data_type(), &arrow::datatypes::DataType::Utf8);
     }

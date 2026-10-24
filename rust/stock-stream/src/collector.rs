@@ -2259,6 +2259,17 @@ impl Collector {
             }
             _ => None,
         };
+        // The KRX opening call's expected prices before the open (`crate::open_auction`, FIX-1025
+        // D4): the tape lane's, KR windows only.
+        let tape_open_auction_writer = match (&self.options.lake_root, self.options.dry_run) {
+            (Some(root), false) if self.options.rest_tape.is_some() && market == MarketId::Kr => {
+                Some(crate::open_auction::OpenAuctionWriter::new(
+                    root.clone(),
+                    format!("stock-stream-open-auction-{}", std::process::id()),
+                ))
+            }
+            _ => None,
+        };
         let vi_writer = match (&self.options.lake_root, self.options.dry_run) {
             (Some(root), false) if self.options.rest_tape.is_some() && market == MarketId::Kr => {
                 Some(ViWriter::new(
@@ -2353,6 +2364,7 @@ impl Collector {
                     ext_bars,
                     nxt_bars: tape_nxt_writer,
                     coverage,
+                    open_auction: tape_open_auction_writer,
                 },
                 LANE_CAPACITY,
                 fault_tx.clone(),
@@ -3144,6 +3156,18 @@ pub fn commit_tape_batch(
             );
         }
         _ => {}
+    }
+    if !batch.open_auction.is_empty() {
+        // The tape lane commits them (`commit_lane::TapeWriter`); this path has no writer.
+        tracing::info!(
+            rows = batch
+                .open_auction
+                .iter()
+                .map(|unit| unit.rows())
+                .sum::<usize>(),
+            what = "open auction expected prices",
+            "no writer on this path: not committed"
+        );
     }
     if let Some(writer) = writers.quotes
         && !dry_run

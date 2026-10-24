@@ -27,15 +27,33 @@
 //! `ext_low_session`, `ext_low_ns`), and the highest bucket generation read (the fact a sale
 //! names). A tape the lake does not hold is `NotCollected` (NXT's sessions while the lake holds no
 //! `bars_nxt` at all); a session with no minute while the last refresh failed is `Unreadable`.
+//!
+//! # The open estimate before the open ([`ExtendedTapeBook::open_estimate`], FIX-1025 D5)
+//!
+//! The same refresh reads, for the KR day, the collector's KRX opening-call expected prices of the
+//! same instruments (`stock_stream::open_auction`, `open_auction/market=KR/tf=S1/date=<D>/
+//! bucket=<NN>`, polled from 08:54:30 to 08:59:30 once a minute). An instrument's estimate at an
+//! instant is its newest answer knowable then (`pit_available_at_ns <= at`, the highest
+//! `(ts, revision)`): a price — `as_of` = the answer's receipt — or why none (the call stated `0`,
+//! no `antc_cnpr`, not a number), never a zero price. The US estimate is the `US_PRE` session's
+//! last knowable traded minute ([`stock_features::knowable_minutes`], the low's selection): its
+//! close, `as_of` = the minute's end. No answer / minute yet = `NotObserved`; none and a failed
+//! refresh = `Unreadable`. The freshness limit is the reader's rule's (D6), not this book's.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use chrono::{NaiveDate, TimeZone, Timelike};
 use stock_data::calendar::{local_datetime, market_tz};
 use stock_domain::market::MarketId;
 use stock_domain::numeric::Price;
-use stock_features::{ExtendedMinute, ExtendedTape};
+use stock_features::{
+    ExtendedMinute, ExtendedTape, OpenEstimate, OpenEstimateGap, OpenEstimateSource,
+    knowable_minutes,
+};
+use stock_stream::open_auction::{
+    OPEN_AUCTION_DATASET, OpenAuctionRow, OpenAuctionState, read_committed_open_auction,
+};
 use stock_stream::pipeline::read_committed_bars_in;
 use stock_stream::tape::TAPE_EXT_DATASET;
 
@@ -46,6 +64,9 @@ pub const NXT_DATASET: &str = "bars_nxt";
 /// Rows one bucket generation may hold before it is refused unread (`[U]`, an extended day of a
 /// bucket is a few thousand minutes).
 const MAX_BUCKET_ROWS: u64 = 2_000_000;
+
+/// One minute, ns.
+const MINUTE_NS: i64 = 60_000_000_000;
 
 /// The extended sessions (b6's names, 46 2026-10-13).
 pub const KRX_AFTER: &str = "KRX_AFTER_MARKET";
@@ -77,6 +98,13 @@ struct Bucket {
     minutes: BTreeMap<String, Vec<ExtendedMinute>>,
 }
 
+/// One `open_auction` bucket generation as read (module doc, "The open estimate").
+struct AuctionBucket {
+    generation: u64,
+    /// Instrument → its answers of the day.
+    rows: BTreeMap<String, Vec<OpenAuctionRow>>,
+}
+
 /// The extended-session tape of the instruments asked (module doc).
 #[derive(Default)]
 pub struct ExtendedTapeBook {
@@ -85,10 +113,15 @@ pub struct ExtendedTapeBook {
     instruments: BTreeSet<String>,
     /// `(dataset, market code, date, bucket dir)` → what was read of it.
     buckets: BTreeMap<(&'static str, &'static str, NaiveDate, String), Bucket>,
+    /// `(KR date, bucket dir)` → the KRX opening-call answers read of it.
+    auction: BTreeMap<(NaiveDate, String), AuctionBucket>,
     /// The lake held [`NXT_DATASET`] at the last refresh.
     nxt_collected: bool,
-    /// The last refresh's failure, `None` once one succeeds.
+    /// The last refresh's failure of the minutes, `None` once one succeeds.
     error: Option<String>,
+    /// The last refresh's failure of the opening-call answers, apart: one dataset's failure never
+    /// makes the other's reading unreadable.
+    auction_error: Option<String>,
 }
 
 impl ExtendedTapeBook {
@@ -98,8 +131,10 @@ impl ExtendedTapeBook {
             root,
             instruments: BTreeSet::new(),
             buckets: BTreeMap::new(),
+            auction: BTreeMap::new(),
             nxt_collected: false,
             error: None,
+            auction_error: None,
         }
     }
 
@@ -109,8 +144,9 @@ impl ExtendedTapeBook {
     }
 
     /// Reads again the buckets of `days` (market, local date) whose `CURRENT` moved — every one
-    /// when `instruments` changed — keeping only `instruments`' minutes, and drops the dates not
-    /// asked. `Err` names what could not be read; what was read stays.
+    /// when `instruments` changed — keeping only `instruments`' minutes (and, for the KR day, their
+    /// opening-call answers), and drops the dates not asked. `Err` names what could not be read;
+    /// what was read stays.
     pub fn refresh(
         &mut self,
         days: &[(MarketId, NaiveDate)],
@@ -118,6 +154,7 @@ impl ExtendedTapeBook {
     ) -> Result<(), String> {
         if self.instruments != *instruments {
             self.buckets.clear();
+            self.auction.clear();
             self.instruments.clone_from(instruments);
         }
         let Some(root) = self.root.clone() else {
@@ -126,6 +163,8 @@ impl ExtendedTapeBook {
         self.buckets.retain(|(_, code, date, _), _| {
             days.iter().any(|(m, d)| m.code() == *code && d == date)
         });
+        self.auction
+            .retain(|(date, _), _| days.iter().any(|(m, d)| *m == MarketId::Kr && d == date));
         self.nxt_collected = root.join(NXT_DATASET).is_dir();
         let mut problems = Vec::new();
         let sets: Vec<(&'static str, MarketId, NaiveDate)> = days
@@ -142,30 +181,7 @@ impl ExtendedTapeBook {
                 .join(format!("market={}", market.code()))
                 .join("tf=M1")
                 .join(format!("date={date}"));
-            let entries = match std::fs::read_dir(&dir) {
-                Ok(entries) => entries,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => {
-                    problems.push(format!("{}: {error}", dir.display()));
-                    continue;
-                }
-            };
-            // Name order: the problems a refresh names read the same on every host.
-            let mut names: Vec<String> = entries
-                .flatten()
-                .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                .filter(|name| name.starts_with("bucket="))
-                .collect();
-            names.sort();
-            for name in names {
-                let current = match std::fs::read_to_string(dir.join(&name).join("CURRENT")) {
-                    Ok(text) => text.trim().parse::<u64>().ok(),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(error) => {
-                        problems.push(format!("{}/{name}/CURRENT: {error}", dir.display()));
-                        continue;
-                    }
-                };
+            for (name, current) in bucket_currents(&dir, &mut problems) {
                 let key = (dataset, market.code(), date, name.clone());
                 if current.is_some() && self.buckets.get(&key).map(|b| b.generation) == current {
                     continue;
@@ -178,10 +194,13 @@ impl ExtendedTapeBook {
                             if !instruments.contains(&row.instrument_id) {
                                 continue;
                             }
-                            let Ok(low) = Price::new(row.low, row.price_scale) else {
+                            let (Ok(low), Ok(close)) = (
+                                Price::new(row.low, row.price_scale),
+                                Price::new(row.close, row.price_scale),
+                            ) else {
                                 problems.push(format!(
-                                    "{dataset}/{partition}: {} low {} at scale {}",
-                                    row.instrument_id, row.low, row.price_scale
+                                    "{dataset}/{partition}: {} low {} / close {} at scale {}",
+                                    row.instrument_id, row.low, row.close, row.price_scale
                                 ));
                                 continue;
                             };
@@ -191,6 +210,7 @@ impl ExtendedTapeBook {
                                 .push(ExtendedMinute {
                                     ts_ns: row.ts_ns,
                                     low,
+                                    close,
                                     volume: row.volume,
                                     received_ns: row
                                         .ingested_at_ns
@@ -220,10 +240,58 @@ impl ExtendedTapeBook {
                 }
             }
         }
+        // The KR day's opening-call answers of the same instruments (module doc, "The open
+        // estimate"), their failures apart.
+        let mut auction_problems = Vec::new();
+        for (_, date) in days.iter().filter(|(market, _)| *market == MarketId::Kr) {
+            let date = *date;
+            let dir = root
+                .join(OPEN_AUCTION_DATASET)
+                .join("market=KR")
+                .join("tf=S1")
+                .join(format!("date={date}"));
+            for (name, current) in bucket_currents(&dir, &mut auction_problems) {
+                let key = (date, name.clone());
+                if current.is_some() && self.auction.get(&key).map(|b| b.generation) == current {
+                    continue;
+                }
+                let partition = format!("market=KR/tf=S1/date={date}/{name}");
+                match read_committed_open_auction(&root, &partition) {
+                    Ok(Some(committed)) => {
+                        let mut rows: BTreeMap<String, Vec<OpenAuctionRow>> = BTreeMap::new();
+                        for row in committed.rows {
+                            if instruments.contains(&row.instrument_id) {
+                                rows.entry(row.instrument_id.clone()).or_default().push(row);
+                            }
+                        }
+                        if !committed.quarantined.is_empty() {
+                            auction_problems.push(format!(
+                                "{OPEN_AUCTION_DATASET}/{partition}: quarantined {}",
+                                committed.quarantined.join(", ")
+                            ));
+                        }
+                        self.auction.insert(
+                            key,
+                            AuctionBucket {
+                                generation: committed.generation,
+                                rows,
+                            },
+                        );
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        auction_problems
+                            .push(format!("{OPEN_AUCTION_DATASET}/{partition}: {error}"));
+                    }
+                }
+            }
+        }
         self.error = (!problems.is_empty()).then(|| problems.join("; "));
-        match &self.error {
-            Some(error) => Err(error.clone()),
-            None => Ok(()),
+        self.auction_error = (!auction_problems.is_empty()).then(|| auction_problems.join("; "));
+        match (&self.error, &self.auction_error) {
+            (None, None) => Ok(()),
+            (Some(error), None) | (None, Some(error)) => Err(error.clone()),
+            (Some(minutes), Some(auction)) => Err(format!("{minutes}; {auction}")),
         }
     }
 
@@ -274,6 +342,77 @@ impl ExtendedTapeBook {
         }
     }
 
+    /// `instrument`'s estimate of its regular open at `at_ns` (module doc, "The open estimate"): KR
+    /// the newest knowable KRX opening-call answer, the US the pre-market's last knowable traded
+    /// minute — or why none, never a zero price.
+    pub fn open_estimate(
+        &self,
+        market: MarketId,
+        instrument: &str,
+        at_ns: i64,
+    ) -> Result<OpenEstimate, OpenEstimateGap> {
+        let unobserved = |error: &Option<String>| match error {
+            Some(error) => OpenEstimateGap::Unreadable(error.clone()),
+            None => OpenEstimateGap::NotObserved,
+        };
+        match market {
+            MarketId::Kr => {
+                let date = local_datetime(at_ns, market_tz(market)).date_naive();
+                let newest = self
+                    .auction
+                    .iter()
+                    .filter(|((day, _), _)| *day == date)
+                    .filter_map(|(_, bucket)| bucket.rows.get(instrument))
+                    .flatten()
+                    .filter(|row| row.pit_available_at_ns <= at_ns)
+                    .max_by_key(|row| (row.ts_ns, row.revision));
+                let Some(row) = newest else {
+                    return Err(unobserved(&self.auction_error));
+                };
+                let received_ns = row.ingested_at_ns;
+                match (row.state, row.expected_price) {
+                    (OpenAuctionState::Estimate, Some(price)) => Ok(OpenEstimate {
+                        price: Price::new(price, market.price_scale()).map_err(|error| {
+                            OpenEstimateGap::Unreadable(format!(
+                                "{OPEN_AUCTION_DATASET}: {instrument} {price}: {error}"
+                            ))
+                        })?,
+                        volume: row.expected_volume,
+                        as_of_ns: row.ts_ns,
+                        received_ns,
+                        source: OpenEstimateSource::KrxExpected,
+                    }),
+                    (OpenAuctionState::Zero, _) => Err(OpenEstimateGap::Zero { received_ns }),
+                    (OpenAuctionState::Absent, _) => Err(OpenEstimateGap::Absent { received_ns }),
+                    (OpenAuctionState::NotNumeric | OpenAuctionState::Estimate, _) => {
+                        Err(OpenEstimateGap::NotNumeric { received_ns })
+                    }
+                }
+            }
+            MarketId::Us => {
+                let [pre, _] = self.sessions(market, instrument, at_ns);
+                let Some(session) = pre.filter(|session| session.session_kind == US_PRE) else {
+                    return Err(OpenEstimateGap::NotObserved);
+                };
+                let ExtendedTape::Minutes { start_ns, minutes } = &session.tape else {
+                    return Err(unobserved(&self.error));
+                };
+                knowable_minutes(*start_ns, minutes, at_ns)
+                    .into_values()
+                    .rev()
+                    .find(|minute| minute.volume > 0)
+                    .map(|minute| OpenEstimate {
+                        price: minute.close,
+                        volume: Some(minute.volume),
+                        as_of_ns: minute.ts_ns + MINUTE_NS,
+                        received_ns: minute.received_ns,
+                        source: OpenEstimateSource::UsPreMinute,
+                    })
+                    .ok_or_else(|| unobserved(&self.error))
+            }
+        }
+    }
+
     /// The `kind` session of `instrument` on `date` from `start_ns`: the minutes `dataset` holds of
     /// it that day, the highest generation that held them; none while the last refresh failed is
     /// unreadable.
@@ -310,6 +449,36 @@ impl ExtendedTapeBook {
             generation,
         }
     }
+}
+
+/// The `bucket=` directories of a partition date `dir`, in name order (the problems a refresh names
+/// read the same on every host), each with its `CURRENT` generation (`None` = not a number); a
+/// bucket without `CURRENT` is skipped and a date the lake does not hold has none. Any other
+/// failure is named in `problems`.
+fn bucket_currents(dir: &Path, problems: &mut Vec<String>) -> Vec<(String, Option<u64>)> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => {
+            problems.push(format!("{}: {error}", dir.display()));
+            return Vec::new();
+        }
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("bucket="))
+        .collect();
+    names.sort();
+    let mut currents = Vec::with_capacity(names.len());
+    for name in names {
+        match std::fs::read_to_string(dir.join(&name).join("CURRENT")) {
+            Ok(text) => currents.push((name, text.trim().parse::<u64>().ok())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => problems.push(format!("{}/{name}/CURRENT: {error}", dir.display())),
+        }
+    }
+    currents
 }
 
 #[cfg(test)]
@@ -390,6 +559,7 @@ mod tests {
         let minute = |hour: u32, at: u32, low: i64| ExtendedMinute {
             ts_ns: kst(hour, at),
             low: Price::new(low, 0).expect("a price"),
+            close: Price::new(low, 0).expect("a price"),
             volume: 100,
             received_ns: kst(hour, at) + MINUTE_NS,
             revision: 0,
@@ -443,6 +613,168 @@ mod tests {
             krx.map(|s| s.tape),
             Some(ExtendedTape::Unreadable),
             "no minute and a failed refresh: unreadable, never an empty session"
+        );
+    }
+
+    fn auction_row(at: i64, price: &str, revision: u32) -> OpenAuctionRow {
+        let (state, expected_price) = stock_stream::open_auction::estimate_of(Some(price));
+        OpenAuctionRow {
+            instrument_id: "005930".to_owned(),
+            market: "KR".to_owned(),
+            ts_ns: at,
+            state,
+            expected_price,
+            expected_volume: Some(1_000),
+            book_at_ns: None,
+            antc_cnpr: Some(price.to_owned()),
+            antc_vol: Some("1000".to_owned()),
+            antc_cntg_vrss: None,
+            antc_cntg_vrss_sign: None,
+            antc_mkop_cls_code: None,
+            stck_sdpr: None,
+            aspr_acpt_hour: None,
+            pit_available_at_ns: at,
+            ingested_at_ns: at,
+            source_id: "kis-rest".to_owned(),
+            revision,
+        }
+    }
+
+    /// FIX-1025 D5, KR: the estimate is the newest opening-call answer knowable at the instant (its
+    /// highest revision), as of its receipt; a `0` answer is no estimate with its receipt, never a
+    /// price; before any answer nothing is observed, and nothing after a failed refresh is
+    /// unreadable.
+    #[test]
+    fn the_kr_open_estimate_is_the_newest_knowable_call_answer() {
+        let date = NaiveDate::from_ymd_opt(2026, 10, 13).expect("a date");
+        let mut book = ExtendedTapeBook::from_lake(None);
+        assert_eq!(
+            book.open_estimate(MarketId::Kr, "005930", kst(8, 55)),
+            Err(OpenEstimateGap::NotObserved)
+        );
+        book.auction.insert(
+            (date, "bucket=03".to_owned()),
+            AuctionBucket {
+                generation: 2,
+                rows: BTreeMap::from([(
+                    "005930".to_owned(),
+                    vec![
+                        auction_row(kst(8, 55) + 2_000_000_000, "71500", 0),
+                        auction_row(kst(8, 56) + 2_000_000_000, "70900", 0),
+                        auction_row(kst(8, 56) + 2_000_000_000, "70800", 1),
+                        auction_row(kst(8, 57) + 2_000_000_000, "0", 0),
+                    ],
+                )]),
+            },
+        );
+        let at = kst(8, 56) + 3_000_000_000;
+        let estimate = book
+            .open_estimate(MarketId::Kr, "005930", at)
+            .expect("an estimate");
+        assert_eq!(
+            (
+                estimate.price,
+                estimate.volume,
+                estimate.as_of_ns,
+                estimate.source
+            ),
+            (
+                Price::new(70_800, 0).expect("a price"),
+                Some(1_000),
+                kst(8, 56) + 2_000_000_000,
+                OpenEstimateSource::KrxExpected
+            )
+        );
+        assert!(estimate.fresh_at(at, 30_000_000_000));
+        assert_eq!(
+            book.open_estimate(MarketId::Kr, "005930", kst(8, 58)),
+            Err(OpenEstimateGap::Zero {
+                received_ns: kst(8, 57) + 2_000_000_000
+            }),
+            "the call stated no price: no estimate, never zero"
+        );
+        assert_eq!(
+            book.open_estimate(MarketId::Kr, "000660", at),
+            Err(OpenEstimateGap::NotObserved)
+        );
+        book.error = Some("bars_rest_ext: unreadable".to_owned());
+        assert_eq!(
+            book.open_estimate(MarketId::Kr, "000660", at),
+            Err(OpenEstimateGap::NotObserved),
+            "the minutes' failure is not the call's"
+        );
+        book.auction_error = Some("open_auction: unreadable".to_owned());
+        assert_eq!(
+            book.open_estimate(MarketId::Kr, "000660", at),
+            Err(OpenEstimateGap::Unreadable(
+                "open_auction: unreadable".to_owned()
+            ))
+        );
+    }
+
+    /// FIX-1025 D5, the US (the same depth as KR): the estimate is the pre-market's last knowable
+    /// traded minute's close, as of the minute's end; a minute without volume or still running is
+    /// not read; outside the pre-market there is none.
+    #[test]
+    fn the_us_open_estimate_is_the_pre_markets_last_traded_minute() {
+        let et = |hour: u32, minute: u32| {
+            market_tz(MarketId::Us)
+                .with_ymd_and_hms(2026, 10, 13, hour, minute, 0)
+                .single()
+                .and_then(|t| t.timestamp_nanos_opt())
+                .expect("an instant")
+        };
+        let date = NaiveDate::from_ymd_opt(2026, 10, 13).expect("a date");
+        let minute = |at: i64, close: i64, volume: i64| ExtendedMinute {
+            ts_ns: at,
+            low: Price::new(close - 5, 4).expect("a price"),
+            close: Price::new(close, 4).expect("a price"),
+            volume,
+            received_ns: at + MINUTE_NS + 1_000_000_000,
+            revision: 0,
+        };
+        let mut book = ExtendedTapeBook::from_lake(None);
+        book.buckets.insert(
+            (TAPE_EXT_DATASET, "US", date, "bucket=00".to_owned()),
+            Bucket {
+                generation: 4,
+                minutes: BTreeMap::from([(
+                    "AAPL".to_owned(),
+                    vec![
+                        minute(et(9, 20), 2_301_000, 300),
+                        minute(et(9, 23), 2_299_000, 120),
+                        minute(et(9, 24), 2_298_000, 0),
+                        minute(et(9, 25), 2_290_000, 50),
+                    ],
+                )]),
+            },
+        );
+        let estimate = book
+            .open_estimate(MarketId::Us, "AAPL", et(9, 25) + 30_000_000_000)
+            .expect("an estimate");
+        assert_eq!(
+            (
+                estimate.price,
+                estimate.as_of_ns,
+                estimate.volume,
+                estimate.source
+            ),
+            (
+                Price::new(2_299_000, 4).expect("a price"),
+                et(9, 24),
+                Some(120),
+                OpenEstimateSource::UsPreMinute
+            ),
+            "09:24 traded nothing and 09:25 is still running: the 09:23 minute"
+        );
+        assert_eq!(
+            book.open_estimate(MarketId::Us, "AAPL", et(10, 0)),
+            Err(OpenEstimateGap::NotObserved),
+            "the regular session has no pre-market estimate"
+        );
+        assert_eq!(
+            book.open_estimate(MarketId::Us, "MSFT", et(9, 25)),
+            Err(OpenEstimateGap::NotObserved)
         );
     }
 
