@@ -220,7 +220,7 @@ pub const STREAM_DATASETS: [StreamDataset; 13] = [
     // `stock-lake` `OPEN_AUCTION_DATASET`, `open_auction.rs`): an estimate of
     // its own morning with no later reader.
     StreamDataset {
-        name: "open_auction",
+        name: stock_lake::schema::OPEN_AUCTION_DATASET,
         timeframe: "S1",
         retention: Retention::Session,
     },
