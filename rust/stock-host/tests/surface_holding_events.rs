@@ -299,7 +299,7 @@ fn a_lot_sold_down_to_zero_is_not_a_holding() {
     let fx = fixture();
     collect(&fx.root);
     fx.world
-        .db(K::Runtime)
+        .db(stock_runtime::lifecycle::ServiceKind::Runtime)
         .execute(
             "UPDATE open_positions SET qty_raw = 0, state_revision = state_revision + 1",
             [],
