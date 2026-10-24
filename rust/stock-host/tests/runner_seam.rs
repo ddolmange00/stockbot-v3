@@ -476,7 +476,14 @@ fn a_broker_accounts_stamps_carry_the_balance_holding_only_when_settled() {
     };
     let mine = Some(key.as_str());
     assert_eq!(
-        publish(&mut world, Some(before_fill), vec![row(Some(10), mine)], Some(1), Vec::new()).0,
+        publish(
+            &mut world,
+            Some(before_fill),
+            vec![row(Some(10), mine)],
+            Some(1),
+            Vec::new()
+        )
+        .0,
         None,
         "the fill moved the order after the answer"
     );
@@ -497,7 +504,14 @@ fn a_broker_accounts_stamps_carry_the_balance_holding_only_when_settled() {
         "a whole answer holding none of it"
     );
     assert_eq!(
-        publish(&mut world, None, vec![row(Some(5), None)], Some(1), Vec::new()).0,
+        publish(
+            &mut world,
+            None,
+            vec![row(Some(5), None)],
+            Some(1),
+            Vec::new()
+        )
+        .0,
         None,
         "a row naming no single instrument: the answer cannot say none"
     );
@@ -512,14 +526,28 @@ fn a_broker_accounts_stamps_carry_the_balance_holding_only_when_settled() {
         "a row without a quantity is not zero"
     );
     assert_eq!(
-        publish(&mut world, None, vec![row(Some(10), mine)], Some(1), vec![key.clone()]).0,
+        publish(
+            &mut world,
+            None,
+            vec![row(Some(10), mine)],
+            Some(1),
+            vec![key.clone()]
+        )
+        .0,
         None,
         "execd sent or filled on it since the answer"
     );
     let mut resting = ScriptAdapter::new(vec![Ok(vec![OrderEvent::Ack])]);
     resting_buy(&mut world, "i-rest", "lot-2", &mut resting);
     assert_eq!(
-        publish(&mut world, None, vec![row(Some(10), mine)], Some(1), Vec::new()).0,
+        publish(
+            &mut world,
+            None,
+            vec![row(Some(10), mine)],
+            Some(1),
+            Vec::new()
+        )
+        .0,
         None,
         "an order of it still working"
     );

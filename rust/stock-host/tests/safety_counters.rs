@@ -393,7 +393,11 @@ fn a_divergence_counts_once_per_episode() {
     assert_eq!(count(&mut world), 1, "matched: the episode ends");
     world.reconcile(ACCOUNT_KR, 7, orders);
     assert_eq!(count(&mut world), 2, "a new episode");
-    assert_eq!(world.execd().snapshot().reconcile_divergences, 2, "published");
+    assert_eq!(
+        world.execd().snapshot().reconcile_divergences,
+        2,
+        "published"
+    );
     assert_eq!(
         world.runtime().tally_mut().reconcile_divergences(),
         0,

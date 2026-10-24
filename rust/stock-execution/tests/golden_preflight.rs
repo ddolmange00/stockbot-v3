@@ -335,15 +335,8 @@ fn case_account_truth_stale() -> Case {
 
 fn case_account_truth(quality: Quality) -> Case {
     Case {
-        broker: BrokerSnapshot::new(
-            quality,
-            true,
-            true,
-            InstrumentStatus::Tradable,
-            LOT,
-            NOW_NS,
-        )
-        .expect("broker"),
+        broker: BrokerSnapshot::new(quality, true, true, InstrumentStatus::Tradable, LOT, NOW_NS)
+            .expect("broker"),
         ..Case::base()
     }
 }

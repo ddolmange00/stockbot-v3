@@ -1987,8 +1987,11 @@ fn first_admitted(rig: &mut Rig, ticks: &[i64]) -> Option<(i64, String, TickRepo
 fn to_the_pass(rig: &mut Rig) -> (i64, String, TickReport) {
     rig.boot(day(8, 55, 0));
     rig.runner().set_resting_policy(every_grade());
-    let placed = first_admitted(rig, &[day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)])
-        .unwrap_or_else(|| panic!("the pass placed nothing\n{}", explain(rig)));
+    let placed = first_admitted(
+        rig,
+        &[day(9, 0, 1), day(9, 0, 2), day(9, 1, 0), day(9, 2, 0)],
+    )
+    .unwrap_or_else(|| panic!("the pass placed nothing\n{}", explain(rig)));
     assert_eq!(placed.0, day(9, 2, 0), "the scenario's own tick (D2)");
     placed
 }
@@ -2007,7 +2010,10 @@ fn the_planning_pass_rests_the_entry_at_e_before_the_open_each_session() {
     let (at, entry, report) = to_the_pass(&mut rig);
     // Drafted and admitted on the 09:02 tick its scenario appeared (D2): the intent keeps its
     // draft's instant.
-    assert!(entry.starts_with(&format!("buy:{}@", candidate())), "{entry}");
+    assert!(
+        entry.starts_with(&format!("buy:{}@", candidate())),
+        "{entry}"
+    );
     assert_eq!(report.resting[0].resting, [candidate().as_str().to_owned()]);
     rig.pump(at + 100 * MS);
     let numbers = capital_numbers(&rig, at);
@@ -2809,7 +2815,10 @@ fn an_x_broken_before_entry_revises_to_the_next_support() {
     }
     assert_eq!(placed.len(), 1, "one resting entry: {placed:?}");
     let entry = placed[0].clone();
-    assert!(entry.starts_with(&format!("buy:{}@", pick.candidate())), "{entry}");
+    assert!(
+        entry.starts_with(&format!("buy:{}@", pick.candidate())),
+        "{entry}"
+    );
     let scenario = |rig: &mut Rig| {
         let found = rig
             .runner()

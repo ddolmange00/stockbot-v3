@@ -1335,8 +1335,7 @@ impl Sampler {
             .fold(self.host_divergences, |total, count| {
                 total.saturating_add(*count)
             });
-        self.counters.reconcile_divergences =
-            self.counters.reconcile_divergences.max(divergences);
+        self.counters.reconcile_divergences = self.counters.reconcile_divergences.max(divergences);
 
         let semantic = SemanticLatencies {
             position: std::mem::take(&mut self.position),

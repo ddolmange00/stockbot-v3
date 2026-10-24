@@ -1056,13 +1056,18 @@ impl BrokerBalanceFacts {
     /// 3,094.73) of what the account holds of `instrument`, at money `scale`, under
     /// [`Self::holding_qty`]'s guard: `None` when that says nothing, or a row's value
     /// is not stated or not exact at `scale`; zero for a whole answer with none of it.
-    pub fn holding_value(&self, instrument: &str, scale: u8) -> Option<stock_domain::numeric::Money> {
+    pub fn holding_value(
+        &self,
+        instrument: &str,
+        scale: u8,
+    ) -> Option<stock_domain::numeric::Money> {
         let raw = self
             .rows_of(instrument)?
             .into_iter()
             .try_fold(0_i64, |total, row| {
-                let value = stock_broker_kis::value::KisDecimal::parse(row.eval_amount.as_deref()?)?
-                    .units_at(scale)?;
+                let value =
+                    stock_broker_kis::value::KisDecimal::parse(row.eval_amount.as_deref()?)?
+                        .units_at(scale)?;
                 total.checked_add(value)
             })?;
         stock_domain::numeric::Money::new(raw, scale).ok()

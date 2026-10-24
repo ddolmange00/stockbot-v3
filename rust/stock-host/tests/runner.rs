@@ -5182,18 +5182,20 @@ fn a_paper_lots_protective_exit_sells_no_more_than_the_broker_holds() {
     let breach_at = day(9, 20, 1);
     let mut cash = paper_cash(Quality::Healthy, breach_at - NS, Some(Some(1)));
     let balance = cash.balance.as_mut().expect("the balance");
-    balance.holdings.push(stock_host::execution::BrokerHoldingFacts {
-        symbol: "005930".to_owned(),
-        instrument_id: Some(INSTRUMENT.to_owned()),
-        qty: Some(40),
-        orderable_qty: Some(40),
-        avg_price: Some("10560".to_owned()),
-        price: None,
-        purchase_amount: None,
-        eval_amount: None,
-        pnl: None,
-        pnl_rate_pct: None,
-    });
+    balance
+        .holdings
+        .push(stock_host::execution::BrokerHoldingFacts {
+            symbol: "005930".to_owned(),
+            instrument_id: Some(INSTRUMENT.to_owned()),
+            qty: Some(40),
+            orderable_qty: Some(40),
+            avg_price: Some("10560".to_owned()),
+            price: None,
+            purchase_amount: None,
+            eval_amount: None,
+            pnl: None,
+            pnl_rate_pct: None,
+        });
     let as_of = balance.as_of_ns;
     cash.reads = Some(stock_host::execution::BrokerReadStatus::new(
         Some(as_of),
@@ -5219,7 +5221,10 @@ fn a_paper_lots_protective_exit_sells_no_more_than_the_broker_holds() {
     let sold = rig.execd_strings(
         "SELECT execution_mode || ' ' || qty_raw FROM orders          WHERE intent_id LIKE 'pm:%' AND side='SELL' ORDER BY execution_mode",
     );
-    assert_eq!(sold[0], "PAPER 40", "the broker's holding, not the ledger's {SHARES}: {sold:?}");
+    assert_eq!(
+        sold[0], "PAPER 40",
+        "the broker's holding, not the ledger's {SHARES}: {sold:?}"
+    );
     assert_eq!(sold.len(), 2, "{sold:?}");
 }
 
