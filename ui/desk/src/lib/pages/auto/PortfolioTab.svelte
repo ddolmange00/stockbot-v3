@@ -3,8 +3,9 @@
    * 자동매매 · 포트폴리오 › 모의투자 — plan/UI.md §5.2 P1–P6, 원천 §18 `ui.runtime_portfolio.v1`(요청 때 읽음) + §16
    * `ui.runtime_account.v1`(시장의 기본 계좌 = 배포가 선언한 모의 계좌, 정민님 2026-10-21 — Shadow 계좌 없음) + `ui.runtime_health.v1`
    * (전략 패키지). 장부 원문 · 브로커 쪽은 아래 PaperTab 이 같은 계좌로 그린다. 통화는 시장별로 — [합산]은 서버의 표시용 원화 환산(`combined`, 시장 띠의 USD/KRW,
-   * 사이징에 쓰지 않음)을 그대로 보인다. 평가 NAV·평가 손익·R 은 러너 표시 평가(세대 10), 세션 곡선의 최대 낙폭은 집행 커널
-   * 함수 값이다. 계좌 주제의 스냅샷이 바뀌면 다시 읽는다(폴링 없음). 측정 전용이던 자산 곡선(P2) · 성과 귀속(P6) · 계약 공백 줄은
+   * 사이징에 쓰지 않음)을 그대로 보인다. 맨 위 계좌 판독은 증권사 그대로(FIX-1025 E5 — 계좌 주제의 `broker`: 총평가금액 · 예수금 ·
+   * 주문가능현금 · 그날 수수료 · 매수 · 매도 금액, execd 가 게시한 잔고 응답) — 화면은 더하거나 나누지 않고, 러너 장부는 계좌 진실로
+   * 쓰지 않는다. 계좌 주제의 스냅샷이 바뀌면 다시 읽는다. 측정 전용이던 자산 곡선(P2) · 성과 귀속(P6) · 계약 공백 줄은
    * FIX-1025 E8 로 지웠다.
    * 보유 · 주문은 계좌마다 표 하나(정민님 10-22 — 셋으로 나뉘어 같은 종목을 되풀이하던 보유 · 보유 로트 · 보유별 강약을 합침): 로트 한 줄에
    * 러너 장부(`ui.runtime_portfolio.v1`) · 종목 강약(`ui.portfolio_risk.v1`) · 다음 주문과 진입까지 거리(`ui.scenario_board.v1?rows=LOT`)를
@@ -17,7 +18,7 @@
   import type { ScenarioBoardEnvelope } from '../../data/scenarioBoard';
   import { describeError } from '../../data/protocol';
   import { kstStamp } from '../../format';
-  import { reasonText } from '../../blank';
+  import { NO_REASON, qualityText, reasonText } from '../../blank';
   import { say } from '../../glossary';
   import { now } from '../../now.svelte';
   import { overlays } from '../../shell/overlay.svelte';
@@ -34,7 +35,7 @@
   import PortfolioRisk from './PortfolioRisk.svelte';
   import RiskBudgetBar from './RiskBudgetBar.svelte';
   import { holdingLines, holdingsHead, type HoldingLine } from './holdings';
-  import { MARKET_WORD, absentShort, donutArcs as arcs, decimalDirection, decimalText, moneyText, sourceLine } from './view';
+  import { MARKET_WORD, absentShort, donutArcs as arcs, decimalText, moneyText, sourceLine } from './view';
 
   $effect(() => demandTopics('auto-portfolio', ['runtimeAccountKr', 'runtimeAccountUs', 'runtimeSystem']));
 
@@ -160,17 +161,7 @@
     };
   });
 
-  /**
-   * 맨 위 장부 판독의 계좌 · 평가 — 아래 보유 · 주문 줄과 같은 답(요청해 읽은 포트폴리오)의 것을 먼저 쓴다. 계좌 주제는 다시 읽는 계기일 뿐:
-   * 2026-10-23 합계는 주제의 14:48 평가, 줄은 14:55 포트폴리오 답이라 보유 평가액 · 평가손익이 줄 합과 어긋났다. 포트폴리오 답이 아직 없거나
-   * 그 계좌가 비었으면 주제 값.
-   */
-  function sameBook<A, V>(account: A, valuation: V): { account: A; valuation: V } {
-    if (d?.account) return { account: d.account as A, valuation: d.valuation as V };
-    return { account, valuation };
-  }
-
-  // 평가는 러너가 틱마다 다시 게시하지만 계좌 주제의 스냅샷은 서버가 바쁘면 늦는다 — 보이는 동안 30초마다 포트폴리오를 다시 읽는다.
+  // 보이는 동안 30초마다 포트폴리오를 다시 읽는다(보유 · 주문 표 — 계좌 주제의 스냅샷은 서버가 바쁘면 늦는다).
   $effect(() => {
     void market;
     const timer = setInterval(() => {
@@ -187,24 +178,10 @@
     const body = Math.abs(n).toLocaleString('ko-KR', { minimumFractionDigits: krw ? 0 : 2, maximumFractionDigits: krw ? 0 : 2 });
     return `${n < 0 ? '−' : ''}${body}${krw ? '원' : ` ${currency ?? ''}`.trimEnd()}`;
   }
-  function signedAmt(v: string, currency: string | null): string {
-    return `${decimalDirection(v) === 'up' ? '+' : ''}${amt(v, currency)}`;
-  }
-  /** 시작 시드 대비 누적 수익률 — (평가 자산 − 시드) ÷ 시드, 두 서버 값의 비. */
-  function seedReturn(nav: string | null, opening: string): { text: string; dir: string | null } {
-    const n = nav === null ? NaN : Number(nav);
-    const o = Number(opening);
-    if (!Number.isFinite(n) || !Number.isFinite(o) || o === 0) return { text: '—', dir: null };
-    const r = ((n - o) / o) * 100;
-    return { text: `${r > 0 ? '+' : r < 0 ? '−' : ''}${Math.abs(r).toFixed(2)}%`, dir: r > 0 ? 'up' : r < 0 ? 'down' : 'flat' };
-  }
-  /** 보유 평가손익 ÷ 보유 원가(투입). */
-  function heldReturn(net: string | null, deployed: string): string | null {
-    const n = net === null ? NaN : Number(net);
-    const c = Number(deployed);
-    if (!Number.isFinite(n) || !Number.isFinite(c) || c === 0) return null;
-    const r = (n / c) * 100;
-    return `${r > 0 ? '+' : r < 0 ? '−' : ''}${Math.abs(r).toFixed(2)}%`;
+  /** 증권사가 적지 않은 금액 칸 — 글자는 '—', 툴팁은 그 칸의 사유(0 이 아니다). */
+  function fig(v: string | null, currency: string, why: string | null | undefined): { text: string; tip: string | null } {
+    if (v !== null) return { text: amt(v, currency), tip: null };
+    return { text: '—', tip: why ? reasonText(why) : NO_REASON };
   }
 
 </script>
@@ -229,33 +206,33 @@
         {#snippet skeleton()}<SkLines lines={1} />{/snippet}
         {#snippet children(acc)}
           {@const src = sourceLine(acc.data.runtime_source)}
-          {#if acc.data.account}
-            {@const b = sameBook(acc.data.account, acc.data.valuation)}
-            {@const a = b.account}
-            {@const v = b.valuation}
-            {@const nav = v?.nav_after_close_fees ?? null}
-            {@const ret = seedReturn(nav, a.opening)}
-            {@const held = heldReturn(v?.unrealized_net ?? null, a.deployed)}
-            <div class="seed" class:stale={v?.status === 'STALE'}>
+          {@const bk = acc.data.broker}
+          {#if bk && bk.cash}
+            <!-- 계좌 = 증권사 그대로(FIX-1025 E5, 정민님 10-25) — 화면은 더하거나 나누지 않는다. 러너 장부는 계좌 진실로 쓰지 않는다. -->
+            {@const c = bk.cash}
+            {@const total = fig(c.total_eval, bk.currency, c.total_eval_blank_reason)}
+            {@const dep = fig(c.deposit, bk.currency, c.why.deposit)}
+            {@const ord = fig(c.orderable_cash, bk.currency, c.why.orderable_cash)}
+            {@const fee = fig(bk.day.fees_today, bk.currency, bk.day.why.fees_today)}
+            {@const buy = fig(bk.day.buy_amount_today, bk.currency, bk.day.why.buy_amount_today)}
+            {@const sell = fig(bk.day.sell_amount_today, bk.currency, bk.day.why.sell_amount_today)}
+            <div class="seed" class:stale={!c.usable_now}>
               <dl class="hl">
-                <div><dt use:tip={'현금 + 걸린 주문 + 보유 평가액 − 팔 때 낼 수수료(가정) = 시작 시드 + 누적 실현 + 보유 평가손익'}>평가 자산</dt><dd class="tnum big">{nav ? amt(nav, a.currency) : '—'}</dd></div>
-                <div><dt use:tip={'(평가 자산 − 시작 시드) ÷ 시작 시드'}>시작 시드 대비 누적 수익률</dt><dd class="tnum big dir-{ret.dir}">{ret.text}</dd></div>
-                <div><dt>시작 시드</dt><dd class="tnum">{amt(a.opening, a.currency)}</dd></div>
+                <div><dt use:tip={'증권사 잔고의 총평가금액 — 증권사가 계산한 계좌 전체(예수금 + 보유 평가)'}>총평가금액</dt><dd class="tnum big" use:tip={total.tip}>{total.text}</dd></div>
+                <div><dt use:tip={'증권사 예수금 — 매수 대금은 결제(국장 D+2) 전까지 아직 빠지지 않음'}>예수금</dt><dd class="tnum" use:tip={dep.tip}>{dep.text}</dd></div>
+                <div><dt use:tip={'증권사가 지금 주문에 쓸 수 있다고 답한 현금'}>주문가능현금</dt><dd class="tnum" use:tip={ord.tip}>{ord.text}</dd></div>
               </dl>
               <dl class="parts">
-                <div><dt>현금</dt><dd class="tnum">{amt(a.cash, a.currency)}</dd></div>
-                <div><dt use:tip={'걸려 있는 매수 주문에 묶인 금액(브로커 접수 · 확정 예약) — 주문 내역은 보유 · 주문 표에서 그 줄을 누르면'}>걸린 주문</dt><dd class="tnum">{amt(a.reserved, a.currency)}</dd></div>
-                <div><dt use:tip={'보유 로트의 기준가 × 수량 합 — 밑 = 산 값(원가)'}>보유 평가액 · {v?.lots ?? '—'}종목</dt><dd class="tnum">{v?.market_value ? amt(v.market_value, a.currency) : '—'}<span class="sub">원가 {amt(a.deployed, a.currency)}</span></dd></div>
-                <div><dt use:tip={'보유 로트 평가손익 합 — 진입 수수료 · 가정 청산 수수료 뺌, % = 보유 원가 대비'}>보유 평가손익</dt><dd class="tnum dir-{decimalDirection(v?.unrealized_net ?? null)}">{v?.unrealized_net ? signedAmt(v.unrealized_net, a.currency) : '—'}{#if held}<span class="sub">{held}</span>{/if}</dd></div>
-                <div><dt use:tip={'청산된 로트의 손익 누계(수수료 · 세금 뺌)'}>누적 실현 손익</dt><dd class="tnum dir-{decimalDirection(a.realized_pnl)}">{signedAmt(a.realized_pnl, a.currency)}</dd></div>
-                <div><dt use:tip={'지금까지 낸 수수료 · 세금 누계'}>누적 수수료</dt><dd class="tnum">{amt(a.accrued_fee, a.currency)}</dd></div>
+                <div><dt>보유 종목</dt><dd class="tnum" use:tip={bk.holdings === null ? reasonText(bk.holdings_blank_reason) : null}>{bk.holdings === null ? '—' : `${bk.holdings.length}종목`}</dd></div>
+                <div><dt use:tip={'증권사 잔고의 그날 수수료 · 세금'}>오늘 수수료</dt><dd class="tnum" use:tip={fee.tip}>{fee.text}</dd></div>
+                <div><dt>오늘 매수 금액</dt><dd class="tnum" use:tip={buy.tip}>{buy.text}</dd></div>
+                <div><dt>오늘 매도 금액</dt><dd class="tnum" use:tip={sell.tip}>{sell.text}</dd></div>
               </dl>
-              <p class="eq tnum">시작 시드 {amt(a.opening, a.currency)} + 누적 실현 {signedAmt(a.realized_pnl, a.currency)} + 보유 평가손익 {v?.unrealized_net ? signedAmt(v.unrealized_net, a.currency) : '—'} = 평가 자산 {nav ? amt(nav, a.currency) : '—'}</p>
-              <p class="eq tnum">현금 {amt(a.cash, a.currency)} + 걸린 주문 {amt(a.reserved, a.currency)} + 보유 평가 {v?.market_value ? amt(v.market_value, a.currency) : '—'} − 팔 때 수수료(가정) {v?.close_fees ? amt(v.close_fees, a.currency) : '—'} = 평가 자산 {nav ? amt(nav, a.currency) : '—'}{#if v?.published_at} · 평가 {kstStamp(v.published_at, now.minute)}{/if}{#if v?.status === 'STALE'} · <span use:tip={v.blank_reason}>기준가 지연 있음</span>{/if}</p>
+              <p class="eq tnum">증권사 잔고{c.total_eval_as_of ?? c.as_of ? ` ${kstStamp((c.total_eval_as_of ?? c.as_of)!, now.minute)} 조회` : ''}{#if !c.usable_now} · <span use:tip={c.blank_reason ? reasonText(c.blank_reason) : null}>지금 값이 아님 — {c.blank_reason ? reasonText(c.blank_reason) : qualityText(c.quality)}</span>{/if}</p>
             </div>
             {#if src.tone !== 'ok'}<span class="aside" use:tip={src.tip}>{src.text}</span>{/if}
           {:else}
-            <Absent what="기본(모의) 계좌" reason={[acc.data.account_blank_reason, `원천 ${src.text}`].filter(Boolean).join(' · ')} short={absentShort(acc.data.runtime_source)} />
+            <Absent what="증권사 계좌" reason={[bk ? bk.cash_blank_reason : acc.data.broker_blank_reason, `원천 ${src.text}`].filter(Boolean).join(' · ')} short={absentShort(acc.data.runtime_source)} />
           {/if}
         {/snippet}
       </TopicBody>
@@ -472,12 +449,6 @@
   .seed .parts {
     padding-top: 10px;
     border-top: 1px solid var(--line);
-  }
-
-  .seed dd .sub {
-    display: block;
-    font-size: var(--fs-12);
-    color: var(--ink3);
   }
 
   .seed .eq {

@@ -48,7 +48,9 @@
   let { market, board }: { market: RuntimeMarket; board?: Snippet<[readonly TimelineRow[] | null, string]> } = $props();
 
   const topicId = $derived<RuntimeTopicId>(market === 'KR' ? 'runtimeAutoKr' : 'runtimeAutoUs');
-  $effect(() => demandTopics(`auto-${market}`, [topicId, 'runtimeSystem']));
+  // 계좌 주제 = 오늘 판독의 총평가금액(증권사 그대로, FIX-1025 E5).
+  const accountTopicId = $derived<RuntimeTopicId>(market === 'KR' ? 'runtimeAccountKr' : 'runtimeAccountUs');
+  $effect(() => demandTopics(`auto-${market}`, [topicId, accountTopicId, 'runtimeSystem']));
   // Z1 단추 줄의 명령 상태 — 판을 그리기 전부터 받는다(골격 동안에도).
   $effect(() => commandDesk.demand(`auto-desk-${market}`));
   const cmdData = $derived(
@@ -60,7 +62,7 @@
     commandDesk.state.kind === 'off'
       ? commandDesk.state.reason
       : commandDesk.state.kind === 'error' && !cmdData
-        ? `운영 명령 상태를 받지 못함 — ${commandDesk.state.error.code} ${commandDesk.state.error.message}`
+        ? `운영 명령 상태를 받지 못함 — ${commandDesk.state.error.message}`
         : cmdData && !cmdData.configured
           ? (cmdData.blank_reason ?? '운영 명령 통로 미설정')
           : cmdData
@@ -69,6 +71,14 @@
   );
 
   const topic = $derived(market === 'KR' ? desk.runtimeAutoKr : desk.runtimeAutoUs);
+  /** 증권사가 적은 계좌(계좌 주제의 `broker`) — 없으면 null + 사유. `c` = 그 현금 · 총평가 블록. */
+  const brokerBook = $derived.by(() => {
+    const a = (market === 'KR' ? desk.runtimeAccountKr : desk.runtimeAccountUs).env?.data ?? null;
+    if (a === null) return { book: null, why: '계좌 주제를 받는 중' };
+    return { book: a.broker, why: a.broker ? a.broker.cash_blank_reason : a.broker_blank_reason };
+  });
+  const c = $derived(brokerBook.book?.cash ?? null);
+  const bk = $derived(brokerBook.book);
   const safety = $derived(desk.safety.env?.data ?? null);
   // 요약 줄의 가장 가까운 손절 — 이 시장 보유 종목 전부의 매도 자리(`ui.sell_slot.v1` 기호 없는 읽기), 열린 로트가 있을 때만 ·
   // 보이는 동안 15초마다. 거리 · 가까움은 서버 값(보유 자세히는 포트폴리오).
@@ -220,9 +230,10 @@
                 <dd class="s tnum">매수 · 매도</dd>
               </div>
               <div>
-                <dt>NAV</dt>
-                <dd class="tnum" class:stale={v?.status === 'STALE'} use:tip={v?.blank_reason ?? null}>{v?.nav_mark ? moneyText(v.nav_mark, a.currency) : '—'}</dd>
-                <dd class="s tnum">시작 {moneyText(a.opening, a.currency)}</dd>
+                <!-- 계좌 = 증권사 그대로(FIX-1025 E5) — 러너 NAV 대신 증권사 잔고의 총평가금액. -->
+                <dt use:tip={'증권사 잔고의 총평가금액 — 증권사가 계산한 계좌 전체'}>총평가금액</dt>
+                <dd class="tnum" class:stale={c !== null && !c.usable_now} use:tip={c ? (c.total_eval === null ? reasonText(c.total_eval_blank_reason) : c.usable_now ? null : reasonText(c.blank_reason)) : reasonText(brokerBook.why)}>{c?.total_eval ? moneyText(c.total_eval, bk?.currency ?? a.currency) : '—'}</dd>
+                <dd class="s tnum">{c?.orderable_cash ? `주문가능 ${moneyText(c.orderable_cash, bk?.currency ?? a.currency)}` : ''}</dd>
               </div>
             </dl>
             <div class="risk"><RiskBudgetBar budget={d.risk_budget} compact blank={d.runtime_source.blank_reason ?? d.account_blank_reason} /></div>

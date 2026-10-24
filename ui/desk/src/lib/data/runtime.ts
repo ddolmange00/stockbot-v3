@@ -1577,9 +1577,53 @@ export interface LotRow {
 /** 러너 쪽 행 원문(예약·대기 매수·러너가 믿는 주문·execd 주문) — 표에 싣는 열만 형식을 확인하고 나머지는 원문. */
 export type BookRow = Readonly<Record<string, unknown>>;
 
+/** 증권사가 적은 보유 한 줄(FIX-1025 E5) — 값은 증권사 글자 그대로, 없으면 null + 그 칸의 사유. */
+export interface BrokerBookRow {
+  symbol: string | null;
+  name: string | null;
+  qty: number | null;
+  orderable_qty: number | null;
+  avg_price: string | null;
+  price: string | null;
+  purchase_amount: string | null;
+  eval_amount: string | null;
+  pnl: string | null;
+  pnl_rate_pct: string | null;
+  /** 빈 칸의 사유(칸 이름 → 문장). */
+  why: Readonly<Record<string, string>>;
+}
+
+/** 계좌 = 증권사 그대로(FIX-1025 E5, 서버 `runtime::broker_book`) — 현금 · 총평가 · 보유 · 그날 합계. 화면은 더하거나 나누지 않는다. */
+export interface BrokerBook {
+  account_id: string;
+  currency: string;
+  cash: {
+    deposit: string | null;
+    orderable_cash: string | null;
+    total_eval: string | null;
+    total_eval_blank_reason: string | null;
+    total_eval_as_of: string | null;
+    as_of: string | null;
+    quality: string | null;
+    source_tr: string | null;
+    usable_now: boolean;
+    blank_reason: string | null;
+    why: Readonly<Record<string, string>>;
+  } | null;
+  cash_blank_reason: string | null;
+  holdings: BrokerBookRow[] | null;
+  holdings_blank_reason: string | null;
+  holdings_as_of: string | null;
+  holdings_source_tr: string | null;
+  day: { fees_today: string | null; buy_amount_today: string | null; sell_amount_today: string | null; why: Readonly<Record<string, string>> };
+}
+
 export interface RuntimeAccountData {
   market: RuntimeMarket;
   runtime_source: RuntimeSource;
+  /** 증권사가 적은 계좌(화면의 계좌 진실) — 없으면 null + `broker_blank_reason`. 옛 서버는 null + 사유. */
+  broker: BrokerBook | null;
+  broker_blank_reason: string | null;
   account: RuntimeAccount | null;
   account_blank_reason: string | null;
   control: RuntimeControl | null;
@@ -1630,6 +1674,92 @@ function parseLotRow(value: unknown, path: string): LotRow {
   };
 }
 
+/** 객체의 `<칸>_blank_reason` 문장들(입구에서 이미 문장으로 바뀐 것). */
+function cellWhy(o: Obj, path: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(o)) {
+    if (!k.endsWith('_blank_reason') || v === null) continue;
+    out[k.slice(0, -'_blank_reason'.length)] = str(v, `${path}.${k}`);
+  }
+  return out;
+}
+
+function parseBrokerBookRow(value: unknown, path: string): BrokerBookRow {
+  const o = obj(value, path);
+  const d = (k: string) => decimalOrNull(has(o, k, path), `${path}.${k}`);
+  return {
+    symbol: strOrNull(has(o, 'symbol', path), `${path}.symbol`),
+    name: strOrNull(has(o, 'name', path), `${path}.name`),
+    qty: intOrNull(has(o, 'qty', path), `${path}.qty`),
+    orderable_qty: intOrNull(has(o, 'orderable_qty', path), `${path}.orderable_qty`),
+    avg_price: d('avg_price'),
+    price: d('price'),
+    purchase_amount: d('purchase_amount'),
+    eval_amount: d('eval_amount'),
+    pnl: d('pnl'),
+    pnl_rate_pct: d('pnl_rate_pct'),
+    why: cellWhy(o, path),
+  };
+}
+
+function parseBrokerBookOf(value: unknown, path: string, defects: RowDefect[]): BrokerBook {
+  const o = obj(value, path);
+  const c = has(o, 'cash', path);
+  let cash: BrokerBook['cash'] = null;
+  if (c !== null) {
+    const cp = `${path}.cash`;
+    const co = obj(c, cp);
+    const usable = has(co, 'usable_now', cp);
+    if (typeof usable !== 'boolean') fail(`${cp}.usable_now`, '불리언', usable);
+    cash = {
+      deposit: decimalOrNull(has(co, 'deposit', cp), `${cp}.deposit`),
+      orderable_cash: decimalOrNull(has(co, 'orderable_cash', cp), `${cp}.orderable_cash`),
+      total_eval: decimalOrNull(has(co, 'total_eval', cp), `${cp}.total_eval`),
+      total_eval_blank_reason: strOrNull(opt(co, 'total_eval_blank_reason') ?? null, `${cp}.total_eval_blank_reason`),
+      total_eval_as_of: timeOrNull(opt(co, 'total_eval_as_of') ?? null, `${cp}.total_eval_as_of`),
+      as_of: timeOrNull(has(co, 'as_of', cp), `${cp}.as_of`),
+      quality: strOrNull(has(co, 'quality', cp), `${cp}.quality`),
+      source_tr: strOrNull(has(co, 'source_tr', cp), `${cp}.source_tr`),
+      usable_now: usable,
+      blank_reason: strOrNull(has(co, 'blank_reason', cp), `${cp}.blank_reason`),
+      why: cellWhy(co, cp),
+    };
+  }
+  const h = has(o, 'holdings', path);
+  const dp = `${path}.day`;
+  const day = obj(has(o, 'day', path), dp);
+  return {
+    account_id: str(has(o, 'account_id', path), `${path}.account_id`),
+    currency: str(has(o, 'currency', path), `${path}.currency`),
+    cash,
+    cash_blank_reason: strOrNull(has(o, 'cash_blank_reason', path), `${path}.cash_blank_reason`),
+    holdings: h === null ? null : lenientList(h, `${path}.holdings`, parseBrokerBookRow, defects, looseId('symbol')),
+    holdings_blank_reason: strOrNull(has(o, 'holdings_blank_reason', path), `${path}.holdings_blank_reason`),
+    holdings_as_of: timeOrNull(has(o, 'holdings_as_of', path), `${path}.holdings_as_of`),
+    holdings_source_tr: strOrNull(has(o, 'holdings_source_tr', path), `${path}.holdings_source_tr`),
+    day: {
+      fees_today: decimalOrNull(has(day, 'fees_today', dp), `${dp}.fees_today`),
+      buy_amount_today: decimalOrNull(has(day, 'buy_amount_today', dp), `${dp}.buy_amount_today`),
+      sell_amount_today: decimalOrNull(has(day, 'sell_amount_today', dp), `${dp}.sell_amount_today`),
+      why: cellWhy(day, dp),
+    },
+  };
+}
+
+/** 계좌 모델의 `broker` 블록 — 형식이 어긋나도 계좌 모델 자체는 살리고 사유를 남긴다. 옛 서버(블록 없음)는 null + 사유. */
+function parseBrokerBook(o: Obj, path: string, defects: RowDefect[]): { broker: BrokerBook | null; broker_blank_reason: string | null } {
+  const why = strOrNull(opt(o, 'broker_blank_reason') ?? null, `${path}.broker_blank_reason`);
+  if (!Object.prototype.hasOwnProperty.call(o, 'broker')) return { broker: null, broker_blank_reason: why ?? '서버가 증권사 계좌 블록을 싣지 않음 — 이 데스크보다 옛 서버' };
+  const raw = o.broker;
+  if (raw === null) return { broker: null, broker_blank_reason: why ?? '증권사 계좌 블록이 비었는데 서버가 사유를 싣지 않음' };
+  try {
+    return { broker: parseBrokerBookOf(raw, `${path}.broker`, defects), broker_blank_reason: null };
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return { broker: null, broker_blank_reason: `증권사 계좌 블록의 형식이 어긋남 — ${msg}` };
+  }
+}
+
 /** 러너 행 원문 — 객체인지와 시각 열(`*_at_ns` 는 원문 정수)만 본다. */
 function parseBookRow(value: unknown, path: string): BookRow {
   return obj(value, path);
@@ -1647,6 +1777,7 @@ function parseAccountData(value: unknown, path: string): RuntimeAccountData {
   return {
     market: oneOf(has(o, 'market', path), `${path}.market`, MARKETS),
     runtime_source: parseRuntimeSource(has(o, 'runtime_source', path), `${path}.runtime_source`),
+    ...parseBrokerBook(o, path, defects),
     account: parseAccount(has(o, 'account', path), `${path}.account`),
     account_blank_reason: strOrNull(has(o, 'account_blank_reason', path), `${path}.account_blank_reason`),
     control: parseControl(has(o, 'control', path), `${path}.control`),

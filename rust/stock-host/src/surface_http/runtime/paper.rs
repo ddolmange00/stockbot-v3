@@ -915,9 +915,18 @@ pub(crate) fn broker_cash_of(
     let valid_until = cash.get("valid_until_ns").and_then(Value::as_i64);
     let mut reasons = Vec::new();
     if quality != Some("HEALTHY") {
+        // The quality in words (FIX-1025 E13: no codes on the screen).
+        let word = match quality {
+            Some("STALE") => "지연 — 허용 시간보다 오래된 조회",
+            Some("DEGRADED") => "품질 저하 — 조회 일부가 결손",
+            Some("MISSING") => "값 없음 — 증권사 답에 칸이 없음",
+            Some("UNSUPPORTED") => "이 거래처가 지원하지 않는 값",
+            Some("CONFLICTED") => "증권사 답끼리 값이 다름",
+            Some(_) => "정상이 아님",
+            None => "품질 칸 없음",
+        };
         reasons.push(format!(
-            "브로커 현금 품질 {}{}",
-            quality.unwrap_or("칸 없음"),
+            "브로커 현금 품질 {word}{}",
             cash.get("reason")
                 .and_then(Value::as_str)
                 .map(|r| format!(" — {r}"))
