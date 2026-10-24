@@ -733,7 +733,11 @@ fn a_held_lock_refuses_a_second_writer() {
     let err = stock_lake::commit::commit_partition_with(&blocked, stock_lake::FailPoint::None)
         .expect_err("the partition is locked");
     match err {
-        LakeError::PartitionLocked { holder } => assert!(holder.contains("holder"), "{holder}"),
+        LakeError::PartitionLocked { partition, holder } => {
+            assert!(holder.contains("holder"), "{holder}");
+            // The refusal names the partition it came from (10-23 named only the holder).
+            assert!(partition.contains("date=2026-09-20"), "{partition}");
+        }
         other => panic!("expected PartitionLocked, got {other}"),
     }
 

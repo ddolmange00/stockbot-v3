@@ -61,7 +61,7 @@ use serde::{Deserialize, Serialize};
 use stock_domain::arrow_schema::Timeframe;
 use stock_domain::lake::bars_partition_bucketed;
 use stock_domain::market::MarketId;
-use stock_lake::commit::{CommitRequest, commit_partition};
+use stock_lake::commit::{CommitRequest, commit_partition_recovering};
 use stock_lake::layout;
 use stock_lake::reader::{Verify, read_manifest_at, read_partition};
 use stock_lake::schema::bars_rest_coverage_schema_v1;
@@ -386,7 +386,7 @@ impl RestCoverageWriter {
             return Ok(0);
         }
         let batches = [rows_to_batch(state.rows.values())?];
-        let manifest = commit_partition(&CommitRequest {
+        let manifest = commit_partition_recovering(&CommitRequest {
             root: &self.root,
             dataset: BARS_REST_COVERAGE_DATASET,
             partition: &unit.partition,

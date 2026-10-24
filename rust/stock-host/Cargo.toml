@@ -99,6 +99,8 @@ required-features = ["kis-paper-order"]
 [dependencies]
 stock-domain = { path = "../stock-domain" }
 stock-runtime = { path = "../stock-runtime" }
+# Process identity (pid + start time), shared with the collector's lake lock breaker.
+stock-process = { path = "../stock-process" }
 stock-surface = { path = "../stock-surface" }
 stock-ipc = { path = "../stock-ipc" }
 stock-lake = { path = "../stock-lake" }

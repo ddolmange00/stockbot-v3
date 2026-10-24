@@ -60,7 +60,7 @@ use std::sync::Arc;
 use arrow::array::{Array, ArrayRef, Int64Array, RecordBatch, StringArray, UInt32Array};
 use serde::{Deserialize, Serialize};
 use stock_domain::market::MarketId;
-use stock_lake::commit::{CommitRequest, commit_partition};
+use stock_lake::commit::{CommitRequest, commit_partition_recovering};
 use stock_lake::layout;
 use stock_lake::reader::{Verify, read_manifest_at, read_partition};
 use stock_lake::schema::stream_coverage_schema_v1;
@@ -753,7 +753,7 @@ impl CoverageWriter {
                 continue;
             }
             let batches = [rows_to_batch(state.rows.values())?];
-            let manifest = commit_partition(&CommitRequest {
+            let manifest = commit_partition_recovering(&CommitRequest {
                 root: &self.root,
                 dataset: STREAM_COVERAGE_DATASET,
                 partition: &partition,

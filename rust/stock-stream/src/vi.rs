@@ -137,7 +137,7 @@ use serde_json::Value;
 use stock_data::calendar::{local_datetime, market_tz};
 use stock_domain::market::MarketId;
 use stock_feed::alloc::{Demand, DemandReason};
-use stock_lake::commit::{CommitRequest, commit_partition};
+use stock_lake::commit::{CommitRequest, commit_partition_recovering};
 use stock_lake::layout;
 use stock_lake::manifest::GenerationManifest;
 use stock_lake::reader::{Verify, read_manifest_at, read_partition};
@@ -937,7 +937,7 @@ impl ViWriter {
         }
         let batches = [rows_to_batch(state.rows.values())?];
         let revisions: Vec<String> = state.source_revisions.iter().cloned().collect();
-        let manifest = commit_partition(&CommitRequest {
+        let manifest = commit_partition_recovering(&CommitRequest {
             root: &self.root,
             dataset: VI_STATE_DATASET,
             partition: &unit.partition,

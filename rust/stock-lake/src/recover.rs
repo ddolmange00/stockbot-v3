@@ -26,6 +26,7 @@
 //! a recovery routine turns a crash into data loss.
 
 use std::path::Path;
+use std::sync::OnceLock;
 
 use crate::error::LakeError;
 use crate::layout::{self, PartitionLock};
@@ -58,6 +59,9 @@ pub struct RecoveryReport {
     pub quarantine_entries: Vec<String>,
     /// Lock body that was broken because it was older than the threshold.
     pub broken_lock: Option<String>,
+    /// Why that lock could be broken: its recorded pid was `gone` or `reused`,
+    /// or no probe could tell (`heartbeat_only`, `opaque`).
+    pub broken_lock_reason: Option<&'static str>,
     /// Entries left untouched because this crate did not write their names.
     pub unknown_entries: Vec<String>,
 }
@@ -74,6 +78,82 @@ impl RecoveryReport {
     }
 }
 
+/// What a liveness probe established about the pid a `_lock` records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HolderLiveness {
+    /// No process holds the pid: the writer is dead.
+    Gone,
+    /// A process holds the pid.
+    Alive {
+        /// Its creation time, Unix nanoseconds. Later than the lock's
+        /// `acquired_at_ns` means the pid now belongs to a newer process.
+        start_time_ns: i64,
+    },
+    /// The pid could not be inspected (access denied, unsupported platform).
+    Opaque,
+}
+
+/// Reads a pid's liveness. A plain `fn`, so it can sit in the process-wide slot
+/// [`install_liveness_probe`] fills.
+pub type LivenessProbe = fn(u32) -> HolderLiveness;
+
+static LIVENESS_PROBE: OnceLock<LivenessProbe> = OnceLock::new();
+
+/// Installs this process's liveness probe, used by [`acquire_or_break`] (the
+/// collector's commits and every gc lock). This crate cannot read a process
+/// itself (`std` has no process handle), so the binary that can supplies it —
+/// `stock-stream` through `stock-process`. Returns `false` when a probe was
+/// installed already; the first one stays.
+pub fn install_liveness_probe(probe: LivenessProbe) -> bool {
+    LIVENESS_PROBE.set(probe).is_ok()
+}
+
+/// The probe [`install_liveness_probe`] installed, if any.
+pub fn liveness_probe() -> Option<LivenessProbe> {
+    LIVENESS_PROBE.get().copied()
+}
+
+/// Whether a lock whose heartbeat has been silent for `silent_ns` may be broken,
+/// and why. `None` = it may not.
+///
+/// The heartbeat must be silent past `stale_after_ns` first: a live writer beats
+/// between its steps, however long its commit runs. Then, with a probe, the pid
+/// the lock records must be gone or reused (a process that started after the
+/// lock was taken cannot be its writer); a recorded process that still runs is
+/// never broken — a stalled writer is not a dead one. A probe that cannot see
+/// the process (`Opaque`), a body with no pid, or no probe at all leaves the
+/// heartbeat as the only signal.
+fn breakable(
+    body: &str,
+    silent_ns: i64,
+    stale_after_ns: i64,
+    probe: Option<LivenessProbe>,
+) -> Option<&'static str> {
+    if silent_ns <= stale_after_ns {
+        return None;
+    }
+    let Some(probe) = probe else {
+        return Some("heartbeat_only");
+    };
+    let parsed: serde_json::Value = serde_json::from_str(body).ok()?;
+    let Some(pid) = parsed
+        .get("pid")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|pid| u32::try_from(pid).ok())
+    else {
+        return Some("heartbeat_only");
+    };
+    match probe(pid) {
+        HolderLiveness::Gone => Some("gone"),
+        HolderLiveness::Alive { start_time_ns } => parsed
+            .get("acquired_at_ns")
+            .and_then(serde_json::Value::as_i64)
+            .is_some_and(|acquired| start_time_ns > acquired)
+            .then_some("reused"),
+        HolderLiveness::Opaque => Some("opaque"),
+    }
+}
+
 /// Cleans one partition after a restart. Idempotent: running it twice on a clean
 /// partition reports nothing both times.
 ///
@@ -81,14 +161,76 @@ impl RecoveryReport {
 /// silent before recovery may break it. A live writer refreshes its heartbeat
 /// between steps, so recovery refuses with [`LakeError::PartitionLocked`] rather
 /// than deleting the directory that writer is filling — however long the commit
-/// has been running.
+/// has been running. The heartbeat is the only signal here; [`recover_with`]
+/// also asks a liveness probe.
 pub fn recover(
     root: &Path,
     dataset: &str,
     partition: &str,
     stale_lock_after_ns: i64,
 ) -> Result<RecoveryReport, LakeError> {
-    let partition_dir = layout::partition_dir(root, dataset, partition)?;
+    recover_dir(
+        &layout::partition_dir(root, dataset, partition)?,
+        stale_lock_after_ns,
+        None,
+    )
+}
+
+/// [`recover`], breaking a silent lock only when `probe` says its recorded pid
+/// is gone or reused, or cannot tell ([`HolderLiveness::Opaque`]).
+pub fn recover_with(
+    root: &Path,
+    dataset: &str,
+    partition: &str,
+    stale_lock_after_ns: i64,
+    probe: LivenessProbe,
+) -> Result<RecoveryReport, LakeError> {
+    recover_dir(
+        &layout::partition_dir(root, dataset, partition)?,
+        stale_lock_after_ns,
+        Some(probe),
+    )
+}
+
+/// Takes `partition_dir`'s lock for `writer_id`, breaking a dead writer's.
+///
+/// A lock still held after [`layout::LOCK_WAIT`] is judged by the
+/// [`recover_with`] rule with the installed probe ([`install_liveness_probe`])
+/// and the [`DEFAULT_STALE_LOCK_NS`] heartbeat bound: when its writer is gone it
+/// is broken — the dead writer's half-written output removed — and taken again.
+/// 2026-10-23: a collector killed mid-commit by a reboot left a `_lock` that
+/// refused every restart until the restart budget was spent.
+///
+/// Without an installed probe this is [`PartitionLock::acquire`]: a process that
+/// cannot read process liveness never breaks a lock here.
+pub fn acquire_or_break(partition_dir: &Path, writer_id: &str) -> Result<PartitionLock, LakeError> {
+    match liveness_probe() {
+        Some(probe) => acquire_or_break_with(partition_dir, writer_id, probe),
+        None => PartitionLock::acquire(partition_dir, writer_id, layout::LOCK_WAIT),
+    }
+}
+
+/// [`acquire_or_break`] with an explicit probe.
+pub fn acquire_or_break_with(
+    partition_dir: &Path,
+    writer_id: &str,
+    probe: LivenessProbe,
+) -> Result<PartitionLock, LakeError> {
+    match PartitionLock::acquire(partition_dir, writer_id, layout::LOCK_WAIT) {
+        Err(LakeError::PartitionLocked { .. }) => {
+            recover_dir(partition_dir, DEFAULT_STALE_LOCK_NS, Some(probe))?;
+            PartitionLock::acquire(partition_dir, writer_id, layout::LOCK_WAIT)
+        }
+        other => other,
+    }
+}
+
+fn recover_dir(
+    partition_dir: &Path,
+    stale_lock_after_ns: i64,
+    probe: Option<LivenessProbe>,
+) -> Result<RecoveryReport, LakeError> {
+    let partition_dir = partition_dir.to_path_buf();
     layout::create_dir_all(&partition_dir)?;
 
     let mut report = RecoveryReport::default();
@@ -97,21 +239,37 @@ pub fn recover(
         // Staleness is measured against the *heartbeat*, never against how long
         // the lock has been held: a commit of a full trading day runs for
         // minutes, and breaking that lock would delete the generation directory
-        // the writer is still filling.
-        let stale = match PartitionLock::heartbeat_ns(&partition_dir)? {
-            Some(beat) => layout::now_ns()? - beat > stale_lock_after_ns,
-            // No readable heartbeat (missing field, torn rewrite) is not evidence
-            // of death.
-            None => false,
+        // the writer is still filling. No readable heartbeat (missing field,
+        // torn rewrite) is not evidence of death.
+        let silent_ns = PartitionLock::heartbeat_ns(&partition_dir)?
+            .map(|beat| layout::now_ns().map(|now| now.saturating_sub(beat)))
+            .transpose()?;
+        let verdict = silent_ns.and_then(|silent| {
+            breakable(&holder, silent, stale_lock_after_ns, probe).map(|why| (silent, why))
+        });
+        let Some((silent_ns, reason)) = verdict else {
+            return Err(LakeError::PartitionLocked {
+                partition: partition_dir.display().to_string(),
+                holder,
+            });
         };
-        if !stale {
-            return Err(LakeError::PartitionLocked { holder });
-        }
         // Breaking is a *replacement*, not a deletion: the new fence invalidates
         // the old holder even if it never learns it was broken, so a zombie that
         // resumes cannot heartbeat over us or delete our lock on its way out.
         broken = Some(PartitionLock::break_and_take(&partition_dir, "recover")?);
+        eprintln!(
+            "{}",
+            serde_json::json!({
+                "event": "LAKE_LOCK_BROKEN",
+                "partition": partition_dir.display().to_string(),
+                "holder": serde_json::from_str::<serde_json::Value>(&holder)
+                    .unwrap_or_else(|_| serde_json::Value::String(holder.clone())),
+                "heartbeat_age_ms": silent_ns / 1_000_000,
+                "liveness": reason,
+            })
+        );
         report.broken_lock = Some(holder);
+        report.broken_lock_reason = Some(reason);
     }
     let _lock = match broken {
         Some(lock) => lock,

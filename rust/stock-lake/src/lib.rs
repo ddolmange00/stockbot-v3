@@ -91,7 +91,7 @@ pub mod volume_profiles;
 
 pub use commit::{
     CommitRequest, FailPoint, HEARTBEAT_ROWS, commit_partition, commit_partition_locked,
-    commit_partition_with,
+    commit_partition_recovering, commit_partition_with,
 };
 pub use compaction::{
     CompactionReport, DEFAULT_MIN_GRACE_NS, DeferredSweep, GcLimits, GcReport, GcRequest,
@@ -107,7 +107,7 @@ pub use reader::{
     VisitError, VisitOutcome, read_generation, read_partition, read_partition_where,
     verified_files, visit_partition,
 };
-pub use recover::{RecoveryReport, recover};
+pub use recover::{HolderLiveness, RecoveryReport, install_liveness_probe, recover};
 pub use retire::{
     RETIRED_SCHEMA, RetireCause, RetireRequest, RetiredMarker, is_retired, retire_partition,
 };

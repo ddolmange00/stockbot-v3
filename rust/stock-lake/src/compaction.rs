@@ -396,7 +396,7 @@ pub fn gc_with(
     }
     validate_grace(request)?;
     let partition_dir = layout::partition_dir(request.root, request.dataset, request.partition)?;
-    let lock = PartitionLock::acquire(&partition_dir, "gc", layout::LOCK_WAIT)?;
+    let lock = crate::recover::acquire_or_break(&partition_dir, "gc")?;
     let (mut report, tombstoned) =
         tombstone_unreachable(request, &partition_dir, &lock, fail_point)?;
     remove_tombstoned(&partition_dir, &lock, &tombstoned, &mut report)?;
@@ -471,7 +471,7 @@ impl DeferredSweep {
             mut report,
             retired,
         } = self;
-        let lock = PartitionLock::acquire(&partition_dir, "gc", layout::LOCK_WAIT)?;
+        let lock = crate::recover::acquire_or_break(&partition_dir, "gc")?;
         let current = layout::read_current(&partition_dir)?;
         let still_tombstoned: Vec<u64> = tombstoned
             .into_iter()
@@ -520,7 +520,7 @@ impl DeferredSweep {
 pub fn gc_deferred(request: &GcRequest<'_>) -> Result<DeferredSweep, LakeError> {
     validate_grace(request)?;
     let partition_dir = layout::partition_dir(request.root, request.dataset, request.partition)?;
-    let lock = PartitionLock::acquire(&partition_dir, "gc", layout::LOCK_WAIT)?;
+    let lock = crate::recover::acquire_or_break(&partition_dir, "gc")?;
     let (report, tombstoned) =
         tombstone_unreachable(request, &partition_dir, &lock, MaintenanceFailPoint::None)?;
     drop(lock);
@@ -605,7 +605,7 @@ pub fn tombstone_planned(
 ) -> Result<DeferredSweep, LakeError> {
     validate_grace(request)?;
     let partition_dir = layout::partition_dir(request.root, request.dataset, request.partition)?;
-    let lock = PartitionLock::acquire(&partition_dir, "gc", layout::LOCK_WAIT)?;
+    let lock = crate::recover::acquire_or_break(&partition_dir, "gc")?;
     let current = layout::read_current(&partition_dir)?;
     let mut report = GcReport {
         current,
@@ -674,7 +674,7 @@ pub fn tombstone_planned(
 pub fn gc_retired(request: &GcRequest<'_>) -> Result<GcReport, LakeError> {
     validate_grace(request)?;
     let partition_dir = layout::partition_dir(request.root, request.dataset, request.partition)?;
-    let lock = PartitionLock::acquire(&partition_dir, "gc", layout::LOCK_WAIT)?;
+    let lock = crate::recover::acquire_or_break(&partition_dir, "gc")?;
     let marker = retired_marker(request, &partition_dir)?;
     let (report, collectible) = select_retired(request, &partition_dir, &marker)?;
     let mut tombstoned = Vec::with_capacity(collectible.len());
@@ -738,7 +738,7 @@ pub fn tombstone_retired_planned(
 ) -> Result<DeferredSweep, LakeError> {
     validate_grace(request)?;
     let partition_dir = layout::partition_dir(request.root, request.dataset, request.partition)?;
-    let lock = PartitionLock::acquire(&partition_dir, "gc", layout::LOCK_WAIT)?;
+    let lock = crate::recover::acquire_or_break(&partition_dir, "gc")?;
     let marker = retired_marker(request, &partition_dir)?;
     let current = retired_current(&partition_dir, &marker)?;
     let mut report = GcReport {
@@ -1004,7 +1004,7 @@ pub fn purge_tombstones(
     planned: &[u64],
 ) -> Result<Vec<u64>, LakeError> {
     let partition_dir = layout::partition_dir(root, dataset, partition)?;
-    let lock = PartitionLock::acquire(&partition_dir, "gc", layout::LOCK_WAIT)?;
+    let lock = crate::recover::acquire_or_break(&partition_dir, "gc")?;
     let current = layout::read_current(&partition_dir)?;
     let mut purged = Vec::with_capacity(planned.len());
     for &generation in planned {

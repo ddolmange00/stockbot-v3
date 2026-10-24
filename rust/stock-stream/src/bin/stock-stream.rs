@@ -1272,6 +1272,20 @@ async fn live_probe(argv: Vec<String>) -> Result<(), StreamError> {
     Ok(())
 }
 
+/// The lake lock breaker's liveness probe (`stock_lake::recover::acquire_or_break`):
+/// this process can read a pid's identity, the lake crate cannot. A pid that cannot
+/// be read — access denied, or a platform without the read — is opaque, which
+/// leaves the lock's heartbeat as the only signal.
+fn holder_liveness(pid: u32) -> stock_lake::HolderLiveness {
+    match stock_process::identity(pid) {
+        Ok(stock_process::Identity::Gone) => stock_lake::HolderLiveness::Gone,
+        Ok(stock_process::Identity::Alive { start_time_ns }) => {
+            stock_lake::HolderLiveness::Alive { start_time_ns }
+        }
+        Ok(stock_process::Identity::Opaque) | Err(_) => stock_lake::HolderLiveness::Opaque,
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     // stderr, not stdout: under a supervisor stdout is the health channel,
@@ -1283,6 +1297,9 @@ async fn main() -> ExitCode {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .init();
+    // Every commit and gc lock of this process may break a dead writer's `_lock`
+    // (2026-10-23: a reboot mid-commit left one that refused every restart).
+    stock_lake::install_liveness_probe(holder_liveness);
 
     let argv: Vec<String> = std::env::args().collect();
     let supervised = argv.get(1).is_some_and(|first| !first.starts_with('-'));

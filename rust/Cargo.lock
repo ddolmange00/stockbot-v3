@@ -2743,6 +2743,7 @@ dependencies = [
  "stock-judge",
  "stock-lake",
  "stock-position",
+ "stock-process",
  "stock-provider",
  "stock-reasons",
  "stock-runtime",
@@ -2831,6 +2832,13 @@ dependencies = [
  "stock-data",
  "stock-domain",
  "thiserror",
+]
+
+[[package]]
+name = "stock-process"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2925,6 +2933,7 @@ dependencies = [
  "stock-domain",
  "stock-feed",
  "stock-lake",
+ "stock-process",
  "stock-provider",
  "stock-runtime",
  "stock-symbol",

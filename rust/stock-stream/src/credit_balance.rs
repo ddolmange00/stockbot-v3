@@ -36,7 +36,7 @@ use chrono::{Datelike, NaiveDate};
 use serde::Serialize;
 use serde_json::Value;
 use stock_domain::lake::canonical_partition_segment;
-use stock_lake::commit::{CommitRequest, commit_partition};
+use stock_lake::commit::{CommitRequest, commit_partition_recovering};
 use stock_lake::compaction::{DEFAULT_MIN_GRACE_NS, GcRequest, gc};
 use stock_lake::layout;
 use stock_lake::manifest::GenerationManifest;
@@ -583,7 +583,7 @@ impl CreditBalanceWriter {
         state.source_revisions.insert(source_revision.to_owned());
         let batches = [rows_to_batch(state.rows.values())?];
         let revisions: Vec<String> = state.source_revisions.iter().cloned().collect();
-        let manifest: GenerationManifest = commit_partition(&CommitRequest {
+        let manifest: GenerationManifest = commit_partition_recovering(&CommitRequest {
             root: &self.root,
             dataset: CREDIT_BALANCE_DATASET,
             partition,

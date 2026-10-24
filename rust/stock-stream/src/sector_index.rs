@@ -55,7 +55,7 @@ use arrow::array::{Array, ArrayRef, Int64Array, RecordBatch, StringArray, UInt32
 use serde::Serialize;
 use serde_json::Value;
 use stock_domain::market::MarketId;
-use stock_lake::commit::{CommitRequest, commit_partition};
+use stock_lake::commit::{CommitRequest, commit_partition_recovering};
 use stock_lake::layout;
 use stock_lake::manifest::GenerationManifest;
 use stock_lake::reader::{Verify, read_manifest_at, read_partition};
@@ -737,7 +737,7 @@ impl SectorIndexWriter {
         }
         let batches = [rows_to_batch(state.rows.values())?];
         let revisions: Vec<String> = state.source_revisions.iter().cloned().collect();
-        let manifest = commit_partition(&CommitRequest {
+        let manifest = commit_partition_recovering(&CommitRequest {
             root: &self.root,
             dataset: SECTOR_INDEX_SNAP_DATASET,
             partition: &unit.partition,

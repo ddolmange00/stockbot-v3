@@ -921,3 +921,72 @@ fn a_print_is_the_book_of_a_name_off_the_book_feed() {
         )
     );
 }
+
+/// The pid the leftover lock below records: no process of this test has it.
+const DEAD_WRITER_PID: u32 = 4_000_000_001;
+
+/// Gone for the dead writer; every other pid is a writer that started before
+/// any lock here, which the breaker must leave alone.
+fn test_liveness(pid: u32) -> stock_lake::HolderLiveness {
+    if pid == DEAD_WRITER_PID {
+        stock_lake::HolderLiveness::Gone
+    } else {
+        stock_lake::HolderLiveness::Alive { start_time_ns: 0 }
+    }
+}
+
+/// 2026-10-23: a reboot killed the collector mid-commit and its `_lock` refused
+/// every restart. A lock whose heartbeat has been silent a minute and whose pid
+/// is gone is broken, the dead writer's encode residue removed, and the commit
+/// lands.
+#[test]
+fn a_dead_writers_lock_does_not_stop_the_next_commit() {
+    stock_lake::install_liveness_probe(test_liveness);
+    let root = TempRoot::new("quotes-dead-lock");
+    let mut pipeline = pipeline();
+    let mut writer = QuoteWriter::new(root.path(), "golden-quotes");
+    feed(
+        &mut pipeline,
+        &book("005930", 10, (70_000, 80), (70_010, 90)),
+        at(10) + 600 * MS,
+    );
+    let units = pipeline
+        .take_ready_quotes(at(12) + 100 * MS, true)
+        .expect("flush");
+    assert_eq!(units.len(), 1);
+
+    let dir = stock_lake::layout::partition_dir(
+        root.path(),
+        stock_stream::quotes::QUOTES_DATASET,
+        &units[0].partition,
+    )
+    .expect("partition dir");
+    stock_lake::layout::create_dir_all(&dir).expect("partition");
+    let now = stock_lake::layout::now_ns().expect("clock");
+    std::fs::write(
+        dir.join(stock_lake::layout::LOCK_FILE),
+        serde_json::json!({
+            "writer_id": "quotes",
+            "pid": DEAD_WRITER_PID,
+            "acquired_at_ns": now - 61 * SECOND,
+            "heartbeat_ns": now - 60 * SECOND,
+            "fence": 7,
+        })
+        .to_string(),
+    )
+    .expect("leftover lock");
+    let residue = dir.join(stock_lake::layout::TEMP_DIR).join("quotes-1-2-3");
+    std::fs::create_dir_all(&residue).expect("residue");
+    std::fs::write(residue.join("part-0.parquet"), b"half").expect("half a file");
+
+    commit(&mut writer, &units);
+    assert!(!residue.exists(), "the dead writer's output is removed");
+    assert!(
+        !dir.join(stock_lake::layout::LOCK_FILE).exists(),
+        "the commit released the lock it took"
+    );
+    assert_eq!(
+        committed(root.path(), "005930"),
+        vec![normal_row(10, (70_000, 80), (70_010, 90), at(10) + 600 * MS)]
+    );
+}
