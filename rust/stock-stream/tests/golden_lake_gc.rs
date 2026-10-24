@@ -20,7 +20,7 @@ use stock_lake::layout;
 use stock_lake::reader::{Verify, read_generation, read_manifest_at};
 use stock_provider::quote::QuoteQualityKind;
 use stock_stream::lake_gc::{
-    self, GcMode, M1_RETENTION_SESSIONS, PartitionGc, PinAuthority, STREAM_DATASETS,
+    self, GcMode, M1_RETENTION_SESSIONS, PartitionGc, PinAuthority, Retention, STREAM_DATASETS,
     STREAM_GC_GRACE_NS, StreamPartition,
 };
 use stock_stream::pipeline::{BARS_DATASET, BarRow, CommitUnit, LakeWriter, SOURCE_ID};
@@ -584,6 +584,13 @@ fn retention_keeps_the_session_for_s1_and_the_newest_sessions_for_m1() {
     )
     .expect("the oldest kept minute partition reads");
     assert_eq!(read.num_rows(), 2);
+
+    // The S1 class holds the opening call's estimates too (FIX-1025 D4).
+    assert_eq!(
+        lake_gc::stream_dataset("open_auction")
+            .map(|dataset| (dataset.timeframe, dataset.retention)),
+        Some(("S1", Retention::Session))
+    );
 
     // A second pass at the same session has nothing left to remove.
     let again = lake_gc::retention_pass(

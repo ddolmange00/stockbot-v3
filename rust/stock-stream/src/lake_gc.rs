@@ -58,7 +58,7 @@
 //!
 //! | datasets | kept |
 //! |---|---|
-//! | `bars` S1, `quotes`, `trade_flow`, `trade_prints_large` | the pass's own session date ([`Retention::Session`]): an earlier date goes at the next session's first pass |
+//! | `bars` S1, `quotes`, `trade_flow`, `trade_prints_large`, `open_auction` | the pass's own session date ([`Retention::Session`]): an earlier date goes at the next session's first pass |
 //! | `bars_rest`, `bars_rest_ext`, `bars_nxt` (M1) | the newest [`M1_RETENTION_SESSIONS`] session dates ([`Retention::Sessions`]), the runner's intraday seed depth (`stock-host` `lake_intraday.rs` `MAX_SEED_SESSIONS`) |
 //! | `vi_state`, `rank_snap`, `sector_index_snap`, `investor_intraday`, `stream_coverage` | every date ([`Retention::Kept`]): readers of earlier dates exist (`stock-analysis` mover capture reads `rank_snap`, the desk's intraday flow reads `investor_intraday` of any date) |
 //!
@@ -195,7 +195,7 @@ impl StreamDataset {
 /// Every dataset and timeframe the collector writes
 /// (`collector.rs` `serve`: `LakeWriter` S1, `QuoteWriter`, the tape's two
 /// `LakeWriter::for_dataset` M1 writers, `ViWriter`).
-pub const STREAM_DATASETS: [StreamDataset; 12] = [
+pub const STREAM_DATASETS: [StreamDataset; 13] = [
     StreamDataset {
         name: crate::quotes::QUOTES_DATASET,
         timeframe: "S1",
@@ -213,6 +213,14 @@ pub const STREAM_DATASETS: [StreamDataset; 12] = [
     },
     StreamDataset {
         name: crate::pipeline::BARS_DATASET,
+        timeframe: "S1",
+        retention: Retention::Session,
+    },
+    // The opening call's expected price before 09:00 (FIX-1025 D4,
+    // `stock-lake` `OPEN_AUCTION_DATASET`, `open_auction.rs`): an estimate of
+    // its own morning with no later reader.
+    StreamDataset {
+        name: "open_auction",
         timeframe: "S1",
         retention: Retention::Session,
     },
