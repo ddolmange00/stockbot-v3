@@ -4102,7 +4102,12 @@ const RUNTIME_RETIRED_29: [&str; 21] = [
 ];
 
 /// The day's records generation 29 adds (`migrations/day_records.sql`).
-const DAY_RECORD_TABLES: [&str; 4] = ["candidate_day", "candidate_day_names", "lot_note", "account_day"];
+const DAY_RECORD_TABLES: [&str; 4] = [
+    "candidate_day",
+    "candidate_day_names",
+    "lot_note",
+    "account_day",
+];
 
 /// Every schema object but SQLite's own, by (type, name): its table and its `CREATE` text.
 fn schema_objects(
@@ -4150,8 +4155,7 @@ fn identifiers(sql: &str) -> std::collections::BTreeSet<String> {
 /// object both generations keep has the text it had at 28: the staged `migrations/next/` files
 /// are cuts of their live files, not rewrites.
 #[test]
-fn runtime_generation_29_staged_is_generation_28_without_the_retired_tables_plus_the_day_records()
-{
+fn runtime_generation_29_staged_is_generation_28_without_the_retired_tables_plus_the_day_records() {
     let at_28 = Scratch::new("runtime-28-fresh");
     let mut conn = fresh_file(&at_28, sqlite::RUNTIME_DDL, 28);
     let before = schema_objects(&conn);
@@ -4166,11 +4170,16 @@ fn runtime_generation_29_staged_is_generation_28_without_the_retired_tables_plus
 
     for ((kind, name), (table, sql)) in &fresh {
         if DAY_RECORD_TABLES.contains(&table.as_str()) {
-            assert!(!before.contains_key(&(kind.clone(), name.clone())), "{name} is new");
+            assert!(
+                !before.contains_key(&(kind.clone(), name.clone())),
+                "{name} is new"
+            );
             continue;
         }
         assert_eq!(
-            before.get(&(kind.clone(), name.clone())).map(|(_, sql)| sql),
+            before
+                .get(&(kind.clone(), name.clone()))
+                .map(|(_, sql)| sql),
             Some(sql),
             "{kind} {name} is generation 28's, byte for byte"
         );
@@ -4263,7 +4272,11 @@ fn runtime_generation_28_to_29_staged_carries_every_kept_row() {
     for table in DAY_RECORD_TABLES {
         assert_eq!(count(&conn, table), 0, "{table} starts empty");
     }
-    assert_eq!(dump(&conn, "open_positions"), positions, "the positions are carried");
+    assert_eq!(
+        dump(&conn, "open_positions"),
+        positions,
+        "the positions are carried"
+    );
     assert_eq!(dump(&conn, "alerts"), alerts, "the alerts are carried");
     assert!(foreign_keys_whole(&conn), "the foreign keys are whole");
 
@@ -4312,7 +4325,11 @@ fn execution_generation_9_to_10_staged_drops_the_shadow_results_only() {
         ])
     );
     for (key, (_, sql)) in &fresh {
-        assert_eq!(before.get(key).map(|(_, sql)| sql), Some(sql), "{key:?} is generation 9's");
+        assert_eq!(
+            before.get(key).map(|(_, sql)| sql),
+            Some(sql),
+            "{key:?} is generation 9's"
+        );
     }
 
     let scratch = Scratch::new("execution-1-to-10");

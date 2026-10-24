@@ -450,9 +450,8 @@ use crate::composition::quotes::LakeQuotes;
 use crate::composition::regime_basis::RegimeBasisTable;
 use crate::composition::runner::{
     DailyBackfill, DailyFeed, DailyWarmup, Derivations, LakeFeed, LaneDeclaration, NoQuotes,
-    PinnedBoot, QuoteSource, RestingPolicy, Runner, RunnerAccount, RunnerConfig,
-    RunnerLiveAccount, RunnerPaperAccount, TailFeed, TickBudget, TickReport, TrialProvenance,
-    contest_tradable,
+    PinnedBoot, QuoteSource, RestingPolicy, Runner, RunnerAccount, RunnerConfig, RunnerLiveAccount,
+    RunnerPaperAccount, TailFeed, TickBudget, TickReport, TrialProvenance, contest_tradable,
 };
 use crate::composition::setup_priority::SetupPriorityTable;
 use crate::composition::{BarStore, BootInputs, IngestClock, RuntimeComposition, SourceProvenance};
@@ -3189,9 +3188,12 @@ impl ShadowConfig {
                 .iter()
                 .filter(|instrument| instrument.symbol.market() == declared.market)
                 .filter_map(|instrument| {
-                    instrument
-                        .exchange
-                        .map(|exchange| (instrument.id.as_str().to_owned(), exchange.code().to_owned()))
+                    instrument.exchange.map(|exchange| {
+                        (
+                            instrument.id.as_str().to_owned(),
+                            exchange.code().to_owned(),
+                        )
+                    })
                 })
                 .collect(),
             lot_size,

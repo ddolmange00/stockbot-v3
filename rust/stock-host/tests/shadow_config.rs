@@ -2751,7 +2751,11 @@ fn a_paper_status_line_is_written_on_a_change_and_the_file_at_every_read() {
     };
 
     let first = status(t0, true, 1_000_000, "71000", 10);
-    assert_eq!(log.step(&first, time(t0)).expect("lines").len(), 1, "first status: a line");
+    assert_eq!(
+        log.step(&first, time(t0)).expect("lines").len(),
+        1,
+        "first status: a line"
+    );
     assert_eq!(file.step(&first, time(t0)), None);
     assert_eq!(produced(&path), t0);
     assert_eq!(file.step(&first, time(t0 + 50_000_000)), None);
@@ -2759,7 +2763,10 @@ fn a_paper_status_line_is_written_on_a_change_and_the_file_at_every_read() {
 
     // The next read: new instants, the holding priced anew.
     let read = status(t1, true, 1_000_000, "71500", 10);
-    assert!(log.step(&read, time(t1)).expect("lines").is_empty(), "no line for a read");
+    assert!(
+        log.step(&read, time(t1)).expect("lines").is_empty(),
+        "no line for a read"
+    );
     assert_eq!(file.step(&read, time(t1)), None);
     assert_eq!(produced(&path), t1, "the file is rewritten at every read");
 
@@ -2769,7 +2776,11 @@ fn a_paper_status_line_is_written_on_a_change_and_the_file_at_every_read() {
         status(t2, true, 900_000, "71500", 10),
         status(t2, true, 900_000, "71500", 11),
     ] {
-        assert_eq!(log.step(&changed, time(t2)).expect("lines").len(), 1, "{changed:?}");
+        assert_eq!(
+            log.step(&changed, time(t2)).expect("lines").len(),
+            1,
+            "{changed:?}"
+        );
     }
 }
 

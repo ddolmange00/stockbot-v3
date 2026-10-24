@@ -107,7 +107,12 @@ pub fn write_candidate_day(
         "candidate_day.indicators_json",
     )?;
     if let Some(scenario) = &row.scenario_json {
-        require_json(tx, scenario, JsonKind::Object, "candidate_day.scenario_json")?;
+        require_json(
+            tx,
+            scenario,
+            JsonKind::Object,
+            "candidate_day.scenario_json",
+        )?;
     }
     require_instant(at_ns, "candidate_day.updated_ns")?;
 
@@ -263,7 +268,11 @@ pub fn write_candidate_names(
 ) -> Result<Written, DomainError> {
     require_date(&names.session, "candidate_day_names.session")?;
     require_code(&names.market, &MARKETS, "candidate_day_names.market")?;
-    require_code(&names.grade, &CANDIDATE_NAME_GRADES, "candidate_day_names.grade")?;
+    require_code(
+        &names.grade,
+        &CANDIDATE_NAME_GRADES,
+        "candidate_day_names.grade",
+    )?;
     require_instant(at_ns, "candidate_day_names.updated_ns")?;
     let mut symbols = names.symbols.clone();
     for symbol in &symbols {
@@ -290,7 +299,13 @@ pub fn write_candidate_names(
          VALUES (?1, ?2, ?3, ?4, ?5)
          ON CONFLICT (session, market, grade)
          DO UPDATE SET symbols_json = excluded.symbols_json, updated_ns = excluded.updated_ns",
-        params![names.session, names.market, names.grade, symbols_json, at_ns],
+        params![
+            names.session,
+            names.market,
+            names.grade,
+            symbols_json,
+            at_ns
+        ],
     )?;
     Ok(written)
 }
@@ -396,7 +411,12 @@ pub fn record_lot_note(tx: &Transaction<'_>, note: &LotNote) -> Result<Noted, Do
     require_instant(note.at_ns, "lot_note.at_ns")?;
     require_text(&note.rule, 128, "lot_note.rule")?;
     require_text(&note.text, 4000, "lot_note.text")?;
-    require_json(tx, &note.values_json, JsonKind::Object, "lot_note.values_json")?;
+    require_json(
+        tx,
+        &note.values_json,
+        JsonKind::Object,
+        "lot_note.values_json",
+    )?;
     let stored: Option<LotNote> = tx
         .query_row(
             &format!("{LOT_NOTE_SELECT} WHERE lot_id = ?1 AND kind = ?2 AND at_ns = ?3"),

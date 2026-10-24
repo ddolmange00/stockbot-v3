@@ -2544,10 +2544,8 @@ fn lapsed_or_missing_broker_truth_holds_the_trigger_then_refuses_it_and_says_whi
 /// answer arrives and enters, and no refusal row is left behind.
 #[test]
 fn a_trigger_held_for_truth_enters_once_a_fresh_answer_arrives() {
-    let (_lake, mut rig, trigger, _) = trigger_on_truth(
-        Some((day(9, 9, 0), RECONCILE_VALIDITY_NS)),
-        "TRUTH_LAPSED",
-    );
+    let (_lake, mut rig, trigger, _) =
+        trigger_on_truth(Some((day(9, 9, 0), RECONCILE_VALIDITY_NS)), "TRUTH_LAPSED");
     assert_eq!((trigger.entries, trigger.truth_holds), (0, 1));
     answer_truth(&mut rig, day(9, 15, 2), RECONCILE_VALIDITY_NS);
     let next = rig
@@ -2965,28 +2963,27 @@ fn a_ready_candidate_states_its_distance_to_its_entry_whatever_its_starter() {
     // An ATR of 2 % of E: 1 % below E is half an ATR, 3 % below one and a half.
     #[allow(clippy::cast_precision_loss)]
     let atr = entry.raw() as f64 / 50.0;
-    let build_with = |starter: Option<u32>,
-                      close: &dyn Fn(Timeframe) -> Option<Price>|
-     -> Vec<HotDemandEntry> {
-        let hints = |record: &stock_strategy::lifecycle::CandidateRecord| CandidateHints {
-            starter,
-            atr: Some(atr),
-            ..runner.demand_hints(record)
+    let build_with =
+        |starter: Option<u32>, close: &dyn Fn(Timeframe) -> Option<Price>| -> Vec<HotDemandEntry> {
+            let hints = |record: &stock_strategy::lifecycle::CandidateRecord| CandidateHints {
+                starter,
+                atr: Some(atr),
+                ..runner.demand_hints(record)
+            };
+            let (entries, unplaced) = demand_with(
+                runner.scan(),
+                runner.manage(),
+                &|instrument| runner.instrument_market(instrument),
+                &|_, timeframe| close(timeframe),
+                &hints,
+                day(9, 2, 0),
+                &mut BTreeMap::new(),
+                &[],
+            );
+            assert!(unplaced.is_empty(), "{unplaced:?}");
+            assert_eq!(entries.len(), 1, "{entries:?}");
+            entries
         };
-        let (entries, unplaced) = demand_with(
-            runner.scan(),
-            runner.manage(),
-            &|instrument| runner.instrument_market(instrument),
-            &|_, timeframe| close(timeframe),
-            &hints,
-            day(9, 2, 0),
-            &mut BTreeMap::new(),
-            &[],
-        );
-        assert!(unplaced.is_empty(), "{unplaced:?}");
-        assert_eq!(entries.len(), 1, "{entries:?}");
-        entries
-    };
     let build = |starter: Option<u32>, close: Option<Price>| build_with(starter, &|_| close);
 
     let near = build(Some(300), at(-1));
@@ -3011,14 +3008,22 @@ fn a_ready_candidate_states_its_distance_to_its_entry_whatever_its_starter() {
     assert!(!far[0].socket(), "one and a half ATR: REST only");
 
     // Before the open: only the last daily close is known; the distance is stated from it.
-    let pre_open = build_with(None, &|timeframe| at(-1).filter(|_| timeframe == Timeframe::D1));
+    let pre_open = build_with(None, &|timeframe| {
+        at(-1).filter(|_| timeframe == Timeframe::D1)
+    });
     assert_eq!(pre_open[0].distance_atr_milli, expected);
-    assert!(pre_open[0].socket(), "the resting limit's name is on the socket at the open");
+    assert!(
+        pre_open[0].socket(),
+        "the resting limit's name is on the socket at the open"
+    );
 
     let blind = build(None, None);
     assert_eq!(blind[0].distance_atr_milli, None);
     assert_eq!(blind[0].proximity_cause.as_deref(), Some("NO_CLOSE"));
-    assert!(!blind[0].socket(), "an unknown distance is not within reach");
+    assert!(
+        !blind[0].socket(),
+        "an unknown distance is not within reach"
+    );
     assert_eq!(
         far[0].requested_at_ns, near[0].requested_at_ns,
         "raised when it began waiting, whatever its distance"

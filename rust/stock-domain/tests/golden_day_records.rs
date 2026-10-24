@@ -171,13 +171,25 @@ fn a_candidate_row_is_written_once_and_rewritten_only_on_a_grade_or_scenario_cha
     assert_eq!(after, before, "the reopen reads the same rows");
     let symbols: Vec<(&str, i64, i64)> = after
         .iter()
-        .map(|stored| (stored.row.symbol.as_str(), stored.first_seen_ns, stored.updated_ns))
+        .map(|stored| {
+            (
+                stored.row.symbol.as_str(),
+                stored.first_seen_ns,
+                stored.updated_ns,
+            )
+        })
         .collect();
     assert_eq!(
         symbols,
-        vec![("000660", MORNING_NS, MORNING_NS), ("005930", MORNING_NS, NOON_NS)]
+        vec![
+            ("000660", MORNING_NS, MORNING_NS),
+            ("005930", MORNING_NS, NOON_NS)
+        ]
     );
-    assert_eq!(after[1].row, revised, "the rewrite carries the noon card whole");
+    assert_eq!(
+        after[1].row, revised,
+        "the rewrite carries the noon card whole"
+    );
     assert!(
         writer
             .read(|conn| day_records::candidate_days(conn, "2026-10-26", "US"))
@@ -246,7 +258,10 @@ fn the_c_and_d_names_are_one_sorted_list_per_grade() {
         .expect("lists");
     assert_eq!(
         stored,
-        vec![names("C", &["AAPL", "NVDA"]), names("D", &["BRK/B", "TSLA"])]
+        vec![
+            names("C", &["AAPL", "NVDA"]),
+            names("D", &["BRK/B", "TSLA"])
+        ]
     );
     let stored = writer
         .read(|conn| day_records::candidate_names(conn, "2026-10-26", "KR"))
@@ -275,7 +290,11 @@ fn a_lot_note_is_append_only() {
     };
     let entry = note("ENTRY", MORNING_NS, "눌림 지지 확인 뒤 E 체결");
     let raise = note("STOP_RAISE", NOON_NS, "손절을 본전 위로 올림");
-    let later = note("STOP_RAISE", NOON_NS + 60_000_000_000, "구조 저점 위로 손절 상향");
+    let later = note(
+        "STOP_RAISE",
+        NOON_NS + 60_000_000_000,
+        "구조 저점 위로 손절 상향",
+    );
     let written = writer
         .write_transaction(|tx| {
             Ok((

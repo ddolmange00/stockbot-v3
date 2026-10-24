@@ -984,8 +984,7 @@ pub fn retention_dates(
         .into_iter()
         .map(|dir| dir["date=".len()..].to_string())
         .filter(|date| {
-            chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok()
-                && date.as_str() <= date_iso
+            chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok() && date.as_str() <= date_iso
         })
         .collect();
     dates.sort();

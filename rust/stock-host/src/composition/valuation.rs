@@ -1358,14 +1358,16 @@ impl DisplayPublisher {
                 runner.truth().boot.calendar(market),
                 now.unix_ns,
             ) {
-                Ok(Some((session, _)))
-                    if self.nav_closes.get(market.code()) != Some(&session) =>
-                {
+                Ok(Some((session, _))) if self.nav_closes.get(market.code()) != Some(&session) => {
                     due.insert(market.code(), session);
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    self.settle("nav", Err(crate::service::HostError::Composition(error)), log);
+                    self.settle(
+                        "nav",
+                        Err(crate::service::HostError::Composition(error)),
+                        log,
+                    );
                     return false;
                 }
             }

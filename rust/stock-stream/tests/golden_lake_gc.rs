@@ -474,7 +474,10 @@ fn tombstones_go_a_day_later_and_the_earlier_dates_pass_touches_nothing_else() {
 
 /// The dated directories below `dataset`'s KR `tf=` directory, sorted.
 fn dates_of(root: &Path, dataset: &str, tf: &str) -> Vec<String> {
-    let dir = root.join(dataset).join("market=KR").join(format!("tf={tf}"));
+    let dir = root
+        .join(dataset)
+        .join("market=KR")
+        .join(format!("tf={tf}"));
     let mut dates: Vec<String> = std::fs::read_dir(&dir)
         .map(|entries| {
             entries
@@ -517,7 +520,10 @@ fn retention_keeps_the_session_for_s1_and_the_newest_sessions_for_m1() {
     let mut minutes = BTreeMap::new();
     for date in dates {
         quotes.insert(date, commit_quotes(root.path(), date, 2));
-        minutes.insert(date, commit_bars(&mut ext, "005930", Timeframe::M1, date, 2));
+        minutes.insert(
+            date,
+            commit_bars(&mut ext, "005930", Timeframe::M1, date, 2),
+        );
     }
 
     let before = tree(root.path());
@@ -540,13 +546,21 @@ fn retention_keeps_the_session_for_s1_and_the_newest_sessions_for_m1() {
         .filter(|date| **date < session)
         .map(|date| ((*date).to_string(), 1))
         .collect();
-    assert_eq!(planned(QUOTES_DATASET), earlier, "quotes: every earlier date");
+    assert_eq!(
+        planned(QUOTES_DATASET),
+        earlier,
+        "quotes: every earlier date"
+    );
     let up_to_session = dates.iter().filter(|date| **date <= session).count();
     let dropped_m1: Vec<(String, u64)> = dates[..up_to_session - M1_RETENTION_SESSIONS]
         .iter()
         .map(|date| ((*date).to_string(), 1))
         .collect();
-    assert_eq!(planned(TAPE_EXT_DATASET), dropped_m1, "M1: past the newest five");
+    assert_eq!(
+        planned(TAPE_EXT_DATASET),
+        dropped_m1,
+        "M1: past the newest five"
+    );
     let planned_bytes: u64 = plan.iter().map(|drop| drop.bytes).sum();
     assert!(planned_bytes > 0);
 
@@ -557,13 +571,19 @@ fn retention_keeps_the_session_for_s1_and_the_newest_sessions_for_m1() {
         GcMode::Apply,
         &no_cancel(),
     );
-    assert!(applied.iter().all(|drop| drop.skipped.is_none()), "{applied:?}");
+    assert!(
+        applied.iter().all(|drop| drop.skipped.is_none()),
+        "{applied:?}"
+    );
     assert_eq!(
         applied.iter().map(|drop| drop.bytes).sum::<u64>(),
         planned_bytes,
         "the apply removes what the plan counted"
     );
-    assert_eq!(dates_of(root.path(), QUOTES_DATASET, "S1"), [session, later]);
+    assert_eq!(
+        dates_of(root.path(), QUOTES_DATASET, "S1"),
+        [session, later]
+    );
     let kept_m1: Vec<&str> = dates[up_to_session - M1_RETENTION_SESSIONS..].to_vec();
     assert_eq!(dates_of(root.path(), TAPE_EXT_DATASET, "M1"), kept_m1);
     for date in [session, later] {
@@ -642,7 +662,9 @@ fn retention_skips_a_locked_partition_and_takes_it_at_the_next_pass() {
         &no_cancel(),
     );
     assert!(
-        taken.iter().all(|drop| drop.skipped.is_none() && drop.partitions == 1),
+        taken
+            .iter()
+            .all(|drop| drop.skipped.is_none() && drop.partitions == 1),
         "{taken:?}"
     );
     assert_eq!(dates_of(root.path(), QUOTES_DATASET, "S1"), [DAY_TWO]);
