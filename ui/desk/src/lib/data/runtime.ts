@@ -1889,7 +1889,8 @@ export interface RuntimeHealthData {
   leases: { state_dir: string; db: string; writer: string; pid: string | number; acquired_at: string | null; heartbeat_at: string | null }[];
   generations: { state_dir: string; db: string; generation: number | null; expected_generation: number; status: string; blank_reason: string | null }[];
   alerts: { state_dir: string; alert_id: string; severity: string; state: string; incident_id: string | null; first_seen: string | null; last_seen: string | null; count: number; evidence: unknown }[];
-  packages: { active_revision: number | null; members: { state_dir: string; strategy_id: string; package_id: string; version: string | null; runtime_state: string }[]; blank_reason: string | null };
+  /** `held` = an older version kept NO_NEW beside its strategy's member to manage the lots it entered (FIX-1025 C6(c)); false on an older server. */
+  packages: { active_revision: number | null; members: { state_dir: string; strategy_id: string; package_id: string; version: string | null; runtime_state: string; held: boolean }[]; blank_reason: string | null };
   gaps: Gap[];
   defects: RowDefect[];
 }
@@ -2036,6 +2037,7 @@ function parseHealthData(value: unknown, path: string): RuntimeHealthData {
           package_id: str(has(m, 'package_id', p), `${p}.package_id`),
           version: strOrNull(has(m, 'version', p), `${p}.version`),
           runtime_state: str(has(m, 'runtime_state', p), `${p}.runtime_state`),
+          held: boolOrNull(opt(m, 'held'), `${p}.held`) ?? false,
         };
       }),
       blank_reason: blankReasonRequired(packages, `${path}.packages`),

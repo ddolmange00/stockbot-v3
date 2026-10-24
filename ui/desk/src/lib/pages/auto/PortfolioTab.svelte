@@ -388,8 +388,8 @@
                 <table class="tbl">
                   <thead><tr><th>전략 패키지</th><th>버전</th><th>상태</th></tr></thead>
                   <tbody>
-                    {#each packages.members as m (m.state_dir + m.strategy_id)}
-                      <tr><td><Term domain="strategy" code={m.strategy_id} /></td><td class="mono dim">{m.version ?? `— ${reasonText(packages.blank_reason)}`}</td><td><Term domain="deploymentState" code={m.runtime_state} /></td></tr>
+                    {#each packages.members as m (m.state_dir + m.package_id)}
+                      <tr><td><Term domain="strategy" code={m.strategy_id} />{#if m.held}<span class="dim"> · 이전 버전 — 이 버전으로 산 보유분만 관리</span>{/if}</td><td class="mono dim">{m.version ?? `— ${reasonText(packages.blank_reason)}`}</td><td><Term domain="deploymentState" code={m.runtime_state} /></td></tr>
                     {/each}
                   </tbody>
                 </table>

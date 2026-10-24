@@ -3748,7 +3748,12 @@ pub fn system(read: &RuntimeRead) -> ModelOutput {
                         Some("활성 배포 세트 없음 — stockctl packages activate 전".to_string());
                 }
                 for (strategy, package, version, state) in &facts.packages.members {
-                    members.push(json!({"state_dir": dir, "strategy_id": strategy, "package_id": package, "version": version, "runtime_state": state}));
+                    members.push(json!({"state_dir": dir, "strategy_id": strategy, "package_id": package, "version": version, "runtime_state": state, "held": false}));
+                }
+                // FIX-1025 C6(c): an older version held `NO_NEW` beside its strategy's member
+                // manages the lots it entered and takes no new entry (the ledger admits it only so).
+                for (strategy, package, version) in &facts.packages.held {
+                    members.push(json!({"state_dir": dir, "strategy_id": strategy, "package_id": package, "version": version, "runtime_state": "NO_NEW", "held": true}));
                 }
             }
             None => {
