@@ -18,7 +18,7 @@
 //! | `SHADOW_REPLAY_OPERATOR` | the deployed operator file (`deploy.toml`): its `paths.packages` are registered and each source's `strategy_id@version` activated — what `stockctl deploy init` deployed |
 //! | `SHADOW_REPLAY_PACKAGES` | instead of the operator file, `ID@VERSION,…` from this repository's `strategies/packages` |
 //! | `SHADOW_REPLAY_STATE` | a directory that does not exist yet: the fresh state |
-//! | `SHADOW_REPLAY_BASE` | instead of `SHADOW_REPLAY_STATE`, a prepared state directory (a copy, `scripts/research/replay_compare.py prepare`): opened as it is, after its two files are brought to this build's generations ("Inherited state") |
+//! | `SHADOW_REPLAY_BASE` | instead of `SHADOW_REPLAY_STATE`, a prepared state directory (a copy of a deployed one): opened as it is, after its two files are brought to this build's generations ("Inherited state") |
 //! | `SHADOW_REPLAY_ACTIVATE` | `1`: with `SHADOW_REPLAY_BASE`, the operator's packages are registered where not yet registered and the set activated over the base's active revision ("Inherited state") |
 //! | `SHADOW_REPLAY_RETIRE` | with `SHADOW_REPLAY_ACTIVATE`, `STRATEGY_ID,…` whose deployed member goes `RETIRED` ("Inherited state") |
 //! | `SHADOW_REPLAY_MIGRATE_ONLY` | `1`: with `SHADOW_REPLAY_BASE` and `SHADOW_REPLAY_FROM`, bring the two files to this build's generations and stop — the step a lot-memory conversion runs after |

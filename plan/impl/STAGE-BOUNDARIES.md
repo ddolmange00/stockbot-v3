@@ -82,7 +82,7 @@ stock-host     → 위 전부 (스케줄러·입출력·영속만)
 
 ## 7. 의도된 동작 변경 (재생 비교에서 차이를 설명하는 목록)
 
-- 표 첫 열 = id 하나(중복 없음). 재생 비교기(`scripts/research/replay_compare.py --boundaries <이 파일>`, 설계 wk/6e-replay `docs/research/2026-10-14-replay-compare-design.md`)가 이 열을 읽어 라벨 규칙의 id 를 검사한다 — 새 줄은 이 형식으로만.
+- 표 첫 열 = id 하나(중복 없음). 재생 비교기(`scripts/research/replay_compare.py`)는 퇴역했다(정민님 2026-10-25, `plan/FIX-1025.md` D1 — 저널·테이프가 없어져 입력이 없다). 이 표는 의도된 동작 변경의 기록으로 남는다.
 
 | id | 바뀜 | 근거 |
 |---|---|---|
