@@ -17,7 +17,6 @@
   import Segmented from '../../widgets/Segmented.svelte';
   import Term from '../../widgets/Term.svelte';
   import Section from '../auto/Section.svelte';
-  import RowDefects from '../brief/RowDefects.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
   import { discoverState as st } from './state.svelte';
   import { countText } from './view';
@@ -212,12 +211,12 @@
         </Section>
 
         <!-- 태그 edge 한 줄 -->
-        <Section id="{market}-tags" title="태그 적중 한 줄" action={{ href: '/auto/review', label: '복기·검증 →' }}>
+        <Section id="{market}-tags" title="태그 적중 한 줄">
           {#if m.tag_edge}
             {@const t = m.tag_edge}
             <p class="line">
               {t.report_date ?? '—'} 리포트 · 태그 {countText(t.n_tags)}개(FDR 대상 {countText(t.n_tags_in_fdr_family)}) 중 유의 {countText(t.n_significant)}개
-              <span class="dim" use:tip={'생산자의 스크리닝 플래그 — 증명된 edge 가 아니다. 가중 자격 판정은 복기·검증에서.'}>· {t.fdr_method ?? '—'} q ≤ {t.fdr_level ?? '—'}</span>
+              <span class="dim" use:tip={'생산자의 스크리닝 플래그 — 증명된 edge 가 아니다.'}>· {t.fdr_method ?? '—'} q ≤ {t.fdr_level ?? '—'}</span>
             </p>
             {#if t.significant.length}
               <ul class="tags">
@@ -234,7 +233,6 @@
           {/if}
         </Section>
       </div>
-      <RowDefects defects={env.data.row_defects} />
     {/snippet}
   </TopicBody>
 </div>

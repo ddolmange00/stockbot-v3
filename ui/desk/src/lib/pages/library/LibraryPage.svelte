@@ -9,11 +9,12 @@
    * - 읽기 칸 = P-13 서랍과 같은 본문(LibraryItemBody). 행을 누르면 그 자리에서 읽고, 서랍(P-13)은 다른 페이지(브리핑 · 종목)에서 연다.
    * - "함께 볼 자료"(시안)는 두 모델 모두 연결 칸이 없어 계약 공백.
    */
-  import { NO_REASON, reasonText } from '../../blank';
+  import { reasonText } from '../../blank';
   import type { KnowledgeData, KnowledgeItem, ReportLibraryData, ReportRecord } from '../../data/atlas';
   import { demandTopics, desk, retryTopic } from '../../data/client.svelte';
   import { currentError } from '../../data/protocol';
   import { kstStamp } from '../../format';
+  import ListCuts from '../../widgets/ListCuts.svelte';
   import { say } from '../../glossary';
   import { analysisPath } from '../../nav';
   import { now } from '../../now.svelte';
@@ -22,7 +23,6 @@
   import Sparkline from '../../widgets/Sparkline.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Blank from '../../widgets/state/Blank.svelte';
-  import ContractGap from '../../widgets/state/ContractGap.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import PageFrame from '../PageFrame.svelte';
   import LibraryItemBody from './LibraryItemBody.svelte';
@@ -130,18 +130,6 @@
 </script>
 
 <PageFrame page="library" {tab} tabHref={() => '/library'}>
-  <!-- 두 모델에 없는 칸(옛 지식 · 자료실 탭이 등록하던 공백 그대로 + 시안 '함께 볼 자료') -->
-  {#if kn}
-    <ContractGap field="학습(사후 판정)" reason={reasonText(kn.learning_blank_reason)} />
-    <ContractGap field="지식 › 안 읽은 기록 · 모두 읽음" reason="ui.knowledge.v1 에 읽음 상태 칸 없음" />
-    <ContractGap field="지식 › 종류별 성장 추이" reason="ui.knowledge.v1 growth = 전체 누적만(종류별 일 계열 없음)" />
-  {/if}
-  {#if lib}
-    <ContractGap field="자료실 › 쪽 수 · 색인 상태" reason="ui.report_library.v1 = 본문 글자 수만(쪽 수·색인 진행 칸 없음)" />
-    <ContractGap field="자료실 › 시장(국장·미장) 구분" reason="ui.report_library.v1 리포트 행에 시장 칸 없음" />
-  {/if}
-  <ContractGap field="자료실 › 함께 볼 자료" reason="ui.report_library.v1 · ui.knowledge.v1 에 자료 사이 연결 칸 없음" />
-
   <div class="page">
     <!-- 요약(맨 위) — 두 모델의 건수 · 최근 날짜 · 받은 편지함 대기 -->
     <p class="sum">
@@ -200,7 +188,7 @@
             {#if list.length > limit}
               <button type="button" class="more" onclick={() => (limit += STEP)}>더 보기 · {list.length - limit}건</button>
             {/if}
-            {#each [...(lib?.cuts ?? []), ...(kn?.cuts ?? [])] as c, i (i)}<p class="mu note">{c.list === 'items' ? '' : `${c.list} `}전체 {c.total_count ?? `(${NO_REASON})`} 중 {c.shown}건 — 응답 상한</p>{/each}
+            <ListCuts cuts={[...(lib?.cuts ?? []), ...(kn?.cuts ?? [])]} labels={{ items: '자료' }} />
             {#if (lib?.broken.length ?? 0) + (kn?.broken.length ?? 0) > 0}
               <details class="broken">
                 <summary>읽지 못한 기록 {(lib?.broken.length ?? 0) + (kn?.broken.length ?? 0)}건 — 목록에서 뺌</summary>

@@ -28,8 +28,6 @@ class CommandDesk {
   private timer: ReturnType<typeof setInterval> | null = null;
   private loading = false;
   private lastAt = 0;
-  /** 마지막으로 끝난 조회가 시작된 시각 — `fresh` 가 "이 시각 뒤에 시작한 조회"를 기다리는 데 쓴다. */
-  private loadedFrom = 0;
 
   /** 쓰는 화면이 열릴 때 부른다. 돌려준 함수로 놓는다($effect 정리). */
   demand(owner: string): () => void {
@@ -59,11 +57,9 @@ class CommandDesk {
     }
     if (this.loading) return;
     this.loading = true;
-    const started = Date.now();
     try {
       const got = await fetchCommands();
       this.lastAt = Date.now();
-      this.loadedFrom = started;
       if (got.ok) this.state = { kind: 'ready', env: got.value };
       else this.state = { kind: 'error', error: got.error, env: this.state.kind === 'ready' ? this.state.env : null };
     } finally {
@@ -72,13 +68,14 @@ class CommandDesk {
   }
 
   /**
-   * `since` 뒤에 시작한 조회의 봉투(자동매매 스위치의 다음 단계가 앞 단계 적용 뒤의 revision 을 읽는다). 이미 도는 조회는 그 앞에
-   * 시작했을 수 있어 그 결과를 쓰지 않고 다음 조회를 기다린다. 끝내 못 받으면 null.
+   * `since` 뒤에 읽은 제어 상태의 봉투(자동매매 스위치의 다음 단계가 앞 단계 적용 뒤의 revision 을 읽는다). 서버는 제어 상태를
+   * 데스크 틱이 읽은 그대로 주고 `generated_at` 이 그 읽은 시각이다(FIX-1025 E17) — 그보다 앞서 읽은 봉투는 쓰지 않고 다음 틱을
+   * 기다린다. 끝내 못 받으면 null.
    */
   async fresh(since: number, tries = 40): Promise<CommandsEnvelope | null> {
     for (let i = 0; i < tries; i++) {
       await this.refresh();
-      if (this.loadedFrom >= since && this.state.kind === 'ready') return this.state.env;
+      if (this.state.kind === 'ready' && Date.parse(this.state.env.generated_at) >= since) return this.state.env;
       if (this.state.kind === 'off') return null;
       await new Promise((resolve) => setTimeout(resolve, 150));
     }

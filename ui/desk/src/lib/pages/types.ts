@@ -35,7 +35,6 @@ export interface SubtabSpec {
   /** §8 패리티 판정(09-23 실측) — 미지원 칩으로 그린다. */
   unsupported?: { market: string; reason: string }[];
   /** 명세상 생산자가 아직 없는 칸. */
-  gaps?: { field: string; reason: string }[];
 }
 
 export type PageSpec = Record<string, SubtabSpec>;

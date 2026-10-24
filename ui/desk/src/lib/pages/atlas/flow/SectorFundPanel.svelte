@@ -11,7 +11,6 @@
   import { tip } from '../../../shell/tooltip.svelte';
   import type { LineSeries } from '../../../components/lineChart';
   import LineChart from '../../../components/LineChart.svelte';
-  import ContractGap from '../../../widgets/state/ContractGap.svelte';
   import ErrorState from '../../../widgets/state/ErrorState.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
   import { measuredWhy, missingWhy, ratioPctText, usdText } from '../../analysis/nportView';
@@ -40,11 +39,10 @@
     v === null ? '—' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v * 100).toFixed(2)}${unit}`;
 </script>
 
+{#if market !== 'KR'}
 <section class="sf" aria-label="펀드 · ETF 분기 포지셔닝">
   <h4>펀드 · ETF 분기 포지셔닝 <span class="dim">— N-PORT, 등록 펀드 · ETF 보고</span></h4>
-  {#if market === 'KR'}
-    <ContractGap field="국장 섹터 펀드 포지셔닝" reason="ETF 보유의 섹터 노출 · 투자자별 순매수 섹터 합 — 생산 전" compact />
-  {:else if slot?.error && !data}
+  {#if slot?.error && !data}
     <ErrorState error={slot.error} pending={slot.pending} onretry={() => fundPositioning.reload('US')} />
   {:else if !data}
     <SkLines lines={3} label="분기 펀드 포지셔닝" since={slot?.since ?? null} />
@@ -99,6 +97,7 @@
     {/if}
   {/if}
 </section>
+{/if}
 
 <style>
   .sf {

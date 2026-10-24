@@ -362,12 +362,16 @@ describe('주소 규칙(§3)', () => {
     return r.route;
   };
 
-  it('nav.ts 는 5 페이지 · 서브탭 18 개(2026-10-21 정보구조 v2 — 브리핑 6(흐름·회전은 시장 지도의 흐름 보기, FIX-1021 B3) · 자동매매 3 · 종목 3 · 시스템 5 · 자료실 1)이고 모두 주소로 열린다', () => {
+  it('nav.ts 는 5 페이지 · 서브탭 16 개(2026-10-21 정보구조 v2 — 브리핑 6(흐름·회전은 시장 지도의 흐름 보기, FIX-1021 B3) · 자동매매 2 · 종목 3 · 시스템 4 · 자료실 1, 복기·검증 · 계약 공백은 FIX-1025 E8 로 지움)이고 모두 주소로 열린다', () => {
     expect(PAGES.map((p) => p.id)).toEqual(['brief', 'auto', 'stock', 'system', 'library']);
     expect(PAGES.map((p) => p.key)).toEqual(['1', '2', '3', '4', '5']);
-    expect(PAGES.map((p) => p.tabs.length)).toEqual([6, 3, 3, 5, 1]);
+    expect(PAGES.map((p) => p.tabs.length)).toEqual([6, 2, 3, 3, 1]);
     expect(PAGES.find((p) => p.id === 'brief')?.tabs.map((t) => t.label)).toEqual(['오늘', '시장 지도', '관계망', '매크로', '캘린더', '이벤트']);
-    expect(PAGES.find((p) => p.id === 'auto')?.tabs.map((t) => t.label)).toEqual(['셋업', '포트폴리오', '복기·검증']);
+    expect(PAGES.find((p) => p.id === 'auto')?.tabs.map((t) => t.label)).toEqual(['셋업', '포트폴리오']);
+    // 지운 탭의 저장된 옛 주소는 남은 자리로.
+    expect(parsePath('/auto/review', memory)).toEqual({ redirect: '/auto/setups' });
+    expect(parsePath('/system/gaps', memory)).toEqual({ redirect: '/system/status' });
+    expect(parsePath('/system/data', memory)).toEqual({ redirect: '/system/status' });
     expect(PAGES.find((p) => p.id === 'stock')?.tabs.map((t) => t.label)).toEqual(['종목분석', '관심종목', '종목 발굴']);
     for (const p of PAGES) {
       for (const t of p.tabs) {
@@ -500,7 +504,7 @@ describe('주소 규칙(§3)', () => {
     expect(normalizePath('/auto//kr')).toBe('/auto/kr');
     expect(normalizePath('//evil.example/x')).toBe('/evil.example/x');
     expect(route('//brief')).toMatchObject({ kind: 'page', page: 'brief', tab: 'today' });
-    expect(route('/auto//review')).toMatchObject({ kind: 'page', page: 'auto', tab: 'review' });
+    expect(route('/auto//portfolio')).toMatchObject({ kind: 'page', page: 'auto', tab: 'portfolio' });
   });
 
   it('저장된 마지막 주소는 검증한 뒤에만 쓴다', () => {

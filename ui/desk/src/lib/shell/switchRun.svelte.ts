@@ -93,7 +93,9 @@ export class SwitchRun {
               : `결과 ${end}`;
         return this.fail(kind, i, why, end);
       }
-      since = Date.now();
+      // 다음 판독 = 적용 시각 뒤의 틱이 읽은 표면(FIX-1025 E17 — 서버 시각끼리 비교, 이 브라우저 시계와 어긋나지 않게).
+      const applied = Date.parse(send.receipt?.ledger?.applied_at ?? send.receipt?.asked_at ?? '');
+      since = Number.isFinite(applied) ? applied : Date.now();
       floor = movesRevision(kind) ? revision + 1 : null;
     }
     this.done = true;

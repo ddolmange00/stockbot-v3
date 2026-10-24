@@ -60,7 +60,7 @@ use super::display::Display;
 use super::live::{backup_outcomes, live_file, source as status_source};
 use super::paper::{StatusFile, divergence};
 use super::read::{self, InstrumentMap};
-use super::review::{self, LotView};
+use super::portfolio::{self, LotView};
 use super::{
     Answer, Refused, RuntimeConfig, RuntimeRead, account_json, at_ns, at_value, fill_row, gap,
     named, sql_refused,
@@ -901,7 +901,7 @@ pub fn live_book_for(
                 RUNTIME_SCHEMA_VERSION,
             );
             match conn {
-                Some(conn) => match review::ledger(&conn, &account_id, &mut defects) {
+                Some(conn) => match portfolio::ledger(&conn, &account_id, &mut defects) {
                     Ok((lots, failed)) => (
                         lots.into_iter()
                             .map(|lot| (format!("{account_id}:{}", lot.lot_id), lot))

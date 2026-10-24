@@ -292,6 +292,25 @@ fn kr_holdings_are_the_runners_lots_joined_with_the_collected_sources() {
     );
 }
 
+/// FIX-1025 E18: a lot whose shares are all sold (qty 0, the row not yet closed) is not a holding
+/// — the desk said "보유 10종목" with 5 held.
+#[test]
+fn a_lot_sold_down_to_zero_is_not_a_holding() {
+    let fx = fixture();
+    collect(&fx.root);
+    fx.world
+        .db(stock_runtime::lifecycle::ServiceKind::Runtime)
+        .execute(
+            "UPDATE open_positions SET qty_raw = 0, state_revision = state_revision + 1",
+            [],
+        )
+        .unwrap();
+    let (data, _) = read(&fx, "KR", NOW_US);
+    assert_eq!(data["holdings_source"]["status"], "SERVING", "{data}");
+    assert_eq!(data["holdings"], json!([]), "{data}");
+    assert_eq!(data["symbols"], json!([]), "{data}");
+}
+
 #[test]
 fn each_market_reads_its_own_account() {
     let fx = fixture();

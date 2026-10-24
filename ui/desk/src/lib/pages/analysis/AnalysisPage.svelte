@@ -1030,11 +1030,6 @@
                 </details>
               {/if}
               <ResearchFold market={mkt} {symbol} overview={overviewBody} financials={finBody} consensus={consBody} />
-              {#each [head, fin, news, flow, cons, rel, evid] as q, i (i)}
-                {#if q.state.env?.data.defects.length}
-                  <p class="dim">화면 가드가 뺀 행 {q.state.env.data.defects.length}건 — {q.state.env.data.defects.map((d) => d.reason).join(' · ')}</p>
-                {/if}
-              {/each}
             {/if}
           </details>
           {/key}

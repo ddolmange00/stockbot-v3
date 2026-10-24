@@ -13,8 +13,7 @@
   import ManagementLines from '../ManagementLines.svelte';
   import OrderBookPanel from '../OrderBookPanel.svelte';
   import SetupList from './SetupList.svelte';
-  import { contractGaps } from '../../../shell/gaps.svelte';
-  import { untrack, type Snippet } from 'svelte';
+  import type { Snippet } from 'svelte';
   import type { FlowIntradayData } from '../../../data/flowIntraday';
   import { kstHm } from '../../../format';
   import { now } from '../../../now.svelte';
@@ -64,16 +63,6 @@
   const held = $derived((b?.positions ?? []).filter((p) => p.held !== false && Number(p.qty) > 0));
   const heldQty = $derived(held.reduce((n, p) => n + Number(p.qty), 0));
   const qty = new Intl.NumberFormat('ko-KR');
-  // 시안에 있고 계약에 없는 칸(정민님 10-19 시안) — 화면에 지어내지 않고 계약 공백 목록에.
-  $effect(() => {
-    if (!setups?.items?.some((i) => i.runner)) return;
-    untrack(() => contractGaps.register('셋업 줄 봇 행동 문장(예: E 닿으면 매수)', 'overlays.setups[].runner 에 행동 문장 필드 없음 — 진입 · 후보 상태 용어만'));
-  });
-  $effect(() => {
-    if (!b || held.length) return;
-    untrack(() => contractGaps.register('관리 칸 계좌 조회 줄(모의 · 실계좌 조회 시각)', 'ui.runtime_instrument.v1 에 계좌별 조회 시각 없음'));
-  });
-
   /** 호가 단계(정민님 10-19 — 5단, 펼치면 10단). 서버가 준 단계보다 많이 펼치지 않는다. */
   let deep = $state(false);
   const levels = $derived(live?.quote?.levels.length ?? 0);

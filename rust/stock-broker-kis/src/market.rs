@@ -53,6 +53,25 @@ impl PaperMarket {
         }
     }
 
+    /// The market's local date (`YYYYMMDD`) at the wall instant `at_ns`: KST
+    /// for KR, New York (daylight saving included) for US — the date today's
+    /// order rows are asked by (`VTTS3035R` "현지시각 기준").
+    pub fn local_date(self, at_ns: i64) -> Option<String> {
+        let at = chrono::DateTime::from_timestamp(
+            at_ns.div_euclid(1_000_000_000),
+            u32::try_from(at_ns.rem_euclid(1_000_000_000)).ok()?,
+        )?;
+        Some(
+            match self {
+                PaperMarket::Kr => at.with_timezone(&chrono_tz::Asia::Seoul).format("%Y%m%d"),
+                PaperMarket::Us => at
+                    .with_timezone(&chrono_tz::America::New_York)
+                    .format("%Y%m%d"),
+            }
+            .to_string(),
+        )
+    }
+
     /// The daily order-row TR (KR `VTTC0081R`, US `VTTS3035R`).
     pub const fn order_rows_tr(self) -> &'static str {
         match self {

@@ -11,6 +11,7 @@ import { reasonByCode, reasonTerm } from './reasons.svelte';
 
 export type Domain =
   | 'status'
+  | 'stance'
   | 'deskPatternCause'
   | 'setupAbsentCause'
   | 'lastPriceBasis'
@@ -569,6 +570,15 @@ const DICT: Record<Domain, Readonly<Record<string, string>>> = {
   calendarKind: {
     MACRO: '경제지표',
     EARNINGS: '실적',
+  },
+  /** 공시·기사 · 지표 발표의 입장 · 어조(생산자 분류 라벨의 코드 — FIX-1025 E13 화면 말). */
+  stance: {
+    POSITIVE: '긍정',
+    NEGATIVE: '부정',
+    NEUTRAL: '중립',
+    MIXED: '엇갈림',
+    HAWKISH: '매파적',
+    DOVISH: '비둘기파적',
   },
   confirmation: {
     RISK_CONFIRMED: '위험 신호 확인',
@@ -3971,6 +3981,8 @@ const FALLBACK: Partial<Record<Domain, readonly Domain[]>> = {
   tag: ['signal', 'engineVote', 'strategy', 'family', 'axis'],
   // 러너 전략 id = 패키지 이름(S03S_… · S12_STRUCTURE_PULLBACK …) — 패키지 사전에서.
   strategy: ['setupPlaybook'],
+  // 러너 플레이북 id(S04 · S11 …) — 셋업 플레이북 · 전략 사전에서.
+  playbook: ['setupPlaybook', 'strategy'],
 };
 
 /** `코드:꼬리` 의 꼬리를 옮길 사전 — 경보 꼬리는 구획 이름(`FALLBACK_IN_USE:watchlist` → "… · 관심종목"). */
@@ -4049,9 +4061,32 @@ export function term(domain: Domain, code: string | null | undefined): Term | nu
   return { text: tail ? `${dict[head]} · ${tail}` : dict[head], code, known: true };
 }
 
-/** 코드 → 화면 글자(없으면 `empty`). 툴팁·원 코드가 필요 없는 자리(문장 조립)에 쓴다. */
+/**
+ * 용어집에 없는 코드의 화면 말(FIX-1025 E13 — 사용자 화면에 코드 글자를 보이지 않는다). 코드는 개발자 콘솔에 한 번 남겨 사전에
+ * 더할 수 있게 한다.
+ */
+export const UNKNOWN_TERM = '설명이 아직 없는 값';
+const warnedUnknown = new Set<string>();
+
+/** 코드 모양(영문 · 숫자 · 기호만, 빈칸 없음) — 아니면 이미 사람 말(서버 한국어 사유 등)이라 그대로 보인다. */
+const CODE_SHAPE = /^[A-Za-z0-9_:.@/+-]+$/;
+
+/** 사전에 없는 코드 → `UNKNOWN_TERM`(콘솔에 도메인 · 코드를 한 번). 코드 모양이 아닌 글(한국어 문장)은 그대로. */
+export function unknownTerm(domain: string, code: string): string {
+  if (!CODE_SHAPE.test(code)) return code;
+  const key = `${domain}:${code}`;
+  if (!warnedUnknown.has(key)) {
+    warnedUnknown.add(key);
+    console.warn('[desk] 용어집에 없는 코드', domain, code);
+  }
+  return UNKNOWN_TERM;
+}
+
+/** 코드 → 화면 글자(없으면 `empty`, 사전에 없으면 `UNKNOWN_TERM`). 문장 조립에 쓴다 — 코드 글자는 내지 않는다. */
 export function say(domain: Domain, code: string | null | undefined, empty = '—'): string {
-  return term(domain, code)?.text ?? empty;
+  const t = term(domain, code);
+  if (t === null) return empty;
+  return t.known ? t.text : unknownTerm(domain, t.code);
 }
 
 /** 값 코드(대문자·밑줄 식별자 한 개)를 뜻 모를 자리에서 옮길 때 찾는 사전 순서 — 모호한 코드(PENDING 등)는 앞 사전이 이긴다. */
@@ -4067,9 +4102,3 @@ export function codeText(value: string): string | null {
   return null;
 }
 
-
-/** 원 코드 툴팁 — 번역된 글자에는 "원 코드 X", 번역이 없으면 "번역 없음 — 생산자 원 코드". */
-export function codeTip(t: Term | null): string | null {
-  if (t === null) return null;
-  return t.known ? `원 코드 ${t.code}` : `용어집에 아직 없는 코드 — 생산자 원문 ${t.code}`;
-}

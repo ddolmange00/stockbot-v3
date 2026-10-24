@@ -66,6 +66,7 @@ kind = "refuse"
 severity = "warn"
 measure = ["ops_alert"]
 family = "refusal"
+retired = { since = "2026-10-25", why = "FIX-1025 D2 — 계좌 진실 등급(통보 끊김 · 대조 불일치) 대신 증권사 조회 신선도 하나로 신규 진입만 막음(BROKER_READ_STALE), 옛 기록 읽기용" }
 legacy = true
 
 [[reason]]

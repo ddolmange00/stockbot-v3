@@ -12,10 +12,8 @@
 //!    answer, or left unanswered by an earlier tick — is answered from the
 //!    venue's own book (`ShadowExecutionAdapter::observe`) through
 //!    `HostService::reconcile_venue` — the `reconcile_execution` path that
-//!    writes execd's truth and sends `Wire::ExecutionTruth` to the runtime
-//!    (an answer that only repeats the one the runtime holds goes as a
-//!    renewal, many to a frame: `Wire::ExecutionTruthRenewal`, flushed at the
-//!    end of the tick once due),
+//!    writes execd's truth (its own: no frame of it goes to the runtime,
+//!    FIX-1025 A11),
 //!    with the venue's three-arm results at hand for an order the answer
 //!    seals. First, the pair of every new intent this tick is about to drive
 //!    whose truth at execd is not fresh is answered on the intent's request.
@@ -2019,17 +2017,6 @@ impl ExecdDriver {
                     break;
                 }
             }
-        }
-        // Confirmations this tick or an earlier one queued as renewals go out
-        // once the oldest has waited its interval (`RENEWAL_FLUSH_NS`).
-        host.flush_truth_renewals(now)?;
-        // Renewals no frame could carry, here or in a drive's forced flush.
-        for (account_id, instrument_id, reason) in host.take_renewal_drops() {
-            report.reconcile_refused.push(ReconcileRefusal {
-                account_id,
-                instrument_id,
-                reason,
-            });
         }
         // A kill switch that does not read held this tick's new risk: said
         // apart from a kill (`kill_source.rs`).

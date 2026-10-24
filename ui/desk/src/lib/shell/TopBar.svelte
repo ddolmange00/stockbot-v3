@@ -9,7 +9,7 @@
    * 모드 배지·요청 수·경보 램프는 ui.safety.v1 값만, 세션 칩은 ui.market_session.v1(거래소 달력) 값만 쓴다.
    * T4 칸은 폭을 고정해, 데이터가 도착해도 옆 칸이 밀리지 않는다(§4.6 레이아웃 이동 0).
    */
-  import { desk } from '../data/client.svelte';
+  import { demandTopics, desk } from '../data/client.svelte';
   import { describeError } from '../data/protocol';
   import { kstStamp } from '../format';
   import { now } from '../now.svelte';
@@ -27,6 +27,8 @@
 
   const safety = $derived(desk.safety);
   const data = $derived(safety.env?.data ?? null);
+  // 프로세스 램프(FIX-1025 E1) — 마스터 경보가 러너 · 집행기 · 시세 수집기 상태를 어느 화면에서든 보게 러너 시스템 주제를 셸이 받는다.
+  $effect(() => demandTopics('shell-process-lamp', ['runtimeSystem']));
 
   const modeTip = $derived.by(() => {
     if (!data) return safety.kind === 'error' ? `안전 조회 실패 — ${describeError(safety.error)}` : null;

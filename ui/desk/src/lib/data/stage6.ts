@@ -1065,7 +1065,66 @@ export interface DataHealthData {
   symbol_master_daily: SymbolMasterDaily | null;
   /** 러너의 잡주 거르개 판정 건강(관측 JUNK_HEALTH, G2 M11) — 시장마다 최근 7일의 가장 새 회차. 이 칸이 없는 옛 서버면 null. */
   junk_filter: JunkFilterHealth | null;
+  /** 배치 작업 마지막 실행(FIX-1025 E14, `<state>/health/jobs/<task>.json` `job_run.v1`) — 이 칸이 없는 옛 서버면 null. */
+  jobs: JobsBlock | null;
   gaps: Stage6Gap[];
+}
+
+export const JOB_STATES = ['RUNNING', 'SUCCEEDED', 'FAILED'] as const;
+export type JobState = (typeof JOB_STATES)[number];
+
+/** 작업 래퍼가 쓴 한 작업의 마지막 실행 — 서버가 모양을 검사한 그대로. 깨진 기록은 status UNREADABLE + 한국어 사유. */
+export interface JobRunRow {
+  state_dir: string;
+  file: string;
+  status: 'OK' | 'UNREADABLE';
+  task: string | null;
+  /** 화면 이름(생산자가 쓴 한국어). */
+  label: string | null;
+  state: JobState | null;
+  started_at: string | null;
+  finished_at: string | null;
+  finished_at_blank_reason: string | null;
+  exit_code: number | null;
+  blank_reason: string | null;
+}
+
+export interface JobsBlock {
+  dirs: { state_dir: string; status: string; blank_reason: string | null }[];
+  rows: JobRunRow[];
+  blank_reason: string | null;
+}
+
+function parseJobs(value: unknown, p: string): JobsBlock | null {
+  if (value === null || value === undefined) return null;
+  const o = obj(value, p);
+  return {
+    dirs: list(has(o, 'dirs', p), `${p}.dirs`, (v, dp) => {
+      const d = obj(v, dp);
+      return {
+        state_dir: str(has(d, 'state_dir', dp), `${dp}.state_dir`),
+        status: str(has(d, 'status', dp), `${dp}.status`),
+        blank_reason: strOrNull(has(d, 'blank_reason', dp), `${dp}.blank_reason`),
+      };
+    }),
+    rows: list(has(o, 'rows', p), `${p}.rows`, (v, rp) => {
+      const r = obj(v, rp);
+      return {
+        state_dir: str(has(r, 'state_dir', rp), `${rp}.state_dir`),
+        file: str(has(r, 'file', rp), `${rp}.file`),
+        status: oneOf(has(r, 'status', rp), `${rp}.status`, ['OK', 'UNREADABLE'] as const),
+        task: strOrNull(has(r, 'task', rp), `${rp}.task`),
+        label: strOrNull(has(r, 'label', rp), `${rp}.label`),
+        state: oneOfOrNull(has(r, 'state', rp), `${rp}.state`, JOB_STATES),
+        started_at: timeOrNull(has(r, 'started_at', rp), `${rp}.started_at`),
+        finished_at: timeOrNull(has(r, 'finished_at', rp), `${rp}.finished_at`),
+        finished_at_blank_reason: strOrNull(opt(r, 'finished_at_blank_reason'), `${rp}.finished_at_blank_reason`),
+        exit_code: numOrNull(has(r, 'exit_code', rp), `${rp}.exit_code`),
+        blank_reason: strOrNull(has(r, 'blank_reason', rp), `${rp}.blank_reason`),
+      };
+    }),
+    blank_reason: strOrNull(has(o, 'blank_reason', p), `${p}.blank_reason`),
+  };
 }
 
 /** 한 시장의 잡주 거르개 판정 건강 — 서버 값 · 문장 그대로(경고 = 판정의 절반 넘게 규칙을 판정하지 못함). */
@@ -1321,6 +1380,7 @@ function parseDataHealthData(value: unknown, path: string): DataHealthData {
     },
     symbol_master_daily: parseSymbolMasterDaily(opt(o, 'symbol_master_daily'), `${path}.symbol_master_daily`),
     junk_filter: parseJunkFilter(opt(o, 'junk_filter'), `${path}.junk_filter`),
+    jobs: parseJobs(opt(o, 'jobs'), `${path}.jobs`),
     gaps: gaps(has(o, 'gaps', path), `${path}.gaps`),
   };
 }

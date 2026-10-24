@@ -72,7 +72,8 @@ impl FakeIo {
         self.0.lock().unwrap()
     }
 
-    /// A healthy broker as of `at_ns`: buying power and deposit stated, the
+    /// A healthy broker as of `at_ns`: buying power and deposit stated, today's
+    /// order rows read (none working — the open-orders read, FIX-1025 A5), the
     /// notice channel continuous since `0`, `held` shares of 005930.
     pub fn healthy(&self, at_ns: i64, orderable: i64, held: u64) {
         let mut state = self.state();
@@ -84,6 +85,15 @@ impl FakeIo {
             value: balance(orderable, held),
             at_ns,
         });
+        state.cache.today_orders = Some(Stamped {
+            value: (
+                stock_host::execution::kis_venue::market_date(MarketId::Kr, at_ns),
+                DailyCcld::default(),
+            ),
+            at_ns,
+        });
+        state.cache.balance_failed = None;
+        state.cache.orders_failed = None;
         state.status = NoticeStatus {
             enabled: true,
             connected: true,
@@ -105,6 +115,13 @@ impl FakeIo {
         self.healthy(at_ns, 0, 0);
         let mut state = self.state();
         state.cache.buying_power = None;
+        state.cache.today_orders = Some(Stamped {
+            value: (
+                stock_host::execution::kis_venue::market_date(MarketId::Us, at_ns),
+                DailyCcld::default(),
+            ),
+            at_ns,
+        });
         state.cache.us_buying_power = Some(Stamped {
             value: us_buying_power(orderable),
             at_ns,
@@ -275,6 +292,7 @@ pub fn us_present_balance(deposit: &str) -> UsPresentBalance {
             frcr_buy_amt_smtl: None,
             frcr_sll_amt_smtl: None,
         }],
+        totals: None,
         msg_cd: "0".to_string(),
     }
 }

@@ -12,7 +12,6 @@
   import { analysisPath } from '../../../nav';
   import { router } from '../../../router.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
-  import ContractGap from '../../../widgets/state/ContractGap.svelte';
   import ErrorState from '../../../widgets/state/ErrorState.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
   import { measuredWhy, missingWhy, nsStamp, pctText, sharesText, statusTone, statusWord, tipOf, usdText } from '../nportView';
@@ -66,10 +65,9 @@
   {/if}
 {/snippet}
 
+{#if market !== 'KR'}
 <div class="fc">
-  {#if market === 'KR'}
-    <ContractGap field="ETF 구성" reason="국장 ETF 구성 — KIS ETF 구성종목 수집 전(구성 비중은 평가액 기준 PDF 로 싣는다)" compact />
-  {:else if error && !env}
+  {#if error && !env}
     <ErrorState {error} {pending} {onretry} />
   {:else if !d}
     <SkLines lines={5} label="ETF 구성" {since} />
@@ -136,6 +134,7 @@
     {/if}
   {/if}
 </div>
+{/if}
 
 <style>
   .fc {

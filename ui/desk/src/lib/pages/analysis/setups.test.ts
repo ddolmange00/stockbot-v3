@@ -123,10 +123,10 @@ describe('범례 · 이름', () => {
 });
 
 describe('용어집 — 서버 코드마다 화면 말', () => {
-  it('피벗 이름표 26종(scan-setups .8 PivotLabel) 모두 옮긴다, 모르는 코드는 그대로', () => {
+  it('피벗 이름표 26종(scan-setups .8 PivotLabel) 모두 옮긴다, 모르는 코드는 코드 글자 없이', () => {
     expect(SETUP_PIVOT_LABELS.filter((c) => !term('setupPivot', c)?.known)).toEqual([]);
     const d = setupDraws({ ...ov(), items: [{ ...ov().items![1], pivots: [{ at: '2026-08-27', price: 269000, label: 'NEW_LABEL' }] }] }, bars);
-    expect(d.pivots[0].label).toBe('NEW_LABEL');
+    expect(d.pivots[0].label).toBe('설명이 아직 없는 값');
   });
 
   it('T1.2 새 셋업(scan-setups .8): C7 피보나치 선은 F 이름표(비율은 붙이지 않음) · CHoCH · 악재 날 피벗 · 셋업 이름', () => {

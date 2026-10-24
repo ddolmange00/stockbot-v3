@@ -3318,7 +3318,7 @@ pub fn feed(
         "groups": groups_json,
         "sources": sources,
         "gaps": gaps(market, us_earnings),
-        "row_defects": super::review::defects_json(&defects),
+        "row_defects": super::portfolio::defects_json(&defects),
         "blank_reason": blank_reason,
     });
     blank::reason_nulls(&mut data, |key| match key {

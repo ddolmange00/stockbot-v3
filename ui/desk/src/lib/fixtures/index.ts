@@ -28,27 +28,17 @@ import runtimeAutoUs from '../../../../../rust/stock-host/tests/fixtures/runtime
 import runtimeCandidateKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_candidate_kr.json';
 import runtimeHealth from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_health.json';
 import runtimeLaneKrClosed from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_lane_kr_closed.json';
-import runtimeNoTradeUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_no_trade_us.json';
 import runtimePositionKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_position_kr.json';
 import runtimePortfolioKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_portfolio_kr.json';
 import runtimePortfolioUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_portfolio_us.json';
 import alertFeedKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/alert_feed_kr.json';
 import alertFeedUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/alert_feed_us.json';
-import runtimeReviewKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_review_kr.json';
-import runtimeReviewUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_review_us.json';
-import runtimeMeasureKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_measure_kr.json';
-import runtimeMeasureUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_measure_us.json';
-import runtimeAttributionKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_review_attribution_kr.json';
-import runtimeAttributionUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_review_attribution_us.json';
-import runtimeAttributionAll from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_review_attribution_all.json';
 import runtimeHoldingEventsKr from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_holding_events_kr.json';
 import runtimeHoldingEventsKrStopped from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_holding_events_kr_stopped.json';
 import runtimeHoldingEventsUs from '../../../../../rust/stock-host/tests/fixtures/runtime/golden/runtime_holding_events_us.json';
-import { RUNTIME_OBSERVATIONS } from './runtimeObservations';
 import { RUNTIME_GATES } from './runtimeGates';
 import { PORTFOLIO_RISK } from './portfolioRisk';
 import { SCENARIO_BOARD } from './scenarioBoard';
-import { SETUP_PERFORMANCE } from './setupPerformance';
 import { MACRO_PANEL, MACRO_PANEL_NOW } from './macroPanel';
 import { SETUP_SCREEN } from './setups';
 import type { DetailRequest } from '../data/scenarioRequest';
@@ -280,45 +270,21 @@ export function fixtureRuntime(_variant: FixtureVariant, req: RuntimeRequest): u
       return req.id === runtimeCandidateKr.data.candidate.candidate_id ? wrap('ui.runtime_candidate.v1', 'f1a0c3e5b7d91b02', runtimeCandidateKr as Golden) : null;
     case 'position':
       return req.id === runtimePositionKr.data.position.position_id ? wrap('ui.runtime_position.v1', 'f1a0c3e5b7d91b03', runtimePositionKr as Golden) : null;
-    case 'noTrade':
-      return req.market === 'US' && req.reason === null && req.offset === 0 ? wrap('ui.runtime_no_trade.v1', 'f1a0c3e5b7d91b04', runtimeNoTradeUs as Golden) : null;
-    // §18 — 두 시장 모두 골든(`surface_review.rs`: 국장 = 청산 1 · 보유 1 · 봉인 세션 · trial, 미장 = 같은 깊이의 빈 장부).
+    // §18 — 두 시장 모두 골든(`surface_portfolio.rs`: 국장 = 청산 1 · 보유 1, 미장 = 같은 깊이의 빈 장부).
     case 'portfolio':
       return req.market === 'KR'
         ? wrap('ui.runtime_portfolio.v1', 'f1a0c3e5b7d91c01', runtimePortfolioKr as Golden)
         : wrap('ui.runtime_portfolio.v1', 'f1a0c3e5b7d91c02', runtimePortfolioUs as Golden);
-    case 'review':
-      return req.market === 'KR'
-        ? wrap('ui.runtime_review.v1', 'f1a0c3e5b7d91c03', runtimeReviewKr as Golden)
-        : wrap('ui.runtime_review.v1', 'f1a0c3e5b7d91c04', runtimeReviewUs as Golden);
-    // §18.1 — 세 범위 골든(`surface_review_attribution.rs`: 국장 = 합성 로트 4 · 후보 6 · 미진입 2, 미장 = 빈 장부, 통합). 기간은 전체만.
-    case 'attribution': {
-      if (req.period !== 'ALL') return null;
-      const golden = req.market === 'KR' ? runtimeAttributionKr : req.market === 'US' ? runtimeAttributionUs : runtimeAttributionAll;
-      const id = req.market === 'KR' ? 'f1a0c3e5b7d91c05' : req.market === 'US' ? 'f1a0c3e5b7d91c06' : 'f1a0c3e5b7d91c07';
-      return wrap('ui.runtime_review_attribution.v1', id, golden as Golden);
-    }
     // STR-9 보유 일정 — `surface_holding_events.rs`: 국장 = 보유 1(오늘 실적 추정 · 거래정지) · 미장 = 보유 0(축 미지원·원천 없음).
     case 'holdingEvents':
       return req.market === 'KR'
         ? wrap('ui.runtime_holding_events.v1', 'f1a0c3e5b7d91d01', runtimeHoldingEventsKr as Golden)
         : wrap('ui.runtime_holding_events.v1', 'f1a0c3e5b7d91d02', runtimeHoldingEventsUs as Golden);
-    // 정합 4 러너 관측 — 손으로 쓴 견본(`runtimeObservations.ts`): 국장 = 차단 1 · 제외 2 · 기록기 실패 1회, 미장 = 집합 모름(null).
-    case 'observations':
-      return req.market === 'KR'
-        ? wrap('ui.runtime_observations.v1', 'f1a0c3e5b7d91e01', RUNTIME_OBSERVATIONS.kr as unknown as Golden)
-        : wrap('ui.runtime_observations.v1', 'f1a0c3e5b7d91e02', RUNTIME_OBSERVATIONS.us as unknown as Golden);
     // 정합 5 러너 게이트 미리보기 — 손으로 쓴 견본(`runtimeGates.ts`): 국장 = 거절 1 · 통과 1 · 미리보기 안 됨 1, 미장 = 기준 기록 없음(null).
     case 'gates':
       return req.market === 'KR'
         ? wrap('ui.runtime_gates.v1', 'f1a0c3e5b7d91e03', RUNTIME_GATES.kr as unknown as Golden)
         : wrap('ui.runtime_gates.v1', 'f1a0c3e5b7d91e04', RUNTIME_GATES.us as unknown as Golden);
-    // §16 목표 측정 — Rust 골든(`surface_review.rs` golden_measure_for_both_markets, 같은 러너 세계): 국장 = 닫힌 lot 1(1R 없음) ·
-    // 마감 점 한 주, 미장 = 빈 장부.
-    case 'measure':
-      return req.market === 'KR'
-        ? wrap('ui.runtime_measure.v1', 'f1a0c3e5b7d91f05', runtimeMeasureKr as Golden)
-        : wrap('ui.runtime_measure.v1', 'f1a0c3e5b7d91f06', runtimeMeasureUs as Golden);
     // DESK-1018 C3 포트 위험 — 손으로 쓴 견본(`portfolioRisk.ts`): 국장 = 보유 3 · 오늘 다 판 1 · 평가 전 1, 미장 = 계좌 없음.
     case 'portfolioRisk':
       return req.market === 'KR'
@@ -329,11 +295,6 @@ export function fixtureRuntime(_variant: FixtureVariant, req: RuntimeRequest): u
       return req.market === 'KR'
         ? wrap('ui.scenario_board.v1', 'f1a0c3e5b7d91f09', SCENARIO_BOARD.kr as unknown as Golden)
         : wrap('ui.scenario_board.v1', 'f1a0c3e5b7d91f0a', SCENARIO_BOARD.us as unknown as Golden);
-    // DESK-1018 C8 셋업 성과판 — 손으로 쓴 견본(`setupPerformance.ts`): 국장 = 모의 계좌 하나(셋업 쌍 · 검출기 행), 미장 = 계좌 없음.
-    case 'setupPerformance':
-      return req.market === 'KR'
-        ? wrap('ui.setup_performance.v1', 'f1a0c3e5b7d91f0b', SETUP_PERFORMANCE.kr as unknown as Golden)
-        : wrap('ui.setup_performance.v1', 'f1a0c3e5b7d91f0c', SETUP_PERFORMANCE.us as unknown as Golden);
   }
 }
 
@@ -341,11 +302,6 @@ export function fixtureRuntime(_variant: FixtureVariant, req: RuntimeRequest): u
 export const GOLDEN_REVIEW = {
   portfolioKr: runtimePortfolioKr as Golden,
   portfolioUs: runtimePortfolioUs as Golden,
-  reviewKr: runtimeReviewKr as Golden,
-  reviewUs: runtimeReviewUs as Golden,
-  attributionKr: runtimeAttributionKr as Golden,
-  attributionUs: runtimeAttributionUs as Golden,
-  attributionAll: runtimeAttributionAll as Golden,
 };
 
 /** STR-9 보유 일정 골든(`surface_holding_events.rs`) — 서비스 중 국장·미장 + 러너가 멈춘 국장(보유 모름). */
@@ -355,7 +311,7 @@ export const GOLDEN_HOLDING_EVENTS = {
   krStopped: runtimeHoldingEventsKrStopped as Golden,
 };
 
-export const FIXTURE_RUNTIME_SCOPE = `FIXTURE 골든 = 국장 종결 레인 · 후보 ${runtimeCandidateKr.data.candidate.candidate_id} · 포지션 ${runtimePositionKr.data.position.position_id} · 미장 미진입(전부) 한 건씩 · 포트폴리오·복기 두 시장 · 복기 귀인 세 범위(기간 전체) · 보유 일정 두 시장 · 목표 측정 두 시장`;
+export const FIXTURE_RUNTIME_SCOPE = `FIXTURE 골든 = 국장 종결 레인 · 후보 ${runtimeCandidateKr.data.candidate.candidate_id} · 포지션 ${runtimePositionKr.data.position.position_id} 한 건씩 · 포트폴리오 두 시장 · 보유 일정 두 시장`;
 
 // ─────────────────────────────── §17 시장 후보 ───────────────────────────────
 

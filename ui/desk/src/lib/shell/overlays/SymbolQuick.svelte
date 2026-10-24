@@ -22,7 +22,6 @@
   import { groupLabel, mcapText } from '../../pages/atlas/view';
   import Term from '../../widgets/Term.svelte';
   import Blank from '../../widgets/state/Blank.svelte';
-  import ContractGap from '../../widgets/state/ContractGap.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import StaleChip from '../../widgets/state/StaleChip.svelte';
@@ -97,8 +96,6 @@
           {#if liveQuote.change_pct !== null}<span class="tnum" class:up={liveQuote.change_pct > 0} class:down={liveQuote.change_pct < 0}>{signedPct(liveQuote.change_pct)}</span>{/if}
           <span class="dim">현재가 · {liveQuote.session ? SESSION_LABEL[liveQuote.session as Session] : '장 닫힘'}{liveQuote.price_received_at ? ` · ${kstStamp(liveQuote.price_received_at, now.minute)}` : ''}</span>
         </p>
-      {:else}
-        <ContractGap field="등락" reason="실시간 시세 대기 — 수집기가 받아 오는 중(분석 기준가만)" compact />
       {/if}
     {:else}
       <Blank reason={d.analysis_blank_reason ?? snap?.blank_reason ?? null} compact />
@@ -156,7 +153,6 @@
       {@const n = d.bot.latest_no_trade}
       <p class="dim">최근 미진입 {n.decided_at ? kstStamp(n.decided_at, now.minute) : ''} — {n.reasons.map((x) => say('noTrade', x, x)).join(' · ')}</p>
     {/if}
-    <ContractGap field="후보 등급" reason="러너 후보는 등급을 게시하지 않음" compact />
   </section>
 
   <section class="blk" aria-label="해석">

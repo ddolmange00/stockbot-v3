@@ -11,7 +11,6 @@ import {
   has,
   intOrNull,
   nullableObj,
-  num,
   numOrNull,
   obj,
   oneOf,
@@ -20,7 +19,6 @@ import {
   str,
   strOrNull,
   timeOrNull,
-  type Obj,
 } from './guard';
 
 const DECIMAL = /^-?\d+(?:\.\d+)?$/;
@@ -306,102 +304,6 @@ export function parseExecutionMode(value: unknown, path: string): ExecutionModeB
     as_of: timeOrNull(opt(o, 'as_of'), `${p}.as_of`),
     source: str(has(o, 'source', p), `${p}.source`),
     blank_reason: strOrNull(opt(o, 'blank_reason'), `${p}.blank_reason`),
-  }));
-}
-
-/** 봉인 세션 곡선(원가 기준 장부)의 최대 낙폭 — 집행 커널 `performance::max_drawdown`. */
-export interface DrawdownBlock {
-  basis: string;
-  points: number;
-  max_drawdown: string | null;
-  max_drawdown_bp: number | null;
-  peak_run_id: string | null;
-  peak_sealed_at: string | null;
-  trough_run_id: string | null;
-  trough_sealed_at: string | null;
-  rule: string;
-  blank_reason: string | null;
-}
-
-export function parseDrawdown(value: unknown, path: string): DrawdownBlock | null {
-  return nullableObj(value, path, (o, p) => ({
-    basis: str(has(o, 'basis', p), `${p}.basis`),
-    points: num(has(o, 'points', p), `${p}.points`),
-    max_drawdown: decimalOrNull(opt(o, 'max_drawdown'), `${p}.max_drawdown`),
-    max_drawdown_bp: intOrNull(opt(o, 'max_drawdown_bp'), `${p}.max_drawdown_bp`),
-    peak_run_id: strOrNull(opt(o, 'peak_run_id'), `${p}.peak_run_id`),
-    peak_sealed_at: timeOrNull(opt(o, 'peak_sealed_at'), `${p}.peak_sealed_at`),
-    trough_run_id: strOrNull(opt(o, 'trough_run_id'), `${p}.trough_run_id`),
-    trough_sealed_at: timeOrNull(opt(o, 'trough_sealed_at'), `${p}.trough_sealed_at`),
-    rule: str(has(o, 'rule', p), `${p}.rule`),
-    blank_reason: strOrNull(opt(o, 'blank_reason'), `${p}.blank_reason`),
-  }));
-}
-
-/** 닫힌 로트 집계 한 코호트(SWING · ACCUMULATE · UNKNOWN · ALL) — 집행 커널 `performance::aggregate`. */
-export interface Cohort {
-  cohort: string;
-  closed: number;
-  wins: number | null;
-  losses: number | null;
-  breakeven: number | null;
-  win_rate_bp: number | null;
-  gross_profit: string | null;
-  gross_loss: string | null;
-  net: string | null;
-  profit_factor_bp: number | null;
-  profit_factor_blank_reason: string | null;
-  r: { n: number; excluded: number; mean_bp: number; median_bp: number; min_bp: number; max_bp: number } | null;
-  r_blank_reason: string | null;
-  evidence_label: string | null;
-  blank_reason: string | null;
-}
-
-function parseCohort(value: unknown, path: string): Cohort {
-  const o = obj(value, path);
-  const n = (k: string) => intOrNull(opt(o, k), `${path}.${k}`);
-  const d = (k: string) => decimalOrNull(opt(o, k), `${path}.${k}`);
-  return {
-    cohort: str(has(o, 'cohort', path), `${path}.cohort`),
-    closed: num(has(o, 'closed', path), `${path}.closed`),
-    wins: n('wins'),
-    losses: n('losses'),
-    breakeven: n('breakeven'),
-    win_rate_bp: n('win_rate_bp'),
-    gross_profit: d('gross_profit'),
-    gross_loss: d('gross_loss'),
-    net: d('net'),
-    profit_factor_bp: n('profit_factor_bp'),
-    profit_factor_blank_reason: strOrNull(opt(o, 'profit_factor_blank_reason'), `${path}.profit_factor_blank_reason`),
-    r: nullableObj(opt(o, 'r'), `${path}.r`, (r: Obj, rp: string) => ({
-      n: num(has(r, 'n', rp), `${rp}.n`),
-      excluded: num(has(r, 'excluded', rp), `${rp}.excluded`),
-      mean_bp: num(has(r, 'mean_bp', rp), `${rp}.mean_bp`),
-      median_bp: num(has(r, 'median_bp', rp), `${rp}.median_bp`),
-      min_bp: num(has(r, 'min_bp', rp), `${rp}.min_bp`),
-      max_bp: num(has(r, 'max_bp', rp), `${rp}.max_bp`),
-    })),
-    r_blank_reason: strOrNull(opt(o, 'r_blank_reason'), `${path}.r_blank_reason`),
-    evidence_label: strOrNull(opt(o, 'evidence_label'), `${path}.evidence_label`),
-    blank_reason: strOrNull(opt(o, 'blank_reason'), `${path}.blank_reason`),
-  };
-}
-
-export interface PerformanceBlock {
-  rule: string;
-  currency: string;
-  basis: string;
-  cohorts: Cohort[];
-  all: Cohort;
-}
-
-export function parsePerformance(value: unknown, path: string): PerformanceBlock | null {
-  return nullableObj(value, path, (o, p) => ({
-    rule: str(has(o, 'rule', p), `${p}.rule`),
-    currency: str(has(o, 'currency', p), `${p}.currency`),
-    basis: str(has(o, 'basis', p), `${p}.basis`),
-    cohorts: (has(o, 'cohorts', p) as unknown[]).map((c, i) => parseCohort(c, `${p}.cohorts[${i}]`)),
-    all: parseCohort(has(o, 'all', p), `${p}.all`),
   }));
 }
 

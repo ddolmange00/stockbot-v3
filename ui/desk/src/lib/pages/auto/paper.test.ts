@@ -99,7 +99,7 @@ describe('모의투자 계좌 선택', () => {
     expect(accountPath('KR', 'KR-PAPER-1')).toBe('/api/v1/runtime/account?market=KR&account=KR-PAPER-1');
     expect(venueWord('KIS_PAPER')).toBe('KIS 모의투자');
     expect(venueWord('PRODUCTION_LIVE')).toBe('실거래');
-    expect(venueWord('ZZZ')).toBe('ZZZ');
+    expect(venueWord('ZZZ')).toBe('설명이 아직 없는 값');
   });
 });
 

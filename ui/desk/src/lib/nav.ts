@@ -49,7 +49,6 @@ export const PAGES: readonly PageDef[] = [
     tabs: [
       { id: 'setups', label: '셋업' },
       { id: 'portfolio', label: '포트폴리오' },
-      { id: 'review', label: '복기·검증' },
     ],
   },
   {
@@ -72,10 +71,8 @@ export const PAGES: readonly PageDef[] = [
     short: '시스템',
     tabs: [
       { id: 'status', label: '상태' },
-      { id: 'data', label: '데이터' },
       { id: 'requests', label: '요청·알림' },
       { id: 'logs', label: '로그' },
-      { id: 'gaps', label: '계약 공백' },
     ],
   },
   {

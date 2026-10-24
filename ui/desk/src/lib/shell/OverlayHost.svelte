@@ -132,7 +132,7 @@
     {:catch e}
       {@render loadFailed(entry.id, 'P-06 이벤트 모달', e)}
     {/await}
-  {:else if entry.content.type === 'runtimeCandidate' || entry.content.type === 'runtimePosition' || entry.content.type === 'runtimeLane' || entry.content.type === 'runtimeNoTrade'}
+  {:else if entry.content.type === 'runtimeCandidate' || entry.content.type === 'runtimePosition' || entry.content.type === 'runtimeLane'}
     {@const c = entry.content}
     {#await runtimeModule() then m}
       {#key c}

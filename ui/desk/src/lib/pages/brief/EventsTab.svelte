@@ -30,7 +30,7 @@
   import { EVENT_TYPE_LABEL } from './EventLine.svelte';
   import Region from './Region.svelte';
   import TopicBody from './TopicBody.svelte';
-  import RowDefects from './RowDefects.svelte';
+  import ListCuts from '../../widgets/ListCuts.svelte';
   import { byMarket, generatedLine, sourcesLine, unknownMarketCount, unknownMarketNote } from './view';
 
   let { market }: { market: BriefMarket } = $props();
@@ -105,11 +105,9 @@
     return env.data.sources.length ? sourcesLine(env.data.sources, now.ms, extra) : generatedLine(env.generated_at, now.ms, extra);
   });
 
-  import ContractGap from '../../widgets/state/ContractGap.svelte';
 </script>
 
 <!-- TERDIEN 시안 BRIEF §1-7: 공시·뉴스 호재/악재/중립 한 줄과 항목별 표지 — 이벤트 계약(ui.event_radar.v1)에 판정 필드가 없다. -->
-<ContractGap field="공시·뉴스 호재·악재·중립 판정과 건수(한 줄 + 항목 표지)" reason="ui.event_radar.v1 행에 호재/악재/중립 판정 없음(direction_risk 는 구조 없는 원문) — 판정 필드 계약 필요" />
 
 <div class="events">
   <!-- 막대의 줄바꿈은 데이터와 무관하다: 중요도 칩 묶음은 고정 기준 폭(넘치면 가로로 밀림), 원천 줄은 기준 폭 0(CLS 0). -->
@@ -189,7 +187,7 @@
               {/if}
             </div>
           {/if}
-          <RowDefects defects={env.data.row_defects} cuts={env.data.list_cuts} />
+          <ListCuts cuts={env.data.list_cuts} labels={{ items: '사건', rows: '사건' }} />
         {/snippet}
       </TopicBody>
     </Region>

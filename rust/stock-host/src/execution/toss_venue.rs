@@ -3222,6 +3222,10 @@ impl TossLiveVenue {
                     }
                 }),
                 total_eval: None,
+                fees_today: None,
+                buy_amount_today: None,
+                sell_amount_today: None,
+                account_totals: std::collections::BTreeMap::new(),
                 // Toss holdings rows are not restated here (the paper desk reads KIS rows).
                 holdings: Vec::new(),
             });
@@ -3283,6 +3287,9 @@ impl TossLiveVenue {
             quality,
             reason,
             balance,
+            // Toss keeps no periodic open-orders read: its account truth gates
+            // new risk at preflight check 2 (`TossVenue::account_truth`).
+            reads: None,
         }
     }
 

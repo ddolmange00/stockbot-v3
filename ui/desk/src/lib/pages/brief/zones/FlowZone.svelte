@@ -19,7 +19,6 @@
   import SkTable from '../../../widgets/skeleton/SkTable.svelte';
   import Blank from '../../../widgets/state/Blank.svelte';
   import { ZONES, zoneMeta, type ZoneId } from '../board';
-  import RowDefects from '../RowDefects.svelte';
   import TopicBody from '../TopicBody.svelte';
   import type { FlowBoard } from '../../../data/briefing';
   import { flowCum, stateLine, type CumState, type ZoneLine } from '../view';
@@ -173,7 +172,6 @@
               {/each}
             {/if}
           </div>
-          <RowDefects defects={env.data.row_defects} prefixes={['$.data.flows']} />
         {/snippet}
       </TopicBody>
     {/if}
