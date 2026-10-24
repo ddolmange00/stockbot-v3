@@ -24,7 +24,6 @@
   import { tip } from '../../shell/tooltip.svelte';
   import SkTable from '../../widgets/skeleton/SkTable.svelte';
   import Blank from '../../widgets/state/Blank.svelte';
-  import ContractGap from '../../widgets/state/ContractGap.svelte';
   import Skeleton from '../../widgets/state/Skeleton.svelte';
   import ToggleChip from '../../widgets/ToggleChip.svelte';
   import { say } from '../../glossary';
@@ -189,8 +188,6 @@
     d.setUTCDate(d.getUTCDate() + n);
     return d.toISOString().slice(0, 10);
   }
-  /** 중요도를 실은 행이 하나라도 있나(없으면 계약 공백 칸을 그대로). */
-  const hasImportance = $derived((topic.env?.data.rows ?? []).some((r) => r.importance !== null));
 
   const v = (x: unknown, unit: unknown) => withUnit(x, unit) ?? '—';
 
@@ -270,7 +267,6 @@
       <ToggleChip label="전체 목록" pressed={showAll} ontoggle={() => (showAll = !showAll)} />
       <span class="out tnum">{#if topic.env}{week ? `오늘부터 7일 ${list.length}건 · ` : picked !== null && !showAll ? `${picked} ${list.length}건 · ` : ''}이 달 밖 {outside}건{/if}</span>
     </div>
-    {#if !hasImportance}<ContractGap field="중요도" reason="생산자 중요도 미제공" compact />{/if}
     <p class="note">{depth}</p>
   </div>
 

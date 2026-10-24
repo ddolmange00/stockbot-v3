@@ -9,8 +9,6 @@ import { parseSetupScreen } from '../../data/setups';
 import { fixtureSetups } from '../../fixtures';
 import { NO_FILTERS } from './setupScreen';
 import {
-  HELD_GAP,
-  LIST_ONLY_SETUP_GAP,
   allCountText,
   chipCounts,
   chipsFromParam,
@@ -165,11 +163,6 @@ describe('셋업 표에 없는 러너 목록 행', () => {
 
   it('거름이 걸리면 목록 행을 넣지 않는다(셋업 칸이 없어 거름을 판정할 수 없음)', () => {
     expect(mergeRows(kr(), lists(watchOnly, extra), [], false)).toHaveLength(6);
-  });
-
-  it('계약 공백 두 줄 — 칸 · 필요한 계약', () => {
-    expect(LIST_ONLY_SETUP_GAP.field).toContain('ui.lists.v1');
-    expect(HELD_GAP.field).toContain('보유');
   });
 });
 

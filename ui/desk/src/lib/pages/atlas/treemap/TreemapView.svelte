@@ -17,7 +17,6 @@
   import { now } from '../../../now.svelte';
   import { router } from '../../../router.svelte';
   import Segmented from '../../../widgets/Segmented.svelte';
-  import ContractGap from '../../../widgets/state/ContractGap.svelte';
   import { atlasSelection } from '../selection.svelte';
   import { bucketOf, buckets, CAP, GAP, hit, intensity, layoutMarket, sectorChange, sectorHead, sectorShare, todayOf, type Cell, type ColorBy, type SizeBy } from './treemap';
 
@@ -349,8 +348,6 @@
     <span class="part">섹터 <b class="m">{doc.sectors.filter((s) => s.count > 0).length}</b> · 종목 <b class="m">{nf.format(doc.counts.in_fields)}</b></span>
     <span class="part dim">{sweep.text}</span>
   </p>
-  {#if !KR}<ContractGap field="시장 지도 › 미장 시장 폭(상승·하락·보합 수)" reason="미장 시장 폭을 내는 서버 계약 없음(국장은 ui.market_context.v1 kr_breadth_*)" />{/if}
-  <ContractGap field="시장 지도 › 시장 거래대금 합" reason="ui.atlas_intraday.v1 에 시장 합계 거래대금 칸 없음(종목별 turnover 만)" />
 
   <div class="bar">
     {@render controls?.()}

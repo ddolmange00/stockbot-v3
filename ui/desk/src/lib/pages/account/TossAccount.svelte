@@ -16,7 +16,6 @@
   import { tip } from '../../shell/tooltip.svelte';
   import Mark from '../../widgets/state/Mark.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
-  import ContractGap from '../../widgets/state/ContractGap.svelte';
   import Term from '../../widgets/Term.svelte';
   import RowDefects from '../brief/RowDefects.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
@@ -47,22 +46,11 @@
   let period = $state<PeriodKey | 'all'>('all');
   const PERIOD_OPTIONS = (['all', ...PERIODS] as const).map((p) => ({ id: p, label: PERIOD_WORD[p] }));
 
-  const GAP_LABEL: Record<string, string> = {
-    live_quote: '보유 종목 실시간 시세',
-    plan_review: '계획 준수 복기',
-    advice: '보유 조언 · 손절·목표 지정',
-    combined_realized: '국장·미장 실현 손익 합산',
-  };
-
   const STATUS_TONE: Record<string, Tone> = { LIVE: 'ok', STALE: 'warn', NOT_WIRED: 'muted', BROKEN: 'crit' };
 
   function openSymbol(event: MouseEvent, market: string, code: string): void {
     if (market !== 'KR' && market !== 'US') return;
     overlays.open('drawer', { type: 'symbol', market, code }, { returnFocus: event.currentTarget as HTMLElement });
-  }
-
-  function gapsFor(d: AccountData, fields: readonly string[]) {
-    return d.gaps.filter((g) => fields.includes(g.field));
   }
 
   type LeadPart = { text: string; cls: string };
@@ -137,7 +125,6 @@
               <dd class="tnum">{c?.fx.rate ? plainText(c.fx.rate) : '—'}{#if c?.fx.status && c.fx.status !== 'OK'} <Mark label="환율" reason={`${say('capital', c.fx.status)}${c.fx.as_of ? ` · 기준 ${kstStamp(c.fx.as_of, now.ms)}` : ''} — ${c.fx.status === 'MARKET_CLOSED_CLOSE' ? '외환 휴장 동안 마지막 마감 환율로 원화 환산함' : '6시간을 넘긴 환율로는 원화 환산하지 않음'}`} />{/if}</dd>
             </div>
           </dl>
-          {#each gapsFor(d, ['combined_realized']) as g (g.field)}<ContractGap field={GAP_LABEL[g.field] ?? g.field} reason={g.reason} compact />{/each}
         {:else}
           {@const m = d.markets[view]}
           {@const t = m.totals}
@@ -215,8 +202,6 @@
             </div>
             <p class="dim">비중 = 그 시장 계좌 NAV(그 통화 예수금 + 보유 평가) 대비</p>
           {/if}
-          <ContractGap field="계좌 현금 상세(주문 가능 · D+1 · D+2 · 미수 · 이자)" reason="ui.account.v1 cash 는 예수금 한 값뿐 — 결제 예정·주문 가능 계약 필요" />
-          {#each gapsFor(d, ['live_quote']) as g (g.field)}<ContractGap field={GAP_LABEL[g.field] ?? g.field} reason={g.reason} compact />{/each}
         </AcctSection>
 
 
@@ -292,8 +277,6 @@
             </div>
           {/if}
           <!-- TERDIEN 시안 계획 준수 표(셋업 · E 계획 대 실제 · 손절 계획 대 실제 · 청산 · 결과 · 지킴 판정 · 사유)는 계약에 없다. -->
-          <ContractGap field="계획 준수 표(셋업 · E 계획/실제 · 손절 계획/실제 · 청산 · 결과 · 지킴 판정 · 사유)" reason="ui.account.v1 plan 은 진입 때 얼린 검토(수량·평단·점수)만 — 계획 대 실제 비교 계약 필요" />
-          {#each gapsFor(d, ['plan_review', 'advice']) as g (g.field)}<ContractGap field={GAP_LABEL[g.field] ?? g.field} reason={g.reason} compact />{/each}
         </AcctSection>
       {/if}
 

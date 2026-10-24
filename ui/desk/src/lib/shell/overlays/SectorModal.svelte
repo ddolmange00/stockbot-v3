@@ -25,7 +25,6 @@
   import { router } from '../../router.svelte';
   import SkKeyValues from '../../widgets/skeleton/SkKeyValues.svelte';
   import Blank from '../../widgets/state/Blank.svelte';
-  import ContractGap from '../../widgets/state/ContractGap.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import Unsupported from '../../widgets/state/Unsupported.svelte';
   import SectorFundPanel from '../../pages/atlas/flow/SectorFundPanel.svelte';
@@ -173,19 +172,18 @@
       </section>
     {/if}
 
-    <section aria-label="펀드 · ETF 분기 포지셔닝">
-      {#if market === 'US'}
-        {@const atlas = us ? textField(us.row, 'atlas_sector') : null}
+    {#if market === 'US'}
+      <!-- 국장 섹터 펀드 포지셔닝은 생산자가 없어 그리지 않는다(FIX-1025 E8). -->
+      {@const atlas = us ? textField(us.row, 'atlas_sector') : null}
+      <section aria-label="펀드 · ETF 분기 포지셔닝">
         {#if atlas}
           <SectorFundPanel market="US" sectorId={atlas} />
         {:else}
           <h3>펀드 · ETF 분기 포지셔닝</h3>
           <p class="dim">{us ? (textField(us.row, 'atlas_sector_blank_reason') ?? '이 섹터 ETF 의 아틀라스 섹터를 서버가 적지 않음') : '이 섹터 ETF 행이 응답에 없어 아틀라스 섹터를 정하지 못함'}</p>
         {/if}
-      {:else}
-        <SectorFundPanel market="KR" sectorId={sector} />
-      {/if}
-    </section>
+      </section>
+    {/if}
 
     {#if market === 'KR'}
       <section aria-labelledby="sm-{entry.id}-mv">
@@ -223,14 +221,7 @@
           </div>
         {/if}
       </section>
-    {:else}
-      <ContractGap field="섹터 퀵 › 상승·하락 상위 5(미장)" reason="섹터 ETF → 시장 지도 섹터 매핑이 서버에 없음(atlas_sector 는 펀드 분류)" />
     {/if}
-
-    <section aria-labelledby="sm-{entry.id}-ev">
-      <h3 id="sm-{entry.id}-ev">관련 이벤트 3</h3>
-      <ContractGap field="관련 이벤트" reason="사건 행에 섹터 귀속이 없음 — 사건을 섹터로 묶는 생산자 없음" compact />
-    </section>
   </div>
 
   {#snippet footer()}

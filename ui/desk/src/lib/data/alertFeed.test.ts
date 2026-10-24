@@ -1,6 +1,6 @@
 /**
  * `ui.alert_feed.v1` 가드와 그리기 보조 — 생산자 골든(`rust/stock-host/tests/fixtures/runtime/golden/alert_feed_kr|us.json`)을 봉투에 싸서 계약 가드에 통과시키고, 두 시장 합치기 · 종 숫자 ·
- * 원인 줄 · 공백 줄이 서버 값만으로 정해지는지 본다.
+ * 원인 줄이 서버 값만으로 정해지는지 본다.
  */
 import { describe, expect, it } from 'vitest';
 import { fixtureTopic } from '../fixtures/index';
@@ -9,7 +9,6 @@ import { term } from '../glossary';
 import {
   ALERT_KINDS,
   ALERT_TIERS,
-  gapLines,
   mergeMarkets,
   newestAt,
   notifies,
@@ -128,18 +127,10 @@ describe('그리기 보조(판정 없음)', () => {
     expect(notifies({ ...held, muted: true })).toBe(false);
   });
 
-  it('공백 줄 = 같은 코드는 한 줄(두 시장), 미장만의 것은 미장', () => {
-    const gaps = gapLines([kr, us]);
-    expect(gaps.find((g) => g.code === 'PRICE_LEVEL_C10')?.markets).toEqual(['KR', 'US']);
-    // 뉴스 알림은 판정 변화(NEWS_TONE)로 생겨 공백 줄이 아님.
-    expect(gaps.some((g) => g.code === 'NEWS_BURST_RULE')).toBe(false);
-    expect(gaps.find((g) => g.code === 'US_EARNINGS_SOURCE')?.markets).toEqual(['US']);
-  });
-
   it('용어집 — 종류 · 단계 · 공백 · 시각 근거 · 원천 상태 전부', () => {
     for (const kind of ALERT_KINDS) expect(term('alertKind', kind)?.known, kind).toBe(true);
     for (const tier of ALERT_TIERS) expect(term('alertTier', tier)?.known, tier).toBe(true);
-    for (const g of gapLines([kr, us])) expect(term('alertGap', g.code)?.known, g.code).toBe(true);
+    for (const g of [...kr.gaps, ...us.gaps]) expect(term('alertGap', g.code)?.known, g.code).toBe(true);
     for (const basis of [
       'ORDER_SUBMITTED',
       'FILL_OCCURRED',

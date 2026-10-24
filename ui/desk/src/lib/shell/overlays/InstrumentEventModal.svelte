@@ -19,7 +19,6 @@
   import { ANALYSIS_KEY_LABELS } from '../../pages/analysis/view';
   import SkKeyValues from '../../widgets/skeleton/SkKeyValues.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
-  import ContractGap from '../../widgets/state/ContractGap.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import Modal from '../Modal.svelte';
   import type { OverlayEntry } from '../overlay.svelte';
@@ -61,7 +60,6 @@
         </p>
       {/if}
 
-      {#if ev.tone === undefined && ev.type === 'NEWS'}<ContractGap field="P-06 종목 공시·뉴스 › 호재·악재·중립 표지" reason="이 사건 행에 제목 판정(tone) 없음" />{/if}
       <section aria-labelledby="iev-{entry.id}-steps">
         <h3 id="iev-{entry.id}-steps" class="visually-hidden">4단 판독</h3>
         {#if ev.interpretation === null}

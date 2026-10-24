@@ -9,7 +9,6 @@
   import { ago, kstStamp, level, signed } from '../../format';
   import { now } from '../../now.svelte';
   import { say, term } from '../../glossary';
-  import ContractGap from '../../widgets/state/ContractGap.svelte';
   import K200Chain from './K200Chain.svelte';
   import { tip } from '../tooltip.svelte';
   import Popover from '../Popover.svelte';
@@ -65,8 +64,6 @@
     <p class="mu basis">이 지수가 최신 지수 목록에 없음</p>
   {/if}
   {#if K200_ITEMS.has(itemKey)}<K200Chain />{/if}
-  <ContractGap field="P-08 지수 › 장중 미니 차트" reason="지수 시계열이 아직 없음" />
-  <ContractGap field="P-08 지수 › 전일 · 고가 · 저가 · 선물 기준가 · 만기" reason="ui.index_strip.v1 에 없는 값" />
 </Popover>
 
 <style>

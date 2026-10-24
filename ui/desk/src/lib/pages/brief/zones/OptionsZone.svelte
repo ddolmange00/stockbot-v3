@@ -10,7 +10,6 @@
   import { cellsById, expiryText } from '../../../data/macroPanel';
   import Sparkline from '../../../widgets/Sparkline.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
-  import ContractGap from '../../../widgets/state/ContractGap.svelte';
   import K200OptionsBlock from '../K200OptionsBlock.svelte';
   import { V2_ZONES } from '../board';
   import TopicBody from '../TopicBody.svelte';
@@ -45,7 +44,6 @@
           </div>
         {/if}
       {/if}
-      <ContractGap field="맥스페인 · IV 스큐(풋25Δ−콜25Δ) · 미결제 전일 대비 · 미결제 풋/콜 20일 · 장중 체인(실시간 벽 이동)" reason="서버 계산 · 장중 수집 아직 없음" />
     {/snippet}
   </TopicBody>
 </Zone>

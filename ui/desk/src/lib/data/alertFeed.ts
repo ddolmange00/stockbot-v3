@@ -309,20 +309,6 @@ export function sourceLines(feeds: readonly (AlertFeedData | null)[]): (AlertSou
   return out;
 }
 
-/** 두 시장의 공백 줄 — 같은 코드는 한 줄(시장 공통 공백), 시장 고유(미장 실적)는 그 시장. */
-export function gapLines(feeds: readonly (AlertFeedData | null)[]): (AlertGap & { markets: AlertMarket[] })[] {
-  const byCode = new Map<string, AlertGap & { markets: AlertMarket[] }>();
-  for (const f of feeds) {
-    if (!f) continue;
-    for (const g of f.gaps) {
-      const held = byCode.get(g.code);
-      if (held) held.markets.push(f.market);
-      else byCode.set(g.code, { ...g, markets: [f.market] });
-    }
-  }
-  return [...byCode.values()];
-}
-
 /**
  * 브라우저 알림 대상(①②)인가 — 서버 단계 그대로. 단 보유 종목 뉴스 판정(참고 정보)은 최신 판정이 악재로 바뀐 때만
  * (리드 10-18: 보유 악재는 알아야 할 일, 호재 · 중립으로의 변화는 목록에만 — 주의 문구 최소화). 판정 = 서버 상태 `<판정>@<날짜>`.

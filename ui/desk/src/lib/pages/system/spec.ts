@@ -19,12 +19,6 @@ export const SYSTEM: PageSpec = {
         popup: '램프 클릭 = 원인 드로어',
       },
     ],
-    gaps: [
-      {
-        field: '전략 패키지 카드(패키지 id·버전·해시·개정 이력, ML-056 표제란)',
-        reason: 'Rust 레지스트리가 조회 경로를 열기 전까지 자리만 둔다',
-      },
-    ],
   },
   data: {
     summary: '데이터 — 소스 건강 행렬 + 완결성. 문제만 먼저, 정상은 접힘',
@@ -68,10 +62,5 @@ export const SYSTEM: PageSpec = {
         data: 'ui.log_tail.v1(§20, /api/dev/logs 대체)',
       },
     ],
-  },
-  gaps: {
-    summary: '계약 공백 — 백엔드가 아직 만들지 않아 메인 화면에서 숨긴 칸(개발 목록, 정민님 2026-10-13)',
-    stage: 6,
-    zones: [{ name: '공백 목록', content: '화면 · 칸 · 값을 낼 작업(이 세션에서 연 화면 기준)', data: '화면이 등록(shell/gaps.svelte.ts) — 서버 조회 없음' }],
   },
 };

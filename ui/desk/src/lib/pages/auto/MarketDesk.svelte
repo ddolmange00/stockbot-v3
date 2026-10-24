@@ -3,8 +3,8 @@
    * 자동매매 › 셋업(국장/미장) — plan/UI.md §5.2, 원천 = §16 `ui.runtime_auto.v1`(Rust 러너 · 읽기 전용). FIX-1021 B4: 옛 Z4 진입선 근처 ·
    * Z5 보유 · Z7 타임라인과 셋업 보드는 오늘 후보 한 표(`board` = SetupsTab)로 합쳤고, 보유 자세히는 포트폴리오에만 있다.
    * 두 시장이 같은 배치·같은 깊이(시장 값만 다르다). 화면은 서버 값을 그린다 — 현재가·진입까지 거리·평가 손익·R·평가 NAV 는
-   * 러너의 표시 평가(세대 10, `current`·`distance`·`valuation`)를 그대로 옮기고, 리스크 예산·슬리브 성과처럼 러너가 게시하지
-   * 않는 값은 서버가 선언한 계약 공백(`gaps`) 줄로만 말한다. 원천이 준비되지 않으면(NOT_READY) 구획은 null 이고
+   * 러너의 표시 평가(세대 10, `current`·`distance`·`valuation`)를 그대로 옮긴다. 측정 전용이던 미진입 사유(Z6) · 성과 · 결정 기록(Z8) ·
+   * 러너 관측 · 계약 공백 줄은 FIX-1025 E8 로 지웠다. 원천이 준비되지 않으면(NOT_READY) 구획은 null 이고
    * 사유를 보인다(0·빈 목록으로 바꾸지 않음). Z1 = 이 시장 모의 계좌마다 자동매매 스위치(AutoSwitch — 허용·사유는 서버 값, 정민님 2026-10-21; 실거래 계좌의 스위치는 맨 위
    * 실거래 계좌 줄).
    */
@@ -16,7 +16,7 @@
   import { demandTopics, desk } from '../../data/client.svelte';
   import { describeError, type RuntimeTopicId } from '../../data/protocol';
   import { errorText, reasonText } from '../../blank';
-  import type { NoTradeLatest, NoTradeReason, RuntimeMarket, TimelineRow } from '../../data/runtime';
+  import type { RuntimeMarket, TimelineRow } from '../../data/runtime';
   import { ago, kstStamp } from '../../format';
   import { say } from '../../glossary';
   import { now } from '../../now.svelte';
@@ -24,9 +24,7 @@
   import { tip } from '../../shell/tooltip.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Absent from '../../widgets/state/Absent.svelte';
-  import ContractGap from '../../widgets/state/ContractGap.svelte';
   import Term from '../../widgets/Term.svelte';
-  import Condition from '../../widgets/Condition.svelte';
   import RowDefects from '../brief/RowDefects.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
   import { untrack, type Snippet } from 'svelte';
@@ -34,19 +32,18 @@
   import { router } from '../../router.svelte';
   import RiskBudgetBar from './RiskBudgetBar.svelte';
   import SectorSeats from './SectorSeats.svelte';
-  import RunnerObservations from './RunnerObservations.svelte';
   import Section from './Section.svelte';
   import { nearestStop, slotOf } from './holdingState';
   import { SellSlotTracker, chartSlots } from '../analysis/sellSlotChart.svelte';
   import { listsQuery } from '../discover/listsQuery.svelte';
   import { bpText } from '../../data/valuation';
   import { closestEntry, closestStop } from './summary';
-  import { MARKET_WORD, absentShort, controlLine, decimalDirection, gapOf, heldCount, moneyText, sourceLine, stations, type Tone } from './view';
+  import { MARKET_WORD, absentShort, controlLine, decimalDirection, heldCount, moneyText, sourceLine, stations, type Tone } from './view';
 
   /**
    * `board` = 자동매매 › 셋업의 오늘 후보 한 표(SetupsTab — FIX-1021 B4, 옛 진입선 근처 · 셋업 보드 · 보유 · 타임라인을 합침). 인자 =
    * 러너 사실(timeline, 원천을 못 받았으면 null) · 러너 판(snapshot) id.
-   * 배치: 요약 → 운용 상태 → 오늘 후보 → 진행 단계 → 미진입 사유 · 섹터 → 오늘 판독 → 결정 기록 · 관찰. 보유 자세히는 포트폴리오.
+   * 배치: 요약 → 운용 상태 → 오늘 판독 → 진행 단계 → 오늘 후보 → 섹터. 보유 자세히는 포트폴리오.
    */
   let { market, board }: { market: RuntimeMarket; board?: Snippet<[readonly TimelineRow[] | null, string]> } = $props();
 
@@ -98,10 +95,6 @@
   });
   const lists = $derived(listsQuery.env[market]?.data.market === market ? listsQuery.env[market]!.data : null);
 
-  function openCandidate(row: { candidate_id: string }, event: Event) {
-    overlays.open('drawer', { type: 'runtimeCandidate', id: row.candidate_id }, { returnFocus: event.currentTarget as HTMLElement });
-  }
-
   function runnerTone(alive: boolean | null | undefined): Tone {
     return alive === true ? 'ok' : alive === false ? 'crit' : 'muted';
   }
@@ -118,16 +111,6 @@
   function candidateName(r: { name: string | null; symbol: string | null; instrument_id: string }): string {
     return r.name ?? r.symbol ?? r.instrument_id;
   }
-
-  function maxCount(counts: { count: number }[]): number {
-    return Math.max(1, ...counts.map((c) => c.count));
-  }
-
-  /** Z6 날짜별 줄 — 최근 7일. */
-  const NO_TRADE_DAYS = 7;
-  /** Z6 종목별 마지막 판정 — 처음 12종목, [더 보기]로 12씩. */
-  const LATEST_STEP = 12;
-  let latestLimit = $state(LATEST_STEP);
 
   // 요약 줄(맨 위) — 서버가 잰 거리 중 가장 가까운 손절 · E 를 고르기만 한다(summary.ts).
   const stopNear = $derived.by(() => {
@@ -147,21 +130,7 @@
     return [...lists.candidate.items, ...lists.watch.items].filter((r) => r.grade === 'D').length;
   });
 
-  /**
-   * 미진입 사유 줄의 종목 — 지금 열린 후보 중 마지막 미진입 판정의 첫 사유가 그 사유인 것(서버 `by_candidate`, 후보마다 주된 사유 하나).
-   * 막대 수(그날 미진입 판정 수)와 기준이 다르다 — 이름 줄은 "지금 열린 후보의 마지막 판정"이라 수와 이름 개수가 다를 수 있다. 처음 셋 + 외 n.
-   */
-  function namesFor(latest: readonly NoTradeLatest[], reason: NoTradeReason): { shown: NoTradeLatest[]; more: number } {
-    const all = latest.filter((r) => r.open && r.reasons[0] === reason);
-    return { shown: all.slice(0, 3), more: Math.max(0, all.length - 3) };
-  }
-
   const stageCount = (f: { stages: { stage: string; count: number | null }[] } | null, stage: string) => f?.stages.find((s) => s.stage === stage)?.count ?? null;
-
-  /** 그날 수가 많은 사유 둘(0 은 빼고) — 서버 수를 고르기만 한다. */
-  function topReasons(reasons: { reason: NoTradeReason; count: number }[]): { reason: NoTradeReason; count: number }[] {
-    return reasons.filter((r) => r.count > 0).sort((a, b) => b.count - a.count).slice(0, 2);
-  }
 </script>
 
 <div class="desk" data-market={market}>
@@ -188,7 +157,6 @@
             {#if n !== null}<span class="sep" aria-hidden="true">·</span><span>{word} <b class="tnum">{n}</b></span>{/if}
           {/each}
         {/if}
-        {#if d.today && d.today.no_trade_total !== null}<span class="sep" aria-hidden="true">·</span><span>오늘 미진입 <b class="tnum">{d.today.no_trade_total}</b></span>{/if}
         {#if stopNear}<span class="sep" aria-hidden="true">·</span><span class:warn={stopNear.near}>{stopNear.name} {stopNear.text}</span>{/if}
         {#if entryNear}<span class="sep" aria-hidden="true">·</span><span>{entryNear.name} {entryNear.text}</span>{/if}
       </p>
@@ -249,7 +217,7 @@
               <div>
                 <dt>체결</dt>
                 <dd class="tnum" use:tip={d.today?.fills_blank_reason ?? null}>{d.today?.fills ? `${d.today.fills.buy} · ${d.today.fills.sell}` : '—'}</dd>
-                <dd class="s tnum">매수 · 매도{d.today && d.today.no_trade_total !== null ? ` · 미진입 ${d.today.no_trade_total}` : ''}</dd>
+                <dd class="s tnum">매수 · 매도</dd>
               </div>
               <div>
                 <dt>NAV</dt>
@@ -261,10 +229,6 @@
           {:else}
             <Absent what="기본(모의) 계좌" reason={d.account_blank_reason} {short} />
           {/if}
-          {#each ['unrealized_pnl'] as field (field)}
-            {@const g = gapOf(d.gaps, field)}
-            {#if g}<ContractGap field="평가 손익" reason={g.reason} compact />{/if}
-          {/each}
         </section>
 
         <!-- Z3 진행 단계 — 러너 깔때기(서버 단계 · 수) → 보유(포트폴리오로) · D 등급(러너 목록 카드). 레인별 · 종결은 접힘. -->
@@ -328,128 +292,21 @@
               <Absent what="레인" reason={d.candidates_blank_reason} {short} />
             {/if}
             </details>
-            <ContractGap field="파이프라인 역별 셋업 갈래 수(돌파 n · 눌림 n)" reason="ui.runtime_auto.v1 lanes 에 역별 셋업 갈래 분해 없음 — 시안 Z3 역 아래 줄" compact />
           </Section>
         </div>
 
-        <!-- 옛 Z4 진입선 근처 · Z5 보유 · Z7 타임라인은 오늘 후보 표(SetupsTab) 하나로 합쳤다(FIX-1021 B4). 생산자 없는 칸은 계약 공백 목록에만. -->
-        <ContractGap field="대기 머리 판정 기준(…종가까지 판정 · 오늘 봉은 정규장 거래량 확정 뒤)" reason="ui.runtime_auto.v1 waiting 에 judged_through · excluded_tail 없음(overlays.setups 에만 있음)" compact />
-        {#each [['entry_band', '진입 밴드']] as [field, label] (field)}
-          {@const g = gapOf(d.gaps, field)}
-          {#if g}<ContractGap field={label} reason={g.reason} compact />{/if}
-        {/each}
+        <!-- 옛 Z4 진입선 근처 · Z5 보유 · Z7 타임라인은 오늘 후보 표(SetupsTab) 하나로 합쳤다(FIX-1021 B4). -->
 
         {#if board}
           <!-- 오늘 후보 한 표(SetupsTab) — 행 펼침이 그 후보의 러너 사실(timeline)을 쓴다 -->
           <div class="zb-board">{@render board(d.timeline, topic.env?.snapshot_id ?? '')}</div>
         {/if}
 
-        <!-- 섹터 · 보유(v2) — 미진입 사유 옆 -->
+        <!-- 섹터 · 보유(v2) -->
         <div class="zsec">
           <SectorSeats {market} trigger={topic.env?.snapshot_id ?? ''} latest={d.no_trade?.by_candidate ?? []} />
         </div>
 
-        <!-- Z6 미진입 사유 -->
-        <div class="z6">
-          <Section dense id="{market}-z6" title="미진입 사유" meta={d.no_trade ? { tone: 'muted', text: d.no_trade.date ? `${d.no_trade.date.slice(5)} 미진입 판정 ${d.no_trade.total} · 이름 = 지금 열린 후보의 마지막 판정` : '기록 없음' } : null}>
-            {#if d.no_trade}
-              {@const nt = d.no_trade}
-              {#if nt.blank_reason}<p class="blank">{nt.blank_reason}</p>{/if}
-              <ul class="bars">
-                {#each [...nt.counts].sort((a, b) => b.count - a.count) as c (c.reason)}
-                  {@const openReason = (e: Event) => overlays.open('drawer', { type: 'runtimeNoTrade', market, reason: c.reason as NoTradeReason }, { returnFocus: e.currentTarget as HTMLElement })}
-                  {@const who = namesFor(nt.by_candidate, c.reason)}
-                  <li>
-                    <button type="button" class="bar-row" class:zero={c.count === 0} onclick={openReason} disabled={nt.date === null}>
-                      <span class="bar-label"><Term domain="noTrade" code={c.reason} /></span>
-                      <span class="bar-n tnum">{c.count}</span>
-                      <span class="bar-track" aria-hidden="true"><span class="bar" style:width="{(c.count / maxCount(nt.counts)) * 100}%"></span></span>
-                    </button>
-                    {#if who.shown.length}
-                      <span class="who">
-                        {#each who.shown as r, j (r.candidate_id)}{j > 0 ? ' · ' : ''}<button type="button" class="link" onclick={(e) => openCandidate(r, e)}>{candidateName(r)}</button>{#if r.missing_condition} <span class="cond-s"><Condition text={r.missing_condition} short /></span>{/if}{/each}{#if who.more} · 외 {who.more}{/if}
-                      </span>
-                    {/if}
-                  </li>
-                {/each}
-              </ul>
-              {#if nt.date !== null}
-                <button type="button" class="link more-link" onclick={(e) => overlays.open('drawer', { type: 'runtimeNoTrade', market, reason: null }, { returnFocus: e.currentTarget })}>그날 미진입 전부 →</button>
-              {/if}
-              {#if nt.by_date.length > 1 || nt.by_candidate.length}
-                <details class="fold">
-                  <summary>날짜별 · 종목별</summary>
-                  {#if nt.by_date.length > 1}
-                    <ul class="days">
-                      {#each nt.by_date.slice(0, NO_TRADE_DAYS) as day (day.date)}
-                        <li>
-                          <span class="tnum">{day.date.slice(5)}</span>
-                          <span class="tnum">{day.total} · {day.candidates}종목</span>
-                          <span class="what">{#each topReasons(day.reasons) as r, j (r.reason)}{j > 0 ? ' · ' : ''}<Term domain="noTrade" code={r.reason} /> {r.count}{/each}</span>
-                        </li>
-                      {/each}
-                    </ul>
-                  {/if}
-                  {#if nt.by_candidate.length}
-                    <p class="side-title">종목별 마지막 판정 · {nt.by_candidate_total}종목{nt.window_days ? ` · ${nt.window_days}일` : ''}</p>
-                    <ul class="latest">
-                      {#each nt.by_candidate.slice(0, latestLimit) as r (r.candidate_id)}
-                        <li>
-                          <button type="button" class="link nm" onclick={(e) => openCandidate(r, e)}>{candidateName(r)}</button>
-                          <span class="what">{#each r.reasons as reason, j (reason)}{j > 0 ? ' · ' : ''}<Term domain="noTrade" code={reason} />{/each}</span>
-                          <span class="sub tnum">{r.decided_at ? kstStamp(r.decided_at, now.minute) : '—'} · 판정 {r.verdicts}회{#if r.open && r.state}{' · 지금 '}<Term domain="candidateState" code={r.state} />{#if r.entry_state}({say('entryState', r.entry_state)}){/if}{:else if !r.open}{' · 종결'}{/if}</span>
-                        </li>
-                      {/each}
-                    </ul>
-                    {#if nt.by_candidate.length > latestLimit}
-                      <button type="button" class="chip more" onclick={() => (latestLimit += LATEST_STEP)}>더 보기 · {nt.by_candidate.length - latestLimit}종목</button>
-                    {/if}
-                  {/if}
-                </details>
-              {/if}
-            {:else}
-              <Absent what="미진입" reason={d.candidates_blank_reason} short={short ?? (d.lanes === null ? '파이프라인과 같은 까닭' : d.waiting === null ? '대기와 같은 까닭' : null)} />
-            {/if}
-          </Section>
-        </div>
-
-        <!-- Z8 성과 · 결정 기록 -->
-        <div class="z8">
-          <Section dense id="{market}-z8" title="성과 · 결정 기록" action={{ href: '/auto/review', label: '복기·검증 →' }}>
-            {@const g = gapOf(d.gaps, 'sleeve_performance')}
-            {#if g}<ContractGap field="슬리브 성과" reason={g.reason} compact />{/if}
-            <ContractGap field="결정 기록 행(시각 · 결정 · 사유 코드 · 가격 · 수량 · R) · 최근 5거래일 승률 · 평균 R" reason="ui.runtime_auto.v1 tape 는 run 단위(run_id · 링크 수 · 봉인)만 — 결정 행 · 청산 R 요약 없음" compact />
-            {#if d.tape}
-              {#if d.tape.runs.length === 0}
-                <p class="blank">이 계좌의 결정 기록(run) 없음</p>
-              {:else}
-                <div class="tbl-wrap">
-                  <table class="tbl runs">
-                    <thead><tr><th>run</th><th>재현</th><th class="num">링크</th><th>마지막</th><th>봉인</th></tr></thead>
-                    <tbody>
-                      {#each d.tape.runs as run (run.run_id)}
-                        <tr>
-                          <td class="mono">{run.run_id}</td>
-                          <td><Term domain="replayMode" code={run.replay_mode} /></td>
-                          <td class="num tnum">{run.link_count}</td>
-                          <td>{#if run.last_kind}<Term domain="tapeKind" code={run.last_kind} />{:else}<span class="dim">—</span>{/if}</td>
-                          <td class="tnum">{run.sealed_at ? kstStamp(run.sealed_at, now.minute) : '열림'}</td>
-                        </tr>
-                      {/each}
-                    </tbody>
-                  </table>
-                </div>
-              {/if}
-            {:else}
-              <Absent what="결정 기록" reason={d.account_blank_reason ?? '계좌 없음'} {short} />
-            {/if}
-          </Section>
-        </div>
-
-        <!-- 러너 관측 — 지금(정합 4) -->
-        <div class="zo">
-          <RunnerObservations {market} />
-        </div>
       </div>
 
       {#if d.row_defects.length}
@@ -543,25 +400,13 @@
     gap: 16px 28px;
   }
 
-  /* 배치(FIX-1021 B4): 운용 상태 → 오늘 후보 → 진행 단계 → 미진입 사유 · 섹터 → 오늘 판독 → 결정 기록 · 관찰. */
+  /* 배치(FIX-1021 B4 · FIX-1025 E8): 운용 상태 → 오늘 후보 → 진행 단계 → 섹터 → 오늘 판독. */
   .z1,
   .z2,
   .z3,
-  .zb-board {
-    grid-column: span 12;
-  }
-
-  .z6,
+  .zb-board,
   .zsec {
-    grid-column: span 6;
-  }
-
-  .z8 {
-    grid-column: span 8;
-  }
-
-  .zo {
-    grid-column: span 4;
+    grid-column: span 12;
   }
 
   .z1 {
@@ -574,20 +419,11 @@
   .z3 {
     order: 3;
   }
-  .z6 {
+  .zsec {
     order: 4;
   }
-  .zsec {
-    order: 5;
-  }
   .z2 {
-    order: 6;
-  }
-  .z8 {
-    order: 7;
-  }
-  .zo {
-    order: 8;
+    order: 5;
   }
 
   /* ── 진행 단계(시안 .fun) — 단계 이름 · 큰 수 · 4px 막대 · 기준 ── */
@@ -684,28 +520,6 @@
   .fold > summary {
     cursor: pointer;
     color: var(--ink3);
-  }
-
-  /* 미진입 사유 줄 아래 종목 이름(서버 by_candidate) · 빠진 조건 짧은 말 */
-  .who {
-    display: block;
-    margin: 2px 0 6px;
-    font-size: var(--fs-12);
-    color: var(--ink3);
-    line-height: 1.5;
-  }
-
-  .who .link {
-    font-size: var(--fs-12);
-  }
-
-  .bar-row.zero {
-    color: var(--ink3);
-  }
-
-  .cond-s {
-    margin-left: 6px;
-    color: var(--warn);
   }
 
   @media (max-width: 1100px) {
@@ -962,8 +776,7 @@
     color: var(--ink3);
   }
 
-  .side-btn,
-  .link {
+  .side-btn {
     padding: 0;
     font: inherit;
     color: var(--ink2);
@@ -975,50 +788,9 @@
     overflow-wrap: anywhere;
   }
 
-  .side-btn:hover,
-  .link:hover {
+  .side-btn:hover {
     color: var(--ink);
     border-bottom-color: var(--line2);
-  }
-
-  /* ── 표(시안 밀도: 13px · 6px 줄 · 아래 1px 선) ── */
-  .tbl-wrap {
-    overflow-x: auto;
-  }
-
-  .tbl {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: var(--fs-13);
-  }
-
-  .tbl th {
-    padding: 6px 10px 6px 0;
-    font-size: var(--fs-12);
-    font-weight: 500;
-    color: var(--ink3);
-    text-align: left;
-    white-space: nowrap;
-    border-bottom: 1px solid var(--line);
-  }
-
-  .tbl td {
-    padding: 6px 10px 6px 0;
-    border-bottom: 1px solid var(--line);
-    vertical-align: middle;
-    overflow-wrap: anywhere;
-  }
-
-  .tbl .num {
-    text-align: right;
-    white-space: nowrap;
-    overflow-wrap: normal;
-    font-family: var(--f-mono);
-  }
-
-  .nm {
-    color: var(--ink);
-    font-weight: 600;
   }
 
   .sub {
@@ -1052,127 +824,12 @@
     color: var(--ink2);
   }
 
-  /* ── Z6 사유 막대 — 이름 · 수 / 아래 4px 막대 ── */
-  .bars {
-    display: grid;
-    gap: 2px;
-    padding: 0;
-    margin: 0;
-    list-style: none;
-  }
-
-  .bar-row {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 3ch;
-    align-items: center;
-    gap: 2px 8px;
-    width: 100%;
-    padding: 3px 0;
-    background: none;
-    border: 0;
-    color: var(--ink);
-    cursor: pointer;
-    text-align: left;
-    border-radius: var(--r-chip);
-  }
-
-  .bar-row:hover:not(:disabled) .bar {
-    background: var(--ink);
-  }
-
-  .bar-row:disabled {
-    cursor: default;
-  }
-
-  .bar-label {
-    font-size: var(--fs-12);
-    overflow-wrap: anywhere;
-  }
-
-  .bar-n {
-    font: var(--fs-12) var(--f-mono);
-    text-align: right;
-  }
-
-  .bar-track {
-    height: 4px;
-    background: var(--s3);
-    border-radius: 2px;
-  }
-
   .bar {
     display: block;
     height: 100%;
     background: var(--ink2);
     border-radius: 2px;
     transition: background var(--dur-hover) var(--ease);
-  }
-
-  .more-link {
-    margin-top: 6px;
-    font-size: var(--fs-12);
-  }
-
-  .chip {
-    min-height: 24px;
-    padding: 0 8px;
-    font-size: var(--fs-12);
-    color: var(--ink3);
-    background: none;
-    border: 1px solid transparent;
-    border-radius: 999px;
-    cursor: pointer;
-  }
-
-  .chip.more {
-    margin-top: 6px;
-    min-height: 32px;
-    padding: 0 12px;
-    border-color: var(--line);
-  }
-
-  /* ── Z7 타임라인 — 시각 · 점 · 이름 + 사실 ── */
-  .days,
-  .latest {
-    display: grid;
-    gap: 2px;
-    padding: 0;
-    margin: 6px 0 0;
-    list-style: none;
-    font-size: var(--fs-12);
-  }
-
-  .days li {
-    display: grid;
-    grid-template-columns: 5ch 9ch minmax(0, 1fr);
-    gap: 8px;
-    padding: 3px 0;
-    border-bottom: 1px solid var(--line);
-  }
-
-  .days .what,
-  .latest .what {
-    color: var(--ink2);
-    overflow-wrap: anywhere;
-  }
-
-  .latest li {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 2px 10px;
-    padding: 4px 0;
-    border-bottom: 1px solid var(--line);
-  }
-
-  .latest .sub {
-    flex-basis: 100%;
-  }
-
-  .side-title {
-    margin-top: 10px;
-    font-size: var(--fs-12);
-    color: var(--ink3);
   }
 
   .defects {

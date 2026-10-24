@@ -14,7 +14,6 @@
   import CommandBar from '../../shell/CommandBar.svelte';
   import { adoptedDown, adoptedDownText } from '../../shell/serviceState';
   import { tip } from '../../shell/tooltip.svelte';
-  import ContractGap from '../../widgets/state/ContractGap.svelte';
   import Term from '../../widgets/Term.svelte';
   import { sourceLine } from '../auto/view';
   import { age, circuitLamps, circuitNodes, flowing, lampScore, uptime, type Lamp, type NodeId } from './status';
@@ -23,12 +22,6 @@
 
   $effect(() => demandTopics('system-status-data', ['systemData']));
   const data = $derived(desk.systemData.env?.data ?? null);
-
-  const GAP_LABEL: Record<string, string> = {
-    runtime_heartbeat: '러너 heartbeat 표',
-    collector: '수집기 상태',
-    execution_mode: '러너 실행 모드',
-  };
 
   const nodes = $derived(circuitNodes(d));
   const lamps = $derived(circuitLamps(d, data, now.ms));
@@ -115,15 +108,6 @@
 </script>
 
 <!-- 시안에 있고 계약에 없는 회로 램프·칸 — 메인 화면에 그리지 않고 계약 공백 목록에만. -->
-<ContractGap field="시스템 › 회로 › KIS 시세 WS 구독 수 · REST 사용량" reason="ui.runtime_health.v1 · ui.data_health.v1 에 원천 연결 칸 없음(수집기 wire 재연결·거부 수만)" />
-<ContractGap field="시스템 › 회로 › DART · SEC 수집 시각" reason="공시 수집기 상태를 싣는 시스템 계약 없음" />
-<ContractGap field="시스템 › 회로 › 판단 루프 지연 · 체결통보 구독" reason="러너 스냅샷에 판단 주기 지연·체결통보 구독 상태 칸 없음" />
-<ContractGap field="시스템 › 회로 › 화면 서버 응답 시간" reason="stock-surface 자기 응답 지연을 싣는 계약 없음" />
-<ContractGap field="시스템 › 서비스 › 메모리 · CPU" reason="감독기 자식 스냅샷에 프로세스 자원 칸 없음" />
-<ContractGap field="시스템 › 감독기 › stack-watchdog · 예약 작업 · 로그온 자동시작" reason="감독기 문서에 바깥 감시·예약 작업 상태 없음" />
-<ContractGap field="시스템 › 운영 명령 기록" reason="플랫폼 명령 이력 목록 조회 계약 없음(ui.human_command.v1 = 지금 허용 여부만)" />
-<ContractGap field="시스템 › 전략 패키지 › 셋업 대기 · 진입 · 오늘 발화 · 최근 사유" reason="ui.runtime_health.v1 packages.members = id·버전·배포 상태만" />
-{#each d.gaps as g (g.field)}<ContractGap field={GAP_LABEL[g.field] ?? g.field} reason={g.reason} />{/each}
 
 <p class="sum">
   <span class="dot {score.warn.length ? 'warn' : score.judged ? 'ok' : ''}" aria-hidden="true"></span>

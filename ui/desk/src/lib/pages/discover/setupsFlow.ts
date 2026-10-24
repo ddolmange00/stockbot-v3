@@ -187,17 +187,6 @@ export function chipsParam(chips: readonly Chip[]): string {
 
 // ─────────────────────────────── 행 한 줄의 화면 말 ───────────────────────────────
 
-/** 셋업 표에 행이 없는 러너 후보 행 — 셋업 칸이 빈 까닭(계약 공백: 목록 행 · 열린 후보 행이 셋업 쌍을 싣지 않음). */
-export const LIST_ONLY_SETUP_GAP = {
-  field: 'ui.lists.v1 워치 · 후보 행 · ui.discover.v1 러너 열린 후보 행의 셋업 쌍(setup · timing · archetype · bucket)',
-  reason: '일봉 셋업 표에 없는 러너 후보(장중 성립 · 순위 선발 · 사람 주문 · 발견 단계)는 셋업 이름 · 원형 · 버킷을 보일 원천이 없음 — 그 행에 셋업 쌍 칸 필요',
-} as const;
-/** 보유 칩이 러너 후보 밖의 보유를 못 세는 까닭(계약 공백). */
-export const HELD_GAP = {
-  field: 'ui.lists.v1 보유(열린 로트) 목록',
-  reason: '보유는 러너 후보의 진입 상태가 ACTIVE 일 때만 보임 — 열린 러너 후보에 없는 보유 종목(사람 주문 로트 등)을 이을 보유 블록이 목록 응답에 없음',
-} as const;
-
 /** 값 칸 하나 — 글자 · 툴팁(없는 값의 서버 사유 · 원천). 값이 없으면 글자는 빈 문자열(화면이 값을 만들지 않는다). */
 export interface Cell {
   text: string;

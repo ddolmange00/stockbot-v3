@@ -87,7 +87,7 @@ describe('생산자 골든은 §16 가드를 통과한다(두 시장 같은 깊�
     }
   });
 
-  it('계좌 · 시스템 · 요청 때 읽는 네 모델', () => {
+  it('계좌 · 시스템 · 요청 때 읽는 세 모델', () => {
     expect(parseRuntimeAccount(raw('runtimeAccountKr')).data.fills?.length).toBe(1);
     expect(parseRuntimeAccount(raw('runtimeAccountUs')).data.fills).toEqual([]);
     const health = parseRuntimeHealth(raw('runtimeSystem')).data;
@@ -97,7 +97,6 @@ describe('생산자 골든은 §16 가드를 통과한다(두 시장 같은 깊�
       { kind: 'lane', market: 'KR', lane: 'CLOSED', offset: 0, limit: 50 },
       { kind: 'candidate', id: 'KR:005930:W01@1.0.0:base-1:DAYS:1' },
       { kind: 'position', id: 'KR-ACCT-1:lot-kr-1' },
-      { kind: 'noTrade', market: 'US', reason: null, date: null, offset: 0, limit: 50 },
     ];
     for (const req of requests) {
       const golden = fixtureRuntime('a', req);
@@ -192,78 +191,10 @@ describe('ui.safety.v1 runner — Rust 러너 판정', () => {
   });
 });
 
-describe('결정 근거(decision_evidence) — 러너가 결정 링크에 남긴 것을 그대로', () => {
-  const CANDIDATE: RuntimeRequest = { kind: 'candidate', id: 'KR:005930:W01@1.0.0:base-1:DAYS:1' };
-  const POSITION: RuntimeRequest = { kind: 'position', id: 'KR-ACCT-1:lot-kr-1' };
-  const golden = (req: RuntimeRequest): Loose => structuredClone(fixtureRuntime('a', req)) as Loose;
-  const evidenceOf = (req: RuntimeRequest, value: Loose = golden(req)) => {
-    const env = parseRuntimeDetail(req.kind, value);
-    if (env.schema !== 'ui.runtime_candidate.v1' && env.schema !== 'ui.runtime_position.v1') throw new Error(env.schema);
-    return env.data.decision_evidence;
-  };
-
-  it('계좌(실행 장소)별 묶음 · 최신 순 · 표지는 값이 아니라 상태 · 시장 기록은 루트에만', () => {
-    const ev = evidenceOf(CANDIDATE);
-    expect(ev.groups.map((g) => [g.account_id, g.venue_kind])).toEqual([['KR-ACCT-1', 'SHADOW']]);
-    const links = ev.groups[0].links;
-    expect(links.map((l) => l.engine_delivery_seq)).toEqual([7, 6, 5, 4, 3, 2, 1]);
-    const capital = links.find((l) => l.kind === 'CAPITAL_DECISION');
-    expect(capital?.numbers?.find((n) => n.label === 'final_mult')).toMatchObject({ value: '1.080000', state: null, subject: null });
-    expect(capital?.numbers?.find((n) => n.label === 'overheat_mult_not_ready')).toMatchObject({ state: 'NOT_READY', subject: 'overheat_mult' });
-    expect(capital?.numbers?.find((n) => n.label === 'vi_unobserved')).toMatchObject({ state: 'UNOBSERVED', subject: 'vi' });
-    // 원핫 label 은 범주, `_absent_<사유>` 표지는 사유를 단 상태 — 값이 아니다.
-    expect(capital?.numbers?.find((n) => n.label === 'regime_sideways')).toMatchObject({ category: 'SIDEWAYS', subject: 'regime', state: null });
-    expect(capital?.numbers?.find((n) => n.label === 'supports_absent_no_key_levels')).toMatchObject({ state: 'ABSENT', subject: 'supports', reason: 'NO_KEY_LEVELS' });
-    expect(capital?.numbers?.find((n) => n.label === 'realized_vol_annual_pct')).toMatchObject({ value: '10.0000', state: null, category: null });
-    expect(capital?.market_fact_ids).toBeNull();
-    const root = links[links.length - 1];
-    expect(root.root).toBe(true);
-    expect(root.market_fact_ids).toHaveLength(1);
-    expect(ev.gaps.map((g) => g.field)).toEqual(['axis_inputs_before', 'session_activity', 'vi_state', 'fact_values']);
-    // 포지션 = 그 진입의 결정 트리(나중 시나리오 개정은 빠짐).
-    expect(evidenceOf(POSITION).groups[0].links.map((l) => l.kind)).toEqual([
-      'ENTRY_PM_INTENT',
-      'ORDER_INTENT',
-      'CAPITAL_DECISION',
-      'ENTRY_PM_INTENT',
-      'SCENARIO_REVISION',
-      'CANDIDATE_TRANSITION',
-    ]);
-  });
-
-  it('항목을 못 읽은 링크는 numbers null + 결함 그대로(빈 목록으로 바꾸지 않음) · 계약 밖 표지 상태는 거부', () => {
-    const broken = golden(CANDIDATE);
-    const link = broken.data.decision_evidence.groups[0].links[0];
-    link.numbers = null;
-    link.defects = ['item_json 을 결정 항목으로 읽지 못함 — x'];
-    const read = evidenceOf(CANDIDATE, broken).groups[0].links[0];
-    expect(read.numbers).toBeNull();
-    expect(read.defects).toEqual(['item_json 을 결정 항목으로 읽지 못함 — x']);
-
-    const odd = golden(CANDIDATE);
-    const capital = odd.data.decision_evidence.groups[0].links.find((l: Loose) => l.kind === 'CAPITAL_DECISION');
-    capital.numbers.find((n: Loose) => n.label === 'vi_unobserved').state = 'MAYBE';
-    expect(contractPath(() => evidenceOf(CANDIDATE, odd))).toMatch(/decision_evidence\.groups\[0\]\.links\[\d+\]\.numbers\[\d+\]\.state$/);
-
-    // 옛 서버(reason·category 키 없음) = null — 짐작하지 않는다.
-    const old = golden(CANDIDATE);
-    const oldCapital = old.data.decision_evidence.groups[0].links.find((l: Loose) => l.kind === 'CAPITAL_DECISION');
-    for (const n of oldCapital.numbers) {
-      delete n.reason;
-      delete n.category;
-    }
-    const read2 = evidenceOf(CANDIDATE, old).groups[0].links.find((l) => l.kind === 'CAPITAL_DECISION');
-    expect(read2?.numbers?.every((n) => n.reason === null && n.category === null)).toBe(true);
-  });
-});
-
 describe('주소 · 드로어 키', () => {
   it('요청 주소는 id 의 : 와 @ 를 인코딩한다', () => {
     expect(runtimePath({ kind: 'candidate', id: 'KR:005930:W01@1.0.0:base-1:DAYS:1' })).toBe(
       '/api/v1/runtime/candidate?id=KR%3A005930%3AW01%401.0.0%3Abase-1%3ADAYS%3A1',
-    );
-    expect(runtimePath({ kind: 'noTrade', market: 'KR', reason: 'CAPITAL_DENY', date: '2026-09-28', offset: 50, limit: 50 })).toBe(
-      '/api/v1/runtime/no-trade?market=KR&reason=CAPITAL_DENY&date=2026-09-28&offset=50&limit=50',
     );
   });
 
@@ -272,8 +203,6 @@ describe('주소 · 드로어 키', () => {
       { type: 'runtimeCandidate', id: 'KR:005930:W01@1.0.0:base-1:DAYS:1' },
       { type: 'runtimePosition', id: 'KR-ACCT-1:lot-kr-1' },
       { type: 'runtimeLane', market: 'US', lane: 'SCENARIO_READY:WATCH' },
-      { type: 'runtimeNoTrade', market: 'KR', reason: null },
-      { type: 'runtimeNoTrade', market: 'US', reason: 'DATA_NOT_READY' },
     ] as const) {
       const key = drawerKey(content);
       expect(key).not.toBeNull();

@@ -27,7 +27,6 @@
   import { jsonText } from '../../pages/brief/view';
   import SkKeyValues from '../../widgets/skeleton/SkKeyValues.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
-  import ContractGap from '../../widgets/state/ContractGap.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import Skeleton from '../../widgets/state/Skeleton.svelte';
   import Modal from '../Modal.svelte';
@@ -172,8 +171,6 @@
   {/snippet}
 
   <div class="ev">
-    {#if ev && ev.tone === undefined}<ContractGap field="P-06 이벤트 › 호재·악재·중립 표지" reason="ui.event_radar.v1 사건 행에 제목 판정(tone) 칸 없음 — 종목분석 뉴스 탭만 실음" />{/if}
-    {#if cal && !cal.importance}<ContractGap field="P-06 일정 › 중요도" reason="생산자 중요도 미제공" />{/if}
     {#if ev}
       <EventDetail {ev} uid={entry.id} />
     {:else if cal}

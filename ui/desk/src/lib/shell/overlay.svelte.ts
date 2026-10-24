@@ -40,7 +40,6 @@ export type OverlayContent =
    */
   | { type: 'holding'; market: 'KR' | 'US'; id: string; symbol: string | null; name: string | null; broker: BrokerHolding | null; brokerWhy: string | null }
   | { type: 'runtimeLane'; market: 'KR' | 'US'; lane: string }
-  | { type: 'runtimeNoTrade'; market: 'KR' | 'US'; reason: string | null }
   /** P-09 비교 모달(§6 — 가운데 720px) — 시장 후보의 비교 바구니(최대 3). 모달이라 주소(`?d=`)에 남기지 않는다. */
   | { type: 'compare' }
   /** §19 P-06 종목 공시·뉴스 모달 — 종목분석 공시·뉴스 탭 · 종합 A3 · P-01 의 사건 id(ui.instrument_overview.v1 news). 모달이라 주소에 남기지 않는다. */
@@ -85,8 +84,6 @@ export function drawerKey(content: OverlayContent): string | null {
       return `rp:${content.id}`;
     case 'runtimeLane':
       return `rl:${content.market}:${content.lane}`;
-    case 'runtimeNoTrade':
-      return `rn:${content.market}:${content.reason ?? 'ALL'}`;
     default:
       return null;
   }
@@ -117,12 +114,10 @@ export function contentFromDrawerKey(key: string): OverlayContent | null {
   }
   if (key.startsWith('rc:') && key.length > 3) return { type: 'runtimeCandidate', id: key.slice(3) };
   if (key.startsWith('rp:') && key.length > 3) return { type: 'runtimePosition', id: key.slice(3) };
-  if (key.startsWith('rl:') || key.startsWith('rn:')) {
+  if (key.startsWith('rl:')) {
     const parts = marketAndRest(key.slice(3));
     if (!parts || (parts[0] !== 'KR' && parts[0] !== 'US')) return null;
-    const market = parts[0];
-    if (key.startsWith('rl:')) return { type: 'runtimeLane', market, lane: parts[1] };
-    return { type: 'runtimeNoTrade', market, reason: parts[1] === 'ALL' ? null : parts[1] };
+    return { type: 'runtimeLane', market: parts[0], lane: parts[1] };
   }
   return null;
 }

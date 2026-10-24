@@ -4,8 +4,8 @@
    * `ui.runtime_account.v1`(시장의 기본 계좌 = 배포가 선언한 모의 계좌, 정민님 2026-10-21 — Shadow 계좌 없음) + `ui.runtime_health.v1`
    * (전략 패키지). 장부 원문 · 브로커 쪽은 아래 PaperTab 이 같은 계좌로 그린다. 통화는 시장별로 — [합산]은 서버의 표시용 원화 환산(`combined`, 시장 띠의 USD/KRW,
    * 사이징에 쓰지 않음)을 그대로 보인다. 평가 NAV·평가 손익·R 은 러너 표시 평가(세대 10), 세션 곡선의 최대 낙폭은 집행 커널
-   * 함수 값이다. 러너가 게시하지 않는 값은 서버가 칸(zone)까지 정해 보낸 공백 줄로만 말한다. 계좌 주제의 스냅샷이 바뀌면 다시
-   * 읽는다(폴링 없음).
+   * 함수 값이다. 계좌 주제의 스냅샷이 바뀌면 다시 읽는다(폴링 없음). 측정 전용이던 자산 곡선(P2) · 성과 귀속(P6) · 계약 공백 줄은
+   * FIX-1025 E8 로 지웠다.
    * 보유 · 주문은 계좌마다 표 하나(정민님 10-22 — 셋으로 나뉘어 같은 종목을 되풀이하던 보유 · 보유 로트 · 보유별 강약을 합침): 로트 한 줄에
    * 러너 장부(`ui.runtime_portfolio.v1`) · 종목 강약(`ui.portfolio_risk.v1`) · 다음 주문과 진입까지 거리(`ui.scenario_board.v1?rows=LOT`)를
    * 잇는다(`holdings.ts`). 세 답은 같은 계기로 한 번씩 읽고, 포트 위험 패널은 같은 답의 포트 전체 칸만 그린다.
@@ -23,20 +23,15 @@
   import { tip } from '../../shell/tooltip.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import ToggleChip from '../../widgets/ToggleChip.svelte';
-  import ContractGap from '../../widgets/state/ContractGap.svelte';
-  import Sparkline from '../../widgets/Sparkline.svelte';
   import Absent from '../../widgets/state/Absent.svelte';
-  import GapFold from '../../widgets/state/GapFold.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import Term from '../../widgets/Term.svelte';
   import RowDefects from '../brief/RowDefects.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
-  import { ends, gapLabel, gapsIn, sealedSeries, shareText } from './ledger';
+  import { shareText } from './ledger';
   import Section from './Section.svelte';
-  import NavCurve from './NavCurve.svelte';
   import PortfolioRisk from './PortfolioRisk.svelte';
   import RiskBudgetBar from './RiskBudgetBar.svelte';
-  import { bpText } from '../../data/valuation';
   import { holdingLines, holdingsHead, type HoldingLine } from './holdings';
   import { MARKET_WORD, absentShort, donutArcs as arcs, decimalDirection, decimalText, moneyText, sourceLine } from './view';
 
@@ -211,10 +206,6 @@
     return `${r > 0 ? '+' : r < 0 ? '−' : ''}${Math.abs(r).toFixed(2)}%`;
   }
 
-  function nameOf(r: { name: string | null; symbol: string | null; instrument_id: string }): string {
-    return r.name ?? r.symbol ?? r.instrument_id;
-  }
-
 </script>
 
 <div class="pf" data-market={market}>
@@ -269,7 +260,6 @@
       </TopicBody>
     {/if}
   </section>
-  {#if d}<GapFold gaps={gapsIn(d.gaps, 'P1')} label={gapLabel} />{/if}
 
   {#if error && d === null}
     <ErrorState {error} pending={loading} onretry={load} />
@@ -358,51 +348,10 @@
             </table>
           </div>
         {/if}
-        <GapFold gaps={gapsIn(d.gaps, 'P4')} label={gapLabel} />
       </Section>
     </section>
 
     <div class="grid">
-      <!-- P2 자산 곡선 — 세션 마감 NAV, 봉인 세션 장부는 접어 둔다 -->
-      <div class="p2">
-        <Section dense id="pf-p2" title="자산 곡선" meta={d.sessions ? { tone: 'muted', text: `${MARKET_WORD[market]} · 세션 ${d.sessions.total_count} · 봉인 ${d.sessions.sealed_in_rows}` } : null}>
-          <NavCurve nav={d.nav_history} sessionDates={(d.sessions?.rows ?? []).map((r) => r.session).filter((x): x is string => x !== null)} currency={d.account?.currency ?? null} />
-          {#if d.sessions}
-            {@const series = sealedSeries(d.sessions.rows)}
-            <details class="fold">
-              <summary>봉인 세션 장부{#if d.sessions.drawdown && d.sessions.drawdown.max_drawdown !== null} · 최대 낙폭 {decimalText(d.sessions.drawdown.max_drawdown)}{d.sessions.drawdown.max_drawdown_bp !== null ? ` · ${bpText(-d.sessions.drawdown.max_drawdown_bp)}` : ''}{/if}</summary>
-              {#if series.length >= 2}<Sparkline points={series} height={48} label="봉인 세션 원가 기준 장부" />{/if}
-              {#if d.sessions.drawdown}
-                {@const dd = d.sessions.drawdown}
-                <p class="sub" use:tip={dd.peak_run_id ? `고점 ${dd.peak_run_id} → 저점 ${dd.trough_run_id ?? '—'}` : null}>최대 낙폭(봉인 장부 · 원가 기준) · 세션 {dd.points}{dd.blank_reason ? ` · ${dd.blank_reason}` : ''}</p>
-              {/if}
-              {#if d.sessions.rows.length === 0}
-                <p class="blank">이 계좌의 결정 기록(세션) 없음</p>
-              {:else}
-                <div class="tbl-wrap">
-                  <table class="tbl">
-                    <thead><tr><th>세션</th><th>봉인</th><th class="num" use:tip={'계좌의 누적 실현 손익을 봉인 시점에 적은 값 — 그 세션 하루치가 아니다'}>누적 실현(봉인 시점)</th><th class="num">원가 기준 장부</th></tr></thead>
-                    <tbody>
-                      {#each d.sessions.rows as s (s.run_id)}
-                        <tr>
-                          <td class="tnum" use:tip={s.run_id}>{s.session ?? s.run_id}</td>
-                          <td class="tnum" use:tip={s.blank_reason}>{s.sealed_at ? kstStamp(s.sealed_at, now.minute) : '봉인 전'}</td>
-                          <td class="num tnum dir-{decimalDirection(s.books?.realized_pnl ?? null)}">{s.books ? moneyText(s.books.realized_pnl, d.account?.currency ?? null) : '—'}</td>
-                          <td class="num tnum">{s.books ? moneyText(s.books.book_at_cost, d.account?.currency ?? null) : '—'}</td>
-                        </tr>
-                      {/each}
-                    </tbody>
-                  </table>
-                </div>
-              {/if}
-            </details>
-          {:else}
-            <Absent what="세션 장부" reason={d.account_blank_reason} short={selShort} />
-          {/if}
-          <GapFold gaps={gapsIn(d.gaps, 'P2')} label={gapLabel} />
-        </Section>
-      </div>
-
       <!-- P3 배분 · 위험 예산 -->
       <div class="p3 mx">
         <Section dense id="pf-p3" title="배분 · 위험 예산" meta={d.allocation ? { tone: d.allocation.sleeves_match_deployed ? 'muted' : 'warn', text: d.allocation.sleeves_match_deployed ? '원가 기준' : '슬리브 원가 ≠ 투입 원가' } : null}>
@@ -442,53 +391,15 @@
             <Absent what="배분" reason={d.account_blank_reason} short={selShort} />
           {/if}
           <div class="rb"><RiskBudgetBar budget={d.risk_budget} compact blank={d.account_blank_reason ?? d.blank_reason} /></div>
-          <ContractGap field="슬리브별 목표 비중 · 하루 손실 한도 사용" reason="ui.runtime_portfolio.v1 allocation 에 슬리브 목표 · 하루 손실 한도 칸 없음 — 시안 배분 표 '목표' 열" compact />
-          <GapFold gaps={gapsIn(d.gaps, 'P3')} label={gapLabel} />
         </Section>
       </div>
 
       <!-- 포트 위험(DESK-1018 C3) — 섹터 노출 · 베타 · 상관 · 오늘 손익, 서버 계산 그대로 -->
       <div class="prisk mx"><PortfolioRisk {market} d={riskData} error={riskError} onretry={loadRisk} short={selShort} /></div>
 
-      <!-- P6 성과 귀속 — 집행 커널 원장(LotLedger)의 실현 손익, 0 기준 양방향 막대(위치만 — 값은 서버) -->
-      <div class="p6">
-        <Section dense id="pf-p6" title="성과 귀속" meta={d.attribution ? { tone: d.attribution.reconciled === false ? 'crit' : d.attribution.reconciled === true ? 'ok' : 'muted', text: d.attribution.reconciled === true ? '실현 · 원장 = 계좌' : d.attribution.reconciled === false ? '실현 · 원장 ≠ 계좌' : '실현 · 대조 안 함', tip: d.attribution.reconciled_blank_reason } : null}>
-          {#if d.attribution}
-            {@const at = d.attribution}
-            {@const e = ends(at.by_instrument, 5)}
-            {@const all = [...e.top, ...e.bottom]}
-            {@const peak = Math.max(1, ...all.map((r) => Math.abs(Number(r.realized_pnl)) || 0))}
-            {#if at.by_instrument.length === 0}
-              <p class="blank">체결된 로트 없음</p>
-            {:else}
-              <ul class="attr">
-                {#each all as r (r.instrument_id)}
-                  {@const v = Number(r.realized_pnl) || 0}
-                  <li use:tip={`청산 ${r.closed_lots} · 보유 ${r.open_lots}`}>
-                    <span class="an">{nameOf(r)}</span>
-                    <span class="neg" aria-hidden="true"><span style:width="{v < 0 ? (Math.abs(v) / peak) * 100 : 0}%"></span></span>
-                    <span class="pos" aria-hidden="true"><span style:width="{v > 0 ? (v / peak) * 100 : 0}%"></span></span>
-                    <span class="av tnum dir-{decimalDirection(r.realized_pnl)}">{decimalText(r.realized_pnl)}</span>
-                  </li>
-                {/each}
-              </ul>
-            {/if}
-            <dl class="kv">
-              <div><dt>원장 실현 합계</dt><dd class="tnum">{decimalText(at.ledger_realized_total)}</dd></div>
-              <div><dt>계좌 누적 실현</dt><dd class="tnum">{decimalText(at.account_realized_pnl)}</dd></div>
-              <div><dt>수수료 누적 · 보유분</dt><dd class="tnum">{decimalText(at.accrued_fee)} · {decimalText(at.open_fee_basis)}</dd></div>
-            </dl>
-          {:else}
-            <Absent what="성과 귀속" reason={d.account_blank_reason} short={selShort} />
-          {/if}
-          <GapFold gaps={gapsIn(d.gaps, 'P6')} label={gapLabel} />
-        </Section>
-      </div>
-
-      <!-- P5 배포된 전략 패키지 — 운용 규율 표(규칙 · 한도 · 지금 · 판정)는 러너가 게시하지 않아 계약 공백 목록에만(FIX-1021 B6) -->
+      <!-- P5 배포된 전략 패키지 -->
       <div class="p5 mx">
         <Section dense id="pf-p5" title="배포된 전략 패키지" meta={packages ? { tone: 'muted', text: `배포 개정 ${packages.active_revision ?? '—'}` } : null}>
-          <ContractGap field="운용 규율 표(규칙 · 한도 · 지금 · 판정)" reason="러너가 규율 한도 대비 지금 값을 게시하지 않음 — 배포된 전략 패키지 목록만 있음" compact />
           {#if packages}
             {#if packages.members.length === 0}
               <p class="blank">배포된 전략 패키지 없음{packages.blank_reason ? ` — ${packages.blank_reason}` : ''}</p>
@@ -507,7 +418,6 @@
           {:else}
             <p class="blank">전략 패키지 — 러너 시스템 주제를 받는 중</p>
           {/if}
-          <GapFold gaps={gapsIn(d.gaps, 'P5')} label={gapLabel} />
         </Section>
       </div>
     </div>
@@ -708,8 +618,7 @@
     gap: 1px;
   }
 
-  .readout dt,
-  .kv dt {
+  .readout dt {
     font-size: var(--fs-12);
     color: var(--ink3);
   }
@@ -735,18 +644,11 @@
   .grid {
     display: grid;
     grid-template-columns: repeat(12, minmax(0, 1fr));
+    grid-auto-flow: row dense;
     gap: 18px 28px;
   }
 
-  .p2 {
-    grid-column: span 8;
-  }
-
-  .p3 {
-    grid-column: span 4;
-  }
-
-  .p6,
+  .p3,
   .p5 {
     grid-column: span 6;
   }
@@ -861,17 +763,6 @@
     .hold .lbl {
       display: none;
     }
-  }
-
-  .fold {
-    margin-top: 8px;
-    font-size: var(--fs-13);
-  }
-
-  .fold summary {
-    cursor: pointer;
-    font-size: var(--fs-12);
-    color: var(--ink2);
   }
 
   .blank,
@@ -1007,76 +898,6 @@
 
   .rb {
     margin-top: 10px;
-  }
-
-  /* ── 성과 귀속 — 0 기준 양방향 막대 ── */
-  .attr {
-    display: grid;
-    gap: 4px;
-    padding: 0;
-    margin: 0;
-    list-style: none;
-    font-size: var(--fs-12);
-  }
-
-  .attr li {
-    display: grid;
-    grid-template-columns: minmax(0, 7em) 1fr 1fr minmax(0, 7em);
-    align-items: center;
-    gap: 6px;
-  }
-
-  .an {
-    overflow-wrap: anywhere;
-  }
-
-  .neg {
-    display: flex;
-    justify-content: flex-end;
-  }
-
-  .pos {
-    display: flex;
-    border-left: 1px solid var(--line2);
-  }
-
-  .neg span,
-  .pos span {
-    display: block;
-    height: 8px;
-  }
-
-  .neg span {
-    background: var(--down);
-  }
-
-  .pos span {
-    background: var(--up);
-  }
-
-  .av {
-    font-family: var(--f-mono);
-    text-align: right;
-  }
-
-  .kv {
-    display: grid;
-    gap: 2px;
-    margin: 10px 0 0;
-  }
-
-  .kv div {
-    display: flex;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 3px 0;
-    border-bottom: 1px solid var(--line);
-  }
-
-  .kv dd {
-    margin: 0;
-    font: var(--fs-12) var(--f-mono);
-    color: var(--ink);
   }
 
   /* ── 표(시안 밀도) ── */

@@ -5,7 +5,6 @@
    * 아래쪽에 데이터 신선도(모양·색·글자로 구별 — 색만으로 구별하지 않음)와 표면 스냅샷 as-of. 누르면 주의 목록,
    * 사유는 마우스 올림과 키보드 포커스 모두에서 툴팁으로 보인다. 폰(≤760px)에서는 숨고 하단 탭 바가 대신한다.
    */
-  import { untrack } from 'svelte';
   import { desk } from '../data/client.svelte';
   import { ago, kstStamp } from '../format';
   import { PAGES, tabPath, defaultTab, type PageId } from '../nav';
@@ -17,22 +16,12 @@
   import { overlays } from './overlay.svelte';
   import { rail } from './railState.svelte';
   import { tip } from './tooltip.svelte';
-  import { contractGaps } from './gaps.svelte';
 
   let { onprefetch }: { onprefetch: (page: PageId) => void } = $props();
 
   const collapsed = $derived(rail.collapsed);
 
-  // TERDIEN 시안 레일 아래 원천별 신선도 4줄(일봉 종가일 · 분봉 나이 · 공시·뉴스 마지막 수신 · US 일봉)은 셸이 받는 계약에 없다 —
-  // 표면 스냅샷 + 변경 스트림만 적고, 공백은 첫 화면에서 한 번 등록한다(페이지마다 따로 쌓지 않게).
-  $effect(() => {
-    untrack(() =>
-      contractGaps.register(
-        '레일 원천별 신선도(일봉 종가일 · 분봉 나이 · 공시·뉴스 마지막 수신 · US 일봉)',
-        '셸 계약(ui.safety.v1 surface_snapshot · ui.health.v1)에 원천별 마지막 수신 시각 없음 — ui.health.v1 sources 파싱 또는 원천 신선도 계약 필요',
-      ),
-    );
-  });
+  // TERDIEN 시안 레일 아래 원천별 신선도 4줄은 셸이 받는 계약에 없다 — 표면 스냅샷 + 변경 스트림만 적는다.
 
   const current = $derived(router.route.kind === 'page' ? router.route.page : null);
   const fresh = $derived(freshness(desk.safety, desk.ws));
