@@ -352,6 +352,7 @@ fn view(cash: i64, reserved: i64, deployed: i64, fee_basis: i64) -> CapitalView 
         draining: false,
         fresh_instruments: BTreeSet::new(),
         broker_truth: Default::default(),
+        broker_equity: None,
         occupied_instruments: BTreeSet::new(),
         registered_intents: BTreeSet::new(),
         kill_scopes: Default::default(),

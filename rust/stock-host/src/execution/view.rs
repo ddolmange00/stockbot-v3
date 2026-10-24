@@ -146,6 +146,14 @@ pub struct CapitalView {
     /// claims an answer is missing.
     #[serde(skip)]
     pub broker_truth: Option<BTreeMap<String, BrokerTruthStamp>>,
+    /// The broker's own account total (총평가금액, KR `tot_evlu_amt` of a fresh
+    /// balance answer; FIX-1025 A9) at the account's money scale, when execd
+    /// stated one (`Wire::BrokerCash`): the sizing denominator in place of the
+    /// ledger's composition. `None` for a Shadow account, before a fresh
+    /// balance, and for the US account (no total of a verified currency is read
+    /// yet, A4). Not part of the view's wire shape.
+    #[serde(skip)]
+    pub broker_equity: Option<Money>,
     /// Instruments this account already holds an open lot in or has a live
     /// BUY order for (the duplicate-position gate).
     pub occupied_instruments: BTreeSet<String>,

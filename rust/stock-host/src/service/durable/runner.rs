@@ -235,10 +235,28 @@ impl DurableExecution {
                 draining: false,
                 fresh_instruments,
                 broker_truth: Some(broker_truth),
+                broker_equity: None,
                 occupied_instruments,
                 registered_intents,
                 kill_scopes,
             })
+        })?)
+    }
+
+    /// What `account`'s live BUY reservations created after `as_of_ns` hold
+    /// (their raw amounts at the account's scale, fee budgets included): the
+    /// buys a broker answer as of `as_of_ns` cannot have counted yet (FIX-1025
+    /// A9). Read-only.
+    pub fn buys_reserved_after(&self, account: &AccountKey, as_of_ns: i64) -> Result<i64> {
+        self.runtime_seam()?;
+        Ok(self.writer.read(|conn| {
+            Ok(conn.query_row(
+                "SELECT COALESCE(SUM(amount_raw), 0) FROM capital_reservations \
+                 WHERE account_id=?1 AND created_at_ns > ?2 \
+                 AND state NOT IN ('REJECT','COMMITTED','RELEASED','EXPIRED')",
+                rusqlite::params![account.account_id(), as_of_ns],
+                |r| r.get::<_, i64>(0),
+            )?)
         })?)
     }
 

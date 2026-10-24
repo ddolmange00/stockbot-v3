@@ -3879,6 +3879,7 @@ fn the_capital_view_maps_onto_the_planner_account() {
         draining: false,
         fresh_instruments: BTreeSet::from(["KRX:005930".to_string()]),
         broker_truth: Default::default(),
+        broker_equity: None,
         occupied_instruments: BTreeSet::from([
             "KRX:000660".to_string(),
             "KRX:005380".to_string(),

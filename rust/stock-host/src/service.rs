@@ -2328,6 +2328,13 @@ impl HostService {
         let mut view = self.durable.capital_view(account)?;
         view.clock_blocks_new_risk = self.clock_health(now).blocks_new_risk();
         view.draining = !self.fsm.state().accepts_readiness_observation();
+        // FIX-1025 A9: the broker's total of a fresh balance, at the account's scale.
+        view.broker_equity = self
+            .broker_cash(account.account_id())
+            .filter(|cash| cash.market == account.market())
+            .and_then(|cash| cash.balance.as_ref())
+            .and_then(|balance| balance.total_eval)
+            .filter(|total| total.scale() == view.scale);
         let reads = self
             .broker_cash(account.account_id())
             .and_then(|cash| cash.reads);
@@ -2367,6 +2374,17 @@ impl HostService {
             }
         }
         Ok(view)
+    }
+
+    /// Runtime: what `account`'s live BUY reservations created after
+    /// `as_of_ns` hold — the buys a broker answer as of then cannot count yet
+    /// (FIX-1025 A9). Read-only.
+    pub fn buys_reserved_after(
+        &self,
+        account: &stock_execution::AccountKey,
+        as_of_ns: i64,
+    ) -> Result<i64> {
+        self.durable.buys_reserved_after(account, as_of_ns)
     }
 
     /// Every open lot of `account` ([`OpenLot`]), read-only.
