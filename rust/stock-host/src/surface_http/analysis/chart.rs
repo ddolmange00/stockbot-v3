@@ -1197,6 +1197,37 @@ pub fn lake_root(root: &Path) -> PathBuf {
     root.join(LAKE_ROOT)
 }
 
+/// Every instrument with a daily bar in the lake's newest two `D1` months of `market`, after the
+/// daily index holds every month whole ([`D1Index::warm`]) — the names the desk's prepared
+/// answers are computed for (`super::super::prepared`, FIX-1025 E12): a read on a partly warmed
+/// index answers on partial history, the batch never does.
+pub(crate) fn d1_symbols(reads: &InstrumentReads, market: &str) -> Result<Vec<String>, String> {
+    let lake = lake_root(reads.root());
+    let market = market_key(market);
+    reads.index().warm(&lake, market);
+    let listing =
+        scan(&lake, market).map_err(|error| format!("일봉 목록을 읽지 못함 — {error}"))?;
+    let mut out = std::collections::BTreeSet::new();
+    for (month, generation) in listing.iter().take(2) {
+        let Some(generation) = *generation else {
+            continue;
+        };
+        match reads.index().cached(&(market, month.clone()), generation) {
+            Some(held) => out.extend(held.index.keys().map(|symbol| symbol.to_string())),
+            None => {
+                return Err(format!(
+                    "{month} 일봉을 색인에 올리지 못함 — {}",
+                    reads
+                        .index()
+                        .recent_failure(&(market, month.clone()), Some(generation))
+                        .unwrap_or_else(|| "다른 읽기가 아직 올리는 중".to_owned())
+                ));
+            }
+        }
+    }
+    Ok(out.into_iter().collect())
+}
+
 // ── intraday (M1 · M5) ──────────────────────────────────────────────────────
 
 /// Committed intraday partitions the first page (no `before`) reads at most

@@ -154,6 +154,8 @@ export interface SymbolPlanData {
   rule: string | null;
   status: PlanStatus;
   status_reason: { code: string | null; reason: string | null } | null;
+  /** 이 답을 언제 누가 계산했나(FIX-1025 E12) — 장전 계산(`PREMARKET_BATCH`, 계산 시각) 또는 러너 후보라 지금 계산(`RUNNER_LIVE`). 옛 서버는 null. */
+  prepared: { basis: string; computed_at: string | null } | null;
   basis: {
     last_trade_date: string | null;
     last_close: string | null;
@@ -488,6 +490,10 @@ export function parseSymbolPlanData(value: unknown, path: string): SymbolPlanDat
     rule: s(o, 'rule', path),
     status: oneOf(has(o, 'status', path), `${path}.status`, PLAN_STATUSES),
     status_reason: reason ? { code: s(reason, 'code', path), reason: s(reason, 'reason', path) } : null,
+    prepared: (() => {
+      const pr = maybe(opt(o, 'prepared'));
+      return pr ? { basis: str(has(pr, 'basis', `${path}.prepared`), `${path}.prepared.basis`), computed_at: s(pr, 'computed_at', `${path}.prepared`) } : null;
+    })(),
     basis: basis
       ? {
           last_trade_date: s(basis, 'last_trade_date', path),

@@ -265,10 +265,88 @@ async fn plan_route(
                 root: &root,
                 names: &names,
             };
-            read(&inputs, store.instrument(), &inst, now_us)
+            prepared_plan(&inputs, store.instrument(), &inst, now_us)
         },
     )
     .await
+}
+
+/// The plan of `inst` as the route serves it (FIX-1025 E12, `prepared`): computed now on the
+/// runner's candidate when the runner holds one, else the premarket batch's answer, else
+/// `NOT_READY` with why — never computed at request time for an instrument the runner does not
+/// hold.
+pub fn prepared_plan(
+    inputs: &outlook::Inputs<'_>,
+    reads: &analysis::InstrumentReads,
+    inst: &analysis::Instrument,
+    now_us: i64,
+) -> Answer {
+    let market = if inst.market == "US" {
+        MarketId::Us
+    } else {
+        MarketId::Kr
+    };
+    let mut identity = scenario::identity(inputs.config, inputs.names, market, &inst.symbol);
+    identity.insert("symbol".into(), json!(inst.symbol));
+    super::prepared::serve(
+        inputs.root,
+        inst,
+        super::prepared::Kind::Plan,
+        super::prepared::runner_holds(inputs.config, inputs.names, inst, now_us),
+        || identity.clone(),
+        || read(inputs, reads, inst, now_us),
+        |code, reason| {
+            not_ready_plan(
+                &identity,
+                &inst.symbol,
+                code,
+                super::prepared::DB_FILE,
+                reason,
+            )
+        },
+    )
+}
+
+/// The plan's `NOT_READY` answer: `code` and `reason` (what `source` could not give), every
+/// block empty with that reason.
+pub(crate) fn not_ready_plan(
+    identity: &Map<String, Value>,
+    instrument: &str,
+    code: &str,
+    source: &str,
+    reason: String,
+) -> Value {
+    let mut out = Map::new();
+    out.extend(identity.clone());
+    out.insert("symbol".into(), json!(instrument));
+    let mut data = json!({
+        "rule": PLAN_RULE,
+        "status": "NOT_READY",
+        "status_reason": {"code": code, "reason": reason},
+        "basis": null, "package": null,
+        "summary": [{"id": "now", "text": format!("지금: 계획을 세울 수 없음 — {reason}")}],
+        "now": null, "wait": null, "evidence": null, "stop": null, "invalidation_model": null, "ladder": null,
+        "reward": null, "invalidation": [], "expiry": null, "against": [], "observations": [],
+        "chart": {"lines": [], "zones": []},
+        "rules": rules_value(), "gaps": [],
+    });
+    if let Value::Object(map) = &mut data {
+        for (k, v) in out {
+            map.insert(k, v);
+        }
+    }
+    let text = format!("계획을 세울 수 없음({code}) — {reason}");
+    let why = match code {
+        "NO_SCENARIO_PACKAGE" => blank::not_applicable(text),
+        // The batch's answer is not there yet (`prepared`): not a read failure, and no code in
+        // the sentence.
+        "PREPARED_NOT_READY" | "PREPARED_RUNNER_CLOSED" => {
+            blank::not_ready(format!("계획을 세울 수 없음 — {reason}"), None, None, "")
+        }
+        _ => blank::error(text, source, &reason, None),
+    };
+    blank::reason_nulls(&mut data, |_key: &str| why.clone());
+    data
 }
 
 /// The route, merged into the server's router.
@@ -5716,32 +5794,7 @@ pub fn read(
     // `source` = what could not be read (the runtime database, the deployment's config, the
     // lake); a set with no scenario package is not a read failure.
     let head = |code: &str, source: &str, reason: String| -> Value {
-        let mut out = Map::new();
-        out.extend(identity.clone());
-        out.insert("symbol".into(), json!(instrument));
-        let mut data = json!({
-            "rule": PLAN_RULE,
-            "status": "NOT_READY",
-            "status_reason": {"code": code, "reason": reason},
-            "basis": null, "package": null,
-            "summary": [{"id": "now", "text": format!("지금: 계획을 세울 수 없음 — {reason}")}],
-            "now": null, "wait": null, "evidence": null, "stop": null, "invalidation_model": null, "ladder": null,
-            "reward": null, "invalidation": [], "expiry": null, "against": [], "observations": [],
-            "chart": {"lines": [], "zones": []},
-            "rules": rules_value(), "gaps": [],
-        });
-        if let Value::Object(map) = &mut data {
-            for (k, v) in out {
-                map.insert(k, v);
-            }
-        }
-        let text = format!("계획을 세울 수 없음({code}) — {reason}");
-        let why = match code {
-            "NO_SCENARIO_PACKAGE" => blank::not_applicable(text),
-            _ => blank::error(text, source, &reason, None),
-        };
-        blank::reason_nulls(&mut data, |_key: &str| why.clone());
-        data
+        not_ready_plan(&identity, instrument, code, source, reason)
     };
     let active = scenario::active_set(inputs.config, now_ns);
     parts.mark("active_set");

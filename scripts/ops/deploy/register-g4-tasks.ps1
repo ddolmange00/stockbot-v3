@@ -291,6 +291,16 @@ $Specs = @(
           (Need (Join-Path $Bin 'stock-surface.exe') "this release's stock-surface.exe (report-worker, entry opinion)" 'ENTRY_OPINION'),
           (Need (Join-Path $Repo 'config\company_report.v1.json') 'the report configuration ($10 a request, $200 a month)' 'monthly_cap_usd')) `
         'FIX-1025 E15, owner approval 2026-10-25 05h (cloud model on desk request only). env\llm.env must hold ANTHROPIC_API_KEY (the owner sets it; nothing here reads it)'),
+    (NewTask 'desk_prepare_kr' 'STOCK Desk prepare KR' "$(Join-Path $Bin 'desk-prepare.cmd') KR" $MonFri @('08:30', '08:55') 'PT2H' `
+        'the instrument page''s premarket answers KR (plan, outlook, scenario of every name with a daily lane; FIX-1025 E12) - after the KR morning chain (08:15, retry 08:40) has S''s D1 and regular-session volume; the 08:55 run redoes it on a board the 08:40 retry brought' `
+        @((WrapperNeed 'desk-prepare.cmd'),
+          (Need (Join-Path $Bin 'stock-surface.exe') "this release's stock-surface.exe (desk-prepare)" 'desk_prepared.v1')) `
+        'the desk serves the stored answer of a name the runner holds no candidate of and computes none at request time - until the first run every such page says the batch has not run (FIX-1025 E12); run time at full scale is measured at the first run (desk-prepare.log progress lines)'),
+    (NewTask 'desk_prepare_us' 'STOCK Desk prepare US' "$(Join-Path $Bin 'desk-prepare.cmd') US" $MonFri @('20:45') 'PT2H' `
+        'the instrument page''s premarket answers US (plan, outlook, scenario of every name with a daily lane; FIX-1025 E12) - after STOCK Ingest D1 US final (20:20) committed the last session' `
+        @((WrapperNeed 'desk-prepare.cmd'),
+          (Need (Join-Path $Bin 'stock-surface.exe') "this release's stock-surface.exe (desk-prepare)" 'desk_prepared.v1')) `
+        'as desk_prepare_kr; before the US open (22:30 / 23:30 KST)'),
     (NewTask 'kis_consensus' 'STOCK Data kis_consensus KR' (Join-Path $Bin 'kis-consensus.cmd') $EveryDay @('18:10') 'PT1H' `
         'KIS analysts opinions, both TRs (~5,400 calls at 5/s, ~18 min), then stock-analysis consensus --market KR --mode commit -> consensus.v1' `
         @((WrapperNeed 'kis-consensus.cmd'), (FilingsNeed 'kis-consensus'), $NeedAnalysis) `

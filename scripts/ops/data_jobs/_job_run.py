@@ -50,6 +50,7 @@ LABELS: dict[str, str] = {
     "corporate_actions": "기업 행사(분할·병합) 수집",
     "dart_annual_backfill": "공시 연간 자료 채우기",
     "data_completeness": "자료 완결성 점검",
+    "desk_prepare": "데스크 장전 계산(종목 계획·전망·시나리오)",
     "desk_sections": "데스크 화면 자료 만들기",
     "desk_sections_seed": "데스크 화면 자료 첫 채우기",
     "finnhub": "미장 실적·뉴스 수집",

@@ -1670,6 +1670,96 @@ pub struct Inputs<'a> {
     pub names: &'a super::briefing::NameIndex,
 }
 
+/// The outlook's `NOT_READY` answer: the identity and rules in `out`, `code` and `reason`, every
+/// block empty with that reason, the horizon scores and facts read so far.
+fn not_ready_answer(
+    mut out: Map<String, Value>,
+    code: &str,
+    reason: String,
+    files: Vec<SourceFile>,
+    facts: Facts,
+    horizons: Value,
+) -> (Value, Vec<SourceFile>) {
+    let not_read = blank::not_ready(format!("{code} — {reason}"), None, None, "");
+    out.insert("status".into(), json!("NOT_READY"));
+    out.insert(
+        "status_reason".into(),
+        json!({"code": code, "reason": reason}),
+    );
+    out.insert("basis".into(), Value::Null);
+    let mut conclusions = json!({
+        "pattern": {"rule": PATTERN_RULE, "code": "NOT_READY", "tags": [], "detector": null},
+        "scenario": {"s04": {"status": "NOT_READY", "code": code}, "acc": {"code": "NOT_READY"}},
+        "hidden_gem": {"code": "NOT_READY", "grade": null},
+    });
+    for part in ["pattern", "hidden_gem"] {
+        blank::reason_nulls(&mut conclusions[part], |_| not_read.clone());
+    }
+    out.insert("conclusions".into(), conclusions);
+    out.insert("pattern".into(), Value::Null);
+    out.insert("s04".into(), Value::Null);
+    out.insert("acc".into(), Value::Null);
+    // The bars or the package could not be read: no block over them (`status_reason`).
+    for key in ["basis", "pattern", "s04", "acc"] {
+        out.insert(format!("{key}_blank_reason"), not_read.clone());
+    }
+    out.insert("horizons".into(), horizons);
+    out.insert("facts_digest".into(), json!(digest(&facts.0)));
+    out.insert(
+        "facts".into(),
+        Value::Array(facts.0.iter().map(Fact::published).collect()),
+    );
+    (Value::Object(out), files)
+}
+
+/// The outlook of `inst` as the route serves it (FIX-1025 E12, `prepared`): computed now on the
+/// runner's candidate when the runner holds one, else the premarket batch's answer, else
+/// `NOT_READY` with why (the horizon scores still read — they need no bars).
+pub fn prepared_outlook(
+    inputs: &Inputs<'_>,
+    inst: &analysis::Instrument,
+    now_ns: i64,
+) -> (Value, Vec<SourceFile>) {
+    let market = if inst.market == "US" {
+        MarketId::Us
+    } else {
+        MarketId::Kr
+    };
+    let now_us = now_ns / 1_000;
+    let mut identity = scenario::identity(inputs.config, inputs.names, market, &inst.symbol);
+    identity.insert("symbol".into(), json!(inst.symbol));
+    let not_ready = |code: &str, reason: String| {
+        let mut out = identity.clone();
+        out.insert("rules".into(), rules_value());
+        let mut facts = Facts::default();
+        let mut files = Vec::new();
+        let horizons = horizon_block(
+            inputs.root,
+            inputs.names,
+            inst,
+            now_ns,
+            &mut facts,
+            &mut files,
+        );
+        not_ready_answer(out, code, reason, files, facts, horizons).0
+    };
+    match super::prepared::serve(
+        inputs.root,
+        inst,
+        super::prepared::Kind::Outlook,
+        super::prepared::runner_holds(inputs.config, inputs.names, inst, now_us),
+        || identity.clone(),
+        || Ok(outlook(inputs, inst, now_ns)),
+        &not_ready,
+    ) {
+        Ok(answer) => answer,
+        Err(_) => (
+            not_ready("PREPARED_NOT_READY", "전망을 읽지 못함".to_owned()),
+            Vec::new(),
+        ),
+    }
+}
+
 /// `ui.instrument_outlook.v1` `data` and its files for one instrument at
 /// `now_ns` (without the summary block — `with_summary` adds it).
 pub fn outlook(
@@ -1696,43 +1786,7 @@ pub fn outlook(
     out.extend(identity.clone());
     out.insert("symbol".into(), json!(instrument));
     out.insert("rules".into(), rules_value());
-    let not_ready = |mut out: Map<String, Value>,
-                     code: &str,
-                     reason: String,
-                     files: Vec<SourceFile>,
-                     facts: Facts,
-                     horizons: Value| {
-        let not_read = blank::not_ready(format!("{code} — {reason}"), None, None, "");
-        out.insert("status".into(), json!("NOT_READY"));
-        out.insert(
-            "status_reason".into(),
-            json!({"code": code, "reason": reason}),
-        );
-        out.insert("basis".into(), Value::Null);
-        let mut conclusions = json!({
-            "pattern": {"rule": PATTERN_RULE, "code": "NOT_READY", "tags": [], "detector": null},
-            "scenario": {"s04": {"status": "NOT_READY", "code": code}, "acc": {"code": "NOT_READY"}},
-            "hidden_gem": {"code": "NOT_READY", "grade": null},
-        });
-        for part in ["pattern", "hidden_gem"] {
-            blank::reason_nulls(&mut conclusions[part], |_| not_read.clone());
-        }
-        out.insert("conclusions".into(), conclusions);
-        out.insert("pattern".into(), Value::Null);
-        out.insert("s04".into(), Value::Null);
-        out.insert("acc".into(), Value::Null);
-        // The bars or the package could not be read: no block over them (`status_reason`).
-        for key in ["basis", "pattern", "s04", "acc"] {
-            out.insert(format!("{key}_blank_reason"), not_read.clone());
-        }
-        out.insert("horizons".into(), horizons);
-        out.insert("facts_digest".into(), json!(digest(&facts.0)));
-        out.insert(
-            "facts".into(),
-            Value::Array(facts.0.iter().map(Fact::published).collect()),
-        );
-        (Value::Object(out), files)
-    };
+    let not_ready = not_ready_answer;
     // Horizon scores need no bars: read them first so a NOT_READY answer still carries them.
     let horizons = horizon_block(
         inputs.root,
@@ -2473,7 +2527,7 @@ fn compute(
         root: &root,
         names: &names,
     };
-    let (data, mut files) = outlook(&inputs, inst, now_us.saturating_mul(1_000));
+    let (data, mut files) = prepared_outlook(&inputs, inst, now_us.saturating_mul(1_000));
     parts.mark("outlook");
     let mut data = with_summary(&root, data, now_us);
     parts.mark("with_summary");

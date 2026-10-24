@@ -8,8 +8,8 @@
 //!
 //! | block | read through |
 //! |---|---|
-//! | `plan` | `ui.symbol_plan.v1` — the runner's candidate (coordinates, states, grade) when it holds one, else the pattern the instrument's own daily bars draw; the wait, stop, ladder, what the runner refuses on (the page's own reader, `surface_http::symbol_plan::read`) — its static rule table and chart coordinates left out |
-//! | `outlook` | `ui.instrument_outlook.v1` `facts[]` — the chart pattern, scenario and score facts as sentences (`surface_http::outlook::outlook`) |
+//! | `plan` | `ui.symbol_plan.v1` — the runner's candidate (coordinates, states, grade) when it holds one, else the premarket batch's plan of the instrument's own daily pattern; the wait, stop, ladder, what the runner refuses on (the page's own reader, `surface_http::symbol_plan::prepared_plan`) — its static rule table and chart coordinates left out |
+//! | `outlook` | `ui.instrument_outlook.v1` `facts[]` — the chart pattern, scenario and score facts as sentences (`surface_http::outlook::prepared_outlook`) |
 //! | `holding` | the broker's holding row of the instrument in the market's paper account (`surface_http::runtime::broker_book::holding_of`) |
 //!
 //! `facts_digest` = sha256 of the facts without their as-of: an opinion on the same facts by the
@@ -63,7 +63,9 @@ pub fn facts(
         names: &names,
     };
     let reads = InstrumentReads::new(root);
-    let plan = match symbol_plan::read(&inputs, &reads, &inst, now_us) {
+    // The answers the page itself shows (FIX-1025 E12: the runner's candidate, else the premarket
+    // batch's) — the worker computes no plan of its own.
+    let plan = match symbol_plan::prepared_plan(&inputs, &reads, &inst, now_us) {
         Ok((mut data, _)) => {
             if let Value::Object(map) = &mut data {
                 for key in PLAN_DROPPED {
@@ -76,7 +78,7 @@ pub fn facts(
             json!({"blank_reason": "종목 계획을 읽지 못함 — 러너 배포 또는 패키지를 읽지 못함"})
         }
     };
-    let (outlook_data, _) = outlook::outlook(&inputs, &inst, now_us.saturating_mul(1_000));
+    let (outlook_data, _) = outlook::prepared_outlook(&inputs, &inst, now_us.saturating_mul(1_000));
     let outlook_facts = outlook_data
         .get("facts")
         .cloned()
