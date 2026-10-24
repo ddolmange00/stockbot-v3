@@ -965,6 +965,117 @@ DROP TABLE candidate_record;
 ALTER TABLE candidate_record_migrated RENAME TO candidate_record;
 ";
 
+// ── Frozen for generation 29 (FIX-1025 B7) ──────────────────────────────────
+//
+// Generation 29 drops the tables these files create (or, for observability.sql and
+// candidate_scenario_history.sql, some of them), so the live constants the steps below
+// used will change or go when it is the generation the release opens. Each copy is the
+// live file byte for byte as generations N to 28 have it (N = the generation of the
+// file's last change), so every step lands exactly the schema it always did; the
+// 28 → 29 step ([`RUNTIME_28_TO_29`]) is how a file leaves them.
+
+/// `migrations/observability.sql` as generations 9 to 28 have it
+/// (`migrations/frozen/observability_9.sql`), for the 5 → 6 step.
+const OBSERVABILITY_9: &str = include_str!("../../migrations/frozen/observability_9.sql");
+
+/// `migrations/research.sql` as generations 9 to 28 have it
+/// (`migrations/frozen/research_9.sql`), for the 7 → 8 step.
+const RESEARCH_9: &str = include_str!("../../migrations/frozen/research_9.sql");
+
+/// `migrations/valuation.sql` as generations 10 to 28 have it
+/// (`migrations/frozen/valuation_10.sql`), for the 9 → 10 step.
+const VALUATION_10: &str = include_str!("../../migrations/frozen/valuation_10.sql");
+
+/// `migrations/truth_checkpoint.sql` as generations 12 to 28 have it
+/// (`migrations/frozen/truth_checkpoint_12.sql`), for the 11 → 12 step.
+const TRUTH_CHECKPOINT_12: &str = include_str!("../../migrations/frozen/truth_checkpoint_12.sql");
+
+/// `migrations/counterfactual.sql` as generations 14 to 28 have it
+/// (`migrations/frozen/counterfactual_14.sql`), for the 13 → 14 step.
+const COUNTERFACTUAL_14: &str = include_str!("../../migrations/frozen/counterfactual_14.sql");
+
+/// `migrations/candidate_tags.sql` as generations 15 to 28 have it
+/// (`migrations/frozen/candidate_tags_15.sql`), for the 14 → 15 and 21 → 22 steps.
+const CANDIDATE_TAGS_15: &str = include_str!("../../migrations/frozen/candidate_tags_15.sql");
+
+/// `migrations/research_attempt.sql` as generations 18 to 28 have it
+/// (`migrations/frozen/research_attempt_18.sql`), for the 17 → 18 step.
+const RESEARCH_ATTEMPT_18: &str = include_str!("../../migrations/frozen/research_attempt_18.sql");
+
+/// `migrations/candidate_scenario_history.sql` as generations 25 to 28 have it
+/// (`migrations/frozen/candidate_scenario_history_25.sql`), for the 24 → 25 step.
+const CANDIDATE_SCENARIO_HISTORY_25: &str =
+    include_str!("../../migrations/frozen/candidate_scenario_history_25.sql");
+
+/// `migrations/runner_candidate_lists.sql` as generation 28 has it
+/// (`migrations/frozen/runner_candidate_lists_28.sql`), for the 27 → 28 step.
+const RUNNER_CANDIDATE_LISTS_28: &str =
+    include_str!("../../migrations/frozen/runner_candidate_lists_28.sql");
+
+/// `migrations/execd_execution.sql` as execution generation 9 has it
+/// (`migrations/frozen/execd_execution_9.sql`), for the execution 8 → 9 step: execution
+/// generation 10 drops `execution_shadow_results` from the file ([`EXECUTION_9_TO_10`]).
+const EXECD_EXECUTION_9: &str = include_str!("../../migrations/frozen/execd_execution_9.sql");
+
+// ── Generation 29, staged (FIX-1025 B7) ─────────────────────────────────────
+
+/// The runtime tables generation 29 no longer keeps (정민님 2026-10-25 "사후에 필요 없는
+/// 것들 굳이 저장해둘 필요 없잖아", `plan/FIX-1025.md` B7): the runner journal and the
+/// truth checkpoint over it, the decision tape, the No-Trade ledger, the counterfactual arms,
+/// the candidate tags, scenario history and lists, the display valuation, the soak series and
+/// the trial evidence. The kept table `candidate_record` loses the trigger that appended to the
+/// scenario history and `position_state` its no-delete rule (B10 prunes closed rows); every
+/// other trigger goes with its table. Children before parents, though the migration runs with
+/// foreign keys off. `execution_truth` — the gate's per-pair broker verdict — is kept.
+pub const RUNTIME_DROP_28_TO_29: &str = "\
+DROP TRIGGER IF EXISTS candidate_record_scenario_history_is_appended;
+DROP TRIGGER IF EXISTS position_state_no_delete;
+DROP TABLE IF EXISTS truth_checkpoint_lane;
+DROP TABLE IF EXISTS truth_checkpoint_header;
+DROP TABLE IF EXISTS runner_journal;
+DROP TABLE IF EXISTS decision_tape_seal;
+DROP TABLE IF EXISTS decision_tape_link;
+DROP TABLE IF EXISTS decision_run;
+DROP TABLE IF EXISTS no_trade_outcome;
+DROP TABLE IF EXISTS no_trade_reason;
+DROP TABLE IF EXISTS no_trade_record;
+DROP TABLE IF EXISTS counterfactual_arm;
+DROP TABLE IF EXISTS candidate_tag;
+DROP TABLE IF EXISTS candidate_scenario_history;
+DROP TABLE IF EXISTS runner_candidate_list_events;
+DROP TABLE IF EXISTS runner_candidate_lists;
+DROP TABLE IF EXISTS runtime_valuation;
+DROP TABLE IF EXISTS runtime_mark;
+DROP TABLE IF EXISTS soak_samples;
+DROP TABLE IF EXISTS research_attempt;
+DROP TABLE IF EXISTS repro_capsules;
+DROP TABLE IF EXISTS trial_lake_pin;
+DROP TABLE IF EXISTS trial_registry;
+";
+
+/// `runtime.sqlite` generation 28 → 29, **staged**: not in [`RUNTIME_MIGRATIONS`] while the
+/// release opens generation 28 ([`super::RUNTIME_SCHEMA_VERSION`]). The retired tables go
+/// ([`RUNTIME_DROP_28_TO_29`]) and the day's records arrive, empty
+/// ([`super::DAY_RECORDS_DDL`]: no record is invented for a session before the generation).
+/// Every kept row stays as it is. A generation-28 build refuses the file afterwards, so a
+/// binary rollback across it needs the pre-migration copy of `runtime.sqlite`.
+pub const RUNTIME_28_TO_29: Migration = Migration {
+    from: 28,
+    to: 29,
+    steps: &[RUNTIME_DROP_28_TO_29, super::DAY_RECORDS_DDL],
+};
+
+/// The execution table generation 10 no longer keeps: the three-arm shadow results
+/// (`plan/FIX-1025.md` B7). Its triggers go with it; `execution_reconcile` stays, read-only.
+pub const EXECUTION_DROP_9_TO_10: &str = "DROP TABLE IF EXISTS execution_shadow_results;\n";
+
+/// `execution.sqlite` generation 9 → 10, **staged** as [`RUNTIME_28_TO_29`] is.
+pub const EXECUTION_9_TO_10: Migration = Migration {
+    from: 9,
+    to: 10,
+    steps: &[EXECUTION_DROP_9_TO_10],
+};
+
 /// `runtime.sqlite` generation 1 → 22.
 ///
 /// Generation 2 is skipped because no generation-2 file can exist: it added the
@@ -1001,7 +1112,7 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
     Migration {
         from: 5,
         to: 6,
-        steps: &[super::OBSERVABILITY_DDL],
+        steps: &[OBSERVABILITY_9],
     },
     Migration {
         from: 6,
@@ -1019,7 +1130,7 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
     Migration {
         from: 7,
         to: 8,
-        steps: &[super::RESEARCH_DDL],
+        steps: &[RESEARCH_9],
     },
     // Additive in the same way: the lifecycle tables have no generation-8
     // predecessor, and they start empty — no candidate, tape or position is
@@ -1037,7 +1148,7 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
     Migration {
         from: 9,
         to: 10,
-        steps: &[super::VALUATION_DDL, RUNTIME_HEARTBEAT_PHASE_9_TO_10],
+        steps: &[VALUATION_10, RUNTIME_HEARTBEAT_PHASE_9_TO_10],
     },
     Migration {
         from: 10,
@@ -1047,7 +1158,7 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
     Migration {
         from: 11,
         to: 12,
-        steps: &[super::TRUTH_CHECKPOINT_DDL],
+        steps: &[TRUTH_CHECKPOINT_12],
     },
     // An index only; the expired receipts are pruned by their owner after the
     // open, in short chunks, never by the migration's one transaction.
@@ -1062,7 +1173,7 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
     Migration {
         from: 13,
         to: 14,
-        steps: &[super::COUNTERFACTUAL_DDL],
+        steps: &[COUNTERFACTUAL_14],
     },
     // Additive: the candidate tag ledger starts empty — no tag is invented
     // for a candidate discovered before the generation existed; the runner's
@@ -1071,7 +1182,7 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
     Migration {
         from: 14,
         to: 15,
-        steps: &[super::CANDIDATE_TAG_DDL],
+        steps: &[CANDIDATE_TAGS_15],
     },
     // The heartbeat's mode vocabulary widens by `PAPER`: a table rebuild, every
     // row carried unchanged.
@@ -1095,7 +1206,7 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
     Migration {
         from: 17,
         to: 18,
-        steps: &[super::RESEARCH_ATTEMPT_DDL],
+        steps: &[RESEARCH_ATTEMPT_18],
     },
     // Additive: the management holds start empty — no hold is invented for
     // the time before the generation; the runner records the next one.
@@ -1128,7 +1239,7 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
         steps: &[
             RUNTIME_CANDIDATE_LOT_CLOSED_21_TO_22,
             LIFECYCLE_22,
-            super::CANDIDATE_TAG_DDL,
+            CANDIDATE_TAGS_15,
             super::CANDIDATE_SUPERSESSION_DDL,
         ],
     },
@@ -1155,7 +1266,7 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
         to: 25,
         steps: &[
             RUNTIME_CANDIDATE_SCENARIO_RULE_24_TO_25,
-            super::CANDIDATE_SCENARIO_HISTORY_DDL,
+            CANDIDATE_SCENARIO_HISTORY_25,
         ],
     },
     // The handoff resolutions admit a person's issued and refused orders (§9-3): the table
@@ -1189,7 +1300,7 @@ pub const RUNTIME_MIGRATIONS: &[Migration] = &[
     Migration {
         from: 27,
         to: 28,
-        steps: &[super::RUNNER_CANDIDATE_LISTS_DDL],
+        steps: &[RUNNER_CANDIDATE_LISTS_28],
     },
 ];
 
@@ -1245,7 +1356,7 @@ pub const EXECUTION_MIGRATIONS: &[Migration] = &[
     Migration {
         from: 8,
         to: 9,
-        steps: &[EXECUTION_LIVE_8_TO_9, super::EXECD_EXECUTION_DDL],
+        steps: &[EXECUTION_LIVE_8_TO_9, EXECD_EXECUTION_9],
     },
 ];
 

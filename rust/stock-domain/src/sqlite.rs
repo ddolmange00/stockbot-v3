@@ -298,6 +298,35 @@ pub const RUNTIME_DDL: &str = concat!(
     include_str!("../migrations/judge_view.sql"),
     include_str!("../migrations/runner_candidate_lists.sql"),
 );
+
+/// DDL for `runtime.sqlite` generation 29, **staged** (`plan/FIX-1025.md` B7): [`RUNTIME_DDL`]
+/// without the retired tables (`migrate::RUNTIME_DROP_28_TO_29`) and with the day's records
+/// ([`DAY_RECORDS_DDL`]). The files that keep some of their objects are staged under
+/// `migrations/next/` — each a cut of its live file at statement boundaries, every kept
+/// statement byte-identical — and replace their live files when generation 29 is the one the
+/// release opens; until then nothing opens a file with this DDL.
+pub const RUNTIME_DDL_29: &str = concat!(
+    include_str!("../migrations/runtime.sql"),
+    include_str!("../migrations/registry.sql"),
+    include_str!("../migrations/ipc_runtime.sql"),
+    include_str!("../migrations/execution_chain.sql"),
+    include_str!("../migrations/runtime_execution.sql"),
+    include_str!("../migrations/runtime_control.sql"),
+    include_str!("../migrations/next/observability.sql"),
+    include_str!("../migrations/next/lifecycle.sql"),
+    include_str!("../migrations/ipc_retention.sql"),
+    include_str!("../migrations/receipt_retention.sql"),
+    include_str!("../migrations/runner_facts.sql"),
+    include_str!("../migrations/candidate_supersession.sql"),
+    include_str!("../migrations/manage_hold_record.sql"),
+    include_str!("../migrations/runtime_nav_point.sql"),
+    include_str!("../migrations/runtime_lot_actions.sql"),
+    include_str!("../migrations/runner_structure_confluence.sql"),
+    include_str!("../migrations/kill_scopes.sql"),
+    include_str!("../migrations/next/candidate_scenario_rule.sql"),
+    include_str!("../migrations/judge_view.sql"),
+    include_str!("../migrations/day_records.sql"),
+);
 /// Schema generation of [`RUNTIME_DDL`]; bump it with any incompatible change.
 ///
 /// Generation 2 added the registry tables. It was never released: it existed in
@@ -452,6 +481,17 @@ pub const EXECUTION_DDL: &str = concat!(
     include_str!("../migrations/ipc.sql"),
     include_str!("../migrations/execution_chain.sql"),
     include_str!("../migrations/execd_execution.sql"),
+    include_str!("../migrations/ipc_retention.sql"),
+    include_str!("../migrations/receipt_retention.sql"),
+);
+
+/// DDL for `execution.sqlite` generation 10, **staged** as [`RUNTIME_DDL_29`] is: without
+/// `execution_shadow_results` (`migrate::EXECUTION_DROP_9_TO_10`).
+pub const EXECUTION_DDL_10: &str = concat!(
+    include_str!("../migrations/execution.sql"),
+    include_str!("../migrations/ipc.sql"),
+    include_str!("../migrations/execution_chain.sql"),
+    include_str!("../migrations/next/execd_execution.sql"),
     include_str!("../migrations/ipc_retention.sql"),
     include_str!("../migrations/receipt_retention.sql"),
 );
