@@ -169,10 +169,11 @@ impl DurableExecution {
             // (`HostService::capital_view` empties this set while they are not fresh; the runner
             // refuses the account's new risk `BROKER_READ_STALE`). The set is every instrument
             // the account may be asked about — a candidate not closed, an open lot, a working
-            // order, a pair with a broker row — so no instrument is refused for lacking a row.
+            // order — so no instrument is refused for lacking a broker row (execd's answers stay
+            // execd's since FIX-1025 A11: they name no instrument here).
             let mut fresh_instruments: BTreeSet<String> = occupied_instruments.clone();
             let mut stmt = conn.prepare(
-                "SELECT DISTINCT instrument_id FROM candidate_record WHERE state <> 'CLOSED'                  UNION SELECT instrument_id FROM open_orders WHERE account_id=?1                  AND state NOT IN ('FILLED','CANCELLED','REJECTED')                  UNION SELECT instrument_id FROM execution_truth WHERE account_id=?1",
+                "SELECT DISTINCT instrument_id FROM candidate_record WHERE state <> 'CLOSED'                  UNION SELECT instrument_id FROM open_orders WHERE account_id=?1                  AND state NOT IN ('FILLED','CANCELLED','REJECTED')",
             )?;
             for instrument in stmt.query_map([id], |r| r.get::<_, String>(0))? {
                 fresh_instruments.insert(instrument?);

@@ -1423,7 +1423,8 @@ fn a_sealed_orders_absence_is_matched_only_under_an_open_order_listing() {
         "the absence is recorded as an expected, resolved match"
     );
     // Both ledgers must agree on the aggregate truth (GPT-0055): execd's
-    // account-level verdict and the runtime's stored truth are one answer.
+    // account-level verdict and its stored truth are one answer (the runtime holds
+    // none since FIX-1025 A11).
     assert_eq!(
         world.count(
             K::Execd,
@@ -1434,7 +1435,7 @@ fn a_sealed_orders_absence_is_matched_only_under_an_open_order_listing() {
     );
     assert_eq!(
         world.count(
-            K::Runtime,
+            K::Execd,
             "SELECT count(*) FROM execution_truth WHERE state='MATCHED'"
         ),
         1
@@ -1462,11 +1463,11 @@ fn a_sealed_orders_absence_is_matched_only_under_an_open_order_listing() {
     world.reconcile_scoped(ACCOUNT_KR, held, vec![], ObservationScope::AllOrders);
     assert_eq!(
         world.count(
-            K::Runtime,
+            K::Execd,
             "SELECT count(*) FROM execution_truth WHERE state='MATCHED'"
         ),
         0,
-        "a complete listing that forgets a sealed order diverges in the runtime too"
+        "a complete listing that forgets a sealed order diverges"
     );
 
     // A partial listing, even one that restates every order, proves nothing.
@@ -1475,7 +1476,7 @@ fn a_sealed_orders_absence_is_matched_only_under_an_open_order_listing() {
     world.reconcile_scoped(ACCOUNT_KR, held, orders, ObservationScope::Partial);
     assert_eq!(
         world.count(
-            K::Runtime,
+            K::Execd,
             "SELECT count(*) FROM execution_truth WHERE state='MATCHED'"
         ),
         0,

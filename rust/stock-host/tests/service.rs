@@ -1290,6 +1290,35 @@ fn execd_drain_is_held_by_handoff_but_not_by_a_divergence_or_a_restatement_nobod
         .unwrap();
     assert_eq!(
         execd.snapshot().unacked_frames,
+        0,
+        "a reconcile sends nothing (FIX-1025 A11)"
+    );
+    // The one restatement execd still sends: the account's broker cash.
+    let cash = Money::new(1_000_000, 0).unwrap();
+    assert!(
+        execd
+            .publish_broker_cash(
+                stock_host::execution::BrokerCashObservation {
+                    account_id: "KR-PAPER-1".into(),
+                    market: MarketId::Kr,
+                    venue: "KIS_PAPER".into(),
+                    orderable_cash: Some(cash),
+                    deposit: Some(cash),
+                    as_of_ns: Some(now(2).unix_ns),
+                    observed_at_ns: now(2).unix_ns,
+                    valid_until_ns: now(2).unix_ns + 1_000,
+                    source_tr: "VTTC8908R".into(),
+                    quality: stock_domain::quality::Quality::Healthy,
+                    reason: None,
+                    balance: None,
+                    reads: None,
+                },
+                now(2),
+            )
+            .unwrap()
+    );
+    assert_eq!(
+        execd.snapshot().unacked_frames,
         1,
         "the restatement is in flight"
     );

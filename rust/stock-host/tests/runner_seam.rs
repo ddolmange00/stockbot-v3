@@ -307,17 +307,17 @@ fn resting_buy(world: &mut World, intent: &str, lot: &str, adapter: &mut ScriptA
 // ── H1: the capital view ────────────────────────────────────────────────────
 
 /// FIX-1025 D2 (정민님 2026-10-25): no pair's broker row admits or refuses new risk. An
-/// instrument of the account (here: one with a broker row) is in the view's fresh set at every
-/// instant — a row stamped a minute ahead, or older than five minutes — and its stamp admits at
-/// that instant (`stock_features::truth_admits_new_risk`, the planner's truth column). Once
+/// instrument of the account (here: one with a working buy) is in the view's fresh set at every
+/// instant — a minute behind, or past five minutes — and its stamp admits at that instant (`stock_features::truth_admits_new_risk`, the planner's truth column). Once
 /// execd states the account's broker reads (`Wire::BrokerCash`), they decide for the whole
 /// account: fresh, every instrument; stale, none.
 #[test]
 fn the_accounts_broker_reads_and_no_rows_age_decide_the_fresh_set() {
     let mut world = World::new();
     world.initialize(&kr());
+    let plan = buy_plan(&mut world, "i-fresh", "lot-1", 10, 10);
+    submit_tick(&mut world, vec![plan]).unwrap();
     let observed = world.now();
-    world.reconcile(ACCOUNT_KR, 0, Vec::new());
     let key = instrument().as_str().to_string();
     let at = |unix_ns: i64| stock_host::service::Time {
         monotonic_ns: observed.monotonic_ns,
@@ -429,7 +429,10 @@ fn capital_view_matches_the_reserve_arithmetic_including_live_buys() {
     world.reconcile(ACCOUNT_KR, 0, Vec::new());
     let fresh = view(&mut world);
     let key = instrument().as_str().to_string();
-    assert!(fresh.fresh_instruments.contains(&key));
+    assert!(
+        !fresh.fresh_instruments.contains(&key),
+        "execd's answer names no instrument at the runtime (FIX-1025 A11)"
+    );
     assert!(fresh.occupied_instruments.is_empty());
 
     let plan = buy_plan(&mut world, "i-view", "lot-1", 10, 10);
@@ -444,6 +447,10 @@ fn capital_view_matches_the_reserve_arithmetic_including_live_buys() {
     assert_eq!(reserved.cash_available, money(OPENING - 10 * PRICE - FEE));
     assert!(reserved.registered_intents.contains("i-view"));
     assert!(reserved.occupied_instruments.contains(&key));
+    assert!(
+        reserved.fresh_instruments.contains(&key),
+        "a working buy names it"
+    );
     assert_eq!(reserved.account_revision, fresh.account_revision + 1);
     let row = world.account(ACCOUNT_KR);
     assert_eq!(
@@ -1609,7 +1616,9 @@ struct CancelEnd {
 /// acknowledges the second; `crash` kills execd right after the refusal is
 /// committed (`CrashPoint::AfterEvent`) and restarts it.
 fn refused_then_acknowledged(side: Side, crash: bool) -> CancelEnd {
-    let mut world = World::new();
+    // A lease that outlives the one-second step before the second attempt.
+    let lease = stock_domain::sqlite::LeasePolicy::new(10_000_000_000, 2_000_000_000, 5_000);
+    let mut world = World::with_lease(lease.unwrap());
     world.initialize(&kr());
     let mut adapter = ScriptAdapter::new(vec![Ok(vec![OrderEvent::Ack])]);
     let intent = if side == Side::Buy {
