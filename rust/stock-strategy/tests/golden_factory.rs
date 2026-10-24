@@ -1996,12 +1996,20 @@ fn v2_breakout_to_support_takes_the_weekly_stop_rule() {
     let off = v2_run(&V2_BREAKOUT, A2_T2, &inputs).expect("a support scenario");
     assert_eq!(off.playbook, Playbook::Pull);
     assert_eq!(off.x_source, XSource::Band { k: 2 });
-    assert_eq!(lines(&off), (px(46_400), Some(px(46_050)), Some(px(45_550))));
+    assert_eq!(
+        lines(&off),
+        (px(46_400), Some(px(46_050)), Some(px(45_550)))
+    );
     assert!(!off.weekly_atr_unknown);
 
     let unknown = v2_run(&V2_BREAKOUT_WEEKLY, A2_T2, &inputs).expect("a support scenario");
     assert_eq!(
-        unknown.scenario.facts.support.as_ref().map(|s| s.cause.as_str()),
+        unknown
+            .scenario
+            .facts
+            .support
+            .as_ref()
+            .map(|s| s.cause.as_str()),
         Some(SupportRevision::BREAKOUT_TO_SUPPORT)
     );
     assert_eq!(unknown.x_source, XSource::Band { k: 3 });
@@ -2020,7 +2028,10 @@ fn v2_breakout_to_support_takes_the_weekly_stop_rule() {
     inputs.atr_w1 = Some(atr(2_000.0));
     let next = v2_run(&V2_BREAKOUT_WEEKLY, A2_T2, &inputs).expect("sup3 within 3,000");
     assert_eq!(next.x_source, XSource::Band { k: 3 });
-    assert_eq!(lines(&next), (px(44_500), Some(px(43_750)), Some(px(43_250))));
+    assert_eq!(
+        lines(&next),
+        (px(44_500), Some(px(43_750)), Some(px(43_250)))
+    );
 
     inputs.atr_w1 = Some(atr(800.0));
     assert_eq!(

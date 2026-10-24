@@ -686,7 +686,7 @@ fn the_v2_legs_never_rest_under_x_and_a_leg_that_does_not_fit_folds_into_the_sta
     assert_eq!(one_folded.legs, [tranche(48_800, 16)]);
     assert_eq!(one_folded.leg_sources, [LegSource::Atr]);
     assert_eq!(one_folded.planned_risk, 99_200);
-    assert!(one_folded.legs.iter().all(|leg| leg.price >= px(48_500)));
+    assert!(one_folded.legs.iter().all(|leg| leg.price.raw() >= px(48_500).raw()));
     // X 49,200, H 48,700: leg1 held at 49,200 is 600 under the starter — folded, and leg2 with it.
     // The starter alone at weight 4 (the whole B'): D = 4 × 1,100 = 4,400, S = 199,200, cap × D /
     // S = 88,353 < 1R → B' = 88,353; q = floor(4 × 88,353 / 4,400) = 80; Σ = 88,000.
