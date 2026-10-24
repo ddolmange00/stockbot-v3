@@ -2,6 +2,8 @@
  * 주의 목록 — 주의 띠(§4.3)와 마스터 경보 램프(§4.2 T4)가 함께 쓰는 한 벌. 항목은 관측 사실만(이 순서):
  *  - 연결: 변경 스트림(/ws/v1)이 5초 넘게 끊김(§14 — 값이 멈춰 있을 수 있음) · 안전 조회(ui.safety.v1) 실패 + [다시 시도]
  *  - 표면 서버: health 조회 실패 · 임포터 정지(alive=false) · 임포터 상태 미상 — [다시 시도] = health 즉시 재조회
+ *  - 프로세스(FIX-1025 E1, `processCaution.ts`): 감독기 · 러너 · 집행기 · 시세 수집기 멈춤 · 응답 기록 멈춤 · 실패 기록 · 러너 맥박 멈춤
+ *    (`ui.runtime_health.v1` — 감독기가 적은 값 그대로), 그 모델을 받지 못함
  *  - ui.safety.v1: 경보 · 표면 스냅샷(LIVE 외 전부, §14) · 값을 모름(null — KILL·진입 정지·모드·env·주문 능력·대기 제어 요청)
  *    · 최상위 blank_reason(위 항목이 설명하지 못할 때 한 건) · 조치 요청
  * 심각도 어휘는 §14 에 닫혀 있지 않아 색으로 등급을 나누지 않고 원문을 적는다.
@@ -17,8 +19,10 @@ import { kstStamp } from '../format';
 import { now } from '../now.svelte';
 import { readJson, writeJson } from '../storage';
 import { registryFailure } from '../reasons.svelte';
+import type { RuntimeHealthEnvelope } from '../data/runtime';
+import { processItems } from './processCaution';
 
-export type CautionKind = 'connection' | 'stream' | 'server' | 'alert' | 'snapshot' | 'unknown' | 'request';
+export type CautionKind = 'connection' | 'stream' | 'server' | 'process' | 'alert' | 'snapshot' | 'unknown' | 'request';
 
 export interface CautionItem {
   key: string;
@@ -123,6 +127,25 @@ function serverItems(health: TopicState<HealthEnvelope>): CautionItem[] {
   ];
 }
 
+/** 러너 시스템 모델(`ui.runtime_health.v1`)의 프로세스 항목 — 못 받았으면 그렇다고 한 건, 아직 요청 전이면 없음. */
+function systemItems(system: TopicState<RuntimeHealthEnvelope> | null): CautionItem[] {
+  if (system === null) return [];
+  const error = currentError(system);
+  const items = system.env ? processItems(system.env.data) : [];
+  if (error) {
+    items.unshift({
+      key: `system:${error.kind}`,
+      kind: 'process',
+      title: system.env ? '프로세스 상태를 다시 받지 못함 — 아래는 마지막으로 받은 값' : '프로세스 상태를 받지 못함',
+      detail: describeError(error),
+      severity: null,
+      since: null,
+      retry: 'runtimeSystem',
+    });
+  }
+  return items;
+}
+
 /** 값을 모름(null) — 경로 불일치 등으로 백엔드가 null + 사유를 보냈을 때 "정상"으로 보이지 않게 한 건씩. */
 function unknownItems(data: SafetyData): CautionItem[] {
   const out: CautionItem[] = [];
@@ -153,6 +176,8 @@ function unknownItems(data: SafetyData): CautionItem[] {
  */
 export function onBand(item: CautionItem): boolean {
   if (item.kind === 'connection' || item.kind === 'stream') return true;
+  // 멈춘 프로세스(러너 · 집행기 · 시세 수집기)는 값이 멈춘 것과 같다 — 띠에.
+  if (item.kind === 'process') return item.severity === 'critical';
   if (item.kind === 'snapshot') return true;
   return item.kind === 'alert' && item.severity === 'critical';
 }
@@ -163,6 +188,7 @@ export function deriveCaution(
   ws: WsState,
   streamIsDown: boolean,
   registryFailed: string | null = null,
+  system: TopicState<RuntimeHealthEnvelope> | null = null,
 ): CautionView {
   const env = state.env;
   const items: CautionItem[] = [];
@@ -180,6 +206,7 @@ export function deriveCaution(
     });
   }
   items.push(...serverItems(health));
+  items.push(...systemItems(system));
   if (registryFailed !== null) {
     items.push({
       key: 'registry:failed',
@@ -267,7 +294,7 @@ class CautionState {
   acked = $state.raw<ReadonlySet<string>>(new Set(readJson('ack', isStringArray) ?? []));
   /** 스트림 끊김 판정(5초)은 1초 박자로만 바뀌는 불리언 — 목록 전체를 매초 다시 만들지 않는다. */
   private down = $derived(streamDown(desk.ws, now.ms));
-  view = $derived(deriveCaution(desk.safety, desk.health, desk.ws, this.down, registryFailure()));
+  view = $derived(deriveCaution(desk.safety, desk.health, desk.ws, this.down, registryFailure(), desk.runtimeSystem));
   unacked = $derived(this.view.items.filter((i) => !this.acked.has(i.key)));
   /** 띠에 올리는 항목(D5 가) — 없으면 띠를 그리지 않는다. */
   band = $derived(this.view.items.filter(onBand));

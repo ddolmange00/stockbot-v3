@@ -5,9 +5,9 @@
 
 ## 커서
 
-현재: **[2026-10-25 05:00 — `plan/FIX-1025.md` 작성(정민님 10-25 지시 + 조사 6건). 03:32 스택 정지(정민님 지시, 단계 c 의 stranded-drain 회복). 차트 축 정리 ab7ac2395. runtime.sqlite WAL 30.8 GB 비움(04:3x, 정민님 승인) · lake gc bars 일부 적용 → C: 여유 215 GB.]**
-가동: **[러너·execd·수집기 정지(10-25 03:32), 데스크만 가동. 모의 보유 KR 5 · US 10 — 보호 청산 없음. 일요일 20:00 KST 경 'STOCK Ops shadow start' 로 지금 설치본 재기동 예정(정민님 승인) — 그 전에 bars_rest 10-23 bucket=04 의 낡은 `_lock`(pid 41544, writer gc) 제거.]**
-다음: **[FIX-1025 1 물결 작업자 6 명(exec·store·grade·entry·desk·ops) + H0 조사 → 2 물결 → 속도 시험(후보 2,000·대기 200) → 안전 감사 → 닫힌 창 설치 1 회. 옛 설치본으로 도는 월요일은 체결통보 파서 고장 그대로라 신규 진입 대부분 거부될 수 있음(보호 청산이 재기동 목적).]**
+현재: **[2026-10-25 06:45 — FIX-1025 1 물결 4 명(entry·grade·store·ops) 합침, 맥 통합 검사 통과(전체 check + 7 crate 시험 실패 0). F6 WAL keeper 는 execd FlushDurable busy 차단 때문에 보류(32f689abe). WAL 근본 원인 실측·계획 반영(7e530cb53), journal_size_limit 64 MiB(db9155c05). exec·desk 1 물결 마무리 중, store 2 물결 시작]**
+가동: **[러너·execd·수집기 정지(10-25 03:32), 데스크만 가동. 모의 보유 KR 5 · US 10 — 보호 청산 없음. 정민님 10-25 06:40: 옛 설치본 재기동 대신 코드 다 끝내고 오늘 밤 새 릴리스 설치. 어떤 기동이든 그 전에 bars_rest 10-23 bucket=04 의 낡은 `_lock`(pid 41544) 제거]**
+다음: **[2 물결(exec: FlushDurable busy → B9 → A10+B4 manage 칸 · store: B8 → B2·B3·B4·B6 배선·B10·B7 적용·D8 · grade C4·C5·H1–H6·C6(c) 뒤 C6(d) · entry D1–D7 행 · desk E3–E16·E15 · F6 재합침) → 세대 29 이관 시간 실측(8.35 GB 사본, TRUNCATE+VACUUM 포함) → 속도 시험 5-3(저장 기준 포함) → 안전 감사 → G4 설치. 관문 미통과 시 월 06:00 KST 에 옛 설치본 shadow start(보유 lot 보호 청산용, 승인됨)]**
 결정 대기: **없음(10-25 답: 재생 비교 퇴역 · AI 분석 종목당 $10/월 $200 · 로컬 LLM 시스템 안정 뒤 · AGENTS §2 증권사 값 = 정답 승인).**
 
 ## backlog 요약

@@ -325,6 +325,57 @@
         }
       }
     },
+    "jobs": {
+      "blank_reason": null,
+      "dirs": [
+        {
+          "blank_reason": null,
+          "state_dir": "<state>",
+          "status": "OK"
+        }
+      ],
+      "rows": [
+        {
+          "blank_reason": "작업 기록을 읽지 못함 — 글 형식이 깨짐",
+          "error": "EOF while parsing an object at line 1 column 31",
+          "exit_code": null,
+          "file": "STOCK Data broken.json",
+          "finished_at": null,
+          "label": null,
+          "started_at": null,
+          "state": null,
+          "state_dir": "<state>",
+          "status": "UNREADABLE",
+          "task": null
+        },
+        {
+          "blank_reason": null,
+          "exit_code": null,
+          "exit_code_blank_reason": "아직 끝난 기록 없음 — 시작 뒤 작업 래퍼가 끝을 쓰지 않음(실행 중이거나 도중에 죽음)",
+          "file": "STOCK Data desk_sections.json",
+          "finished_at": null,
+          "finished_at_blank_reason": "아직 끝난 기록 없음 — 시작 뒤 작업 래퍼가 끝을 쓰지 않음(실행 중이거나 도중에 죽음)",
+          "label": "데스크 구획 갱신",
+          "started_at": "2026-09-25T05:55:00.000000Z",
+          "state": "RUNNING",
+          "state_dir": "<state>",
+          "status": "OK",
+          "task": "STOCK Data desk_sections"
+        },
+        {
+          "blank_reason": null,
+          "exit_code": 0,
+          "file": "STOCK Data ingest_daily KR.json",
+          "finished_at": "2026-09-24T22:04:30.000000Z",
+          "label": "국장 일봉 적재",
+          "started_at": "2026-09-24T22:00:00.000000Z",
+          "state": "SUCCEEDED",
+          "state_dir": "<state>",
+          "status": "OK",
+          "task": "STOCK Data ingest_daily KR"
+        }
+      ]
+    },
     "junk_filter": {
       "markets": {
         "KR": null,
@@ -585,6 +636,12 @@
       "blank_reason": null,
       "name": "health_service",
       "path": "<state>/health/stock-stream.json",
+      "status": "OK"
+    },
+    {
+      "blank_reason": null,
+      "name": "job_runs",
+      "path": "<state>/health/jobs",
       "status": "OK"
     }
   ]

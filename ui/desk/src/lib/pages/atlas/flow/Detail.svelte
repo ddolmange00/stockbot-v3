@@ -13,7 +13,6 @@
   import { router } from '../../../router.svelte';
   import { overlays } from '../../../shell/overlay.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
-  import ContractGap from '../../../widgets/state/ContractGap.svelte';
   import Unsupported from '../../../widgets/state/Unsupported.svelte';
   import Term from '../../../widgets/Term.svelte';
   import { pctText } from '../graph';
@@ -202,8 +201,6 @@
             <p class="dim">서버 rel(자식 ÷ 부모, 첫날 100). 오르면 부모보다 강했다는 뜻이다 · 범위 {line.lo.toFixed(1)}~{line.hi.toFixed(1)}</p>
           </figure>
         {/if}
-      {:else if !axes.fund}
-        <ContractGap field="부모 대비 상대선(120세션)·사분면 체류 일수" reason={axes.rot ? (item ? (coordBlank(item, axes, 'x') ?? '회전 값 없음') : '고른 대상 없음') : '창 차이 보기 — 상대선·체류 일수는 상대 추세 회전 보기에서'} compact />
       {/if}
       {#if item && item.kind === 'SECTOR'}
         <!-- 섹터를 고르면 그 섹터의 펀드 · ETF 분기 포지셔닝(§26.5 — 축과 관계없이, 같은 응답). -->

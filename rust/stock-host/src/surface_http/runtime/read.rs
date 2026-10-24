@@ -125,6 +125,12 @@ pub struct DbFile {
 }
 
 impl DbFile {
+    /// A file this process did not read, with why (the command surface's folder the desk's tick
+    /// does not read).
+    pub fn unread(db: &'static str, path: PathBuf, expected: i64, reason: String) -> DbFile {
+        DbFile::failed(db, path, expected, SourceStatus::Missing, reason)
+    }
+
     fn failed(
         db: &'static str,
         path: PathBuf,
@@ -1356,62 +1362,6 @@ pub(crate) fn no_trade_rows(
     Ok(out)
 }
 
-/// No-trade records decided in `[from_ns, to_ns)` (request-time, P-05).
-pub fn no_trades_between(
-    conn: &Connection,
-    from_ns: i64,
-    to_ns: i64,
-    defects: &mut Vec<Defect>,
-) -> Sql<Vec<NoTrade>> {
-    no_trade_rows(
-        conn,
-        "WHERE r.decided_at_ns >= ?1 AND r.decided_at_ns < ?2",
-        &[&from_ns, &to_ns],
-        ROW_CAP * 5,
-        defects,
-    )
-}
-
-/// No-trade records of one candidate, newest first (request-time, P-02).
-pub fn no_trades_of(
-    conn: &Connection,
-    candidate_id: &str,
-    defects: &mut Vec<Defect>,
-) -> Sql<Vec<NoTrade>> {
-    no_trade_rows(
-        conn,
-        "WHERE r.candidate_id = ?1",
-        &[&candidate_id],
-        100,
-        defects,
-    )
-}
-
-/// Tape links naming `needle` in their id, newest first (request-time, P-02).
-pub fn tape_links_naming(conn: &Connection, needle: &str) -> Sql<Vec<Row>> {
-    let mut stmt = conn.prepare(
-        "SELECT run_id, link_id, parent_link_id, kind, engine_delivery_seq FROM decision_tape_link \
-         WHERE instr(link_id, ?1) > 0 ORDER BY engine_delivery_seq DESC, priority_class DESC, source_seq DESC, stable_id DESC LIMIT 100",
-    )?;
-    let rows = stmt.query_map([needle], |r| {
-        let mut row = Row::new();
-        row.insert("run_id".into(), Value::String(r.get(0)?));
-        row.insert("link_id".into(), Value::String(r.get(1)?));
-        row.insert(
-            "parent_link_id".into(),
-            r.get::<_, Option<String>>(2)?
-                .map_or(Value::Null, Value::String),
-        );
-        row.insert("kind".into(), Value::String(r.get(3)?));
-        row.insert(
-            "engine_delivery_seq".into(),
-            Value::from(r.get::<_, i64>(4)?),
-        );
-        Ok(row)
-    })?;
-    rows.collect()
-}
-
 /// Tape links whose id starts with `prefix`, every run — a range of the `(run_id, link_id)`
 /// primary key per run, never a table scan. [`tape_links_naming`]'s `instr()` read the whole
 /// table: on 2026-10-23 the plan's weakening read (`bot::read_detailed`) took 3–20 s a symbol,
@@ -1770,27 +1720,6 @@ impl<'c> TapeGraphs<'c> {
             .collect();
         Ok((rows, cut))
     }
-}
-
-/// `execution_accounts` `(account_id, market)` (request-time venue,
-/// `runtime::request_venue`).
-pub fn account_markets(conn: &Connection) -> Sql<Vec<(String, String)>> {
-    let mut stmt = conn
-        .prepare("SELECT account_id, market FROM execution_accounts ORDER BY market, account_id")?;
-    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    rows.collect()
-}
-
-/// The `execution_mode` of one account's newest [`ROW_CAP`] orders
-/// (request-time venue, `runtime::request_venue`).
-pub fn order_modes_of(conn: &Connection, account_id: &str) -> Sql<BTreeSet<String>> {
-    let cap = i64::try_from(ROW_CAP).unwrap_or(i64::MAX);
-    let mut stmt = conn.prepare(
-        "SELECT DISTINCT execution_mode FROM (SELECT execution_mode FROM orders WHERE account_id = ?1 \
-         ORDER BY updated_at_ns DESC, order_id LIMIT ?2)",
-    )?;
-    let rows = stmt.query_map(params![account_id, cap], |r| r.get::<_, String>(0))?;
-    rows.collect()
 }
 
 /// `execution_lot_events` of one account and instrument, causal order (request-time, P-03).

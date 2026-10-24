@@ -1,8 +1,8 @@
 //! The runner read models, kept between requests and recomputed only when the runner's stores
 //! moved (FIX-1021 B1: "거의 모든 페이지가 응답이 없다", 2026-10-21).
 //!
-//! Every request-time runner read (`ui.runtime_portfolio.v1`, `ui.runtime_review.v1`,
-//! `ui.alert_feed.v1`, `ui.lists.v1`, the paper pages, …) was computed afresh on every poll over a
+//! Every request-time runner read (`ui.runtime_portfolio.v1`, `ui.alert_feed.v1`,
+//! `ui.lists.v1`, the paper pages, …) was computed afresh on every poll over a
 //! 5 GB runtime database: on 2026-10-21 the portfolio took a median 40 s (350 slow calls), the
 //! alert feed 42 s (274), the review 75 s (up to 66 min), and the three held all 24 `reads`
 //! permits, so every other page answered `DESK_BUSY`. Each poll started one more computation
@@ -17,10 +17,11 @@
 //!   kept answer at once (stale while it revalidates, [`Served::Stale`] with its age) and *one*
 //!   recomputation in the background; a request meanwhile gets the kept answer too. A key never
 //!   has two computations.
-//! - **Not replaced for `max_age`** (the key went unasked, or its recomputations failed or are
-//!   slow) — the request starts the recomputation and waits for it up to `wait`; past that it
-//!   gets the kept answer marked [`Served::Stale`] with its age and `waited`. On 2026-10-22 a
-//!   request got a 19-minute-old portfolio with nothing saying so.
+//! - **Older than `max_age`** (the key went unasked, or its recomputations failed or are slow)
+//!   — the kept answer at once, marked [`Served::Stale`] with its age, and the recomputation in
+//!   the background (FIX-1025 E20: a request never waits on a kept answer — the 6 s wait was
+//!   the desk's response floor). On 2026-10-22 a request got a 19-minute-old portfolio with
+//!   nothing saying so; the stale mark says so now.
 //! - **The owner's own ledgers moved** (`Version::owner`: the mute and interest ledgers) — the
 //!   request waits for the recomputation: an owner's write is never answered by the read from
 //!   before it.
@@ -74,12 +75,9 @@ pub struct Freshness {
     /// Younger than this, an answer stands whatever moved in the runner's stores (one
     /// recomputation per key at most this often while the runner writes every tick).
     pub min_age: Duration,
-    /// Older than this, an answer is recomputed even when no marker moved; not replaced for this
-    /// long, the request waits for its recomputation (up to `wait`).
+    /// Older than this, an answer is recomputed even when no marker moved (in the background:
+    /// the request gets the kept answer, marked stale).
     pub max_age: Duration,
-    /// How long a request waits for the recomputation of an answer not replaced for `max_age`
-    /// before it is served the kept one, marked stale.
-    pub wait: Duration,
 }
 
 /// Why a kept answer was served though it is not current.
@@ -87,8 +85,6 @@ pub struct Freshness {
 pub struct Staleness {
     /// Since its computation started (the time its rows are as of).
     pub age: Duration,
-    /// The request waited `Freshness::wait` for the recomputation, which did not land in time.
-    pub waited: bool,
     /// What the last recomputation since the kept answer gave instead of an answer (a busy
     /// pool, a panic, a refused read), if one failed.
     pub failure: Option<String>,
@@ -113,8 +109,6 @@ struct Kept<V> {
     version: Version,
     /// When its computation started.
     at: Instant,
-    /// When it was kept.
-    landed: Instant,
 }
 
 struct Flight<V> {
@@ -154,8 +148,6 @@ impl<K, V> std::fmt::Debug for ReadCache<K, V> {
 enum Step<V> {
     Answer(Arc<V>, Served),
     Wait(watch::Receiver<Landed<V>>, bool),
-    /// Wait for the recomputation up to `Freshness::wait`, else serve the kept answer stale.
-    Bounded(watch::Receiver<Landed<V>>, Arc<V>, Staleness),
 }
 
 /// Why `refused` would not keep `value`: an answer that is no answer (a busy database).
@@ -206,25 +198,6 @@ where
             let (mut answer, own) = match step {
                 Step::Answer(value, served) => return (Ok(value), served),
                 Step::Wait(answer, own) => (answer, own),
-                Step::Bounded(mut answer, kept, mut staleness) => {
-                    let landed =
-                        tokio::time::timeout(freshness.wait, answer.wait_for(Option::is_some))
-                            .await;
-                    match landed {
-                        Ok(Ok(seen)) => match seen.clone() {
-                            Some(Ok(value)) => match refused(&value) {
-                                None => return (Ok(value), Served::Computed),
-                                Some(why) => staleness.failure = Some(why),
-                            },
-                            Some(Err(denied)) => staleness.failure = Some(denied.reason()),
-                            None => {}
-                        },
-                        // The flight's task went without an answer.
-                        Ok(Err(_)) => {}
-                        Err(_) => staleness.waited = true,
-                    }
-                    return (Ok(kept), Served::Stale(staleness));
-                }
             };
             let landed = match answer.wait_for(Option::is_some).await {
                 Ok(seen) => seen.clone(),
@@ -288,7 +261,6 @@ where
             if current {
                 return Step::Answer(value, Served::Fresh);
             }
-            let unreplaced = kept.landed.elapsed() >= freshness.max_age;
             if slot.flight.is_none()
                 && let Some(work) = work.take()
             {
@@ -297,12 +269,8 @@ where
             }
             let staleness = Staleness {
                 age,
-                waited: false,
                 failure: slot.failure.clone(),
             };
-            if unreplaced && let Some(flight) = &slot.flight {
-                return Step::Bounded(flight.answer.clone(), value, staleness);
-            }
             return Step::Answer(value, Served::Stale(staleness));
         }
         if let Some(flight) = &slot.flight {
@@ -352,7 +320,6 @@ where
                         value: Arc::clone(value),
                         version,
                         at: started,
-                        landed: Instant::now(),
                     }),
                     Some(why) => landing.fail(why),
                 },
@@ -450,7 +417,6 @@ mod tests {
     const FRESH: Freshness = Freshness {
         min_age: Duration::ZERO,
         max_age: Duration::from_secs(600),
-        wait: Duration::from_secs(5),
     };
 
     fn version(runner: i64, owner: i64) -> Version {
@@ -556,7 +522,7 @@ mod tests {
         let (stale, served) = ask(2, Some(hold)).await;
         assert_eq!(*stale.ok().unwrap(), 1);
         assert!(
-            matches!(&served, Served::Stale(s) if !s.waited && s.failure.is_none()),
+            matches!(&served, Served::Stale(s) if s.failure.is_none()),
             "{served:?}"
         );
         for _ in 0..10 {
@@ -576,15 +542,15 @@ mod tests {
         assert_eq!(RUNS.load(Ordering::SeqCst), 2);
     }
 
-    /// An answer younger than `min_age` stands while the runner's markers move; one not replaced
-    /// for `max_age` is recomputed even when none moved, and the request waits for it.
+    /// An answer younger than `min_age` stands while the runner's markers move; one older than
+    /// `max_age` is recomputed even when none moved — in the background, the request served
+    /// the kept answer at once.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn min_and_max_age_bound_the_recomputations() {
         let cache: Arc<ReadCache<&'static str, u32>> = Arc::new(ReadCache::new(8));
         let calm = Freshness {
             min_age: Duration::from_secs(600),
             max_age: Duration::from_secs(900),
-            wait: Duration::from_secs(5),
         };
         let first = cache
             .get(pool(), "t", "k", calm, || version(1, 0), |_| None, || 1)
@@ -597,46 +563,46 @@ mod tests {
         let expired = Freshness {
             min_age: Duration::ZERO,
             max_age: Duration::ZERO,
-            wait: Duration::from_secs(5),
         };
         let old = cache
             .get(pool(), "t", "k", expired, || version(1, 0), |_| None, || 3)
             .await;
-        assert_eq!((*old.0.ok().unwrap(), old.1), (3, Served::Computed));
+        assert_eq!(*old.0.ok().unwrap(), 1);
+        assert!(matches!(old.1, Served::Stale(_)), "{:?}", old.1);
+        let mut landed = 0;
+        for _ in 0..200 {
+            if let Some(kept) = cache.peek(&"k") {
+                landed = *kept;
+                if landed == 3 {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(landed, 3);
     }
 
-    /// 2026-10-22: a request got a 19-minute-old portfolio. An answer not replaced for `max_age`
-    /// is not served at once: the request waits for its recomputation; one that does not land
-    /// within `wait` gets the kept answer marked stale, with its age.
+    /// FIX-1025 E20 (the desk's 6 s floor): an old answer is served at once — marked stale with
+    /// its age — while its slow recomputation runs in the background; it never waits.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_old_answer_waits_for_its_recomputation_up_to_the_bound() {
+    async fn an_old_answer_is_served_at_once_while_it_recomputes() {
         let cache: Arc<ReadCache<&'static str, u32>> = Arc::new(ReadCache::new(8));
         let short = Freshness {
             min_age: Duration::ZERO,
             max_age: Duration::from_millis(40),
-            wait: Duration::from_secs(5),
         };
         let first = cache
             .get(pool(), "t", "k", short, || version(1, 0), |_| None, || 1)
             .await;
         assert_eq!((*first.0.ok().unwrap(), first.1), (1, Served::Computed));
         tokio::time::sleep(Duration::from_millis(60)).await;
-        // the stores did not move, the answer is just old: the request gets the new one
-        let fresh = cache
-            .get(pool(), "t", "k", short, || version(1, 0), |_| None, || 2)
-            .await;
-        assert_eq!((*fresh.0.ok().unwrap(), fresh.1), (2, Served::Computed));
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        let bounded = Freshness {
-            wait: Duration::from_millis(50),
-            ..short
-        };
+        let started = Instant::now();
         let slow = cache
             .get(
                 pool(),
                 "t",
                 "k",
-                bounded,
+                short,
                 || version(1, 0),
                 |_| None,
                 || {
@@ -645,10 +611,10 @@ mod tests {
                 },
             )
             .await;
-        assert_eq!(*slow.0.ok().unwrap(), 2);
+        assert!(started.elapsed() < Duration::from_millis(200), "{:?}", started.elapsed());
+        assert_eq!(*slow.0.ok().unwrap(), 1);
         match slow.1 {
             Served::Stale(staleness) => {
-                assert!(staleness.waited);
                 assert!(staleness.age >= Duration::from_millis(60), "{staleness:?}");
                 assert_eq!(staleness.failure, None);
             }
@@ -670,7 +636,7 @@ mod tests {
     }
 
     /// A recomputation that gives nothing to keep leaves the kept answer, and every stale serve
-    /// says why until one lands; one waited for that fails says so at once.
+    /// says why until one lands.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_failed_recomputation_is_surfaced_not_hidden() {
         let cache: Arc<ReadCache<&'static str, i32>> = Arc::new(ReadCache::new(8));
@@ -708,27 +674,28 @@ mod tests {
             other => panic!("{other:?}"),
         }
         settle(Arc::clone(&cache)).await;
-        // an old answer whose awaited recomputation is refused: served stale with the reason
+        // an old answer whose recomputation is refused again: served stale with the reason
         let expired = Freshness {
             max_age: Duration::ZERO,
             ..FRESH
         };
-        let waited = cache
+        let again = cache
             .get(pool(), "t", "k", expired, || version(3, 0), refused, || -2)
             .await;
-        assert_eq!(*waited.0.ok().unwrap(), 1);
+        assert_eq!(*again.0.ok().unwrap(), 1);
         assert!(
-            matches!(&waited.1, Served::Stale(s)
-                if !s.waited && s.failure.as_deref() == Some("RUNTIME_READ_RETRY busy")),
+            matches!(&again.1, Served::Stale(s)
+                if s.failure.as_deref() == Some("RUNTIME_READ_RETRY busy")),
             "{:?}",
-            waited.1
+            again.1
         );
         settle(Arc::clone(&cache)).await;
         // a recomputation that lands clears it
-        let ok = cache
+        let _ = cache
             .get(pool(), "t", "k", expired, || version(3, 0), refused, || 7)
             .await;
-        assert_eq!((*ok.0.ok().unwrap(), ok.1), (7, Served::Computed));
+        settle(Arc::clone(&cache)).await;
+        assert_eq!(cache.peek(&"k").map(|v| *v), Some(7));
         assert!(
             cache
                 .slots

@@ -6,7 +6,6 @@
    * `investor_daily.stats`(정본 investor_flows, 사실 통계) 그대로 — 화면은 더하지 않는다. 값이 없는 날(null)은 빈칸, 0 으로 그리지 않는다.
    */
   import type { InvestorDaily } from '../../data/instrument';
-  import ContractGap from '../../widgets/state/ContractGap.svelte';
 
   /** `href` = 일별 표 자리(같은 절 안에 접혀 있으면 주지 않는다 — 2026-10-14 수급·시장 절). */
   let { daily, blank = null, href = null }: { daily: InvestorDaily | null; blank?: string | null; href?: string | null } = $props();
@@ -66,7 +65,7 @@
         </p>
       {/if}
     {/each}
-    {#if !stats}<ContractGap field="연속 일수 · 5·20세션 합 · 창 안 위치" reason={daily?.stats_blank_reason ?? '이 서버 응답에 수급 통계 없음'} compact />{:else}<p class="foot">위치 = 최근 {stats.window_sessions}세션 순매수 중 백분위{#if href} · <a {href}>일별 표 →</a>{/if}</p>{/if}
+    {#if stats}<p class="foot">위치 = 최근 {stats.window_sessions}세션 순매수 중 백분위{#if href} · <a {href}>일별 표 →</a>{/if}</p>{/if}
     {#if !stats && href}<p class="foot"><a {href}>일별 표 →</a></p>{/if}
   </div>
 {:else}

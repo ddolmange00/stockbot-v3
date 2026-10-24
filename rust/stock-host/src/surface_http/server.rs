@@ -26,7 +26,6 @@
 //! | `GET /api/v1/runtime/lane?market=&lane=[&offset=0][&limit=50]` | `ui.runtime_lane.v1`, read on request |
 //! | `GET /api/v1/runtime/candidate?id=` | `ui.runtime_candidate.v1`, read on request |
 //! | `GET /api/v1/runtime/position?id=` | `ui.runtime_position.v1`, read on request |
-//! | `GET /api/v1/runtime/no-trade?market=[&reason=][&date=][&offset=0][&limit=50]` | `ui.runtime_no_trade.v1`, read on request |
 //! | `GET /api/v1/discover?market=KR\|US` | `ui.discover.v1` (plan/UI.md §17 — scan export joined with the runner) |
 //! | `GET /api/v1/scenario?market=KR\|US&instrument=` | `ui.scenario_request.v1` (plan/UI.md §17.1 — the runner's S04 rule over the lake's completed daily bars, computed on request, read only; [`super::scenario`]) |
 //! | `GET /api/v1/instrument/outlook?market=&symbol=` · `POST /api/v1/instrument/outlook/summary` | `ui.instrument_outlook.v1` (plan/UI.md §19.2 — the runner's own rules over the same lake bars as one fact bundle; the POST queues one explanation row; [`super::outlook`]) |
@@ -34,10 +33,7 @@
 //! | `GET /api/v1/screener` | `ui.screener.v1` |
 //! | `GET /api/v1/setups?market=KR\|US[&setup=&timing=&archetype=&bucket=]` | `ui.setup_screen.v1` — the latest knowable `scan_setup` run as one row per fired pair, server facets, the runner's candidate on the pair, read on request ([`super::setup_screen`], STR-31 §6) |
 //! | `GET /api/v1/runtime/portfolio?market=KR\|US[&account=]` | `ui.runtime_portfolio.v1` (plan/UI.md §18), read on request; the market's Shadow account, or with `account=` that account (blank `422`, unknown `404`) |
-//! | `GET /api/v1/runtime/review?market=KR\|US[&account=]` | `ui.runtime_review.v1` (plan/UI.md §18), read on request (same `account=` rule) |
-//! | `GET /api/v1/runtime/measure?market=KR\|US[&account=]` | `ui.runtime_measure.v1` — the §16 goal measurements (weekly return against the 10–30 % band, the largest winners' share, R by week and axis, the locked recalibration cells, the capacity record; [`super::runtime::measure`]), read on request (same `account=` rule) |
 //! | `GET /api/v1/runtime/scenario-board?market=KR\|US[&rows=LOT\|CANDIDATE]` | `ui.scenario_board.v1` — every open scenario and open lot of the market's Shadow deployments in one read: E/X/H/target, mark and distance, entry state, wait label and expiry for a scenario; average, X, the stop in force, zone, ladder and (not held yet) the entry limit's distance for a lot; `rows=` keeps one kind (DESK-1018 C7, [`super::runtime::scenario_board`]) |
-//! | `GET /api/v1/runtime/setup-performance?market=KR\|US[&period=]` | `ui.setup_performance.v1` — search-formula selection power first (a contract gap until a measured artifact exists), then the fills ledger by account and entry path ([`super::runtime::setup_performance`], DESK-1018 C8) |
 //! | `GET /api/v1/runtime/portfolio-risk?market=KR\|US[&account=]` | `ui.portfolio_risk.v1` — the account's holdings as one book: sector exposure, portfolio beta and beta-adjusted exposure, pairwise correlation, and today's P&L per fill (the brokers' 일간 손익), read on request (same `account=` rule; [`super::runtime::portfolio_risk`], DESK-1018 C3) |
 //! | `GET /api/v1/runtime/alert-feed?market=KR\|US` | `ui.alert_feed.v1` — the desk alert centre: the market's state transitions of the last seven days derived from the runner's stores and the lake's filing lists (protective sells, holding events, candidate moves, interest filings), ×N folded and in four tiers, read on request and polled by the desk shell — no `/ws/v1` topic ([`super::runtime::alert_feed`], DESK-1018 C4) |
 //! | `GET /api/v1/lists?market=KR\|US` | `ui.lists.v1` — the desk's three lists in one read: the owner's interest list (the desk ledger, its state), the runner's watch and today's candidate lists (`runner_candidate_lists` generation 28: scores and the registry's reasons, the scenario's E / X / H, the distance to entry and stop, the expiry), today's moves between them, and per symbol the alert centre's latest alert, the KRX designation, the quote, the newest filing and the next earnings date, read on request ([`super::runtime::lists`], DESK-1018 C9) |
@@ -47,8 +43,6 @@
 //! | `GET /api/v1/runtime/paper-accounts` | `ui.runtime_paper_accounts.v1` — every paper account the runner's `paper_account_status.json` states or the deployment declares (`OPEN`/`EXCLUDED` and why, the opening record, whether the runtime now beating wrote the file), or "모의 계좌 미선언", read on request |
 //! | `GET /api/v1/runtime/holding-events?market=KR\|US` | `ui.runtime_holding_events.v1` — the runner's holdings joined with the collected event caches (STR-9), read on request ([`super::runtime::holding_events`]) |
 //! | `GET /api/v1/runtime/gates?market=KR\|US` | `ui.runtime_gates.v1` — the runner's gate preview now: per waiting candidate, the refusing gate and the planner's condition, the sized request before arbitration, or why not previewed (desk <-> runner parity 5), read on request ([`super::runtime::gates`]) |
-//! | `GET /api/v1/runtime/observations?market=KR\|US[&days=N]` | `ui.runtime_observations.v1` — the runner's tick-only observations (`runner_observations.v1`: universe exclusions, add blocks, escalations, focus, skipped drafts, paper notes, floors), read on request ([`super::runtime::observations`]) |
-//! | `GET /api/v1/runtime/review/attribution?market=KR\|US\|ALL&period=TODAY\|WEEK\|MONTH\|ALL` | `ui.runtime_review_attribution.v1` (plan/UI.md §18.1), read on request |
 //! | `GET /api/v1/instrument/flow-intraday?market=&symbol=` | `ui.instrument_flow_intraday.v1` — one instrument's intraday flow: KR foreign-broker and program net and the provisional estimate (`investor_intraday.v1`), 체결강도 and aggressor volume per minute (`trade_flow.v1`), the socket's large prints (`trade_prints_large.v1`), the ten-level depth change (`quotes.v3`); US the same where the market has the source (investor types not supported, FINRA short volume stopped); read on request, no `/ws/v1` topic — the desk polls it ([`super::analysis::flow_intraday`], DESK-1018 C6) |
 //! | `GET /api/v1/instrument?market=&symbol=[&section=]` · `/api/v1/instrument/chart?market=&symbol=[&tf=D1][&limit=]` · `/api/v1/instrument/quick?market=&symbol=` · `/api/v1/instrument/order-preview?market=&symbol=&account=&side=[&price=&qty=]` · `/api/v1/runtime/instrument?market=&symbol=` · `/api/v1/runtime/sell-slots?market=[&symbol=]` · N-PORT `/api/v1/instrument/fund-holders` · `/api/v1/instrument/fund` · `/api/v1/instrument/fund-overlap` · `/api/v1/atlas/fund-positioning` | plan/UI.md §19 종목분석, read on request ([`super::analysis`], [`super::analysis::nport`]) |
 //! | `GET /api/v1/atlas/map?market=KR\|US` | `ui.market_map.v1` (plan/UI.md §21) |
@@ -176,17 +170,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/runtime/lane", get(runtime_lane))
         .route("/api/v1/runtime/candidate", get(runtime_candidate))
         .route("/api/v1/runtime/position", get(runtime_position))
-        .route("/api/v1/runtime/no-trade", get(runtime_no_trade))
         .route("/api/v1/discover", get(discover_model))
         .route("/api/v1/screener", get(screener_model))
         .route("/api/v1/setups", get(setup_screen_model))
         .route("/api/v1/runtime/portfolio", get(runtime_portfolio))
-        .route("/api/v1/runtime/review", get(runtime_review))
-        .route("/api/v1/runtime/measure", get(runtime_measure))
-        .route(
-            "/api/v1/runtime/setup-performance",
-            get(runtime_setup_performance),
-        )
         .route(
             "/api/v1/runtime/portfolio-risk",
             get(runtime_portfolio_risk),
@@ -208,12 +195,7 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/runtime/holding-events",
             get(runtime_holding_events),
         )
-        .route("/api/v1/runtime/observations", get(runtime_observations))
         .route("/api/v1/runtime/gates", get(runtime_gates))
-        .route(
-            "/api/v1/runtime/review/attribution",
-            get(runtime_review_attribution),
-        )
         .route("/api/v1/account", get(account_model))
         .route("/api/v1/system/data", get(system_data))
         .route("/api/v1/system/logs", get(system_logs))
@@ -1194,9 +1176,7 @@ where
                     freshness,
                     move || runtime_version(&probe),
                     |answer| match answer {
-                        Err(Refused::Unavailable(message)) => {
-                            Some(format!("RUNTIME_READ_RETRY — {message}"))
-                        }
+                        Err(Refused::Unavailable(message)) => Some(message.clone()),
                         _ => None,
                     },
                     build,
@@ -1211,11 +1191,10 @@ where
 }
 
 /// `X-Stock-Served` (`fresh|stale|computed|uncached`) and, for a stale answer, `X-Stock-Age-Ms`
-/// (since its computation started), `X-Stock-Stale-Waited: 1` (the request waited for its
-/// recomputation, which did not land in time) and `X-Stock-Recompute-Error` (why the last
-/// recomputation gave no answer, percent-encoded UTF-8) — a kept answer is never served as
-/// current without saying so (2026-10-22: a 19-minute-old portfolio). Headers, not a body
-/// field: the body is the snapshot its `ETag` hashes, shared by every request.
+/// (since its computation started) and `X-Stock-Recompute-Error` (why the last recomputation
+/// gave no answer, in Korean, percent-encoded UTF-8) — a kept answer is never served as current
+/// without saying so (2026-10-22: a 19-minute-old portfolio). Headers, not a body field: the
+/// body is the snapshot its `ETag` hashes, shared by every request.
 fn mark_served(headers: &mut HeaderMap, served: Option<&super::read_cache::Served>) {
     use super::read_cache::Served;
     let state = match served {
@@ -1229,9 +1208,6 @@ fn mark_served(headers: &mut HeaderMap, served: Option<&super::read_cache::Serve
         if let Ok(age) = HeaderValue::from_str(&staleness.age.as_millis().to_string()) {
             headers.insert(HEADER_AGE_MS, age);
         }
-        if staleness.waited {
-            headers.insert(HEADER_STALE_WAITED, HeaderValue::from_static("1"));
-        }
         if let Some(failure) = &staleness.failure
             && let Ok(value) = HeaderValue::from_str(&percent_encode(failure))
         {
@@ -1242,7 +1218,6 @@ fn mark_served(headers: &mut HeaderMap, served: Option<&super::read_cache::Serve
 
 const HEADER_SERVED: HeaderName = HeaderName::from_static("x-stock-served");
 const HEADER_AGE_MS: HeaderName = HeaderName::from_static("x-stock-age-ms");
-const HEADER_STALE_WAITED: HeaderName = HeaderName::from_static("x-stock-stale-waited");
 const HEADER_RECOMPUTE_ERROR: HeaderName = HeaderName::from_static("x-stock-recompute-error");
 
 /// `text` as `encodeURIComponent` writes it (a header value is visible ASCII; the desk decodes
@@ -1298,9 +1273,9 @@ fn runtime_response(
 }
 
 /// How long a runner read model is kept ([`super::read_cache`], FIX-1021 B1): an answer stands
-/// at least 5 s while the runner writes and at most 30 s whatever the markers say; one not
-/// replaced for 30 s is waited for up to 6 s (under the desk's 10 s GET deadline), then served
-/// marked stale. `None` for
+/// at least 5 s while the runner writes and at most 30 s whatever the markers say; an older one
+/// is served at once, marked stale, while it recomputes in the background (FIX-1025 E20 — no
+/// request waits on a kept answer). `None` for
 /// the live account reads — they read the live execd's own book, a store the change markers do
 /// not follow — which compute on every request as before.
 fn runtime_kept_for(schema: &str) -> Option<super::read_cache::Freshness> {
@@ -1309,7 +1284,6 @@ fn runtime_kept_for(schema: &str) -> Option<super::read_cache::Freshness> {
         _ => Some(super::read_cache::Freshness {
             min_age: std::time::Duration::from_secs(5),
             max_age: std::time::Duration::from_secs(30),
-            wait: std::time::Duration::from_secs(6),
         }),
     }
 }
@@ -1397,32 +1371,6 @@ async fn runtime_position(
     .await
 }
 
-async fn runtime_no_trade(
-    State(state): State<AppState>,
-    query: QueryPairs,
-    headers: HeaderMap,
-) -> Response {
-    runtime_read(
-        state,
-        query,
-        headers,
-        runtime::RUNTIME_NO_TRADE,
-        |config, names, pairs, now| {
-            runtime::no_trade(
-                config,
-                names,
-                last(pairs, "market"),
-                last(pairs, "reason"),
-                last(pairs, "date"),
-                last(pairs, "offset"),
-                last(pairs, "limit"),
-                now,
-            )
-        },
-    )
-    .await
-}
-
 async fn runtime_portfolio(
     State(state): State<AppState>,
     query: QueryPairs,
@@ -1432,38 +1380,14 @@ async fn runtime_portfolio(
         state,
         query,
         headers,
-        runtime::review::RUNTIME_PORTFOLIO,
+        runtime::portfolio::RUNTIME_PORTFOLIO,
         |config, names, pairs, now| {
-            runtime::review::portfolio_for(
+            runtime::portfolio::portfolio_for(
                 config,
                 names,
                 last(pairs, "market"),
                 last(pairs, "account"),
                 now,
-            )
-        },
-    )
-    .await
-}
-
-/// `ui.runtime_observations.v1` — the runner's tick-only observations
-/// (`runner_observations.v1`, [`runtime::observations`]).
-async fn runtime_observations(
-    State(state): State<AppState>,
-    query: QueryPairs,
-    headers: HeaderMap,
-) -> Response {
-    runtime_read_with(
-        state,
-        query,
-        headers,
-        runtime::observations::RUNTIME_OBSERVATIONS,
-        |store, pairs, _now| {
-            runtime::observations::observations(
-                store.runtime_config(),
-                &store.names(),
-                last(pairs, "market"),
-                last(pairs, "days"),
             )
         },
     )
@@ -1517,29 +1441,6 @@ async fn runtime_holding_events(
     .await
 }
 
-async fn runtime_review(
-    State(state): State<AppState>,
-    query: QueryPairs,
-    headers: HeaderMap,
-) -> Response {
-    runtime_read(
-        state,
-        query,
-        headers,
-        runtime::review::RUNTIME_REVIEW,
-        |config, names, pairs, now| {
-            runtime::review::review_for(
-                config,
-                names,
-                last(pairs, "market"),
-                last(pairs, "account"),
-                now,
-            )
-        },
-    )
-    .await
-}
-
 /// `ui.scenario_board.v1` ([`runtime::scenario_board`], DESK-1018 C7).
 async fn runtime_scenario_board(
     State(state): State<AppState>,
@@ -1557,30 +1458,6 @@ async fn runtime_scenario_board(
                 names,
                 last(pairs, "market"),
                 last(pairs, "rows"),
-                now,
-            )
-        },
-    )
-    .await
-}
-
-/// `ui.setup_performance.v1` ([`runtime::setup_performance`], DESK-1018 C8).
-async fn runtime_setup_performance(
-    State(state): State<AppState>,
-    query: QueryPairs,
-    headers: HeaderMap,
-) -> Response {
-    runtime_read(
-        state,
-        query,
-        headers,
-        runtime::setup_performance::SETUP_PERFORMANCE,
-        |config, names, pairs, now| {
-            runtime::setup_performance::setup_performance(
-                config,
-                names,
-                last(pairs, "market"),
-                last(pairs, "period"),
                 now,
             )
         },
@@ -1634,30 +1511,6 @@ async fn lists_model(
         headers,
         runtime::lists::LISTS_MODEL,
         |store, pairs, now| runtime::lists::read(store, last(pairs, "market"), now),
-    )
-    .await
-}
-
-async fn runtime_measure(
-    State(state): State<AppState>,
-    query: QueryPairs,
-    headers: HeaderMap,
-) -> Response {
-    runtime_read_with(
-        state,
-        query,
-        headers,
-        runtime::measure::RUNTIME_MEASURE,
-        |store, pairs, now| {
-            runtime::measure::measure_for(
-                store.runtime_config(),
-                &store.names(),
-                store.instrument().root(),
-                last(pairs, "market"),
-                last(pairs, "account"),
-                now,
-            )
-        },
     )
     .await
 }
@@ -1731,29 +1584,6 @@ async fn runtime_live_book(
                 &store.names(),
                 store.repo_root(),
                 last(pairs, "account"),
-                now,
-            )
-        },
-    )
-    .await
-}
-
-async fn runtime_review_attribution(
-    State(state): State<AppState>,
-    query: QueryPairs,
-    headers: HeaderMap,
-) -> Response {
-    runtime_read(
-        state,
-        query,
-        headers,
-        runtime::attribution::RUNTIME_REVIEW_ATTRIBUTION,
-        |config, names, pairs, now| {
-            runtime::attribution::attribution(
-                config,
-                names,
-                last(pairs, "market"),
-                last(pairs, "period"),
                 now,
             )
         },

@@ -51,7 +51,7 @@
       {/each}
     </dl>
   {:else if error}
-    <p class="err"><span use:tip={`${error.message} · 원 코드 ${error.code}`}>지금 계획 — {error.code === 'TIMEOUT' ? '응답 없음' : error.message}</span> <button type="button" class="retry" onclick={onretry}>다시</button></p>
+    <p class="err"><span use:tip={error.message}>지금 계획 — {error.code === 'TIMEOUT' ? '응답 없음' : error.message}</span> <button type="button" class="retry" onclick={onretry}>다시</button></p>
   {:else if pending}
     <SkLines lines={3} label="지금 계획" {since} />
   {/if}

@@ -30,7 +30,6 @@
   import { overlays } from '../../shell/overlay.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
-  import ContractGap from '../../widgets/state/ContractGap.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
   import Term from '../../widgets/Term.svelte';
   import { setupFocus } from '../analysis/setupFocus.svelte';
@@ -45,8 +44,6 @@
   import {
     CHIPS,
     CHIP_LABEL,
-    HELD_GAP,
-    LIST_ONLY_SETUP_GAP,
     allCountText,
     chipCounts,
     chipsFromParam,
@@ -159,7 +156,6 @@
   const shown = $derived<{ key: string; views: FlowRowView[] }[]>(
     groupBySymbol(filterByChips(merged, chips)).map((g) => ({ key: g.key, views: g.rows.map((r) => flowView(r, market, unread, now.minute)) })),
   );
-  const listOnly = $derived(merged.some((r) => r.screen === null));
   /** 오늘 목록에서 빠진 종목(서버 이동 사유) — 그 목록 칩을 볼 때만 회색 줄로. */
   const dropped = $derived.by(() => {
     if (active || !lists?.moves || (!chips.includes('ALL') && !chips.includes('WATCH') && !chips.includes('CANDIDATE'))) return [];
@@ -278,8 +274,6 @@
   {:else if !data || !settled}
     <SkLines lines={4} />
   {:else}
-    <ContractGap field={HELD_GAP.field} reason={HELD_GAP.reason} />
-    {#if listOnly}<ContractGap field={LIST_ONLY_SETUP_GAP.field} reason={LIST_ONLY_SETUP_GAP.reason} />{/if}
     {#if summary}<p class="summary">{summary}</p>{/if}
     {#if runnerLine}<p class="blank">{runnerLine}</p>{/if}
     {#if listsError && lists}<p class="blank">러너 목록 새로 받지 못함(지난 답) — {listsError}</p>{/if}

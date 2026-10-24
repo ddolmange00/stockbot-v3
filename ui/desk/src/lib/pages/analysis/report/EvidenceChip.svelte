@@ -56,7 +56,7 @@
         <span class="k">시각</span><span class="v tnum">{kstStamp(ev.available_at, now.ms)}</span>
         {#if meaning}<span class="k">등급</span><span class="v" class:unknown={!meaning.known}>{meaning.known ? `${meaning.code} · ${meaning.text}` : meaning.code}</span>{/if}
         {#if input}<span class="k">입력</span><span class="v" class:unknown={!input.known}>{input.text}</span>{/if}
-        {#if label?.category}<span class="k">분류</span><span class="v" class:unknown={!label.category.known}>{label.category.known ? label.category.text : `용어집에 아직 없는 분류 — 생산자 원문 ${label.category.code}`}</span>{/if}
+        {#if label?.category}<span class="k">분류</span><span class="v" class:unknown={!label.category.known}>{label.category.known ? label.category.text : '용어집에 아직 없는 분류'}</span>{/if}
         {#if ev.source_url}<a class="link" href={ev.source_url} target="_blank" rel="noopener noreferrer">원문 열기</a>{/if}
       </span>
     </span>

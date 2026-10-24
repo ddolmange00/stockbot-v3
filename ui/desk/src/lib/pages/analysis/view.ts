@@ -149,8 +149,8 @@ export function missingCapability(code: string): { label: string; detail: string
   const section = EVIDENCE_SECTION_LABEL[code];
   if (section) return { label: section, detail: null };
   const entry = reasonByCode(code, MISSING_CAPABILITY_OWNERS);
-  // 사전에 없는 코드는 본문에 날것으로 두지 않는다(G2-T3 L6) — 문장 + 원 코드는 툴팁.
-  return entry ? { label: entry.ko, detail: entry.detail } : { label: '사전에 없는 빠진 능력', detail: `생산자 원문 ${code}` };
+  // 사전에 없는 코드는 본문에도 툴팁에도 날것으로 두지 않는다(G2-T3 L6 · FIX-1025 E13).
+  return entry ? { label: entry.ko, detail: entry.detail } : { label: '사전에 없는 빠진 능력', detail: '설명이 아직 없는 값' };
 }
 
 /** 기사 정리 표지 하나를 읽은 것(형식이 아니면 null). */

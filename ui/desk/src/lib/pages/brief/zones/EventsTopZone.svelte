@@ -23,7 +23,6 @@
   import { calendarTitle, calendarValue, kstHm } from '../calendar';
   import EventLine from '../EventLine.svelte';
   import { DOT_LABEL, dotKind } from '../month';
-  import RowDefects from '../RowDefects.svelte';
   import TopicBody from '../TopicBody.svelte';
   import { byMarket, generatedLine, nextRelease, remaining, sourcesLine, todayRows, topRows, unknownMarketCount, unknownMarketNote } from '../view';
   import Zone from '../Zone.svelte';
@@ -60,11 +59,9 @@
   function open(row: CalendarRow) {
     overlays.open('modal', { type: 'event', source: 'calendar', id: row.id });
   }
-  import ContractGap from '../../../widgets/state/ContractGap.svelte';
 </script>
 
 <!-- TERDIEN 시안 BRIEF §1-7: 공시·뉴스 호재/악재/중립 한 줄과 항목별 표지 — 이벤트 계약(ui.event_radar.v1)에 판정 필드가 없다. -->
-<ContractGap field="공시·뉴스 호재·악재·중립 판정과 건수(한 줄 + 항목 표지)" reason="ui.event_radar.v1 행에 호재/악재/중립 판정 없음(direction_risk 는 구조 없는 원문) — 판정 필드 계약 필요" />
 
 <Zone id={ID} title={ZONES[ID].title} {meta} action={{ href: '/brief/events', label: '전체 이벤트 →' }}>
   <div class="stack">
@@ -121,7 +118,6 @@
             </ul>
           {/if}
           {#if unknown}<p class="none">{unknown}</p>{/if}
-          <RowDefects defects={env.data.row_defects} prefixes={['$.data.items']} />
         {/snippet}
       </TopicBody>
     </div>

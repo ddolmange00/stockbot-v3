@@ -93,7 +93,7 @@ impl Amt {
     }
 
     fn text(self) -> String {
-        super::review::decimal128(self.raw, self.scale)
+        super::portfolio::decimal128(self.raw, self.scale)
     }
 
     /// A decimal string as the runner writes one (`valuation::decimal`):

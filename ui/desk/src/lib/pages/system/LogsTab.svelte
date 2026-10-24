@@ -8,7 +8,6 @@
   import { ago, kstStamp } from '../../format';
   import { now } from '../../now.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
-  import ContractGap from '../../widgets/state/ContractGap.svelte';
   import Term from '../../widgets/Term.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
 
@@ -45,7 +44,6 @@
     {@const lines = all.filter((l) => (!errorsOnly || l.err) && (!query || l.text.toLowerCase().includes(query.toLowerCase())))}
     {@const errN = all.filter((l) => l.err).length}
     {@const warnN = all.filter((l) => l.warn && !l.err).length}
-    {#each d.gaps as g (g.field)}<ContractGap field={g.field === 'rust_logs' ? 'Rust 서비스 로그' : g.field} reason={g.reason} />{/each}
 
     <p class="sum">
       <span class="dot {current?.status !== 'OK' ? '' : errN ? 'warn' : 'ok'}" aria-hidden="true"></span>

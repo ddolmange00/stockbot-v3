@@ -143,7 +143,7 @@ describe('시장 거르기 — 행의 market 으로만', () => {
   it('as_of 근거 이름표 — 서버 어휘는 화면 말로, 모르는 값은 원문', () => {
     expect(basisLabel('EXPORT_CUTOFF')).toBe('export 시각 기준');
     expect(basisLabel('FILE_MTIME')).toBe('파일 수정 시각');
-    expect(basisLabel('NEW_BASIS')).toBe('NEW_BASIS');
+    expect(basisLabel('NEW_BASIS')).toBe('설명이 아직 없는 값');
     expect(basisLabel(null)).toBeNull();
   });
 });

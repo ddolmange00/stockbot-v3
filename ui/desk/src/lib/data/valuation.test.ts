@@ -1,12 +1,12 @@
 /**
  * 러너 표시 평가(runtime.sqlite 세대 10) — 가드와 표기.
- * 입력은 Rust 생산자 골든(surface_runtime.rs · surface_review.rs — 러너의 평가 생산 함수로 만든 행을 실제 쓰기 경로로 게시하고
+ * 입력은 Rust 생산자 골든(surface_runtime.rs — 러너의 평가 생산 함수로 만든 행을 실제 쓰기 경로로 게시하고
  * 읽기 전용 어댑터로 읽은 값)이다. 화면 쪽은 값을 만들지 않으므로, 여기서 보는 것은 서버 값이 그대로 건너오는지와 bp·R 표기뿐이다.
  */
 import { describe, expect, it } from 'vitest';
-import { fixtureRuntime, fixtureTopic } from '../fixtures/index';
+import { fixtureTopic } from '../fixtures/index';
 import { markCell } from '../pages/auto/view';
-import { parseRuntimeAccount, parseRuntimeAuto, parseRuntimeDetail, parseRuntimeHealth } from './runtime';
+import { parseRuntimeAccount, parseRuntimeAuto, parseRuntimeHealth } from './runtime';
 import { bpText, rText, ratioText } from './valuation';
 
 const auto = (id: 'runtimeAutoKr' | 'runtimeAutoUs') => parseRuntimeAuto(structuredClone(fixtureTopic('a', id))).data;
@@ -58,23 +58,6 @@ describe('생산자 골든의 러너 기준가·거리·평가 손익', () => {
     expect(h.execution_mode?.mode).toBe('SHADOW');
     expect(h.gaps.map((g) => g.field)).not.toContain('runtime_heartbeat');
     expect(h.gaps.map((g) => g.field)).not.toContain('execution_mode');
-  });
-
-  it('복기 — 닫힌 로트 집계: 표본 0 코호트는 값 대신 사유, 전체 코호트는 청산 수와 표본 라벨', () => {
-    const env = parseRuntimeDetail('review', structuredClone(fixtureRuntime('a', { kind: 'review', market: 'KR' })));
-    if (env.schema !== 'ui.runtime_review.v1') throw new Error(env.schema);
-    const perf = env.data.performance;
-    expect(perf).not.toBeNull();
-    const all = perf?.all;
-    expect(all?.closed).toBe(env.data.closed_trades_total_count);
-    expect(all?.evidence_label).toBe('HOLD');
-    for (const c of perf?.cohorts ?? []) {
-      if (c.closed === 0) {
-        expect(c.win_rate_bp).toBeNull();
-        expect(c.blank_reason).toBeTruthy();
-      }
-    }
-    expect(env.data.gaps.map((g) => g.field)).not.toContain('no_trade_outcome_labels');
   });
 });
 

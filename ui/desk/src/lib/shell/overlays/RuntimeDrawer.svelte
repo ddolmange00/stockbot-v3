@@ -1,11 +1,12 @@
 <script lang="ts">
   /**
-   * §16 러너 원천 드로어 네 가지 — P-02 후보·시나리오 · P-03 포지션 · P-04 파이프라인 레인 · P-05 미진입 사유.
-   * 요청 때 읽는 모델(`ui.runtime_candidate.v1` · `ui.runtime_position.v1` · `ui.runtime_lane.v1` · `ui.runtime_no_trade.v1`)을
+   * §16 러너 원천 드로어 세 가지 — P-02 후보·시나리오 · P-03 포지션 · P-04 파이프라인 레인.
+   * 요청 때 읽는 모델(`ui.runtime_candidate.v1` · `ui.runtime_position.v1` · `ui.runtime_lane.v1`)을
    * 한 번 받아 그린다. 값·판정을 만들지 않는다: 코드는 사전의 화면 말, 없는 값은 "—" + 서버 사유, 러너 문서 원문(관리 메모 ·
-   * 사다리 · 할당기)은 구조 렌더러로. 목록(레인 · 미진입)은 50건씩 [더 보기].
+   * 사다리 · 할당기)은 구조 렌더러로. 레인 목록은 50건씩 [더 보기].
    * P-02 후보 = 러너 자신의 기록(③ 2026-10-14): 시나리오 · 게이트 지금 · 등급·화면·검색식 13 · 발견 태그 · 자본 순위(CandidateRecord) ·
-   * 종목 투자자 수급(종목분석과 같은 읽기, CandidateFlow) · 상태 기록 · 미진입 · 결정 근거. 시장 후보 목록의 후보면 [비교에 담기](P-09).
+   * 종목 투자자 수급(종목분석과 같은 읽기, CandidateFlow) · 상태 기록. 시장 후보 목록의 후보면 [비교에 담기](P-09).
+   * 측정 전용이던 판단 경로 · 미진입 기록 · 결정 근거(결정 테이프)는 FIX-1025 E8 로 지웠다.
    */
   import { desk, requestRuntime } from '../../data/client.svelte';
   import { discoverState } from '../../pages/discover/state.svelte';
@@ -14,12 +15,9 @@
   import {
     RUNTIME_PAGE,
     type CandidateRow,
-    type NoTradeReason,
-    type NoTradeRow,
     type RuntimeCandidateData,
     type RuntimeLaneData,
     type RuntimeMarket,
-    type RuntimeNoTradeData,
     type RuntimePositionData,
   } from '../../data/runtime';
   import { headClause } from '../../blank';
@@ -33,22 +31,19 @@
   import { bandText, decimalText, distanceCell, markCell, raiseCell, scenarioCell, tpCell, untilText } from '../../pages/auto/view';
   import { reasonByCode } from '../../reasons.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
-  import Condition from '../../widgets/Condition.svelte';
   import Term from '../../widgets/Term.svelte';
   import Drawer from '../Drawer.svelte';
-  import DecisionEvidence from './DecisionEvidence.svelte';
   import CandidateFlow from './CandidateFlow.svelte';
   import CandidateRecord from './CandidateRecord.svelte';
   import ThesisView from '../../pages/auto/ThesisView.svelte';
   import GateNow from '../../pages/auto/GateNow.svelte';
-  import DecisionPath from '../../pages/auto/DecisionPath.svelte';
   import StopLadder from '../../pages/auto/StopLadder.svelte';
 
   import { managementLines } from '../../pages/analysis/management';
   import { overlays, type OverlayContent, type OverlayEntry } from '../overlay.svelte';
   import { tip } from '../tooltip.svelte';
 
-  type Content = Extract<OverlayContent, { type: 'runtimeCandidate' | 'runtimePosition' | 'runtimeLane' | 'runtimeNoTrade' }>;
+  type Content = Extract<OverlayContent, { type: 'runtimeCandidate' | 'runtimePosition' | 'runtimeLane' }>;
   let { entry, content }: { entry: OverlayEntry; content: Content } = $props();
 
   let loading = $state(true);
@@ -56,20 +51,9 @@
   let candidate = $state.raw<RuntimeCandidateData | null>(null);
   let position = $state.raw<RuntimePositionData | null>(null);
   let lane = $state.raw<RuntimeLaneData | null>(null);
-  let noTrade = $state.raw<RuntimeNoTradeData | null>(null);
   let laneRows = $state.raw<CandidateRow[]>([]);
-  let noTradeRows = $state.raw<NoTradeRow[]>([]);
-  let date = $state<string | null>(null);
 
-  const title = $derived(
-    content.type === 'runtimeCandidate'
-      ? '셋업'
-      : content.type === 'runtimePosition'
-        ? '포지션'
-        : content.type === 'runtimeLane'
-          ? `레인 · ${laneName(content.lane)}`
-          : `미진입 사유 · ${content.reason ? say('noTrade', content.reason, content.reason) : '전부'}`,
-  );
+  const title = $derived(content.type === 'runtimeCandidate' ? '셋업' : content.type === 'runtimePosition' ? '포지션' : `레인 · ${laneName(content.lane)}`);
 
   function laneName(key: string): string {
     const [state, detail] = key.split(':');
@@ -96,10 +80,6 @@
         lane = env.data;
         laneRows = append ? [...laneRows, ...env.data.rows] : env.data.rows;
         break;
-      case 'ui.runtime_no_trade.v1':
-        noTrade = env.data;
-        noTradeRows = append ? [...noTradeRows, ...env.data.rows] : env.data.rows;
-        break;
     }
   }
 
@@ -111,23 +91,13 @@
         ? ({ kind: 'candidate', id: c.id } as const)
         : c.type === 'runtimePosition'
           ? ({ kind: 'position', id: c.id } as const)
-          : c.type === 'runtimeLane'
-            ? ({ kind: 'lane', market: c.market, lane: c.lane, offset, limit: RUNTIME_PAGE } as const)
-            : ({ kind: 'noTrade', market: c.market, reason: c.reason as NoTradeReason | null, date, offset, limit: RUNTIME_PAGE } as const);
+          : ({ kind: 'lane', market: c.market, lane: c.lane, offset, limit: RUNTIME_PAGE } as const);
     void requestRuntime(req).then((outcome) => accept(outcome, offset > 0));
   }
 
   $effect(() => {
     void content;
-    void date;
     load(0);
-  });
-
-  /** P-05 날짜 선택 — 그 시장 자동매매 모델이 받은 날짜 목록(최근 23일, 서버 값). */
-  const dates = $derived.by(() => {
-    if (content.type !== 'runtimeNoTrade') return [];
-    const env = content.market === 'KR' ? desk.runtimeAutoKr.env : desk.runtimeAutoUs.env;
-    return env?.data.no_trade?.dates ?? [];
   });
 
   function openPosition(id: string, event: Event) {
@@ -166,7 +136,7 @@
   {#if error}
     <p class="err" role="status">{describeError(error)} <button type="button" class="retry" onclick={() => load(0)}>다시 시도</button></p>
   {/if}
-  {#if loading && !candidate && !position && !lane && !noTrade}
+  {#if loading && !candidate && !position && !lane}
     <SkLines lines={8} />
   {/if}
 
@@ -181,7 +151,6 @@
       <p class="sub"><span use:tip={`${c.strategy_id}@${c.strategy_version}`}><Term domain="strategy" code={c.strategy_id} /></span>{' · '}<Term domain="horizon" code={c.horizon} />{' · 발견 '}<Term domain="discoveryAxis" code={c.discovery_axis} /></p>
       {#if c.blank_reason}{@const b = headClause(c.blank_reason)}<p class="dim" use:tip={b.tip}>{b.head}</p>{/if}
     </header>
-    <DecisionPath {candidate} {market} />
     {#if c.scenario}
       {@const s = c.scenario}
       <h3>셋업 <span class="mono dim">{s.scenario_id} · 개정 {s.revision}</span></h3>
@@ -217,15 +186,6 @@
       <div><dt>마지막 미진입</dt><dd><Term domain="noTrade" code={c.last_why_not} /></dd></div>
       <div><dt>가격 행동 유형</dt><dd>{#if c.family}<Term domain="family" code={c.family.family} /> · {stamp(c.family.at)}{:else}—{/if}</dd></div>
     </dl>
-    <h3>미진입 기록 {candidate.no_trades.length}</h3>
-    {#if candidate.no_trades.length === 0}<p class="dim">없음</p>{/if}
-    <ul class="rows">
-      {#each candidate.no_trades as r, i (i)}
-        <li>{stamp(r.decided_at)} · {#each r.reasons as reason, j (reason)}{j > 0 ? ' · ' : ''}<Term domain="noTrade" code={reason} />{/each} · <Term domain="counterfactual" code={r.counterfactual} /> · 데이터 <Term domain="dataQuality" code={r.data_quality} />{#if r.missing_condition} · 빠진 조건 <Condition text={r.missing_condition} short />{/if}</li>
-      {/each}
-    </ul>
-    <h3>결정 근거 {candidate.decision_evidence.link_count}</h3>
-    <DecisionEvidence evidence={candidate.decision_evidence} {stamp} />
     {#if candidate.positions.length}
       <h3>이 종목의 포지션</h3>
       <ul class="rows">
@@ -334,8 +294,6 @@
         {/each}
       </ul>
     {/if}
-    <h3>결정 근거 {position.decision_evidence.link_count}</h3>
-    <DecisionEvidence evidence={position.decision_evidence} {stamp} />
     <h3>관리 메모(러너 원문)</h3>
     <ValueView value={p.sidecar} />
     <h3>사다리 · 청산 주문 · 체결 원장(러너 원문)</h3>
@@ -371,27 +329,6 @@
     {/if}
   {/if}
 
-  {#if content.type === 'runtimeNoTrade' && noTrade}
-    {#if dates.length}
-      <div class="dates" role="group" aria-label="날짜(최근 23일)">
-        {#each dates as d (d.date)}
-          <button type="button" class="chip" aria-pressed={(date ?? noTrade.date) === d.date} onclick={() => (date = d.date)}>{d.date.slice(5)} <span class="tnum">{d.total}</span></button>
-        {/each}
-      </div>
-    {/if}
-    <p class="sub">{noTrade.date ?? '날짜 없음'} · {noTrade.total_count}건{#if noTrade.blank_reason} · {noTrade.blank_reason}{/if}</p>
-    <ul class="rows">
-      {#each noTradeRows as r, i (i)}
-        <li>
-          <button type="button" class="link" onclick={(e) => openCandidate(r.candidate_id, e)}>{nameOf(r)}</button>
-          <span class="dim">{stamp(r.decided_at)} · {#each r.reasons as reason, j (reason)}{j > 0 ? ' · ' : ''}<Term domain="noTrade" code={reason} />{/each} · 데이터 <Term domain="dataQuality" code={r.data_quality} />{#if r.missing_condition} · 빠진 조건 <Condition text={r.missing_condition} short />{/if}{#if r.outcome} · 사후 {rText(r.outcome.r_multiple_bp) ?? '—'} (수수료 전){/if}</span>
-        </li>
-      {/each}
-    </ul>
-    {#if noTradeRows.length < noTrade.total_count}
-      <button type="button" class="more" disabled={loading} onclick={() => load(noTradeRows.length)}>더 보기 ({noTradeRows.length}/{noTrade.total_count})</button>
-    {/if}
-  {/if}
 </Drawer>
 
 <style>
@@ -517,25 +454,4 @@
     margin-top: 16px;
   }
 
-  .dates {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-bottom: 10px;
-  }
-
-  .chip {
-    font-size: var(--fs-12);
-    color: var(--ink2);
-    background: none;
-    border: 1px solid var(--line);
-    border-radius: 999px;
-    padding: 3px 10px;
-    cursor: pointer;
-  }
-
-  .chip[aria-pressed='true'] {
-    color: var(--ink);
-    border-color: var(--ink2);
-  }
 </style>

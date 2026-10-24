@@ -6,13 +6,13 @@
    *  - 단계 ①–④(서버 순서), 접힌 줄(×N)은 펼치면 각 줄, 줄을 누르면 그 서랍(포지션 · 후보 · 종목). ①은 폰에서 맨 위에 붙는다
    *  - ④ 머리의 [관심 목록] = C10 관심 목록 드로어(`InterestDrawer.svelte` — 넣기 · 빼기 · 순서 · 메모)
    *  - ③④ 줄마다 [끄기](C11 — 데스크의 끄기 기록, `alertMutes.ts`), 꺼 둔 묶음은 단계마다 '끈 알림 N' 아래로 접힘(빠지지 않음) · 꺼 둔 알림 목록과 [다시 켜기]
-   *  - 아직 없는 알림(서버 gaps) · 브라우저 알림 끄기
+   *  - 브라우저 알림 끄기
    * 판정 · 순서 · 접기는 서버. 여기서 하는 것은 두 시장을 같은 규칙(단계 → 최신)으로 잇는 것과 시각 표기뿐.
    */
   import { onMount } from 'svelte';
   import { reasonText } from '../../blank';
   import { desk, retryTopic } from '../../data/client.svelte';
-  import { ALERT_TIERS, gapLines, sourceLines, tierTotals, type AlertGroup, type AlertRow, type AlertTier } from '../../data/alertFeed';
+  import { ALERT_TIERS, sourceLines, tierTotals, type AlertGroup, type AlertRow, type AlertTier } from '../../data/alertFeed';
   import { fetchAlertMutes, mutable, postAlertMute, type AlertMutesData } from '../../data/alertMutes';
   import { describeError, currentError } from '../../data/protocol';
   import { kstStamp } from '../../format';
@@ -20,7 +20,6 @@
   import { now } from '../../now.svelte';
   import Term from '../../widgets/Term.svelte';
   import Blank from '../../widgets/state/Blank.svelte';
-  import ContractGap from '../../widgets/state/ContractGap.svelte';
   import Skeleton from '../../widgets/state/Skeleton.svelte';
   import { NOTIFY_LABEL, alertCentre } from '../alerts.svelte';
   import { caution } from '../caution.svelte';
@@ -39,7 +38,6 @@
   const groups = $derived(alertCentre.groups);
   const totals = $derived(tierTotals(feeds));
   const sources = $derived(sourceLines(feeds));
-  const gaps = $derived(gapLines(feeds));
   const windowDays = $derived(feeds.find((f) => f !== null)?.window_days ?? null);
   const errors = $derived(
     (['alertFeedKr', 'alertFeedUs'] as const)
@@ -158,9 +156,6 @@
   {/snippet}
 
   <div class="feed">
-  <ContractGap field="알림 센터 › 안 읽은 원인 · 모두 읽음" reason="ui.alert_feed.v1 에 읽음 상태 칸 없음(본 시각은 이 브라우저에만)" />
-  <ContractGap field="알림 센터 › 화면 꺼진 동안 빠진 경보" reason="화면 꺼짐 구간 경보를 따로 싣는 계약 없음" />
-  <ContractGap field="알림 센터 › 운영 요청 [처리] · [반려]" reason="요청 원장 쓰기 계약 없음" />
   <!-- 시스템 경보는 주의 목록 소유 — 여기는 한 줄 요약과 링크만(두 목록을 섞지 않음). -->
   <p class="system">
     <span>시스템 경보 {caution.view.items.length}건{caution.unacked.length ? ` · 미확인 ${caution.unacked.length}건` : ''}</span>
@@ -297,7 +292,6 @@
     </section>
 
     <!-- 생산자 없는 알림 종류 — 화면에 그리지 않고 시스템 › 계약 공백 목록에만(FIX-1021 B6). -->
-    {#each gaps as g (g.code)}<ContractGap field="알림 {g.code}({g.markets.map((m) => (m === 'KR' ? '국장' : '미장')).join(' · ')})" reason="{g.reason} — {g.owed_by}" />{/each}
   {/if}
   </div>
 

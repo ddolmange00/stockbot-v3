@@ -32,7 +32,6 @@
   import { tip } from '../../../shell/tooltip.svelte';
   import Segmented from '../../../widgets/Segmented.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
-  import ContractGap from '../../../widgets/state/ContractGap.svelte';
   import ErrorState from '../../../widgets/state/ErrorState.svelte';
   import { pctText } from '../graph';
   import RunnerSectors from '../RunnerSectors.svelte';
@@ -636,8 +635,6 @@
             {#if display.build.unplaced.length}
               <p class="dim" use:tip={display.build.unplaced.map((u) => `${u.name}: ${coordBlank(u, axes, 'y') ?? coordBlank(u, axes, 'x') ?? '값 없음'}`).join('\n')}>{useFund ? '분기 펀드 포지셔닝 값이 없어' : useRot ? '상대 추세 값이 없어' : '창 값이 없어'} 그림에 못 올림 {display.build.unplaced.length} — {display.build.unplaced.slice(0, 6).map((u) => u.name).join(', ')}{display.build.unplaced.length > 6 ? ' 외' : ''}</p>
             {/if}
-            {#if !windows.includes(5)}<ContractGap field="5세션 창" reason="서버 창이 20·60세션뿐(이전 판 서버)" compact />{/if}
-            {#if view.level !== 'FIELD' && doc.share_coverage === null}<ContractGap field="{view.parent.name} 안 비중 %" reason="섹터·분야 단계 부모 안 비중을 싣지 않는 이전 판 서버 — 원 넓이는 서버 시총 합" compact />{/if}
             <p class="legend">
               {#if useFund}
                 <span><i class="up"></i>비중 늘어남</span><span><i class="down"></i>비중 줄어듦</span><span>원 넓이 = 그 분기 섹터 보유 가치(달러)</span>
@@ -663,7 +660,7 @@
             <p class="dim">
               {#each map.sources_as_of as s (s.source)}<span use:tip={s.blank_reason ?? (s.fetched_at ? `받은 시각 ${s.fetched_at}` : null)}>{s.source} {s.as_of ?? '기준일 없음'}</span> · {/each}
               러너 원천 {map.bot.runtime_source ? say('runtimeSource', map.bot.runtime_source.status, map.bot.runtime_source.status) : NO_REASON}{map.bot.runtime_source?.blank_reason ? ` — ${map.bot.runtime_source.blank_reason}` : ''}
-              {#if map.row_defects.length}<span use:tip={map.row_defects.map((r) => `${r.code}: ${r.reason}`).join('\n')}> · 형식 결함 행 {map.row_defects.length}건(지도에 싣지 않음)</span>{/if}
+              {#if map.row_defects.length}<span> · 읽지 못한 행 {map.row_defects.length}건은 지도에서 뺌</span>{/if}
             </p>
           {/if}
           {#if useFund && fundData}
@@ -681,9 +678,6 @@
           {:else}
             <p class="dim">상대강도 — {doc.rs_desk ?? '데스크 관측(서버 문장 없음)'}. x = {axesW.long}세션 부모 대비 %p, y = {axesW.short}세션 부모 대비 %p(둘 다 서버 값) · 십자 = 부모</p>
           {/if}
-          {#each doc.gaps as g (g.field)}
-            <ContractGap field={g.field === 'day_change' ? '오늘 등락' : g.field === 'business_relations' ? '사업 관계' : g.field === 'market_transmission' ? '전파 강도' : g.field === 'theme_exposure' ? '테마 노출' : g.field === 'instrument_capability' ? '종목별 능력 상태' : g.field} reason={g.reason} compact />
-          {/each}
           </details>
         </div>
       </section>

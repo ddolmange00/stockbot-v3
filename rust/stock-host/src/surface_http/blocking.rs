@@ -273,15 +273,15 @@ impl<K: Eq + Hash + Clone + 'static, T: 'static> Drop for Landing<K, T> {
 }
 
 impl Denied {
-    /// The refusal as one line (the code and why), for a cache that keeps serving an older answer
-    /// to say why its recomputation gave none (`read_cache`).
+    /// The refusal as one Korean line (no code — the screen shows it, FIX-1025 E13), for a cache
+    /// that keeps serving an older answer to say why its recomputation gave none (`read_cache`).
     pub fn reason(&self) -> String {
         match self {
             Denied::Busy(pool) => format!(
-                "DESK_BUSY — {} 작업 {}개가 모두 도는 중",
+                "데스크 서버가 바쁨 — {} 작업 {}개가 모두 도는 중",
                 pool.word, pool.size
             ),
-            Denied::Panicked => "DESK_TASK_FAILED — 계산 작업이 중간에 실패함".to_string(),
+            Denied::Panicked => "계산 작업이 중간에 실패함".to_string(),
         }
     }
 
@@ -327,7 +327,8 @@ pub fn heavy() -> &'static Pool {
     &POOL
 }
 
-/// Writes on request (POST): commands, analysis and report requests.
+/// Writes on request (POST): commands, analysis and report requests — and the command
+/// surface's own GET (its controls come from the tick, `command::TickNow`), kept off [`reads`].
 pub fn writes() -> &'static Pool {
     static POOL: LazyLock<Pool> =
         LazyLock::new(|| Pool::new("writes", "요청 처리", 4, Duration::from_secs(10)));

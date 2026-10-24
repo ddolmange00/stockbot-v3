@@ -205,8 +205,8 @@ describe('ui.calendar.v1', () => {
   it('해석 칸 = 결정론 해석의 코드·수치만(규칙 문장 summary · counter_case 는 서버가 싣지 않는다) — 아는 코드는 사전 말, 모르는 코드는 원문', () => {
     const cpi = env.data.rows.find((r) => r.id === 'US:BLS:CPI:2026-09-11')!;
     expect(cpi.interpretation && Object.keys(cpi.interpretation).sort()).toEqual(['confirmation', 'policy_version', 'reaction_quality', 'revision', 'surprise', 'what_changed']);
-    // 골든의 코드(ACTUAL_ABOVE_CONSENSUS · CONFIRMED)는 실데이터 어휘 밖이라 사전에 없다 — 숨기지 않고 원문.
-    expect(calendarInterp(cpi)).toBe('ACTUAL_ABOVE_CONSENSUS · 예상과의 차 0.1 · CONFIRMED');
+    // 골든의 코드(ACTUAL_ABOVE_CONSENSUS · CONFIRMED)는 실데이터 어휘 밖이라 사전에 없다 — 코드 글자 대신 "설명이 아직 없는 값"(FIX-1025 E13).
+    expect(calendarInterp(cpi)).toBe('설명이 아직 없는 값 · 예상과의 차 0.1 · 설명이 아직 없는 값');
     expect(calendarInterp({ ...cpi, interpretation: { ...cpi.interpretation, what_changed: 'MATCHED_CONSENSUS', confirmation: 'CONFIRMED_RISK_OFF' } })).toBe(
       '예상 부합 · 예상과의 차 0.1 · 위험회피 확인',
     );

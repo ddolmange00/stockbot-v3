@@ -9,8 +9,6 @@ import { parseSetupScreen } from '../../data/setups';
 import { fixtureSetups } from '../../fixtures';
 import { NO_FILTERS } from './setupScreen';
 import {
-  HELD_GAP,
-  LIST_ONLY_SETUP_GAP,
   allCountText,
   chipCounts,
   chipsFromParam,
@@ -133,7 +131,7 @@ describe('셋업 표에 없는 러너 목록 행', () => {
       state: { code: 'ARMED', text: '무장' },
       candidateId: 'cand:S11:111111:1',
       // 셋업 쌍이 없는 목록 행 — 러너가 적은 플레이북(용어집 말)
-      setup: { text: 'S11', sub: null },
+      setup: { text: '장중 모멘텀(S11)', sub: null },
       dist: { text: '+1.40%' },
       grade: { text: '', tip: '미리보기 카드 계산 전' },
       e: { text: '71,000', differs: false },
@@ -165,11 +163,6 @@ describe('셋업 표에 없는 러너 목록 행', () => {
 
   it('거름이 걸리면 목록 행을 넣지 않는다(셋업 칸이 없어 거름을 판정할 수 없음)', () => {
     expect(mergeRows(kr(), lists(watchOnly, extra), [], false)).toHaveLength(6);
-  });
-
-  it('계약 공백 두 줄 — 칸 · 필요한 계약', () => {
-    expect(LIST_ONLY_SETUP_GAP.field).toContain('ui.lists.v1');
-    expect(HELD_GAP.field).toContain('보유');
   });
 });
 
@@ -217,7 +210,7 @@ describe('러너의 열린 후보(발견 · 관찰 · 셋업 준비 — 리드 1
     ]);
     const [disc, ready] = added.map((x) => flowView(x, 'KR', unread, NOW));
     expect(disc).toMatchObject({ name: '111111이름', group: 'CANDIDATE', state: { code: null, text: '' }, e: { text: '' }, candidateId: 'd:1' });
-    expect(ready).toMatchObject({ state: { code: 'ARMED', text: '무장' }, setup: { text: 'S04' } });
+    expect(ready).toMatchObject({ state: { code: 'ARMED', text: '무장' }, setup: { text: '스윙 돌파(S04)' } });
     expect(disc.grade.text).toBe('');
     expect(disc.grade.tip).toContain('등급 문서');
   });

@@ -120,7 +120,7 @@ use super::command_handoff::HandoffReader;
 use super::envelope::{Effort, Published, SourceFile};
 use super::materializer::{Store, now_us};
 use super::runtime::read::{self, ControlView, HealthDocs};
-use super::runtime::runner_facts;
+use super::runtime::{RuntimeRead, runner_facts};
 use super::server::{AppState, json_error, respond};
 use crate::human::{HumanSubmission, read_recent, read_record};
 use crate::legacy_import::SourceStatus;
@@ -1423,6 +1423,7 @@ fn same_bytes(a: &[u8], b: &[u8]) -> bool {
 // ── what the runtime's own state allows now ─────────────────────────────────
 
 /// One read of the state directory: supervisor, runtime, accounts, control.
+#[derive(Clone, Debug)]
 struct Now {
     /// The instant of the read, UNIX ns.
     at_ns: i64,
@@ -1438,17 +1439,115 @@ struct Now {
     controls: BTreeMap<String, ControlView>,
 }
 
+/// The control of an account with no control rows (what [`ControlView::of`] reads of it).
+static NO_CONTROL_ROWS: ControlView = ControlView::Absent;
+
 impl Now {
     /// The runtime's reading of `account`, or `None` when the database could
-    /// not be read at all.
+    /// not be read at all. An account the read did not list has no control rows: the tick's
+    /// read ([`read::runtime_facts`]) lists every opened account and every account a control
+    /// row names, so one missing from it is what [`ControlView::of`] reads of it — `Absent`.
     fn control(&self, account: &str) -> Option<&ControlView> {
-        self.controls.get(account)
+        self.controls
+            .get(account)
+            .or_else(|| self.db_reason.is_none().then_some(&NO_CONTROL_ROWS))
     }
 }
 
-fn read_now(config: &CommandConfig, now_ns: i64) -> Now {
-    let (supervisor_live, supervisor_reason) =
-        match crate::supervisor::lock::read_record(&config.state_dir) {
+/// What `GET /api/v1/commands` reads of one state directory, as the desk's last tick read it
+/// (FIX-1025 E17: the GET opened `runtime.sqlite` and parsed every health document per request
+/// on the shared reads pool — p50 15.9 s on 2026-10-25). Built by the tick
+/// ([`super::materializer`]) from the runner adapter's own read of the directory
+/// ([`RuntimeRead`]); a command's POST still reads the database itself before it sends
+/// ([`read_now`]).
+#[derive(Clone, Debug)]
+pub struct TickNow {
+    state_dir: PathBuf,
+    now: Now,
+}
+
+impl TickNow {
+    /// One per deployment the tick read.
+    pub fn of(read: &RuntimeRead) -> Vec<TickNow> {
+        let now_ns = read.now_us.saturating_mul(1_000);
+        read.deployments
+            .iter()
+            .map(|deployment| {
+                let (supervisor_live, supervisor_reason) = supervisor_of(&deployment.state_dir);
+                let facts = runner_facts(&deployment.health, now_ns);
+                let (controls, db_reason) = match &deployment.facts {
+                    Some(facts) => (
+                        facts.control_views.clone(),
+                        deployment.runtime.reason.clone(),
+                    ),
+                    None => (
+                        BTreeMap::new(),
+                        Some(deployment.runtime.reason.clone().unwrap_or_else(|| {
+                            format!("{} 를 읽지 못함", read::db_text(read::RUNTIME_DB))
+                        })),
+                    ),
+                };
+                TickNow {
+                    state_dir: deployment.state_dir.clone(),
+                    now: Now {
+                        at_ns: now_ns,
+                        supervisor_live,
+                        supervisor_reason,
+                        runtime_alive: facts.alive,
+                        lifecycle: facts.lifecycle,
+                        runtime_reason: facts.reason,
+                        runtime_db: deployment.runtime.clone(),
+                        db_reason,
+                        controls,
+                    },
+                }
+            })
+            .collect()
+    }
+}
+
+/// Whether two spellings name one directory.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (Ok(a), Ok(b)) if a == b
+        )
+}
+
+/// The command surface's reading of `config`'s state directory from the tick's: the deployment
+/// read there, or — the tick has not read it (the desk serves no runner adapter over that
+/// folder, `--runtime-state`) — nothing judged, with why.
+fn tick_now(config: &CommandConfig, tick: &[TickNow], now_ns: i64) -> Now {
+    if let Some(found) = tick
+        .iter()
+        .find(|t| same_dir(&t.state_dir, &config.state_dir))
+    {
+        return found.now.clone();
+    }
+    let why = "데스크가 이 러너 상태 폴더를 읽지 않음 — 데스크 시작 인자(--runtime-state)에 이 폴더가 없음".to_string();
+    let path = config.state_dir.join(read::RUNTIME_DB);
+    Now {
+        at_ns: now_ns,
+        supervisor_live: None,
+        supervisor_reason: Some(why.clone()),
+        runtime_alive: None,
+        lifecycle: None,
+        runtime_reason: Some(why.clone()),
+        runtime_db: read::DbFile::unread(
+            read::RUNTIME_DB,
+            path,
+            stock_domain::sqlite::RUNTIME_SCHEMA_VERSION,
+            why.clone(),
+        ),
+        db_reason: Some(why),
+        controls: BTreeMap::new(),
+    }
+}
+
+/// Whether the supervisor owning `state_dir` is live, and why not.
+fn supervisor_of(state_dir: &Path) -> (Option<bool>, Option<String>) {
+    match crate::supervisor::lock::read_record(state_dir) {
             Ok(record) => match record.is_live() {
                 Ok(true) => (Some(true), None),
                 Ok(false) => (
@@ -1471,7 +1570,11 @@ fn read_now(config: &CommandConfig, now_ns: i64) -> Now {
                 ),
             ),
             Err(error) => (None, Some(format!("감독기 기록을 읽지 못함 — {error}"))),
-        };
+    }
+}
+
+fn read_now(config: &CommandConfig, now_ns: i64) -> Now {
+    let (supervisor_live, supervisor_reason) = supervisor_of(&config.state_dir);
     let facts = runner_facts(&HealthDocs::read(&config.state_dir), now_ns);
     let (runtime_db, conn) = read::open_checked(
         &config.state_dir,
@@ -1960,8 +2063,9 @@ impl Gate {
             .collect()
     }
 
-    /// `ui.human_command.v1` `data` and its files.
-    fn availability(&self, now_ns: i64) -> (Value, Vec<SourceFile>) {
+    /// `ui.human_command.v1` `data`, its files and the instant its controls are as of (the
+    /// tick's read, [`TickNow`]).
+    fn availability(&self, now_ns: i64, tick: &[TickNow]) -> (Value, Vec<SourceFile>, i64) {
         let Some(setup) = &self.setup else {
             return (
                 json!({
@@ -1979,10 +2083,11 @@ impl Gate {
                     "limits": limits(),
                 }),
                 Vec::new(),
+                now_ns,
             );
         };
         let config = &setup.config;
-        let now = read_now(config, now_ns);
+        let now = tick_now(config, tick, now_ns);
         let platform = config.platform_account().unwrap_or_default();
         // The revision a command against `account` is compared with: the
         // runtime's reading — never a coerced 0 for rows it cannot read.
@@ -2160,7 +2265,7 @@ impl Gate {
                     .then(|| "human.sqlite 없음 — 아직 한 번도 명령이 기록되지 않음".to_string()),
             },
         ];
-        (data, files)
+        (data, files, now.at_ns)
     }
 }
 
@@ -4169,23 +4274,38 @@ fn no_store(mut response: Response) -> Response {
 }
 
 fn envelope(schema: &'static str, data: &Value, files: &[SourceFile]) -> Published {
+    envelope_at(schema, data, files, now_us())
+}
+
+fn envelope_at(
+    schema: &'static str,
+    data: &Value,
+    files: &[SourceFile],
+    generated_at_us: i64,
+) -> Published {
     Published::build_kind(
         SOURCE_KIND,
         schema,
         data,
         files,
-        now_us(),
+        generated_at_us,
         String::new(),
         Effort::Dynamic,
     )
 }
 
+/// The command surface (FIX-1025 E17): the controls and the platform's state as the last tick
+/// read them (`generated_at` = that read — the desk's next step of a switch waits for one after
+/// its last command, `commands.svelte.ts fresh`), the person's own ledger read now; on the
+/// command pool, never queued behind the runner's slow reads.
 async fn availability(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let gate = Arc::clone(&state.commands);
-    let built = super::blocking::reads()
+    let tick = state.store.command_now();
+    let built = super::blocking::writes()
         .run("commands", move || {
-            let (data, files) = gate.availability(now_us().saturating_mul(1_000));
-            envelope(MODEL, &data, &files)
+            let (data, files, at_ns) =
+                gate.availability(now_us().saturating_mul(1_000), &tick);
+            envelope_at(MODEL, &data, &files, at_ns / 1_000)
         })
         .await;
     match built {

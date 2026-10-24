@@ -391,17 +391,14 @@ fn entry_partial_fill_protective_exit_and_restart_read_back_from_the_ledgers() {
 
     // The portfolio carries the same risk budget and thesis.
     let (portfolio, _) =
-        runtime::review::portfolio(&config, &NameIndex::default(), Some("KR"), NOW_US).unwrap();
+        runtime::portfolio::portfolio(&config, &NameIndex::default(), Some("KR"), NOW_US).unwrap();
     assert_eq!(portfolio["risk_budget"], before["risk_budget"]);
     assert_eq!(
         portfolio["holdings"][0]["thesis"]["memory"],
         before["positions"][0]["thesis"]["memory"]
     );
-    let portfolio_gaps = gap_fields(&portfolio);
-    assert!(
-        !portfolio_gaps.contains(&"thesis_state".to_string()),
-        "{portfolio_gaps:?}"
-    );
+    // FIX-1025 E8: the portfolio no longer carries a contract-gap list.
+    assert!(portfolio.get("gaps").is_none(), "{portfolio}");
 }
 
 #[test]

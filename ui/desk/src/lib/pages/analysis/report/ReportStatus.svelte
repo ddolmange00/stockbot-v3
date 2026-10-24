@@ -103,7 +103,7 @@
     if (tracker.postError) {
       const e = tracker.postError;
       const t = reportSay('cause', e.code);
-      return { text: `리포트 요청 거절 — ${e.message}`, tip: t.known ? `${t.text} · 원 코드 ${e.code}` : `원 코드 ${e.code}` };
+      return { text: `리포트 요청 거절 — ${e.message}`, tip: t.known ? t.text : null };
     }
     if (!failed) return null;
     const why = failed.failure
@@ -148,7 +148,7 @@
     {#if desk.fixture}
       <span class="dim">예제 화면 — 리포트를 묻지 않음</span>
     {:else if tracker.error}
-      <span class="line" use:tip={`원 코드 ${tracker.error.code}`}>리포트 상태를 받지 못함 — {tracker.error.message}</span>
+      <span class="line">리포트 상태를 받지 못함 — {tracker.error.message}</span>
       <button type="button" class="act" onclick={() => tracker.refresh()} disabled={tracker.pending}>다시 시도</button>
     {:else}
       <LoadingNote verb="리포트 상태 묻는 중" since={tracker.since} />
@@ -160,7 +160,7 @@
         <span class="line" use:tip={refreshTip}>작성 뒤 새 공시 {rep.refresh.reasons.length}건 — 갱신 가능</span>
         {#if canAsk}<button type="button" class="act" onclick={() => tracker.ask()} use:tip={'같은 자료면 다시 쓰지 않고 지난 리포트를 다시 씀'}>갱신</button>{/if}
       {:else if rep.refresh.status !== 'CURRENT'}
-        <span class="line unknown" use:tip={`용어집에 아직 없는 갱신 상태 — 생산자 원문 ${rep.refresh.status}`}>{rep.refresh.status}</span>
+        <span class="line unknown">갱신 상태 — 설명이 아직 없는 값</span>
       {/if}
     {/if}
 
@@ -197,7 +197,7 @@
 
     {#if tracker.error}
       <!-- 직전 값은 그대로 두고, 다시 묻기가 실패한 것을 말한다(진행 중이면 트래커가 백오프로 계속 묻는다). -->
-      <span class="dim" use:tip={`원 코드 ${tracker.error.code}`}>상태를 다시 받지 못함 — {tracker.error.message}</span>
+      <span class="dim">상태를 다시 받지 못함 — {tracker.error.message}</span>
     {/if}
 
     {#if flags}<span class="dim" use:tip={flags.tip}>{flags.text}</span>{/if}

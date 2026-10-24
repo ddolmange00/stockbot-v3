@@ -1,8 +1,9 @@
 <script lang="ts">
   /**
    * 주의 목록 드로어 — 주의 띠 "외 N건"·마스터 경보·요청 수에서 연다(§4.2·§4.3) · TERDIEN 시안 OvCaution(10-19).
-   * 요약 한 줄(종류별 수) → 묶음(연결 · 화면 서버 · 빈 값 · 경보 · 스냅숏 · 요청)마다 램프 머리 + 한 줄 항목(무엇 · 바로 가기 · 코드).
-   * 값 = ui.safety.v1 의 alerts · owner_requests · surface_snapshot · 값 미상 원문, ui.health.v1 표면 서버 상태, 변경 스트림 끊김, 조회 실패 관측.
+   * 요약 한 줄(종류별 수) → 묶음(연결 · 화면 서버 · 프로세스 · 빈 값 · 경보 · 스냅숏 · 요청)마다 램프 머리 + 한 줄 항목(무엇 · 바로 가기).
+   * 값 = ui.safety.v1 의 alerts · owner_requests · surface_snapshot · 값 미상 원문, ui.health.v1 표면 서버 상태, ui.runtime_health.v1 프로세스
+   * (FIX-1025 E1 — 감독기 · 러너 · 집행기 · 시세 수집기), 변경 스트림 끊김, 조회 실패 관측.
    * [확인]은 이 브라우저에만 기록(서버에 쓰지 않음). 요청 줄 → 시스템 › 요청·알림(P-12 는 거기서).
    */
   import { onMount } from 'svelte';
@@ -24,12 +25,13 @@
   const data = $derived(view.env?.data ?? null);
   const connection = $derived(view.items.filter((i) => i.kind === 'connection' || i.kind === 'stream'));
   const server = $derived(view.items.filter((i) => i.kind === 'server'));
+  const processes = $derived(view.items.filter((i) => i.kind === 'process'));
   const snapshotItems = $derived(view.items.filter((i) => i.kind === 'snapshot'));
   const unknown = $derived(view.items.filter((i) => i.kind === 'unknown'));
   const alerts = $derived(data?.alerts ?? []);
   const reqs = $derived(data?.owner_requests?.items ?? []);
   const snapLive = $derived(data?.surface_snapshot?.status === 'LIVE');
-  const total = $derived(connection.length + server.length + unknown.length + alerts.length + snapshotItems.length + reqs.length);
+  const total = $derived(connection.length + server.length + processes.length + unknown.length + alerts.length + snapshotItems.length + reqs.length);
 
   let requestsEl = $state<HTMLElement | null>(null);
   onMount(() => {
@@ -50,7 +52,7 @@
   <p class="sum">
     <span class="lamp" class:warn={total > 0} class:blink={caution.lamp === 'blink'} aria-hidden="true"></span>
     주의 <b class="m">{total}</b>
-    <span class="part">연결 <b class="m">{connection.length}</b> · 서버 <b class="m">{server.length}</b> · 빈 값 <b class="m">{unknown.length}</b> · 경보 <b class="m">{alerts.length}</b> · 스냅숏 <b class="m">{snapshotItems.length}</b> · 요청 <b class="m">{reqs.length}</b></span>
+    <span class="part">연결 <b class="m">{connection.length}</b> · 서버 <b class="m">{server.length}</b> · 프로세스 <b class="m">{processes.length}</b> · 빈 값 <b class="m">{unknown.length}</b> · 경보 <b class="m">{alerts.length}</b> · 스냅숏 <b class="m">{snapshotItems.length}</b> · 요청 <b class="m">{reqs.length}</b></span>
     {#if caution.lamp === 'blink'}<button type="button" class="ack" onclick={() => caution.acknowledge()}>모두 확인</button>{/if}
   </p>
   {#if caution.unacked.length}<p class="note">미확인 {caution.unacked.length} · 확인은 이 브라우저에만 기록</p>{/if}
@@ -62,6 +64,9 @@
 
     {@render group('화면 서버', server.length, '화면 서버 정상', 'warn')}
     {#each server as c, i (`${c.key}:${i}`)}{@render itemRow(c)}{/each}
+
+    {@render group('프로세스', processes.length, '러너 · 집행기 · 수집기 정상', 'warn')}
+    {#each processes as c, i (`${c.key}:${i}`)}{@render itemRow(c)}{/each}
 
     {@render group('빈 값', unknown.length, '서버 null 칸 없음', 'warn')}
     {#each unknown as c, i (`${c.key}:${i}`)}{@render itemRow(c)}{/each}
@@ -108,7 +113,7 @@
           <span class="lamp warn" aria-hidden="true"></span>
           <span class="what">{r.title ?? `제목 없음 — ${reasonText(data.owner_requests.blank_reason)}`}</span>
           <button type="button" class="goto" onclick={() => go(tabPath('system', 'requests'))}>요청·알림 →</button>
-          <span class="c m">{r.id ?? 'id 없음'}{#if r.severity} · <Term domain="severity" code={r.severity} />{/if}{#if r.since} · {kstStamp(r.since, now.ms)}부터{/if}</span>
+          <span class="c">{#if r.severity}<Term domain="severity" code={r.severity} />{/if}{#if r.since}{r.severity ? ' · ' : ''}{kstStamp(r.since, now.ms)}부터{/if}</span>
         </div>
       {/each}
       {#if data.owner_requests.blank_reason && reqs.length === 0}<div class="okline mu">{data.owner_requests.blank_reason}</div>{/if}

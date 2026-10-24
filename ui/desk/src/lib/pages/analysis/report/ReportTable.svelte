@@ -239,7 +239,7 @@
         {#if part.code !== null && !part.known}
           <span class="unknown" use:tip={reportTip(reportSay('cause', part.code))}>{part.text}</span>
         {:else if part.code !== null}
-          <span use:tip={part.note ? `${part.note} · 원 코드 ${part.code}` : `원 코드 ${part.code}`}>{part.text}</span>
+          <span use:tip={part.note}>{part.text}</span>
         {:else}{part.text}{/if}
       {/each}
     {/if}

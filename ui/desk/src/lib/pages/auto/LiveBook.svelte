@@ -158,7 +158,7 @@
                     {:else}
                       {#each h.backup_outcomes as o, i (i)}
                         {@const line = backupOutcomeLine(o)}
-                        <p class="small" class:warn={o.outcome === 'VANISHED' || o.outcome === 'SOLD_OUTSIDE_BOOK' || o.outcome === 'FAILED'} use:tip={line.known ? null : `집행 원문 ${o.outcome}`}>{line.text}</p>
+                        <p class="small" class:warn={o.outcome === 'VANISHED' || o.outcome === 'SOLD_OUTSIDE_BOOK' || o.outcome === 'FAILED'} >{line.text}</p>
                       {/each}
                     {/if}
                   </td>
@@ -263,7 +263,6 @@
         <div><dt>토스 실현</dt><dd class="dim">{reasonText(d.pnl.reasons.broker_realized)}</dd></div>
       </dl>
 
-      {#each d.defects as x (`${x.table}/${x.key}`)}<p class="warn small">읽지 못한 행 · {x.table} {x.key} — {x.reason}</p>{/each}
       {#each d.gaps as g (g.field)}<p class="dim">{g.reason}</p>{/each}
     {/if}
   {/if}

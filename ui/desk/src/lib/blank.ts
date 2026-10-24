@@ -23,12 +23,27 @@ const QUALITY: Record<string, string> = {
 
 export function qualityText(code: string | null | undefined): string {
   if (!code) return NO_REASON;
-  return QUALITY[code] ?? `원천 상태 ${code}`;
+  return QUALITY[code] ?? '원천 상태 — 설명이 아직 없는 값';
 }
 
-/** 서버 사유 문장이 있으면 그것, 없으면 상태 코드의 원인 문장, 둘 다 없으면 NO_REASON. */
+/** 사유 머리의 코드(`CODE: 설명` · `CODE — 설명`) · 문장 전체가 코드인 사유. */
+const CODE_HEAD = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?::|\s+—)\s*/;
+const WHOLE_CODE = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/;
+
+/**
+ * 서버 사유 문장에서 코드 글자를 뺀다(FIX-1025 E13 — 사용자 화면에 코드를 보이지 않는다): 머리 코드는 떼고 설명만, 문장 전체가
+ * 코드면 아는 상태 말 또는 "사유 설명이 아직 없음". 사람 말은 그대로.
+ */
+export function plainReason(text: string): string {
+  const head = CODE_HEAD.exec(text);
+  if (head && head[0].length < text.length) return text.slice(head[0].length);
+  if (WHOLE_CODE.test(text)) return QUALITY[text] ?? '사유 설명이 아직 없음';
+  return text;
+}
+
+/** 서버 사유 문장이 있으면 그것(코드 글자는 뺌), 없으면 상태 코드의 원인 문장, 둘 다 없으면 NO_REASON. */
 export function reasonText(blank: string | null | undefined, status?: string | null): string {
-  if (blank) return blank;
+  if (blank) return plainReason(blank);
   if (status) return qualityText(status);
   return NO_REASON;
 }

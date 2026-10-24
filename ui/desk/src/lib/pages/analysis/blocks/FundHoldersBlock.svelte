@@ -13,14 +13,12 @@
   import { analysisPath } from '../../../nav';
   import { router } from '../../../router.svelte';
   import { tip } from '../../../shell/tooltip.svelte';
-  import ContractGap from '../../../widgets/state/ContractGap.svelte';
   import ErrorState from '../../../widgets/state/ErrorState.svelte';
   import SkLines from '../../../widgets/skeleton/SkLines.svelte';
   import {
     hhiText,
     measuredWhy,
     missingWhy,
-    NPORT_KR_GAP,
     NPORT_VS_13F,
     nsStamp,
     ratioPctText,
@@ -64,12 +62,11 @@
   );
 </script>
 
+{#if market !== 'KR'}
 <section class="np" aria-label="펀드 · ETF 보유(N-PORT)">
   <h3 class="sub">펀드 · ETF 보유 <span class="dim">— N-PORT 분기 공개분</span></h3>
   <p class="dim">{NPORT_VS_13F}.</p>
-  {#if market === 'KR'}
-    <ContractGap field="펀드 · ETF 보유" reason={NPORT_KR_GAP} compact />
-  {:else if error && !env}
+  {#if error && !env}
     <ErrorState {error} {pending} {onretry} />
   {:else if !d}
     <SkLines lines={4} label="펀드 · ETF 보유" {since} />
@@ -172,6 +169,7 @@
     {/if}
   {/if}
 </section>
+{/if}
 
 <style>
   .np {

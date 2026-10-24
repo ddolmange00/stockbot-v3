@@ -10,7 +10,6 @@
   import { kstStamp } from '../../format';
   import { now } from '../../now.svelte';
   import { tip } from '../../shell/tooltip.svelte';
-  import ContractGap from '../../widgets/state/ContractGap.svelte';
   import Term from '../../widgets/Term.svelte';
   import ValueView from '../brief/ValueView.svelte';
   import RequestModal from './RequestModal.svelte';
@@ -52,9 +51,6 @@
   const short = (s: string) => s.slice(0, 12);
 </script>
 
-<ContractGap field="시스템 › 요청·알림 › 조치 요청 대상 · 요청자 · 상태 · 처리 기록" reason="ui.safety.v1 owner_requests.items = id · title · severity · since 만" />
-<ContractGap field="시스템 › 요청·알림 › [처리] · [반려] · [요청 만들기]" reason="요청 원장 쓰기 계약 없음" />
-<ContractGap field="시스템 › 요청·알림 › 러너 경보 코드 · 대상" reason="ui.runtime_health.v1 alerts = alert_id 해시 · 등급 · 상태 · 근거 원문만(코드·대상 칸 없음)" />
 
 <p class="sum">
   <span class="dot {(reqs?.open ?? 0) > 0 || openAlerts > 0 ? 'warn' : 'ok'}" aria-hidden="true"></span>

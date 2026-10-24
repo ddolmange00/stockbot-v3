@@ -420,12 +420,21 @@ async fn serve_with(
             repo_root: fx._repo.0.clone(),
             assets: fx._repo.0.join("dist"),
             poll: Duration::from_millis(500),
-            runtime: Default::default(),
+            runtime: runtime_over(fx),
         },
         gate,
     )
     .await
     .unwrap()
+}
+
+/// The runner adapter over the fixture's state directory: the desk's tick reads the controls
+/// the command surface serves (FIX-1025 E17).
+fn runtime_over(fx: &Fixture) -> RuntimeConfig {
+    RuntimeConfig {
+        state_dirs: vec![fx.state().to_path_buf()],
+        shadow_configs: Vec::new(),
+    }
 }
 
 // ── HTTP ─────────────────────────────────────────────────────────────────────
@@ -508,18 +517,37 @@ async fn http(
     Reply { status, body }
 }
 
+/// The command surface as read after this call: its controls are the desk tick's read
+/// (`generated_at`, FIX-1025 E17), so a read from before the call — before what the test just
+/// wrote — is asked again until a tick after it (the poll is 500 ms).
 async fn availability(addr: SocketAddr) -> Value {
-    let reply = http(addr, "GET", "/api/v1/commands", &[], b"").await;
-    assert_eq!(
-        reply.status,
-        200,
-        "{}",
-        String::from_utf8_lossy(&reply.body)
-    );
-    let envelope = reply.json();
-    assert_eq!(envelope["schema"], "ui.human_command.v1");
-    assert_eq!(envelope["source"]["kind"], "RUNTIME");
-    envelope
+    let asked_us = now_ns() / 1_000;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let reply = http(addr, "GET", "/api/v1/commands", &[], b"").await;
+        assert_eq!(
+            reply.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        let envelope = reply.json();
+        assert_eq!(envelope["schema"], "ui.human_command.v1");
+        assert_eq!(envelope["source"]["kind"], "RUNTIME");
+        let read_us = chrono::DateTime::parse_from_rfc3339(
+            envelope["generated_at"].as_str().unwrap(),
+        )
+        .unwrap()
+        .timestamp_micros();
+        if read_us >= asked_us {
+            return envelope;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no tick read after the call: {envelope}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 fn token(envelope: &Value) -> String {
@@ -1354,7 +1382,7 @@ async fn the_tailnet_operators_phone_through_tailscale_serve_is_taken_and_record
             repo_root: fx._repo.0.clone(),
             assets: fx._repo.0.join("dist"),
             poll: Duration::from_millis(500),
-            runtime: Default::default(),
+            runtime: runtime_over(&fx),
         },
         gate,
     )

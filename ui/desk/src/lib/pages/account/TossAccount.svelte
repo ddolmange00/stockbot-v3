@@ -16,9 +16,7 @@
   import { tip } from '../../shell/tooltip.svelte';
   import Mark from '../../widgets/state/Mark.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
-  import ContractGap from '../../widgets/state/ContractGap.svelte';
   import Term from '../../widgets/Term.svelte';
-  import RowDefects from '../brief/RowDefects.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
   import AccountCurve from './AccountCurve.svelte';
   import AcctSection from './AcctSection.svelte';
@@ -47,22 +45,11 @@
   let period = $state<PeriodKey | 'all'>('all');
   const PERIOD_OPTIONS = (['all', ...PERIODS] as const).map((p) => ({ id: p, label: PERIOD_WORD[p] }));
 
-  const GAP_LABEL: Record<string, string> = {
-    live_quote: '보유 종목 실시간 시세',
-    plan_review: '계획 준수 복기',
-    advice: '보유 조언 · 손절·목표 지정',
-    combined_realized: '국장·미장 실현 손익 합산',
-  };
-
   const STATUS_TONE: Record<string, Tone> = { LIVE: 'ok', STALE: 'warn', NOT_WIRED: 'muted', BROKEN: 'crit' };
 
   function openSymbol(event: MouseEvent, market: string, code: string): void {
     if (market !== 'KR' && market !== 'US') return;
     overlays.open('drawer', { type: 'symbol', market, code }, { returnFocus: event.currentTarget as HTMLElement });
-  }
-
-  function gapsFor(d: AccountData, fields: readonly string[]) {
-    return d.gaps.filter((g) => fields.includes(g.field));
   }
 
   type LeadPart = { text: string; cls: string };
@@ -111,7 +98,7 @@
         id="acct-readout"
         title="토스증권 · 읽기 전용"
         rule={false}
-        meta={{ tone: STATUS_TONE[b.status] ?? 'muted', text: `동기화 · ${b.observed_at ? `${kstStamp(b.observed_at, now.ms)} (${ago(b.observed_at, now.ms)})` : '관측 없음'}`, tip: b.snapshot_id ? `스냅샷 ${b.snapshot_id} · 신선 기준 ${b.stale_after_sec}초` : null }}
+        meta={{ tone: STATUS_TONE[b.status] ?? 'muted', text: `동기화 · ${b.observed_at ? `${kstStamp(b.observed_at, now.ms)} (${ago(b.observed_at, now.ms)})` : '관측 없음'}`, tip: `신선 기준 ${b.stale_after_sec}초` }}
       >
         <p class="sync">
           <span use:tip={b.account_ref ? `계좌 ${b.account_ref}` : null}>동기화 <Term domain="status" code={b.status} /></span>{#if b.blank_reason} <Mark tone={b.status === 'BROKEN' ? 'crit' : 'warn'} label="토스 동기화" reason={b.blank_reason} />{/if}
@@ -123,7 +110,7 @@
           {@const c = d.combined.capital}
           <dl class="readout">
             <div><dt>토스 원화 개요 · 평가 <Mark tone="muted" label="원화 합계" reason="표시용 — 두 계좌는 따로 굴러가며 이 숫자로 판단하지 않는다(환산은 토스 · 자본 스냅샷이 한 값 그대로)" /></dt><dd class="tnum">{amountText(t.market_krw, 'KRW')}{#if t.blank_reason} <Mark label="토스 원화 개요" reason={t.blank_reason} />{/if}</dd></div>
-            <div><dt>평가손익</dt><dd class="tnum dir-{decimalDirection(t.pnl_krw)}" use:tip={t.pnl_rate ? `원값 ${t.pnl_rate}` : null}>{signedAmount(t.pnl_krw, 'KRW')} · {fracPct(t.pnl_rate)}</dd></div>
+            <div><dt>평가손익</dt><dd class="tnum dir-{decimalDirection(t.pnl_krw)}" >{signedAmount(t.pnl_krw, 'KRW')} · {fracPct(t.pnl_rate)}</dd></div>
             <div><dt>오늘 손익</dt><dd class="tnum dir-{decimalDirection(t.daily_pnl_krw)}">{signedAmount(t.daily_pnl_krw, 'KRW')} · {fracPct(t.daily_pnl_rate)}</dd></div>
             <div>
               <dt>원화 환산 NAV{#if c?.kst_date} <span class="dim tnum">{c.kst_date.slice(5).replace('-', '.')}</span>{/if}</dt>
@@ -137,7 +124,6 @@
               <dd class="tnum">{c?.fx.rate ? plainText(c.fx.rate) : '—'}{#if c?.fx.status && c.fx.status !== 'OK'} <Mark label="환율" reason={`${say('capital', c.fx.status)}${c.fx.as_of ? ` · 기준 ${kstStamp(c.fx.as_of, now.ms)}` : ''} — ${c.fx.status === 'MARKET_CLOSED_CLOSE' ? '외환 휴장 동안 마지막 마감 환율로 원화 환산함' : '6시간을 넘긴 환율로는 원화 환산하지 않음'}`} />{/if}</dd>
             </div>
           </dl>
-          {#each gapsFor(d, ['combined_realized']) as g (g.field)}<ContractGap field={GAP_LABEL[g.field] ?? g.field} reason={g.reason} compact />{/each}
         {:else}
           {@const m = d.markets[view]}
           {@const t = m.totals}
@@ -215,8 +201,6 @@
             </div>
             <p class="dim">비중 = 그 시장 계좌 NAV(그 통화 예수금 + 보유 평가) 대비</p>
           {/if}
-          <ContractGap field="계좌 현금 상세(주문 가능 · D+1 · D+2 · 미수 · 이자)" reason="ui.account.v1 cash 는 예수금 한 값뿐 — 결제 예정·주문 가능 계약 필요" />
-          {#each gapsFor(d, ['live_quote']) as g (g.field)}<ContractGap field={GAP_LABEL[g.field] ?? g.field} reason={g.reason} compact />{/each}
         </AcctSection>
 
 
@@ -292,18 +276,9 @@
             </div>
           {/if}
           <!-- TERDIEN 시안 계획 준수 표(셋업 · E 계획 대 실제 · 손절 계획 대 실제 · 청산 · 결과 · 지킴 판정 · 사유)는 계약에 없다. -->
-          <ContractGap field="계획 준수 표(셋업 · E 계획/실제 · 손절 계획/실제 · 청산 · 결과 · 지킴 판정 · 사유)" reason="ui.account.v1 plan 은 진입 때 얼린 검토(수량·평단·점수)만 — 계획 대 실제 비교 계약 필요" />
-          {#each gapsFor(d, ['plan_review', 'advice']) as g (g.field)}<ContractGap field={GAP_LABEL[g.field] ?? g.field} reason={g.reason} compact />{/each}
         </AcctSection>
       {/if}
 
-      {#if d.row_defects.length}
-        <details class="defects">
-          <summary>원장 결함 파일 {d.row_defects.length}건 제외</summary>
-          <ul>{#each d.row_defects as r (r.table + r.key)}<li class="mono">{r.table} · {r.key} — {r.reason}</li>{/each}</ul>
-        </details>
-      {/if}
-      <RowDefects defects={d.defects} />
     </div>
   {/snippet}
 </TopicBody>
@@ -519,13 +494,6 @@
     overflow-wrap: anywhere;
   }
 
-  .rows li {
-    display: grid;
-    gap: 2px;
-    padding: 8px 0;
-    border-bottom: 1px solid var(--line);
-  }
-
   .chips {
     margin-bottom: 10px;
   }
@@ -538,11 +506,6 @@
     margin: 4px 0;
     font-size: var(--fs-12);
     color: var(--ink3);
-  }
-
-  .defects {
-    font-size: var(--fs-12);
-    color: var(--ink);
   }
 
   @media (max-width: 760px) {

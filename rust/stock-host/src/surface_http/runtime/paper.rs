@@ -60,7 +60,7 @@ use stock_domain::sqlite::EXECUTION_SCHEMA_VERSION;
 
 use super::display::Display;
 use super::read::{self, InstrumentMap, PaperDecl};
-use super::review::decimal128;
+use super::portfolio::decimal128;
 use super::{
     Answer, RuntimeRead, at_text, at_value, gap, join, local_date, market_id, named, named_read,
     sql_refused,
