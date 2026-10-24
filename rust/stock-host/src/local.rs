@@ -1247,9 +1247,6 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             format!("stock-runtime:{}", std::process::id()),
         )
     });
-    // The runner's tick-only observations, kept for the desk (`runner_observations`, parity 4).
-    let mut observations = matches!(evidence, Evidence::Runner { .. })
-        .then(|| crate::runner_observations::ObservationRecorder::new(&options.directory));
     let mut paper_log = PaperVenueLog::new();
     let mut paper_file = None;
     // The live role's status file, log and backup-stop producer
@@ -1625,7 +1622,7 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
             });
             lines.iter().for_each(|line| eprintln!("{line}"));
             let mut file = PaperStatusFile::new(&options.directory, paper_declared);
-            if let Some(line) = file.step(&statuses, !lines.is_empty(), at) {
+            if let Some(line) = file.step(&statuses, at) {
                 eprintln!("{line}");
             }
             paper_file = Some(file);
@@ -2034,12 +2031,6 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                         Ok(None) => {}
                         Err(_) => eprintln!("shadow runner tick log line refused"),
                     }
-                    if let Some(line) = observations
-                        .as_mut()
-                        .and_then(|o| o.record(&report, runner))
-                    {
-                        eprintln!("{line}");
-                    }
                     for (name, provenance) in &report.daily_opened {
                         daily_feed_line(name, provenance);
                     }
@@ -2181,19 +2172,14 @@ async fn run(kind: ServiceKind, options: Options) -> Result<()> {
                             eprintln!("{line}");
                         }
                     }
-                    let changed = match paper_log.step(&statuses, now) {
-                        Ok(lines) => {
-                            lines.iter().for_each(|line| eprintln!("{line}"));
-                            !lines.is_empty()
-                        }
-                        Err(_) => {
-                            eprintln!("paper venue status log line refused");
-                            false
-                        }
-                    };
+                    match paper_log.step(&statuses, now) {
+                        Ok(lines) => lines.iter().for_each(|line| eprintln!("{line}")),
+                        Err(_) => eprintln!("paper venue status log line refused"),
+                    }
+                    // The file at every read, the line on a change only (FIX-1025 B1(a)).
                     if let Some(line) = paper_file
                         .as_mut()
-                        .and_then(|file| file.step(&statuses, changed, now))
+                        .and_then(|file| file.step(&statuses, now))
                     {
                         eprintln!("{line}");
                     }

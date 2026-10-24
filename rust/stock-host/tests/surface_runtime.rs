@@ -1996,7 +1996,7 @@ fn write_status(
         monotonic_ns: at_ns,
         unix_ns: at_ns,
     };
-    assert_eq!(file.step(statuses, true, at), None);
+    assert_eq!(file.step(statuses, at), None);
 }
 
 /// `ui.runtime_paper.v1` over the fixture's deployment and a paper

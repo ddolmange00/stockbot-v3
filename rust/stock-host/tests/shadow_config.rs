@@ -2717,7 +2717,7 @@ fn a_paper_venue_that_cannot_open_is_disabled_and_shadow_opens() {
         );
         let dir = Temp::new();
         let mut file = PaperStatusFile::new(&dir.0, true);
-        assert_eq!(file.step(&status, false, now), None, "due at boot, written");
+        assert_eq!(file.step(&status, now), None, "due at boot, written");
         let written: Value =
             serde_json::from_slice(&std::fs::read(dir.0.join(PAPER_STATUS_FILE)).expect("file"))
                 .expect("json");
@@ -2738,6 +2738,81 @@ fn a_paper_venue_that_cannot_open_is_disabled_and_shadow_opens() {
                 .iter()
                 .all(|status| status.reason_code == Some(code))
         );
+    }
+}
+
+/// FIX-1025 B1(a): a broker read that restates the same account — new instants,
+/// holdings priced anew — rewrites the status file and writes no
+/// `PAPER_VENUE_STATUS` line; a change of what the status says (readiness, a
+/// reason, the cash, the shares held) writes one.
+#[test]
+fn a_paper_status_line_is_written_on_a_change_and_the_file_at_every_read() {
+    let cash = |at: i64, orderable: i64, price: &str, qty: u64| {
+        let mut observation = stock_host::execution::BrokerCashObservation {
+            account_id: PAPER_ACCOUNT.to_string(),
+            market: MarketId::Kr,
+            venue: "KIS_PAPER".to_string(),
+            orderable_cash: Some(money(orderable)),
+            deposit: Some(money(orderable)),
+            as_of_ns: Some(at),
+            observed_at_ns: at,
+            valid_until_ns: at + 60_000_000_000,
+            source_tr: "VTTC8908R".to_string(),
+            quality: stock_domain::quality::Quality::Healthy,
+            reason: None,
+            balance: None,
+        };
+        observation.balance = Some(
+            serde_json::from_value(json!({
+                "source_tr": "VTTC8434R", "as_of_ns": at, "held_instruments": 1,
+                "holdings": [{"symbol": "005930", "qty": qty, "avg_price": "70000",
+                              "price": price, "eval_amount": price, "pnl": price}],
+            }))
+            .expect("balance facts"),
+        );
+        observation
+    };
+    let status = |at: i64, ready: bool, orderable: i64, price: &str, qty: u64| {
+        let mut status = stock_host::execution::kis_venue::PaperVenueStatus::disabled(
+            PAPER_ACCOUNT,
+            PAPER_ENV_MISSING,
+            "env",
+        );
+        status.new_risk_ready = ready;
+        status.broker_cash = Some(cash(at, orderable, price, qty));
+        vec![status]
+    };
+    let (t0, t1, t2) = (day(9, 0, 0), day(9, 0, 5), day(9, 0, 10));
+    let dir = Temp::new();
+    let path = dir.0.join(PAPER_STATUS_FILE);
+    let mut log = PaperVenueLog::new();
+    let mut file = PaperStatusFile::new(&dir.0, true);
+    let produced = |path: &Path| -> i64 {
+        let written: Value =
+            serde_json::from_slice(&std::fs::read(path).expect("file")).expect("json");
+        written["produced_at_ns"].as_i64().expect("produced_at_ns")
+    };
+
+    let first = status(t0, true, 1_000_000, "71000", 10);
+    assert_eq!(log.step(&first, time(t0)).expect("lines").len(), 1, "first status: a line");
+    assert_eq!(file.step(&first, time(t0)), None);
+    assert_eq!(produced(&path), t0);
+    assert_eq!(file.step(&first, time(t0 + 50_000_000)), None);
+    assert_eq!(produced(&path), t0, "the same status: not written again");
+
+    // The next read: new instants, the holding priced anew.
+    let read = status(t1, true, 1_000_000, "71500", 10);
+    assert!(log.step(&read, time(t1)).expect("lines").is_empty(), "no line for a read");
+    assert_eq!(file.step(&read, time(t1)), None);
+    assert_eq!(produced(&path), t1, "the file is rewritten at every read");
+
+    // What the status says changes: each is a line.
+    for changed in [
+        status(t2, false, 1_000_000, "71500", 10),
+        status(t2, true, 900_000, "71500", 10),
+        status(t2, true, 900_000, "71500", 11),
+    ] {
+        assert_eq!(log.step(&changed, time(t2)).expect("lines").len(), 1, "{changed:?}");
     }
 }
 
