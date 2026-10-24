@@ -2,8 +2,9 @@
 //! `rearm_legs`, `note_partial_legs`, `withdraw_losing_add`): the ladder
 //! machine twice on the print, each rung a subject.
 //!
-//! * `mark_rearm` — an X-model leg whose `DAY` order expired unfilled, or that was withdrawn
-//!   before the closing call (`LEG_WINDOW_CLOSED`), is planned again at its price and size (l7,
+//! * `mark_rearm` — an X-model leg whose `DAY` order expired unfilled (it rests through the close
+//!   since FIX-1025 H3; one an older binary withdrew before the closing call, `LEG_WINDOW_CLOSED`,
+//!   likewise), is planned again at its price and size (l7,
 //!   one `LADDER_REARM` link naming them) while the scenario is valid and the lot's re-arm latch
 //!   is on; a ladder profile's leg that ended part-filled is noted once in the lot's short legs
 //!   instead (l6p, `ladder_leg_partial`).

@@ -312,7 +312,7 @@ fn a_print_at_the_persons_highest_line_folds_their_legs() {
 /// | 8 | leg | Working | clock | warn freeze | w1 |
 /// | 9 | entry | Working | clock | warn freeze, window open | — (the entry is not frozen) |
 /// | 10 | main | Working | clock | window open, VI in force | default (FIX-1021: VI withdraws no entry) |
-/// | 11 | leg | Working | clock | session unknown | w4 |
+/// | 11 | leg | Working | clock | session unknown | default (FIX-1025 H3: a leg rests through the close) |
 /// | 12 | pyramid | Working | clock | window open, VI resuming (not clear) | w2b |
 /// | 13 | pyramid (absorption add) | Working | clock | warn freeze, window open | — (FLOW-1018 §1-5: the freeze does not withdraw it) |
 #[test]
@@ -374,14 +374,15 @@ fn the_main_the_plan_withdrawals_and_the_clock_follow_the_traced_rungs() {
     assert_eq!(
         rows,
         [
-            "l12", "l13w", "default", "p1", "p2", "p3", "l14", "l16", "w1", "default", "default", "w4",
+            "l12", "l13w", "default", "p1", "p2", "p3", "l14", "l16", "w1", "default", "default",
+            "default",
             "w2b", "default"
         ]
     );
     assert_eq!(chain_actions(&out[0]), ["AskAdd(MAIN)"]);
     assert_eq!(chain_actions(&out[1]), ["Cancel(MAIN_WITHDRAWS_LEGS)"]);
     assert_eq!(chain_actions(&out[4]), ["Cancel(PYRAMID_WITHDRAWS_PLAN)"]);
-    assert_eq!(chain_actions(&out[11]), ["Cancel(LEG_WINDOW_CLOSED)"]);
+    assert!(chain_actions(&out[11]).is_empty(), "{:?}", out[11]);
 }
 
 /// The latch keeps the first reason: a kill on an X-model lot turns it off; a closed scenario

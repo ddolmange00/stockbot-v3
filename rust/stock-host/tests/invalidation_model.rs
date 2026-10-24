@@ -2079,13 +2079,12 @@ fn a_leg_cancelled_during_the_session_is_not_re_armed() {
     assert_eq!(lot.rung("leg2"), RungStatus::Working, "re-armed and laid");
 }
 
-/// Review C2 (lead 46 decision 2, `STRATEGY.md` §4-1 "X 아래 체결 없음"): a
-/// leg still resting a minute before the regular session ends is withdrawn
-/// `LEG_WINDOW_CLOSED` — the closing call's single price could fill it under
-/// `X` — and, the withdrawal standing in for the `DAY` expiry, the next
-/// session re-arms it with `X` unchanged.
+/// FIX-1025 H3 (lead 10-25, replacing Review C2's `LEG_WINDOW_CLOSED`): a leg
+/// still resting a minute before the regular session ends stays — no cancel on
+/// the clock; its `DAY` order ends with the session and the next session
+/// re-arms it with `X` unchanged.
 #[test]
-fn a_leg_is_withdrawn_before_the_closing_call_and_re_armed_the_next_session() {
+fn a_leg_rests_through_the_close_and_is_re_armed_the_next_session() {
     let mut lot = Lot::starter_filled();
     let leg2 = lot.rest_leg2();
     let at = kst(15, 19, 0);
@@ -2098,15 +2097,15 @@ fn a_leg_is_withdrawn_before_the_closing_call_and_re_armed_the_next_session() {
     lot.seq = seq;
     let batch = lot.take(batch);
     assert!(
-        batch.outputs.contains(&ManageOutput::Cancel {
-            position_id: lot.position_id.clone(),
-            intent_id: leg2.clone(),
-            reason: CancelReason::LegWindowClosed,
-        }),
+        !batch.outputs.iter().any(|output| matches!(
+            output,
+            ManageOutput::Cancel { intent_id, .. } if *intent_id == leg2
+        )),
         "{:?}",
         batch.outputs
     );
-    lot.expire(&leg2, kst(15, 19, 1));
+    assert_eq!(lot.rung("leg2"), RungStatus::Working, "it rests");
+    lot.expire(&leg2, kst(15, 30, 0));
     assert_eq!(lot.rung("leg2"), RungStatus::Reaped);
     lot.mark(10_050, kst_on(23, 9, 30, 0));
     assert_eq!(lot.rung("leg2"), RungStatus::Working, "re-armed and laid");
@@ -2468,23 +2467,23 @@ fn a_tickets_legs_are_planned_rungs_and_its_lowest_line_is_the_lots_stop() {
 }
 
 /// Lead decision 2 (10-19): a person's leg that did not fill does not die at the session's end —
-/// withdrawn before the closing call, as every leg, it is laid again the next session at its price
-/// and shares and sent again at once (ladder l11, 2026-10-22: no arming band).
+/// it rests through the close, as every leg (FIX-1025 H3: no withdrawal before the closing call),
+/// its `DAY` order ends with the session, and it is laid again the next session at its price and
+/// shares and sent again at once (ladder l11, 2026-10-22: no arming band).
 #[test]
 fn a_tickets_unfilled_leg_carries_over_to_the_next_session() {
     let mut lot = Lot::ticket_filled(&ticket(Vec::new(), None));
     let leg2 = lot.rest_leg2();
     let closing = lot.tick_clock(kst(15, 19, 0));
     assert!(
-        closing.outputs.contains(&ManageOutput::Cancel {
-            position_id: lot.position_id.clone(),
-            intent_id: leg2.clone(),
-            reason: CancelReason::LegWindowClosed,
-        }),
+        !closing.outputs.iter().any(|output| matches!(
+            output,
+            ManageOutput::Cancel { intent_id, .. } if *intent_id == leg2
+        )),
         "{:?}",
         closing.outputs
     );
-    lot.expire(&leg2, kst(15, 19, 1));
+    lot.expire(&leg2, kst(15, 30, 0));
     assert_eq!(lot.rung("leg2"), RungStatus::Reaped);
     let again = lot.mark(10_050, kst_on(23, 9, 30, 0));
     assert_eq!(lot.rung("leg2"), RungStatus::Working, "laid again and sent");

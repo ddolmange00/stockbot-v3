@@ -181,8 +181,9 @@ impl RungCtx<'_> {
     /// §4-1 재무장: the leg bought nothing, its trigger is over the stop, it was sent on an
     /// earlier trading day, and its `DAY` order ended `CANCELLED` at or after that day's session
     /// completion with no cancel asked here (an end before it is somebody's cancel — execd's kill
-    /// sweep, an operator, a drain) or was withdrawn before the closing call
-    /// (`LEG_WINDOW_CLOSED`, which stands in for the expiry whenever it ended).
+    /// sweep, an operator, a drain) or was withdrawn before the closing call by an older binary
+    /// (`LEG_WINDOW_CLOSED`, which stands in for the expiry whenever it ended; FIX-1025 H3 removed
+    /// the withdrawal — a leg rests through the close).
     fn rearmable(&self) -> Cell<bool> {
         let lot = self.lot;
         let Some(rung) = self.leg() else {
@@ -205,8 +206,9 @@ impl RungCtx<'_> {
 /// unfilled leg carried over to the next session is shown planned, lead decision 2): the leg
 /// bought nothing, its trigger is over the highest stop line in force, it was sent on an earlier
 /// trading day than `now`'s, and its `DAY` order ended `CANCELLED` at or after that day's session
-/// completion with no cancel asked here, or was withdrawn before the closing call
-/// (`LEG_WINDOW_CLOSED`). `None` = the session had to be read and `calendar` is none.
+/// completion with no cancel asked here, or was withdrawn before the closing call by an older
+/// binary (`LEG_WINDOW_CLOSED`, FIX-1025 H3). `None` = the session had to be read and `calendar`
+/// is none.
 pub fn leg_rearms(
     memory: &super::super::ManageMemory,
     state: &stock_position::PositionState,

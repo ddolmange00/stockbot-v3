@@ -1600,7 +1600,7 @@ note = "no EXIT_BY_AVG decided, kill clear, the latest closing judgement not bro
 name = "rung_rearmable"
 unknown = "skip"
 owner = "de"
-note = "nothing bought, the trigger over the stop, sent on an earlier trading day, its DAY order ended Cancelled at or after that day's session end with no cancel asked here, or withdrawn LEG_WINDOW_CLOSED (rearm_legs)"
+note = "nothing bought, the trigger over the stop, sent on an earlier trading day, its DAY order ended Cancelled at or after that day's session end with no cancel asked here, or withdrawn LEG_WINDOW_CLOSED by an older binary (rearm_legs; FIX-1025 H3: a leg rests through the close)"
 
 [[predicate]]
 name = "first_planned_leg"
