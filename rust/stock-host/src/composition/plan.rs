@@ -804,9 +804,20 @@ pub const WATCH_BELOW_THRESHOLD: &str = "WATCH_BELOW_THRESHOLD";
 /// trigger.
 pub const WATCH_STORY_WEAK: &str = "WATCH_STORY_WEAK";
 
-/// The watch list's markers ([`WATCH_BELOW_THRESHOLD`], [`WATCH_STORY_WEAK`]): a candidate whose
-/// last why_not starts with one waits on the watch list (`scan.rs` `watching`).
-pub const WATCH_MARKERS: [&str; 2] = [WATCH_BELOW_THRESHOLD, WATCH_STORY_WEAK];
+/// The why_not marker of a candidate whose card the entry grades do not admit, or whose playbook
+/// has no score table (`g19c4`, `GATE_GRADE_NOT_ADMITTED`; `g19c5`, `GATE_GRADE_UNGRADED`;
+/// FIX-1025 C2): it stays on the watch list as a score refusal does, judged again at its next
+/// trigger — its own mark, not the threshold's (a C card is over the threshold).
+pub const WATCH_GRADE_NOT_ADMITTED: &str = "WATCH_GRADE_NOT_ADMITTED";
+
+/// The watch list's markers ([`WATCH_BELOW_THRESHOLD`], [`WATCH_STORY_WEAK`],
+/// [`WATCH_GRADE_NOT_ADMITTED`]): a candidate whose last why_not starts with one waits on the
+/// watch list (`scan.rs` `watching`).
+pub const WATCH_MARKERS: [&str; 3] = [
+    WATCH_BELOW_THRESHOLD,
+    WATCH_STORY_WEAK,
+    WATCH_GRADE_NOT_ADMITTED,
+];
 
 /// The sector used for an instrument whose facts name none.
 pub const UNCLASSIFIED_SECTOR: &str = "UNCLASSIFIED";
@@ -885,6 +896,72 @@ pub struct PlanPolicy {
     pub quote_max_age_ns: i64,
     /// A live account's declared order caps ([`LiveCaps`]); `None` for every other account.
     pub live_caps: Option<LiveCaps>,
+    /// The card grades an entry is admitted at ([`EntryGrades`], FIX-1025 C1/C2): the deploy's
+    /// `runner.entry_grades`, A and B unless set.
+    pub entry_grades: EntryGrades,
+}
+
+/// The card grades an entry of any kind is admitted at (FIX-1025 C1·C2, 정민님 2026-10-25 "매매
+/// 등급도 A,B등급만"): the deploy's `runner.entry_grades` (`shadow_config.rs`), A and B by default —
+/// one set for the planning pass's seats (`runner/resting.rs`), the gate's `g19c4` (a trigger's
+/// card, a starter's own), the standing rank's hold and the runner's grade floor. The score's own
+/// threshold (grade D, `ScoreCard::enters`) stays the kernel's: this is the selection, not the
+/// score's meaning.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct EntryGrades(BTreeSet<String>);
+
+/// The grades an entry is admitted at by default (정민님 2026-10-25: A and B).
+pub const ENTRY_GRADES: [&str; 2] = ["A", "B"];
+
+impl Default for EntryGrades {
+    fn default() -> EntryGrades {
+        EntryGrades(
+            ENTRY_GRADES
+                .iter()
+                .map(|grade| (*grade).to_owned())
+                .collect(),
+        )
+    }
+}
+
+impl EntryGrades {
+    /// The set of `grades` (each `A`, `B`, `C` or `D`, at least one).
+    ///
+    /// # Errors
+    ///
+    /// A grade outside `A`–`D`, or none.
+    pub fn new(grades: impl IntoIterator<Item = String>) -> Result<EntryGrades, String> {
+        let grades: BTreeSet<String> = grades.into_iter().collect();
+        if grades.is_empty() {
+            return Err("runner.entry_grades names no grade".to_owned());
+        }
+        if let Some(grade) = grades
+            .iter()
+            .find(|grade| !matches!(grade.as_str(), "A" | "B" | "C" | "D"))
+        {
+            return Err(format!("runner.entry_grades: {grade} is no grade (A-D)"));
+        }
+        Ok(EntryGrades(grades))
+    }
+
+    /// Whether a card of `grade` enters.
+    pub fn admits(&self, grade: ScoreGrade) -> bool {
+        self.0.contains(grade.code())
+    }
+
+    /// Whether a list grade spelled `code` (`A` … `D`) enters.
+    pub fn admits_code(&self, code: &str) -> bool {
+        self.0.contains(code)
+    }
+
+    /// The admitted grades, `A` first, joined by `·` (the refusal's text).
+    pub fn spelled(&self) -> String {
+        self.0
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("·")
+    }
 }
 
 /// A live account's declared order caps (`[[live]]` `order_notional_cap`,
@@ -926,6 +1003,7 @@ impl PlanPolicy {
             fees,
             quote_max_age_ns,
             live_caps: None,
+            entry_grades: EntryGrades::default(),
         })
     }
 }
@@ -1721,7 +1799,8 @@ pub enum CandidateDirective {
         /// The marker the refusing row releases it by, when it names one: a
         /// score refusal's [`WATCH_BELOW_THRESHOLD`] (the gate table's `g19c1`/`g19c2`,
         /// 정민님 §19 ④ — the card stays on the watch list), a weak story's accumulation
-        /// pair's [`WATCH_STORY_WEAK`] (`g19c3`).
+        /// pair's [`WATCH_STORY_WEAK`] (`g19c3`), a grade not admitted's or an ungraded one's
+        /// [`WATCH_GRADE_NOT_ADMITTED`] (`g19c4`, `g19c5`).
         marker: Option<String>,
     },
 }
@@ -1928,6 +2007,10 @@ struct Prepared<'a> {
     /// package or facts the planner cannot size, or whose playbook has no table.
     /// It orders the batch, sizes the entry and gates it (`g19c*`).
     card: Option<PlaybookCard>,
+    /// The package grades its entries (FIX-1025 C2): it pins the playbook factory
+    /// (`SETUP_SCENARIO_FACTORY_V2`), so every draft of it has a playbook — one with no card has
+    /// no score table (`g19c5`, `GATE_GRADE_UNGRADED`).
+    graded: bool,
     /// The entry archetype the package's discovery rule declares, when it is not a setup
     /// rule (the intraday momentum rule: `BREAKOUT`, 300 bp) — the cap its trigger fires
     /// under ([`Prepared::limit_rule`]).
@@ -3819,6 +3902,7 @@ fn prepare_with<'a>(
         usable,
         setup,
         card,
+        graded: ScenarioFactory::of(&compiled.frozen.ir) == Ok(ScenarioFactory::SetupV2),
         rule_archetype: compiled
             .frozen
             .ir
@@ -4526,7 +4610,7 @@ fn size(
     })
 }
 
-/// Which of the score's rows a card is refused by (`g19c1`, `g19c2`, `g19c3`).
+/// Which of the score's rows a card is refused by (`g19c1`, `g19c2`, `g19c3`, `g19c4`, `g19c5`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ScoreRefusal {
     /// No known row: no score to grade (rule .8).
@@ -4536,6 +4620,12 @@ enum ScoreRefusal {
     /// FLOW-1018 §1-7 '구현 10-18 — 프로필': an accumulation ladder of a stock its story grades B
     /// or C (정민님 10-18 '약한 종목 모아가기 진입 안 함').
     LadderStoryWeak,
+    /// FIX-1025 C2 (`g19c4`): a card over the threshold whose grade the account's
+    /// [`EntryGrades`] do not admit (a C under the A·B default).
+    GradeNotAdmitted,
+    /// FIX-1025 C2 (`g19c5`, lead decision D7): a playbook package's risk-sized entry whose
+    /// playbook has no score table (PB-EVT until a table is pinned) — no grade, no entry.
+    Ungraded,
 }
 
 /// FLOW-1018 §1-7 '구현 10-18 — 프로필': the draft's setup family
@@ -4738,29 +4828,47 @@ fn rebuy_refusal(entry: &Prepared<'_>, input: &PlanInput<'_>) -> Option<Refusal>
 /// the regime, the coverage) — follows the condition as `evidence name=value`
 /// pairs, a scaled value written `raw e-scale` (lead 46 pre-install review 9:
 /// the refused rows measured per indicator like the entered ones).
+///
+/// FIX-1025 C2 (정민님 2026-10-25 "매매 등급도 A,B등급만", lead decision D7): one admission for
+/// every entry kind — a trigger's card at the gate (`g19c4`), a starter's own card in its sizing
+/// ([`size_starter`]), a waiting candidate's preview card in the standing rank
+/// ([`hold_request`]). A card over the threshold whose grade `grades` do not admit is refused
+/// `GATE_GRADE_NOT_ADMITTED`; a playbook package's risk-sized draft with no card — its playbook
+/// has no score table (PB-EVT) — `GATE_GRADE_UNGRADED`. A draft of a package that grades nothing
+/// (no playbook factory) or that is not risk-sized is not judged here, as before.
 fn below_threshold(
     entry: &Prepared<'_>,
     card: Option<&PlaybookCard>,
+    grades: &EntryGrades,
 ) -> Option<(ScoreRefusal, Refusal)> {
-    let full = card?;
+    let Some(full) = card else {
+        return ungraded(entry);
+    };
     let card = &full.card;
     if card.enters() {
+        if !grades.admits(card.grade) {
+            let evidence = card_evidence(full);
+            return Some((
+                ScoreRefusal::GradeNotAdmitted,
+                entry.refusal(
+                    Gate::Size,
+                    NoTradeReason::CapitalDeny,
+                    format!(
+                        "GATE_GRADE_NOT_ADMITTED: {} grade {} (score_ppm {}, coverage_ppm {}, rule {}) is not an admitted entry grade ({}) | evidence {evidence}",
+                        card.playbook.code(),
+                        card.grade.code(),
+                        card.score_ppm.map_or_else(|| "none".to_owned(), |score| score.to_string()),
+                        card.coverage_ppm,
+                        card.rule,
+                        grades.spelled(),
+                    ),
+                ),
+            ));
+        }
         // FLOW-1018 §1-7 '프로필': a card that enters still holds a weak story's ladder (g19c3).
         return ladder_story_weak(entry, full);
     }
-    let mut evidence = Vec::new();
-    card_record(full, &mut evidence);
-    let evidence = evidence
-        .iter()
-        .map(|(name, raw, scale)| {
-            if *scale == 0 {
-                format!("{name}={raw}")
-            } else {
-                format!("{name}={raw}e-{scale}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
+    let evidence = card_evidence(full);
     // Rule .8 (lead 46 C2 review 4): a card with no known row has no score to grade — it
     // does not enter, by its coverage (`SCORE_COVERAGE_LOW:<coverage_ppm>`), never a
     // forced B; its rows say why each is unknown.
@@ -4792,6 +4900,46 @@ fn below_threshold(
             card.rule,
         ),
     )))
+}
+
+/// The card's own evidence (`card_record`) as `name=value` pairs, a scaled value `raw e-scale`
+/// ([`below_threshold`]'s refusal text).
+fn card_evidence(full: &PlaybookCard) -> String {
+    let mut evidence = Vec::new();
+    card_record(full, &mut evidence);
+    evidence
+        .iter()
+        .map(|(name, raw, scale)| {
+            if *scale == 0 {
+                format!("{name}={raw}")
+            } else {
+                format!("{name}={raw}e-{scale}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// FIX-1025 C2 (`g19c5`, lead decision D7): a draft of a package that grades its entries
+/// ([`Prepared::graded`]), risk-sized, with no card — its playbook has no score table (PB-EVT,
+/// until a pinned table version gives it one) — is refused `GATE_GRADE_UNGRADED`: no grade is
+/// read, so none is admitted. `None` for every other draft.
+fn ungraded(entry: &Prepared<'_>) -> Option<(ScoreRefusal, Refusal)> {
+    let risk = matches!(&entry.usable, Ok(usable) if matches!(usable.sizing, Sizing::Risk { .. }));
+    if !(entry.graded && risk && entry.card.is_none()) {
+        return None;
+    }
+    Some((
+        ScoreRefusal::Ungraded,
+        entry.refusal(
+            Gate::Size,
+            NoTradeReason::CapitalDeny,
+            format!(
+                "GATE_GRADE_UNGRADED: {} has no score table under its package's score tables - no grade, no entry",
+                entry.draft.candidate_id.structural_scope(),
+            ),
+        ),
+    ))
 }
 
 /// [`size`] once the entry's risk is known (`risk_ppm`: the card's tier and, on the type table,
@@ -5591,7 +5739,9 @@ fn hold_request_with(
     if entry.draft.scenario.coordinates().stop().is_none() {
         return Ok(Err("RANK_NO_STOP"));
     }
-    if below_threshold(&entry, entry.card.as_ref()).is_some() {
+    // FIX-1025 C3: a card the entry grades do not admit (a C) holds nothing, as one under the
+    // threshold — it would not enter.
+    if below_threshold(&entry, entry.card.as_ref(), &input.policy.entry_grades).is_some() {
         return Ok(Err("RANK_CARD_REFUSED"));
     }
     Ok(
@@ -7389,6 +7539,7 @@ fn prepare_starter<'a>(
         usable,
         setup,
         card,
+        graded: ScenarioFactory::of(&compiled.frozen.ir) == Ok(ScenarioFactory::SetupV2),
         rule_archetype: compiled
             .frozen
             .ir
@@ -7459,7 +7610,9 @@ fn size_starter(
     // entry under the threshold. FLOW-1018 §1-4: a starter splits its pair's entry (a T2
     // breakout, a breakout package's) — its type is the pair's.
     let card = entry.card.as_ref();
-    if let Some((_, refusal)) = below_threshold(entry, card) {
+    // FIX-1025 C2: the starter is admitted at the same grades as any entry (the gate sees no
+    // starter's card, `gate.rs` `decide`), its playbook ungraded refused alike.
+    if let Some((_, refusal)) = below_threshold(entry, card, &input.policy.entry_grades) {
         return Ok(Err(refusal));
     }
     let setup_type = SetupType::of(entry.setup.as_ref());

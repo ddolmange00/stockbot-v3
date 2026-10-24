@@ -148,12 +148,16 @@
 //!
 //! # The planning pass
 //!
-//! `runner.resting` (optional, `{ "grades": ["A", "B"], "plan_per_sector": 5,
-//! "resting_per_sector": 3 }`; FIX-1021 A3, 정민님 2026-10-21) is the planning pass's selection
-//! (`composition::runner::RestingPolicy`): the list grades it places, and per sector the
-//! best-ranked candidates that keep a planned scenario and the best of those that rest a limit.
-//! Absent = those defaults; a grade outside `A`–`D`, none, or more resting than planned is
-//! refused. `deploy init` writes the key only when the operator file names it: one setting widens
+//! `runner.entry_grades` (optional, `["A", "B"]`; FIX-1025 C1, 정민님 2026-10-25 "매매 등급도
+//! A,B등급만") is the one set of card grades every entry is admitted at
+//! (`composition::plan::EntryGrades`): the planning pass's seats, the planner's gate (a trigger, a
+//! starter, the standing rank's hold) and the runner's grade floor. Absent = A and B; a grade
+//! outside `A`–`D`, or none, is refused.
+//!
+//! `runner.resting` (optional, `{ "plan_per_sector": 5, "resting_per_sector": 3 }`; FIX-1021 A3,
+//! 정민님 2026-10-21) is the planning pass's selection (`composition::runner::RestingPolicy`): per
+//! sector the best-ranked candidates that keep a planned scenario and the best of those that rest
+//! a limit. Absent = those defaults; more resting than planned is refused. `deploy init` writes the key only when the operator file names it: one setting widens
 //! the pass without a rebuild.
 //!
 //! # The universe's session
@@ -591,6 +595,10 @@ struct RunnerDecl {
     /// "The universe's session"); absent = not stated.
     #[serde(default)]
     universe_as_of: BTreeMap<String, NaiveDate>,
+    /// The grades every entry is admitted at (module doc, "The planning pass"); absent = A and
+    /// B.
+    #[serde(default)]
+    entry_grades: Option<Vec<String>>,
     /// The planning pass's selection (module doc, "The planning pass"); absent = the defaults.
     #[serde(default)]
     resting: Option<RestingDecl>,
@@ -604,8 +612,6 @@ struct RunnerDecl {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct RestingDecl {
-    /// The list grades the pass places.
-    pub grades: Vec<String>,
     /// Per sector, the candidates that keep a planned scenario.
     pub plan_per_sector: usize,
     /// Per sector, the candidates that rest a limit.
@@ -2364,15 +2370,20 @@ impl ShadowConfig {
             };
             universe_as_of.insert(market.code(), *day);
         }
-        let resting = match &runner.resting {
-            None => RestingPolicy::default(),
-            Some(decl) => RestingPolicy::new(
-                decl.grades.iter().cloned(),
-                decl.plan_per_sector,
-                decl.resting_per_sector,
-            )
-            .map_err(|why| composition(format!("shadow config: {why}")))?,
+        let grades: Vec<String> = match &runner.entry_grades {
+            None => crate::composition::plan::ENTRY_GRADES
+                .iter()
+                .map(|grade| (*grade).to_owned())
+                .collect(),
+            Some(grades) => grades.clone(),
         };
+        let defaults = RestingPolicy::default();
+        let (plan_per_sector, resting_per_sector) = runner.resting.as_ref().map_or(
+            (defaults.plan_per_sector, defaults.resting_per_sector),
+            |decl| (decl.plan_per_sector, decl.resting_per_sector),
+        );
+        let resting = RestingPolicy::new(grades, plan_per_sector, resting_per_sector)
+            .map_err(|why| composition(format!("shadow config: {why}")))?;
         let daily_loss_ppm = match runner.daily_loss_limit_pct {
             None => crate::composition::runner::DAILY_LOSS_LIMIT_PPM,
             Some(pct) if pct <= 100 => i64::from(pct) * 10_000,

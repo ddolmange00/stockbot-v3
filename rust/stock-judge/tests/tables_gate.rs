@@ -405,6 +405,75 @@ fn a_score_refusal_releases_its_trigger_watch_below_threshold() {
     assert_eq!(decision_actions(&out[2]), ["Record(CAPITAL_DENY)"]);
 }
 
+/// FIX-1025 C2 (정민님 2026-10-25 "매매 등급도 A,B등급만"): a trigger whose card is over the threshold
+/// but graded outside the entry grades is refused at g19c4 (`GATE_GRADE_NOT_ADMITTED`), one of a
+/// graded package with no score table at g19c5 (`GATE_GRADE_UNGRADED`) — both released
+/// `WATCH_GRADE_NOT_ADMITTED`; a starter is not judged by either row (its sizing reads its card:
+/// `CAPITAL_DENY`, written STARTER_REFUSED by the effector).
+///
+/// | # | request | grade | row |
+/// |---|---|---|---|
+/// | 0 | trigger | C under A·B | g19c4 |
+/// | 1 | trigger | no score table | g19c5 |
+/// | 2 | starter | C (its sizing refuses: CAPITAL_DENY) | g19e2 |
+#[test]
+fn a_grade_outside_the_entry_grades_or_none_releases_its_trigger_watch_grade_not_admitted() {
+    let catalogue = catalogue();
+    let gate = Table::<Gate>::load(GATE, &catalogue, &Spelled).expect("gate");
+    let subjects = (0..3)
+        .map(|_| Subject {
+            state: GateState::Requested,
+            event: Some("request".to_owned()),
+        })
+        .collect::<Vec<_>>();
+    let all = |code: &str| codes(&[Some(code), Some(code), Some(code)]);
+    let columns = vec![
+        ("class_entry", pattern("TTT")),
+        ("class_starter", pattern("FFT")),
+        ("in_starter_band", pattern("FFT")),
+        ("session_regular", pattern("TTT")),
+        ("session_known", pattern("TTT")),
+        ("add_window_open", pattern("TTT")),
+        ("market_event_age_ns", Column::Number(vec![num(1); 3])),
+        ("market_stale_ns", Column::Number(vec![num(900); 3])),
+        ("risk_sizing", pattern("TTT")),
+        ("scenario_has_stop", pattern("TTT")),
+        ("truth_state", all("MATCHED")),
+        ("quote_state", all("USABLE")),
+        ("vi_state", all("CLEAR")),
+        ("disclosure_gate", all("CLEAR")),
+        ("entry_score_coverage_low", pattern("FFF")),
+        ("entry_score_below_threshold", pattern("FFF")),
+        ("entry_grade_not_admitted", pattern("TFT")),
+        ("entry_grade_ungraded", pattern("FTF")),
+        ("entry_size_capital_deny", pattern("TTT")),
+    ];
+    let input = MatrixInput {
+        columns: ColumnInput::new(3, columns).expect("columns"),
+        causes: BTreeMap::new(),
+    };
+    let atoms = AtomMatrix::build(&catalogue, &input, &gate.predicates()).expect("atoms");
+    let out = decide_batch(&gate, &subjects, &atoms).expect("decided");
+    let rows: Vec<String> = out.iter().map(chain_row).collect();
+    assert_eq!(rows, ["g19c4", "g19c5", "g19e2"]);
+    assert_eq!(
+        decision_actions(&out[0]),
+        [
+            "Record(GATE_GRADE_NOT_ADMITTED)",
+            "ReleaseTrigger(WATCH_GRADE_NOT_ADMITTED)"
+        ]
+    );
+    assert_eq!(
+        decision_actions(&out[1]),
+        [
+            "Record(GATE_GRADE_UNGRADED)",
+            "ReleaseTrigger(WATCH_GRADE_NOT_ADMITTED)"
+        ]
+    );
+    assert_eq!(next(&out[0]), Some(GateState::Requested));
+    assert_eq!(decision_actions(&out[2]), ["Record(CAPITAL_DENY)"]);
+}
+
 /// FLOW-1018 §1-1 (T1.1, lead 10-18 — "잡주 거르개를 못 넘으면 등급 무관 진입 없음"): a trigger
 /// and a starter of an instrument the junk filter holds for now are refused at g12j
 /// (`JUNK_ENTRY_BLOCKED`, the junk owner's code), whatever the score; an entry the filter does

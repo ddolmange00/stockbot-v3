@@ -40,7 +40,7 @@ use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::manage::LadderOrigin;
 use stock_host::composition::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CAPITAL_BASE_AT_COST, CandidateDirective,
-    DesignationGate, GateInput, InstrumentFacts, JunkHold, LiveCaps, MAX_STOP_WIDTH_BP, MacroDial,
+    DesignationGate, EntryGrades, GateInput, InstrumentFacts, JunkHold, LiveCaps, MAX_STOP_WIDTH_BP, MacroDial,
     MarkedHolding, PlanAccount, PlanBatch, PlanError, PlanInput, PlanMarket, PlanPolicy, RankEntry,
     RankHold, RankInput, RankTable, RebuyGate, SETUP_TYPE_RISK_TIERS_V1, SetupCapital,
     SizingContext, SkippedDraft, StarterBatch, StarterDraft, StarterInput, Statistic,
@@ -5125,28 +5125,76 @@ fn a_watched_card_that_clears_its_rescore_says_so() {
     assert!(capital_links(&case.ok()).is_empty());
 }
 
+/// A C2 T4 setup draft's readings that score it C — the three zone rows and both RS rows at
+/// f = 1 (70k + 70k + 60k + 90k of the 640k known under rule .7: 453,125).
+const C_GRADE_PULL: &[(&str, f64)] = &[
+    ("zone_evidence_count", 4.0),
+    ("zone_timeframe_count", 3.0),
+    ("zone_hold_at_e", 1.0),
+    ("tiers_alignment_rank", 0.0),
+    ("trend_d1_hh_hl", 0.0),
+    ("trend_w1_hh_hl", 0.0),
+    ("trend_sma50_slope_pct", 0.0),
+    ("pullback_volume_ratio", 1.0),
+    ("rs_3m_vs_market_pp", 20.0),
+    ("rs_3m_vs_sector_pp", 10.0),
+    ("next_resistance_r", 1.0),
+];
+
+/// FIX-1025 C2 (정민님 2026-10-25 "매매 등급도 A,B등급만"): a card over the threshold graded C is
+/// refused under the default entry grades (A and B) — `GATE_GRADE_NOT_ADMITTED`, a `CAPITAL_DENY`
+/// policy row, its trigger released `WATCH_GRADE_NOT_ADMITTED` (on the watch list, judged again at
+/// its next trigger) — and enters once the deploy's `runner.entry_grades` names C.
+#[test]
+fn a_grade_c_card_enters_only_where_the_entry_grades_admit_c() {
+    let at = at_default();
+    let mut case = setup_case(at);
+    let id = case.add_id(
+        setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
+        BASE_GEOMETRY,
+    );
+    case.raw
+        .score
+        .insert("KRX:005930".to_owned(), pull_score(at, C_GRADE_PULL, &[]));
+    let row = assert_refused_by(
+        &case,
+        &id,
+        CandidateDirective::ReleaseTrigger {
+            candidate: id.clone(),
+            reason: NoTradeReason::CapitalDeny,
+            marker: Some("WATCH_GRADE_NOT_ADMITTED".to_owned()),
+        },
+    );
+    let condition = row.missing_condition().unwrap_or_default().to_owned();
+    assert!(
+        condition.starts_with("GATE_GRADE_NOT_ADMITTED: PB_PULL grade C (score_ppm 453125"),
+        "{condition}"
+    );
+    assert!(condition.contains("entry grade (A·B)"), "{condition}");
+
+    case.policy.entry_grades =
+        EntryGrades::new(["A", "B", "C"].map(str::to_owned)).expect("grades");
+    let batch = case.ok();
+    assert_eq!(batch.plans.len(), 1, "admitted at A·B·C");
+    assert_eq!(
+        numbers(capital_of(&batch, &id, at))["score_grade_c"],
+        (1, 0)
+    );
+    assert!(EntryGrades::new(Vec::new()).is_err());
+    assert!(EntryGrades::new(["E".to_owned()]).is_err());
+}
+
 /// Lead 46 pre-install review 8 (decision h, one order): the grade orders every draft of a
-/// tick, setup or not. A C2 T4 setup draft scored C — the three zone rows and both RS rows at
-/// f = 1 (70k + 70k + 60k + 90k of the 640k known under rule .7: 453,125) — is judged after a
-/// breakout draft with no card
+/// tick, setup or not. A C2 T4 setup draft scored C ([`C_GRADE_PULL`], admitted here: the entry
+/// grades widened to C) is judged after a breakout draft with no card
 /// (the base grade B), whose entry key is the later one; before, every setup draft came first.
 #[test]
 fn the_grade_orders_setup_and_other_drafts_alike() {
     let at = at_default();
-    let c_grade: &[(&str, f64)] = &[
-        ("zone_evidence_count", 4.0),
-        ("zone_timeframe_count", 3.0),
-        ("zone_hold_at_e", 1.0),
-        ("tiers_alignment_rank", 0.0),
-        ("trend_d1_hh_hl", 0.0),
-        ("trend_w1_hh_hl", 0.0),
-        ("trend_sma50_slope_pct", 0.0),
-        ("pullback_volume_ratio", 1.0),
-        ("rs_3m_vs_market_pp", 20.0),
-        ("rs_3m_vs_sector_pp", 10.0),
-        ("next_resistance_r", 1.0),
-    ];
+    let c_grade = C_GRADE_PULL;
     let mut case = setup_case(at);
+    case.policy.entry_grades =
+        EntryGrades::new(["A", "B", "C"].map(str::to_owned)).expect("grades");
     let setup = case.add_id(
         setup_candidate("KRX:005930", "C2_EMA21_PULLBACK", "T4"),
         BASE_GEOMETRY,

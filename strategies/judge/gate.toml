@@ -56,7 +56,7 @@
 
 [table]
 machine = "gate"
-version = "gate.2026-10-21.1"
+version = "gate.2026-10-25.1"
 events = ["request"]
 params = ["market_stale_ns"]
 classes = ["class_protective", "class_discretionary", "class_reduce", "class_raise", "class_add", "class_pyramid", "class_entry", "class_starter"]
@@ -808,6 +808,29 @@ when = "class_entry AND NOT class_starter AND entry_score_below_threshold"
 next = "Requested"
 do = ["record(SCORE_BELOW_THRESHOLD)", "candidate.release_trigger(WATCH_BELOW_THRESHOLD)"]
 code = "SCORE_BELOW_THRESHOLD"
+
+# FIX-1025 C2 (정민님 2026-10-25 "매매 등급도 A,B등급만", lead decision D7): one admission for every
+# entry kind - the card's grade must be one the deploy's runner.entry_grades admits (A and B by
+# default). A card over the threshold graded outside them (a C) is refused under its own mark,
+# WATCH_GRADE_NOT_ADMITTED (not the threshold's: its score is over it); a graded package's draft
+# whose playbook has no score table (PB-EVT until a pinned table version gives it one) has no grade
+# to admit. A starter's card is its sizing's (STARTER_REFUSED(CAPITAL_DENY), the same check in
+# plan.rs size_starter); the standing rank's hold of a C holds nothing.
+[[row]]
+id = "g19c4"
+event = "request"
+when = "class_entry AND NOT class_starter AND entry_grade_not_admitted"
+next = "Requested"
+do = ["record(GATE_GRADE_NOT_ADMITTED)", "candidate.release_trigger(WATCH_GRADE_NOT_ADMITTED)"]
+code = "GATE_GRADE_NOT_ADMITTED"
+
+[[row]]
+id = "g19c5"
+event = "request"
+when = "class_entry AND NOT class_starter AND entry_grade_ungraded"
+next = "Requested"
+do = ["record(GATE_GRADE_UNGRADED)", "candidate.release_trigger(WATCH_GRADE_NOT_ADMITTED)"]
+code = "GATE_GRADE_UNGRADED"
 
 # FLOW-1018 §1-7 '구현 10-18 — 프로필' (정민님 10-18 '약한 종목 모아가기 진입 안 함'): an accumulation
 # pair - one whose definition is the split (D3; G2 strategy audit H1: the setup's identity, not a

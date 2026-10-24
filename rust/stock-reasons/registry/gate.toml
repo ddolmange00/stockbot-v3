@@ -1044,6 +1044,16 @@ measure = ["entry_funnel"]
 args = { marker = "text?" }
 
 [[reason]]
+code = "WATCH_GRADE_NOT_ADMITTED"
+same_as = "candidate:WATCH_GRADE_NOT_ADMITTED"
+name_exempt = "관찰 목록 표지 — WATCH_BELOW_THRESHOLD 의 형제 철자(후보의 why_not 접두로 읽힘, 두 소유가 같은 코드)"
+ko = "진입 등급(기본 A·B) 밖이거나 등급을 매길 점수표가 없음 — 진입하지 않고 관찰 목록에 남아 다음 트리거에 다시 판정"
+kind = "record"
+severity = "info"
+measure = ["entry_funnel"]
+args = { marker = "text?" }
+
+[[reason]]
 code = "PLAN_GATE_DEFECT"
 ko = "결함 — 진입 관문 표의 결정을 계획기가 적용하지 못해 그 초안 · 후보만 거부"
 detail = "특징 층이 설명하지 않은 상태 칸 기록 · 확인 낱말이 없는 행에서 판정 못 함 · 모르는 효과 · 다른 행이 이름 붙인 수량 거부 · 판정 행렬을 만들지 못함. 세션 걸쇠 아래 후보는 트리거를 이 표지로 놓아주고, 거래처 거부 걸쇠는 보고만 한다. 시장 사유가 아니라 관문의 결함이다(미진입 사유는 안전 거부)"
@@ -1125,6 +1135,25 @@ args = { detail = "text?" }
 code = "GATE_LADDER_STORY_WEAK"
 ko = "약한 종목 모아가기 — 스토리 등급 B·C 의 분할 사다리는 진입하지 않음(관찰 목록에 남음)"
 detail = "등급을 못 매긴 종목(스토리 미달)은 막지 않는다"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+
+# FIX-1025 C2 (정민님 2026-10-25 "매매 등급도 A,B등급만"): 모든 진입 종류에 한 관문.
+[[reason]]
+code = "GATE_GRADE_NOT_ADMITTED"
+ko = "진입 등급 밖 — 점수는 문턱을 넘었지만 등급이 진입 등급(기본 A·B)이 아니어서 진입하지 않음(관찰 목록에 남음)"
+detail = "진입 등급은 배포 설정 한 곳에서 정한다. 시작 매수·재무장·5거래일 재매수도 같은 관문을 지난다"
+kind = "refuse"
+severity = "info"
+measure = ["entry_funnel"]
+args = { detail = "text?" }
+
+[[reason]]
+code = "GATE_GRADE_UNGRADED"
+ko = "등급 없음 — 이 셋업의 점수표가 없어 등급을 매길 수 없으므로 진입하지 않음(관찰 목록에 남음)"
+detail = "점수표를 고정한 새 패키지 판이 나오면 등급을 매긴다"
 kind = "refuse"
 severity = "info"
 measure = ["entry_funnel"]
