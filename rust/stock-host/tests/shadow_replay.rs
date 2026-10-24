@@ -396,9 +396,15 @@ fn activate_base(state: &Path, from: i64) {
         if deployed.as_deref() != Some(target.package.to_string().as_str()) {
             if own_lots > 0 {
                 let deployed = deployed.unwrap_or_else(|| {
-                    panic!("{}: {own_lots} open lot(s) and no deployed version", target.package)
+                    panic!(
+                        "{}: {own_lots} open lot(s) and no deployed version",
+                        target.package
+                    )
                 });
-                eprintln!("{deployed} owns {own_lots} open lot(s): held NO_NEW beside {}", target.package);
+                eprintln!(
+                    "{deployed} owns {own_lots} open lot(s): held NO_NEW beside {}",
+                    target.package
+                );
                 hold.insert(deployed);
             } else if own_candidates > 0 {
                 let deployed = deployed.unwrap_or_else(|| {

@@ -9508,7 +9508,11 @@ fn an_undecided_lot_decided_day_at_b_keeps_its_ladder_legs() {
     assert_eq!(profile["grade"], "B", "{profile}");
     assert!(profile.get("undecided").is_none(), "{profile}");
     assert!(profile.get("legs_due").is_none(), "{profile}");
-    assert_eq!(legs(&h), [stock_position::RungStatus::Planned], "a B lot keeps its leg");
+    assert_eq!(
+        legs(&h),
+        [stock_position::RungStatus::Planned],
+        "a B lot keeps its leg"
+    );
     assert_eq!(h.state(&lot).qty(), shares(100));
 
     // A newer run (Monday 09-21's, read on day 1) that grades nothing — no item known: no second
@@ -9534,7 +9538,10 @@ fn an_undecided_lot_decided_day_at_b_keeps_its_ladder_legs() {
     );
     let facts = h.lot(&lot).memory().profile_facts();
     let profile = &facts["profile"];
-    assert_eq!(profile["story_session"], 20_260_921, "the run was read: {profile}");
+    assert_eq!(
+        profile["story_session"], 20_260_921,
+        "the run was read: {profile}"
+    );
     assert_eq!(profile["grade"], "B", "{profile}");
     assert!(profile.get("grade_cause").is_none(), "{profile}");
     assert_eq!(profile["profile"], "DAY", "{profile}");

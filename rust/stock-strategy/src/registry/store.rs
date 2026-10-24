@@ -428,9 +428,7 @@ impl<'a> DeploymentSetDraft<'a> {
                 let holds = self.held.values().any(|held| *held == strategy_id);
                 match (member.runtime_state, runtime_state) {
                     (RuntimeState::Active, RuntimeState::NoNew) => Some(Second::Held),
-                    (RuntimeState::NoNew, RuntimeState::Active) if !holds => {
-                        Some(Second::Member)
-                    }
+                    (RuntimeState::NoNew, RuntimeState::Active) if !holds => Some(Second::Member),
                     _ => {
                         return Err(refuse(
                             "the draft already deploys a package for this strategy; a second \
@@ -608,7 +606,12 @@ pub fn activate(
     let rows = draft.rows();
     let held = draft.held_rows();
     check_registered(store, &rows, &draft.ctx, &draft.feature_revision)?;
-    check_registered(store, &held_as_members(&held), &draft.ctx, &draft.feature_revision)?;
+    check_registered(
+        store,
+        &held_as_members(&held),
+        &draft.ctx,
+        &draft.feature_revision,
+    )?;
     swap(
         store,
         expected_revision.unwrap_or(0),
@@ -673,8 +676,12 @@ pub fn rollback_to<'a>(
     let package_record =
         |package_id: &str| store.read(|conn| registry::package_record(conn, package_id));
     let restored = restore_members(&package_record, target_revision, rows, &ctx)?;
-    let restored_held =
-        restore_members(&package_record, target_revision, held_as_members(&held), &ctx)?;
+    let restored_held = restore_members(
+        &package_record,
+        target_revision,
+        held_as_members(&held),
+        &ctx,
+    )?;
 
     let mut draft = DeploymentSetDraft::new(ctx, open_positions);
     for member in restored.into_iter().chain(restored_held) {

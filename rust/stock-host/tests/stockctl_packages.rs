@@ -1426,15 +1426,18 @@ fn a_held_version_manages_its_lot_while_the_new_version_takes_new_entries() {
     let report =
         packages::handover(state.path(), &PackageRef::parse(S04_V2).expect("token")).expect("read");
     assert_eq!(report.open_lots, 1);
-    assert!(report.alternatives.is_empty(), "a lot is open: no supersession");
+    assert!(
+        report.alternatives.is_empty(),
+        "a lot is open: no supersession"
+    );
     assert!(
         report.steps[0].contains(&format!("{S04}=NO_NEW {S04_V2} {ACC}=ACTIVE")),
         "{}",
         report.steps[0]
     );
 
-    let refusal = activate(&state, &format!("{S04} {S04_V2} {ACC}"), 1, 3)
-        .expect_err("two ACTIVE versions");
+    let refusal =
+        activate(&state, &format!("{S04} {S04_V2} {ACC}"), 1, 3).expect_err("two ACTIVE versions");
     assert_eq!(refusal.code(), "NOT_READY", "{refusal}");
     let refusal = activate(&state, &format!("{S04_V2} {S04_V2}=NO_NEW {ACC}"), 1, 3)
         .expect_err("one package named twice");
@@ -1462,7 +1465,7 @@ fn a_held_version_manages_its_lot_while_the_new_version_takes_new_entries() {
         "a member prints as before"
     );
 
-    let runtime = state.runtime(T0 + 5 * SECOND);
+    let mut runtime = state.runtime(T0 + 5 * SECOND);
     let ctx = packages::context(T0 + 5 * SECOND).expect("the builtin registries build");
     let loaded = store::load_active(&runtime, &ctx)
         .expect("the runtime verifies both versions")

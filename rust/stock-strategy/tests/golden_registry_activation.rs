@@ -519,8 +519,8 @@ fn an_older_version_is_held_no_new_beside_the_active_one() {
     draft
         .insert(verified(&S04, &ctx), RuntimeState::NoNew)
         .expect("old held");
-    let third = store::activate(&mut db, Some(second), draft, AT_NS, ACTOR, "again")
-        .expect("activates");
+    let third =
+        store::activate(&mut db, Some(second), draft, AT_NS, ACTOR, "again").expect("activates");
     let again = store::load_active(&db, &ctx)
         .expect("readable")
         .expect("active");

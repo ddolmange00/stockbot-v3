@@ -375,8 +375,7 @@ fn the_main_the_plan_withdrawals_and_the_clock_follow_the_traced_rungs() {
         rows,
         [
             "l12", "l13w", "default", "p1", "p2", "p3", "l14", "l16", "w1", "default", "default",
-            "default",
-            "w2b", "default"
+            "default", "w2b", "default"
         ]
     );
     assert_eq!(chain_actions(&out[0]), ["AskAdd(MAIN)"]);

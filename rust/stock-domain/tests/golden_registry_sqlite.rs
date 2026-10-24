@@ -746,9 +746,18 @@ fn a_reopened_database_reads_back_the_same_active_set() {
 fn a_revision_holds_an_older_version_beside_its_member() {
     let scratch = Scratch::new("held");
     let mut db = scratch.open();
-    register(&mut db, &package("PKG-OLD", "S04_SWING_BREAKOUT", "1.8.0", 0x01));
-    register(&mut db, &package("PKG-NEW", "S04_SWING_BREAKOUT", "1.9.0", 0x02));
-    register(&mut db, &package("PKG-ACC", "ACC_HIDDEN_GEM", "1.0.0", 0x03));
+    register(
+        &mut db,
+        &package("PKG-OLD", "S04_SWING_BREAKOUT", "1.8.0", 0x01),
+    );
+    register(
+        &mut db,
+        &package("PKG-NEW", "S04_SWING_BREAKOUT", "1.9.0", 0x02),
+    );
+    register(
+        &mut db,
+        &package("PKG-ACC", "ACC_HIDDEN_GEM", "1.0.0", 0x03),
+    );
     activate(
         &mut db,
         0,
@@ -811,11 +820,13 @@ fn a_revision_holds_an_older_version_beside_its_member() {
     handover.held = vec![held("S04_SWING_BREAKOUT", "PKG-OLD")];
     assert_eq!(activate(&mut db, 1, &handover).expect("activation"), 2);
     assert_eq!(
-        db.read(|conn| registry::members_of(conn, 2)).expect("readable"),
+        db.read(|conn| registry::members_of(conn, 2))
+            .expect("readable"),
         handover.members
     );
     assert_eq!(
-        db.read(|conn| registry::held_of(conn, 2)).expect("readable"),
+        db.read(|conn| registry::held_of(conn, 2))
+            .expect("readable"),
         handover.held
     );
     assert!(
