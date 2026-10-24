@@ -42,7 +42,7 @@ export function reasonSentence(o: Obj, path: string): string {
     case 'NOT_APPLICABLE':
       return '해당 없음';
     default:
-      return `원천 사유 ${code}`;
+      return '원천 사유 — 설명이 아직 없음';
   }
 }
 
