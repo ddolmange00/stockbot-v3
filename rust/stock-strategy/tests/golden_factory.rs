@@ -1819,7 +1819,10 @@ fn v2_weekly_rule_puts_h_under_the_nearest_strong_support_a_d1_atr_away() {
         lines(&unknown),
         (px(50_100), Some(px(48_350)), Some(px(47_850)))
     );
-    assert!(unknown.weekly_atr_unknown, "no W1 ATR: recorded, not refused");
+    assert!(
+        unknown.weekly_atr_unknown,
+        "no W1 ATR: recorded, not refused"
+    );
 
     inputs.atr_w1 = Some(atr(3_000.0));
     let within = v2_run(&V2_BREAKOUT_WEEKLY, A2_T2, &inputs).expect("within 1.5 W1 ATR");

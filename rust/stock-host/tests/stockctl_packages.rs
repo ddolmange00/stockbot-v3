@@ -1093,8 +1093,9 @@ fn only_the_active_revision_is_accepted_as_the_expectation() {
 }
 
 /// A package that was never registered cannot be activated, alone or beside a
-/// registered one; a set must name at least one package, and each strategy
-/// once.
+/// registered one — a second version of a strategy too (FIX-1025 C6(c): two
+/// versions are a held pair, read past the parse); a set must name at least one
+/// package, and each package once.
 #[test]
 fn an_unregistered_package_or_a_malformed_set_cannot_be_activated() {
     let state = State::booted("unregistered");
@@ -1102,16 +1103,13 @@ fn an_unregistered_package_or_a_malformed_set_cannot_be_activated() {
     for set in [
         "S04_SWING_BREAKOUT@9.9.9".to_owned(),
         format!("{S04} {ACC}"),
+        format!("{S04} S04_SWING_BREAKOUT@2.0.0"),
     ] {
         let refusal = activate(&state, &set, 0, 2).expect_err("not registered");
         assert_eq!(refusal.code(), "NOT_REGISTERED", "{refusal}");
         assert_eq!(active(&state), None);
     }
-    for set in [
-        String::new(),
-        format!("{S04} {S04}=NO_NEW"),
-        format!("{S04} S04_SWING_BREAKOUT@2.0.0"),
-    ] {
+    for set in [String::new(), format!("{S04} {S04}=NO_NEW")] {
         let refusal = activate(&state, &set, 0, 2).expect_err("a malformed set");
         assert_eq!(refusal.code(), "USAGE", "{set:?}: {refusal}");
     }
