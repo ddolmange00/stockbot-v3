@@ -1738,6 +1738,53 @@
       "legacy": false
     },
     {
+      "owner": "broker",
+      "code": "BROKER_HOLDING_SHORT",
+      "ko": "증권사 잔고에 이 보유분 몫의 주식이 없어 매도 보류 — 있는 만큼은 판다",
+      "detail": "매도는 증권사 잔고가 말하는 보유 수량에서 같은 종목 다른 보유분의 장부 몫을 뺀 만큼을 넘지 않는다(신선한 잔고 답이 수량을 말할 때만). 하나도 없으면 그 매도는 보류하고, 일부만 있으면 그만큼만 판다",
+      "kind": "wait",
+      "severity": "warn",
+      "family": "truth",
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "pm_events",
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
+      "owner": "broker",
+      "code": "BROKER_ACCOUNT_DEGRADED",
+      "ko": "증권사 계좌 상태 저하(실시간 주문 채널 끊김 · 채널 공백 뒤 행 대기 · 증권사 오류) — 표시만, 주문은 막지 않음",
+      "detail": "조회 낡음이 아닌 증권사 쪽 상태다. 원인은 그 증권사 상태 칸이 말한다. 신규 진입도 매도도 그대로 나가고 사전검사 통과 기록에 이 표시가 붙는다",
+      "kind": "record",
+      "severity": "warn",
+      "family": "truth",
+      "input_state": null,
+      "input": null,
+      "measure": [
+        "ops_alert"
+      ],
+      "evidence": [],
+      "args": [],
+      "aliases": [],
+      "same_as": null,
+      "distinct": null,
+      "markets": [],
+      "market_note": null,
+      "retired": null,
+      "legacy": false
+    },
+    {
       "owner": "candidate",
       "code": "WATCH_BELOW_THRESHOLD",
       "ko": "점수가 진입 문턱 아래 — 관찰 목록에 남아 다음 트리거에 다시 점수",
