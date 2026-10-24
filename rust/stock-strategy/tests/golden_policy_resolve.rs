@@ -595,6 +595,7 @@ fn the_builtin_library_declares_one_kind_and_tier_per_id() {
             ("STRUCTURE_LADDER_V1", "EXIT", "1.0.0", "A"),
             ("SWING_3_TRANCHE_V1", "TRANCHE", "1.0.0", "A"),
             ("SWING_INVALIDATION_LADDER_V1", "TRANCHE", "1.0.0", "A"),
+            ("SWING_INVALIDATION_LADDER_V2", "TRANCHE", "1.0.0", "A"),
             ("SWING_PM_V1", "POSITION", "1.0.0", "A"),
             ("SWING_PM_V2", "POSITION", "1.0.0", "A"),
             ("SWING_PM_V3", "POSITION", "1.0.0", "A"),

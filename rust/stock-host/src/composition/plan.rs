@@ -487,7 +487,7 @@ use stock_strategy::playbook::profile::{
 use stock_strategy::playbook::score::{Grade as ScoreGrade, IndicatorStatus, ScoreCard};
 use stock_strategy::policy_params::{LadderProfile, position_policy_params};
 use stock_strategy::registry::policy::{
-    DiscoveryKind, DiscoveryRule, EntryArchetype, X_MODEL_TRANCHE,
+    DiscoveryKind, DiscoveryRule, EntryArchetype, X_MODEL_TRANCHE, X_MODEL_TRANCHE_V2,
 };
 use stock_strategy::registry::store::ActiveSet;
 use stock_strategy::swing_ladder::{
@@ -2673,6 +2673,9 @@ struct XModel {
     /// (`SETUP_SCENARIO_FACTORY_V2`), which holds a breakout-family `X` to its structure
     /// test (§19 ⑥, [`draft_x_model`]).
     playbook_factory: bool,
+    /// The §4-1 ladder its tranche policy pins (FIX-1025 H2: `SWING_INVALIDATION_LADDER_V2` =
+    /// [`LadderGeometry::V2`], else V1).
+    geometry: LadderGeometry,
 }
 
 /// The §4-1 model a package declares, if it does.
@@ -2681,8 +2684,20 @@ fn x_model_of(ir: &NormalizedStrategyIr) -> Option<XModel> {
         Ok(params) => params.invalidation_model().map(|v3| XModel {
             cap_ppm: v3.stop_width_cap_ppm(),
             playbook_factory: ScenarioFactory::of(ir) == Ok(ScenarioFactory::SetupV2),
+            geometry: ladder_geometry_of(&ir.capital_policy),
         }),
         Err(_) => None,
+    }
+}
+
+/// The §4-1 ladder geometry `capital_policy`'s tranche policy pins (FIX-1025 H2): V2 for
+/// `SWING_INVALIDATION_LADDER_V2`, V1 for every other.
+fn ladder_geometry_of(capital_policy: &CapitalPolicy) -> LadderGeometry {
+    match capital_policy {
+        CapitalPolicy::RiskBased {
+            tranche_policy_ref, ..
+        } => LadderGeometry::of_tranche(tranche_policy_ref).unwrap_or(LadderGeometry::V1),
+        _ => LadderGeometry::V1,
     }
 }
 
@@ -5397,6 +5412,7 @@ fn size_profile_ladder(
     let pair_cap = XModel {
         cap_ppm: profile.stop_width_cap_ppm(),
         playbook_factory: false,
+        geometry: LadderGeometry::V1,
     };
     if let Some(condition) = x_width_refusal(line, stop, pair_cap) {
         return refuse(NoTradeReason::SafetyDeny, condition);
@@ -6649,7 +6665,11 @@ fn request(
 /// (`stock_strategy::registry::policy`). Every other `RISK_BASED` tranche
 /// policy — `SWING_3_TRANCHE_V1` included — is planned as one leg carrying the
 /// whole 1R (module doc, "Not decided here").
-pub const STARTER_LADDER_POLICIES: [&str; 2] = ["SWING_STARTER_LADDER_V1", X_MODEL_TRANCHE];
+pub const STARTER_LADDER_POLICIES: [&str; 3] = [
+    "SWING_STARTER_LADDER_V1",
+    X_MODEL_TRANCHE,
+    X_MODEL_TRANCHE_V2,
+];
 
 /// Whether `package`'s capital policy plans a starter and a ladder.
 pub fn plans_starter(capital_policy: &CapitalPolicy) -> bool {
@@ -8085,7 +8105,7 @@ fn size_starter_x(
             order_cap: adv_cap,
             supports_below: &starter.supports_below,
             atr: starter.atr,
-            geometry: LadderGeometry::V1,
+            geometry: x_model.geometry,
         })
     };
     let refused_ladder = |refusal: stock_strategy::swing_ladder::LadderRefusal, budget: i128| {
