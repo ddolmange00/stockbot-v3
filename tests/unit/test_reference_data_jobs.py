@@ -36,7 +36,6 @@ investor_flow = _load("investor_flow")
 symbol_dictionary = _load("symbol_dictionary")
 sector_etf_holdings = _load("sector_etf_holdings")
 open_gap_series = _load("open_gap_series")
-tag_edge = _load("tag_edge")
 screen_inputs = _load("screen_inputs")
 
 
@@ -312,39 +311,6 @@ def test_label_skips_a_session_the_lake_missed_and_leaves_the_model_null(tmp_pat
     assert doc["model"] is None and doc["status"] == "COLLECTING"
     assert doc["complete_sessions"] == 0
     assert doc["capture_status"] == "FOLDED" and "Yahoo" in doc["capture_blank_reason"]
-
-
-def test_tag_edge_without_its_rust_binary_measures_nothing(tmp_path: Path) -> None:
-    missing = tmp_path / "bin" / "stock-analysis.exe"
-    rc = tag_edge.main(["--market", "KR", "--data-root", str(tmp_path), "--compute-bin", str(missing)])
-    assert rc == 2
-    log = next((tmp_path / "state" / "logs" / "tag_edge").glob("KR-*.log")).read_text(encoding="utf-8")
-    assert "계산기 없음" in log
-    assert not (tmp_path / "learning").exists() and not (tmp_path / "lake").exists()
-
-
-@pytest.mark.skipif(sys.platform != "win32", reason="the stand-in binary is a .cmd script")
-@pytest.mark.parametrize(("market", "exit_code", "expected"), [("US", 0, 0), ("KR", 3, 4), ("KR", 2, 2)])
-def test_tag_edge_only_launches_the_rust_measurement(
-    tmp_path: Path, market: str, exit_code: int, expected: int
-) -> None:
-    # A stand-in for `stock-analysis.exe`: echoes the arguments it was given and exits with `exit_code`.
-    fake = tmp_path / "bin" / "stock-analysis.cmd"
-    fake.parent.mkdir(parents=True)
-    fake.write_text(f"@echo off\r\necho ARGS %*\r\nexit /b {exit_code}\r\n", encoding="ascii")
-    state_a, state_b = tmp_path / "state-a", tmp_path / "state-b"
-    rc = tag_edge.main([
-        "--market", market, "--data-root", str(tmp_path / "data"), "--compute-bin", str(fake),
-        "--runtime-state", str(state_a), "--runtime-state", str(state_b),
-    ])
-    assert rc == expected
-    log = next((tmp_path / "data" / "state" / "logs" / "tag_edge").glob(f"{market}-*.log")).read_text(
-        encoding="utf-8"
-    )
-    args_line = next(line for line in log.splitlines() if "ARGS" in line)
-    assert f"tag-edge --market {market} --data-root {tmp_path / 'data'}" in args_line
-    assert f"--runtime-state {state_a} --runtime-state {state_b}" in args_line
-    assert f"exit={exit_code}" in log
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the stand-in binary is a .cmd script")
