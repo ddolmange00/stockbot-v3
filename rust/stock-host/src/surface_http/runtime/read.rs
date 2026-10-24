@@ -125,6 +125,12 @@ pub struct DbFile {
 }
 
 impl DbFile {
+    /// A file this process did not read, with why (the command surface's folder the desk's tick
+    /// does not read).
+    pub fn unread(db: &'static str, path: PathBuf, expected: i64, reason: String) -> DbFile {
+        DbFile::failed(db, path, expected, SourceStatus::Missing, reason)
+    }
+
     fn failed(
         db: &'static str,
         path: PathBuf,

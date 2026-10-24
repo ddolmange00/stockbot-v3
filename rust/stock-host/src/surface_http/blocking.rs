@@ -327,7 +327,8 @@ pub fn heavy() -> &'static Pool {
     &POOL
 }
 
-/// Writes on request (POST): commands, analysis and report requests.
+/// Writes on request (POST): commands, analysis and report requests — and the command
+/// surface's own GET (its controls come from the tick, `command::TickNow`), kept off [`reads`].
 pub fn writes() -> &'static Pool {
     static POOL: LazyLock<Pool> =
         LazyLock::new(|| Pool::new("writes", "요청 처리", 4, Duration::from_secs(10)));

@@ -483,6 +483,9 @@ pub struct Store {
     /// The calendar rows' release readings of the last calendar build (FIX-1021 B8): the list
     /// leaves them to `GET /api/v1/calendar/reading`.
     calendar_readings: RwLock<Arc<super::calendar_lists::Readings>>,
+    /// What the command surface reads of each state directory, as the last tick read it
+    /// (FIX-1025 E17, [`super::command::TickNow`]).
+    command_now: RwLock<Arc<Vec<super::command::TickNow>>>,
 }
 
 fn read<T>(slot: &RwLock<Arc<T>>) -> Arc<T> {
@@ -547,7 +550,13 @@ impl Store {
             wake: (Mutex::new(false), Condvar::new()),
             runtime_answers: Arc::new(ReadCache::new(RUNTIME_KEYS)),
             calendar_readings: RwLock::new(Arc::new(super::calendar_lists::Readings::new())),
+            command_now: RwLock::new(Arc::new(Vec::new())),
         }
+    }
+
+    /// What the command surface reads of each state directory, as the last tick read it.
+    pub fn command_now(&self) -> Arc<Vec<super::command::TickNow>> {
+        read(&self.command_now)
     }
 
     /// One calendar row's release reading as the last calendar build read it (`None` = no row
@@ -998,6 +1007,10 @@ impl Materializer {
         // deployment named, `runner` is the Rust runner's. The §17 models join
         // the scan export with it.
         let runtime_read = RuntimeRead::poll(&self.facts.runtime, now_us);
+        write(
+            &self.store.command_now,
+            super::command::TickNow::of(&runtime_read),
+        );
         // The semantic overlays (plan/UI.md §24): re-read when a file changed,
         // joined onto the event radar and the calendar, and kept for the
         // instrument page's request-time join.
