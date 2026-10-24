@@ -198,10 +198,34 @@ pub fn supervisor_row(
         .map(|f| format!(" fault={f}"))
         .unwrap_or_default();
     let attestation = attestation_detail(&body);
+    // FIX-1025 F3: the children down or faulted under a serving platform, on
+    // this one line (the watchdog reads only it). Absent field = an older
+    // supervisor: said as unknown, never as none.
+    let degraded = match body.get("degraded_children").and_then(Value::as_array) {
+        None => " degraded=?".to_string(),
+        Some(children) if children.is_empty() => String::new(),
+        Some(children) => format!(
+            " degraded={}",
+            children
+                .iter()
+                .map(|child| {
+                    let code = child["service"].as_str().unwrap_or("?");
+                    if child["exhausted"] == Value::Bool(true) {
+                        format!("{code}:EXHAUSTED")
+                    } else if child["running"] == Value::Bool(true) {
+                        format!("{code}:FAULT")
+                    } else {
+                        format!("{code}:DOWN")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+    };
     let detail = format!(
         "pid {} {} phase={phase} age={}ms legacy_daemon={legacy_daemon} \
          legacy_autostart={legacy_autostart} legacy_scan_incomplete={legacy_unknown} \
-         legacy_attestation={attestation}{fault}",
+         legacy_attestation={attestation}{degraded}{fault}",
         record.pid,
         if live { "alive" } else { "GONE" },
         age.map_or_else(|| "?".to_string(), |age| age.to_string()),

@@ -64,6 +64,10 @@ const fn default_restart_reset_after_ms() -> u64 {
 const fn default_restart_backoff_ms() -> u64 {
     31_000
 }
+/// Thirty minutes: the standalone collector's flap rest (`standalone::FLAP_REST`).
+const fn default_restart_rest_ms() -> u64 {
+    1_800_000
+}
 const fn default_legacy_scan_interval_ms() -> u64 {
     5_000
 }
@@ -135,6 +139,15 @@ pub struct Config {
     /// writer lease TTL, or a crashed child cannot reclaim its own database.
     #[serde(default = "default_restart_backoff_ms")]
     pub restart_backoff_ms: u64,
+    /// How long a child that owns no execution state (the collector, the read
+    /// model, the account reader) stays down once its restart budget is spent,
+    /// before the budget is given back and it is started again
+    /// (`STOCKCTL_CHILD_REARMED`, FIX-1025 F2). 2026-10-23..25 the collector
+    /// spent its ten restarts on a stale lake lock and stayed down all weekend
+    /// under a supervisor that kept serving. Execution children are never
+    /// re-armed: their spent budget fails the platform, as before.
+    #[serde(default = "default_restart_rest_ms")]
+    pub restart_rest_ms: u64,
     /// How often the legacy-daemon scan repeats while serving.
     #[serde(default = "default_legacy_scan_interval_ms")]
     pub legacy_scan_interval_ms: u64,
@@ -347,6 +360,7 @@ impl Default for Config {
             restart_limit: default_restart_limit(),
             restart_reset_after_ms: default_restart_reset_after_ms(),
             restart_backoff_ms: default_restart_backoff_ms(),
+            restart_rest_ms: default_restart_rest_ms(),
             legacy_scan_interval_ms: default_legacy_scan_interval_ms(),
             legacy_process_images: default_process_images(),
             legacy_markers: default_markers(),

@@ -306,6 +306,7 @@ impl Fixture {
             fault: None,
             orphan_count: Some(0),
             orphans: Vec::new(),
+            degraded_children: Some(Vec::new()),
         };
         health::publish(
             directory,
