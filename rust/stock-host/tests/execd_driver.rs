@@ -657,7 +657,10 @@ impl Rig {
             .unwrap()
             .map(Result::unwrap),
         );
-        for kind in [K::Execd, K::Runtime] {
+        // Execd's truth only: the runtime holds none of execd's answers since
+        // FIX-1025 A11, so the witness of a tape, its arms and fills is the
+        // execd side's.
+        for kind in [K::Execd] {
             let db = self.db(kind);
             let mut stmt = db
                 .prepare(
@@ -2113,13 +2116,12 @@ fn admissible(rig: &mut Rig, instrument: &str) -> bool {
 /// ordered or near entry on it — is never restated, however many intervals
 /// pass — and, never a candidate, a lot, an order or a row of the account,
 /// it is no instrument new risk may be taken in; the runner's demand brings
-/// it into the scope, it is restated at the next tick and new risk becomes
-/// admissible. Once the demand leaves it, it is restated no more and its row
-/// lapses five minutes after its last answer — which no longer refuses new
-/// risk (FIX-1025 D2: the account's broker reads do; a Shadow account has
-/// none).
+/// it into the scope and it is restated at the next tick. Execd's answer is
+/// its own (FIX-1025 A11): it makes no instrument admissible at the runtime —
+/// a candidate, a lot or an order of the account does (D2). Once the demand
+/// leaves it, it is restated no more.
 #[test]
-fn only_the_reconcile_scope_is_restated_and_a_lapsed_row_refuses_nothing() {
+fn only_the_reconcile_scope_is_restated_and_execds_answer_names_no_instrument() {
     let mut rig = Rig::new();
     commit_rows(
         &rig.lake,
@@ -2146,25 +2148,16 @@ fn only_the_reconcile_scope_is_restated_and_a_lapsed_row_refuses_nothing() {
     let report = rig.tick(&mut driver, sec(21));
     assert_eq!((report.reconcile_scope, report.reconciled.len()), (1, 1));
     assert_eq!(rig.truth(K::Execd, INSTRUMENT).as_deref(), Some("MATCHED"));
-    assert!(admissible(&mut rig, INSTRUMENT));
+    assert!(
+        !admissible(&mut rig, INSTRUMENT),
+        "execd's answer names no instrument at the runtime"
+    );
     let report = rig.tick(&mut driver, sec(26));
     assert_eq!(report.reconciled.len(), 1, "every interval while demanded");
 
     assert_eq!(driver.set_demand([]), 0);
     let report = rig.tick(&mut driver, sec(31));
     assert_eq!((report.reconcile_scope, report.reconciled.len()), (0, 0));
-    rig.to(sec(26) + RECONCILE_VALIDITY_NS + 1);
-    assert!(
-        admissible(&mut rig, INSTRUMENT),
-        "past the answer's validity, inside the age the rule allows"
-    );
-    rig.to(sec(26) + stock_features::TRUTH_MAX_AGE_NS - 1);
-    assert!(admissible(&mut rig, INSTRUMENT), "admits to its last instant");
-    rig.to(sec(26) + stock_features::TRUTH_MAX_AGE_NS + 1);
-    assert!(
-        admissible(&mut rig, INSTRUMENT),
-        "a lapsed row refuses nothing"
-    );
 }
 
 /// Lead 46 2026-10-13 B: with more due pairs than one tick's budget, a
