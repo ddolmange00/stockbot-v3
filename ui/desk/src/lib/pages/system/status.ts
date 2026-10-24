@@ -188,7 +188,11 @@ const JOB_ORDER: Record<string, number> = { FAILED: 0, UNREADABLE: 1, RUNNING: 2
 
 function jobRow(r: JobRunRow, i: number): JobRow {
   const key = `job:${r.state_dir}:${r.file}`;
-  if (r.status === 'UNREADABLE') return { key, name: r.label ?? `읽지 못한 작업 기록 ${i + 1}`, tone: 'warn', state: '기록을 읽지 못함', started_at: null, finished_at: null, took: null, note: r.blank_reason };
+  // 깨진 기록은 이름 칸을 못 읽었다 — 어느 작업인지는 기록 파일 이름(= 예약 작업 이름, `.json` 뺌)으로 알린다.
+  if (r.status === 'UNREADABLE') {
+    const note = [r.blank_reason, `기록 파일 ${r.file.replace(/\.json$/, '')}`].filter(Boolean).join(' · ');
+    return { key, name: r.label ?? `읽지 못한 작업 기록 ${i + 1}`, tone: 'warn', state: '기록을 읽지 못함', started_at: null, finished_at: null, took: null, note };
+  }
   const name = r.label ?? '이름 없는 작업';
   if (r.state === 'RUNNING') return { key, name, tone: 'muted', state: '실행 중', started_at: r.started_at, finished_at: null, took: null, note: r.finished_at_blank_reason };
   if (r.state === 'FAILED') return { key, name, tone: 'crit', state: `실패 — 종료 코드 ${r.exit_code}`, started_at: r.started_at, finished_at: r.finished_at, took: span(r.started_at, r.finished_at), note: null };

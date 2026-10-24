@@ -150,6 +150,7 @@ describe('배치 작업', () => {
       ['데스크 자료 수집', '정상 끝남', 'ok'],
     ]);
     expect(rows[3].took).toBe('3분 12초');
+    expect(rows[1].note).toBe('작업 기록을 읽지 못함 — 글 형식이 깨짐 · 기록 파일 d');
     for (const r of rows) expect(`${r.name} ${r.state} ${r.note ?? ''}`).not.toMatch(CODE);
     const sum = boardSummary([], rows);
     expect([sum.jobsFailed, sum.jobsBroken]).toEqual([1, 1]);
@@ -165,6 +166,7 @@ describe('배치 작업 — Rust 생산자 골든', () => {
       ['데스크 구획 갱신', '실행 중'],
       ['국장 일봉 적재', '정상 끝남'],
     ]);
+    expect(jobRows(jobs)[0].note).toContain('기록 파일 STOCK Data broken');
   });
 });
 
