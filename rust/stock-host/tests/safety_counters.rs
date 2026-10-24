@@ -19,8 +19,7 @@ use stock_domain::sqlite::LeasePolicy;
 use stock_host::execution::ExecutionPlan;
 use stock_host::observability::{
     DUPLICATE_PRODUCER, EXECUTION_DEADLINE_PRODUCER, ORPHAN_PRODUCER, PM_DEADLINE_PRODUCER,
-    RECONCILE_PRODUCER, RESTARTS_PRODUCER, STAGE_INTENT_TO_EXECD_EVENT, STAGE_INTENT_TO_FILL,
-    Sampler,
+    RESTARTS_PRODUCER, STAGE_INTENT_TO_EXECD_EVENT, STAGE_INTENT_TO_FILL, Sampler,
 };
 use stock_host::supervisor::health::{self, ChildHealth, ChildMeta};
 use stock_position::{OrderId, Purpose, Side};
@@ -275,7 +274,6 @@ fn every_wired_axis_registers_its_breach() {
     let report = report(&mut world, &mut sampler, &[first]);
     for (metric, observed, producer) in [
         (SlaMetric::PmDeadlineMisses, 1, PM_DEADLINE_PRODUCER),
-        (SlaMetric::ReconcileDivergences, 1, RECONCILE_PRODUCER),
         (SlaMetric::Restarts, 1, RESTARTS_PRODUCER),
         (SlaMetric::OrphanCount, 1, ORPHAN_PRODUCER),
         (SlaMetric::DuplicateOrders, 1, DUPLICATE_PRODUCER),
@@ -293,6 +291,15 @@ fn every_wired_axis_registers_its_breach() {
         );
         assert_eq!(verdict.producer.as_deref(), Some(producer), "{verdict:?}");
     }
+    // FIX-1025 A11: the runtime sees no broker-truth verdict, so its divergence
+    // count is a gap, not a reading.
+    let divergences = find(&report, SlaMetric::ReconcileDivergences);
+    assert_eq!(
+        divergences.status,
+        SlaStatus::NotMeasured,
+        "{divergences:?}"
+    );
+    assert_eq!(divergences.observed, None, "{divergences:?}");
     assert_no_detector(&report);
 
     // Work counts and the execution trace came from the same commits.
@@ -349,7 +356,6 @@ fn every_wired_axis_reports_a_measured_zero() {
     let report = report(&mut world, &mut sampler, &[first]);
     for (metric, producer) in [
         (SlaMetric::PmDeadlineMisses, PM_DEADLINE_PRODUCER),
-        (SlaMetric::ReconcileDivergences, RECONCILE_PRODUCER),
         (SlaMetric::Restarts, RESTARTS_PRODUCER),
         (SlaMetric::OrphanCount, ORPHAN_PRODUCER),
         (SlaMetric::DuplicateOrders, DUPLICATE_PRODUCER),
@@ -364,6 +370,15 @@ fn every_wired_axis_reports_a_measured_zero() {
         assert_eq!(verdict.gap, None, "{verdict:?}");
         assert_eq!(verdict.producer.as_deref(), Some(producer), "{verdict:?}");
     }
+    // FIX-1025 A11: the runtime sees no broker-truth verdict, so its divergence
+    // count is a gap, not a reading.
+    let divergences = find(&report, SlaMetric::ReconcileDivergences);
+    assert_eq!(
+        divergences.status,
+        SlaStatus::NotMeasured,
+        "{divergences:?}"
+    );
+    assert_eq!(divergences.observed, None, "{divergences:?}");
     assert_no_detector(&report);
     let throughput = report.throughput.as_ref().expect("counted");
     assert_eq!(throughput.run_total.intents, 2, "{throughput:?}");

@@ -1018,9 +1018,11 @@ impl Sampler {
         }
         if self.host_wired {
             measured = measured.with(SlaMetric::PmDeadlineMisses);
-            if !self.divergences_incomplete {
-                measured = measured.with(SlaMetric::ReconcileDivergences);
-            }
+            // `ReconcileDivergences` is not measured (FIX-1025 A11, 2026-10-25): execd's
+            // broker-truth verdicts stay in execd and no frame of one reaches the runtime, so
+            // the runtime's count has no producer — a gap, never a zero nobody counted. Execd's
+            // own count published on its snapshot (as `duplicate_orders`) is the producer to
+            // wire.
             if self.execd_duplicates_available {
                 measured = measured.with(SlaMetric::DuplicateOrders);
             }
