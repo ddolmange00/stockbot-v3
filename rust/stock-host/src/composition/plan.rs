@@ -4586,7 +4586,8 @@ fn size(
     (budget, role): (RiskBudget, role::Role),
     card: Option<&PlaybookCard>,
 ) -> Judged {
-    // A waived ladder (G2 H1: a B·C stock's laddered pair) is a single entry at its line: T-II.
+    // A waived ladder (G2 H1: a C stock's laddered pair — B keeps it, FIX-1025 H4(a)) is a single
+    // entry at its line: T-II.
     let setup_type = if waives_ladder(entry, card) {
         SetupType::of_pair(
             entry
@@ -4648,9 +4649,9 @@ fn setup_family(entry: &Prepared<'_>, playbook: Playbook) -> SetupFamily {
 }
 
 /// G2 strategy audit H1 (lead 10-18): an entry whose package lays a ladder for its pair (the
-/// setup ladder or the market's profile) but whose stock its card grades B or C enters once at
-/// `E`, without the ladder — a day trade ([`ladder_waived`]); recorded on the capital link
-/// (`ladder_waived_day_entry`).
+/// setup ladder or the market's profile) but whose stock its card grades C enters once at `E`,
+/// without the ladder — a day trade ([`ladder_waived`]; FIX-1025 H4(a), lead 10-25: a B stock
+/// keeps its ladder); recorded on the capital link (`ladder_waived_day_entry`).
 fn waives_ladder(entry: &Prepared<'_>, card: Option<&PlaybookCard>) -> bool {
     let laid = entry
         .setup
@@ -4955,7 +4956,8 @@ fn size_tiered(
     (budget, risk_ppm): (RiskBudget, u32),
     card: Option<&PlaybookCard>,
 ) -> Judged {
-    // G2 strategy audit H1: a B·C stock's laddered pair enters once, without its ladder.
+    // G2 strategy audit H1: a C stock's laddered pair enters once, without its ladder (B keeps
+    // it — FIX-1025 H4(a)).
     let waived = waives_ladder(entry, card);
     if let Some((profile, cushion_ppm)) = entry
         .setup

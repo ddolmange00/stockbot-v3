@@ -35,10 +35,20 @@
 # tighten (b6_heat), a strong band broken out of (b9_band), adds under the pyramid guard. The D1
 # average switch (old b2) and the M15 trail after a true break-even (old b3) are retired: one trail
 # a profile. Both profiles: the support-confirmed raise (b1s_*) and PB-MOM's day low (b4).
+#
+# FIX-1025 H4 (정민님 2026-10-25 "손절선이 타이트 ... APA 너무 빨리 손절"): a stop raise that can land
+# inside the planned legs' band - the break-evens (b8be, b8s), the day climax (b10d), the band floor
+# (b9_band) and the support-confirmed raise (b1s_*) - waits until the ladder's legs are done or the
+# price stands one D1 ATR over the lot's average (`legs_done OR price_over_entry_plus_1atr`): before
+# that the raise would sit over an unfilled leg and l8 would fold it (APA 10-23: b10d raised the stop
+# to 49.81 over the 49.85 leg's band, sold at the next open, the legs' price came the day after).
+# Rows that already read legs_done (b3m, b3d, b3s) and the TP1-gated b6_heat are unchanged. An
+# unknown ATR is not "over" (skip): the raise waits - a raise is not a protective exit, and the
+# protective stop already standing keeps protecting.
 
 [table]
 machine = "pm"
-version = "pm.2026-10-18.6"
+version = "pm.2026-10-25.1"
 params = ["rvol_min"]
 events = ["bar"]
 
@@ -90,7 +100,7 @@ refusal_codes = { adds_lt_max = "max_adds_reached", stop_ge_avg = "stop_below_av
 id = "b1s_true"
 independent = true
 event = "bar"
-when = "playbook_lot AND pb_risk_defined AND protected_zone_frozen AND m5_reclaim_protected AND trigger_close_gt_zone_hi AND zone_raise_gt_stop AND zone_raise_ge_true_be"
+when = "playbook_lot AND pb_risk_defined AND (legs_done OR price_over_entry_plus_1atr) AND protected_zone_frozen AND m5_reclaim_protected AND trigger_close_gt_zone_hi AND zone_raise_gt_stop AND zone_raise_ge_true_be"
 do = ["raise_stop(protected_zone_lo_less_cushion)", "emit(pm_reason)"]
 code = "BREAKEVEN_ARM"
 
@@ -98,7 +108,7 @@ code = "BREAKEVEN_ARM"
 id = "b1s_struct"
 independent = true
 event = "bar"
-when = "playbook_lot AND pb_risk_defined AND protected_zone_frozen AND m5_reclaim_protected AND trigger_close_gt_zone_hi AND zone_raise_gt_stop AND NOT zone_raise_ge_true_be"
+when = "playbook_lot AND pb_risk_defined AND (legs_done OR price_over_entry_plus_1atr) AND protected_zone_frozen AND m5_reclaim_protected AND trigger_close_gt_zone_hi AND zone_raise_gt_stop AND NOT zone_raise_ge_true_be"
 do = ["raise_stop(protected_zone_lo_less_cushion)", "emit(pm_reason)"]
 code = "STRUCTURE_BREAKEVEN"
 
@@ -152,7 +162,7 @@ code = "STRUCTURE_BREAKEVEN"
 id = "b8be"
 independent = true
 event = "bar"
-when = "playbook_lot AND pb_risk_defined AND profile_day AND trail_swing_low_known AND day_structure_over_be"
+when = "playbook_lot AND pb_risk_defined AND profile_day AND (legs_done OR price_over_entry_plus_1atr) AND trail_swing_low_known AND day_structure_over_be"
 do = ["raise_stop(true_breakeven)", "emit(pm_reason)"]
 code = "BREAKEVEN_ARM"
 
@@ -163,7 +173,7 @@ code = "BREAKEVEN_ARM"
 id = "b8s"
 independent = true
 event = "bar"
-when = "playbook_lot AND pb_risk_defined AND profile_day AND day_surge_seen"
+when = "playbook_lot AND pb_risk_defined AND profile_day AND (legs_done OR price_over_entry_plus_1atr) AND day_surge_seen"
 do = ["raise_stop(true_breakeven)", "emit(pm_reason)"]
 code = "BREAKEVEN_ARM"
 
@@ -175,7 +185,7 @@ code = "BREAKEVEN_ARM"
 id = "b10d"
 independent = true
 event = "bar"
-when = "playbook_lot AND pb_risk_defined AND profile_day AND day_climax_seen"
+when = "playbook_lot AND pb_risk_defined AND profile_day AND (legs_done OR price_over_entry_plus_1atr) AND day_climax_seen"
 do = ["raise_stop(day_climax_low)", "emit(pm_reason)"]
 code = "STRUCTURE_BREAKEVEN"
 
@@ -206,7 +216,7 @@ code = "STRUCTURE_BREAKEVEN"
 id = "b9_band"
 independent = true
 event = "bar"
-when = "playbook_lot AND pb_risk_defined AND profile_swing AND band_breakout_floor_known"
+when = "playbook_lot AND pb_risk_defined AND profile_swing AND (legs_done OR price_over_entry_plus_1atr) AND band_breakout_floor_known"
 do = ["raise_stop(band_floor_less_cushion)", "emit(pm_reason)"]
 code = "STRUCTURE_BREAKEVEN"
 
