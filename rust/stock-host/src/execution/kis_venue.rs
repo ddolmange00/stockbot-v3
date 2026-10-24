@@ -1289,6 +1289,10 @@ pub struct KisPaperVenue {
     /// Cancels that did not leave, by intent: how many in a row, and the
     /// earliest instant the next may be tried.
     cancel_unsent: BTreeMap<String, (u32, i64)>,
+    /// When the broker last refused each order's cancel (FIX-1025 A7): the
+    /// next cancel of it goes only once an open-orders read after that
+    /// instant shows the order still working.
+    cancel_refused_at: BTreeMap<String, i64>,
     /// Faults of the venue's own bookkeeping by kind (an account answer it could not
     /// state), a fixed sentence, cleared by the next good answer.
     faults: BTreeMap<String, String>,
@@ -1393,6 +1397,7 @@ impl KisPaperVenue {
             gap: BTreeSet::new(),
             unsent: BTreeMap::new(),
             cancel_unsent: BTreeMap::new(),
+            cancel_refused_at: BTreeMap::new(),
             faults: BTreeMap::new(),
             calendar: None,
             sealed: BTreeMap::new(),
@@ -1441,24 +1446,76 @@ impl KisPaperVenue {
             MarketId::Kr => date_end_ns(trade_date),
             MarketId::Us => market_date_end_ns(MarketId::Us, trade_date),
         };
-        let Some(calendar) = &self.calendar else {
+        let Some(session_end) = self.session_end_ns(trade_date) else {
             return fallback;
         };
-        let Ok(date) = chrono::NaiveDate::parse_from_str(trade_date, "%Y%m%d") else {
-            return fallback;
-        };
-        let Ok(Some(session)) = session_interval(
-            stock_domain::arrow_schema::Timeframe::D1,
-            calendar.as_ref(),
-            date,
-        ) else {
-            return fallback;
-        };
-        let end = session.end_ns.saturating_add(PAPER_DAY_AFTER_CLOSE_NS);
+        let end = session_end.saturating_add(PAPER_DAY_AFTER_CLOSE_NS);
         match self.config.market {
             MarketId::Kr => Some(end.max(kst_instant(trade_date, PAPER_DAY_END_FLOOR_HHMMSS)?)),
             MarketId::Us => Some(end),
         }
+    }
+
+    /// The regular session's completion on the trade date `YYYYMMDD` by the
+    /// venue's calendar; `None` without a calendar or for a date it does not
+    /// know as a session.
+    fn session_end_ns(&self, trade_date: &str) -> Option<i64> {
+        let calendar = self.calendar.as_ref()?;
+        let date = chrono::NaiveDate::parse_from_str(trade_date, "%Y%m%d").ok()?;
+        session_interval(
+            stock_domain::arrow_schema::Timeframe::D1,
+            calendar.as_ref(),
+            date,
+        )
+        .ok()
+        .flatten()
+        .map(|session| session.end_ns)
+    }
+
+    /// The instant from which a `DAY` order of the trade date `YYYYMMDD` is
+    /// no longer cancelled (FIX-1025 A7): it expires at the broker by itself,
+    /// and the daily-order reconciliation seals its remainder `CANCELLED` at
+    /// [`KisPaperVenue::day_end_ns`]. The US: the regular session's
+    /// completion - KIS refused every cancel of four working US buys from
+    /// 16:00 ET on 2026-10-24 (184 refusals 05:00-05:29 KST; the refusal's
+    /// message was not stored). KR: the day's end the contest's after-close
+    /// fills run to (`[U]`, 16:00 KST at the earliest) - a cancel still means
+    /// something until then. Without a calendar, the day's end.
+    pub fn cancel_cutoff_ns(&self, trade_date: &str) -> Option<i64> {
+        match self.config.market {
+            MarketId::Us => self
+                .session_end_ns(trade_date)
+                .or_else(|| self.day_end_ns(trade_date)),
+            MarketId::Kr => self.day_end_ns(trade_date),
+        }
+    }
+
+    /// The newest of the account's order-row reads of `trade_date` received
+    /// after `since_ns` and by `now_ns` - the venue's own daily-order query
+    /// or the refresh's today's orders (FIX-1025 A5), whichever is newer.
+    fn order_rows_after(
+        &self,
+        trade_date: &str,
+        since_ns: i64,
+        now_ns: i64,
+    ) -> Option<Vec<CcldOrder>> {
+        let cache = self.io.account_cache_at(now_ns);
+        [cache.daily_ccld, cache.today_orders]
+            .into_iter()
+            .flatten()
+            .filter(|stamped| {
+                stamped.value.0 == trade_date && stamped.at_ns > since_ns && stamped.at_ns <= now_ns
+            })
+            .max_by_key(|stamped| stamped.at_ns)
+            .map(|stamped| {
+                stamped
+                    .value
+                    .1
+                    .rows
+                    .iter()
+                    .filter_map(|row| CcldOrder::of_market(self.config.market, row))
+                    .collect()
+            })
     }
 
     /// The trade date of a wall instant in the account's market
@@ -4153,6 +4210,30 @@ impl KisPaperVenue {
                 reason: "the remainder is out of range".to_string(),
             };
         };
+        // FIX-1025 A7: past its session's end a DAY order is not cancelled - it
+        // expires by itself, and the daily-order reconciliation seals it.
+        if self
+            .cancel_cutoff_ns(&key.0)
+            .is_some_and(|cutoff| now_ns >= cutoff)
+        {
+            return BrokerCancelOutcome::Answered(Vec::new());
+        }
+        // After a refusal the order is read first: the cancel goes again only
+        // once an open-orders read after the refusal shows it still working;
+        // gone (filled whole, or no row of it), nothing is sent and the
+        // reconciliation of its rows settles it.
+        if let Some(refused_at) = self.cancel_refused_at.get(&intent_id).copied() {
+            let Some(rows) = self.order_rows_after(&key.0, refused_at, now_ns) else {
+                self.ask_ccld(&key.0, now_ns);
+                return BrokerCancelOutcome::Answered(Vec::new());
+            };
+            let working = rows.iter().any(|row| {
+                row.odno_key == key.1 && row.cncl_yn != "Y" && row.tot_ccld_qty < row.ord_qty
+            });
+            if !working {
+                return BrokerCancelOutcome::Answered(Vec::new());
+            }
+        }
         let answer = match self.config.market {
             MarketId::Kr => match self.kr_cancel(&key, &order, remaining, now_ns) {
                 Ok(Some(answer)) => answer,
@@ -4202,6 +4283,7 @@ impl KisPaperVenue {
                 self.record_refusal(&outcome, now_ns);
                 match outcome {
                     OrderOutcome::Accepted { odno, .. } => {
+                        self.cancel_refused_at.remove(&intent_id);
                         self.cancels.insert(
                             intent_id,
                             CancelEpisode {
@@ -4218,11 +4300,16 @@ impl KisPaperVenue {
                         ),
                     },
                     // The broker refused the cancel: the order still works,
-                    // and another attempt is the runner's decision.
+                    // and another attempt is the runner's decision - sent once
+                    // the next open-orders read shows the order still working
+                    // (FIX-1025 A7), execd spacing the tries out
+                    // (`chain::cancel_interval_ns`).
                     OrderOutcome::Rejected { .. }
                     | OrderOutcome::RateLimited { .. }
                     | OrderOutcome::AuthFailed { .. }
                     | OrderOutcome::AccountExpired { .. } => {
+                        self.cancel_refused_at.insert(intent_id, now_ns);
+                        self.ask_ccld(&key.0, now_ns);
                         BrokerCancelOutcome::Answered(vec![OrderEvent::CancelRejected])
                     }
                 }

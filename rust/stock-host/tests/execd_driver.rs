@@ -5570,6 +5570,81 @@ mod paper_audit {
         assert_eq!(io.state().rvse_sent.len(), 1, "sent once");
     }
 
+    /// FIX-1025 A7 (2026-10-24: 184 refusals of four US buys, one a second):
+    /// once the broker refused an order's cancel, the runtime's next cancel
+    /// of it goes only after an open-orders read newer than the refusal shows
+    /// the order still working, and no sooner than the backoff after the last
+    /// ask (1 s, 2 s, 4 s ... up to 60 s); a read that shows it filled whole
+    /// sends nothing.
+    #[test]
+    fn a_refused_cancel_goes_again_only_on_a_newer_read_and_spaced_out() {
+        let (mut rig, io, mut driver) = acked("paper-rb", "0000032392", Some("00950"));
+        let refuse = |io: &paper::FakeIo| {
+            io.state().rvse_answers.push_back(SendAnswer::Answered {
+                request: 1,
+                answer: Ok(OrderOutcome::Rejected {
+                    http_status: 200,
+                    msg_cd: "40660000".to_string(),
+                    msg: "정정취소 불가".to_string(),
+                }),
+            });
+        };
+        let cancel = |rig: &mut Rig| {
+            rig.commit(
+                Vec::new(),
+                vec![CancelRequest {
+                    intent_id: "paper-rb".into(),
+                    reason: "exit".into(),
+                }],
+            );
+        };
+        let asked = io.state().ccld_requests.len();
+        cancel(&mut rig);
+        refuse(&io);
+        rig.tick(&mut driver, sec(5));
+        rig.tick(&mut driver, sec(6));
+        assert_eq!(rig.order_state("paper-rb"), "ACK");
+        assert_eq!(io.state().rvse_sent.len(), 1);
+
+        // Asked again, no read since the refusal: nothing sent, the rows asked for.
+        cancel(&mut rig);
+        rig.tick(&mut driver, sec(7));
+        rig.tick(&mut driver, sec(8));
+        assert_eq!(rig.order_state("paper-rb"), "PENDING_CANCEL");
+        assert_eq!(
+            io.state().rvse_sent.len(),
+            1,
+            "no read after the refusal yet"
+        );
+        assert!(
+            io.state().ccld_requests.len() > asked,
+            "the rows are asked for"
+        );
+
+        // A newer read shows it working: sent again, and refused again.
+        rows_at(&io, sec(8) + 1, vec![row("0000032392", "0", &[])]);
+        refuse(&io);
+        rig.tick(&mut driver, sec(9));
+        rig.tick(&mut driver, sec(10));
+        assert_eq!(io.state().rvse_sent.len(), 2, "sent on the newer read");
+        assert_eq!(rig.order_state("paper-rb"), "ACK");
+
+        // Two refusals: the next cancel waits 2 s after the last ask (sec 9).
+        cancel(&mut rig);
+        rows_at(&io, sec(10) + 1, vec![row("0000032392", "0", &[])]);
+        rig.tick(&mut driver, sec(10) + 500_000_000);
+        assert_eq!(io.state().rvse_sent.len(), 2, "inside the backoff");
+        // The read now shows it filled whole: nothing is sent.
+        rows_at(&io, sec(11), vec![row("0000032392", "10", &[])]);
+        rig.tick(&mut driver, sec(12));
+        rig.tick(&mut driver, sec(13));
+        assert_eq!(
+            io.state().rvse_sent.len(),
+            2,
+            "the order is gone: no cancel"
+        );
+    }
+
     /// Row 8: a send the broker refused for its rate (`EGW00201`) is
     /// `REJECTED`, its capital released, and never sent again — across later
     /// steps and an execd restart.

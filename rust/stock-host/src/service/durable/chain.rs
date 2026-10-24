@@ -71,6 +71,22 @@ fn renewal_batch(
 /// execd driver; to be replaced by measured venue cancel latency from Shadow.
 pub(super) const CANCEL_REDRIVE_INTERVAL_NS: i64 = 1_000_000_000;
 
+/// The longest pause between two cancels of one order the broker keeps
+/// refusing (FIX-1025 A7).
+pub(super) const CANCEL_BACKOFF_CAP_NS: i64 = 60_000_000_000;
+
+/// How long after the last ask an order's cancel may be asked of the venue
+/// again, once the venue refused it `refused` times (FIX-1025 A7, 2026-10-24:
+/// 184 refusals of four US buys in 29 minutes, one a second): one second
+/// while none was refused ([`CANCEL_REDRIVE_INTERVAL_NS`]), then 1 s, 2 s,
+/// 4 s ... doubling per refusal up to [`CANCEL_BACKOFF_CAP_NS`].
+pub(super) fn cancel_interval_ns(refused: u32) -> i64 {
+    let doublings = refused.saturating_sub(1).min(16);
+    CANCEL_REDRIVE_INTERVAL_NS
+        .saturating_mul(1_i64 << doublings)
+        .min(CANCEL_BACKOFF_CAP_NS)
+}
+
 /// How long execd leaves a working order before it asks the venue again what
 /// became of it (`ExecutionAdapter::progress`). `[U]` prior: one second — the
 /// S1 bar cadence the Shadow tape advances by, so a poll sooner than that
@@ -1387,11 +1403,17 @@ impl DurableExecution {
         let Some(open) = open else {
             return Ok(());
         };
-        let (_, record) = self.writer.read(|conn| chain::load(conn, id))?;
+        let (record, refused) = self
+            .writer
+            .read(|conn| Ok((chain::load(conn, id)?.1, refused_cancels(conn, id)?)))?;
         match record.state() {
             OrderState::Submitted | OrderState::Ack | OrderState::Partial => {
-                // A new PENDING_CANCEL episode: the venue is asked at once.
-                self.cancel_asked.remove(id);
+                // A new PENDING_CANCEL episode: the venue is asked at once —
+                // unless it refused this order's cancel before: then no sooner
+                // than the backoff after the last ask (FIX-1025 A7).
+                if refused == 0 {
+                    self.cancel_asked.remove(id);
+                }
                 self.event(
                     &format!(
                         "{id}:cancel-requested:{}:{}",
@@ -1656,9 +1678,14 @@ impl DurableExecution {
                 .query_map([], |r| r.get::<_, String>(0))?
                 .collect::<std::result::Result<std::collections::BTreeSet<_>, _>>()?;
             let mut stmt = conn.prepare("SELECT order_id FROM orders WHERE state='PENDING_CANCEL'")?;
-            let pending = stmt
+            let ids = stmt
                 .query_map([], |r| r.get::<_, String>(0))?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
+            let mut pending = Vec::with_capacity(ids.len());
+            for id in ids {
+                let refused = refused_cancels(conn, &id)?;
+                pending.push((id, refused));
+            }
             // Open attempts, named by their receipts: a range of the key index
             // (every cancel receipt and nothing else sorts between the prefix
             // and the prefix with its final `:` stepped to `;`). The intent is
@@ -1710,9 +1737,9 @@ impl DurableExecution {
             }
             Ok((queue, pending))
         })?;
-        for id in pending {
+        for (id, refused) in pending {
             let due = self.cancel_asked.get(&id).is_none_or(|asked| {
-                now.monotonic_ns.saturating_sub(*asked) >= CANCEL_REDRIVE_INTERVAL_NS
+                now.monotonic_ns.saturating_sub(*asked) >= cancel_interval_ns(refused)
             });
             if due {
                 queue.insert(id);
@@ -3120,12 +3147,16 @@ impl DurableExecution {
         now: Time,
         fault: CrashPoint,
     ) -> Result<()> {
+        let (record, refused) = self
+            .writer
+            .read(|conn| Ok((chain::load(conn, id)?.1, refused_cancels(conn, id)?)))?;
+        // One cancel, then on a refusal spaced out (FIX-1025 A7): the venue
+        // reads the order first and sends nothing when it is gone.
         if self.cancel_asked.get(id).is_some_and(|asked| {
-            now.monotonic_ns.saturating_sub(*asked) < CANCEL_REDRIVE_INTERVAL_NS
+            now.monotonic_ns.saturating_sub(*asked) < cancel_interval_ns(refused)
         }) {
             return Ok(());
         }
-        let (_, record) = self.writer.read(|conn| chain::load(conn, id))?;
         let attempt = record.revision();
         chain::crash(fault, CrashPoint::BeforeAdapter)?;
         self.cancel_asked.insert(id.to_owned(), now.monotonic_ns);
