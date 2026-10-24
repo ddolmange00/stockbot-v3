@@ -808,14 +808,16 @@ fn date_end_ns(trade_date: &str) -> Option<i64> {
 }
 
 /// How long after the regular session's completion a `DAY` order of the
-/// paper account may still fill: `[U]` the contest's rules say an unfilled
-/// order may still be filled by real prints until 16:00 KST after the close
-/// (the after-close windows), so its end is judged no earlier than 30
-/// minutes past the session's completion.
+/// paper account may still fill: the contest's rules (한투모투배틀 대회규정,
+/// `vts3.koreainvestment.com/vts/#/univ/info/1`, read 2026-10-11: "미체결은
+/// 16:00 까지 체결 가능") let an unfilled order fill until 16:00 KST after the
+/// close, so its end is judged no earlier than 30 minutes past the session's
+/// completion.
 pub const PAPER_DAY_AFTER_CLOSE_NS: i64 = 30 * 60 * 1_000_000_000;
 
-/// `[U]` The earliest KST time of a trade date a `DAY` order's end is judged
-/// at, whatever the calendar says (the contest's 16:00).
+/// The earliest KST time of a trade date a `DAY` order's end is judged at,
+/// whatever the calendar says: the contest's 16:00 ([`PAPER_DAY_AFTER_CLOSE_NS`]'s
+/// rule).
 pub const PAPER_DAY_END_FLOOR_HHMMSS: &str = "160000";
 
 /// Whether an order in `state` works at the broker (sent, its fate known,
@@ -1433,7 +1435,7 @@ impl KisPaperVenue {
     /// * with a calendar, the session's completion on that date (15:30 KST,
     ///   later on a day the calendar shifts, the CSAT day) plus
     ///   [`PAPER_DAY_AFTER_CLOSE_NS`], and never before 16:00 KST of the date
-    ///   (`[U]` the contest's after-close fills);
+    ///   (the contest's after-close fills, [`PAPER_DAY_END_FLOOR_HHMMSS`]);
     /// * without one, or for a date the calendar does not know as a session,
     ///   the date's end ([`date_end_ns`]) — a later bound, never an earlier
     ///   one.
@@ -1479,8 +1481,8 @@ impl KisPaperVenue {
     /// completion - KIS refused every cancel of four working US buys from
     /// 16:00 ET on 2026-10-24 (184 refusals 05:00-05:29 KST; the refusal's
     /// message was not stored). KR: the day's end the contest's after-close
-    /// fills run to (`[U]`, 16:00 KST at the earliest) - a cancel still means
-    /// something until then. Without a calendar, the day's end.
+    /// fills run to (16:00 KST at the earliest, the contest's rules) - a cancel
+    /// still means something until then. Without a calendar, the day's end.
     pub fn cancel_cutoff_ns(&self, trade_date: &str) -> Option<i64> {
         match self.config.market {
             MarketId::Us => self
