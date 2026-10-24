@@ -397,11 +397,8 @@ fn entry_partial_fill_protective_exit_and_restart_read_back_from_the_ledgers() {
         portfolio["holdings"][0]["thesis"]["memory"],
         before["positions"][0]["thesis"]["memory"]
     );
-    let portfolio_gaps = gap_fields(&portfolio);
-    assert!(
-        !portfolio_gaps.contains(&"thesis_state".to_string()),
-        "{portfolio_gaps:?}"
-    );
+    // FIX-1025 E8: the portfolio no longer carries a contract-gap list.
+    assert!(portfolio.get("gaps").is_none(), "{portfolio}");
 }
 
 #[test]

@@ -64,6 +64,14 @@
       "sleeves_match_deployed": true
     },
     "blank_reason": null,
+    "broker_holdings": {
+      "account_id": "US-ACCT-1",
+      "as_of": null,
+      "blank_reason": "execd 상태 파일에 이 계좌 없음 — 모의 계좌가 아니거나 execd 미기동",
+      "rows": [],
+      "source_tr": null,
+      "status": "NOT_DECLARED"
+    },
     "holdings": [],
     "market": "US",
     "risk_budget": {

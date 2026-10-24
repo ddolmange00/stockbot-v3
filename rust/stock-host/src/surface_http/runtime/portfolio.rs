@@ -403,26 +403,16 @@ pub(super) struct LotFill {
     pub(super) side: &'static str,
     pub(super) qty: Fixed,
     pub(super) fee: Fixed,
-    /// The intent the share was carried by (the runner's order key).
-    pub(super) intent_id: String,
-    /// The allocator's signed slippage, when a reference price was given.
-    pub(super) slippage: Option<Fixed>,
 }
 
 /// One lot of the account's replayed `LotLedger`.
 pub(super) struct LotView {
     pub(super) instrument_id: String,
     pub(super) lot_id: String,
-    pub(super) closed: bool,
     pub(super) realized: Fixed,
     pub(super) accrued_fee: Fixed,
     pub(super) book: Option<&'static str>,
     pub(super) intervention: &'static str,
-    pub(super) strategy: String,
-    pub(super) package_version: String,
-    scenario_id: String,
-    scenario_revision: u32,
-    pub(super) entry_decision_id: String,
     pub(super) fills: Vec<LotFill>,
 }
 
@@ -464,20 +454,13 @@ pub(super) fn ledger(
         };
         for (book, ledger) in &books {
             for lot in ledger.lots() {
-                let pin = lot.management_owner();
                 lots.push(LotView {
                     instrument_id: instrument.clone(),
                     lot_id: lot.lot_id().as_str().to_string(),
-                    closed: lot.is_closed(),
                     realized: lot.realized_pnl(),
                     accrued_fee: lot.accrued_fee(),
                     book: Some(*book),
                     intervention: lot.intervention_status().code(),
-                    strategy: pin.management_owner_strategy().to_string(),
-                    package_version: pin.package_version().to_string(),
-                    scenario_id: pin.scenario_id().to_string(),
-                    scenario_revision: pin.originating_scenario_revision(),
-                    entry_decision_id: pin.entry_decision_id().to_string(),
                     fills: lot
                         .actions()
                         .iter()
@@ -486,8 +469,6 @@ pub(super) fn ledger(
                             side: a.side().code(),
                             qty: a.allocated_qty(),
                             fee: a.allocated_fee(),
-                            intent_id: a.intent_id().as_str().to_string(),
-                            slippage: a.allocated_slippage(),
                         })
                         .collect(),
                 });
