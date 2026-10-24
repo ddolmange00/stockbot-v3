@@ -215,21 +215,23 @@ impl IntegrityHandle {
             .path()
             .filter(|path| !path.is_empty())
             .map(PathBuf::from);
-        let maintenance = db.as_deref().and_then(|path| match wal::open_maintenance(path) {
-            Ok(conn) => Some(conn),
-            Err(error) => {
-                if let Some(service) = log {
-                    eprintln!(
-                        "{}",
-                        serde_json::json!({
-                            "event": "HOST_WAL_CHECKPOINT", "service": service,
-                            "error": format!("the keeper's connection did not open: {error}"),
-                        })
-                    );
+        let maintenance = db
+            .as_deref()
+            .and_then(|path| match wal::open_maintenance(path) {
+                Ok(conn) => Some(conn),
+                Err(error) => {
+                    if let Some(service) = log {
+                        eprintln!(
+                            "{}",
+                            serde_json::json!({
+                                "event": "HOST_WAL_CHECKPOINT", "service": service,
+                                "error": format!("the keeper's connection did not open: {error}"),
+                            })
+                        );
+                    }
+                    None
                 }
-                None
-            }
-        });
+            });
         let shared = Arc::new(Shared {
             state: Mutex::new(StorageIntegrity {
                 policy,
@@ -256,7 +258,14 @@ impl IntegrityHandle {
                         maintenance,
                         log,
                     };
-                    run(&connection, &keeper, &mut *probe, &mut clock, policy, &shared);
+                    run(
+                        &connection,
+                        &keeper,
+                        &mut *probe,
+                        &mut clock,
+                        policy,
+                        &shared,
+                    );
                 })?
         };
         Ok(Self {

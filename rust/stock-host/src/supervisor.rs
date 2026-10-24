@@ -3122,7 +3122,10 @@ mod tests {
         std::fs::write(&surface, "test").expect("surface request");
 
         supervisor.take_restart_requests();
-        assert!(!execd.exists() && !surface.exists(), "each request is consumed");
+        assert!(
+            !execd.exists() && !surface.exists(),
+            "each request is consumed"
+        );
         assert!(supervisor.services[1].exhausted, "execd is not restarted");
         assert_eq!(supervisor.services[1].restart_at, None);
         let read_model = &supervisor.services[2];
