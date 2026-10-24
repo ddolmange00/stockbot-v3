@@ -353,8 +353,6 @@
 
   /** 왼쪽 끝에서 이만큼 봉 안쪽에 들어오면 지난 쪽을 청한다. */
   const OLDER_EDGE = 10;
-  /** 예산 보기에서 축 표지를 다는 레벨 — 봇이 쓰는 값(진입·손절·목표·보유 평단). */
-  const BOT_TONES: ReadonlySet<Level['tone']> = new Set(['entry', 'stop', 'target', 'avg', 'resting']);
   /** 마지막 봉 종가(서버 10진 문자열 → 수) — 예산 보기의 가까운 존 고르기. */
   function lastClose(): number | null {
     const v = bars.at(-1)?.close;
@@ -470,31 +468,6 @@
       levelRes: v('--level-res', v('--crit', '#ff7a45')),
       mono: v('--f-mono', 'monospace'),
     };
-  }
-
-  /** 면 색 위 글자색 — 상대 휘도(sRGB)가 밝으면 짙은 글자, 어두우면 흰 글자. 모르는 형식 = 흰 글자. */
-  function textOn(color: string): string {
-    let r: number, g: number, b: number;
-    const hex = /^#([0-9a-f]{6})$/i.exec(color.trim());
-    const rgb = /^rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)/i.exec(color.trim());
-    if (hex) {
-      const n = parseInt(hex[1], 16);
-      [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-    } else if (rgb) [r, g, b] = [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
-    else return '#ffffff';
-    const lin = (v: number) => {
-      const s = v / 255;
-      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-    };
-    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b) > 0.4 ? '#161615' : '#ffffff';
-  }
-
-  /** 레벨 이름 끝에 같은 가격이 붙어 있으면 뺀다(값 알약이 말한다) — '보유 평단 271,000' → '보유 평단'. */
-  function stripPrice(title: string, p: number): string {
-    const m = /^(.*?)[\s·]*([\d,]+(?:\.\d+)?)$/.exec(title);
-    if (!m || !m[1].trim()) return title;
-    const v = Number(m[2].replace(/,/g, ''));
-    return Number.isFinite(v) && Math.abs(v - p) < 1e-6 ? m[1].trim() : title;
   }
 
   /** 테마 토큰 색 하나(차트 선은 CSS var 를 못 받는다). */
@@ -798,7 +771,6 @@
     const pills: AxisPillItem[] = [];
     const calls: CalloutItem[] = [];
     const pillText = (v: number) => fmt.format(v);
-    const onWhite = (color: string) => textOn(color);
     // 이동평균 — 창마다 한 선(서버 값, 창이 차기 전은 비움).
     const wantMa = show.ma && overlays ? (budget ? overlays.ma.filter((m) => m.window === 20 || m.window === 60) : overlays.ma) : [];
     for (const [w, s] of maSeries) {
@@ -814,10 +786,6 @@
         maSeries.set(m.window, s);
       }
       s.setData(lineData(m.values, t));
-      if (v2 && m.last !== null && Number.isFinite(m.last)) {
-        const col = cssColor(`--ma-${m.window}`, c.ink2);
-        pills.push({ key: `ma${m.window}`, price: m.last, value: pillText(m.last), name: `SMA ${m.window}`, fill: col, ink: onWhite(col) });
-      }
     }
     // 지수 이동평균 — 단순 이동평균과 같은 방식, 창마다 한 선.
     const wantEma = show.ema && overlays ? overlays.ema : [];
@@ -834,10 +802,6 @@
         emaSeries.set(m.window, s);
       }
       s.setData(lineData(m.values, t));
-      if (v2 && m.last !== null && Number.isFinite(m.last)) {
-        const col = cssColor(`--ema-${m.window}`, c.ink2);
-        pills.push({ key: `ema${m.window}`, price: m.last, value: pillText(m.last), name: `EMA ${m.window}`, fill: col, ink: onWhite(col) });
-      }
     }
     applyOscillators(t);
     // 볼린저 — 위·아래 점선, 가운데 가는 선.
@@ -857,13 +821,13 @@
     // 세션 VWAP(분봉) · 띠 · 앵커드 VWAP — 서버 계열 그대로(무채색: VWAP = 글자색 실선, 띠 = 흐린 점선, 앵커드 = 고른 봉만 강조색).
     for (const s of vwapSeries) chart.removeSeries(s);
     vwapSeries = [];
-    const vline = (values: readonly (number | null)[], color: string, style: LineStyle, width: 1 | 2, title = '') => {
-      const s = chart!.addSeries(LineSeries, { color, lineWidth: width, lineStyle: style, priceLineVisible: false, lastValueVisible: interactive && title !== '', title, crosshairMarkerVisible: false });
+    const vline = (values: readonly (number | null)[], color: string, style: LineStyle, width: 1 | 2) => {
+      const s = chart!.addSeries(LineSeries, { color, lineWidth: width, lineStyle: style, priceLineVisible: false, lastValueVisible: false, title: '', crosshairMarkerVisible: false });
       s.setData(lineData(values, t));
       vwapSeries.push(s);
     };
     const sv = overlays?.vwap?.session ?? null;
-    if (show.vwap && sv) vline(sv.values, c.ink, LineStyle.Solid, 2, 'VWAP');
+    if (show.vwap && sv) vline(sv.values, c.ink, LineStyle.Solid, 2);
     if (show.vwapBands && sv) {
       vline(sv.upper_1, c.ink3, LineStyle.Dotted, 1);
       vline(sv.lower_1, c.ink3, LineStyle.Dotted, 1);
@@ -874,7 +838,7 @@
       for (const a of overlays?.avwap ?? []) {
         if (!a.series) continue;
         const mine = a.anchor_kind === 'PICKED';
-        vline(a.series, mine ? c.accent : c.ink2, mine ? LineStyle.Solid : LineStyle.Dashed, 1, AVWAP_TITLE[a.anchor_kind]);
+        vline(a.series, mine ? c.accent : c.ink2, mine ? LineStyle.Solid : LineStyle.Dashed, 1);
       }
     }
     // 매물대.
@@ -1065,31 +1029,26 @@
     // 수평선 — 스윙 지지·저항(옛 단일 선), 52주 고저, 서버 레벨.
     for (const l of priceLines) candles.removePriceLine(l);
     priceLines = [];
-    const line = (price: string | null, color: string, style: LineStyle, title: string, axis = true, muted = false) => {
+    // 가격축 표지는 현재가와 고른 시나리오(E/X/H)만(정민님 10-25: 지표 값 상자가 축을 덮어 현재가가 안 보였다) — 레벨은 선만 긋고 이름은 마우스를 올린 판독 줄에서.
+    const line = (price: string | null, color: string, style: LineStyle) => {
       const p = Number(price);
       if (price === null || !Number.isFinite(p)) return;
-      // v2 — 축 표지는 겹치지 않는 알약으로(이름 알약 + 값 알약), 선만 라이브러리에.
-      if (v2) {
-        priceLines.push(candles!.createPriceLine({ price: p, color, lineWidth: 1, lineStyle: style, axisLabelVisible: false, title: '' }));
-        if (axis) pills.push({ key: `lv:${title}:${p}`, price: p, value: pillText(p), name: stripPrice(title, p), fill: muted ? c.s1 : color, ink: muted ? c.ink2 : onWhite(color) });
-        return;
-      }
-      priceLines.push(candles!.createPriceLine({ price: p, color, lineWidth: 1, lineStyle: style, axisLabelVisible: interactive && axis, title: axis ? title : '' }));
+      priceLines.push(candles!.createPriceLine({ price: p, color, lineWidth: 1, lineStyle: style, axisLabelVisible: false, title: '' }));
     };
     const sw = show.swings ? overlays?.swings : null;
     if (sw) {
-      line(sw.support, c.levelSup, LineStyle.Dashed, `지지 ${sw.support !== null ? priceText(sw.support) : ''}`);
-      line(sw.resistance, c.levelRes, LineStyle.Dashed, `저항 ${sw.resistance !== null ? priceText(sw.resistance) : ''}`);
+      line(sw.support, c.levelSup, LineStyle.Dashed);
+      line(sw.resistance, c.levelRes, LineStyle.Dashed);
     }
     const r52 = show.range ? overlays?.range_52w : null;
     if (r52) {
-      line(r52.high, c.ink2, LineStyle.SparseDotted, `252세션 고 ${r52.high !== null ? priceText(r52.high) : ''}`, true, v2);
-      line(r52.low, c.ink2, LineStyle.SparseDotted, `252세션 저 ${r52.low !== null ? priceText(r52.low) : ''}`, true, v2);
+      line(r52.high, c.ink2, LineStyle.SparseDotted);
+      line(r52.low, c.ink2, LineStyle.SparseDotted);
     }
     // 예산 보기: 축 표지는 봇 레벨(진입·손절·목표·평단)만 — 참고·패턴·다리·추격 선은 선만(이름은 마우스를 올린 판독 줄에서).
     // 손절선 가까움(near)은 흐린 표지라 축 표지를 달지 않는다(이름은 마우스를 올린 판독 줄에서).
     // v2 — 참고 · 패턴 · 다리 · 추격 레벨도 이름 알약(흐린 면)을 단다: 선만 남으면 무엇인지 알 수 없다.
-    for (const l of levels) line(l.price, toneColor(c, l.tone), toneStyle(l.tone), l.label, l.tone !== 'near' && (v2 || !budget || BOT_TONES.has(l.tone)), v2 && !BOT_TONES.has(l.tone));
+    for (const l of levels) line(l.price, toneColor(c, l.tone), toneStyle(l.tone));
     // 고른 셋업의 E/X/H 이름표 — 가격축 오른쪽 끝(`E 28,950`). 선은 위 셋업 선이 그리므로 축 표지만.
     if (axisTags && interactive) {
       const it = overlays?.setups?.items?.find((x) => focused(x, setupFocus));
@@ -1420,7 +1379,7 @@
       crosshair: interactive
         ? {
             mode: CrosshairMode.Normal,
-            vertLine: { color: c.ink3, style: LineStyle.Dashed, labelBackgroundColor: c.ink2 },
+            vertLine: { color: c.ink3, style: LineStyle.Dashed, labelVisible: false },
             horzLine: { color: c.ink3, style: LineStyle.Dashed, labelBackgroundColor: c.ink2 },
           }
         : { mode: CrosshairMode.Hidden },
@@ -1758,6 +1717,10 @@
         </p>
       {/if}
     {/if}
+    {#if interactive && hover !== null && shown && !(!legend || hoverZone || hoverStruct || hoverBreaks.length)}
+      <!-- 가리킨 봉의 날짜·시각 — 아래 시간축 대신 차트 위에(정민님 10-25: 맨 아래라 어느 봉인지 안 보였다). -->
+      <div class="tchip tnum" style:--x="{pointerX}px" aria-hidden="true">{barLabel(shown)}</div>
+    {/if}
     {#if interactive && hover !== null && shown && (!legend || hoverZone || hoverStruct || hoverBreaks.length)}
       <div class="float tnum" class:left={tipLeft} style:--x="{pointerX}px" aria-hidden="true">
         <b>{barLabel(shown)}{shownSession && shownSession !== 'REGULAR' ? ` · ${SESSION_LABEL[shownSession as Session] ?? shownSession}` : ''}</b>
@@ -2057,6 +2020,21 @@
     border-radius: var(--r-chip);
     font-size: var(--fs-12);
     color: var(--ink2);
+    pointer-events: none;
+    white-space: nowrap;
+    z-index: 2;
+  }
+
+  .tchip {
+    position: absolute;
+    top: 4px;
+    left: clamp(64px, var(--x), calc(100% - 64px));
+    transform: translateX(-50%);
+    padding: 2px 8px;
+    background: var(--ink2);
+    color: var(--bg);
+    border-radius: var(--r-chip);
+    font-size: var(--fs-12);
     pointer-events: none;
     white-space: nowrap;
     z-index: 2;
