@@ -94,8 +94,7 @@ use stock_strategy::playbook::profile::{
     BandVerdict, EVENT_BREAKOUT_PAIR, Graded, ProfileMark, REBUY_WATCH_SESSIONS, SetupFamily,
     StockGrade, TradeProfile, band_inside_tp1_reach, band_window_bars, cvd_delta, day_climax,
     day_surge, decided_profile, grade_of, judge_band, ladder_waived, lot_profile_of, profile_of,
-    promotes,
-    rebuy_support_broken, surge_base, tod_volume_confirm, volume_confirm,
+    promotes, rebuy_support_broken, surge_base, tod_volume_confirm, volume_confirm,
 };
 use stock_stream::facts::NormalizedFact;
 
