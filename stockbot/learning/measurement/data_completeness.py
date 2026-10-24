@@ -72,6 +72,7 @@ from zoneinfo import ZoneInfo
 
 from stockbot.learning.measurement import package_readiness as readiness
 from stockbot.learning.measurement.package_requirements import (
+    DAY_RECORD_GENERATIONS,
     QUOTES_DATASET,
     TAPE_DATASET,
     DeploymentView,
@@ -147,7 +148,6 @@ EV_UNBOUND = "unbound"
 #: 버킷 파티션(``quotes`` · 장중 꼬리 테이프)이 그 세션에 하나라도 커밋됐다.
 EV_SESSION_BUCKETS = "session_buckets"
 #: 러너 ``runtime.sqlite`` 판정 기록.
-EV_RUNNER_VERDICTS = "runner_verdicts"
 EV_RUNNER_SCENARIOS = "runner_scenarios"
 EV_RUNNER_NOT_IMPRINTED = "runner_not_imprinted"
 
@@ -410,35 +410,26 @@ class StockcoreProbe:
         return latest
 
     def runner_candidate_days(self, market: str, start: str, end: str) -> set[str] | None:
+        """그 시장의 그날 후보 기록(A·B 행 또는 C·D 이름)이 있는 세션(``candidate_day`` · ``candidate_day_names``)."""
         if not self.deployments:
             return None
-        from stockbot.analysis.session_brief_inputs import (
-            SUPPORTED_RUNTIME_SCHEMA_VERSIONS,
-            _instrument_markets,
-        )
-
-        tz = _TZ[market]
         out: set[str] = set()
-        for state_dir, configs in self.deployments:
-            instruments, _notes = _instrument_markets(configs)
-            ours = {iid for iid, (m, _sym) in instruments.items() if m == market}
+        for state_dir, _configs in self.deployments:
             db = Path(state_dir) / "runtime.sqlite"
-            if not ours or not db.exists():
+            if not db.exists():
                 continue
             conn = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True, timeout=0.25)
             try:
                 conn.execute("PRAGMA query_only = 1")
                 version = conn.execute("PRAGMA user_version").fetchone()[0]
-                if version not in SUPPORTED_RUNTIME_SCHEMA_VERSIONS:
-                    raise RuntimeError(f"러너 기록 판본 {version} — 지원 {SUPPORTED_RUNTIME_SCHEMA_VERSIONS}")
-                for instrument_id, created in conn.execute(
-                    "SELECT instrument_id, created_at_ns FROM candidate_record"
+                if version not in DAY_RECORD_GENERATIONS:
+                    raise RuntimeError(f"러너 기록 판본 {version} — 지원 {DAY_RECORD_GENERATIONS}")
+                for (session,) in conn.execute(
+                    "SELECT session FROM candidate_day WHERE market = ? AND session >= ? AND session <= ? "
+                    "UNION SELECT session FROM candidate_day_names WHERE market = ? AND session >= ? AND session <= ?",
+                    (market, start, end, market, start, end),
                 ):
-                    if instrument_id not in ours:
-                        continue
-                    day = datetime.fromtimestamp(int(created) / _NS, tz).date().isoformat()
-                    if start <= day <= end:
-                        out.add(day)
+                    out.add(str(session))
             finally:
                 conn.close()
         return out
@@ -528,17 +519,14 @@ class StockcoreProbe:
     def runner_records(self, market: str, start: str, end: str, strategy_id: str) -> RunnerRecords | None:
         if not self.deployments:
             return None
-        from stockbot.analysis.session_brief_inputs import SUPPORTED_RUNTIME_SCHEMA_VERSIONS
-
         merged: RunnerRecords | None = None
         for db, configs in self._runtime_dbs():
             view = read_deployment(configs)
             if view is None:
                 continue
-            instruments = {iid: m for m, ids in view.universe.items() for iid in ids}
             read = read_runner_records(
-                db, market=market, start=start, end=end, strategy_id=strategy_id, instruments=instruments,
-                accounts=view.accounts, supported_versions=SUPPORTED_RUNTIME_SCHEMA_VERSIONS,
+                db, market=market, start=start, end=end, strategy_id=strategy_id,
+                accounts=view.accounts, supported_versions=DAY_RECORD_GENERATIONS,
             )
             merged = read if merged is None else _merge_records(merged, read)
         return merged if merged is not None else RunnerRecords()
@@ -604,18 +592,6 @@ def _merge_records(a: RunnerRecords, b: RunnerRecords) -> RunnerRecords:
     a.last_run = max(filter(None, (a.last_run, b.last_run)), default=None)
     for day, n in b.verdicts.items():
         a.verdicts[day] += n
-    for day, caps in b.blocked.items():
-        for cap, n in caps.items():
-            a.blocked[day][cap] += n
-    for day, caps in b.blocked_states.items():
-        for cap, states in caps.items():
-            for state, n in states.items():
-                a.blocked_states[day][cap][state] += n
-    for day, n in b.tape_age.items():
-        a.tape_age[day] += n
-    for day, names in b.undecidable.items():
-        for name, n in names.items():
-            a.undecidable[day][name] += n
     for day, row in b.scenarios.items():
         a.scenarios[day] = [x + y for x, y in zip(a.scenarios[day], row, strict=True)]
     a.positions += b.positions
@@ -826,15 +802,6 @@ def _cell(row: Mapping[str, Any] | None, day: str) -> str:
     return "missing" if counts["filled"] == 0 else "partial"
 
 
-def _runtime_cell(row: Mapping[str, Any] | None, day: str) -> str | None:
-    if row is None or row["reason"] == REASON_ABSENT_IMPRINT:
-        return None
-    counts = row["per_date"].get(day)
-    if not counts or not counts.get("attempted"):
-        return None
-    return "ok" if counts["filled"] == counts["attempted"] else "blocked"
-
-
 def _runtime_tally(
     records: RunnerRecords | None, absent: str | None, window: Sequence[str], series: Mapping[str, int] | None,
     blocked_of: Any, detail: Any = None,
@@ -854,7 +821,7 @@ def _runtime_tally(
             continue
         tally.add_count(day, n, n - blocked_of(day), **(detail(day) if detail else {}))
     if tally.attempted == 0:
-        tally.unreadable = "러너가 돈 세션에 판정 기록 0"
+        tally.unreadable = "러너가 돈 세션에 A·B 후보 0"
     return tally
 
 
@@ -1173,10 +1140,9 @@ def _package_section(
                   f"runner.feeds 에 {market} {tape} TAIL 이 없다 — 장중 레인이 라이브로 차지 않는다"),
         ))
 
-    # 러너 판정 기록
+    # 러너 그날 기록(세대 29: A·B 후보와 그 시나리오 — 판정이 막힌 capability 는 무거래 원장과 함께 폐기, B7)
     strategies = sorted({p.strategy_id for p in packages})
     has_target = {p.strategy_id for p in packages if p.coordinates.get("target", "NONE") != "NONE"}
-    runtime_rows: dict[str, dict[str, Any]] = {}
     for strategy_id in strategies:
         start, end = (base_window[0], base_window[-1]) if base_window else ("", "")
         records: RunnerRecords | None = None
@@ -1192,7 +1158,7 @@ def _package_section(
             if absent is None and records is None:
                 absent = "러너 배포 인자(--runtime-state · --shadow-config)가 없어 runtime.sqlite 를 읽지 않음"
             elif absent is None and records is not None and not records.observed:
-                absent = (f"러너 미가동 — 창 {start}..{end} 에 {market} decision_run 없음"
+                absent = (f"러너 미가동 — 창 {start}..{end} 에 {market} 그날 후보 기록(candidate_day) 없음"
                           f"(마지막 기록 {records.last_run or '없음'})")
         prefix = "runtime." if len(strategies) == 1 else f"runtime.{strategy_id}."
         tail_note = ""
@@ -1204,45 +1170,18 @@ def _package_section(
                     absent: str | None = absent, records: RunnerRecords | None = records) -> _Tally:
             return _runtime_tally(records, absent, base_window, series, blocked_of, detail)
 
-        for cap, slot in merged.items():
-            if not slot["required"] or strategy_id not in slot["strategies"]:
-                continue
-            tally = counted(
-                None, lambda day, c=cap, r=records: r.blocked.get(day, {}).get(c, 0) if r else 0,
-                detail=lambda day, c=cap, r=records: {
-                    "blocked_states": dict(r.blocked_states.get(day, {}).get(c, {})) if r else {}},
-            )
-            row = _section_row(
-                row_id=f"{prefix}{cap}", stage=slot["stage"], group=GROUP_RUNTIME, market=market,
-                producer=_RUNNER_RS, task=_RUNNER_TASK, consumers=("rust/stock-host/src/surface_http/runtime/review.rs",),
-                source=SOURCE_RUNNER, lag=0, kind=EV_RUNNER_VERDICTS, keys=("no_trade_record", "ENTRY_PM_INTENT"),
-                window=base_window, tally=tally,
-                extra={"capability": cap, "required": True, "required_by": slot["by"], "versions": versions},
-                note=("판정(no_trade_record + ENTRY_PM_INTENT) 중 'blocked required capabilities' 에 이 capability 가 "
-                      f"없는 비율 — 러너가 본 사용 가능성(신선도 {slot['req'].max_staleness_ms} ms 포함){tail_note}"),
-            )
-            rows.append(row)
-            runtime_rows[cap] = row
-        tally = counted(None, lambda day, r=records: r.tape_age.get(day, 0) if r else 0)
-        rows.append(_section_row(
-            row_id=f"{prefix}tape_age", stage=STAGE_ENTRY, group=GROUP_RUNTIME, market=market,
-            producer=_RUNNER_RS, task=_RUNNER_TASK, consumers=("rust/stock-host/src/surface_http/runtime/review.rs",),
-            source=SOURCE_RUNNER, lag=0, kind=EV_RUNNER_VERDICTS, keys=("no_trade_record", "market event old"),
-            window=base_window, tally=tally, extra={"capability": None, "required": True, "versions": versions},
-            note=f"판정 중 시장 사건 시계 낡음('market event … old, new risk stops')으로 막히지 않은 비율{tail_note}",
-        ))
         need_target = strategy_id in has_target
         scen = records.scenarios if records is not None else {}
         tally = counted(
             {d: v[0] for d, v in scen.items()},
             lambda day, sc=scen, i=2 if need_target else 1: (sc[day][0] - sc[day][i]) if day in sc else 0,
         )
-        if tally.unreadable == "러너가 돈 세션에 판정 기록 0":
-            tally.unreadable = "러너가 돈 세션에 새 시나리오 0"
+        if tally.unreadable == "러너가 돈 세션에 A·B 후보 0":
+            tally.unreadable = "러너가 돈 세션에 A·B 후보의 시나리오 0"
         rows.append(_section_row(
             row_id=f"{prefix}scenario_coordinates", stage=STAGE_SCENARIO, group=GROUP_RUNTIME, market=market,
             producer=_RUNNER_RS, task=_RUNNER_TASK, consumers=("rust/stock-host/src/surface_http/scenario.rs",),
-            source=SOURCE_RUNNER, lag=0, kind=EV_RUNNER_SCENARIOS, keys=("candidate_record",),
+            source=SOURCE_RUNNER, lag=0, kind=EV_RUNNER_SCENARIOS, keys=("candidate_day",),
             window=base_window, tally=tally, extra={"capability": None, "required": True, "versions": versions},
             note=("그 세션에 준비된 시나리오 중 entry·stop" + ("·target" if need_target else "")
                   + " 좌표가 다 있는 비율" + ("" if need_target else " — target 은 패키지가 NONE 으로 선언(결측이 계약)")
@@ -1261,7 +1200,7 @@ def _package_section(
             tally = _Tally(unreadable=absent or what)
             rows.append(_section_row(
                 row_id=f"{prefix}{row_id}", stage=stage, group=GROUP_RUNTIME, market=market, producer=_RUNNER_RS,
-                task=_RUNNER_TASK, consumers=("rust/stock-host/src/surface_http/runtime/review.rs",),
+                task=_RUNNER_TASK, consumers=("rust/stock-host/src/surface_http/system_ext.rs",),
                 source=SOURCE_RUNNER, lag=0, kind=EV_RUNNER_NOT_IMPRINTED, keys=(row_id,), window=base_window,
                 tally=tally, extra={"capability": None, "required": True, "versions": versions,
                                     "positions": positions},
@@ -1278,11 +1217,11 @@ def _package_section(
         cells: dict[str, dict[str, str | None]] = {}
         for cap, slot in merged.items():
             if slot["required"]:
-                cells[cap] = {"lake": _cell(package_rows.get(cap), day), "runtime": _runtime_cell(runtime_rows.get(cap), day)}
-        gap = sorted(c for c, v in cells.items()
-                     if v["lake"] in ("missing", "partial", "unbound") or v["runtime"] == "blocked")
-        unknown = sorted(c for c, v in cells.items() if c not in gap and (
-            v["lake"] in ("pending", "unmeasured") or (v["lake"] == "runner_derived" and v["runtime"] is None)))
+                cells[cap] = {"lake": _cell(package_rows.get(cap), day)}
+        gap = sorted(c for c, v in cells.items() if v["lake"] in ("missing", "partial", "unbound"))
+        # 러너가 직접 파생하는 입력은 lake 산출물이 없고, 러너 쪽 판정 기록도 세대 29 에서 폐기 — 모름으로 둔다.
+        unknown = sorted(c for c, v in cells.items()
+                         if c not in gap and v["lake"] in ("pending", "unmeasured", "runner_derived"))
         verdict = VERDICT_GAP if gap else VERDICT_UNKNOWN if unknown else VERDICT_COMPLETE
         block["sessions"][day] = {"verdict": verdict, "gap": gap, "unknown": unknown, "cells": cells}
     return rows, block, errors

@@ -17,7 +17,10 @@
 -- s_ppm is the story score S, p_ppm the playbook score P, w_ppm the story
 -- weight w — NULL when the card has no story beside it, never 0. indicators_json is the card's per-indicator array
 -- (id, f_ppm, weight_ppm, status), scenario_json the candidate's scenario
--- coordinates (E/X/H …) or NULL for a candidate without one.
+-- document (its `coordinates`: entry/stop/target …) or NULL for a candidate
+-- without one. symbol is the runner's instrument id, strategy the package
+-- `ID@VERSION` (the readers — the data completeness report, the mover
+-- capture — split it there).
 --
 -- A name that falls out of A/B later in the session keeps its row as it was
 -- judged; last_grade is the grade it fell to (C or D, the latest one) and
