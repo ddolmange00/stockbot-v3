@@ -562,7 +562,7 @@ fn recovery_judges_a_lock_by_its_heartbeat_not_its_age() {
     let err = stock_lake::recover(root.path(), DATASET, PARTITION, one_second)
         .expect_err("a beating writer stops recovery");
     match err {
-        LakeError::PartitionLocked { holder } => {
+        LakeError::PartitionLocked { holder, .. } => {
             assert!(holder.contains("live-writer"), "{holder}");
             assert!(holder.contains("heartbeat_ns"), "{holder}");
             assert!(holder.contains("acquired_at_ns"), "{holder}");
@@ -876,4 +876,195 @@ fn a_lock_for_another_partition_is_refused() {
         matches!(&err, LakeError::InvalidArgument { field, .. } if field == "lock"),
         "{err}"
     );
+}
+
+// ---- the liveness probe (FIX-1025 F1) ----
+
+fn probe_gone(_pid: u32) -> stock_lake::HolderLiveness {
+    stock_lake::HolderLiveness::Gone
+}
+/// The recorded writer itself: a process that started before any lock here.
+fn probe_alive_writer(_pid: u32) -> stock_lake::HolderLiveness {
+    stock_lake::HolderLiveness::Alive { start_time_ns: 1 }
+}
+/// A newer process that reused the pid.
+fn probe_alive_reused(_pid: u32) -> stock_lake::HolderLiveness {
+    stock_lake::HolderLiveness::Alive {
+        start_time_ns: i64::MAX,
+    }
+}
+fn probe_opaque(_pid: u32) -> stock_lake::HolderLiveness {
+    stock_lake::HolderLiveness::Opaque
+}
+
+/// A committed partition and a lock on it whose heartbeat went silent an hour ago.
+fn silent_lock(name: &str) -> (TempRoot, stock_lake::PartitionLock) {
+    let root = TempRoot::new(name);
+    let seed = baseline();
+    commit_partition(&request(root.path(), &seed, 0, "ingest-kr", &NO_REVISIONS))
+        .expect("generation 1");
+    let held = stock_lake::PartitionLock::acquire(
+        &partition_dir(root.path()),
+        "dead-writer",
+        std::time::Duration::ZERO,
+    )
+    .expect("hold the lock");
+    let now = layout::now_ns().expect("clock");
+    held.heartbeat(now - 3_600_000_000_000)
+        .expect("stop beating");
+    (root, held)
+}
+
+/// Silent heartbeat and a gone pid: broken, and the report says why.
+#[test]
+fn a_silent_lock_whose_writer_is_gone_is_broken() {
+    let (root, held) = silent_lock("probe-gone");
+    let report = stock_lake::recover::recover_with(
+        root.path(),
+        DATASET,
+        PARTITION,
+        stock_lake::recover::DEFAULT_STALE_LOCK_NS,
+        probe_gone,
+    )
+    .expect("a dead writer's lock is broken");
+    assert!(
+        report
+            .broken_lock
+            .as_deref()
+            .is_some_and(|b| b.contains("dead-writer"))
+    );
+    assert_eq!(report.broken_lock_reason, Some("gone"));
+    assert!(matches!(held.verify(), Err(LakeError::LockLost { .. })));
+}
+
+/// Silent heartbeat, but the recorded process still runs: a stalled writer is
+/// not a dead one, so the lock stands.
+#[test]
+fn a_silent_lock_whose_writer_still_runs_is_not_broken() {
+    let (root, held) = silent_lock("probe-alive");
+    let err = stock_lake::recover::recover_with(
+        root.path(),
+        DATASET,
+        PARTITION,
+        stock_lake::recover::DEFAULT_STALE_LOCK_NS,
+        probe_alive_writer,
+    )
+    .expect_err("the writer is alive");
+    match err {
+        LakeError::PartitionLocked { partition, holder } => {
+            assert!(holder.contains("dead-writer"), "{holder}");
+            assert!(partition.contains("date=2026-09-20"), "{partition}");
+        }
+        other => panic!("expected PartitionLocked, got {other}"),
+    }
+    assert!(held.verify().is_ok(), "still ours");
+}
+
+/// Silent heartbeat and the pid now belongs to a process that started after the
+/// lock was taken: the writer is gone, the lock is broken.
+#[test]
+fn a_silent_lock_whose_pid_was_reused_is_broken() {
+    let (root, held) = silent_lock("probe-reused");
+    let report = stock_lake::recover::recover_with(
+        root.path(),
+        DATASET,
+        PARTITION,
+        stock_lake::recover::DEFAULT_STALE_LOCK_NS,
+        probe_alive_reused,
+    )
+    .expect("a reused pid is not the writer");
+    assert_eq!(report.broken_lock_reason, Some("reused"));
+    assert!(matches!(held.verify(), Err(LakeError::LockLost { .. })));
+}
+
+/// A probe that cannot see the process leaves the heartbeat as the only signal.
+#[test]
+fn an_opaque_pid_falls_back_to_the_heartbeat() {
+    let (root, _held) = silent_lock("probe-opaque");
+    let report = stock_lake::recover::recover_with(
+        root.path(),
+        DATASET,
+        PARTITION,
+        stock_lake::recover::DEFAULT_STALE_LOCK_NS,
+        probe_opaque,
+    )
+    .expect("silent past the bound");
+    assert_eq!(report.broken_lock_reason, Some("opaque"));
+}
+
+/// A beating writer is never broken, even when the probe calls its pid gone:
+/// the heartbeat is judged first.
+#[test]
+fn a_beating_lock_is_not_broken_even_if_its_pid_reads_gone() {
+    let root = TempRoot::new("probe-fresh-gone");
+    let seed = baseline();
+    commit_partition(&request(root.path(), &seed, 0, "ingest-kr", &NO_REVISIONS))
+        .expect("generation 1");
+    let held = stock_lake::PartitionLock::acquire(
+        &partition_dir(root.path()),
+        "live-writer",
+        std::time::Duration::ZERO,
+    )
+    .expect("hold the lock");
+    held.beat().expect("heartbeat");
+    let err = stock_lake::recover::recover_with(
+        root.path(),
+        DATASET,
+        PARTITION,
+        stock_lake::recover::DEFAULT_STALE_LOCK_NS,
+        probe_gone,
+    )
+    .expect_err("a beating writer stops recovery");
+    assert!(matches!(err, LakeError::PartitionLocked { .. }), "{err}");
+    assert!(held.verify().is_ok());
+}
+
+/// A torn lock body is not evidence of death, probe or not.
+#[test]
+fn an_unreadable_lock_body_is_not_broken() {
+    let root = TempRoot::new("probe-torn");
+    let partition = partition_dir(root.path());
+    layout::create_dir_all(&partition).expect("partition");
+    std::fs::write(partition.join(layout::LOCK_FILE), b"{\"writer_id\":\"torn").expect("torn");
+    let err = stock_lake::recover::recover_with(
+        root.path(),
+        DATASET,
+        PARTITION,
+        stock_lake::recover::DEFAULT_STALE_LOCK_NS,
+        probe_gone,
+    )
+    .expect_err("torn is not stale");
+    assert!(matches!(err, LakeError::PartitionLocked { .. }), "{err}");
+}
+
+/// The writer path: a dead writer's lock and half-written output are cleared,
+/// the lock is taken, and the zombie that resumes is refused before any rename.
+#[test]
+fn acquire_or_break_takes_a_dead_writers_partition() {
+    let (root, zombie) = silent_lock("probe-acquire");
+    let partition = partition_dir(root.path());
+    // The dead writer's encode residue.
+    let residue = partition.join(layout::TEMP_DIR).join("dead-writer-1-2-3");
+    std::fs::create_dir_all(&residue).expect("residue");
+    std::fs::write(residue.join("part-0.parquet"), b"half").expect("half a file");
+
+    let lock = stock_lake::recover::acquire_or_break_with(&partition, "next-writer", probe_gone)
+        .expect("the dead writer's lock is broken and taken");
+    assert!(!residue.exists(), "the dead writer's output is removed");
+    assert!(lock.verify().is_ok());
+    assert!(matches!(zombie.verify(), Err(LakeError::LockLost { .. })));
+    drop(zombie);
+    assert!(
+        lock.verify().is_ok(),
+        "the zombie's drop leaves our lock alone"
+    );
+    drop(lock);
+
+    // And a live holder is still refused after the wait.
+    let live = stock_lake::PartitionLock::acquire(&partition, "live", std::time::Duration::ZERO)
+        .expect("hold");
+    live.beat().expect("beat");
+    let err = stock_lake::recover::acquire_or_break_with(&partition, "next-writer", probe_gone)
+        .expect_err("a beating holder keeps its lock");
+    assert!(matches!(err, LakeError::PartitionLocked { .. }), "{err}");
 }

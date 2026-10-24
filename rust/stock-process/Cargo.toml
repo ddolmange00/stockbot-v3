@@ -1,0 +1,16 @@
+[package]
+name = "stock-process"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+# Process identity (pid + start time) for every crate that has to judge whether
+# a recorded process is still the one that wrote a record: the supervisor
+# (stock-host) and the lake lock breaker the collector installs (stock-stream).
+# Below both, so neither depends on the other for it.
+
+[target.'cfg(windows)'.dependencies]
+# Threading = OpenProcess / GetProcessTimes / GetExitCodeProcess, Foundation =
+# FILETIME / STILL_ACTIVE / error codes: both already in the workspace pin.
+windows-sys = { workspace = true }

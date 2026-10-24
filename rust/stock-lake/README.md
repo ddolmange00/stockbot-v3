@@ -17,6 +17,7 @@ Atomic Parquet generation commit for the canonical lake (S8 E-1).
 | `commit::commit_partition(&CommitRequest)` | 이 배치들을 다음 generation 으로 만들어라, 아니면 아무것도 바꾸지 마라 | `LakeError`. 이 호출이 만든 경로만 롤백(예외: fail point·CAS 패배 = `_quarantine/` 로 보존) |
 | `reader::read_partition(root, dataset, partition, Verify)` | 지금 커밋된 것은 무엇이고, 신뢰할 수 없는 파일은 무엇인가 | `NotCommitted`·`CorruptCurrent`·`ManifestMissing`·`ManifestPartitionMismatch`·`UnknownSchemaVersion`; 파일 단위 손상은 `quarantined` |
 | `recover::recover(root, dataset, partition, stale_lock_after_ns)` | 재기동 후 `CURRENT` 가 도달할 수 없게 된 것은 무엇인가 | 삭제 목록 리포트. 살아있는 `_lock` 이면 `PartitionLocked`, 우리가 쓰지 않은 이름은 `unknown_entries` 로 보고만 |
+| `commit::commit_partition_recovering(&CommitRequest)` · `recover::acquire_or_break` | 커밋 중 죽은 writer 의 `_lock` 을 넘어 커밋하라(수집기 쓰기 11 곳·gc 잠금 전부) | 하트비트 30 s 초과 **그리고** 설치된 프로브(`install_liveness_probe`, stock-stream 이 `stock-process` 로 설치)가 기록 pid 를 없음/재사용으로 볼 때만 깸 — 살아 있는 기록 프로세스는 안 깸, 프로브 불투명이면 하트비트만. 깰 때 `LAKE_LOCK_BROKEN`(partition·holder·heartbeat_age_ms·liveness) stderr. 프로브가 없는 프로세스는 `commit_partition` 과 같음 |
 | `compaction::compact(root, dataset, partition, key_columns, TieBreak, writer_id)` | 현재 generation 을 중복 없이 다시 써라 | 일부라도 못 읽으면 `CompactionBlocked` — 조용히 행을 버리지 않는다 |
 | `compaction::gc(&GcRequest)` | grace 를 넘긴 구 generation·quarantine 을 지워라 | `min_grace_ns` 하한 미달 = `InvalidArgument`; `CURRENT`·`pinned`·미커밋·읽을 수 없는 manifest 는 대상 아님(각각 리포트 필드) |
 

@@ -12,8 +12,8 @@
 //!        │
 //!        └─ control JSON (subscribe ACK) ─▶ rt_cd checked, never parsed as market data
 //!
-//!  BarEvent::{Finalized,Revised} ─▶ LakeWriter ─▶ stock_lake::commit_partition
-//!  QuoteCommitUnit               ─▶ quotes::QuoteWriter ─▶ stock_lake::commit_partition
+//!  BarEvent::{Finalized,Revised} ─▶ LakeWriter ─▶ stock_lake::commit_partition_recovering
+//!  QuoteCommitUnit               ─▶ quotes::QuoteWriter ─▶ stock_lake::commit_partition_recovering
 //! ```
 //!
 //! The book's end-of-second persistence (the `quotes` dataset) is
@@ -124,7 +124,7 @@ use stock_domain::quality::Quality;
 use stock_feed::IdScheme;
 use stock_feed::dedup::{DedupKey, DedupStore, EventRef, Verdict};
 use stock_feed::sequence::{SeqState, SeqTracker};
-use stock_lake::commit::{CommitRequest, commit_partition};
+use stock_lake::commit::{CommitRequest, commit_partition_recovering};
 use stock_lake::d1_session::{self, SessionReport};
 use stock_lake::layout;
 use stock_lake::manifest::GenerationManifest;
@@ -2635,7 +2635,7 @@ impl LakeWriter {
         let batch = rows_to_batch(state.rows.values(), &schema_version, self.timeframe)?;
         let batches = [batch];
         let revisions: Vec<String> = state.source_revisions.iter().cloned().collect();
-        let manifest = commit_partition(&CommitRequest {
+        let manifest = commit_partition_recovering(&CommitRequest {
             root: &self.root,
             dataset: self.dataset,
             partition: &unit.partition,

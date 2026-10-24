@@ -91,6 +91,45 @@ elseif ($line -and $line -match 'NOT_RUNNING' -and $line -match 'phase=FAILED' -
     }
 }
 
+# ---- supervised children (FIX-1025 F4) ----
+# stockctl stays SERVING when a child that owns no execution state is lost, so the stockctl.json line above never
+# showed the collector that was down from 10-23 18:38 to 10-25 03:31 (its restart budget spent on a stale lake lock).
+# Every child row is read now. A collector row (stock-stream.json) that is EXITED / STALE / MISSING / NO_SNAPSHOT
+# under a live, SERVING stockctl (a boot brings the collector up last) is logged "collector down" at most once an hour, and one restart request is left for the
+# supervisor (C:\stock\state\stockctl.restart-stock-stream.request, honoured only for a child without execution
+# state) at most once an hour; stockctl also re-arms it by itself 30 minutes after its budget ran out. execd and the
+# runtime are never asked to restart from here: their rows are only logged, once an hour, when they are not up.
+$stateDir = 'C:\stock\state'
+if ($line -and $line -notmatch 'NOT_RUNNING' -and $line -match 'phase=SERVING') {
+    $rows = @($health -split "`n" | Where-Object { $_ -match '^stock-[a-z-]+\.json\s' })
+    $since = (Get-Date).AddMinutes(-60)
+    function Said-Recently([string]$pattern) {
+        @(Get-RecentLog | Where-Object { $_ -match $pattern } | Where-Object {
+            try { [datetime]::ParseExact($_.Substring(0, 19), 'yyyy-MM-dd HH:mm:ss', $null) -ge $since } catch { $false }
+        }).Count -gt 0
+    }
+    foreach ($row in $rows) {
+        if ($row -notmatch '^(stock-[a-z-]+)\.json\s+(\S+)\s*(.*)$') { continue }
+        $child = $Matches[1]; $status = $Matches[2]; $detail = $Matches[3].Trim()
+        $down = $status -in @('EXITED', 'STALE', 'MISSING', 'NO_SNAPSHOT', 'UNREADABLE', 'UNAVAILABLE')
+        if (-not $down) { continue }
+        if ($child -eq 'stock-stream') {
+            if (-not (Said-Recently 'collector down')) {
+                Log "collector down ($status): $detail"
+            }
+            if (-not (Said-Recently 'collector restart requested')) {
+                $request = Join-Path $stateDir 'stockctl.restart-stock-stream.request'
+                try {
+                    Set-Content -LiteralPath $request -Value ('stack-watchdog {0}' -f (Get-Date -Format 'yyyy-MM-ddTHH:mm:ssK')) -Encoding UTF8 -ErrorAction Stop
+                    Log "collector restart requested ($request)"
+                } catch { Log "collector restart request not written: $($_.Exception.Message)" }
+            }
+        } elseif (-not (Said-Recently "child down: $child")) {
+            Log "child down: $child ($status) - not restarted from here: $detail"
+        }
+    }
+}
+
 # ---- desk server ----
 # The desk hold (SB-39, 2026-10-12): the ops button "desk stop" (scripts\ops\opsbuttons\ops-desk.ps1) leaves
 # C:\stock\state\ops\desk-hold.json; while it is there the desk stays down - the runner above is still guarded.

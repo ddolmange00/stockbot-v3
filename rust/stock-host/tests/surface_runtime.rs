@@ -321,6 +321,7 @@ fn publish_health(world: &mut World, observed_ns: i64, runtime_running: bool) {
         fault: None,
         orphan_count: Some(0),
         orphans: Vec::new(),
+        degraded_children: Some(Vec::new()),
     };
     health::publish(
         &dir,

@@ -1218,6 +1218,44 @@ fn a_read_model_that_will_not_stay_up_does_not_take_the_core_down() {
             .contains("limit is 0"),
         "{report:#}"
     );
+    // FIX-1025 F3: the overview names it too, on the supervisor's own line.
+    let overview = setup.document("stockctl.json").unwrap();
+    let degraded = overview["degraded_children"].as_array().expect("published");
+    assert!(
+        degraded
+            .iter()
+            .any(|child| child["service"] == "STOCK_SURFACE" && child["exhausted"] == true),
+        "{overview:#}"
+    );
+    assert!(
+        report["rows"][0]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("degraded=STOCK_SURFACE:EXHAUSTED"),
+        "{report:#}"
+    );
+
+    // FIX-1025 F5: a restart request brings it back without restarting the
+    // stack; a request for execd is refused and removed.
+    let execd_request = setup.path().join("stockctl.restart-stock-execd.request");
+    std::fs::write(&execd_request, "stockctl test").unwrap();
+    std::fs::write(
+        setup.path().join("stockctl.restart-stock-surface.request"),
+        "stockctl test",
+    )
+    .unwrap();
+    started.wait(&setup, 60, |_| {
+        setup
+            .document("stock-surface.json")
+            .is_some_and(|document| document["supervisor"]["running"] == true)
+    });
+    assert!(!execd_request.exists(), "the execd request is consumed");
+    let execd = setup.document("stock-execd.json").unwrap();
+    assert_eq!(execd["supervisor"]["restarts"], 0, "{execd:#}");
+    assert_eq!(
+        setup.document("stockctl.json").unwrap()["phase"],
+        "SERVING"
+    );
 
     // The audited stop still applies, and the platform still leaves cleanly.
     let stop = setup.control("stop");

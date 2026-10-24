@@ -165,6 +165,22 @@ pub fn commit_partition(request: &CommitRequest<'_>) -> Result<GenerationManifes
     commit_partition_with(request, FailPoint::None)
 }
 
+/// [`commit_partition`], breaking the `_lock` of a writer that died mid-commit
+/// ([`crate::recover::acquire_or_break`]: heartbeat silent past
+/// [`crate::recover::DEFAULT_STALE_LOCK_NS`] and the recorded pid gone or
+/// reused, per the probe this process installed). The collector's writers
+/// commit through this: 2026-10-23 a reboot killed one mid-commit and its lock
+/// refused every restart.
+pub fn commit_partition_recovering(
+    request: &CommitRequest<'_>,
+) -> Result<GenerationManifest, LakeError> {
+    let partition_dir = layout::partition_dir(request.root, request.dataset, request.partition)?;
+    let lock = crate::recover::acquire_or_break(&partition_dir, request.writer_id)?;
+    let result = commit_locked(request, FailPoint::None, &partition_dir, &lock);
+    drop(lock);
+    result
+}
+
 /// [`commit_partition`] with a crash injected at `fail_point`.
 ///
 /// On a fail point the partial output is deliberately **not** rolled back — that

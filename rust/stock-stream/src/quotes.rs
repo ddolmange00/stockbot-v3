@@ -5,7 +5,7 @@
 //!                                └─▶ QuoteSeconds: one open second per instrument
 //!                                          │ closes
 //!                                          ▼
-//!             QuoteCommitUnit ─▶ QuoteWriter ─▶ stock_lake::commit_partition
+//!             QuoteCommitUnit ─▶ QuoteWriter ─▶ stock_lake::commit_partition_recovering
 //!                  lake/canonical/quotes/market=KR/tf=S1/date=…/bucket=NN
 //! ```
 //!
@@ -107,7 +107,7 @@ use stock_domain::lake::bars_partition_bucketed;
 use stock_domain::market::MarketId;
 use stock_domain::numeric::MAX_SCALE;
 use stock_feed::IdScheme;
-use stock_lake::commit::{CommitRequest, commit_partition};
+use stock_lake::commit::{CommitRequest, commit_partition_recovering};
 use stock_lake::layout;
 use stock_lake::manifest::GenerationManifest;
 use stock_lake::reader::{Verify, read_manifest_at, read_partition};
@@ -1137,7 +1137,7 @@ impl QuoteWriter {
 
         let batches = [rows_to_batch(state.rows.values())?];
         let revisions: Vec<String> = state.source_revisions.iter().cloned().collect();
-        let manifest = commit_partition(&CommitRequest {
+        let manifest = commit_partition_recovering(&CommitRequest {
             root: &self.root,
             dataset: QUOTES_DATASET,
             partition: &unit.partition,

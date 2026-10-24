@@ -424,13 +424,16 @@ pub fn temp_dir_name(writer_id: &str) -> Result<String, LakeError> {
 /// holder refreshes `heartbeat_ns` between long steps ([`PartitionLock::beat`])
 /// and recovery only breaks a lock whose *heartbeat* has stopped.
 ///
-/// The holder's `pid` is recorded for diagnostics and deliberately **not** used
-/// as a liveness check: std cannot open a process handle, and shelling out to
-/// `tasklist` would make recovery depend on an external binary's output format.
-/// The heartbeat is the only liveness signal this crate trusts.
+/// The holder's `pid` is never a liveness signal on its own: std cannot open a
+/// process handle, so this crate cannot read one. A process that can — the
+/// collector, through `stock-process` — installs a probe
+/// ([`crate::recover::install_liveness_probe`]), and the breaker then also
+/// requires the recorded pid to be gone or reused before it breaks a silent
+/// lock; a holder whose recorded process still runs is never broken. Without a
+/// probe the heartbeat is the only signal.
 ///
 /// Released on drop. A holder that dies without dropping leaves the file behind;
-/// [`crate::recover::recover`] is the only function allowed to break it.
+/// only [`crate::recover`] breaks it.
 #[derive(Debug)]
 pub struct PartitionLock {
     path: PathBuf,
@@ -474,6 +477,7 @@ impl PartitionLock {
                     return Err(err);
                 }
                 return Err(LakeError::PartitionLocked {
+                    partition: partition_dir.display().to_string(),
                     holder: Self::holder(partition_dir)?
                         .unwrap_or_else(|| "<lock disappeared>".to_string()),
                 });

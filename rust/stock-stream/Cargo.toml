@@ -24,6 +24,9 @@ stock-lake = { path = "../stock-lake" }
 # The lake pin authority (`lake_gc`): the generations of `bars` S1 and
 # `bars_rest` the runner's trials and open runs read stay out of gc.
 stock-runtime = { path = "../stock-runtime" }
+# The lake lock breaker's liveness probe (`stock_lake::recover::install_liveness_probe`):
+# a `_lock` whose writer pid is gone or reused is broken after 30 s of silence.
+stock-process = { path = "../stock-process" }
 # S8 E-5b symbol master. Only the `Resolver` trait is used here: the pipeline
 # takes one as an option and keeps the raw-symbol path as the default, so this
 # crate never mints an id of its own.

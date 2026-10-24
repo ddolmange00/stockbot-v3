@@ -258,8 +258,11 @@ pub enum LakeError {
     },
 
     /// Another process holds the single-writer lock on this partition.
-    #[error("partition is locked by {holder}")]
+    #[error("partition {partition} is locked by {holder}")]
     PartitionLocked {
+        /// The partition directory whose `_lock` refused us (dataset and
+        /// partition are in it: the 10-23 refusal named only the holder).
+        partition: String,
         /// Contents of the `_lock` file.
         holder: String,
     },

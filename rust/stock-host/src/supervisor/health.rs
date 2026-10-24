@@ -229,6 +229,34 @@ pub struct SupervisorHealth {
     /// judged, one line each (`pid <n> (<service>): ORPHAN`).
     #[serde(default)]
     pub orphans: Vec<String>,
+    /// Children that are down, out of restart budget or carrying a fault while
+    /// the platform serves (FIX-1025 F3): the phase stays `SERVING` when only a
+    /// child that owns no execution state is lost, so without this the
+    /// overview said nothing of a collector that was down all weekend. Empty
+    /// outside `SERVING`. `None` in a document an older supervisor wrote —
+    /// absent, never read as "none degraded".
+    #[serde(default)]
+    pub degraded_children: Option<Vec<ChildFault>>,
+}
+
+/// One entry of [`SupervisorHealth::degraded_children`].
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ChildFault {
+    /// Service contract string, e.g. `STOCK_STREAM`.
+    pub service: String,
+    /// Whether it is up now (a fault recorded on a running child).
+    pub running: bool,
+    /// Whether its restart budget is spent; a child that owns no execution
+    /// state is re-armed `restart_rest_ms` after `exhausted_at_ns`.
+    pub exhausted: bool,
+    /// When the budget was spent, Unix nanoseconds.
+    pub exhausted_at_ns: Option<i64>,
+    /// Restarts since its budget was last given back.
+    pub restarts: u32,
+    /// Its last exit code, once it exited.
+    pub exit_code: Option<i32>,
+    /// Why the supervisor considers it failed.
+    pub fault: Option<String>,
 }
 
 /// `<state-dir>/health`.

@@ -209,6 +209,17 @@ const fn exe_name(child: Child) -> &'static str {
     }
 }
 
+/// `<state-dir>/stockctl.restart-<child>.request`, `<child>` = its health file's
+/// stem (`stock-stream`, `stock-surface`, `stock-broker-view`): a request to
+/// restart that one child while the stack keeps serving (FIX-1025 F5). Any text
+/// in it — who asked — is logged. Honoured only for a child that owns no
+/// execution state ([`Supervisor`] removes and refuses the others).
+pub fn restart_request_path(state_dir: &Path, child: Child) -> PathBuf {
+    let name = child.file_name();
+    let stem = name.strip_suffix(".json").unwrap_or(name);
+    state_dir.join(format!("stockctl.restart-{stem}.request"))
+}
+
 /// Whether a write error means the reading end of the pipe is already gone
 /// (`ERROR_NO_DATA` 232 on Windows, `EPIPE` elsewhere): the child is exiting.
 fn pipe_closing(error: &std::io::Error) -> bool {
@@ -279,6 +290,10 @@ struct Managed {
     /// brought back. Set for a service the supervisor has given up on but whose
     /// death does not end the platform ([`Supervisor::supervise_children`]).
     exhausted: bool,
+    /// When the budget was spent (Unix ns): a child that owns no execution
+    /// state is given it back `restart_rest_ms` later (FIX-1025 F2), and the
+    /// health overview names it from then (`degraded_children`).
+    exhausted_at_ns: Option<i64>,
     /// An adopted execd's adoption ([`adopt`]): `Some` for a child this
     /// supervisor does not spawn, which is up while its control pipe is.
     adoption: Option<adopt::Adoption>,
@@ -328,6 +343,7 @@ impl Managed {
             closing_write: None,
             restart_at: None,
             exhausted: false,
+            exhausted_at_ns: None,
             adoption: None,
             adopted_up: false,
             adopt_deadline: None,
@@ -553,6 +569,7 @@ impl Managed {
         self.stop_requested = false;
         self.closing_write = None;
         self.exhausted = false;
+        self.exhausted_at_ns = None;
         Ok(())
     }
 
@@ -592,6 +609,7 @@ impl Managed {
                 self.stop_requested = false;
                 self.closing_write = None;
                 self.exhausted = false;
+                self.exhausted_at_ns = None;
                 self.adopt_deadline = None;
                 self.fault = None;
             } else if !connected && self.adopted_up {
@@ -844,6 +862,55 @@ impl Managed {
             start_time_ns,
             heartbeat_ns: self.heartbeat_ns(start_time_ns),
             command_hash: self.command_hash.clone(),
+        })
+    }
+
+    /// Spends nothing more on this child: its budget is gone (`at` = now).
+    fn exhaust(&mut self, at_ns: i64) {
+        self.exhausted = true;
+        self.exhausted_at_ns = Some(at_ns);
+    }
+
+    /// Whether this exhausted child is due its budget back at `now_ns`: it owns
+    /// no execution state and has been out of budget for `rest_ns`.
+    fn rested(&self, now_ns: i64, rest_ns: i64) -> bool {
+        self.exhausted
+            && !self.owns_execution_state()
+            && self
+                .exhausted_at_ns
+                .is_some_and(|at| now_ns.saturating_sub(at) >= rest_ns)
+    }
+
+    /// Gives a child that owns no execution state its budget back and makes
+    /// its restart due after `backoff` (`restart_backoff_ms`: a child that died
+    /// may still hold its writer lease until the TTL runs out); the restart
+    /// itself is the ordinary one in [`Supervisor::supervise_children`]. The
+    /// fault that spent the budget is cleared — `STOCKCTL_CHILD_REARMED` /
+    /// `STOCKCTL_RESTART_REQUESTED` already said it.
+    fn rearm(&mut self, backoff: Duration) {
+        self.exhausted = false;
+        self.exhausted_at_ns = None;
+        self.restarts = 0;
+        self.fault = None;
+        self.restart_at = Some(Instant::now() + backoff);
+    }
+
+    /// This child's line in `stockctl.json`'s `degraded_children` while the
+    /// platform serves: down since its start, budget spent, or a recorded
+    /// fault. `None` for a child that is up with no fault, or was never started.
+    fn degraded(&self) -> Option<health::ChildFault> {
+        let down = self.started_at_ns.is_some() && !self.up();
+        if !(down || self.exhausted || self.fault.is_some()) {
+            return None;
+        }
+        Some(health::ChildFault {
+            service: self.child.code().to_string(),
+            running: self.up(),
+            exhausted: self.exhausted,
+            exhausted_at_ns: self.exhausted_at_ns,
+            restarts: self.restarts,
+            exit_code: self.exit_code,
+            fault: self.fault.clone(),
         })
     }
 
@@ -1517,6 +1584,7 @@ impl Supervisor {
             self.follow_runtime();
             self.rescan_legacy();
             self.refresh_handoff();
+            self.take_restart_requests();
             self.supervise_children()?;
             self.advance_shutdown()?;
             self.request_health();
@@ -1612,6 +1680,9 @@ impl Supervisor {
         let reset_after_ns = i64::try_from(self.config.restart_reset_after_ms)
             .unwrap_or(i64::MAX)
             .saturating_mul(1_000_000);
+        let rest_ns = i64::try_from(self.config.restart_rest_ms)
+            .unwrap_or(i64::MAX)
+            .saturating_mul(1_000_000);
         let now = now_ns()?;
         let start_timeout = Duration::from_millis(self.config.start_timeout_ms);
         let mut restart = Vec::new();
@@ -1619,7 +1690,25 @@ impl Supervisor {
         let handoff_written_at = self.handoff_written_at;
         for (index, service) in self.services.iter_mut().enumerate() {
             if service.exhausted {
-                continue;
+                // A child that owns no execution state gets its budget back
+                // after a rest, as the standalone collector does (FIX-1025 F2):
+                // a spent budget used to keep the collector down until stockctl
+                // itself restarted (2026-10-23 18:38 until 10-25 03:31).
+                // Execution children never: theirs failed the platform above.
+                if !service.rested(now, rest_ns) {
+                    continue;
+                }
+                eprintln!(
+                    "{}",
+                    serde_json::json!({
+                        "event": "STOCKCTL_CHILD_REARMED",
+                        "service": service.child.code(),
+                        "restarts": service.restarts,
+                        "rested_ms": now.saturating_sub(service.exhausted_at_ns.unwrap_or(now)) / 1_000_000,
+                        "fault": service.fault,
+                    })
+                );
+                service.rearm(backoff);
             }
             // An adopted execd: brought back by running its task again, under
             // the same budget. For the live execd a spent budget only stops
@@ -1674,7 +1763,7 @@ impl Supervisor {
                             self.phase = Phase::Failed;
                             return Ok(());
                         }
-                        service.exhausted = true;
+                        service.exhaust(now);
                     }
                     None => service.restart_at = Some(Instant::now() + backoff),
                 }
@@ -1719,7 +1808,7 @@ impl Supervisor {
                         );
                         service.fault = Some(message.clone());
                         if !service.owns_execution_state() {
-                            service.exhausted = true;
+                            service.exhaust(now);
                             continue;
                         }
                         self.fault = Some(message);
@@ -1776,6 +1865,93 @@ impl Supervisor {
             }
         }
         Ok(())
+    }
+
+    /// Consumes `<state>/stockctl.restart-<child>.request` files
+    /// ([`restart_request_path`], FIX-1025 F5) while serving: one restart of a
+    /// child that owns no execution state, without restarting the stack. Up, it
+    /// is sent `STOP` with its budget given back, and the ordinary restart path
+    /// brings it back; down or exhausted, it is re-armed (started after the
+    /// restart backoff). A
+    /// request for execd or the runtime is removed and refused: those restart
+    /// only by an operator's command. The file's text (who asked) is logged,
+    /// never interpreted; the file is removed before anything is done, so one
+    /// request is one restart.
+    fn take_restart_requests(&mut self) {
+        if self.phase != Phase::Serving {
+            return;
+        }
+        let state_dir = self.state_dir.clone();
+        let booted_ns = self.started_at_ns;
+        let backoff = Duration::from_millis(self.config.restart_backoff_ms);
+        for service in &mut self.services {
+            let path = restart_request_path(&state_dir, service.child);
+            let Ok(body) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let requester: String = body.trim().chars().take(200).collect();
+            let written_ns = std::fs::metadata(&path)
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+                .and_then(|at| i64::try_from(at.as_nanos()).ok());
+            if let Err(error) = std::fs::remove_file(&path) {
+                eprintln!(
+                    "{}",
+                    serde_json::json!({
+                        "event": "STOCKCTL_RESTART_REQUEST_REFUSED",
+                        "service": service.child.code(),
+                        "requester": requester,
+                        "reason": format!("the request could not be removed: {error}"),
+                    })
+                );
+                continue;
+            }
+            if service.owns_execution_state() {
+                eprintln!(
+                    "{}",
+                    serde_json::json!({
+                        "event": "STOCKCTL_RESTART_REQUEST_REFUSED",
+                        "service": service.child.code(),
+                        "requester": requester,
+                        "reason": "it owns execution state: restarted only by an operator's command",
+                    })
+                );
+                continue;
+            }
+            // A request left from before this supervisor booted asked about a
+            // child that has since been started fresh.
+            if written_ns.is_some_and(|at| at < booted_ns) {
+                eprintln!(
+                    "{}",
+                    serde_json::json!({
+                        "event": "STOCKCTL_RESTART_REQUEST_REFUSED",
+                        "service": service.child.code(),
+                        "requester": requester,
+                        "reason": "written before this supervisor started",
+                    })
+                );
+                continue;
+            }
+            let up = service.up();
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "event": "STOCKCTL_RESTART_REQUESTED",
+                    "service": service.child.code(),
+                    "requester": requester,
+                    "up": up,
+                    "exhausted": service.exhausted,
+                    "restarts": service.restarts,
+                })
+            );
+            if up {
+                service.restarts = 0;
+                service.send(&Request::Stop);
+            } else {
+                service.rearm(backoff);
+            }
+        }
     }
 
     /// Mirrors a runtime drain onto execd. The runtime is already draining by
@@ -2050,6 +2226,11 @@ impl Supervisor {
             fault: self.fault.clone(),
             orphan_count: self.orphan_count,
             orphans: self.orphans.clone(),
+            degraded_children: Some(if self.phase == Phase::Serving {
+                self.services.iter().filter_map(Managed::degraded).collect()
+            } else {
+                Vec::new()
+            }),
         };
         match serde_json::to_string_pretty(&overview) {
             Ok(body) => documents.push((
@@ -2871,5 +3052,92 @@ mod tests {
         managed.send(&Request::Health);
         assert_eq!(managed.closing_write, None);
         assert_eq!(managed.fault, None);
+    }
+
+    /// FIX-1025 F2: a child that owns no execution state is given its budget
+    /// back once it has been out of it for `restart_rest_ms`, and its restart
+    /// is then due at once; an execution child never is, however long.
+    #[test]
+    fn an_exhausted_read_model_is_rearmed_after_its_rest_and_execd_never() {
+        let scratch = Scratch::new("rearm");
+        let state_dir = scratch.0.clone();
+        let mut supervisor = Supervisor::new(&state_dir, stockctl_toml(&state_dir, false))
+            .expect("owns the directory");
+        let rest_ns = 1_800_000 * 1_000_000;
+        let now = now_ns().expect("clock");
+        for index in [1, 2] {
+            supervisor.services[index].exhaust(now - rest_ns - 1);
+            supervisor.services[index].restarts = 10;
+        }
+        let surface = &supervisor.services[2];
+        assert!(!surface.rested(now - 2, rest_ns), "not yet");
+        assert!(surface.rested(now, rest_ns), "rested");
+        assert!(
+            !supervisor.services[1].rested(now, rest_ns),
+            "execd is never re-armed"
+        );
+        let degraded = surface.degraded().expect("an exhausted child is degraded");
+        assert!(degraded.exhausted && !degraded.running);
+        assert_eq!(degraded.exhausted_at_ns, Some(now - rest_ns - 1));
+
+        let surface = &mut supervisor.services[2];
+        surface.fault = Some("STOCK_SURFACE exited".to_owned());
+        surface.rearm(Duration::from_millis(31_000));
+        assert!(!surface.exhausted);
+        assert_eq!(surface.exhausted_at_ns, None);
+        assert_eq!(surface.restarts, 0);
+        assert_eq!(surface.fault, None);
+        assert!(
+            surface
+                .restart_at
+                .is_some_and(|at| at > Instant::now() + Duration::from_secs(30)),
+            "the lease backoff is kept"
+        );
+        supervisor.release();
+    }
+
+    /// FIX-1025 F5: a restart request file is consumed once; for a child that
+    /// owns no execution state it re-arms a down child, for execd or the
+    /// runtime it is removed and refused.
+    #[test]
+    fn a_restart_request_rearms_a_read_model_and_is_refused_for_execd() {
+        let scratch = Scratch::new("restart-request");
+        let state_dir = scratch.0.clone();
+        let mut supervisor = Supervisor::new(&state_dir, stockctl_toml(&state_dir, false))
+            .expect("owns the directory");
+        supervisor.phase = Phase::Serving;
+        let now = now_ns().expect("clock");
+        supervisor.services[1].exhaust(now);
+        supervisor.services[2].exhaust(now);
+        let execd = restart_request_path(&state_dir, supervisor.services[1].child);
+        let surface = restart_request_path(&state_dir, supervisor.services[2].child);
+        assert!(
+            surface
+                .file_name()
+                .is_some_and(|name| name == "stockctl.restart-stock-surface.request"),
+            "{}",
+            surface.display()
+        );
+        std::fs::write(&execd, "test").expect("execd request");
+        std::fs::write(&surface, "test").expect("surface request");
+
+        supervisor.take_restart_requests();
+        assert!(
+            !execd.exists() && !surface.exists(),
+            "each request is consumed"
+        );
+        assert!(supervisor.services[1].exhausted, "execd is not restarted");
+        assert_eq!(supervisor.services[1].restart_at, None);
+        let read_model = &supervisor.services[2];
+        assert!(!read_model.exhausted);
+        assert_eq!(read_model.restarts, 0);
+        assert!(read_model.restart_at.is_some());
+
+        // Not serving: a request waits for the platform to serve.
+        supervisor.phase = Phase::Draining;
+        std::fs::write(&surface, "test").expect("surface request");
+        supervisor.take_restart_requests();
+        assert!(surface.exists());
+        supervisor.release();
     }
 }

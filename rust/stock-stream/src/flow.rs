@@ -6,7 +6,7 @@
 //!  Trade frame ─▶ (the bar path, unchanged) ─▶ FlowSeconds: one open second per instrument
 //!                                                     │ closes (as quotes::QuoteSeconds)
 //!                                                     ▼
-//!             FlowCommitUnit ─▶ FlowWriter ─▶ stock_lake::commit_partition
+//!             FlowCommitUnit ─▶ FlowWriter ─▶ stock_lake::commit_partition_recovering
 //!                  lake/canonical/trade_flow/market=KR/tf=S1/date=…/bucket=NN
 //! ```
 //!
@@ -29,7 +29,7 @@ use std::sync::Arc;
 use arrow::array::{Array, ArrayRef, Int64Array, RecordBatch, StringArray, UInt32Array};
 use stock_domain::market::MarketId;
 use stock_feed::IdScheme;
-use stock_lake::commit::{CommitRequest, commit_partition};
+use stock_lake::commit::{CommitRequest, commit_partition_recovering};
 use stock_lake::layout;
 use stock_lake::manifest::GenerationManifest;
 use stock_lake::reader::{Verify, read_manifest_at, read_partition};
@@ -594,7 +594,7 @@ impl FlowWriter {
         }
         let batches = [rows_to_batch(state.rows.values())?];
         let revisions: Vec<String> = state.source_revisions.iter().cloned().collect();
-        let manifest = commit_partition(&CommitRequest {
+        let manifest = commit_partition_recovering(&CommitRequest {
             root: &self.root,
             dataset: TRADE_FLOW_DATASET,
             partition: &unit.partition,
