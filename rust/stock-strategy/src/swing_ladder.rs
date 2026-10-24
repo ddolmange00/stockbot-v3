@@ -78,21 +78,27 @@
 //!
 //! **`SWING_INVALIDATION_LADDER_V2`** (FIX-1025 H2, 정민님 2026-10-25 "분할 개념이 없다", APA 10-23:
 //! its second leg sat 0.12 ATR under the average, the nearest support winning V1's `max`): the same
-//! plan on [`LadderGeometry::V2`] — the legs are the supports **clear of** the tranche above
-//! ([`LegRule::ClearOfAbove`]), and the entry carries half the shares:
+//! plan on [`LadderGeometry::V2`] ([`TrancheWeights::EntryHalf`], [`plan_entry_half`]) — the first
+//! fill carries half the shares and the legs are the supports **clear of** the tranche above,
+//! never under `X` (lead 10-25: a daily close under `X` ends the thesis, so a leg there would buy
+//! into the invalidation — that also keeps a leg out of a closing call under `X`):
 //!
 //! ```text
-//! leg1        = the nearest support at least 0.75 ATR under the anchor, else anchor − 1.0 ATR
-//! leg2        = the nearest support at least 0.75 ATR under leg1, else min(anchor − 2.0 ATR, leg1 − 0.75 ATR)
-//!               no support at all: both legs on the ATR (the fallback is the design, not a refusal)
-//! weights     = the entry (the starter and the main) 2 : leg 1 : leg 1 — 1 each with the main
-//!               (four tranches), starter 2 · legs 1 without it; starter 1 · main 2 with no leg;
-//!               the starter alone on a third of B'                                          [U]
+//! tranches    = the starter (L0) and up to two legs; no main entry over L0 (lead 10-25: an add
+//!               above the entry is the pyramid's, on a confirmed pullback low — H6)
+//! leg1        = the nearest support ≥ X at least 0.75 ATR under L0, else max(L0 − 1.0 ATR, X)
+//! leg2        = the nearest support ≥ X at least 0.75 ATR under leg1,
+//!               else max(min(L0 − 2.0 ATR, leg1 − 0.75 ATR), X)
+//!               each on the tick grid (down); a leg less than 0.75 ATR under the tranche above
+//!               does not fit — it and every deeper leg are not laid
+//! weights     = starter 2 + one per leg not laid · each leg 1  (2:1:1; one leg 3:1; none 4 — the
+//!               starter alone on the whole B')                                             [U]
+//! qᵢ          = floor(wᵢ × B' / D) as V1, ≤ the ADV cap, a leg ≤ the tranche above; a leg at 0
+//!               shares is not laid (its weight folds into the starter) and the plan sized again
 //! ```
 //!
-//! Every other line of the plan — `X < leg`, the tick grid, `B'`, the caps, a leg ≤ the tranche
-//! above, the drops — is V1's, so `Σ qᵢ (pᵢ − H) ≤ 1R` holds as below. V1 stays for the packages
-//! that pin it (their lots keep their own rules, FIX-1025 C6(c)).
+//! So `Σ qᵢ (pᵢ − H) ≤ B' ≤ 1R` as below. V1 stays for the packages that pin it (their lots keep
+//! their own rules, FIX-1025 C6(c)).
 //!
 //! So `Σ qᵢ (pᵢ − H) ≤ Σ wᵢ B' (pᵢ − H) / D = B' ≤ 1R` — the plan's worst case
 //! with **every** tranche filled at its price and stopped at `H` is at most
@@ -213,31 +219,19 @@ pub struct LadderGeometry {
     pub retrace_mid_ppm: i128,
     /// The impulse retrace that invalidates the setup (`_LADDER_RETRACE_INVALID = 0.67`).
     pub retrace_invalid_ppm: i128,
-    /// How a leg is chosen from the supports ([`LegRule`]).
-    pub rule: LegRule,
-    /// How the §4-1 plan weighs its tranches ([`TrancheWeights`]).
+    /// Which §4-1 plan the geometry is ([`TrancheWeights`]).
     pub weights: TrancheWeights,
 }
 
-/// How [`place_ladder`] chooses a leg.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum LegRule {
-    /// V1 (`place_dynamic_ladder`): `max(the k-th support, anchor − k × ATR)` — the nearer wins;
-    /// legs closer than `min_gap` are no ladder.
-    NearestOrAtr,
-    /// V2 (FIX-1025 H2): the nearest support at least `min_gap` ATR under the tranche above, else
-    /// `anchor − k × ATR` (no deeper than `min_gap` under the leg above); no third leg, no impulse.
-    ClearOfAbove,
-}
-
-/// The §4-1 plan's tranche weights ([`plan_invalidation_ladder`]).
+/// Which §4-1 plan [`plan_invalidation_ladder`] draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum TrancheWeights {
-    /// V1: equal with up to three; starter 3 · main 2 · legs 2 with four; starter 1 · main 2.
+    /// V1: [`place_ladder`]'s legs; equal weights with up to three, starter 3 · main 2 · legs 2
+    /// with four, starter 1 · main 2 with no leg, the starter alone on a third.
     StarterThird,
-    /// V2 (정민님 2026-10-25, 2:1:1): the entry — the starter and the main — 2 : each leg 1.
+    /// V2 (정민님 2026-10-25 "1차 비중은 2:1:1", lead 10-25): [`plan_entry_half`] — the starter 2,
+    /// each leg 1, a leg not laid folding into the starter; no main; legs in `[X, L0)`.
     EntryHalf,
 }
 
@@ -250,13 +244,12 @@ impl LadderGeometry {
         min_gap_ppm: 250_000,
         retrace_mid_ppm: 590_000,
         retrace_invalid_ppm: 670_000,
-        rule: LegRule::NearestOrAtr,
         weights: TrancheWeights::StarterThird,
     };
 
     /// `SWING_INVALIDATION_LADDER_V2` (FIX-1025 H2, module doc): the fallback legs at 1.0 and 2.0
     /// D1 ATR under the anchor, every leg at least 0.75 ATR under the tranche above, 2:1:1.
-    /// `k3` and the retraces are unread ([`LegRule::ClearOfAbove`] has no third leg or impulse).
+    /// `k3` and the retraces are unread ([`plan_entry_half`] has no third leg or impulse).
     pub const V2: LadderGeometry = LadderGeometry {
         k1_ppm: 1_000_000,
         k2_ppm: 2_000_000,
@@ -264,7 +257,6 @@ impl LadderGeometry {
         min_gap_ppm: 750_000,
         retrace_mid_ppm: 590_000,
         retrace_invalid_ppm: 670_000,
-        rule: LegRule::ClearOfAbove,
         weights: TrancheWeights::EntryHalf,
     };
 
@@ -324,8 +316,7 @@ pub struct Placement {
 /// `atr` and `impulse` (`(swing_hi, swing_lo)`) are raw prices of one scale.
 /// `None` is the legacy honest-None: no anchor, no ATR, no basis for a leg,
 /// legs out of order, an invalidation at or above leg2, or a gap below the
-/// minimum. On [`LadderGeometry::V2`] ([`LegRule::ClearOfAbove`]) only no anchor or no ATR is
-/// `None`: the ATR places a leg no support does.
+/// minimum. The V2 plan places its legs itself ([`plan_entry_half`]).
 pub fn place_ladder(
     anchor: i128,
     supports_below: &[i128],
@@ -347,9 +338,6 @@ pub fn place_ladder(
         .map(|level| level * PPM)
         .collect();
     below.sort_unstable_by(|left, right| right.cmp(left));
-    if geometry.rule == LegRule::ClearOfAbove {
-        return Some(place_clear_of_above(a, &below, atr, geometry));
-    }
     if below.is_empty() && impulse.is_none() {
         return None;
     }
@@ -414,37 +402,6 @@ pub fn place_ladder(
         leg3,
         invalidation,
     })
-}
-
-/// [`LegRule::ClearOfAbove`] (module doc, `SWING_INVALIDATION_LADDER_V2`): `a` the anchor and
-/// `below` the supports under it (nearest first), as `raw × PPM`. leg1 = the nearest support at
-/// least `min_gap × ATR` under the anchor, else `a − k1 × ATR`; leg2 = the nearest support at
-/// least `min_gap × ATR` under leg1, else `min(a − k2 × ATR, leg1 − min_gap × ATR)`. A leg at or
-/// under zero is the caller's to drop (it is at or under `X`).
-fn place_clear_of_above(
-    a: Level,
-    below: &[Level],
-    atr: i128,
-    geometry: &LadderGeometry,
-) -> Placement {
-    let gap = geometry.min_gap_ppm * atr;
-    let clear = |above: Level| below.iter().copied().find(|level| above - level >= gap);
-    let (leg1, leg1_source) = match clear(a) {
-        Some(level) => (level, LegSource::Structure),
-        None => (a - geometry.k1_ppm * atr, LegSource::Atr),
-    };
-    let (leg2, leg2_source) = match clear(leg1) {
-        Some(level) => (level, LegSource::Structure),
-        None => ((a - geometry.k2_ppm * atr).min(leg1 - gap), LegSource::Atr),
-    };
-    Placement {
-        leg1,
-        leg1_source,
-        leg2,
-        leg2_source,
-        leg3: None,
-        invalidation: None,
-    }
 }
 
 /// The side from which the thesis expects price to reach its anchor
@@ -779,18 +736,10 @@ pub struct InvalidationLadderInput<'a> {
     pub geometry: LadderGeometry,
 }
 
-/// The §4-1 weights of `n` tranches (starter first), by `weights`: V1 equal with up to three, the
-/// starter a third of the shares with four; V2 the entry (the starter and the main) 2 and each leg
-/// 1. Either way the starter and the main with no leg are a third and two thirds.
-fn tranche_weights(n: usize, with_main: bool, weights: TrancheWeights) -> Vec<i128> {
-    if weights == TrancheWeights::EntryHalf && n >= 2 && !(n == 2 && with_main) {
-        if with_main {
-            return vec![1; n];
-        }
-        let mut out = vec![2];
-        out.extend(std::iter::repeat_n(1, n - 1));
-        return out;
-    }
+/// The §4-1 weights of `n` tranches (starter first): equal with up to three,
+/// the starter a third of the shares with four; the starter and the main with
+/// no leg are a third and two thirds.
+fn tranche_weights(n: usize, with_main: bool) -> Vec<i128> {
     if n >= 4 {
         let mut weights = vec![3];
         weights.extend(std::iter::repeat_n(2, n - 1));
@@ -802,10 +751,13 @@ fn tranche_weights(n: usize, with_main: bool, weights: TrancheWeights) -> Vec<i1
     }
 }
 
-/// The §4-1 plan (module doc, "The §4-1 plan").
+/// The §4-1 plan (module doc, "The §4-1 plan"); on [`LadderGeometry::V2`] [`plan_entry_half`].
 pub fn plan_invalidation_ladder(
     input: &InvalidationLadderInput<'_>,
 ) -> Result<InvalidationLadder, LadderRefusal> {
+    if input.geometry.weights == TrancheWeights::EntryHalf {
+        return plan_entry_half(input);
+    }
     let scale = input.starter_limit.scale();
     let limit = i128::from(input.starter_limit.raw());
     let x = i128::from(input.invalidation.raw());
@@ -859,7 +811,7 @@ pub fn plan_invalidation_ladder(
             prices.push(main);
         }
         prices.extend(legs.iter().map(|(price, _)| *price));
-        let weights = tranche_weights(prices.len(), with_main, input.geometry.weights);
+        let weights = tranche_weights(prices.len(), with_main);
         let d: i128 = weights.iter().zip(&prices).map(|(w, p)| w * (p - h)).sum();
         let s: i128 = weights.iter().zip(&prices).map(|(w, p)| w * p).sum();
         let budget = input.budget_1r.min(input.notional_cap.max(0) * d / s);
@@ -931,6 +883,123 @@ pub fn plan_invalidation_ladder(
             sized_budget: budget,
             planned_risk,
             planned_qty,
+            planned_notional,
+        });
+    }
+}
+
+/// The V2 §4-1 plan (module doc, `SWING_INVALIDATION_LADDER_V2`): the starter at L0 and up to two
+/// legs in `[X, L0)`, each at least `min_gap` ATR under the tranche above — a support there, else
+/// `L0 − k × ATR` held at `X` — weighed starter 2 (plus one per leg not laid) · each leg 1. The
+/// input's main limit is not planned. No ATR lays no leg: the starter alone on the whole `B'`.
+pub fn plan_entry_half(
+    input: &InvalidationLadderInput<'_>,
+) -> Result<InvalidationLadder, LadderRefusal> {
+    const MAX_LEGS: usize = 2;
+    let scale = input.starter_limit.scale();
+    let limit = i128::from(input.starter_limit.raw());
+    let x = i128::from(input.invalidation.raw());
+    let h = i128::from(input.hard_stop.raw());
+    if input.invalidation.scale() != scale
+        || input.hard_stop.scale() != scale
+        || !(0 < h && h < x && x < limit)
+        || input.budget_1r <= 0
+    {
+        return Err(LadderRefusal::Geometry);
+    }
+    let geometry = &input.geometry;
+    let mut legs: Vec<(i128, LegSource)> = Vec::new();
+    if let Some(atr) = input.atr.filter(|atr| *atr > 0) {
+        let mut below: Vec<Level> = input
+            .supports_below
+            .iter()
+            .copied()
+            .filter(|level| *level >= x && *level < limit)
+            .map(|level| level * PPM)
+            .collect();
+        below.sort_unstable_by(|left, right| right.cmp(left));
+        let gap = geometry.min_gap_ppm * atr;
+        let floor = x * PPM;
+        let a = limit * PPM;
+        let mut above = a;
+        for k in [geometry.k1_ppm, geometry.k2_ppm] {
+            let (level, source) = match below.iter().copied().find(|level| above - level >= gap) {
+                Some(level) => (level, LegSource::Structure),
+                None => ((a - k * atr).min(above - gap).max(floor), LegSource::Atr),
+            };
+            let raw = i64::try_from(level.div_euclid(PPM)).map_err(|_| LadderRefusal::Tick)?;
+            let price = Price::new(raw, scale).map_err(|_| LadderRefusal::Tick)?;
+            let mut price = round_to_market_tick(input.market, price, RoundMode::Down)
+                .map_err(|_| LadderRefusal::Tick)?;
+            if i128::from(price.raw()) < x {
+                // Held at an X off the grid: the first tick at or over it.
+                price = round_to_market_tick(input.market, input.invalidation, RoundMode::Up)
+                    .map_err(|_| LadderRefusal::Tick)?;
+            }
+            let price_raw = i128::from(price.raw());
+            // A leg under X, or nearer than the gap to the tranche above, does not fit: it and
+            // every deeper leg are not laid (their weight folds into the starter).
+            if price_raw < x || above - price_raw * PPM < gap {
+                break;
+            }
+            legs.push((price_raw, source));
+            above = price_raw * PPM;
+        }
+    }
+    loop {
+        let mut prices = vec![limit];
+        prices.extend(legs.iter().map(|(price, _)| *price));
+        let folded = i128::try_from(MAX_LEGS - legs.len()).map_err(|_| LadderRefusal::Tick)?;
+        let mut weights = vec![2 + folded];
+        weights.extend(std::iter::repeat_n(1, legs.len()));
+        let d: i128 = weights.iter().zip(&prices).map(|(w, p)| w * (p - h)).sum();
+        let s: i128 = weights.iter().zip(&prices).map(|(w, p)| w * p).sum();
+        let budget = input.budget_1r.min(input.notional_cap.max(0) * d / s);
+        let mut quantities: Vec<i128> = weights.iter().map(|w| w * budget / d).collect();
+        if let Some(cap) = input.order_cap {
+            for (qty, price) in quantities.iter_mut().zip(&prices) {
+                *qty = (*qty).min(cap.max(0) / price);
+            }
+        }
+        // The descending ladder is non-increasing: starter ≥ leg2 ≥ leg3.
+        let mut above = quantities[0];
+        for qty in quantities.iter_mut().skip(1) {
+            *qty = (*qty).min(above);
+            above = *qty;
+        }
+        if quantities[0] < 1 {
+            return Err(LadderRefusal::NoShares);
+        }
+        if let Some(zero) = quantities.iter().skip(1).position(|qty| *qty < 1) {
+            legs.truncate(zero);
+            continue;
+        }
+        let to_i64 = |qty: i128| i64::try_from(qty).map_err(|_| LadderRefusal::Tick);
+        let mut planned_legs = Vec::with_capacity(legs.len());
+        for ((leg_price, _), qty) in legs.iter().zip(quantities.iter().skip(1)) {
+            planned_legs.push(PlannedTranche {
+                price: Price::new(
+                    i64::try_from(*leg_price).map_err(|_| LadderRefusal::Tick)?,
+                    scale,
+                )
+                .map_err(|_| LadderRefusal::Tick)?,
+                qty: to_i64(*qty)?,
+            });
+        }
+        let planned_risk: i128 = quantities
+            .iter()
+            .zip(&prices)
+            .map(|(q, p)| q * (p - h))
+            .sum();
+        let planned_notional: i128 = quantities.iter().zip(&prices).map(|(q, p)| q * p).sum();
+        return Ok(InvalidationLadder {
+            starter_qty: to_i64(quantities[0])?,
+            main: None,
+            legs: planned_legs,
+            leg_sources: legs.iter().map(|(_, source)| *source).collect(),
+            sized_budget: budget,
+            planned_risk,
+            planned_qty: to_i64(quantities.iter().sum())?,
             planned_notional,
         });
     }
