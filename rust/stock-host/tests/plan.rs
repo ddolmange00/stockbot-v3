@@ -40,12 +40,13 @@ use stock_host::composition::disclosure::DisclosureGate;
 use stock_host::composition::manage::LadderOrigin;
 use stock_host::composition::plan::{
     BasisEvidence, BasisNotReady, BasisSector, CAPITAL_BASE_AT_COST, CandidateDirective,
-    DesignationGate, EntryGrades, GateInput, InstrumentFacts, JunkHold, LiveCaps, MAX_STOP_WIDTH_BP, MacroDial,
-    MarkedHolding, PlanAccount, PlanBatch, PlanError, PlanInput, PlanMarket, PlanPolicy, RankEntry,
-    RankHold, RankInput, RankTable, RebuyGate, SETUP_TYPE_RISK_TIERS_V1, SetupCapital,
-    SizingContext, SkippedDraft, StarterBatch, StarterDraft, StarterInput, Statistic,
-    UNCLASSIFIED_SECTOR, entry_intent_id, entry_lot_id, hold_request_on, plan, plan_together,
-    rank_of, standing_order, starter_draft, starter_intent_id, takes_starter,
+    DesignationGate, EntryGrades, GateInput, InstrumentFacts, JunkHold, LiveCaps,
+    MAX_STOP_WIDTH_BP, MacroDial, MarkedHolding, PlanAccount, PlanBatch, PlanError, PlanInput,
+    PlanMarket, PlanPolicy, RankEntry, RankHold, RankInput, RankTable, RebuyGate,
+    SETUP_TYPE_RISK_TIERS_V1, SetupCapital, SizingContext, SkippedDraft, StarterBatch,
+    StarterDraft, StarterInput, Statistic, UNCLASSIFIED_SECTOR, entry_intent_id, entry_lot_id,
+    hold_request_on, plan, plan_together, rank_of, standing_order, starter_draft,
+    starter_intent_id, takes_starter,
 };
 use stock_host::composition::scan::EntryIntentDraft;
 use stock_host::composition::setup_priority::{PriorityRow, PriorityStatus, SetupPriorityTable};

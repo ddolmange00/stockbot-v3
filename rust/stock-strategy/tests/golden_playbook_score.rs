@@ -843,19 +843,38 @@ fn every_v2_table_sums_to_one_at_equal_group_weights() {
         assert_eq!(sum, PPM, "{at}");
         assert!(table.rows.iter().all(|row| row.weight_ppm > 0), "{at}");
         for (i, a) in table.rows.iter().enumerate() {
-            assert!(table.rows[i + 1..].iter().all(|b| b.id != a.id), "{at} {}", a.id);
+            assert!(
+                table.rows[i + 1..].iter().all(|b| b.id != a.id),
+                "{at} {}",
+                a.id
+            );
             assert_eq!(group_of(a.id), Some(a.group), "{at} {}", a.id);
         }
         let groups = group_weights(table.rows);
-        let most = groups.iter().map(|(_, weight)| *weight).max().expect("a group");
-        let least = groups.iter().map(|(_, weight)| *weight).min().expect("a group");
+        let most = groups
+            .iter()
+            .map(|(_, weight)| *weight)
+            .max()
+            .expect("a group");
+        let least = groups
+            .iter()
+            .map(|(_, weight)| *weight)
+            .min()
+            .expect("a group");
         assert!(most - least <= 1, "{at}: {groups:?}");
         assert!(table.w_story_ppm > 0 && table.w_story_ppm < PPM, "{at}");
     }
     // PB-RET reads PB-BRK-PB's table, as under V1; PB-EVT has one: the catalyst's freshness, the
     // day's volume surge and the gap held.
-    assert!(std::ptr::eq(table_v2(Playbook::Ret), table_v2(Playbook::BrkPb)));
-    let evt: Vec<&str> = table_v2(Playbook::Evt).rows.iter().map(|row| row.id).collect();
+    assert!(std::ptr::eq(
+        table_v2(Playbook::Ret),
+        table_v2(Playbook::BrkPb)
+    ));
+    let evt: Vec<&str> = table_v2(Playbook::Evt)
+        .rows
+        .iter()
+        .map(|row| row.id)
+        .collect();
     assert_eq!(evt, ["catalyst_today", "rvol_tod", "vwap_position_sigma"]);
 }
 
@@ -932,8 +951,14 @@ fn a_v2_card_reads_the_stock_story_at_its_table_w() {
 
     let evt: Vec<(&str, &'static str, u32)> = vec![("catalyst_today", "TEST", 1_000_000)];
     assert!(
-        score::score_combined_in(ScoreTables::V1, Playbook::Evt, None, (&[], &evt), (&[], &story))
-            .is_none()
+        score::score_combined_in(
+            ScoreTables::V1,
+            Playbook::Evt,
+            None,
+            (&[], &evt),
+            (&[], &story)
+        )
+        .is_none()
     );
     let evt = score::score_combined_in(
         ScoreTables::V2,

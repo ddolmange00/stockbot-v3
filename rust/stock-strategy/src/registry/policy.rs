@@ -955,7 +955,7 @@ impl DiscoveryRule {
             .then_some(Timeframe::M1)
     }
 }
-
+
 /// FIX-1025 C6: a score table set (`scenario.score_policy_ref`) is read by the playbook
 /// factory's cards alone — a package pinning one pins `SETUP_SCENARIO_FACTORY_V2` as its one
 /// scenario factory, whatever its discovery rule (or none).

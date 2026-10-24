@@ -158,7 +158,10 @@ fn the_installed_packages_recompile_to_their_stored_fingerprints() {
 
 /// `dir/version`'s source with `[scenario] score_policy_ref = "PLAYBOOK_SCORE_V2"` (LF).
 fn pinned_v2(package: &str) -> (String, String) {
-    let file = repo().join("strategies/packages").join(package).join("strategy.toml");
+    let file = repo()
+        .join("strategies/packages")
+        .join(package)
+        .join("strategy.toml");
     let source = fs::read_to_string(&file)
         .expect("the package")
         .replace("\r\n", "\n");
@@ -188,7 +191,10 @@ fn a_package_pinning_the_v2_tables_is_another_fingerprint() {
     assert_eq!(ScoreTables::of(&v2.frozen.ir), ScoreTables::V2);
     let base_axis = &base.abi.scenario_factory_version;
     let v2_axis = &v2.abi.scenario_factory_version;
-    assert!(base_axis.contains(&format!("+{SCORE_RULE}+{STORY_RULE}")), "{base_axis}");
+    assert!(
+        base_axis.contains(&format!("+{SCORE_RULE}+{STORY_RULE}")),
+        "{base_axis}"
+    );
     assert!(!base_axis.contains("PLAYBOOK_SCORE_V2"), "{base_axis}");
     assert!(
         v2_axis.ends_with(&format!(

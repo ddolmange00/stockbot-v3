@@ -173,7 +173,11 @@ impl ScoreTables {
     /// The table `playbook` is scored by in `regime` under this set ([`table_in`] for V1, the
     /// playbook's one [`TableV2`] for V2 — every playbook has one); `None` = no table (PB-EVT
     /// under V1).
-    pub fn table(self, playbook: Playbook, regime: Option<RegimeBucket>) -> Option<&'static [Indicator]> {
+    pub fn table(
+        self,
+        playbook: Playbook,
+        regime: Option<RegimeBucket>,
+    ) -> Option<&'static [Indicator]> {
         match self {
             ScoreTables::V1 => table_in(playbook, regime),
             ScoreTables::V2 => Some(table_v2(playbook).rows),
@@ -1262,7 +1266,13 @@ pub static BRK_V2: TableV2 = TableV2 {
         row("base_quality", BASE_VOLUME_DRYUP_RATIO, 47_619, 1.0, 0.4),
         row("relative_strength", RS_3M_VS_MARKET_PP, 71_429, 0.0, 20.0),
         row("relative_strength", HIGH52W_NEARNESS, 71_428, 0.7, 1.0),
-        row("pivot_distance", ENTRY_PIVOT_DISTANCE_PCT, 142_857, 3.0, 0.0),
+        row(
+            "pivot_distance",
+            ENTRY_PIVOT_DISTANCE_PCT,
+            142_857,
+            3.0,
+            0.0,
+        ),
         row("sector_heat", SECTOR_RS_STRENGTH, 142_857, -1.0, 1.0),
         row("trend_quality", TIERS_ALIGNMENT_RANK, 71_429, 0.0, 3.0),
         row("trend_quality", TREND_W1_HH_HL, 71_428, 0.0, 1.0),
@@ -1276,13 +1286,37 @@ pub static BRK_V2: TableV2 = TableV2 {
 pub static BRK_PB_V2: TableV2 = TableV2 {
     rows: &[
         row("pullback_depth", PULLBACK_DEPTH_ATR, 83_334, 2.5, 0.5),
-        row("pullback_depth", PULLBACK_HOLDS_BREAKOUT_LOW, 83_333, 0.0, 1.0),
-        row("breakout_volume", BREAKOUT_VOLUME_MULTIPLE, 166_667, 1.4, 2.0),
+        row(
+            "pullback_depth",
+            PULLBACK_HOLDS_BREAKOUT_LOW,
+            83_333,
+            0.0,
+            1.0,
+        ),
+        row(
+            "breakout_volume",
+            BREAKOUT_VOLUME_MULTIPLE,
+            166_667,
+            1.4,
+            2.0,
+        ),
         row("relative_strength", RS_3M_VS_MARKET_PP, 83_334, 0.0, 20.0),
         row("relative_strength", RS_3M_VS_SECTOR_PP, 83_333, 0.0, 10.0),
         row("sector_heat", SECTOR_RS_STRENGTH, 166_667, -1.0, 1.0),
-        row("pullback_volume_dryup", PULLBACK_VOLUME_RATIO, 166_666, 1.0, 0.4),
-        row("reclaim_strength", M5_RECLAIM_STRENGTH_ATR, 166_666, 0.0, 1.0),
+        row(
+            "pullback_volume_dryup",
+            PULLBACK_VOLUME_RATIO,
+            166_666,
+            1.0,
+            0.4,
+        ),
+        row(
+            "reclaim_strength",
+            M5_RECLAIM_STRENGTH_ATR,
+            166_666,
+            0.0,
+            1.0,
+        ),
     ],
     w_story_ppm: 350_000,
 };
@@ -1295,10 +1329,25 @@ pub static PULL_V2: TableV2 = TableV2 {
         row("zone_strength", ZONE_TIMEFRAME_COUNT, 55_556, 1.0, 3.0),
         row("zone_strength", ZONE_HOLD_AT_E, 55_555, 0.0, 1.0),
         row("trend_quality", TREND_D1_HH_HL, 41_667, 0.0, 1.0),
-        band("trend_quality", TIERS_ALIGNMENT_RANK, 41_667, 0.0, 2.0, 2.0, 3.0, 500_000),
+        band(
+            "trend_quality",
+            TIERS_ALIGNMENT_RANK,
+            41_667,
+            0.0,
+            2.0,
+            2.0,
+            3.0,
+            500_000,
+        ),
         row("trend_quality", TREND_W1_HH_HL, 41_667, 0.0, 1.0),
         row("trend_quality", TREND_SMA50_SLOPE_PCT, 41_666, 0.0, 5.0),
-        row("pullback_volume_dryup", PULLBACK_VOLUME_RATIO, 166_667, 1.0, 0.4),
+        row(
+            "pullback_volume_dryup",
+            PULLBACK_VOLUME_RATIO,
+            166_667,
+            1.0,
+            0.4,
+        ),
         row("relative_strength", RS_3M_VS_MARKET_PP, 83_334, 0.0, 20.0),
         row("relative_strength", HIGH52W_NEARNESS, 83_333, 0.7, 1.0),
         row("no_news_window", NO_NEWS_WINDOW, 166_666, 0.0, 1.0),
@@ -1311,8 +1360,20 @@ pub static PULL_V2: TableV2 = TableV2 {
 /// weight `w` 0.45 — capitulation_volume 250_000 · reclaim_strength 250_000 · zone_strength 250_000 · no_news_window 250_000.
 pub static REV_V2: TableV2 = TableV2 {
     rows: &[
-        row("capitulation_volume", CAPITULATION_VOLUME_MULTIPLE, 250_000, 1.5, 4.0),
-        row("reclaim_strength", M5_RECLAIM_STRENGTH_ATR, 250_000, 0.0, 1.0),
+        row(
+            "capitulation_volume",
+            CAPITULATION_VOLUME_MULTIPLE,
+            250_000,
+            1.5,
+            4.0,
+        ),
+        row(
+            "reclaim_strength",
+            M5_RECLAIM_STRENGTH_ATR,
+            250_000,
+            0.0,
+            1.0,
+        ),
         row("zone_strength", ZONE_EVIDENCE_COUNT, 125_000, 1.0, 4.0),
         row("zone_strength", ZONE_TIMEFRAME_COUNT, 125_000, 1.0, 3.0),
         row("no_news_window", NO_NEWS_WINDOW, 250_000, 0.0, 1.0),
@@ -1537,7 +1598,11 @@ pub fn group_of(id: &str) -> Option<&'static str> {
     all_tables()
         .into_iter()
         .flat_map(|(_, _, rows)| rows.iter())
-        .chain(all_tables_v2().into_iter().flat_map(|(_, table)| table.rows.iter()))
+        .chain(
+            all_tables_v2()
+                .into_iter()
+                .flat_map(|(_, table)| table.rows.iter()),
+        )
         .find(|row| row.id == id)
         .map(|row| row.group)
 }
@@ -1868,11 +1933,9 @@ pub fn score_combined_in(
             story_inputs,
             story_states,
         ),
-        ScoreTables::V2 => super::story::stock_story(
-            table_v2(playbook).w_story_ppm,
-            story_inputs,
-            story_states,
-        ),
+        ScoreTables::V2 => {
+            super::story::stock_story(table_v2(playbook).w_story_ppm, story_inputs, story_states)
+        }
     };
     let grade_story = super::story::grade_story(story_inputs, story_states);
     let elsewhere: Vec<(&str, &'static str)> = MOVED_ROWS

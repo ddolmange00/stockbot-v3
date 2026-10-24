@@ -6197,11 +6197,7 @@ fn story_record(
     if !story.in_force() {
         evidence.push(("story_coverage_low".into(), 1, 0));
     }
-    evidence.push((
-        "story_w_ppm".into(),
-        i128::from(story.w_ppm),
-        6,
-    ));
+    evidence.push(("story_w_ppm".into(), i128::from(story.w_ppm), 6));
     for item in &story.per_item {
         if let Some(f_ppm) = item.f_ppm {
             evidence.push((format!("story_f_{}", item.id).into(), i128::from(f_ppm), 6));

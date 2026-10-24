@@ -414,14 +414,21 @@ fn the_stock_story_carries_its_tables_w() {
             .find(|row| row.id == id)
             .map(|row| row.weight_ppm)
     };
-    assert_eq!(weight(EARN_GROWTH).zip(weight(QUALITY)).map(|(a, b)| a + b), Some(250_000));
+    assert_eq!(
+        weight(EARN_GROWTH).zip(weight(QUALITY)).map(|(a, b)| a + b),
+        Some(250_000)
+    );
     assert_eq!(weight(EARN_SURPRISE), Some(250_000));
     assert_eq!(
-        weight(SMART_MONEY_UD).zip(weight(SMART_MONEY_NET)).map(|(a, b)| a + b),
+        weight(SMART_MONEY_UD)
+            .zip(weight(SMART_MONEY_NET))
+            .map(|(a, b)| a + b),
         Some(250_000)
     );
     assert_eq!(
-        weight(CATALYST_FILING).zip(weight(ADVERSE_CLEAR)).map(|(a, b)| a + b),
+        weight(CATALYST_FILING)
+            .zip(weight(ADVERSE_CLEAR))
+            .map(|(a, b)| a + b),
         Some(250_000)
     );
     assert!(table.iter().all(|row| ITEMS.contains(&row.id)));

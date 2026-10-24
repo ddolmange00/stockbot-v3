@@ -59,8 +59,7 @@ fn tables(subject: &Subject) -> ScoreTables {
 
 fn card_now(ctx: &Ctx<'_>, i: usize, subject: &Subject) -> Carded {
     let tables = tables(subject);
-    let Some(playbook) =
-        playbook(ctx, i, subject).filter(|p| tables.table(*p, None).is_some())
+    let Some(playbook) = playbook(ctx, i, subject).filter(|p| tables.table(*p, None).is_some())
     else {
         return Ok(None);
     };
