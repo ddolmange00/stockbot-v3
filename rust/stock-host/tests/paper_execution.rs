@@ -996,6 +996,40 @@ fn notices_fill_the_order_partially_then_fully_and_a_repeated_notice_moves_nothi
     assert_eq!(world.account(ACCOUNT_KR), account);
 }
 
+/// FIX-1025 A3: a paper notice is read as KIS's client reads a short record,
+/// so a fill binds only when its symbol is the named order's too — a record
+/// laid out otherwise is an anomaly, never a fill; `A005930` is the same code.
+#[test]
+fn a_fill_notice_on_another_symbol_never_fills_the_order_it_names() {
+    let mut world = World::new();
+    let id = paper_buy(&mut world, "p-notice-symbol", 10);
+    let io = FakeIo::default();
+    io.healthy(world.now().unix_ns, 50_000_000, 0);
+    io.push_answer(accepted("0000032341"));
+    let mut venue = paper_venue(&io, ACCOUNT_KR, Ok(universe("005930")));
+    drive_venue(&mut world, &id, &mut venue);
+
+    let at = world.now().unix_ns;
+    let mut shifted = fill_notice("0000032341", 4, "1000", "090001");
+    shifted.symbol = "4".to_string();
+    io.push_notice(shifted, at);
+    let poll = venue.poll(at);
+    assert!(poll.fills.is_empty(), "{poll:?}");
+    assert!(
+        poll.anomalies
+            .iter()
+            .any(|anomaly| anomaly.contains("states another symbol")),
+        "{poll:?}"
+    );
+
+    let mut prefixed = fill_notice("0000032341", 4, "1000", "090002");
+    prefixed.symbol = "A005930".to_string();
+    io.push_notice(prefixed, at);
+    let poll = venue.poll(at);
+    assert_eq!(poll.fills.len(), 1, "{poll:?}");
+    assert_eq!(poll.fills[0].intent_id, id);
+}
+
 /// (c) An ambiguous send is named only by a unique match of the broker's
 /// evidence: nothing yet waits, then goes to an operator; two candidates go
 /// to an operator; one receipt names it; the send's own late answer names it

@@ -2097,6 +2097,22 @@ impl KisPaperVenue {
             ));
             return;
         }
+        // The record's layout is KIS's client's reading of a short paper record
+        // (`stock_broker_kis::notice` "Record width"): a fill binds only when its
+        // symbol is the order's too (KR as `005930` or `A005930`), so a record laid
+        // out otherwise is never taken for a fill. The broker's reads restate it.
+        let symbol = notice.symbol.trim();
+        if !self.product(&order.instrument).is_ok_and(|product| {
+            symbol == product
+                || self.config.market == MarketId::Kr
+                    && symbol.strip_prefix('A') == Some(product.as_str())
+        }) {
+            anomalies.push(format!(
+                "a fill notice of {} states another symbol",
+                order.intent_id
+            ));
+            return;
+        }
         let Some(shares) = i64::try_from(qty)
             .ok()
             .filter(|qty| *qty > 0)
