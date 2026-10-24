@@ -966,7 +966,7 @@ fn a_cancel_releases_exactly_the_remainder_and_the_venue_still_reconciles() {
         world.reconcile(&mut adapter);
         assert_eq!(
             world.count(
-                K::Runtime,
+                K::Execd,
                 "SELECT count(*) FROM execution_truth WHERE state='MATCHED'"
             ),
             1,

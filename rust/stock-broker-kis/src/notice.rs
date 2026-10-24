@@ -6,6 +6,24 @@
 //! its own 25 columns ([`US_NOTICE_COLUMNS`]); the account's market
 //! ([`PaperMarket`]) picks the TR and the layout.
 //!
+//! **Record width.** Paper (모의) sends shorter records than the official
+//! column lists: 23 fields per KR record and 21 per US record
+//! ([`PAPER_NOTICE_WIDTH`], [`US_PAPER_NOTICE_WIDTH`]; measured 2026-10-22..24,
+//! every paper notice of `C:\stock\logs\stack.20261022-151104.log` and
+//! `stack.20261024-000004.log` was refused "23 fields for 1 record(s) of 26" /
+//! "21 … of 25"). A record is read the way KIS's own client reads it:
+//! positionally against the official names, the names past the record's end
+//! empty (`examples_llm/kis_auth.py:684-685` at `main` 2026-10-25,
+//! `pd.read_csv(StringIO(d), header=None, sep="^", names=dm["columns"])`). A
+//! paper KR record therefore has no `CRDT_LOAN_DATE`, `CNTG_ISNM40` or
+//! `ODER_PRC`, a paper US record no `START_TM`, `END_TM`, `TM_DIV_TP` or
+//! `CNTG_UNPR12`. No raw paper frame was kept in the logs (only the counts),
+//! so the leading-columns reading is KIS's client's, not a captured frame's:
+//! the venue binds a fill only when its order number, side **and symbol**
+//! agree with the order it names, so a record laid out otherwise is never a
+//! fill. A notice is a fast alert only — the broker's balance and order reads
+//! are the truth (FIX-1025 A3/A5).
+//!
 //! Every rule here is read off KIS's official examples (`tr` module doc names
 //! the repository and commit):
 //!
@@ -118,6 +136,14 @@ pub const US_NOTICE_COLUMNS: [&str; 25] = [
     "TM_DIV_TP",
     "CNTG_UNPR12",
 ];
+
+/// The fields of one paper `H0STCNI9` record: the leading 23 of
+/// [`NOTICE_COLUMNS`] (module doc, "Record width").
+pub const PAPER_NOTICE_WIDTH: usize = 23;
+
+/// The fields of one paper `H0GSCNI9` record: the leading 21 of
+/// [`US_NOTICE_COLUMNS`] (module doc, "Record width").
+pub const US_PAPER_NOTICE_WIDTH: usize = 21;
 
 /// Index of a KR column by name; a misspelt name fails the build.
 const fn col(name: &str) -> usize {
@@ -505,13 +531,15 @@ pub struct ExecutionNotice {
 
 impl ExecutionNotice {
     fn from_fields(fields: &[&str]) -> ExecutionNotice {
-        let raw = |index: usize| fields[index].trim().to_string();
-        let secret = |index: usize| SecretString::new(fields[index].trim());
+        // A column past a short record's end is empty (module doc, "Record width").
+        let field = |index: usize| fields.get(index).copied().unwrap_or("");
+        let raw = |index: usize| field(index).trim().to_string();
+        let secret = |index: usize| SecretString::new(field(index).trim());
         ExecutionNotice {
             cust_id: secret(C_CUST_ID),
             acnt_no: secret(C_ACNT_NO),
             acnt_name: secret(C_ACNT_NAME),
-            kind: match fields[C_CNTG_YN].trim() {
+            kind: match field(C_CNTG_YN).trim() {
                 "2" => NoticeKind::Fill,
                 "1" => NoticeKind::Receipt,
                 other => NoticeKind::Other(other.to_string()),
@@ -523,14 +551,14 @@ impl ExecutionNotice {
             order_kind: raw(C_ODER_KIND),
             order_cond: raw(C_ODER_COND),
             symbol: raw(C_STCK_SHRN_ISCD),
-            filled_qty: parse_count(fields[C_CNTG_QTY]),
-            filled_price: KisDecimal::parse(fields[C_CNTG_UNPR]),
+            filled_qty: parse_count(field(C_CNTG_QTY)),
+            filled_price: KisDecimal::parse(field(C_CNTG_UNPR)),
             fill_time: raw(C_STCK_CNTG_HOUR),
             refused_code: raw(C_RFUS_YN),
             accept_code: raw(C_ACPT_YN),
             branch_no: raw(C_BRNC_NO),
-            order_qty: parse_count(fields[C_ODER_QTY]),
-            order_price: KisDecimal::parse(fields[C_ODER_PRC]),
+            order_qty: parse_count(field(C_ODER_QTY)),
+            order_price: KisDecimal::parse(field(C_ODER_PRC)),
             exchange_code: raw(C_ORD_EXG_GB),
             cntg_isnm40: raw(C_CNTG_ISNM40),
             filled_price_alt: None,
@@ -541,13 +569,15 @@ impl ExecutionNotice {
     /// keep their meaning; `order_price` and `exchange_code` have no column
     /// and stay empty.
     fn from_us_fields(fields: &[&str]) -> ExecutionNotice {
-        let raw = |index: usize| fields[index].trim().to_string();
-        let secret = |index: usize| SecretString::new(fields[index].trim());
+        // A column past a short record's end is empty (module doc, "Record width").
+        let field = |index: usize| fields.get(index).copied().unwrap_or("");
+        let raw = |index: usize| field(index).trim().to_string();
+        let secret = |index: usize| SecretString::new(field(index).trim());
         ExecutionNotice {
             cust_id: secret(U_CUST_ID),
             acnt_no: secret(U_ACNT_NO),
             acnt_name: secret(U_ACNT_NAME),
-            kind: match fields[U_CNTG_YN].trim() {
+            kind: match field(U_CNTG_YN).trim() {
                 "2" => NoticeKind::Fill,
                 "1" => NoticeKind::Receipt,
                 other => NoticeKind::Other(other.to_string()),
@@ -559,17 +589,17 @@ impl ExecutionNotice {
             order_kind: raw(U_ODER_KIND2),
             order_cond: raw(U_ODER_COND),
             symbol: raw(U_STCK_SHRN_ISCD),
-            filled_qty: parse_count(fields[U_CNTG_QTY]),
-            filled_price: KisDecimal::parse(fields[U_CNTG_UNPR]),
+            filled_qty: parse_count(field(U_CNTG_QTY)),
+            filled_price: KisDecimal::parse(field(U_CNTG_UNPR)),
             fill_time: raw(U_STCK_CNTG_HOUR),
             refused_code: raw(U_RFUS_YN),
             accept_code: raw(U_ACPT_YN),
             branch_no: raw(U_BRNC_NO),
-            order_qty: parse_count(fields[U_ODER_QTY]),
+            order_qty: parse_count(field(U_ODER_QTY)),
             order_price: None,
             exchange_code: String::new(),
             cntg_isnm40: raw(U_CNTG_ISNM),
-            filled_price_alt: KisDecimal::parse(fields[U_CNTG_UNPR12]),
+            filled_price_alt: KisDecimal::parse(field(U_CNTG_UNPR12)),
         }
     }
 
@@ -604,14 +634,20 @@ impl ExecutionNotice {
     }
 }
 
-/// Parses one data line of `market`'s notice TR (`H0STCNI9` KR, 26 columns;
-/// `H0GSCNI9` US, 25).
+/// How one record's fields become a notice ([`ExecutionNotice::from_fields`] KR,
+/// [`ExecutionNotice::from_us_fields`] US).
+type RecordReader = fn(&[&str]) -> ExecutionNotice;
+
+/// Parses one data line of `market`'s notice TR (`H0STCNI9` KR, 26 columns
+/// or paper's 23; `H0GSCNI9` US, 25 or paper's 21 — module doc, "Record
+/// width").
 ///
 /// # Errors
 ///
 /// [`KisError::Notice`] for a frame of another TR, a malformed header, an
 /// encrypted frame without a cipher, a decryption failure, or a field count
-/// that is not `count ×` the TR's width — naming counts, never content.
+/// that is not `count ×` one of the TR's widths — naming counts, never
+/// content.
 pub fn parse_data_frame(
     raw: &str,
     cipher: Option<&NoticeCipher>,
@@ -640,16 +676,27 @@ pub fn parse_data_frame(
         _ => return Err(fail("unknown encryption flag".to_string())),
     };
     let fields: Vec<&str> = plain.split('^').collect();
-    let (width, record): (usize, fn(&[&str]) -> ExecutionNotice) = match market {
-        PaperMarket::Kr => (NOTICE_COLUMNS.len(), ExecutionNotice::from_fields),
-        PaperMarket::Us => (US_NOTICE_COLUMNS.len(), ExecutionNotice::from_us_fields),
+    let (widths, record): ([usize; 2], RecordReader) = match market {
+        PaperMarket::Kr => (
+            [NOTICE_COLUMNS.len(), PAPER_NOTICE_WIDTH],
+            ExecutionNotice::from_fields,
+        ),
+        PaperMarket::Us => (
+            [US_NOTICE_COLUMNS.len(), US_PAPER_NOTICE_WIDTH],
+            ExecutionNotice::from_us_fields,
+        ),
     };
-    if count == 0 || fields.len() != count * width {
+    let Some(width) = widths
+        .into_iter()
+        .find(|width| count != 0 && fields.len() == count * width)
+    else {
         return Err(fail(format!(
-            "{} fields for {count} record(s) of {width}",
-            fields.len()
+            "{} fields for {count} record(s) of {} or {}",
+            fields.len(),
+            widths[0],
+            widths[1]
         )));
-    }
+    };
     Ok(fields.chunks_exact(width).map(record).collect())
 }
 
@@ -853,6 +900,140 @@ pub(crate) mod tests {
         // Neither: refused.
         assert!(plain("", "").us_fill_price(4).is_err());
         assert!(plain("0", "-1").us_fill_price(4).is_err());
+    }
+
+    /// Paper-width records (FIX-1025 A3): the leading 23 KR / 21 US columns,
+    /// read by name as KIS's client reads them, the columns past the end
+    /// empty. Made-up values in the account fields (`testhts01`, `5012345601`,
+    /// `홍길동`), as every fixture here.
+    const R_KR_PAPER_FILL: &str = "testhts01^5012345601^0000032811^0000000000^02^0^00^0^005930^1^72600^151950^0^2^2^00950^1^홍길동^0^1^Y^^10";
+    const R_KR_PAPER_RECEIPT: &str = "testhts01^5012345601^0000032812^0000000000^02^0^00^0^005930^0^0^151951^0^1^Y^00950^3^홍길동^0^1^Y^^10";
+    const R_KR_PAPER_REFUSAL: &str = "testhts01^5012345601^0000032813^0000000000^01^0^00^0^005930^0^0^151952^1^1^N^00950^5^홍길동^0^1^Y^^10";
+    const R_US_PAPER_FILL: &str = "testhts01^7012345601^0030135009^0000000000^02^0^00^AAPL^1^145.2500^093105^0^2^2^01234^2^홍길동^APPLE INC^0^^";
+    const R_US_PAPER_RECEIPT: &str = "testhts01^7012345601^0030135010^0000000000^02^0^00^AAPL^0^0^093106^0^1^Y^01234^4^홍길동^APPLE INC^0^^";
+    const R_US_PAPER_REFUSAL: &str = "testhts01^7012345601^0030135011^0000000000^01^0^00^AAPL^0^0^093107^1^1^N^01234^6^홍길동^APPLE INC^0^^";
+
+    fn one(frame: &str, market: PaperMarket) -> ExecutionNotice {
+        let mut notices = parse_data_frame(frame, None, market).expect("parses");
+        assert_eq!(notices.len(), 1);
+        notices.remove(0)
+    }
+
+    #[test]
+    fn paper_width_kr_records_parse_fill_receipt_and_refusal() {
+        assert_eq!(R_KR_PAPER_FILL.split('^').count(), PAPER_NOTICE_WIDTH);
+        let fill = one(
+            &format!("0|H0STCNI9|001|{R_KR_PAPER_FILL}"),
+            PaperMarket::Kr,
+        );
+        assert_eq!(fill.kind, NoticeKind::Fill);
+        assert_eq!(fill.order_no, "0000032811");
+        assert_eq!(fill.side_code, "02");
+        assert_eq!(fill.symbol, "005930");
+        assert_eq!(fill.filled_qty, Some(1));
+        assert_eq!(fill.filled_price.and_then(KisDecimal::whole), Some(72600));
+        assert_eq!(fill.fill_time, "151950");
+        assert_eq!(fill.branch_no, "00950");
+        assert_eq!(fill.order_qty, Some(1));
+        assert_eq!(
+            fill.order_price, None,
+            "ODER_PRC is past a paper record's end"
+        );
+        assert_eq!(fill.cntg_isnm40, "");
+        let rendered = format!("{fill:?} {}", serde_json::to_string(&fill).expect("json"));
+        for secret in ["5012345601", "testhts01", "홍길동"] {
+            assert!(!rendered.contains(secret), "{secret} leaked: {rendered}");
+        }
+
+        let receipt = one(
+            &format!("0|H0STCNI9|001|{R_KR_PAPER_RECEIPT}"),
+            PaperMarket::Kr,
+        );
+        assert_eq!(receipt.kind, NoticeKind::Receipt);
+        assert_eq!(receipt.order_no, "0000032812");
+        assert_eq!(receipt.refused_code, "0");
+        assert_eq!(receipt.accept_code, "Y");
+        assert_eq!(receipt.order_qty, Some(3));
+
+        let refusal = one(
+            &format!("0|H0STCNI9|001|{R_KR_PAPER_REFUSAL}"),
+            PaperMarket::Kr,
+        );
+        assert_eq!(refusal.kind, NoticeKind::Receipt);
+        assert_eq!(refusal.side_code, "01");
+        assert_eq!(refusal.refused_code, "1");
+        assert_eq!(refusal.order_qty, Some(5));
+
+        // Two paper records in one frame; a width that is neither is refused.
+        let two = format!("0|H0STCNI9|002|{R_KR_PAPER_FILL}^{R_KR_PAPER_RECEIPT}");
+        assert_eq!(
+            parse_data_frame(&two, None, PaperMarket::Kr)
+                .expect("two")
+                .len(),
+            2
+        );
+        let odd = format!("0|H0STCNI9|001|{R_KR_PAPER_FILL}^x");
+        let error = parse_data_frame(&odd, None, PaperMarket::Kr).expect_err("24 fields");
+        assert!(
+            error
+                .to_string()
+                .contains("24 fields for 1 record(s) of 26 or 23")
+        );
+        assert!(!error.to_string().contains("5012345601"));
+    }
+
+    #[test]
+    fn paper_width_us_records_parse_fill_receipt_and_refusal() {
+        assert_eq!(R_US_PAPER_FILL.split('^').count(), US_PAPER_NOTICE_WIDTH);
+        let fill = one(
+            &format!("0|H0GSCNI9|001|{R_US_PAPER_FILL}"),
+            PaperMarket::Us,
+        );
+        assert_eq!(fill.kind, NoticeKind::Fill);
+        assert_eq!(fill.order_no, "0030135009");
+        assert_eq!(fill.side_code, "02");
+        assert_eq!(fill.symbol, "AAPL");
+        assert_eq!(fill.filled_qty, Some(1));
+        assert_eq!(fill.fill_time, "093105");
+        assert_eq!(fill.order_qty, Some(2));
+        assert_eq!(fill.cntg_isnm40, "APPLE INC");
+        assert_eq!(
+            fill.filled_price_alt, None,
+            "CNTG_UNPR12 is past a paper record's end"
+        );
+        assert_eq!(
+            fill.us_fill_price(4),
+            Ok(1_452_500),
+            "CNTG_UNPR alone is the price"
+        );
+
+        let receipt = one(
+            &format!("0|H0GSCNI9|001|{R_US_PAPER_RECEIPT}"),
+            PaperMarket::Us,
+        );
+        assert_eq!(receipt.kind, NoticeKind::Receipt);
+        assert_eq!(receipt.order_no, "0030135010");
+        assert_eq!(receipt.accept_code, "Y");
+        assert_eq!(receipt.order_qty, Some(4));
+
+        let refusal = one(
+            &format!("0|H0GSCNI9|001|{R_US_PAPER_REFUSAL}"),
+            PaperMarket::Us,
+        );
+        assert_eq!(refusal.kind, NoticeKind::Receipt);
+        assert_eq!(refusal.side_code, "01");
+        assert_eq!(refusal.refused_code, "1");
+        assert_eq!(refusal.order_qty, Some(6));
+
+        // A KR paper record is not a US one.
+        assert!(
+            parse_data_frame(
+                &format!("0|H0GSCNI9|001|{R_KR_PAPER_FILL}"),
+                None,
+                PaperMarket::Us
+            )
+            .is_err()
+        );
     }
 
     #[test]

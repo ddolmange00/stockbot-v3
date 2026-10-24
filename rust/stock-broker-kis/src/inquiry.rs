@@ -764,6 +764,59 @@ pub struct UsCashRow {
     pub frcr_sll_amt_smtl: Option<KisDecimal>,
 }
 
+/// The account totals of the present balance (`output3`). Names and labels
+/// from KIS's official `overseas_stock/inquire_present_balance/
+/// chk_inquire_present_balance.py:64-85` (`main`, 2026-10-25). The currency of
+/// these figures under `WCRC_FRCR_DVSN_CD` `02` is not stated there (`[U]`:
+/// the block also carries 예수금액 and CMA figures, which read as the won
+/// side), so nothing here is taken for a dollar total: the figures travel as
+/// the broker wrote them (`BrokerBalanceFacts::account_totals`) until a paper
+/// answer shows which currency they are in.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct UsAccountTotals {
+    /// `pchs_amt_smtl_amt` 매입금액합계금액.
+    pub pchs_amt_smtl_amt: Option<KisDecimal>,
+    /// `evlu_amt_smtl_amt` 평가금액합계금액.
+    pub evlu_amt_smtl_amt: Option<KisDecimal>,
+    /// `tot_evlu_pfls_amt` 총평가손익금액.
+    pub tot_evlu_pfls_amt: Option<KisDecimal>,
+    /// `tot_asst_amt` 총자산금액.
+    pub tot_asst_amt: Option<KisDecimal>,
+    /// `frcr_evlu_tota` 외화평가총액.
+    pub frcr_evlu_tota: Option<KisDecimal>,
+    /// `tot_dncl_amt` 총예수금액.
+    pub tot_dncl_amt: Option<KisDecimal>,
+    /// `wdrw_psbl_tot_amt` 인출가능총금액.
+    pub wdrw_psbl_tot_amt: Option<KisDecimal>,
+    /// `frcr_use_psbl_amt` 외화사용가능금액.
+    pub frcr_use_psbl_amt: Option<KisDecimal>,
+    /// `ustl_buy_amt_smtl` 미결제매수금액합계.
+    pub ustl_buy_amt_smtl: Option<KisDecimal>,
+    /// `ustl_sll_amt_smtl` 미결제매도금액합계.
+    pub ustl_sll_amt_smtl: Option<KisDecimal>,
+}
+
+impl UsAccountTotals {
+    /// Every figure stated, by its KIS name, as the broker wrote it.
+    pub fn stated(&self) -> Vec<(&'static str, String)> {
+        [
+            ("pchs_amt_smtl_amt", self.pchs_amt_smtl_amt),
+            ("evlu_amt_smtl_amt", self.evlu_amt_smtl_amt),
+            ("tot_evlu_pfls_amt", self.tot_evlu_pfls_amt),
+            ("tot_asst_amt", self.tot_asst_amt),
+            ("frcr_evlu_tota", self.frcr_evlu_tota),
+            ("tot_dncl_amt", self.tot_dncl_amt),
+            ("wdrw_psbl_tot_amt", self.wdrw_psbl_tot_amt),
+            ("frcr_use_psbl_amt", self.frcr_use_psbl_amt),
+            ("ustl_buy_amt_smtl", self.ustl_buy_amt_smtl),
+            ("ustl_sll_amt_smtl", self.ustl_sll_amt_smtl),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| value.map(|value| (name, value.to_string())))
+        .collect()
+    }
+}
+
 /// The present balance, every page.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct UsPresentBalance {
@@ -773,6 +826,8 @@ pub struct UsPresentBalance {
     pub holdings: Vec<UsPresentHolding>,
     /// `output2` of every page.
     pub cash: Vec<UsCashRow>,
+    /// `output3` of the last page that stated one ([`UsAccountTotals`]).
+    pub totals: Option<UsAccountTotals>,
     /// `msg_cd` of the last page.
     pub msg_cd: String,
 }
@@ -798,7 +853,22 @@ pub fn parse_us_present_balance(body: &Value, out: &mut UsPresentBalance) -> Res
     require_ok(tr_id, body)?;
     let holdings = rows_of(tr_id, body, "output1")?;
     let cash = rows_of(tr_id, body, "output2")?;
+    let totals = rows_of(tr_id, body, "output3")?;
     out.pages += 1;
+    if let Some(row) = totals.first() {
+        out.totals = Some(UsAccountTotals {
+            pchs_amt_smtl_amt: decimal(row, "pchs_amt_smtl_amt"),
+            evlu_amt_smtl_amt: decimal(row, "evlu_amt_smtl_amt"),
+            tot_evlu_pfls_amt: decimal(row, "tot_evlu_pfls_amt"),
+            tot_asst_amt: decimal(row, "tot_asst_amt"),
+            frcr_evlu_tota: decimal(row, "frcr_evlu_tota"),
+            tot_dncl_amt: decimal(row, "tot_dncl_amt"),
+            wdrw_psbl_tot_amt: decimal(row, "wdrw_psbl_tot_amt"),
+            frcr_use_psbl_amt: decimal(row, "frcr_use_psbl_amt"),
+            ustl_buy_amt_smtl: decimal(row, "ustl_buy_amt_smtl"),
+            ustl_sll_amt_smtl: decimal(row, "ustl_sll_amt_smtl"),
+        });
+    }
     out.holdings
         .extend(holdings.into_iter().map(|row| UsPresentHolding {
             pdno: str_field(row, "pdno"),
@@ -1258,12 +1328,23 @@ mod tests {
                 "output2": [{"crcy_cd": "KRW", "frcr_dncl_amt_2": "0"},
                             {"crcy_cd": "USD", "frcr_dncl_amt_2": "98765.43",
                              "frcr_drwg_psbl_amt_1": "98000.00"}],
-                "output3": {"tot_asst_amt": "1"}
+                "output3": {"tot_asst_amt": "1", "evlu_amt_smtl_amt": "2500.10",
+                            "frcr_evlu_tota": ""}
             }),
             &mut present,
         )
         .expect("present");
         assert_eq!(present.pages, 1);
+        let totals = present.totals.as_ref().expect("output3");
+        assert_eq!(totals.tot_asst_amt.and_then(|v| v.units_at(0)), Some(1));
+        assert_eq!(totals.frcr_evlu_tota, None, "a blank figure is not stated");
+        assert_eq!(
+            totals.stated(),
+            vec![
+                ("evlu_amt_smtl_amt", "2500.10".to_string()),
+                ("tot_asst_amt", "1".to_string())
+            ]
+        );
         assert_eq!(present.holdings[0].cblc_qty, Some(3));
         assert_eq!(
             present.usd_deposit().and_then(|d| d.units_at(2)),

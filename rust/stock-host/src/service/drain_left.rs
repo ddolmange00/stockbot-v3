@@ -37,8 +37,10 @@
 //! cancel did not end within the window is left as a [`CANCEL_TIMEOUT_60S`]
 //! [`PROTECTION_GAP`] (its lot's backup stays reduced by it).
 //!
-//! Not this: the first-boot stop hang (`RECONCILE_PENDING_BROKER` with no
-//! broker statement, SB-40) has another cause and is not changed here.
+//! The broker's readiness statements and its reconcile findings never hold
+//! the drain (FIX-1025 A1/A2, 2026-10-25): that ended the first-boot stop
+//! hang (`RECONCILE_PENDING_BROKER` with no broker statement, SB-40) and the
+//! 10-25 one (four unresolved findings with no order).
 
 use std::path::Path;
 
@@ -114,10 +116,29 @@ pub struct DrainLeft {
     /// drain's grace (safety audit #7 F1): the drain stopped waiting on them.
     #[serde(default)]
     pub backup_restore_pending: Vec<BackupRestoreWait>,
+    /// Each broker account's last balance and open-orders reads at the end of
+    /// the drain (FIX-1025 A2): what rests at the broker is the broker's, and
+    /// this says how recently execd read it. The broker's readiness never
+    /// holds a drain.
+    #[serde(default)]
+    pub broker_reads: Vec<BrokerReadAge>,
     /// Set by the next boot that read it (`DRAIN_LEFT_ADOPTED:n/m`), so the
     /// line is stated once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adoption: Option<Adoption>,
+}
+
+/// One account's broker reads as the drain ended ([`DrainLeft::broker_reads`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrokerReadAge {
+    pub account_id: String,
+    /// How long before the drain's end the balance last answered; `None` = never.
+    pub balance_age_ms: Option<i64>,
+    /// How long before the drain's end the open orders (today's order rows)
+    /// last answered; `None` = never.
+    pub orders_age_ms: Option<i64>,
+    /// The latest attempt of both reads answered.
+    pub ok: bool,
 }
 
 /// What the next boot found of the listed orders.

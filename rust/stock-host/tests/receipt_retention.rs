@@ -1,22 +1,25 @@
 //! Bounded retention of broker-truth restatement receipts (`runtime.sqlite`
 //! generation 13, `execution.sqlite` generation 7).
 //!
-//! Every `Wire::ExecutionTruth` frame leaves one `idempotency_keys` row in
-//! execd's file and one in the runtime's, and nothing removed them: 2.76 M
+//! Every restatement frame of broker truth leaves one `idempotency_keys` row
+//! in execd's file and one in the runtime's, and nothing removed them: 2.76 M
 //! rows a file on the 2026-10-01 copy. Past the acknowledged-outbox retention
 //! (seven days) both peers now delete them in short chunks — that class and no
-//! other. These goldens run the real frames both ways: the expired receipts go
-//! in both files, every other receipt class stays, the truth itself is
-//! untouched, and a duplicate of a frame still in flight is still recognised —
-//! before and after both peers restart.
+//! other. These goldens run the real frames both ways — `Wire::BrokerCash`,
+//! the class's one frame execd still sends since FIX-1025 A11 stopped the
+//! per-pair `ExecutionTruth` frames: the expired receipts go in both files,
+//! every other receipt class stays, the runtime's newest answer is untouched,
+//! and a duplicate of a frame still in flight is still recognised — before
+//! and after both peers restart.
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::Connection;
-use stock_domain::instrument::InstrumentId;
-use stock_domain::numeric::Qty;
+use stock_domain::market::MarketId;
+use stock_domain::numeric::Money;
+use stock_domain::quality::Quality;
 use stock_domain::sqlite::LeasePolicy;
-use stock_host::execution::{ObservationScope, ReconcileObservation};
+use stock_host::execution::BrokerCashObservation;
 use stock_host::safety::Compatibility;
 use stock_host::service::{HostService, Request, Time};
 use stock_ipc::{Channel, Frame, FrameHeader, HEADER_BYTES, PROTOCOL_VERSION};
@@ -123,36 +126,38 @@ impl Pair {
         }
         panic!("execution frames never settled");
     }
-    fn restate(&mut self, id: &str) {
+    /// One broker cash answer, `cash` won orderable, observed now — each its
+    /// own frame (named by its account and instant).
+    fn restate(&mut self, cash: i64) {
         let now = self.now();
-        self.execd
-            .reconcile_execution(observation(id, now), now)
-            .unwrap();
+        assert!(
+            self.execd
+                .publish_broker_cash(observation(cash, now), now)
+                .unwrap()
+        );
         self.pump();
     }
 }
 
-/// A matched flat answer. Consecutive ones alternate their listing scope (odd
-/// and even names): each is a new answer, never a repeat of the last, so each
-/// is its own full `ExecutionTruth` frame.
-fn observation(id: &str, now: Time) -> ReconcileObservation {
-    let odd = id
-        .bytes()
-        .last()
-        .is_some_and(|digit| (digit - b'0') % 2 == 1);
-    ReconcileObservation {
-        observation_id: id.into(),
-        account_id: "KR-ACCT-1".into(),
-        instrument_id: InstrumentId::new("KR:005930").unwrap(),
+const ACCOUNT: &str = "KR-PAPER-1";
+
+/// A healthy cash answer of [`ACCOUNT`].
+fn observation(cash: i64, now: Time) -> BrokerCashObservation {
+    let cash = Money::new(cash, 0).unwrap();
+    BrokerCashObservation {
+        account_id: ACCOUNT.to_owned(),
+        market: MarketId::Kr,
+        venue: "KIS_PAPER".to_owned(),
+        orderable_cash: Some(cash),
+        deposit: Some(cash),
+        as_of_ns: Some(now.unix_ns),
         observed_at_ns: now.unix_ns,
-        valid_until_ns: now.unix_ns + 15_000_000_000,
-        position_qty: Some(Qty::new(0, 0).unwrap()),
-        orders: Vec::new(),
-        scope: if odd {
-            ObservationScope::AllOrders
-        } else {
-            ObservationScope::OpenOrders
-        },
+        valid_until_ns: now.unix_ns + 60_000_000_000,
+        source_tr: "VTTC8908R".to_owned(),
+        quality: Quality::Healthy,
+        reason: None,
+        balance: None,
+        reads: None,
     }
 }
 
@@ -165,17 +170,16 @@ fn receipts(db: &Connection) -> (i64, i64) {
     )
 }
 
-fn truth(db: &Connection) -> (String, String, String) {
-    db.query_row(
-        "SELECT observation_id, state, evidence_json FROM execution_truth \
-         WHERE account_id='KR-ACCT-1' AND instrument_id='KR:005930'",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+/// The runtime's newest cash answer of [`ACCOUNT`]: `(orderable raw, observed at)`.
+fn cash(runtime: &HostService) -> (i64, i64) {
+    let observation = runtime.broker_cash(ACCOUNT).expect("an answer");
+    (
+        observation.orderable_cash.expect("orderable").raw(),
+        observation.observed_at_ns,
     )
-    .unwrap()
 }
 
-/// The last truth frame execd committed, exactly as it went out.
+/// The last frame execd committed, exactly as it went out.
 fn last_truth_frame(db: &Connection) -> Frame {
     let bytes: Vec<u8> = db
         .query_row(
@@ -209,8 +213,8 @@ fn expired_restatement_receipts_go_in_both_files_and_replay_stays_idempotent() {
         )
         .unwrap();
     pair.pump();
-    pair.restate("obs-1");
-    pair.restate("obs-2");
+    pair.restate(1);
+    pair.restate(2);
     let (runtime_db, execd_db) = (dir.db(K::Runtime), dir.db(K::Execd));
     let other = (receipts(&runtime_db).1, receipts(&execd_db).1);
     assert!(other.0 >= 1 && other.1 >= 1, "{other:?}");
@@ -220,34 +224,30 @@ fn expired_restatement_receipts_go_in_both_files_and_replay_stays_idempotent() {
     // Eight days on, one more restatement: its receive (runtime) and its
     // acknowledgement (execd) each prune what is past seven days.
     pair.wall_days = 8;
-    pair.restate("obs-3");
+    pair.restate(3);
     assert_eq!(
         receipts(&runtime_db),
         (1, other.0),
-        "runtime: only obs-3's stays"
+        "runtime: only the third's stays"
     );
     assert_eq!(
         receipts(&execd_db),
         (1, other.1),
-        "execd: only obs-3's stays"
+        "execd: only the third's stays"
     );
-    let (id, state, evidence) = truth(&runtime_db);
-    assert_eq!((id.as_str(), state.as_str()), ("obs-3", "MATCHED"));
-    assert_eq!(truth(&execd_db).0, "obs-3");
+    let third = cash(&pair.runtime);
+    assert_eq!(third.0, 3);
 
     // A duplicate of the frame still in flight is a duplicate, not a new
-    // truth and not corruption: the receipt it is checked against is there.
+    // answer and not corruption: the receipt it is checked against is there.
     let duplicate = last_truth_frame(&execd_db);
     let now = pair.now();
     assert!(pair.runtime.receive_frame(duplicate.clone(), now).is_ok());
-    assert_eq!(
-        truth(&runtime_db),
-        (id.clone(), state.clone(), evidence.clone())
-    );
+    assert_eq!(cash(&pair.runtime), third);
     assert_eq!(receipts(&runtime_db), (1, other.0));
 
-    // Both peers restart: nothing is replayed that was acknowledged, the
-    // truth recovers from the file, and the same duplicate is still one.
+    // Both peers restart: nothing is replayed that was acknowledged, and the
+    // same duplicate is still one.
     drop(pair);
     let mut pair = Pair {
         runtime: dir.open(K::Runtime, at(100, 8)),
@@ -261,12 +261,10 @@ fn expired_restatement_receipts_go_in_both_files_and_replay_stays_idempotent() {
     assert!(pair.runtime.replay(now).unwrap().is_empty());
     let now = pair.now();
     assert!(pair.runtime.receive_frame(duplicate, now).is_ok());
-    assert_eq!(truth(&runtime_db).0, "obs-3");
     assert_eq!(receipts(&runtime_db), (1, other.0));
     // And the next restatement flows as before.
-    pair.restate("obs-4");
-    let (id, state, _) = truth(&runtime_db);
-    assert_eq!((id.as_str(), state.as_str()), ("obs-4", "MATCHED"));
+    pair.restate(4);
+    assert_eq!(cash(&pair.runtime).0, 4);
     assert_eq!(receipts(&runtime_db), (2, other.0));
     assert_eq!(receipts(&execd_db), (2, other.1));
     assert!(!pair.runtime.snapshot().fenced && !pair.execd.snapshot().fenced);
@@ -284,7 +282,7 @@ fn a_backlog_drains_in_chunks_and_keeps_what_is_inside_retention() {
         wall_days: 0,
     };
     pair.connect();
-    pair.restate("obs-0");
+    pair.restate(10);
     // A backlog the size of five chunks in the runtime's file, written as the
     // old build left it: past retention, plus one day-old receipt inside it.
     let runtime_db = dir.db(K::Runtime);
@@ -316,10 +314,11 @@ fn a_backlog_drains_in_chunks_and_keeps_what_is_inside_retention() {
     pair.wall_days = 8;
     let mut left = Vec::new();
     for n in 1..=6 {
-        pair.restate(&format!("obs-{n}"));
+        pair.restate(10 + n);
         left.push(truths(&runtime_db));
     }
-    // obs-0 and the 10,000 old ones go 2,000 a receive; each restatement adds one.
+    // The first answer and the 10,000 old ones go 2,000 a receive; each
+    // restatement adds one.
     assert_eq!(left, vec![8_003, 6_004, 4_005, 2_006, 7, 7]);
     let kept: i64 = runtime_db
         .query_row(

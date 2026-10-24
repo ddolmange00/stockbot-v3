@@ -607,16 +607,17 @@ fn a_snapshot_for_another_market_is_denied() {
     assert_eq!(case.deny().reason, DenyReason::AccountSnapshotMismatch);
 }
 
+/// FIX-1025 D2: broker reads that are not fresh stop new risk only.
 #[test]
-fn account_truth_that_is_not_healthy_is_denied() {
+fn account_truth_that_is_not_healthy_denies_new_risk() {
     let deny = case_account_truth_degraded().deny();
-    assert_eq!(deny.reason, DenyReason::AccountTruthNotHealthy);
+    assert_eq!(deny.reason, DenyReason::BrokerReadStale);
+    assert_eq!(deny.reason.code(), "BROKER_READ_STALE");
+    assert_eq!(deny.reason.check(), Some(CheckId::AccountTruth));
 }
 
 #[test]
-fn account_truth_not_healthy_permits_only_the_protective_fallback() {
-    // `STRATEGY.md` §14 `UNKNOWN_RECONCILED`: "신규 진입 차단 · 보호 청산 허용",
-    // read with IMP-40 §17 "protective policy는 fallback path".
+fn account_truth_not_healthy_passes_the_protective_exit_with_its_warning() {
     let case = Case {
         intent: IntentSpec::sell(Purpose::ProtectiveExit),
         ..case_account_truth_degraded()
@@ -628,20 +629,15 @@ fn account_truth_not_healthy_permits_only_the_protective_fallback() {
 }
 
 #[test]
-fn account_truth_not_healthy_still_denies_a_discretionary_exit() {
-    // A discretionary EXIT and a planned REDUCE reduce risk but are not the
-    // protection fallback, so unreadable account truth still refuses them.
+fn account_truth_not_healthy_passes_every_sell() {
+    // A discretionary EXIT and a planned REDUCE reduce risk: stale broker reads
+    // stop new entries, never a sell (FIX-1025 D2).
     for purpose in [Purpose::Exit, Purpose::Reduce] {
         let case = Case {
             intent: IntentSpec::sell(purpose),
             ..case_account_truth_degraded()
         };
-        assert_eq!(
-            case.deny().reason,
-            DenyReason::AccountTruthNotHealthy,
-            "{}",
-            purpose.code()
-        );
+        assert!(case.permit().warnings.is_empty(), "{}", purpose.code());
     }
 }
 
@@ -2025,7 +2021,7 @@ fn a_resting_buy_limit_keeps_every_safety_check() {
     };
     for (case, reason) in [
         (case_kill_engaged(), DenyReason::KillEngaged),
-        (case_account_truth_degraded(), DenyReason::AccountTruthNotHealthy),
+        (case_account_truth_degraded(), DenyReason::BrokerReadStale),
         (
             case_truth(
                 Some(reconciling(ReconcileState::DivergedUnknown)),
