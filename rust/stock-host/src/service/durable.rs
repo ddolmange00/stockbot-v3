@@ -55,8 +55,12 @@ impl Link {
     }
 }
 const SCOPE: &str = "stock-host.reconcile.v1";
-/// How long an acknowledged outbox frame is kept (owner decision 2026-09-29: seven days).
-const OUTBOX_ACKED_RETENTION_NS: i64 = 7 * 86_400 * 1_000_000_000;
+/// How long an acknowledged outbox frame is kept: one trading day, the last
+/// 24 hours (FIX-1025 B9, 정민님 2026-10-25; seven days since 2026-09-29). An
+/// acknowledged frame is never replayed — every (re)connect replays only above
+/// the peer's durable watermark — so a day is the evidence window, not a
+/// safety bound.
+const OUTBOX_ACKED_RETENTION_NS: i64 = 86_400 * 1_000_000_000;
 /// How often, once caught up, acknowledged frames past retention are pruned.
 const OUTBOX_PRUNE_INTERVAL_NS: i64 = 3_600 * 1_000_000_000;
 /// Frames deleted per prune transaction.
@@ -70,8 +74,8 @@ const OUTBOX_PRUNE_CHUNK: u32 = 2_000;
 /// checked against (`receive`). Such a replay is only a frame the sender sent
 /// before it learnt of the acknowledgement: every (re)connect hands the sender
 /// the receiver's durable watermark and it replays only above it
-/// (`connect` → `ipc::acknowledge_peer`, `ipc::load_unacked`). A receipt seven
-/// days old names no frame a sender can still have in flight. The truth
+/// (`connect` → `ipc::acknowledge_peer`, `ipc::load_unacked`). A receipt a day
+/// old names no frame a sender can still have in flight. The truth
 /// itself stays where it always was — `execution_truth` (current) and
 /// `execution_reconcile` (each episode); the receipt holds a hash and a class.
 const RECEIPT_RETENTION_NS: i64 = OUTBOX_ACKED_RETENTION_NS;
@@ -693,9 +697,11 @@ impl DurableExecution {
         })?)
     }
 
-    /// Restatement receipts past [`RECEIPT_RETENTION_NS`] are deleted, the
-    /// receipt class `EXECUTION_TRUTH` of this file's scope and no other, at
-    /// most one [`RECEIPT_PRUNE_CHUNK`] per call and at most once per
+    /// Receipts past [`RECEIPT_RETENTION_NS`] are deleted — the restatements
+    /// (`EXECUTION_TRUTH`) and, FIX-1025 B9, the order chain's own (intent,
+    /// execution event and cancel receipts) of an order already terminal
+    /// ([`prune_chain_receipts`]) — at most one [`RECEIPT_PRUNE_CHUNK`] per
+    /// call and at most once per
     /// [`OUTBOX_PRUNE_INTERVAL_NS`] once caught up — the outbox's cadence, so a
     /// backlog (2.76 M rows a file on 2026-10-01) drains a chunk per
     /// acknowledgement or receipt and no write transaction grows long enough to
@@ -709,9 +715,11 @@ impl DurableExecution {
         if cutoff <= 0 {
             return Ok(());
         }
-        let deleted = self
-            .writer
-            .write_transaction(|tx| prune_truth_receipts(tx, cutoff, RECEIPT_PRUNE_CHUNK))?;
+        let deleted = self.writer.write_transaction(|tx| {
+            let truths = prune_truth_receipts(tx, cutoff, RECEIPT_PRUNE_CHUNK)?;
+            let left = RECEIPT_PRUNE_CHUNK.saturating_sub(u32::try_from(truths).unwrap_or(u32::MAX));
+            Ok(truths + prune_chain_receipts(tx, cutoff, left)?)
+        })?;
         if deleted < RECEIPT_PRUNE_CHUNK as usize {
             self.last_receipt_prune_ns = now.unix_ns;
         }
@@ -1359,6 +1367,77 @@ fn prune_truth_receipts(
         ),
         params![cutoff_ns, limit],
     )?)
+}
+
+/// Deletes at most `limit` of the order chain's receipts created before
+/// `cutoff_ns` (FIX-1025 B9): an intent's (`intent:<id>`), an execution
+/// event's (`event:<id>`) and a cancel attempt's (`cancel:<id>:<n>`) — each
+/// only once its order is terminal in this file (`FILLED`, `CANCELLED`,
+/// `REJECTED`), so a working order's cancel and its markers, and anything of
+/// an order this file does not hold as terminal, stay. Read through the
+/// receipt key's own index (a key range per class); an event receipt is tied
+/// to its order through `execution_events`. Returns how many were deleted.
+fn prune_chain_receipts(
+    tx: &Transaction<'_>,
+    cutoff_ns: i64,
+    limit: u32,
+) -> std::result::Result<usize, DomainError> {
+    const TERMINAL: &str = "json_extract(i.record_json,'$.state') IN ('FILLED','CANCELLED','REJECTED')";
+    let mut deleted = 0_usize;
+    for (class, order_of) in [
+        // The intent id is the rest of the key.
+        ("intent", "substr(k.idempotency_key, ?4)"),
+        // A cancel's key ends in `:<attempt>`.
+        (
+            "cancel",
+            "rtrim(rtrim(substr(k.idempotency_key, ?4), '0123456789'), ':')",
+        ),
+    ] {
+        let left = limit.saturating_sub(u32::try_from(deleted).unwrap_or(u32::MAX));
+        if left == 0 {
+            return Ok(deleted);
+        }
+        let (low, high, start) = chain_key_range(class);
+        deleted += tx.execute(
+            &format!(
+                "DELETE FROM idempotency_keys WHERE rowid IN (\
+                   SELECT k.rowid FROM idempotency_keys k \
+                   JOIN execution_intents i ON i.intent_id = {order_of} \
+                   WHERE k.idempotency_key >= ?1 AND k.idempotency_key < ?2 \
+                     AND k.created_at_ns < ?3 AND {TERMINAL} \
+                   LIMIT ?5)"
+            ),
+            params![low, high, cutoff_ns, start, left],
+        )?;
+    }
+    let left = limit.saturating_sub(u32::try_from(deleted).unwrap_or(u32::MAX));
+    if left == 0 {
+        return Ok(deleted);
+    }
+    let (low, high, start) = chain_key_range("event");
+    deleted += tx.execute(
+        &format!(
+            "DELETE FROM idempotency_keys WHERE rowid IN (\
+               SELECT k.rowid FROM idempotency_keys k \
+               JOIN execution_events e ON e.event_id = substr(k.idempotency_key, ?4) \
+               JOIN execution_intents i ON i.intent_id = e.intent_id \
+               WHERE k.idempotency_key >= ?1 AND k.idempotency_key < ?2 \
+                 AND k.created_at_ns < ?3 AND {TERMINAL} \
+               LIMIT ?5)"
+        ),
+        params![low, high, cutoff_ns, start, left],
+    )?;
+    Ok(deleted)
+}
+
+/// The receipt keys of one chain class, `<scope>:<class>:…`: the half-open
+/// key range and the 1-based position where the class's own id starts.
+fn chain_key_range(class: &str) -> (String, String, i64) {
+    let low = key(&format!("{class}:"));
+    // ';' is the byte after ':'.
+    let high = key(&format!("{class};"));
+    let start = i64::try_from(low.len()).unwrap_or(i64::MAX) + 1;
+    (low, high, start)
 }
 
 fn record(
