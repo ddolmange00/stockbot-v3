@@ -634,6 +634,10 @@ impl ExecutionNotice {
     }
 }
 
+/// How one record's fields become a notice ([`ExecutionNotice::from_fields`] KR,
+/// [`ExecutionNotice::from_us_fields`] US).
+type RecordReader = fn(&[&str]) -> ExecutionNotice;
+
 /// Parses one data line of `market`'s notice TR (`H0STCNI9` KR, 26 columns
 /// or paper's 23; `H0GSCNI9` US, 25 or paper's 21 — module doc, "Record
 /// width").
@@ -672,7 +676,7 @@ pub fn parse_data_frame(
         _ => return Err(fail("unknown encryption flag".to_string())),
     };
     let fields: Vec<&str> = plain.split('^').collect();
-    let (widths, record): ([usize; 2], fn(&[&str]) -> ExecutionNotice) = match market {
+    let (widths, record): ([usize; 2], RecordReader) = match market {
         PaperMarket::Kr => (
             [NOTICE_COLUMNS.len(), PAPER_NOTICE_WIDTH],
             ExecutionNotice::from_fields,
