@@ -3291,8 +3291,7 @@ impl HostService {
 
     /// Stops this process's background readers of its own file before the
     /// drain's checkpoint and waits for them (their connections closed): the
-    /// integrity monitor — and the WAL keeper (F6) once it is merged, which
-    /// stops here the same way.
+    /// integrity monitor, whose thread also runs the WAL keeper (F6).
     fn quiet_background_readers(&mut self) {
         if let Some(monitor) = self.integrity.as_mut() {
             monitor.stop_and_join();
