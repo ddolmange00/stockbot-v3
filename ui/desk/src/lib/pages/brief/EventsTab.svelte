@@ -30,7 +30,7 @@
   import { EVENT_TYPE_LABEL } from './EventLine.svelte';
   import Region from './Region.svelte';
   import TopicBody from './TopicBody.svelte';
-  import RowDefects from './RowDefects.svelte';
+  import ListCuts from '../../widgets/ListCuts.svelte';
   import { byMarket, generatedLine, sourcesLine, unknownMarketCount, unknownMarketNote } from './view';
 
   let { market }: { market: BriefMarket } = $props();
@@ -187,7 +187,7 @@
               {/if}
             </div>
           {/if}
-          <RowDefects defects={env.data.row_defects} cuts={env.data.list_cuts} />
+          <ListCuts cuts={env.data.list_cuts} labels={{ items: '사건', rows: '사건' }} />
         {/snippet}
       </TopicBody>
     </Region>

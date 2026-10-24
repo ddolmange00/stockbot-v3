@@ -8,7 +8,7 @@
   import { desk } from '../../data/client.svelte';
   import { ago, kstStamp, level, signed } from '../../format';
   import { now } from '../../now.svelte';
-  import { say, term } from '../../glossary';
+  import { say } from '../../glossary';
   import K200Chain from './K200Chain.svelte';
   import { tip } from '../tooltip.svelte';
   import Popover from '../Popover.svelte';
@@ -21,11 +21,6 @@
 
   const item = $derived(desk.indexStrip.env?.data.items.find((i) => i.key === itemKey) ?? null);
   const MARKET: Readonly<Record<string, string>> = { KR: '국장', US: '미장' };
-  /** 코드 → 사전 말, 원 코드는 툴팁(2026-09-28 폰 점검 — "팝업에 원시 코드 금지"). 사전에 없으면 원문. */
-  const codeTip = (domain: 'indexKind' | 'indexSession' | 'status', code: string | null) => {
-    const t = term(domain, code);
-    return t?.known ? `원 코드 ${t.code}` : null;
-  };
   /** 출처 = 제공처 이름(`… · kis` 의 끝 마디, 사전에 있으면 사전 말). 수집 경로 원문은 툴팁. */
   const sourceName = $derived.by(() => {
     const src = item?.source ?? null;
@@ -51,10 +46,10 @@
       {/if}
     </div>
     <p class="basis">
-      <span use:tip={codeTip('indexKind', item.kind)}>{say('indexKind', item.kind, item.kind)}</span>
+      <span>{say('indexKind', item.kind)}</span>
       {#if item.market} · {MARKET[item.market] ?? item.market}{/if}
-      {#if item.session} · <span use:tip={codeTip('indexSession', item.session)}>{say('indexSession', item.session, item.session)}</span>{/if}
-      · <span use:tip={codeTip('status', item.status)}>{say('status', item.status, item.status)}</span>
+      {#if item.session} · <span>{say('indexSession', item.session)}</span>{/if}
+      · <span>{say('status', item.status)}</span>
       · {#if item.trade_date}<span class="m">{item.trade_date}</span> 일봉 종가{:else if item.as_of}<span class="m">{kstStamp(item.as_of, now.ms)}</span> {ago(item.as_of, now.ms)}{:else}시각 값 없음{/if}
       {#if sourceName || item.source} · <span use:tip={item.source ? `수집 경로 ${item.source}` : null}>{sourceName ?? '출처'}</span>{/if}
     </p>

@@ -253,10 +253,10 @@ export function reportText(kind: ReportVocab, code: string): string {
   return reportSay(kind, code).text;
 }
 
-/** 툴팁 — 번역된 글자에는 원 코드, 번역이 없으면 "용어집에 아직 없는 코드"(glossary.ts `codeTip` 과 같은 문형). */
+/** 툴팁 — 생산자 설명(있으면), 번역이 없으면 "용어집에 아직 없는 값". 코드 글자는 내지 않는다(FIX-1025 E13). */
 export function reportTip(t: ReportTerm, detail: string | null = null): string {
-  const head = t.known ? `원 코드 ${t.code}` : `용어집에 아직 없는 코드 — 생산자 원문 ${t.code}`;
-  return detail && detail !== t.code ? `${detail} · ${head}` : head;
+  const head = t.known ? null : '용어집에 아직 없는 값';
+  return [detail && detail !== t.code ? detail : null, head].filter((x): x is string => x !== null).join(' · ');
 }
 
 const CODE_HEAD = /^([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+) — (.*)$/s;
@@ -403,6 +403,6 @@ export function digestLine(state: {
   const c = state.cause;
   if (c === null) return { text: head, tip: null, known: true };
   const t = reportSay('cause', c.code);
-  const tip = [c.detail, t.known ? `원 코드 ${c.code}` : reportTip(t)].filter((x): x is string => x !== null && x !== '').join(' · ');
+  const tip = [c.detail, t.known ? null : reportTip(t)].filter((x): x is string => x !== null && x !== '').join(' · ');
   return { text: `${head} — ${t.text}`, tip, known: t.known };
 }

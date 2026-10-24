@@ -17,7 +17,6 @@
   import Mark from '../../widgets/state/Mark.svelte';
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Term from '../../widgets/Term.svelte';
-  import RowDefects from '../brief/RowDefects.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
   import AccountCurve from './AccountCurve.svelte';
   import AcctSection from './AcctSection.svelte';
@@ -99,7 +98,7 @@
         id="acct-readout"
         title="토스증권 · 읽기 전용"
         rule={false}
-        meta={{ tone: STATUS_TONE[b.status] ?? 'muted', text: `동기화 · ${b.observed_at ? `${kstStamp(b.observed_at, now.ms)} (${ago(b.observed_at, now.ms)})` : '관측 없음'}`, tip: b.snapshot_id ? `스냅샷 ${b.snapshot_id} · 신선 기준 ${b.stale_after_sec}초` : null }}
+        meta={{ tone: STATUS_TONE[b.status] ?? 'muted', text: `동기화 · ${b.observed_at ? `${kstStamp(b.observed_at, now.ms)} (${ago(b.observed_at, now.ms)})` : '관측 없음'}`, tip: `신선 기준 ${b.stale_after_sec}초` }}
       >
         <p class="sync">
           <span use:tip={b.account_ref ? `계좌 ${b.account_ref}` : null}>동기화 <Term domain="status" code={b.status} /></span>{#if b.blank_reason} <Mark tone={b.status === 'BROKEN' ? 'crit' : 'warn'} label="토스 동기화" reason={b.blank_reason} />{/if}
@@ -111,7 +110,7 @@
           {@const c = d.combined.capital}
           <dl class="readout">
             <div><dt>토스 원화 개요 · 평가 <Mark tone="muted" label="원화 합계" reason="표시용 — 두 계좌는 따로 굴러가며 이 숫자로 판단하지 않는다(환산은 토스 · 자본 스냅샷이 한 값 그대로)" /></dt><dd class="tnum">{amountText(t.market_krw, 'KRW')}{#if t.blank_reason} <Mark label="토스 원화 개요" reason={t.blank_reason} />{/if}</dd></div>
-            <div><dt>평가손익</dt><dd class="tnum dir-{decimalDirection(t.pnl_krw)}" use:tip={t.pnl_rate ? `원값 ${t.pnl_rate}` : null}>{signedAmount(t.pnl_krw, 'KRW')} · {fracPct(t.pnl_rate)}</dd></div>
+            <div><dt>평가손익</dt><dd class="tnum dir-{decimalDirection(t.pnl_krw)}" >{signedAmount(t.pnl_krw, 'KRW')} · {fracPct(t.pnl_rate)}</dd></div>
             <div><dt>오늘 손익</dt><dd class="tnum dir-{decimalDirection(t.daily_pnl_krw)}">{signedAmount(t.daily_pnl_krw, 'KRW')} · {fracPct(t.daily_pnl_rate)}</dd></div>
             <div>
               <dt>원화 환산 NAV{#if c?.kst_date} <span class="dim tnum">{c.kst_date.slice(5).replace('-', '.')}</span>{/if}</dt>
@@ -280,13 +279,6 @@
         </AcctSection>
       {/if}
 
-      {#if d.row_defects.length}
-        <details class="defects">
-          <summary>원장 결함 파일 {d.row_defects.length}건 제외</summary>
-          <ul>{#each d.row_defects as r (r.table + r.key)}<li class="mono">{r.table} · {r.key} — {r.reason}</li>{/each}</ul>
-        </details>
-      {/if}
-      <RowDefects defects={d.defects} />
     </div>
   {/snippet}
 </TopicBody>
@@ -502,13 +494,6 @@
     overflow-wrap: anywhere;
   }
 
-  .rows li {
-    display: grid;
-    gap: 2px;
-    padding: 8px 0;
-    border-bottom: 1px solid var(--line);
-  }
-
   .chips {
     margin-bottom: 10px;
   }
@@ -521,11 +506,6 @@
     margin: 4px 0;
     font-size: var(--fs-12);
     color: var(--ink3);
-  }
-
-  .defects {
-    font-size: var(--fs-12);
-    color: var(--ink);
   }
 
   @media (max-width: 760px) {

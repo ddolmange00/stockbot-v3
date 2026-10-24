@@ -16,9 +16,9 @@
   import { demandTopics, desk, retryTopic } from '../../data/client.svelte';
   import { currentError } from '../../data/protocol';
   import { kstStamp } from '../../format';
-  import { codeTip, say, term } from '../../glossary';
+  import { say } from '../../glossary';
   import { now } from '../../now.svelte';
-  import RowDefects from '../../pages/brief/RowDefects.svelte';
+  import ListCuts from '../../widgets/ListCuts.svelte';
   import StateLine from '../../pages/brief/StateLine.svelte';
   import ValueView from '../../pages/brief/ValueView.svelte';
   import { ratioPct, textField } from '../../pages/brief/view';
@@ -68,7 +68,7 @@
   function flowHead(r: Row): { board: string; code: string | null; tip: string | null } {
     const board = textField(r, 'board');
     const code = textField(r, 'sector_code');
-    if (board !== null) return { board: say('exchange', board), code, tip: codeTip(term('exchange', board)) };
+    if (board !== null) return { board: say('exchange', board), code, tip: null };
     const why = textField(r, 'board_blank_reason');
     return { board: '보드 미표기', code, tip: why ?? '생산자 행에 board 없음(이전 스냅샷)' };
   }
@@ -140,14 +140,14 @@
           {#each krFlows as r, i (i)}
             {@const h = flowHead(r)}
             <div class:faded={stale(data.sector_flows.state)}>
-              <p class="row-head">{sector} · <span use:tip={h.tip}>{h.board}</span>{#if h.code}<span class="dim-code mono"> {h.code}</span>{/if}</p>
+              <p class="row-head">{sector} · <span use:tip={h.tip}>{h.board}</span></p>
               <ValueView value={r} labels={FLOW_LABELS} formats={FLOW_FORMATS} />
             </div>
           {/each}
         {:else}
           <p class="dim">업종 수급 {data.sector_flows.sectors.length}개 업종 중 {sector} 없음</p>
         {/if}
-        <RowDefects defects={data.row_defects} cuts={data.list_cuts} prefixes={['$.data.sector_flows']} />
+        <ListCuts cuts={data.list_cuts} prefixes={['$.data.sector_flows']} />
       </section>
 
     {:else}

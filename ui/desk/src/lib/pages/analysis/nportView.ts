@@ -55,7 +55,7 @@ export function hhiText(m: Measured<number>): string {
 export function missingWhy(m: Pick<Missing, 'missing' | 'detail'> | null | undefined): { text: string; tip: string } | null {
   if (!m) return null;
   const v = conditionView(m.missing, ['nport']);
-  return { text: v.known ? v.text : '사유 사전에 없는 빈 원인', tip: [m.detail, `원 코드 ${m.missing}`].join(' · ') };
+  return { text: v.known ? v.text : '사유 사전에 없는 빈 원인', tip: m.detail ?? '' };
 }
 
 /** 툴팁 글자 — 비지 않은 조각만 ' · ' 로 잇는다(서버의 빈 칸 사유 문장 등), 없으면 null. */

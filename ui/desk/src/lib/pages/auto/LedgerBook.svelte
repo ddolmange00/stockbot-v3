@@ -12,7 +12,6 @@
   import { now } from '../../now.svelte';
   import { tip } from '../../shell/tooltip.svelte';
   import Term from '../../widgets/Term.svelte';
-  import RowDefects from '../brief/RowDefects.svelte';
   import { decimalText } from './view';
   import { NO_REASON, reasonText } from '../../blank';
   import { filledOrders, orderLine, ordersWithoutFillRows, type OrderLine } from './orderBook';
@@ -110,7 +109,6 @@
       </div>
     {/if}
   {/if}
-  <RowDefects defects={d.defects} />
 </div>
 
 <style>

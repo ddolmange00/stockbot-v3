@@ -25,7 +25,7 @@
   import SkLines from '../../widgets/skeleton/SkLines.svelte';
   import Absent from '../../widgets/state/Absent.svelte';
   import Term from '../../widgets/Term.svelte';
-  import RowDefects from '../brief/RowDefects.svelte';
+  import ListCuts from '../../widgets/ListCuts.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
   import { untrack, type Snippet } from 'svelte';
   import { portfolioPath } from '../../nav';
@@ -270,7 +270,7 @@
               <ol class="line" aria-label="열린 레인(커널 순서)">
                 {#each all.filter((s) => !s.terminal) as s (s.key)}
                   <li>
-                    <button type="button" class="station" class:empty={s.count === 0} use:tip={`원 코드 ${s.code}`}
+                    <button type="button" class="station" class:empty={s.count === 0}
                       onclick={(e) => overlays.open('drawer', { type: 'runtimeLane', market, lane: s.key }, { returnFocus: e.currentTarget })}>
                       <span class="count tnum">{s.count}</span>
                       <span class="node" aria-hidden="true"></span>
@@ -282,7 +282,7 @@
               <div class="side">
                 <span class="side-k">종결</span>
                 {#each all.filter((s) => s.terminal) as s (s.key)}
-                  <button type="button" class="side-btn" use:tip={`원 코드 ${s.code}`}
+                  <button type="button" class="side-btn"
                     onclick={(e) => overlays.open('drawer', { type: 'runtimeLane', market, lane: s.key }, { returnFocus: e.currentTarget })}>
                     {s.label} <span class="tnum">{s.count}</span>
                   </button>
@@ -309,16 +309,10 @@
 
       </div>
 
-      {#if d.row_defects.length}
-        <details class="defects">
-          <summary>러너 DB 에서 읽지 못한 행 {d.row_defects.length}건 제외</summary>
-          <ul>{#each d.row_defects as x, i (i)}<li class="mono">{x.table} · {x.key} — {x.reason}</li>{/each}</ul>
-        </details>
-      {/if}
       {#each [['대기', focusLine(d.waiting_focus)], ['관찰', focusLine(d.observing_focus)]] as [what, line] (what)}
         {#if line}<p class="s focus-line">{what} — {line}</p>{/if}
       {/each}
-      <RowDefects defects={d.defects} cuts={d.cuts} />
+      <ListCuts cuts={d.cuts} />
       {/if}
     {/snippet}
   </TopicBody>
@@ -830,11 +824,6 @@
     background: var(--ink2);
     border-radius: 2px;
     transition: background var(--dur-hover) var(--ease);
-  }
-
-  .defects {
-    font-size: var(--fs-12);
-    color: var(--ink3);
   }
 
   /* ── 폰(≤760, 시안 PhoneAuto): 한 단 · 보유 → 대기 → 타임라인 순, 표 행은 두 줄 카드 ── */

@@ -18,6 +18,7 @@
   import { describeError } from '../../data/protocol';
   import { kstStamp } from '../../format';
   import { reasonText } from '../../blank';
+  import { say } from '../../glossary';
   import { now } from '../../now.svelte';
   import { overlays } from '../../shell/overlay.svelte';
   import { tip } from '../../shell/tooltip.svelte';
@@ -25,8 +26,8 @@
   import ToggleChip from '../../widgets/ToggleChip.svelte';
   import Absent from '../../widgets/state/Absent.svelte';
   import ErrorState from '../../widgets/state/ErrorState.svelte';
+  import ListCuts from '../../widgets/ListCuts.svelte';
   import Term from '../../widgets/Term.svelte';
-  import RowDefects from '../brief/RowDefects.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
   import { shareText } from './ledger';
   import Section from './Section.svelte';
@@ -152,10 +153,10 @@
     const held = lines.filter((l) => l.held).length;
     if (held === 0) return null;
     if (bh === null) return { text: '평단 · 손익 = 러너 장부', tip: '서버가 증권사 잔고 행을 싣지 않음 — 옛 서버' };
-    if (bh.status !== 'READY') return { text: '평단 · 손익 = 러너 장부', tip: `증권사 잔고 — ${bh.blank_reason ?? bh.status}` };
+    if (bh.status !== 'READY') return { text: '평단 · 손익 = 러너 장부', tip: `증권사 잔고 — ${bh.blank_reason ?? say('status', bh.status)}` };
     return {
       text: brokerShown === held ? '평단 · 손익 = 증권사 잔고' : `증권사 잔고 ${brokerShown}/${held}`,
-      tip: `${bh.source_tr ?? '잔고 조회'}${bh.as_of ? ` · ${kstStamp(bh.as_of, now.minute)} 조회` : ''} — 러너 장부 값은 각 칸 툴팁`,
+      tip: `증권사 잔고 조회${bh.as_of ? ` · ${kstStamp(bh.as_of, now.minute)}` : ''} — 러너 장부 값은 각 칸 툴팁`,
     };
   });
 
@@ -348,6 +349,8 @@
             </table>
           </div>
         {/if}
+        <!-- 다음 주문 · 진입까지 거리를 잇는 시나리오 보드 답이 1MB 상한으로 잘렸으면 그 수(FIX-1025 E19). -->
+        {#if boardData?.rows_cut}<ListCuts cuts={[boardData.rows_cut]} labels={{ rows: '다음 주문을 잇는 로트' }} />{/if}
       </Section>
     </section>
 
@@ -422,13 +425,6 @@
       </div>
     </div>
 
-    {#if d.row_defects.length}
-      <details class="defects">
-        <summary>러너 DB 에서 읽지 못한 행 {d.row_defects.length}건 제외</summary>
-        <ul>{#each d.row_defects as x, i (i)}<li class="mono">{x.table} · {x.key} — {x.reason}</li>{/each}</ul>
-      </details>
-    {/if}
-    <RowDefects defects={d.defects} />
     <p class="foot">러너 기록 · 요청 때 읽음 · {env ? kstStamp(env.generated_at, now.minute) : '—'}</p>
   {/if}
 </div>
@@ -949,11 +945,6 @@
     text-decoration: underline;
     text-decoration-color: var(--line2);
     text-underline-offset: 3px;
-  }
-
-  .defects {
-    font-size: var(--fs-12);
-    color: var(--ink3);
   }
 
   @media (max-width: 760px) {

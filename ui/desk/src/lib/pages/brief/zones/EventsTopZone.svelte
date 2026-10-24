@@ -23,7 +23,6 @@
   import { calendarTitle, calendarValue, kstHm } from '../calendar';
   import EventLine from '../EventLine.svelte';
   import { DOT_LABEL, dotKind } from '../month';
-  import RowDefects from '../RowDefects.svelte';
   import TopicBody from '../TopicBody.svelte';
   import { byMarket, generatedLine, nextRelease, remaining, sourcesLine, todayRows, topRows, unknownMarketCount, unknownMarketNote } from '../view';
   import Zone from '../Zone.svelte';
@@ -119,7 +118,6 @@
             </ul>
           {/if}
           {#if unknown}<p class="none">{unknown}</p>{/if}
-          <RowDefects defects={env.data.row_defects} prefixes={['$.data.items']} />
         {/snippet}
       </TopicBody>
     </div>

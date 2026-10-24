@@ -31,7 +31,7 @@
   import { calendarFocus } from './calendarFocus.svelte';
   import { monthDiff } from './month';
   import Region from './Region.svelte';
-  import RowDefects from './RowDefects.svelte';
+  import ListCuts from '../../widgets/ListCuts.svelte';
   import TopicBody from './TopicBody.svelte';
   import { byMarket, dayLabel, generatedLine, monthDates, monthGrid, outsideDays, shiftMonth, sourcesLine, WEEKDAYS } from './view';
 
@@ -363,7 +363,7 @@
               </table>
             </div>
           {/if}
-          <RowDefects defects={env.data.row_defects} cuts={env.data.list_cuts} pastTrimmed={env.data.rows_past_trimmed} />
+          <ListCuts cuts={env.data.list_cuts} labels={{ rows: '일정' }} pastTrimmed={env.data.rows_past_trimmed} />
         {/snippet}
       </TopicBody>
     </Region>

@@ -133,7 +133,7 @@ describe('빠진 능력 이름(생산자 missing_capabilities)', () => {
     expect(close.label).toBe('완료 일봉 종가 없음 — 밸류에이션 안 만듦');
     expect(close.detail).toContain('완료 일봉 종가');
     expect(missingCapability('piotroski_requires_two_annual_reports').label).toBe('피오트로스키 — 연간 재무 두 해 없음');
-    expect(missingCapability('no_such_capability')).toEqual({ label: '사전에 없는 빠진 능력', detail: '생산자 원문 no_such_capability' });
+    expect(missingCapability('no_such_capability')).toEqual({ label: '사전에 없는 빠진 능력', detail: '설명이 아직 없는 값' });
     // 네이버 K1 정리 표지 — 문장으로, 원 표지는 툴팁. 정리 시각은 KST 날짜(UTC 15시 넘으면 다음 날).
     const marker = 'news_purged:NAVER_K1_21D:count=12:at=2026-10-18T20:20:05Z';
     expect(missingCapability(marker)).toEqual({ label: '뉴스 기사 12건 정리됨 — 네이버 약관상 21일 보관 기한 지남(2026-10-19)', detail: marker });
@@ -151,6 +151,6 @@ describe('빠진 능력 이름(생산자 missing_capabilities)', () => {
     const lines = missingCapabilities(['price_bars', 'news_purged:NAVER_K1_21D:count=2:at=2026-10-10T20:20:00Z', marker]);
     expect(lines.map((l) => l.label)).toEqual(['가격 봉', '뉴스 기사 12건 정리됨 — 네이버 약관상 21일 보관 기한 지남(2026-10-19) (이전 정리 1번)']);
     // 형식이 다르면 표지가 아님 — 원 코드 그대로.
-    expect(missingCapability('news_purged:NAVER_K1_21D')).toEqual({ label: '사전에 없는 빠진 능력', detail: '생산자 원문 news_purged:NAVER_K1_21D' });
+    expect(missingCapability('news_purged:NAVER_K1_21D')).toEqual({ label: '사전에 없는 빠진 능력', detail: '설명이 아직 없는 값' });
   });
 });

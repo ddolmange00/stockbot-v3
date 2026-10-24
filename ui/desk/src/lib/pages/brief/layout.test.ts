@@ -173,15 +173,15 @@ describe('P-06 매크로 팝업 — 원 코드·JSON 없이', () => {
     expect(interpValue('CONFIRMED_RISK_OFF', 'confirmation')).toBe('위험회피 확인');
     expect(interpValue('T30M_OBSERVED', 'reaction')).toBe('발표 뒤 30분 관측');
     expect(interpValue('macro-interpretation.v1', 'policyVersion')).toBe('매크로 해석 규칙 1판');
-    expect(interpValue('NEW_CODE', 'whatChanged')).toBe('NEW_CODE');
+    expect(interpValue('NEW_CODE', 'whatChanged')).toBe('설명이 아직 없는 값');
     expect(interpValue(null, null)).toBe('—');
   });
 
   it('반응 = 축 × 창 표(부호 있는 %) + 근거 각주 — 문자열 JSON 이 아니다', () => {
     const t = reactionTable(cpi().reaction)!;
     expect(t.windows).toEqual([5, 30]);
-    expect(t.rows).toEqual([{ axis: 'us2y', label: 'us2y', cells: [0.05, 0.08], gap: null }]);
-    expect(t.notes).toEqual([{ axis: 'us2y', label: 'us2y', text: 'futures' }]);
+    expect(t.rows).toEqual([{ axis: 'us2y', label: '설명이 아직 없는 값', cells: [0.05, 0.08], gap: null }]);
+    expect(t.notes).toEqual([{ axis: 'us2y', label: '설명이 아직 없는 값', text: 'futures' }]);
     expect(t.rows[0].cells.map(reactionCell)).toEqual(['+0.05%', '+0.08%']);
     expect(reactionCell(-0.4352)).toBe('−0.44%');
     expect(reactionCell(null)).toBe('—');

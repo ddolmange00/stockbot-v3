@@ -660,7 +660,7 @@
             <p class="dim">
               {#each map.sources_as_of as s (s.source)}<span use:tip={s.blank_reason ?? (s.fetched_at ? `받은 시각 ${s.fetched_at}` : null)}>{s.source} {s.as_of ?? '기준일 없음'}</span> · {/each}
               러너 원천 {map.bot.runtime_source ? say('runtimeSource', map.bot.runtime_source.status, map.bot.runtime_source.status) : NO_REASON}{map.bot.runtime_source?.blank_reason ? ` — ${map.bot.runtime_source.blank_reason}` : ''}
-              {#if map.row_defects.length}<span use:tip={map.row_defects.map((r) => `${r.code}: ${r.reason}`).join('\n')}> · 형식 결함 행 {map.row_defects.length}건(지도에 싣지 않음)</span>{/if}
+              {#if map.row_defects.length}<span> · 읽지 못한 행 {map.row_defects.length}건은 지도에서 뺌</span>{/if}
             </p>
           {/if}
           {#if useFund && fundData}

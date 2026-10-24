@@ -9,11 +9,12 @@
    * - 읽기 칸 = P-13 서랍과 같은 본문(LibraryItemBody). 행을 누르면 그 자리에서 읽고, 서랍(P-13)은 다른 페이지(브리핑 · 종목)에서 연다.
    * - "함께 볼 자료"(시안)는 두 모델 모두 연결 칸이 없어 계약 공백.
    */
-  import { NO_REASON, reasonText } from '../../blank';
+  import { reasonText } from '../../blank';
   import type { KnowledgeData, KnowledgeItem, ReportLibraryData, ReportRecord } from '../../data/atlas';
   import { demandTopics, desk, retryTopic } from '../../data/client.svelte';
   import { currentError } from '../../data/protocol';
   import { kstStamp } from '../../format';
+  import ListCuts from '../../widgets/ListCuts.svelte';
   import { say } from '../../glossary';
   import { analysisPath } from '../../nav';
   import { now } from '../../now.svelte';
@@ -187,7 +188,7 @@
             {#if list.length > limit}
               <button type="button" class="more" onclick={() => (limit += STEP)}>더 보기 · {list.length - limit}건</button>
             {/if}
-            {#each [...(lib?.cuts ?? []), ...(kn?.cuts ?? [])] as c, i (i)}<p class="mu note">{c.list === 'items' ? '' : `${c.list} `}전체 {c.total_count ?? `(${NO_REASON})`} 중 {c.shown}건 — 응답 상한</p>{/each}
+            <ListCuts cuts={[...(lib?.cuts ?? []), ...(kn?.cuts ?? [])]} labels={{ items: '자료' }} />
             {#if (lib?.broken.length ?? 0) + (kn?.broken.length ?? 0) > 0}
               <details class="broken">
                 <summary>읽지 못한 기록 {(lib?.broken.length ?? 0) + (kn?.broken.length ?? 0)}건 — 목록에서 뺌</summary>

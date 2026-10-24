@@ -17,7 +17,6 @@
   import Segmented from '../../widgets/Segmented.svelte';
   import Term from '../../widgets/Term.svelte';
   import Section from '../auto/Section.svelte';
-  import RowDefects from '../brief/RowDefects.svelte';
   import TopicBody from '../brief/TopicBody.svelte';
   import { discoverState as st } from './state.svelte';
   import { countText } from './view';
@@ -234,7 +233,6 @@
           {/if}
         </Section>
       </div>
-      <RowDefects defects={env.data.row_defects} />
     {/snippet}
   </TopicBody>
 </div>
