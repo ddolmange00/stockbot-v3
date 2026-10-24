@@ -8,9 +8,9 @@
 //! What a source holds is as the system knows it: a lane's bars completed, available and at the
 //! instrument's price scale (the host's `readable_bars`), a session's activity of the session of
 //! the supply's instant (the host's session check, until the calendars move here with the lanes),
-//! the account's broker reconciliation rows, the quotes, the VI answers, the designation fields and
-//! the extended sessions' minutes as the runner's readers answer them (their types here, the host
-//! maps).
+//! the account's broker reconciliation rows, the quotes, the VI answers, the designation fields,
+//! the extended sessions' minutes and the open estimates before the open as the runner's readers
+//! answer them (their types here, the host maps).
 //! The supply reads a lane only up to its instant ([`crate::AsOf`]): a bar ending after it is not
 //! read.
 
@@ -204,19 +204,45 @@ pub struct ListReceipt {
 }
 
 /// One extended-session minute (the host's `bars_rest_ext` / `bars_nxt` rows, the fields the low
-/// reads).
+/// and the US open estimate read).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ExtendedMinute {
     /// The minute's start, UTC ns.
     pub ts_ns: i64,
     /// Its low.
     pub low: Price,
+    /// Its close (the US pre-market's last one is the open estimate, [`OpenEstimateSource`]).
+    pub close: Price,
     /// Its volume.
     pub volume: i64,
     /// When this process received it (its ingestion, else its generation's commit), UTC ns.
     pub received_ns: i64,
     /// Its correction count.
     pub revision: u32,
+}
+
+/// The minutes of an extended session starting at `start_ns` knowable at `as_of`, by start: each
+/// started at or after the session's start, ended (`ts + 60 s <= as_of`) and received by then, per
+/// minute its highest revision (a later one of equal revision wins). The one selection the
+/// session's low (`ext_low_session`) and the US open estimate ([`OpenEstimateSource::UsPreMinute`])
+/// read.
+#[must_use]
+pub fn knowable_minutes(
+    start_ns: i64,
+    minutes: &[ExtendedMinute],
+    as_of: i64,
+) -> BTreeMap<i64, ExtendedMinute> {
+    const MINUTE_NS: i64 = 60_000_000_000;
+    let mut latest: BTreeMap<i64, ExtendedMinute> = BTreeMap::new();
+    for minute in minutes.iter().filter(|m| {
+        m.ts_ns >= start_ns && m.ts_ns.saturating_add(MINUTE_NS) <= as_of && m.received_ns <= as_of
+    }) {
+        let held = latest.entry(minute.ts_ns).or_insert(*minute);
+        if minute.revision >= held.revision {
+            *held = *minute;
+        }
+    }
+    latest
 }
 
 /// What the runner reads of an instrument's extended session.
@@ -233,6 +259,75 @@ pub enum ExtendedTape {
     NotCollected,
     /// The last read of the tape failed (`EXT_TAPE_NOT_READ`).
     Unreadable,
+}
+
+/// Where an instrument's open estimate comes from (FIX-1025 D5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenEstimateSource {
+    /// KR: the KRX opening call's expected price (`antc_cnpr`, the collector's `open_auction`).
+    KrxExpected,
+    /// The US: the close of the pre-market's last complete traded minute (`bars_rest_ext`,
+    /// `US_PRE`).
+    UsPreMinute,
+}
+
+/// An instrument's estimate of its regular open, read before the open (FIX-1025 D5): the price the
+/// gap-down check of a resting entry compares with its scenario's `X` (D9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenEstimate {
+    /// The estimate, at the instrument's price scale.
+    pub price: Price,
+    /// The volume beside it (KR the call's expected volume `antc_vol`, the US the minute's);
+    /// `None` when not stated.
+    pub volume: Option<i64>,
+    /// The instant the price is the market's as of, UTC ns — the freshness clock: KR the answer's
+    /// receipt (the call's running price when asked), the US the minute's end.
+    pub as_of_ns: i64,
+    /// When this process received it, UTC ns: not knowable before.
+    pub received_ns: i64,
+    /// Where it comes from.
+    pub source: OpenEstimateSource,
+}
+
+impl OpenEstimate {
+    /// Its age at `at_ns` (`at - as_of`), once knowable (`received <= at`); `None` before.
+    #[must_use]
+    pub fn age_ns(&self, at_ns: i64) -> Option<i64> {
+        (self.received_ns <= at_ns).then(|| at_ns.saturating_sub(self.as_of_ns))
+    }
+
+    /// Knowable at `at_ns` and at most `max_age_ns` old then.
+    #[must_use]
+    pub fn fresh_at(&self, at_ns: i64, max_age_ns: i64) -> bool {
+        self.age_ns(at_ns)
+            .is_some_and(|age| (0..=max_age_ns).contains(&age))
+    }
+}
+
+/// Why an instrument has no open estimate (FIX-1025 D5): an estimate the source did not state is
+/// this, never a price of zero.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenEstimateGap {
+    /// KR: the newest knowable answer stated `0` — no price formed in the call.
+    Zero {
+        /// That answer's receipt, UTC ns.
+        received_ns: i64,
+    },
+    /// KR: the newest knowable answer carried no `antc_cnpr` (or no `output2`).
+    Absent {
+        /// That answer's receipt, UTC ns.
+        received_ns: i64,
+    },
+    /// KR: the newest knowable answer's `antc_cnpr` is not a price.
+    NotNumeric {
+        /// That answer's receipt, UTC ns.
+        received_ns: i64,
+    },
+    /// Nothing knowable yet: KR no answer of the session, the US no pre-market minute with volume
+    /// (or no pre-market open at the instant).
+    NotObserved,
+    /// The source could not be read: the reader's words.
+    Unreadable(String),
 }
 
 /// Why a market's ranking lists know nothing (the host's `ranks::RankUnknown`).
@@ -688,6 +783,7 @@ pub struct Sources {
     vi: HashMap<(MarketId, String), ViSource>,
     designation: HashMap<(MarketId, String), DesignationSource>,
     extended: HashMap<(MarketId, String, String), ExtendedTape>,
+    open_estimate: HashMap<(MarketId, String), Result<OpenEstimate, OpenEstimateGap>>,
     facts: HashMap<(MarketId, String, String), FactSnapshot>,
     sessions: HashMap<MarketId, Vec<(i64, i64)>>,
     disclosures: HashMap<(MarketId, String), DisclosureSource>,
@@ -788,6 +884,28 @@ impl Sources {
     ) {
         self.extended
             .insert((market, instrument.to_owned(), session.to_owned()), tape);
+    }
+
+    /// The instrument's open estimate before the open (FIX-1025 D5) — KR the KRX opening call's
+    /// expected price, the US the pre-market's last minute — with its clocks, or why none.
+    pub fn set_open_estimate(
+        &mut self,
+        market: MarketId,
+        instrument: &str,
+        estimate: Result<OpenEstimate, OpenEstimateGap>,
+    ) {
+        self.open_estimate
+            .insert((market, instrument.to_owned()), estimate);
+    }
+
+    /// The instrument's open estimate as handed; `None` = not handed.
+    #[must_use]
+    pub fn open_estimate(
+        &self,
+        market: MarketId,
+        instrument: &str,
+    ) -> Option<&Result<OpenEstimate, OpenEstimateGap>> {
+        self.open_estimate.get(&(market, instrument.to_owned()))
     }
 
     /// The instrument's fact of `capability` (`STRUCTURE.BREAKOUT` …) as the view holds it.
@@ -998,6 +1116,7 @@ impl Sources {
                 .filter(|((m, i, _), _)| *m == market && i == instrument)
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
+            open_estimate: one(&self.open_estimate, &key),
             facts: self
                 .facts
                 .iter()
@@ -1220,5 +1339,99 @@ impl Sources {
         self.market_event_ns
             .get(&(market, instrument.to_owned()))
             .copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SECOND: i64 = 1_000_000_000;
+
+    fn estimate(as_of_ns: i64, received_ns: i64) -> OpenEstimate {
+        OpenEstimate {
+            price: Price::new(71_500, 0).expect("a price"),
+            volume: Some(1_000),
+            as_of_ns,
+            received_ns,
+            source: OpenEstimateSource::KrxExpected,
+        }
+    }
+
+    /// FIX-1025 D5: an estimate's age runs from its as-of instant once it is knowable; before its
+    /// receipt it is no estimate at all, and past the age limit it is not fresh.
+    #[test]
+    fn an_open_estimate_is_fresh_from_its_receipt_within_its_age_limit() {
+        let read = estimate(100 * SECOND, 101 * SECOND);
+        assert_eq!(read.age_ns(100 * SECOND), None, "not received yet");
+        assert_eq!(read.age_ns(101 * SECOND), Some(SECOND));
+        assert!(read.fresh_at(101 * SECOND, 30 * SECOND));
+        assert!(read.fresh_at(130 * SECOND, 30 * SECOND));
+        assert!(
+            !read.fresh_at(131 * SECOND, 30 * SECOND),
+            "older than the limit"
+        );
+        assert!(
+            !read.fresh_at(100 * SECOND, 30 * SECOND),
+            "not knowable yet"
+        );
+    }
+
+    /// The knowable minutes of a session: from its start, ended and received by the instant, per
+    /// minute the highest revision — what the low and the US open estimate both read.
+    #[test]
+    fn the_knowable_minutes_are_ended_received_and_the_highest_revision() {
+        const M: i64 = 60 * SECOND;
+        let minute = |ts: i64, close: i64, received: i64, revision: u32| ExtendedMinute {
+            ts_ns: ts * M,
+            low: Price::new(close, 2).expect("a price"),
+            close: Price::new(close, 2).expect("a price"),
+            volume: 10,
+            received_ns: received * M,
+            revision,
+        };
+        let minutes = [
+            minute(9, 100, 10, 0),
+            minute(10, 101, 11, 0),
+            minute(10, 102, 12, 1),
+            minute(11, 103, 12, 0),
+            minute(12, 104, 14, 0),
+        ];
+        let read = knowable_minutes(10 * M, &minutes, 12 * M);
+        let closes: Vec<(i64, i64)> = read
+            .values()
+            .map(|minute| (minute.ts_ns / M, minute.close.raw()))
+            .collect();
+        assert_eq!(
+            closes,
+            [(10, 102), (11, 103)],
+            "minute 9 is before the start, 12 is still running and not received"
+        );
+        assert_eq!(knowable_minutes(10 * M, &minutes, 11 * M + 1).len(), 1);
+    }
+
+    /// The estimate or why none rides with one instrument's sources (`subset`), never another's;
+    /// not handed reads as not handed.
+    #[test]
+    fn an_open_estimate_or_its_gap_rides_with_the_instruments_subset() {
+        let mut sources = Sources::default();
+        sources.set_open_estimate(MarketId::Kr, "005930", Ok(estimate(SECOND, SECOND)));
+        let zero = OpenEstimateGap::Zero {
+            received_ns: SECOND,
+        };
+        sources.set_open_estimate(MarketId::Kr, "000660", Err(zero.clone()));
+        let one = sources.subset(MarketId::Kr, "005930");
+        assert_eq!(
+            one.open_estimate(MarketId::Kr, "005930"),
+            Some(&Ok(estimate(SECOND, SECOND)))
+        );
+        assert_eq!(one.open_estimate(MarketId::Kr, "000660"), None);
+        assert_eq!(
+            sources
+                .subset(MarketId::Kr, "000660")
+                .open_estimate(MarketId::Kr, "000660"),
+            Some(&Err(zero))
+        );
+        assert_eq!(sources.open_estimate(MarketId::Us, "AAPL"), None);
     }
 }

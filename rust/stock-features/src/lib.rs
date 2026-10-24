@@ -75,11 +75,11 @@ pub use score_supply::{ScoreSupply, score_supply};
 pub use sources::{
     BookDepth, BookFlow, DesignationSource, DisclosureFeed, DisclosureSource, ExtendedMinute,
     ExtendedTape, FactSnapshot, FeatureAnswer, FlowMinute, HeldBar, IndexLane, InvestorCell,
-    InvestorFlow, KrFlows, ListReceipt, MarginBalances, MarginPoint, MinuteFlow, QuoteObservation,
-    RankLine, RankState, RankUnknown, RankView, RsInputs, SecReceipt, SectorIndexBook,
-    SectorIndexRow, SectorIndexState, SectorIndexes, SectorPeers, SectorPick, SessionActivity,
-    SessionFlow, Sources, TodBaseline, TodProfiles, TruthStamp, ViObservation, ViObserved,
-    ViSource,
+    InvestorFlow, KrFlows, ListReceipt, MarginBalances, MarginPoint, MinuteFlow, OpenEstimate,
+    OpenEstimateGap, OpenEstimateSource, QuoteObservation, RankLine, RankState, RankUnknown,
+    RankView, RsInputs, SecReceipt, SectorIndexBook, SectorIndexRow, SectorIndexState,
+    SectorIndexes, SectorPeers, SectorPick, SessionActivity, SessionFlow, Sources, TodBaseline,
+    TodProfiles, TruthStamp, ViObservation, ViObserved, ViSource, knowable_minutes,
 };
 pub use supply::{
     AsOf, DesignationExplanation, DisclosureExplanation, FeatureError, FeatureLayer,

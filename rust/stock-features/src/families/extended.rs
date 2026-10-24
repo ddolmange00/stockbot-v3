@@ -12,16 +12,11 @@
 //! Which sessions are open and where each starts is the host's (wall-clock minutes, until the
 //! calendars move here with the lanes); it hands each session's minutes, or why none.
 
-use std::collections::BTreeMap;
-
 use stock_domain::numeric::{Fixed, Price};
 
 use super::{Cell, Ctx, Value, missing, not_produced, undefined, unreadable};
 use crate::anchors::Subject;
-use crate::sources::{ExtendedMinute, ExtendedTape};
-
-/// One minute, ns.
-const MINUTE_NS: i64 = 60_000_000_000;
+use crate::sources::{ExtendedTape, knowable_minutes};
 
 /// The subject's extended session low and the start of the minute that set it (module doc), or
 /// why none — `feature` names the column in an undefined cause.
@@ -39,17 +34,7 @@ fn session_low(ctx: &Ctx<'_>, subject: &Subject, feature: &str) -> Result<(Price
         ExtendedTape::Unreadable => return Err(unreadable("bars_ext")),
         ExtendedTape::Minutes { start_ns, minutes } => (*start_ns, minutes),
     };
-    let mut latest: BTreeMap<i64, &ExtendedMinute> = BTreeMap::new();
-    for minute in minutes.iter().filter(|m| {
-        m.ts_ns >= start_ns
-            && m.ts_ns.saturating_add(MINUTE_NS) <= ctx.as_of
-            && m.received_ns <= ctx.as_of
-    }) {
-        let held = latest.entry(minute.ts_ns).or_insert(minute);
-        if minute.revision >= held.revision {
-            *held = minute;
-        }
-    }
+    let latest = knowable_minutes(start_ns, minutes, ctx.as_of);
     let mut low: Option<(Price, i64)> = None;
     for minute in latest.values().filter(|m| m.volume > 0) {
         let below = match low {
@@ -104,6 +89,7 @@ mod tests {
         ExtendedMinute {
             ts_ns: ts * M,
             low: p(low),
+            close: p(low),
             volume,
             received_ns: (ts + 1) * M,
             revision,
