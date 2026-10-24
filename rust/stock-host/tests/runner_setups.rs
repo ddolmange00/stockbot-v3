@@ -3543,9 +3543,11 @@ fn breakout_run(lake: &Path, fixture: Fixture) -> (Rig, CandidateTrace) {
 /// 09:30 close of 9,850 in it) triggers in the same tick. S04's admitted
 /// intents, candidate record, no-trade rows and tape links — its capital
 /// decision's numbers among them — are the same, and its order the same
-/// limit and size. Under decision h the 09:15 close of 9,950 (inside the breakout band, 300 bp
-/// under `E` 10,100) takes S04's starter in the first tick, alone and beside S03S alike; its
-/// capital decision (`capital:starter:…@09:15`) sizes the whole plan, and the 09:30 breakout is
+/// limit and size. Under decision h a close inside the breakout band (under `E` 10,100) takes
+/// S04's starter, alone and beside S03S alike — since FIX-1025 D2 (no wait for broker truth) on
+/// the 09:02 tick its scenario appears on, the 08:45 close in the band, where it waited for truth
+/// until the 09:15 tick before; its sizing is unchanged (the same capital numbers). Its capital
+/// decision (`capital:starter:…@09:02`) sizes the whole plan, and the 09:30 breakout is
 /// that starter lot's main entry (`manage.on_main_trigger`), not a draft — so in the shared tick
 /// the planner arbitrates C4 (its card grades C, score rule .8) alone, and S04 states no 09:30
 /// capital decision. The grade arbitration across same-tick drafts is
