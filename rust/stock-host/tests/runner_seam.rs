@@ -414,11 +414,11 @@ fn a_broker_accounts_stamps_carry_the_balance_holding_only_when_settled() {
         avg_price: Some("70000".to_owned()),
         price: None,
         purchase_amount: None,
-        eval_amount: None,
+        eval_amount: qty.map(|qty| format!("{}.00", qty * 71_000)),
         pnl: None,
         pnl_rate_pct: None,
     };
-    // (the stamp's quantity, whether it is observed at the answer's instant)
+    // (the stamp's quantity, whether it is observed at the answer's instant, its value)
     let publish = |world: &mut World,
                    as_of: Option<i64>,
                    holdings: Vec<BrokerHoldingFacts>,
@@ -468,7 +468,11 @@ fn a_broker_accounts_stamps_carry_the_balance_holding_only_when_settled() {
             .and_then(|rows| rows.get(&key).cloned())
             .expect("an open lot's instrument is stamped");
         assert_eq!(stamp.state, "MATCHED");
-        (stamp.position_qty, stamp.observed_at_ns == as_of)
+        (
+            stamp.position_qty,
+            stamp.observed_at_ns == as_of,
+            stamp.market_value.map(|value| value.raw()),
+        )
     };
     let mine = Some(key.as_str());
     assert_eq!(
@@ -484,12 +488,12 @@ fn a_broker_accounts_stamps_carry_the_balance_holding_only_when_settled() {
             Some(2),
             Vec::new()
         ),
-        (Some(10), true),
-        "the instrument's rows summed, at the answer's instant"
+        (Some(10), true, Some(710_000)),
+        "the instrument's rows summed — shares and the broker's value — at the answer's instant"
     );
     assert_eq!(
         publish(&mut world, None, Vec::new(), Some(0), Vec::new()),
-        (Some(0), true),
+        (Some(0), true, Some(0)),
         "a whole answer holding none of it"
     );
     assert_eq!(

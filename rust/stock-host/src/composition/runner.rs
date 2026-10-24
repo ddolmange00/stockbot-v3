@@ -17776,6 +17776,7 @@ mod frozen_ceiling {
             observed_at_ns: observed,
             valid_until_ns: valid,
             position_qty: qty,
+            market_value: None,
         }
     }
 

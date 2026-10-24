@@ -2379,13 +2379,12 @@ impl HostService {
                 .fresh_instruments
                 .iter()
                 .map(|instrument| {
-                    let held = balance
-                        .filter(|_| !unsettled.contains(instrument))
-                        .and_then(|balance| {
-                            balance
-                                .holding_qty(instrument)
-                                .map(|qty| (qty, balance.as_of_ns))
-                        });
+                    let settled = balance.filter(|_| !unsettled.contains(instrument));
+                    let held = settled.and_then(|balance| {
+                        balance
+                            .holding_qty(instrument)
+                            .map(|qty| (qty, balance.as_of_ns))
+                    });
                     (
                         instrument.clone(),
                         crate::execution::BrokerTruthStamp {
@@ -2393,6 +2392,9 @@ impl HostService {
                             observed_at_ns: held.map_or(observed_at_ns, |(_, at)| at),
                             valid_until_ns,
                             position_qty: held.map(|(qty, _)| qty),
+                            market_value: settled
+                                .filter(|_| held.is_some())
+                                .and_then(|balance| balance.holding_value(instrument, view.scale)),
                         },
                     )
                 })
@@ -2417,6 +2419,7 @@ impl HostService {
                             observed_at_ns,
                             valid_until_ns,
                             position_qty: None,
+                            market_value: None,
                         },
                     );
                 }

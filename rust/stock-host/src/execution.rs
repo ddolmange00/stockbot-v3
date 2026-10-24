@@ -1044,25 +1044,50 @@ impl BrokerBalanceFacts {
     /// `Some(0)`. The runtime's half of the guard (its own working orders and
     /// orders moved since) is the caller's.
     pub fn holding_qty(&self, instrument: &str) -> Option<i64> {
+        self.rows_of(instrument)?
+            .into_iter()
+            .try_fold(0_i64, |total, row| {
+                total.checked_add(i64::try_from(row.qty?).ok()?)
+            })
+    }
+
+    /// The broker's own market value (평가금액, `evlu_amt` / `ovrs_stck_evlu_amt` —
+    /// KRW, and USD on the US account: 2026-10-25 paper answers, MNST 67 × 46.19 =
+    /// 3,094.73) of what the account holds of `instrument`, at money `scale`, under
+    /// [`Self::holding_qty`]'s guard: `None` when that says nothing, or a row's value
+    /// is not stated or not exact at `scale`; zero for a whole answer with none of it.
+    pub fn holding_value(&self, instrument: &str, scale: u8) -> Option<stock_domain::numeric::Money> {
+        let raw = self
+            .rows_of(instrument)?
+            .into_iter()
+            .try_fold(0_i64, |total, row| {
+                let value = stock_broker_kis::value::KisDecimal::parse(row.eval_amount.as_deref()?)?
+                    .units_at(scale)?;
+                total.checked_add(value)
+            })?;
+        stock_domain::numeric::Money::new(raw, scale).ok()
+    }
+
+    /// The rows of `instrument` when this answer can state its holding at all
+    /// ([`Self::holding_qty`]); empty = a whole answer holding none of it.
+    fn rows_of(&self, instrument: &str) -> Option<Vec<&BrokerHoldingFacts>> {
         if self.active_after.iter().any(|active| active == instrument) {
             return None;
         }
-        let mut rows = self
+        let rows: Vec<&BrokerHoldingFacts> = self
             .holdings
             .iter()
             .filter(|row| row.instrument_id.as_deref() == Some(instrument))
-            .peekable();
-        if rows.peek().is_none() {
+            .collect();
+        if rows.is_empty() {
             let whole = self.holdings.iter().all(|row| row.instrument_id.is_some())
                 && self
                     .held_instruments
                     .and_then(|held| usize::try_from(held).ok())
                     == Some(self.holdings.len());
-            return whole.then_some(0);
+            return whole.then_some(rows);
         }
-        rows.try_fold(0_i64, |total, row| {
-            total.checked_add(i64::try_from(row.qty?).ok()?)
-        })
+        Some(rows)
     }
 }
 

@@ -201,6 +201,7 @@ impl DurableExecution {
                             .and_then(|observation| observation.position_qty)
                             .filter(|qty| qty.scale() == 0)
                             .map(|qty| qty.raw()),
+                            market_value: None,
                         },
                     ))
                 })?

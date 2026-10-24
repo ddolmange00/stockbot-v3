@@ -8119,6 +8119,7 @@ fn unresolved() -> ShareActions {
 /// The broker's answer for the pair: `state`, observed at `at`, holding `qty`.
 fn broker(state: &str, at: i64, qty: i64) -> BrokerTruthStamp {
     BrokerTruthStamp {
+        market_value: None,
         state: state.into(),
         observed_at_ns: at,
         valid_until_ns: at + 3_600 * NS,
