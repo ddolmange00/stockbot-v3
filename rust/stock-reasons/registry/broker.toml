@@ -204,3 +204,12 @@ kind = "wait"
 severity = "warn"
 measure = ["pm_events", "ops_alert"]
 family = "truth"
+
+[[reason]]
+code = "BROKER_ACCOUNT_DEGRADED"
+ko = "증권사 계좌 상태 저하(실시간 주문 채널 끊김 · 채널 공백 뒤 행 대기 · 증권사 오류) — 표시만, 주문은 막지 않음"
+detail = "조회 낡음이 아닌 증권사 쪽 상태다. 원인은 그 증권사 상태 칸이 말한다. 신규 진입도 매도도 그대로 나가고 사전검사 통과 기록에 이 표시가 붙는다"
+kind = "record"
+severity = "warn"
+measure = ["ops_alert"]
+family = "truth"
