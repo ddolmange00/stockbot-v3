@@ -30,6 +30,36 @@ export function parseServed(headers: Pick<Headers, 'get'>): ServedInfo | null {
   return { state: 'stale', age_ms: ageMs, failure: failure === null ? null : decode(failure) };
 }
 
+/** 보관본으로 답한 조회의 화면 이름(주소는 보이지 않는다 — FIX-1025 E13). 모르는 주소는 "데스크 조회 한 곳". */
+const READ_NAME: Readonly<Record<string, string>> = {
+  'runtime/portfolio': '포트폴리오',
+  'runtime/portfolio-risk': '포트폴리오 위험',
+  'runtime/scenario-board': '시나리오 판',
+  'runtime/alert-feed': '알림',
+  'runtime/holding-events': '보유 종목 일정',
+  'runtime/candidate': '후보 상세',
+  'runtime/position': '포지션 상세',
+  'runtime/lane': '레인',
+  'runtime/instrument': '종목의 러너 기록',
+  'runtime/sell-slots': '매도 자리',
+  'runtime/gates': '관문',
+  'runtime/auto': '자동매매',
+  'runtime/account': '계좌',
+  lists: '목록',
+  interest: '관심 종목',
+  'alerts/mutes': '알림 끄기',
+  setups: '셋업',
+  scenario: '시나리오',
+  'instrument/plan': '종목 계획',
+  'instrument/outlook': '종목 전망',
+  'instrument/chart': '차트',
+};
+
+export function readName(path: string): string {
+  const key = path.replace(/^.*\/api\/v1\//, '').replace(/[?#].*$/, '');
+  return READ_NAME[key] ?? '데스크 조회 한 곳';
+}
+
 /** "37초 전 값 — 새 계산 중" · "19분 전 값 — 재계산 실패: …" */
 export function servedLine(info: ServedInfo | null | undefined): string | null {
   if (!info) return null;
