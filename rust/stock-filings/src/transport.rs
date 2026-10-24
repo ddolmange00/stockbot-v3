@@ -87,6 +87,43 @@ pub fn describe(error: reqwest::Error) -> (&'static str, String) {
     (kind(&error, &chain), chain)
 }
 
+/// The `User-Agent` of every OpenDART call. OpenDART answers a request that carries no
+/// `User-Agent` with `302 Location: /error1.html`, and answers that page the same way, so a
+/// client without one never gets past the loop — reqwest sends none unless told. That was every
+/// Rust DART job's `kind=redirect: too many redirects` from 10-20 (once the TLS handshake worked)
+/// to 10-25; measured 10-25 with curl: no `User-Agent` = 12 hops of 302, any value = 200.
+pub const DART_USER_AGENT: &str = concat!("stock-filings/", env!("CARGO_PKG_VERSION"));
+
+/// Redirects followed before a chain is refused (reqwest's own default).
+pub const REDIRECT_LIMIT: usize = 10;
+
+/// reqwest's default redirect rule, except that the refusal says what the chain was: how many
+/// hops, the last answer's status and where it pointed (host and path only — a DART URL carries
+/// the key in its query), so the job log names a redirect loop's target instead of only
+/// "too many redirects".
+pub fn redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let hops = attempt.previous().len();
+        if hops > REDIRECT_LIMIT {
+            let to = attempt.url();
+            let target = format!(
+                "{}{}{}",
+                to.host_str().unwrap_or("?"),
+                to.port().map(|port| format!(":{port}")).unwrap_or_default(),
+                to.path()
+            );
+            let why = format!(
+                "redirect loop: {hops} requests, last answer {} to {}",
+                attempt.status(),
+                redact(&target)
+            );
+            attempt.error(why)
+        } else {
+            attempt.follow()
+        }
+    })
+}
+
 /// The failure line of `code`: `<code> kind=<kind>: <chain>`.
 pub fn line(code: &str, error: reqwest::Error) -> String {
     let (kind, chain) = describe(error);
@@ -107,7 +144,71 @@ pub fn log(code: &str, error: reqwest::Error) {
 mod tests {
     use std::time::Duration;
 
-    use super::{describe, line, redact};
+    use std::io::{Read, Write};
+
+    use super::{DART_USER_AGENT, describe, line, redact, redirect_policy};
+
+    /// A server whose every answer is `302 Location: /error1.html?crtfc_key=SECRET`, as
+    /// OpenDART answers a request without a `User-Agent`; returns its port. The thread serves
+    /// `answers` connections, then ends.
+    fn redirect_loop_server(answers: usize) -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(answers) {
+                let Ok(mut stream) = stream else { return };
+                let mut request = Vec::new();
+                let mut buf = [0_u8; 1024];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => request.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let _ = stream.write_all(
+                    b"HTTP/1.1 302 Found\r\nLocation: /error1.html?crtfc_key=SECRET\r\n\
+                      Content-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        port
+    }
+
+    /// A redirect loop is refused with its length, last status and target — host and path,
+    /// never the query that carries the key.
+    #[test]
+    fn a_redirect_loop_names_its_hops_status_and_target() {
+        let port = redirect_loop_server(32);
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .user_agent(DART_USER_AGENT)
+            .redirect(redirect_policy())
+            .build()
+            .expect("client");
+        let url = format!("http://127.0.0.1:{port}/api/list.json?crtfc_key=SECRET");
+        let error = runtime()
+            .block_on(async { client.get(&url).send().await })
+            .expect_err("the loop never ends");
+        let text = line("DISCLOSURE_DART_STATEMENTS_TRANSPORT", error);
+        assert!(
+            text.starts_with("DISCLOSURE_DART_STATEMENTS_TRANSPORT kind=redirect: "),
+            "{text}"
+        );
+        assert!(text.contains("redirect loop: 11 requests"), "{text}");
+        assert!(text.contains("302 Found"), "{text}");
+        assert!(
+            text.contains(&format!("127.0.0.1:{port}/error1.html")),
+            "{text}"
+        );
+        assert!(!text.contains("SECRET"), "{text}");
+    }
+
+    /// The agent names this crate and its version.
+    #[test]
+    fn the_dart_agent_is_named() {
+        assert!(DART_USER_AGENT.starts_with("stock-filings/"));
+        assert!(DART_USER_AGENT.len() > "stock-filings/".len());
+    }
 
     fn runtime() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()
